@@ -239,20 +239,24 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 	}
 	mode := p.Mode
 	step := resumeOpen(ro, sro)
-	if step == openRefuse {
-		// Nothing changed yet. What this server holds that the old master
-		// lacks decides: nothing, refuse (relocking is safe); writes of
-		// its own under a locked old master, this server is the master in
-		// fact; otherwise refuse with nothing changed.
-		ownOpen, err := d.appsLockedVerdict(j, db, p)
+	var pre *oldRead
+	if step == openRefuse || step == openVerify {
+		// Nothing changed yet: the old master's read and the comparison of
+		// transactions decide (lockedVerdict).
+		openOwn, read, err := d.lockedVerdict(j, db, p, step == openRefuse)
 		if err != nil {
 			return res, err
 		}
-		if mode, err = d.openOwnWrites(j, db, p, ownOpen); err != nil {
-			return res, err
+		pre = read
+		if openOwn {
+			if mode, err = d.openOwnWrites(j, db, p, peerKey(p.OldSource)); err != nil {
+				return res, err
+			}
+			res.Resumed = true
+			step = openOwnDone
 		}
-		res.Resumed = true
-	} else if step == openResume || step == openFinish {
+	}
+	if step == openResume || step == openFinish {
 		// Never opens writes itself: an earlier run opened them, after
 		// its verification, and left the promoting marker.
 		m, err := d.checkResume(ctx, db, p)
@@ -273,8 +277,8 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 		j.Logf("warn", "server ini sudah bisa ditulis oleh promote sebelumnya (%s, %s); dilanjutkan tanpa verifikasi ulang",
 			m.Mode, m.At.UTC().Format(time.RFC3339))
 		res.Resumed, mode = true, m.Mode
-	} else {
-		applied, unapplied, err := d.openWrites(j, db, p, lockBy)
+	} else if step == openVerify {
+		applied, unapplied, err := d.openWrites(j, db, p, lockBy, pre)
 		if err != nil {
 			return res, err
 		}
@@ -293,7 +297,8 @@ const (
 	openVerify openStep = iota // read-only for every account: verify the old master, then open
 	openResume                 // writes open (both flags off): resume at 6
 	openFinish                 // read_only OFF, super_read_only ON: the second statement, then resume
-	openRefuse                 // read_only ON, super_read_only OFF: refuse, change nothing
+	openRefuse                 // read_only ON, super_read_only OFF: lockedVerdict, then refuse or open as master in fact
+	openOwnDone                // (not a resumeOpen answer) opened as master in fact
 )
 
 // resumeOpen is step 1's decision on this server's flags. Applications
@@ -319,40 +324,106 @@ func resumeOpen(ro, sro bool) openStep {
 	return openVerify
 }
 
-// appsLockedVerdict is step 1 on read_only ON with super_read_only OFF.
-// It reads the old master (the one read this needs) and compares
-// transactions on this server's MySQL. It returns the old master's key
-// when this server holds transactions the old master lacks while the old
-// master refuses every write (a planned run): writes are opened then
-// (openOwnWrites). Every other outcome is a refusal with nothing changed:
-// nothing of its own (textPromoteAppsLocked: relock, then run again), or
-// writes of its own beside an old master that may take writes, cannot be
-// read, or an emergency run (divergedText).
-func (d *Driver) appsLockedVerdict(j *jobs.Job, db *sql.DB, p proto.PromoteParams) (string, error) {
+// oldRead is the planned run's one read of the old master (st: flags and
+// gtid_executed from one statement, ReadPeer) and what it says compared
+// with this server: own, what this server holds that the old master
+// lacks; behind, what the old master holds that this server lacks.
+type oldRead struct {
+	st          PeerState
+	own, behind string
+}
+
+// compareWithOld computes own and behind (oldRead) on this server's
+// MySQL in one statement: GTID_SUBTRACT both ways.
+func compareWithOld(ctx context.Context, db *sql.DB, oldSet string) (own, behind string, err error) {
+	if err := db.QueryRowContext(ctx, "SELECT GTID_SUBTRACT(@@global.gtid_executed, ?), GTID_SUBTRACT(?, @@global.gtid_executed)",
+		oldSet, oldSet).Scan(&own, &behind); err != nil {
+		return "", "", fmt.Errorf("bandingkan set GTID dengan master lama: %w", err)
+	}
+	return strings.ReplaceAll(own, "\n", ""), strings.ReplaceAll(behind, "\n", ""), nil
+}
+
+// lockedVerdict is step 1 on a server applications cannot write to
+// (appsLocked: read_only ON with super_read_only OFF; else both ON). It
+// changes nothing. It returns:
+//   - openOwn: this server holds transactions the old master lacks, has
+//     every one of the old master's, and the old master refuses every
+//     write: it is the master in fact (openOwnWrites);
+//   - pre: for a fully locked server, the old master's read the verified
+//     path then uses instead of reading again (nil in an emergency, whose
+//     verified path probes the old master itself);
+//
+// or a refusal (ruling R41):
+//
+//	planned, old master unreadable: verifyOldRefusal
+//	planned, old master may write, nothing own: verifyOldRefusal (ON/ON), textPromoteAppsLocked (ON/OFF)
+//	planned, old master may write, own: divergedText
+//	planned, old master locked, nothing own: the verified path (ON/ON), textPromoteAppsLocked (ON/OFF)
+//	planned, old master locked, own and behind: textOwnBehind
+//	emergency, ON/OFF: old master unreadable or nothing own: textPromoteAppsLocked; own: divergedText
+func (d *Driver) lockedVerdict(j *jobs.Job, db *sql.DB, p proto.PromoteParams, appsLocked bool) (openOwn bool, pre *oldRead, err error) {
 	ctx := j.Context()
 	key := peerKey(p.OldSource)
 	const done = "Promote ditolak dan tidak ada yang diubah."
+	if p.Mode != proto.PromotePlanned {
+		if !appsLocked {
+			return false, nil, nil
+		}
+		st := readPeer(ctx, p.OldSource, peerTimeout)
+		if !st.Reachable {
+			return false, nil, &commands.ParamError{Msg: textPromoteAppsLocked}
+		}
+		own, _, err := compareWithOld(ctx, db, st.GTIDExecuted)
+		switch {
+		case err != nil:
+			return false, nil, fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)
+		case own == "":
+			return false, nil, &commands.ParamError{Msg: textPromoteAppsLocked}
+		}
+		return false, nil, &commands.ParamError{Msg: divergedText(key, own, "", !NoWrites(st.ReadOnly, st.SuperReadOnly), done)}
+	}
 	st := readPeer(ctx, p.OldSource, peerTimeout)
 	if !st.Reachable {
-		return "", &commands.ParamError{Msg: divergedText(key, "", st.Err, false, done)}
+		return false, nil, verifyOldRefusal(key, st)
 	}
-	own, err := ownWrites(ctx, db, st.GTIDExecuted)
+	own, behind, err := compareWithOld(ctx, db, st.GTIDExecuted)
 	if err != nil {
-		return "", fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)
+		return false, nil, fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)
 	}
+	locked := NoWrites(st.ReadOnly, st.SuperReadOnly)
 	switch {
+	case !locked && own == "" && appsLocked:
+		return false, nil, &commands.ParamError{Msg: textPromoteAppsLocked}
+	case !locked && own == "":
+		return false, nil, verifyOldRefusal(key, st)
+	case !locked:
+		return false, nil, &commands.ParamError{Msg: divergedText(key, own, "", true, done)}
+	case own == "" && appsLocked:
+		return false, nil, &commands.ParamError{Msg: textPromoteAppsLocked}
 	case own == "":
-		return "", &commands.ParamError{Msg: textPromoteAppsLocked}
-	case p.Mode != proto.PromotePlanned || !NoWrites(st.ReadOnly, st.SuperReadOnly):
-		return "", &commands.ParamError{Msg: divergedText(key, own, "", !NoWrites(st.ReadOnly, st.SuperReadOnly), done)}
+		return false, &oldRead{st: st, own: own, behind: behind}, nil
+	case behind != "":
+		return false, nil, &commands.ParamError{Msg: textOwnBehind(key, own, behind)}
 	}
-	j.Logf("warn", "server ini memuat transaksi yang tidak ada di master lama %s (%s), dan master lama itu terkunci: "+
-		"server ini sudah menjadi master; tulis dibuka dan promote dilanjutkan", key, cutText(own, maxGTIDText))
-	return key, nil
+	j.Logf("warn", "server ini memuat transaksi yang tidak ada di master lama %s (%s), sudah menerapkan semua transaksi "+
+		"master lama itu, dan master lama itu terkunci: server ini sudah menjadi master; tulis dibuka dan promote dilanjutkan",
+		key, cutText(own, maxGTIDText))
+	return true, nil, nil
+}
+
+// textOwnBehind refuses a server that holds transactions the old master
+// key lacks (own) and lacks some of the old master's (behind): it is not
+// opened (the old master's transactions would be left behind) and nothing
+// is stopped, so replication may still catch up.
+func textOwnBehind(key, own, behind string) string {
+	return fmt.Sprintf("server ini memuat transaksi yang tidak ada di master lama %s (%s) dan belum menerapkan semua transaksi "+
+		"master lama itu (kurang: %s); promote ditolak dan tidak ada yang diubah. Tekan \"Ulangi\" lagi beberapa menit lagi "+
+		"(replikasi mungkin masih menyusul); bila pesan ini tetap muncul, hubungi administrator MySQL. Jangan buka kunci master lama",
+		key, cutText(own, maxGTIDText), cutText(behind, maxGTIDText))
 }
 
 // openOwnWrites opens writes on a server that is the master in fact
-// (appsLockedVerdict): replication stopped, the promoting marker (the
+// (lockedVerdict, after the caught-up proof): replication stopped, the promoting marker (the
 // earlier run's mode and time when it names the same old master), then
 // the two write-opening statements of promote_open.go. Nothing is rolled
 // back: a statement that left this server read-only is reported, the
@@ -448,7 +519,7 @@ func crashPoint(stage string) {
 // openWrites runs steps 2 to 5 and returns how many relay log
 // transactions were applied and the incomplete ones left unapplied.
 // Writes are open when it returns nil.
-func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lockBy *time.Time) (int, string, error) {
+func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lockBy *time.Time, pre *oldRead) (int, string, error) {
 	ctx := j.Context()
 	key := peerKey(p.OldSource)
 	rs, err := currentStatus(ctx, db)
@@ -458,7 +529,7 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 	if rs == nil {
 		return 0, "", &commands.ParamError{Msg: "replikasi tidak dikonfigurasi di server ini; tidak ada yang bisa dipromosikan"}
 	}
-	planned, err := d.verifyOldSource(j, db, p)
+	planned, err := d.verifyOldSource(j, db, p, pre)
 	if err != nil {
 		return 0, "", err
 	}
@@ -549,7 +620,7 @@ func (d *Driver) ownWritesHeld(ctx context.Context, db *sql.DB, p proto.PromoteP
 // verifyOldSource is step 2. planned reports whether this is a planned
 // promotion, whose old master step 4 reads again; an emergency one
 // whose old master answers is refused.
-func (d *Driver) verifyOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams) (planned bool, err error) {
+func (d *Driver) verifyOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams, pre *oldRead) (planned bool, err error) {
 	ctx := j.Context()
 	old := p.OldSource
 	key := peerKey(old)
@@ -584,6 +655,18 @@ func (d *Driver) verifyOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams)
 			return false, nil
 		}
 		return false, oldMasterAlive(key)
+	}
+	if pre != nil {
+		// Step 1 read the old master and compared the sets
+		// (lockedVerdict): not read again here.
+		if err := verifyOldRefusal(key, pre.st); err != nil {
+			return false, err
+		}
+		j.Logf("info", "master lama %s menjawab dan read-only", key)
+		if pre.behind != "" {
+			return true, behindRefusal(key, pre.behind)
+		}
+		return true, nil
 	}
 	st := readPeer(ctx, old, peerTimeout)
 	if err := verifyOldRefusal(key, st); err != nil {
@@ -640,10 +723,16 @@ func caughtUp(ctx context.Context, db *sql.DB, key, oldExecuted string) error {
 		return fmt.Errorf("bandingkan set GTID dengan master lama: %w", err)
 	}
 	if missing = strings.ReplaceAll(missing, "\n", ""); missing != "" {
-		return &commands.ParamError{Msg: fmt.Sprintf(
-			"replika ini belum menerapkan semua transaksi master lama %s (kurang: %s); tunggu replika menyusul lalu ulangi promote", key, missing)}
+		return behindRefusal(key, missing)
 	}
 	return nil
+}
+
+// behindRefusal is caughtUp's refusal: this server lacks missing, of the
+// old master key.
+func behindRefusal(key, missing string) error {
+	return &commands.ParamError{Msg: fmt.Sprintf(
+		"replika ini belum menerapkan semua transaksi master lama %s (kurang: %s); tunggu replika menyusul lalu ulangi promote", key, missing)}
 }
 
 // recheckOldSource is step 4: the lock's end (lockBy, this server's

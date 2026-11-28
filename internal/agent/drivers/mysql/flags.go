@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net"
 	"strings"
 )
 
@@ -103,12 +104,29 @@ func divergedText(key, own, unread string, oldMayWrite bool, done string) string
 }
 
 // candidateOwnText says that the candidate key, read at readAt, holds own,
-// transactions this master lacks: it took writes of its own and holds the
-// newer data, so this master must stay locked; the way out is the promote
-// run again.
+// transactions this master lacks, so this master stays locked; the way
+// out is the promote run again, and the root command that opens this
+// master once someone is sure those transactions are not needed.
 func candidateOwnText(key, readAt, own string) string {
-	return fmt.Sprintf("kandidat %s (dibaca di %s) memuat transaksi yang tidak ada di master ini (%s): kandidat sudah "+
-		"menerima tulis sendiri dan datanya lebih baru. Jangan buka kunci master ini; ulangi promote dari panel "+
-		`(tombol "Ulangi" pada pekerjaan promote) supaya kandidat itu menjadi master; bila promote itu ditolak, `+
-		"hubungi administrator MySQL", key, readAt, cutText(own, maxGTIDText))
+	return fmt.Sprintf("kandidat %s (dibaca di %s) memuat transaksi yang tidak ada di master ini (%s). Jangan buka kunci "+
+		`master ini; tekan "Ulangi" pada pekerjaan promote supaya kandidat itu menjadi master; bila promote itu ditolak, `+
+		"hubungi administrator MySQL, yang, setelah yakin transaksi kandidat itu tidak diperlukan, membuka master ini "+
+		"dengan menjalankan sudo dbpanel agent unlock-master di server master ini", key, readAt, cutText(own, maxGTIDText))
+}
+
+// forgetCommands is "sudo dbpanel agent forget-replica <host>" for each of
+// hosts (host:port; at most n named), joined for a text.
+func forgetCommands(hosts []string, n int) string {
+	var cmds []string
+	for i, e := range hosts {
+		if i == n {
+			break
+		}
+		h, _, err := net.SplitHostPort(e)
+		if err != nil {
+			h = e
+		}
+		cmds = append(cmds, "sudo dbpanel agent forget-replica "+h)
+	}
+	return strings.Join(cmds, ", lalu ")
 }

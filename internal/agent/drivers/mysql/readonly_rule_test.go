@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -386,7 +387,7 @@ func TestPromoteOnAppsLockedCandidateWithOwnTransactionsRefusesWhenOldMasterTake
 	}{
 		{"old master writable", mysql.PeerState{Reachable: true}},
 		{"old master apps-locked", mysql.PeerState{Reachable: true, ReadOnly: true}},
-		{"old master unreadable", mysql.PeerState{Err: "dial tcp: i/o timeout"}},
+		// An unreadable old master is TestPromotePlannedAppsLockedOldMasterUnreadable (R41).
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := ownTxRig(t, tc.old)
@@ -414,18 +415,28 @@ func TestPromoteOnAppsLockedCandidateWithOwnTransactionsRefusesWhenOldMasterTake
 	}
 }
 
-// TestPromoteRerunDoesNotStartReplicationOverOwnTransactions: a server
-// locked fully again (both flags ON) that holds a transaction the old
-// master lacks takes the verified path; when that path fails after the
-// relay-log step, replication is not started again and the marker is
-// kept: the refusal says the two servers may hold different writes.
+// TestPromoteRerunDoesNotStartReplicationOverOwnTransactions: an
+// emergency run on a server locked fully again (both flags ON) that holds
+// a transaction the old master lacks takes the verified emergency path;
+// when the old master answers again after the relay-log step, the
+// rollback does not start replication and keeps the marker: the refusal
+// says the two servers may hold different writes.
 func TestPromoteRerunDoesNotStartReplicationOverOwnTransactions(t *testing.T) {
 	r, _ := ownTxRig(t, mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true})
 	execAll(t, r.rdb, "SET PERSIST super_read_only = ON")
+	t.Cleanup(mysql.SetProbeSpacing(50 * time.Millisecond))
+	r.masterDown()
+	probes := 0
+	t.Cleanup(mysql.SetProbePeer(func(context.Context, string, int, time.Duration) error {
+		if probes++; probes <= 3 {
+			return errors.New("dial tcp: connection refused")
+		}
+		return nil // the old master answers again before writes open
+	}))
 	marker := pinFile(t, r.dir, mysql.PromotingFile)
-	d := r.runExpired()
+	d := r.run(r.params(proto.PromoteEmergency))
 	if d.OK {
-		t.Fatal("promote succeeded; want refused on the lock margin")
+		t.Fatal("promote succeeded; want the old master's return to cancel it")
 	}
 	for _, part := range []string{"tulisan yang berbeda", "replikasi tidak dijalankan", "administrator MySQL"} {
 		if !strings.Contains(d.Error, part) {
@@ -440,6 +451,141 @@ func TestPromoteRerunDoesNotStartReplicationOverOwnTransactions(t *testing.T) {
 		t.Errorf("marker %q, before %q", got, marker)
 	}
 	wantFlags(t, r.replica, "after the refusal", runFlags{RO: true, SRO: true})
+}
+
+// TestPromoteFullyLockedCandidateWithOwnTransactionsOpens (C1): a server
+// with both flags ON that holds a transaction the old master lacks, has
+// every one of the old master's, under an old master read-only for every
+// account, is opened as the master in fact by a planned run whose lock
+// deadline has passed: no lock margin, no rollback, the normal end.
+func TestPromoteFullyLockedCandidateWithOwnTransactionsOpens(t *testing.T) {
+	r, peer := ownTxRig(t, mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true})
+	execAll(t, r.rdb, "SET PERSIST super_read_only = ON")
+	d := r.runExpired()
+	if !d.OK {
+		t.Fatalf("promote = %q; want writes opened", d.Error)
+	}
+	if res := promoteResult(t, d); res.Mode != proto.PromotePlanned {
+		t.Errorf("result = %+v", res)
+	}
+	if n := peer.count(); n != 1 {
+		t.Errorf("old master read %d times, want 1", n)
+	}
+	wantFlags(t, r.replica, "after the promote", runFlags{})
+	if n := count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration"); n != 0 {
+		t.Errorf("%d replication channels left", n)
+	}
+	if got := pinFile(t, r.dir, mysql.RoleFile); got != "master" {
+		t.Errorf("role pin = %q, want master", got)
+	}
+	r.ev.mu.Lock()
+	logs := strings.Join(r.ev.logs, "\n")
+	r.ev.mu.Unlock()
+	if strings.Contains(logs, "replikasi dijalankan kembali") {
+		t.Errorf("the run started replication again:\n%s", logs)
+	}
+}
+
+// TestPromoteOwnTransactionsBehindOldMasterRefusesUntouched (I1): a server
+// that holds a transaction the old master lacks but lacks one of the old
+// master's is not opened, whatever its locked state: nothing is stopped
+// or changed, and the text says to press Ulangi again later.
+func TestPromoteOwnTransactionsBehindOldMasterRefusesUntouched(t *testing.T) {
+	for _, fully := range []bool{true, false} {
+		name := "read_only_only"
+		if fully {
+			name = "on_on"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, peer := ownTxRig(t, mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true})
+			if fully {
+				execAll(t, r.rdb, "SET PERSIST super_read_only = ON")
+			}
+			peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true,
+				GTIDExecuted: gtidExecuted(t, r.mdb) + "," + foreignUUID + ":1"})
+			flags, marker, repl := readFlags(t, r.replica), pinFile(t, r.dir, mysql.PromotingFile), replState(t, r.rdb)
+			d := r.runExpired()
+			if d.OK {
+				t.Fatal("promote succeeded; want refused")
+			}
+			for _, part := range []string{"belum menerapkan semua transaksi", foreignUUID + ":1", "tidak ada yang diubah",
+				"Ulangi", "administrator MySQL", "Jangan buka kunci master lama"} {
+				if !strings.Contains(d.Error, part) {
+					t.Errorf("refusal %q does not hold %q", d.Error, part)
+				}
+			}
+			if got := readFlags(t, r.replica); got != flags {
+				t.Errorf("flags %s, before %s", got, flags)
+			}
+			if got := pinFile(t, r.dir, mysql.PromotingFile); got != marker {
+				t.Errorf("marker %q, before %q", got, marker)
+			}
+			time.Sleep(time.Second)
+			if got := replState(t, r.rdb); got != repl {
+				t.Errorf("replication %s, before %s", got, repl)
+			}
+		})
+	}
+}
+
+// TestPromoteEmergencyAppsLockedOldMasterDownSaysRelock (K1): an emergency
+// run on read_only ON, super_read_only OFF with the old master down says
+// to lock the server fully and changes nothing; once both flags are ON,
+// the rerun takes the verified emergency path and opens writes.
+func TestPromoteEmergencyAppsLockedOldMasterDownSaysRelock(t *testing.T) {
+	r := newPromoteRig(t)
+	t.Cleanup(mysql.SetProbeSpacing(50 * time.Millisecond))
+	execAll(t, r.rdb, "SET PERSIST super_read_only = OFF")
+	r.masterDown()
+	flags, marker, repl := readFlags(t, r.replica), pinFile(t, r.dir, mysql.PromotingFile), replState(t, r.rdb)
+	d := r.run(r.params(proto.PromoteEmergency))
+	if d.OK {
+		t.Fatal("emergency promote on read_only ON, super_read_only OFF succeeded; want refused")
+	}
+	for _, part := range []string{"read_only=ON, super_read_only=OFF", "Kunci kembali", "ulangi promote", "tidak ada yang diubah"} {
+		if !strings.Contains(d.Error, part) {
+			t.Errorf("refusal %q does not hold %q", d.Error, part)
+		}
+	}
+	if got := readFlags(t, r.replica); got != flags {
+		t.Errorf("flags %s, before %s", got, flags)
+	}
+	if got := pinFile(t, r.dir, mysql.PromotingFile); got != marker {
+		t.Errorf("marker %q, before %q", got, marker)
+	}
+	if got := replState(t, r.rdb); got != repl {
+		t.Errorf("replication %s, before %s", got, repl)
+	}
+
+	execAll(t, r.rdb, "SET PERSIST super_read_only = ON") // what "Kunci kembali" leaves
+	res := promoteResult(t, r.run(r.params(proto.PromoteEmergency)))
+	r.wantPromoted(res, proto.PromoteEmergency)
+}
+
+// TestPromotePlannedAppsLockedOldMasterUnreadable: a planned run on
+// read_only ON, super_read_only OFF whose old master cannot be read is
+// refused with verifyOldRefusal's text, nothing changed.
+func TestPromotePlannedAppsLockedOldMasterUnreadable(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.rdb, "SET PERSIST super_read_only = OFF")
+	t.Cleanup(mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState {
+		return mysql.PeerState{Err: "dial tcp: i/o timeout"}
+	}))
+	flags, marker, repl := readFlags(t, r.replica), pinFile(t, r.dir, mysql.PromotingFile), replState(t, r.rdb)
+	d := r.runExpired()
+	if d.OK || !strings.Contains(d.Error, "promote terencana butuh master yang menjawab dan sudah dikunci") {
+		t.Fatalf("promote = ok %v, %q; want verifyOldRefusal's text", d.OK, d.Error)
+	}
+	if got := readFlags(t, r.replica); got != flags {
+		t.Errorf("flags %s, before %s", got, flags)
+	}
+	if got := pinFile(t, r.dir, mysql.PromotingFile); got != marker {
+		t.Errorf("marker %q, before %q", got, marker)
+	}
+	time.Sleep(time.Second)
+	if got := replState(t, r.rdb); got != repl {
+		t.Errorf("replication %s, before %s", got, repl)
+	}
 }
 
 // candReplUser makes dbpanel_repl@'%' on a candidate without writing its

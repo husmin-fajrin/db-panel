@@ -621,8 +621,8 @@ func candidateAppsLockedText(key, readAt string) string {
 func listedAppsLockedText(hosts []string, n int) string {
 	return fmt.Sprintf("replika %s (terbaca saat kunci dipasang) %s, jadi belum pasti masih replika; %s; bila server itu "+
 		"tidak punya halaman replika di panel (bukan replika yang dikelola panel), jalankan di server master ini: "+
-		"sudo dbpanel agent forget-replica <host> untuk mengeluarkannya dari daftar", listHosts(hosts, n),
-		appsOnlyLocked, strings.ReplaceAll(relockThere, "server itu", "replika itu"))
+		"%s untuk mengeluarkannya dari daftar", listHosts(hosts, n),
+		appsOnlyLocked, strings.ReplaceAll(relockThere, "server itu", "replika itu"), forgetCommands(hosts, n))
 }
 
 // candidateConnected reports whether a Binlog Dump thread on this server
