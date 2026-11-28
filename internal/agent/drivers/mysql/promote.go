@@ -294,11 +294,11 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 type openStep int
 
 const (
-	openVerify openStep = iota // read-only for every account: verify the old master, then open
-	openResume                 // writes open (both flags off): resume at 6
-	openFinish                 // read_only OFF, super_read_only ON: the second statement, then resume
-	openRefuse                 // read_only ON, super_read_only OFF: lockedVerdict, then refuse or open as master in fact
-	openOwnDone                // (not a resumeOpen answer) opened as master in fact
+	openVerify  openStep = iota // read-only for every account: verify the old master, then open
+	openResume                  // writes open (both flags off): resume at 6
+	openFinish                  // read_only OFF, super_read_only ON: the second statement, then resume
+	openRefuse                  // read_only ON, super_read_only OFF: lockedVerdict, then refuse or open as master in fact
+	openOwnDone                 // (not a resumeOpen answer) opened as master in fact
 )
 
 // resumeOpen is step 1's decision on this server's flags. Applications
