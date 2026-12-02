@@ -435,6 +435,8 @@ Baris kuning (tidak menolak):
 Kompatibilitas: field baru kosong dari agent lama berarti baris itu tidak
 dinilai; baris "Versi agent" sudah merah untuk agent itu.
 
+Diubah Rencana 5b-3 (spek `2026-11-27-rencana-5b-3-sisa-audit-5b2-design.md` §5.1): baris Ruang disk juga merah mulai 95% apa pun ambangnya, dan baris Cadangan meminta centang juga saat keadaan folder belum diketahui; "Ulangi" promote terencana sebelum master diganti menilai daftar ini lagi (§5.2).
+
 ### 5.8 Cadangan
 
 - Tiap server punya dua isian di halaman servernya: "folder cadangan" dan

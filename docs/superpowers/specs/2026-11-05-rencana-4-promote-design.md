@@ -205,11 +205,11 @@ tidak membuka tulis walau sedetik) dan berkas kunci
 `/etc/dbpanel/promote-lock` (kandidat, tenggat); selama berkas itu ada,
 pin `master` menolak `setReadOnly{off}` (tombol "Buka kunci master"
 yang ada; "Kunci kembali" di 5.7 adalah tombol replika dan tidak
-tersentuh). Membuka kunci berarti `RESET PERSIST super_read_only; SET
-GLOBAL super_read_only=OFF; SET GLOBAL read_only=OFF` (MySQL menyalakan
-`read_only` bersama `super_read_only` tetapi tidak mematikannya), oleh
-penjaga, `unlockPromote`, atau CLI; master kembali persis seperti
-sebelum kunci. Agent menjalankan
+tersentuh). Membuka kunci berarti SET PERSIST super_read_only = OFF lalu
+SET PERSIST read_only = OFF. Mengunci berarti SET PERSIST untuk keduanya
+ON. (Diubah Rencana 5b-3, spek
+`2026-11-27-rencana-5b-3-sisa-audit-5b2-design.md` §5.4, R-188; dipakai
+penjaga, `unlockPromote`, dan CLI.) Agent menjalankan
 penjaga: pada tenggat (`timeout`, dikirim panel;
 job promote memakai 30 menit, yaitu tenggat kejar 10 menit + tenggat
 terapan relay log 10 menit + cadangan; maksimum 60) agent memeriksa
