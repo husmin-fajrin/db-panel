@@ -414,15 +414,19 @@ func (d *Driver) lockedVerdict(j *jobs.Job, db *sql.DB, p proto.PromoteParams, a
 // textOwnBehind refuses a server that holds transactions the old master
 // key lacks (own) and lacks some of the old master's (behind): it is not
 // opened (the old master's transactions would be left behind) and nothing
-// is stopped or started. Replication that runs may still catch up, and the
-// run can then be repeated; replication that has stopped will not, so the
-// text names both cases and promises neither.
+// is stopped or started. It names no panel button: the run that refused is
+// over, the panel then asks the old master to unlock, the old master
+// refuses (unlockOwnText), and the panel refuses the retry while that lock
+// stands. The old master's lock for a promote to this server is never
+// opened by its guard or by mysql.unlockPromote while this server holds
+// those transactions, whether or not this server can be read; a lock set
+// for another candidate has no such check, so the text speaks of the lock
+// for this server only.
 func textOwnBehind(key, own, behind string) string {
 	return fmt.Sprintf("server ini memuat transaksi yang tidak ada di master lama %s (%s) dan belum menerapkan semua transaksi "+
-		"master lama itu (kurang: %s); promote ditolak dan tidak ada yang diubah. Bila replikasi di server ini masih berjalan, "+
-		"tekan \"Ulangi\" lagi beberapa menit lagi; bila replikasi sudah berhenti, atau pesan ini tetap muncul, hubungi "+
-		"administrator MySQL. Jangan buka kunci master lama",
-		key, cutText(own, maxGTIDText), cutText(behind, maxGTIDText))
+		"master lama itu (kurang: %s); promote ditolak dan tidak ada yang diubah di server ini. Kunci master lama untuk promote "+
+		"ke server ini tidak dibuka dengan sendirinya selama server ini memuat transaksi itu. %s",
+		key, cutText(own, maxGTIDText), cutText(behind, maxGTIDText), textNothingByHand)
 }
 
 // openOwnWrites opens writes on a server that is the master in fact
@@ -595,8 +599,9 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 // ownWritesHeld is restore's check before it starts replication again:
 // "" when this server holds nothing the old master lacks, else the text
 // to refuse with (replication not started, marker kept). The old master
-// is read once more; when it cannot be read, this server's own server_uuid
-// in its gtid_executed stands for writes of its own.
+// is read once more. When it cannot be read, this server's own server_uuid
+// in its gtid_executed may be writes of its own, so replication is not
+// started either (textOldUnread).
 func (d *Driver) ownWritesHeld(ctx context.Context, db *sql.DB, p proto.PromoteParams) string {
 	key := peerKey(p.OldSource)
 	const done = "Promote dibatalkan; replikasi tidak dijalankan kembali dan catatan promote dibiarkan."
@@ -615,9 +620,24 @@ func (d *Driver) ownWritesHeld(ctx context.Context, db *sql.DB, p proto.PromoteP
 		return divergedText(key, "", "gtid_executed server ini tidak bisa dibaca: "+err.Error(), false, done)
 	}
 	if gtidHasUUID(set, uuid) {
-		return divergedText(key, uuid+" (transaksi server ini sendiri)", "", true, done)
+		return textOldUnread(key, uuid, done)
 	}
 	return ""
+}
+
+// textOldUnread is ownWritesHeld's text when the old master key could not
+// be read and this server's gtid_executed holds its own uuid: what could
+// not be confirmed and what the agent did (done). It claims no difference
+// between the two servers: a former master rebuilt as a replica carries
+// its own uuid with nothing the old master lacks. It names no panel
+// button, in either mode: the panel offers no working retry of the job
+// from this state, and its start checks refuse a candidate whose
+// replication reads stopped, which this hold can leave.
+func textOldUnread(key, uuid, done string) string {
+	return fmt.Sprintf("master lama %s tidak bisa dibaca, jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi "+
+		"yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, %s). %s Jangan jalankan "+
+		"replikasi kembali sendiri; hubungi administrator MySQL, yang memeriksa hal itu begitu master lama bisa dibaca",
+		key, uuid, done)
 }
 
 // verifyOldSource is step 2. planned reports whether this is a planned

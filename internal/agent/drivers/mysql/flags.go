@@ -103,15 +103,39 @@ func divergedText(key, own, unread string, oldMayWrite bool, done string) string
 	return head + ": kedua server bisa berisi tulisan yang berbeda. " + done + " " + textNothingByHand
 }
 
-// candidateOwnText says that the candidate key, read at readAt, holds own,
-// transactions this master lacks, so this master stays locked; the way
-// out is the promote run again, and the root command that opens this
-// master once someone is sure those transactions are not needed.
-func candidateOwnText(key, readAt, own string) string {
-	return fmt.Sprintf("kandidat %s (dibaca di %s) memuat transaksi yang tidak ada di master ini (%s). Jangan buka kunci "+
-		`master ini; tekan "Ulangi" pada pekerjaan promote supaya kandidat itu menjadi master; bila promote itu ditolak, `+
-		"hubungi administrator MySQL, yang, setelah yakin transaksi kandidat itu tidak diperlukan, membuka master ini "+
-		"dengan menjalankan sudo dbpanel agent unlock-master di server master ini", key, readAt, cutText(own, maxGTIDText))
+// A candidate that holds transactions this master lacks keeps this master
+// locked: the guard keeps the lock past its deadline (keptOwnText) and
+// mysql.unlockPromote is refused (unlockOwnText). Neither text names a
+// panel button: the panel sends the unlock only for a planned promote that
+// was not sent (or was proven over), and it refuses the retry of such a
+// job while its lock stands. What opens this master is the root command,
+// once someone has made sure of the two things the text names. The guard's
+// report can also appear while a promote still waits for its answer, so it
+// points at that job's own instructions first.
+
+// textOwnAdmin ends both texts: the exit that works.
+const textOwnAdmin = "Hubungi administrator MySQL. Administrator membuka master ini dengan menjalankan sudo dbpanel agent " +
+	"unlock-master di server master ini, hanya sesudah memastikan transaksi kandidat itu tidak diperlukan dan kandidat itu " +
+	"bukan master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri"
+
+// candidateOwnHead says that the candidate key, read at readAt, holds own,
+// transactions this master lacks, and what that does to this master's
+// lock (what: "tidak dibuka", "dipertahankan").
+func candidateOwnHead(key, readAt, own, what string) string {
+	return fmt.Sprintf("kandidat %s (dibaca di %s) memuat transaksi yang tidak ada di master ini (%s), jadi kunci master ini %s: "+
+		"bila dibuka, kedua server bisa berisi data yang berbeda. ", key, readAt, cutText(own, maxGTIDText), what)
+}
+
+// unlockOwnText is mysql.unlockPromote's refusal for such a candidate.
+func unlockOwnText(key, readAt, own string) string {
+	return candidateOwnHead(key, readAt, own, "tidak dibuka") + textOwnAdmin
+}
+
+// keptOwnText is the guard's reason for keeping the lock for such a
+// candidate.
+func keptOwnText(key, readAt, own string) string {
+	return candidateOwnHead(key, readAt, own, "dipertahankan") + "Bila halaman Pekerjaan menampilkan promote ke kandidat itu " +
+		"yang masih menunggu jawaban, ikuti petunjuk pada pekerjaan itu dulu. " + textOwnAdmin
 }
 
 // forgetCommands is "sudo dbpanel agent forget-replica <host>" for each of

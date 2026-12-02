@@ -540,13 +540,13 @@ func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred) er
 	defer db.Close()
 	// A candidate not writable for applications that holds transactions
 	// this server lacks took writes of its own: this master stays locked,
-	// and the way out is the promote, not a relock.
+	// and the way out is the administrator's (unlockOwnText).
 	own, err := peerOwnWrites(ctx, db, cst.GTIDExecuted)
 	if err != nil {
 		return fmt.Errorf("%w; kunci tidak dibuka", err)
 	}
 	if own != "" {
-		return &commands.ParamError{Msg: candidateOwnText(key, peerKey(at), own) + "; kunci tidak dibuka"}
+		return &commands.ParamError{Msg: unlockOwnText(key, peerKey(at), own)}
 	}
 	if err := unlockCandidateRefusal(key, peerKey(at), cst); err != nil {
 		return err
@@ -772,7 +772,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		}
 		if own != "" {
 			g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck)
-			d.keepLock(now, key, candidateOwnText(key, peerKey(dialAt(*g.cred, addr)), own))
+			d.keepLock(now, key, keptOwnText(key, peerKey(dialAt(*g.cred, addr)), own))
 			return nil
 		}
 	}

@@ -276,12 +276,21 @@ func TestGuardOpensAfterAppsLockedCandidateIsLockedAgain(t *testing.T) {
 // foreignUUID is a server_uuid no rig server has.
 const foreignUUID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
+// ownAdminExit ends both texts about a candidate that holds transactions
+// the locked master lacks: the exit that works, the root command, and what
+// the administrator makes sure of first.
+const ownAdminExit = "Hubungi administrator MySQL. Administrator membuka master ini dengan menjalankan sudo dbpanel agent " +
+	"unlock-master di server master ini, hanya sesudah memastikan transaksi kandidat itu tidak diperlukan dan kandidat itu " +
+	"bukan master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri"
+
 // TestGuardKeepsLockWhileCandidateHoldsOwnTransactions: a candidate that
 // reads read-only for every account but holds a transaction this master
 // lacks has taken writes of its own: the guard keeps the lock past the
-// grace, says why and names the way out, and mysql.unlockPromote refuses
-// with that text. With the candidate's set the same as the master's, the
-// master opens after the grace as before.
+// grace, and its kept report says why and names the exit that works (the
+// job that still waits for an answer, then the administrator's command),
+// never "Ulangi", which the panel refuses while the lock stands. With the
+// candidate's set the same as the master's, the master opens after the
+// grace as before.
 func TestGuardKeepsLockWhileCandidateHoldsOwnTransactions(t *testing.T) {
 	r := newLockRig(t, guardCandidateKey)
 	set := gtidExecuted(t, r.db)
@@ -291,14 +300,16 @@ func TestGuardKeepsLockWhileCandidateHoldsOwnTransactions(t *testing.T) {
 	r.tick(2 * lockGrace)
 	r.wantLocked("candidate with a transaction of its own")
 	ev := r.ev.lockEvent(t, 0)
-	if ev.Action != "kept" || !strings.Contains(ev.Reason, foreignUUID+":1") || !strings.Contains(ev.Reason, "Ulangi") ||
-		!strings.Contains(ev.Reason, "Jangan buka kunci master ini") {
-		t.Errorf("kept event = %+v", ev)
+	want := "kandidat " + guardCandidateKey + " (dibaca di " + guardCandidateKey + ") memuat transaksi yang tidak ada di master ini (" +
+		foreignUUID + ":1), jadi kunci master ini dipertahankan: bila dibuka, kedua server bisa berisi data yang berbeda. " +
+		"Bila halaman Pekerjaan menampilkan promote ke kandidat itu yang masih menunggu jawaban, ikuti petunjuk pada pekerjaan " +
+		"itu dulu. " + ownAdminExit
+	if ev.Action != "kept" || ev.Reason != want {
+		t.Errorf("kept event = %+v\nwant reason %q", ev, want)
 	}
-	resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate})
-	wantRefused(t, "unlock while the candidate holds its own transactions", resp, guardCandidateKey, foreignUUID+":1",
-		"Ulangi", "kunci tidak dibuka")
-	r.wantLocked("after the refused unlock")
+	if strings.Contains(ev.Reason, "Ulangi") {
+		t.Errorf("kept report names Ulangi: %s", ev.Reason)
+	}
 
 	r.peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, GTIDExecuted: set})
 	r.tick(2*lockGrace + mysql.LockRecheck)
@@ -307,6 +318,42 @@ func TestGuardKeepsLockWhileCandidateHoldsOwnTransactions(t *testing.T) {
 	if sro, ro := readOnly(t, r.db); sro || ro {
 		t.Errorf("same set, after the grace: super_read_only=%v read_only=%v, want the master opened", sro, ro)
 	}
+}
+
+// TestUnlockRefusedWhileCandidateHoldsOwnTransactions: mysql.unlockPromote
+// for a candidate that holds a transaction this master lacks is refused,
+// before the deadline and past it, with the lock and both flags left as
+// they were. The refusal says why and names the exit that works, the
+// administrator's command; it does not name "Ulangi", which the panel
+// refuses for the job this unlock belongs to (one not sent) while the
+// lock stands.
+func TestUnlockRefusedWhileCandidateHoldsOwnTransactions(t *testing.T) {
+	r := newLockRig(t, guardCandidateKey)
+	execAll(t, r.db, "SET PERSIST read_only = ON")
+	set := gtidExecuted(t, r.db)
+	r.peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, GTIDExecuted: set + "," + foreignUUID + ":1"})
+	want := "kandidat " + guardCandidateKey + " (dibaca di " + guardCandidateKey + ") memuat transaksi yang tidak ada di master ini (" +
+		foreignUUID + ":1), jadi kunci master ini tidak dibuka: bila dibuka, kedua server bisa berisi data yang berbeda. " + ownAdminExit
+	unlock := func(when string) {
+		t.Helper()
+		resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate})
+		wantRefused(t, "unlock "+when, resp, guardCandidateKey, foreignUUID+":1", "sudo dbpanel agent unlock-master")
+		if resp.Error == nil {
+			return
+		}
+		if resp.Error.Message != want {
+			t.Errorf("unlock %s refused with\n%q\nwant\n%q", when, resp.Error.Message, want)
+		}
+		if strings.Contains(resp.Error.Message, "Ulangi") {
+			t.Errorf("unlock refusal names Ulangi: %s", resp.Error.Message)
+		}
+		r.wantLocked("after the unlock refused " + when)
+		wantFlags(t, r.inst, "after the unlock refused "+when, bothOn)
+	}
+	unlock("before the deadline")
+	r.tick(0)
+	r.tick(lockGrace)
+	unlock("past the deadline")
 }
 
 // ownTxRig is a promote rig whose replica took a transaction of its own
@@ -489,19 +536,24 @@ func TestPromoteFullyLockedCandidateWithOwnTransactionsOpens(t *testing.T) {
 
 // TestPromoteOwnTransactionsBehindOldMasterRefusesUntouched (I1): a server
 // that holds a transaction the old master lacks but lacks one of the old
-// master's is not opened, whatever its locked state: nothing is stopped
-// or changed, and the text says to press Ulangi again later.
+// master's is not opened, whatever its locked state and whether its
+// replication runs or not: nothing is stopped or changed, and the text
+// names the exit that works (the administrator, nothing by hand), never
+// "Ulangi".
 func TestPromoteOwnTransactionsBehindOldMasterRefusesUntouched(t *testing.T) {
-	for _, fully := range []bool{true, false} {
-		name := "read_only_only"
-		if fully {
-			name = "on_on"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		fully, stopped bool
+	}{{"on_on", true, false}, {"read_only_only", false, false}, {"replication_stopped", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
 			r, peer := ownTxRig(t, mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true})
-			if fully {
+			if tc.fully {
 				execAll(t, r.rdb, "SET PERSIST super_read_only = ON")
 			}
+			if tc.stopped {
+				execAll(t, r.rdb, "STOP REPLICA")
+			}
+			own := r.replicaServerID + ":1"
 			peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true,
 				GTIDExecuted: gtidExecuted(t, r.mdb) + "," + foreignUUID + ":1"})
 			flags, marker, repl := readFlags(t, r.replica), pinFile(t, r.dir, mysql.PromotingFile), replState(t, r.rdb)
@@ -509,11 +561,16 @@ func TestPromoteOwnTransactionsBehindOldMasterRefusesUntouched(t *testing.T) {
 			if d.OK {
 				t.Fatal("promote succeeded; want refused")
 			}
-			for _, part := range []string{"belum menerapkan semua transaksi", foreignUUID + ":1", "tidak ada yang diubah",
-				"Ulangi", "administrator MySQL", "Jangan buka kunci master lama"} {
-				if !strings.Contains(d.Error, part) {
-					t.Errorf("refusal %q does not hold %q", d.Error, part)
-				}
+			want := "server ini memuat transaksi yang tidak ada di master lama " + r.source + " (" + own + ") dan belum menerapkan " +
+				"semua transaksi master lama itu (kurang: " + foreignUUID + ":1); promote ditolak dan tidak ada yang diubah di server " +
+				"ini. Kunci master lama untuk promote ke server ini tidak dibuka dengan sendirinya selama server ini memuat transaksi " +
+				"itu. Jangan kunci, buka kunci, atau jalankan replikasi di kedua server dengan tangan; hubungi administrator MySQL " +
+				"untuk mencocokkan data kedua server"
+			if d.Error != want {
+				t.Errorf("refusal\n%q\nwant\n%q", d.Error, want)
+			}
+			if strings.Contains(d.Error, "Ulangi") {
+				t.Errorf("refusal names Ulangi: %s", d.Error)
 			}
 			if got := readFlags(t, r.replica); got != flags {
 				t.Errorf("flags %s, before %s", got, flags)
@@ -589,51 +646,15 @@ func TestPromotePlannedAppsLockedOldMasterUnreadable(t *testing.T) {
 	}
 }
 
-// TestPromoteOwnBehindTextWithReplicationStopped (M-B): the refusal
-// of a server that holds its own transactions and is behind the old master
-// is true whether replication runs or not: it does not promise that
-// replication is catching up, says what to do in each case, and nothing is
-// changed.
-func TestPromoteOwnBehindTextWithReplicationStopped(t *testing.T) {
-	r, peer := ownTxRig(t, mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true})
-	execAll(t, r.rdb, "SET PERSIST super_read_only = ON", "STOP REPLICA")
-	peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true,
-		GTIDExecuted: gtidExecuted(t, r.mdb) + "," + foreignUUID + ":1"})
-	flags, marker, repl := readFlags(t, r.replica), pinFile(t, r.dir, mysql.PromotingFile), replState(t, r.rdb)
-	if repl != "receiver OFF, applier OFF" {
-		t.Fatalf("replication before the run: %s; want it stopped", repl)
-	}
-	d := r.runExpired()
-	if d.OK {
-		t.Fatal("promote succeeded; want refused")
-	}
-	for _, part := range []string{"belum menerapkan semua transaksi", foreignUUID + ":1", "tidak ada yang diubah",
-		"Bila replikasi di server ini masih berjalan, tekan \"Ulangi\" lagi beberapa menit lagi",
-		"bila replikasi sudah berhenti, atau pesan ini tetap muncul, hubungi administrator MySQL", "Jangan buka kunci master lama"} {
-		if !strings.Contains(d.Error, part) {
-			t.Errorf("refusal %q does not hold %q", d.Error, part)
-		}
-	}
-	if strings.Contains(d.Error, "mungkin masih menyusul") {
-		t.Errorf("refusal promises a catch-up while replication is stopped: %s", d.Error)
-	}
-	if got := readFlags(t, r.replica); got != flags {
-		t.Errorf("flags %s, before %s", got, flags)
-	}
-	if got := pinFile(t, r.dir, mysql.PromotingFile); got != marker {
-		t.Errorf("marker %q, before %q", got, marker)
-	}
-	if got := replState(t, r.rdb); got != repl {
-		t.Errorf("replication %s, before %s", got, repl)
-	}
-}
-
 // TestPromoteRerunFromHoldWithOldMasterUnreadable: when a cancelled run
 // cannot read the old master and this server carries its own server_uuid
 // in gtid_executed (as a former master rebuilt as a replica does),
-// replication is not started again and the marker stays. From that state
-// (both flags ON, the marker kept, the receiver stopped) mysql.promote run
-// again finishes in both modes: an emergency run with the old master still
+// replication is not started again and the marker stays. The text says
+// what could not be confirmed and names the exit that works, the
+// administrator; it claims no difference between the two servers and
+// names no panel button, in either mode. From that state (both flags ON,
+// the marker kept, the receiver stopped) mysql.promote run again finishes
+// in both modes on the agent: an emergency run with the old master still
 // down, a planned run once the old master reads locked again.
 func TestPromoteRerunFromHoldWithOldMasterUnreadable(t *testing.T) {
 	locked := mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true}
@@ -643,9 +664,18 @@ func TestPromoteRerunFromHoldWithOldMasterUnreadable(t *testing.T) {
 		if d.OK {
 			t.Fatal("promote succeeded; want it cancelled with replication not started")
 		}
-		for _, part := range []string{"replikasi tidak dijalankan kembali", "catatan promote dibiarkan"} {
-			if !strings.Contains(d.Error, part) {
-				t.Errorf("hold text %q does not hold %q", d.Error, part)
+		want := "master lama " + r.source + " tidak bisa dibaca, jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi " +
+			"yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, " + r.replicaServerID +
+			"). Promote dibatalkan; replikasi tidak dijalankan kembali dan catatan promote dibiarkan. Jangan jalankan replikasi " +
+			"kembali sendiri; hubungi administrator MySQL, yang memeriksa hal itu begitu master lama bisa dibaca"
+		// The cancel's cause follows in brackets.
+		if !strings.HasPrefix(d.Error, want+" (") {
+			t.Errorf("hold text\n%q\nwant it to start with\n%q", d.Error, want)
+		}
+		for _, part := range []string{"Ulangi", "tulisan yang berbeda", "mungkin masih menerima tulis", "mulai promote darurat baru",
+			"server ini memuat transaksi yang tidak ada di master lama"} {
+			if strings.Contains(d.Error, part) {
+				t.Errorf("hold text %q holds %q", d.Error, part)
 			}
 		}
 		wantFlags(t, r.replica, "after the hold", bothOn)
