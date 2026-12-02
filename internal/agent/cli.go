@@ -44,7 +44,6 @@ const usage = `Penggunaan:
                                                          setelah berhasil)
   dbpanel agent set-role {master|replica|quarantined|unassigned} [--ya] [--dir DIR]
                                                          ubah peran yang dipin; --ya: tanpa pertanyaan
-                                                         pada server yang dikarantina (quarantined)
   dbpanel agent set-source HOST:PORT [--dir DIR]         ubah sumber replikasi yang dipin
   dbpanel agent lock-master [--dir DIR]                  kunci master (super_read_only, juga
                                                          setelah restart) tanpa kandidat promosi
@@ -356,12 +355,97 @@ const (
 	setRoleNextUnassigned = "Langkah berikutnya: bila server ini sudah dihapus dari panel, tambahkan lagi lewat Tambah server, lalu jalankan Siapkan master atau Buat replika. Perhatian: server ini tidak lagi dikarantina; agent tidak lagi menjaga MySQL-nya tetap baca-saja (read-only)."
 )
 
+// Texts of the set-role question before a change that can stop a master or
+// open a replicating server (R-187).
+const (
+	// setRoleThisServer is C1: the kernel host name, the role now, the
+	// new role.
+	setRoleThisServer = "Server ini: %s. Peran sekarang: %s. Peran baru: %s."
+	// setRoleToQuarantined is C2: any role but quarantined to quarantined.
+	setRoleToQuarantined = "Setelah perintah ini: dalam beberapa detik agent membuat MySQL server ini baca-saja (read-only) dan memasang kunci start; aplikasi tidak bisa menulis ke server ini, juga sesudah MySQL di-restart. Jalankan hanya di master lama, sesudah server lain menjadi master. Untuk membatalkan: sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master."
+	// setRoleMasterToReplica is C3.
+	setRoleMasterToReplica = "Setelah perintah ini: server ini tidak lagi dijaga sebagai master. Panel boleh membuang datanya dan menyalin ulang dari server lain tanpa persetujuan di server ini."
+	// setRoleMasterToUnassigned is C4.
+	setRoleMasterToUnassigned = "Setelah perintah ini: server ini tanpa peran. Panel boleh menyiapkannya ulang, termasuk membuang semua datanya, tanpa persetujuan di server ini."
+	// setRoleToMaster is C5: replica to master, and unassigned to master
+	// when MySQL may still follow another master.
+	setRoleToMaster = "Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Perintah ini tidak menghentikan replikasi: bila server ini masih mengikuti master lain, Anda akan punya dua server yang bisa ditulis."
+	// setRoleQuarantinedDone is C6, printed in place of "peran diperbarui;
+	// …" once set-role quarantined succeeded.
+	setRoleQuarantinedDone = "Peran diperbarui. Dalam beberapa detik agent membuat MySQL server ini baca-saja dan memasang kunci start."
+	// setRoleYaHelp is C8, the help text of --ya.
+	setRoleYaHelp = "tanpa pertanyaan"
+	// setRoleUnknownHost stands for the host name in C1 when the kernel
+	// does not give one (not in the spec).
+	setRoleUnknownHost = "(nama host tidak diketahui)"
+)
+
+// setRoleMySQLWait bounds set-role's read of this server's MySQL (login and
+// query): a MySQL that is down or hung neither holds the command up nor
+// raises the question.
+const setRoleMySQLWait = 5 * time.Second
+
+// setRoleQuestion is what changing the pinned role from was to role does
+// that root must agree to (C2 to C5), and whether set-role asks at all.
+// mysqlFollows is whether this server's MySQL answered and has a
+// replication channel or both read-only flags persisted ON; it matters
+// only from unassigned to master. Leaving quarantined is asked elsewhere
+// (the existing question).
+func setRoleQuestion(was, role string, mysqlFollows bool) (consequence string, ask bool) {
+	switch {
+	case role == "quarantined" && was != "quarantined":
+		return setRoleToQuarantined, true
+	case was == "master" && role == "replica":
+		return setRoleMasterToReplica, true
+	case was == "master" && role == "unassigned":
+		return setRoleMasterToUnassigned, true
+	case was == "replica" && role == "master":
+		return setRoleToMaster, true
+	case was == "unassigned" && role == "master" && mysqlFollows:
+		return setRoleToMaster, true
+	}
+	return "", false
+}
+
+// cliMySQLFollows reports whether the agent's MySQL in dir answers within
+// setRoleMySQLWait and has a replication channel or both read-only flags
+// persisted ON (mysql.FollowsOrLocked). Any failure, a MySQL that is down
+// included, is false.
+func cliMySQLFollows(dir string) bool {
+	h, err := cliMySQLHost(dir)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), setRoleMySQLWait)
+	defer cancel()
+	db, err := h.Open(ctx)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	follows, err := mysql.FollowsOrLocked(ctx, db)
+	return err == nil && follows
+}
+
+// askSetRole shows C1, the consequence and the question, and reports
+// whether root typed "ya".
+func askSetRole(in io.Reader, stdout io.Writer, was, role, consequence string) bool {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = setRoleUnknownHost
+	}
+	fmt.Fprintf(stdout, setRoleThisServer+"\n", host, was, role)
+	fmt.Fprint(stdout, consequence+"\n\n"+setRoleAsk)
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	return strings.TrimSpace(line) == "ya"
+}
+
 // parseSetRoleArgs parses "[--dir DIR] [--ya] ROLE [--dir DIR] [--ya]":
 // exactly one role, the flags before or after it.
 func parseSetRoleArgs(args []string, stderr io.Writer) (dir, role string, yes, ok bool) {
 	fs := newFlagSet("agent set-role", stderr)
 	d := fs.String("dir", config.DefaultDir, "direktori konfigurasi agent")
-	y := fs.Bool("ya", false, "tanpa pertanyaan pada server yang dikarantina")
+	y := fs.Bool("ya", false, setRoleYaHelp)
 	if err := fs.Parse(args); err != nil {
 		return "", "", false, false
 	}
@@ -422,6 +506,22 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 			fmt.Fprintln(stderr, setRoleChanged)
 			return 1
 		}
+	} else if readErr == nil && !yes {
+		// R-187: ask before a change that can stop a master or open a
+		// server that may still replicate. This server's MySQL is read
+		// only for unassigned to master.
+		follows := was == "unassigned" && role == "master" && cliMySQLFollows(dir)
+		if consequence, ask := setRoleQuestion(was, role, follows); ask {
+			if !askSetRole(in, stdout, was, role, consequence) {
+				fmt.Fprintln(stdout, setRoleCancelled)
+				return 1
+			}
+			// The role may have changed while root read the screen.
+			if now, err := p.RoleErr(); err != nil || now != was {
+				fmt.Fprintln(stderr, setRoleChanged)
+				return 1
+			}
+		}
 	}
 	// A master never keeps a quarantine's start lock: it goes first, and
 	// the role stays as it was when it cannot.
@@ -440,7 +540,11 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 		}
 		return 1
 	}
-	fmt.Fprintln(stdout, "peran "+pinsUpdated)
+	if role == "quarantined" {
+		fmt.Fprintln(stdout, setRoleQuarantinedDone)
+	} else {
+		fmt.Fprintln(stdout, "peran "+pinsUpdated)
+	}
 	switch {
 	case role == "master":
 		fmt.Fprintln(stdout, setRoleNextMaster)

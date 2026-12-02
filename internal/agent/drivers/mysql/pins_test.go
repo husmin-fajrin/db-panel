@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -195,14 +196,14 @@ var replUserRefused = []pinCase{
 
 // TestMasterRefusesDestructiveCommands: on a server pinned as master every
 // command of the spec's master row is refused before MySQL is touched (the
-// driver has none), naming the role, the command and the CLI; the others
+// driver has none), naming the role and the command (A1); the others
 // get past the pins.
 func TestMasterRefusesDestructiveCommands(t *testing.T) {
 	dir := pinDir(t, "master", "")
 	r := newPinRig(t, nil, dir)
 	for _, c := range masterRefused {
 		wantRefused(t, c.cmd, r.dispatch(c.cmd, c.params),
-			"server ini dipin sebagai master", "perintah "+c.cmd+" ditolak", "sudo dbpanel agent set-role <peran>")
+			"server ini dipin sebagai master", "perintah "+c.cmd+" ditolak", "Jangan ubah peran server ini")
 	}
 	for _, c := range append(replicaRefused, pinCase{"mysql.configure", proto.ConfigureParams{Role: "master"}},
 		pinCase{"mysql.stopReplica", nil},
@@ -562,7 +563,7 @@ func TestReleaseRoleKeepsSourcePin(t *testing.T) {
 func TestReleaseRoleRefusedOnMaster(t *testing.T) {
 	dir := pinDir(t, "master", "10.0.0.1:3306")
 	wantRefused(t, "releaseRole", newPinRig(t, nil, dir).dispatch("mysql.releaseRole", nil),
-		"server ini dipin sebagai master", "sudo dbpanel agent set-role")
+		"server ini dipin sebagai master", "Jangan ubah peran server ini")
 	p, err := mysql.LoadPins(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -1298,4 +1299,48 @@ func TestUnsourcedQuarantineRefusesLeftoverAndSalvage(t *testing.T) {
 	}
 	wantPastPins(t, "leftover with a source pin", r.dispatch("mysql.leftover", leftover))
 	wantPastPins(t, "salvage with a source pin", r.dispatch("mysql.salvage", salvage))
+}
+
+// textA1 is the refusal on a server pinned master (text A1 of the 5b-3
+// spec), with the command's name.
+const textA1 = "server ini dipin sebagai master; perintah %s ditolak karena bisa membuang atau menimpa data master. Jangan ubah peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini."
+
+// TestRoleRefusalOnMasterIsA1 (R-187): a master refuses with A1, which
+// names the command and no longer reads like a hint to run set-role; a
+// replica and a quarantined server keep their refusal.
+func TestRoleRefusalOnMasterIsA1(t *testing.T) {
+	r := newPinRig(t, nil, pinDir(t, "master", ""))
+	for _, c := range masterRefused {
+		resp := r.dispatch(c.cmd, c.params)
+		wantRefused(t, c.cmd, resp)
+		if resp.Error == nil {
+			continue
+		}
+		if want := fmt.Sprintf(textA1, c.cmd); resp.Error.Message != want {
+			t.Errorf("%s on a master = %q, want A1 %q", c.cmd, resp.Error.Message, want)
+		}
+		if strings.Contains(resp.Error.Message, "set-role") {
+			t.Errorf("%s on a master names set-role: %q", c.cmd, resp.Error.Message)
+		}
+	}
+	if resp := newPinRig(t, nil, pinDir(t, "master", "10.0.0.1:3306")).dispatch("mysql.releaseRole", nil); resp.Error == nil ||
+		resp.Error.Message != fmt.Sprintf(textA1, "mysql.releaseRole") {
+		t.Errorf("releaseRole on a master = %+v, want A1", resp)
+	}
+
+	const old = "server ini dipin sebagai %s; perintah %s ditolak. Untuk mengubah peran jalankan di server ini: sudo dbpanel agent set-role <peran>"
+	const src = "10.0.0.1:3306"
+	qdir := pinDir(t, "quarantined", src)
+	approveRebuild(t, qdir, src)
+	for _, s := range []struct {
+		role string
+		r    *pinRig
+	}{{"replica", newPinRig(t, nil, pinDir(t, "replica", ""))}, {"quarantined", newPinRig(t, nil, qdir)}} {
+		c := replicaRefused[0]
+		resp := s.r.dispatch(c.cmd, c.params)
+		wantRefused(t, c.cmd, resp)
+		if want := fmt.Sprintf(old, s.role, c.cmd); resp.Error != nil && resp.Error.Message != want {
+			t.Errorf("%s on a %s = %q, want %q", c.cmd, s.role, resp.Error.Message, want)
+		}
+	}
 }

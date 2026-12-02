@@ -176,11 +176,22 @@ func quarantineReleaseRefusal() error {
 		"set-role master bila server ini akan menjadi master lagi)"}}
 }
 
+// roleRefusal is cmd refused by the role pin. On a master it is A1: it
+// warns instead of reading like a hint to change the role (R-187); the
+// panel does not parse it.
 func roleRefusal(role, cmd string) error {
+	if role == roleMaster {
+		return &pinError{kind: ErrRolePinned, pe: &commands.ParamError{Msg: fmt.Sprintf(masterRefusalText, cmd)}}
+	}
 	return &pinError{kind: ErrRolePinned, pe: &commands.ParamError{Msg: fmt.Sprintf(
 		"server ini dipin sebagai %s; perintah %s ditolak. Untuk mengubah peran jalankan di server ini: sudo dbpanel agent set-role <peran>",
 		role, cmd)}}
 }
+
+// masterRefusalText is A1, the refusal on a server pinned master, with the
+// command's name.
+const masterRefusalText = "server ini dipin sebagai master; perintah %s ditolak karena bisa membuang atau menimpa data master. " +
+	"Jangan ubah peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini."
 
 // sourceClaimRefusal is a claim of asked while pinned is the source: two
 // first-time commands with different sources raced.

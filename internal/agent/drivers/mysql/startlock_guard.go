@@ -253,6 +253,21 @@ func persistedReadOnlyOn(ctx context.Context, db *sql.DB) (bool, error) {
 	return on["read_only"] && on["super_read_only"], nil
 }
 
+// FollowsOrLocked reports whether the MySQL behind db has a replication
+// channel configured (a row in SHOW REPLICA STATUS) or holds read_only and
+// super_read_only persisted ON: a server that may still follow another
+// master. set-role asks before it pins such a server master (R-187).
+func FollowsOrLocked(ctx context.Context, db *sql.DB) (bool, error) {
+	st, err := replicaStatus(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	if st != nil {
+		return true, nil
+	}
+	return persistedReadOnlyOn(ctx, db)
+}
+
 // keepStartLock writes the start lock again when its line or file is
 // missing, or the file's content changed, no sooner than startLockNextTry
 // after a failure, and keeps its state for the health reports. The caller

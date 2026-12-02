@@ -265,8 +265,8 @@ func TestCLISetRoleAndSetSource(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(dir, mysql.RoleFile)); err != nil || fi.Mode().Perm() != 0o644 {
 		t.Errorf("role file: %v, %v; want mode 0644", fi, err)
 	}
-	// --dir may come first too.
-	if code, _, errOut := run("set-role", "--dir", dir, "replica"); code != 0 || read(mysql.RoleFile) != "replica\n" {
+	// --dir may come first too (master to replica asks: --ya).
+	if code, _, errOut := run("set-role", "--dir", dir, "--ya", "replica"); code != 0 || read(mysql.RoleFile) != "replica\n" {
 		t.Fatalf("set-role --dir DIR replica = %d, %q; role %q", code, errOut, read(mysql.RoleFile))
 	}
 
@@ -548,7 +548,7 @@ func TestCLILockUnlockMaster(t *testing.T) {
 	// Only a master (or a server under a lock-master lock) is unlocked.
 	for _, role := range []string{"replica", "quarantined", ""} {
 		if role != "" {
-			if code, _, errOut := run("set-role", role, "--dir", dir); code != 0 {
+			if code, _, errOut := run("set-role", role, "--ya", "--dir", dir); code != 0 {
 				t.Fatalf("set-role %s = %d, %q", role, code, errOut)
 			}
 		}
@@ -579,13 +579,13 @@ func TestCLILockUnlockMaster(t *testing.T) {
 	if _, sro := vars(); sro != "1" {
 		t.Errorf("refused unlock on a locked replica: super_read_only %s, want 1", sro)
 	}
-	if code, _, errOut := run("set-role", "master", "--dir", dir); code != 0 {
+	if code, _, errOut := run("set-role", "master", "--ya", "--dir", dir); code != 0 {
 		t.Fatalf("set-role master = %d, %q", code, errOut)
 	}
 	if code, _, errOut := run("unlock-master", "--dir", dir); code != 0 {
 		t.Fatalf("unlock-master on master = %d, %q", code, errOut)
 	}
-	if code, _, errOut := run("set-role", "unassigned", "--dir", dir); code != 0 {
+	if code, _, errOut := run("set-role", "unassigned", "--ya", "--dir", dir); code != 0 {
 		t.Fatalf("set-role unassigned = %d, %q", code, errOut)
 	}
 
@@ -971,7 +971,7 @@ type startLockRig struct {
 func newStartLockRig(t *testing.T) *startLockRig {
 	t.Helper()
 	r := &startLockRig{t: t, inst: testmysql.Start(t, testmysql.Options{}), dir: t.TempDir()}
-	if code, _, errOut := runCLI("set-role", "quarantined", "--dir", r.dir); code != 0 {
+	if code, _, errOut := runCLI("set-role", "quarantined", "--ya", "--dir", r.dir); code != 0 {
 		t.Fatalf("set-role quarantined = %d, %q", code, errOut)
 	}
 	r.d = &mysql.Driver{Host: r.inst.Host(), PinDir: r.dir, SeenPath: filepath.Join(t.TempDir(), "seen"),
@@ -1825,7 +1825,8 @@ func TestCLIApproveRollsBack(t *testing.T) {
 }
 
 // TestSetRoleOnQuarantinedAsks: leaving quarantine shows what the operator
-// gives up and asks for "ya"; --ya skips the question; other roles never ask.
+// gives up and asks for "ya"; --ya skips the question; a replica gets the
+// R-187 question instead.
 func TestSetRoleOnQuarantinedAsks(t *testing.T) {
 	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return noMysqldHost(t.TempDir()), nil })
 	role := func(dir string) string {
@@ -1891,11 +1892,13 @@ func TestSetRoleOnQuarantinedAsks(t *testing.T) {
 			t.Errorf("code %d, out %q, err %q, role %q", code, out, errOut, role(dir))
 		}
 	})
-	t.Run("replica pin does not ask", func(t *testing.T) {
+	// A replica asks too, but the new question (C5), not this one
+	// (TestSetRoleAsks).
+	t.Run("replica pin asks C5", func(t *testing.T) {
 		dir := t.TempDir()
 		writePinFiles(t, dir, map[string]string{mysql.RoleFile: "replica\n", mysql.SourceFile: "10.0.0.1:3306\n"})
 		code, out, errOut := runSetRole("", "set-role", "master", "--dir", dir)
-		if code != 0 || strings.Contains(out, "Ketik ya") || role(dir) != "master" {
+		if code != 1 || !strings.Contains(out, textC5) || strings.Contains(out, "dikarantina") || role(dir) != "replica" {
 			t.Errorf("code %d, out %q, err %q, role %q", code, out, errOut, role(dir))
 		}
 	})
@@ -2110,5 +2113,291 @@ func TestSetRoleMasterLockGoneRoleKept(t *testing.T) {
 	}
 	if line, file := r.lineAndFile(); line || file {
 		t.Errorf("start lock: line=%v file=%v; want released", line, file)
+	}
+}
+
+// Texts of the set-role question (spec 5b-3, C1 to C6).
+const (
+	textC1        = "Server ini: %s. Peran sekarang: %s. Peran baru: %s."
+	textC2        = "Setelah perintah ini: dalam beberapa detik agent membuat MySQL server ini baca-saja (read-only) dan memasang kunci start; aplikasi tidak bisa menulis ke server ini, juga sesudah MySQL di-restart. Jalankan hanya di master lama, sesudah server lain menjadi master. Untuk membatalkan: sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master."
+	textC3        = "Setelah perintah ini: server ini tidak lagi dijaga sebagai master. Panel boleh membuang datanya dan menyalin ulang dari server lain tanpa persetujuan di server ini."
+	textC4        = "Setelah perintah ini: server ini tanpa peran. Panel boleh menyiapkannya ulang, termasuk membuang semua datanya, tanpa persetujuan di server ini."
+	textC5        = "Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Perintah ini tidak menghentikan replikasi: bila server ini masih mengikuti master lain, Anda akan punya dua server yang bisa ditulis."
+	textC6        = "Peran diperbarui. Dalam beberapa detik agent membuat MySQL server ini baca-saja dan memasang kunci start."
+	askText       = "Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
+	cancelledText = "Dibatalkan; peran tidak diubah."
+)
+
+// roleDir is a new agent directory pinned with role (unassigned: no pins);
+// a replica or quarantined server follows 10.0.0.1:3306.
+func roleDir(t *testing.T, role string) string {
+	t.Helper()
+	dir := t.TempDir()
+	switch role {
+	case "unassigned":
+	case "master":
+		writePinFiles(t, dir, map[string]string{mysql.RoleFile: "master\n"})
+	default:
+		writePinFiles(t, dir, map[string]string{mysql.RoleFile: role + "\n", mysql.SourceFile: "10.0.0.1:3306\n"})
+	}
+	return dir
+}
+
+// pinnedRole is the role pinned in dir; unassigned when there is none.
+func pinnedRole(t *testing.T, dir string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, mysql.RoleFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return "unassigned"
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// stubNoMySQL makes the agent's MySQL unreachable for set-role (an
+// unassigned server's MySQL is then not asked) and stubs the start lock's
+// layout.
+func stubNoMySQL(t *testing.T) {
+	t.Helper()
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return noMysqldHost(t.TempDir()), nil })
+	old := cliMySQLHost
+	cliMySQLHost = func(string) (mysql.Host, error) { return nil, errors.New("tidak ada MySQL (test)") }
+	t.Cleanup(func() { cliMySQLHost = old })
+}
+
+// setRoleScreen is the exact stdout of a set-role question answered with
+// anything but ya.
+func setRoleScreen(t *testing.T, was, role, consequence string) string {
+	t.Helper()
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf(textC1, host, was, role) + "\n" + consequence + "\n\n" + askText + cancelledText + "\n"
+}
+
+// TestSetRoleAsks (R-187): set-role asks before it can stop a master or
+// open a replicating server; the role changes only on "ya" or with --ya.
+// Between replica and unassigned, and to the same role, it does not ask.
+func TestSetRoleAsks(t *testing.T) {
+	stubNoMySQL(t)
+	for _, c := range []struct {
+		was, role string
+		asks      bool
+	}{
+		{"master", "replica", true},
+		{"master", "unassigned", true},
+		{"master", "quarantined", true},
+		{"replica", "quarantined", true},
+		{"unassigned", "quarantined", true},
+		{"replica", "master", true},
+		{"replica", "unassigned", false},
+		{"unassigned", "replica", false},
+		{"master", "master", false},
+		{"quarantined", "quarantined", false},
+		// The MySQL of this server does not answer (stubNoMySQL).
+		{"unassigned", "master", false},
+	} {
+		for _, a := range []struct {
+			name, in string
+			yes      bool
+		}{{"ya", "ya\n", false}, {"tidak", "tidak\n", false}, {"no input", "", false}, {"--ya", "", true}} {
+			t.Run(c.was+"->"+c.role+"/"+a.name, func(t *testing.T) {
+				dir := roleDir(t, c.was)
+				args := []string{"set-role", c.role, "--dir", dir}
+				if a.yes {
+					args = append(args, "--ya")
+				}
+				code, out, errOut := runSetRole(a.in, args...)
+				asked := strings.Contains(out, askText)
+				if want := c.asks && !a.yes; asked != want {
+					t.Errorf("asked %v, want %v; stdout %q", asked, want, out)
+				}
+				changes := !c.asks || a.yes || a.in == "ya\n"
+				switch {
+				case changes && (code != 0 || pinnedRole(t, dir) != c.role):
+					t.Errorf("code %d, role %q; want 0 and %s (stdout %q, stderr %q)", code, pinnedRole(t, dir), c.role, out, errOut)
+				case !changes && (code != 1 || pinnedRole(t, dir) != c.was || !strings.HasSuffix(out, cancelledText+"\n")):
+					t.Errorf("code %d, role %q, stdout %q; want 1, %s unchanged and %q", code, pinnedRole(t, dir), out, c.was, cancelledText)
+				}
+			})
+		}
+	}
+}
+
+// TestSetRoleScreen: the question is C1 (kernel host name, role now, new
+// role), then the consequence (C2 to C5), then the existing question.
+func TestSetRoleScreen(t *testing.T) {
+	stubNoMySQL(t)
+	for _, c := range []struct{ was, role, consequence string }{
+		{"master", "replica", textC3},
+		{"master", "unassigned", textC4},
+		{"master", "quarantined", textC2},
+		{"replica", "quarantined", textC2},
+		{"unassigned", "quarantined", textC2},
+		{"replica", "master", textC5},
+	} {
+		dir := roleDir(t, c.was)
+		code, out, errOut := runSetRole("tidak\n", "set-role", c.role, "--dir", dir)
+		if want := setRoleScreen(t, c.was, c.role, c.consequence); code != 1 || out != want || errOut != "" {
+			t.Errorf("%s -> %s = %d, stdout %q, stderr %q; want 1 and stdout %q", c.was, c.role, code, out, errOut, want)
+		}
+	}
+}
+
+// TestSetRoleUnassignedToMaster (real mysqld): from unassigned to master
+// set-role asks with C5 only when this server's MySQL answers and has a
+// replication channel or holds both read-only flags persisted ON; a plain
+// new master, or a MySQL that is down, sees no question.
+func TestSetRoleUnassignedToMaster(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return noMysqldHost(t.TempDir()), nil })
+	old := cliMySQLHost
+	cliMySQLHost = func(string) (mysql.Host, error) { return inst.Host(), nil }
+	t.Cleanup(func() { cliMySQLHost = old })
+	db, err := sql.Open("mysql", inst.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	exec := func(stmts ...string) {
+		t.Helper()
+		for _, s := range stmts {
+			if _, err := db.Exec(s); err != nil {
+				t.Fatalf("%s: %v", s, err)
+			}
+		}
+	}
+	asks := func(what string) {
+		t.Helper()
+		dir := roleDir(t, "unassigned")
+		code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+		if want := setRoleScreen(t, "unassigned", "master", textC5); code != 1 || out != want || pinnedRole(t, dir) != "unassigned" {
+			t.Errorf("%s: code %d, stdout %q, stderr %q, role %q; want 1, stdout %q, unassigned", what, code, out, errOut, pinnedRole(t, dir), want)
+		}
+		code, _, errOut = runSetRole("ya\n", "set-role", "master", "--dir", dir)
+		if code != 0 || pinnedRole(t, dir) != "master" {
+			t.Errorf("%s, ya: code %d, stderr %q, role %q", what, code, errOut, pinnedRole(t, dir))
+		}
+	}
+	doesNotAsk := func(what string) {
+		t.Helper()
+		dir := roleDir(t, "unassigned")
+		start := time.Now()
+		code, out, errOut := runSetRole("", "set-role", "master", "--dir", dir)
+		if code != 0 || strings.Contains(out, askText) || pinnedRole(t, dir) != "master" {
+			t.Errorf("%s: code %d, stdout %q, stderr %q, role %q; want 0, no question, master", what, code, out, errOut, pinnedRole(t, dir))
+		}
+		if d := time.Since(start); d > 10*time.Second {
+			t.Errorf("%s: set-role took %v", what, d)
+		}
+	}
+
+	doesNotAsk("plain master")
+
+	exec("CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_repl'")
+	asks("replication channel")
+	exec("RESET REPLICA ALL")
+	doesNotAsk("channel removed")
+
+	exec("SET PERSIST read_only = ON")
+	doesNotAsk("only read_only persisted ON")
+	exec("SET PERSIST super_read_only = ON")
+	asks("both flags persisted ON")
+	exec("SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
+	doesNotAsk("both flags persisted OFF")
+
+	// A MySQL that would raise the question, stopped: no question.
+	exec("CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_repl'")
+	inst.Stop(t)
+	doesNotAsk("MySQL stopped")
+}
+
+// TestSetRoleQuarantinedPrintsC6: a successful set-role quarantined
+// prints C6 in place of "peran diperbarui; …".
+func TestSetRoleQuarantinedPrintsC6(t *testing.T) {
+	stubNoMySQL(t)
+	for _, c := range []struct {
+		was, in string
+		args    []string
+	}{{"replica", "ya\n", nil}, {"master", "", []string{"--ya"}}, {"quarantined", "", nil}} {
+		dir := roleDir(t, c.was)
+		code, out, errOut := runSetRole(c.in, append([]string{"set-role", "quarantined", "--dir", dir}, c.args...)...)
+		if code != 0 || !strings.HasSuffix(out, textC6+"\n") || strings.Contains(out, "peran diperbarui") || pinnedRole(t, dir) != "quarantined" {
+			t.Errorf("%s -> quarantined = %d, stdout %q, stderr %q, role %q", c.was, code, out, errOut, pinnedRole(t, dir))
+		}
+	}
+	// Other roles keep their line.
+	dir := roleDir(t, "replica")
+	if code, out, _ := runSetRole("", "set-role", "unassigned", "--dir", dir); code != 0 || !strings.Contains(out, "peran "+pinsUpdated) || strings.Contains(out, textC6) {
+		t.Errorf("replica -> unassigned = %d, %q", code, out)
+	}
+}
+
+// TestSetRoleChangedDuringQuestion: when the pinned role changes while
+// root reads the new question, "ya" changes nothing.
+func TestSetRoleChangedDuringQuestion(t *testing.T) {
+	stubNoMySQL(t)
+	for _, c := range []struct{ was, role, meanwhile string }{
+		{"master", "replica", "quarantined"},
+		{"replica", "master", "unassigned"},
+		{"master", "unassigned", "replica"},
+	} {
+		dir := roleDir(t, c.was)
+		in := &hookReader{r: strings.NewReader("ya\n"), f: func() {
+			if c.meanwhile == "unassigned" {
+				if err := os.Remove(filepath.Join(dir, mysql.RoleFile)); err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			if err := os.WriteFile(filepath.Join(dir, mysql.RoleFile), []byte(c.meanwhile+"\n"), 0o644); err != nil {
+				t.Error(err)
+			}
+		}}
+		var stdout, stderr bytes.Buffer
+		code := RunCLI([]string{"set-role", c.role, "--dir", dir}, in, &stdout, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), "Peran server ini berubah selama Anda membaca; jalankan perintah ini lagi.") ||
+			pinnedRole(t, dir) != c.meanwhile {
+			t.Errorf("%s -> %s, changed to %s meanwhile: code %d, stderr %q, role %q", c.was, c.role, c.meanwhile, code, stderr.String(), pinnedRole(t, dir))
+		}
+	}
+}
+
+// TestSetRoleUnreadablePinsKeepOldBranch: pins that cannot be read keep
+// the question they had (possibly quarantined), not the new one; to
+// quarantined they ask nothing, as before.
+func TestSetRoleUnreadablePinsKeepOldBranch(t *testing.T) {
+	stubNoMySQL(t)
+	unreadable := func() string {
+		dir := t.TempDir()
+		writePinFiles(t, dir, map[string]string{mysql.RoleFile: "master\n", mysql.SourceFile: "garbage\n"})
+		return dir
+	}
+	for _, role := range []string{"master", "replica", "unassigned"} {
+		dir := unreadable()
+		code, out, _ := runSetRole("tidak\n", "set-role", role, "--dir", dir)
+		if code != 1 || !strings.HasPrefix(out, "Pin server ini tidak bisa dibaca (") || strings.Contains(out, "Server ini: ") ||
+			strings.Count(out, askText) != 1 || !strings.HasSuffix(out, cancelledText+"\n") {
+			t.Errorf("unreadable -> %s = %d, stdout %q", role, code, out)
+		}
+	}
+	dir := unreadable()
+	if code, out, errOut := runSetRole("", "set-role", "quarantined", "--dir", dir); code != 0 || strings.Contains(out, askText) || pinnedRole(t, dir) != "quarantined" {
+		t.Errorf("unreadable -> quarantined = %d, stdout %q, stderr %q, role %q", code, out, errOut, pinnedRole(t, dir))
+	}
+}
+
+// TestSetRoleYaHelpIsC8: the help text of set-role's --ya is C8, with
+// no restriction to quarantined servers.
+func TestSetRoleYaHelpIsC8(t *testing.T) {
+	_, _, errOut := runSetRole("", "set-role", "-h")
+	line := "  dbpanel agent set-role {master|replica|quarantined|unassigned} [--ya] [--dir DIR]\n" +
+		strings.Repeat(" ", 57) + "ubah peran yang dipin; --ya: tanpa pertanyaan\n" +
+		"  dbpanel agent set-source "
+	if !strings.Contains(errOut, line) {
+		t.Errorf("set-role -h = %q; want --ya described as C8:\n%s", errOut, line)
 	}
 }
