@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
@@ -157,7 +158,7 @@ func TestUnlockCandidateFlagCombinations(t *testing.T) {
 	const readAt = "10.9.9.10:3306"
 	const oldText = "kandidat " + guardCandidateKey + " bisa ditulis (%s) dan mungkin sudah menjadi master; kunci tidak dibuka"
 	for _, c := range flagCombos {
-		err := mysql.UnlockCandidateRefusal(guardCandidateKey, readAt, peerIn(c, "u"))
+		err := mysql.UnlockCandidateRefusal(guardCandidateKey, readAt, peerIn(c, "u"), time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC))
 		var pe *commands.ParamError
 		errors.As(err, &pe)
 		switch c.name {
@@ -175,13 +176,17 @@ func TestUnlockCandidateFlagCombinations(t *testing.T) {
 			}
 		default:
 			wantParamError(t, c.name, err, guardCandidateKey, readAt, appsOnlyFlagsText, "aplikasi biasa tidak bisa menulis",
-				"SUPER atau CONNECTION_ADMIN bisa", "Kunci kembali", "kunci tidak dibuka", "ulangi promote")
+				"SUPER atau CONNECTION_ADMIN bisa", "Kunci kembali", "kunci tidak dibuka", "Buka kunci promote",
+				"tenggat kunci (2026-11-06T12:00:00Z)")
+			if pe != nil && strings.Contains(pe.Msg, "ulangi promote") {
+				t.Errorf("%s: %q names a retry of the promote", c.name, pe.Msg)
+			}
 			if pe != nil && strings.Contains(pe.Msg, "mungkin sudah menjadi master") {
 				t.Errorf("%s: %q calls the candidate a possible master", c.name, pe.Msg)
 			}
 		}
 	}
-	wantParamError(t, "unreachable", mysql.UnlockCandidateRefusal(guardCandidateKey, readAt, mysql.PeerState{Err: "x"}), "tidak bisa dibaca")
+	wantParamError(t, "unreachable", mysql.UnlockCandidateRefusal(guardCandidateKey, readAt, mysql.PeerState{Err: "x"}, time.Time{}), "tidak bisa dibaca")
 }
 
 // lockedPeerRefusals are the places that need a peer locked for every

@@ -273,6 +273,69 @@ func TestGuardOpensAfterAppsLockedCandidateIsLockedAgain(t *testing.T) {
 	})
 }
 
+// TestUnlockRefusalsSayWhenMasterOpensItself: mysql.unlockPromote's
+// refusals for a candidate, or a listed replica, locked for applications
+// only, in the state that reaches them: the panel's "Buka kunci promote"
+// after a failed planned promote, usually before the lock's deadline (the
+// refusals do not read the clock). They name that button, and say
+// that the master's agent opens the lock by itself only after the lock's
+// deadline, and only if it was not restarted since the lock was set: the
+// guard does nothing before the deadline, and keeps the lock for good after
+// a restart. Neither names a retry of the promote.
+func TestUnlockRefusalsSayWhenMasterOpensItself(t *testing.T) {
+	appsLocked := mysql.PeerState{Reachable: true, ReadOnly: true}
+	unlock := func(r *lockRig) proto.Response {
+		return r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate})
+	}
+	const relock = `"Kunci kembali" di halaman replikanya (bila server itu sedang memuat data, tunggu sampai selesai)`
+	const bySelf = "Agent di server master ini membuka kuncinya sendiri hanya sesudah tenggat kunci (2026-11-06T12:00:00Z), " +
+		"dan hanya bila agent itu tidak dimulai ulang sejak kunci dipasang"
+	wantText := func(t *testing.T, what string, resp proto.Response, want string) {
+		t.Helper()
+		if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams {
+			t.Fatalf("%s = %+v, want refused", what, resp)
+		}
+		if resp.Error.Message != want {
+			t.Errorf("%s:\n%q\nwant\n%q", what, resp.Error.Message, want)
+		}
+	}
+
+	t.Run("candidate", func(t *testing.T) {
+		r := newLockRig(t, guardCandidateKey)
+		st := appsLocked
+		st.GTIDExecuted = r.uuid + ":1-3"
+		r.peer.set(st)
+		want := "kandidat " + guardCandidateKey + " (dibaca di " + guardCandidateKey + ") terkunci untuk aplikasi saja " +
+			"(read_only=ON, super_read_only=OFF): aplikasi biasa tidak bisa menulis ke sana, tetapi akun dengan hak SUPER atau " +
+			"CONNECTION_ADMIN bisa, jadi belum pasti masih replika; kunci penuh kandidat itu dulu dengan tombol " +
+			strings.ReplaceAll(relock, "server itu", "kandidat itu") + `; kunci tidak dibuka. Tekan "Buka kunci promote" lagi ` +
+			"sesudah kandidat itu terkunci penuh. " + bySelf
+		wantText(t, "unlock on an apps-locked candidate before the deadline", unlock(r), want)
+		r.wantLocked("after the refused unlock")
+	})
+
+	t.Run("listed replica", func(t *testing.T) {
+		r := newLockRig(t, guardCandidateKey)
+		const a = "10.9.9.7:3306"
+		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{a}}); err != nil {
+			t.Fatal(err)
+		}
+		r.peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true})
+		st := appsLocked
+		st.GTIDExecuted = r.uuid + ":1-3"
+		r.peer.setAt(a, st)
+		want := "replika " + a + " (terbaca saat kunci dipasang) terkunci untuk aplikasi saja (read_only=ON, " +
+			"super_read_only=OFF): aplikasi biasa tidak bisa menulis ke sana, tetapi akun dengan hak SUPER atau CONNECTION_ADMIN " +
+			"bisa, jadi belum pasti masih replika; kunci penuh replika itu dulu dengan tombol " +
+			strings.ReplaceAll(relock, "server itu", "replika itu") + "; bila server itu tidak punya halaman replika di panel " +
+			"(bukan replika yang dikelola panel), jalankan di server master ini: sudo dbpanel agent forget-replica 10.9.9.7 untuk " +
+			`mengeluarkannya dari daftar; kunci tidak dibuka. Tekan "Buka kunci promote" lagi sesudah replika itu terkunci ` +
+			"penuh. " + bySelf
+		wantText(t, "unlock with an apps-locked listed replica before the deadline", unlock(r), want)
+		r.wantLocked("after the refused unlock")
+	})
+}
+
 // foreignUUID is a server_uuid no rig server has.
 const foreignUUID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 

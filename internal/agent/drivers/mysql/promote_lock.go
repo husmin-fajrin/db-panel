@@ -594,7 +594,7 @@ func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred) er
 	at := dialAt(c, addr)
 	cst := readPeer(ctx, at, peerTimeout)
 	if !cst.Reachable || AppsWrite(cst.ReadOnly) {
-		return unlockCandidateRefusal(key, peerKey(at), cst)
+		return unlockCandidateRefusal(key, peerKey(at), cst, l.Deadline)
 	}
 	db, err := openAdmin(ctx, h)
 	if err != nil {
@@ -611,7 +611,7 @@ func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred) er
 	if own != "" {
 		return &commands.ParamError{Msg: unlockOwnText(key, peerKey(at), own)}
 	}
-	if err := unlockCandidateRefusal(key, peerKey(at), cst); err != nil {
+	if err := unlockCandidateRefusal(key, peerKey(at), cst, l.Deadline); err != nil {
 		return err
 	}
 	// Another replica may have been promoted meanwhile (an emergency
@@ -636,8 +636,7 @@ func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred) er
 			"kunci tidak dibuka", strings.Join(unreadable, ", "))}
 	case len(appsLocked) > 0:
 		return &commands.ParamError{Msg: listedAppsLockedText(appsLocked, len(appsLocked)) +
-			`; kunci tidak dibuka. Tekan "Buka kunci promote" lagi sesudah itu, atau biarkan: master ini membuka kuncinya ` +
-			"sendiri pada pemeriksaan berikutnya (tiap menit) sesudah replika itu terkunci penuh"}
+			`; kunci tidak dibuka. Tekan "Buka kunci promote" lagi sesudah replika itu terkunci penuh. ` + unlockBySelfText(l.Deadline)}
 	}
 	// Both flags stored OFF; on an error the lock file stays and the
 	// guard locks again on its next round (fail closed).
@@ -655,20 +654,32 @@ func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred) er
 // st (made at readAt, host:port) unless the candidate refuses writes from
 // every account (NoWrites): only a candidate still read-only for everyone
 // is proved not promoted. read_only ON with super_read_only OFF says so
-// and names the way out.
-func unlockCandidateRefusal(key, readAt string, st PeerState) error {
+// and names the way out: the button that sent this request (the panel
+// sends mysql.unlockPromote only for "Buka kunci promote"), and when the
+// guard opens the lock by itself (unlockBySelfText, with the lock's
+// deadline).
+func unlockCandidateRefusal(key, readAt string, st PeerState, deadline time.Time) error {
 	switch {
 	case !st.Reachable:
 		return &commands.ParamError{Msg: fmt.Sprintf("kandidat %s tidak bisa dibaca (%s); kunci tidak dibuka", key, st.Err)}
 	case !AppsWrite(st.ReadOnly) && !NoWrites(st.ReadOnly, st.SuperReadOnly):
 		return &commands.ParamError{Msg: candidateAppsLockedText(key, readAt) +
-			`; kunci tidak dibuka. Sesudah itu tekan "Buka kunci promote" lagi atau ulangi promote ke kandidat itu; ` +
-			"tanpa keduanya master ini membuka kuncinya sendiri sekitar dua menit sesudah kandidat terkunci penuh"}
+			`; kunci tidak dibuka. Tekan "Buka kunci promote" lagi sesudah kandidat itu terkunci penuh. ` + unlockBySelfText(deadline)}
 	case !NoWrites(st.ReadOnly, st.SuperReadOnly):
 		return &commands.ParamError{Msg: fmt.Sprintf(
 			"kandidat %s bisa ditulis (%s) dan mungkin sudah menjadi master; kunci tidak dibuka", key, writableFlags(st))}
 	}
 	return nil
+}
+
+// unlockBySelfText ends mysql.unlockPromote's refusals that wait for a
+// server to be locked fully. The guard does nothing before the lock's
+// deadline (GuardTick), and after an agent restart it holds no candidate
+// account and keeps the lock (guardExpired): the sentence names both
+// conditions and promises no time.
+func unlockBySelfText(deadline time.Time) string {
+	return fmt.Sprintf("Agent di server master ini membuka kuncinya sendiri hanya sesudah tenggat kunci (%s), dan hanya bila "+
+		"agent itu tidak dimulai ulang sejak kunci dipasang", deadline.UTC().Format(time.RFC3339))
 }
 
 // candidateAppsLockedText says that the candidate key, read at readAt,
