@@ -181,14 +181,14 @@ func (d *Driver) requireMaster(cmd string) error {
 // ReadPeer at the matched address). The caller holds promoteMu.
 //
 // A promote lock that already stands for the same candidate is renewed
-// (ruling R43): a planned promote that ended with its lock kept (the
-// candidate holds transactions this master lacks, so the guard keeps the
-// lock and mysql.unlockPromote is refused) locks again on its retry. Every
-// check of a first lock runs, unchanged; only when all pass is the record
-// replaced (takeLock), and until then the standing lock is not touched. A
-// refusal on that path says so (lockState): the master is locked by the
-// standing lock. A lock for another candidate, and a lock-master lock,
-// refuse as before.
+// (ruling R43), so that a planned promote whose lock was kept (the
+// candidate holds transactions this master lacks: the guard keeps the lock
+// and mysql.unlockPromote is refused) can lock again for that candidate.
+// Every check of a first lock runs, unchanged; only when all pass is the
+// record replaced (takeLock), and until then the standing lock is not
+// touched. A refusal on that path says so (lockState): the master is
+// locked by the standing lock. A lock for another candidate, and a
+// lock-master lock, refuse as before.
 func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForPromoteParams) (proto.LockForPromoteResult, error) {
 	var res proto.LockForPromoteResult
 	key := peerKey(p.Candidate)

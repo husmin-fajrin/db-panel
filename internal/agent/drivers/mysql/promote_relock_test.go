@@ -349,13 +349,14 @@ func TestLockRenewalFailedCheckLeavesStandingLock(t *testing.T) {
 	wantFlags(t, m.master, "after the renewal", bothOn)
 }
 
-// TestRenewedLockKeptWhileCandidateHoldsOwnTransactions walks finding I-A
-// on real servers. A candidate that holds a transaction of its own and is
-// behind the locked master is refused by the promote with nothing changed;
-// the unlock is refused and the guard keeps the lock past its deadline.
-// The retry's relock renews the lock, and the guard goes on keeping it
-// while the candidate holds its transaction. Once the candidate caught up,
-// the promote opens it, and the old master's guard, armed by the renewal,
+// TestRenewedLockKeptWhileCandidateHoldsOwnTransactions walks the agent
+// commands of finding I-A on real servers. A candidate that holds a
+// transaction of its own and is behind the locked master is refused by the
+// promote with nothing changed; the unlock is refused and the guard keeps
+// the lock past its deadline. A second mysql.lockForPromote for the
+// candidate renews the lock, and the guard goes on keeping it while the
+// candidate holds its transaction. Once the candidate caught up, the
+// promote opens it, and the old master's guard, armed by the renewal,
 // quarantines the old master under it.
 func TestRenewedLockKeptWhileCandidateHoldsOwnTransactions(t *testing.T) {
 	r := newPromoteRig(t)
@@ -409,14 +410,14 @@ func TestRenewedLockKeptWhileCandidateHoldsOwnTransactions(t *testing.T) {
 	execAll(t, r.rdb, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "INSERT INTO toko.t VALUES (500)",
 		"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
 
-	// 1. The promote is refused with nothing changed.
+	// The promote is refused with nothing changed.
 	d := promote()
 	if d.OK || !strings.Contains(d.Error, "belum menerapkan semua transaksi") || !strings.Contains(d.Error, "Jangan buka kunci master lama") {
 		t.Fatalf("promote on a candidate with its own transaction that is behind = ok %v, %q", d.OK, d.Error)
 	}
-	// 2. The panel's unlock is refused: the lock and its record stay.
+	// The unlock is refused: the lock and its record stay.
 	wantRefused(t, "unlock while the candidate holds its own transaction", unlock(), key, r.replicaServerID, "Ulangi", "kunci tidak dibuka")
-	// 5. Past the deadline the guard keeps the lock.
+	// Past the deadline the guard keeps the lock.
 	tick(first.Deadline)
 	tick(first.Deadline.Add(lockGrace))
 	wantKept("past the first deadline", first.Deadline)
@@ -424,7 +425,7 @@ func TestRenewedLockKeptWhileCandidateHoldsOwnTransactions(t *testing.T) {
 		t.Errorf("event past the first deadline = %+v; want kept for the candidate's own transaction", e)
 	}
 
-	// 3 and 4. "Ulangi": the relock renews the standing lock.
+	// Locking again for the same candidate renews the standing lock.
 	now = first.Deadline.Add(2 * lockGrace)
 	res := decode[proto.LockForPromoteResult](t, lock())
 	renewed := now.Add(600 * time.Second)

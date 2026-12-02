@@ -330,8 +330,13 @@ func TestLockRequiresConnectedCandidate(t *testing.T) {
 	if err != nil || !ok || l.Candidate != key || !l.Deadline.Equal(res.Deadline) {
 		t.Errorf("lock file = %+v, %v, %v", l, ok, err)
 	}
-	if resp := r.dispatch("mysql.lockForPromote", p); resp.OK || !strings.Contains(resp.Error.Message, "dikunci") {
-		t.Errorf("second lock = %+v", resp)
+	// A second lock for the same candidate renews the lock; for another
+	// candidate it is refused.
+	if again := decode[proto.LockForPromoteResult](t, r.dispatch("mysql.lockForPromote", p)); !again.Deadline.Equal(res.Deadline) {
+		t.Errorf("second lock for the same candidate: deadline %v, want %v", again.Deadline, res.Deadline)
+	}
+	if resp := r.dispatch("mysql.lockForPromote", other); resp.OK || !strings.Contains(resp.Error.Message, "dikunci") {
+		t.Errorf("second lock for another candidate = %+v", resp)
 	}
 	if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false}); resp.OK {
 		t.Error("setReadOnly{off} accepted under the lock")
@@ -1078,7 +1083,7 @@ const lockGrace = proto.PromoteLockGrace
 func TestPartialReplicaUnreadableAtLockDoesNotHoldLock(t *testing.T) {
 	b := testmysql.Start(t, testmysql.Options{})
 	c := testmysql.Start(t, testmysql.Options{}) // no dbpanel_repl
-	replUser(t, b)
+	candReplUser(t, b)
 	execAll(t, rootDB(t, b), "SET GLOBAL super_read_only = ON")
 	keyB := "127.0.0.1:" + strconv.Itoa(b.Port)
 	cand := proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_repl", Password: replPassword}
