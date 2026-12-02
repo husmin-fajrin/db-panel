@@ -537,9 +537,10 @@ type masterPage struct {
 	// link to the job.
 	SentLockJob  string
 	SentLockText string
-	// RestartReadOnly is T20 while the agent reports restart_read_only
-	// and the master is not Locked ("Perbaiki pengaturan tersimpan" is
-	// offered); "" otherwise, and from an agent before that field.
+	// RestartReadOnly is T20 while a live report (liveReport) of a master
+	// whose status is "Sehat" carries restart_read_only ("Perbaiki
+	// pengaturan tersimpan" is offered): every sentence of T20 holds only
+	// then. "" otherwise, and from an agent before that field.
 	RestartReadOnly string
 	Controls        serverControls
 	Status          statusView
@@ -678,6 +679,19 @@ func (a *app) sentLockText(jobID, master string) string {
 	return e.Error()
 }
 
+// liveReport reports whether v, the monitor's view of serverID, holds a
+// live report (monitor.Live: the agent online now, the report neither
+// from its backlog nor restored at the panel's start, and no older than
+// StaleAfter). Settings that cannot be read make no report live.
+func (a *app) liveReport(serverID int64, v monitor.View) bool {
+	set, err := monitor.LoadSettings(a.Store)
+	if err != nil {
+		a.Logger.Warn("monitor settings", "err", logErr(err))
+		return false
+	}
+	return monitor.Live(v, a.Hub.IsOnline(serverID), a.Now(), set.StaleAfter)
+}
+
 // renderMaster fills p's inventory, replicas and jobs and renders it.
 func (a *app) renderMaster(w http.ResponseWriter, r *http.Request, status int, p masterPage) {
 	srv, topo := p.Server, p.Topology
@@ -685,7 +699,7 @@ func (a *app) renderMaster(w http.ResponseWriter, r *http.Request, status int, p
 	p.Controls = a.controls(srv)
 	v, monitored := a.Monitor.View(srv.ID)
 	p.Locked = monitored && v.Status.Code == monitor.StatusLocked
-	if monitored && !p.Locked && v.Snap != nil && v.Snap.RestartReadOnly {
+	if monitored && v.Status.Code == monitor.StatusHealthy && v.Snap != nil && v.Snap.RestartReadOnly && a.liveReport(srv.ID, v) {
 		p.RestartReadOnly = msgRestartReadOnly
 	}
 	if p.Locked {

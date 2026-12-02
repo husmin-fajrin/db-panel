@@ -379,8 +379,7 @@ func TestMasterPageShowsRestartWarning(t *testing.T) {
 	c := e.cookie()
 	t20 := template.HTMLEscapeString(msgRestartReadOnlyT20)
 
-	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusHealthy},
-		Snap: &proto.HealthSnapshot{MySQLOK: true, RolePin: "master", RestartReadOnly: true}})
+	mon.setView(restartView(monitor.StatusHealthy))
 	rec := e.do("GET", "/masters/1", nil, c)
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, t20, `data-open-modal="modal-repair"`, "Perbaiki pengaturan tersimpan")
@@ -398,16 +397,70 @@ func TestMasterPageShowsRestartWarning(t *testing.T) {
 	wantNoBody(t, rec, `data-open-modal="modal-unlock"`)
 
 	// "Terkunci" (read-only now): Buka kunci master and its texts, no T20.
-	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusLocked},
-		Snap: &proto.HealthSnapshot{MySQLOK: true, RolePin: "master", RestartReadOnly: true}})
+	mon.setView(restartView(monitor.StatusLocked))
 	rec = e.do("GET", "/masters/1", nil, c)
 	wantBody(t, rec, `data-open-modal="modal-unlock"`)
 	wantNoBody(t, rec, t20, "modal-repair", "Perbaiki pengaturan tersimpan")
 
 	// The field false: nothing.
-	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusHealthy},
-		Snap: &proto.HealthSnapshot{MySQLOK: true, RolePin: "master"}})
+	v := restartView(monitor.StatusHealthy)
+	v.Snap = &proto.HealthSnapshot{MySQLOK: true, RolePin: "master"}
+	mon.setView(v)
 	wantNoBody(t, e.do("GET", "/masters/1", nil, c), t20, "modal-repair", "Perbaiki pengaturan tersimpan")
+}
+
+// restartView is master 1 with status code, its live report (just
+// received) carrying restart_read_only.
+func restartView(code string) monitor.View {
+	return monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: code},
+		ReceivedAt: time.Now(), Snap: &proto.HealthSnapshot{MySQLOK: true, RolePin: "master", RestartReadOnly: true}}
+}
+
+// TestNoRestartWarningFromStaleSnapshot: T20 says the applications can
+// write now, so it shows only from a live report (monitor.Live) of a
+// master whose status is "Sehat": not from a report of the agent's
+// backlog, one restored at the panel's start, one older than StaleAfter,
+// one from an agent that is offline now, nor beside any other status
+// ("Diduga tumbang", "Agent offline", "Tidak terjangkau", ...).
+func TestNoRestartWarningFromStaleSnapshot(t *testing.T) {
+	e, _, mon := controlEnv(t)
+	c := e.cookie()
+	t20 := template.HTMLEscapeString(msgRestartReadOnlyT20)
+	show := func(v monitor.View) string {
+		t.Helper()
+		mon.setView(v)
+		rec := e.do("GET", "/masters/1", nil, c)
+		wantCode(t, rec, http.StatusOK)
+		return rec.Body.String()
+	}
+	if body := show(restartView(monitor.StatusHealthy)); !strings.Contains(body, t20) {
+		t.Fatal("no T20 from a live report of a healthy master")
+	}
+	cases := map[string]func(v *monitor.View){
+		"backlog":        func(v *monitor.View) { v.Backlog = true },
+		"restored":       func(v *monitor.View) { v.Restored = true },
+		"stale":          func(v *monitor.View) { v.ReceivedAt = time.Now().Add(-24 * time.Hour) },
+		"never-received": func(v *monitor.View) { v.ReceivedAt = time.Time{} },
+		"down": func(v *monitor.View) {
+			v.Status = monitor.Status{Code: monitor.StatusDown, Severity: monitor.SevCrit, Detail: "Diduga tumbang (agent offline)"}
+		},
+		"agent-offline-status": func(v *monitor.View) { v.Status = monitor.Status{Code: monitor.StatusAgentOffline} },
+		"unreachable":          func(v *monitor.View) { v.Status = monitor.Status{Code: monitor.StatusUnreachable} },
+		"awaiting-report":      func(v *monitor.View) { v.Status = monitor.Status{Code: monitor.StatusAwaitingReport} },
+	}
+	for name, mod := range cases {
+		v := restartView(monitor.StatusHealthy)
+		mod(&v)
+		if body := show(v); strings.Contains(body, t20) || strings.Contains(body, "modal-repair") {
+			t.Errorf("%s: T20 or the repair button shown", name)
+		}
+	}
+	// The agent offline now (its connection gone), the report otherwise
+	// live and healthy.
+	e.hub.Detach(1, fakeConn{})
+	if body := show(restartView(monitor.StatusHealthy)); strings.Contains(body, t20) || strings.Contains(body, "modal-repair") {
+		t.Error("agent offline: T20 or the repair button shown")
+	}
 }
 
 // TestNoRestartWarningFromOldAgent: a report without restart_read_only
@@ -419,7 +472,9 @@ func TestNoRestartWarningFromOldAgent(t *testing.T) {
 	if err := json.Unmarshal([]byte(old), &snap); err != nil {
 		t.Fatal(err)
 	}
-	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusHealthy}, Snap: &snap})
+	// A live report of a healthy master: only the field is missing.
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusHealthy},
+		ReceivedAt: time.Now(), Snap: &snap})
 	rec := e.do("GET", "/masters/1", nil, e.cookie())
 	wantCode(t, rec, http.StatusOK)
 	wantNoBody(t, rec, template.HTMLEscapeString(msgRestartReadOnlyT20), "modal-repair", "Perbaiki pengaturan tersimpan")
