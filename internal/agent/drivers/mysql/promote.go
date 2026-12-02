@@ -541,15 +541,32 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 		return 0, "", err
 	}
 
+	// What restore's fall-back (the old master unreadable) is allowed to
+	// trust: replication was running when this run read it (rs, before
+	// this run changed anything), or step 1 proved this server holds
+	// nothing the old master lacks (pre is set only then). Either holds
+	// only while this server could not take writes for the whole run: both
+	// flags ON at step 1 (openVerify), and nothing in this run opens them
+	// before the first write-opening statement is sent. Once one is sent
+	// (opening), its outcome may have opened writes for a moment (a MySQL
+	// restart while it was in flight can apply it and then lose it), so
+	// the fall-back holds again. wroteMarker: this run wrote a promote
+	// record, which a hold leaves.
+	trusted := rs.IORunning == "Yes" || rs.IORunning == "Connecting" || rs.SQLRunning == "Yes" || pre != nil
+	opening, wroteMarker := false, false
+
 	// From here replication is changed: a failure removes the marker and
 	// starts replication again.
 	restore := func(cause error) error {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
 		defer cancel()
 		// Replication is never started over writes of this server's own.
-		if held := d.ownWritesHeld(rctx, db, p); held != "" {
+		if held := d.ownWritesHeld(rctx, j, db, p, trusted && !opening, wroteMarker); held != "" {
+			// The cause stays in the job log; the returned text carries no
+			// advice that the hold could make false.
+			j.Logf("error", "promote dibatalkan: %v", cause)
 			j.Logf("error", "%s", held)
-			return fmt.Errorf("%s (%w)", held, cause)
+			return errors.New(held + ". Penyebab pembatalan tercatat di log pekerjaan ini")
 		}
 		if err := d.pins.ClearPromoting(); err != nil {
 			j.Logf("error", "%v", err)
@@ -582,6 +599,7 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 	if err != nil {
 		return 0, "", restore(err)
 	}
+	wroteMarker = true
 	defer conn.Close()
 	if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
 		return 0, "", restore(fmt.Errorf("STOP REPLICA: %w", err))
@@ -589,6 +607,7 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 	crashPoint("before-open")
 	// The point of no return: no rollback once read_only is off.
 	j.Logf("info", "membuka tulis di server ini (titik tanpa balik)")
+	opening = true
 	if err := d.sendWriteOpening(j, db, conn, m, restore); err != nil {
 		return 0, "", err
 	}
@@ -599,13 +618,23 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 // ownWritesHeld is restore's check before it starts replication again:
 // "" when this server holds nothing the old master lacks, else the text
 // to refuse with (replication not started, marker kept). The old master
-// is read once more. When it cannot be read, this server's own server_uuid
-// in its gtid_executed may be writes of its own, so replication is not
-// started either (textOldUnread).
-func (d *Driver) ownWritesHeld(ctx context.Context, db *sql.DB, p proto.PromoteParams) string {
+// is read once more and, when it answers, decides alone. When it cannot
+// be read and trusted is set (openWrites: replication was running when
+// the run began, or step 1 proved nothing own, and no write-opening
+// statement was sent), the run cannot have created transactions of its
+// own and replication is put back as before. Otherwise this server's own
+// server_uuid in its gtid_executed may be writes of its own (an earlier
+// run stopped replication and may have opened writes), so replication is
+// not started (textOldUnread). wroteMarker: this run wrote a promote
+// record, which the text then says is left.
+func (d *Driver) ownWritesHeld(ctx context.Context, j *jobs.Job, db *sql.DB, p proto.PromoteParams, trusted, wroteMarker bool) string {
 	key := peerKey(p.OldSource)
-	const done = "Promote dibatalkan; replikasi tidak dijalankan kembali dan catatan promote dibiarkan."
-	if st := readPeer(ctx, p.OldSource, peerTimeout); st.Reachable {
+	done := "Promote dibatalkan; replikasi tidak dijalankan kembali."
+	if wroteMarker {
+		done = "Promote dibatalkan; replikasi tidak dijalankan kembali dan catatan promote dibiarkan."
+	}
+	st := readPeer(ctx, p.OldSource, peerTimeout)
+	if st.Reachable {
 		own, err := ownWrites(ctx, db, st.GTIDExecuted)
 		if err != nil {
 			return divergedText(key, "", err.Error(), false, done)
@@ -613,6 +642,11 @@ func (d *Driver) ownWritesHeld(ctx context.Context, db *sql.DB, p proto.PromoteP
 		if own != "" {
 			return divergedText(key, own, "", !NoWrites(st.ReadOnly, st.SuperReadOnly), done)
 		}
+		return ""
+	}
+	if trusted {
+		j.Logf("info", "master lama %s tidak bisa dibaca (%s); server ini tidak bisa ditulis selama promote ini, "+
+			"jadi replikasi dijalankan kembali seperti sebelum promote", key, cutText(st.Err, maxPeerErr))
 		return ""
 	}
 	var set, uuid string
@@ -626,13 +660,15 @@ func (d *Driver) ownWritesHeld(ctx context.Context, db *sql.DB, p proto.PromoteP
 }
 
 // textOldUnread is ownWritesHeld's text when the old master key could not
-// be read and this server's gtid_executed holds its own uuid: what could
-// not be confirmed and what the agent did (done). It claims no difference
-// between the two servers: a former master rebuilt as a replica carries
-// its own uuid with nothing the old master lacks. It names no panel
-// button, in either mode: the panel offers no working retry of the job
-// from this state, and its start checks refuse a candidate whose
-// replication reads stopped, which this hold can leave.
+// be read, the run could not rule out writes of this server's own
+// (replication was stopped when it began, or a write-opening statement
+// was sent), and this server's gtid_executed holds its own uuid: what
+// could not be confirmed and what the agent did (done). It claims no
+// difference between the two servers: a former master rebuilt as a
+// replica carries its own uuid with nothing the old master lacks. It names
+// no panel button, in either mode: the panel offers no working retry of
+// the job from this state, and its start checks refuse a candidate whose
+// replication reads stopped, which this hold leaves.
 func textOldUnread(key, uuid, done string) string {
 	return fmt.Sprintf("master lama %s tidak bisa dibaca, jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi "+
 		"yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, %s). %s Jangan jalankan "+
