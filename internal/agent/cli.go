@@ -407,10 +407,12 @@ func setRoleQuestion(was, role string, mysqlFollows bool) (consequence string, a
 	return "", false
 }
 
-// cliMySQLFollows reports whether the agent's MySQL in dir answers within
-// setRoleMySQLWait and has a replication channel or both read-only flags
-// persisted ON (mysql.FollowsOrLocked). Any failure, a MySQL that is down
-// included, is false.
+// cliMySQLFollows reports whether the agent's MySQL in dir may follow
+// another master: it answers within setRoleMySQLWait and has a replication
+// channel or both read-only flags persisted ON (mysql.FollowsOrLocked), or
+// it answers with an error (a refused login or statement: what it holds
+// cannot be read, so it may follow one). A MySQL that is not running, does
+// not answer within the bound, or cannot be reached at all is false.
 func cliMySQLFollows(dir string) bool {
 	h, err := cliMySQLHost(dir)
 	if err != nil {
@@ -420,21 +422,31 @@ func cliMySQLFollows(dir string) bool {
 	defer cancel()
 	db, err := h.Open(ctx)
 	if err != nil {
-		return false
+		return mysql.ServerAnswered(err)
 	}
 	defer db.Close()
 	follows, err := mysql.FollowsOrLocked(ctx, db)
-	return err == nil && follows
+	if err != nil {
+		return mysql.ServerAnswered(err)
+	}
+	return follows
 }
 
-// askSetRole shows C1, the consequence and the question, and reports
-// whether root typed "ya".
-func askSetRole(in io.Reader, stdout io.Writer, was, role, consequence string) bool {
+// setRoleThisServerLine is C1 with the kernel host name, the role now and
+// the new role, as one line.
+func setRoleThisServerLine(was, role string) string {
 	host, err := os.Hostname()
 	if err != nil || host == "" {
 		host = setRoleUnknownHost
 	}
-	fmt.Fprintf(stdout, setRoleThisServer+"\n", host, was, role)
+	return fmt.Sprintf(setRoleThisServer+"\n", host, was, role)
+}
+
+// askSetRole shows head (C1, or setRoleUnreadable when the pins cannot be
+// read), the consequence and the question, and reports whether root typed
+// "ya".
+func askSetRole(in io.Reader, stdout io.Writer, head, consequence string) bool {
+	fmt.Fprint(stdout, head)
 	fmt.Fprint(stdout, consequence+"\n\n"+setRoleAsk)
 	line, _ := bufio.NewReader(in).ReadString('\n')
 	return strings.TrimSpace(line) == "ya"
@@ -512,7 +524,7 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 		// only for unassigned to master.
 		follows := was == "unassigned" && role == "master" && cliMySQLFollows(dir)
 		if consequence, ask := setRoleQuestion(was, role, follows); ask {
-			if !askSetRole(in, stdout, was, role, consequence) {
+			if !askSetRole(in, stdout, setRoleThisServerLine(was, role), consequence) {
 				fmt.Fprintln(stdout, setRoleCancelled)
 				return 1
 			}
@@ -521,6 +533,18 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 				fmt.Fprintln(stderr, setRoleChanged)
 				return 1
 			}
+		}
+	} else if readErr != nil && role == "quarantined" && !yes {
+		// Pins that cannot be read may hide a live master (R46): asked
+		// with C2, the unreadable line in place of C1. Pins that became
+		// readable meanwhile are a changed role.
+		if !askSetRole(in, stdout, fmt.Sprintf(setRoleUnreadable, readErr), setRoleToQuarantined) {
+			fmt.Fprintln(stdout, setRoleCancelled)
+			return 1
+		}
+		if _, err := p.RoleErr(); err == nil {
+			fmt.Fprintln(stderr, setRoleChanged)
+			return 1
 		}
 	}
 	// A master never keeps a quarantine's start lock: it goes first, and

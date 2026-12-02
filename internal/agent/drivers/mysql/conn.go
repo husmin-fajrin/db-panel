@@ -118,6 +118,15 @@ const (
 	errAccessDeniedNoPassword = 1698
 )
 
+// ServerAnswered reports whether err holds an error packet from the MySQL
+// server (*drv.MySQLError): MySQL accepted the connection and answered,
+// refusing the login or a statement. A server that is not running, a
+// missing socket or a timeout is not one.
+func ServerAnswered(err error) bool {
+	var me *drv.MySQLError
+	return errors.As(err, &me)
+}
+
 // LoginRefused reports whether err is the server refusing a login (1045,
 // 1698): the server answered, so it is up, but the account does not work.
 func LoginRefused(err error) bool {

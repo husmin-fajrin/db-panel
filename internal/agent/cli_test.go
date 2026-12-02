@@ -31,6 +31,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"github.com/husmin-fajrin/db-panel/internal/agent/probe"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
+	"github.com/husmin-fajrin/db-panel/internal/secrets"
 )
 
 // TestPairRefusesPanelConfigDir: "agent pair" into a directory holding the
@@ -2367,26 +2368,124 @@ func TestSetRoleChangedDuringQuestion(t *testing.T) {
 }
 
 // TestSetRoleUnreadablePinsKeepOldBranch: pins that cannot be read keep
-// the question they had (possibly quarantined), not the new one; to
-// quarantined they ask nothing, as before.
+// the question they had (possibly quarantined) when leaving for another
+// role, not the new one.
 func TestSetRoleUnreadablePinsKeepOldBranch(t *testing.T) {
 	stubNoMySQL(t)
-	unreadable := func() string {
-		dir := t.TempDir()
-		writePinFiles(t, dir, map[string]string{mysql.RoleFile: "master\n", mysql.SourceFile: "garbage\n"})
-		return dir
-	}
 	for _, role := range []string{"master", "replica", "unassigned"} {
-		dir := unreadable()
+		dir := unreadablePins(t)
 		code, out, _ := runSetRole("tidak\n", "set-role", role, "--dir", dir)
 		if code != 1 || !strings.HasPrefix(out, "Pin server ini tidak bisa dibaca (") || strings.Contains(out, "Server ini: ") ||
 			strings.Count(out, askText) != 1 || !strings.HasSuffix(out, cancelledText+"\n") {
 			t.Errorf("unreadable -> %s = %d, stdout %q", role, code, out)
 		}
 	}
-	dir := unreadable()
-	if code, out, errOut := runSetRole("", "set-role", "quarantined", "--dir", dir); code != 0 || strings.Contains(out, askText) || pinnedRole(t, dir) != "quarantined" {
-		t.Errorf("unreadable -> quarantined = %d, stdout %q, stderr %q, role %q", code, out, errOut, pinnedRole(t, dir))
+}
+
+// unreadablePins is an agent directory pinned master whose source pin
+// cannot be read: the pins as a whole cannot be read.
+func unreadablePins(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	writePinFiles(t, dir, map[string]string{mysql.RoleFile: "master\n", mysql.SourceFile: "garbage\n"})
+	return dir
+}
+
+// TestSetRoleUnreadablePinsToQuarantinedAsks (ruling R46a): pins that
+// cannot be read may hide a live master, so set-role quarantined asks: the
+// unreadable line in place of C1, then C2, then the question. Only "ya" or
+// --ya pins quarantined; pins that became readable meanwhile change
+// nothing.
+func TestSetRoleUnreadablePinsToQuarantinedAsks(t *testing.T) {
+	stubNoMySQL(t)
+	for _, a := range []struct {
+		name, in string
+		yes      bool
+	}{{"ya", "ya\n", false}, {"tidak", "tidak\n", false}, {"no input", "", false}, {"--ya", "", true}} {
+		t.Run(a.name, func(t *testing.T) {
+			dir := unreadablePins(t)
+			args := []string{"set-role", "quarantined", "--dir", dir}
+			if a.yes {
+				args = append(args, "--ya")
+			}
+			code, out, errOut := runSetRole(a.in, args...)
+			asked := strings.HasPrefix(out, "Pin server ini tidak bisa dibaca (") &&
+				strings.Contains(out, "); server ini mungkin dikarantina (quarantined).\n"+textC2+"\n\n"+askText)
+			if asked == a.yes || strings.Contains(out, "Server ini: ") {
+				t.Errorf("asked %v, want %v; stdout %q", asked, !a.yes, out)
+			}
+			if a.yes || a.in == "ya\n" {
+				if code != 0 || pinnedRole(t, dir) != "quarantined" || !strings.HasSuffix(out, textC6+"\n") {
+					t.Errorf("code %d, role %q, stdout %q, stderr %q; want 0, quarantined, C6", code, pinnedRole(t, dir), out, errOut)
+				}
+				return
+			}
+			if code != 1 || pinnedRole(t, dir) != "master" || !strings.HasSuffix(out, askText+cancelledText+"\n") {
+				t.Errorf("code %d, role %q, stdout %q; want 1, master file untouched, cancelled", code, pinnedRole(t, dir), out)
+			}
+		})
+	}
+	t.Run("readable meanwhile", func(t *testing.T) {
+		dir := unreadablePins(t)
+		in := &hookReader{r: strings.NewReader("ya\n"), f: func() {
+			if err := os.Remove(filepath.Join(dir, mysql.SourceFile)); err != nil {
+				t.Error(err)
+			}
+		}}
+		var stdout, stderr bytes.Buffer
+		code := RunCLI([]string{"set-role", "quarantined", "--dir", dir}, in, &stdout, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), "Peran server ini berubah selama Anda membaca; jalankan perintah ini lagi.") ||
+			pinnedRole(t, dir) != "master" {
+			t.Errorf("code %d, stderr %q, role %q; want 1, changed, master", code, stderr.String(), pinnedRole(t, dir))
+		}
+	})
+}
+
+// TestSetRoleUnassignedToMasterMySQLRefuses (ruling R46b, real mysqld):
+// from unassigned to master, a MySQL that answers with an error (a refused
+// login, or a query the account may not run) cannot show that the server
+// follows nothing: set-role asks with C5. A MySQL that is not running
+// still asks nothing (TestSetRoleUnassignedToMaster).
+func TestSetRoleUnassignedToMasterMySQLRefuses(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return noMysqldHost(t.TempDir()), nil })
+	db, err := sql.Open("mysql", inst.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE USER 'dbpanel_weak'@'localhost' IDENTIFIED BY 'lemah-123'"); err != nil {
+		t.Fatal(err)
+	}
+	box, err := secrets.LoadOrCreate(filepath.Join(t.TempDir(), "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		what string
+		acct proto.ConnectParams
+	}{
+		{"login refused", proto.ConnectParams{User: "dbpanel_admin", Password: "salah", Host: "localhost"}},
+		{"query refused", proto.ConnectParams{User: "dbpanel_weak", Password: "lemah-123", Host: "localhost"}},
+	} {
+		creds := mysql.NewFileCredentialStore(filepath.Join(t.TempDir(), "cred"), box)
+		if err := creds.Save(c.acct); err != nil {
+			t.Fatal(err)
+		}
+		old := cliMySQLHost
+		cliMySQLHost = func(string) (mysql.Host, error) { return inst.HostWith(creds), nil }
+		dir := roleDir(t, "unassigned")
+		code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+		if want := setRoleScreen(t, "unassigned", "master", textC5); code != 1 || out != want || pinnedRole(t, dir) != "unassigned" {
+			t.Errorf("%s: code %d, stdout %q, stderr %q, role %q; want 1, stdout %q, unassigned", c.what, code, out, errOut, pinnedRole(t, dir), want)
+		}
+		if code, _, errOut := runSetRole("", "set-role", "master", "--dir", dir); code != 1 || pinnedRole(t, dir) != "unassigned" {
+			t.Errorf("%s, no input: code %d, stderr %q, role %q", c.what, code, errOut, pinnedRole(t, dir))
+		}
+		if code, _, errOut := runSetRole("ya\n", "set-role", "master", "--dir", dir); code != 0 || pinnedRole(t, dir) != "master" {
+			t.Errorf("%s, ya: code %d, stderr %q, role %q", c.what, code, errOut, pinnedRole(t, dir))
+		}
+		cliMySQLHost = old
 	}
 }
 
