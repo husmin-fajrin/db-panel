@@ -65,3 +65,10 @@ RECOVERY NOTE (2026-12-02): the list kept for Tasks 1-18b was lost with the work
 ## From Task 24 (implementer's concerns)
 - WEIGH FIRST: the agent's unlock refusal for a candidate locked for applications only (read_only ON, super_read_only OFF) ends "… atau ulangi promote ke kandidat itu", a retry the panel refuses while the lock stands (T12b); same principle as R44.
 - B1 (spec text) says a planned promote that "gagal sebelum master diganti" checks the Prasyarat list and asks for the password again; the code does that only before mysql.promote is sent. Owner's text list.
+
+## From Task 24 review and re-reviews
+- N-5: README "Ulangi promote" state 2, step 1's "lewati ke langkah 4" for a dead host should point at the paragraph about the host coming back.
+- N-6: same passage, "kandidat sudah dibuka … tombol itu akan meneruskan promote" is false when the candidate reads `1 0` (Ulangi answers T14 there).
+- M-9: Task 24's report gives the Step 4 guard result only in aggregate.
+- Owner's list / part B, WEIGH FIRST: after the root exit was used with the candidate's host dead, anyone pressing "Ulangi" on that job once the host boots writable carries the promote on and leaves behind the writes made on the old master since; the README warns, the job page does not. A product guard on that path is a design item. The panel's T14t (spec text) has two weaknesses the README now works around: one read does not prove "will not become master", and "host-nya mati" does not cover a host that died after opening.
+- Gate observation: TestE2ERelockAlert red once on c59fe4a (timing: "timed out waiting for master_start_late within one check interval of the relock"); rerun with the final gates.
