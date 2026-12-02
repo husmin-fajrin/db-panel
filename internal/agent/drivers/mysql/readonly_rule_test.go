@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -586,6 +587,167 @@ func TestPromotePlannedAppsLockedOldMasterUnreadable(t *testing.T) {
 	if got := replState(t, r.rdb); got != repl {
 		t.Errorf("replication %s, before %s", got, repl)
 	}
+}
+
+// TestPromoteOwnBehindTextWithReplicationStopped (M-B): the refusal
+// of a server that holds its own transactions and is behind the old master
+// is true whether replication runs or not: it does not promise that
+// replication is catching up, says what to do in each case, and nothing is
+// changed.
+func TestPromoteOwnBehindTextWithReplicationStopped(t *testing.T) {
+	r, peer := ownTxRig(t, mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true})
+	execAll(t, r.rdb, "SET PERSIST super_read_only = ON", "STOP REPLICA")
+	peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true,
+		GTIDExecuted: gtidExecuted(t, r.mdb) + "," + foreignUUID + ":1"})
+	flags, marker, repl := readFlags(t, r.replica), pinFile(t, r.dir, mysql.PromotingFile), replState(t, r.rdb)
+	if repl != "receiver OFF, applier OFF" {
+		t.Fatalf("replication before the run: %s; want it stopped", repl)
+	}
+	d := r.runExpired()
+	if d.OK {
+		t.Fatal("promote succeeded; want refused")
+	}
+	for _, part := range []string{"belum menerapkan semua transaksi", foreignUUID + ":1", "tidak ada yang diubah",
+		"Bila replikasi di server ini masih berjalan, tekan \"Ulangi\" lagi beberapa menit lagi",
+		"bila replikasi sudah berhenti, atau pesan ini tetap muncul, hubungi administrator MySQL", "Jangan buka kunci master lama"} {
+		if !strings.Contains(d.Error, part) {
+			t.Errorf("refusal %q does not hold %q", d.Error, part)
+		}
+	}
+	if strings.Contains(d.Error, "mungkin masih menyusul") {
+		t.Errorf("refusal promises a catch-up while replication is stopped: %s", d.Error)
+	}
+	if got := readFlags(t, r.replica); got != flags {
+		t.Errorf("flags %s, before %s", got, flags)
+	}
+	if got := pinFile(t, r.dir, mysql.PromotingFile); got != marker {
+		t.Errorf("marker %q, before %q", got, marker)
+	}
+	if got := replState(t, r.rdb); got != repl {
+		t.Errorf("replication %s, before %s", got, repl)
+	}
+}
+
+// TestPromoteHoldWithOldMasterUnreadableSaysUlangi: when a
+// cancelled run cannot read the old master and this server carries its own
+// server_uuid in gtid_executed (as a former master rebuilt as a replica
+// does), replication is not started again and the marker stays; the text
+// says that the old master could not be read and to press "Ulangi", not
+// that the two servers differ. A rerun from that state (both flags ON, the
+// marker kept, replication stopped) works in both modes.
+func TestPromoteHoldWithOldMasterUnreadableSaysUlangi(t *testing.T) {
+	locked := mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true}
+	unread := mysql.PeerState{Err: "dial tcp 127.0.0.1:3306: connect: connection refused"}
+	wantHeld := func(t *testing.T, r *promoteRig, d proto.JobDone, marker string) {
+		t.Helper()
+		if d.OK {
+			t.Fatal("promote succeeded; want it cancelled with replication not started")
+		}
+		for _, part := range []string{"master lama " + r.source + " tidak bisa dibaca", "connection refused",
+			"tidak bisa dipastikan bahwa server ini tidak memuat transaksi yang tidak ada di master lama itu",
+			"replikasi tidak dijalankan kembali", "catatan promote dibiarkan", "Tekan \"Ulangi\" pada pekerjaan promote",
+			"bila ditolak lagi, hubungi administrator MySQL"} {
+			if !strings.Contains(d.Error, part) {
+				t.Errorf("hold text %q does not hold %q", d.Error, part)
+			}
+		}
+		for _, part := range []string{"tulisan yang berbeda", "Jangan kunci, buka kunci", "server ini memuat transaksi yang tidak ada di master lama"} {
+			if strings.Contains(d.Error, part) {
+				t.Errorf("hold text %q holds %q", d.Error, part)
+			}
+		}
+		wantFlags(t, r.replica, "after the hold", bothOn)
+		if got := pinFile(t, r.dir, mysql.PromotingFile); got != marker || got == "" {
+			t.Errorf("marker %q, before %q", got, marker)
+		}
+		time.Sleep(time.Second)
+		if got := replState(t, r.rdb); !strings.HasPrefix(got, "receiver OFF") {
+			t.Errorf("replication after the hold: %s; want the receiver not started", got)
+		}
+		if got := pinFile(t, r.dir, mysql.RoleFile); got != "replica" {
+			t.Errorf("role pin = %q, want replica", got)
+		}
+	}
+	wantMaster := func(t *testing.T, r *promoteRig, d proto.JobDone, mode string) {
+		t.Helper()
+		if !d.OK {
+			t.Fatalf("rerun from the hold = %q; want the promote finished", d.Error)
+		}
+		if res := promoteResult(t, d); res.Mode != mode {
+			t.Errorf("rerun result = %+v; want mode %s", res, mode)
+		}
+		wantFlags(t, r.replica, "after the rerun", bothOff)
+		if got := pinFile(t, r.dir, mysql.RoleFile); got != "master" {
+			t.Errorf("role pin = %q, want master", got)
+		}
+		if got := pinFile(t, r.dir, mysql.PromotingFile); got != "" {
+			t.Errorf("marker left: %s", got)
+		}
+		if n := count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration"); n != 0 {
+			t.Errorf("%d replication channels left", n)
+		}
+	}
+
+	// Emergency: the old master answers a probe again after the relay-log
+	// step, but cannot be read. The rerun, with the old master down, opens
+	// writes.
+	t.Run("emergency", func(t *testing.T) {
+		r, peer := ownTxRig(t, locked)
+		execAll(t, r.rdb, "SET PERSIST super_read_only = ON")
+		t.Cleanup(mysql.SetProbeSpacing(50 * time.Millisecond))
+		r.masterDown()
+		peer.set(unread)
+		probes := 0
+		down := errors.New("dial tcp: connection refused")
+		restore := mysql.SetProbePeer(func(context.Context, string, int, time.Duration) error {
+			if probes++; probes <= 3 {
+				return down
+			}
+			return nil
+		})
+		marker := pinFile(t, r.dir, mysql.PromotingFile)
+		d := r.run(r.params(proto.PromoteEmergency))
+		restore()
+		wantHeld(t, r, d, marker)
+
+		t.Cleanup(mysql.SetProbePeer(func(context.Context, string, int, time.Duration) error { return down }))
+		wantMaster(t, r, r.run(r.params(proto.PromoteEmergency)), proto.PromoteEmergency)
+	})
+
+	// Planned: the old master, read locked at the start, cannot be read
+	// again before writes open. The rerun, with the old master readable
+	// and locked, opens writes.
+	t.Run("planned", func(t *testing.T) {
+		r, peer := ownTxRig(t, locked)
+		execAll(t, r.rdb, "SET PERSIST super_read_only = ON")
+		// The old master holds everything this server holds: the server's
+		// own uuid is in its set legitimately.
+		healthy := locked
+		healthy.GTIDExecuted = gtidExecuted(t, r.rdb)
+		var mu sync.Mutex
+		reads := 0
+		restore := mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState {
+			mu.Lock()
+			defer mu.Unlock()
+			if reads++; reads == 1 {
+				return healthy
+			}
+			return unread
+		})
+		p := r.params(proto.PromotePlanned)
+		left := 600
+		p.LockRemainingSec = &left
+		marker := pinFile(t, r.dir, mysql.PromotingFile)
+		d := r.run(p)
+		restore()
+		wantHeld(t, r, d, marker)
+		if !strings.Contains(d.Error, "tidak bisa dibaca lagi sebelum tulis dibuka") {
+			t.Errorf("hold %q does not carry the cause of the cancel", d.Error)
+		}
+
+		peer.set(healthy)
+		wantMaster(t, r, r.run(p), proto.PromotePlanned)
+	})
 }
 
 // candReplUser makes dbpanel_repl@'%' on a candidate without writing its

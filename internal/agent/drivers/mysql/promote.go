@@ -414,11 +414,14 @@ func (d *Driver) lockedVerdict(j *jobs.Job, db *sql.DB, p proto.PromoteParams, a
 // textOwnBehind refuses a server that holds transactions the old master
 // key lacks (own) and lacks some of the old master's (behind): it is not
 // opened (the old master's transactions would be left behind) and nothing
-// is stopped, so replication may still catch up.
+// is stopped or started. Replication that runs may still catch up, and the
+// run can then be repeated; replication that has stopped will not, so the
+// text names both cases and promises neither.
 func textOwnBehind(key, own, behind string) string {
 	return fmt.Sprintf("server ini memuat transaksi yang tidak ada di master lama %s (%s) dan belum menerapkan semua transaksi "+
-		"master lama itu (kurang: %s); promote ditolak dan tidak ada yang diubah. Tekan \"Ulangi\" lagi beberapa menit lagi "+
-		"(replikasi mungkin masih menyusul); bila pesan ini tetap muncul, hubungi administrator MySQL. Jangan buka kunci master lama",
+		"master lama itu (kurang: %s); promote ditolak dan tidak ada yang diubah. Bila replikasi di server ini masih berjalan, "+
+		"tekan \"Ulangi\" lagi beberapa menit lagi; bila replikasi sudah berhenti, atau pesan ini tetap muncul, hubungi "+
+		"administrator MySQL. Jangan buka kunci master lama",
 		key, cutText(own, maxGTIDText), cutText(behind, maxGTIDText))
 }
 
@@ -592,12 +595,17 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 // ownWritesHeld is restore's check before it starts replication again:
 // "" when this server holds nothing the old master lacks, else the text
 // to refuse with (replication not started, marker kept). The old master
-// is read once more; when it cannot be read, this server's own server_uuid
-// in its gtid_executed stands for writes of its own.
+// is read once more. When it cannot be read, this server's own server_uuid
+// in its gtid_executed may be writes of its own, so replication is not
+// started either; but a former master rebuilt as a replica carries its own
+// uuid with nothing the old master lacks, so that text claims no
+// difference: it says what could not be confirmed and to run the promote
+// again, which reads the old master afresh (textOldUnread).
 func (d *Driver) ownWritesHeld(ctx context.Context, db *sql.DB, p proto.PromoteParams) string {
 	key := peerKey(p.OldSource)
 	const done = "Promote dibatalkan; replikasi tidak dijalankan kembali dan catatan promote dibiarkan."
-	if st := readPeer(ctx, p.OldSource, peerTimeout); st.Reachable {
+	st := readPeer(ctx, p.OldSource, peerTimeout)
+	if st.Reachable {
 		own, err := ownWrites(ctx, db, st.GTIDExecuted)
 		if err != nil {
 			return divergedText(key, "", err.Error(), false, done)
@@ -612,9 +620,33 @@ func (d *Driver) ownWritesHeld(ctx context.Context, db *sql.DB, p proto.PromoteP
 		return divergedText(key, "", "gtid_executed server ini tidak bisa dibaca: "+err.Error(), false, done)
 	}
 	if gtidHasUUID(set, uuid) {
-		return divergedText(key, uuid+" (transaksi server ini sendiri)", "", true, done)
+		return textOldUnread(key, st.Err, done)
 	}
 	return ""
+}
+
+// textOldUnread is ownWritesHeld's text when the old master key could not
+// be read (unread: why) and this server carries its own server_uuid: what
+// was not confirmed, what the agent did (done), and the way on. The run
+// left both flags ON, the marker as it was and replication stopped; run
+// again from there, mysql.promote changes nothing until it has probed
+// (emergency) or read (planned) the old master:
+//   - emergency, old master still down: the verified path; the stopped
+//     receiver is what it requires, the relay log is applied, writes open;
+//   - emergency, old master answering: refused, nothing changed
+//     (oldMasterAlive);
+//   - planned, old master read locked: lockedVerdict compares the two
+//     sets, then the verified path or openOwnWrites opens writes;
+//   - planned, old master unreadable or writable: refused, nothing changed
+//     (verifyOldRefusal, divergedText).
+//
+// A rerun cancelled after it stopped replication comes back here, and
+// starts replication again itself once it reads the old master and finds
+// nothing of its own.
+func textOldUnread(key, unread, done string) string {
+	return fmt.Sprintf("master lama %s tidak bisa dibaca (%s), jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi "+
+		"yang tidak ada di master lama itu. %s Tekan \"Ulangi\" pada pekerjaan promote; bila ditolak lagi, hubungi administrator MySQL",
+		key, cutText(unread, maxPeerErr), done)
 }
 
 // verifyOldSource is step 2. planned reports whether this is a planned
