@@ -54,7 +54,7 @@ var agentCommands = []string{
 	"mysql.lockForPromote", "mysql.unlockPromote", "mysql.promote", "mysql.probeSource", "mysql.binlogTail",
 	"mysql.quarantine", "mysql.repoint", "mysql.recordReplicas",
 	"mysql.leftover", "mysql.salvage", "mysql.connections", "mysql.salvageList", "mysql.salvageRead", "mysql.salvageDelete",
-	"mysql.rebuildApproval",
+	"mysql.rebuildApproval", "mysql.endRebuildApproval",
 }
 
 type call struct {
@@ -635,6 +635,7 @@ func scriptReplicaTarget(fa *fakeAgent, name, method string) {
 	// A quarantined old master's rebuild is approved by root on it.
 	fa.reply("mysql.rebuildApproval", proto.RebuildApprovalResult{Required: true, Approved: true, RemainingSec: 86000,
 		AgeSec: 60, Source: "10.0.0.1:3306", Addr: "10.0.0.1"})
+	fa.reply("mysql.endRebuildApproval", proto.EndRebuildApprovalResult{Ended: true})
 	fa.reply("probe", proto.ProbeResult{Hostname: name, MySQL: proto.MySQLInfo{Installed: true, Version: "8.4.3"}})
 	fa.reply("mysql.preflight", proto.PreflightResult{Worst: proto.CheckOK, Method: method,
 		Checks: []proto.Check{{ID: "dedicated", Status: proto.CheckOK, Title: "Server replika khusus"}}})

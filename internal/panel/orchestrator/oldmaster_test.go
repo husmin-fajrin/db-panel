@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -181,5 +184,265 @@ func TestSalvageOldAgentIsErrAgentOutdated(t *testing.T) {
 	var se stepError
 	if !errors.As(err, &se) {
 		t.Fatalf("not a stepError: %T", err)
+	}
+}
+
+// The job log lines after a failed or canceled rebuild of an old master
+// (spec 5.11 T21, T21b), for the rig's old master db-master.
+const (
+	t21  = `Persetujuan root di server db-master untuk bangun ulang ini sudah diakhiri. Untuk mengulang: tekan "Ulangi dari tahap ini", lalu jalankan di server itu perintah approve dengan kode yang ditampilkan.`
+	t21b = `Persetujuan root di server db-master mungkin masih berlaku sampai 24 jam sejak disetujui. Bila bangun ulang tidak dilanjutkan, akhiri di server itu: sudo dbpanel agent approve batal`
+)
+
+// failingCopy scripts fa's CLONE as a job that fails.
+func failingCopy(fa *fakeAgent) {
+	fa.job("mysql.cloneFrom", func(*jobs.Job, json.RawMessage) (any, error) {
+		return nil, errors.New("CLONE gagal: koneksi ke donor terputus")
+	})
+}
+
+// endSeen is the status of a job when its old master's agent was asked
+// to end the approval.
+type endSeen struct {
+	status atomic.Value // string
+}
+
+// endApprovalSeenWhile scripts fa's mysql.endRebuildApproval to answer
+// Ended and records the status of fa's create_replica job then.
+func endApprovalSeenWhile(e *env, fa *fakeAgent) *endSeen {
+	seen := &endSeen{}
+	fa.on("mysql.endRebuildApproval", func(json.RawMessage) (any, error) {
+		all, err := e.st.ListJobs(0)
+		if err != nil {
+			e.t.Errorf("list jobs: %v", err)
+		}
+		for _, j := range all {
+			if j.ServerID == fa.id && j.Kind == KindCreateReplica { // newest first
+				seen.status.Store(j.Status)
+				break
+			}
+		}
+		return proto.EndRebuildApprovalResult{Ended: true}, nil
+	})
+	return seen
+}
+
+// TestRebuildFailureEndsApproval (R-203): a rebuild of an old master that
+// fails asks its agent to end root's approval after the panel's own
+// clean-up, before the job is marked failed (a Retry cannot start under
+// it), and logs T21: at the copy step (no clean-up there) and at the
+// connect step (stopReplica first).
+func TestRebuildFailureEndsApproval(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		script func(fa *fakeAgent)
+		tail   []string
+	}{
+		{"copy", failingCopy, []string{"mysql.cloneFrom", "mysql.endRebuildApproval"}},
+		{"connect", func(fa *fakeAgent) {
+			fa.fail("mysql.configureReplication", "CHANGE REPLICATION SOURCE gagal")
+		}, []string{"mysql.configureReplication", "mysql.stopReplica", "mysql.endRebuildApproval"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := rebuildRig(t)
+			e := g.e
+			c.script(g.m)
+			seen := endApprovalSeenWhile(e, g.m)
+			id, err := g.startRebuild()
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.waitJob(id, store.JobFailed)
+			e.waitIdle(id)
+			cmds := g.m.cmds(0)
+			if len(cmds) < len(c.tail) || !slices.Equal(cmds[len(cmds)-len(c.tail):], c.tail) {
+				t.Fatalf("old master commands end %v, want %v", cmds, c.tail)
+			}
+			if n := g.m.count("mysql.endRebuildApproval"); n != 1 {
+				t.Errorf("mysql.endRebuildApproval sent %d times, want once", n)
+			}
+			if got, _ := seen.status.Load().(string); got != store.JobRunning {
+				t.Errorf("job status when the approval was ended = %q, want %s", got, store.JobRunning)
+			}
+			if log := e.jobLog(id); !strings.Contains(log, t21+"\n") {
+				t.Errorf("job log does not hold T21:\n%s", log)
+			}
+		})
+	}
+}
+
+// TestRebuildCancelEndsApproval (R-203): a canceled rebuild of an old
+// master asks its agent to end root's approval after the panel's own
+// clean-up (job.cancel during the copy; stopReplica and resetReplica
+// after the connect step), before the job is marked canceled, and logs
+// T21.
+func TestRebuildCancelEndsApproval(t *testing.T) {
+	t.Run("copy", func(t *testing.T) {
+		g := rebuildRig(t)
+		e := g.e
+		g.m.blockingJob("mysql.cloneFrom")
+		seen := endApprovalSeenWhile(e, g.m)
+		id, err := g.startRebuild()
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.waitFor("the copy job", func() bool { return g.m.startedJobs() > 0 })
+		mark := g.m.mark()
+		if err := e.r.Cancel(id); err != nil {
+			t.Fatal(err)
+		}
+		e.waitJob(id, store.JobCanceled)
+		wantCmds(t, "old master", g.m.cmds(mark), []string{"job.cancel", "mysql.endRebuildApproval"})
+		if got, _ := seen.status.Load().(string); got == "" || got == store.JobCanceled {
+			t.Errorf("job status when the approval was ended = %q, want it not yet canceled", got)
+		}
+		if log := e.jobLog(id); !strings.Contains(log, t21+"\n") {
+			t.Errorf("job log does not hold T21:\n%s", log)
+		}
+	})
+	t.Run("connect", func(t *testing.T) {
+		g := rebuildRig(t)
+		e := g.e
+		g.m.reply("mysql.resetReplica", nil)
+		connecting, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		g.m.on("mysql.configureReplication", func(json.RawMessage) (any, error) {
+			once.Do(func() { close(connecting) })
+			<-release
+			return nil, errors.New("dibatalkan")
+		})
+		seen := endApprovalSeenWhile(e, g.m)
+		id, err := g.startRebuild()
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-connecting
+		mark := g.m.mark()
+		if err := e.r.Cancel(id); err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		e.waitJob(id, store.JobCanceled)
+		wantCmds(t, "old master", g.m.cmds(mark), []string{"mysql.stopReplica", "mysql.resetReplica", "mysql.endRebuildApproval"})
+		if got, _ := seen.status.Load().(string); got == "" || got == store.JobCanceled {
+			t.Errorf("job status when the approval was ended = %q, want it not yet canceled", got)
+		}
+		if log := e.jobLog(id); !strings.Contains(log, t21+"\n") {
+			t.Errorf("job log does not hold T21:\n%s", log)
+		}
+	})
+}
+
+// TestEndApprovalTexts: the job log line follows the agent's answer only:
+// ended → T21; an agent without the command (unknown_command), one whose
+// answer never comes, or one that does not say ended → T21b. An unknown
+// command here does not mark the agent as needing an upgrade.
+func TestEndApprovalTexts(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		script func(fa *fakeAgent)
+		want   string
+	}{
+		{"ended", func(*fakeAgent) {}, t21},
+		{"unknown command", func(fa *fakeAgent) { fa.oldAgent("mysql.endRebuildApproval") }, t21b},
+		{"no answer", func(fa *fakeAgent) {
+			fa.mu.Lock()
+			fa.dropReply = map[string]bool{"mysql.endRebuildApproval": true}
+			fa.mu.Unlock()
+		}, t21b},
+		{"not ended", func(fa *fakeAgent) { fa.reply("mysql.endRebuildApproval", proto.EndRebuildApprovalResult{}) }, t21b},
+		{"error", func(fa *fakeAgent) { fa.fail("mysql.endRebuildApproval", "berkas tidak bisa dihapus") }, t21b},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := rebuildRig(t)
+			e := g.e
+			failingCopy(g.m)
+			c.script(g.m)
+			id, err := g.startRebuild()
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.waitJob(id, store.JobFailed)
+			e.waitIdle(id)
+			log := e.jobLog(id)
+			other := t21b
+			if c.want == t21b {
+				other = t21
+			}
+			if !strings.Contains(log, c.want+"\n") || strings.Contains(log, other) {
+				t.Errorf("job log:\n%s\nwant the line %q only", log, c.want)
+			}
+			if ids := e.alerts.needsUpgrade(); len(ids) != 0 {
+				t.Errorf("AgentNeedsUpgrade(%v) after mysql.endRebuildApproval, want none", ids)
+			}
+		})
+	}
+	// A silent agent: the request ends at cancelTimeout, or at the
+	// caller's earlier deadline.
+	g := rebuildRig(t)
+	g.m.mu.Lock()
+	g.m.silent = map[string]bool{"mysql.endRebuildApproval": true}
+	g.m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if g.e.r.endRebuildApproval(ctx, g.m.id) {
+		t.Error("a silent agent counted as ended")
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("silent agent took %v", took)
+	}
+}
+
+// TestOrdinaryReplicaFailureSendsNoEndApproval: only a rebuild of an old
+// master whose quarantine has not ended asks for the end of an approval:
+// not a failed or canceled Buat replika, and not a rebuild that failed
+// after its agent ended the quarantine.
+func TestOrdinaryReplicaFailureSendsNoEndApproval(t *testing.T) {
+	e := newEnv(t)
+	m, _ := e.readyMaster("db-master")
+	r := e.replicaAgent("replica1", "clone")
+	failingCopy(r)
+	id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{MasterServerID: m.id, TargetServerID: r.id,
+		ConfirmWipe: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobFailed)
+	e.waitIdle(id)
+
+	r2 := e.replicaAgent("replica2", "clone")
+	r2.blockingJob("mysql.cloneFrom")
+	id2, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{MasterServerID: m.id, TargetServerID: r2.id,
+		ConfirmWipe: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitFor("the copy job", func() bool { return r2.startedJobs() > 0 })
+	if err := e.r.Cancel(id2); err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id2, store.JobCanceled)
+
+	g := rebuildRig(t)
+	g.m.fail("mysql.startReplica", "START REPLICA gagal")
+	id3, err := g.startRebuild()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.e.waitJob(id3, store.JobFailed)
+	g.e.waitIdle(id3)
+	for _, fa := range []*fakeAgent{r, r2, g.m} {
+		if n := fa.count("mysql.endRebuildApproval"); n != 0 {
+			t.Errorf("%s: mysql.endRebuildApproval sent %d times, want none", fa.name, n)
+		}
+	}
+	for _, j := range []struct {
+		e  *env
+		id string
+	}{{e, id}, {e, id2}, {g.e, id3}} {
+		if log := j.e.jobLog(j.id); strings.Contains(log, "Persetujuan root") {
+			t.Errorf("job %s logged an approval line:\n%s", j.id, log)
+		}
 	}
 }

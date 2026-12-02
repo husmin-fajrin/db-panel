@@ -298,3 +298,45 @@ func InvalidReason(res proto.RebuildApprovalResult) string {
 	}
 	return "alasannya tidak dikenali panel ini"
 }
+
+// The job log lines after a failed or canceled rebuild of an old master
+// (spec 5.11 T21, T21b): %s is the old master's name.
+const (
+	approvalEndedText   = `Persetujuan root di server %s untuk bangun ulang ini sudah diakhiri. Untuk mengulang: tekan "Ulangi dari tahap ini", lalu jalankan di server itu perintah approve dengan kode yang ditampilkan.`
+	approvalMayLastText = `Persetujuan root di server %s mungkin masih berlaku sampai 24 jam sejak disetujui. Bila bangun ulang tidak dilanjutkan, akhiri di server itu: sudo dbpanel agent approve batal`
+)
+
+// endRebuildApproval asks serverID's agent to end root's approval of its
+// rebuild (mysql.endRebuildApproval, R-203), within cancelTimeout. ended
+// is true only when the agent answered so; an agent without the command
+// (0.2.0), no answer or any other error is false. An unknown command is
+// expected here and does not mark the agent as needing an upgrade: that
+// agent ends nothing, and T21b says so.
+func (r *Runner) endRebuildApproval(ctx context.Context, serverID int64) (ended bool) {
+	ctx, cancel := context.WithTimeout(ctx, cancelTimeout)
+	defer cancel()
+	var res proto.EndRebuildApprovalResult
+	if err := r.d.Hub.Call(ctx, serverID, "mysql.endRebuildApproval", nil, &res); err != nil {
+		r.log.Warn("end rebuild approval", "server_id", serverID, "err", logErr(err))
+		return false
+	}
+	return res.Ended
+}
+
+// endApprovalAfter ends root's approval on the old master of a rebuild
+// that failed or was canceled (st is the job's state), after the panel's
+// own clean-up and before the job is marked ended, so no Retry or new
+// rebuild starts under it; the job log says which (T21 or T21b). Any
+// other job, and a rebuild whose agent already ended the quarantine, is
+// left alone.
+func (jr *jobRun) endApprovalAfter(ctx context.Context, st jobState) {
+	if jr.job.Kind != KindCreateReplica || !st.RebuildOldMaster || st.QuarantineEnded {
+		return
+	}
+	name := jr.serverName(jr.job.ServerID)
+	if jr.r.endRebuildApproval(ctx, jr.job.ServerID) {
+		jr.logf("info", approvalEndedText, name)
+		return
+	}
+	jr.logf("warn", approvalMayLastText, name)
+}

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -841,5 +842,85 @@ func TestRetryMySQLTLSRefusedWhenQuarantined(t *testing.T) {
 	}
 	if n := len(q.cmds(0)); n != 0 {
 		t.Fatalf("the quarantined server got %v", q.cmds(0))
+	}
+}
+
+// TestRetryAfterFailedRebuildWaitsForApproval (R-203): after a failed
+// copy the agent ended the approval (its mysql.rebuildApproval then
+// answers a new request): "Ulangi dari tahap ini" stops once with
+// ErrRebuildNeedsApproval naming the new code, and nothing reaches the old
+// master but the reads; once root approved again the retry runs to the
+// end.
+func TestRetryAfterFailedRebuildWaitsForApproval(t *testing.T) {
+	g := rebuildRig(t)
+	e := g.e
+	failingCopy(g.m)
+	g.m.on("mysql.endRebuildApproval", func(json.RawMessage) (any, error) {
+		g.m.reply("mysql.rebuildApproval", notApproved("654321"))
+		return proto.EndRebuildApprovalResult{Ended: true}, nil
+	})
+	id, err := g.startRebuild()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobFailed)
+	e.waitIdle(id)
+
+	mark := g.m.mark()
+	err = e.r.Retry(id, JobAck{Confirmed: true})
+	if !errors.Is(err, ErrRebuildNeedsApproval) || !strings.Contains(err.Error(), "sudo dbpanel agent approve 654321") {
+		t.Fatalf("Retry after the failed copy = %v, want ErrRebuildNeedsApproval with the new code", err)
+	}
+	wantCmds(t, "old master", g.m.cmds(mark), []string{"mysql.connections", "mysql.rebuildApproval"})
+	if j, _, _ := e.st.GetJob(id); j.Status != store.JobFailed {
+		t.Fatalf("job after the refused retry = %+v", j)
+	}
+
+	// Root approved the new code.
+	scriptReplicaTarget(g.m, "db-master", "clone")
+	if err := e.r.Retry(id, JobAck{Confirmed: true}); err != nil {
+		t.Fatalf("approved retry: %v", err)
+	}
+	e.waitJob(id, store.JobSucceeded)
+}
+
+// TestOldPanelRetryMeetsApprovalRequest (R-203, an agent that ended the
+// approval itself and a panel that does not ask it first, as a 0.2.0
+// panel's "Ulangi"): the copy command is refused with
+// needs_local_approval and the step fails through the existing wording,
+// naming the agent's new code and "Ulangi".
+func TestOldPanelRetryMeetsApprovalRequest(t *testing.T) {
+	g := rebuildRig(t)
+	e := g.e
+	failingCopy(g.m)
+	id, err := g.startRebuild()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobFailed)
+	e.waitIdle(id)
+
+	// The first ask answers as a panel that does not ask would go on
+	// (approved); the agent refuses the copy itself, and asked again
+	// answers its new request.
+	var asked atomic.Int32
+	g.m.on("mysql.rebuildApproval", func(json.RawMessage) (any, error) {
+		if asked.Add(1) == 1 {
+			return proto.RebuildApprovalResult{Required: true, Approved: true, RemainingSec: 86000, AgeSec: 60,
+				Source: "10.0.0.1:3306", Addr: "10.0.0.1"}, nil
+		}
+		return notApproved("654321"), nil
+	})
+	g.m.failCode("mysql.cloneFrom", "server ini dikarantina (quarantined) mengikuti sumber 10.0.0.1:3306; perintah "+
+		"mysql.cloneFrom butuh persetujuan root di server ini. Jalankan di server ini: sudo dbpanel agent approve 654321 "+
+		"(kode berlaku 30 menit lagi)")
+	if err := e.r.Retry(id, JobAck{Confirmed: true}); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	j, _ := e.waitJob(id, store.JobFailed)
+	want := "Server db-master dikarantina (quarantined): langkah ini butuh persetujuan di server itu. " +
+		"Jalankan di server itu sebagai root: sudo dbpanel agent approve 654321, lalu klik Ulangi."
+	if !strings.Contains(j.Error, want) {
+		t.Fatalf("job error = %q, want it to hold %q", j.Error, want)
 	}
 }

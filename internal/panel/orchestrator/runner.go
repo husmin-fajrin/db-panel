@@ -1649,6 +1649,9 @@ func (r *Runner) cancelJob(lj *liveJob, j store.Job, rows []store.JobStep) {
 		// Cancel refuses a promotion past its point of no return.
 		jr.promoteUndo(ctx)
 	}
+	// A canceled rebuild of an old master: root's approval ends with it
+	// (R-203), with a time limit of its own.
+	jr.endApprovalAfter(context.Background(), st)
 	jr.setStep(store.StepFailed, msg)
 	if jr.setJob(store.JobCanceled, msg) {
 		r.jobEnded(j.ServerID, j.ID)
@@ -2055,6 +2058,9 @@ func (jr *jobRun) fail(err error) {
 		jr.logChangeFailure()
 		jr.setReplicaState(store.ReplicaAttention, truncate(failedAt(jr.job.Kind, jr.idx, redact.Quotes(text)), maxLogLine))
 	}
+	// A failed rebuild of an old master: root's approval ends with it
+	// (R-203).
+	jr.endApprovalAfter(context.WithoutCancel(jr.lj.ctx), jr.st)
 	status := store.JobFailed
 	if isPromote(jr.job.Kind) {
 		status = jr.promoteFailed()

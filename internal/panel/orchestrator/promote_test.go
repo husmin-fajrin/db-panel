@@ -1122,6 +1122,8 @@ func TestPromoteNewMasterReadyForReplicas(t *testing.T) {
 	// Root on the old master approved its rebuild.
 	g.m.reply("mysql.rebuildApproval", proto.RebuildApprovalResult{Required: true, Approved: true,
 		Source: "10.0.0.2:3306", Addr: "10.0.0.2"})
+	// A failed rebuild ends that approval (R-203).
+	g.m.reply("mysql.endRebuildApproval", proto.EndRebuildApprovalResult{Ended: true})
 	rebuildID, err := e.r.StartCreateReplica(ctx, CreateReplicaParams{MasterServerID: g.c.id, TargetServerID: g.m.id,
 		RebuildOldMaster: true})
 	if err != nil {
