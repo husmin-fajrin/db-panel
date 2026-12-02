@@ -35,3 +35,12 @@ RECOVERY NOTE (2026-12-02): the list kept for Tasks 1-18b was lost with the work
 - M4: TestRestartReadOnlyMeasured adds about 150 s and 65 restarts to the short gate; trim to the rows that differ from the aturan awal plus the brief's named rows.
 - Not verified: the rule on MySQL other than 8.0.46; the repair dialog's browser flow (second heavy-confirm dialog on one page) — check in Task 24's e2e or by hand.
 - Outside the diff, WEIGH FIRST: the agent's promote-lock refusal (pins.go:205-210), shown on a refused repair or unlock, says "Untuk membuka kunci jalankan di server ini: sudo dbpanel agent unlock-master". During a planned promote that is still running, that advice skips the candidate check.
+
+## From Task 20 review
+- M1, WEIGH FIRST: `configure.go:230`, the text for an unreadable lock file names no exit when the file is unparsable, too large or not a regular file, and says the server "tetap tidak bisa ditulis", which is false on a writable master with a corrupt lock file.
+- M2, WEIGH FIRST: no test checks that `mysql.lockForPromote` writes `ReadableAt` into the lock file (the real-mysqld test builds the lock by hand); dropping the field from `takeLock` would pass every test.
+- M3: the configure refusal can race a concurrent `dbpanel agent lock-master` (existing gap of every lift; SUPER-class accounts only).
+- M4: addresses per name are not capped at lock time; many addresses can use up the 60 s budget and the refusal then blames unused replicas; the replication credential is offered to every resolved address.
+- Outside the diff: `selfQuarantine(ctx, writable, "")` (promote_lock.go:629/881) passes no recorded address, so the quarantined server reads its new source by name.
+- R45 item 3 (decided, not built): no GTID comparison for listed replicas in the guard.
+- R45 item 1 (part B design item + risk inventory): the guard cannot see a promote in flight on the candidate; two-sided intent protocol proposed.
