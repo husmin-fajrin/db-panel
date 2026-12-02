@@ -72,3 +72,11 @@ RECOVERY NOTE (2026-12-02): the list kept for Tasks 1-18b was lost with the work
 - M-9: Task 24's report gives the Step 4 guard result only in aggregate.
 - Owner's list / part B, WEIGH FIRST: after the root exit was used with the candidate's host dead, anyone pressing "Ulangi" on that job once the host boots writable carries the promote on and leaves behind the writes made on the old master since; the README warns, the job page does not. A product guard on that path is a design item. The panel's T14t (spec text) has two weaknesses the README now works around: one read does not prove "will not become master", and "host-nya mati" does not cover a host that died after opening.
 - Gate observation: TestE2ERelockAlert red once on c59fe4a (timing: "timed out waiting for master_start_late within one check interval of the relock"); rerun with the final gates.
+
+## From the fix-wave re-review (fb18c85..bd31786) — for part B
+- M-1 promote.go ~652: job-log line "seperti sebelum promote" is false when replication was stopped at the start and step 1's comparison made the run trusted; behaviour differs from R53's "as it was" (safe).
+- M-2 runner.go ~1693, ~1700: textCancelAfterSend says "dikirim ke kandidat" when the command may never have left, and "promote tidak dibatalkan" on a job that then ends failed; in one race the agent's refusal reason is never logged.
+- M-3 test gap: no test isolates "replication stopped, no earlier marker" (ownTxRig always writes a marker); `running && !earlier` → `!earlier` would pass every test.
+- Out of scope: panel T17 (promote_unlock.go ~92) leaves out "master's agent was not restarted"; deleting a dead old master makes a partial promote job "superseded"; the guard's kept reasons past the deadline still say "atau promote bisa diulang".
+- R56: named exit for a held candidate; T13 names a new emergency promote that the panel refuses for a held candidate.
+- B1 case without its own test: "sent" stored, command never left, agent too old to report a pending promote request.
