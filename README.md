@@ -1725,6 +1725,10 @@ pekerjaan itu sampai:
       sudo systemctl restart mysqld
       ```
 
+      Bila restart itu tidak selesai atau MySQL tidak menyala lagi, tunggu.
+      Jangan buka master lama selama keadaan MySQL kandidat belum diketahui;
+      bila keadaan itu tidak berubah, hubungi administrator MySQL. (MySQL
+      yang tetap mati bukan "host kandidat mati" di langkah 1.)
    3. Masih di server kandidat, baca kedua bendera:
 
       ```sh
@@ -1751,6 +1755,18 @@ pekerjaan itu sampai:
       ("Promote ini belum mengganti master: …", di atas), dan promote yang
       dikirim lagi ke kandidat itu ditolak agent-nya selama master itu
       menjawab dan bisa ditulis.
+
+   Bila langkah 4 dijalankan selagi host kandidat mati, lalu host itu
+   menyala lagi: sebelum menekan **Ulangi dari tahap ini** dan sebelum
+   melakukan apa pun yang lain di server itu, kerjakan langkah 1 sampai 3
+   di sana (hentikan agent-nya, mulai ulang MySQL-nya, baca kedua bendera).
+   Jawaban `1 1`: lanjut dengan langkah 5 seperti tertulis. Jawaban lain:
+   kandidat sudah dibuka sebelum host-nya mati, dan master lama sudah
+   menerima tulisan sejak langkah 4. Jangan tekan **Ulangi dari tahap
+   ini**: tombol itu akan meneruskan promote ke server itu, dan tulisan
+   yang masuk ke master lama sejak langkah 4 akan tertinggal di sana. Jangan
+   arahkan aplikasi ke server itu, biarkan agent-nya mati, dan hubungi
+   administrator MySQL.
 
    Bila sesudah promote darurat ke kandidat yang diam master lama dari
    promote terencana sebelumnya kembali dan masih terkunci, kalimatnya
