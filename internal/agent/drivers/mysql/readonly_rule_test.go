@@ -962,6 +962,53 @@ func TestPromoteRollbackRestartsFormerMasterWithOldMasterUnreadable(t *testing.T
 	}
 }
 
+// TestPromoteRollbackWithEarlierMarkerHoldsFormerMaster: a promoting
+// marker left by an earlier run says that run may have sent a
+// write-opening statement; replication running again (a MySQL restart
+// starts the channel) is then no proof that this server took no writes of
+// its own. A rollback with the old master unreadable holds on a server
+// carrying its own uuid: replication is not started again and the earlier
+// marker stays; the text does not call the marker this run's.
+func TestPromoteRollbackWithEarlierMarkerHoldsFormerMaster(t *testing.T) {
+	r := formerMasterRig(t)
+	t.Cleanup(mysql.SetProbeSpacing(50 * time.Millisecond))
+	t.Cleanup(mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState {
+		return mysql.PeerState{Err: "dial tcp 127.0.0.1:3306: connect: connection refused"}
+	}))
+	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: r.source,
+		At: time.Now().UTC().Truncate(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	marker := pinFile(t, r.dir, mysql.PromotingFile)
+	r.masterDown()
+	waitReplState(t, r.rdb, "receiver CONNECTING, applier ON")
+	probes := 0
+	down := errors.New("dial tcp: connection refused")
+	t.Cleanup(mysql.SetProbePeer(func(context.Context, string, int, time.Duration) error {
+		if probes++; probes <= 3 {
+			return down
+		}
+		return nil
+	}))
+	d := r.run(r.params(proto.PromoteEmergency))
+	want := "master lama " + r.source + " tidak bisa dibaca, jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi " +
+		"yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, " + r.replicaServerID +
+		"). Promote dibatalkan; replikasi tidak dijalankan kembali. Jangan jalankan replikasi kembali sendiri; hubungi " +
+		"administrator MySQL, yang memeriksa hal itu begitu master lama bisa dibaca. Penyebab pembatalan tercatat di log " +
+		"pekerjaan ini"
+	if d.OK || d.Error != want {
+		t.Fatalf("promote = ok %v\n%q\nwant\n%q", d.OK, d.Error, want)
+	}
+	wantFlags(t, r.replica, "after the hold", bothOn)
+	if got := pinFile(t, r.dir, mysql.PromotingFile); got != marker {
+		t.Errorf("marker %q, before %q", got, marker)
+	}
+	time.Sleep(time.Second)
+	if got := replState(t, r.rdb); got != "receiver OFF, applier ON" {
+		t.Errorf("replication after the hold: %s; want the receiver not started", got)
+	}
+}
+
 // TestPromoteRollbackAfterWriteOpeningSentHoldsFormerMaster: once a
 // write-opening statement was sent, its outcome may have opened writes
 // for a moment, so a rollback with the old master unreadable holds on a

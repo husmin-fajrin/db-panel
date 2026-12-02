@@ -1747,11 +1747,14 @@ bersama mesin yang diganti (2026-12-02).
 11. **Perbaikan sesudah tinjauan akhir, A1 (R53, mengubah jalan mundur
     R40(c)).** Saat promote dibatalkan dan master lama tidak bisa dibaca,
     replikasi ditahan (tidak dijalankan kembali) hanya bila promote ini
-    mendapati replikasi sudah berhenti saat mulai, atau bila perintah
-    pembuka tulis sudah dikirim (hasilnya bisa membuka tulis sesaat). Bila
-    receiver atau applier berjalan saat promote ini membaca statusnya, atau
-    promote ini sendiri membuktikan server tidak memuat transaksi yang tidak
-    ada di master lama, replikasi dijalankan kembali seperti sebelumnya:
+    mendapati replikasi sudah berhenti saat mulai, bila catatan promote dari
+    promote sebelumnya ada saat mulai (promote itu mungkin sudah membuka
+    tulis, dan restart MySQL menjalankan replikasi lagi di bawahnya), atau
+    bila perintah pembuka tulis sudah dikirim (hasilnya bisa membuka tulis
+    sesaat). Bila receiver atau applier berjalan saat promote ini membaca
+    statusnya tanpa catatan promote sebelumnya, atau promote ini sendiri
+    membuktikan server tidak memuat transaksi yang tidak ada di master lama,
+    replikasi dijalankan kembali seperti sebelumnya:
     bekas master yang dibangun ulang sebagai replika (yang selalu memuat
     UUID-nya sendiri) tidak lagi tertahan sesudah promote darurat yang
     gagal. Teks penahanan tidak lagi membawa penyebab bernasihat dalam

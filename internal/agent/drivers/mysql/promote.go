@@ -542,17 +542,21 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 	}
 
 	// What restore's fall-back (the old master unreadable) is allowed to
-	// trust: replication was running when this run read it (rs, before
-	// this run changed anything), or step 1 proved this server holds
-	// nothing the old master lacks (pre is set only then). Either holds
-	// only while this server could not take writes for the whole run: both
-	// flags ON at step 1 (openVerify), and nothing in this run opens them
-	// before the first write-opening statement is sent. Once one is sent
-	// (opening), its outcome may have opened writes for a moment (a MySQL
-	// restart while it was in flight can apply it and then lose it), so
-	// the fall-back holds again. wroteMarker: this run wrote a promote
-	// record, which a hold leaves.
-	trusted := rs.IORunning == "Yes" || rs.IORunning == "Connecting" || rs.SQLRunning == "Yes" || pre != nil
+	// trust: step 1 proved this server holds nothing the old master lacks
+	// (pre is set only then), or replication was running when this run
+	// read it (rs, before this run changed anything) with no promoting
+	// marker of an earlier run (a run that may have opened writes leaves
+	// one, and a MySQL restart starts replication again under it). Either
+	// holds only while this server could not take writes for the whole
+	// run: both flags ON at step 1 (openVerify), and nothing in this run
+	// opens them before the first write-opening statement is sent. Once
+	// one is sent (opening), its outcome may have opened writes for a
+	// moment (a MySQL restart while it was in flight can apply it and then
+	// lose it), so the fall-back holds again. wroteMarker: this run wrote a
+	// promote record, which a hold leaves.
+	_, earlier, merr := d.pins.ReadPromoting()
+	running := rs.IORunning == "Yes" || rs.IORunning == "Connecting" || rs.SQLRunning == "Yes"
+	trusted := pre != nil || (running && !earlier && merr == nil)
 	opening, wroteMarker := false, false
 
 	// From here replication is changed: a failure removes the marker and
@@ -619,10 +623,11 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 // "" when this server holds nothing the old master lacks, else the text
 // to refuse with (replication not started, marker kept). The old master
 // is read once more and, when it answers, decides alone. When it cannot
-// be read and trusted is set (openWrites: replication was running when
-// the run began, or step 1 proved nothing own, and no write-opening
-// statement was sent), the run cannot have created transactions of its
-// own and replication is put back as before. Otherwise this server's own
+// be read and trusted is set (openWrites: step 1 proved nothing own, or
+// replication was running when the run began with no earlier run's
+// marker, and no write-opening statement was sent), neither this run nor
+// an earlier one can have created transactions of its own and
+// replication is put back as before. Otherwise this server's own
 // server_uuid in its gtid_executed may be writes of its own (an earlier
 // run stopped replication and may have opened writes), so replication is
 // not started (textOldUnread). wroteMarker: this run wrote a promote
@@ -661,8 +666,8 @@ func (d *Driver) ownWritesHeld(ctx context.Context, j *jobs.Job, db *sql.DB, p p
 
 // textOldUnread is ownWritesHeld's text when the old master key could not
 // be read, the run could not rule out writes of this server's own
-// (replication was stopped when it began, or a write-opening statement
-// was sent), and this server's gtid_executed holds its own uuid: what
+// (replication was stopped when it began, an earlier run left its marker,
+// or a write-opening statement was sent), and this server's gtid_executed holds its own uuid: what
 // could not be confirmed and what the agent did (done). It claims no
 // difference between the two servers: a former master rebuilt as a
 // replica carries its own uuid with nothing the old master lacks. It names
