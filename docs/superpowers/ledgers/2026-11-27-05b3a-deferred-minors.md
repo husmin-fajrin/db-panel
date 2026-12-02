@@ -61,3 +61,7 @@ RECOVERY NOTE (2026-12-02): the list kept for Tasks 1-18b was lost with the work
 - M-5: the `cancelTimeout` bound of the end request is proven only by reading the code.
 - Not verified: whether a cancel racing the running step could send the end request twice.
 - Task 22 re-review, outside the diff: if a second promotion leaves no topology naming the old master, the rebuild form link disappears and P14/T21 name an exit that is not offered (WEIGH FIRST); if the agent ended the quarantine and the panel lost that answer, the panel still logs T21/P14. No test cancels a rebuild while it waits for approval.
+
+## From Task 24 (implementer's concerns)
+- WEIGH FIRST: the agent's unlock refusal for a candidate locked for applications only (read_only ON, super_read_only OFF) ends "… atau ulangi promote ke kandidat itu", a retry the panel refuses while the lock stands (T12b); same principle as R44.
+- B1 (spec text) says a planned promote that "gagal sebelum master diganti" checks the Prasyarat list and asks for the password again; the code does that only before mysql.promote is sent. Owner's text list.
