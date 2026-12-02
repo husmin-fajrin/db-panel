@@ -322,7 +322,8 @@ func TestE2ERebuildFailedThenRetryWaitsForApproval(t *testing.T) {
 	// The cause goes before the retry: the persisted limit and its running value.
 	execSQL(t, m.db, "RESET PERSIST max_allowed_packet", "SET GLOBAL max_allowed_packet = "+packet)
 
-	// Ulangi dari tahap ini stops at the approval, with a new code.
+	// Ulangi dari tahap ini is refused for the approval, with a new code;
+	// the job stays failed.
 	jobPath := "/jobs/" + id
 	retry := func() (int, string) {
 		t.Helper()
@@ -332,24 +333,18 @@ func TestE2ERebuildFailedThenRetryWaitsForApproval(t *testing.T) {
 		return ui.post(jobPath+"/retry", url.Values{"confirm_token": {ui.confirmToken(web.ActJobRetry+":"+id, "job", m.srv())}})
 	}
 	status, body := retry()
-	code := approveCodeOf(pageText(body))
-	if status == http.StatusSeeOther {
-		job = waitJob(t, p, id, e2eCreateTimeout, func(j store.Job) bool {
-			ui.approveJobAck(j, true)
-			return true
-		})
-		if job.Status != store.JobFailed {
-			t.Fatalf("Ulangi without a new approval ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, id))
-		}
-		code = approveCodeOf(job.Error)
-	}
-	if code == "" {
-		t.Fatalf("Ulangi without a new approval (%d) names no approve code:\n%s\njob error: %s", status, pageText(body), job.Error)
+	refusal := pageText(body)
+	code := approveCodeOf(refusal)
+	if status != http.StatusConflict || !strings.Contains(refusal, "butuh persetujuan di server itu") || code == "" {
+		t.Fatalf("Ulangi without a new approval = %d, want 409 with the approval refusal and a code:\n%s", status, refusal)
 	}
 	if code == firstCode {
 		t.Fatalf("Ulangi names the first code %s again", code)
 	}
-	t.Logf("Ulangi stopped at the approval with code %s (first %s)", code, firstCode)
+	if j, _, err := p.Store.GetJob(id); err != nil || j.Status != store.JobFailed {
+		t.Fatalf("job after the refused Ulangi = %s, %v; want failed", j.Status, err)
+	}
+	t.Logf("Ulangi refused for the approval with code %s (first %s)", code, firstCode)
 
 	// Root approves the new code; Ulangi runs to the end.
 	approveOn(t, m, code)
