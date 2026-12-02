@@ -1764,9 +1764,9 @@ Daftar ini disusun Task 24 dari kode pada akhir bagian A (string literal
 semua berkas Go dan templat yang berubah sejak `8caee75`, dibandingkan
 dengan `8caee75`), ledger, dan laporan Task 19 sampai 22. Teks spek yang
 belum ada di bagian A (T22, T22b, T23, T23b, T25, T28, T29, A2, A3, B5,
-B7) milik bagian B dan tidak tercantum. P5 dan P12 tidak ditemukan di kode
-maupun di rencana ini (laporan Task 1 sampai 18b hilang); teks tanpa nomor
-diberi P15 dan seterusnya.
+B7) milik bagian B dan tidak tercantum. Id P5 dan P12 tidak dipakai
+(tidak ada di kode maupun di rencana ini); teks tanpa nomor diberi P15 dan
+seterusnya.
 
 ### Login dan konfirmasi kata sandi
 
