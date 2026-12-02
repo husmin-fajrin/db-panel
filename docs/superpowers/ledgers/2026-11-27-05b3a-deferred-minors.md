@@ -52,3 +52,12 @@ RECOVERY NOTE (2026-12-02): the list kept for Tasks 1-18b was lost with the work
 - Minor-4: no test for a hung MySQL cut off by the 5 s bound, for pins becoming unreadable during the question, for the host-name fallback.
 - Not verified: whether go-sql-driver honours the context during the socket dial and handshake.
 - Task 21 re-review: Minor-A a plain new master whose root socket login is refused now sees C5 — Task 24's README must not promise that a fresh master never asks. Minor-B: untested edges of the 5 s limit.
+
+## From Task 22 review
+- M-1: after a mid-job `needs_local_approval`, the step error names a code that the end request has just removed (approve then answers with a text that names the form; Ulangi shows a new code).
+- M-2: the agent's deferred end (snapshot.go) does not check which approval it removes; a copy job slow to stop after a cancel could wipe a new approval root gave for the next attempt.
+- M-3: `dropDatabases` ends the approval only when the drop fails on MySQL, not when it is refused earlier.
+- M-4, owner's list / part B: nothing ends the approval when the panel restarts mid-job, or when the agent crashes mid-copy and is offline when the panel's request is sent; the 24 h limit then applies.
+- M-5: the `cancelTimeout` bound of the end request is proven only by reading the code.
+- Not verified: whether a cancel racing the running step could send the end request twice.
+- Task 22 re-review, outside the diff: if a second promotion leaves no topology naming the old master, the rebuild form link disappears and P14/T21 name an exit that is not offered (WEIGH FIRST); if the agent ended the quarantine and the panel lost that answer, the panel still logs T21/P14. No test cancels a rebuild while it waits for approval.
