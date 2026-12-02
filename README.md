@@ -1575,8 +1575,9 @@ dibuka (misalnya agent master atau agent kandidat terputus), halaman
 pekerjaan itu menampilkan "Master <server> mungkin masih terkunci oleh
 promote ini. Tombol di bawah meminta agent master membuka kuncinya; agent
 memeriksa dulu bahwa kandidat masih replika." dengan tombol **Buka kunci
-promote**. Tombol yang sama ada di halaman master selama statusnya
-**Terkunci**, di samping **Buka kunci master**. Tombol ini tidak meminta kata
+promote**. Tombol yang sama ada di halaman master, di samping **Buka kunci
+master**, selama statusnya **Terkunci** dan panel masih mencatat kunci
+promote terencana yang perintah promote-nya belum dikirim. Tombol ini tidak meminta kata
 sandi dan tidak memeriksa daftar **Prasyarat**: ia hanya mengembalikan
 tulisan ke master, dan agent master yang memeriksa. Setiap tekanan
 dicatat di **Audit**. Hasilnya:
@@ -1695,16 +1696,38 @@ pekerjaan itu sampai:
    kandidat tidak akan kembali, buka master di servernya: sudo dbpanel
    agent unlock-master. Jalankan itu hanya sesudah Anda memastikan
    kandidat bukan master dan tidak akan menjadi master: MySQL-nya terbaca
-   baca-saja di server kandidat itu sendiri, atau host-nya mati." Hanya di
-   keadaan ini panel menyerahkan pembukaan master ke perintah root: membuka
+   baca-saja di server kandidat itu sendiri, atau host-nya mati." Membuka
    master selagi perintah promote mungkin masih berjalan di kandidat bisa
-   membuat dua master. `unlock-master` bertanya dulu di bawah kunci promote
-   (lihat "Peran dan sumber yang dipin"). Pastikan sendiri di server kandidat
-   bahwa MySQL-nya baca-saja; jawabannya harus `1 1` (keduanya harus 1):
+   membuat dua master. Karena itu jalankan jalan keluar ini dengan urutan
+   berikut:
 
-   ```sh
-   sudo mysql -N -e 'SELECT @@global.read_only, @@global.super_read_only'
-   ```
+   1. Di server kandidat, hentikan agent-nya (bila host kandidat mati,
+      lewati langkah 1 dan 2). Agent dihentikan dulu karena pekerjaan
+      promote yang masih berjalan di sana bisa membuka kandidat sesudah
+      pemeriksaan di langkah 2.
+
+      ```sh
+      sudo systemctl stop dbpanel-agent
+      ```
+
+   2. Masih di server kandidat, pastikan MySQL-nya baca-saja; jawabannya
+      harus `1 1` (keduanya harus 1). Bila tidak, berhenti: jangan buka
+      master.
+
+      ```sh
+      sudo mysql -N -e 'SELECT @@global.read_only, @@global.super_read_only'
+      ```
+
+   3. Baru sesudah itu, di server master, jalankan `sudo dbpanel agent
+      unlock-master`. Perintah itu bertanya dulu di bawah kunci promote
+      (lihat "Peran dan sumber yang dipin").
+   4. Sesudahnya nyalakan lagi agent kandidat (`sudo systemctl start
+      dbpanel-agent`) dan tekan **Ulangi dari tahap ini** pada pekerjaan
+      promote itu: agent yang dinyalakan lagi tidak melanjutkan promote itu,
+      panel menggagalkan pekerjaan itu selama kandidat masih baca-saja
+      ("Promote ini belum mengganti master: …", di atas), dan promote yang
+      dikirim lagi ke kandidat itu ditolak agent-nya selama master itu
+      menjawab dan bisa ditulis.
 
    Bila sesudah promote darurat ke kandidat yang diam master lama dari
    promote terencana sebelumnya kembali dan masih terkunci, kalimatnya
@@ -2333,9 +2356,11 @@ pekerjaan lalu menulis salah satu dari tiga kalimat ini:
 - sesudah gagal: "Persetujuan root di server <server> untuk bangun ulang
   ini sudah diakhiri. Untuk mengulang: tekan "Ulangi dari tahap ini", lalu
   jalankan di server itu perintah approve dengan kode yang ditampilkan."
-  Sesudah **Ulangi dari tahap ini** ditekan, pekerjaan itu berhenti
-  menunggu persetujuan dan menampilkan kode baru; jalankan `sudo dbpanel
-  agent approve <kode>` lagi di master lama;
+  **Ulangi dari tahap ini** lalu ditolak dan pekerjaan itu tetap gagal;
+  halamannya menulis "Bangun ulang <server> butuh persetujuan di server
+  itu. Jalankan di server itu sebagai root: sudo dbpanel agent approve
+  <kode>, lalu coba lagi." dengan kode baru. Jalankan perintah itu di
+  master lama, lalu tekan **Ulangi dari tahap ini** lagi;
 - sesudah dibatalkan: "Persetujuan root di server <server> untuk bangun
   ulang ini sudah diakhiri. Untuk mengulang: buka form "Bangun ulang
   sebagai replika" pada master lama itu, klik "Periksa lagi", lalu
@@ -4804,8 +4829,26 @@ kunci promote mungkin berdiri, promote darurat menunggu tenggat kunci
 menjawab **Buka kunci promote**. Agent master yang disusupi bisa melaporkan
 kunci sudah terbuka. Ukuran `read_only` sesudah restart hanya diuji pada
 MySQL 8.0.46; server dengan `persisted_globals_load=OFF` mengabaikan nilai
-tersimpan. Sampai bagian B selesai, centang cadangan bisa dihindari dengan
-laporan lama dari agent master.
+tersimpan. Nilai OFF yang tersimpan (`SET PERSIST`) mengalahkan
+`read_only=ON` yang kelak ditulis orang ke my.cnf. Master yang agent-nya
+belum diperbarui tidak menampilkan peringatan baca-saja sesudah restart.
+Replika yang tidak tersambung dan laporan terakhirnya baca-saja tidak
+menahan promote darurat; bila ia sudah menjadi master sejak laporan itu,
+promote darurat tidak melihatnya (layar promote hanya menyebut replika
+yang tidak terbaca). Operator yang terbiasa mengetik `ya` tetap bisa
+menjalankan `set-role` atau `unlock-master` di terminal yang salah. Server
+yang dipin master tetapi masih mereplikasi tetap bisa dibuka dari panel.
+Panel yang disusupi tidak ditahan selama bangun ulang yang sudah disetujui
+berjalan, dan persetujuan yang belum dipakai tetap berlaku sampai 24 jam
+bila panel itu tidak memintanya berakhir. Master lama yang agent-nya
+sendiri disusupi tetap bisa mengabaikan karantina. Sesi di dalam jendela 10
+menit yang mengubah alamat master membuat karantina tertunda ditolak agent
+sampai alamatnya dibetulkan; panel terus mencoba dan menampilkan
+penolakannya. Kunci promote yang ditulis agent master versi lama tidak
+mencatat alamat replika, jadi agent membaca replika itu lewat nama host-nya
+(DNS) selama kunci itu berdiri, paling lama 60 menit. Sampai bagian B
+selesai, centang cadangan bisa dihindari dengan laporan lama dari agent
+master.
 
 ### Keamanan rilis
 

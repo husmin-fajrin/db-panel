@@ -200,8 +200,8 @@ kandidat, sehingga panel yang dibobol tidak bisa mengunci master atas
 nama replika yang sudah mati. Monitor juga mencatat tiap host replika
 yang pernah tersambung di `/var/lib/dbpanel/replicas-seen` (dipangkas
 setelah 1 tahun); catatan ini dipakai `quarantine`.
-Lalu `SET PERSIST super_read_only=ON` (PERSIST, agar restart MySQL
-tidak membuka tulis walau sedetik) dan berkas kunci
+Lalu `SET PERSIST super_read_only=ON` dan `SET PERSIST read_only=ON`
+(PERSIST, agar restart MySQL tidak membuka tulis walau sedetik) dan berkas kunci
 `/etc/dbpanel/promote-lock` (kandidat, tenggat); selama berkas itu ada,
 pin `master` menolak `setReadOnly{off}` (tombol "Buka kunci master"
 yang ada; "Kunci kembali" di 5.7 adalah tombol replika dan tidak
