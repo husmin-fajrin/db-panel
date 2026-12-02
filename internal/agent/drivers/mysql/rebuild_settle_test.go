@@ -356,6 +356,7 @@ func TestSecondSourceListFailureFailsCopyStep(t *testing.T) {
 	if ro != 1 || sro != 1 {
 		t.Errorf("flags = %d %d, want 1 1", ro, sro)
 	}
+	r.reapproveAfterFailedCopy()
 	r.wantSettleRefused("after the failed listing", mysql.ErrNoLoadRecord.Error())
 }
 
@@ -381,6 +382,19 @@ func (r *settleRig) wantSettleRefused(what, want string) {
 	if got := pinFile(r.t, r.dir, mysql.RebuildApprovalFile); got == "" {
 		r.t.Errorf("%s: the approval was cleared by a refused settle", what)
 	}
+}
+
+// reapproveAfterFailedCopy checks that the failed copy ended root's
+// approval and its request (R-203), then approves again, as root does for
+// the next attempt, so what follows reaches the settle's own checks.
+func (r *settleRig) reapproveAfterFailedCopy() {
+	r.t.Helper()
+	for _, name := range []string{mysql.RebuildApprovalFile, mysql.RebuildRequestFile} {
+		if _, err := os.Stat(filepath.Join(r.dir, name)); !errors.Is(err, os.ErrNotExist) {
+			r.t.Errorf("%s after the failed copy: %v, want gone (R-203)", name, err)
+		}
+	}
+	approveRebuild(r.t, r.dir, r.src)
 }
 
 // dump runs a dump of dbs (none: every database) from the master and
@@ -485,6 +499,7 @@ func TestFailedLoadDropsEarlierLoadRecord(t *testing.T) {
 	if r.d.LoadedFrom(host, port) {
 		t.Error("the earlier load record survived a load that began")
 	}
+	r.reapproveAfterFailedCopy()
 	r.wantSettleRefused("after the failed load", mysql.ErrNoLoadRecord.Error())
 }
 
@@ -512,5 +527,6 @@ func TestEarlyFailedLoadKeepsRecordAndWritableFlag(t *testing.T) {
 	if !r.d.WritableAfterLoad() {
 		t.Error("a load refused before any local change cleared writable since the load")
 	}
+	r.reapproveAfterFailedCopy()
 	r.wantSettleRefused("after the refused load", mysql.ErrWritableSinceLoad.Error())
 }

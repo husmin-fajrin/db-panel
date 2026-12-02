@@ -129,6 +129,7 @@ func TestRebuildScopedAccountCannotSettle(t *testing.T) {
 	if r.targetHas(t, "kecil") {
 		t.Error("the refused dump loaded kecil")
 	}
+	r.reapproveAfterFailedCopy()
 	r.dispatch("mysql.configureReplication", sourceParams(r.master, "kecil"))
 	r.assertStillQuarantined(t)
 }
@@ -154,6 +155,7 @@ func TestRebuildPartialRevokeAccount(t *testing.T) {
 		t.Error("the refused dump loaded kecil")
 	}
 
+	r.reapproveAfterFailedCopy()
 	r.grantAsCommand(t, "rs_partial@localhost")
 	if d := r.snap.run(t, "mysql.dumpFrom", dumpParams(r.master, "kecil")); !d.OK {
 		t.Fatalf("dumpFrom after grant-admin's grants = %+v", d)
@@ -222,6 +224,7 @@ func TestRebuildCraftedAccountNameCannotSettle(t *testing.T) {
 	if r.targetHas(t, "kecil") {
 		t.Error("the refused dump loaded kecil")
 	}
+	r.reapproveAfterFailedCopy()
 	r.dispatch("mysql.configureReplication", sourceParams(r.master, "kecil"))
 	r.assertStillQuarantined(t)
 }
@@ -248,6 +251,7 @@ func TestRebuildCraftedRoleNameCannotSettle(t *testing.T) {
 	if r.targetHas(t, "kecil") {
 		t.Error("the refused dump loaded kecil")
 	}
+	r.reapproveAfterFailedCopy()
 	r.dispatch("mysql.configureReplication", sourceParams(r.master, "kecil"))
 	r.assertStillQuarantined(t)
 }
