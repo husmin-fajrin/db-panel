@@ -118,13 +118,24 @@ sudo -u dbpanel dbpanel panel reset-password
 beberapa detik, tanpa restart panel). Sesi berakhir setelah 12 jam tanpa
 aktivitas dan paling lama 24 jam setelah login.
 
-Login dibatasi 5 percobaan per alamat IP dan 20 sandi salah per nama
+Login dari browser yang belum pernah berhasil login dibatasi 5 percobaan
+per alamat IP (alamat IPv6 dihitung per /64) dan 20 sandi salah per nama
 pengguna dalam 15 menit (sandi salah di konfirmasi kata sandi ikut
-dihitung), dan hanya beberapa pemeriksaan sandi yang berjalan
-bersamaan (selebihnya "Server sibuk, coba lagi sebentar"). Bila akun
-terkunci, misalnya karena orang lain sengaja salah sandi berulang kali,
-penghitung itu ada di memori panel: `sudo systemctl restart dbpanel-panel`
-menghapusnya (semua sesi yang sedang login juga berakhir).
+dihitung ke batas nama pengguna ini), dan hanya beberapa pemeriksaan
+sandi yang berjalan bersamaan (selebihnya "Server sibuk, coba lagi
+sebentar"). Login yang berhasil menyimpan cookie perangkat di browser itu
+(berlaku 1 tahun). Login dengan cookie itu memakai batasnya sendiri: 5
+percobaan per 15 menit untuk browser itu dari satu alamat, 20 sandi salah
+per 15 menit untuk browser itu dari semua alamat, dan dua pemeriksaan
+sandi miliknya sendiri. Jadi login salah dari luar tidak memblokir login
+dari browser yang pernah berhasil login. Batas yang habis ditolak dengan
+"Terlalu banyak percobaan, coba lagi dalam 15 menit".
+
+Me-restart panel bukan obat bila login terkunci: hitungannya memang hilang,
+tetapi serangan yang masih berlangsung mengunci lagi, dan semua sesi yang
+sedang login berakhir. Login sekali dari setiap browser yang akan dipakai
+saat gangguan, supaya browser itu punya cookie perangkat. Lihat
+"Keamanan".
 
 ## Tampilan
 
@@ -220,8 +231,18 @@ atau sudah dipakai), buat token baru dari halaman server lalu ulangi.
 
 **Pasang ulang agent:** bila server database dipasang ulang atau isi
 `/etc/dbpanel` di server itu hilang, buka halaman server lalu klik **Pasang
-ulang agent**. Panel membuat token baru dan menampilkan perintah pemasangan;
-jalankan perintah itu di server tersebut. Agent lama tetap bekerja sampai
+ulang agent**. Dialognya menulis "Pasang ulang agent di <server>? Agent
+yang sekarang tetap bekerja sampai agent baru terpasang. Perintah
+pemasangannya ditampilkan sekali dan berlaku 15 menit." dan meminta kata
+sandi panel (tidak diminta lagi selama 10 menit sesudah kata sandi Anda
+terbukti benar; lihat "Keamanan"). Panel membuat token baru dan
+menampilkan perintah pemasangan **sekali saja**; salin dan jalankan perintah
+itu di server tersebut dalam 15 menit. Sesudah halaman itu ditutup atau
+dimuat ulang, halaman server dan daftar server hanya menulis "Token pasang
+ulang aktif sampai pukul <jam>. Perintahnya hanya ditampilkan sekali; bila
+hilang, buat token baru." Perintah yang hilang dibuat lagi dengan **Buat
+token baru**. Server yang belum pernah berpasangan tidak berubah: token
+pertamanya berlaku 24 jam, tanpa kata sandi. Agent lama tetap bekerja sampai
 agent baru berhasil dipasangkan; saat itu koneksi agent lama langsung
 diputus dan sertifikatnya tidak diterima lagi. Ini juga cara mencabut
 sertifikat agent yang kuncinya diduga bocor. Server panel sendiri tidak perlu
@@ -721,27 +742,72 @@ sudo dbpanel agent set-role master       # atau replica, quarantined, atau unass
 sudo dbpanel agent set-source 10.0.0.5:3306
 ```
 
-Baris bantuan untuk `set-role` dan `approve` (`dbpanel agent help`):
+Baris bantuan untuk `set-role`, `unlock-master` dan `approve` (`dbpanel
+agent help`):
 
 ```text
   dbpanel agent set-role {master|replica|quarantined|unassigned} [--ya] [--dir DIR]
                                                          ubah peran yang dipin; --ya: tanpa pertanyaan
-                                                         pada server yang dikarantina (quarantined)
+  dbpanel agent unlock-master [--ya] [--dir DIR]         buka kunci master dan hapus kunci promosi;
+                                                         --ya: tanpa pertanyaan di bawah kunci promote
+                                                         sebuah kandidat
   dbpanel agent approve <kode> [--dir DIR]               setujui bangun ulang server yang dikarantina;
                                                          kode dari form "Bangun ulang sebagai replika"
   dbpanel agent approve batal [--dir DIR]                hapus persetujuan dan permintaan bangun ulang
 ```
 
-**`set-role` di server yang dikarantina bertanya dulu.** Ini berlaku untuk
-`set-role master`, `replica` dan `unassigned` di server yang dipin
-`quarantined`, dan di server yang berkas pinnya tidak bisa dibaca (server
-itu mungkin dikarantina). Perintah menampilkan keadaan server itu (sumber
-yang diikutinya, atau sebab pinnya tidak bisa dibaca) dan apa yang berubah
-setelahnya, lalu menulis "Ketik ya untuk melanjutkan, atau apa saja untuk
-membatalkan:". Ketik `ya` lalu Enter untuk melanjutkan. Jawaban lain, atau
-input kosong, membatalkan: perintah menulis "Dibatalkan; peran tidak
-diubah." dan keluar dengan kode 1. Tambahkan `--ya` untuk melewati
-pertanyaan itu, misalnya di skrip:
+**`set-role` bertanya dulu bila perubahannya bisa menghentikan master atau
+membuka server yang mungkin masih mereplikasi.** Perintah menampilkan satu
+baris keadaan, satu kalimat akibat, lalu "Ketik ya untuk melanjutkan, atau
+apa saja untuk membatalkan:". Ketik `ya` lalu Enter untuk melanjutkan.
+Jawaban lain, atau input kosong, membatalkan: perintah menulis
+"Dibatalkan; peran tidak diubah." dan keluar dengan kode 1.
+
+Baris keadaannya: "Server ini: <nama host>. Peran sekarang: <peran>. Peran
+baru: <peran>." Nama host diambil dari server itu sendiri (sama dengan
+perintah `hostname`); bacalah dulu untuk memastikan Anda di server yang
+benar. Kalimat akibatnya menurut perubahan:
+
+- ke `quarantined` (dari peran apa pun): "Setelah perintah ini: dalam
+  beberapa detik agent membuat MySQL server ini baca-saja (read-only) dan
+  memasang kunci start; aplikasi tidak bisa menulis ke server ini, juga
+  sesudah MySQL di-restart. Jalankan hanya di master lama, sesudah server
+  lain menjadi master. Untuk membatalkan: sudo dbpanel agent set-role
+  master, lalu sudo dbpanel agent unlock-master." Sesudah `ya`, perintah
+  menulis "Peran diperbarui. Dalam beberapa detik agent membuat MySQL
+  server ini baca-saja dan memasang kunci start."
+- dari `master` ke `replica`: "Setelah perintah ini: server ini tidak lagi
+  dijaga sebagai master. Panel boleh membuang datanya dan menyalin ulang
+  dari server lain tanpa persetujuan di server ini."
+- dari `master` ke `unassigned`: "Setelah perintah ini: server ini tanpa
+  peran. Panel boleh menyiapkannya ulang, termasuk membuang semua datanya,
+  tanpa persetujuan di server ini."
+- dari `replica` ke `master`: "Setelah perintah ini: server ini dipin
+  sebagai master dan panel boleh membukanya untuk ditulis. Perintah ini
+  tidak menghentikan replikasi: bila server ini masih mengikuti master
+  lain, Anda akan punya dua server yang bisa ditulis."
+- dari `unassigned` ke `master`: kalimat yang sama, bila MySQL server itu
+  punya kanal replikasi, menyimpan `read_only` dan `super_read_only`
+  keduanya ON, atau menjawab dengan galat (misalnya akun yang disimpan
+  agent ditolak masuk). Bila MySQL mati atau tidak menjawab dalam 5 detik,
+  perintah tidak bertanya. Jadi server baru yang akan dijadikan master pun
+  bisa bertanya; bacalah kalimatnya dan ketik `ya` bila memang benar.
+
+Perubahan lain (misalnya `unassigned` ke `replica`, atau peran yang sama)
+tidak bertanya.
+
+Di server yang dipin `quarantined`, `set-role master`, `replica` dan
+`unassigned` bertanya dengan layar lain: perintah menampilkan sumber yang
+diikutinya dan apa yang dilepas (kunci start, penjagaan master lama), lalu
+pertanyaan yang sama. Bila berkas pin tidak bisa dibaca, server itu mungkin
+dikarantina, jadi perintah juga bertanya: baris pertamanya "Pin server ini
+tidak bisa dibaca (<sebab>); server ini mungkin dikarantina
+(quarantined)." (untuk `set-role quarantined` disusul kalimat akibat ke
+`quarantined` di atas).
+
+Tambahkan `--ya` untuk melewati pertanyaan itu, misalnya di skrip. **Skrip
+yang memanggil `set-role` perlu menambah `--ya`**: tanpa itu perintah
+menunggu jawaban, dan input kosong membatalkan.
 
 ```sh
 sudo dbpanel agent set-role unassigned --ya
@@ -749,7 +815,7 @@ sudo dbpanel agent set-role unassigned --ya
 
 Bila peran berubah selagi pertanyaan ditampilkan, perintah berhenti dengan
 "Peran server ini berubah selama Anda membaca; jalankan perintah ini
-lagi.". `set-role quarantined` tidak bertanya.
+lagi.".
 
 Setiap `set-role` lebih dulu menghapus permintaan dan persetujuan bangun
 ulang (`/etc/dbpanel/rebuild-request` dan `/etc/dbpanel/rebuild-approval`).
@@ -799,8 +865,8 @@ dalam 5 detik.
 Master bisa dikunci dan dibuka langsung di servernya:
 
 ```sh
-sudo dbpanel agent lock-master     # SET PERSIST super_read_only=ON + kunci promosi
-sudo dbpanel agent unlock-master   # RESET PERSIST super_read_only, kedua flag OFF sekarang, hapus kunci promosi
+sudo dbpanel agent lock-master     # SET PERSIST super_read_only=ON lalu read_only=ON, + kunci promosi
+sudo dbpanel agent unlock-master   # SET PERSIST super_read_only=OFF lalu read_only=OFF, hapus kunci promosi
 ```
 
 `lock-master` membuat MySQL read-only, juga sesudah restart, dan menulis
@@ -810,11 +876,28 @@ dan tidak ada proses otomatis yang membukanya. `lock-master` menolak bila
 kunci sudah ada; `unlock-master` aman diulang dan hanya berjalan di server
 yang dipin `master` (atau server `unassigned` yang dikunci dengan
 `lock-master`): replika dan server `quarantined` tidak pernah dibuat bisa
-ditulis olehnya. `unlock-master` hanya menghapus `super_read_only` yang
-tersimpan, lalu mematikan `super_read_only` dan `read_only` pada MySQL yang
-sedang berjalan. `read_only` yang tersimpan, misalnya oleh karantina, tetap
-tersimpan dan menyala lagi saat MySQL restart (lihat "Memakai lagi server
-yang dihapus saat masih dikarantina"). Catatan promosi terakhir
+ditulis olehnya. `unlock-master` menyimpan `super_read_only` dan
+`read_only` keduanya OFF dengan `SET PERSIST` (juga `read_only` yang
+disimpan karantina), jadi MySQL tetap bisa ditulis sesudah restart; selesai,
+perintah menulis "MySQL server ini bisa ditulis lagi, dan tetap begitu
+sesudah MySQL di-restart." `unlock-master` dari agent 0.2.0 atau lebih lama
+hanya menghapus `super_read_only` yang tersimpan; `read_only` yang tersimpan
+tetap menyala lagi saat MySQL restart (lihat "Memakai lagi server yang
+dihapus saat masih dikarantina").
+
+Di bawah kunci promote sebuah kandidat (bukan kunci `lock-master`),
+`unlock-master` bertanya dulu: "Server ini dikunci untuk promote kandidat
+<host:port> (tenggat <waktu>). Perintah ini membuka kunci tanpa memeriksa
+kandidat itu atau replika lain; bila salah satunya sudah menjadi master,
+Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan,
+atau apa saja untuk membatalkan:". Jawaban selain `ya` menulis
+"Dibatalkan; kunci tidak dibuka." Bila kunci berubah selagi pertanyaan
+ditampilkan, perintah berhenti dengan "Kunci promosi di server ini berubah
+selama Anda membaca; jalankan perintah ini lagi." **Skrip yang memanggil
+`unlock-master` di bawah kunci promote perlu menambah `--ya`**; dengan
+`--ya` perintah tidak bertanya, tetapi menulis apa yang dilewatinya
+("Perhatian: kunci promosi untuk kandidat … dibuka tanpa memeriksa kandidat
+itu …"). Catatan promosi terakhir
 disimpan di `/etc/dbpanel/promoted`. Kedua berkas ini ditulis dan dibaca
 seperti berkas pin.
 
@@ -825,8 +908,8 @@ hanya bila belum ada kunci. Kandidat yang tersambung ke master lewat NAT
 atau proxy (alamat thread `Binlog Dump` bukan alamat kandidat) tidak bisa
 dipakai untuk mengunci. Kunci itu `/etc/dbpanel/promote-lock` berisi
 `host:port` kandidat dan tenggat (60 sampai 3600 detik), ditulis lebih
-dulu, lalu `SET PERSIST super_read_only=ON` (bila MySQL menolaknya, berkas
-kunci dihapus lagi). Sebelum menulis kunci, agent harus bisa membaca
+dulu, lalu `SET PERSIST super_read_only=ON` dan `SET PERSIST read_only=ON`
+(bila MySQL menolak yang pertama, berkas kunci dihapus lagi). Sebelum menulis kunci, agent harus bisa membaca
 kandidat dengan akun replikasi yang dikirim panel (bila tidak, master tidak
 dikunci dan promote gagal di awal), lalu membaca semua replika yang pernah
 tersambung ke master ini (host dari berkas replika di bawah, pada port
@@ -838,8 +921,8 @@ bawah), kunci ditolak dengan pesan yang menyebut berkas daftar dan perintah
 untuk merapikannya. Replika yang sudah tidak terbaca saat
 itu (replika sebagian tanpa akun replikasi, replika yang lama mati)
 dilewati dan tidak menahan kunci. Selama berkas kunci ada di master, agent
-memasang lagi `super_read_only` tiap 5 detik bila mati (misalnya sesudah
-MySQL restart). Pada tenggat agent membaca kandidat
+memasang lagi `super_read_only` dan `read_only` (keduanya tersimpan ON) tiap
+5 detik bila mati (misalnya sesudah MySQL restart). Pada tenggat agent membaca kandidat
 dengan akun replikasi yang dikirim panel (hanya disimpan di memori): bila
 kandidat bisa ditulis dan `gtid_executed`-nya memuat UUID server ini,
 master mengkarantina dirinya (`quarantined`, sumber = kandidat); bila
@@ -855,7 +938,8 @@ yang menyebut replika itu. Kunci terbuka sendiri begitu semua replika itu
 terbaca dan baca-saja (atau bisa ditulis tetapi tanpa transaksi server ini). Bila replika itu memang sudah tidak dipakai,
 jalankan `forget-replica` (di bawah) di server master; untuk membuka kunci
 saat itu juga, `unlock-master` (pastikan dulu replika itu tidak sedang
-menjadi master di sisi jaringan lain). Jadi master bisa tertahan baca-saja
+menjadi master di sisi jaringan lain; perintah itu bertanya dulu, lihat di
+atas). Jadi master bisa tertahan baca-saja
 selama replika yang terbaca saat kunci dipasang tidak terbaca: aplikasi
 tidak bisa menulis sampai itu selesai (pilihan ini menukar ketersediaan
 dengan menutup jalan dua master). Selain itu (kandidat tidak terjangkau, atau
@@ -1353,18 +1437,32 @@ sandi panel Anda lagi, dan nama server bila disebut di bawah. Konfirmasi
 itu berlaku 2 menit untuk satu tindakan saja; salah kata sandi dicatat di
 **Audit** (`confirm_failed`), begitu juga tindakan yang ditolak karena
 konfirmasinya tidak berlaku, kedaluwarsa, atau sudah dipakai
-(`confirm_rejected`). Hanya sandi salah yang dihitung: setelah 5 sandi
-salah dalam semenit panel menolak konfirmasi sampai menit itu lewat, dan
-sandi yang benar mengosongkan hitungannya. Sandi salah di sini juga
-dihitung ke batas login nama pengguna itu (20 sandi salah per 15 menit),
-dan sebaliknya: setelah batas itu habis, login dan konfirmasi sama-sama
-ditolak.
+(`confirm_rejected`). Hanya sandi salah yang dihitung, per sesi login:
+setelah 5 sandi salah dalam semenit, atau 20 dalam 15 menit, panel menolak
+konfirmasi sesi itu dengan "Terlalu banyak kata sandi salah di sesi ini;
+coba lagi dalam <N> menit, atau keluar lalu login lagi." Sandi yang benar
+mengosongkan hitungannya. Login salah dari luar tidak memblokir konfirmasi
+sesi yang sudah login. Sandi salah di sini masih dihitung ke batas login
+nama pengguna itu untuk browser tanpa cookie perangkat (lihat "Login
+pertama").
+
+Tindakan ringan meminta kata sandi panel juga, tetapi tidak lagi selama 10
+menit sesudah kata sandi Anda terbukti benar (login atau konfirmasi):
+token pasang ulang agent, alamat master untuk replika, persetujuan restart
+MySQL master, Siapkan sebagai master pertama, Hubungkan MySQL yang
+mengganti akun, **Stop replika**, dan perubahan pemberitahuan Telegram. Di
+luar 10 menit itu dialognya meminta kata sandi dengan kalimat "Kata sandi
+panel diminta sekali; selama 10 menit sesudahnya tindakan seperti ini
+tidak memintanya lagi." Lihat "Keamanan".
 
 - **Stop replika / Start replika:** menghentikan atau menjalankan lagi
   replikasi; statusnya menjadi **Dihentikan** (tanpa peringatan) lalu
   kembali **Sinkron**. Selama berhenti lag membesar; bila lebih lama dari
   masa simpan binlog master (disebut di dialog), replika harus disync
-  ulang.
+  ulang. **Stop replika** meminta konfirmasi: "Hentikan replikasi di
+  <server>? Lag membesar sampai replikasi dijalankan lagi; data yang masuk
+  ke master sesudah ini tidak ada di replika ini." dengan kata sandi panel
+  bila 10 menit di atas sudah lewat. **Start replika** tidak memintanya.
 - **Kunci kembali** (saat **Kunci terlepas**): menyalakan lagi
   `super_read_only`. Bila ada yang sempat menulis ke replika, isinya bisa
   berbeda dari master; pertimbangkan **Resync ulang**.
@@ -1424,12 +1522,14 @@ di salah satu replika, dan replika itu boleh dipilih menjadi master baru.
 ### Promote terencana dan darurat
 
 - **Terencana (master hidup):** master berstatus Sehat atau Terkunci.
-  Panel mengunci master (`super_read_only` dengan `SET PERSIST`, bertahan
-  saat MySQL restart), menunggu replika terpilih menerapkan semua
-  transaksinya (paling lama 10 menit), menjadikannya master baru, lalu
-  mengkarantina master lama. Aplikasi tidak bisa menulis sejak master
-  dikunci sampai alamatnya diganti di tiap aplikasi. Bila replika gagal
-  menyusul, kunci master dibuka lagi dan tidak ada yang berubah.
+  Panel mengunci master (`super_read_only` dan `read_only` dengan `SET
+  PERSIST`, bertahan saat MySQL restart), menunggu replika terpilih
+  menerapkan semua transaksinya (paling lama 10 menit), menjadikannya
+  master baru, lalu mengkarantina master lama. Aplikasi tidak bisa menulis
+  sejak master dikunci sampai alamatnya diganti di tiap aplikasi. Bila
+  replika gagal menyusul, panel meminta agent master membuka kuncinya lagi
+  dan tidak ada yang berubah; bila itu gagal, lihat "Buka kunci promote" di
+  bawah.
 - **Darurat (master tidak terjangkau):** master Diduga tumbang, Tidak
   terjangkau, atau agent-nya offline. Replika terpilih dijadikan master
   dengan transaksi yang sudah diterimanya: relay log yang sudah sampai
@@ -1440,29 +1540,177 @@ di salah satu replika, dan replika itu boleh dipilih menjadi master baru.
   ditolak dan replika dibiarkan seperti semula: master yang hidup bukan
   keadaan darurat. Konfirmasi meminta kata sandi dan nama master lama.
 
+Sebelum promote, panel membaca langsung setiap replika lain di topologi
+itu (paling lama 10 detik). Replika lain yang bisa ditulis mungkin sudah
+menjadi master, jadi promote ditolak, juga promote darurat: "Replika
+<server> melaporkan bisa ditulis (super_read_only mati), jadi mungkin sudah
+menjadi master; promote ditolak, juga promote darurat. …" (atau "Replika
+<server> terakhir melaporkan bisa ditulis dan sekarang tidak menjawab, …"
+bila replika itu tidak menjawab). Kalimatnya menyebut jalan keluarnya:
+kunci lagi replika itu di halamannya, atau lepas dengan **Lepas replika**.
+**Promote terencana kini juga menolak bila ada replika lain yang tidak bisa
+dibaca:** "Replika <server> tidak bisa dibaca sekarang, jadi panel tidak
+bisa memastikan ia masih baca-saja; promote terencana ditolak. Sambungkan
+agent replika itu, atau lepas dengan Lepas replika, lalu buka halaman ini
+lagi." Promote darurat tidak ditolak karena itu; layarnya menyebut replika
+yang tidak terbaca ("Replika berikut tidak bisa dibaca sekarang; panel
+memakai laporan terakhirnya (baca-saja), atau tidak punya laporan sama
+sekali: <server>.").
+
 Bila master menjawab dari replika tetapi agent master tidak bisa dipulihkan,
 promote darurat tidak bisa dipakai: pulihkan agent master lalu jalankan
-promote terencana. Master yang terkunci (oleh promote terencana yang
-gagal, atau dengan `sudo dbpanel agent lock-master`) dibuka dengan
-`sudo dbpanel agent unlock-master` di server master (lihat "Peran dan
-sumber yang dipin"); perintah yang sama membuka kunci promote terencana
-yang tertinggal bila kandidatnya hilang untuk waktu lama (peringatan
-**Master terkunci** tetap terbuka selama itu).
+promote terencana. Master yang dikunci dengan `sudo dbpanel agent
+lock-master` dibuka dengan `sudo dbpanel agent unlock-master` di server
+master (lihat "Peran dan sumber yang dipin"). Master yang terkunci oleh
+promote terencana dibuka dengan **Buka kunci promote** (di bawah).
 
-Setelah promote terencana gagal sebelum kandidat membuka tulis dan panel
-tidak bisa memastikan kunci master sudah dibuka (agent master terputus),
-panel menolak promote darurat topologi itu sampai tenggat kunci itu lewat
-ditambah tenggang 60 detik penjaga kunci; pesannya menyebut jam mulai
-bisanya. Sebelum itu tekan **Ulangi** pada promote terencana itu bila agent
-master tersambung lagi, atau buka kuncinya dengan `sudo dbpanel agent
-unlock-master` di server master, lalu tekan **Ulangi** pada promote
-terencana itu (perintah itu sendiri tidak memberi tahu panel; Ulangi yang
-memastikan kunci terbuka). Selama itu **Resync ulang**, **Buat replika**,
-**Tambah database**, dan **Lepas database** yang menghapus datanya di
-topologi itu juga ditolak, begitu pula **Ulangi** pekerjaan-pekerjaan itu:
-memuat atau menghapus data membuat replika bisa ditulis sebentar, dan
-penjaga kunci yang melihat replika bisa ditulis pada tenggatnya
-mengkarantina master yang sehat.
+#### Buka kunci promote
+
+Bila promote terencana gagal atau dibatalkan sebelum perintah promote
+dikirim ke kandidat, dan panel belum bisa memastikan kunci master sudah
+dibuka (misalnya agent master atau agent kandidat terputus), halaman
+pekerjaan itu menampilkan "Master <server> mungkin masih terkunci oleh
+promote ini. Tombol di bawah meminta agent master membuka kuncinya; agent
+memeriksa dulu bahwa kandidat masih replika." dengan tombol **Buka kunci
+promote**. Tombol yang sama ada di halaman master selama statusnya
+**Terkunci**, di samping **Buka kunci master**. Tombol ini tidak meminta kata
+sandi dan tidak memeriksa daftar **Prasyarat**: ia hanya mengembalikan
+tulisan ke master, dan agent master yang memeriksa. Setiap tekanan
+dicatat di **Audit**. Hasilnya:
+
+- "Kunci promote di master <server> dibuka; aplikasi bisa menulis lagi."
+- "Master <server> tidak sedang dikunci untuk promote; tidak ada yang
+  dibuka. Bila master masih berstatus "Terkunci", sebabnya lain: tekan
+  "Buka kunci master"."
+- Agent master menolak (kandidat baca-saja tetapi tidak semua replika
+  terbaca, kandidat tidak terbaca, dan sebagainya): "Agent master <server>
+  tidak membuka kunci. <pesan agent>. Jangan Resync kandidat selama master
+  masih terkunci. Bila Anda yakin kandidat tidak dipromosikan dan tidak ada
+  replika lain yang sudah menjadi master, buka di server master: sudo
+  dbpanel agent unlock-master". Perintah itu bertanya dulu (lihat "Peran
+  dan sumber yang dipin"); jalankan hanya bila syarat dalam kalimat itu
+  benar.
+- Kandidat terbaca bisa ditulis: "… Kandidat <server> terbaca bisa ditulis
+  dan mungkin sudah menjadi master: jangan buka master ini. Periksa
+  kandidat itu dulu. Bila ia memang bukan master, kunci lagi di halaman
+  replikanya, lalu tekan tombol ini lagi."
+- Agent master tidak tersambung: "Agent master <server> tidak tersambung,
+  jadi panel tidak bisa membuka kuncinya. Sambungkan agent itu lalu tekan
+  lagi. …" dengan larangan Resync dan perintah `unlock-master` yang sama.
+
+Tombol ini ditolak bila perintah promote pekerjaan itu sudah dikirim ke
+kandidat ("Perintah promote pekerjaan ini sudah dikirim ke kandidat, jadi
+kunci promote tidak dibuka dari panel. Tekan "Ulangi dari tahap ini" pada
+pekerjaan ini; panel memeriksa kandidat dulu."), dan bila topologi itu
+sudah promote lagi sesudahnya ("Kunci promote ini tidak dibuka dari panel:
+topologi ini sudah promote lagi sejak pekerjaan ini, atau server itu bukan
+lagi masternya. …"; bila promote yang lebih baru belum tuntas: "… Selesaikan
+dulu pekerjaan promote <pekerjaan>.").
+
+**Kandidat yang memuat transaksinya sendiri.** Bila promote terencana gagal
+sebelum dikirim dan kandidatnya ternyata memuat transaksi yang tidak ada di
+master, master lama tetap terkunci: membukanya bisa membuat dua server
+berisi data yang berbeda. **Buka kunci promote** lalu ditolak agent master
+dengan kalimat agent "kandidat <server> (dibaca di <waktu>) memuat transaksi
+yang tidak ada di master ini (<GTID>), jadi kunci master ini tidak dibuka:
+bila dibuka, kedua server bisa berisi data yang berbeda. Hubungi
+administrator MySQL. Administrator membuka master ini dengan menjalankan
+sudo dbpanel agent unlock-master di server master ini, hanya sesudah
+memastikan transaksi kandidat itu tidak diperlukan dan kandidat itu bukan
+master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri". Itu
+satu-satunya jalan keluar keadaan ini: panggil administrator MySQL.
+
+**Selama kunci promote belum terbukti dibuka:**
+
+- **Ulangi dari tahap ini** pada promote itu ditolak: "Master <server>
+  mungkin masih terkunci oleh promote ini. Tekan "Buka kunci promote" dulu;
+  sesudah kuncinya terbuka, "Ulangi dari tahap ini" tersedia lagi."
+- Promote terencana baru dari master itu ditolak: "Master <server> masih
+  terkunci, atau kunci promote terencana sebelumnya belum terbukti dibuka.
+  Tekan "Buka kunci promote" pada pekerjaan promote <pekerjaan> dulu, lalu
+  mulai promote ini lagi." Master yang terbaca **Terkunci** tanpa promote
+  seperti itu: "Master <server> masih terkunci. Buka kuncinya dulu dengan
+  "Buka kunci master" di halaman master, lalu mulai promote ini lagi."
+- **Resync ulang**, **Buat replika**, **Tambah database**, dan **Lepas
+  database** yang menghapus datanya di topologi itu, juga **Ulangi**
+  pekerjaan-pekerjaan itu, ditolak: "Master <server> mungkin masih terkunci
+  oleh promote terencana sebelumnya. <tindakan> tidak dijalankan selama itu:
+  memuat data membuat replika bisa ditulis sebentar, dan penjaga kunci
+  master bisa mengkarantina master. Tekan "Buka kunci promote" pada
+  pekerjaan promote <pekerjaan> dulu." **Jangan Resync kandidat selama
+  master masih terkunci.**
+- Promote darurat ditolak sampai tenggat kunci itu lewat ditambah tenggang
+  60 detik penjaga kunci; pesannya menyebut jam mulai bisanya dan diakhiri
+  "Sebelum itu, bila agent master tersambung, tekan "Buka kunci promote"
+  pada pekerjaan promote terencana itu: begitu agent menjawab, panel
+  mencatat kunci terbuka dan promote darurat bisa langsung dijalankan."
+
+Panel juga menganggap kunci terbuka begitu laporan master sesudah tenggat
+kunci menunjukkan `read_only` dan `super_read_only` keduanya OFF (penjaga
+kunci agent master membukanya sendiri). `sudo dbpanel agent unlock-master`
+di server master tidak memberi tahu panel secara langsung; panel melihatnya
+dari laporan berikutnya itu.
+
+#### Ulangi promote
+
+**Ulangi dari tahap ini** pada pekerjaan promote bekerja menurut sejauh mana
+pekerjaan itu sampai:
+
+1. **Sebelum perintah promote dikirim** (promote terencana yang gagal pada
+   langkah awal): seperti memulainya. Panel menilai lagi penolakan awal
+   promote dan daftar **Prasyarat**, meminta centang cadangan bila perlu,
+   dan meminta kata sandi panel setiap kali. Bila master masih terkunci
+   oleh promote itu, tekan **Buka kunci promote** dulu. Konfirmasi
+   terakhir lebih dari 24 jam lalu: "Promote ini terakhir dikonfirmasi
+   lebih dari 24 jam lalu, jadi "Ulangi dari tahap ini" tidak tersedia
+   lagi. Mulai promote baru dari halaman master." Promote darurat yang
+   gagal sebelum dikirim tidak punya **Ulangi**: mulai promote darurat baru.
+2. **Sesudah perintah promote dikirim, sebelum master diganti:** tanpa kata
+   sandi dan tanpa daftar **Prasyarat**. Panel membaca kandidat dulu:
+   - kandidat sudah bisa ditulis: promote diteruskan sampai selesai;
+   - kandidat masih baca-saja dan pekerjaan promote di agent kandidat
+     terbukti sudah berakhir: pekerjaan digagalkan. Promote terencana: "Promote
+     ini belum mengganti master: kandidat <server> masih baca-saja.
+     Pekerjaan ini digagalkan. Bila master masih terkunci, tekan "Buka kunci
+     promote". Sesudah itu: "Ulangi dari tahap ini" bila konfirmasi
+     terakhirnya belum lewat 24 jam, atau promote baru." Promote darurat:
+     "Promote darurat ini belum membuka master baru: kandidat <server> masih
+     baca-saja. Pekerjaan ini digagalkan; tidak ada yang berubah. Mulai
+     promote darurat baru dari halaman master.";
+   - kandidat tidak terbaca: "Kandidat <server> belum bisa dibaca, jadi
+     panel belum tahu apakah ia sudah menerima tulisan. Tidak ada yang
+     diubah. Tekan "Ulangi dari tahap ini" lagi sesudah agent kandidat
+     tersambung.";
+   - pekerjaan di kandidat masih berjalan atau belum terbukti berakhir:
+     "Pekerjaan promote di kandidat <server> masih berjalan, atau belum
+     terbukti berakhir. Tidak ada yang diubah. Tunggu sebentar, lalu tekan
+     "Ulangi dari tahap ini" lagi. Bila agent kandidat tidak melaporkannya,
+     panel menganggapnya berakhir pukul <jam>."
+
+   Pada promote terencana yang masternya masih terkunci, dua kalimat
+   terakhir disusul: "Master <server> tetap baca-saja selama itu. Bila
+   kandidat tidak akan kembali, buka master di servernya: sudo dbpanel
+   agent unlock-master. Jalankan itu hanya sesudah Anda memastikan
+   kandidat bukan master dan tidak akan menjadi master: MySQL-nya terbaca
+   baca-saja di server kandidat itu sendiri, atau host-nya mati." Hanya di
+   keadaan ini panel menyerahkan pembukaan master ke perintah root: membuka
+   master selagi perintah promote mungkin masih berjalan di kandidat bisa
+   membuat dua master. `unlock-master` bertanya dulu di bawah kunci promote
+   (lihat "Peran dan sumber yang dipin"). Pastikan sendiri di server kandidat
+   bahwa MySQL-nya baca-saja; jawabannya harus `1 1` (keduanya harus 1):
+
+   ```sh
+   sudo mysql -N -e 'SELECT @@global.read_only, @@global.super_read_only'
+   ```
+
+   Bila sesudah promote darurat ke kandidat yang diam master lama dari
+   promote terencana sebelumnya kembali dan masih terkunci, kalimatnya
+   "Master lama <server> sudah kembali dan masih baca-saja oleh kunci
+   promote terencana sebelumnya. …" dengan syarat untuk kedua kandidat.
+   Promosi seperti itu tetap "selesai sebagian" dan menahan promote lain di
+   topologi itu, juga sesudah root membuka master.
+3. **Sesudah master diganti** (titik tak kembali): tanpa kata sandi dan tanpa
+   daftar **Prasyarat**; promote diteruskan sampai selesai, kedua jenis.
 
 **Promote kedua selagi master lama sebelumnya masih dikarantina.** Selama
 topologi itu masih punya master lama dari promote sebelumnya yang belum
@@ -1519,18 +1767,24 @@ Tiap baris punya satu dari tiga tanda:
 
 Selama ada baris "Belum terpenuhi", tombol tindakannya mati (pada **Lepas
 database**, centang **Hapus datanya juga di replika** yang mati), dan di
-bawahnya tertulis "Tombol ini mati selama ada prasyarat yang belum terpenuhi.
-Perbaiki baris bertanda "Belum terpenuhi", lalu muat ulang halaman ini." (di
-bawah centang itu: "Pilihan ini mati …"; tombol **Lepas database** tetap
-hidup untuk melepas tanpa hapus data). Kiriman yang tetap sampai ke panel ditolak dengan "Tindakan ini ditolak
-karena ada prasyarat yang belum terpenuhi: <baris>. Cara memperbaikinya ada
-di daftar Prasyarat di halaman ini." Panel menilai lagi tepat sebelum
-pekerjaan dimulai, dan lagi pada **Ulangi** dan **Setujui** pekerjaan yang
-membuang data. Tidak ada tombol untuk melewati gerbang saat tindakan
-terencana dimulai. **Ulangi dari tahap ini** pada pekerjaan yang tidak
-membuang data tidak menilai lagi daftar **Prasyarat**; itu termasuk promote
-terencana yang gagal. Cara memperbaiki tiap baris ada di panduan "Memperbaiki
-baris merah".
+bawahnya tertulis "Tombol ini mati selama ada prasyarat yang belum
+terpenuhi. Perbaiki baris bertanda "Belum terpenuhi", lalu muat ulang
+halaman ini." (di bawah centang itu: "Pilihan ini mati …"; tombol **Lepas
+database** tetap hidup untuk melepas tanpa hapus data). Kiriman yang tetap
+sampai ke panel ditolak dengan "Tindakan ini ditolak karena ada prasyarat
+yang belum terpenuhi: <baris>. Cara memperbaikinya ada di daftar Prasyarat
+di halaman ini." Panel menilai lagi tepat sebelum pekerjaan dimulai, dan
+lagi pada **Ulangi** dan **Setujui** pekerjaan yang membuang data. Tidak ada
+tombol untuk melewati gerbang saat tindakan terencana dimulai. **Ulangi dari
+tahap ini** pada promote terencana yang gagal sebelum master diganti membaca
+lagi daftar **Prasyarat** dan meminta kata sandi panel setiap kali, seperti
+saat memulainya; bila master masih terkunci oleh promote itu, tekan **Buka
+kunci promote** dulu. **Ulangi dari tahap ini** dan **Setujui** pada
+pekerjaan yang langkah sisanya tidak membuang data (misalnya Buat replika
+sesudah salinannya jadi, atau promote yang masternya sudah diganti) tidak
+menilai lagi daftar itu. "Langkah sisanya" berarti langkah yang belum
+dijalankan pekerjaan itu. Cara memperbaiki tiap baris ada di panduan
+"Memperbaiki baris merah".
 
 Baris yang diperiksa:
 
@@ -2067,6 +2321,26 @@ menghapusnya, begitu pula karantina baru dari peran lain dan bangun ulang
 yang selesai. Mencabut persetujuan tidak menghentikan pekerjaan bangun
 ulang yang sudah berjalan. Untuk menghentikannya, batalkan pekerjaannya di
 panel.
+
+**Sesudah bangun ulang gagal atau dibatalkan, persetujuan berakhir.** Panel
+meminta agent master lama mengakhiri persetujuan yang dipakai percobaan
+itu, jadi percobaan berikutnya butuh persetujuan baru dari root. Log
+pekerjaan lalu menulis salah satu dari tiga kalimat ini:
+
+- sesudah gagal: "Persetujuan root di server <server> untuk bangun ulang
+  ini sudah diakhiri. Untuk mengulang: tekan "Ulangi dari tahap ini", lalu
+  jalankan di server itu perintah approve dengan kode yang ditampilkan."
+  Sesudah **Ulangi dari tahap ini** ditekan, pekerjaan itu berhenti
+  menunggu persetujuan dan menampilkan kode baru; jalankan `sudo dbpanel
+  agent approve <kode>` lagi di master lama;
+- sesudah dibatalkan: "Persetujuan root di server <server> untuk bangun
+  ulang ini sudah diakhiri. Untuk mengulang: buka form "Bangun ulang
+  sebagai replika" pada master lama itu, klik "Periksa lagi", lalu
+  jalankan di server itu perintah approve dengan kode yang ditampilkan.";
+- bila agent tidak mengakhirinya (misalnya agent 0.2.0, atau agent tidak
+  menjawab): "Persetujuan root di server <server> mungkin masih berlaku
+  sampai 24 jam sejak disetujui. Bila bangun ulang tidak dilanjutkan,
+  akhiri di server itu: sudo dbpanel agent approve batal".
 
 `approve` yang menulis persetujuan dan `approve batal` masing-masing
 menulis satu baris ke log sistem (syslog, fasilitas `auth`, tag
@@ -2709,11 +2983,13 @@ Untuk memakainya lagi, pilih salah satu di server itu:
   jangan jadikan server ini master lagi tanpa admin MySQL. Perintah menulis: "Langkah berikutnya: bila MySQL di server ini masih
   baca-saja (read-only) dan server ini memang akan dipakai aplikasi sebagai
   master, pastikan master lain tidak lagi dipakai, lalu buka dengan: sudo
-  dbpanel agent unlock-master". `unlock-master` tidak menghapus `read_only`
-  yang disimpan karantina dengan `SET PERSIST`, jadi setelah MySQL restart
-  `read_only` menyala lagi. Matikan dengan `SET PERSIST read_only=OFF;`
-  sebagai root MySQL (misalnya lewat `sudo mysql`, atau `mysql -u root -p`
-  bila root MySQL memakai kata sandi).
+  dbpanel agent unlock-master". `unlock-master` menyimpan `read_only` dan
+  `super_read_only` keduanya OFF, juga `read_only` yang disimpan karantina,
+  jadi MySQL tetap bisa ditulis sesudah restart. Dengan agent 0.2.0 atau
+  lebih lama, `unlock-master` tidak menghapus `read_only` yang disimpan
+  karantina; matikan juga dengan `SET PERSIST read_only=OFF;` sebagai root
+  MySQL (misalnya lewat `sudo mysql`, atau `mysql -u root -p` bila root
+  MySQL memakai kata sandi).
 
 #### Melepas kunci start dengan tangan
 
@@ -2873,13 +3149,18 @@ membuat server ini menerima tulisan.
    bila Anda memilih `unassigned`), dan seperti kata `set-role master`:
    "bila MySQL di server ini masih baca-saja (read-only) dan server ini
    memang akan dipakai aplikasi sebagai master, pastikan master lain tidak
-   lagi dipakai". Baru sesudah itu buka sebagai root MySQL, lalu sambungkan
+   lagi dipakai". Baru sesudah itu buka dengan perintah ini, lalu sambungkan
    lagi aplikasinya:
 
-   ```sql
-   SET PERSIST super_read_only=OFF;
-   SET PERSIST read_only=OFF;
+   ```sh
+   dbpanel agent unlock-master
    ```
+
+   Perintah itu menulis "MySQL server ini bisa ditulis lagi, dan tetap
+   begitu sesudah MySQL di-restart." Dengan agent 0.2.0 atau lebih lama
+   (lihat `dbpanel agent version`), atau bila perintah itu gagal, buka
+   sebagai root MySQL: `SET PERSIST super_read_only=OFF; SET PERSIST
+   read_only=OFF;`
 
    Bila Anda memilih `unassigned`, biarkan baca-saja dan jangan arahkan
    aplikasi ke server ini; siapkan ulang lewat panel.
@@ -3034,8 +3315,10 @@ dari master baru.
 14. Selama bangun ulang berjalan, jangan memakai root MySQL atau akun admin
     panel di server itu. Tunggu sampai pekerjaannya selesai.
 
-Persetujuan berlaku 24 jam. Untuk membatalkannya sebelum bangun ulang
-dimulai, jalankan di master lama:
+Bila bangun ulang gagal atau dibatalkan, panel mengakhiri persetujuan itu,
+jadi percobaan berikutnya butuh perintah `approve` baru dengan kode yang
+ditampilkan (lihat log pekerjaannya). Persetujuan berlaku 24 jam. Untuk
+membatalkannya sebelum bangun ulang dimulai, jalankan di master lama:
 
 ```sh
 sudo dbpanel agent approve batal
@@ -3285,13 +3568,18 @@ membuat server ini menerima tulisan.
    bila Anda memilih `unassigned`), dan seperti kata `set-role master`:
    "bila MySQL di server ini masih baca-saja (read-only) dan server ini
    memang akan dipakai aplikasi sebagai master, pastikan master lain tidak
-   lagi dipakai". Baru sesudah itu buka sebagai root MySQL, lalu sambungkan
+   lagi dipakai". Baru sesudah itu buka dengan perintah ini, lalu sambungkan
    lagi aplikasinya:
 
-   ```sql
-   SET PERSIST super_read_only=OFF;
-   SET PERSIST read_only=OFF;
+   ```sh
+   dbpanel agent unlock-master
    ```
+
+   Perintah itu menulis "MySQL server ini bisa ditulis lagi, dan tetap
+   begitu sesudah MySQL di-restart." Dengan agent 0.2.0 atau lebih lama
+   (lihat `dbpanel agent version`), atau bila perintah itu gagal, buka
+   sebagai root MySQL: `SET PERSIST super_read_only=OFF; SET PERSIST
+   read_only=OFF;`
 
    Bila Anda memilih `unassigned`, biarkan baca-saja dan jangan arahkan
    aplikasi ke server ini; siapkan ulang lewat panel.
@@ -3345,14 +3633,19 @@ padahal tidak ada promote yang berjalan atau baru selesai.
    sudo dbpanel agent unlock-master
    ```
 
-   Sesudah karantina, `unlock-master` tidak menghapus `read_only` yang
-   disimpan karantina, jadi MySQL baca-saja lagi setelah restart; lihat
-   langkah "Menjadi master lagi" di panduan
+   Perintah itu menulis "MySQL server ini bisa ditulis lagi, dan tetap
+   begitu sesudah MySQL di-restart." Bila perintah itu malah bertanya
+   "Server ini dikunci untuk promote kandidat …", master ini dikunci oleh
+   promote terencana dan panduan ini bukan untuknya: tekan Enter saja
+   (membatalkan), lalu pakai **Buka kunci promote** (lihat "Promote" di
+   README). Dengan agent 0.2.0 atau lebih lama, `unlock-master` tidak
+   menghapus `read_only` yang disimpan karantina, jadi MySQL baca-saja lagi
+   setelah restart; lihat langkah 4 "Menjadi master lagi" di panduan
    "Memakai lagi server yang dihapus saat masih dikarantina".
 
 Peringatan **Kunci promote master dipertahankan** bukan untuk panduan ini:
-kunci itu dipasang promote terencana. Lihat "Peran dan sumber yang dipin"
-di README.
+kunci itu dipasang promote terencana. Bukanya dengan **Buka kunci promote**
+(lihat "Promote" di README).
 
 ### Memakai lagi server yang dihapus saat masih dikarantina
 
@@ -3420,17 +3713,12 @@ Pilih salah satu, lalu kerjakan di server itu.
    sudo dbpanel agent unlock-master
    ```
 
-4. Kerjakan langkah ini hanya bila Anda menjalankan langkah 3: server ini
-   memang akan dipakai aplikasi sebagai master, dan master lain tidak lagi
-   dipakai. `unlock-master` tidak menghapus
-   `read_only` yang disimpan karantina dengan `SET PERSIST`, jadi setelah
-   MySQL restart `read_only` menyala lagi. Matikan dengan pernyataan ini
-   sebagai root MySQL (misalnya lewat `sudo mysql`, atau `mysql -u root -p`
-   bila root MySQL memakai kata sandi):
-
-   ```sql
-   SET PERSIST read_only=OFF;
-   ```
+   Perintah itu menulis "MySQL server ini bisa ditulis lagi, dan tetap
+   begitu sesudah MySQL di-restart."
+4. Hanya dengan agent 0.2.0 atau lebih lama (lihat `sudo dbpanel agent
+   version`), dan hanya bila Anda menjalankan langkah 3: `unlock-master`
+   versi itu tidak menghapus `read_only` yang disimpan karantina, jadi
+   matikan juga sebagai root MySQL dengan `SET PERSIST read_only=OFF;`
 
 Setiap `set-role` juga menghapus id karantina (`/etc/dbpanel/quarantine-id`),
 jadi hasil **Periksa data tertinggal** sebelumnya tidak berlaku lagi untuk
@@ -3446,10 +3734,16 @@ perhatian" (kuning).
 2. Kerjakan perbaikannya.
 3. Muat ulang layar tindakan. Baris itu harus bertanda "Terpenuhi".
 
-Tidak ada tombol untuk melewati baris merah saat tindakan terencana
-dimulai. **Ulangi dari tahap ini** pada pekerjaan yang tidak membuang data
-tidak menilai lagi barisnya; itu termasuk promote terencana yang gagal.
-Promote darurat tidak pernah ditolak oleh sebuah baris.
+Tidak ada tombol untuk melewati baris merah saat tindakan terencana dimulai.
+**Ulangi dari tahap ini** pada promote terencana yang gagal sebelum master
+diganti membaca lagi daftar **Prasyarat** dan meminta kata sandi panel
+setiap kali, seperti saat memulainya; bila master masih terkunci oleh
+promote itu, tekan **Buka kunci promote** dulu. **Ulangi dari tahap ini**
+dan **Setujui** pada pekerjaan yang langkah sisanya tidak membuang data
+(misalnya Buat replika sesudah salinannya jadi, atau promote yang masternya
+sudah diganti) tidak menilai lagi daftar itu. "Langkah sisanya" berarti
+langkah yang belum dijalankan pekerjaan itu. Promote darurat tidak pernah
+ditolak oleh sebuah baris.
 
 Baris yang belum diketahui berwarna kuning: "<baris> belum diketahui: agent
 <server> sedang tidak tersambung." (perbaikannya: "Pastikan agent di server
@@ -3713,9 +4007,8 @@ MySQL master lama tidak dibuat baca-saja (read-only).
    lama mati, biarkan mati sampai langkah 8.
 2. Di halaman server master lama, buka **Detail teknis**. Lanjutkan hanya
    bila tertulis "Peran dipin: master".
-3. Masuk ke master lama. Pastikan dulu Anda memang di master lama, karena
-   perintah langkah 4 tidak bertanya. Jalankan perintah ini; jawabannya harus
-   sama dengan **Hostname** di halaman server master lama. Bila berbeda,
+3. Masuk ke master lama. Pastikan dulu Anda memang di master lama.
+   Jalankan perintah ini; jawabannya harus sama dengan **Hostname** di halaman server master lama. Bila berbeda,
    berhenti: Anda berada di server lain.
 
    ```sh
@@ -3730,17 +4023,28 @@ MySQL master lama tidak dibuat baca-saja (read-only).
    ```
 
    Lanjutkan hanya bila host master baru tidak ada di daftar itu.
-4. Di server yang sama (master lama), pin server itu sebagai dikarantina.
-   Perintah ini tidak bertanya. Agent yang berjalan lalu menulis kunci start dalam beberapa
-   detik dan membuat MySQL-nya baca-saja bila MySQL menyala. Bila MySQL
-   master lama sedang menyala dan bisa ditulis, panel lalu membuka
-   peringatan **Master lama sempat bisa ditulis**: itu benar, karena
-   MySQL-nya tadi bisa ditulis. Langkah 9 (**Periksa data tertinggal**)
-   memeriksa tulisan itu dan menutup peringatannya.
+4. Di server yang sama (master lama), pin server itu sebagai dikarantina:
 
    ```sh
    sudo dbpanel agent set-role quarantined
    ```
+
+   Perintah ini bertanya dulu. Baris pertamanya "Server ini: <nama host>.
+   Peran sekarang: master. Peran baru: quarantined."; nama host itu harus
+   sama dengan jawaban `hostname` di langkah 3. Lalu: "Setelah perintah ini:
+   dalam beberapa detik agent membuat MySQL server ini baca-saja (read-only)
+   dan memasang kunci start; aplikasi tidak bisa menulis ke server ini, juga
+   sesudah MySQL di-restart. Jalankan hanya di master lama, sesudah server
+   lain menjadi master. Untuk membatalkan: sudo dbpanel agent set-role
+   master, lalu sudo dbpanel agent unlock-master." Bila benar, ketik `ya`
+   lalu Enter. Perintah menulis "Peran diperbarui. Dalam beberapa detik
+   agent membuat MySQL server ini baca-saja dan memasang kunci start."
+   Agent yang berjalan lalu menulis kunci start dan membuat MySQL-nya
+   baca-saja bila MySQL menyala. Bila MySQL master lama sedang menyala dan
+   bisa ditulis, panel lalu membuka peringatan **Master lama sempat bisa
+   ditulis**: itu benar, karena MySQL-nya tadi bisa ditulis. Langkah 9
+   (**Periksa data tertinggal**) memeriksa tulisan itu dan menutup
+   peringatannya.
 
 5. Pin master baru sebagai sumbernya. Ganti `<host:port>` dengan **Alamat
    master baru** di layar pengalihan, persis seperti tertulis di sana. Bila
@@ -3767,7 +4071,8 @@ MySQL master lama tidak dibuat baca-saja (read-only).
    "Kunci start: Terkunci".
 
    Dalam kedua keadaan (MySQL tadi mati atau sudah menyala), periksa di
-   master lama bahwa MySQL-nya baca-saja. Jawabannya harus `1 1`.
+   master lama bahwa MySQL-nya baca-saja. Jawabannya harus `1 1`: kedua
+   angka harus 1.
 
    ```sh
    mysql -e 'SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only;'
@@ -3816,7 +4121,7 @@ panel tidak bisa menyatukannya lagi.
 
 3. Masuk ke MySQL sebagai root MySQL (misalnya lewat `sudo mysql`, atau
    `mysql -u root -p` bila root MySQL memakai kata sandi). Periksa bahwa
-   MySQL-nya masih terkunci. Jawabannya `1 1`.
+   MySQL-nya masih terkunci. Jawabannya `1 1`: kedua angka harus 1.
 
    ```sql
    SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only;
@@ -3941,10 +4246,11 @@ Agent di server database yang terlalu lama untuk pemantauan ditandai **perlu dim
 **Versi agent** daftar **Server**, dan statusnya **Agent perlu
 dimutakhirkan**. Untuk memutakhirkannya:
 
-1. Buka halaman server itu, klik **Pasang ulang agent**.
-2. Jalankan perintah pemasangan yang ditampilkan di server database itu
-   (perintah yang sama juga tampil di daftar server selama tokennya
-   berlaku).
+1. Buka halaman server itu, klik **Pasang ulang agent** (dengan kata sandi
+   panel).
+2. Jalankan perintah pemasangan yang ditampilkan di server database itu.
+   Perintahnya ditampilkan sekali dan berlaku 15 menit; bila hilang, klik
+   **Buat token baru** di halaman server itu.
 3. Agent baru terhubung dan pemantauan mulai dalam beberapa detik.
 
 **Setelah memperbarui panel ke versi dengan HTTPS dan sertifikat MySQL,
@@ -3998,6 +4304,56 @@ sebelum promote terencana berikutnya:
 6. Buka layar **Promote…** setiap master hanya untuk melihat daftarnya.
    Perbaiki setiap baris "Belum terpenuhi" dengan panduan "Memperbaiki
    baris merah". Baca juga setiap baris "Perlu perhatian".
+
+**Sesudah memperbarui ke versi sesudah `0.2.0` (Rencana 5b-3 bagian A).**
+Versi ini mengubah kunci promote, konfirmasi kata sandi, dan cara master
+dikunci dan dibuka (`read_only` dan `super_read_only` kini selalu disimpan
+berdua). Kerjakan berurutan:
+
+1. Perbarui panel, lalu **segera** agent di setiap server database
+   (langkah **Pasang ulang agent** di atas; perintahnya tampil sekali dan
+   berlaku 15 menit). Seperti sebelumnya, promote ke kandidat yang versi
+   agentnya lain dari panel ditolak, juga promote darurat.
+2. Sesudah itu buka halaman setiap master. Bila tampil "MySQL di master ini
+   akan menjadi baca-saja sesudah restart berikutnya, karena pengaturan
+   baca-saja lama masih tersimpan. Sekarang aplikasi tetap bisa menulis.
+   Tekan "Perbaiki pengaturan tersimpan": tidak ada restart dan tidak ada
+   gangguan.", tekan **Perbaiki pengaturan tersimpan** (dengan kata sandi
+   panel dan nama master). Jangan menunggu: master itu menjadi baca-saja
+   pada restart MySQL berikutnya. Sesudahnya halaman menulis "Pengaturan
+   tersimpan di master <server> sudah dibetulkan; master tetap bisa ditulis
+   sesudah restart." Peringatan itu hanya tampil dari agent versi ini,
+   karena itu langkah 1 dulu.
+3. Login sekali dari setiap browser yang akan dipakai saat gangguan (lihat
+   "Login pertama"): browser itu lalu tidak terkunci oleh login salah dari
+   luar.
+4. Skrip yang memanggil `set-role` perlu menambah `--ya` (lihat "Peran dan
+   sumber yang dipin").
+5. Promote terencana kini menolak bila ada replika lain di topologi itu
+   yang tidak bisa dibaca: sambungkan agentnya atau lepas replikanya dulu.
+6. Skrip yang memanggil `unlock-master` di bawah kunci promote perlu
+   menambah `--ya`.
+
+Master yang **sudah** di-restart dan kini menolak tulisan aplikasi karena
+pengaturan lama tampil **Terkunci** (bila hanya `read_only` yang menyala:
+"Master dikunci (read_only aktif, super_read_only mati): akun aplikasi
+tanpa hak SUPER tidak bisa menulis"); **Buka kunci master** membukanya,
+dengan agent versi mana pun.
+
+Promote yang perintahnya sudah dikirim ke kandidat sebelum pembaruan, dan
+kandidatnya ber-agent 0.2.0 yang tidak pernah menjawab, menunggu batas
+waktu 14 jam 47 menit 20 detik sejak dikirim, atau sampai agent kandidat
+itu diperbarui, sebelum **Ulangi dari tahap ini** bisa memutuskannya
+(sampai itu panel menjawab "Pekerjaan promote di kandidat <server> masih
+berjalan, atau belum terbukti berakhir. …").
+
+Promote terencana dari versi `0.2.0` yang kuncinya dibuka penjaga agent
+sendiri masih tercatat "kunci belum terbukti dibuka" sesudah pembaruan.
+Catatan itu hilang begitu laporan pertama master sesudah agentnya
+tersambung menunjukkan kedua bendera OFF, biasanya dalam beberapa detik;
+sampai itu muat data dan promote terencana baru dari master itu ditolak
+(lihat "Buka kunci promote" di "Promote"). Sesi login berakhir saat panel
+dimulai ulang untuk pembaruan, seperti setiap restart.
 
 ## Keamanan
 
@@ -4074,8 +4430,11 @@ sebelum promote terencana berikutnya:
   angka, titik, strip), karena nilainya masuk ke skrip pemasang agent yang
   berjalan sebagai root.
 - Token pemasangan disimpan sebagai hash di `panel.db`. Perintah pemasangan
-  hanya bisa ditampilkan ulang selama panel belum dimulai ulang; sesudahnya
-  buat token baru. Skrip pemasang memberikan token ke `dbpanel agent pair`
+  server yang belum pernah berpasangan hanya bisa ditampilkan ulang selama
+  panel belum dimulai ulang; sesudahnya buat token baru. Perintah pasang
+  ulang agent (server yang sudah berpasangan) ditampilkan sekali saja,
+  berlaku 15 menit, dan pairing yang berhasil dicatat di **Audit**
+  (`agent_pair`). Skrip pemasang memberikan token ke `dbpanel agent pair`
   lewat variabel lingkungan `DBPANEL_TOKEN` (bukan argumen, yang terlihat di
   `ps`). Pairing manual: `sudo DBPANEL_TOKEN=... DBPANEL_WEB_PIN=sha256//...
   dbpanel agent pair --panel https://<ip-panel>:8080 --ca-sha256 <sidik jari
@@ -4317,11 +4676,14 @@ sebelum promote terencana berikutnya:
   bisa merusak replikasi. Lihat "Peran dan sumber yang dipin".
 - **Penolakan selama kunci promosi.** Setelah promote terencana gagal dan
   panel tidak bisa memastikan kunci master sudah dibuka, panel menolak
-  promote darurat, **Resync ulang**, **Buat replika**, **Tambah database**,
-  **Lepas database** yang menghapus datanya, dan **Ulangi** pekerjaan itu
-  di topologi tersebut sampai tenggat kunci +60 detik lewat, supaya penjaga kunci
-  tidak mengkarantina master yang sehat (lihat "Promote terencana dan
-  darurat").
+  **Resync ulang**, **Buat replika**, **Tambah database**, **Lepas
+  database** yang menghapus datanya, **Ulangi** pekerjaan itu, dan promote
+  terencana baru di topologi tersebut sampai kunci terbukti dibuka (lewat
+  **Buka kunci promote**, atau laporan master sesudah tenggat kunci dengan
+  kedua bendera OFF), supaya penjaga kunci tidak mengkarantina master yang
+  sehat. Promote darurat ditolak sampai tenggat kunci +60 detik lewat, atau
+  sampai **Buka kunci promote** berhasil (lihat "Buka kunci promote" di
+  "Promote").
 - **Pairing server lokal hanya dari loopback.** Token `local-pair-token`
   hanya diterima dari alamat loopback (`127.0.0.0/8`, `::1`); percobaan dari alamat lain ditolak
   tanpa memakai token dan dicatat di audit (`agent_pair`). Bila panel tidak
@@ -4367,24 +4729,77 @@ sebelum promote terencana berikutnya:
   agent langsung, tanpa gerbang. Baris yang dibaca dari laporan atau jawaban
   agent (versi agent, pin master, jam, ruang disk, akun panel,
   performance_schema, cadangan) bisa dibuat hijau oleh agent yang disusupi.
+  Dari panel sendiri, tiga cara bisa mengubah warna baris; semuanya
+  tercatat di **Audit** dengan nilai lama dan barunya. Ambang disk:
+  menaikkan ambang kritis di Pengaturan (tanpa kata sandi) tidak mematikan
+  baris **Ruang disk**, karena baris itu merah mulai 95% apa pun ambangnya.
+  Folder cadangan: mengganti folder (tanpa kata sandi) membuat baris
+  **Cadangan (backup)** kuning dengan centang cadangan, bukan hijau, sampai
+  agent master melaporkan folder baru itu. Pelepasan replika: replika yang
+  dilepas tidak lagi dihitung baris **Pemeriksaan sertifikat TLS** maupun
+  penolakan promote karena replika lain, dan **Lepas replika** meminta kata
+  sandi panel setiap kali.
 - **Baris yang salah merah menahan pekerjaan terencana.** Bila sebuah baris
   merah padahal keadaannya baik (misalnya laporan yang salah), tindakan
   terencana tetap ditolak sampai baris itu diperbaiki. Tidak ada tombol
   untuk melewatinya saat tindakan itu dimulai. **Ulangi dari tahap ini**
-  pada pekerjaan yang tidak membuang data tidak menilai lagi barisnya; itu
-  termasuk promote terencana yang gagal. Promote darurat tetap bisa
-  dijalankan.
+  pada promote terencana yang gagal sebelum master diganti membaca lagi
+  daftar **Prasyarat** dan meminta kata sandi panel setiap kali, seperti
+  saat memulainya; bila master masih terkunci oleh promote itu, tekan **Buka
+  kunci promote** dulu. **Ulangi dari tahap ini** dan **Setujui** pada
+  pekerjaan yang langkah sisanya tidak membuang data (misalnya Buat replika
+  sesudah salinannya jadi, atau promote yang masternya sudah diganti) tidak
+  menilai lagi daftar itu. "Langkah sisanya" berarti langkah yang belum
+  dijalankan pekerjaan itu. Promote darurat tetap bisa dijalankan.
 - **Penerusan log audit hanya ditandai dengan tangan.** Panel tidak
   memeriksa apakah journal host panel benar diteruskan ke server lain. Tanda
   di **Pengaturan** hanya menyatakan bahwa seseorang mengaku sudah
   mengerjakannya. Barisnya tidak pernah merah. Hal yang sama berlaku untuk
   tanda cadangan `panel.key`.
+- **Batas percobaan login dan konfirmasi.** Buka panel hanya dari jaringan
+  admin (firewall atau VPN). Login salah dari luar tidak memblokir
+  konfirmasi kata sandi sesi yang sudah login, dan tidak memblokir login
+  dari browser yang pernah berhasil login. Browser yang belum pernah login
+  bisa terkunci 15 menit selama serangan berlangsung; me-restart panel tidak
+  menolong.
+- **Jendela kata sandi.** Sesudah kata sandi panel Anda terbukti benar
+  (login atau konfirmasi), selama 10 menit tindakan ringan tidak memintanya
+  lagi: token pasang ulang agent, alamat master untuk replika, persetujuan
+  restart MySQL master, Siapkan sebagai master pertama, Hubungkan MySQL yang
+  mengganti akun, Stop replika, dan perubahan pemberitahuan Telegram.
+  Tindakan yang menghapus data atau mengganti master, termasuk Ulangi
+  promote terencana, tetap meminta setiap kali. Jangan tinggalkan browser
+  yang sedang login: dalam 10 menit itu orang lain bisa melakukan tindakan
+  ringan tadi.
 - **Dua aturan yang tetap berlaku pada promote darurat.** Replika yang
   agent-nya berbeda versi dari panel tidak bisa dipilih: agent seperti itu
   bisa gagal di tengah promote. Bila satu-satunya replika ber-agent lama,
   perbarui agent-nya dulu (beberapa menit). Promote darurat juga ditolak
   selama topologi punya pekerjaan yang belum selesai; panel tidak
   membatalkannya sendiri. Buka pekerjaan itu dan tekan **Batalkan**.
+
+**Risiko yang tersisa dari Rencana 5b-3 bagian A.** Jendela 10 menit: siapa
+pun yang memegang sesi itu bisa melakukan tindakan ringan di atas, termasuk
+membuat token pasang ulang agent dan mengubah alamat master untuk replika;
+baris audit `agent_pair` dan `window` mencatatnya. **Jangan ganggu**,
+**Batalkan**, **Sudah saya alihkan** dan pengaturan lain tetap tanpa kata
+sandi: sesi tanpa kata sandi masih bisa membisukan pemberitahuan sebuah
+server sampai 24 jam, dan mengulanginya. Sesi yang dicuri adalah sesi yang
+sama: 20 tebakan salah si pencuri menolak konfirmasi admin; jalan keluarnya
+keluar lalu login lagi. Serangan dari banyak alamat masih bisa memenuhi
+pemeriksaan login dari browser tanpa cookie perangkat; cookie perangkat yang
+dicuri memberi paling banyak 20 tebakan per 15 menit. Promote yang
+perintahnya terkirim dan kandidatnya tidak pernah kembali tetap "selesai
+sebagian" dan menahan promote lain di topologi itu, juga sesudah root
+membuka master; jalan keluar master di keadaan itu adalah `unlock-master`
+oleh root, dan root yang salah menilai syaratnya mendapat dua master. Selama
+kunci promote mungkin berdiri, promote darurat menunggu tenggat kunci
+(paling lama sekitar 36 menit sejak kunci diminta) bila agent master tidak
+menjawab **Buka kunci promote**. Agent master yang disusupi bisa melaporkan
+kunci sudah terbuka. Ukuran `read_only` sesudah restart hanya diuji pada
+MySQL 8.0.46; server dengan `persisted_globals_load=OFF` mengabaikan nilai
+tersimpan. Sampai bagian B selesai, centang cadangan bisa dihindari dengan
+laporan lama dari agent master.
 
 ### Keamanan rilis
 
