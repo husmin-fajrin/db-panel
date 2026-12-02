@@ -595,17 +595,12 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 // ownWritesHeld is restore's check before it starts replication again:
 // "" when this server holds nothing the old master lacks, else the text
 // to refuse with (replication not started, marker kept). The old master
-// is read once more. When it cannot be read, this server's own server_uuid
-// in its gtid_executed may be writes of its own, so replication is not
-// started either; but a former master rebuilt as a replica carries its own
-// uuid with nothing the old master lacks, so that text claims no
-// difference: it says what could not be confirmed and to run the promote
-// again, which reads the old master afresh (textOldUnread).
+// is read once more; when it cannot be read, this server's own server_uuid
+// in its gtid_executed stands for writes of its own.
 func (d *Driver) ownWritesHeld(ctx context.Context, db *sql.DB, p proto.PromoteParams) string {
 	key := peerKey(p.OldSource)
 	const done = "Promote dibatalkan; replikasi tidak dijalankan kembali dan catatan promote dibiarkan."
-	st := readPeer(ctx, p.OldSource, peerTimeout)
-	if st.Reachable {
+	if st := readPeer(ctx, p.OldSource, peerTimeout); st.Reachable {
 		own, err := ownWrites(ctx, db, st.GTIDExecuted)
 		if err != nil {
 			return divergedText(key, "", err.Error(), false, done)
@@ -620,33 +615,9 @@ func (d *Driver) ownWritesHeld(ctx context.Context, db *sql.DB, p proto.PromoteP
 		return divergedText(key, "", "gtid_executed server ini tidak bisa dibaca: "+err.Error(), false, done)
 	}
 	if gtidHasUUID(set, uuid) {
-		return textOldUnread(key, st.Err, done)
+		return divergedText(key, uuid+" (transaksi server ini sendiri)", "", true, done)
 	}
 	return ""
-}
-
-// textOldUnread is ownWritesHeld's text when the old master key could not
-// be read (unread: why) and this server carries its own server_uuid: what
-// was not confirmed, what the agent did (done), and the way on. The run
-// left both flags ON, the marker as it was and replication stopped; run
-// again from there, mysql.promote changes nothing until it has probed
-// (emergency) or read (planned) the old master:
-//   - emergency, old master still down: the verified path; the stopped
-//     receiver is what it requires, the relay log is applied, writes open;
-//   - emergency, old master answering: refused, nothing changed
-//     (oldMasterAlive);
-//   - planned, old master read locked: lockedVerdict compares the two
-//     sets, then the verified path or openOwnWrites opens writes;
-//   - planned, old master unreadable or writable: refused, nothing changed
-//     (verifyOldRefusal, divergedText).
-//
-// A rerun cancelled after it stopped replication comes back here, and
-// starts replication again itself once it reads the old master and finds
-// nothing of its own.
-func textOldUnread(key, unread, done string) string {
-	return fmt.Sprintf("master lama %s tidak bisa dibaca (%s), jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi "+
-		"yang tidak ada di master lama itu. %s Tekan \"Ulangi\" pada pekerjaan promote; bila ditolak lagi, hubungi administrator MySQL",
-		key, cutText(unread, maxPeerErr), done)
 }
 
 // verifyOldSource is step 2. planned reports whether this is a planned
