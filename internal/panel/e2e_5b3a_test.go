@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -180,7 +179,7 @@ func TestE2EKeptPromoteLockThenUnlockLock(t *testing.T) {
 	// "Ulangi dari tahap ini" of the promote is refused with T12b.
 	status, body = ui.post("/jobs/"+id+"/retry", url.Values{"backup_ack": {"1"},
 		"confirm_token": {ui.confirmToken(web.ActJobRetry+":"+id, "job", job.ServerID)}})
-	if text := pageText(body); status != http.StatusBadRequest || !strings.Contains(text, fmt.Sprintf(text5b3T12b, m.name)) {
+	if text := pageText(body); status != http.StatusConflict || !strings.Contains(text, fmt.Sprintf(text5b3T12b, m.name)) {
 		t.Fatalf("Ulangi of the promote while its lock stands = %d:\n%s", status, text)
 	}
 	if j, _, err := p.Store.GetJob(id); err != nil || j.Status != store.JobFailed {
@@ -272,12 +271,10 @@ func approveOn(t *testing.T, n *e2eNode, code string) {
 	}
 }
 
-// replUserGrantRe reads the replication account of a topology.
-var replUserGrantRe = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
-
 // TestE2ERebuildFailedThenRetryWaitsForApproval (spec 5.5, R-203): the
-// rebuild of the old master fails at "Salin data" (the new master's
-// replication account lost BACKUP_ADMIN, so CLONE is refused). The job log
+// rebuild of the old master fails at "Salin data": a row on the new master
+// is larger than the old master's max_allowed_packet, so loading the dump
+// there is refused. The job log
 // says T21, the approval file on the old master's agent is gone, and
 // "Ulangi dari tahap ini" stops at the approval again with a new code;
 // once root approves it, the rebuild ends.
@@ -288,30 +285,16 @@ func TestE2ERebuildFailedThenRetryWaitsForApproval(t *testing.T) {
 	start := time.Now()
 	e.promotePlannedTo(t, ra)
 
-	topo, err := p.Store.GetTopologyByMaster(ra.srv())
-	if err != nil {
+	// A 64 KiB row on the new master, and a 16 KiB packet limit on the old
+	// master (its running value only): the dump's INSERT of that row is
+	// refused where it is loaded.
+	execSQL(t, ra.db, "CREATE TABLE a.big (id INT PRIMARY KEY, b LONGBLOB)",
+		"INSERT INTO a.big VALUES (1, REPEAT('x', 65536))")
+	var packet string
+	if err := m.db.QueryRow("SELECT @@GLOBAL.max_allowed_packet").Scan(&packet); err != nil {
 		t.Fatal(err)
 	}
-	if !replUserGrantRe.MatchString(topo.ReplUser) {
-		t.Fatalf("replication account %q", topo.ReplUser)
-	}
-	// The new master's replication account, the CLONE donor's, loses
-	// BACKUP_ADMIN, on the new master only (not in its binary log).
-	ctx := context.Background()
-	grant := func(stmt string) {
-		t.Helper()
-		conn, err := ra.db.Conn(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		for _, q := range []string{"SET SESSION sql_log_bin = 0", stmt} {
-			if _, err := conn.ExecContext(ctx, q); err != nil {
-				t.Fatalf("%s on %s: %v", q, ra.name, err)
-			}
-		}
-	}
-	grant("REVOKE BACKUP_ADMIN ON *.* FROM '" + topo.ReplUser + "'@'%'")
+	execSQL(t, m.db, "SET GLOBAL max_allowed_packet = 16384")
 
 	formPath := fmt.Sprintf("/masters/%d/replicas/new?bangun-ulang=%d", ra.srv(), m.srv())
 	firstCode := approveCodeOf(ui.get(formPath))
@@ -325,7 +308,7 @@ func TestE2ERebuildFailedThenRetryWaitsForApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	if job.Status != store.JobFailed || steps[job.CurrentStep].Name != "Salin data" {
-		t.Fatalf("rebuild without BACKUP_ADMIN on the donor ended %s at %q: %s\n%s", job.Status,
+		t.Fatalf("rebuild with a row over the target's packet limit ended %s at %q: %s\n%s", job.Status,
 			steps[job.CurrentStep].Name, job.Error, jobLogText(t, p, id))
 	}
 	t.Logf("rebuild failed at %q: %s", steps[job.CurrentStep].Name, job.Error)
@@ -335,7 +318,7 @@ func TestE2ERebuildFailedThenRetryWaitsForApproval(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(m.agent.dir, mysql.RebuildApprovalFile)); !os.IsNotExist(err) {
 		t.Fatalf("approval file on the old master after the failed copy: %v; want gone", err)
 	}
-	grant("GRANT BACKUP_ADMIN ON *.* TO '" + topo.ReplUser + "'@'%'")
+	execSQL(t, m.db, "SET GLOBAL max_allowed_packet = "+packet)
 
 	// Ulangi dari tahap ini stops at the approval, with a new code.
 	jobPath := "/jobs/" + id
