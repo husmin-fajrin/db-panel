@@ -286,15 +286,16 @@ func TestE2ERebuildFailedThenRetryWaitsForApproval(t *testing.T) {
 	e.promotePlannedTo(t, ra)
 
 	// A 64 KiB row on the new master, and a 16 KiB packet limit on the old
-	// master (its running value only): the dump's INSERT of that row is
-	// refused where it is loaded.
+	// master: the dump's INSERT of that row is refused where it is loaded.
+	// The limit is PERSISTed: "Siapkan replika" restarts the old master's
+	// MySQL before the copy, which would drop a SET GLOBAL value.
 	execSQL(t, ra.db, "CREATE TABLE a.big (id INT PRIMARY KEY, b LONGBLOB)",
 		"INSERT INTO a.big VALUES (1, REPEAT('x', 65536))")
 	var packet string
 	if err := m.db.QueryRow("SELECT @@GLOBAL.max_allowed_packet").Scan(&packet); err != nil {
 		t.Fatal(err)
 	}
-	execSQL(t, m.db, "SET GLOBAL max_allowed_packet = 16384")
+	execSQL(t, m.db, "SET PERSIST max_allowed_packet = 16384")
 
 	formPath := fmt.Sprintf("/masters/%d/replicas/new?bangun-ulang=%d", ra.srv(), m.srv())
 	firstCode := approveCodeOf(ui.get(formPath))
@@ -318,7 +319,8 @@ func TestE2ERebuildFailedThenRetryWaitsForApproval(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(m.agent.dir, mysql.RebuildApprovalFile)); !os.IsNotExist(err) {
 		t.Fatalf("approval file on the old master after the failed copy: %v; want gone", err)
 	}
-	execSQL(t, m.db, "SET GLOBAL max_allowed_packet = "+packet)
+	// The cause goes before the retry: the persisted limit and its running value.
+	execSQL(t, m.db, "RESET PERSIST max_allowed_packet", "SET GLOBAL max_allowed_packet = "+packet)
 
 	// Ulangi dari tahap ini stops at the approval, with a new code.
 	jobPath := "/jobs/" + id
