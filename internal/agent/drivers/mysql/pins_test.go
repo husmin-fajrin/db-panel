@@ -128,6 +128,19 @@ func wantRefused(t *testing.T, what string, r proto.Response, parts ...string) {
 	}
 }
 
+// wantRefusalText fails unless r is a bad_params refusal whose message is
+// want.
+func wantRefusalText(t *testing.T, what string, r proto.Response, want string) {
+	t.Helper()
+	if r.OK || r.Error == nil || r.Error.Code != proto.CodeBadParams {
+		t.Errorf("%s = %+v, want refused", what, r)
+		return
+	}
+	if r.Error.Message != want {
+		t.Errorf("%s:\n%q\nwant\n%q", what, r.Error.Message, want)
+	}
+}
+
 // wantLocalRefusal is wantRefused for code needs_local_approval.
 func wantLocalRefusal(t *testing.T, what string, r proto.Response, parts ...string) {
 	t.Helper()
@@ -930,11 +943,27 @@ func TestMasterRefusesUnlockWhileLocked(t *testing.T) {
 	off, on := proto.ReadOnlyParams{On: false}, proto.ReadOnlyParams{On: true}
 	wantPastPins(t, "setReadOnly off without a lock", r.dispatch("mysql.setReadOnly", off))
 
-	if err := p.WriteLock(mysql.PromoteLock{Candidate: "srv-2", Deadline: time.Now().Add(time.Hour)}); err != nil {
+	// A lock-master lock: the root command is the way out.
+	deadline := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	if err := p.WriteLock(mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: deadline}); err != nil {
 		t.Fatal(err)
 	}
-	wantRefused(t, "setReadOnly off while locked", r.dispatch("mysql.setReadOnly", off),
-		"dikunci untuk promosi", "sudo dbpanel agent unlock-master")
+	wantRefusalText(t, "setReadOnly off under a lock-master lock", r.dispatch("mysql.setReadOnly", off),
+		"server ini dikunci untuk promosi (kandidat cli, sampai "+deadline.Format(time.RFC3339)+"); perintah "+
+			"mysql.setReadOnly{off} ditolak. Untuk membuka kunci jalankan di server ini: sudo dbpanel agent unlock-master")
+	if err := p.ClearLock(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A lock for a candidate (a promote that failed and left it): the
+	// promote job in the panel is the way out, never the root command.
+	if err := p.WriteLock(mysql.PromoteLock{Candidate: "srv-2", Deadline: deadline}); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusalText(t, "setReadOnly off under a candidate's lock", r.dispatch("mysql.setReadOnly", off),
+		"server ini dikunci untuk promosi (kandidat srv-2, sampai "+deadline.Format(time.RFC3339)+"); perintah "+
+			`mysql.setReadOnly{off} ditolak. Buka pekerjaan promote ke kandidat itu di panel: tekan "Buka kunci promote" `+
+			`bila perintah promote belum dikirim, atau "Ulangi dari tahap ini" bila sudah dikirim`)
 	if err := p.Allow("mysql.setReadOnly", off); !errors.Is(err, mysql.ErrRolePinned) {
 		t.Errorf("Allow(setReadOnly off) while locked = %v, want ErrRolePinned", err)
 	}

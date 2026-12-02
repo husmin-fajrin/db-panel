@@ -214,11 +214,20 @@ func unsourcedQuarantineText(cmd string) string {
 		"Pin master barunya dulu di server ini: sudo dbpanel agent set-source <host:port>", cmd)
 }
 
-// lockRefusal is setReadOnly{off} on a master under the promote lock.
+// lockRefusal is setReadOnly{off} on a master under the promote lock. A
+// lock-master lock is opened by the root command alone. A lock for a
+// candidate is seen after a promote that left it (an honest panel does not
+// send the unlock while the promote job runs): its way out is that job in
+// the panel, never the command that skips every check of the candidate.
 func lockRefusal(l PromoteLock) error {
-	return &pinError{kind: ErrRolePinned, pe: &commands.ParamError{Msg: fmt.Sprintf(
-		"server ini dikunci untuk promosi (kandidat %s, sampai %s); perintah mysql.setReadOnly{off} ditolak. Untuk membuka kunci jalankan di server ini: sudo dbpanel agent unlock-master",
-		l.Candidate, l.Deadline.UTC().Format(time.RFC3339))}}
+	head := fmt.Sprintf("server ini dikunci untuk promosi (kandidat %s, sampai %s); perintah mysql.setReadOnly{off} ditolak. ",
+		l.Candidate, l.Deadline.UTC().Format(time.RFC3339))
+	exit := `Buka pekerjaan promote ke kandidat itu di panel: tekan "Buka kunci promote" bila perintah promote belum ` +
+		`dikirim, atau "Ulangi dari tahap ini" bila sudah dikirim`
+	if l.Candidate == CLILockCandidate {
+		exit = "Untuk membuka kunci jalankan di server ini: sudo dbpanel agent unlock-master"
+	}
+	return &pinError{kind: ErrRolePinned, pe: &commands.ParamError{Msg: head + exit}}
 }
 
 func sourceRefusal(pinned, asked, cmd string) error {
