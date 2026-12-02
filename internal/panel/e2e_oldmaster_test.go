@@ -142,6 +142,7 @@ func TestE2ERebuildFailsBeforeCopyThenLeftoverThenRetry(t *testing.T) {
 	// The rebuild fails before the copy: the new master's agent is down
 	// when the job checks the master.
 	ra.agent.stop(t)
+	firstCode := approveCodeOf(ui.get(fmt.Sprintf("/masters/%d/replicas/new?bangun-ulang=%d", ra.srv(), m.srv())))
 	id := e.startRebuild(t, ra, m)
 	job := waitJob(t, p, id, e2eCreateTimeout, nil)
 	if job.Status != store.JobFailed {
@@ -210,7 +211,25 @@ func TestE2ERebuildFailsBeforeCopyThenLeftoverThenRetry(t *testing.T) {
 	// Ulangi: the rebuild runs again from the failed step. It waits for the
 	// approval of its drop list; meanwhile the old master's box shows T22
 	// and the job, and no page lists it as a replica card.
+	// The failed attempt ended root's approval (R-203, T21): the first
+	// Ulangi is refused with a new code, root approves it, and Ulangi
+	// runs.
+	if log := jobLogText(t, p, id); !strings.Contains(log, fmt.Sprintf(text5b3T21, m.name)) {
+		t.Fatalf("job log of the failed rebuild lacks T21:\n%s", log)
+	}
 	tok := ui.confirmToken(web.ActJobRetry+":"+id, "job", m.srv())
+	status, body := ui.post(jobPath+"/retry", url.Values{"confirm_token": {tok}})
+	refusal := pageText(body)
+	code := approveCodeOf(refusal)
+	if status != http.StatusConflict || !strings.Contains(refusal, "butuh persetujuan di server itu") || code == "" ||
+		code == firstCode {
+		t.Fatalf("Ulangi after the approval ended = %d (first code %s):\n%s", status, firstCode, refusal)
+	}
+	approveOn(t, m, code)
+	if loc := ui.postRedirect(jobPath+"/retry/prepare", nil); loc != jobPath+"?buka=ulangi" {
+		t.Fatalf("retry/prepare redirected to %q", loc)
+	}
+	tok = ui.confirmToken(web.ActJobRetry+":"+id, "job", m.srv())
 	if loc := ui.postRedirect(jobPath+"/retry", url.Values{"confirm_token": {tok}}); !strings.HasPrefix(loc, jobPath) {
 		t.Fatalf("retry redirected to %q", loc)
 	}
