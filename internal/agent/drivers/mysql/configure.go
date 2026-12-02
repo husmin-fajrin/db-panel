@@ -55,7 +55,7 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		}
 		// A pinned master keeps its server_id (SEC-51a): the panel never
 		// asks for one, and another would only confuse the replicas.
-		res, err := configure(ctx, h, p, d.pins.RoleIs(roleMaster), d.liftGate())
+		res, err := configure(ctx, h, p, d.pins.RoleIs(roleMaster), d.liftGate(), d.configureMayLift)
 		if err != nil {
 			return nil, err
 		}
@@ -123,13 +123,15 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 // change online take effect now with SET PERSIST. Outside a Driver a lift
 // (installing the clone plugin) has a gate of its own on DefaultLiftLock.
 func Configure(ctx context.Context, h Host, p proto.ConfigureParams) (proto.ConfigureResult, error) {
-	return configure(ctx, h, p, false, newLiftGate(DefaultLiftLock))
+	return configure(ctx, h, p, false, newLiftGate(DefaultLiftLock), nil)
 }
 
 // configure is Configure; keepServerID ignores a requested server_id other
 // than the current one (as if none was asked for); g is the driver's lift
-// gate.
-func configure(ctx context.Context, h Host, p proto.ConfigureParams, keepServerID bool, g *liftGate) (proto.ConfigureResult, error) {
+// gate; mayLift, when not nil, is asked before read-only is lifted for the
+// clone plugin (installClonePlugin).
+func configure(ctx context.Context, h Host, p proto.ConfigureParams, keepServerID bool, g *liftGate,
+	mayLift func() (release func(), err error)) (proto.ConfigureResult, error) {
 	db, err := openAdmin(ctx, h)
 	if err != nil {
 		return proto.ConfigureResult{}, err
@@ -195,7 +197,7 @@ func configure(ctx context.Context, h Host, p proto.ConfigureParams, keepServerI
 		}
 	}
 	if p.EnableClone {
-		installed, err := installClonePlugin(ctx, db, func(string, string, ...any) {}, g)
+		installed, err := installClonePlugin(ctx, db, func(string, string, ...any) {}, g, mayLift)
 		if err != nil {
 			return res, err
 		}
@@ -204,6 +206,35 @@ func configure(ctx context.Context, h Host, p proto.ConfigureParams, keepServerI
 		}
 	}
 	return res, nil
+}
+
+// errConfigureLocked refuses mysql.configure's lift for the clone plugin
+// while a promote lock stands on this server (rider R45).
+var errConfigureLocked = errors.New("server ini sedang dikunci untuk promote; plugin clone tidak dipasang selama itu supaya " +
+	"server tetap tidak bisa ditulis. Jalankan lagi sesudah promote selesai atau kuncinya dibuka")
+
+// configureMayLift is mysql.configure's mayLift: while a promote lock
+// stands on this server (a planned promotion's or lock-master's), or its
+// file cannot be read, read-only is not lifted for the clone plugin, so
+// that accounts with SUPER-class rights cannot write to a server a
+// promotion relies on being closed. Otherwise it holds promoteMu until
+// release, so that mysql.lockForPromote cannot lock the master while the
+// lift is open. A lock set by "dbpanel agent lock-master" meanwhile does
+// not take promoteMu.
+func (d *Driver) configureMayLift() (release func(), err error) {
+	d.promoteMu.Lock()
+	if d.pins != nil {
+		_, locked, err := d.pins.ReadLock()
+		if err != nil {
+			d.promoteMu.Unlock()
+			return nil, fmt.Errorf("kunci promosi tidak bisa dibaca (%w); plugin clone tidak dipasang supaya server tetap tidak bisa ditulis", err)
+		}
+		if locked {
+			d.promoteMu.Unlock()
+			return nil, errConfigureLocked
+		}
+	}
+	return d.promoteMu.Unlock, nil
 }
 
 // chooseServerID is the server_id to use: the requested one, else the
@@ -442,11 +473,20 @@ func waitAnonymousDone(ctx context.Context, db *sql.DB) error {
 // example disabled with clone=OFF) is an error: CLONE would not work.
 // INSTALL PLUGIN writes mysql.plugin, which super_read_only refuses (a
 // target an earlier attempt left read-only): read-only is lifted around it
-// and put back.
-func installClonePlugin(ctx context.Context, db *sql.DB, logf func(level, format string, args ...any), g *liftGate) (bool, error) {
+// and put back. mayLift, when not nil, is asked first: an error refuses
+// the lift (nothing is sent), and release runs once read-only is back.
+func installClonePlugin(ctx context.Context, db *sql.DB, logf func(level, format string, args ...any), g *liftGate,
+	mayLift func() (release func(), err error)) (bool, error) {
 	status, err := clonePluginStatus(ctx, db)
 	if err != nil || status == "ACTIVE" {
 		return false, err
+	}
+	if mayLift != nil {
+		release, err := mayLift()
+		if err != nil {
+			return false, err
+		}
+		defer release()
 	}
 	hold, err := liftReadOnly(ctx, logf, db, nil, g)
 	if err != nil {

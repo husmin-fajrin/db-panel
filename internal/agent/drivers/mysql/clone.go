@@ -65,7 +65,7 @@ func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *l
 	if err := refuseOnSource(ctx, db); err != nil {
 		return res, err
 	}
-	if _, err := installClonePlugin(ctx, db, j.Logf, g); err != nil {
+	if _, err := installClonePlugin(ctx, db, j.Logf, g, nil); err != nil {
 		return res, err
 	}
 	// The host is validated (no quote, no colon) and the port an integer.

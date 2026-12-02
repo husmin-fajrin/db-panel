@@ -392,3 +392,119 @@ func TestConfigureInstallsClonePluginUnderSuperReadOnly(t *testing.T) {
 		t.Errorf("after configure: read_only=%v super_read_only=%v, want both on", st.ReadOnly, st.SuperReadOnly)
 	}
 }
+
+// agentStatements is every statement in inst's general log (log_output
+// TABLE) that names read_only or super_read_only, or installs a plugin,
+// excluding reads (SELECT, SHOW).
+func agentStatements(t *testing.T, inst *testmysql.Instance) []string {
+	t.Helper()
+	var out []string
+	withDB(t, inst, func(db *sql.DB) {
+		rows, err := db.Query(`SELECT CONVERT(argument USING utf8mb4) FROM mysql.general_log WHERE command_type = 'Query'
+			AND (argument LIKE '%read_only%' OR argument LIKE '%INSTALL PLUGIN%') AND argument NOT LIKE 'SELECT%' AND argument NOT LIKE 'SHOW%'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, s)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	return out
+}
+
+// lockedMasterForConfigure is a pinned master with both read-only flags
+// ON and stored, no clone plugin, and the general log on (TABLE), cleared.
+func lockedMasterForConfigure(t *testing.T) (*testmysql.Instance, *pinRig, string) {
+	t.Helper()
+	inst := testmysql.Start(t, testmysql.Options{})
+	dir := pinDir(t, "master", "")
+	r := newPinRig(t, inst.Host(), dir)
+	withDB(t, inst, func(db *sql.DB) {
+		var plugin string
+		if err := db.QueryRow("SELECT PLUGIN_STATUS FROM information_schema.PLUGINS WHERE PLUGIN_NAME = 'clone'").Scan(&plugin); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("clone plugin before configure = %q, %v; want none", plugin, err)
+		}
+		execAll(t, db, "SET GLOBAL log_output = 'TABLE'", "TRUNCATE TABLE mysql.general_log",
+			"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON", "SET GLOBAL general_log = ON")
+	})
+	return inst, r, dir
+}
+
+// TestConfigureDoesNotLiftReadOnlyUnderPromoteLock (rider R45): while a
+// promote lock stands (a planned promotion's, lock-master's, or a lock
+// file that cannot be read), mysql.configure with the clone plugin not
+// ACTIVE refuses with the lock's text: it never sends a statement that
+// changes read_only or super_read_only, nor INSTALL PLUGIN; both flags
+// stay ON, running and stored.
+func TestConfigureDoesNotLiftReadOnlyUnderPromoteLock(t *testing.T) {
+	inst, r, dir := lockedMasterForConfigure(t)
+	deadline := time.Now().Add(time.Hour)
+	for _, c := range []struct {
+		name, want string
+		lock       func()
+	}{
+		{"planned promotion", configureLockedText, func() {
+			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: "10.9.9.9:3306", Deadline: deadline}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"lock-master", configureLockedText, func() {
+			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: deadline}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"unreadable lock file", "kunci promosi tidak bisa dibaca", func() {
+			if err := os.WriteFile(filepath.Join(dir, mysql.LockFile), []byte("{bukan json"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		c.lock()
+		resp := r.dispatch("mysql.configure", proto.ConfigureParams{Role: "master", EnableClone: true, GTID: true})
+		if resp.OK || !strings.Contains(resp.Error.Message, c.want) {
+			t.Errorf("%s: configure = %+v; want refused with %q", c.name, resp, c.want)
+		}
+		wantFlags(t, inst, c.name, runFlags{RO: true, SRO: true})
+		if got := agentStatements(t, inst); len(got) != 0 {
+			t.Errorf("%s: statements sent = %q; want none changing read-only and no INSTALL PLUGIN", c.name, got)
+		}
+		withDB(t, inst, func(db *sql.DB) {
+			var plugin string
+			if err := db.QueryRow("SELECT PLUGIN_STATUS FROM information_schema.PLUGINS WHERE PLUGIN_NAME = 'clone'").Scan(&plugin); !errors.Is(err, sql.ErrNoRows) {
+				t.Errorf("%s: clone plugin = %q, %v; want not installed", c.name, plugin, err)
+			}
+		})
+	}
+}
+
+// configureLockedText is the refusal of mysql.configure's clone step
+// under a promote lock.
+const configureLockedText = "server ini sedang dikunci untuk promote; plugin clone tidak dipasang selama itu supaya server tetap " +
+	"tidak bisa ditulis. Jalankan lagi sesudah promote selesai atau kuncinya dibuka"
+
+// TestConfigureLiftsAsBeforeWithoutPromoteLock (rider R45): without a
+// promote lock mysql.configure lifts super_read_only around INSTALL
+// PLUGIN as before, and both flags are ON again afterwards, running and
+// stored.
+func TestConfigureLiftsAsBeforeWithoutPromoteLock(t *testing.T) {
+	inst, r, _ := lockedMasterForConfigure(t)
+	res := decode[proto.ConfigureResult](t, r.dispatch("mysql.configure", proto.ConfigureParams{Role: "master", EnableClone: true, GTID: true}))
+	if !slices.Contains(res.Applied, "plugin clone") {
+		t.Errorf("Applied = %q, want the clone plugin installed", res.Applied)
+	}
+	wantFlags(t, inst, "after configure", runFlags{RO: true, SRO: true})
+	got := strings.Join(agentStatements(t, inst), "\n")
+	for _, want := range []string{"SET GLOBAL super_read_only = OFF", "INSTALL PLUGIN clone", "SET GLOBAL super_read_only = ON"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("statements sent = %q; want %q among them", got, want)
+		}
+	}
+}
