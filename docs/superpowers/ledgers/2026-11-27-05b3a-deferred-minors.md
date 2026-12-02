@@ -1,0 +1,23 @@
+# Deferred minors — plan 5b-3 part A
+
+RECOVERY NOTE (2026-12-02): the list kept for Tasks 1-18b was lost with the workspace. The final whole-branch review must therefore read the whole branch diff on its own account and not treat this list as complete. What is below is what the controller still holds.
+
+## Task 20a
+- M1 (WEIGH FIRST): the "master in fact" opening needs only mode=planned from the request and an old master read NoWrites; a lock-master lock or a quarantine under another server is not told apart from this promote's lock.
+- M3: the guard returns an error each tick, with no kept event, when the GTID comparison keeps failing; the panel shows nothing for that cause.
+- M5: an empty or GTID-less candidate set compares as "nothing own" (the panel requires GTIDs on).
+- M-A: lockedVerdict runs before the "replikasi tidak dikonfigurasi" check; a pinned replica with no channel gets an old-master text, or is opened as master in fact when it holds own transactions and is caught up.
+- M-C (Task 24): file:line references in the panel's agentPromoteJobBound comment (orchestrator/promote_sent.go) are stale; values unchanged.
+- WEIGH FIRST (controller): a failed (not past-point) promote job whose candidate holds own transactions: does the panel (candidate reason "Mempunyai transaksi di luar master", promote_view.go:319) refuse "Ulangi" and a new promote, leaving only the root command? Also: an emergency job past the point whose old master came back and is quarantined under the candidate while the candidate fell back to both-ON without own transactions (rerun answers "masih hidup", then rolls back).
+- OWNER (R42): candidateOwnText names `sudo dbpanel agent unlock-master` outside T14t/T14u; spec deviation to confirm.
+
+## Known from earlier tasks (controller's memory; texts imprecise for some flag combinations)
+- T24/reasonWritable, T14 for an ON/OFF candidate, T14u, _status.html:34, the replica_unlocked alert, the unlock dialog's "aplikasi bisa menulis lagi".
+
+## From Task 20a round 4 (implementer's concerns, panel side, not changed by the agent task)
+- The panel cuts the agent's unlock refusal at 300 characters on the "Buka kunci promote" page; the new `candidateOwnText` is longer, so the root command can be cut there (the job log carries the whole text; the panel's own tail names the command when the candidate reads both flags ON). WEIGH FIRST: is the named exit visible on that page in every state?
+- The panel does not show the guard's kept reason; the operator sees the panel's own kept notice, which points at "Buka kunci promote", refused one step later with the true text.
+- The guard compares no GTID sets for a listed replica (already a carry-forward to Task 20).
+- After the fall-back hold, the text is followed by the cancel's cause in brackets, which in an emergency says the replica was left as it was although the receiver is stopped.
+- After the fall-back hold in an emergency the only exit named is the administrator, although `mysql.promote` run again works on the agent: the panel refuses a candidate whose replication reads stopped. Part B / owner: should the panel accept a new emergency promote from that state?
+- Withdrawn renewal (R43) stays in history at f236a43 if part B wants a button exit for "not sent, candidate holds own transactions".
