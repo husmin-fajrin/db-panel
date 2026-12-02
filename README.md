@@ -2538,11 +2538,14 @@ yang sama. Mulai bangun ulang baru:
    di bawah **Ulangi dari tahap ini**.
 2. Isi form seperti bangun ulang pertama: koneksi aplikasi, kata sandi dan
    nama server diminta lagi.
-3. Persetujuan di server dipakai lagi selama masih berlaku (24 jam sejak
-   disetujui) dan sumbernya tidak berubah; kotak **Persetujuan di server**
-   menulis "Sudah disetujui …". Bila sudah habis, kotak itu menampilkan
-   kode baru: jalankan `sudo dbpanel agent approve <kode>` di server itu
-   seperti di atas, lalu klik **Periksa lagi**.
+3. Bangun ulang yang gagal mengakhiri persetujuan di server itu (lihat
+   "Sesudah bangun ulang gagal atau dibatalkan, persetujuan berakhir" di
+   atas), jadi kotak **Persetujuan di server** biasanya menampilkan kode
+   baru: jalankan `sudo dbpanel agent approve <kode>` di server itu seperti
+   di atas, lalu klik **Periksa lagi**. Hanya bila log pekerjaan yang gagal
+   menulis "… mungkin masih berlaku sampai 24 jam sejak disetujui …",
+   persetujuan lama bisa masih dipakai (kotak itu menulis "Sudah disetujui
+   …").
 
 **Selama bangun ulang berjalan atau menunggu persetujuan**, server itu
 tetap dikarantina (status "Master lama (dikarantina)"). Kotak **Master lama**

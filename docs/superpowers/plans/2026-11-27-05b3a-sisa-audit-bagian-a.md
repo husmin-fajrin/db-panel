@@ -1601,13 +1601,149 @@ keadaan ini tidak diukur; bagaimanapun barisnya tidak memberi OFF/OFF.
   jenis 2 yang di-restart selagi terkunci menyala ON/ON (tersimpan OFF/ON, OF
   ada) sebelum penjaga bekerja; catatan pembaruan tidak mendapat kalimat
   "jangan me-restart MySQL master selama promote terencana sampai agentnya
-  diperbarui" (Task 24).
-- Aturan field `restart_read_only` yang diturunkan dari tabel ini: (diisi
-  Task 19)
+  diperbarui" (Task 24). Hasil ini bergantung pada urutan MySQL 8.0.46
+  memuat berkas opsi lalu nilai tersimpan: OF menyalakan `super_read_only`
+  (dan karena itu `read_only`) lebih dulu, lalu nilai tersimpan
+  `read_only=OFF` dimuat sesudahnya tanpa menurunkan `super_read_only`.
+  Versi MySQL lain yang memuat dengan urutan lain tidak terukur di sini.
+- Aturan field `restart_read_only` yang diturunkan dari tabel ini (Task 19,
+  `restartReadOnly` di `internal/agent/drivers/mysql/restart_readonly.go`,
+  diukur 65 baris pada 8.0.46 dengan `TestRestartReadOnlyMeasured`): mulai
+  dari berkas opsi; `super_read_only=ON` di berkas opsi juga menyalakan
+  `read_only`; setiap nilai tersimpan menggantikan benderanya; hasilnya
+  "akan baca-saja" bila salah satu bendera berakhir ON. Panel menampilkan
+  T20 dan tombolnya hanya dari laporan langsung master yang berstatus
+  "Sehat" (perbaikan Task 19 putaran 1). Aturan ini berbeda dari "aturan
+  awal" brief Task 19 pada tiga baris terukur (lihat "Perubahan selama
+  pelaksanaan", butir 5).
+- Tabel akhir: kolom "Sesudah Task 16" di atas adalah tabel akhir bagian A.
+  Task 17 sampai 23 tidak mengubah langkah yang diukur tabel itu
+  (`OpenWrites`, `LockWrites`, `persistReadOnly`, `set-role`); pemeriksaan
+  ulang Task 24 ditulis di laporannya.
 
 ## Perubahan selama pelaksanaan
 
-(Diisi selama pelaksanaan, bernomor, dengan tanggal dan alasan.)
+Butir untuk Task 1 sampai 18b disusun ulang oleh Task 24 dari commit di
+cabang dan dari ledger pengendali, karena laporan kerja task itu hilang
+bersama mesin yang diganti (2026-12-02).
+
+1. **Task tambahan** (pengendali, selama pelaksanaan):
+   - **Task 8b** (2026-11-28, R27): pernyataan pembuka tulis yang hasilnya
+     tidak pasti diselesaikan sebelum pekerjaan promote agent berakhir
+     (`ba6752d`, `1a28e4a`). Alasan: tanpa itu tanda "permintaan promote"
+     Task 7 bisa berkata "tidak ada" selagi pernyataan pembuka tulis masih
+     berjalan di MySQL.
+   - **Task F** (2026-11-28, R28): `TestBackupScanOneAtATime` menunggu sinyal
+     mulai pemindai palsu (`15f4f70`). Alasan: test itu merah dua kali di
+     gerbang; aturan R14/R28 memberinya task test sendiri.
+   - **Task G** (2026-11-28): `TestE2ERelockAlert` menunggu satu putaran
+     penjaga dan satu pemeriksaan (`b3a1a9d`). Alasan yang sama.
+   - **Task 18b** (2026-11-28, R36): panel menghitung server "tidak bisa
+     ditulis" hanya bila kedua bendera ON (`17783ff`, `80caad0`,
+     `dea255e`).
+   - **Task 20a** (2026-11-28 sampai 2026-12-02, R38): aturan yang sama di
+     agent, lalu empat putaran perbaikan (`826dc93` sampai `1056a82`).
+2. **Aturan kedua bendera** (R36, R38): "tidak bisa menerima tulisan" berarti
+   `read_only` dan `super_read_only` **keduanya** ON. Server dengan
+   `read_only` ON dan `super_read_only` OFF masih menerima tulisan akun
+   ber-hak SUPER atau CONNECTION_ADMIN, jadi promote, buka kunci dan
+   pembacaan replika lain menghitungnya bisa ditulis (pengukuran
+   `17783ff`).
+3. **Putusan R40 sampai R47** (seperti dicatat ledger):
+   - R40: penjaga master lama dan `mysql.unlockPromote` tidak pernah membuka
+     master selagi kandidat memuat transaksi yang tidak dimiliki master;
+     pengulangan terverifikasi tidak menjalankan replikasi di atas
+     transaksi server itu sendiri.
+   - R41: satu tabel untuk promote pada server yang tidak bisa ditulis
+     aplikasi (master lama tidak terbaca → `verifyOldRefusal`; transaksi
+     sendiri pada master lama yang masih bisa ditulis → `divergedText`;
+     transaksi sendiri dan tertinggal → `textOwnBehind`; transaksi sendiri
+     dan tidak tertinggal → dibuka sebagai master yang sebenarnya; tanpa
+     transaksi sendiri → seperti sebelumnya).
+   - R42: perintah root (`unlock-master`) tetap ada di teks penolakan agent
+     untuk kandidat bertransaksi sendiri, menyimpang dari "hanya T14t/T14u
+     memakai perintah root" spek; dibawa ke daftar keputusan pemilik.
+   - R43: pembaruan kunci untuk kandidat yang sama, **ditarik** oleh R44
+     (premisnya salah; tidak bisa dicapai dari panel). Kodenya dikeluarkan
+     lagi (`0bcc1dd`), tetap ada di riwayat di `f236a43`.
+   - R44: tidak ada teks agent yang menyebut tombol panel yang ditolak panel
+     pada keadaan teks itu tampil; teks agent menyebut jalan keluar yang
+     bekerja (`unlockOwnText`, `keptOwnText`, `textOwnBehind`,
+     `textOldUnread`).
+   - R45: (1) penjaga yang tidak melihat promote yang sedang berjalan di
+     kandidat tidak dibangun di bagian A (butir rancangan bagian B); (2)
+     `mysql.configure` menolak mengangkat `super_read_only` untuk INSTALL
+     PLUGIN selagi kunci promote berdiri (dibangun di Task 20); (3)
+     perbandingan GTID replika terdaftar di penjaga tidak dibangun.
+   - R46: (a) pin tidak terbaca dan peran baru `quarantined`: `set-role`
+     bertanya (baris pin tidak terbaca, lalu C2), menyimpang dari baris
+     verifikasi spek "pin tidak terbaca tetap lewat cabang lama"; (b)
+     `unassigned` ke `master` juga bertanya dengan C5 bila MySQL menjawab
+     dengan galat (login atau pernyataan ditolak). MySQL yang mati atau
+     tidak menjawab dalam 5 detik tetap tidak membuat pertanyaan.
+   - R47: pada bangun ulang yang dibatalkan panel menulis P14 (formulir
+     bangun ulang dan "Periksa lagi"), bukan T21, karena pekerjaan yang
+     dibatalkan tidak punya "Ulangi dari tahap ini".
+4. **Task 15, kepala yang diukur.** Langkah 3 Task 15 menyebut `8caee75`
+   sebagai kepala yang diukur; tabel "Catatan hasil ukur R-188" diukur pada
+   `b3a1a9d`, seperti tertulis di bagian itu.
+5. **Task 19, aturan `restart_read_only`** menyimpang dari "aturan awal"
+   brief ("bendera ON saat start bila nilai tersimpannya ON, atau bila
+   tidak tersimpan dan berkas opsi berkata ON") pada tiga baris terukur di
+   MySQL 8.0.46: tersimpan `-`/OFF di atas berkas opsi `-`/ON dan OFF/ON
+   menyala ON/OFF (`super_read_only=ON` di berkas opsi menyalakan
+   `read_only`, dan `super_read_only` tersimpan OFF tidak mematikannya
+   lagi): aturan awal "tidak", aturan Task 19 "ya"; tersimpan OFF/ON
+   menyala ON/ON atau OFF/OFF menurut urutan penyimpanan, yang tidak
+   tampil di `persisted_variables`: aturan menjawab "ya", jadi pada urutan
+   kedua peringatan T20 palsu, yang dihapus **Perbaiki pengaturan
+   tersimpan**. `persisted_variables` terukur terbaca juga dengan
+   `performance_schema` OFF (`600ff8b`).
+6. **Task 22, langkah 1.** Perintah yang dikirim panel ke master lama
+   sesudah langkah bangun ulang gagal atau dibatalkan:
+
+   | Jalur | Perintah | Ke | Kapan | Butuh persetujuan sesudah agent mengakhirinya? |
+   |---|---|---|---|---|
+   | gagal → `stopReplicaAfter` | `mysql.stopReplica` | master lama | langkah ≥ sambungkan | tidak |
+   | gagal (akun dump) | `mysql.dropUser` | master baru | hanya dump | tidak (bukan master lama) |
+   | batal | `job.cancel` | server pekerjaan agent | pekerjaan agent berjalan | tidak |
+   | batal → `dropDumpAccount` | `mysql.dropUser` | master baru | akun dump tercatat | tidak |
+   | batal → `stopReplicaAfter` | `mysql.stopReplica` | master lama | langkah ≥ sambungkan | tidak |
+   | batal | `mysql.resetReplica` | master lama | langkah ≥ sambungkan | tidak: hanya sesudah salinan yang berhasil, dan permintaan akhir panel dikirim sesudahnya |
+   | batal | `mysql.releaseRole` | master lama | tidak dikirim selagi karantina belum berakhir | tidak dikirim |
+   | baru | `mysql.endRebuildApproval` | master lama | sesudah semua di atas | tidak |
+
+   Jalan mundur (hanya menutup tiga perintah pembuang data) **tidak
+   dipakai**. Tujuh test driver yang menegaskan aturan lama (persetujuan
+   bertahan sesudah salinan gagal) kini menyetujui lagi sesudah salinan
+   gagal (`0e3c56f`).
+7. **Catatan `jenis2-kunci`** di "Catatan hasil ukur R-188" kini menyebut
+   bahwa hasilnya bergantung pada urutan MySQL 8.0.46 memuat berkas opsi
+   dan nilai tersimpan (Task 24).
+8. **Gerbang** (R30, R34, R39): task panel berbagi satu gerbang panel
+   `-race` dan satu `make test` pada kepala yang lebih kemudian (R30); task
+   agent menjalankan test terarah pada mysqld sungguhan, dan gerbang agent
+   penuh dijalankan sekali per kelompok task agent (R34): gerbang agent
+   `-race` untuk Task 15 sampai 17 hijau pada `87ea9ba`; untuk Task 15 sampai
+   17, 19, 20, 20a, 21 dan 22 dijalankan pada `0e3c56f`, lalu gerbang panel
+   `-race` pada `47452ff`. `make test` tanpa `-short` untuk Task 15 sampai 17
+   digabung ke kelompok berikutnya (R39), dan `make test`, `make test-e2e`
+   serta test browser dijalankan sekali pada kepala akhir Task 24, bersama
+   kedua gerbang `-race` lagi.
+9. **Teks P13** (R35, Task 18): status master dengan `super_read_only` ON
+   dan `read_only` OFF mendapat teks sendiri, tidak ada di spek.
+10. **Task 24.** README juga memuat langkah untuk promote yang terkirim
+    dengan kandidat ber-agent 0.2.0 yang tidak menjawab (batas 14 jam 47
+    menit 20 detik); panduan "Melepas kunci master lama dengan tangan" dan
+    salinannya di README "Melepas kunci start dengan tangan" memakai
+    `unlock-master` dengan satu baris untuk agent lama, juga bila perintah
+    itu gagal (agent yang tidak bisa dijalankan sama sekali adalah salah
+    satu alasan panduan itu dipakai). Panduan "Memakai bekas replika sebagai
+    server mandiri" tetap memakai `SET PERSIST … OFF` dengan tangan:
+    `unlock-master` menolak server tanpa peran (`unassigned`) yang tidak
+    dikunci dengan `lock-master`. Satu baris rujukan di spek Rencana 5b
+    §5.7 juga menyebut §5.2 spek 5b-3 (Ulangi promote terencana), karena
+    kalimat §5.7 tentang Retry yang tidak menilai lagi menjadi tidak benar.
 
 ## Teks baru untuk dibaca pemilik
 
@@ -1624,53 +1760,166 @@ Bagian README yang ditulis ulang bagian A juga teks untuk operator dan perlu
 dibaca utuh: paragraf batas percobaan di "Login pertama", "Promote", "Peran
 dan sumber yang dipin", "Pembaruan", "Keamanan", dan panduan ke-10.
 
+Daftar ini disusun Task 24 dari kode pada akhir bagian A (string literal
+semua berkas Go dan templat yang berubah sejak `8caee75`, dibandingkan
+dengan `8caee75`), ledger, dan laporan Task 19 sampai 22. Teks spek yang
+belum ada di bagian A (T22, T22b, T23, T23b, T25, T28, T29, A2, A3, B5,
+B7) milik bagian B dan tidak tercantum. P5 dan P12 tidak ditemukan di kode
+maupun di rencana ini (laporan Task 1 sampai 18b hilang); teks tanpa nomor
+diberi P15 dan seterusnya.
+
 ### Login dan konfirmasi kata sandi
 
-(T1, T2, P8)
+- T1 (konfirmasi, batas sesi): `Terlalu banyak kata sandi salah di sesi ini; coba lagi dalam %d menit, atau keluar lalu login lagi.`
+- T2 (dialog kata sandi tindakan ringan): `Kata sandi panel diminta sekali; selama 10 menit sesudahnya tindakan seperti ini tidak memintanya lagi.`
+- P8 (tidak ada di spek): `Kata sandi panel diperlukan.`
+- Halaman login tidak berubah: `Terlalu banyak percobaan, coba lagi dalam 15 menit` dan `Server sibuk, coba lagi sebentar` kini juga untuk login ber-cookie perangkat.
 
 ### Halaman pekerjaan dan halaman master: kunci promote dan "Ulangi"
 
-(T9, T10, T10b, T11, T11b, T11c, T11d, T11s, T11t, T12, T12b, T12c, T12d,
-T13, T13b, T14, T14b, T14t, T14u, T15, T15b, T16, T17, P1, P2, P6, P9)
+- T9: `Master %s mungkin masih terkunci oleh promote ini. Tombol di bawah meminta agent master membuka kuncinya; agent memeriksa dulu bahwa kandidat masih replika.`
+- T10: `Kunci promote di master %s dibuka; aplikasi bisa menulis lagi.`
+- T10b: `Master %s tidak sedang dikunci untuk promote; tidak ada yang dibuka. Bila master masih berstatus "Terkunci", sebabnya lain: tekan "Buka kunci master".`
+- T11, disusun dari `Agent master %s tidak membuka kunci. %s. ` dan `Jangan Resync kandidat selama master masih terkunci. Bila Anda yakin kandidat tidak dipromosikan dan tidak ada replika lain yang sudah menjadi master, buka di server master: sudo dbpanel agent unlock-master`
+- T11b: `Agent master %s tidak tersambung, jadi panel tidak bisa membuka kuncinya. Sambungkan agent itu lalu tekan lagi. ` diikuti ekor T11 di atas.
+- T11c, ekor: `Kandidat %s terbaca bisa ditulis dan mungkin sudah menjadi master: jangan buka master ini. Periksa kandidat itu dulu. Bila ia memang bukan master, kunci lagi di halaman replikanya, lalu tekan tombol ini lagi.`
+- T11d, ekor: `Server ini sudah dikarantina; tindakannya ada di kotak Master lama di halaman server.`
+- T11s: `Kunci promote ini tidak dibuka dari panel: topologi ini sudah promote lagi sejak pekerjaan ini, atau server itu bukan lagi masternya. Server itu ditangani sebagai master lama di halamannya.`
+- T11t: `Kunci promote ini tidak dibuka dari panel selagi promote yang lebih baru di topologi ini belum tuntas. Selesaikan dulu pekerjaan promote %s.`
+- T12: `Promote ini terakhir dikonfirmasi lebih dari 24 jam lalu, jadi "Ulangi dari tahap ini" tidak tersedia lagi. Mulai promote baru dari halaman master.`
+- T12b: `Master %s mungkin masih terkunci oleh promote ini. Tekan "Buka kunci promote" dulu; sesudah kuncinya terbuka, "Ulangi dari tahap ini" tersedia lagi.`
+- T12c: `Master %s masih terkunci, atau kunci promote terencana sebelumnya belum terbukti dibuka. Tekan "Buka kunci promote" pada pekerjaan promote %s dulu, lalu mulai promote ini lagi.`
+- T12d: `Master %s masih terkunci. Buka kuncinya dulu dengan "Buka kunci master" di halaman master, lalu mulai promote ini lagi.`
+- T13: `Promote darurat ini belum membuka master baru: kandidat %s masih baca-saja. Pekerjaan ini digagalkan; tidak ada yang berubah. Mulai promote darurat baru dari halaman master.`
+- T13b: `Promote ini belum mengganti master: kandidat %s masih baca-saja. Pekerjaan ini digagalkan. Bila master masih terkunci, tekan "Buka kunci promote". Sesudah itu: "Ulangi dari tahap ini" bila konfirmasi terakhirnya belum lewat 24 jam, atau promote baru.`
+- T14: `Kandidat %s belum bisa dibaca, jadi panel belum tahu apakah ia sudah menerima tulisan. Tidak ada yang diubah. Tekan "Ulangi dari tahap ini" lagi sesudah agent kandidat tersambung.`
+- T14b: `Pekerjaan promote di kandidat %s masih berjalan, atau belum terbukti berakhir. Tidak ada yang diubah. Tunggu sebentar, lalu tekan "Ulangi dari tahap ini" lagi. Bila agent kandidat tidak melaporkannya, panel menganggapnya berakhir pukul %s.`
+- T14t: `Master %s tetap baca-saja selama itu. Bila kandidat tidak akan kembali, buka master di servernya: sudo dbpanel agent unlock-master. Jalankan itu hanya sesudah Anda memastikan kandidat bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati.`
+- T14u: `Master lama %s sudah kembali dan masih baca-saja oleh kunci promote terencana sebelumnya. Bila kandidat promote darurat ini tidak akan kembali, buka master lama itu di servernya: sudo dbpanel agent unlock-master. Jalankan itu hanya sesudah Anda memastikan kandidat promote darurat ini dan kandidat promote terencana sebelumnya bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di servernya sendiri, atau host-nya mati.`
+- T15, ekor penolakan promote darurat; diubah. Penolakannya kini `master %s mungkin masih terkunci oleh promote terencana sebelumnya: kuncinya belum terbukti dibuka. %s baru bisa dijalankan mulai %s, saat agent master sudah membuka kunci itu sendiri bila kandidat lama masih replika. ` + `Sebelum itu, bila agent master tersambung, tekan "Buka kunci promote" pada pekerjaan promote terencana itu: begitu agent menjawab, panel mencatat kunci terbuka dan promote darurat bisa langsung dijalankan.` Teks lama (hilang): `Sebelum itu, bila agent master tersambung lagi, tekan Ulangi pada promote terencana itu; bila tidak, buka kuncinya di server master dengan `sudo dbpanel agent unlock-master`, lalu tekan Ulangi pada promote terencana itu (panel memastikan kunci terbuka).`
+- T15b: `Master %s mungkin masih terkunci oleh promote terencana sebelumnya. %s tidak dijalankan selama itu: memuat data membuat replika bisa ditulis sebentar, dan penjaga kunci master bisa mengkarantina master. Tekan "Buka kunci promote" pada pekerjaan promote %s dulu.` Teks lama (hilang): `master %s mungkin masih terkunci oleh promote terencana sebelumnya: kuncinya belum terbukti dibuka, dan memuat data membuat replika bisa ditulis sebentar dan penjaga kunci bisa mengkarantina master. %s baru bisa dijalankan mulai %s, saat penjaga kunci sudah memutuskan. %s`
+- T16, akhir peringatan **Kunci promote master dipertahankan**; diubah. Lama: `… Periksa job promote di halaman Pekerjaan; bila promote tidak dilanjutkan, tekan "Buka kunci master" di halaman master.` Baru: `… Periksa job promote di halaman Pekerjaan. ` + `Bila promote tidak dilanjutkan, tekan "Buka kunci promote" pada pekerjaan promote itu atau di halaman master. Jangan Resync kandidat selama master masih terkunci.`
+- T17 (log pekerjaan); diubah. Lama: `Kunci master tidak bisa dibuka (%v); agent master membukanya sendiri saat tenggat kunci.` Baru: `Kunci master tidak bisa dibuka (%v). Pada tenggat kunci agent master membukanya sendiri bila kandidat masih replika dan semua replika terbaca; bila tidak, kunci dipertahankan. Tekan "Buka kunci promote" untuk mencoba lagi. Jangan Resync kandidat selama master masih terkunci.`
+- P1 (tidak ada di spek): `Perintah promote pekerjaan ini sudah dikirim ke kandidat, jadi kunci promote tidak dibuka dari panel. Tekan "Ulangi dari tahap ini" pada pekerjaan ini; panel memeriksa kandidat dulu.`
+- P2 (tidak ada di spek), diikuti ekor T11: `Panel tidak bisa menyusun kredensial kandidat %s untuk membuka kunci (%s). `
+- P6 (tidak ada di spek): `Keadaan pekerjaan ini berubah selagi panel memeriksa kandidat; muat ulang halaman ini.`
+- P9 (log pekerjaan, tidak ada di spek): `Kunci promote terbukti sudah tidak ada: master melapor bisa ditulis sesudah tenggat kunci.`
+- P10 (tidak ada di spek): `Agent master %s sudah membuka kunci promote, tetapi panel tidak mencatatnya karena pekerjaan atau topologi berubah saat perintah berjalan. Master itu sekarang tidak lagi dikunci oleh promote ini. Periksa pekerjaan promote yang lebih baru di halaman Pekerjaan sebelum melakukan apa pun pada master ini.`
+- P11 (tidak ada di spek): `Kunci promote master %s sedang dibuka dari panel; tunggu sampai selesai (paling lama dua menit), lalu coba lagi.`
+- P28 (log pekerjaan promote, tidak ada di spek; diubah):
+  - lama `Keadaan kandidat tidak bisa dibaca (%v); kandidat mungkin sudah menerima tulisan, jadi kunci master tidak dibuka. Tekan Ulangi untuk melanjutkan promote.`, baru `Keadaan kandidat tidak bisa dibaca; kandidat mungkin sudah menerima tulisan, jadi kunci master tidak dibuka. Tekan Ulangi untuk melanjutkan promote.`
+  - lama `Pekerjaan promote di kandidat %s; kunci master tidak dibuka. Tekan Ulangi untuk melanjutkan promote.`, baru `Pekerjaan promote di kandidat masih berjalan, atau belum terbukti berakhir; kunci master tidak dibuka. Tekan Ulangi untuk melanjutkan promote.`
+  - lama `Perintah promote mungkin sudah diterima kandidat tanpa jawaban; kunci master tidak dibuka. Tekan Ulangi untuk melanjutkan promote.` (hilang); baru `Keadaan pekerjaan tidak bisa disimpan (%v), jadi kunci master tidak dibuka. Tekan Ulangi untuk mencobanya lagi.`
+  - baru: `Kandidat sudah menerima tulisan: promote dilanjutkan tanpa membuka kunci master.`
+- P29 (penolakan tombol, tidak ada di spek): `promote masih berjalan; tunggu sampai selesai`, `master %s masih punya pekerjaan yang belum selesai; tunggu sampai selesai`, `pekerjaan ini bukan promote terencana; kunci promote tidak dibuka dari sini`, `server kandidat sudah dihapus dari panel`, `catatan promote ini tidak terbaca: %w`, `catatan promote sebelumnya tidak terbaca: %w`.
+- Tombol baru: **Buka kunci promote** (halaman pekerjaan, dan halaman master selama "Terkunci"). Dialog **Ulangi dari tahap ini** promote terencana sebelum kirim memakai teks yang sudah ada `Promote %s %s menjadi master baru menggantikan %s.`
 
 ### Layar Promote…
 
-(T24, T24b, T24c, T24d)
+- T24: `Replika %s melaporkan bisa ditulis (super_read_only mati), jadi mungkin sudah menjadi master; promote ditolak, juga promote darurat. Bila %s memang bukan master (misalnya dibuka dengan tangan untuk perbaikan): kunci lagi di halaman replikanya, atau lepas dengan Lepas replika, lalu buka halaman ini lagi. Bila aplikasi sudah menulis ke %s: jangan promote; periksa server itu dulu.` Teks lama (hilang): `Replika %s bisa ditulis (super_read_only mati) dan mungkin sudah menjadi master; promote ditolak. Periksa server itu dulu.`
+- T24b: `Replika %s terakhir melaporkan bisa ditulis dan sekarang tidak menjawab, jadi panel tidak bisa memastikannya; promote ditolak, juga promote darurat. Bila Anda yakin %s bukan master: lepas dengan Lepas replika, lalu buka halaman ini lagi.`
+- T24c: `Replika %s tidak bisa dibaca sekarang, jadi panel tidak bisa memastikan ia masih baca-saja; promote terencana ditolak. Sambungkan agent replika itu, atau lepas dengan Lepas replika, lalu buka halaman ini lagi.`
+- T24d: `Replika berikut tidak bisa dibaca sekarang; panel memakai laporan terakhirnya (baca-saja), atau tidak punya laporan sama sekali: %s.`
 
 ### Halaman server, daftar server dan kotak Master lama
 
-(T3, T3b, T18, T21, T21b)
+- T3 (dialog **Pasang ulang agent** dan **Buat token baru**): `Pasang ulang agent di %s? Agent yang sekarang tetap bekerja sampai agent baru terpasang. Perintah pemasangannya ditampilkan sekali dan berlaku 15 menit.`
+- T3b (halaman server dan daftar server): `Token pasang ulang aktif sampai pukul %s. Perintahnya hanya ditampilkan sekali; bila hilang, buat token baru.`
+- P24 (Task 10, tidak ada di spek): di bawah perintah yang baru dibuat `Perintah ini hanya ditampilkan sekali. Token berlaku sampai <waktu> dan hanya bisa dipakai sekali. Agent lama tetap bekerja sampai agent baru berhasil dipasangkan; saat itu koneksi agent lama langsung diputus dan sertifikatnya tidak diterima lagi.`; daftar server: `<T3b> Halaman server` (tautan). Hilang dari daftar server: `Jalankan di server ini untuk memasang ulang agent:` dengan perintahnya.
+- P25 (Task 12, dialog tindakan ringan, tidak ada di spek): `Siapkan <server> sebagai master? Panel mengubah pengaturan MySQL di server itu dan membuat akun replikasi; bila MySQL perlu dimulai ulang, panel meminta persetujuan Anda dulu.` dan `Ganti akun MySQL yang dipakai agent di <server>? Penjaga dan promote server itu memakai akun yang baru.`
+- T18: `Perintah karantina untuk server ini belum diterima; terakhir dicoba pukul %s. Panel mencoba lagi sendiri selama agent tersambung.` dan, bila agent pernah menolak, ` Jawaban terakhir agent (bukan dari panel): %s`
+- T21 (log pekerjaan bangun ulang yang gagal): `Persetujuan root di server %s untuk bangun ulang ini sudah diakhiri. Untuk mengulang: tekan "Ulangi dari tahap ini", lalu jalankan di server itu perintah approve dengan kode yang ditampilkan.`
+- P14 (bangun ulang yang dibatalkan, tidak ada di spek; R47): `Persetujuan root di server %s untuk bangun ulang ini sudah diakhiri. Untuk mengulang: buka form "Bangun ulang sebagai replika" pada master lama itu, klik "Periksa lagi", lalu jalankan di server itu perintah approve dengan kode yang ditampilkan.`
+- T21b: `Persetujuan root di server %s mungkin masih berlaku sampai 24 jam sejak disetujui. Bila bangun ulang tidak dilanjutkan, akhiri di server itu: sudo dbpanel agent approve batal`
 
 ### Halaman master: alamat untuk replika, status dan pengaturan tersimpan
 
-(T4, T5, T5b, T6, T19, T20, T20b)
+- T4: `Ubah alamat master untuk replika menjadi %s? Replika baru dan Resync ulang akan menyalin dari alamat itu.`
+- T5: `Alamat ini diubah oleh %s pada %s. Pastikan itu memang alamat server %s sebelum menjalankan perintah di bawah.`
+- T5b: `Alamat ini dipasang panel saat promote (pekerjaan %s) pada %s.`
+- T6 (baris Prasyarat): `Alamat master baru saja diubah; port diperiksa lagi paling cepat pukul %s.`
+- T19: `Master dikunci (read_only aktif, super_read_only mati): akun aplikasi tanpa hak SUPER tidak bisa menulis`
+- P13 (R35, tidak ada di spek): `Pengaturan hanya-baca MySQL master ini tidak sejalan: super_read_only ON tetapi read_only OFF. Tekan Buka kunci master untuk membereskannya.`; peringatan `master_locked` kini membuang titik di akhir keterangan status sebelum menambah sarannya.
+- T20: `MySQL di master ini akan menjadi baca-saja sesudah restart berikutnya, karena pengaturan baca-saja lama masih tersimpan. Sekarang aplikasi tetap bisa menulis. Tekan "Perbaiki pengaturan tersimpan": tidak ada restart dan tidak ada gangguan.`
+- T20b: `Pengaturan tersimpan di master %s sudah dibetulkan; master tetap bisa ditulis sesudah restart.`
+- P26 (Task 19, dialog, tidak ada di spek): judul `Perbaiki pengaturan tersimpan di master <server>?`; `Ini tindakan yang sama dengan Buka kunci master: read_only dan super_read_only disimpan OFF di MySQL master ini, sehingga master tetap bisa ditulis sesudah restart. MySQL tidak direstart.`; konfirmasi `Perbaiki pengaturan tersimpan di master <server>: read_only dan super_read_only disimpan OFF.`; tombol `Ya, perbaiki`. Kalimat kedua dialog disalin dari dialog **Buka kunci master**.
 
 ### Halaman replika
 
-(T26, T27, T30, P7)
+- T26: `Master %s sedang diduga tumbang. Bila replika ini harus menggantikannya, jangan lepas: jalankan Promote darurat dari halaman master, yang juga mengkarantina master lama. Replika yang dilepas lalu dibuka dengan tangan menjadi master kedua saat master lama hidup lagi.`
+- T27; diubah. Lama: `Replika dilepas dan replikasinya dihentikan. MySQL di server ini tetap terkunci hanya-baca; untuk membukanya jalankan di server itu: mysql -e "SET PERSIST super_read_only=OFF; SET PERSIST read_only=OFF" (SET PERSIST: tetap terbuka walau MySQL di-restart).` Baru: `Replika dilepas dan replikasinya dihentikan. MySQL di server ini tetap terkunci hanya-baca. Kapan aman membukanya, dan caranya, ada di Panduan: "Memakai bekas replika sebagai server mandiri".`
+- T30: `Hentikan replikasi di %s? Lag membesar sampai replikasi dijalankan lagi; data yang masuk ke master sesudah ini tidak ada di replika ini.`
+- P7 (tidak ada di spek; diubah, SQL dibuang): `Lepas dan hentikan replikasi. Replikasi dihentikan dan pengaturannya dihapus. MySQL di server ini tetap terkunci hanya-baca. Kapan aman membukanya, dan caranya, ada di Panduan: "Memakai bekas replika sebagai server mandiri".`
 
 ### Daftar Prasyarat
 
-(T7, T8)
+- T7 (di belakang keterangan baris **Ruang disk**): `Ambang kritis diatur %d%%; gerbang menilai merah mulai 95%%.`
+- T8: `Keadaan folder cadangan belum diketahui (folder baru diubah, atau agent master belum melapor). Centang bila Anda sudah memastikan sendiri cadangan terbaru ada.`
 
 ### Pengaturan
 
-(T31)
+- T31: `Simpan perubahan pemberitahuan Telegram? Peringatan akan dikirim ke tujuan baru, atau tidak dikirim lagi untuk jenis yang dimatikan.`
 
 ### Dari agent
 
-(A1)
+Teks agent tampil di panel berlabel dan dibatasi, atau di log pekerjaan.
+
+- A1: `server ini dipin sebagai master; perintah %s ditolak karena bisa membuang atau menimpa data master. Jangan ubah peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini.`
+- P19 (Task 16, tidak ada di spek; diubah): `kunci master (%s): %w` (lama `kunci master (SET PERSIST super_read_only = ON): %w`); `buka kunci master (%s): %w`; `master sudah dikunci (super_read_only ON, juga sesudah restart), tetapi %s gagal: %w`; `pasang lagi kunci promosi: %w` (lama `pasang lagi kunci promosi (SET PERSIST super_read_only = ON): %w`).
+- P20 (Task 20, tidak ada di spek): `server ini sedang dikunci untuk promote; plugin clone tidak dipasang selama itu supaya server tetap tidak bisa ditulis. Jalankan lagi sesudah promote selesai atau kuncinya dibuka` dan `kunci promosi tidak bisa dibaca (%w); plugin clone tidak dipasang supaya server tetap tidak bisa ditulis`
+- P21 (Task 22, tidak ada di spek; panel hanya mencatatnya di log dan menulis T21b): `pin peran/sumber agent tidak bisa dipakai, perintah mysql.endRebuildApproval ditolak: %v` dan `persetujuan bangun ulang tidak bisa diakhiri: %w`
+- P22 (Task 8b, log pekerjaan promote, tidak ada di spek): `MySQL tidak menjawab %s dengan pasti (%v); promote ditahan sampai pasti perintah itu sudah berhenti di MySQL`; `belum bisa dipastikan perintah pembuka tulis sudah berhenti di MySQL (percobaan ke-%d): %v; dicoba lagi tiap %s. Bila MySQL tidak pulih, mulai ulang MySQL di server ini: perintah yang tertahan ikut berhenti, lalu agent memastikannya sendiri`; `menunggu agent memastikan perintah pembuka tulis dari promote sebelumnya sudah berhenti di MySQL`; `perintah pembuka tulis sudah berhenti di MySQL`; `perintah pembuka tulis sudah berhenti di MySQL dan server ini tetap baca-saja (read-only)`; `perintah pembuka tulis sudah berhenti di MySQL dan sudah dijalankan: tulis terbuka, promote dilanjutkan`; `%s: %w; perintah itu sudah dipastikan berhenti di MySQL dan server ini tetap baca-saja (read-only)`; `%s: %w; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan` (lama, hilang: `SET PERSIST super_read_only = OFF: %w; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan`); `MySQL menjawab %s dengan galat (%v), lalu read_only tidak bisa dibaca (%v)`; `MySQL menjawab %s dengan galat (%v), tetapi server ini sudah bisa ditulis: tulis terbuka, promote dilanjutkan`; `sambungan untuk membuka tulis: %w`.
+- P23 (Task 20a, tidak ada di spek):
+  - `unlockOwnText`: `kandidat %s (dibaca di %s) memuat transaksi yang tidak ada di master ini (%s), jadi kunci master ini tidak dibuka: bila dibuka, kedua server bisa berisi data yang berbeda. Hubungi administrator MySQL. Administrator membuka master ini dengan menjalankan sudo dbpanel agent unlock-master di server master ini, hanya sesudah memastikan transaksi kandidat itu tidak diperlukan dan kandidat itu bukan master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri`
+  - `keptOwnText`: `kandidat %s (dibaca di %s) memuat transaksi yang tidak ada di master ini (%s), jadi kunci master ini dipertahankan: bila dibuka, kedua server bisa berisi data yang berbeda. Bila halaman Pekerjaan menampilkan promote ke kandidat itu yang masih menunggu jawaban, ikuti petunjuk pada pekerjaan itu dulu. Hubungi administrator MySQL. Administrator membuka master ini dengan menjalankan sudo dbpanel agent unlock-master di server master ini, hanya sesudah memastikan transaksi kandidat itu tidak diperlukan dan kandidat itu bukan master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri`
+  - `textOwnBehind`: `server ini memuat transaksi yang tidak ada di master lama %s (%s) dan belum menerapkan semua transaksi master lama itu (kurang: %s); promote ditolak dan tidak ada yang diubah di server ini. Kunci master lama untuk promote ke server ini tidak dibuka dengan sendirinya selama server ini memuat transaksi itu. Jangan kunci, buka kunci, atau jalankan replikasi di kedua server dengan tangan; hubungi administrator MySQL untuk mencocokkan data kedua server`
+  - `textOldUnread`: `master lama %s tidak bisa dibaca, jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, %s). %s Jangan jalankan replikasi kembali sendiri; hubungi administrator MySQL, yang memeriksa hal itu begitu master lama bisa dibaca`, dengan `%s` kedua `Promote dibatalkan; replikasi tidak dijalankan kembali dan catatan promote dibiarkan.`
+  - `divergedText`: `server ini memuat transaksi yang tidak ada di master lama %s (%s)` (dengan `, dan master lama itu mungkin masih menerima tulis` bila begitu) atau `master lama %s tidak bisa dibaca (%s), jadi tidak bisa dipastikan apakah server ini memuat tulisan yang tidak ada di sana`, lalu `: kedua server bisa berisi tulisan yang berbeda. ` + apa yang dilakukan agent (`Promote ditolak dan tidak ada yang diubah.`) + `Jangan kunci, buka kunci, atau jalankan replikasi di kedua server dengan tangan; hubungi administrator MySQL untuk mencocokkan data kedua server`
+  - teks kunci ulang: `terkunci untuk aplikasi saja (read_only=ON, super_read_only=OFF): aplikasi biasa tidak bisa menulis ke sana, tetapi akun dengan hak SUPER atau CONNECTION_ADMIN bisa`; `kunci penuh server itu dulu dengan tombol "Kunci kembali" di halaman replikanya (bila server itu sedang memuat data, tunggu sampai selesai)`; `kandidat %s (dibaca di %s) <terkunci untuk aplikasi saja …>, jadi belum pasti masih replika; <kunci penuh kandidat itu …>; kunci tidak dibuka. Sesudah itu tekan "Buka kunci promote" lagi atau ulangi promote ke kandidat itu; tanpa keduanya master ini membuka kuncinya sendiri sekitar dua menit sesudah kandidat terkunci penuh`; `replika %s (terbaca saat kunci dipasang) <…>, jadi belum pasti masih replika; <…>; bila server itu tidak punya halaman replika di panel (bukan replika yang dikelola panel), jalankan di server master ini: %s untuk mengeluarkannya dari daftar` (penolakan buka kunci: `; kunci tidak dibuka. Tekan "Buka kunci promote" lagi sesudah itu, atau biarkan: master ini membuka kuncinya sendiri pada pemeriksaan berikutnya (tiap menit) sesudah replika itu terkunci penuh`; alasan penjaga: `; sesudah itu master ini membuka kuncinya sendiri pada pemeriksaan berikutnya (tiap menit)` atau `; sesudah itu master ini membuka kuncinya sendiri sekitar dua menit kemudian, atau promote bisa diulang`); `server ini terkunci untuk aplikasi saja (…), jadi belum pasti apakah promote sebelumnya sudah membuka tulis; promote ditolak dan tidak ada yang diubah (catatan promote, replikasi dan read_only dibiarkan seperti adanya). Kunci penuh server ini dulu dengan tombol "Kunci kembali" di halaman replika ini (bila server ini sedang memuat data, tunggu sampai selesai), lalu ulangi promote: master lama diperiksa lagi dari awal`
+  - lain: `server ini memuat transaksi yang tidak ada di master lama %s (%s), sudah menerapkan semua transaksi master lama itu, dan master lama itu terkunci: server ini sudah menjadi master; tulis dibuka dan promote dilanjutkan`; `server ini sudah bisa ditulis oleh promote sebelumnya, tetapi super_read_only masih ON (MySQL dimulai ulang sebelum pembukaan tulis selesai); pembukaan tulis diselesaikan`; `%w; promote ditolak dan tidak ada yang diubah`; `%w; tulis belum dibuka, jalankan promote lagi`; `STOP REPLICA: %w; tulis belum dibuka, jalankan promote lagi`; `%w; tulis belum terbuka, tidak ada yang dikembalikan (replikasi tetap berhenti): jalankan promote lagi`; `gtid_executed server ini tidak bisa dibaca: <…>`; `%w; kunci tidak dibuka`.
+- P32 (Task 18b/20a, tidak ada di spek; diubah dari `super_read_only=OFF` ke kedua bendera): `kandidat %s bisa ditulis (%s) dan mungkin sudah menjadi master; kunci tidak dibuka`; `master lama %s masih bisa ditulis (%s); kunci master dulu sebelum promote terencana`; `sumber %s masih bisa ditulis (%s); repoint ditolak sampai sumber itu dikunci atau mati`; `master baru %s %s, belum dipromosikan; %s`, `master baru %s masih read-only (super_read_only=ON), belum dipromosikan; %s` dan `master baru %s tidak bisa dibaca (%s); %s` (lama: empat teks terpisah berakhir `karantina ditolak` atau `repoint ditolak`). `%s` di dalam kurung adalah `super_read_only=OFF` atau `read_only=OFF, super_read_only=ON`.
 
 ### Keluaran CLI agent
 
-(C1 sampai C9, P3, P4)
+- C1: `Server ini: %s. Peran sekarang: %s. Peran baru: %s.`
+- C2: `Setelah perintah ini: dalam beberapa detik agent membuat MySQL server ini baca-saja (read-only) dan memasang kunci start; aplikasi tidak bisa menulis ke server ini, juga sesudah MySQL di-restart. Jalankan hanya di master lama, sesudah server lain menjadi master. Untuk membatalkan: sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master.`
+- C3: `Setelah perintah ini: server ini tidak lagi dijaga sebagai master. Panel boleh membuang datanya dan menyalin ulang dari server lain tanpa persetujuan di server ini.`
+- C4: `Setelah perintah ini: server ini tanpa peran. Panel boleh menyiapkannya ulang, termasuk membuang semua datanya, tanpa persetujuan di server ini.`
+- C5: `Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Perintah ini tidak menghentikan replikasi: bila server ini masih mengikuti master lain, Anda akan punya dua server yang bisa ditulis.`
+- C6: `Peran diperbarui. Dalam beberapa detik agent membuat MySQL server ini baca-saja dan memasang kunci start.`
+- C7 (menggantikan `master dibuka: MySQL bisa ditulis dan kunci promosi dihapus`): `MySQL server ini bisa ditulis lagi, dan tetap begitu sesudah MySQL di-restart.`
+- C8: `tanpa pertanyaan`
+- C9: `Server ini dikunci untuk promote kandidat %s (tenggat %s). Perintah ini membuka kunci tanpa memeriksa kandidat itu atau replika lain; bila salah satunya sudah menjadi master, Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: `
+- P3 (tidak ada di spek): `Dibatalkan; kunci tidak dibuka.`
+- P4 (tidak ada di spek): `Kunci promosi di server ini berubah selama Anda membaca; jalankan perintah ini lagi.`
+- P15 (Task 21, tidak ada di spek): `(nama host tidak diketahui)` menggantikan nama host di C1 bila kernel tidak memberinya.
+- P16 (baris bantuan, tidak ada di spek; diubah): `set-role` berakhir `ubah peran yang dipin; --ya: tanpa pertanyaan` (lama: `… --ya: tanpa pertanyaan` / `pada server yang dikarantina (quarantined)`); `unlock-master` kini `dbpanel agent unlock-master [--ya] [--dir DIR]         buka kunci master dan hapus kunci promosi;` / `--ya: tanpa pertanyaan di bawah kunci promote` / `sebuah kandidat`. Bantuan bendera `--ya` kedua perintah: `tanpa pertanyaan` (lama untuk `set-role`: `tanpa pertanyaan pada server yang dikarantina`).
+- P17 (teks lama, tidak ada di spek; sejak Task 17 hanya tampil dengan `--ya` di bawah kunci promote): `Perhatian: kunci promosi untuk kandidat %s (tenggat %s) dibuka tanpa memeriksa kandidat itu` [` atau replika %s`] `; bila salah satunya sudah menjadi master, kini ada dua master yang bisa ditulis.`
+- P18 (Task 16, tidak ada di spek): `lock-master` menulis `Perhatian: %v` bila pernyataan keduanya gagal (MySQL tetap terkunci); `gagal mengunci MySQL: %v` dan `gagal membuka kunci MySQL: %v` (teks lama) kini membawa teks galat P19.
 
 ### README, Panduan dan spek lama
 
-(B1, B2, B3, B4, B6; panduan ke-10; langkah pembaruan 5.12 nomor 1 sampai 4,
-6 dan 7)
+- B1 di README "Prasyarat", README "Keamanan" dan panduan "Memperbaiki baris merah" (README dan halaman Panduan).
+- B2 dan B6 di README "Keamanan". Paragraf batas percobaan "Login pertama" ditulis ulang; paragraf konfirmasi di "Kontrol replika" juga.
+- B3 di spek Rencana 4 §5.1; satu baris rujukan di spek Rencana 5b §5.7.
+- B4 di panduan "Memakai bekas replika sebagai server mandiri" (Task 23).
+- P27 (Task 23, tidak ada di spek): seluruh prosa panduan ke-10 "Memakai bekas replika sebagai server mandiri".
+- Langkah pembaruan 5.12 nomor 1 sampai 4, 6 dan 7 di README "Pembaruan" (dinomori 1 sampai 6 di sana), dengan catatan batas 14 jam 47 menit 20 detik untuk promote terkirim dengan kandidat ber-agent 0.2.0, dan catatan kunci dari 0.2.0.
+- Panduan 5 sampai 7 (R6) dan salinan "Melepas kunci start dengan tangan" di README: `unlock-master` menggantikan `SET PERSIST … OFF` dengan tangan untuk agent versi ini, satu baris untuk agent 0.2.0 atau lebih lama; panduan 6 memuat pertanyaan C9 dan jalan keluarnya. Panduan 9 langkah 3 dan 4: pertanyaan `set-role quarantined` ditampilkan, dua kalimat "tidak bertanya" dibuang. Panduan 2: persetujuan berakhir sesudah bangun ulang gagal atau dibatalkan.
 
 ### Audit
 
-(tindakan dan field baru: `promote_unlock_lock`, `agent_pair` berhasil,
-`window`, `changes`, `repair`, `continuation`, `master_report_received`)
+- Tindakan baru `promote_unlock_lock`, label `Buka kunci promote`, dengan hasilnya.
+- `agent_pair` kini juga untuk pairing yang berhasil; labelnya diubah dari `Pemasangan agent ditolak` ke `Pemasangan agent` (P24).
+- Field baru: `window` (token dari jendela kata sandi), `changes` (Pengaturan: nilai lama dan baru, ringkasan `perubahan`, nilai kosong `(kosong)`), `repair` (Perbaiki pengaturan tersimpan), `continuation` ("Ulangi" sesudah titik tak kembali), `master_report_received`, `result` (ringkasan `hasil`), `backup_dir` dan `old_backup_dir`.
+
+### Teks yang kurang tepat pada sebagian keadaan
+
+- T24 dan `reasonWritable` (`Bisa ditulis (super_read_only mati); mungkin sudah menjadi master`): replika dengan `read_only` OFF dan `super_read_only` ON (keadaan yang hanya muncul sesudah restart, dan menerima tulisan semua akun) juga dihitung bisa ditulis, padahal `super_read_only`-nya tidak mati.
+- T14 untuk kandidat dengan `read_only` ON dan `super_read_only` OFF: "belum bisa dibaca" tidak menyebut bahwa kandidat terbaca tetapi hanya terkunci untuk aplikasi.
+- T14u: syaratnya "MySQL-nya terbaca baca-saja" tidak menyebut bahwa kedua bendera harus ON.
+- `_status.html:34`: `MySQL replika ini tidak lagi terkunci hanya-baca (super_read_only mati), sehingga aplikasi bisa menulis ke sana dan isinya bisa berbeda dari master.` Tampil bila salah satu bendera mati: pada `read_only` ON dan `super_read_only` OFF aplikasi biasa tidak bisa menulis (hanya akun ber-hak SUPER atau CONNECTION_ADMIN), dan pada `read_only` OFF dan `super_read_only` ON `super_read_only`-nya tidak mati.
+- Peringatan `replica_unlocked`: `Kunci replika terlepas (super_read_only mati); aplikasi bisa menulis langsung ke replika.`, dengan kekurangan yang sama.
+- Dialog **Buka kunci master** (`… sehingga aplikasi bisa menulis lagi.`) dan pemberitahuannya (`Kunci hanya-baca master dibuka; aplikasi bisa menulis lagi.`): dicatat pengendali sebagai kurang tepat untuk sebagian kombinasi bendera (ledger, daftar Task 24); keadaan tepatnya tidak tercatat di sisa laporan.
+- T20 pada start dengan `read_only` OFF dan `super_read_only` ON: "akan menjadi baca-saja" padahal MySQL 8.0.46 masih menerima tulisan pada keadaan itu (catatan `jenis2-buka`).
+- Ditemukan Task 24: penolakan buka kunci agent untuk kandidat yang hanya terkunci untuk aplikasi berkata `Sesudah itu tekan "Buka kunci promote" lagi atau ulangi promote ke kandidat itu`; selagi kunci itu berdiri panel menolak "Ulangi" promote yang belum dikirim (T12b), jadi "ulangi promote" bukan jalan keluar di keadaan itu (prinsip R44).
