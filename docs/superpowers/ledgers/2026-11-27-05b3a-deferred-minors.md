@@ -27,3 +27,11 @@ RECOVERY NOTE (2026-12-02): the list kept for Tasks 1-18b was lost with the work
 - O5: `lockForPromote` says "master tidak dikunci" (promote_lock.go:184) next to ReadLock's "master tetap dikunci" (promote_files.go:273).
 - O6: the first lock's read-then-write gap, unchanged.
 - The hold test (`TestPromoteRerunFromHoldWithOldMasterUnreadable`) checks only the start of the error text.
+
+## From Task 19 review
+- M1: false T20 warning for stored read_only OFF / super_read_only ON when super_read_only was stored first (repair clears it).
+- M2: at a start with read_only OFF and super_read_only ON, T20 says "akan menjadi baca-saja" although MySQL still accepts writes. For the owner's text list (Task 24).
+- M3: the pinned-quarantined subtest of TestRestartReadOnlyOnlyOnOpenPinnedMaster does not isolate the role check (StartLock already forces false).
+- M4: TestRestartReadOnlyMeasured adds about 150 s and 65 restarts to the short gate; trim to the rows that differ from the aturan awal plus the brief's named rows.
+- Not verified: the rule on MySQL other than 8.0.46; the repair dialog's browser flow (second heavy-confirm dialog on one page) — check in Task 24's e2e or by hand.
+- Outside the diff, WEIGH FIRST: the agent's promote-lock refusal (pins.go:205-210), shown on a refused repair or unlock, says "Untuk membuka kunci jalankan di server ini: sudo dbpanel agent unlock-master". During a planned promote that is still running, that advice skips the candidate check.
