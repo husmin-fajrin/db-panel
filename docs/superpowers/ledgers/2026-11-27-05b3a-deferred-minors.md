@@ -21,3 +21,9 @@ RECOVERY NOTE (2026-12-02): the list kept for Tasks 1-18b was lost with the work
 - After the fall-back hold, the text is followed by the cancel's cause in brackets, which in an emergency says the replica was left as it was although the receiver is stopped.
 - After the fall-back hold in an emergency the only exit named is the administrator, although `mysql.promote` run again works on the agent: the panel refuses a candidate whose replication reads stopped. Part B / owner: should the panel accept a new emergency promote from that state?
 - Withdrawn renewal (R43) stays in history at f236a43 if part B wants a button exit for "not sent, candidate holds own transactions".
+
+## From Task 20a re-review 4 (outside the fix diff)
+- O1, WEIGH FIRST: after the fall-back hold in an emergency, `restore` (promote.go, the cause in brackets) appends `oldMasterAlive`, which says "replika ini dibiarkan seperti semula" (false there: replication is stopped and the promote record kept) and "Gunakan promote terencana" (the panel probably refuses it in that state). Same principle as I-A: every sentence the operator reads must be true.
+- O5: `lockForPromote` says "master tidak dikunci" (promote_lock.go:184) next to ReadLock's "master tetap dikunci" (promote_files.go:273).
+- O6: the first lock's read-then-write gap, unchanged.
+- The hold test (`TestPromoteRerunFromHoldWithOldMasterUnreadable`) checks only the start of the error text.
