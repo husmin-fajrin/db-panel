@@ -3,6 +3,8 @@ package mysql_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -421,6 +423,107 @@ func TestLockReadableFile(t *testing.T) {
 		if !ok || err != nil || strings.Join(l.Readable, ",") != c.left || l.Candidate != "10.0.0.2:3306" || l.Addr != "10.0.0.2" || !l.Deadline.Equal(deadline) {
 			t.Errorf("after ForgetLockHost(%q): %+v, %v, %v; want readable %q, the rest unchanged", c.host, l, ok, err, c.left)
 		}
+	}
+}
+
+// TestLockFileRoundTripKeepsReadableAt (R-202): the address each listed
+// replica answered at when the lock was set is kept under "readable_at",
+// as key and addr pairs sorted by key, and read back as it was. A lock
+// without it writes no field, byte for byte an older agent's file. An
+// older agent reading a file with the field (a downgrade) keeps the
+// candidate, deadline and list, and reads the replicas by name. A pair
+// whose address is not an IP address makes the file invalid: the master
+// stays locked.
+func TestLockFileRoundTripKeepsReadableAt(t *testing.T) {
+	dir := pinDir(t, "master", "")
+	p := mustPins(t, dir)
+	deadline := time.Date(2026, 11, 6, 11, 0, 0, 0, time.UTC)
+	list := []string{"10.0.0.3:3306", "db-4.example:3306", "[::1]:3307"}
+	at := map[string]string{"db-4.example:3306": "10.0.0.4", "10.0.0.3:3306": "10.0.0.3", "[::1]:3307": "::1"}
+	if err := p.WriteLock(mysql.PromoteLock{Candidate: "10.0.0.2:3306", Addr: "10.0.0.2", Deadline: deadline, Readable: list, ReadableAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	file := pinFile(t, dir, mysql.LockFile)
+	if want := `"readable_at":[{"key":"10.0.0.3:3306","addr":"10.0.0.3"},{"key":"[::1]:3307","addr":"::1"},{"key":"db-4.example:3306","addr":"10.0.0.4"}]`; !strings.Contains(file, want) {
+		t.Errorf("lock file = %s, want it to hold %s", file, want)
+	}
+	l, ok, err := p.ReadLock()
+	if !ok || err != nil || strings.Join(l.Readable, ",") != strings.Join(list, ",") || !maps.Equal(l.ReadableAt, at) ||
+		l.Candidate != "10.0.0.2:3306" || l.Addr != "10.0.0.2" || !l.Deadline.Equal(deadline) {
+		t.Fatalf("ReadLock = %+v, %v, %v; want readable %v at %v", l, ok, err, list, at)
+	}
+
+	// An older agent's reading of the same file: unknown fields are
+	// skipped, the rest is the lock it knows.
+	var old struct {
+		Candidate string   `json:"candidate"`
+		Addr      string   `json:"addr,omitempty"`
+		Deadline  string   `json:"deadline"`
+		Readable  []string `json:"readable,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(file), &old); err != nil || old.Candidate != "10.0.0.2:3306" || old.Deadline != "2026-11-06T11:00:00Z" ||
+		strings.Join(old.Readable, ",") != strings.Join(list, ",") {
+		t.Errorf("older agent's reading = %+v, %v", old, err)
+	}
+
+	// Without addresses: no field, and none read back.
+	if err := p.WriteLock(mysql.PromoteLock{Candidate: "10.0.0.2:3306", Addr: "10.0.0.2", Deadline: deadline, Readable: list}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := pinFile(t, dir, mysql.LockFile),
+		`{"candidate":"10.0.0.2:3306","addr":"10.0.0.2","deadline":"2026-11-06T11:00:00Z","readable":["10.0.0.3:3306","db-4.example:3306","[::1]:3307"]}`; got != want {
+		t.Errorf("lock file without addresses = %s, want %s", got, want)
+	}
+	if l, ok, err := p.ReadLock(); !ok || err != nil || l.ReadableAt != nil {
+		t.Errorf("ReadLock without addresses = %+v, %v, %v; want no ReadableAt", l, ok, err)
+	}
+
+	for _, bad := range []string{
+		`{"candidate":"10.0.0.2:3306","deadline":"2026-11-06T11:00:00Z","readable":["db-4.example:3306"],"readable_at":[{"key":"db-4.example:3306","addr":"db-5.example"}]}`,
+		`{"candidate":"10.0.0.2:3306","deadline":"2026-11-06T11:00:00Z","readable":["db-4.example:3306"],"readable_at":[{"key":"","addr":"10.0.0.4"}]}`,
+		`{"candidate":"10.0.0.2:3306","deadline":"2026-11-06T11:00:00Z","readable":["db-4.example:3306"],"readable_at":[{"key":"db-4.example:3306","addr":""}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, mysql.LockFile), []byte(bad), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := p.ReadLock(); err == nil || !strings.Contains(err.Error(), "master tetap dikunci") {
+			t.Errorf("ReadLock(%s) = %v; want the invalid lock file error", bad, err)
+		}
+	}
+}
+
+// TestForgetReplicaRemovesAddressPair (R-202): ForgetLockHost removes the
+// recorded address of every entry it removes, in the same write, and
+// keeps the others' pairs.
+func TestForgetReplicaRemovesAddressPair(t *testing.T) {
+	dir := pinDir(t, "master", "")
+	p := mustPins(t, dir)
+	deadline := time.Date(2026, 11, 6, 11, 0, 0, 0, time.UTC)
+	writes := 0
+	t.Cleanup(mysql.SetAfterForgetRead(func() { writes++ }))
+	if err := p.WriteLock(mysql.PromoteLock{Candidate: "10.0.0.2:3306", Addr: "10.0.0.2", Deadline: deadline,
+		Readable:   []string{"10.0.0.3:3306", "db-4.example:3306", "db-4.example:3307"},
+		ReadableAt: map[string]string{"10.0.0.3:3306": "10.0.0.3", "db-4.example:3306": "10.0.0.4", "db-4.example:3307": "10.0.0.4"}}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := p.ForgetLockHost("DB-4.example"); n != 2 || err != nil {
+		t.Fatalf("ForgetLockHost = %d, %v; want 2", n, err)
+	}
+	l, ok, err := p.ReadLock()
+	if !ok || err != nil || strings.Join(l.Readable, ",") != "10.0.0.3:3306" || !maps.Equal(l.ReadableAt, map[string]string{"10.0.0.3:3306": "10.0.0.3"}) {
+		t.Errorf("after ForgetLockHost: %+v, %v, %v; want 10.0.0.3:3306 at 10.0.0.3 only", l, ok, err)
+	}
+	if strings.Contains(pinFile(t, dir, mysql.LockFile), "db-4") {
+		t.Errorf("lock file still names db-4: %s", pinFile(t, dir, mysql.LockFile))
+	}
+	if n, err := p.ForgetLockHost("10.0.0.3"); n != 1 || err != nil {
+		t.Fatalf("ForgetLockHost(10.0.0.3) = %d, %v; want 1", n, err)
+	}
+	if got := pinFile(t, dir, mysql.LockFile); strings.Contains(got, "readable") {
+		t.Errorf("lock file with no entry left = %s", got)
+	}
+	if writes != 2 {
+		t.Errorf("%d read-then-write rounds, want 2 (one per host)", writes)
 	}
 }
 

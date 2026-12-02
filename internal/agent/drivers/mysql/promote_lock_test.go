@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -655,8 +656,9 @@ func TestLockRecordsMatchedAddress(t *testing.T) {
 	peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true})
 	decode[proto.LockForPromoteResult](t, r.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{Candidate: cand, TimeoutSec: 600}))
 	// The replica's processlist name is a recorded host too: the lock
-	// reads it as another replica (no name to verify beyond itself).
-	peer.creds = slices.DeleteFunc(peer.creds, func(c proto.PeerCred) bool { return c.Host == "localhost" && c.ServerName == "" })
+	// reads it as another replica, at its address (R-202), the name kept
+	// for the certificate check.
+	peer.creds = slices.DeleteFunc(peer.creds, func(c proto.PeerCred) bool { return c.Host == "127.0.0.1" && c.ServerName == "localhost" })
 	wantAt("lockForPromote")
 	peer.creds, peer.reads = nil, 0
 	l, ok, err := r.d.Pins().ReadLock()
@@ -1084,7 +1086,7 @@ func TestPartialReplicaUnreadableAtLockDoesNotHoldLock(t *testing.T) {
 	cand := proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_repl", Password: replPassword}
 	r := newLockRig(t, keyB)
 	countingReadPeer(t)
-	list := mysql.ReadableAtLock(context.Background(), cand, "127.0.0.1", b.Port, []string{"127.0.0.1"}, []int{c.Port})
+	list, _ := mysql.ReadableAtLock(context.Background(), cand, "127.0.0.1", b.Port, []string{"127.0.0.1"}, []int{c.Port})
 	if len(list) != 0 {
 		t.Fatalf("readable at lock = %v, want none (the partial replica cannot be read)", list)
 	}
@@ -1137,7 +1139,7 @@ func TestReadableAtLockParallel(t *testing.T) {
 	cand := proto.PeerCred{Host: "db-b.example", Port: 3306, User: "dbpanel_repl", Password: replPassword}
 	hosts := []string{"10.0.0.7", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "10.0.0.6", "10.0.0.1"}
 	start := time.Now()
-	got := mysql.ReadableAtLock(context.Background(), cand, "10.0.0.7", 3306, hosts, []int{3308, 3307, 3306})
+	got, _ := mysql.ReadableAtLock(context.Background(), cand, "10.0.0.7", 3306, hosts, []int{3308, 3307, 3306})
 	if el := time.Since(start); el >= 15*time.Second {
 		t.Errorf("ReadableAtLock took %v, want < 15 s (parallel)", el)
 	}
@@ -1168,6 +1170,320 @@ func TestReadableAtLockParallel(t *testing.T) {
 	}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("readable = %v, want %v", got, want)
+	}
+}
+
+// switchDNS is a resolver whose answers a test changes midway; it counts
+// the lookups of each name.
+type switchDNS struct {
+	mu      sync.Mutex
+	dns     fakeDNS
+	lookups map[string]int
+}
+
+func (s *switchDNS) set(fwd map[string][]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dns = fakeDNS{fwd: fwd}
+}
+
+func (s *switchDNS) ip(ctx context.Context, host string) ([]net.IP, error) {
+	s.mu.Lock()
+	if s.lookups == nil {
+		s.lookups = map[string]int{}
+	}
+	s.lookups[strings.ToLower(host)]++
+	dns := s.dns
+	s.mu.Unlock()
+	return dns.ip(ctx, host)
+}
+
+func (s *switchDNS) addr(context.Context, string) ([]string, error) { return nil, nil }
+
+func (s *switchDNS) count(host string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lookups[host]
+}
+
+// TestLockRecordsAnsweringAddress (R-202): at lock time each listed name
+// is resolved once and read at each of its addresses, the name kept for
+// the certificate check; the address that answered is recorded. A name
+// that is an IP address is recorded as itself, without a lookup.
+func TestLockRecordsAnsweringAddress(t *testing.T) {
+	dns := &switchDNS{}
+	dns.set(map[string][]string{"db-c.example": {"10.0.0.5", "10.0.0.6"}})
+	t.Cleanup(mysql.SetResolver(dns.ip, dns.addr))
+	peer := &fakePeer{}
+	peer.setAt("10.0.0.6:3306", mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true})
+	peer.setAt("10.0.0.8:3306", mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true})
+	peer.set(mysql.PeerState{Err: "dial tcp: i/o timeout"})
+	t.Cleanup(mysql.SetReadPeer(peer.read))
+	list, at := mysql.ReadableAtLock(context.Background(), guardCandidate, "10.9.9.9", 3306, []string{"db-c.example", "10.0.0.8"}, nil)
+	if want := "10.0.0.8:3306,db-c.example:3306"; strings.Join(list, ",") != want {
+		t.Errorf("readable = %v, want %s", list, want)
+	}
+	if want := map[string]string{"db-c.example:3306": "10.0.0.6", "10.0.0.8:3306": "10.0.0.8"}; !maps.Equal(at, want) {
+		t.Errorf("recorded addresses = %v, want %v", at, want)
+	}
+	if n := dns.count("db-c.example"); n != 1 {
+		t.Errorf("db-c.example looked up %d times, want once", n)
+	}
+	if n := dns.count("10.0.0.8"); n != 0 {
+		t.Errorf("an IP address was looked up %d times", n)
+	}
+	var got []string
+	for _, c := range peer.creds {
+		got = append(got, c.Host+"/"+c.ServerName)
+	}
+	slices.Sort(got)
+	if want := "10.0.0.5/db-c.example,10.0.0.6/db-c.example,10.0.0.8/"; strings.Join(got, ",") != want {
+		t.Errorf("reads (address/name) = %v, want %s", got, want)
+	}
+}
+
+// TestListedReplicaReadAtRecordedAddress (R-202): a listed replica is
+// read, by the guard and by mysql.unlockPromote, at the address recorded
+// when the lock was set, never at what its name resolves to later (here a
+// decoy that would answer as a promoted master): the master opens on the
+// replica's read-only answer at the recorded address.
+func TestListedReplicaReadAtRecordedAddress(t *testing.T) {
+	r := newLockRig(t, guardCandidateKey)
+	dns := &switchDNS{}
+	dns.set(map[string][]string{"db-c.example": {"10.0.0.5"}})
+	t.Cleanup(mysql.SetResolver(dns.ip, dns.addr))
+	const key = "db-c.example:3306"
+	replica := mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"}
+	r.peer.setAt(guardCandidateKey, replica)
+	r.peer.setAt("10.0.0.5:3306", replica)
+	// Anything else answers as the master that took over from this one.
+	r.peer.set(mysql.PeerState{Reachable: true, GTIDExecuted: r.uuid + ":1-9"})
+	list, at := mysql.ReadableAtLock(context.Background(), guardCandidate, "10.9.9.9", 3306, []string{"db-c.example"}, nil)
+	if strings.Join(list, ",") != key || at[key] != "10.0.0.5" {
+		t.Fatalf("readable at lock = %v at %v, want %s at 10.0.0.5", list, at, key)
+	}
+	lock := mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: list, ReadableAt: at}
+	if err := r.d.Pins().WriteLock(lock); err != nil {
+		t.Fatal(err)
+	}
+	// From now on the name answers the decoy.
+	dns.set(map[string][]string{"db-c.example": {"10.6.6.6"}})
+	lookups := dns.count("db-c.example")
+	wantListedAtA := func(what string) {
+		t.Helper()
+		r.peer.mu.Lock()
+		defer r.peer.mu.Unlock()
+		n := 0
+		for _, c := range r.peer.creds {
+			if c.Host == "10.9.9.9" {
+				continue
+			}
+			n++
+			if c.Host != "10.0.0.5" || c.ServerName != "db-c.example" || c.Port != 3306 {
+				t.Errorf("%s: listed replica read at %s:%d (name %q), want 10.0.0.5:3306 (db-c.example)", what, c.Host, c.Port, c.ServerName)
+			}
+		}
+		if n == 0 {
+			t.Errorf("%s: the listed replica was not read", what)
+		}
+		r.peer.creds = nil
+	}
+	r.peer.creds = nil
+
+	r.tick(0)
+	r.tick(lockGrace)
+	wantListedAtA("guard")
+	if sro, ro := readOnly(t, r.db); sro || ro {
+		t.Errorf("guard: super_read_only=%v read_only=%v, want unlocked", sro, ro)
+	}
+	r.wantEvents(proto.EventLockExpired)
+	if ev := r.ev.lockEvent(t, 0); ev.Action != "unlocked" {
+		t.Errorf("lockExpired = %+v, want unlocked", ev)
+	}
+
+	execAll(t, r.db, "SET PERSIST super_read_only = ON")
+	if err := r.d.Pins().WriteLock(lock); err != nil {
+		t.Fatal(err)
+	}
+	if resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate}); !resp.OK {
+		t.Fatalf("unlockPromote = %+v", resp)
+	}
+	wantListedAtA("unlockPromote")
+	if sro, ro := readOnly(t, r.db); sro || ro {
+		t.Errorf("unlockPromote: super_read_only=%v read_only=%v, want unlocked", sro, ro)
+	}
+	if got := pinFile(t, r.dir, mysql.RoleFile); got != "master" {
+		t.Errorf("role = %q, want master (the decoy never read)", got)
+	}
+	if n := dns.count("db-c.example"); n != lookups {
+		t.Errorf("db-c.example looked up %d times after the lock was set", n-lookups)
+	}
+}
+
+// TestOldLockFileReadByName (R-202): a lock file without recorded
+// addresses (an older agent's) is read as before: each listed replica by
+// its name, no address substituted.
+func TestOldLockFileReadByName(t *testing.T) {
+	r := newLockRig(t, guardCandidateKey)
+	const key = "db-c.example:3306"
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{key}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pinFile(t, r.dir, mysql.LockFile); strings.Contains(got, "readable_at") {
+		t.Fatalf("lock file = %s, want an older agent's (no readable_at)", got)
+	}
+	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
+	r.tick(0)
+	r.tick(lockGrace)
+	var listed []proto.PeerCred
+	for _, c := range r.peer.creds {
+		if c.Host != "10.9.9.9" {
+			listed = append(listed, c)
+		}
+	}
+	if len(listed) != 1 || listed[0].Host != "db-c.example" || listed[0].ServerName != "" {
+		t.Errorf("listed replica reads = %+v, want one by the name db-c.example", listed)
+	}
+	if sro, ro := readOnly(t, r.db); sro || ro {
+		t.Errorf("super_read_only=%v read_only=%v, want unlocked", sro, ro)
+	}
+}
+
+// TestGuardKeepsLockWhenRecordedAddressSilent (R-202): a listed replica
+// that does not answer at its recorded address cannot be read, whatever
+// its name answers now (a decoy reading read-only): the guard keeps the
+// lock with the Critical event naming the entry, and mysql.unlockPromote
+// refuses naming it.
+func TestGuardKeepsLockWhenRecordedAddressSilent(t *testing.T) {
+	r := newLockRig(t, guardCandidateKey)
+	dns := &switchDNS{}
+	dns.set(map[string][]string{"db-c.example": {"10.6.6.6"}})
+	t.Cleanup(mysql.SetResolver(dns.ip, dns.addr))
+	const key = "db-c.example:3306"
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{key},
+		ReadableAt: map[string]string{key: "10.0.0.5"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Everything reads read-only, the decoy and the name included; the
+	// recorded address does not answer.
+	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
+	r.peer.setAt("10.0.0.5:3306", mysql.PeerState{Err: "dial tcp 10.0.0.5:3306: i/o timeout"})
+	r.tick(0)
+	r.tick(lockGrace)
+	r.wantLocked("recorded address silent")
+	r.wantEvents(proto.EventLockExpired)
+	if ev := r.ev.lockEvent(t, 0); ev.Action != "kept" || strings.Join(ev.Hosts, ",") != key {
+		t.Errorf("lockExpired = %+v, want kept naming %s", ev, key)
+	}
+	if resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate}); resp.OK || !strings.Contains(resp.Error.Message, key) {
+		t.Errorf("unlockPromote with the recorded address silent = %+v", resp)
+	}
+	r.wantLocked("unlockPromote refused")
+	for _, c := range r.peer.creds {
+		if c.Host == "10.6.6.6" || c.Host == "db-c.example" {
+			t.Errorf("listed replica read at %s (name %q), want only its recorded address", c.Host, c.ServerName)
+		}
+	}
+}
+
+// TestPromoteLockReadsListedReplicaByAddress (R-202, real MySQL): a lock
+// over two running instances, the candidate b and a replica c listed by a
+// name mapped to c's address at lock time. Later the name resolves
+// nowhere; the guard reads c at the recorded address and opens the master.
+// With certificate verification the name stays what is verified: a
+// certificate for c's address only does not make the name readable.
+func TestPromoteLockReadsListedReplicaByAddress(t *testing.T) {
+	b := testmysql.Start(t, testmysql.Options{})
+	c := testmysql.Start(t, testmysql.Options{})
+	candReplUser(t, b)
+	candReplUser(t, c)
+	execAll(t, rootDB(t, b), "SET GLOBAL super_read_only = ON")
+	execAll(t, rootDB(t, c), "SET GLOBAL super_read_only = ON")
+	const name = "db-c.dbpanel.test"
+	dns := &switchDNS{}
+	dns.set(map[string][]string{name: {"127.0.0.1"}})
+	t.Cleanup(mysql.SetResolver(dns.ip, dns.addr))
+	keyB := "127.0.0.1:" + strconv.Itoa(b.Port)
+	keyC := name + ":" + strconv.Itoa(c.Port)
+	cand := proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_repl", Password: replPassword}
+	r := newLockRig(t, keyB)
+	var mu sync.Mutex
+	var reads []proto.PeerCred
+	var errs []string // the errors of the reads of c
+	t.Cleanup(mysql.SetReadPeer(func(ctx context.Context, pc proto.PeerCred, timeout time.Duration) mysql.PeerState {
+		st := mysql.ReadPeer(ctx, pc, timeout)
+		mu.Lock()
+		reads = append(reads, pc)
+		if pc.Port == c.Port && st.Err != "" {
+			errs = append(errs, st.Err)
+		}
+		mu.Unlock()
+		return st
+	}))
+	list, at := mysql.ReadableAtLock(context.Background(), cand, "127.0.0.1", b.Port, []string{name}, []int{c.Port})
+	if !slices.Contains(list, keyC) || at[keyC] != "127.0.0.1" {
+		t.Fatalf("readable at lock = %v at %v, want %s at 127.0.0.1", list, at, keyC)
+	}
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: keyB, Deadline: r.deadline, Readable: list, ReadableAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	dns.set(nil) // the name resolves nowhere now
+	mu.Lock()
+	reads, errs = nil, nil
+	mu.Unlock()
+	r.d.ArmGuard(cand)
+	r.tick(0)
+	r.tick(lockGrace)
+	if sro, ro := readOnly(t, r.db); sro || ro {
+		t.Errorf("super_read_only=%v read_only=%v, want unlocked (c read at its recorded address)", sro, ro)
+	}
+	r.wantEvents(proto.EventLockExpired)
+	if ev := r.ev.lockEvent(t, 0); ev.Action != "unlocked" {
+		t.Errorf("lockExpired = %+v, want unlocked", ev)
+	}
+	mu.Lock()
+	sawC := false
+	for _, pc := range reads {
+		if pc.Port == c.Port {
+			sawC = true
+			if pc.Host != "127.0.0.1" || pc.ServerName != name {
+				t.Errorf("c read at %q (name %q), want 127.0.0.1 (%s)", pc.Host, pc.ServerName, name)
+			}
+		}
+	}
+	mu.Unlock()
+	if !sawC {
+		t.Error("c was not read by the guard")
+	}
+
+	// Certificate verification: c serves a certificate for 127.0.0.1
+	// only. Read at 127.0.0.1 under the name, it is not readable (the name
+	// is verified, not the address); under its address it is.
+	m := testMySQLCA(t)
+	installCert(t, c, m)
+	caPath := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(caPath, m.CAPEM(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vcand := cand
+	vcand.Verify, vcand.SSLCA = true, caPath
+	dns.set(map[string][]string{name: {"127.0.0.1"}})
+	mu.Lock()
+	errs = nil
+	mu.Unlock()
+	list, at = mysql.ReadableAtLock(context.Background(), vcand, "127.0.0.1", b.Port, []string{name}, []int{c.Port})
+	if slices.Contains(list, keyC) {
+		t.Errorf("verified read of %s at 127.0.0.1 with a certificate for 127.0.0.1 only: listed (%v at %v)", keyC, list, at)
+	}
+	mu.Lock()
+	if len(errs) != 1 || !strings.Contains(errs[0], "127.0.0.1:"+strconv.Itoa(c.Port)) || !strings.Contains(errs[0], name) ||
+		!strings.Contains(errs[0], "certificate") {
+		t.Errorf("errors reading c under its name = %q, want one certificate error for %s at 127.0.0.1", errs, name)
+	}
+	mu.Unlock()
+	list, _ = mysql.ReadableAtLock(context.Background(), vcand, "127.0.0.1", b.Port, []string{"127.0.0.1"}, []int{c.Port})
+	if want := "127.0.0.1:" + strconv.Itoa(c.Port); !slices.Contains(list, want) {
+		t.Errorf("verified read of %s = %v, want it listed", want, list)
 	}
 }
 

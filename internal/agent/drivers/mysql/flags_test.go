@@ -129,7 +129,7 @@ func TestReadListedFlagCombinations(t *testing.T) {
 			}
 			peer.setAt(host, st)
 			restore := mysql.SetReadPeer(peer.read)
-			unreadable, writable, appsLocked := mysql.ReadListed(context.Background(), guardCandidate, []string{host}, uuid)
+			unreadable, writable, appsLocked := mysql.ReadListed(context.Background(), guardCandidate, []string{host}, nil, uuid)
 			restore()
 			wantW, wantA := "", ""
 			if holds {

@@ -234,7 +234,7 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 			len(targets), maxLockReads, d.seenPath(), d.seenPortsPath())}
 	}
 	rctx, cancel := context.WithTimeout(ctx, lockReadBudget)
-	readable := readReachable(rctx, targets)
+	readable, readableAt := readReachableAt(rctx, targets)
 	rerr := rctx.Err()
 	cancel()
 	if err := ctx.Err(); err != nil {
@@ -254,14 +254,16 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 	// written and before a lock statement is sent; from the write on,
 	// every error goes through notRefusal, so none of them can ever
 	// answer bad_params.
-	res, err = d.takeLock(ctx, db, p, key, addr, readable)
+	res, err = d.takeLock(ctx, db, p, key, addr, readable, readableAt)
 	return res, notRefusal(err)
 }
 
 // takeLock writes the promote lock file for p's candidate (key, matched
-// at addr, readable: the other replicas read) and then locks MySQL
-// (LockWrites). The caller holds promoteMu.
-func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromoteParams, key, addr string, readable []string) (proto.LockForPromoteResult, error) {
+// at addr, readable: the other replicas read, readableAt: the address
+// each answered at) and then locks MySQL (LockWrites). The caller holds
+// promoteMu.
+func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromoteParams, key, addr string, readable []string,
+	readableAt map[string]string) (proto.LockForPromoteResult, error) {
 	var res proto.LockForPromoteResult
 	// The lock file first: a failure or a crash after it leaves a lock
 	// the guard turns into super_read_only on its next tick, never a
@@ -269,7 +271,7 @@ func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromot
 	// lock file keeps whole seconds.
 	res.LockedAt = d.now().UTC().Truncate(time.Second)
 	res.Deadline = res.LockedAt.Add(time.Duration(p.TimeoutSec) * time.Second)
-	if err := writeLock(d.pins, PromoteLock{Candidate: key, Addr: addr, Deadline: res.Deadline, Readable: readable}); err != nil {
+	if err := writeLock(d.pins, PromoteLock{Candidate: key, Addr: addr, Deadline: res.Deadline, Readable: readable, ReadableAt: readableAt}); err != nil {
 		return res, fmt.Errorf("kunci promosi gagal ditulis, master tidak dikunci: %w", err)
 	}
 	d.guard.reset(&p.Candidate)
@@ -342,30 +344,86 @@ func (d *Driver) recordedPorts(also []int) ([]int, time.Time) {
 	return append(ports, also...), fullAt
 }
 
-// readableAtLock is readReachable of lockReadTargets.
-func readableAtLock(ctx context.Context, cred proto.PeerCred, candAddr string, candPort int, hosts []string, ports []int) []string {
-	return readReachable(ctx, lockReadTargets(cred, candAddr, candPort, hosts, ports))
+// readableAtLock is readReachableAt of lockReadTargets.
+func readableAtLock(ctx context.Context, cred proto.PeerCred, candAddr string, candPort int, hosts []string, ports []int) ([]string, map[string]string) {
+	return readReachableAt(ctx, lockReadTargets(cred, candAddr, candPort, hosts, ports))
 }
 
-// readReachable reads every cred (readPeers) and returns those that
-// answered, as sorted host:port.
-func readReachable(ctx context.Context, creds []proto.PeerCred) []string {
-	var list []string
-	for i, st := range readPeers(ctx, creds) {
-		if st.Reachable {
-			list = append(list, peerKey(creds[i]))
+// readReachableAt resolves the host of every cred once (lockAddrs) and
+// reads cred at each of its addresses (dialAt: the name stays what a
+// certificate is verified against). list is, as sorted host:port, every
+// cred read at one address at least; at maps each of them to the address
+// that answered, the first in the resolver's order when more did (R-202).
+// A host that does not resolve is not read.
+func readReachableAt(ctx context.Context, creds []proto.PeerCred) (list []string, at map[string]string) {
+	addrs := lockAddrs(ctx, creds)
+	var dial []proto.PeerCred
+	var of []int // of[j]: the index in creds of dial[j]
+	for i, c := range creds {
+		for _, a := range addrs[c.Host] {
+			dial, of = append(dial, dialAt(c, a)), append(of, i)
+		}
+	}
+	at = map[string]string{}
+	for j, st := range readPeers(ctx, dial) {
+		key := peerKey(creds[of[j]])
+		if _, done := at[key]; st.Reachable && !done {
+			at[key] = dial[j].Host
+			list = append(list, key)
 		}
 	}
 	slices.Sort(list)
-	return slices.Compact(list)
+	return list, at
+}
+
+// lockAddrs resolves every host of creds once, at most maxPeerReads at a
+// time, each within peerTimeout: an IP address is itself, a name its
+// addresses (lookupIP) without repeats. A name that does not resolve has
+// none.
+func lockAddrs(ctx context.Context, creds []proto.PeerCred) map[string][]string {
+	addrs := map[string][]string{}
+	var names []string
+	for _, c := range creds {
+		switch _, done := addrs[c.Host]; {
+		case done:
+		case net.ParseIP(c.Host) != nil:
+			addrs[c.Host] = []string{c.Host}
+		default:
+			addrs[c.Host] = nil
+			names = append(names, c.Host)
+		}
+	}
+	resolved := make([][]string, len(names))
+	sem := make(chan struct{}, maxPeerReads)
+	var wg sync.WaitGroup
+	for i, h := range names {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			lctx, cancel := context.WithTimeout(ctx, peerTimeout)
+			ips, _ := lookupIP(lctx, h)
+			cancel()
+			for _, ip := range ips {
+				if ip != nil && !slices.Contains(resolved[i], ip.String()) {
+					resolved[i] = append(resolved[i], ip.String())
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for i, h := range names {
+		addrs[h] = resolved[i]
+	}
+	return addrs
 }
 
 // lockReadTargets is what lockForPromote reads with the candidate's
 // account cred: every host of hosts at the candidate's port candPort and
 // at every port of ports, except the candidate itself (candAddr at
 // candPort, just read). Those that answer are the lock's Readable, as
-// sorted host:port. With certificate verification the host as recorded is
-// the name verified. A replica that cannot be read now (no account for
+// sorted host:port, each read at the addresses its host resolves to
+// (readReachableAt). With certificate verification the host as recorded
+// is the name verified. A replica that cannot be read now (no account for
 // cred, or long gone) is left out: the guard never waits for it (spec
 // 5.4).
 func lockReadTargets(cred proto.PeerCred, candAddr string, candPort int, hosts []string, ports []int) []proto.PeerCred {
@@ -389,17 +447,19 @@ func lockReadTargets(cred proto.PeerCred, candAddr string, candPort int, hosts [
 }
 
 // readListed reads every entry (host:port) of list with the candidate's
-// account cred (readPeers). unreadable is, in list order, every entry not
-// read: unreachable, refused, not a host:port, or not started before ctx
-// ended. writable is the first entry, in list order, that is writable
+// account cred (readPeers), at the address at records for it (dialAt: the
+// name stays what a certificate is verified against), else by its name
+// (an older agent's lock). unreadable is, in list order, every entry not
+// read: unreachable (at its recorded address too), refused, not a
+// host:port, or not started before ctx ended. writable is the first entry, in list order, that is writable
 // (listedVerdict) and whose gtid_executed holds a transaction of uuid,
 // this server's: a replica of this server promoted to master. appsLocked
 // is, in list order, every other entry holding this server's transactions
 // that is locked for applications only (read_only ON, super_read_only
 // OFF): not proved a replica, so this server is not opened past it.
-func readListed(ctx context.Context, cred proto.PeerCred, list []string, uuid string) (unreadable []string, writable string, appsLocked []string) {
+func readListed(ctx context.Context, cred proto.PeerCred, list []string, at map[string]string, uuid string) (unreadable []string, writable string, appsLocked []string) {
 	var creds []proto.PeerCred
-	var at []int // at[i]: the index in list of creds[i]
+	var idx []int // idx[i]: the index in list of creds[i]
 	bad := make([]bool, len(list))
 	for i, e := range list {
 		h, ps, err := net.SplitHostPort(e)
@@ -410,11 +470,14 @@ func readListed(ctx context.Context, cred proto.PeerCred, list []string, uuid st
 		}
 		c := cred
 		c.Host, c.Port, c.ServerName = h, port, ""
-		creds, at = append(creds, c), append(at, i)
+		if a, ok := at[e]; ok {
+			c = dialAt(c, a)
+		}
+		creds, idx = append(creds, c), append(idx, i)
 	}
 	sts := make([]PeerState, len(list))
 	for j, st := range readPeers(ctx, creds) {
-		sts[at[j]] = st
+		sts[idx[j]] = st
 	}
 	for i, e := range list {
 		st := sts[i]
@@ -558,7 +621,7 @@ func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred) er
 	if err != nil {
 		return err
 	}
-	unreadable, writable, appsLocked := readListed(ctx, c, l.Readable, uuid)
+	unreadable, writable, appsLocked := readListed(ctx, c, l.Readable, l.ReadableAt, uuid)
 	switch {
 	case writable != "":
 		d.warn("unlock refused: another replica is a writable master with this server's transactions; quarantining",
@@ -810,7 +873,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		if err != nil {
 			return err
 		}
-		unreadable, writable, appsLocked := readListed(ctx, *g.cred, l.Readable, uuid)
+		unreadable, writable, appsLocked := readListed(ctx, *g.cred, l.Readable, l.ReadableAt, uuid)
 		switch {
 		case writable != "":
 			d.warnLimited("promote lock expired but another replica is a writable master with this server's transactions; quarantining",

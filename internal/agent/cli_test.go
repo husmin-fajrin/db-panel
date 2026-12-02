@@ -1211,7 +1211,8 @@ func TestForgetReplicaCLI(t *testing.T) {
 	}
 	deadline := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 	if err := p.WriteLock(mysql.PromoteLock{Candidate: "10.0.0.2:3306", Addr: "10.0.0.2", Deadline: deadline,
-		Readable: []string{"10.0.0.3:3306", "10.0.0.3:3307", "10.0.0.4:3306"}}); err != nil {
+		Readable:   []string{"10.0.0.3:3306", "10.0.0.3:3307", "10.0.0.4:3306"},
+		ReadableAt: map[string]string{"10.0.0.3:3306": "10.0.0.3", "10.0.0.3:3307": "10.0.0.3", "10.0.0.4:3306": "10.0.0.4"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1227,7 +1228,8 @@ func TestForgetReplicaCLI(t *testing.T) {
 		t.Errorf("10.0.0.4 no longer seen: %v, %v", ok, err)
 	}
 	l, ok, err := p.ReadLock()
-	if !ok || err != nil || strings.Join(l.Readable, ",") != "10.0.0.4:3306" || l.Candidate != "10.0.0.2:3306" || !l.Deadline.Equal(deadline) {
+	if !ok || err != nil || strings.Join(l.Readable, ",") != "10.0.0.4:3306" || len(l.ReadableAt) != 1 || l.ReadableAt["10.0.0.4:3306"] != "10.0.0.4" ||
+		l.Candidate != "10.0.0.2:3306" || !l.Deadline.Equal(deadline) {
 		t.Errorf("lock after forget-replica = %+v, %v, %v", l, ok, err)
 	}
 

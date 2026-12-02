@@ -106,11 +106,19 @@ var (
 // (readableAtLock): the guard keeps an expired lock while one of them
 // cannot be read. A lock without it (an older agent's) lists none. Only
 // "dbpanel agent forget-replica" removes an entry (ForgetLockHost).
+//
+// ReadableAt is where each Readable entry is read (R-202): the address
+// that answered at lock time; the name stays what a certificate is
+// verified against (dialAt). An entry without one (an older agent's
+// lock) is read by its name.
 type PromoteLock struct {
 	Candidate string
 	Addr      string
 	Deadline  time.Time
 	Readable  []string
+	// ReadableAt maps a Readable entry (host:port) to the address
+	// that answered when the lock was set; an older agent's lock has none.
+	ReadableAt map[string]string
 }
 
 // lockAddr is the address the candidate of l is read at: Addr, else the
@@ -134,6 +142,16 @@ type lockJSON struct {
 	Addr      string   `json:"addr,omitempty"`
 	Deadline  string   `json:"deadline"`
 	Readable  []string `json:"readable,omitempty"`
+	// ReadableAt (K32) is PromoteLock.ReadableAt as pairs sorted by key.
+	// An older agent skips it and reads Readable by name.
+	ReadableAt []lockPeerJSON `json:"readable_at,omitempty"`
+}
+
+// lockPeerJSON is one Readable entry (Key, host:port) and the address it
+// is read at (Addr, an IP address).
+type lockPeerJSON struct {
+	Key  string `json:"key"`
+	Addr string `json:"addr"`
 }
 
 // Promoted is the record of this server's promotion to master: when, how
@@ -256,8 +274,12 @@ func (p *Pins) WriteLockIfNone(l PromoteLock) (cur PromoteLock, written bool, er
 
 // writeLockFile writes l to the lock file; the caller holds LockFlockFile.
 func (p *Pins) writeLockFile(l PromoteLock) error {
+	var at []lockPeerJSON
+	for _, k := range slices.Sorted(maps.Keys(l.ReadableAt)) {
+		at = append(at, lockPeerJSON{Key: k, Addr: l.ReadableAt[k]})
+	}
 	return writeJSON(p.path(LockFile), lockJSON{Candidate: l.Candidate, Addr: l.Addr, Deadline: l.Deadline.UTC().Format(time.RFC3339),
-		Readable: l.Readable})
+		Readable: l.Readable, ReadableAt: at})
 }
 
 // ReadLock reads the promote lock; ok is false when there is none. A lock
@@ -269,12 +291,23 @@ func (p *Pins) ReadLock() (PromoteLock, bool, error) {
 		return PromoteLock{}, false, err
 	}
 	d, err := time.Parse(time.RFC3339, v.Deadline)
+	var at map[string]string
+	for _, e := range v.ReadableAt {
+		if e.Key == "" || net.ParseIP(e.Addr) == nil {
+			err = fmt.Errorf("readable_at %q -> %q", e.Key, e.Addr)
+			break
+		}
+		if at == nil {
+			at = map[string]string{}
+		}
+		at[e.Key] = e.Addr
+	}
 	if err != nil || v.Candidate == "" || (v.Addr != "" && net.ParseIP(v.Addr) == nil) {
 		return PromoteLock{}, false, fmt.Errorf("%s tidak valid; master tetap dikunci. Periksa berkas itu: "+
 			"sudo dbpanel agent unlock-master menghapusnya dan membuka MySQL tanpa memeriksa kandidat atau replika mana pun, "+
 			"jadi pastikan dulu tidak ada replika yang sudah menjadi master", p.path(LockFile))
 	}
-	return PromoteLock{Candidate: v.Candidate, Addr: v.Addr, Deadline: d, Readable: v.Readable}, true, nil
+	return PromoteLock{Candidate: v.Candidate, Addr: v.Addr, Deadline: d, Readable: v.Readable, ReadableAt: at}, true, nil
 }
 
 // afterForgetRead runs in ForgetLockHost between reading the lock and
@@ -282,8 +315,9 @@ func (p *Pins) ReadLock() (PromoteLock, bool, error) {
 var afterForgetRead = func() {}
 
 // ForgetLockHost removes every entry of host (any port; names compare
-// case-insensitively) from the readable replicas of the promote lock and
-// reports how many went. Without a lock, or an entry of host, nothing is
+// case-insensitively) from the readable replicas of the promote lock,
+// with its recorded address (ReadableAt) in the same write, and reports
+// how many entries went. Without a lock, or an entry of host, nothing is
 // written. The read and the write are one critical section under
 // LockFlockFile: no other writer's lock is overwritten, and a lock removed
 // meanwhile is not written back.
@@ -301,15 +335,18 @@ func (p *Pins) ForgetLockHost(host string) (removed int, err error) {
 		return 0, err
 	}
 	afterForgetRead()
-	kept := slices.DeleteFunc(slices.Clone(l.Readable), func(e string) bool {
+	of := func(e string) bool {
 		h, _, err := net.SplitHostPort(e)
 		return err == nil && strings.EqualFold(h, host)
-	})
+	}
+	kept := slices.DeleteFunc(slices.Clone(l.Readable), of)
+	keptAt := maps.Clone(l.ReadableAt)
+	maps.DeleteFunc(keptAt, func(k, _ string) bool { return of(k) })
 	removed = len(l.Readable) - len(kept)
-	if removed == 0 {
+	if removed == 0 && len(keptAt) == len(l.ReadableAt) {
 		return 0, nil
 	}
-	l.Readable = kept
+	l.Readable, l.ReadableAt = kept, keptAt
 	if err := p.writeLockFile(l); err != nil {
 		return 0, err
 	}
