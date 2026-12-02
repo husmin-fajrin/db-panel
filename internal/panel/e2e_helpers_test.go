@@ -91,6 +91,14 @@ type e2eTopology struct {
 // once online.
 func startE2ETopology(t *testing.T) *e2eTopology {
 	t.Helper()
+	return startE2ETopologyWith(t, nil)
+}
+
+// startE2ETopologyWith is startE2ETopology with beforeRun, when set,
+// called on the panel after it is assembled and before it serves (a test
+// replaces a part of it there, such as the sessions' clock).
+func startE2ETopologyWith(t *testing.T, beforeRun func(*Panel)) *e2eTopology {
+	t.Helper()
 	start := time.Now()
 	// The instances first, so their cleanup (stop mysqld) runs last.
 	masterInst := testmysql.Start(t, testmysql.Options{})
@@ -119,6 +127,9 @@ func startE2ETopology(t *testing.T) *e2eTopology {
 		}
 	})
 	e.p = newPanel(t, o)
+	if beforeRun != nil {
+		beforeRun(e.p)
+	}
 	e.tg = newFakeTelegram(t)
 	configureE2EMonitoring(t, e.p, e.tg)
 	uiAddr, _ := startPanel(t, e.p)
