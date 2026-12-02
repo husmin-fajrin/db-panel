@@ -32,12 +32,15 @@ function need(name) {
   return v;
 }
 
-// nextLine resolves with the next line of standard input.
+// nextLine resolves with the next line of standard input, then lets go
+// of it: an open standard input keeps node running after main, and the
+// test closes its end only once node has exited.
 function nextLine() {
   return new Promise((resolve) => {
     const rl = readline.createInterface({ input: process.stdin });
     rl.once("line", (l) => {
       rl.close();
+      process.stdin.destroy();
       resolve(l);
     });
   });
@@ -141,7 +144,9 @@ async function main() {
       if (form.has("password")) {
         throw new Error(`${when}: the password went into the stop form`);
       }
-      await page.waitForURL((u) => u.pathname === `/replicas/${id}` || u.pathname === `/servers/${id}`);
+      // The page is already at the replica's URL: only the redirect's
+      // notice tells that the post was answered.
+      await page.waitForURL((u) => u.pathname === `/replicas/${id}` && u.searchParams.get("pesan") === "dihentikan");
     }
 
     // Inside the window: no password asked, the token is issued without
