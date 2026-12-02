@@ -22,9 +22,7 @@ import (
 // master read-only for the promotion of one connected replica, the guard
 // (GuardTick, run by the monitor's guard loop every monitor.GuardEvery)
 // ends the lock
-// at its deadline, and mysql.unlockPromote cancels it before then. A
-// second mysql.lockForPromote for the candidate of a lock that stands
-// renews it (lockForPromote); for any other candidate it is refused. The
+// at its deadline, and mysql.unlockPromote cancels it before then. The
 // guard never opens writes while the candidate may already be a master:
 // it opens them only after reading the candidate read-only twice, a grace
 // apart, and then reading, with the same account, every other replica the
@@ -179,33 +177,14 @@ func (d *Driver) requireMaster(cmd string) error {
 // lockForPromote locks the master for p's candidate, which must have a
 // Binlog Dump thread on it now and accept p's credential (read with
 // ReadPeer at the matched address). The caller holds promoteMu.
-//
-// A promote lock that already stands for the same candidate is renewed
-// (ruling R43), so that a planned promote whose lock was kept (the
-// candidate holds transactions this master lacks: the guard keeps the lock
-// and mysql.unlockPromote is refused) can lock again for that candidate.
-// Every check of a first lock runs, unchanged; only when all pass is the
-// record replaced (takeLock), and until then the standing lock is not
-// touched. A refusal on that path says so (lockState): the master is
-// locked by the standing lock. A lock for another candidate, and a
-// lock-master lock, refuse as before.
 func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForPromoteParams) (proto.LockForPromoteResult, error) {
 	var res proto.LockForPromoteResult
 	key := peerKey(p.Candidate)
-	l, locked, err := d.pins.ReadLock()
-	if err != nil {
+	if l, locked, err := d.pins.ReadLock(); err != nil {
 		return res, &commands.ParamError{Msg: fmt.Sprintf("kunci promosi tidak bisa dibaca, master tidak dikunci: %v", err)}
-	}
-	renew := locked && sameCandidate(l, key)
-	if locked && !renew {
+	} else if locked {
 		return res, &commands.ParamError{Msg: fmt.Sprintf("server ini sudah dikunci untuk promosi (kandidat %s, sampai %s); kunci baru ditolak",
 			l.Candidate, l.Deadline.UTC().Format(time.RFC3339))}
-	}
-	// state ends every refusal below; before names what the reads come
-	// before.
-	state, before := "master tidak dikunci", "sebelum master dikunci"
-	if renew {
-		state, before = lockState(l), "sebelum kunci promosi diperbarui"
 	}
 	db, err := openAdmin(ctx, h)
 	if err != nil {
@@ -218,7 +197,7 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 	}
 	if !ok {
 		return res, &commands.ParamError{Msg: fmt.Sprintf(
-			"kandidat %s tidak sedang tersambung ke master ini sebagai replika (tidak ada thread Binlog Dump dari alamatnya); %s", key, state)}
+			"kandidat %s tidak sedang tersambung ke master ini sebagai replika (tidak ada thread Binlog Dump dari alamatnya); master tidak dikunci", key)}
 	}
 	// The candidate is a replica from now on whatever the monitor has seen:
 	// record every replica connected now (hosts and ports), and the
@@ -234,25 +213,25 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 	// account, and a wrong one would only show after writes moved.
 	if st := readPeer(ctx, dialAt(p.Candidate, addr), peerTimeout); !st.Reachable {
 		return res, &commands.ParamError{Msg: fmt.Sprintf(
-			"kandidat %s tidak bisa dibaca dengan akun replikasi (%s); periksa akun %s dan sandinya di kandidat. %s",
-			key, st.Err, p.Candidate.User, upperFirst(state))}
+			"kandidat %s tidak bisa dibaca dengan akun replikasi (%s); periksa akun %s dan sandinya di kandidat. Master tidak dikunci",
+			key, st.Err, p.Candidate.User)}
 	}
 	ports, fullAt := d.recordedPorts(seenPorts)
 	if !fullAt.IsZero() {
 		// A replica's port was not recorded: the reads below would miss
 		// it, and the guard would open writes past it.
 		return res, &commands.ParamError{Msg: fmt.Sprintf("daftar port replika %s penuh (%d port; port lain tidak masuk daftar sejak %s), "+
-			"jadi tidak semua replika bisa dibaca; %s. Periksa berkas itu, lalu jalankan di server ini: "+
+			"jadi tidak semua replika bisa dibaca; master tidak dikunci. Periksa berkas itu, lalu jalankan di server ini: "+
 			"sudo dbpanel agent forget-replica-port semua (port replika yang tersambung masuk daftar lagi dalam beberapa detik)",
-			d.seenPortsPath(), maxSeenPorts, fullAt.Local().Format(time.RFC3339), state)}
+			d.seenPortsPath(), maxSeenPorts, fullAt.Local().Format(time.RFC3339))}
 	}
 	targets := lockReadTargets(p.Candidate, addr, p.Candidate.Port, d.recordedHosts(seenHosts), ports)
 	if len(targets) > maxLockReads {
-		return res, &commands.ParamError{Msg: fmt.Sprintf("terlalu banyak replika di daftar untuk dibaca %s "+
-			"(%d pembacaan host:port, paling banyak %d); %s. Hapus replika yang sudah tidak dipakai dengan: "+
+		return res, &commands.ParamError{Msg: fmt.Sprintf("terlalu banyak replika di daftar untuk dibaca sebelum master dikunci "+
+			"(%d pembacaan host:port, paling banyak %d); master tidak dikunci. Hapus replika yang sudah tidak dipakai dengan: "+
 			"sudo dbpanel agent forget-replica <host> (daftar replika %s) dan port yang tidak dipakai dengan: "+
 			"sudo dbpanel agent forget-replica-port <port> (daftar port replika %s)",
-			before, len(targets), maxLockReads, state, d.seenPath(), d.seenPortsPath())}
+			len(targets), maxLockReads, d.seenPath(), d.seenPortsPath())}
 	}
 	rctx, cancel := context.WithTimeout(ctx, lockReadBudget)
 	readable := readReachable(rctx, targets)
@@ -261,58 +240,28 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 	if err := ctx.Err(); err != nil {
 		// The reads did not all finish: a list cut short would let the
 		// guard open writes past a replica it never tried.
-		return res, fmt.Errorf("replika lain belum selesai dibaca (%w); %s", err, state)
+		return res, fmt.Errorf("replika lain belum selesai dibaca (%w); master tidak dikunci", err)
 	}
 	if rerr != nil {
-		return res, &commands.ParamError{Msg: fmt.Sprintf("replika lain belum selesai dibaca dalam %s; %s. "+
+		return res, &commands.ParamError{Msg: fmt.Sprintf("replika lain belum selesai dibaca dalam %s; master tidak dikunci. "+
 			"Replika yang terdaftar ada di %s dan %s; hapus yang sudah tidak dipakai dengan: sudo dbpanel agent forget-replica <host>",
-			lockReadBudget, state, d.seenPath(), d.seenPortsPath())}
+			lockReadBudget, d.seenPath(), d.seenPortsPath())}
 	}
 	// The panel reads a bad_params (or unknown_command) answer to
 	// mysql.lockForPromote as "refused before the lock was written"
 	// (orchestrator lockRefused) and then takes the master as never
-	// locked by this call (for a renewal: its lock record keeps the
-	// times it had). Every refusal above returns before the lock file is
+	// locked. Every refusal above returns before the lock file is
 	// written and before a lock statement is sent; from the write on,
 	// every error goes through notRefusal, so none of them can ever
 	// answer bad_params.
-	res, err = d.takeLock(ctx, db, p, key, addr, readable, renew)
-	if err == nil && renew {
-		d.log("mysql promotion lock renewed", "candidate", key, "old_deadline", l.Deadline, "deadline", res.Deadline)
-	}
+	res, err = d.takeLock(ctx, db, p, key, addr, readable)
 	return res, notRefusal(err)
-}
-
-// lockState ends a refused renewal: the lock l that stands was not
-// touched, so the master is locked, whatever the refusal is about.
-func lockState(l PromoteLock) string {
-	return fmt.Sprintf("kunci promosi yang sudah terpasang untuk kandidat ini (sampai %s) tidak diperbarui dan tidak diubah, "+
-		"jadi master tetap dikunci", l.Deadline.UTC().Format(time.RFC3339))
-}
-
-// upperFirst is s with its first letter in upper case (ASCII texts).
-func upperFirst(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // takeLock writes the promote lock file for p's candidate (key, matched
 // at addr, readable: the other replicas read) and then locks MySQL
 // (LockWrites). The caller holds promoteMu.
-//
-// With renew the lock that stands for the same candidate is replaced
-// (Pins.RenewLock: one rename, the deadline never earlier, nothing the
-// standing lock lists dropped; the answer carries the deadline written).
-// No unlocking path is used and the lock file is never removed: MySQL is
-// read-only under the standing lock, the lock statements are sent again
-// (they only ever turn the flags on), and when they fail the renewed
-// record stays and the guard sends them at its next round. The guard
-// starts over for the new record with p's credential, just verified: a
-// grace, a next read or a kept report left from reads under the old
-// deadline never counts for the new one.
-func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromoteParams, key, addr string, readable []string, renew bool) (proto.LockForPromoteResult, error) {
+func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromoteParams, key, addr string, readable []string) (proto.LockForPromoteResult, error) {
 	var res proto.LockForPromoteResult
 	// The lock file first: a failure or a crash after it leaves a lock
 	// the guard turns into super_read_only on its next tick, never a
@@ -320,32 +269,13 @@ func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromot
 	// lock file keeps whole seconds.
 	res.LockedAt = d.now().UTC().Truncate(time.Second)
 	res.Deadline = res.LockedAt.Add(time.Duration(p.TimeoutSec) * time.Second)
-	l := PromoteLock{Candidate: key, Addr: addr, Deadline: res.Deadline, Readable: readable}
-	if renew {
-		written, renewed, err := renewLock(d.pins, l)
-		if err != nil {
-			// The record may have been replaced all the same (a rename that
-			// could not be synced): a grace from reads under the old
-			// deadline is dropped, which only makes the guard read again.
-			d.guard.graceAt, d.guard.nextRead = time.Time{}, time.Time{}
-			return res, fmt.Errorf("kunci promosi gagal diperbarui: %w; kunci promosi tetap terpasang dan master tetap dikunci", err)
-		}
-		res.Deadline, renew = written.Deadline, renewed
-	} else if err := writeLock(d.pins, l); err != nil {
+	if err := writeLock(d.pins, PromoteLock{Candidate: key, Addr: addr, Deadline: res.Deadline, Readable: readable}); err != nil {
 		return res, fmt.Errorf("kunci promosi gagal ditulis, master tidak dikunci: %w", err)
 	}
 	d.guard.reset(&p.Candidate)
 	// PERSIST, both flags: a MySQL restart never opens writes, not even
 	// for a moment, whatever the option file says.
 	locked, err := LockWrites(ctx, flagExec(db))
-	if !locked && renew {
-		// Never the first lock's undo: the lock stood before this call and
-		// stands with its new record. The guard's next round sends the
-		// lock statements again.
-		d.guard.up = false
-		return res, fmt.Errorf("%w; kunci promosi untuk kandidat %s tetap terpasang (diperbarui sampai %s) dan tidak dihapus, "+
-			"dan agent mengirim perintah kunci itu lagi pada pemeriksaan berikutnya", err, key, res.Deadline.UTC().Format(time.RFC3339))
-	}
 	if !locked {
 		if cerr := d.pins.ClearLock(); cerr != nil {
 			return res, fmt.Errorf("%w; berkas kunci promosi juga gagal dihapus (%v), hapus dengan: sudo dbpanel agent unlock-master", err, cerr)
@@ -377,9 +307,6 @@ func notRefusal(err error) error {
 
 // writeLock is Pins.WriteLock; tests replace it.
 var writeLock = (*Pins).WriteLock
-
-// renewLock is Pins.RenewLock; tests replace it.
-var renewLock = (*Pins).RenewLock
 
 // lockReadBudget bounds lockForPromote's reads of the other replicas,
 // well under the panel's two-minute call timeout, so a lock is never set

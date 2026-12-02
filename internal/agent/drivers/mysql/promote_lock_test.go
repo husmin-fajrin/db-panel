@@ -330,13 +330,8 @@ func TestLockRequiresConnectedCandidate(t *testing.T) {
 	if err != nil || !ok || l.Candidate != key || !l.Deadline.Equal(res.Deadline) {
 		t.Errorf("lock file = %+v, %v, %v", l, ok, err)
 	}
-	// A second lock for the same candidate renews the lock; for another
-	// candidate it is refused.
-	if again := decode[proto.LockForPromoteResult](t, r.dispatch("mysql.lockForPromote", p)); !again.Deadline.Equal(res.Deadline) {
-		t.Errorf("second lock for the same candidate: deadline %v, want %v", again.Deadline, res.Deadline)
-	}
-	if resp := r.dispatch("mysql.lockForPromote", other); resp.OK || !strings.Contains(resp.Error.Message, "dikunci") {
-		t.Errorf("second lock for another candidate = %+v", resp)
+	if resp := r.dispatch("mysql.lockForPromote", p); resp.OK || !strings.Contains(resp.Error.Message, "dikunci") {
+		t.Errorf("second lock = %+v", resp)
 	}
 	if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false}); resp.OK {
 		t.Error("setReadOnly{off} accepted under the lock")

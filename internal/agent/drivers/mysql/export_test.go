@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
-	"slices"
 	"strings"
 	"time"
 
@@ -190,13 +189,6 @@ func SetWriteLock(f func(*Pins, PromoteLock) error) (restore func()) {
 	old := writeLock
 	writeLock = f
 	return func() { writeLock = old }
-}
-
-// SetRenewLock replaces how mysql.lockForPromote renews the lock file.
-func SetRenewLock(f func(*Pins, PromoteLock) (PromoteLock, bool, error)) (restore func()) {
-	old := renewLock
-	renewLock = f
-	return func() { renewLock = old }
 }
 
 // SetProbePeer replaces how the driver probes another server.
@@ -852,24 +844,3 @@ const (
 	OpenFinish = openFinish
 	OpenRefuse = openRefuse
 )
-
-// GuardState is the promote guard's state as a test reads it.
-type GuardState struct {
-	Cred              *proto.PeerCred // a copy; nil when the guard has no account
-	GraceAt, NextRead time.Time
-	KeptAt            time.Time
-	KeptHosts         []string
-}
-
-// GuardState returns the promote guard's state.
-func (d *Driver) GuardState() GuardState {
-	d.promoteMu.Lock()
-	defer d.promoteMu.Unlock()
-	g := d.guard
-	s := GuardState{GraceAt: g.graceAt, NextRead: g.nextRead, KeptAt: g.keptAt, KeptHosts: slices.Clone(g.keptHosts)}
-	if g.cred != nil {
-		c := *g.cred
-		s.Cred = &c
-	}
-	return s
-}
