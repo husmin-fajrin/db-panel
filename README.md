@@ -1702,26 +1702,49 @@ pekerjaan itu sampai:
    berikut:
 
    1. Di server kandidat, hentikan agent-nya (bila host kandidat mati,
-      lewati langkah 1 dan 2). Agent dihentikan dulu karena pekerjaan
-      promote yang masih berjalan di sana bisa membuka kandidat sesudah
-      pemeriksaan di langkah 2.
+      lewati ke langkah 4). Agent dihentikan dulu karena pekerjaan promote
+      yang masih berjalan di sana bisa membuka kandidat sesudah pemeriksaan
+      di langkah 3.
 
       ```sh
       sudo systemctl stop dbpanel-agent
       ```
 
-   2. Masih di server kandidat, pastikan MySQL-nya baca-saja; jawabannya
-      harus `1 1` (keduanya harus 1). Bila tidak, berhenti: jangan buka
-      master.
+   2. Masih di server kandidat, mulai ulang MySQL-nya. Perintah yang sudah
+      dikirim agent ke MySQL bisa tetap membuka server ini sesudah
+      pemeriksaan; restart mengakhirinya, dan yang ditunjukkan MySQL
+      sesudah restart itulah keadaan akhirnya.
+
+      ```sh
+      sudo systemctl restart mysql
+      ```
+
+      atau:
+
+      ```sh
+      sudo systemctl restart mysqld
+      ```
+
+   3. Masih di server kandidat, baca kedua bendera:
 
       ```sh
       sudo mysql -N -e 'SELECT @@global.read_only, @@global.super_read_only'
       ```
 
-   3. Baru sesudah itu, di server master, jalankan `sudo dbpanel agent
+      Jawaban `1 1` (keduanya 1): lanjut ke langkah 4. Jawaban lain: jangan
+      buka master lama. Bila `read_only` 0 (kandidat bisa ditulis),
+      nyalakan lagi agent kandidat (`sudo systemctl start dbpanel-agent`)
+      dan tekan **Ulangi dari tahap ini** pada pekerjaan promote itu:
+      kandidat yang bisa ditulis meneruskan promote ("Kandidat sudah
+      menerima tulisan: promote dilanjutkan tanpa membuka kunci master.")
+      dan menjadi master. Bila agent kandidat menolak meneruskannya, atau
+      jawabannya `1 0` (`read_only` 1, `super_read_only` 0), nyalakan lagi
+      agent kandidat dan hubungi administrator MySQL; master lama tetap
+      terkunci.
+   4. Baru sesudah itu, di server master lama, jalankan `sudo dbpanel agent
       unlock-master`. Perintah itu bertanya dulu di bawah kunci promote
       (lihat "Peran dan sumber yang dipin").
-   4. Sesudahnya nyalakan lagi agent kandidat (`sudo systemctl start
+   5. Sesudahnya nyalakan lagi agent kandidat (`sudo systemctl start
       dbpanel-agent`) dan tekan **Ulangi dari tahap ini** pada pekerjaan
       promote itu: agent yang dinyalakan lagi tidak melanjutkan promote itu,
       panel menggagalkan pekerjaan itu selama kandidat masih baca-saja
@@ -4846,7 +4869,8 @@ menit yang mengubah alamat master membuat karantina tertunda ditolak agent
 sampai alamatnya dibetulkan; panel terus mencoba dan menampilkan
 penolakannya. Kunci promote yang ditulis agent master versi lama tidak
 mencatat alamat replika, jadi agent membaca replika itu lewat nama host-nya
-(DNS) selama kunci itu berdiri, paling lama 60 menit. Sampai bagian B
+(DNS) selama kunci itu berdiri, juga sesudah tenggatnya selama penjaga
+kunci mempertahankannya (misalnya karena sebuah replika tidak terbaca). Sampai bagian B
 selesai, centang cadangan bisa dihindari dengan laporan lama dari agent
 master.
 
