@@ -254,6 +254,59 @@ func (p *Pins) WriteLockIfNone(l PromoteLock) (cur PromoteLock, written bool, er
 	return l, true, nil
 }
 
+// RenewLock replaces the promote lock that stands for l's candidate with
+// l and returns what it wrote, the read and the write in one critical
+// section under LockFlockFile; the file is replaced in one rename, so there
+// is no moment without a lock. Nothing the standing lock makes the guard
+// wait for is dropped: the deadline is the later of the two, and Readable
+// is both lists, with the standing lock's candidate address too when l was
+// matched at another one (the guard then reads that address before it
+// opens). renewed is false when no lock stands any more (unlock-master ran
+// meanwhile): l is then written as it is, a first lock. A lock that stands
+// for another candidate (lock-master's included), or that cannot be read,
+// is kept and is an error.
+func (p *Pins) RenewLock(l PromoteLock) (written PromoteLock, renewed bool, err error) {
+	if l.Candidate == "" || l.Deadline.IsZero() {
+		return PromoteLock{}, false, errors.New("kunci promosi butuh kandidat dan tenggat")
+	}
+	unlock, err := p.flockLock()
+	if err != nil {
+		return PromoteLock{}, false, err
+	}
+	defer unlock()
+	cur, ok, err := p.ReadLock()
+	if err != nil {
+		return PromoteLock{}, false, err
+	}
+	if ok {
+		if !sameCandidate(cur, l.Candidate) {
+			return cur, false, fmt.Errorf("kunci promosi di server ini sekarang untuk kandidat %s, bukan %s", cur.Candidate, l.Candidate)
+		}
+		if cur.Deadline.After(l.Deadline) {
+			l.Deadline = cur.Deadline
+		}
+		readable := append(slices.Clone(l.Readable), cur.Readable...)
+		if old := lockAddr(cur); old != "" && !strings.EqualFold(old, lockAddr(l)) {
+			if _, port, err := net.SplitHostPort(l.Candidate); err == nil {
+				readable = append(readable, net.JoinHostPort(old, port))
+			}
+		}
+		slices.Sort(readable)
+		l.Readable = slices.Compact(readable)
+	}
+	if err := p.writeLockFile(l); err != nil {
+		return PromoteLock{}, false, err
+	}
+	return l, ok, nil
+}
+
+// sameCandidate reports whether the promote lock l stands for the
+// candidate key (host:port, names compared case-insensitively, as
+// mysql.unlockPromote compares them); never for a lock-master lock.
+func sameCandidate(l PromoteLock, key string) bool {
+	return l.Candidate != CLILockCandidate && strings.EqualFold(l.Candidate, key)
+}
+
 // writeLockFile writes l to the lock file; the caller holds LockFlockFile.
 func (p *Pins) writeLockFile(l PromoteLock) error {
 	return writeJSON(p.path(LockFile), lockJSON{Candidate: l.Candidate, Addr: l.Addr, Deadline: l.Deadline.UTC().Format(time.RFC3339),
