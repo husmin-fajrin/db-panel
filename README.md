@@ -1134,8 +1134,11 @@ Penanda merah **Kunci terlepas** tampil di samping status apa pun bila
 `super_read_only` di replika mati: aplikasi bisa menulis langsung ke
 replika dan isinya bisa berbeda dari master.
 
-Status master: **Sehat**, **Terkunci** (`super_read_only` menyala, aplikasi
-tidak bisa menulis), **Tidak terjangkau**, **Agent offline**, **Menunggu
+Status master: **Sehat**, **Terkunci** (`read_only` atau `super_read_only`
+menyala; bila hanya `read_only` yang menyala, keterangannya "Master dikunci
+(read_only aktif, super_read_only mati): akun aplikasi tanpa hak SUPER tidak
+bisa menulis"; tombol **Buka kunci master** ada di halaman master),
+**Tidak terjangkau**, **Agent offline**, **Menunggu
 laporan pertama** (seperti di replika), dan **Diduga
 tumbang** (agent atau MySQL master tidak menjawab lebih dari 30 detik).
 Untuk master yang diduga tumbang, halamannya menampilkan kotak "Yang bisa
