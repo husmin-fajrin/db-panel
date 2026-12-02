@@ -14,7 +14,8 @@ import (
 
 // A master whose writes are open now can still start read-only at its
 // next MySQL restart: a stored read_only=ON left by an unlock before
-// Task 16 (RESET PERSIST super_read_only and SET GLOBAL only), or the
+// Task 16 (which only took super_read_only out of the stored set and
+// switched both flags off with SET GLOBAL), or the
 // read_only lines of a replica's managed block on a promoted server. The
 // health report says so (RestartReadOnly, spec 5.4 item 4) and the panel
 // offers "Perbaiki pengaturan tersimpan", which is "Buka kunci master"
