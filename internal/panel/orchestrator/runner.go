@@ -200,6 +200,9 @@ type Runner struct {
 	// unlocking: masters whose "Buka kunci promote" has mysql.unlockPromote
 	// on its way (C-1); guarded by startMu, in memory only.
 	unlocking map[int64]bool
+	// cancelChecked, when set (tests), runs in Cancel between its check of
+	// the stored job and the cancel it hands to the job's goroutine.
+	cancelChecked func(jobID string)
 	// notSentStore replaces Store.MarkPromoteNotSent when set (tests).
 	notSentStore func(id, oldParams, params string, promotionID int64) error
 	// failSentStore replaces Store.FailSentPromote when set (tests).
@@ -1339,6 +1342,9 @@ func (r *Runner) Cancel(jobID string) error {
 			return errors.New("promote sudah dikirim ke kandidat dan tidak bisa dibatalkan; tunggu sampai selesai")
 		}
 	}
+	if r.cancelChecked != nil {
+		r.cancelChecked(jobID)
+	}
 	return r.launch(jobID, action{kind: actCancel})
 }
 
@@ -1586,12 +1592,20 @@ func (r *Runner) HandleEvent(serverID int64, ev proto.Event) {
 // cancelJob ends a job the user canceled.
 func (r *Runner) cancelJob(lj *liveJob, j store.Job, rows []store.JobStep) {
 	switch j.Status {
-	case store.JobSucceeded, store.JobFailed, store.JobCanceled:
+	case store.JobSucceeded, store.JobFailed, store.JobPartial, store.JobCanceled:
 		return
 	}
 	var st jobState
 	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil {
 		r.log.Warn("job params unreadable", "job", j.ID, "err", err)
+	}
+	if isPromote(j.Kind) && (st.PromoteSent || st.PastPoint) {
+		// Cancel read the job not sent, but its goroutine stored "sent"
+		// (and may have sent mysql.promote) before the cancel reached it:
+		// this read, made once the goroutine stopped, is the job's final
+		// state. A sent promote is never canceled (spec 5.2 row 3).
+		r.endSentPromoteOnCancel(lj, j, rows, st)
+		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cancelTimeout)
 	defer cancel()
@@ -1657,6 +1671,30 @@ func (r *Runner) cancelJob(lj *liveJob, j store.Job, rows []store.JobStep) {
 		r.jobEnded(j.ServerID, j.ID)
 	}
 	jr.logf("warn", "Pekerjaan dibatalkan.")
+}
+
+// textCancelAfterSend is the step's and the job's error when a Cancel came
+// too late: mysql.promote was already stored sent.
+const textCancelAfterSend = "pembatalan datang sesudah perintah promote dikirim ke kandidat; promote tidak dibatalkan"
+
+// endSentPromoteOnCancel ends a promote job whose Cancel lost the race with
+// its send as a failed step ends it (fail, promoteFailed): the candidate's
+// evidence decides, past the point of no return or not sent (failed, the
+// lock lifted) or not yet known (partial, the lock kept). The candidate's
+// agent job is not canceled: Cancel never stops a sent promote.
+func (r *Runner) endSentPromoteOnCancel(lj *liveJob, j store.Job, rows []store.JobStep, st jobState) {
+	jr := &jobRun{r: r, lj: lj, job: j, st: st, idx: j.CurrentStep, connect: connectIndex(rows)}
+	r.log.Warn("cancel came after the promote was sent; ended as a failed step", "job", j.ID, "step", j.CurrentStep)
+	jr.setStep(store.StepFailed, textCancelAfterSend)
+	jr.logf("warn", "%s.", textCancelAfterSend)
+	status := jr.promoteFailed()
+	if jr.setJob(status, textCancelAfterSend) {
+		step := ""
+		if j.CurrentStep >= 0 && j.CurrentStep < len(rows) {
+			step = rows[j.CurrentStep].Name
+		}
+		r.jobFailed(j.ServerID, j.ID, j.Kind, step, textCancelAfterSend)
+	}
 }
 
 // jobState is a job's params and what it learned, kept in ParamsJSON.

@@ -1776,6 +1776,17 @@ bersama mesin yang diganti (2026-12-02).
     dikirim, "Ulangi dari tahap ini" bila sudah). Kunci `lock-master` tetap
     menyebut perintah root itu. Tidak ada kode atau test panel yang
     mencocokkan kalimat lama.
+14. **Perbaikan sesudah tinjauan akhir, B1.** "Batalkan" yang memeriksa
+    pekerjaan promote sebelum dikirim, sementara goroutine pekerjaan itu
+    menyimpan "terkirim" (dan mungkin mengirim `mysql.promote`) sebelum
+    pembatalannya sampai, tidak lagi mengakhiri pekerjaan "dibatalkan".
+    `cancelJob` membaca keadaan tersimpan sesudah goroutine berhenti; bila
+    terkirim atau lewat titik tak kembali, pekerjaan diakhiri seperti
+    langkah gagal (`promoteFailed`: bukti kandidat memutuskan gagal dan
+    tidak terkirim, atau sebagian), pekerjaan agent di kandidat tidak
+    dibatalkan, sehingga "Ulangi dari tahap ini" dan "Buka kunci promote"
+    menjawab keadaan sebenarnya dan baris promosi tidak tertinggal
+    `running`. Pembatalan sebelum kirim tidak berubah.
 
 ## Teks baru untuk dibaca pemilik
 
@@ -1846,6 +1857,7 @@ tidak ada teks yang hilang di antaranya).
   - baru: `Kandidat sudah menerima tulisan: promote dilanjutkan tanpa membuka kunci master.`
 - P29 (penolakan tombol, tidak ada di spek): `promote masih berjalan; tunggu sampai selesai`, `master %s masih punya pekerjaan yang belum selesai; tunggu sampai selesai`, `pekerjaan ini bukan promote terencana; kunci promote tidak dibuka dari sini`, `server kandidat sudah dihapus dari panel`, `catatan promote ini tidak terbaca: %w`, `catatan promote sebelumnya tidak terbaca: %w`.
 - Tombol baru: **Buka kunci promote** (halaman pekerjaan, dan halaman master selama "Terkunci"). Dialog **Ulangi dari tahap ini** promote terencana sebelum kirim memakai teks yang sudah ada `Promote %s %s menjadi master baru menggantikan %s.`
+- Langkah, galat pekerjaan dan log pekerjaan promote yang Batalkan-nya kalah cepat dari pengiriman (perbaikan B1, tidak ada di spek): `pembatalan datang sesudah perintah promote dikirim ke kandidat; promote tidak dibatalkan` (di log diakhiri titik); sesudahnya baris log `promoteFailed` yang sudah ada.
 
 ### Layar Promote…
 
