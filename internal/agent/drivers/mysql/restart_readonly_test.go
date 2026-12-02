@@ -511,3 +511,38 @@ func TestRestartReadOnlyNeverWrites(t *testing.T) {
 			before.State, before.Info, before.AutoCnf)
 	}
 }
+
+// TestPersistedFlagsWithoutPerfSchema measures that with
+// performance_schema=OFF, performance_schema.persisted_variables still
+// returns the stored read_only and super_read_only (before and after a
+// restart), so the report sees them: a master carrying the replica block
+// reports restart_read_only with nothing stored, and no longer once
+// OpenWrites stored both OFF, also after a restart.
+func TestPersistedFlagsWithoutPerfSchema(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{ExtraArgs: []string{"performance_schema=OFF"}})
+	logVersion(t, inst)
+	withDB(t, inst, func(db *sql.DB) {
+		var ps bool
+		if err := db.QueryRow("SELECT @@global.performance_schema").Scan(&ps); err != nil || ps {
+			t.Fatalf("performance_schema = %v (%v), want OFF", ps, err)
+		}
+	})
+	execOn(t, inst, "SET PERSIST read_only = ON", "SET GLOBAL read_only = OFF")
+	if s := logged(t, inst, "SET PERSIST read_only = ON, SET GLOBAL read_only = OFF"); s.PersistedRO != "ON" || s.PersistedSRO != "" {
+		t.Fatalf("persisted_variables with performance_schema OFF: %s, want persisted ON/-", s)
+	}
+	configure(t, inst.Host(), proto.ConfigureParams{Role: "replica", GTID: true})
+	r := reportRig(t, inst, pinDir(t, "master", ""))
+	wantRestartReadOnly(t, r.d, true, "stored read_only=ON, replica block")
+	execOn(t, inst, "RESET PERSIST IF EXISTS read_only")
+	wantRestartReadOnly(t, r.d, true, "nothing stored, replica block")
+	openWrites(t, inst)
+	if s := readFlags(t, inst); s.PersistedRO != "OFF" || s.PersistedSRO != "OFF" {
+		t.Fatalf("after OpenWrites: %s, want persisted OFF/OFF", s)
+	}
+	wantRestartReadOnly(t, r.d, false, "after OpenWrites")
+	if s := restarted(t, inst); s.running() != bothOff || s.PersistedRO != "OFF" || s.PersistedSRO != "OFF" {
+		t.Fatalf("after a restart: %s, want running OFF/OFF, persisted OFF/OFF", s)
+	}
+	wantRestartReadOnly(t, r.d, false, "after the restart")
+}
