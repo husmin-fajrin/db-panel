@@ -141,3 +141,35 @@ func TestNewerJobExistsExcept(t *testing.T) {
 		t.Fatalf("NewerJobExistsExcept() = %v, %v; want true", got, err)
 	}
 }
+
+// TestNewerJobOfKindsInTopology: only jobs of the named kinds in the same
+// topology, created after the job, count; on any server.
+func TestNewerJobOfKindsInTopology(t *testing.T) {
+	s := openTemp(t)
+	srv := mustServer(t, s, "db1")
+	other := mustServer(t, s, "db2")
+	now := time.Now()
+	for _, j := range []Job{
+		{ID: "promote", Kind: "promote_planned", ServerID: srv.ID, TopologyID: 7},
+		{ID: "check", Kind: "leftover", ServerID: srv.ID, TopologyID: 7},
+		{ID: "elsewhere", Kind: "promote_emergency", ServerID: other.ID, TopologyID: 8},
+	} {
+		j.CreatedAt = now
+		if err := s.CreateJob(j, []string{"s"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.NewerJobOfKindsInTopology("promote", 7, "promote_planned", "promote_emergency"); err != nil || got {
+		t.Fatalf("with a newer leftover and a promote of another topology = %v, %v; want false", got, err)
+	}
+	if err := s.CreateJob(Job{ID: "next", Kind: "promote_emergency", ServerID: other.ID, TopologyID: 7, CreatedAt: now},
+		[]string{"s"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.NewerJobOfKindsInTopology("promote", 7, "promote_planned", "promote_emergency"); err != nil || !got {
+		t.Fatalf("with a newer promote of the topology on another server = %v, %v; want true", got, err)
+	}
+	if got, err := s.NewerJobOfKindsInTopology("next", 7, "promote_planned", "promote_emergency"); err != nil || got {
+		t.Fatalf("for the newest = %v, %v; want false", got, err)
+	}
+}

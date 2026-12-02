@@ -1787,6 +1787,15 @@ bersama mesin yang diganti (2026-12-02).
     dibatalkan, sehingga "Ulangi dari tahap ini" dan "Buka kunci promote"
     menjawab keadaan sebenarnya dan baris promosi tidak tertinggal
     `running`. Pembatalan sebelum kirim tidak berubah.
+15. **Perbaikan sesudah tinjauan akhir, B2.** Pekerjaan promote hanya
+    digantikan oleh pekerjaan promote yang lebih baru di topologi yang sama
+    (di server mana pun), dengan alasan yang sudah ada `topologi ini sudah
+    punya promote yang lebih baru`; pekerjaan lain di master lama ("Periksa
+    data tertinggal", "Amankan data tertinggal", "Bangun ulang sebagai
+    replika", "Siapkan master", "Pasang sertifikat MySQL", pengetatan TLS)
+    tidak lagi membuat "Ulangi" promote yang sebagian ditolak. Aturan jenis
+    pekerjaan lain tidak berubah. Store mendapat
+    `NewerJobOfKindsInTopology`.
 
 ## Teks baru untuk dibaca pemilik
 

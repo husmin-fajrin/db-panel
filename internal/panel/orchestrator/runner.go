@@ -1221,6 +1221,13 @@ func (r *Runner) refuseSuperseded(j store.Job) error {
 // master, are no newer job for an unsettled rebuild (unsettledRebuild),
 // whether it failed, runs or waits: both are refused while the rebuild
 // runs or waits (refuseBusy), so such a job ran while it was failed.
+//
+// A promote job's server is the old master, on which checks, rebuilds,
+// "Siapkan master" and TLS jobs run while the promotion is partial: only a
+// newer promote job of the same topology supersedes it (on any server),
+// then promoteSupersededBy judges a newer promotion and a changed
+// topology. Holding back its Ulangi for another kind would leave the
+// promotion half done, refusing every later promote of the topology.
 func (r *Runner) supersededBy(j store.Job) (string, error) {
 	var st jobState
 	stErr := json.Unmarshal([]byte(j.ParamsJSON), &st)
@@ -1233,9 +1240,17 @@ func (r *Runner) supersededBy(j store.Job) (string, error) {
 	}
 	var newer bool
 	var err error
-	if unsettled {
+	switch {
+	case isPromote(j.Kind):
+		newer, err = r.d.Store.NewerJobOfKindsInTopology(j.ID, j.TopologyID, KindPromotePlanned, KindPromoteEmergency)
+		if err != nil {
+			return "", err
+		} else if newer {
+			return "topologi ini sudah punya promote yang lebih baru", nil
+		}
+	case unsettled:
 		newer, err = r.d.Store.NewerJobExistsExcept(j.ID, j.ServerID, KindLeftover, KindSalvage)
-	} else {
+	default:
 		newer, err = r.d.Store.NewerJobExists(j.ID, j.ServerID)
 	}
 	if err != nil {
