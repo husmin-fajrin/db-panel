@@ -844,3 +844,24 @@ const (
 	OpenFinish = openFinish
 	OpenRefuse = openRefuse
 )
+
+// The restart read-only rule (restart_readonly.go).
+type FlagValues = flagValues
+
+var RestartReadOnly = restartReadOnly
+
+var OptionFlagValue = optionFlagValue
+
+// EffectiveFlags are the read-only flags each --print-defaults run of
+// readEffectiveOptions reads for h.
+func EffectiveFlags(ctx context.Context, h Host) ([]FlagValues, error) {
+	runs, err := readEffectiveOptions(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	var flags []FlagValues
+	for _, o := range runs {
+		flags = append(flags, o.Flags)
+	}
+	return flags, nil
+}

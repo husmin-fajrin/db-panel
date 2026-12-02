@@ -42,10 +42,11 @@ const (
 func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 	h, err := d.host()
 	var s proto.HealthSnapshot
+	var persisted *flagValues
 	if err != nil {
 		s.MySQLError = notConnected
 	} else {
-		s = d.mysqlHealth(ctx, h)
+		s, persisted = d.mysqlHealth(ctx, h)
 	}
 	s.AgentVersion = version.Version
 	s.RolePin, s.SourcePin, s.PinError = d.pins.Report()
@@ -62,6 +63,7 @@ func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 		}
 	}
 	s.StartResult = d.StartResult(d.now())
+	s.RestartReadOnly = d.restartReadOnlyNow(ctx, h, s, persisted)
 	if d.Sys != nil {
 		datadir := ""
 		if h != nil {
@@ -73,8 +75,11 @@ func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 }
 
 // mysqlHealth is the MySQL part of Snapshot: the reading, or MySQLOK=false
-// and MySQLError with every other field zero.
-func (d *Driver) mysqlHealth(ctx context.Context, h Host) proto.HealthSnapshot {
+// and MySQLError with every other field zero. While both read-only flags
+// are OFF it also reads their stored values (persisted, for
+// restartReadOnlyNow); nil otherwise or when they cannot be read, which
+// fails nothing else.
+func (d *Driver) mysqlHealth(ctx context.Context, h Host) (proto.HealthSnapshot, *flagValues) {
 	d.monMu.Lock()
 	defer d.monMu.Unlock()
 	var p proto.ConnectParams
@@ -83,12 +88,12 @@ func (d *Driver) mysqlHealth(ctx context.Context, h Host) proto.HealthSnapshot {
 		var err error
 		if p, stored, err = d.Creds.Load(); err != nil {
 			d.dropMonitor()
-			return proto.HealthSnapshot{MySQLError: err.Error()}
+			return proto.HealthSnapshot{MySQLError: err.Error()}, nil
 		}
 	}
 	if !stored {
 		d.dropMonitor()
-		return proto.HealthSnapshot{MySQLError: notConnected}
+		return proto.HealthSnapshot{MySQLError: notConnected}, nil
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
@@ -98,11 +103,19 @@ func (d *Driver) mysqlHealth(ctx context.Context, h Host) proto.HealthSnapshot {
 		var s proto.HealthSnapshot
 		if s, err = readHealth(ctx, db); err == nil {
 			s.MySQLOK = true
-			return s
+			if s.ReadOnly || s.SuperReadOnly {
+				return s, nil
+			}
+			p, perr := readPersistedFlags(ctx, db)
+			if perr != nil {
+				d.warnLimited("stored read-only flags not read for the health report", "err", perr)
+				return s, nil
+			}
+			return s, &p
 		}
 		d.dropMonitor()
 	}
-	return proto.HealthSnapshot{MySQLError: healthError(err)}
+	return proto.HealthSnapshot{MySQLError: healthError(err)}, nil
 }
 
 // monitorDB returns the monitor's connection, opening it when there is none

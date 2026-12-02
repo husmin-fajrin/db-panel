@@ -480,6 +480,9 @@ type effectiveOpts struct {
 	User         string
 	LogError     string
 	Home         string // HOME the final --print-defaults ran with
+	// Flags are read_only and super_read_only as the last argument
+	// naming each sets them (optionFlagValue); "" when none does.
+	Flags flagValues
 }
 
 // optionPrefixes are the prefixes mysqld accepts before an option name.
@@ -742,6 +745,14 @@ func printDefaults(ctx context.Context, h Host, cred *syscall.Credential, mysqld
 			o.User = v
 		case "log_error":
 			o.LogError = v
+		case "read_only":
+			if f := optionFlagValue(a); f != "" {
+				o.Flags.ReadOnly = f
+			}
+		case "super_read_only":
+			if f := optionFlagValue(a); f != "" {
+				o.Flags.SuperReadOnly = f
+			}
 		}
 	}
 	if o.User == "" {

@@ -63,6 +63,11 @@ type HealthSnapshot struct {
 	// Backup is the backup folder's state; nil when no folder is set and
 	// from an agent before this field.
 	Backup *BackupState `json:"backup,omitempty"`
+
+	// RestartReadOnly: on a server pinned master, with no promote lock and no
+	// start lock, and both flags off now, MySQL would start read-only at its
+	// next restart. Sent only when true; an agent before this field never sends it.
+	RestartReadOnly bool `json:"restart_read_only,omitempty"`
 }
 
 // BackupState is what the agent read of the backup folder: the age and

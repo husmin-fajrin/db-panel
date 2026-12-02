@@ -21,3 +21,18 @@ func TestSnapshotStaysComparable(t *testing.T) {
 		t.Fatal("snapshots differing in ClockUnixMS compare equal")
 	}
 }
+
+// TestHealthSnapshotStillComparable: with RestartReadOnly (K29) the
+// snapshot still compares with ==; two snapshots of the same values are
+// equal, and the field tells two otherwise equal ones apart.
+func TestHealthSnapshotStillComparable(t *testing.T) {
+	a := proto.HealthSnapshot{MySQLOK: true, RolePin: "master", RestartReadOnly: true}
+	b := proto.HealthSnapshot{MySQLOK: true, RolePin: "master", RestartReadOnly: true}
+	if a != b {
+		t.Fatal("two snapshots of the same values are not equal")
+	}
+	b.RestartReadOnly = false
+	if a == b {
+		t.Fatal("snapshots differing in RestartReadOnly compare equal")
+	}
+}

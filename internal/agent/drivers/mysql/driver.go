@@ -70,6 +70,9 @@ type Driver struct {
 	monDB    *sql.DB
 	monHost  Host
 	monCreds proto.ConnectParams
+	// optFlags: the option files' read_only and super_read_only as
+	// Snapshot last read them (restart_readonly.go).
+	optFlags optionFlagsCache
 
 	pins *Pins // nil without PinDir; set by Register
 
