@@ -19,8 +19,10 @@ import (
 
 // agentPromoteJobBound is the sum of the bounds of every step of the
 // agent's mysql.promote job, from the request being read to its end; its
-// comment lists each part with file and line (internal/agent/...). The
-// job's own context has no deadline (jobs/runner.go:178, WithCancel), so
+// comment lists each part with file and line (internal/agent/...) in
+// agent 0.2.0 (main 8caee75): bound B is used only for a job sent to an
+// agent from before the "permintaan promote" field (spec 5.2). The
+// job's own context has no deadline (jobs/runner.go:179, WithCancel), so
 // this sum is its bound. A statement is bounded by the admin connection's
 // read timeout (K18); a new connection by its dial timeout plus one
 // statement for its handshake.
@@ -45,25 +47,25 @@ import (
 // :bound-parts
 //
 // The steps and what bounds them:
-//   - the handler, request read to job start (promote.go:78-148): every
+//   - the handler, request read to job start (promote.go:75-168): every
 //     ctx-aware part under requestTimeout; the promoteMu wait of
-//     releaseForPromote (startlock_guard.go:506) is not ctx-aware, its
+//     releaseForPromote (startlock_guard.go:507) is not ctx-aware, its
 //     holders are other requests read before it whose context ends by
 //     then, plus their ctx-free tails: 2 × requestTimeout;
-//   - openAdmin and the read_only read (promote.go:225,232): 1 dial, 2
-//     statements; currentStatus (promote.go:328): 1;
-//   - the old master's check (promote.go:385-436): emergency 3 probes 10 s
+//   - openAdmin and the read_only read (promote.go:222,229): 1 dial, 2
+//     statements; currentStatus (promote.go:322): 1;
+//   - the old master's check (promote.go:387-435): emergency 3 probes 10 s
 //     apart, 5 s each (35 s) then 1 statement; planned one 5 s read then 1
 //     statement: 35 s + 1 statement;
-//   - the relay log (promote.go:493-615): 4 statements, 1 dial and its
+//   - the relay log (promote.go:492-613): 4 statements, 1 dial and its
 //     handshake, and the loop: it ends at the first check past
 //     relayWaitSec; the last iteration that passes the check can run 2
 //     more statements, the next one 2 before it ends, with two ticks of
 //     relayLogEvery: 600 s + 10 s + 1 dial + 9 statements;
-//   - the re-check (promote.go:357-363,463-480): 5 s + 1 statement;
-//   - STOP REPLICA and the two SET PERSIST (promote.go:368-380): 3
+//   - the re-check (promote.go:355,465-483): 5 s + 1 statement;
+//   - STOP REPLICA and the two SET PERSIST (promote.go:367-378): 3
 //     statements, a failure's START REPLICA within restoreTimeout;
-//   - finishPromote (promote.go:633-698, users.go:281-360, lift.go): 21
+//   - finishPromote (promote.go:632-671, users.go:281-366, lift.go): 21
 //     statements and 4 dials; the replUserMu wait (a createReplUser
 //     request: requestTimeout + restoreTimeout); the lift gate's mutex
 //     (another opener's begin or end: 2 statements + liftLockWait +
@@ -74,7 +76,7 @@ import (
 // adminDialTimeout (30 s), 2 × requestTimeout (20 min) for the handler
 // and 1 × requestTimeout (10 min) for replUserMu, peers 35 s + 5 s,
 // relay 600 s + 2 × 5 s, 4 × restoreTimeout, 2 × liftLockWait:
-// 443 min 40 s. The marker file (promote.go:365) and the pin files are
+// 443 min 40 s. The marker file (promote.go:364) and the pin files are
 // local writes without a timer.
 const agentPromoteJobBound time.Duration = 40*10*time.Minute + 6*5*time.Second +
 	2*10*time.Minute + 10*time.Minute +
