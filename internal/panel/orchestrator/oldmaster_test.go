@@ -190,7 +190,10 @@ func TestSalvageOldAgentIsErrAgentOutdated(t *testing.T) {
 // The job log lines after a failed or canceled rebuild of an old master
 // (spec 5.11 T21, T21b), for the rig's old master db-master.
 const (
-	t21  = `Persetujuan root di server db-master untuk bangun ulang ini sudah diakhiri. Untuk mengulang: tekan "Ulangi dari tahap ini", lalu jalankan di server itu perintah approve dengan kode yang ditampilkan.`
+	t21 = `Persetujuan root di server db-master untuk bangun ulang ini sudah diakhiri. Untuk mengulang: tekan "Ulangi dari tahap ini", lalu jalankan di server itu perintah approve dengan kode yang ditampilkan.`
+	// p14 replaces T21 on the cancel path (ruling R47): a canceled job has
+	// no "Ulangi dari tahap ini".
+	p14  = `Persetujuan root di server db-master untuk bangun ulang ini sudah diakhiri. Untuk mengulang: buka form "Bangun ulang sebagai replika" pada master lama itu, klik "Periksa lagi", lalu jalankan di server itu perintah approve dengan kode yang ditampilkan.`
 	t21b = `Persetujuan root di server db-master mungkin masih berlaku sampai 24 jam sejak disetujui. Bila bangun ulang tidak dilanjutkan, akhiri di server itu: sudo dbpanel agent approve batal`
 )
 
@@ -275,7 +278,7 @@ func TestRebuildFailureEndsApproval(t *testing.T) {
 // master asks its agent to end root's approval after the panel's own
 // clean-up (job.cancel during the copy; stopReplica and resetReplica
 // after the connect step), before the job is marked canceled, and logs
-// T21.
+// P14 (a canceled job has no "Ulangi dari tahap ini", ruling R47).
 func TestRebuildCancelEndsApproval(t *testing.T) {
 	t.Run("copy", func(t *testing.T) {
 		g := rebuildRig(t)
@@ -296,8 +299,8 @@ func TestRebuildCancelEndsApproval(t *testing.T) {
 		if got, _ := seen.status.Load().(string); got == "" || got == store.JobCanceled {
 			t.Errorf("job status when the approval was ended = %q, want it not yet canceled", got)
 		}
-		if log := e.jobLog(id); !strings.Contains(log, t21+"\n") {
-			t.Errorf("job log does not hold T21:\n%s", log)
+		if log := e.jobLog(id); !strings.Contains(log, p14+"\n") || strings.Contains(log, t21) {
+			t.Errorf("job log does not hold P14 alone:\n%s", log)
 		}
 	})
 	t.Run("connect", func(t *testing.T) {
@@ -327,8 +330,8 @@ func TestRebuildCancelEndsApproval(t *testing.T) {
 		if got, _ := seen.status.Load().(string); got == "" || got == store.JobCanceled {
 			t.Errorf("job status when the approval was ended = %q, want it not yet canceled", got)
 		}
-		if log := e.jobLog(id); !strings.Contains(log, t21+"\n") {
-			t.Errorf("job log does not hold T21:\n%s", log)
+		if log := e.jobLog(id); !strings.Contains(log, p14+"\n") || strings.Contains(log, t21) {
+			t.Errorf("job log does not hold P14 alone:\n%s", log)
 		}
 	})
 }
@@ -369,8 +372,46 @@ func TestEndApprovalTexts(t *testing.T) {
 			if c.want == t21b {
 				other = t21
 			}
-			if !strings.Contains(log, c.want+"\n") || strings.Contains(log, other) {
+			if !strings.Contains(log, c.want+"\n") || strings.Contains(log, other) || strings.Contains(log, p14) {
 				t.Errorf("job log:\n%s\nwant the line %q only", log, c.want)
+			}
+			if ids := e.alerts.needsUpgrade(); len(ids) != 0 {
+				t.Errorf("AgentNeedsUpgrade(%v) after mysql.endRebuildApproval, want none", ids)
+			}
+		})
+	}
+	// The cancel path: P14 when ended (ruling R47), T21b otherwise.
+	for _, c := range []struct {
+		name   string
+		script func(fa *fakeAgent)
+		want   string
+	}{
+		{"canceled, ended", func(*fakeAgent) {}, p14},
+		{"canceled, unknown command", func(fa *fakeAgent) { fa.oldAgent("mysql.endRebuildApproval") }, t21b},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := rebuildRig(t)
+			e := g.e
+			g.m.blockingJob("mysql.cloneFrom")
+			c.script(g.m)
+			id, err := g.startRebuild()
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.waitFor("the copy job", func() bool { return g.m.startedJobs() > 0 })
+			if err := e.r.Cancel(id); err != nil {
+				t.Fatal(err)
+			}
+			e.waitJob(id, store.JobCanceled)
+			e.waitIdle(id)
+			log := e.jobLog(id)
+			for _, other := range []string{t21, p14, t21b} {
+				if other != c.want && strings.Contains(log, other) {
+					t.Errorf("job log holds %q:\n%s", other, log)
+				}
+			}
+			if !strings.Contains(log, c.want+"\n") {
+				t.Errorf("job log:\n%s\nwant the line %q", log, c.want)
 			}
 			if ids := e.alerts.needsUpgrade(); len(ids) != 0 {
 				t.Errorf("AgentNeedsUpgrade(%v) after mysql.endRebuildApproval, want none", ids)

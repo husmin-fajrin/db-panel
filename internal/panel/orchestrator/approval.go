@@ -302,8 +302,12 @@ func InvalidReason(res proto.RebuildApprovalResult) string {
 // The job log lines after a failed or canceled rebuild of an old master
 // (spec 5.11 T21, T21b): %s is the old master's name.
 const (
-	approvalEndedText   = `Persetujuan root di server %s untuk bangun ulang ini sudah diakhiri. Untuk mengulang: tekan "Ulangi dari tahap ini", lalu jalankan di server itu perintah approve dengan kode yang ditampilkan.`
-	approvalMayLastText = `Persetujuan root di server %s mungkin masih berlaku sampai 24 jam sejak disetujui. Bila bangun ulang tidak dilanjutkan, akhiri di server itu: sudo dbpanel agent approve batal`
+	approvalEndedText = `Persetujuan root di server %s untuk bangun ulang ini sudah diakhiri. Untuk mengulang: tekan "Ulangi dari tahap ini", lalu jalankan di server itu perintah approve dengan kode yang ditampilkan.`
+	// approvalEndedCancelText (P14, not in the spec; ruling R47) is T21 for
+	// a canceled job, which has no "Ulangi dari tahap ini": the rebuild
+	// form of the old-master box shows the new code.
+	approvalEndedCancelText = `Persetujuan root di server %s untuk bangun ulang ini sudah diakhiri. Untuk mengulang: buka form "Bangun ulang sebagai replika" pada master lama itu, klik "Periksa lagi", lalu jalankan di server itu perintah approve dengan kode yang ditampilkan.`
+	approvalMayLastText     = `Persetujuan root di server %s mungkin masih berlaku sampai 24 jam sejak disetujui. Bila bangun ulang tidak dilanjutkan, akhiri di server itu: sudo dbpanel agent approve batal`
 )
 
 // endRebuildApproval asks serverID's agent to end root's approval of its
@@ -326,16 +330,20 @@ func (r *Runner) endRebuildApproval(ctx context.Context, serverID int64) (ended 
 // endApprovalAfter ends root's approval on the old master of a rebuild
 // that failed or was canceled (st is the job's state), after the panel's
 // own clean-up and before the job is marked ended, so no Retry or new
-// rebuild starts under it; the job log says which (T21 or T21b). Any
-// other job, and a rebuild whose agent already ended the quarantine, is
-// left alone.
-func (jr *jobRun) endApprovalAfter(ctx context.Context, st jobState) {
+// rebuild starts under it; the job log says which (T21, or P14 when
+// canceled; T21b). Any other job, and a rebuild whose agent already ended
+// the quarantine, is left alone.
+func (jr *jobRun) endApprovalAfter(ctx context.Context, st jobState, canceled bool) {
 	if jr.job.Kind != KindCreateReplica || !st.RebuildOldMaster || st.QuarantineEnded {
 		return
 	}
 	name := jr.serverName(jr.job.ServerID)
 	if jr.r.endRebuildApproval(ctx, jr.job.ServerID) {
-		jr.logf("info", approvalEndedText, name)
+		text := approvalEndedText
+		if canceled {
+			text = approvalEndedCancelText
+		}
+		jr.logf("info", text, name)
 		return
 	}
 	jr.logf("warn", approvalMayLastText, name)
