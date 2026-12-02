@@ -44,3 +44,11 @@ RECOVERY NOTE (2026-12-02): the list kept for Tasks 1-18b was lost with the work
 - Outside the diff: `selfQuarantine(ctx, writable, "")` (promote_lock.go:629/881) passes no recorded address, so the quarantined server reads its new source by name.
 - R45 item 3 (decided, not built): no GTID comparison for listed replicas in the guard.
 - R45 item 1 (part B design item + risk inventory): the guard cannot see a promote in flight on the candidate; two-sided intent protocol proposed.
+
+## From Task 21 review
+- Minor-1, WEIGH FIRST: `FollowsOrLocked` (startlock_guard.go) reuses `replicaStatus`, which also reads `performance_schema.replication_applier_filters`; with performance_schema OFF a server that has a replication channel gets no question on unassigned→master (check whether R46(b) now turns that error into a question).
+- Minor-2: "(nama host tidak diketahui)" has no P id and its path is untested.
+- Minor-3: on unassigned→master `cliMySQLHost` can create the key file (`secrets.LoadOrCreate`) before the question.
+- Minor-4: no test for a hung MySQL cut off by the 5 s bound, for pins becoming unreadable during the question, for the host-name fallback.
+- Not verified: whether go-sql-driver honours the context during the socket dial and handshake.
+- Task 21 re-review: Minor-A a plain new master whose root socket login is refused now sees C5 — Task 24's README must not promise that a fresh master never asks. Minor-B: untested edges of the 5 s limit.
