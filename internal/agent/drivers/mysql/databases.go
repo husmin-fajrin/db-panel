@@ -31,6 +31,10 @@ func (d *Driver) registerDatabases(reg *commands.Registry) {
 			d.log(fmt.Sprintf(format, args...), "level", level)
 		}, d.liftGate())
 		if err != nil {
+			// A drop that failed on MySQL ends root's approval of the
+			// rebuild (R-203); a refusal before it (parameters, pins,
+			// no MySQL host) changed nothing and ends nothing.
+			d.endApprovalAfterFailure("mysql.dropDatabases")
 			return nil, err
 		}
 		d.log("mysql databases dropped", "dropped", res.Dropped)

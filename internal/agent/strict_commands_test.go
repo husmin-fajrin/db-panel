@@ -37,6 +37,11 @@ func TestEveryRegisteredCommandClassified(t *testing.T) {
 		}
 	}
 
+	// Ending root's approval only takes a permission away (R-203).
+	if got := classes["mysql.endRebuildApproval"]; got != "allowed" {
+		t.Errorf("mysql.endRebuildApproval is %q, want allowed", got)
+	}
+
 	p, err := mysql.LoadPins(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

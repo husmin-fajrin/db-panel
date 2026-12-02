@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -630,5 +633,303 @@ func TestEnteringQuarantineClearsStaleApproval(t *testing.T) {
 	}
 	if role, src := pinFile(t, bdir, mysql.RoleFile), pinFile(t, bdir, mysql.SourceFile); role != "master" || src != "" {
 		t.Errorf("pins after a refused quarantine = %q, %q; want master and no source", role, src)
+	}
+}
+
+// copyRig is a quarantined server (source strictSource) whose agent runs
+// the rebuild's copy as a fake job (mysql.FakeCopyAgent), approved by
+// root with a request on file too.
+type copyRig struct {
+	t      *testing.T
+	dir    string
+	reg    *commands.Registry
+	d      *mysql.Driver
+	events *jobEvents
+}
+
+func newCopyRig(t *testing.T, h mysql.Host, copy func(j *jobs.Job) (proto.SnapshotResult, error)) *copyRig {
+	t.Helper()
+	dir := pinDir(t, "quarantined", strictSource)
+	ev := &jobEvents{done: make(chan proto.JobDone, 4)}
+	runner := jobs.NewRunner(ev, slog.New(slog.DiscardHandler))
+	reg := commands.NewRegistry()
+	runner.Register(reg)
+	d, err := mysql.FakeCopyAgent(reg, dir, h, runner, copy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &copyRig{t: t, dir: dir, reg: reg, d: d, events: ev}
+	r.approve()
+	return r
+}
+
+// approve writes root's approval and a request, as a request answered by
+// approve and a later refusal's leave them.
+func (r *copyRig) approve() {
+	r.t.Helper()
+	approveRebuild(r.t, r.dir, strictSource)
+	if _, err := mustPins(r.t, r.dir).EnsureRebuildRequest(time.Now()); err != nil {
+		r.t.Fatal(err)
+	}
+	r.wantApproval("approved", true)
+}
+
+func (r *copyRig) dispatch(cmd string, params any) proto.Response {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(r.t, params)})
+}
+
+// start starts cmd's copy job and returns its id.
+func (r *copyRig) start(cmd string) string {
+	r.t.Helper()
+	return decode[proto.StartedJob](r.t, r.dispatch(cmd, validSnapshot)).JobID
+}
+
+func (r *copyRig) wait() proto.JobDone {
+	r.t.Helper()
+	select {
+	case d := <-r.events.done:
+		return d
+	case <-time.After(time.Minute):
+		r.t.Fatal("copy job did not finish")
+	}
+	return proto.JobDone{}
+}
+
+// wantApproval fails unless the approval and the request files are both
+// there (want) or both gone.
+func (r *copyRig) wantApproval(what string, want bool) {
+	r.t.Helper()
+	for _, name := range []string{mysql.RebuildApprovalFile, mysql.RebuildRequestFile} {
+		_, err := os.Stat(filepath.Join(r.dir, name))
+		switch {
+		case want && err != nil:
+			r.t.Errorf("%s: %s = %v, want it there", what, name, err)
+		case !want && !errors.Is(err, os.ErrNotExist):
+			r.t.Errorf("%s: %s = %v, want it gone", what, name, err)
+		}
+	}
+}
+
+// TestApprovalEndsWhenCopyFailsOrIsCancelled (R-203): a copy job of a
+// quarantined server that fails, panics or is canceled ends root's
+// approval and its request before the job is reported done; the next
+// protected command asks for a new approval.
+func TestApprovalEndsWhenCopyFailsOrIsCancelled(t *testing.T) {
+	failing := func(*jobs.Job) (proto.SnapshotResult, error) {
+		return proto.SnapshotResult{}, errors.New("salinan gagal di tengah jalan")
+	}
+	for _, c := range []struct {
+		name, cmd string
+		copy      func(*jobs.Job) (proto.SnapshotResult, error)
+		cancel    bool
+	}{
+		{"dump fails", "mysql.dumpFrom", failing, false},
+		{"clone fails", "mysql.cloneFrom", failing, false},
+		{"dump panics", "mysql.dumpFrom", func(*jobs.Job) (proto.SnapshotResult, error) { panic("rusak") }, false},
+		{"dump canceled", "mysql.dumpFrom", blockingCopy, true},
+		{"clone canceled", "mysql.cloneFrom", blockingCopy, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newCopyRig(t, nil, c.copy)
+			id := r.start(c.cmd)
+			if c.cancel {
+				if resp := r.dispatch("job.cancel", proto.JobIDParams{JobID: id}); !resp.OK {
+					t.Fatalf("job.cancel = %+v", resp.Error)
+				}
+			}
+			if d := r.wait(); d.OK {
+				t.Fatalf("copy = %+v, want it failed", d)
+			}
+			r.wantApproval("after the copy", false)
+			resp := r.dispatch("mysql.configureReplication", validSource)
+			if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeNeedsLocalApproval {
+				t.Errorf("protected command after the copy = %+v, want needs_local_approval", resp)
+			}
+		})
+	}
+}
+
+// blockingCopy runs until its job is canceled.
+func blockingCopy(j *jobs.Job) (proto.SnapshotResult, error) {
+	<-j.Context().Done()
+	return proto.SnapshotResult{}, j.Context().Err()
+}
+
+// TestApprovalEndsWhenDropDatabasesFails (R-203): a drop of a quarantined
+// server's databases that fails ends root's approval and its request.
+func TestApprovalEndsWhenDropDatabasesFails(t *testing.T) {
+	r := newCopyRig(t, nil, blockingCopy)
+	resp := r.dispatch("mysql.dropDatabases", proto.DropDatabasesParams{Databases: []string{"toko"}})
+	if resp.OK || resp.Error == nil || resp.Error.Code == proto.CodeNeedsLocalApproval {
+		t.Fatalf("dropDatabases without MySQL = %+v, want it failed past strict mode", resp)
+	}
+	r.wantApproval("after the failed drop", false)
+}
+
+// TestApprovalKeptWhenCopySucceeds: a copy that succeeds keeps the
+// approval for the rest of its rebuild (configure, connect, settle).
+func TestApprovalKeptWhenCopySucceeds(t *testing.T) {
+	for _, cmd := range []string{"mysql.dumpFrom", "mysql.cloneFrom"} {
+		r := newCopyRig(t, nil, func(*jobs.Job) (proto.SnapshotResult, error) {
+			return proto.SnapshotResult{Bytes: 10}, nil
+		})
+		r.start(cmd)
+		if d := r.wait(); !d.OK {
+			t.Fatalf("%s = %+v, want it done", cmd, d)
+		}
+		r.wantApproval(cmd+" done", true)
+	}
+}
+
+// TestSettleStillClearsApproval: after a failed copy root approves again,
+// the next copy succeeds and the settle that ends the quarantine removes
+// the approval and the request, as before (MySQL needed for the settle's
+// read of the flags).
+func TestSettleStillClearsApproval(t *testing.T) {
+	fail := true
+	r := newCopyRig(t, readOnlyHost(t), func(*jobs.Job) (proto.SnapshotResult, error) {
+		if fail {
+			return proto.SnapshotResult{}, errors.New("salinan gagal")
+		}
+		return proto.SnapshotResult{Bytes: 10}, nil
+	})
+	r.start("mysql.dumpFrom")
+	if d := r.wait(); d.OK {
+		t.Fatal("first copy succeeded")
+	}
+	r.wantApproval("after the failed copy", false)
+	r.approve()
+	fail = false
+	r.start("mysql.dumpFrom")
+	if d := r.wait(); !d.OK {
+		t.Fatalf("second copy = %+v", d)
+	}
+	r.wantApproval("after the second copy", true)
+	if !r.d.MarkRebuildLoaded("10.0.0.1", 3306) {
+		t.Fatal("no load mark toward the pinned source")
+	}
+	if err := r.d.SettleRebuilt("10.0.0.1", 3306); err != nil {
+		t.Fatal(err)
+	}
+	if got := pinFile(t, r.dir, mysql.RoleFile); got != "replica" {
+		t.Errorf("role pin = %q, want replica", got)
+	}
+	r.wantApproval("after the settle", false)
+}
+
+// TestEndRebuildApprovalOnlyEnds (K31): mysql.endRebuildApproval is
+// allowed without an approval on a quarantined server and only ends one:
+// without an approval it answers ended and writes nothing (no request
+// either); with one it removes the approval and the request; parameters
+// are ignored.
+func TestEndRebuildApprovalOnlyEnds(t *testing.T) {
+	if got := mysql.StrictClassNames()["mysql.endRebuildApproval"]; got != "allowed" {
+		t.Fatalf("class of mysql.endRebuildApproval = %q, want allowed", got)
+	}
+	dir := pinDir(t, "quarantined", strictSource)
+	r := newPinRig(t, nil, dir)
+	before, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := decode[proto.EndRebuildApprovalResult](t, r.dispatch("mysql.endRebuildApproval", nil)); !res.Ended {
+		t.Errorf("without an approval = %+v, want ended", res)
+	}
+	after, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Errorf("files without an approval: %v, want %v", after, before)
+	}
+
+	approveRebuild(t, dir, strictSource)
+	if _, err := mustPins(t, dir).EnsureRebuildRequest(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	params := map[string]any{"approve": true, "hours": 48, "code": "123456"}
+	if res := decode[proto.EndRebuildApprovalResult](t, r.dispatch("mysql.endRebuildApproval", params)); !res.Ended {
+		t.Errorf("with an approval = %+v, want ended", res)
+	}
+	for _, name := range []string{mysql.RebuildApprovalFile, mysql.RebuildRequestFile} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s after mysql.endRebuildApproval: %v, want gone", name, err)
+		}
+	}
+	if got := pinFile(t, dir, mysql.RoleFile); got != "quarantined" {
+		t.Errorf("role pin = %q, want quarantined", got)
+	}
+	if got := pinFile(t, dir, mysql.SourceFile); got != strictSource {
+		t.Errorf("source pin = %q, want %s", got, strictSource)
+	}
+}
+
+// TestEndRebuildApprovalOutsideQuarantine: on a server that is not
+// quarantined mysql.endRebuildApproval answers ended and changes nothing.
+func TestEndRebuildApprovalOutsideQuarantine(t *testing.T) {
+	for _, role := range []string{"master", "replica", ""} {
+		source := strictSource
+		if role != "replica" {
+			source = ""
+		}
+		dir := pinDir(t, role, source)
+		if err := mustPins(t, dir).WriteRebuildApproval(mysql.NewRebuildApproval(strictSource, "10.0.0.1", time.Now())); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, mysql.RebuildRequestFile), []byte(`{"code":"123456"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		snapshot := func() map[string]string {
+			out := map[string]string{}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				out[e.Name()] = string(b)
+			}
+			return out
+		}
+		before := snapshot()
+		r := newPinRig(t, nil, dir)
+		if res := decode[proto.EndRebuildApprovalResult](t, r.dispatch("mysql.endRebuildApproval", nil)); !res.Ended {
+			t.Errorf("role %q = %+v, want ended", role, res)
+		}
+		if after := snapshot(); !maps.Equal(after, before) {
+			t.Errorf("role %q: files changed:\n got %v\nwant %v", role, after, before)
+		}
+	}
+}
+
+// TestCleanupAfterFailedCopyNotRefused (R-203, the check of spec section
+// 6): after a failed or canceled copy the panel sends the old master only
+// commands strict mode allows (job.cancel, mysql.stopReplica, then
+// mysql.endRebuildApproval; mysql.resetReplica only on a cancel after the
+// connect step, which runs only after a copy that succeeded, and
+// mysql.dropUser to the new master): each is answered without
+// needs_local_approval once the agent has ended the approval.
+func TestCleanupAfterFailedCopyNotRefused(t *testing.T) {
+	r := newCopyRig(t, nil, blockingCopy)
+	id := r.start("mysql.dumpFrom")
+	for _, c := range []pinCase{
+		{"job.cancel", proto.JobIDParams{JobID: id}},
+		{"mysql.stopReplica", nil},
+		{"mysql.endRebuildApproval", nil},
+	} {
+		if c.cmd == "mysql.stopReplica" {
+			r.wait()
+			r.wantApproval("after the canceled copy", false)
+		}
+		resp := r.dispatch(c.cmd, c.params)
+		if !resp.OK && resp.Error != nil && resp.Error.Code == proto.CodeNeedsLocalApproval {
+			t.Errorf("%s after the failed copy = %+v, want it answered", c.cmd, resp.Error)
+		}
 	}
 }

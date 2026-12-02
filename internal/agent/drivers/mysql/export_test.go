@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -13,7 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/config"
+	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"github.com/husmin-fajrin/db-panel/internal/agent/probe"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -851,6 +854,41 @@ type FlagValues = flagValues
 var RestartReadOnly = restartReadOnly
 
 var OptionFlagValue = optionFlagValue
+
+// FakeCopyAgent registers on reg what Register does for strict mode and a
+// rebuild's copy (the gate, mysql.dumpFrom and mysql.cloneFrom, mysql.dropDatabases,
+// mysql.stopReplica, mysql.rebuildApproval and mysql.endRebuildApproval)
+// for a driver over the pins in pinDir whose copy jobs run copy in place
+// of the real one, on runner. A nil h is a stand-in without MySQL.
+func FakeCopyAgent(reg *commands.Registry, pinDir string, h Host, runner *jobs.Runner,
+	copy func(j *jobs.Job) (proto.SnapshotResult, error)) (*Driver, error) {
+	p, err := LoadPins(pinDir)
+	if err != nil {
+		return nil, err
+	}
+	if h == nil {
+		h = stubHost{}
+	}
+	d := &Driver{pins: p, Host: h, Jobs: runner}
+	reg.SetGate(d.strictGate)
+	fake := func(j *jobs.Job, _ Host, _ proto.SnapshotParams, _ *loadMark) (proto.SnapshotResult, error) {
+		return copy(j)
+	}
+	d.registerSnapshotJob(reg, "mysql.cloneFrom", methodClone, fake)
+	d.registerSnapshotJob(reg, "mysql.dumpFrom", methodDump, fake)
+	d.registerDatabases(reg)
+	d.registerReplication(reg)
+	d.registerRebuildApproval(reg)
+	return d, nil
+}
+
+// stubHost is a Host without MySQL: Open fails; its other methods are
+// never called (a nil Host inside).
+type stubHost struct{ Host }
+
+func (stubHost) Open(context.Context) (*sql.DB, error) {
+	return nil, errors.New("MySQL uji tidak tersambung")
+}
 
 // EffectiveFlags are the read-only flags each --print-defaults run of
 // readEffectiveOptions reads for h.

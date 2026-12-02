@@ -57,6 +57,9 @@ var strictCommands = map[string]strictClass{
 	"mysql.quarantine":      strictAllowed,
 	"mysql.recordReplicas":  strictAllowed,
 	"mysql.rebuildApproval": strictAllowed,
+	// Only ends root's approval and its request (R-203, K31): it takes
+	// a permission away and can give none.
+	"mysql.endRebuildApproval": strictAllowed,
 	// {on:true} only tightens; {on:false} is refused by the role table.
 	"mysql.setReadOnly": strictAllowed,
 	// Stopping the applier protects the data from a DROP through
@@ -190,6 +193,69 @@ func (d *Driver) registerRebuildApproval(reg *commands.Registry) {
 	reg.Register("mysql.rebuildApproval", func(ctx context.Context, _ json.RawMessage) (any, error) {
 		return d.rebuildApprovalState(ctx, d.now())
 	})
+	// No parameters: any the panel sends are ignored.
+	reg.Register("mysql.endRebuildApproval", func(context.Context, json.RawMessage) (any, error) {
+		return d.endRebuildApproval()
+	})
+}
+
+// endRebuildApproval is the answer to mysql.endRebuildApproval, which the
+// panel sends after a rebuild of this old master failed or was canceled
+// (R-203): on a quarantined server root's approval and its request are
+// removed, so the next attempt needs a new approval with a new code.
+// Elsewhere nothing changes (strict mode asks for no approval there).
+// Ended is true also when there was none; pins that cannot be read are a
+// parameter error, as for mysql.rebuildApproval.
+func (d *Driver) endRebuildApproval() (proto.EndRebuildApprovalResult, error) {
+	if d.pins == nil {
+		return proto.EndRebuildApprovalResult{Ended: true}, nil
+	}
+	role, err := d.pins.roleErr()
+	if err != nil {
+		return proto.EndRebuildApprovalResult{}, &commands.ParamError{Msg: fmt.Sprintf(
+			"pin peran/sumber agent tidak bisa dipakai, perintah mysql.endRebuildApproval ditolak: %v", err)}
+	}
+	if role != roleQuarantined {
+		return proto.EndRebuildApprovalResult{Ended: true}, nil
+	}
+	if err := d.clearRebuild(); err != nil {
+		return proto.EndRebuildApprovalResult{}, fmt.Errorf("persetujuan bangun ulang tidak bisa diakhiri: %w", err)
+	}
+	d.log("rebuild approval ended at the panel's request")
+	return proto.EndRebuildApprovalResult{Ended: true}, nil
+}
+
+// endApprovalAfterFailure ends root's approval and its request when cmd,
+// part of a rebuild of this quarantined server (a copy job, or a drop of
+// databases), failed or was canceled (R-203): the approval lives for one
+// attempt, whatever the panel sends afterwards. Nothing changes on a
+// server that is not quarantined, or whose pins cannot be read (strict
+// mode then refuses every protected command anyway). A failure to remove
+// the files is logged: the job or the command fails either way.
+func (d *Driver) endApprovalAfterFailure(cmd string) {
+	if d.pins == nil {
+		return
+	}
+	if role, err := d.pins.roleErr(); err != nil || role != roleQuarantined {
+		return
+	}
+	if err := d.clearRebuild(); err != nil {
+		if d.Logger != nil {
+			d.Logger.Error("rebuild approval not ended after a failed attempt", "cmd", cmd, "err", err)
+		}
+		return
+	}
+	if d.Logger != nil {
+		d.Logger.Warn("rebuild approval ended: the attempt it was given for failed", "cmd", cmd)
+	}
+}
+
+// clearRebuild is Pins.ClearRebuild under approvalMu, so no refusal of
+// this process writes a request in the middle of it.
+func (d *Driver) clearRebuild() error {
+	d.approvalMu.Lock()
+	defer d.approvalMu.Unlock()
+	return d.pins.ClearRebuild()
 }
 
 // rebuildApprovalState is the answer to mysql.rebuildApproval at now: a

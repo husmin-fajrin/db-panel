@@ -816,3 +816,11 @@ type RebuildApprovalResult struct {
 	// words the reason from it and never shows Invalid.
 	InvalidCode string `json:"invalid_code,omitempty"`
 }
+
+// EndRebuildApprovalResult is the answer to mysql.endRebuildApproval (no
+// parameters), which the panel sends after a rebuild of a quarantined old
+// master failed or was canceled: the agent removed root's approval and
+// its request. An agent without the command answers unknown_command.
+type EndRebuildApprovalResult struct {
+	Ended bool `json:"ended"` // true also when there was none
+}

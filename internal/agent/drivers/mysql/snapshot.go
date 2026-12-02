@@ -68,6 +68,15 @@ func (d *Driver) registerSnapshotJob(reg *commands.Registry, cmd, method string,
 		}
 		source := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
 		id, err := d.Jobs.Start(cmd, func(j *jobs.Job) (any, error) {
+			// A copy that does not succeed (failed, canceled or panicked)
+			// ends root's approval of the rebuild before the job is
+			// reported done (R-203).
+			succeeded := false
+			defer func() {
+				if !succeeded {
+					d.endApprovalAfterFailure(cmd)
+				}
+			}()
 			// A rebuild of a quarantined server from its pinned source
 			// marks its load, so the quarantine guard does not lock the
 			// server again under it; the mark ends with the job at the
@@ -99,6 +108,7 @@ func (d *Driver) registerSnapshotJob(reg *commands.Registry, cmd, method string,
 					return nil, fmt.Errorf("data sudah disalin dari %s, tetapi pin sumber gagal: %w", source, err)
 				}
 			}
+			succeeded = true
 			return res, nil
 		})
 		if err != nil {
