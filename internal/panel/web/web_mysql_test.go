@@ -1,6 +1,8 @@
 package web_test
 
 import (
+	"encoding/json"
+	"html/template"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -349,4 +351,76 @@ func TestReconnectMySQLNeedsConfirmOnlyWithStoredAccount(t *testing.T) {
 	rec = e.do("POST", "/servers/3/mysql/connect", form, c)
 	wantCode(t, rec, http.StatusSeeOther)
 	wantCalls(t, f, "connect 1", "connect 3")
+}
+
+// T20 and T20b (spec 5.11), copied from the spec.
+const (
+	msgRestartReadOnlyT20 = `MySQL di master ini akan menjadi baca-saja sesudah restart berikutnya, karena pengaturan baca-saja lama masih tersimpan. ` +
+		`Sekarang aplikasi tetap bisa menulis. Tekan "Perbaiki pengaturan tersimpan": tidak ada restart dan tidak ada gangguan.`
+	msgStoredRepairedT20b = "Pengaturan tersimpan di master %s sudah dibetulkan; master tetap bisa ditulis sesudah restart."
+)
+
+// repairForm is the "Perbaiki pengaturan tersimpan" dialog's form on a
+// master page body ("" when there is none).
+func repairForm(body string) string {
+	if !strings.Contains(body, `<dialog id="modal-repair"`) {
+		return ""
+	}
+	return between(body, `<dialog id="modal-repair"`, "</dialog>")
+}
+
+// TestMasterPageShowsRestartWarning (spec 5.4 item 4, K30): T20 and the
+// "Perbaiki pengaturan tersimpan" button show on the master page while
+// the agent reports restart_read_only and the master is not "Terkunci";
+// the button is the "Buka kunci master" action (same route, heavy
+// unlock_master token, typed name) with repair=1.
+func TestMasterPageShowsRestartWarning(t *testing.T) {
+	e, _, mon := controlEnv(t)
+	c := e.cookie()
+	t20 := template.HTMLEscapeString(msgRestartReadOnlyT20)
+
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusHealthy},
+		Snap: &proto.HealthSnapshot{MySQLOK: true, RolePin: "master", RestartReadOnly: true}})
+	rec := e.do("GET", "/masters/1", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, t20, `data-open-modal="modal-repair"`, "Perbaiki pengaturan tersimpan")
+	form := repairForm(rec.Body.String())
+	for _, want := range []string{`action="/masters/1/unlock"`, `name="repair" value="1"`, `data-confirm-action="unlock_master"`,
+		`data-confirm-danger="1"`, `data-confirm-kind="master"`, `data-confirm-id="1"`, `data-confirm-name="db-master"`} {
+		if !strings.Contains(form, want) {
+			t.Errorf("repair dialog lacks %s:\n%s", want, form)
+		}
+	}
+	if n := strings.Count(rec.Body.String(), t20); n != 1 {
+		t.Errorf("T20 shown %d times, want once", n)
+	}
+	// Not locked: no "Buka kunci master".
+	wantNoBody(t, rec, `data-open-modal="modal-unlock"`)
+
+	// "Terkunci" (read-only now): Buka kunci master and its texts, no T20.
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusLocked},
+		Snap: &proto.HealthSnapshot{MySQLOK: true, RolePin: "master", RestartReadOnly: true}})
+	rec = e.do("GET", "/masters/1", nil, c)
+	wantBody(t, rec, `data-open-modal="modal-unlock"`)
+	wantNoBody(t, rec, t20, "modal-repair", "Perbaiki pengaturan tersimpan")
+
+	// The field false: nothing.
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusHealthy},
+		Snap: &proto.HealthSnapshot{MySQLOK: true, RolePin: "master"}})
+	wantNoBody(t, e.do("GET", "/masters/1", nil, c), t20, "modal-repair", "Perbaiki pengaturan tersimpan")
+}
+
+// TestNoRestartWarningFromOldAgent: a report without restart_read_only
+// (an agent before the field) means not known: no warning, no button.
+func TestNoRestartWarningFromOldAgent(t *testing.T) {
+	e, _, mon := controlEnv(t)
+	var snap proto.HealthSnapshot
+	old := `{"mysql_ok":true,"version":"8.0.46","read_only":false,"super_read_only":false,"agent_version":"0.2.0","role_pin":"master"}`
+	if err := json.Unmarshal([]byte(old), &snap); err != nil {
+		t.Fatal(err)
+	}
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusHealthy}, Snap: &snap})
+	rec := e.do("GET", "/masters/1", nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	wantNoBody(t, rec, template.HTMLEscapeString(msgRestartReadOnlyT20), "modal-repair", "Perbaiki pengaturan tersimpan")
 }

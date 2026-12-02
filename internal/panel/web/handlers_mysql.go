@@ -234,6 +234,16 @@ const (
 		"jalankan Promote darurat dari halaman master, yang juga mengkarantina master lama. Replika yang dilepas lalu " +
 		"dibuka dengan tangan menjadi master kedua saat master lama hidup lagi."
 
+	// msgRestartReadOnly is T20 (spec 5.4 item 4): the agent reports
+	// restart_read_only for a master that is not "Terkunci".
+	msgRestartReadOnly = `MySQL di master ini akan menjadi baca-saja sesudah restart berikutnya, karena pengaturan baca-saja lama masih tersimpan. ` +
+		`Sekarang aplikasi tetap bisa menulis. Tekan "Perbaiki pengaturan tersimpan": tidak ada restart dan tidak ada gangguan.`
+	// msgStoredRepaired is T20b, the notice after "Perbaiki pengaturan
+	// tersimpan" (%s: the master's name); noticeStoredRepaired names it
+	// in ?pesan=.
+	msgStoredRepaired    = "Pengaturan tersimpan di master %s sudah dibetulkan; master tetap bisa ditulis sesudah restart."
+	noticeStoredRepaired = "tersimpan-dibetulkan"
+
 	maxMySQLUser     = 32 // MySQL's limit for a user name
 	maxMySQLPassword = 256
 	maxMySQLHost     = 255
@@ -527,10 +537,14 @@ type masterPage struct {
 	// link to the job.
 	SentLockJob  string
 	SentLockText string
-	Controls     serverControls
-	Status       statusView
-	Facts        masterFacts
-	Timeline     timelineView
+	// RestartReadOnly is T20 while the agent reports restart_read_only
+	// and the master is not Locked ("Perbaiki pengaturan tersimpan" is
+	// offered); "" otherwise, and from an agent before that field.
+	RestartReadOnly string
+	Controls        serverControls
+	Status          statusView
+	Facts           masterFacts
+	Timeline        timelineView
 	// NoCert: the master has no MySQL certificate from the panel. The
 	// "Wajibkan pemeriksaan sertifikat TLS" box shows when it has none or a
 	// replica is Unverified (Tighten).
@@ -580,6 +594,9 @@ func (a *app) masterDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	p := masterPage{Page: a.page(r), Server: srv, Online: a.Hub.IsOnline(srv.ID), Topology: topo}
 	p.Notice = notices[r.URL.Query().Get("pesan")]
+	if r.URL.Query().Get("pesan") == noticeStoredRepaired {
+		p.Notice = fmt.Sprintf(msgStoredRepaired, srv.Name)
+	}
 	p.SourceSaved = r.URL.Query().Get("pesan") == "sumber" || r.URL.Query().Get("pesan") == "sumber-sertifikat"
 	a.renderMaster(w, r, http.StatusOK, p)
 }
@@ -668,6 +685,9 @@ func (a *app) renderMaster(w http.ResponseWriter, r *http.Request, status int, p
 	p.Controls = a.controls(srv)
 	v, monitored := a.Monitor.View(srv.ID)
 	p.Locked = monitored && v.Status.Code == monitor.StatusLocked
+	if monitored && !p.Locked && v.Snap != nil && v.Snap.RestartReadOnly {
+		p.RestartReadOnly = msgRestartReadOnly
+	}
 	if p.Locked {
 		if id, sent, err := a.Orchestrator.UnlockLockJob(srv.ID); err != nil {
 			a.Logger.Warn("promote lock job", "master", srv.ID, "err", logErr(err))

@@ -307,10 +307,18 @@ func (a *app) detachReplica(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, serverURL(srv.ID)+"?pesan="+notice, http.StatusSeeOther)
 }
 
+// unlockMaster is "Buka kunci master", and with repair=1 "Perbaiki
+// pengaturan tersimpan" (K30): the same action, token and typed name; the
+// repair only changes the audit detail and the notice (T20b).
 func (a *app) unlockMaster(w http.ResponseWriter, r *http.Request) {
 	srv, topo, ok := a.masterFromPath(w, r)
 	if !ok || !a.requireConfirm(w, r, ActUnlockMaster, auditMaster, srv.ID) {
 		return
+	}
+	repair := r.PostFormValue("repair") == "1"
+	var detail map[string]any
+	if repair {
+		detail = map[string]any{"repair": true}
 	}
 	var err error
 	if !typedName(r, srv) {
@@ -318,7 +326,7 @@ func (a *app) unlockMaster(w http.ResponseWriter, r *http.Request) {
 	} else {
 		err = a.Orchestrator.UnlockMaster(r.Context(), srv.ID)
 	}
-	a.audit(r, "master_unlock", auditMaster, srv.ID, nil, a.outcomeOf(err))
+	a.audit(r, "master_unlock", auditMaster, srv.ID, detail, a.outcomeOf(err))
 	if err != nil {
 		a.Logger.Warn("master unlock refused", "server", srv.ID, "err", logErr(err))
 		p := masterPage{Page: a.page(r), Server: srv, Topology: topo}
@@ -326,8 +334,12 @@ func (a *app) unlockMaster(w http.ResponseWriter, r *http.Request) {
 		a.renderMaster(w, r, http.StatusBadRequest, p)
 		return
 	}
-	a.Logger.Info("master unlocked", "server", srv.ID, "by", auth.UsernameFrom(r.Context()))
-	http.Redirect(w, r, "/masters/"+strconv.FormatInt(srv.ID, 10)+"?pesan=kunci-dibuka", http.StatusSeeOther)
+	a.Logger.Info("master unlocked", "server", srv.ID, "repair", repair, "by", auth.UsernameFrom(r.Context()))
+	notice := "kunci-dibuka"
+	if repair {
+		notice = noticeStoredRepaired
+	}
+	http.Redirect(w, r, "/masters/"+strconv.FormatInt(srv.ID, 10)+"?pesan="+notice, http.StatusSeeOther)
 }
 
 // checkServer asks the server's agent for a fresh health report now.

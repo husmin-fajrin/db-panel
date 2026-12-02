@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/notify"
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
@@ -839,5 +840,94 @@ func TestLightButtonsCarryDialogTexts(t *testing.T) {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lacks %q", want)
 		}
+	}
+}
+
+// lastAudit is the newest audit entry of action.
+func lastAudit(t *testing.T, e *env, action string) store.AuditEntry {
+	t.Helper()
+	entries, err := e.st.ListAudit(0, time.Time{}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, en := range entries {
+		if en.Action == action {
+			return en
+		}
+	}
+	t.Fatalf("no %s audit entry: %+v", action, entries)
+	return store.AuditEntry{}
+}
+
+// TestRepairStoredSettings (K30): "Perbaiki pengaturan tersimpan" posts
+// to /masters/{id}/unlock with repair=1: without the unlock_master token
+// it is refused; with the token and the typed name it is UnlockMaster,
+// audited master_unlock with repair: true, and the page then shows T20b.
+func TestRepairStoredSettings(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	c := e.cookie()
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusHealthy},
+		Snap: &proto.HealthSnapshot{MySQLOK: true, RolePin: "master", RestartReadOnly: true}})
+
+	rec := e.do("POST", "/masters/1/unlock", url.Values{"confirm_name": {"db-master"}, "repair": {"1"}}, c)
+	wantCode(t, rec, http.StatusForbidden)
+	wantCalls(t, f)
+	// Another action's token does not do.
+	rec = e.do("POST", "/masters/1/unlock", withToken(t, e, url.Values{"confirm_name": {"db-master"}, "repair": {"1"}},
+		web.ActTightenTLS, "server", 1), c)
+	wantCode(t, rec, http.StatusForbidden)
+	wantCalls(t, f)
+
+	rec = e.do("POST", "/masters/1/unlock", withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "repair": {"1"}},
+		web.ActUnlockMaster, "master", 1), c)
+	wantCode(t, rec, http.StatusBadRequest)
+	wantBody(t, rec, "Nama server tidak cocok")
+	wantCalls(t, f)
+	if en := lastAudit(t, e, "master_unlock"); en.DetailJSON != `{"repair":true}` || en.Outcome == "ok" {
+		t.Errorf("refused repair audited %+v, want detail {\"repair\":true} and a refusal", en)
+	}
+
+	rec = e.do("POST", "/masters/1/unlock", withToken(t, e, url.Values{"confirm_name": {"db-master"}, "repair": {"1"}},
+		web.ActUnlockMaster, "master", 1), c)
+	wantCode(t, rec, http.StatusSeeOther)
+	wantLocation(t, rec, "/masters/1?pesan=tersimpan-dibetulkan")
+	wantCalls(t, f, "unlock-master 1")
+	if en := lastAudit(t, e, "master_unlock"); en.DetailJSON != `{"repair":true}` || en.Outcome != "ok" {
+		t.Errorf("repair audited %+v, want detail {\"repair\":true}, outcome ok", en)
+	}
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusHealthy},
+		Snap: &proto.HealthSnapshot{MySQLOK: true, RolePin: "master"}})
+	wantBody(t, e.do("GET", "/masters/1?pesan=tersimpan-dibetulkan", nil, c),
+		template.HTMLEscapeString(fmt.Sprintf(msgStoredRepairedT20b, "db-master")))
+
+	// "Buka kunci master" itself is unchanged: no repair in its audit, its
+	// own notice.
+	rec = e.do("POST", "/masters/1/unlock", withToken(t, e, url.Values{"confirm_name": {"db-master"}}, web.ActUnlockMaster, "master", 1), c)
+	wantCode(t, rec, http.StatusSeeOther)
+	wantLocation(t, rec, "/masters/1?pesan=kunci-dibuka")
+	if en := lastAudit(t, e, "master_unlock"); en.DetailJSON != "" && en.DetailJSON != "null" && en.DetailJSON != "{}" {
+		t.Errorf("unlock audited with detail %s, want none", en.DetailJSON)
+	}
+}
+
+// TestRepairRefusedUnderPromoteLock: the agent refuses the repair as it
+// refuses "Buka kunci master" under a promote lock; its words are shown
+// labelled and escaped, and T20b is not.
+func TestRepairRefusedUnderPromoteLock(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	c := e.cookie()
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusHealthy},
+		Snap: &proto.HealthSnapshot{MySQLOK: true, RolePin: "master", RestartReadOnly: true}})
+	const refusal = "server ini dikunci untuk promosi (kandidat 10.0.0.2:3306, sampai 2026-12-02T10:00:00Z); " +
+		"perintah mysql.setReadOnly{off} ditolak. <b>Untuk</b> membuka kunci jalankan di server ini: sudo dbpanel agent unlock-master"
+	f.err = &hub.AgentError{Server: 1, Err: &proto.Error{Code: proto.CodeBadParams, Message: refusal}}
+	rec := e.do("POST", "/masters/1/unlock", withToken(t, e, url.Values{"confirm_name": {"db-master"}, "repair": {"1"}},
+		web.ActUnlockMaster, "master", 1), c)
+	wantCode(t, rec, http.StatusBadRequest)
+	wantBody(t, rec, template.HTMLEscapeString("Pesan dari agent db-master (bukan dari panel): "+refusal))
+	wantNoBody(t, rec, "<b>Untuk</b>", template.HTMLEscapeString(fmt.Sprintf(msgStoredRepairedT20b, "db-master")))
+	wantCalls(t, f, "unlock-master 1")
+	if en := lastAudit(t, e, "master_unlock"); en.DetailJSON != `{"repair":true}` || en.Outcome == "ok" {
+		t.Errorf("refused repair audited %+v, want detail {\"repair\":true} and a refusal", en)
 	}
 }
