@@ -80,3 +80,5 @@ RECOVERY NOTE (2026-12-02): the list kept for Tasks 1-18b was lost with the work
 - Out of scope: panel T17 (promote_unlock.go ~92) leaves out "master's agent was not restarted"; deleting a dead old master makes a partial promote job "superseded"; the guard's kept reasons past the deadline still say "atau promote bisa diulang".
 - R56: named exit for a held candidate; T13 names a new emergency promote that the panel refuses for a held candidate.
 - B1 case without its own test: "sent" stored, command never left, agent too old to report a pending promote request.
+- Test rig: after `killMySQL`, `testmysql` start can fail with "Another process with pid N is using unix socket file" while the killed mysqld is an unreaped zombie (seen once, in `make test` right after a container restart, TestE2EKeptPromoteLockThenUnlockLock). Make the rig wait for the pid to be gone from /proc or remove the stale `mysql.sock.lock` before start.
+- Task 25 (rig) Minors: TestRestartRightAfterKill does not assert the zombie state it relies on; clearDeadLock's wait branch and pid-reuse branch have no test; the wait is bounded only by ctx; it relies on /proc status formatting (fails safe).
