@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -92,6 +93,46 @@ func TestHostConfigRestartAndStart(t *testing.T) {
 	}
 	if err := svc.Start(ctx); err != nil { // already running: no-op
 		t.Fatal(err)
+	}
+}
+
+// TestRestartRightAfterKill: a server killed with SIGKILL comes back with
+// Restart as soon as its cmdline is gone, while the container's init may
+// not have reaped it yet (its pid, a zombie, is still in mysql.sock.lock).
+func TestRestartRightAfterKill(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	b, err := os.ReadFile(inst.PIDFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	proc := "/proc/" + strconv.Itoa(pid)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		cmdline, err := os.ReadFile(proc + "/cmdline")
+		if err != nil || !strings.Contains(string(cmdline), "--defaults-file="+inst.ConfigFile+"\x00") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("mysqld %d still running after SIGKILL", pid)
+		}
+	}
+	if status, err := os.ReadFile(proc + "/status"); err == nil {
+		t.Logf("mysqld %d before the restart:\n%s", pid, status)
+	}
+	inst.Restart(t)
+	db, err := sql.Open("mysql", inst.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Ping(); err != nil {
+		t.Fatalf("after the restart: %v", err)
 	}
 }
 

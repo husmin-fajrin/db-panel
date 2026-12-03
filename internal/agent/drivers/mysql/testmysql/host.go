@@ -67,6 +67,9 @@ func (s *supervisor) start(ctx context.Context) error {
 	if _, ok := s.pid(); ok {
 		return nil
 	}
+	if err := s.clearDeadLock(ctx); err != nil {
+		return err
+	}
 	i := s.inst
 	// --daemonize returns once the server is ready (or failed).
 	cmd := exec.CommandContext(ctx, i.mysqld, "--defaults-file="+i.ConfigFile, "--daemonize")
@@ -158,6 +161,44 @@ func (s *supervisor) pid() (int, bool) {
 		return 0, false
 	}
 	return pid, s.running(pid)
+}
+
+// clearDeadLock removes <socket>.lock when the pid in it is not a live
+// mysqld of this instance: an unreaped zombie (a killed server waits there
+// until the container's init reaps it, which can take seconds) or a pid
+// reused by another program. mysqld refuses to start while any process has
+// that pid, but removes a lock whose pid is gone, so such a lock is left
+// alone, as is one held by a live server of this instance. A zombie whose
+// other threads are still exiting may still hold the socket: it is waited
+// for, bounded by ctx. Nothing is signalled.
+func (s *supervisor) clearDeadLock(ctx context.Context) error {
+	lock := s.inst.Socket + ".lock"
+	for {
+		b, err := os.ReadFile(lock)
+		if err != nil {
+			return nil
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil || pid <= 0 || s.running(pid) {
+			return nil
+		}
+		status, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+		if err != nil {
+			return nil
+		}
+		zombie := strings.Contains(string(status), "\nState:\tZ")
+		if !zombie || strings.Contains(string(status), "\nThreads:\t1\n") {
+			if err := os.Remove(lock); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("remove %s (pid %d is not this instance's mysqld): %v", lock, pid, err)
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("mysqld %d in %s: its threads did not exit: %v", pid, lock, ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // running reports whether pid is a live mysqld started with this instance's
