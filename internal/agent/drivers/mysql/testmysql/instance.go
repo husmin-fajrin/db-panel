@@ -6,7 +6,11 @@ package testmysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -14,7 +18,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -97,7 +103,17 @@ func Start(t testing.TB, o Options) *Instance {
 		i.gid, _ = strconv.Atoi(u.Gid)
 	}
 
-	i.Dir = makeDir(t, n)
+	base := baseDir()
+	sweepOnce(t, base)
+	// The port reservations are released after the teardown below has
+	// stopped the server (cleanups run last registered first).
+	var held []func()
+	t.Cleanup(func() {
+		for _, release := range held {
+			release()
+		}
+	})
+	i.Dir = makeDir(t, base, n)
 	i.svc = &supervisor{inst: i}
 	t.Cleanup(func() { i.teardown(t, stopTimeout) })
 
@@ -117,10 +133,6 @@ func Start(t testing.TB, o Options) *Instance {
 			}
 		}
 	}
-	if i.Port, err = freePort(); err != nil {
-		t.Fatal(err)
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 	initErr := filepath.Join(i.Dir, "init.err")
@@ -135,10 +147,30 @@ func Start(t testing.TB, o Options) *Instance {
 		t.Fatalf("testmysql: initialize: %v\n%s\n%s", err, out, log)
 	}
 
+	// The port is chosen only now that --initialize (which can take most
+	// of startTimeout) is done, so it is free for as short a time as can be.
+	hold := func(release func()) { held = append(held, release) }
+	i.Port, err = startOnReservedPort(base, i.ErrorLog, hold, func(port int) error {
+		if err := i.writeConfig(port, runAs, files, o.ExtraArgs); err != nil {
+			return err
+		}
+		return i.svc.Start(ctx)
+	})
+	if err != nil {
+		t.Fatalf("testmysql: %v", err)
+	}
+	if err := i.svc.WaitReady(ctx, readyTimeout); err != nil {
+		t.Fatalf("testmysql: %v\n%s", err, i.logTail())
+	}
+	return i
+}
+
+// writeConfig writes the instance's my.cnf for port.
+func (i *Instance) writeConfig(port int, runAs, files string, extra []string) error {
 	cnf := []string{
 		"[mysqld]",
 		"datadir=" + i.DataDir,
-		"port=" + strconv.Itoa(i.Port),
+		"port=" + strconv.Itoa(port),
 		"bind-address=127.0.0.1",
 		"socket=" + i.Socket,
 		"mysqlx=OFF",
@@ -153,20 +185,10 @@ func Start(t testing.TB, o Options) *Instance {
 	if runAs != "" {
 		cnf = append(cnf, "user="+runAs)
 	}
-	for _, a := range o.ExtraArgs {
+	for _, a := range extra {
 		cnf = append(cnf, strings.TrimPrefix(a, "--"))
 	}
-	if err := os.WriteFile(i.ConfigFile, []byte(strings.Join(cnf, "\n")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := i.svc.Start(ctx); err != nil {
-		t.Fatalf("testmysql: %v", err)
-	}
-	if err := i.svc.WaitReady(ctx, readyTimeout); err != nil {
-		t.Fatalf("testmysql: %v\n%s", err, i.logTail())
-	}
-	return i
+	return os.WriteFile(i.ConfigFile, []byte(strings.Join(cnf, "\n")+"\n"), 0o644)
 }
 
 // teardown stops the server, waiting at most timeout for a clean
@@ -250,20 +272,27 @@ func queryText(ctx context.Context, db *sql.DB, q string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// makeDir creates a directory every parent of which the unprivileged mysqld
-// user can traverse (t.TempDir may live under a 0700 directory).
-func makeDir(t testing.TB, n int64) string {
-	base := os.Getenv(EnvDir)
-	if base == "" {
-		base = "/var/tmp"
+// baseDir is where instances, and the port reservations, live: EnvDir,
+// default /var/tmp.
+func baseDir() string {
+	if base := os.Getenv(EnvDir); base != "" {
+		return base
 	}
+	return "/var/tmp"
+}
+
+// makeDir creates a directory every parent of which the unprivileged mysqld
+// user can traverse (t.TempDir may live under a 0700 directory). Its removal
+// is registered as soon as it exists.
+func makeDir(t testing.TB, base string, n int64) string {
 	for k := 0; ; k++ {
-		dir := filepath.Join(base, fmt.Sprintf("dbpanel-test-%d-%d", os.Getpid(), n))
+		dir := filepath.Join(base, fmt.Sprintf("%s%d-%d", testDirPrefix, os.Getpid(), n))
 		if k > 0 {
 			dir += "-" + strconv.Itoa(k)
 		}
 		err := os.Mkdir(dir, 0o755)
 		if err == nil {
+			t.Cleanup(func() { os.RemoveAll(dir) })
 			// Mkdir is subject to the umask.
 			if err := os.Chmod(dir, 0o755); err != nil {
 				t.Fatal(err)
@@ -276,13 +305,220 @@ func makeDir(t testing.TB, n int64) string {
 	}
 }
 
-func freePort() (int, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
+// testDirPrefix names every directory a test makes; it does not start
+// with "dbpanel" (spec 5.10), so a host's real dbpanel directories are
+// never matched by the cleanup below.
+const testDirPrefix = "mysqltest-"
+
+// TestDirPrefix is testDirPrefix, for the names of other packages' test
+// directories, so that SweepTestDirs removes what a killed run left.
+const TestDirPrefix = testDirPrefix
+
+// testDirMaxAge is how old a test directory is before a sweep removes it:
+// no test run lasts that long, so it is a killed run's.
+const testDirMaxAge = 24 * time.Hour
+
+// sweepOldTestDirs removes testDirPrefix directories under base older
+// than maxAge (one day); it runs once per process before the first Start.
+// Only directories directly under base whose own modification time is
+// older than maxAge go; files, symlinks and every other name stay.
+func sweepOldTestDirs(base string, maxAge time.Duration, now time.Time) error {
+	entries, err := os.ReadDir(base)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port, nil
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), testDirPrefix) || !e.IsDir() {
+			continue
+		}
+		info, err := e.Info() // lstat: a symlink is not a directory here
+		if err != nil || !info.IsDir() || now.Sub(info.ModTime()) <= maxAge {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(base, e.Name())); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+var swept sync.Map // base -> *sync.Once
+
+// SweepTestDirs removes, once per process for each base, the TestDirPrefix
+// directories under base older than a day: what killed test runs left.
+// Call it before making a test directory under base.
+func SweepTestDirs(base string) error {
+	once, _ := swept.LoadOrStore(base, new(sync.Once))
+	var err error
+	once.(*sync.Once).Do(func() { err = sweepOldTestDirs(base, testDirMaxAge, time.Now()) })
+	return err
+}
+
+// sweepOnce is SweepTestDirs for Start: what it cannot remove is logged,
+// not fatal (it may belong to another user).
+func sweepOnce(t testing.TB, base string) {
+	if err := SweepTestDirs(base); err != nil {
+		t.Logf("testmysql: removing old test directories under %s: %v", base, err)
+	}
+}
+
+// portRangeFile holds the kernel's ephemeral port range; tests replace it.
+var portRangeFile = "/proc/sys/net/ipv4/ip_local_port_range"
+
+// reservePort picks a port outside the kernel's ephemeral range
+// (/proc/sys/net/ipv4/ip_local_port_range) and holds an flock'ed file
+// for it under base until release is called.
+//
+// Outside that range the kernel never hands the port to a connection or a
+// listener on port 0, and the flock keeps every other test process (and
+// every other instance in this one) using the same base off it; the port
+// is also free on 127.0.0.1 when picked. Something else binding it
+// explicitly before mysqld does is left to startOnReservedPort's retry.
+func reservePort(base string) (port int, release func(), err error) {
+	lo, hi, err := ephemeralRange()
+	if err != nil {
+		return 0, nil, err
+	}
+	var candidates []int
+	for p := 1024; p <= 65535; p++ {
+		if p < lo || p > hi {
+			candidates = append(candidates, p)
+		}
+	}
+	rand.Shuffle(len(candidates), func(a, b int) { candidates[a], candidates[b] = candidates[b], candidates[a] })
+	for _, p := range candidates {
+		release, ok, err := lockPort(base, p)
+		if err != nil {
+			return 0, nil, err
+		}
+		if !ok {
+			continue
+		}
+		l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(p))
+		if err != nil {
+			release()
+			continue
+		}
+		l.Close()
+		return p, release, nil
+	}
+	return 0, nil, fmt.Errorf("no free port outside the ephemeral range %d-%d (reservations under %s)", lo, hi, base)
+}
+
+// ephemeralRange reads portRangeFile ("lo<tab>hi").
+func ephemeralRange() (lo, hi int, err error) {
+	b, err := os.ReadFile(portRangeFile)
+	if err != nil {
+		return 0, 0, err
+	}
+	f := strings.Fields(string(b))
+	if len(f) == 2 {
+		lo, err1 := strconv.Atoi(f[0])
+		hi, err2 := strconv.Atoi(f[1])
+		if err1 == nil && err2 == nil && lo <= hi {
+			return lo, hi, nil
+		}
+	}
+	return 0, 0, fmt.Errorf("%s: cannot read %q as a port range", portRangeFile, b)
+}
+
+// lockPort takes the flock of base/mysqltest-port-<port>.lock without
+// waiting; ok is false when another holder has it. Release unlinks the file
+// while still holding the lock, so a process that opened it before then
+// sees, once it gets the lock, that its file is no longer the one at the
+// path and does not count the port as its own.
+func lockPort(base string, port int) (release func(), ok bool, err error) {
+	path := filepath.Join(base, testDirPrefix+"port-"+strconv.Itoa(port)+".lock")
+	// Open read-only and create only a missing file: a lock file left by
+	// another user stays usable (flock needs no write access, and
+	// fs.protected_regular refuses O_CREAT on another user's file in a
+	// sticky directory).
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		f, err = os.OpenFile(path, os.O_RDONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if errors.Is(err, fs.ErrExist) {
+			return nil, false, nil // someone else is creating it: try another port
+		}
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("port reservation: %v", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("port reservation: flock %s: %v", path, err)
+	}
+	held, err1 := f.Stat()
+	now, err2 := os.Stat(path)
+	if err1 != nil || err2 != nil || !os.SameFile(held, now) {
+		f.Close() // unlinked by its last holder after this open
+		return nil, false, nil
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			os.Remove(path) // fails harmlessly on another user's file
+			f.Close()
+		})
+	}, true, nil
+}
+
+// portTaken reports whether an error log says mysqld could not bind its
+// TCP port.
+func portTaken(log string) bool {
+	return strings.Contains(log, "Address already in use") ||
+		strings.Contains(log, "Do you already have another mysqld server running on port")
+}
+
+// startOnReservedPort runs start on a port from reservePort and, when the
+// part of errorLog written during that try says the port was taken, once
+// more on another port. Every reservation is handed to hold, which keeps
+// it until the instance is gone (so the retry cannot pick the first port
+// again). It returns the port start succeeded on.
+func startOnReservedPort(base, errorLog string, hold func(release func()), start func(port int) error) (int, error) {
+	var tried []int
+	for {
+		port, release, err := reservePort(base)
+		if err != nil {
+			return 0, err
+		}
+		hold(release)
+		var from int64
+		if fi, err := os.Stat(errorLog); err == nil {
+			from = fi.Size()
+		}
+		err = start(port)
+		if err == nil {
+			return port, nil
+		}
+		taken := portTaken(readFrom(errorLog, from))
+		switch {
+		case len(tried) == 1 && taken:
+			return 0, fmt.Errorf("port %d and then port %d already in use: %w", tried[0], port, err)
+		case len(tried) == 1:
+			return 0, fmt.Errorf("port %d already in use, then on port %d: %w", tried[0], port, err)
+		case !taken:
+			return 0, fmt.Errorf("port %d: %w", port, err)
+		}
+		tried = append(tried, port)
+	}
+}
+
+// readFrom returns path from offset on ("" when it cannot be read).
+func readFrom(path string, offset int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(io.NewSectionReader(f, offset, 1<<30))
+	return string(b)
 }
 
 // Restart stops and starts the server and waits until it accepts connections.

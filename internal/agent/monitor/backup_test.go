@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -59,7 +60,10 @@ func visibleTempDir(t *testing.T) string {
 		if _, ok := ValidBackupFolder(base); !ok {
 			continue
 		}
-		dir, err := os.MkdirTemp(base, "dbpanel-backup-test-")
+		if err := testmysql.SweepTestDirs(base); err != nil {
+			t.Logf("removing old test directories under %s: %v", base, err)
+		}
+		dir, err := os.MkdirTemp(base, testmysql.TestDirPrefix+"backup-")
 		if err != nil {
 			continue
 		}

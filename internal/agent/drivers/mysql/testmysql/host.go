@@ -3,7 +3,9 @@ package testmysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"strconv"
@@ -163,6 +165,18 @@ func (s *supervisor) pid() (int, bool) {
 	return pid, s.running(pid)
 }
 
+// deadLockWaitMax bounds clearDeadLock's wait for a killed server's
+// threads, whatever ctx allows.
+const deadLockWaitMax = 30 * time.Second // clearDeadLock's own bound
+
+// deadLockWait is the bound clearDeadLock uses; tests shorten it.
+var deadLockWait = deadLockWaitMax
+
+// readProcStatus reads /proc/<pid>/status; tests replace it.
+var readProcStatus = func(pid int) ([]byte, error) {
+	return os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+}
+
 // clearDeadLock removes <socket>.lock when the pid in it is not a live
 // mysqld of this instance: an unreaped zombie (a killed server waits there
 // until the container's init reaps it, which can take seconds) or a pid
@@ -170,9 +184,12 @@ func (s *supervisor) pid() (int, bool) {
 // that pid, but removes a lock whose pid is gone, so such a lock is left
 // alone, as is one held by a live server of this instance. A zombie whose
 // other threads are still exiting may still hold the socket: it is waited
-// for, bounded by ctx. Nothing is signalled.
+// for, bounded by ctx and by deadLockWaitMax. A status that cannot be read
+// or understood counts as such a process: waited for, never removed on a
+// guess. Nothing is signalled.
 func (s *supervisor) clearDeadLock(ctx context.Context) error {
 	lock := s.inst.Socket + ".lock"
+	deadline := time.Now().Add(deadLockWait)
 	for {
 		b, err := os.ReadFile(lock)
 		if err != nil {
@@ -182,23 +199,63 @@ func (s *supervisor) clearDeadLock(ctx context.Context) error {
 		if err != nil || pid <= 0 || s.running(pid) {
 			return nil
 		}
-		status, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
-		if err != nil {
-			return nil
+		zombie, threads, err := procState(pid)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			return nil // gone: mysqld removes the lock itself
 		}
-		zombie := strings.Contains(string(status), "\nState:\tZ")
-		if !zombie || strings.Contains(string(status), "\nThreads:\t1\n") {
+		if err == nil && (!zombie || threads == 1) {
 			if err := os.Remove(lock); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf("remove %s (pid %d is not this instance's mysqld): %v", lock, pid, err)
 			}
 			return nil
 		}
+		why := "its threads did not exit"
+		if err != nil {
+			why = err.Error()
+		}
+		wait := min(100*time.Millisecond, time.Until(deadline))
+		if wait <= 0 {
+			return fmt.Errorf("mysqld %d in %s: %s within %v", pid, lock, why, deadLockWait)
+		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("mysqld %d in %s: its threads did not exit: %v", pid, lock, ctx.Err())
-		case <-time.After(100 * time.Millisecond):
+			return fmt.Errorf("mysqld %d in %s: %s: %w", pid, lock, why, ctx.Err())
+		case <-time.After(wait):
 		}
 	}
+}
+
+// procState reads whether pid is a zombie and how many threads it has from
+// its /proc status. A status without both fields, or with one that does
+// not parse, is an error.
+func procState(pid int) (zombie bool, threads int, err error) {
+	b, err := readProcStatus(pid)
+	if err != nil {
+		return false, 0, err
+	}
+	var state string
+	threads = -1
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		switch v = strings.TrimSpace(v); k {
+		case "State":
+			state = v
+		case "Threads":
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				threads = n
+			}
+		}
+	}
+	if state == "" {
+		return false, 0, fmt.Errorf("/proc/%d/status has no State line", pid)
+	}
+	if threads < 0 {
+		return false, 0, fmt.Errorf("/proc/%d/status has no Threads count", pid)
+	}
+	return state[0] == 'Z', threads, nil
 }
 
 // running reports whether pid is a live mysqld started with this instance's

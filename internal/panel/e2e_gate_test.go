@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	healthmon "github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
@@ -298,7 +299,10 @@ var newestFileRe = regexp.MustCompile(`Berkas terbaru: [0-9]+ menit lalu, 1 KB\.
 // as an operator can.
 func TestE2EBackupFolderReported(t *testing.T) {
 	skipWithoutE2E(t)
-	dir, err := os.MkdirTemp(e2eBackupRoot, "dbpanel-e2e-backup-")
+	if err := testmysql.SweepTestDirs(e2eBackupRoot); err != nil {
+		t.Logf("removing old test directories under %s: %v", e2eBackupRoot, err)
+	}
+	dir, err := os.MkdirTemp(e2eBackupRoot, testmysql.TestDirPrefix+"e2e-backup-")
 	if err != nil {
 		t.Fatalf("backup folder under %s: %v", e2eBackupRoot, err)
 	}

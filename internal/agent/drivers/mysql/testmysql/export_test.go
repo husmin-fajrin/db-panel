@@ -20,3 +20,17 @@ func NewStopped(dir string, port int, serverID uint32) *Instance {
 // Teardown is what the end of the test does to i, with the stop bounded
 // by timeout instead of stopTimeout.
 func (i *Instance) Teardown(t testing.TB, timeout time.Duration) { i.teardown(t, timeout) }
+
+var (
+	ReservePort         = reservePort
+	SweepOldTestDirs    = sweepOldTestDirs
+	StartOnReservedPort = startOnReservedPort
+)
+
+// SetPortRangeFile has reservePort read the ephemeral range from path
+// until the returned function is called.
+func SetPortRangeFile(path string) (restore func()) {
+	old := portRangeFile
+	portRangeFile = path
+	return func() { portRangeFile = old }
+}
