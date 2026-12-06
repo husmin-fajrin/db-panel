@@ -1,8 +1,12 @@
 package web_test
 
 import (
+	"github.com/husmin-fajrin/db-panel/internal/panel/web"
+	"html"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -340,4 +344,53 @@ func TestLayoutAgentStatusFromMonitor(t *testing.T) {
 		Status: monitor.Status{Code: monitor.StatusAwaitingReport, Severity: monitor.SevNeutral}})
 	rec = e.do("GET", "/servers", nil, e.cookie())
 	wantBody(t, rec, "1 dari 2 server tersambung")
+}
+
+// TestInitialPasswordBanner: while the initial password file exists, pages
+// behind the login show the reminder (T25) with the file's full path; the
+// file is checked on every render, so the banner is gone once it is
+// deleted; pages without login never show it.
+func TestInitialPasswordBanner(t *testing.T) {
+	// A path with characters html/template escapes, to see the escaping.
+	path := filepath.Join(t.TempDir(), `a&b<c>`, "admin-initial-password")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t, func(d *web.Deps) { d.InitialPasswordFile = path })
+	c := e.cookie()
+	want := html.EscapeString("Berkas kata sandi awal masih ada di host panel. " +
+		"Sesudah kata sandi itu Anda simpan di tempat aman, hapus berkasnya: sudo rm " + path)
+
+	for _, p := range []string{"/", "/servers", "/panduan"} {
+		rec := e.do("GET", p, nil, c)
+		wantCode(t, rec, http.StatusOK)
+		wantBody(t, rec, want)
+	}
+	// The public pages never show it, with the file still there.
+	for _, p := range []string{"/login", "/sertifikat"} {
+		rec := e.do("GET", p, nil, nil)
+		if strings.Contains(rec.Body.String(), "kata sandi awal") {
+			t.Errorf("%s names the initial password file", p)
+		}
+	}
+	// A stat error other than "does not exist" cannot tell that the file
+	// is still there: no banner, and the page still renders.
+	blocked := newEnv(t, func(d *web.Deps) { d.InitialPasswordFile = path + "/x" })
+	rec := blocked.do("GET", "/", nil, blocked.cookie())
+	wantCode(t, rec, http.StatusOK)
+	if strings.Contains(rec.Body.String(), "kata sandi awal") {
+		t.Error("banner shown although the file is not there")
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	rec = e.do("GET", "/", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	if strings.Contains(rec.Body.String(), "kata sandi awal") {
+		t.Error("banner still shown after the file was deleted")
+	}
 }

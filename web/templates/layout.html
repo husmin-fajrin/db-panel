@@ -81,6 +81,7 @@
 {{define "banners"}}
 {{with .Flash}}{{template "banner" (flashBanner . $.FlashJob)}}{{end}}
 {{with .Notice}}{{template "banner" (banner "success" .)}}{{end}}
+{{if .InitialPasswordFile}}{{template "banner" (banner "warning" (initialPasswordMsg .InitialPasswordFile))}}{{end}}
 {{if .CertNotice}}<div role="alert" class="banner banner-warning">{{template "banner-icon" "warning"}}<div class="flex-1">Sertifikat keamanan panel diperbarui; komputer yang pernah memasangnya perlu memasang ulang. <a class="link" href="/sertifikat">Cara memasang</a>{{with .CertIPURL}}. Bila browser menolak membuka panel lewat nama tanpa pilihan lanjut, buka <a class="link" href="{{.}}">{{.}}</a>{{end}}</div><form method="post" action="/settings/cert-notice-close"><button type="submit" class="btn btn-sm">Tutup</button></form></div>{{end}}
 {{if .CertFallback}}<div role="alert" class="banner banner-error">{{template "banner-icon" "error"}}<div class="flex-1">Sertifikat HTTPS yang dipasang admin kedaluwarsa atau rusak, jadi panel memakai sertifikatnya sendiri. Browser yang hanya memercayai sertifikat kantor akan memperingatkan. Unggah sertifikat baru atau pilih Kembali ke sertifikat panel di <a class="link" href="/settings">Pengaturan</a>.</div></div>{{end}}
 {{end}}

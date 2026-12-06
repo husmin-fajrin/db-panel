@@ -21,7 +21,10 @@ import (
 type Page struct {
 	Username string // logged-in user; empty hides the sidebar
 	Version  string // panel version, set only for a logged-in user (the sidebar)
-	Flash    string // error message shown above the page content
+	// InitialPasswordFile is the file's full path while the initial
+	// password file exists, else ""; set only for a logged-in user.
+	InitialPasswordFile string
+	Flash               string // error message shown above the page content
 	// FlashJob is a job id that Flash names in plain text (T11t, T15b):
 	// the banner shows it as a link to its page (K13); "" for none.
 	FlashJob string
@@ -53,6 +56,10 @@ type Page struct {
 	// name; "" when the certificate names no IP.
 	CertIPURL string
 }
+
+// msgInitialPasswordFile is T25, the reminder to delete the initial password
+// file; %s is the file's full path.
+const msgInitialPasswordFile = "Berkas kata sandi awal masih ada di host panel. Sesudah kata sandi itu Anda simpan di tempat aman, hapus berkasnya: sudo rm %s"
 
 // Sidebar entries, the values of Page.Active.
 const (
@@ -192,7 +199,9 @@ var templateFuncs = template.FuncMap{
 	"fmtPct":        fmtPct,
 	"ago":           ago,
 	// banner is the data of the "banner" partial: banner "error" .Flash.
-	"banner": func(tone, text string) Banner { return Banner{Tone: tone, Text: text} },
+	// initialPasswordMsg is T25 for the file at path; the template escapes it.
+	"initialPasswordMsg": func(path string) string { return fmt.Sprintf(msgInitialPasswordFile, path) },
+	"banner":             func(tone, text string) Banner { return Banner{Tone: tone, Text: text} },
 	// flashBanner is the layout's Flash banner (Page.FlashJob, K13).
 	"flashBanner": flashBanner,
 	"cutJob":      cutJob,

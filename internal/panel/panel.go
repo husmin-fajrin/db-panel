@@ -454,7 +454,7 @@ func (p *Panel) bootstrapAdmin() error {
 	if err != nil {
 		return fmt.Errorf("hash kata sandi admin: %w", err)
 	}
-	path := filepath.Join(p.opts.ConfigDir, initialPasswordFile)
+	path := p.initialPasswordPath()
 	// Write the file before creating the user: if this fails the next start
 	// tries again instead of leaving an admin nobody knows the password of.
 	if err := writeSecret(path, pw+"\n"); err != nil {
@@ -465,6 +465,18 @@ func (p *Panel) bootstrapAdmin() error {
 	}
 	p.log.Info("Kata sandi admin awal ditulis ke " + path)
 	return nil
+}
+
+// initialPasswordPath is the absolute path of the initial password file, the
+// one bootstrapAdmin writes and the banner tells the admin to delete. A
+// relative ConfigDir is resolved against the working directory, so the
+// command in the banner works from any directory.
+func (p *Panel) initialPasswordPath() string {
+	path := filepath.Join(p.opts.ConfigDir, initialPasswordFile)
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
 }
 
 // writeSecret writes data to path with mode 0600, tightening the mode of an

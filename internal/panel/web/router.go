@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -53,7 +54,10 @@ type Deps struct {
 	Events      *Broker
 	Now         func() time.Time // nil means time.Now
 	Version     string
-	Logger      *slog.Logger // nil means slog.Default()
+	// InitialPasswordFile is the absolute path of the file the panel wrote
+	// the initial admin password to; "" turns the reminder off.
+	InitialPasswordFile string
+	Logger              *slog.Logger // nil means slog.Default()
 	// ConfirmLimiter counts POST /confirm attempts per session key
 	// (sessionKey); nil means 5 per minute.
 	ConfirmLimiter *auth.RateLimiter
@@ -423,6 +427,20 @@ func (f noDirFS) Open(name string) (fs.File, error) {
 	return file, nil
 }
 
+// initialPasswordFileIfExists returns the initial password file's path while
+// the file exists, else "". A stat error other than "does not exist" (say
+// permission denied) cannot show that the file is there, and the banner says
+// it is, so it shows nothing; the error is logged.
+func (a *app) initialPasswordFileIfExists() string {
+	if _, err := os.Stat(a.InitialPasswordFile); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			a.Logger.Warn("check initial password file", "err", err)
+		}
+		return ""
+	}
+	return a.InitialPasswordFile
+}
+
 // page returns the layout fields for the current request.
 func (a *app) page(r *http.Request) Page {
 	p := Page{Username: auth.UsernameFrom(r.Context()), ThemeDefault: temaSistem,
@@ -432,6 +450,12 @@ func (a *app) page(r *http.Request) Page {
 	// flaws, the panel has.
 	if p.Username != "" {
 		p.Version = a.Version
+	}
+	// The reminder to delete the initial password file is for logged-in
+	// admins. The file is checked on every render and nothing is kept, so
+	// the reminder is gone as soon as the file is.
+	if p.Username != "" && a.InitialPasswordFile != "" {
+		p.InitialPasswordFile = a.initialPasswordFileIfExists()
 	}
 	// The look applies to the pages without login too; a page still
 	// renders without it.
