@@ -98,10 +98,46 @@ func TestHostConfigRestartAndStart(t *testing.T) {
 	}
 }
 
+// envKillChild marks the child process TestRestartRightAfterKill runs in.
+const envKillChild = "TESTMYSQL_KILL_CHILD"
+
 // TestRestartRightAfterKill: a server killed with SIGKILL comes back with
-// Restart as soon as its cmdline is gone, while the container's init may
-// not have reaped it yet (its pid, a zombie, is still in mysql.sock.lock).
+// Restart as soon as its cmdline is gone, while it is still an unreaped
+// zombie whose pid is in mysql.sock.lock (mysqld counts that pid as a live
+// server). The test runs again in a child process that makes itself a
+// child subreaper, so the daemonised mysqld is reparented to that process,
+// not to the host's init, and stays a zombie until the test reaps it: the
+// state holds on every host, however fast its init reaps. A subreaper is
+// process-wide, hence the child process.
 func TestRestartRightAfterKill(t *testing.T) {
+	if os.Getenv(envKillChild) == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRestartRightAfterKill$", "-test.count=1", "-test.v", "-test.timeout=5m")
+		cmd.Env = append(os.Environ(), envKillChild+"=1")
+		out, err := cmd.CombinedOutput()
+		t.Logf("child process:\n%s", out)
+		if err != nil {
+			t.Fatalf("child process: %v", err)
+		}
+		if strings.Contains(string(out), "--- SKIP: TestRestartRightAfterKill") {
+			t.Skip("skipped in the child process")
+		}
+		if !strings.Contains(string(out), "--- PASS: TestRestartRightAfterKill") {
+			t.Fatal("the child process did not run the test")
+		}
+		return
+	}
+	if err := testmysql.SetChildSubreaper(); err != nil {
+		t.Fatalf("prctl(PR_SET_CHILD_SUBREAPER): %v", err)
+	}
+	// Reap what is left of this process's mysqlds once the instance is
+	// gone (registered first, so it runs last).
+	t.Cleanup(func() {
+		for {
+			if pid, err := syscall.Wait4(-1, nil, syscall.WNOHANG, nil); pid <= 0 || err != nil {
+				return
+			}
+		}
+	})
 	inst := testmysql.Start(t, testmysql.Options{})
 	b, err := os.ReadFile(inst.PIDFile)
 	if err != nil {
@@ -124,11 +160,12 @@ func TestRestartRightAfterKill(t *testing.T) {
 			t.Fatalf("mysqld %d still running after SIGKILL", pid)
 		}
 	}
-	// What this test is about: the killed server is a zombie, not yet
-	// reaped, and its pid is still in the socket lock.
+	// What this test is about: the killed server is a zombie of this
+	// process, not reaped, and its pid is still in the socket lock.
 	status, err := os.ReadFile(proc + "/status")
-	if err != nil || !strings.Contains(string(status), "\nState:\tZ") {
-		t.Fatalf("mysqld %d before the restart is not an unreaped zombie (reaped at once here?): %v\n%s", pid, err, status)
+	if err != nil || !strings.Contains(string(status), "\nState:\tZ") ||
+		!strings.Contains(string(status), "\nPPid:\t"+strconv.Itoa(os.Getpid())+"\n") {
+		t.Fatalf("mysqld %d before the restart is not an unreaped zombie of this process (pid %d): %v\n%s", pid, os.Getpid(), err, status)
 	}
 	t.Logf("mysqld %d before the restart:\n%s", pid, status)
 	if lock, err := os.ReadFile(inst.Socket + ".lock"); err != nil || strings.TrimSpace(string(lock)) != strconv.Itoa(pid) {
@@ -451,7 +488,14 @@ func TestSweepOldTestDirs(t *testing.T) {
 		return p
 	}
 	old := mk("mysqltest-123-4", 25*time.Hour)
+	oldRetry := mk("mysqltest-123-4-1", 25*time.Hour)
 	oldBackup := mk("mysqltest-backup-99", 25*time.Hour)
+	oldE2E := mk("mysqltest-e2e-backup-1234567", 25*time.Hour)
+	// Named like the rig's prefix but not a shape the rig makes, as a
+	// person may name an installation (mysqltest is also MySQL's test
+	// client).
+	human := []string{mk("mysqltest-8.0", 25*time.Hour), mk("mysqltest-backup-old", 25*time.Hour),
+		mk("mysqltest-1-2-3-4", 25*time.Hour), mk("mysqltest-", 25*time.Hour), mk("mysqltest-e2e-backup-", 25*time.Hour)}
 	young := mk("mysqltest-123-5", 23*time.Hour)
 	product := mk("dbpanel-backup-test-1", 25*time.Hour)
 	productState := mk("dbpanel", 25*time.Hour)
@@ -473,20 +517,81 @@ func TestSweepOldTestDirs(t *testing.T) {
 	if err := testmysql.SweepOldTestDirs(base, 24*time.Hour, now); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{old, oldBackup} {
+	for _, p := range []string{old, oldRetry, oldBackup, oldE2E} {
 		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: %v, want removed", p, err)
 		}
 	}
-	for _, p := range []string{young, product, productState, target, link, file} {
+	for _, p := range append([]string{young, product, productState, target, link, file}, human...) {
 		if _, err := os.Lstat(p); err != nil {
 			t.Errorf("%s: %v, want kept", p, err)
 		}
 	}
-	if testmysql.TestDirPrefix != "mysqltest-" {
-		t.Errorf("TestDirPrefix = %q", testmysql.TestDirPrefix)
+	if testmysql.TestDirPrefix != "mysqltest-" || testmysql.BackupTestDirPrefix != "mysqltest-backup-" ||
+		testmysql.E2EBackupTestDirPrefix != "mysqltest-e2e-backup-" {
+		t.Errorf("prefixes %q %q %q", testmysql.TestDirPrefix, testmysql.BackupTestDirPrefix, testmysql.E2EBackupTestDirPrefix)
 	}
 	if err := testmysql.SweepOldTestDirs(filepath.Join(base, "missing"), 24*time.Hour, now); err != nil {
 		t.Errorf("missing base: %v", err)
+	}
+}
+
+// TestPortCandidatesSkipDefaultPorts: the candidates are the ports from
+// 1024 up outside the ephemeral range, without MySQL's default ports 3306
+// and 33060, the product's own defaults.
+func TestPortCandidatesSkipDefaultPorts(t *testing.T) {
+	c := map[int]bool{}
+	for _, p := range testmysql.PortCandidates(40000, 40010) {
+		c[p] = true
+	}
+	for _, p := range []int{3306, 33060, 1023, 40000, 40005, 40010} {
+		if c[p] {
+			t.Errorf("port %d is a candidate", p)
+		}
+	}
+	for _, p := range []int{1024, 3305, 3307, 33059, 33061, 39999, 40011, 65535} {
+		if !c[p] {
+			t.Errorf("port %d is not a candidate", p)
+		}
+	}
+}
+
+// TestPortSkipsUnusableLockFiles: a reservation path that is a symlink
+// (never followed) or not a regular file is someone else's: the port is
+// skipped, not the reservation failed, and the symlink's target is never
+// locked.
+func TestPortSkipsUnusableLockFiles(t *testing.T) {
+	fakePortRange(t, 1024, 65532)
+	base := t.TempDir()
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(base, "mysqltest-port-65533.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "mysqltest-port-65534.lock", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for k := 0; k < 5; k++ {
+		port, release, err := testmysql.ReservePort(base)
+		if err != nil || port != 65535 {
+			t.Fatalf("reservation %d: port %d, %v; want 65535", k, port, err)
+		}
+		if _, _, err := testmysql.ReservePort(base); err == nil || !strings.Contains(err.Error(), "no free port") {
+			t.Errorf("with 65535 held: %v, want no free port", err)
+		}
+		release()
+	}
+	f, err := os.Open(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Errorf("the symlink's target is locked: %v", err)
+	}
+	if fi, err := os.Lstat(filepath.Join(base, "mysqltest-port-65533.lock")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the planted symlink: %v, %v", fi, err)
 	}
 }

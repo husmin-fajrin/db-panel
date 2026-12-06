@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -310,9 +311,23 @@ func makeDir(t testing.TB, base string, n int64) string {
 // never matched by the cleanup below.
 const testDirPrefix = "mysqltest-"
 
-// TestDirPrefix is testDirPrefix, for the names of other packages' test
-// directories, so that SweepTestDirs removes what a killed run left.
+// TestDirPrefix is testDirPrefix, exported for the check of its value.
 const TestDirPrefix = testDirPrefix
+
+// Prefixes of other packages' test directories (os.MkdirTemp patterns),
+// so that SweepTestDirs removes what a killed run left.
+const (
+	BackupTestDirPrefix    = testDirPrefix + "backup-"     // monitor backup tests
+	E2EBackupTestDirPrefix = testDirPrefix + "e2e-backup-" // panel e2e backup test
+)
+
+// testDirName matches only the names test directories are given:
+// makeDir's mysqltest-<pid>-<n>[-<k>] and os.MkdirTemp's
+// <prefix><random digits> for the two prefixes above. A directory a
+// person named mysqltest-something (mysqltest is also MySQL's test
+// client) never matches.
+var testDirName = regexp.MustCompile(`^` + regexp.QuoteMeta(testDirPrefix) +
+	`(?:[0-9]+-[0-9]+(?:-[0-9]+)?|backup-[0-9]+|e2e-backup-[0-9]+)$`)
 
 // testDirMaxAge is how old a test directory is before a sweep removes it:
 // no test run lasts that long, so it is a killed run's.
@@ -320,8 +335,9 @@ const testDirMaxAge = 24 * time.Hour
 
 // sweepOldTestDirs removes testDirPrefix directories under base older
 // than maxAge (one day); it runs once per process before the first Start.
-// Only directories directly under base whose own modification time is
-// older than maxAge go; files, symlinks and every other name stay.
+// Only directories directly under base named as tests name them
+// (testDirName) whose own modification time is older than maxAge go;
+// files, symlinks and every other name stay.
 func sweepOldTestDirs(base string, maxAge time.Duration, now time.Time) error {
 	entries, err := os.ReadDir(base)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -332,7 +348,7 @@ func sweepOldTestDirs(base string, maxAge time.Duration, now time.Time) error {
 	}
 	var errs []error
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), testDirPrefix) || !e.IsDir() {
+		if !testDirName.MatchString(e.Name()) || !e.IsDir() {
 			continue
 		}
 		info, err := e.Info() // lstat: a symlink is not a directory here
@@ -383,19 +399,15 @@ func reservePort(base string) (port int, release func(), err error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	var candidates []int
-	for p := 1024; p <= 65535; p++ {
-		if p < lo || p > hi {
-			candidates = append(candidates, p)
-		}
-	}
+	candidates := portCandidates(lo, hi)
 	rand.Shuffle(len(candidates), func(a, b int) { candidates[a], candidates[b] = candidates[b], candidates[a] })
+	var lastErr error
 	for _, p := range candidates {
-		release, ok, err := lockPort(base, p)
+		release, err := lockPort(base, p)
 		if err != nil {
-			return 0, nil, err
-		}
-		if !ok {
+			if !errors.Is(err, errPortHeld) {
+				lastErr = err
+			}
 			continue
 		}
 		l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(p))
@@ -406,7 +418,27 @@ func reservePort(base string) (port int, release func(), err error) {
 		l.Close()
 		return p, release, nil
 	}
+	if lastErr != nil {
+		return 0, nil, fmt.Errorf("no free port outside the ephemeral range %d-%d (reservations under %s; last error: %v)", lo, hi, base, lastErr)
+	}
 	return 0, nil, fmt.Errorf("no free port outside the ephemeral range %d-%d (reservations under %s)", lo, hi, base)
+}
+
+// defaultPorts are MySQL's own ports (classic and X protocol), the
+// product's defaults: a test instance never uses them, so no test can
+// pass because its instance happens to sit on the default.
+var defaultPorts = map[int]bool{3306: true, 33060: true}
+
+// portCandidates are the unprivileged ports outside the ephemeral range
+// lo-hi, without defaultPorts.
+func portCandidates(lo, hi int) []int {
+	var c []int
+	for p := 1024; p <= 65535; p++ {
+		if (p < lo || p > hi) && !defaultPorts[p] {
+			c = append(c, p)
+		}
+	}
+	return c
 }
 
 // ephemeralRange reads portRangeFile ("lo<tab>hi").
@@ -426,39 +458,57 @@ func ephemeralRange() (lo, hi int, err error) {
 	return 0, 0, fmt.Errorf("%s: cannot read %q as a port range", portRangeFile, b)
 }
 
+// errPortHeld is lockPort's answer when another holder has the port.
+var errPortHeld = errors.New("port reserved by another holder")
+
 // lockPort takes the flock of base/mysqltest-port-<port>.lock without
-// waiting; ok is false when another holder has it. Release unlinks the file
-// while still holding the lock, so a process that opened it before then
-// sees, once it gets the lock, that its file is no longer the one at the
-// path and does not count the port as its own.
-func lockPort(base string, port int) (release func(), ok bool, err error) {
+// waiting. Release unlinks the file while still holding the lock, so a
+// process that opened it before then sees, once it gets the lock, that its
+// file is no longer the one at the path and does not count the port as its
+// own. Any error means the port is not ours: errPortHeld when another
+// holder has it, otherwise the path is unusable (a symlink, which is never
+// followed, something other than a regular file, or a file this user
+// cannot open, such as a mode 0600 one left by another user's killed run).
+func lockPort(base string, port int) (release func(), err error) {
 	path := filepath.Join(base, testDirPrefix+"port-"+strconv.Itoa(port)+".lock")
 	// Open read-only and create only a missing file: a lock file left by
 	// another user stays usable (flock needs no write access, and
 	// fs.protected_regular refuses O_CREAT on another user's file in a
 	// sticky directory).
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, fs.ErrNotExist) {
-		f, err = os.OpenFile(path, os.O_RDONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		f, err = os.OpenFile(path, os.O_RDONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644)
 		if errors.Is(err, fs.ErrExist) {
-			return nil, false, nil // someone else is creating it: try another port
+			return nil, errPortHeld // someone else is creating it
+		}
+		if err == nil {
+			// The umask may have narrowed the mode; other users' runs
+			// must be able to open it.
+			err = f.Chmod(0o644)
 		}
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("port reservation: %v", err)
+		if f != nil {
+			f.Close()
+		}
+		return nil, fmt.Errorf("port reservation: %v", err)
+	}
+	held, err := f.Stat()
+	if err != nil || !held.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("port reservation: %s is not a regular file", path)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, false, nil
+			return nil, errPortHeld
 		}
-		return nil, false, fmt.Errorf("port reservation: flock %s: %v", path, err)
+		return nil, fmt.Errorf("port reservation: flock %s: %v", path, err)
 	}
-	held, err1 := f.Stat()
-	now, err2 := os.Stat(path)
-	if err1 != nil || err2 != nil || !os.SameFile(held, now) {
+	now, err := os.Lstat(path)
+	if err != nil || !os.SameFile(held, now) {
 		f.Close() // unlinked by its last holder after this open
-		return nil, false, nil
+		return nil, errPortHeld
 	}
 	var once sync.Once
 	return func() {
@@ -466,7 +516,7 @@ func lockPort(base string, port int) (release func(), ok bool, err error) {
 			os.Remove(path) // fails harmlessly on another user's file
 			f.Close()
 		})
-	}, true, nil
+	}, nil
 }
 
 // portTaken reports whether an error log says mysqld could not bind its

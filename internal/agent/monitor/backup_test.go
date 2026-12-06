@@ -63,7 +63,7 @@ func visibleTempDir(t *testing.T) string {
 		if err := testmysql.SweepTestDirs(base); err != nil {
 			t.Logf("removing old test directories under %s: %v", base, err)
 		}
-		dir, err := os.MkdirTemp(base, testmysql.TestDirPrefix+"backup-")
+		dir, err := os.MkdirTemp(base, testmysql.BackupTestDirPrefix)
 		if err != nil {
 			continue
 		}

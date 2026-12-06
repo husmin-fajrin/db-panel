@@ -302,7 +302,7 @@ func TestE2EBackupFolderReported(t *testing.T) {
 	if err := testmysql.SweepTestDirs(e2eBackupRoot); err != nil {
 		t.Logf("removing old test directories under %s: %v", e2eBackupRoot, err)
 	}
-	dir, err := os.MkdirTemp(e2eBackupRoot, testmysql.TestDirPrefix+"e2e-backup-")
+	dir, err := os.MkdirTemp(e2eBackupRoot, testmysql.E2EBackupTestDirPrefix)
 	if err != nil {
 		t.Fatalf("backup folder under %s: %v", e2eBackupRoot, err)
 	}

@@ -1,6 +1,7 @@
 package testmysql
 
 import (
+	"syscall"
 	"testing"
 	"time"
 )
@@ -25,7 +26,19 @@ var (
 	ReservePort         = reservePort
 	SweepOldTestDirs    = sweepOldTestDirs
 	StartOnReservedPort = startOnReservedPort
+	PortCandidates      = portCandidates
 )
+
+// SetChildSubreaper makes this process a child subreaper
+// (prctl PR_SET_CHILD_SUBREAPER): orphaned descendants, such as a
+// daemonised mysqld, are reparented to it instead of to init.
+func SetChildSubreaper() error {
+	const prSetChildSubreaper = 36 // linux/prctl.h
+	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetChildSubreaper, 1, 0); errno != 0 {
+		return errno
+	}
+	return nil
+}
 
 // SetPortRangeFile has reservePort read the ephemeral range from path
 // until the returned function is called.
