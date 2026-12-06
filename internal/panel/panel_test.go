@@ -983,7 +983,7 @@ func wantSecurityHeaders(t *testing.T, what string, h http.Header) {
 			t.Errorf("%s: %s = %q, want %q", what, k, got, v)
 		}
 	}
-	if csp := h.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") ||
+	if csp := h.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") ||
 		!strings.Contains(csp, "frame-ancestors 'none'") {
 		t.Errorf("%s: Content-Security-Policy = %q", what, csp)
 	}

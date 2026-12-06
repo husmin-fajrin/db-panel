@@ -258,7 +258,7 @@
     <p class="font-semibold">{{.Label}}</p>
     {{if .Mark.Marked}}<p class="help">Ditandai oleh {{.Mark.By}} pada {{fmtDateTime .Mark.At}}.</p>{{end}}
   </div>
-  <form method="post" action="{{.Action}}">
+  <form method="post" action="/settings/{{.Action}}">
     {{if .Mark.Marked}}<input type="hidden" name="marked" value="0"><button type="submit" class="btn btn-sm">Batalkan tanda</button>
     {{else}}<input type="hidden" name="marked" value="1"><button type="submit" class="btn btn-sm btn-primary">Tandai sudah</button>{{end}}
   </form>

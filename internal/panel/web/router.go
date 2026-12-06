@@ -304,13 +304,16 @@ func NewRouter(d Deps) http.Handler {
 	return SecurityHeaders(mux)
 }
 
-// contentSecurityPolicy allows scripts, styles and connections from the
-// panel itself only: no inline script, no eval (the UI uses the CSP build
-// of Alpine.js), no framing, no workers. img-src data: is for daisyUI's
-// inline SVG icons.
-const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; " +
-	"img-src 'self' data:; connect-src 'self'; object-src 'none'; " +
-	"frame-ancestors 'none'; base-uri 'none'; form-action 'self'; worker-src 'none'; manifest-src 'self'"
+// contentSecurityPolicy allows nothing by default and then each kind of
+// resource the UI loads, from the panel itself only: scripts, styles,
+// images, fonts and connections (fetch, the /events stream). No inline
+// script or style, no eval (the UI uses the CSP build of Alpine.js), no
+// framing, no workers. img-src data: is for daisyUI's inline SVG icons in
+// app.css. TestCSPCoversEveryResourceType checks the templates, the CSS
+// and the JS against it.
+const contentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+	"font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; " +
+	"form-action 'self'; worker-src 'none'; manifest-src 'self'"
 
 // permissionsPolicy turns off browser features the panel never uses
 // (app.js and Alpine.js use none of them: no full screen, media, sensors,
@@ -422,8 +425,14 @@ func (f noDirFS) Open(name string) (fs.File, error) {
 
 // page returns the layout fields for the current request.
 func (a *app) page(r *http.Request) Page {
-	p := Page{Username: auth.UsernameFrom(r.Context()), Version: a.Version, ThemeDefault: temaSistem,
+	p := Page{Username: auth.UsernameFrom(r.Context()), ThemeDefault: temaSistem,
 		Active: activeMenu(r.URL.Path)}
+	// The version is for logged-in admins (the sidebar); the pages without
+	// login do not tell a visitor which release, and so which known
+	// flaws, the panel has.
+	if p.Username != "" {
+		p.Version = a.Version
+	}
 	// The look applies to the pages without login too; a page still
 	// renders without it.
 	if kv, err := a.Store.GetSettings(store.SettingNamaInstansi, store.SettingTemaBawaan); err != nil {

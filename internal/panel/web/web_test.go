@@ -744,12 +744,10 @@ func TestRepairPairedServer(t *testing.T) {
 
 // baseHeaders are the security headers every UI response carries (SEC-08).
 var baseHeaders = map[string]string{
-	"Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; " +
-		"img-src 'self' data:; connect-src 'self'; object-src 'none'; " +
-		"frame-ancestors 'none'; base-uri 'none'; form-action 'self'; worker-src 'none'; manifest-src 'self'",
-	"X-Content-Type-Options": "nosniff",
-	"X-Frame-Options":        "DENY",
-	"Referrer-Policy":        "same-origin",
+	"Content-Security-Policy": wantCSP,
+	"X-Content-Type-Options":  "nosniff",
+	"X-Frame-Options":         "DENY",
+	"Referrer-Policy":         "same-origin",
 	// clipboard-write is not listed: the copy buttons need it.
 	"Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), " +
 		"bluetooth=(), display-capture=(), clipboard-read=(), accelerometer=(), gyroscope=(), magnetometer=(), " +

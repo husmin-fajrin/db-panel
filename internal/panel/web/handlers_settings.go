@@ -290,8 +290,8 @@ func (a *app) renderSettings(w http.ResponseWriter, r *http.Request, status int,
 		a.Logger.Warn("read settings marks", "err", err)
 	} else {
 		p.Marks = []markRow{
-			{Label: "panel.key sudah dicadangkan", Action: "/settings/panel-key-backed-up", Mark: panelKey},
-			{Label: "Log audit diteruskan ke server lain", Action: "/settings/audit-forwarded", Mark: auditForward},
+			{Label: "panel.key sudah dicadangkan", Action: "panel-key-backed-up", Mark: panelKey},
+			{Label: "Log audit diteruskan ke server lain", Action: "audit-forwarded", Mark: auditForward},
 		}
 	}
 	p.TelegramConfirm = msgTelegramConfirm
@@ -598,6 +598,8 @@ type settingsMark struct {
 // markRow is one mark's row on the settings page: its label, the form's
 // action and the mark as stored.
 type markRow struct {
+	// Action is the mark's path under /settings/; the template writes the
+	// fixed prefix so the form's target is visibly the panel's own.
 	Label, Action string
 	Mark          settingsMark
 }

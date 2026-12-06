@@ -20,7 +20,7 @@ import (
 // Page holds the fields the layout needs; every page's data embeds it.
 type Page struct {
 	Username string // logged-in user; empty hides the sidebar
-	Version  string
+	Version  string // panel version, set only for a logged-in user (the sidebar)
 	Flash    string // error message shown above the page content
 	// FlashJob is a job id that Flash names in plain text (T11t, T15b):
 	// the banner shows it as a link to its page (K13); "" for none.

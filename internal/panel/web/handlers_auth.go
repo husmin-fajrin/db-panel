@@ -233,6 +233,11 @@ func (a *app) logout(w http.ResponseWriter, r *http.Request) {
 		a.Sessions.Delete(tok)
 	}
 	auth.ClearSessionCookie(w)
+	// Only here: the browser drops its cached copies of the logged-in
+	// pages, so the next person at a shared computer cannot open them
+	// from the cache. Cookies and storage are left alone (the device
+	// cookie stays).
+	w.Header().Set("Clear-Site-Data", `"cache"`)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 

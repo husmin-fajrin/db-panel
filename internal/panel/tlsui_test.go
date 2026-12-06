@@ -244,7 +244,7 @@ func TestSessionCookieSecureAndHSTS(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Strict-Transport-Security") != "max-age=31536000" {
 		t.Fatalf("GET https /servers = %d, HSTS %q", resp.StatusCode, resp.Header.Get("Strict-Transport-Security"))
 	}
-	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") {
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
 		t.Fatalf("CSP = %q", csp)
 	}
 	r, err := plainClient.Get("http://" + uiAddr + "/sertifikat")
@@ -933,8 +933,9 @@ func TestCAFingerprintMatchesOpenSSL(t *testing.T) {
 }
 
 // TestPlainHTTPRedirectHeaders (WB-8): the 301 the plain-HTTP side of the
-// UI port answers carries the same security headers as the certificate
-// page it serves there, and no-store.
+// UI port answers goes to the same address over HTTPS and carries exactly
+// the security headers of the certificate page it serves there, no-store,
+// no HSTS (plain HTTP) and no Server header.
 func TestPlainHTTPRedirectHeaders(t *testing.T) {
 	ui := web.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -943,20 +944,41 @@ func TestPlainHTTPRedirectHeaders(t *testing.T) {
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, httptest.NewRequest("GET", "http://panel.local/sertifikat", nil))
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "http://panel.local/servers", nil))
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "http://panel.local:8080/servers/3?tab=log&x=%2F", nil))
 	if rec.Code != http.StatusMovedPermanently {
-		t.Fatalf("GET /servers over plain HTTP = %d, want 301", rec.Code)
+		t.Fatalf("GET /servers/3 over plain HTTP = %d, want 301", rec.Code)
 	}
-	for _, k := range []string{"Content-Security-Policy", "X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy",
-		"Permissions-Policy", "Cross-Origin-Opener-Policy", "Cross-Origin-Resource-Policy", "Cross-Origin-Embedder-Policy"} {
-		if got, want := rec.Header().Get(k), page.Header().Get(k); got == "" || got != want {
-			t.Errorf("301: %s = %q, want %q", k, got, want)
+	if got, want := rec.Header().Get("Location"), "https://panel.local:8080/servers/3?tab=log&x=%2F"; got != want {
+		t.Errorf("301: Location = %q, want %q", got, want)
+	}
+	want := map[string]string{
+		"Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+			"font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; " +
+			"form-action 'self'; worker-src 'none'; manifest-src 'self'",
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "same-origin",
+		"Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), " +
+			"bluetooth=(), display-capture=(), clipboard-read=(), accelerometer=(), gyroscope=(), magnetometer=(), " +
+			"midi=(), fullscreen=(), picture-in-picture=(), publickey-credentials-get=(), screen-wake-lock=(), " +
+			"xr-spatial-tracking=(), autoplay=(), encrypted-media=(), idle-detection=(), local-fonts=(), " +
+			"window-management=(), browsing-topics=()",
+		"Cross-Origin-Opener-Policy":   "same-origin",
+		"Cross-Origin-Resource-Policy": "same-origin",
+		"Cross-Origin-Embedder-Policy": "require-corp",
+		"Cache-Control":                "no-store",
+	}
+	for k, v := range want {
+		if got := rec.Header().Values(k); len(got) != 1 || got[0] != v {
+			t.Errorf("301: %s = %q, want %q", k, got, v)
+		}
+		if got := page.Header().Get(k); got != v {
+			t.Errorf("certificate page over plain HTTP: %s = %q, want %q", k, got, v)
 		}
 	}
-	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
-		t.Errorf("301: Cache-Control = %q, want no-store", got)
-	}
-	if !strings.Contains(rec.Header().Get("Permissions-Policy"), "fullscreen=()") {
-		t.Errorf("301: Permissions-Policy = %q", rec.Header().Get("Permissions-Policy"))
+	for _, k := range []string{"Server", "Strict-Transport-Security", "Clear-Site-Data"} {
+		if got := rec.Header().Values(k); len(got) != 0 {
+			t.Errorf("301: %s = %q, want none", k, got)
+		}
 	}
 }
