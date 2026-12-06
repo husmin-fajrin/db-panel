@@ -136,6 +136,9 @@ type Panel struct {
 	tlsRenewFirst time.Duration                // first renewal check after Run starts; tests shorten it
 	pruneFirst    time.Duration                // first retention pruning after Run starts; tests shorten it
 	readTimeout   time.Duration                // UI server ReadTimeout; tests shorten it
+	writeTimeout  time.Duration                // UI server WriteTimeout; tests shorten it
+	connsPerAddr  int                          // UI connections per client address; tests lower it
+	connsTotal    int                          // UI connections in total
 	publish       func(event string, data any) // Broker.Publish; tests wrap it
 
 	addrMu       sync.Mutex
@@ -197,6 +200,9 @@ func New(o Options) (*Panel, error) {
 		tlsRenewFirst: defaultTLSRenewFirst,
 		pruneFirst:    defaultPruneFirst,
 		readTimeout:   readTimeout,
+		writeTimeout:  writeTimeout,
+		connsPerAddr:  maxConnsPerAddr,
+		connsTotal:    maxConnsTotal,
 	}
 	panelNow := func() time.Time { return p.now() }
 	p.ConfirmLimiter = auth.NewRateLimiter(confirmMaxAttempts, confirmWindow, panelNow)

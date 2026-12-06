@@ -26,6 +26,13 @@ const (
 	idleTimeout     = 120 * time.Second
 	maxHeaderBytes  = 64 << 10
 	shutdownTimeout = 5 * time.Second
+	// writeTimeout bounds writing a response; the long downloads and the
+	// SSE stream clear it for themselves (web.NoWriteDeadline).
+	writeTimeout = 2 * time.Minute
+	// maxConnsPerAddr and maxConnsTotal bound the UI connections served
+	// at once per client address (IPv6: per /64) and in all.
+	maxConnsPerAddr = 64
+	maxConnsTotal   = 512
 )
 
 // Run serves the UI and the agent listener and keeps server info fresh
@@ -115,22 +122,22 @@ func (p *Panel) agentDeps() agentapi.Deps {
 // on ln, and the certificate page with redirects to HTTPS over plain HTTP on
 // the same port (see splitListener), until ctx is done; then it shuts both
 // down within 5 s, closing whatever connections are left after that. Open
-// SSE streams end with ctx through BaseContext; there is no WriteTimeout
-// because of them.
+// SSE streams end with ctx through BaseContext, or with their session.
+//
+// At most 64 connections per client address and 512 in all are served
+// (limitListener; the agents' mTLS listener has no such limit). A
+// connection that is held open is freed by the timeouts: 5 s for its first
+// byte (peekTimeout), 10 s for the TLS handshake and the request header,
+// 30 s for the body, 2 min for the response (WriteTimeout) and 120 s idle
+// between requests. Only the event stream, the salvage download and the
+// agent install script and binary clear the write deadline (they need a
+// session or a pairing token).
 func (p *Panel) serveUI(ctx context.Context, ln net.Listener, deps agentapi.Deps) error {
-	split := newSplitListener(ln)
+	split := newSplitListener(limitListener(ln, p.connsPerAddr, p.connsTotal))
 	defer split.Close()
 	ui := p.uiHandler(deps)
 	base := func(net.Listener) context.Context { return ctx }
-	srv := &http.Server{
-		Handler:           ui,
-		ReadHeaderTimeout: readHeaderTimeout,
-		ReadTimeout:       p.readTimeout,
-		IdleTimeout:       idleTimeout,
-		MaxHeaderBytes:    maxHeaderBytes,
-		BaseContext:       base,
-		ErrorLog:          serverErrorLog(p.log),
-	}
+	srv := p.uiServer(ui, base)
 	// Plain HTTP only answers the certificate page and redirects: short
 	// timeouts, so a client that sends half a request is soon closed.
 	helper := &http.Server{
@@ -180,6 +187,21 @@ func (p *Panel) serveUI(ctx context.Context, ln net.Listener, deps agentapi.Deps
 	return err
 }
 
+// uiServer is the HTTPS UI server for handler h. Its WriteTimeout bounds
+// every response; a long download clears it with web.NoWriteDeadline.
+func (p *Panel) uiServer(h http.Handler, base func(net.Listener) context.Context) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       p.readTimeout,
+		WriteTimeout:      p.writeTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+		BaseContext:       base,
+		ErrorLog:          serverErrorLog(p.log),
+	}
+}
+
 // uiHandler mounts the agent pairing and install endpoints next to the web UI.
 // Agent binaries are served from <data dir>/bin, falling back to the panel's
 // own executable for its architecture.
@@ -192,8 +214,9 @@ func (p *Panel) uiHandler(deps agentapi.Deps) http.Handler {
 	hashes := agentapi.NewBinHashes(binDir)
 	mux := http.NewServeMux()
 	mux.Handle("POST /agent/pair", agentapi.PairHandler(deps))
-	mux.Handle("GET /agent/install", agentapi.InstallScriptHandler(deps, p.PublicURL, hashes))
-	mux.Handle("GET /agent/bin/{arch}", agentapi.BinaryHandler(deps, binDir))
+	// A slow link may take longer than the WriteTimeout for these.
+	mux.Handle("GET /agent/install", web.NoWriteDeadline(agentapi.InstallScriptHandler(deps, p.PublicURL, hashes)))
+	mux.Handle("GET /agent/bin/{arch}", web.NoWriteDeadline(agentapi.BinaryHandler(deps, binDir)))
 	deviceKey := p.box.DeriveKey(deviceKeyLabel)
 	mux.Handle("/", web.NewRouter(web.Deps{
 		Store:              p.Store,

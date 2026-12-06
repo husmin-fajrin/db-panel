@@ -93,6 +93,20 @@ func (s *Sessions) Get(token string) (string, bool) {
 	return sess.username, true
 }
 
+// Alive reports whether token names a live session without extending it.
+// It changes nothing (an ended session is left for Get or the sweep to
+// remove) and costs a map lookup under the store's lock, so an open event
+// stream may ask at every ping.
+func (s *Sessions) Alive(token string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.m[token]
+	if !ok {
+		return false
+	}
+	return !s.expired(sess, s.now()) && (s.valid == nil || s.valid(sess.created))
+}
+
 // MarkVerified records that the session of token proved the user's
 // password now, opening its password window again. An unknown token is
 // ignored.

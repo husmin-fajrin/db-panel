@@ -14,6 +14,9 @@ func SubscriberCount(b *Broker) int {
 	return len(b.subs)
 }
 
+// SetPingInterval sets b's ping interval; call it before b serves.
+func SetPingInterval(b *Broker, d time.Duration) { b.ping = d }
+
 // PairCommand exposes pairCommand to web_test.
 var PairCommand = pairCommand
 

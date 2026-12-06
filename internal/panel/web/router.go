@@ -304,7 +304,7 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("GET /sertifikat/dbpanel-panel.crt", a.certDownload)
 	mux.Handle("GET /audit", authed(a.auditLog))
 	mux.Handle("GET /panduan", authed(a.guidePage))
-	mux.Handle("GET /events", login(d.Events))
+	mux.Handle("GET /events", login(d.Events.forSessions(d.Sessions)))
 	return SecurityHeaders(mux)
 }
 
@@ -328,6 +328,23 @@ const permissionsPolicy = "camera=(), microphone=(), geolocation=(), payment=(),
 	"midi=(), fullscreen=(), picture-in-picture=(), publickey-credentials-get=(), screen-wake-lock=(), " +
 	"xr-spatial-tracking=(), autoplay=(), encrypted-media=(), idle-detection=(), local-fonts=(), " +
 	"window-management=(), browsing-topics=()"
+
+// noWriteDeadline clears w's write deadline for a long download.
+// net/http sets it from the server's WriteTimeout when it reads each
+// request, so this only affects the response being written.
+func noWriteDeadline(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+}
+
+// NoWriteDeadline serves h with the write deadline cleared (see
+// noWriteDeadline): for responses that may take longer than the UI
+// server's WriteTimeout over a slow link.
+func NoWriteDeadline(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		noWriteDeadline(w)
+		h.ServeHTTP(w, r)
+	})
+}
 
 // SecurityHeaders sets the baseline security headers on every UI and
 // agent-bootstrap response. Cache-Control defaults to no-store (pages
