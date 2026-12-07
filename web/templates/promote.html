@@ -142,7 +142,11 @@
         </table>
       </div>
       {{else}}
+      {{if .Emergency}}
+      {{template "empty" (emptyOf "Master ini belum punya replika, jadi tidak ada yang bisa dipromosikan: pulihkan master ini." "" "")}}
+      {{else}}
       {{template "empty" (emptyOf "Master ini belum punya replika, jadi tidak ada yang bisa dijadikan master baru." "" "")}}
+      {{end}}
       {{end}}
 
       {{range .Rows}}{{if and .Selectable .Partial}}

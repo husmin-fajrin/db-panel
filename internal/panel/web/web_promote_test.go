@@ -456,36 +456,56 @@ func TestPromoteWritableCandidateNotSelectable(t *testing.T) {
 	}
 }
 
-func TestPromoteButtonTextByStatus(t *testing.T) {
+// TestMasterCardNoStaleMode: the "Ganti master" card sits outside the
+// status block that health_update replaces (data-status-for), so a tab
+// opened while the master was healthy would keep saying "terencana" after
+// the master went down. The card names no mode; the live status block
+// carries the down master's box (K53). The promote page names the mode.
+func TestMasterCardNoStaleMode(t *testing.T) {
 	e, _, mon := controlEnv(t)
 	c := e.cookie()
-	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: time.Now(),
-		Status: monitor.Status{Code: monitor.StatusHealthy, Severity: monitor.SevOK}, Snap: masterSnap()})
-	rec := e.do("GET", "/masters/1", nil, c)
-	wantCode(t, rec, http.StatusOK)
-	wantBody(t, rec, `href="/masters/1/promote"`, "Promote…", "Promote terencana")
-	wantNoBody(t, rec, "Promote darurat")
+	stale := []string{"mode terencana", "mode darurat", "Promote terencana", "<strong>Promote darurat</strong>"}
+	healthy := monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: time.Now(),
+		Status: monitor.Status{Code: monitor.StatusHealthy, Severity: monitor.SevOK}, Snap: masterSnap()}
+	down := monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: time.Now(),
+		Status: monitor.Status{Code: monitor.StatusDown, Severity: monitor.SevCrit}, Snap: masterSnap()}
+	unreachable := masterSnap()
+	unreachable.MySQLOK = false
+	views := []monitor.View{healthy, down,
+		{ServerID: 1, Role: store.RoleMaster, ReceivedAt: time.Now(),
+			Status: monitor.Status{Code: monitor.StatusUnreachable, Severity: monitor.SevCrit}, Snap: unreachable},
+		{ServerID: 1, Role: store.RoleMaster, ReceivedAt: time.Now(),
+			Status: monitor.Status{Code: monitor.StatusAwaitingReport, Severity: monitor.SevNeutral}, Snap: masterSnap()}}
+	for _, v := range views {
+		mon.setView(v)
+		rec := e.do("GET", "/masters/1", nil, c)
+		wantCode(t, rec, http.StatusOK)
+		card := between(rec.Body.String(), "data-promote>", "</section>")
+		if !strings.Contains(card, "<h2>Ganti master</h2>") || !strings.Contains(card, `href="/masters/1/promote">Promote…</a>`) {
+			t.Fatalf("status %s: no Ganti master card with its Promote… button:\n%s", v.Status.Code, card)
+		}
+		for _, s := range stale {
+			if strings.Contains(card, s) {
+				t.Errorf("status %s: the Ganti master card says %q, which the status stream never updates", v.Status.Code, s)
+			}
+		}
+	}
 
-	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: time.Now(),
-		Status: monitor.Status{Code: monitor.StatusDown, Severity: monitor.SevCrit}, Snap: masterSnap()})
-	rec = e.do("GET", "/masters/1", nil, c)
-	wantBody(t, rec, "Promote darurat")
-	wantNoBody(t, rec, "Promote terencana")
-
-	// MySQL down on a connected agent: emergency too.
-	snap := masterSnap()
-	snap.MySQLOK = false
-	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: time.Now(),
-		Status: monitor.Status{Code: monitor.StatusUnreachable, Severity: monitor.SevCrit}, Snap: snap})
-	wantBody(t, e.do("GET", "/masters/1", nil, c), "Promote darurat")
-
-	// Connected again, no report since: the last report is old, so
-	// emergency, as for an agent that is away.
-	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: time.Now(),
-		Status: monitor.Status{Code: monitor.StatusAwaitingReport, Severity: monitor.SevNeutral}, Snap: masterSnap()})
-	rec = e.do("GET", "/masters/1", nil, c)
-	wantBody(t, rec, "Promote darurat")
-	wantNoBody(t, rec, "Promote terencana")
+	// A tab opened while the master was healthy: the card is not inside
+	// the status block, and the block the stream fetches once the master
+	// is presumed down brings the box that points to the card's button.
+	mon.setView(healthy)
+	page := e.do("GET", "/masters/1", nil, c).Body.String()
+	block := between(page, `<div data-status-for="1">`, "</section>")
+	if block == "" || strings.Contains(block, "Ganti master</h2>") || strings.Contains(block, "data-promote>") {
+		t.Fatalf("status block holds the Ganti master card or is missing:\n%s", block)
+	}
+	mon.setView(down)
+	frag := e.do("GET", "/servers/1/status-fragment", nil, c)
+	wantCode(t, frag, http.StatusOK)
+	wantBody(t, frag, "Yang bisa dilakukan sekarang",
+		"jalankan promote darurat: di kartu <strong>Ganti master</strong> di halaman ini, tekan <strong>Promote…</strong>.")
+	wantNoBody(t, frag, "data-promote>", "Ganti master</h2>")
 }
 
 const localMasterWarning = "Panel berjalan di server ini; bila server ini mati, promote darurat tidak bisa dilakukan dari panel"
@@ -1199,4 +1219,29 @@ func TestEmergencyScreenNamesUnreadReplicas(t *testing.T) {
 	wantBody(t, rec, "Replika berikut tidak bisa dibaca sekarang; panel memakai laporan terakhirnya (baca-saja), atau tidak "+
 		"punya laporan sama sekali: db-sebagian, db-mati.", `<button type="submit" class="btn btn-error`)
 	wantNoBody(t, rec, "data-promote-blocked")
+}
+
+const t29 = "Master ini belum punya replika, jadi tidak ada yang bisa dipromosikan: pulihkan master ini."
+
+// TestPromoteNoReplicaT29: a master that is down with no replica gets
+// T29; a live master with no replica keeps the plain sentence, since
+// there is nothing to restore.
+func TestPromoteNoReplicaT29(t *testing.T) {
+	e, f, _ := promoteEnv(t)
+	c := e.cookie()
+	v := emergencyView()
+	v.Candidates = nil
+	f.setView(v)
+	rec := e.do("GET", "/masters/1/promote", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, t29)
+	wantNoBody(t, rec, "jadi tidak ada yang bisa dijadikan master baru")
+
+	v = plannedView()
+	v.Candidates = nil
+	f.setView(v)
+	rec = e.do("GET", "/masters/1/promote", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "Master ini belum punya replika, jadi tidak ada yang bisa dijadikan master baru.")
+	wantNoBody(t, rec, t29, "pulihkan master ini")
 }

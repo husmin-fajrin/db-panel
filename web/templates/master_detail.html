@@ -95,17 +95,9 @@
 
 <section class="card bg-base-100 mb-4" data-promote>
   <div class="card-body gap-3 p-6">
-    <div class="flex flex-wrap items-center gap-2">
-      <h2>Ganti master</h2>
-      {{if .PromoteEmergency}}{{template "badge" (badgeOf "error" "mode darurat")}}{{else}}{{template "badge" (badgeOf "neutral" "mode terencana")}}{{end}}
-    </div>
+    <h2>Ganti master</h2>
     <p class="text-sm">Jadikan salah satu replika sebagai master baru. Layar berikutnya menampilkan keadaan tiap replika dan akibat promote; promote baru berjalan setelah Anda memilih replika dan mengonfirmasi dengan kata sandi.</p>
     <div><a class="btn btn-sm" href="/masters/{{.Server.ID}}/promote">Promote…</a></div>
-    {{if .PromoteEmergency}}
-    <p class="text-sm"><strong>Promote darurat</strong>: master tidak terjangkau atau MySQL-nya tidak menjawab, jadi replika terpilih dijadikan master dengan transaksi yang sudah diterimanya.</p>
-    {{else}}
-    <p class="text-sm"><strong>Promote terencana</strong>: master hidup, jadi panel mengunci master, menunggu replika terpilih menerapkan semua transaksinya, lalu menjadikannya master baru.</p>
-    {{end}}
     {{if .Local}}
     <div role="status" class="banner banner-warning mb-0" data-local-master>{{template "banner-icon" "warning"}}<div class="flex-1">Panel berjalan di server ini; bila server ini mati, promote darurat tidak bisa dilakukan dari panel</div></div>
     {{end}}

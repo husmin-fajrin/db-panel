@@ -553,10 +553,11 @@ type masterPage struct {
 	// replica is Unverified (Tighten).
 	NoCert  bool
 	Tighten bool
-	// PromoteEmergency: a promotion now would run as an emergency (the
-	// master is gone); Local: the master is the panel's own server.
-	PromoteEmergency bool
-	Local            bool
+	// Local: the master is the panel's own server. The "Ganti master"
+	// card names no promote mode: it sits outside the status block that
+	// health_update replaces, so a mode worded there would go stale; the
+	// promote page names the mode when it is opened.
+	Local bool
 	// Tree is the topology card: the master and its replicas with their
 	// live status, as on the dashboard (design spec 5.6).
 	Tree replicationRow
@@ -714,7 +715,6 @@ func (a *app) renderMaster(w http.ResponseWriter, r *http.Request, status int, p
 		}
 	}
 	p.Status = newStatusView(srv.ID, srv.Role, v, monitored, a.Now())
-	p.PromoteEmergency = promoteEmergency(p.Online, v, monitored)
 	p.Local = a.isLocal(srv)
 	var err error
 	if p.Inventory, err = a.inventory(srv.ID); err != nil {
