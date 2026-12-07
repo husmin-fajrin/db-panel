@@ -315,6 +315,9 @@ type slotRig struct {
 	done     chan struct{} // closed on cleanup: every hold handler returns
 	reads    atomic.Int64
 	answered atomic.Int64
+	// fastDone counts the "fast" handlers that returned; "fast" answers
+	// at once like "echo".
+	fastDone atomic.Int64
 }
 
 func newSlotRig(t *testing.T) *slotRig {
@@ -331,7 +334,9 @@ func newSlotRig(t *testing.T) *slotRig {
 	})
 	reg.Register("echo", func(context.Context, json.RawMessage) (any, error) { return "ok", nil })
 	reg.Register("boom", func(context.Context, json.RawMessage) (any, error) { panic("boom") })
+	reg.Register("fast", func(context.Context, json.RawMessage) (any, error) { return "ok", nil })
 	reg.Track("hold", func() { r.reads.Add(1) }, func(bool) { r.answered.Add(1) })
+	reg.Track("fast", func() {}, func(bool) { r.fastDone.Add(1) })
 	r.a = New(config.Config{}, reg, slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { close(r.done) })
 	return r
@@ -471,6 +476,7 @@ func TestRequestSlotsFreedAfterHandler(t *testing.T) {
 	}
 	r.let(maxRequests)
 	c.responses(maxRequests)
+	r.waitFree(t)
 
 	r.fillSlots(t, c, "b")
 	c.send("full2", "echo", nil)
@@ -496,6 +502,7 @@ func TestRequestSlotsFreedAfterPanic(t *testing.T) {
 			t.Fatalf("panicking %s answered %+v %+v", id, resp, resp.Error)
 		}
 	}
+	r.waitFree(t)
 	r.fillSlots(t, c, "h")
 	r.let(maxRequests)
 	c.responses(maxRequests)
@@ -616,4 +623,122 @@ func TestEventsAndGuardDoNotTakeSlots(t *testing.T) {
 	}
 	r.let(maxRequests)
 	c.responses(maxRequests)
+}
+
+// waitFree waits until every slot is free: a slot is given back just after
+// its answer is written, which can be a moment after the panel has read it.
+func (r *slotRig) waitFree(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for len(r.a.slots) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d slots still taken", len(r.a.slots))
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// holdWrites takes the current session's writer lock, so that no answer
+// can be written until the returned func is called.
+func (r *slotRig) holdWrites(t *testing.T) (release func()) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		r.a.mu.Lock()
+		s := r.a.cur
+		r.a.mu.Unlock()
+		if s != nil {
+			s.writeMu.Lock()
+			return s.writeMu.Unlock
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no current session")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// waitFastDone waits until n "fast" handlers have returned in all.
+func (r *slotRig) waitFastDone(t *testing.T, n int64) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for r.fastDone.Load() < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d fast handlers returned", r.fastDone.Load(), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestRequestSlotsHeldUntilAnswerWritten: a request whose handler has
+// returned but whose answer is not written yet keeps its slot, so answers
+// waiting to be written are bounded by the slots too: with 64 of them the
+// next request is answered busy, and the slots come back once the answers
+// are written.
+func TestRequestSlotsHeldUntilAnswerWritten(t *testing.T) {
+	r := newSlotRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c, _ := newFakePanel(t).connect(t, ctx, r.a)
+	defer close(c.ended)
+
+	release := r.holdWrites(t)
+	c.sendN("f", "fast", maxRequests)
+	r.waitFastDone(t, maxRequests) // every handler returned, no answer written
+	c.send("over", "hold", nil)
+	r.noneStarted(t) // a 65th request does not run while 64 answers wait
+	if n := r.reads.Load(); n != 0 {
+		t.Fatalf("request over the slots noted as read (%d)", n)
+	}
+	release()
+	got := c.responses(maxRequests + 1)
+	for id, resp := range got {
+		if id == "over" {
+			if !isBusy(resp) {
+				t.Fatalf("request over the slots = %+v %+v, want busy", resp, resp.Error)
+			}
+		} else if !resp.OK {
+			t.Fatalf("%s answered %+v", id, resp.Error)
+		}
+	}
+	r.waitFree(t)
+	r.fillSlots(t, c, "h")
+	r.let(maxRequests)
+	c.responses(maxRequests)
+}
+
+// TestRequestSlotsFreedWhenAnswerCannotBeWritten: answers whose session
+// ended before they could be written give their slots back (their write
+// fails), and the next session runs 64 requests.
+func TestRequestSlotsFreedWhenAnswerCannotBeWritten(t *testing.T) {
+	r := newSlotRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	p := newFakePanel(t)
+
+	first, ended := p.connect(t, ctx, r.a)
+	release := r.holdWrites(t)
+	first.sendN("f", "fast", maxRequests)
+	r.waitFastDone(t, maxRequests)
+	if n := len(r.a.slots); n != maxRequests {
+		t.Fatalf("%d slots taken while 64 answers wait to be written, want %d", n, maxRequests)
+	}
+	close(first.ended) // the panel drops the session
+	select {
+	case <-ended:
+	case <-ctx.Done():
+		t.Fatal("first session did not end")
+	}
+	release() // the waiting writes now fail on the closed connection
+	r.waitFree(t)
+
+	second, _ := p.connect(t, ctx, r.a)
+	defer close(second.ended)
+	r.fillSlots(t, second, "h")
+	second.send("over", "echo", nil)
+	if resp := second.responses(1)["over"]; !isBusy(resp) {
+		t.Fatalf("request over the slots = %+v %+v, want busy", resp, resp.Error)
+	}
+	r.let(maxRequests)
+	second.responses(maxRequests)
 }

@@ -131,6 +131,11 @@ func (a *Agent) serve(ctx context.Context, ws *websocket.Conn) error {
 		// the promote even while its handler has not started (spec 5.2).
 		a.reg.NoteRead(req.Cmd)
 		requests.Go(func() {
+			// The slot is given back once, when the request is finished:
+			// its answer written, or the write failed (timed out, or the
+			// session ended), or a panic. Holding it through the write
+			// bounds the answers waiting to be written by maxRequests too.
+			defer func() { <-a.slots }()
 			resp := a.run(sctx, req)
 			if err := s.send(proto.Envelope{Kind: proto.KindResponse, Response: &resp}); err != nil && sctx.Err() == nil {
 				a.logger.Warn("cannot send response", "cmd", req.Cmd, "id", req.ID, "err", err)
@@ -139,11 +144,8 @@ func (a *Agent) serve(ctx context.Context, ws *websocket.Conn) error {
 	}
 }
 
-// run dispatches req, whose slot the read loop took, and gives the slot
-// back when the handler has returned (or panicked), before the answer is
-// written: a panel that has the answer can count on the slot.
+// run dispatches req, whose slot the read loop took.
 func (a *Agent) run(sctx context.Context, req proto.Request) proto.Response {
-	defer func() { <-a.slots }()
 	rctx, rcancel := context.WithTimeout(sctx, requestTimeout)
 	defer rcancel()
 	resp := a.reg.Dispatch(rctx, req)
