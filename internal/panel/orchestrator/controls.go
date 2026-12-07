@@ -214,6 +214,7 @@ func (r *Runner) deleteServer(ctx context.Context, serverID int64, unquarantined
 		return err
 	}
 	r.d.Hub.Disconnect(serverID)
+	r.forgetAutoInventory(serverID)
 	// Its alerts went with it (ON DELETE CASCADE); the Monitor hears it too.
 	r.jobEnded(serverID, "")
 	return nil

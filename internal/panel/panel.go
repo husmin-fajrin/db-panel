@@ -116,6 +116,9 @@ type Panel struct {
 	// address; DeviceTotalLimiter their wrong passwords per cookie.
 	DevicePairLimiter  *auth.RateLimiter
 	DeviceTotalLimiter *auth.RateLimiter
+	// agentLimiter counts the requests to the agent routes of the UI port
+	// per address (agentHTTPPerMinute).
+	agentLimiter *auth.RateLimiter
 	// Orchestrator runs the prepare-master and create-replica jobs.
 	Orchestrator *orchestrator.Runner
 	// Monitor turns the agents' health reports into statuses and the
@@ -209,6 +212,8 @@ func New(o Options) (*Panel, error) {
 	p.ConfirmLongLimiter = auth.NewRateLimiter(confirmLongMaxAttempts, confirmLongWindow, panelNow)
 	p.DevicePairLimiter = auth.NewRateLimiter(deviceMaxPairAttempts, deviceWindow, panelNow)
 	p.DeviceTotalLimiter = auth.NewRateLimiter(deviceMaxFailures, deviceWindow, panelNow)
+	p.agentLimiter = auth.NewRateLimiter(agentHTTPPerMinute, time.Minute, panelNow)
+	p.agentLimiter.SetMaxKeys(agentHTTPMaxKeys)
 	p.publish = p.Broker.Publish
 	// The hub's report rate limit follows the panel's clock.
 	p.Hub = hub.New(&listenerImpl{p: p}, hub.WithNow(func() time.Time { return p.now() }), hub.WithLogger(p.log))

@@ -265,10 +265,10 @@ func (d Deps) auditPaired(serverID int64, ip string, detail map[string]any) {
 }
 
 // auditPair writes an agent_pair entry to the audit log and its journald
-// copy (the agent has no panel user: the username is "agent").
+// copy (the agent has no panel user: the username is store.AuditUserAgent).
 func (d Deps) auditPair(serverID int64, ip string, detailMap map[string]any, outcome string) {
 	detail, _ := json.Marshal(detailMap)
-	e := store.AuditEntry{TS: d.now(), Username: "agent", IP: ip, Action: "agent_pair",
+	e := store.AuditEntry{TS: d.now(), Username: store.AuditUserAgent, IP: ip, Action: "agent_pair",
 		TargetKind: "server", TargetID: serverID, DetailJSON: string(detail), Outcome: outcome}
 	rec, err := d.Store.AddAuditRecord(e)
 	if err != nil {

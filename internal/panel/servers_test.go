@@ -5,15 +5,20 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/pki"
 )
 
 // TestWriteTimeoutSet: the UI server has a 2-minute WriteTimeout; an
@@ -174,5 +179,112 @@ func TestAgentBinaryStalledReaderCut(t *testing.T) {
 	}
 	if n >= int64(len(bin)) {
 		t.Fatalf("got %d bytes, the whole binary: the stalled response was not cut", n)
+	}
+}
+
+// TestAgentHTTPRateLimit (spec 5.8, R-194): the three routes agents use on
+// the UI port share one limit of 30 requests a minute per address (IPv6
+// per /64). The 31st is answered 429 with P39 as plain text, Retry-After
+// and the security headers, before its token is looked at: a valid token
+// sent then is neither used up nor checked. Another address, and the same
+// address a minute later, are served.
+func TestAgentHTTPRateLimit(t *testing.T) {
+	t.Parallel()
+	p := newPanel(t, testOptions(t))
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	p.now = func() time.Time { return time.Unix(0, clock.Load()) }
+	h := p.uiHandler(p.agentDeps())
+
+	srv, err := p.Store.CreateServer("db-baru")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := p.Store.CreatePairToken(srv.ID, p.now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, csrPEM, err := pki.NewAgentKeyAndCSR("db-baru")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairBody, err := json.Marshal(map[string]string{"token": tok.Token, "hostname": "db-baru", "arch": "amd64",
+		"csr_pem": string(csrPEM), "agent_version": "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	do := func(method, path, remote string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		req.Host = "127.0.0.1"
+		req.RemoteAddr = remote
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	routes := []struct{ method, path string }{
+		{http.MethodGet, "/agent/install?token=x"},
+		{http.MethodGet, "/agent/bin/amd64?token=x"},
+		{http.MethodPost, "/agent/pair"},
+	}
+	use := func(remote string, n int) {
+		t.Helper()
+		for i := range n {
+			rt := routes[i%len(routes)]
+			var body []byte
+			if rt.method == http.MethodPost {
+				body = []byte(`{"token":"x"}`)
+			}
+			if rec := do(rt.method, rt.path, remote, body); rec.Code == http.StatusTooManyRequests {
+				t.Fatalf("%s %s from %s: request %d of %d refused", rt.method, rt.path, remote, i+1, n)
+			}
+		}
+	}
+	wantLimited := func(rec *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("%s = %d, want 429", what, rec.Code)
+		}
+		if got := rec.Body.String(); got != textAgentHTTPLimited {
+			t.Errorf("%s body = %q, want %q", what, got, textAgentHTTPLimited)
+		}
+		if got := rec.Header().Get("Retry-After"); got != "60" {
+			t.Errorf("%s Retry-After = %q, want 60", what, got)
+		}
+		if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
+			t.Errorf("%s Content-Type = %q", what, got)
+		}
+		wantSecurityHeaders(t, what, rec.Header())
+	}
+
+	if agentHTTPPerMinute != 30 {
+		t.Fatalf("agentHTTPPerMinute = %d, want 30", agentHTTPPerMinute)
+	}
+	const a = "192.0.2.10:40000"
+	use(a, agentHTTPPerMinute)
+	// The 31st: the valid token is not looked at, on any of the routes.
+	wantLimited(do(http.MethodPost, "/agent/pair", a, pairBody), "31st POST /agent/pair")
+	wantLimited(do(http.MethodGet, "/agent/install?token="+tok.Token, "192.0.2.10:40001", nil), "GET /agent/install over the limit")
+	wantLimited(do(http.MethodGet, "/agent/bin/amd64?token="+tok.Token, a, nil), "GET /agent/bin/amd64 over the limit")
+	// Other routes are not limited by it.
+	if rec := do(http.MethodGet, "/login", a, nil); rec.Code == http.StatusTooManyRequests {
+		t.Fatalf("GET /login refused by the agent limit")
+	}
+
+	// Another address is served; an IPv6 address shares its /64.
+	use("192.0.2.11:40000", 1)
+	use("[2001:db8:1:2::1]:40000", agentHTTPPerMinute)
+	wantLimited(do(http.MethodGet, "/agent/install?token=x", "[2001:db8:1:2::ffff]:40000", nil), "same /64")
+	use("[2001:db8:1:3::1]:40000", 1)
+
+	// A minute later the address is served again, and the token refused
+	// meanwhile is still unused.
+	clock.Add(int64(time.Minute))
+	if rec := do(http.MethodPost, "/agent/pair", a, pairBody); rec.Code != http.StatusOK {
+		t.Fatalf("POST /agent/pair a minute later = %d %s, want 200 (the token was used up while limited?)", rec.Code, rec.Body)
 	}
 }

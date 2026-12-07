@@ -1411,22 +1411,104 @@ func (r *Runner) OnOnline(serverID int64) {
 	}()
 }
 
+// autoInventoryEvery is how often at most refreshUnknownAccount reads a
+// server's inventory (spec 5.8).
+const autoInventoryEvery = 10 * time.Minute
+
+// auditInventoryAuto is the audit action of an automatic inventory read
+// (label P38 "Baca inventaris otomatis" in web/handlers_audit.go,
+// auditActionLabels).
+const auditInventoryAuto = "inventory_auto"
+
 // refreshUnknownAccount reads the inventory of serverID once, as Segarkan
 // does (RefreshInventory: read-only on the agent), when the stored one is
 // connected without the MySQL account the agent logs in with: an
 // inventory stored before the panel read accounts (Ruling R40). The gate's
 // Akun panel row then judges the account. It takes no lock but the
 // inventory's own; a failure is logged and the row stays as it was.
+//
+// A server is read this way at most once per autoInventoryEvery
+// (takeAutoInventory), however often its agent reconnects, and each read
+// sent writes one inventory_auto audit row (spec 5.8, 5.10). An agent
+// offline when it would be sent is not read: no row, and the window is
+// not used up.
 func (r *Runner) refreshUnknownAccount(ctx context.Context, serverID int64) {
 	inv, err := r.d.Store.GetInventory(serverID)
 	if err != nil || !inv.Connected || inv.Account != "" {
 		return
 	}
-	if _, err := r.RefreshInventory(ctx, serverID); err != nil {
+	if !r.d.Hub.IsOnline(serverID) || !r.takeAutoInventory(serverID) {
+		return
+	}
+	_, err = r.RefreshInventory(ctx, serverID)
+	r.auditAutoInventory(serverID, err)
+	if err != nil {
 		r.log.Warn("inventory not read on connect (MySQL account unknown)", "server_id", serverID, "err", logErr(err))
 		return
 	}
 	r.log.Info("inventory read on connect (MySQL account was unknown)", "server_id", serverID)
+}
+
+// takeAutoInventory reports whether serverID may be read now
+// (refreshUnknownAccount) and, when it may, records now as its last read:
+// two connects at once get one read. A record ahead of the clock (the
+// clock was set back) does not hold reads: the window counts again from
+// now.
+func (r *Runner) takeAutoInventory(serverID int64) bool {
+	r.autoInvMu.Lock()
+	defer r.autoInvMu.Unlock()
+	now := r.now()
+	if last, ok := r.autoInvAt[serverID]; ok && !last.After(now) && now.Sub(last) < autoInventoryEvery {
+		return false
+	}
+	r.autoInvAt[serverID] = now
+	return true
+}
+
+// forgetAutoInventory drops the record of a deleted server.
+func (r *Runner) forgetAutoInventory(serverID int64) {
+	r.autoInvMu.Lock()
+	defer r.autoInvMu.Unlock()
+	delete(r.autoInvAt, serverID)
+}
+
+// auditAutoInventory writes the inventory_auto row of a read sent to
+// serverID, through the chained audit log and its journald copy. No panel
+// user asked for it: the user is store.AuditUserAgent. The outcome is "ok"
+// or the failure, an agent's words labelled as its own and their quoted
+// literals censored, on one line.
+func (r *Runner) auditAutoInventory(serverID int64, err error) {
+	e := store.AuditEntry{TS: r.now(), Username: store.AuditUserAgent, Action: auditInventoryAuto,
+		TargetKind: "server", TargetID: serverID, DetailJSON: "{}", Outcome: autoInventoryOutcome(err, r.nameOf)}
+	rec, werr := r.d.Store.AddAuditRecord(e)
+	if werr != nil {
+		r.log.Error("write audit log", "action", auditInventoryAuto, "server_id", serverID, "err", werr)
+	}
+	store.LogAudit(r.log, e, rec, werr)
+}
+
+// maxAutoInventoryOutcome caps an inventory_auto outcome in runes, as the
+// web's audit rows are capped.
+const maxAutoInventoryOutcome = 500
+
+// autoInventoryOutcome is the audit outcome of an automatic read that
+// ended with err.
+func autoInventoryOutcome(err error, name func(int64) string) string {
+	if err == nil {
+		return "ok"
+	}
+	var out string
+	if ae, ok := errors.AsType[*hub.AgentError](err); ok {
+		out = AgentQuoteN(name(ae.Server), redact.Quotes(err.Error()), maxAgentQuote)
+	} else {
+		out = redact.Quotes(err.Error())
+	}
+	// The chain's hash joins fields with "\n": none may hold one.
+	out = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(out)
+	if runes := []rune(out); len(runes) > maxAutoInventoryOutcome {
+		out = string(runes[:maxAutoInventoryOutcome])
+	}
+	return out
 }
 
 // onOnline decides from the store first (spec 5.3) and returns without

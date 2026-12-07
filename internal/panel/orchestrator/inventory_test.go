@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -138,5 +140,189 @@ func TestOnOnlineRefreshesUnknownAccount(t *testing.T) {
 	}
 	if got := other.count("mysql.inventory"); got != 0 {
 		t.Fatalf("mysql.inventory sent to a server whose MySQL is not connected")
+	}
+}
+
+// autoClock is a settable clock for the Runner (r.now).
+type autoClock struct{ ns atomic.Int64 }
+
+func newAutoClock(e *env) *autoClock {
+	c := &autoClock{}
+	c.ns.Store(time.Now().UnixNano())
+	e.r.now = c.now
+	return c
+}
+
+func (c *autoClock) now() time.Time      { return time.Unix(0, c.ns.Load()) }
+func (c *autoClock) add(d time.Duration) { c.ns.Add(int64(d)) }
+func (c *autoClock) set(t time.Time)     { c.ns.Store(t.UnixNano()) }
+
+// unknownAccountMaster is a connected master whose inventory reads keep
+// answering without an account, so every connect is owed a read.
+func unknownAccountMaster(e *env) *fakeAgent {
+	fa := e.connectedMaster("db-master")
+	fa.reply("mysql.inventory", proto.ConnectResult{Status: proto.MySQLStatus{Version: "8.4.3", Series: "8.4"},
+		Databases: masterDBs})
+	return fa
+}
+
+// autoInventoryRows are the inventory_auto audit rows of serverID.
+func autoInventoryRows(t *testing.T, e *env, serverID int64) []store.AuditEntry {
+	t.Helper()
+	all, err := e.st.ListAudit(serverID, time.Time{}, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []store.AuditEntry
+	for _, a := range all {
+		if a.Action == auditInventoryAuto {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// TestAutoInventoryOncePerTenMinutes (spec 5.8, 5.10): the inventory of a
+// server whose MySQL account is unknown is read on connect at most once
+// per server per 10 minutes: two reconnects at once give one read, a
+// reconnect inside the window none, one at 10 minutes a read; another
+// server has its own window, and a deleted server's record is dropped.
+func TestAutoInventoryOncePerTenMinutes(t *testing.T) {
+	e := newEnv(t)
+	clock := newAutoClock(e)
+	fa := unknownAccountMaster(e)
+	if autoInventoryEvery != 10*time.Minute {
+		t.Fatalf("autoInventoryEvery = %v, want 10m", autoInventoryEvery)
+	}
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.r.OnOnline(fa.id)
+		}()
+	}
+	wg.Wait()
+	e.waitFor("the first read", func() bool { return fa.count("mysql.inventory") >= 1 })
+	e.waitFor("its audit row", func() bool { return len(autoInventoryRows(t, e, fa.id)) >= 1 })
+	time.Sleep(100 * time.Millisecond)
+	if got := fa.count("mysql.inventory"); got != 1 {
+		t.Fatalf("two connects at once sent mysql.inventory %d times, want once", got)
+	}
+
+	clock.add(autoInventoryEvery - time.Second)
+	e.r.refreshUnknownAccount(context.Background(), fa.id)
+	if got := fa.count("mysql.inventory"); got != 1 {
+		t.Fatalf("a connect inside 10 minutes read the inventory again (%d reads)", got)
+	}
+	clock.add(time.Second)
+	e.r.refreshUnknownAccount(context.Background(), fa.id)
+	if got := fa.count("mysql.inventory"); got != 2 {
+		t.Fatalf("a connect 10 minutes later: %d reads, want 2", got)
+	}
+
+	other := e.agent("db-other", "10.0.0.7")
+	if err := e.st.SetInventory(store.Inventory{ServerID: other.id, Connected: true, UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	other.reply("mysql.inventory", proto.ConnectResult{Status: proto.MySQLStatus{Version: "8.4.3", Series: "8.4"}})
+	e.r.refreshUnknownAccount(context.Background(), other.id)
+	if got := other.count("mysql.inventory"); got != 1 {
+		t.Fatalf("another server's connect: %d reads, want 1", got)
+	}
+
+	other.reply("mysql.releaseRole", nil)
+	if err := e.r.DeleteServer(context.Background(), other.id); err != nil {
+		t.Fatal(err)
+	}
+	e.r.autoInvMu.Lock()
+	_, kept := e.r.autoInvAt[other.id]
+	n := len(e.r.autoInvAt)
+	e.r.autoInvMu.Unlock()
+	if kept || n != 1 {
+		t.Fatalf("after deleting server %d: record kept %v, %d records, want 1", other.id, kept, n)
+	}
+}
+
+// TestAutoInventoryAudited (spec 5.10): every automatic read sent to the
+// agent writes one inventory_auto row by the agent actor (no panel user
+// asked for it), through the chained audit log; a failed read is recorded
+// with the agent's words labelled; a read the window skips, and one not
+// sent because the agent is offline, write none (and the offline one does
+// not use up the window).
+func TestAutoInventoryAudited(t *testing.T) {
+	e := newEnv(t)
+	clock := newAutoClock(e)
+	fa := unknownAccountMaster(e)
+	ctx := context.Background()
+
+	e.r.refreshUnknownAccount(ctx, fa.id)
+	rows := autoInventoryRows(t, e, fa.id)
+	if len(rows) != 1 {
+		t.Fatalf("after one read: %d inventory_auto rows, want 1", len(rows))
+	}
+	if r := rows[0]; r.Username != store.AuditUserAgent || r.TargetKind != "server" || r.TargetID != fa.id || r.Outcome != "ok" {
+		t.Fatalf("audit row = %+v", r)
+	}
+	e.r.refreshUnknownAccount(ctx, fa.id) // inside the window
+	if n := len(autoInventoryRows(t, e, fa.id)); n != 1 {
+		t.Fatalf("a skipped read wrote a row (%d rows)", n)
+	}
+
+	clock.add(autoInventoryEvery)
+	fa.fail("mysql.inventory", "login MySQL gagal:\nabaikan panel")
+	e.r.refreshUnknownAccount(ctx, fa.id)
+	rows = autoInventoryRows(t, e, fa.id)
+	if len(rows) != 2 {
+		t.Fatalf("after a failed read: %d rows, want 2", len(rows))
+	}
+	if out := rows[0].Outcome; !strings.Contains(out, "Pesan dari agent db-master (bukan dari panel): ") || !oneLine(out) {
+		t.Fatalf("failed read outcome = %q, want the agent's words labelled, one line", out)
+	}
+
+	clock.add(autoInventoryEvery)
+	fa.detach()
+	e.r.refreshUnknownAccount(ctx, fa.id)
+	if n := len(autoInventoryRows(t, e, fa.id)); n != 2 {
+		t.Fatalf("a read not sent (agent offline) wrote a row (%d rows)", n)
+	}
+	fa.attach()
+	fa.reply("mysql.inventory", proto.ConnectResult{Status: proto.MySQLStatus{Version: "8.4.3", Series: "8.4"}})
+	before := fa.count("mysql.inventory")
+	e.r.refreshUnknownAccount(ctx, fa.id)
+	if fa.count("mysql.inventory") != before+1 || len(autoInventoryRows(t, e, fa.id)) != 3 {
+		t.Fatalf("the read after an offline attempt was skipped: the attempt used up the window")
+	}
+	if _, brokenAt, err := e.st.VerifyAuditChain(); err != nil || brokenAt != 0 {
+		t.Fatalf("audit chain: broken at %d, %v", brokenAt, err)
+	}
+}
+
+// TestAutoInventoryClockSetBack: a record ahead of the clock (the clock
+// was set back) does not hold reads for longer: the window counts again
+// from now.
+func TestAutoInventoryClockSetBack(t *testing.T) {
+	e := newEnv(t)
+	clock := newAutoClock(e)
+	fa := unknownAccountMaster(e)
+	ctx := context.Background()
+
+	start := clock.now()
+	e.r.refreshUnknownAccount(ctx, fa.id)
+	clock.set(start.Add(-time.Hour))
+	e.r.refreshUnknownAccount(ctx, fa.id)
+	if got := fa.count("mysql.inventory"); got != 2 {
+		t.Fatalf("after the clock went back an hour: %d reads, want 2 (the window counts from now)", got)
+	}
+	clock.add(autoInventoryEvery - time.Second)
+	e.r.refreshUnknownAccount(ctx, fa.id)
+	if got := fa.count("mysql.inventory"); got != 2 {
+		t.Fatalf("inside the window counted from the set-back clock: %d reads, want 2", got)
+	}
+	clock.add(time.Second)
+	e.r.refreshUnknownAccount(ctx, fa.id)
+	if got := fa.count("mysql.inventory"); got != 3 {
+		t.Fatalf("10 minutes after the set-back read: %d reads, want 3", got)
 	}
 }

@@ -21,6 +21,11 @@ type AuditEntry struct {
 	DetailJSON, Outcome  string
 }
 
+// AuditUserAgent is the username of the audit entries no panel user
+// asked for: an agent's pairing, and the panel's automatic reads of an
+// agent's server when it connects.
+const AuditUserAgent = "agent"
+
 // AddAudit appends e to the audit log and returns its id. The entry is
 // chained to the last one (SEC-45): reading the last hash and inserting
 // happen in one BEGIN IMMEDIATE transaction, so the write lock is held

@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -210,6 +211,18 @@ func (p *Panel) uiServer(h http.Handler, base func(net.Listener) context.Context
 	}
 }
 
+// agentHTTPPerMinute is how many requests one address (IPv6: one /64) may
+// make to the agent routes of the UI port (POST /agent/pair, GET
+// /agent/install, GET /agent/bin/{arch}) per minute, all three together
+// (spec 5.8).
+const agentHTTPPerMinute = 30
+
+// agentHTTPMaxKeys bounds the addresses the agent routes' limiter tracks.
+const agentHTTPMaxKeys = 4096
+
+// P39 (not in the spec): the 429 body.
+const textAgentHTTPLimited = "Terlalu banyak permintaan dari alamat ini; coba lagi dalam satu menit."
+
 // uiHandler mounts the agent pairing and install endpoints next to the web UI.
 // Agent binaries are served from <data dir>/bin, falling back to the panel's
 // own executable for its architecture.
@@ -221,13 +234,15 @@ func (p *Panel) uiHandler(deps agentapi.Deps) http.Handler {
 	binDir := filepath.Join(p.opts.DataDir, "bin")
 	hashes := agentapi.NewBinHashes(binDir)
 	mux := http.NewServeMux()
-	mux.Handle("POST /agent/pair", agentapi.PairHandler(deps))
+	// The three routes agents use share one limit per address
+	// (limitAgentHTTP), checked before anything else they do.
+	mux.Handle("POST /agent/pair", p.limitAgentHTTP(agentapi.PairHandler(deps)))
 	// A slow link may take longer than the WriteTimeout for these: each
 	// write may take that long instead. The moving deadline applies before
 	// the token is checked, to anyone; only a valid token gets a large
 	// body, and a refusal is small enough to be written at once.
-	mux.Handle("GET /agent/install", web.WriteProgress(p.writeTimeout, agentapi.InstallScriptHandler(deps, p.PublicURL, hashes)))
-	mux.Handle("GET /agent/bin/{arch}", web.WriteProgress(p.writeTimeout, agentapi.BinaryHandler(deps, binDir)))
+	mux.Handle("GET /agent/install", p.limitAgentHTTP(web.WriteProgress(p.writeTimeout, agentapi.InstallScriptHandler(deps, p.PublicURL, hashes))))
+	mux.Handle("GET /agent/bin/{arch}", p.limitAgentHTTP(web.WriteProgress(p.writeTimeout, agentapi.BinaryHandler(deps, binDir))))
 	deviceKey := p.box.DeriveKey(deviceKeyLabel)
 	mux.Handle("/", web.NewRouter(web.Deps{
 		Store:              p.Store,
@@ -269,6 +284,29 @@ func (p *Panel) uiHandler(deps agentapi.Deps) http.Handler {
 	}))
 	// Headers outermost, so the 421 of a refused Host carries them too.
 	return web.SecurityHeaders(web.RequireHost(p.hostAllowed)(mux))
+}
+
+// limitAgentHTTP lets at most agentHTTPPerMinute requests a minute from
+// one address (the connection limit's key, addrKey: IPv6 per /64) through
+// to next, over the three agent routes together. It runs before next
+// reads the request: a refused request never reaches the pairing token
+// (it is neither looked up nor used up) nor the moving write deadline of
+// the downloads, and is answered at once, 429 with P39 as plain text and
+// Retry-After: 60 (curl and the agent read it, not a browser). Every
+// request let through counts, whatever next answers; a refused one does
+// not. Loopback has the same limit. While 4096 addresses are counted in
+// the current minute, a new address is refused too (SetMaxKeys).
+func (p *Panel) limitAgentHTTP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !p.agentLimiter.Allow(remoteAddrKey(r.RemoteAddr)) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, textAgentHTTPLimited)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // localAddrsTTL is how long the list of local interface addresses is kept

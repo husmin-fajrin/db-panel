@@ -3,6 +3,7 @@ package panel
 import (
 	"log/slog"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -145,6 +146,17 @@ func addrKey(a net.Addr) string {
 		return ta.IP.String()
 	}
 	return ta.IP.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
+// remoteAddrKey is addrKey of an http.Request's RemoteAddr ("ip:port",
+// "[ip%zone]:port"); a RemoteAddr that is not an address and port is its
+// own key.
+func remoteAddrKey(remote string) string {
+	ap, err := netip.ParseAddrPort(remote)
+	if err != nil {
+		return remote
+	}
+	return addrKey(net.TCPAddrFromAddrPort(ap))
 }
 
 func isLoopback(a net.Addr) bool {

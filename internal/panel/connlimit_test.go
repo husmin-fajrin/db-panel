@@ -330,6 +330,21 @@ func TestConnLimitIPv6ZoneKeys(t *testing.T) {
 	}
 }
 
+// TestRemoteAddrKeyMatchesConnKey: the agent routes' rate limit keys a
+// request's RemoteAddr exactly as the connection limit keys the
+// connection's address, so the two never disagree on who a client is.
+func TestRemoteAddrKeyMatchesConnKey(t *testing.T) {
+	for _, s := range []string{"192.0.2.1:5", "[::ffff:192.0.2.1]:5", "127.0.0.1:5", "[::1]:5",
+		"[fe80::1%eth0]:5", "[fe80::1]:5", "[2001:db8:1:2::3]:5"} {
+		if got, want := remoteAddrKey(s), addrKey(zoned(t, s)); got != want {
+			t.Errorf("remoteAddrKey(%q) = %q, addrKey = %q", s, got, want)
+		}
+	}
+	if got := remoteAddrKey("@"); got != "@" {
+		t.Errorf("remoteAddrKey(%q) = %q", "@", got)
+	}
+}
+
 // zoned parses "[ip%zone]:port" without looking the zone up.
 func zoned(t *testing.T, s string) *net.TCPAddr {
 	t.Helper()

@@ -117,6 +117,8 @@ var auditActionLabels = map[string]string{
 	"server_backup":          "Atur folder cadangan",
 	"panel_key_marked":       "Tanda cadangan panel.key",
 	"audit_forward_marked":   "Tanda penerusan log audit",
+	// P38 (not in the spec): orchestrator.auditInventoryAuto.
+	"inventory_auto": "Baca inventaris otomatis",
 }
 
 // auditActionLabel is action's label, or action itself when it has none.

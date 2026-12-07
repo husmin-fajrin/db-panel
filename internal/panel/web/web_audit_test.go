@@ -672,6 +672,8 @@ var auditActionPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\.(?:replicaControl|confirmedJobAction|startOldMasterJob|changeReplicaDatabases)\(\s*\w+,\s*\w+,\s*"([a-z_]+)"`),
 	regexp.MustCompile(`\.jobAction\(\s*\w+,\s*\w+,\s*\w+,\s*"([a-z_]+)"`),
 	regexp.MustCompile(`\.setMark\(\s*\w+,\s*\w+,\s*"([a-z_]+)"`),
+	// The orchestrator's automatic inventory read (auditAutoInventory).
+	regexp.MustCompile(`\bauditInventoryAuto\s*=\s*"([a-z_]+)"`),
 }
 
 // auditCallStart finds every place that writes to the audit log: a call
@@ -696,12 +698,13 @@ var (
 // auditVariableActionsKnown are the audit writes with a variable action
 // whose callers auditActionPatterns cover (file:variable).
 var auditVariableActionsKnown = map[string]bool{
-	"audit.go:action":              true, // audit → auditAs → AuditEntry
-	"handlers_jobs.go:name":        true, // jobAction, confirmedJobAction
-	"handlers_controls.go:action":  true, // replicaControl
-	"handlers_mysql.go:action":     true, // changeReplicaDatabases
-	"handlers_oldmaster.go:action": true, // startOldMasterJob
-	"handlers_settings.go:action":  true, // setMark
+	"audit.go:action":               true, // audit → auditAs → AuditEntry
+	"handlers_jobs.go:name":         true, // jobAction, confirmedJobAction
+	"handlers_controls.go:action":   true, // replicaControl
+	"handlers_mysql.go:action":      true, // changeReplicaDatabases
+	"handlers_oldmaster.go:action":  true, // startOldMasterJob
+	"handlers_settings.go:action":   true, // setMark
+	"promote.go:auditInventoryAuto": true, // its constant, in auditActionPatterns
 }
 
 // TestAuditActionLabelsComplete (design spec 5.6, 5.8 #5): every action
@@ -749,7 +752,7 @@ func TestAuditActionLabelsComplete(t *testing.T) {
 	}
 	for _, want := range []string{"login", "logout", "login_failed", "promote", "cutover_confirmed", "salvage_download",
 		"salvage_delete", "leftover_check", "salvage", "replica_repoint", "agent_pair", "replica_stop", "job_approve",
-		"add_databases", "settings_update", "confirm_rejected"} {
+		"add_databases", "settings_update", "confirm_rejected", "inventory_auto"} {
 		if !actions[want] {
 			t.Errorf("the source scan did not find the action %q: the patterns are stale", want)
 		}

@@ -230,6 +230,12 @@ type Runner struct {
 	// ports keeps the gate's probes of the masters' MySQL ports.
 	ports portProbes
 
+	// autoInvAt is when refreshUnknownAccount last sent an inventory read
+	// to each server (autoInventoryEvery), in memory only; guarded by
+	// autoInvMu. A deleted server's record is dropped.
+	autoInvMu sync.Mutex
+	autoInvAt map[int64]time.Time
+
 	mu     sync.Mutex
 	live   map[string]*liveJob // jobs with a goroutine
 	closed bool
@@ -253,7 +259,7 @@ func New(d Deps) *Runner {
 		promoteCatchUp: defaultPromoteCatchUp, verifyIOWait: defaultVerifyIOWait, unlockTimeout: callTimeout,
 		otherReadTimeout: otherReplicaReadTimeout, base: base, stop: stop, live: make(map[string]*liveJob), unlocking: make(map[int64]bool),
 		targets: make(map[int64]*targetLock), onlineSend: onlineSendTimeout, retries: make(map[int64]*quarantineDue),
-		retryScan: quarantineRetryScan,
+		retryScan: quarantineRetryScan, autoInvAt: make(map[int64]time.Time),
 	}
 }
 
