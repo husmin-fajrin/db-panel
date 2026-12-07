@@ -1,41 +1,51 @@
-# Rencana 5b-3 bagian B: Tambahan Rancangan (lima temuan dari bagian A)
+# Rencana 5b-3 bagian B: Tambahan Rancangan (lima temuan dari bagian A, satu dari bagian B)
 
 - Tanggal: 2026-12-06
-- Status: rancangan **revisi 4, siap diajukan ke pemilik**, sesudah dua
+- Status: rancangan **revisi 7**. Revisi ini menerapkan pemeriksaan putaran
+  keenam atas revisi 6 (mekanisme butir 6
+  dinilai benar; dua temuan penting tentang apa yang dikatakan kepada
+  pemilik, sembilan minor) dan ruling R96; suntingannya diperiksa controller
+  dengan diff. **Butir 6 dalam bentuk kecil** (ruling R93 dan R96): dua
+  penutup. Bentuk penuhnya (catatan start) ada di "Ditunda ke rencana
+  berikutnya", dan pemilik mendapat satu pertanyaan lagi (pertanyaan 4).
+  Butir 1 sampai 5 dan ketiga pertanyaan pertama tidak berubah dari revisi
+  4 (selain satu nomor baris kutipan di butir 1), yang selesai sesudah dua
   tinjauan (tinjauan rancangan dan pertanyaan pelaksana) dan tiga periksa
   ulang (N1 sampai N3 atas revisi 1, R1 sampai R3 atas revisi 2, S1 dan S2
   atas revisi 3). Sejak revisi 3 **butir 3 diperkecil**: yang meringankan
-  pekerjaan operator ditunda (bagian "Ditunda ke rencana berikutnya"). Belum
-  ada kode butir-butir ini yang ditulis. Jawaban atas tiap temuan ada di
-  bagian terakhir.
+  pekerjaan operator ditunda. Belum ada kode butir-butir ini yang ditulis.
+  Jawaban atas tiap temuan ada di bagian terakhir.
 - Asal: ruling R42 sampai R44, R45 butir 1, R48, R50, R51, R53 sampai R56 dan
   butir Task 22 M-4 di `docs/superpowers/ledgers/2026-11-27-05b3a-ledger.md` dan
-  `…-05b3a-deferred-minors.md`.
+  `…-05b3a-deferred-minors.md`. Butir 6: laporan, tinjauan dan periksa ulang
+  Task 6 bagian B, ruling R86, R93, R94 dan R96.
 - Dibangun di atas: cabang bagian A pada `0fa2d3d`. Menambah, tidak mengganti,
   spek `2026-11-27-rencana-5b-3-sisa-audit-5b2-design.md` ("spek 5b-3"). Teks
   T13, T14t dan T14u spek itu tidak berubah; satu aturan bagian A berubah:
-  kapan titik tak kembali dicatat (butir 3, Perilaku 2).
+  kapan titik tak kembali dicatat (butir 3, Perilaku 2). Butir 6 dibangun di
+  atas cabang bagian B sesudah Task 6 dan R86 (`24086c0`).
 - Singkatan jalur: `A/` = `internal/agent/drivers/mysql/`, `P/` =
   `internal/panel/orchestrator/`. Semua "hari ini" di bawah dibaca penulis dari
   kode pada `0fa2d3d` (untuk revisi 1: pohon kerja pada `7011542`; revisi 2:
   `a2c87d8`; revisi 3: `c6298ad`; revisi 4: `7bef737`; berkas-berkas yang
   dikutip tidak berubah);
-  tidak ada test yang dijalankan.
+  tidak ada test yang dijalankan. Butir 6 dibaca pada `928dee0` dan diperiksa lagi pada `aed4937`; ukurannya
+  berasal dari laporan Task 6, bukan dari penulis.
 
 Bagian A selesai dan ditinjau. Selama pengerjaannya muncul lima keadaan yang
 tidak dicakup spek 5b-3 dan butuh keputusan rancangan sebelum rencana bagian B
 ditulis. Dokumen ini memberi satu saran per butir, dengan harga untuk operator
-ditulis terang. Ukurannya tetap: tidak boleh ada dua master yang menerima
+ditulis terang. Butir 6 muncul saat bagian B sendiri dibangun. Ukurannya tetap: tidak boleh ada dua master yang menerima
 tulisan, data hilang atau bercabang, master baca-saja tanpa jalan keluar,
 promote setengah jalan yang tidak bisa dituntaskan, atau teks yang salah.
 
 ## Ringkasan untuk pemilik
 
-Lima keadaan langka di sekitar promote (mengganti server utama) dan bangun ulang masih bisa berakhir buruk atau buntu. Dokumen ini menutup kelimanya. Tiga hal butuh keputusan pemilik; isi dokumen ditulis untuk jawaban yang disarankan.
+Lima keadaan langka di sekitar promote (mengganti server utama) dan bangun ulang masih bisa berakhir buruk atau buntu. Dokumen ini menutup kelimanya. Tiga hal butuh keputusan pemilik; isi dokumen ditulis untuk jawaban yang disarankan. Butir keenam, tentang kunci yang menjaga master lama saat MySQL-nya menyala lagi, ditambahkan sesudah itu dalam bentuk kecil dan membawa satu pertanyaan lagi (pertanyaan 4).
 
 Di ringkasan ini "master" berarti server utama yang dipakai aplikasi, "calon master" server yang sedang dijadikan master baru, dan "replika" server salinan.
 
-**Tiga pertanyaan untuk pemilik**
+**Empat pertanyaan untuk pemilik**
 
 1. **Seberapa besar butir 3 dibangun.** Butir 3 menyangkut promote yang terhenti di tengah, sesudah calon master sudah mulai menerima tulisan.
    - A, bentuk kecil. Panel mengerjakan dua hal. Pertama: promote yang terhenti bisa diselesaikan dari panel, juga bila calon master baru hidup lagi berjam-jam kemudian (hari ini promote seperti itu buntu). Selagi master lama tidak menerima tulisan, tombol "Ulangi" menuntaskannya; bila master lama terbaca dipakai lagi, pengguna menuntaskan atau membatalkannya dengan kata sandi. Kedua: bila panel membaca master lama sudah dipakai lagi, atau pernah melihatnya dibuka lagi, panel berhenti dan bertanya dengan kata sandi (hari ini ia meneruskan diam-diam). Yang tetap seperti hari ini: bila master lama tidak terbaca dan panel tidak pernah melihatnya dibuka, "Ulangi" meneruskan tanpa bertanya. Yang tetap dikerjakan administrator dengan tangan, seperti hari ini: membuka master lama selagi calon master tidak kembali (lima langkah di Panduan); kembali ke master lama yang sudah terkunci atau dikarantina; dan beberapa keadaan langka tanpa tombol, yang didaftar di "Risiko tersisa" butir 3.
@@ -50,16 +60,21 @@ Di ringkasan ini "master" berarti server utama yang dipakai aplikasi, "calon mas
    - A: dibangun. Ini satu-satunya pilihan di kotak itu yang tidak meninggalkan data.
    - B: tidak dibangun. Hanya ada "Buka master"; bila transaksi calon master diperlukan, pengguna harus memanggil administrator.
    - Saran: **A**, karena tanpa tombol itu jalan yang tidak kehilangan data hanya bisa ditempuh administrator.
+4. **Butir 6: bentuk kecil sekarang, atau rilis ditahan.** Butir 6 menyangkut master lama, yaitu server utama yang sudah digantikan. Panel menampilkan "Terkunci" bila server itu dijamin tidak menerima tulisan saat MySQL-nya menyala lagi. Di server yang cara menyalakan MySQL-nya diubah administrator dengan tangan, jaminan itu bisa salah.
+   - A: bentuk kecil sekarang, sisanya di rencana berikutnya sesudah diukur di server sungguhan. Yang didapat: dua penutup yang bisa dibuktikan sekarang, tanpa peringatan baru di server yang sehat. Yang dilepas sampai rencana berikutnya: server yang cara menyalakan MySQL-nya diubah administrator dengan tangan (misalnya unit systemd yang diarahkan ke berkas opsi lain) masih bisa tampil "Terkunci" padahal start lewat unit itu melewati kunci; jaringnya tetap agent, yang mengunci lagi dalam sekitar 5 detik selagi ia berjalan. Selama itu master lama menerima tulisan yang tidak ada di master baru; selagi agent tidak berjalan, sampai agent berjalan. Sama dengan hari ini.
+   - B: rilis ditahan sampai pengukuran itu selesai dan bentuk penuhnya dibangun. Yang didapat: celah itu dipersempit sebelum rilis. Yang tetap terbuka juga di bentuk penuh: unit yang diubah sesudah MySQL terakhir menyala, dan MySQL yang dinyalakan dengan tangan. Yang dilepas: waktu (pengukurannya butuh server systemd keluarga Debian dan keluarga RHEL dan satu server dengan skrip init gaya aaPanel, yang tidak ada di tempat produk ini dibangun), dan kelima butir lain ikut menunggu.
+   - Saran: **A**, karena pemasangan bawaan tidak punya celah ini, dan B menahan kelima butir lain untuk celah yang sesudah itu pun hanya dipersempit. Bentuk penuh tidak dibangun sekarang tanpa pengukuran itu karena ia bisa menyalakan peringatan merah di server yang sehat tepat sesudah failover.
 
-**Lima butir, satu kalimat masing-masing**
+**Enam butir, satu kalimat masing-masing**
 
 1. Promote yang tidak terlihat master lama: kedua server memasang tanda kecil dan saling membacanya sebelum melangkah. Pengguna tidak mengerjakan apa pun.
 2. Replika yang "ditahan" tanpa jalan keluar: tombol Start replika menjadi jalan keluarnya, dan isi server dibandingkan dulu dengan master; berbeda berarti Resync ulang. Harganya: Start replika kadang ditolak, dengan sebabnya.
 3. Promote yang terhenti sesudah calon master terbuka: bisa diselesaikan dari panel, dan bila panel membaca master lama sudah dipakai lagi ia berhenti dan bertanya dengan kata sandi. Harganya: di keadaan itu menuntaskan menjadi satu keputusan, bukan satu klik; promote hanya bisa dibatalkan dari panel selagi master lama menerima tulisan; dan membuka master lama selagi calon master tidak kembali tetap lima langkah tangan administrator.
 4. Persetujuan bangun ulang yang tidak berakhir: ditutup. Harganya: satu persetujuan lagi di server itu sesudah kejadiannya.
 5. Master tetap terkunci karena calon master memuat transaksi sendiri: kotak pilihan dengan kata sandi menggantikan perintah administrator, dan tidak ada data yang dihapus. Harganya: satu keputusan, dan replika itu harus di-Resync.
+6. Master lama yang dinyatakan "Terkunci" untuk saat MySQL-nya menyala lagi, padahal cara MySQL dijalankan di server itu tidak memakai kuncinya: dua penutup kecil (pertanyaan 4). Agent ikut menilai berkas opsi yang dibaca MySQL saat dinyalakan skrip layanannya, dan sesudah satu start yang terbukti melewati kunci panel berkata "belum terjamin" sampai start berikutnya yang tidak terlihat melewati kunci itu. Di pemasangan bawaan pengguna tidak melihat perubahan apa pun. Harganya: sesudah start yang melewati kunci ada dua peringatan untuk satu sebab; dan server yang cara menyalakan MySQL-nya diubah dengan tangan baru ketahuan pada start pertama seperti itu.
 
-Urutan pengerjaan yang disarankan: butir 2, 1, 5, 3, 4. Semuanya hanya bisa diukur di MySQL 8.0.46.
+Urutan pengerjaan yang disarankan: butir 2, 1, 5, 3, 4. Semuanya hanya bisa diukur di MySQL 8.0.46. Butir 6 berdiri sendiri dan disarankan paling dulu.
 
 ## 1. Promote yang sedang berjalan tidak terlihat penjaga master lama (R45 butir 1)
 
@@ -72,7 +87,7 @@ Urutan pengerjaan yang disarankan: butir 2, 1, 5, 3, 4. Semuanya hanya bisa diuk
   (`A/promote_open.go:141`). Tidak ada pemeriksaan lagi di antara itu.
   Pernyataan yang sudah dikirim bisa baru diterapkan mysqld lama sesudahnya
   (`A/promote_open.go:19-21`).
-- Master lama: penjaga jalan tiap 5 detik (`internal/agent/monitor/monitor.go:118`)
+- Master lama: penjaga jalan tiap 5 detik (`internal/agent/monitor/monitor.go:119`)
   dan diam sampai tenggat (`A/promote_lock.go:785`). Sesudah itu: kandidat tidak
   terbaca → kunci dipertahankan, baca lagi 1 menit kemudian (`:854-856`);
   kandidat terbaca kedua bendera ON → mulai jeda 60 detik (`:874-876`,
@@ -1224,6 +1239,321 @@ administrator MySQL sebelum memilih."
   yang dinilai orang (R42 tetap berlaku untuk keadaan itu; penyimpangan spek
   yang masih butuh persetujuan pemilik).
 
+## 6. Kunci start dinyatakan terpasang padahal start yang sebenarnya tidak memakainya (laporan Task 6 bagian B, ruling R86 dan R93)
+
+Laporan Task 6 menomori kelima selisih di bawah D1 sampai D5. Di dokumen ini
+D adalah nomor teks, jadi di sini disebut **selisih 1 sampai 5**. Butir ini
+ditulis dalam **bentuk kecil** (ruling R93); bentuk penuhnya, catatan start,
+ada di "Ditunda ke rencana berikutnya".
+
+### Fakta
+
+- **Kunci start.** Karantina master lama menulis berkas SQL tiga baris
+  (`A/startlock.go:41`) dan satu baris `init_file` di konfigurasi yang
+  dikelola agent. mysqld menjalankan berkas `init_file` yang **terakhir**
+  dibacanya, sebelum klien mana pun masuk. Selagi MySQL menjawab, penjaga
+  juga memasang kedua bendera dengan `SET PERSIST` (`A/quarantine.go:400`),
+  dan start berikutnya lalu baca-saja apa pun `init_file`-nya
+  (`A/startlock_guard.go:232-235`). Jadi kunci start memikul beban sendirian
+  di satu keadaan: karantina yang ditulis selagi MySQL mati (master tumbang,
+  promote darurat), sampai MySQL itu pertama kali menyala.
+- **Pemeriksaan hari ini** (`checkStartLock`, `A/startlock.go:930-980`):
+  baris dan berkas ada, lalu `mysqld --print-defaults` dijalankan
+  (`readEffectiveOptions`, `:628-668`) sekali sebagai root dengan
+  `HOME=/nonexistent` dan sekali sebagai akun layanan dengan home-nya, dalam
+  lingkungan bersih (`:730-741`); bila mysqld hanya mengenal satu berkas
+  opsi, sekali sebagai root dengan `--defaults-file` (`:605-610`,
+  `:642-644`). "Terkunci" bila di tiap hasil berkas agent adalah `init_file`
+  terakhir (`judgeInitFiles`, `:987-1023`). Sejak R86 (`24086c0`): pada jenis
+  layanan `initscript`, bila lingkungan agent sendiri memuat `MYSQL_HOME`,
+  jalan-jalan itu dan pembacaan tata letak membawanya (`:592-600`, `:735`;
+  `A/layout.go:92`).
+- **Start yang sebenarnya** (`A/service.go:64-84`; jenis layanan dari
+  `discoverService`, `A/layout.go:184-215`): `systemctl start <unit>`;
+  `<skrip> start`; `mysqld_safe --defaults-file=<berkas utama>`
+  (`A/service.go:112-127`); jenis `unknown`: agent tidak bisa menyalakan
+  MySQL. Pemeriksaan tidak membaca unit maupun skripnya.
+- **Selisih** (laporan Task 6 dan tinjauannya; terukur pada mysqld 8.0.46
+  paket Debian, kecuali yang disebut tidak terukur):
+
+  | # | jenis | yang dibaca start tetapi tidak dibaca pemeriksaan | "Terkunci" palsu? |
+  |---|---|---|---|
+  | 1 | `initscript` (Debian) | skrip memanggil `su - mysql` lalu `mysqld_safe`, yang memasang `MYSQL_HOME=<basedir>`: `<basedir>/my.cnf` (`/usr/my.cnf`) dibaca sesudah berkas opsi sistem | ya: `init_file` di sana menggantikan baris agent |
+  | 2 | `systemd` | yang ditambahkan drop-in: opsi di `ExecStart` (`--init-file`, `--defaults-file`, `--defaults-extra-file`), `Environment=MYSQL_HOME=`, `EnvironmentFile=` | ya. Unit bawaan tanpa drop-in: tidak ada selisih (terukur dengan tiruan, tanpa systemd) |
+  | 3 | `initscript` lain (`mysql.server`, gaya RHEL) | `mysqld_safe` dijalankan dalam lingkungan pemanggilnya, tanpa `su -` dan tanpa `--defaults-file`, dan mempertahankan `MYSQL_HOME` yang diwarisinya. Start oleh agent membaca `$MYSQL_HOME/my.cnf` milik agent (dibaca pemeriksaan sejak R86); start saat boot membaca `<basedir>/my.cnf` | ya, untuk start saat boot; tidak terukur (skrip seperti itu tidak ada di host build) |
+  | 4 | `mysqld_safe` | start oleh agent memakai `--defaults-file`; pemeriksaan tidak, bila mysqld mengenal lebih dari satu berkas opsi | tidak; hanya "belum terjamin" palsu |
+  | 5 | `mysqld_safe`, `initscript` gaya RHEL | opsi dibaca sebagai root, lalu mysqld berjalan sebagai `--user` (juga `[mysqld_safe] user=`, yang tidak dibaca pemeriksaan) | tidak untuk berkas opsi; berkas kunci yang tidak terbaca membuat mysqld gagal menyala |
+
+- **Yang bersandar pada jawaban itu.** Tidak ada bagian agent atau panel yang
+  bertindak atasnya; ia tampil di tiga tempat: baris **Kunci start** di
+  halaman server (`A/health.go:42-64`), peringatan Kritis "master lama belum
+  terjamin terkunci saat MySQL menyala; jangan nyalakan MySQL-nya sebelum
+  agent tersambung" dengan alasan agent di dalam kurung
+  (`internal/panel/monitor/alerts.go:388-397`, `:463-465`, `:537-544`), dan
+  satu baris log pekerjaan promote (`P/promote.go:797-802`). Alasan itu
+  paling panjang 300 byte dan dipotong di ujungnya (`A/startlock.go:55`,
+  `:1029-1042`; `alerts.go:499`). Pemeriksaan dijalankan saat karantina
+  ditulis (`A/startlock.go:1086-1100`), oleh penjaga semenit sekali
+  (`A/startlock_guard.go:36`, `:312-318`) dan oleh laporan pertama sesudah
+  agent menyala (`A/health.go:53-63`).
+- **Jaring kedua.** Di server yang dikarantina penjaga jalan tiap 5 detik
+  (`A/promote_lock.go:757-761`, `internal/agent/monitor/monitor.go:119`). Ia
+  membaca kedua bendera dan `@@init_file` (`A/quarantine.go:352`), memasang
+  lagi benderanya (`:400`) dan menilai start itu: "sempat bisa ditulis", atau
+  "kunci start tidak dipakai" bila `@@init_file` bukan berkas agent padahal
+  berkas itu lebih tua daripada mysqld yang berjalan
+  (`A/startlock_guard.go:485-507`). Hasilnya disimpan sampai start yang lebih
+  baru mengakhirinya (`A/start_result.go:35-39`, `:80-103`, `:218-231`), dan
+  panel membuka "kunci start tidak dipakai MySQL; periksa opsi layanan"
+  (`internal/panel/monitor/promote.go:690`). Pemeriksaan kunci start sendiri
+  tidak membaca hasil itu: sesudah start yang melewati kunci ia tetap
+  menjawab "Terkunci". Selagi agent tidak berjalan tidak ada jaring.
+- **Keadaan yang bermasalah.** Master tumbang, promote darurat, master lama
+  dikarantina selagi MySQL-nya mati. Layanannya membaca `init_file` lain
+  sesudah baris agent, atau tidak membaca baris agent sama sekali (selisih 1
+  sampai 3). Halaman server berkata "Kunci start: Terkunci" dan tidak ada
+  peringatan. MySQL itu menyala (boot, orang, layanan): bisa ditulis sampai
+  putaran penjaga berikutnya, atau, selagi agent tidak berjalan, sampai agent
+  berjalan. Dua master yang menerima tulisan. Setiap selisih butuh sesuatu
+  yang dibuat administrator dengan tangan; pemasangan bawaan tidak punya.
+  README sudah menulis sebagian dari ini sebagai "tetap tidak terlihat oleh
+  agent" (`README.md:2119-2121`).
+- **Dua sisa R86** (periksa ulang Task 6, M-1 dan M-2). M-1: `MYSQL_HOME`
+  agent dibawa untuk setiap skrip init, juga yang membuang lingkungan
+  pemanggilnya, dan untuk start saat boot, yang tidak pernah memakainya. Bila
+  `$MYSQL_HOME/my.cnf` milik agent menjadi berkas utama tempat baris kunci
+  ditulis (tidak ada berkas opsi sistem), atau meng-include lagi konfigurasi
+  yang dikelola sesudah `init_file` operator, pemeriksaan menjawab "Terkunci"
+  untuk start saat boot yang tidak membaca berkas itu. M-2: perintah CLI
+  agent membaca `MYSQL_HOME` dari shell pemanggilnya
+  (`internal/agent/cli.go:784`, `:842`, `internal/agent/cli_admin.go:87`),
+  jadi di host seperti itu berkas konfigurasi yang dilihat CLI bisa lain
+  dari yang dilihat agent. Keduanya butuh `MYSQL_HOME` yang dipasang orang.
+
+### Pendekatan
+
+- **(a) Membaca unit dan skripnya** (`systemctl show`, mengenali skrip).
+  Bentuk keluaran `systemctl` tidak bisa dipastikan di host build; unit
+  bawaan distribusi lain bisa memuat `EnvironmentFile=` atau variabel di
+  `ExecStart` yang isinya kosong (belum diperiksa penulis), sehingga aturan
+  "ada berarti tidak dijamin" bisa menyalakan peringatan di pemasangan
+  bawaan; dan skrip shell tidak bisa dibaca mesin secara umum.
+- **(b) Meniru aturan `mysqld_safe`:** pada jenis `initscript`, satu
+  penilaian lagi dengan `MYSQL_HOME=<basedir>`. Menutup selisih 1 dan jalur
+  boot selisih 3, tanpa keadaan baru dan tanpa host lain untuk mengukurnya.
+- **(c) Catatan start:** agent mencatat dari proses mysqld yang berjalan
+  bagaimana layanan sungguh menjalankannya, dan menilai dengan masukan itu.
+  Satu mekanisme untuk semua jenis, juga selisih 2. Revisi 5 menulisnya
+  penuh; pemeriksaannya menemukan bahwa bentuk itu belum bisa dibangun dengan
+  benar sekarang (lihat "Ditunda ke rencana berikutnya").
+- **(d) Bertanya ke MySQL yang berjalan** (`@@init_file`). Yang dibuktikannya
+  hanya akibat pada start yang sudah terjadi. Satu bagiannya berguna tanpa
+  mesin baru: start yang sudah dinilai penjaga "tidak memakai kunci".
+- **(e) Menulis sendiri nilai tersimpan MySQL selagi MySQL mati.** Mesin baru
+  di direktori data; tidak diambil.
+
+### Saran
+
+**Bentuk kecil: (b) dan bagian (d) itu.** Keduanya hanya menambah penilaian
+**sesudah** pemeriksaan hari ini lolos, jadi jawabannya tidak pernah lebih
+longgar dari hari ini; tidak ada pembaca `/proc`, catatan, atau keadaan "belum
+ada catatan"; dan semuanya bisa diukur di host build. (c) ditunda. Apakah itu
+cukup untuk rilis ini adalah pertanyaan pemilik 4.
+
+Yang tertutup dan yang tidak, per selisih:
+
+- 1: tertutup. 3: jalur boot tertutup dengan cara yang sama, jalur agent
+  sudah oleh R86; skrip selain milik Debian tidak terukur, dan di sana
+  penilaian tambahan hanya bisa menambah "belum terjamin".
+- 2 (unit atau drop-in yang memberi mysqld opsinya sendiri) dan start dengan
+  tangan: **tidak tertutup sebelum start pertama seperti itu.** Sesudah start
+  itu penjaga mengunci lagi dalam sekitar 5 detik, melaporkannya, dan sejak
+  itu jawabannya "belum terjamin" (D52).
+- 4 dan 5: seperti hari ini (salahnya ke arah aman). Jalan tambahan untuk
+  jenis `mysqld_safe` dari revisi 6 tidak dibangun (ruling R96): ia tidak
+  bisa mengubah jawaban apa pun.
+
+Harganya untuk operator: di pemasangan bawaan tidak ada yang berubah. Sesudah
+start yang melewati kunci, satu sebab membuka dua peringatan ("kunci start
+tidak dipakai MySQL" dan "belum terjamin terkunci"); keduanya tertutup oleh
+start berikutnya yang tidak terlihat melewati kunci. Bila `<basedir>/my.cnf`
+memuat `init_file` sesudah baris agent, jawabannya "belum terjamin" juga di
+server yang skripnya tidak pernah membuat mysqld membaca berkas itu; alasannya
+menyebut berkasnya.
+
+### Perilaku
+
+1. **Pemeriksaan hari ini tetap yang pertama dan tidak diubah.** Penilaian
+   di Perilaku 2 dan 4 hanya dijalankan bila pemeriksaan hari ini, sampai
+   langkah terakhirnya, menjawab "Terkunci", dan masing-masing hanya bisa
+   mengubah jawaban itu menjadi "belum terjamin". **Syarat terima:**
+   pemeriksaan baru tidak pernah menjawab "Terkunci" di tempat pemeriksaan
+   hari ini menjawab "belum terjamin", dan di sana alasannya alasan hari ini.
+2. **Jenis `initscript`: satu penilaian lagi dengan `MYSQL_HOME=<basedir>`.**
+   - `<basedir>` adalah direktori dasar yang dilaporkan mysqld sendiri:
+     baris `basedir` di keluaran `mysqld --verbose --help`, yang sudah
+     dijalankan agent saat membaca tata letak (`A/layout.go:92`,
+     `:124-162`). Tidak ada proses atau sambungan MySQL yang dibaca untuk
+     itu (U19 (a)). Bila baris itu tidak ada atau kosong, Perilaku 2 tidak
+     dijalankan dan jawabannya jawaban hari ini.
+   - Dijalankan bila `<basedir>/my.cnf` ada dan `<basedir>` bukan
+     `MYSQL_HOME` agent sendiri (yang sudah dibaca pemeriksaan hari ini).
+     Keberadaannya diperiksa tiap kali pemeriksaan jalan.
+   - Isinya pasangan jalan hari ini sekali lagi (root dengan
+     `HOME=/nonexistent`, lalu akun layanan dengan home-nya), tanpa
+     `--defaults-file`, dengan `MYSQL_HOME=<basedir>` menggantikan
+     `MYSQL_HOME` agent. Dinilai dengan aturan hari ini (`judgeInitFiles`);
+     alasannya mendapat ekor D53.
+   - Bila `<basedir>/my.cnf` atau salah satu direktori di atasnya bukan
+     milik root, atau bisa ditulis grup atau pengguna lain, hanya jalan akun
+     layanan yang dijalankan: root tidak membuka berkas opsi yang bisa diisi
+     akun lain, seperti hari ini (`A/startlock.go:621-622`). Kepemilikan dan
+     izin itu diperiksa pada jalur yang sudah diurai (symlink diikuti), di
+     tiap komponennya.
+3. *Tidak dipakai lagi.* Jalan tambahan `--defaults-file=<berkas utama>`
+   untuk jenis `mysqld_safe` (revisi 6) dicabut oleh ruling R96: jalan root
+   hari ini sudah membaca berkas utama beserta rantai include-nya, dalam
+   urutan yang sama, jadi jalan itu tidak bisa mengubah jawaban apa pun.
+   Nomornya dibiarkan supaya rujukan ke Perilaku 4 sampai 8 tetap benar.
+4. **Sesudah start yang melewati kunci.** Selagi hasil start yang tersimpan
+   memuat catatan "kunci start tidak dipakai" yang belum diakhiri start yang
+   lebih baru (`A/start_result.go:35-39`, `:80-103`), jawabannya "belum
+   terjamin" dengan D52. Catatan itu juga dibuat untuk start yang sekaligus
+   dinilai "sempat bisa ditulis" (`:95-99`). Yang dibuktikan catatan itu: pada
+   start itu mysqld tidak menjalankan berkas kunci, walaupun berkas itu sudah
+   ada sebelum start. Yang tidak dibuktikannya: apa pun tentang mysqld yang
+   menyala sebelum kunci dipasang; untuk itu catatan ini tidak dibuat
+   (`A/startlock_guard.go:488-494`), kecuali bila berkas kunci lama tertinggal
+   dengan tanggal lama (lihat "Risiko tersisa"). Hasil start dihapus begitu
+   peran bukan dikarantina (`:149-151`) dan saat karantina berakhir karena
+   bangun ulang (`A/quarantine.go:714`), jadi D52 tidak tampil di luar
+   karantina.
+5. **Urutan dan tempat.** Pemeriksaan hari ini → Perilaku 2 (hanya jenis
+   `initscript`) → Perilaku 4 → "Terkunci". Alasan pertama yang kena
+   dilaporkan. Ketiga pemanggil (saat karantina ditulis, penjaga, laporan
+   pertama sesudah agent menyala) memberi jawaban yang sama; yang terakhir
+   membaca hasil start dari berkasnya, bukan dari ingatan penjaga. Hari ini
+   penjaga mengulang pemeriksaan semenit sekali
+   (`A/startlock_guard.go:312-318`); yang baru: pada putaran penjaga menilai
+   sebuah start
+   (`A/quarantine.go:421`) pemeriksaan dijalankan lagi di putaran itu juga,
+   jadi D52 muncul dan hilang bersama hasil start itu, bukan sampai semenit
+   kemudian. Start selagi agent mati tidak dinilai: hasil yang tersimpan
+   tetap dipakai sampai putaran penjaga pertama yang menjangkau MySQL, yang
+   menilai mysqld yang sedang berjalan (`A/quarantine.go:304-308`). Sama
+   dengan peringatan "kunci start tidak dipakai MySQL" hari ini, dan karena
+   itu D52 berkata "start terakhir yang dilihat agent".
+6. **Yang tidak berubah.** Cara kunci start ditulis dan dilepas; penjaga dan
+   laporan start; aturan dan teks peringatan panel; protokol. Dua pembaca
+   lain dari jalan `--print-defaults` (`A/restart_readonly.go:181`,
+   `A/startlock_guard.go:346`) tidak mendapat penilaian tambahan.
+7. **Versi campuran.** Agent yang belum diperbarui memeriksa seperti hari
+   ini. Panel 0.2.0 menampilkan alasan baru seperti alasan agent lainnya.
+8. **Dua sisa R86.**
+   - **M-1: dipersempit.** Bila `<basedir>/my.cnf` ada, Perilaku 2 menilai
+     start saat boot tanpa `MYSQL_HOME` agent, dan kedua jalan M-1 berakhir
+     "belum terjamin". Bila berkas itu tidak ada, Perilaku 2 tidak jalan dan
+     M-1 tetap. Menutupnya butuh satu syarat lagi: Perilaku 2 juga dijalankan
+     bila lingkungan agent memuat `MYSQL_HOME`. Itu di luar ruling R93 dan
+     tidak diambil di sini.
+   - **M-2: tetap.** Butir ini tidak menyentuh pembacaan tata letak oleh CLI.
+   - Kalimat sisa R-201 di spek 5b-3 bagian 8 diganti saat butir ini dibangun
+     (teksnya di "Teks baru").
+
+### Teks baru
+
+D52 dan D53 adalah alasan dari agent. Keduanya tampil di baris **Kunci
+start**, di dalam kurung peringatan "master lama belum terjamin terkunci saat
+MySQL menyala; …", dan di log pekerjaan promote; D52 di log itu hanya bila
+langkah karantina dikirim lagi ke server yang sudah dikarantina
+(`A/startlock.go:1086-1100`). Replika yang masih
+membawa baris kuncinya bisa menampilkan D53 di halamannya, tanpa peringatan,
+sampai kuncinya dilepas.
+
+- D52: `Pada start terakhir yang dilihat agent, MySQL tidak menjalankan berkas kunci start, dan agent tidak menemukan sebabnya. Minta administrator MySQL memeriksa %s; alasan ini berakhir sesudah start berikutnya yang tidak terlihat melewati kunci, selagi agent berjalan`
+  dengan `%s` menurut jenis layanan: `unit %s dan drop-in-nya` · `skrip %s` · `perintah yang menjalankan mysqld`. Nama unit dan jalur skrip berasal dari daftar tetap di kode (`A/layout.go:184-215`), bukan dari akun MySQL. Paling panjang 296 byte. Kalimat pertamanya berkata "yang dilihat agent" karena start selagi agent mati tidak dinilai (Perilaku 5). Kalimat terakhirnya berkata "tidak terlihat melewati kunci", bukan "memakai kunci": catatan itu diakhiri setiap start berikutnya yang tidak terbukti melewati kunci, juga start saat berkas kunci tidak ada atau lebih baru daripada mysqld (`A/startlock_guard.go:488-494`, `A/start_result.go:95-99`), sama dengan peringatan "kunci start tidak dipakai MySQL" hari ini.
+- D53, ekor pada alasan hari ini (misalnya "opsi … dibaca sesudah baris agent; kunci start tidak terjamin", `A/startlock.go:1011`). Jenis `initscript`: `; pemeriksaan ini ikut membaca '%s', yang bisa dibaca mysqld saat dijalankan mysqld_safe (misalnya saat boot)`. Hanya satu bentuk; bentuk untuk jenis `mysqld_safe` dari revisi 6 dicabut (ruling R96).
+  - `%s` adalah jalur `<basedir>/my.cnf`: paling panjang 80 byte, hanya ASCII yang bisa dicetak dan tanpa tanda kutip; jalur yang tidak memenuhi itu diganti kata `my.cnf di direktori dasar MySQL`.
+  - Ekor paling panjang 187 byte dan tidak pernah dipotong: alasan hari ini dipotong lebih dulu, di ujungnya, supaya seluruhnya paling panjang 300 byte (untuk alasan hari ini tersisa paling sedikit 113 byte).
+  - "bisa dibaca", bukan "dibaca": skrip yang memberi `--defaults-file` atau mewariskan `MYSQL_HOME` lain tidak membuat mysqld membaca berkas itu, dan agent tidak membaca skripnya.
+- Tidak ada nilai yang dipilih akun MySQL di D52 dan di ekor D53: tidak ada baris perintah, lingkungan, atau jalur dari proses mysqld. Alasan di depan ekor D53 tidak membawa jenis nilai baru: ia kini bisa memuat nilai `init_file` dari `<basedir>/my.cnf`, berkas yang bisa dimiliki akun MySQL. Itu sejenis dengan nilai dari `~/.my.cnf` hari ini, dan dibatasi serta dibersihkan panel seperti alasan agent lainnya.
+
+Bukan teks layar, diterapkan saat butir ini dibangun:
+
+- README, pengganti kalimat "Yang tetap tidak terlihat oleh agent: …" (`README.md:2119-2121`): `Yang tetap tidak terlihat oleh agent sebelum MySQL menyala: opsi yang diberikan unit systemd, drop-in-nya atau skrip init sendiri kepada mysqld (--init-file, --defaults-file, MYSQL_HOME di lingkungan unit), User= yang berbeda dari opsi user, dan MySQL yang dinyalakan dengan tangan di luar layanannya. Bila start seperti itu melewati kunci, penjaga mengunci lagi dalam sekitar 5 detik selagi agent berjalan dan melaporkannya; selagi agent tidak berjalan tidak ada jaring. Sejak itu baris Kunci start berkata "belum terjamin" sampai start berikutnya yang tidak terlihat melewati kunci, jadi satu sebab membuka dua peringatan: "kunci start tidak dipakai MySQL" dan "belum terjamin terkunci". Keduanya tertutup oleh start seperti itu.`
+- Spek 5b-3 bagian 8, pengganti kalimat sisa R-201: `R-201. Start layanan MySQL oleh agent tetap membawa lingkungan root; membersihkannya bisa mengubah cara mysqld_safe menemukan konfigurasinya, dan itu tidak terukur. Karena itu pada jenis initscript pemeriksaan kunci start dan pembacaan tata letak membawa MYSQL_HOME milik agent (R86). Itu cocok dengan start yang dibuat agent lewat skrip yang meneruskan lingkungannya. Itu tidak cocok dengan start saat boot atau lewat skrip yang membuang lingkungan, yang membaca <basedir>/my.cnf: di sana jawabannya bisa salah ke dua arah. Bila <basedir>/my.cnf ada, pemeriksaan menilai start seperti itu juga (tambahan rancangan butir 6). Bila tidak ada, dan my.cnf di MYSQL_HOME agent memuat baris kunci atau meng-include-nya lagi, pemeriksaan masih bisa menjawab "Terkunci" untuk start saat boot yang tidak membaca berkas itu. Perintah CLI agent membaca MYSQL_HOME dari shell pemanggilnya, jadi berkas konfigurasi yang dilihat CLI bisa berbeda dari yang dilihat agent. Semua ini butuh MYSQL_HOME yang dipasang orang di lingkungan agent atau shell. Jaring kedua tetap putaran penjaga yang membaca @@init_file.`
+
+### Verifikasi
+
+- **Syarat terima Perilaku 1, dengan test:** tabel masukan untuk pemeriksaan
+  hari ini (tiap alasan "belum terjamin" yang ada) dijalankan lewat
+  pemeriksaan baru di keempat jenis layanan, dengan dan tanpa
+  `<basedir>/my.cnf`, dengan dan tanpa hasil start "tidak memakai kunci":
+  jawaban dan alasannya sama dengan hari ini di setiap baris.
+- Unit agent: Perilaku 2 jalan hanya pada `initscript` dan hanya bila
+  berkasnya ada; `MYSQL_HOME` agent diganti, bukan ditambah; berkas yang
+  bukan milik root → hanya jalan akun, juga bila jalurnya lewat symlink ke
+  direktori yang bukan milik root;
+  D52 berdiri selagi hasil "tidak memakai kunci" belum diakhiri dan hilang
+  sesudahnya; ketiga pemanggil memberi jawaban yang sama, termasuk laporan
+  pertama sesudah agent menyala sebelum putaran penjaga pertama; D52
+  muncul dan hilang di putaran penjaga menilai start, bukan semenit
+  kemudian; tanpa baris `basedir` Perilaku 2 tidak jalan; D53 utuh
+  dan seluruh alasan paling panjang 300 byte dengan alasan hari ini yang
+  terpanjang; jalur yang bukan ASCII diganti katanya.
+- mysqld 8.0.46 sungguhan di host build: seluruh U19; `<basedir>/my.cnf`
+  dengan `init_file` sesudah baris agent → "belum terjamin" dengan D53, dan
+  start sungguhan lewat `mysqld_safe` memang menjalankan berkas itu, bukan
+  berkas kunci; tanpa berkas itu → "Terkunci" dan start itu menjalankan
+  berkas kunci; berkas itu ada tetapi tanpa `init_file` → "Terkunci", dan
+  start sungguhan menjalankan berkas kunci (penjaga terhadap peringatan baru
+  di host yang membawa berkas seperti itu).
+- Regresi: pemasangan uji bawaan dikarantina → "Terkunci", tanpa peringatan,
+  pada jenis `systemd`, `initscript` dan `mysqld_safe`.
+- Ujung ke ujung: master lama dikarantina; MySQL-nya dinyalakan dengan
+  `--skip-init-file` di baris perintah → penjaga mengunci lagi, start itu
+  dinilai "tidak memakai kunci", baris **Kunci start** berkata "belum
+  terjamin" dengan D52 dan peringatannya terbuka; MySQL dinyalakan ulang
+  tanpa opsi itu → "Terkunci", kedua peringatan tertutup.
+
+### Risiko tersisa
+
+- **Layanan yang memberi mysqld opsinya sendiri** (unit systemd atau drop-in
+  yang diarahkan ke berkas opsi lain atau membawa `--init-file`; `MYSQL_HOME`
+  di lingkungan unit) dan **MySQL yang dinyalakan dengan tangan**: sebelum
+  start pertama seperti itu jawabannya tetap "Terkunci". Start itu bisa
+  ditulis sampai putaran penjaga (sekitar 5 detik) selagi agent berjalan,
+  dilaporkan, dan sesudahnya D52. Selagi agent tidak berjalan tidak ada
+  jaring. Operator tidak diberi tahu sebelumnya; README menulisnya.
+  Menutupnya butuh catatan start, yang ditunda (pertanyaan pemilik 4).
+- **`mysqld_safe` yang dipasang di awalan lain daripada mysqld, atau opsi
+  `basedir` di berkas opsi:** direktori dasar yang dilaporkan mysqld bisa
+  bukan yang dipakai `mysqld_safe` (baris `basedir` mengikuti opsi itu;
+  `mysqld_safe` mungkin tidak, belum diukur, U19 (a)), dan `<basedir>/my.cnf`
+  yang sebenarnya tidak dinilai. Seperti hari ini.
+- **Skrip init selain milik Debian tidak terukur.** Penilaian tambahan di
+  sana hanya bisa menambah "belum terjamin"; "Terkunci" palsu yang tersisa
+  sama dengan hari ini.
+- **`<basedir>/my.cnf` yang bukan milik root** hanya dibaca jalan akun
+  layanan; berkas yang di-include-nya dan hanya terbaca root tidak dinilai.
+- **Sisa M-1 dan M-2** (Perilaku 8), keduanya dengan `MYSQL_HOME` yang
+  dipasang orang.
+- **Start selagi agent mati tidak dinilai** (Perilaku 5): sampai putaran
+  penjaga pertama yang menjangkau MySQL, jawabannya masih mengikuti start
+  terakhir yang dilihat agent. Salahnya hanya ke arah "belum terjamin".
+- **mysqld yang tidak mencetak baris `basedir`:** Perilaku 2 tidak jalan,
+  jawaban hari ini. Untuk 8.0.46 diukur lebih dulu (U19 (a)).
+- **"Kunci start tidak dipakai" yang salah ikut digandakan.** Bila penjaga
+  hari ini salah menilai sebuah start "tidak dipakai", misalnya karena
+  berkas kunci lama tertinggal dengan tanggal lama dan tidak ditulis ulang
+  (`A/startlock.go:409-413`), D52 ikut berdiri. Harganya: dua peringatan
+  untuk satu salah nilai, bukan satu. Bukan keadaan baru; keduanya berakhir
+  bersama catatan itu.
+- **Agent yang belum diperbarui:** pemeriksaan hari ini, tanpa tanda di
+  panel.
+- Selisih 4 dan 5 dan peringatan "restart menjadi baca-saja" tetap seperti
+  hari ini.
+
 ## Yang diserahkan kepada pelaksana
 
 - Nama berkas, field, kunci JSON dan fungsi; letak konstanta nama tanda; bentuk
@@ -1247,6 +1577,10 @@ administrator MySQL sebelum memilih."
   Perilaku 9), langkah lainnya tetap; bagian "Keamanan" mendapat risiko
   tersisa kelima butir.
 - Minor tinjauan yang tidak ditulis ke rancangan (lihat "Tanggapan").
+- Butir 6: bagaimana baris `basedir` dibaca bersama tata letak; bagaimana
+  ketiga pemanggil pemeriksaan membaca hasil start yang tersimpan; README
+  bagian "Kunci start" dan kalimat sisa R-201 di spek 5b-3 bagian 8 (teks
+  penggantinya di butir 6, "Teks baru").
 
 **Urutan dan ketergantungan.** Pembagian task dalam urutan butir 2, 1, 5, 3,
 4. Butir 2, 1 dan 4 berdiri sendiri. Butir 5 memakai butir 2 dan 1: perintah
@@ -1256,11 +1590,18 @@ itu kini hanya milik butir 5. Butir 3: Perilaku 1, 1a dan 2 hanya butuh
 urutan pembacaan tanda butir 1; "Batalkan promote" butuh perintah tahan dari
 butir 5. Sampai butir 3 ada, rujukan butir 5 ke "butir 3, Perilaku 4" berarti
 perilaku hari ini. Tanda butir 1 tidak lagi dipakai perintah root mana pun.
+Butir 6 berdiri sendiri: hanya agent, tanpa perubahan panel atau protokol,
+dan tidak memakai atau dipakai butir lain. Ia dibangun di atas Task 6 dan
+R86 dan disarankan paling dulu, karena menyentuh berkas yang baru saja
+dikerjakan Task 6. Semua bagiannya terukur di host build (U19); tidak ada
+bagian yang butuh host lain.
 
 ## Yang belum diketahui dan harus diukur
 
 Semua pada mysqld 8.0.46 sungguhan, sebelum kode butirnya ditulis. Nomor U6
 dan U8 tidak dipakai lagi (keduanya milik bagian yang dicabut atau ditunda).
+Nomor U17 dan U18 pindah ke "Ditunda ke rencana berikutnya" bersama catatan
+start.
 
 - **U1.** `GET_LOCK` dan `IS_USED_LOCK` bekerja selagi kedua bendera ON, dan
   akun replikasi yang dipakai membaca server lain boleh memanggil
@@ -1344,6 +1685,31 @@ dan U8 tidak dipakai lagi (keduanya milik bagian yang dicabut atau ditunda).
   terjadi:* Fakta butir 3 salah di titik itu; D46 lalu tidak diperlukan dan
   dilaporkan. *Bila yang kedua tidak terjadi:* tiga teks agent itu menyebut
   jalan yang tidak ada; lapor.
+- **U19.** Butir 6, di host build dengan mysqld 8.0.46 sungguhan: (a)
+  `mysqld --verbose --help` mencetak baris `basedir`, dan nilainya sama
+  dengan `MYSQL_HOME` yang dipasang `mysqld_safe` pada start lewat skrip
+  Debian (terukur di Task 6: `/usr`); diukur juga dengan opsi `basedir` di
+  berkas opsi: apakah baris itu dan `MYSQL_HOME` dari `mysqld_safe` masih
+  sama; (b) start sungguhan lewat `mysqld_safe` tanpa `MYSQL_HOME` warisan,
+  dengan `<basedir>/my.cnf` yang memuat `init_file`: `@@init_file` adalah
+  berkas itu, bukan berkas kunci (berkas itu dibaca sesudah berkas opsi
+  sistem), dan dua jalan `--print-defaults` dengan `MYSQL_HOME=<basedir>`
+  mencetak urutan yang sama; dan dengan `<basedir>/my.cnf` yang ada tetapi
+  tanpa `init_file`: jawabannya "Terkunci" dan start itu menjalankan berkas
+  kunci; (c) tidak dipakai lagi (ukuran untuk Perilaku 3, dicabut oleh
+  ruling R96); (d) start di server yang dikarantina dengan
+  `--skip-init-file`, dengan `--init-file=` berkas lain, dan dengan
+  `--init-file=` kosong di baris perintah: penjaga mencatat ketiganya "kunci
+  start tidak dipakai" (`@@init_file` bukan berkas kunci), juga bila start
+  itu sekaligus dinilai "sempat bisa ditulis", dan start berikutnya tanpa
+  opsi itu mengakhiri catatan tersebut. *Berhenti dan lapor bila* (a) tidak
+  terjadi tanpa opsi `basedir` (Perilaku 2 tidak punya sumber `<basedir>`);
+  bila dengan opsi `basedir` keduanya berbeda, hasilnya dilaporkan dan
+  risiko tersisa butir 6 tetap seperti tertulis; (b) salah satu bagiannya
+  tidak terjadi (dasar Perilaku 2 salah, atau berkas tanpa `init_file`
+  membuka peringatan baru); (d) salah satu start itu tidak dicatat "tidak
+  dipakai" (D52 tidak menangkap yang dijanjikannya; teks README butir 6
+  lalu salah).
 
 ## Ditunda ke rencana berikutnya
 
@@ -1373,10 +1739,61 @@ ada.
 - Ruling R48, R50 dan R51 juga meminta pekerjaan operator di keadaan ini
   dikurangi. Bagian itu **ditunda, tidak dijawab**.
 
+Dari butir 6 (revisi 6):
+
+- **Catatan start, bentuk penuh butir 6.** Agent mencatat bagaimana MySQL
+  sungguh dijalankan di tiap server (dari proses MySQL yang berjalan) dan
+  hanya berkata "Terkunci" bila kuncinya juga berlaku untuk cara itu.
+  - *Mengapa belum bisa dibangun dengan benar sekarang.* Pertama, belum ada
+    cara yang andal untuk memastikan catatan itu milik MySQL yang sedang
+    berjalan: MySQL 8.0 tidak punya variabel untuk nomor prosesnya sendiri
+    (belum diukur), dan tiap cara lain mencarinya gagal di sebagian
+    pemasangan (sambungan lewat TCP, `performance_schema` dimatikan, jam
+    server yang digeser sesudah MySQL menyala; ketiganya juga belum diukur).
+    Kedua, ia harus diukur di server systemd sungguhan, keluarga
+    Debian dan keluarga RHEL, dan di satu server dengan skrip init gaya
+    aaPanel; host build tidak punya satu pun. Ketiga, dibangun sekarang ia
+    menyalakan peringatan merah di server yang sehat tepat sesudah failover
+    (tiap kali catatan belum ada atau tidak bisa diambil), dan tim TI kecil
+    tidak bisa membedakannya dari peringatan yang sungguhan.
+  - *Yang tetap terbuka sampai saat itu.* Server yang cara menyalakan
+    MySQL-nya diubah administrator dengan tangan, misalnya unit systemd yang
+    diarahkan ke berkas opsi lain, masih bisa tampil "Terkunci" padahal
+    start lewat unit itu melewati kunci; jaringnya tetap penjaga 5 detik.
+    Sesudah itu pun celahnya dipersempit, bukan ditutup. Yang tetap terbuka
+    juga di bentuk penuh: unit yang diubah sesudah MySQL terakhir menyala,
+    dan MySQL yang dinyalakan dengan tangan.
+  - *Yang dibutuhkan lebih dulu.* Dua pengukuran sebagai **gerbang rilis**
+    (tidak terukur berarti tidak dirilis untuk jenis layanan itu). **U17:**
+    di server systemd keluarga Debian dan keluarga RHEL dengan paket MySQL
+    8.0 bawaannya, agent dari unit bawaannya bisa membaca proses mysqld,
+    juga selagi AppArmor atau SELinux menegakkan; unit bawaan, dan drop-in
+    yang hanya memasang batas seperti `LimitNOFILE`, tidak menampilkan
+    peringatan; drop-in yang memberi `--init-file` atau `MYSQL_HOME`
+    menampilkannya. **U18:** di server dengan skrip init `mysql.server`,
+    gaya RHEL atau aaPanel, masukan start untuk tiga start (saat boot, oleh
+    agent, lewat panel hosting) dicatat, dan tidak satu pun start bawaan
+    berakhir dengan peringatan. Lalu empat temuan pemeriksaan revisi 5
+    diperbaiki: jawaban tidak pernah lebih longgar dari hari ini (I1); cara
+    mengikat catatan ke proses, dengan urutan cadangannya (I2); keadaan
+    "belum ada catatan" hanya selagi MySQL tidak menjawab (I3); teks yang
+    benar di tiap keadaan dan menyebut jalan keluar yang bekerja di sana
+    (I4).
+- **Syarat tambahan Perilaku 2 butir 6** (penilaian `<basedir>` juga bila
+  lingkungan agent memuat `MYSQL_HOME`). Harganya: sisa M-1 tetap di server
+  yang agent-nya diberi `MYSQL_HOME` dengan tangan.
+- **Dua pembaca lain dari jalan `--print-defaults`** (peringatan "restart
+  menjadi baca-saja", letak log galat) ikut memakai penilaian tambahan.
+  Harganya: peringatan itu bisa salah ke dua arah di server yang start-nya
+  membaca berkas lain, seperti hari ini.
+- **Peringatan "belum terjamin" hanya dibuka selagi bendera belum tersimpan
+  ON** (usul pemeriksaan revisi 5). Mengubah arti peringatan; butuh ruling.
+
 ## Tanggapan atas tinjauan
 
 Setiap temuan diperiksa penulis di kode. Dua putaran pertama diringkas; yang
-menyangkut bagian yang ditunda di revisi 3 disebut begitu.
+menyangkut bagian yang ditunda di revisi 3 disebut begitu. Butir 6 diperiksa
+dua kali (putaran kelima dan keenam).
 
 ### Putaran pertama: tinjauan rancangan (C1, C2, I1 sampai I10) dan pertanyaan pelaksana
 
@@ -1490,3 +1907,127 @@ diambil; tidak ada putaran tinjauan lagi.
   sebelum kodenya ditulis; apa yang ditampilkan panel sesudah administrator
   menjadikan server master dengan tangan di keadaan harga sisa f (jalan yang
   sama dengan D5k butir 2).
+
+### Putaran kelima: pemeriksaan revisi 5 (butir 6; I1 sampai I6, dua belas minor) dan ruling R93
+
+Butir 6 berasal dari laporan Task 6 bagian B (lima selisih antara
+pemeriksaan kunci start dan berkas yang dibaca mysqld saat start), tinjauan
+Task 6 (skrip init yang mewarisi lingkungan agent) dan ruling R86. Revisi 5
+menulisnya sebagai catatan start. Pemeriksaannya: belum siap; ruling R93
+menetapkan bentuk kecil usul pemeriksa untuk rencana ini.
+
+- **I1** diterima: syarat terima di butir 6, Perilaku 1, dengan test-nya.
+  Baris `mysqld_safe` dan `unknown` yang melonggarkan jawaban hilang bersama
+  catatan start; jalan hari ini selalu dijalankan lebih dulu.
+- **I2, I3, I4, I5** benar dan **hilang bersama catatan start** (tidak ada
+  lagi pembaca `/proc`, keadaan "belum ada catatan", atau teks D48, D48b,
+  D49, D50, D51 dan D54). Keempatnya menjadi syarat bentuk penuh di
+  "Ditunda"; U17 dan U18 di sana gerbang rilis, bukan catatan rilis.
+- **I6** diterima dalam bentuk R93: pertanyaan pemilik 4. Pertanyaan usul
+  pemeriksa (apa yang ditampilkan tanpa bukti) tidak timbul di bentuk kecil.
+- Minor yang diambil: **m1** (batas byte D52 dan D53; alasan hari ini yang
+  dipotong, bukan ekornya), **m2** (tidak ada nilai dari akun MySQL di kedua
+  teks), **m5** (log pekerjaan promote sebagai tempat ketiga), **m7**
+  (replika yang masih membawa baris kunci), **m8** (`--skip-init-file` dan
+  nilai kosong: U19 (d) dan test ujung ke ujung), **m9** (kutipan
+  dibetulkan pada `928dee0`), **m12** (dua peringatan untuk satu sebab, di
+  Saran dan di teks README). Dari **m11**: laporan pertama sebelum putaran
+  penjaga pertama. **m3, m4, m6, m10** dan sisa m11 menyangkut catatan start
+  dan pindah bersamanya.
+- Usul pemeriksa di butir 2 (alasan baru hanya membuka peringatan selagi
+  bendera belum tersimpan ON) tidak diambil: mengubah arti peringatan.
+  Dicatat di "Ditunda".
+- `systemctl cat` tidak lagi disebut di D52: yang disebut hanya unit dan
+  drop-in-nya, tanpa perintah yang belum terukur. Kalimat pertama D52 kini
+  "Pada start terakhir yang dilihat agent, …" (revisi 5: "MySQL terakhir
+  menyala …"), karena start selagi agent mati tidak dinilai dan kalimat lama
+  lalu bisa salah. Ini satu-satunya perubahan kata pada D52.
+- **Periksa ulang Task 6, M-1 dan M-2:** M-1 dipersempit, M-2 tetap (butir
+  6, Perilaku 8); kalimat sisa R-201 ditulis ulang di "Teks baru".
+- Satu angka laporan Task 6 dibetulkan dari kode: penjaga server yang
+  dikarantina jalan tiap 5 detik (`internal/agent/monitor/monitor.go:119`),
+  bukan tiap putaran pemantauan 15 detik.
+
+### Putaran keenam: pemeriksaan revisi 6 (I1, I2, sembilan minor), ruling R96
+
+Pemeriksaannya: mekanisme bentuk kecil benar dan menepati janjinya (tidak
+ada tempat pemeriksaan baru menjawab "Terkunci" dan pemeriksaan hari ini
+tidak; tidak ditemukan peringatan baru di pemasangan bawaan); tidak ada
+temuan kritis. Dua hal yang masih terbuka di revisi 6, kalimat pertama D52
+("yang dilihat agent") dan pemeriksaan ulang di putaran penjaga menilai
+sebuah start, disebut pemeriksaan itu sebagai ruling R94 dan tetap.
+
+- **I1** diterima, dengan ruling R96: Perilaku 3 (jalan tambahan
+  `--defaults-file` untuk jenis `mysqld_safe`), bentuk kedua D53 dan U19 (c)
+  dicabut. Sebabnya: jalan root hari ini sudah membaca berkas utama beserta
+  rantai include-nya, jadi jalan tambahan itu tidak bisa mengubah jawaban
+  apa pun. Butir 6 kini dua penutup, dan setiap "tiga penutup" dibetulkan.
+- **I2** diterima, tiga kalimat pemeriksa diambil seperti tertulis:
+  pertanyaan 4 pilihan B ("dipersempit", dengan yang tetap terbuka juga di
+  bentuk penuh), pilihan A (master lama menerima tulisan yang tidak ada di
+  master baru), dan klausa yang sama di "Ditunda".
+- **m1**: D52, kalimat README, baris 6 Ringkasan dan Saran kini berkata
+  "start berikutnya yang tidak terlihat melewati kunci". **m2**: log
+  pekerjaan promote disebut sebagai tempat D52. **m3**: "tidak membawa jenis
+  nilai baru". **m4**: opsi `basedir` di berkas opsi, di "Risiko tersisa"
+  dan U19 (a). **m5**: `<basedir>/my.cnf` tanpa `init_file`, di Verifikasi
+  dan U19 (b). **m6**: kepemilikan diperiksa pada jalur yang sudah diurai,
+  tiap komponen. **m7**: kalimat README menyebut skrip init dan "selagi
+  agent tidak berjalan tidak ada jaring". **m8**: di "Ditunda" ketiga cara
+  mencari nomor proses ditandai belum diukur; di saran pertanyaan 4 "akan"
+  menjadi "bisa" dan alasan keduanya kini tentang pilihan B; pilihan B
+  menyebut server gaya aaPanel. **m9**: D52 menggandakan "kunci start tidak
+  dipakai" yang salah, sebagai harga di "Risiko tersisa"; kalimat "tidak
+  pernah dibuat" di Perilaku 4 dibetulkan sesuai itu.
+
+### Catatan revisi 6: yang berubah dari revisi 5
+
+- Butir 6 ditulis ulang dalam bentuk kecil: pemeriksaan hari ini tetap yang
+  pertama; satu penilaian lagi dengan `MYSQL_HOME=<basedir>` pada jenis
+  `initscript`; satu jalan lagi dengan `--defaults-file` pada jenis
+  `mysqld_safe`; D52 sesudah start yang melewati kunci. Syarat terima "tidak
+  pernah lebih longgar dari hari ini" dengan test-nya.
+- Dihapus: catatan start, pembaca `/proc`, tabel himpunan per jenis layanan,
+  keadaan "belum ada catatan", teks D48, D48b, D49, D49t, D50, D51 dan D54.
+  D52 tetap, dengan dua perubahan: tempatnya kini tanpa `systemctl cat`,
+  dan kalimat pertamanya berkata "start terakhir yang dilihat agent". D53
+  kini ekor dengan dua bentuk, dengan batas byte dan aturan jalurnya.
+  Pemeriksaan dijalankan lagi di putaran penjaga menilai sebuah start.
+- Ditambahkan: jawaban atas M-1 dan M-2 periksa ulang Task 6; teks pengganti
+  kalimat sisa R-201 (spek 5b-3 bagian 8) dan kalimat README.
+- Pertanyaan pemilik: ketiga yang ada tidak berubah; pertanyaan 4
+  ditambahkan; kalimat "butir 6 tidak butuh keputusan pemilik" dihapus di
+  Ringkasan dan di butir 6.
+- "Yang belum diketahui": U17 dan U18 pindah ke "Ditunda"; U19 diperkecil
+  menjadi empat ukuran di host build, masing-masing dengan aturan
+  berhentinya.
+- "Ditunda ke rencana berikutnya": catatan start dengan sebab, sisa
+  celahnya dan syaratnya; syarat tambahan untuk M-1; usul tentang arti
+  peringatan.
+- Ringkasan, baris status, urutan pengerjaan dan "Yang diserahkan kepada
+  pelaksana" disesuaikan; kutipan kode butir 6 dibaca ulang pada `928dee0`.
+- Butir 1 sampai 5 tidak disentuh.
+
+### Catatan revisi 7: yang berubah dari revisi 6
+
+- Baris status: revisi 7, pemeriksaan putaran keenam dan ruling R96; "belum
+  diperiksa ulang" dihapus. Asal: R94 dan R96 ditambahkan.
+- Butir 6 kini dua penutup: Perilaku 3, bentuk D53 untuk jenis
+  `mysqld_safe` dan U19 (c) dicabut (R96). **Tidak ada penomoran ulang:**
+  Perilaku 3 dan U19 (c) tinggal sebagai nomor yang tidak dipakai lagi,
+  supaya rujukan ke Perilaku 4 sampai 8 dan ke U19 (d) tetap benar.
+- Pertanyaan pemilik 4: "dua penutup"; di pilihan A apa arti celah itu bagi
+  data; di pilihan B "dipersempit", yang tetap terbuka juga di bentuk penuh,
+  dan server gaya aaPanel; sarannya ditulis ulang. Bentuknya tetap (A
+  disarankan, B). Pertanyaan 1 sampai 3 tidak disentuh.
+- D52: kalimat terakhirnya kini "alasan ini berakhir sesudah start
+  berikutnya yang tidak terlihat melewati kunci, selagi agent berjalan"
+  (revisi 6: "kunci dipastikan lagi sesudah MySQL menyala dengan kunci itu
+  selagi agent berjalan"). D53: satu bentuk.
+- Kalimat pengganti README: skrip init, "selagi agent tidak berjalan tidak
+  ada jaring", dan syarat berakhir yang sama dengan D52.
+- Sembilan minor putaran keenam diambil sebagai perbaikan kata atau daftar
+  (lihat "Putaran keenam").
+- Kutipan `monitor.go` di butir 1 dibetulkan dari `:118` ke `:119`; selain
+  itu butir 1 sampai 5, U1 sampai U16 dan pertanyaan 1 sampai 3 sama byte
+  demi byte dengan revisi 6.
