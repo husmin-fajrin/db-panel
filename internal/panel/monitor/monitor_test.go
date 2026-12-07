@@ -375,7 +375,7 @@ func TestConfigureQuarantinedSendsNoHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := r.agent(id, true, masterSnap(srcUUID+":1-100")).attach()
-	if p := a.lastConfig(); p != (proto.MonitorConfigureParams{CheckEverySec: 15, SummaryEverySec: 120, LagThresholdSec: 60}) {
+	if p := a.lastConfig(); p != (proto.MonitorConfigureParams{CheckEverySec: 15, SummaryEverySec: 120, LagThresholdSec: 60, BackupGen: "0"}) {
 		t.Fatalf("quarantined configure params = %+v, want no role hint", p)
 	}
 }
@@ -390,7 +390,7 @@ func TestSnapshotStoredAndStatusDerived(t *testing.T) {
 	ua := r.agent(uID, true, masterSnap("")).attach()
 
 	if p := ma.lastConfig(); p != (proto.MonitorConfigureParams{CheckEverySec: 15, SummaryEverySec: 120,
-		LagThresholdSec: 60, RoleHint: "master"}) {
+		LagThresholdSec: 60, RoleHint: "master", BackupGen: "0"}) {
 		t.Fatalf("master configure params = %+v", p)
 	}
 	if p := ra.lastConfig(); p.RoleHint != "replica" {
@@ -1798,5 +1798,38 @@ func TestStartPinBounded(t *testing.T) {
 	r.m.mu.Unlock()
 	if ok && s.startPin != "" {
 		t.Fatalf("start pin %q kept for a deleted server", s.startPin)
+	}
+}
+
+// TestConfigureSendsBackupGen (spec 5.10): monitor.configure carries the
+// server row's folder generation in decimal with its folder, "0" for a
+// server whose folder was never saved, and the new generation after
+// each save, also when the same folder is saved again.
+func TestConfigureSendsBackupGen(t *testing.T) {
+	r := newRig(t)
+	mID, topo := r.master("db-master")
+	rID := r.replica("db-replica", topo)
+	ma := r.agent(mID, true, masterSnap(srcUUID+":1-100")).attach()
+	ra := r.agent(rID, true, replicaSnap(srcUUID+":1-100")).attach()
+	if p := ma.lastConfig(); p.BackupGen != "0" || p.BackupFolder != "" {
+		t.Fatalf("never saved: OnOnline sent folder %q gen %q, want \"\", \"0\"", p.BackupFolder, p.BackupGen)
+	}
+	for _, want := range []string{"1", "2"} {
+		if err := r.st.SetServerBackup(mID, "/srv/backup/mysql", 48); err != nil {
+			t.Fatal(err)
+		}
+		r.m.ConfigureServer(context.Background(), mID)
+		r.settle()
+		if p := ma.lastConfig(); p.BackupFolder != "/srv/backup/mysql" || p.BackupGen != want {
+			t.Fatalf("ConfigureServer sent folder %q gen %q, want gen %s", p.BackupFolder, p.BackupGen, want)
+		}
+	}
+	r.m.Reconfigure()
+	r.settle()
+	if got := ma.lastConfig().BackupGen; got != "2" {
+		t.Fatalf("Reconfigure sent gen %q, want 2", got)
+	}
+	if got := ra.lastConfig().BackupGen; got != "0" {
+		t.Fatalf("replica: Reconfigure sent gen %q, want 0", got)
 	}
 }

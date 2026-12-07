@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/panel/grants"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // The precondition gate (spec 5.7-5.10): before an action changes a
@@ -720,7 +722,15 @@ func (c *gateCtx) perfSchemaRow() (GateRow, error) {
 // (pending, not in the report, or a report that is not live, which the
 // backup alert does not judge either: spec 5.10, K43), a planned promote
 // and a rebuild ask for the tick too (T8, spec 5.1); an emergency asks for
-// none and keeps G10b, or P33 for a report older than StaleAfter.
+// none and keeps G10b, or P33 for a report older than StaleAfter. A
+// report under another folder generation is about an earlier folder
+// setting and is not judged either (spec 5.10): connected, it is the
+// unknown state above; with the agent away, a planned promote and a
+// rebuild ask for the tick with T8, without a fix as T8 always is (K42;
+// the master's other rows name the G10a fix), when the last
+// report is under another generation or has no backup state (the panel
+// forgets it when the folder is saved), and G10a stays without the tick
+// otherwise.
 func (c *gateCtx) backupRow() (GateRow, error) {
 	m := c.master
 	if m.srv.BackupDir == "" {
@@ -734,11 +744,20 @@ func (c *gateCtx) backupRow() (GateRow, error) {
 		row.NeedsAck, row.AckClears = c.ackAction(), c.ackAction()
 		return row, nil
 	}
+	var last *proto.BackupState
+	if m.view.Snap != nil {
+		last = m.view.Snap.Backup
+	}
 	if !m.online {
+		if c.ackAction() && !backupReportCurrent(last, m.srv) {
+			row := combine(keyBackup, labelBackup, []verdict{yellow(textG8k)}, textG8f)
+			row.NeedsAck = true
+			return row, nil
+		}
 		return combine(keyBackup, labelBackup, []verdict{unknown(labelBackup, m)}, textG8f), nil
 	}
 	b := monitor.BackupVerdict{Status: monitor.BackupStatusUnknown}
-	if m.live {
+	if m.live && backupReportCurrent(last, m.srv) {
 		b = monitor.JudgeBackup(m.view, m.srv, c.r.now())
 	}
 	switch b.Status {
@@ -757,6 +776,21 @@ func (c *gateCtx) backupRow() (GateRow, error) {
 		return row, nil
 	}
 	return combine(keyBackup, labelBackup, []verdict{unjudged(labelBackup, m)}, textG8f), nil
+}
+
+// backupReportCurrent reports whether the backup state b of a report is
+// about the folder setting stored now: its generation is "" (an agent, or
+// the panel that configured it, before the folder generation: spec 5.12)
+// or the server's current one. The agent's string is compared as it came,
+// never parsed: "02" is not 2. No state (nil) is about no setting.
+func backupReportCurrent(b *proto.BackupState, srv store.Server) bool {
+	return b != nil && (b.Gen == "" || b.Gen == strconv.FormatInt(srv.BackupGen, 10))
+}
+
+// BackupReportCurrent is backupReportCurrent for the server page's backup
+// card, which reads a report under another generation as no report yet.
+func BackupReportCurrent(b *proto.BackupState, srv store.Server) bool {
+	return backupReportCurrent(b, srv)
 }
 
 // ackAction reports whether the action asks for the backup tick when the

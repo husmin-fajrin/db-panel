@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1163,6 +1164,215 @@ func TestReportAgeWords(t *testing.T) {
 	} {
 		if got := ReportAgeWords(d); got != want {
 			t.Errorf("ReportAgeWords(%v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
+// backupGenNow is the master's current folder generation, as sent to its
+// agent.
+func (g *gateRig) backupGenNow() string {
+	g.e.t.Helper()
+	srv, err := g.e.st.GetServer(g.m.id)
+	if err != nil {
+		g.e.t.Fatal(err)
+	}
+	return strconv.FormatInt(srv.BackupGen, 10)
+}
+
+// setBackup replaces the backup state of the master's last report, taken
+// now (live while its agent is connected).
+func (g *gateRig) setBackup(b *proto.BackupState) {
+	v := g.goodView("master")
+	v.Snap.Backup = b
+	g.h.set(g.m.id, v)
+}
+
+// TestOldGenReportIsUnknown (spec 5.10): a live report under another
+// folder generation is about an earlier folder setting: not judged, so
+// neither the old folder's fresh file (green) nor its emptiness (red)
+// stands for the folder set now. A planned promote and a rebuild ask for
+// the tick (T8); an emergency keeps G10b. The same report under the
+// current generation is judged.
+func TestOldGenReportIsUnknown(t *testing.T) {
+	g := newGateRig(t)
+	if err := g.e.st.SetServerBackup(g.m.id, "/srv/backup-baru", 0); err != nil {
+		t.Fatal(err)
+	}
+	cur := g.backupGenNow()
+	if cur != "2" {
+		t.Fatalf("generation after two saves = %s, want 2", cur)
+	}
+	for _, b := range []proto.BackupState{
+		{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10},
+		{Status: proto.BackupNone},
+	} {
+		b.Gen = "1"
+		g.setBackup(&b)
+		for _, a := range []GateAction{GatePromotePlanned, GateRebuildOldMaster} {
+			got := g.row(a, "backup")
+			wantRow(t, got, GateYellow, wantT8, "")
+			if !got.NeedsAck || got.AckClears {
+				t.Errorf("%+v, %s: NeedsAck %v AckClears %v, want true false", b, a, got.NeedsAck, got.AckClears)
+			}
+		}
+		got := g.row(GatePromoteEmergency, "backup")
+		wantRow(t, got, GateYellow, "Cadangan (backup) belum diketahui: agent db-master belum melaporkannya.", "")
+		if got.NeedsAck {
+			t.Errorf("%+v: an emergency asks for the tick", b)
+		}
+	}
+	g.setBackup(&proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10, Gen: cur})
+	wantGreen(t, g.row(GatePromotePlanned, "backup"))
+	g.setBackup(&proto.BackupState{Status: proto.BackupNone, Gen: cur})
+	wantRow(t, g.row(GatePromotePlanned, "backup"), GateRed, "Folder cadangan master db-master tidak berisi berkas.", wantG8f)
+	// A generation that is no decimal number, or one that would parse to
+	// the current one, is another generation all the same.
+	for _, gen := range []string{"02", "+2", " 2", "2 ", "x"} {
+		g.setBackup(&proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10, Gen: gen})
+		if got := g.row(GatePromotePlanned, "backup"); got.Status == GateGreen || !got.NeedsAck {
+			t.Errorf("gen %q: row %+v, want T8 with the tick", gen, got)
+		}
+	}
+}
+
+// TestFolderChangedWhileMasterOfflineAsksTick (K42): with the master's
+// agent away, a last report under another generation, or no backup state
+// at all (the panel forgets it when the folder is saved), asks a planned
+// promote and a rebuild for the tick with T8 (without a fix, as T8
+// always is), not G10a alone; an
+// emergency keeps G10a. A last report under the current generation keeps
+// G10a without the tick, as before.
+func TestFolderChangedWhileMasterOfflineAsksTick(t *testing.T) {
+	g := newGateRig(t)
+	g.setBackup(&proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10, Gen: g.backupGenNow()})
+	g.m.detach()
+	g10a := "Cadangan (backup) belum diketahui: agent db-master sedang tidak tersambung."
+	for _, a := range []GateAction{GatePromotePlanned, GateRebuildOldMaster, GatePromoteEmergency} {
+		got := g.row(a, "backup")
+		wantRow(t, got, GateYellow, g10a, wantG10af)
+		if got.NeedsAck {
+			t.Errorf("current generation, %s: asks for the tick", a)
+		}
+	}
+	// The folder is saved again while the agent is away.
+	if err := g.e.st.SetServerBackup(g.m.id, "/srv/backup-baru", 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []*proto.BackupState{
+		{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10, Gen: "1"},
+		nil,
+	} {
+		v := g.goodView("master")
+		v.Snap.Backup = b
+		g.h.set(g.m.id, v)
+		for _, a := range []GateAction{GatePromotePlanned, GateRebuildOldMaster} {
+			got := g.row(a, "backup")
+			wantRow(t, got, GateYellow, wantT8, "")
+			if !got.NeedsAck || got.AckClears {
+				t.Errorf("%+v, %s: NeedsAck %v AckClears %v, want true false", b, a, got.NeedsAck, got.AckClears)
+			}
+		}
+		got := g.row(GatePromoteEmergency, "backup")
+		wantRow(t, got, GateYellow, g10a, wantG10af)
+		if got.NeedsAck {
+			t.Errorf("%+v: an emergency asks for the tick", b)
+		}
+	}
+	// No report at all is not known either.
+	g.h.set(g.m.id, monitor.View{})
+	if got := g.row(GatePromotePlanned, "backup"); !got.NeedsAck || got.Detail != wantT8 {
+		t.Errorf("no report: row %+v, want T8 with the tick", got)
+	}
+}
+
+// TestBackupGenAbsentKeepsTodayBehaviour (spec 5.12): a report without a
+// generation (an agent 0.2.0, or one configured by a panel 0.2.0) is read
+// as before, whatever the server's generation.
+func TestBackupGenAbsentKeepsTodayBehaviour(t *testing.T) {
+	g := newGateRig(t)
+	for range 3 {
+		if err := g.e.st.SetServerBackup(g.m.id, "/srv/backup", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.setBackup(&proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10})
+	wantGreen(t, g.row(GatePromotePlanned, "backup"))
+	g.setBackup(&proto.BackupState{Status: proto.BackupNone})
+	wantRow(t, g.row(GateRebuildOldMaster, "backup"), GateRed, "Folder cadangan master db-master tidak berisi berkas.", wantG8f)
+	g.setBackup(&proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10})
+	g.m.detach()
+	got := g.row(GatePromotePlanned, "backup")
+	wantRow(t, got, GateYellow, "Cadangan (backup) belum diketahui: agent db-master sedang tidak tersambung.", wantG10af)
+	if got.NeedsAck {
+		t.Fatal("offline master, report without a generation: asks for the tick")
+	}
+	if !backupReportCurrent(&proto.BackupState{}, store.Server{BackupGen: 7}) ||
+		!backupReportCurrent(&proto.BackupState{Gen: "7"}, store.Server{BackupGen: 7}) ||
+		backupReportCurrent(&proto.BackupState{Gen: "6"}, store.Server{BackupGen: 7}) ||
+		backupReportCurrent(nil, store.Server{BackupGen: 7}) {
+		t.Fatal("backupReportCurrent: want true for \"\" and the current generation, false for another and for none")
+	}
+}
+
+// TestBackupGenNeverLoosensRow: whatever the agent's connection, the
+// report's liveness, its status and whether the stored folder is under a
+// system folder, a report under the current generation or none gives the
+// row of today's rules (which read no generation), and a report under
+// another generation is never green and, on a planned promote and a
+// rebuild, always asks for the tick; what asked for the tick before still
+// does.
+func TestBackupGenNeverLoosensRow(t *testing.T) {
+	g := newGateRig(t)
+	for _, dir := range []string{"/srv/backup", "/etc/backup"} {
+		if err := g.e.st.SetServerBackup(g.m.id, dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		cur := g.backupGenNow()
+		for _, online := range []bool{true, false} {
+			if online {
+				g.m.attach()
+			} else {
+				g.m.detach()
+			}
+			for _, live := range []bool{true, false} {
+				for _, st := range []proto.BackupState{
+					{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10},
+					{Status: proto.BackupOK, NewestAgeSec: 100 * 3600, NewestSize: 10},
+					{Status: proto.BackupNone},
+					{Status: proto.BackupPending},
+				} {
+					rowFor := func(a GateAction, gen string) GateRow {
+						b := st
+						b.Gen = gen
+						v := g.goodView("master")
+						v.Snap.Backup, v.Backlog = &b, !live
+						g.h.set(g.m.id, v)
+						return g.row(a, "backup")
+					}
+					for _, a := range []GateAction{GatePromotePlanned, GateRebuildOldMaster, GatePromoteEmergency} {
+						what := fmt.Sprintf("%s online=%v live=%v %+v %s", dir, online, live, st, a)
+						today := rowFor(a, cur)
+						if got := rowFor(a, ""); got != today {
+							t.Errorf("%s, no gen: %+v, want today's %+v", what, got, today)
+						}
+						for _, gen := range []string{"0", "x"} {
+							got := rowFor(a, gen)
+							if got.Status == GateGreen {
+								t.Errorf("%s, gen %q: green", what, gen)
+							}
+							if today.NeedsAck && !got.NeedsAck {
+								t.Errorf("%s, gen %q: no tick where today asks for one", what, gen)
+							}
+							if a != GatePromoteEmergency && !got.NeedsAck {
+								t.Errorf("%s, gen %q: no tick", what, gen)
+							}
+							if today.Status == GateRed && today.AckClears && (got.Status != GateRed || !got.AckClears) {
+								t.Errorf("%s, gen %q: T22b row %+v changed", what, gen, got)
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 }

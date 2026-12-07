@@ -79,6 +79,12 @@ type BackupState struct {
 	NewestSize   int64  `json:"newest_size,omitempty"`
 	Truncated    bool   `json:"truncated,omitempty"` // the entry limit ended the scan early
 	ScanAgoSec   int64  `json:"scan_ago_sec,omitempty"`
+	// Gen is the MonitorConfigureParams.BackupGen that came with the
+	// folder this state is about (the folder scanned, for a scan's
+	// result); "" when the panel sent none and from an agent before this
+	// field. The panel compares it with the server's current generation
+	// and never trusts it further.
+	Gen string `json:"gen,omitempty"`
 }
 
 // BackupState statuses and the reasons of BackupUnreadable.
@@ -171,4 +177,10 @@ type MonitorConfigureParams struct {
 	// BackupFolder is the folder whose newest file the agent reports;
 	// "" turns the scan off. An agent before this field ignores it.
 	BackupFolder string `json:"backup_folder,omitempty"`
+	// BackupGen is the panel's generation of the backup folder setting
+	// (servers.backup_gen, in decimal), new at every save of the folder.
+	// The agent keeps it with the folder and reports it back as
+	// BackupState.Gen; it is opaque to the agent. A panel before this field
+	// sends none and an agent before it ignores it.
+	BackupGen string `json:"backup_gen,omitempty"`
 }

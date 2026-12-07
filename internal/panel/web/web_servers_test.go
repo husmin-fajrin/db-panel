@@ -356,6 +356,38 @@ func TestBackupCardAfterSaveForgetsOldReport(t *testing.T) {
 	}
 }
 
+// TestBackupCardOldBackupGen (spec 5.10): a report under another folder
+// generation (the earlier folder's, arriving after a save) reads on the
+// card as no report yet, like the report the save forgot (Ruling R22); the
+// current generation and none (an agent 0.2.0) are judged.
+func TestBackupCardOldBackupGen(t *testing.T) {
+	e, mon, srv := backupEnv(t)
+	c := e.cookie()
+	for range 2 {
+		if err := e.st.SetServerBackup(srv.ID, "/var/backups/mysql", 24); err != nil {
+			t.Fatal(err)
+		}
+	}
+	card := func(gen string) string {
+		t.Helper()
+		mon.setView(monitor.View{ServerID: srv.ID, ReceivedAt: time.Now(), Snap: &proto.HealthSnapshot{MySQLOK: true,
+			Backup: &proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 3600, NewestSize: 4096, Gen: gen}}})
+		rec := e.do("GET", "/servers/1", nil, c)
+		wantCode(t, rec, http.StatusOK)
+		return backupCardOf(t, rec.Body.String())
+	}
+	for _, gen := range []string{"1", "x"} {
+		if got := card(gen); !strings.Contains(got, "Belum ada laporan dari agent.") || strings.Contains(got, "Berkas terbaru") {
+			t.Errorf("gen %q: card\n%s", gen, got)
+		}
+	}
+	for _, gen := range []string{"2", ""} {
+		if got := card(gen); !strings.Contains(got, "Berkas terbaru: 1 jam lalu, 4 KB.") {
+			t.Errorf("gen %q: card\n%s", gen, got)
+		}
+	}
+}
+
 // wantP67 is the backup card's state line while the server's last report
 // is not live (P67, not in the spec).
 const wantP67 = "Keadaan folder belum diketahui: belum ada laporan baru dari agent."

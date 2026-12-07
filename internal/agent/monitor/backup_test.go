@@ -819,3 +819,100 @@ func TestFolderLogCutSame(t *testing.T) {
 		}
 	}
 }
+
+// configureGen sends monitor.configure naming folder with the panel's
+// folder generation gen and returns the answer's backup state.
+func (r *rig) configureGen(folder, gen string) *proto.BackupState {
+	r.t.Helper()
+	ev := resultEvent(r.t, r.dispatch("monitor.configure",
+		proto.MonitorConfigureParams{CheckEverySec: 15, SummaryEverySec: 3600, BackupFolder: folder, BackupGen: gen}))
+	return ev.Snapshot.Backup
+}
+
+// TestBackupGenEchoedFromScannedFolder (spec 5.10): a report carries the
+// panel's generation of the folder whose scan it reports. A scan that
+// started before a new monitor.configure is never reported under the new
+// generation: the new folder is pending, with the new generation, until a
+// scan of it ends. The same folder under a new generation is scanned
+// again.
+func TestBackupGenEchoedFromScannedFolder(t *testing.T) {
+	stuck := make(chan struct{})
+	r, fsc, _ := newBackupRig(t)
+	ok := func(gen string) proto.BackupState {
+		return proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 2*3600 + 15, NewestSize: 42, ScanAgoSec: 15, Gen: gen}
+	}
+	wantBackup(t, "configure a", r.configureGen("/srv/a", "5"), proto.BackupState{Status: proto.BackupPending, Gen: "5"})
+	r.tick(15 * time.Second) // scans a
+	r.tick(15 * time.Second)
+	wantBackup(t, "a scanned", r.lastBackup(), ok("5"))
+	fsc.waitStarted(t) // a's start signal
+
+	// b's scan starts and hangs; c is configured while it runs.
+	fsc.setGate(stuck)
+	wantBackup(t, "configure b", r.configureGen("/srv/b", "6"), proto.BackupState{Status: proto.BackupPending, Gen: "6"})
+	r.clock.advance(15 * time.Second)
+	r.cur.ch <- r.clock.Now()
+	if got := fsc.waitStarted(t); got != "/srv/b" {
+		t.Fatalf("scan started on %q, want /srv/b", got)
+	}
+	wantBackup(t, "configure c", r.configureGen("/srv/c", "7"), proto.BackupState{Status: proto.BackupPending, Gen: "7"})
+	fsc.setGate(nil)
+	stuck <- struct{}{} // b's scan returns, after c was configured
+	r.idle()
+	snap := resultEvent(t, r.dispatch("monitor.snapshot", nil)).Snapshot.Backup
+	wantBackup(t, "b's scan ended after c was configured", snap, proto.BackupState{Status: proto.BackupPending, Gen: "7"})
+
+	r.tick(15 * time.Second) // scans c
+	r.tick(15 * time.Second)
+	wantBackup(t, "c scanned", r.lastBackup(), ok("7"))
+
+	// The same folder under a new generation is a new folder setting.
+	wantBackup(t, "c again, gen 8", r.configureGen("/srv/c", "8"), proto.BackupState{Status: proto.BackupPending, Gen: "8"})
+	r.tick(15 * time.Second)
+	r.tick(15 * time.Second)
+	wantBackup(t, "c scanned under gen 8", r.lastBackup(), ok("8"))
+	if got := fsc.folders(); len(got) != 4 || got[3] != "/srv/c" {
+		t.Fatalf("scans = %q, want a, b, c, c", got)
+	}
+	// The same folder and generation again keeps the result.
+	wantBackup(t, "c again, gen 8 again", r.configureGen("/srv/c", "8"), ok("8"))
+}
+
+// TestAgentEchoesEmptyGenFromOldPanel (spec 5.12): a panel before the
+// folder generation sends none; the agent reports the folder as before,
+// with an empty generation, which the JSON leaves out.
+func TestAgentEchoesEmptyGenFromOldPanel(t *testing.T) {
+	r, _, _ := newBackupRig(t)
+	ev := resultEvent(t, r.dispatch("monitor.configure",
+		json.RawMessage(`{"check_every_sec":15,"summary_every_sec":3600,"backup_folder":"/srv/a"}`)))
+	wantBackup(t, "configure", ev.Snapshot.Backup, proto.BackupState{Status: proto.BackupPending})
+	r.tick(15 * time.Second)
+	r.tick(15 * time.Second)
+	got := r.lastBackup()
+	wantBackup(t, "scanned", got,
+		proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 2*3600 + 15, NewestSize: 42, ScanAgoSec: 15})
+	b, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"gen"`) {
+		t.Fatalf("backup state JSON %s carries gen, want it left out", b)
+	}
+}
+
+// TestConfigureBoundsBackupGen: a backup_gen over maxBackupGenLen bytes is
+// not kept whole: the monitor keeps maxBackupGenLen+1 bytes of it, so the
+// echo is bounded and never equals what the panel sent.
+func TestConfigureBoundsBackupGen(t *testing.T) {
+	r, _, _ := newBackupRig(t)
+	long := strings.Repeat("9", 1<<20)
+	got := r.configureGen("/srv/a", long)
+	if got == nil || got.Status != proto.BackupPending || len(got.Gen) != maxBackupGenLen+1 || got.Gen == long {
+		t.Fatalf("configure with a long gen: backup = %+v (gen %d bytes), want pending with %d bytes",
+			got, len(got.Gen), maxBackupGenLen+1)
+	}
+	limit := strings.Repeat("9", maxBackupGenLen)
+	if got := r.configureGen("/srv/a", limit); got == nil || got.Gen != limit {
+		t.Fatalf("configure with a gen of %d bytes: backup = %+v, want it kept whole", maxBackupGenLen, got)
+	}
+}

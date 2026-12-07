@@ -44,10 +44,15 @@ type Server struct {
 	// BackupMaxAgeHours: a newest backup file older than this many hours
 	// is stale (backup_stale); 48 unless set.
 	BackupMaxAgeHours int
+	// BackupGen is the generation of the backup folder setting: every
+	// SetServerBackup raises it (spec 5.10). It is sent to the agent with
+	// the folder, and a backup report under another generation is about
+	// an earlier setting.
+	BackupGen int64
 }
 
 const serverColumns = `id, name, address, role, paired, cert_serial, probe_json, agent_version, last_seen_at, snooze_until, snooze_from, created_at,
-	backup_dir, backup_max_age_hours`
+	backup_dir, backup_max_age_hours, backup_gen`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -61,7 +66,7 @@ func scanServer(r rowScanner) (Server, error) {
 		created  string
 	)
 	if err := r.Scan(&srv.ID, &srv.Name, &srv.Address, &srv.Role, &paired, &srv.CertSerial,
-		&srv.ProbeJSON, &srv.AgentVersion, &lastSeen, &snooze, &from, &created, &srv.BackupDir, &srv.BackupMaxAgeHours); err != nil {
+		&srv.ProbeJSON, &srv.AgentVersion, &lastSeen, &snooze, &from, &created, &srv.BackupDir, &srv.BackupMaxAgeHours, &srv.BackupGen); err != nil {
 		return Server{}, err
 	}
 	srv.Paired = paired != 0

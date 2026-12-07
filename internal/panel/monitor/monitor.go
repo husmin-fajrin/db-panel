@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -492,6 +493,7 @@ func (m *Monitor) configure(ctx context.Context, id int64) {
 		LagThresholdSec: int(set.Lag / time.Second),
 		RoleHint:        hint,
 		BackupFolder:    srv.BackupDir,
+		BackupGen:       strconv.FormatInt(srv.BackupGen, 10), // read in the same row as the folder (spec 5.10)
 	}
 	var he proto.HealthEvent
 	err = m.hub.Call(ctx, id, "monitor.configure", params, &he)

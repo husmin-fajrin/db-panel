@@ -1,6 +1,8 @@
 package proto_test
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -34,5 +36,38 @@ func TestHealthSnapshotStillComparable(t *testing.T) {
 	b.RestartReadOnly = false
 	if a == b {
 		t.Fatal("snapshots differing in RestartReadOnly compare equal")
+	}
+}
+
+// TestBackupGenOmittedWhenEmpty (spec 5.12): the folder generation is an
+// optional field both ways: left out of the JSON when empty, so a 0.2.0
+// panel or agent on the other side reads what it reads today, and kept
+// when set. BackupState stays comparable with ==.
+func TestBackupGenOmittedWhenEmpty(t *testing.T) {
+	for _, c := range []struct {
+		v    any
+		key  string
+		want bool
+	}{
+		{proto.MonitorConfigureParams{CheckEverySec: 15}, `"backup_gen"`, false},
+		{proto.MonitorConfigureParams{CheckEverySec: 15, BackupGen: "3"}, `"backup_gen":"3"`, true},
+		{proto.BackupState{Status: proto.BackupOK}, `"gen"`, false},
+		{proto.BackupState{Status: proto.BackupOK, Gen: "3"}, `"gen":"3"`, true},
+	} {
+		b, err := json.Marshal(c.v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(b), c.key); got != c.want {
+			t.Errorf("%s: contains %s = %v, want %v", b, c.key, got, c.want)
+		}
+	}
+	a, b := proto.BackupState{Status: proto.BackupOK, Gen: "1"}, proto.BackupState{Status: proto.BackupOK, Gen: "1"}
+	if a != b {
+		t.Fatal("two backup states of the same values are not equal")
+	}
+	b.Gen = "2"
+	if a == b {
+		t.Fatal("backup states differing in Gen compare equal")
 	}
 }

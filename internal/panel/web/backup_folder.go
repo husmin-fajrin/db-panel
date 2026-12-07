@@ -13,6 +13,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/panel/auth"
 	"github.com/husmin-fajrin/db-panel/internal/panel/backupdir"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
+	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 )
 
@@ -137,7 +138,8 @@ func backupMaxAge(srv store.Server) int {
 
 // newBackupCard is srv's backup card from its stored folder and the
 // monitor's view v: no state line without a folder; "no report yet"
-// until the agent reports the folder; P67 while its report is not live
+// until the agent reports the folder (a report under another folder
+// generation is about an earlier setting: spec 5.10); P67 while its report is not live
 // (the agent away, silent longer than StaleAfter, a report from its
 // backlog or restored at the panel's start), whose age the backup alert
 // does not judge either, so no age grown by the time since that report
@@ -151,6 +153,9 @@ func (a *app) newBackupCard(srv store.Server, v monitor.View) backupCard {
 	maxAge := backupMaxAge(srv)
 	c := backupCard{Dir: shownBackupFolder(srv.BackupDir), MaxAgeHours: strconv.Itoa(maxAge)}
 	b := monitor.JudgeBackup(v, srv, a.Now())
+	if b.Status != monitor.BackupStatusUnset && v.Snap != nil && !orchestrator.BackupReportCurrent(v.Snap.Backup, srv) {
+		b = monitor.BackupVerdict{Status: monitor.BackupStatusUnknown} // an earlier folder setting's (spec 5.10)
+	}
 	switch {
 	case b.Status == monitor.BackupStatusUnset:
 	case b.Status == monitor.BackupStatusUnknown:

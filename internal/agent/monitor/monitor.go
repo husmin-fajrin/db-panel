@@ -164,10 +164,13 @@ type Monitor struct {
 	clamped  bool // the clamp of check_every_sec was logged already
 	// backupFolder is the folder monitor.configure named, stored whether
 	// or not ValidBackupFolder accepts it (cut to maxBackupFolderLen+1
-	// bytes when longer); "" when none. backupGen rises
-	// whenever it changes. scan and scanAfter are scanBackup and
-	// time.After; tests replace them.
+	// bytes when longer); "" when none. panelGen is the panel's
+	// generation of that folder setting (MonitorConfigureParams.BackupGen,
+	// cut to maxBackupGenLen+1 bytes), echoed as BackupState.Gen.
+	// backupGen rises whenever either changes. scan and scanAfter are
+	// scanBackup and time.After; tests replace them.
 	backupFolder string
+	panelGen     string
 	backupGen    uint64
 	scan         func(folder string, now func() time.Time) backupResult
 	scanAfter    func(d time.Duration) <-chan time.Time
@@ -295,7 +298,9 @@ func (l checkLock) Unlock() {
 // folder over maxBackupFolderLen bytes is refused before it is stored:
 // only its first maxBackupFolderLen+1 bytes are kept, still over the limit
 // and so reported unreadable (invalid) like any other refused folder
-// (AG-1).
+// (AG-1). The panel's folder generation is kept with the folder, cut the
+// same way to maxBackupGenLen+1 bytes; a new generation of the same folder
+// is a new folder setting, scanned again (spec 5.10).
 func (m *Monitor) Configure(p proto.MonitorConfigureParams) error {
 	if !validInterval(p.CheckEverySec) {
 		return rangeError("check_every_sec", maxCheckEverySec)
@@ -332,8 +337,12 @@ func (m *Monitor) Configure(p proto.MonitorConfigureParams) error {
 	if len(folder) > maxBackupFolderLen {
 		folder = strings.Clone(folder[:maxBackupFolderLen+1])
 	}
-	if folder != m.backupFolder {
-		m.backupFolder = folder
+	gen := p.BackupGen
+	if len(gen) > maxBackupGenLen {
+		gen = strings.Clone(gen[:maxBackupGenLen+1])
+	}
+	if folder != m.backupFolder || gen != m.panelGen {
+		m.backupFolder, m.panelGen = folder, gen
 		m.backupGen++
 	}
 	m.mu.Unlock()

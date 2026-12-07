@@ -49,18 +49,18 @@ func TestMigrateSkipsApplied(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 16 {
-		t.Fatalf("schema_migrations rows = %d, want 16", n)
+	if n != 17 {
+		t.Fatalf("schema_migrations rows = %d, want 17", n)
 	}
 }
 
 // TestMigrate0004Applies: the monitoring tables and columns exist (0004
-// to 0016) and the schema is at version 16.
+// to 0017) and the schema is at version 17.
 func TestMigrate0004Applies(t *testing.T) {
 	s := openTemp(t)
 	var v int
-	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 16 {
-		t.Fatalf("schema version = %d, %v; want 16", v, err)
+	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 17 {
+		t.Fatalf("schema version = %d, %v; want 17", v, err)
 	}
 	for _, table := range []string{"server_health", "status_events", "alerts", "audit_log", "confirmations", "server_tls", "health_samples", "start_marks", "alert_opens"} {
 		var n int
@@ -154,7 +154,7 @@ func TestMigrate0009BackfillsEmptyAndLarge(t *testing.T) {
 			t.Logf("migration 0009 over %d rows: %v", n, time.Since(start))
 			defer s.Close()
 			var v int
-			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 16 {
+			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 17 {
 				t.Fatalf("schema version = %d, %v", v, err)
 			}
 			lastOK, brokenAt, err := s.VerifyAuditChain()
@@ -387,6 +387,40 @@ func TestMigration0013Columns(t *testing.T) {
 		inv, err := s.GetInventory(1)
 		if err != nil || inv.Account != "" || inv.Version != "8.0.36" {
 			t.Fatalf("old inventory after 0013 = %+v, %v", inv, err)
+		}
+		s.Close()
+	}
+}
+
+// TestMigration0017AddsBackupGen: 0017 adds servers.backup_gen (0 by
+// default) to a schema-16 database whose servers keep their folder; the
+// next save of the folder moves it to 1; the migration runs once.
+func TestMigration0017AddsBackupGen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel.db")
+	db := openAtVersion(t, path, 16)
+	if _, err := db.Exec(`INSERT INTO servers (name, created_at, backup_dir) VALUES ('db1', '2026-10-30T10:00:00Z', '/srv/backup')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	for i := range 2 {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 17`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("version 17 rows = %d, %v", n, err)
+		}
+		srv, err := s.GetServer(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if srv.BackupDir != "/srv/backup" || srv.BackupGen != int64(i) {
+			t.Fatalf("open %d: dir %q, gen %d; want /srv/backup, %d", i, srv.BackupDir, srv.BackupGen, i)
+		}
+		if err := s.SetServerBackup(1, "/srv/backup", 48); err != nil {
+			t.Fatal(err)
 		}
 		s.Close()
 	}
