@@ -1,7 +1,9 @@
 package panel
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -13,6 +15,14 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
+
+// silentConn is a connected agent that answers no command.
+type silentConn struct{}
+
+func (silentConn) Call(context.Context, string, any, any) error {
+	return errors.New("no agent behind this stub")
+}
+func (silentConn) Close() error { return nil }
 
 // TestCloneCreateRetryPageNeedsToken (ruling 16): with the real
 // orchestrator behind the UI, a create_replica by CLONE that failed at
@@ -27,7 +37,7 @@ func TestCloneCreateRetryPageNeedsToken(t *testing.T) {
 	ui.login(readInitialPassword(t, o))
 
 	// The local server is the target of a failed replica attempt of a
-	// master registered without an agent.
+	// master whose agent is connected (a stub that answers no command).
 	master, err := p.Store.CreateServer("db-master")
 	if err != nil {
 		t.Fatal(err)
@@ -53,8 +63,10 @@ func TestCloneCreateRetryPageNeedsToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The retry's gate has no red row, so the token decides: both agents
-	// were at the panel's version and the master's last report carries
-	// its role pin.
+	// are at the panel's version, and the master's agent is connected and
+	// its live report carries its role pin (the gate judges the pin from a
+	// live report only, R-197).
+	p.Hub.Attach(master.ID, silentConn{})
 	local, err := p.Store.GetServer(p.localID)
 	if err != nil {
 		t.Fatal(err)
