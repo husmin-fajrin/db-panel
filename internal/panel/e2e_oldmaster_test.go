@@ -16,7 +16,6 @@ import (
 	healthmon "github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
-	"github.com/husmin-fajrin/db-panel/internal/panel/web"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -217,8 +216,19 @@ func TestE2ERebuildFailsBeforeCopyThenLeftoverThenRetry(t *testing.T) {
 	if log := jobLogText(t, p, id); !strings.Contains(log, fmt.Sprintf(text5b3T21, m.name)) {
 		t.Fatalf("job log of the failed rebuild lacks T21:\n%s", log)
 	}
-	tok := ui.confirmToken(web.ActJobRetry+":"+id, "job", m.srv())
-	status, body := ui.post(jobPath+"/retry", url.Values{"confirm_token": {tok}})
+	// The attempt failed before the copy step destroyed anything, so the
+	// dialog asks the backup tick of the rebuild's start (task 24); a post
+	// without it is refused with G15 before the token is used.
+	form, asks := ui.retryForm(id, m.srv())
+	if !asks {
+		t.Fatalf("retry dialog of the rebuild failed at %q does not ask the backup tick", "Periksa master")
+	}
+	withoutTick := url.Values{"confirm_token": form["confirm_token"]}
+	if status, body := ui.post(jobPath+"/retry", withoutTick); status != http.StatusBadRequest ||
+		!strings.Contains(pageText(body), e2eBackupTickBanner) {
+		t.Fatalf("Ulangi without the backup tick = %d, want 400 with %q:\n%s", status, e2eBackupTickBanner, pageText(body))
+	}
+	status, body := ui.post(jobPath+"/retry", form) // the same token
 	refusal := pageText(body)
 	code := approveCodeOf(refusal)
 	if status != http.StatusConflict || !strings.Contains(refusal, "butuh persetujuan di server itu") || code == "" ||
@@ -226,11 +236,8 @@ func TestE2ERebuildFailsBeforeCopyThenLeftoverThenRetry(t *testing.T) {
 		t.Fatalf("Ulangi after the approval ended = %d (first code %s):\n%s", status, firstCode, refusal)
 	}
 	approveOn(t, m, code)
-	if loc := ui.postRedirect(jobPath+"/retry/prepare", nil); loc != jobPath+"?buka=ulangi" {
-		t.Fatalf("retry/prepare redirected to %q", loc)
-	}
-	tok = ui.confirmToken(web.ActJobRetry+":"+id, "job", m.srv())
-	if loc := ui.postRedirect(jobPath+"/retry", url.Values{"confirm_token": {tok}}); !strings.HasPrefix(loc, jobPath) {
+	form, _ = ui.retryForm(id, m.srv())
+	if loc := ui.postRedirect(jobPath+"/retry", form); !strings.HasPrefix(loc, jobPath) {
 		t.Fatalf("retry redirected to %q", loc)
 	}
 	sawWait := false
@@ -255,7 +262,7 @@ func TestE2ERebuildFailsBeforeCopyThenLeftoverThenRetry(t *testing.T) {
 		}
 		// Setujui, with its dialog's leftover warning (spec 5.1: the
 		// rebuild that waits takes Setujui; Periksa is no newer job).
-		form := url.Values{"confirm_token": {ui.confirmToken(web.ActJobApprove+":"+id, "job", m.srv())}}
+		form, _ := ui.approveForm(j)
 		if status, body := ui.post(jobPath+"/approve", form); status != http.StatusSeeOther {
 			t.Fatalf("Setujui of the retried rebuild that waits = %d:\n%s", status, textOf(body))
 		}
@@ -407,6 +414,10 @@ func TestE2ERebuildFailsAfterSettle(t *testing.T) {
 	}
 	if jobPage := ui.get("/jobs/" + id); !strings.Contains(jobPage, `action="/jobs/`+id+`/retry/prepare"`) {
 		t.Fatalf("job page of the rebuild failed at Verifikasi offers no Ulangi dari tahap ini:\n%s", textOf(jobPage))
+	}
+	// Past the copy (and the settle) its Ulangi asks no backup tick.
+	if _, asks := ui.retryForm(id, m.srv()); asks {
+		t.Fatal("retry dialog of the rebuild failed after the settle asks the backup tick")
 	}
 	t.Logf("failed-after-settle flow took %s after the topology was ready", time.Since(start).Round(time.Second))
 }

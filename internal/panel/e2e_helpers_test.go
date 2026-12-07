@@ -446,14 +446,12 @@ func (u *uiClient) approveJob(j store.Job) {
 // approveJobAck is approveJob that, with accept, also ticks the
 // acknowledgement of the old master's connections when the approve dialog
 // of its rebuild asks for it (it reads them again, SP-1); without accept a
-// dialog that asks for it fails the test.
+// dialog that asks for it fails the test. The backup tick goes with it
+// only when the page shows it (a rebuild before its attempt destroyed
+// data while the backup row asks, approveForm).
 func (u *uiClient) approveJobAck(j store.Job, accept bool) {
 	u.t.Helper()
-	form := url.Values{}
-	page := u.get("/jobs/" + j.ID)
-	if strings.Contains(page, `data-confirm-action="job_approve:`+j.ID+`"`) {
-		form.Set("confirm_token", u.confirmToken("job_approve:"+j.ID, "job", j.ServerID))
-	}
+	form, page := u.approveForm(j)
 	if strings.Contains(page, `name="accept_connections" value="1" form="form-setujui"`) {
 		if !accept {
 			u.t.Fatalf("the approval of job %s asks to acknowledge connections:\n%s", j.ID, textOf(page))
@@ -461,6 +459,57 @@ func (u *uiClient) approveJobAck(j store.Job, accept bool) {
 		form.Set("accept_connections", "1")
 	}
 	u.postRedirect("/jobs/"+j.ID+"/approve", form)
+}
+
+// e2eBackupTickBanner is G15, the refusal of a post that lacks the backup
+// tick its page asks for.
+const e2eBackupTickBanner = `Centang "Saya sudah memastikan ada cadangan (backup) terbaru" untuk melanjutkan.`
+
+// The backup tick as the job page renders it: tied to the approve form
+// (Setujui), and in the retry dialog (Ulangi).
+const (
+	e2eApproveTick = `name="backup_ack" value="1" form="form-setujui" required`
+	e2eRetryTick   = `name="backup_ack" value="1" required`
+)
+
+// approveForm is the Setujui form of the waiting job j as the user posts
+// it from the job page: the job_approve token when the button asks for a
+// confirmation, and the backup tick when the page shows it. It answers
+// the form and the page it read.
+func (u *uiClient) approveForm(j store.Job) (url.Values, string) {
+	u.t.Helper()
+	form := url.Values{}
+	page := u.get("/jobs/" + j.ID)
+	if strings.Contains(page, `data-confirm-action="job_approve:`+j.ID+`"`) {
+		form.Set("confirm_token", u.confirmToken("job_approve:"+j.ID, "job", j.ServerID))
+	}
+	if strings.Contains(page, e2eApproveTick) {
+		form.Set("backup_ack", "1")
+	}
+	return form, page
+}
+
+// retryForm is the "Ya, ulangi" form of job id on server srv as the user
+// posts it: it opens the retry dialog (retry/prepare), takes the
+// job_retry token, and ticks the backup acknowledgement when the dialog
+// shows it. It answers the form and whether the dialog asked for the
+// tick.
+func (u *uiClient) retryForm(id string, srv int64) (url.Values, bool) {
+	u.t.Helper()
+	jobPath := "/jobs/" + id
+	if loc := u.postRedirect(jobPath+"/retry/prepare", nil); loc != jobPath+"?buka=ulangi" {
+		u.t.Fatalf("retry/prepare redirected to %q", loc)
+	}
+	dialog := u.get(jobPath + "?buka=ulangi")
+	if !strings.Contains(dialog, "Ya, ulangi") {
+		u.t.Fatalf("job %s offers no retry dialog:\n%s", id, textOf(dialog))
+	}
+	form := url.Values{"confirm_token": {u.confirmToken("job_retry:"+id, "job", srv)}}
+	asks := strings.Contains(dialog, e2eRetryTick)
+	if asks {
+		form.Set("backup_ack", "1")
+	}
+	return form, asks
 }
 
 // connectMySQL is "Hubungkan MySQL" on server id with form, as the user

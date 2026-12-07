@@ -325,12 +325,16 @@ func TestE2ERebuildFailedThenRetryWaitsForApproval(t *testing.T) {
 	// Ulangi dari tahap ini is refused for the approval, with a new code;
 	// the job stays failed.
 	jobPath := "/jobs/" + id
+	// The failed attempt dropped the confirmed leftover a before its copy
+	// failed: data is destroyed, so its Ulangi asks no backup tick (task
+	// 24).
 	retry := func() (int, string) {
 		t.Helper()
-		if loc := ui.postRedirect(jobPath+"/retry/prepare", nil); loc != jobPath+"?buka=ulangi" {
-			t.Fatalf("retry/prepare redirected to %q", loc)
+		form, asks := ui.retryForm(id, m.srv())
+		if asks {
+			t.Fatal("retry dialog of the rebuild failed in Salin data after its drop asks the backup tick")
 		}
-		return ui.post(jobPath+"/retry", url.Values{"confirm_token": {ui.confirmToken(web.ActJobRetry+":"+id, "job", m.srv())}})
+		return ui.post(jobPath+"/retry", form)
 	}
 	status, body := retry()
 	refusal := pageText(body)
