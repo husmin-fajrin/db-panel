@@ -2596,7 +2596,7 @@ func TestStartState11_PanelRestart(t *testing.T) {
 		snap := plainQuar()
 		snap.StartResult = &proto.StartResultState{Result: bypassed, AgeSec: 30, StartID: "B1",
 			Kinds: []proto.StartKindState{sk(bypassed, "B1", 30, false)}}
-		m.report(mID, proto.HealthEvent{Seq: 1, Snapshot: snap})
+		m.report(mID, proto.HealthEvent{Seq: 1, Snapshot: snap}, true)
 	}
 	report()
 	r.wantAlerts(mID, KindMasterStartBypassed, 1, false)
@@ -2966,7 +2966,7 @@ func TestStartStateR4PinCloseOncePerEnd(t *testing.T) {
 	t.Cleanup(m.Close)
 	snap := plainQuar()
 	snap.RolePin = "master"
-	m.report(mID, proto.HealthEvent{Seq: 1, Snapshot: snap})
+	m.report(mID, proto.HealthEvent{Seq: 1, Snapshot: snap}, true)
 	r.wantAlerts(mID, KindMasterStartBypassed, 1, false)
 	if got := r.mark(mID, KindMasterStartBypassed); got != "" {
 		t.Fatalf("bypassed mark after the restart's close = %q, want none", got)

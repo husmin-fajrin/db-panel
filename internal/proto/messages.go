@@ -23,6 +23,11 @@ const (
 	CodeNeedsLocalApproval = "needs_local_approval"
 )
 
+// MaxMessageBytes is the panel's read limit for one WebSocket message
+// from an agent (SEC-34): a larger one drops the connection. An agent
+// refuses a command answer whose message would be larger (Ruling R95).
+const MaxMessageBytes = 1 << 20
+
 // Request asks the peer to run a command.
 type Request struct {
 	ID     string          `json:"id"`

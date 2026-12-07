@@ -149,11 +149,13 @@ func TestReportAtLimitSentUnchanged(t *testing.T) {
 	}
 }
 
-// TestOversizedCommandAnswerRefused: monitor.snapshot and
-// monitor.configure answer an oversized report with an error, after its
-// stand-in; a small one as before.
-func TestOversizedCommandAnswerRefused(t *testing.T) {
+// TestOversizedCommandAnswerSent (Ruling R95): monitor.snapshot and
+// monitor.configure answer with a report over proto.MaxHealthPayload as
+// before: the panel's 64 KiB limit is for the periodic reports only, and
+// no stand-in goes with the answer.
+func TestOversizedCommandAnswerSent(t *testing.T) {
 	r := newRig(t, longGTIDSnap(2000))
+	before := len(r.em.gotTooLarge())
 	for _, c := range []struct {
 		cmd    string
 		params any
@@ -161,18 +163,78 @@ func TestOversizedCommandAnswerRefused(t *testing.T) {
 		{"monitor.snapshot", nil},
 		{"monitor.configure", proto.MonitorConfigureParams{CheckEverySec: 15, SummaryEverySec: 120}},
 	} {
-		before := len(r.em.gotTooLarge())
 		resp := r.dispatch(c.cmd, c.params)
-		if resp.OK || resp.Error == nil || resp.Error.Message != errReportTooLarge.Error() || len(resp.Result) != 0 {
-			t.Fatalf("%s answered ok=%v error=%+v result=%d bytes, want errReportTooLarge", c.cmd, resp.OK, resp.Error, len(resp.Result))
+		if !resp.OK || len(resp.Result) <= proto.MaxHealthPayload {
+			t.Fatalf("%s answered ok=%v error=%+v result=%d bytes, want the whole report", c.cmd, resp.OK, resp.Error, len(resp.Result))
 		}
-		if n := len(r.em.gotTooLarge()); n != before+1 {
-			t.Fatalf("%s sent %d stand-ins, want 1", c.cmd, n-before)
+		ev := resultEvent(t, resp)
+		if ev.Snapshot.GTIDExecuted != gtidSet(2000) || ev.Snapshot.Replica.ExecutedGTID != gtidSet(2000) {
+			t.Fatalf("%s: GTID sets changed", c.cmd)
 		}
 	}
-	r.src.set(func(s *proto.HealthSnapshot) { *s = base() })
-	ev := resultEvent(t, r.dispatch("monitor.snapshot", nil))
-	if ev.Snapshot.UptimeSec != 1000 {
-		t.Fatalf("small answer = %+v", ev)
+	if n := len(r.em.gotTooLarge()); n != before {
+		t.Fatalf("%d stand-ins sent with command answers, want none", n-before)
+	}
+}
+
+// wireSize is the size of resp as the agent's session writes it.
+func wireSize(t *testing.T, resp proto.Response) int {
+	t.Helper()
+	b, err := proto.Encode(proto.Envelope{Kind: proto.KindResponse, Response: &resp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(b)
+}
+
+// TestCommandAnswerAtReadLimit (Ruling R95): an answer whose message on
+// the wire (the response envelope with the request's ID) is exactly
+// proto.MaxMessageBytes is sent; one byte more is refused with
+// errAnswerTooLarge, and no stand-in is sent for it.
+func TestCommandAnswerAtReadLimit(t *testing.T) {
+	r := newRig(t, base())
+	clock := r.clock.Now()
+	seq := uint64(1) // the first tick's report
+	// pad makes the next monitor.snapshot answer to request "1" size bytes
+	// on the wire.
+	pad := func(size int) {
+		snap := longGTIDSnap(10)
+		enc := func(s proto.HealthSnapshot) int {
+			s.ClockUnixMS = clock.UnixMilli()
+			b, err := json.Marshal(proto.HealthEvent{Seq: seq + 1, Snapshot: s})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return wireSize(t, proto.Response{ID: "1", OK: true, Result: b})
+		}
+		snap.GTIDExecuted += ",\n" + strings.Repeat("9", size-enc(snap)-3)
+		if n := enc(snap); n != size {
+			t.Fatalf("test answer is %d bytes, want %d", n, size)
+		}
+		r.src.set(func(s *proto.HealthSnapshot) { *s = snap })
+	}
+
+	pad(proto.MaxMessageBytes)
+	resp := r.dispatch("monitor.snapshot", nil)
+	seq++
+	if !resp.OK || wireSize(t, resp) != proto.MaxMessageBytes {
+		t.Fatalf("answer at the limit: ok=%v error=%+v, %d bytes on the wire; want sent, %d", resp.OK, resp.Error,
+			wireSize(t, resp), proto.MaxMessageBytes)
+	}
+	if ev := resultEvent(t, resp); ev.Seq != seq {
+		t.Fatalf("seq = %d, want %d", ev.Seq, seq)
+	}
+
+	pad(proto.MaxMessageBytes + 1)
+	resp = r.dispatch("monitor.snapshot", nil)
+	seq++
+	if resp.OK || resp.Error == nil || resp.Error.Message != errAnswerTooLarge.Error() || len(resp.Result) != 0 {
+		t.Fatalf("answer over the limit: ok=%v error=%+v, want errAnswerTooLarge", resp.OK, resp.Error)
+	}
+	if n := len(r.em.gotTooLarge()); n != 0 {
+		t.Fatalf("%d stand-ins for a refused answer, want none", n)
+	}
+	if line := r.logs.line("health report answer too large"); line == "" || !strings.Contains(line, "limit=1048576") {
+		t.Fatalf("log line = %q, want the size and the limit", line)
 	}
 }

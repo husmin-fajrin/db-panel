@@ -318,6 +318,9 @@ func TestReadLimitOneMiB(t *testing.T) {
 	if readLimit != 1<<20 {
 		t.Fatalf("readLimit = %d, want 1 MiB", readLimit)
 	}
+	if proto.MaxMessageBytes != readLimit {
+		t.Fatalf("proto.MaxMessageBytes = %d, want the read limit %d", proto.MaxMessageBytes, readLimit)
+	}
 	events := make(chan proto.Event, 2)
 	fits, over := sizedEvent(t, 1<<20), sizedEvent(t, 1<<20+1)
 	c := startFakeAgent(t, func(ev proto.Event) { events <- ev }, func(ctx context.Context, ws *websocket.Conn) {

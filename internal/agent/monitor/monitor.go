@@ -9,7 +9,6 @@ package monitor
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -220,8 +219,8 @@ func New(src Source, em Emitter, logger *slog.Logger, o Options) *Monitor {
 }
 
 // Register adds monitor.configure and monitor.snapshot. Both answer with a
-// fresh HealthEvent, which the panel takes as a report, or, for a report
-// over proto.MaxHealthPayload, with an error after sending its stand-in.
+// fresh HealthEvent, which the panel takes as a report, or with
+// errAnswerTooLarge when the answer would be over the panel's read limit.
 func (m *Monitor) Register(reg *commands.Registry) {
 	reg.Register("monitor.configure", func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p proto.MonitorConfigureParams
@@ -241,7 +240,8 @@ func (m *Monitor) Register(reg *commands.Registry) {
 		}
 		defer m.checkMu.Unlock()
 		m.flush()
-		return m.answer(m.forcedCheck(ctx))
+		ev, err := m.forcedCheck(ctx)
+		return m.answer(ctx, ev, err)
 	})
 	reg.Register("monitor.snapshot", func(ctx context.Context, _ json.RawMessage) (any, error) {
 		// Waits for a running check the same way as monitor.configure.
@@ -249,7 +249,8 @@ func (m *Monitor) Register(reg *commands.Registry) {
 			return nil, err
 		}
 		defer m.checkMu.Unlock()
-		return m.answer(m.forcedCheck(ctx))
+		ev, err := m.forcedCheck(ctx)
+		return m.answer(ctx, ev, err)
 	})
 }
 
@@ -687,15 +688,21 @@ func (m *Monitor) emitTooLarge(size int, backlog bool) error {
 	return m.em.Emit(proto.Event{Type: proto.EventReportTooLarge, Payload: b})
 }
 
-// errReportTooLarge answers monitor.configure and monitor.snapshot when
-// the report is over proto.MaxHealthPayload (P76); the stand-in is sent
-// as an event.
-var errReportTooLarge = errors.New("laporan kesehatan terlalu besar untuk diterima panel; laporan tidak dikirim")
+// errAnswerTooLarge (P76) answers monitor.configure and monitor.snapshot
+// when the response message, the report with its envelope, would be over
+// proto.MaxMessageBytes, the panel's read limit for one message, past
+// which the panel would drop the connection (Ruling R95).
+var errAnswerTooLarge = fmt.Errorf("laporan kesehatan lebih besar dari batas satu pesan yang bisa diterima panel (%d MiB); laporan tidak dikirim",
+	proto.MaxMessageBytes>>20)
 
 // answer is a command's answer with the report ev (forcedCheck): ev
-// itself, or errReportTooLarge after sending ev's stand-in when its JSON
-// is over proto.MaxHealthPayload.
-func (m *Monitor) answer(ev proto.HealthEvent, err error) (any, error) {
+// itself, whatever proto.MaxHealthPayload says (that limit is for the
+// periodic reports), or errAnswerTooLarge when the response message to the
+// request of ctx would be over proto.MaxMessageBytes. That message is
+// measured as the session will write it: the registry's response, with
+// the request's ID, in its envelope. No stand-in goes with a refusal: the
+// periodic report it would stand for is over the limit too and has its own.
+func (m *Monitor) answer(ctx context.Context, ev proto.HealthEvent, err error) (any, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -703,11 +710,19 @@ func (m *Monitor) answer(ev proto.HealthEvent, err error) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > proto.MaxHealthPayload {
-		if err := m.emitTooLarge(len(b), false); err != nil {
-			m.logger.Debug("health report stand-in not sent", "err", err)
+	resp, err := proto.NewResponse(commands.RequestID(ctx), json.RawMessage(b))
+	if err != nil {
+		return nil, err
+	}
+	wire, err := proto.Encode(proto.Envelope{Kind: proto.KindResponse, Response: &resp})
+	if err != nil {
+		return nil, err
+	}
+	if len(wire) > proto.MaxMessageBytes {
+		if m.warns.allow("health report answer too large", m.now()) {
+			m.logger.Warn("health report answer too large", "bytes", len(wire), "limit", proto.MaxMessageBytes)
 		}
-		return nil, errReportTooLarge
+		return nil, errAnswerTooLarge
 	}
 	return json.RawMessage(b), nil
 }

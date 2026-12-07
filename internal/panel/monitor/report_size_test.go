@@ -231,8 +231,9 @@ func TestOversizedReportFromOldAgentKeepsLastReport(t *testing.T) {
 }
 
 // TestOversizedAlertNotOpenedOrClosedByRestart: report_too_large follows
-// what the panel heard since it started: a report taken closes it, and
-// with nothing heard yet an open one stays open.
+// what the panel heard since it started: a periodic report taken closes
+// it (a command answer does not, Ruling R95), and with nothing heard yet
+// an open one stays open.
 func TestOversizedAlertNotOpenedOrClosedByRestart(t *testing.T) {
 	r := newRig(t)
 	id, topo := r.master("db-master")
@@ -244,8 +245,62 @@ func TestOversizedAlertNotOpenedOrClosedByRestart(t *testing.T) {
 	if _, err := r.st.GetOpenAlert(KindReportTooLarge, id); err != nil {
 		t.Fatalf("open alert closed with nothing heard: %v", err)
 	}
-	r.agent(id, true, masterSnap(srcUUID+":1-100")).attach()
+	a := r.agent(id, true, masterSnap(srcUUID+":1-100")).attach()
+	if _, err := r.st.GetOpenAlert(KindReportTooLarge, id); err != nil {
+		t.Fatalf("alert closed by the monitor.configure answer: %v", err)
+	}
+	a.send()
 	if _, err := r.st.GetOpenAlert(KindReportTooLarge, id); err == nil {
-		t.Fatal("alert kept open after a report was taken")
+		t.Fatal("alert kept open after a periodic report was taken")
+	}
+}
+
+func (a *wsAgent) setSnap(f func(s *proto.HealthSnapshot)) {
+	a.mu.Lock()
+	f(&a.snap)
+	a.mu.Unlock()
+}
+
+// TestCommandAnswerKeepsTooLargeAlert (Ruling R95): a command answer the
+// panel takes (here Periksa sekarang) refreshes the stored report as
+// before, but report_too_large is about the periodic reports: it stays
+// open until a periodic report is taken.
+func TestCommandAnswerKeepsTooLargeAlert(t *testing.T) {
+	r := newRig(t)
+	_, topo := r.master("db-master")
+	rID := r.replica("db-replica", topo)
+	a := r.wsAgent(rID, replicaSnap(srcUUID+":1-100"))
+	h, err := r.st.GetHealth(rID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.standIn(100 << 10)
+	r.waitTooLarge(rID, true)
+
+	a.setSnap(func(s *proto.HealthSnapshot) { s.UptimeSec = 2000 })
+	if err := r.m.CheckNow(context.Background(), rID); err != nil {
+		t.Fatalf("CheckNow: %v", err)
+	}
+	got, err := r.st.GetHealth(rID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SnapshotJSON == h.SnapshotJSON || !strings.Contains(got.SnapshotJSON, `"uptime_sec":2000`) {
+		t.Fatalf("answer not stored: %s", got.SnapshotJSON)
+	}
+	if v := r.view(rID); v.Snap == nil || v.Snap.UptimeSec != 2000 {
+		t.Fatal("answer not in the view")
+	}
+	if alerts := r.waitTooLarge(rID, true); len(alerts) != 1 || alerts[0].ClosedAt != nil {
+		t.Fatalf("alerts = %+v, want the one still open after a command answer", alerts)
+	}
+	r.m.Evaluate(r.clk.Now())
+	if _, err := r.st.GetOpenAlert(KindReportTooLarge, rID); err != nil {
+		t.Fatalf("alert closed by evaluate after a command answer: %v", err)
+	}
+
+	a.sendReport(0)
+	if alerts := r.waitTooLarge(rID, false); len(alerts) != 1 || alerts[0].ClosedAt == nil {
+		t.Fatalf("alerts = %+v, want it closed by the periodic report", alerts)
 	}
 }

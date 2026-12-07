@@ -11,8 +11,8 @@ import (
 )
 
 // readLimit caps the size of one incoming message (SEC-34); a bigger one
-// drops the connection.
-const readLimit = 1 << 20
+// drops the connection. Agents bound their command answers by it.
+const readLimit = proto.MaxMessageBytes
 
 // writeTimeout bounds writing one request. The write deliberately does not
 // use the caller's ctx: coder/websocket closes the whole connection when a

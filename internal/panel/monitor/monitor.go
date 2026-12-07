@@ -245,7 +245,7 @@ func (m *Monitor) fetchFreshLocked(id int64) {
 			}
 			return
 		}
-		m.report(id, he)
+		m.report(id, he, false)
 	})
 }
 
@@ -323,7 +323,7 @@ func (m *Monitor) HandleEvent(serverID int64, ev proto.Event) bool {
 		m.log.Warn("health report unreadable; ignored", "server_id", serverID, "err", err)
 		return true
 	}
-	m.report(serverID, he)
+	m.report(serverID, he, true)
 	return true
 }
 
@@ -453,7 +453,7 @@ func (m *Monitor) CheckNow(ctx context.Context, serverID int64) error {
 		}
 		return err
 	}
-	m.report(serverID, he)
+	m.report(serverID, he, false)
 	return nil
 }
 
@@ -503,7 +503,7 @@ func (m *Monitor) configure(ctx context.Context, id int64) {
 			m.log.Warn("monitor.configure failed", "server_id", id, "err", err)
 		}
 	default:
-		m.report(id, he)
+		m.report(id, he, false)
 	}
 }
 
@@ -601,7 +601,9 @@ func (m *Monitor) emit(ups []healthUpdate) {
 // report takes one health report of serverID, placed at the panel's now
 // minus its age, and evaluates the alerts. A backlog report is published
 // and evaluated with the end of its batch: the next live report or tick.
-func (m *Monitor) report(serverID int64, he proto.HealthEvent) {
+// periodic: the report came as an event (proto.EventHealth), not as a
+// command's answer; only such a report closes report_too_large.
+func (m *Monitor) report(serverID int64, he proto.HealthEvent, periodic bool) {
 	now := m.now()
 	m.mu.Lock()
 	at := now.Add(-m.reportAge(serverID, he.TakenAgoMS))
@@ -609,6 +611,9 @@ func (m *Monitor) report(serverID int64, he proto.HealthEvent) {
 	var alerts []alertUpdate
 	if taken {
 		m.state(serverID).arrivedAt = now
+		if periodic {
+			m.state(serverID).reportSize = sizeFits
+		}
 		// The start state of a report older than one already taken (a
 		// forced-check reply overtaken by the event stream) is stale.
 		alerts = m.startResultFromSnapshot(serverID, &he.Snapshot, at)

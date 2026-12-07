@@ -68,10 +68,11 @@ const (
 	// be read (plan 5b-2b); follows the agent's report (rules).
 	KindBackupStale = "backup_stale"
 
-	// KindReportTooLarge: the server's health reports are over
+	// KindReportTooLarge: the server's periodic health reports are over
 	// proto.MaxHealthPayload, so the panel keeps its last report (Ruling
 	// R92); opened by the agent's stand-in or the hub's drop, closed by
-	// the next report taken.
+	// the next periodic report taken (a command answer does not close it,
+	// Ruling R95).
 	KindReportTooLarge = "report_too_large"
 )
 
@@ -137,9 +138,13 @@ const (
 	sizeFits
 )
 
-// reportTooLargeMessage is report_too_large's message (P75).
-const reportTooLargeMessage = "Laporan kesehatan dari agent server ini terlalu besar untuk diterima panel, " +
-	"sehingga data kesehatan server ini di panel tidak diperbarui. " +
+// reportTooLargeMessage is report_too_large's message (P75). It holds
+// for both sources: the hub's own drop and the agent's stand-in (whose
+// size the panel did not see, hence "atau dilaporkan oleh agent").
+const reportTooLargeMessage = "Laporan kesehatan berkala dari server ini tidak diterima panel karena terlalu besar " +
+	"(diukur oleh panel atau dilaporkan oleh agent), jadi status server ini di panel tidak diperbarui dengan sendirinya. " +
+	"Status masih bisa diperbarui saat panel meminta laporan, misalnya ketika agent tersambung ke panel " +
+	"atau ketika pemeriksaan diminta dari halaman server ini. " +
 	"Penyebab yang biasa: daftar GTID MySQL di server ini sangat panjang."
 
 // alertRule opens an alert of kind when open holds (with its message) and

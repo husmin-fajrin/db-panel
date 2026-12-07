@@ -185,6 +185,7 @@ func (r *Registry) Dispatch(ctx context.Context, req proto.Request) (resp proto.
 			resp = proto.ErrorResponse(req.ID, proto.CodeInternal, fmt.Sprintf("panic: %v", p))
 		}
 	}()
+	ctx = context.WithValue(ctx, requestIDKey{}, req.ID)
 
 	if gate != nil {
 		if err := gate(ctx, req.Cmd); err != nil {
@@ -200,6 +201,17 @@ func (r *Registry) Dispatch(ctx context.Context, req proto.Request) (resp proto.
 		return proto.ErrorResponse(req.ID, proto.CodeInternal, err.Error())
 	}
 	return out
+}
+
+// requestIDKey carries the ID of the request a handler runs for.
+type requestIDKey struct{}
+
+// RequestID is the ID of the request whose handler (or gate) runs with
+// ctx, "" outside Dispatch. A handler whose answer may be large measures
+// its response message with it (proto.MaxMessageBytes).
+func RequestID(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	return id
 }
 
 // errorResponse answers a handler's or the gate's error: a LocalActionError

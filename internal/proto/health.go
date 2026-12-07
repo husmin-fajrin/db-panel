@@ -115,11 +115,13 @@ type HealthEvent struct {
 	Snapshot HealthSnapshot `json:"snapshot"`
 }
 
-// MaxHealthPayload is the largest health report a panel takes: the JSON
-// of one HealthEvent, as the payload of an EventHealth event or as the
-// result of monitor.configure and monitor.snapshot. The panel drops a
-// larger event report unread; an agent sends EventReportTooLarge in its
-// place instead (spec 5.8, R-194).
+// MaxHealthPayload is the largest periodic health report a panel takes:
+// the payload (one HealthEvent's JSON) of an EventHealth event. The panel
+// drops a larger one unread; an agent sends EventReportTooLarge in its
+// place instead (spec 5.8, R-194). It does not apply to the HealthEvent
+// that answers monitor.configure or monitor.snapshot: that answer is
+// bounded only by MaxMessageBytes, the panel's read limit for one message
+// (Ruling R95).
 const MaxHealthPayload = 64 << 10
 
 // EventReportTooLarge is the event an agent's monitor sends, with a
