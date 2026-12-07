@@ -1,6 +1,8 @@
 package web
 
 import (
+	"maps"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -89,3 +91,16 @@ func SetBeforeCreatePairToken(f func(serverID int64)) (restore func()) {
 	beforeCreatePairToken = f
 	return func() { beforeCreatePairToken = old }
 }
+
+// AgentWaitRoutes is a copy of the agent-wait table.
+func AgentWaitRoutes() map[string]time.Duration { return maps.Clone(agentWaitRoutes) }
+
+// Constants exposed to web_test.
+const (
+	AgentWaitMargin = agentWaitMargin
+	PageCallTimeout = pageCallTimeout
+	SSEEndWait      = sseEndWait
+)
+
+// RouterPatterns builds the router for d and returns its patterns.
+func RouterPatterns(d Deps) (http.Handler, []string) { return newRouter(d) }

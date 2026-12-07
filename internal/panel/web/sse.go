@@ -12,6 +12,8 @@ import (
 )
 
 const (
+	// sseEndWait bounds the last write of a stream whose session ended.
+	sseEndWait      = 5 * time.Second
 	ssePingInterval = 20 * time.Second
 	sseBuffer       = 16 // events queued per client before new ones are dropped
 )
@@ -63,26 +65,30 @@ func (b *Broker) unsubscribe(ch chan []byte) {
 
 // ServeHTTP streams events until the client goes away. The subscription is
 // in place before the response headers are sent, so once a client sees the
-// headers it receives every later Publish.
+// headers it receives every later Publish. Each write may take at most
+// defaultWriteTimeout.
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	b.stream(w, r, nil)
+	b.stream(w, r, nil, defaultWriteTimeout)
 }
 
 // forSessions serves the stream to a browser logged in with s (it goes
 // behind auth.RequireLogin) and ends it at the first ping after the
 // session that opened it ended: logout, expiry or a password reset. The
 // check does not extend the session, so an open page alone does not keep
-// it alive.
-func (b *Broker) forSessions(s *auth.Sessions) http.Handler {
+// it alive. Each write may take at most writeTimeout.
+func (b *Broker) forSessions(s *auth.Sessions, writeTimeout time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := auth.TokenFrom(r.Context())
-		b.stream(w, r, func() bool { return s.Alive(tok) })
+		b.stream(w, r, func() bool { return s.Alive(tok) }, writeTimeout)
 	})
 }
 
 // stream is ServeHTTP; alive, when set, is asked at every ping and ends
-// the stream once it returns false.
-func (b *Broker) stream(w http.ResponseWriter, r *http.Request, alive func() bool) {
+// the stream once it returns false. Every write moves the write deadline
+// to writeTimeout from then (progressWriter): a client that stops reading
+// is cut writeTimeout after the write that blocks, so neither the stream
+// nor its connection outlives the session for longer.
+func (b *Broker) stream(w http.ResponseWriter, r *http.Request, alive func() bool, writeTimeout time.Duration) {
 	ch := b.subscribe()
 	defer b.unsubscribe(ch)
 
@@ -90,9 +96,8 @@ func (b *Broker) stream(w http.ResponseWriter, r *http.Request, alive func() boo
 	// This stream is meant to stay open. net/http already lifts the
 	// server's ReadTimeout once a request's body has been read; clearing
 	// the read deadline here keeps the stream independent of that detail.
-	// The UI server's WriteTimeout does not apply to it either.
 	_ = rc.SetReadDeadline(time.Time{})
-	noWriteDeadline(w)
+	pw := writeProgress(w, writeTimeout)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store") // it carries job log lines (WB-9)
@@ -112,11 +117,14 @@ func (b *Broker) stream(w http.ResponseWriter, r *http.Request, alive func() boo
 		case msg = <-ch:
 		case <-ping.C:
 			if alive != nil && !alive() {
+				// net/http still ends the response (the last chunk):
+				// a short bound for that write.
+				_ = rc.SetWriteDeadline(time.Now().Add(sseEndWait))
 				return
 			}
 			msg = []byte(": ping\n\n")
 		}
-		if _, err := w.Write(msg); err != nil {
+		if _, err := pw.Write(msg); err != nil {
 			return
 		}
 		if err := rc.Flush(); err != nil {

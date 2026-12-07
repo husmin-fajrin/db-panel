@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -129,5 +132,47 @@ func TestAgentBinaryOutlivesWriteTimeout(t *testing.T) {
 	}
 	if took <= 2*p.writeTimeout {
 		t.Fatalf("download took %v, not well past the %v WriteTimeout: the test proves nothing", took, p.writeTimeout)
+	}
+}
+
+// TestAgentBinaryStalledReaderCut: a client that stops reading the agent
+// binary is cut within the WriteTimeout of the write that blocks; it
+// cannot hold the response, and its connection slot, any longer.
+func TestAgentBinaryStalledReaderCut(t *testing.T) {
+	t.Parallel()
+	o := testOptions(t)
+	p := newPanel(t, o)
+	p.writeTimeout = 300 * time.Millisecond
+	uiAddr, _ := startPanel(t, p)
+	bin := bytes.Repeat([]byte("dbpanel arm64 "), (32<<20)/14)
+	binDir := filepath.Join(o.DataDir, "bin")
+	if err := os.MkdirAll(binDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "dbpanel_linux_arm64"), bin, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := p.Store.CreateServer("db-baru")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := p.Store.CreatePairToken(srv.ID, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := tls.Dial("tcp", uiAddr, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	fmt.Fprintf(c, "GET /agent/bin/arm64?token=%s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", tok.Token)
+	time.Sleep(10 * p.writeTimeout) // the client stops reading
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	n, err := io.Copy(io.Discard, c)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("connection still open 10 s after the client resumed reading (%d bytes)", n)
+	}
+	if n >= int64(len(bin)) {
+		t.Fatalf("got %d bytes, the whole binary: the stalled response was not cut", n)
 	}
 }

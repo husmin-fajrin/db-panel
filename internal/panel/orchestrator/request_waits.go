@@ -1,0 +1,41 @@
+package orchestrator
+
+// The longest each operation waits on agents inside the web request that
+// calls it, summed from the bounds of its calls in the order it makes
+// them. The web layer keeps such a request's write deadline past its wait,
+// so the answer, a refusal included, still reaches the operator when an
+// agent does not answer. Waits on startMu are not counted: nothing holds
+// it across an agent call.
+const (
+	// WaitCall: one command bounded by callTimeout (StopReplica,
+	// StartReplica, Relock, UnlockMaster, Connect, RefreshInventory,
+	// SalvageDelete).
+	WaitCall = callTimeout
+	// WaitDetachStop: DetachReplica with stop sends mysql.stopReplica,
+	// mysql.resetReplica and mysql.releaseRole, one after the other.
+	WaitDetachStop = 3 * callTimeout
+	// WaitUnlockPromote: UnlockPromoteLock stores the CA on the master
+	// (peerCred → trustCAOn), sends mysql.unlockPromote (unlockTimeout,
+	// callTimeout outside tests) and, on a refusal, reads the candidate.
+	WaitUnlockPromote = 2*callTimeout + unlockCandidateRead
+	// WaitRepoint: RepointNow may wait for the target lock, held by the
+	// reconnect's own repoint of the same replica (peerCred and
+	// mysql.repoint), then does the same itself and records the
+	// replicas on the master.
+	WaitRepoint = 2*(callTimeout+repointTimeout) + recordReplicasTimeout
+	// WaitPromoteView: PromoteView's fresh reports (in parallel), the
+	// master's binary log tail, then the source probes (in parallel).
+	WaitPromoteView = viewCheckTimeout + binlogTailTime + probeTimeout
+	// WaitStartCreateReplica: a rebuild's old-master connections, its
+	// approval (a second read for the code when it is missing) and the
+	// cancel of a copy left from the last rebuild.
+	WaitStartCreateReplica = directReadTimeout + 2*directReadTimeout + cancelTimeout
+	// WaitApprove: Approve reads a rebuild's connections and approval as
+	// StartCreateReplica does, without the cancel.
+	WaitApprove = directReadTimeout + 2*directReadTimeout
+	// WaitRetry: Retry of a rebuild waits as Approve does; Retry of a
+	// promote reads the view of a planned one, the sent verdict (two
+	// reads) and, when it proves the promote over, lifts the planned
+	// lock (cancelTimeout + unlockTimeout).
+	WaitRetry = max(WaitApprove, WaitPromoteView+2*sentStatusRead+cancelTimeout+callTimeout)
+)

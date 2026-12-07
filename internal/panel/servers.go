@@ -26,8 +26,9 @@ const (
 	idleTimeout     = 120 * time.Second
 	maxHeaderBytes  = 64 << 10
 	shutdownTimeout = 5 * time.Second
-	// writeTimeout bounds writing a response; the long downloads and the
-	// SSE stream clear it for themselves (web.NoWriteDeadline).
+	// writeTimeout bounds writing a response; the routes that wait on
+	// agents move it past their wait, the long downloads and the SSE stream
+	// before each write (web.WriteProgress).
 	writeTimeout = 2 * time.Minute
 	// maxConnsPerAddr and maxConnsTotal bound the UI connections served
 	// at once per client address (IPv6: per /64) and in all.
@@ -124,16 +125,21 @@ func (p *Panel) agentDeps() agentapi.Deps {
 // down within 5 s, closing whatever connections are left after that. Open
 // SSE streams end with ctx through BaseContext, or with their session.
 //
-// At most 64 connections per client address and 512 in all are served
-// (limitListener; the agents' mTLS listener has no such limit). A
-// connection that is held open is freed by the timeouts: 5 s for its first
-// byte (peekTimeout), 10 s for the TLS handshake and the request header,
-// 30 s for the body, 2 min for the response (WriteTimeout) and 120 s idle
-// between requests. Only the event stream, the salvage download and the
-// agent install script and binary clear the write deadline (they need a
-// session or a pairing token).
+// At most 64 connections per client address (IPv6: per /64) and 512 in
+// all are served; loopback connections are not counted in the 512, so an
+// SSH tunnel to the panel host always gets in (limitListener; refusals
+// are logged at most once a minute per reason; the agents' mTLS listener
+// has no such limit). The timeouts bound each step of a connection: 5 s
+// for its first byte (peekTimeout), 10 s for the TLS handshake and the
+// request header, 30 s for the body, 2 min for the response
+// (WriteTimeout, moved by the routes that wait on agents and per write by
+// the long downloads and the event stream) and 120 s idle between
+// requests. They do not bound a connection as a whole: a client that
+// sends a small request before each idle timeout keeps its connection,
+// and clients from enough addresses (8 IPv4 addresses, or 8 IPv6 /64s)
+// can hold all 512 without logging in; only loopback then gets in.
 func (p *Panel) serveUI(ctx context.Context, ln net.Listener, deps agentapi.Deps) error {
-	split := newSplitListener(limitListener(ln, p.connsPerAddr, p.connsTotal))
+	split := newSplitListener(newConnLimiter(ln, p.connsPerAddr, p.connsTotal, p.log, p.now))
 	defer split.Close()
 	ui := p.uiHandler(deps)
 	base := func(net.Listener) context.Context { return ctx }
@@ -188,7 +194,9 @@ func (p *Panel) serveUI(ctx context.Context, ln net.Listener, deps agentapi.Deps
 }
 
 // uiServer is the HTTPS UI server for handler h. Its WriteTimeout bounds
-// every response; a long download clears it with web.NoWriteDeadline.
+// every response; the routes that wait on agents move it past their wait,
+// and the long downloads and the event stream move it on before each
+// write (web.WriteProgress).
 func (p *Panel) uiServer(h http.Handler, base func(net.Listener) context.Context) *http.Server {
 	return &http.Server{
 		Handler:           h,
@@ -214,9 +222,12 @@ func (p *Panel) uiHandler(deps agentapi.Deps) http.Handler {
 	hashes := agentapi.NewBinHashes(binDir)
 	mux := http.NewServeMux()
 	mux.Handle("POST /agent/pair", agentapi.PairHandler(deps))
-	// A slow link may take longer than the WriteTimeout for these.
-	mux.Handle("GET /agent/install", web.NoWriteDeadline(agentapi.InstallScriptHandler(deps, p.PublicURL, hashes)))
-	mux.Handle("GET /agent/bin/{arch}", web.NoWriteDeadline(agentapi.BinaryHandler(deps, binDir)))
+	// A slow link may take longer than the WriteTimeout for these: each
+	// write may take that long instead. The moving deadline applies before
+	// the token is checked, to anyone; only a valid token gets a large
+	// body, and a refusal is small enough to be written at once.
+	mux.Handle("GET /agent/install", web.WriteProgress(p.writeTimeout, agentapi.InstallScriptHandler(deps, p.PublicURL, hashes)))
+	mux.Handle("GET /agent/bin/{arch}", web.WriteProgress(p.writeTimeout, agentapi.BinaryHandler(deps, binDir)))
 	deviceKey := p.box.DeriveKey(deviceKeyLabel)
 	mux.Handle("/", web.NewRouter(web.Deps{
 		Store:              p.Store,
@@ -236,6 +247,7 @@ func (p *Panel) uiHandler(deps agentapi.Deps) http.Handler {
 		Now:                 p.now,
 		Version:             p.opts.Version,
 		InitialPasswordFile: p.initialPasswordPath(),
+		WriteTimeout:        p.writeTimeout,
 		Logger:              p.log,
 		Orchestrator:        p.Orchestrator,
 		Monitor:             p.Monitor,

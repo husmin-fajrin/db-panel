@@ -1,10 +1,14 @@
 package panel
 
 import (
+	"bytes"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -276,4 +280,186 @@ func servedConn(t *testing.T, local net.Addr, addr string) (*tls.Conn, bool) {
 	}
 	c.SetDeadline(time.Time{})
 	return c, true
+}
+
+// TestConnLimitLoopbackOutsideTotal: loopback connections do not count in
+// the total (an SSH tunnel to the panel host always gets in once outside
+// clients fill it), but keep the limit per address.
+func TestConnLimitLoopbackOutsideTotal(t *testing.T) {
+	fl := &fakeLn{}
+	l := limitListener(fl, 2, 2)
+	cs := fl.push(
+		"10.0.0.1:1000", "10.0.0.2:1000",
+		"10.0.0.3:1000", // over the total: refused
+		"127.0.0.1:1000", "127.0.0.1:1001",
+		"127.0.0.1:1002", // third from 127.0.0.1: refused
+		"[::1]:1000", "[::1]:1001",
+		"10.0.0.4:1000", // still over the total
+	)
+	acceptAll(t, l)
+	want := []bool{false, false, true, false, false, true, false, false, true}
+	for i, c := range cs {
+		if c.closed() != want[i] {
+			t.Errorf("%s (#%d): closed = %v, want %v", c.remote, i+1, c.closed(), want[i])
+		}
+	}
+}
+
+// TestConnLimitIPv6ZoneKeys: link-local IPv6 peers count by their full
+// address and zone, not per /64, so peers on other links or other hosts
+// on the link have buckets of their own.
+func TestConnLimitIPv6ZoneKeys(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{"[fe80::1%eth0]:1", "[fe80::1%eth0]:2", true},
+		{"[fe80::1%eth0]:1", "[fe80::2%eth0]:1", false},
+		{"[fe80::1%eth0]:1", "[fe80::1%eth1]:1", false},
+		{"[2001:db8::1]:1", "[2001:db8::2]:1", true},
+	} {
+		a, _ := net.ResolveTCPAddr("tcp", tc.a)
+		b, _ := net.ResolveTCPAddr("tcp", tc.b)
+		if a == nil || b == nil {
+			// Resolving a zone needs the interface; build the address by hand.
+			a, b = zoned(t, tc.a), zoned(t, tc.b)
+		}
+		if got := addrKey(a) == addrKey(b); got != tc.same {
+			t.Errorf("%s and %s share a key: %v, want %v (keys %q, %q)", tc.a, tc.b, got, tc.same, addrKey(a), addrKey(b))
+		}
+	}
+}
+
+// zoned parses "[ip%zone]:port" without looking the zone up.
+func zoned(t *testing.T, s string) *net.TCPAddr {
+	t.Helper()
+	host, _, err := net.SplitHostPort(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip, zone, _ := strings.Cut(host, "%")
+	return &net.TCPAddr{IP: net.ParseIP(ip), Zone: zone, Port: 1}
+}
+
+// syncBuf is a bytes.Buffer safe for the logger and the test.
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) lines() []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(s.b.String()), "\n") {
+		if l == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			panic(err)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// TestConnLimitRefusalsLogged: refusals are logged at most once per
+// reason per minute, with the count since the last line and the address
+// key only (no port).
+func TestConnLimitRefusalsLogged(t *testing.T) {
+	var buf syncBuf
+	now := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	fl := &fakeLn{}
+	l := newConnLimiter(fl, 1, 3, slog.New(slog.NewJSONHandler(&buf, nil)), func() time.Time { return now })
+	fl.push("10.0.0.1:1000", "10.0.0.1:1001", "10.0.0.1:1002", "10.0.0.2:1000", "10.0.0.3:1000",
+		"10.0.0.4:1000", "10.0.0.5:1000")
+	acceptAll(t, l)
+	lines := buf.lines()
+	if len(lines) != 2 {
+		t.Fatalf("log lines = %v, want one per reason", lines)
+	}
+	if lines[0]["reason"] != "per_address" || lines[0]["addr"] != "10.0.0.1" || lines[0]["refused"] != 1.0 ||
+		lines[1]["reason"] != "total" || lines[1]["addr"] != "10.0.0.4" || lines[1]["refused"] != 1.0 {
+		t.Fatalf("log lines = %v", lines)
+	}
+	for _, m := range lines {
+		for k, v := range m {
+			if s, ok := v.(string); ok && strings.Contains(s, ":100") {
+				t.Errorf("field %s = %q carries a port", k, s)
+			}
+		}
+	}
+
+	// Within the minute: counted, not logged; after it: one line with the
+	// count since the last line (the second and third of the first batch,
+	// two more, and this one).
+	fl.push("10.0.0.1:2000", "10.0.0.1:2001")
+	acceptAll(t, l)
+	if n := len(buf.lines()); n != 2 {
+		t.Fatalf("%d lines within the minute, want 2", n)
+	}
+	now = now.Add(time.Minute)
+	fl.push("10.0.0.1:3000")
+	acceptAll(t, l)
+	lines = buf.lines()
+	if len(lines) != 3 || lines[2]["reason"] != "per_address" || lines[2]["refused"] != 4.0 {
+		t.Fatalf("after a minute: lines = %v, want a third with refused=4", lines)
+	}
+}
+
+// TestConnLimitConcurrent: accepts and closes from many goroutines leave
+// the counts at zero (run with -race).
+func TestConnLimitConcurrent(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := newConnLimiter(ln, 8, 16, nil, time.Now)
+	defer cl.Close()
+	var served sync.WaitGroup
+	go func() {
+		for {
+			c, err := cl.Accept()
+			if err != nil {
+				return
+			}
+			served.Add(1)
+			go func() {
+				defer served.Done()
+				c.Read(make([]byte, 1)) // until the client closes
+				var wg sync.WaitGroup
+				for range 3 { // closed from several goroutines at once
+					wg.Go(func() { c.Close() })
+				}
+				wg.Wait()
+			}()
+		}
+	}()
+	var clients sync.WaitGroup
+	for range 16 {
+		clients.Go(func() {
+			for range 20 {
+				c, err := net.Dial("tcp", ln.Addr().String())
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				c.Close()
+			}
+		})
+	}
+	clients.Wait()
+	waitFor(t, "every connection released", func() bool {
+		cl.mu.Lock()
+		defer cl.mu.Unlock()
+		return cl.n == 0 && len(cl.byAddr) == 0
+	})
+	served.Wait()
 }

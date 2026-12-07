@@ -39,8 +39,11 @@ const mysqlSecret = "Rahasia-MySQL-9x!" // must never show up in a page or log
 type fakeOrch struct {
 	st *store.Store
 
-	mu       sync.Mutex
-	calls    []string
+	mu    sync.Mutex
+	calls []string
+	// delay is how long every call takes, as an agent that is slow to
+	// answer (writedeadline_test.go).
+	delay    time.Duration
 	connects []proto.ConnectParams
 	replicas []orchestrator.CreateReplicaParams
 
@@ -127,8 +130,10 @@ func (f *fakeOrch) Gate(in orchestrator.GateInput) (orchestrator.GateResult, err
 
 func (f *fakeOrch) record(call string) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.calls = append(f.calls, call)
+	d := f.delay
+	f.mu.Unlock()
+	time.Sleep(d)
 }
 
 func (f *fakeOrch) callList() []string {

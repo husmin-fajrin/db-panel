@@ -18,6 +18,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/notify"
+	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	webfs "github.com/husmin-fajrin/db-panel/web"
 )
@@ -57,7 +58,10 @@ type Deps struct {
 	// InitialPasswordFile is the absolute path of the file the panel wrote
 	// the initial admin password to; "" turns the reminder off.
 	InitialPasswordFile string
-	Logger              *slog.Logger // nil means slog.Default()
+	// WriteTimeout is the UI server's WriteTimeout: the most one write of
+	// a long download or of the event stream may take (0 means 2 min).
+	WriteTimeout time.Duration
+	Logger       *slog.Logger // nil means slog.Default()
 	// ConfirmLimiter counts POST /confirm attempts per session key
 	// (sessionKey); nil means 5 per minute.
 	ConfirmLimiter *auth.RateLimiter
@@ -175,6 +179,12 @@ type app struct {
 // (/agent/...), which the panel mounts next to it. It panics if the embedded
 // templates do not parse, which is a build defect caught by the tests.
 func NewRouter(d Deps) http.Handler {
+	h, _ := newRouter(d)
+	return h
+}
+
+// newRouter is NewRouter, also returning the patterns it registered.
+func newRouter(d Deps) (http.Handler, []string) {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
@@ -229,83 +239,93 @@ func NewRouter(d Deps) http.Handler {
 	authedPost := func(h http.HandlerFunc) http.Handler { return login(post(h)) }
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /static/", cacheFor(time.Hour, http.StripPrefix("/static/", http.FileServerFS(noDirFS{static}))))
-	mux.HandleFunc("GET /login", a.loginForm)
-	mux.Handle("POST /login", post(http.HandlerFunc(a.login)))
-	mux.Handle("POST /logout", post(http.HandlerFunc(a.logout)))
-	mux.Handle("GET /{$}", authed(a.dashboard))
-	mux.Handle("POST /confirm", authedPost(a.issueConfirm))
-	mux.Handle("GET /servers", authed(a.listServers))
-	mux.Handle("GET /servers/new", authed(a.newServerForm))
-	mux.Handle("POST /servers", authedPost(a.createServer))
-	mux.Handle("GET /servers/{id}", authed(a.serverDetail))
-	mux.Handle("POST /servers/{id}/token", authedPost(a.newToken))
-	mux.Handle("POST /servers/{id}/delete", authedPost(a.deleteServer))
-	mux.Handle("POST /servers/{id}/mysql/connect", authedPost(a.connectMySQL))
-	mux.Handle("POST /servers/{id}/mysql/refresh", authedPost(a.refreshMySQL))
-	mux.Handle("POST /servers/{id}/prepare-master", authedPost(a.prepareMaster))
-	mux.Handle("POST /servers/{id}/mysql-tls", authedPost(a.installMySQLTLS))
-	mux.Handle("POST /servers/{id}/check", authedPost(a.checkServer))
-	mux.Handle("POST /servers/{id}/snooze", authedPost(a.snoozeServer))
-	mux.Handle("POST /servers/{id}/backup", authedPost(a.saveServerBackup))
-	mux.Handle("GET /servers/{id}/status-fragment", authed(a.statusFragment))
-	mux.Handle("GET /servers/{id}/connections-fragment", authed(a.connectionsFragment))
-	mux.Handle("POST /servers/{id}/leftover", authedPost(a.startLeftover))
-	mux.Handle("POST /servers/{id}/salvage", authedPost(a.startSalvage))
-	mux.Handle("GET /servers/{id}/salvage/{name}", authed(a.salvageDownload))
-	mux.Handle("POST /servers/{id}/salvage/{name}/delete", authedPost(a.salvageDelete))
-	mux.Handle("GET /replikasi", authed(a.replication))
-	mux.Handle("GET /masters/{id}", authed(a.masterDetail))
-	mux.Handle("POST /masters/{id}/source", authedPost(a.setMasterSource))
-	mux.Handle("POST /masters/{id}/unlock", authedPost(a.unlockMaster))
-	mux.Handle("POST /masters/{id}/tighten-tls", authedPost(a.tightenTLS))
-	mux.Handle("GET /masters/{id}/promote", authed(a.promoteForm))
-	mux.Handle("POST /masters/{id}/promote", authedPost(a.startPromote))
-	mux.Handle("GET /masters/{id}/cutover", authed(a.cutoverPage))
-	mux.Handle("POST /masters/{id}/cutover/done", authedPost(a.cutoverDone))
-	mux.Handle("GET /masters/{id}/replicas/new", authed(a.newReplicaForm))
-	mux.Handle("POST /masters/{id}/replicas", authedPost(a.createReplica))
-	mux.Handle("GET /replicas/{id}", authed(a.replicaDetail))
-	mux.Handle("GET /replicas/{id}/databases", authed(a.replicaDatabases))
-	mux.Handle("POST /replicas/{id}/databases/add", authedPost(a.addReplicaDatabases))
-	mux.Handle("POST /replicas/{id}/databases/remove", authedPost(a.removeReplicaDatabases))
-	mux.Handle("POST /replicas/{id}/stop", authedPost(a.stopReplica))
-	mux.Handle("POST /replicas/{id}/start", authedPost(a.startReplica))
-	mux.Handle("POST /replicas/{id}/relock", authedPost(a.relockReplica))
-	mux.Handle("POST /replicas/{id}/resync/prepare", authedPost(a.prepareResync))
-	mux.Handle("POST /replicas/{id}/resync", authedPost(a.resyncReplica))
-	mux.Handle("POST /replicas/{id}/detach", authedPost(a.detachReplica))
-	mux.Handle("POST /replicas/{id}/repoint", authedPost(a.repointReplica))
-	mux.Handle("GET /jobs", authed(a.listJobs))
-	mux.Handle("GET /jobs/{id}", authed(a.jobDetail))
-	mux.Handle("GET /jobs/{id}/log", authed(a.jobLog))
-	mux.Handle("POST /jobs/{id}/approve", authedPost(a.approveJob))
-	mux.Handle("POST /jobs/{id}/retry", authedPost(a.retryJob))
-	mux.Handle("POST /jobs/{id}/retry/prepare", authedPost(a.prepareRetry))
-	mux.Handle("POST /jobs/{id}/cancel", authedPost(a.cancelJob))
+	var patterns []string
+	// handle registers h for pattern; a route that waits on agents in the
+	// request gets its write deadline past that wait (agentWaitRoutes).
+	handle := func(pattern string, h http.Handler) {
+		if wait, ok := agentWaitRoutes[pattern]; ok {
+			h = moveWriteDeadline(wait+agentWaitMargin, h)
+		}
+		patterns = append(patterns, pattern)
+		mux.Handle(pattern, h)
+	}
+	handle("GET /static/", cacheFor(time.Hour, http.StripPrefix("/static/", http.FileServerFS(noDirFS{static}))))
+	handle("GET /login", http.HandlerFunc(a.loginForm))
+	handle("POST /login", post(http.HandlerFunc(a.login)))
+	handle("POST /logout", post(http.HandlerFunc(a.logout)))
+	handle("GET /{$}", authed(a.dashboard))
+	handle("POST /confirm", authedPost(a.issueConfirm))
+	handle("GET /servers", authed(a.listServers))
+	handle("GET /servers/new", authed(a.newServerForm))
+	handle("POST /servers", authedPost(a.createServer))
+	handle("GET /servers/{id}", authed(a.serverDetail))
+	handle("POST /servers/{id}/token", authedPost(a.newToken))
+	handle("POST /servers/{id}/delete", authedPost(a.deleteServer))
+	handle("POST /servers/{id}/mysql/connect", authedPost(a.connectMySQL))
+	handle("POST /servers/{id}/mysql/refresh", authedPost(a.refreshMySQL))
+	handle("POST /servers/{id}/prepare-master", authedPost(a.prepareMaster))
+	handle("POST /servers/{id}/mysql-tls", authedPost(a.installMySQLTLS))
+	handle("POST /servers/{id}/check", authedPost(a.checkServer))
+	handle("POST /servers/{id}/snooze", authedPost(a.snoozeServer))
+	handle("POST /servers/{id}/backup", authedPost(a.saveServerBackup))
+	handle("GET /servers/{id}/status-fragment", authed(a.statusFragment))
+	handle("GET /servers/{id}/connections-fragment", authed(a.connectionsFragment))
+	handle("POST /servers/{id}/leftover", authedPost(a.startLeftover))
+	handle("POST /servers/{id}/salvage", authedPost(a.startSalvage))
+	handle("GET /servers/{id}/salvage/{name}", authed(a.salvageDownload))
+	handle("POST /servers/{id}/salvage/{name}/delete", authedPost(a.salvageDelete))
+	handle("GET /replikasi", authed(a.replication))
+	handle("GET /masters/{id}", authed(a.masterDetail))
+	handle("POST /masters/{id}/source", authedPost(a.setMasterSource))
+	handle("POST /masters/{id}/unlock", authedPost(a.unlockMaster))
+	handle("POST /masters/{id}/tighten-tls", authedPost(a.tightenTLS))
+	handle("GET /masters/{id}/promote", authed(a.promoteForm))
+	handle("POST /masters/{id}/promote", authedPost(a.startPromote))
+	handle("GET /masters/{id}/cutover", authed(a.cutoverPage))
+	handle("POST /masters/{id}/cutover/done", authedPost(a.cutoverDone))
+	handle("GET /masters/{id}/replicas/new", authed(a.newReplicaForm))
+	handle("POST /masters/{id}/replicas", authedPost(a.createReplica))
+	handle("GET /replicas/{id}", authed(a.replicaDetail))
+	handle("GET /replicas/{id}/databases", authed(a.replicaDatabases))
+	handle("POST /replicas/{id}/databases/add", authedPost(a.addReplicaDatabases))
+	handle("POST /replicas/{id}/databases/remove", authedPost(a.removeReplicaDatabases))
+	handle("POST /replicas/{id}/stop", authedPost(a.stopReplica))
+	handle("POST /replicas/{id}/start", authedPost(a.startReplica))
+	handle("POST /replicas/{id}/relock", authedPost(a.relockReplica))
+	handle("POST /replicas/{id}/resync/prepare", authedPost(a.prepareResync))
+	handle("POST /replicas/{id}/resync", authedPost(a.resyncReplica))
+	handle("POST /replicas/{id}/detach", authedPost(a.detachReplica))
+	handle("POST /replicas/{id}/repoint", authedPost(a.repointReplica))
+	handle("GET /jobs", authed(a.listJobs))
+	handle("GET /jobs/{id}", authed(a.jobDetail))
+	handle("GET /jobs/{id}/log", authed(a.jobLog))
+	handle("POST /jobs/{id}/approve", authedPost(a.approveJob))
+	handle("POST /jobs/{id}/retry", authedPost(a.retryJob))
+	handle("POST /jobs/{id}/retry/prepare", authedPost(a.prepareRetry))
+	handle("POST /jobs/{id}/cancel", authedPost(a.cancelJob))
 	// "Buka kunci promote" (K11): no confirmation token, no gate.
-	mux.Handle("POST /jobs/{id}/unlock-lock", authedPost(a.unlockPromoteLock))
-	mux.Handle("GET /alerts", authed(a.alertsPage))
-	mux.Handle("GET /alerts/count", authed(a.alertCount))
-	mux.Handle("GET /settings", authed(a.showSettings))
-	mux.Handle("POST /settings", authedPost(a.saveSettings))
-	mux.Handle("POST /settings/telegram-test", authedPost(a.testTelegram))
-	mux.Handle("POST /settings/panel-key-backed-up", authedPost(a.markPanelKeyBackedUp))
-	mux.Handle("POST /settings/audit-forwarded", authedPost(a.markAuditForwarded))
-	mux.Handle("POST /settings/cert", authedPost(a.uploadCert))
-	mux.Handle("POST /settings/cert-panel", authedPost(a.usePanelCert))
-	mux.Handle("POST /settings/cert-names", authedPost(a.saveCertNames))
-	mux.Handle("POST /settings/cert-notice-close", authedPost(a.closeCertNotice))
-	mux.Handle("POST /settings/base-url-https", authedPost(a.baseURLToHTTPS))
+	handle("POST /jobs/{id}/unlock-lock", authedPost(a.unlockPromoteLock))
+	handle("GET /alerts", authed(a.alertsPage))
+	handle("GET /alerts/count", authed(a.alertCount))
+	handle("GET /settings", authed(a.showSettings))
+	handle("POST /settings", authedPost(a.saveSettings))
+	handle("POST /settings/telegram-test", authedPost(a.testTelegram))
+	handle("POST /settings/panel-key-backed-up", authedPost(a.markPanelKeyBackedUp))
+	handle("POST /settings/audit-forwarded", authedPost(a.markAuditForwarded))
+	handle("POST /settings/cert", authedPost(a.uploadCert))
+	handle("POST /settings/cert-panel", authedPost(a.usePanelCert))
+	handle("POST /settings/cert-names", authedPost(a.saveCertNames))
+	handle("POST /settings/cert-notice-close", authedPost(a.closeCertNotice))
+	handle("POST /settings/base-url-https", authedPost(a.baseURLToHTTPS))
 	// The certificate page and its download need no login: they are what
 	// a browser that does not trust the panel yet must reach, also over
 	// plain HTTP.
-	mux.HandleFunc("GET /sertifikat", a.certPage)
-	mux.HandleFunc("GET /sertifikat/dbpanel-panel.crt", a.certDownload)
-	mux.Handle("GET /audit", authed(a.auditLog))
-	mux.Handle("GET /panduan", authed(a.guidePage))
-	mux.Handle("GET /events", login(d.Events.forSessions(d.Sessions)))
-	return SecurityHeaders(mux)
+	handle("GET /sertifikat", http.HandlerFunc(a.certPage))
+	handle("GET /sertifikat/dbpanel-panel.crt", http.HandlerFunc(a.certDownload))
+	handle("GET /audit", authed(a.auditLog))
+	handle("GET /panduan", authed(a.guidePage))
+	handle("GET /events", login(d.Events.forSessions(d.Sessions, a.writeTimeout())))
+	return SecurityHeaders(mux), patterns
 }
 
 // contentSecurityPolicy allows nothing by default and then each kind of
@@ -329,21 +349,101 @@ const permissionsPolicy = "camera=(), microphone=(), geolocation=(), payment=(),
 	"xr-spatial-tracking=(), autoplay=(), encrypted-media=(), idle-detection=(), local-fonts=(), " +
 	"window-management=(), browsing-topics=()"
 
-// noWriteDeadline clears w's write deadline for a long download.
-// net/http sets it from the server's WriteTimeout when it reads each
-// request, so this only affects the response being written.
-func noWriteDeadline(w http.ResponseWriter) {
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+// agentWaitMargin is added to a route's agent wait for what the handler
+// does besides waiting: page reads (pageCallTimeout each), rendering, the
+// store.
+const agentWaitMargin = 30 * time.Second
+
+// agentWaitRoutes are the routes whose handler waits on agents inside the
+// request so long that the UI server's 2-minute WriteTimeout, counted
+// from the request, would cut its answer (a refusal included): the wait
+// plus agentWaitMargin reaches 2 minutes. Each wait is the sum of the
+// bounds of the calls the handler makes (orchestrator.Wait*). handle moves
+// such a route's write deadline to its wait plus the margin; it is moved,
+// never cleared.
+var agentWaitRoutes = map[string]time.Duration{
+	// One agent command (callTimeout).
+	"POST /servers/{id}/mysql/connect":         orchestrator.WaitCall,
+	"POST /servers/{id}/mysql/refresh":         orchestrator.WaitCall,
+	"POST /servers/{id}/salvage/{name}/delete": orchestrator.WaitCall,
+	"POST /masters/{id}/unlock":                orchestrator.WaitCall,
+	"POST /replicas/{id}/stop":                 orchestrator.WaitCall,
+	"POST /replicas/{id}/start":                orchestrator.WaitCall,
+	"POST /replicas/{id}/relock":               orchestrator.WaitCall,
+	// The inventories of the replica and of its master, one after the
+	// other.
+	"POST /replicas/{id}/resync/prepare": 2 * orchestrator.WaitCall,
+	"POST /jobs/{id}/retry/prepare":      2 * orchestrator.WaitCall,
+	// The handler's view, then StartPromote's.
+	"POST /masters/{id}/promote": 2 * orchestrator.WaitPromoteView,
+	// The rebuild box's two page reads, StartCreateReplica, and the
+	// approval read again for a refusal.
+	"POST /masters/{id}/replicas": orchestrator.WaitStartCreateReplica + 3*pageCallTimeout,
+	"POST /replicas/{id}/detach":  orchestrator.WaitDetachStop,
+	"POST /replicas/{id}/repoint": orchestrator.WaitRepoint,
+	"POST /jobs/{id}/approve":     orchestrator.WaitApprove,
+	"POST /jobs/{id}/retry":       orchestrator.WaitRetry,
+	// "Buka kunci promote": its refusal is the master's named exit.
+	"POST /jobs/{id}/unlock-lock": orchestrator.WaitUnlockPromote,
 }
 
-// NoWriteDeadline serves h with the write deadline cleared (see
-// noWriteDeadline): for responses that may take longer than the UI
-// server's WriteTimeout over a slow link.
-func NoWriteDeadline(h http.Handler) http.Handler {
+// moveWriteDeadline serves h with the write deadline d from now.
+func moveWriteDeadline(d time.Duration, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		noWriteDeadline(w)
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d))
 		h.ServeHTTP(w, r)
 	})
+}
+
+// defaultWriteTimeout is Deps.WriteTimeout when it is 0.
+const defaultWriteTimeout = 2 * time.Minute
+
+// progressWriter moves the write deadline to d from now before every
+// write, so a long download or stream goes on for as long as the client
+// keeps reading, and one that stops reading is cut d after the write that
+// blocks (the UI server's WriteTimeout would cut a long one however fast
+// it reads; clearing it would let a stalled client hold the connection
+// for good). It has no ReadFrom, so a copy into it writes in chunks.
+type progressWriter struct {
+	http.ResponseWriter
+	rc *http.ResponseController
+	d  time.Duration
+}
+
+// writeProgress returns w writing under a moving deadline of d (see
+// progressWriter), the first starting now.
+func writeProgress(w http.ResponseWriter, d time.Duration) *progressWriter {
+	p := &progressWriter{ResponseWriter: w, rc: http.NewResponseController(w), d: d}
+	p.extend()
+	return p
+}
+
+func (p *progressWriter) extend() { _ = p.rc.SetWriteDeadline(time.Now().Add(p.d)) }
+
+func (p *progressWriter) Write(b []byte) (int, error) {
+	p.extend()
+	return p.ResponseWriter.Write(b)
+}
+
+func (p *progressWriter) Unwrap() http.ResponseWriter { return p.ResponseWriter }
+
+// WriteProgress serves h under a moving write deadline of d (see
+// progressWriter): for responses that may take longer than the UI
+// server's WriteTimeout d over a slow link. It applies to every request
+// of the route, those the handler refuses too, whose small answers are
+// written at once.
+func WriteProgress(d time.Duration, h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(writeProgress(w, d), r)
+	})
+}
+
+// writeTimeout is Deps.WriteTimeout, defaultWriteTimeout when unset.
+func (a *app) writeTimeout() time.Duration {
+	if a.WriteTimeout > 0 {
+		return a.WriteTimeout
+	}
+	return defaultWriteTimeout
 }
 
 // SecurityHeaders sets the baseline security headers on every UI and

@@ -810,8 +810,9 @@ func (a *app) salvageDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	size := chunk.Size
 	// Up to 2 GiB over a slow link may take longer than the UI server's
-	// WriteTimeout; each chunk's agent read has its own limit.
-	noWriteDeadline(w)
+	// WriteTimeout: each write may take that long instead, and each
+	// chunk's agent read has its own limit.
+	w = writeProgress(w, a.writeTimeout())
 	h := w.Header()
 	h.Set("Content-Type", "application/sql")
 	h.Set("Content-Disposition", "attachment; filename="+name)
