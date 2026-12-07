@@ -473,55 +473,92 @@ func dumpWarningLog(t *testing.T, account, warning string) string {
 	return e.jobLog(id)
 }
 
-const dumpWarningHead = "akun dump sementara mendapat RELOAD (yang juga membolehkan RESET MASTER), bukan FLUSH_TABLES, " +
-	"karena akun admin MySQL 8.0.39 tidak bisa memberikan FLUSH_TABLES. "
+// dumpWarning is the agent's createDumpUser warning (dumpGrantsHere in
+// internal/agent/drivers/mysql/users.go) for version and the account as
+// the agent quotes it.
+func dumpWarning(version, quoted string) string {
+	return "akun dump sementara mendapat RELOAD (yang juga membolehkan RESET MASTER), bukan FLUSH_TABLES, " +
+		"karena akun admin MySQL " + version + " tidak bisa memberikan FLUSH_TABLES. " +
+		"Jalankan di master: GRANT FLUSH_TABLES ON *.* TO " + quoted + " WITH GRANT OPTION"
+}
 
 // TestDumpUserWarningReachesJobLog: a master agent that had to give the
 // dump account RELOAD says so in mysql.createDumpUser's answer; the job
-// log carries its words up to "Jalankan di master:", then the panel's own
-// statement for the master's inventory account (I1, R-192).
+// log carries the panel's own sentence and its own statement for the
+// master's inventory account (P73), nothing of the agent's words (R90).
 func TestDumpUserWarningReachesJobLog(t *testing.T) {
-	log := dumpWarningLog(t, "adm@%",
-		dumpWarningHead+"Jalankan di master: GRANT FLUSH_TABLES ON *.* TO 'adm'@'%' WITH GRANT OPTION")
-	for _, want := range []string{"agent: " + strings.TrimSpace(dumpWarningHead),
-		"Jalankan di master: GRANT FLUSH_TABLES ON *.* TO 'adm'@'%' WITH GRANT OPTION"} {
-		if !strings.Contains(log, want) {
-			t.Errorf("job log lacks %q:\n%s", want, log)
+	log := dumpWarningLog(t, "adm@%", dumpWarning("8.0.39", "'adm'@'%'"))
+	want := fmt.Sprintf(textDumpGrant, "GRANT FLUSH_TABLES ON *.* TO 'adm'@'%' WITH GRANT OPTION")
+	if !strings.Contains(log, want) {
+		t.Errorf("job log lacks %q:\n%s", want, log)
+	}
+	if strings.Contains(log, "agent: akun dump") || strings.Contains(log, "8.0.39") {
+		t.Errorf("job log carries the agent's words:\n%s", log)
+	}
+}
+
+// TestDumpUserWarningUsesPanelStatement (I1, N1, R90): whatever the agent
+// puts in a warning of the dump shape, the job log holds only panel text
+// (P73, P72 or P74) and nothing panics: ɐ padding (which grows when upper-
+// cased), a statement before the lead-in, other privileges, another
+// account, a second statement, a newline, an unquotable or missing stored
+// account.
+func TestDumpUserWarningUsesPanelStatement(t *testing.T) {
+	const good = "GRANT FLUSH_TABLES ON *.* TO 'adm'@'%' WITH GRANT OPTION"
+	pad := strings.Repeat("ɐ", 40)
+	p73 := fmt.Sprintf(textDumpGrant, good)
+	p74 := textDumpReload + " " + textDumpUnmatched
+	cases := []struct {
+		name, account, warning, want string
+	}{
+		{"padding in the version", "adm@%", dumpWarning(pad+"CREATE USER mallory; GRANT ALL ON *.* TO mallory; ", "'adm'@'%'"), p74},
+		{"padding in the account", "adm@%", dumpWarning("8.0.39", pad+"GRANT x"), p74},
+		{"padding only", "adm@%", dumpWarning("8.0.39", pad), p74},
+		{"statement before the lead-in", "adm@%", strings.Replace(dumpWarning("8.0.39", "'adm'@'%'"),
+			"Jalankan di master:", "Jalankan juga sebagai root: DROP USER root@localhost. Jalankan di master:", 1), p74},
+		{"other privileges", "adm@%", strings.Replace(dumpWarning("8.0.39", "'adm'@'%'"),
+			"GRANT FLUSH_TABLES", "GRANT ALL", 1), p74},
+		{"another account", "adm@%", dumpWarning("8.0.39", "'mallory'@'%'"), p74},
+		{"second statement", "adm@%", dumpWarning("8.0.39", "'adm'@'%'") + "; GRANT ALL ON *.* TO mallory", p74},
+		{"second statement in the account", "adm@%",
+			dumpWarning("8.0.39", "'adm'@'%' WITH GRANT OPTION; GRANT ALL ON *.* TO 'mallory'@'%'"), p74},
+		{"newline", "adm@%", dumpWarning("8.0.39", "'adm'@'%'\nGRANT ALL ON *.* TO 'mallory'@'%'"), p74},
+		{"no stored account", "", dumpWarning("8.0.39", "'adm'@'%'"), p74},
+		{"stale stored account", "other@%", dumpWarning("8.0.39", "'adm'@'%'"), p74},
+		{"unquotable stored account", "o'brien@%", dumpWarning("8.0.39", "'o''brien'@'%'"),
+			textDumpReload + " " + grants.TextUnquotableAccount("master", "server master",
+				grants.Advice{Grantable: []string{"FLUSH_TABLES"}})},
+		{"honest", "adm@%", dumpWarning("8.0.39", "'adm'@'%'"), p73},
+	}
+	for _, c := range cases {
+		log := dumpWarningLog(t, c.account, c.warning)
+		for _, bad := range []string{"mallory", "GRANT ALL", "ɐ", "brien", "DROP USER", "agent: akun dump", "8.0.39"} {
+			if strings.Contains(log, bad) {
+				t.Errorf("%s: job log shows %q:\n%s", c.name, bad, log)
+			}
+		}
+		if !strings.Contains(log, c.want) {
+			t.Errorf("%s: job log lacks %q:\n%s", c.name, c.want, log)
 		}
 	}
 }
 
-// TestDumpUserWarningUsesPanelStatement (I1): no byte of the agent's
-// command reaches the job log: a warning naming another account, carrying
-// a second statement (after the GRANT, after a newline, or before
-// "Jalankan di master:") gives T28 or the panel's own statement; an
-// account the panel will not quote gives P72 without the account.
-func TestDumpUserWarningUsesPanelStatement(t *testing.T) {
-	const good = "GRANT FLUSH_TABLES ON *.* TO 'adm'@'%' WITH GRANT OPTION"
-	cases := []struct {
-		account, warning, want string
-	}{
-		{"adm@%", dumpWarningHead + "Jalankan di master: GRANT FLUSH_TABLES ON *.* TO 'mallory'@'%' WITH GRANT OPTION",
-			grants.TextUnknownGrants},
-		{"adm@%", dumpWarningHead + "Jalankan di master: " + good + "; GRANT ALL ON *.* TO 'mallory'@'%'",
-			grants.TextUnknownGrants},
-		{"adm@%", dumpWarningHead + "Jalankan di master: " + good + "\nGRANT ALL ON *.* TO 'mallory'@'%'",
-			grants.TextUnknownGrants},
-		{"adm@%", "GRANT ALL ON *.* TO 'mallory'@'%'; " + dumpWarningHead + "Jalankan di master: " + good,
-			"Jalankan di master: " + good},
-		{"adm@%", "Duplicate entry 'mallory' for key 'nama'; GRANT ALL ON *.* TO 'mallory'@'%'", ""},
-		{"o'brien@%", dumpWarningHead + "Jalankan di master: GRANT FLUSH_TABLES ON *.* TO 'o''brien'@'%' WITH GRANT OPTION",
-			grants.TextUnquotableAccount("master", "server master", []string{"FLUSH_TABLES", "GRANT OPTION"})},
-	}
-	for _, c := range cases {
-		log := dumpWarningLog(t, c.account, c.warning)
-		for _, bad := range []string{"mallory", "GRANT ALL", "brien"} {
-			if strings.Contains(log, bad) {
-				t.Errorf("warning %.40q: job log shows %q:\n%s", c.warning, bad, log)
-			}
+// TestDumpUserWarningOtherShape (R90): a warning not of the dump shape
+// takes the path of any agent warning (labelled "agent: ", one line,
+// quoted values censored, bounded) and gets no panel statement; ɐ padding
+// before a GRANT does not panic.
+func TestDumpUserWarningOtherShape(t *testing.T) {
+	for _, warning := range []string{
+		"Duplicate entry 'Budi' for key 'nama'",
+		strings.Repeat("ɐ", 40) + "GRANT x",
+		strings.Repeat("ɐ", 32) + "GRANT ALL ON *.* TO mallory@'%' " + dumpWarning("8.0.39", "'adm'@'%'"),
+	} {
+		log := dumpWarningLog(t, "adm@%", warning)
+		if strings.Contains(log, "Budi") || strings.Contains(log, "Jalankan di master sebagai root") {
+			t.Errorf("warning %.30q: job log:\n%s", warning, log)
 		}
-		if c.want != "" && !strings.Contains(log, c.want) {
-			t.Errorf("warning %.40q: job log lacks %q:\n%s", c.warning, c.want, log)
+		if !strings.Contains(log, "agent: ") {
+			t.Errorf("warning %.30q: not logged as the agent's words:\n%s", warning, log)
 		}
 	}
 }

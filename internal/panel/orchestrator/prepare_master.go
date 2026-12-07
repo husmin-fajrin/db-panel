@@ -34,7 +34,7 @@ func missingGrantsError(inv store.Inventory) error {
 	list := strings.Join(adv.Statements, "; ")
 	switch {
 	case adv.Unquotable:
-		return errors.New("akun MySQL admin kurang hak. " + grants.TextUnquotableAccount("server ini", "server ini", adv.Privileges))
+		return errors.New("akun MySQL admin kurang hak. " + grants.TextUnquotableAccount("server ini", "server ini", adv))
 	case !adv.Unknown:
 		return fmt.Errorf("akun MySQL admin kurang hak; jalankan GRANT berikut di server ini lalu Segarkan: %s", list)
 	case len(adv.Statements) == 0:

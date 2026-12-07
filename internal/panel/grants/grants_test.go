@@ -1,6 +1,7 @@
 package grants
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -161,41 +162,62 @@ func TestAdvise(t *testing.T) {
 		"GRANT DROP ON *.* TO 'o''brien'@'localhost'; \\! sh", // trailing bytes
 	}
 	got = Advise(items, "o'brien@localhost")
-	want := []string{"RELOAD", "PROCESS", "BACKUP_ADMIN", "FLUSH_TABLES", "GRANT OPTION"}
-	if !got.Unquotable || got.Unknown || len(got.Statements) != 0 || !slices.Equal(got.Privileges, want) {
-		t.Errorf("Advise(o'brien) = %+v; want Unquotable, privileges %q", got, want)
+	if !got.Unquotable || got.Unknown || len(got.Statements) != 0 ||
+		!slices.Equal(got.Privileges, []string{"RELOAD", "PROCESS"}) ||
+		!slices.Equal(got.Grantable, []string{"BACKUP_ADMIN", "FLUSH_TABLES"}) || got.StaticGrantOption {
+		t.Errorf("Advise(o'brien) = %+v; want RELOAD, PROCESS; BACKUP_ADMIN, FLUSH_TABLES with grant option", got)
+	}
+	// A privilege asked for with and without the grant option is listed
+	// once, with it.
+	got = Advise([]string{"GRANT RELOAD ON *.* TO 'o''brien'@'%'",
+		"GRANT RELOAD, FLUSH_TABLES ON *.* TO 'o''brien'@'%' WITH GRANT OPTION"}, "o'brien@%")
+	if len(got.Privileges) != 0 || !slices.Equal(got.Grantable, []string{"RELOAD", "FLUSH_TABLES"}) {
+		t.Errorf("Advise(o'brien, twice) = %+v", got)
 	}
 	got = Advise([]string{"GRANT USAGE ON *.* TO ''@'localhost' WITH GRANT OPTION"}, "@localhost")
-	if !got.Unquotable || !slices.Equal(got.Privileges, []string{"GRANT OPTION"}) {
-		t.Errorf("Advise(anonymous) = %+v", got)
+	if !got.Unquotable || len(got.Privileges) != 0 || len(got.Grantable) != 0 || !got.StaticGrantOption {
+		t.Errorf("Advise(anonymous) = %+v; want the static grant option only", got)
 	}
 	got = Advise([]string{"\\! sh", "GRANT RELOAD ON *.* TO 'x'@'%'"}, `a\b@localhost`)
-	if !got.Unquotable || got.Unknown || len(got.Privileges) != 0 || len(got.Statements) != 0 {
+	if !got.Unquotable || got.Unknown || len(got.Privileges) != 0 || len(got.Grantable) != 0 || got.StaticGrantOption ||
+		len(got.Statements) != 0 {
 		t.Errorf("Advise(unreadable) = %+v; want Unquotable without privileges", got)
 	}
 }
 
-// TestTextUnquotableAccount: P72, word for word, with and without the
-// privileges read, for the server page and for a job log on the master.
+// TestTextUnquotableAccount: P72, word for word: true for every account
+// the panel will not quote (empty, too long, unusual characters), each
+// privilege by the panel's own name and WITH GRANT OPTION named where the
+// agent asks for it (per dynamic privilege; once for the static ones).
 func TestTextUnquotableAccount(t *testing.T) {
+	const head = "Panel tidak menampilkan perintah GRANT karena nama akun admin MySQL %s kosong, terlalu panjang, " +
+		"atau memuat karakter yang tidak biasa."
+	const exit = "klik Hubungkan ulang di halaman %s dan pakai akun yang namanya hanya huruf, angka, garis bawah, titik " +
+		"dan tanda hubung."
 	cases := []struct {
 		who, page string
-		privs     []string
+		adv       Advice
 		want      string
 	}{
-		{"server ini", "server ini", []string{"RELOAD", "GRANT OPTION"},
-			"Panel tidak menampilkan perintah GRANT karena nama akun admin MySQL server ini memuat karakter yang tidak biasa. " +
-				"Berikan sendiri hak yang kurang (RELOAD, GRANT OPTION) di sesi MySQL sebagai root, atau klik Hubungkan ulang " +
-				"di halaman server ini dan pakai akun yang namanya hanya huruf, angka, garis bawah, titik dan tanda hubung."},
-		{"master", "server master", nil,
-			"Panel tidak menampilkan perintah GRANT karena nama akun admin MySQL master memuat karakter yang tidak biasa, " +
-				"dan hak yang kurang tidak bisa dibaca panel. Berikan sendiri hak yang diperiksa panel (daftarnya di README, " +
-				"bagian Hubungkan MySQL) di sesi MySQL sebagai root, atau klik Hubungkan ulang di halaman server master dan " +
-				"pakai akun yang namanya hanya huruf, angka, garis bawah, titik dan tanda hubung."},
+		{"server ini", "server ini", Advice{Privileges: []string{"RELOAD", "PROCESS"},
+			Grantable: []string{"BACKUP_ADMIN", "FLUSH_TABLES"}, StaticGrantOption: true},
+			fmt.Sprintf(head, "server ini") + " Berikan sendiri hak ON *.* berikut di sesi MySQL sebagai root: RELOAD, PROCESS; " +
+				"BACKUP_ADMIN, FLUSH_TABLES dengan WITH GRANT OPTION; GRANT OPTION untuk hak statis " +
+				"(GRANT USAGE ON *.* … WITH GRANT OPTION). Atau " + fmt.Sprintf(exit, "server ini")},
+		{"master", "server master", Advice{Grantable: []string{"FLUSH_TABLES"}},
+			fmt.Sprintf(head, "master") + " Berikan sendiri hak ON *.* berikut di sesi MySQL sebagai root: " +
+				"FLUSH_TABLES dengan WITH GRANT OPTION. Atau " + fmt.Sprintf(exit, "server master")},
+		{"server ini", "server ini", Advice{Privileges: []string{"RELOAD"}},
+			fmt.Sprintf(head, "server ini") + " Berikan sendiri hak ON *.* berikut di sesi MySQL sebagai root: RELOAD. Atau " +
+				fmt.Sprintf(exit, "server ini")},
+		{"master", "server master", Advice{},
+			fmt.Sprintf(head, "master") + " Hak yang kurang tidak bisa dibaca panel: berikan sendiri hak yang diperiksa " +
+				"panel (daftarnya di README, bagian Hubungkan MySQL) di sesi MySQL sebagai root, atau " +
+				fmt.Sprintf(exit, "server master")},
 	}
 	for _, c := range cases {
-		if got := TextUnquotableAccount(c.who, c.page, c.privs); got != c.want {
-			t.Errorf("TextUnquotableAccount(%q, %q, %q) =\n%q\nwant\n%q", c.who, c.page, c.privs, got, c.want)
+		if got := TextUnquotableAccount(c.who, c.page, c.adv); got != c.want {
+			t.Errorf("TextUnquotableAccount(%q, %q, %+v) =\n%q\nwant\n%q", c.who, c.page, c.adv, got, c.want)
 		}
 	}
 }

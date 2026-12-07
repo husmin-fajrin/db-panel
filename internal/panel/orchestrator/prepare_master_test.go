@@ -499,9 +499,9 @@ func TestPrepareMasterErrorUsesPanelStatement(t *testing.T) {
 		// privileges by the panel's own names, never T28 (also when some
 		// items do not parse).
 		{"account the panel cannot quote", "o'brien@%", []string{"GRANT RELOAD ON *.* TO 'o''brien'@'%'", "\\! sh"},
-			"akun MySQL admin kurang hak. " + grants.TextUnquotableAccount("server ini", "server ini", []string{"RELOAD"})},
+			"akun MySQL admin kurang hak. " + grants.TextUnquotableAccount("server ini", "server ini", grants.Advice{Privileges: []string{"RELOAD"}})},
 		{"unquotable, nothing readable", "o'brien@%", []string{"\\! sh"},
-			"akun MySQL admin kurang hak. " + grants.TextUnquotableAccount("server ini", "server ini", nil)},
+			"akun MySQL admin kurang hak. " + grants.TextUnquotableAccount("server ini", "server ini", grants.Advice{})},
 		{"no account", "", []string{good}, none},
 	}
 	for _, c := range cases {

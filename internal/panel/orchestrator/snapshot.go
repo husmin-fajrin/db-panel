@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"strings"
 	"time"
 
@@ -14,13 +15,39 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
-// dumpGrantLead is where the agent's createDumpUser warning (dumpGrantsHere
-// in the agent) turns to the GRANT to run for the admin account.
-const dumpGrantLead = "Jalankan di master:"
+// The agent's createDumpUser warning when it had to give the dump account
+// RELOAD (dumpGrantsHere in internal/agent/drivers/mysql/users.go), byte
+// for byte: dumpWarnHead, the MySQL version, dumpWarnMid, the admin
+// account as the agent quotes it (grants.AgentQuote), dumpWarnTail. The
+// panel only compares it, and logs none of it (R90).
+const (
+	dumpWarnHead = "akun dump sementara mendapat RELOAD (yang juga membolehkan RESET MASTER), bukan FLUSH_TABLES, " +
+		"karena akun admin MySQL "
+	dumpWarnMid  = " tidak bisa memberikan FLUSH_TABLES. Jalankan di master: GRANT FLUSH_TABLES ON *.* TO "
+	dumpWarnTail = " WITH GRANT OPTION"
+)
 
-// textDumpGrant is P73 (not in the spec): the panel's own lead-in before
-// its own statement for the master's admin account.
-const textDumpGrant = "Jalankan di master: %s"
+// dumpWarnFor matches, as a whole, the warning that names account: a
+// version of 1 to 64 letters, digits or ".+~_-", then account as the agent
+// quotes it. Nothing of the warning is cut out or kept.
+func dumpWarnFor(account string) *regexp.Regexp {
+	return regexp.MustCompile(`\A` + regexp.QuoteMeta(dumpWarnHead) + `[0-9A-Za-z.+~_-]{1,64}` +
+		regexp.QuoteMeta(dumpWarnMid+grants.AgentQuote(account)+dumpWarnTail) + `\z`)
+}
+
+// Texts of the dump-account line (not in the spec): textDumpReload, the
+// panel's own reason, starts it; P73 follows it with the panel's own
+// statement; P74 when the warning cannot be matched with the master's
+// stored account (another account, a changed form, the store unread).
+const (
+	textDumpReload = "Akun dump sementara mendapat RELOAD (yang juga membolehkan RESET MASTER), bukan FLUSH_TABLES, " +
+		"karena akun admin MySQL master tidak bisa memberikan FLUSH_TABLES."
+	// textDumpGrant is P73.
+	textDumpGrant = textDumpReload + " Jalankan di master sebagai root: %s"
+	// textDumpUnmatched is P74.
+	textDumpUnmatched = "Panel tidak bisa mencocokkan peringatan ini dengan akun admin MySQL master yang tercatat, " +
+		"jadi perintahnya tidak ditampilkan. Buka halaman server master dan klik Segarkan; hak yang kurang lalu tampil di sana."
+)
 
 // dumpUserPrefix names the temporary account a replica dumps the master
 // with: dbpanel_dump_<8 hex>, one per dump (SEC-27). The replication
@@ -111,36 +138,28 @@ func (jr *jobRun) copySnapshot(ctx context.Context, cmd string, p proto.Snapshot
 }
 
 // logDumpGrantWarning logs the master agent's createDumpUser warning
-// (I1, R-192): its words up to "Jalankan di master:", and up to any
-// "GRANT" before it, censored like any agent text; then, for the command
-// it ends with, the panel's own statement for the master's inventory
-// account (grants.Statement) after the panel's own lead-in (P73), P72 for
-// an account the panel will not quote, and T28 for anything else. No byte
-// of the agent's command reaches the log.
+// (I1, R-192, ruling R90). A warning of the agent's RELOAD shape
+// (dumpWarnHead) gets panel words only: P73 with the panel's own
+// FLUSH_TABLES statement for the master's stored account when the warning
+// names that account, P72 when the panel will not quote it, P74 for
+// anything else. Any other warning takes the path of every agent warning
+// (logf: labelled, one line, quoted values censored, bounded).
 func (jr *jobRun) logDumpGrantWarning(warning string) {
-	head, cmd, found := strings.Cut(warning, dumpGrantLead)
-	if i := strings.Index(strings.ToUpper(head), "GRANT"); i >= 0 {
-		head = head[:i]
-	}
-	if head = strings.TrimSpace(head); head != "" {
-		jr.logf("warn", agentLogPrefix+"%s", head)
-	}
-	if !found {
+	if !strings.HasPrefix(warning, dumpWarnHead) {
+		jr.logf("warn", agentLogPrefix+"%s", warning)
 		return
 	}
-	account := ""
-	if inv, err := jr.r.d.Store.GetInventory(jr.master()); err == nil {
-		account = inv.Account
+	line := textDumpReload + " " + textDumpUnmatched
+	inv, err := jr.r.d.Store.GetInventory(jr.master())
+	if err == nil && inv.Account != "" && dumpWarnFor(inv.Account).MatchString(warning) {
+		if stmt, ok := grants.FlushTablesStatement(inv.Account); ok {
+			line = fmt.Sprintf(textDumpGrant, stmt)
+		} else {
+			line = textDumpReload + " " + grants.TextUnquotableAccount("master", "server master",
+				grants.Advice{Grantable: []string{"FLUSH_TABLES"}})
+		}
 	}
-	adv := grants.Advise([]string{strings.TrimPrefix(cmd, " ")}, account)
-	switch {
-	case adv.Unquotable:
-		jr.logLine("warn", grants.TextUnquotableAccount("master", "server master", adv.Privileges))
-	case len(adv.Statements) == 1:
-		jr.logLine("warn", fmt.Sprintf(textDumpGrant, adv.Statements[0]))
-	default:
-		jr.logLine("warn", grants.TextUnknownGrants)
-	}
+	jr.logLine("warn", line)
 }
 
 // lookupIP resolves a host name; tests replace it.

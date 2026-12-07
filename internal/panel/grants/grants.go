@@ -132,13 +132,19 @@ type Advice struct {
 	// Unquotable.
 	Unknown bool
 	// Unquotable: the account (not empty) has a name the panel will not
-	// quote, so no statement is built and P72 is shown (ruling R87).
+	// quote, so no statement is built and P72 is shown (rulings R87, R91).
 	Unquotable bool
-	// Privileges, with Unquotable: the missing privileges as the panel's
-	// own list entries, each once, read by the strict parse from the items
-	// that name the account as the agent quotes it (GRANT OPTION, last,
-	// when an item asks for it); none when no item could be read.
-	Privileges []string
+	// With Unquotable, what the strict parse read from the items that name
+	// the account as the agent quotes it, each privilege once, by the
+	// panel's own list entries; all empty when no item could be read.
+	// Privileges are asked for without the grant option, Grantable with it
+	// (a privilege asked for both ways is only in Grantable), and
+	// StaticGrantOption is "GRANT USAGE ... WITH GRANT OPTION": the grant
+	// option MySQL 8 keeps once for all static privileges at *.*, where a
+	// dynamic privilege keeps its own.
+	Privileges        []string
+	Grantable         []string
+	StaticGrantOption bool
 }
 
 // Advise is the panel's advice for the agent's MissingGrants items of
@@ -147,25 +153,31 @@ type Advice struct {
 // is the way out.
 func Advise(items []string, account string) Advice {
 	var a Advice
-	if _, ok := quoteAccount(account); !ok && account != "" {
+	if Unquotable(account) {
 		a.Unquotable = true
-		to := agentQuote(account)
+		to := AgentQuote(account)
 		for _, it := range items {
 			privs, suffix, ok := parse(it, to)
 			if !ok {
 				continue
 			}
-			if suffix != "" {
-				privs = append(privs, grantOption)
-			}
-			for _, p := range privs {
-				if !slices.Contains(a.Privileges, p) {
-					a.Privileges = append(a.Privileges, p)
+			switch {
+			case len(privs) == 1 && privs[0] == grantOption:
+				a.StaticGrantOption = true
+			case suffix != "":
+				for _, p := range privs {
+					a.Privileges = slices.DeleteFunc(a.Privileges, func(q string) bool { return q == p })
+					if !slices.Contains(a.Grantable, p) {
+						a.Grantable = append(a.Grantable, p)
+					}
+				}
+			default:
+				for _, p := range privs {
+					if !slices.Contains(a.Privileges, p) && !slices.Contains(a.Grantable, p) {
+						a.Privileges = append(a.Privileges, p)
+					}
 				}
 			}
-		}
-		if i := slices.Index(a.Privileges, grantOption); i >= 0 {
-			a.Privileges = append(slices.Delete(a.Privileges, i, i+1), grantOption)
 		}
 		return a
 	}
@@ -182,12 +194,30 @@ func Advise(items []string, account string) Advice {
 	return a
 }
 
-// agentQuote is account quoted as the agent's quoteAccount quotes it
+// Unquotable reports whether account is one the panel has but will not
+// quote (P72): not empty, and refused by quoteAccount.
+func Unquotable(account string) bool {
+	_, ok := quoteAccount(account)
+	return !ok && account != ""
+}
+
+// FlushTablesStatement is the panel's own statement giving account
+// FLUSH_TABLES with the grant option, the one GRANT the agent asks for
+// when it had to give a dump account RELOAD (dumpGrantsHere in the
+// agent); ok false for an account quoteAccount refuses.
+func FlushTablesStatement(account string) (stmt string, ok bool) {
+	to, ok := quoteAccount(account)
+	if !ok {
+		return "", false
+	}
+	return grantPrefix + "FLUSH_TABLES" + onAll + to + withGO, true
+}
+
+// AgentQuote is account quoted as the agent's quoteAccount quotes it
 // (internal/agent/drivers/mysql): split at the last "@", each part in
-// single quotes with backslashes and quotes doubled. Only Advise compares
-// with it, to read the privileges of an account the panel will not quote;
-// the panel never prints it.
-func agentQuote(account string) string {
+// single quotes with backslashes and quotes doubled. The panel only
+// compares agent text with it, never prints it.
+func AgentQuote(account string) string {
 	user, host := account, ""
 	if i := strings.LastIndex(account, "@"); i >= 0 {
 		user, host = account[:i], account[i+1:]
@@ -196,22 +226,34 @@ func agentQuote(account string) string {
 	return q(user) + "@" + q(host)
 }
 
-// TextUnquotableAccount is P72 (not in the spec, ruling R87): why the
-// panel prints no GRANT for an account whose name it will not quote, the
-// missing privileges by the panel's own names (privs; none when they
-// could not be read), and the two ways out. who names the server ("server
-// ini", "master"), page the page whose Hubungkan ulang button reconnects
-// it ("server ini", "server master").
-func TextUnquotableAccount(who, page string, privs []string) string {
-	const tail = " di sesi MySQL sebagai root, atau klik Hubungkan ulang di halaman %s dan pakai akun yang namanya " +
-		"hanya huruf, angka, garis bawah, titik dan tanda hubung."
-	if len(privs) == 0 {
-		return fmt.Sprintf("Panel tidak menampilkan perintah GRANT karena nama akun admin MySQL %s memuat karakter yang "+
-			"tidak biasa, dan hak yang kurang tidak bisa dibaca panel. Berikan sendiri hak yang diperiksa panel "+
-			"(daftarnya di README, bagian Hubungkan MySQL)"+tail, who, page)
+// TextUnquotableAccount is P72 (not in the spec, rulings R87, R91): why
+// the panel prints no GRANT for an account whose name it will not quote
+// (empty, too long, or holding unusual characters), the missing
+// privileges by the panel's own names with WITH GRANT OPTION where adv
+// asks for it (or that they could not be read), and the two ways out.
+// who names the server ("server ini", "master"), page the page whose
+// Hubungkan ulang button reconnects it ("server ini", "server master").
+func TextUnquotableAccount(who, page string, adv Advice) string {
+	head := fmt.Sprintf("Panel tidak menampilkan perintah GRANT karena nama akun admin MySQL %s kosong, terlalu panjang, "+
+		"atau memuat karakter yang tidak biasa.", who)
+	exit := fmt.Sprintf("klik Hubungkan ulang di halaman %s dan pakai akun yang namanya hanya huruf, angka, garis bawah, "+
+		"titik dan tanda hubung.", page)
+	var groups []string
+	if len(adv.Privileges) > 0 {
+		groups = append(groups, strings.Join(adv.Privileges, ", "))
 	}
-	return fmt.Sprintf("Panel tidak menampilkan perintah GRANT karena nama akun admin MySQL %s memuat karakter yang "+
-		"tidak biasa. Berikan sendiri hak yang kurang (%s)"+tail, who, strings.Join(privs, ", "), page)
+	if len(adv.Grantable) > 0 {
+		groups = append(groups, strings.Join(adv.Grantable, ", ")+" dengan WITH GRANT OPTION")
+	}
+	if adv.StaticGrantOption {
+		groups = append(groups, "GRANT OPTION untuk hak statis (GRANT USAGE ON *.* … WITH GRANT OPTION)")
+	}
+	if len(groups) == 0 {
+		return head + " Hak yang kurang tidak bisa dibaca panel: berikan sendiri hak yang diperiksa panel (daftarnya di " +
+			"README, bagian Hubungkan MySQL) di sesi MySQL sebagai root, atau " + exit
+	}
+	return head + " Berikan sendiri hak ON *.* berikut di sesi MySQL sebagai root: " + strings.Join(groups, "; ") +
+		". Atau " + exit
 }
 
 // quoteAccount quotes account (CURRENT_USER()'s user@host) as

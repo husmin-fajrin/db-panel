@@ -363,19 +363,41 @@ melaporkan hak yang kurang dalam bentuk lain, panel menulis "Agent
 melaporkan hak yang kurang dalam bentuk yang tidak dikenal panel, jadi
 perintahnya tidak ditampilkan. Klik Segarkan; bila tetap begini, perbarui
 agent server ini." Panel juga tidak menyusun perintah untuk akun yang
-namanya memuat karakter selain huruf, angka, `_`, `.`, `-` dan `%` (pada
-host juga `:` dan `/`), misalnya kutip atau spasi. Untuk akun seperti itu
-panel menulis "Panel tidak menampilkan perintah GRANT karena nama akun admin
-MySQL server ini memuat karakter yang tidak biasa. Berikan sendiri hak yang
-kurang (<hak>) di sesi MySQL sebagai root, atau klik Hubungkan ulang di
-halaman server ini dan pakai akun yang namanya hanya huruf, angka, garis
-bawah, titik dan tanda hubung." Bila panel tidak bisa membaca hak yang
-kurang, kalimat keduanya menjadi "Berikan sendiri hak yang diperiksa panel
-(daftarnya di README, bagian Hubungkan MySQL) …", yaitu daftar di bawah.
+namanya kosong, terlalu panjang, atau memuat karakter selain huruf, angka,
+`_`, `.`, `-` dan `%` (pada host juga `:` dan `/`), misalnya kutip atau
+spasi. Untuk akun seperti itu panel menulis "Panel tidak menampilkan perintah
+GRANT karena nama akun admin MySQL server ini kosong, terlalu panjang, atau
+memuat karakter yang tidak biasa. Berikan sendiri hak ON *.* berikut di sesi
+MySQL sebagai root: <hak>. Atau klik Hubungkan ulang di halaman server ini
+dan pakai akun yang namanya hanya huruf, angka, garis bawah, titik dan tanda
+hubung." Di tempat <hak>, hak yang diminta tanpa grant option ditulis
+lebih dulu (misalnya "RELOAD, PROCESS"), lalu hak yang perlu grant option
+dengan "dengan WITH GRANT OPTION" (misalnya "BACKUP_ADMIN, FLUSH_TABLES
+dengan WITH GRANT OPTION"; di MySQL 8 hak dinamis seperti ini menyimpan
+grant option-nya sendiri, jadi tulis `WITH GRANT OPTION` di `GRANT` untuk hak
+itu), lalu bila perlu "GRANT OPTION untuk hak statis (GRANT USAGE ON *.* …
+WITH GRANT OPTION)" (hak statis berbagi satu grant option). Bila panel tidak
+bisa membaca hak yang kurang, kalimat sesudah kalimat pertama menjadi "Hak
+yang kurang tidak bisa dibaca panel: berikan sendiri hak yang diperiksa panel
+(daftarnya di README, bagian Hubungkan MySQL) di sesi MySQL sebagai root,
+atau klik Hubungkan ulang …", yaitu daftar di bawah.
+
 Saat Buat replika memberi akun dump sementara RELOAD karena akun admin master
-tidak bisa memberikan FLUSH_TABLES, log pekerjaannya juga hanya memuat
-perintah yang disusun panel ("Jalankan di master: GRANT FLUSH_TABLES ON *.*
-TO …"), atau salah satu kalimat di atas. Di server yang dikarantina
+tidak bisa memberikan FLUSH_TABLES, log pekerjaannya memuat kalimat panel
+sendiri, tanpa kata-kata agent: "Akun dump sementara mendapat RELOAD (yang
+juga membolehkan RESET MASTER), bukan FLUSH_TABLES, karena akun admin MySQL
+master tidak bisa memberikan FLUSH_TABLES.", lalu salah satu dari: "Jalankan
+di master sebagai root: GRANT FLUSH_TABLES ON *.* TO '<pengguna>'@'<host>'
+WITH GRANT OPTION" (perintah yang disusun panel untuk akun yang tercatat);
+kalimat di atas untuk nama akun yang tidak biasa, dengan "master" dan
+"halaman server master"; atau "Panel tidak bisa mencocokkan peringatan ini
+dengan akun admin MySQL master yang tercatat, jadi perintahnya tidak
+ditampilkan. Buka halaman server master dan klik Segarkan; hak yang kurang
+lalu tampil di sana." Peringatan agent dalam bentuk lain tercatat seperti
+peringatan agent lain: diberi label "agent:", satu baris, dibatasi, dan nilai
+berkutipnya disensor.
+
+Di server yang dikarantina
 (master lama), MySQL baca-saja menolak `GRANT` biasa, jadi spanduknya
 menulis "Akun admin MySQL ini kurang hak. Jalankan di server ini: sudo
 dbpanel agent grant-admin, lalu klik Segarkan." (lihat "Memberi hak SHOW

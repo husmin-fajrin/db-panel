@@ -1715,7 +1715,7 @@ func TestServerPageUnknownGrantsT28(t *testing.T) {
 	// R87: an account the panel will not quote: P72 alone (no T28, no
 	// GRANT block, nothing of the account), with the privileges read by
 	// the panel's own names; the Hubungkan ulang button it names is there.
-	p72 := grants.TextUnquotableAccount("server ini", "server ini", []string{"RELOAD"})
+	p72 := grants.TextUnquotableAccount("server ini", "server ini", grants.Advice{Privileges: []string{"RELOAD"}})
 	body = page("o'brien@localhost", append([]string{"GRANT RELOAD ON *.* TO 'o''brien'@'localhost'"}, evil...))
 	if n := strings.Count(body, template.HTMLEscapeString(p72)); n != 1 {
 		t.Errorf("unquotable account: P72 shown %d times, want 1", n)
