@@ -437,21 +437,22 @@ func (u *uiClient) confirmToken(action, kind string, id int64) string {
 // approveJob is "Setujui" of the waiting job j as the user gives it on the
 // job page: when the button asks for a confirmation (a job that drops
 // data, spec 5.6), the password dialog's job_approve token for j and its
-// server goes with it.
+// server goes with it. It is for jobs whose Setujui never asks the backup
+// tick (prepare_master's restart, a create_replica that is no rebuild,
+// add_databases): a page that asks for it fails the test.
 func (u *uiClient) approveJob(j store.Job) {
 	u.t.Helper()
-	u.approveJobAck(j, false)
+	u.approveJobAck(j, false, false)
 }
 
 // approveJobAck is approveJob that, with accept, also ticks the
 // acknowledgement of the old master's connections when the approve dialog
 // of its rebuild asks for it (it reads them again, SP-1); without accept a
-// dialog that asks for it fails the test. The backup tick goes with it
-// only when the page shows it (a rebuild before its attempt destroyed
-// data while the backup row asks, approveForm).
-func (u *uiClient) approveJobAck(j store.Job, accept bool) {
+// dialog that asks for it fails the test. tick is whether the page must
+// ask the backup tick (approveForm), which then goes with it.
+func (u *uiClient) approveJobAck(j store.Job, accept, tick bool) {
 	u.t.Helper()
-	form, page := u.approveForm(j)
+	form, page := u.approveForm(j, tick)
 	if strings.Contains(page, `name="accept_connections" value="1" form="form-setujui"`) {
 		if !accept {
 			u.t.Fatalf("the approval of job %s asks to acknowledge connections:\n%s", j.ID, textOf(page))
@@ -465,25 +466,65 @@ func (u *uiClient) approveJobAck(j store.Job, accept bool) {
 // tick its page asks for.
 const e2eBackupTickBanner = `Centang "Saya sudah memastikan ada cadangan (backup) terbaru" untuk melanjutkan.`
 
-// The backup tick as the job page renders it: tied to the approve form
-// (Setujui), and in the retry dialog (Ulangi).
-const (
-	e2eApproveTick = `name="backup_ack" value="1" form="form-setujui" required`
-	e2eRetryTick   = `name="backup_ack" value="1" required`
-)
+// inputRe is one <input> element.
+var inputRe = regexp.MustCompile(`<input\b[^>]*>`)
+
+// backupTick reports whether page holds the backup tick (an input named
+// backup_ack) at all, and whether one is tied to the approve form
+// (form-setujui), whatever the order of the attributes.
+func backupTick(page string) (asks, setujui bool) {
+	for _, in := range inputRe.FindAllString(page, -1) {
+		if !strings.Contains(in, `name="backup_ack"`) {
+			continue
+		}
+		asks = true
+		if strings.Contains(in, `form="form-setujui"`) {
+			setujui = true
+		}
+	}
+	// Any other spelling of the field still counts as asking, so a "not
+	// asked" check cannot pass on markup the regexp misses.
+	return asks || strings.Contains(page, "backup_ack"), setujui
+}
+
+// rebuildApproveTick is whether Setujui of the waiting first attempt of a
+// rebuild j asks the backup tick, by what it waits for (task 24; in these
+// tests no backup folder is set, so the gate's backup row always asks):
+// a wait before the copy (the drop list, a foreign source, CLONE) comes
+// before anything on the old master is destroyed and asks; the wait for
+// the admin account to be reconnected comes after the copy and does not.
+func rebuildApproveTick(t *testing.T, j store.Job) bool {
+	t.Helper()
+	for _, w := range []string{orchestrator.WaitWipe, orchestrator.WaitForeignSource, orchestrator.WaitClone} {
+		if strings.Contains(j.ParamsJSON, `"wait_reason":"`+w+`"`) {
+			return true
+		}
+	}
+	if strings.Contains(j.ParamsJSON, `"wait_reason":"`+orchestrator.WaitReconnect+`"`) {
+		return false
+	}
+	t.Fatalf("rebuild %s waits for something this test has no backup-tick expectation for: %s", j.ID, j.ParamsJSON)
+	return false
+}
 
 // approveForm is the Setujui form of the waiting job j as the user posts
 // it from the job page: the job_approve token when the button asks for a
-// confirmation, and the backup tick when the page shows it. It answers
-// the form and the page it read.
-func (u *uiClient) approveForm(j store.Job) (url.Values, string) {
+// confirmation, and the backup tick, which the page must show exactly
+// when tick (tied to the approve form). It answers the form and the page
+// it read.
+func (u *uiClient) approveForm(j store.Job, tick bool) (url.Values, string) {
 	u.t.Helper()
 	form := url.Values{}
 	page := u.get("/jobs/" + j.ID)
 	if strings.Contains(page, `data-confirm-action="job_approve:`+j.ID+`"`) {
 		form.Set("confirm_token", u.confirmToken("job_approve:"+j.ID, "job", j.ServerID))
 	}
-	if strings.Contains(page, e2eApproveTick) {
+	asks, setujui := backupTick(page)
+	if tick && !setujui || !tick && asks {
+		u.t.Fatalf("Setujui of job %s (%s): page asks the backup tick = %v (tied to the approve form %v), want %v:\n%s",
+			j.ID, j.ParamsJSON, asks, setujui, tick, textOf(page))
+	}
+	if tick {
 		form.Set("backup_ack", "1")
 	}
 	return form, page
@@ -491,10 +532,9 @@ func (u *uiClient) approveForm(j store.Job) (url.Values, string) {
 
 // retryForm is the "Ya, ulangi" form of job id on server srv as the user
 // posts it: it opens the retry dialog (retry/prepare), takes the
-// job_retry token, and ticks the backup acknowledgement when the dialog
-// shows it. It answers the form and whether the dialog asked for the
-// tick.
-func (u *uiClient) retryForm(id string, srv int64) (url.Values, bool) {
+// job_retry token, and ticks the backup acknowledgement, which the dialog
+// must show exactly when tick.
+func (u *uiClient) retryForm(id string, srv int64, tick bool) url.Values {
 	u.t.Helper()
 	jobPath := "/jobs/" + id
 	if loc := u.postRedirect(jobPath+"/retry/prepare", nil); loc != jobPath+"?buka=ulangi" {
@@ -504,12 +544,14 @@ func (u *uiClient) retryForm(id string, srv int64) (url.Values, bool) {
 	if !strings.Contains(dialog, "Ya, ulangi") {
 		u.t.Fatalf("job %s offers no retry dialog:\n%s", id, textOf(dialog))
 	}
+	if asks, _ := backupTick(dialog); asks != tick {
+		u.t.Fatalf("Ulangi of job %s: dialog asks the backup tick = %v, want %v:\n%s", id, asks, tick, textOf(dialog))
+	}
 	form := url.Values{"confirm_token": {u.confirmToken("job_retry:"+id, "job", srv)}}
-	asks := strings.Contains(dialog, e2eRetryTick)
-	if asks {
+	if tick {
 		form.Set("backup_ack", "1")
 	}
-	return form, asks
+	return form
 }
 
 // connectMySQL is "Hubungkan MySQL" on server id with form, as the user
@@ -902,7 +944,9 @@ func (e *e2ePromoteTopology) createReplica(t *testing.T, master, target *e2eNode
 		if strings.Contains(j.ParamsJSON, `"wait_reason":"reconnect"`) {
 			e.connectRoot(t, target)
 		}
-		e.ui.approveJobAck(j, rebuild && accept)
+		// A rebuild's wait asks the backup tick by what it waits for; a
+		// create_replica that is no rebuild never asks.
+		e.ui.approveJobAck(j, rebuild && accept, rebuild && rebuildApproveTick(t, j))
 		return true
 	})
 	if job.Status != store.JobSucceeded {

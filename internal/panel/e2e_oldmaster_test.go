@@ -219,10 +219,7 @@ func TestE2ERebuildFailsBeforeCopyThenLeftoverThenRetry(t *testing.T) {
 	// The attempt failed before the copy step destroyed anything, so the
 	// dialog asks the backup tick of the rebuild's start (task 24); a post
 	// without it is refused with G15 before the token is used.
-	form, asks := ui.retryForm(id, m.srv())
-	if !asks {
-		t.Fatalf("retry dialog of the rebuild failed at %q does not ask the backup tick", "Periksa master")
-	}
+	form := ui.retryForm(id, m.srv(), true)
 	withoutTick := url.Values{"confirm_token": form["confirm_token"]}
 	if status, body := ui.post(jobPath+"/retry", withoutTick); status != http.StatusBadRequest ||
 		!strings.Contains(pageText(body), e2eBackupTickBanner) {
@@ -236,7 +233,8 @@ func TestE2ERebuildFailsBeforeCopyThenLeftoverThenRetry(t *testing.T) {
 		t.Fatalf("Ulangi after the approval ended = %d (first code %s):\n%s", status, firstCode, refusal)
 	}
 	approveOn(t, m, code)
-	form, _ = ui.retryForm(id, m.srv())
+	// Still before the copy: the new attempt asks the tick again.
+	form = ui.retryForm(id, m.srv(), true)
 	if loc := ui.postRedirect(jobPath+"/retry", form); !strings.HasPrefix(loc, jobPath) {
 		t.Fatalf("retry redirected to %q", loc)
 	}
@@ -262,7 +260,9 @@ func TestE2ERebuildFailsBeforeCopyThenLeftoverThenRetry(t *testing.T) {
 		}
 		// Setujui, with its dialog's leftover warning (spec 5.1: the
 		// rebuild that waits takes Setujui; Periksa is no newer job).
-		form, _ := ui.approveForm(j)
+		// The retried rebuild waits at its drop list, before the copy:
+		// Setujui asks the backup tick.
+		form, _ := ui.approveForm(j, true)
 		if status, body := ui.post(jobPath+"/approve", form); status != http.StatusSeeOther {
 			t.Fatalf("Setujui of the retried rebuild that waits = %d:\n%s", status, textOf(body))
 		}
@@ -370,7 +370,8 @@ func TestE2ERebuildFailsAfterSettle(t *testing.T) {
 	stop := conflictWriter(t, ra, m.inst.Port)
 	id := e.startRebuild(t, ra, m)
 	job := waitJob(t, p, id, e2eCreateTimeout, func(j store.Job) bool {
-		ui.approveJob(j)
+		// Before the copy Setujui asks the backup tick; after it not.
+		ui.approveJobAck(j, false, rebuildApproveTick(t, j))
 		return true
 	})
 	n, werr := stop()
@@ -416,9 +417,7 @@ func TestE2ERebuildFailsAfterSettle(t *testing.T) {
 		t.Fatalf("job page of the rebuild failed at Verifikasi offers no Ulangi dari tahap ini:\n%s", textOf(jobPage))
 	}
 	// Past the copy (and the settle) its Ulangi asks no backup tick.
-	if _, asks := ui.retryForm(id, m.srv()); asks {
-		t.Fatal("retry dialog of the rebuild failed after the settle asks the backup tick")
-	}
+	ui.retryForm(id, m.srv(), false)
 	t.Logf("failed-after-settle flow took %s after the topology was ready", time.Since(start).Round(time.Second))
 }
 

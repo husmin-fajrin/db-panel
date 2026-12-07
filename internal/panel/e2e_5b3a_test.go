@@ -301,7 +301,8 @@ func TestE2ERebuildFailedThenRetryWaitsForApproval(t *testing.T) {
 	firstCode := approveCodeOf(ui.get(formPath))
 	id := e.startRebuild(t, ra, m)
 	job := waitJob(t, p, id, e2eCreateTimeout, func(j store.Job) bool {
-		ui.approveJobAck(j, true)
+		// Before the copy: Setujui asks the backup tick (task 24).
+		ui.approveJobAck(j, true, rebuildApproveTick(t, j))
 		return true
 	})
 	_, steps, err := p.Store.GetJob(id)
@@ -330,11 +331,7 @@ func TestE2ERebuildFailedThenRetryWaitsForApproval(t *testing.T) {
 	// 24).
 	retry := func() (int, string) {
 		t.Helper()
-		form, asks := ui.retryForm(id, m.srv())
-		if asks {
-			t.Fatal("retry dialog of the rebuild failed in Salin data after its drop asks the backup tick")
-		}
-		return ui.post(jobPath+"/retry", form)
+		return ui.post(jobPath+"/retry", ui.retryForm(id, m.srv(), false))
 	}
 	status, body := retry()
 	refusal := pageText(body)
@@ -356,7 +353,9 @@ func TestE2ERebuildFailedThenRetryWaitsForApproval(t *testing.T) {
 		t.Fatalf("Ulangi after the new approval = %d:\n%s", status, pageText(body))
 	}
 	job = waitJob(t, p, id, e2eCreateTimeout, func(j store.Job) bool {
-		ui.approveJobAck(j, true)
+		// The attempt that dropped a destroyed data: no wait of the
+		// retried rebuild asks the backup tick.
+		ui.approveJobAck(j, true, false)
 		return true
 	})
 	if job.Status != store.JobSucceeded {
