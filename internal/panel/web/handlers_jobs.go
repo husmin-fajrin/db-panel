@@ -692,6 +692,7 @@ type promoteJobParams struct {
 	PartialCandidate  bool    `json:"partial_candidate"`
 	AcceptUnreachable []int64 `json:"accept_unreachable"`
 	AcceptBranched    bool    `json:"accept_branched"`
+	PastPoint         bool    `json:"past_point"`
 }
 
 // promoteParamsOf reads job's promote params; unreadable params read as

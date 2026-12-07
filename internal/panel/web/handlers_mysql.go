@@ -670,16 +670,34 @@ func sourceChangeText(topo store.Topology, master string) string {
 	return fmt.Sprintf(msgSourceByUser, topo.SourceChangedBy, at, master)
 }
 
-// sentLockText is T14 with its tail T14t for the planned promote job
-// jobID of master, whose mysql.promote was sent.
+// Texts of the master page for a planned promote job whose lock record
+// stands and that sent mysql.promote (no "Buka kunci promote" then).
+const (
+	// msgSentLock is P46: the candidate; the page reads no candidate, its
+	// job's Ulangi does.
+	msgSentLock = `Promote ke kandidat %s sudah dikirim dan panel belum tahu hasilnya. Buka pekerjaan promote-nya dan ` +
+		`tekan "Ulangi dari tahap ini": panel membaca kandidat lebih dulu.`
+	// msgSentLockPastPoint is P93: the job passed the point of no return
+	// (the candidate took writes) and a later step failed; Ulangi
+	// finishes it. No root command: the candidate is a master.
+	msgSentLockPastPoint = `Kandidat %s sudah menerima tulisan sebagai master baru, tetapi pekerjaan promote-nya belum ` +
+		`selesai. Buka pekerjaan promote-nya dan tekan "Ulangi dari tahap ini" untuk menyelesaikannya.`
+)
+
+// sentLockText is the master page's text for the planned promote job
+// jobID of master, whose mysql.promote was sent: P46 with its tail T14t,
+// or P93 once the job is past the point of no return.
 func (a *app) sentLockText(jobID, master string) string {
 	cand := "?"
+	var past bool
 	if job, _, err := a.Store.GetJob(jobID); err == nil {
-		cand = a.serverName(promoteParamsOf(job).CandidateServerID)
+		p := promoteParamsOf(job)
+		cand, past = a.serverName(p.CandidateServerID), p.PastPoint
 	}
-	e := &orchestrator.PromoteSentError{Code: orchestrator.PromoteSentUnreadable, Candidate: cand,
-		Tail: orchestrator.PromoteSentTailPlannedLocked, Master: master}
-	return e.Error()
+	if past {
+		return fmt.Sprintf(msgSentLockPastPoint, cand)
+	}
+	return fmt.Sprintf(msgSentLock, cand) + " " + orchestrator.PlannedLockTail(master)
 }
 
 // liveReport reports whether v, the monitor's view of serverID, holds a

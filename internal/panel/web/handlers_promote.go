@@ -50,9 +50,15 @@ const (
 	// the old master is dead or cut off from the applications.
 	msgOldMasterAck = `Centang "Saya sudah memastikan master lama mati atau terputus dari aplikasi" untuk melanjutkan promote darurat.`
 
-	// reasonWritable: a replica read writable, or not answering with a
-	// writable last report (T24, T24b name it in the blocker).
+	// reasonWritable: a replica read writable with super_read_only OFF
+	// (T24 names it in the blocker).
 	reasonWritable = "Bisa ditulis (super_read_only mati); mungkin sudah menjadi master"
+	// reasonWritableReadOnlyOff is P96: a replica read read_only OFF with
+	// super_read_only ON (P97 names it in the blocker).
+	reasonWritableReadOnlyOff = "Bisa ditulis (read_only mati); mungkin sudah menjadi master"
+	// reasonWritableSilent is P50: not answering, its last report writable
+	// (T24b names it in the blocker).
+	reasonWritableSilent = "Terakhir melaporkan bisa ditulis dan sekarang tidak menjawab; mungkin sudah menjadi master"
 	// reasonAgentOffline is the orchestrator's reason for a replica whose
 	// agent is offline (an unreachable replica).
 	reasonAgentOffline = "Agent offline"
@@ -546,8 +552,12 @@ func (a *app) newPromotePage(r *http.Request, srv store.Server, topo store.Topol
 		}
 		row.Position, row.Backlog = positionText(v, c, p.LastReport), backlogText(c)
 		switch {
-		case c.Writable || c.WritableSilent:
+		case c.Writable && c.WritableReadOnlyOffOnly:
+			row.NotSelectable = reasonWritableReadOnlyOff
+		case c.Writable:
 			row.NotSelectable = reasonWritable
+		case c.WritableSilent:
+			row.NotSelectable = reasonWritableSilent
 		case !c.Eligible:
 			row.NotSelectable = c.Reason
 		default:

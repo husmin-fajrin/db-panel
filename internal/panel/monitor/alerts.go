@@ -127,6 +127,10 @@ type ruleCtx struct {
 	online bool
 	// reportSize: serverState.reportSize.
 	reportSize reportSize
+	// promoteLocked: a master reading Terkunci whose promote lock record
+	// the panel holds, its job offering "Buka kunci promote"
+	// (Monitor.promoteLocked).
+	promoteLocked bool
 }
 
 // reportSize is what the panel last heard of the size of a server's
@@ -213,7 +217,7 @@ var alertRules = []alertRule{
 			if !isReplica(v) || !v.Status.LockLost {
 				return false, ""
 			}
-			return true, "Kunci replika terlepas (super_read_only mati); aplikasi bisa menulis langsung ke replika."
+			return true, replicaUnlockedMessage(v)
 		},
 		close: func(v View, _ ruleCtx) bool {
 			return !isReplica(v) || (lockJudged(v.Status.Code) && !v.Status.LockLost)
@@ -221,12 +225,16 @@ var alertRules = []alertRule{
 	},
 	{
 		kind: KindMasterLocked,
-		open: func(v View, _ ruleCtx) (bool, string) {
+		open: func(v View, ctx ruleCtx) (bool, string) {
 			if !isMaster(v) || v.Status.Code != StatusLocked {
 				return false, ""
 			}
 			// The detail may end with its own full stop (P13).
-			return true, strings.TrimSuffix(redact.Quotes(v.Status.Detail), ".") + ". " + masterLockedAdvice
+			advice := masterLockedAdvice
+			if ctx.promoteLocked {
+				advice = masterLockedByPromote
+			}
+			return true, strings.TrimSuffix(redact.Quotes(v.Status.Detail), ".") + ". " + advice
 		},
 		close: func(v View, _ ruleCtx) bool {
 			return !isMaster(v) || v.Status.Code == StatusHealthy
@@ -912,6 +920,9 @@ func (m *Monitor) ruleCtx(id int64, s *serverState, v View, now time.Time) ruleC
 	ctx := ruleCtx{now: now, set: m.settings,
 		connHighSince: s.connHighSince, syncedSince: s.syncedSince, outSince: s.outSince, repState: s.repState,
 		unpinnedReports: s.unpinnedReports, online: s.online, reportSize: s.reportSize}
+	if v.Role == store.RoleMaster && v.Status.Code == StatusLocked && m.promoteLocked != nil {
+		ctx.promoteLocked = m.promoteLocked(id)
+	}
 	if v.Role == store.RoleMaster {
 		if srv, err := m.st.GetServer(id); err == nil {
 			ctx.server = &srv
@@ -1153,6 +1164,35 @@ func tlsExpiringMessage(server string, left time.Duration) string {
 		return "Sertifikat MySQL " + server + " kedaluwarsa kurang dari sehari lagi."
 	}
 	return fmt.Sprintf("Sertifikat MySQL %s kedaluwarsa dalam %d hari.", server, days)
+}
+
+// masterLockedByPromote is P53: master_locked's advice while the panel
+// holds a promote's lock record of the master whose job offers "Buka
+// kunci promote".
+const masterLockedByPromote = `Master ini dikunci oleh promote: buka pekerjaan promote itu dan tekan "Buka kunci ` +
+	`promote"; agent memeriksa kandidat lebih dulu.`
+
+// Messages of replica_unlocked by the flags the replica reads: both OFF
+// (the text from before the text pass), read_only ON alone (P49),
+// super_read_only ON alone (P95; only a MySQL start leaves it).
+const (
+	replicaUnlockedBothOff  = "Kunci replika terlepas (super_read_only mati); aplikasi bisa menulis langsung ke replika."
+	replicaUnlockedReadOnly = "Kunci replika terlepas sebagian (read_only ON, super_read_only OFF); akun dengan hak SUPER " +
+		"bisa menulis langsung ke replika."
+	replicaUnlockedSuperOnly = "Kunci replika terlepas (read_only OFF, super_read_only ON); aplikasi bisa menulis langsung " +
+		"ke replika."
+)
+
+// replicaUnlockedMessage is replica_unlocked's message for v, a replica
+// whose lock is lost.
+func replicaUnlockedMessage(v View) string {
+	switch {
+	case v.Status.LockLostReadOnly:
+		return replicaUnlockedReadOnly
+	case v.Snap != nil && v.Snap.SuperReadOnly:
+		return replicaUnlockedSuperOnly
+	}
+	return replicaUnlockedBothOff
 }
 
 // masterLockedAdvice ends the master_locked alert (spec 5.1): a master

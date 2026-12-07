@@ -262,7 +262,7 @@ func New(d Deps) *Runner {
 		d.Publish = func(string, any) {}
 	}
 	base, stop := context.WithCancel(context.Background())
-	return &Runner{
+	r := &Runner{
 		d: d, log: d.Logger, now: d.Now,
 		offlineGrace: defaultOfflineGrace, pollEvery: defaultPollEvery, catchUpMax: defaultCatchUpMax,
 		promoteCatchUp: defaultPromoteCatchUp, verifyIOWait: defaultVerifyIOWait, unlockTimeout: callTimeout,
@@ -270,6 +270,12 @@ func New(d Deps) *Runner {
 		targets: make(map[int64]*targetLock), onlineSend: onlineSendTimeout, retries: make(map[int64]*quarantineDue),
 		retryScan: quarantineRetryScan, autoInvAt: make(map[int64]time.Time),
 	}
+	// The Monitor words master_locked by whether the panel holds a
+	// promote's lock record (P53); it cannot import this package.
+	if pl, ok := d.Health.(interface{ SetPromoteLocked(func(int64) bool) }); ok {
+		pl.SetPromoteLocked(r.PromoteLockHeld)
+	}
+	return r
 }
 
 // Close stops every job goroutine, the pending-quarantine round and its

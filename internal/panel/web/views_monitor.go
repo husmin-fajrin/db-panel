@@ -35,9 +35,13 @@ type statusView struct {
 	// only "Detail teknis" shows.
 	Detail   string
 	LockLost bool
-	Lag      string    // "tertinggal 12 dtk" / "tertinggal 3 transaksi"; "" when unknown
-	Received time.Time // when the last report was taken; zero when none
-	Now      time.Time
+	// LockLostText words a lost lock by the flags read: P48 (read_only
+	// ON alone), P94 (super_read_only ON alone), the older text for both
+	// OFF; "" when the lock holds.
+	LockLostText string
+	Lag          string    // "tertinggal 12 dtk" / "tertinggal 3 transaksi"; "" when unknown
+	Received     time.Time // when the last report was taken; zero when none
+	Now          time.Time
 	// Explain reads a stopped replica's error, or a status a promotion
 	// left (old master, replica to repoint or rebuild), in plain
 	// language; nil otherwise.
@@ -57,6 +61,32 @@ func (s statusView) ShowDetailInRow() bool {
 type statusFragment struct {
 	statusView
 	Row bool // the compact variant of the dashboard and lists
+}
+
+// Texts of a replica's lost lock on its status card, by the flags read.
+const (
+	msgLockLostBothOff = "MySQL replika ini tidak lagi terkunci hanya-baca (super_read_only mati), sehingga aplikasi " +
+		"bisa menulis ke sana dan isinya bisa berbeda dari master."
+	// msgLockLostReadOnly is P48.
+	msgLockLostReadOnly = "MySQL replika ini terkunci hanya untuk aplikasi (read_only ON, super_read_only OFF): akun " +
+		"dengan hak SUPER bisa menulis ke sana, sehingga isinya bisa berbeda dari master."
+	// msgLockLostSuperOnly is P94 (only a MySQL start leaves it).
+	msgLockLostSuperOnly = "MySQL replika ini tidak terkunci hanya-baca (read_only OFF, super_read_only ON): aplikasi " +
+		"bisa menulis ke sana, sehingga isinya bisa berbeda dari master."
+)
+
+// lockLostText is the status card's sentence for st, read from snap; ""
+// when the lock holds.
+func lockLostText(st monitor.Status, snap *proto.HealthSnapshot) string {
+	switch {
+	case !st.LockLost:
+		return ""
+	case st.LockLostReadOnly:
+		return msgLockLostReadOnly
+	case snap != nil && snap.SuperReadOnly:
+		return msgLockLostSuperOnly
+	}
+	return msgLockLostBothOff
 }
 
 // newStatusView builds the status of server id in role (store.Server.Role)
@@ -79,6 +109,7 @@ func newStatusView(id int64, role string, v monitor.View, ok bool, now time.Time
 	}
 	st := v.Status
 	sv.Label, sv.Code, sv.Severity, sv.Detail, sv.LockLost = st.Code, st.Code, st.Severity, st.Detail, st.LockLost
+	sv.LockLostText = lockLostText(st, v.Snap)
 	if st.Code == monitor.StatusUnreachable {
 		sv.Detail = "MySQL tidak menjawab" // st.Detail may be MySQL's raw error
 	}

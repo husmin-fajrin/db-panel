@@ -90,11 +90,17 @@ const (
 	// refusal while a lock may stand.
 	textEmergencyLockStands = `Sebelum itu, bila agent master tersambung, tekan "Buka kunci promote" pada pekerjaan promote ` +
 		`terencana itu: begitu agent menjawab, panel mencatat kunci terbuka dan promote darurat bisa langsung dijalankan.`
-	// textUnlockFailed is T17, the job log line when the panel could not
-	// lift the lock (also for a canceled promotion); %v is why.
-	textUnlockFailed = `Kunci master tidak bisa dibuka (%v). Pada tenggat kunci agent master membukanya sendiri bila ` +
-		`kandidat masih replika dan semua replika terbaca; bila tidak, kunci dipertahankan. Tekan "Buka kunci promote" untuk ` +
-		`mencoba lagi. Jangan Resync kandidat selama master masih terkunci.`
+	// textUnlockFailed is T17 (worded P98), the job log line when the
+	// panel could not lift the lock (also for a canceled promotion); %v is
+	// why. It names what the guard needs, not its whole list: an agent
+	// restarted after the lock was set holds no candidate account and
+	// keeps the lock past its deadline (guardExpired), and the guard keeps
+	// it too for a candidate it cannot judge (unreachable, writes of its
+	// own, a GTID set that says nothing).
+	textUnlockFailed = `Kunci master tidak bisa dibuka (%v). Pada tenggat kunci agent master membukanya sendiri hanya ` +
+		`bila ia bisa memastikan kandidat masih replika tanpa tulisan sendiri dan semua replika terbaca, dan agent ` +
+		`master tidak di-restart sebelum tenggat itu; bila tidak, kunci dipertahankan. Tekan "Buka kunci promote" ` +
+		`untuk mencoba lagi. Jangan Resync kandidat selama master masih terkunci.`
 )
 
 // notLockedForPromote is the agent's answer to mysql.unlockPromote when no

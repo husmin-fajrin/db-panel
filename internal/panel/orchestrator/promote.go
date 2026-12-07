@@ -986,6 +986,11 @@ func (jr *jobRun) setPromotionStatus(status string) {
 	jr.r.updatePromotion(jr.st.PromotionID, func(p *store.Promotion) { p.Status = status })
 }
 
+// textHalfLockedKept is P92, the job log line of a failed promote whose
+// candidate read read_only ON, super_read_only OFF (sentHalfLocked).
+const textHalfLockedKept = "Kandidat terbaca terkunci hanya untuk aplikasi (read_only ON, super_read_only OFF), jadi panel " +
+	"belum tahu apakah promote sudah membukanya; kunci master tidak dibuka. Tekan Ulangi untuk melanjutkan promote."
+
 // promoteFailed decides how a failed promotion step ends the job. Before
 // the point of no return the master's lock is lifted (planned) and the
 // job fails; after it nothing is undone and the job is partial. When
@@ -993,7 +998,7 @@ func (jr *jobRun) setPromotionStatus(status string) {
 // (promoteSentVerdict): writable is past the point of no return; a job
 // proven over is stored not sent first, and only then is the lock lifted
 // (a failed store keeps the lock and ends partial: the next Ulangi reads
-// the candidate again); unreadable, or a job that may still run, keeps
+// the candidate again); unreadable, half-locked, or a job that may still run, keeps
 // the lock and ends partial, which blocks any other promotion of the
 // topology until a retry settles it.
 func (jr *jobRun) promoteFailed() string {
@@ -1005,6 +1010,10 @@ func (jr *jobRun) promoteFailed() string {
 		case sentUnreadable:
 			jr.logf("warn", "Keadaan kandidat tidak bisa dibaca; kandidat mungkin sudah menerima tulisan, jadi kunci master "+
 				"tidak dibuka. Tekan Ulangi untuk melanjutkan promote.")
+			jr.setPromotionStatus(promotionPartial)
+			return store.JobPartial
+		case sentHalfLocked:
+			jr.logf("warn", textHalfLockedKept)
 			jr.setPromotionStatus(promotionPartial)
 			return store.JobPartial
 		case sentWritable:

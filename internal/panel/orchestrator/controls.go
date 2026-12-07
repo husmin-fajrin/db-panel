@@ -481,8 +481,9 @@ func (r *Runner) readPromoteHold(ctx context.Context, serverID int64) promoteHol
 // the point of no return) can finish from what the candidate reads now
 // (R99): not when unsure.
 //   - Sent, not past the point: Ulangi's own reading (promoteSentVerdict)
-//     is anything but unreadable. Unreadable is answered by T14 again and
-//     again for as long as the candidate stays unreadable.
+//     is anything but unreadable or half-locked. Unreadable is answered
+//     by T14 again and again for as long as the candidate stays
+//     unreadable; half-locked by P45 until it is locked again.
 //   - Past the point: the candidate's mysql.status answers and reads
 //     applications-writable, which is what the old master's agent checks
 //     before it takes its quarantine (it refuses a new master it cannot
@@ -493,7 +494,7 @@ func (r *Runner) readPromoteHold(ctx context.Context, serverID int64) promoteHol
 func (r *Runner) promoteExitWorks(ctx context.Context, j store.Job, st jobState) bool {
 	if !st.PastPoint {
 		v, _ := r.promoteSentVerdict(ctx, j, st)
-		return v != sentUnreadable
+		return v != sentUnreadable && v != sentHalfLocked
 	}
 	sctx, cancel := context.WithTimeout(ctx, sentStatusRead)
 	var cs proto.MySQLStatus

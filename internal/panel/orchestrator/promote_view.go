@@ -61,6 +61,9 @@ type Candidate struct {
 	Writable       bool
 	WritableSilent bool
 	Unread         bool
+	// WritableReadOnlyOffOnly: Writable, read read_only OFF with
+	// super_read_only ON (P97, P96 word it).
+	WritableReadOnlyOffOnly bool
 	// ProbeOK is whether the master answered the replica's probe of its
 	// pinned source (mysql.probeSource); nil when not asked (agent
 	// offline) or when the probe itself failed (ProbeErr).
@@ -280,6 +283,7 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 			}
 		}
 		c.Writable, c.WritableSilent, c.Unread = reads[i].judge(rv)
+		c.WritableReadOnlyOffOnly = c.Writable && reads[i].readOnlyOffOnly()
 		if c.Unread {
 			v.Unread = append(v.Unread, c.Name)
 		}

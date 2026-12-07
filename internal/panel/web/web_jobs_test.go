@@ -593,7 +593,7 @@ func TestJobPagePlannedRetryIsConfirmButton(t *testing.T) {
 
 // TestMasterPageShowsT14ForSentJob (spec 5.2): the Terkunci master's
 // planned promote job whose lock record stands sent mysql.promote: no
-// "Buka kunci promote", but T14 with its tail T14t and a link to the job;
+// "Buka kunci promote", but P46 with its tail T14t and a link to the job;
 // "Buka kunci master" stays.
 func TestMasterPageShowsT14ForSentJob(t *testing.T) {
 	e, f, mon := controlEnv(t)
@@ -604,16 +604,8 @@ func TestMasterPageShowsT14ForSentJob(t *testing.T) {
 		"Kunci master", "Jadikan master baru")
 	f.unlockJob, f.unlockSent = sentJob, true
 	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusLocked}})
-	want := (&orchestrator.PromoteSentError{Code: orchestrator.PromoteSentUnreadable, Candidate: "db-replika",
-		Tail: orchestrator.PromoteSentTailPlannedLocked, Master: "db-master"}).Error()
-	const t14 = `Kandidat db-replika belum bisa dibaca, jadi panel belum tahu apakah ia sudah menerima tulisan. Tidak ada ` +
-		`yang diubah. Tekan "Ulangi dari tahap ini" lagi sesudah agent kandidat tersambung. Master db-master tetap ` +
-		`baca-saja selama itu. Bila kandidat tidak akan kembali, buka master di servernya: sudo dbpanel agent ` +
-		`unlock-master. Jalankan itu hanya sesudah Anda memastikan kandidat bukan master dan tidak akan menjadi ` +
-		`master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati.`
-	if want != t14 {
-		t.Fatalf("T14 with T14t = %q", want)
-	}
+	// P46 with its tail T14t (the text pass replaced T14 here).
+	t14 := fmt.Sprintf(textP46, "db-replika") + " " + fmt.Sprintf(textT14t, "db-master")
 	rec := e.do("GET", "/masters/1", nil, c)
 	wantBody(t, rec, template.HTMLEscapeString(t14), `href="/jobs/`+sentJob+`"`, "data-promote-sent",
 		`action="/masters/1/unlock"`, "Buka kunci master")

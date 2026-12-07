@@ -26,6 +26,12 @@ const (
 		"promote ditolak, juga promote darurat. Bila %s memang bukan master (misalnya dibuka dengan tangan untuk " +
 		"perbaikan): kunci lagi di halaman replikanya, atau lepas dengan Lepas replika, lalu buka halaman ini lagi. " +
 		"Bila aplikasi sudah menulis ke %s: jangan promote; periksa server itu dulu."
+	// textOtherWritableReadOnlyOff is P97: T24 for a replica read
+	// read_only OFF with super_read_only ON; the name three times.
+	textOtherWritableReadOnlyOff = "Replika %s melaporkan bisa ditulis (read_only mati), jadi mungkin sudah menjadi " +
+		"master; promote ditolak, juga promote darurat. Bila %s memang bukan master (misalnya dibuka dengan tangan " +
+		"untuk perbaikan): kunci lagi di halaman replikanya, atau lepas dengan Lepas replika, lalu buka halaman ini " +
+		"lagi. Bila aplikasi sudah menulis ke %s: jangan promote; periksa server itu dulu."
 	// textOtherWritableSilent is T24b: the name twice.
 	textOtherWritableSilent = "Replika %s terakhir melaporkan bisa ditulis dan sekarang tidak menjawab, jadi panel tidak " +
 		"bisa memastikannya; promote ditolak, juga promote darurat. Bila Anda yakin %s bukan master: lepas dengan " +
@@ -41,13 +47,19 @@ const (
 
 // PromoteWritableError is a promote refused over another replica.
 type PromoteWritableError struct {
-	Code string // writable (T24) | writable_silent (T24b) | unreadable (T24c)
+	Code string // writable (T24, P97) | writable_silent (T24b) | unreadable (T24c)
 	Name string
+	// ReadOnlyOffOnly: writable, read read_only OFF with super_read_only
+	// ON (only a MySQL start leaves it): P97 in place of T24.
+	ReadOnlyOffOnly bool
 }
 
 func (e *PromoteWritableError) Error() string {
 	switch e.Code {
 	case "writable":
+		if e.ReadOnlyOffOnly {
+			return fmt.Sprintf(textOtherWritableReadOnlyOff, e.Name, e.Name, e.Name)
+		}
 		return fmt.Sprintf(textOtherWritable, e.Name, e.Name, e.Name)
 	case "writable_silent":
 		return fmt.Sprintf(textOtherWritableSilent, e.Name, e.Name)
@@ -123,6 +135,12 @@ func (rd replicaRead) judge(rv monitor.View) (writable, writableSilent, unread b
 
 // reportNoWrites and reportMayWrite: whether the report says both flags
 // ON (noWrites) or anything else; neither when it has no answer of MySQL.
+// readOnlyOffOnly reports whether rd answered read_only OFF with
+// super_read_only ON, which T24's "super_read_only mati" does not word.
+func (rd replicaRead) readOnlyOffOnly() bool {
+	return rd.known && !rd.readOnly && rd.superReadOnly
+}
+
 func reportNoWrites(rv monitor.View) bool {
 	return rv.Snap != nil && rv.Snap.MySQLOK && noWrites(rv.Snap.ReadOnly, rv.Snap.SuperReadOnly)
 }
@@ -140,7 +158,7 @@ func reportMayWrite(rv monitor.View) bool {
 func (v PromoteView) OtherReplicaRefusal() error {
 	for _, c := range v.Candidates {
 		if c.Writable {
-			return &PromoteWritableError{Code: "writable", Name: c.Name}
+			return &PromoteWritableError{Code: "writable", Name: c.Name, ReadOnlyOffOnly: c.WritableReadOnlyOffOnly}
 		}
 	}
 	for _, c := range v.Candidates {

@@ -550,7 +550,7 @@ func TestPromoteFailedSaveFailureKeepsLock(t *testing.T) {
 
 // TestSentVerdictFlagCombinations: read_only OFF on the candidate, with
 // either super_read_only, is writable whatever the evidence says;
-// read_only ON with super_read_only OFF is unreadable; only both ON reach
+// read_only ON with super_read_only OFF is half-locked (P45); only both ON reach
 // the evidence (the field, the bound). The mix on the candidate, the field
 // saying no request or the panel inside or outside the bound, is never
 // over, and the old master's lock is not lifted.
@@ -572,7 +572,7 @@ func TestSentVerdictFlagCombinations(t *testing.T) {
 			case !c.readOnly:
 				want = sentWritable
 			case !c.superReadOnly:
-				want = sentUnreadable
+				want = sentHalfLocked
 			}
 			t.Run(c.name+"/"+ev.name, func(t *testing.T) {
 				g := newPromoteRig(t)

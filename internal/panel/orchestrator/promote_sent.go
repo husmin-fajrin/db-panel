@@ -103,11 +103,15 @@ const (
 	sentWritable sentVerdict = iota + 1
 	// sentOver: both flags ON, and its agent job is proven ended.
 	sentOver
-	// sentUnreadable: the candidate could not be read, or read read_only
-	// ON with super_read_only OFF.
+	// sentUnreadable: the candidate could not be read.
 	sentUnreadable
 	// sentRunning: both flags ON, and its agent job may still run.
 	sentRunning
+	// sentHalfLocked: the candidate read read_only ON with
+	// super_read_only OFF, not the state the evidence was written for
+	// (whether the promote opened it is unknown); treated as unreadable,
+	// worded P45.
+	sentHalfLocked
 )
 
 // promoteSentAt is when mysql.promote of j (state st) was last sent:
@@ -145,7 +149,7 @@ func promoteUnanswered(st jobState) bool {
 // sent, not past the point of no return) and says what its evidence is
 // (spec 5.2 row 5); the time is when B passes since the send (T14b).
 // mysql.status within sentStatusRead: unreadable; writable when read_only
-// is OFF (appsWrite), whatever super_read_only says; unreadable when
+// is OFF (appsWrite), whatever super_read_only says; half-locked when
 // read_only is ON and super_read_only OFF; only both ON (noWrites) reach
 // the evidence: PromoteRequest true running (it beats every other evidence),
 // false over; without the field (an agent of 0.2.0): a held job id is
@@ -180,7 +184,7 @@ func (r *Runner) promoteSentVerdict(ctx context.Context, j store.Job, st jobStat
 	case !noWrites(cs.ReadOnly, cs.SuperReadOnly):
 		// read_only ON, super_read_only OFF: not the state the evidence
 		// below was written for; never over.
-		return sentUnreadable, over
+		return sentHalfLocked, over
 	case cs.PromoteRequest != nil:
 		if *cs.PromoteRequest {
 			return sentRunning, over
@@ -244,9 +248,11 @@ const (
 	PromoteSentUnreadable    = "unreadable"
 	PromoteSentRunning       = "running"
 	PromoteSentChanged       = "changed"
+	PromoteSentHalfLocked    = "half_locked"
 
-	PromoteSentTailPlannedLocked   = "planned_locked"
-	PromoteSentTailOldMasterLocked = "old_master_locked"
+	PromoteSentTailPlannedLocked     = "planned_locked"
+	PromoteSentTailOldMasterLocked   = "old_master_locked"
+	PromoteSentTailOldMasterUnlocked = "old_master_unrecorded"
 )
 
 // Texts of a sent promote's Ulangi (spec 5.11; P6 is not in the spec).
@@ -276,16 +282,27 @@ const (
 		"unlock-master. Jalankan itu hanya sesudah Anda memastikan kandidat promote darurat ini dan kandidat promote " +
 		"terencana sebelumnya bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di servernya " +
 		"sendiri, atau host-nya mati."
+	// textSentHalfLocked is P45: the candidate read read_only ON,
+	// super_read_only OFF ("Kunci kembali" is on its replica page then).
+	textSentHalfLocked = `Kandidat %s terbaca terkunci hanya untuk aplikasi (read_only ON, super_read_only OFF), jadi panel ` +
+		`belum tahu apakah promote sudah membukanya. Tidak ada yang diubah. Bila tidak ada yang menulis ke kandidat itu, ` +
+		`tekan "Kunci kembali" di halaman server kandidat, lalu tekan "Ulangi dari tahap ini" lagi.`
+	// textSentTailOldMasterUnlocked is P47: T14u for an old master the
+	// panel holds no planned promote's lock record of.
+	textSentTailOldMasterUnlocked = "Master lama %s sudah kembali dan masih baca-saja. Bila kandidat promote darurat ini " +
+		"tidak akan kembali, buka master lama itu di servernya: sudo dbpanel agent unlock-master. Jalankan itu hanya " +
+		"sesudah Anda memastikan kandidat promote darurat ini bukan master dan tidak akan menjadi master: MySQL-nya " +
+		"terbaca baca-saja di servernya sendiri, atau host-nya mati."
 	// textSentChanged is P6.
 	textSentChanged = "Keadaan pekerjaan ini berubah selagi panel memeriksa kandidat; muat ulang halaman ini."
 )
 
 // PromoteSentError is "Ulangi" of a sent promote that could not continue.
 type PromoteSentError struct {
-	Code      string    // over_emergency (T13) | over_planned (T13b) | unreadable (T14) | running (T14b) | changed (P6)
+	Code      string    // over_emergency (T13) | over_planned (T13b) | unreadable (T14) | half_locked (P45) | running (T14b) | changed (P6)
 	Candidate string    // server names
 	Over      time.Time // running: when the panel takes the agent job as ended
-	Tail      string    // "" | planned_locked (T14t, Master) | old_master_locked (T14u, Master)
+	Tail      string    // "" | planned_locked (T14t, Master) | old_master_locked (T14u, Master) | old_master_unrecorded (P47, Master)
 	Master    string
 }
 
@@ -300,6 +317,8 @@ func (e *PromoteSentError) Error() string {
 		return textSentChanged
 	case PromoteSentRunning:
 		s = fmt.Sprintf(textSentRunning, e.Candidate, e.Over.Local().Format("02-01-2006 15:04:05"))
+	case PromoteSentHalfLocked:
+		s = fmt.Sprintf(textSentHalfLocked, e.Candidate)
 	default:
 		s = fmt.Sprintf(textSentUnreadable, e.Candidate)
 	}
@@ -308,13 +327,25 @@ func (e *PromoteSentError) Error() string {
 		s += " " + fmt.Sprintf(textSentTailPlanned, e.Master)
 	case PromoteSentTailOldMasterLocked:
 		s += " " + fmt.Sprintf(textSentTailOldMaster, e.Master)
+	case PromoteSentTailOldMasterUnlocked:
+		s += " " + fmt.Sprintf(textSentTailOldMasterUnlocked, e.Master)
 	}
 	return s
 }
 
-// sentTail is the tail of T14 and T14b for j (K19), computed without an
-// agent call: a planned job whose lock record stands T14t; an emergency
-// job whose old master is connected and reads Terkunci T14u.
+// PlannedLockTail is T14t for master: the tail of the master page's text
+// for a sent planned promote whose lock record stands (P46).
+func PlannedLockTail(master string) string { return fmt.Sprintf(textSentTailPlanned, master) }
+
+// sentTail is the tail of T14, P45 and T14b for j (K19), computed without
+// an agent call: a planned job whose lock record stands T14t; an
+// emergency job whose old master is connected and reads Terkunci T14u
+// while the panel holds a planned promote's lock record of it, P47
+// without one. Neither when unlock-master, the command both name, would
+// refuse there for the old master's role pin (it runs only on a server
+// pinned master): pinned quarantined, another role, or a pin its agent
+// cannot read. An agent that reports no pin at all is taken as pinned
+// master, its role in the panel.
 func (r *Runner) sentTail(j store.Job, st jobState) (string, error) {
 	master := st.MasterServerID
 	if master == 0 {
@@ -332,11 +363,29 @@ func (r *Runner) sentTail(j store.Job, st jobState) (string, error) {
 			}
 		}
 	case KindPromoteEmergency:
-		if v, ok := r.view(master); ok && r.d.Hub.IsOnline(master) && v.Status.Code == monitor.StatusLocked {
+		v, ok := r.view(master)
+		if !ok || !r.d.Hub.IsOnline(master) || v.Status.Code != monitor.StatusLocked || !pinnedMasterOrUnreported(v) {
+			return "", nil
+		}
+		recs, err := r.LockRecords(master)
+		if err != nil {
+			return "", err
+		}
+		if len(recs) > 0 {
 			return PromoteSentTailOldMasterLocked, nil
 		}
+		return PromoteSentTailOldMasterUnlocked, nil
 	}
 	return "", nil
+}
+
+// pinnedMasterOrUnreported reports whether v's agent reports its role
+// pinned master, or reports no pin at all (no pin field, no pin error).
+func pinnedMasterOrUnreported(v monitor.View) bool {
+	if v.Snap == nil {
+		return false
+	}
+	return v.Snap.RolePin == "master" || (v.Snap.RolePin == "" && v.Snap.PinError == "")
 }
 
 // sentRetry is the verdict a Retry of a sent promote job read before
@@ -383,7 +432,8 @@ func sentNotPast(j store.Job) (jobState, bool) {
 // first (or nothing changes), then failed with its promotion, and T13 or
 // T13b is returned; undo, when set, lifts a planned promotion's lock
 // after startMu is released (the master is marked in flight until then).
-// Unreadable and running refuse with T14 and T14b, changing nothing.
+// Unreadable, half-locked and running refuse with T14, P45 and T14b,
+// changing nothing.
 func (r *Runner) settleSentRetry(j store.Job, st jobState, sr sentRetry) (store.Job, func(), error) {
 	if !sr.ok || sr.job.ParamsJSON != j.ParamsJSON || sr.job.Status != j.Status || sr.job.CurrentStep != j.CurrentStep {
 		return j, nil, &PromoteSentError{Code: PromoteSentChanged}
@@ -414,8 +464,11 @@ func (r *Runner) settleSentRetry(j store.Job, st jobState, sr sentRetry) (store.
 		return j, nil, err
 	}
 	e := &PromoteSentError{Code: PromoteSentUnreadable, Candidate: cand, Tail: tail, Master: r.nameOf(master)}
-	if sr.verdict == sentRunning {
+	switch sr.verdict {
+	case sentRunning:
 		e.Code, e.Over = PromoteSentRunning, sr.over
+	case sentHalfLocked:
+		e.Code = PromoteSentHalfLocked
 	}
 	return j, nil, e
 }

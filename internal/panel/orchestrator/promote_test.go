@@ -2369,26 +2369,28 @@ func TestSentPromoteRefusalsWhileCandidateReadable(t *testing.T) {
 
 // TestSentPromoteCandidateUnreadableKeepsRules (SNP rows with the
 // candidate unreadable, R99 (a)): Ulangi cannot finish there (T14 again
-// and again), so no promote refusal is shown; Delete and Lepas replika
+// and again, or P45 for a candidate read read_only ON, super_read_only
+// OFF, until it is locked again), so no promote refusal is shown; Delete and Lepas replika
 // follow the rules from before Task 23 (residual R1 in the report).
 func TestSentPromoteCandidateUnreadableKeepsRules(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name string
 		set  func(g *promoteRig)
+		code string
 	}{
-		{"agent offline", func(g *promoteRig) { g.offline(g.c) }},
+		{"agent offline", func(g *promoteRig) { g.offline(g.c) }, PromoteSentUnreadable},
 		{"read_only on, super_read_only off", func(g *promoteRig) {
 			g.c.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306, ReadOnly: true})
-		}},
+		}, PromoteSentHalfLocked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newPromoteRig(t)
 			e := g.e
 			id, _, _ := g.sentUnanswered(t, false)
 			tc.set(g)
-			if pe, ok := errors.AsType[*PromoteSentError](e.r.Retry(id, JobAck{})); !ok || pe.Code != PromoteSentUnreadable {
-				t.Fatalf("Retry = %v, want T14", pe)
+			if pe, ok := errors.AsType[*PromoteSentError](e.r.Retry(id, JobAck{})); !ok || pe.Code != tc.code {
+				t.Fatalf("Retry = %v, want %s", pe, tc.code)
 			}
 			if err := e.r.DeleteServer(ctx, g.m.id); !errors.Is(err, ErrServerIsMaster) {
 				t.Fatalf("delete of the master = %v, want ErrServerIsMaster (as before Task 23)", err)

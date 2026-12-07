@@ -32,7 +32,7 @@ const (
 	wantT11d    = `Agent master db-master tidak membuka kunci. %s. Server ini sudah dikarantina; tindakannya ada di kotak Master lama di halaman server.`
 	wantP2      = `Panel tidak bisa menyusun kredensial kandidat %s untuk membuka kunci (%s). Jangan Resync kandidat selama master masih terkunci. Bila Anda yakin kandidat tidak dipromosikan dan tidak ada replika lain yang sudah menjadi master, buka di server master: sudo dbpanel agent unlock-master`
 	wantT15     = `Sebelum itu, bila agent master tersambung, tekan "Buka kunci promote" pada pekerjaan promote terencana itu: begitu agent menjawab, panel mencatat kunci terbuka dan promote darurat bisa langsung dijalankan.`
-	wantT17     = `Kunci master tidak bisa dibuka (%s). Pada tenggat kunci agent master membukanya sendiri bila kandidat masih replika dan semua replika terbaca; bila tidak, kunci dipertahankan. Tekan "Buka kunci promote" untuk mencoba lagi. Jangan Resync kandidat selama master masih terkunci.`
+	wantT17     = `Kunci master tidak bisa dibuka (%s). Pada tenggat kunci agent master membukanya sendiri hanya bila ia bisa memastikan kandidat masih replika tanpa tulisan sendiri dan semua replika terbaca, dan agent master tidak di-restart sebelum tenggat itu; bila tidak, kunci dipertahankan. Tekan "Buka kunci promote" untuk mencoba lagi. Jangan Resync kandidat selama master masih terkunci.`
 	keptRefusal = "kandidat cand tidak bisa dibaca (i/o timeout); kunci tidak dibuka"
 )
 

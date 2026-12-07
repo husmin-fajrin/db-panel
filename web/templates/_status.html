@@ -31,7 +31,7 @@ health_update. */}}
     {{template "status-checked" .}}
   </div>
   {{with .Detail}}<p>{{.}}</p>{{end}}
-  {{if .LockLost}}<p class="text-sm text-error-text">MySQL replika ini tidak lagi terkunci hanya-baca (super_read_only mati), sehingga aplikasi bisa menulis ke sana dan isinya bisa berbeda dari master.</p>{{end}}
+  {{with .LockLostText}}<p class="text-sm text-error-text" data-lock-lost>{{.}}</p>{{end}}
   {{with .Explain}}
   {{/* role="status", not alert: this block is replaced on every
        health_update, and an alert would be read out again each time. */}}

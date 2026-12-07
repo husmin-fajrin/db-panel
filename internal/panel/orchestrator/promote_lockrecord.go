@@ -79,8 +79,9 @@ type lockCandidate struct {
 
 // lockCandidates reads every planned promotion of masterID's topology
 // whose record stands by the job's fields, newest first, and marks those
-// the master's live report proves gone. It writes nothing.
-func (r *Runner) lockCandidates(masterID int64) ([]lockCandidate, error) {
+// the master's live report proves gone (only when judgeGone: that reads
+// the Monitor's view). It writes nothing.
+func (r *Runner) lockCandidates(masterID int64, judgeGone bool) ([]lockCandidate, error) {
 	topo, err := r.d.Store.GetTopologyByMaster(masterID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil // no longer a master: no record of it counts
@@ -101,7 +102,7 @@ func (r *Runner) lockCandidates(masterID int64) ([]lockCandidate, error) {
 				return nil, err
 			}
 			if ok {
-				if !now.Before(c.rec.Until) {
+				if judgeGone && !now.Before(c.rec.Until) {
 					c.gone = r.masterReportsOpen(masterID, c.rec.Until)
 				}
 				out = append(out, c)
@@ -160,7 +161,7 @@ func (r *Runner) masterReportsOpen(masterID int64, until time.Time) bool {
 // live report proves gone is left out, and stored only by
 // settleLockRecords.
 func (r *Runner) LockRecords(masterID int64) ([]LockRecord, error) {
-	cs, err := r.lockCandidates(masterID)
+	cs, err := r.lockCandidates(masterID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -173,12 +174,44 @@ func (r *Runner) LockRecords(masterID int64) ([]LockRecord, error) {
 	return out, nil
 }
 
+// PromoteLockHeld reports whether the panel holds a planned promote's lock
+// record of masterID whose job offers "Buka kunci promote" (the
+// Monitor's master_locked advice P53, installed with SetPromoteLocked):
+// as UnlockLockJob picks it, the newest record whose job is not active,
+// and that job did not send mysql.promote. A record of a running job, or
+// of a sent one, is not (the job page offers no such button then).
+//
+// The Monitor asks it holding its own lock, so it reads no view: no
+// record is judged gone by the master's live report. The Monitor asks
+// only for a master whose report reads Terkunci, and only a report that
+// reads MySQL open proves a record gone, so the records are LockRecords'
+// then. Records that cannot be read count as none.
+func (r *Runner) PromoteLockHeld(masterID int64) bool {
+	cs, err := r.lockCandidates(masterID, false)
+	if err != nil {
+		r.log.Warn("lock records", "master", masterID, "err", err)
+		return false
+	}
+	for _, c := range cs {
+		j, _, err := r.d.Store.GetJob(c.rec.JobID)
+		if err != nil {
+			return false
+		}
+		switch j.Status {
+		case store.JobQueued, store.JobRunning, store.JobWaiting:
+			continue // its own run decides about its lock
+		}
+		return !c.rec.Sent
+	}
+	return false
+}
+
 // settleLockRecords is LockRecords, and stores LockUnlocked, with the job
 // log line P9, on each record the master's live report proves gone.
 // Callers hold startMu, so no Ulangi reopens such a job meanwhile; a job
 // that is still active is left to its own run.
 func (r *Runner) settleLockRecords(masterID int64) ([]LockRecord, error) {
-	cs, err := r.lockCandidates(masterID)
+	cs, err := r.lockCandidates(masterID, true)
 	if err != nil {
 		return nil, err
 	}

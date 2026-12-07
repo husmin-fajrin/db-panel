@@ -579,7 +579,7 @@ func (m *Monitor) apply(id int64, s *serverState, st Status, now time.Time) {
 		s.since = now
 		s.dirty = true
 	}
-	if st.Severity != old.Severity || st.LockLost != old.LockLost {
+	if st.Severity != old.Severity || st.LockLost != old.LockLost || st.LockLostReadOnly != old.LockLostReadOnly {
 		s.dirty = true
 	}
 	if s.role == store.RoleReplica && lockJudged(st.Code) && st.LockLost != s.lockLost {

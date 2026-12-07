@@ -66,9 +66,13 @@ type Status struct {
 	Code     string
 	Severity Severity
 	Detail   string
-	// LockLost: a replica with super_read_only off. Shown next to any status.
+	// LockLost: a replica that can take writes (not both read_only and
+	// super_read_only ON). Shown next to any status.
 	LockLost bool
-	LagSec   *int64
+	// LockLostReadOnly: LockLost with read_only ON (super_read_only OFF):
+	// only accounts with SUPER can write (P48, P49 word it).
+	LockLostReadOnly bool
+	LagSec           *int64
 	// GTIDGap: transactions of the master that the replica has not received.
 	GTIDGap int
 	// GTIDGapKnown: GTIDGap was computed (a judged replica whose MySQL
@@ -175,6 +179,7 @@ func DeriveReplica(in ReplicaInput, th Thresholds) Status {
 	// MySQL answering) carries these; a replica being created or resynced
 	// has no lock to lose yet. The lock holds only while both flags are ON.
 	st.LockLost = !NoWrites(snap.ReadOnly, snap.SuperReadOnly)
+	st.LockLostReadOnly = st.LockLost && snap.ReadOnly
 	rs := snap.Replica
 	if rs == nil {
 		// MySQL answered, but no replication source is configured.
