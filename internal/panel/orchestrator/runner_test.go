@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -635,4 +637,148 @@ func TestRetryCloneCreateRefusedAfter24h(t *testing.T) {
 		t.Fatalf("job after a refused retry = %+v", j)
 	}
 	wantCmds(t, "replica", r.cmds(mark), nil)
+}
+
+// stepClock is a settable clock for a Runner built in a test.
+type stepClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *stepClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *stepClock) Set(t time.Time) {
+	c.mu.Lock()
+	c.t = t
+	c.mu.Unlock()
+}
+
+// TestJobLogRateLimited: a job writes at most maxJobLogPerMinute lines a
+// minute; the lines over it are counted, and one P36 with the exact count
+// is written when the next minute's first line comes or when the run
+// ends (succeeded, failed, panicked or interrupted), before the lines
+// that tell how the job ended, which are never cut. The clock set back
+// starts a new minute; nothing locks up.
+func TestJobLogRateLimited(t *testing.T) {
+	e := newEnv(t)
+	fa := e.agent("db-master", "10.0.0.1")
+	t0 := time.Date(2026, 11, 2, 9, 0, 5, 0, time.UTC)
+	clk := &stepClock{t: t0}
+	r := New(Deps{Store: e.st, Hub: e.hub, Publish: e.publish, Alerts: e.alerts,
+		Logger: slog.New(slog.DiscardHandler), Now: clk.Now})
+	t.Cleanup(r.Close)
+	cut := func(n int) string { return fmt.Sprintf(textJobLogCut, maxJobLogPerMinute, n) }
+	if cut(100) != "Log pekerjaan ini dibatasi 300 baris per menit; 100 baris dilewati." {
+		t.Fatalf("P36 = %q", cut(100))
+	}
+
+	n := 0
+	// runJob runs a one-step job whose step is body, from t0, and returns
+	// its log lines.
+	runJob := func(body func(jr *jobRun) error) []string {
+		t.Helper()
+		n++
+		clk.Set(t0)
+		id := fmt.Sprintf("log-%d", n)
+		if err := e.st.CreateJob(store.Job{ID: id, Kind: KindPrepareMaster, ServerID: fa.id, ParamsJSON: "{}", CreatedAt: t0},
+			[]string{"Langkah"}); err != nil {
+			t.Fatal(err)
+		}
+		j, _, err := e.st.GetJob(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		jr := &jobRun{r: r, lj: &liveJob{id: id, ctx: ctx, cancel: cancel}, job: j}
+		jr.steps = []step{{title: "Langkah", fn: func(context.Context, bool) (outcome, error) {
+			if err := body(jr); err != nil {
+				return outcome{}, err
+			}
+			return outcome{status: store.StepDone}, nil
+		}}}
+		func() {
+			defer func() { _ = recover() }()
+			jr.run(0, false)
+		}()
+		lines, err := e.st.JobLog(id, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, l := range lines {
+			out = append(out, l.Message)
+		}
+		return out
+	}
+	write := func(jr *jobRun, k int, prefix string) {
+		for i := range k {
+			jr.logf("info", "%s %d", panelText(prefix), i)
+		}
+	}
+	check := func(name string, got []string, want ...string) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: log tail = %q\nwant %q", name, got, want)
+		}
+	}
+	count := func(lines []string, prefix string) int {
+		k := 0
+		for _, l := range lines {
+			if strings.HasPrefix(l, prefix+" ") {
+				k++
+			}
+		}
+		return k
+	}
+
+	// 400 lines in one minute, then the job succeeds.
+	got := runJob(func(jr *jobRun) error { write(jr, 400, "baris"); return nil })
+	if c := count(got, "baris"); c != maxJobLogPerMinute || len(got) != maxJobLogPerMinute+2 {
+		t.Fatalf("succeeded: %d lines of the step, %d in all", c, len(got))
+	}
+	check("succeeded", got[maxJobLogPerMinute:], cut(100), "Pekerjaan selesai.")
+
+	// 350 lines, then the step fails: the failure is written after P36.
+	got = runJob(func(jr *jobRun) error { write(jr, 350, "baris"); return errors.New("rusak") })
+	check("failed", got[maxJobLogPerMinute:], cut(50), "Langkah: rusak")
+
+	// The next minute's first line brings P36 of the minute before.
+	got = runJob(func(jr *jobRun) error {
+		write(jr, 310, "baris")
+		clk.Set(t0.Add(time.Minute))
+		write(jr, 2, "menit2")
+		return nil
+	})
+	check("next minute", got[maxJobLogPerMinute:], cut(10), "menit2 0", "menit2 1", "Pekerjaan selesai.")
+
+	// The clock set back an hour: a new minute at once.
+	got = runJob(func(jr *jobRun) error {
+		write(jr, 305, "baris")
+		clk.Set(t0.Add(-time.Hour))
+		write(jr, 1, "mundur")
+		return nil
+	})
+	check("clock set back", got[maxJobLogPerMinute:], cut(5), "mundur 0", "Pekerjaan selesai.")
+
+	// A panic in the step: P36 is still written as the run unwinds.
+	got = runJob(func(jr *jobRun) error { write(jr, 320, "baris"); panic("boom") })
+	check("panic", got[maxJobLogPerMinute:], cut(20))
+
+	// Interrupted (Close, or a cancel): P36 is written before the run
+	// returns.
+	got = runJob(func(jr *jobRun) error {
+		write(jr, 330, "baris")
+		jr.lj.cancel()
+		return context.Canceled
+	})
+	check("interrupted", got[maxJobLogPerMinute:], cut(30))
+
+	// Nothing cut: no P36.
+	got = runJob(func(jr *jobRun) error { write(jr, 5, "baris"); return nil })
+	check("under the limit", got, "baris 0", "baris 1", "baris 2", "baris 3", "baris 4", "Pekerjaan selesai.")
 }

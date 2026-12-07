@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -148,11 +151,11 @@ func TestCloseOnRecovery(t *testing.T) {
 	if len(ups) != 2 || ups[1]["open"] != false {
 		t.Fatalf("alert_update = %v, want open then closed", ups)
 	}
-	// Stopping again is a new alert.
+	// Stopping again within ten minutes reopens it (K48).
 	ra.setSnap(stoppedBy(1032, "Could not find row"))
 	ra.send()
-	if as := r.alerts(rID, KindReplicaStopped); len(as) != 2 || as[1].ClosedAt != nil {
-		t.Fatalf("alerts after a second stop = %+v", as)
+	if as := r.alerts(rID, KindReplicaStopped); len(as) != 1 || as[0].ID != opened.ID || as[0].ClosedAt != nil {
+		t.Fatalf("alerts after a second stop = %+v, want alert %d open again", as, opened.ID)
 	}
 }
 
@@ -276,10 +279,11 @@ func TestDiskHysteresis(t *testing.T) {
 			t.Fatalf("at %d%%: disk_warn open %v, disk_crit open %v; want %v, %v", s.pct, w, c, s.warn, s.crit)
 		}
 	}
-	if n := len(r.alerts(mID, KindDiskWarn)); n != 3 {
-		t.Fatalf("disk_warn alerts = %d, want 3", n)
+	// Each opened again within ten minutes of its close: reopened (K48).
+	if n := len(r.alerts(mID, KindDiskWarn)); n != 1 {
+		t.Fatalf("disk_warn alerts = %d, want 1", n)
 	}
-	if a := r.alerts(mID, KindDiskCrit); len(a) != 2 || !strings.Contains(a[0].Message, "96%") {
+	if a := r.alerts(mID, KindDiskCrit); len(a) != 1 || !strings.Contains(a[0].Message, "96%") {
 		t.Fatalf("disk_crit alerts = %+v", a)
 	}
 }
@@ -1088,11 +1092,12 @@ func TestMasterLockExpiredFromEvent(t *testing.T) {
 		t.Fatalf("alerts after a second kept = %+v", as)
 	}
 
-	// The guard unlocked the master: the message says so, as a new alert.
+	// The guard unlocked the master: the message says so, sent as a new
+	// alert (the kept one is closed and reopened at once, K48).
 	r.m.HandleEvent(mID, lockExpired(t, "unlocked", ""))
 	as := r.alerts(mID, KindMasterLockExpired)
-	if len(as) != 2 || as[0].ClosedAt == nil || as[0].CloseReason == "" || as[1].ClosedAt != nil ||
-		!strings.Contains(as[1].Message, "membuka kunci") {
+	if len(as) != 1 || as[0].ID != a.ID || as[0].ClosedAt != nil || as[0].CloseReason != "" ||
+		as[0].TelegramState != store.TelegramPending || !strings.Contains(as[0].Message, "membuka kunci") {
 		t.Fatalf("alerts after unlocked = %+v", as)
 	}
 
@@ -1105,7 +1110,7 @@ func TestMasterLockExpiredFromEvent(t *testing.T) {
 	r.clk.Add(time.Hour)
 	r.m.tick()
 	as = r.alerts(mID, KindMasterLockExpired)
-	if len(as) != 2 || as[1].ClosedAt == nil || as[1].CloseReason == "" {
+	if len(as) != 1 || as[0].ClosedAt == nil || as[0].CloseReason == "" {
 		t.Fatalf("alerts after 24 h = %+v", as)
 	}
 
@@ -1114,7 +1119,7 @@ func TestMasterLockExpiredFromEvent(t *testing.T) {
 	if !r.m.HandleEvent(mID, proto.Event{Type: proto.EventLockExpired, Payload: []byte("{")}) {
 		t.Fatal("unreadable monitor.lockExpired not taken")
 	}
-	if as := r.alerts(mID, KindMasterLockExpired); len(as) != 3 || as[2].ClosedAt != nil || !strings.HasPrefix(as[2].Message, lockKeptPrefix) {
+	if as := r.alerts(mID, KindMasterLockExpired); len(as) != 1 || as[0].ClosedAt != nil || !strings.HasPrefix(as[0].Message, lockKeptPrefix) {
 		t.Fatalf("alerts after an unreadable payload = %+v, want the generic kept notice open", as)
 	}
 }
@@ -1676,9 +1681,10 @@ func TestStartUnguardedFromSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.m.tick()
+	// The second opening was within ten minutes: the same alert (K48).
 	as = r.alerts(mID, KindMasterStartUnguarded)
-	if len(as) != 2 || as[1].ClosedAt == nil || as[1].CloseReason == "" {
-		t.Fatalf("after leaving quarantine = %+v, want the second closed with a reason", as)
+	if len(as) != 1 || as[0].ClosedAt == nil || as[0].CloseReason == "" {
+		t.Fatalf("after leaving quarantine = %+v, want it closed with a reason", as)
 	}
 }
 
@@ -2303,15 +2309,15 @@ func TestStartState02_SecondLateOpensAgain(t *testing.T) {
 	ma.state(sk(late, "2026-11-02T09:04:00Z", 0, false))
 	ma.send()
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartLate, 2, true)
+	r.wantAlerts(mID, KindMasterStartLate, 1, true)
 
 	r.clk.Add(time.Minute)
 	r.checkLeftover(pid)
-	r.wantAlerts(mID, KindMasterStartLate, 2, false)
+	r.wantAlerts(mID, KindMasterStartLate, 1, false)
 	r.clk.Add(3 * time.Minute)
 	ma.state(sk(late, "2026-11-01T23:00:00Z", 0, false)) // earlier than both
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartLate, 3, true)
+	r.wantAlerts(mID, KindMasterStartLate, 1, true)
 }
 
 // 3: bypassed opens from the snapshot, closes when the snapshot says it is
@@ -2331,7 +2337,7 @@ func TestStartState03_BypassOverClosesSecondOpens(t *testing.T) {
 	}
 	ma.state(sk(bypassed, "B2", 1, false))
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartBypassed, 2, true)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, true)
 	if got := r.mark(mID, KindMasterStartBypassed); got != "B2" {
 		t.Fatalf("mark = %q, want B2", got)
 	}
@@ -2372,10 +2378,10 @@ func TestStartState05_SnapshotBeforeQueuedEventsB(t *testing.T) {
 	r.wantAlerts(mID, KindMasterStartBypassed, 1, false)
 	ma.state(sk(bypassed, "B2", 1, false))
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartBypassed, 2, true)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, true)
 	r.m.HandleEvent(mID, idStartEvent(t, proto.QuarantineStartOK, false, "O1"))
 	r.m.HandleEvent(mID, idStartEvent(t, bypassed, true, "B2"))
-	r.wantAlerts(mID, KindMasterStartBypassed, 2, true)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, true)
 }
 
 // 6: a failed start opens with MySQL down (the message names the lock
@@ -2448,14 +2454,14 @@ func TestStartState08_OldAgentEvents(t *testing.T) {
 	closedWithReason(t, r.alerts(mID, KindMasterStartLate))
 	r.clk.Add(3 * time.Minute)
 	r.m.HandleEvent(mID, startEvent(t, late, false))
-	r.wantAlerts(mID, KindMasterStartLate, 2, true)
+	r.wantAlerts(mID, KindMasterStartLate, 1, true)
 
 	r.m.HandleEvent(mID, startEvent(t, bypassed, true))
 	r.m.HandleEvent(mID, startEvent(t, proto.QuarantineStartOK, false))
 	r.wantAlerts(mID, KindMasterStartBypassed, 1, false)
 	r.clk.Add(3 * time.Minute)
 	r.m.HandleEvent(mID, startEvent(t, bypassed, true))
-	r.wantAlerts(mID, KindMasterStartBypassed, 2, true)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, true)
 
 	r.m.HandleEvent(mID, startFailedEvent(t, "/x"))
 	r.m.HandleEvent(mID, startEvent(t, proto.QuarantineStartOK, false))
@@ -2465,7 +2471,7 @@ func TestStartState08_OldAgentEvents(t *testing.T) {
 	}
 	r.clk.Add(3 * time.Minute)
 	r.m.HandleEvent(mID, startFailedEvent(t, "/x"))
-	r.wantAlerts(mID, KindMasterStartBlocked, 2, true)
+	r.wantAlerts(mID, KindMasterStartBlocked, 1, true)
 	if m, _ := r.st.StartMarks(mID); len(m) != 0 {
 		t.Fatalf("marks from events without an id = %v, want none", m)
 	}
@@ -2549,7 +2555,7 @@ func TestStartState11_PanelRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	report()
-	r.wantAlerts(mID, KindMasterStartBypassed, 2, true)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, true)
 }
 
 // 12: the alert insert fails once: no mark; the next snapshot opens it.
@@ -2743,21 +2749,21 @@ func TestStartStateR4StaleReportIgnored(t *testing.T) {
 	ma.send()
 	ma.state(sk(bypassed, "B2", 1, false))
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartBypassed, 2, true)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, true)
 	stale := plainQuar()
 	stale.StartResult = &proto.StartResultState{Result: bypassed, AgeSec: 40, StartID: "B1",
 		Kinds: []proto.StartKindState{sk(bypassed, "B1", 40, true)}}
 	ma.emit(proto.HealthEvent{Seq: 1, Snapshot: stale})
-	r.wantAlerts(mID, KindMasterStartBypassed, 2, true)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, true)
 	if got := r.mark(mID, KindMasterStartBypassed); got != "B2" {
 		t.Fatalf("mark after a stale report = %q, want B2", got)
 	}
 	stale = plainQuar()
 	stale.RolePin = "master"
 	ma.emit(proto.HealthEvent{Seq: 1, Snapshot: stale})
-	r.wantAlerts(mID, KindMasterStartBypassed, 2, true)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, true)
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartBypassed, 2, true)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, true)
 }
 
 // A hostile agent alternating a bypassed start with new ids and its end
@@ -2775,8 +2781,18 @@ func TestStartAlertOpensRateLimited(t *testing.T) {
 		ma.send()
 		r.clk.Add(time.Second)
 	}
-	if n := r.count(mID, KindMasterStartBypassed); n != startOpenBurst {
-		t.Fatalf("bypassed alerts after 100 alternating reports = %d, want %d", n, startOpenBurst)
+	// Opened (each reopening the one row, K48) a bounded number of times.
+	opens := func() int {
+		n := 0
+		for _, u := range r.alertUpdates(mID, KindMasterStartBypassed) {
+			if u["open"] == true {
+				n++
+			}
+		}
+		return n
+	}
+	if n, rows := opens(), r.count(mID, KindMasterStartBypassed); n != startOpenBurst || rows != 1 {
+		t.Fatalf("bypassed alerts after 100 alternating reports: opened %d times in %d rows, want %d in 1", n, rows, startOpenBurst)
 	}
 	// A genuine late start: its first alert opens at once.
 	ma.state(sk(late, "L1", 0, false))
@@ -2786,13 +2802,19 @@ func TestStartAlertOpensRateLimited(t *testing.T) {
 	// state still says so; until then it is not accounted.
 	ma.state(sk(bypassed, "B-echt", 1, false))
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartBypassed, startOpenBurst, false)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, false)
+	if n := opens(); n != startOpenBurst {
+		t.Fatalf("opened %d times, want %d", n, startOpenBurst)
+	}
 	if got := r.mark(mID, KindMasterStartBypassed); got == "B-echt" {
 		t.Fatal("a start held back by the limit was marked")
 	}
 	r.clk.Add(startOpenRefill)
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartBypassed, startOpenBurst+1, true)
+	r.wantAlerts(mID, KindMasterStartBypassed, 2, true) // closed more than ten minutes ago: a new row
+	if n := opens(); n != startOpenBurst+1 {
+		t.Fatalf("opened %d times, want %d", n, startOpenBurst+1)
+	}
 	if got := r.mark(mID, KindMasterStartBypassed); got != "B-echt" {
 		t.Fatalf("mark = %q, want B-echt", got)
 	}
@@ -2834,15 +2856,21 @@ func TestStartStateR4NewerLateAfterCheck(t *testing.T) {
 	r.clk.Add(time.Minute)
 	ma.state(sk(late, "L2", 0, false))
 	ma.send()
+	// L1 was closed as checked, then reopened for L2 within ten minutes
+	// (K48): open again as of L2, no close reason, to be sent anew.
 	as := r.alerts(mID, KindMasterStartLate)
-	if len(as) != 2 || as[0].ClosedAt == nil || as[0].CloseReason != leftoverCheckedReason || as[1].ClosedAt != nil {
-		t.Fatalf("late alerts = %+v, want L1 closed as checked and L2 open", as)
+	if len(as) != 1 || as[0].ClosedAt != nil || as[0].CloseReason != "" || !as[0].OpenedAt.Equal(r.clk.Now()) ||
+		as[0].TelegramState != store.TelegramPending {
+		t.Fatalf("late alerts = %+v, want L1's alert reopened for L2", as)
+	}
+	if ups := r.alertUpdates(mID, KindMasterStartLate); len(ups) != 3 || ups[1]["open"] != false || ups[2]["open"] != true {
+		t.Fatalf("alert_update = %v, want open, closed as checked, open again", ups)
 	}
 	if got := r.mark(mID, KindMasterStartLate); got != "L2" {
 		t.Fatalf("mark = %q, want L2", got)
 	}
 	r.m.tick()
-	r.wantAlerts(mID, KindMasterStartLate, 2, true)
+	r.wantAlerts(mID, KindMasterStartLate, 1, true)
 }
 
 // R4-4: the role-pin close runs once per end of quarantine (on the change
@@ -2867,29 +2895,29 @@ func TestStartStateR4PinCloseOncePerEnd(t *testing.T) {
 	ma.state(sk(bypassed, "B5", 1, false))
 	ma.send()
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartBypassed, 2, true)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, true)
 	// quarantined, then master again: a new end, it closes.
 	ma.state()
 	ma.setSnap(func(s *proto.HealthSnapshot) { s.RolePin = "quarantined" })
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartBypassed, 2, true)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, true)
 	ma.setSnap(func(s *proto.HealthSnapshot) { s.RolePin = "master" })
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartBypassed, 2, false)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, false)
 
 	// After a panel restart the previous pin is unknown: with a mark, the
 	// first readable non-quarantined pin closes once.
 	ma.setSnap(func(s *proto.HealthSnapshot) { s.RolePin = "quarantined" })
 	ma.state(sk(bypassed, "B6", 1, false))
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartBypassed, 3, true)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, true)
 	m := New(Deps{Store: r.st, Hub: r.hub, Publish: r.publish,
 		Logger: slog.New(slog.NewTextHandler(r.logs, nil)), Now: r.clk.Now, TickEvery: time.Hour})
 	t.Cleanup(m.Close)
 	snap := plainQuar()
 	snap.RolePin = "master"
 	m.report(mID, proto.HealthEvent{Seq: 1, Snapshot: snap})
-	r.wantAlerts(mID, KindMasterStartBypassed, 3, false)
+	r.wantAlerts(mID, KindMasterStartBypassed, 1, false)
 	if got := r.mark(mID, KindMasterStartBypassed); got != "" {
 		t.Fatalf("bypassed mark after the restart's close = %q, want none", got)
 	}
@@ -2943,9 +2971,9 @@ func TestStartStateR4OverHandledOnce(t *testing.T) {
 	ma.send()
 	r.wantAlerts(mID, KindMasterStartBlocked, 1, false)
 	r.m.HandleEvent(mID, proto.Event{Type: proto.EventQuarantineStartFailed, Payload: []byte("{")})
-	r.wantAlerts(mID, KindMasterStartBlocked, 2, true)
+	r.wantAlerts(mID, KindMasterStartBlocked, 1, true)
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartBlocked, 2, true)
+	r.wantAlerts(mID, KindMasterStartBlocked, 1, true)
 }
 
 // R4-6: no more than 16 entries of Kinds are looked at.
@@ -3203,7 +3231,7 @@ func TestRelockAfterLeftoverCheckOpensAgain(t *testing.T) {
 	r.clk.Add(20 * time.Second)
 	ma.state(lateWhile(r.clk.Now().UTC().Format(time.RFC3339Nano), proto.QuarantineWhileRunning))
 	ma.send()
-	r.wantAlerts(mID, KindMasterStartLate, 2, true)
+	r.wantAlerts(mID, KindMasterStartLate, 1, true)
 	if a := r.openAlert(mID, KindMasterStartLate); a.Message != wantStartRelockedText {
 		t.Fatalf("message = %q", a.Message)
 	}
@@ -3800,5 +3828,161 @@ func TestReplicaLockLostFlagCombinations(t *testing.T) {
 				t.Fatalf("replica_unlocked open = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// TestAlertReopenedByMonitorWithinTenMinutes: a job_failed that closed
+// less than ten minutes ago is reopened in place (same id, open, the new
+// message, published as open, the sender woken); one that closed eleven
+// minutes ago gives a new alert.
+func TestAlertReopenedByMonitorWithinTenMinutes(t *testing.T) {
+	r := newRig(t)
+	_, topo := r.master("db-master")
+	rID := r.replica("db-replica", topo)
+	var changed atomic.Int32
+	r.m.onAlertsChanged = func() { changed.Add(1) }
+
+	r.m.JobFailed(rID, "job-1", "create_replica", "Salin data", "boom")
+	first := r.openAlert(rID, KindJobFailed)
+	r.m.JobEnded(rID, "job-2")
+	r.clk.Add(9 * time.Minute)
+	r.m.JobFailed(rID, "job-3", "add_databases", "", "boom")
+	again := r.openAlert(rID, KindJobFailed)
+	if again.ID != first.ID || again.Message != "Pekerjaan Tambah database gagal." || !again.OpenedAt.Equal(r.clk.Now()) ||
+		again.TelegramState != store.TelegramPending || again.TopologyID != topo.ID {
+		t.Fatalf("after a failure 9 min later = %+v, want alert %d reopened", again, first.ID)
+	}
+	if as := r.alerts(rID, KindJobFailed); len(as) != 1 {
+		t.Fatalf("job_failed rows = %+v, want one", as)
+	}
+	ups := r.alertUpdates(rID, KindJobFailed)
+	if len(ups) != 3 || ups[2]["open"] != true || int64(ups[2]["id"].(float64)) != first.ID {
+		t.Fatalf("alert_update = %v, want open, closed, open again for alert %d", ups, first.ID)
+	}
+	if n := changed.Load(); n != 3 {
+		t.Fatalf("OnAlertsChanged called %d times, want 3", n)
+	}
+
+	r.m.JobEnded(rID, "job-4")
+	r.clk.Add(11 * time.Minute)
+	r.m.JobFailed(rID, "job-5", "add_databases", "", "boom")
+	if a := r.openAlert(rID, KindJobFailed); a.ID == first.ID {
+		t.Fatalf("a failure 11 min after the close reopened alert %d", a.ID)
+	}
+	if as := r.alerts(rID, KindJobFailed); len(as) != 2 {
+		t.Fatalf("job_failed rows = %+v, want two", as)
+	}
+}
+
+// TestAlertReopenedByEvaluate: a status alert closed by a recovery and
+// raised again a few minutes later is the same alert, open again.
+func TestAlertReopenedByEvaluate(t *testing.T) {
+	r := newRig(t)
+	_, topo := r.master("db-master")
+	rID := r.replica("db-replica", topo)
+	ra := r.agent(rID, true, replicaSnap(srcUUID+":1-100")).attach()
+
+	ra.setSnap(stoppedBy(1032, "Could not find row"))
+	ra.send()
+	opened := r.openAlert(rID, KindReplicaStopped)
+	r.clk.Add(time.Minute)
+	ra.setSnap(running)
+	ra.send()
+	if r.isOpen(rID, KindReplicaStopped) {
+		t.Fatal("replica_stopped still open after Sinkron")
+	}
+	r.clk.Add(time.Minute)
+	ra.setSnap(stoppedBy(1062, "Duplicate entry"))
+	ra.send()
+	again := r.openAlert(rID, KindReplicaStopped)
+	if again.ID != opened.ID || again.ClosedAt != nil {
+		t.Fatalf("stopped again = %+v, want alert %d reopened", again, opened.ID)
+	}
+	if as := r.alerts(rID, KindReplicaStopped); len(as) != 1 {
+		t.Fatalf("replica_stopped rows = %+v, want one", as)
+	}
+}
+
+// TestAlertReopenOnEveryOpeningPath: every path of the Monitor that
+// opens an alert goes through openAlert, which tries ReopenAlert first;
+// no other code of the package calls store.OpenAlert.
+func TestAlertReopenOnEveryOpeningPath(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, ".OpenAlert(") {
+				calls = append(calls, fmt.Sprintf("%s:%d", f, i+1))
+			}
+		}
+	}
+	if len(calls) != 1 || !strings.HasPrefix(calls[0], "alerts.go:") {
+		t.Fatalf("store.OpenAlert called at %v; want one call, in Monitor.openAlert", calls)
+	}
+}
+
+// TestAlertReopenConcurrentOpens: openers of the same alert at the same
+// moment end with one open alert, whether a closed one is reopened or a
+// new one opened; every other opener gets ErrAlertOpen.
+func TestAlertReopenConcurrentOpens(t *testing.T) {
+	for _, closedFirst := range []bool{true, false} {
+		r := newRig(t)
+		_, topo := r.master("db-master")
+		rID := r.replica("db-replica", topo)
+		var first int64
+		if closedFirst {
+			id, err := r.m.openAlert(store.Alert{Kind: KindJobFailed, ServerID: rID, TopologyID: topo.ID, OpenedAt: r.clk.Now()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.st.CloseAlert(id, r.clk.Now()); err != nil {
+				t.Fatal(err)
+			}
+			first = id
+			r.clk.Add(time.Minute)
+		}
+		const n = 8
+		ids := make(chan int64, n)
+		errs := make(chan error, n)
+		var wg sync.WaitGroup
+		for range n {
+			wg.Go(func() {
+				id, err := r.m.openAlert(store.Alert{Kind: KindJobFailed, ServerID: rID, TopologyID: topo.ID, OpenedAt: r.clk.Now(), Message: "x"})
+				if err != nil {
+					errs <- err
+					return
+				}
+				ids <- id
+			})
+		}
+		wg.Wait()
+		close(ids)
+		close(errs)
+		for err := range errs {
+			if !errors.Is(err, store.ErrAlertOpen) {
+				t.Fatalf("closedFirst %v: opener error %v, want ErrAlertOpen", closedFirst, err)
+			}
+		}
+		var got []int64
+		for id := range ids {
+			got = append(got, id)
+		}
+		if len(got) != 1 || (closedFirst && got[0] != first) {
+			t.Fatalf("closedFirst %v: openers got ids %v (first %d), want exactly one", closedFirst, got, first)
+		}
+		open, err := r.st.ListOpenAlerts()
+		if err != nil || len(open) != 1 || open[0].ID != got[0] {
+			t.Fatalf("closedFirst %v: open alerts = %+v, %v", closedFirst, open, err)
+		}
 	}
 }

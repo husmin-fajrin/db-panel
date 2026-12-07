@@ -127,12 +127,98 @@ func (s *Store) CloseAlertWithReason(id int64, now time.Time, reason string) err
 		formatTime(now), reason, id)
 }
 
-// PreviousAlertClosedAt is when the alert of kind for the server before
-// alert id (the newest older one) closed; nil when there is none or it is
-// still open.
+// ReopenAlert reopens the server's last closed alert of kind when it
+// closed within window before now; ok false when there is none (K48). Only
+// the newest alert of kind for the server is reopened, and only when it
+// belongs to topologyID too, so an alert about another topology is never
+// reopened in place of a new one. A close stamped after now (the clock was
+// set back) is outside the window.
+//
+// The reopened alert is open again as of now, with msg as its message and
+// no close reason, and its Telegram record is cleared (pending, never
+// sent), so the notifier sends it as a new alert. Its opens are kept in
+// alert_opens for flap control (PreviousAlertClosedAt,
+// CountAlertsOpenedSince), those older than window dropped. All in one
+// transaction: an opener racing it finds the alert open (OpenAlert then
+// fails with ErrAlertOpen).
+func (s *Store) ReopenAlert(kind string, serverID, topologyID int64, now time.Time, window time.Duration, msg string) (id int64, ok bool, err error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, false, fmt.Errorf("reopen alert: %w", err)
+	}
+	defer tx.Rollback()
+	var (
+		topo           int64
+		opened, closed sql.NullString
+	)
+	err = tx.QueryRow(`SELECT id, topology_id, opened_at, closed_at FROM alerts WHERE kind = ? AND server_id = ?
+		ORDER BY id DESC LIMIT 1`, kind, serverID).Scan(&id, &topo, &opened, &closed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("reopen alert: %w", err)
+	}
+	if !closed.Valid || topo != topologyID {
+		return 0, false, nil
+	}
+	closedAt, err := parseTime(closed.String)
+	if err != nil {
+		return 0, false, err
+	}
+	if closedAt.After(now) || now.Sub(closedAt) > window {
+		return 0, false, nil
+	}
+	var history int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM alert_opens WHERE alert_id = ?`, id).Scan(&history); err != nil {
+		return 0, false, fmt.Errorf("reopen alert: %w", err)
+	}
+	if history == 0 { // its first reopen: keep its first open too
+		if _, err := tx.Exec(`INSERT INTO alert_opens (alert_id, opened_at) VALUES (?, ?)`, id, opened.String); err != nil {
+			return 0, false, fmt.Errorf("reopen alert: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO alert_opens (alert_id, opened_at, prev_closed_at) VALUES (?, ?, ?)`,
+		id, formatTime(now), closed.String); err != nil {
+		return 0, false, fmt.Errorf("reopen alert: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM alert_opens WHERE alert_id = ? AND (opened_at < ? OR opened_at > ?)`,
+		id, formatTime(now.Add(-window)), formatTime(now)); err != nil {
+		return 0, false, fmt.Errorf("reopen alert: %w", err)
+	}
+	res, err := tx.Exec(`UPDATE alerts SET opened_at = ?, closed_at = NULL, close_reason = '', message = ?,
+		telegram_state = ?, telegram_error = '', last_notified_at = NULL, notify_count = 0
+		WHERE id = ? AND closed_at IS NOT NULL`, formatTime(now), msg, TelegramPending, id)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed: alerts.kind, alerts.server_id") {
+			return 0, false, ErrAlertOpen
+		}
+		return 0, false, fmt.Errorf("reopen alert: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return 0, false, fmt.Errorf("reopen alert: %d rows, %v", n, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, false, fmt.Errorf("reopen alert: %w", err)
+	}
+	return id, true, nil
+}
+
+// PreviousAlertClosedAt is when the alert of kind for the server closed
+// before alert id last opened: for a reopened alert its own close before
+// the reopen, otherwise when the alert before it (the newest older one)
+// closed; nil when there is none or it is still open.
 func (s *Store) PreviousAlertClosedAt(kind string, serverID, id int64) (*time.Time, error) {
 	var closed sql.NullString
-	err := s.db.QueryRow(`SELECT closed_at FROM alerts WHERE kind = ? AND server_id = ? AND id < ?
+	err := s.db.QueryRow(`SELECT prev_closed_at FROM alert_opens WHERE alert_id = ? AND prev_closed_at IS NOT NULL
+		ORDER BY rowid DESC LIMIT 1`, id).Scan(&closed)
+	if err == nil {
+		return parseNullTime(closed)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("previous alert: %w", err)
+	}
+	err = s.db.QueryRow(`SELECT closed_at FROM alerts WHERE kind = ? AND server_id = ? AND id < ?
 		ORDER BY id DESC LIMIT 1`, kind, serverID, id).Scan(&closed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -154,12 +240,19 @@ func (s *Store) LaterAlertExists(kind string, serverID, id int64, before time.Ti
 	return n > 0, nil
 }
 
-// CountAlertsOpenedSince counts the alerts of kind for the server opened
-// at or after since.
+// CountAlertsOpenedSince counts the opens of alerts of kind for the
+// server at or after since: one per alert never reopened, and each open
+// kept in alert_opens of a reopened one (ReopenAlert keeps those of its
+// window).
 func (s *Store) CountAlertsOpenedSince(kind string, serverID int64, since time.Time) (int, error) {
 	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE kind = ? AND server_id = ? AND opened_at >= ?`,
-		kind, serverID, formatTime(since)).Scan(&n); err != nil {
+	at := formatTime(since)
+	if err := s.db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM alerts a WHERE a.kind = ? AND a.server_id = ? AND a.opened_at >= ?
+			AND NOT EXISTS (SELECT 1 FROM alert_opens o WHERE o.alert_id = a.id))
+		+ (SELECT COUNT(*) FROM alert_opens o JOIN alerts a ON a.id = o.alert_id
+			WHERE a.kind = ? AND a.server_id = ? AND o.opened_at >= ?)`,
+		kind, serverID, at, kind, serverID, at).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count alerts: %w", err)
 	}
 	return n, nil

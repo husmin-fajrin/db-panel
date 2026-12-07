@@ -141,7 +141,7 @@ func (m *Monitor) checkPromotions(now time.Time) []alertUpdate {
 	ups = append(ups, m.quarantinedFromStore(now)...)
 	for _, kind := range []string{KindPromoteCutover, KindPromotePartial} {
 		for serverID, w := range want[kind] {
-			id, err := m.st.OpenAlert(store.Alert{Kind: kind, ServerID: serverID, TopologyID: w.topoID, OpenedAt: now, Message: w.msg})
+			id, err := m.openAlert(store.Alert{Kind: kind, ServerID: serverID, TopologyID: w.topoID, OpenedAt: now, Message: w.msg})
 			if err != nil {
 				// ErrAlertOpen: open for another topology, which closes first.
 				m.log.Warn("open alert", "server_id", serverID, "kind", kind, "err", err)
@@ -322,7 +322,7 @@ func (m *Monitor) quarantinedFromStore(now time.Time) []alertUpdate {
 				src = fmt.Sprintf("%s:%d", topo.SourceHost, topo.SourcePort)
 			}
 		}
-		aid, err := m.st.OpenAlert(store.Alert{Kind: KindMasterQuarantined, ServerID: id, TopologyID: s.topoID,
+		aid, err := m.openAlert(store.Alert{Kind: KindMasterQuarantined, ServerID: id, TopologyID: s.topoID,
 			OpenedAt: now, Message: quarantinedMessage(src)})
 		if err != nil {
 			if !errors.Is(err, store.ErrAlertOpen) {
@@ -438,7 +438,7 @@ func (m *Monitor) notice(serverID int64, kind, msg string) {
 			m.log.Warn("notice: resolve role", "server_id", serverID, "err", err)
 		}
 	}
-	id, err := m.st.OpenAlert(store.Alert{Kind: kind, ServerID: serverID, TopologyID: s.topoID, OpenedAt: now, Message: msg})
+	id, err := m.openAlert(store.Alert{Kind: kind, ServerID: serverID, TopologyID: s.topoID, OpenedAt: now, Message: msg})
 	if err != nil {
 		m.log.Warn("open alert", "server_id", serverID, "kind", kind, "err", err)
 	} else {
@@ -558,7 +558,7 @@ func (m *Monitor) raiseOpenLocked(serverID int64, kind, msg string, ups []alertU
 		err = m.openFault()
 	}
 	if err == nil {
-		id, err = m.st.OpenAlert(store.Alert{Kind: kind, ServerID: serverID, TopologyID: s.topoID, OpenedAt: m.now(), Message: msg})
+		id, err = m.openAlert(store.Alert{Kind: kind, ServerID: serverID, TopologyID: s.topoID, OpenedAt: m.now(), Message: msg})
 	}
 	if err != nil {
 		m.log.Warn("open alert", "server_id", serverID, "kind", kind, "err", err)

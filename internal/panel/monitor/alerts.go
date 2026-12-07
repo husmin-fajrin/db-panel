@@ -708,6 +708,29 @@ func (m *Monitor) emitAlerts(ups []alertUpdate) {
 	}
 }
 
+// alertReopenWindow: an alert of a kind that closed for the same server
+// and topology less than this long ago is reopened rather than opened
+// anew (spec 5.8, K48), so a flapping condition keeps one row.
+const alertReopenWindow = 10 * time.Minute
+
+// openAlert opens a on every path of the Monitor that opens an alert: it
+// reopens the server's last alert of a.Kind (store.ReopenAlert) when that
+// closed within alertReopenWindow before a.OpenedAt in the same topology,
+// and opens a new one otherwise. Either way the alert is open, pending,
+// with a.Message, and the notifier sends it as a new alert. It fails with
+// store.ErrAlertOpen when one of the kind is already open for the server.
+func (m *Monitor) openAlert(a store.Alert) (int64, error) {
+	id, ok, err := m.st.ReopenAlert(a.Kind, a.ServerID, a.TopologyID, a.OpenedAt, alertReopenWindow, a.Message)
+	if err != nil {
+		return 0, err
+	}
+	if ok {
+		m.log.Debug("alert reopened", "alert_id", id, "server_id", a.ServerID, "kind", a.Kind)
+		return id, nil
+	}
+	return m.st.OpenAlert(a)
+}
+
 // Evaluate opens and closes the status alerts of every server by the
 // rules of spec 5.3 at now. The report handlers and the tick run it
 // themselves; a backlog batch is evaluated once, when it ends.
@@ -780,7 +803,7 @@ func (m *Monitor) evaluate(now time.Time) []alertUpdate {
 				if !ok {
 					continue
 				}
-				aid, err := m.st.OpenAlert(store.Alert{Kind: r.kind, ServerID: id, TopologyID: s.topoID, OpenedAt: now, Message: msg})
+				aid, err := m.openAlert(store.Alert{Kind: r.kind, ServerID: id, TopologyID: s.topoID, OpenedAt: now, Message: msg})
 				if err != nil {
 					m.log.Warn("open alert", "server_id", id, "kind", r.kind, "err", err)
 					continue
@@ -886,7 +909,7 @@ func (m *Monitor) JobFailed(serverID int64, jobID, kind, step, errText string) {
 				m.log.Warn("job_failed: resolve role", "server_id", serverID, "err", err)
 			}
 		}
-		id, err := m.st.OpenAlert(store.Alert{Kind: KindJobFailed, ServerID: serverID, TopologyID: s.topoID, OpenedAt: now, Message: msg})
+		id, err := m.openAlert(store.Alert{Kind: KindJobFailed, ServerID: serverID, TopologyID: s.topoID, OpenedAt: now, Message: msg})
 		if err != nil {
 			m.log.Warn("open alert", "server_id", serverID, "kind", KindJobFailed, "err", err)
 			break
@@ -996,7 +1019,7 @@ func (m *Monitor) checkTLSExpiry(now time.Time) []alertUpdate {
 		if s, ok := m.servers[rec.ServerID]; ok {
 			topoID = s.topoID
 		}
-		id, err := m.st.OpenAlert(store.Alert{Kind: KindTLSExpiring, ServerID: rec.ServerID, TopologyID: topoID, OpenedAt: now, Message: msg})
+		id, err := m.openAlert(store.Alert{Kind: KindTLSExpiring, ServerID: rec.ServerID, TopologyID: topoID, OpenedAt: now, Message: msg})
 		if err != nil {
 			m.log.Warn("open alert", "server_id", rec.ServerID, "kind", KindTLSExpiring, "err", err)
 			continue
@@ -1037,7 +1060,7 @@ func (m *Monitor) checkWebCertExpiry(now time.Time, open *store.Alert) []alertUp
 			}
 		}
 	case soon:
-		id, err := m.st.OpenAlert(store.Alert{Kind: KindWebTLSExpiring, ServerID: serverID, OpenedAt: now,
+		id, err := m.openAlert(store.Alert{Kind: KindWebTLSExpiring, ServerID: serverID, OpenedAt: now,
 			Message: webCertExpiringMessage(notAfter.Sub(now))})
 		if err != nil {
 			m.log.Warn("open alert", "server_id", serverID, "kind", KindWebTLSExpiring, "err", err)

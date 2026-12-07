@@ -766,3 +766,129 @@ func TestNoticeKindsSendOnceAndCloseQuietly(t *testing.T) {
 		}
 	}
 }
+
+// reopen opens an alert as the Monitor does (K48): it reopens the last
+// alert of kind for the server when it closed less than ten minutes ago,
+// and opens a new one otherwise.
+func (r *rig) reopen(kind string, serverID int64, msg string) int64 {
+	r.t.Helper()
+	id, ok, err := r.st.ReopenAlert(kind, serverID, 0, r.clk.Now(), 10*time.Minute, msg)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if ok {
+		return id
+	}
+	return r.open(kind, serverID, msg)
+}
+
+// TestReopenedAlertNotifiedAgain: an alert reopened in place after its
+// recovery went out is sent again exactly as a new alert, also by a
+// Notifier started between the close and the reopen (a panel restart),
+// and recovers again with the length of its new episode.
+func TestReopenedAlertNotifiedAgain(t *testing.T) {
+	r := newRig(t)
+	r.configure()
+	srv := r.server("RS-2")
+	id := r.open(monitor.KindReplicaStopped, srv, "Replikasi berhenti karena error 1062.")
+	r.pass()
+	r.clk.Add(time.Hour)
+	r.close(id)
+	r.clk.Add(time.Minute)
+	r.pass()
+	got := r.texts()
+	if len(got) != 2 || !strings.HasPrefix(got[1], "✅ RS-2 pulih: replika berhenti") {
+		t.Fatalf("messages = %q, want the alert and its recovery", got)
+	}
+
+	r.restart()
+	r.clk.Add(6 * time.Minute) // 7 min after the close: past flap control, within the reopen window
+	if again := r.reopen(monitor.KindReplicaStopped, srv, "Replikasi berhenti karena error 1032."); again != id {
+		t.Fatalf("reopen = alert %d, want %d", again, id)
+	}
+	r.pass()
+	got = r.texts()
+	if len(got) != 3 || !strings.HasPrefix(got[2], "⛔ Replika RS-2 berhenti") || !strings.Contains(got[2], "1032") {
+		t.Fatalf("messages after the reopen = %q, want the alert sent again", got)
+	}
+	if a := r.alert(id); a.ClosedAt != nil || a.TelegramState != store.TelegramSent || a.NotifyCount != 1 {
+		t.Fatalf("reopened alert after the pass = %+v", a)
+	}
+	r.pass()
+	if len(r.texts()) != 3 {
+		t.Fatalf("sent twice: %q", r.texts())
+	}
+
+	r.clk.Add(2 * time.Minute)
+	r.close(id)
+	r.clk.Add(time.Minute)
+	r.pass()
+	got = r.texts()
+	if len(got) != 4 || got[3] != "✅ RS-2 pulih: replika berhenti selesai setelah 2 menit" {
+		t.Fatalf("messages after the second close = %q, want one recovery of the new episode", got)
+	}
+}
+
+// TestReopenedAlertFlappingStillControlled: TestFlappingSendsAtMostTwoMessages
+// with the alert reopened in place on every flap: flap control sees the
+// same series and sends the same messages.
+func TestReopenedAlertFlappingStillControlled(t *testing.T) {
+	r := newRig(t)
+	r.configure()
+	srv := r.server("RS-2")
+	var id int64
+	for i := range 100 {
+		next := r.reopen(monitor.KindReplicaStopped, srv, "Replikasi berhenti karena error 1062.")
+		if i > 0 && next != id {
+			t.Fatalf("flap %d opened alert %d, want %d reopened", i, next, id)
+		}
+		id = next
+		r.pass()
+		r.clk.Add(600 * time.Millisecond)
+		r.close(id)
+		r.pass()
+		r.clk.Add(600 * time.Millisecond)
+	}
+	got := r.texts()
+	if len(got) != 2 || !strings.HasPrefix(got[0], "⛔ Replika RS-2 berhenti") ||
+		!strings.HasPrefix(got[1], "⚠️ RS-2: replika berhenti berkedip ") || !strings.Contains(got[1], " kali dalam 5 menit terakhir") {
+		t.Fatalf("messages while flapping = %q, want the first alert and one flapping notice", got)
+	}
+	r.clk.Add(time.Minute)
+	r.pass()
+	got = r.texts()
+	if len(got) != 3 || !strings.HasPrefix(got[2], "✅ RS-2 pulih: replika berhenti") {
+		t.Fatalf("messages once it stayed closed = %q, want one recovery", got)
+	}
+	if all, _ := r.st.ListAlertsToNotify(); len(all) != 0 {
+		t.Fatalf("alerts still waiting for the notifier: %d", len(all))
+	}
+
+	// Quiet for 10 minutes: a new alert, sent as usual; reopened within
+	// a second, the flapping notice counts both opens.
+	r.clk.Add(10 * time.Minute)
+	id2 := r.reopen(monitor.KindReplicaStopped, srv, "Replikasi berhenti karena error 1062.")
+	if id2 == id {
+		t.Fatalf("alert %d reopened after a quiet 11 min", id)
+	}
+	r.pass()
+	if got := r.texts(); len(got) != 4 || !strings.HasPrefix(got[3], "⛔ Replika RS-2 berhenti") {
+		t.Fatalf("messages after a quiet 10 min = %q, want an ordinary alert", got)
+	}
+	r.clk.Add(time.Second)
+	r.close(id2)
+	r.pass()
+	r.clk.Add(time.Second)
+	if again := r.reopen(monitor.KindReplicaStopped, srv, "Replikasi berhenti karena error 1062."); again != id2 {
+		t.Fatalf("reopen = %d, want %d", again, id2)
+	}
+	r.pass()
+	if got := r.texts(); len(got) != 5 || got[4] != "⚠️ RS-2: replika berhenti berkedip 2 kali dalam 5 menit terakhir\nhttp://panel.local/replicas/"+itoa(srv) {
+		t.Fatalf("messages after a reopen within 5 min = %q, want a flapping notice", got)
+	}
+	r.clk.Add(time.Minute)
+	r.pass()
+	if got := r.texts(); len(got) != 5 {
+		t.Fatalf("messages a minute later = %q, want nothing more while it is open", got)
+	}
+}

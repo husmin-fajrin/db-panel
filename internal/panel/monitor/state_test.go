@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -295,5 +296,100 @@ func TestResolveQuarantinedWithRow(t *testing.T) {
 				t.Fatalf("replica_stopped = %+v, want closed as an old master", as)
 			}
 		})
+	}
+}
+
+// agentEvents are the server's agent connection events, oldest first.
+func (r *rig) agentEvents(id int64) []string {
+	var out []string
+	for _, e := range r.events(id, kindAgent) {
+		out = append(out, e.Detail)
+	}
+	return out
+}
+
+// TestStatusEventsLimited: an agent that connects and drops 50 times in a
+// few minutes leaves 20 connection events and one P37 naming when the
+// window ends; every connection is still taken by the hub, the status
+// still follows the connection, and after the window the first change is
+// recorded as usual.
+func TestStatusEventsLimited(t *testing.T) {
+	r := newRig(t)
+	id, _ := r.master("db-master")
+	a := r.agent(id, true, masterSnap(srcUUID+":1-100"))
+	start := r.clk.Now()
+	for i := range 50 {
+		a.attach()
+		if !r.hub.IsOnline(id) {
+			t.Fatalf("connection %d not taken by the hub", i+1)
+		}
+		r.clk.Add(time.Second)
+		a.detach()
+		r.clk.Add(time.Second)
+	}
+	a.attach() // the 51st connection
+	if !r.hub.IsOnline(id) {
+		t.Fatal("the last connection was not taken by the hub")
+	}
+	got := r.agentEvents(id)
+	want := fmt.Sprintf(textStatusEventsCut, start.Add(statusEventsWindow).Local().Format("15:04"))
+	if len(got) != maxStatusEvents+1 || got[maxStatusEvents] != want ||
+		got[0] != "Agent terhubung" || got[1] != "Agent terputus" {
+		t.Fatalf("agent events (%d) = %q; want %d then %q", len(got), got, maxStatusEvents, want)
+	}
+	if textStatusEventsCut != "Sambungan agent putus-sambung terlalu sering; perubahan berikutnya sampai pukul %s tidak dicatat satu per satu." {
+		t.Fatalf("P37 = %q", textStatusEventsCut)
+	}
+
+	// The status is not read from the events: dropped past the grace, the
+	// master is judged by its agent's absence though no event says so.
+	a.detach()
+	r.clk.Add(offlineGrace + time.Second)
+	r.m.tick()
+	if v := r.view(id); !v.AgentAway() || v.Status.Severity != SevCrit {
+		t.Fatalf("status after the last drop = %+v, want the agent's absence", v.Status)
+	}
+	if n := len(r.agentEvents(id)); n != maxStatusEvents+1 {
+		t.Fatalf("agent events = %d, want still %d", n, maxStatusEvents+1)
+	}
+
+	// The window over, the next change is recorded as usual.
+	r.clk.Set(start.Add(statusEventsWindow))
+	a.attach()
+	got = r.agentEvents(id)
+	if len(got) != maxStatusEvents+2 || got[len(got)-1] != "Agent terhubung" {
+		t.Fatalf("agent events after the window = %q", got)
+	}
+}
+
+// TestStatusEventsLimitedClockSetBack: the clock set back while the
+// events are cut starts a new window at once (no lock-up), and a jump
+// forward does too.
+func TestStatusEventsLimitedClockSetBack(t *testing.T) {
+	r := newRig(t)
+	id, _ := r.master("db-master")
+	a := r.agent(id, true, masterSnap(srcUUID+":1-100"))
+	blink := func(n int) {
+		for range n {
+			a.attach()
+			r.clk.Add(time.Second)
+			a.detach()
+			r.clk.Add(time.Second)
+		}
+	}
+	blink(15) // 30 events: 20, P37, 9 skipped
+	if n := len(r.agentEvents(id)); n != maxStatusEvents+1 {
+		t.Fatalf("agent events = %d, want %d", n, maxStatusEvents+1)
+	}
+	r.clk.Add(-time.Hour)
+	blink(1)
+	// Listed by time: the two new events come first.
+	if got := r.agentEvents(id); len(got) != maxStatusEvents+3 || got[0] != "Agent terhubung" || got[1] != "Agent terputus" {
+		t.Fatalf("agent events after the clock was set back = %q", got)
+	}
+	r.clk.Add(48 * time.Hour)
+	blink(1)
+	if n := len(r.agentEvents(id)); n != maxStatusEvents+5 {
+		t.Fatalf("agent events after a jump forward = %d, want %d", n, maxStatusEvents+5)
 	}
 }

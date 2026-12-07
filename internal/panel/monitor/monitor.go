@@ -330,7 +330,7 @@ func (m *Monitor) OnOnline(serverID int64) {
 	s := m.state(serverID)
 	s.online, s.offlineSince = true, time.Time{}
 	s.lastSeq = 0 // a restarted agent counts from 1 again
-	m.addEvent(serverID, s, now, kindAgent, "", "", "Agent terhubung")
+	m.agentEvent(serverID, s, now, "Agent terhubung")
 	var ups []healthUpdate
 	if offlineStatus(s.status) {
 		s.awaitingSince = now
@@ -357,7 +357,7 @@ func (m *Monitor) OnOffline(serverID int64) {
 	m.mu.Lock()
 	s := m.state(serverID)
 	s.online, s.offlineSince, s.awaitingSince = false, now, time.Time{}
-	m.addEvent(serverID, s, now, kindAgent, "", "", "Agent terputus")
+	m.agentEvent(serverID, s, now, "Agent terputus")
 	m.mu.Unlock()
 }
 

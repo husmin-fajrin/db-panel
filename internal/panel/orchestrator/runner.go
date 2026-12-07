@@ -503,6 +503,52 @@ type liveJob struct {
 	evMu   sync.Mutex
 	events []proto.Event
 	notify chan struct{} // cap 1: events were queued
+
+	// logs bounds the job's log lines (jobRun.logLine) over the runs of
+	// this goroutine.
+	logs logBudget
+}
+
+// maxJobLogPerMinute is how many lines a job writes to its log in one
+// minute of the panel's clock (spec 5.8, K49); the lines over it are
+// counted and skipped, and one textJobLogCut says how many.
+const maxJobLogPerMinute = 300
+
+// textJobLogCut is P36 (not in the spec): the limit, then how many lines
+// were skipped.
+const textJobLogCut = "Log pekerjaan ini dibatasi %d baris per menit; %d baris dilewati."
+
+// logBudget counts a job's log lines in the current minute and those it
+// skipped. It holds two counts and a time, whatever the job writes.
+type logBudget struct {
+	mu      sync.Mutex
+	minute  time.Time // the minute counted; zero before the first line
+	written int
+	skipped int // lines skipped and not yet reported by P36
+}
+
+// take reports whether a line may be written at now (always when exempt)
+// and how many skipped lines are to be reported first (P36). A new minute
+// (forward, or back when the clock was set back) starts a new count and
+// hands over the skipped lines of the one before. An exempt line counts
+// nothing and hands over the skipped lines at once.
+func (b *logBudget) take(now time.Time, exempt bool) (ok bool, report int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if m := now.Truncate(time.Minute); !m.Equal(b.minute) {
+		b.minute, b.written = m, 0
+		report, b.skipped = b.skipped, 0
+	}
+	if exempt {
+		report, b.skipped = report+b.skipped, 0
+		return true, report
+	}
+	if b.written >= maxJobLogPerMinute {
+		b.skipped++
+		return false, report
+	}
+	b.written++
+	return true, report
 }
 
 // push queues ev for the job goroutine; it never blocks.
@@ -1638,7 +1684,7 @@ func (r *Runner) cancelJob(lj *liveJob, j store.Job, rows []store.JobStep) {
 			r.log.Warn("cancel agent job", "job", j.ID, "agent_job", st.AgentJobID, "err", logErr(err))
 		}
 	}
-	jr := &jobRun{r: r, lj: lj, job: j, st: st, idx: j.CurrentStep, connect: connectIndex(rows)}
+	jr := &jobRun{r: r, lj: lj, job: j, st: st, idx: j.CurrentStep, connect: connectIndex(rows), ending: true}
 	// A dump account an interrupted step left on the master goes too.
 	jr.dropDumpAccount(ctx)
 	const msg = "dibatalkan oleh pengguna"
@@ -1707,7 +1753,7 @@ const textCancelAfterSend = "pembatalan datang sesudah perintah promote dikirim 
 // lock lifted) or not yet known (partial, the lock kept). The candidate's
 // agent job is not canceled: Cancel never stops a sent promote.
 func (r *Runner) endSentPromoteOnCancel(lj *liveJob, j store.Job, rows []store.JobStep, st jobState) {
-	jr := &jobRun{r: r, lj: lj, job: j, st: st, idx: j.CurrentStep, connect: connectIndex(rows)}
+	jr := &jobRun{r: r, lj: lj, job: j, st: st, idx: j.CurrentStep, connect: connectIndex(rows), ending: true}
 	r.log.Warn("cancel came after the promote was sent; ended as a failed step", "job", j.ID, "step", j.CurrentStep)
 	jr.setStep(store.StepFailed, textCancelAfterSend)
 	jr.logf("warn", "%s.", textCancelAfterSend)
@@ -1974,6 +2020,9 @@ type jobRun struct {
 	// this run (addCatchUp). Never stored: a run that starts at the dump
 	// reads them again before anything is dropped.
 	addFresh bool
+	// ending: the run is writing how the job ended or what to do next
+	// (endLog); its log lines are not limited.
+	ending bool
 }
 
 func (r *Runner) newRun(lj *liveJob, j store.Job, rows []store.JobStep) (*jobRun, error) {
@@ -2036,6 +2085,7 @@ func matchStoredSteps(steps []step, rows []store.JobStep) []step {
 // anything that follows it (a job stored without the flag that got past
 // its connect step under an earlier panel).
 func (jr *jobRun) run(from int, approved bool) {
+	defer jr.flushLogCut()
 	ctx := jr.lj.ctx
 	if jr.job.Kind == KindCreateReplica && jr.st.RebuildOldMaster && !jr.st.QuarantineEnded &&
 		jr.connect >= 0 && from > jr.connect {
@@ -2072,11 +2122,13 @@ func (jr *jobRun) run(from int, approved bool) {
 		if out.status == store.StepWaiting {
 			// The panel's wait message, its agent values made one line where
 			// it is built: its own line breaks are kept.
+			jr.endLog()
 			jr.logf("warn", "Menunggu persetujuan: %s", panelText(out.message))
 			jr.setJob(store.JobWaiting, "")
 			return
 		}
 	}
+	jr.endLog()
 	if isPromote(jr.job.Kind) && len(jr.st.Deferred) > 0 {
 		jr.endPartial()
 		return
@@ -2089,6 +2141,7 @@ func (jr *jobRun) run(from int, approved bool) {
 
 // fail ends the job at the current step.
 func (jr *jobRun) fail(err error) {
+	jr.endLog()
 	// An agent's words are labelled as its own (spec 5.6): already by
 	// callWithin or agentJobEnded, or here when they came straight from
 	// the hub (agentErrorText). The label comes first, the censoring after.
@@ -2185,9 +2238,51 @@ func (jr *jobRun) logf(level, format string, args ...any) {
 // logLine appends msg to the job log as it is, cut to maxLogLine, and
 // publishes it. Only for text with no MySQL message in it (logf censors
 // one): the agent's own advice that quotes an account to GRANT.
+//
+// At most maxJobLogPerMinute lines a minute are written; the lines over
+// it are skipped and counted, and P36 with their count is written before
+// the next line of a later minute, before the first line of the job's
+// end (jobRun.ending) and when the run returns (flushLogCut). The lines
+// of the end are never skipped: how the job ended and what to do next.
 func (jr *jobRun) logLine(level, msg string) {
 	msg = truncate(msg, maxLogLine)
 	now := jr.r.now()
+	if jr.lj != nil {
+		ok, report := jr.lj.logs.take(now, jr.ending)
+		if report > 0 {
+			jr.appendLog("warn", fmt.Sprintf(textJobLogCut, maxJobLogPerMinute, report), now)
+		}
+		if !ok {
+			return
+		}
+	}
+	jr.appendLog(level, msg, now)
+}
+
+// endLog marks the run as ending: the lines it writes from now on tell how
+// the job ended or what to do next, and are never skipped; P36 for the
+// lines skipped so far is written first.
+func (jr *jobRun) endLog() {
+	jr.ending = true
+	jr.flushLogCut()
+}
+
+// flushLogCut writes P36 for the lines skipped and not yet reported, if
+// any. The run calls it when it returns, however it returns (done,
+// failed, waiting, interrupted by a cancel or by the panel stopping, or a
+// panic unwinding).
+func (jr *jobRun) flushLogCut() {
+	if jr.lj == nil {
+		return
+	}
+	now := jr.r.now()
+	if _, report := jr.lj.logs.take(now, true); report > 0 {
+		jr.appendLog("warn", fmt.Sprintf(textJobLogCut, maxJobLogPerMinute, report), now)
+	}
+}
+
+// appendLog writes one line to the job log and publishes it.
+func (jr *jobRun) appendLog(level, msg string, now time.Time) {
 	id, err := jr.r.d.Store.AppendJobLog(jr.job.ID, level, msg, now)
 	if err != nil {
 		jr.r.log.Warn("job log", "job", jr.job.ID, "err", err)

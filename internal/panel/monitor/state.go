@@ -22,6 +22,20 @@ const (
 	kindAgent       = "agent"
 )
 
+// The agent connection events (kindAgent) of a server are recorded at
+// most maxStatusEvents per statusEventsWindow (spec 5.8, K49): the next
+// one in the window records textStatusEventsCut instead, and the rest of
+// the window is skipped. The connection itself is never refused or held
+// up.
+const (
+	maxStatusEvents    = 20
+	statusEventsWindow = 10 * time.Minute
+)
+
+// textStatusEventsCut is P37 (not in the spec); %s is the time the window
+// ends ("15:04", the panel's local time).
+const textStatusEventsCut = "Sambungan agent putus-sambung terlalu sering; perubahan berikutnya sampai pukul %s tidak dicatat satu per satu."
+
 // serverState is what the Monitor keeps per server; Monitor.mu guards it.
 type serverState struct {
 	// From the store, refreshed by resolve.
@@ -81,6 +95,12 @@ type serverState struct {
 	// is a topology's master, whose role pin is not master
 	// (master_unpinned); backlog reports leave it as it is.
 	unpinnedReports int
+	// agentEventsFrom and agentEventsN: the window of the agent connection
+	// events (agentEvent), when it started and how many events came in it
+	// (counted up to maxStatusEvents+2 only); in memory only, so a panel
+	// restart starts a new window.
+	agentEventsFrom time.Time
+	agentEventsN    int
 
 	// Derived.
 	status   Status
@@ -616,6 +636,30 @@ func (m *Monitor) snapshotEvents(id int64, s *serverState, snap *proto.HealthSna
 			m.addEvent(id, s, at, kindDisk, "", "", fmt.Sprintf("Disk data terpakai %d%%", pct))
 		}
 		s.diskLevel = lvl
+	}
+}
+
+// agentEvent records an agent connection event (connected or dropped)
+// within the limit of maxStatusEvents per statusEventsWindow: the first
+// one over it records P37, the others are skipped. Only the record is
+// limited: the caller sets online and offlineSince whatever happens here,
+// and the status and the alerts are judged from those, never from the
+// events. A window starts at the first event after the last window
+// ended; the clock set back before a window's start starts a new one at
+// once. The caller holds mu.
+func (m *Monitor) agentEvent(id int64, s *serverState, at time.Time, detail string) {
+	if s.agentEventsFrom.IsZero() || at.Before(s.agentEventsFrom) || !at.Before(s.agentEventsFrom.Add(statusEventsWindow)) {
+		s.agentEventsFrom, s.agentEventsN = at, 0
+	}
+	s.agentEventsN = min(s.agentEventsN+1, maxStatusEvents+2)
+	switch s.agentEventsN {
+	case maxStatusEvents + 1:
+		end := s.agentEventsFrom.Add(statusEventsWindow).Local().Format("15:04")
+		m.addEvent(id, s, at, kindAgent, "", "", fmt.Sprintf(textStatusEventsCut, end))
+	case maxStatusEvents + 2:
+		// skipped
+	default:
+		m.addEvent(id, s, at, kindAgent, "", "", detail)
 	}
 }
 
