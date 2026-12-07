@@ -183,8 +183,7 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 	if l, locked, err := d.pins.ReadLock(); err != nil {
 		return res, &commands.ParamError{Msg: fmt.Sprintf("kunci promosi tidak bisa dibaca, master tidak dikunci: %v", err)}
 	} else if locked {
-		return res, &commands.ParamError{Msg: fmt.Sprintf("server ini sudah dikunci untuk promosi (kandidat %s, sampai %s); kunci baru ditolak",
-			l.Candidate, l.Deadline.UTC().Format(time.RFC3339))}
+		return res, lockStandsRefusal(l)
 	}
 	db, err := openAdmin(ctx, h)
 	if err != nil {
@@ -251,17 +250,40 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 	// mysql.lockForPromote as "refused before the lock was written"
 	// (orchestrator lockRefused) and then takes the master as never
 	// locked. Every refusal above returns before the lock file is
-	// written and before a lock statement is sent; from the write on,
-	// every error goes through notRefusal, so none of them can ever
-	// answer bad_params.
+	// written and before a lock statement is sent, and so does the one
+	// for a lock found standing at the write (nothing written, nothing
+	// sent); every other error from the write on goes through
+	// notRefusal, so none of them can ever answer bad_params.
 	res, err = d.takeLock(ctx, db, p, key, addr, readable, readableAt)
+	if stands, ok := errors.AsType[*lockStandsError](err); ok {
+		return res, stands.pe
+	}
 	return res, notRefusal(err)
 }
+
+// lockStandsRefusal refuses a new promote lock while lock l stands.
+func lockStandsRefusal(l PromoteLock) *commands.ParamError {
+	return &commands.ParamError{Msg: fmt.Sprintf("server ini sudah dikunci untuk promosi (kandidat %s, sampai %s); kunci baru ditolak",
+		l.Candidate, l.Deadline.UTC().Format(time.RFC3339))}
+}
+
+// lockStandsError is takeLock finding a lock written since lockForPromote
+// read none (lock-master during the replica reads): nothing was written
+// or sent, so it is answered as the refusal pe.
+type lockStandsError struct{ pe *commands.ParamError }
+
+func (e *lockStandsError) Error() string { return e.pe.Error() }
 
 // takeLock writes the promote lock file for p's candidate (key, matched
 // at addr, readable: the other replicas read, readableAt: the address
 // each answered at) and then locks MySQL (LockWrites). The caller holds
 // promoteMu.
+//
+// The file is written only when no lock stands (WriteLockIfNone, M-5): a
+// lock-master lock written during lockForPromote's reads is never
+// replaced, and the lock is refused (lockStandsError) with nothing written
+// or sent. When the first lock statement fails, the file is removed only
+// when nothing was locked for certain (firstLockFailed, M-4).
 func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromoteParams, key, addr string, readable []string,
 	readableAt map[string]string) (proto.LockForPromoteResult, error) {
 	var res proto.LockForPromoteResult
@@ -271,19 +293,19 @@ func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromot
 	// lock file keeps whole seconds.
 	res.LockedAt = d.now().UTC().Truncate(time.Second)
 	res.Deadline = res.LockedAt.Add(time.Duration(p.TimeoutSec) * time.Second)
-	if err := writeLock(d.pins, PromoteLock{Candidate: key, Addr: addr, Deadline: res.Deadline, Readable: readable, ReadableAt: readableAt}); err != nil {
+	cur, written, err := writeLock(d.pins, PromoteLock{Candidate: key, Addr: addr, Deadline: res.Deadline, Readable: readable, ReadableAt: readableAt})
+	if err != nil {
 		return res, fmt.Errorf("kunci promosi gagal ditulis, master tidak dikunci: %w", err)
+	}
+	if !written {
+		return res, &lockStandsError{pe: lockStandsRefusal(cur)}
 	}
 	d.guard.reset(&p.Candidate)
 	// PERSIST, both flags: a MySQL restart never opens writes, not even
 	// for a moment, whatever the option file says.
 	locked, err := LockWrites(ctx, flagExec(db))
 	if !locked {
-		if cerr := d.pins.ClearLock(); cerr != nil {
-			return res, fmt.Errorf("%w; berkas kunci promosi juga gagal dihapus (%v), hapus dengan: sudo dbpanel agent unlock-master", err, cerr)
-		}
-		d.guard.reset(nil)
-		return res, err
+		return res, d.firstLockFailed(ctx, db, err)
 	}
 	if err != nil {
 		// super_read_only is ON and persisted: the master is locked, now
@@ -298,6 +320,38 @@ func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromot
 	return res, nil
 }
 
+// firstLockReadTimeout bounds firstLockFailed's read of the flags.
+const firstLockReadTimeout = 10 * time.Second
+
+// firstLockFailed handles LockWrites failing at its first statement (err)
+// after the lock file was written (M-4). The lock file is removed, and
+// the guard disarmed, only when nothing was locked for certain: MySQL
+// answered (an error packet ends the statement) and both flags then read
+// OFF. With no answer (a timeout, a lost connection) the statement may
+// still be applied by mysqld later, and after an error packet a flag that
+// reads ON (or flags that cannot be read) may be its doing: the lock file
+// stays and the guard locks the master on its next round, so the master
+// is never left read-only without a lock. Either way the answer is an
+// error that is not a refusal: the panel keeps its lock record, and with
+// it "Buka kunci promote".
+func (d *Driver) firstLockFailed(ctx context.Context, db *sql.DB, err error) error {
+	if knownOutcome(err) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firstLockReadTimeout)
+		var ro, sro bool
+		rerr := db.QueryRowContext(rctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro)
+		cancel()
+		if rerr == nil && !ro && !sro {
+			if cerr := d.pins.ClearLock(); cerr != nil {
+				return fmt.Errorf("%w; berkas kunci promosi juga gagal dihapus (%v), hapus dengan: sudo dbpanel agent unlock-master", err, cerr)
+			}
+			d.guard.reset(nil)
+			return err
+		}
+	}
+	d.warn("first promote lock statement failed and the master may be locked; lock file kept", "err", err)
+	return fmt.Errorf("%w; master mungkin sudah dikunci, jadi kunci promosi dibiarkan berdiri", err)
+}
+
 // notRefusal is err with no ParamError left in its chain (its text
 // kept): an answer that cannot be bad_params.
 func notRefusal(err error) error {
@@ -307,8 +361,8 @@ func notRefusal(err error) error {
 	return err
 }
 
-// writeLock is Pins.WriteLock; tests replace it.
-var writeLock = (*Pins).WriteLock
+// writeLock is Pins.WriteLockIfNone; tests replace it.
+var writeLock = (*Pins).WriteLockIfNone
 
 // lockReadBudget bounds lockForPromote's reads of the other replicas,
 // well under the panel's two-minute call timeout, so a lock is never set

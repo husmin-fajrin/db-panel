@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	gomysql "github.com/go-sql-driver/mysql"
+
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
@@ -1858,8 +1860,13 @@ func TestLockForPromoteNeverRefusesAfterLockWritten(t *testing.T) {
 	})
 	wantNoRefusal("SET PERSIST super_read_only = ON failing", lock())
 	restore()
-	if got := pinFile(t, m.dir, mysql.LockFile); got != "" {
-		t.Errorf("lock file after a lock whose first statement failed = %q; want it removed", got)
+	// No answer from MySQL: the statement may still be applied, so the
+	// lock file stays (M-4, TestTakeLockKeepsFileAfterUnknownStatement).
+	if got := pinFile(t, m.dir, mysql.LockFile); got == "" {
+		t.Error("lock file removed after a first statement with an unknown outcome; want it kept")
+	}
+	if err := m.r.d.Pins().ClearLock(); err != nil {
+		t.Fatal(err)
 	}
 
 	// A second statement failing is no failure at all: the lock is taken.
@@ -1952,4 +1959,148 @@ func TestEnsureLockedRereadsLockFile(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestLockForPromoteWritesReadableAt (Task 20 M2): mysql.lockForPromote
+// itself writes the address each other replica answered at (ReadableAt)
+// into the lock file, not only its name (Readable).
+func TestLockForPromoteWritesReadableAt(t *testing.T) {
+	m := newLockedMaster(t)
+	// The master's own port, recorded as a replica's: the replication
+	// account logs in there too, so 127.0.0.1 at it reads as another
+	// replica.
+	if err := mysql.RecordReplicaPortsSeen(filepath.Join(filepath.Dir(m.r.d.SeenPath), "replica-ports-seen"),
+		[]int{m.master.Port}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	m.lock(t)
+	at := "127.0.0.1:" + strconv.Itoa(m.master.Port)
+	l, ok, err := m.r.d.Pins().ReadLock()
+	if err != nil || !ok {
+		t.Fatalf("lock = %+v, %v, %v; want one", l, ok, err)
+	}
+	if !slices.Contains(l.Readable, at) || l.ReadableAt[at] != "127.0.0.1" {
+		t.Errorf("lock readable %v, readable_at %v; want %s answered at 127.0.0.1", l.Readable, l.ReadableAt, at)
+	}
+	if raw := pinFile(t, m.dir, mysql.LockFile); !strings.Contains(raw, `"readable_at"`) {
+		t.Errorf("lock file %s; want readable_at in it", raw)
+	}
+}
+
+// applyThenFail is an execer that sends the statement fail and then
+// answers err all the same (MySQL changed the value and failed after).
+type applyThenFail struct {
+	mysql.Execer
+	fail string
+	err  error
+}
+
+func (f applyThenFail) ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	res, err := f.Execer.ExecContext(ctx, q, args...)
+	if q == f.fail && err == nil {
+		return nil, f.err
+	}
+	return res, err
+}
+
+// TestTakeLockKeepsFileAfterUnknownStatement (M-4): when the first lock
+// statement fails, the lock file is removed only when the outcome is
+// known (an error packet) and both flags then read OFF. An unknown outcome
+// (no answer: the statement may still be applied), or an error packet
+// after which a flag reads ON, keeps the lock file: the answer is an error
+// that is not a refusal, and the guard's next round locks the master.
+func TestTakeLockKeepsFileAfterUnknownStatement(t *testing.T) {
+	m := newLockedMaster(t)
+	mdb := rootDB(t, m.master)
+	const first = "SET PERSIST super_read_only = ON"
+	lock := func() proto.Response {
+		return m.r.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{Candidate: m.cred, TimeoutSec: 600})
+	}
+	key := "127.0.0.1:" + strconv.Itoa(m.cand.Port)
+	wantKept := func(what string, resp proto.Response) {
+		t.Helper()
+		if resp.OK || resp.Error == nil || resp.Error.Code == proto.CodeBadParams {
+			t.Fatalf("%s = %+v; want an error that is not a refusal", what, resp)
+		}
+		if !strings.Contains(resp.Error.Message, "master mungkin sudah dikunci, jadi kunci promosi dibiarkan berdiri") {
+			t.Errorf("%s: message %q; want it to say the lock is kept", what, resp.Error.Message)
+		}
+		if l, ok, err := m.r.d.Pins().ReadLock(); err != nil || !ok || l.Candidate != key {
+			t.Errorf("%s: lock = %+v, %v, %v; want the lock for %s kept", what, l, ok, err, key)
+		}
+	}
+	unlock := func() {
+		t.Helper()
+		if err := m.r.d.Pins().ClearLock(); err != nil {
+			t.Fatal(err)
+		}
+		execAll(t, mdb, "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
+	}
+
+	// No answer: kept, and the guard's next round locks the master.
+	restore := mysql.SetFlagExec(func(e mysql.Execer) mysql.Execer {
+		return failExec{Execer: e, fail: first, err: errors.New("invalid connection")}
+	})
+	wantKept("first statement without an answer", lock())
+	restore()
+	if sro, ro := readOnly(t, mdb); sro || ro {
+		t.Fatalf("before the guard: super_read_only=%v read_only=%v; want both OFF (the statement never left)", sro, ro)
+	}
+	if err := m.r.d.GuardTick(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if sro, ro := readOnly(t, mdb); !sro || !ro {
+		t.Errorf("after the guard's round: super_read_only=%v read_only=%v; want both ON", sro, ro)
+	}
+	unlock()
+
+	// An error packet after MySQL changed the value: kept.
+	restore = mysql.SetFlagExec(func(e mysql.Execer) mysql.Execer {
+		return applyThenFail{Execer: e, fail: first, err: &gomysql.MySQLError{Number: 3, Message: "Error writing file"}}
+	})
+	wantKept("first statement applied, then an error packet", lock())
+	restore()
+	unlock()
+
+	// An error packet with both flags OFF after it: nothing was locked,
+	// the lock file is removed (as before).
+	restore = mysql.SetFlagExec(func(e mysql.Execer) mysql.Execer {
+		return failExec{Execer: e, fail: first, err: &gomysql.MySQLError{Number: 1205, Message: "Lock wait timeout exceeded"}}
+	})
+	resp := lock()
+	restore()
+	if resp.OK || resp.Error == nil || resp.Error.Code == proto.CodeBadParams {
+		t.Fatalf("error packet, flags OFF = %+v; want an error that is not a refusal", resp)
+	}
+	if got := pinFile(t, m.dir, mysql.LockFile); got != "" {
+		t.Errorf("lock file after an error packet with both flags OFF = %q; want it removed", got)
+	}
+}
+
+// TestFirstLockDoesNotReplaceLockMaster (M-5, O6): a lock-master lock
+// written while lockForPromote reads the replicas is not replaced by the
+// candidate's lock: the lock is refused (nothing written, nothing sent)
+// and the lock-master lock stays.
+func TestFirstLockDoesNotReplaceLockMaster(t *testing.T) {
+	m := newLockedMaster(t)
+	mdb := rootDB(t, m.master)
+	t.Cleanup(mysql.SetBeforeLockRecord(func() {
+		// What lock-master does: MySQL first, then its file.
+		execAll(t, mdb, "SET PERSIST super_read_only = ON", "SET PERSIST read_only = ON")
+		if _, written, err := m.r.d.Pins().WriteLockIfNone(mysql.PromoteLock{Candidate: mysql.CLILockCandidate,
+			Deadline: time.Now().Add(time.Hour)}); err != nil || !written {
+			t.Errorf("lock-master's lock: written %v, %v", written, err)
+		}
+	}))
+	resp := m.r.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{Candidate: m.cred, TimeoutSec: 600})
+	if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams ||
+		!strings.Contains(resp.Error.Message, "sudah dikunci untuk promosi (kandidat cli") {
+		t.Fatalf("lock over a lock-master lock = %+v; want refused naming the cli lock", resp)
+	}
+	if l, ok, err := m.r.d.Pins().ReadLock(); err != nil || !ok || l.Candidate != mysql.CLILockCandidate {
+		t.Errorf("lock = %+v, %v, %v; want lock-master's kept", l, ok, err)
+	}
+	if sro, ro := readOnly(t, mdb); !sro || !ro {
+		t.Errorf("super_read_only=%v read_only=%v; want both ON (lock-master's)", sro, ro)
+	}
 }

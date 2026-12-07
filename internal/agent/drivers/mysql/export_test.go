@@ -187,10 +187,16 @@ func (d *Driver) ArmGuard(c proto.PeerCred) { d.armGuard(c) }
 // GTIDHasUUID reports whether a GTID set holds a transaction of uuid.
 var GTIDHasUUID = gtidHasUUID
 
-// SetWriteLock replaces how mysql.lockForPromote writes the lock file.
+// SetWriteLock replaces how mysql.lockForPromote writes the lock file:
+// f's nil is a lock written.
 func SetWriteLock(f func(*Pins, PromoteLock) error) (restore func()) {
 	old := writeLock
-	writeLock = f
+	writeLock = func(p *Pins, l PromoteLock) (PromoteLock, bool, error) {
+		if err := f(p, l); err != nil {
+			return PromoteLock{}, false, err
+		}
+		return l, true, nil
+	}
 	return func() { writeLock = old }
 }
 
