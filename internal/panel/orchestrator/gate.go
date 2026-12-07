@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/backupdir"
+	"github.com/husmin-fajrin/db-panel/internal/panel/grants"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 )
@@ -511,7 +512,10 @@ func (c *gateCtx) agentVersionRow() (GateRow, error) {
 // (Ruling R80): the agent away, G10a with its fix; connected and the
 // report older than StaleAfter, T23b with the G10a fix; connected and the
 // report young but not live (backlog, restored, dated ahead of the
-// panel's clock), T23b alone: the next report makes it live.
+// panel's clock), T23b alone: the next report makes it live. A live
+// report's pin is shown in G2a only when the panel knows it
+// (grants.KnownPin); any other is "tidak dikenal", without the agent's
+// value.
 func (c *gateCtx) masterPinRow() (GateRow, error) {
 	m := c.master
 	pin := ""
@@ -529,9 +533,14 @@ func (c *gateCtx) masterPinRow() (GateRow, error) {
 	if pin == pinMaster {
 		return combine(keyMasterPin, labelMasterPin, nil, ""), nil
 	}
-	shown := agentPart(pin, maxGateValue)
-	if shown == "" {
+	// A pin the panel does not know is named so, with nothing of the
+	// agent's value (R-192).
+	shown := pin
+	switch {
+	case pin == "":
 		shown = "tidak ada"
+	case !grants.KnownPin(pin):
+		shown = "tidak dikenal"
 	}
 	return combine(keyMasterPin, labelMasterPin, []verdict{red(textG2a, m.srv.Name, shown)}, textG2f), nil
 }

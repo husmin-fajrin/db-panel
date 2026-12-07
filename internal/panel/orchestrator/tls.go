@@ -76,8 +76,7 @@ func (r *Runner) StartMySQLTLS(ctx context.Context, serverID int64) (string, err
 		return "", err
 	}
 	if len(inv.MissingGrants) > 0 {
-		return "", fmt.Errorf("akun MySQL admin kurang hak; jalankan GRANT berikut di server ini lalu Segarkan: %s",
-			strings.Join(nameList(inv.MissingGrants), "; ")) // the agent's statements: one line each
+		return "", missingGrantsError(inv)
 	}
 	if err := r.refuseBusy(serverID, "server ini"); err != nil {
 		return "", err

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/auth"
+	"github.com/husmin-fajrin/db-panel/internal/panel/grants"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/notify"
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
@@ -166,11 +167,17 @@ type serverDetailPage struct {
 	Local         bool // the panel host itself: no delete, no re-pairing
 
 	// MySQL card (paired servers).
-	Inventory  store.Inventory // Connected false until "Hubungkan MySQL"
-	ShowMySQL  bool            // MySQL is (or may be) installed: offer the account form
-	CanPrepare bool            // connected, no missing grants, not a replica
-	Connect    connectForm     // the account form after a failed attempt
-	ActiveJob  *store.Job      // the server's unfinished job, if any
+	Inventory store.Inventory // Connected false until "Hubungkan MySQL"
+	ShowMySQL bool            // MySQL is (or may be) installed: offer the account form
+	// GrantStatements are the GRANT statements the panel builds from the
+	// agent's MissingGrants (grants.Statements), each once; GrantsUnknown:
+	// some item was dropped, so the box shows T28 once (R-192). The page
+	// never shows the agent's items themselves.
+	GrantStatements []string
+	GrantsUnknown   bool
+	CanPrepare      bool        // connected, no missing grants, not a replica
+	Connect         connectForm // the account form after a failed attempt
+	ActiveJob       *store.Job  // the server's unfinished job, if any
 	// PrepareAgain: the server already is a master (it has a topology), so
 	// preparing it again asks for the password.
 	PrepareAgain bool
@@ -660,8 +667,8 @@ func (a *app) createServer(w http.ResponseWriter, r *http.Request) {
 // pinFacts are the agent's pins in words (spec 5.12).
 type pinFacts struct {
 	// Role is "master", "replica", "dikarantina", "belum ada"; "-" while
-	// unreadable; for any other value "tidak dikenal" and the agent's
-	// value, labelled (orchestrator.AgentQuoteN) and cut at maxShownPin.
+	// unreadable; for any other value "tidak dikenal", without the agent's
+	// value (R-192).
 	Role string
 	// Source is "tidak ada" without a source pin, "-" while unreadable,
 	// a well-formed host:port as it is (hostPortPin), and for any other
@@ -673,14 +680,15 @@ type pinFacts struct {
 	Error string
 }
 
-// maxShownPin bounds the agent's value of a role pin the panel does not
-// know, and of a source pin that is not host:port.
+// maxShownPin bounds the agent's value of a source pin that is not
+// host:port.
 const maxShownPin = 32
 
 // newPinFacts reads the pins of snap, an agent's report of the server
 // named server; nil without a report, or from an agent that reports none.
-// The pin error, an unknown role pin and a source pin that is not
-// host:port are the agent's text: none is MySQL's (redact.Quotes, which
+// A role pin the panel does not know (grants.KnownPin) is "tidak dikenal"
+// alone (R-192). The pin error and a source pin that is not host:port are
+// the agent's text: none is MySQL's (redact.Quotes, which
 // censors MySQL's row data in the report's MySQL errors, has nothing to
 // censor in them), and each is labelled as the agent's words, one line
 // and bounded. Only the page reads these words; the monitor reads the
@@ -699,7 +707,7 @@ func newPinFacts(server string, snap *proto.HealthSnapshot) *pinFacts {
 	case "unassigned":
 		f.Role = "belum ada"
 	default:
-		f.Role = "tidak dikenal (" + orchestrator.AgentQuoteN(server, f.Role, maxShownPin) + ")"
+		f.Role = "tidak dikenal"
 	}
 	switch {
 	case f.Source == "" && f.Error != "":
@@ -825,6 +833,7 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 			p.ActiveJob = &job
 		}
 		p.ShowMySQL = p.Probe == nil || p.Probe.MySQL.Installed
+		p.GrantStatements, p.GrantsUnknown = grants.Statements(p.Inventory.MissingGrants, p.Inventory.Account)
 		p.InventoryCut = len(p.Inventory.Databases) >= inventoryCap
 		// Not on a quarantined old master either: it waits for Bangun ulang or
 		// Hapus (design spec 5.6), and a topology of its own would be a

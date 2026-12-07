@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/grants"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -21,6 +22,28 @@ const (
 	replPasswordLen = 24 // MySQL takes at most 32 characters in SOURCE_PASSWORD
 	replAlphabet    = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 )
+
+// missingGrantsError refuses a job whose admin account lacks grants (inv
+// has MissingGrants): it names only the statements the panel builds from a
+// strict parse of the agent's items (grants.Statements), each once, and,
+// when any item was dropped, T28 once (new texts P69, P70), never the
+// dropped items.
+func missingGrantsError(inv store.Inventory) error {
+	stmts, dropped := grants.Statements(inv.MissingGrants, inv.Account)
+	list := strings.Join(stmts, "; ")
+	switch {
+	case !dropped:
+		return fmt.Errorf("akun MySQL admin kurang hak; jalankan GRANT berikut di server ini lalu Segarkan: %s", list)
+	case len(stmts) == 0:
+		return errors.New(textGrantsUnknown) // P69
+	default:
+		return fmt.Errorf("%s Sebelum itu, jalankan GRANT berikut di server ini: %s", textGrantsUnknown, list) // P70
+	}
+}
+
+// textGrantsUnknown is P69 (not in the spec): the refusal when no item of
+// the agent's MissingGrants parses, T28 after the reason.
+const textGrantsUnknown = "akun MySQL admin kurang hak. " + grants.TextUnknownGrants
 
 func prepareMasterStepNames() []string {
 	return []string{"Periksa master", "Terapkan pengaturan", stepInstallCert, "Mulai ulang MySQL", "Verifikasi"}
@@ -57,8 +80,7 @@ func (r *Runner) StartPrepareMaster(ctx context.Context, serverID int64) (string
 		return "", err
 	}
 	if len(inv.MissingGrants) > 0 {
-		return "", fmt.Errorf("akun MySQL admin kurang hak; jalankan GRANT berikut di server ini lalu Segarkan: %s",
-			strings.Join(nameList(inv.MissingGrants), "; ")) // the agent's statements: one line each
+		return "", missingGrantsError(inv)
 	}
 	if err := r.refuseBusy(serverID, "server ini"); err != nil {
 		return "", err

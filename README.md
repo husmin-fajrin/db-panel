@@ -356,7 +356,17 @@ sumber yang dipin").
 Agent menyimpan akun itu tersegel di
 `/etc/dbpanel/mysql.cred` di server itu; panel tidak menyimpannya dan
 tidak menampilkannya lagi. Bila akun kurang hak, panel menampilkan
-perintah `GRANT` yang perlu dijalankan. Di server yang dikarantina
+perintah `GRANT` yang perlu dijalankan. Panel menyusun perintah itu sendiri,
+hanya dari daftar tetap hak yang diperiksanya (di bawah) dan nama akun yang
+dilaporkan agent; teks dari agent tidak pernah ditampilkan sebagai perintah. Bila agent
+melaporkan hak yang kurang dalam bentuk lain, panel menulis "Agent
+melaporkan hak yang kurang dalam bentuk yang tidak dikenal panel, jadi
+perintahnya tidak ditampilkan. Klik Segarkan; bila tetap begini, perbarui
+agent server ini." Panel juga tidak menyusun perintah untuk akun yang
+namanya memuat karakter selain huruf, angka, `_`, `.`, `-` dan `%` (pada
+host juga `:` dan `/`), misalnya kutip atau spasi, dan menulis kalimat yang
+sama; untuk akun seperti itu, berikan hak di bawah dengan tangan, atau
+hubungkan MySQL dengan akun yang namanya biasa. Di server yang dikarantina
 (master lama), MySQL baca-saja menolak `GRANT` biasa, jadi spanduknya
 menulis "Akun admin MySQL ini kurang hak. Jalankan di server ini: sudo
 dbpanel agent grant-admin, lalu klik Segarkan." (lihat "Memberi hak SHOW
@@ -3864,7 +3874,8 @@ server), lalu muat ulang halaman ini."
 #### Pin master
 
 Tertulis: "Agent master <server> tidak melaporkan pin master (yang
-dilaporkan: <pin>)."
+dilaporkan: <pin>)." Pin yang tidak dikenal panel tertulis `tidak dikenal`,
+tanpa nilai dari agent.
 
 Perbaikan: "Jalankan Siapkan master di halaman server itu. Bila baru saja
 dijalankan, klik Periksa sekarang di halaman server, lalu muat ulang halaman

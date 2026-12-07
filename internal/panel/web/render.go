@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/grants"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	webfs "github.com/husmin-fajrin/db-panel/web"
 )
@@ -192,6 +193,8 @@ var templateFuncs = template.FuncMap{
 	"statusLabel": statusLabel,
 	"statusClass": statusClass,
 	"kindLabel":   kindLabel,
+	// T28 on the server page's missing-grants box (R-192).
+	"grantsUnknownText": func() string { return grants.TextUnknownGrants },
 	// Monitoring.
 	"severityClass": severityClass,
 	"bannerTone":    bannerTone,

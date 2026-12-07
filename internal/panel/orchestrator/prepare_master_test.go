@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/grants"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -321,7 +322,7 @@ func TestPrepareMasterRefusesMissingGrants(t *testing.T) {
 	e := newEnv(t)
 	fa := e.connectedMaster("db-master")
 	inv, _ := e.st.GetInventory(fa.id)
-	inv.MissingGrants = []string{"GRANT RELOAD ON *.* TO `adm`@`%`"}
+	inv.Account, inv.MissingGrants = "adm@%", []string{"GRANT RELOAD ON *.* TO 'adm'@'%'"}
 	if err := e.st.SetInventory(inv); err != nil {
 		t.Fatal(err)
 	}
@@ -465,5 +466,56 @@ func TestPrepareMasterRefusesQuarantined(t *testing.T) {
 	}
 	if jobs, _ := e.st.ListJobs(0); len(jobs) != 0 {
 		t.Errorf("jobs after the refusal = %d, want 0", len(jobs))
+	}
+}
+
+// TestPrepareMasterErrorUsesPanelStatement (R-192, T28): Siapkan master and
+// Pasang sertifikat MySQL refuse missing grants naming only the statements
+// the panel builds from a strict parse, quoted from the inventory account,
+// each once; any other item is dropped and named by T28 once, never shown.
+func TestPrepareMasterErrorUsesPanelStatement(t *testing.T) {
+	const good = "GRANT RELOAD ON *.* TO 'adm'@'%'"
+	const goodGO = "GRANT USAGE ON *.* TO 'adm'@'%' WITH GRANT OPTION"
+	evil := []string{
+		good + "; DROP DATABASE shop",
+		good + "\n\\! sh -c id",
+		"GRANT RELOAD‮ ON *.* TO 'adm'@'%'",
+		"GRANT RELOAD ON *.* TO 'other'@'%'",
+		"GRANT SUPER ON *.* TO 'adm'@'%'",
+	}
+	const allOK = "akun MySQL admin kurang hak; jalankan GRANT berikut di server ini lalu Segarkan: " + good + "; " + goodGO
+	const some = "akun MySQL admin kurang hak. " + grants.TextUnknownGrants +
+		" Sebelum itu, jalankan GRANT berikut di server ini: " + good + "; " + goodGO
+	const none = "akun MySQL admin kurang hak. " + grants.TextUnknownGrants
+	cases := []struct {
+		name, account string
+		items         []string
+		want          string
+	}{
+		{"all panel statements", "adm@%", []string{good, goodGO, good}, allOK},
+		{"some dropped", "adm@%", append([]string{good, evil[0], goodGO, evil[1], good}, evil[2:]...), some},
+		{"all dropped", "adm@%", evil, none},
+		{"account the panel cannot quote", "o'brien@%", []string{"GRANT RELOAD ON *.* TO 'o''brien'@'%'"}, none},
+		{"no account", "", []string{good}, none},
+	}
+	for _, c := range cases {
+		e := newEnv(t)
+		fa := e.connectedMaster("db-master")
+		inv, _ := e.st.GetInventory(fa.id)
+		inv.Account, inv.MissingGrants = c.account, c.items
+		if err := e.st.SetInventory(inv); err != nil {
+			t.Fatal(err)
+		}
+		for what, start := range map[string]func(context.Context, int64) (string, error){
+			"prepare master": e.r.StartPrepareMaster, "mysql tls": e.r.StartMySQLTLS,
+		} {
+			_, err := start(context.Background(), fa.id)
+			if err == nil || err.Error() != c.want {
+				t.Errorf("%s, %s: err = %v\nwant %q", c.name, what, err, c.want)
+			}
+		}
+		if jobs, _ := e.st.ListJobs(0); len(jobs) != 0 {
+			t.Fatalf("%s: jobs created: %+v", c.name, jobs)
+		}
 	}
 }

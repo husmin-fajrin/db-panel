@@ -323,14 +323,23 @@ func TestGateMasterPin(t *testing.T) {
 	wantRow(t, g.row(GateResync, "master_pin"), GateRed,
 		"Agent master db-master tidak melaporkan pin master (yang dilaporkan: tidak ada).", wantG2f)
 
-	// The agent's value is made one line and cut at 32 characters (spaces
-	// not counted, as monitor.AgentText cuts).
-	g.h.set(g.m.id, g.goodView("mas\nter"+strings.Repeat("y", 40)))
+	g.h.set(g.m.id, g.goodView("quarantined"))
 	wantRow(t, g.row(GateAddDatabases, "master_pin"), GateRed,
-		"Agent master db-master tidak melaporkan pin master (yang dilaporkan: mas ter"+strings.Repeat("y", 26)+"…).", wantG2f)
+		"Agent master db-master tidak melaporkan pin master (yang dilaporkan: quarantined).", wantG2f)
 
 	g.h.set(g.m.id, g.goodView("master"))
 	wantGreen(t, g.row(GatePromotePlanned, "master_pin"))
+}
+
+// TestUnknownPinShownWithoutAgentText (R-192): G2a names a role pin the
+// panel does not know "tidak dikenal", with nothing of the agent's value.
+func TestUnknownPinShownWithoutAgentText(t *testing.T) {
+	g := newGateRig(t)
+	for _, pin := range []string{"mas\nter" + strings.Repeat("y", 40), "PINX", "Master", "master\u202e"} {
+		g.h.set(g.m.id, g.goodView(pin))
+		wantRow(t, g.row(GateAddDatabases, "master_pin"), GateRed,
+			"Agent master db-master tidak melaporkan pin master (yang dilaporkan: tidak dikenal).", wantG2f)
+	}
 }
 
 func TestGateClock(t *testing.T) {

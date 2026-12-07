@@ -27,7 +27,7 @@ func TestUnpinnedTelegramTextBounded(t *testing.T) {
 	if n := utf8.RuneCountInString(text); n > 500 {
 		t.Errorf("Telegram text is %d characters, want the pin bounded:\n%s", n, text)
 	}
-	if !strings.Contains(text, "tidak dikenal (baris baru baris") {
-		t.Errorf("Telegram text lacks the bounded pin:\n%s", text)
+	if !strings.Contains(text, "tidak dikenal, bukan master.") || strings.Contains(text, "baris baru") {
+		t.Errorf("Telegram text carries the agent's pin, or lacks \"tidak dikenal\":\n%s", text)
 	}
 }

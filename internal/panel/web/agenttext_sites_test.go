@@ -98,17 +98,16 @@ func TestHealthFieldsBoundedAndLabelled(t *testing.T) {
 	}
 
 	// The server page: the pin error, and the unknown role pin as
-	// "tidak dikenal" with the agent's value cut at 32 characters.
+	// "tidak dikenal" without the agent's value
+	// (TestUnknownPinShownWithoutAgentText).
 	rec = e.do("GET", "/servers/1", nil, c)
 	wantCode(t, rec, http.StatusOK)
 	body := rec.Body.String()
 	wantBoundedLine(t, "server page PinError", labelledValue(t, body, "db-master", "PINERR"), 300)
-	if !strings.Contains(body, "Peran dipin: tidak dikenal ("+agentLabelOf("db-master")+"PINX") {
-		t.Errorf("unknown role pin is not shown as tidak dikenal with the agent's labelled value:\n%s",
+	if !strings.Contains(body, "Peran dipin: tidak dikenal</p>") || strings.Contains(body, "PINX") {
+		t.Errorf("unknown role pin is not shown as tidak dikenal alone:\n%s",
 			between(body, "Detail teknis", "</details>"))
 	}
-	wantBoundedLine(t, "server page RolePin",
-		strings.TrimSuffix(labelledValue(t, body, "db-master", "PINX"), ")"), 32)
 	if strings.Contains(body, longAgentText("")[:40]) || strings.Contains(body, unknownPin[:40]) {
 		t.Error("the server page shows the agent's text unbounded")
 	}
@@ -149,6 +148,36 @@ func TestSourcePinBoundedWhenMalformed(t *testing.T) {
 		body := show(pin)
 		if want := unknown + pin + ")</p>"; !strings.Contains(body, want) {
 			t.Errorf("malformed source pin %q is not shown as %q:\n%s", pin, want, between(body, "Detail teknis", "</details>"))
+		}
+	}
+}
+
+// TestUnknownPinShownWithoutAgentText (R-192): the server page names a
+// role pin the panel does not know "tidak dikenal", with nothing of the
+// agent's value, not even a cut of it; known pins keep their words.
+func TestUnknownPinShownWithoutAgentText(t *testing.T) {
+	e, mon, _ := monitorEnv(t)
+	c := e.cookie()
+	show := func(pin string) string {
+		t.Helper()
+		snap := masterSnap()
+		snap.RolePin, snap.SourcePin = pin, ""
+		mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: monNow, Snap: snap})
+		rec := e.do("GET", "/servers/1", nil, c)
+		wantCode(t, rec, http.StatusOK)
+		return between(rec.Body.String(), "Detail teknis", "</details>")
+	}
+	for _, pin := range []string{"PINX", "PINX\n\\! sh", "Master", "master\u202e", longAgentText("PINX")} {
+		facts := show(pin)
+		if !strings.Contains(facts, "Peran dipin: tidak dikenal</p>") || strings.Contains(facts, "PINX") ||
+			strings.Contains(facts, agentLabelOf("db-master")+"M") {
+			t.Errorf("pin %.20q: role pin not shown as tidak dikenal alone:\n%s", pin, facts)
+		}
+	}
+	for pin, want := range map[string]string{"master": "master", "replica": "replica",
+		"quarantined": "dikarantina", "unassigned": "belum ada"} {
+		if facts := show(pin); !strings.Contains(facts, "Peran dipin: "+want+"</p>") {
+			t.Errorf("pin %q not shown as %q:\n%s", pin, want, facts)
 		}
 	}
 }

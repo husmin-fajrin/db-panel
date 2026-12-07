@@ -154,7 +154,7 @@ func (f *fakeOrch) storeInventory(serverID int64) error {
 	res := f.resultFor(serverID)
 	return f.st.SetInventory(store.Inventory{
 		ServerID: serverID, Connected: true, Version: res.Status.Version, Series: res.Status.Series,
-		Databases: res.Databases, MissingGrants: res.MissingGrants, UpdatedAt: time.Now(),
+		Databases: res.Databases, MissingGrants: res.MissingGrants, Account: res.Account, UpdatedAt: time.Now(),
 	})
 }
 
@@ -661,7 +661,7 @@ func TestConnectMySQLShowsMissingGrants(t *testing.T) {
 	e.pairedOnline(t, "db-utama")
 	grant := "GRANT RELOAD, REPLICATION CLIENT ON *.* TO 'admin'@'localhost'"
 	f.result = proto.ConnectResult{Status: proto.MySQLStatus{Version: "8.4.2", Series: "8.4"},
-		Databases: shopDatabases, MissingGrants: []string{grant}}
+		Databases: shopDatabases, MissingGrants: []string{grant}, Account: "admin@localhost"}
 	form := url.Values{"user": {"admin"}, "password": {mysqlSecret}, "host": {"10.1.1.5"}}
 	wantCode(t, e.do("POST", "/servers/1/mysql/connect", form, c), http.StatusSeeOther)
 	// A typed host goes to the agent as typed.
@@ -959,7 +959,7 @@ func TestMySQLPagesAreCSPSafe(t *testing.T) {
 	rep := e.pairedOnline(t, "db-replika")
 	e.pairedOnline(t, "db-calon")
 	f.result = proto.ConnectResult{Status: proto.MySQLStatus{Version: "8.0.39"}, Databases: shopDatabases,
-		MissingGrants: []string{"GRANT RELOAD ON *.* TO 'admin'@'%'"}}
+		MissingGrants: []string{"GRANT RELOAD ON *.* TO 'admin'@'%'"}, Account: "admin@%"}
 	wantCode(t, e.do("POST", "/servers/3/mysql/connect",
 		url.Values{"user": {"admin"}, "password": {mysqlSecret}}, c), http.StatusSeeOther)
 	topo := e.makeMaster(t, master, shopDatabases...)
@@ -1615,7 +1615,7 @@ func TestMissingGrantsBannerOnQuarantined(t *testing.T) {
 	srv := e.pairedOnline(t, "db-lama")
 	grant := "GRANT RELOAD, REPLICATION CLIENT ON *.* TO 'admin'@'localhost'"
 	if err := e.st.SetInventory(store.Inventory{ServerID: srv.ID, Connected: true, Version: "8.4.2", Series: "8.4",
-		Databases: shopDatabases, MissingGrants: []string{grant}, UpdatedAt: time.Now()}); err != nil {
+		Databases: shopDatabases, MissingGrants: []string{grant}, Account: "admin@localhost", UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	const t21 = "Akun admin MySQL ini kurang hak. Jalankan di server ini: sudo dbpanel agent grant-admin, lalu klik Segarkan."
@@ -1633,4 +1633,81 @@ func TestMissingGrantsBannerOnQuarantined(t *testing.T) {
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, t21)
 	wantNoBody(t, rec, old, template.HTMLEscapeString(grant), "GRANT RELOAD")
+}
+
+// TestServerPageUnknownGrantsT28 (R-192): the missing-grants box shows only
+// the statements the panel builds from a strict parse of the agent's
+// items, quoted from the inventory account, each once; when any item is
+// dropped, one T28 line, and nothing of the dropped items. With every item
+// dropped the box still names the way out (T28, the Segarkan button).
+func TestServerPageUnknownGrantsT28(t *testing.T) {
+	e, _, _ := newMySQLEnv(t)
+	c := e.cookie()
+	srv := e.pairedOnline(t, "db-utama")
+	const good = "GRANT RELOAD ON *.* TO 'admin'@'localhost'"
+	const t28 = "Agent melaporkan hak yang kurang dalam bentuk yang tidak dikenal panel, jadi perintahnya tidak ditampilkan. Klik Segarkan; bila tetap begini, perbarui agent server ini."
+	evil := []string{
+		good + "; DROP DATABASE toko",
+		good + "\n\\! sh -c id",
+		"GRANT RELOAD\u202e ON *.* TO 'admin'@'localhost'",
+		"GRANT SUPER ON *.* TO 'admin'@'localhost'",
+		"GRANT RELOAD ON *.* TO 'mallory'@'%'",
+	}
+	page := func(account string, items []string) string {
+		t.Helper()
+		if err := e.st.SetInventory(store.Inventory{ServerID: srv.ID, Connected: true, Version: "8.4.2", Series: "8.4",
+			Databases: shopDatabases, MissingGrants: items, Account: account, UpdatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		rec := e.do("GET", "/servers/1", nil, c)
+		wantCode(t, rec, http.StatusOK)
+		return rec.Body.String()
+	}
+	noEvil := func(what, body string) {
+		t.Helper()
+		for _, bad := range []string{"DROP DATABASE", `\!`, "\u202e", "SUPER", "mallory"} {
+			if strings.Contains(body, bad) || strings.Contains(body, template.HTMLEscapeString(bad)) {
+				t.Errorf("%s: page shows the agent's %q", what, bad)
+			}
+		}
+	}
+	esc := template.HTMLEscapeString(good)
+
+	// Every item parses: the statements, once each, and no T28.
+	body := page("admin@localhost", []string{good, good})
+	if n := strings.Count(body, esc+";"); n != 1 {
+		t.Errorf("all good: statement shown %d times, want 1", n)
+	}
+	if strings.Contains(body, t28) {
+		t.Error("all good: T28 shown")
+	}
+
+	// Some dropped: the panel's statement once, T28 once.
+	body = page("admin@localhost", append([]string{good, evil[0], good}, evil[1:]...))
+	if n := strings.Count(body, esc+";"); n != 1 {
+		t.Errorf("some dropped: statement shown %d times, want 1", n)
+	}
+	if n := strings.Count(body, t28); n != 1 {
+		t.Errorf("some dropped: T28 shown %d times, want 1", n)
+	}
+	noEvil("some dropped", body)
+
+	// All dropped (also: no account, an account the panel cannot quote):
+	// T28 once, no GRANT block, and the Segarkan button.
+	for _, c := range []struct {
+		account string
+		items   []string
+	}{{"admin@localhost", evil}, {"", []string{good}}, {"o'brien@localhost", []string{"GRANT RELOAD ON *.* TO 'o''brien'@'localhost'"}}} {
+		body = page(c.account, c.items)
+		if n := strings.Count(body, t28); n != 1 {
+			t.Errorf("all dropped (%q): T28 shown %d times, want 1", c.account, n)
+		}
+		if strings.Contains(body, "GRANT ") || strings.Contains(body, "Jalankan perintah berikut di MySQL server ini") {
+			t.Errorf("all dropped (%q): a GRANT block is shown:\n%s", c.account, between(body, "Akun admin MySQL ini", "Segarkan</button>"))
+		}
+		if !strings.Contains(body, "Akun admin MySQL ini kurang hak. "+t28) || !strings.Contains(body, `action="/servers/1/mysql/refresh"`) {
+			t.Errorf("all dropped (%q): box or Segarkan missing", c.account)
+		}
+		noEvil("all dropped", body)
+	}
 }
