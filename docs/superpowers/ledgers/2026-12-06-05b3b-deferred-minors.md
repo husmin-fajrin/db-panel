@@ -50,3 +50,44 @@
 - Task 3 M3: TestConfigureWaitHonoursCancel uses a 100 ms deadline; may fail on timing under -race in the long gate.
 - Task 3 M4: only one busy warning per minute is logged; the agent's journal may not show a promote or lock command refused busy.
 - Task 3 M5: TestEventsAndGuardDoNotTakeSlots only calls Emit and never runs the guard (name overclaims).
+- Task 3 M-a (fix round): send starts its 10 s write timer before it waits on writeMu (session.go:54-56); TestRequestSlotsHeldUntilAnswerWritten would go red on timing if it held the lock more than 10 s.
+- Task 4 M1: no test fails if a longer interval restarts the running pause (TestConfigureShorterIntervalAdvancesDeadline passes on the old code; TestConfigureKeepsSettingsWithBadFolder checks only r.cur.d).
+- Task 4 M2: two re-wrapped comment lines of about 110 and 130 columns (changes.go:23, monitor_test.go:1346).
+- Task 4 M3: TestConfigureHiddenAndInvalidFolder checks the next monitor.snapshot answer, not the next report the loop sends (same code path).
+- Task 4, outside the diff, for the security audit: a hostile panel can probe paths outside the refused list (spec accepts); a system folder bind-mounted at an allowed path is caught by no path rule.
+- Task 7 M-1: if the panel's clock steps back, T23b says "laporan terakhir 0 detik lalu" (wrong age until the next report).
+- Task 7 M-3: gateServer's settings read and live check duplicate liveView; the settings are read again per server.
+- Task 7 M-4: nothing covers the job's wording when a retry runs while the master is offline (now reachable only if the master drops after the gate passes); no gate test for a backlog report or a report dated ahead of the panel's clock.
+- Task 7, outside the diff: with no report at all the pin row shows G2a with the fix "Jalankan Siapkan master…", which may not be the real exit; the emergency promote page shows the pin row as "Belum terpenuhi" although nothing is refused (G2a did this before).
+- Task 7, cannot verify (for the gate checkpoint): whether the e2e or browser suites start an action within seconds of an agent reconnecting; whether a stored report can have a zero received time.
+- Task 7 (fix round concern): master's agent away and never any report: the pin row is still G2a with the fix "Siapkan master", which cannot work while the agent is away; G10a with G10af would be the true exit. (Candidate for the final fix wave.)
+- Task 7 (re-review, outside the fix): gate.go:367-371 — if the monitor settings cannot be loaded, "old" stays false, so a connected agent silent for hours gets T23b with no fix (should be the case with the G10af fix); rare (store failure).
+- Task 5 M3: README says the card shows P67 whenever the agent is away or silent; with no backup state or a pending one the card shows "Belum ada laporan dari agent." instead (both true; README wider than the code).
+- Task 5 M4: the doc comment on GateRow.NeedsAck does not mention the red T22b row.
+- Task 5 M5: the agent's path table is copied by hand into two panel tests; a root added to the agent later is caught only for paths in the copy.
+- Task 5 M6: agentPart collapses runs of spaces, so a stored "/etc/a  b" shows as "/etc/a b" in T22b.
+- Task 5 concern 1: for a symlink into a system folder the card and row say "…tidak bisa dibaca agent: path-nya tidak sah.", loosely true (the typed path is accepted; its target is refused); a truer text needs P68 and changes the alert and Telegram wording. (Candidate for the final fix wave.)
+- Task 5, cannot verify: on a 0.2.0 agent the card can show "Berkas terbaru" for an /etc folder while the gate row is T22b (spec accepts).
+- Task 6 M-1: runLifted re-throws the panic from its own flow, so the crash trace loses the line in do that failed; capture debug.Stack() in callDo and log it. (Candidate for the final fix wave.)
+- Task 6 M-2: if putBack or finalCheck panics on the panic path, the original panic value is never printed or logged; log it before step 5. (Candidate for the final fix wave.)
+- Task 6 M-3: probe.go:172 runs mysqld --version through Output with the inherited environment (nothing safety-related reads it).
+- Task 6, outside the diff: the print-defaults cache compares hosts with ==, which would panic for a future non-comparable Host; a panic in the watchWindow goroutine crashes the CLI with the flag still off; a do that calls runtime.Goexit is not handled.
+- Task 15 M2: when the 800-byte loop has cut the shown safe names to zero while safe names exist, the text reads "…; … dan N database lain …" (true, readable; the first "…" is old behaviour).
+- Task 15 M3: the cap test checks only length; no test shows A3 and its command survive the cap with long safe names, or that the text stays valid UTF-8 (the code holds).
+- Task 15 M4: A3's command "sudo mysql -e 'SHOW DATABASES'" fails with "Access denied" where root needs a password; README has the "-u root -p" variant (A3 is the spec's text). Carry for Task 26.
+- Task 15, outside the diff: notReplacedAbsent tells the operator to run "drop-database <nama>" per name; names with a dot, space or quote fail dbNameRe, so they have no working drop command; names like "café" are accepted by drop-database but counted as unsafe and not shown. quarantine.go:671 logs the raw name list in a slog Warn (slog escapes non-printables). (Candidate for the final fix wave / audit.)
+- Task 5 N1 (re-review): panduan.html:136 and the README paragraph say a rebuild asks for the backup tick until the folder is changed; a rebuild job's Ulangi or Setujui lists the red T22b row with the button on and no tick box, and runs. (Task 26.)
+- Task 5 N2 (re-review): the general sentence "merah; tombolnya mati" (panduan.html:88, README.md:3826) is false for the T22b row. (Task 26.)
+- Task 5, outside the diff, for the security audit: a rebuild's Retry and Approve never check the backup tick (also for T8 and "no folder set"); whether the first run's tick is meant to carry over is not written anywhere. No orchestrator test covers a rebuild with T22b plus another red row (web test only).
+- Task 14 M1: Statement accepts WITH GRANT OPTION after any privilege list and mixes static and dynamic privileges; the agent never prints those forms; nothing beyond an honest agent's asks is reachable, but the report's reason is wrong for dynamic privileges.
+- Task 14 M2: the drift test reads only string literals in two functions of the agent's connect.go; a privilege added through a variable or another file is not caught (fails safe: T28).
+- Task 14 M3: Statements removes duplicates in quadratic time over a list whose length the agent controls, on every server-page view (the old template printed every item too).
+- Task 14 M4: P71 has no id marker in the template.
+- Task 14 M5: in P70 "Sebelum itu" follows T28's two sentences, so it is unclear what it comes before. (Task 25b, text round.)
+- Task 14, outside the diff: logChecks logs the agent's "jalankan perintah GRANT berikut" but the statements it promises are never shown (FixSQL dropped) (Task 25b / final fix wave); the inventory account itself is agent-reported, so a hostile agent can still get a well-formed GRANT printed for any plain-named account (spec's choice; for the security audit); the Segarkan button is missing when the MySQL block is hidden (older than this task).
+- Task 14, cannot verify: whether a master_unpinned alert opened before the upgrade keeps its stored message with the old cut agent value; whether the refusal flash cuts a long P70; whether agent 0.2.0 prints the same GRANT forms.
+- Task 14 M-f (re-review): README says only P72's second sentence changes when the privileges cannot be read (the first changes too) and says the job log "hanya memuat" panel text. (Check after fix round 2; Task 26.)
+- Task 14, for the final review and the security audit: a panic inside an orchestrator job step exits the whole panel (no recover in the run goroutine); running jobs are failed on restart and need Retry. Found through N1.
+- Task 6 M-1 (re-review): the report's Concern 1 and the R-201 residual in spec section 8 say the init-script exemption errs only toward "not locked"; two paths err toward "locked" (ConfigFile falls to the agent's $MYSQL_HOME/my.cnf on installs with no /etc/my.cnf; a $MYSQL_HOME/my.cnf that re-includes the managed config). Same as before Task 6. Input to addendum item 6; correct the spec residual with it.
+- Task 6 M-2 (re-review): CLI commands take the init-script exemption from the operator's shell, not the agent's environment; cliReleaseStartLock could look in another file under the M-1 condition. Same as before Task 6.
+- Task 6 M-3 (re-review): test gaps — empty-but-set MYSQL_HOME, second --print-defaults run when not root, layout test fake-only without a mysqld_safe row, OutputCleanEnv with a non-empty set never run for real. Also probe.go:189-190 comment now untrue for the initscript kind.
