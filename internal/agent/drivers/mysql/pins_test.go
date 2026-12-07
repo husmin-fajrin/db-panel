@@ -855,6 +855,9 @@ func TestQuarantinedRefusalTable(t *testing.T) {
 		{"mysql.setReadOnly", proto.ReadOnlyParams{On: true}},
 		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"}},
 	} {
+		// A drop that fails (no MySQL here) ends the approval (M-3):
+		// each command is checked under a fresh one.
+		approveRebuild(t, dir, src)
 		wantPastPins(t, c.cmd, r.dispatch(c.cmd, c.params))
 	}
 	// ... and nowhere else.

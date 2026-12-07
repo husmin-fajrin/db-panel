@@ -43,8 +43,8 @@ func (h *fakeHealth) markGreen(id int64) {
 }
 
 // greenView is v (ok: scripted) of the green server id as a healthy agent
-// reports it: the role pin of its role now (master of a topology, else
-// replica of one), its clock equal to the panel's when the report came,
+// reports it: the role pin of its role now (quarantined, master of a
+// topology, else replica of one), its clock equal to the panel's when the report came,
 // performance_schema on, half of the disk free and a backup an hour old.
 // What the snapshot already says is kept.
 func (h *fakeHealth) greenView(id int64, v monitor.View, ok bool) (monitor.View, bool) {
@@ -57,7 +57,11 @@ func (h *fakeHealth) greenView(id int64, v monitor.View, ok bool) (monitor.View,
 	}
 	s := *v.Snap
 	if s.RolePin == "" && h.st != nil {
-		if _, err := h.st.GetTopologyByMaster(id); err == nil {
+		if srv, err := h.st.GetServer(id); err == nil && srv.Role == store.RoleQuarantined {
+			// A quarantined server's agent pins quarantined, also while a
+			// rebuild registered its replica row.
+			s.RolePin = store.RoleQuarantined
+		} else if _, err := h.st.GetTopologyByMaster(id); err == nil {
 			s.RolePin = "master"
 		} else if _, err := h.st.GetReplicaByServer(id); err == nil {
 			s.RolePin = "replica"

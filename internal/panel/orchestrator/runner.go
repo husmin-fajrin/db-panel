@@ -521,6 +521,9 @@ type liveJob struct {
 	// logs bounds the job's log lines (jobRun.logLine) over the runs of
 	// this goroutine.
 	logs logBudget
+	// endingApproval: this attempt already handled the end of root's
+	// approval of its rebuild (endApprovalAfter); a run clears it.
+	endingApproval atomic.Bool
 }
 
 // maxJobLogPerMinute is how many lines a job writes to its log in one
@@ -731,8 +734,10 @@ type JobAck struct {
 	// Confirmed: the web consumed a fresh job_retry or job_approve token
 	// bound to this job and its server.
 	Confirmed bool
-	// BackupAck: the backup tick of a planned promote's Retry (form
-	// backup_ack=1), needed when the gate's backup row asks for it.
+	// BackupAck: the backup tick (form backup_ack=1) of a planned
+	// promote's Retry, and of a rebuild's Retry or Approve before its
+	// attempt destroyed data on the old master (RebuildAsksBackupTick),
+	// needed when the gate's backup row asks for it.
 	BackupAck bool
 	// WipeOnly: the databases of the job's WipeList acknowledged again as
 	// existing only on the replica (replaces jobState.WipeOnly on Retry).
@@ -823,7 +828,12 @@ func (r *Runner) refuseRedGate(in GateInput) (GateResult, error) {
 // refuseRedJobGate is refuseRedGate for a Retry or Approve of j
 // (JobGateInput); a job without a gate passes. The rebuild's approval was
 // read by rebuildApprovalForJob before startMu, which refuses without it.
-func (r *Runner) refuseRedJobGate(j store.Job) error {
+// A rebuild whose failed attempt is before its first step that destroys
+// data on the old master (RebuildAsksBackupTick) also needs the backup
+// tick its start needs, when the gate's backup row asks for it
+// (ErrBackupAck); the tick counts only as part of a confirmed request
+// (ack.Confirmed). Past that step nothing new is asked.
+func (r *Runner) refuseRedJobGate(j store.Job, ack JobAck) error {
 	in, ok := JobGateInput(j)
 	if !ok {
 		return nil
@@ -831,8 +841,16 @@ func (r *Runner) refuseRedJobGate(j store.Job) error {
 	if in.Action == GateRebuildOldMaster {
 		in.Approval = new(true)
 	}
-	_, err := r.refuseRedGate(in)
-	return err
+	res, err := r.refuseRedGate(in)
+	if err != nil {
+		return err
+	}
+	if in.Action == GateRebuildOldMaster && RebuildAsksBackupTick(j) && res.NeedsBackupAck() &&
+		!(ack.BackupAck && ack.Confirmed) {
+		r.log.Info("rebuild retry or approval refused: the backup tick is missing", "job", j.ID)
+		return ErrBackupAck
+	}
+	return nil
 }
 
 // gateActionForJob is the gate action a Retry or Approve of a job of kind
@@ -1102,7 +1120,7 @@ func (r *Runner) Approve(jobID string, ack JobAck) error {
 	if err := r.refuseCutWipeList(j); err != nil {
 		return err
 	}
-	if err := r.refuseRedJobGate(j); err != nil {
+	if err := r.refuseRedJobGate(j, ack); err != nil {
 		return err
 	}
 	if err := r.confirmDrop(j, ack, false, connsClear); err != nil {
@@ -1223,7 +1241,7 @@ func (r *Runner) Retry(jobID string, ack JobAck) error {
 				return err
 			}
 			from = plannedRetryFrom(j.CurrentStep, steps)
-		} else if err := r.refuseRedJobGate(j); err != nil {
+		} else if err := r.refuseRedJobGate(j, ack); err != nil {
 			return err
 		}
 		if err := r.confirmDrop(j, ack, true, connsClear); err != nil {
@@ -1834,6 +1852,11 @@ type jobState struct {
 	// copy job, or its result). See RebuildCopyState (H-1d).
 	CopySent  bool `json:"copy_sent,omitempty"`
 	CopyBegan bool `json:"copy_began,omitempty"`
+	// WipeDropped: mysql.dropDatabases of a rebuild answered that it
+	// dropped at least one of the confirmed leftovers (WipeList) on the
+	// old master, which happens before CopySent is stored
+	// (rebuildBeforeDestruction).
+	WipeDropped bool `json:"wipe_dropped,omitempty"`
 	// AcceptConnections: the user acknowledged the connections to the old
 	// master when starting the rebuild (a record only: a Retry reads the
 	// connections again and needs its own acknowledgement, JobAck).
@@ -2125,6 +2148,8 @@ func matchStoredSteps(steps []step, rows []store.JobStep) []step {
 func (jr *jobRun) run(from int, approved bool) {
 	defer jr.flushLogCut()
 	ctx := jr.lj.ctx
+	// A new attempt: its failure or cancel ends its own approval.
+	jr.lj.endingApproval.Store(false)
 	if jr.job.Kind == KindCreateReplica && jr.st.RebuildOldMaster && !jr.st.QuarantineEnded &&
 		jr.connect >= 0 && from > jr.connect {
 		jr.r.log.Info("rebuild without its settle continues at the connect step", "job", jr.job.ID, "from", from)
@@ -2416,6 +2441,14 @@ func (jr *jobRun) callWithin(ctx context.Context, d time.Duration, serverID int6
 	err := jr.r.d.Hub.Call(cctx, serverID, cmd, params, result)
 	jr.lastRefused = err != nil && promoteStartRefused(err)
 	if errors.Is(err, &proto.Error{Code: proto.CodeNeedsLocalApproval}) && cmd != "mysql.releaseRole" {
+		if jr.endsApprovalOnFailure(serverID) {
+			// The failure ends root's approval and its request
+			// (endApprovalAfter): a code named here would not work then
+			// (M-1), so P12b, which names none.
+			jr.r.log.Info("needs local approval; the failure ends the request, no code named", "job", jr.job.ID,
+				"server_id", serverID, "cmd", cmd)
+			return approvalWithoutCodeErr(jr.r.nameOf(serverID))
+		}
 		return jr.r.localApprovalErr(ctx, serverID, err)
 	}
 	if _, ok := fromAgent(err); ok {
@@ -2425,6 +2458,14 @@ func (jr *jobRun) callWithin(ctx context.Context, d time.Duration, serverID int6
 		return stepError(fmt.Sprintf("agent %s terputus saat %s", jr.serverName(serverID), jr.steps[jr.idx].title))
 	}
 	return err
+}
+
+// endsApprovalOnFailure reports whether a failed step of this job ends
+// root's approval on serverID (endApprovalAfter): a rebuild of the old
+// master serverID whose quarantine has not ended.
+func (jr *jobRun) endsApprovalOnFailure(serverID int64) bool {
+	return jr.job.Kind == KindCreateReplica && jr.st.RebuildOldMaster && !jr.st.QuarantineEnded &&
+		serverID == jr.job.ServerID
 }
 
 func (jr *jobRun) serverName(id int64) string {

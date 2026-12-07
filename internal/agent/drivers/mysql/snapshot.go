@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
@@ -67,14 +68,17 @@ func (d *Driver) registerSnapshotJob(reg *commands.Registry, cmd, method string,
 			return nil, errors.New("agent tidak bisa menjalankan pekerjaan latar")
 		}
 		source := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+		// The approval strict mode let this copy through under: only that
+		// one ends with it (M-2).
+		approval := d.approvalID()
 		id, err := d.Jobs.Start(cmd, func(j *jobs.Job) (any, error) {
 			// A copy that does not succeed (failed, canceled or panicked)
 			// ends root's approval of the rebuild before the job is
-			// reported done (R-203).
+			// reported done (R-203), unless root approved another since.
 			succeeded := false
 			defer func() {
 				if !succeeded {
-					d.endApprovalAfterFailure(cmd)
+					d.endApprovalAfterFailure(cmd, approval)
 				}
 			}()
 			// A rebuild of a quarantined server from its pinned source
@@ -220,4 +224,69 @@ func percentOf(done, total uint64) int {
 		return 0
 	}
 	return int(min(done*100/total, 99))
+}
+
+// approvalID names root's rebuild approval on file: its source and when it
+// was given (each approval is written anew by "dbpanel agent approve").
+// "" when there is none, the pins cannot be read, or the server is not
+// quarantined.
+func (d *Driver) approvalID() string {
+	if d.pins == nil {
+		return ""
+	}
+	if role, err := d.pins.roleErr(); err != nil || role != roleQuarantined {
+		return ""
+	}
+	d.approvalMu.Lock()
+	defer d.approvalMu.Unlock()
+	a, ok, err := d.pins.ReadRebuildApproval()
+	if err != nil || !ok {
+		return ""
+	}
+	return idOfApproval(a)
+}
+
+func idOfApproval(a RebuildApproval) string {
+	return a.Source + "|" + a.Approved.UTC().Format(time.RFC3339Nano)
+}
+
+// endApprovalIfSame ends root's approval and its request on a quarantined
+// server only while the approval on file is still id (approvalID when the
+// attempt began): an approval root gave for a later attempt, after the
+// panel ended this one, stays (M-2). No approval when the attempt began
+// (id ""), none on file now, a server that is not quarantined, or pins
+// that cannot be read change nothing (strict mode then refuses every
+// protected command anyway). The error is a failure to remove the files.
+// The deferred end of a copy job and a drop that does not succeed use it.
+func (d *Driver) endApprovalIfSame(id string) error {
+	if d.pins == nil || id == "" {
+		return nil
+	}
+	if role, err := d.pins.roleErr(); err != nil || role != roleQuarantined {
+		return nil
+	}
+	d.approvalMu.Lock()
+	defer d.approvalMu.Unlock()
+	a, ok, err := d.pins.ReadRebuildApproval()
+	if err != nil || !ok || idOfApproval(a) != id {
+		return nil
+	}
+	if err := d.pins.ClearRebuild(); err != nil {
+		return err
+	}
+	if d.Logger != nil {
+		d.Logger.Warn("rebuild approval ended: the attempt it was given for failed")
+	}
+	return nil
+}
+
+// endApprovalAfterFailure is endApprovalIfSame for cmd, part of a rebuild
+// of this quarantined server (a copy job, or a drop of databases), that
+// failed, was refused or was canceled (R-203): the approval lives for one
+// attempt, whatever the panel sends afterwards. A failure to remove the
+// files is logged: the job or the command fails either way.
+func (d *Driver) endApprovalAfterFailure(cmd, id string) {
+	if err := d.endApprovalIfSame(id); err != nil && d.Logger != nil {
+		d.Logger.Error("rebuild approval not ended after a failed attempt", "cmd", cmd, "err", err)
+	}
 }

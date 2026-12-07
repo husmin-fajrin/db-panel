@@ -444,7 +444,8 @@ func TestRetryRefusesUnreadableCreateReplicaParams(t *testing.T) {
 
 // TestNeedsLocalApprovalMidJobNamesCommand: a step refused by strict mode
 // on the old master (its approval ran out meanwhile) fails the job with
-// the command to run there and the code, read from the agent.
+// P12b, which says how to get a new code; not the agent's code, which the
+// failure's end request removes (M-1).
 func TestNeedsLocalApprovalMidJobNamesCommand(t *testing.T) {
 	g := rebuildRig(t)
 	e := g.e
@@ -461,10 +462,9 @@ func TestNeedsLocalApprovalMidJobNamesCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ := e.waitJob(id, store.JobFailed)
-	want := "Server db-master dikarantina (quarantined): langkah ini butuh persetujuan di server itu. Jalankan di server itu " +
-		"sebagai root: sudo dbpanel agent approve 654321, lalu klik Ulangi."
-	if j.Error != want {
-		t.Fatalf("job error = %q, want %q", j.Error, want)
+	// The failure ends the approval and its request (M-1): no code.
+	if j.Error != p12bMaster {
+		t.Fatalf("job error = %q, want P12b", j.Error)
 	}
 }
 
@@ -887,8 +887,8 @@ func TestRetryAfterFailedRebuildWaitsForApproval(t *testing.T) {
 // TestOldPanelRetryMeetsApprovalRequest (R-203, an agent that ended the
 // approval itself and a panel that does not ask it first, as a 0.2.0
 // panel's "Ulangi"): the copy command is refused with
-// needs_local_approval and the step fails through the existing wording,
-// naming the agent's new code and "Ulangi".
+// needs_local_approval and the step fails with P12b, without the code
+// this panel's end request removes (M-1), and T21.
 func TestOldPanelRetryMeetsApprovalRequest(t *testing.T) {
 	g := rebuildRig(t)
 	e := g.e
@@ -918,9 +918,13 @@ func TestOldPanelRetryMeetsApprovalRequest(t *testing.T) {
 		t.Fatalf("Retry: %v", err)
 	}
 	j, _ := e.waitJob(id, store.JobFailed)
-	want := "Server db-master dikarantina (quarantined): langkah ini butuh persetujuan di server itu. " +
-		"Jalankan di server itu sebagai root: sudo dbpanel agent approve 654321, lalu klik Ulangi."
-	if !strings.Contains(j.Error, want) {
-		t.Fatalf("job error = %q, want it to hold %q", j.Error, want)
+	// This panel ends the approval with the failure, so the step names no
+	// code (M-1); T21 says how to go on.
+	if j.Error != p12bMaster {
+		t.Fatalf("job error = %q, want P12b", j.Error)
+	}
+	e.waitIdle(id)
+	if log := e.jobLog(id); !strings.Contains(log, t21+"\n") {
+		t.Fatalf("job log does not hold T21:\n%s", log)
 	}
 }

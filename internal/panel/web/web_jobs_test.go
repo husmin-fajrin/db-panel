@@ -887,3 +887,81 @@ func TestRetryFinishedSupersededJobSaysWhy(t *testing.T) {
 	wantBody(t, rec, "pekerjaan sudah selesai")
 	wantCalls(t, f, "retry "+resyncJob)
 }
+
+// TestRebuildRetryAsksBackupTickBeforeDestruction (task 24): Ulangi of a
+// rebuild whose attempt failed before it destroyed data on the old master
+// asks the backup tick of its start while the backup row asks for it: the
+// dialog shows it, a post without it is refused with G15 before any call,
+// and with it the orchestrator gets a confirmed Retry with the tick. Past
+// destruction (the copy began) nothing new is asked.
+func TestRebuildRetryAsksBackupTickBeforeDestruction(t *testing.T) {
+	e, f, _ := controlEnv(t)
+	c := e.cookie()
+	const id = "3333333333333333333333333333334a"
+	storeJob(t, e.st, id, orchestrator.KindCreateReplica, 1, `{"master_server_id":2,"rebuild_old_master":true}`,
+		store.JobFailed, "Periksa master", "Periksa server tujuan")
+	f.drops = map[string]bool{id: true}
+	f.setGate(backupUnset)
+
+	rec := e.do("GET", "/jobs/"+id+"?buka=ulangi", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, `name="backup_ack" value="1" required`, retryButton(id, 1))
+
+	path := "/jobs/" + id + "/retry"
+	form := withToken(t, e, url.Values{}, "job_retry:"+id, "job", 1)
+	rec = e.do("POST", path, form, c)
+	wantCode(t, rec, http.StatusBadRequest)
+	wantBody(t, rec, wantG15)
+	wantCalls(t, f)
+
+	form.Set("backup_ack", "1")
+	wantCode(t, e.do("POST", path, form, c), http.StatusSeeOther) // the same token
+	wantCalls(t, f, "retry "+id)
+	if ack := f.lastAck(t); !ack.Confirmed || !ack.BackupAck {
+		t.Fatalf("ack = %+v", ack)
+	}
+
+	const past = "3333333333333333333333333333334b"
+	storeJob(t, e.st, past, orchestrator.KindCreateReplica, 1, `{"master_server_id":2,"rebuild_old_master":true,"copy_began":true}`,
+		store.JobFailed, "Periksa master", "Periksa server tujuan", "Pasang MySQL", "Siapkan replika", "Salin data")
+	f.drops[past] = true
+	rec = e.do("GET", "/jobs/"+past+"?buka=ulangi", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantNoBody(t, rec, `name="backup_ack"`)
+	wantCode(t, e.do("POST", "/jobs/"+past+"/retry", withToken(t, e, url.Values{}, "job_retry:"+past, "job", 1), c),
+		http.StatusSeeOther)
+	if ack := f.lastAck(t); !ack.Confirmed || ack.BackupAck {
+		t.Fatalf("ack past destruction = %+v", ack)
+	}
+}
+
+// TestRebuildApproveAsksBackupTickBeforeDestruction (task 24): Setujui of a
+// waiting rebuild before destruction asks the same tick, tied to the
+// approve form.
+func TestRebuildApproveAsksBackupTickBeforeDestruction(t *testing.T) {
+	e, f, _ := controlEnv(t)
+	c := e.cookie()
+	const id = "3333333333333333333333333333334c"
+	storeJob(t, e.st, id, orchestrator.KindCreateReplica, 1, `{"master_server_id":2,"rebuild_old_master":true,"wait_reason":"wipe"}`,
+		store.JobWaiting, "Periksa master", "Periksa server tujuan")
+	f.drops = map[string]bool{id: true}
+	f.setGate(backupUnset)
+
+	rec := e.do("GET", "/jobs/"+id, nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, `name="backup_ack" value="1" form="form-setujui" required`)
+
+	path := "/jobs/" + id + "/approve"
+	form := withToken(t, e, url.Values{}, "job_approve:"+id, "job", 1)
+	rec = e.do("POST", path, form, c)
+	wantCode(t, rec, http.StatusBadRequest)
+	wantBody(t, rec, wantG15)
+	wantCalls(t, f)
+
+	form.Set("backup_ack", "1")
+	wantCode(t, e.do("POST", path, form, c), http.StatusSeeOther)
+	wantCalls(t, f, "approve "+id)
+	if ack := f.lastAck(t); !ack.Confirmed || !ack.BackupAck {
+		t.Fatalf("ack = %+v", ack)
+	}
+}

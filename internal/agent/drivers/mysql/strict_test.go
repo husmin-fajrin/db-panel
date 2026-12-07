@@ -182,6 +182,9 @@ func TestStrictApprovalOpensRebuildPath(t *testing.T) {
 		{"mysql.setReadOnly", proto.ReadOnlyParams{On: true}},
 		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"}},
 	} {
+		// A drop that fails (no MySQL here) ends the approval (M-3):
+		// each command is checked under a fresh one.
+		approveRebuild(t, dir, strictSource)
 		wantPastPins(t, c.cmd, r.dispatch(c.cmd, c.params))
 	}
 	other := validSnapshot
@@ -302,15 +305,16 @@ func TestUnsourcedQuarantinedStrictRefusal(t *testing.T) {
 }
 
 // TestApprovalFirstUseLogged: the first command an approval lets through
-// is logged once, with the source and the address.
+// is logged once, with the source and the address. (The drop comes last:
+// one that fails, as here without MySQL, ends the approval, M-3.)
 func TestApprovalFirstUseLogged(t *testing.T) {
 	dir := pinDir(t, "quarantined", strictSource)
 	r := newPinRig(t, nil, dir)
 	var buf bytes.Buffer
 	r.d.Logger = slog.New(slog.NewTextHandler(&buf, nil))
 	approveRebuild(t, dir, strictSource)
-	wantPastPins(t, "dropDatabases", r.dispatch("mysql.dropDatabases", proto.DropDatabasesParams{Databases: []string{"toko"}}))
 	wantPastPins(t, "dumpFrom", r.dispatch("mysql.dumpFrom", validSnapshot))
+	wantPastPins(t, "dropDatabases", r.dispatch("mysql.dropDatabases", proto.DropDatabasesParams{Databases: []string{"toko"}}))
 	var lines []string
 	for _, l := range strings.Split(buf.String(), "\n") {
 		if strings.Contains(l, `msg="local rebuild approval used"`) {
@@ -320,7 +324,7 @@ func TestApprovalFirstUseLogged(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("approval use logged %d times, want once:\n%s", len(lines), buf.String())
 	}
-	for _, want := range []string{"cmd=mysql.dropDatabases", "source=" + strictSource, "addr=10.0.0.1", "approved=", "expires="} {
+	for _, want := range []string{"cmd=mysql.dumpFrom", "source=" + strictSource, "addr=10.0.0.1", "approved=", "expires="} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("log line %q does not contain %q", lines[0], want)
 		}
@@ -336,8 +340,9 @@ func TestApprovedCommandsLogged(t *testing.T) {
 	var buf bytes.Buffer
 	r.d.Logger = slog.New(slog.NewTextHandler(&buf, nil))
 	approveRebuild(t, dir, strictSource)
-	wantPastPins(t, "dropDatabases", r.dispatch("mysql.dropDatabases", proto.DropDatabasesParams{Databases: []string{"toko"}}))
+	// The drop last: one that fails (no MySQL here) ends the approval (M-3).
 	wantPastPins(t, "dumpFrom", r.dispatch("mysql.dumpFrom", validSnapshot))
+	wantPastPins(t, "dropDatabases", r.dispatch("mysql.dropDatabases", proto.DropDatabasesParams{Databases: []string{"toko"}}))
 	wantPastPins(t, "status", r.dispatch("mysql.status", nil)) // allowed: not logged
 	var lines []string
 	for _, l := range strings.Split(buf.String(), "\n") {
@@ -348,7 +353,7 @@ func TestApprovedCommandsLogged(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("approved commands logged %d times, want twice:\n%s", len(lines), buf.String())
 	}
-	for i, cmd := range []string{"mysql.dropDatabases", "mysql.dumpFrom"} {
+	for i, cmd := range []string{"mysql.dumpFrom", "mysql.dropDatabases"} {
 		for _, want := range []string{"level=INFO", "cmd=" + cmd, "source=" + strictSource, "approved="} {
 			if !strings.Contains(lines[i], want) {
 				t.Errorf("log line %q does not contain %q", lines[i], want)

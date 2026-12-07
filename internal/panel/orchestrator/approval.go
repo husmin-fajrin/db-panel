@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -179,12 +180,19 @@ func (r *Runner) localApprovalErr(ctx context.Context, serverID int64, err error
 	// usable answer: its code is six ASCII digits).
 	if rerr != nil || !res.Required || res.Approved || !validApprovalCode(res.Code) {
 		r.log.Warn("needs local approval; code not readable", "server_id", serverID, "err", logErr(rerr))
-		return stepError(fmt.Sprintf("Server %s dikarantina (quarantined): langkah ini butuh persetujuan di server itu. "+
-			"Buka form Bangun ulang sebagai replika, klik Periksa lagi, jalankan perintah yang ditampilkan di server itu, "+
-			"lalu klik Ulangi.", name))
+		return approvalWithoutCodeErr(name)
 	}
 	return stepError(fmt.Sprintf("Server %s dikarantina (quarantined): langkah ini butuh persetujuan di server itu. "+
 		"Jalankan di server itu sebagai root: sudo dbpanel agent approve %s, lalu klik Ulangi.", name, res.Code))
+}
+
+// approvalWithoutCodeErr is P12b: the step needs root's approval on the
+// quarantined server name, without a code (none readable, or the failure
+// ends the request that holds it: jobRun.callWithin, M-1).
+func approvalWithoutCodeErr(name string) error {
+	return stepError(fmt.Sprintf("Server %s dikarantina (quarantined): langkah ini butuh persetujuan di server itu. "+
+		"Buka form Bangun ulang sebagai replika, klik Periksa lagi, jalankan perintah yang ditampilkan di server itu, "+
+		"lalu klik Ulangi.", name))
 }
 
 // rejectedFields is an unusable answer's text fields for the panel's log
@@ -327,17 +335,36 @@ func (r *Runner) endRebuildApproval(ctx context.Context, serverID int64) (ended 
 	return res.Ended
 }
 
+// approvalQuarantineEndedText is P60 (the task brief's text): endApprovalAfter
+// when the live report says the quarantine already ended; %s is the old
+// master's name.
+const approvalQuarantineEndedText = `Agent server %s melaporkan karantinanya sudah diakhiri, tetapi jawaban itu tidak sampai ke panel; persetujuan root tidak diakhiri dari sini. Buka halaman server itu sebelum mengulang.`
+
 // endApprovalAfter ends root's approval on the old master of a rebuild
 // that failed or was canceled (st is the job's state), after the panel's
 // own clean-up and before the job is marked ended, so no Retry or new
 // rebuild starts under it; the job log says which (T21, or P14 when
 // canceled; T21b). Any other job, and a rebuild whose agent already ended
-// the quarantine, is left alone.
+// the quarantine, is left alone. When the old master's live report
+// (monitor.Live) carries a readable role pin that is no longer
+// quarantined, the settle's answer was lost: P60 alone, no request. A
+// report that is not live, or without a readable pin, proves nothing and
+// the request goes. One attempt sends it at most once (endingApproval).
 func (jr *jobRun) endApprovalAfter(ctx context.Context, st jobState, canceled bool) {
 	if jr.job.Kind != KindCreateReplica || !st.RebuildOldMaster || st.QuarantineEnded {
 		return
 	}
+	if jr.lj != nil && !jr.lj.endingApproval.CompareAndSwap(false, true) {
+		jr.r.log.Warn("rebuild approval end already handled for this attempt", "job", jr.job.ID)
+		return
+	}
 	name := jr.serverName(jr.job.ServerID)
+	if jr.r.quarantineReportedEnded(jr.job.ServerID) {
+		jr.r.log.Warn("rebuild failed after its old master reported the quarantine ended; approval end not sent",
+			"job", jr.job.ID, "server_id", jr.job.ServerID)
+		jr.logf("warn", approvalQuarantineEndedText, name)
+		return
+	}
 	if jr.r.endRebuildApproval(ctx, jr.job.ServerID) {
 		text := approvalEndedText
 		if canceled {
@@ -347,4 +374,62 @@ func (jr *jobRun) endApprovalAfter(ctx context.Context, st jobState, canceled bo
 		return
 	}
 	jr.logf("warn", approvalMayLastText, name)
+}
+
+// quarantineReportedEnded reports whether serverID's live report
+// (liveView) holds a readable role pin that is not quarantined: its
+// quarantine ended. A report that is not live, one without a role pin, or
+// one whose pins could not be read is unknown, never "ended".
+func (r *Runner) quarantineReportedEnded(serverID int64) bool {
+	v, live := r.liveView(serverID)
+	if !live || v.Snap == nil || v.Snap.PinError != "" || v.Snap.RolePin == "" {
+		return false
+	}
+	return v.Snap.RolePin != store.RoleQuarantined
+}
+
+// copyStepIndex is the index of stepCopyName in a create_replica job's
+// steps; the certificate step was added after it, so every stored step
+// list has it there.
+var copyStepIndex = slices.Index(createReplicaStepNames(), stepCopyName)
+
+// rebuildBeforeDestruction reports whether the failed rebuild attempt st
+// has not yet reached its first step that destroys data on the old
+// master (decided in step 1 from what jobState already records).
+//
+// That step is the copy step: mysql.dropDatabases of the confirmed
+// leftovers before a dump, else the copy command itself (earlier steps
+// read, configure replication settings and restart MySQL, and change no
+// data). Destruction is proven only by: a step past the copy, the copy's
+// progress or result (CopyBegan, SnapshotGTID, AdminReplaced), a drop
+// that answered (WipeDropped), or the settle (QuarantineEnded). Any other
+// state, including a copy sent without proof of a change and a drop whose
+// answer was lost, counts as before it: asking the tick there is
+// truthful (it asks only whether a backup exists), and not asking before
+// data goes is the worse error. false for any job that is not a rebuild
+// of an old master.
+func rebuildBeforeDestruction(j store.Job, st jobState) bool {
+	if j.Kind != KindCreateReplica || !st.RebuildOldMaster || st.QuarantineEnded {
+		return false
+	}
+	if j.CurrentStep > copyStepIndex {
+		return false
+	}
+	return !st.CopyBegan && st.SnapshotGTID == "" && !st.AdminReplaced && !st.WipeDropped
+}
+
+// RebuildAsksBackupTick reports whether Ulangi or Setujui of j asks the
+// backup tick its start asks, when the gate's backup row asks for it: a
+// rebuild of an old master whose failed attempt is before its first step
+// that destroys data there (rebuildBeforeDestruction). Params that cannot
+// be read ask (the orchestrator refuses such a job anyway).
+func RebuildAsksBackupTick(j store.Job) bool {
+	if j.Kind != KindCreateReplica {
+		return false
+	}
+	var st jobState
+	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil {
+		return true
+	}
+	return rebuildBeforeDestruction(j, st)
 }

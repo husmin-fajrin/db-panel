@@ -40,3 +40,11 @@
   <input type="checkbox" class="checkbox checkbox-sm" name="backup_ack" value="1" required>
   <span>Saya sudah memastikan ada cadangan (backup) terbaru</span>
 </label>{{end}}
+
+{{/* backup-ack-setujui: backup-ack tied to the approve form of a job
+     (form-setujui), for Setujui of a rebuild before its attempt destroyed
+     data on the old master. */}}
+{{define "backup-ack-setujui"}}<label class="flex items-start gap-2" data-backup-ack>
+  <input type="checkbox" class="checkbox checkbox-sm" name="backup_ack" value="1" form="form-setujui" required>
+  <span>Saya sudah memastikan ada cadangan (backup) terbaru</span>
+</label>{{end}}

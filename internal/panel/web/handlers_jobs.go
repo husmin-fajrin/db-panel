@@ -171,6 +171,10 @@ type jobPage struct {
 	// the backup tick when asked; PromoteRetryText is its dialog's text.
 	PromoteRetry     bool
 	PromoteRetryText string
+	// BackupTick: Setujui and Ulangi of a rebuild whose attempt has not
+	// destroyed data on the old master yet (RebuildAsksBackupTick) ask the
+	// backup tick of its start while the gate's backup row asks for it.
+	BackupTick bool
 	// TypeDatabases: the databases an add_databases waiting for
 	// WaitAddExisting drops once approved; the approve dialog asks for
 	// each name typed (confirm_db[]), which the orchestrator compares.
@@ -406,6 +410,7 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 		// The list G14 points at; the gate asks no agent.
 		if in, gated := orchestrator.JobGateInput(job); gated {
 			p.Gate = a.gateFor(in, true)
+			p.BackupTick = rebuildAsksBackupTick(in, job) && p.Gate != nil && p.Gate.NeedsAck
 		}
 	}
 	if p.CanRetry && p.NeedsConfirm && !p.DropsData && job.Kind == orchestrator.KindPromotePlanned {
@@ -587,10 +592,12 @@ func (a *app) confirmedJobAction(w http.ResponseWriter, r *http.Request, name st
 		}
 		// The precondition gate of what the job runs on, before the token
 		// (a promote past the point of no return, or sent, is never judged
-		// again); a planned promote's also asks for the backup tick.
+		// again); a planned promote's also asks for the backup tick, and so
+		// does a rebuild's before its attempt destroyed data on the old
+		// master. The tick goes to the orchestrator only with the token.
 		if in, gated := orchestrator.JobGateInput(job); gated {
 			var backupAck *bool
-			if in.Action == orchestrator.GatePromotePlanned {
+			if in.Action == orchestrator.GatePromotePlanned || rebuildAsksBackupTick(in, job) {
 				ack.BackupAck = r.PostFormValue("backup_ack") == "1"
 				backupAck = &ack.BackupAck
 				detail["backup_ack"] = ack.BackupAck
@@ -636,6 +643,13 @@ func (a *app) confirmedJobAction(w http.ResponseWriter, r *http.Request, name st
 		}
 	}
 	a.jobActionDetail(w, r, job, name, ack.Approval, detail, func(id string) error { return do(id, ack) })
+}
+
+// rebuildAsksBackupTick reports whether Setujui or Ulangi of job, gated by
+// in, asks the backup tick of a rebuild's start
+// (orchestrator.RebuildAsksBackupTick), when the gate's backup row asks.
+func rebuildAsksBackupTick(in orchestrator.GateInput, job store.Job) bool {
+	return in.Action == orchestrator.GateRebuildOldMaster && orchestrator.RebuildAsksBackupTick(job)
 }
 
 // masterRestartApproval: Setujui of job is "Restart MySQL di master

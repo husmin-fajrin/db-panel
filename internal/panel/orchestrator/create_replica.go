@@ -779,6 +779,11 @@ func (jr *jobRun) replicaSnapshot(ctx context.Context, approved bool) (outcome, 
 				proto.DropDatabasesParams{Databases: jr.st.WipeList}, &dr); err != nil {
 				return outcome{}, err
 			}
+			if jr.st.RebuildOldMaster && len(dr.Dropped) > 0 {
+				// The old master's data began to go (rebuildBeforeDestruction).
+				jr.st.WipeDropped = true
+				jr.save()
+			}
 			jr.logf("info", "Database lama dihapus: %s.", strings.Join(dr.Dropped, ", "))
 		}
 		jr.logf("info", "Menyalin dengan dump; master dikunci sesaat (FLUSH TABLES WITH READ LOCK) saat dump dimulai.")

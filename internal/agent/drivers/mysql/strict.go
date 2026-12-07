@@ -225,31 +225,6 @@ func (d *Driver) endRebuildApproval() (proto.EndRebuildApprovalResult, error) {
 	return proto.EndRebuildApprovalResult{Ended: true}, nil
 }
 
-// endApprovalAfterFailure ends root's approval and its request when cmd,
-// part of a rebuild of this quarantined server (a copy job, or a drop of
-// databases), failed or was canceled (R-203): the approval lives for one
-// attempt, whatever the panel sends afterwards. Nothing changes on a
-// server that is not quarantined, or whose pins cannot be read (strict
-// mode then refuses every protected command anyway). A failure to remove
-// the files is logged: the job or the command fails either way.
-func (d *Driver) endApprovalAfterFailure(cmd string) {
-	if d.pins == nil {
-		return
-	}
-	if role, err := d.pins.roleErr(); err != nil || role != roleQuarantined {
-		return
-	}
-	if err := d.clearRebuild(); err != nil {
-		if d.Logger != nil {
-			d.Logger.Error("rebuild approval not ended after a failed attempt", "cmd", cmd, "err", err)
-		}
-		return
-	}
-	if d.Logger != nil {
-		d.Logger.Warn("rebuild approval ended: the attempt it was given for failed", "cmd", cmd)
-	}
-}
-
 // clearRebuild is Pins.ClearRebuild under approvalMu, so no refusal of
 // this process writes a request in the middle of it.
 func (d *Driver) clearRebuild() error {

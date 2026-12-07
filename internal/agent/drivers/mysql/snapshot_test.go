@@ -1428,3 +1428,84 @@ func TestDumpRefusesLoadAccountWithoutBypass(t *testing.T) {
 		t.Errorf("flags after the accepted load = %s, want 1 1", got)
 	}
 }
+
+// approvalOnFile fails unless root's approval file is there (want) or
+// gone.
+func approvalOnFile(t *testing.T, dir, what string, want bool) {
+	t.Helper()
+	_, err := os.Stat(filepath.Join(dir, mysql.RebuildApprovalFile))
+	switch {
+	case want && err != nil:
+		t.Errorf("%s: approval = %v, want it there", what, err)
+	case !want && err == nil:
+		t.Errorf("%s: approval still there, want it gone", what)
+	}
+}
+
+// TestDeferredEndChecksApprovalID (M-2): a copy job that ends without
+// success removes root's approval only when it is still the one the job
+// started under. When the panel ended that approval and root approved
+// the next attempt before the old job returned (a copy slow to react to
+// its cancel), the new approval stays.
+func TestDeferredEndChecksApprovalID(t *testing.T) {
+	for _, cmd := range []string{"mysql.dumpFrom", "mysql.cloneFrom"} {
+		t.Run(cmd, func(t *testing.T) {
+			r := newCopyRig(t, nil, blockingCopy)
+			id := r.start(cmd)
+			if resp := r.dispatch("mysql.endRebuildApproval", nil); !resp.OK {
+				t.Fatalf("mysql.endRebuildApproval = %+v", resp.Error)
+			}
+			approvalOnFile(t, r.dir, "after the panel's end", false)
+			// Root approves the next attempt (a later approval).
+			host, _, err := mysql.ParseSource(strictSource)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := mysql.NewRebuildApproval(strictSource, host, time.Now().Add(time.Second))
+			if err := mustPins(t, r.dir).WriteRebuildApproval(next); err != nil {
+				t.Fatal(err)
+			}
+			if resp := r.dispatch("job.cancel", proto.JobIDParams{JobID: id}); !resp.OK {
+				t.Fatalf("job.cancel = %+v", resp.Error)
+			}
+			if d := r.wait(); d.OK {
+				t.Fatalf("copy = %+v, want it canceled", d)
+			}
+			approvalOnFile(t, r.dir, "after the old copy returned", true)
+			got, ok, err := mustPins(t, r.dir).ReadRebuildApproval()
+			if err != nil || !ok || !got.Approved.Equal(next.Approved) {
+				t.Fatalf("approval after the old copy = %+v, %v, %v; want the new one", got, ok, err)
+			}
+		})
+	}
+}
+
+// TestDropRefusedEarlyEndsApproval (M-3): mysql.dropDatabases of a
+// quarantined server ends root's approval also when it is refused before
+// MySQL is touched (bad parameters, no MySQL host), as when the drop
+// itself fails.
+func TestDropRefusedEarlyEndsApproval(t *testing.T) {
+	for name, dbs := range map[string][]string{
+		"empty list":      nil,
+		"system database": {"mysql"},
+		"twice":           {"toko", "toko"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCopyRig(t, nil, blockingCopy)
+			resp := r.dispatch("mysql.dropDatabases", proto.DropDatabasesParams{Databases: dbs})
+			if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams {
+				t.Fatalf("dropDatabases = %+v, want bad_params", resp)
+			}
+			r.wantApproval("after the refused drop", false)
+		})
+	}
+	t.Run("no MySQL host", func(t *testing.T) {
+		r := newCopyRig(t, nil, blockingCopy)
+		r.d.Host = nil
+		resp := r.dispatch("mysql.dropDatabases", proto.DropDatabasesParams{Databases: []string{"toko"}})
+		if resp.OK {
+			t.Fatalf("dropDatabases without a host = %+v", resp)
+		}
+		r.wantApproval("after the refused drop", false)
+	})
+}

@@ -12,7 +12,17 @@ import (
 )
 
 func (d *Driver) registerDatabases(reg *commands.Registry) {
-	reg.Register("mysql.dropDatabases", func(ctx context.Context, params json.RawMessage) (any, error) {
+	reg.Register("mysql.dropDatabases", func(ctx context.Context, params json.RawMessage) (_ any, err error) {
+		// A drop that does not succeed ends root's approval of the
+		// rebuild it was let through under (R-203): one that failed on
+		// MySQL, and one refused before it (parameters, pins, no MySQL
+		// host, M-3), since the attempt ends either way.
+		approval := d.approvalID()
+		defer func() {
+			if err != nil {
+				d.endApprovalAfterFailure("mysql.dropDatabases", approval)
+			}
+		}()
 		var p proto.DropDatabasesParams
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
@@ -31,10 +41,6 @@ func (d *Driver) registerDatabases(reg *commands.Registry) {
 			d.log(fmt.Sprintf(format, args...), "level", level)
 		}, d.liftGate())
 		if err != nil {
-			// A drop that failed on MySQL ends root's approval of the
-			// rebuild (R-203); a refusal before it (parameters, pins,
-			// no MySQL host) changed nothing and ends nothing.
-			d.endApprovalAfterFailure("mysql.dropDatabases")
 			return nil, err
 		}
 		d.log("mysql databases dropped", "dropped", res.Dropped)
