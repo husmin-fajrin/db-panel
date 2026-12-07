@@ -80,6 +80,29 @@ var (
 	AuditDetailSummary = auditDetailSummary
 )
 
+// ConfirmActions exposes confirmActions to web_test.
+func ConfirmActions() []string { return confirmActions }
+
+// AuditDetailKeyLabeled reports whether the audit summary has a label for
+// the detail key.
+func AuditDetailKeyLabeled(key string) bool {
+	if auditSkippedKeys[key] {
+		return true // the Target column shows it
+	}
+	for _, f := range auditDetailFields {
+		if f.key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// TextConfirmHeadingWindow is P34, the light dialog's heading.
+const TextConfirmHeadingWindow = textConfirmHeadingWindow
+
+// RepairActiveText exposes repairActiveText to web_test.
+var RepairActiveText = repairActiveText
+
 // LightActions exposes lightActions to web_test.
 func LightActions() []string { return lightActions }
 

@@ -28,6 +28,12 @@ const (
 	msgForbidden   = "permintaan ditolak"
 )
 
+// deviceCookieRenewAfter is how old a device cookie is when a login with
+// it (and the right password) issues it again with the same ID (spec
+// 5.1): a browser in use keeps its own attempt budget past the cookie's
+// year.
+const deviceCookieRenewAfter = 30 * 24 * time.Hour
+
 // dummyHash is a bcrypt hash (same cost as auth.HashPassword) checked when
 // the username does not exist, so the response time does not reveal which
 // usernames are valid.
@@ -124,7 +130,9 @@ func (a *app) validDevice(r *http.Request, username string) (auth.Device, bool) 
 	return d, true
 }
 
-// deviceLogin is a login with a valid device cookie d (spec 5.1). It never
+// deviceLogin is a login with a valid device cookie d (spec 5.1); with
+// the right password a cookie issued deviceCookieRenewAfter ago or more
+// is issued again with the same ID (RenewDevice). It never
 // reads the address or username limits nor loginSem, and its wrong
 // passwords count only against its own budgets (K6): 5 per cookie and
 // address (reserved before the check, given back when the check never
@@ -178,6 +186,13 @@ func (a *app) deviceLogin(w http.ResponseWriter, r *http.Request, d auth.Device,
 	}
 	a.DevicePairLimiter.Reset(pair)
 	a.devicePairs.add(pair)
+	// Only here, after the password: the same ID, so its budgets and
+	// pairs go on; issued now, so it does not run out while in use. The
+	// session is created as for any login.
+	if a.Now().Sub(d.Issued) >= deviceCookieRenewAfter {
+		v, _ := auth.RenewDevice(a.DeviceKey, d, a.Now())
+		auth.SetDeviceCookie(w, v)
+	}
 	a.loginSucceeded(w, r, user, next, ip)
 }
 

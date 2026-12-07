@@ -390,7 +390,8 @@ func telegramChange(f settingsForm, token, chat string, kinds map[string]bool) b
 
 // saveSettings stores the settings form. A save that changes the
 // Telegram notifications (telegramChange) needs a light confirmation
-// (ActTelegram, spec 5.1) before any other check; the browser asks for it
+// (ActTelegram, spec 5.1) before any other check (refused, the form as
+// sent is shown again); the browser asks for it
 // only when a Telegram field changed (data-confirm-when-changed), the
 // panel whatever the browser did. Other saves need none.
 func (a *app) saveSettings(w http.ResponseWriter, r *http.Request) {
@@ -399,10 +400,6 @@ func (a *app) saveSettings(w http.ResponseWriter, r *http.Request) {
 	prevChat, prevKinds, err := a.storedTelegram()
 	if err != nil {
 		a.internalError(w, "load telegram settings", err)
-		return
-	}
-	if telegramChange(f, token, prevChat, prevKinds) &&
-		!a.requireConfirmLight(w, r, ActTelegram, auditSettings, 0) {
 		return
 	}
 	prev, err := a.Settings.Load()
@@ -423,6 +420,16 @@ func (a *app) saveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.keepTema {
 		f.TemaBawaan = prevLook.Tema
+	}
+	// A refused confirmation shows the form as it was sent, so the
+	// operator's edits are not lost; the bot token typed is not in it
+	// (settingsForm never holds it), and the template escapes the rest.
+	if telegramChange(f, token, prevChat, prevKinds) &&
+		!a.consumeConfirmOr(w, r, r.PostFormValue("confirm_token"), ActTelegram, auditSettings, 0, true, func() {
+			saved, _ := a.tokenSaved()
+			a.renderSettings(w, r, http.StatusForbidden, f, saved, msgConfirmInvalid)
+		}) {
+		return
 	}
 	refuse := func(msg string) {
 		a.audit(r, "settings_update", auditSettings, 0, nil, msg)

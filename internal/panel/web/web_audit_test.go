@@ -711,6 +711,17 @@ var auditVariableActionsKnown = map[string]bool{
 // the panel writes to the audit log has an Indonesian label on the audit
 // page and in the timelines.
 func TestAuditActionLabelsComplete(t *testing.T) {
+	for a := range auditActionsInCode(t) {
+		if got := web.AuditActionLabel(a); got == a || got == "" {
+			t.Errorf("audit action %q has no label (shows %q)", a, got)
+		}
+	}
+}
+
+// auditActionsInCode are the actions the panel's code writes to the audit
+// log, read from its source (auditActionPatterns, auditCallStart).
+func auditActionsInCode(t *testing.T) map[string]bool {
+	t.Helper()
 	actions := map[string]bool{}
 	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
@@ -757,11 +768,7 @@ func TestAuditActionLabelsComplete(t *testing.T) {
 			t.Errorf("the source scan did not find the action %q: the patterns are stale", want)
 		}
 	}
-	for a := range actions {
-		if got := web.AuditActionLabel(a); got == a || got == "" {
-			t.Errorf("audit action %q has no label (shows %q)", a, got)
-		}
-	}
+	return actions
 }
 
 func TestAuditDetailSummaryPromote(t *testing.T) {

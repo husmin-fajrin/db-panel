@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -477,6 +478,34 @@ func TestConfirmModalOnEveryPage(t *testing.T) {
 		rec := e.do("GET", p.path, nil, c)
 		wantCode(t, rec, http.StatusOK)
 		wantBody(t, rec, append(p.attrs, `x-data="confirmModal"`, `name="password"`)...)
+	}
+}
+
+// P34 (not in the spec): the confirmation dialog's heading while it asks
+// no password (a light action inside the password window).
+const textConfirmHeadingWindow = "Konfirmasi tindakan"
+
+// TestLightDialogHeadingP34: the dialog's heading comes from its state
+// (x-text): P34 while a light action's dialog shows no password field,
+// "Konfirmasi dengan kata sandi" whenever it asks for the password (a
+// heavy action, or a light one the panel answered need_password).
+func TestLightDialogHeadingP34(t *testing.T) {
+	e, _, _ := controlEnv(t)
+	rec := e.do("GET", "/servers/2", nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, `<h2 x-text="heading">Konfirmasi dengan kata sandi</h2>`)
+	if web.TextConfirmHeadingWindow != textConfirmHeadingWindow {
+		t.Errorf("P34 in the code = %q, want %q", web.TextConfirmHeadingWindow, textConfirmHeadingWindow)
+	}
+	js, err := os.ReadFile("../../../web/static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `get heading() {
+        return this.light && !this.askPassword ? "` + textConfirmHeadingWindow + `" : "Konfirmasi dengan kata sandi";
+      },`
+	if !strings.Contains(string(js), want) {
+		t.Errorf("app.js lacks the dialog heading getter:\n%s", want)
 	}
 }
 

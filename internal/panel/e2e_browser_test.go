@@ -65,13 +65,18 @@ const (
 		"sesudah ini tidak ada di replika ini."
 	// T2: the password dialog of a light action.
 	browserT2 = "Kata sandi panel diminta sekali; selama 10 menit sesudahnya tindakan seperti ini tidak memintanya lagi."
+	// P34 (not in the spec): the dialog's heading while it asks no
+	// password; browserHeadingPassword once it asks for one.
+	browserHeadingWindow   = "Konfirmasi tindakan"
+	browserHeadingPassword = "Konfirmasi dengan kata sandi"
 )
 
 // TestE2EBrowserLightConfirm runs scripts/e2e_browser_light_confirm.js
 // against a panel with a master and a replica whose sessions read a clock
 // the test moves: in Chromium, inside the password window the Stop replika
-// dialog shows T30 with no password field and posts the form; once the
-// clock is 10 minutes on, the same dialog asks for the password with T2.
+// dialog shows T30 and the heading P34 with no password field and posts
+// the form; once the clock is 10 minutes on, the same dialog asks for the
+// password with T2 under the heading "Konfirmasi dengan kata sandi".
 // Not part of go test:
 //
 //	go test -tags e2e_browser -run TestE2EBrowserLightConfirm ./internal/panel/
@@ -99,6 +104,8 @@ func TestE2EBrowserLightConfirm(t *testing.T) {
 		"REPLICA_ID="+strconv.FormatInt(e.replicaSrv, 10),
 		"T30="+fmt.Sprintf(browserT30, e.replicaName),
 		"T2="+browserT2,
+		"HEADING_WINDOW="+browserHeadingWindow,
+		"HEADING_PASSWORD="+browserHeadingPassword,
 	)
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()

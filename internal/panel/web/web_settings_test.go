@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -942,5 +943,49 @@ func TestOtherSettingsSaveNeedsNoConfirm(t *testing.T) {
 	wantCode(t, e.do("POST", "/settings", more, c), http.StatusSeeOther)
 	if !strings.Contains(telegramStored(t, e), `"`+monitor.KindDiskWarn+`":true`) {
 		t.Fatalf("telegram after turning a kind on = %q", telegramStored(t, e))
+	}
+}
+
+// TestRefusedTelegramKeepsEdits: a save refused for its Telegram
+// confirmation shows the form as the operator sent it (403 with the
+// refusal), not the stored settings, so the edits are not lost; the bot
+// token typed is never written back into the page, every value goes
+// through the template's escaping, a field the post left out shows its
+// stored value, and the save button then opens the dialog on every save.
+func TestRefusedTelegramKeepsEdits(t *testing.T) {
+	e := telegramBaseline(t)
+	c := e.cookie()
+	before := telegramStored(t, e)
+	stored, err := e.set.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newToken := "987654321:AAH-tokenBaruYangLain_12"
+	form := with(validSettings(), "chat_id", "-1009999999999", "lag", "120", "token", newToken,
+		"nama_instansi", `RS "Uji" <b>`)
+	form["kinds"] = []string{monitor.KindReplicaStopped, monitor.KindJobFailed} // master_down off
+	for _, tok := range []string{"", "salah"} {
+		f := with(form)
+		if tok != "" {
+			f.Set("confirm_token", tok)
+		}
+		rec := e.do("POST", "/settings", f, c)
+		wantCode(t, rec, http.StatusForbidden)
+		wantBody(t, rec, msgConfirmInvalid,
+			`name="chat_id" value="-1009999999999"`, `name="lag" value="120"`,
+			`name="nama_instansi" value="RS &#34;Uji&#34; &lt;b&gt;"`,
+			`name="kinds" value="`+monitor.KindJobFailed+`" checked`,
+			`name="samples_retention" value="`+strconv.Itoa(stored.SamplesRetentionDays)+`"`)
+		wantNoBody(t, rec, `name="kinds" value="`+monitor.KindMasterDown+`" checked`, newToken, "tokenBaru",
+			botToken, `RS "Uji" <b>`, "data-confirm-when-changed")
+		if strings.Contains(between(rec.Body.String(), `name="token"`, ">"), "value=") {
+			t.Errorf("token field has a value: %s", between(rec.Body.String(), `name="token"`, ">"))
+		}
+	}
+	if telegramStored(t, e) != before {
+		t.Fatalf("telegram settings changed by a refused save: %q -> %q", before, telegramStored(t, e))
+	}
+	if set, _ := e.set.Load(); set.Lag != stored.Lag {
+		t.Fatalf("lag changed by a refused save: %s -> %s", stored.Lag, set.Lag)
 	}
 }

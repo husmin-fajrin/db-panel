@@ -14,10 +14,12 @@
      di data-confirm-text dengan nilai yang diketik, sebagai teks.
      data-confirm-when-changed (nama isian formulirnya) membuka dialog
      hanya bila salah satu isian itu berubah; bila tidak, formulir dikirim
-     tanpa token, dan panel memeriksanya sendiri. */}}
+     tanpa token, dan panel memeriksanya sendiri. Judulnya diisi app.js
+     (heading): "Konfirmasi tindakan" (P34) selama dialog tindakan ringan
+     tidak meminta kata sandi, selain itu "Konfirmasi dengan kata sandi". */}}
 <dialog id="modal-konfirmasi" class="modal" x-data="confirmModal">
   <form class="modal-box flex flex-col gap-4 bg-base-100" @submit.prevent="submit">
-    <h2>Konfirmasi dengan kata sandi</h2>
+    <h2 x-text="heading">Konfirmasi dengan kata sandi</h2>
     <p x-text="text" :class="teksClass"></p>
     <label class="flex flex-col gap-1 hidden" :class="nameClass">
       <span><span x-text="nameLabel">Ketik nama server</span> <strong x-text="name"></strong> untuk melanjutkan:</span>

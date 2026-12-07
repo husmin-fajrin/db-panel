@@ -7,6 +7,8 @@
 //   REPLICA_ID    the replica server's id
 //   T30           the Stop replika dialog's text (T30) for that replica
 //   T2            the dialog's sentence when it asks for the password (T2)
+//   HEADING_WINDOW   the dialog's heading while it asks no password (P34)
+//   HEADING_PASSWORD the dialog's heading once it asks for the password
 // In Chromium it logs in (the password window opens), clicks "Stop replika"
 // on the replica page, then "Ya, stop": the confirmation dialog shows T30
 // with no password field, and Konfirmasi posts the stop form with a
@@ -16,6 +18,8 @@
 // minutes on. The same dialog now shows T30 without the password field;
 // Konfirmasi brings the password field with T2 (the panel answered
 // need_password), and with the password the form is posted with a token.
+// The dialog's heading is HEADING_WINDOW while it asks no password and
+// HEADING_PASSWORD once the password field shows.
 // It prints "selesai". Any console error, failed or blocked request, or
 // answer of 400 or more fails it, except the one 401 of POST /confirm it
 // provokes outside the window. Needs Node with the playwright package and
@@ -52,6 +56,8 @@ async function main() {
   const id = need("REPLICA_ID");
   const t30 = need("T30");
   const t2 = need("T2");
+  const headingWindow = need("HEADING_WINDOW");
+  const headingPassword = need("HEADING_PASSWORD");
   const replicaURL = `${base}/replicas/${id}`;
   const stopURL = `${replicaURL}/stop`;
   const confirmURL = `${base}/confirm`;
@@ -110,6 +116,14 @@ async function main() {
     const passwordField = confirm.locator('input[type="password"]');
     const note = confirm.getByText(t2, { exact: true });
 
+    // wantHeading checks the dialog's heading.
+    async function wantHeading(when, want) {
+      const got = ((await confirm.locator("h2").textContent()) || "").trim();
+      if (got !== want) {
+        throw new Error(`${when}: the dialog's heading is ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+      }
+    }
+
     // openStop opens Stop replika's confirmation dialog on the replica
     // page and checks its text: T30, no password field, no T2.
     async function openStop(when) {
@@ -129,6 +143,7 @@ async function main() {
       if (await note.isVisible()) {
         throw new Error(`${when}: the dialog shows T2 before Konfirmasi`);
       }
+      await wantHeading(when, headingWindow);
     }
 
     // submitStop presses Konfirmasi and waits for the stop form's post;
@@ -175,6 +190,7 @@ async function main() {
     await passwordField.waitFor({ state: "visible" });
     await note.waitFor({ state: "visible" });
     needPassword = false;
+    await wantHeading("outside the window, asking the password", headingPassword);
     if ((await confirm.locator("p[data-confirm-error]").textContent() || "").trim() !== "") {
       throw new Error("outside the window the dialog shows an error with the password field");
     }

@@ -692,3 +692,23 @@ func TestWindowEndsWithSession(t *testing.T) {
 		t.Fatal("window open on an invalidated session")
 	}
 }
+
+// TestRenewDeviceKeepsID: a renewed device cookie has the same username
+// and ID, is issued at the new time and is valid for a year from then.
+func TestRenewDeviceKeepsID(t *testing.T) {
+	key := []byte("kunci-untuk-test-perangkat")
+	t0 := time.Unix(1_800_000_000, 0)
+	_, d := NewDevice(key, "admin", t0)
+	t1 := t0.Add(40 * 24 * time.Hour)
+	v, r := RenewDevice(key, d, t1)
+	if r.ID != d.ID || r.Username != d.Username || !r.Issued.Equal(t1) {
+		t.Fatalf("renewed = %+v, want the id and name of %+v issued %v", r, d, t1)
+	}
+	got, ok := ParseDevice(key, v, t1.Add(DeviceCookieMaxAge))
+	if !ok || got != r {
+		t.Errorf("ParseDevice(renewed) = %+v, %v; want %+v", got, ok, r)
+	}
+	if _, ok := ParseDevice([]byte("kunci lain"), v, t1); ok {
+		t.Error("a renewed cookie is valid under another key")
+	}
+}

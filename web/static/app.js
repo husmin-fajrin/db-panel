@@ -509,6 +509,12 @@
           fokuskan(this.tombol);
         }
       },
+      // heading: the dialog's title. P34 while a light action's dialog
+      // asks no password (inside the password window); once it asks for
+      // the password, and for every other action, the password one.
+      get heading() {
+        return this.light && !this.askPassword ? "Konfirmasi tindakan" : "Konfirmasi dengan kata sandi";
+      },
       get tombolClass() {
         return { "btn-error": this.danger, "btn-primary": !this.danger };
       },

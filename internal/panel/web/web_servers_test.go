@@ -504,7 +504,7 @@ func TestRepairCommandShownOnce(t *testing.T) {
 	rec = e.do("GET", "/servers/1", nil, c)
 	wantCode(t, rec, http.StatusOK)
 	wantNoBody(t, rec, "agent/install?token=", shown)
-	wantBody(t, rec, fmt.Sprintf(wantT3b, issued.Add(15*time.Minute).Local().Format("15:04")),
+	wantBody(t, rec, fmt.Sprintf(wantT3b, shownEnd(issued.Add(15*time.Minute), clock.Now())),
 		"Buat token baru", `action="/servers/1/token"`,
 		`data-confirm-action="repair_token" data-confirm-kind="server" data-confirm-id="1" data-confirm-light="1"`)
 	// Also on a page answered after another post.
@@ -547,7 +547,7 @@ func TestServerListShowsNoRepairCommand(t *testing.T) {
 	wantCode(t, rec, http.StatusOK)
 	wantNoBody(t, rec, "agent/install", shown)
 	wantBody(t, rec, "perlu dimutakhirkan",
-		fmt.Sprintf(wantT3b, tok.ExpiresAt.Local().Format("15:04")))
+		fmt.Sprintf(wantT3b, shownEnd(tok.ExpiresAt, clock.Now())))
 }
 
 // TestUnpairedTokenStillPasswordless (spec 5.1): an unpaired server's
@@ -684,4 +684,34 @@ func shownToken(t *testing.T, rec *httptest.ResponseRecorder) string {
 		t.Fatalf("no install command in the page:\n%.3000s", rec.Body)
 	}
 	return m[1]
+}
+
+// TestRepairActiveTextDate (spec 5.11, T3b): the end of a re-pairing
+// token reads as the time alone when it is today and with its date
+// (dd-mm-yyyy HH:MM) on another day, as the quarantine line does.
+func TestRepairActiveTextDate(t *testing.T) {
+	now := time.Date(2026, 12, 7, 22, 0, 0, 0, time.Local)
+	for _, tc := range []struct {
+		expires time.Time
+		shown   string
+	}{
+		{time.Date(2026, 12, 7, 23, 30, 0, 0, time.Local), "23:30"},
+		{time.Date(2026, 12, 8, 0, 30, 0, 0, time.Local), "08-12-2026 00:30"},
+		{time.Date(2027, 12, 7, 23, 30, 0, 0, time.Local), "07-12-2027 23:30"},
+	} {
+		if got, want := web.RepairActiveText(tc.expires, now), fmt.Sprintf(wantT3b, tc.shown); got != want {
+			t.Errorf("RepairActiveText(%v) = %q, want %q", tc.expires, got, want)
+		}
+	}
+}
+
+// shownEnd is how T3b words a token's end read at now: the time alone
+// that day, with the date on another day (a 15-minute token asked for
+// near midnight).
+func shownEnd(at, now time.Time) string {
+	at, now = at.Local(), now.Local()
+	if at.YearDay() != now.YearDay() || at.Year() != now.Year() {
+		return at.Format("02-01-2006 15:04")
+	}
+	return at.Format("15:04")
 }

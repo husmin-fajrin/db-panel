@@ -433,12 +433,7 @@ func quarantineAttemptText(prom store.Promotion, now time.Time) string {
 	if !ok || rec.State != orchestrator.QuarantineStatePending || rec.TriedAt == nil {
 		return ""
 	}
-	at, today := rec.TriedAt.Local(), now.Local()
-	shown := at.Format("15:04")
-	if at.YearDay() != today.YearDay() || at.Year() != today.Year() {
-		shown = at.Format("02-01-2006 15:04")
-	}
-	text := fmt.Sprintf(msgQuarantineTried, shown)
+	text := fmt.Sprintf(msgQuarantineTried, clockOrDate(*rec.TriedAt, now))
 	if words := monitor.AgentText(orchestrator.QuarantineRefusal(rec), maxAgentWords); words != "" {
 		text += fmt.Sprintf(msgQuarantineRefused, words)
 	}

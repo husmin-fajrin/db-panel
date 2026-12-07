@@ -48,6 +48,9 @@ var auditDetailFields = []auditDetailField{
 	{"accept_unreachable", "terima replika tak terjangkau", sumFlag},
 	{"accept_branched", "terima replika bercabang", sumFlag},
 	{"action", "aksi", sumAction},
+	// P35 (not in the spec): a light action's token issued through the
+	// password window.
+	{"window", "lewat jendela kata sandi", sumFlag},
 	{"name", "nama", sumText},
 	{"unquarantined", "lepas karantina", sumFlag},
 	{"repair", "pasang ulang", sumFlag},
@@ -56,6 +59,15 @@ var auditDetailFields = []auditDetailField{
 	{"hostname", "nama host", sumText},
 	{"source_host", "host sumber", sumText},
 	{"source_port", "port sumber", sumText},
+	// P78 (not in the spec): the labels of the detail keys below that had
+	// none (TestAuditLabelsComplete lists every key the code writes).
+	{"old_source_host", "host sumber lama", sumText},
+	{"old_source_port", "port sumber lama", sumText},
+	{"address", "alamat agent", sumText},
+	{"replaced", "mengganti agent lama", sumFlag},
+	{"agent_version", "versi agent", sumText},
+	{"arch", "arsitektur", sumText},
+	{"cert_serial", "nomor sertifikat agent", sumText},
 	{"master_server_id", "master", sumServer},
 	{"old_master_server_id", "master lama", sumServer},
 	{"topology_id", "topologi", sumID},
@@ -64,6 +76,20 @@ var auditDetailFields = []auditDetailField{
 	{"rebuild_old_master", "bangun ulang master lama", sumFlag},
 	{"drop_data", "hapus data", sumFlag},
 	{"wipe_list", "kosongkan", sumList},
+	{"wipe_only", "hanya kosongkan", sumList},
+	{"backup_ack", "cadangan sudah dipastikan", sumText},
+	{"old_master_dead", "master lama dipastikan mati", sumText},
+	{"master_last_report", "laporan terakhir master", sumTime},
+	{"master_report_received", "laporan master diterima", sumTime},
+	{"skipped_red", "baris merah dilewati", sumList},
+	{"continuation", "lanjutan promote", sumFlag},
+	{"local_approval", "persetujuan di server", sumText},
+	{"local_approval_age_sec", "umur persetujuan (detik)", sumText},
+	{auditBackupDir, "folder cadangan", sumText},
+	{auditOldBackupDir, "folder cadangan lama", sumText},
+	{"max_age_hours", "batas umur cadangan", sumHours},
+	{"old_max_age_hours", "batas umur cadangan lama", sumHours},
+	{"marked", "ditandai", sumText},
 	{"hours", "lama", sumHours},
 	{"until", "sampai", sumTime},
 	{"changed", "diubah", sumList},
@@ -73,6 +99,8 @@ var auditDetailFields = []auditDetailField{
 	{"names", "nama sertifikat", sumList},
 	{"extra_names", "nama tambahan", sumText},
 	{auditSalvageFile, "berkas", sumText},
+	{"size", "ukuran (byte)", sumText},
+	{"sent", "terkirim (byte)", sumText},
 	{"warning", "dengan peringatan", sumFlag},
 	{"reason", "alasan", sumText},
 	{"job_id", "pekerjaan", sumJob},
@@ -99,6 +127,11 @@ var confirmActionLabels = map[string]string{
 	ActCertUpload:         "Pasang sertifikat keamanan panel sendiri",
 	ActCertRevert:         "Kembali ke sertifikat panel",
 	ActCertNames:          "Ubah nama sertifikat panel",
+	// The light actions, as their buttons say (spec 5.1).
+	ActRepairToken:  "Pasang ulang agent",
+	ActConnectMySQL: "Hubungkan MySQL",
+	ActStopReplica:  "Stop replika",
+	ActTelegram:     "Simpan pengaturan",
 }
 
 // auditDetailSummary words an audit entry's detail_json for people (design
@@ -218,12 +251,30 @@ func summaryValue(v any, how int, names map[int64]string) string {
 			return "darurat"
 		}
 	case sumAction:
-		if l, ok := confirmActionLabels[s]; ok {
-			return l
-		}
-		return auditActionLabel(s)
+		return confirmActionText(s)
 	}
 	return cutRunes(s, auditSummaryRunes)
+}
+
+// confirmActionText words a confirmation's action: its label, and for an
+// action issued for one job or one salvage file (job_retry:<id>,
+// salvage_download:<name>) the label with the job's first 8 characters or
+// the file's name.
+func confirmActionText(s string) string {
+	label := func(a string) string {
+		if l, ok := confirmActionLabels[a]; ok {
+			return l
+		}
+		return auditActionLabel(a)
+	}
+	base, rest, ok := strings.Cut(s, ":")
+	switch {
+	case ok && slices.Contains(jobActions, base):
+		return label(base) + " " + cutRunes(rest, 8)
+	case ok && slices.Contains(fileActions, base):
+		return label(base) + " " + cutRunes(rest, auditSummaryRunes)
+	}
+	return cutRunes(label(s), auditSummaryRunes)
 }
 
 // changesSummary words settings_update's changes: each key, in order,

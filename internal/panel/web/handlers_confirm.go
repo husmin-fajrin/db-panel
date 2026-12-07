@@ -64,6 +64,12 @@ const (
 	ActTelegram      = "telegram_settings" // settings, target id 0
 )
 
+// P34 (not in the spec): the light dialog's heading while the password
+// window is open (no password field); the heavy one keeps "Konfirmasi
+// dengan kata sandi". The dialog (app.js, confirmModal's heading) sets it;
+// TestLightDialogHeadingP34 checks that app.js says this text.
+const textConfirmHeadingWindow = "Konfirmasi tindakan"
+
 // lightActions are the actions whose token may come through the window.
 var lightActions = []string{ActRepairToken, ActMasterSource, ActPrepareMaster, ActConnectMySQL, ActStopReplica,
 	ActTelegram}
@@ -299,9 +305,20 @@ func (a *app) requireConfirmToken(w http.ResponseWriter, r *http.Request, token,
 }
 
 // consumeConfirm consumes token for the session user, action and target;
-// allowWindow says whether a token issued through the window will do.
+// allowWindow says whether a token issued through the window will do. A
+// refusal is shown by confirmRefused.
 func (a *app) consumeConfirm(w http.ResponseWriter, r *http.Request, token, action, targetKind string, targetID int64,
 	allowWindow bool) bool {
+	return a.consumeConfirmOr(w, r, token, action, targetKind, targetID, allowWindow, func() {
+		a.confirmRefused(w, r, action, targetKind, targetID)
+	})
+}
+
+// consumeConfirmOr is consumeConfirm whose refusal (audited and logged
+// here) is shown by refused, which answers 403 with msgConfirmInvalid:
+// the settings save shows the form as it was sent.
+func (a *app) consumeConfirmOr(w http.ResponseWriter, r *http.Request, token, action, targetKind string, targetID int64,
+	allowWindow bool, refused func()) bool {
 	err := store.ErrConfirmInvalid
 	if token != "" {
 		err = a.Store.ConsumeConfirmation(confirmHash(token), auth.UsernameFrom(r.Context()), action, targetKind,
@@ -318,7 +335,7 @@ func (a *app) consumeConfirm(w http.ResponseWriter, r *http.Request, token, acti
 		"by", auth.UsernameFrom(r.Context()))
 	a.audit(r, "confirm_rejected", targetKind, targetID,
 		map[string]any{"action": action, "target_kind": targetKind, "target_id": targetID}, outcomeConfirmRejected)
-	a.confirmRefused(w, r, action, targetKind, targetID)
+	refused()
 	return false
 }
 

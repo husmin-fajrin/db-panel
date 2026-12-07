@@ -43,9 +43,21 @@ const (
 // token; tests replace it to pair the server at that moment.
 var beforeCreatePairToken = func(serverID int64) {}
 
-// repairActiveText is T3b for a re-pairing token that ends at expires.
-func repairActiveText(expires time.Time) string {
-	return fmt.Sprintf(msgRepairActive, expires.Local().Format("15:04"))
+// repairActiveText is T3b for a re-pairing token that ends at expires,
+// read at now.
+func repairActiveText(expires, now time.Time) string {
+	return fmt.Sprintf(msgRepairActive, clockOrDate(expires, now))
+}
+
+// clockOrDate words at in local time: the hour and minute (15:04) when it
+// falls on now's day, with the date before them (02-01-2006 15:04) on
+// another day.
+func clockOrDate(at, now time.Time) string {
+	at, now = at.Local(), now.Local()
+	if at.YearDay() != now.YearDay() || at.Year() != now.Year() {
+		return at.Format("02-01-2006 15:04")
+	}
+	return at.Format("15:04")
 }
 
 // isLocal reports whether srv is the panel host's own server.
@@ -627,7 +639,7 @@ func (a *app) listServers(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if found {
-				row.RepairActive = repairActiveText(tok.ExpiresAt)
+				row.RepairActive = repairActiveText(tok.ExpiresAt, a.Now())
 			}
 		}
 		p.Rows = append(p.Rows, row)
@@ -884,7 +896,7 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 		p.TokenExpires = v.Repair.ExpiresAt
 	case srv.Paired:
 		// Any other page of a paired server never rebuilds the command.
-		p.RepairActive = repairActiveText(tok.ExpiresAt)
+		p.RepairActive = repairActiveText(tok.ExpiresAt, a.Now())
 	case tok.Token == "":
 		p.TokenHidden = true
 		p.TokenExpires = tok.ExpiresAt

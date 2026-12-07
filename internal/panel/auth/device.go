@@ -40,9 +40,23 @@ func NewDevice(key []byte, username string, now time.Time) (value string, d Devi
 	raw := make([]byte, deviceIDBytes)
 	rand.Read(raw) // never fails (crypto/rand)
 	d = Device{Username: username, ID: hex.EncodeToString(raw), Issued: time.Unix(now.Unix(), 0)}
-	body := strings.Join([]string{deviceVersion, base64.RawURLEncoding.EncodeToString([]byte(username)), d.ID,
+	return signDevice(key, d), d
+}
+
+// RenewDevice issues the device cookie value of d again, issued now: the
+// same username and ID. The caller passes only a device ParseDevice
+// accepted and the login it came with proved, so an expired or forged
+// cookie is never renewed.
+func RenewDevice(key []byte, d Device, now time.Time) (value string, renewed Device) {
+	renewed = Device{Username: d.Username, ID: d.ID, Issued: time.Unix(now.Unix(), 0)}
+	return signDevice(key, renewed), renewed
+}
+
+// signDevice is d's cookie value, signed with key.
+func signDevice(key []byte, d Device) string {
+	body := strings.Join([]string{deviceVersion, base64.RawURLEncoding.EncodeToString([]byte(d.Username)), d.ID,
 		strconv.FormatInt(d.Issued.Unix(), 10)}, ".")
-	return body + "." + base64.RawURLEncoding.EncodeToString(deviceMAC(key, body)), d
+	return body + "." + base64.RawURLEncoding.EncodeToString(deviceMAC(key, body))
 }
 
 // ParseDevice checks a device cookie value: its form, its signature under
