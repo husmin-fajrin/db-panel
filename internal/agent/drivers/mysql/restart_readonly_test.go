@@ -192,8 +192,16 @@ func (c measuredCase) String() string {
 	return s
 }
 
-// measuredCases: every stored pair (each order when both are stored)
-// over each option-file pair a server can carry.
+// measuredCases: every stored pair over each option-file pair a server
+// can carry, one mysqld restart each. Stored OFF/ON is measured in both
+// orders: it starts ON/ON with read_only stored first and OFF/OFF with
+// super_read_only stored first. The other pairs with both flags stored
+// (ON/ON, ON/OFF, OFF/OFF) are measured with read_only stored first only:
+// when both orders were measured on 8.0.46, each of these started with
+// the same flags in either order over every option file, and the order
+// cannot change them (only read_only=OFF
+// turns super_read_only off, and only super_read_only=ON turns read_only
+// on, so the order matters only for OFF/ON).
 func measuredCases() []measuredCase {
 	vals := []string{"", "ON", "OFF"}
 	ofs := []mysql.FlagValues{{}, {ReadOnly: "ON", SuperReadOnly: "ON"}, {ReadOnly: "ON"}, {SuperReadOnly: "ON"},
@@ -204,7 +212,7 @@ func measuredCases() []measuredCase {
 			for _, sro := range vals {
 				p := mysql.FlagValues{ReadOnly: ro, SuperReadOnly: sro}
 				cs = append(cs, measuredCase{persisted: p, of: of})
-				if ro != "" && sro != "" {
+				if ro == "OFF" && sro == "ON" {
 					cs = append(cs, measuredCase{persisted: p, of: of, srFirst: true})
 				}
 			}
