@@ -79,8 +79,12 @@ func DiscoverLayout(ctx context.Context, sys probe.System) (Layout, error) {
 	l := Layout{MysqldPath: mysqld}
 
 	// mysqld may exit non-zero (e.g. a warning about running as root) after
-	// printing the full help, so use whatever it wrote.
-	out, err := sys.Output(ctx, mysqld, "--verbose", "--help")
+	// printing the full help, so use whatever it wrote. It runs in the
+	// clean environment: with a MYSQL_HOME of the agent's, mysqld lists
+	// $MYSQL_HOME/my.cnf among the option files, and mysqld at start never
+	// gets the agent's MYSQL_HOME (the systemd unit's own environment, an
+	// init script's su -, mysqld_safe's --defaults-file; spec 5.6, R-201).
+	out, err := sys.OutputClean(ctx, mysqld, "--verbose", "--help")
 	if len(out) == 0 {
 		if err == nil {
 			err = errors.New("no output")

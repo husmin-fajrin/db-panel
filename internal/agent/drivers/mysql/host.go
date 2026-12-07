@@ -26,8 +26,11 @@ type Host interface {
 	// ValidateConfig runs mysqld --validate-config on ConfigFile.
 	ValidateConfig(ctx context.Context) error
 	DiskFree(path string) (free, total uint64, err error)
+	// Exec runs a program in the clean environment probe.CleanEnv(os.Environ()):
+	// no MYSQL_* or LIBMYSQL_* variable of the agent's reaches it (spec 5.6, R-201).
 	Exec(ctx context.Context, stdin io.Reader, stdout io.Writer, name string, args ...string) error
-	// ExecEnv is Exec with env (KEY=VALUE) replacing those variables of the agent's environment.
+	// ExecEnv is Exec with env (KEY=VALUE) set over the clean environment (env wins,
+	// a MYSQL_* key in it included).
 	// A host that wraps another and overrides Exec must route ExecEnv too, or --print-defaults bypasses it.
 	ExecEnv(ctx context.Context, env []string, stdin io.Reader, stdout io.Writer, name string, args ...string) error
 	// ExecEnvAs is ExecEnv run with the user id, group id and supplementary

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -974,5 +975,61 @@ func TestLiftedGivesUpWaitingForStatement(t *testing.T) {
 	}
 	if r.flags() != "1 1" || !r.lockFree() {
 		t.Errorf("flags %s, lock free %v", r.flags(), r.lockFree())
+	}
+}
+
+// TestDumpCommandClean: the dump client runs in the clean environment on
+// both login paths: no MYSQL_* or LIBMYSQL_* of the caller's, the login
+// file /dev/null, everything else kept.
+func TestDumpCommandClean(t *testing.T) {
+	for _, kv := range [][2]string{
+		{"MYSQL_PWD", "rahasia"}, {"MYSQL_HOST", "10.0.0.9"}, {"LIBMYSQL_PLUGIN_DIR", "/tmp/plugins"},
+		{"LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN", "1"}, {"MYSQL_TEST_LOGIN_FILE", "/root/.mylogin.cnf"}, {"DBPANEL_KEEP", "ya"},
+	} {
+		t.Setenv(kv[0], kv[1])
+	}
+	for _, pw := range []string{"", "sandi"} {
+		s := &rootSession{User: "root", socket: "/run/mysqld/mysqld.sock", password: pw}
+		cmd, err := s.dumpCommand(context.Background(), "/usr/bin/mysqldump", "--all-databases")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range cmd.ExtraFiles {
+			f.Close()
+		}
+		for _, e := range cmd.Env {
+			k, _, _ := strings.Cut(e, "=")
+			if (strings.HasPrefix(k, "MYSQL_") || strings.HasPrefix(k, "LIBMYSQL_")) && e != "MYSQL_TEST_LOGIN_FILE=/dev/null" {
+				t.Errorf("password %q: %s reaches the client", pw, e)
+			}
+		}
+		if !slices.Contains(cmd.Env, "MYSQL_TEST_LOGIN_FILE=/dev/null") || !slices.Contains(cmd.Env, "DBPANEL_KEEP=ya") {
+			t.Errorf("password %q: MYSQL_TEST_LOGIN_FILE=/dev/null or DBPANEL_KEEP=ya missing", pw)
+		}
+	}
+}
+
+// TestRunLiftedPanicRestoresBothFlags: do panics in the window, after
+// turning both flags off; runLifted puts read-only back (both flags ON),
+// releases the lift lock, and the panic goes on with its own value.
+func TestRunLiftedPanicRestoresBothFlags(t *testing.T) {
+	r := newDropRig(t)
+	s := r.session()
+	boom := errors.New("boom in do")
+	var got any
+	func() {
+		defer func() { got = recover() }()
+		runLifted(context.Background(), s, r.dir, r.lock, noRecheck, func(ctx context.Context, c *sql.Conn) error {
+			if _, err := c.ExecContext(ctx, "SET GLOBAL read_only = OFF"); err != nil {
+				return err
+			}
+			panic(boom)
+		})
+	}()
+	if got != boom {
+		t.Fatalf("recovered %v, want the panic of do (%v)", got, boom)
+	}
+	if f := r.flags(); f != "1 1" || !r.lockFree() {
+		t.Errorf("after the panic: flags %s, lock free %v; want 1 1 and free", f, r.lockFree())
 	}
 }

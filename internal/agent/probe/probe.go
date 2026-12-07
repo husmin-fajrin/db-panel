@@ -186,7 +186,9 @@ func probeMySQL(ctx context.Context, sys System) proto.MySQLInfo {
 		break
 	}
 
-	if out, err := sys.Output(ctx, mysqld, "--verbose", "--help"); err == nil {
+	// Clean: a MYSQL_HOME of the agent's would add an option file mysqld
+	// does not read at start.
+	if out, err := sys.OutputClean(ctx, mysqld, "--verbose", "--help"); err == nil {
 		port, dir := parseMysqldHelp(out)
 		if port > 0 {
 			info.Port = port

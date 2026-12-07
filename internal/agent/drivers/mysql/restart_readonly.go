@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -119,28 +121,60 @@ func readPersistedFlags(ctx context.Context, db *sql.DB) (flagValues, error) {
 	return p, rows.Err()
 }
 
-// optionFlagsTTL is how long a reading of the option files serves the
-// health reports.
-const optionFlagsTTL = 60 * time.Second
+// printDefaultsTTL is how long a reading of the option files serves the
+// health reports (M-9: its two mysqld runs were made every minute).
+// dbpanel's own writes to the managed config end it at once
+// (managedConfigStamp); an option file edited by hand is seen within it.
+const printDefaultsTTL = 10 * time.Minute // M-9: was read twice a minute
 
 // optionFlagsCache keeps the last reading of the option files' flags.
 type optionFlagsCache struct {
 	mu    sync.Mutex
 	host  Host
 	at    time.Time
+	stamp configStamp
 	flags []flagValues
+}
+
+// configStamp tells one state of a file from another: its identity,
+// size and modification time; zero when it cannot be read.
+type configStamp struct {
+	dev, ino uint64
+	size     int64
+	mtime    int64
+}
+
+// managedConfigStamp is the stamp of the managed config of l (the file
+// writeValidConfigLocked writes, from the agent or from a CLI command).
+// writeFileAtomic replaces the file, so every write gives a new inode.
+func managedConfigStamp(l Layout) configStamp {
+	path, _, err := managedConfigPath(l)
+	if err != nil {
+		return configStamp{}
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return configStamp{}
+	}
+	st := configStamp{size: fi.Size(), mtime: fi.ModTime().UnixNano()}
+	if sys, ok := fi.Sys().(*syscall.Stat_t); ok {
+		st.dev, st.ino = uint64(sys.Dev), sys.Ino
+	}
+	return st
 }
 
 // optionFileFlags are the flags the option files of h set, one entry per
 // --print-defaults run of readEffectiveOptions (root's, then the service
-// account's), read at most once per optionFlagsTTL. When they cannot be
-// read, the managed block's lines stand in for them (the one option file
-// dbpanel writes read_only into).
+// account's), read at most once per printDefaultsTTL, and again as soon
+// as the managed config changed. When they cannot be read, the managed
+// block's lines stand in for them (the one option file dbpanel writes
+// read_only into).
 func (d *Driver) optionFileFlags(ctx context.Context, h Host, now time.Time) []flagValues {
 	c := &d.optFlags
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.host == h && !c.at.IsZero() && !now.Before(c.at) && now.Sub(c.at) < optionFlagsTTL {
+	stamp := managedConfigStamp(h.Layout())
+	if c.host == h && !c.at.IsZero() && !now.Before(c.at) && now.Sub(c.at) < printDefaultsTTL && c.stamp == stamp {
 		return c.flags
 	}
 	var flags []flagValues
@@ -165,7 +199,7 @@ func (d *Driver) optionFileFlags(ctx context.Context, h Host, now time.Time) []f
 		}
 		flags = []flagValues{f}
 	}
-	c.host, c.at, c.flags = h, now, flags
+	c.host, c.at, c.stamp, c.flags = h, now, stamp, flags
 	return flags
 }
 

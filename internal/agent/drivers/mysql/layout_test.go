@@ -17,7 +17,8 @@ type fakeSystem struct {
 	exists  map[string]bool   // paths that exist without content
 	bins    map[string]string // LookPath name -> path
 	outputs map[string]string // "name arg ..." -> stdout
-	ran     []string          // commands passed to Output
+	ran     []string          // commands passed to Output or OutputClean
+	clean   []string          // commands passed to OutputClean
 }
 
 func (f *fakeSystem) ReadFile(path string) ([]byte, error) {
@@ -46,6 +47,11 @@ func (f *fakeSystem) Output(ctx context.Context, name string, args ...string) ([
 		return []byte(out), nil
 	}
 	return nil, errors.New("exit status 1")
+}
+
+func (f *fakeSystem) OutputClean(ctx context.Context, name string, args ...string) ([]byte, error) {
+	f.clean = append(f.clean, strings.Join(append([]string{name}, args...), " "))
+	return f.Output(ctx, name, args...)
 }
 
 func (f *fakeSystem) Hostname() (string, error)             { return "db1", nil }

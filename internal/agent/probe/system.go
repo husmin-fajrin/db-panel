@@ -15,6 +15,11 @@ type System interface {
 	// Exists reports whether path exists (for programs not on PATH).
 	Exists(path string) bool
 	Output(ctx context.Context, name string, args ...string) ([]byte, error)
+	// OutputClean is Output with the environment CleanEnv(os.Environ()):
+	// for mysqld runs whose answer must not depend on the agent's MYSQL_*
+	// variables (--verbose --help, --validate-config). Installers and the
+	// service's start keep Output (spec 5.6, R-201).
+	OutputClean(ctx context.Context, name string, args ...string) ([]byte, error)
 	Hostname() (string, error)
 	Statfs(path string) (totalBytes, freeBytes uint64, err error)
 	Arch() string
@@ -36,6 +41,12 @@ func (realSystem) Exists(path string) bool {
 
 func (realSystem) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return exec.CommandContext(ctx, name, args...).Output()
+}
+
+func (realSystem) OutputClean(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = CleanEnv(os.Environ())
+	return cmd.Output()
 }
 
 func (realSystem) Hostname() (string, error) { return os.Hostname() }

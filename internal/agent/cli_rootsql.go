@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/config"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/probe"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -145,8 +147,8 @@ type rootSession struct {
 // with --no-defaults and after --defaults-file, where a host, port or user
 // in it wins (measured), so MYSQL_TEST_LOGIN_FILE names /dev/null, which
 // reads as empty. --protocol=SOCKET makes the client fail rather than
-// connect anywhere but the socket. The environment is otherwise the
-// command's own without the client's MYSQL_* variables. The caller closes
+// connect anywhere but the socket. The environment is probe.CleanEnv of
+// the command's own (no MYSQL_* or LIBMYSQL_* variables). The caller closes
 // cmd.ExtraFiles once the program has started.
 func (s *rootSession) dumpCommand(ctx context.Context, bin string, args ...string) (*exec.Cmd, error) {
 	var login []string
@@ -171,17 +173,9 @@ func (s *rootSession) dumpCommand(ctx context.Context, bin string, args ...strin
 	}
 	cmd := exec.CommandContext(ctx, bin, append(login, args...)...)
 	cmd.ExtraFiles = extra
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "MYSQL_") {
-			cmd.Env = append(cmd.Env, kv)
-		}
-	}
-	cmd.Env = append(cmd.Env, noLoginFile)
+	cmd.Env = probe.CleanEnv(os.Environ())
 	return cmd, nil
 }
-
-// noLoginFile points the client's login file at one that reads as empty.
-const noLoginFile = "MYSQL_TEST_LOGIN_FILE=/dev/null"
 
 // optionValue quotes v for a MySQL option file: in double quotes, with a
 // backslash before a backslash or a double quote (a # inside quotes is no
@@ -384,6 +378,10 @@ const (
 //     kept the flag from going back on).
 //   - any other error: do's own (the flags are back), or the error that
 //     kept the flag from going off (do never ran).
+//
+// When do panics, steps 5 and 6 run all the same and the panic then goes
+// on with its own value; a flag that could not be put back is written to
+// s.out (textNotRelocked) and logged first.
 func runLifted(ctx context.Context, s *rootSession, dir, lockPath string, recheck, do func(ctx context.Context, c *sql.Conn) error) error {
 	// 1. The lift lock, without waiting.
 	release, err := mysql.AcquireLiftLock(lockPath)
@@ -433,21 +431,34 @@ func runLifted(ctx context.Context, s *rootSession, dir, lockPath string, rechec
 	returned, fired := make(chan struct{}), make(chan windowEnd, 1)
 	go watchWindow(s.DB, s.out, id, sigs, cancelDo, returned, fired)
 	ran := false
+	var p doPanic
 	_, err = c.ExecContext(dctx, "SET GLOBAL super_read_only = OFF")
 	if err == nil {
 		ran = true
-		err = do(dctx, c)
+		p, err = callDo(dctx, c, do)
 	}
 	liftedAfterDo()
 	close(returned)
 	end := <-fired
 	why := end.why
 
-	// 5. Always put back what step 2 read (on), whatever happened.
+	// 5. Always put back what step 2 read (on), whatever happened, a
+	// panic of do's included.
 	putBack(ctx, s, c)
 
 	// 6. The final check; locked again here when it is still not 1 1.
-	if rerr := finalCheck(ctx, s, c); rerr != nil {
+	rerr := finalCheck(ctx, s, c)
+	if p.panicked {
+		// The panic goes on unchanged; a failed put-back is said first,
+		// on the command's output and in the log, so it is not lost
+		// behind the panic's trace.
+		if rerr != nil {
+			fmt.Fprintln(s.out, rerr.Error())
+			slog.Error("read-only could not be put back after the lifted command panicked", "err", rerr, "panic", p.value)
+		}
+		panic(p.value)
+	}
+	if rerr != nil {
 		why = rerr
 	}
 	switch {
@@ -457,6 +468,26 @@ func runLifted(ctx context.Context, s *rootSession, dir, lockPath string, rechec
 		return fmt.Errorf("%w: %w", errLockWait, err)
 	}
 	return err
+}
+
+// doPanic is a panic callDo caught: panicked, and the value it had.
+type doPanic struct {
+	panicked bool
+	value    any
+}
+
+// callDo runs do and catches a panic of it, so runLifted puts read-only
+// back (steps 5 and 6) before the panic goes on.
+func callDo(ctx context.Context, c *sql.Conn, do func(ctx context.Context, c *sql.Conn) error) (p doPanic, err error) {
+	p.panicked = true
+	defer func() {
+		if p.panicked {
+			p.value = recover()
+		}
+	}()
+	err = do(ctx, c)
+	p.panicked = false
+	return p, err
 }
 
 // liftedError is a window that ended abnormally (runLifted): Why is

@@ -702,7 +702,12 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 
 // printDefaults runs mysqld with args (printDefaultsArgs) and HOME=home,
 // as cred when it is not nil, and parses what it prints: at most
-// maxPrintDefaultsOutput bytes within printDefaultsTimeout.
+// maxPrintDefaultsOutput bytes within printDefaultsTimeout. Both runs get
+// the clean environment (ExecEnvAs, probe.CleanEnv): a MYSQL_HOME of the
+// agent's would add $MYSQL_HOME/my.cnf, which mysqld at start never reads
+// (measured: the systemd unit sets its own environment, an init script
+// starts mysqld_safe through su -, and the mysqld_safe kind starts with
+// --defaults-file; spec 5.6, R-201).
 func printDefaults(ctx context.Context, h Host, cred *syscall.Credential, mysqld string, args []string, home string) (effectiveOpts, error) {
 	var o effectiveOpts
 	ctx, cancel := context.WithTimeout(ctx, printDefaultsTimeout)

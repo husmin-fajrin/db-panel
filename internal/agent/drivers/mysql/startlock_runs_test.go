@@ -166,7 +166,6 @@ func TestPrintDefaultsFIFOBounded(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sys, "my.cnf"), []byte("!include "+inst.ConfigFile+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("MYSQL_HOME", sys)
 	nobody, err := user.Lookup("nobody")
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +188,7 @@ func TestPrintDefaultsFIFOBounded(t *testing.T) {
 	}
 	l := inst.Layout()
 	l.ConfigFiles = []string{"/etc/my.cnf", "/etc/mysql/my.cnf", "~/.my.cnf"}
-	h := mysql.NewHost(l, inst.Service(), nil, probe.RealSystem(), nil)
+	h := mysqlHomeHost{mysql.NewHost(l, inst.Service(), nil, probe.RealSystem(), nil), sys}
 	start := time.Now()
 	st := mysql.StartLockStatus(ctx, h)
 	took := time.Since(start)

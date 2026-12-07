@@ -222,7 +222,7 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 
 func (h *host) ValidateConfig(ctx context.Context) error {
 	// --defaults-file must be the first option.
-	if _, err := h.sys.Output(ctx, h.l.MysqldPath, "--defaults-file="+h.l.ConfigFile, "--validate-config"); err != nil {
+	if _, err := h.sys.OutputClean(ctx, h.l.MysqldPath, "--defaults-file="+h.l.ConfigFile, "--validate-config"); err != nil {
 		return fmt.Errorf("konfigurasi MySQL tidak valid: %s", errText(err))
 	}
 	return nil
@@ -267,9 +267,7 @@ func (h *host) ExecEnvAs(ctx context.Context, cred *syscall.Credential, env []st
 		cmd.WaitDelay = serviceWaitDelay
 	}
 	cmd.Stdin, cmd.Stdout = stdin, stdout
-	if len(env) > 0 {
-		cmd.Env = replaceEnv(os.Environ(), env)
-	}
+	cmd.Env = probe.CleanEnv(os.Environ(), env...)
 	var stderr tailBuffer
 	cmd.Stderr = &stderr
 	err := cmd.Start()
@@ -283,23 +281,6 @@ func (h *host) ExecEnvAs(ctx context.Context, cred *syscall.Credential, env []st
 		return fmt.Errorf("%s gagal: %v: %s", name, err, strings.TrimSpace(string(stderr.b)))
 	}
 	return nil
-}
-
-// replaceEnv is base with every variable env sets (KEY=VALUE) taken from
-// env instead.
-func replaceEnv(base, env []string) []string {
-	set := make(map[string]bool, len(env))
-	for _, e := range env {
-		k, _, _ := strings.Cut(e, "=")
-		set[k] = true
-	}
-	out := make([]string, 0, len(base)+len(env))
-	for _, e := range base {
-		if k, _, _ := strings.Cut(e, "="); !set[k] {
-			out = append(out, e)
-		}
-	}
-	return append(out, env...)
 }
 
 // tailBuffer keeps the last stderrTail bytes written to it.

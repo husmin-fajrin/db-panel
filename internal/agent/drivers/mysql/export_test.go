@@ -365,7 +365,6 @@ var (
 	ReadManagedContent   = readManagedContent
 	MACAllows            = macAllows
 	OptionName           = optionName
-	ReplaceEnv           = replaceEnv
 )
 
 // StartLockContent is what the start lock file holds.
@@ -902,4 +901,22 @@ func EffectiveFlags(ctx context.Context, h Host) ([]FlagValues, error) {
 		flags = append(flags, o.Flags)
 	}
 	return flags, nil
+}
+
+// EffectiveInitFiles are the init_file arguments, as mysqld printed them,
+// of each --print-defaults run of readEffectiveOptions for h.
+func EffectiveInitFiles(ctx context.Context, h Host) ([][]string, error) {
+	runs, err := readEffectiveOptions(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	var out [][]string
+	for _, o := range runs {
+		var raw []string
+		for _, a := range o.InitFileArgs {
+			raw = append(raw, a.Raw)
+		}
+		out = append(out, raw)
+	}
+	return out, nil
 }

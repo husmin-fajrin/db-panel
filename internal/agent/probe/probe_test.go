@@ -23,6 +23,8 @@ type fakeSystem struct {
 	statfs   map[string]statfsResult
 	host     string
 	hostErr  error
+	plain    []string // commands passed to Output
+	clean    []string // commands passed to OutputClean
 }
 
 func (f *fakeSystem) ReadFile(path string) ([]byte, error) {
@@ -40,6 +42,16 @@ func (f *fakeSystem) LookPath(file string) (string, error) {
 }
 
 func (f *fakeSystem) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	f.plain = append(f.plain, strings.Join(append([]string{name}, args...), " "))
+	return f.output(name, args...)
+}
+
+func (f *fakeSystem) OutputClean(ctx context.Context, name string, args ...string) ([]byte, error) {
+	f.clean = append(f.clean, strings.Join(append([]string{name}, args...), " "))
+	return f.output(name, args...)
+}
+
+func (f *fakeSystem) output(name string, args ...string) ([]byte, error) {
 	key := strings.Join(append([]string{name}, args...), " ")
 	out, ok := f.outputs[key]
 	if !ok {

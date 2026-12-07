@@ -101,6 +101,11 @@ func (s *fakeSystem) Output(_ context.Context, name string, args ...string) ([]b
 	return nil, fmt.Errorf("unexpected command %q", cmd)
 }
 
+// OutputClean answers like Output (the log does not tell them apart).
+func (s *fakeSystem) OutputClean(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return s.Output(ctx, name, args...)
+}
+
 func (s *fakeSystem) Hostname() (string, error)             { return "fake", nil }
 func (s *fakeSystem) Statfs(string) (uint64, uint64, error) { return 1 << 40, 1 << 39, nil }
 func (s *fakeSystem) Arch() string                          { return "amd64" }
