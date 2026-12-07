@@ -457,7 +457,7 @@ func TestConfigureDoesNotLiftReadOnlyUnderPromoteLock(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"lock-master", configureLockedText, func() {
+		{"lock-master", p55, func() {
 			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: deadline}); err != nil {
 				t.Fatal(err)
 			}
@@ -548,6 +548,50 @@ func TestConfigureLockUnreadableTextP42(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "kunci promosi tidak bisa dibaca") || strings.Contains(err.Error(), "unlock-master") {
 			t.Errorf("%s: refusal = %q; want the unreadable lock said, and no unlock-master", role, err)
+		}
+	}
+}
+
+// p55 is P55, word for word: mysql.configure's refusal to lift read-only
+// for the clone plugin under a lock-master lock, where unlock-master opens
+// it (a server pinned master or unassigned).
+const p55 = "server ini dikunci dengan lock-master; plugin clone tidak dipasang selama itu supaya server tetap tidak bisa " +
+	"ditulis. Jalankan lagi sesudah kuncinya dibuka di server ini: sudo dbpanel agent unlock-master"
+
+// p100 is P100 (not in the spec): the same refusal on a server pinned
+// replica or quarantined, where unlock-master refuses; %s is the role.
+const p100 = "server ini dikunci dengan lock-master; plugin clone tidak dipasang selama itu supaya server tetap tidak bisa " +
+	"ditulis. Kunci ini tidak bisa dibuka dengan sudo dbpanel agent unlock-master selama server ini dipin sebagai %s; " +
+	"hubungi administrator MySQL"
+
+// TestConfigureLockedVariants (Task 25b TX10): configureMayLift's refusal
+// under a standing lock, in full, in every state that reaches it: a
+// planned promotion's lock keeps its text; a lock-master lock is P55 where
+// unlock-master opens it (master, unassigned) and P100 where it does not
+// (replica, quarantined).
+func TestConfigureLockedVariants(t *testing.T) {
+	const src = "10.0.0.1:3306"
+	for _, c := range []struct {
+		name, role, source, candidate, want string
+	}{
+		{"promote lock on a master", "master", "", "10.9.9.9:3306", configureLockedText},
+		{"lock-master on a master", "master", "", mysql.CLILockCandidate, p55},
+		{"lock-master on an unassigned server", "", "", mysql.CLILockCandidate, p55},
+		{"lock-master on a replica", "replica", src, mysql.CLILockCandidate, fmt.Sprintf(p100, "replica")},
+		{"lock-master on a quarantined server", "quarantined", src, mysql.CLILockCandidate, fmt.Sprintf(p100, "quarantined")},
+	} {
+		r := newPinRig(t, nil, pinDir(t, c.role, c.source))
+		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: c.candidate, Deadline: time.Now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		release, err := r.d.ConfigureMayLift()
+		if err == nil {
+			release()
+			t.Errorf("%s: configureMayLift allowed the lift", c.name)
+			continue
+		}
+		if err.Error() != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, err, c.want)
 		}
 	}
 }

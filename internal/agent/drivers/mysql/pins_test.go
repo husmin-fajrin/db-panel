@@ -215,8 +215,11 @@ func TestMasterRefusesDestructiveCommands(t *testing.T) {
 	dir := pinDir(t, "master", "")
 	r := newPinRig(t, nil, dir)
 	for _, c := range masterRefused {
-		wantRefused(t, c.cmd, r.dispatch(c.cmd, c.params),
-			"server ini dipin sebagai master", "perintah "+c.cmd+" ditolak", "Jangan ubah peran server ini")
+		resp := r.dispatch(c.cmd, c.params)
+		wantRefused(t, c.cmd, resp)
+		if want := masterRefusalWant(c.cmd, c.params); resp.Error != nil && resp.Error.Message != want {
+			t.Errorf("%s on a master = %q, want %q", c.cmd, resp.Error.Message, want)
+		}
 	}
 	for _, c := range append(replicaRefused, pinCase{"mysql.configure", proto.ConfigureParams{Role: "master"}},
 		pinCase{"mysql.stopReplica", nil},
@@ -1337,6 +1340,23 @@ func TestUnsourcedQuarantineRefusesLeftoverAndSalvage(t *testing.T) {
 // spec), with the command's name.
 const textA1 = "server ini dipin sebagai master; perintah %s ditolak karena bisa membuang atau menimpa data master. Jangan ubah peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini."
 
+// masterRefusalWant is the whole refusal of cmd with params on a master
+// (TestMasterRefusalVariants): A1, P56 or P101.
+func masterRefusalWant(cmd string, params any) string {
+	switch cmd {
+	case "mysql.dropDatabases", "mysql.dumpFrom", "mysql.cloneFrom", "mysql.configureReplication", "mysql.startReplica",
+		"mysql.startUntil":
+		return fmt.Sprintf(textA1, cmd)
+	case "mysql.dropUser", "mysql.createDumpUser", "mysql.createReplUser":
+		return fmt.Sprintf(p101, cmd)
+	case "mysql.configure":
+		return fmt.Sprintf(p56, "mysql.configure{"+params.(proto.ConfigureParams).Role+"}")
+	case "mysql.setReadOnly":
+		return fmt.Sprintf(p56, "mysql.setReadOnly{on}")
+	}
+	return fmt.Sprintf(p56, cmd)
+}
+
 // TestRoleRefusalOnMasterIsA1 (R-187): a master refuses with A1, which
 // names the command and no longer reads like a hint to run set-role; a
 // replica and a quarantined server keep their refusal.
@@ -1348,16 +1368,16 @@ func TestRoleRefusalOnMasterIsA1(t *testing.T) {
 		if resp.Error == nil {
 			continue
 		}
-		if want := fmt.Sprintf(textA1, c.cmd); resp.Error.Message != want {
-			t.Errorf("%s on a master = %q, want A1 %q", c.cmd, resp.Error.Message, want)
+		if want := masterRefusalWant(c.cmd, c.params); resp.Error.Message != want {
+			t.Errorf("%s on a master = %q, want %q", c.cmd, resp.Error.Message, want)
 		}
 		if strings.Contains(resp.Error.Message, "set-role") {
 			t.Errorf("%s on a master names set-role: %q", c.cmd, resp.Error.Message)
 		}
 	}
 	if resp := newPinRig(t, nil, pinDir(t, "master", "10.0.0.1:3306")).dispatch("mysql.releaseRole", nil); resp.Error == nil ||
-		resp.Error.Message != fmt.Sprintf(textA1, "mysql.releaseRole") {
-		t.Errorf("releaseRole on a master = %+v, want A1", resp)
+		resp.Error.Message != fmt.Sprintf(p56, "mysql.releaseRole") {
+		t.Errorf("releaseRole on a master = %+v, want P56", resp)
 	}
 
 	const old = "server ini dipin sebagai %s; perintah %s ditolak. Untuk mengubah peran jalankan di server ini: sudo dbpanel agent set-role <peran>"
@@ -1374,5 +1394,74 @@ func TestRoleRefusalOnMasterIsA1(t *testing.T) {
 		if want := fmt.Sprintf(old, s.role, c.cmd); resp.Error != nil && resp.Error.Message != want {
 			t.Errorf("%s on a %s = %q, want %q", c.cmd, s.role, resp.Error.Message, want)
 		}
+	}
+}
+
+// p56 is P56 (not in the spec): the refusal on a server pinned master of a
+// command that neither drops nor overwrites the master's data; %s is the
+// command.
+const p56 = "server ini dipin sebagai master; perintah %s ditolak karena hanya untuk server yang bukan master. Jangan ubah " +
+	"peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini."
+
+// p101 is P101 (not in the spec): the refusal on a server pinned master of
+// an account command for an account the agent does not make or drop
+// there; %s is the command.
+const p101 = "server ini dipin sebagai master; perintah %s ditolak untuk akun ini: di master agent hanya membuat akun " +
+	"replikasi dbpanel_repl@'%%' dan akun dump per pekerjaan dari satu alamat IP, dan hanya menghapus akun dump per " +
+	"pekerjaan. Jangan ubah peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini."
+
+// TestMasterRefusalVariants (Task 25b TX11): every command the role pin
+// refuses on a master, one case each, with its whole text: A1 for a
+// command that can drop or overwrite the master's data, P101 for an
+// account the agent does not make or drop on a master, P56 for every
+// other (named with its parameter where only that direction is refused).
+func TestMasterRefusalVariants(t *testing.T) {
+	dir := pinDir(t, "master", "")
+	p := mustPins(t, dir)
+	for _, c := range []struct {
+		cmd    string
+		params any
+		want   string
+	}{
+		{"mysql.dropDatabases", proto.DropDatabasesParams{Databases: []string{"toko"}}, fmt.Sprintf(textA1, "mysql.dropDatabases")},
+		{"mysql.dumpFrom", validSnapshot, fmt.Sprintf(textA1, "mysql.dumpFrom")},
+		{"mysql.cloneFrom", validSnapshot, fmt.Sprintf(textA1, "mysql.cloneFrom")},
+		{"mysql.configureReplication", validSource, fmt.Sprintf(textA1, "mysql.configureReplication")},
+		{"mysql.startReplica", nil, fmt.Sprintf(textA1, "mysql.startReplica")},
+		{"mysql.startUntil", proto.StartUntilParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5", TimeoutSec: 10},
+			fmt.Sprintf(textA1, "mysql.startUntil")},
+		{"mysql.setReplicationFilter", proto.ReplicationFilterParams{Databases: []string{"toko"}}, fmt.Sprintf(p56, "mysql.setReplicationFilter")},
+		{"mysql.resetReplica", nil, fmt.Sprintf(p56, "mysql.resetReplica")},
+		{"mysql.releaseRole", nil, fmt.Sprintf(p56, "mysql.releaseRole")},
+		{"mysql.promote", nil, fmt.Sprintf(p56, "mysql.promote")},
+		{"mysql.repoint", nil, fmt.Sprintf(p56, "mysql.repoint")},
+		{"mysql.leftover", nil, fmt.Sprintf(p56, "mysql.leftover")},
+		{"mysql.salvage", nil, fmt.Sprintf(p56, "mysql.salvage")},
+		{"mysql.salvageList", nil, fmt.Sprintf(p56, "mysql.salvageList")},
+		{"mysql.salvageRead", nil, fmt.Sprintf(p56, "mysql.salvageRead")},
+		{"mysql.salvageDelete", nil, fmt.Sprintf(p56, "mysql.salvageDelete")},
+		{"mysql.configure", proto.ConfigureParams{Role: "replica"}, fmt.Sprintf(p56, "mysql.configure{replica}")},
+		{"mysql.setReadOnly", proto.ReadOnlyParams{On: true}, fmt.Sprintf(p56, "mysql.setReadOnly{on}")},
+		{"mysql.dropUser", proto.DropUserParams{User: "dbpanel_repl", FromHost: "%"}, fmt.Sprintf(p101, "mysql.dropUser")},
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "%", Password: "rahasia"},
+			fmt.Sprintf(p101, "mysql.createDumpUser")},
+		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "10.0.0.5", Password: "rahasia"},
+			fmt.Sprintf(p101, "mysql.createReplUser")},
+	} {
+		err := p.Allow(c.cmd, c.params)
+		if err == nil || err.Error() != c.want {
+			t.Errorf("%s on a master:\n got %v\nwant %q", c.cmd, err, c.want)
+		}
+		if !errors.Is(err, mysql.ErrRolePinned) {
+			t.Errorf("%s on a master: %v is not ErrRolePinned", c.cmd, err)
+		}
+	}
+	// The other two ways to the refusal: releaseRole's own check, and a
+	// configure as replica racing a master pin.
+	if err := p.Release(); err == nil || err.Error() != fmt.Sprintf(p56, "mysql.releaseRole") {
+		t.Errorf("Release on a master = %v, want P56", err)
+	}
+	if err := p.ClaimRole("replica"); err == nil || err.Error() != fmt.Sprintf(p56, "mysql.configure{replica}") {
+		t.Errorf("ClaimRole(replica) on a master = %v, want P56", err)
 	}
 }

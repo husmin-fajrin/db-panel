@@ -2224,3 +2224,72 @@ func TestAddrsPerNameCapped(t *testing.T) {
 		t.Errorf("addresses of 10.2.0.1 = %v", got["10.2.0.1"])
 	}
 }
+
+// p58 is P58: mysql.lockForPromote's refusal when the promote lock file
+// cannot be read, whether or not MySQL is locked already; %v is the cause.
+const p58 = "kunci promosi tidak bisa dibaca, jadi kunci baru tidak dipasang: %v"
+
+// TestLockForPromoteUnreadableP58 (Task 25b TX13): on a pinned master whose
+// promote lock file cannot be read, mysql.lockForPromote refuses with P58
+// in full before it opens MySQL (the host here has none) and writes
+// nothing: the file stays as it was.
+func TestLockForPromoteUnreadableP58(t *testing.T) {
+	dir := pinDir(t, "master", "")
+	const broken = "{bukan json"
+	if err := os.WriteFile(filepath.Join(dir, mysql.LockFile), []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := &openFailHost{} // MySQL never answers: the refusal comes first
+	h.fails.Store(1 << 20)
+	r := newPinRig(t, h, dir)
+	_, _, cause := r.d.Pins().ReadLock()
+	if cause == nil {
+		t.Fatal("ReadLock read the broken lock file")
+	}
+	resp := r.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{Candidate: guardCandidate, TimeoutSec: 600})
+	wantRefusalText(t, "lockForPromote with an unreadable lock file", resp, fmt.Sprintf(p58, cause))
+	if got := pinFile(t, dir, mysql.LockFile); got != broken {
+		t.Errorf("lock file after the refusal = %q, want it untouched", got)
+	}
+}
+
+// keptAppsLockedP102 is the guard's reason for keeping the lock when the
+// candidate reads locked for applications only (Task 25b TX15): the
+// candidate's text, then P102 (not in the spec), which names the
+// conditions under which the master opens itself instead of a time.
+const keptAppsLockedP102 = "kandidat " + guardCandidateKey + " (dibaca di " + guardCandidateKey + ") terkunci untuk aplikasi saja " +
+	"(read_only=ON, super_read_only=OFF): aplikasi biasa tidak bisa menulis ke sana, tetapi akun dengan hak SUPER atau " +
+	"CONNECTION_ADMIN bisa, jadi belum pasti masih replika; kunci penuh kandidat itu dulu dengan tombol \"Kunci kembali\" di " +
+	"halaman replikanya (bila kandidat itu sedang memuat data, tunggu sampai selesai); sesudah itu master ini membuka " +
+	"kuncinya sendiri bila kandidat itu terbaca terkunci penuh pada dua pemeriksaan berturut-turut, gtid_executed-nya " +
+	"memuat GTID dan tidak memuat transaksi yang tidak ada di master ini, setiap replika yang terbaca saat kunci dipasang " +
+	"terbaca lagi dan terkunci penuh, dan agent master ini tidak dimulai ulang sejak kunci dipasang. Bila halaman " +
+	"Pekerjaan menampilkan promote ke kandidat itu yang masih menunggu jawaban, ikuti petunjuk pada pekerjaan itu dulu"
+
+// TestGuardKeptAppsLockedAfterDeadline (Task 25b TX15): the guard reads
+// the candidate only at or past the lock's deadline, so its reason for a
+// candidate read read_only ON, super_read_only OFF appears only then; it
+// is the whole text above. Once the candidate is locked fully, the master
+// opens at the second read in a row that finds it so.
+func TestGuardKeptAppsLockedAfterDeadline(t *testing.T) {
+	r := newLockRig(t, guardCandidateKey)
+	r.peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
+	r.tick(-30 * time.Second)
+	if n := r.peer.count(); n != 0 {
+		t.Errorf("candidate read %d times before the deadline, want 0", n)
+	}
+	r.wantEvents()
+	r.tick(0)
+	r.wantLocked("apps-locked candidate at the deadline")
+	r.wantEvents(proto.EventLockExpired)
+	if m := r.ev.payload(t, 0); m["action"] != "kept" || m["reason"] != keptAppsLockedP102 {
+		t.Errorf("kept event = %v\nwant reason %q", m, keptAppsLockedP102)
+	}
+	r.peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
+	r.tick(time.Minute)
+	r.wantLocked("first read locked fully")
+	r.tick(2 * time.Minute)
+	if sro, ro := readOnly(t, r.db); sro || ro {
+		t.Errorf("after the second read locked fully: super_read_only=%v read_only=%v, want both OFF", sro, ro)
+	}
+}

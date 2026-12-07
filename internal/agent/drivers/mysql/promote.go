@@ -440,7 +440,7 @@ func (d *Driver) lockedVerdict(j *jobs.Job, db *sql.DB, p proto.PromoteParams, a
 		case own == "":
 			return false, nil, &commands.ParamError{Msg: textPromoteAppsLocked}
 		}
-		return false, nil, &commands.ParamError{Msg: divergedText(key, own, "", !NoWrites(st.ReadOnly, st.SuperReadOnly), done)}
+		return false, nil, &commands.ParamError{Msg: divergedText(ownWritesHead(key, own, !NoWrites(st.ReadOnly, st.SuperReadOnly)), done)}
 	}
 	st := readPeer(ctx, p.OldSource, peerTimeout)
 	if !st.Reachable {
@@ -457,7 +457,7 @@ func (d *Driver) lockedVerdict(j *jobs.Job, db *sql.DB, p proto.PromoteParams, a
 	case !locked && own == "":
 		return false, nil, verifyOldRefusal(key, st)
 	case !locked:
-		return false, nil, &commands.ParamError{Msg: divergedText(key, own, "", true, done)}
+		return false, nil, &commands.ParamError{Msg: divergedText(ownWritesHead(key, own, true), done)}
 	case own == "" && appsLocked:
 		return false, nil, &commands.ParamError{Msg: textPromoteAppsLocked}
 	case own == "":
@@ -710,10 +710,10 @@ func (d *Driver) ownWritesHeld(ctx context.Context, j *jobs.Job, db *sql.DB, p p
 	if st.Reachable {
 		own, err := ownWrites(ctx, db, st.GTIDExecuted)
 		if err != nil {
-			return divergedText(key, "", err.Error(), false, done)
+			return divergedText(compareFailedHead(key, err.Error()), done)
 		}
 		if own != "" {
-			return divergedText(key, own, "", !NoWrites(st.ReadOnly, st.SuperReadOnly), done)
+			return divergedText(ownWritesHead(key, own, !NoWrites(st.ReadOnly, st.SuperReadOnly)), done)
 		}
 		return ""
 	}
@@ -728,7 +728,7 @@ func (d *Driver) ownWritesHeld(ctx context.Context, j *jobs.Job, db *sql.DB, p p
 	}
 	var set, uuid string
 	if err := db.QueryRowContext(ctx, "SELECT @@global.gtid_executed, @@global.server_uuid").Scan(&set, &uuid); err != nil {
-		return divergedText(key, "", "gtid_executed server ini tidak bisa dibaca: "+err.Error(), false, done)
+		return divergedText(ownSetUnreadHead(key, err.Error()), done)
 	}
 	if gtidHasUUID(set, uuid) {
 		return textOldUnread(key, uuid, done)

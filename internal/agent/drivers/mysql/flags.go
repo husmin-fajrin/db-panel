@@ -84,23 +84,39 @@ const maxGTIDText = 200
 const textNothingByHand = "Jangan kunci, buka kunci, atau jalankan replikasi di kedua server dengan tangan; " +
 	"hubungi administrator MySQL untuk mencocokkan data kedua server"
 
-// divergedText says that this server and the old master key may hold
-// different writes. own is what this server holds that the old master
-// lacks ("" when the old master could not be read: unread says why);
-// oldMayWrite adds that the old master may still take writes; done says
-// what the agent did (or did not do).
-func divergedText(key, own, unread string, oldMayWrite bool, done string) string {
-	var head string
-	if unread != "" {
-		head = fmt.Sprintf("master lama %s tidak bisa dibaca (%s), jadi tidak bisa dipastikan apakah server ini memuat tulisan "+
-			"yang tidak ada di sana", key, cutText(unread, maxPeerErr))
-	} else {
-		head = fmt.Sprintf("server ini memuat transaksi yang tidak ada di master lama %s (%s)", key, cutText(own, maxGTIDText))
-		if oldMayWrite {
-			head += ", dan master lama itu mungkin masih menerima tulis"
-		}
-	}
+// divergedText says that this server and the old master may hold
+// different writes: head says why (ownWritesHead, ownSetUnreadHead,
+// compareFailedHead); done says what the agent did (or did not do).
+func divergedText(head, done string) string {
 	return head + ": kedua server bisa berisi tulisan yang berbeda. " + done + " " + textNothingByHand
+}
+
+// ownWritesHead is divergedText's head when this server holds own,
+// transactions the old master key lacks; oldMayWrite adds that the old
+// master may still take writes.
+func ownWritesHead(key, own string, oldMayWrite bool) string {
+	head := fmt.Sprintf("server ini memuat transaksi yang tidak ada di master lama %s (%s)", key, cutText(own, maxGTIDText))
+	if oldMayWrite {
+		head += ", dan master lama itu mungkin masih menerima tulis"
+	}
+	return head
+}
+
+// ownSetUnreadHead (P54) is divergedText's head when this server's own
+// gtid_executed could not be read (cause); the old master key may or may
+// not have been read.
+func ownSetUnreadHead(key, cause string) string {
+	return fmt.Sprintf("gtid_executed server ini tidak bisa dibaca (%s), jadi tidak bisa dipastikan apakah server ini memuat "+
+		"tulisan yang tidak ada di master lama %s", cutText(cause, maxPeerErr), key)
+}
+
+// compareFailedHead (P99, not in the spec) is divergedText's head when the
+// old master key was read but its gtid_executed could not be compared
+// with this server's (cause): the comparison runs on this server's MySQL.
+func compareFailedHead(key, cause string) string {
+	return fmt.Sprintf("gtid_executed master lama %s terbaca, tetapi tidak bisa dibandingkan dengan gtid_executed server ini "+
+		"(%s), jadi tidak bisa dipastikan apakah server ini memuat tulisan yang tidak ada di master lama itu", key,
+		cutText(cause, maxPeerErr))
 }
 
 // A candidate that holds transactions this master lacks keeps this master

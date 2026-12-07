@@ -176,22 +176,58 @@ func quarantineReleaseRefusal() error {
 		"set-role master bila server ini akan menjadi master lagi)"}}
 }
 
-// roleRefusal is cmd refused by the role pin. On a master it is A1: it
-// warns instead of reading like a hint to change the role (R-187); the
-// panel does not parse it.
-func roleRefusal(role, cmd string) error {
+// roleRefusal is cmd (with params) refused by the role pin. On a master it
+// warns instead of reading like a hint to change the role (R-187;
+// masterRefusal); the panel does not parse it.
+func roleRefusal(role, cmd string, params any) error {
 	if role == roleMaster {
-		return &pinError{kind: ErrRolePinned, pe: &commands.ParamError{Msg: fmt.Sprintf(masterRefusalText, cmd)}}
+		return &pinError{kind: ErrRolePinned, pe: &commands.ParamError{Msg: masterRefusal(cmd, params)}}
 	}
 	return &pinError{kind: ErrRolePinned, pe: &commands.ParamError{Msg: fmt.Sprintf(
 		"server ini dipin sebagai %s; perintah %s ditolak. Untuk mengubah peran jalankan di server ini: sudo dbpanel agent set-role <peran>",
 		role, cmd)}}
 }
 
-// masterRefusalText is A1, the refusal on a server pinned master, with the
-// command's name.
+// masterRefusalText is A1, the refusal on a server pinned master of a
+// command that can drop or overwrite the master's data, with its name.
 const masterRefusalText = "server ini dipin sebagai master; perintah %s ditolak karena bisa membuang atau menimpa data master. " +
 	"Jangan ubah peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini."
+
+// masterNotForMasterText (P56) is the refusal on a server pinned master
+// of a command that is only for a server that is not one, with its name.
+const masterNotForMasterText = "server ini dipin sebagai master; perintah %s ditolak karena hanya untuk server yang bukan master. " +
+	"Jangan ubah peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini."
+
+// masterAccountText (P101, not in the spec) is the refusal on a server
+// pinned master of an account command for an account the agent does not
+// make or drop there, with its name.
+const masterAccountText = "server ini dipin sebagai master; perintah %s ditolak untuk akun ini: di master agent hanya membuat " +
+	"akun replikasi dbpanel_repl@'%%' dan akun dump per pekerjaan dari satu alamat IP, dan hanya menghapus akun dump per " +
+	"pekerjaan. Jangan ubah peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini."
+
+// masterRefusal is the text of cmd (with params) refused on a master: A1
+// for what drops the master's data or writes another server's into it
+// (replication from a source); P101 for an account the agent does not
+// make or drop on a master; P56 for the rest, with the refused direction
+// in braces where only one is ({replica}, {on}).
+func masterRefusal(cmd string, params any) string {
+	switch cmd {
+	case "mysql.dropDatabases", "mysql.dumpFrom", "mysql.cloneFrom", "mysql.configureReplication", "mysql.startReplica",
+		"mysql.startUntil":
+		return fmt.Sprintf(masterRefusalText, cmd)
+	case "mysql.dropUser", "mysql.createDumpUser", "mysql.createReplUser":
+		return fmt.Sprintf(masterAccountText, cmd)
+	case "mysql.configure":
+		if c, ok := params.(proto.ConfigureParams); ok {
+			cmd += "{" + c.Role + "}"
+		}
+	case "mysql.setReadOnly":
+		if r, ok := params.(proto.ReadOnlyParams); ok && r.On {
+			cmd += "{on}"
+		}
+	}
+	return fmt.Sprintf(masterNotForMasterText, cmd)
+}
 
 // sourceClaimRefusal is a claim of asked while pinned is the source: two
 // first-time commands with different sources raced.
@@ -636,7 +672,7 @@ func (p *Pins) Release() error {
 		return err
 	}
 	if p.role == roleMaster {
-		return roleRefusal(roleMaster, "mysql.releaseRole")
+		return roleRefusal(roleMaster, "mysql.releaseRole", nil)
 	}
 	if p.role == roleQuarantined {
 		return quarantineReleaseRefusal()
@@ -719,7 +755,7 @@ func (p *Pins) claimRole(role string) error {
 		return nil
 	case p.role == roleUnassigned:
 	default:
-		return roleRefusal(p.role, "mysql.configure")
+		return roleRefusal(p.role, "mysql.configure", proto.ConfigureParams{Role: role})
 	}
 	defer p.forget()
 	if err := p.writeRole(role); err != nil {
@@ -816,7 +852,7 @@ func (p *Pins) Allow(cmd string, params any) error {
 		return err
 	}
 	if refused {
-		return roleRefusal(p.role, cmd)
+		return roleRefusal(p.role, cmd, params)
 	}
 	// Under the promote lock a master stays read-only (spec 5.1).
 	if ro, ok := params.(proto.ReadOnlyParams); ok && p.role == roleMaster && cmd == "mysql.setReadOnly" && !ro.On {

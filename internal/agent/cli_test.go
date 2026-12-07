@@ -2242,7 +2242,7 @@ func TestSetRoleScreen(t *testing.T) {
 		{"master", "replica", textC3},
 		{"master", "unassigned", textC4},
 		{"master", "quarantined", textC2},
-		{"replica", "quarantined", textC2},
+		{"replica", "quarantined", fmt.Sprintf(textP57, "replica")},
 		{"unassigned", "quarantined", textC2},
 		{"replica", "master", textC5},
 	} {
@@ -3077,5 +3077,31 @@ func TestSetRoleFiltersReadFailsAsks(t *testing.T) {
 				t.Errorf("code %d, stdout %q, stderr %q, role %q, after %v; want 1, stdout %q, unassigned", code, out, errOut, role, took, want)
 			}
 		})
+	}
+}
+
+// textP57 is P57 (not in the spec): set-role quarantined on a replica;
+// %s is the role it was (the command that undoes it).
+const textP57 = "Setelah perintah ini: dalam beberapa detik agent membuat MySQL server ini baca-saja (read-only) dan memasang kunci start; aplikasi tidak bisa menulis ke server ini, juga sesudah MySQL di-restart. Peran karantina biasanya hanya untuk master lama. Untuk membatalkan: sudo dbpanel agent set-role %s."
+
+// TestSetRoleToQuarantinedTexts (Task 25b TX12): the consequence shown
+// before set-role quarantined, whole, for every role it is asked from: a
+// master keeps C2; a replica gets P57, whose undo (set-role replica) lets
+// the agent release the start lock and leaves a read-only replica as
+// before; an unassigned server keeps C2, since set-role unassigned would
+// leave it read-only, unlike before (stop rule); pins that cannot be
+// read keep C2 after the unreadable line.
+func TestSetRoleToQuarantinedTexts(t *testing.T) {
+	stubNoMySQL(t)
+	for _, c := range []struct{ was, consequence string }{
+		{"master", textC2},
+		{"replica", fmt.Sprintf(textP57, "replica")},
+		{"unassigned", textC2},
+	} {
+		dir := roleDir(t, c.was)
+		code, out, errOut := runSetRole("tidak\n", "set-role", "quarantined", "--dir", dir)
+		if want := setRoleScreen(t, c.was, "quarantined", c.consequence); code != 1 || out != want || errOut != "" {
+			t.Errorf("%s -> quarantined = %d, stdout %q, stderr %q; want 1 and stdout %q", c.was, code, out, errOut, want)
+		}
 	}
 }

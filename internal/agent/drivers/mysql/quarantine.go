@@ -91,7 +91,7 @@ func (d *Driver) quarantine(ctx context.Context, h Host, nm proto.PeerCred) (pro
 	case roleMaster:
 	default:
 		// Allow refused it already; the role changed in between.
-		return res, roleRefusal(role, "mysql.quarantine")
+		return res, roleRefusal(role, "mysql.quarantine", nil)
 	}
 
 	l, locked, err := d.pins.ReadLock()

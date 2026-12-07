@@ -183,7 +183,9 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 	var res proto.LockForPromoteResult
 	key := peerKey(p.Candidate)
 	if l, locked, err := d.pins.ReadLock(); err != nil {
-		return res, &commands.ParamError{Msg: fmt.Sprintf("kunci promosi tidak bisa dibaca, master tidak dikunci: %v", err)}
+		// P58: MySQL may be locked already (a lock-master lock whose file
+		// broke since); what is certain is that no new lock is taken.
+		return res, &commands.ParamError{Msg: fmt.Sprintf("kunci promosi tidak bisa dibaca, jadi kunci baru tidak dipasang: %v", err)}
 	} else if locked {
 		return res, lockStandsRefusal(l)
 	}
@@ -965,8 +967,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		// Neither promoted nor proved a replica: the master is not opened
 		// on it; the grace starts over once it reads read-only.
 		g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck)
-		d.keepLock(now, key, candidateAppsLockedText(key, peerKey(dialAt(*g.cred, addr)))+
-			"; sesudah itu master ini membuka kuncinya sendiri sekitar dua menit kemudian, atau promote bisa diulang")
+		d.keepLock(now, key, candidateAppsLockedText(key, peerKey(dialAt(*g.cred, addr)))+keptAppsLockedTail)
 	case guardGraceStart:
 		// Read-only: still a replica. Read again after the grace.
 		g.graceAt, g.nextRead = now, now.Add(lockGrace)
@@ -1034,6 +1035,22 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 	}
 	return nil
 }
+
+// keptAppsLockedTail (P102, not in the spec) ends the guard's reason for
+// a candidate read locked for applications only. It appears only at or
+// past the deadline (GuardTick reads no candidate before it). It names the
+// conditions under which the master then opens itself, not a time: the
+// grace (two read-only reads in a row), a candidate set that says nothing
+// or holds transactions this master lacks, a listed replica not read or
+// not locked fully, and an agent restart (no candidate account) each keep
+// the lock for as long as they hold. It names no retry of the promote: the
+// panel refuses Ulangi of a planned promote not sent while its lock record
+// stands; a sent one is followed on its job page.
+const keptAppsLockedTail = "; sesudah itu master ini membuka kuncinya sendiri bila kandidat itu terbaca terkunci penuh pada dua " +
+	"pemeriksaan berturut-turut, gtid_executed-nya memuat GTID dan tidak memuat transaksi yang tidak ada di master ini, setiap " +
+	"replika yang terbaca saat kunci dipasang terbaca lagi dan terkunci penuh, dan agent master ini tidak dimulai ulang sejak " +
+	"kunci dipasang. Bila halaman Pekerjaan menampilkan promote ke kandidat itu yang masih menunggu jawaban, ikuti petunjuk " +
+	"pada pekerjaan itu dulu"
 
 // maxReasonHosts is how many hosts a kept lock's reason names.
 const maxReasonHosts = 5

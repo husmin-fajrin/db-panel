@@ -364,6 +364,12 @@ const (
 	setRoleThisServer = "Server ini: %s. Peran sekarang: %s. Peran baru: %s."
 	// setRoleToQuarantined is C2: any role but quarantined to quarantined.
 	setRoleToQuarantined = "Setelah perintah ini: dalam beberapa detik agent membuat MySQL server ini baca-saja (read-only) dan memasang kunci start; aplikasi tidak bisa menulis ke server ini, juga sesudah MySQL di-restart. Jalankan hanya di master lama, sesudah server lain menjadi master. Untuk membatalkan: sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master."
+	// setRoleReplicaToQuarantined is P57 (not in the spec): replica to
+	// quarantined; %s is the role it was, which set-role undoes it with
+	// (the agent then releases the start lock, and the replica stays
+	// read-only as before). From unassigned C2 stays: set-role unassigned
+	// would leave MySQL read-only, which it may not have been before.
+	setRoleReplicaToQuarantined = "Setelah perintah ini: dalam beberapa detik agent membuat MySQL server ini baca-saja (read-only) dan memasang kunci start; aplikasi tidak bisa menulis ke server ini, juga sesudah MySQL di-restart. Peran karantina biasanya hanya untuk master lama. Untuk membatalkan: sudo dbpanel agent set-role %s."
 	// setRoleMasterToReplica is C3.
 	setRoleMasterToReplica = "Setelah perintah ini: server ini tidak lagi dijaga sebagai master. Panel boleh membuang datanya dan menyalin ulang dari server lain tanpa persetujuan di server ini."
 	// setRoleMasterToUnassigned is C4.
@@ -394,6 +400,8 @@ const setRoleMySQLWait = 5 * time.Second
 // (the existing question).
 func setRoleQuestion(was, role string, mysqlFollows bool) (consequence string, ask bool) {
 	switch {
+	case role == "quarantined" && was == "replica":
+		return fmt.Sprintf(setRoleReplicaToQuarantined, was), true
 	case role == "quarantined" && was != "quarantined":
 		return setRoleToQuarantined, true
 	case was == "master" && role == "replica":

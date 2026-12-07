@@ -209,9 +209,34 @@ func configure(ctx context.Context, h Host, p proto.ConfigureParams, keepServerI
 }
 
 // errConfigureLocked refuses mysql.configure's lift for the clone plugin
-// while a promote lock stands on this server (rider R45).
+// while a planned promotion's lock stands on this server (rider R45).
 var errConfigureLocked = errors.New("server ini sedang dikunci untuk promote; plugin clone tidak dipasang selama itu supaya " +
 	"server tetap tidak bisa ditulis. Jalankan lagi sesudah promote selesai atau kuncinya dibuka")
+
+// errConfigureCLILocked (P55) is that refusal under a lock-master lock on
+// a server unlock-master opens: one pinned master, or unassigned.
+var errConfigureCLILocked = errors.New("server ini dikunci dengan lock-master; plugin clone tidak dipasang selama itu supaya " +
+	"server tetap tidak bisa ditulis. Jalankan lagi sesudah kuncinya dibuka di server ini: sudo dbpanel agent unlock-master")
+
+// textConfigureCLILockedElsewhere (P100, not in the spec) is that refusal
+// under a lock-master lock on a server pinned replica or quarantined
+// (%s), which unlock-master refuses to open.
+const textConfigureCLILockedElsewhere = "server ini dikunci dengan lock-master; plugin clone tidak dipasang selama itu supaya " +
+	"server tetap tidak bisa ditulis. Kunci ini tidak bisa dibuka dengan sudo dbpanel agent unlock-master selama server ini " +
+	"dipin sebagai %s; hubungi administrator MySQL"
+
+// configureLockedErr is configureMayLift's refusal under lock l: a
+// lock-master lock names unlock-master only where it opens it.
+func (d *Driver) configureLockedErr(l PromoteLock) error {
+	if l.Candidate != CLILockCandidate {
+		return errConfigureLocked
+	}
+	switch role := d.pins.Role(); role {
+	case roleReplica, roleQuarantined:
+		return fmt.Errorf(textConfigureCLILockedElsewhere, role)
+	}
+	return errConfigureCLILocked
+}
 
 // P42 (not in the spec): configureMayLift when the promote lock file
 // cannot be read; %v is the cause.
@@ -228,7 +253,7 @@ const textConfigureLockUnreadable = "kunci promosi tidak bisa dibaca (%v); plugi
 func (d *Driver) configureMayLift() (release func(), err error) {
 	d.promoteMu.Lock()
 	if d.pins != nil {
-		_, locked, err := d.pins.ReadLock()
+		l, locked, err := d.pins.ReadLock()
 		if err != nil {
 			d.promoteMu.Unlock()
 			// P42 names unlock-master, which opens only a pinned master
@@ -241,7 +266,7 @@ func (d *Driver) configureMayLift() (release func(), err error) {
 		}
 		if locked {
 			d.promoteMu.Unlock()
-			return nil, errConfigureLocked
+			return nil, d.configureLockedErr(l)
 		}
 	}
 	return d.promoteMu.Unlock, nil

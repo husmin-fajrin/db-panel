@@ -245,3 +245,36 @@ func TestNewMasterFlagCombinations(t *testing.T) {
 		}
 	}
 }
+
+// TestDivergedTextVariants (Task 25b TX9): the refusal of a promote that
+// cannot rule out writes of this server's own says which side could not
+// be read, in full: transactions the old master lacks (with or without
+// "may still take writes"), this server's own gtid_executed unreadable
+// (P54), or the old master's set read but the comparison failed (P99).
+func TestDivergedTextVariants(t *testing.T) {
+	const (
+		key  = "10.0.0.1:3306"
+		done = "Promote dibatalkan; replikasi tidak dijalankan kembali."
+		tail = ": kedua server bisa berisi tulisan yang berbeda. " + done + " Jangan kunci, buka kunci, atau jalankan " +
+			"replikasi di kedua server dengan tangan; hubungi administrator MySQL untuk mencocokkan data kedua server"
+		own = "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-2"
+	)
+	for _, c := range []struct{ name, got, want string }{
+		{"own writes, old master may write", mysql.DivergedText(mysql.OwnWritesHead(key, own, true), done),
+			"server ini memuat transaksi yang tidak ada di master lama " + key + " (" + own + "), dan master lama itu " +
+				"mungkin masih menerima tulis" + tail},
+		{"own writes, old master locked", mysql.DivergedText(mysql.OwnWritesHead(key, own, false), done),
+			"server ini memuat transaksi yang tidak ada di master lama " + key + " (" + own + ")" + tail},
+		{"own set unreadable (P54)", mysql.DivergedText(mysql.OwnSetUnreadHead(key, "invalid connection"), done),
+			"gtid_executed server ini tidak bisa dibaca (invalid connection), jadi tidak bisa dipastikan apakah server ini " +
+				"memuat tulisan yang tidak ada di master lama " + key + tail},
+		{"comparison failed (P99)", mysql.DivergedText(mysql.CompareFailedHead(key, "bandingkan set GTID: invalid connection"), done),
+			"gtid_executed master lama " + key + " terbaca, tetapi tidak bisa dibandingkan dengan gtid_executed server ini " +
+				"(bandingkan set GTID: invalid connection), jadi tidak bisa dipastikan apakah server ini memuat tulisan yang " +
+				"tidak ada di master lama itu" + tail},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, c.got, c.want)
+		}
+	}
+}

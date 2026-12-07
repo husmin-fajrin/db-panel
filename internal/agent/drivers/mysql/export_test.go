@@ -979,3 +979,11 @@ func (d *Driver) RestartReadOnlyNow(ctx context.Context, h Host, s proto.HealthS
 
 // AutoCnfMax is the size cap of the mysqld-auto.cnf read.
 const AutoCnfMax = autoCnfMax
+
+// DivergedText and its heads build ownWritesHeld's refusals.
+var (
+	DivergedText      = divergedText
+	OwnWritesHead     = ownWritesHead
+	OwnSetUnreadHead  = ownSetUnreadHead
+	CompareFailedHead = compareFailedHead
+)
