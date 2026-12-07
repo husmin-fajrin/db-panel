@@ -175,7 +175,7 @@ type Monitor struct {
 	bmu sync.Mutex // guards bk
 	bk  backupScan
 
-	checkMu  sync.Mutex // held for a whole check; guards the fields below
+	checkMu  checkLock // held for a whole check; guards the fields below
 	seq      uint64
 	prev     proto.HealthSnapshot // last snapshot reported (sent or kept)
 	lastSent time.Time            // when the last fresh report reached the panel
@@ -214,6 +214,7 @@ func New(src Source, em Emitter, logger *slog.Logger, o Options) *Monitor {
 	return &Monitor{
 		src: src, em: em, pins: o.Pins, logger: logger, now: o.Now, after: o.After, gafter: o.GuardAfter,
 		reconf: make(chan struct{}, 1), opts: o, scan: scanBackup, scanAfter: time.After,
+		checkMu: newCheckLock(),
 	}
 }
 
@@ -231,7 +232,11 @@ func (m *Monitor) Register(reg *commands.Registry) {
 		if err := m.Configure(p); err != nil {
 			return nil, err
 		}
-		m.checkMu.Lock()
+		// A check can hold checkMu for a while: the wait ends with the
+		// request (its slot is the agent's, see agent.maxRequests).
+		if err := m.checkMu.LockContext(ctx); err != nil {
+			return nil, err
+		}
 		defer m.checkMu.Unlock()
 		m.flush()
 		return m.forcedCheck(ctx)
@@ -241,6 +246,39 @@ func (m *Monitor) Register(reg *commands.Registry) {
 		defer m.checkMu.Unlock()
 		return m.forcedCheck(ctx)
 	})
+}
+
+// checkLock is a mutex whose holder can also be waited for until a ctx
+// ends. The zero value is not usable: newCheckLock makes one.
+type checkLock struct{ ch chan struct{} } // holds a token while locked
+
+func newCheckLock() checkLock { return checkLock{ch: make(chan struct{}, 1)} }
+
+// Lock waits until the lock is free and takes it.
+func (l checkLock) Lock() { l.ch <- struct{}{} }
+
+// LockContext is Lock that gives up when ctx ends, returning ctx.Err()
+// without the lock; a ctx already ended never takes it. Nothing is left
+// waiting for the lock after it returns.
+func (l checkLock) LockContext(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case l.ch <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Unlock frees the lock; it panics if the lock is not held.
+func (l checkLock) Unlock() {
+	select {
+	case <-l.ch:
+	default:
+		panic("monitor: unlock of unlocked checkLock")
+	}
 }
 
 // Configure validates and applies the panel's settings; the loop's next

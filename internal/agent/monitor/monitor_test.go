@@ -1329,3 +1329,54 @@ func TestChangedOnRolePinAndPerfSchema(t *testing.T) {
 		t.Error("ClockUnixMS alone: changed")
 	}
 }
+
+// TestConfigureWaitHonoursCancel: a monitor.configure waiting for a check
+// that holds checkMu returns with its ctx's error within 100 ms of the
+// cancel; the lock is not taken by the waiter that gave up, so the next
+// check and the next monitor.configure run normally.
+func TestConfigureWaitHonoursCancel(t *testing.T) {
+	r := newRig(t, base())
+	params, err := json.Marshal(proto.MonitorConfigureParams{CheckEverySec: 15, SummaryEverySec: 120})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, already := range []bool{false, true} {
+		r.m.checkMu.Lock() // a check is running
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if already {
+			cancel()
+		}
+		done := make(chan proto.Response, 1)
+		go func() {
+			done <- r.reg.Dispatch(ctx, proto.Request{ID: "c", Cmd: "monitor.configure", Params: params})
+		}()
+		if !already {
+			select {
+			case resp := <-done:
+				t.Fatalf("monitor.configure answered %+v while checkMu is held", resp)
+			case <-time.After(50 * time.Millisecond):
+			}
+			cancel()
+		}
+		select {
+		case resp := <-done:
+			if resp.OK || resp.Error == nil || resp.Error.Message != context.Canceled.Error() {
+				t.Fatalf("cancelled monitor.configure = %+v %+v, want the ctx's error", resp, resp.Error)
+			}
+		case <-time.After(100 * time.Millisecond):
+			t.Fatalf("cancelled monitor.configure (cancelled before: %v) still waiting after 100 ms", already)
+		}
+		r.m.checkMu.Unlock()
+
+		got := make(chan int, 1)
+		go func() { got <- r.buffered() }() // takes checkMu
+		select {
+		case <-got:
+		case <-time.After(5 * time.Second):
+			t.Fatal("checkMu still taken after the cancelled monitor.configure")
+		}
+		r.tick(15 * time.Second)
+		resultEvent(t, r.dispatch("monitor.configure", proto.MonitorConfigureParams{CheckEverySec: 15, SummaryEverySec: 120}))
+	}
+}

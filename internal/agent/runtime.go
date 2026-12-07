@@ -28,12 +28,18 @@ const (
 	stableSession = 60 * time.Second // a session this long resets the backoff
 )
 
+const maxRequests = 64 // panel requests running at once, all sessions
+
 // Agent keeps the connection to the panel and serves its requests.
 type Agent struct {
 	cfg    config.Config
 	reg    *commands.Registry
 	logger *slog.Logger
 	dial   func(ctx context.Context) (*websocket.Conn, error)
+	// slots holds one token per panel request whose handler is running, on
+	// any session: a handler of a session that ended keeps its slot until
+	// it returns. Events (Emit) and the monitor's own work take none.
+	slots chan struct{} // cap maxRequests
 
 	mu  sync.Mutex
 	cur *session // nil while offline
@@ -41,7 +47,7 @@ type Agent struct {
 
 // New returns an agent for cfg that runs requests through reg.
 func New(cfg config.Config, reg *commands.Registry, logger *slog.Logger) *Agent {
-	a := &Agent{cfg: cfg, reg: reg, logger: logger}
+	a := &Agent{cfg: cfg, reg: reg, logger: logger, slots: make(chan struct{}, maxRequests)}
 	a.dial = a.dialPanel
 	return a
 }

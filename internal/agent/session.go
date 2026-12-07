@@ -22,7 +22,21 @@ const (
 	// requestDrain bounds how long a closing session waits for running
 	// commands (whose ctx is already cancelled) before it returns anyway.
 	requestDrain = 2 * time.Second
+	// busyWarnEvery bounds the warnings about requests answered busy to
+	// one per session per interval.
+	busyWarnEvery = time.Minute
 )
+
+// textBusy is A2 (spec 5.11), the answer when every slot is taken.
+const textBusy = "agent sedang sibuk (terlalu banyak perintah berjalan); coba lagi sebentar"
+
+// busyResponse answers req at once without running it: proto.CodeInternal
+// (K37), textBusy, and req's params never decoded. Every panel, 0.2.0
+// included, reads an internal error as a definite refusal: the command
+// was not sent.
+func busyResponse(req proto.Request) proto.Response {
+	return proto.ErrorResponse(req.ID, proto.CodeInternal, textBusy)
+}
 
 // session is one live WebSocket to the panel.
 type session struct {
@@ -79,6 +93,7 @@ func (a *Agent) serve(ctx context.Context, ws *websocket.Conn) error {
 	a.setSession(s)
 	defer a.setSession(nil)
 
+	var lastBusyWarn time.Time // read loop only
 	for {
 		_, data, err := ws.Read(context.Background())
 		if err != nil {
@@ -93,20 +108,47 @@ func (a *Agent) serve(ctx context.Context, ws *websocket.Conn) error {
 			continue
 		}
 		req := *env.Request
+		// The slot is taken before anything else is done for the request
+		// (K38): a request answered busy never ran, so it is not noted as
+		// read, not dispatched, not logged as a command and not counted.
+		select {
+		case a.slots <- struct{}{}:
+		default:
+			// Written from the read loop, so a flood costs one answer at a
+			// time and no goroutine; send's writeTimeout bounds the wait.
+			resp := busyResponse(req)
+			if err := s.send(proto.Envelope{Kind: proto.KindResponse, Response: &resp}); err != nil {
+				a.logger.Warn("cannot send busy answer", "cmd", req.Cmd, "id", req.ID, "err", err)
+			}
+			if now := time.Now(); now.Sub(lastBusyWarn) >= busyWarnEvery {
+				lastBusyWarn = now
+				a.logger.Warn("request refused: too many commands running", "cmd", req.Cmd, "id", req.ID, "max", maxRequests)
+			}
+			continue
+		}
 		// Noted here, before the next request is read: a mysql.status
 		// read after a mysql.promote, on this session or the next, sees
 		// the promote even while its handler has not started (spec 5.2).
 		a.reg.NoteRead(req.Cmd)
 		requests.Go(func() {
-			rctx, rcancel := context.WithTimeout(sctx, requestTimeout)
-			defer rcancel()
-			resp := a.reg.Dispatch(rctx, req)
-			a.reg.NoteAnswered(req.Cmd, resp.OK)
+			resp := a.run(sctx, req)
 			if err := s.send(proto.Envelope{Kind: proto.KindResponse, Response: &resp}); err != nil && sctx.Err() == nil {
 				a.logger.Warn("cannot send response", "cmd", req.Cmd, "id", req.ID, "err", err)
 			}
 		})
 	}
+}
+
+// run dispatches req, whose slot the read loop took, and gives the slot
+// back when the handler has returned (or panicked), before the answer is
+// written: a panel that has the answer can count on the slot.
+func (a *Agent) run(sctx context.Context, req proto.Request) proto.Response {
+	defer func() { <-a.slots }()
+	rctx, rcancel := context.WithTimeout(sctx, requestTimeout)
+	defer rcancel()
+	resp := a.reg.Dispatch(rctx, req)
+	a.reg.NoteAnswered(req.Cmd, resp.OK)
+	return resp
 }
 
 // closedByPanel reports whether err, which ended a session, is the panel

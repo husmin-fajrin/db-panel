@@ -3,12 +3,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -300,4 +302,318 @@ func TestPromoteRequestMarkSurvivesReconnect(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// slotRig is an agent whose "hold" command runs until the test lets it
+// return (ignoring ctx, as a stuck command would), whose "echo" answers at
+// once and whose "boom" panics. NoteRead and NoteAnswered of "hold" are
+// counted.
+type slotRig struct {
+	a        *Agent
+	started  chan struct{} // one per hold handler that started
+	release  chan struct{} // each receive lets one hold handler return
+	done     chan struct{} // closed on cleanup: every hold handler returns
+	reads    atomic.Int64
+	answered atomic.Int64
+}
+
+func newSlotRig(t *testing.T) *slotRig {
+	t.Helper()
+	r := &slotRig{started: make(chan struct{}, 4*maxRequests), release: make(chan struct{}), done: make(chan struct{})}
+	reg := commands.NewRegistry()
+	reg.Register("hold", func(context.Context, json.RawMessage) (any, error) {
+		r.started <- struct{}{}
+		select {
+		case <-r.release:
+		case <-r.done:
+		}
+		return "held", nil
+	})
+	reg.Register("echo", func(context.Context, json.RawMessage) (any, error) { return "ok", nil })
+	reg.Register("boom", func(context.Context, json.RawMessage) (any, error) { panic("boom") })
+	reg.Track("hold", func() { r.reads.Add(1) }, func(bool) { r.answered.Add(1) })
+	r.a = New(config.Config{}, reg, slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { close(r.done) })
+	return r
+}
+
+// waitStarted waits until n more hold handlers have started.
+func (r *slotRig) waitStarted(t *testing.T, n int) {
+	t.Helper()
+	timeout := time.After(30 * time.Second)
+	for i := range n {
+		select {
+		case <-r.started:
+		case <-timeout:
+			t.Fatalf("%d of %d hold handlers started", i, n)
+		}
+	}
+}
+
+// noneStarted fails if a hold handler starts within a short while.
+func (r *slotRig) noneStarted(t *testing.T) {
+	t.Helper()
+	select {
+	case <-r.started:
+		t.Fatal("a hold handler started beyond the slots")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// let lets n held handlers return.
+func (r *slotRig) let(n int) {
+	for range n {
+		r.release <- struct{}{}
+	}
+}
+
+// sendN sends n requests for cmd, with ids prefix0, prefix1, ...
+func (c *panelConn) sendN(prefix, cmd string, n int) {
+	c.t.Helper()
+	for i := range n {
+		c.send(fmt.Sprintf("%s%d", prefix, i), cmd, nil)
+	}
+}
+
+// responses reads until n responses have arrived and returns them by id;
+// events in between are skipped.
+func (c *panelConn) responses(n int) map[string]proto.Response {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	got := make(map[string]proto.Response, n)
+	for len(got) < n {
+		_, data, err := c.ws.Read(ctx)
+		if err != nil {
+			c.t.Fatalf("after %d of %d responses: %v", len(got), n, err)
+		}
+		if env, err := proto.Decode(data); err == nil && env.Kind == proto.KindResponse {
+			got[env.Response.ID] = *env.Response
+		}
+	}
+	return got
+}
+
+// a2 is text A2 of the spec (5.11), copied here so that a change to
+// textBusy fails the test.
+const a2 = "agent sedang sibuk (terlalu banyak perintah berjalan); coba lagi sebentar"
+
+// isBusy reports whether resp is the busy answer.
+func isBusy(resp proto.Response) bool {
+	return !resp.OK && resp.Error != nil && resp.Error.Code == proto.CodeInternal && resp.Error.Message == a2
+}
+
+// fillSlots sends maxRequests hold requests on c and waits until all run.
+func (r *slotRig) fillSlots(t *testing.T, c *panelConn, prefix string) {
+	t.Helper()
+	c.sendN(prefix, "hold", maxRequests)
+	r.waitStarted(t, maxRequests)
+}
+
+// TestRequestSlotsLimit: of 74 requests whose handlers wait, exactly 64 run
+// and the other 10 are answered at once with A2 as an internal error,
+// without being noted as read.
+func TestRequestSlotsLimit(t *testing.T) {
+	if maxRequests != 64 {
+		t.Fatalf("maxRequests = %d, want 64", maxRequests)
+	}
+	r := newSlotRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c, _ := newFakePanel(t).connect(t, ctx, r.a)
+	defer close(c.ended)
+
+	c.sendN("h", "hold", maxRequests+10)
+	r.waitStarted(t, maxRequests)
+	busy := c.responses(10) // nothing else can answer while all hold
+	for i := maxRequests; i < maxRequests+10; i++ {
+		id := fmt.Sprintf("h%d", i)
+		resp, ok := busy[id]
+		if !ok {
+			t.Fatalf("no answer to %s; got %v", id, busy)
+		}
+		if !isBusy(resp) {
+			t.Fatalf("answer to %s = %+v %+v, want %s %q", id, resp, resp.Error, proto.CodeInternal, a2)
+		}
+	}
+	r.noneStarted(t)
+	if n := r.reads.Load(); n != maxRequests {
+		t.Fatalf("NoteRead called %d times, want %d (not for the busy ones)", n, maxRequests)
+	}
+	if n := r.answered.Load(); n != 0 {
+		t.Fatalf("NoteAnswered called %d times while all hold", n)
+	}
+
+	r.let(maxRequests)
+	for id, resp := range c.responses(maxRequests) {
+		if !resp.OK {
+			t.Fatalf("held %s answered %+v", id, resp.Error)
+		}
+	}
+	if n := r.answered.Load(); n != maxRequests {
+		t.Fatalf("NoteAnswered called %d times, want %d", n, maxRequests)
+	}
+}
+
+// TestRequestSlotsFreedAfterHandler: once the 64 handlers have returned,
+// 64 new requests run.
+func TestRequestSlotsFreedAfterHandler(t *testing.T) {
+	r := newSlotRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c, _ := newFakePanel(t).connect(t, ctx, r.a)
+	defer close(c.ended)
+
+	r.fillSlots(t, c, "a")
+	c.send("full", "echo", nil)
+	if resp := c.responses(1)["full"]; !isBusy(resp) {
+		t.Fatalf("request with every slot taken = %+v %+v, want busy", resp, resp.Error)
+	}
+	r.let(maxRequests)
+	c.responses(maxRequests)
+
+	r.fillSlots(t, c, "b")
+	c.send("full2", "echo", nil)
+	if resp := c.responses(1)["full2"]; !isBusy(resp) {
+		t.Fatalf("request with every slot taken again = %+v %+v, want busy", resp, resp.Error)
+	}
+	r.let(maxRequests)
+	c.responses(maxRequests)
+}
+
+// TestRequestSlotsFreedAfterPanic: a handler that panics gives its slot
+// back.
+func TestRequestSlotsFreedAfterPanic(t *testing.T) {
+	r := newSlotRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c, _ := newFakePanel(t).connect(t, ctx, r.a)
+	defer close(c.ended)
+
+	c.sendN("p", "boom", maxRequests)
+	for id, resp := range c.responses(maxRequests) {
+		if resp.OK || resp.Error.Code != proto.CodeInternal || isBusy(resp) {
+			t.Fatalf("panicking %s answered %+v %+v", id, resp, resp.Error)
+		}
+	}
+	r.fillSlots(t, c, "h")
+	r.let(maxRequests)
+	c.responses(maxRequests)
+}
+
+// TestRequestSlotsFreedAfterReconnect: the handlers of a session that
+// ended keep their slots: the next session is answered busy until they
+// return, and then its requests run.
+func TestRequestSlotsFreedAfterReconnect(t *testing.T) {
+	r := newSlotRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	p := newFakePanel(t)
+
+	first, ended := p.connect(t, ctx, r.a)
+	r.fillSlots(t, first, "a")
+	close(first.ended) // the panel drops the first session
+	select {
+	case <-ended:
+	case <-ctx.Done():
+		t.Fatal("first session did not end")
+	}
+
+	second, _ := p.connect(t, ctx, r.a)
+	defer close(second.ended)
+	second.send("e0", "echo", nil)
+	if resp := second.responses(1)["e0"]; !isBusy(resp) {
+		t.Fatalf("request while the old session's handlers hold every slot = %+v %+v, want busy", resp, resp.Error)
+	}
+	r.noneStarted(t)
+
+	r.let(maxRequests) // their answers have no session to go to
+	for i := 1; ; i++ {
+		id := fmt.Sprintf("e%d", i)
+		second.send(id, "echo", nil)
+		resp := second.responses(1)[id]
+		if resp.OK {
+			break
+		}
+		if !isBusy(resp) {
+			t.Fatalf("echo answered %+v", resp.Error)
+		}
+		if ctx.Err() != nil {
+			t.Fatal("slots of the old session's handlers never came back")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	r.fillSlots(t, second, "b") // all 64 came back
+	r.let(maxRequests)
+	second.responses(maxRequests)
+}
+
+// TestBusyAnswerIsDefiniteRefusalForOldPanel: the busy answer decodes as
+// an error with code "internal", which every panel (0.2.0 included) takes
+// as a definite refusal: it is neither "timeout" nor "offline".
+func TestBusyAnswerIsDefiniteRefusalForOldPanel(t *testing.T) {
+	if textBusy != a2 {
+		t.Fatalf("textBusy = %q, want A2 %q", textBusy, a2)
+	}
+	req := proto.Request{ID: "r-7", Cmd: "mysql.promote", Params: json.RawMessage(`{"mode":"emergency"}`)}
+	resp := busyResponse(req)
+	b, err := proto.Encode(proto.Envelope{Kind: proto.KindResponse, Response: &resp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "emergency") {
+		t.Fatalf("busy answer carries the params: %s", b)
+	}
+	env, err := proto.Decode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := env.Response
+	if env.Kind != proto.KindResponse || got == nil || got.ID != "r-7" || got.OK || got.Error == nil {
+		t.Fatalf("busy answer decodes as %+v", env)
+	}
+	if got.Error.Code != "internal" || got.Error.Code == proto.CodeTimeout || got.Error.Code == proto.CodeOffline {
+		t.Fatalf("busy answer code = %q, want \"internal\"", got.Error.Code)
+	}
+	if got.Error.Message != a2 || len(got.Result) != 0 {
+		t.Fatalf("busy answer = %q %s, want A2 and no result", got.Error.Message, got.Result)
+	}
+}
+
+// TestEventsAndGuardDoNotTakeSlots: with every slot taken, events (a
+// health report and a guard's notice) still reach the panel.
+func TestEventsAndGuardDoNotTakeSlots(t *testing.T) {
+	r := newSlotRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c, _ := newFakePanel(t).connect(t, ctx, r.a)
+	defer close(c.ended)
+	r.fillSlots(t, c, "h")
+
+	health, _ := json.Marshal(proto.HealthEvent{Seq: 1})
+	for _, ev := range []proto.Event{{Type: proto.EventHealth, Payload: health}, {Type: proto.EventLockExpired}} {
+		done := make(chan error, 1)
+		go func() { done <- r.a.Emit(ev) }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("Emit %s with every slot taken: %v", ev.Type, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("Emit %s waited for a slot", ev.Type)
+		}
+		rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
+		for {
+			_, data, err := c.ws.Read(rctx)
+			if err != nil {
+				t.Fatalf("event %s not received: %v", ev.Type, err)
+			}
+			if env, err := proto.Decode(data); err == nil && env.Kind == proto.KindEvent && env.Event.Type == ev.Type {
+				break
+			}
+		}
+		rcancel()
+	}
+	r.let(maxRequests)
+	c.responses(maxRequests)
 }
