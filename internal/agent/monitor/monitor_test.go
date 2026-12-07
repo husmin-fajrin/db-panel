@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -263,6 +264,18 @@ func (l *logBuf) count(sub string) int {
 	return n
 }
 
+// line is the first log line containing sub, or "".
+func (l *logBuf) line(sub string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, line := range strings.Split(l.b.String(), "\n") {
+		if strings.Contains(line, sub) {
+			return line
+		}
+	}
+	return ""
+}
+
 // gidle waits until the guard loop pauses again.
 func (r *rig) gidle() {
 	r.t.Helper()
@@ -518,9 +531,9 @@ func TestConfigureFlushesBacklogInOrder(t *testing.T) {
 	if r.m.LastRoleHint() != "replica" {
 		t.Fatalf("role hint = %q", r.m.LastRoleHint())
 	}
-	// The loop restarts its pause with the new interval; the lag
-	// threshold kept its default.
-	r.idle()
+	// The running pause keeps its end (K39); the next one takes the new
+	// interval. The lag threshold kept its default.
+	r.tick(5 * time.Second)
 	if r.cur.d != 30*time.Second {
 		t.Fatalf("loop waits %v after configure, want 30s", r.cur.d)
 	}
@@ -548,7 +561,6 @@ func TestFlushKeepsEntriesItCouldNotSend(t *testing.T) {
 	}
 
 	// Back online: the next tick sends the rest in order before anything new.
-	r.idle() // the pause restarted by configure
 	r.em.setOnline(true, -1)
 	r.toggle()
 	r.tick(15 * time.Second)
@@ -736,7 +748,6 @@ func TestBootstrapsPinsAfterEachReading(t *testing.T) {
 	}
 	resultEvent(t, r.dispatch("monitor.configure", proto.MonitorConfigureParams{
 		CheckEverySec: 15, SummaryEverySec: 120, RoleHint: "replica"}))
-	r.idle() // the loop pauses again with the new interval
 	r.tick(15 * time.Second)
 	if got := pins.calls(); len(got) != 3 || got[1] != "replica" || got[2] != "replica" {
 		t.Fatalf("after configure and a tick: %q", got)
@@ -1331,8 +1342,8 @@ func TestChangedOnRolePinAndPerfSchema(t *testing.T) {
 }
 
 // TestConfigureWaitHonoursCancel: a monitor.configure waiting for a check
-// that holds checkMu returns with its ctx's error within 100 ms of the
-// cancel; the lock is not taken by the waiter that gave up, so the next
+// that holds checkMu returns with its ctx's error promptly after the
+// cancel (well within a second, a bound loose enough for -race); the lock is not taken by the waiter that gave up, so the next
 // check and the next monitor.configure run normally.
 func TestConfigureWaitHonoursCancel(t *testing.T) {
 	r := newRig(t, base())
@@ -1364,8 +1375,8 @@ func TestConfigureWaitHonoursCancel(t *testing.T) {
 			if resp.OK || resp.Error == nil || resp.Error.Message != context.Canceled.Error() {
 				t.Fatalf("cancelled monitor.configure = %+v %+v, want the ctx's error", resp, resp.Error)
 			}
-		case <-time.After(100 * time.Millisecond):
-			t.Fatalf("cancelled monitor.configure (cancelled before: %v) still waiting after 100 ms", already)
+		case <-time.After(time.Second):
+			t.Fatalf("cancelled monitor.configure (cancelled before: %v) still waiting after 1 s", already)
 		}
 		r.m.checkMu.Unlock()
 
@@ -1378,5 +1389,161 @@ func TestConfigureWaitHonoursCancel(t *testing.T) {
 		}
 		r.tick(15 * time.Second)
 		resultEvent(t, r.dispatch("monitor.configure", proto.MonitorConfigureParams{CheckEverySec: 15, SummaryEverySec: 120}))
+	}
+}
+
+// TestSnapshotWaitHonoursCancel: like monitor.configure, a monitor.snapshot
+// waiting for a check that holds checkMu returns with its ctx's error
+// promptly after the cancel, reads nothing and leaves the lock free, so
+// the next check and the next monitor.snapshot run normally.
+func TestSnapshotWaitHonoursCancel(t *testing.T) {
+	r := newRig(t, base())
+	for _, already := range []bool{false, true} {
+		r.m.checkMu.Lock() // a check is running
+		reads := r.src.callCount()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if already {
+			cancel()
+		}
+		done := make(chan proto.Response, 1)
+		go func() {
+			done <- r.reg.Dispatch(ctx, proto.Request{ID: "s", Cmd: "monitor.snapshot"})
+		}()
+		if !already {
+			select {
+			case resp := <-done:
+				t.Fatalf("monitor.snapshot answered %+v while checkMu is held", resp)
+			case <-time.After(50 * time.Millisecond):
+			}
+			cancel()
+		}
+		select {
+		case resp := <-done:
+			if resp.OK || resp.Error == nil || resp.Error.Message != context.Canceled.Error() {
+				t.Fatalf("cancelled monitor.snapshot = %+v %+v, want the ctx's error", resp, resp.Error)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("cancelled monitor.snapshot (cancelled before: %v) still waiting after 1 s", already)
+		}
+		r.m.checkMu.Unlock()
+		if n := r.src.callCount(); n != reads {
+			t.Fatalf("cancelled monitor.snapshot read the source: %d reads, want %d", n, reads)
+		}
+
+		got := make(chan int, 1)
+		go func() { got <- r.buffered() }() // takes checkMu
+		select {
+		case <-got:
+		case <-time.After(5 * time.Second):
+			t.Fatal("checkMu still taken after the cancelled monitor.snapshot")
+		}
+		r.tick(15 * time.Second)
+		resultEvent(t, r.dispatch("monitor.snapshot", nil))
+	}
+}
+
+// TestConfigureEveryNineSecondsKeepsTicks (K39): a panel that sends
+// monitor.configure every 9 s with the same 60 s interval does not hold
+// the check loop back: over 10 minutes of the fake clock it still checks
+// every 60 s, 10 checks (one either way allowed).
+func TestConfigureEveryNineSecondsKeepsTicks(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)}
+	type timer struct {
+		due time.Time
+		ch  chan time.Time
+	}
+	timers := make(chan timer, 1024)
+	m := New(&fakeSource{snap: base()}, &fakeEmitter{acceptLeft: -1}, slog.New(slog.DiscardHandler), Options{
+		CheckEvery: 60 * time.Second,
+		Now:        clock.Now,
+		After: func(d time.Duration) <-chan time.Time {
+			tm := timer{due: clock.Now().Add(d), ch: make(chan time.Time, 1)}
+			timers <- tm
+			return tm.ch
+		},
+		GuardAfter: func(time.Duration) <-chan time.Time { return nil }, // one guard round only
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		m.Run(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("Run did not return after cancel")
+		}
+	})
+	next := func() timer {
+		t.Helper()
+		select {
+		case tm := <-timers:
+			return tm
+		case <-time.After(5 * time.Second):
+			t.Fatal("monitor loop did not pause")
+			return timer{}
+		}
+	}
+	cur := next() // the pause after the first check
+	checks := 1
+	params := proto.MonitorConfigureParams{CheckEverySec: 60, SummaryEverySec: 120}
+	for sec := 1; sec < 600; sec++ {
+		clock.advance(time.Second)
+		for len(timers) > 0 { // a pause the loop started over is the one it waits on
+			cur = <-timers
+		}
+		if !clock.Now().Before(cur.due) {
+			cur.ch <- clock.Now()
+			cur = next() // the check ran and the loop pauses again
+			checks++
+		}
+		if sec%9 == 0 {
+			if err := m.Configure(params); err != nil {
+				t.Fatal(err)
+			}
+			// The loop takes the wake-up before the clock moves on.
+			for bound := time.Now().Add(5 * time.Second); len(m.reconf) > 0; runtime.Gosched() {
+				if time.Now().After(bound) {
+					t.Fatal("the loop did not take the configure's wake-up")
+				}
+			}
+		}
+	}
+	if checks < 9 || checks > 11 {
+		t.Fatalf("%d checks in 10 minutes with monitor.configure every 9 s, want 10 (one either way)", checks)
+	}
+}
+
+// TestConfigureShorterIntervalAdvancesDeadline (K39): a shorter interval
+// brings the running pause's end forward to now plus the new interval; a
+// longer one leaves it and applies from the next pause.
+func TestConfigureShorterIntervalAdvancesDeadline(t *testing.T) {
+	r := newRig(t, base())
+	if err := r.m.Configure(proto.MonitorConfigureParams{CheckEverySec: 300, SummaryEverySec: 600}); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(15 * time.Second) // the pause of 15 s still ended on time
+	if r.cur.d != 300*time.Second {
+		t.Fatalf("loop pauses %v after configure, want 300s", r.cur.d)
+	}
+	r.clock.advance(100 * time.Second)
+	reads := r.src.callCount()
+	if err := r.m.Configure(proto.MonitorConfigureParams{CheckEverySec: 30, SummaryEverySec: 600}); err != nil {
+		t.Fatal(err)
+	}
+	r.idle() // the pause starts over, ending 30 s from now
+	if r.cur.d != 30*time.Second {
+		t.Fatalf("loop pauses %v after the shorter interval, want 30s", r.cur.d)
+	}
+	r.tick(30 * time.Second)
+	if n := r.src.callCount(); n != reads+1 {
+		t.Fatalf("%d checks 30 s after the shorter interval, want 1", n-reads)
+	}
+	if r.cur.d != 30*time.Second {
+		t.Fatalf("loop pauses %v after the check, want 30s", r.cur.d)
 	}
 }

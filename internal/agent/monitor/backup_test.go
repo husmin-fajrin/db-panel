@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -436,13 +437,13 @@ func newBackupRig(t *testing.T) (*rig, *fakeScan, chan wait) {
 }
 
 // configureBackup sends monitor.configure naming folder (summaries an hour
-// apart, so only changes are reported), waits for the loop to pause again
-// and returns the answer's backup state.
+// apart, so only changes are reported) and returns the answer's backup
+// state. The interval stays 15 s, so the loop's pause goes on as it was
+// (K39): the folder is scanned at the next round.
 func (r *rig) configureBackup(folder string) *proto.BackupState {
 	r.t.Helper()
 	ev := resultEvent(r.t, r.dispatch("monitor.configure",
 		proto.MonitorConfigureParams{CheckEverySec: 15, SummaryEverySec: 3600, BackupFolder: folder}))
-	r.idle()
 	return ev.Snapshot.Backup
 }
 
@@ -511,23 +512,18 @@ func TestBackupScanOneAtATime(t *testing.T) {
 		t.Errorf("still-running warning logged %d times over 7 minutes, want 1..8", n)
 	}
 
-	// The hung scan returns: the next round scans the new folder.
+	// The hung scan returns: a round after its goroutine has noticed it
+	// scans the new folder. A round that starts a scan waits for it (the
+	// fake returns at once, after its start signal), so once a round has
+	// ended, the signal is there or no scan started in it.
 	fsc.setGate(nil)
 	stuck <- struct{}{}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		r.m.bmu.Lock()
-		running := r.m.bk.running
-		r.m.bmu.Unlock()
-		if !running {
-			break
+	for bound := time.Now().Add(5 * time.Second); len(fsc.started) == 0; {
+		if time.Now().After(bound) {
+			t.Fatal("no scan started once the hung scan returned")
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("scan goroutine did not return")
-		}
-		time.Sleep(time.Millisecond)
+		r.tick(15 * time.Second)
 	}
-	r.tick(15 * time.Second)
 	if got := fsc.waitStarted(t); got != "/srv/b" {
 		t.Fatalf("scan started on %q, want /srv/b once the first returned", got)
 	}
@@ -615,14 +611,13 @@ func TestConfigureKeepsSettingsWithBadFolder(t *testing.T) {
 	resp := r.dispatch("monitor.configure", proto.MonitorConfigureParams{CheckEverySec: 30, SummaryEverySec: 600, BackupFolder: "/home/x"})
 	ev := resultEvent(t, resp)
 	wantBackup(t, "configure", ev.Snapshot.Backup, proto.BackupState{Status: proto.BackupUnreadable, Reason: proto.BackupReasonHidden})
-	r.idle()
+	r.tick(15 * time.Second) // the running pause keeps its end (K39)
 	if r.cur.d != 30*time.Second {
 		t.Fatalf("loop pauses %v, want the 30s asked for", r.cur.d)
 	}
 	if o := r.m.options(); o.SummaryEvery != 600*time.Second {
 		t.Fatalf("options = %+v, want summaries every 600s", o)
 	}
-	r.tick(30 * time.Second)
 	r.tick(30 * time.Second)
 	if got := fsc.folders(); len(got) != 0 {
 		t.Fatalf("scans = %q, want none of a refused folder", got)
@@ -639,7 +634,7 @@ func TestConfigureRefusesOverlongFolder(t *testing.T) {
 	resp := r.dispatch("monitor.configure", proto.MonitorConfigureParams{CheckEverySec: 30, SummaryEverySec: 600, BackupFolder: long})
 	ev := resultEvent(t, resp)
 	wantBackup(t, "configure", ev.Snapshot.Backup, proto.BackupState{Status: proto.BackupUnreadable, Reason: proto.BackupReasonInvalid})
-	r.idle()
+	r.tick(15 * time.Second) // the running pause keeps its end (K39)
 	if r.cur.d != 30*time.Second {
 		t.Fatalf("loop pauses %v, want the 30s asked for", r.cur.d)
 	}
@@ -654,7 +649,6 @@ func TestConfigureRefusesOverlongFolder(t *testing.T) {
 	}
 	// The same folder again is no change.
 	resultEvent(t, r.dispatch("monitor.configure", proto.MonitorConfigureParams{CheckEverySec: 30, SummaryEverySec: 600, BackupFolder: long}))
-	r.idle()
 	r.m.mu.Lock()
 	again := r.m.backupGen
 	r.m.mu.Unlock()
@@ -696,12 +690,132 @@ func TestOldParamsWithoutFolderTurnScanOff(t *testing.T) {
 	r.tick(15 * time.Second)
 	// An older panel: no backup_folder at all.
 	ev := resultEvent(t, r.dispatch("monitor.configure", json.RawMessage(`{"check_every_sec":15,"summary_every_sec":3600}`)))
-	r.idle()
 	if ev.Snapshot.Backup != nil {
 		t.Fatalf("backup = %+v after params without a folder, want nil", ev.Snapshot.Backup)
 	}
 	r.tick(15 * time.Second)
 	if b := resultEvent(t, r.dispatch("monitor.snapshot", nil)).Snapshot.Backup; b != nil {
 		t.Fatalf("snapshot backup = %+v, want nil", b)
+	}
+}
+
+// TestValidBackupFolderSystemTrees (R-200): /var and /run themselves and
+// the system trees are refused as invalid, judged per path component;
+// /usr/local, /var/lib/mysql and the folders next to a refused tree are
+// accepted.
+func TestValidBackupFolderSystemTrees(t *testing.T) {
+	for _, p := range []string{
+		"/var", "/run", "/etc", "/etc/", "/etc/mysql", "/usr", "/usr/share", "/usr/localx",
+		"/usr/local/../etc", "/bin", "/sbin/x", "/lib", "/lib32", "/lib64/x", "/libx32",
+		"/boot/grub", "/var/lib/dpkg", "/var/lib/dpkg/info", "/var/lib/rpm",
+	} {
+		if reason, ok := ValidBackupFolder(p); ok || reason != proto.BackupReasonInvalid {
+			t.Errorf("ValidBackupFolder(%q) = %q, %v; want %q, false", p, reason, ok, proto.BackupReasonInvalid)
+		}
+	}
+	for _, p := range []string{
+		"/usr/local", "/usr/local/backup", "/var/lib/mysql", "/var/lib/dpkg-old",
+		"/run/backup", "/backup", "/var/backups",
+	} {
+		if reason, ok := ValidBackupFolder(p); !ok {
+			t.Errorf("ValidBackupFolder(%q) = %q, false; want accepted", p, reason)
+		}
+	}
+}
+
+// TestValidBackupFolderSymlinkToSystem (R-200): a folder that is a
+// symlink to a refused system tree is refused as invalid where the
+// monitor opens it (the scan judges the path the kernel resolved), and so
+// is never listed; one to /usr/local is scanned.
+func TestValidBackupFolderSymlinkToSystem(t *testing.T) {
+	dir := visibleTempDir(t)
+	for _, to := range []string{"/etc", "/var", "/usr/share"} {
+		link := filepath.Join(dir, "to"+strings.ReplaceAll(to, "/", "-"))
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := ValidBackupFolder(link); !ok {
+			t.Fatalf("the link's own path %q is refused; the test needs one the rule accepts", link)
+		}
+		got := *scanWithin(t, link).state(scanNow)
+		if want := (proto.BackupState{Status: proto.BackupUnreadable, Reason: proto.BackupReasonInvalid}); got != want {
+			t.Errorf("scan of %s -> %s = %+v, want %+v", link, to, got, want)
+		}
+	}
+	if fi, err := os.Stat("/usr/local"); err != nil || !fi.IsDir() {
+		return // no /usr/local on this machine to scan
+	}
+	link := filepath.Join(dir, "to-usr-local")
+	if err := os.Symlink("/usr/local", link); err != nil {
+		t.Fatal(err)
+	}
+	if got := scanWithin(t, link); got.status == proto.BackupUnreadable {
+		t.Errorf("scan of %s -> /usr/local = %+v, want it scanned", link, got)
+	}
+}
+
+// TestConfigureHiddenAndInvalidFolder: through monitor.configure, a folder
+// in a hidden tree is reported unreadable as hidden and a system folder as
+// invalid, in the answer and in the next report asked for, and neither is
+// scanned.
+func TestConfigureHiddenAndInvalidFolder(t *testing.T) {
+	r, fsc, _ := newBackupRig(t)
+	for folder, reason := range map[string]string{
+		"/tmp/x": proto.BackupReasonHidden,
+		"/etc":   proto.BackupReasonInvalid,
+	} {
+		want := proto.BackupState{Status: proto.BackupUnreadable, Reason: reason}
+		wantBackup(t, "configure "+folder, r.configureBackup(folder), want)
+		r.tick(15 * time.Second)
+		ev := resultEvent(t, r.dispatch("monitor.snapshot", nil))
+		wantBackup(t, "snapshot after "+folder, ev.Snapshot.Backup, want)
+	}
+	if got := fsc.folders(); len(got) != 0 {
+		t.Fatalf("scans = %q, want none of a refused folder", got)
+	}
+}
+
+// TestFolderLogCutSame: the folder a refused-folder line and an
+// unreadable-folder line carry is cut the same way, by logFolder: valid
+// UTF-8, at most maxLogFolder (256) bytes, on a rune boundary. The two
+// folders share their first 1000 bytes, an invalid byte among them; the
+// first is 2000 bytes (refused for its length), the second 1000 (scanned,
+// unreadable).
+func TestFolderLogCutSame(t *testing.T) {
+	r, _, _ := newBackupRig(t)
+	r.m.mu.Lock()
+	r.m.scan = func(_ string, now func() time.Time) backupResult {
+		return unreadable(proto.BackupReasonMissing, nil, now())
+	}
+	r.m.mu.Unlock()
+	long := "/srv/\xff" + strings.Repeat("é", 997)
+	if len(long) != 2000 {
+		t.Fatalf("long folder is %d bytes", len(long))
+	}
+	short := long[:1000]
+	want := logFolder(long)
+	if logFolder(short) != want {
+		t.Fatalf("logFolder differs for the two folders: %q, %q", logFolder(short), want)
+	}
+	if len(want) > 256 || !utf8.ValidString(want) || !strings.HasPrefix(strings.ToValidUTF8(long, ""), want) || len(want) < 250 {
+		t.Fatalf("logFolder = %q (%d bytes), want a valid UTF-8 cut of the folder near 256 bytes", want, len(want))
+	}
+
+	// Configure directly: through JSON the invalid byte would already be
+	// U+FFFD.
+	for _, folder := range []string{long, short} {
+		if err := r.m.Configure(proto.MonitorConfigureParams{CheckEverySec: 15, SummaryEverySec: 3600, BackupFolder: folder}); err != nil {
+			t.Fatal(err)
+		}
+		r.tick(15 * time.Second)
+	}
+	for _, msg := range []string{"backup folder not scanned", "backup folder not readable"} {
+		line := r.logs.line(msg)
+		if line == "" {
+			t.Fatalf("no %q line in the log", msg)
+		}
+		if !strings.Contains(line, `folder \"`+want+`\"`) {
+			t.Errorf("%q line does not carry the cut folder %q: %s", msg, want, line)
+		}
 	}
 }

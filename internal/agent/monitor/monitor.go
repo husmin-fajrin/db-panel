@@ -242,7 +242,10 @@ func (m *Monitor) Register(reg *commands.Registry) {
 		return m.forcedCheck(ctx)
 	})
 	reg.Register("monitor.snapshot", func(ctx context.Context, _ json.RawMessage) (any, error) {
-		m.checkMu.Lock()
+		// Waits for a running check the same way as monitor.configure.
+		if err := m.checkMu.LockContext(ctx); err != nil {
+			return nil, err
+		}
 		defer m.checkMu.Unlock()
 		return m.forcedCheck(ctx)
 	})
@@ -281,13 +284,15 @@ func (l checkLock) Unlock() {
 	}
 }
 
-// Configure validates and applies the panel's settings; the loop's next
-// pause uses the new check interval. Any backup folder is accepted: one
-// ValidBackupFolder refuses is kept unscanned and reported unreadable, and
-// a new folder drops the old folder's result. A folder over
-// maxBackupFolderLen bytes is refused before it is stored: only its first
-// maxBackupFolderLen+1 bytes are kept, still over the limit and so
-// reported unreadable (invalid) like any other refused folder (AG-1).
+// Configure validates and applies the panel's settings and wakes the
+// loop's pause: a shorter check interval brings the pause's end forward, a
+// longer one applies from the next pause (pause, K39). Any backup folder
+// is accepted: one ValidBackupFolder refuses is kept unscanned and
+// reported unreadable, and a new folder drops the old folder's result. A
+// folder over maxBackupFolderLen bytes is refused before it is stored:
+// only its first maxBackupFolderLen+1 bytes are kept, still over the limit
+// and so reported unreadable (invalid) like any other refused folder
+// (AG-1).
 func (m *Monitor) Configure(p proto.MonitorConfigureParams) error {
 	if !validInterval(p.CheckEverySec) {
 		return rangeError("check_every_sec", maxCheckEverySec)
@@ -532,16 +537,27 @@ func (m *Monitor) recordReplicas(ctx context.Context) {
 	}
 }
 
-// pause waits CheckEvery, starting over when Configure changes it. It
-// reports false once ctx is done.
+// pause waits until its deadline, CheckEvery from when it starts, worked
+// out once (K39). Configure wakes it: a new CheckEvery only moves the
+// deadline forward, to now plus the new interval when that is earlier; an
+// equal or longer one leaves it and applies from the next pause. So a
+// panel that configures more often than CheckEvery cannot hold the checks
+// back. It reports false once ctx is done.
 func (m *Monitor) pause(ctx context.Context) bool {
+	every := m.options().CheckEvery
+	deadline := m.now().Add(every)
+	wake := m.after(every)
 	for {
 		select {
 		case <-ctx.Done():
 			return false
-		case <-m.after(m.options().CheckEvery):
+		case <-wake:
 			return true
 		case <-m.reconf:
+			now := m.now()
+			if d := now.Add(m.options().CheckEvery); d.Before(deadline) {
+				deadline, wake = d, m.after(d.Sub(now))
+			}
 		}
 	}
 }

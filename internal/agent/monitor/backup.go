@@ -37,13 +37,39 @@ var (
 	refusedBackupRoots = []string{"/proc", "/sys", "/dev"}
 )
 
+// systemBackupRoots are refused with BackupReasonInvalid (spec R-200):
+// exact means the directory itself only.
+var systemBackupRoots = []struct {
+	path  string
+	exact bool
+}{
+	{"/var", true}, {"/run", true},
+	{"/etc", false}, {"/usr", false}, {"/bin", false}, {"/sbin", false},
+	{"/lib", false}, {"/lib32", false}, {"/lib64", false}, {"/libx32", false},
+	{"/boot", false}, {"/var/lib/dpkg", false}, {"/var/lib/rpm", false},
+}
+
+// allowedUnderSystem: trees accepted although under a refused root.
+var allowedUnderSystem = []string{"/usr/local"}
+
+// logFolder is the refused or scanned folder as both log lines write it:
+// valid UTF-8, cut to maxLogFolder bytes on a rune boundary.
+const maxLogFolder = 256
+
+func logFolder(p string) string { return clip(p, maxLogFolder) }
+
 // ValidBackupFolder reports whether p may be scanned as the backup folder,
 // and otherwise why not: proto.BackupReasonHidden for a folder at or under
 // /home, /root, /run/user, /tmp or /var/tmp, proto.BackupReasonInvalid for
 // any other refusal (not absolute or not clean, over 1024 bytes, a control
-// byte, "/", or at or under /proc, /sys or /dev). It reads p only, never
-// the file system. The length comes first: an over-long folder is refused
-// before filepath.Clean copies it.
+// byte, "/", at or under /proc, /sys or /dev, or a system folder of
+// systemBackupRoots outside allowedUnderSystem). Trees are judged per path
+// component: /usr/localx is under /usr, not /usr/local. It reads p only,
+// never the file system, so the check loop can call it without waiting on
+// a hung mount; a folder that is a symlink is judged again where the scan
+// opens it, on the path the kernel resolved (openBackupRoot), so a link to
+// /etc is refused there. The length comes first: an over-long folder is
+// refused before filepath.Clean copies it.
 func ValidBackupFolder(p string) (reason string, ok bool) {
 	if len(p) > maxBackupFolderLen || !filepath.IsAbs(p) || filepath.Clean(p) != p || p == "/" {
 		return proto.BackupReasonInvalid, false
@@ -53,11 +79,17 @@ func ValidBackupFolder(p string) (reason string, ok bool) {
 			return proto.BackupReasonInvalid, false
 		}
 	}
-	under := func(roots []string) bool {
-		return slices.ContainsFunc(roots, func(r string) bool { return p == r || strings.HasPrefix(p, r+"/") })
+	at := func(r string) bool { return p == r || strings.HasPrefix(p, r+"/") }
+	under := func(roots []string) bool { return slices.ContainsFunc(roots, at) }
+	system := false
+	for _, r := range systemBackupRoots {
+		if p == r.path || !r.exact && at(r.path) {
+			system = true
+			break
+		}
 	}
 	switch {
-	case under(refusedBackupRoots):
+	case under(refusedBackupRoots), system && !under(allowedUnderSystem):
 		return proto.BackupReasonInvalid, false
 	case under(hiddenBackupRoots):
 		return proto.BackupReasonHidden, false
@@ -368,7 +400,7 @@ func (m *Monitor) scanBackupFolder(ctx context.Context) {
 		return
 	}
 	if reason, ok := ValidBackupFolder(folder); !ok {
-		m.warn("backup folder not scanned", fmt.Errorf("folder %q: %s", clip(folder, maxBackupFolderLen), reason))
+		m.warn("backup folder not scanned", fmt.Errorf("folder %q: %s", logFolder(folder), reason))
 		return
 	}
 	now := m.now()
@@ -408,7 +440,7 @@ func (m *Monitor) scanBackupFolder(ctx context.Context) {
 	m.bk.res = res // a scan that returns after its bound is not recorded
 	m.bmu.Unlock()
 	if res.status == proto.BackupUnreadable {
-		err := fmt.Errorf("folder %q: %s", folder, res.reason)
+		err := fmt.Errorf("folder %q: %s", logFolder(folder), res.reason)
 		if res.detail != "" {
 			err = fmt.Errorf("%w (%s)", err, res.detail)
 		}

@@ -186,3 +186,19 @@ func TestChangedOnStartResult(t *testing.T) {
 		}
 	}
 }
+
+// TestRestartReadOnlyChangeReported (M-2): RestartReadOnly turning on or
+// off is reported at once, like the read-only flags themselves.
+func TestRestartReadOnlyChangeReported(t *testing.T) {
+	for _, from := range []bool{false, true} {
+		prev, cur := base(), base()
+		prev.RestartReadOnly, cur.RestartReadOnly = from, !from
+		if !changed(prev, cur, time.Minute, 85, 95, 80) {
+			t.Errorf("RestartReadOnly %v to %v: not changed", from, !from)
+		}
+		cur.RestartReadOnly = from
+		if changed(prev, cur, time.Minute, 85, 95, 80) {
+			t.Errorf("RestartReadOnly %v both times: changed", from)
+		}
+	}
+}

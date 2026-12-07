@@ -16,11 +16,11 @@ const (
 // changed reports whether cur differs from prev, the last reported
 // snapshot, in a way the panel must hear about at once (spec 5.1 "Kapan
 // melapor"): MySQL reachability, the read-only locks, the replication
-// threads, their errors and source, the pins (spec 5.12: a master pinned
-// at last closes master_unpinned at once), lag crossing lagThreshold (an unknown
-// lag is a state of its own), the binlog dump threads, disk use crossing
-// diskWarn or diskCrit percent, connections crossing connPct percent of
-// max_connections, a restart (uptime went down), the start lock's state
+// threads, their errors and source, RestartReadOnly (M-2), the pins
+// (spec 5.12: a master pinned at last closes master_unpinned at once), lag
+// crossing lagThreshold (an unknown lag is a state of its own), the binlog
+// dump threads, disk use crossing diskWarn or diskCrit percent,
+// connections crossing connPct percent of max_connections, a restart (uptime went down), the start lock's state
 // (startLockChanged) and the state of the quarantine's starts
 // (startResultChanged), performance_schema (by value, not pointer) and
 // the backup folder's state (backupChanged). The agent's clock
@@ -35,6 +35,7 @@ func changed(prev, cur proto.HealthSnapshot, lagThreshold time.Duration, diskWar
 		(prev.MySQLError == "") != (cur.MySQLError == ""),
 		prev.ReadOnly != cur.ReadOnly,
 		prev.SuperReadOnly != cur.SuperReadOnly,
+		prev.RestartReadOnly != cur.RestartReadOnly,
 		prev.BinlogDumpThreads != cur.BinlogDumpThreads,
 		prev.RolePin != cur.RolePin, prev.SourcePin != cur.SourcePin,
 		(prev.PinError == "") != (cur.PinError == ""),
