@@ -1429,18 +1429,31 @@ const auditInventoryAuto = "inventory_auto"
 //
 // A server is read this way at most once per autoInventoryEvery
 // (takeAutoInventory), however often its agent reconnects, and each read
-// sent writes one inventory_auto audit row (spec 5.8, 5.10). An agent
-// offline when it would be sent is not read: no row, and the window is
-// not used up.
+// sent writes one inventory_auto audit row (spec 5.8, 5.10). A read that
+// never reached the agent (offline before the check, or dropped between
+// the check and the send: hub.NotSent) writes no row and gives the window
+// back.
 func (r *Runner) refreshUnknownAccount(ctx context.Context, serverID int64) {
 	inv, err := r.d.Store.GetInventory(serverID)
 	if err != nil || !inv.Connected || inv.Account != "" {
 		return
 	}
-	if !r.d.Hub.IsOnline(serverID) || !r.takeAutoInventory(serverID) {
+	if !r.d.Hub.IsOnline(serverID) {
 		return
 	}
+	taken, ok := r.takeAutoInventory(serverID)
+	if !ok {
+		return
+	}
+	if r.autoInvTaken != nil {
+		r.autoInvTaken(serverID)
+	}
 	_, err = r.RefreshInventory(ctx, serverID)
+	if hub.NotSent(err) {
+		r.giveBackAutoInventory(serverID, taken)
+		r.log.Info("inventory not read on connect: the agent went offline first", "server_id", serverID)
+		return
+	}
 	r.auditAutoInventory(serverID, err)
 	if err != nil {
 		r.log.Warn("inventory not read on connect (MySQL account unknown)", "server_id", serverID, "err", logErr(err))
@@ -1450,19 +1463,29 @@ func (r *Runner) refreshUnknownAccount(ctx context.Context, serverID int64) {
 }
 
 // takeAutoInventory reports whether serverID may be read now
-// (refreshUnknownAccount) and, when it may, records now as its last read:
-// two connects at once get one read. A record ahead of the clock (the
-// clock was set back) does not hold reads: the window counts again from
-// now.
-func (r *Runner) takeAutoInventory(serverID int64) bool {
+// (refreshUnknownAccount) and, when it may, records now as its last read
+// and returns it: two connects at once get one read. A record ahead of the
+// clock (the clock was set back) does not hold reads: the window counts
+// again from now.
+func (r *Runner) takeAutoInventory(serverID int64) (time.Time, bool) {
 	r.autoInvMu.Lock()
 	defer r.autoInvMu.Unlock()
 	now := r.now()
 	if last, ok := r.autoInvAt[serverID]; ok && !last.After(now) && now.Sub(last) < autoInventoryEvery {
-		return false
+		return time.Time{}, false
 	}
 	r.autoInvAt[serverID] = now
-	return true
+	return now, true
+}
+
+// giveBackAutoInventory drops the record takeAutoInventory made at taken
+// for a read that was never sent, unless a later read replaced it.
+func (r *Runner) giveBackAutoInventory(serverID int64, taken time.Time) {
+	r.autoInvMu.Lock()
+	defer r.autoInvMu.Unlock()
+	if at, ok := r.autoInvAt[serverID]; ok && at.Equal(taken) {
+		delete(r.autoInvAt, serverID)
+	}
 }
 
 // forgetAutoInventory drops the record of a deleted server.

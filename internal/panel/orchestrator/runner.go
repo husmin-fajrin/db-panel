@@ -235,6 +235,9 @@ type Runner struct {
 	// autoInvMu. A deleted server's record is dropped.
 	autoInvMu sync.Mutex
 	autoInvAt map[int64]time.Time
+	// autoInvTaken, when set (tests), runs in refreshUnknownAccount right
+	// after the window is taken, before the read is sent.
+	autoInvTaken func(serverID int64)
 
 	mu     sync.Mutex
 	live   map[string]*liveJob // jobs with a goroutine

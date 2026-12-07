@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -529,5 +530,76 @@ func TestShellQuote(t *testing.T) {
 		if _, err := os.Stat(marker); err == nil {
 			t.Fatalf("value %q ran a command", v)
 		}
+	}
+}
+
+// TestInstallScriptPairRateLimited (P64): when "dbpanel agent pair" exits
+// with its rate-limited status (3), the script stops with that status and
+// adds nothing: the agent's own line (P64) is the whole explanation, and
+// no line blames the token or the panel address. Any other failure keeps
+// the token advice.
+func TestInstallScriptPairRateLimited(t *testing.T) {
+	t.Parallel()
+	const p64 = "Panel menolak karena terlalu banyak permintaan dari alamat ini. Tunggu satu menit, lalu jalankan lagi perintah ini."
+	script, err := agentapi.RenderInstallScript(agentapi.InstallScriptParams{
+		PanelURL: installPanelURL, Token: "ABCDE-FGHJK-MNPQR", AgentAddr: installAgentAddr,
+		CASHA256: strings.Repeat("ab", 32), WebPin: installWebPin,
+		BinSHA256: map[string]string{"amd64": strings.Repeat("11", 32), "arm64": strings.Repeat("22", 32)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		exit       int
+		wantCode   int
+		want, nope string
+	}{
+		{"dibatasi", 3, 3, p64, "Periksa token"},
+		{"token-ditolak", 1, 1, "Pairing gagal. Periksa token dan alamat panel, lalu ulangi.", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "dbpanel")
+			fake := "#!/bin/sh\n"
+			if tc.exit == 3 {
+				fake += "echo '" + p64 + "' >&2\n"
+			} else {
+				fake += "echo 'pemasangan gagal: token ditolak oleh panel' >&2\n"
+			}
+			fake += fmt.Sprintf("exit %d\n", tc.exit)
+			if err := os.WriteFile(bin, []byte(fake), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			harness := strings.Replace(string(script), `main "$@"`, "", 1)
+			harness = strings.Replace(harness, "BIN=/usr/local/bin/dbpanel", "BIN="+agentapi.ShellQuote(bin), 1)
+			harness = strings.Replace(harness, "UNIT_DIR=/etc/systemd/system", "UNIT_DIR="+agentapi.ShellQuote(dir), 1)
+			harness = strings.Replace(harness, "CONFIG_DIR=/etc/dbpanel", "CONFIG_DIR="+agentapi.ShellQuote(dir), 1)
+			harness += `
+id() { echo 0; }
+download_agent() { :; }
+systemctl() { echo "systemctl $*"; }
+sleep() { :; }
+main
+`
+			cmd := exec.Command("bash", "-c", harness)
+			out, err := cmd.CombinedOutput()
+			code := 0
+			if ee, ok := err.(*exec.ExitError); ok {
+				code = ee.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if code != tc.wantCode || !strings.Contains(string(out), tc.want) {
+				t.Fatalf("exit %d, output %q; want exit %d with %q", code, out, tc.wantCode, tc.want)
+			}
+			if tc.nope != "" && strings.Contains(string(out), tc.nope) {
+				t.Fatalf("output %q names %q after a rate-limited pairing", out, tc.nope)
+			}
+			if strings.Contains(string(out), "systemctl") {
+				t.Fatalf("the script went on after a failed pairing: %q", out)
+			}
+		})
 	}
 }

@@ -292,7 +292,11 @@ func (p *Panel) uiHandler(deps agentapi.Deps) http.Handler {
 // reads the request: a refused request never reaches the pairing token
 // (it is neither looked up nor used up) nor the moving write deadline of
 // the downloads, and is answered at once, 429 with P39 as plain text and
-// Retry-After: 60 (curl and the agent read it, not a browser). Every
+// Retry-After: 60. Neither reads Retry-After: the install script prints
+// the body of a refused download, the agent prints its own line for a 429
+// (P64), and the pairing command's curl -f shows only the status (P65 in
+// README and the guide explains it); the header is for any other client,
+// and 60 is the most a client may have to wait (less late in a window). Every
 // request let through counts, whatever next answers; a refused one does
 // not. Loopback has the same limit. While 4096 addresses are counted in
 // the current minute, a new address is refused too (SetMaxKeys).

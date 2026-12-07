@@ -95,7 +95,7 @@ func (c *WSConn) Call(ctx context.Context, cmd string, params any, result any) e
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return offlineError()
+		return notSentError{offlineError()}
 	}
 	c.pending[req.ID] = ch
 	c.mu.Unlock()

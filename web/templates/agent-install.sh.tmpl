@@ -131,7 +131,15 @@ WantedBy=multi-user.target
 UNIT
 
 	echo "Memasangkan agent ke panel..."
-	if ! DBPANEL_TOKEN="$TOKEN" DBPANEL_WEB_PIN="$WEB_PIN" "$BIN" agent pair --panel "$PANEL_URL" --ca-sha256 "$CA_SHA256" --agent-addr "$AGENT_ADDR" --dir "$CONFIG_DIR"; then
+	local rc=0
+	DBPANEL_TOKEN="$TOKEN" DBPANEL_WEB_PIN="$WEB_PIN" "$BIN" agent pair --panel "$PANEL_URL" --ca-sha256 "$CA_SHA256" --agent-addr "$AGENT_ADDR" --dir "$CONFIG_DIR" || rc=$?
+	# 3: the panel refused for too many requests from this address; the
+	# agent said so and to wait a minute. Neither the token nor the address
+	# is at fault, so nothing is added.
+	if [ "$rc" -eq 3 ]; then
+		exit 3
+	fi
+	if [ "$rc" -ne 0 ]; then
 		die "Pairing gagal. Periksa token dan alamat panel, lalu ulangi."
 	fi
 

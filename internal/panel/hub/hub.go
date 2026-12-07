@@ -233,7 +233,7 @@ func (h *Hub) Call(ctx context.Context, serverID int64, cmd string, params any, 
 	c, ok := h.conns[serverID]
 	h.mu.Unlock()
 	if !ok {
-		return ErrOffline
+		return notSentError{offlineError()}
 	}
 	err := c.Call(ctx, cmd, params, result)
 	if ae, ok := errors.AsType[*AgentError](err); ok {
@@ -506,6 +506,23 @@ func readResponse(resp proto.Response, result any) error {
 
 func timeoutError() *proto.Error {
 	return &proto.Error{Code: proto.CodeTimeout, Message: "batas waktu perintah habis"}
+}
+
+// notSentError is the hub's offline failure of a call that never left the
+// panel (no live connection, or one closed before the request was
+// written): the agent did not see the command. It unwraps to the
+// *proto.Error, so errors.Is(err, ErrOffline) still holds.
+type notSentError struct{ err *proto.Error }
+
+func (e notSentError) Error() string { return e.err.Error() }
+func (e notSentError) Unwrap() error { return e.err }
+
+// NotSent reports whether err is the failure of a call that never reached
+// the agent. A call that fails otherwise (a timeout, a write that failed,
+// a link that dropped while it waited) may have reached it.
+func NotSent(err error) bool {
+	_, ok := errors.AsType[notSentError](err)
+	return ok
 }
 
 // offlineError is a copy of proto.ErrOffline, so a caller that edits the

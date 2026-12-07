@@ -615,3 +615,22 @@ func TestCreateTokenChecksPairedState(t *testing.T) {
 		t.Fatalf("missing server: %v", err)
 	}
 }
+
+// TestCreateUserRefusesAuditAgent (review M6): AuditUserAgent is the audit
+// log's actor for entries no panel user asked for, so no user may be
+// created with that name, in any letter case (P66); nothing is stored.
+func TestCreateUserRefusesAuditAgent(t *testing.T) {
+	s := openTemp(t)
+	const p66 = "Nama pengguna itu dipakai sistem; pilih nama lain."
+	for _, name := range []string{AuditUserAgent, "Agent", "AGENT", " agent "} {
+		if err := s.CreateUser(name, "hash"); err == nil || err.Error() != p66 {
+			t.Errorf("CreateUser(%q) err = %v, want %q", name, err, p66)
+		}
+	}
+	if n, err := s.CountUsers(); err != nil || n != 0 {
+		t.Fatalf("users after the refusals = %d, %v", n, err)
+	}
+	if err := s.CreateUser("agen", "hash"); err != nil {
+		t.Fatalf("CreateUser(agen): %v", err)
+	}
+}

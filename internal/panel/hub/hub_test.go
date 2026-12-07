@@ -793,3 +793,21 @@ func TestHubDisconnectDuringCallIsNotLabelled(t *testing.T) {
 		}
 	}
 }
+
+// TestCallNotSent: a call to a server without a live connection never
+// reaches an agent: NotSent says so, and it is still ErrOffline. An
+// agent's own failure with the offline code is not NotSent.
+func TestCallNotSent(t *testing.T) {
+	h := New(&fakeListener{})
+	err := h.Call(context.Background(), 42, "probe", nil, nil)
+	if !NotSent(err) || !errors.Is(err, ErrOffline) || err.Error() != ErrOffline.Error() {
+		t.Fatalf("Call without a connection = %v (NotSent %v)", err, NotSent(err))
+	}
+	agentSaid := &AgentError{Server: 42, Err: offlineError()}
+	if NotSent(agentSaid) {
+		t.Fatal("an agent's answer with the offline code counts as not sent")
+	}
+	if NotSent(offlineError()) {
+		t.Fatal("a link that dropped during a call counts as not sent")
+	}
+}

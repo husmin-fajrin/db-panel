@@ -1142,6 +1142,23 @@ func forgetAllReplicaPorts(stdout, stderr io.Writer) int {
 	return 0
 }
 
+// exitPairRateLimited is the exit status of "agent pair" when the panel
+// answered 429 (ErrPanelRateLimited): the install script tells it from
+// other failures, whose advice names the token and the panel address.
+const exitPairRateLimited = 3
+
+// pairFailed reports a failed "agent pair" and returns its exit status: a
+// rate-limited request is P64 alone with exitPairRateLimited, anything
+// else "pemasangan gagal: <err>" with 1.
+func pairFailed(err error, stderr io.Writer) int {
+	if errors.Is(err, ErrPanelRateLimited) {
+		fmt.Fprintln(stderr, textPanelRateLimited)
+		return exitPairRateLimited
+	}
+	fmt.Fprintf(stderr, "pemasangan gagal: %v\n", err)
+	return 1
+}
+
 func mainPair(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("agent pair", stderr)
 	panelURL := fs.String("panel", "", "alamat panel, mis. https://192.168.1.10:8080")
@@ -1208,8 +1225,7 @@ func mainPair(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	cfg, err := Pair(ctx, *panelURL, token, *dir, nil, PairOptions{CASHA256: *caPin, AgentAddr: *agentAddr, WebPin: *webPin})
 	if err != nil {
-		fmt.Fprintf(stderr, "pemasangan gagal: %v\n", err)
-		return 1
+		return pairFailed(err, stderr)
 	}
 	fmt.Fprintf(stdout, "Agent terpasang sebagai server #%d (panel %s). Jalankan: dbpanel agent --dir %s\n",
 		cfg.ServerID, cfg.PanelAddr, *dir)
@@ -1241,8 +1257,7 @@ func mainPairTokenFile(panelURL, path string, otherSource bool, agentAddr, dir s
 	defer stop()
 	cfg, err := pairFromFile(ctx, panelURL, path, dir, agentAddr)
 	if err != nil {
-		fmt.Fprintf(stderr, "pemasangan gagal: %v\n", err)
-		return 1
+		return pairFailed(err, stderr)
 	}
 	fmt.Fprintf(stdout, "Agent terpasang sebagai server #%d (panel %s). Jalankan: dbpanel agent --dir %s\n",
 		cfg.ServerID, cfg.PanelAddr, dir)

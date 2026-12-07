@@ -65,6 +65,15 @@ var ErrWebPinMismatch = errors.New("kunci sertifikat panel tidak cocok dengan pi
 // ErrCAMismatch is Pair's error when the panel's CA is not the pinned one.
 var ErrCAMismatch = errors.New("CA panel tidak cocok dengan yang diharapkan")
 
+// textPanelRateLimited is P64 (not in the spec): what "agent pair" says
+// when the panel answers 429. The panel's own body is not shown: it is
+// remote text on a root terminal.
+const textPanelRateLimited = "Panel menolak karena terlalu banyak permintaan dari alamat ini. Tunggu satu menit, lalu jalankan lagi perintah ini."
+
+// ErrPanelRateLimited is Pair's error when the panel refused the request
+// for too many requests from this address (429); the token was not used.
+var ErrPanelRateLimited = errors.New(textPanelRateLimited)
+
 // Pair exchanges a one-time token for a client certificate. It generates the
 // agent's key locally, sends only a CSR, and on success writes agent.key,
 // agent.crt, ca.crt and finally agent.yaml into dir. A nil client uses one
@@ -134,6 +143,8 @@ func Pair(ctx context.Context, panelURL, token, dir string, client *http.Client,
 	case http.StatusOK:
 	case http.StatusForbidden:
 		return config.Config{}, errors.New("token ditolak oleh panel")
+	case http.StatusTooManyRequests:
+		return config.Config{}, ErrPanelRateLimited
 	default:
 		var e struct {
 			Error string `json:"error"`

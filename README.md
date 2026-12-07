@@ -228,6 +228,8 @@ atau sistem operasi ke Indonesia agar urutannya hari/bulan/tahun.
 Server database harus bisa menjangkau panel di port 8080 (unduhan dan
 pairing) dan 8443 (koneksi agent). Bila pairing gagal (token kedaluwarsa
 atau sudah dipakai), buat token baru dari halaman server lalu ulangi.
+Bila perintah pemasangan agent berhenti dengan "error: 429", panel sedang membatasi permintaan dari alamat itu. Tunggu satu menit, lalu jalankan lagi.
+Lihat juga panduan "Pemasangan agent berhenti".
 
 **Pasang ulang agent:** bila server database dipasang ulang atau isi
 `/etc/dbpanel` di server itu hilang, buka halaman server lalu klik **Pasang
@@ -3281,6 +3283,7 @@ dulu syarat yang tertulis tepat di atasnya.
 8. Memperbaiki baris merah
 9. Replika yang tersambung di luar alur panel
 10. Memakai bekas replika sebagai server mandiri
+11. Pemasangan agent berhenti
 
 ### Promote darurat
 
@@ -4218,6 +4221,14 @@ panel tidak bisa menyatukannya lagi.
 
 Bila salah satu pemeriksaan di atas tidak cocok, atau sebuah langkah gagal:
 jangan arahkan aplikasi ke server ini, dan panggil admin MySQL.
+
+### Pemasangan agent berhenti
+
+Kapan dipakai: perintah pemasangan agent yang disalin dari halaman server berhenti dengan pesan galat di server database.
+
+Bila perintah pemasangan agent berhenti dengan "error: 429", panel sedang membatasi permintaan dari alamat itu. Tunggu satu menit, lalu jalankan lagi.
+
+Bila pairing gagal karena token kedaluwarsa atau sudah dipakai, buat token baru dari halaman server lalu jalankan perintah barunya.
 
 ## Catatan audit
 

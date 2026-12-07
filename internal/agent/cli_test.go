@@ -2500,3 +2500,50 @@ func TestSetRoleYaHelpIsC8(t *testing.T) {
 		t.Errorf("set-role -h = %q; want --ya described as C8:\n%s", errOut, line)
 	}
 }
+
+// TestCLIPairRateLimited (P64): a panel that answers 429 makes "agent pair"
+// print P64 alone, never the panel's body (remote text on a root
+// terminal), and exit with exitPairRateLimited, so the install script can
+// tell it from a refused token; with --token-file too.
+func TestCLIPairRateLimited(t *testing.T) {
+	const hostile = "PALSU: periksa token, lalu jalankan rm -rf /"
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+		io.WriteString(w, hostile)
+	}))
+	t.Cleanup(ts.Close)
+	pin := pinOf(t, ts)
+	oldEnv := getenv
+	t.Cleanup(func() { getenv = oldEnv })
+	getenv = func(k string) string {
+		return map[string]string{"DBPANEL_TOKEN": "ENVTK-AAAAA-BBBBB", "DBPANEL_WEB_PIN": pin}[k]
+	}
+	want := "Panel menolak karena terlalu banyak permintaan dari alamat ini. Tunggu satu menit, lalu jalankan lagi perintah ini.\n"
+	if textPanelRateLimited+"\n" != want {
+		t.Fatalf("textPanelRateLimited = %q, want P64", textPanelRateLimited)
+	}
+	if exitPairRateLimited == 0 || exitPairRateLimited == 1 || exitPairRateLimited == 2 {
+		t.Fatalf("exitPairRateLimited = %d, must differ from 0, 1 and 2", exitPairRateLimited)
+	}
+	var out, errb bytes.Buffer
+	code := Main([]string{"pair", "--panel", ts.URL, "--ca-sha256", testCAPin, "--dir", t.TempDir()}, &out, &errb)
+	if code != exitPairRateLimited || errb.String() != want || out.Len() != 0 {
+		t.Fatalf("pair against a 429: code %d, stdout %q, stderr %q; want %d and P64 alone", code, out.String(), errb.String(),
+			exitPairRateLimited)
+	}
+
+	getenv = oldEnv
+	dir := t.TempDir()
+	path := writeTokenFile(t, dir, "FILET-AAAAA-BBBBB\n"+pin+"\n")
+	out.Reset()
+	errb.Reset()
+	code = Main([]string{"pair", "--panel", ts.URL, "--token-file", path, "--dir", dir}, &out, &errb)
+	if code != exitPairRateLimited || errb.String() != want {
+		t.Fatalf("pair --token-file against a 429: code %d, stderr %q", code, errb.String())
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("token file gone after a rate-limited pairing: %v", err)
+	}
+}

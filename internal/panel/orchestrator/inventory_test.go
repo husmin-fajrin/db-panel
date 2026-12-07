@@ -326,3 +326,32 @@ func TestAutoInventoryClockSetBack(t *testing.T) {
 		t.Fatalf("10 minutes after the set-back read: %d reads, want 3", got)
 	}
 }
+
+// TestAutoInventoryNotSentKeepsWindow (review M3): an agent that drops
+// between the online check and the send gets no read: the read is not
+// audited and does not use up the 10-minute window, so the next connect
+// reads.
+func TestAutoInventoryNotSentKeepsWindow(t *testing.T) {
+	e := newEnv(t)
+	newAutoClock(e)
+	fa := unknownAccountMaster(e)
+	ctx := context.Background()
+
+	e.r.autoInvTaken = func(int64) { fa.detach() }
+	e.r.refreshUnknownAccount(ctx, fa.id)
+	e.r.autoInvTaken = nil
+	if got := fa.count("mysql.inventory"); got != 0 {
+		t.Fatalf("mysql.inventory reached a detached agent (%d)", got)
+	}
+	if n := len(autoInventoryRows(t, e, fa.id)); n != 0 {
+		t.Fatalf("a read never sent wrote %d audit rows", n)
+	}
+	fa.attach()
+	e.r.refreshUnknownAccount(ctx, fa.id)
+	if got := fa.count("mysql.inventory"); got != 1 {
+		t.Fatalf("the connect after an unsent read: %d reads, want 1 (the unsent one used up the window)", got)
+	}
+	if n := len(autoInventoryRows(t, e, fa.id)); n != 1 {
+		t.Fatalf("after the sent read: %d audit rows, want 1", n)
+	}
+}

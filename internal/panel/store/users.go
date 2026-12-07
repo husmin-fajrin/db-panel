@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // User is a panel login account.
@@ -15,6 +16,11 @@ type User struct {
 
 // CreateUser adds a user; the username must be unique.
 func (s *Store) CreateUser(username, hash string) error {
+	// The audit log's actor for what no panel user asked for: a user of
+	// that name would make those rows read as the user's.
+	if strings.EqualFold(strings.TrimSpace(username), AuditUserAgent) {
+		return errors.New(textUsernameReserved)
+	}
 	_, err := s.db.Exec(`INSERT INTO users (username, password_hash) VALUES (?, ?)`, username, hash)
 	if err != nil {
 		if isUniqueViolation(err, "users.username") {
@@ -24,6 +30,10 @@ func (s *Store) CreateUser(username, hash string) error {
 	}
 	return nil
 }
+
+// textUsernameReserved is P66 (not in the spec): CreateUser's refusal of
+// AuditUserAgent as a username.
+const textUsernameReserved = "Nama pengguna itu dipakai sistem; pilih nama lain."
 
 // GetUser returns the user with the given username, or ErrNotFound.
 func (s *Store) GetUser(username string) (User, error) {
