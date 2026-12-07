@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/backupdir"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 )
@@ -221,6 +222,10 @@ const (
 	// not know yet, on an action that asks for the backup tick.
 	textG8k = "Keadaan folder cadangan belum diketahui (folder baru diubah, atau agent master belum melapor). Centang " +
 		"bila Anda sudah memastikan sendiri cadangan terbaru ada."
+	// textG8s is T22b (spec 5.11): the master's stored backup folder is
+	// under a system folder the form now refuses (T22, R-200); %s is the
+	// folder, bounded by maxGateFolder.
+	textG8s = "Folder cadangan %s berada di bawah direktori sistem dan tidak lagi diterima. Pilih folder lain di halaman server."
 )
 
 // gateDiskCeiling is the disk use, in percent, from which the disk row is
@@ -239,6 +244,10 @@ const refreshButton = "Segarkan"
 
 // maxGateValue bounds an agent's value in a row (a version, a role pin).
 const maxGateValue = 32
+
+// maxGateFolder bounds a stored backup folder in a row (T22b), as the
+// panel's texts bound a file name (up to 1024 bytes are stored).
+const maxGateFolder = 300
 
 // maxClockSkew: a clock further than this from the panel host's is red.
 const maxClockSkew = 30 * time.Second
@@ -670,11 +679,16 @@ func (c *gateCtx) perfSchemaRow() (GateRow, error) {
 // monitor.JudgeBackup). No folder set is judged first, from the store,
 // whether or not the agent is connected (Ruling R26): yellow, with its own
 // fix, and it asks for the operator's tick on a planned promote and a
-// rebuild. With a folder set and the agent away, the last report is not
-// judged (Ruling R25). With a folder set, the agent connected and the
-// folder's state not known (pending, or not in the report), a planned
-// promote and a rebuild ask for the tick too (T8, spec 5.1); an emergency
-// asks for none and keeps G10b.
+// rebuild. A stored folder under a system folder the form now refuses
+// (backupdir.SystemBackupRoot, R-200) is judged next, from the store too:
+// red T22b with the G8 fix, still asking for the tick where the action
+// does (an emergency is never refused by a row). With a folder set and
+// the agent away, the last report is not judged (Ruling R25). With a
+// folder set, the agent connected and the folder's state not known
+// (pending, not in the report, or a report that is not live, which the
+// backup alert does not judge either: spec 5.10, K43), a planned promote
+// and a rebuild ask for the tick too (T8, spec 5.1); an emergency asks for
+// none and keeps G10b, or P33 for a report older than StaleAfter.
 func (c *gateCtx) backupRow() (GateRow, error) {
 	m := c.master
 	if m.srv.BackupDir == "" {
@@ -683,10 +697,18 @@ func (c *gateCtx) backupRow() (GateRow, error) {
 		row.NeedsAck = c.ackAction()
 		return row, nil
 	}
+	if backupdir.SystemBackupRoot(m.srv.BackupDir) != "" {
+		row := combine(keyBackup, labelBackup, []verdict{red(textG8s, agentPart(m.srv.BackupDir, maxGateFolder))}, textG8f)
+		row.NeedsAck = c.ackAction()
+		return row, nil
+	}
 	if !m.online {
 		return combine(keyBackup, labelBackup, []verdict{unknown(labelBackup, m)}, textG8f), nil
 	}
-	b := monitor.JudgeBackup(m.view, m.srv, c.r.now())
+	b := monitor.BackupVerdict{Status: monitor.BackupStatusUnknown}
+	if m.live {
+		b = monitor.JudgeBackup(m.view, m.srv, c.r.now())
+	}
 	switch b.Status {
 	case monitor.BackupStatusOK:
 		return combine(keyBackup, labelBackup, nil, ""), nil
@@ -702,7 +724,7 @@ func (c *gateCtx) backupRow() (GateRow, error) {
 		row.NeedsAck = true
 		return row, nil
 	}
-	return combine(keyBackup, labelBackup, []verdict{unknown(labelBackup, m)}, textG8f), nil
+	return combine(keyBackup, labelBackup, []verdict{unjudged(labelBackup, m)}, textG8f), nil
 }
 
 // ackAction reports whether the action asks for the backup tick when the

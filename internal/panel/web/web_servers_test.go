@@ -26,6 +26,8 @@ const (
 	wantB4 = "Folder di bawah %s tidak terlihat oleh layanan agent; pakai folder lain, misalnya /var/backups/mysql."
 	wantB5 = "Folder %s tidak boleh dipakai sebagai folder cadangan."
 	wantB6 = "Umur paling lama harus 1 sampai 8760 jam."
+	// T22 (spec 5.11), word for word.
+	wantT22 = "Folder di bawah direktori sistem (%s) tidak diterima sebagai folder cadangan. Pakai folder lain, misalnya /backup."
 )
 
 // backupEnv is one paired, online server (db1) with a fake monitor.
@@ -123,6 +125,10 @@ func TestSaveServerBackup(t *testing.T) {
 		{"/var/backups/my\u0085sql", "24", wantB3},
 		{"/", "24", fmt.Sprintf(wantB5, "/")},
 		{"/proc/1", "24", fmt.Sprintf(wantB5, "/proc")},
+		{"/etc/mysql/", "24", fmt.Sprintf(wantT22, "/etc")},
+		{"/usr/localx", "24", fmt.Sprintf(wantT22, "/usr")},
+		{"/var", "24", fmt.Sprintf(wantT22, "/var")},
+		{"/var/lib/dpkg/info", "24", fmt.Sprintf(wantT22, "/var/lib/dpkg")},
 		{"/srv/b", "0", wantB6},
 		{"/srv/b", "8761", wantB6},
 		{"/srv/b", "dua", wantB6},
@@ -347,6 +353,64 @@ func TestBackupCardAfterSaveForgetsOldReport(t *testing.T) {
 	}
 	if v, _ := mon.View(srv.ID); v.Snap == nil || !v.Snap.MySQLOK {
 		t.Errorf("the rest of the view was dropped: %+v", v.Snap)
+	}
+}
+
+// wantP67 is the backup card's state line while the server's last report
+// is not live (P67, not in the spec).
+const wantP67 = "Keadaan folder belum diketahui: belum ada laporan baru dari agent."
+
+// TestBackupCardNoExtrapolation (spec 5.10): a report the backup alert
+// treats as unknown (the agent away, or connected but silent longer than
+// StaleAfter, 6 minutes by default) is not judged on the card: no age
+// grown by the time since it, no stale verdict, but P67. A live report is
+// judged as before.
+func TestBackupCardNoExtrapolation(t *testing.T) {
+	e, mon, srv := backupEnv(t)
+	c := e.cookie()
+	if err := e.st.SetServerBackup(srv.ID, "/var/backups/mysql", 24); err != nil {
+		t.Fatal(err)
+	}
+	view := func(ago time.Duration, ageSec int64) monitor.View {
+		return monitor.View{ServerID: srv.ID, ReceivedAt: time.Now().Add(-ago), Snap: &proto.HealthSnapshot{MySQLOK: true,
+			Backup: &proto.BackupState{Status: proto.BackupOK, NewestAgeSec: ageSec, NewestSize: 4096}}}
+	}
+	card := func() string {
+		t.Helper()
+		rec := e.do("GET", "/servers/1", nil, c)
+		wantCode(t, rec, http.StatusOK)
+		return backupCardOf(t, rec.Body.String())
+	}
+	mon.setView(view(time.Minute, 3600))
+	if got := card(); !strings.Contains(got, "Berkas terbaru: 1 jam lalu, 4 KB.") {
+		t.Fatalf("live report:\n%s", got)
+	}
+	notJudged := func(what string) {
+		t.Helper()
+		got := card()
+		if !strings.Contains(got, wantP67) || strings.Contains(got, "Berkas terbaru") || strings.Contains(got, "berumur") {
+			t.Errorf("%s: card\n%s", what, got)
+		}
+	}
+	// Connected, silent for three hours: neither "4 jam lalu" nor a
+	// file grown past its limit.
+	mon.setView(view(3*time.Hour, 3600))
+	notJudged("silent agent, fresh file")
+	mon.setView(view(3*time.Hour, 23*3600))
+	notJudged("silent agent, file under its limit when reported")
+	// A report from the agent's backlog is not live either.
+	v := view(time.Minute, 3600)
+	v.Backlog = true
+	mon.setView(v)
+	notJudged("backlog report")
+	// The agent away, with a report a minute old.
+	mon.setView(view(time.Minute, 23*3600+3500))
+	e.hub.Detach(srv.ID, fakeConn{})
+	notJudged("agent away")
+	// No report at all keeps its own words.
+	mon.setView(monitor.View{ServerID: srv.ID})
+	if got := card(); !strings.Contains(got, "Belum ada laporan dari agent.") {
+		t.Errorf("no report: card\n%s", got)
 	}
 }
 

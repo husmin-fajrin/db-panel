@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/auth"
+	"github.com/husmin-fajrin/db-panel/internal/panel/backupdir"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 )
@@ -23,12 +24,19 @@ const (
 	msgBackupMaxAge        = "Umur paling lama harus 1 sampai 8760 jam."
 	backupNoReport         = "Belum ada laporan dari agent."
 	backupNewestFile       = "Berkas terbaru: %s lalu, %s."
+	// msgSystemFolder is T22 (spec 5.11), word for word; %s is the refused
+	// system root (backupdir.SystemBackupRoot).
+	msgSystemFolder = "Folder di bawah direktori sistem (%s) tidak diterima sebagai folder cadangan. Pakai folder lain, misalnya /backup."
+	// backupNotLive is P67 (not in the spec): the state line while the
+	// server's last report is not live (monitor.Live), which the backup
+	// alert does not judge either (spec 5.10).
+	backupNotLive = "Keadaan folder belum diketahui: belum ada laporan baru dari agent."
 )
 
 // The folder rule, the same as the agent's ValidBackupFolder
 // (internal/agent/monitor) except that it also refuses C1 controls and
-// invalid UTF-8: TestBackupFolderRulesMatchAgent holds the two to the
-// same table.
+// invalid UTF-8: TestBackupFolderRulesMatchAgent and
+// TestValidBackupFolderPanelMatchesAgent hold the two to the same tables.
 const (
 	maxBackupFolderLen = 1024
 	minBackupMaxAge    = 1
@@ -46,12 +54,14 @@ var (
 // validBackupFolder checks a backup folder as the agent will (it reads p
 // only, never the file system) and, when it is refused, says why for the
 // operator: B5 for "/" and a folder at or under /proc, /sys or /dev, B4
-// for one at or under a tree the agent's service does not see, B3 for
+// for one at or under a tree the agent's service does not see, T22 for
+// one under a system folder (backupdir.SystemBackupRoot, R-200), B3 for
 // anything else refused (not absolute or not clean, over 1024 bytes, a
 // control character, C1 included, or not valid UTF-8: the last two
 // stricter than the agent, Ruling R23). The empty folder ("no backup here") is refused like the
 // agent refuses it: the form handles it before the rule. The texts never
-// hold p.
+// hold p. A symlink is not followed: the agent judges where it leads when
+// it scans (reason invalid).
 func validBackupFolder(p string) (text string, ok bool) {
 	if p == "/" {
 		return fmt.Sprintf(msgBackupFolderRefused, "/"), false
@@ -75,6 +85,9 @@ func validBackupFolder(p string) (text string, ok bool) {
 		if under(root) {
 			return fmt.Sprintf(msgBackupFolderHidden, root), false
 		}
+	}
+	if root := backupdir.SystemBackupRoot(p); root != "" {
+		return fmt.Sprintf(msgSystemFolder, root), false
 	}
 	return "", true
 }
@@ -124,7 +137,11 @@ func backupMaxAge(srv store.Server) int {
 
 // newBackupCard is srv's backup card from its stored folder and the
 // monitor's view v: no state line without a folder; "no report yet"
-// until the agent reports the folder; the newest file's age and size
+// until the agent reports the folder; P67 while its report is not live
+// (the agent away, silent longer than StaleAfter, a report from its
+// backlog or restored at the panel's start), whose age the backup alert
+// does not judge either, so no age grown by the time since that report
+// (spec 5.10); for a live report the newest file's age and size
 // when it is fine; else the monitor's words for the problem, with
 // "master <name>" on a master and "server <name>" on any other server
 // (Ruling R19). A negative age or size from the agent shows as 0. A
@@ -134,11 +151,13 @@ func (a *app) newBackupCard(srv store.Server, v monitor.View) backupCard {
 	maxAge := backupMaxAge(srv)
 	c := backupCard{Dir: shownBackupFolder(srv.BackupDir), MaxAgeHours: strconv.Itoa(maxAge)}
 	b := monitor.JudgeBackup(v, srv, a.Now())
-	switch b.Status {
-	case monitor.BackupStatusUnset:
-	case monitor.BackupStatusUnknown:
+	switch {
+	case b.Status == monitor.BackupStatusUnset:
+	case b.Status == monitor.BackupStatusUnknown:
 		c.State = backupNoReport
-	case monitor.BackupStatusOK:
+	case !a.liveReport(srv.ID, v):
+		c.State = backupNotLive
+	case b.Status == monitor.BackupStatusOK:
 		c.State = fmt.Sprintf(backupNewestFile, monitor.BackupAge(max(b.AgeSec, 0)), fmtBytes(uint64(max(b.Size, 0))))
 		if b.Truncated {
 			c.State += " " + monitor.BackupTruncatedText
@@ -158,7 +177,8 @@ func (a *app) newBackupCard(srv store.Server, v monitor.View) backupCard {
 // (POST /servers/{id}/backup), then has the monitor send it to the agent.
 // An empty folder means the server keeps no backup here; the limit is
 // checked all the same. A refused form stores nothing and shows the page
-// again with the text and the input.
+// again with the text and the input: a stored folder the rule now refuses
+// (T22) is neither cleared nor rewritten, and saving it again is refused.
 func (a *app) saveServerBackup(w http.ResponseWriter, r *http.Request) {
 	srv, ok := a.serverFromPath(w, r)
 	if !ok {
@@ -183,7 +203,9 @@ func (a *app) saveServerBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	err = a.Store.SetServerBackup(srv.ID, dir, maxAge)
 	// The folder and the limit before and after, whole (spec 5.1): the
-	// stored folder passed the same rule when it was saved.
+	// stored folder passed the rule of its day when it was saved (one
+	// under a system folder, stored before T22, passed; it is kept, the
+	// gate's backup row red with T22b, until a save replaces it).
 	a.audit(r, "server_backup", auditServer, srv.ID, map[string]any{
 		auditOldBackupDir: srv.BackupDir, auditBackupDir: dir,
 		"old_max_age_hours": srv.BackupMaxAgeHours, "max_age_hours": maxAge,

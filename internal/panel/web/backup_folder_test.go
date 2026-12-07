@@ -102,6 +102,63 @@ func TestBackupFolderRulesMatchAgent(t *testing.T) {
 	}
 }
 
+// wantT22 is T22 (spec 5.11), word for word.
+const wantT22 = "Folder di bawah direktori sistem (%s) tidak diterima sebagai folder cadangan. Pakai folder lain, misalnya /backup."
+
+// TestValidBackupFolderPanelMatchesAgent (R-200): over the agent's table
+// of system folders (TestValidBackupFolderSystemTrees) the form refuses
+// what the agent refuses and accepts what it accepts. A clean folder
+// under a refused root gets T22 with that root; the two folders that are
+// not clean get B3, as any folder that is not clean does, and as the form
+// stores it (trailing slash trimmed) "/etc/" gets T22 too.
+func TestValidBackupFolderPanelMatchesAgent(t *testing.T) {
+	t22 := func(root string) string { return fmt.Sprintf(wantT22, root) }
+	for _, c := range []struct{ path, want, form string }{
+		{"/var", t22("/var"), ""},
+		{"/run", t22("/run"), ""},
+		{"/etc", t22("/etc"), ""},
+		{"/etc/", wantB3, t22("/etc")},
+		{"/etc/mysql", t22("/etc"), ""},
+		{"/usr", t22("/usr"), ""},
+		{"/usr/share", t22("/usr"), ""},
+		{"/usr/localx", t22("/usr"), ""},
+		{"/usr/local/../etc", wantB3, wantB3},
+		{"/bin", t22("/bin"), ""},
+		{"/sbin/x", t22("/sbin"), ""},
+		{"/lib", t22("/lib"), ""},
+		{"/lib32", t22("/lib32"), ""},
+		{"/lib64/x", t22("/lib64"), ""},
+		{"/libx32", t22("/libx32"), ""},
+		{"/boot/grub", t22("/boot"), ""},
+		{"/var/lib/dpkg", t22("/var/lib/dpkg"), ""},
+		{"/var/lib/dpkg/info", t22("/var/lib/dpkg"), ""},
+		{"/var/lib/rpm", t22("/var/lib/rpm"), ""},
+		{"/usr/local", "", ""},
+		{"/usr/local/backup", "", ""},
+		{"/var/lib/mysql", "", ""},
+		{"/var/lib/dpkg-old", "", ""},
+		{"/run/backup", "", ""},
+		{"/backup", "", ""},
+		{"/var/backups", "", ""},
+	} {
+		text, ok := validBackupFolder(c.path)
+		if ok != (c.want == "") || text != c.want {
+			t.Errorf("validBackupFolder(%q) = %q, %v; want %q", c.path, text, ok, c.want)
+		}
+		_, agentOK := agentmonitor.ValidBackupFolder(c.path)
+		if ok != agentOK {
+			t.Errorf("%q: panel ok %v, agent ok %v", c.path, ok, agentOK)
+		}
+		form := c.form
+		if form == "" {
+			form = c.want
+		}
+		if text, _ := validBackupFolder(trimBackupFolder(c.path)); text != form {
+			t.Errorf("form %q: %q, want %q", c.path, text, form)
+		}
+	}
+}
+
 // The form trims white space and trailing slashes (never "/" itself),
 // nothing else (Ruling R20).
 func TestTrimBackupFolder(t *testing.T) {

@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -681,4 +682,128 @@ func TestEmergencyPromoteNotRefusedByStaleRows(t *testing.T) {
 		t.Fatalf("emergency promote on stale reports: %v", err)
 	}
 	e.waitJob(id, store.JobSucceeded)
+}
+
+// wantT22b is T22b (spec 5.11), word for word.
+const wantT22b = "Folder cadangan %s berada di bawah direktori sistem dan tidak lagi diterima. Pilih folder lain di halaman server."
+
+// TestStoredSystemFolderIsRedT22b (spec 5.6, R-200): a stored backup
+// folder the form now refuses (under a system folder) keeps the backup row
+// red with T22b and the G8 fix, whatever the agent reports and whether or
+// not it is connected; a planned promote and a rebuild still ask for the
+// backup tick; an emergency promote is never refused by the row.
+func TestStoredSystemFolderIsRedT22b(t *testing.T) {
+	g := newGateRig(t)
+	if err := g.e.st.SetServerBackup(g.m.id, "/etc/backup", 0); err != nil {
+		t.Fatal(err)
+	}
+	t22b := fmt.Sprintf(wantT22b, "/etc/backup")
+	for _, a := range []GateAction{GatePromotePlanned, GatePromoteEmergency, GateRebuildOldMaster} {
+		got := g.row(a, "backup")
+		wantRow(t, got, GateRed, t22b, wantG8f)
+		if want := a != GatePromoteEmergency; got.NeedsAck != want {
+			t.Errorf("%s: NeedsAck = %v, want %v", a, got.NeedsAck, want)
+		}
+	}
+	// The agent's own verdict does not turn it green or yellow.
+	g.snap(g.m, func(s *proto.HealthSnapshot) { s.Backup = &proto.BackupState{Status: proto.BackupPending} })
+	wantRow(t, g.row(GatePromotePlanned, "backup"), GateRed, t22b, wantG8f)
+	g.m.detach()
+	wantRow(t, g.row(GatePromotePlanned, "backup"), GateRed, t22b, wantG8f)
+	g.m.attach()
+	// Every refused tree; /usr/local stays accepted.
+	for dir, red := range map[string]bool{"/usr/share/b": true, "/var/lib/dpkg/info": true, "/var": true,
+		"/usr/local/backup": false, "/var/lib/mysql/b": false, "/run/backup": false} {
+		if err := g.e.st.SetServerBackup(g.m.id, dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		got := g.row(GatePromotePlanned, "backup")
+		if red {
+			wantRow(t, got, GateRed, fmt.Sprintf(wantT22b, dir), wantG8f)
+		} else if got.Status == GateRed {
+			t.Errorf("%s: row %+v", dir, got)
+		}
+	}
+	// The folder in the row is bounded like the row's other values.
+	long := "/etc/" + strings.Repeat("a", 400)
+	if err := g.e.st.SetServerBackup(g.m.id, long, 0); err != nil {
+		t.Fatal(err)
+	}
+	wantRow(t, g.row(GatePromotePlanned, "backup"), GateRed, fmt.Sprintf(wantT22b, long[:300]+"…"), wantG8f)
+
+	// Start functions: a planned promote is refused, an emergency starts.
+	p := newPromoteRig(t)
+	e := p.e
+	if err := e.st.SetServerBackup(p.m.id, "/etc/backup", 0); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: p.m.id, CandidateServerID: p.c.id,
+		BackupAck: true})
+	var ge *GateError
+	if !errors.As(err, &ge) || !slices.Contains((GateResult{Rows: ge.Rows}).RedKeys(), keyBackup) {
+		t.Fatalf("planned promote with a system backup folder = %v, want the backup row red", err)
+	}
+	now := time.Now()
+	p.h.set(p.m.id, monitor.View{Status: monitor.Status{Code: monitor.StatusDown}, ReceivedAt: now,
+		Snap: &proto.HealthSnapshot{MySQLOK: false, RolePin: "master", ClockUnixMS: now.UnixMilli(), DiskTotal: 100,
+			DiskFree: 50, Backup: &proto.BackupState{Status: proto.BackupUnreadable, Reason: proto.BackupReasonInvalid}}})
+	p.h.mu.Lock()
+	delete(p.h.green, p.m.id) // the scripted report, as it is
+	p.h.mu.Unlock()
+	p.offline(p.d)
+	for _, fa := range []*fakeAgent{p.c, p.b} {
+		fa.reply("mysql.probeSource", proto.ProbeSourceResult{Reachable: false, Err: "connection refused", Host: "10.0.0.1", Port: 3306})
+	}
+	if mode := e.r.PromoteMode(p.m.id); mode != proto.PromoteEmergency {
+		t.Fatalf("mode = %q, want emergency", mode)
+	}
+	res, err := e.r.Gate(GateInput{Action: GatePromoteEmergency, MasterID: p.m.id, TargetID: p.c.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := gateRow(t, res, keyBackup); row.Status != GateRed || row.Detail != t22b || row.NeedsAck {
+		t.Fatalf("emergency backup row = %+v, want red T22b without the tick", row)
+	}
+	id, err := e.r.StartPromote(context.Background(), PromoteParams{OldMasterDeadAck: true, MasterServerID: p.m.id,
+		CandidateServerID: p.c.id, Mode: proto.PromoteEmergency, AcceptUnreachable: []int64{p.d.id}})
+	if err != nil {
+		t.Fatalf("emergency promote with a system backup folder: %v", err)
+	}
+	e.waitJob(id, store.JobSucceeded)
+}
+
+// TestBackupCardNoExtrapolation (spec 5.10): the gate's backup row judges
+// only a live report of the master, as the backup alert does: a connected
+// agent silent longer than StaleAfter does not turn the row red by the
+// time since its report (its file was an hour old then). A planned promote
+// and a rebuild ask for the tick (T8); the other actions say why the row
+// is not judged (P33).
+func TestBackupCardNoExtrapolation(t *testing.T) {
+	g := newGateRig(t)
+	g.snap(g.m, func(s *proto.HealthSnapshot) {
+		s.Backup = &proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 3600, NewestSize: 10}
+	})
+	wantGreen(t, g.row(GatePromotePlanned, "backup"))
+	g.advance(3 * 24 * time.Hour)
+	for _, a := range []GateAction{GatePromotePlanned, GateRebuildOldMaster} {
+		got := g.row(a, "backup")
+		wantRow(t, got, GateYellow, wantT8, "")
+		if !got.NeedsAck {
+			t.Errorf("%s: no tick asked", a)
+		}
+	}
+	got := g.row(GatePromoteEmergency, "backup")
+	wantRow(t, got, GateYellow, "Cadangan (backup) di db-master belum diketahui: laporan terakhir server ini sudah lama (3 hari lalu).", "")
+	if got.NeedsAck || strings.Contains(got.Detail, "berumur") {
+		t.Errorf("emergency row %+v", got)
+	}
+	// A report from the agent's backlog is not live either, whatever its
+	// age.
+	v, _ := g.h.View(g.m.id)
+	v.ReceivedAt, v.Backlog = g.now(), true
+	v.Snap.Backup = &proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 30 * 24 * 3600, NewestSize: 10}
+	g.h.set(g.m.id, v)
+	wantRow(t, g.row(GatePromotePlanned, "backup"), GateYellow, wantT8, "")
+	wantRow(t, g.row(GatePromoteEmergency, "backup"), GateYellow,
+		"Cadangan (backup) belum diketahui: agent db-master belum melaporkannya.", "")
 }

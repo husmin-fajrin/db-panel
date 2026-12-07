@@ -1272,7 +1272,10 @@ Mengubah folder tidak meminta kata sandi panel, tetapi tercatat di
 folder, jadi kartunya tetap menulis kalimat itu sampai agent tersebut
 diperbarui. Sesudah itu kartu menulis umur dan ukuran
 berkas terbaru, misalnya "Berkas terbaru: 3 jam lalu, 1.2 GB.", atau
-masalahnya.
+masalahnya. Selama agent tidak tersambung, atau tersambung tetapi tidak
+melapor lebih lama dari batas basi, kartu menulis "Keadaan folder belum
+diketahui: belum ada laporan baru dari agent." Panel tidak menebak umur
+berkas dari laporan lama itu.
 
 Yang dilihat agent:
 
@@ -1314,6 +1317,23 @@ Folder yang ditolak, dan sebabnya:
 - `/`, `/proc`, `/sys`, `/dev`, dan semua folder di bawahnya. Di sana tidak
   ada cadangan, dan agent tidak boleh menyentuh berkas khusus. Tertulis:
   "Folder <folder> tidak boleh dipakai sebagai folder cadangan."
+- Direktori sistem: `/var` dan `/run` sendiri (folder di bawahnya boleh,
+  kecuali yang disebut di sini), serta `/etc`, `/usr` (kecuali `/usr/local`
+  dan folder di bawahnya), `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`,
+  `/libx32`, `/boot`, `/var/lib/dpkg`, `/var/lib/rpm`, dan semua folder di
+  bawahnya. Tertulis: "Folder di bawah direktori sistem (<folder>) tidak
+  diterima sebagai folder cadangan. Pakai folder lain, misalnya /backup."
+  Folder seperti itu yang disimpan sebelum aturan ini tetap tersimpan, dan
+  baris **Cadangan (backup)** di daftar **Prasyarat** merah sampai folder
+  diganti.
+
+Panel tidak bisa melihat symlink di server, jadi formulir menerima folder
+yang berupa symlink. Agent memeriksa tempat tujuannya dengan aturan yang
+sama saat memindai. Bila tujuannya di bawah direktori sistem, atau di
+bawah `/proc`, `/sys` atau `/dev`, kartu menulis "Folder cadangan master
+<server> tidak bisa dibaca agent: path-nya tidak sah." (di server yang bukan
+master: "server <server>"). Pilih folder lain, atau arahkan symlink itu ke
+folder yang diterima.
 
 Masalah yang bisa ditulis kartu (di server yang bukan master, kata
 "master" diganti "server"):
@@ -3418,7 +3438,8 @@ master lama.
    (backup)**, isi **Folder cadangan** dengan folder tempat cadangan
    ditulis, misalnya `/var/backups/mysql`. Folder harus path absolut. Folder
    di bawah `/home`, `/root`, `/run/user`, `/tmp` atau `/var/tmp` ditolak,
-   karena tidak terlihat oleh layanan agent.
+   karena tidak terlihat oleh layanan agent. Folder di bawah direktori
+   sistem (misalnya `/etc`, atau `/usr` selain `/usr/local`) juga ditolak.
 6. Biarkan **Umur paling lama (jam)** 48, atau isi batas lain (1 sampai 8760
    jam) yang sesuai dengan jadwal cadangan. Tekan **Simpan**.
 7. Tunggu sampai kartu itu menulis "Berkas terbaru: … lalu, …". Agent
@@ -4032,12 +4053,19 @@ Tertulis (merah), salah satu dari:
 - "Berkas terbaru di folder cadangan master <server> kosong (0 byte)."
 - "Folder cadangan master <server> tidak berisi berkas."
 - "Folder cadangan master <server> tidak bisa dibaca agent: <sebab>."
+- "Folder cadangan <folder> berada di bawah direktori sistem dan tidak lagi
+  diterima. Pilih folder lain di halaman server."
 
 Di belakang teks pertama atau kedua bisa tertulis: "Folder ini berisi lebih
 dari 10.000 berkas, jadi agent hanya memeriksa sebagian dan berkas yang
 lebih baru bisa terlewat. Arahkan folder cadangan ke subfolder yang berisi
 lebih sedikit berkas." Bila begitu, kerjakan saran itu dulu: berkas terbaru
 mungkin ada tetapi tidak terlihat oleh agent.
+
+Teks terakhir berarti folder itu disimpan sebelum panel menolak folder di
+bawah direktori sistem (misalnya `/etc`, atau `/usr` selain `/usr/local`).
+Arahkan alat cadangan ke folder lain, misalnya `/backup`, lalu isi folder
+itu di kartu **Cadangan (backup)** halaman server master.
 
 Perbaikan: "Jalankan cadangan master, atau betulkan folder cadangan di
 halaman server master."
