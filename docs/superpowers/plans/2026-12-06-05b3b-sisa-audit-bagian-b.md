@@ -217,7 +217,7 @@ masing-masing dengan satu baris alasan.
   `srv.BackupDir` tersimpan.** Panel tidak bergantung pada versi agent
   (agent 0.2.0 tetap memindai folder itu, panel tetap merah).
 - **K41. Penanda generasi cadangan adalah bilangan per server di kolom baru
-  `servers.backup_gen` (migrasi `0016_backup_gen.sql`), naik di setiap
+  `servers.backup_gen` (migrasi `0017_backup_gen.sql`), naik di setiap
   simpan folder; dikirim sebagai `MonitorConfigureParams.BackupGen` dan
   digemakan agent sebagai `BackupState.Gen`.** Bilangan bertahan melewati
   restart panel dan membedakan dua simpan dalam detik yang sama; string
@@ -913,7 +913,7 @@ Spek 5.10 "Generasi folder cadangan"; bawaan ledger "folder diubah saat agent
 master offline tidak meminta centang" (K42).
 
 **Files:**
-- Create: `internal/panel/store/migrations/0016_backup_gen.sql`
+- Create: `internal/panel/store/migrations/0017_backup_gen.sql`
 - Modify: `internal/proto/health.go` (`BackupState`, `MonitorConfigureParams`); `internal/agent/monitor/monitor.go:150-186,253-303` (`backupGen`, `Configure`), `backup.go` (laporan); `internal/panel/store/backup.go:11` (`SetServerBackup`), `servers.go:41-64` (`BackupGen`); `internal/panel/monitor/monitor.go:460` (kirim); `internal/panel/orchestrator/gate.go:602-630` (`backupRow`); kartu cadangan `web/backup_folder.go`
 - Test: `proto/health_test.go`, `agent/monitor/backup_test.go`, `store/backup_test.go`, `panel/monitor/monitor_test.go`, `orchestrator/gate_test.go`
 
