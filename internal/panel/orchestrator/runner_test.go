@@ -782,3 +782,129 @@ func TestJobLogRateLimited(t *testing.T) {
 	got = runJob(func(jr *jobRun) error { write(jr, 5, "baris"); return nil })
 	check("under the limit", got, "baris 0", "baris 1", "baris 2", "baris 3", "baris 4", "Pekerjaan selesai.")
 }
+
+// TestRunEndsWithItsFinalState: the job's final state (done, failed,
+// waiting, canceled) is the last thing its run stores and publishes, and
+// the run reads nothing of the Runner after it (not even the clock), with
+// or without lines skipped by the log limit: a page that stops at the
+// final state has every line, P36 and the end line included, and a test
+// may change the Runner's hooks once it saw the state.
+func TestRunEndsWithItsFinalState(t *testing.T) {
+	e := newEnv(t)
+	fa := e.agent("db-master", "10.0.0.1")
+	var (
+		mu    sync.Mutex
+		ended bool     // a final job_update was published
+		late  []string // what came after it
+	)
+	publish := func(event string, data any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if ended {
+			late = append(late, event)
+		}
+		if m, ok := data.(map[string]any); ok && event == "job_update" {
+			if s, ok := m["status"].(string); ok && s != store.JobRunning {
+				ended = true
+			}
+		}
+	}
+	now := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		if ended {
+			late = append(late, "now")
+		}
+		return time.Now()
+	}
+	r := New(Deps{Store: e.st, Hub: e.hub, Publish: publish, Alerts: e.alerts,
+		Logger: slog.New(slog.DiscardHandler), Now: now})
+	t.Cleanup(r.Close)
+
+	n := 0
+	// newJob stores a one-step job and returns a run of it.
+	newJob := func() *jobRun {
+		t.Helper()
+		n++
+		id := fmt.Sprintf("end-%d", n)
+		if err := e.st.CreateJob(store.Job{ID: id, Kind: KindPrepareMaster, ServerID: fa.id, ParamsJSON: "{}",
+			CreatedAt: time.Now()}, []string{"Langkah"}); err != nil {
+			t.Fatal(err)
+		}
+		j, _, err := e.st.GetJob(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		mu.Lock()
+		ended, late = false, nil
+		mu.Unlock()
+		return &jobRun{r: r, lj: &liveJob{id: id, ctx: ctx, cancel: cancel}, job: j}
+	}
+	check := func(name string, jr *jobRun, status, lastLine string) {
+		t.Helper()
+		j, _, err := e.st.GetJob(jr.job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.Status != status {
+			t.Errorf("%s: status %s, want %s", name, j.Status, status)
+		}
+		mu.Lock()
+		if len(late) > 0 {
+			t.Errorf("%s: after the final state: %q", name, late)
+		}
+		mu.Unlock()
+		lines, err := e.st.JobLog(jr.job.ID, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(lines) == 0 || lines[len(lines)-1].Message != lastLine {
+			t.Errorf("%s: last log line %v, want %q", name, lines[len(lines)-max(len(lines)-1, 0):], lastLine)
+		}
+	}
+	oneStep := func(jr *jobRun, lines int, out outcome, err error) {
+		jr.steps = []step{{title: "Langkah", fn: func(context.Context, bool) (outcome, error) {
+			for i := range lines {
+				jr.logf("info", "baris %d", i)
+			}
+			return out, err
+		}}}
+		jr.run(0, false)
+	}
+
+	for _, lines := range []int{3, maxJobLogPerMinute + 40} {
+		name := func(s string) string { return fmt.Sprintf("%s, %d lines", s, lines) }
+
+		jr := newJob()
+		oneStep(jr, lines, outcome{status: store.StepDone}, nil)
+		check(name("succeeded"), jr, store.JobSucceeded, "Pekerjaan selesai.")
+
+		jr = newJob()
+		oneStep(jr, lines, outcome{}, errors.New("rusak"))
+		check(name("failed"), jr, store.JobFailed, "Langkah: rusak")
+
+		jr = newJob()
+		oneStep(jr, lines, outcome{status: store.StepWaiting, message: "setujui"}, nil)
+		check(name("waiting"), jr, store.JobWaiting, "Menunggu persetujuan: setujui")
+
+		// Canceled while running: the run returns, then cancelJob ends the
+		// job on the same goroutine (Runner.execute).
+		jr = newJob()
+		jr.steps = []step{{title: "Langkah", fn: func(context.Context, bool) (outcome, error) {
+			for i := range lines {
+				jr.logf("info", "baris %d", i)
+			}
+			jr.lj.cancel()
+			return outcome{}, context.Canceled
+		}}}
+		jr.run(0, false)
+		j, steps, err := e.st.GetJob(jr.job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.cancelJob(jr.lj, j, steps)
+		check(name("canceled"), jr, store.JobCanceled, "Pekerjaan dibatalkan.")
+	}
+}

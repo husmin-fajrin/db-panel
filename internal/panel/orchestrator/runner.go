@@ -551,6 +551,13 @@ func (b *logBudget) take(now time.Time, exempt bool) (ok bool, report int) {
 	return true, report
 }
 
+// pending reports whether skipped lines wait for their P36.
+func (b *logBudget) pending() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.skipped > 0
+}
+
 // push queues ev for the job goroutine; it never blocks.
 func (lj *liveJob) push(ev proto.Event) {
 	lj.evMu.Lock()
@@ -1739,10 +1746,11 @@ func (r *Runner) cancelJob(lj *liveJob, j store.Job, rows []store.JobStep) {
 	// (R-203), with a time limit of its own.
 	jr.endApprovalAfter(context.Background(), st, true)
 	jr.setStep(store.StepFailed, msg)
+	// The end line before the state, as run ends a job.
+	jr.logf("warn", "Pekerjaan dibatalkan.")
 	if jr.setJob(store.JobCanceled, msg) {
 		r.jobEnded(j.ServerID, j.ID)
 	}
-	jr.logf("warn", "Pekerjaan dibatalkan.")
 }
 
 // textCancelAfterSend is the step's and the job's error when a Cancel came
@@ -2135,10 +2143,12 @@ func (jr *jobRun) run(from int, approved bool) {
 		jr.endPartial()
 		return
 	}
+	// The end line before the state: the final job_update is the last
+	// thing the run publishes (a page stops at it).
+	jr.logf("info", "Pekerjaan selesai.")
 	if jr.setJob(store.JobSucceeded, "") {
 		jr.r.jobEnded(jr.job.ServerID, jr.job.ID)
 	}
-	jr.logf("info", "Pekerjaan selesai.")
 }
 
 // fail ends the job at the current step.
@@ -2270,11 +2280,15 @@ func (jr *jobRun) endLog() {
 }
 
 // flushLogCut writes P36 for the lines skipped and not yet reported, if
-// any. The run calls it when it returns, however it returns (done,
-// failed, waiting, interrupted by a cancel or by the panel stopping, or a
-// panic unwinding).
+// any. endLog calls it before the lines that end the job and before its
+// final state is stored; the run's deferred call is only the safety net
+// for a run that left without endLog (interrupted by a cancel, which
+// ends the job afterwards on the same goroutine, or by the panel
+// stopping, or a panic unwinding). With nothing skipped it reads nothing
+// of the Runner: once the job's final state is stored, the run touches
+// none of it.
 func (jr *jobRun) flushLogCut() {
-	if jr.lj == nil {
+	if jr.lj == nil || !jr.lj.logs.pending() {
 		return
 	}
 	now := jr.r.now()
