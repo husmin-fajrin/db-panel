@@ -573,9 +573,12 @@ func (a *app) confirmedJobAction(w http.ResponseWriter, r *http.Request, name st
 		// A superseded job may not run again (the orchestrator refuses it
 		// first too): refused before its gate, whose rows and fixes speak
 		// of what the job would run on, and before its token. The page
-		// shows why. An action without a confirmation (a promote past the
-		// point of no return) is left to the orchestrator as before.
-		if reason := a.Orchestrator.Superseded(job.ID); reason != "" {
+		// shows why (its superseded banner, drawn for a job that is
+		// waiting, failed or partial: offeredAgain). Any other job goes
+		// on to the orchestrator's answer for its state, as before; so
+		// does an action without a confirmation (a promote past the point
+		// of no return).
+		if reason := a.Orchestrator.Superseded(job.ID); reason != "" && offeredAgain(job) {
 			err := orchestrator.SupersededRefusal(reason)
 			a.audit(r, name, auditJob, job.ServerID, detail, a.outcomeOf(err))
 			a.Logger.Warn("job action refused", "action", name, "job", job.ID, "err", logErr(err))
@@ -766,15 +769,16 @@ func (a *app) unsettledWarnings(srv store.Server) ([]string, error) {
 // again when the job drops a list of databases (the retry dialog groups
 // them on fresh lists, spec 5.6) and returns to the job page with the
 // retry dialog open. A failed read is shown there and opens nothing. While
-// the job's gate is held by a report that is not live (heldByStaleReport)
-// it reads nothing and shows the page again with G14.
+// a job its page still offers Ulangi for has its gate held by a report
+// that is not live (retryHeldByStaleReport) it reads nothing and shows the
+// page again with G14.
 func (a *app) prepareRetry(w http.ResponseWriter, r *http.Request) {
 	job, _, ok := a.jobFromPath(w, r)
 	if !ok {
 		return
 	}
 	if params := paramsOf(job); len(params.WipeList) > 0 {
-		if held := a.heldByStaleReport(job); len(held) > 0 {
+		if held := a.retryHeldByStaleReport(job); len(held) > 0 {
 			status, flash := a.startRefusal(&orchestrator.GateError{Rows: held}, http.StatusConflict)
 			a.renderJob(w, r, status, flash)
 			return
@@ -791,6 +795,31 @@ func (a *app) prepareRetry(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.Redirect(w, r, jobURL(job.ID)+"?buka=ulangi", http.StatusSeeOther)
+}
+
+// offeredAgain reports whether job's page offers Setujui or Ulangi, before
+// the superseded and refused checks: the job waits, failed or is partial.
+func offeredAgain(job store.Job) bool {
+	switch job.Status {
+	case store.JobWaiting, store.JobFailed, store.JobPartial:
+		return true
+	}
+	return false
+}
+
+// retryHeldByStaleReport is heldByStaleReport for a job whose page still
+// offers Ulangi, and so draws the Prasyarat list G14 points at: failed or
+// partial, then not superseded, then not refused (renderJobFlash's order).
+// Any other job reads no gate (nil): /retry/prepare goes on as it did
+// before the gate was read there.
+func (a *app) retryHeldByStaleReport(job store.Job) []orchestrator.GateRow {
+	if job.Status != store.JobFailed && job.Status != store.JobPartial {
+		return nil
+	}
+	if a.Orchestrator.Superseded(job.ID) != "" || a.Orchestrator.RetryRefused(job.ID) != "" {
+		return nil
+	}
+	return a.heldByStaleReport(job)
 }
 
 // heldByStaleReport is the red rows that hold the gate of job's retry

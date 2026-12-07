@@ -152,8 +152,14 @@ const (
 // Salin data, dropping wipe; the orchestrator calls it a dropping job.
 func failedResyncJob(t *testing.T, e *env, f *fakeOrch, id string, wipe ...string) {
 	t.Helper()
+	resyncJobIn(t, e, f, id, store.JobFailed, wipe...)
+}
+
+// resyncJobIn is failedResyncJob's job stored with status.
+func resyncJobIn(t *testing.T, e *env, f *fakeOrch, id, status string, wipe ...string) {
+	t.Helper()
 	b, _ := json.Marshal(map[string]any{"master_server_id": 1, "resync": true, "wipe_list": wipe})
-	storeJob(t, e.st, id, orchestrator.KindResyncReplica, 2, string(b), store.JobFailed,
+	storeJob(t, e.st, id, orchestrator.KindResyncReplica, 2, string(b), status,
 		"Periksa master", "Periksa server tujuan", "Siapkan replika", "Salin data")
 	f.mu.Lock()
 	if f.drops == nil {
@@ -805,4 +811,79 @@ func TestRetryPrepareNoRefreshOnStaleRed(t *testing.T) {
 	wantCode(t, rec, http.StatusSeeOther)
 	wantLocation(t, rec, "/jobs/"+resyncJob+"?buka=ulangi")
 	wantCalls(t, f, "refresh 2", "refresh 1")
+}
+
+// staleMasterPin sets a gate held by the master-pin row and a master
+// report an hour old (not live): what makes /retry/prepare skip its reads.
+func staleMasterPin(f *fakeOrch, mon *fakeMonitor) {
+	f.setGate(func(orchestrator.GateInput) (orchestrator.GateResult, error) {
+		return orchestrator.GateResult{Rows: []orchestrator.GateRow{
+			{Key: "master_pin", Label: "Pin master", Status: orchestrator.GateRed,
+				Detail: "Pin master belum terbaca dari laporan baru (laporan terakhir 1 jam lalu). Muat ulang halaman ini sebentar lagi."},
+		}}, nil
+	})
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: time.Now().Add(-time.Hour),
+		Snap: &proto.HealthSnapshot{RolePin: "master"}})
+}
+
+// TestRetryPrepareStaleRedOnlyForRetryableJob: /retry/prepare judges the
+// gate only for a job its page still offers Ulangi for (failed or partial,
+// not superseded, not refused); from an older page of a job that runs
+// again, is superseded or is refused, it goes the way it went before the
+// gate was read there (both reads, then the page): no G14 pointing at a
+// Prasyarat list the page does not show, and no gate judged.
+func TestRetryPrepareStaleRedOnlyForRetryableJob(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status string
+		set    func(t *testing.T, e *env, f *fakeOrch)
+	}{
+		// Retried from another tab: the job runs again.
+		{"running", store.JobRunning, func(t *testing.T, e *env, f *fakeOrch) {}},
+		{"superseded", store.JobFailed, func(t *testing.T, e *env, f *fakeOrch) {
+			f.mu.Lock()
+			f.superseded = map[string]string{resyncJob: "server ini sudah punya pekerjaan yang lebih baru"}
+			f.mu.Unlock()
+		}},
+		{"retry refused", store.JobFailed, func(t *testing.T, e *env, f *fakeOrch) {
+			f.mu.Lock()
+			f.retryRefused = map[string]string{resyncJob: "tidak tersedia"}
+			f.mu.Unlock()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, f, mon := controlEnv(t)
+			c := e.cookie()
+			resyncJobIn(t, e, f, resyncJob, tc.status, "gudang", "toko")
+			staleMasterPin(f, mon)
+			tc.set(t, e, f)
+			rec := e.do("POST", "/jobs/"+resyncJob+"/retry/prepare", url.Values{}, c)
+			wantCode(t, rec, http.StatusSeeOther)
+			wantLocation(t, rec, "/jobs/"+resyncJob+"?buka=ulangi")
+			wantNoBody(t, rec, "Tindakan ini ditolak karena ada prasyarat")
+			wantCalls(t, f, "refresh 2", "refresh 1")
+			if got := f.gateInputs(); len(got) != 0 {
+				t.Fatalf("gate judged: %+v", got)
+			}
+		})
+	}
+}
+
+// TestRetryFinishedSupersededJobSaysWhy: Ulangi posted from a page loaded
+// while the job was failed, after it succeeded (its replica now ready, so
+// also superseded), is refused with words: the orchestrator's answer for a
+// finished job, as before the superseded check, not an empty 409.
+func TestRetryFinishedSupersededJobSaysWhy(t *testing.T) {
+	e, f, _ := controlEnv(t)
+	c := e.cookie()
+	resyncJobIn(t, e, f, resyncJob, store.JobSucceeded, "gudang", "toko")
+	form := withToken(t, e, url.Values{}, "job_retry:"+resyncJob, "job", 2)
+	f.mu.Lock()
+	f.superseded = map[string]string{resyncJob: "replika di server ini sudah siap"}
+	f.err = store.ErrJobFinished
+	f.mu.Unlock()
+	rec := e.do("POST", "/jobs/"+resyncJob+"/retry", form, c)
+	wantCode(t, rec, http.StatusConflict)
+	wantBody(t, rec, "pekerjaan sudah selesai")
+	wantCalls(t, f, "retry "+resyncJob)
 }
