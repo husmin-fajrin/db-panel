@@ -4925,7 +4925,8 @@ agar panel dapat melayani agent berarsitektur lain tanpa internet.
 ## Menjalankan test
 
 ```sh
-make test       # go vet, semua test (batas waktu 120 menit; paket driver MySQL saja sekitar 60 menit), dan pemeriksaan skrip instalasi
+make test       # go vet, semua test (batas waktu 120 menit), dan pemeriksaan skrip instalasi
+bash scripts/test_driver.sh -short   # hanya paket driver MySQL: tiga proses go test sekaligus, log tiap proses di direktori yang dicetak
 make test-e2e   # hanya test end-to-end
 go test -short ./...   # cepat: tanpa test end-to-end
 ```

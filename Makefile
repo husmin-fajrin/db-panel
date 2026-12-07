@@ -12,8 +12,15 @@ release:
 	done
 	cd dist && sha256sum dbpanel_linux_amd64 dbpanel_linux_arm64 > SHA256SUMS
 
+# The MySQL driver package runs through scripts/test_driver.sh (three
+# shards at once); every other package of go list ./... runs as before.
+DRIVER_PKG := github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql
+
 test:
-	go vet ./... && go test -timeout 120m ./... && bash scripts/install_test.sh
+	go vet ./...
+	pkgs=$$(go list ./... | grep -vx '$(DRIVER_PKG)') && go test -timeout 120m $$pkgs
+	bash scripts/test_driver.sh -timeout 120m
+	bash scripts/install_test.sh
 
 # End-to-end: a real panel, two agents and two mysqld instances (needs mysqld).
 test-e2e:
