@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -148,5 +149,32 @@ func TestBoxDeriveKey(t *testing.T) {
 	}
 	if k1 == a.key {
 		t.Error("derived key equals the sealing key")
+	}
+}
+
+// TestLoadNeverCreates: Load opens the key LoadOrCreate made, and a
+// missing key is os.ErrNotExist with no file created.
+func TestLoadNeverCreates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secrets.key")
+	if _, err := Load(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Load of a missing key: %v, want os.ErrNotExist", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("key file after Load: %v, want none", err)
+	}
+	b, err := LoadOrCreate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := b.Seal([]byte("rahasia"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := l.Open(sealed); err != nil || string(plain) != "rahasia" {
+		t.Fatalf("Open with the loaded key = %q, %v", plain, err)
 	}
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"github.com/husmin-fajrin/db-panel/internal/agent/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/agent/probe"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
 	"github.com/husmin-fajrin/db-panel/internal/secrets"
 	"github.com/husmin-fajrin/db-panel/internal/version"
 )
@@ -375,8 +376,8 @@ const (
 	setRoleQuarantinedDone = "Peran diperbarui. Dalam beberapa detik agent membuat MySQL server ini baca-saja dan memasang kunci start."
 	// setRoleYaHelp is C8, the help text of --ya.
 	setRoleYaHelp = "tanpa pertanyaan"
-	// setRoleUnknownHost stands for the host name in C1 when the kernel
-	// does not give one (not in the spec).
+	// setRoleUnknownHost is P40 (not in the spec): it stands for the host
+	// name in C1 when the kernel does not give one.
 	setRoleUnknownHost = "(nama host tidak diketahui)"
 )
 
@@ -435,7 +436,7 @@ func cliMySQLFollows(dir string) bool {
 // setRoleThisServerLine is C1 with the kernel host name, the role now and
 // the new role, as one line.
 func setRoleThisServerLine(was, role string) string {
-	host, err := os.Hostname()
+	host, err := cliHostname()
 	if err != nil || host == "" {
 		host = setRoleUnknownHost
 	}
@@ -827,20 +828,58 @@ func cliReleaseStartLock(dir string, stdout, stderr io.Writer, layout func(confi
 }
 
 // cliMySQLHost is the MySQL of the agent in dir, logged in to with the
-// admin account the agent stores there (as RegisterMySQL wires it). Tests
-// replace it.
+// admin account the agent stores there (as RegisterMySQL wires it). It
+// writes no file (cliCreds). Tests replace it.
 var cliMySQLHost = func(dir string) (mysql.Host, error) {
 	cfg, err := config.Load(dir)
 	if err != nil {
 		return nil, err
 	}
-	box, err := secrets.LoadOrCreate(filepath.Join(dir, secretsKeyFile))
+	creds, err := cliCreds(dir)
 	if err != nil {
-		return nil, fmt.Errorf("kunci kredensial: %w", err)
+		return nil, err
 	}
-	creds := mysql.NewFileCredentialStore(filepath.Join(dir, credFile), box)
-	return mysql.NewRealHost(cfg, creds, probe.RealSystem(), slog.New(slog.DiscardHandler))
+	return cliRealHost(cfg, creds, probe.RealSystem(), slog.New(slog.DiscardHandler))
 }
+
+// cliCreds is the admin account the agent in dir stores, opened with its
+// sealing key, which it reads but never creates: set-role reads MySQL
+// before root answers its question, and nothing is written before the
+// answer. Without a key no stored account can be opened: there is none
+// when the account file is missing too (MySQL is then logged in to as
+// root over the socket, as by the agent before it was connected), and
+// the missing key is the error otherwise.
+func cliCreds(dir string) (mysql.CredentialStore, error) {
+	box, err := secrets.Load(filepath.Join(dir, secretsKeyFile))
+	switch {
+	case err == nil:
+		return mysql.NewFileCredentialStore(filepath.Join(dir, credFile), box), nil
+	case errors.Is(err, os.ErrNotExist):
+		return noKeyCreds{path: filepath.Join(dir, credFile), err: fmt.Errorf("kunci kredensial: %w", err)}, nil
+	}
+	return nil, fmt.Errorf("kunci kredensial: %w", err)
+}
+
+// noKeyCreds is the stored account of an agent with no sealing key: none
+// while the account file at path is missing, else err.
+type noKeyCreds struct {
+	path string
+	err  error
+}
+
+func (c noKeyCreds) Load() (proto.ConnectParams, bool, error) {
+	if _, err := os.Lstat(c.path); errors.Is(err, os.ErrNotExist) {
+		return proto.ConnectParams{}, false, nil
+	}
+	return proto.ConnectParams{}, false, c.err
+}
+
+func (c noKeyCreds) Save(proto.ConnectParams) error { return c.err }
+func (c noKeyCreds) Clear() error                   { return c.err }
+
+// cliRealHost finds this server's MySQL installation for cliMySQLHost.
+// Tests replace it.
+var cliRealHost = mysql.NewRealHost
 
 // parseDirOnly parses "[--dir DIR]" with no other argument.
 func parseDirOnly(name string, args []string, stderr io.Writer) (dir string, ok bool) {

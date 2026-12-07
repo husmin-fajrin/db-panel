@@ -33,8 +33,9 @@ import (
 //     option file -/ON or OFF/ON starts ON/OFF;
 //   - stored OFF/ON starts ON/ON when read_only was stored first and
 //     OFF/OFF when super_read_only was: persisted_variables does not say
-//     which, so the rule answers true (the repair stores OFF/OFF, which
-//     clears it).
+//     which, so the table, the rule with the order not known, answers
+//     true (the repair stores OFF/OFF, which clears it); the report reads
+//     the order from mysqld-auto.cnf (TestNoFalseT20WhenSuperStoredFirst).
 //
 // Stored OFF/- over an option file's super_read_only=ON starts with
 // read_only OFF and super_read_only ON: a flag is ON, so true.
@@ -244,12 +245,23 @@ func TestRestartReadOnlyMeasured(t *testing.T) {
 		measured := s.RO || s.SRO
 		t.Logf("measured: %s -> starts %s", c, s.running())
 		// Stored OFF/ON with super_read_only stored first starts OFF/OFF;
-		// the rule cannot see the order and answers true (ruleTable).
-		orderUnseen := c.persisted == mysql.FlagValues{ReadOnly: "OFF", SuperReadOnly: "ON"} && c.srFirst
+		// ruleTable is the rule with the order not known, which answers
+		// true there.
+		orderUnseen := c.persisted == offOn && c.srFirst
 		if want := ruleWant(t, c.persisted, c.of); want != measured && !(orderUnseen && want) {
 			t.Errorf("ruleTable says %v for %s, but mysqld starts %s", want, c, s.running())
 		}
-		if got := mysql.RestartReadOnly(c.persisted, c.of); got != measured && !(orderUnseen && got) {
+		// The order as the report reads it from mysqld-auto.cnf.
+		stored := c.persisted
+		if c.persisted == offOn {
+			if first := mysql.SuperStoredFirst(inst.DataDir, c.persisted); first != c.srFirst {
+				t.Errorf("%s: SuperStoredFirst = %v, want %v", c, first, c.srFirst)
+			}
+			if c.srFirst {
+				stored = mysql.StoredSuperFirst(stored)
+			}
+		}
+		if got := mysql.RestartReadOnly(stored, c.of); got != measured {
 			t.Errorf("restartReadOnly(%s) = %v, but mysqld starts %s", c, got, s.running())
 		}
 	}
@@ -411,6 +423,9 @@ func TestRestartReadOnlyOnlyOnOpenPinnedMaster(t *testing.T) {
 	t.Run("pinned-replica", func(t *testing.T) {
 		wantRestartReadOnly(t, reportRig(t, inst, pinDir(t, "replica", "10.0.0.1:3306")).d, false, "pinned replica")
 	})
+	// Snapshot reports a start lock on every quarantined pin, so this
+	// subtest cannot tell the role check from the start lock check;
+	// TestPinnedQuarantinedIsolatesRole tests each alone.
 	t.Run("pinned-quarantined", func(t *testing.T) {
 		wantRestartReadOnly(t, reportRig(t, inst, pinDir(t, "quarantined", "10.0.0.1:3306")).d, false, "pinned quarantined")
 	})
@@ -553,4 +568,155 @@ func TestPersistedFlagsWithoutPerfSchema(t *testing.T) {
 		t.Fatalf("after a restart: %s, want running OFF/OFF, persisted OFF/OFF", s)
 	}
 	wantRestartReadOnly(t, r.d, false, "after the restart")
+}
+
+// offOn is stored read_only=OFF with super_read_only=ON.
+var offOn = mysql.FlagValues{ReadOnly: "OFF", SuperReadOnly: "ON"}
+
+// TestSuperStoredFirstReadsAutoCnf: the order the two flags were stored
+// in comes from the timestamps mysqld-auto.cnf keeps (the file lists
+// them in another order: read_only first here); anything it cannot show
+// (no file, garbage, a flag or timestamp missing, equal timestamps,
+// values other than the stored ones) is not "super_read_only first".
+func TestSuperStoredFirstReadsAutoCnf(t *testing.T) {
+	autoCnf := func(roValue string, roAt, sroAt string) string {
+		return `{"Version": 2, "mysql_dynamic_variables": {"read_only": {"Value": "` + roValue + `", "Metadata": {"Host": "localhost", "User": "root", "Timestamp": ` + roAt +
+			`}}, "super_read_only": {"Value": "ON", "Metadata": {"Host": "localhost", "User": "root", "Timestamp": ` + sroAt + `}}}}`
+	}
+	for _, c := range []struct {
+		what    string
+		content string // "" for no file
+		want    bool
+	}{
+		{"super_read_only stored first", autoCnf("OFF", "1796670140500551", "1796670140499299"), true},
+		{"read_only stored first", autoCnf("OFF", "1796670140499299", "1796670140500551"), false},
+		{"equal timestamps", autoCnf("OFF", "1796670140499299", "1796670140499299"), false},
+		{"stored value differs", autoCnf("ON", "1796670140500551", "1796670140499299"), false},
+		{"timestamp missing", `{"Version": 2, "mysql_dynamic_variables": {"read_only": {"Value": "OFF"}, "super_read_only": {"Value": "ON", "Metadata": {"Timestamp": 1}}}}`, false},
+		{"version 1 layout", `{"Version": 1, "mysql_server": {"read_only": {"Value": "OFF", "Metadata": {"Timestamp": 20}}, "super_read_only": {"Value": "ON", "Metadata": {"Timestamp": 10}}, "mysql_server_static_options": {}}}`, true},
+		{"garbage", `{"Version": 2, "mysql_dyn`, false},
+		{"no file", "", false},
+	} {
+		dir := t.TempDir()
+		if c.content != "" {
+			if err := os.WriteFile(filepath.Join(dir, "mysqld-auto.cnf"), []byte(c.content), 0o640); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := mysql.SuperStoredFirst(dir, offOn); got != c.want {
+			t.Errorf("%s: SuperStoredFirst = %v, want %v", c.what, got, c.want)
+		}
+	}
+}
+
+// TestNoFalseT20WhenSuperStoredFirst (T19 M1): stored read_only=OFF with
+// super_read_only=ON starts writable (OFF/OFF) when super_read_only was
+// stored first and read-only (ON/ON) when read_only was; a flag stored
+// again counts as stored last. The report reads the order and sends
+// restart_read_only exactly when the restart that follows starts
+// read-only.
+func TestNoFalseT20WhenSuperStoredFirst(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	logVersion(t, inst)
+	r := reportRig(t, inst, pinDir(t, "master", ""))
+	const ro, sro = "SET PERSIST_ONLY read_only = OFF", "SET PERSIST_ONLY super_read_only = ON"
+	for _, c := range []struct {
+		what     string
+		stmts    []string
+		readOnly bool
+	}{
+		{"super_read_only stored first", []string{sro, ro}, false},
+		{"read_only stored first", []string{ro, sro}, true},
+		{"read_only stored again, last", []string{ro, sro, ro}, false},
+		{"super_read_only stored again, last", []string{sro, ro, sro}, true},
+	} {
+		execOn(t, inst, "RESET PERSIST IF EXISTS read_only", "RESET PERSIST IF EXISTS super_read_only",
+			"SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+		execOn(t, inst, c.stmts...)
+		// Two statements in one microsecond would leave the order
+		// unknown (answered as read_only first).
+		time.Sleep(time.Millisecond)
+		wantRestartReadOnly(t, r.d, c.readOnly, c.what)
+		s := restarted(t, inst)
+		if s.PersistedRO != "OFF" || s.PersistedSRO != "ON" {
+			t.Fatalf("%s: %s, want persisted OFF/ON", c.what, s)
+		}
+		if got := s.RO || s.SRO; got != c.readOnly {
+			t.Errorf("%s: mysqld starts %s; want read-only %v", c.what, s.running(), c.readOnly)
+		}
+	}
+	execOn(t, inst, "RESET PERSIST IF EXISTS read_only", "RESET PERSIST IF EXISTS super_read_only",
+		"SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+}
+
+// TestNoT20ForStoredOffOnWritableAfterRestart (T19 M1 and M2): stored
+// OFF/ON with super_read_only stored first starts OFF/OFF over every
+// option-file pair (TestRestartReadOnlyMeasured), so the rule answers
+// false for each; on a promoted replica that keeps its managed block
+// (read_only=ON, super_read_only=ON) the report sends no
+// restart_read_only, and the restart indeed starts writable. Stored
+// OFF/ON with read_only first, and stored OFF/- over an option file's
+// super_read_only=ON (starts OFF/ON: the plan's R-188 note has no
+// measurement of whether that start takes writes), keep the warning.
+func TestNoT20ForStoredOffOnWritableAfterRestart(t *testing.T) {
+	for _, row := range ruleTable {
+		if mysql.RestartReadOnly(mysql.StoredSuperFirst(offOn), row.of) {
+			t.Errorf("stored OFF/ON, super_read_only first, over option file %s: restartReadOnly = true, want false", fv(row.of))
+		}
+		if !mysql.RestartReadOnly(offOn, row.of) {
+			t.Errorf("stored OFF/ON, order unknown, over option file %s: restartReadOnly = false, want true", fv(row.of))
+		}
+		if row.of.SuperReadOnly == "ON" && !mysql.RestartReadOnly(mysql.FlagValues{ReadOnly: "OFF"}, row.of) {
+			t.Errorf("stored OFF/- over option file %s: restartReadOnly = false, want true (unchanged)", fv(row.of))
+		}
+	}
+	inst := testmysql.Start(t, testmysql.Options{})
+	logVersion(t, inst)
+	configure(t, inst.Host(), proto.ConfigureParams{Role: "replica", GTID: true})
+	r := reportRig(t, inst, pinDir(t, "master", ""))
+	execOn(t, inst, "SET PERSIST_ONLY super_read_only = ON", "SET PERSIST_ONLY read_only = OFF")
+	if s := logged(t, inst, "replica block, stored OFF/ON with super_read_only first"); s.running() != bothOff ||
+		s.PersistedRO != "OFF" || s.PersistedSRO != "ON" {
+		t.Fatalf("%s; want running OFF/OFF, persisted OFF/ON", s)
+	}
+	wantRestartReadOnly(t, r.d, false, "replica block, stored OFF/ON with super_read_only first")
+	if s := restarted(t, inst); s.running() != bothOff {
+		t.Errorf("after a restart: %s, want running OFF/OFF", s)
+	}
+	wantRestartReadOnly(t, r.d, false, "after the restart")
+}
+
+// TestPinnedQuarantinedIsolatesRole (T19 M3): restartReadOnlyNow with
+// everything else holding (MySQL answers, both flags OFF now, stored
+// read_only=ON, no promote lock, no start lock line, no start lock
+// reported): the field is sent for a master pin only. A reported start
+// lock on a master pin alone also stops it. Snapshot always reports a
+// start lock on a quarantined pin, so these conditions are tested here
+// one at a time.
+func TestPinnedQuarantinedIsolatesRole(t *testing.T) {
+	tmp := t.TempDir()
+	cnf := filepath.Join(tmp, "my.cnf")
+	if err := os.WriteFile(cnf, []byte("[mysqld]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := mysql.NewHost(mysql.Layout{ConfigFile: cnf, ConfigFiles: []string{cnf}, DataDir: filepath.Join(tmp, "data")}, nil, nil, nil, nil)
+	stored := mysql.FlagValues{ReadOnly: "ON"}
+	for _, c := range []struct {
+		what      string
+		pin       string
+		startLock *proto.StartLockState
+		want      bool
+	}{
+		{"master pin", "master", nil, true},
+		{"quarantined pin, no start lock", "quarantined", nil, false},
+		{"replica pin", "replica", nil, false},
+		{"no pin", "", nil, false},
+		{"master pin, start lock reported", "master", &proto.StartLockState{Reason: "test"}, false},
+	} {
+		r := newPinRig(t, h, pinDir(t, c.pin, ""))
+		s := proto.HealthSnapshot{MySQLOK: true, RolePin: c.pin, StartLock: c.startLock}
+		if got := r.d.RestartReadOnlyNow(context.Background(), h, s, &stored); got != c.want {
+			t.Errorf("%s: restartReadOnlyNow = %v, want %v", c.what, got, c.want)
+		}
+	}
 }

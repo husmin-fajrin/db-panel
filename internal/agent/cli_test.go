@@ -2650,3 +2650,366 @@ func TestUnlockMasterAsksWhenLockFileUnreadable(t *testing.T) {
 		}
 	}
 }
+
+// textP40 is P40 (not in the spec): the host name in C1 when the kernel
+// gives none.
+const textP40 = "(nama host tidak diketahui)"
+
+// TestHostNameUnknownP40: when the kernel gives no host name (an error,
+// or an empty name), C1 names the host with P40.
+func TestHostNameUnknownP40(t *testing.T) {
+	stubNoMySQL(t)
+	for _, c := range []struct {
+		what string
+		name string
+		err  error
+	}{{"error", "", errors.New("uname gagal (test)")}, {"empty", "", nil}} {
+		old := cliHostname
+		cliHostname = func() (string, error) { return c.name, c.err }
+		dir := roleDir(t, "master")
+		code, out, errOut := runSetRole("tidak\n", "set-role", "replica", "--dir", dir)
+		cliHostname = old
+		want := fmt.Sprintf(textC1, textP40, "master", "replica") + "\n" + textC3 + "\n\n" + askText + cancelledText + "\n"
+		if code != 1 || out != want || errOut != "" || pinnedRole(t, dir) != "master" {
+			t.Errorf("%s: code %d, stdout %q, stderr %q, role %q; want 1, stdout %q, master", c.what, code, out, errOut, pinnedRole(t, dir), want)
+		}
+	}
+}
+
+// fakeMySQL is a MySQL server on a Unix socket that speaks just enough
+// of the protocol to be logged in to as root with no password: an error
+// packet in place of the greeting (greetErr), or a greeting after
+// greetDelay; then pings are answered, and a query is answered with
+// queryErr after queryDelay, or never (queryErr 0). silent accepts
+// connections and never writes.
+type fakeMySQL struct {
+	Socket     string
+	silent     bool
+	greetDelay time.Duration
+	greetErr   uint16
+	queryDelay time.Duration
+	queryErr   uint16
+	done       chan struct{}
+}
+
+func startFakeMySQL(t *testing.T, f fakeMySQL) *fakeMySQL {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "fm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Socket = filepath.Join(dir, "mysql.sock")
+	ln, err := net.Listen("unix", f.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.done = make(chan struct{})
+	t.Cleanup(func() {
+		close(f.done)
+		ln.Close()
+		os.RemoveAll(dir)
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go f.serve(c)
+		}
+	}()
+	return &f
+}
+
+// wait sleeps d, or until the test ends; false when the test ended.
+func (f *fakeMySQL) wait(d time.Duration) bool {
+	select {
+	case <-time.After(d):
+		return true
+	case <-f.done:
+		return false
+	}
+}
+
+func (f *fakeMySQL) serve(c net.Conn) {
+	defer c.Close()
+	if f.silent {
+		<-f.done
+		return
+	}
+	if !f.wait(f.greetDelay) {
+		return
+	}
+	if f.greetErr != 0 {
+		fakeWrite(c, 0, fakeErr(f.greetErr))
+		return
+	}
+	fakeWrite(c, 0, fakeGreeting())
+	if _, _, err := fakeRead(c); err != nil {
+		return
+	}
+	fakeWrite(c, 2, fakeOK)
+	for {
+		_, p, err := fakeRead(c)
+		if err != nil || len(p) == 0 {
+			return
+		}
+		switch p[0] {
+		case 0x0e: // COM_PING
+			fakeWrite(c, 1, fakeOK)
+		case 0x01: // COM_QUIT
+			return
+		default:
+			if f.queryErr == 0 {
+				<-f.done
+				return
+			}
+			if !f.wait(f.queryDelay) {
+				return
+			}
+			fakeWrite(c, 1, fakeErr(f.queryErr))
+		}
+	}
+}
+
+var fakeOK = []byte{0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00}
+
+// fakeGreeting is a protocol 10 greeting: protocol 4.1, secure
+// connection and plugin auth with mysql_native_password.
+func fakeGreeting() []byte {
+	b := []byte{0x0a}
+	b = append(b, "8.0.46-fake"...)
+	b = append(b, 0, 1, 0, 0, 0)
+	b = append(b, "abcdefgh"...)
+	b = append(b, 0)
+	b = append(b, 0x0d, 0xa2) // long password, long flag, with db, protocol 41, transactions, secure connection
+	b = append(b, 0x21, 0x02, 0x00)
+	b = append(b, 0x08, 0x00) // plugin auth
+	b = append(b, 21)
+	b = append(b, make([]byte, 10)...)
+	b = append(b, "ijklmnopqrst"...)
+	b = append(b, 0)
+	b = append(b, "mysql_native_password"...)
+	return append(b, 0)
+}
+
+// fakeErr is an error packet with code n.
+func fakeErr(n uint16) []byte {
+	return append([]byte{0xff, byte(n), byte(n >> 8), '#'}, "HY000fake error"...)
+}
+
+func fakeWrite(c net.Conn, seq byte, p []byte) {
+	c.Write(append([]byte{byte(len(p)), byte(len(p) >> 8), byte(len(p) >> 16), seq}, p...))
+}
+
+func fakeRead(c net.Conn) (byte, []byte, error) {
+	var h [4]byte
+	if _, err := io.ReadFull(c, h[:]); err != nil {
+		return 0, nil, err
+	}
+	p := make([]byte, int(h[0])|int(h[1])<<8|int(h[2])<<16)
+	_, err := io.ReadFull(c, p)
+	return h[3], p, err
+}
+
+// fullBacklogAddr is a TCP address on 127.0.0.1 whose listen queue is
+// full and never accepted from: a connect to it hangs.
+func fullBacklogAddr(t *testing.T) (string, int) {
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Close(fd) })
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Listen(fd, 0); err != nil {
+		t.Fatal(err)
+	}
+	sa, err := syscall.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := sa.(*syscall.SockaddrInet4).Port
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	// The one connection the queue holds.
+	c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return addr, port
+}
+
+// storedAccount is a credential store holding p.
+type storedAccount struct{ p proto.ConnectParams }
+
+func (s storedAccount) Load() (proto.ConnectParams, bool, error) { return s.p, true, nil }
+func (storedAccount) Save(proto.ConnectParams) error             { return errors.New("read only (test)") }
+func (storedAccount) Clear() error                               { return errors.New("read only (test)") }
+
+// socketHost is a Host whose MySQL is logged in to as root over socket.
+func socketHost(socket string) mysql.Host {
+	return mysql.NewHost(mysql.Layout{Socket: socket}, nil, nil, probe.RealSystem(), slog.New(slog.DiscardHandler))
+}
+
+// setRoleToMasterTimed runs set-role master on an unassigned agent whose
+// MySQL is h, with input on stdin.
+func setRoleToMasterTimed(t *testing.T, h mysql.Host, input string) (code int, out, errOut, role string, took time.Duration) {
+	t.Helper()
+	old := cliMySQLHost
+	cliMySQLHost = func(string) (mysql.Host, error) { return h, nil }
+	defer func() { cliMySQLHost = old }()
+	dir := roleDir(t, "unassigned")
+	start := time.Now()
+	code, out, errOut = runSetRole(input, "set-role", "master", "--dir", dir)
+	return code, out, errOut, pinnedRole(t, dir), time.Since(start)
+}
+
+// TestSetRoleHungMySQLCutAtFiveSeconds (R-187 "MySQL yang mati tidak
+// menahan perintah"): from unassigned to master, a MySQL that hangs while
+// set-role connects (TCP connect, greeting) or queries holds the command
+// about setRoleMySQLWait (5 s) and raises no question. Each stage is also
+// cut by a 1 s context alone, which no other limit of the DSN (connect
+// timeout 5 s, read timeout 10 min) would do: the driver honours the
+// context while dialling, during the handshake and during a query.
+func TestSetRoleHungMySQLCutAtFiveSeconds(t *testing.T) {
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return noMysqldHost(t.TempDir()), nil })
+	for _, c := range []struct {
+		stage string
+		host  func(t *testing.T) mysql.Host
+	}{
+		{"dial", func(t *testing.T) mysql.Host {
+			_, port := fullBacklogAddr(t)
+			return mysql.NewHost(mysql.Layout{}, nil, storedAccount{proto.ConnectParams{User: "root", Host: "127.0.0.1", Port: port}},
+				probe.RealSystem(), slog.New(slog.DiscardHandler))
+		}},
+		{"handshake", func(t *testing.T) mysql.Host { return socketHost(startFakeMySQL(t, fakeMySQL{silent: true}).Socket) }},
+		{"query", func(t *testing.T) mysql.Host { return socketHost(startFakeMySQL(t, fakeMySQL{}).Socket) }},
+	} {
+		t.Run(c.stage, func(t *testing.T) {
+			h := c.host(t)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			start := time.Now()
+			var err error
+			if db, oerr := h.Open(ctx); oerr != nil {
+				err = oerr
+			} else {
+				_, err = mysql.FollowsOrLocked(ctx, db)
+				db.Close()
+			}
+			cancel()
+			if took := time.Since(start); err == nil || took > 2500*time.Millisecond || mysql.ServerAnswered(err) {
+				t.Errorf("1 s context: err %v after %v; want a non-server error within about 1 s", err, took)
+			}
+			code, out, errOut, role, took := setRoleToMasterTimed(t, h, "tidak\n")
+			if code != 0 || strings.Contains(out, askText) || role != "master" {
+				t.Errorf("code %d, stdout %q, stderr %q, role %q; want 0, no question, master", code, out, errOut, role)
+			}
+			if took < 4500*time.Millisecond || took > 7*time.Second {
+				t.Errorf("set-role took %v; want about 5 s", took)
+			}
+		})
+	}
+}
+
+// TestSetRoleFiveSecondEdges (R46b): what counts as MySQL answering
+// within setRoleMySQLWait. An error packet is an answer: too many
+// connections (1040) or shutting down (1053) at the greeting, also 4 s
+// late, and a query refused with 1317 (interrupted) 4 s late: set-role
+// asks with C5. A greeting 6 s late is no answer: no question, after
+// about 5 s.
+func TestSetRoleFiveSecondEdges(t *testing.T) {
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return noMysqldHost(t.TempDir()), nil })
+	for _, c := range []struct {
+		what string
+		f    fakeMySQL
+		asks bool
+	}{
+		{"1040 at the greeting", fakeMySQL{greetErr: 1040}, true},
+		{"1053 at the greeting", fakeMySQL{greetErr: 1053}, true},
+		{"1040 at the greeting after 4 s", fakeMySQL{greetErr: 1040, greetDelay: 4 * time.Second}, true},
+		{"1317 to the query after 4 s", fakeMySQL{queryErr: 1317, queryDelay: 4 * time.Second}, true},
+		{"greeting after 6 s", fakeMySQL{greetErr: 1040, greetDelay: 6 * time.Second}, false},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			h := socketHost(startFakeMySQL(t, c.f).Socket)
+			code, out, errOut, role, took := setRoleToMasterTimed(t, h, "tidak\n")
+			if c.asks {
+				if want := setRoleScreen(t, "unassigned", "master", textC5); code != 1 || out != want || role != "unassigned" {
+					t.Errorf("code %d, stdout %q, stderr %q, role %q; want 1, stdout %q, unassigned", code, out, errOut, role, want)
+				}
+				if took > 5500*time.Millisecond {
+					t.Errorf("set-role took %v", took)
+				}
+				return
+			}
+			if code != 0 || strings.Contains(out, askText) || role != "master" {
+				t.Errorf("code %d, stdout %q, stderr %q, role %q; want 0, no question, master", code, out, errOut, role)
+			}
+			if took < 4500*time.Millisecond || took > 7*time.Second {
+				t.Errorf("set-role took %v; want about 5 s", took)
+			}
+		})
+	}
+}
+
+// TestSetRolePinsUnreadableDuringQuestion: pins that cannot be read once
+// root answered "ya" count as a changed role: nothing is written.
+func TestSetRolePinsUnreadableDuringQuestion(t *testing.T) {
+	stubNoMySQL(t)
+	for _, c := range []struct{ was, role string }{
+		{"master", "replica"},
+		{"master", "quarantined"},
+		{"replica", "master"},
+		{"quarantined", "master"},
+	} {
+		dir := roleDir(t, c.was)
+		in := &hookReader{r: strings.NewReader("ya\n"), f: func() {
+			writePinFiles(t, dir, map[string]string{mysql.SourceFile: "garbage\n"})
+		}}
+		var stdout, stderr bytes.Buffer
+		code := RunCLI([]string{"set-role", c.role, "--dir", dir}, in, &stdout, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), "Peran server ini berubah selama Anda membaca; jalankan perintah ini lagi.") ||
+			pinnedRole(t, dir) != c.was {
+			t.Errorf("%s -> %s, pins unreadable meanwhile: code %d, stdout %q, stderr %q, role %q", c.was, c.role, code,
+				stdout.String(), stderr.String(), pinnedRole(t, dir))
+		}
+	}
+}
+
+// TestSetRoleNoKeyFileBeforeQuestion: set-role reads this server's MySQL
+// with the agent's own config and stored account (the real cliMySQLHost)
+// and writes no file before root answers: an agent with no sealing key
+// still has none while the question is open, and none after it.
+func TestSetRoleNoKeyFileBeforeQuestion(t *testing.T) {
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return noMysqldHost(t.TempDir()), nil })
+	fm := startFakeMySQL(t, fakeMySQL{greetErr: 1045})
+	old := cliRealHost
+	cliRealHost = func(cfg config.Config, creds mysql.CredentialStore, sys probe.System, logger *slog.Logger) (mysql.Host, error) {
+		return mysql.NewHost(mysql.Layout{Socket: cfg.MySQLSocket}, nil, creds, sys, logger), nil
+	}
+	t.Cleanup(func() { cliRealHost = old })
+	for _, answer := range []string{"tidak\n", "ya\n"} {
+		dir := roleDir(t, "unassigned")
+		if err := config.Save(dir, config.Config{PanelAddr: "127.0.0.1:1", ServerID: 1, MySQLSocket: fm.Socket}); err != nil {
+			t.Fatal(err)
+		}
+		noKey := func(when string) {
+			t.Helper()
+			for _, name := range []string{secretsKeyFile, credFile} {
+				if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s %s: %v; want no file", name, when, err)
+				}
+			}
+		}
+		in := &hookReader{r: strings.NewReader(answer), f: func() { noKey("while the question is open") }}
+		var stdout, stderr bytes.Buffer
+		code := RunCLI([]string{"set-role", "master", "--dir", dir}, in, &stdout, &stderr)
+		if !in.done || !strings.Contains(stdout.String(), textC5) {
+			t.Fatalf("answer %q: no question asked: code %d, stdout %q, stderr %q", answer, code, stdout.String(), stderr.String())
+		}
+		noKey("after the answer " + strings.TrimSpace(answer))
+	}
+}

@@ -3,9 +3,12 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,7 +29,12 @@ import (
 
 // flagValues are read_only and super_read_only as one place holds them
 // for the next start of MySQL: "ON", "OFF", or "" when not set there.
-type flagValues struct{ ReadOnly, SuperReadOnly string }
+// superFirst is for the stored values only: super_read_only was stored
+// before read_only (superStoredFirst).
+type flagValues struct {
+	ReadOnly, SuperReadOnly string
+	superFirst              bool
+}
 
 // restartReadOnly reports whether MySQL starts with read_only or
 // super_read_only ON, given the stored values (persisted_variables) and
@@ -41,11 +49,18 @@ type flagValues struct{ ReadOnly, SuperReadOnly string }
 //     read_only=OFF over an option file's super_read_only=ON starts
 //     read_only OFF and super_read_only ON: a flag is ON, so true.
 //
-// Stored read_only=OFF with super_read_only=ON starts ON/ON or OFF/OFF
-// depending on which was stored first, which persisted_variables does not
-// show: the rule answers true. A wrong warning is cleared by its repair
-// (both stored OFF); a missing one is not.
+// The stored values are applied in the order they were stored, which
+// matters for stored read_only=OFF with super_read_only=ON only: stored
+// super_read_only first, its ON turns read_only ON and the later
+// read_only=OFF turns both OFF, so MySQL starts OFF/OFF over any option
+// file (false); stored read_only first, it starts ON/ON (true). When the
+// order is not known (persisted.superFirst false), the rule answers true:
+// a wrong warning is cleared by its repair (both stored OFF); a missing
+// one is not.
 func restartReadOnly(persisted, optionFile flagValues) bool {
+	if persisted.superFirst && persisted.ReadOnly == "OFF" && persisted.SuperReadOnly == "ON" {
+		return false
+	}
 	ro, sro := optionFile.ReadOnly, optionFile.SuperReadOnly
 	if sro == "ON" {
 		ro = "ON"
@@ -119,6 +134,70 @@ func readPersistedFlags(ctx context.Context, db *sql.DB) (flagValues, error) {
 		}
 	}
 	return p, rows.Err()
+}
+
+// autoCnfFile is the file in MySQL's data directory that holds the stored
+// (SET PERSIST) values, each with the time it was stored.
+const autoCnfFile = "mysqld-auto.cnf"
+
+// autoCnfVar is one stored value in autoCnfFile.
+type autoCnfVar struct {
+	Value    string
+	Metadata struct{ Timestamp json.Number }
+}
+
+// superStoredFirst reports whether p, stored read_only=OFF and
+// super_read_only=ON, had super_read_only stored before read_only, by the
+// times autoCnfFile in datadir keeps for them: mysqld applies the stored
+// values in that order at start (measured on 8.0.46 by
+// TestNoFalseT20WhenSuperStoredFirst; the file itself lists them in
+// another order). It only reads. Anything it cannot show (another pair,
+// no file, a value other than the one persisted_variables returned, a
+// time missing, both times equal) is false: the order is not known.
+func superStoredFirst(datadir string, p flagValues) bool {
+	if datadir == "" || p.ReadOnly != "OFF" || p.SuperReadOnly != "ON" {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(datadir, autoCnfFile))
+	if err != nil {
+		return false
+	}
+	var f struct {
+		Dynamic map[string]json.RawMessage `json:"mysql_dynamic_variables"` // version 2
+		Server  map[string]json.RawMessage `json:"mysql_server"`            // version 1
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		return false
+	}
+	vars := f.Dynamic
+	if vars == nil {
+		vars = f.Server
+	}
+	at := func(name, want string) (uint64, bool) {
+		var v autoCnfVar
+		if raw, ok := vars[name]; !ok || json.Unmarshal(raw, &v) != nil || storedFlag(v.Value) != want {
+			return 0, false
+		}
+		n, err := strconv.ParseUint(v.Metadata.Timestamp.String(), 10, 64)
+		return n, err == nil
+	}
+	roAt, ok1 := at("read_only", "OFF")
+	sroAt, ok2 := at("super_read_only", "ON")
+	return ok1 && ok2 && sroAt < roAt
+}
+
+// storedOrder sets p.superFirst from the order MySQL behind db stored p
+// in (superStoredFirst, reading the data directory MySQL names), when it
+// matters: stored read_only=OFF with super_read_only=ON.
+func storedOrder(ctx context.Context, db *sql.DB, p *flagValues) {
+	if p.ReadOnly != "OFF" || p.SuperReadOnly != "ON" {
+		return
+	}
+	var datadir string
+	if err := db.QueryRowContext(ctx, "SELECT @@global.datadir").Scan(&datadir); err != nil {
+		return
+	}
+	p.superFirst = superStoredFirst(datadir, *p)
 }
 
 // printDefaultsTTL is how long a reading of the option files serves the

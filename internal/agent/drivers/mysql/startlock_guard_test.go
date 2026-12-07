@@ -1202,3 +1202,46 @@ func TestCloneRestartIsNoStart(t *testing.T) {
 	}
 	r.wantFlags("after the load", "1 1")
 }
+
+// TestFollowsOrLockedPerfSchemaOffAsks (Minor-1 of the R-187 review,
+// R46b): on a MySQL started with performance_schema=OFF, a server with a
+// replication channel, or with both read-only flags persisted ON, still
+// makes set-role ask before it pins master: FollowsOrLocked answers true,
+// or an error from the server (which set-role counts as "may follow"),
+// never false with no error. A plain server answers false.
+func TestFollowsOrLockedPerfSchemaOffAsks(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{ExtraArgs: []string{"performance_schema=OFF"}})
+	logVersion(t, inst)
+	asks := func(what string) bool {
+		t.Helper()
+		var follows bool
+		var err error
+		withDB(t, inst, func(db *sql.DB) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			follows, err = mysql.FollowsOrLocked(ctx, db)
+		})
+		t.Logf("%s: FollowsOrLocked = %v, %v", what, follows, err)
+		if err != nil && !mysql.ServerAnswered(err) {
+			t.Fatalf("%s: error not from the server: %v", what, err)
+		}
+		return err != nil || follows
+	}
+	withDB(t, inst, func(db *sql.DB) {
+		var ps bool
+		if err := db.QueryRow("SELECT @@global.performance_schema").Scan(&ps); err != nil || ps {
+			t.Fatalf("performance_schema = %v (%v), want OFF", ps, err)
+		}
+	})
+	if asks("plain server") {
+		t.Errorf("plain server: set-role would ask")
+	}
+	execOn(t, inst, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_repl'")
+	if !asks("replication channel") {
+		t.Errorf("replication channel: set-role would not ask")
+	}
+	execOn(t, inst, "RESET REPLICA ALL", "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+	if !asks("both flags persisted ON") {
+		t.Errorf("both flags persisted ON: set-role would not ask")
+	}
+}

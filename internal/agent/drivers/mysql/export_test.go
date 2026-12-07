@@ -962,3 +962,17 @@ func LockAddrs(ctx context.Context, creds []proto.PeerCred) map[string][]string 
 
 // MaxAddrsPerName is how many addresses of a replica name a lock keeps.
 const MaxAddrsPerName = maxAddrsPerName
+
+// StoredSuperFirst is p as read with super_read_only stored before
+// read_only.
+func StoredSuperFirst(p FlagValues) FlagValues {
+	p.superFirst = true
+	return p
+}
+
+var SuperStoredFirst = superStoredFirst
+
+// RestartReadOnlyNow is restartReadOnlyNow.
+func (d *Driver) RestartReadOnlyNow(ctx context.Context, h Host, s proto.HealthSnapshot, persisted *FlagValues) bool {
+	return d.restartReadOnlyNow(ctx, h, s, persisted)
+}

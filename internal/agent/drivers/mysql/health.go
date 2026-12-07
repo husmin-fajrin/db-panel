@@ -111,6 +111,7 @@ func (d *Driver) mysqlHealth(ctx context.Context, h Host) (proto.HealthSnapshot,
 				d.warnLimited("stored read-only flags not read for the health report", "err", perr)
 				return s, nil
 			}
+			storedOrder(ctx, db, &p)
 			return s, &p
 		}
 		d.dropMonitor()

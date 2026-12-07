@@ -46,6 +46,16 @@ func LoadOrCreate(path string) (*Box, error) {
 	return newBox(key)
 }
 
+// Load reads the key at path as LoadOrCreate does, but never creates it:
+// a missing file is an error that matches os.ErrNotExist.
+func Load(path string) (*Box, error) {
+	key, err := readKey(path)
+	if err != nil {
+		return nil, err
+	}
+	return newBox(key)
+}
+
 func readKey(path string) ([keySize]byte, error) {
 	var key [keySize]byte
 	f, err := os.Open(path)
