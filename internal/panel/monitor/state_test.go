@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -314,6 +313,12 @@ func (r *rig) agentEvents(id int64) []string {
 // still follows the connection, and after the window the first change is
 // recorded as usual.
 func TestStatusEventsLimited(t *testing.T) {
+	// A fixed zone ahead of UTC (WIB): P37 shows the window's end in the
+	// panel's local time. Set before the rig starts anything; put back
+	// after it has stopped.
+	local := time.Local
+	time.Local = time.FixedZone("WIB", 7*3600)
+	t.Cleanup(func() { time.Local = local })
 	r := newRig(t)
 	id, _ := r.master("db-master")
 	a := r.agent(id, true, masterSnap(srcUUID+":1-100"))
@@ -332,7 +337,11 @@ func TestStatusEventsLimited(t *testing.T) {
 		t.Fatal("the last connection was not taken by the hub")
 	}
 	got := r.agentEvents(id)
-	want := fmt.Sprintf(textStatusEventsCut, start.Add(statusEventsWindow).Local().Format("15:04"))
+	// The rig starts at 09:00 UTC, 16:00 WIB: the window ends at 16:10.
+	if !start.Equal(time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)) {
+		t.Fatalf("rig clock starts at %v", start)
+	}
+	want := "Sambungan agent putus-sambung terlalu sering; perubahan berikutnya sampai pukul 16:10 tidak dicatat satu per satu."
 	if len(got) != maxStatusEvents+1 || got[maxStatusEvents] != want ||
 		got[0] != "Agent terhubung" || got[1] != "Agent terputus" {
 		t.Fatalf("agent events (%d) = %q; want %d then %q", len(got), got, maxStatusEvents, want)

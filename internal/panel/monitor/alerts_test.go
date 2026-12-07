@@ -2213,6 +2213,38 @@ func (r *rig) wantAlerts(id int64, kind string, n int, open bool) {
 	}
 }
 
+// markSent records the open alert of kind for id as sent to Telegram, as
+// the notifier would, so a reopen visibly clears it.
+func (r *rig) markSent(id int64, kind string) {
+	r.t.Helper()
+	a := r.openAlert(id, kind)
+	if err := r.st.SetAlertNotified(a.ID, a.Episode, r.clk.Now(), store.TelegramSent, ""); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// wantReopenedAfterCheck: the alert of kind for id, closed by a leftover
+// check at checkedAt, was reopened by a newer start (K48): one row, open,
+// opened after the check, no close reason, its Telegram record cleared
+// (pending, never sent), and a tick, which closes the late alerts a later
+// check answered, leaves it open: the earlier check cannot close it.
+func (r *rig) wantReopenedAfterCheck(id int64, kind string, checkedAt time.Time) {
+	r.t.Helper()
+	as := r.alerts(id, kind)
+	if len(as) != 1 {
+		r.t.Fatalf("%s rows = %+v, want one", kind, as)
+	}
+	a := as[0]
+	if a.ClosedAt != nil || a.CloseReason != "" || !a.OpenedAt.After(checkedAt) ||
+		a.TelegramState != store.TelegramPending || a.NotifyCount != 0 || a.LastNotifiedAt != nil {
+		r.t.Fatalf("%s after the newer start = %+v, want reopened after the check at %v, pending", kind, a, checkedAt)
+	}
+	r.m.tick()
+	if !r.isOpen(id, kind) {
+		r.t.Fatalf("%s closed by the earlier check", kind)
+	}
+}
+
 func plainQuar() proto.HealthSnapshot {
 	return quarSnap(&proto.StartLockState{Present: true, Locked: true})
 }
@@ -2299,7 +2331,9 @@ func TestStartState02_SecondLateOpensAgain(t *testing.T) {
 	mID, pid, ma := r.quarantined(plainQuar())
 	ma.state(sk(late, "2026-11-02T09:00:00Z", 0, false))
 	ma.send()
+	r.markSent(mID, KindMasterStartLate)
 	r.clk.Add(time.Minute)
+	checked := r.clk.Now()
 	r.checkLeftover(pid)
 	closedWithReason(t, r.alerts(mID, KindMasterStartLate))
 	ma.send()
@@ -2310,14 +2344,18 @@ func TestStartState02_SecondLateOpensAgain(t *testing.T) {
 	ma.send()
 	ma.send()
 	r.wantAlerts(mID, KindMasterStartLate, 1, true)
+	r.wantReopenedAfterCheck(mID, KindMasterStartLate, checked)
+	r.markSent(mID, KindMasterStartLate)
 
 	r.clk.Add(time.Minute)
+	checked = r.clk.Now()
 	r.checkLeftover(pid)
 	r.wantAlerts(mID, KindMasterStartLate, 1, false)
 	r.clk.Add(3 * time.Minute)
 	ma.state(sk(late, "2026-11-01T23:00:00Z", 0, false)) // earlier than both
 	ma.send()
 	r.wantAlerts(mID, KindMasterStartLate, 1, true)
+	r.wantReopenedAfterCheck(mID, KindMasterStartLate, checked)
 }
 
 // 3: bypassed opens from the snapshot, closes when the snapshot says it is
@@ -2449,12 +2487,15 @@ func TestStartState08_OldAgentEvents(t *testing.T) {
 
 	r.m.HandleEvent(mID, startEvent(t, late, false))
 	r.wantAlerts(mID, KindMasterStartLate, 1, true)
+	r.markSent(mID, KindMasterStartLate)
 	r.clk.Add(time.Minute)
+	checked := r.clk.Now()
 	r.checkLeftover(pid)
 	closedWithReason(t, r.alerts(mID, KindMasterStartLate))
 	r.clk.Add(3 * time.Minute)
 	r.m.HandleEvent(mID, startEvent(t, late, false))
 	r.wantAlerts(mID, KindMasterStartLate, 1, true)
+	r.wantReopenedAfterCheck(mID, KindMasterStartLate, checked)
 
 	r.m.HandleEvent(mID, startEvent(t, bypassed, true))
 	r.m.HandleEvent(mID, startEvent(t, proto.QuarantineStartOK, false))
@@ -2851,8 +2892,10 @@ func TestStartStateR4NewerLateAfterCheck(t *testing.T) {
 	mID, pid, ma := r.quarantined(plainQuar())
 	ma.state(sk(late, "L1", 0, false))
 	ma.send()
+	r.markSent(mID, KindMasterStartLate)
 	r.clk.Add(time.Minute)
-	r.setLeftoverCheck(pid, r.clk.Now()) // no tick yet
+	checked := r.clk.Now()
+	r.setLeftoverCheck(pid, checked) // no tick yet
 	r.clk.Add(time.Minute)
 	ma.state(sk(late, "L2", 0, false))
 	ma.send()
@@ -2869,8 +2912,7 @@ func TestStartStateR4NewerLateAfterCheck(t *testing.T) {
 	if got := r.mark(mID, KindMasterStartLate); got != "L2" {
 		t.Fatalf("mark = %q, want L2", got)
 	}
-	r.m.tick()
-	r.wantAlerts(mID, KindMasterStartLate, 1, true)
+	r.wantReopenedAfterCheck(mID, KindMasterStartLate, checked)
 }
 
 // R4-4: the role-pin close runs once per end of quarantine (on the change
@@ -3222,7 +3264,9 @@ func TestRelockAfterLeftoverCheckOpensAgain(t *testing.T) {
 	ma.state(lateWhile(t0.UTC().Format(time.RFC3339Nano), proto.QuarantineWhileRunning))
 	ma.send()
 	r.wantAlerts(mID, KindMasterStartLate, 1, true)
+	r.markSent(mID, KindMasterStartLate)
 	r.clk.Add(20 * time.Second)
+	checked := r.clk.Now()
 	r.checkLeftover(pid)
 	as := r.alerts(mID, KindMasterStartLate)
 	if len(as) != 1 || as[0].CloseReason != leftoverCheckedReason {
@@ -3232,6 +3276,7 @@ func TestRelockAfterLeftoverCheckOpensAgain(t *testing.T) {
 	ma.state(lateWhile(r.clk.Now().UTC().Format(time.RFC3339Nano), proto.QuarantineWhileRunning))
 	ma.send()
 	r.wantAlerts(mID, KindMasterStartLate, 1, true)
+	r.wantReopenedAfterCheck(mID, KindMasterStartLate, checked)
 	if a := r.openAlert(mID, KindMasterStartLate); a.Message != wantStartRelockedText {
 		t.Fatalf("message = %q", a.Message)
 	}

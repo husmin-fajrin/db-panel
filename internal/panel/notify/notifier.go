@@ -537,16 +537,27 @@ func (n *Notifier) deliver(ctx context.Context, cfg Config, a store.Alert, text,
 	} else {
 		n.log.Info("notify: telegram sent", "alert_id", a.ID, "kind", a.Kind, "server_id", a.ServerID, "state", okState)
 	}
-	if err := n.st.SetAlertNotified(a.ID, n.now(), state, reason); err != nil {
-		n.log.Warn("notify: record telegram state", "alert_id", a.ID, "err", err)
+	if err := n.st.SetAlertNotified(a.ID, a.Episode, n.now(), state, reason); err != nil {
+		n.logRecord(a, err)
 	}
 	return err == nil
 }
 
 func (n *Notifier) setState(a store.Alert, state string) {
-	if err := n.st.SetAlertTelegramState(a.ID, state, ""); err != nil {
-		n.log.Warn("notify: record telegram state", "alert_id", a.ID, "err", err)
+	if err := n.st.SetAlertTelegramState(a.ID, a.Episode, state, ""); err != nil {
+		n.logRecord(a, err)
 	}
+}
+
+// logRecord logs a failed write of a's Telegram state. ErrNotFound is no
+// failure: the alert closed and reopened (a new episode, left pending for
+// the next pass) or was deleted while the pass worked on it.
+func (n *Notifier) logRecord(a store.Alert, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		n.log.Debug("notify: alert reopened or gone meanwhile; state not recorded", "alert_id", a.ID, "episode", a.Episode)
+		return
+	}
+	n.log.Warn("notify: record telegram state", "alert_id", a.ID, "err", err)
 }
 
 // SendTest sends a test message with the saved settings, at most once per

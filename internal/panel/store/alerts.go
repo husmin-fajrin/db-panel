@@ -35,9 +35,22 @@ type Alert struct {
 	// CloseReason says, in words, why a closed alert did not recover (its
 	// server stopped being judged); "" for a recovery or an open alert.
 	CloseReason string
+	// Episode tells the openings of the row apart (ReopenAlert): 0 until
+	// the alert is first reopened, then larger at every reopen. The
+	// notifier's writes name it (SetAlertNotified, SetAlertTelegramState)
+	// so that a send that was in flight when the alert closed and reopened
+	// does not mark the new episode. It is the largest rowid of the
+	// alert's alert_opens rows: a reopen inserts a row with a rowid above
+	// every rowid in the table and never deletes the alert's newest row,
+	// so it only grows while the alert exists (opened_at alone would not
+	// do: a reopen within the same second keeps it).
+	Episode int64
 }
 
-const alertColumns = `id, kind, server_id, topology_id, opened_at, closed_at, last_notified_at, notify_count, message, telegram_state, telegram_error, close_reason`
+// alertEpisode is the Episode of the alerts row in scope (see Alert).
+const alertEpisode = `(SELECT COALESCE(MAX(o.rowid), 0) FROM alert_opens o WHERE o.alert_id = alerts.id)`
+
+const alertColumns = `id, kind, server_id, topology_id, opened_at, closed_at, last_notified_at, notify_count, message, telegram_state, telegram_error, close_reason, ` + alertEpisode
 
 func scanAlert(r rowScanner) (Alert, error) {
 	var (
@@ -47,7 +60,7 @@ func scanAlert(r rowScanner) (Alert, error) {
 		notified sql.NullString
 	)
 	if err := r.Scan(&a.ID, &a.Kind, &a.ServerID, &a.TopologyID, &opened, &closed, &notified,
-		&a.NotifyCount, &a.Message, &a.TelegramState, &a.TelegramError, &a.CloseReason); err != nil {
+		&a.NotifyCount, &a.Message, &a.TelegramState, &a.TelegramError, &a.CloseReason, &a.Episode); err != nil {
 		return Alert{}, err
 	}
 	var err error
@@ -277,16 +290,19 @@ func (s *Store) ListAlerts(since time.Time, limit int) ([]Alert, error) {
 		ORDER BY opened_at DESC, id DESC LIMIT ?`, formatTime(since), limit)
 }
 
-// SetAlertNotified records a Telegram delivery attempt: its time, state
-// (TelegramSent or TelegramFailed) and error text. A sent notification
-// raises notify_count.
-func (s *Store) SetAlertNotified(id int64, now time.Time, state, errText string) error {
+// SetAlertNotified records a Telegram delivery attempt for episode of
+// alert id (Alert.Episode as the notifier read it): its time, state
+// (TelegramSent, TelegramFailed or TelegramRecovered) and error text. A
+// sent notification raises notify_count. ErrNotFound, changing nothing,
+// when the alert is gone or was reopened since (another episode).
+func (s *Store) SetAlertNotified(id, episode int64, now time.Time, state, errText string) error {
 	inc := 0
 	if state == TelegramSent {
 		inc = 1
 	}
 	return s.execOne(`UPDATE alerts SET last_notified_at = ?, telegram_state = ?, telegram_error = ?,
-		notify_count = notify_count + ? WHERE id = ?`, formatTime(now), state, errText, inc, id)
+		notify_count = notify_count + ? WHERE id = ? AND `+alertEpisode+` = ?`,
+		formatTime(now), state, errText, inc, id, episode)
 }
 
 // ListAlertsToNotify returns the alerts the notifier still has work on:
@@ -296,10 +312,13 @@ func (s *Store) ListAlertsToNotify() ([]Alert, error) {
 		WHERE closed_at IS NULL OR telegram_state != ? ORDER BY opened_at, id`, TelegramRecovered)
 }
 
-// SetAlertTelegramState sets an alert's Telegram state and error text
-// without recording a delivery: notify_count and last_notified_at stay.
-func (s *Store) SetAlertTelegramState(id int64, state, errText string) error {
-	return s.execOne(`UPDATE alerts SET telegram_state = ?, telegram_error = ? WHERE id = ?`, state, errText, id)
+// SetAlertTelegramState sets the Telegram state and error text of episode
+// of alert id without recording a delivery: notify_count and
+// last_notified_at stay. ErrNotFound, changing nothing, when the alert is
+// gone or was reopened since (another episode).
+func (s *Store) SetAlertTelegramState(id, episode int64, state, errText string) error {
+	return s.execOne(`UPDATE alerts SET telegram_state = ?, telegram_error = ? WHERE id = ? AND `+alertEpisode+` = ?`,
+		state, errText, id, episode)
 }
 
 // SetAlertMessage replaces an alert's message.

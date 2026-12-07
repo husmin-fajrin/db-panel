@@ -892,3 +892,168 @@ func TestReopenedAlertFlappingStillControlled(t *testing.T) {
 		t.Fatalf("messages a minute later = %q, want nothing more while it is open", got)
 	}
 }
+
+// hookSender runs hook (once) inside the next Send, before the message
+// goes out: something that happens while a send is in flight.
+type hookSender struct {
+	inner Sender
+	mu    sync.Mutex
+	hook  func()
+}
+
+func (h *hookSender) Send(ctx context.Context, token, chatID, text string) error {
+	h.mu.Lock()
+	f := h.hook
+	h.hook = nil
+	h.mu.Unlock()
+	if f != nil {
+		f()
+	}
+	return h.inner.Send(ctx, token, chatID, text)
+}
+
+// duringNextSend makes the rig's Notifier run f inside its next send.
+func (r *rig) duringNextSend(f func()) {
+	d := r.deps()
+	hs := &hookSender{inner: d.Sender, hook: f}
+	d.Sender = hs
+	r.n = New(d)
+}
+
+// closeAndReopen closes alert id and reopens it at once with msg, as the
+// Monitor does (notice: kept, then unlocked).
+func (r *rig) closeAndReopen(id int64, kind string, serverID int64, msg string) {
+	r.t.Helper()
+	r.close(id)
+	if again := r.reopen(kind, serverID, msg); again != id {
+		r.t.Fatalf("reopen = alert %d, want %d", again, id)
+	}
+}
+
+// TestReopenedAlertMidSendStaysPending: an alert closed and reopened while
+// its first message is in flight keeps the new episode pending (the
+// write of the old send changes nothing), and the next pass sends it,
+// also for a kind never repeated (master_quarantined) and when the reopen
+// falls in the same second as the first open.
+func TestReopenedAlertMidSendStaysPending(t *testing.T) {
+	for _, gap := range []time.Duration{0, 6 * time.Minute} {
+		r := newRig(t)
+		r.configure()
+		srv := r.server("DB-1")
+		id := r.open(monitor.KindMasterQuarantined, srv, "lama")
+		r.duringNextSend(func() {
+			r.close(id)
+			r.clk.Add(gap)
+			if again := r.reopen(monitor.KindMasterQuarantined, srv, "baru"); again != id {
+				t.Errorf("gap %v: reopen = alert %d, want %d", gap, again, id)
+			}
+		})
+		r.pass()
+		a := r.alert(id)
+		if a.ClosedAt != nil || a.TelegramState != store.TelegramPending || a.NotifyCount != 0 || a.LastNotifiedAt != nil ||
+			a.Message != "baru" {
+			t.Fatalf("gap %v: alert after the send it reopened during = %+v, want the new episode pending", gap, a)
+		}
+		r.pass()
+		got := r.texts()
+		if len(got) != 2 {
+			t.Fatalf("gap %v: messages = %q, want the old one and the new episode", gap, got)
+		}
+		if gap > 0 && !strings.Contains(got[1], "baru") {
+			t.Fatalf("gap %v: second message = %q, want the new episode's text", gap, got[1])
+		}
+		if a := r.alert(id); a.TelegramState != store.TelegramSent || a.NotifyCount != 1 {
+			t.Fatalf("gap %v: alert after the next pass = %+v", gap, a)
+		}
+		r.pass()
+		if len(r.texts()) != 2 {
+			t.Fatalf("gap %v: sent again: %q", gap, r.texts())
+		}
+	}
+}
+
+// TestReopenedAlertMidRecoveryStaysPending: an alert reopened while its
+// recovery is in flight is not marked recovered; the next pass sends the
+// new episode.
+func TestReopenedAlertMidRecoveryStaysPending(t *testing.T) {
+	r := newRig(t)
+	r.configure()
+	srv := r.server("DB-1")
+	id := r.open(monitor.KindJobFailed, srv, "Pekerjaan Buat replika gagal.")
+	r.pass()
+	r.clk.Add(time.Hour)
+	r.close(id)
+	r.clk.Add(time.Minute)
+	r.duringNextSend(func() {
+		r.clk.Add(6 * time.Minute)
+		if again := r.reopen(monitor.KindJobFailed, srv, "Pekerjaan Tambah database gagal."); again != id {
+			t.Errorf("reopen = alert %d, want %d", again, id)
+		}
+	})
+	r.pass() // sends the recovery; the alert reopens meanwhile
+	if a := r.alert(id); a.ClosedAt != nil || a.TelegramState != store.TelegramPending || a.NotifyCount != 0 {
+		t.Fatalf("alert after the recovery it reopened during = %+v, want pending", a)
+	}
+	r.pass()
+	got := r.texts()
+	if len(got) != 3 || !strings.Contains(got[1], "pulih") || !strings.Contains(got[2], "Pekerjaan Tambah database gagal.") {
+		t.Fatalf("messages = %q, want the alert, its recovery, the new episode", got)
+	}
+}
+
+// TestReopenedAlertEarlierPendingOrFailed: a row whose earlier message was
+// never delivered (still pending, or failed) and that closed, when
+// reopened, is sent once with the new episode's text.
+func TestReopenedAlertEarlierPendingOrFailed(t *testing.T) {
+	t.Run("pending", func(t *testing.T) {
+		r := newRig(t)
+		srv := r.server("DB-1")
+		id := r.open(monitor.KindDiskWarn, srv, "Disk data terpakai 86%.")
+		r.pass() // Telegram not set up: stays pending
+		r.clk.Add(6 * time.Minute)
+		r.close(id)
+		r.clk.Add(time.Minute)
+		if again := r.reopen(monitor.KindDiskWarn, srv, "Disk data terpakai 88%."); again != id {
+			t.Fatalf("reopen = %d, want %d", again, id)
+		}
+		r.configure()
+		r.pass()
+		r.pass()
+		if got := r.texts(); len(got) != 1 || !strings.Contains(got[0], "88%") {
+			t.Fatalf("messages = %q, want the new episode once", got)
+		}
+		if a := r.alert(id); a.TelegramState != store.TelegramSent || a.NotifyCount != 1 {
+			t.Fatalf("alert = %+v", a)
+		}
+	})
+	t.Run("failed", func(t *testing.T) {
+		r := newRig(t)
+		r.configure()
+		srv := r.server("DB-1")
+		id := r.open(monitor.KindDiskWarn, srv, "Disk data terpakai 86%.")
+		r.api.fail(http.StatusBadGateway, "Bad Gateway")
+		r.pass()
+		if a := r.alert(id); a.TelegramState != store.TelegramFailed {
+			t.Fatalf("alert after a failed send = %+v", a)
+		}
+		r.api.fail(0, "")
+		r.clk.Add(6 * time.Minute)
+		r.close(id)
+		r.clk.Add(time.Minute)
+		r.pass() // never delivered: closes quietly
+		if a := r.alert(id); a.TelegramState != store.TelegramRecovered || len(r.texts()) != 0 {
+			t.Fatalf("closed after a failed send: alert %+v, messages %q", a, r.texts())
+		}
+		if again := r.reopen(monitor.KindDiskWarn, srv, "Disk data terpakai 88%."); again != id {
+			t.Fatalf("reopen = %d, want %d", again, id)
+		}
+		r.pass()
+		r.pass()
+		if got := r.texts(); len(got) != 1 || !strings.Contains(got[0], "88%") {
+			t.Fatalf("messages = %q, want the new episode once", got)
+		}
+		if a := r.alert(id); a.TelegramState != store.TelegramSent || a.NotifyCount != 1 || a.TelegramError != "" {
+			t.Fatalf("alert = %+v", a)
+		}
+	})
+}

@@ -99,7 +99,7 @@ func TestSetAlertNotifiedAndMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.SetAlertNotified(id, t0.Add(time.Minute), TelegramFailed, "timeout"); err != nil {
+	if err := s.SetAlertNotified(id, 0, t0.Add(time.Minute), TelegramFailed, "timeout"); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := s.GetOpenAlert("down", a.ID)
@@ -107,10 +107,10 @@ func TestSetAlertNotifiedAndMessage(t *testing.T) {
 		got.LastNotifiedAt == nil || !got.LastNotifiedAt.Equal(t0.Add(time.Minute)) {
 		t.Fatalf("after failed = %+v", got)
 	}
-	if err := s.SetAlertNotified(id, t0.Add(2*time.Minute), TelegramSent, ""); err != nil {
+	if err := s.SetAlertNotified(id, 0, t0.Add(2*time.Minute), TelegramSent, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetAlertNotified(id, t0.Add(3*time.Minute), TelegramSent, ""); err != nil {
+	if err := s.SetAlertNotified(id, 0, t0.Add(3*time.Minute), TelegramSent, ""); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = s.GetOpenAlert("down", a.ID)
@@ -124,7 +124,7 @@ func TestSetAlertNotifiedAndMessage(t *testing.T) {
 	if got, _ = s.GetOpenAlert("down", a.ID); got.Message != "new" {
 		t.Fatalf("message = %q", got.Message)
 	}
-	if err := s.SetAlertNotified(999, t0, TelegramSent, ""); !errors.Is(err, ErrNotFound) {
+	if err := s.SetAlertNotified(999, 0, t0, TelegramSent, ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("SetAlertNotified missing: %v", err)
 	}
 	if err := s.SetAlertMessage(999, "x"); !errors.Is(err, ErrNotFound) {
@@ -152,7 +152,7 @@ func TestListAlertsToNotifyAndSetTelegramState(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.SetAlertTelegramState(recovered, TelegramRecovered, ""); err != nil {
+	if err := s.SetAlertTelegramState(recovered, 0, TelegramRecovered, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -165,14 +165,14 @@ func TestListAlertsToNotifyAndSetTelegramState(t *testing.T) {
 	}
 
 	// SetAlertTelegramState touches neither the count nor the time.
-	if err := s.SetAlertTelegramState(stillOpen, TelegramSent, "x"); err != nil {
+	if err := s.SetAlertTelegramState(stillOpen, 0, TelegramSent, "x"); err != nil {
 		t.Fatal(err)
 	}
 	g, _ := s.GetOpenAlert("down", a.ID)
 	if g.TelegramState != TelegramSent || g.TelegramError != "x" || g.NotifyCount != 0 || g.LastNotifiedAt != nil {
 		t.Fatalf("after SetAlertTelegramState = %+v", g)
 	}
-	if err := s.SetAlertTelegramState(999, TelegramSent, ""); !errors.Is(err, ErrNotFound) {
+	if err := s.SetAlertTelegramState(999, 0, TelegramSent, ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("SetAlertTelegramState missing: %v", err)
 	}
 }
@@ -280,7 +280,7 @@ func TestAlertReopenedWithinTenMinutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetAlertNotified(id, t0, TelegramSent, ""); err != nil {
+	if err := s.SetAlertNotified(id, 0, t0, TelegramSent, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, err := s.ReopenAlert("down", a.ID, 3, t0, window, "mati"); ok || err != nil {
@@ -290,7 +290,7 @@ func TestAlertReopenedWithinTenMinutes(t *testing.T) {
 	if err := s.CloseAlertWithReason(id, closed, "replika dilepas dari panel"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetAlertTelegramState(id, TelegramRecovered, ""); err != nil {
+	if err := s.SetAlertTelegramState(id, 0, TelegramRecovered, ""); err != nil {
 		t.Fatal(err)
 	}
 	reopenAt := closed.Add(9 * time.Minute)
@@ -478,5 +478,55 @@ func TestAlertReopenKeepsFlapHistory(t *testing.T) {
 	}
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM alert_opens`).Scan(&kept); err != nil || kept != 0 {
 		t.Fatalf("alert_opens rows after the prune: %d, %v", kept, err)
+	}
+}
+
+// TestAlertWritesTiedToEpisode: the notifier's writes (SetAlertNotified,
+// SetAlertTelegramState) apply only to the episode of the alert they read:
+// after a reopen, even within the same second (opened_at unchanged), the
+// old episode's write changes nothing and reports ErrNotFound; the new
+// episode's write applies.
+func TestAlertWritesTiedToEpisode(t *testing.T) {
+	s := openTemp(t)
+	a := mustServer(t, s, "a")
+	t0 := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	id, err := s.OpenAlert(Alert{Kind: "down", ServerID: a.ID, OpenedAt: t0, Message: "lama"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := s.GetOpenAlert("down", a.ID)
+	if err != nil || old.Episode != 0 {
+		t.Fatalf("first episode = %+v, %v; want 0", old, err)
+	}
+	for round := range 3 {
+		if err := s.CloseAlert(id, t0); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := s.ReopenAlert("down", a.ID, 0, t0, 10*time.Minute, "baru"); !ok || err != nil {
+			t.Fatalf("round %d: reopen: %v, %v", round, ok, err)
+		}
+		cur, err := s.GetOpenAlert("down", a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cur.OpenedAt.Equal(old.OpenedAt) || cur.Episode <= old.Episode {
+			t.Fatalf("round %d: episode %d after %d (opened %v, %v)", round, cur.Episode, old.Episode, cur.OpenedAt, old.OpenedAt)
+		}
+		if err := s.SetAlertNotified(id, old.Episode, t0, TelegramSent, ""); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("round %d: SetAlertNotified of the old episode: %v, want ErrNotFound", round, err)
+		}
+		if err := s.SetAlertTelegramState(id, old.Episode, TelegramRecovered, ""); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("round %d: SetAlertTelegramState of the old episode: %v, want ErrNotFound", round, err)
+		}
+		if g, _ := s.GetOpenAlert("down", a.ID); g.TelegramState != TelegramPending || g.NotifyCount != 0 || g.LastNotifiedAt != nil {
+			t.Fatalf("round %d: the old episode's writes changed the row: %+v", round, g)
+		}
+		if err := s.SetAlertNotified(id, cur.Episode, t0, TelegramSent, ""); err != nil {
+			t.Fatalf("round %d: SetAlertNotified of the episode: %v", round, err)
+		}
+		if g, _ := s.GetOpenAlert("down", a.ID); g.TelegramState != TelegramSent || g.NotifyCount != 1 {
+			t.Fatalf("round %d: after the episode's write: %+v", round, g)
+		}
+		old = cur
 	}
 }

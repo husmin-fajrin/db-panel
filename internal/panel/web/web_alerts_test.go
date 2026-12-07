@@ -32,10 +32,10 @@ func TestAlertsPageShowsOpenWithTelegramState(t *testing.T) {
 	e.openAlert(t, monitor.KindReplicaStopped, replica.ID, 10*time.Minute, "Replika berhenti karena data ganda.")
 	sent := e.openAlert(t, monitor.KindMasterLocked, master.ID, 2*time.Hour, "Master terkunci hanya-baca.")
 	failed := e.openAlert(t, monitor.KindDiskWarn, master.ID, time.Hour, "Disk terpakai 87%.")
-	if err := e.st.SetAlertNotified(sent, time.Now(), store.TelegramSent, ""); err != nil {
+	if err := e.st.SetAlertNotified(sent, 0, time.Now(), store.TelegramSent, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.st.SetAlertNotified(failed, time.Now(), store.TelegramFailed, "chat not found"); err != nil {
+	if err := e.st.SetAlertNotified(failed, 0, time.Now(), store.TelegramFailed, "chat not found"); err != nil {
 		t.Fatal(err)
 	}
 	// History: closed 2 hours after it opened 3 days ago.
@@ -43,7 +43,7 @@ func TestAlertsPageShowsOpenWithTelegramState(t *testing.T) {
 	if err := e.st.CloseAlert(closed, time.Now().Add(-70*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.st.SetAlertTelegramState(closed, store.TelegramRecovered, ""); err != nil {
+	if err := e.st.SetAlertTelegramState(closed, 0, store.TelegramRecovered, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Closed because the replica is being resynced: no recovery.
@@ -51,7 +51,7 @@ func TestAlertsPageShowsOpenWithTelegramState(t *testing.T) {
 	if err := e.st.CloseAlertWithReason(reason, time.Now().Add(-47*time.Hour), "Resync ulang dimulai"); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.st.SetAlertTelegramState(reason, store.TelegramRecovered, ""); err != nil {
+	if err := e.st.SetAlertTelegramState(reason, 0, store.TelegramRecovered, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Older than 90 days: not shown.
