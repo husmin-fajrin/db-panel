@@ -21,3 +21,19 @@
 - Task 9 N5: TestAgentWaitRoutes compares the table with the same Wait* constants; WaitRetry, WaitApprove and WaitStartCreateReplica were not traced term by term.
 - Task 9, outside the diff: RequireLogin slides the session on each EventSource reconnect.
 - Task 9, for the security audit: 8 or more addresses can fill the UI port's 512 connections without login (loopback still gets in; refusals logged); a stalled stream can outlive logout by one write timeout.
+- Task 2 M1: a caller's -run (or -list, -c, -o, -coverprofile) passed to scripts/test_driver.sh overrides every shard and the script still exits 0. (Candidate for the final fix wave.)
+- Task 2 M2: the DBPANEL_DRIVER_SAMPLE / DBPANEL_DRIVER_SHARDS overrides are live with no warning; a stray variable shrinks the gate silently. (Candidate for the final fix wave.)
+- Task 2 M3: shards run in their own sessions; SIGHUP, SIGKILL or a second Ctrl-C leaves them and their mysqld running. Related: an interrupted go test of the driver package leaves mysqld servers behind (rig).
+- Task 2 M4: the completeness check uses grep -E, go test uses RE2 (suggest LC_ALL=C).
+- Task 2 M5: the printed shard duration is the log's last write minus start.
+- Task 2 M6: log directories stay in /tmp after a green run.
+- Task 2 M7: comment wording at restart_readonly_test.go:195-204.
+- Task 2 M8: README does not say that three mysqld run at once.
+- Task 11 M2: with 4096 live limiter keys a new address (loopback included) gets 429, and P39's "dari alamat ini" is then false (refusing is still safer than evicting).
+- Task 11 M4: a connect racing a server delete can re-add the auto-inventory record after it was pruned (one leaked entry).
+- Task 11 M5: an agent that never reports an account causes an inventory read and an audit row at every connect at least 10 minutes after the last.
+- Task 11 N1: on the panel host the systemd-started first pairing prints "pemasangan gagal: " + P64 into the journal; "jalankan lagi perintah ini" is not literally true there (systemd retries by itself).
+- Task 11 N2: no test pins the prose of the guide "Pemasangan agent berhenti" in README against panduan.html.
+- Task 11 N3: the autoInvTaken test hook sits in the production Runner struct; the WSConn closed-before-write path of hub.NotSent has no test.
+- Task 11 N4: CreateUser's reserved-name check does not fold odd Unicode and ignores existing rows named "agent".
+- Task 11, for the security audit: the agent's Pair prints the panel's JSON error field or status on a non-429 failure with no control-character stripping (pair.go:148-154).
