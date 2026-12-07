@@ -1,12 +1,13 @@
 # Rencana 5b-3 bagian B: Tambahan Rancangan (lima temuan dari bagian A)
 
 - Tanggal: 2026-12-06
-- Status: rancangan **revisi 3**, sesudah dua tinjauan (tinjauan rancangan dan
-  pertanyaan pelaksana) dan dua periksa ulang (N1 sampai N3 atas revisi 1, R1
-  sampai R3 atas revisi 2); menunggu persetujuan pemilik. Revisi ini
-  **memperkecil butir 3**: yang hanya meringankan pekerjaan operator ditunda
-  (bagian "Ditunda ke rencana berikutnya"). Belum ada kode butir-butir ini
-  yang ditulis. Jawaban atas tiap temuan ada di bagian terakhir.
+- Status: rancangan **revisi 4, siap diajukan ke pemilik**, sesudah dua
+  tinjauan (tinjauan rancangan dan pertanyaan pelaksana) dan tiga periksa
+  ulang (N1 sampai N3 atas revisi 1, R1 sampai R3 atas revisi 2, S1 dan S2
+  atas revisi 3). Sejak revisi 3 **butir 3 diperkecil**: yang meringankan
+  pekerjaan operator ditunda (bagian "Ditunda ke rencana berikutnya"). Belum
+  ada kode butir-butir ini yang ditulis. Jawaban atas tiap temuan ada di
+  bagian terakhir.
 - Asal: ruling R42 sampai R44, R45 butir 1, R48, R50, R51, R53 sampai R56 dan
   butir Task 22 M-4 di `docs/superpowers/ledgers/2026-11-27-05b3a-ledger.md` dan
   `…-05b3a-deferred-minors.md`.
@@ -17,7 +18,8 @@
 - Singkatan jalur: `A/` = `internal/agent/drivers/mysql/`, `P/` =
   `internal/panel/orchestrator/`. Semua "hari ini" di bawah dibaca penulis dari
   kode pada `0fa2d3d` (untuk revisi 1: pohon kerja pada `7011542`; revisi 2:
-  `a2c87d8`; revisi 3: `c6298ad`; berkas-berkas yang dikutip tidak berubah);
+  `a2c87d8`; revisi 3: `c6298ad`; revisi 4: `7bef737`; berkas-berkas yang
+  dikutip tidak berubah);
   tidak ada test yang dijalankan.
 
 Bagian A selesai dan ditinjau. Selama pengerjaannya muncul lima keadaan yang
@@ -36,10 +38,10 @@ Di ringkasan ini "master" berarti server utama yang dipakai aplikasi, "calon mas
 **Tiga pertanyaan untuk pemilik**
 
 1. **Seberapa besar butir 3 dibangun.** Butir 3 menyangkut promote yang terhenti di tengah, sesudah calon master sudah mulai menerima tulisan.
-   - A, bentuk kecil. Panel mengerjakan sendiri dua hal. Pertama: promote yang terhenti selalu bisa dituntaskan dengan tombol "Ulangi", juga bila calon master baru hidup lagi berjam-jam kemudian. Kedua: bila master lama ternyata sudah dipakai lagi, panel berhenti dan bertanya dengan kata sandi, tidak meneruskan diam-diam. Yang tetap dikerjakan administrator dengan tangan, seperti hari ini, hanya di satu keadaan langka: calon master tidak akan kembali dan master lama masih terkunci. Ia lalu mengikuti lima langkah di Panduan untuk membuka master lama.
+   - A, bentuk kecil. Panel mengerjakan dua hal. Pertama: promote yang terhenti bisa diselesaikan dari panel, juga bila calon master baru hidup lagi berjam-jam kemudian (hari ini promote seperti itu buntu). Selagi master lama tidak menerima tulisan, tombol "Ulangi" menuntaskannya; bila master lama terbaca dipakai lagi, pengguna menuntaskan atau membatalkannya dengan kata sandi. Kedua: bila panel membaca master lama sudah dipakai lagi, atau pernah melihatnya dibuka lagi, panel berhenti dan bertanya dengan kata sandi (hari ini ia meneruskan diam-diam). Yang tetap seperti hari ini: bila master lama tidak terbaca dan panel tidak pernah melihatnya dibuka, "Ulangi" meneruskan tanpa bertanya. Yang tetap dikerjakan administrator dengan tangan, seperti hari ini: membuka master lama selagi calon master tidak kembali (lima langkah di Panduan); kembali ke master lama yang sudah terkunci atau dikarantina; dan beberapa keadaan langka tanpa tombol, yang didaftar di "Risiko tersisa" butir 3.
    - B, bentuk penuh seperti revisi 2. Lima langkah itu menjadi satu perintah, dan promote bisa dibatalkan dari panel di lebih banyak keadaan. Harganya: lebih banyak mesin baru di bagian produk yang paling berbahaya. Di mesin baru itu tiga putaran tinjauan masing-masing menemukan lubang serius baru; bentuk ini butuh satu revisi dan satu periksa ulang lagi.
-   - Saran: **A**, karena A menutup semua akhir buruk yang ada hari ini, dan semua lubang serius yang ditemukan tinjauan ada di bagian yang hanya meringankan pekerjaan. Keringanan itu bisa menyusul di rencana berikutnya.
-   - Pilihan perancang di dalam A, bukan pertanyaan: bila kedua server sama-sama menerima tulisan dan tidak terbukti promote dari panel yang membuka calon master, hanya "Batalkan promote" yang ditawarkan. Alasannya: tindakan itu tidak menghapus data dan selalu berakhir dengan tepat satu server yang menerima tulisan.
+   - Saran: **A**, karena A menutup kedua akhir buruk yang menjadi asal butir ini: promote yang buntu, dan promote yang diteruskan diam-diam di samping master lama yang dipakai lagi. Yang tersisa sama dengan hari ini atau dijaga lebih ketat, dan didaftar di "Risiko tersisa" butir 3. Tiga lubang serius yang ditemukan tinjauan di bagian yang dibangun sudah ditutup, masing-masing di putarannya; bagian yang ditunda menghasilkan lubang serius baru di tiap putaran, empat seluruhnya. Keringanan yang ditunda bisa menyusul di rencana berikutnya.
+   - Pilihan perancang di dalam A, bukan pertanyaan: bila kedua server sama-sama menerima tulisan dan tidak terbukti promote dari panel yang membuka calon master, hanya "Batalkan promote" yang ditawarkan. Alasannya: tindakan itu tidak menghapus data dan berakhir dengan tepat satu server yang menerima tulisan.
 2. **Master mati, dan satu-satunya replika yang terdaftar di panel adalah server yang "ditahan"** (replikasinya dihentikan sesudah promote yang batal, jadi isinya tertinggal dari master). Hari ini panel menolak promote darurat ke server seperti itu, jadi pengguna tidak punya tombol apa pun.
    - A: promote darurat ke server itu diizinkan, hanya bila tidak ada replika lain yang terdaftar di panel. Tidak dihitung: replika yang sudah ditandai "Perlu dibangun ulang", dan master lama yang masih dikarantina. Sebelum menekan, pengguna melihat sejak kapan server itu tertinggal dan, bila ada, berapa transaksi yang hanya ada di sana. Risikonya: isinya tidak sama dengan master yang mati. Harganya: selagi replika lain masih terdaftar tetapi sedang tidak tersambung, tombol itu tidak ada sampai replika itu tersambung lagi atau dilepas dari panel. Ini sengaja: replika itu mungkin memuat data yang lebih baru, dan tidak boleh tertimpa.
    - B: tetap ditolak. Layar menyebut perintah untuk administrator di server itu. Harganya: tidak ada database sampai administrator datang.
@@ -53,7 +55,7 @@ Di ringkasan ini "master" berarti server utama yang dipakai aplikasi, "calon mas
 
 1. Promote yang tidak terlihat master lama: kedua server memasang tanda kecil dan saling membacanya sebelum melangkah. Pengguna tidak mengerjakan apa pun.
 2. Replika yang "ditahan" tanpa jalan keluar: tombol Start replika menjadi jalan keluarnya, dan isi server dibandingkan dulu dengan master; berbeda berarti Resync ulang. Harganya: Start replika kadang ditolak, dengan sebabnya.
-3. Promote yang terhenti sesudah calon master terbuka: "Ulangi" selalu bisa menuntaskannya, dan bila master lama sudah dipakai lagi panel berhenti dan bertanya dengan kata sandi. Harganya: di keadaan itu menuntaskan menjadi satu keputusan, bukan satu klik; promote hanya bisa dibatalkan dari panel selagi master lama menerima tulisan; dan membuka master lama selagi calon master tidak kembali tetap lima langkah tangan administrator.
+3. Promote yang terhenti sesudah calon master terbuka: bisa diselesaikan dari panel, dan bila panel membaca master lama sudah dipakai lagi ia berhenti dan bertanya dengan kata sandi. Harganya: di keadaan itu menuntaskan menjadi satu keputusan, bukan satu klik; promote hanya bisa dibatalkan dari panel selagi master lama menerima tulisan; dan membuka master lama selagi calon master tidak kembali tetap lima langkah tangan administrator.
 4. Persetujuan bangun ulang yang tidak berakhir: ditutup. Harganya: satu persetujuan lagi di server itu sesudah kejadiannya.
 5. Master tetap terkunci karena calon master memuat transaksi sendiri: kotak pilihan dengan kata sandi menggantikan perintah administrator, dan tidak ada data yang dihapus. Harganya: satu keputusan, dan replika itu harus di-Resync.
 
@@ -420,7 +422,7 @@ tombol dan menyebut perintah root yang sama dengan D5k.
 - D12, baris log pekerjaan yang membetulkan "seperti sebelum promote"
   (`A/promote.go:653-654`): `master lama %s tidak bisa dibaca (%s); server ini tidak bisa ditulis selama promote ini, jadi replikasi dijalankan`
 - D26, dari agent (kanal replikasi sudah dihapus promote yang dibatalkan): `server ini ditahan dan konfigurasi replikasinya sudah tidak ada; replikasi tidak bisa dijalankan. Salin ulang server ini dari master: "Resync ulang" di halaman replika ini`
-- D40, dari agent: `server ini tidak terkunci penuh (%s); replikasi tidak dijalankan. Tekan "Kunci kembali" di halaman replika ini dulu, lalu "Start replika" lagi`
+- D40, dari agent: `server ini tidak terkunci penuh (%s); replikasi tidak dijalankan. Tekan "Kunci kembali" di halaman replika ini dulu (bila tombol itu menunjuk ke pekerjaan promote, selesaikan di sana), lalu "Start replika" lagi`
 - D41, dari agent: `promote sedang berjalan di server ini; replikasi tidak dijalankan. Tunggu sampai pekerjaan promote itu berakhir, lalu tekan lagi`
 - D42, tambahan dialog promote darurat untuk kandidat yang ditahan: `Server ini ditahan sejak %s dan tidak menerima data dari master sejak itu: semua tulisan ke master sesudahnya tidak ikut. Ia boleh dipromosikan karena tidak ada replika lain yang terdaftar di panel.` dan, bila ada: `Server ini memuat %d transaksi yang tidak ada di master; transaksi itu menjadi bagian master baru.`
 - D47, alasan di daftar kandidat promote darurat untuk server yang ditahan selagi ada replika lain yang terdaftar: `Ditahan sesudah promote batal, dan replika %s masih terdaftar di panel dan bisa memuat data yang lebih baru. Promosikan replika itu; bila belum bisa, alasannya ada di barisnya. Bila server itu sudah tidak ada atau tidak bisa diperbaiki, lepaskan dulu dari panel dengan "Lepas replika" di halamannya, lalu buka halaman ini lagi.` (beberapa replika: nama-namanya disebut.)
@@ -551,15 +553,17 @@ lihat "Ditunda ke rencana berikutnya".
 
 - **(a) Peringatan saja** di halaman pekerjaan. Murah; tidak menghentikan
   klik, juga klik dari sesi curian, dan tidak menyentuh keadaan 1.
-- **(b) Bentuk kecil.** Agent selalu bisa menuntaskan promote pada server yang
-  sudah menerima tulisan (catatan tidak dihapus, tanda "terbuka", aturan 1a,
-  titik tak kembali dari hasil pekerjaan). Panel berhenti dan bertanya dengan
+- **(b) Bentuk kecil.** Agent bisa menuntaskan promote pada server yang sudah
+  menerima tulisan selagi master lamanya tidak menerima tulisan atau tidak
+  menjawab (catatan tidak dihapus, tanda "terbuka", aturan 1a, titik tak
+  kembali dari hasil pekerjaan). Panel berhenti dan bertanya dengan
   kata sandi bila master lama terbukti dipakai lagi. Jalan keluar root tetap
   langkah README yang ada.
 - **(c) Bentuk penuh revisi 2** = (b) + perintah root `cancel-promote`, cap
   batal, dan "Batalkan promote" yang juga membuka master lama. Tiga putaran
-  tinjauan masing-masing menemukan temuan serius di tambahan itu (C1; N1 dan
-  N3; R1) dan tidak satu pun di dua bagian (b).
+  tinjauan masing-masing menemukan temuan serius baru di tambahan itu (C1; N1
+  dan N3; R1). Tiga temuan serius di bagian (b) sendiri (C2, R2, S1) ditutup
+  di putarannya.
 - Penolakan di agent master (`mysql.quarantine`) ditimbang dan dibuang: agent
   tidak bisa membedakan master yang dibuka root dari master lama yang hidup
   lagi sesudah promote darurat, yang justru harus segera dikarantina.
@@ -575,7 +579,8 @@ atau langkah buka-kunci di jalur promote. Harganya ditulis terang:
   kandidat bisa ditulis tidak pernah ditahan", hanya di keadaan ini.
 - Promote hanya bisa **dibatalkan** dari panel selagi master lama terbaca bisa
   ditulis; selagi master lama terkunci, dikarantina atau tidak terbaca, hanya
-  dituntaskan.
+  dituntaskan. Mengunci lagi kandidat yang sudah menerima tulisan kini lewat
+  "Batalkan promote" berkata sandi, bukan satu klik **Kunci kembali**.
 - Selagi kandidat tidak kembali dan master lama terkunci, membuka master lama
   tetap lima langkah tangan administrator (README), dan syarat T14t tetap
   dinilai orang.
@@ -603,7 +608,12 @@ ditulis.
    seperti sekarang. Penolakan **tidak lagi menghapus catatan** (teksnya D37).
    `mysql.status` melaporkan master lama di catatan itu dan "pembukaan
    terbukti: ya atau tidak" menurut aturan ini; "ya" juga bila server sudah
-   dipin master oleh promote dari master lama itu.
+   dipin master oleh promote dari master lama itu. **Setiap kelanjutan di
+   atas catatan yang membuktikan menulis tanda "terbuka" lebih dulu**, sebelum
+   langkah penutup; tanda tidak bisa ditulis → langkah penutup tidak dimasuki
+   dan pekerjaan gagal tanpa mengubah apa pun. Jadi agent baru yang sudah
+   menghapus kanal replikasi selalu meninggalkan catatan bertanda, dan
+   kelanjutannya lewat aturan ini, tidak lewat 1a.
 
    **1a. Catatan yang tidak membuktikan** (tanpa tanda dan lebih dari satu
    jam, atau tidak ada catatan dari master lama itu) **tidak lagi berarti
@@ -618,23 +628,40 @@ ditulis.
      (`A/promote.go:691-720`): master lama tidak menjawab pada tiga probe
      **dan** penerima replika server ini tidak tersambung ke master. Satu
      beda dari pemeriksaan itu: server yang kanal replikasinya sudah tidak
-     ada tidak ditolak karena itu (ia tidak punya penerima yang bisa
-     tersambung); baginya hanya tiga probe yang berlaku.
+     ada tidak ditolak karena itu **bila catatan promote dari master lama itu
+     ada** (umur berapa pun; ditinggalkan agent yang lebih lama); baginya
+     hanya tiga probe yang berlaku. Tanpa kanal **dan** tanpa catatan → D37.
 
    Sebelum melanjutkan, sisa relay log diterapkan dengan aturan dan laporan
    pembukaan pertama (`A/promote.go:829-935`); kanal replikasi sudah tidak
-   ada → tidak ada yang diterapkan, langsung ke langkah penutup. Selain (i)
-   dan (ii) → ditolak dengan D37, tidak ada yang diubah. Tidak ada perintah,
-   field atau catatan baru, dan aturan ini tidak pernah membuka apa pun: ia
-   hanya berlaku pada server yang sudah bisa ditulis. Yang dijaga agent di
-   sini "tidak ada dua master"; "isi master lama yang tidak ada di kandidat"
-   dijaga kotak panel berkata sandi (Perilaku 4).
+   ada → tidak ada yang diterapkan, langsung ke langkah penutup. **Bila
+   langkah relay log itu gagal** (penerap berhenti dengan galat), `restore`
+   pembukaan pertama **tidak** dijalankan (`A/promote.go:564-588`): tidak ada
+   catatan yang dihapus dan replikasi tidak dijalankan di server yang sudah
+   bisa ditulis. Sisanya dilepas seperti `giveUp` hari ini (`:882-885`): set
+   GTID yang tidak diterapkan dicatat di log pekerjaan dan dilaporkan di
+   hasil promote, lalu promote dituntaskan. Operator melihat promote selesai
+   dengan baris peringatan itu; galat penerap tidak membuat "Ulangi"
+   berikutnya gagal. Transaksi itu tetap ada di master lama selagi server
+   itu ada.
+
+   Selain (i) dan (ii) → ditolak dengan D37, tidak ada yang diubah. Tidak
+   ada perintah, field atau catatan baru, dan aturan ini tidak pernah
+   membuka `read_only`: ia hanya berlaku pada server yang `read_only`-nya
+   sudah OFF. Bila `super_read_only` masih ON, pernyataan pembuka kedua
+   dikirim seperti pada kelanjutan hari ini (`A/promote.go:266-275`). Yang
+   dijaga agent di sini "tidak ada dua master"; "isi master lama yang tidak
+   ada di kandidat" dijaga kotak panel berkata sandi (Perilaku 4).
 2. **Titik tak kembali** dicatat panel hanya dari hasil pekerjaan
    `mysql.promote` yang berhasil (`P/promote.go:731`), tidak lagi dari
    pembacaan bendera (dua tempat di Fakta). Jawaban "pekerjaan dimulai" belum
    cukup: agent memeriksa catatannya di dalam pekerjaan itu. Selama belum
    dicatat, pekerjaan tetap "selesai sebagian", kunci master tetap tidak dibuka
-   dari panel, dan setiap "Ulangi" membaca kandidat lagi.
+   dari panel, dan setiap "Ulangi" membaca kandidat lagi. Baris log "Kandidat
+   sudah menerima tulisan: promote dilanjutkan tanpa membuka kunci master."
+   (`P/promote_sent.go:369`, dikutip README langkah 3) tetap ditulis saat
+   `mysql.promote` dikirim ke kandidat yang terbaca bisa ditulis; ia tidak
+   lagi berarti titik tak kembali sudah dicatat.
 3. **Bukti "master lama dibuka sesudah dikirim"**, disimpan di keadaan
    pekerjaan: untuk promote terencana, laporan langsung atau pembacaan langsung
    master lama dengan `read_only` OFF sesudah waktu kirim, atau catatan kunci
@@ -660,12 +687,12 @@ ditulis.
 
    | Master lama, dibaca panel | Pembukaan terbukti | Pembukaan tidak terbukti |
    |---|---|---|
-   | **Dikarantina untuk server lain** | "Ulangi" ditolak pemeriksaan "digantikan" yang ada (`P/promote.go:1110-1115`, `P/runner.go:1116`); tidak diubah. | Sama. |
-   | **Tidak terbaca** (agent master tidak tersambung, atau MySQL-nya tidak menjawab) | Tanpa bukti Perilaku 3: tanpa kotak, `mysql.promote` dikirim seperti sekarang → kandidat menjadi master: satu. Dengan bukti: kotak D14u, hanya "Teruskan promote" → sama. Batasnya: master lama dikarantina baru saat agent-nya tersambung (Perilaku 5); bila ia ternyata hidup dan dipakai, sampai saat itu dua server menerima tulisan, seperti hari ini. | Sama, dan agent kandidat memeriksa master lama sendiri (1a). Agent menolak → D38 berekor "sambungkan lagi agent master itu, lalu Ulangi"; sesudah tersambung, baris di bawah yang berlaku. |
+   | **Dikarantina untuk server lain** | "Ulangi" ditolak pemeriksaan "digantikan" yang ada (`P/promote.go:1110-1115`, `P/runner.go:1116`); tidak diubah. Kandidat pekerjaan ini yang masih bisa ditulis dikunci dengan **Kunci kembali**, yang di sini bekerja seperti hari ini (Perilaku 8); bila barisnya sudah "Perlu dibangun ulang": **Resync ulang**. | Sama. |
+   | **Tidak terbaca** (agent master tidak tersambung, atau MySQL-nya tidak menjawab) | Tanpa bukti Perilaku 3: tanpa kotak, `mysql.promote` dikirim seperti sekarang → kandidat menjadi master: satu. Dengan bukti: kotak D14u, hanya "Teruskan promote" → sama. Batasnya: master lama dikarantina baru saat agent-nya tersambung (Perilaku 5); bila ia ternyata hidup dan dipakai, sampai saat itu dua server menerima tulisan, seperti hari ini. | Sama, dan agent kandidat memeriksa master lama sendiri (1a). Agent menolak → D38 berekor "sesudah master itu terbaca lagi, Ulangi"; sesudah terbaca, baris di bawah yang berlaku. |
    | **Dikarantina untuk kandidat ini** | Tanpa kotak: dikirim → kandidat menjadi master: satu. | Sama; agent melanjutkan lewat 1a(i) → satu. Inilah keadaan bermasalah 1. |
-   | **Bisa ditulis** (`read_only` OFF) | Promote terencana, atau darurat dengan bukti Perilaku 3: kotak D14. "Teruskan promote" → kandidat menjadi master, master lama dikarantina: satu. "Batalkan promote" → kandidat dikunci dan ditahan, master tetap yang lama: satu. Promote darurat tanpa bukti itu: tanpa kotak, diteruskan seperti sekarang → satu. | Kotak D14t, kedua jenis promote; tidak ada yang dikirim. Hanya "Batalkan promote" → kandidat dikunci dan ditahan, master tetap yang lama: satu. "Teruskan promote" tidak ada: agent akan menolaknya (1a). |
+   | **Bisa ditulis** (`read_only` OFF) | Promote terencana, atau darurat dengan bukti Perilaku 3: kotak D14. "Teruskan promote" → kandidat menjadi master, master lama dikarantina: satu. "Batalkan promote" → kandidat dikunci dan ditahan, master tetap yang lama: satu. Bila agent master melaporkan kunci promote masih berdiri (Perilaku 6): "Batalkan promote" tidak ditawarkan (D14w); penjaga master itu menguncinya lagi dalam satu putaran, dan sesudah itu baris "Kedua bendera ON" yang berlaku. Promote darurat tanpa bukti itu: tanpa kotak, diteruskan seperti sekarang → satu. | Kotak D14t, kedua jenis promote; tidak ada yang dikirim. Hanya "Batalkan promote" (dengan syarat kunci yang sama) → kandidat dikunci dan ditahan, master tetap yang lama: satu. "Teruskan promote" tidak ada: agent akan menolaknya (1a); jalan tangannya disebut D14e. |
    | **Kedua bendera ON** (terkunci oleh kunci promote, atau terkunci tanpa catatan kunci) | Tanpa kotak: dikirim → kandidat menjadi master: satu. | Sama; 1a(i) → satu. |
-   | **Terkunci untuk aplikasi saja** (`read_only` ON, `super_read_only` OFF; keadaan ini tidak dibuat panel atau perintah `dbpanel`) | Tanpa kotak: dikirim → kandidat menjadi master, karantina mengunci penuh master lama: satu. | Dikirim; agent menolak (1a(i) butuh kedua bendera ON) → D38 berekor "hubungi administrator MySQL". Tidak ada yang berubah: kandidat tetap satu-satunya server yang menerima tulisan aplikasi. **Tidak ada tombol di sel ini.** |
+   | **Terkunci untuk aplikasi saja** (`read_only` ON, `super_read_only` OFF) | Tanpa kotak: dikirim → kandidat menjadi master, karantina mengunci penuh master lama: satu. | Dikirim; agent menolak (1a(i) butuh kedua bendera ON) → D38 berekor "hubungi administrator MySQL". Tidak ada yang berubah: kandidat tetap satu-satunya server yang menerima tulisan aplikasi. **Tidak ada tombol di sel ini.** |
 
    Satu sisipan di tiga baris yang master lamanya terbaca `read_only` ON
    (dikarantina untuk kandidat ini, kedua bendera ON, terkunci untuk aplikasi
@@ -682,10 +709,11 @@ ditulis.
    | Tindakan | Ditawarkan | Bila tidak: kalimat |
    |---|---|---|
    | "Teruskan promote" | di kotak D14, D14k dan D14u | di D14t: bagian dari judulnya |
-   | "Batalkan promote" | di kotak D14 dan D14t, bila pin kandidat masih replika dan agent kandidat versi panel | di D14: D14p (pin master) · D14v (agent lama). Di D14k: D14q. Di D14u: D14m |
+   | "Batalkan promote" | di kotak D14 dan D14t, bila pin kandidat masih replika, agent kandidat versi panel, dan agent master lama melaporkan tidak ada kunci promote (Perilaku 6) | di D14: D14p (pin master) · D14v (agent lama). Di D14 dan D14t: D14w (kunci promote). Di D14k: D14q. Di D14u: D14m |
 
    Kandidat berpin master dan agent 0.2.0 dihitung terbukti, jadi keduanya
-   tidak pernah jatuh ke D14t: di D14t "Batalkan promote" selalu ada. Di
+   tidak pernah jatuh ke D14t: di D14t "Batalkan promote" ada begitu syarat
+   kunci terpenuhi. Di
    baris tanpa kotak tidak ada yang dipilih: "Ulangi" menuntaskan promote.
    **"Batalkan promote" tidak pernah ditawarkan selagi master lama tidak
    terbaca bisa ditulis**, jadi tindakan itu tidak punya langkah buka-kunci
@@ -702,6 +730,24 @@ ditulis.
    lama menunjukkan ia bisa ditulis, log pekerjaan mendapat D39.
 6. **Tindakan "Batalkan promote"** (kata sandi setiap kali, diaudit; hanya di
    kotak D14 dan D14t):
+   - Ditawarkan hanya bila **agent master lama sendiri melaporkan tidak ada
+     kunci promote**, dalam pembacaan yang sama yang menunjukkan master itu
+     bisa ditulis. Hari ini `mysql.status` dan laporan kesehatan tidak
+     membawa keadaan kunci itu (`internal/proto/mysql.go:31-65`,
+     `internal/proto/health.go:7-73`); satu field opsional ditambahkan ke
+     `mysql.status`: "kunci promote berdiri: ya atau tidak", dari berkas kunci
+     agent (`A/promote_files.go:287`), dibaca **sebelum** bendera dalam
+     panggilan yang sama, seperti "permintaan promote" hari ini
+     (`A/status.go:19-22`). Field tidak ada (agent versi lama, atau berkas
+     kunci tidak terbaca) dihitung "berdiri". Ukur U16.
+   - Akibatnya: sesudah `unlock-master` oleh root (berkas kunci dihapus)
+     pembatalan ditawarkan saat itu juga. Sesudah SQL tangan pada master yang
+     berkas kuncinya masih berdiri pembatalan tidak ditawarkan (D14w);
+     penjaga master itu menguncinya lagi dalam satu putaran
+     (`A/promote_lock.go:782`, `:797-817`), dan keadaan "dua server bisa
+     ditulis" itu hilang sendiri. Catatan kunci di panel tidak dipakai untuk
+     syarat ini: ia masih berdiri sampai tenggatnya juga sesudah
+     `unlock-master`.
    - Dalam permintaan yang sama panel membaca master lama lagi. Tidak lagi
      terbaca bisa ditulis, atau sudah dikarantina → tidak ada yang dikirim;
      halaman tampil lagi menurut tabel.
@@ -727,10 +773,16 @@ ditulis.
    menurut Perilaku 2. Agent menolak → D38, dan kotak tampil lagi menurut
    keadaan yang terbaca.
 8. **Kunci kembali** pada kandidat promote yang terkirim dan belum tuntas
-   tidak mengirim apa pun, pada agent versi apa pun: jawabannya D46, yang
-   menunjuk halaman pekerjaan. Di sana pembatalan hanya ada di keadaan yang
-   tidak berakhir tanpa server yang menerima tulisan. Selain itu tombol ini
-   tidak berubah.
+   **dan terbaca `read_only` OFF** tidak mengirim apa pun, pada agent versi
+   apa pun: jawabannya D46, yang menunjuk halaman pekerjaan. Di sana
+   pembatalan hanya ada di keadaan yang tidak berakhir tanpa server yang
+   menerima tulisan. Selagi kandidat itu terbaca `read_only` ON dengan
+   `super_read_only` OFF, atau "Ulangi" pekerjaannya ditolak sebagai
+   digantikan, tombol ini bekerja seperti hari ini. Yang pertama adalah jalan
+   keluar yang disebut tiga teks agent (`A/promote.go:461-464`,
+   `A/promote_lock.go:666-667`, `:872`): sesudah kandidat terkunci penuh,
+   penjaga master membuka kuncinya atau **Buka kunci promote** diterima. Yang
+   kedua mengunci kandidat nyasar baris pertama tabel Perilaku 4.
 9. **Jalan keluar root tidak berubah.** T14t, T14u dan lima langkah README
    tetap kata demi kata. Ketiganya diperiksa terhadap butir 1, 2 dan 5 dan
    tetap benar: `unlock-master` oleh root tetap melewati semua pemeriksaan,
@@ -766,20 +818,21 @@ ditulis.
   - D14: `Dua server sekarang bisa ditulis: %s (master, dibuka lagi sesudah promote ini dikirim) dan %s (kandidat, dibuka oleh promote ini).`
   - D14t: `Dua server sekarang bisa ditulis: %s (master) dan %s (kandidat promote ini). Agent %s tidak bisa membuktikan bahwa promote ini yang membuka server itu, jadi promote ini tidak bisa diteruskan.`
   - D14u: `Kandidat %s bisa ditulis. Master %s tidak bisa dibaca sekarang; terakhir terbaca, ia bisa ditulis lagi sesudah promote ini dikirim.`
-  - D14k: `Kandidat %s bisa ditulis. Master %s sekarang tidak menerima tulisan, tetapi memuat %d transaksi yang tidak ada di kandidat.`
+  - D14k: `Kandidat %s bisa ditulis. Master %s sekarang tidak bisa ditulis aplikasi, tetapi memuat %d transaksi yang tidak ada di kandidat.`
   - Kalimat bukti di D14: D14a `Hanya %s yang memuat transaksi yang tidak ada di server satunya: "Batalkan promote" tidak meninggalkan data.` · D14b sama dengan `"Teruskan promote"` · D14c `Keduanya memuat transaksi yang tidak ada di server satunya: pilihan mana pun meninggalkan sebagian data.` · D14d `Isi kedua server belum bisa dibandingkan.`
-  - Kalimat bukti di D14t: D14a bila hanya master yang memuat selisih; D14d; selain itu D14e `%s memuat %d transaksi yang tidak ada di %s: "Batalkan promote" meninggalkannya di server itu sampai di-Resync. Bila transaksi itu diperlukan, hubungi administrator MySQL sebelum memilih.`
-  - D14q: `"Batalkan promote" tidak ditawarkan: master %s tidak menerima tulisan. Membatalkan berarti tidak ada server yang menerima tulisan.`
-  - D14m: `"Batalkan promote" tidak ditawarkan selagi master %s tidak bisa dibaca: bila master itu mati, sesudahnya tidak ada server yang menerima tulisan. Untuk membatalkan, sambungkan lagi agent master itu, lalu buka halaman ini lagi; selama itu %s tetap menerima tulisan.`
+  - Kalimat bukti di D14t: D14a bila hanya master yang memuat selisih; D14d; selain itu D14e `%s memuat %d transaksi yang tidak ada di %s: "Batalkan promote" meninggalkannya di server itu sampai di-Resync. Bila transaksi itu diperlukan, hubungi administrator MySQL sebelum memilih: promote ini bisa dituntaskan sesudah master %s dikunci di servernya dengan sudo dbpanel agent lock-master, lalu "Ulangi dari tahap ini".` (jalan itu diukur dulu, U13 (h); bila tidak bekerja, kalimat sesudah titik dua dibuang.)
+  - D14q: `"Batalkan promote" tidak ditawarkan: master %s tidak bisa ditulis aplikasi. Membatalkan berarti tidak ada server yang bisa ditulis aplikasi.`
+  - D14m: `"Batalkan promote" tidak ditawarkan selagi master %s tidak bisa dibaca: bila master itu mati, sesudahnya tidak ada server yang menerima tulisan. Untuk membatalkan, buat master itu terbaca lagi (agent-nya tersambung dan MySQL-nya menjawab), lalu buka halaman ini lagi; selama itu %s tetap menerima tulisan.`
+  - D14w: `"Batalkan promote" belum ditawarkan: agent master %s melaporkan kunci promote masih berdiri di server itu, dan penjaganya mengunci lagi master itu dalam beberapa detik. Buka halaman ini lagi.` Bila field itu tidak dilaporkan: `"Batalkan promote" belum ditawarkan: agent master %s tidak melaporkan keadaan kunci promotenya. Bila agent itu versi lama, perbarui; bila berkas kuncinya tidak terbaca, hubungi administrator MySQL. Lalu buka halaman ini lagi.`
   - D14p: `"Batalkan promote" tidak ditawarkan: %s sudah menyelesaikan promote di sisinya.`
   - D14v: `"Batalkan promote" tidak ditawarkan: agent %s versi lama. Perbarui agent itu, lalu buka halaman ini lagi.`
 - D15, tombol dan dialog: `Batalkan promote: kunci lagi %s` / `Kunci lagi %s dan batalkan promote ini? %s menjadi baca-saja dan replikasinya ditahan. Master tetap %s. Tulisan yang hanya ada di %s tidak ikut ke master, dan hilang bila server itu kemudian di-Resync.`
 - D16, tombol, dialog dan centang: `Teruskan promote ke %s` / `Teruskan promote ke %s? %s dikarantina dan berhenti menerima tulisan. Tulisan yang masuk ke %s sejak dibuka lagi tidak ada di master baru; sesudahnya hanya bisa diambil lewat kotak "Master lama".` / `Saya mengerti aplikasi yang masih menulis ke %s akan terhenti.` Di kotak D14u kalimat kedua dialognya: `%s dikarantina begitu agent-nya tersambung lagi, dan sampai saat itu masih bisa menerima tulisan.` Di kotak D14k dialog dan centangnya: `Teruskan promote ke %s? %d transaksi yang hanya ada di %s tidak ada di master baru; sesudahnya hanya bisa diambil lewat kotak "Master lama".` / `Saya mengerti %d transaksi itu tidak ada di master baru.`
 - D17, log sesudah batal: `Promote ini dibatalkan atas pilihan %s: kandidat %s dikunci lagi dan ditahan. Master tetap %s. Langkah berikutnya untuk %s ada di halaman replikanya.`
-- D37, dari agent, menggantikan dua penolakan `checkResume` yang menyebut nama perintah: `server ini bisa ditulis (read_only=OFF), agent ini tidak bisa membuktikan bahwa promote dari %s yang membukanya (%s), dan master lama itu %s; promote tidak dilanjutkan dan tidak ada yang diubah. Langkah berikutnya ada di halaman pekerjaan promote itu di panel` dengan sebab catatan `tidak ada catatan promote` · `catatan promote tertanggal %s tidak bertanda terbuka dan lebih dari satu jam`, dan keadaan master lama `terbaca bisa ditulis` · `terkunci untuk aplikasi saja` · `sedang membuka kuncinya sendiri` · `menjawab tetapi tidak bisa dibaca (%s)` · `tidak menjawab dari server ini, tetapi penerima replika server ini masih tersambung ke sana`
-- D38, jawaban "Ulangi" atau "Teruskan promote" bila agent menolak: `Kandidat %s bisa ditulis, tetapi promote ini tidak diteruskan: %s. Tidak ada yang diubah.` dengan kalimat agent sebagai sebab (ditampilkan sebagai teks agent, dengan batas baris log yang ada), diikuti **tepat satu** ekor; yang pertama cocok, dari pembacaan panel sendiri: (master lama tidak terbaca) `Master %s tidak bisa dibaca panel sekarang. Sambungkan lagi agent master itu, lalu tekan "Ulangi dari tahap ini" lagi.` · (agent kandidat 0.2.0) `Agent %s versi lama. Perbarui agent itu, lalu tekan "Ulangi dari tahap ini" lagi.` · (master lama terkunci untuk aplikasi saja) `Master %s terkunci untuk aplikasi saja (read_only aktif, super_read_only mati); panel tidak membuat keadaan itu. Hubungi administrator MySQL dan bacakan kalimat di atas.` · (selain itu) `Tekan "Ulangi dari tahap ini" lagi sebentar lagi; bila tetap ditolak, bacakan kalimat agent di atas kepada administrator MySQL.`
+- D37, dari agent, menggantikan dua penolakan `checkResume` yang menyebut nama perintah: `server ini bisa ditulis (read_only=OFF), agent ini tidak bisa membuktikan bahwa promote dari %s yang membukanya (%s), dan master lama itu %s; promote tidak dilanjutkan dan tidak ada yang diubah. Langkah berikutnya ada di halaman pekerjaan promote itu di panel` dengan sebab catatan `tidak ada catatan promote` · `catatan promote tertanggal %s tidak bertanda terbuka dan lebih dari satu jam`, dan keadaan master lama `terbaca bisa ditulis` · `terkunci untuk aplikasi saja` · `sedang membuka kuncinya sendiri` · `menjawab tetapi tidak bisa dibaca (%s)` · `tidak menjawab dari server ini, tetapi penerima replika server ini masih tersambung ke sana` · `tidak menjawab dari server ini, dan server ini tidak punya kanal replikasi maupun catatan promote dari master itu`
+- D38, jawaban "Ulangi" atau "Teruskan promote" bila agent menolak: `Kandidat %s bisa ditulis, tetapi promote ini tidak diteruskan: %s. Tidak ada yang diubah.` dengan kalimat agent sebagai sebab (ditampilkan sebagai teks agent, dengan batas baris log yang ada), diikuti **tepat satu** ekor; yang pertama cocok, dari pembacaan panel sendiri: (master lama tidak terbaca) `Master %s tidak bisa dibaca panel sekarang (agent-nya tidak tersambung, atau MySQL-nya tidak menjawab). Sesudah master itu terbaca lagi, tekan "Ulangi dari tahap ini" lagi.` · (agent kandidat 0.2.0) `Agent %s versi lama. Perbarui agent itu, lalu tekan "Ulangi dari tahap ini" lagi.` · (master lama terkunci untuk aplikasi saja) `Master %s terkunci untuk aplikasi saja (read_only aktif, super_read_only mati). Hubungi administrator MySQL dan bacakan kalimat di atas.` · (selain itu) `Tekan "Ulangi dari tahap ini" lagi sebentar lagi; bila tetap ditolak, bacakan kalimat agent di atas kepada administrator MySQL.`
 - D39, log: `Master lama %s terbaca bisa ditulis saat agent-nya tersambung lagi; karantina dikirim sekarang. Tulisan yang masuk ke sana sesudah promote ini tidak ada di master %s; ambil lewat kotak "Master lama" di halaman server itu.`
-- D46, jawaban **Kunci kembali** pada kandidat promote yang terkirim dan belum tuntas: `Server ini kandidat promote %s yang belum tuntas. Menguncinya dari sini bisa berarti tidak ada server yang menerima tulisan. Buka pekerjaan promote itu; langkah berikutnya ada di sana.`
+- D46, jawaban **Kunci kembali** pada kandidat promote yang terkirim dan belum tuntas dan terbaca `read_only` OFF (Perilaku 8): `Server ini kandidat promote %s yang belum tuntas. Menguncinya dari sini bisa berarti tidak ada server yang menerima tulisan. Buka pekerjaan promote itu; langkah berikutnya ada di sana.`
 
 ### Verifikasi
 
@@ -791,7 +844,13 @@ ditulis.
   bisa ditulis; tidak mengirim apa pun ke master lama; tidak mengirim apa pun
   bila pembacaan ulangnya menemukan master lama tidak lagi bisa ditulis;
   tidak menggagalkan pekerjaan bila agent menolak; tidak menyimpulkan apa pun
-  bila tidak dijawab. **Kunci kembali** pada kandidat promote terkirim → D46.
+  bila tidak dijawab; tidak ditawarkan selagi agent master melaporkan kunci
+  promote berdiri atau tidak melaporkan field itu (D14w, dua bentuknya), dan
+  ditawarkan selagi catatan kunci panel masih berdiri tetapi agent master
+  melaporkan tidak ada kunci.
+  **Kunci kembali** pada kandidat promote terkirim: `read_only` OFF → D46;
+  `read_only` ON dengan `super_read_only` OFF, atau pekerjaan yang
+  digantikan → dikirim seperti hari ini.
   Titik tak kembali hanya dari hasil pekerjaan, juga saat agent menolak
   sesudah menjawab "pekerjaan dimulai". Bukti tersimpan lintas restart panel
   dan hilang saat "tidak terkirim". Kedua tindakan menolak tanpa token.
@@ -805,12 +864,18 @@ ditulis.
   tersambung**; bisa ditulis; terkunci untuk aplikasi saja; tanda buka-kunci
   dipegang) × kanal replikasi (ada; **sudah tidak ada**) × mode: dilanjutkan
   di dua yang pertama, D37 kata demi kata di sisanya, catatan **tidak
-  dihapus**; tanpa kanal tidak ada penerapan relay log dan promote tuntas;
-  penulisan catatan tahan menghapus tanda.
+  dihapus**; tanpa kanal dengan catatan: tidak ada penerapan relay log dan
+  promote tuntas; tanpa kanal dan tanpa catatan: D37 di cabang (ii); galat
+  penerap di 1a: tidak ada `restore`, sisanya dilaporkan, promote tuntas;
+  kelanjutan di atas catatan yang membuktikan menulis tanda sebelum langkah
+  penutup, dan tidak masuk ke sana bila tanda gagal ditulis; penulisan
+  catatan tahan menghapus tanda.
 - Ujung ke ujung, keadaan bermasalah 2: promote terencana, mysqld kandidat
   dimatikan sesudah terbuka, `unlock-master` di master, tulis ke master,
-  kandidat dinyalakan, "Ulangi" → D14; "Batalkan promote" → master tetap,
-  kandidat ditahan, tepat satu server bisa ditulis. Sama, dengan "Teruskan
+  kandidat dinyalakan, "Ulangi" → D14; "Batalkan promote" ditawarkan saat itu
+  juga, sebelum tenggat kunci lewat → master tetap, kandidat ditahan, tepat
+  satu server bisa ditulis. Sama, dengan master dibuka lewat SQL tangan
+  selagi berkas kuncinya berdiri: D14w, lalu master terkunci lagi. Sama, dengan "Teruskan
   promote": promote tuntas.
 - Ujung ke ujung, keadaan bermasalah 1: promote terencana; agent kandidat
   dihentikan di titik uji sesudah pernyataan pembuka dan sebelum tanda
@@ -831,37 +896,61 @@ ditulis.
   ternyata hidup dan dipakai (dibuka root selagi agent-nya terputus terus),
   tulisannya tertinggal di sana dan baru terlihat lewat D39. README menyuruh
   memastikan agent master lama tersambung dulu (Perilaku 9). Di baris itu
-  "Batalkan promote" juga tidak ada (D14m).
+  "Batalkan promote" juga tidak ada (D14m). Tanda "terbuka" tanpa batas umur
+  memperpanjang kelanjutan tanpa pemeriksaan master lama ini melewati satu
+  jam; hari ini sesudah satu jam agent menolak dan promote buntu.
 - Perilaku 1a menuntaskan promote pada kandidat yang sudah bisa ditulis tanpa
   bukti dari catatan. Di cabang (i) master lamanya terbukti tidak menerima
   tulisan. Di cabang (ii) **tidak diketahui** apakah master lama menerima
   tulisan: yang diketahui hanya bahwa ia tidak menjawab server ini dan
   penerima replika tidak tersambung ke sana, seperti pada promote darurat hari
-  ini; pada server tanpa kanal replikasi hanya tiga probe itu. Promote
-  terencana bisa dituntaskan lewat cabang (ii) tanpa ada yang memilih
-  "darurat". Server yang dibuka dengan tangan di luar panel bisa ikut
+  ini; pada server tanpa kanal replikasi yang memuat catatan promote dari
+  agent lama hanya tiga probe itu (saksi penerima memang sudah tidak berlaku
+  hari ini begitu promote menghentikan penerimanya, `A/promote.go:608`,
+  `:714`). Harga syarat catatan itu: sisa agent 0.2.0 yang mati di langkah
+  penutup, catatannya dihapus "Ulangi" 0.2.0 berikutnya, dan master lamanya
+  tidak menjawab, ditolak D37. Jalan keluarnya: master lama dinyalakan dalam
+  keadaan terkunci (cabang (i) tidak butuh kanal maupun catatan), atau
+  administrator MySQL menjadikan server itu master di servernya dengan
+  perintah yang sama dengan D5k. Promote terencana bisa dituntaskan lewat
+  cabang (ii) tanpa ada yang memilih "darurat". Server yang dibuka dengan tangan di luar panel bisa ikut
   dituntaskan; ia sudah menerima tulisan sebelum itu. Panel yang dibobol tidak
   mendapat kuasa baru: ia sudah bisa mengirim permintaan promote darurat, dan
   mengkarantina master lama begitu kandidat bisa ditulis.
 - Sesudah "Batalkan promote", permintaan promote lama yang baru tiba di agent
   kandidat hanya dihentikan pemeriksaan agent sendiri, seperti hari ini:
   ditolak selagi master lama menjawab; permintaan *darurat* yang terlambat
-  bisa membuka kandidat yang ditahan bila master lama sementara itu mati.
+  bisa membuka kandidat yang ditahan bila master lama sementara itu tidak
+  menjawab kandidat (mati, atau jaringan putus satu arah). Penerima replika
+  kandidat yang ditahan memang berhenti, jadi saksi kedua lolos sendiri
+  (`A/promote.go:714`).
 - Membuka master lama selagi kandidat tidak kembali tetap perintah root
   dengan syarat yang dinilai orang (T14t) dan lima langkah tangan.
 - Catatan bertanda "terbuka" berlaku tanpa batas umur: server yang dibuka
   promote, dikunci dengan tangan di luar panel, lalu dibuka lagi dengan
   tangan, masih bisa dilanjutkan promote yang sama.
-- Keadaan yang hanya tercapai dengan mengubah bendera MySQL dengan tangan, di
-  luar panel dan di luar perintah `dbpanel`, tidak semuanya punya tombol:
-  master lama yang terkunci untuk aplikasi saja, atau yang dikarantina lalu
-  dibuka dengan SQL, di samping pembukaan yang tidak terbukti (D38 menunjuk
-  administrator MySQL); master lama yang benderanya dibuka dengan SQL selagi
-  berkas kunci promote-nya masih berdiri (panel membacanya "bisa ditulis" dan
-  menawarkan "Batalkan promote", sedangkan penjaganya masih bisa mengkarantina
-  server itu). `unlock-master` oleh root menghapus berkas kunci itu
-  (`internal/agent/cli.go:1011-1015`), jadi jalan yang disebut dokumen tidak
-  sampai ke sana.
+- Satu sel tanpa tombol: master lama terkunci untuk aplikasi saja di samping
+  pembukaan yang tidak terbukti (D38 menunjuk administrator MySQL). Keadaan
+  itu muncul dari SQL tangan, atau dari kunci atau buka-kunci yang terputus
+  di antara dua pernyataannya (`A/readonly.go:32-46`, `A/configure.go:663`,
+  `A/quarantine.go:225`). Hari ini seluruh kolom "tidak terbukti" ditolak.
+- Jendela satu putaran penjaga (5 detik). Selagi berkas kunci promote
+  berdiri, master yang benderanya terbuka dikunci lagi pada putaran
+  berikutnya, juga master yang dikarantina (`A/promote_lock.go:757-760`,
+  `:782`, `:797-817`). Master seperti itu bisa sesaat terbaca "bisa ditulis":
+  sesudah SQL tangan, atau saat `unlock-master` oleh root berpapasan dengan
+  penjaga di antara dua langkahnya (`README.md:957-960`). "Batalkan promote"
+  yang jatuh di jendela itu akan berakhir tanpa server yang menerima tulisan;
+  syarat Perilaku 6 menahannya: selagi berkas kunci berdiri agent master
+  melaporkannya, dan pembatalan tidak ditawarkan. Sisanya: putaran penjaga
+  yang sudah membaca berkas kunci sebelum root menghapusnya (ditutup di sisi
+  penjaga oleh Task 20a rencana bagian B, yang membaca ulang berkas itu
+  sebelum mengunci lagi), dan kunci baru yang dipasang sesudah pembacaan itu
+  (promote terencana baru, atau `lock-master` oleh root), keduanya tindakan
+  sengaja. Bila U16 gagal, syarat itu dicabut dan jendela ini kembali menjadi
+  risiko tersisa: sesudah papasan `unlock-master` jalan keluarnya
+  `unlock-master` sekali lagi; sesudah master mengkarantina dirinya tidak ada
+  tombol.
 
 ## 4. Persetujuan bangun ulang yang tidak diakhiri (Task 22 M-4)
 
@@ -1148,7 +1237,7 @@ administrator MySQL sebelum memilih."
 - Bentuk perintah tahan dan nama field di `mysql.unlockPromote`; dari mana
   panel membaca kedua set GTID untuk kotak butir 3 dan 5; field
   `mysql.status` yang baru (ditahan sejak, master lama di catatan promote,
-  pembukaan terbukti); pin karantina master lama dibaca dari laporan yang ada
+  pembukaan terbukti, kunci promote berdiri); pin karantina master lama dibaca dari laporan yang ada
   (`P/promote_unlock.go:528-535`).
 - Di mana tepatnya D13 dan kotak butir 3 dan 5 ditampilkan; nama status baru;
   bentuk "pembatalan dipilih" di keadaan pekerjaan (butir 3, Perilaku 6).
@@ -1227,24 +1316,41 @@ dan U8 tidak dipakai lagi (keduanya milik bagian yang dicabut atau ditunda).
   server yang sudah bisa ditulis dan langkah karantina panel pada master yang
   sudah dikarantina. Dua lagi: (d) seperti (c) tetapi penerima replika masih
   tersambung ke master yang hidup → ditolak D37; (e) seperti (a) dengan kanal
-  replikasi kandidat sudah dihapus → tuntas tanpa penerapan relay log. *Bila
-  (a), (b), (c) atau (e) ditolak karena sebab di luar pemeriksaan catatan:*
-  berhenti dan lapor; tabel Perilaku 4 lalu punya sel tanpa jalan.
+  replikasi kandidat sudah dihapus → tuntas tanpa penerapan relay log; (f)
+  master lama dimatikan dan kanal sudah dihapus, catatan ada → tuntas; (g)
+  seperti (f) tanpa catatan → D37; (h) master lama dibuka root lalu dikunci
+  lagi dengan `lock-master`: "Ulangi" (lewat D14k bila ada selisih) → tuntas,
+  dan karantina master yang berkunci `lock-master` diterima. *Bila (a), (b),
+  (c), (e) atau (f) ditolak karena sebab di luar pemeriksaan catatan:*
+  berhenti dan lapor; tabel Perilaku 4 lalu punya sel tanpa jalan. *Bila (h)
+  tidak bekerja:* D14e tidak menyebut langkah itu.
 - **U14.** **Lepas replika** pada replika yang agent-nya terputus, selagi
   master tumbang, berhasil dalam mode tanpa menghentikan replikasi, dan
   sesudahnya server yang ditahan menjadi satu-satunya baris. *Bila tidak:* D47
   menyebut jalan yang tidak ada; lapor sebelum membangun pelonggaran butir 2.
+- **U16.** `mysql.status` bisa melaporkan "kunci promote berdiri" dari berkas
+  kunci agent, dibaca sebelum bendera dalam panggilan yang sama, tanpa
+  menunggu kunci yang dipegang penjaga selama putarannya. *Bila itu butuh
+  lebih dari satu field yang dilaporkan, atau pembacaannya tidak bisa
+  mendahului bendera:* berhenti dan lapor; syarat kunci di butir 3, Perilaku
+  6, dicabut bersama D14w, dan jendela 5 detik itu ditulis sebagai risiko
+  tersisa dengan jalan keluarnya.
 - **U15.** Hari ini: **Kunci kembali** tampil dan diterima pada kandidat yang
   bisa ditulis dari promote "selesai sebagian", dan sesudahnya, dengan master
-  lama dikarantina, tidak ada server yang menerima tulisan. *Bila tidak
+  lama dikarantina, tidak ada server yang menerima tulisan. Juga hari ini:
+  pada kandidat promote terkirim yang terbaca `read_only` ON dengan
+  `super_read_only` OFF tombol itu diterima, dan sesudahnya master lama
+  terbuka (penjaga, atau **Buka kunci promote**). *Bila yang pertama tidak
   terjadi:* Fakta butir 3 salah di titik itu; D46 lalu tidak diperlukan dan
-  dilaporkan.
+  dilaporkan. *Bila yang kedua tidak terjadi:* tiga teks agent itu menyebut
+  jalan yang tidak ada; lapor.
 
 ## Ditunda ke rencana berikutnya
 
-Dicabut dari rencana ini di revisi 3: hanya meringankan pekerjaan operator,
-dan menambah mesin di jalur promote. Tiap baris menyebut apa yang tetap
-dikerjakan dengan tangan.
+Dicabut dari rencana ini di revisi 3: bagian yang meringankan pekerjaan
+operator atau menambah bukti mesin, dengan harga mesin baru di jalur promote.
+Tiap baris menyebut apa yang tetap dikerjakan dengan tangan, atau bahwa tidak
+ada.
 
 - **Perintah root `cancel-promote` di kandidat.** Dengan tangan: lima langkah
   README "Ulangi promote" keadaan 2, termasuk memulai ulang MySQL kandidat;
@@ -1354,3 +1460,33 @@ diperkecil, tidak ditambal (pertanyaan pemilik 1).
   kelanjutan tanpa pertanyaan selagi master lama tidak terbaca dan tanpa
   bukti; permintaan promote darurat lama yang tiba sesudah pembatalan; syarat
   T14t yang dinilai orang; sel "terkunci untuk aplikasi saja" tanpa tombol.
+
+### Putaran keempat: pemeriksaan akhir revisi 3 (S1, S2, sebelas minor)
+
+R1 sampai R3 dinyatakan tertutup dan tabel keadaan utuh. Semua yang diminta
+diambil; tidak ada putaran tinjauan lagi.
+
+- **S1** diterima dan diperiksa di kode: tombol **Kunci kembali** tampil
+  selagi replika tidak terkunci penuh (`internal/panel/monitor/status.go:177`,
+  `internal/panel/web/handlers_mysql.go:1338`), dan tiga teks agent
+  menyebutnya untuk kandidat yang terkunci untuk aplikasi saja. D46 kini
+  hanya untuk kandidat yang terbaca `read_only` OFF dan pekerjaannya tidak
+  digantikan (butir 3, Perilaku 8; baris pertama tabel; U15).
+- **S2** diterima: empat kalimat pertanyaan pemilik 1, kalimat butir 3 di
+  Ringkasan dan Pendekatan (c) ditulis ulang dari usul peninjau.
+- **Kalimat 1a tentang langkah relay log yang gagal** ditambahkan: tidak ada
+  `restore`, sisanya dilaporkan, promote dituntaskan.
+- **Sisa f** diambil dalam bentuk yang lebih ketat (Perilaku 1 dan 1a(ii)),
+  dengan harganya di Risiko tersisa. **Sisa e**: uraiannya dibetulkan, dan
+  pembatalan bersyarat pada kata agent master lama sendiri bahwa tidak ada
+  kunci promote (Perilaku 6, D14w, U16). **Bukan** pada catatan kunci panel,
+  seperti usul peninjau: catatan itu masih berdiri sampai tenggatnya sesudah
+  `unlock-master`, dan akan menahan pembatalan sampai sekitar 41 menit di
+  keadaan yang paling biasa. **Sisa a dan c**: kalimatnya dibetulkan.
+- Minor 4, 6, 7, 8, 9, 10 dan 11 diambil. Minor 6 diperiksa di kode
+  (`internal/agent/cli.go:883-925`, `A/quarantine.go:97-121`) dan tetap
+  diukur dulu (U13 (h)).
+- Diserahkan ke rencana: mengukur U13 (f) sampai (h), U16 dan kasus kedua U15
+  sebelum kodenya ditulis; apa yang ditampilkan panel sesudah administrator
+  menjadikan server master dengan tangan di keadaan harga sisa f (jalan yang
+  sama dengan D5k butir 2).
