@@ -37,3 +37,16 @@
 - Task 11 N3: the autoInvTaken test hook sits in the production Runner struct; the WSConn closed-before-write path of hub.NotSent has no test.
 - Task 11 N4: CreateUser's reserved-name check does not fold odd Unicode and ignores existing rows named "agent".
 - Task 11, for the security audit: the agent's Pair prints the panel's JSON error field or status on a non-429 failure with no control-character stripping (pair.go:148-154).
+- Task 12 M1: ReopenAlert's signature has an extra topologyID parameter (plan's Interfaces block to be corrected).
+- Task 12 M3: agent job.log lines share the job's per-minute budget with the panel's own lines; a flood can skip mid-step advice (for example the GRANT advice at snapshot.go:105); only end-of-job lines are protected.
+- Task 12 M4: P36's skipped-line count lives in memory only; a hard kill loses it.
+- Task 12 M5: P37 limits only connected/disconnected events; status-change rows from drops longer than the 30 s grace still appear.
+- Task 12 M6: a reopen after a snooze ends but before its digest is sent moves opened_at past the snooze, so the digest omits that episode (the reopened alert itself is sent).
+- Task 12 M-a: the alert episode relies on alert_opens rowids never being renumbered (no INTEGER PRIMARY KEY; a future VACUUM could renumber; worst case one dropped write and one duplicate message).
+- Task 12 M-b: notifier deliver returns send success, not write success; flapSent is set or cleared even when the write was dropped (benign).
+- Task 12 M-c: the mid-recovery test does not pin the flap-hold outcome.
+- Task 3 M1: busyResponse's comment (session.go:33-36) and K37 overstate: for mysql.lockForPromote the panel reads internal as "the lock may stand" (promote.go:608-618), the safe direction.
+- Task 3 M2: monitor.snapshot (agent monitor.go:244-247) waits for checkMu without honouring cancellation; a hung check keeps every queued snapshot's slot until restart. One-line LockContext. (Candidate for the final fix wave.)
+- Task 3 M3: TestConfigureWaitHonoursCancel uses a 100 ms deadline; may fail on timing under -race in the long gate.
+- Task 3 M4: only one busy warning per minute is logged; the agent's journal may not show a promote or lock command refused busy.
+- Task 3 M5: TestEventsAndGuardDoNotTakeSlots only calls Emit and never runs the guard (name overclaims).
