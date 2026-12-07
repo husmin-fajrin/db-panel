@@ -6,7 +6,11 @@
 // name the panel matched against its own list.
 package grants
 
-import "strings"
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
 
 // missingGrantPrivileges are the privileges the panel will print a GRANT
 // for (K52); a test keeps it equal to mysql.RequiredReplicaGrants() plus
@@ -64,40 +68,48 @@ func Statement(item, account string) (stmt string, ok bool) {
 	if !ok {
 		return "", false
 	}
-	rest, ok := strings.CutPrefix(item, grantPrefix)
+	privs, suffix, ok := parse(item, to)
 	if !ok {
 		return "", false
 	}
+	if len(privs) == 1 && privs[0] == grantOption {
+		return grantPrefix + usage + onAll + to + suffix, true
+	}
+	return grantPrefix + strings.Join(privs, ", ") + onAll + to + suffix, true
+}
+
+// parse reads item in the grammar of Statement, its account written as
+// to: the privileges as the panel's own list entries (GRANT OPTION alone
+// for "USAGE ... WITH GRANT OPTION") and the suffix (" WITH GRANT OPTION"
+// or ""); ok false for anything else.
+func parse(item, to string) (privs []string, suffix string, ok bool) {
+	rest, ok := strings.CutPrefix(item, grantPrefix)
+	if !ok {
+		return nil, "", false
+	}
 	tail := onAll + to
-	suffix := ""
 	switch {
 	case strings.HasSuffix(rest, tail+withGO):
 		rest, suffix = strings.TrimSuffix(rest, tail+withGO), withGO
 	case strings.HasSuffix(rest, tail):
 		rest = strings.TrimSuffix(rest, tail)
 	default:
-		return "", false
+		return nil, "", false
 	}
 	if rest == usage {
 		if suffix == "" {
-			return "", false // USAGE alone grants nothing
+			return nil, "", false // USAGE alone grants nothing
 		}
-		return grantPrefix + usage + tail + suffix, true
+		return []string{grantOption}, suffix, true
 	}
-	var privs []string
 	for _, p := range strings.Split(rest, ", ") {
 		known := knownPrivilege(p)
-		if known == "" {
-			return "", false
-		}
-		for _, q := range privs {
-			if q == known {
-				return "", false
-			}
+		if known == "" || slices.Contains(privs, known) {
+			return nil, "", false
 		}
 		privs = append(privs, known)
 	}
-	return grantPrefix + strings.Join(privs, ", ") + tail + suffix, true
+	return privs, suffix, true
 }
 
 // knownPrivilege is the entry of missingGrantPrivileges equal to p
@@ -111,25 +123,95 @@ func knownPrivilege(p string) string {
 	return ""
 }
 
-// Statements is Statement for every item of an agent's MissingGrants:
-// the panel's statements, each once, in the agent's order, and whether
-// any item was dropped (then T28 is shown once, without the item).
-func Statements(items []string, account string) (stmts []string, dropped bool) {
+// Advice is what the panel shows for an agent's MissingGrants (R-192).
+type Advice struct {
+	// Statements are the panel's own statements (Statement), each once,
+	// in the agent's order.
+	Statements []string
+	// Unknown: an item was dropped, so T28 is shown once. Never set with
+	// Unquotable.
+	Unknown bool
+	// Unquotable: the account (not empty) has a name the panel will not
+	// quote, so no statement is built and P72 is shown (ruling R87).
+	Unquotable bool
+	// Privileges, with Unquotable: the missing privileges as the panel's
+	// own list entries, each once, read by the strict parse from the items
+	// that name the account as the agent quotes it (GRANT OPTION, last,
+	// when an item asks for it); none when no item could be read.
+	Privileges []string
+}
+
+// Advise is the panel's advice for the agent's MissingGrants items of
+// the inventory account. An empty account (an agent that reports none)
+// is not Unquotable: every item is dropped (T28), and updating the agent
+// is the way out.
+func Advise(items []string, account string) Advice {
+	var a Advice
+	if _, ok := quoteAccount(account); !ok && account != "" {
+		a.Unquotable = true
+		to := agentQuote(account)
+		for _, it := range items {
+			privs, suffix, ok := parse(it, to)
+			if !ok {
+				continue
+			}
+			if suffix != "" {
+				privs = append(privs, grantOption)
+			}
+			for _, p := range privs {
+				if !slices.Contains(a.Privileges, p) {
+					a.Privileges = append(a.Privileges, p)
+				}
+			}
+		}
+		if i := slices.Index(a.Privileges, grantOption); i >= 0 {
+			a.Privileges = append(slices.Delete(a.Privileges, i, i+1), grantOption)
+		}
+		return a
+	}
 	for _, it := range items {
 		s, ok := Statement(it, account)
 		if !ok {
-			dropped = true
+			a.Unknown = true
 			continue
 		}
-		dup := false
-		for _, have := range stmts {
-			dup = dup || have == s
-		}
-		if !dup {
-			stmts = append(stmts, s)
+		if !slices.Contains(a.Statements, s) {
+			a.Statements = append(a.Statements, s)
 		}
 	}
-	return stmts, dropped
+	return a
+}
+
+// agentQuote is account quoted as the agent's quoteAccount quotes it
+// (internal/agent/drivers/mysql): split at the last "@", each part in
+// single quotes with backslashes and quotes doubled. Only Advise compares
+// with it, to read the privileges of an account the panel will not quote;
+// the panel never prints it.
+func agentQuote(account string) string {
+	user, host := account, ""
+	if i := strings.LastIndex(account, "@"); i >= 0 {
+		user, host = account[:i], account[i+1:]
+	}
+	q := func(s string) string { return "'" + strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(s) + "'" }
+	return q(user) + "@" + q(host)
+}
+
+// TextUnquotableAccount is P72 (not in the spec, ruling R87): why the
+// panel prints no GRANT for an account whose name it will not quote, the
+// missing privileges by the panel's own names (privs; none when they
+// could not be read), and the two ways out. who names the server ("server
+// ini", "master"), page the page whose Hubungkan ulang button reconnects
+// it ("server ini", "server master").
+func TextUnquotableAccount(who, page string, privs []string) string {
+	const tail = " di sesi MySQL sebagai root, atau klik Hubungkan ulang di halaman %s dan pakai akun yang namanya " +
+		"hanya huruf, angka, garis bawah, titik dan tanda hubung."
+	if len(privs) == 0 {
+		return fmt.Sprintf("Panel tidak menampilkan perintah GRANT karena nama akun admin MySQL %s memuat karakter yang "+
+			"tidak biasa, dan hak yang kurang tidak bisa dibaca panel. Berikan sendiri hak yang diperiksa panel "+
+			"(daftarnya di README, bagian Hubungkan MySQL)"+tail, who, page)
+	}
+	return fmt.Sprintf("Panel tidak menampilkan perintah GRANT karena nama akun admin MySQL %s memuat karakter yang "+
+		"tidak biasa. Berikan sendiri hak yang kurang (%s)"+tail, who, strings.Join(privs, ", "), page)
 }
 
 // quoteAccount quotes account (CURRENT_USER()'s user@host) as

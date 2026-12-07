@@ -169,15 +169,14 @@ type serverDetailPage struct {
 	// MySQL card (paired servers).
 	Inventory store.Inventory // Connected false until "Hubungkan MySQL"
 	ShowMySQL bool            // MySQL is (or may be) installed: offer the account form
-	// GrantStatements are the GRANT statements the panel builds from the
-	// agent's MissingGrants (grants.Statements), each once; GrantsUnknown:
-	// some item was dropped, so the box shows T28 once (R-192). The page
-	// never shows the agent's items themselves.
-	GrantStatements []string
-	GrantsUnknown   bool
-	CanPrepare      bool        // connected, no missing grants, not a replica
-	Connect         connectForm // the account form after a failed attempt
-	ActiveJob       *store.Job  // the server's unfinished job, if any
+	// Grants is the panel's advice for the agent's MissingGrants
+	// (grants.Advise): its own statements, each once; T28 once when some
+	// item was dropped; P72 for an account it will not quote (R-192, R87).
+	// The page never shows the agent's items themselves.
+	Grants     grants.Advice
+	CanPrepare bool        // connected, no missing grants, not a replica
+	Connect    connectForm // the account form after a failed attempt
+	ActiveJob  *store.Job  // the server's unfinished job, if any
 	// PrepareAgain: the server already is a master (it has a topology), so
 	// preparing it again asks for the password.
 	PrepareAgain bool
@@ -672,26 +671,20 @@ type pinFacts struct {
 	Role string
 	// Source is "tidak ada" without a source pin, "-" while unreadable,
 	// a well-formed host:port as it is (hostPortPin), and for any other
-	// value "tidak dikenal" and the agent's value, labelled and cut at
-	// maxShownPin.
+	// value "tidak dikenal", without the agent's value (R-192, R88).
 	Source string
 	// Error is why the pin files cannot be read, as the agent words it:
 	// labelled, one line and cut at maxAgentWords; "" when they can.
 	Error string
 }
 
-// maxShownPin bounds the agent's value of a source pin that is not
-// host:port.
-const maxShownPin = 32
-
 // newPinFacts reads the pins of snap, an agent's report of the server
 // named server; nil without a report, or from an agent that reports none.
-// A role pin the panel does not know (grants.KnownPin) is "tidak dikenal"
-// alone (R-192). The pin error and a source pin that is not host:port are
-// the agent's text: none is MySQL's (redact.Quotes, which
-// censors MySQL's row data in the report's MySQL errors, has nothing to
-// censor in them), and each is labelled as the agent's words, one line
-// and bounded. Only the page reads these words; the monitor reads the
+// A role pin the panel does not know (grants.KnownPin) and a source pin
+// that is not host:port are "tidak dikenal" alone (R-192, R88). The pin
+// error is the agent's text: not MySQL's (redact.Quotes, which censors
+// MySQL's row data in the report's MySQL errors, has nothing to censor in
+// it), and labelled as the agent's words, one line and bounded. Only the page reads these words; the monitor reads the
 // report's own pins.
 func newPinFacts(server string, snap *proto.HealthSnapshot) *pinFacts {
 	if snap == nil || (snap.RolePin == "" && snap.PinError == "") {
@@ -715,7 +708,7 @@ func newPinFacts(server string, snap *proto.HealthSnapshot) *pinFacts {
 	case f.Source == "":
 		f.Source = "tidak ada"
 	case !hostPortPin(f.Source):
-		f.Source = "tidak dikenal (" + orchestrator.AgentQuoteN(server, f.Source, maxShownPin) + ")"
+		f.Source = "tidak dikenal" // nothing of the agent's value (R-192, ruling R88)
 	}
 	return f
 }
@@ -833,7 +826,7 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 			p.ActiveJob = &job
 		}
 		p.ShowMySQL = p.Probe == nil || p.Probe.MySQL.Installed
-		p.GrantStatements, p.GrantsUnknown = grants.Statements(p.Inventory.MissingGrants, p.Inventory.Account)
+		p.Grants = grants.Advise(p.Inventory.MissingGrants, p.Inventory.Account)
 		p.InventoryCut = len(p.Inventory.Databases) >= inventoryCap
 		// Not on a quarantined old master either: it waits for Bangun ulang or
 		// Hapus (design spec 5.6), and a topology of its own would be a

@@ -13,6 +13,7 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
+	"github.com/husmin-fajrin/db-panel/internal/panel/grants"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -449,13 +450,18 @@ func TestOfflineMasterLogWording(t *testing.T) {
 	}
 }
 
-// TestDumpUserWarningReachesJobLog: a master agent that had to give the
-// dump account RELOAD says so in mysql.createDumpUser's answer, and the
-// job log carries that warning with its remedy.
-func TestDumpUserWarningReachesJobLog(t *testing.T) {
+// dumpWarningLog runs Buat replika against a master whose inventory
+// account is account and whose agent answers mysql.createDumpUser with
+// warning, and returns the job's log.
+func dumpWarningLog(t *testing.T, account, warning string) string {
+	t.Helper()
 	e := newEnv(t)
 	m, _ := e.readyMaster("db-master")
-	const warning = "akun dump sementara mendapat RELOAD ... Jalankan di master: GRANT FLUSH_TABLES ON *.* TO 'adm'@'%' WITH GRANT OPTION"
+	inv, _ := e.st.GetInventory(m.id)
+	inv.Account = account
+	if err := e.st.SetInventory(inv); err != nil {
+		t.Fatal(err)
+	}
 	m.reply("mysql.createDumpUser", proto.DumpUserResult{Warning: warning})
 	r := e.replicaAgent("replica1", "dump")
 	id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{
@@ -464,45 +470,58 @@ func TestDumpUserWarningReachesJobLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.waitJob(id, store.JobSucceeded)
-	lines, err := e.st.JobLog(id, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, l := range lines {
-		if l.Message == "agent: "+warning {
-			found = true
-			if l.Level != "warn" {
-				t.Errorf("warning logged at %q, want warn", l.Level)
-			}
+	return e.jobLog(id)
+}
+
+const dumpWarningHead = "akun dump sementara mendapat RELOAD (yang juga membolehkan RESET MASTER), bukan FLUSH_TABLES, " +
+	"karena akun admin MySQL 8.0.39 tidak bisa memberikan FLUSH_TABLES. "
+
+// TestDumpUserWarningReachesJobLog: a master agent that had to give the
+// dump account RELOAD says so in mysql.createDumpUser's answer; the job
+// log carries its words up to "Jalankan di master:", then the panel's own
+// statement for the master's inventory account (I1, R-192).
+func TestDumpUserWarningReachesJobLog(t *testing.T) {
+	log := dumpWarningLog(t, "adm@%",
+		dumpWarningHead+"Jalankan di master: GRANT FLUSH_TABLES ON *.* TO 'adm'@'%' WITH GRANT OPTION")
+	for _, want := range []string{"agent: " + strings.TrimSpace(dumpWarningHead),
+		"Jalankan di master: GRANT FLUSH_TABLES ON *.* TO 'adm'@'%' WITH GRANT OPTION"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("job log lacks %q:\n%s", want, log)
 		}
-	}
-	if !found {
-		t.Errorf("job log lacks the createDumpUser warning:\n%s", e.jobLog(id))
 	}
 }
 
-// TestDumpUserWarningOtherShapeCensored: only the agent's fixed RELOAD
-// advice is logged whole; a warning of any other shape is censored like
-// any agent text.
-func TestDumpUserWarningOtherShapeCensored(t *testing.T) {
-	for _, warning := range []string{
-		"Duplicate entry 'Budi' for key 'nama'",
-		"akun dump sementara mendapat RELOAD ... Jalankan di master: GRANT FLUSH_TABLES ON *.* TO 'adm'@'%' WITH GRANT OPTION; 'Budi'",
-		"Jalankan di master: GRANT FLUSH_TABLES ON *.* TO 'Budi'@'%' WITH GRANT OPTION",
-	} {
-		e := newEnv(t)
-		m, _ := e.readyMaster("db-master")
-		m.reply("mysql.createDumpUser", proto.DumpUserResult{Warning: warning})
-		r := e.replicaAgent("replica1", "dump")
-		id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{
-			MasterServerID: m.id, TargetServerID: r.id, Databases: []string{"a"}})
-		if err != nil {
-			t.Fatal(err)
+// TestDumpUserWarningUsesPanelStatement (I1): no byte of the agent's
+// command reaches the job log: a warning naming another account, carrying
+// a second statement (after the GRANT, after a newline, or before
+// "Jalankan di master:") gives T28 or the panel's own statement; an
+// account the panel will not quote gives P72 without the account.
+func TestDumpUserWarningUsesPanelStatement(t *testing.T) {
+	const good = "GRANT FLUSH_TABLES ON *.* TO 'adm'@'%' WITH GRANT OPTION"
+	cases := []struct {
+		account, warning, want string
+	}{
+		{"adm@%", dumpWarningHead + "Jalankan di master: GRANT FLUSH_TABLES ON *.* TO 'mallory'@'%' WITH GRANT OPTION",
+			grants.TextUnknownGrants},
+		{"adm@%", dumpWarningHead + "Jalankan di master: " + good + "; GRANT ALL ON *.* TO 'mallory'@'%'",
+			grants.TextUnknownGrants},
+		{"adm@%", dumpWarningHead + "Jalankan di master: " + good + "\nGRANT ALL ON *.* TO 'mallory'@'%'",
+			grants.TextUnknownGrants},
+		{"adm@%", "GRANT ALL ON *.* TO 'mallory'@'%'; " + dumpWarningHead + "Jalankan di master: " + good,
+			"Jalankan di master: " + good},
+		{"adm@%", "Duplicate entry 'mallory' for key 'nama'; GRANT ALL ON *.* TO 'mallory'@'%'", ""},
+		{"o'brien@%", dumpWarningHead + "Jalankan di master: GRANT FLUSH_TABLES ON *.* TO 'o''brien'@'%' WITH GRANT OPTION",
+			grants.TextUnquotableAccount("master", "server master", []string{"FLUSH_TABLES", "GRANT OPTION"})},
+	}
+	for _, c := range cases {
+		log := dumpWarningLog(t, c.account, c.warning)
+		for _, bad := range []string{"mallory", "GRANT ALL", "brien"} {
+			if strings.Contains(log, bad) {
+				t.Errorf("warning %.40q: job log shows %q:\n%s", c.warning, bad, log)
+			}
 		}
-		e.waitJob(id, store.JobSucceeded)
-		if log := e.jobLog(id); strings.Contains(log, "Budi") || !strings.Contains(log, "'…'") {
-			t.Errorf("warning %q: job log:\n%s", warning, log)
+		if c.want != "" && !strings.Contains(log, c.want) {
+			t.Errorf("warning %.40q: job log lacks %q:\n%s", c.warning, c.want, log)
 		}
 	}
 }

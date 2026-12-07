@@ -195,6 +195,10 @@ var templateFuncs = template.FuncMap{
 	"kindLabel":   kindLabel,
 	// T28 on the server page's missing-grants box (R-192).
 	"grantsUnknownText": func() string { return grants.TextUnknownGrants },
+	// P72 on the same box for an account the panel will not quote (R87).
+	"grantsUnquotableText": func(privs []string) string {
+		return grants.TextUnquotableAccount("server ini", "server ini", privs)
+	},
 	// Monitoring.
 	"severityClass": severityClass,
 	"bannerTone":    bannerTone,

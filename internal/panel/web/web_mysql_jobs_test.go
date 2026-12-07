@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/grants"
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/panel/web"
@@ -1697,7 +1698,7 @@ func TestServerPageUnknownGrantsT28(t *testing.T) {
 	for _, c := range []struct {
 		account string
 		items   []string
-	}{{"admin@localhost", evil}, {"", []string{good}}, {"o'brien@localhost", []string{"GRANT RELOAD ON *.* TO 'o''brien'@'localhost'"}}} {
+	}{{"admin@localhost", evil}, {"", []string{good}}} {
 		body = page(c.account, c.items)
 		if n := strings.Count(body, t28); n != 1 {
 			t.Errorf("all dropped (%q): T28 shown %d times, want 1", c.account, n)
@@ -1710,4 +1711,20 @@ func TestServerPageUnknownGrantsT28(t *testing.T) {
 		}
 		noEvil("all dropped", body)
 	}
+
+	// R87: an account the panel will not quote: P72 alone (no T28, no
+	// GRANT block, nothing of the account), with the privileges read by
+	// the panel's own names; the Hubungkan ulang button it names is there.
+	p72 := grants.TextUnquotableAccount("server ini", "server ini", []string{"RELOAD"})
+	body = page("o'brien@localhost", append([]string{"GRANT RELOAD ON *.* TO 'o''brien'@'localhost'"}, evil...))
+	if n := strings.Count(body, template.HTMLEscapeString(p72)); n != 1 {
+		t.Errorf("unquotable account: P72 shown %d times, want 1", n)
+	}
+	if strings.Contains(body, t28) || strings.Contains(body, "GRANT RELOAD") || strings.Contains(body, "brien") {
+		t.Errorf("unquotable account: T28, a GRANT or the account shown:\n%s", between(body, "Akun admin MySQL ini", "Segarkan</button>"))
+	}
+	if !strings.Contains(body, "<summary class=\"btn btn-sm\">Hubungkan ulang</summary>") {
+		t.Error("unquotable account: no Hubungkan ulang button")
+	}
+	noEvil("unquotable account", body)
 }

@@ -364,9 +364,18 @@ melaporkan hak yang kurang dalam bentuk yang tidak dikenal panel, jadi
 perintahnya tidak ditampilkan. Klik Segarkan; bila tetap begini, perbarui
 agent server ini." Panel juga tidak menyusun perintah untuk akun yang
 namanya memuat karakter selain huruf, angka, `_`, `.`, `-` dan `%` (pada
-host juga `:` dan `/`), misalnya kutip atau spasi, dan menulis kalimat yang
-sama; untuk akun seperti itu, berikan hak di bawah dengan tangan, atau
-hubungkan MySQL dengan akun yang namanya biasa. Di server yang dikarantina
+host juga `:` dan `/`), misalnya kutip atau spasi. Untuk akun seperti itu
+panel menulis "Panel tidak menampilkan perintah GRANT karena nama akun admin
+MySQL server ini memuat karakter yang tidak biasa. Berikan sendiri hak yang
+kurang (<hak>) di sesi MySQL sebagai root, atau klik Hubungkan ulang di
+halaman server ini dan pakai akun yang namanya hanya huruf, angka, garis
+bawah, titik dan tanda hubung." Bila panel tidak bisa membaca hak yang
+kurang, kalimat keduanya menjadi "Berikan sendiri hak yang diperiksa panel
+(daftarnya di README, bagian Hubungkan MySQL) …", yaitu daftar di bawah.
+Saat Buat replika memberi akun dump sementara RELOAD karena akun admin master
+tidak bisa memberikan FLUSH_TABLES, log pekerjaannya juga hanya memuat
+perintah yang disusun panel ("Jalankan di master: GRANT FLUSH_TABLES ON *.*
+TO …"), atau salah satu kalimat di atas. Di server yang dikarantina
 (master lama), MySQL baca-saja menolak `GRANT` biasa, jadi spanduknya
 menulis "Akun admin MySQL ini kurang hak. Jalankan di server ini: sudo
 dbpanel agent grant-admin, lalu klik Segarkan." (lihat "Memberi hak SHOW

@@ -7,18 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"regexp"
+	"strings"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/grants"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
-// dumpGrantAdvice is the agent's warning when the dump account got RELOAD
-// (dumpGrantsHere): fixed text but for the MySQL version, ending with the
-// one GRANT to run for the admin account. Only this shape is logged
-// uncensored.
-var dumpGrantAdvice = regexp.MustCompile(`^akun dump sementara mendapat RELOAD [^'"\\]*` +
-	`Jalankan di master: GRANT FLUSH_TABLES ON \*\.\* TO '[^'"\\\n]*'@'[^'"\\\n]*' WITH GRANT OPTION$`)
+// dumpGrantLead is where the agent's createDumpUser warning (dumpGrantsHere
+// in the agent) turns to the GRANT to run for the admin account.
+const dumpGrantLead = "Jalankan di master:"
+
+// textDumpGrant is P73 (not in the spec): the panel's own lead-in before
+// its own statement for the master's admin account.
+const textDumpGrant = "Jalankan di master: %s"
 
 // dumpUserPrefix names the temporary account a replica dumps the master
 // with: dbpanel_dump_<8 hex>, one per dump (SEC-27). The replication
@@ -98,19 +100,47 @@ func (jr *jobRun) copySnapshot(ctx context.Context, cmd string, p proto.Snapshot
 		return fmt.Errorf("buat akun dump sementara di master: %w", err)
 	}
 	jr.logf("info", "Akun dump sementara %s@%s dibuat di master; dihapus lagi setelah salinan selesai.", user, host)
-	switch {
-	case dumpGrantAdvice.MatchString(created.Warning):
-		// The agent's own advice, naming the admin account (from
-		// CURRENT_USER(), never row data) in a GRANT to run: kept whole.
-		jr.logLine("warn", agentLogPrefix+agentPart(created.Warning, maxLogLine))
-	case created.Warning != "":
-		jr.logf("warn", agentLogPrefix+"%s", agentPart(created.Warning, maxLogLine)) // any other shape: censored
+	if created.Warning != "" {
+		jr.logDumpGrantWarning(created.Warning)
 	}
 	p.User, p.Password = user, password
 	if err := jr.markCopySent(); err != nil {
 		return err
 	}
 	return jr.runAgentJob(ctx, jr.target(), cmd, p, res)
+}
+
+// logDumpGrantWarning logs the master agent's createDumpUser warning
+// (I1, R-192): its words up to "Jalankan di master:", and up to any
+// "GRANT" before it, censored like any agent text; then, for the command
+// it ends with, the panel's own statement for the master's inventory
+// account (grants.Statement) after the panel's own lead-in (P73), P72 for
+// an account the panel will not quote, and T28 for anything else. No byte
+// of the agent's command reaches the log.
+func (jr *jobRun) logDumpGrantWarning(warning string) {
+	head, cmd, found := strings.Cut(warning, dumpGrantLead)
+	if i := strings.Index(strings.ToUpper(head), "GRANT"); i >= 0 {
+		head = head[:i]
+	}
+	if head = strings.TrimSpace(head); head != "" {
+		jr.logf("warn", agentLogPrefix+"%s", head)
+	}
+	if !found {
+		return
+	}
+	account := ""
+	if inv, err := jr.r.d.Store.GetInventory(jr.master()); err == nil {
+		account = inv.Account
+	}
+	adv := grants.Advise([]string{strings.TrimPrefix(cmd, " ")}, account)
+	switch {
+	case adv.Unquotable:
+		jr.logLine("warn", grants.TextUnquotableAccount("master", "server master", adv.Privileges))
+	case len(adv.Statements) == 1:
+		jr.logLine("warn", fmt.Sprintf(textDumpGrant, adv.Statements[0]))
+	default:
+		jr.logLine("warn", grants.TextUnknownGrants)
+	}
 }
 
 // lookupIP resolves a host name; tests replace it.

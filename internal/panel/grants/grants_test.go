@@ -124,23 +124,79 @@ func TestStatementAccountQuoting(t *testing.T) {
 	}
 }
 
-// TestStatementsDropAndDeduplicate: Statements keeps each panel statement
-// once, in the agent's order, and says whether any item was dropped.
-func TestStatementsDropAndDeduplicate(t *testing.T) {
+// TestAdvise: Advise keeps each panel statement once, in the agent's
+// order, and says whether any item was dropped (T28); for an account the
+// panel will not quote it gives no statement, only the panel's own names
+// of the privileges the strict parse read (P72), never T28.
+func TestAdvise(t *testing.T) {
 	const acct = "adm@%"
 	a := "GRANT RELOAD ON *.* TO 'adm'@'%'"
 	b := "GRANT USAGE ON *.* TO 'adm'@'%' WITH GRANT OPTION"
-	got, dropped := Statements([]string{a, b, a, "\\! sh", b}, acct)
-	if !slices.Equal(got, []string{a, b}) || !dropped {
-		t.Errorf("Statements = %q, %v; want [a b], true", got, dropped)
+	got := Advise([]string{a, b, a, "\\! sh", b}, acct)
+	if !slices.Equal(got.Statements, []string{a, b}) || !got.Unknown || got.Unquotable {
+		t.Errorf("Advise = %+v; want [a b], Unknown", got)
 	}
-	got, dropped = Statements([]string{a}, acct)
-	if !slices.Equal(got, []string{a}) || dropped {
-		t.Errorf("Statements = %q, %v; want [a], false", got, dropped)
+	got = Advise([]string{a}, acct)
+	if !slices.Equal(got.Statements, []string{a}) || got.Unknown || got.Unquotable {
+		t.Errorf("Advise = %+v; want [a]", got)
 	}
-	got, dropped = Statements([]string{"x", "y"}, acct)
-	if len(got) != 0 || !dropped {
-		t.Errorf("Statements = %q, %v; want none, true", got, dropped)
+	got = Advise([]string{"x", "y"}, acct)
+	if len(got.Statements) != 0 || !got.Unknown || got.Unquotable {
+		t.Errorf("Advise = %+v; want none, Unknown", got)
+	}
+	// No account reported (an older agent): T28, updating the agent helps.
+	got = Advise([]string{a}, "")
+	if len(got.Statements) != 0 || !got.Unknown || got.Unquotable {
+		t.Errorf("Advise(no account) = %+v; want Unknown", got)
+	}
+
+	// An account the panel will not quote: the agent quotes it its way;
+	// the panel reads the privileges only, by its own names, each once.
+	items := []string{
+		"GRANT RELOAD, PROCESS ON *.* TO 'o''brien'@'localhost'",
+		"GRANT BACKUP_ADMIN, FLUSH_TABLES ON *.* TO 'o''brien'@'localhost' WITH GRANT OPTION",
+		"GRANT RELOAD ON *.* TO 'o''brien'@'localhost'",
+		"GRANT SUPER ON *.* TO 'o''brien'@'localhost'",        // not on the list
+		"GRANT CREATE ON *.* TO 'mallory'@'%'",                // another account
+		"GRANT DROP ON *.* TO 'o''brien'@'localhost'; \\! sh", // trailing bytes
+	}
+	got = Advise(items, "o'brien@localhost")
+	want := []string{"RELOAD", "PROCESS", "BACKUP_ADMIN", "FLUSH_TABLES", "GRANT OPTION"}
+	if !got.Unquotable || got.Unknown || len(got.Statements) != 0 || !slices.Equal(got.Privileges, want) {
+		t.Errorf("Advise(o'brien) = %+v; want Unquotable, privileges %q", got, want)
+	}
+	got = Advise([]string{"GRANT USAGE ON *.* TO ''@'localhost' WITH GRANT OPTION"}, "@localhost")
+	if !got.Unquotable || !slices.Equal(got.Privileges, []string{"GRANT OPTION"}) {
+		t.Errorf("Advise(anonymous) = %+v", got)
+	}
+	got = Advise([]string{"\\! sh", "GRANT RELOAD ON *.* TO 'x'@'%'"}, `a\b@localhost`)
+	if !got.Unquotable || got.Unknown || len(got.Privileges) != 0 || len(got.Statements) != 0 {
+		t.Errorf("Advise(unreadable) = %+v; want Unquotable without privileges", got)
+	}
+}
+
+// TestTextUnquotableAccount: P72, word for word, with and without the
+// privileges read, for the server page and for a job log on the master.
+func TestTextUnquotableAccount(t *testing.T) {
+	cases := []struct {
+		who, page string
+		privs     []string
+		want      string
+	}{
+		{"server ini", "server ini", []string{"RELOAD", "GRANT OPTION"},
+			"Panel tidak menampilkan perintah GRANT karena nama akun admin MySQL server ini memuat karakter yang tidak biasa. " +
+				"Berikan sendiri hak yang kurang (RELOAD, GRANT OPTION) di sesi MySQL sebagai root, atau klik Hubungkan ulang " +
+				"di halaman server ini dan pakai akun yang namanya hanya huruf, angka, garis bawah, titik dan tanda hubung."},
+		{"master", "server master", nil,
+			"Panel tidak menampilkan perintah GRANT karena nama akun admin MySQL master memuat karakter yang tidak biasa, " +
+				"dan hak yang kurang tidak bisa dibaca panel. Berikan sendiri hak yang diperiksa panel (daftarnya di README, " +
+				"bagian Hubungkan MySQL) di sesi MySQL sebagai root, atau klik Hubungkan ulang di halaman server master dan " +
+				"pakai akun yang namanya hanya huruf, angka, garis bawah, titik dan tanda hubung."},
+	}
+	for _, c := range cases {
+		if got := TextUnquotableAccount(c.who, c.page, c.privs); got != c.want {
+			t.Errorf("TextUnquotableAccount(%q, %q, %q) =\n%q\nwant\n%q", c.who, c.page, c.privs, got, c.want)
+		}
 	}
 }
 
