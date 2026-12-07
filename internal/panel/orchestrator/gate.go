@@ -201,6 +201,14 @@ const (
 	textG13a  = "panel.key belum ditandai sudah dicadangkan."
 	textG13f  = "Cadangkan panel.key (README, \"Cadangkan kunci panel\"), lalu tandai di Pengaturan."
 
+	// textG10s is P33 (not in the spec): T23 after the row's label and the
+	// server's name; the last %s is ReportAgeWords. Shown only for a report
+	// older than the Monitor's StaleAfter (R-197).
+	textG10s = "%s di %s belum diketahui: laporan terakhir server ini sudah lama (%s)."
+	// textG2s is T23b (spec 5.11), word for word: the master pin read from
+	// a report that is not live; %s is ReportAgeWords. Red, without a fix.
+	textG2s = "Pin master belum terbaca dari laporan baru (laporan terakhir %s). Muat ulang halaman ini sebentar lagi."
+
 	// textG11w is T6 (spec 5.1): the address changed within the master's
 	// ten-minute probe slot; %s is when the slot ends.
 	textG11w = "Alamat master baru saja diubah; port diperiksa lagi paling cepat pukul %s."
@@ -251,12 +259,16 @@ var gateRows = map[GateAction][]string{
 	GatePrepareMaster:  {keyAgentVersion, keyAccount},
 }
 
-// gateServer is one judged server: its row, the Monitor's view of it and
-// whether its agent is connected now.
+// gateServer is one judged server: its row, the Monitor's view of it,
+// whether its agent is connected now and whether the view's report is
+// live (K43).
 type gateServer struct {
 	srv    store.Server
 	view   monitor.View
 	online bool
+	live   bool          // monitor.Live of view (K43)
+	age    time.Duration // of view's report, by the panel's clock
+	old    bool          // view's report is older than the Monitor's StaleAfter
 }
 
 // gateCtx is what the rules of one Gate call read.
@@ -342,7 +354,22 @@ func (r *Runner) gateServer(id int64) (*gateServer, error) {
 		return nil, fmt.Errorf("prasyarat: server #%d: %w", id, err)
 	}
 	v, _ := r.view(id)
-	return &gateServer{srv: srv, view: v, online: r.d.Hub != nil && r.d.Hub.IsOnline(id)}, nil
+	s := &gateServer{srv: srv, view: v, online: r.d.Hub != nil && r.d.Hub.IsOnline(id)}
+	if v.Snap == nil || v.ReceivedAt.IsZero() {
+		return s, nil
+	}
+	now := r.now()
+	s.age = now.Sub(v.ReceivedAt)
+	// Settings that cannot be read make no report live (liveView) and none
+	// old: the rows then say only that the value is not known.
+	set, err := monitor.LoadSettings(r.d.Store)
+	if err != nil {
+		r.log.Warn("monitor settings", "err", err)
+		return s, nil
+	}
+	s.live = monitor.Live(v, s.online, now, set.StaleAfter)
+	s.old = s.age > set.StaleAfter
+	return s, nil
 }
 
 // verdict is one server's sentence in a row ("" when green).
@@ -367,6 +394,33 @@ func unknown(label string, s *gateServer) verdict {
 		return v
 	}
 	return yellow(textG10b, label, s.srv.Name)
+}
+
+// unjudged is why a row that reads the last report does not judge s: G10a
+// while its agent is away, P33 for a report older than the Monitor's
+// StaleAfter, else G10b (no report, or one that is not live yet: from the
+// agent's backlog, restored at the panel's start, or dated ahead of the
+// panel's clock). K43: only a live report is judged.
+func unjudged(label string, s *gateServer) verdict {
+	if s.online && s.view.Snap != nil && s.old {
+		return yellow(textG10s, label, s.srv.Name, ReportAgeWords(s.age))
+	}
+	return unknown(label, s)
+}
+
+// ReportAgeWords is an age in words, as on the promote page: "12 detik
+// lalu", "3 menit lalu", "2 jam lalu", "4 hari lalu"; below zero is zero.
+func ReportAgeWords(d time.Duration) string {
+	sec := int64(max(d, 0) / time.Second)
+	switch {
+	case sec >= 86400:
+		return fmt.Sprintf("%d hari lalu", sec/86400)
+	case sec >= 3600:
+		return fmt.Sprintf("%d jam lalu", sec/3600)
+	case sec >= 60:
+		return fmt.Sprintf("%d menit lalu", sec/60)
+	}
+	return fmt.Sprintf("%d detik lalu", sec)
 }
 
 // combine makes one row of the verdicts of its servers: the worst status,
@@ -420,12 +474,17 @@ func (c *gateCtx) agentVersionRow() (GateRow, error) {
 	}), nil
 }
 
-// masterPinRow: the master's last report carries its role pin "master"
-// (G2); red when there is no report.
+// masterPinRow: the master's live report carries its role pin "master"
+// (G2); red when there is no report, and red T23b, without a fix, for a
+// report that is not live (R-197): a pin not known must not pass a
+// planned promote.
 func (c *gateCtx) masterPinRow() (GateRow, error) {
 	m := c.master
 	pin := ""
 	if m.view.Snap != nil {
+		if !m.live {
+			return combine(keyMasterPin, labelMasterPin, []verdict{red(textG2s, ReportAgeWords(m.age))}, ""), nil
+		}
 		pin = m.view.Snap.RolePin
 	}
 	if pin == pinMaster {
@@ -447,7 +506,9 @@ func (c *gateCtx) clockRow() (GateRow, error) {
 	return c.perServer(keyClock, labelClock, textG3f, func(s *gateServer) verdict {
 		skew, ok := monitor.ClockSkew(s.view)
 		switch {
-		case !s.online || !ok:
+		case !s.live:
+			return unjudged(labelClock, s)
+		case !ok:
 			return unknown(labelClock, s)
 		case skew.Abs() > maxClockSkew:
 			return red(textG3a, s.srv.Name, clockDiffWords(skew))
@@ -517,7 +578,9 @@ func (c *gateCtx) diskRow() (GateRow, error) {
 	row := c.perServer(keyDisk, labelDisk, textG5f, func(s *gateServer) verdict {
 		pct, ok := monitor.DiskPercent(s.view.Snap)
 		switch {
-		case !s.online || !ok:
+		case !s.live:
+			return unjudged(labelDisk, s)
+		case !ok:
 			return unknown(labelDisk, s)
 		case pct >= limit:
 			return red(textG5a, s.srv.Name, pct, crit)
@@ -582,7 +645,9 @@ func (c *gateCtx) perfSchemaRow() (GateRow, error) {
 	m := c.master
 	var v verdict
 	switch {
-	case !m.online || m.view.Snap == nil || m.view.Snap.PerfSchema == nil:
+	case !m.live:
+		v = unjudged(labelPerfSchema, m)
+	case m.view.Snap.PerfSchema == nil:
 		v = unknown(labelPerfSchema, m)
 	case !*m.view.Snap.PerfSchema:
 		v = red(textG7a, m.srv.Name)

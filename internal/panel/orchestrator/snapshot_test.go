@@ -3,8 +3,10 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -418,12 +420,15 @@ func TestOfflineMasterLogWording(t *testing.T) {
 		defer e.r.mu.Unlock()
 		return e.r.live[id] == nil
 	})
-	if err := e.r.Retry(id, JobAck{Confirmed: true}); err != nil {
-		t.Fatal(err)
+	// A retry while the master is offline: its pin is not read from a live
+	// report, so the gate refuses it (T23b, R-197) and nothing runs.
+	var gerr *GateError
+	if err := e.r.Retry(id, JobAck{Confirmed: true}); !errors.As(err, &gerr) ||
+		!slices.Equal(GateResult{Rows: gerr.Rows}.RedKeys(), []string{keyMasterPin}) {
+		t.Fatalf("retry while the master is offline = %v, want the gate's red pin row", err)
 	}
-	if j, _ := e.waitJob(id, store.JobFailed); !strings.Contains(j.Error, "master db-master tidak terhubung") ||
-		strings.Contains(j.Error, "percobaan sebelumnya") {
-		t.Fatalf("retry while the master is offline: job error %q, want the offline master named", j.Error)
+	if j, _, err := e.st.GetJob(id); err != nil || j.Status != store.JobFailed || m.count("mysql.createDumpUser") != 0 {
+		t.Fatalf("refused retry: job %+v, %v, createDumpUser %d", j, err, m.count("mysql.createDumpUser"))
 	}
 
 	m.attach()

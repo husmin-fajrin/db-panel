@@ -192,6 +192,11 @@ func (r *Runner) StartCreateReplica(ctx context.Context, p CreateReplicaParams) 
 	if p.RebuildOldMaster && res.NeedsBackupAck() && !p.BackupAck {
 		return "", ErrBackupAck
 	}
+	// A rebuild is of a quarantined old master only: refused before any
+	// row is touched (R-199).
+	if p.RebuildOldMaster && !quarantined {
+		return "", errors.New("server tujuan bukan master lama yang dikarantina")
+	}
 	// A target whose earlier attempt failed is free for a new one. So is
 	// any row of a quarantined old master that passed refuseBusy (no job
 	// queued, running or waiting): one left in another state by a panel
@@ -211,8 +216,6 @@ func (r *Runner) StartCreateReplica(ctx context.Context, p CreateReplicaParams) 
 	}
 	switch {
 	case quarantined:
-	case p.RebuildOldMaster:
-		return "", errors.New("server tujuan bukan master lama yang dikarantina")
 	case target.Role != store.RoleUnassigned:
 		return "", fmt.Errorf("server tujuan sudah berperan sebagai %s", target.Role)
 	}

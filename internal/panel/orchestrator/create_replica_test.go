@@ -1103,3 +1103,38 @@ func TestWipeWaitKeepsFullList(t *testing.T) {
 	}
 	wantCmds(t, "replica", r.cmds(mark), nil)
 }
+
+// TestRebuildOldMasterRoleCheckedBeforeRemove (R-199): a rebuild of a
+// server that is not a quarantined old master is refused before its
+// earlier replica row is touched.
+func TestRebuildOldMasterRoleCheckedBeforeRemove(t *testing.T) {
+	g := rebuildRig(t)
+	e := g.e
+	// db-master is a failed replica of the new master, not quarantined.
+	if err := e.st.SetServerRole(g.m.id, store.RoleUnassigned); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.AddReplica(g.topo.ID, g.m.id, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SetReplicaState(g.m.id, store.ReplicaFailed, "salin gagal"); err != nil {
+		t.Fatal(err)
+	}
+	greenGate(t, e, g.m.id)
+	before, err := e.st.GetReplicaByServer(g.m.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.r.StartCreateReplica(context.Background(), CreateReplicaParams{MasterServerID: g.c.id,
+		TargetServerID: g.m.id, RebuildOldMaster: true, ConfirmWipe: true, AcceptConnections: true})
+	if err == nil || err.Error() != "server tujuan bukan master lama yang dikarantina" {
+		t.Fatalf("StartCreateReplica = %v, want the role refusal", err)
+	}
+	after, err := e.st.GetReplicaByServer(g.m.id)
+	if err != nil || after.ID != before.ID || after.State != store.ReplicaFailed {
+		t.Fatalf("replica row after the refusal = %+v, %v; want %+v kept", after, err, before)
+	}
+	if srv, err := e.st.GetServer(g.m.id); err != nil || srv.Role != store.RoleReplica {
+		t.Fatalf("server after the refusal = %+v, %v; want its role kept", srv, err)
+	}
+}

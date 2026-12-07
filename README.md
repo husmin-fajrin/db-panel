@@ -1828,8 +1828,9 @@ Tiap baris punya satu dari tiga tanda:
 
 - **Terpenuhi** (hijau): tidak ada masalah.
 - **Perlu perhatian** (kuning): ada yang perlu Anda lihat, tetapi tindakan
-  boleh jalan. Baris yang belum diketahui (agent belum melapor, atau tidak
-  tersambung) juga kuning, kecuali **Versi agent** dan **Pin master**.
+  boleh jalan. Baris yang belum diketahui (agent belum melapor, tidak
+  tersambung, atau laporan terakhirnya sudah lama) juga kuning, kecuali
+  **Versi agent** dan **Pin master**.
 - **Belum terpenuhi** (merah): tindakan terencana ditolak.
 
 Selama ada baris "Belum terpenuhi", tombol tindakannya mati (pada **Lepas
@@ -1858,7 +1859,7 @@ Baris yang diperiksa:
 | Baris | Merah bila | Dipakai untuk |
 |---|---|---|
 | Versi agent | agent di salah satu server yang terlibat berbeda versi dari panel, atau versinya belum diketahui | semua tindakan di atas |
-| Pin master | agent master tidak melaporkan pin peran `master` (juga bila belum ada laporan) | promote, Buat replika, Resync ulang, Tambah database |
+| Pin master | agent master tidak melaporkan pin peran `master` (juga bila belum ada laporan, atau laporan terakhirnya bukan laporan baru dari agent yang tersambung) | promote, Buat replika, Resync ulang, Tambah database |
 | Jam (clock) | jam server berbeda lebih dari 30 detik dari jam host panel | promote |
 | Pemeriksaan sertifikat TLS | master belum punya sertifikat MySQL dari panel; pada promote juga bila ada replika yang belum memeriksa sertifikat master | promote, Bangun ulang |
 | Ruang disk | disk server mencapai ambang kritis di Pengaturan atau 95%, mana yang lebih rendah | Buat replika, Bangun ulang, Resync ulang, Tambah database |
@@ -3823,7 +3824,12 @@ Baris yang belum diketahui berwarna kuning: "<baris> belum diketahui: agent
 itu berjalan dan tersambung ke panel, lalu muat ulang halaman ini."), atau
 "<baris> belum diketahui: agent <server> belum melaporkannya." (tunggu
 laporan berikutnya, lalu muat ulang; untuk baris **Akun panel**, lihat
-sub-bagiannya).
+sub-bagiannya). Baris **Jam (clock)**, **Ruang disk** dan
+**performance_schema** hanya dinilai dari laporan baru agent yang
+tersambung; bila laporan terakhirnya sudah lama, tertulis (kuning):
+"<baris> di <server> belum diketahui: laporan terakhir server ini sudah lama
+(<umur>)." Tunggu laporan berikutnya, lalu muat ulang; bila baris itu tetap
+kuning, klik **Periksa sekarang** di halaman server itu, lalu muat ulang.
 
 #### Versi agent
 
@@ -3841,6 +3847,13 @@ dilaporkan: <pin>)."
 Perbaikan: "Jalankan Siapkan master di halaman server itu. Bila baru saja
 dijalankan, klik Periksa sekarang di halaman server, lalu muat ulang halaman
 ini."
+
+Atau tertulis (merah, tanpa perbaikan): "Pin master belum terbaca dari
+laporan baru (laporan terakhir <umur>). Muat ulang halaman ini sebentar
+lagi." Panel membaca pin hanya dari laporan baru agent master yang
+tersambung, juga sesudah panel di-restart. Bila baris ini tetap merah,
+pastikan agent master tersambung, klik **Periksa sekarang** di halaman
+server master, lalu muat ulang halaman ini.
 
 #### Jam (clock)
 

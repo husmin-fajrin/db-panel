@@ -905,3 +905,140 @@ func TestGateUnknownFix(t *testing.T) {
 	wantRow(t, g.row(GateResync, "perf_schema"), GateYellow,
 		"performance_schema belum diketahui: agent db-master sedang tidak tersambung.", wantG10af)
 }
+
+// badView is a report taken at, by the panel's clock, whose clock, disk
+// and performance_schema are all red when judged: the agent's clock five
+// minutes ahead, the disk full and performance_schema off.
+func (g *gateRig) badView(pin string, at time.Time) monitor.View {
+	off := false
+	return monitor.View{Status: monitor.Status{Code: monitor.StatusHealthy}, ReceivedAt: at,
+		Snap: &proto.HealthSnapshot{MySQLOK: true, RolePin: pin, ClockUnixMS: at.Add(5 * time.Minute).UnixMilli(),
+			PerfSchema: &off, DiskTotal: 100, DiskFree: 0,
+			Backup: &proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 3600, NewestSize: 1024}}}
+}
+
+// TestGateRowsStaleReport (R-197, K43): the clock, disk and
+// performance_schema rows judge the master only from a live report. An
+// agent away is G10a, no report G10b, a report that is not live the
+// yellow P33 with its age; a live report is judged.
+func TestGateRowsStaleReport(t *testing.T) {
+	rows := []struct {
+		action GateAction
+		key    string
+		red    string
+		fix    string
+	}{
+		{GatePromotePlanned, keyClock, "Jam server db-master berbeda 5 menit dari jam host panel (batas 30 detik).", wantG3f},
+		{GateCreateReplica, keyDisk, "Disk db-master terpakai 100% (ambang kritis 95%).", wantG5f},
+		{GateCreateReplica, keyPerfSchema, "performance_schema mati di master db-master.", wantG7f},
+	}
+	labels := map[string]string{keyClock: "Jam (clock)", keyDisk: "Ruang disk", keyPerfSchema: "performance_schema"}
+	for _, row := range rows {
+		label := labels[row.key]
+		states := []struct {
+			name   string
+			set    func(g *gateRig)
+			status GateStatus
+			detail string
+			fix    string
+		}{
+			{"offline", func(g *gateRig) { g.h.set(g.m.id, g.badView("master", g.now())); g.m.detach() }, GateYellow,
+				label + " belum diketahui: agent db-master sedang tidak tersambung.", wantG10af},
+			{"no report", func(g *gateRig) {
+				g.h.set(g.m.id, monitor.View{Status: monitor.Status{Code: monitor.StatusHealthy}, ReceivedAt: g.now()})
+			}, GateYellow, label + " belum diketahui: agent db-master belum melaporkannya.", ""},
+			{"stale", func(g *gateRig) { g.h.set(g.m.id, g.badView("master", g.now().Add(-12*time.Minute))) }, GateYellow,
+				label + " di db-master belum diketahui: laporan terakhir server ini sudah lama (12 menit lalu).", ""},
+			{"live", func(g *gateRig) { g.h.set(g.m.id, g.badView("master", g.now())) }, GateRed, row.red, row.fix},
+		}
+		for _, s := range states {
+			t.Run(row.key+"/"+s.name, func(t *testing.T) {
+				g := newGateRig(t)
+				s.set(g)
+				wantRow(t, g.row(row.action, row.key), s.status, s.detail, s.fix)
+			})
+		}
+	}
+	// P33, word for word.
+	g := newGateRig(t)
+	g.h.set(g.m.id, g.badView("master", g.now().Add(-12*time.Minute)))
+	wantRow(t, g.row(GateCreateReplica, keyDisk), GateYellow,
+		"Ruang disk di db-master belum diketahui: laporan terakhir server ini sudah lama (12 menit lalu).", "")
+	// The report comes in again: judged at once.
+	g.h.set(g.m.id, g.badView("master", g.now()))
+	wantRow(t, g.row(GateCreateReplica, keyDisk), GateRed, "Disk db-master terpakai 100% (ambang kritis 95%).", wantG5f)
+}
+
+// TestGateMasterPinStaleIsRedT23b (R-197): a pin read from a report that
+// is not live does not pass a planned promote: the row is red T23b,
+// without a fix, until a live report shows the pin again.
+func TestGateMasterPinStaleIsRedT23b(t *testing.T) {
+	g := newGateRig(t)
+	stale := g.goodView("master")
+	stale.ReceivedAt = g.now().Add(-12 * time.Minute)
+	stale.Snap.ClockUnixMS = stale.ReceivedAt.UnixMilli()
+	g.h.set(g.m.id, stale)
+	want := "Pin master belum terbaca dari laporan baru (laporan terakhir 12 menit lalu). Muat ulang halaman ini sebentar lagi."
+	for _, action := range []GateAction{GatePromotePlanned, GateCreateReplica, GateResync, GateAddDatabases} {
+		wantRow(t, g.row(action, keyMasterPin), GateRed, want, "")
+	}
+	if _, err := g.e.r.refuseRedGate(g.input(GatePromotePlanned)); !errors.Is(err, ErrGateRed) {
+		t.Fatalf("planned promote on a stale pin = %v, want ErrGateRed", err)
+	}
+	// Away with the same report: still T23b.
+	g.m.detach()
+	wantRow(t, g.row(GatePromotePlanned, keyMasterPin), GateRed, want, "")
+	g.m.attach()
+	// A live report again: green.
+	g.h.set(g.m.id, g.goodView("master"))
+	wantGreen(t, g.row(GatePromotePlanned, keyMasterPin))
+	if _, err := g.e.r.refuseRedGate(g.input(GatePromotePlanned)); err != nil {
+		t.Fatalf("planned promote on a live pin = %v", err)
+	}
+}
+
+// TestGateRestoredViewNotLive (R-197): a report restored from the store
+// at the panel's start is never live, however young: its rows are yellow
+// and the pin red until the first report taken since.
+func TestGateRestoredViewNotLive(t *testing.T) {
+	g := newGateRig(t)
+	v := g.badView("master", g.now().Add(-30*time.Second))
+	v.Restored = true
+	g.h.set(g.m.id, v)
+	wantRow(t, g.row(GateCreateReplica, keyDisk), GateYellow, "Ruang disk belum diketahui: agent db-master belum melaporkannya.", "")
+	wantRow(t, g.row(GateCreateReplica, keyPerfSchema), GateYellow,
+		"performance_schema belum diketahui: agent db-master belum melaporkannya.", "")
+	wantRow(t, g.row(GatePromotePlanned, keyClock), GateYellow, "Jam (clock) belum diketahui: agent db-master belum melaporkannya.", "")
+	wantRow(t, g.row(GatePromotePlanned, keyMasterPin), GateRed,
+		"Pin master belum terbaca dari laporan baru (laporan terakhir 30 detik lalu). Muat ulang halaman ini sebentar lagi.", "")
+	// Restored and old: P33.
+	v = g.badView("master", g.now().Add(-3*time.Hour))
+	v.Restored = true
+	g.h.set(g.m.id, v)
+	wantRow(t, g.row(GateCreateReplica, keyDisk), GateYellow,
+		"Ruang disk di db-master belum diketahui: laporan terakhir server ini sudah lama (3 jam lalu).", "")
+	// The first report taken since: judged.
+	g.h.set(g.m.id, g.badView("master", g.now()))
+	wantRow(t, g.row(GateCreateReplica, keyDisk), GateRed, "Disk db-master terpakai 100% (ambang kritis 95%).", wantG5f)
+}
+
+// TestReportAgeWords pins reportAgeWords to the words of the promote
+// page's ages.
+func TestReportAgeWords(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		-time.Second:                          "0 detik lalu",
+		0:                                     "0 detik lalu",
+		12 * time.Second:                      "12 detik lalu",
+		59*time.Second + 999*time.Millisecond: "59 detik lalu",
+		time.Minute:                           "1 menit lalu",
+		12 * time.Minute:                      "12 menit lalu",
+		59*time.Minute + 59*time.Second:       "59 menit lalu",
+		2 * time.Hour:                         "2 jam lalu",
+		23*time.Hour + 59*time.Minute:         "23 jam lalu",
+		4 * 24 * time.Hour:                    "4 hari lalu",
+	} {
+		if got := ReportAgeWords(d); got != want {
+			t.Errorf("ReportAgeWords(%v) = %q, want %q", d, got, want)
+		}
+	}
+}

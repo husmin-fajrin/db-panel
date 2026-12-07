@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -639,4 +640,45 @@ func TestStartRefusesWhenGateCannotJudge(t *testing.T) {
 		}
 		e.waitJob(id, store.JobSucceeded)
 	})
+}
+
+// TestEmergencyPromoteNotRefusedByStaleRows (anti-goal, R-197): reports
+// that are not live turn rows yellow and the pin red (T23b), and an
+// emergency promote still starts.
+func TestEmergencyPromoteNotRefusedByStaleRows(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	old := time.Now().Add(-20 * time.Minute)
+	// The master's MySQL is down, its agent connected, its last report
+	// twenty minutes old. (A candidate's own report must be fresh for it to
+	// be chosen at all: that is the consideration data, not a row.)
+	g.h.set(g.m.id, monitor.View{Status: monitor.Status{Code: monitor.StatusDown}, ReceivedAt: old,
+		Snap: &proto.HealthSnapshot{MySQLOK: false, RolePin: "master", ClockUnixMS: old.UnixMilli(), DiskTotal: 100,
+			DiskFree: 0, Backup: &proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 3600, NewestSize: 1024}}})
+	g.h.mu.Lock()
+	delete(g.h.green, g.m.id) // the scripted report, as it is
+	g.h.mu.Unlock()
+	g.offline(g.d)
+	for _, fa := range []*fakeAgent{g.c, g.b} {
+		fa.reply("mysql.probeSource", proto.ProbeSourceResult{Reachable: false, Err: "connection refused", Host: "10.0.0.1", Port: 3306})
+	}
+	if mode := e.r.PromoteMode(g.m.id); mode != proto.PromoteEmergency {
+		t.Fatalf("mode = %q, want emergency", mode)
+	}
+	res, err := e.r.Gate(GateInput{Action: GatePromoteEmergency, MasterID: g.m.id, TargetID: g.c.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pin := gateRow(t, res, keyMasterPin); pin.Status != GateRed || !strings.HasPrefix(pin.Detail, "Pin master belum terbaca") {
+		t.Fatalf("pin row = %+v, want T23b", pin)
+	}
+	if clock := gateRow(t, res, keyClock); clock.Status != GateYellow || !strings.Contains(clock.Detail, "sudah lama (20 menit lalu)") {
+		t.Fatalf("clock row = %+v, want P33", clock)
+	}
+	id, err := e.r.StartPromote(context.Background(), PromoteParams{OldMasterDeadAck: true, MasterServerID: g.m.id,
+		CandidateServerID: g.c.id, Mode: proto.PromoteEmergency, AcceptUnreachable: []int64{g.d.id}})
+	if err != nil {
+		t.Fatalf("emergency promote on stale reports: %v", err)
+	}
+	e.waitJob(id, store.JobSucceeded)
 }

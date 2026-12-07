@@ -736,19 +736,10 @@ func backlogText(c orchestrator.Candidate) string {
 	return fmt.Sprintf("semua diterima, %d belum diterapkan; akan diterapkan sebelum promote", c.ApplyBacklog)
 }
 
-// agoWords is an age in words: "12 detik lalu", "3 menit lalu".
-func agoWords(d time.Duration) string {
-	sec := int64(max(d, 0) / time.Second)
-	switch {
-	case sec >= 86400:
-		return fmt.Sprintf("%d hari lalu", sec/86400)
-	case sec >= 3600:
-		return fmt.Sprintf("%d jam lalu", sec/3600)
-	case sec >= 60:
-		return fmt.Sprintf("%d menit lalu", sec/60)
-	}
-	return fmt.Sprintf("%d detik lalu", sec)
-}
+// agoWords is an age in words: "12 detik lalu", "3 menit lalu". It is
+// the gate's (orchestrator.ReportAgeWords), so the ages in P33 and T23b
+// read as the page's.
+func agoWords(d time.Duration) string { return orchestrator.ReportAgeWords(d) }
 
 // promoteEmergency reports whether a promotion of the master would run as
 // an emergency, as the orchestrator decides it (PromoteView.Mode): unless
