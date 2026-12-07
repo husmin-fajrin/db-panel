@@ -976,3 +976,6 @@ var SuperStoredFirst = superStoredFirst
 func (d *Driver) RestartReadOnlyNow(ctx context.Context, h Host, s proto.HealthSnapshot, persisted *FlagValues) bool {
 	return d.restartReadOnlyNow(ctx, h, s, persisted)
 }
+
+// AutoCnfMax is the size cap of the mysqld-auto.cnf read.
+const AutoCnfMax = autoCnfMax

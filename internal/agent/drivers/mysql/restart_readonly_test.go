@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -719,4 +720,76 @@ func TestPinnedQuarantinedIsolatesRole(t *testing.T) {
 			t.Errorf("%s: restartReadOnlyNow = %v, want %v", c.what, got, c.want)
 		}
 	}
+}
+
+// TestSuperStoredFirstHostileFile (fix round 1, I-1): mysqld-auto.cnf
+// lives in the data directory the mysql OS user owns, and the report
+// reads it as root: a FIFO in its place does not block the read, a
+// symlink is not followed, and a file over the size cap is not read; each
+// leaves the order unknown (the warning stays). A plain file still
+// gives the order.
+func TestSuperStoredFirstHostileFile(t *testing.T) {
+	good := []byte(`{"Version": 2, "mysql_dynamic_variables": {"read_only": {"Value": "OFF", "Metadata": {"Timestamp": 20}}, ` +
+		`"super_read_only": {"Value": "ON", "Metadata": {"Timestamp": 10}}}}`)
+	read := func(t *testing.T, dir string) bool {
+		t.Helper()
+		got := make(chan bool, 1)
+		go func() { got <- mysql.SuperStoredFirst(dir, offOn) }()
+		select {
+		case b := <-got:
+			return b
+		case <-time.After(5 * time.Second):
+			t.Fatalf("SuperStoredFirst still reading after 5 s")
+			return false
+		}
+	}
+	t.Run("plain file", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "mysqld-auto.cnf"), good, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if !read(t, dir) {
+			t.Errorf("plain file: SuperStoredFirst = false, want true")
+		}
+	})
+	t.Run("fifo", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "mysqld-auto.cnf")
+		if err := syscall.Mkfifo(path, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		// Unblock a reader stuck in open(2), so a failing run ends.
+		t.Cleanup(func() {
+			if f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+				f.Close()
+			}
+		})
+		if read(t, dir) {
+			t.Errorf("fifo: SuperStoredFirst = true, want false")
+		}
+	})
+	t.Run("symlink", func(t *testing.T) {
+		dir, other := t.TempDir(), t.TempDir()
+		target := filepath.Join(other, "real.cnf")
+		if err := os.WriteFile(target, good, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(dir, "mysqld-auto.cnf")); err != nil {
+			t.Fatal(err)
+		}
+		if read(t, dir) {
+			t.Errorf("symlink: SuperStoredFirst = true, want false (not followed)")
+		}
+	})
+	t.Run("over the cap", func(t *testing.T) {
+		dir := t.TempDir()
+		// Valid JSON: leading white space, then the good content.
+		big := append(bytes.Repeat([]byte(" "), mysql.AutoCnfMax), good...)
+		if err := os.WriteFile(filepath.Join(dir, "mysqld-auto.cnf"), big, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if read(t, dir) {
+			t.Errorf("file of %d bytes: SuperStoredFirst = true, want false", len(big))
+		}
+	})
 }

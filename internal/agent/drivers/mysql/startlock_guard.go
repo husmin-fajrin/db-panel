@@ -256,14 +256,23 @@ func persistedReadOnlyOn(ctx context.Context, db *sql.DB) (bool, error) {
 // FollowsOrLocked reports whether the MySQL behind db has a replication
 // channel configured (a row in SHOW REPLICA STATUS) or holds read_only and
 // super_read_only persisted ON: a server that may still follow another
-// master. set-role asks before it pins such a server master (R-187).
+// master. set-role asks before it pins such a server master (R-187). A
+// row answers true at once: nothing more is read (not the filters
+// replicaStatus reads from performance_schema), so no later failure,
+// a timeout or a dropped connection included, can turn a channel already
+// seen into "no question".
 func FollowsOrLocked(ctx context.Context, db *sql.DB) (bool, error) {
-	st, err := replicaStatus(ctx, db)
+	rows, err := db.QueryContext(ctx, "SHOW REPLICA STATUS")
 	if err != nil {
 		return false, err
 	}
-	if st != nil {
+	channel := rows.Next()
+	rows.Close()
+	if channel {
 		return true, nil
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
 	}
 	return persistedReadOnlyOn(ctx, db)
 }

@@ -2681,15 +2681,19 @@ func TestHostNameUnknownP40(t *testing.T) {
 // packet in place of the greeting (greetErr), or a greeting after
 // greetDelay; then pings are answered, and a query is answered with
 // queryErr after queryDelay, or never (queryErr 0). silent accepts
-// connections and never writes.
+// connections and never writes. statusRow answers SHOW REPLICA STATUS
+// with one row (a replication channel); with dropAfterStatus the next
+// query closes the connection instead.
 type fakeMySQL struct {
-	Socket     string
-	silent     bool
-	greetDelay time.Duration
-	greetErr   uint16
-	queryDelay time.Duration
-	queryErr   uint16
-	done       chan struct{}
+	Socket          string
+	silent          bool
+	statusRow       bool
+	dropAfterStatus bool
+	greetDelay      time.Duration
+	greetErr        uint16
+	queryDelay      time.Duration
+	queryErr        uint16
+	done            chan struct{}
 }
 
 func startFakeMySQL(t *testing.T, f fakeMySQL) *fakeMySQL {
@@ -2759,6 +2763,15 @@ func (f *fakeMySQL) serve(c net.Conn) {
 			fakeWrite(c, 1, fakeOK)
 		case 0x01: // COM_QUIT
 			return
+		case 0x03: // COM_QUERY
+			if f.statusRow && strings.HasPrefix(string(p[1:]), "SHOW REPLICA STATUS") {
+				fakeStatusRow(c)
+				continue
+			}
+			if f.dropAfterStatus {
+				return
+			}
+			fallthrough
 		default:
 			if f.queryErr == 0 {
 				<-f.done
@@ -2773,6 +2786,23 @@ func (f *fakeMySQL) serve(c net.Conn) {
 }
 
 var fakeOK = []byte{0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00}
+
+// fakeStatusRow writes a result set of one column, Replica_IO_Running,
+// and one row, "Yes" (protocol 4.1 with EOF packets).
+func fakeStatusRow(c net.Conn) {
+	lenenc := func(b []byte, v string) []byte { return append(append(b, byte(len(v))), v...) }
+	var col []byte
+	for _, v := range []string{"def", "", "", "", "Replica_IO_Running", ""} {
+		col = lenenc(col, v)
+	}
+	col = append(col, 0x0c, 0x21, 0x00, 0x10, 0x00, 0x00, 0x00, 0xfd, 0x00, 0x00, 0x00, 0x00, 0x00)
+	eof := []byte{0xfe, 0x00, 0x00, 0x02, 0x00}
+	fakeWrite(c, 1, []byte{1})
+	fakeWrite(c, 2, col)
+	fakeWrite(c, 3, eof)
+	fakeWrite(c, 4, lenenc(nil, "Yes"))
+	fakeWrite(c, 5, eof)
+}
 
 // fakeGreeting is a protocol 10 greeting: protocol 4.1, secure
 // connection and plugin auth with mysql_native_password.
@@ -2854,6 +2884,15 @@ func socketHost(socket string) mysql.Host {
 	return mysql.NewHost(mysql.Layout{Socket: socket}, nil, nil, probe.RealSystem(), slog.New(slog.DiscardHandler))
 }
 
+// hungUpperBound is the most a set-role cut by setRoleMySQLWait (5 s)
+// may take in these tests. Measured: about 5.0 s (a subtest of
+// TestSetRoleHungMySQLCutAtFiveSeconds runs about 6 s because it first
+// runs its own 1 s context check). The 4 s over the bound are slack for
+// a loaded machine under -race only; the lower bound (4.5 s) is what
+// shows that the MySQL really hung, and a bound that did not cut would
+// hold the command for 10 minutes (the DSN read timeout).
+const hungUpperBound = 9 * time.Second
+
 // setRoleToMasterTimed runs set-role master on an unassigned agent whose
 // MySQL is h, with input on stdin.
 func setRoleToMasterTimed(t *testing.T, h mysql.Host, input string) (code int, out, errOut, role string, took time.Duration) {
@@ -2907,7 +2946,8 @@ func TestSetRoleHungMySQLCutAtFiveSeconds(t *testing.T) {
 			if code != 0 || strings.Contains(out, askText) || role != "master" {
 				t.Errorf("code %d, stdout %q, stderr %q, role %q; want 0, no question, master", code, out, errOut, role)
 			}
-			if took < 4500*time.Millisecond || took > 7*time.Second {
+			t.Logf("set-role took %v", took)
+			if took < 4500*time.Millisecond || took > hungUpperBound {
 				t.Errorf("set-role took %v; want about 5 s", took)
 			}
 		})
@@ -2948,7 +2988,8 @@ func TestSetRoleFiveSecondEdges(t *testing.T) {
 			if code != 0 || strings.Contains(out, askText) || role != "master" {
 				t.Errorf("code %d, stdout %q, stderr %q, role %q; want 0, no question, master", code, out, errOut, role)
 			}
-			if took < 4500*time.Millisecond || took > 7*time.Second {
+			t.Logf("set-role took %v", took)
+			if took < 4500*time.Millisecond || took > hungUpperBound {
 				t.Errorf("set-role took %v; want about 5 s", took)
 			}
 		})
@@ -3011,5 +3052,30 @@ func TestSetRoleNoKeyFileBeforeQuestion(t *testing.T) {
 			t.Fatalf("answer %q: no question asked: code %d, stdout %q, stderr %q", answer, code, stdout.String(), stderr.String())
 		}
 		noKey("after the answer " + strings.TrimSpace(answer))
+	}
+}
+
+// TestSetRoleFiltersReadFailsAsks (fix round 1, M-2; brief: "galat
+// membaca replication_applier_filters → bertanya, tidak pernah diam"):
+// from unassigned to master, a MySQL that shows a replication channel in
+// SHOW REPLICA STATUS and then hangs, or drops the connection, on the
+// next query makes set-role ask with C5 at once: nothing is pinned
+// without an answer.
+func TestSetRoleFiltersReadFailsAsks(t *testing.T) {
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return noMysqldHost(t.TempDir()), nil })
+	for _, c := range []struct {
+		what string
+		f    fakeMySQL
+	}{
+		{"next query hangs", fakeMySQL{statusRow: true}},
+		{"next query drops the connection", fakeMySQL{statusRow: true, dropAfterStatus: true}},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			h := socketHost(startFakeMySQL(t, c.f).Socket)
+			code, out, errOut, role, took := setRoleToMasterTimed(t, h, "tidak\n")
+			if want := setRoleScreen(t, "unassigned", "master", textC5); code != 1 || out != want || role != "unassigned" {
+				t.Errorf("code %d, stdout %q, stderr %q, role %q, after %v; want 1, stdout %q, unassigned", code, out, errOut, role, took, want)
+			}
+		})
 	}
 }

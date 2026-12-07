@@ -140,6 +140,11 @@ func readPersistedFlags(ctx context.Context, db *sql.DB) (flagValues, error) {
 // (SET PERSIST) values, each with the time it was stored.
 const autoCnfFile = "mysqld-auto.cnf"
 
+// autoCnfMax is the most of autoCnfFile superStoredFirst reads (1 MiB).
+// A real file holds one entry of about 120 bytes per stored variable:
+// even every system variable of MySQL 8.0 stored is well under 200 KB.
+const autoCnfMax = 1 << 20
+
 // autoCnfVar is one stored value in autoCnfFile.
 type autoCnfVar struct {
 	Value    string
@@ -152,14 +157,19 @@ type autoCnfVar struct {
 // values in that order at start (measured on 8.0.46 by
 // TestNoFalseT20WhenSuperStoredFirst; the file itself lists them in
 // another order). It only reads. Anything it cannot show (another pair,
-// no file, a value other than the one persisted_variables returned, a
+// no file, a file that is not regular or over autoCnfMax, a value other than the one persisted_variables returned, a
 // time missing, both times equal) is false: the order is not known.
 func superStoredFirst(datadir string, p flagValues) bool {
 	if datadir == "" || p.ReadOnly != "OFF" || p.SuperReadOnly != "ON" {
 		return false
 	}
-	b, err := os.ReadFile(filepath.Join(datadir, autoCnfFile))
-	if err != nil {
+	// The data directory is the mysql OS user's, and the agent reads as
+	// root: readTail (SA-6) never follows a symlink, never opens a FIFO
+	// or device, and reads a regular file only, with no blocking open.
+	// Its last autoCnfMax+1 bytes tell a file over the cap, which is not
+	// read. A regular file needs no deadline: it never blocks.
+	b, err := readTail(filepath.Join(datadir, autoCnfFile), autoCnfMax+1)
+	if err != nil || len(b) > autoCnfMax {
 		return false
 	}
 	var f struct {
