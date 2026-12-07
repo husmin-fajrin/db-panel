@@ -580,6 +580,25 @@ func (e errHomeHidden) Error() string {
 	return fmt.Sprintf("direktori home akun layanan MySQL %s (%s) tidak terlihat oleh agent (ProtectHome); ~/.my.cnf di sana tidak bisa diperiksa", e.account, e.home)
 }
 
+// initScriptMySQLHome is the agent's own MYSQL_HOME (as MYSQL_HOME=value)
+// when the agent starts MySQL through an init script, else nil.
+// The init script runs in the agent's environment (service start keeps
+// it, spec 8, R-201) and some scripts start mysqld_safe without su - or
+// --defaults-file; mysqld_safe keeps an inherited MYSQL_HOME, so mysqld
+// reads $MYSQL_HOME/my.cnf and the start lock check must too. An empty
+// value counts as none (mysqld and mysqld_safe ignore it). systemd and the
+// mysqld_safe kind never pass it on, and with kind unknown the agent
+// cannot start MySQL: those stay clean.
+func initScriptMySQLHome(kind string) []string {
+	if kind != ServiceInitScript {
+		return nil
+	}
+	if v := os.Getenv("MYSQL_HOME"); v != "" {
+		return []string{"MYSQL_HOME=" + v}
+	}
+	return nil
+}
+
 // printDefaultsArgs are mysqld's arguments for --print-defaults. With any
 // other option among them mysqld starts instead of printing, so there are
 // never others.
@@ -704,16 +723,16 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 // as cred when it is not nil, and parses what it prints: at most
 // maxPrintDefaultsOutput bytes within printDefaultsTimeout. Both runs get
 // the clean environment (ExecEnvAs, probe.CleanEnv): a MYSQL_HOME of the
-// agent's would add $MYSQL_HOME/my.cnf, which mysqld at start never reads
-// (measured: the systemd unit sets its own environment, an init script
-// starts mysqld_safe through su -, and the mysqld_safe kind starts with
-// --defaults-file; spec 5.6, R-201).
+// agent's would add $MYSQL_HOME/my.cnf, which a systemd unit (its own
+// environment) and the mysqld_safe kind (--defaults-file) never read at
+// start (spec 5.6, R-201). The initscript kind keeps that one key
+// (initScriptMySQLHome).
 func printDefaults(ctx context.Context, h Host, cred *syscall.Credential, mysqld string, args []string, home string) (effectiveOpts, error) {
 	var o effectiveOpts
 	ctx, cancel := context.WithTimeout(ctx, printDefaultsTimeout)
 	defer cancel()
 	out := &boundedBuffer{max: maxPrintDefaultsOutput, stop: cancel}
-	env := []string{"HOME=" + home}
+	env := append([]string{"HOME=" + home}, initScriptMySQLHome(h.Layout().ServiceKind)...)
 	var err error
 	if cred == nil {
 		err = h.ExecEnv(ctx, env, nil, out, mysqld, args...)

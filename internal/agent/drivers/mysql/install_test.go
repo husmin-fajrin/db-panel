@@ -106,6 +106,10 @@ func (s *fakeSystem) OutputClean(ctx context.Context, name string, args ...strin
 	return s.Output(ctx, name, args...)
 }
 
+func (s *fakeSystem) OutputCleanEnv(ctx context.Context, _ []string, name string, args ...string) ([]byte, error) {
+	return s.Output(ctx, name, args...)
+}
+
 func (s *fakeSystem) Hostname() (string, error)             { return "fake", nil }
 func (s *fakeSystem) Statfs(string) (uint64, uint64, error) { return 1 << 40, 1 << 39, nil }
 func (s *fakeSystem) Arch() string                          { return "amd64" }

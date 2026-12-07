@@ -18,7 +18,8 @@ type fakeSystem struct {
 	bins    map[string]string // LookPath name -> path
 	outputs map[string]string // "name arg ..." -> stdout
 	ran     []string          // commands passed to Output or OutputClean
-	clean   []string          // commands passed to OutputClean
+	clean   []string          // commands passed to OutputClean or OutputCleanEnv
+	sets    [][]string        // OutputCleanEnv's set, per entry of clean
 }
 
 func (f *fakeSystem) ReadFile(path string) ([]byte, error) {
@@ -50,7 +51,21 @@ func (f *fakeSystem) Output(ctx context.Context, name string, args ...string) ([
 }
 
 func (f *fakeSystem) OutputClean(ctx context.Context, name string, args ...string) ([]byte, error) {
-	f.clean = append(f.clean, strings.Join(append([]string{name}, args...), " "))
+	return f.OutputCleanEnv(ctx, nil, name, args...)
+}
+
+// OutputCleanEnv answers outputs["name args... set..."] when set is not
+// empty and that key exists, else outputs["name args..."].
+func (f *fakeSystem) OutputCleanEnv(ctx context.Context, set []string, name string, args ...string) ([]byte, error) {
+	key := strings.Join(append([]string{name}, args...), " ")
+	f.clean = append(f.clean, key)
+	f.sets = append(f.sets, set)
+	if len(set) > 0 {
+		if out, ok := f.outputs[key+" "+strings.Join(set, " ")]; ok {
+			f.ran = append(f.ran, key)
+			return []byte(out), nil
+		}
+	}
 	return f.Output(ctx, name, args...)
 }
 

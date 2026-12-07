@@ -68,9 +68,10 @@ func FindMysqld(sys probe.System) (string, error) {
 	return "", ErrNoMysqld
 }
 
-// DiscoverLayout asks mysqld and the system where MySQL lives. It runs only
-// `mysqld --verbose --help`, `systemctl list-unit-files` and `pgrep -x
-// mysqld_safe`, and otherwise checks which files exist.
+// DiscoverLayout asks the system and mysqld where MySQL lives. It runs only
+// `systemctl list-unit-files` and `pgrep -x mysqld_safe` (the service
+// kind, found first), then `mysqld --verbose --help`, and otherwise checks
+// which files exist.
 func DiscoverLayout(ctx context.Context, sys probe.System) (Layout, error) {
 	mysqld, err := FindMysqld(sys)
 	if err != nil {
@@ -78,13 +79,17 @@ func DiscoverLayout(ctx context.Context, sys probe.System) (Layout, error) {
 	}
 	l := Layout{MysqldPath: mysqld}
 
+	// The service kind first: the option files depend on it.
+	l.ServiceKind, l.ServiceName = discoverService(ctx, sys)
+
 	// mysqld may exit non-zero (e.g. a warning about running as root) after
 	// printing the full help, so use whatever it wrote. It runs in the
-	// clean environment: with a MYSQL_HOME of the agent's, mysqld lists
-	// $MYSQL_HOME/my.cnf among the option files, and mysqld at start never
-	// gets the agent's MYSQL_HOME (the systemd unit's own environment, an
-	// init script's su -, mysqld_safe's --defaults-file; spec 5.6, R-201).
-	out, err := sys.OutputClean(ctx, mysqld, "--verbose", "--help")
+	// clean environment: with a MYSQL_HOME, mysqld lists $MYSQL_HOME/my.cnf
+	// among the option files, and a systemd unit or the mysqld_safe kind
+	// never gets the agent's at start (spec 5.6, R-201). An init script
+	// starts mysqld in the agent's environment, so that kind keeps the
+	// agent's MYSQL_HOME (initScriptMySQLHome), as the start lock check does.
+	out, err := sys.OutputCleanEnv(ctx, initScriptMySQLHome(l.ServiceKind), mysqld, "--verbose", "--help")
 	if len(out) == 0 {
 		if err == nil {
 			err = errors.New("no output")
@@ -111,8 +116,6 @@ func DiscoverLayout(ctx context.Context, sys probe.System) (Layout, error) {
 	if b, err := sys.ReadFile(l.ConfigFile); err == nil {
 		l.IncludeDir = lastIncludeDir(b)
 	}
-
-	l.ServiceKind, l.ServiceName = discoverService(ctx, sys)
 	return l, nil
 }
 

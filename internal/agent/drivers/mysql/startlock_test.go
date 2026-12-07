@@ -1014,11 +1014,16 @@ func (h mysqlHomeHost) ExecEnvAs(ctx context.Context, cred *syscall.Credential, 
 	return h.Host.ExecEnvAs(ctx, cred, append(slices.Clone(env), "MYSQL_HOME="+h.home), stdin, stdout, name, args...)
 }
 
-// TestStartLockMySQLHomeClean pins spec 5.6 (R-201) as measured: mysqld
-// at start never gets the agent's MYSQL_HOME (the systemd unit, an init
-// script's su -, mysqld_safe's --defaults-file), so neither
-// --print-defaults run of the start lock check, nor the layout's
-// --verbose --help, reads $MYSQL_HOME/my.cnf of the agent's environment.
+// TestStartLockMySQLHomeClean pins rulings R79 and R86 (spec 5.6, R-201)
+// on the real mysqld, without a server: the agent's MYSQL_HOME names a
+// my.cnf that brings the managed config (with the agent's init_file line)
+// and then another init_file. An init script starts mysqld_safe in the
+// agent's environment and mysqld_safe keeps an inherited MYSQL_HOME, so
+// for the initscript kind both --print-defaults runs read that file and
+// the check says not locked, as that start would be. systemd (its own
+// environment), the mysqld_safe kind (--defaults-file) and unknown (the
+// agent cannot start MySQL) read it in neither run. The layout's
+// --verbose --help follows the kind DiscoverLayout finds on this host.
 func TestStartLockMySQLHomeClean(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("runs mysqld as the service account")
@@ -1027,9 +1032,24 @@ func TestStartLockMySQLHomeClean(t *testing.T) {
 	if _, err := os.Stat(mysqld); err != nil {
 		t.Skip("no " + mysqld)
 	}
+	t.Cleanup(mysql.SetMACConfinement(func(mysql.Layout) string { return "" }))
+	base := openDir(t)
+	cnf := filepath.Join(base, "managed.cnf")
+	l := mysql.Layout{MysqldPath: mysqld, ConfigFile: cnf, DataDir: filepath.Join(base, "data"),
+		ConfigFiles: []string{"/etc/my.cnf", "/etc/mysql/my.cnf", "~/.my.cnf"}}
+	lock, err := mysql.StartLockPath(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cnf, []byte("[mysqld]\nuser=mysql\n# BEGIN dbpanel\n[mysqld]\ninit_file="+lock+"\n# END dbpanel\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, []byte(mysql.StartLockContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	dir := openDir(t)
 	marker := "/var/tmp/dbpanel-mysql-home-marker.sql"
-	if err := os.WriteFile(filepath.Join(dir, "my.cnf"), []byte("[mysqld]\ninit_file="+marker+"\nread_only=ON\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "my.cnf"), []byte("!include "+cnf+"\n[mysqld]\ninit_file="+marker+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	home := openDir(t)
@@ -1043,46 +1063,55 @@ func TestStartLockMySQLHomeClean(t *testing.T) {
 		return &c, nil
 	}))
 	t.Setenv("MYSQL_HOME", dir)
+	t.Setenv("MYSQL_PWD", "rahasia")
 	ctx := context.Background()
-	l := mysql.Layout{MysqldPath: mysqld, ConfigFiles: []string{"/etc/my.cnf", "/etc/mysql/my.cnf", "~/.my.cnf"}}
-	plain := mysql.NewHost(l, nil, nil, probe.RealSystem(), nil)
-	has := func(runs [][]string) []bool {
-		var seen []bool
+	seen := func(runs [][]string) []bool {
+		var out []bool
 		for _, r := range runs {
-			seen = append(seen, slices.ContainsFunc(r, func(a string) bool { return strings.Contains(a, marker) }))
+			out = append(out, slices.ContainsFunc(r, func(a string) bool { return strings.Contains(a, marker) }))
 		}
-		return seen
+		return out
+	}
+	for _, c := range []struct {
+		kind string
+		want []bool
+	}{
+		{mysql.ServiceInitScript, []bool{true, true}},
+		{mysql.ServiceSystemd, []bool{false, false}},
+		{mysql.ServiceMysqldSafe, []bool{false, false}},
+		{mysql.ServiceUnknown, []bool{false, false}},
+	} {
+		lk := l
+		lk.ServiceKind = c.kind
+		h := mysql.NewHost(lk, nil, nil, probe.RealSystem(), nil)
+		runs, err := mysql.EffectiveInitFiles(ctx, h)
+		if err != nil {
+			t.Fatalf("%s: %v", c.kind, err)
+		}
+		if got := seen(runs); !slices.Equal(got, c.want) {
+			t.Errorf("%s: runs reading the agent's $MYSQL_HOME/my.cnf: %v, want %v; init_file args %q", c.kind, got, c.want, runs)
+		}
+		if c.kind == mysql.ServiceInitScript {
+			st := mysql.StartLockStatus(ctx, h)
+			if st.Locked || !strings.Contains(st.Reason, "init_file lain dibaca sesudah baris agent: "+marker) {
+				t.Errorf("initscript: %+v; want not locked, the agent's line overridden by %s", st, marker)
+			}
+		}
 	}
 
-	runs, err := mysql.EffectiveInitFiles(ctx, plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := has(runs); !slices.Equal(got, []bool{false, false}) {
-		t.Errorf("runs reading the agent's $MYSQL_HOME/my.cnf: %v (root's, the account's); init_file args %q", got, runs)
-	}
-	// The control: handed to mysqld on purpose, the same file is read by
-	// both runs, so the check above can fail.
-	runs, err = mysql.EffectiveInitFiles(ctx, mysqlHomeHost{plain, dir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := has(runs); !slices.Equal(got, []bool{true, true}) {
-		t.Errorf("control: runs reading MYSQL_HOME set on purpose: %v; init_file args %q", got, runs)
-	}
-
-	// The layout: mysqld --verbose --help lists $MYSQL_HOME/my.cnf when
-	// it gets MYSQL_HOME (the control), and DiscoverLayout does not.
-	cnf := filepath.Join(dir, "my.cnf")
+	// The layout: mysqld --verbose --help lists $MYSQL_HOME/my.cnf when it
+	// gets MYSQL_HOME (the control); DiscoverLayout passes it only for the
+	// initscript kind.
+	mh := filepath.Join(dir, "my.cnf")
 	help, _ := exec.Command(mysqld, "--verbose", "--help").Output()
-	if !strings.Contains(string(help), cnf) {
-		t.Fatalf("control: mysqld --verbose --help with MYSQL_HOME does not list %s", cnf)
+	if !strings.Contains(string(help), mh) {
+		t.Fatalf("control: mysqld --verbose --help with MYSQL_HOME does not list %s", mh)
 	}
 	found, err := mysql.DiscoverLayout(ctx, probe.RealSystem())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(found.ConfigFiles, cnf) || found.ConfigFile == cnf {
-		t.Errorf("layout config files %q (config file %s) include the agent's $MYSQL_HOME/my.cnf", found.ConfigFiles, found.ConfigFile)
+	if want := found.ServiceKind == mysql.ServiceInitScript; slices.Contains(found.ConfigFiles, mh) != want {
+		t.Errorf("kind %s: layout config files %q; want $MYSQL_HOME/my.cnf listed: %v", found.ServiceKind, found.ConfigFiles, want)
 	}
 }

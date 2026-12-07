@@ -20,6 +20,9 @@ type System interface {
 	// variables (--verbose --help, --validate-config). Installers and the
 	// service's start keep Output (spec 5.6, R-201).
 	OutputClean(ctx context.Context, name string, args ...string) ([]byte, error)
+	// OutputCleanEnv is OutputClean with set (KEY=VALUE) over the clean
+	// environment: CleanEnv(os.Environ(), set...).
+	OutputCleanEnv(ctx context.Context, set []string, name string, args ...string) ([]byte, error)
 	Hostname() (string, error)
 	Statfs(path string) (totalBytes, freeBytes uint64, err error)
 	Arch() string
@@ -43,9 +46,13 @@ func (realSystem) Output(ctx context.Context, name string, args ...string) ([]by
 	return exec.CommandContext(ctx, name, args...).Output()
 }
 
-func (realSystem) OutputClean(ctx context.Context, name string, args ...string) ([]byte, error) {
+func (s realSystem) OutputClean(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return s.OutputCleanEnv(ctx, nil, name, args...)
+}
+
+func (realSystem) OutputCleanEnv(ctx context.Context, set []string, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = CleanEnv(os.Environ())
+	cmd.Env = CleanEnv(os.Environ(), set...)
 	return cmd.Output()
 }
 

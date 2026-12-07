@@ -51,6 +51,10 @@ func (f *fakeSystem) OutputClean(ctx context.Context, name string, args ...strin
 	return f.output(name, args...)
 }
 
+func (f *fakeSystem) OutputCleanEnv(ctx context.Context, set []string, name string, args ...string) ([]byte, error) {
+	return f.OutputClean(ctx, name, args...)
+}
+
 func (f *fakeSystem) output(name string, args ...string) ([]byte, error) {
 	key := strings.Join(append([]string{name}, args...), " ")
 	out, ok := f.outputs[key]
