@@ -138,6 +138,37 @@ func keptOwnText(key, readAt, own string) string {
 		"yang masih menunggu jawaban, ikuti petunjuk pada pekerjaan itu dulu. " + textOwnAdmin
 }
 
+// candidateSetUnknown reports whether the candidate's gtid_executed, as
+// read, says nothing of its transactions (Task 20a M5): empty, or holding
+// no GTID (or not a GTID set at all). A replica of this master holds this
+// master's transactions, so such a read is not "nothing of its own": a
+// comparison against it would find nothing own whatever the candidate
+// took (GTIDs off, a set reset), and the lock is kept as for one that
+// holds own transactions.
+func candidateSetUnknown(set string) bool {
+	n, err := gtidCount(set)
+	return err != nil || n == 0
+}
+
+// candidateSetUnknownText (P91, not in the spec) is the guard's reason
+// (what "dipertahankan", with the pending job's sentence) and
+// mysql.unlockPromote's refusal (what "tidak dibuka") for a candidate key,
+// read at readAt, whose set says nothing (candidateSetUnknown). It names
+// the exit that works there, the root command, as textOwnAdmin does: the
+// unlock is refused the same way, and the guard keeps the lock while the
+// set reads so.
+func candidateSetUnknownText(key, readAt, what string) string {
+	s := fmt.Sprintf("gtid_executed kandidat %s (dibaca di %s) kosong atau tidak memuat GTID, jadi tidak bisa dipastikan bahwa "+
+		"kandidat itu tidak memuat transaksi yang tidak ada di master ini; kunci master ini %s. ", key, readAt, what)
+	if what == "dipertahankan" {
+		s += "Bila halaman Pekerjaan menampilkan promote ke kandidat itu yang masih menunggu jawaban, ikuti petunjuk pada " +
+			"pekerjaan itu dulu. "
+	}
+	return s + "Hubungi administrator MySQL. Administrator membuka master ini dengan menjalankan sudo dbpanel agent " +
+		"unlock-master di server master ini, hanya sesudah memastikan kandidat itu tidak memuat transaksi yang tidak ada di " +
+		"master ini dan kandidat itu bukan master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri"
+}
+
 // forgetCommands is "sudo dbpanel agent forget-replica <host>" for each of
 // hosts (host:port; at most n named), joined for a text.
 func forgetCommands(hosts []string, n int) string {

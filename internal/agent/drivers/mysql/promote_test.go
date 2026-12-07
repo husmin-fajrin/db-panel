@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -466,6 +467,13 @@ func (e *jobEvents) logged(part string) bool {
 	return false
 }
 
+// loggedLine reports whether line is one of the job's log lines, whole.
+func (e *jobEvents) loggedLine(line string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Contains(e.logs, line)
+}
+
 func subset(db *sql.DB, a, b string) (bool, error) {
 	var ok bool
 	err := db.QueryRow("SELECT GTID_SUBSET(?, ?)", a, b).Scan(&ok)
@@ -890,5 +898,63 @@ func TestOpenRefuseExplicit(t *testing.T) {
 	}
 	if n := count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration"); n != 1 {
 		t.Errorf("%d replication channels after the refusal, want 1", n)
+	}
+}
+
+// TestNoChannelCheckedBeforeLockedVerdict (Task 20a M-A): a pinned
+// replica with no replication channel is refused as such before step 1
+// reads the old master or compares transactions (lockedVerdict), on both
+// flags ON and on read_only ON with super_read_only OFF: it gets no text
+// about the old master and is never opened as the master in fact. A server
+// holding the marker of an earlier run of this promotion (whose channel
+// that run removed after opening writes) still gets the verdict, so that
+// the promotion can be finished.
+func TestNoChannelCheckedBeforeLockedVerdict(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.rdb, "STOP REPLICA", "RESET REPLICA ALL")
+	var mu sync.Mutex
+	calls := 0
+	t.Cleanup(mysql.SetLockedVerdict(func(*mysql.Driver, *jobs.Job, *sql.DB, proto.PromoteParams, bool) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		return false, nil
+	}))
+	verdicts := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	}
+	const want = "replikasi tidak dikonfigurasi di server ini; tidak ada yang bisa dipromosikan"
+	for _, tc := range []struct {
+		name, flags string
+		marker      bool
+		verdicts    int
+	}{
+		{"on_on", "SET GLOBAL super_read_only = ON", false, 0},
+		{"read_only_only", "SET GLOBAL super_read_only = OFF", false, 0},
+		{"earlier run's marker", "SET GLOBAL super_read_only = ON", true, 1},
+	} {
+		execAll(t, r.rdb, tc.flags)
+		if tc.marker {
+			if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source,
+				At: time.Now().UTC().Truncate(time.Second)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := verdicts()
+		for _, mode := range []string{proto.PromotePlanned, proto.PromoteEmergency} {
+			// With the marker the stand-in verdict answers neither open
+			// nor refuse: the verified path then finds no channel.
+			if d := r.run(r.params(mode)); d.OK || d.Error != want {
+				t.Errorf("%s, %s: promote = ok %v, %q; want %q", tc.name, mode, d.OK, d.Error, want)
+			}
+		}
+		if got := verdicts() - before; got != 2*tc.verdicts {
+			t.Errorf("%s: lockedVerdict asked %d times, want %d", tc.name, got, 2*tc.verdicts)
+		}
+		if got := pinFile(t, r.dir, mysql.RoleFile); got != "replica" {
+			t.Errorf("%s: role pin = %q, want replica", tc.name, got)
+		}
 	}
 }

@@ -65,6 +65,8 @@ const (
 	maxLockReads = 64
 )
 
+const maxAddrsPerName = 8 // addresses kept per replica name at lock time (Task 20 M4)
+
 // Emitter sends an event to the panel (the agent's connection).
 type Emitter interface {
 	Emit(ev proto.Event) error
@@ -432,8 +434,10 @@ func readReachableAt(ctx context.Context, creds []proto.PeerCred) (list []string
 
 // lockAddrs resolves every host of creds once, at most maxPeerReads at a
 // time, each within peerTimeout: an IP address is itself, a name its
-// addresses (lookupIP) without repeats. A name that does not resolve has
-// none.
+// addresses (lookupIP) without repeats, the first maxAddrsPerName in the
+// resolver's order (so that a name with many addresses cannot use up the
+// lock's read budget, nor be offered the credential at each). A name that
+// does not resolve has none.
 func lockAddrs(ctx context.Context, creds []proto.PeerCred) map[string][]string {
 	addrs := map[string][]string{}
 	var names []string
@@ -458,6 +462,9 @@ func lockAddrs(ctx context.Context, creds []proto.PeerCred) map[string][]string 
 			ips, _ := lookupIP(lctx, h)
 			cancel()
 			for _, ip := range ips {
+				if len(resolved[i]) == maxAddrsPerName {
+					break
+				}
 				if ip != nil && !slices.Contains(resolved[i], ip.String()) {
 					resolved[i] = append(resolved[i], ip.String())
 				}
@@ -655,6 +662,11 @@ func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred) er
 		return err
 	}
 	defer db.Close()
+	// A candidate whose set says nothing of its transactions may hold
+	// writes of its own: unknown, never "nothing own" (P91).
+	if candidateSetUnknown(cst.GTIDExecuted) {
+		return &commands.ParamError{Msg: candidateSetUnknownText(key, peerKey(at), "tidak dibuka")}
+	}
 	// A candidate not writable for applications that holds transactions
 	// this server lacks took writes of its own: this master stays locked,
 	// and the way out is the administrator's (unlockOwnText).
@@ -680,7 +692,7 @@ func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred) er
 	case writable != "":
 		d.warn("unlock refused: another replica is a writable master with this server's transactions; quarantining",
 			"candidate", key, "new_source", writable)
-		if _, err := d.selfQuarantine(ctx, writable, ""); err != nil {
+		if _, err := d.selfQuarantine(ctx, writable, l.ReadableAt[writable]); err != nil {
 			return fmt.Errorf("replika %s sudah menjadi master yang bisa ditulis dengan transaksi server ini; karantina gagal: %w", writable, err)
 		}
 		return &commands.ParamError{Msg: fmt.Sprintf("replika %s sudah menjadi master yang bisa ditulis dengan transaksi server ini; "+
@@ -917,7 +929,13 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		// Whatever its flags read, a candidate holding transactions this
 		// server lacks took writes of its own: this master is never opened
 		// beside it. A comparison that fails keeps the lock too (the
-		// round's error; the next round reads again).
+		// round's error; the next round reads again). A set that says
+		// nothing of its transactions is unknown and keeps it as well.
+		if candidateSetUnknown(st.GTIDExecuted) {
+			g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck)
+			d.keepLock(now, key, candidateSetUnknownText(key, peerKey(dialAt(*g.cred, addr)), "dipertahankan"))
+			return nil
+		}
 		own, err := peerOwnWrites(ctx, db, st.GTIDExecuted)
 		if err != nil {
 			return err
@@ -967,7 +985,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		case writable != "":
 			d.warnLimited("promote lock expired but another replica is a writable master with this server's transactions; quarantining",
 				"candidate", key, "new_source", writable)
-			_, err := d.selfQuarantine(ctx, writable, "")
+			_, err := d.selfQuarantine(ctx, writable, l.ReadableAt[writable])
 			return err
 		case len(unreadable) > 0:
 			g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck)

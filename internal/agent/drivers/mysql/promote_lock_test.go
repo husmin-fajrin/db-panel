@@ -183,6 +183,16 @@ func newLockRig(t *testing.T, candidate string) *lockRig {
 	return r
 }
 
+// asReplica gives inst, a real candidate standing for a replica of the
+// rig's master, the master's transactions, as such a replica holds them:
+// the guard and mysql.unlockPromote take an empty candidate set for
+// unknown and keep the lock.
+func (r *lockRig) asReplica(inst *testmysql.Instance) {
+	r.t.Helper()
+	set := strings.ReplaceAll(gtidExecuted(r.t, r.db), "\n", "")
+	execAll(r.t, rootDB(r.t, inst), "SET GLOBAL gtid_purged = '"+set+"'")
+}
+
 // tick runs the guard at deadline+after.
 func (r *lockRig) tick(after time.Duration) {
 	r.t.Helper()
@@ -475,11 +485,12 @@ func TestGuardKeepsLockWhenUnreachable(t *testing.T) {
 	r.wantLocked("an hour later")
 
 	// Read-only once, then unreachable again: the grace starts over.
-	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true})
+	replica := mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"}
+	r.peer.set(replica)
 	r.tick(time.Hour + time.Minute)
 	r.peer.set(mysql.PeerState{Err: "unreachable"})
 	r.tick(time.Hour + 2*time.Minute)
-	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true})
+	r.peer.set(replica)
 	r.tick(time.Hour + 3*time.Minute)
 	r.wantLocked("read-only once after unreachable")
 	r.tick(time.Hour + 4*time.Minute)
@@ -556,7 +567,7 @@ func TestUnlockPromoteRefusedWhenCandidateWritable(t *testing.T) {
 		t.Errorf("unlock error = %+v", resp.Error)
 	}
 
-	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true})
+	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
 	if resp := unlock(guardCandidate); !resp.OK {
 		t.Fatalf("unlock with a read-only candidate = %+v", resp.Error)
 	}
@@ -989,6 +1000,7 @@ func TestLockKeptWhileListedReplicaDownThenOpens(t *testing.T) {
 	keyB := "127.0.0.1:" + strconv.Itoa(b.Port)
 	keyC := "127.0.0.1:" + strconv.Itoa(c.Port)
 	r := newLockRig(t, keyB)
+	r.asReplica(b)
 	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: keyB, Deadline: r.deadline, Readable: []string{keyC}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1046,7 +1058,7 @@ func TestKeptHostsReportedAtOnceAfterAnotherKeepReason(t *testing.T) {
 		t.Fatalf("first lockExpired = %+v, want kept without hosts", ev)
 	}
 
-	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true})
+	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
 	r.peer.setAt(a, mysql.PeerState{Err: "dial tcp 10.9.9.7:3306: i/o timeout"})
 	r.tick(time.Minute)
 	r.tick(time.Minute + lockGrace)
@@ -1087,6 +1099,7 @@ func TestPartialReplicaUnreadableAtLockDoesNotHoldLock(t *testing.T) {
 	keyB := "127.0.0.1:" + strconv.Itoa(b.Port)
 	cand := proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_repl", Password: replPassword}
 	r := newLockRig(t, keyB)
+	r.asReplica(b)
 	countingReadPeer(t)
 	list, _ := mysql.ReadableAtLock(context.Background(), cand, "127.0.0.1", b.Port, []string{"127.0.0.1"}, []int{c.Port})
 	if len(list) != 0 {
@@ -1409,6 +1422,7 @@ func TestPromoteLockReadsListedReplicaByAddress(t *testing.T) {
 	keyC := name + ":" + strconv.Itoa(c.Port)
 	cand := proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_repl", Password: replPassword}
 	r := newLockRig(t, keyB)
+	r.asReplica(b)
 	var mu sync.Mutex
 	var reads []proto.PeerCred
 	var errs []string // the errors of the reads of c
@@ -1504,7 +1518,7 @@ func TestUnlockUsesOwnContext(t *testing.T) {
 		if c.Host == "10.9.9.8" {
 			defer cancel()
 		}
-		return mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true}
+		return mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"}
 	}))
 	r.tick(0)
 	if err := r.d.GuardTick(ctx, r.deadline.Add(lockGrace)); err != nil {
@@ -1616,7 +1630,7 @@ func TestUnlockPromoteReadsListedReplicas(t *testing.T) {
 	unlock := func() proto.Response {
 		return r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate})
 	}
-	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true})
+	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
 	r.peer.setAt(a, mysql.PeerState{Err: "dial tcp 10.9.9.7:3306: i/o timeout"})
 	if resp := unlock(); resp.OK || !strings.Contains(resp.Error.Message, a) {
 		t.Fatalf("unlock with a listed replica unreadable = %+v", resp)
@@ -2102,5 +2116,111 @@ func TestFirstLockDoesNotReplaceLockMaster(t *testing.T) {
 	}
 	if sro, ro := readOnly(t, mdb); !sro || !ro {
 		t.Errorf("super_read_only=%v read_only=%v; want both ON (lock-master's)", sro, ro)
+	}
+}
+
+// emptySetAdminExit ends both texts about a candidate whose gtid_executed
+// reads empty or without a GTID: the exit that works, the root command.
+const emptySetAdminExit = "Hubungi administrator MySQL. Administrator membuka master ini dengan menjalankan sudo dbpanel agent " +
+	"unlock-master di server master ini, hanya sesudah memastikan kandidat itu tidak memuat transaksi yang tidak ada di master " +
+	"ini dan kandidat itu bukan master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri"
+
+// TestEmptyCandidateSetKeepsLock (Task 20a M5): a candidate read-only for
+// every account whose gtid_executed reads empty, or holds no GTID, is not
+// taken for one without transactions of its own: what it holds is
+// unknown, so the guard keeps the lock past the grace and mysql.unlockPromote
+// is refused, both with a text that names the root command, and nothing is
+// opened. With the master's own set, the master opens after the grace as
+// before.
+func TestEmptyCandidateSetKeepsLock(t *testing.T) {
+	r := newLockRig(t, guardCandidateKey)
+	after := time.Duration(0)
+	for i, set := range []string{"", " \n"} {
+		r.peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, GTIDExecuted: set})
+		head := "gtid_executed kandidat " + guardCandidateKey + " (dibaca di " + guardCandidateKey + ") kosong atau tidak memuat " +
+			"GTID, jadi tidak bisa dipastikan bahwa kandidat itu tidak memuat transaksi yang tidak ada di master ini; kunci master ini "
+		resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate})
+		wantRefused(t, fmt.Sprintf("unlock with set %q", set), resp)
+		if want := head + "tidak dibuka. " + emptySetAdminExit; resp.Error != nil && resp.Error.Message != want {
+			t.Errorf("unlock with set %q refused with\n%q\nwant\n%q", set, resp.Error.Message, want)
+		}
+		r.wantLocked(fmt.Sprintf("after the unlock with set %q", set))
+
+		r.tick(after)
+		r.tick(after + lockGrace)
+		r.tick(after + 2*lockGrace)
+		r.wantLocked(fmt.Sprintf("guard with set %q", set))
+		ev := r.ev.lockEvent(t, i)
+		want := head + "dipertahankan. Bila halaman Pekerjaan menampilkan promote ke kandidat itu yang masih menunggu jawaban, " +
+			"ikuti petunjuk pada pekerjaan itu dulu. " + emptySetAdminExit
+		if ev.Action != "kept" || ev.Reason != want {
+			t.Errorf("set %q: kept event = %+v\nwant reason %q", set, ev, want)
+		}
+		after += 2*lockGrace + time.Hour // the next keep is reported again
+	}
+
+	r.peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, GTIDExecuted: gtidExecuted(t, r.db)})
+	r.tick(after)
+	r.wantLocked("master's own set: the grace starts")
+	r.tick(after + lockGrace)
+	if sro, ro := readOnly(t, r.db); sro || ro {
+		t.Errorf("master's own set, after the grace: super_read_only=%v read_only=%v, want the master opened", sro, ro)
+	}
+}
+
+// TestSelfQuarantineUsesRecordedAddress (Task 20 review): a listed replica
+// found a writable master with this server's transactions quarantines this
+// server under its name, and the address the lock recorded for it
+// (ReadableAt) is pinned with it, from the guard and from
+// mysql.unlockPromote alike.
+func TestSelfQuarantineUsesRecordedAddress(t *testing.T) {
+	const name, at = "other.example:3306", "10.9.9.8"
+	for _, path := range []string{"guard", "unlock"} {
+		t.Run(path, func(t *testing.T) {
+			r := newLockRig(t, guardCandidateKey)
+			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline,
+				Readable: []string{name}, ReadableAt: map[string]string{name: at}}); err != nil {
+				t.Fatal(err)
+			}
+			r.peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
+			r.peer.setAt(at+":3306", mysql.PeerState{Reachable: true, GTIDExecuted: r.uuid + ":1-9"})
+			if path == "guard" {
+				r.tick(0)
+				r.tick(lockGrace)
+			} else {
+				resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate})
+				wantRefused(t, "unlock with a listed replica promoted", resp, name, "dikarantina")
+			}
+			if role, src, addr := pinFile(t, r.dir, mysql.RoleFile), pinFile(t, r.dir, mysql.SourceFile),
+				pinFile(t, r.dir, mysql.SourceAddrFile); role != "quarantined" || src != name || addr != at {
+				t.Errorf("pins = %q, %q, addr %q; want quarantined, %s at %s", role, src, addr, name, at)
+			}
+		})
+	}
+}
+
+// TestAddrsPerNameCapped (Task 20 M4): a replica name is read at no more
+// than maxAddrsPerName of its addresses at lock time, the first ones in
+// the resolver's order; an IP address is itself.
+func TestAddrsPerNameCapped(t *testing.T) {
+	var many []net.IP
+	for i := 1; i <= 20; i++ {
+		many = append(many, net.ParseIP(fmt.Sprintf("10.1.0.%d", i)))
+	}
+	t.Cleanup(mysql.SetResolver(func(context.Context, string) ([]net.IP, error) { return many, nil },
+		func(context.Context, string) ([]string, error) { return nil, nil }))
+	got := mysql.LockAddrs(context.Background(), []proto.PeerCred{{Host: "many.example", Port: 3306}, {Host: "10.2.0.1", Port: 3306}})
+	if mysql.MaxAddrsPerName != 8 {
+		t.Errorf("maxAddrsPerName = %d, want 8", mysql.MaxAddrsPerName)
+	}
+	var want []string
+	for _, ip := range many[:8] {
+		want = append(want, ip.String())
+	}
+	if !slices.Equal(got["many.example"], want) {
+		t.Errorf("addresses of many.example = %v, want %v", got["many.example"], want)
+	}
+	if !slices.Equal(got["10.2.0.1"], []string{"10.2.0.1"}) {
+		t.Errorf("addresses of 10.2.0.1 = %v", got["10.2.0.1"])
 	}
 }

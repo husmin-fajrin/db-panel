@@ -249,7 +249,9 @@ func TestGuardOpensAfterAppsLockedCandidateIsLockedAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.d.ArmGuard(guardCandidate)
-		r.peer.set(locked)
+		cand := locked
+		cand.GTIDExecuted = r.uuid + ":1-3"
+		r.peer.set(cand)
 		st := appsLocked
 		st.GTIDExecuted = r.uuid + ":1-3"
 		r.peer.setAt(a, st)
@@ -320,7 +322,7 @@ func TestUnlockRefusalsSayWhenMasterOpensItself(t *testing.T) {
 		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{a}}); err != nil {
 			t.Fatal(err)
 		}
-		r.peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true})
+		r.peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
 		st := appsLocked
 		st.GTIDExecuted = r.uuid + ":1-3"
 		r.peer.setAt(a, st)
@@ -425,10 +427,20 @@ func TestUnlockRefusedWhileCandidateHoldsOwnTransactions(t *testing.T) {
 // earlier planned run. old is how the old master reads.
 func ownTxRig(t *testing.T, old mysql.PeerState) (*promoteRig, *fakePeer) {
 	t.Helper()
+	return ownTxRigMarked(t, old, true)
+}
+
+// ownTxRigMarked is ownTxRig, with the earlier run's marker written only
+// when marker is set: without it the replica holds its own transaction
+// with no promote record at all.
+func ownTxRigMarked(t *testing.T, old mysql.PeerState, marker bool) (*promoteRig, *fakePeer) {
+	t.Helper()
 	r := newPromoteRig(t)
-	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source,
-		At: time.Now().UTC().Truncate(time.Second)}); err != nil {
-		t.Fatal(err)
+	if marker {
+		if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source,
+			At: time.Now().UTC().Truncate(time.Second)}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	execAll(t, r.rdb, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "INSERT INTO toko.t VALUES (500)",
 		"SET PERSIST read_only = ON", "SET PERSIST super_read_only = OFF")
@@ -782,8 +794,8 @@ func TestPromoteRerunFromHoldWithOldMasterUnreadable(t *testing.T) {
 		if d.Error != want {
 			t.Errorf("hold text\n%q\nwant\n%q", d.Error, want)
 		}
-		if !r.ev.logged("master lama " + r.source + " masih hidup") {
-			t.Error("the cause of the cancel is not in the job log")
+		if cause := aliveCauseLine(r.source); !r.ev.loggedLine(cause) {
+			t.Errorf("the cause of the cancel is not in the job log as %q", cause)
 		}
 		wantFlags(t, r.replica, "after the hold", bothOn)
 		if got := pinFile(t, r.dir, mysql.PromotingFile); got != marker || got == "" {
@@ -1086,4 +1098,127 @@ func candReplUser(t *testing.T, inst *testmysql.Instance) {
 			}
 		}
 	})
+}
+
+// aliveCauseLine is the job log's cause of a cancel held because the old
+// master key answered again in an emergency (P90): what was found, without
+// the refusal's advice, which the hold makes false.
+func aliveCauseLine(key string) string {
+	return "promote dibatalkan: master lama " + key + " masih hidup: MySQL-nya menjawab dari replika ini (terkunci atau tidak), " +
+		"jadi ini bukan keadaan darurat"
+}
+
+// TestHoldEmergencyNoOldMasterAliveSentence (Task 20a re-review 4 O1): an
+// emergency run cancelled because the old master answered again, and held
+// (the old master cannot be read, this server carries its own uuid and an
+// earlier run's marker), says in neither its answer nor its job log that
+// the replica was left as it was or that a planned promote is the way
+// out: replication stays stopped and the marker stays. The cause is
+// logged without that advice.
+func TestHoldEmergencyNoOldMasterAliveSentence(t *testing.T) {
+	r, peer := ownTxRig(t, mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true})
+	execAll(t, r.rdb, "SET PERSIST super_read_only = ON", "STOP REPLICA")
+	t.Cleanup(mysql.SetProbeSpacing(50 * time.Millisecond))
+	peer.set(mysql.PeerState{Err: "dial tcp 127.0.0.1:3306: connect: connection refused"})
+	probes := 0
+	t.Cleanup(mysql.SetProbePeer(func(context.Context, string, int, time.Duration) error {
+		if probes++; probes <= 3 {
+			return errors.New("dial tcp: connection refused")
+		}
+		return nil
+	}))
+	d := r.run(r.params(proto.PromoteEmergency))
+	if d.OK || !strings.Contains(d.Error, "Promote dibatalkan; replikasi tidak dijalankan kembali") {
+		t.Fatalf("promote = ok %v, %q; want held", d.OK, d.Error)
+	}
+	r.ev.mu.Lock()
+	logs := append([]string{d.Error}, r.ev.logs...)
+	r.ev.mu.Unlock()
+	for _, l := range logs {
+		for _, part := range []string{"dibiarkan seperti semula", "Gunakan promote terencana"} {
+			if strings.Contains(l, part) {
+				t.Errorf("after the hold %q is said: %s", part, l)
+			}
+		}
+	}
+	if cause := aliveCauseLine(r.source); !r.ev.loggedLine(cause) {
+		t.Errorf("the cause of the cancel is not in the job log as %q:\n%s", cause, strings.Join(logs, "\n"))
+	}
+}
+
+// TestRerunLogNotAsBefore (fix-wave re-review M-1): a planned run trusted
+// through step 1's comparison, with replication stopped when it began,
+// starts replication again when the old master cannot be read before
+// writes open, and its job log does not say that this is as before the
+// promote (P43).
+func TestRerunLogNotAsBefore(t *testing.T) {
+	locked := mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true}
+	unread := mysql.PeerState{Err: "dial tcp 127.0.0.1:3306: connect: connection refused"}
+	r, _ := ownTxRig(t, locked)
+	execAll(t, r.rdb, "SET PERSIST super_read_only = ON", "STOP REPLICA")
+	healthy := locked
+	healthy.GTIDExecuted = gtidExecuted(t, r.rdb)
+	var mu sync.Mutex
+	reads := 0
+	t.Cleanup(mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState {
+		mu.Lock()
+		defer mu.Unlock()
+		if reads++; reads == 1 {
+			return healthy
+		}
+		return unread
+	}))
+	p := r.params(proto.PromotePlanned)
+	left := 600
+	p.LockRemainingSec = &left
+	if d := r.run(p); d.OK {
+		t.Fatal("promote succeeded; want it cancelled")
+	}
+	want := "master lama " + r.source + " tidak bisa dibaca (" + unread.Err + "); server ini tidak bisa ditulis selama promote ini, " +
+		"jadi replikasi dijalankan kembali"
+	if !r.ev.loggedLine(want) {
+		r.ev.mu.Lock()
+		t.Errorf("job log has no line %q:\n%s", want, strings.Join(r.ev.logs, "\n"))
+		r.ev.mu.Unlock()
+	}
+	if r.ev.logged("seperti sebelum promote") {
+		t.Error("job log says replication was started as before the promote; it was stopped when the run began")
+	}
+	waitReplState(t, r.rdb, "receiver ON, applier ON")
+}
+
+// TestStoppedNoEarlierMarkerNotTrusted (fix-wave re-review M-3): a run
+// that found replication stopped, with no marker of an earlier run, is not
+// trusted on that alone: an emergency run cancelled with the old master
+// unreadable on a server that carries its own uuid holds (replication not
+// started) rather than put replication back.
+func TestStoppedNoEarlierMarkerNotTrusted(t *testing.T) {
+	r, peer := ownTxRigMarked(t, mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true}, false)
+	execAll(t, r.rdb, "SET PERSIST super_read_only = ON", "STOP REPLICA")
+	if got := pinFile(t, r.dir, mysql.PromotingFile); got != "" {
+		t.Fatalf("marker before the run: %s", got)
+	}
+	t.Cleanup(mysql.SetProbeSpacing(50 * time.Millisecond))
+	peer.set(mysql.PeerState{Err: "dial tcp 127.0.0.1:3306: connect: connection refused"})
+	probes := 0
+	t.Cleanup(mysql.SetProbePeer(func(context.Context, string, int, time.Duration) error {
+		if probes++; probes <= 3 {
+			return errors.New("dial tcp: connection refused")
+		}
+		return nil
+	}))
+	d := r.run(r.params(proto.PromoteEmergency))
+	want := "master lama " + r.source + " tidak bisa dibaca, jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi " +
+		"yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, " + r.replicaServerID +
+		"). Promote dibatalkan; replikasi tidak dijalankan kembali. Jangan jalankan replikasi kembali sendiri; hubungi " +
+		"administrator MySQL, yang memeriksa hal itu begitu master lama bisa dibaca. Penyebab pembatalan tercatat di log " +
+		"pekerjaan ini"
+	if d.OK || d.Error != want {
+		t.Errorf("promote = ok %v,\n%q\nwant\n%q", d.OK, d.Error, want)
+	}
+	time.Sleep(time.Second)
+	if got := replState(t, r.rdb); got != "receiver OFF, applier OFF" {
+		t.Errorf("replication after the hold: %s; want it left stopped", got)
+	}
+	wantFlags(t, r.replica, "after the hold", bothOn)
 }

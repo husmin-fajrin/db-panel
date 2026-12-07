@@ -241,6 +241,11 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 	step := resumeOpen(ro, sro)
 	var pre *oldRead
 	if step == openRefuse || step == openVerify {
+		// A server with no replication channel is no replica to promote:
+		// refused before the old master is read (M-A).
+		if err := d.channelBeforeVerdict(ctx, db, p); err != nil {
+			return res, err
+		}
 		// Nothing changed yet: the old master's read and the comparison of
 		// transactions decide (lockedVerdict).
 		openOwn, read, err := lockedVerdictOf(d, j, db, p, step == openRefuse)
@@ -304,6 +309,33 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 		return res, err
 	}
 	return res, nil
+}
+
+// textNoChannel refuses a promote on a server with no replication channel.
+const textNoChannel = "replikasi tidak dikonfigurasi di server ini; tidak ada yang bisa dipromosikan"
+
+// channelBeforeVerdict refuses (textNoChannel) a server that applications
+// cannot write to and that has no replication channel, before step 1
+// reads the old master (lockedVerdict): such a server gets no text about
+// the old master and is never opened as the master in fact. The one
+// exception is a server holding the promoting marker of an earlier run of
+// this promotion (the same old master): only finishPromote removes the
+// channel, after writes were opened, so that run passed the point of no
+// return, and lockedVerdict decides as before so that it can be finished.
+// A marker that cannot be read is no exception: the refusal changes
+// nothing.
+func (d *Driver) channelBeforeVerdict(ctx context.Context, db *sql.DB, p proto.PromoteParams) error {
+	rs, err := currentStatus(ctx, db)
+	if err != nil {
+		return err
+	}
+	if rs != nil {
+		return nil
+	}
+	if m, ok, err := d.pins.ReadPromoting(); err == nil && ok && strings.EqualFold(m.OldSource, peerKey(p.OldSource)) {
+		return nil
+	}
+	return &commands.ParamError{Msg: textNoChannel}
 }
 
 // openStep is step 1's decision on this server's flags (resumeOpen).
@@ -562,7 +594,7 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 		return 0, "", err
 	}
 	if rs == nil {
-		return 0, "", &commands.ParamError{Msg: "replikasi tidak dikonfigurasi di server ini; tidak ada yang bisa dipromosikan"}
+		return 0, "", &commands.ParamError{Msg: textNoChannel}
 	}
 	planned, err := d.verifyOldSource(j, db, p, pre)
 	if err != nil {
@@ -588,15 +620,17 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 	opening, wroteMarker := false, false
 
 	// From here replication is changed: a failure removes the marker and
-	// starts replication again.
-	restore := func(cause error) error {
+	// starts replication again. heldCause is what the job log gives as the
+	// cause when the hold keeps replication stopped (the cause itself
+	// unless it carries advice the hold makes false).
+	restoreAs := func(cause, heldCause error) error {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
 		defer cancel()
 		// Replication is never started over writes of this server's own.
-		if held := d.ownWritesHeld(rctx, j, db, p, trusted && !opening, wroteMarker); held != "" {
+		if held := d.ownWritesHeld(rctx, j, db, p, trusted && !opening, running, wroteMarker); held != "" {
 			// The cause stays in the job log; the returned text carries no
 			// advice that the hold could make false.
-			j.Logf("error", "promote dibatalkan: %v", cause)
+			j.Logf("error", "promote dibatalkan: %v", heldCause)
 			j.Logf("error", "%s", held)
 			return errors.New(held + ". Penyebab pembatalan tercatat di log pekerjaan ini")
 		}
@@ -611,6 +645,7 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 		j.Logf("info", "promote dibatalkan; replikasi dijalankan kembali")
 		return cause
 	}
+	restore := func(cause error) error { return restoreAs(cause, cause) }
 	applied, unapplied, err := applyRelayLog(j, db)
 	if err != nil {
 		return 0, "", restore(err)
@@ -623,7 +658,10 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 		// The old master came back while the relay log was applied: alive,
 		// locked or not, so no emergency.
 		j.Logf("warn", "master lama %s menjawab lagi sebelum tulis dibuka", key)
-		return 0, "", restore(oldMasterAlive(key))
+		// After a hold, oldMasterAlive's "left as it was" and its advice
+		// are false (replication stopped, the marker kept): only what was
+		// found is logged (P90).
+		return 0, "", restoreAs(oldMasterAlive(key), errors.New(oldMasterAliveHead(key)))
 	}
 	// The marker names the connection the write-opening statements go on
 	// (promote_open.go).
@@ -655,12 +693,14 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 // replication was running when the run began with no earlier run's
 // marker, and no write-opening statement was sent), neither this run nor
 // an earlier one can have created transactions of its own and
-// replication is put back as before. Otherwise this server's own
+// replication is started (wasRunning: it ran when the run began, so this
+// is as before; else it was stopped then and the log line says only that
+// it is started, P43). Otherwise this server's own
 // server_uuid in its gtid_executed may be writes of its own (an earlier
 // run stopped replication and may have opened writes), so replication is
 // not started (textOldUnread). wroteMarker: this run wrote a promote
 // record, which the text then says is left.
-func (d *Driver) ownWritesHeld(ctx context.Context, j *jobs.Job, db *sql.DB, p proto.PromoteParams, trusted, wroteMarker bool) string {
+func (d *Driver) ownWritesHeld(ctx context.Context, j *jobs.Job, db *sql.DB, p proto.PromoteParams, trusted, wasRunning, wroteMarker bool) string {
 	key := peerKey(p.OldSource)
 	done := "Promote dibatalkan; replikasi tidak dijalankan kembali."
 	if wroteMarker {
@@ -678,8 +718,12 @@ func (d *Driver) ownWritesHeld(ctx context.Context, j *jobs.Job, db *sql.DB, p p
 		return ""
 	}
 	if trusted {
-		j.Logf("info", "master lama %s tidak bisa dibaca (%s); server ini tidak bisa ditulis selama promote ini, "+
-			"jadi replikasi dijalankan kembali seperti sebelum promote", key, cutText(st.Err, maxPeerErr))
+		again := "jadi replikasi dijalankan kembali seperti sebelum promote"
+		if !wasRunning {
+			again = "jadi replikasi dijalankan kembali" // P43
+		}
+		j.Logf("info", "master lama %s tidak bisa dibaca (%s); server ini tidak bisa ditulis selama promote ini, %s",
+			key, cutText(st.Err, maxPeerErr), again)
 		return ""
 	}
 	var set, uuid string
@@ -737,7 +781,7 @@ func (d *Driver) verifyOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams,
 				return false, err
 			}
 			if rs == nil {
-				return false, &commands.ParamError{Msg: "replikasi tidak dikonfigurasi di server ini; tidak ada yang bisa dipromosikan"}
+				return false, &commands.ParamError{Msg: textNoChannel}
 			}
 			if rs.IORunning == "Yes" {
 				return false, &commands.ParamError{Msg: fmt.Sprintf(
@@ -801,10 +845,17 @@ func recheckOldRefusal(key string, st PeerState) error {
 // guard opens the master again at its deadline, and a lock-master lock is
 // opened by hand, either way beside this server opening writes.
 func oldMasterAlive(key string) error {
-	return &commands.ParamError{Msg: fmt.Sprintf(
-		"master lama %s masih hidup: MySQL-nya menjawab dari replika ini (terkunci atau tidak), jadi ini bukan keadaan darurat; "+
-			"promote darurat ditolak dan replika ini dibiarkan seperti semula. Gunakan promote terencana; bila master itu "+
-			"terkunci dan harus dipakai lagi, buka kuncinya di server master dengan: sudo dbpanel agent unlock-master", key)}
+	return &commands.ParamError{Msg: oldMasterAliveHead(key) + "; promote darurat ditolak dan replika ini dibiarkan seperti " +
+		"semula. Gunakan promote terencana; bila master itu terkunci dan harus dipakai lagi, buka kuncinya di server master " +
+		"dengan: sudo dbpanel agent unlock-master"}
+}
+
+// oldMasterAliveHead (P90, not in the spec, as a job log cause) is what
+// oldMasterAlive found, without what it did or advises: the job log's
+// cause of a cancel that ownWritesHeld then held.
+func oldMasterAliveHead(key string) string {
+	return fmt.Sprintf("master lama %s masih hidup: MySQL-nya menjawab dari replika ini (terkunci atau tidak), jadi ini bukan "+
+		"keadaan darurat", key)
 }
 
 // caughtUp refuses unless this server executed every transaction of

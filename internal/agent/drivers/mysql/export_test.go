@@ -953,3 +953,12 @@ func SetGuardRaceHook(f func(stage string)) (restore func()) {
 
 // ConfigureMayLift is mysql.configure's mayLift.
 func (d *Driver) ConfigureMayLift() (release func(), err error) { return d.configureMayLift() }
+
+// LockAddrs is lockAddrs: the addresses each host of creds is read at
+// when a promote lock is taken.
+func LockAddrs(ctx context.Context, creds []proto.PeerCred) map[string][]string {
+	return lockAddrs(ctx, creds)
+}
+
+// MaxAddrsPerName is how many addresses of a replica name a lock keeps.
+const MaxAddrsPerName = maxAddrsPerName
