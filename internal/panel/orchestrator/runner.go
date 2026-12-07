@@ -150,6 +150,8 @@ type Alerts interface {
 	// AgentNeedsUpgrade: the server's agent answered a command it does not
 	// know (unknown_command), so it is older than this panel.
 	AgentNeedsUpgrade(serverID int64)
+	// Forget: the server was deleted; the Monitor drops what it keeps of it.
+	Forget(serverID int64)
 }
 
 // Runner starts, runs and steers orchestrated jobs.
@@ -2166,11 +2168,16 @@ func (jr *jobRun) run(from int, approved bool) {
 		jr.endPartial()
 		return
 	}
+	// K54: read before the final state, told after it.
+	superseded := jr.r.supersededPromoteFailures(jr.job)
 	// The end line before the state: the final job_update is the last
 	// thing the run publishes (a page stops at it).
 	jr.logf("info", "Pekerjaan selesai.")
 	if jr.setJob(store.JobSucceeded, "") {
 		jr.r.jobEnded(jr.job.ServerID, jr.job.ID)
+		for _, id := range superseded {
+			jr.r.jobEnded(id, jr.job.ID)
+		}
 	}
 }
 

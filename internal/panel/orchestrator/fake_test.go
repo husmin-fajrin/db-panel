@@ -336,6 +336,20 @@ type fakeAlerts struct {
 	changed []int64
 	// upgrade holds the servers of AgentNeedsUpgrade calls.
 	upgrade []int64
+	// forgotten holds the servers of Forget calls.
+	forgotten []int64
+}
+
+func (a *fakeAlerts) Forget(serverID int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.forgotten = append(a.forgotten, serverID)
+}
+
+func (a *fakeAlerts) forgot() []int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.forgotten)
 }
 
 func (a *fakeAlerts) JobFailed(serverID int64, jobID, kind, step, errText string) {

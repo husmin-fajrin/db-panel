@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
@@ -1696,5 +1697,106 @@ func TestRestoredSnapshotMarked(t *testing.T) {
 	r.agent(mID, true, masterSnap(srcUUID+":1-100")).attach()
 	if v := r.view(mID); v.Snap == nil || v.Restored || !v.ReceivedAt.Equal(r.clk.Now()) {
 		t.Fatalf("view after a report = %+v, want a live one", v)
+	}
+}
+
+// TestForgetDropsServerMaps: Forget drops what the Monitor keeps per
+// server of a deleted server (the configure lock, the clamped-age mark,
+// the state with its start pin and report size, the last CheckNow, the
+// samples' records) and nothing of another server; it leaves the
+// server's alerts to the store. A server deleted without Forget loses
+// them at the next tick.
+func TestForgetDropsServerMaps(t *testing.T) {
+	r := newRig(t)
+	gone, kept := r.server("db-hapus"), r.server("db-tetap")
+	for _, id := range []int64{gone, kept} {
+		r.m.configLock(id)
+		r.m.mu.Lock()
+		r.m.reportAge(id, math.MaxInt64)
+		s := r.m.state(id)
+		s.startPin, s.reportSize = pinQuarantined, sizeTooLarge
+		r.m.lastCheck[id] = r.clk.Now()
+		r.m.mu.Unlock()
+		r.m.sampleMu.Lock()
+		r.m.lastSample[id] = r.clk.Now()
+		r.m.sampleDrops[id] = sampleDrops{{minute: r.clk.Now(), n: 1}}
+		r.m.sampleMu.Unlock()
+	}
+	r.m.JobFailed(gone, "job-1", "create_replica", "", "")
+	held := func(id int64) []string {
+		r.m.mu.Lock()
+		var out []string
+		if _, ok := r.m.configMu[id]; ok {
+			out = append(out, "configMu")
+		}
+		if r.m.ageClamped[id] {
+			out = append(out, "ageClamped")
+		}
+		if _, ok := r.m.servers[id]; ok {
+			out = append(out, "servers")
+		}
+		if _, ok := r.m.lastCheck[id]; ok {
+			out = append(out, "lastCheck")
+		}
+		r.m.mu.Unlock()
+		r.m.sampleMu.Lock()
+		if _, ok := r.m.lastSample[id]; ok {
+			out = append(out, "lastSample")
+		}
+		if _, ok := r.m.sampleDrops[id]; ok {
+			out = append(out, "sampleDrops")
+		}
+		r.m.sampleMu.Unlock()
+		return out
+	}
+	all := "[configMu ageClamped servers lastCheck lastSample sampleDrops]"
+	r.m.Forget(gone)
+	if got := held(gone); len(got) != 0 {
+		t.Fatalf("after Forget the Monitor still holds %v of the deleted server", got)
+	}
+	if got := fmt.Sprint(held(kept)); got != all {
+		t.Fatalf("after Forget of another server the Monitor holds %s of this one, want %s", got, all)
+	}
+	if !r.isOpen(gone, KindJobFailed) {
+		t.Fatal("Forget closed the server's job_failed; its alerts are the store's")
+	}
+	if err := r.st.DeleteServer(kept); err != nil {
+		t.Fatal(err)
+	}
+	r.m.tick()
+	if got := held(kept); len(got) != 0 {
+		t.Fatalf("after a tick the Monitor still holds %v of a server deleted without Forget", got)
+	}
+}
+
+// TestStartPinBounded: the role pin an agent reports is kept as the start
+// pin cut to maxStartPin bytes on a rune boundary, and only for a server
+// that exists.
+func TestStartPinBounded(t *testing.T) {
+	r := newRig(t)
+	mID, _, ma := r.quarantined(plainQuar())
+	// "a" then two-byte runes: byte maxStartPin falls inside a rune.
+	long := "a" + strings.Repeat("é", 4096)
+	ma.setSnap(func(s *proto.HealthSnapshot) { s.RolePin = long })
+	ma.send()
+	r.m.mu.Lock()
+	pin := r.m.servers[mID].startPin
+	r.m.mu.Unlock()
+	if len(pin) > maxStartPin || !utf8.ValidString(pin) || !strings.HasPrefix(long, pin) || len(pin) < maxStartPin-1 {
+		t.Fatalf("start pin = %d bytes (valid UTF-8 %v), want the report's pin cut to at most %d bytes on a rune boundary",
+			len(pin), utf8.ValidString(pin), maxStartPin)
+	}
+	// A report of a deleted server keeps no start pin.
+	ghost := r.server("db-hilang")
+	if err := r.st.DeleteServer(ghost); err != nil {
+		t.Fatal(err)
+	}
+	r.m.Forget(ghost)
+	r.m.report(ghost, proto.HealthEvent{Seq: 1, Snapshot: proto.HealthSnapshot{MySQLOK: true, RolePin: "replica"}}, true)
+	r.m.mu.Lock()
+	s, ok := r.m.servers[ghost]
+	r.m.mu.Unlock()
+	if ok && s.startPin != "" {
+		t.Fatalf("start pin %q kept for a deleted server", s.startPin)
 	}
 }

@@ -147,10 +147,11 @@ type Monitor struct {
 	// reading the server row, the agent's call and taking its answer, so
 	// two configures of one server reach its agent in turn (the agent
 	// does not keep the order of requests). Lock order: a configMu lock,
-	// then mu; mu is never held while waiting for one.
+	// then mu; mu is never held while waiting for one (a tick only tries
+	// one, forgetLocked). Forget and the tick drop a deleted server's.
 	configMu map[int64]*sync.Mutex
 	// ageClamped: servers whose report age was clamped (SEC-81), logged
-	// once per server.
+	// once per server; Forget and the tick drop a deleted server's.
 	ageClamped map[int64]bool
 	// weeklyRetryAt holds back the next try of the weekly summary after a
 	// failed send.
@@ -519,6 +520,35 @@ func (m *Monitor) configLock(id int64) *sync.Mutex {
 	return l
 }
 
+// Forget drops a deleted server's configMu, ageClamped and startPin entries.
+// With them go the rest the Monitor keeps of it in memory: its state
+// (the start pin and the report size among it), its last CheckNow and
+// its samples' records. Its alerts are the store's: they go with the
+// server's row, as before. The panel calls it once the server is
+// deleted; a tick drops the same for a server deleted without it.
+func (m *Monitor) Forget(serverID int64) {
+	m.mu.Lock()
+	m.forgetLocked(serverID, true)
+	m.mu.Unlock()
+	m.forgetSamples(func(id int64) bool { return id != serverID })
+}
+
+// forgetLocked drops what the Monitor keeps under mu of server id. With
+// always false (a tick, which may race with a server added after it
+// listed them) the configure lock goes only when no configure holds it.
+// The caller holds mu.
+func (m *Monitor) forgetLocked(id int64, always bool) {
+	delete(m.servers, id)
+	delete(m.lastCheck, id)
+	delete(m.ageClamped, id)
+	if l, ok := m.configMu[id]; ok && (always || l.TryLock()) {
+		delete(m.configMu, id)
+		if !always {
+			l.Unlock()
+		}
+	}
+}
+
 func unknownCommand(err error) bool {
 	return errors.Is(err, &proto.Error{Code: proto.CodeUnknownCommand})
 }
@@ -736,11 +766,22 @@ func (m *Monitor) tick() {
 		seen[srv.ID] = true
 		m.state(srv.ID).snooze = srv.SnoozeUntil
 	}
-	for id := range m.servers {
+	gone := func(id int64) {
 		if !seen[id] {
-			delete(m.servers, id)
-			delete(m.lastCheck, id)
+			m.forgetLocked(id, false)
 		}
+	}
+	for id := range m.servers {
+		gone(id)
+	}
+	for id := range m.configMu {
+		gone(id)
+	}
+	for id := range m.ageClamped {
+		gone(id)
+	}
+	for id := range m.lastCheck {
+		gone(id)
 	}
 	var ups []healthUpdate
 	for _, srv := range servers {

@@ -217,6 +217,9 @@ func (r *Runner) deleteServer(ctx context.Context, serverID int64, unquarantined
 	r.forgetAutoInventory(serverID)
 	// Its alerts went with it (ON DELETE CASCADE); the Monitor hears it too.
 	r.jobEnded(serverID, "")
+	if r.d.Alerts != nil {
+		r.d.Alerts.Forget(serverID)
+	}
 	return nil
 }
 

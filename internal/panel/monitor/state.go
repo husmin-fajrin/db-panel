@@ -46,6 +46,9 @@ type serverState struct {
 	repPaused  bool
 	snooze     *time.Time
 	resolvedOK bool // role fields hold a successful resolve
+	// gone: the last resolve found no server row (deleted; Forget or the
+	// next tick drops this state).
+	gone bool
 	// quarantinePending: an old master (role store.RoleQuarantined) whose
 	// quarantine was not delivered yet, by its latest promotion's record.
 	quarantinePending bool
@@ -77,7 +80,8 @@ type serverState struct {
 	// only, so a panel restart deals with it once more.
 	overDone map[string]string
 	// startPin: the last readable role pin of a report taken ("" not known
-	// yet); the role-pin close of start alerts acts on its change.
+	// yet), cut to maxStartPin bytes, and only while the server exists
+	// (gone); the role-pin close of start alerts acts on its change.
 	startPin string
 	// startOpens: per alert kind, the limit on the start alerts the start
 	// state opens (allowStartOpen); in memory only.
@@ -304,7 +308,7 @@ func (m *Monitor) resolve(id int64, s *serverState, reportAt time.Time) error {
 	switch {
 	case err == nil:
 		s.role, s.topoID, s.masterID, s.repState, s.repPaused = store.RoleMaster, topo.ID, id, "", false
-		s.quarantinePending = false
+		s.quarantinePending, s.gone = false, false
 		s.resolvedOK, s.awaitFresh = true, time.Time{}
 		return nil
 	case !errors.Is(err, store.ErrNotFound):
@@ -314,6 +318,7 @@ func (m *Monitor) resolve(id int64, s *serverState, reportAt time.Time) error {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
+	s.gone = err != nil
 	if err == nil && srv.Role == store.RoleQuarantined {
 		s.role, s.topoID, s.masterID, s.repState, s.repPaused = "", 0, 0, "", false
 		s.quarantinePending = false

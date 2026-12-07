@@ -481,3 +481,27 @@ func TestDeleteNewMasterRefusedNamesOldMasterRow(t *testing.T) {
 		t.Fatalf("DeleteServer with an ordinary replica too = %v, want ErrServerIsMaster", err)
 	}
 }
+
+// TestForgetOnServerDelete: a deleted server is forgotten by the Monitor
+// (Alerts.Forget) once its row is gone; a refused delete forgets nothing.
+func TestForgetOnServerDelete(t *testing.T) {
+	e := newEnv(t)
+	m, topo := e.readyMaster("db-master")
+	r := e.followingReplica(topo, "a")
+	ctx := context.Background()
+	if err := e.r.DeleteServer(ctx, m.id); !errors.Is(err, ErrServerIsMaster) {
+		t.Fatalf("DeleteServer(master) = %v", err)
+	}
+	if got := e.alerts.forgot(); len(got) != 0 {
+		t.Fatalf("a refused delete forgot %v", got)
+	}
+	if err := e.r.DetachReplica(ctx, r.id, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.r.DeleteServer(ctx, r.id); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.alerts.forgot(); !slices.Equal(got, []int64{r.id}) {
+		t.Fatalf("forgotten after the delete = %v, want [%d]", got, r.id)
+	}
+}

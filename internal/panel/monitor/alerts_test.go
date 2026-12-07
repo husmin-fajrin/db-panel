@@ -4039,3 +4039,32 @@ func TestAlertReopenConcurrentOpens(t *testing.T) {
 		}
 	}
 }
+
+// TestRelockAlertWithinOneInterval: the start lock guard relocked a
+// quarantined master (the late start is in the agent's start state, then
+// its event comes). The panel asks the agent for a report at once, so the
+// alert opens without waiting for the agent's next scheduled report; the
+// event alone still opens nothing.
+func TestRelockAlertWithinOneInterval(t *testing.T) {
+	r := newRig(t)
+	mID, _, ma := r.quarantined(plainQuar())
+	before := ma.count("monitor.snapshot")
+	ma.state(sk(late, "R1", 0, false))
+	r.m.HandleEvent(mID, idStartEvent(t, late, false, "R1"))
+	r.settle()
+	if n := ma.count("monitor.snapshot"); n != before+1 {
+		t.Fatalf("monitor.snapshot asked %d times after the relock event, want once", n-before)
+	}
+	r.wantAlerts(mID, KindMasterStartLate, 1, true)
+	if got := r.mark(mID, KindMasterStartLate); got != "R1" {
+		t.Fatalf("mark = %q, want R1", got)
+	}
+	// A second event within checkNowEvery asks nothing more (CheckNow's
+	// limit); the scheduled report still carries the state.
+	r.m.HandleEvent(mID, idStartEvent(t, late, false, "R1"))
+	r.settle()
+	if n := ma.count("monitor.snapshot"); n != before+1 {
+		t.Fatalf("monitor.snapshot asked %d times after a second event within the limit, want once", n-before)
+	}
+	r.wantAlerts(mID, KindMasterStartLate, 1, true)
+}

@@ -2370,3 +2370,80 @@ func TestLockRecordNeedsReportAfterUntil(t *testing.T) {
 		t.Fatalf("records %v with a report at Until, want none", recordJobs(got))
 	}
 }
+
+// storeFailedPromote stores a promote job of topology topoID on serverID
+// that ended with status (failed unless said) with st, and its promotion
+// (failed), as an earlier promotion leaves them.
+func (g *promoteRig) storeFailedPromote(id string, serverID, topoID int64, st jobState, status string) {
+	e := g.e
+	e.t.Helper()
+	promID, err := e.st.AddPromotion(store.Promotion{TopologyID: topoID, Mode: proto.PromotePlanned, OldMasterServerID: serverID,
+		NewMasterServerID: g.c.id, StartedAt: time.Now(), Status: promotionFailed, JobID: id})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	st.PromotionID, st.MasterServerID, st.CandidateServerID = promID, serverID, g.c.id
+	e.storeOldJob(id, KindPromotePlanned, serverID, topoID, plannedSteps(), st, 0, status)
+}
+
+// endedBy is the servers whose job_failed the Runner closed for job id
+// (JobEnded with that job), in order.
+func (g *promoteRig) endedBy(id string) []string {
+	_, ended := g.e.alerts.lists()
+	var out []string
+	for _, s := range ended {
+		if strings.HasSuffix(s, " "+id) {
+			out = append(out, strings.TrimSuffix(s, " "+id))
+		}
+	}
+	return out
+}
+
+// TestJobFailedClosedBySupersedingPromote (K54): a promote that succeeds
+// closes the job_failed of every promote of its topology that failed
+// before mysql.promote was sent and that promoteSupersededBy now names
+// superseded by it, also on another server (an old master the topology
+// had before); the job's own server is told once.
+func TestJobFailedClosedBySupersedingPromote(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	x := e.agent("db-lama-dulu", "10.0.0.8")
+	g.storeFailedPromote(fmt.Sprintf("%032x", 1), x.id, g.topo.ID, jobState{}, store.JobFailed)
+	g.storeFailedPromote(fmt.Sprintf("%032x", 2), g.m.id, g.topo.ID, jobState{}, store.JobFailed)
+	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+	if err != nil {
+		t.Fatalf("StartPromote: %v", err)
+	}
+	e.waitJob(id, store.JobSucceeded)
+	want := []string{fmt.Sprint(g.m.id), fmt.Sprint(x.id)}
+	e.waitFor("job_failed of the superseded promote closed", func() bool { return len(g.endedBy(id)) >= len(want) })
+	if got := g.endedBy(id); !slices.Equal(got, want) {
+		t.Fatalf("job_failed closed by the promote for servers %v, want %v", got, want)
+	}
+}
+
+// TestJobFailedKeptWhenNotSuperseded (K54): a promote that succeeds
+// leaves the job_failed of a failed promote that was sent, of one of
+// another topology, of one whose server had a job since (its alert may
+// be that job's), and of a promote that was canceled, not failed.
+func TestJobFailedKeptWhenNotSuperseded(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	sent, newer, canceled := e.agent("db-terkirim", "10.0.0.8"), e.agent("db-baru-lagi", "10.0.0.9"), e.agent("db-batal", "10.0.0.10")
+	g.storeFailedPromote(fmt.Sprintf("%032x", 1), sent.id, g.topo.ID, jobState{PromoteSent: true}, store.JobFailed)
+	g.storeFailedPromote(fmt.Sprintf("%032x", 2), newer.id, g.topo.ID, jobState{}, store.JobFailed)
+	e.storeOldJob(fmt.Sprintf("%032x", 3), KindPrepareMaster, newer.id, 0, []string{"Langkah"}, jobState{}, 0, store.JobFailed)
+	g.storeFailedPromote(fmt.Sprintf("%032x", 4), canceled.id, g.topo.ID, jobState{}, store.JobCanceled)
+	other, otherTopo := e.readyMaster("db-lain")
+	g.storeFailedPromote(fmt.Sprintf("%032x", 5), other.id, otherTopo.ID, jobState{}, store.JobFailed)
+
+	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+	if err != nil {
+		t.Fatalf("StartPromote: %v", err)
+	}
+	e.waitJob(id, store.JobSucceeded)
+	e.waitFor("the promote's own JobEnded", func() bool { return len(g.endedBy(id)) >= 1 })
+	if got, want := g.endedBy(id), []string{fmt.Sprint(g.m.id)}; !slices.Equal(got, want) {
+		t.Fatalf("job_failed closed by the promote for servers %v, want only its own %v", got, want)
+	}
+}

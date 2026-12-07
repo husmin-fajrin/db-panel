@@ -2,7 +2,9 @@ package monitor
 
 import (
 	"errors"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -292,9 +294,9 @@ func (m *Monitor) allowStartOpen(id int64, s *serverState, kind string) bool {
 // store write fails, the end stays pending and the next taken report tries
 // again. The caller holds mu.
 func (m *Monitor) closeStartAlertsLeftQuarantine(id int64, snap *proto.HealthSnapshot) []alertUpdate {
-	pin := snap.RolePin
+	pin := cutUTF8(snap.RolePin, maxStartPin)
 	s, ok := m.servers[id]
-	if pin == "" || !ok {
+	if pin == "" || !ok || s.gone {
 		return nil
 	}
 	prev := s.startPin
@@ -452,4 +454,20 @@ func (m *Monitor) topologyGone(serverID int64) bool {
 		m.log.Warn("late alert: topology", "server_id", serverID, "err", err)
 	}
 	return errors.Is(err, store.ErrNotFound)
+}
+
+// maxStartPin bounds the start pin the Monitor keeps of an agent's role
+// pin: the pins it compares against are far shorter, so a cut pin is
+// judged as the whole one.
+const maxStartPin = 64 // bytes kept of an agent's start pin (valid UTF-8)
+
+// cutUTF8 is s cut to at most n bytes on a rune boundary, as valid UTF-8.
+func cutUTF8(s string, n int) string {
+	if len(s) > n {
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		s = s[:n]
+	}
+	return strings.ToValidUTF8(s, "")
 }

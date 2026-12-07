@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -637,6 +638,7 @@ func (m *Monitor) handleStartEvent(serverID int64, ev proto.Event) bool {
 			return false
 		}
 		m.log.Debug("start event left to the snapshot's start state", "server_id", serverID, "type", ev.Type, "start_id", startID)
+		m.checkStartState(serverID)
 		return true
 	}
 	if len(ev.Payload) > maxPromoteEventPayload {
@@ -692,6 +694,23 @@ func (m *Monitor) handleStartEvent(serverID int64, ev proto.Event) bool {
 	m.mu.Unlock()
 	m.emitAlerts(ups)
 	return true
+}
+
+// checkStartState asks the agent of serverID for a report now (CheckNow,
+// in the background) after a start event left to the snapshot: the agent
+// records a start, or the guard's relock of a quarantined master, in its
+// start state before it queues the event, so the report taken now opens
+// the alert within one check interval, not one scheduled report later.
+// CheckNow's limit bounds what an agent's events make the panel ask; one
+// it refuses leaves the state to the next scheduled report, as before.
+func (m *Monitor) checkStartState(serverID int64) {
+	m.goBg(func(ctx context.Context) {
+		ctx, cancel := context.WithTimeout(ctx, configureTimeout)
+		defer cancel()
+		if err := m.CheckNow(ctx, serverID); err != nil && !errors.Is(err, ErrCheckTooSoon) && m.ctx.Err() == nil {
+			m.log.Debug("report after a start event failed", "server_id", serverID, "err", err)
+		}
+	})
 }
 
 // startUnreadableText words master_start_late opened for a start report
