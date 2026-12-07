@@ -372,6 +372,13 @@ func (a *app) showSettings(w http.ResponseWriter, r *http.Request) {
 // changes the Telegram notifications.
 const msgTelegramConfirm = "Simpan perubahan pemberitahuan Telegram? Peringatan akan dikirim ke tujuan baru, atau tidak dikirim lagi untuk jenis yang dimatikan."
 
+// msgTokenNotKept is P82 (not in the spec): the refusal of a Telegram
+// confirmation for a post that carried a bot token. The page shows the
+// other fields as sent but never the token, so the operator must type it
+// again; left empty, the next save keeps the stored token (or none).
+const msgTokenNotKept = "Konfirmasi tidak berlaku. Token bot yang Anda ketik tidak disimpan dan tidak ditampilkan " +
+	"lagi: ketik ulang token itu, lalu tekan Simpan pengaturan. Bila kolom token dibiarkan kosong, token bot tidak berubah."
+
 // telegramChange reports whether a save of f with the bot token field
 // token changes where alerts go or silences some (spec 5.1): a bot token
 // filled in, a chat id other than chat, or a kind on in kinds (as stored:
@@ -424,10 +431,17 @@ func (a *app) saveSettings(w http.ResponseWriter, r *http.Request) {
 	// A refused confirmation shows the form as it was sent, so the
 	// operator's edits are not lost; the bot token typed is not in it
 	// (settingsForm never holds it), and the template escapes the rest.
+	// A post that carried a token says so (P82): the next save without
+	// it keeps the stored token and, when the token was the only
+	// Telegram change, asks no confirmation.
 	if telegramChange(f, token, prevChat, prevKinds) &&
 		!a.consumeConfirmOr(w, r, r.PostFormValue("confirm_token"), ActTelegram, auditSettings, 0, true, func() {
 			saved, _ := a.tokenSaved()
-			a.renderSettings(w, r, http.StatusForbidden, f, saved, msgConfirmInvalid)
+			msg := msgConfirmInvalid
+			if token != "" {
+				msg = msgTokenNotKept
+			}
+			a.renderSettings(w, r, http.StatusForbidden, f, saved, msg)
 		}) {
 		return
 	}

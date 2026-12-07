@@ -895,6 +895,10 @@ func TestTelegramChangeNeedsConfirm(t *testing.T) {
 			c := e.cookie()
 			before := telegramStored(t, e)
 			saves, _ := e.set.counts()
+			refusal := msgConfirmInvalid
+			if tc.form.Get("token") != "" {
+				refusal = msgTokenNotKept
+			}
 			for _, tok := range []string{"", "salah"} {
 				form := with(tc.form)
 				if tok != "" {
@@ -902,7 +906,7 @@ func TestTelegramChangeNeedsConfirm(t *testing.T) {
 				}
 				rec := e.do("POST", "/settings", form, c)
 				wantCode(t, rec, http.StatusForbidden)
-				wantBody(t, rec, msgConfirmInvalid)
+				wantBody(t, rec, refusal)
 				wantNoBody(t, rec, "harus 10 sampai")
 			}
 			if n, _ := e.set.counts(); n != saves || telegramStored(t, e) != before {
@@ -971,7 +975,7 @@ func TestRefusedTelegramKeepsEdits(t *testing.T) {
 		}
 		rec := e.do("POST", "/settings", f, c)
 		wantCode(t, rec, http.StatusForbidden)
-		wantBody(t, rec, msgConfirmInvalid,
+		wantBody(t, rec, msgTokenNotKept,
 			`name="chat_id" value="-1009999999999"`, `name="lag" value="120"`,
 			`name="nama_instansi" value="RS &#34;Uji&#34; &lt;b&gt;"`,
 			`name="kinds" value="`+monitor.KindJobFailed+`" checked`,
@@ -988,4 +992,72 @@ func TestRefusedTelegramKeepsEdits(t *testing.T) {
 	if set, _ := e.set.Load(); set.Lag != stored.Lag {
 		t.Fatalf("lag changed by a refused save: %s -> %s", stored.Lag, set.Lag)
 	}
+}
+
+// msgTokenNotKept is P82 (not in the spec): the refusal of a Telegram
+// confirmation for a post that carried a bot token. The page keeps the
+// other edits but never the token, so it says the token was not kept.
+const msgTokenNotKept = "Konfirmasi tidak berlaku. Token bot yang Anda ketik tidak disimpan dan tidak ditampilkan " +
+	"lagi: ketik ulang token itu, lalu tekan Simpan pengaturan. Bila kolom token dibiarkan kosong, token bot tidak berubah."
+
+// TestRefusedTokenOnlySaysTokenDropped (R98): a refused save whose only
+// Telegram change is a newly typed bot token keeps the other edits, never
+// writes the token into the page, and says (P82) that the token was not
+// kept, instead of promising a confirmation the next save would not ask
+// for. Saving again without the token keeps the old one, as P82 says;
+// with the token typed again the save is a Telegram change and needs its
+// confirmation.
+func TestRefusedTokenOnlySaysTokenDropped(t *testing.T) {
+	e := telegramBaseline(t)
+	c := e.cookie()
+	newToken := "987654321:AAH-tokenBaruYangLain_12"
+	form := with(validSettings(), "token", newToken, "lag", "120")
+	for _, tok := range []string{"", "salah"} {
+		f := with(form)
+		if tok != "" {
+			f.Set("confirm_token", tok)
+		}
+		rec := e.do("POST", "/settings", f, c)
+		wantCode(t, rec, http.StatusForbidden)
+		wantBody(t, rec, msgTokenNotKept, `name="lag" value="120"`,
+			// The browser asks again once the token is typed again.
+			`data-confirm-when-changed="token chat_id kinds"`)
+		wantNoBody(t, rec, newToken, "tokenBaru", botToken, "rahasiaBot", "ulangi konfirmasi")
+		if strings.Contains(between(rec.Body.String(), `name="token"`, ">"), "value=") {
+			t.Errorf("token field has a value: %s", between(rec.Body.String(), `name="token"`, ">"))
+		}
+	}
+
+	// Saved again as shown (the token field empty): the old token stays,
+	// as P82 said, and the other edits are stored.
+	rec := e.do("POST", "/settings", with(validSettings(), "lag", "120"), c)
+	wantCode(t, rec, http.StatusSeeOther)
+	if cfg, _ := e.tg.LoadConfig(); cfg.Token != botToken {
+		t.Fatalf("token after the save without it = %q, want the old one", cfg.Token)
+	}
+	if set, _ := e.set.Load(); set.Lag != 120*time.Second {
+		t.Fatalf("lag after the save = %s, want 120s", set.Lag)
+	}
+
+	// The token typed again needs the Telegram confirmation, as any
+	// Telegram change does.
+	rec = e.do("POST", "/settings", with(validSettings(), "lag", "120", "token", newToken), c)
+	wantCode(t, rec, http.StatusForbidden)
+	wantBody(t, rec, msgTokenNotKept)
+	f := with(validSettings(), "lag", "120", "token", newToken,
+		"confirm_token", windowToken(t, e.env, web.ActTelegram, "settings", 0, c))
+	wantCode(t, e.do("POST", "/settings", f, c), http.StatusSeeOther)
+	if cfg, _ := e.tg.LoadConfig(); cfg.Token != newToken {
+		t.Fatalf("token after the confirmed save = %q, want the new one", cfg.Token)
+	}
+}
+
+// TestRefusedWithoutTokenNoP82: a refused Telegram save that carried no
+// bot token keeps the plain refusal; P82 does not appear.
+func TestRefusedWithoutTokenNoP82(t *testing.T) {
+	e := telegramBaseline(t)
+	rec := e.do("POST", "/settings", with(validSettings(), "chat_id", "-1009999999999"), e.cookie())
+	wantCode(t, rec, http.StatusForbidden)
+	wantBody(t, rec, msgConfirmInvalid, `name="chat_id" value="-1009999999999"`)
+	wantNoBody(t, rec, "Token bot yang Anda ketik")
 }

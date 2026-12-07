@@ -64,9 +64,10 @@ const (
 	ActTelegram      = "telegram_settings" // settings, target id 0
 )
 
-// P34 (not in the spec): the light dialog's heading while the password
-// window is open (no password field); the heavy one keeps "Konfirmasi
-// dengan kata sandi". The dialog (app.js, confirmModal's heading) sets it;
+// P34 (not in the spec): the light dialog's heading while it asks no
+// password (no password field shown: from the moment it opens until the
+// panel answers need_password); with the password field, and for every
+// heavy action, the heading is "Konfirmasi dengan kata sandi". The dialog (app.js, confirmModal's heading) sets it;
 // TestLightDialogHeadingP34 checks that app.js says this text.
 const textConfirmHeadingWindow = "Konfirmasi tindakan"
 

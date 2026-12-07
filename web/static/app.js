@@ -510,8 +510,9 @@
         }
       },
       // heading: the dialog's title. P34 while a light action's dialog
-      // asks no password (inside the password window); once it asks for
-      // the password, and for every other action, the password one.
+      // asks no password (no password field: from opening until the
+      // panel answers need_password); once it asks for the password, and
+      // for every other action, "Konfirmasi dengan kata sandi".
       get heading() {
         return this.light && !this.askPassword ? "Konfirmasi tindakan" : "Konfirmasi dengan kata sandi";
       },
