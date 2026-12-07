@@ -48,11 +48,17 @@ func OpenWrites(ctx context.Context, db execer) error {
 
 // LockWrites: SET PERSIST super_read_only = ON, then SET PERSIST
 // read_only = ON. locked is true once the first statement succeeded:
-// MySQL then runs with both flags on (super_read_only turns read_only on)
-// and loads super_read_only=ON, which turns read_only on again, at its
-// next start whatever the option file says. An error with locked true is
-// the second statement's: the server is locked now and after a restart,
-// only read_only is not stored; the caller logs it and reports locked.
+// MySQL then runs with both flags on (super_read_only turns read_only on).
+// An error with locked true is the second statement's: the server is
+// locked now, and read_only=ON is not stored. What it starts with after a
+// restart then depends on what else is stored: with no stored read_only,
+// or a stored ON, the stored super_read_only=ON locks it again; with an
+// older stored read_only=OFF it starts ON/ON or OFF/OFF depending on the
+// order the two were stored in, which persisted_variables does not show
+// (restart_readonly.go). While a promote lock stands the guard locks such
+// a server again within a round (ensureLocked); it does not send the
+// second statement again while both flags read ON. The caller logs the
+// error and reports locked.
 func LockWrites(ctx context.Context, db execer) (locked bool, err error) {
 	if _, err := db.ExecContext(ctx, lockSuperStmt); err != nil {
 		return false, fmt.Errorf("kunci master (%s): %w", lockSuperStmt, err)

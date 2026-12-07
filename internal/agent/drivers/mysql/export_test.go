@@ -920,3 +920,30 @@ func EffectiveInitFiles(ctx context.Context, h Host) ([][]string, error) {
 	}
 	return out, nil
 }
+
+// SetLockedVerdict replaces the verdict promote asks on a server that is
+// read-only for applications (lockedVerdict).
+func SetLockedVerdict(f func(d *Driver, j *jobs.Job, db *sql.DB, p proto.PromoteParams, appsLocked bool) (openOwn bool, err error)) (restore func()) {
+	old := lockedVerdictOf
+	lockedVerdictOf = func(d *Driver, j *jobs.Job, db *sql.DB, p proto.PromoteParams, appsLocked bool) (bool, *oldRead, error) {
+		openOwn, err := f(d, j, db, p, appsLocked)
+		return openOwn, nil, err
+	}
+	return func() { lockedVerdictOf = old }
+}
+
+// TextPromoteAppsLocked is promote's refusal on read_only ON with
+// super_read_only OFF.
+var TextPromoteAppsLocked = textPromoteAppsLocked
+
+// SetGuardRaceHook runs f at the guard's stages "lock-read" (the round has
+// read the lock file) and "before-open" (the guard is about to open an
+// expired lock).
+func SetGuardRaceHook(f func(stage string)) (restore func()) {
+	old := guardRaceHook
+	guardRaceHook = f
+	return func() { guardRaceHook = old }
+}
+
+// ConfigureMayLift is mysql.configure's mayLift.
+func (d *Driver) ConfigureMayLift() (release func(), err error) { return d.configureMayLift() }

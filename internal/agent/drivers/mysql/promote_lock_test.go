@@ -1871,3 +1871,85 @@ func TestLockForPromoteNeverRefusesAfterLockWritten(t *testing.T) {
 		t.Errorf("lock with SET PERSIST read_only = ON failing = %+v; want taken", resp.Error)
 	}
 }
+
+// TestEnsureLockedRereadsLockFile (M-6): the guard reads the lock file
+// again right before it locks MySQL and right before it opens it. An
+// unlock-master that opened MySQL and removed the lock file after the
+// round read it is not undone (the master stays writable, with no lock
+// file); and a lock that replaced the round's one before the guard's open
+// (unlock-master, then lock-master) is not opened or removed.
+func TestEnsureLockedRereadsLockFile(t *testing.T) {
+	t.Run("unlock-master before the lock", func(t *testing.T) {
+		r := newLockRig(t, guardCandidateKey)
+		r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
+		r.tick(-time.Hour) // the guard has seen MySQL up and locked
+		r.wantLocked("before the race")
+		var once sync.Once
+		t.Cleanup(mysql.SetGuardRaceHook(func(stage string) {
+			if stage != "lock-read" {
+				return
+			}
+			once.Do(func() {
+				// What unlock-master does: open MySQL, then remove the file.
+				if err := mysql.OpenWrites(context.Background(), r.db); err != nil {
+					t.Error(err)
+				}
+				if err := r.d.Pins().ClearLock(); err != nil {
+					t.Error(err)
+				}
+			})
+		}))
+		r.tick(-time.Hour + time.Second)
+		if sro, ro := readOnly(t, r.db); sro || ro {
+			t.Errorf("after unlock-master crossed the guard: super_read_only=%v read_only=%v, want both OFF", sro, ro)
+		}
+		if got := pinFile(t, r.dir, mysql.LockFile); got != "" {
+			t.Errorf("lock file = %q, want none", got)
+		}
+		r.tick(-time.Hour + 2*time.Second)
+		if sro, ro := readOnly(t, r.db); sro || ro {
+			t.Errorf("a round later: super_read_only=%v read_only=%v, want both OFF", sro, ro)
+		}
+	})
+
+	t.Run("lock-master before the open", func(t *testing.T) {
+		r := newLockRig(t, guardCandidateKey)
+		r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
+		r.tick(0)
+		r.wantLocked("at the deadline")
+		cli := mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: r.deadline.Add(24 * time.Hour)}
+		var once sync.Once
+		t.Cleanup(mysql.SetGuardRaceHook(func(stage string) {
+			if stage != "before-open" {
+				return
+			}
+			once.Do(func() {
+				// unlock-master, then lock-master, while the guard read the
+				// candidate and the replicas.
+				if err := mysql.OpenWrites(context.Background(), r.db); err != nil {
+					t.Error(err)
+				}
+				if err := r.d.Pins().ClearLock(); err != nil {
+					t.Error(err)
+				}
+				if _, err := mysql.LockWrites(context.Background(), r.db); err != nil {
+					t.Error(err)
+				}
+				if _, written, err := r.d.Pins().WriteLockIfNone(cli); err != nil || !written {
+					t.Errorf("lock-master's lock: written %v, %v", written, err)
+				}
+			})
+		}))
+		r.tick(60 * time.Second)
+		r.wantLocked("after the grace, under lock-master's lock")
+		l, ok, err := r.d.Pins().ReadLock()
+		if err != nil || !ok || l.Candidate != mysql.CLILockCandidate {
+			t.Errorf("lock after the round = %+v, %v, %v; want lock-master's", l, ok, err)
+		}
+		for _, ev := range r.ev.all() {
+			if ev.Type == proto.EventLockExpired && strings.Contains(string(ev.Payload), "unlocked") {
+				t.Errorf("guard reported the master unlocked: %s", ev.Payload)
+			}
+		}
+	})
+}

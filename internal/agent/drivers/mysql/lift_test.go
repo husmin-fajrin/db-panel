@@ -803,3 +803,56 @@ func TestLoadTrailer(t *testing.T) {
 		}
 	}
 }
+
+// TestLiftDecidesOnBothFlags (M-1): a lift records "was read-only for
+// every account" from both flags (NoWrites), not from super_read_only
+// alone. On read_only ON with super_read_only ON the last end puts
+// super_read_only back; on read_only ON with super_read_only OFF and on
+// both OFF nothing is put back. On read_only OFF with super_read_only ON
+// (only a start produces it, and every account writes there) there is
+// nothing to put back either: the end leaves read_only OFF, where the
+// old code turned both ON.
+func TestLiftDecidesOnBothFlags(t *testing.T) {
+	for _, c := range []struct {
+		before, during, after string
+		wasOn                 bool
+	}{
+		{"1 0", "1 0", "1 0", false},
+		{"1 1", "1 0", "1 1", true},
+		{"0 0", "0 0", "0 0", false},
+		{"0 1", "0 0", "0 0", false},
+	} {
+		t.Run(strings.ReplaceAll(c.before, " ", "/"), func(t *testing.T) {
+			var db *sql.DB
+			var g *mysql.LiftGate
+			if c.before == "0 1" {
+				// Only a start produces it: an option file with both ON,
+				// then read_only=OFF stored (readonly_mix_test.go).
+				inst := testmysql.Start(t, testmysql.Options{})
+				writeOF(t, inst)
+				execOn(t, inst, "RESET PERSIST IF EXISTS super_read_only", "RESET PERSIST IF EXISTS read_only",
+					"SET PERSIST read_only = OFF")
+				if s := restarted(t, inst); s.running() != (runFlags{SRO: true}) {
+					t.Fatalf("after the restart: %s, want running OFF/ON", s)
+				}
+				db = rootDB(t, inst)
+				g = mysql.NewLiftGate(lockPath(t))
+			} else {
+				_, db, g, _ = liftedServer(t, c.before)
+			}
+			h := begin(t, g, db, nil)
+			if got := h.SuperWasOn(); got != c.wasOn {
+				t.Errorf("SuperWasOn = %v, want %v", got, c.wasOn)
+			}
+			if got := flags(t, db); got != c.during {
+				t.Errorf("flags during the lift = %s, want %s", got, c.during)
+			}
+			if err := h.End(); err != nil {
+				t.Fatalf("end: %v", err)
+			}
+			if got := flags(t, db); got != c.after {
+				t.Errorf("flags after the lift = %s, want %s", got, c.after)
+			}
+		})
+	}
+}

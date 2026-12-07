@@ -243,17 +243,24 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 	if step == openRefuse || step == openVerify {
 		// Nothing changed yet: the old master's read and the comparison of
 		// transactions decide (lockedVerdict).
-		openOwn, read, err := d.lockedVerdict(j, db, p, step == openRefuse)
+		openOwn, read, err := lockedVerdictOf(d, j, db, p, step == openRefuse)
 		if err != nil {
 			return res, err
 		}
 		pre = read
-		if openOwn {
+		switch {
+		case openOwn:
 			if mode, err = d.openOwnWrites(j, db, p, peerKey(p.OldSource)); err != nil {
 				return res, err
 			}
 			res.Resumed = true
 			step = openOwnDone
+		case step == openRefuse:
+			// M-8: on read_only ON with super_read_only OFF only the
+			// master in fact goes on; lockedVerdict refuses every other
+			// case itself, and an answer that neither opens nor refuses
+			// is refused here, never taken on to finishPromote.
+			return res, &commands.ParamError{Msg: textPromoteAppsLocked}
 		}
 	}
 	if step == openResume || step == openFinish {
@@ -270,6 +277,15 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 			// the opening is finished, never rolled back.
 			j.Logf("warn", "server ini sudah bisa ditulis oleh promote sebelumnya, tetapi super_read_only masih ON "+
 				"(MySQL dimulai ulang sebelum pembukaan tulis selesai); pembukaan tulis diselesaikan")
+			if err := d.finishWriteOpening(j, db, m); err != nil {
+				return res, err
+			}
+		} else if superStoredOn(ctx, db) {
+			// Both flags OFF, but super_read_only=OFF is not stored (M-1):
+			// the earlier run's second statement failed before MySQL
+			// stored it, and no restart came since. Sent again, as for
+			// the mix, so that a restart does not make this master
+			// read-only.
 			if err := d.finishWriteOpening(j, db, m); err != nil {
 				return res, err
 			}
@@ -295,7 +311,7 @@ type openStep int
 
 const (
 	openVerify  openStep = iota // read-only for every account: verify the old master, then open
-	openResume                  // writes open (both flags off): resume at 6
+	openResume                  // writes open (both flags off): the second statement again unless stored, then resume at 6
 	openFinish                  // read_only OFF, super_read_only ON: the second statement, then resume
 	openRefuse                  // read_only ON, super_read_only OFF: lockedVerdict, then refuse or open as master in fact
 	openOwnDone                 // (not a resumeOpen answer) opened as master in fact
@@ -324,6 +340,15 @@ func resumeOpen(ro, sro bool) openStep {
 	return openVerify
 }
 
+// superStoredOn reports whether super_read_only=OFF is not what MySQL has
+// stored (persisted_variables holds ON, or nothing, or cannot be read):
+// a resume on both flags OFF then sends the second write-opening statement
+// again (one idempotent statement).
+func superStoredOn(ctx context.Context, db *sql.DB) bool {
+	p, err := readPersistedFlags(ctx, db)
+	return err != nil || p.SuperReadOnly != "OFF"
+}
+
 // oldRead is the planned run's one read of the old master (st: flags and
 // gtid_executed from one statement, ReadPeer) and what it says compared
 // with this server: own, what this server holds that the old master
@@ -342,6 +367,9 @@ func compareWithOld(ctx context.Context, db *sql.DB, oldSet string) (own, behind
 	}
 	return strings.ReplaceAll(own, "\n", ""), strings.ReplaceAll(behind, "\n", ""), nil
 }
+
+// lockedVerdictOf is the lockedVerdict promote asks; tests replace it.
+var lockedVerdictOf = (*Driver).lockedVerdict
 
 // lockedVerdict is step 1 on a server applications cannot write to
 // (appsLocked: read_only ON with super_read_only OFF; else both ON). It

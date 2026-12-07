@@ -20,7 +20,9 @@ import (
 // tryGuard, and the dbpanel agent commands through AcquireLiftLock. A lift
 // only ever sends SET GLOBAL super_read_only = OFF and puts back only
 // super_read_only (plan evidence M1a: SET GLOBAL read_only = OFF turns
-// both off silently); read_only stays on throughout.
+// both off silently); read_only stays as it was throughout. Whether there
+// is anything to put back is decided on both flags (NoWrites): only a
+// server read-only for every account is made so again.
 
 // DefaultLiftLock is the lift lock file: in a 0700 directory, mode 0600,
 // both owned by the process's uid (root).
@@ -232,9 +234,10 @@ func AcquireLiftLock(path string) (release func(), err error) {
 }
 
 // liftGate counts the agent's lifts of read-only on one server (spec 5.2).
-// The first opener takes the file lock and records whether super_read_only
-// was on; every opener turns it off; the last one to end puts it back when
-// it was on. A CLONE that is past its data phase leaves through abandon,
+// The first opener takes the file lock and records whether the server was
+// read-only for every account (both flags ON: NoWrites); every opener
+// turns super_read_only off; the last one to end puts it back when the
+// server was. A CLONE that is past its data phase leaves through abandon,
 // which puts nothing back.
 type liftGate struct {
 	path string
@@ -242,7 +245,7 @@ type liftGate struct {
 	mu      sync.Mutex
 	holders int
 	lock    *os.File // the gate's flock while holders > 0
-	superOn bool     // super_read_only as the first opener read it
+	superOn bool     // both flags ON (NoWrites) as the first opener read them
 }
 
 func newLiftGate(path string) *liftGate { return &liftGate{path: path} }
@@ -262,10 +265,13 @@ type liftHold struct {
 // begin lifts read-only for one opener: it keeps a connection of db (its
 // session wait_timeout raised), takes the file lock as the first opener
 // (waiting up to liftLockWait, else ErrLiftHeldByCommand) and records
-// super_read_only, then sends SET GLOBAL super_read_only = OFF, the only
+// whether both flags were ON (M-1: read_only OFF with super_read_only ON,
+// which only a start produces, lets every account write, so there is
+// nothing to put back: SET GLOBAL super_read_only = ON would turn
+// read_only ON too), then sends SET GLOBAL super_read_only = OFF, the only
 // statement a lift sends. Nothing has changed when it fails: a first
 // opener whose OFF failed (perhaps after it was applied) sends SET GLOBAL
-// super_read_only = ON when it was on.
+// super_read_only = ON when both were on.
 func (g *liftGate) begin(ctx context.Context, db *sql.DB, logf func(level, format string, args ...any)) (*liftHold, error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -284,13 +290,13 @@ func (g *liftGate) begin(ctx context.Context, db *sql.DB, logf func(level, forma
 			conn.Close()
 			return nil, err
 		}
-		var on bool
-		if err := conn.QueryRowContext(ctx, "SELECT @@GLOBAL.super_read_only").Scan(&on); err != nil {
+		var ro, sro bool
+		if err := conn.QueryRowContext(ctx, "SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only").Scan(&ro, &sro); err != nil {
 			f.Close()
 			conn.Close()
-			return nil, fmt.Errorf("baca super_read_only: %w", err)
+			return nil, fmt.Errorf("baca read_only/super_read_only: %w", err)
 		}
-		g.lock, g.superOn = f, on
+		g.lock, g.superOn = f, NoWrites(ro, sro)
 	}
 	// Sent by every opener: the first one's may have been put back since.
 	if _, err := conn.ExecContext(ctx, "SET GLOBAL super_read_only = OFF"); err != nil {
@@ -394,8 +400,8 @@ func errLiftLockUnopenable(path string, cause error) error {
 		`Perbaiki sebabnya di server itu, lalu tekan "Ulangi dari tahap ini"`, path, cause)
 }
 
-// superWasOn reports whether super_read_only was on when the first opener
-// of the lift read it.
+// superWasOn reports whether both flags were on (NoWrites) when the first
+// opener of the lift read them.
 func (h *liftHold) superWasOn() bool { return h.superOn }
 
 // loadTrailer is loadTrailer for a load under h: only the first opener's
@@ -403,9 +409,9 @@ func (h *liftHold) superWasOn() bool { return h.superOn }
 // the first still lifts it, and the last holder's end restores it.
 func (h *liftHold) loadTrailer(full bool) string { return loadTrailer(full, h.superWasOn() && h.first) }
 
-// end ends the hold. The last opener reads super_read_only on its kept
-// connection and, only when it is off and was on, sends SET GLOBAL
-// super_read_only = ON, bounded by restoreTimeout whatever the job's
+// end ends the hold. The last opener reads both flags on its kept
+// connection and, only when they are not both on and both were, sends SET
+// GLOBAL super_read_only = ON, bounded by restoreTimeout whatever the job's
 // context; a failure is logged as the agent's own and returned, and the
 // file lock is released all the same (the guard locks the server again).
 // Ending again, or after abandon, does nothing.
@@ -445,18 +451,20 @@ func (h *liftHold) finish(restore bool) error {
 	return err
 }
 
-// restore puts super_read_only back on h's kept connection unless it is on
-// already (a full dump's load puts it back in its own stream, after which
-// no agent session may set it: X7).
+// restore puts super_read_only back on h's kept connection (which turns
+// read_only on too) unless both flags are on already (a full dump's load
+// puts it back in its own stream, after which no agent session may set
+// it: X7). It runs only for a lift of a server read-only for every
+// account, so whatever the two read now, the answer is both ON.
 func (h *liftHold) restore() error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(h.ctx), restoreTimeout)
 	defer cancel()
-	var on bool
-	if err := h.conn.QueryRowContext(ctx, "SELECT @@GLOBAL.super_read_only").Scan(&on); err != nil {
-		h.logf("error", "reading super_read_only to put read-only back failed: %v", err)
-		return fmt.Errorf("baca super_read_only: %w", err)
+	var ro, sro bool
+	if err := h.conn.QueryRowContext(ctx, "SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only").Scan(&ro, &sro); err != nil {
+		h.logf("error", "reading read_only and super_read_only to put read-only back failed: %v", err)
+		return fmt.Errorf("baca read_only/super_read_only: %w", err)
 	}
-	if on {
+	if NoWrites(ro, sro) {
 		return nil
 	}
 	const q = "SET GLOBAL super_read_only = ON"

@@ -2553,3 +2553,100 @@ func TestCLIPairRateLimited(t *testing.T) {
 		t.Errorf("token file gone after a rate-limited pairing: %v", err)
 	}
 }
+
+// P82 (not in the spec): unlock-master's question on a master whose
+// promote lock file cannot be read; %v is the read's error.
+const unlockUnreadableP82 = "Kunci promosi di server ini tidak bisa dibaca (%v); kunci itu mungkin dipasang untuk promote ke server lain. Perintah ini membuka MySQL server ini untuk ditulis dan menghapus berkas kunci itu tanpa memeriksa kandidat atau replika mana pun; bila salah satunya sudah menjadi master, Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
+
+// P83 (not in the spec): what unlock-master --ya says it bypasses on a
+// master whose promote lock file cannot be read.
+const unlockUnreadableYaP83 = "Perhatian: kunci promosi di server ini tidak bisa dibaca (%v); MySQL dibuka untuk ditulis tanpa memeriksa kandidat atau replika mana pun. Bila salah satunya sudah menjadi master, kini ada dua master yang bisa ditulis."
+
+// TestUnlockMasterAsksWhenLockFileUnreadable (M-3): on a master whose
+// promote lock file cannot be read, unlock-master asks first (P82), as
+// under a candidate's lock: any answer but "ya", or no input, cancels with
+// P3 and changes nothing; "ya" opens and removes the file (C7); --ya opens
+// without asking and says what it bypasses (P83); a file that became
+// readable while root read the question opens nothing (P4).
+func TestUnlockMasterAsksWhenLockFileUnreadable(t *testing.T) {
+	f := newUnlockFixture(t)
+	broken := func() (string, *mysql.Pins, error) {
+		t.Helper()
+		dir, p := f.server("master", mysql.PromoteLock{})
+		if err := os.WriteFile(filepath.Join(dir, mysql.LockFile), []byte("{bukan json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, cause := p.ReadLock()
+		if cause == nil {
+			t.Fatal("the broken lock file reads")
+		}
+		return dir, p, cause
+	}
+
+	for _, input := range []string{"", "\n", "tidak\n", "y\n"} {
+		dir, _, cause := broken()
+		code, out, errOut := runSetRole(input, "unlock-master", "--dir", dir)
+		if want := fmt.Sprintf(unlockUnreadableP82, cause) + unlockCancelledP3 + "\n"; code != 1 || out != want || errOut != "" {
+			t.Errorf("answer %q: code %d, stdout %q, stderr %q; want 1, P82 then P3", input, code, out, errOut)
+		}
+		if ro, sro := f.flags(); ro != "1" || sro != "1" {
+			t.Errorf("answer %q: read_only %s, super_read_only %s; want 1, 1", input, ro, sro)
+		}
+		if got := lockFile(t, dir); got != "{bukan json" {
+			t.Errorf("answer %q: lock file %q, want it unchanged", input, got)
+		}
+	}
+
+	dir, p, cause := broken()
+	code, out, errOut := runSetRole("ya\n", "unlock-master", "--dir", dir)
+	if want := fmt.Sprintf(unlockUnreadableP82, cause) + unlockC7 + "\n"; code != 0 || out != want || errOut != "" {
+		t.Errorf("ya: code %d, stdout %q, stderr %q; want 0, P82 then C7", code, out, errOut)
+	}
+	if ro, sro := f.flags(); ro != "0" || sro != "0" {
+		t.Errorf("ya: read_only %s, super_read_only %s; want 0, 0", ro, sro)
+	}
+	if _, ok, err := p.ReadLock(); ok || err != nil {
+		t.Errorf("ya: lock after unlock %v, %v; want none", ok, err)
+	}
+
+	dir, p, cause = broken()
+	code, out, errOut = runSetRole("", "unlock-master", "--ya", "--dir", dir)
+	if want := fmt.Sprintf(unlockUnreadableYaP83, cause) + "\n"; code != 0 || out != unlockC7+"\n" || errOut != want {
+		t.Errorf("--ya: code %d, stdout %q, stderr %q; want 0, C7, and P83 on stderr", code, out, errOut)
+	}
+	if ro, sro := f.flags(); ro != "0" || sro != "0" {
+		t.Errorf("--ya: read_only %s, super_read_only %s; want 0, 0", ro, sro)
+	}
+	if _, ok, err := p.ReadLock(); ok || err != nil {
+		t.Errorf("--ya: lock after unlock %v, %v; want none", ok, err)
+	}
+
+	// A lock file that reads again (or is gone) while root read the
+	// question: nothing opens on what was shown.
+	for _, c := range []struct {
+		name   string
+		change func(p *mysql.Pins)
+	}{
+		{"readable again", func(p *mysql.Pins) {
+			if err := p.WriteLock(candidateLock()); err != nil {
+				t.Error(err)
+			}
+		}},
+		{"removed", func(p *mysql.Pins) {
+			if err := p.ClearLock(); err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		dir, p, _ := broken()
+		in := &hookReader{r: strings.NewReader("ya\n"), f: func() { c.change(p) }}
+		var stdout, stderr bytes.Buffer
+		code := RunCLI([]string{"unlock-master", "--dir", dir}, in, &stdout, &stderr)
+		if code != 1 || stderr.String() != unlockChangedP4+"\n" || strings.Contains(stdout.String(), unlockC7) {
+			t.Errorf("%s: code %d, stdout %q, stderr %q; want 1 and P4", c.name, code, stdout.String(), stderr.String())
+		}
+		if ro, sro := f.flags(); ro != "1" || sro != "1" {
+			t.Errorf("%s: read_only %s, super_read_only %s; want 1, 1", c.name, ro, sro)
+		}
+	}
+}

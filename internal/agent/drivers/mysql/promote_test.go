@@ -833,3 +833,62 @@ func TestPromotePersistsReadOnlyBeforeReleasingStartLock(t *testing.T) {
 	// Read-only again, the job goes on to its own checks (the master is up).
 	r.wantFailed(done, "bukan keadaan darurat")
 }
+
+// TestOpenSuperResendBothFlags (M-1): a resume decides on both flags. A
+// promote whose first write-opening statement was applied and stored,
+// and whose second was not (no restart since: both flags read OFF, while
+// super_read_only=ON is still stored), resumes and sends the second
+// statement again, so that no restart makes the new master read-only.
+func TestOpenSuperResendBothFlags(t *testing.T) {
+	r := newPromoteRig(t)
+	at := time.Now().UTC().Truncate(time.Second)
+	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source, At: at}); err != nil {
+		t.Fatal(err)
+	}
+	// The earlier run: STOP REPLICA, then the first statement only.
+	execAll(t, r.rdb, "STOP REPLICA", "SET PERSIST read_only = OFF")
+	if sro, ro := readOnly(t, r.rdb); sro || ro {
+		t.Fatalf("before the rerun: super_read_only=%v read_only=%v, want both off", sro, ro)
+	}
+	if got := persisted(t, r.rdb, "super_read_only"); got != "ON" {
+		t.Fatalf("before the rerun: stored super_read_only = %q, want ON", got)
+	}
+	peer := &fakePeer{}
+	t.Cleanup(mysql.SetReadPeer(peer.read))
+	t.Cleanup(mysql.SetProbePeer(func(context.Context, string, int, time.Duration) error {
+		t.Error("the rerun probed the old master")
+		return nil
+	}))
+	res := promoteResult(t, r.run(r.params(proto.PromotePlanned)))
+	if !res.Resumed || res.Mode != proto.PromotePlanned {
+		t.Errorf("result = %+v; want resumed as planned", res)
+	}
+	if n := peer.count(); n != 0 {
+		t.Errorf("the rerun read the old master %d times; a resume does not verify again", n)
+	}
+	r.wantPromoted(res, proto.PromotePlanned)
+}
+
+// TestOpenRefuseExplicit (M-8): on read_only ON with super_read_only OFF a
+// verdict that neither refuses nor opens is refused all the same: nothing
+// is stopped, reset or pinned, and the flags stay as they were.
+func TestOpenRefuseExplicit(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.rdb, "SET GLOBAL super_read_only = OFF")
+	t.Cleanup(mysql.SetLockedVerdict(func(*mysql.Driver, *jobs.Job, *sql.DB, proto.PromoteParams, bool) (bool, error) {
+		return false, nil
+	}))
+	d := r.run(r.params(proto.PromotePlanned))
+	if d.OK || !strings.Contains(d.Error, mysql.TextPromoteAppsLocked) {
+		t.Fatalf("promote on read_only ON, super_read_only OFF = ok %v, %q; want refused with textPromoteAppsLocked", d.OK, d.Error)
+	}
+	if sro, ro := readOnly(t, r.rdb); sro || !ro {
+		t.Errorf("after the refusal: super_read_only=%v read_only=%v; want OFF, ON as before", sro, ro)
+	}
+	if got := pinFile(t, r.dir, mysql.RoleFile); got != "replica" {
+		t.Errorf("role pin after the refusal = %q, want replica", got)
+	}
+	if n := count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration"); n != 1 {
+		t.Errorf("%d replication channels after the refusal, want 1", n)
+	}
+}

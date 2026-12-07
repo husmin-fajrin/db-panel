@@ -955,7 +955,9 @@ func parseUnlockMasterArgs(args []string, stderr io.Writer) (dir string, yes, ok
 // Under a promote lock with a candidate it asks first (C9; --ya skips the
 // question and prints what it bypasses instead): it opens only on "ya",
 // and only when the lock and the role on disk are still the ones the
-// question was asked about.
+// question was asked about. A lock file that cannot be read is asked
+// about the same way (P82; --ya: P83), since it may hold a candidate's
+// lock.
 func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int {
 	dir, yes, ok := parseUnlockMasterArgs(args, stderr)
 	if !ok {
@@ -976,7 +978,32 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		}
 		return 1
 	}
-	if lerr == nil && locked && l.Candidate != mysql.CLILockCandidate {
+	if lerr != nil {
+		// A lock file that cannot be read may hold a candidate's lock (M-3):
+		// asked as under one, with the read's error in place of the
+		// candidate (--ya skips the question and says what it bypasses).
+		if yes {
+			fmt.Fprintf(stderr, unlockMasterUnreadableYa+"\n", lerr)
+		} else {
+			fmt.Fprintf(stdout, unlockMasterUnreadableAsk, lerr)
+			line, _ := bufio.NewReader(in).ReadString('\n')
+			if strings.TrimSpace(line) != "ya" {
+				fmt.Fprintln(stdout, unlockMasterCancelled)
+				return 1
+			}
+			// Nothing opens on what was shown unless the role is the same
+			// and the file still cannot be read: one that reads now (or is
+			// gone) is a changed lock.
+			if now, err := p.RoleErr(); err != nil || now != role {
+				fmt.Fprintln(stderr, setRoleChanged)
+				return 1
+			}
+			if _, _, err := p.ReadLock(); err == nil {
+				fmt.Fprintln(stderr, unlockMasterLockChanged)
+				return 1
+			}
+		}
+	} else if locked && l.Candidate != mysql.CLILockCandidate {
 		if yes {
 			// Say what this bypasses (SA-11): the guard's reads of the
 			// candidate and of the replicas the lock lists.
@@ -1024,6 +1051,12 @@ const (
 	// unlockMasterAsk is the question under a candidate's promote lock
 	// (C9): the candidate, then the deadline.
 	unlockMasterAsk = "Server ini dikunci untuk promote kandidat %s (tenggat %s). Perintah ini membuka kunci tanpa memeriksa kandidat itu atau replika lain; bila salah satunya sudah menjadi master, Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
+	// unlockMasterUnreadableAsk is the question when the promote lock file
+	// cannot be read (P82, not in the spec): the read's error.
+	unlockMasterUnreadableAsk = "Kunci promosi di server ini tidak bisa dibaca (%v); kunci itu mungkin dipasang untuk promote ke server lain. Perintah ini membuka MySQL server ini untuk ditulis dan menghapus berkas kunci itu tanpa memeriksa kandidat atau replika mana pun; bila salah satunya sudah menjadi master, Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
+	// unlockMasterUnreadableYa is what --ya bypasses when the promote
+	// lock file cannot be read (P83, not in the spec): the read's error.
+	unlockMasterUnreadableYa = "Perhatian: kunci promosi di server ini tidak bisa dibaca (%v); MySQL dibuka untuk ditulis tanpa memeriksa kandidat atau replika mana pun. Bila salah satunya sudah menjadi master, kini ada dua master yang bisa ditulis."
 	// unlockMasterCancelled follows any answer but "ya" (P3).
 	unlockMasterCancelled = "Dibatalkan; kunci tidak dibuka."
 	// unlockMasterLockChanged: the lock was removed, or its candidate or

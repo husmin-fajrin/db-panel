@@ -213,6 +213,10 @@ func configure(ctx context.Context, h Host, p proto.ConfigureParams, keepServerI
 var errConfigureLocked = errors.New("server ini sedang dikunci untuk promote; plugin clone tidak dipasang selama itu supaya " +
 	"server tetap tidak bisa ditulis. Jalankan lagi sesudah promote selesai atau kuncinya dibuka")
 
+// P42 (not in the spec): configureMayLift when the promote lock file
+// cannot be read; %v is the cause.
+const textConfigureLockUnreadable = "kunci promosi tidak bisa dibaca (%v); plugin clone tidak dipasang dan keadaan baca-saja server ini tidak diubah. Bila tidak ada promote yang sedang berjalan, buka di server ini: sudo dbpanel agent unlock-master"
+
 // configureMayLift is mysql.configure's mayLift: while a promote lock
 // stands on this server (a planned promotion's or lock-master's), or its
 // file cannot be read, read-only is not lifted for the clone plugin, so
@@ -227,6 +231,12 @@ func (d *Driver) configureMayLift() (release func(), err error) {
 		_, locked, err := d.pins.ReadLock()
 		if err != nil {
 			d.promoteMu.Unlock()
+			// P42 names unlock-master, which opens only a pinned master
+			// (and asks first on an unreadable lock file); on a server
+			// pinned otherwise the refusal names no command.
+			if d.pins.RoleIs(roleMaster) {
+				return nil, fmt.Errorf(textConfigureLockUnreadable, err)
+			}
 			return nil, fmt.Errorf("kunci promosi tidak bisa dibaca (%w); plugin clone tidak dipasang supaya server tetap tidak bisa ditulis", err)
 		}
 		if locked {

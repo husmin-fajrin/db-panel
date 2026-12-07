@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -505,6 +506,48 @@ func TestConfigureLiftsAsBeforeWithoutPromoteLock(t *testing.T) {
 	for _, want := range []string{"SET GLOBAL super_read_only = OFF", "INSTALL PLUGIN clone", "SET GLOBAL super_read_only = ON"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("statements sent = %q; want %q among them", got, want)
+		}
+	}
+}
+
+// p42 is P42 (not in the spec), word for word: mysql.configure's refusal
+// to lift read-only for the clone plugin on a master whose promote lock
+// file cannot be read; %v is the cause.
+const p42 = "kunci promosi tidak bisa dibaca (%v); plugin clone tidak dipasang dan keadaan baca-saja server ini tidak diubah. " +
+	"Bila tidak ada promote yang sedang berjalan, buka di server ini: sudo dbpanel agent unlock-master"
+
+// TestConfigureLockUnreadableTextP42 (Task 20 M1): on a pinned master
+// whose promote lock file cannot be read, configureMayLift refuses with
+// P42 in full, the read's error as its cause. unlock-master, which P42
+// names, runs only on a master: on a server pinned otherwise the refusal
+// names no command.
+func TestConfigureLockUnreadableTextP42(t *testing.T) {
+	for _, role := range []string{"master", "replica"} {
+		dir := pinDir(t, role, "")
+		if role == "replica" {
+			dir = pinDir(t, role, "127.0.0.1:3306")
+		}
+		if err := os.WriteFile(filepath.Join(dir, mysql.LockFile), []byte("{bukan json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r := newPinRig(t, nil, dir)
+		_, _, cause := r.d.Pins().ReadLock()
+		if cause == nil {
+			t.Fatal("ReadLock read the broken lock file")
+		}
+		release, err := r.d.ConfigureMayLift()
+		if err == nil {
+			release()
+			t.Fatalf("%s: configureMayLift allowed the lift with an unreadable lock file", role)
+		}
+		if role == "master" {
+			if want := fmt.Sprintf(p42, cause); err.Error() != want {
+				t.Errorf("master: refusal = %q\nwant %q", err, want)
+			}
+			continue
+		}
+		if !strings.Contains(err.Error(), "kunci promosi tidak bisa dibaca") || strings.Contains(err.Error(), "unlock-master") {
+			t.Errorf("%s: refusal = %q; want the unreadable lock said, and no unlock-master", role, err)
 		}
 	}
 }

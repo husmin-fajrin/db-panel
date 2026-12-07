@@ -771,6 +771,7 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 	if d.pins.Role() != roleMaster {
 		return nil
 	}
+	guardRaceHook("lock-read")
 	db, err := h.Open(ctx)
 	if err != nil {
 		// MySQL is down (or refuses the account): the lock is put back
@@ -779,8 +780,15 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 		return nil
 	}
 	defer db.Close()
-	if err := d.ensureLocked(ctx, db); err != nil {
+	gone, err := d.ensureLocked(ctx, db)
+	if err != nil {
 		return err
+	}
+	if gone {
+		// Removed since the round read it (unlock-master): nothing more
+		// to guard.
+		d.guard.reset(nil)
+		return nil
 	}
 	if l.Candidate == CLILockCandidate || now.Before(l.Deadline) || now.Before(d.guard.nextRead) {
 		return nil
@@ -788,32 +796,48 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 	return d.guardExpired(ctx, db, l, now)
 }
 
+// guardRaceHook runs at the guard's stages "lock-read" and "before-open";
+// tests replace it to cross the guard with a command run meanwhile.
+var guardRaceHook = func(stage string) {}
+
 // ensureLocked locks MySQL (LockWrites: both flags ON and persisted) when
 // the guard did not see it up before, or reads read_only or
 // super_read_only off: super_read_only ON with read_only OFF, which only a
 // start can produce, is writable for every client. A lock whose second
 // statement failed is logged and counts as locked (super_read_only ON and
 // persisted). The caller holds promoteMu.
-func (d *Driver) ensureLocked(ctx context.Context, db *sql.DB) error {
+//
+// The lock file is read again right before LockWrites (M-6): an
+// unlock-master that opened MySQL and removed the file after the round
+// read it is not undone; gone is true then and nothing is sent. A file
+// that cannot be read now keeps the lock. Another lock written meanwhile
+// is locked for like the round's (lock-master locks MySQL before it
+// writes its file; mysql.lockForPromote waits for promoteMu).
+func (d *Driver) ensureLocked(ctx context.Context, db *sql.DB) (gone bool, err error) {
+	var ro, sro bool
 	if d.guard.up {
-		var ro, sro bool
 		if err := db.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro); err != nil {
-			return fmt.Errorf("baca read_only/super_read_only: %w", err)
+			return false, fmt.Errorf("baca read_only/super_read_only: %w", err)
 		}
 		if NoWrites(ro, sro) {
-			return nil
+			return false, nil
 		}
+	}
+	if _, locked, err := d.pins.ReadLock(); err == nil && !locked {
+		return true, nil
+	}
+	if d.guard.up {
 		d.warnLimited("promote lock present but read_only or super_read_only was off; locking again", "read_only", ro, "super_read_only", sro)
 	}
 	locked, err := LockWrites(ctx, flagExec(db))
 	if !locked {
-		return fmt.Errorf("pasang lagi kunci promosi: %w", err)
+		return false, fmt.Errorf("pasang lagi kunci promosi: %w", err)
 	}
 	if err != nil {
 		d.warnLimited("promote lock put back, but read_only not persisted", "err", err)
 	}
 	d.guard.up = true
-	return nil
+	return false, nil
 }
 
 // guardExpired handles lock l past its deadline when a read is due. The
@@ -913,6 +937,15 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		// Every listed replica read read-only (or writable without this
 		// server's transactions): open, on a context of its own so that
 		// what the reads left of the tick's never cuts the unlock short.
+		guardRaceHook("before-open")
+		// The reads above take up to a minute: the lock file is read
+		// again, and writes open only under the very lock the round
+		// read. One removed meanwhile (unlock-master) or replaced (then
+		// lock-master) is left to the next round; one that cannot be read
+		// keeps MySQL locked.
+		if cur, ok, err := d.pins.ReadLock(); err != nil || !ok || cur.Candidate != l.Candidate || !cur.Deadline.Equal(l.Deadline) {
+			return err
+		}
 		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
 		defer cancel()
 		// Both flags stored OFF; on an error the lock file stays and the
