@@ -253,10 +253,12 @@ const (
 // does not turn the row off. The disk alert keeps the threshold.
 const gateDiskCeiling = 95
 
-// textG10bf is the account row's fix while a connected server's
-// account is not known yet (Ruling R40): stored before the panel read it
-// (an upgrade), it is read on Segarkan. %s is refreshButton.
-const textG10bf = "Klik %s di kartu MySQL halaman server itu, lalu muat ulang halaman ini."
+// textG10bf is P41 (not in the spec): the account row's fix while a
+// connected server's account is not known yet (Ruling R40): stored before
+// the panel read it (an upgrade), it is read on Segarkan. The first %s is
+// refreshButton; the last %s is the names of the connected servers without
+// account, joined ", " (as textG4b joins its names).
+const textG10bf = "Klik %s di kartu MySQL halaman server %s, lalu muat ulang halaman ini."
 
 // refreshButton is the label of the MySQL card's button that posts
 // /servers/{id}/mysql/refresh (server_detail.html).
@@ -645,10 +647,11 @@ func (c *gateCtx) diskRow() (GateRow, error) {
 // replika without a connected inventory (its MySQL not connected yet) is
 // not judged; any other server without one is not known yet (G10b, Ruling
 // R30), and so is a connected inventory without the account; a yellow row
-// with such an inventory gets textG10bf as its fix (Ruling R40).
+// with such an inventory gets textG10bf as its fix (Ruling R40), naming
+// the servers with such an inventory (P41).
 func (c *gateCtx) accountRow() (GateRow, error) {
 	var vs []verdict
-	refresh := false // a connected server's account is not known yet
+	var refresh []string // connected servers whose account is not known yet
 	for _, s := range c.servers {
 		skip := c.in.Action == GateCreateReplica && s.srv.ID == c.in.TargetID
 		inv, err := c.r.d.Store.GetInventory(s.srv.ID)
@@ -667,14 +670,14 @@ func (c *gateCtx) accountRow() (GateRow, error) {
 			vs = append(vs, yellow(textG10b, labelAccount, s.srv.Name))
 		case inv.Account == "":
 			vs = append(vs, yellow(textG10b, labelAccount, s.srv.Name))
-			refresh = true
+			refresh = append(refresh, s.srv.Name)
 		case gateAccountUser(inv.Account) == rootUser:
 			vs = append(vs, red(textG6a, s.srv.Name))
 		}
 	}
 	row := combine(keyAccount, labelAccount, vs, fmt.Sprintf(textG6f, refreshButton))
-	if row.Status == GateYellow && refresh {
-		row.Fix = fmt.Sprintf(textG10bf, refreshButton)
+	if row.Status == GateYellow && len(refresh) > 0 {
+		row.Fix = fmt.Sprintf(textG10bf, refreshButton, strings.Join(refresh, ", "))
 	}
 	return row, nil
 }

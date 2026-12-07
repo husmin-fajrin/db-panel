@@ -336,6 +336,137 @@ func goConsts(t *testing.T, path string) (map[string]string, []string) {
 	return vals, order
 }
 
+// gateRowTexts is the string constants of gate.go (consts, from goConsts)
+// that reach a gate row's Detail or Fix, by name, found by where they flow
+// rather than by their names: a constant assigned to .Detail or .Fix, or
+// set as Detail, Fix or a verdict's text in a composite literal; the format
+// of a fmt.Sprintf there; a local variable assigned to one; and an argument
+// of a gate.go function at a parameter that flows to one (red's format,
+// combine's and perServer's fix, markRow's detail and fix), repeated until
+// nothing more is found.
+func gateRowTexts(t *testing.T, consts map[string]string) map[string]string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), gateSourcePath, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	funcs := map[string]*ast.FuncDecl{}
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
+			funcs[fd.Name.Name] = fd
+		}
+	}
+	callee := func(c *ast.CallExpr) string {
+		switch fn := c.Fun.(type) {
+		case *ast.Ident:
+			return fn.Name
+		case *ast.SelectorExpr:
+			return fn.Sel.Name
+		}
+		return ""
+	}
+	// textIdents is the identifiers whose value is the text of x: through
+	// parentheses, string concatenation and fmt.Sprintf's format; other
+	// calls are values, not texts (their text parameters are sinks of
+	// their own).
+	var textIdents func(x ast.Expr) []*ast.Ident
+	textIdents = func(x ast.Expr) []*ast.Ident {
+		switch x := x.(type) {
+		case *ast.Ident:
+			return []*ast.Ident{x}
+		case *ast.ParenExpr:
+			return textIdents(x.X)
+		case *ast.BinaryExpr:
+			return append(textIdents(x.X), textIdents(x.Y)...)
+		case *ast.CallExpr:
+			if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Sprintf" && len(x.Args) > 0 {
+				return textIdents(x.Args[0])
+			}
+		}
+		return nil
+	}
+	textParams := map[string]map[int]bool{} // function name -> parameter index
+	found := map[string]string{}
+	for changed := true; changed; {
+		changed = false
+		for name, fd := range funcs {
+			params := map[string]int{}
+			for _, field := range fd.Type.Params.List {
+				for _, n := range field.Names {
+					params[n.Name] = len(params)
+				}
+			}
+			locals := map[string][]ast.Expr{}
+			var sinks []ast.Expr
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.AssignStmt:
+					if len(n.Lhs) != len(n.Rhs) {
+						break
+					}
+					for i, l := range n.Lhs {
+						switch l := l.(type) {
+						case *ast.Ident:
+							locals[l.Name] = append(locals[l.Name], n.Rhs[i])
+						case *ast.SelectorExpr:
+							if l.Sel.Name == "Detail" || l.Sel.Name == "Fix" {
+								sinks = append(sinks, n.Rhs[i])
+							}
+						}
+					}
+				case *ast.KeyValueExpr:
+					if k, ok := n.Key.(*ast.Ident); ok && (k.Name == "Detail" || k.Name == "Fix" || k.Name == "text") {
+						sinks = append(sinks, n.Value)
+					}
+				case *ast.CallExpr:
+					for i, arg := range n.Args {
+						if textParams[callee(n)][i] {
+							sinks = append(sinks, arg)
+						}
+					}
+				}
+				return true
+			})
+			seen := map[string]bool{}
+			var resolve func(id *ast.Ident)
+			resolve = func(id *ast.Ident) {
+				if seen[id.Name] {
+					return
+				}
+				seen[id.Name] = true
+				if i, ok := params[id.Name]; ok {
+					if textParams[name] == nil {
+						textParams[name] = map[int]bool{}
+					}
+					if !textParams[name][i] {
+						textParams[name][i], changed = true, true
+					}
+					return
+				}
+				if rhs, ok := locals[id.Name]; ok {
+					for _, x := range rhs {
+						for _, id := range textIdents(x) {
+							resolve(id)
+						}
+					}
+					return
+				}
+				if v, ok := consts[id.Name]; ok {
+					if _, had := found[id.Name]; !had {
+						found[id.Name], changed = v, true
+					}
+				}
+			}
+			for _, x := range sinks {
+				for _, id := range textIdents(x) {
+					resolve(id)
+				}
+			}
+		}
+	}
+	return found
+}
+
 // textFragments is the literal parts of a format text: what a guide quoting
 // it with placeholders for its values must hold.
 func textFragments(format string) []string {
@@ -349,44 +480,20 @@ func textFragments(format string) []string {
 }
 
 // TestGuideRedRowsMatchGate: "Memperbaiki baris merah" has one
-// sub-section per precondition row, titled with the row's label, and
-// quotes every detail and fix text of the rows as the code has them.
+// sub-section per precondition row, titled with the row's label
+// (TestGuideCoversAllGateTexts checks the texts it quotes).
 func TestGuideRedRowsMatchGate(t *testing.T) {
 	gate, order := goConsts(t, gateSourcePath)
 	var labels []string
-	texts := map[string]string{}
-	textRe := regexp.MustCompile(`^textG[0-9]+[a-z]*$`)
 	for _, name := range order {
-		switch {
-		case strings.HasPrefix(name, "label"):
+		if strings.HasPrefix(name, "label") {
 			labels = append(labels, gate[name])
-		case textRe.MatchString(name) && name != "textG0":
-			texts[name] = gate[name]
 		}
 	}
-	if len(labels) != 12 || len(texts) < 30 {
-		t.Fatalf("gate.go: %d labels, %d texts; the parse missed some", len(labels), len(texts))
+	if len(labels) != 12 {
+		t.Fatalf("gate.go: %d labels; the parse missed some", len(labels))
 	}
-	alerts, _ := goConsts(t, alertsSourcePath)
-	for _, name := range []string{"backupStaleText", "backupEmptyFileText", "backupNoneText", "backupUnreadableText",
-		"BackupTruncatedText"} {
-		if alerts[name] == "" {
-			t.Fatalf("alerts.go has no %s", name)
-		}
-		texts[name] = alerts[name]
-	}
-
-	var page, readme guideSection
-	for _, g := range pageGuides(readFile(t, guideTemplatePath)) {
-		if g.id == "baris-merah" {
-			page = g
-		}
-	}
-	for _, g := range readmeGuides(t, readFile(t, readmePath)) {
-		if g.title == "Memperbaiki baris merah" {
-			readme = g
-		}
-	}
+	page, readme := redRowsGuide(t)
 	var pageH3, readmeH4 []string
 	for _, m := range guideH3Re.FindAllStringSubmatch(page.body, -1) {
 		pageH3 = append(pageH3, html.UnescapeString(m[1]))
@@ -402,6 +509,64 @@ func TestGuideRedRowsMatchGate(t *testing.T) {
 	if strings.Join(readmeH4, "|") != strings.Join(labels, "|") {
 		t.Errorf("README sub-sections = %q, want the rows' labels %q", readmeH4, labels)
 	}
+}
+
+// redRowsGuide is "Memperbaiki baris merah" on the guide page and in the
+// README.
+func redRowsGuide(t *testing.T) (page, readme guideSection) {
+	t.Helper()
+	for _, g := range pageGuides(readFile(t, guideTemplatePath)) {
+		if g.id == "baris-merah" {
+			page = g
+		}
+	}
+	for _, g := range readmeGuides(t, readFile(t, readmePath)) {
+		if g.title == "Memperbaiki baris merah" {
+			readme = g
+		}
+	}
+	return page, readme
+}
+
+// gateConstsNotRows are the string constants of gate.go named text… that
+// reach no row's Detail or Fix (textG0 names the red rows in GateError).
+var gateConstsNotRows = map[string]bool{"textG0": true}
+
+// TestGuideCoversAllGateTexts: "Memperbaiki baris merah" on the guide page
+// and in the README quotes every text that reaches a row's Detail or Fix
+// (gateRowTexts: found by where the constant flows, whatever its name), and
+// the backup row's texts from alerts.go. The search is checked against
+// texts known to reach a row only through a parameter (perServer,
+// combine, markRow, red) or fmt.Sprintf, and against every constant named
+// text…, so a constant it misses fails here rather than going unquoted.
+func TestGuideCoversAllGateTexts(t *testing.T) {
+	gate, order := goConsts(t, gateSourcePath)
+	texts := gateRowTexts(t, gate)
+	for _, name := range []string{"textG1f", "textG2s", "textG6f", "textG10af", "textG10bf", "textG12a", "textG13f",
+		"textG8uf", "textG5c", "textG11w", "textG10s"} {
+		if _, ok := texts[name]; !ok {
+			t.Errorf("gateRowTexts misses %s", name)
+		}
+	}
+	for _, name := range order {
+		_, found := texts[name]
+		switch {
+		case gateConstsNotRows[name] && found:
+			t.Errorf("%s is listed as no row's text but reaches one", name)
+		case strings.HasPrefix(name, "text") && !gateConstsNotRows[name] && !found:
+			t.Errorf("gate.go's %s reaches no row's Detail or Fix by gateRowTexts", name)
+		}
+	}
+	alerts, _ := goConsts(t, alertsSourcePath)
+	for _, name := range []string{"backupStaleText", "backupEmptyFileText", "backupNoneText", "backupUnreadableText",
+		"BackupTruncatedText"} {
+		if alerts[name] == "" {
+			t.Fatalf("alerts.go has no %s", name)
+		}
+		texts[name] = alerts[name]
+	}
+
+	page, readme := redRowsGuide(t)
 	pageText, readmeText := plainText(page.body), spacesRe.ReplaceAllString(readme.body, " ")
 	for name, text := range texts {
 		for _, frag := range textFragments(text) {

@@ -3970,8 +3970,8 @@ Segarkan di kartu MySQL halaman server itu."
 Atau tertulis (kuning): "Akun panel belum diketahui: agent <server> belum
 melaporkannya."
 
-Perbaikan: "Klik Segarkan di kartu MySQL halaman server itu, lalu muat
-ulang halaman ini." Laporan berkala agent tidak membawa akun itu, jadi
+Perbaikan: "Klik Segarkan di kartu MySQL halaman server <server>, lalu
+muat ulang halaman ini." Laporan berkala agent tidak membawa akun itu, jadi
 menunggu tidak menolong.
 
 Langkah membuat akun khusus panel `panel_admin` (hak yang sama dengan

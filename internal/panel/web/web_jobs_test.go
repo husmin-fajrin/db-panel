@@ -732,3 +732,77 @@ func TestApproveHeavyJobRefusesWindowToken(t *testing.T) {
 		t.Fatalf("ack of a heavy approval with the password = %+v", ack)
 	}
 }
+
+// TestJobPageSupersededBeforeGate: Ulangi of a job the orchestrator calls
+// superseded is refused as superseded before its gate is judged or its
+// token used: the page says why (the superseded banner), not G14 with a
+// fix for a job that may not run again.
+func TestJobPageSupersededBeforeGate(t *testing.T) {
+	e, f, _ := controlEnv(t)
+	c := e.cookie()
+	failedResyncJob(t, e, f, resyncJob, "gudang", "toko")
+	f.setGate(redDisk)
+	f.mu.Lock()
+	f.superseded = map[string]string{resyncJob: "server ini sudah punya pekerjaan yang lebih baru"}
+	f.mu.Unlock()
+
+	form := withToken(t, e, url.Values{}, "job_retry:"+resyncJob, "job", 2)
+	rec := e.do("POST", "/jobs/"+resyncJob+"/retry", form, c)
+	wantCode(t, rec, http.StatusConflict)
+	wantBody(t, rec, "tidak bisa diulang atau disetujui lagi: server ini sudah punya pekerjaan yang lebih baru")
+	wantNoBody(t, rec, wantG14Disk, "Kosongkan ruang")
+	wantCalls(t, f)
+	if got := f.gateInputs(); len(got) != 0 {
+		t.Fatalf("gate judged for a superseded job: %+v", got)
+	}
+	entries, err := e.st.ListAudit(0, time.Time{}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Action != "job_retry" ||
+		!strings.Contains(entries[0].Outcome, "server ini sudah punya pekerjaan yang lebih baru") {
+		t.Fatalf("audit = %+v", entries)
+	}
+
+	// Once it is not superseded, the same token goes on through the gate.
+	f.mu.Lock()
+	f.superseded = nil
+	f.mu.Unlock()
+	f.setGate(nil)
+	rec = e.do("POST", "/jobs/"+resyncJob+"/retry", form, c)
+	wantCode(t, rec, http.StatusSeeOther)
+	wantCalls(t, f, "retry "+resyncJob)
+}
+
+// TestRetryPrepareNoRefreshOnStaleRed: /retry/prepare reads no inventory
+// while the job's gate is held by the master-pin row of a master whose
+// report is not live (monitor.Live, as the gate judges it): no read can
+// make that row green, so the job page is shown again with G14. A red row
+// with a live report still reads both inventories.
+func TestRetryPrepareNoRefreshOnStaleRed(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	c := e.cookie()
+	failedResyncJob(t, e, f, resyncJob, "gudang", "toko")
+	f.setGate(func(orchestrator.GateInput) (orchestrator.GateResult, error) {
+		return orchestrator.GateResult{Rows: []orchestrator.GateRow{
+			{Key: "master_pin", Label: "Pin master", Status: orchestrator.GateRed,
+				Detail: "Pin master belum terbaca dari laporan baru (laporan terakhir 5 menit lalu). Muat ulang halaman ini sebentar lagi."},
+		}}, nil
+	})
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: time.Now().Add(-time.Hour),
+		Snap: &proto.HealthSnapshot{RolePin: "master"}})
+
+	rec := e.do("POST", "/jobs/"+resyncJob+"/retry/prepare", url.Values{}, c)
+	wantCode(t, rec, http.StatusConflict)
+	wantBody(t, rec, "Tindakan ini ditolak karena ada prasyarat yang belum terpenuhi: Pin master.",
+		"Pin master belum terbaca dari laporan baru", `data-open="false"`)
+	wantCalls(t, f)
+
+	// A live report: the row is red for another reason, the reads go on.
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: time.Now(),
+		Snap: &proto.HealthSnapshot{RolePin: "replica"}})
+	rec = e.do("POST", "/jobs/"+resyncJob+"/retry/prepare", url.Values{}, c)
+	wantCode(t, rec, http.StatusSeeOther)
+	wantLocation(t, rec, "/jobs/"+resyncJob+"?buka=ulangi")
+	wantCalls(t, f, "refresh 2", "refresh 1")
+}

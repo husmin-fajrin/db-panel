@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -122,6 +123,48 @@ func TestRedactQuotesFixedPoint(t *testing.T) {
 					t.Errorf("%s, cut at %d: Quotes(%q) = %q leaks %q", c.name, n, in, once, leak)
 				}
 			}
+		}
+	}
+}
+
+// TestAgentCauseWithQuoteSurvivesRedact: an agent's settle answer whose
+// cause quotes a path or an account (F2, errFlagsUnread; the lift lock
+// file that cannot be opened, errLiftLockUnopenable) loses only the quoted
+// literal of its cause to the censor: the way out after it ("karantina
+// tidak diakhiri …", the button to press) is kept whole. The formats are
+// the agent's (internal/agent/drivers/mysql), copied. A cause with a quote
+// that never closes would lose the rest of the line, as any agent text
+// does (Quotes); neither cause carries one: the lift lock file is the
+// agent's fixed path and its causes are Go's open and mkdir errors, and the
+// flags are read with a query whose errors quote balanced literals.
+func TestAgentCauseWithQuoteSurvivesRedact(t *testing.T) {
+	const (
+		f2 = `kunci baca-saja server ini tidak bisa diperiksa sebelum karantina diakhiri (%v); karantina ` +
+			`tidak diakhiri dan tidak ada yang diubah. Tekan "Ulangi dari tahap ini"`
+		lift = `berkas kunci baca-saja %s di server ini tidak bisa dibuka (%v); karantina tidak diakhiri. ` +
+			`Perbaiki sebabnya di server itu, lalu tekan "Ulangi dari tahap ini"`
+	)
+	for _, c := range []struct{ in, want string }{
+		{
+			fmt.Sprintf(f2, "open '/var/lib/dbpanel/x': permission denied"),
+			`kunci baca-saja server ini tidak bisa diperiksa sebelum karantina diakhiri (open '…': permission denied); ` +
+				`karantina tidak diakhiri dan tidak ada yang diubah. Tekan "Ulangi dari tahap ini"`,
+		},
+		{
+			fmt.Sprintf(f2, "Error 1045 (28000): Access denied for user 'dbpanel'@'localhost' (using password: YES)"),
+			`kunci baca-saja server ini tidak bisa diperiksa sebelum karantina diakhiri (Error 1045 (28000): Access ` +
+				`denied for user '…'@'…' (using password: YES)); karantina tidak diakhiri dan tidak ada yang diubah. ` +
+				`Tekan "Ulangi dari tahap ini"`,
+		},
+		{
+			fmt.Sprintf(lift, "/var/lib/dbpanel/agent/lift.lock", "open '/var/lib/dbpanel/x': permission denied"),
+			`berkas kunci baca-saja /var/lib/dbpanel/agent/lift.lock di server ini tidak bisa dibuka (open '…': ` +
+				`permission denied); karantina tidak diakhiri. Perbaiki sebabnya di server itu, lalu tekan ` +
+				`"Ulangi dari tahap ini"`,
+		},
+	} {
+		if got := Quotes(c.in); got != c.want {
+			t.Errorf("Quotes(%q)\n got %q\nwant %q", c.in, got, c.want)
 		}
 	}
 }

@@ -1268,9 +1268,16 @@ func (r *Runner) refuseSuperseded(j store.Job) error {
 		return err
 	}
 	if reason != "" {
-		return errors.New("pekerjaan ini sudah tidak berlaku: " + reason + "; mulai pekerjaan baru bila perlu")
+		return SupersededRefusal(reason)
 	}
 	return nil
+}
+
+// SupersededRefusal is the refusal of a job superseded for reason (what
+// Superseded answers): Approve and Retry return it, and the web refuses
+// with it before it judges the job's gate.
+func SupersededRefusal(reason string) error {
+	return errors.New("pekerjaan ini sudah tidak berlaku: " + reason + "; mulai pekerjaan baru bila perlu")
 }
 
 // supersededBy says why j, an unfinished or failed job, must not run again:

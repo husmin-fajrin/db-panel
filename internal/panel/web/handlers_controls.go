@@ -422,7 +422,6 @@ func (a *app) replicaError(w http.ResponseWriter, r *http.Request, srv store.Ser
 	a.replicaErrorStatus(w, r, srv, rep, http.StatusBadRequest, msg)
 }
 
-// replicaErrorStatus shows msg with status on the replica's page.
 // resyncRefused renders the replica page of a resync the gate refused,
 // with the resync dialog open: the precondition list G14 points at is in
 // that dialog.
@@ -432,6 +431,7 @@ func (a *app) resyncRefused(w http.ResponseWriter, r *http.Request, srv store.Se
 	a.renderReplica(w, r, status, p)
 }
 
+// replicaErrorStatus shows msg with status on the replica's page.
 func (a *app) replicaErrorStatus(w http.ResponseWriter, r *http.Request, srv store.Server, rep store.Replica, status int, msg string) {
 	p := replicaPage{Page: a.page(r), Server: srv, Replica: rep}
 	p.Flash = msg
