@@ -71,8 +71,10 @@ type fakeEmitter struct {
 	acceptLeft  int
 	failOnce    bool
 	events      []proto.HealthEvent
+	eventBytes  []int // the payload size of each of events
 	samples     []proto.SampleEvent
 	sampleBytes []int
+	tooLarge    []proto.ReportTooLargeEvent // stand-ins, counted like reports
 }
 
 func (e *fakeEmitter) Emit(ev proto.Event) error {
@@ -101,6 +103,14 @@ func (e *fakeEmitter) Emit(ev proto.Event) error {
 	if e.acceptLeft > 0 {
 		e.acceptLeft--
 	}
+	if ev.Type == proto.EventReportTooLarge {
+		var tl proto.ReportTooLargeEvent
+		if err := json.Unmarshal(ev.Payload, &tl); err != nil {
+			panic(err)
+		}
+		e.tooLarge = append(e.tooLarge, tl)
+		return nil
+	}
 	if ev.Type != proto.EventHealth {
 		panic("unexpected event type " + ev.Type)
 	}
@@ -109,7 +119,20 @@ func (e *fakeEmitter) Emit(ev proto.Event) error {
 		panic(err)
 	}
 	e.events = append(e.events, h)
+	e.eventBytes = append(e.eventBytes, len(ev.Payload))
 	return nil
+}
+
+func (e *fakeEmitter) gotTooLarge() []proto.ReportTooLargeEvent {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]proto.ReportTooLargeEvent(nil), e.tooLarge...)
+}
+
+func (e *fakeEmitter) gotBytes() []int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]int(nil), e.eventBytes...)
 }
 
 func (e *fakeEmitter) setOnline(on bool, acceptLeft int) {

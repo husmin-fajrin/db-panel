@@ -101,6 +101,11 @@ type serverState struct {
 	// restart starts a new window.
 	agentEventsFrom time.Time
 	agentEventsN    int
+	// reportSize: whether the agent's last health report was over
+	// proto.MaxHealthPayload (sizeTooLarge: a stand-in came, or the hub
+	// dropped it) or was taken (sizeFits); sizeUnknown until either, so a
+	// panel restart neither opens nor closes report_too_large on its own.
+	reportSize reportSize
 
 	// Derived.
 	status   Status
@@ -203,6 +208,7 @@ func (m *Monitor) ingest(id int64, he proto.HealthEvent, at time.Time) ([]health
 		return nil, false
 	}
 	s.lastSeq = he.Seq
+	s.reportSize = sizeFits
 	snap := redactSnapshot(he.Snapshot)
 	m.reportSample(id, &snap, at)
 	s.snap, s.receivedAt, s.snapBacklog, s.graceUntil = &snap, at, he.Backlog, time.Time{}

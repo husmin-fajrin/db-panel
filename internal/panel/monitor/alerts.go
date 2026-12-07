@@ -67,6 +67,12 @@ const (
 	// older than its limit or empty, or the folder holds no file or cannot
 	// be read (plan 5b-2b); follows the agent's report (rules).
 	KindBackupStale = "backup_stale"
+
+	// KindReportTooLarge: the server's health reports are over
+	// proto.MaxHealthPayload, so the panel keeps its last report (Ruling
+	// R92); opened by the agent's stand-in or the hub's drop, closed by
+	// the next report taken.
+	KindReportTooLarge = "report_too_large"
 )
 
 // AllKinds returns every alert kind, in the order of spec 5.3.
@@ -77,7 +83,7 @@ func AllKinds() []string {
 		KindPromoteCutover, KindPromotePartial, KindReplicaNeedsRepoint, KindReplicaNeedsRebuild,
 		KindMasterQuarantined, KindMasterLockExpired, KindMasterUnpinned,
 		KindMasterStartUnguarded, KindMasterStartLate, KindMasterStartBypassed, KindMasterStartBlocked,
-		KindMasterLockKept, KindBackupStale}
+		KindMasterLockKept, KindBackupStale, KindReportTooLarge}
 }
 
 // Fixed delays and hysteresis of the rules (plan 3, Global Constraints);
@@ -117,7 +123,24 @@ type ruleCtx struct {
 	server *store.Server
 	// online: the server's agent is connected now.
 	online bool
+	// reportSize: serverState.reportSize.
+	reportSize reportSize
 }
+
+// reportSize is what the panel last heard of the size of a server's
+// health reports (serverState.reportSize).
+type reportSize int
+
+const (
+	sizeUnknown reportSize = iota
+	sizeTooLarge
+	sizeFits
+)
+
+// reportTooLargeMessage is report_too_large's message (P75).
+const reportTooLargeMessage = "Laporan kesehatan dari agent server ini terlalu besar untuk diterima panel, " +
+	"sehingga data kesehatan server ini di panel tidak diperbarui. " +
+	"Penyebab yang biasa: daftar GTID MySQL di server ini sangat panjang."
 
 // alertRule opens an alert of kind when open holds (with its message) and
 // closes it when close holds; between the two an open alert stays open.
@@ -411,6 +434,16 @@ var alertRules = []alertRule{
 			}
 			return st == BackupStatusOK && backupReportCurrent(v, ctx)
 		},
+	},
+	{
+		// Any server, whatever its role or state: its status and every
+		// rule above go on reading the last report taken, which ages.
+		kind: KindReportTooLarge,
+		open: func(_ View, ctx ruleCtx) (bool, string) {
+			return ctx.reportSize == sizeTooLarge, reportTooLargeMessage
+		},
+		close:       func(_ View, ctx ruleCtx) bool { return ctx.reportSize == sizeFits },
+		judgedWhile: func(View, ruleCtx) bool { return true },
 	},
 }
 
@@ -857,7 +890,7 @@ func (m *Monitor) ruleCtx(id int64, s *serverState, v View, now time.Time) ruleC
 
 	ctx := ruleCtx{now: now, set: m.settings,
 		connHighSince: s.connHighSince, syncedSince: s.syncedSince, outSince: s.outSince, repState: s.repState,
-		unpinnedReports: s.unpinnedReports, online: s.online}
+		unpinnedReports: s.unpinnedReports, online: s.online, reportSize: s.reportSize}
 	if v.Role == store.RoleMaster {
 		if srv, err := m.st.GetServer(id); err == nil {
 			ctx.server = &srv

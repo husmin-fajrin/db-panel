@@ -14,7 +14,6 @@ import (
 )
 
 const (
-	maxPayload       = 64 << 10 // largest health report accepted
 	configureTimeout = 30 * time.Second
 	checkNowEvery    = 10 * time.Second // per server
 	defaultTickEvery = 5 * time.Second
@@ -302,11 +301,21 @@ func (m *Monitor) HandleEvent(serverID int64, ev proto.Event) bool {
 		m.handleSample(serverID, ev.Payload)
 		return true
 	}
+	if ev.Type == proto.EventReportTooLarge {
+		var p proto.ReportTooLargeEvent
+		if json.Unmarshal(ev.Payload, &p) != nil {
+			p = proto.ReportTooLargeEvent{} // the size is only logged
+		}
+		m.reportTooLarge(serverID, p.Bytes)
+		return true
+	}
 	if ev.Type != proto.EventHealth {
 		return false
 	}
-	if len(ev.Payload) > maxPayload {
-		m.log.Warn("health report too large; ignored", "server_id", serverID, "bytes", len(ev.Payload))
+	if len(ev.Payload) > proto.MaxHealthPayload {
+		// The hub hands on a stand-in instead; kept for a caller
+		// without the hub.
+		m.reportTooLarge(serverID, int64(len(ev.Payload)))
 		return true
 	}
 	var he proto.HealthEvent
@@ -316,6 +325,30 @@ func (m *Monitor) HandleEvent(serverID int64, ev proto.Event) bool {
 	}
 	m.report(serverID, he)
 	return true
+}
+
+// reportTooLarge takes the word that a health report of the server was
+// over proto.MaxHealthPayload, from the agent's stand-in or the hub's
+// drop: the report last taken stays as it is and ages as usual, and
+// report_too_large opens until the next report is taken (Ruling R92).
+func (m *Monitor) reportTooLarge(serverID int64, size int64) {
+	now := m.now()
+	m.mu.Lock()
+	s := m.state(serverID)
+	if !s.resolvedOK {
+		if err := m.resolve(serverID, s, time.Time{}); err != nil {
+			m.log.Warn("monitor: resolve role", "server_id", serverID, "err", err)
+		}
+	}
+	first := s.reportSize != sizeTooLarge
+	s.reportSize = sizeTooLarge
+	alerts := m.evaluate(now)
+	m.mu.Unlock()
+	m.emitAlerts(alerts)
+	if first {
+		m.log.Warn("health report too large; the last report taken is kept", "server_id", serverID,
+			"bytes", size, "limit", proto.MaxHealthPayload)
+	}
 }
 
 // OnOnline records the agent as connected and, in the background, sends it

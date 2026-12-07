@@ -348,3 +348,203 @@ func TestReadLimitOneMiB(t *testing.T) {
 	default:
 	}
 }
+
+// healthEnvelope encodes a monitor.snapshot event whose payload is a
+// HealthEvent with a GTID set padded to payloadSize bytes.
+func healthEnvelope(t *testing.T, payloadSize int) []byte {
+	t.Helper()
+	enc := func(pad int) []byte {
+		he := proto.HealthEvent{Seq: 1, Snapshot: proto.HealthSnapshot{MySQLOK: true,
+			GTIDExecuted: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-" + strings.Repeat("9", pad)}}
+		b, err := json.Marshal(he)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	p := enc(payloadSize - len(enc(0)))
+	if len(p) != payloadSize {
+		t.Fatalf("payload is %d bytes, want %d", len(p), payloadSize)
+	}
+	b, err := proto.Encode(proto.Envelope{Kind: proto.KindEvent, Event: &proto.Event{Type: proto.EventHealth, Payload: p}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// standInEnvelope encodes an agent's stand-in for a report of size bytes.
+func standInEnvelope(t *testing.T, size int64) []byte {
+	t.Helper()
+	p, _ := json.Marshal(proto.ReportTooLargeEvent{Bytes: size})
+	b, err := proto.Encode(proto.Envelope{Kind: proto.KindEvent, Event: &proto.Event{Type: proto.EventReportTooLarge, Payload: p}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// agentOverWS attaches a fake agent that sends msgs, 50 ms apart, to a
+// real Hub over a real WSConn, wired as agentapi does it; closeErr gets
+// the error that ends the agent's read once the messages are sent.
+func agentOverWS(t *testing.T, msgs ...[]byte) (h *Hub, l *fakeListener, c *WSConn, closeErr chan error) {
+	t.Helper()
+	l = &fakeListener{}
+	h = New(l)
+	closeErr = make(chan error, 1)
+	c = startFakeAgent(t, func(ev proto.Event) { h.OnEvent(7, ev) }, func(ctx context.Context, ws *websocket.Conn) {
+		for _, b := range msgs {
+			if err := ws.Write(ctx, websocket.MessageText, b); err != nil {
+				closeErr <- err
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		_, _, err := ws.Read(ctx)
+		closeErr <- err
+	})
+	h.Attach(7, c)
+	go func() { <-c.Wait(); h.Detach(7, c) }()
+	return h, l, c, closeErr
+}
+
+// standIns are the stand-ins the listener got for server 7.
+func (l *fakeListener) standIns(t *testing.T) []proto.ReportTooLargeEvent {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []proto.ReportTooLargeEvent
+	for i, ev := range l.events {
+		if l.eventIDs[i] != 7 || ev.Type != proto.EventReportTooLarge {
+			continue
+		}
+		var p proto.ReportTooLargeEvent
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func waitEvents(t *testing.T, l *fakeListener, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		l.mu.Lock()
+		got := len(l.events)
+		l.mu.Unlock()
+		if got >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("listener got %d events, want %d", got, n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestOversizedStandInKeepsConnection (Ruling R92): an agent's stand-in
+// reaches the listener and the connection stays up.
+func TestOversizedStandInKeepsConnection(t *testing.T) {
+	h, l, c, _ := agentOverWS(t, standInEnvelope(t, 1272319))
+	waitEvents(t, l, 1)
+	if got := l.standIns(t); len(got) != 1 || got[0].Bytes != 1272319 {
+		t.Fatalf("stand-ins = %+v", got)
+	}
+	select {
+	case <-c.Wait():
+		t.Fatal("connection closed after a stand-in")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if !h.IsOnline(7) || h.Dropped(7) != 0 {
+		t.Fatalf("online %v, dropped %d; want online, none dropped", h.IsOnline(7), h.Dropped(7))
+	}
+}
+
+// TestOversizedReportFromOldAgentBecomesStandIn (Ruling R92): a report
+// over 64 KiB from an agent that sends no stand-in keeps the connection;
+// it is dropped unread and counted, and the listener gets a stand-in with
+// its size instead.
+func TestOversizedReportFromOldAgentBecomesStandIn(t *testing.T) {
+	size := 100 << 10
+	h, l, c, _ := agentOverWS(t, healthEnvelope(t, size))
+	waitEvents(t, l, 1)
+	if got := l.standIns(t); len(got) != 1 || got[0].Bytes != int64(size) || got[0].Backlog {
+		t.Fatalf("stand-ins = %+v, want one of %d bytes", got, size)
+	}
+	if n := l.eventCount(7, proto.EventHealth); n != 0 {
+		t.Fatalf("oversized report passed: %d", n)
+	}
+	select {
+	case <-c.Wait():
+		t.Fatal("connection closed after a report over 64 KiB")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if !h.IsOnline(7) || h.Dropped(7) != 1 {
+		t.Fatalf("online %v, dropped %d; want online, 1 dropped", h.IsOnline(7), h.Dropped(7))
+	}
+}
+
+// TestOversizedReportOverReadLimitDropsConnection (SEC-34, kept by Ruling
+// R92): a report over the 1 MiB read limit from an agent without the
+// stand-in still drops the connection (message too big), and the server
+// goes offline. This is the panel's defence against a hostile agent.
+func TestOversizedReportOverReadLimitDropsConnection(t *testing.T) {
+	h, l, c, closeErr := agentOverWS(t, healthEnvelope(t, 1272319))
+	select {
+	case <-c.Wait():
+	case <-time.After(5 * time.Second):
+		t.Fatal("connection kept after a report over 1 MiB")
+	}
+	select {
+	case err := <-closeErr:
+		if websocket.CloseStatus(err) != websocket.StatusMessageTooBig {
+			t.Fatalf("agent read error %v, want close status message too big", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("agent saw no close")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for h.IsOnline(7) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if on, off := l.counts(); h.IsOnline(7) || on != 1 || off != 1 {
+		t.Fatalf("online %v, OnOnline %d, OnOffline %d; want offline once", h.IsOnline(7), on, off)
+	}
+	if len(l.standIns(t)) != 0 || l.eventCount(7, proto.EventHealth) != 0 {
+		t.Fatal("report over 1 MiB delivered")
+	}
+}
+
+// TestOversizedStandInsShareReportRateLimit (Ruling R92): stand-ins, from
+// the agent or for an oversized report, take from the health report
+// bucket like reports; without a token the hub's own stand-in is not
+// counted a second time.
+func TestOversizedStandInsShareReportRateLimit(t *testing.T) {
+	clk := &fakeClock{t: time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)}
+	l := &fakeListener{}
+	h := New(l, WithNow(clk.Now))
+	h.Attach(7, newFakeConn(0))
+	stand, _ := json.Marshal(proto.ReportTooLargeEvent{Bytes: 1 << 20})
+	for range reportBurst {
+		h.OnEvent(7, proto.Event{Type: proto.EventReportTooLarge, Payload: stand})
+	}
+	if n := len(l.standIns(t)); n != reportBurst || h.Dropped(7) != 0 {
+		t.Fatalf("passed %d, dropped %d; want %d, 0", n, h.Dropped(7), reportBurst)
+	}
+	h.OnEvent(7, proto.Event{Type: proto.EventReportTooLarge, Payload: stand})
+	if n := len(l.standIns(t)); n != reportBurst || h.Dropped(7) != 1 {
+		t.Fatalf("over the limit: passed %d, dropped %d; want %d, 1", n, h.Dropped(7), reportBurst)
+	}
+	big := json.RawMessage(`"` + strings.Repeat("a", proto.MaxHealthPayload) + `"`)
+	h.OnEvent(7, proto.Event{Type: proto.EventHealth, Payload: big})
+	if n := len(l.standIns(t)); n != reportBurst || h.Dropped(7) != 2 {
+		t.Fatalf("oversized without a token: passed %d, dropped %d; want %d, 2", n, h.Dropped(7), reportBurst)
+	}
+	clk.Add(reportRefill)
+	h.OnEvent(7, proto.Event{Type: proto.EventHealth, Payload: big})
+	if got := l.standIns(t); len(got) != reportBurst+1 || got[reportBurst].Bytes != int64(len(big)) || h.Dropped(7) != 3 {
+		t.Fatalf("oversized with a token: passed %d, dropped %d; want %d, 3", len(got), h.Dropped(7), reportBurst+1)
+	}
+}

@@ -9,6 +9,7 @@ package monitor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -219,7 +220,8 @@ func New(src Source, em Emitter, logger *slog.Logger, o Options) *Monitor {
 }
 
 // Register adds monitor.configure and monitor.snapshot. Both answer with a
-// fresh HealthEvent, which the panel takes as a report.
+// fresh HealthEvent, which the panel takes as a report, or, for a report
+// over proto.MaxHealthPayload, with an error after sending its stand-in.
 func (m *Monitor) Register(reg *commands.Registry) {
 	reg.Register("monitor.configure", func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p proto.MonitorConfigureParams
@@ -239,7 +241,7 @@ func (m *Monitor) Register(reg *commands.Registry) {
 		}
 		defer m.checkMu.Unlock()
 		m.flush()
-		return m.forcedCheck(ctx)
+		return m.answer(m.forcedCheck(ctx))
 	})
 	reg.Register("monitor.snapshot", func(ctx context.Context, _ json.RawMessage) (any, error) {
 		// Waits for a running check the same way as monitor.configure.
@@ -247,7 +249,7 @@ func (m *Monitor) Register(reg *commands.Registry) {
 			return nil, err
 		}
 		defer m.checkMu.Unlock()
-		return m.forcedCheck(ctx)
+		return m.answer(m.forcedCheck(ctx))
 	})
 }
 
@@ -653,7 +655,11 @@ func (m *Monitor) flush() {
 	}
 }
 
-// emit sends e with its age as of now.
+// emit sends e with its age as of now. A report whose JSON is over
+// proto.MaxHealthPayload, which the panel would drop (or, over its read
+// limit of 1 MiB, drop the connection for), is not sent: its stand-in
+// proto.EventReportTooLarge goes in its place, and the report counts as
+// sent when the stand-in is. No field of a report is ever cut.
 func (m *Monitor) emit(e entry, backlog bool) error {
 	ev := e.ev
 	ev.Backlog = backlog
@@ -662,7 +668,48 @@ func (m *Monitor) emit(e entry, backlog bool) error {
 	if err != nil {
 		return err
 	}
+	if len(b) > proto.MaxHealthPayload {
+		return m.emitTooLarge(len(b), backlog)
+	}
 	return m.em.Emit(proto.Event{Type: proto.EventHealth, Payload: b})
+}
+
+// emitTooLarge sends the stand-in of a health report of size bytes and
+// logs it, at most once a minute.
+func (m *Monitor) emitTooLarge(size int, backlog bool) error {
+	if m.warns.allow("health report too large", m.now()) {
+		m.logger.Warn("health report too large", "bytes", size, "limit", proto.MaxHealthPayload)
+	}
+	b, err := json.Marshal(proto.ReportTooLargeEvent{Bytes: int64(size), Backlog: backlog})
+	if err != nil {
+		return err
+	}
+	return m.em.Emit(proto.Event{Type: proto.EventReportTooLarge, Payload: b})
+}
+
+// errReportTooLarge answers monitor.configure and monitor.snapshot when
+// the report is over proto.MaxHealthPayload (P76); the stand-in is sent
+// as an event.
+var errReportTooLarge = errors.New("laporan kesehatan terlalu besar untuk diterima panel; laporan tidak dikirim")
+
+// answer is a command's answer with the report ev (forcedCheck): ev
+// itself, or errReportTooLarge after sending ev's stand-in when its JSON
+// is over proto.MaxHealthPayload.
+func (m *Monitor) answer(ev proto.HealthEvent, err error) (any, error) {
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(ev)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > proto.MaxHealthPayload {
+		if err := m.emitTooLarge(len(b), false); err != nil {
+			m.logger.Debug("health report stand-in not sent", "err", err)
+		}
+		return nil, errReportTooLarge
+	}
+	return json.RawMessage(b), nil
 }
 
 // maxSampleState bounds the thread states a sample carries (Yes, No and

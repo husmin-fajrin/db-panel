@@ -48,6 +48,8 @@ var alertKindLabels = map[string]string{
 	monitor.KindMasterLockKept:       "Kunci promote master dipertahankan",
 
 	monitor.KindBackupStale: "Cadangan master usang",
+
+	monitor.KindReportTooLarge: "Laporan kesehatan terlalu besar",
 }
 
 func alertKindLabel(kind string) string {

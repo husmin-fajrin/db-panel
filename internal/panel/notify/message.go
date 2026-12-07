@@ -86,6 +86,8 @@ var kindNames = map[string]string{
 	monitor.KindMasterLockKept:       "kunci promote master dipertahankan",
 
 	monitor.KindBackupStale: "cadangan master usang",
+
+	monitor.KindReportTooLarge: "laporan kesehatan terlalu besar",
 }
 
 // masterKinds and replicaKinds link to the master's or the replica's page;

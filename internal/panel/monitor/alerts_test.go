@@ -93,7 +93,7 @@ func TestAllKinds(t *testing.T) {
 	want := "replica_stopped replica_disconnected replica_lagging replica_unlocked master_locked master_down " +
 		"mysql_unreachable agent_offline disk_warn disk_crit connections_high binlog_deadline job_failed tls_expiring web_tls_expiring " +
 		"promote_cutover promote_partial replica_needs_repoint replica_needs_rebuild master_quarantined master_lock_expired master_unpinned " +
-		"master_start_unguarded master_start_late master_start_bypassed master_start_blocked master_lock_kept backup_stale"
+		"master_start_unguarded master_start_late master_start_bypassed master_start_blocked master_lock_kept backup_stale report_too_large"
 	if got := strings.Join(AllKinds(), " "); got != want {
 		t.Fatalf("AllKinds = %s", got)
 	}

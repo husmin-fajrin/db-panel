@@ -66,10 +66,6 @@ const (
 	// dropLogEvery is the minimum time between two log lines about one
 	// server's dropped reports.
 	dropLogEvery = time.Minute
-	// maxHealthPayload is the largest health report the hub reads, the
-	// monitor's own limit (internal/panel/monitor maxPayload): a larger
-	// one is dropped before it is decoded.
-	maxHealthPayload = 64 << 10
 	// eventBurst and eventRefill limit one server's start lock and
 	// promote lock events (limitedEvent, SP-3): an honest agent sends one
 	// per MySQL start, per lock decision, and at most one a minute while
@@ -243,13 +239,33 @@ func (h *Hub) Call(ctx context.Context, serverID int64, cmd string, params any, 
 }
 
 // OnEvent is the single entry for events sent by agents, remote or embedded:
-// it passes ev to the listener, except a health report over the server's
-// rate limit, or a start lock or promote lock event over its own
-// (allowEvent), which is dropped and counted (Dropped). It runs on the
-// sending connection's goroutine, so the listener's OnEvent must not block.
+// it passes ev to the listener, except a health report or its stand-in
+// (proto.EventReportTooLarge) over the server's rate limit, or a start
+// lock or promote lock event over its own (allowEvent), which is dropped
+// and counted (Dropped). A health report over proto.MaxHealthPayload is
+// dropped and counted unread, and the listener gets a stand-in for it in
+// its place, as from an agent that does not send one, while the rate
+// limit has a token for it. It runs on the sending connection's
+// goroutine, so the listener's OnEvent must not block.
 func (h *Hub) OnEvent(serverID int64, ev proto.Event) {
-	if ev.Type == proto.EventHealth && !h.allowReport(serverID, ev.Payload) {
-		return
+	switch ev.Type {
+	case proto.EventHealth:
+		if len(ev.Payload) > proto.MaxHealthPayload {
+			h.drop(serverID, "payload over 64 KiB")
+			// The report is counted once: a stand-in without a token
+			// goes without another count.
+			stand, ok := reportTooLarge(len(ev.Payload))
+			if !ok || !h.admitReport(serverID, stand.Payload) {
+				return
+			}
+			ev = stand
+		} else if !h.allowReport(serverID, ev.Payload) {
+			return
+		}
+	case proto.EventReportTooLarge:
+		if !h.allowReport(serverID, ev.Payload) {
+			return
+		}
 	}
 	if limitedEvent(ev.Type) && !h.allowEvent(serverID, ev) {
 		return
@@ -328,20 +344,41 @@ func (h *Hub) allowEvent(serverID int64, ev proto.Event) bool {
 	return false
 }
 
-// allowReport drops a payload over maxHealthPayload unread; otherwise it
-// takes a token from serverID's bucket and, without one, lets a backlog
-// report take from the backlog allowance. A dropped report is counted
+// allowReport drops a payload over proto.MaxHealthPayload unread;
+// otherwise it admits it by admitReport. A dropped report is counted
 // and logged, at most once per dropLogEvery. The payload is decoded
 // outside rateMu, so one server's flood holds no other server's
-// admission behind a JSON scan. Only monitor.snapshot reports come here:
+// admission behind a JSON scan. Only monitor.snapshot reports and their
+// stand-ins (monitor.reportTooLarge) come here:
 // the agent's lag sample (proto.EventSample, one per check) passes to the
 // listener as is, and the panel's monitor limits it instead (one per 5 s
 // per server, its drops counted with these in View.ReportsDropped).
 func (h *Hub) allowReport(serverID int64, payload json.RawMessage) bool {
-	if len(payload) > maxHealthPayload {
+	if len(payload) > proto.MaxHealthPayload {
 		h.drop(serverID, "payload over 64 KiB")
 		return false
 	}
+	if h.admitReport(serverID, payload) {
+		return true
+	}
+	h.drop(serverID, "over the rate limit")
+	return false
+}
+
+// reportTooLarge is the stand-in the hub hands on for a health report of
+// size bytes that it dropped unread.
+func reportTooLarge(size int) (proto.Event, bool) {
+	b, err := json.Marshal(proto.ReportTooLargeEvent{Bytes: int64(size)})
+	if err != nil {
+		return proto.Event{}, false
+	}
+	return proto.Event{Type: proto.EventReportTooLarge, Payload: b}, true
+}
+
+// admitReport takes a token from serverID's bucket for a report or its
+// stand-in and, without one, lets a backlog payload take from the backlog
+// allowance. It counts nothing.
+func (h *Hub) admitReport(serverID int64, payload json.RawMessage) bool {
 	h.rateMu.Lock()
 	b := h.bucket(serverID, h.now())
 	if h.takeToken(b) {
@@ -365,7 +402,6 @@ func (h *Hub) allowReport(serverID int64, payload json.RawMessage) bool {
 		}
 		h.rateMu.Unlock()
 	}
-	h.drop(serverID, "over the rate limit")
 	return false
 }
 
