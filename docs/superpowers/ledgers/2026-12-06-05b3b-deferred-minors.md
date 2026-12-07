@@ -5,3 +5,19 @@
 - Task 1 M7: an unusable base directory now makes reservePort try about 60k ports before failing (slower; the error still names the cause).
 - Task 1 M8: the EACCES lock-file case is untested (tests run as root); it takes the same error path as the tested cases.
 - Task 1 M9: SetChildSubreaper (literal 36) is Linux-only and not build-tagged, like the rest of the rig.
+- Task 8 M1: form targets bound through Alpine (:action, x-bind:action, :formaction) pass TestCSPCoversEveryResourceType.
+- Task 8 M2: the test's `allows` accepts `/\host/...` as same-origin; browsers read it as another origin.
+- Task 8 M3: the JS/CSS scans miss `.src = ` with spaces, setAttribute("src"/"href"), innerHTML with markup, variables passed to fetch/EventSource, CSS image-set().
+- Task 8 M4: the test's fallback chain skips script-src for worker-src (harmless while the policy names worker-src).
+- Task 8 M5: the certificate-page half of TestPlainHTTPRedirectHeaders checks a stub wrapped in the header middleware, not the real plain-HTTP handler.
+- Task 8, for the security audit: /agent/bin/{arch} serves the agent binary without login; the binary contains the version.
+- Task 10 M1: a persistent non-ENOENT stat error on the initial password file logs a Warn on every logged-in render with no throttle (internal/panel/web/router.go:436).
+- Task 10 M2: T25's path is unquoted; a config dir with a space or shell character gives a wrong pasted command (default /etc/dbpanel/panel is fine).
+- Task 10 M3: import grouping in web_layout_test.go.
+- Task 9 N1: POST /servers/{id}/check (monitor.CheckNow) has no call bound and is not in the agent-wait table; a hung agent leaves a spinner. One-line fix: a callTimeout in CheckNow. (Candidate for the final fix wave.)
+- Task 9 N2: WaitRepoint assumes one other holder of the target lock; a third queued repoint against a hung agent is cut at 10m40s (no state lost).
+- Task 9 N3: the throttled refusal log writes under the listener's mutex.
+- Task 9 N4: link-local IPv6 is keyed by full address; one on-link host can rotate addresses past the per-address 64 (the total still holds).
+- Task 9 N5: TestAgentWaitRoutes compares the table with the same Wait* constants; WaitRetry, WaitApprove and WaitStartCreateReplica were not traced term by term.
+- Task 9, outside the diff: RequireLogin slides the session on each EventSource reconnect.
+- Task 9, for the security audit: 8 or more addresses can fill the UI port's 512 connections without login (loopback still gets in; refusals logged); a stalled stream can outlive logout by one write timeout.
