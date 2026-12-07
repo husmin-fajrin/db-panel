@@ -731,17 +731,17 @@ func TestStoredSystemFolderIsRedT22b(t *testing.T) {
 	}
 	wantRow(t, g.row(GatePromotePlanned, "backup"), GateRed, fmt.Sprintf(wantT22b, long[:300]+"…"), wantG8f)
 
-	// Start functions: a planned promote is refused, an emergency starts.
+	// Start functions: a planned promote without the tick is refused for
+	// it (TestStoredSystemFolderTickPasses has the tick); an emergency
+	// starts.
 	p := newPromoteRig(t)
 	e := p.e
 	if err := e.st.SetServerBackup(p.m.id, "/etc/backup", 0); err != nil {
 		t.Fatal(err)
 	}
-	_, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: p.m.id, CandidateServerID: p.c.id,
-		BackupAck: true})
-	var ge *GateError
-	if !errors.As(err, &ge) || !slices.Contains((GateResult{Rows: ge.Rows}).RedKeys(), keyBackup) {
-		t.Fatalf("planned promote with a system backup folder = %v, want the backup row red", err)
+	if _, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: p.m.id,
+		CandidateServerID: p.c.id}); !errors.Is(err, ErrBackupAck) {
+		t.Fatalf("planned promote with a system backup folder, no tick = %v, want ErrBackupAck", err)
 	}
 	now := time.Now()
 	p.h.set(p.m.id, monitor.View{Status: monitor.Status{Code: monitor.StatusDown}, ReceivedAt: now,
@@ -806,4 +806,82 @@ func TestBackupCardNoExtrapolation(t *testing.T) {
 	wantRow(t, g.row(GatePromotePlanned, "backup"), GateYellow, wantT8, "")
 	wantRow(t, g.row(GatePromoteEmergency, "backup"), GateYellow,
 		"Cadangan (backup) belum diketahui: agent db-master belum melaporkannya.", "")
+}
+
+// TestStoredSystemFolderTickPasses (Ruling R83, spec 5.6): the red T22b
+// row asks for the backup tick on a planned promote and a rebuild, and the
+// tick passes it, as it passes T8; without the tick both are refused. The
+// tick clears no other red row: TLS on a planned promote, and a backup row
+// red for another reason (no file in the folder).
+func TestStoredSystemFolderTickPasses(t *testing.T) {
+	ctx := context.Background()
+	plan := func(p *promoteRig, ack bool) (string, error) {
+		return p.e.r.StartPromote(ctx, PromoteParams{MasterServerID: p.m.id, CandidateServerID: p.c.id, BackupAck: ack})
+	}
+	refusedFor := func(err error, key string) bool {
+		var ge *GateError
+		return errors.As(err, &ge) && slices.Contains((GateResult{Rows: ge.Rows}).RedKeys(), key)
+	}
+
+	// Planned promote: refused without the tick, started with it.
+	p := newPromoteRig(t)
+	if err := p.e.st.SetServerBackup(p.m.id, "/etc/backup", 0); err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.e.r.Gate(GateInput{Action: GatePromotePlanned, MasterID: p.m.id, TargetID: p.c.id})
+	if row := gateRow(t, res, keyBackup); err != nil || row.Status != GateRed || !row.NeedsAck {
+		t.Fatalf("backup row = %+v, %v; want red with the tick asked", row, err)
+	}
+	if _, err := plan(p, false); !errors.Is(err, ErrBackupAck) {
+		t.Fatalf("planned promote without the tick = %v, want ErrBackupAck", err)
+	}
+	id, err := plan(p, true)
+	if err != nil {
+		t.Fatalf("planned promote with the tick: %v", err)
+	}
+	p.e.waitJob(id, store.JobSucceeded)
+
+	// Another red row still refuses with the tick.
+	p = newPromoteRig(t)
+	if err := p.e.st.SetServerBackup(p.m.id, "/etc/backup", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.e.st.SetReplicaTLSVerified(p.b.id, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan(p, true); !refusedFor(err, keyTLS) || refusedFor(err, keyBackup) {
+		t.Fatalf("planned promote with the tick and TLS red = %v, want refused for tls only", err)
+	}
+	// A backup row red for another reason still refuses with the tick.
+	p = newPromoteRig(t)
+	p.h.set(p.m.id, func() monitor.View {
+		v, _ := p.h.View(p.m.id)
+		s := *v.Snap
+		s.Backup = &proto.BackupState{Status: proto.BackupNone}
+		v.Snap = &s
+		return v
+	}())
+	p.h.mu.Lock()
+	delete(p.h.green, p.m.id) // the scripted report, as it is
+	p.h.mu.Unlock()
+	if _, err := plan(p, true); !refusedFor(err, keyBackup) {
+		t.Fatalf("planned promote with the tick and an empty folder = %v, want refused for backup", err)
+	}
+
+	// Rebuild: refused without the tick, started with it.
+	g := rebuildRig(t)
+	e := g.e
+	if err := e.st.SetServerBackup(g.c.id, "/etc/backup", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.startRebuild(); !errors.Is(err, ErrBackupAck) {
+		t.Fatalf("rebuild without the tick = %v, want ErrBackupAck", err)
+	}
+	noRebuildStarted(t, g)
+	id, err = e.r.StartCreateReplica(ctx, CreateReplicaParams{MasterServerID: g.c.id,
+		TargetServerID: g.m.id, RebuildOldMaster: true, ConfirmWipe: true, BackupAck: true})
+	if err != nil {
+		t.Fatalf("rebuild with the tick: %v", err)
+	}
+	e.waitJob(id, store.JobSucceeded)
 }

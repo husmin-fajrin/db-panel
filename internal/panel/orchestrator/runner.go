@@ -780,8 +780,10 @@ func plannedNotSentState(kind string, st jobState) bool {
 // refuseRedGate judges in (Gate) for a Start function, a Retry or an
 // Approve; callers hold startMu, after their own checks and before their
 // first write. A red row refuses with a *GateError (its text names the red
-// rows' labels only, G0). An error of the gate itself (an unknown server or
-// topology, a store failure) refuses too: nothing starts unjudged.
+// rows' labels only, G0), except one the backup tick passes (AckClears),
+// which the caller's tick check refuses without the tick. An error of the
+// gate itself (an unknown server or topology, a store failure) refuses
+// too: nothing starts unjudged.
 func (r *Runner) refuseRedGate(in GateInput) (GateResult, error) {
 	res, err := r.Gate(in)
 	if err != nil {
@@ -789,9 +791,9 @@ func (r *Runner) refuseRedGate(in GateInput) (GateResult, error) {
 			"target", in.TargetID, "err", err)
 		return res, err
 	}
-	if red := res.Red(); len(red) > 0 {
+	if red := res.Held(); len(red) > 0 {
 		r.log.Info("action refused: a precondition row is red", "action", in.Action, "master", in.MasterID,
-			"target", in.TargetID, "rows", res.RedKeys())
+			"target", in.TargetID, "rows", (GateResult{Rows: red}).RedKeys())
 		return res, &GateError{Rows: red}
 	}
 	return res, nil

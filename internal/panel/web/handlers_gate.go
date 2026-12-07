@@ -22,19 +22,22 @@ type gateRowView struct {
 }
 
 // gateView is the precondition list of one gated action (plan 5b-2b,
-// Task 11). Red: a row is red. NeedsAck: the backup row asks for the tick
-// (D3). Emergency: an emergency promote, which no row refuses. OnlyRed:
-// the page lists red rows only, and only while one is. Err is the line
-// shown instead of the rows when the gate could not judge.
+// Task 11). Red: a row is red. Held: a red row refuses the action (every
+// red row but one the backup tick passes, Ruling R83). NeedsAck: the
+// backup row asks for the tick (D3). Emergency: an emergency promote,
+// which no row refuses. OnlyRed: the page lists red rows only, and only
+// while one is. Err is the line shown instead of the rows when the gate
+// could not judge.
 type gateView struct {
-	Rows                              []gateRowView
-	Red, NeedsAck, Emergency, OnlyRed bool
-	Err                               string
+	Rows                                    []gateRowView
+	Red, Held, NeedsAck, Emergency, OnlyRed bool
+	Err                                     string
 }
 
 // newGateView is the view of g; with onlyRed only its red rows are kept.
 func newGateView(g orchestrator.GateResult, emergency, onlyRed bool) gateView {
-	v := gateView{Red: len(g.Red()) > 0, NeedsAck: !emergency && g.NeedsBackupAck(), Emergency: emergency, OnlyRed: onlyRed}
+	v := gateView{Red: len(g.Red()) > 0, Held: len(g.Held()) > 0, NeedsAck: !emergency && g.NeedsBackupAck(),
+		Emergency: emergency, OnlyRed: onlyRed}
 	for _, r := range g.Rows {
 		if onlyRed && r.Status != orchestrator.GateRed {
 			continue
@@ -62,18 +65,19 @@ func (v gateView) Shown() bool {
 	return !v.OnlyRed || v.Red || v.Err != ""
 }
 
-// Off reports whether the gated button is disabled: a red row, or a gate
-// that could not judge (the post would be refused either way). An
-// emergency promote is never refused by a row. The disabled button is a
-// convenience: the handlers and the orchestrator judge the gate again.
+// Off reports whether the gated button is disabled: a red row that the
+// backup tick does not pass (Held), or a gate that could not judge (the
+// post would be refused either way). An emergency promote is never refused
+// by a row. The disabled button is a convenience: the handlers and the
+// orchestrator judge the gate again.
 func (v gateView) Off() bool {
-	return !v.Emergency && (v.Red || v.Err != "")
+	return !v.Emergency && (v.Held || v.Err != "")
 }
 
 // RedNote reports whether D2 goes below the disabled button: a red row the
 // operator can fix (with an unread gate the list's line says why).
 func (v gateView) RedNote() bool {
-	return !v.Emergency && v.Red && v.Err == ""
+	return !v.Emergency && v.Held && v.Err == ""
 }
 
 // gateFor reads the gate of in for a page. A gate that cannot judge does

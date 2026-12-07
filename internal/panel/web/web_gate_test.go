@@ -1081,3 +1081,96 @@ func TestResyncDialogAwayMasterPinNamesExit(t *testing.T) {
 		"Pastikan agent di server itu berjalan dan tersambung ke panel, lalu muat ulang halaman ini.")
 	wantNoBody(t, rec, "Ruang disk", "performance_schema belum diketahui", "Muat ulang halaman ini sebentar lagi")
 }
+
+// wantT22bEtc is T22b for the stored folder /etc/backup.
+const wantT22bEtc = "Folder cadangan /etc/backup berada di bawah direktori sistem dan tidak lagi diterima. " +
+	"Pilih folder lain di halaman server."
+
+// systemFolderRow is the backup row of a stored folder under a system
+// folder, as the gate gives it on a planned promote and a rebuild.
+var systemFolderRow = orchestrator.GateRow{Key: "backup", Label: "Cadangan (backup)", Status: orchestrator.GateRed,
+	Detail: wantT22bEtc, Fix: "Jalankan cadangan master, atau betulkan folder cadangan di halaman server master.",
+	NeedsAck: true, AckClears: true}
+
+func systemFolder(orchestrator.GateInput) (orchestrator.GateResult, error) {
+	return orchestrator.GateResult{Rows: []orchestrator.GateRow{{Key: "agent_version", Label: "Versi agent"},
+		systemFolderRow}}, nil
+}
+
+func systemFolderAndDisk(in orchestrator.GateInput) (orchestrator.GateResult, error) {
+	res, _ := redDisk(in)
+	res.Rows = append(res.Rows, systemFolderRow)
+	return res, nil
+}
+
+// TestStoredSystemFolderTickOnPages (Ruling R83): the red T22b row asks
+// for the backup tick on the planned promote page and the rebuild page:
+// the row is shown red with the box, the button stays on, a post without
+// the tick is refused with G15 and the row, and one with it goes on. The
+// tick passes no other red row.
+func TestStoredSystemFolderTickOnPages(t *testing.T) {
+	const box = `name="backup_ack" value="1" required`
+	e, f := promoteEnvF(t)
+	c := e.cookie()
+	f.setGate(systemFolder)
+	rec := e.do("GET", "/masters/1/promote", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, wantT22bEtc, "Belum terpenuhi", box, wantD3)
+	wantNoBody(t, rec, wantD2, `data-gate-off="1"`)
+	wantOn(t, rec.Body.String(), `data-confirm-action="promote"`)
+
+	form := withToken(t, e, promoteForm("2", "planned", "accept_unreachable", "4"), web.ActPromote, "master", 1)
+	rec = e.do("POST", "/masters/1/promote", form, c)
+	wantCode(t, rec, http.StatusBadRequest)
+	wantBody(t, rec, wantG15, wantT22bEtc, box)
+	if len(f.promoteList()) != 0 {
+		t.Fatal("promote started without the tick")
+	}
+	form.Set("backup_ack", "1")
+	rec = e.do("POST", "/masters/1/promote", form, c) // the same token
+	wantCode(t, rec, http.StatusSeeOther)
+	if p := f.promoteList(); len(p) != 1 || !p[0].BackupAck {
+		t.Fatalf("promotes = %+v", p)
+	}
+
+	// Another red row: the button is off and the tick does not pass it.
+	f.setGate(systemFolderAndDisk)
+	rec = e.do("GET", "/masters/1/promote", nil, c)
+	wantBody(t, rec, wantD2, `data-gate-off="1"`)
+	form = withToken(t, e, promoteForm("2", "planned", "accept_unreachable", "4", "backup_ack", "1"), web.ActPromote, "master", 1)
+	rec = e.do("POST", "/masters/1/promote", form, c)
+	wantCode(t, rec, http.StatusConflict)
+	wantBody(t, rec, wantG14Disk)
+	if len(f.promoteList()) != 1 {
+		t.Fatal("promote started with a red disk row")
+	}
+
+	// Rebuild.
+	e, f = rebuildEnvF(t)
+	c = e.cookie()
+	f.setGate(systemFolder)
+	rec = e.do("GET", "/masters/2/replicas/new?bangun-ulang=1", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, wantT22bEtc, box, wantD3)
+	wantNoBody(t, rec, wantD2)
+	wantOn(t, rec.Body.String(), `data-confirm-action="rebuild_old_master"`)
+	form = withToken(t, e, rebuildForm("accept_connections", "1"), web.ActRebuildOldMaster, "server", 1)
+	rec = e.do("POST", "/masters/2/replicas", form, c)
+	wantCode(t, rec, http.StatusBadRequest)
+	wantBody(t, rec, wantG15)
+	wantCalls(t, f)
+	form.Set("backup_ack", "1")
+	rec = e.do("POST", "/masters/2/replicas", form, c)
+	wantCode(t, rec, http.StatusSeeOther)
+	f.mu.Lock()
+	last := f.replicas[len(f.replicas)-1]
+	f.mu.Unlock()
+	if !last.RebuildOldMaster || !last.BackupAck {
+		t.Fatalf("rebuild params = %+v", last)
+	}
+	f.setGate(systemFolderAndDisk)
+	form = withToken(t, e, rebuildForm("accept_connections", "1", "backup_ack", "1"), web.ActRebuildOldMaster, "server", 1)
+	rec = e.do("POST", "/masters/2/replicas", form, c)
+	wantCode(t, rec, http.StatusConflict)
+	wantBody(t, rec, wantG14Disk)
+}

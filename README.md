@@ -1325,7 +1325,8 @@ Folder yang ditolak, dan sebabnya:
   diterima sebagai folder cadangan. Pakai folder lain, misalnya /backup."
   Folder seperti itu yang disimpan sebelum aturan ini tetap tersimpan, dan
   baris **Cadangan (backup)** di daftar **Prasyarat** merah sampai folder
-  diganti.
+  diganti; selama itu promote terencana dan bangun ulang meminta centang
+  cadangan.
 
 Panel tidak bisa melihat symlink di server, jadi formulir menerima folder
 yang berupa symlink. Agent memeriksa tempat tujuannya dengan aturan yang
@@ -4065,7 +4066,10 @@ mungkin ada tetapi tidak terlihat oleh agent.
 Teks terakhir berarti folder itu disimpan sebelum panel menolak folder di
 bawah direktori sistem (misalnya `/etc`, atau `/usr` selain `/usr/local`).
 Arahkan alat cadangan ke folder lain, misalnya `/backup`, lalu isi folder
-itu di kartu **Cadangan (backup)** halaman server master.
+itu di kartu **Cadangan (backup)** halaman server master. Baris ini merah
+tetapi tidak mematikan tombol: sampai folder diganti, promote terencana dan
+bangun ulang meminta centang cadangan, dan berjalan bila Anda sudah
+memastikan sendiri cadangan terbaru ada lalu mencentangnya.
 
 Perbaikan: "Jalankan cadangan master, atau betulkan folder cadangan di
 halaman server master."

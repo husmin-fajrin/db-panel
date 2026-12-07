@@ -54,6 +54,12 @@ type GateRow struct {
 	// whose state is not known yet (T8), on a planned promote and a
 	// rebuild: the operator ticks that the master is backed up.
 	NeedsAck bool
+	// AckClears: a red row that the backup tick passes, as it passes T8
+	// (Ruling R83): the backup row of a stored folder under a system
+	// folder (T22b) on a planned promote and a rebuild. It always comes
+	// with NeedsAck, so the action still asks for the tick; Held leaves it
+	// out and the tick check refuses without it.
+	AckClears bool
 }
 
 // GateInput names the action and its servers.
@@ -72,6 +78,19 @@ func (g GateResult) Red() []GateRow {
 	var out []GateRow
 	for _, r := range g.Rows {
 		if r.Status == GateRed {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Held is the red rows that refuse the action: every red row but one the
+// backup tick passes (AckClears), which refuses through the tick check
+// (NeedsBackupAck, ErrBackupAck) instead.
+func (g GateResult) Held() []GateRow {
+	var out []GateRow
+	for _, r := range g.Red() {
+		if !r.AckClears {
 			out = append(out, r)
 		}
 	}
@@ -681,8 +700,9 @@ func (c *gateCtx) perfSchemaRow() (GateRow, error) {
 // fix, and it asks for the operator's tick on a planned promote and a
 // rebuild. A stored folder under a system folder the form now refuses
 // (backupdir.SystemBackupRoot, R-200) is judged next, from the store too:
-// red T22b with the G8 fix, still asking for the tick where the action
-// does (an emergency is never refused by a row). With a folder set and
+// red T22b with the G8 fix; on a planned promote and a rebuild it asks
+// for the tick and the tick passes it, as it passes T8 (AckClears, Ruling
+// R83); an emergency is never refused by a row. With a folder set and
 // the agent away, the last report is not judged (Ruling R25). With a
 // folder set, the agent connected and the folder's state not known
 // (pending, not in the report, or a report that is not live, which the
@@ -699,7 +719,7 @@ func (c *gateCtx) backupRow() (GateRow, error) {
 	}
 	if backupdir.SystemBackupRoot(m.srv.BackupDir) != "" {
 		row := combine(keyBackup, labelBackup, []verdict{red(textG8s, agentPart(m.srv.BackupDir, maxGateFolder))}, textG8f)
-		row.NeedsAck = c.ackAction()
+		row.NeedsAck, row.AckClears = c.ackAction(), c.ackAction()
 		return row, nil
 	}
 	if !m.online {

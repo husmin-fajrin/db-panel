@@ -126,20 +126,22 @@ type gateRefusal struct {
 
 // gateCheck judges in (Orchestrator.Gate) for a gated handler, before its
 // confirmation token: a red row is 409 with G14, audited with G0 (the red
-// rows' labels only); with ack set, a backup row that asks for the tick
-// without it is 400 with G15; a gate that cannot judge (an unknown server
-// or topology, a store failure) is 400 with its error: the action never
-// goes on unjudged.
+// rows' labels only), except one the backup tick passes (AckClears, Ruling
+// R83); with ack set, a backup row that asks for the tick without it is
+// 400 with G15; a gate that cannot judge (an unknown server or topology, a
+// store failure) is 400 with its error: the action never goes on
+// unjudged.
 func (a *app) gateCheck(in orchestrator.GateInput, ack *bool) gateRefusal {
 	res, err := a.Orchestrator.Gate(in)
 	if err != nil {
 		a.Logger.Warn("gate not judged", "action", in.Action, "master", in.MasterID, "target", in.TargetID, "err", logErr(err))
 		return gateRefusal{status: http.StatusBadRequest, flash: a.shownError(err), outcome: a.outcomeOf(err)}
 	}
-	if red := res.Red(); len(red) > 0 {
+	if red := res.Held(); len(red) > 0 {
 		err := &orchestrator.GateError{Rows: red}
 		status, flash := a.startRefusal(err, http.StatusBadRequest)
-		a.Logger.Warn("gate refused", "action", in.Action, "master", in.MasterID, "target", in.TargetID, "rows", res.RedKeys())
+		a.Logger.Warn("gate refused", "action", in.Action, "master", in.MasterID, "target", in.TargetID,
+			"rows", (orchestrator.GateResult{Rows: red}).RedKeys())
 		return gateRefusal{status: status, flash: flash, outcome: a.outcomeOf(err)}
 	}
 	if ack != nil && res.NeedsBackupAck() && !*ack {
