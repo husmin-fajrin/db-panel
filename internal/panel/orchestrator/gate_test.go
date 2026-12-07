@@ -969,9 +969,9 @@ func TestGateRowsStaleReport(t *testing.T) {
 	wantRow(t, g.row(GateCreateReplica, keyDisk), GateRed, "Disk db-master terpakai 100% (ambang kritis 95%).", wantG5f)
 }
 
-// TestGateMasterPinStaleIsRedT23b (R-197): a pin read from a report that
-// is not live does not pass a planned promote: the row is red T23b,
-// without a fix, until a live report shows the pin again.
+// TestGateMasterPinStaleIsRedT23b (R-197, Ruling R80): a pin read from a
+// report that is not live does not pass a planned promote: the row is
+// red until a live report shows the pin again.
 func TestGateMasterPinStaleIsRedT23b(t *testing.T) {
 	g := newGateRig(t)
 	stale := g.goodView("master")
@@ -980,20 +980,114 @@ func TestGateMasterPinStaleIsRedT23b(t *testing.T) {
 	g.h.set(g.m.id, stale)
 	want := "Pin master belum terbaca dari laporan baru (laporan terakhir 12 menit lalu). Muat ulang halaman ini sebentar lagi."
 	for _, action := range []GateAction{GatePromotePlanned, GateCreateReplica, GateResync, GateAddDatabases} {
-		wantRow(t, g.row(action, keyMasterPin), GateRed, want, "")
+		wantRow(t, g.row(action, keyMasterPin), GateRed, want, wantG10af)
 	}
 	if _, err := g.e.r.refuseRedGate(g.input(GatePromotePlanned)); !errors.Is(err, ErrGateRed) {
 		t.Fatalf("planned promote on a stale pin = %v, want ErrGateRed", err)
 	}
-	// Away with the same report: still T23b.
+	// Away with the same report: G10a, with its fix.
 	g.m.detach()
-	wantRow(t, g.row(GatePromotePlanned, keyMasterPin), GateRed, want, "")
+	wantRow(t, g.row(GatePromotePlanned, keyMasterPin), GateRed,
+		"Pin master belum diketahui: agent db-master sedang tidak tersambung.", wantG10af)
 	g.m.attach()
 	// A live report again: green.
 	g.h.set(g.m.id, g.goodView("master"))
 	wantGreen(t, g.row(GatePromotePlanned, keyMasterPin))
 	if _, err := g.e.r.refuseRedGate(g.input(GatePromotePlanned)); err != nil {
 		t.Fatalf("planned promote on a live pin = %v", err)
+	}
+}
+
+// TestGateMasterPinNotLive (Ruling R80): the pin row on a master report
+// that is not live, in its three states: (a) the agent away, G10a with
+// its fix; (b) connected and the report older than StaleAfter, T23b with
+// the G10a fix; (c) connected and the report young but not live (backlog,
+// restored, dated ahead of the panel's clock), T23b without a fix. All
+// red. No report at all stays G2a.
+func TestGateMasterPinNotLive(t *testing.T) {
+	const t23b = "Pin master belum terbaca dari laporan baru (laporan terakhir %s). Muat ulang halaman ini sebentar lagi."
+	cases := []struct {
+		name   string
+		set    func(g *gateRig)
+		detail string
+		fix    string
+	}{
+		{"a/away", func(g *gateRig) {
+			v := g.goodView("master")
+			v.ReceivedAt = g.now().Add(-30 * time.Second)
+			g.h.set(g.m.id, v)
+			g.m.detach()
+		}, "Pin master belum diketahui: agent db-master sedang tidak tersambung.", wantG10af},
+		{"a/away and old", func(g *gateRig) {
+			v := g.goodView("master")
+			v.ReceivedAt = g.now().Add(-2 * time.Hour)
+			g.h.set(g.m.id, v)
+			g.m.detach()
+		}, "Pin master belum diketahui: agent db-master sedang tidak tersambung.", wantG10af},
+		{"b/old", func(g *gateRig) {
+			v := g.goodView("master")
+			v.ReceivedAt = g.now().Add(-12 * time.Minute)
+			g.h.set(g.m.id, v)
+		}, fmt.Sprintf(t23b, "12 menit lalu"), wantG10af},
+		{"b/old restored", func(g *gateRig) {
+			v := g.goodView("master")
+			v.ReceivedAt, v.Restored = g.now().Add(-3*time.Hour), true
+			g.h.set(g.m.id, v)
+		}, fmt.Sprintf(t23b, "3 jam lalu"), wantG10af},
+		{"c/backlog", func(g *gateRig) {
+			v := g.goodView("master")
+			v.ReceivedAt, v.Backlog = g.now().Add(-40*time.Second), true
+			g.h.set(g.m.id, v)
+		}, fmt.Sprintf(t23b, "40 detik lalu"), ""},
+		{"c/restored", func(g *gateRig) {
+			v := g.goodView("master")
+			v.ReceivedAt, v.Restored = g.now().Add(-30*time.Second), true
+			g.h.set(g.m.id, v)
+		}, fmt.Sprintf(t23b, "30 detik lalu"), ""},
+		{"c/ahead of the clock", func(g *gateRig) {
+			v := g.goodView("master")
+			v.ReceivedAt = g.now().Add(time.Minute)
+			g.h.set(g.m.id, v)
+		}, fmt.Sprintf(t23b, "0 detik lalu"), ""},
+		{"no report", func(g *gateRig) {
+			g.h.set(g.m.id, monitor.View{Status: monitor.Status{Code: monitor.StatusHealthy}, ReceivedAt: g.now()})
+		}, "Agent master db-master tidak melaporkan pin master (yang dilaporkan: tidak ada).", wantG2f},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGateRig(t)
+			tc.set(g)
+			for _, action := range []GateAction{GatePromotePlanned, GateResync} {
+				wantRow(t, g.row(action, keyMasterPin), GateRed, tc.detail, tc.fix)
+			}
+		})
+	}
+}
+
+// TestGateRedOnlyPinNamesExit (Ruling R80, finding I-1): pages that list
+// red rows only (the Resync dialog, Tambah database, a job's Ulangi and
+// Setujui) show, with the master's agent away or silent past StaleAfter,
+// the pin row alone, and it carries the fix that is the way out (the
+// yellow G10a rows, which hold it too, are not shown there).
+func TestGateRedOnlyPinNamesExit(t *testing.T) {
+	for name, set := range map[string]func(g *gateRig){
+		"away": func(g *gateRig) { g.m.detach() },
+		"silent": func(g *gateRig) {
+			v := g.goodView("master")
+			v.ReceivedAt = g.now().Add(-12 * time.Minute)
+			g.h.set(g.m.id, v)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGateRig(t)
+			set(g)
+			for _, action := range []GateAction{GateResync, GateAddDatabases, GateCreateReplica} {
+				red := g.gate(g.input(action)).Red()
+				if len(red) != 1 || red[0].Key != keyMasterPin || red[0].Fix != wantG10af {
+					t.Fatalf("%s: red rows = %+v, want the pin row alone with the G10a fix", action, red)
+				}
+			}
+		})
 	}
 }
 

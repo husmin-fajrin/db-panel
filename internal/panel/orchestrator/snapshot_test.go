@@ -421,11 +421,14 @@ func TestOfflineMasterLogWording(t *testing.T) {
 		return e.r.live[id] == nil
 	})
 	// A retry while the master is offline: its pin is not read from a live
-	// report, so the gate refuses it (T23b, R-197) and nothing runs.
+	// report, so the gate refuses it (G10a on the pin row, with its fix:
+	// R-197, Ruling R80) and nothing runs.
 	var gerr *GateError
 	if err := e.r.Retry(id, JobAck{Confirmed: true}); !errors.As(err, &gerr) ||
-		!slices.Equal(GateResult{Rows: gerr.Rows}.RedKeys(), []string{keyMasterPin}) {
-		t.Fatalf("retry while the master is offline = %v, want the gate's red pin row", err)
+		!slices.Equal(GateResult{Rows: gerr.Rows}.RedKeys(), []string{keyMasterPin}) ||
+		gerr.Rows[0].Detail != "Pin master belum diketahui: agent db-master sedang tidak tersambung." ||
+		gerr.Rows[0].Fix != textG10af {
+		t.Fatalf("retry while the master is offline = %v (%+v), want the gate's red pin row with the G10a fix", err, gerr)
 	}
 	if j, _, err := e.st.GetJob(id); err != nil || j.Status != store.JobFailed || m.count("mysql.createDumpUser") != 0 {
 		t.Fatalf("refused retry: job %+v, %v, createDumpUser %d", j, err, m.count("mysql.createDumpUser"))

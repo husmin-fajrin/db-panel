@@ -206,7 +206,9 @@ const (
 	// older than the Monitor's StaleAfter (R-197).
 	textG10s = "%s di %s belum diketahui: laporan terakhir server ini sudah lama (%s)."
 	// textG2s is T23b (spec 5.11), word for word: the master pin read from
-	// a report that is not live; %s is ReportAgeWords. Red, without a fix.
+	// a connected agent's report that is not live; %s is ReportAgeWords.
+	// Red; its fix is G10a's when the report is older than StaleAfter
+	// (Ruling R80).
 	textG2s = "Pin master belum terbaca dari laporan baru (laporan terakhir %s). Muat ulang halaman ini sebentar lagi."
 
 	// textG11w is T6 (spec 5.1): the address changed within the master's
@@ -475,14 +477,23 @@ func (c *gateCtx) agentVersionRow() (GateRow, error) {
 }
 
 // masterPinRow: the master's live report carries its role pin "master"
-// (G2); red when there is no report, and red T23b, without a fix, for a
-// report that is not live (R-197): a pin not known must not pass a
-// planned promote.
+// (G2); red when there is no report. A report that is not live is red too
+// (R-197: a pin not known must not pass a planned promote), with the way
+// out as its fix, since pages that list red rows only show no other row
+// (Ruling R80): the agent away, G10a with its fix; connected and the
+// report older than StaleAfter, T23b with the G10a fix; connected and the
+// report young but not live (backlog, restored, dated ahead of the
+// panel's clock), T23b alone: the next report makes it live.
 func (c *gateCtx) masterPinRow() (GateRow, error) {
 	m := c.master
 	pin := ""
 	if m.view.Snap != nil {
-		if !m.live {
+		switch {
+		case !m.online:
+			return combine(keyMasterPin, labelMasterPin, []verdict{red(textG10a, labelMasterPin, m.srv.Name)}, textG10af), nil
+		case !m.live && m.old:
+			return combine(keyMasterPin, labelMasterPin, []verdict{red(textG2s, ReportAgeWords(m.age))}, textG10af), nil
+		case !m.live:
 			return combine(keyMasterPin, labelMasterPin, []verdict{red(textG2s, ReportAgeWords(m.age))}, ""), nil
 		}
 		pin = m.view.Snap.RolePin

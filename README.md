@@ -3848,12 +3848,15 @@ Perbaikan: "Jalankan Siapkan master di halaman server itu. Bila baru saja
 dijalankan, klik Periksa sekarang di halaman server, lalu muat ulang halaman
 ini."
 
-Atau tertulis (merah, tanpa perbaikan): "Pin master belum terbaca dari
-laporan baru (laporan terakhir <umur>). Muat ulang halaman ini sebentar
-lagi." Panel membaca pin hanya dari laporan baru agent master yang
-tersambung, juga sesudah panel di-restart. Bila baris ini tetap merah,
-pastikan agent master tersambung, klik **Periksa sekarang** di halaman
-server master, lalu muat ulang halaman ini.
+Atau tertulis: "Pin master belum diketahui: agent <server> sedang tidak
+tersambung." atau "Pin master belum terbaca dari laporan baru (laporan
+terakhir <umur>). Muat ulang halaman ini sebentar lagi." Keduanya merah:
+panel membaca pin hanya dari laporan baru agent master yang tersambung, juga
+sesudah panel di-restart. Bila agentnya tidak tersambung atau laporan
+terakhirnya sudah lama, perbaikannya: "Pastikan agent di server itu berjalan
+dan tersambung ke panel, lalu muat ulang halaman ini." Bila baris ini tetap
+merah, klik **Periksa sekarang** di halaman server master, lalu muat ulang
+halaman ini.
 
 #### Jam (clock)
 

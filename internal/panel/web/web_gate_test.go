@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/panel/web"
@@ -1050,4 +1051,33 @@ func TestDropOptionOffNote(t *testing.T) {
 	if !strings.Contains(html.UnescapeString(add), wantD2) {
 		t.Fatalf("Tambah database lost D2:\n%s", add)
 	}
+}
+
+// TestResyncDialogAwayMasterPinNamesExit (Ruling R80, finding I-1): the
+// Resync dialog lists red rows only. With the master's agent away and
+// its last report held, the orchestrator's own gate shows the pin row
+// there with the fix that is the way out (G10a's); the yellow rows that
+// carry it too are not shown.
+func TestResyncDialogAwayMasterPinNamesExit(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	r := orchestrator.New(orchestrator.Deps{Store: e.st, Hub: e.hub, Health: mon})
+	t.Cleanup(r.Close)
+	f.setGate(r.Gate)
+	now := time.Now()
+	on := true
+	for _, id := range []int64{1, 2} {
+		pin := "replica"
+		if id == 1 {
+			pin = "master"
+		}
+		mon.setView(monitor.View{ServerID: id, Status: monitor.Status{Code: monitor.StatusHealthy}, ReceivedAt: now,
+			Snap: &proto.HealthSnapshot{MySQLOK: true, RolePin: pin, ClockUnixMS: now.UnixMilli(), PerfSchema: &on,
+				DiskTotal: 1000, DiskFree: 500}})
+	}
+	e.hub.Detach(1, fakeConn{})
+	rec := e.do("GET", "/replicas/2", nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "Belum terpenuhi", "Pin master belum diketahui: agent db-master sedang tidak tersambung.",
+		"Pastikan agent di server itu berjalan dan tersambung ke panel, lalu muat ulang halaman ini.")
+	wantNoBody(t, rec, "Ruang disk", "performance_schema belum diketahui", "Muat ulang halaman ini sebentar lagi")
 }
