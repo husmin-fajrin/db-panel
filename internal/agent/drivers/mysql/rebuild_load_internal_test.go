@@ -315,3 +315,69 @@ func TestListIncompleteText(t *testing.T) {
 		t.Errorf("text = %q\nwant   %q", got, want)
 	}
 }
+
+// TestNotReplacedNamesShellSafe: only names safe for a root terminal are
+// printed; the others are counted in A3 (spec 5.11), exactly.
+func TestNotReplacedNamesShellSafe(t *testing.T) {
+	const src = "s:1"
+	odd := []string{"a\\!b", "x\ny", "it's", "ab‮cd", "-x", strings.Repeat("a", 65), "sp ace", "dot.name", "tab`", "café", ""}
+	for _, n := range odd {
+		if shellSafeName(n) {
+			t.Errorf("shellSafeName(%q) = true", n)
+		}
+	}
+	for _, n := range []string{"simrs", "Db_1", "a-b", "x", strings.Repeat("a", 64)} {
+		if !shellSafeName(n) {
+			t.Errorf("shellSafeName(%q) = false", n)
+		}
+	}
+	head := fmt.Sprintf(notReplacedHead, src)
+	oddText := func(n int) string { return fmt.Sprintf(textOddNames, n) }
+	if got, want := oddText(2), "… dan 2 database lain dengan nama tidak biasa; lihat dengan: sudo mysql -e 'SHOW DATABASES'"; got != want {
+		t.Fatalf("A3 = %q, want %q", got, want)
+	}
+
+	// Only safe names: unchanged.
+	got := (&errNotReplaced{source: src, absent: []string{"arsip", "uji"}}).Error()
+	if want := head + fmt.Sprintf(notReplacedAbsent, "arsip, uji"); got != want {
+		t.Errorf("safe only:\n got %q\nwant %q", got, want)
+	}
+	// Safe and unsafe.
+	got = (&errNotReplaced{source: src, absent: []string{"arsip", "-x", "uji", "a\nb"}}).Error()
+	if want := head + fmt.Sprintf(notReplacedAbsent, "arsip, uji, "+oddText(2)); got != want {
+		t.Errorf("safe+unsafe:\n got %q\nwant %q", got, want)
+	}
+	// Only unsafe.
+	got = (&errNotReplaced{source: src, absent: []string{"it's", "a\\!b", "-x"}}).Error()
+	if want := head + fmt.Sprintf(notReplacedAbsent, fmt.Sprintf(textOddNamesOnly, 3)); got != want {
+		t.Errorf("unsafe only:\n got %q\nwant %q", got, want)
+	}
+	// More safe names than the cap, and unsafe.
+	var many []string
+	for _, c := range "abcdefghijkl" {
+		many = append(many, "db_"+string(c))
+	}
+	got = (&errNotReplaced{source: src, absent: append(many, "bad name")}).Error()
+	list := "db_a, db_b, db_c, db_d, db_e, db_f, db_g, db_h, db_i, db_j, …; " + oddText(1)
+	if want := head + fmt.Sprintf(notReplacedAbsent, list); got != want {
+		t.Errorf("cap+unsafe:\n got %q\nwant %q", got, want)
+	}
+	// Named dump and the present list count their own.
+	got = (&errNotReplaced{source: src, absent: []string{"lama", "-x"}, present: []string{"‮", "simrs"}, named: true}).Error()
+	if want := head + fmt.Sprintf(notReplacedNamed, "lama, simrs, "+oddText(2)); got != want {
+		t.Errorf("named:\n got %q\nwant %q", got, want)
+	}
+	got = (&errNotReplaced{source: src, absent: []string{"x"}, present: []string{"p", "q'"}}).Error()
+	if want := head + fmt.Sprintf(notReplacedAbsent, "x") + fmt.Sprintf(notReplacedPresent, "p, "+oddText(1)); got != want {
+		t.Errorf("present:\n got %q\nwant %q", got, want)
+	}
+	// No unsafe name is ever printed, and the cap holds.
+	var all []string
+	for i := range 30 {
+		all = append(all, fmt.Sprintf("-%02d", i), fmt.Sprintf("ok%02d", i))
+	}
+	got = (&errNotReplaced{source: src, absent: all}).Error()
+	if len(got) > 800 || strings.Contains(got, "-0") || !strings.Contains(got, "30 database lain dengan nama tidak biasa") {
+		t.Errorf("many unsafe: %d bytes %q", len(got), got)
+	}
+}

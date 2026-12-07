@@ -261,14 +261,64 @@ const (
 	notReplacedNamed   = " Bila database itu tidak ada di master baru: jalankan di server ini sudo dbpanel agent drop-database <nama> untuk tiap nama, lalu tekan \"Ulangi dari tahap ini\" pada pekerjaan di panel. Bila ada di master baru: mulai lagi Bangun ulang sebagai replika dari panel; panel menghapus dan menyalinnya ulang. Database itu: %s."
 )
 
+// Texts for names left out of the lists because they are not safe to print
+// on a root terminal. textOddNames is A3 (spec 5.11), word for word, and
+// follows a list that shows names; textOddNamesOnly is P33 (not in the
+// spec), for a list in which no name is safe, where A3's leading "…" would
+// stand after nothing.
+const (
+	textOddNames     = "… dan %d database lain dengan nama tidak biasa; lihat dengan: sudo mysql -e 'SHOW DATABASES'"
+	textOddNamesOnly = "%d database dengan nama tidak biasa; lihat dengan: sudo mysql -e 'SHOW DATABASES'"
+)
+
+// shellSafeName reports whether a database name may be printed in a text the
+// operator reads on a root terminal and pastes from: ASCII letters, ASCII
+// digits, underscore and hyphen (not first), 1 to 64 bytes.
+func shellSafeName(s string) bool {
+	if len(s) == 0 || len(s) > 64 || s[0] == '-' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// nameList is one list of the refusal: the names safe to print and how many
+// others were left out.
+type nameList struct {
+	safe []string
+	odd  int
+}
+
+func newNameList(names []string) nameList {
+	var l nameList
+	for _, n := range names {
+		if shellSafeName(n) {
+			l.safe = append(l.safe, n)
+		} else {
+			l.odd++
+		}
+	}
+	return l
+}
+
+func (l nameList) empty() bool { return len(l.safe) == 0 && l.odd == 0 }
+
 func (e *errNotReplaced) Error() string {
 	absent, present := e.absent, e.present
 	if e.named {
 		absent, present = slices.Sorted(slices.Values(slices.Concat(e.absent, e.present))), nil
 	}
-	ka, kp := min(len(absent), maxNamedLeftovers), min(len(present), maxNamedLeftovers)
+	la, lp := newNameList(absent), newNameList(present)
+	ka, kp := min(len(la.safe), maxNamedLeftovers), min(len(lp.safe), maxNamedLeftovers)
 	for {
-		s := e.text(absent, present, ka, kp)
+		s := e.text(la, lp, ka, kp)
 		if len(s) <= maxNotReplacedBytes || ka+kp == 0 {
 			return s
 		}
@@ -280,32 +330,43 @@ func (e *errNotReplaced) Error() string {
 	}
 }
 
-// text is the refusal naming the first ka of absent and kp of present.
-func (e *errNotReplaced) text(absent, present []string, ka, kp int) string {
+// text is the refusal naming the first ka safe names of absent and kp of
+// present.
+func (e *errNotReplaced) text(absent, present nameList, ka, kp int) string {
 	s := fmt.Sprintf(notReplacedHead, e.source)
 	if e.named {
 		return s + fmt.Sprintf(notReplacedNamed, shortList(absent, ka))
 	}
-	if len(absent) > 0 {
+	if !absent.empty() {
 		s += fmt.Sprintf(notReplacedAbsent, shortList(absent, ka))
 	}
-	if len(present) > 0 {
+	if !present.empty() {
 		s += fmt.Sprintf(notReplacedPresent, shortList(present, kp))
 	}
 	return s
 }
 
-// shortList is the first k names, then ", …" when some are left out ("…"
-// alone when none is shown).
-func shortList(names []string, k int) string {
-	list := strings.Join(names[:k], ", ")
+// shortList is the first k safe names, then ", …" when some safe names are
+// left out ("…" alone when none is shown), then the count of the names
+// left out for being unsafe (A3, or P33 when no safe name exists).
+func shortList(l nameList, k int) string {
+	list := strings.Join(l.safe[:k], ", ")
 	switch {
-	case k == len(names):
-		return list
+	case k == len(l.safe):
 	case k == 0:
-		return "…"
+		list = "…"
+	default:
+		list += ", …"
 	}
-	return list + ", …"
+	switch {
+	case l.odd == 0:
+		return list
+	case len(l.safe) == 0:
+		return fmt.Sprintf(textOddNamesOnly, l.odd)
+	case k < len(l.safe):
+		return list + "; " + fmt.Sprintf(textOddNames, l.odd)
+	}
+	return list + ", " + fmt.Sprintf(textOddNames, l.odd)
 }
 
 // AdviceTexts are the agent's texts that tell the operator what to run or
