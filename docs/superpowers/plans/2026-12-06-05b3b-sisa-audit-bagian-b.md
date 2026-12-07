@@ -784,7 +784,7 @@ R-194 sebagian (spek 5.8).
   const alertReopenWindow = 10 * time.Minute
   // ReopenAlert reopens the server's last closed alert of kind when it
   // closed within window before now; ok false when there is none.
-  func (s *Store) ReopenAlert(kind string, serverID int64, now time.Time, window time.Duration, msg string) (id int64, ok bool, err error)
+  func (s *Store) ReopenAlert(kind string, serverID, topologyID int64, now time.Time, window time.Duration, msg string) (id int64, ok bool, err error)
 
   const maxJobLogPerMinute = 300
   // P36 (not in the spec).
