@@ -12,6 +12,7 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
+	"github.com/husmin-fajrin/db-panel/internal/panel/redact"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -432,9 +433,9 @@ func (r *Runner) UnlockPromoteLock(ctx context.Context, jobID string) (UnlockOut
 			return 0, &UnlockLockError{Code: UnlockAgentOffline, Master: masterName}
 		}
 		// The refusal, as the page shows it (T11, T11c, T11d), is the
-		// job's log line too.
+		// job's log line too, bounded (logUnlockRefusal).
 		rerr := r.unlockRefusal(ctx, t, sendErr)
-		r.appendJobLog(jobID, "warn", rerr.Error())
+		r.logUnlockRefusal(jobID, rerr)
 		return 0, rerr
 	}
 	if err != nil {
@@ -586,6 +587,56 @@ func (r *Runner) storeLockOpened(id, line string) error {
 	}
 	r.appendJobLog(id, "info", line)
 	return nil
+}
+
+// logUnlockRefusal writes err, a refused "Buka kunci promote" of job id,
+// to the job's log (review M5): at most one such line per job per minute
+// of the panel's clock (the button needs no password and no token, and a
+// loop of clicks would write a line each), the agent's words with their
+// quoted literals censored (redact.Quotes, as every agent failure in a
+// job log) and cut, on a character boundary, so that the line is at most
+// maxLogLine bytes. What is cut is the agent's words only: the panel's
+// own end of T11, with the root command, stays whole; the page shows the
+// refusal whole each time the button is pressed.
+func (r *Runner) logUnlockRefusal(id string, err error) {
+	now := r.now()
+	minute := now.Truncate(time.Minute)
+	r.unlockLogMu.Lock()
+	if last, ok := r.unlockLogged[id]; ok && last.Equal(minute) {
+		r.unlockLogMu.Unlock()
+		return
+	}
+	if r.unlockLogged == nil {
+		r.unlockLogged = make(map[string]time.Time)
+	}
+	for k, m := range r.unlockLogged {
+		if !m.Equal(minute) {
+			delete(r.unlockLogged, k)
+		}
+	}
+	r.unlockLogged[id] = minute
+	r.unlockLogMu.Unlock()
+	r.appendJobLog(id, "warn", unlockRefusalLine(err))
+}
+
+// unlockRefusalLine is err as one job log line of at most maxLogLine
+// bytes (logUnlockRefusal).
+func unlockRefusalLine(err error) string {
+	e, ok := errors.AsType[*UnlockLockError](err)
+	if !ok {
+		return truncate(redact.Quotes(err.Error()), maxLogLine)
+	}
+	c := *e
+	c.AgentText = redact.Quotes(c.AgentText)
+	if over := len(c.Error()) - maxLogLine; over > 0 {
+		const mark = "…"
+		cut := max(len(c.AgentText)-over-len(mark), 0)
+		for cut > 0 && !utf8.RuneStart(c.AgentText[cut]) {
+			cut--
+		}
+		c.AgentText = c.AgentText[:cut] + mark
+	}
+	return truncate(c.Error(), maxLogLine)
 }
 
 // appendJobLog adds line to the log of job id, which no goroutine runs,

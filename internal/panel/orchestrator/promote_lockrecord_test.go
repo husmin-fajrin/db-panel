@@ -755,12 +755,18 @@ func TestLoadAllowedAfterLiveOpenReport(t *testing.T) {
 		// it: M-1); the planted Ulangi, whose params name no master, is
 		// refused as superseded after it.
 		e.fullDisk(g.b)
-		for _, s := range starts[:2] {
-			err := s.run()
-			wantPastLockCheck(t, s.what+" "+s.how, err)
-			if err == nil || (!errors.Is(err, ErrGateRed) && !strings.Contains(err.Error(), "sudah tidak berlaku")) {
-				t.Errorf("%s %s: %v, want refused after the lock check", s.what, s.how, err)
-			}
+		// Each by its own refusal (review M7): the start by the red gate,
+		// the Ulangi as superseded.
+		start, retry := starts[0], starts[1]
+		err := start.run()
+		wantPastLockCheck(t, start.what+" "+start.how, err)
+		if !errors.Is(err, ErrGateRed) {
+			t.Errorf("%s %s: %v, want ErrGateRed (refused after the lock check)", start.what, start.how, err)
+		}
+		err = retry.run()
+		wantPastLockCheck(t, retry.what+" "+retry.how, err)
+		if err == nil || !strings.Contains(err.Error(), "sudah tidak berlaku") {
+			t.Errorf("%s %s: %v, want the superseded refusal (after the lock check)", retry.what, retry.how, err)
 		}
 		if st := e.storedState(id); !st.LockUnlocked {
 			t.Fatal("record not stored as gone")

@@ -202,6 +202,10 @@ type Runner struct {
 	// unlocking: masters whose "Buka kunci promote" has mysql.unlockPromote
 	// on its way (C-1); guarded by startMu, in memory only.
 	unlocking map[int64]bool
+	// unlockLogged: per job, the minute of its last refused-unlock log
+	// line (logUnlockRefusal); guarded by unlockLogMu, made on first use.
+	unlockLogMu  sync.Mutex
+	unlockLogged map[string]time.Time
 	// cancelChecked, when set (tests), runs in Cancel between its check of
 	// the stored job and the cancel it hands to the job's goroutine.
 	cancelChecked func(jobID string)

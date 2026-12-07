@@ -856,6 +856,52 @@ func TestRefusedUnlockWritesJobLog(t *testing.T) {
 	}
 }
 
+// TestRefusedUnlockLogBounded (review M5): a loop of refused "Buka kunci
+// promote" writes at most one line a minute to the job's log; the line is
+// at most maxLogLine bytes, its quoted literals censored, and keeps the
+// panel's own end of T11 whole, root command and all (the agent's words
+// are what is cut; the page shows them whole).
+func TestRefusedUnlockLogBounded(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	id, _ := g.plantStanding(time.Now().Add(-time.Minute))
+	words := "'rahasia1' " + longestOwnRefusal()
+	g.m.fail("mysql.unlockPromote", words)
+	at := time.Now()
+	e.r.now = func() time.Time { return at }
+	const head = "Agent master db-master tidak membuka kunci. Pesan dari agent db-master (bukan dari panel): "
+	refusals := func() []string {
+		var out []string
+		for _, l := range strings.Split(e.jobLog(id), "\n") {
+			if strings.HasPrefix(l, head) {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	for range 5 {
+		_, err := e.r.UnlockPromoteLock(context.Background(), id)
+		wantUnlockRefused(t, err, UnlockRefused, fmt.Sprintf(wantT11, "Pesan dari agent db-master (bukan dari panel): "+words))
+	}
+	lines := refusals()
+	if len(lines) != 1 {
+		t.Fatalf("%d refusal lines in one minute, want 1:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	line := lines[0]
+	if len(line) > maxLogLine || !utf8.ValidString(line) || strings.Contains(line, "rahasia1") ||
+		!strings.HasSuffix(line, "…. "+textUnlockNoResync) {
+		t.Fatalf("log line (%d bytes) %q\nwant at most %d bytes, the literal censored, cut agent words and T11's end whole",
+			len(line), line, maxLogLine)
+	}
+	at = at.Add(time.Minute)
+	if _, err := e.r.UnlockPromoteLock(context.Background(), id); err == nil {
+		t.Fatal("unlock not refused")
+	}
+	if n := len(refusals()); n != 2 {
+		t.Fatalf("%d refusal lines after a minute, want 2", n)
+	}
+}
+
 // TestAlreadyLockedAnswerKeepsUnlockButton: the master's agent answers
 // mysql.lockForPromote "sudah dikunci" (bad_params: a lock stands, for
 // another candidate): the job's lock record stands, not taken as "never

@@ -412,7 +412,14 @@ func TestDetachModes(t *testing.T) {
 	rec = e.do("POST", "/replicas/2/detach", withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {"stop"}}, web.ActDetach, "replica", 2), c)
 	wantCode(t, rec, http.StatusBadRequest)
 	wantBody(t, rec, "server ini masih punya pekerjaan yang belum selesai")
-	wantCalls(t, f, "detach 2 stop=false", "detach 2 stop=true", "detach 2 stop=true")
+	// P86: the candidate of a sent, unfinished promote is shown its
+	// refusal, which names the job.
+	p86 := &orchestrator.PromoteUnfinishedError{JobID: "0123456789abcdef0123456789abcdef", Candidate: true, Detach: true}
+	f.err = p86
+	rec = e.do("POST", "/replicas/2/detach", withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {"stop"}}, web.ActDetach, "replica", 2), c)
+	wantCode(t, rec, http.StatusBadRequest)
+	wantBody(t, rec, template.HTMLEscapeString(p86.Error()))
+	wantCalls(t, f, "detach 2 stop=false", "detach 2 stop=true", "detach 2 stop=true", "detach 2 stop=true")
 }
 
 // msgDetachMasterDown is T26 (spec 5.11).
@@ -493,7 +500,8 @@ func TestDeleteRefusalMessageShown(t *testing.T) {
 	// The orchestrator's refusals are shown on the server page.
 	for _, refusal := range []error{orchestrator.ErrServerIsMaster, orchestrator.ErrServerIsReplica,
 		orchestrator.ErrLocalServer, fmt.Errorf("server ini %w", orchestrator.ErrBusy),
-		&orchestrator.PromoteUnfinishedError{JobID: "0123456789abcdef0123456789abcdef"}} {
+		&orchestrator.PromoteUnfinishedError{JobID: "0123456789abcdef0123456789abcdef"},
+		&orchestrator.PromoteUnfinishedError{JobID: "0123456789abcdef0123456789abcdef", Candidate: true}} {
 		f.err = refusal
 		rec = e.do("POST", "/servers/1/delete", withToken(t, e, url.Values{"confirm_name": {"db-master"}}, web.ActDeleteServer, "server", 1), c)
 		wantCode(t, rec, http.StatusBadRequest)
@@ -510,7 +518,8 @@ func TestDeleteRefusalMessageShown(t *testing.T) {
 	if _, err := e.st.GetServer(1); err != nil {
 		t.Fatalf("server gone after a refused delete: %v", err)
 	}
-	wantCalls(t, f, "delete-server 1", "delete-server 1", "delete-server 1", "delete-server 1", "delete-server 1", "delete-server 1")
+	wantCalls(t, f, "delete-server 1", "delete-server 1", "delete-server 1", "delete-server 1", "delete-server 1", "delete-server 1",
+		"delete-server 1")
 }
 
 func TestSnoozeHours(t *testing.T) {

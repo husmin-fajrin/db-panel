@@ -112,8 +112,13 @@ func (r *Runner) directCall(ctx context.Context, serverID int64, cmd string, par
 // replicas). super_read_only stays on. An old master whose quarantine has
 // not ended (AwaitingRebuild) is refused (ErrAwaitingRebuild) before
 // anything is sent.
+//
+// The candidate of its topology's sent, unfinished promote is refused
+// with P86 while that promote's Ulangi can finish (promoteHold), before
+// anything is sent: detaching it would make the promote superseded.
 func (r *Runner) DetachReplica(ctx context.Context, serverID int64, stop bool) error {
-	if err := r.detachable(serverID); err != nil {
+	hold := r.readPromoteHold(ctx, serverID)
+	if err := r.detachable(serverID, hold); err != nil {
 		return err
 	}
 	if stop {
@@ -135,6 +140,9 @@ func (r *Runner) DetachReplica(ctx context.Context, serverID int64, stop bool) e
 	if err := r.refuseBusy(serverID, "server ini"); err != nil {
 		return err
 	}
+	if err := r.refuseCandidateDetach(serverID, hold); err != nil {
+		return err
+	}
 	if err := r.d.Store.RemoveReplica(serverID); errors.Is(err, store.ErrNotFound) {
 		return errors.New("server ini bukan replika")
 	} else if err != nil {
@@ -146,7 +154,7 @@ func (r *Runner) DetachReplica(ctx context.Context, serverID int64, stop bool) e
 	return nil
 }
 
-func (r *Runner) detachable(serverID int64) error {
+func (r *Runner) detachable(serverID int64, hold promoteHold) error {
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
 	if _, err := r.d.Store.GetReplicaByServer(serverID); errors.Is(err, store.ErrNotFound) {
@@ -160,7 +168,21 @@ func (r *Runner) detachable(serverID int64) error {
 	if err := r.refuseAwaitingRebuild(serverID); err != nil {
 		return err
 	}
-	return r.refuseBusy(serverID, "server ini")
+	if err := r.refuseBusy(serverID, "server ini"); err != nil {
+		return err
+	}
+	return r.refuseCandidateDetach(serverID, hold)
+}
+
+// refuseCandidateDetach refuses detaching serverID (P86) while hold says
+// it is the candidate of its topology's sent, unfinished promote whose
+// Ulangi can finish. Callers hold startMu.
+func (r *Runner) refuseCandidateDetach(serverID int64, hold promoteHold) error {
+	held, err := r.refusePromoteUnfinished(serverID, hold)
+	if err != nil || held == nil || !held.Candidate {
+		return err
+	}
+	return &PromoteUnfinishedError{JobID: held.JobID, Candidate: true, Detach: true}
 }
 
 // DeleteServer removes a server that is not the panel's own, neither the
@@ -186,7 +208,8 @@ func (r *Runner) DeleteUnquarantined(ctx context.Context, serverID int64) error 
 }
 
 func (r *Runner) deleteServer(ctx context.Context, serverID int64, unquarantined bool) error {
-	if err := r.deletable(serverID, unquarantined); err != nil {
+	hold := r.readPromoteHold(ctx, serverID)
+	if err := r.deletable(serverID, unquarantined, hold); err != nil {
 		return err
 	}
 	// After a panel restart its agent may still be copying for the last
@@ -207,7 +230,7 @@ func (r *Runner) deleteServer(ctx context.Context, serverID int64, unquarantined
 	}
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
-	if err := r.deletableLocked(serverID, unquarantined); err != nil {
+	if err := r.deletableLocked(serverID, unquarantined, hold); err != nil {
 		return err
 	}
 	if err := r.d.Store.DeleteServer(serverID); err != nil {
@@ -252,32 +275,57 @@ var (
 )
 
 // ErrPromoteUnfinished refuses deleting a server of a topology whose
-// promote job is sent or past the point of no return and not finished.
+// promote job is sent or past the point of no return and not finished,
+// and detaching that promote's candidate, while the promote's Ulangi can
+// finish (promoteHold).
 var ErrPromoteUnfinished = errors.New("promote unfinished")
 
-// P61 (not in the spec): the delete refusal; %s is the job's id.
-const msgDeletePromoteUnfinished = `Server ini belum bisa dihapus: promote di topologinya (pekerjaan %s) sudah dikirim dan belum tuntas. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai promote selesai, lalu hapus server ini.`
+// Texts of ErrPromoteUnfinished (not in the spec); %s is the job's id.
+const (
+	// msgDeletePromoteUnfinished is P61: Delete (and Hapus tanpa
+	// karantina) of the master or the old master.
+	msgDeletePromoteUnfinished = `Server ini belum bisa dihapus: promote di topologinya (pekerjaan %s) sudah dikirim dan belum tuntas. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai promote selesai, lalu hapus server ini.`
+	// msgDeletePromoteCandidate is P87: Delete of the candidate (the new
+	// master past the swap). It promises no delete afterwards: a promote
+	// that finishes makes it the master, one proven over leaves it a
+	// replica.
+	msgDeletePromoteCandidate = `Server ini belum bisa dihapus: ia kandidat promote (pekerjaan %s) yang sudah dikirim dan belum tuntas. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai pekerjaan itu berhasil atau digagalkan.`
+	// msgDetachPromoteCandidate is P86: Lepas replika of the candidate.
+	msgDetachPromoteCandidate = `Replika ini belum bisa dilepas: ia kandidat promote (pekerjaan %s) yang sudah dikirim dan belum tuntas, dan melepasnya sekarang membuat promote itu tidak bisa diselesaikan. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai pekerjaan itu berhasil atau digagalkan.`
+)
 
 // PromoteUnfinishedError is ErrPromoteUnfinished naming the promote job:
-// its text is P61, written for the user.
-type PromoteUnfinishedError struct{ JobID string }
+// its text is P61, P87 for the candidate's delete or P86 for its detach,
+// written for the user.
+type PromoteUnfinishedError struct {
+	JobID     string
+	Candidate bool // the server is the promote's candidate
+	Detach    bool // Lepas replika (P86), not Delete
+}
 
 func (e *PromoteUnfinishedError) Error() string {
+	switch {
+	case e.Detach:
+		return fmt.Sprintf(msgDetachPromoteCandidate, e.JobID)
+	case e.Candidate:
+		return fmt.Sprintf(msgDeletePromoteCandidate, e.JobID)
+	}
 	return fmt.Sprintf(msgDeletePromoteUnfinished, e.JobID)
 }
 
 // Is makes every *PromoteUnfinishedError ErrPromoteUnfinished.
 func (*PromoteUnfinishedError) Is(target error) bool { return target == ErrPromoteUnfinished }
 
-func (r *Runner) deletable(serverID int64, unquarantined bool) error {
+func (r *Runner) deletable(serverID int64, unquarantined bool, hold promoteHold) error {
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
-	return r.deletableLocked(serverID, unquarantined)
+	return r.deletableLocked(serverID, unquarantined, hold)
 }
 
 // deletableLocked is DeleteServer's check; unquarantined lets a pending
-// quarantine pass (DeleteUnquarantined). Callers hold startMu.
-func (r *Runner) deletableLocked(serverID int64, unquarantined bool) error {
+// quarantine pass (DeleteUnquarantined); hold is the promote reading made
+// before startMu (readPromoteHold). Callers hold startMu.
+func (r *Runner) deletableLocked(serverID int64, unquarantined bool, hold promoteHold) error {
 	srv, err := r.d.Store.GetServer(serverID)
 	if err != nil {
 		return err
@@ -309,9 +357,18 @@ func (r *Runner) deletableLocked(serverID int64, unquarantined bool) error {
 	if r.d.LocalServerID != 0 && serverID == r.d.LocalServerID {
 		return ErrLocalServer
 	}
+	// The promote's candidate is told to finish the promote (P87), not to
+	// detach it (review I2): detaching it supersedes the promote.
+	held, err := r.refusePromoteUnfinished(serverID, hold)
+	if err != nil {
+		return err
+	}
+	if held != nil && held.Candidate {
+		return held
+	}
 	// The row of an old master's failed rebuild goes with it (ON DELETE
-	// CASCADE): its quarantine never ended. A registered replica is
-	// detached first (Lepas replika), also while a promote of its
+	// CASCADE): its quarantine never ended. Any other registered replica
+	// is detached first (Lepas replika), also while a promote of its
 	// topology is unfinished: a replica that refuses its repoint holds
 	// that promote, and detaching it is its exit.
 	if srv.Role != store.RoleQuarantined {
@@ -324,8 +381,8 @@ func (r *Runner) deletableLocked(serverID int64, unquarantined bool) error {
 	if err := r.refuseBusy(serverID, "server ini"); err != nil {
 		return err
 	}
-	if err := r.refusePromoteUnfinished(serverID); err != nil {
-		return err
+	if held != nil {
+		return held
 	}
 	// A master without replicas goes with its topology (ON DELETE CASCADE);
 	// one with replicas would leave them following a master the panel no
@@ -351,51 +408,133 @@ func (r *Runner) deletableLocked(serverID int64, unquarantined bool) error {
 	return nil
 }
 
-// refusePromoteUnfinished refuses deleting serverID (P61) while the newest
-// promotion of the topology it is the master, a replica or the old master
-// of (topologyOf, the store's own notion) has a promote job stored sent or
-// past the point of no return that is not finished: not succeeded, not
-// canceled, not superseded (supersededBy, the check its Ulangi makes) and
-// not active (refuseBusy answers then). Deleting the old master would
-// take the job with it (its server_id, ON DELETE CASCADE) and deleting the
-// new master its topology, leaving a promotion that refuses every later
-// promote with no job to finish it. A job not sent is not half done and
-// holds nothing back; neither does one whose params cannot be read (its
-// Ulangi cannot run either).
-func (r *Runner) refusePromoteUnfinished(serverID int64) error {
+// unfinishedPromote is the promote job that holds serverID back: the job
+// of the newest promotion of the topology serverID is the master, a
+// replica or the old master of (topologyOf, the store's own notion),
+// stored sent or past the point of no return, not finished: not
+// succeeded, not canceled, not superseded (supersededBy, the check its
+// Ulangi makes) and not active (refuseBusy answers then). Deleting the old
+// master would take the job with it (its server_id, ON DELETE CASCADE)
+// and deleting the new master its topology, leaving a promotion that
+// refuses every later promote with no job to finish it; detaching the
+// candidate supersedes it. A job not sent is not half done and holds
+// nothing back; neither does one whose params cannot be read (its Ulangi
+// cannot run either). ok is false when there is none.
+func (r *Runner) unfinishedPromote(serverID int64) (store.Job, jobState, bool, error) {
+	var st jobState
 	topoID, err := r.topologyOf(serverID)
 	if err != nil || topoID == 0 {
-		return err
+		return store.Job{}, st, false, err
 	}
 	prom, err := r.d.Store.LatestPromotion(topoID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && prom.JobID == "") {
-		return nil
+		return store.Job{}, st, false, nil
 	}
 	if err != nil {
-		return err
+		return store.Job{}, st, false, err
 	}
 	j, _, err := r.d.Store.GetJob(prom.JobID)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil
+		return store.Job{}, st, false, nil
 	}
 	if err != nil {
-		return err
+		return store.Job{}, st, false, err
 	}
 	if !isPromote(j.Kind) || j.TopologyID != topoID {
-		return nil
+		return store.Job{}, st, false, nil
 	}
 	switch j.Status {
 	case store.JobSucceeded, store.JobCanceled, store.JobQueued, store.JobRunning, store.JobWaiting:
-		return nil
+		return store.Job{}, st, false, nil
 	}
-	var st jobState
 	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil || !(st.PromoteSent || st.PastPoint) {
-		return nil
+		return store.Job{}, st, false, nil
 	}
 	if reason, err := r.supersededBy(j); err != nil || reason != "" {
-		return err
+		return store.Job{}, st, false, err
 	}
-	return &PromoteUnfinishedError{JobID: j.ID}
+	return j, st, true, nil
+}
+
+// promoteHold is what was read, before startMu, of the promote that may
+// hold a server back (unfinishedPromote): the job as read, and whether
+// its Ulangi can finish from the state read (promoteExitWorks).
+type promoteHold struct {
+	job      store.Job
+	finishes bool
+}
+
+// readPromoteHold reads, without startMu, the promote that may hold
+// serverID back and, when there is one, the candidate (promoteExitWorks);
+// a store error reads as no hold (the checks under startMu meet it).
+func (r *Runner) readPromoteHold(ctx context.Context, serverID int64) promoteHold {
+	r.startMu.Lock()
+	j, st, ok, err := r.unfinishedPromote(serverID)
+	r.startMu.Unlock()
+	if err != nil || !ok {
+		return promoteHold{}
+	}
+	return promoteHold{job: j, finishes: r.promoteExitWorks(ctx, j, st)}
+}
+
+// promoteExitWorks reports whether Ulangi of j (state st, sent or past
+// the point of no return) can finish from what the candidate reads now
+// (R99): not when unsure.
+//   - Sent, not past the point: Ulangi's own reading (promoteSentVerdict)
+//     is anything but unreadable. Unreadable is answered by T14 again and
+//     again for as long as the candidate stays unreadable.
+//   - Past the point: the candidate's mysql.status answers and reads
+//     applications-writable, which is what the old master's agent checks
+//     before it takes its quarantine (it refuses a new master it cannot
+//     read or that is read-only); and not the old master's agent
+//     connected with its quarantine still pending and its last send
+//     refused: the panel cannot see the old master's view of the new
+//     master, and that refusal is what keeps Ulangi partial (review C1).
+func (r *Runner) promoteExitWorks(ctx context.Context, j store.Job, st jobState) bool {
+	if !st.PastPoint {
+		v, _ := r.promoteSentVerdict(ctx, j, st)
+		return v != sentUnreadable
+	}
+	sctx, cancel := context.WithTimeout(ctx, sentStatusRead)
+	var cs proto.MySQLStatus
+	err := r.d.Hub.Call(sctx, st.CandidateServerID, "mysql.status", nil, &cs)
+	cancel()
+	if err != nil || !appsWrite(cs.ReadOnly) {
+		return false
+	}
+	master := st.MasterServerID
+	if master == 0 {
+		master = j.ServerID
+	}
+	if !r.d.Hub.IsOnline(master) {
+		return true
+	}
+	prom, err := r.d.Store.GetPromotion(st.PromotionID)
+	if err != nil {
+		return false
+	}
+	s, ok := OldMasterRecord(prom)
+	return !ok || s.State != QuarantineStatePending || !s.Refused
+}
+
+// refusePromoteUnfinished is the refusal of deleting serverID while the
+// promote of its topology is unfinished (unfinishedPromote) and its
+// Ulangi can finish: P61, or P87 (Candidate) for that promote's
+// candidate. Only when hold, read before startMu, is of the same job
+// unchanged (params, status, step) and says it finishes (R99): in every
+// other state the delete and the detach follow the rules they followed
+// before (the report's residual states). nil when nothing holds; err is
+// a store error. Callers hold startMu.
+func (r *Runner) refusePromoteUnfinished(serverID int64, hold promoteHold) (*PromoteUnfinishedError, error) {
+	j, st, ok, err := r.unfinishedPromote(serverID)
+	if err != nil || !ok {
+		return nil, err
+	}
+	if !hold.finishes || hold.job.ID != j.ID || hold.job.ParamsJSON != j.ParamsJSON || hold.job.Status != j.Status ||
+		hold.job.CurrentStep != j.CurrentStep {
+		return nil, nil
+	}
+	return &PromoteUnfinishedError{JobID: j.ID, Candidate: serverID == st.CandidateServerID}, nil
 }
 
 // cancelAgentCopy asks, best effort, for the agent job stored on serverID's
