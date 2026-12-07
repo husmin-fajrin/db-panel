@@ -20,7 +20,9 @@ import (
 // proven gone. It is proven gone only by the master's agent (unlockPromote
 // answered unlocked, or "tidak dikunci untuk promosi"; promoteUndo stores
 // that), or, past its Until, by a live report of the master (monitor.Live)
-// with both read-only flags off: a standing promote lock keeps
+// received at or after that Until with both read-only flags off (a report
+// from before it is live for up to 3 × SummaryEvery, hours with a long
+// interval, and says nothing of the lock's end): a standing promote lock keeps
 // super_read_only on, its guard sets it again every tick.
 
 // textLockGoneLive is the job log line of a record settleLockRecords
@@ -91,10 +93,7 @@ func (r *Runner) lockCandidates(masterID int64) ([]lockCandidate, error) {
 		return nil, err
 	}
 	now := r.now()
-	var (
-		out           []lockCandidate
-		known, opened bool
-	)
+	var out []lockCandidate
 	for _, prom := range proms {
 		if prom.Mode == proto.PromotePlanned && prom.OldMasterServerID == masterID && prom.JobID != "" {
 			c, ok, err := r.lockCandidate(prom, masterID)
@@ -103,10 +102,7 @@ func (r *Runner) lockCandidates(masterID int64) ([]lockCandidate, error) {
 			}
 			if ok {
 				if !now.Before(c.rec.Until) {
-					if !known {
-						opened, known = r.masterReportsOpen(masterID), true
-					}
-					c.gone = opened
+					c.gone = r.masterReportsOpen(masterID, c.rec.Until)
 				}
 				out = append(out, c)
 			}
@@ -151,11 +147,12 @@ func (r *Runner) lockCandidate(prom store.Promotion, masterID int64) (lockCandid
 		Until: lockUntil(st, prom), Sent: st.PromoteSent || st.PastPoint}}, true, nil
 }
 
-// masterReportsOpen reports whether the master's live report shows MySQL
-// up with read_only and super_read_only both off.
-func (r *Runner) masterReportsOpen(masterID int64) bool {
+// masterReportsOpen reports whether the master's live report, received at
+// or after until (a record's Until), shows MySQL up with read_only and
+// super_read_only both off (final review M-3).
+func (r *Runner) masterReportsOpen(masterID int64, until time.Time) bool {
 	v, live := r.liveView(masterID)
-	return live && v.Snap.MySQLOK && !v.Snap.ReadOnly && !v.Snap.SuperReadOnly
+	return live && !v.ReceivedAt.Before(until) && v.Snap.MySQLOK && !v.Snap.ReadOnly && !v.Snap.SuperReadOnly
 }
 
 // LockRecords returns the standing lock records of masterID's planned

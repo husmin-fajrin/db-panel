@@ -750,17 +750,16 @@ func TestLoadAllowedAfterLiveOpenReport(t *testing.T) {
 		e := g.e
 		id, _ := g.plantStanding(time.Now().Add(-2 * time.Hour))
 		starts := g.loadStarts()
-		// A busy b shows the resync got past the lock check without
-		// starting a job.
-		if err := e.st.CreateJob(store.Job{ID: "busy-b", Kind: KindMySQLTLS, ServerID: g.b.id, ParamsJSON: "{}",
-			CreatedAt: time.Now()}, []string{"x"}); err != nil {
-			t.Fatal(err)
-		}
+		// A red gate row on b (a full disk) shows the resync got past the
+		// lock check without starting a job (a busy b is refused before
+		// it: M-1); the planted Ulangi, whose params name no master, is
+		// refused as superseded after it.
+		e.fullDisk(g.b)
 		for _, s := range starts[:2] {
 			err := s.run()
 			wantPastLockCheck(t, s.what+" "+s.how, err)
-			if err == nil || !strings.Contains(err.Error(), "pekerjaan") {
-				t.Errorf("%s %s: %v, want refused by b's busy job", s.what, s.how, err)
+			if err == nil || (!errors.Is(err, ErrGateRed) && !strings.Contains(err.Error(), "sudah tidak berlaku")) {
+				t.Errorf("%s %s: %v, want refused after the lock check", s.what, s.how, err)
 			}
 		}
 		if st := e.storedState(id); !st.LockUnlocked {

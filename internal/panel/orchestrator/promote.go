@@ -274,6 +274,10 @@ func (r *Runner) refuseRetryWhileLockMayStand(j store.Job) error {
 	if what == "" || j.TopologyID == 0 {
 		return nil
 	}
+	// A promote of the topology still running refuses it first (M-1).
+	if err := r.refusePromoteRunning(j.TopologyID, "server ini"); err != nil {
+		return err
+	}
 	topo, err := r.d.Store.GetTopology(j.TopologyID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
@@ -604,7 +608,11 @@ func (jr *jobRun) promoteLock(ctx context.Context, _ bool) (outcome, error) {
 // jr.call) with a code it gives only to a refusal: bad_params, which the
 // agent's lockForPromote returns only before it writes the lock, or an
 // unknown command. Its other errors may come after the lock was set, and
-// no answer says nothing.
+// no answer says nothing. A refusal only puts back the times of an
+// earlier attempt: it never clears the record. "Sudah dikunci" is a
+// bad_params refusal while a lock stands (an earlier promote lock, or one
+// set with lock-master), so the record stays and "Buka kunci promote" stays
+// on the failed job (TestAlreadyLockedAnswerKeepsUnlockButton).
 func lockRefused(err error) bool {
 	_, labelled := errors.AsType[agentTextError](err)
 	if !labelled && !hub.SentByAgent(err) {

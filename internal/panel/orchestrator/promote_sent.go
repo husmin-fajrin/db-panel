@@ -149,14 +149,25 @@ func promoteUnanswered(st jobState) bool {
 // read_only is ON and super_read_only OFF; only both ON (noWrites) reach
 // the evidence: PromoteRequest true running (it beats every other evidence),
 // false over; without the field (an agent of 0.2.0): a held job id is
-// over when job.status says it ended or the agent no longer knows it
-// (CodeBadParams), running otherwise; an unanswered start is over only
-// once B passed since it was sent (a send time in the future, a clock
-// set back, is not); and a start answered whose job id was forgotten
-// (agentJobEnded: the panel saw it end) is over.
+// over when job.status says it ended failed or canceled, or the agent no
+// longer knows it (CodeBadParams), and writable when it says succeeded
+// (the job opened writes; never over, whatever the flags read after it),
+// running otherwise; an unanswered start is over only once B passed since
+// it was sent (a send time in the future, a clock set back, is not); and a
+// start answered whose job id was forgotten (agentJobEnded: the panel saw
+// it end) is over.
+//
+// A held job id's job.status is read before mysql.status, the order the
+// agent's own flag follows (final review M-2): a job that opens writes
+// and ends between the two reads is read writable, never "ended" with
+// both flags read ON before it ended.
 func (r *Runner) promoteSentVerdict(ctx context.Context, j store.Job, st jobState) (sentVerdict, time.Time) {
 	sent := promoteSentAt(j, st)
 	over := sent.Add(promoteUnansweredBound)
+	var job sentJob
+	if holdsPromoteJob(st) && !promoteUnanswered(st) {
+		job = r.readSentJob(ctx, st)
+	}
 	sctx, cancel := context.WithTimeout(ctx, sentStatusRead)
 	var cs proto.MySQLStatus
 	err := r.d.Hub.Call(sctx, st.CandidateServerID, "mysql.status", nil, &cs)
@@ -185,18 +196,45 @@ func (r *Runner) promoteSentVerdict(ctx context.Context, j store.Job, st jobStat
 	if !holdsPromoteJob(st) {
 		return sentOver, over
 	}
+	switch job {
+	case sentJobEnded:
+		return sentOver, over
+	case sentJobSucceeded:
+		return sentWritable, over
+	}
+	return sentRunning, over
+}
+
+// sentJob is what job.status says of a sent promote's agent job.
+type sentJob int
+
+const (
+	// sentJobRunning: running, or not read (it may still run).
+	sentJobRunning sentJob = iota
+	// sentJobEnded: failed or canceled, or unknown to the agent
+	// (CodeBadParams: it restarted).
+	sentJobEnded
+	// sentJobSucceeded: it ended having opened writes.
+	sentJobSucceeded
+)
+
+// readSentJob reads job.status of st's mysql.promote agent job within
+// sentStatusRead.
+func (r *Runner) readSentJob(ctx context.Context, st jobState) sentJob {
 	jctx, cancel := context.WithTimeout(ctx, sentStatusRead)
 	defer cancel()
 	var s proto.JobStatus
-	err = r.d.Hub.Call(jctx, st.AgentServerID, "job.status", proto.JobIDParams{JobID: st.AgentJobID}, &s)
+	err := r.d.Hub.Call(jctx, st.AgentServerID, "job.status", proto.JobIDParams{JobID: st.AgentJobID}, &s)
 	var pe *proto.Error
 	switch {
 	case errors.As(err, &pe) && pe.Code == proto.CodeBadParams:
-		return sentOver, over
+		return sentJobEnded
 	case err != nil, s.State == "running":
-		return sentRunning, over
+		return sentJobRunning
+	case s.State == "succeeded":
+		return sentJobSucceeded
 	}
-	return sentOver, over
+	return sentJobEnded
 }
 
 // Codes and tails of PromoteSentError.

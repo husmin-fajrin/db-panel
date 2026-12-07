@@ -74,11 +74,12 @@ func (r *Runner) StartResync(ctx context.Context, p ResyncParams) (string, error
 	if err != nil {
 		return "", fmt.Errorf("topologi replika: %w", err)
 	}
-	// The load makes the replica writable for a while.
-	if err := r.refuseWhileLockMayStand(topo.MasterServerID, "Resync ulang"); err != nil {
+	// Busy first: T15b names a button a running promote does not offer.
+	if err := r.refuseBusy(p.ServerID, "server ini"); err != nil {
 		return "", err
 	}
-	if err := r.refuseBusy(p.ServerID, "server ini"); err != nil {
+	// The load makes the replica writable for a while.
+	if err := r.refuseWhileLockMayStand(topo.MasterServerID, "Resync ulang"); err != nil {
 		return "", err
 	}
 	if _, err := r.refuseRedGate(GateInput{Action: GateResync, MasterID: topo.MasterServerID, TargetID: p.ServerID}); err != nil {

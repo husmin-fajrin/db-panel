@@ -1006,7 +1006,9 @@ func (a *app) newToken(w http.ResponseWriter, r *http.Request) {
 // orchestrator refuses a master with replicas and a registered replica,
 // and drops the agent's connection. A quarantined old master is refused
 // while its cutover is pending; one whose quarantine never arrived is
-// deleted only through "Hapus tanpa karantina" (unquarantined=1).
+// deleted only through "Hapus tanpa karantina" (unquarantined=1). Any
+// server of a topology whose promote was sent and is not finished is
+// refused with P61, naming that job.
 func (a *app) deleteServer(w http.ResponseWriter, r *http.Request) {
 	srv, ok := a.serverFromPath(w, r)
 	if !ok || !a.requireConfirm(w, r, ActDeleteServer, auditServer, srv.ID) {
@@ -1051,7 +1053,7 @@ func (a *app) deleteServer(w http.ResponseWriter, r *http.Request) {
 		errors.Is(err, orchestrator.ErrServerIsReplica),
 		errors.Is(err, orchestrator.ErrLocalServer), errors.Is(err, orchestrator.ErrBusy),
 		errors.Is(err, orchestrator.ErrCutoverPending), errors.Is(err, orchestrator.ErrQuarantinePending),
-		errors.Is(err, orchestrator.ErrNotQuarantinePending):
+		errors.Is(err, orchestrator.ErrNotQuarantinePending), errors.Is(err, orchestrator.ErrPromoteUnfinished):
 		// The orchestrator's refusals are written for the user.
 		a.Logger.Warn("delete server refused", "id", srv.ID, "err", logErr(err))
 		a.renderServer(w, r, srv, serverView{Status: http.StatusBadRequest, Flash: err.Error()})

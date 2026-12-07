@@ -155,11 +155,16 @@ func (r *Runner) StartCreateReplica(ctx context.Context, p CreateReplicaParams) 
 	if err != nil {
 		return "", fmt.Errorf("topologi master: %w", err)
 	}
-	// The load makes the target writable for a while.
-	if err := r.refuseWhileLockMayStand(topo.MasterServerID, "Buat replika"); err != nil {
+	// Busy first, a promote of the master's topology included: T15b
+	// names a button a running promote does not offer.
+	if err := r.refuseBusy(target.ID, "server tujuan"); err != nil {
 		return "", err
 	}
-	if err := r.refuseBusy(target.ID, "server tujuan"); err != nil {
+	if err := r.refusePromoteRunning(topo.ID, "master"); err != nil {
+		return "", err
+	}
+	// The load makes the target writable for a while.
+	if err := r.refuseWhileLockMayStand(topo.MasterServerID, "Buat replika"); err != nil {
 		return "", err
 	}
 	quarantined := target.Role == store.RoleQuarantined

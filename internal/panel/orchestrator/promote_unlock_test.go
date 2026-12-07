@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -785,5 +787,101 @@ func TestUnlockTailFlagCombinations(t *testing.T) {
 				t.Fatal("a refused unlock removed the record")
 			}
 		})
+	}
+}
+
+// longestOwnRefusal is the agent's longest honest refusal of
+// mysql.unlockPromote (unlockOwnText, internal/agent/drivers/mysql
+// flags.go): a candidate holding transactions this master lacks, named by
+// a 253-character host name with a port, read at such an address, its own
+// transactions cut at 200 bytes. It ends with the root command.
+func longestOwnRefusal() string {
+	host := strings.Repeat("a", 253) + ":65535"
+	own := strings.Repeat("x", 200-len(" …(dipotong)")) + " …(dipotong)"
+	return "kandidat " + host + " (dibaca di " + host + ") memuat transaksi yang tidak ada di master ini (" + own +
+		"), jadi kunci master ini tidak dibuka: bila dibuka, kedua server bisa berisi data yang berbeda. " +
+		"Hubungi administrator MySQL. Administrator membuka master ini dengan menjalankan sudo dbpanel agent " +
+		"unlock-master di server master ini, hanya sesudah memastikan transaksi kandidat itu tidak diperlukan dan kandidat itu " +
+		"bukan master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri"
+}
+
+// TestUnlockRefusalShowsRootCommand (Task 20a r4): the agent's longest
+// honest refusal is shown whole, root command and all; a longer text is
+// cut at maxUnlockRefusal bytes on a character boundary, made one line
+// and labelled as before.
+func TestUnlockRefusalShowsRootCommand(t *testing.T) {
+	words := longestOwnRefusal()
+	if len(words) > maxUnlockRefusal {
+		t.Fatalf("the longest refusal is %d bytes, over maxUnlockRefusal %d", len(words), maxUnlockRefusal)
+	}
+	g := newPromoteRig(t)
+	e := g.e
+	id, _ := g.plantStanding(time.Now().Add(-time.Minute))
+	g.m.fail("mysql.unlockPromote", words)
+	_, err := e.r.UnlockPromoteLock(context.Background(), id)
+	wantUnlockRefused(t, err, UnlockRefused, fmt.Sprintf(wantT11, "Pesan dari agent db-master (bukan dari panel): "+words))
+
+	// A longer text, of two-byte characters and a line break, is cut.
+	long := "baris satu\n" + strings.Repeat("é", 1000)
+	g2 := newPromoteRig(t)
+	id2, _ := g2.plantStanding(time.Now().Add(-time.Minute))
+	g2.m.fail("mysql.unlockPromote", long)
+	_, err = g2.e.r.UnlockPromoteLock(context.Background(), id2)
+	ue, ok := errors.AsType[*UnlockLockError](err)
+	if !ok || ue.Code != UnlockRefused {
+		t.Fatalf("UnlockPromoteLock = %v, want T11", err)
+	}
+	shown, ok := strings.CutPrefix(ue.AgentText, "Pesan dari agent db-master (bukan dari panel): ")
+	if !ok || len(shown) > maxUnlockRefusal || !utf8.ValidString(shown) || strings.Contains(shown, "\n") ||
+		!strings.HasPrefix(shown, "baris satu é") || !strings.HasSuffix(shown, "…") {
+		t.Fatalf("agent text shown %q (%d bytes), want it labelled, one line, cut at %d bytes", ue.AgentText, len(shown), maxUnlockRefusal)
+	}
+}
+
+// TestRefusedUnlockWritesJobLog: a "Buka kunci promote" the master's agent
+// refuses writes one line to the job's log: the refusal as the page shows
+// it (T11).
+func TestRefusedUnlockWritesJobLog(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	id, _ := g.plantStanding(time.Now().Add(-time.Minute))
+	const words = "kandidat cand tidak bisa dibaca (i/o timeout); kunci tidak dibuka"
+	g.m.fail("mysql.unlockPromote", words)
+	_, err := e.r.UnlockPromoteLock(context.Background(), id)
+	want := fmt.Sprintf(wantT11, "Pesan dari agent db-master (bukan dari panel): "+words)
+	wantUnlockRefused(t, err, UnlockRefused, want)
+	lines := strings.Split(strings.TrimSuffix(e.jobLog(id), "\n"), "\n")
+	if n := slices.Index(lines, want); n < 0 || slices.Index(lines[n+1:], want) >= 0 {
+		t.Fatalf("job log %q, want the refusal once", lines)
+	}
+}
+
+// TestAlreadyLockedAnswerKeepsUnlockButton: the master's agent answers
+// mysql.lockForPromote "sudah dikunci" (bad_params: a lock stands, for
+// another candidate): the job's lock record stands, not taken as "never
+// locked", and "Buka kunci promote" stays on the failed job.
+func TestAlreadyLockedAnswerKeepsUnlockButton(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	g.m.fail("mysql.lockForPromote", "server ini sudah dikunci untuk promosi (kandidat 10.0.0.9:3306, sampai "+
+		time.Now().Add(20*time.Minute).UTC().Format(time.RFC3339)+"); kunci baru ditolak")
+	g.m.fail("mysql.unlockPromote", "kunci promosi ini untuk kandidat 10.0.0.9:3306, bukan 10.0.0.2:3306; kunci tidak dibuka")
+	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+	if err != nil {
+		t.Fatalf("StartPromote: %v", err)
+	}
+	j, steps := e.waitJob(id, store.JobFailed)
+	e.waitIdle(id)
+	if steps[j.CurrentStep].Name != stepPromoteLock {
+		t.Fatalf("job failed at %q, want %q", steps[j.CurrentStep].Name, stepPromoteLock)
+	}
+	if st := e.storedState(id); !st.LockTried || st.LockUnlocked {
+		t.Fatalf("job state = %+v, want the lock record kept", st)
+	}
+	if !g.hasRecord(id) {
+		t.Fatal("no lock record after the agent's \"sudah dikunci\"")
+	}
+	if !e.r.UnlockLockOffered(id) {
+		t.Fatal("\"Buka kunci promote\" not offered")
 	}
 }

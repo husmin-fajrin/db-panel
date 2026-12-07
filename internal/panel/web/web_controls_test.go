@@ -492,7 +492,8 @@ func TestDeleteRefusalMessageShown(t *testing.T) {
 
 	// The orchestrator's refusals are shown on the server page.
 	for _, refusal := range []error{orchestrator.ErrServerIsMaster, orchestrator.ErrServerIsReplica,
-		orchestrator.ErrLocalServer, fmt.Errorf("server ini %w", orchestrator.ErrBusy)} {
+		orchestrator.ErrLocalServer, fmt.Errorf("server ini %w", orchestrator.ErrBusy),
+		&orchestrator.PromoteUnfinishedError{JobID: "0123456789abcdef0123456789abcdef"}} {
 		f.err = refusal
 		rec = e.do("POST", "/servers/1/delete", withToken(t, e, url.Values{"confirm_name": {"db-master"}}, web.ActDeleteServer, "server", 1), c)
 		wantCode(t, rec, http.StatusBadRequest)
@@ -509,7 +510,7 @@ func TestDeleteRefusalMessageShown(t *testing.T) {
 	if _, err := e.st.GetServer(1); err != nil {
 		t.Fatalf("server gone after a refused delete: %v", err)
 	}
-	wantCalls(t, f, "delete-server 1", "delete-server 1", "delete-server 1", "delete-server 1", "delete-server 1")
+	wantCalls(t, f, "delete-server 1", "delete-server 1", "delete-server 1", "delete-server 1", "delete-server 1", "delete-server 1")
 }
 
 func TestSnoozeHours(t *testing.T) {

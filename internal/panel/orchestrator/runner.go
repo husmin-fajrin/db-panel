@@ -419,6 +419,14 @@ func (r *Runner) refuseBusy(serverID int64, who string) error {
 	if err != nil || topoID == 0 {
 		return err
 	}
+	return r.refusePromoteRunning(topoID, who)
+}
+
+// refusePromoteRunning refuses who while a promotion of topology topoID
+// is queued, running or waiting. A load asks it before the lock record's
+// refusal (T15b), which names "Buka kunci promote", a button a running
+// promote job does not offer (final review M-1).
+func (r *Runner) refusePromoteRunning(topoID int64, who string) error {
 	if _, busy, err := r.d.Store.ActiveJobForTopology(topoID, KindPromotePlanned, KindPromoteEmergency); err != nil {
 		return err
 	} else if busy {
@@ -1169,13 +1177,14 @@ func (r *Runner) Retry(jobID string, ack JobAck) error {
 		if err := r.refuseQuarantinedTLS(j); err != nil {
 			return err
 		}
-		if err := r.refuseRetryWhileLockMayStand(j); err != nil {
-			return err
-		}
+		// Busy first: T15b names a button a running job does not offer.
 		if other, busy, err := r.d.Store.ActiveJobForServer(j.ServerID); err != nil {
 			return err
 		} else if busy && other.ID != jobID {
 			return errors.New("server ini sudah menjalankan pekerjaan lain")
+		}
+		if err := r.refuseRetryWhileLockMayStand(j); err != nil {
+			return err
 		}
 		if err := r.refuseSuperseded(j); err != nil {
 			return err
@@ -1195,6 +1204,11 @@ func (r *Runner) Retry(jobID string, ack JobAck) error {
 		// store): a relock would move the window of a lock that may
 		// still stand.
 		if err := r.refusePlannedRetryWhileLockStands(j); err != nil {
+			return err
+		}
+		// The settle may have stored LockUnlocked on this very job: what
+		// follows writes its params from the job read again (M-4).
+		if j, steps, err = r.d.Store.GetJob(jobID); err != nil {
 			return err
 		}
 		from := j.CurrentStep
@@ -1760,9 +1774,10 @@ func (r *Runner) cancelJob(lj *liveJob, j store.Job, rows []store.JobStep) {
 	}
 }
 
-// textCancelAfterSend is the step's and the job's error when a Cancel came
-// too late: mysql.promote was already stored sent.
-const textCancelAfterSend = "pembatalan datang sesudah perintah promote dikirim ke kandidat; promote tidak dibatalkan"
+// textCancelAfterSend is P44 (not in the spec): the step's and the job's
+// error, and a job log line, when a Cancel came too late: mysql.promote
+// was already stored sent (it may not have left the panel: "mencatat").
+const textCancelAfterSend = "Pembatalan diminta sesudah panel mencatat perintah promote terkirim; promote tidak dibatalkan dari panel."
 
 // endSentPromoteOnCancel ends a promote job whose Cancel lost the race with
 // its send as a failed step ends it (fail, promoteFailed): the candidate's
@@ -1773,7 +1788,7 @@ func (r *Runner) endSentPromoteOnCancel(lj *liveJob, j store.Job, rows []store.J
 	jr := &jobRun{r: r, lj: lj, job: j, st: st, idx: j.CurrentStep, connect: connectIndex(rows), ending: true}
 	r.log.Warn("cancel came after the promote was sent; ended as a failed step", "job", j.ID, "step", j.CurrentStep)
 	jr.setStep(store.StepFailed, textCancelAfterSend)
-	jr.logf("warn", "%s.", textCancelAfterSend)
+	jr.logf("warn", "%s", panelText(textCancelAfterSend))
 	status := jr.promoteFailed()
 	if jr.setJob(status, textCancelAfterSend) {
 		step := ""
@@ -2129,6 +2144,7 @@ func (jr *jobRun) run(from int, approved bool) {
 		if ctx.Err() != nil {
 			// Canceled by the user (the goroutine's next action cancels
 			// the job) or by Close (Resume fails it at the next start).
+			jr.logSentPromoteErr(err)
 			return
 		}
 		if err != nil {
@@ -2158,14 +2174,29 @@ func (jr *jobRun) run(from int, approved bool) {
 	}
 }
 
-// fail ends the job at the current step.
-func (jr *jobRun) fail(err error) {
+// logSentPromoteErr writes err, the failure a promote step returned after
+// its context was canceled, to the job log when the job is stored sent or
+// past the point of no return (B1 (iv)): the job then ends through
+// endSentPromoteOnCancel, not fail, and the agent's refusal would be in no
+// log. The context's own error says nothing and is not written. It runs
+// before the job's end is stored (the cancel action follows on this
+// goroutine).
+func (jr *jobRun) logSentPromoteErr(err error) {
+	if err == nil || !isPromote(jr.job.Kind) || !(jr.st.PromoteSent || jr.st.PastPoint) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	jr.r.log.Warn("promote step failed after its cancel", "job", jr.job.ID, "step", jr.idx, "err", logErr(err))
 	jr.endLog()
-	// An agent's words are labelled as its own (spec 5.6): already by
-	// callWithin or agentJobEnded, or here when they came straight from
-	// the hub (agentErrorText). The label comes first, the censoring after.
-	text := agentErrorText(err, jr.serverName)
-	msg := jr.steps[jr.idx].title + ": " + text
+	jr.logf("error", "%s", jr.stepErrText(err))
+}
+
+// stepErrText is err as the error of the current step: an agent's words
+// labelled as its own (spec 5.6), already by callWithin or agentJobEnded,
+// or here when they came straight from the hub (agentErrorText); the
+// label first, the censoring and the cap after.
+func (jr *jobRun) stepErrText(err error) string {
+	msg := jr.steps[jr.idx].title + ": " + agentErrorText(err, jr.serverName)
 	var se stepError
 	if errors.As(err, &se) {
 		msg = se.Error()
@@ -2173,7 +2204,14 @@ func (jr *jobRun) fail(err error) {
 	// The error may be an agent's text, quoting MySQL's row data: one
 	// censoring and one cap for the step, the log line, jobs.error, the
 	// replica's last error and the alert.
-	msg = truncate(redact.Quotes(msg), maxLogLine)
+	return truncate(redact.Quotes(msg), maxLogLine)
+}
+
+// fail ends the job at the current step.
+func (jr *jobRun) fail(err error) {
+	jr.endLog()
+	text := agentErrorText(err, jr.serverName)
+	msg := jr.stepErrText(err)
 	jr.r.log.Warn("job step failed", "job", jr.job.ID, "kind", jr.job.Kind, "step", jr.idx, "err", logErr(err))
 	jr.setStep(store.StepFailed, msg)
 	jr.logf("error", "%s", msg)

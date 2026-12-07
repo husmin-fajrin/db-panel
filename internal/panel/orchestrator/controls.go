@@ -248,6 +248,24 @@ var (
 		"tekan \"Sudah saya alihkan\" di layar pengalihan dulu")
 )
 
+// ErrPromoteUnfinished refuses deleting a server of a topology whose
+// promote job is sent or past the point of no return and not finished.
+var ErrPromoteUnfinished = errors.New("promote unfinished")
+
+// P61 (not in the spec): the delete refusal; %s is the job's id.
+const msgDeletePromoteUnfinished = `Server ini belum bisa dihapus: promote di topologinya (pekerjaan %s) sudah dikirim dan belum tuntas. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai promote selesai, lalu hapus server ini.`
+
+// PromoteUnfinishedError is ErrPromoteUnfinished naming the promote job:
+// its text is P61, written for the user.
+type PromoteUnfinishedError struct{ JobID string }
+
+func (e *PromoteUnfinishedError) Error() string {
+	return fmt.Sprintf(msgDeletePromoteUnfinished, e.JobID)
+}
+
+// Is makes every *PromoteUnfinishedError ErrPromoteUnfinished.
+func (*PromoteUnfinishedError) Is(target error) bool { return target == ErrPromoteUnfinished }
+
 func (r *Runner) deletable(serverID int64, unquarantined bool) error {
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
@@ -288,6 +306,24 @@ func (r *Runner) deletableLocked(serverID int64, unquarantined bool) error {
 	if r.d.LocalServerID != 0 && serverID == r.d.LocalServerID {
 		return ErrLocalServer
 	}
+	// The row of an old master's failed rebuild goes with it (ON DELETE
+	// CASCADE): its quarantine never ended. A registered replica is
+	// detached first (Lepas replika), also while a promote of its
+	// topology is unfinished: a replica that refuses its repoint holds
+	// that promote, and detaching it is its exit.
+	if srv.Role != store.RoleQuarantined {
+		if _, err := r.d.Store.GetReplicaByServer(serverID); err == nil {
+			return ErrServerIsReplica
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	if err := r.refuseBusy(serverID, "server ini"); err != nil {
+		return err
+	}
+	if err := r.refusePromoteUnfinished(serverID); err != nil {
+		return err
+	}
 	// A master without replicas goes with its topology (ON DELETE CASCADE);
 	// one with replicas would leave them following a master the panel no
 	// longer knows.
@@ -309,16 +345,54 @@ func (r *Runner) deletableLocked(serverID int64, unquarantined bool) error {
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	// The row of an old master's failed rebuild goes with it (ON DELETE
-	// CASCADE): its quarantine never ended.
-	if srv.Role != store.RoleQuarantined {
-		if _, err := r.d.Store.GetReplicaByServer(serverID); err == nil {
-			return ErrServerIsReplica
-		} else if !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
+	return nil
+}
+
+// refusePromoteUnfinished refuses deleting serverID (P61) while the newest
+// promotion of the topology it is the master, a replica or the old master
+// of (topologyOf, the store's own notion) has a promote job stored sent or
+// past the point of no return that is not finished: not succeeded, not
+// canceled, not superseded (supersededBy, the check its Ulangi makes) and
+// not active (refuseBusy answers then). Deleting the old master would
+// take the job with it (its server_id, ON DELETE CASCADE) and deleting the
+// new master its topology, leaving a promotion that refuses every later
+// promote with no job to finish it. A job not sent is not half done and
+// holds nothing back; neither does one whose params cannot be read (its
+// Ulangi cannot run either).
+func (r *Runner) refusePromoteUnfinished(serverID int64) error {
+	topoID, err := r.topologyOf(serverID)
+	if err != nil || topoID == 0 {
+		return err
 	}
-	return r.refuseBusy(serverID, "server ini")
+	prom, err := r.d.Store.LatestPromotion(topoID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && prom.JobID == "") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	j, _, err := r.d.Store.GetJob(prom.JobID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !isPromote(j.Kind) || j.TopologyID != topoID {
+		return nil
+	}
+	switch j.Status {
+	case store.JobSucceeded, store.JobCanceled, store.JobQueued, store.JobRunning, store.JobWaiting:
+		return nil
+	}
+	var st jobState
+	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil || !(st.PromoteSent || st.PastPoint) {
+		return nil
+	}
+	if reason, err := r.supersededBy(j); err != nil || reason != "" {
+		return err
+	}
+	return &PromoteUnfinishedError{JobID: j.ID}
 }
 
 // cancelAgentCopy asks, best effort, for the agent job stored on serverID's

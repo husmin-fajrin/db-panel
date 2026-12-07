@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
+	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -97,6 +99,29 @@ const (
 // notLockedForPromote is the agent's answer to mysql.unlockPromote when no
 // promote lock is set: the one agent sentence the panel reads (spec 5.2).
 const notLockedForPromote = "tidak dikunci untuk promosi"
+
+// maxUnlockRefusal bounds the agent's words in T11, T11c and T11d. The
+// agent's longest honest refusal (unlockOwnText, a candidate holding
+// transactions this master lacks: 456 bytes of its own words, two
+// host:port of at most 259 bytes and 200 bytes of transactions) is 1174
+// bytes and ends with the root command it names; 300 cut it off.
+const maxUnlockRefusal = 1200 // bytes of the agent's unlock refusal shown (was 300)
+
+// unlockRefusalQuote is the agent's refusal words of server as T11 shows
+// them: made one line and cleaned as every agent text (monitor.AgentText),
+// cut at maxUnlockRefusal bytes on a character boundary, and labelled.
+func unlockRefusalQuote(server, words string) string {
+	s := monitor.AgentText(words, maxUnlockRefusal)
+	if len(s) > maxUnlockRefusal {
+		const mark = "…"
+		cut := maxUnlockRefusal - len(mark)
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut] + mark
+	}
+	return fmt.Sprintf(agentLabel, server, s)
+}
 
 // unlockCandidateRead bounds the candidate's mysql.status after the
 // master's agent refused the unlock.
@@ -406,7 +431,11 @@ func (r *Runner) UnlockPromoteLock(ctx context.Context, jobID string) (UnlockOut
 			// gone; the record stands.
 			return 0, &UnlockLockError{Code: UnlockAgentOffline, Master: masterName}
 		}
-		return 0, r.unlockRefusal(ctx, t, sendErr)
+		// The refusal, as the page shows it (T11, T11c, T11d), is the
+		// job's log line too.
+		rerr := r.unlockRefusal(ctx, t, sendErr)
+		r.appendJobLog(jobID, "warn", rerr.Error())
+		return 0, rerr
 	}
 	if err != nil {
 		return 0, err
@@ -511,7 +540,7 @@ func (r *Runner) refuseRetryWhileUnlocking(j store.Job) error {
 func (r *Runner) unlockRefusal(ctx context.Context, t unlockTarget, err error) error {
 	words, _ := fromAgent(err)
 	e := &UnlockLockError{Code: UnlockRefused, Master: r.nameOf(t.master), Candidate: r.nameOf(t.candidate),
-		AgentText: AgentQuote(r.nameOf(t.master), words)}
+		AgentText: unlockRefusalQuote(r.nameOf(t.master), words)}
 	if r.masterQuarantined(t.master) {
 		e.Code = UnlockQuarantined
 		return e

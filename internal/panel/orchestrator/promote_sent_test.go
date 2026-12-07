@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -613,5 +614,218 @@ func TestSentVerdictFlagCombinations(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// ---- the evidence's order, the cancel race and B1 (Task 23) ----
+
+// wantP44 is P44 (not in the spec): the step's and the job's error, and
+// the job log line, when a Cancel came after "sent" was stored.
+const wantP44 = "Pembatalan diminta sesudah panel mencatat perintah promote terkirim; promote tidak dibatalkan dari panel."
+
+// sendThenCancel starts a planned promotion of g whose Cancel reads it not
+// sent while its goroutine stores "sent": atSend runs right after "sent"
+// is stored, and mysql.promote is called only once the cancel has reached
+// the job (its context is canceled). It returns the job once it ended.
+func (g *promoteRig) sendThenCancel(t *testing.T, atSend func()) string {
+	t.Helper()
+	e := g.e
+	open := gatedCatchUp(g)
+	t.Cleanup(open)
+	stored, canceled := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	e.r.paramsStore = func(jobID, params string) error {
+		if err := e.st.SetJobParams(jobID, params); err != nil {
+			return err
+		}
+		if strings.Contains(params, `"promote_sent":true`) {
+			once.Do(func() {
+				atSend()
+				close(stored)
+				<-canceled
+			})
+		}
+		return nil
+	}
+	e.r.cancelChecked = func(string) {
+		open()
+		<-stored
+	}
+	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+	if err != nil {
+		t.Fatalf("StartPromote: %v", err)
+	}
+	e.waitFor("catch-up", func() bool { return g.c.count("mysql.waitSynced") >= 1 })
+	if err := e.r.Cancel(id); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	close(canceled)
+	e.r.cancelChecked = nil
+	e.waitIdle(id)
+	return id
+}
+
+// TestCancelRaceRefusalLogged (B1 (iv)): the candidate's agent refuses
+// mysql.promote after the cancel reached the job, so the run ends on the
+// canceled context, not through fail: the agent's refusal is still written
+// to the job log, before the job's end.
+func TestCancelRaceRefusalLogged(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	const refusal = "master lama tidak read-only"
+	g.c.fail("mysql.promote", refusal)
+	candStatus(g.c, true, new(false))
+	id := g.sendThenCancel(t, func() {})
+	j, _, err := e.st.GetJob(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != store.JobFailed {
+		t.Fatalf("job = %s (%s), want failed", j.Status, j.Error)
+	}
+	log := e.jobLog(id)
+	quoted := "Pesan dari agent cand (bukan dari panel): " + refusal
+	i, k := strings.Index(log, quoted), strings.Index(log, wantP44)
+	if i < 0 || k < 0 || i > k {
+		t.Fatalf("job log lacks the agent's refusal before P44:\n%s", log)
+	}
+	if n := g.m.count("mysql.unlockPromote"); n != 1 {
+		t.Fatalf("master unlocked %d times, want once", n)
+	}
+}
+
+// TestCancelAfterSendTextP44: a Cancel that lost the race with the stored
+// "sent" ends the job with P44 as its error, its step's and a log line.
+func TestCancelAfterSendTextP44(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	g.c.fail("mysql.promote", "master lama tidak read-only")
+	candStatus(g.c, true, new(false))
+	id := g.sendThenCancel(t, func() {})
+	j, steps, err := e.st.GetJob(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Error != wantP44 || steps[j.CurrentStep].Message != wantP44 {
+		t.Fatalf("job error %q, step %q; want P44 %q", j.Error, steps[j.CurrentStep].Message, wantP44)
+	}
+	if !slices.Contains(strings.Split(e.jobLog(id), "\n"), wantP44) {
+		t.Fatalf("job log lacks the line P44:\n%s", e.jobLog(id))
+	}
+}
+
+// TestSentNeverLeftOldAgent (B1 (ii)): "sent" is stored, the cancel
+// reaches the job and mysql.promote never leaves the panel (the candidate
+// is away at that moment), and the candidate's agent is too old to say
+// whether it holds a promote request. The job ends partial, the lock kept;
+// Ulangi gives T14b until bound B passes since the send, then T13b: the
+// job fails and the lock is lifted once. mysql.promote never reached it.
+func TestSentNeverLeftOldAgent(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	id := g.sendThenCancel(t, g.c.detach)
+	j, _, err := e.st.GetJob(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := e.storedState(id)
+	if j.Status != store.JobPartial || !st.PromoteSent || !st.PromoteUnanswered || st.PromoteSentAt == nil {
+		t.Fatalf("job = %s, state %+v; want partial, sent and unanswered", j.Status, st)
+	}
+	if n := g.m.count("mysql.unlockPromote"); n != 0 {
+		t.Fatalf("master unlocked %d times while the promote may run", n)
+	}
+	g.c.attach()
+	candStatus(g.c, true, nil)
+	sent := *st.PromoteSentAt
+	over := sent.Add(promoteUnansweredBound)
+	sentRefusal(t, e.r.Retry(id, JobAck{}), PromoteSentRunning,
+		fmt.Sprintf(wantT14b, "cand", pukul(over))+" "+fmt.Sprintf(wantT14t, "db-master"))
+	e.r.now = func() time.Time { return over }
+	sentRefusal(t, e.r.Retry(id, JobAck{}), PromoteSentOverPlanned, fmt.Sprintf(wantT13b, "cand"))
+	g.wantSentFailed(t, id, fmt.Sprintf(wantT13b, "cand"))
+	if n := g.m.count("mysql.unlockPromote"); n != 1 {
+		t.Fatalf("mysql.unlockPromote sent %d times, want 1", n)
+	}
+	if n := g.c.count("mysql.promote"); n != 0 {
+		t.Fatalf("mysql.promote reached the candidate %d times", n)
+	}
+}
+
+// succeededPromoteJob is an agent job of fa's mysql.promote that ended
+// succeeded (it opened writes).
+func succeededPromoteJob(t *testing.T, e *env, fa *fakeAgent) string {
+	t.Helper()
+	jid, err := fa.jobs.Start("mysql.promote", func(*jobs.Job) (any, error) {
+		return proto.PromoteResult{GTIDExecuted: masterGTID, ServerUUID: targetUUID, Mode: proto.PromotePlanned}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitFor("agent job ended", func() bool {
+		s, ok := fa.jobs.Status(jid)
+		return ok && s.State != "running"
+	})
+	return jid
+}
+
+// TestSentReadsJobStatusFirst (final review M-2): for an agent without the
+// "permintaan promote" field, the verdict reads job.status before
+// mysql.status, as the agent orders its own flag: a job that opens writes
+// and ends between the two reads is seen writable, never "over"; a job
+// job.status says succeeded is never taken as over, whatever the flags
+// read after it.
+func TestSentReadsJobStatusFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// bothOnAfter: the flags still read both ON after job.status.
+		bothOnAfter bool
+	}{
+		{"opened between the reads", false},
+		{"succeeded, read both ON", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newPromoteRig(t)
+			e := g.e
+			id := g.heldSent(t, succeededPromoteJob(t, e, g.c))
+			statusRead := func() bool {
+				g.c.mu.Lock()
+				defer g.c.mu.Unlock()
+				return slices.ContainsFunc(g.c.calls, func(c call) bool { return c.Cmd == "job.status" })
+			}
+			g.c.on("mysql.status", func(json.RawMessage) (any, error) {
+				ro := tc.bothOnAfter || !statusRead()
+				return proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID, ReadOnly: ro,
+					SuperReadOnly: ro, TLSAvailable: true}, nil
+			})
+			g.c.job("mysql.promote", func(*jobs.Job, json.RawMessage) (any, error) {
+				return proto.PromoteResult{GTIDExecuted: masterGTID, ServerUUID: targetUUID, Resumed: true, Mode: proto.PromotePlanned}, nil
+			})
+			g.c.mu.Lock()
+			from := len(g.c.calls)
+			g.c.mu.Unlock()
+			unlocks := g.m.count("mysql.unlockPromote")
+			if err := e.r.Retry(id, JobAck{}); err != nil {
+				t.Fatalf("Retry: %v", err)
+			}
+			g.c.mu.Lock()
+			var order []string
+			for _, c := range g.c.calls[from:] {
+				if c.Cmd == "job.status" || c.Cmd == "mysql.status" {
+					order = append(order, c.Cmd)
+				}
+			}
+			g.c.mu.Unlock()
+			if len(order) < 2 || order[0] != "job.status" || order[1] != "mysql.status" {
+				t.Fatalf("reads %v, want job.status before mysql.status", order)
+			}
+			if st := e.storedState(id); !st.PastPoint {
+				t.Fatalf("job state = %+v, want past the point", st)
+			}
+			e.waitIdle(id)
+			if n := g.m.count("mysql.unlockPromote") - unlocks; n != 0 {
+				t.Fatalf("mysql.unlockPromote sent %d times", n)
+			}
+		})
 	}
 }

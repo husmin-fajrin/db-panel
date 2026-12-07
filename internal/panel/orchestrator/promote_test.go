@@ -2065,3 +2065,308 @@ func TestEmergencyPromoteCandidateRulesUnchanged(t *testing.T) {
 		t.Fatalf("a refused promote recorded a promotion: %v", err)
 	}
 }
+
+// ---- deleting a server while its topology's promote is unfinished ----
+
+// wantP61 is P61 naming job.
+func wantP61(job string) string {
+	return "Server ini belum bisa dihapus: promote di topologinya (pekerjaan " + job + ") sudah dikirim dan belum tuntas. " +
+		`Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai promote selesai, lalu hapus server ini.`
+}
+
+// wantDeleteP61 fails unless err is ErrPromoteUnfinished with P61 naming
+// job, and the server and the job are still stored.
+func wantDeleteP61(t *testing.T, e *env, what string, err error, serverID int64, job string) {
+	t.Helper()
+	if !errors.Is(err, ErrPromoteUnfinished) || err.Error() != wantP61(job) {
+		t.Fatalf("%s = %v, want P61 %q", what, err, wantP61(job))
+	}
+	if _, err := e.st.GetServer(serverID); err != nil {
+		t.Fatalf("%s: server gone after the refusal: %v", what, err)
+	}
+	if _, _, err := e.st.GetJob(job); err != nil {
+		t.Fatalf("%s: promote job gone after the refusal: %v", what, err)
+	}
+}
+
+// partialAtRepoint runs a planned promote of g whose repoint of d fails
+// (the agent refuses): past the point of no return, the master swapped,
+// the job partial at "Arahkan replika lain". The old master's quarantine
+// is refused when refuseQuarantine, so the job is partial at its
+// quarantine as well.
+func (g *promoteRig) partialAtRepoint(t *testing.T, refuseQuarantine bool) string {
+	t.Helper()
+	e := g.e
+	g.d.fail("mysql.repoint", "replikasi tidak bisa diarahkan")
+	if refuseQuarantine {
+		g.m.fail("mysql.quarantine", "master lama menolak karantina")
+	}
+	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+	if err != nil {
+		t.Fatalf("StartPromote: %v", err)
+	}
+	e.waitJob(id, store.JobPartial)
+	e.waitIdle(id)
+	if st := e.storedState(id); !st.PastPoint {
+		t.Fatalf("job state = %+v, want past the point", st)
+	}
+	return id
+}
+
+// TestDeleteServerRefusedWhilePromoteUnfinished: deleting a server of the
+// topology of a promote job that was sent, or is past the point of no
+// return, and is not finished would take the job with it (its server is
+// the old master: ON DELETE CASCADE) or its topology, and leave a
+// promotion that refuses every later promote with no job to finish it.
+// Delete and Hapus tanpa karantina refuse it with P61 naming the job; a
+// registered replica keeps its own refusal (Lepas replika is its exit).
+func TestDeleteServerRefusedWhilePromoteUnfinished(t *testing.T) {
+	ctx := context.Background()
+	t.Run("past the point", func(t *testing.T) {
+		g := newPromoteRig(t)
+		e := g.e
+		id := g.partialAtRepoint(t, false)
+		g.offline(g.m)
+		if _, err := e.r.ConfirmCutover(g.topo.ID); err != nil {
+			t.Fatalf("ConfirmCutover: %v", err)
+		}
+		wantDeleteP61(t, e, "delete of the old master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
+		wantDeleteP61(t, e, "delete of the new master", e.r.DeleteServer(ctx, g.c.id), g.c.id, id)
+		if err := e.r.DeleteServer(ctx, g.d.id); !errors.Is(err, ErrServerIsReplica) {
+			t.Fatalf("delete of a replica = %v, want ErrServerIsReplica", err)
+		}
+	})
+	t.Run("past the point, quarantine pending", func(t *testing.T) {
+		// An emergency promote with the old master away: its quarantine
+		// is pending; b refuses its repoint.
+		g := emergencyRig(t)
+		e := g.e
+		g.b.fail("mysql.repoint", "replikasi tidak bisa diarahkan")
+		id, err := e.r.StartPromote(ctx, PromoteParams{OldMasterDeadAck: true, MasterServerID: g.m.id, CandidateServerID: g.c.id,
+			AcceptUnreachable: []int64{g.d.id}})
+		if err != nil {
+			t.Fatalf("StartPromote: %v", err)
+		}
+		e.waitJob(id, store.JobPartial)
+		e.waitIdle(id)
+		if _, err := e.r.ConfirmCutover(g.topo.ID); err != nil {
+			t.Fatalf("ConfirmCutover: %v", err)
+		}
+		if err := e.r.DeleteServer(ctx, g.m.id); !errors.Is(err, ErrQuarantinePending) {
+			t.Fatalf("delete of the unquarantined old master = %v, want ErrQuarantinePending", err)
+		}
+		wantDeleteP61(t, e, "Hapus tanpa karantina", e.r.DeleteUnquarantined(ctx, g.m.id), g.m.id, id)
+	})
+	t.Run("sent", func(t *testing.T) {
+		g := newPromoteRig(t)
+		e := g.e
+		id, _, _ := g.sentUnanswered(t, false)
+		wantDeleteP61(t, e, "delete of the master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
+		if err := e.r.DeleteServer(ctx, g.c.id); !errors.Is(err, ErrServerIsReplica) {
+			t.Fatalf("delete of the candidate = %v, want ErrServerIsReplica", err)
+		}
+	})
+}
+
+// TestDeleteServerAllowedForUnsentPromote: a planned promote that failed
+// before mysql.promote was sent is not half done: it holds back no delete.
+// With every replica row gone, the master is deleted (with its topology).
+func TestDeleteServerAllowedForUnsentPromote(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	id := g.failedAtCatchUp(t)
+	if st := e.storedState(id); st.PromoteSent || st.PastPoint {
+		t.Fatalf("job state = %+v, want not sent", st)
+	}
+	for _, fa := range []*fakeAgent{g.c, g.b, g.d} {
+		if err := e.st.RemoveReplica(fa.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.r.DeleteServer(context.Background(), g.m.id); err != nil {
+		t.Fatalf("delete of the master of an unsent promote: %v", err)
+	}
+}
+
+// TestRetryFinishesAfterOldMasterDeadForGood: past the point of no return,
+// the old master gone for good (its agent never connects again), the
+// promote job's Ulangi finishes it, as P61 promises: the old master's
+// quarantine is left pending and needs nothing of it. Then the old master
+// is deleted (Hapus tanpa karantina) and the topology may be promoted
+// again.
+func TestRetryFinishesAfterOldMasterDeadForGood(t *testing.T) {
+	ctx := context.Background()
+	t.Run("planned, its quarantine refused", func(t *testing.T) {
+		g := newPromoteRig(t)
+		e := g.e
+		id := g.partialAtRepoint(t, true)
+		g.offline(g.m)
+		if _, err := e.r.ConfirmCutover(g.topo.ID); err != nil {
+			t.Fatalf("ConfirmCutover: %v", err)
+		}
+		// The refused quarantine is pending: Hapus tanpa karantina.
+		if err := e.r.DeleteServer(ctx, g.m.id); !errors.Is(err, ErrQuarantinePending) {
+			t.Fatalf("delete of the unquarantined old master = %v, want ErrQuarantinePending", err)
+		}
+		wantDeleteP61(t, e, "Hapus tanpa karantina", e.r.DeleteUnquarantined(ctx, g.m.id), g.m.id, id)
+		g.d.reply("mysql.repoint", proto.RepointResult{IORunning: true})
+		if err := e.r.Retry(id, JobAck{}); err != nil {
+			t.Fatalf("Retry with the old master dead: %v", err)
+		}
+		e.waitJob(id, store.JobSucceeded)
+		e.waitIdle(id)
+		if p := g.promotion(); p.Status != promotionDone || !QuarantinePending(p) {
+			t.Fatalf("promotion = %s (quarantine pending %v), want done with the quarantine pending", p.Status, QuarantinePending(p))
+		}
+		if _, err := e.r.ConfirmCutover(g.topo.ID); err != nil {
+			t.Fatalf("ConfirmCutover: %v", err)
+		}
+		if err := e.r.DeleteUnquarantined(ctx, g.m.id); err != nil {
+			t.Fatalf("Hapus tanpa karantina after the promote finished: %v", err)
+		}
+	})
+	t.Run("emergency", func(t *testing.T) {
+		g := emergencyRig(t)
+		e := g.e
+		g.b.fail("mysql.repoint", "replikasi tidak bisa diarahkan")
+		id, err := e.r.StartPromote(ctx, PromoteParams{OldMasterDeadAck: true, MasterServerID: g.m.id, CandidateServerID: g.c.id,
+			AcceptUnreachable: []int64{g.d.id}})
+		if err != nil {
+			t.Fatalf("StartPromote: %v", err)
+		}
+		e.waitJob(id, store.JobPartial)
+		e.waitIdle(id)
+		if _, err := e.r.ConfirmCutover(g.topo.ID); err != nil {
+			t.Fatalf("ConfirmCutover: %v", err)
+		}
+		wantDeleteP61(t, e, "Hapus tanpa karantina", e.r.DeleteUnquarantined(ctx, g.m.id), g.m.id, id)
+		g.b.reply("mysql.repoint", proto.RepointResult{IORunning: true})
+		if err := e.r.Retry(id, JobAck{}); err != nil {
+			t.Fatalf("Retry with the old master dead: %v", err)
+		}
+		e.waitJob(id, store.JobSucceeded)
+		e.waitIdle(id)
+		if err := e.r.DeleteUnquarantined(ctx, g.m.id); err != nil {
+			t.Fatalf("Hapus tanpa karantina after the promote finished: %v", err)
+		}
+		if p := g.promotion(); p.Status != promotionDone {
+			t.Fatalf("promotion = %s, want done: a later promote of the topology is not refused", p.Status)
+		}
+	})
+}
+
+// wantPromoteRunning fails unless err refuses because a promote runs in
+// the topology (ErrBusy), not with a lock refusal (T15b names a button
+// the running job does not have).
+func wantPromoteRunning(t *testing.T, what string, err error) {
+	t.Helper()
+	if _, lock := errors.AsType[*LockStandsError](err); lock || !errors.Is(err, ErrBusy) ||
+		!strings.Contains(err.Error(), "promote sedang berjalan di topologinya") {
+		t.Errorf("%s = %v (%T), want ErrBusy: promote sedang berjalan di topologinya", what, err, err)
+	}
+}
+
+// TestRefuseBusyBeforeT15b (final review M-1): while the planned promote
+// whose lock record stands is still running, a load (started, retried or
+// approved) is refused because the promote runs, not with T15b, which
+// names "Buka kunci promote", a button a running job does not offer.
+func TestRefuseBusyBeforeT15b(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	id, _ := g.plantStanding(time.Now().Add(-time.Minute))
+	g.h.set(g.m.id, lockedMaster())
+	if err := e.st.ReopenJob(id, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range g.loadStarts() {
+		wantPromoteRunning(t, s.what+" "+s.how, s.run())
+	}
+
+	// Approving a waiting resync of a topology whose promote runs.
+	e2 := newEnv(t)
+	m, topo := e2.readyMaster("db-master")
+	r := e2.resyncReplica(topo, []proto.DatabaseInfo{{Name: "a", Bytes: 100}, {Name: "b", Bytes: 200}}, "a")
+	waiting, err := e2.r.StartResync(context.Background(), ResyncParams{ServerID: r.id, WipeList: []string{"a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2.waitJob(waiting, store.JobWaiting)
+	e2.waitIdle(waiting)
+	cand := e2.agent("cand", "10.0.0.9")
+	planted := e2.plantRecordOf(topo, m.id, cand.id)
+	if err := e2.st.ReopenJob(planted, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	wantPromoteRunning(t, "Setujui", e2.r.Approve(waiting, JobAck{Confirmed: true}))
+}
+
+// TestJobRereadAfterSettle (final review M-4): the Retry of a planned job
+// whose lock record a live report past its Until proves gone stores
+// LockUnlocked on it (settle), and its confirmation, written next, keeps
+// it: the job is read again after the settle.
+func TestJobRereadAfterSettle(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	id := g.failedAtCatchUp(t)
+	// The record stands again: a lock tried two hours ago, never confirmed
+	// open; the master now reports writable.
+	e.setState(id, func(st *jobState) {
+		tried := time.Now().Add(-2 * time.Hour)
+		deadline := tried.Add(30 * time.Minute)
+		st.LockTried, st.LockUnlocked, st.LockTriedAt, st.LockDeadline = true, false, &tried, &deadline
+	})
+	g.h.set(g.m.id, healthyView(monitor.StatusHealthy, masterGTID, nil))
+	var reopened jobState
+	e.r.afterReopen = func(jobID string) { reopened = e.storedState(jobID) }
+	if err := e.r.Retry(id, JobAck{Confirmed: true}); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	e.waitIdle(id)
+	if !reopened.LockUnlocked {
+		t.Fatalf("state stored before the run = %+v, want LockUnlocked kept from the settle", reopened)
+	}
+	if n := strings.Count(e.jobLog(id), textP9); n != 1 {
+		t.Fatalf("P9 logged %d times, want once:\n%s", n, e.jobLog(id))
+	}
+}
+
+// TestLockRecordNeedsReportAfterUntil (final review M-3): a live report of
+// the master with both flags off proves a lock record gone only when it
+// was received at or after the record's Until. With a summary interval of
+// an hour a report stays live for three, so one from before the lock's
+// end is live too: it proves nothing.
+func TestLockRecordNeedsReportAfterUntil(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	if err := e.st.SetSetting(store.SettingMonitorSummaryEvery, "3600"); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := g.plantStanding(time.Now().Add(-2 * time.Hour))
+	g.h.forget(g.m.id)
+	recs := g.lockRecords()
+	if len(recs) != 1 || !recs[0].Until.Before(time.Now()) {
+		t.Fatalf("records = %+v, want one past its Until", recs)
+	}
+	until := recs[0].Until
+	open := func(at time.Time) monitor.View {
+		return monitor.View{Status: monitor.Status{Code: monitor.StatusHealthy}, ReceivedAt: at,
+			Snap: &proto.HealthSnapshot{MySQLOK: true, GTIDExecuted: masterGTID}}
+	}
+	g.h.set(g.m.id, open(until.Add(-time.Minute)))
+	if got := recordJobs(g.lockRecords()); len(got) != 1 || got[0] != id {
+		t.Fatalf("records %v with a report from before Until, want %s standing", got, id)
+	}
+	e.r.startMu.Lock()
+	recs, err := e.r.settleLockRecords(g.m.id)
+	e.r.startMu.Unlock()
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("settleLockRecords = %+v, %v; want the record", recs, err)
+	}
+	if st := e.storedState(id); st.LockUnlocked {
+		t.Fatal("LockUnlocked stored from a report taken before the lock's end")
+	}
+	g.h.set(g.m.id, open(until))
+	if got := g.lockRecords(); len(got) != 0 {
+		t.Fatalf("records %v with a report at Until, want none", recordJobs(got))
+	}
+}
