@@ -263,7 +263,7 @@ const (
 
 // Texts for names left out of the lists because they are not safe to print
 // on a root terminal. textOddNames is A3 (spec 5.11), word for word, and
-// follows a list that shows names; textOddNamesOnly is P33 (not in the
+// follows a list that shows names; textOddNamesOnly is P68 (not in the
 // spec), for a list in which no name is safe, where A3's leading "…" would
 // stand after nothing.
 const (
@@ -348,7 +348,7 @@ func (e *errNotReplaced) text(absent, present nameList, ka, kp int) string {
 
 // shortList is the first k safe names, then ", …" when some safe names are
 // left out ("…" alone when none is shown), then the count of the names
-// left out for being unsafe (A3, or P33 when no safe name exists).
+// left out for being unsafe (A3, or P68 when no safe name exists).
 func shortList(l nameList, k int) string {
 	list := strings.Join(l.safe[:k], ", ")
 	switch {
