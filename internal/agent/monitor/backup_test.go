@@ -833,8 +833,8 @@ func (r *rig) configureGen(folder, gen string) *proto.BackupState {
 // panel's generation of the folder whose scan it reports. A scan that
 // started before a new monitor.configure is never reported under the new
 // generation: the new folder is pending, with the new generation, until a
-// scan of it ends. The same folder under a new generation is scanned
-// again.
+// scan of it ends. The same folder under a new generation keeps its
+// result, echoed under the new generation (ruling R100).
 func TestBackupGenEchoedFromScannedFolder(t *testing.T) {
 	stuck := make(chan struct{})
 	r, fsc, _ := newBackupRig(t)
@@ -866,16 +866,16 @@ func TestBackupGenEchoedFromScannedFolder(t *testing.T) {
 	r.tick(15 * time.Second)
 	wantBackup(t, "c scanned", r.lastBackup(), ok("7"))
 
-	// The same folder under a new generation is a new folder setting.
-	wantBackup(t, "c again, gen 8", r.configureGen("/srv/c", "8"), proto.BackupState{Status: proto.BackupPending, Gen: "8"})
-	r.tick(15 * time.Second)
-	r.tick(15 * time.Second)
-	wantBackup(t, "c scanned under gen 8", r.lastBackup(), ok("8"))
-	if got := fsc.folders(); len(got) != 4 || got[3] != "/srv/c" {
-		t.Fatalf("scans = %q, want a, b, c, c", got)
-	}
+	// The same folder under a new generation (A, B, A on the panel, with
+	// B's configure lost) keeps its result, now under that generation:
+	// the result is about the folder set now. No new scan.
+	wantBackup(t, "c again, gen 8", r.configureGen("/srv/c", "8"), ok("8"))
 	// The same folder and generation again keeps the result.
 	wantBackup(t, "c again, gen 8 again", r.configureGen("/srv/c", "8"), ok("8"))
+	r.tick(15 * time.Second)
+	if got := fsc.folders(); len(got) != 3 {
+		t.Fatalf("scans = %q, want a, b, c (no rescan of the same folder)", got)
+	}
 }
 
 // TestAgentEchoesEmptyGenFromOldPanel (spec 5.12): a panel before the
@@ -914,5 +914,41 @@ func TestConfigureBoundsBackupGen(t *testing.T) {
 	limit := strings.Repeat("9", maxBackupGenLen)
 	if got := r.configureGen("/srv/a", limit); got == nil || got.Gen != limit {
 		t.Fatalf("configure with a gen of %d bytes: backup = %+v, want it kept whole", maxBackupGenLen, got)
+	}
+}
+
+// TestBackupGenSameFolderKeepsHungTimeout (ruling R100, review I-1): a
+// scan of a hung mount timed out (unreadable, timeout) and has not
+// returned; the same folder configured again, under the same or a new
+// generation, keeps that result instead of going pending for as long as
+// the mount hangs.
+func TestBackupGenSameFolderKeepsHungTimeout(t *testing.T) {
+	stuck := make(chan struct{})
+	t.Cleanup(func() { close(stuck) }) // after the rig has stopped
+	r, fsc, timers := newBackupRig(t)
+	fsc.setGate(stuck)
+	wantBackup(t, "configure", r.configureGen("/srv/a", "1"), proto.BackupState{Status: proto.BackupPending, Gen: "1"})
+	r.clock.advance(15 * time.Second)
+	r.cur.ch <- r.clock.Now()
+	var sw wait
+	select {
+	case sw = <-timers:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no scan started")
+	}
+	fsc.waitStarted(t)
+	r.clock.advance(10 * time.Second)
+	sw.ch <- r.clock.Now()
+	r.idle()
+	timeout := func(gen string) proto.BackupState {
+		return proto.BackupState{Status: proto.BackupUnreadable, Reason: proto.BackupReasonTimeout, Gen: gen}
+	}
+	wantBackup(t, "same folder, same gen", r.configureGen("/srv/a", "1"), timeout("1"))
+	wantBackup(t, "same folder, new gen", r.configureGen("/srv/a", "2"), timeout("2"))
+	r.tick(15 * time.Second)
+	r.tick(15 * time.Second)
+	got := resultEvent(t, r.dispatch("monitor.snapshot", nil)).Snapshot.Backup
+	if got == nil || got.Status != proto.BackupUnreadable || got.Reason != proto.BackupReasonTimeout || got.Gen != "2" {
+		t.Fatalf("while the mount hangs: backup = %+v, want unreadable (timeout) under gen 2", got)
 	}
 }

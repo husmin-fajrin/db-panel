@@ -427,8 +427,18 @@ func (m *Monitor) Reconfigure() {
 // and backup_stale read unknown (an open alert stays open) until the
 // agent's next report: the answer to this monitor.configure, or for an
 // offline agent the one of its next connect.
+//
+// A save of the same folder keeps the generation (store.SetServerBackup):
+// a last backup state under the server's current generation is about the
+// folder still set and is kept (ruling R100); one without a generation
+// (an agent 0.2.0, or a report from before the upgrade) is forgotten as
+// before.
 func (m *Monitor) ConfigureServer(_ context.Context, id int64) {
-	m.forgetBackup(id)
+	keep := ""
+	if srv, err := m.st.GetServer(id); err == nil {
+		keep = strconv.FormatInt(srv.BackupGen, 10)
+	}
+	m.forgetBackup(id, keep)
 	if !m.hub.IsOnline(id) {
 		return
 	}

@@ -45,7 +45,7 @@ type Server struct {
 	// is stale (backup_stale); 48 unless set.
 	BackupMaxAgeHours int
 	// BackupGen is the generation of the backup folder setting: every
-	// SetServerBackup raises it (spec 5.10). It is sent to the agent with
+	// SetServerBackup that changes the folder raises it (spec 5.10). It is sent to the agent with
 	// the folder, and a backup report under another generation is about
 	// an earlier setting.
 	BackupGen int64

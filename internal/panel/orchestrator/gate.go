@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -779,18 +778,11 @@ func (c *gateCtx) backupRow() (GateRow, error) {
 }
 
 // backupReportCurrent reports whether the backup state b of a report is
-// about the folder setting stored now: its generation is "" (an agent, or
-// the panel that configured it, before the folder generation: spec 5.12)
-// or the server's current one. The agent's string is compared as it came,
-// never parsed: "02" is not 2. No state (nil) is about no setting.
+// about the folder setting stored now (monitor.BackupGenCurrent, which the
+// backup_stale alert and the backup card read too): its generation is ""
+// (spec 5.12) or the server's current one, compared as a string.
 func backupReportCurrent(b *proto.BackupState, srv store.Server) bool {
-	return b != nil && (b.Gen == "" || b.Gen == strconv.FormatInt(srv.BackupGen, 10))
-}
-
-// BackupReportCurrent is backupReportCurrent for the server page's backup
-// card, which reads a report under another generation as no report yet.
-func BackupReportCurrent(b *proto.BackupState, srv store.Server) bool {
-	return backupReportCurrent(b, srv)
+	return monitor.BackupGenCurrent(b, srv)
 }
 
 // ackAction reports whether the action asks for the backup tick when the

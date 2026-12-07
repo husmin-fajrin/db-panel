@@ -167,8 +167,9 @@ type Monitor struct {
 	// bytes when longer); "" when none. panelGen is the panel's
 	// generation of that folder setting (MonitorConfigureParams.BackupGen,
 	// cut to maxBackupGenLen+1 bytes), echoed as BackupState.Gen.
-	// backupGen rises whenever either changes. scan and scanAfter are
-	// scanBackup and time.After; tests replace them.
+	// backupGen rises whenever the folder changes (not the generation
+	// alone: a result about the folder set now stays good). scan and
+	// scanAfter are scanBackup and time.After; tests replace them.
 	backupFolder string
 	panelGen     string
 	backupGen    uint64
@@ -300,7 +301,8 @@ func (l checkLock) Unlock() {
 // and so reported unreadable (invalid) like any other refused folder
 // (AG-1). The panel's folder generation is kept with the folder, cut the
 // same way to maxBackupGenLen+1 bytes; a new generation of the same folder
-// is a new folder setting, scanned again (spec 5.10).
+// keeps the folder's result, reported under the new generation, since it
+// is about the folder set now (spec 5.10, ruling R100).
 func (m *Monitor) Configure(p proto.MonitorConfigureParams) error {
 	if !validInterval(p.CheckEverySec) {
 		return rangeError("check_every_sec", maxCheckEverySec)
@@ -341,10 +343,11 @@ func (m *Monitor) Configure(p proto.MonitorConfigureParams) error {
 	if len(gen) > maxBackupGenLen {
 		gen = strings.Clone(gen[:maxBackupGenLen+1])
 	}
-	if folder != m.backupFolder || gen != m.panelGen {
-		m.backupFolder, m.panelGen = folder, gen
+	if folder != m.backupFolder {
+		m.backupFolder = folder
 		m.backupGen++
 	}
+	m.panelGen = gen
 	m.mu.Unlock()
 	if logClamp {
 		m.logger.Info("check_every_sec above the maximum applied as the maximum",

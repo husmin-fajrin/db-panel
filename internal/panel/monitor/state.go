@@ -719,12 +719,16 @@ func (m *Monitor) storeHealth(id int64, s *serverState) {
 // modified: views handed out may hold it), and the stored health row is
 // rewritten so a panel restart does not bring it back. Nothing else
 // changes; alerts are not judged here (unknown neither opens nor closes
-// backup_stale).
-func (m *Monitor) forgetBackup(id int64) {
+// backup_stale). A backup state whose generation is keepGen (not "") is
+// kept: it is about the folder setting stored now (ruling R100).
+func (m *Monitor) forgetBackup(id int64, keepGen string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.servers[id]
 	if !ok || s.snap == nil || s.snap.Backup == nil {
+		return
+	}
+	if keepGen != "" && s.snap.Backup.Gen == keepGen {
 		return
 	}
 	snap := *s.snap

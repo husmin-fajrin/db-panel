@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -455,9 +456,24 @@ var alertRules = []alertRule{
 // backupReportCurrent: the master's last report may be judged as now (its
 // newest file's age extrapolated from it): the agent is connected and the
 // report is at most StaleAfter old, within which a connected agent
-// reports again. Otherwise the age the panel would add is a guess.
+// reports again. Otherwise the age the panel would add is a guess. A
+// backup state under another folder generation is about an earlier
+// folder setting and is not judged either (spec 5.10); without a server
+// row nothing is judged.
 func backupReportCurrent(v View, ctx ruleCtx) bool {
+	if v.Snap != nil && v.Snap.Backup != nil && (ctx.server == nil || !BackupGenCurrent(v.Snap.Backup, *ctx.server)) {
+		return false
+	}
 	return ctx.online && ctx.now.Sub(v.ReceivedAt) <= ctx.set.StaleAfter
+}
+
+// BackupGenCurrent reports whether the backup state b of a report is
+// about the folder setting stored now: its generation is "" (an agent, or
+// the panel that configured it, before the folder generation: spec 5.12)
+// or srv's current one. The agent's string is compared as it came, never
+// parsed: "02" is not 2. No state (nil) is about no setting.
+func BackupGenCurrent(b *proto.BackupState, srv store.Server) bool {
+	return b != nil && (b.Gen == "" || b.Gen == strconv.FormatInt(srv.BackupGen, 10))
 }
 
 // notQuarantinedReason closes the start alerts of a server that is no

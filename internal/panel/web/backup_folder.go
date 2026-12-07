@@ -13,7 +13,6 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/panel/auth"
 	"github.com/husmin-fajrin/db-panel/internal/panel/backupdir"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
-	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 )
 
@@ -153,7 +152,7 @@ func (a *app) newBackupCard(srv store.Server, v monitor.View) backupCard {
 	maxAge := backupMaxAge(srv)
 	c := backupCard{Dir: shownBackupFolder(srv.BackupDir), MaxAgeHours: strconv.Itoa(maxAge)}
 	b := monitor.JudgeBackup(v, srv, a.Now())
-	if b.Status != monitor.BackupStatusUnset && v.Snap != nil && !orchestrator.BackupReportCurrent(v.Snap.Backup, srv) {
+	if b.Status != monitor.BackupStatusUnset && v.Snap != nil && !monitor.BackupGenCurrent(v.Snap.Backup, srv) {
 		b = monitor.BackupVerdict{Status: monitor.BackupStatusUnknown} // an earlier folder setting's (spec 5.10)
 	}
 	switch {

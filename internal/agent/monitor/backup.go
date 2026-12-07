@@ -378,7 +378,6 @@ func (b backupFS) openSub(name string) (*os.Root, error) {
 type backupScan struct {
 	running bool         // a scan's goroutine has not returned yet
 	gen     uint64       // the folder generation (Monitor.backupGen) of the last scan started
-	pgen    string       // the panel's generation (Monitor.panelGen) of that scan's folder
 	started time.Time    // when it started
 	res     backupResult // the last result for gen; status "" until one ended or timed out
 }
@@ -398,7 +397,7 @@ func (m *Monitor) scanBackupFolder(ctx context.Context) {
 		return
 	}
 	m.mu.Lock()
-	folder, gen, pgen, scan, after := m.backupFolder, m.backupGen, m.panelGen, m.scan, m.scanAfter
+	folder, gen, scan, after := m.backupFolder, m.backupGen, m.scan, m.scanAfter
 	m.mu.Unlock()
 	if folder == "" {
 		return
@@ -421,7 +420,7 @@ func (m *Monitor) scanBackupFolder(ctx context.Context) {
 	if m.bk.gen != gen {
 		m.bk.res = backupResult{} // the old folder's result is dropped
 	}
-	m.bk.running, m.bk.gen, m.bk.pgen, m.bk.started = true, gen, pgen, now
+	m.bk.running, m.bk.gen, m.bk.started = true, gen, now
 	m.bmu.Unlock()
 
 	done := make(chan backupResult, 1)
@@ -455,9 +454,11 @@ func (m *Monitor) scanBackupFolder(ctx context.Context) {
 // backupState is the backup folder's state for a snapshot taken at now:
 // nil without a folder, BackupUnreadable for a folder ValidBackupFolder
 // refuses, BackupPending until the first scan of the current folder ended,
-// then that scan's result. Gen is the panel's generation of the folder
-// the state is about: the current one, or for a scan's result the one the
-// scan started under (spec 5.10).
+// then that scan's result. Gen is the panel's current generation of the
+// folder setting: a result is reported only while the folder is the one
+// its scan started on (bk.gen), so a scan that started before a folder
+// change is never reported under the new setting (spec 5.10); the same
+// folder under a new generation keeps its result (ruling R100).
 func (m *Monitor) backupState(now time.Time) *proto.BackupState {
 	m.mu.Lock()
 	folder, gen, pgen := m.backupFolder, m.backupGen, m.panelGen
@@ -475,6 +476,6 @@ func (m *Monitor) backupState(now time.Time) *proto.BackupState {
 		return &proto.BackupState{Status: proto.BackupPending, Gen: pgen}
 	}
 	s := bk.res.state(now)
-	s.Gen = bk.pgen
+	s.Gen = pgen
 	return s
 }

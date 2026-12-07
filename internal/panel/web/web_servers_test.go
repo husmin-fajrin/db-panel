@@ -363,8 +363,8 @@ func TestBackupCardAfterSaveForgetsOldReport(t *testing.T) {
 func TestBackupCardOldBackupGen(t *testing.T) {
 	e, mon, srv := backupEnv(t)
 	c := e.cookie()
-	for range 2 {
-		if err := e.st.SetServerBackup(srv.ID, "/var/backups/mysql", 24); err != nil {
+	for _, dir := range []string{"/var/backups/lama", "/var/backups/mysql"} {
+		if err := e.st.SetServerBackup(srv.ID, dir, 24); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -1803,8 +1803,9 @@ func TestStartPinBounded(t *testing.T) {
 
 // TestConfigureSendsBackupGen (spec 5.10): monitor.configure carries the
 // server row's folder generation in decimal with its folder, "0" for a
-// server whose folder was never saved, and the new generation after
-// each save, also when the same folder is saved again.
+// server whose folder was never saved, the new generation after each
+// save of another folder, and the same one after a save of the same
+// folder.
 func TestConfigureSendsBackupGen(t *testing.T) {
 	r := newRig(t)
 	mID, topo := r.master("db-master")
@@ -1814,14 +1815,16 @@ func TestConfigureSendsBackupGen(t *testing.T) {
 	if p := ma.lastConfig(); p.BackupGen != "0" || p.BackupFolder != "" {
 		t.Fatalf("never saved: OnOnline sent folder %q gen %q, want \"\", \"0\"", p.BackupFolder, p.BackupGen)
 	}
-	for _, want := range []string{"1", "2"} {
-		if err := r.st.SetServerBackup(mID, "/srv/backup/mysql", 48); err != nil {
+	for _, c := range []struct{ dir, want string }{
+		{"/srv/backup/mysql", "1"}, {"/srv/backup/other", "2"}, {"/srv/backup/other", "2"},
+	} {
+		if err := r.st.SetServerBackup(mID, c.dir, 48); err != nil {
 			t.Fatal(err)
 		}
 		r.m.ConfigureServer(context.Background(), mID)
 		r.settle()
-		if p := ma.lastConfig(); p.BackupFolder != "/srv/backup/mysql" || p.BackupGen != want {
-			t.Fatalf("ConfigureServer sent folder %q gen %q, want gen %s", p.BackupFolder, p.BackupGen, want)
+		if p := ma.lastConfig(); p.BackupFolder != c.dir || p.BackupGen != c.want {
+			t.Fatalf("ConfigureServer sent folder %q gen %q, want %s gen %s", p.BackupFolder, p.BackupGen, c.dir, c.want)
 		}
 	}
 	r.m.Reconfigure()
@@ -1831,5 +1834,53 @@ func TestConfigureSendsBackupGen(t *testing.T) {
 	}
 	if got := ra.lastConfig().BackupGen; got != "0" {
 		t.Fatalf("replica: Reconfigure sent gen %q, want 0", got)
+	}
+}
+
+// TestConfigureServerKeepsCurrentBackupGen (ruling R100): a save of the
+// same folder (or of the age limit alone) keeps the generation, so
+// ConfigureServer does not forget a last backup state under that
+// generation, online with its configure held or failing, or offline: the
+// red it shows is about the folder still set. A state under another
+// generation, or without one (an agent 0.2.0), is forgotten as before.
+func TestConfigureServerKeepsCurrentBackupGen(t *testing.T) {
+	r := newRig(t)
+	mID, _ := r.master("db-master")
+	if err := r.st.SetServerBackup(mID, "/srv/backup", 48); err != nil {
+		t.Fatal(err)
+	}
+	snap := masterSnap(srcUUID + ":1-100")
+	snap.Backup = &proto.BackupState{Status: proto.BackupUnreadable, Reason: proto.BackupReasonTimeout, Gen: "1"}
+	ma := r.agent(mID, true, snap).attach()
+	kept := func(what string) {
+		t.Helper()
+		if b := r.view(mID).Snap.Backup; b == nil || b.Status != proto.BackupUnreadable || b.Gen != "1" {
+			t.Fatalf("%s: backup state %+v, want the timeout under gen 1 kept", what, b)
+		}
+	}
+	release := ma.holdConfigures()
+	if err := r.st.SetServerBackup(mID, "/srv/backup", 24); err != nil {
+		t.Fatal(err)
+	}
+	r.m.ConfigureServer(context.Background(), mID)
+	kept("same folder, age limit changed, configure not answered")
+	release()
+	r.settle()
+	kept("same folder, configure answered")
+
+	ma.detach()
+	if err := r.st.SetServerBackup(mID, "/srv/backup", 48); err != nil {
+		t.Fatal(err)
+	}
+	r.m.ConfigureServer(context.Background(), mID)
+	kept("same folder, agent away")
+
+	// Another folder: forgotten.
+	if err := r.st.SetServerBackup(mID, "/srv/other", 48); err != nil {
+		t.Fatal(err)
+	}
+	r.m.ConfigureServer(context.Background(), mID)
+	if b := r.view(mID).Snap.Backup; b != nil {
+		t.Fatalf("another folder: backup state %+v kept, want forgotten", b)
 	}
 }

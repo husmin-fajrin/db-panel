@@ -46,10 +46,12 @@ func TestSetServerBackupRoundTrip(t *testing.T) {
 	}
 }
 
-// TestTwoQuickSavesDistinct (spec 5.10): every save of the backup
-// folder, even two within the same second and one that stores the same
-// folder again, gives the server a new generation, in the same UPDATE.
-// A new server is at generation 0.
+// TestTwoQuickSavesDistinct (spec 5.10, ruling R100): every save that
+// changes the backup folder, even two within the same second, gives the
+// server a new generation, in the same UPDATE; a folder set again after
+// another (A, B, A) is a new generation too. A save of the same folder,
+// or of the age limit alone, keeps the generation, so reports about the
+// folder still set keep counting. A new server is at generation 0.
 func TestTwoQuickSavesDistinct(t *testing.T) {
 	s := openTemp(t)
 	srv, err := s.CreateServer("db1")
@@ -59,19 +61,25 @@ func TestTwoQuickSavesDistinct(t *testing.T) {
 	if srv.BackupGen != 0 {
 		t.Fatalf("new server: backup gen %d, want 0", srv.BackupGen)
 	}
-	seen := map[int64]bool{0: true}
-	for i, dir := range []string{"/srv/a", "/srv/b", "/srv/b", ""} {
-		if err := s.SetServerBackup(srv.ID, dir, 48); err != nil {
+	for i, c := range []struct {
+		dir    string
+		maxAge int
+		gen    int64
+	}{
+		{"/srv/a", 48, 1}, {"/srv/b", 48, 2}, {"/srv/b", 48, 2}, {"/srv/b", 24, 2},
+		{"/srv/a", 24, 3}, {"", 24, 4}, {"", 48, 4}, {"/srv/a", 48, 5},
+	} {
+		if err := s.SetServerBackup(srv.ID, c.dir, c.maxAge); err != nil {
 			t.Fatal(err)
 		}
 		got, err := s.GetServer(srv.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if seen[got.BackupGen] || got.BackupGen != int64(i+1) {
-			t.Fatalf("save %d (%q): backup gen %d, want %d, new", i+1, dir, got.BackupGen, i+1)
+		if got.BackupGen != c.gen || got.BackupDir != c.dir || got.BackupMaxAgeHours != c.maxAge {
+			t.Fatalf("save %d (%q, %d): dir %q, max age %d, gen %d; want gen %d",
+				i+1, c.dir, c.maxAge, got.BackupDir, got.BackupMaxAgeHours, got.BackupGen, c.gen)
 		}
-		seen[got.BackupGen] = true
 		list, err := s.ListServers()
 		if err != nil || len(list) != 1 || list[0].BackupGen != got.BackupGen {
 			t.Fatalf("ListServers = %+v, %v", list, err)

@@ -1290,8 +1290,8 @@ func TestFolderChangedWhileMasterOfflineAsksTick(t *testing.T) {
 // as before, whatever the server's generation.
 func TestBackupGenAbsentKeepsTodayBehaviour(t *testing.T) {
 	g := newGateRig(t)
-	for range 3 {
-		if err := g.e.st.SetServerBackup(g.m.id, "/srv/backup", 0); err != nil {
+	for _, dir := range []string{"/srv/a", "/srv/b", "/srv/backup"} {
+		if err := g.e.st.SetServerBackup(g.m.id, dir, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1314,20 +1314,41 @@ func TestBackupGenAbsentKeepsTodayBehaviour(t *testing.T) {
 	}
 }
 
-// TestBackupGenNeverLoosensRow: whatever the agent's connection, the
-// report's liveness, its status and whether the stored folder is under a
-// system folder, a report under the current generation or none gives the
-// row of today's rules (which read no generation), and a report under
-// another generation is never green and, on a planned promote and a
-// rebuild, always asks for the tick; what asked for the tick before still
-// does.
+// TestBackupGenNeverLoosensRow (K42 stop rule, ruling R100): whatever
+// the agent's connection, the report's liveness, its status and whether
+// the stored folder is under a system folder:
+//   - a report under the current generation or none ("") gives the row of
+//     the rules before the generation (which read none), and every red
+//     row there stays red: T22b, and for a connected agent's live report
+//     stale, empty, no files and unreadable;
+//   - a report under another generation is never green, keeps T22b, and
+//     on a planned promote and a rebuild always asks for the tick.
+//
+// The one deliberate exception (R100 (a)): a live red report under
+// ANOTHER generation becomes T8 with the tick, not red, since its red was
+// about a folder that is no longer set (spec 5.10). It is checked
+// explicitly below. A same-folder save keeps the generation (store), so
+// it never reaches that cell.
 func TestBackupGenNeverLoosensRow(t *testing.T) {
 	g := newGateRig(t)
+	redStates := map[string]bool{"stale": true, "empty": true, "none": true, "unreadable": true}
+	states := []struct {
+		name string
+		st   proto.BackupState
+	}{
+		{"fresh", proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10}},
+		{"stale", proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 100 * 3600, NewestSize: 10}},
+		{"empty", proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 0}},
+		{"none", proto.BackupState{Status: proto.BackupNone}},
+		{"unreadable", proto.BackupState{Status: proto.BackupUnreadable, Reason: proto.BackupReasonTimeout}},
+		{"pending", proto.BackupState{Status: proto.BackupPending}},
+	}
 	for _, dir := range []string{"/srv/backup", "/etc/backup"} {
 		if err := g.e.st.SetServerBackup(g.m.id, dir, 0); err != nil {
 			t.Fatal(err)
 		}
 		cur := g.backupGenNow()
+		sysRoot := dir == "/etc/backup"
 		for _, online := range []bool{true, false} {
 			if online {
 				g.m.attach()
@@ -1335,14 +1356,9 @@ func TestBackupGenNeverLoosensRow(t *testing.T) {
 				g.m.detach()
 			}
 			for _, live := range []bool{true, false} {
-				for _, st := range []proto.BackupState{
-					{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10},
-					{Status: proto.BackupOK, NewestAgeSec: 100 * 3600, NewestSize: 10},
-					{Status: proto.BackupNone},
-					{Status: proto.BackupPending},
-				} {
+				for _, sc := range states {
 					rowFor := func(a GateAction, gen string) GateRow {
-						b := st
+						b := sc.st
 						b.Gen = gen
 						v := g.goodView("master")
 						v.Snap.Backup, v.Backlog = &b, !live
@@ -1350,10 +1366,14 @@ func TestBackupGenNeverLoosensRow(t *testing.T) {
 						return g.row(a, "backup")
 					}
 					for _, a := range []GateAction{GatePromotePlanned, GateRebuildOldMaster, GatePromoteEmergency} {
-						what := fmt.Sprintf("%s online=%v live=%v %+v %s", dir, online, live, st, a)
+						what := fmt.Sprintf("%s online=%v live=%v %s %s", dir, online, live, sc.name, a)
 						today := rowFor(a, cur)
 						if got := rowFor(a, ""); got != today {
-							t.Errorf("%s, no gen: %+v, want today's %+v", what, got, today)
+							t.Errorf("%s, no gen: %+v, want the current generation's %+v", what, got, today)
+						}
+						wantRed := sysRoot || (online && live && redStates[sc.name])
+						if wantRed && today.Status != GateRed {
+							t.Errorf("%s, current gen: %+v, want red", what, today)
 						}
 						for _, gen := range []string{"0", "x"} {
 							got := rowFor(a, gen)
@@ -1361,18 +1381,82 @@ func TestBackupGenNeverLoosensRow(t *testing.T) {
 								t.Errorf("%s, gen %q: green", what, gen)
 							}
 							if today.NeedsAck && !got.NeedsAck {
-								t.Errorf("%s, gen %q: no tick where today asks for one", what, gen)
+								t.Errorf("%s, gen %q: no tick where the current generation asks for one", what, gen)
 							}
 							if a != GatePromoteEmergency && !got.NeedsAck {
 								t.Errorf("%s, gen %q: no tick", what, gen)
 							}
-							if today.Status == GateRed && today.AckClears && (got.Status != GateRed || !got.AckClears) {
-								t.Errorf("%s, gen %q: T22b row %+v changed", what, gen, got)
+							if sysRoot && (got != today) {
+								t.Errorf("%s, gen %q: T22b row %+v, want %+v", what, gen, got, today)
+							}
+							// Deliberate (R100 (a)): a live red about another
+							// folder setting is T8 with the tick, not red.
+							if !sysRoot && online && live && redStates[sc.name] && a != GatePromoteEmergency {
+								if got.Status != GateYellow || got.Detail != wantT8 || !got.NeedsAck || got.AckClears {
+									t.Errorf("%s, gen %q: %+v, want the deliberate T8 with the tick", what, gen, got)
+								}
 							}
 						}
 					}
 				}
 			}
 		}
+	}
+}
+
+// TestBackupGenFolderSetAgain (ruling R100 (c)): folder A, then B, then A
+// again: a late report from the first A (its generation) is unknown, and
+// only the generation of the last save counts; two quick saves of
+// different folders likewise. A save of the same folder, or of the age
+// limit alone, keeps a true red row red, with the agent connected or
+// away (then G10a without the tick, as before the generation).
+func TestBackupGenFolderSetAgain(t *testing.T) {
+	g := newGateRig(t) // /srv/backup at gen 1
+	first := g.backupGenNow()
+	for _, dir := range []string{"/srv/other", "/srv/backup"} {
+		if err := g.e.st.SetServerBackup(g.m.id, dir, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := g.backupGenNow()
+	if first != "1" || last != "3" {
+		t.Fatalf("generations %s, %s; want 1, 3", first, last)
+	}
+	g.setBackup(&proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10, Gen: first})
+	if got := g.row(GatePromotePlanned, "backup"); got.Detail != wantT8 || !got.NeedsAck {
+		t.Fatalf("late report of the first A: %+v, want T8 with the tick", got)
+	}
+	g.setBackup(&proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10, Gen: "2"})
+	if got := g.row(GatePromotePlanned, "backup"); got.Detail != wantT8 || !got.NeedsAck {
+		t.Fatalf("report of B: %+v, want T8 with the tick", got)
+	}
+	g.setBackup(&proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10, Gen: last})
+	wantGreen(t, g.row(GatePromotePlanned, "backup"))
+
+	// A true red about the folder still set: same-folder and age-only
+	// saves keep it red.
+	g.setBackup(&proto.BackupState{Status: proto.BackupUnreadable, Reason: proto.BackupReasonTimeout, Gen: last})
+	red := g.row(GateRebuildOldMaster, "backup")
+	if red.Status != GateRed {
+		t.Fatalf("timeout under the current generation: %+v, want red", red)
+	}
+	for _, maxAge := range []int{0, 24} {
+		if err := g.e.st.SetServerBackup(g.m.id, "/srv/backup", maxAge); err != nil {
+			t.Fatal(err)
+		}
+		if got := g.backupGenNow(); got != last {
+			t.Fatalf("same folder saved (max age %d): gen %s, want %s", maxAge, got, last)
+		}
+		for _, a := range []GateAction{GatePromotePlanned, GateRebuildOldMaster} {
+			if got := g.row(a, "backup"); got != red {
+				t.Errorf("same folder saved (max age %d), %s: %+v, want %+v", maxAge, a, got, red)
+			}
+		}
+	}
+	g.m.detach()
+	got := g.row(GatePromotePlanned, "backup")
+	wantRow(t, got, GateYellow, "Cadangan (backup) belum diketahui: agent db-master sedang tidak tersambung.", wantG10af)
+	if got.NeedsAck {
+		t.Fatal("same folder saved, agent away: asks for the tick")
 	}
 }
