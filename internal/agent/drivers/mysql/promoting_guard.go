@@ -8,17 +8,19 @@ import (
 )
 
 // promotingGuarded is every command that drops this server's data,
-// overwrites it with another server's, or points it at a source again: a
-// server holding a promoting marker may already have taken writes as the
-// new master of a promotion that did not finish (the marker is written
-// before replication stops and writes open, and only finishPromote, an
-// undo that proved nothing own, an expired marker at a promote retry, or
-// the end of an approved rebuild removes it). Such a command there would
-// lose those writes, or apply the old master's on top of them (R111). A
-// quarantined server is not concerned: strict mode lets these commands
-// through only under root's approval on that server, the one deliberate
-// way to discard its writes. mysql.promote (the promotion's own retry)
-// and mysql.stopReplica are not in the set.
+// overwrites it with another server's, points it at a source again, or
+// starts its replication (mysql.setReplicationFilter ends in START
+// REPLICA): a server holding a promoting marker may already have taken
+// writes as the new master of a promotion that did not finish (the
+// marker is written before replication stops and writes open, and only
+// finishPromote, an undo that proved nothing own, an expired marker at a
+// promote retry, or the end of an approved rebuild removes it). Such a
+// command there would lose those writes, or apply the old master's on
+// top of them (R111). A quarantined server is not concerned: strict mode
+// lets these commands through only under root's approval on that server,
+// the one deliberate way to discard its writes. mysql.promote (the
+// promotion's own retry), mysql.repoint (refused while the pinned source
+// answers writable) and mysql.stopReplica are not in the set.
 var promotingGuarded = map[string]bool{
 	"mysql.dropDatabases":        true,
 	"mysql.dumpFrom":             true,
@@ -27,6 +29,7 @@ var promotingGuarded = map[string]bool{
 	"mysql.resetReplica":         true,
 	"mysql.startReplica":         true,
 	"mysql.startUntil":           true,
+	"mysql.setReplicationFilter": true,
 }
 
 // textPromotingExits ends P107 and P108: the two exits, finishing the

@@ -992,3 +992,7 @@ var (
 func (d *Driver) OwnWritesHeld(ctx context.Context, j *jobs.Job, db *sql.DB, p proto.PromoteParams, trusted, wasRunning, wroteMarker bool) string {
 	return d.ownWritesHeld(ctx, j, db, p, trusted, wasRunning, wroteMarker)
 }
+
+// PromotingGuarded reports whether cmd is refused while a promoting
+// marker stands (promotingGuarded).
+func PromotingGuarded(cmd string) bool { return promotingGuarded[cmd] }

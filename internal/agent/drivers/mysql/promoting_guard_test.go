@@ -1,9 +1,20 @@
 package mysql_test
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,6 +53,7 @@ func promotingGuarded() map[string]any {
 		"mysql.resetReplica":         nil,
 		"mysql.startReplica":         nil,
 		"mysql.startUntil":           proto.StartUntilParams{GTIDSet: "u:1", TimeoutSec: 10},
+		"mysql.setReplicationFilter": proto.ReplicationFilterParams{Databases: []string{"app"}},
 	}
 }
 
@@ -154,5 +166,280 @@ func TestPromotingMarkerKeepsCandidateData(t *testing.T) {
 	var n int
 	if err := db.QueryRow("SELECT COUNT(*) FROM app.t").Scan(&n); err != nil || n != 3 {
 		t.Errorf("candidate's rows after the refused resync = %d, %v; want 3", n, err)
+	}
+}
+
+// noMySQLHost is a host whose MySQL must not be reached: Open counts the
+// attempt and fails. Any other method panics (nil embedded Host).
+type noMySQLHost struct {
+	mysql.Host
+	opened *atomic.Int32
+}
+
+func (h noMySQLHost) Open(context.Context) (*sql.DB, error) {
+	h.opened.Add(1)
+	return nil, errors.New("no MySQL in this test")
+}
+
+// TestPromotingGuardRefusesSetReplicationFilter (N-1): STOP REPLICA,
+// the filter and START REPLICA on a server holding a promoting marker
+// would apply the old master's writes on top of its own. A replica or
+// an unassigned server refuses it (P107; an unreadable marker P108)
+// before any MySQL statement; a quarantined server is left to strict
+// mode (root's approval).
+func TestPromotingGuardRefusesSetReplicationFilter(t *testing.T) {
+	const cmd = "mysql.setReplicationFilter"
+	params := proto.ReplicationFilterParams{Databases: []string{"app"}}
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for _, role := range []string{"replica", "unassigned"} {
+		dir := pinDir(t, role, promotingSource)
+		if err := mustPins(t, dir).Allow(cmd, params); err != nil {
+			t.Errorf("%s without a marker: %s refused by the pins: %v", role, cmd, err)
+		}
+		var opened atomic.Int32
+		r := newPinRig(t, noMySQLHost{opened: &opened}, dir)
+		if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: at}); err != nil {
+			t.Fatal(err)
+		}
+		wantRefusalText(t, role+" with a marker", r.dispatch(cmd, params),
+			fmt.Sprintf(p107, promotingSource, "2026-12-01T10:00:00Z", cmd))
+		if err := os.WriteFile(filepath.Join(dir, mysql.PromotingFile), []byte("{broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, rerr := r.d.Pins().ReadPromoting()
+		if rerr == nil {
+			t.Fatal("broken marker read without an error")
+		}
+		wantRefusalText(t, role+" with an unreadable marker", r.dispatch(cmd, params), fmt.Sprintf(p108, rerr, cmd))
+		if n := opened.Load(); n != 0 {
+			t.Errorf("%s: MySQL opened %d times; want no statement sent", role, n)
+		}
+	}
+
+	// A quarantined server: the pins let it through, strict mode asks for
+	// root's approval, and nothing reaches MySQL.
+	dir := pinDir(t, "quarantined", promotingSource)
+	if err := mustPins(t, dir).WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: at}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mustPins(t, dir).Allow(cmd, params); err != nil {
+		t.Errorf("quarantined with a marker: %s refused by the pins: %v", cmd, err)
+	}
+	var opened atomic.Int32
+	r := newPinRig(t, noMySQLHost{opened: &opened}, dir)
+	resp := r.dispatch(cmd, params)
+	if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeNeedsLocalApproval ||
+		!strings.Contains(resp.Error.Message, "sudo dbpanel agent approve") {
+		t.Errorf("quarantined with a marker: %s = %+v; want strict mode's needs_local_approval", cmd, resp)
+	}
+	if n := opened.Load(); n != 0 {
+		t.Errorf("quarantined: MySQL opened %d times; want none", n)
+	}
+}
+
+// replicationStarters is every registered command whose handler can run
+// START REPLICA in any form, from Step 1 of N-1: each is refused under a
+// promoting marker (promotingGuarded) or exempt for the reason given.
+var replicationStarters = []string{
+	"mysql.promote",
+	"mysql.repoint",
+	"mysql.setReplicationFilter",
+	"mysql.startReplica",
+	"mysql.startUntil",
+}
+
+// replicationStarterExempt are the starters left out of
+// promotingGuarded, and why.
+var replicationStarterExempt = map[string]string{
+	// The promotion's own retry: it continues (or undoes, after proving
+	// nothing own) the promotion the marker belongs to.
+	"mysql.promote": "the promotion's own continuation",
+	// Refused while the pinned source answers writable; on its own
+	// transaction it only moves the source pin.
+	"mysql.repoint": "refused while the pinned source is writable",
+}
+
+// TestEveryReplicationStarterIsGuardedOrExempt (N-1): the package's
+// source is scanned for the registered commands whose handler reaches a
+// START REPLICA statement (directly or through a function of this
+// package). That set is replicationStarters, and each is guarded under
+// a promoting marker or exempt with a reason: a new command that starts
+// replication fails here until it is classified.
+func TestEveryReplicationStarterIsGuardedOrExempt(t *testing.T) {
+	found := startersInSource(t)
+	want := slices.Clone(replicationStarters)
+	sort.Strings(want)
+	if !slices.Equal(found, want) {
+		t.Errorf("registered commands reaching START REPLICA = %v; want %v (classify the new one)", found, want)
+	}
+	for _, cmd := range found {
+		guarded := mysql.PromotingGuarded(cmd)
+		_, exempt := replicationStarterExempt[cmd]
+		switch {
+		case guarded && exempt:
+			t.Errorf("%s is both guarded and exempt", cmd)
+		case !guarded && !exempt:
+			t.Errorf("%s starts replication but is neither in promotingGuarded nor exempt", cmd)
+		}
+	}
+}
+
+// startersInSource returns, sorted, the commands registered in this
+// package (reg.Register("mysql.x", handler)) whose handler reaches a
+// string literal holding START REPLICA. Functions are matched by name
+// (methods by their own name), which can only add commands.
+func startersInSource(t *testing.T) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type fn struct {
+		starts bool
+		calls  []string
+	}
+	funcs := map[string][]*fn{}
+	scan := func(n ast.Node) *fn {
+		f := &fn{}
+		ast.Inspect(n, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.BasicLit:
+				if n.Kind == token.STRING {
+					if s, err := strconv.Unquote(n.Value); err == nil && strings.Contains(s, "START REPLICA") {
+						f.starts = true
+					}
+				}
+			case *ast.CallExpr:
+				switch c := n.Fun.(type) {
+				case *ast.Ident:
+					f.calls = append(f.calls, c.Name)
+				case *ast.SelectorExpr:
+					f.calls = append(f.calls, c.Sel.Name)
+				}
+			case *ast.Ident:
+				// A function passed as a value (a callback).
+				f.calls = append(f.calls, n.Name)
+			}
+			return true
+		})
+		return f
+	}
+	handlers := map[string]*fn{}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range file.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
+				funcs[fd.Name.Name] = append(funcs[fd.Name.Name], scan(fd.Body))
+			}
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) != 2 {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Register" {
+				return true
+			}
+			lit, ok := call.Args[0].(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			cmd, err := strconv.Unquote(lit.Value)
+			if err != nil || !strings.HasPrefix(cmd, "mysql.") {
+				return true
+			}
+			handlers[cmd] = scan(call.Args[1])
+			return true
+		})
+	}
+	if len(handlers) == 0 {
+		t.Fatal("no registered command found in the package source")
+	}
+	// Breadth-first over the names each function calls or passes on.
+	reaches := func(h *fn) bool {
+		seen := map[string]bool{}
+		queue := []*fn{h}
+		for len(queue) > 0 {
+			f := queue[0]
+			queue = queue[1:]
+			if f.starts {
+				return true
+			}
+			for _, c := range f.calls {
+				if !seen[c] {
+					seen[c] = true
+					queue = append(queue, funcs[c]...)
+				}
+			}
+		}
+		return false
+	}
+	var out []string
+	for cmd, h := range handlers {
+		if reaches(h) {
+			out = append(out, cmd)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TestMarkerHolderFilterStartsNoReplication (N-1): an emergency
+// promote's candidate opened writes and stopped before RESET REPLICA ALL
+// (its channel stays, its promoting marker too); the old master comes
+// back and takes a new transaction. mysql.setReplicationFilter on the
+// candidate is refused (P107): its gtid_executed stays as it was and its
+// receiver does not run, so the old master's write is not applied on
+// top of the candidate's own.
+func TestMarkerHolderFilterStartsNoReplication(t *testing.T) {
+	r := newPromoteRig(t)
+	t.Cleanup(mysql.SetProbeSpacing(50 * time.Millisecond))
+	r.masterDown()
+	stop := crashAt(t, "after-open")
+	if d := r.run(r.params(proto.PromoteEmergency)); d.OK || !strings.Contains(d.Error, "crash at after-open") {
+		t.Fatalf("crashed promote = ok %v, %q", d.OK, d.Error)
+	}
+	stop()
+	if sro, ro := readOnly(t, r.rdb); sro || ro {
+		t.Fatalf("candidate after opening writes: super_read_only=%v read_only=%v", sro, ro)
+	}
+	if n := count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration"); n != 1 {
+		t.Fatalf("%d replication channels on the candidate; want its channel (no RESET REPLICA ALL yet)", n)
+	}
+	m, ok, err := r.d.Pins().ReadPromoting()
+	if err != nil || !ok {
+		t.Fatalf("promoting marker = %v, %v; want one", ok, err)
+	}
+	// The candidate's own write as the new master.
+	execAll(t, r.rdb, "INSERT INTO toko.t VALUES (100)")
+
+	// The old master comes back and takes a write.
+	r.master.Restart(t)
+	execAll(t, r.mdb, "INSERT INTO toko.t VALUES (1)")
+	before := gtidExecuted(t, r.rdb)
+
+	wantRefusalText(t, "setReplicationFilter on the candidate",
+		r.dispatch("mysql.setReplicationFilter", proto.ReplicationFilterParams{Databases: []string{"toko"}}),
+		fmt.Sprintf(p107, r.source, m.At.UTC().Format(time.RFC3339), "mysql.setReplicationFilter"))
+
+	// Long enough for a started receiver to fetch and apply the write.
+	time.Sleep(3 * time.Second)
+	if after := gtidExecuted(t, r.rdb); after != before {
+		t.Errorf("candidate gtid_executed %q -> %q; want unchanged", before, after)
+	}
+	if n := count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_status WHERE SERVICE_STATE <> 'OFF'"); n != 0 {
+		t.Errorf("candidate's receiver is running (%d)", n)
+	}
+	if n := count(t, r.rdb, "SELECT COUNT(*) FROM toko.t WHERE id = 1"); n != 0 {
+		t.Errorf("the old master's write reached the candidate")
 	}
 }
