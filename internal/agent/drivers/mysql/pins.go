@@ -295,6 +295,11 @@ type Pins struct {
 	// restartGranted is set by a mysql.configure that needed a restart and
 	// used up by the mysql.restart it allows on a pinned master.
 	restartGranted bool
+	// usedStuckIDs and usedStuckBefore (zero: none) name the approvals the
+	// drop at start could not remove although they may be used
+	// (rebuild_used.go); no approval they name holds in this process.
+	usedStuckIDs    []string
+	usedStuckBefore time.Time
 }
 
 // fileStamp is what a stat says about a pin file; a change means re-read.

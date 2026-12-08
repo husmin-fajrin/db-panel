@@ -289,6 +289,10 @@ func (p *Pins) CheckRebuildApproval(ctx context.Context, now time.Time) (Rebuild
 	if !ok {
 		return RebuildApproval{}, invalid(InvalidFile, fmt.Errorf("berkas persetujuan tidak bisa dipakai: %v", errors.New("berkas tidak ada")))
 	}
+	// Used before the agent started and not removable then.
+	if p.usedAtStart(a) {
+		return RebuildApproval{}, errUsedAtStart
+	}
 	role := p.Role()
 	host, port, hasSrc := p.Source()
 	source := ""

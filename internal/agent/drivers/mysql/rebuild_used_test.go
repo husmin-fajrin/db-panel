@@ -1,10 +1,14 @@
 package mysql_test
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -171,8 +175,10 @@ func TestUsedMarkWriteFailureRefusesCommand(t *testing.T) {
 			t.Fatalf("%s with an unwritable used mark = %+v, want refused", c.cmd, resp)
 		}
 		want := "perintah " + c.cmd + " ditolak karena persetujuan root tidak bisa dicatat sebagai sudah dipakai"
-		if !strings.Contains(resp.Error.Message, want) {
-			t.Errorf("%s refusal = %q, want it to contain %q", c.cmd, resp.Error.Message, want)
+		tail := ". Perbaiki folder pin agent di server ini (disk atau izin), lalu ulangi dari panel; " +
+			"bila panel menampilkan kode persetujuan, jalankan di server ini perintah approve dengan kode itu."
+		if !strings.Contains(resp.Error.Message, want) || !strings.HasSuffix(resp.Error.Message, tail) {
+			t.Errorf("%s refusal = %q, want it to contain %q and end %q", c.cmd, resp.Error.Message, want, tail)
 		}
 	}
 	select {
@@ -447,5 +453,228 @@ func TestUsedMarkGoesWithClearRebuild(t *testing.T) {
 				fileThere(t, dir, f, "after "+name, false)
 			}
 		})
+	}
+}
+
+// blockRequestRemoval makes ClearRebuild fail at its first step: the
+// request's path is a directory that is not empty. The returned func
+// repairs it.
+func blockRequestRemoval(t *testing.T, dir string) (repair func()) {
+	t.Helper()
+	req := filepath.Join(dir, mysql.RebuildRequestFile)
+	if err := os.RemoveAll(req); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(req, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.RemoveAll(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// chmodFile sets dir/name's mode (0o666 makes it untrusted to read).
+func chmodFile(t *testing.T, dir, name string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(filepath.Join(dir, name), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wantStuckRefused fails unless a protected command, and the approval
+// read, treat the approval on file as not holding: the command is refused
+// with root's approve and a code, the read answers a code and the "file"
+// reason (P201 in the agent's words).
+func wantStuckRefused(t *testing.T, r *pinRig, what string) {
+	t.Helper()
+	wantLocalRefusal(t, what, r.dispatch("mysql.configureReplication", validSource), "sudo dbpanel agent approve")
+	res := decode[proto.RebuildApprovalResult](t, r.dispatch("mysql.rebuildApproval", nil))
+	if res.Approved || res.ApprovalID != "" || res.Code == "" || res.InvalidCode != "file" ||
+		!strings.Contains(res.Invalid, "dianggap sudah dipakai") {
+		t.Errorf("%s: rebuildApproval = %+v, want not approved, a code and reason file", what, res)
+	}
+}
+
+// TestStartUnremovedUsedApprovalRefused (I-1): an agent that starts with
+// a used approval it cannot remove refuses that approval for the rest of
+// the process, although the used mark already holds its id; root's next
+// approval passes.
+func TestStartUnremovedUsedApprovalRefused(t *testing.T) {
+	dir, a := approvedWithRequest(t)
+	if err := mustPins(t, dir).MarkRebuildApprovalUsed(approvalIDOf(a)); err != nil {
+		t.Fatal(err)
+	}
+	repair := blockRequestRemoval(t, dir)
+	r := newPinRig(t, nil, dir)
+	fileThere(t, dir, mysql.RebuildApprovalFile, "after the failed drop", true)
+	if got := usedMark(t, dir); got != approvalIDOf(a) {
+		t.Fatalf("used mark after the failed drop = %q, want %q", got, approvalIDOf(a))
+	}
+	resp := r.dispatch("mysql.configureReplication", validSource)
+	if resp.OK || resp.Error == nil || resp.Error.Message == mysql.ErrNoHost.Error() {
+		t.Fatalf("protected command under the unremoved used approval = %+v, want refused", resp)
+	}
+	// Root repairs the pin folder: the approval still does not hold, and
+	// the refusal names root's approve with a code.
+	repair()
+	wantStuckRefused(t, r, "after the repair")
+	approveRebuild(t, dir, strictSource)
+	b := approvalOn(t, dir)
+	wantPastPins(t, "under root's next approval", r.dispatch("mysql.configureReplication", validSource))
+	if got := usedMark(t, dir); got != approvalIDOf(b) {
+		t.Errorf("used mark = %q, want the next approval's %q", got, approvalIDOf(b))
+	}
+}
+
+// TestStartUnreadableApprovalWithUsedMarkRefused (I-1): an approval that
+// cannot be read at start, beside a used mark, is removed; when it cannot
+// be removed either, the approval the mark names is refused for the rest
+// of the process once it reads again.
+func TestStartUnreadableApprovalWithUsedMarkRefused(t *testing.T) {
+	t.Run("removed", func(t *testing.T) {
+		dir, a := approvedWithRequest(t)
+		if err := mustPins(t, dir).MarkRebuildApprovalUsed(approvalIDOf(a)); err != nil {
+			t.Fatal(err)
+		}
+		chmodFile(t, dir, mysql.RebuildApprovalFile, 0o666)
+		newPinRig(t, nil, dir)
+		for _, name := range []string{mysql.RebuildApprovalFile, mysql.RebuildRequestFile, mysql.RebuildUsedFile} {
+			fileThere(t, dir, name, "after the start", false)
+		}
+	})
+	t.Run("not removed", func(t *testing.T) {
+		dir, a := approvedWithRequest(t)
+		if err := mustPins(t, dir).MarkRebuildApprovalUsed(approvalIDOf(a)); err != nil {
+			t.Fatal(err)
+		}
+		chmodFile(t, dir, mysql.RebuildApprovalFile, 0o666)
+		repair := blockRequestRemoval(t, dir)
+		r := newPinRig(t, nil, dir)
+		chmodFile(t, dir, mysql.RebuildApprovalFile, 0o644)
+		repair()
+		if got := approvalOn(t, dir); approvalIDOf(got) != approvalIDOf(a) || usedMark(t, dir) != approvalIDOf(a) {
+			t.Fatalf("files after the repair: approval %+v, mark %q", got, usedMark(t, dir))
+		}
+		wantStuckRefused(t, r, "the used approval read again")
+	})
+}
+
+// TestStartUnreadableMarkAndApprovalRefused (I-1): when neither the used
+// mark nor the approval can be read at start and nothing can be removed,
+// every approval given before the start is refused for the rest of the
+// process; root's next approval passes.
+func TestStartUnreadableMarkAndApprovalRefused(t *testing.T) {
+	dir, a := approvedWithRequest(t)
+	if err := mustPins(t, dir).MarkRebuildApprovalUsed(approvalIDOf(a)); err != nil {
+		t.Fatal(err)
+	}
+	chmodFile(t, dir, mysql.RebuildUsedFile, 0o666)
+	chmodFile(t, dir, mysql.RebuildApprovalFile, 0o666)
+	repair := blockRequestRemoval(t, dir)
+	r := newPinRig(t, nil, dir)
+	chmodFile(t, dir, mysql.RebuildUsedFile, 0o644)
+	chmodFile(t, dir, mysql.RebuildApprovalFile, 0o644)
+	repair()
+	wantStuckRefused(t, r, "the approval read again")
+	approveRebuild(t, dir, strictSource)
+	wantPastPins(t, "under root's next approval", r.dispatch("mysql.configureReplication", validSource))
+}
+
+// TestStartUnreadableMarkClearsApproval (M-3): a used mark that cannot be
+// read at start removes the approval, its request and the mark.
+func TestStartUnreadableMarkClearsApproval(t *testing.T) {
+	dir, a := approvedWithRequest(t)
+	if err := mustPins(t, dir).MarkRebuildApprovalUsed("10.0.0.9:3306|" + a.Approved.UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	chmodFile(t, dir, mysql.RebuildUsedFile, 0o666)
+	newPinRig(t, nil, dir)
+	for _, name := range []string{mysql.RebuildApprovalFile, mysql.RebuildRequestFile, mysql.RebuildUsedFile} {
+		fileThere(t, dir, name, "after the start", false)
+	}
+}
+
+// TestUsedMarkReplacesUntrustedMark (M-3): a mark that cannot be trusted
+// (writable by others) is written anew, also when it holds the same id.
+func TestUsedMarkReplacesUntrustedMark(t *testing.T) {
+	for name, old := range map[string]string{"other id": "lain", "same id": "10.0.0.1:3306|x"} {
+		t.Run(name, func(t *testing.T) {
+			dir := pinDir(t, "quarantined", strictSource)
+			path := filepath.Join(dir, mysql.RebuildUsedFile)
+			if err := os.WriteFile(path, []byte(old+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			chmodFile(t, dir, mysql.RebuildUsedFile, 0o666)
+			if _, _, err := mustPins(t, dir).ReadRebuildApprovalUsed(); err == nil {
+				t.Fatal("untrusted mark read without an error")
+			}
+			if err := mustPins(t, dir).MarkRebuildApprovalUsed("10.0.0.1:3306|x"); err != nil {
+				t.Fatal(err)
+			}
+			if got := usedMark(t, dir); got != "10.0.0.1:3306|x" {
+				t.Errorf("mark = %q, want the new id", got)
+			}
+		})
+	}
+}
+
+// TestEndApprovalBadParams (M-3): params of mysql.endRebuildApproval that
+// do not parse are bad_params, and nothing is removed.
+func TestEndApprovalBadParams(t *testing.T) {
+	dir, _ := approvedWithRequest(t)
+	r := newPinRig(t, nil, dir)
+	for _, params := range []any{[]int{}, map[string]any{"approval_id": 5}, "x"} {
+		resp := r.dispatch("mysql.endRebuildApproval", params)
+		if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams {
+			t.Errorf("end with %v = %+v, want bad_params", params, resp)
+		}
+		fileThere(t, dir, mysql.RebuildApprovalFile, "after a refused end", true)
+		fileThere(t, dir, mysql.RebuildRequestFile, "after a refused end", true)
+	}
+}
+
+// TestUsedMarkNotOverwrittenByStalledCommand (M-1): a command that read
+// approval A and stalled in the source's lookup, while A was replaced by
+// B and B was used, is refused when it resumes; the mark keeps B's id.
+func TestUsedMarkNotOverwrittenByStalledCommand(t *testing.T) {
+	const source = "db-b:3306"
+	var calls atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(mysql.SetResolver(func(context.Context, string) ([]net.IP, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		return []net.IP{net.ParseIP("10.0.0.5")}, nil
+	}, nil))
+	dir := pinDir(t, "quarantined", source)
+	r := newPinRig(t, nil, dir)
+	if err := mustPins(t, dir).WriteRebuildApproval(mysql.NewRebuildApproval(source, "10.0.0.5", time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	first := make(chan proto.Response, 1)
+	go func() {
+		first <- r.reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.startReplica", Params: json.RawMessage("null")})
+	}()
+	<-entered
+	// A ends and root approves B; a command passes under B.
+	b := mysql.NewRebuildApproval(source, "10.0.0.5", time.Now().Add(time.Second))
+	if err := mustPins(t, dir).WriteRebuildApproval(b); err != nil {
+		t.Fatal(err)
+	}
+	wantPastPins(t, "under B", r.dispatch("mysql.startReplica", nil))
+	if got := usedMark(t, dir); got != approvalIDOf(b) {
+		t.Fatalf("mark under B = %q, want %q", got, approvalIDOf(b))
+	}
+	close(release)
+	resp := <-first
+	if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, "berubah atau berakhir selagi perintah itu diperiksa") {
+		t.Errorf("stalled command under A = %+v, want refused", resp)
+	}
+	if got := usedMark(t, dir); got != approvalIDOf(b) {
+		t.Errorf("mark after the stalled command = %q, want B's %q", got, approvalIDOf(b))
 	}
 }
