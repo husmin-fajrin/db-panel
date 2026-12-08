@@ -1482,9 +1482,2141 @@ ditulis sesudah restart (aturan Task 22, T19 M1 dan M2).
 
 ## Task dari rancangan tambahan
 
-Task D1 dan seterusnya disisipkan di sini dari
-`docs/superpowers/specs/2026-12-06-rencana-5b-3b-tambahan-rancangan-design.md`
-sesudah rancangan itu disetujui pemilik.
+Sumber: `docs/superpowers/specs/2026-12-06-rencana-5b-3b-tambahan-rancangan-design.md`
+revisi 7, disetujui pemilik untuk dibangun ("Setuju A, A, A, A, kerjakan"):
+butir 3 bentuk kecil; promote darurat ke replika yang ditahan hanya bila tidak
+ada replika lain yang terdaftar; tombol "Teruskan promote" dibangun; butir 6
+bentuk kecil, sisanya di rencana berikutnya. Ditambah, menurut ruling R113,
+temuan Kritis dan Penting dari dua laporan periksa ulang gelombang perbaikan
+(sisi agent dan sisi panel).
+
+Bagian ini sudah dikoreksi menurut satu pemeriksaan rencana: ruling R114
+(tujuh bacaan hati-hati dikukuhkan) dan R115 (temuan B1 sampai B3, F1 sampai
+F5 dan delapan catatannya).
+
+Bagian ini ditulis terhadap kode di `b4b2fe2` (gelombang perbaikan sudah
+mendarat; teks P103 sampai P122 terpakai). Nomor baris di bawah adalah nomor
+baris di commit itu; tiap task memeriksa lagi letaknya di langkah "Periksa
+dulu" atau "Timbang dulu".
+
+### Urutan
+
+Dua jalur dibangun berdampingan, **agent** dan **panel**; di dalam satu jalur
+task dibangun berurutan menurut tabel di bawah, dan sebuah task baru dimulai
+sesudah setiap task yang disebutnya di "Consumes" masuk.
+
+D0a-1, D0a-2 (agent) dan D0b (panel) lebih dulu: ketiganya tidak bergantung
+pada rancangan. Lalu D1 dan D2 (butir 6), D3 sampai D6 (butir 2), D7 sampai
+D9 (butir 1), D10 sampai D12 (butir 5), D13a sampai D17 (butir 3), D18 dan
+D19 (butir 4), D20 (README, terakhir). Urutan butir 6, 2, 1, 5, 3, 4 **tidak
+ditukar**: butir 5 memakai catatan tahan butir 2 (D3) dan tanda butir 1 (D7,
+D8); "Batalkan promote" butir 3 (D17) memakai perintah tahan butir 5 (D10).
+Di dalam butir 3, tanda "terbuka" (D13a) mendahului field `mysql.status`
+(D14), dan field itu mendahului task panel yang membacanya (D15, D16b, D17);
+D16a murni (tanpa panggilan agent) dan mendahului D16b. **Tidak ada yang
+digabung ke cabang utama sebelum D0a-1, D0a-2, D0b dan D13a sampai D17
+selesai** (R113: tidak ada Kritis yang diketahui terbuka).
+
+N-3 dibangun di D0a-1 (penghapusan catatan dicabut, teks sementara P178);
+D13b mengganti teksnya dengan P158 karena rancangan butir 3 menulis ulang
+seluruh cabang itu. Sesudah D0a-1 dan D0b **dua-duanya** masuk, e2e panel
+dijalankan sekali (langkah terakhir kedua task itu): dengan D0a-1 saja,
+"Lepas database" tanpa hapus data gagal di langkah filternya dengan P107.
+
+| Task | Butir | Jalur | Ukuran | Isi |
+|---|---|---|---|---|
+| D0a-1 | periksa ulang | agent | kecil | N-1 (`mysql.setReplicationFilter` di himpunan catatan promote); N-3 (catatan kedaluwarsa tidak dihapus; P178) |
+| D0a-2 | periksa ulang | agent | sedang | N-2 dan N-6 (kunci promote kandidat dan perubahan peran; `unlock-master` pada server bukan master; P174 sampai P177) |
+| D0b | periksa ulang | panel | sedang | N-1 ("Lepas database" tanpa hapus data); P4 (`master_locked` selagi promote berjalan; P179); P61 (P180); N2 |
+| D1 | 6 | agent | sedang | U19 (a), (b); `basedir`; penilaian `<basedir>/my.cnf` (P170) |
+| D2 | 6 | agent | sedang | U19 (d); alasan sesudah start yang melewati kunci (P169); README, spek |
+| D3 | 2 | agent | sedang | U5 dan keadaan sesudah mysqld menyala sendiri; catatan tahan: ditulis, dihapus, dilaporkan; `mysql.releaseRole` ditolak selama catatan promote ada |
+| D4 | 2 | agent | sedang | U11; penolakan selama ditahan (P187), penjaga, bukti dan lepas; P183 |
+| D5 | 2 | panel | sedang | status "Ditahan", kalimat jalan keluar, Start replika dengan akun |
+| D6 | 2 | panel | sedang | U14; pelonggaran promote darurat (P163, P168) |
+| D7 | 1 | agent | sedang | U1 sampai U4; tanda di kandidat (P130, P131) |
+| D8 | 1 | agent | sedang | tanda di master: penjaga dan `mysql.unlockPromote` (P132) |
+| D9 | 1 | panel | kecil | ekor P133 |
+| D10 | 5 | agent | sedang | perintah tahan; set GTID di `mysql.unlockPromote` (P153, P154) |
+| D11 | 5 | panel | besar | U9; kotak keputusan; "Buka master" |
+| D12 | 5 | keduanya (panel; satu test ukur mysqld di paket agent, U10 (b)) | sedang | U10; "Teruskan promote" pada promote tidak terkirim; P172 |
+| D13a | 3 | agent | sedang | tanda "terbuka", `resumeProof`, `checkResume` pada catatan yang membuktikan; P107 → P182, P108 → P184 (N-4) |
+| D13b | 3 | agent | sedang | U13; ekstraksi pemeriksaan darurat; aturan 1a; P158 (menggantikan P178) |
+| D14 | 3 | agent | kecil | U16; tiga field `mysql.status` |
+| D15 | 3 | panel | sedang | U12; titik tak kembali dari hasil; bukti "dibuka sesudah dikirim"; P186 (T13 yang benar) |
+| D16a | 3 | panel | kecil | `decideSent`: tabel Perilaku 4 sebagai fungsi murni; syarat "Batalkan promote" |
+| D16b | 3 | panel | besar | kotak, halaman, "Teruskan promote", P159; pemberitahuan P181 |
+| D17 | 3 | keduanya (panel; satu test ukur pin di paket agent) | besar | U15; "Batalkan promote"; "Kunci kembali" (P167); P110 → P173, P111 → P185; ujung ke ujung sambungan |
+| D18 | 4 | agent | sedang | U7; tanda "dipakai"; permintaan akhiri bernama |
+| D19 | 4 | panel | sedang | utang "akhiri persetujuan" (P147, P164) |
+| D20 | semua | keduanya (dokumen) | sedang | README dan Panduan untuk teks gelombang perbaikan dan task D; daftar teks pemilik |
+
+### Penomoran teks
+
+Id teks rancangan berawalan D dan bertabrakan dengan nama task ini; id P di
+kode dan rencana sampai P122 (P123 sampai P125 dicadangkan gelombang
+perbaikan). Semua id rancangan dinomori ulang dari P130; huruf akhiran
+dipertahankan (D5a → P134a, D14t → P143t). Tiap task menyebut kedua id.
+
+| Lama | Baru | Lama | Baru | Lama | Baru | Lama | Baru |
+|---|---|---|---|---|---|---|---|
+| D1 | P130 | D11 | P140 | D28 (a, b) | P149 | D38 | P159 |
+| D2 | P131 | D12 | P141 | D29 | P150 | D39 | P160 |
+| D3 | P132 | D13 | P142 | D30 | P151 | D40 | P161 |
+| D4 | P133 | D14 (a–e, k, m, p, q, t, u, v, w) | P143 | D31 | P152 | D41 | P162 |
+| D5 (a, b, c, k) | P134 | D15 | P144 | D32 | P153 | D42 | P163 |
+| D6 | P135 | D16 | P145 | D33 | P154 | D43 | P164 |
+| D7 | P136 | D17 | P146 | D34 | P155 | D44 | P165 |
+| D8 | P137 | D25 | P147 | D35 | P156 | D45 | P166 |
+| D9 | P138 | D26 | P148 | D36 | P157 | D46 | P167 |
+| D10 | P139 | | | D37 | P158 | D47 | P168 |
+| | | | | D52 | P169 | D53 | P170 |
+
+Bukan dari rancangan (P171 sampai P187): P171 (R114 butir 2), P172 (R114
+butir 3), P173 (P110 ditulis ulang), P174 sampai P176 (`unlock-master` pada
+server bukan master), P177 (P106 ditulis ulang), P178 (teks sementara catatan
+kedaluwarsa), P179 (`master_locked` selagi promote berjalan), P180 (P61
+ditulis ulang), P181 (pemberitahuan sebelum "Ulangi"; R114 butir 6), P182 dan
+P183 (P107 ditulis ulang, tanpa dan dengan catatan tahan), P184 (P108 ditulis
+ulang), P185 (P111 ditulis ulang), P186 (pengganti T13/T13b bila kandidat
+sudah disentuh promote; dua bentuk), P187 (penolakan perintah lain pada
+server yang ditahan; R115/F1). Dihapus: P105.
+
+### Bacaan yang dikukuhkan (R114), koreksi pemeriksaan rencana (R115), dan yang masih terbuka
+
+Tujuh bacaan hati-hati draf ini dikukuhkan pengendali (R114); task ditulis
+menurutnya dan menyebutnya "R114 butir N".
+
+1. **Catatan promote agent (R111) melawan jalan keluar server yang ditahan.**
+   (a) **Start replika** pada server yang ditahan lolos ke bukti-dan-lepas di
+   depan penolakan catatan promote, **hanya** untuk `mysql.startReplica` yang
+   membawa akun master (D4). (b) Catatan tahan **tidak** melonggarkan
+   penolakan pemuatan: tulisan kandidat yang ditahan hanya dibuang lewat root
+   di server itu (`set-role quarantined`, lalu **Resync ulang** dari panel
+   dengan `approve`). *Harganya untuk operator:* sesudah "Batalkan promote",
+   atau promote batal yang menahan kandidat, membuang tulisan kandidat butuh
+   root di server itu, dan operator mengetahuinya dari jawaban tombol (P183).
+2. **Bukti butir 2 pada set GTID yang tidak berkata apa-apa:** ditolak, server
+   tetap ditahan, P171 (D4).
+3. **T13b sesudah "Teruskan promote" butir 5 ditolak:** di keadaan kotak
+   jawabannya P172 (D12); P172 menang atas P186 selama keadaan kotak berlaku
+   (R115/F2, D15).
+4. **"Teruskan promote" butir 5 dan jalur "master sesungguhnya":** panel
+   mengirim hanya bila, dalam permintaan yang sama, master terbaca langsung
+   berpin master, kedua bendera ON, catatan kunci pekerjaan ini berdiri dan
+   tidak ada promosi yang lebih baru (D12). Penjagaan panel, bukan agent.
+5. **Sel tanpa "Batalkan promote":** dibangun seperti rancangan, dengan
+   pemberitahuan P181 (D16a, D16b); lihat "Pertanyaan untuk pemilik" di bawah.
+   Pengecualian `refuseCandidateLoad` untuk promote yang **digantikan** dan
+   kandidatnya terbaca berpin karantina: dikukuhkan (D17).
+6. **Sebelum "Ulangi" menuntaskan promote darurat di samping master lama yang
+   hidup lagi dan bisa ditulis:** pemberitahuan P181, bukan pertanyaan (D16b).
+7. **N-2:** perubahan peran tidak menghapus kunci promote kandidat;
+   penghapusan di `requarantine` dicabut; `unlock-master` pada server bukan
+   master bertanya (P174) lalu hanya menghapus berkas kunci (D0a-2).
+
+Koreksi dari pemeriksaan rencana (R115), dengan harganya untuk operator:
+
+- **B1:** `mysql.releaseRole` tidak menghapus catatan apa pun dan **ditolak**
+  selama catatan promote ada di berkas (D3). *Harganya:* **Lepas replika**
+  pada server pemegang catatan promote ditolak agent sampai catatan itu
+  berakhir (Start replika berbukti, promote tuntas, bangun ulang di bawah
+  persetujuan root, atau `set-role master` root).
+- **B2:** `set-role` menghapus kedua catatan hanya bila peran barunya master;
+  karantina dan unassigned membiarkannya; `settleRebuilt` menghapusnya (D3).
+  Server karantina tidak terkena penolakan catatan tahan (D4). *Harganya:*
+  root yang mengkarantina kandidat lalu membatalkannya dengan `set-role
+  replica` mendapat server yang ditahan lagi, bukan replika biasa.
+- **B3:** replika berpin replika yang memegang catatan promote, kedua
+  benderanya ON, tanpa permintaan promote, **ditahan apa pun keadaan
+  replikasinya** (D3). *Harganya:* replikasi server itu dihentikan agent dan
+  baru berjalan lagi sesudah **Start replika** berbukti di halaman replikanya;
+  selama itu ia tertinggal dari master dan peringatan "replika berhenti"
+  terbuka.
+
+**Pertanyaan baru untuk pengendali:**
+
+- **A. Aturan B3 ditulis untuk tiap putaran penjaga, tidak hanya saat agent
+  menyala** (D3 aturan 4): lebih ketat daripada kata R115 ("at agent
+  start"). *Sebabnya:* sesudah B2, server yang kembali berpin replika lewat
+  `set-role replica` (petunjuk batal P57), atau yang terkunci lagi lewat
+  jalan selain `mysql.setReadOnly`, memegang catatan promote tanpa catatan
+  tahan sampai agent dinyalakan ulang; P182 dan P186 di sana menunjuk ke
+  halaman replika yang barisnya replika biasa. Dengan aturan per putaran
+  setiap teks itu benar paling lambat satu putaran penjaga kemudian. *Bila
+  pengendali memilih "saat menyala saja":* satu syarat di D3 aturan 4
+  dicabut, dan P182 serta P186 perlu bentuk kedua untuk "catatan promote,
+  terkunci, tidak ditahan".
+- **B. `mysql.releaseRole` pada server yang ditahan tanpa catatan promote**
+  ditulis menurut kata R115: berjalan seperti hari ini dan **tidak**
+  menghapus catatan tahan (rancangan butir 2 Perilaku 1 menghapusnya). D4
+  Step 2 (e) menelusuri **Buat replika** ke server unassigned yang masih
+  membawa catatan tahan, dengan aturan berhenti. *Pilihan lain:* di sana
+  (tanpa catatan promote) pelepasan peran menghapus catatan tahan, seperti
+  rancangan.
+- **C. Teks pemilik yang berubah atau baru oleh koreksi ini:** P187 (baru,
+  F1); P186 (kata "Master yang terdaftar", kepala yang tidak lagi berkata
+  "promote ini sudah menyentuhnya", dan bentuk kedua untuk pin karantina);
+  P182 (anak kalimat "bila pekerjaan itu sudah berakhir atau digantikan");
+  P185 (kalimat `set-source`).
+
+**Pertanyaan untuk pemilik (R114 butir 5):** di sel "promote darurat biasa,
+pembukaan terbukti, master lama hidup lagi dan bisa ditulis" panel hanya
+menawarkan menuntaskan (dengan P181). Jalan kembali ke master lama lewat root
+di kandidat **ada, bekerja dan diuji** (`set-role quarantined` di kandidat,
+"Ulangi" → P186, **Resync ulang** dengan `approve`;
+`TestE2ERootQuarantinesOpenedCandidate`), tetapi tidak disebut teks mana pun,
+P182 memperingatkan terhadapnya, dan ia tidak dijaga terhadap "master lama
+ternyata tidak melayani". Pilihannya **menyebutnya atau tidak**, bukan
+membangunnya atau tidak:
+
+- *Tetap seperti rancangan, dengan P181* (yang ditulis; berlaku selama pemilik
+  belum menjawab).
+- *Tambah kotak:* kotak P143 juga untuk promote darurat tanpa bukti di baris
+  "master lama bisa ditulis"; "Batalkan promote" lalu jalan (b) yang sama
+  dengan promote terencana. Perubahannya satu syarat di `decideSent`
+  (konstanta `plainEmergencyAsks` di D16a). *Harganya:* di keadaan itu
+  "Ulangi" berhenti dan bertanya dengan kata sandi, dan sampai operator
+  memilih kedua server tetap bisa ditulis; rancangan sengaja tidak memilih
+  itu (master lama yang hidup lagi sesudah promote darurat "justru harus
+  segera dikarantina").
+
+### Butir yang dikirim tinjauan "ke rancangan tambahan"
+
+- **Keadaan sisa Task 23, R1, R1', R2, R3** (promote yang kandidatnya hilang
+  selamanya): **baru, tidak dicakup.** Butir 3 bentuk kecil hanya menangani
+  kandidat yang kembali. Membuka master lama di sana ditunda rancangan
+  ("Batalkan promote yang juga membuka master lama"; T14t dan lima langkah
+  README tetap); menutup baris promosi "selesai sebagian" yang tertinggal,
+  dan **Lepas replika** kandidat yang memutus jalan itu (R1), tidak ada di
+  rancangan. Ke pemilik.
+- **Master lama yatim sesudah promosi kedua (R101):** baru, tidak dicakup
+  (sudah di "Dibawa ke pemilik" rencana).
+- **Pembukaan "master sesungguhnya" (R102):** sebagian dicakup. D7 memberi
+  `openOwnWrites` pembacaan ulang master lama dengan urutan tanda, jadi
+  papasan dengan penjaga yang sedang membuka tertutup. Membedakan kunci
+  `lock-master` atau karantina untuk server lain dari kunci promote ini:
+  **baru, tidak dicakup**; lihat R114 butir 4.
+- **Pernyataan kunci pertama tanpa jawaban yang baru diterapkan MySQL
+  sesudah pembatalan otomatis (ukuran):** baru, tidak dicakup. U4 hanya
+  mengukur pernyataan pembuka di kandidat. Rig yang sama dibangun di D7;
+  bila pengendali menghendaki, ukuran ini bisa ditambahkan ke D8 sebagai
+  langkah ukur saja.
+- **Replika dalam daftar tanpa uuid master dibaca "bukan penerus":** baru,
+  tidak dicakup. D8 tidak mengubah `listedVerdict`.
+- **Apakah panel menolak replikasi dengan `gtid_mode` OFF:** baru, tidak
+  dicakup sebagai pemeriksaan panel. Akibatnya untuk bukti butir 2 ditutup
+  tertutup di D4 (R114 butir 2).
+- **Agent "perlu dimutakhirkan" sebagai kandidat promote terkirim:**
+  dicakup D16a, D16b dan D17 (rancangan butir 3, Perilaku 10: dihitung "terbukti",
+  ekor P159 "perbarui agent", P143v). D16b memeriksa dulu apakah keadaan itu
+  tercapai dan mengujinya.
+- **Master lama dikarantina yang masih membawa berkas kunci `lock-master`:**
+  baru, tidak dicakup sebagai keadaan. P143e (D14e) **mengantar ke sana**
+  (`lock-master` di master lama, lalu "Ulangi"), jadi D13b mengukurnya di
+  U13 (h): bila tidak ada jalan yang menghapus berkas itu atau berkas itu
+  mengganggu bangun ulang server tersebut, kalimat P143e sesudah titik dua
+  dibuang (aturan berhenti rancangan sendiri) dan keadaannya dilaporkan
+  untuk pemilik.
+
+- **Dari dua laporan periksa ulang, di luar lingkup mereka dan tidak ada di
+  rancangan: baru, tidak dicakup.** (i) `mysql.dropUser` pada replika
+  menerima akun apa pun: panel yang dibobol bisa menghapus akun aplikasi
+  kandidat yang sedang melayani tulisan. (ii) `mysql.repoint` bisa memindah
+  pin sumber pemegang catatan promote selagi master lamanya mati; "Ulangi"
+  promote lalu menyebut sumber yang tidak lagi cocok dengan pin. (iii)
+  Promote "selesai sebagian" yang kandidatnya dihapus dan dipasangkan lagi
+  dengan id baru: promosinya tidak pernah digantikan, "Ulangi"-nya memanggil
+  server yang sudah dihapus, dan setiap promote berikutnya di topologi itu
+  ditolak "promote sebelumnya belum tuntas" (keluarga yang sama dengan R1).
+  (iv) Pekerjaan lama yang titik tak kembalinya dicatat dari pembacaan
+  bendera sebelum D15 tidak bisa dibedakan dari yang dicatat dari hasil;
+  D15 melaporkan jalur yang bergantung padanya, tanpa migrasi. Ke pemilik.
+- **Pekerjaan pengetatan TLS dan Start replika pada kandidat promote
+  terkirim** (`mysql.configureReplication`, `mysql.startReplica`): tidak
+  ditolak panel, ditolak agent; dicakup sebagai teks (P182 kini benar di
+  sana).
+
+### Fakta rancangan yang sudah berubah di kode
+
+- **U5 sudah berubah separuh:** **Start replika** pada kandidat yang ditahan
+  dan memegang catatan promote kini ditolak agent (P107), tidak lagi
+  menjalankan replikasi. Yang masih seperti Fakta butir 2: penahanan tanpa
+  catatan promote (replikasi sudah berhenti saat promote mulai, percobaan
+  ini tidak menulis catatan) dan replikasi yang jalan sendiri sesudah mysqld
+  restart. D3 mengukur keduanya.
+- `settleRebuilt` (`A/pins.go:817`) kini menghapus catatan promote;
+  `Pins.SetRole` ke replika atau karantina dan `PromoteToMaster` menghapus
+  kunci promote kandidat (`ClearCandidateLock`; D0a-2 mencabut penghapusan di
+  `SetRole` dan `requarantine`); pemuatan ke kandidat promote
+  terkirim yang belum tuntas ditolak panel (`refuseCandidateLoad`,
+  `P/promote_candidate.go:65`, P110, P111); T15b, T12c dan teks halaman
+  master punya varian "terkirim" dan "digantikan" (P112 sampai P118); P45
+  kini P120.
+- Penahanan di `ownWritesHeld` (`A/promote.go:703-747`) kini punya **empat**
+  sebab, bukan satu: master lama terbaca dan server ini memuat transaksi
+  sendiri; perbandingan gagal (P99); set sendiri tidak terbaca (P54); master
+  lama tidak terbaca dengan uuid sendiri di `gtid_executed` (`textOldUnread`).
+  Catatan tahan ditulis untuk keempatnya; hanya penutup `textOldUnread` yang
+  diganti P139.
+- `maxUnlockRefusal` sudah 1200 byte (`P/promote_unlock.go:147`): kalimat
+  terakhir butir 5, Perilaku 4, sudah terpenuhi.
+- Butir 4, Perilaku 2 sudah dibangun Task 24 (`endApprovalIfSame(cmd, id)`,
+  `A/snapshot.go:261`; `approvalID`, `idOfApproval`, `:233-250`). D18 dan
+  D19 membangun Perilaku 1, 3, 4, 5 saja.
+- T17 kini berbunyi P98 (`textUnlockFailed`); verdict `sentHalfLocked`
+  dengan P45 sudah ada (Task 25b).
+- Penjaga melewatkan putarannya selagi sebuah perintah memegang `promoteMu`
+  (`A/promote_lock.go:813`); `mysql.promote` tetap tidak memegangnya. Pembacaan
+  ulang berkas kunci dan penguncian penjaga kini di bawah flock berkas kunci
+  (`ensureLocked`, `:899`; `removeLockFile`).
+- `mysql.releaseRole` hari ini tidak ada di `promotingGuarded`
+  (`A/promoting_guard.go:22-30`), dan `Pins.Release` (`A/pins.go:704-719`)
+  tidak menyentuh catatan promote. Rancangan butir 2, Perilaku 1 ("pelepasan
+  peran" menghapus kedua catatan) ditulis sebelum catatan promote menjadi
+  penjaga (R111): D3 tidak membangunnya; `mysql.releaseRole` **ditolak**
+  selama catatan promote ada (R115/B1).
+- `Pins.SetRole` hari ini tidak menghapus catatan promote; yang menghapusnya
+  `settleRebuilt` (`A/pins.go:831`), `finishPromote` (`A/promote.go:1082`),
+  `restoreAs` (`:637`) dan cabang kedaluwarsa `checkResume` (`:553`, dicabut
+  D0a-1). Rancangan menghapus kedua catatan pada setiap perubahan peran dari
+  replika: D3 menghapusnya **hanya** bila peran barunya master (R115/B2).
+- Rancangan menulis catatan tahan saat agent menyala hanya bila replikasi
+  berhenti. Tidak ada di repositori yang memasang `skip_replica_start`, jadi
+  sesudah mysqld menyala sendiri kanal berjalan atau `Connecting`: D3 menulis
+  catatan itu apa pun keadaan replikasinya (R115/B3) dan mengukur keadaan itu
+  lebih dulu.
+- Pertanyaan `set-role quarantined` pada server berpin replika adalah P57
+  (`setRoleReplicaToQuarantined`, `internal/agent/cli.go:367-372`), dengan
+  petunjuk batal `set-role replica`; C2 ("Jalankan hanya di master lama …",
+  batal `set-role master` lalu `unlock-master`) tinggal untuk master dan
+  unassigned.
+
+### Berlaku untuk semua task D
+
+Global Constraints rencana berlaku (Go 1.26, `CGO_ENABLED=0`, tanpa
+dependensi baru; field protokol baru opsional dengan `omitempty`;
+`proto.HealthSnapshot` tetap bisa dibandingkan dengan `==`; teks agent
+dibatasi lewat `agentText`/`agentErrText` di panel). Tambahan:
+
+- `A/` = `internal/agent/drivers/mysql/`, `P/` =
+  `internal/panel/orchestrator/`.
+- Test yang menjalankan mysqld memakai `testmysql.Start`, dijalankan dengan
+  pola `-run`, satu proses pada satu waktu, masing-masing di bawah 9 menit;
+  jangan pernah `pkill mysqld`.
+- **Aturan berhenti umum:** ukuran yang bertentangan dengan rancangan →
+  berhenti, tidak ada kode produk, laporkan ke pengendali dengan keluaran
+  ukurnya.
+- **Gelombang perbaikan** sudah ada di kode. Tiap ketergantungan padanya
+  ditulis di "Periksa dulu": apa yang dicari di kode dan apa yang dilakukan
+  bila bentuknya lain. Periksa ulang gelombang itu masih bisa mengubahnya.
+- Teks operator disalin persis dari task; satu konstanta per id, dengan id
+  di komentarnya (`// P136 (design D7)`).
+- Yang ada di "Ditunda ke rencana berikutnya" rancangan tidak dibangun.
+
+#### Sambungan butir 3: satu cerita untuk "kandidat sudah terbuka, promote belum tuntas, master lama kembali"
+
+Untuk pelaksana D3, D4, D13a, D13b, D15, D16a, D16b dan D17. Ruling R113
+menaruh sambungan ini (S-1 di kedua laporan periksa ulang, N-4, jalan (a) dan
+(b)) di task butir 3; R114 dan R115 mengukuhkan bentuknya. Sesudah D17
+ceritanya, di kedua sisi:
+
+**(a) Menuntaskan di kandidat.**
+- Yang ditekan: "Ulangi dari tahap ini" di pekerjaan promote itu; bila panel
+  lalu menampilkan kotak (tabel Perilaku 4), "Teruskan promote" berkata sandi
+  dengan satu centang.
+- Yang ditampilkan panel **sebelum** itu tentang master lama yang hidup lagi:
+  di sel berkotak, judul kotak, kalimat bukti dan dialog P145. Di sel tanpa
+  kotak dengan master lama terbaca bisa ditulis (promote darurat biasa):
+  pemberitahuan **P181** di halaman pekerjaan (bukan pertanyaan).
+- Yang menghentikan master kedua: agent kandidat (catatan bertanda "terbuka",
+  atau aturan 1a dengan urutan tanda butir 1; pembukaan tidak terbukti di
+  samping master lama yang bisa ditulis → ditolak P158, kotak P143t tanpa
+  "Teruskan promote"); lalu langkah karantina master lama. Karantina ditolak
+  agent master lama → pekerjaan "selesai sebagian" dengan baris log yang ada
+  (`Karantina master lama gagal … Dikirim lagi saat agent tersambung ulang,
+  atau tekan Ulangi`, `P/promote.go:813-817`), kedua server bisa ditulis
+  sampai karantina itu berhasil; P181 dan dialog P145 mengatakannya lebih
+  dulu.
+
+**(b) Tetap di master lama dan membuang tulisan kandidat dengan sengaja.**
+- *Mengakhiri promote di panel:* "Batalkan promote" (D17; operator, kata
+  sandi, diaudit; hanya di kotak P143 dan P143t, hanya selagi master lama
+  terbaca bisa ditulis dan agent-nya melaporkan tidak ada kunci promote).
+  Kandidat dikunci dan ditahan (perintah tahan D10); pekerjaan dan promosinya
+  digagalkan dan dicatat "tidak terkirim", jadi promote berikutnya tidak
+  ditolak selamanya dan `refuseCandidateLoad` berhenti menahan sendiri.
+- *Membuang tulisannya* (R114 butir 1 (b)): **root, di server kandidat itu**:
+  `sudo dbpanel agent set-role quarantined`, lalu **Resync ulang** dari
+  panel, disetujui root di server itu dengan `sudo dbpanel agent approve
+  <kode>` yang ditampilkan panel. Pertanyaan yang dilihat root di kandidat
+  adalah **P57** (replika ke karantina), bukan C2; petunjuk batalnya
+  `set-role replica`. `set-role quarantined` **tidak** menghapus catatan
+  promote maupun catatan tahan (R115/B2): server karantina dikecualikan dari
+  penolakan catatan promote dan dari penolakan catatan tahan, mode ketat
+  menuntut persetujuan root untuk tiap perintah pemuatan, dan `settleRebuilt`
+  yang menghapus catatan promote, catatan tahan dan kunci promote lama. Root
+  yang membatalkan dengan `set-role replica` mendapat server yang sama
+  seperti sebelumnya: kedua catatan masih ada, ditahan, pemuatan dijawab
+  P183 lagi. Tidak ada jalan lain yang lolos: panel menolak pemuatan selama
+  promote itu terkirim dan belum berakhir (P173), termasuk "Lepas database"
+  tanpa hapus data (D0b); agent menolak `mysql.setReplicationFilter` (D0a-1)
+  dan `mysql.releaseRole` (D3) selama catatan promote ada.
+- *Catatan promote tanpa catatan tahan tidak bertahan pada server yang
+  terkunci* (R115/B3): replika berpin replika dengan catatan promote
+  terbaca, kedua bendera ON dan tanpa permintaan promote ditahan agent saat
+  menyala dan di tiap putaran penjaga, **apa pun keadaan replikasinya**; di
+  putaran itu juga replikasinya dihentikan. Barisnya di panel "Ditahan
+  sesudah promote batal" (D5); **Start replika** berbukti melepas server yang
+  tidak memuat apa pun di luar masternya (kedua catatan dihapus); selain itu
+  P136 → **Resync ulang** → P183 → root.
+- *Tidak ada teks yang berkata "tidak ada yang berubah" padahal ada:* jawaban
+  "sudah berakhir" (`failSentOver`) memakai **P186**, bukan T13/T13b, bila
+  agent kandidat melaporkan catatan promote, penahanan, atau pin karantina
+  (D15); selama keadaan kotak promote tidak terkirim berlaku, P172 (D12).
+- *Sesudah host kandidat reboot* (yang diukur D3 Step 1): kandidat yang
+  terbaca **bisa ditulis** mengikuti tabel Perilaku 4 ("Ulangi", kotak);
+  kandidat yang terbaca **kedua bendera ON** dan memegang catatan promote
+  ditahan dalam satu putaran penjaga, "Ulangi" menjawab P186 dan
+  menggagalkan pekerjaan itu, barisnya "Ditahan", dan pemuatan dijawab P183.
+  Tulisan yang sempat diterima kandidat itu tetap di server itu: **Start
+  replika** tidak melepasnya (P136; P137 selagi master tidak terbaca), dan
+  jalan yang tinggal adalah promote darurat ke
+  server yang ditahan (D6, hanya bila tidak ada replika lain yang terdaftar),
+  administrator MySQL, atau membuangnya lewat root. Panel tidak menambah
+  penolakan sendiri di sana: penolakan panel tanpa jalan keluar di panel
+  hanya mengulang S-1.
+- *Yang tidak diselesaikan bentuk kecil* (R114 butir 5, ke pemilik): sel tanpa
+  "Batalkan promote".
+
+**Teks gelombang perbaikan sesudah task D:**
+
+| Lama | Menjadi | Task | Perubahan |
+|---|---|---|---|
+| P107 (tanpa catatan tahan) | P182 | D13a | kalimat buang dicabut; menunjuk halaman pekerjaan promote, dan halaman replika bila pekerjaan itu sudah berakhir atau digantikan; melarang `set-role quarantined` selama promote belum berakhir di panel |
+| P107 (dengan catatan tahan) | P183 | D4 | jalan buang lewat root tetap disebut (di sana ia bekerja) |
+| P108 | P184 | D13a | menyebut berkas catatan itu; tidak menjanjikan dua jalan yang tidak bekerja (N-4) |
+| P110 | P173 | D17 | menyebut kotak pilihan |
+| P111 | P185 | D17 | menyebut jalan root, termasuk `set-source` bila kandidat masih mengikuti master lama; panel meloloskan pemuatan ke kandidat promote **digantikan** yang pinnya terbaca karantina |
+| T13, T13b | tetap; P186 di keadaan di atas; P172 di keadaan kotak | D15, D12 | |
+
+### Task D0a-1: Agent: temuan periksa ulang gelombang perbaikan, bagian 1: `mysql.setReplicationFilter` dan catatan kedaluwarsa (N-1, N-3)
+
+Ruling R113. Sumber: laporan periksa ulang gelombang perbaikan, sisi agent (N-1 Kritis,
+N-3 Penting). Dibangun di jalur agent sebelum D0a-2, berdampingan dengan D0b (panel);
+tidak bergantung pada rancangan tambahan. N-2 dan N-6 di D0a-2; N-4 dan S-1
+**bukan** di sini (D13a, D15, D17).
+
+**Files:**
+- Modify: `A/promoting_guard.go` (`promotingGuarded` `:22`), `A/promote.go` (`checkResume` `:549-557`)
+- Test: `A/promoting_guard_test.go`, `A/promote_test.go`
+
+**Interfaces:**
+- Consumes (ada): `Pins.promotingRefusal`, `strictCommands`, `Pins.ReadPromoting`, `Pins.ClearPromoting`, `markerMaxAge`.
+- Produces: tidak ada nama baru yang dipakai task lain. Teks kedaluwarsa `checkResume` berisi P178 (D13b menggantinya dengan P158).
+
+#### N-1: `mysql.setReplicationFilter` masuk himpunan catatan promote
+
+Hari ini: `SetReplicationFilter` menjalankan `STOP REPLICA`, filter, lalu `START REPLICA` (`A/replication.go:551-568`), dan perintah itu tidak ada di `promotingGuarded` (`A/promoting_guard.go:22-30`). Pada kandidat yang sudah terbuka dan kanalnya masih terpasang, perintah itu menerapkan tulisan master lama di atas tulisan kandidat sendiri.
+
+Aturan: `"mysql.setReplicationFilter": true` ditambahkan ke `promotingGuarded`. Tidak ada teks baru (P107/P108 dengan nama perintah itu). Server karantina tetap dikecualikan (`strictProtected`, `A/strict.go:78`).
+
+- [ ] **Step 1: Timbang dulu (N-1)**; jawab di laporan, dari kode, sebelum menulis:
+  1. Perintah agent mana saja yang bisa menjalankan `START REPLICA` (`grep -n 'START REPLICA' internal/agent`)? Untuk tiap perintah: ada di `promotingGuarded`, atau dikecualikan dengan alasan (`mysql.promote`: kelanjutan promote itu sendiri; `mysql.repoint`: menolak selagi sumber yang dipin menjawab bisa ditulis, dan dengan transaksi sendiri hanya memindah pin). **Berhenti dan lapor** bila ada perintah ketiga di luar himpunan.
+  2. Alur panel jujur mana yang mengirim `mysql.setReplicationFilter` ke pemegang catatan promote (yang diketahui: langkah pertama Tambah database, `P/change_databases.go:300`; "Lepas database" tanpa hapus data, `:384-393`; langkah filter Buat replika)? Sesudah perubahan ini masing-masing gagal dengan P107 di langkah itu; D0b menolaknya di awal.
+  3. Apakah ada langkah pekerjaan promote sendiri (maju, "Ulangi", batal) yang mengirim perintah ini ke kandidat? Bila ada: **berhenti dan lapor** (penolakan ini akan memutus promote).
+- [ ] **Step 2 (N-1):** Test gagal, lalu implementasi:
+  - `TestPromotingGuardRefusesSetReplicationFilter`: replika dan unassigned × catatan terbaca (P107 dengan `mysql.setReplicationFilter`) dan tidak terbaca (P108); tidak ada pernyataan MySQL terkirim; server karantina → diteruskan ke gerbang ketat.
+  - `TestEveryReplicationStarterIsGuardedOrExempt`: daftar di test = jawaban Step 1 butir 1; tiap nama ada di `promotingGuarded` atau di daftar pengecualian beralasan; perintah terdaftar baru yang handler-nya memuat `START REPLICA` membuat test ini gagal (pindai sumber paket seperti `TestEveryRegisteredCommandClassified`).
+  - mysqld sungguhan, `TestMarkerHolderFilterStartsNoReplication` (dua instance, di bawah 9 menit): kandidat dibuka promote darurat yang dihentikan sebelum `RESET REPLICA ALL`; master lama dinyalakan lagi, satu transaksi baru di sana; `mysql.setReplicationFilter` ke kandidat → ditolak; `gtid_executed` kandidat tidak berubah dan penerima replikanya tidak berjalan.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestPromotingGuardRefusesSetReplicationFilter|TestEveryReplicationStarterIsGuardedOrExempt' -race -count=1` → FAIL; implementasi; → PASS. Lalu `-run 'TestMarkerHolderFilterStartsNoReplication' -count=1 -timeout 9m`.
+
+#### N-3: catatan promote yang kedaluwarsa tidak lagi dihapus
+
+Hari ini: `checkResume` menolak kelanjutan di atas catatan berumur lebih dari satu jam **dan menghapusnya** (`A/promote.go:549-557`). Sejak gelombang perbaikan catatan itulah yang menjaga tulisan kandidat (`promotingRefusal`); `mysql.promote` apa pun yang dikirim ke server yang bisa ditulis sesudah satu jam menghapusnya, dan `mysql.dropDatabases` berikutnya lolos.
+
+Untuk apa batas umur itu: catatan yang ditinggalkan percobaan yang tidak pernah membuka tulis tidak boleh, jauh kemudian, membuat server yang dibuka dengan cara lain dilanjutkan tanpa pemeriksaan. Tujuan itu dipenuhi **penolakannya**; penghapusan tidak menambah apa pun (percobaan berikutnya ditolak juga, dengan kalimat "tanpa catatan promote"). Jalur terverifikasi sesudah **Kunci kembali** menulis catatan baru sendiri.
+
+Aturan: cabang kedaluwarsa menolak dengan P178 dan **tidak** memanggil `ClearPromoting`. Sesudah task ini catatan promote hanya dihapus oleh: `finishPromote`, `restore` yang membuktikan tidak ada tulisan sendiri, `settleRebuilt`. (D3 dan D4 kelak menambah dua tempat, masing-masing sesudah bukti atau atas keputusan root: bukti **Start replika** atau `mysql.repoint` tanpa selisih pada server yang ditahan, dan `set-role master`.)
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P178 (sementara; D13b menggantinya dengan P158) | `catatan promote dari %s sudah kedaluwarsa (%s); promote ditolak, dan catatan itu tetap disimpan. Bila tidak ada aplikasi yang menulis ke server ini, kunci kembali replika ini (mysql.setReadOnly on) lalu ulangi promote` | `mysql.promote` ke server bisa ditulis, catatan dari master lama itu berumur lebih dari satu jam | **Kunci kembali**, lalu "Ulangi" (seperti teks hari ini) |
+
+- [ ] **Step 3: Timbang dulu (N-3):** (1) Adakah jalur promote yang **bergantung** pada catatan kedaluwarsa itu hilang (`grep -n 'ReadPromoting\|ClearPromoting' A/*.go`)? Yang diharapkan: tidak ada; jalur terverifikasi menimpa catatan (`WritePromoting`). Bila ada: **berhenti dan lapor**. (2) Catatan yang tinggal selamanya pada replika baca-saja yang tidak pernah terbuka: perintah mana yang lalu ditolak P107, dan apa jalan keluarnya hari ini ("Ulangi" pekerjaan promote → jalur terverifikasi → `restore` menghapusnya)? Tulis di laporan. Bila pekerjaan promote itu sudah tidak bisa diulangi: sesudah D3 agent menahan server itu (pin replika, catatan promote, kedua bendera ON) dan jalan keluarnya **Start replika** berbukti di halaman replikanya (D4, D5), yang menghapus kedua catatan bila server itu tidak memuat apa pun di luar masternya; sampai D3 dan D4 masuk keadaan itu seperti hari ini (P107), dan itu dicatat di laporan, bukan dibangun di sini.
+- [ ] **Step 4 (N-3):** Test gagal, lalu implementasi: `TestExpiredMarkerRefusedAndKept` (P178 kata demi kata; berkas catatan sama byte demi byte); `TestExpiredMarkerStillGuardsLoads` (sesudah penolakan itu `mysql.dropDatabases`, `mysql.cloneFrom`, `mysql.setReplicationFilter` tetap P107); `TestRelockThenVerifiedPromoteOverwritesOldMarker`.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestExpiredMarker|TestRelockThenVerifiedPromoteOverwritesOldMarker' -race -count=1` → FAIL; implementasi; → PASS.
+- [ ] **Step 5: Regresi dan commit.** `go test ./internal/agent/... -race -count=1 -timeout 10m` (tanpa test mysqld sungguhan), lalu dua commit: `fix(agent): refuse setReplicationFilter on a server holding a promoting marker`; `fix(agent): an expired promoting marker is refused, not removed`.
+- [ ] **Step 6: Ujung ke ujung bersama D0b.** Dengan task ini saja "Lepas database" tanpa hapus data pada kandidat promote terkirim gagal di langkah filternya dengan P107; D0b menolaknya di awal dengan teks panel. **Bila D0b sudah masuk:** jalankan e2e panel sekali, tiap test dengan polanya sendiri (`grep -n 'func TestE2E' internal/panel/*_test.go`; `go test ./internal/panel/ -run '<nama>' -count=1 -timeout 9m`), dan tulis hasilnya di laporan. **Bila belum:** tulis di laporan bahwa e2e bersama belum dijalankan; pelaksana D0b menjalankannya.
+
+### Task D0a-2: Agent: kunci promote kandidat tidak lagi hilang oleh perubahan peran; `unlock-master` pada server bukan master (N-2, N-6)
+
+Ruling R113; bentuknya dikukuhkan R114 butir 7. Sumber: laporan periksa ulang
+gelombang perbaikan, sisi agent (N-2 Penting, N-6 Kecil). Dibangun sesudah D0a-1 di
+jalur agent; tidak bergantung pada rancangan tambahan. Task ini menambah satu
+pertanyaan root (`unlock-master` pada server bukan master) dan ditinjau sendiri.
+
+**Files:**
+- Modify: `A/pins.go` (`SetRole` `:519-561`, `RoleWrittenLockKeptError` `:565-575`, `settleRebuilt` `:817`), `A/quarantine.go` (`requarantine` `:206-215`), `A/promote_files.go` (`ClearCandidateLock` `:388`, komentarnya), `A/configure.go` (`configureLockedErr` `:231`, `textConfigureStaleLock` `:249`), `internal/agent/cli.go` (`mainUnlockMaster` `:1013`, `mainSetRole` `:571`)
+- Test: `A/pins_test.go`, `A/configure_test.go`, `A/quarantine_test.go` (atau berkas test karantina yang ada), `internal/agent/cli_test.go`
+
+**Interfaces:**
+- Consumes (ada): `Pins.ClearCandidateLock`, `Pins.ReadLock`, `Pins.flockLock`, `CLILockCandidate`, `clearLock`.
+- Produces: tidak ada nama baru yang dipakai task lain. `RoleWrittenLockKeptError` (P105) **dihapus**. `textConfigureStaleLock` berisi P177.
+
+Hari ini (gelombang perbaikan): `SetRole` ke replika atau karantina menghapus kunci promote kandidat (`A/pins.go:556-561`), `requarantine` juga (`A/quarantine.go:210`). Akibatnya: sesudah root mengubah peran master lama di tengah promote (langkah tangan 4 README: `set-role quarantined`) lalu membatalkannya dengan `set-role master` (petunjuk batal C2), tidak ada kunci lagi: `mysql.setReadOnly{off}` dari panel ("Buka kunci master") dan `unlock-master` membuka master lama itu tanpa pemeriksaan kandidat dan tanpa pertanyaan C9. Sebelum gelombang itu berkas kunci ikut kembali bersama peran, penjaga mengunci lagi, dan hanya `mysql.unlockPromote` (memeriksa kandidat) atau `unlock-master` (C9) yang membuka.
+
+Aturan yang dibangun (tidak ada keputusan yang lebih longgar daripada sebelum gelombang itu):
+1. **Perubahan peran tidak menyentuh berkas kunci.** `SetRole` tidak lagi memanggil `ClearCandidateLock`; `RoleWrittenLockKeptError` dan P105 dihapus; `mainSetRole` kembali tanpa cabang itu. `requarantine` tidak lagi menghapusnya: ia tidak membaca master baru (hanya mencocokkan sumber yang dipin), jadi di sana kunci itu **tidak terbukti** usang, dan lewat jalan itu (karantina tangan → karantina ulang dari panel → `set-role master`) kelonggaran N-2 akan kembali. Ini menyimpang dari daftar "perbaikan terkecil" peninjau; alasannya kalimat di atas.
+2. **Kunci kandidat dihapus tanpa membuka apa pun hanya di tempat ia terbukti usang:** `PromoteToMaster` (sudah; server ini menjadi master promosinya sendiri: I-1) dan `settleRebuilt` (baru: isi server diganti di bawah persetujuan root; sebelum pin replika ditulis, bersama catatan promote). `selfQuarantine` tetap menghapusnya seperti sebelum gelombang (master baru terbaca bisa ditulis dan memuat transaksi server ini).
+3. **Root menghapus kunci usang dengan `unlock-master`, yang selalu bertanya.** Pada server yang dipin replika, karantina atau unassigned yang memegang kunci **kandidat** yang terbaca, `unlock-master` hari ini menolak ("unlock-master hanya untuk master …"). Baru: ia bertanya P174; "ya" → peran dan kunci dibaca ulang seperti cabang C9 (berubah → `setRoleChanged`/`unlockMasterLockChanged`), berkas kunci dihapus di bawah flock, **tidak ada pernyataan MySQL yang dikirim**, keluaran P175. `--ya` melewati pertanyaan dan mencetak P176. Kunci `cli` pada replika atau karantina, berkas kunci tidak terbaca pada server bukan master, dan semua cabang master: **tidak berubah**.
+4. **`mysql.configure` di bawah kunci kandidat** (`configureLockedErr`): replika, karantina **dan unassigned** → P177 (menggantikan P106, dan `errConfigureLocked` di unassigned: N-6). Master → `errConfigureLocked` seperti sekarang.
+
+Yang dijawab aturan ini:
+- *Bangun ulang master lama yang dikarantina dengan tangan, saat pengangkatan `configure` bertemu kunci yang berdiri* (metode clone): langkah itu ditolak dengan P177; root menjalankan `unlock-master` di server itu (ditanya P174, kunci dihapus, MySQL tetap baca-saja di bawah penjaga karantina); "Ulangi" meneruskan bangun ulang. Tidak buntu, dan master tidak perlu dibuka. Metode dump tidak memasang plugin dan tidak bertemu kunci itu; `settleRebuilt` menghapusnya di akhir.
+- *N-2:* sesudah `set-role quarantined` atau `set-role replica` lalu `set-role master`, kunci berdiri: penjaga mengunci lagi, `mysql.setReadOnly{off}` ditolak `Allow`, `unlock-master` bertanya C9. Bila root lebih dulu menghapus kunci itu pada server bukan master, ia sudah ditanya P174, yang menyebut kandidat yang sama dan akibat yang sama.
+- *N-6:* di unassigned P177 menyebut jalan yang bekerja di sana.
+- *Harganya untuk operator:* satu perintah root lagi (`unlock-master`, satu pertanyaan) pada bangun ulang metode clone atas server yang dikarantina, dijadikan replika atau dilepas perannya **dengan tangan** selagi kunci promote berdiri. Karantina oleh panel (`selfQuarantine`) tidak terkena, **dengan satu pengecualian:** bila penghapusan kunci di dalam `mysql.quarantine` gagal sesudah pin karantina ditulis (`A/promote_lock.go:1187-1190`, `A/quarantine.go:163-166`), hari ini "Ulangi" panel menyembuhkannya di `requarantine` (`A/quarantine.go:206-215`); sesudah task ini tidak, dan bangun ulang metode clone atas server itu bertemu P177 dan satu pertanyaan root (P174). P177 menyebut jalan yang bekerja di sana.
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P174 | `Server ini dipin sebagai %s dan masih menyimpan kunci promote untuk kandidat %s (tenggat %s) dari saat ia menjadi master. Perintah ini hanya menghapus berkas kunci itu; MySQL server ini tidak dibuka dan tidak diubah. Sesudah kunci ini dihapus, server ini bisa dibuka tanpa pemeriksaan kandidat itu bila kelak dipin master lagi; bila kandidat itu sudah menjadi master, Anda lalu punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: ` | `unlock-master` tanpa `--ya`, pin replika, karantina atau unassigned, kunci kandidat terbaca | "ya", atau batal (`unlockMasterCancelled`) |
+| P175 | `Kunci promote lama dihapus. MySQL server ini tidak diubah.` | sesudah "ya" atau `--ya` di keadaan P174 | selesai |
+| P176 | `Perhatian: kunci promote untuk kandidat %s (tenggat %s) dihapus dari server yang dipin %s tanpa memeriksa kandidat itu; MySQL server ini tidak diubah.` | `unlock-master --ya` di keadaan P174 | tidak ada |
+| P177 (menggantikan P106) | `server ini dipin sebagai %s dan masih menyimpan kunci promote dari saat ia menjadi master; plugin clone tidak dipasang selama itu supaya server tetap tidak bisa ditulis. Hapus kunci lama itu di server ini dengan sudo dbpanel agent unlock-master (di server yang bukan master perintah itu bertanya dulu, hanya menghapus kunci, dan tidak membuka MySQL), lalu ulangi` | `mysql.configure` dengan plugin clone, kunci kandidat berdiri, pin replika, karantina atau unassigned | `unlock-master` (P174), lalu ulangi pekerjaan panelnya |
+
+- [ ] **Step 1: Timbang dulu**; jawab di laporan sebelum menulis:
+  1. Untuk tiap jalur berikut, apa yang terjadi **sebelum** gelombang (`git show 45f5694:internal/agent/drivers/mysql/pins.go`, `…/quarantine.go`, `…/configure.go`, `…:internal/agent/cli.go`) dan apa sesudah task ini; tidak boleh ada baris yang lebih longgar: (a) master terkunci → `set-role quarantined` → `set-role master` → "Buka kunci master" panel; (b) sama dengan `unlock-master`; (c) master terkunci → `set-role replica` → `set-role master`; (d) master terkunci → `set-role quarantined` → `mysql.quarantine` dari panel → `set-role master`; (e) master terkunci → `set-role unassigned` → "Siapkan master" panel; (f) master terkunci → `mysql.quarantine` dari panel yang penghapusan kuncinya gagal sesudah pin karantina ditulis (`clearLock` gagal, `A/promote_lock.go:1187-1190`) → "Ulangi" panel (`requarantine`) → bangun ulang metode clone: sebelum gelombang kunci itu tinggal; sesudah gelombang `requarantine` menghapusnya; sesudah task ini kunci itu tinggal, `mysql.configure` dijawab P177, dan `unlock-master` (P174) menghapusnya. Untuk (f) tulis juga apa yang dilihat operator di tiap langkah.
+  2. Siapa saja yang membaca berkas kunci pada server **bukan** master (`grep -n 'ReadLock' internal/agent`)? Adakah pembaca selain `configureMayLift` yang menolak sesuatu di sana tanpa jalan keluar? Bila ada: **berhenti dan lapor**.
+  3. Apakah `requarantine` membaca master baru sebelum menghapus kunci? (Yang terbaca di `b4b2fe2`: tidak.) Bila ternyata ya dan membuktikannya dipromosikan, penghapusan di sana boleh tinggal; tulis buktinya.
+  4. Urutan di `settleRebuilt`: kunci dan catatan promote dihapus **sebelum** pin replika ditulis; proses yang berakhir di antaranya meninggalkan server karantina tanpa kunci (lebih ketat, bukan lebih longgar).
+  5. README, langkah tangan 4 dan petunjuk batal C2 (`set-role master, lalu unlock-master`): masih benar kata demi kata sesudah task ini? (Ya bila C9 kembali ditanyakan; catat untuk D20.)
+- [ ] **Step 2:** Test gagal, lalu implementasi:
+  - `TestSetRoleKeepsCandidateLock`: ke replika, karantina, unassigned, dan kembali ke master → berkas kunci sama byte demi byte.
+  - `TestOldMasterRelockedAfterRoleRoundTrip`: jalur (a) sampai (d) Step 1: sesudah `set-role master` satu putaran penjaga mengunci lagi; `mysql.setReadOnly{off}` ditolak `Allow` karena kunci; `unlock-master` menanyakan C9 dengan kandidat yang sama.
+  - `TestRequarantineKeepsCandidateLock`; `TestQuarantineLockRemovalFailureEndsAtP177` (jalur (f) Step 1: kunci tinggal sesudah `mysql.quarantine` yang gagal menghapusnya dan sesudah `requarantine`; `mysql.configure` dengan plugin clone → P177; `unlock-master` → P174, "ya" → berkas hilang; `mysql.configure` lalu diterima).
+  - `TestSettleRebuiltClearsCandidateLock` (kunci `cli` dan berkas tidak terbaca tetap); `TestPromoteToMasterClearsCandidateLock` (yang ada tetap hijau).
+  - `TestUnlockMasterOnNonMasterRemovesCandidateLockOnly`: replika, karantina, unassigned × ("ya" → berkas hilang, **tidak ada sambungan MySQL dibuka**, P175; jawaban lain → `unlockMasterCancelled`, berkas tetap; peran atau kunci berubah selagi ditanya → ditolak, berkas tetap; `--ya` → P176 lalu P175); P174, P175, P176 kata demi kata.
+  - `TestUnlockMasterOnNonMasterOtherLocksAsToday`: kunci `cli` pada replika dan karantina; berkas tidak terbaca; tanpa kunci → penolakan hari ini, kata demi kata.
+  - `TestConfigureStaleLockTextP177`: tiga peran; master tetap `errConfigureLocked`.
+  - `TestP105Gone`: `mainSetRole` tidak punya cabang "peran ditulis, kunci tertinggal".
+  `go test ./internal/agent/... -run 'TestSetRoleKeepsCandidateLock|TestOldMasterRelockedAfterRoleRoundTrip|TestRequarantineKeepsCandidateLock|TestQuarantineLockRemovalFailureEndsAtP177|TestSettleRebuiltClearsCandidateLock|TestPromoteToMasterClearsCandidateLock|TestUnlockMasterOnNonMaster|TestConfigureStaleLockTextP177|TestP105Gone' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+- [ ] **Step 3: Regresi dan commit.** `go test ./internal/agent/... -race -count=1 -timeout 10m` (tanpa test mysqld sungguhan), lalu commit: `fix(agent): a role change keeps a candidate's promote lock; unlock-master removes a stale one after asking`.
+
+Kecil yang ditinggalkan (dari laporan periksa ulang sisi agent): N-5 (master baru dengan berkas kunci tidak terbaca dikunci lagi; jalan keluarnya P82 ada); N-7 (teks gagal `ClearLock` sesudah penjaga tersangkut lebih dari 10 detik); N-8 (`test_driver.sh` tidak menolak `-skip`).
+
+### Task D0b: Panel: temuan periksa ulang gelombang perbaikan yang berdiri sendiri (N-1, P4, P61, N2)
+
+Ruling R113. Sumber: laporan periksa ulang gelombang perbaikan, sisi panel (P4/I1
+Penting; P61; N2 Kecil) dan sisi agent (N-1, bagian panelnya). S1 **bukan** di
+sini (D15, D17).
+
+**Files:**
+- Modify: `P/change_databases.go` (`StartRemoveDatabases` `:129-144`), `P/promote.go` (`refuseRetryWhileLockMayStand` `:278`), `P/promote_lockrecord.go` (`PromoteLock` `:193-219`), `internal/panel/monitor/monitor.go` (`PromoteLock` `:224`), `internal/panel/monitor/alerts.go` (`KindMasterLocked` `:226-241`, teks `:1173-1224`), `P/controls.go` (`refuseCandidateDetach` `:180`, `msgDeletePromoteUnfinished` `:287`)
+- Test: `P/promote_candidate_test.go`, `P/change_databases_test.go`, `P/controls_hold_test.go`, `internal/panel/monitor/texts_test.go`, `internal/panel/monitor/alerts_test.go`
+
+**Interfaces:**
+- Consumes (ada): `refuseCandidateLoad(serverID, what)`, `lockCandidates`, `supersededBy`, `PromoteUnfinishedError`.
+- Produces:
+  ```go
+  // monitor.PromoteLock gains:
+  //   ActiveJob string // the lock record's promote job is queued, running
+  //                    // or waiting: its own run decides about the lock (P179)
+  ```
+  `msgDeletePromoteUnfinished` berisi P180.
+
+Aturan:
+- **N-1:** `StartRemoveDatabases` memanggil `refuseCandidateLoad(replicaServerID, "Lepas database")` **selalu**, tidak hanya dengan `dropData`. `refuseWhileLockMayStand` tetap hanya dengan `dropData`. "Ulangi" dan "Setujui" pekerjaan `remove_databases` tanpa hapus data juga lewat `refuseCandidateLoad`.
+- **P4:** `PromoteLock` tidak lagi melewati catatan kunci yang pekerjaannya antre, berjalan atau menunggu: ia mengembalikan `ActiveJob`. `master_locked` memakai P179 untuknya. Pesan yang dikirim Telegram saat peringatan dibuka selagi promote berjalan adalah P179, yang juga benar sesudah pekerjaan itu berakhir (kalimat terakhirnya); perubahan pesan kemudian ke P53, P117 atau P118 tetap tidak mengirim ulang, seperti hari ini.
+- **P61 → P180:** kalimat "lalu hapus server ini" dicabut.
+- **N2:** `refuseCandidateDetach` mengembalikan P6 hanya bila `serverID` adalah kandidat pekerjaan itu; untuk replika lain pekerjaan yang berubah tidak menahan apa pun, dan tidak ada perintah yang sudah terkirim sebelum penolakan.
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P179 | `Master ini dikunci oleh promote yang sedang berjalan (pekerjaan %s). Tunggu sampai pekerjaan itu berakhir, dan jangan jalankan sudo dbpanel agent unlock-master selama itu. Bila sesudah pekerjaan itu berakhir master masih terkunci, buka pekerjaan itu di panel dan ikuti petunjuknya.` | `master_locked` pada master yang catatan kuncinya milik pekerjaan promote yang aktif (halaman, daftar peringatan, Telegram) | tunggu; lalu halaman pekerjaan (P53, P117, P118 atau T12b di sana) |
+| P180 (menggantikan P61) | `Server ini belum bisa dihapus: promote di topologinya (pekerjaan %s) sudah dikirim dan belum tuntas. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai pekerjaan itu berhasil atau digagalkan.` | **Hapus server** (dan Hapus tanpa karantina) pada master atau master lama promote terkirim yang belum tuntas | "Ulangi"; sesudahnya tombol hapus mengikuti aturannya sendiri |
+
+- [ ] **Step 1: Timbang dulu**; jawab di laporan sebelum menulis:
+  1. (N-1) Langkah mana dari `remove_databases` tanpa hapus data yang sampai ke agent (`mysql.stopReplica`, `mysql.setReplicationFilter`, `mysql.startReplica`, `P/change_databases.go:384-393`)? Lewat mana "Ulangi" dan "Setujui" pekerjaan itu diperiksa (`refuseRetryWhileLockMayStand`, `P/promote.go:278`): apakah jenis pekerjaan ini sudah termasuk, atau hanya dengan hapus data?
+  2. (N-1) Tombol lain yang mengirim perintah penjalan replikasi ke kandidat promote terkirim yang belum tuntas: **Start replika** (`P/controls.go:41`), pekerjaan pengetatan TLS (`P/tls.go:640-690`). Keduanya ditolak agent dengan teks yang benar; **tidak** ditambah penolakan panel di sini (D5 dan D13a mengurus teksnya). Catat bila ada yang ketiga.
+  3. (P4) Kapan `master_locked` terbuka selagi promote terencana berjalan (langkah "Kunci master" sampai pengiriman), dan apa yang menutupnya saat promote berhasil? Apakah pemberitahu mengirim ulang saat pesan berubah (`internal/panel/notify/notifier.go:370-413`: tidak)? Bila ternyata peringatan itu **tidak pernah** terbuka selama pekerjaan aktif, tulis buktinya dan tetap bangun `ActiveJob` (P179 lalu cabang mati yang aman, dengan test).
+  4. (P4) `PromoteLock` dipanggil dengan kunci Monitor dipegang dan hanya membaca store: `ActiveJob` tidak menambah pembacaan view.
+  5. (P61) Sesudah "Ulangi" yang berakhir "sudah berakhir", apa jawaban **Hapus server** berikutnya untuk master (aturan lain yang ada)? P180 tidak menjanjikannya.
+- [ ] **Step 2:** Test gagal, lalu implementasi:
+  - `TestRemoveDatabasesWithoutDropRefusedOnCandidate`: P110 dengan "Lepas database" (terkirim; lewat titik; digantikan → P111); tidak ada perintah agent terkirim; "Ulangi" dan "Setujui" pekerjaan lama juga ditolak; pada replika lain di topologi yang sama diterima.
+  - Celah uji peninjau: `TestCandidateLoadRefusedWhilePromoteUnfinished` mendapat sub-kasus `PastPoint` dan "Setujui".
+  - `TestPromoteLockReportsActiveJob` (antre, berjalan, menunggu); `TestMasterLockedAdviceVariants` mendapat P179 kata demi kata; `TestMasterLockedOpensWithP179DuringRunningPromote`: pesan peringatan saat dibuka (yang diambil pemberitahu) adalah P179, bukan `masterLockedAdvice`; sesudah pekerjaan berakhir "selesai sebagian" dan terkirim → pesan menjadi P117.
+  - `TestDeleteUnfinishedPromoteTextP180` (kata demi kata; tidak memuat "lalu hapus server ini").
+  - `TestDetachOtherReplicaNotHeldByChangedJob`: pekerjaan promote berubah di antara pembacaan dan `startMu` → replika lain dilepas; kandidat → P6; pada kedua kasus tidak ada `mysql.stopReplica` terkirim sebelum penolakan.
+  `go test ./internal/panel/orchestrator/ ./internal/panel/monitor/ -run 'TestRemoveDatabasesWithoutDropRefusedOnCandidate|TestCandidateLoadRefusedWhilePromoteUnfinished|TestPromoteLockReportsActiveJob|TestMasterLockedAdviceVariants|TestMasterLockedOpensWithP179|TestDeleteUnfinishedPromoteTextP180|TestDetachOtherReplicaNotHeldByChangedJob' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+- [ ] **Step 3: Ujung ke ujung bersama D0a-1.** Dengan D0a-1 saja "Lepas database" tanpa hapus data pada kandidat promote terkirim gagal di langkah filternya dengan P107 dari agent; task ini menolaknya di awal dengan teks panel. **Bila D0a-1 sudah masuk:** jalankan e2e panel sekali, tiap test dengan polanya sendiri (`grep -n 'func TestE2E' internal/panel/*_test.go`; `go test ./internal/panel/ -run '<nama>' -count=1 -timeout 9m`), dan tulis hasilnya di laporan. **Bila belum:** tulis di laporan bahwa e2e bersama belum dijalankan; pelaksana D0a-1 menjalankannya.
+- [ ] **Step 4: Commit** (tiga): `fix(panel): refuse Lepas database without drop on the candidate of an unfinished promote`; `fix(panel): master_locked names the running promote instead of unlock-master`; `fix(panel): P61 no longer promises a delete; detach of another replica is not held by a changed job`.
+
+Kecil yang ditinggalkan (dari laporan periksa ulang sisi panel): N3 (gerbang dan konfirmasi diminta sebelum penolakan P110/P112), N4 (P116 diikuti T14t tanpa anteseden), N5 (P122 diikuti T28), N6 (P6 di halaman server), dan butir "LEFT" lain di laporan itu. N4 dan N5 masuk daftar teks pemilik di D20.
+
+### Task D1: Kunci start: direktori dasar mysqld dan `<basedir>/my.cnf` (butir 6, Perilaku 1 dan 2)
+
+Rancangan butir 6, Perilaku 1, 2, 5 (urutan), 7, 8 (M-1); U19 (a), (b).
+Hanya agent; protokol dan panel tidak berubah.
+
+**Files:**
+- Modify: `A/layout.go` (`Layout`, `parseHelp` `:124-162`), `A/startlock.go` (`readEffectiveOptions` `:628-668`, `printDefaults` `:730`, `startLockStatus` `:925`, `checkStartLock` `:930-980`, `boundStartLock` `:1029`)
+- Test: `A/startlock_basedir_test.go` (baru), `A/startlock_test.go`, `A/layout_test.go`
+
+**Interfaces:**
+- Consumes (ada): `checkStartLock(ctx, h) proto.StartLockState`; `judgeInitFiles(opts effectiveOpts, path string) (operator []string, reason string)`; `initScriptMySQLHome(kind string) []string`; `serviceHome`, `accountCredential`; `maxStartLockReason`.
+- Produces:
+  ```go
+  // Layout.BaseDir is the basedir row of `mysqld --verbose --help`
+  // ("" when the row is missing or empty).
+  BaseDir string
+
+  // baseDirOptionFile is <basedir>/my.cnf for the extra judgement: ok only
+  // for the initscript kind, a non-empty BaseDir that is not the agent's
+  // own MYSQL_HOME, and a file that exists now. accountOnly: the file or a
+  // component of its resolved path is not owned by root or is writable by
+  // group or others (root then never opens it).
+  func baseDirOptionFile(l Layout) (path string, accountOnly, ok bool)
+
+  // judgeBaseDir runs only on a state today's check calls Locked and can
+  // only turn it into not locked (reason + baseDirTail).
+  func judgeBaseDir(ctx context.Context, h Host, st proto.StartLockState) proto.StartLockState
+
+  // baseDirTail is P170 for path (replaced by the fixed words when it is
+  // over 80 bytes, not printable ASCII, or holds a quote).
+  func baseDirTail(path string) string
+
+  // reasonWithTail cuts reason, never tail, so that the whole is at most
+  // maxStartLockReason bytes, on a rune boundary.
+  func reasonWithTail(reason, tail string) string
+  ```
+  `startLockStatus(ctx, h)` menjadi `boundStartLock(judgeBaseDir(ctx, h, checkStartLock(ctx, h)))`; tanda tangannya belum berubah (D2 mengubahnya).
+
+Aturan:
+- `checkStartLock` **tidak disentuh** (Perilaku 1). `judgeBaseDir` hanya jalan bila `st.Locked`; hasilnya "Terkunci" tanpa perubahan, atau `Locked=false` dengan alasan.
+- `<basedir>` hanya dari baris `basedir` keluaran `--verbose --help` yang sudah dibaca `DiscoverLayout` (`A/layout.go:92`). Tidak ada proses atau sambungan MySQL yang dibaca. Baris tidak ada atau kosong → `judgeBaseDir` mengembalikan `st` apa adanya.
+- Isi penilaian: pasangan jalan `readEffectiveOptions` sekali lagi (root dengan `HOME=/nonexistent`, lalu akun layanan dengan home-nya), argumen `--print-defaults` saja (tanpa `--defaults-file`, apa pun tata letaknya), lingkungan `MYSQL_HOME=<basedir>` **menggantikan** `MYSQL_HOME` agent (tidak dua-duanya). Tiap jalan dinilai `judgeInitFiles`; alasan pertama yang kena dipakai, dengan `reasonWithTail(alasan, baseDirTail(path))`. `OperatorInitFiles` dari jalan ini ikut digabung dengan batas yang ada.
+- `accountOnly` → jalan root dilewati, hanya jalan akun layanan. Kepemilikan dan izin diperiksa pada jalur yang sudah diurai (`filepath.EvalSymlinks`), di tiap komponennya sampai `/`.
+- Jalan tambahan yang gagal dibaca (galat `--print-defaults`, akun tanpa home) → `Locked=false`, alasan `konfigurasi efektif MySQL tidak bisa dibaca: %v` (teks hari ini) dengan ekor P170. Arah aman; tidak pernah "Terkunci".
+- Keberadaan berkas diperiksa tiap kali pemeriksaan jalan, tidak disimpan.
+- Tidak dikerjakan (rancangan "Ditunda"): penilaian ini bila lingkungan agent memuat `MYSQL_HOME` yang sama dengan `<basedir>`; dua pembaca lain dari jalan `--print-defaults` (`A/restart_readonly.go`, `A/startlock_guard.go:346`); catatan start.
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan yang mencapainya | Jalan keluar yang disebut |
+|---|---|---|---|
+| P170 (D53) | ekor: `; pemeriksaan ini ikut membaca '%s', yang bisa dibaca mysqld saat dijalankan mysqld_safe (misalnya saat boot)` | jenis `initscript`, pemeriksaan hari ini "Terkunci", `<basedir>/my.cnf` ada dan penilaiannya gagal | tidak menyebut tombol; alasan di depannya alasan hari ini (mis. `opsi … dibaca sesudah baris agent; kunci start tidak terjamin`), yang jalan keluarnya membetulkan berkas itu |
+
+`%s` = jalur `<basedir>/my.cnf`; lebih dari 80 byte, bukan ASCII yang bisa dicetak, atau memuat tanda kutip → diganti kata `my.cnf di direktori dasar MySQL`. Ekor paling panjang 187 byte dan tidak pernah dipotong; alasan di depannya dipotong lebih dulu supaya seluruhnya paling panjang 300 byte.
+
+- [ ] **Step 1: Ukur dulu U19 (a).** Di host build, sebagai root:
+  `/usr/sbin/mysqld --no-defaults --verbose --help 2>/dev/null | awk '$1=="basedir"'` → satu baris dengan nilai (di Task 6 terukur `/usr/`). Lalu dengan berkas opsi sementara berisi `[mysqld]` `basedir=/opt/x`: `mysqld --defaults-file=<berkas> --verbose --help | awk '$1=="basedir"'`, dan baca `MYSQL_HOME` yang dipasang `mysqld_safe` untuk start yang sama (`mysqld_safe --defaults-file=<berkas> --help` tidak cukup: baca skripnya, `grep -n MYSQL_HOME $(command -v mysqld_safe)`, dan tulis bagaimana ia menurunkannya). **Lanjut** bila tanpa opsi `basedir` baris itu ada dan sama dengan `MYSQL_HOME` `mysqld_safe`. **Berhenti dan lapor** bila baris itu tidak ada tanpa opsi `basedir`. Bila dengan opsi `basedir` keduanya berbeda: catat di laporan, lanjut (risiko tersisa rancangan sudah menulisnya).
+- [ ] **Step 2: Ukur dulu U19 (b)** sebagai test mysqld sungguhan yang tetap tinggal di repositori: `TestBaseDirMyCnfReadByMysqldSafeStart` (lewati bila bukan root atau `mysqld_safe` tidak ada). Susun instance `testmysql` dengan salinan pohon `basedir` palsu (direktori sementara milik root berisi `my.cnf`; `basedir` diarahkan ke sana lewat opsi di berkas utama **hanya bila** Step 1 menunjukkan `mysqld_safe` mengikutinya; bila tidak, pakai `<basedir>` asli host dan pulihkan berkasnya di `t.Cleanup`, dan lewati test bila `<basedir>/my.cnf` sudah ada di host). Tiga pernyataan: (i) `<basedir>/my.cnf` memuat `init_file=<berkas lain>`, start lewat `mysqld_safe` tanpa `MYSQL_HOME` warisan → `SELECT @@init_file` = berkas lain itu, bukan berkas kunci; (ii) dua jalan `--print-defaults` dengan `MYSQL_HOME=<basedir>` mencetak `init_file` dalam urutan yang sama dengan (i); (iii) `<basedir>/my.cnf` ada tanpa `init_file` → `@@init_file` = berkas kunci. **Berhenti dan lapor** bila salah satu tidak terjadi (dasar Perilaku 2 salah, atau berkas tanpa `init_file` membuka peringatan baru).
+  `go test ./internal/agent/drivers/mysql/ -run 'TestBaseDirMyCnfReadByMysqldSafeStart' -count=1 -timeout 9m`
+- [ ] **Step 3: Periksa dulu.** (a) `checkStartLock`, `readEffectiveOptions` dan `printDefaults` masih berbentuk seperti di "Files"; bila gelombang perbaikan mengubahnya, sesuaikan nama, bukan aturan. (b) Bagaimana `printDefaults` menyusun lingkungan (`HOME=` + `initScriptMySQLHome`): tentukan cara memberi `MYSQL_HOME` pengganti tanpa mengubah pemanggil yang ada. (c) Daftar setiap alasan "belum terjamin" yang bisa dikembalikan `checkStartLock` hari ini (untuk tabel Step 4).
+- [ ] **Step 4:** Test gagal, lalu implementasi:
+  - `TestStartLockNeverLooserThanToday` (**syarat terima Perilaku 1**): tabel tiap alasan hari ini × empat jenis layanan × dengan dan tanpa `<basedir>/my.cnf` → `Locked` dan `Reason` sama persis dengan `checkStartLock` di setiap baris yang hari ini "belum terjamin".
+  - `TestBaseDirJudgedOnlyForInitScript`: `systemd`, `mysqld_safe`, `unknown` → tidak ada jalan tambahan (hitung panggilan `ExecEnv`).
+  - `TestBaseDirJudgedOnlyWhenFileExists`; `TestBaseDirSkippedWhenAgentMySQLHomeIsBaseDir`; `TestBaseDirSkippedWithoutBasedirRow`.
+  - `TestBaseDirRunReplacesMySQLHome`: lingkungan jalan tambahan memuat tepat satu `MYSQL_HOME`, nilainya `<basedir>`.
+  - `TestBaseDirNotRootOwnedAccountRunOnly`; `TestBaseDirSymlinkToForeignDirAccountRunOnly` (symlink ke direktori bukan milik root → hanya jalan akun).
+  - `TestBaseDirInitFileAfterAgentLineNotLocked`: alasan hari ini + P170 kata demi kata.
+  - `TestBaseDirTailWholeAtLongestReason`: alasan hari ini terpanjang → hasil ≤ 300 byte, ekor utuh, alasan dipotong di batas rune.
+  - `TestBaseDirTailPathReplaced`: jalur non-ASCII, berkutip, dan 81 byte → kata pengganti.
+  - `TestBaseDirRunErrorNotLocked`.
+  - `TestParseHelpBaseDir`.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestStartLockNeverLooser|TestBaseDir|TestParseHelpBaseDir' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS. Lalu regresi: `-run 'TestStartLock|TestPrintDefaults|TestEffectiveInitFile'` → PASS.
+- [ ] **Step 5: Commit:** `fix(agent): judge <basedir>/my.cnf in the start-lock check for init-script starts`.
+
+### Task D2: Kunci start: "belum terjamin" sesudah start yang melewati kunci (butir 6, Perilaku 4, 5, 8)
+
+Rancangan butir 6, Perilaku 4, 5, 6, 8; U19 (d); teks README dan spek.
+
+**Files:**
+- Modify: `A/startlock.go` (`startLockStatus`, `lockStart` `:1086`), `A/startlock_guard.go` (`checkStartLock` `:321`), `A/quarantine.go` (putaran yang memanggil `reportQuarantineStart`), `A/health.go:59`, `A/start_result.go`; `README.md` (kalimat "Yang tetap tidak terlihat oleh agent: …", di `b4b2fe2` mulai baris 2227); `docs/superpowers/specs/` spek 5b-3 bagian 8 (kalimat sisa R-201)
+- Test: `A/startlock_bypass_test.go` (baru), `A/startlock_guard_test.go`, `A/start_result_test.go`; `internal/panel/e2e_oldmaster_test.go`
+
+**Interfaces:**
+- Consumes (D1): `judgeBaseDir`, `reasonWithTail`. Consumes (ada): `currentStartState()`, `startResult.Kinds`, `startKindRecord.Over`, `proto.QuarantineStartBypassed`, `Layout.ServiceKind`, `Layout.ServiceName`.
+- Produces:
+  ```go
+  // startBypassed reports whether the stored start result (read from its
+  // file on first use) holds a "bypassed" kind record no later start ended.
+  func (d *Driver) startBypassed() bool
+
+  // startLockStatus: today's check, then judgeBaseDir, then the bypass
+  // rule; each later step runs only on Locked and can only unlock it.
+  func startLockStatus(ctx context.Context, h Host, bypassed bool) proto.StartLockState
+
+  // bypassReason is P169 for the layout's service kind.
+  func bypassReason(l Layout) string
+  ```
+
+Aturan:
+- Urutan: pemeriksaan hari ini → `judgeBaseDir` (D1) → aturan ini → "Terkunci". Alasan pertama yang kena dilaporkan.
+- Ketiga pemanggil (`lockStart`, `Driver.checkStartLock` penjaga, laporan pertama `health.go`) memanggil `startLockStatus(ctx, h, d.startBypassed())` dan memberi jawaban yang sama; laporan pertama membaca hasil start dari berkasnya (`currentStartState`), bukan dari ingatan penjaga.
+- Pada putaran penjaga yang menilai sebuah start (yang memanggil `reportQuarantineStart`/`recordStart`), pemeriksaan dijalankan lagi di putaran itu juga (`checkStartLock(ctx, h, now, true)`), sesudah hasil start disimpan: P169 muncul dan hilang bersama hasil start itu.
+- Hasil start yang dihapus (peran bukan karantina; karantina berakhir oleh bangun ulang) → `startBypassed()` false; tidak ada kode baru untuk itu.
+- Tidak berubah: cara kunci start ditulis dan dilepas, laporan start, teks peringatan panel, protokol.
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan yang mencapainya | Jalan keluar yang disebut |
+|---|---|---|---|
+| P169 (D52) | `Pada start terakhir yang dilihat agent, MySQL tidak menjalankan berkas kunci start, dan agent tidak menemukan sebabnya. Minta administrator MySQL memeriksa %s; alasan ini berakhir sesudah start berikutnya yang tidak terlihat melewati kunci, selagi agent berjalan` | server dikarantina; pemeriksaan hari ini dan D1 "Terkunci"; hasil start tersimpan memuat catatan "kunci start tidak dipakai" yang belum `Over` | administrator MySQL memeriksa unit atau skrip; berakhir sendiri pada start berikutnya yang dinilai penjaga tidak melewati kunci |
+
+`%s` menurut jenis layanan: `unit %s dan drop-in-nya` (systemd; nama unit dari daftar tetap `systemdUnits`) · `skrip %s` (initscript; jalur dari daftar tetap `initScripts`) · `perintah yang menjalankan mysqld` (mysqld_safe dan unknown). Paling panjang 296 byte. Tidak ada nilai dari proses mysqld, baris perintah atau lingkungan di dalamnya.
+
+Bukan teks layar, diterapkan di task ini:
+- README, pengganti kalimat "Yang tetap tidak terlihat oleh agent: …": `Yang tetap tidak terlihat oleh agent sebelum MySQL menyala: opsi yang diberikan unit systemd, drop-in-nya atau skrip init sendiri kepada mysqld (--init-file, --defaults-file, MYSQL_HOME di lingkungan unit), User= yang berbeda dari opsi user, dan MySQL yang dinyalakan dengan tangan di luar layanannya. Bila start seperti itu melewati kunci, penjaga mengunci lagi dalam sekitar 5 detik selagi agent berjalan dan melaporkannya; selagi agent tidak berjalan tidak ada jaring. Sejak itu baris Kunci start berkata "belum terjamin" sampai start berikutnya yang tidak terlihat melewati kunci, jadi satu sebab membuka dua peringatan: "kunci start tidak dipakai MySQL" dan "belum terjamin terkunci". Keduanya tertutup oleh start seperti itu.`
+- Spek 5b-3 bagian 8, pengganti kalimat sisa R-201: `R-201. Start layanan MySQL oleh agent tetap membawa lingkungan root; membersihkannya bisa mengubah cara mysqld_safe menemukan konfigurasinya, dan itu tidak terukur. Karena itu pada jenis initscript pemeriksaan kunci start dan pembacaan tata letak membawa MYSQL_HOME milik agent (R86). Itu cocok dengan start yang dibuat agent lewat skrip yang meneruskan lingkungannya. Itu tidak cocok dengan start saat boot atau lewat skrip yang membuang lingkungan, yang membaca <basedir>/my.cnf: di sana jawabannya bisa salah ke dua arah. Bila <basedir>/my.cnf ada, pemeriksaan menilai start seperti itu juga (tambahan rancangan butir 6). Bila tidak ada, dan my.cnf di MYSQL_HOME agent memuat baris kunci atau meng-include-nya lagi, pemeriksaan masih bisa menjawab "Terkunci" untuk start saat boot yang tidak membaca berkas itu. Perintah CLI agent membaca MYSQL_HOME dari shell pemanggilnya, jadi berkas konfigurasi yang dilihat CLI bisa berbeda dari yang dilihat agent. Semua ini butuh MYSQL_HOME yang dipasang orang di lingkungan agent atau shell. Jaring kedua tetap putaran penjaga yang membaca @@init_file.`
+
+- [ ] **Step 1: Ukur dulu U19 (d)** sebagai test mysqld sungguhan: `TestBypassedStartsRecordedAndEnded`. Server dikarantina dengan kunci start terpasang; tiga start berturut-turut dengan `--skip-init-file`, `--init-file=<berkas lain>`, `--init-file=` (kosong) di baris perintah; sesudah tiap start satu putaran penjaga → hasil start tersimpan memuat jenis "bypassed" yang belum `Over` (juga bila start itu sekaligus dinilai "sempat bisa ditulis"); lalu start tanpa opsi itu → catatan itu `Over`. **Berhenti dan lapor** bila salah satu dari ketiganya tidak dicatat "tidak dipakai": P169 tidak menangkap yang dijanjikannya dan teks README di atas salah.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestBypassedStartsRecordedAndEnded' -count=1 -timeout 9m`
+- [ ] **Step 2: Periksa dulu.** (a) Nama kunci jenis "bypassed" di `startResult.Kinds` dan arti `Over` (`A/start_result.go:35-39`, `judgeKinds` `:80-103`). (b) Putaran mana yang memanggil `reportQuarantineStart` (`A/startlock_guard.go:494`) dan apakah hasil start sudah tersimpan saat pemeriksaan paksa dijalankan; bila urutannya terbalik, pemeriksaan paksa dipindah sesudah penyimpanan. (c) Kalimat README dan kalimat R-201 di spek: cari teksnya, bukan nomor barisnya; **berhenti dan lapor** bila kalimat yang diganti tidak ditemukan.
+- [ ] **Step 3:** Test gagal, lalu implementasi:
+  - `TestBypassReasonStandsUntilLaterStart`: catatan "bypassed" belum `Over` → `Locked=false`, alasan P169 kata demi kata; sesudah `Over` → "Terkunci".
+  - `TestBypassReasonPerServiceKind`: tiga bentuk `%s`; panjang ≤ 296 byte dengan nama unit dan jalur skrip terpanjang di daftar tetap.
+  - `TestBypassNeverOverridesTodaysReason`: pemeriksaan hari ini "belum terjamin" + catatan "bypassed" → alasan hari ini (lanjutan tabel `TestStartLockNeverLooserThanToday` D1 dengan kolom "dengan hasil start tidak memakai kunci").
+  - `TestThreeCallersSameAnswer`: `lockStart`, penjaga, laporan pertama.
+  - `TestFirstSnapshotReadsStartResultFromFile`: agent baru menyala, belum ada putaran penjaga, berkas hasil start memuat "bypassed" → laporan pertama membawa P169.
+  - `TestGuardRechecksInTheRoundThatJudgesAStart`: P169 muncul di putaran penilaian, dan hilang di putaran yang menilai start berikutnya, tanpa menunggu `startLockRetry`.
+  - `TestBypassReasonGoneOutsideQuarantine`.
+  - **Review Focus 5:** `TestBypassReasonAfterAgentDownStartStillStands`: MySQL dinyalakan ulang dengan benar selagi agent mati; sampai putaran penjaga pertama yang menjangkau MySQL, laporan pertama masih P169, dan putaran itu menghapusnya (salahnya hanya ke arah "belum terjamin"; kalimat "yang dilihat agent" benar).
+  `go test ./internal/agent/drivers/mysql/ -run 'TestBypass|TestThreeCallersSameAnswer|TestFirstSnapshotReadsStartResult|TestGuardRechecksInTheRound' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+- [ ] **Step 4: Regresi dan ujung ke ujung.** `TestQuarantinedStockInstallLocked`: pemasangan uji bawaan dikarantina → "Terkunci", tanpa peringatan, pada jenis `systemd`, `initscript`, `mysqld_safe` (unit, dengan `Host` palsu per jenis). `TestE2EBypassedStartOpensAndClosesBothAlerts` (`internal/panel/`): master lama dikarantina; MySQL-nya dinyalakan dengan `--skip-init-file` → penjaga mengunci lagi, baris **Kunci start** "belum terjamin" dengan P169, peringatan "kunci start tidak dipakai MySQL" dan "belum terjamin terkunci" terbuka; dinyalakan ulang tanpa opsi → "Terkunci", keduanya tertutup.
+  `go test ./internal/panel/ -run 'TestE2EBypassedStartOpensAndClosesBothAlerts' -count=1 -timeout 9m` → PASS.
+- [ ] **Step 5:** Ganti kalimat README dan spek dengan teks di atas (kata demi kata).
+- [ ] **Step 6: Commit:** `fix(agent): start lock reads "not guaranteed" after a start that bypassed it`.
+
+### Task D3: Catatan tahan di agent (butir 2, Perilaku 1)
+
+Rancangan butir 2, Perilaku 1; U5; teks P139 (D10), P141 (D12). Task ini hanya
+menulis, menghapus dan melaporkan catatan; penegakannya di D4. Aturan 4, 5 dan 6
+mengikuti R115 (B3, B2, B1) dan lebih ketat daripada rancangan.
+
+**Files:**
+- Create: `A/hold.go`, `A/hold_test.go`
+- Modify: `A/promote.go` (`restoreAs` di `openWrites` `:626-647`, `ownWritesHeld` `:703`, `textOldUnread` `:749`, baris log `:653-654` versi rancangan, `finishPromote` `:1048`), `A/configure.go` (`mysql.setReadOnly` `:96`), `A/driver.go` (`Register` `:215`), `A/pins.go` (`SetRole` `:519`, `settleRebuilt` `:817`), `A/promoting_guard.go` (`promotingGuarded` `:22`), `A/promote_lock.go` (`GuardTick` `:802`), `A/status.go`, `A/health.go`; `internal/proto/mysql.go` (`MySQLStatus`), `internal/proto/health.go` (`HealthSnapshot`)
+- Test: `A/hold_test.go`, `A/promote_test.go` (atau berkas test promote yang ada), `A/pins_test.go`, `A/promoting_guard_test.go`
+
+**Interfaces:**
+- Consumes (ada): `Pins.ReadPromoting`, `Pins.ClearPromoting`, `writeJSON`, `readJSON`, `Driver.PromoteRequestPending`, `NoWrites`.
+- Produces:
+  ```go
+  // HoldFile is the hold record in the pin directory (synced on write).
+  const HoldFile = "promote-hold"
+
+  // Hold: replication on this replica is held after a promote that did
+  // not finish. Cause is one of the HoldCause constants.
+  type Hold struct {
+      OldSource string    // host:port of the master the promote was from
+      At        time.Time // when the hold began (kept on a rewrite)
+      Cause     string
+  }
+  const (
+      HoldCauseRestore = "restore"     // promote undone, own writes not excluded
+      HoldCauseCommand = "command"     // mysql.holdCandidate (Task D10)
+      HoldCauseRelock  = "relock"      // mysql.setReadOnly on over a promote record
+      HoldCauseFound   = "found"       // the agent found a locked replica holding a promote record
+  )
+  // WriteHold writes the record; one already on file keeps its At.
+  func (p *Pins) WriteHold(h Hold) error
+  func (p *Pins) ReadHold() (Hold, bool, error)
+  func (p *Pins) ClearHold() error
+  // ClearHoldAndPromoting removes the hold record, then the promote record.
+  func (p *Pins) ClearHoldAndPromoting() error
+
+  // proto: unix seconds, 0 = not held (keeps HealthSnapshot comparable).
+  // MySQLStatus:    HeldSince int64 `json:"held_since,omitempty"`
+  // HealthSnapshot: HeldSince int64 `json:"held_since,omitempty"`
+  ```
+  `WriteHold` adalah **satu-satunya** tempat catatan tahan ditulis; D13a menambahkan di dalamnya penghapusan tanda "terbuka".
+
+Aturan (keempat tempat tulis, lalu tempat hapus):
+1. `restoreAs` saat `ownWritesHeld` menahan, **untuk keempat sebabnya** (lihat "Fakta rancangan yang sudah berubah"), sebelum teksnya dikembalikan: `WriteHold{OldSource: key, Cause: HoldCauseRestore}`. Gagal menulis → teks tahan tetap dikembalikan, kegagalannya dicatat di log pekerjaan (`catatan tahan gagal ditulis: %v`) dan di log agent; bila catatan promote ada, aturan 4 menulisnya di putaran penjaga berikutnya.
+2. `mysql.setReadOnly` on pada server berpin replika yang `read_only`-nya terbaca OFF **dan** punya catatan promote yang terbaca: `WriteHold{Cause: HoldCauseRelock, OldSource: catatan itu}` sebelum pernyataan kunci dikirim. Tanpa catatan promote: tidak (langkah muat data memakai perintah yang sama). Catatan promote tidak terbaca → perintah berjalan seperti hari ini, tanpa catatan tahan, dan kegagalan bacanya dicatat.
+3. Perintah tahan: di D10 (memakai `WriteHold`).
+4. **Ditemukan agent** (R115/B3; lebih ketat daripada rancangan butir 2, Perilaku 1, yang menuntut replikasi berhenti): saat agent menyala (`Register`, sesudah `settleLeftOpenAtStart`), tanpa gagal bila MySQL belum menjawab, **dan di tiap putaran penjaga** untuk pin replika (`GuardTick`, di bawah `promoteMu`; putaran yang dilewati karena sebuah perintah memegang `promoteMu` dicoba lagi di putaran berikutnya): pin replika, catatan promote **terbaca** ada di berkas, kedua bendera ON, tidak ada permintaan promote di agent ini (`PromoteRequestPending`), belum ada catatan tahan → `WriteHold{OldSource: master lama di catatan itu, Cause: HoldCauseFound}`, **apa pun keadaan replikasinya** (berjalan, `Connecting`, berhenti, tanpa kanal). Penjaga D4 lalu menghentikan replikasinya; sampai D4 masuk catatan itu hanya ditulis dan dilaporkan. Catatan promote tidak terbaca → tidak ada catatan tahan yang ditulis (P108 menolak di sana) dan kegagalan bacanya dicatat. Server yang bisa ditulis atau setengah terkunci (`read_only` ON, `super_read_only` OFF) tidak ditahan di sini: kelanjutan promote yang mengurusnya. **Mengapa tiap putaran, bukan hanya saat menyala:** server yang kembali berpin replika lewat `set-role replica` sesudah `set-role quarantined` (petunjuk batal pertanyaan P57), atau yang terkunci lagi lewat jalan selain `mysql.setReadOnly`, tidak boleh memegang catatan promote tanpa catatan tahan sampai agent kebetulan dinyalakan ulang: teks penolakan dan teks "sudah berakhir" panel menunjuk ke halaman replikanya, dan hanya baris "Ditahan" yang punya jalan keluar di sana. Pembersihan, di tempat yang sama: catatan tahan pada server berpin **master** → `ClearHold`; pada pin karantina atau unassigned kedua catatan **dibiarkan**.
+5. Hapus keduanya (`ClearHoldAndPromoting`): `finishPromote` yang berhasil (di tempat `ClearPromoting` hari ini, `:1082`); `restoreAs` yang menjalankan replikasi lagi (`:637`); `settleRebuilt` (`:831`); `SetRole` **hanya bila peran barunya master** (jalan root kalimat P134k). `SetRole` ke karantina, ke unassigned, dan dari replika ke replika: kedua catatan **tetap** (R115/B2: sesudah `set-role quarantined` lalu `set-role replica` server itu harus sama terjaganya seperti sebelumnya; karantina berakhir dengan catatan terhapus hanya lewat `settleRebuilt`, sesudah isi server diganti di bawah persetujuan root).
+6. **`mysql.releaseRole` tidak menghapus catatan apa pun, dan ditolak selama catatan promote ada** (R115/B1; rancangan butir 2, Perilaku 1 menyebut "pelepasan peran", ditulis sebelum catatan promote menjadi penjaga): `"mysql.releaseRole": true` ditambahkan ke `promotingGuarded` (`A/promoting_guard.go:22`), jadi pada pin replika dengan catatan promote terbaca jawabannya P107 dengan nama perintah itu, tidak terbaca → P108 (sesudah D4: P183 bila ditahan; sesudah D13a: P182, P184). Tanpa penolakan itu panel yang dibobol melepas peran kandidat yang sudah terbuka dan kanalnya sudah dihapus (`RESET REPLICA ALL` di `finishPromote`, `A/promote.go:1056-1061`, sebelum `PromoteToMaster` `:1074`), lalu memuat ulang server itu tanpa root. Pada server yang ditahan **tanpa** catatan promote `mysql.releaseRole` berjalan seperti hari ini dan catatan tahan **tetap** (server yang kelak dipin replika lagi tetap ditahan sampai bukti D4 melepasnya). *Harganya untuk operator:* **Lepas replika** pada pemegang catatan promote ditolak agent sampai catatan itu berakhir (bukti **Start replika**, promote tuntas, bangun ulang di bawah persetujuan root, atau `set-role master` root).
+7. `mysql.status` dan laporan kesehatan membawa `HeldSince` (dari `Hold.At`); berkas tidak terbaca → field tidak diisi dan galatnya dicatat (penegakan D4 tetap menolak).
+8. P139 menggantikan **hanya** kalimat penutup `textOldUnread` (`Jangan jalankan replikasi kembali sendiri; hubungi administrator MySQL, yang memeriksa hal itu begitu master lama bisa dibaca`). Tiga kepala lain (`divergedText` dengan `textNothingByHand`) tidak diubah: larangan "dengan tangan" di sana tetap benar.
+9. P141 menggantikan baris log "seperti sebelum promote" pada jalur `trusted` yang menjalankan replikasi padahal replikasi sudah berhenti saat promote mulai. **Periksa dulu** apakah baris itu masih ada (Task 21 menulis P43 di sana); bila P43 sudah berkata hal yang sama, P141 tidak dipakai dan dilaporkan.
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan yang mencapainya | Jalan keluar yang disebut |
+|---|---|---|---|
+| P139 (D10) | penutup `textOldUnread`: `Replikasi server ini ditahan; jalan keluarnya ada di halaman replika ini di panel` | promote batal, master lama tidak terbaca, uuid sendiri di `gtid_executed`, tidak `trusted` | halaman replika (D5: kalimat P134a/b/c/k menurut keadaan) |
+| P141 (D12) | log pekerjaan: `master lama %s tidak bisa dibaca (%s); server ini tidak bisa ditulis selama promote ini, jadi replikasi dijalankan` | promote batal, master lama tidak terbaca, `trusted` | tidak ada (replikasi berjalan) |
+
+- [ ] **Step 1: Ukur dulu U5 dan keadaan sesudah mysqld menyala sendiri** (R115/B3), sebagai test regresi mysqld sungguhan yang tinggal:
+  - (a) `TestHeldWithoutMarkerStartReplicaRunsToday`: replikasi dihentikan sebelum promote, promote darurat batal dengan master lama tidak terbaca dan uuid sendiri di set, percobaan tidak menulis catatan promote → `mysql.startReplica` hari ini menjalankan replikasi tanpa memeriksa apa pun.
+  - (b) `TestHeldReplicationStartsItselfAfterMysqldRestart`: kandidat ditahan, mysqld dinyalakan ulang → kanal berjalan sendiri.
+  - (c) `TestRebootStateOfMarkerHolder`, tiga subtest. Tiap subtest mencatat di log test, **sesudah mysqld menyala sendiri dan sebelum agent menyentuhnya** (agent test dihentikan dulu), lalu sekali lagi sesudah rutin menyala agent (`Register`: `settleLeftOpenAtStart`) dan satu putaran penjaga: `@@global.read_only`, `@@global.super_read_only`, `Replica_IO_Running`, `Replica_SQL_Running`, dan dari mana nilai bendera itu datang (`performance_schema.persisted_variables`, berkas konfigurasi, `init_file` kunci start):
+    - (i) kandidat pemegang catatan promote yang **belum dibuka** (promote dihentikan sesudah catatan ditulis, sebelum pernyataan pembuka), mysqld dinyalakan ulang. Harapan: kedua bendera ON; replikasi berjalan sendiri (`Yes` atau `Connecting`).
+    - (ii) agent dihentikan di antara penulisan catatan promote dan `STOP REPLICA`, mysqld tidak dimatikan. Harapan: kedua bendera ON; replikasi berjalan.
+    - (iii) kandidat yang **sudah dibuka** promote (pernyataan pembuka dijawab OK, `SET PERSIST`, `A/promote_open.go:122-123`; promote dihentikan sebelum `RESET REPLICA ALL`), mysqld dinyalakan ulang. Tanpa harapan: **catat** apakah server itu kembali bisa ditulis, kedua bendera ON, atau setengah terkunci, dan apa yang menentukannya. Dua hasil pertama punya cerita di "Sambungan butir 3" (bisa ditulis → tabel Perilaku 4 butir 3; kedua bendera ON → ditahan aturan 4).
+  **Lanjut** bila (a), (b), (i) dan (ii) seperti harapan. **Berhenti, tidak ada kode produk, lapor ke pengendali dengan keluaran ukurnya** bila: (a) atau (b) tidak terjadi (Fakta butir 2 salah di titik itu); di (i) atau (ii) bendera tidak terbaca kedua-duanya ON, atau replikasi tidak berjalan sendiri (aturan 4 ditulis untuk keadaan itu; pengendali memutuskan apakah ia tetap); di (iii) hasilnya setengah terkunci, atau berbeda antara "sebelum agent" dan "sesudah agent menyala" tanpa dijelaskan `settleLeftOpenAtStart` (agent sendiri mengubah bendera kandidat yang sudah terbuka). Catat juga, tanpa aturan berhenti, bahwa pada kandidat yang ditahan **dengan** catatan promote `mysql.startReplica` kini dijawab P107.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestHeldWithoutMarkerStartReplicaRunsToday|TestHeldReplicationStartsItselfAfterMysqldRestart' -count=1 -timeout 9m`, lalu `-run 'TestRebootStateOfMarkerHolder' -count=1 -timeout 9m`.
+  Sesudah D4, test pertama dibalik menjadi test penolakan (D4 Step 3).
+- [ ] **Step 2: Periksa dulu.** (a) Keempat cabang `ownWritesHeld` dan satu-satunya pemanggilnya (`restoreAs`); bila ada pemanggil lain, ia juga menulis catatan. (b) Tempat `ClearPromoting` dipanggil (`A/pins.go:831`, `A/promote.go:553`, `:637`, `:1082`): `:553` (`checkResume`, catatan kedaluwarsa) sudah tidak ada sesudah D0a-1. (c) `SetRole` (`A/pins.go:519`): di mana peran baru diketahui; pastikan hari ini ia tidak menyentuh catatan promote. `mysql.releaseRole` (`A/replication.go:175`, `refuseReplicating` `:680`, `Pins.Release` `A/pins.go:704`): urutan `d.allow` terhadap `promotingRefusal`, supaya penolakan catatan promote datang sebelum ada yang diubah; tombol panel mana yang mengirim perintah itu (**Lepas replika**; periksa **Hapus server**) dan apa yang dilihat operator saat ditolak: tulis di laporan (untuk D5 dan D20). (d) `HealthSnapshot` dibandingkan dengan `==` di mana; field `int64` tidak mengubahnya. (e) `GuardTick` untuk pin replika (`A/promote_lock.go:802`): tempat pemeriksaan aturan 4 dipasang, di bawah `promoteMu`, dan bagaimana putaran yang dilewati dicoba lagi. (f) Selagi `mysql.promote` berjalan, `PromoteRequestPending` benar dari sebelum catatan promote ditulis sampai perintah itu selesai, juga di jalur `restore`: bila di dalam satu perintah promote ada jendela "catatan ada, permintaan tidak", **berhenti dan lapor** (aturan 4 akan menahan kandidat di tengah promote).
+- [ ] **Step 3:** Test gagal, lalu implementasi:
+  - `TestHoldRecordRoundTrip`; `TestWriteHoldKeepsFirstTime`; `TestHoldFileSynced` (lewat seam tulis yang ada).
+  - `TestRestoreHoldWritesRecord`: subtest per sebab (transaksi sendiri; perbandingan gagal; set sendiri tidak terbaca; master tidak terbaca dengan uuid sendiri, masing-masing (a) replikasi sudah berhenti, (b) catatan percobaan sebelumnya, (c) pernyataan pembuka sudah dikirim) → catatan ada dengan `HoldCauseRestore` sebelum galat kembali.
+  - `TestRestoreStartsReplicationClearsBoth`.
+  - `TestTextOldUnreadEndsWithP139`: teks utuh; tiga kepala lain tidak berubah (dibandingkan dengan teks hari ini).
+  - `TestRelockOverPromoteRecordHolds`; `TestRelockWithoutPromoteRecordDoesNotHold`; `TestRelockOnAlreadyReadOnlyDoesNotHold`.
+  - `TestFoundHoldWhateverReplicationDoes`: pin replika + catatan promote terbaca + kedua bendera ON + tanpa permintaan promote × replikasi (berjalan; `Connecting`; berhenti; tanpa kanal) → catatan tahan dengan `HoldCauseFound` dan `OldSource` dari catatan promote, saat menyala **dan** di putaran penjaga; `TestFoundHoldNotWhilePromotePending`; `TestFoundHoldNotWhenWritableOrHalfLocked`; `TestFoundHoldNotWhenMarkerUnreadable` (galat dicatat); `TestFoundHoldRetriedUntilMySQLAnswers`; `TestFoundHoldKeepsExistingRecord` (catatan tahan yang ada tidak ditimpa: `At` dan `Cause` tetap); `TestHoldClearedOnMasterPinKeptOnQuarantinedAndUnassigned`.
+  - `TestSetRoleToMasterClearsHoldAndPromoting`; `TestSetRoleToQuarantinedOrUnassignedKeepsBoth` (dari replika; kedua berkas sama byte demi byte); `TestSetRoleReplicaToReplicaKeepsHold`; `TestQuarantineThenReplicaIsHeldAgain` (`set-role quarantined` lalu `set-role replica`: kedua berkas sama byte demi byte; bila sebelumnya tidak ada catatan tahan, satu putaran penjaga menulisnya); `TestSettleRebuiltClearsHold`; `TestFinishPromoteClearsHold`.
+  - **R115/B1:** `TestReleaseRoleRefusedWhilePromoteRecord`: dua keadaan, (1) bisa ditulis, pin replika, catatan promote, tanpa kanal (sesudah `RESET REPLICA ALL` di `finishPromote`, sebelum `PromoteToMaster`); (2) ditahan, kedua bendera ON, tanpa kanal; masing-masing × catatan terbaca (P107 dengan `mysql.releaseRole`) dan tidak terbaca (P108) → ditolak, pin tetap replika, berkas catatan promote dan catatan tahan sama byte demi byte, `mysql.dropDatabases` sesudahnya tetap ditolak. `TestReleaseRoleOnHeldWithoutPromoteRecordKeepsHold`. `TestEveryReplicationStarterIsGuardedOrExempt` (D0a-1) tetap hijau dengan `mysql.releaseRole` di himpunan.
+  - `TestStatusAndSnapshotCarryHeldSince`; `TestSnapshotStillComparable`.
+  `go test ./internal/agent/drivers/mysql/ ./internal/proto/ -run 'TestHold|TestWriteHold|TestRestoreHold|TestRestoreStartsReplication|TestTextOldUnread|TestRelock(Over|Without|OnAlready)|TestFoundHold|TestHoldClearedOnMasterPin|TestSetRole(ToMaster|ToQuarantinedOrUnassigned|ReplicaToReplica)|TestQuarantineThenReplicaIsHeldAgain|TestReleaseRole(Refused|OnHeld)|TestSettleRebuiltClearsHold|TestFinishPromoteClearsHold|TestStatusAndSnapshotCarryHeldSince|TestSnapshotStillComparable' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+- [ ] **Step 4: Commit:** (dua) `fix(agent): refuse releaseRole on a server holding a promoting marker`; `feat(agent): record the hold of a replica after a promote that did not finish`.
+
+### Task D4: Penegakan catatan tahan; bukti dan lepas (butir 2, Perilaku 2 sampai 5)
+
+Rancangan butir 2, Perilaku 2, 3, 4, 5, 8; U11; teks P136 (D7), P137 (D8),
+P138 (D9), P148 (D26), P161 (D40), P162 (D41); P171 (R114 butir 2); P183
+(R114 butir 1 (b)); P187 (R115/F1). Jalan (b) di "Sambungan butir 3"
+("Berlaku untuk semua task D") adalah cerita yang ditegakkan task ini.
+
+**Files:**
+- Create: `A/hold_release.go`, `A/hold_release_test.go`
+- Modify: `A/pins.go` (`Allow` `:883`, `sourceOf`), `A/promoting_guard.go`, `A/replication.go` (`mysql.startReplica` `:127`, `mysql.startUntil`, `mysql.setReplicationFilter`, `mysql.configureReplication`), `A/repoint.go` (`:198`, `:233`), `A/promote_lock.go` (`GuardTick` `:802`), `internal/proto/mysql.go`
+- Test: `A/hold_release_test.go`, `A/promoting_guard_test.go`, `A/repoint_test.go`
+
+**Interfaces:**
+- Consumes (D3): `Pins.ReadHold`, `Pins.ClearHoldAndPromoting`, `Hold`. Consumes (ada): `readPeer`, `dialAt`, `Pins.SourceDial`, `ownWrites(ctx, db, set)`, `candidateSetUnknown`, `Driver.PromoteRequestPending`, `currentStatus`, `promoteMu`, `Pins.promotingRefusal`.
+- Produces:
+  ```go
+  // proto: the parameter of mysql.startReplica (absent from a 0.2.0 panel).
+  type StartReplicaParams struct {
+      // Source is the master's account for the hold's proof; nil when the
+      // panel sends none.
+      Source *PeerCred `json:"source,omitempty"`
+  }
+  // proto.ReplicaStatus gains, in mysql.startReplica's answer only:
+  //   HoldReleased bool `json:"hold_released,omitempty"`
+
+  // heldRefusal refuses cmd on a server pinned replica or unassigned with a
+  // hold record (readable or not); nil when there is none, and always nil on
+  // a server pinned master or quarantined. cmd is a command that starts
+  // replication: P138 for mysql.startReplica without Source, P187 for the rest.
+  func (d *Driver) heldRefusal(cmd string) error
+
+  // releaseHold proves this server holds nothing its pinned master lacks
+  // and starts replication again; the caller holds promoteMu.
+  func (d *Driver) releaseHold(ctx context.Context, h Host, src proto.PeerCred) (*proto.ReplicaStatus, error)
+
+  // guardHeld stops replication found running on a held server pinned
+  // replica; nothing on any other pin, and nothing
+  // while a promote request is pending. The caller holds promoteMu.
+  func (d *Driver) guardHeld(ctx context.Context, h Host)
+  ```
+
+Aturan:
+- **Selama catatan tahan ada** (atau berkasnya tidak terbaca) pada server berpin replika atau unassigned, agent menolak setiap perintah yang menjalankan replikasi, kecuali: `mysql.startReplica` dengan `Source` (bukti), `mysql.repoint`, `mysql.promote`. Daftar perintahnya ditetapkan di Step 2 dari kode (yang terlihat: `mysql.startReplica`, `mysql.startUntil`, `mysql.setReplicationFilter` (`STOP … START`), `mysql.configureReplication` bila ia memulai kanal). Teks penolakannya: `mysql.startReplica` tanpa `Source` → P138 (baris 1 bukti); **perintah lain** → P187 dengan nama perintahnya (R115/F1: di sana "perbarui panel" tidak benar). Pada server yang ditahan **dan** memegang catatan promote, penolakan catatan promote (P183) datang lebih dulu; P187 hanya terlihat pada server yang ditahan tanpa catatan promote. Pada server berpin **karantina** atau **master** `heldRefusal` dan `guardHeld` tidak berbuat apa-apa (R115/B2): `set-role quarantined` tidak menghapus catatan tahan (D3), dan di sana mode ketat dan `guardQuarantined` yang berlaku.
+- **Urutan terhadap P107** (R114 butir 1 (a)): di `Pins.Allow`, `mysql.startReplica` pada server yang punya catatan tahan **terbaca** dan catatan promote terbaca tidak dijawab P107; ia diteruskan ke bukti. Catatan promote **tidak terbaca** → P108 seperti hari ini. Semua perintah lain di `promotingGuarded` (termasuk `mysql.setReplicationFilter`, D0a-1, dan `mysql.releaseRole`, D3) tetap ditolak pada server yang ditahan dan memegang catatan promote: **catatan tahan tidak melonggarkan penolakan pemuatan** (R114 butir 1 (b)); teksnya di sana P183, yang menyebut jalan root. Server yang ditahan **tanpa** catatan promote tidak terkena `promotingGuarded`: **Resync ulang** dari panel berjalan, dan salinan penuh yang berhasil menghapus catatan tahan lewat bukti di **Start replika** penutupnya (D5 mengirim akun di langkah itu).
+- **Bukti** (`releaseHold`), di bawah `promoteMu`; yang pertama cocok menolak:
+
+  | Urutan | Syarat | Tidak → |
+  |---|---|---|
+  | 1 | `Source` dikirim | P138 |
+  | 2 | tidak ada permintaan promote di agent ini | P162 |
+  | 3 | kanal replikasi ada (`currentStatus` tidak nil) | P148 |
+  | 4 | kedua bendera server ini ON | P161 (`%s` = `writableFlags`-nya sendiri: `read_only=…, super_read_only=…`) |
+  | 5 | master terbaca: `Source` harus sumber yang dipin (`sourceOf` → penolakan pin sumber yang ada), dibaca di alamat tercatat (`SourceDial`, `dialAt`) | P137 |
+  | 6 | set server ini dan set master memuat GTID (`candidateSetUnknown` salah untuk keduanya) | P171 |
+  | 7 | `GTID_SUBTRACT(set server ini, set master)` kosong | P136 |
+
+  Lolos → `ClearHoldAndPromoting`, lalu `START REPLICA` dan `awaitStarted` seperti `StartReplica`; jawaban membawa `HoldReleased: true`. `START REPLICA` gagal sesudah catatan dihapus → galat seperti hari ini; server tidak ditahan lagi (buktinya sudah lolos).
+- **Penjaga:** di `GuardTick` untuk pin replika, sesudah `guardStartLock` dan sesudah pemeriksaan "ditemukan agent" D3 (yang bisa menulis catatan tahan di putaran yang sama): catatan tahan ada dan `!PromoteRequestPending()` → bila IO atau SQL berjalan, `STOP REPLICA`; dicatat `Warn` paling banyak sekali per `warnEvery`. Selagi ada permintaan promote: tidak disentuh (promote menjalankan penerap relay log sendiri).
+- **`mysql.repoint`** yang lolos pemeriksaan selisihnya sendiri (langkah 3, `A/repoint.go:19-52`) dan menjalankan replikasi ke master baru → `ClearHoldAndPromoting` sebelum `START REPLICA` (`:233`). Ada selisih → seperti sekarang ("Perlu dibangun ulang"), kedua catatan tetap. Jalur gagal yang menjalankan lagi kanal lama (`:198`) pada server yang ditahan: **tidak** menjalankannya; catatan tetap.
+- **`mysql.promote`**: logika tidak berubah; berhasil dan `restore` sudah di D3.
+- Versi campuran: panel 0.2.0 tidak mengirim `Source` → P138. Agent 0.2.0 tidak mengenal apa pun dari ini.
+- Tidak dikerjakan: tombol atau perintah root baru untuk melepas penahanan.
+
+Teks dan keadaan (semua dari agent; server tetap ditahan):
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P136 (D7) | `server ini memuat transaksi yang tidak ada di master %s (%s); replikasi tidak dijalankan dan server ini tetap ditahan. Isinya harus disalin ulang dari master: "Resync ulang" di halaman replika ini. Bila "Resync ulang" ditolak karena master masih terkunci oleh promote, selesaikan dulu pekerjaan promote itu` | baris 7 | **Resync ulang** (dengan catatan promote: lalu P183); pekerjaan promote bila master terkunci |
+| P137 (D8) | `master %s tidak bisa dibaca (%s), jadi belum bisa dibuktikan server ini tidak memuat transaksi sendiri; replikasi tidak dijalankan dan server ini tetap ditahan. Coba lagi sesudah master itu terjangkau` | baris 5 | tekan lagi sesudah master terjangkau |
+| P138 (D9) | `replikasi server ini ditahan sesudah promote yang dibatalkan, dan panel tidak mengirim akun untuk membandingkannya dengan master; replikasi tidak dijalankan. Perbarui panel, atau salin ulang server ini dengan "Resync ulang"` | baris 1: `mysql.startReplica` tanpa `Source` (panel 0.2.0, atau akun tidak bisa disusun panel) | perbarui panel; **Resync ulang** |
+| P187 (bukan dari rancangan; R115/F1) | `replikasi server ini ditahan sesudah promote yang dibatalkan; perintah %s tidak dijalankan. Jalan keluarnya ada di halaman replika ini di panel` | `heldRefusal` untuk perintah penjalan replikasi selain `mysql.startReplica` (`mysql.startUntil`, `mysql.setReplicationFilter`, `mysql.configureReplication` yang memulai kanal), pada server yang ditahan **tanpa** catatan promote, pin replika atau unassigned | halaman replika (D5: baris "Ditahan" dengan kalimat P134a/b/c/k: **Start replika** berbukti, **Resync ulang**) |
+| P148 (D26) | `server ini ditahan dan konfigurasi replikasinya sudah tidak ada; replikasi tidak bisa dijalankan. Salin ulang server ini dari master: "Resync ulang" di halaman replika ini` | baris 3 | **Resync ulang** |
+| P161 (D40) | `server ini tidak terkunci penuh (%s); replikasi tidak dijalankan. Tekan "Kunci kembali" di halaman replika ini dulu (bila tombol itu menunjuk ke pekerjaan promote, selesaikan di sana), lalu "Start replika" lagi` | baris 4 | **Kunci kembali** (D17: P167 menunjuk pekerjaan promote), lalu **Start replika** |
+| P162 (D41) | `promote sedang berjalan di server ini; replikasi tidak dijalankan. Tunggu sampai pekerjaan promote itu berakhir, lalu tekan lagi` | baris 2 | tunggu, tekan lagi |
+| P183 (menggantikan P107 pada server yang ditahan; R114 butir 1 (b)) | `server ini ditahan sesudah promote yang tidak tuntas (master lama %s, sejak %s) dan mungkin memuat tulisan sendiri, jadi perintah %s ditolak supaya tulisan itu tidak hilang. Bila tulisan itu memang hendak dibuang dan server ini dimuat ulang dari masternya, jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu ulangi pemuatan dari panel dan setujui di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Bila panel menolak pemuatan itu karena pekerjaan promotenya belum berakhir, ikuti dulu petunjuk penolakan itu` | perintah `promotingGuarded` selain **Start replika** berbukti (pemuatan, `mysql.setReplicationFilter`, `mysql.releaseRole`), pada server bukan karantina dengan catatan tahan dan catatan promote terbaca | root: `set-role quarantined` (pertanyaan P57; batalnya `set-role replica` mengembalikan keadaan ini), lalu pemuatan dari panel dengan `approve` |
+| P171 (bukan dari rancangan; R114 butir 2) | `set GTID server ini atau master %s kosong atau tidak memuat GTID, jadi belum bisa dibuktikan server ini tidak memuat transaksi sendiri; replikasi tidak dijalankan dan server ini tetap ditahan. Isinya harus disalin ulang dari master: "Resync ulang" di halaman replika ini` | baris 6 | **Resync ulang** |
+
+`%s` kedua P136 = selisihnya, dipotong `maxGTIDText` seperti teks sejenis; `%s` kedua P137 = `PeerState.Err` (sudah dibatasi).
+
+- [ ] **Step 1: Ukur dulu U11** sebagai test mysqld sungguhan yang tinggal: `TestEmergencyPromoteToHeldCandidateWithRelayLog`: kandidat ditahan (replikasi berhenti, sisa relay log yang belum diterapkan, kedua bendera ON, catatan tahan dari D3), master dimatikan → `mysql.promote` darurat diterima dan tuntas, relay log diterapkan. **Berhenti dan lapor** bila agent menolak karena sebab selain penjaga yang menghentikan penerapnya (jalan keluar "master tumbang" butir 2 tidak ada).
+  `go test ./internal/agent/drivers/mysql/ -run 'TestEmergencyPromoteToHeldCandidateWithRelayLog' -count=1 -timeout 9m`
+- [ ] **Step 2: Periksa dulu.** (a) Daftar lengkap perintah agent yang menjalankan replikasi (`grep -n 'START REPLICA' internal/agent`): tulis di laporan, tiap baris dengan "tunduk" atau "dikecualikan (jalur 3, 4, 5)". (b) `promotingGuarded` dan `promotingRefusal` (`A/promoting_guard.go`): pastikan `mysql.startReplica` masih di dalamnya dan `Allow` memanggilnya sesudah tabel peran; bila bentuknya lain, sesuaikan tempat pengecualian, bukan aturannya. (c) **Jalan root P183 (R114 butir 1 (b)):** telusuri, pada server yang ditahan dengan catatan promote, langkah-langkah **Resync ulang** (`mysql.dropDatabases`/`mysql.dumpFrom`/`mysql.cloneFrom`/`mysql.configureReplication`) → P183; lalu sesudah `set-role quarantined` (pertanyaan yang dilihat root di kandidat adalah P57, petunjuk batalnya `set-role replica`; kedua catatan dan pin sumber **tetap**, D3; server karantina dikecualikan dari penolakan catatan promote dan dari `heldRefusal`): gerbang ketat meminta persetujuan root untuk tiap perintah pemuatan, dan `settleRebuilt` menghapus kedua catatan dan menulis pin replika. Lalu jalan batalnya: `set-role replica` sesudah `set-role quarantined` → kedua catatan masih ada, server ditahan lagi, pemuatan dijawab P183 lagi. **Berhenti dan lapor** bila jalan root itu tidak sampai ke permintaan persetujuan (P183 lalu menyebut jalan yang tidak ada). (d) Server yang ditahan **tanpa** catatan promote: langkah penutup **Resync ulang** yang menjalankan replikasi (`mysql.configureReplication`, `mysql.startReplica`) harus lolos `heldRefusal` lewat bukti; tulis di laporan langkah mana yang membawa akun master dan pastikan `mysql.configureReplication` di sana tidak memulai kanal sebelum bukti. **Berhenti dan lapor** bila ada langkah **Resync ulang** yang dijawab `heldRefusal` (P187) sebelum `mysql.startReplica` penutup: P136, P148, P171 dan P187 lalu menyebut tombol yang tidak sampai. (e) **Server unassigned yang masih membawa catatan** (hanya tercapai lewat `set-role unassigned` root, atau `mysql.releaseRole` pada server yang ditahan tanpa catatan promote; D3 membiarkan catatannya): dengan catatan promote, `set-role quarantined` dari sana diterima (pertanyaan C2) dan jalan P183 sama; tanpa catatan promote, telusuri **Buat replika** ke server itu: langkah-langkahnya harus sampai ke `mysql.startReplica` penutup yang membawa akun master (D5) tanpa dijawab P187 lebih dulu. **Berhenti dan lapor** bila **Buat replika** di sana berhenti di penolakan tanpa jalan keluar bernama: pengendali memutuskan apakah pelepasan peran tanpa catatan promote menghapus catatan tahan.
+- [ ] **Step 3:** Test gagal, lalu implementasi:
+  - `TestHeldRefusesEveryReplicationStart`: tiap perintah daftar Step 2 (a) × catatan terbaca / tidak terbaca → ditolak (P187 kata demi kata dengan nama perintahnya; `mysql.startReplica` tanpa `Source`: P138), tidak ada `START REPLICA` terkirim; `mysql.repoint`, `mysql.promote`, `mysql.stopReplica` tidak ditolak karena catatan tahan.
+  - `TestStartReplicaOnHeldGoesToProofNotP107`: catatan tahan + catatan promote terbaca + `Source` → bukti; tanpa catatan tahan → P107 seperti hari ini; catatan promote tidak terbaca → P108.
+  - `TestReleaseHoldMatrix`: tujuh baris tabel, teks P138, P162, P148, P161, P137, P171, P136 **kata demi kata**, urutan "yang pertama cocok"; di tiap penolakan kedua catatan tetap dan tidak ada `START REPLICA`.
+  - `TestReleaseHoldSourceMustBePinned`; `TestReleaseHoldReadsRecordedAddress`.
+  - `TestReleaseHoldClearsBothThenStarts`: urutan panggilan; jawaban `HoldReleased`.
+  - `TestGuardStopsReplicationOnHeld`; `TestGuardLeavesHeldAloneWhilePromotePending`; `TestHeldNothingOnMasterOrQuarantined` (`heldRefusal` nil dan `guardHeld` tidak mengirim apa pun pada pin master dan karantina, catatan tahan tetap di berkas; pada karantina perintah pemuatan sampai ke gerbang ketat).
+  - `TestRepointOnHeldClearsBothWhenNoDiff`; `TestRepointOnHeldKeepsBothOnDiff`; `TestRepointFailureDoesNotRestartOldChannelOnHeld`.
+  - Balik test D3: `TestHeldWithoutMarkerStartReplicaRunsToday` → `TestHeldWithoutMarkerStartReplicaRefused` (P138 tanpa akun; bukti dengan akun).
+  - mysqld sungguhan, `TestHeldRealMysqld` (satu instance pasangan, subtest berurutan, di bawah 9 menit): ditahan → mysqld restart → replikasi berhenti lagi dalam satu putaran penjaga; bukti lolos dan replikasi berjalan; satu transaksi sendiri disisipkan (`sql_log_bin=1`, akun berhak) → P136; `mysql.repoint` pada server yang ditahan.
+  - **Review Focus 1:** `TestHeldExitNamedByTextsWorks`: untuk tiap teks tabel di atas yang menyebut tombol, jalankan perintah agent yang dikirim tombol itu pada keadaan baris tersebut dan pastikan jawabannya menyebut langkah berikutnya yang bekerja: tanpa catatan promote tidak ada penolakan; dengan catatan promote jawabannya P183 kata demi kata, sesudah `set-role quarantined` perintah yang sama sampai ke gerbang ketat (`needs_local_approval`), tidak ke penolakan catatan promote, dan kedua catatan masih di berkas; sesudah `set-role replica` lagi (batal menurut P57) jawabannya P183 lagi dan **Start replika** masuk ke bukti. P187 dan P138: jalan keluar yang disebutnya (halaman replika: **Start replika** berbukti, **Resync ulang**) bekerja pada server yang ditahan tanpa catatan promote.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestHeld|TestStartReplicaOnHeld|TestReleaseHold|TestGuardStopsReplicationOnHeld|TestGuardLeavesHeldAlone|TestRepointOnHeld|TestRepointFailureDoesNotRestart' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS. `TestHeldRealMysqld` sendiri: `-run 'TestHeldRealMysqld' -count=1 -timeout 9m`.
+- [ ] **Step 4: Commit:** `feat(agent): enforce the hold; Start replika releases it only on proof`.
+
+### Task D5: Panel: status "Ditahan sesudah promote batal" dan jalan keluarnya (butir 2, Perilaku 6 dan 7)
+
+Rancangan butir 2, Perilaku 6 (status, D6), 7 (tabel), 8; teks P134 (D5,
+a, b, c, k), P135 (D6), P140 (D11).
+
+**Files:**
+- Modify: `internal/panel/monitor/status.go` (kode status `:16-38`, penilaian "Berhenti"/"Berhenti (di luar panel)"), `monitor/alerts.go` (peringatan "replika berhenti"), `P/controls.go` (`StartReplica` `:41`), `P/promote_view.go` (alasan kandidat `:306-326`), `internal/panel/web/handlers_mysql.go` (`CanStart` `:1376`, halaman replika), `web/handlers_controls.go` (flash Start replika), templat halaman replika
+- Create: `P/held.go`, `P/held_test.go`
+- Test: `monitor/status_test.go`, `P/held_test.go`, `P/controls_test.go`, `web/web_mysql_test.go`
+
+**Interfaces:**
+- Consumes (D3, D4): `HealthSnapshot.HeldSince`, `MySQLStatus.HeldSince`, `proto.StartReplicaParams`, `ReplicaStatus.HoldReleased`. Consumes (ada): `Runner.peerCred`, `Runner.LockRecords(masterID)`, `Runner.liveView`, `monitor.StatusDown`, `store.Replica`.
+- Produces:
+  ```go
+  // monitor
+  const StatusHeld = "Ditahan sesudah promote batal"
+  // Status.HeldSince time.Time (zero: not held), from the live snapshot.
+
+  // orchestrator
+  type HeldExit int
+  const (
+      HeldExitNone       HeldExit = iota // the server has a running job: no sentence
+      HeldExitStart                      // P134a
+      HeldExitPromoteJob                 // P134b (JobID set)
+      HeldExitMasterDown                 // P134c
+      HeldExitNoChannel                  // P134k
+  )
+  type HeldView struct {
+      Held  bool
+      Since time.Time
+      Exit  HeldExit
+      JobID string // the promote job whose lock record stands for this server
+  }
+  // HeldView is what the replica page shows for serverID; it reads only
+  // reports and records the panel already holds.
+  func (r *Runner) HeldView(serverID int64) (HeldView, error)
+
+  // StartReplica now reports whether the agent released a hold.
+  func (r *Runner) StartReplica(ctx context.Context, serverID int64) (released bool, err error)
+  ```
+
+Aturan:
+- `StatusHeld` menggantikan "Berhenti" dan "Berhenti (di luar panel)" selama laporan membawa `HeldSince`, dan **tetap** memicu peringatan "replika berhenti" yang ada (kunci peringatan tidak berubah).
+- `HeldExit`, dari atas, yang pertama cocok: server punya pekerjaan berjalan → `None`; laporan tanpa kanal replikasi → `NoChannel`; catatan kunci promote terencana berdiri untuk master topologi itu dengan kandidat server ini (`LockRecords`) → `PromoteJob`; master `StatusDown`, agent master tidak tersambung, atau laporannya tidak segar → `MasterDown`; selain itu → `Start`.
+- `StartReplica` **selalu** mengirim `StartReplicaParams{Source}` untuk replika yang punya topologi (akun replikasi topologi, alamat master seperti dijangkau replika: `peerCred`); akun tidak bisa disusun → dikirim tanpa `Source` dan agent menjawab P138 bila server ditahan. `released` → flash P140; selain itu flash hari ini.
+- **Start replika** tampil pada server yang ditahan (`CanStart` hari ini sudah benar bila status "berhenti"; pastikan `StatusHeld` terhitung "berhenti" di `handlers_mysql.go`). Penolakan agent ditampilkan sebagai teks agent (`agentErrText`), utuh sampai batas baris flash yang ada; **periksa** P136 terpanjang (dua host:port + 200 byte set) tidak terpotong sebelum nama tombolnya, dan naikkan batas flash untuk tombol ini bila terpotong.
+- Promote terencana: kandidat yang ditahan ditolak dengan alasan P135 (menggantikan "Berhenti dengan error"/"Dihentikan di luar panel" di `promote_view.go` untuk server itu). Mode darurat: D6.
+- Langkah penutup pekerjaan **Resync ulang** dan **Buat replika** yang menjalankan replikasi (`mysql.startReplica` di `P/resync.go` dan di pekerjaan Buat replika) mengirim `StartReplicaParams{Source}` yang sama: pada server yang ditahan tanpa catatan promote, salinan penuh yang berhasil lalu dilepas lewat bukti agent (D4).
+- **Lepas replika** pada server pemegang catatan promote ditolak agent (D3: `mysql.releaseRole` ditolak selama catatan promote ada; pada server yang ditahan teksnya P183): jawaban itu ditampilkan sebagai teks agent (`agentErrText`), utuh; panel tidak menambah penolakan sendiri. Jalan keluarnya kalimat P134 di halaman yang sama.
+- Tidak dikerjakan: tombol "Lepas penahanan".
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan (tabel Perilaku 7) | Jalan keluar yang disebut |
+|---|---|---|---|
+| P134 (D5) | status `Ditahan sesudah promote batal` / kalimat `Promote ke server ini dibatalkan pada %s. Sejak itu server ini tidak menerima data dari master. Agent menahan replikasinya karena belum terbukti server ini tidak memuat transaksi sendiri. %s` | laporan membawa `HeldSince`; `%s` kedua = satu kalimat di bawah, atau kosong selagi server punya pekerjaan berjalan | menurut kalimatnya |
+| P134a (D5a) | `Jalan keluarnya: "Start replika". Agent membandingkan dulu isi server ini dengan master; bila berbeda ia menolak, dan jalannya "Resync ulang".` | master terbaca, master tidak terkunci untuk server ini (dengan atau tanpa selisih) | **Start replika**; **Resync ulang** (dengan catatan promote: lalu P183) |
+| P134b (D5b) | `Master masih terkunci oleh promote itu. Selesaikan dulu di halaman pekerjaan promote %s.` | catatan kunci promote ke server ini berdiri | pekerjaan promote: **Buka kunci promote**, atau kotak D11 |
+| P134c (D5c) | `Master tidak tersambung. Bila master hidup lagi: "Start replika". Bila master memang mati: buka Promote darurat dari halaman master; halaman itu menunjukkan server mana yang bisa dipromosikan. Bila server ini yang dipromosikan, tulisan yang masuk ke master sejak %s tidak ikut.` | master tumbang atau tidak tersambung (tiga baris "master tumbang" tabel) | **Start replika**; Promote darurat (D6 menentukan kandidatnya; alasan P168 di daftar) |
+| P134k (D5k) | `Pengaturan replikasi server ini sudah tidak ada. Selagi master menyala: "Resync ulang". Bila master mati, hubungi administrator MySQL: server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master.` | kanal replikasi tidak ada | **Resync ulang** (dengan catatan promote: lalu P183); perintah root |
+| P135 (D6) | alasan di daftar kandidat promote terencana: `Ditahan sesudah promote batal: tekan "Start replika" di halaman replikanya dulu` | kandidat ditahan, mode terencana | **Start replika** |
+| P140 (D11) | flash: `Agent membuktikan server ini tidak memuat transaksi sendiri; replikasi dijalankan lagi.` | `mysql.startReplica` menjawab `HoldReleased` | tidak ada |
+
+- [ ] **Step 1: Periksa dulu.** (a) Di mana "Berhenti" dan "Berhenti (di luar panel)" diputuskan di `monitor/status.go` dan peringatan mana yang dibuka dari keduanya; `StatusHeld` harus masuk ke himpunan yang sama (tulis nama fungsinya di laporan). (b) P134k menyebut `set-role master` lalu `unlock-master` pada server berpin replika: **ukur** di agent (test CLI yang ada atau satu test baru, tanpa mysqld bila seam memungkinkan) bahwa `set-role master` dari replika lalu `unlock-master` memang membuka server itu dan bahwa D3 menghapus kedua catatan di `set-role`. **Aturan berhenti:** bila urutan itu tidak bekerja, P134k menyebut jalan yang tidak ada: lapor sebelum menulis teksnya. (c) Pertanyaan 1 (b): P134a dan P134k dipakai kata demi kata; pada server yang ditahan **dengan** catatan promote **Resync ulang** dijawab agent dengan P183 (D4). Langkah **Start replika** penutup pekerjaan Resync mengirim akun master (`StartReplicaParams.Source`), sama seperti tombolnya.
+- [ ] **Step 2:** Test gagal, lalu implementasi:
+  - `TestStatusHeldReplacesStopped` (kedua status); `TestStatusHeldKeepsReplicaStoppedAlert`.
+  - `TestHeldViewRows`: tujuh baris tabel Perilaku 7 → `Exit` yang benar; server sibuk → `None`.
+  - `TestHeldSentences`: P134 dengan tiap kalimat, kata demi kata, `%s` waktu dalam format waktu halaman yang ada.
+  - `TestStartReplicaSendsMasterAccount` (parameter yang diterima agent palsu); `TestStartReplicaNoCredentialSendsNone`; `TestStartReplicaReleasedFlashP140`; `TestStartReplicaRefusalShownWhole` (P136 terpanjang).
+  - `TestPlannedCandidateHeldReasonP135`; `TestStoppedNotHeldCandidateKeepsTodaysReason`.
+  - `TestStartButtonShownOnHeld`; `TestDetachRefusedByAgentOnHeldShownWhole` (agent palsu menolak `mysql.releaseRole` dengan P183: teksnya tampil utuh, baris replika tetap ada di panel, tidak ada langkah berikutnya yang dikirim).
+  - Versi campuran: `TestHeldFieldAbsentBehavesAsToday` (agent 0.2.0).
+  `go test ./internal/panel/monitor/ ./internal/panel/orchestrator/ ./internal/panel/web/ -run 'TestStatusHeld|TestHeldView|TestHeldSentences|TestStartReplica(Sends|NoCredential|Released|Refusal)|TestPlannedCandidateHeld|TestStoppedNotHeld|TestStartButtonShownOnHeld|TestDetachRefusedByAgentOnHeld|TestHeldFieldAbsent' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+- [ ] **Step 3: Commit:** `feat(panel): show a held replica and its way out`.
+
+### Task D6: Panel: promote darurat ke server yang ditahan bila tidak ada replika lain yang terdaftar (butir 2, Perilaku 6)
+
+Rancangan butir 2, Perilaku 6 (pelonggaran; jawaban pemilik A atas pertanyaan
+2); U14; teks P163 (D42), P168 (D47).
+
+**Files:**
+- Modify: `P/promote_view.go` (`PromoteView` `:135`, alasan kandidat `:306-326`, `errantCount` `:444`), `P/promote_refuse.go` (`promoteRefusals` `:195`), `internal/panel/web/handlers_promote.go` dan templat dialog promote darurat
+- Test: `P/promote_view_test.go`, `P/promote_test.go`, `web/web_promote_test.go`, `internal/panel/e2e_5b3b_test.go`
+
+**Interfaces:**
+- Consumes (D5): `monitor.StatusHeld`, `Status.HeldSince`. Consumes (ada): `Candidate`, `PromoteView`, `store.ReplicaNeedsRebuild` (nama status "Perlu dibangun ulang" di `internal/panel/store/topologies.go:83`), `Runner.pendingOldMaster`.
+- Produces:
+  ```go
+  // Candidate gains:
+  //   Held      bool      // its live report carries HeldSince
+  //   HeldSince time.Time
+  //   OwnCount  int       // transactions it holds that the master lacks (emergency: the master's own uuid not counted)
+  //   Others    []string  // names of the other registered replicas that keep a held server from being promoted
+
+  // otherRegisteredReplicas names every replica row of the topology but
+  // self, whatever its agent, report or replication state, except rows in
+  // state "Perlu dibangun ulang" and an old master still quarantined.
+  func otherRegisteredReplicas(reps []store.Replica, srvs []store.Server, oldMasters []store.Server, self int64) []string
+  ```
+
+Aturan:
+- Hanya mode **darurat**. Server yang ditahan layak **bila `otherRegisteredReplicas` kosong**. Baginya dua aturan tidak berlaku: "berhenti" dan "memuat transaksi di luar master". Semua aturan lain tetap: agent tersambung dan versinya sama, kunci start, keadaan replika siap atau perlu perhatian, laporan ada dan segar, MySQL menjawab.
+- Ada replika lain yang terdaftar (juga yang agent-nya terputus atau laporannya basi) → tidak layak, alasan P168 dengan nama-namanya.
+- Replika berhenti yang **tidak** ditahan tetap bukan kandidat, di mode mana pun.
+- Aturan yang sama dihitung lagi **saat dikirim** (`promoteRefusals`, di bawah `startMu`): replika yang didaftarkan sesudah dialog dibuka membatalkan pengiriman dengan P168.
+- Dialog promote darurat untuk kandidat yang ditahan menampilkan P163; kalimat keduanya hanya bila `OwnCount > 0`.
+- Aturan "paling mutakhir" tidak disentuh.
+- Tidak dikerjakan: pelonggaran apa pun untuk promote terencana; ukuran "layak" sebagai pengganti "terdaftar".
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P163 (D42) | `Server ini ditahan sejak %s dan tidak menerima data dari master sejak itu: semua tulisan ke master sesudahnya tidak ikut. Ia boleh dipromosikan karena tidak ada replika lain yang terdaftar di panel.` dan, bila ada: `Server ini memuat %d transaksi yang tidak ada di master; transaksi itu menjadi bagian master baru.` | dialog promote darurat, kandidat ditahan dan layak | melanjutkan dialog (kata sandi dan konfirmasi yang ada) atau menutupnya |
+| P168 (D47) | `Ditahan sesudah promote batal, dan replika %s masih terdaftar di panel dan bisa memuat data yang lebih baru. Promosikan replika itu; bila belum bisa, alasannya ada di barisnya. Bila server itu sudah tidak ada atau tidak bisa diperbaiki, lepaskan dulu dari panel dengan "Lepas replika" di halamannya, lalu buka halaman ini lagi.` (beberapa replika: nama-namanya disebut) | daftar kandidat promote darurat, kandidat ditahan, ada replika lain yang terdaftar | promosikan replika itu; atau **Lepas replika** pada replika lain itu (U14) |
+
+- [ ] **Step 1: Ukur dulu U14** sebagai test panel dengan agent palsu, yang tinggal: `TestDetachOfflineReplicaWhileMasterDown`: master `StatusDown`, replika lain agent-nya terputus → **Lepas replika** tanpa menghentikan replikasi berhasil, tidak mengirim apa pun ke agent itu, dan sesudahnya server yang ditahan satu-satunya baris replika. Periksa juga tombolnya tampil di keadaan itu (`handlers_mysql.go:1381-1392`: `CanDetach` dan cabang `StatusDown`). **Berhenti dan lapor** bila tidak: P168 menyebut jalan yang tidak ada, dan pelonggaran tidak dibangun sebelum itu diputuskan.
+  `go test ./internal/panel/orchestrator/ ./internal/panel/web/ -run 'TestDetachOfflineReplicaWhileMasterDown' -race -count=1`
+- [ ] **Step 2: Periksa dulu.** (a) Penolakan Task 23 untuk **Lepas replika** (`detachable`, `refuseCandidateDetach`, `P/controls.go:157-195`) dan penolakan gelombang perbaikan (`refusePromoteUnfinished`): pastikan tidak satu pun menolak pelepasan replika **lain** di keadaan U14; bila menolak, lapor. (b) Apakah agent menerima `mysql.promote` darurat pada kandidat yang ditahan sesudah D4 (U11 sudah mengukurnya; pastikan penjaga D4 tidak menghentikan penerap selagi permintaan promote ada).
+- [ ] **Step 3:** Test gagal, lalu implementasi:
+  - `TestEmergencyHeldOnlyRowEligible`: dengan dan tanpa transaksi sendiri.
+  - `TestEmergencyHeldWithOtherRegisteredNotEligible`: replika lain sehat; agent terputus; laporan basi → P168 dengan namanya; dua replika → kedua nama.
+  - `TestEmergencyHeldOtherNeedsRebuildOrQuarantinedNotCounted`.
+  - `TestEmergencyHeldEligibleAfterDetachOfOther`.
+  - `TestEmergencyHeldKeepsOtherRules`: agent terputus, versi lain, laporan basi, MySQL tidak menjawab, kunci start → tetap tidak layak dengan alasan hari ini.
+  - `TestStoppedNotHeldNeverCandidate` (kedua mode); `TestPlannedHeldNeverEligible`.
+  - `TestEmergencyDialogP163`: dengan dan tanpa kalimat kedua, kata demi kata.
+  - **Review Focus 4:** `TestEmergencyHeldRecheckedAtSend`: dialog dibuka selagi server itu satu-satunya baris; satu replika didaftarkan; kirim → ditolak P168, tidak ada `mysql.promote` terkirim.
+  `go test ./internal/panel/orchestrator/ ./internal/panel/web/ -run 'TestEmergencyHeld|TestStoppedNotHeldNeverCandidate|TestPlannedHeldNeverEligible|TestEmergencyDialogP163' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+- [ ] **Step 4: Ujung ke ujung.** `TestE2EHeldThenEmergencyPromote` (`startE2EPromoteTopology`, satu replika): promote darurat dibatalkan dengan master tidak terbaca → server "Ditahan" → promote darurat baru dari halaman master berhasil, dialog memuat P163. `TestE2EResyncAndCreateReplicaLeaveNoHold`: **Resync ulang** dan **Buat replika** pada replika biasa tidak meninggalkan catatan tahan (`HeldSince` nol di laporan sesudahnya).
+  `go test ./internal/panel/ -run 'TestE2EHeldThenEmergencyPromote|TestE2EResyncAndCreateReplicaLeaveNoHold' -count=1 -timeout 9m` → PASS.
+- [ ] **Step 5: Commit:** `feat(panel): emergency promote of a held replica when no other replica is registered`.
+
+### Task D7: Tanda niat di kandidat (butir 1, Perilaku 0, 1, 2, 5, 6)
+
+Rancangan butir 1, Perilaku 0, 1, 2, 5, 6, 7; U1 sampai U4; teks P130 (D1),
+P131 (D2).
+
+**Files:**
+- Create: `A/sign.go`, `A/sign_test.go`
+- Modify: `A/peer.go` (`ReadPeer` `:53`, `PeerState` `:32`), `A/promote_open.go` (`writeOpeningConn` `:104`, `sendWriteOpening` `:136`, `openSuper` `:182`, `finishWriteOpening` `:210`), `A/promote.go` (`openWrites` `:589`, `openOwnWrites` `:498`, `recheckOldSource` `:884`)
+- Test: `A/sign_test.go`, `A/promote_sign_test.go` (baru), `A/peer_test.go`
+
+**Interfaces:**
+- Consumes (ada): `Host.Open`, `openExec`, `settleOpen`, `Promoting`, `Pins.WritePromoting`, `instanceBoot`, `promoteLockMargin`, `readPeer`.
+- Produces:
+  ```go
+  const (
+      signPromoteOpen   = "dbpanel_promote_open"   // held on the candidate
+      signPromoteUnlock = "dbpanel_promote_unlock" // held on the master
+  )
+
+  // signConn is one MySQL session of its own holding a sign: closing it
+  // ends the session (it never goes back to a pool), which is the only
+  // way the sign is given up.
+  type signConn struct{ /* db with one connection, the *sql.Conn, its id */ }
+
+  // signHeldError: GET_LOCK(sign, 0) did not answer 1; Holder is
+  // IS_USED_LOCK(sign) read right after (0 when it read NULL by then).
+  type signHeldError struct {
+      Sign   string
+      Holder uint64
+  }
+
+  // takeSign opens a session on h and takes sign with GET_LOCK(sign, 0);
+  // it never waits. On any error nothing is held and the session is closed.
+  func takeSign(ctx context.Context, h Host, sign string) (*signConn, error)
+  func (s *signConn) Conn() *sql.Conn
+  func (s *signConn) ID() uint64 // CONNECTION_ID()
+  func (s *signConn) Close() error
+
+  // PeerState gains: SignHeld bool; SignHolder uint64.
+  // ReadPeerSign is ReadPeer that first reads IS_USED_LOCK(sign) as a
+  // statement of its own, then the flags and the GTID set, on the same
+  // connection. readPeerSign is the test seam.
+  func ReadPeerSign(ctx context.Context, c proto.PeerCred, timeout time.Duration, sign string) PeerState
+
+  // openingConn replaces writeOpeningConn's first half: the sign session
+  // for the write-opening statements; the marker is written by
+  // writeOpeningMarker(ctx, s, m) once the old master was read under it.
+  func (d *Driver) openingConn(ctx context.Context, h Host) (*signConn, error)
+  func (d *Driver) writeOpeningMarker(ctx context.Context, s *signConn, m Promoting) (Promoting, error)
+  ```
+
+Aturan:
+- **Urutan tetap, kedua sisi (Perilaku 0):** tanda sisi lain dibaca dengan pernyataannya sendiri, **sebelum** bendera, pada sambungan yang sama. `ReadPeerSign` adalah satu-satunya fungsi yang membaca tanda sisi lain.
+- **`openWrites`** (terencana dan darurat), urutan baru sesudah `applyRelayLog`: `openingConn` (`GET_LOCK('dbpanel_promote_open', 0)`; bukan 1 → `restore` dengan P130) → selagi tanda dipegang: pemeriksaan 2 menit dan pembacaan terakhir master lama (`recheckOldSource`, kini lewat `ReadPeerSign(…, signPromoteUnlock)`: `SignHeld` → `restore` dengan P131; baru bendera dan set GTID seperti sekarang). Promote darurat: probe terakhir seperti sekarang, tanpa pembacaan tanda (master tidak terjangkau). → `writeOpeningMarker` (id dan boot sambungan pemegang) → `STOP REPLICA` → pernyataan pembuka **pada `signConn.Conn()`**.
+- **`openOwnWrites`**: `openingConn` lebih dulu (tidak dapat → galat P130 lewat `keep`-nya, tidak ada yang diubah); lalu pembacaan master lama dengan `ReadPeerSign` yang hari ini tidak ada di jalur itu: `SignHeld` → P131, tidak dibuka; master tidak lagi terbaca kedua bendera ON → tidak dibuka, teks `lockedVerdict` yang ada untuk keadaan itu. Tidak ada pemeriksaan 2 menit di jalur ini (R41). Baru `STOP REPLICA`, catatan, pernyataan pembuka.
+- **Pernyataan pembuka hanya pada sambungan pemegang tanda**, tidak pernah diulang pada sambungan lain. Sambungan pengganti untuk pernyataan kedua sesudah hasil pertama dipastikan (`sendWriteOpening`, cabang `unknown`; `finishWriteOpening`) memanggil `openingConn` lagi (mengambil tanda dulu); tidak dapat → galat "tulis sudah terbuka, jalankan promote lagi" yang ada, dengan P130 sebagai sebabnya.
+- Tanda dilepas **hanya** dengan `signConn.Close()`: sesudah `read_only` OFF (akhir `openSuper`), atau sesudah hasil pernyataan diketahui atau dipastikan `settleOpen` pada jalur batal.
+- `GET_LOCK` selalu dengan 0 detik.
+- Versi campuran: master 0.2.0 tidak pernah memegang tanda buka-kunci; `IS_USED_LOCK` di sana NULL dan perilakunya seperti hari ini.
+- Tidak dikerjakan: margin lebih panjang; pernyataan pembuka yang memeriksa jam (pendekatan (b)); tanda untuk perintah root.
+
+Teks dan keadaan (sebab batal di log pekerjaan, dari agent kandidat):
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P130 (D1) | `tanda "sedang membuka tulis" di MySQL server ini dipegang sambungan lain (id %s): perintah pembuka tulis dari promote sebelumnya mungkin masih berjalan, atau sambungan lain memakai nama itu; tulis tidak dibuka. Bila ini berulang, mulai ulang MySQL di server ini` | `GET_LOCK` bukan 1 di `openWrites`, `openOwnWrites`, sambungan pengganti, dan perintah tahan (D10) | ulangi; bila berulang, mulai ulang MySQL kandidat (mengakhiri setiap pernyataan pembuka beserta tandanya) |
+| P131 (D2) | `tanda "sedang membuka kunci" di MySQL master lama %s sedang dipegang (sambungan id %d): agent master sedang membuka kuncinya sendiri, atau sambungan lain memakai nama itu; tulis tidak dibuka di server ini` | `ReadPeerSign` master lama menemukan tanda buka-kunci | promote batal lewat jalur yang ada (replikasi dijalankan lagi, atau ditahan D3); "Ulangi" sesudahnya |
+
+`%s` P130 = id pemegang, atau `tidak diketahui` bila `IS_USED_LOCK` sudah NULL saat dibaca.
+
+- [ ] **Step 1: Ukur dulu U1 sampai U4**, sebagai test mysqld sungguhan yang tinggal (`TestSignMeasurements`, subtest; satu instance, plus satu akun replikasi tanpa hak lain):
+  - U1: dengan kedua bendera ON, `SELECT GET_LOCK('dbpanel_promote_open',0)` → 1 dan `SELECT IS_USED_LOCK(…)` → id sambungan; akun replikasi (hak `REPLICATION SLAVE` saja) boleh menjalankan `SELECT IS_USED_LOCK(…)` sebagai pernyataan sendiri. **Berhenti dan lapor bila tidak:** butir 1 tidak bisa dibangun seperti ini.
+  - U2: pemegang menjalankan `SELECT SLEEP(30)`; (i) klien diputus di tengah pernyataan, (ii) `KILL QUERY`, (iii) `KILL` → pada tiap kasus tanda **tidak** terbaca lepas selagi pernyataan masih tercatat berjalan di `performance_schema.threads`/`processlist`. **Berhenti bila tanda bisa hilang lebih dulu:** protokolnya bukan bukti.
+  - U3 (i): `signConn.Close()` → dari sambungan lain `IS_USED_LOCK` NULL **saat itu juga** dan id sambungan itu hilang dari `processlist` (ini **Review Focus 3**). Bila `Close` tidak bisa dijamin mengakhiri sesi: tanda dilepas dengan `RELEASE_LOCK` lalu ditutup, dan ditulis di laporan. U3 (ii): sesi pemegang dimatikan (`KILL`, dan `wait_timeout` 1 detik) → pernyataan berikutnya pada `signConn.Conn()` gagal dan **tidak** terkirim lewat sesi lain (hitung pernyataan di `performance_schema.events_statements_history_long` atau log umum). **Bila bisa terkirim lewat sesi lain:** ukur apakah `SET PERSIST read_only = IF(IS_USED_LOCK('dbpanel_promote_open') = CONNECTION_ID(), OFF, ON)` diterima; diterima → pakai bentuk itu untuk kedua pernyataan pembuka dan laporkan; tidak diterima → **berhenti dan lapor**.
+  - U4: coba tiru `SET PERSIST read_only = OFF` yang tertahan di dalam mysqld (mysqld dihentikan dengan `SIGSTOP` lalu `SIGCONT` oleh rig test, hanya pada instance milik test; atau pernyataan di antrean sambungan di belakang `SLEEP`). Bisa → test Step 3 memakainya. Tidak bisa → laporan task menulis "belum terbukti: pernyataan yang tertahan di dalam mysqld", dan test memakai tiruan sambungan uji.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestSignMeasurements' -count=1 -timeout 9m`
+- [ ] **Step 2: Periksa dulu.** (a) `Host.Open` memberi `*sql.DB` berkumpulan: tentukan cara `takeSign` mendapat sesi yang benar-benar berakhir saat ditutup (`sql.DB` sendiri dengan `SetMaxOpenConns(1)` yang ditutup, bukan `Conn.Close`). (b) Setiap tempat pernyataan pembuka dikirim (`openExec` di `A/promote_open.go`): daftar di laporan; tidak boleh ada yang di luar `signConn`. (c) `recheckOldSource` dan `verifyOldSource`: di mana `readPeer` dipanggil untuk master lama; hanya pembacaan **terakhir** sebelum membuka yang wajib `ReadPeerSign`, pembacaan lain boleh tetap.
+- [ ] **Step 3:** Test gagal, lalu implementasi:
+  - `TestCandidateTakesSignBeforeReadingMaster` (pelaksana palsu mencatat urutan: `GET_LOCK` → `IS_USED_LOCK` master → bendera master → catatan → `STOP REPLICA` → pembuka).
+  - `TestPeerSignReadBeforeFlags`: sisi lain yang membuka dan melepas tandanya **di antara** pernyataan tanda dan pernyataan bendera tetap terlihat (tanda terbaca dipegang), dan dengan urutan terbalik test ini gagal (mutasi di seam).
+  - `TestOpeningStatementsOnlyOnSignConn`: kedua pernyataan pembuka, juga sesudah `settleOpen`, pada id sambungan pemegang tanda.
+  - `TestOpenSignHeldAbortsWithP130` (`openWrites`: `restore` dipanggil, replikasi dijalankan lagi; `openOwnWrites`: tidak ada yang diubah); `TestUnlockSignSeenAbortsWithP131`; keduanya kata demi kata.
+  - `TestOpenOwnWritesRereadsOldMaster`: master lama tidak lagi kedua bendera ON → tidak dibuka.
+  - `TestEmergencyReadsNoMasterSign`.
+  - `TestSignHolderDiesBeforeStatement`: pernyataan gagal sebagai "hasil tidak diketahui" → `settleOpen` → baca-saja → batal.
+  - `TestOldMasterAgentBehavesAsToday` (master palsu 0.2.0: tanda selalu NULL).
+  - mysqld sungguhan, dua instance (`TestCandidateSignRealMysqld`, di bawah 9 menit): sesi samping memegang `dbpanel_promote_unlock` di master → promote terencana batal dengan P131 dan replikasi berjalan lagi; sesi samping memegang `dbpanel_promote_open` di kandidat → P130; sesi pemegang di-`KILL` sebelum pernyataan pembuka → kandidat tidak terbuka.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestCandidateTakesSign|TestPeerSignRead|TestOpeningStatementsOnlyOnSignConn|TestOpenSignHeld|TestUnlockSignSeen|TestOpenOwnWritesRereads|TestEmergencyReadsNoMasterSign|TestSignHolderDies|TestOldMasterAgentBehaves' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS. Lalu `-run 'TestCandidateSignRealMysqld' -count=1 -timeout 9m`, dan regresi `-run 'TestPromote'` dengan `-timeout 9m` per pecahan pola (`TestPromotePlanned`, `TestPromoteEmergency`, `TestPromoteRerun|TestPromoteRollback|TestPromoteResumes`).
+- [ ] **Step 4: Commit:** `feat(agent): the candidate opens writes only under its intent sign and reads the master's first`.
+
+### Task D8: Tanda niat di master: penjaga dan `mysql.unlockPromote` (butir 1, Perilaku 3, 4)
+
+Rancangan butir 1, Perilaku 3, 4, 5, 6; teks P132 (D3).
+
+**Files:**
+- Modify: `A/promote_lock.go` (`takeLock` `:291`, `unlockPromote` `:639`, `guardExpired` `:942` sampai pembukaannya, `readListed` `:523`, `listedVerdict` `:579` hanya untuk tanda), `A/promote_files.go` (`PromoteLock` `:114`, `lockJSON`)
+- Test: `A/promote_lock_sign_test.go` (baru), `A/promote_lock_test.go`
+
+**Interfaces:**
+- Consumes (D7): `takeSign`, `signConn`, `signHeldError`, `ReadPeerSign`/`readPeerSign`, `signPromoteOpen`, `signPromoteUnlock`. Consumes (ada): `OpenWrites(ctx, exec)`, `flagExec`, `removeLockFile` (gelombang perbaikan: hapus berkas di bawah flock), `keepLock`, `lockRecheck`, `peerOwnWrites`, `candidateSetUnknown`.
+- Produces:
+  ```go
+  // PromoteLock gains CandidateUUID (json "candidate_uuid,omitempty"): the
+  // candidate's server_uuid read when the lock was set; "" in an older lock.
+  CandidateUUID string
+
+  // openUnderSign is the one way the master's lock is opened by the guard
+  // and by mysql.unlockPromote: take the unlock sign, read the candidate
+  // (sign first) and the listed replicas under it, send both opening
+  // statements on the sign's connection, remove the lock file, then close.
+  // check decides on the candidate's read (the guard's and the unlock's
+  // rules differ); a non-nil error or kept=true leaves the lock.
+  func (d *Driver) openUnderSign(ctx context.Context, h Host, l PromoteLock, cred proto.PeerCred,
+      check func(st PeerState) error) (kept bool, err error)
+
+  // textCandidateOpening is P132 for who ("kandidat" or "replika").
+  func textCandidateOpening(who, key, readAt string, holder uint64) string
+  ```
+
+Aturan:
+- **Tempat:** (a) penjaga, pada saat ia hendak membuka (dua pembacaan sudah baik dan replika dalam daftar sudah dibaca, tepat sebelum `OpenWrites` hari ini); (b) `mysql.unlockPromote`, sebelum pembacaan kandidatnya.
+- **Di dalam `openUnderSign`:** `takeSign(…, signPromoteUnlock)`; bukan 1 → kunci dipertahankan putaran ini (penjaga: `keepLock` dengan alasan "tanda buka-kunci dipegang sambungan lain (id N)" dalam teks yang ada untuk kunci dipertahankan; `mysql.unlockPromote`: `ParamError` yang sama). Selagi dipegang: kandidat dibaca `readPeerSign(…, signPromoteOpen)` (oleh penjaga: **sekali lagi**, sesudah dua pembacaannya) dan harus: terjangkau; `ServerUUID` sama dengan `l.CandidateUUID` bila kunci mencatatnya (lain → dihitung "tidak terbaca"); `SignHeld` salah (benar → P132); kedua bendera ON; tanpa transaksi sendiri (aturan yang ada, termasuk P91). Lalu replika dalam daftar dengan pembacaan yang sama (yang tandanya dipegang dihitung "belum terbaca", alasan P132 dengan kata "replika"). Lalu berkas kunci dibaca ulang seperti hari ini; kedua pernyataan pembuka master dikirim **pada sambungan tanda** (`OpenWrites` dengan `flagExec` atas `signConn.Conn()`); berkas kunci dihapus (`removeLockFile`/`ClearLock` seperti hari ini); baru `Close`.
+- **Perilaku 4:** setiap pembacaan kandidat oleh penjaga (juga dua pembacaan sebelum jeda) memakai `readPeerSign`; tanda buka-tulis terbaca → kunci dipertahankan, jeda diulang (`graceAt` nol), baca lagi `lockRecheck` kemudian, alasan P132.
+- `takeLock` mencatat `CandidateUUID` dari pembacaan kandidat yang sudah dilakukan `lockForPromote` (`readPeer` sebelum kunci ditulis).
+- Tanda master dipegang paling lama satu putaran: pembacaan 5 detik masing-masing (`peerTimeout`), pembukaan `unlockTimeout`. `selfQuarantine` dan semua cabang "dipertahankan" lain tidak berubah.
+- Kegagalan: agent atau MySQL master mati selagi memegang tanda → pernyataan pembuka gagal, berkas kunci tetap, putaran berikutnya mengunci lagi (yang ada).
+- Tidak dikerjakan: perubahan `listedVerdict` untuk replika tanpa uuid master; ukuran "pernyataan kunci pertama yang diterapkan terlambat" (lihat bagian atas).
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P132 (D3) | `kandidat %s (dibaca di %s) sedang membuka tulis, atau sambungan lain di MySQL-nya memegang tanda itu (id %d); kunci tidak dibuka` (untuk replika dalam daftar: kata `kandidat` diganti `replika`) | penjaga: alasan kunci dipertahankan; `mysql.unlockPromote`: penolakan | penjaga membaca lagi semenit kemudian; di panel ekor P133 (D9) atau T11 |
+
+- [ ] **Step 1: Periksa dulu.** (a) Bentuk pembukaan penjaga sesudah gelombang perbaikan (baca ulang berkas, `OpenWrites` dan hapus di bawah flock; `removeLockFile`, hook `open-window`): `openUnderSign` membungkusnya, tidak menggandakannya. **Urutan kunci:** `promoteMu` → tanda → flock; pastikan tidak ada jalur yang mengambil flock lalu menunggu tanda. (b) `OpenWrites` menerima pelaksana atas `*sql.Conn` (`flagExec`); bila hanya `*sql.DB`, tambahkan pelaksana atas `Conn` tanpa mengubah pernyataannya. (c) Alasan `keepLock` masuk ke event panel dengan batas ukuran (SP-9): P132 terpanjang masih di bawah batas itu.
+- [ ] **Step 2:** Test gagal, lalu implementasi:
+  - `TestGuardTakesUnlockSignThenReadsCandidate`: urutan `GET_LOCK` master → tanda kandidat → bendera kandidat → replika daftar → pembuka → hapus berkas → tutup.
+  - `TestGuardKeepsLockWhenOpenSignHeld`: pada pembacaan pertama, kedua, dan pembacaan di bawah tanda → kunci tetap, jeda diulang, `nextRead` = +1 menit, alasan P132 kata demi kata.
+  - `TestUnlockPromoteRefusesWhenOpenSignHeld` (P132); `TestListedReplicaWithSignCountsUnread` (kata "replika").
+  - `TestOpenStatementsOnUnlockSignConn`; `TestUnlockSignNotAvailableKeepsLock`.
+  - `TestCandidateUUIDRecordedAndChecked`: jawaban dari server ber-uuid lain → "tidak terbaca"; kunci lama tanpa uuid → tidak diperiksa.
+  - `TestMasterDiesHoldingSignKeepsLock`.
+  - `TestCandidateAgentBehavesAsToday` (kandidat palsu 0.2.0: tanda selalu NULL → perilaku hari ini).
+  - mysqld sungguhan, dua instance (`TestMasterSignRealMysqld`): sesi samping memegang `dbpanel_promote_open` di kandidat → penjaga mempertahankan kunci lewat tenggat dan jeda, lalu membuka pada putaran sesudah tanda dilepas (waktu penjaga lewat `d.now` palsu, tanpa menunggu sungguhan).
+  `go test ./internal/agent/drivers/mysql/ -run 'TestGuardTakesUnlockSign|TestGuardKeepsLockWhenOpenSignHeld|TestUnlockPromoteRefusesWhenOpenSignHeld|TestListedReplicaWithSign|TestOpenStatementsOnUnlockSignConn|TestUnlockSignNotAvailable|TestCandidateUUIDRecorded|TestMasterDiesHoldingSign|TestCandidateAgentBehavesAsToday' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS. Lalu `-run 'TestMasterSignRealMysqld' -count=1 -timeout 9m`; regresi `-run 'TestGuard|TestUnlockPromote|TestLockForPromote'`.
+- [ ] **Step 3: Ujung ke ujung.** `go test ./internal/panel/ -run 'TestE2EKeptPromoteLockThenUnlockLock|TestE2EUnlockOfferedOnOneZeroCandidate' -count=1 -timeout 9m` → tetap hijau (promote terencana yang ada).
+- [ ] **Step 4: Commit:** `feat(agent): the master opens its promote lock only under its sign, after reading the candidate's`.
+
+### Task D9: Panel: ekor "Buka kunci promote" selagi promote masih berjalan di kandidat (butir 1, D4)
+
+Rancangan butir 1, teks P133 (D4). Satu-satunya perubahan panel butir 1.
+
+**Files:**
+- Modify: `P/promote_unlock.go` (`unlockRefusal` `:612`, teks `:32-140`)
+- Test: `P/promote_unlock_test.go`
+
+**Interfaces:**
+- Consumes (ada): `proto.MySQLStatus.PromoteRequest`, `unlockCandidateRead`, `textUnlockRefused`, `textUnlockNoResync`, `unlockRefusalQuote`.
+- Produces: `const textUnlockPromoteRunning` (P133).
+
+Aturan: sesudah agent master menolak `mysql.unlockPromote`, panel sudah membaca `mysql.status` kandidat (`unlockRefusal`). Bila jawabannya membawa `PromoteRequest` = true, ekor T11 (`textUnlockNoResync`, yang menyebut `unlock-master`) diganti P133. Kalimat agent di depannya tetap. Di semua keadaan lain ekor hari ini (T11, T11c, T11d) tidak berubah.
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P133 (D4) | `Promote masih berjalan di kandidat %s: jangan buka master ini. Tunggu sampai pekerjaan itu berakhir, lalu tekan tombol ini lagi. Bila sesudah 15 menit masih begini, mulai ulang MySQL di server kandidat, lalu tekan lagi.` | **Buka kunci promote** ditolak agent master dan `mysql.status` kandidat berkata "permintaan promote: ada" | tunggu dan tekan lagi; sesudah 15 menit mulai ulang MySQL kandidat (mengakhiri pernyataan pembuka dan tandanya), lalu tekan lagi |
+
+- [ ] **Step 1: Periksa dulu.** (a) `unlockRefusal` masih membaca `mysql.status` kandidat sesudah penolakan dan di cabang mana ekor dipilih. (b) Tombol **Buka kunci promote** hanya untuk promote **tidak terkirim**; pastikan keadaan "permintaan promote: ada" tercapai di sana (permintaan lama yang masih di agent kandidat sesudah panel mencatat tidak terkirim; atau promote lain). Bila tidak tercapai dari kode, tulis di laporan dan tetap bangun (cabang mati yang aman), dengan test yang memaksanya lewat agent palsu.
+- [ ] **Step 2:** Test gagal: `TestUnlockRefusedWhilePromoteRunsTailP133` (teks utuh: awal T11 + kalimat agent + P133, tanpa `unlock-master`); `TestUnlockRefusedTailsUnchangedOtherwise` (T11, T11c, T11d seperti hari ini; kandidat 0.2.0 tanpa field → T11).
+  `go test ./internal/panel/orchestrator/ -run 'TestUnlockRefusedWhilePromoteRuns|TestUnlockRefusedTailsUnchanged' -race -count=1` → FAIL; implementasi; → PASS.
+- [ ] **Step 3: Commit:** `fix(panel): do not name unlock-master while the candidate's promote still runs`.
+
+### Task D10: Agent: perintah tahan, dan set GTID kandidat di `mysql.unlockPromote` (butir 5, Perilaku 2)
+
+Rancangan butir 5, Perilaku 2 (bagian agent), 5; teks P153 (D32), P154 (D33).
+
+**Files:**
+- Create: `A/hold_command.go`, `A/hold_command_test.go`
+- Modify: `A/promote_lock.go` (`registerPromote` `:107`, `unlockPromote` `:639`), `A/pins.go` (tabel peran `Allow`), `A/strict.go` (`strictCommands`), `internal/proto/mysql.go`
+- Test: `A/hold_command_test.go`, `A/promote_lock_test.go`
+
+**Interfaces:**
+- Consumes (D3): `Pins.WriteHold`, `Hold`, `HoldCauseCommand`. Consumes (D7, D8): `takeSign`, `signPromoteOpen`, `signHeldError`, `openUnderSign`. Consumes (ada): `LockWrites`, `Driver.PromoteRequestPending`, `Pins.ReadPromoting`, `Pins.Source`.
+- Produces:
+  ```go
+  // proto: mysql.holdCandidate takes no parameters.
+  type HoldCandidateResult struct {
+      ReadOnly      bool   `json:"read_only"`
+      SuperReadOnly bool   `json:"super_read_only"`
+      GTIDExecuted  string `json:"gtid_executed"`
+      HeldSince     int64  `json:"held_since"` // unix seconds
+  }
+  // proto.UnlockPromoteParams gains:
+  //   CandidateGTID string `json:"candidate_gtid,omitempty"`
+
+  // holdCandidate is mysql.holdCandidate; it holds promoteMu itself.
+  func (d *Driver) holdCandidate(ctx context.Context, h Host) (proto.HoldCandidateResult, error)
+  ```
+
+Aturan `mysql.holdCandidate` (kandidat), berurutan:
+1. Pin bukan replika → P154 dengan sebab kedua. Ada permintaan promote di agent ini → P154 dengan sebab pertama. Tidak ada yang berubah.
+2. `takeSign(…, signPromoteOpen)`; tidak dapat → P130 (D7), tidak ada yang berubah.
+3. `STOP REPLICA`, **selalu**, juga bila kedua bendera sudah ON dan replikasi sudah berhenti (tanpa kanal: bukan galat).
+4. Bila belum: kedua bendera ON tersimpan (`LockWrites` pada sambungan tanda).
+5. `WriteHold{Cause: HoldCauseCommand, OldSource: catatan promote bila ada, selain itu sumber yang dipin}`.
+6. Tanda dilepas (`Close`); jawab bendera dan set GTID yang dibaca **sesudah** langkah 3 dan 4, pada sambungan tanda sebelum ditutup.
+- Diulang pada server yang sudah ditahan: tidak mengubah apa pun (`At` tetap, D3), jawabannya keadaan sekarang.
+- Langkah 3 atau 4 gagal → galat; catatan tahan tidak ditulis; yang sudah dihentikan tidak dijalankan lagi.
+- Peran: hanya replika (tabel peran); di server karantina ditolak tabel peran seperti perintah replika lain.
+
+Aturan `mysql.unlockPromote` dengan `CandidateGTID` (master), di dalam `openUnderSign` (D8):
+- Kandidat harus: terjangkau, tanda buka-tulis NULL, kedua bendera ON, dan set GTID-nya **sama persis** dengan `CandidateGTID` (`GTID_SUBTRACT(a, b)` dan `GTID_SUBTRACT(b, a)` keduanya kosong, dihitung di MySQL master) → tidak sama: P153. Bila sama: penolakan "memuat transaksi yang tidak ada di master" (`unlockOwnText`) dan P91 **tidak** dipakai; replika dalam daftar dibaca seperti sekarang; lalu dibuka.
+- `CandidateGTID` yang bukan set GTID yang sah, atau kosong padahal field dikirim → `ParamError`, kunci tidak dibuka.
+- Tanpa field: persis seperti hari ini (ditolak `unlockOwnText` bila kandidat memuat transaksi sendiri).
+- Penjaga tidak berubah; `textOwnAdmin` tidak berubah.
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P153 (D32) | `isi kandidat %s berubah sejak tindakan ini disetujui (set GTID-nya tidak lagi sama); kunci tidak dibuka. Buka pekerjaan promote itu lagi dan periksa angkanya` | `mysql.unlockPromote` dengan field; set kandidat terbaca lain | buka lagi pekerjaan promote (kotak D11 dengan angka baru) |
+| P154 (D33) | `server ini tidak ditahan: %s` dengan sebab `pekerjaan promote masih berjalan di server ini; tunggu sampai berakhir, lalu tekan lagi` · `server ini dipin sebagai %s, bukan replika` | `mysql.holdCandidate` ditolak | tunggu dan tekan lagi; sebab kedua tidak punya tombol (D16b/D17: P143p menjelaskannya di kotak) |
+
+- [ ] **Step 1: Periksa dulu.** (a) `LockWrites` atas `*sql.Conn` (seperti D8 (b)). (b) Tabel peran dan `strictCommands`: perintah baru harus didaftarkan di keduanya, atau agent menolaknya sebagai tidak dikenal di mode ketat; tulis kelasnya di laporan. (c) `promotingGuarded` (gelombang perbaikan): `mysql.holdCandidate` **tidak** masuk daftar itu (ia tidak membuang data dan tidak menjalankan replikasi). (d) `job.status`/`PromoteRequestPending` dibaca sebelum MySQL, seperti di `registerStatus`.
+- [ ] **Step 2:** Test gagal, lalu implementasi:
+  - `TestHoldCandidateRefusals`: dua sebab P154 dan P130, kata demi kata; tidak ada pernyataan terkirim, tidak ada catatan.
+  - `TestHoldCandidateStopsReplicationAlways` (kedua bendera sudah ON dan replikasi berjalan → `STOP REPLICA` tetap dikirim); `TestHoldCandidateLocksWritable` (OFF/OFF dan ON/OFF → ON/ON tersimpan); `TestHoldCandidateWritesHoldThenReleasesSign` (urutan); `TestHoldCandidateTwiceChangesNothing`; `TestHoldCandidateAnswerReadAfterStop`.
+  - `TestHoldCandidateOnlyOnReplica` (master, quarantined, unassigned).
+  - `TestUnlockWithCandidateGTIDMatrix`: field ada/tidak × bendera kandidat (ON/ON, ON/OFF, OFF) × tanda buka-tulis (NULL, dipegang) × set (sama, lebih, kurang, tidak sah) → dibuka hanya di (ada, ON/ON, NULL, sama); P153 kata demi kata; tanpa field tetap `unlockOwnText`.
+  - `TestUnlockWithCandidateGTIDStillReadsListed`.
+  - mysqld sungguhan, dua instance (`TestOpenMasterLeavingRealMysqld`): kandidat diberi satu transaksi sendiri, master dikunci → tahan + buka dengan set yang dijawab → master bisa ditulis; satu transaksi lagi disisipkan di antara → P153, master tetap terkunci; sama sesudah tenggat kunci lewat. Permintaan `mysql.promote` yang ditahan di titik uji (`crashPoint`/hook sebelum `openingConn`) dan dilepas sesudah master dibuka → kandidat **tidak** membuka (membaca master sesudah memasang tandanya dan menemukannya tidak terkunci).
+  `go test ./internal/agent/drivers/mysql/ -run 'TestHoldCandidate|TestUnlockWithCandidateGTID' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS. Lalu `-run 'TestOpenMasterLeavingRealMysqld' -count=1 -timeout 9m`.
+- [ ] **Step 3: Commit:** `feat(agent): hold command for a candidate; unlockPromote opens beside an approved candidate set`.
+
+### Task D11: Panel: kotak keputusan dan "Buka master" (butir 5, Perilaku 1, 2, 4, 5)
+
+Rancangan butir 5, Perilaku 1, 2, 4, 5; U9; teks P149 (D28, a, b), P150 (D29),
+P152 (D31), P155 (D34), P156 (D35), P157 (D36), P165 (D44), P166 (D45).
+
+**Files:**
+- Create: `P/promote_decide.go`, `P/promote_decide_test.go`
+- Modify: `P/promote_unlock.go` (`UnlockLockOffered` `:733`, `lockStandsError` `:293`, `logUnlockRefusal` `:672`, `refusePlannedRetryWhileLockStands` `:814`), `P/promote.go` (`promoteUndo` `:1094`), `P/resync.go` (dialog), `internal/panel/web/handlers_promote.go`, `web/handlers_jobs.go`, `web/router.go`, templat halaman pekerjaan dan dialog Resync, audit (`web/audit*.go`)
+- Test: `P/promote_decide_test.go`, `web/web_promote_decide_test.go` (baru), `internal/panel/e2e_5b3b_test.go`
+
+**Interfaces:**
+- Consumes (D10): `mysql.holdCandidate`, `proto.HoldCandidateResult`, `UnlockPromoteParams.CandidateGTID`. Consumes (D5): `HeldView`. Consumes (ada): `unlockChecks`, `promoteUnlockCred`, `sendUnlockPromote`, `storeLockOpened`, `unlockMarked`/`unlocking` (P11), `LockRecords`, `gtidSet`, `errantCount`, `agentOutdated`, pemeriksaan kata sandi dan token konfirmasi yang dipakai tindakan promote.
+- Produces:
+  ```go
+  // UnsentBox is the decision box of a planned promote that failed or was
+  // canceled, was not sent, whose lock record stands, and whose candidate
+  // the panel just read with both flags ON holding transactions the master
+  // lacks.
+  type UnsentBox struct {
+      Show            bool
+      JobID           string
+      Master          string
+      Candidate       string
+      OwnCount        int    // candidate's transactions the master lacks
+      CandidateHasAll bool   // the master holds nothing the candidate lacks: P149a, else P149b
+      OldAgent        string // set: P157 replaces the box (that server's agent is too old)
+      CandidateGTID   string // the set the numbers were computed from
+  }
+  // UnsentDecision reads the candidate and the master live (10 s each).
+  // Show is false whenever a read fails or the state is another one.
+  func (r *Runner) UnsentDecision(ctx context.Context, jobID string) (UnsentBox, error)
+
+  // OpenMasterLeaving is "Buka master": hold command to the candidate,
+  // then mysql.unlockPromote with the candidate's set from its answer.
+  func (r *Runner) OpenMasterLeaving(ctx context.Context, jobID, actor string) error
+
+  // unsentBoxState reports, from records only (no agent call), whether
+  // jobID is in the box state last time it was read; T12c/T15b use it.
+  func (r *Runner) unsentBoxState(jobID string) bool
+  ```
+
+Aturan:
+- **Kotak** menggantikan T12b dan tombol **Buka kunci promote** di halaman pekerjaan selagi keadaan `UnsentBox.Show`. Pembacaan langsung gagal → halaman seperti sekarang. Isinya P149 + P149a atau P149b.
+- **"Buka master"** (kata sandi setiap kali, satu centang P150, diaudit dengan nama operator): (1) pemeriksaan `unlockChecks` yang ada (tidak terkirim, tidak digantikan, master tidak sibuk, P11 selagi berjalan); (2) `mysql.holdCandidate` ke kandidat. Ditolak (P154, P130) → teks agent, tidak ada yang berubah. Tidak dijawab → master **tidak** dibuka, kotak tetap; (3) `mysql.unlockPromote` dengan `CandidateGTID` = set dari jawaban langkah 2 (bukan dari pembacaan kotak). Agent master menolak → kandidat tetap ditahan, kotak tetap, jawaban = `textUnlockRefused` + kalimat agent + P165. Membuka → `storeLockOpened` dengan baris log P152.
+- Sesudah dibuka: kandidat mengikuti butir 2 (halaman replikanya, D5); **Resync ulang** tidak lagi ditolak T15b karena catatan kunci sudah terbuka. Dialog **Resync ulang** pada server yang ditahan mendapat P155 (angka dari laporan terakhir; set tidak terbaca → bentuk kedua).
+- **T17 → P156:** `promoteUndo`/`logUnlockRefusal` menulis P156, bukan P98, bila penolakan agent master adalah penolakan "kandidat memuat transaksi yang tidak ada di master" (dikenali dari keadaan yang dibaca panel sendiri: kandidat kedua bendera ON dengan selisih; bukan dari kalimat agent).
+- **T12c dan T15b** (baris **tidak terkirim** saja; varian P112 sampai P115 tidak disentuh): di keadaan kotak, akhir `Tekan "Buka kunci promote" …` diganti P166.
+- **Versi campuran:** agent master atau kandidat tidak mengenal `mysql.holdCandidate`/field (0.2.0, atau "perlu dimutakhirkan") → kotak diganti P157 dengan nama agent itu.
+- Tidak dikerjakan: pembaruan kunci untuk kandidat yang sama (`f236a43`); perubahan `textOwnAdmin`; "Teruskan promote" (D12: sampai D12, kalimat P149a tetap ditampilkan dan tombolnya belum ada; D12 langsung menyusul dan keduanya tidak dirilis terpisah).
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P149 (D28) | `Master %s tetap terkunci: kandidat %s memuat %d transaksi yang tidak ada di master. Panel tidak memilih sendiri dan tidak mengubah apa pun. %s` | kotak | menurut kalimat bukti |
+| P149a (D28a) | `%s sudah memuat semua isi master: "Teruskan promote" tidak meninggalkan data; "Buka master" meninggalkan transaksi itu di %s.` | `CandidateHasAll` | "Teruskan promote" (D12); "Buka master" |
+| P149b (D28b) | `%s belum memuat semua isi master, jadi promote ke sana belum bisa dituntaskan. "Buka master" meninggalkan transaksi itu di %s. Bila transaksi itu mungkin diperlukan, hubungi administrator MySQL sebelum memilih.` | tidak `CandidateHasAll` | "Buka master"; administrator MySQL |
+| P150 (D29) | tombol `Buka master %s; tinggalkan transaksi %s` / dialog `Buka master %s lagi? Aplikasi bisa menulis ke sana lagi. %d transaksi yang hanya ada di %s tidak ikut ke master: tetap tersimpan di %s sampai server itu di-Resync. Sesudah master dibuka, promote ke %s tidak bisa lagi dituntaskan, dan replikasinya ditahan.` / centang `Saya mengerti %d transaksi itu tidak ada di master.` | kotak | konfirmasi atau batal |
+| P152 (D31) | log `Kunci master %s dibuka atas pilihan %s. %d transaksi yang hanya ada di %s tidak ikut ke master dan tetap tersimpan di sana; replikasi %s ditahan. Langkah berikutnya untuk %s ada di halaman replikanya.` | "Buka master" berhasil | halaman replika kandidat (D5) |
+| P155 (D34) | dialog Resync: `Server ini memuat %d transaksi yang tidak ada di master; Resync menghapusnya.` (set tidak terbaca: `Server ini mungkin memuat transaksi yang tidak ada di master; Resync menghapusnya.`) | **Resync ulang** pada server yang ditahan | konfirmasi atau batal |
+| P156 (D35) | log `Kunci master tidak dibuka: kandidat %s memuat transaksi yang tidak ada di master. Master tetap terkunci, juga sesudah tenggat kunci. Pilihannya ada di halaman pekerjaan ini.` | promote gagal atau dibatalkan, tidak terkirim, pembukaan kunci ditolak karena selisih kandidat | kotak di halaman pekerjaan |
+| P157 (D36) | `Kandidat %s memuat transaksi yang tidak ada di master, dan agent %s terlalu lama untuk membuka master dari panel. Perbarui agent itu lalu buka pekerjaan ini lagi; atau hubungi administrator MySQL: master dibuka di servernya dengan sudo dbpanel agent unlock-master, hanya sesudah memastikan transaksi kandidat itu tidak diperlukan dan MySQL kandidat terbaca baca-saja di servernya sendiri.` | keadaan kotak dengan agent lama di salah satu server | perbarui agent; atau perintah root dengan syaratnya |
+| P165 (D44) | ekor `Master %s tetap terkunci dan %s tetap ditahan. Pilihan di halaman ini masih berlaku.` | "Buka master" ditolak agent master (P153, P132, replika daftar) | kotak yang sama |
+| P166 (D45) | akhir T12c dan T15b: `Buka pekerjaan promote %s dan pilih salah satu tindakan di sana dulu.` | promote terencana baru atau pemuatan ditolak catatan kunci **tidak terkirim** di keadaan kotak | kotak pekerjaan itu |
+
+- [ ] **Step 1: Ukur dulu U9** sebagai test regresi panel (agent palsu) yang tinggal dan dibalik di Step 3: `TestOwnWritesCandidateDeadEndToday`: promote terencana tidak terkirim, kandidat kedua bendera ON memuat transaksi sendiri → **Buka kunci promote** ditolak (kalimat agent `unlockOwnText`), "Ulangi" tidak tersedia (T12b), **Resync ulang** kandidat ditolak (T15b). **Berhenti dan lapor** bila salah satu tidak terjadi.
+  `go test ./internal/panel/orchestrator/ -run 'TestOwnWritesCandidateDeadEndToday' -race -count=1`
+- [ ] **Step 2: Periksa dulu.** (a) `UnlockLockOffered` dan tempat T12b dirender: kotak memakai syarat yang sama ditambah pembacaan langsung. (b) Dari mana kedua set GTID dibaca (`mysql.status` kandidat dan master, `GTIDExecuted`); `errantCount` mode terencana. (c) Varian gelombang perbaikan (`lockStandsError`, `LockStandsError{Sent, Superseded}`): P166 hanya di cabang `!Sent`. (d) Batas kalimat agent di jawaban tombol (`maxUnlockRefusal` 1200): P153 dan `unlockOwnText` utuh. (e) Pertanyaan 1 (b): kandidat promote **tidak terkirim** tidak memegang catatan promote, jadi sesudah "Buka master" **Resync ulang**-nya berjalan dari panel tanpa langkah root; pastikan itu dengan test Step 4.
+- [ ] **Step 3:** Test gagal, lalu implementasi:
+  - `TestUnsentBoxOnlyInItsState`: tiap syarat dilepas satu per satu (terkirim; catatan kunci terbuka; kandidat ON/OFF; tanpa selisih; pembacaan gagal) → `Show` salah dan halaman seperti hari ini.
+  - `TestUnsentBoxEvidenceSentences` (P149 + P149a / P149b kata demi kata).
+  - `TestOpenMasterNeedsPasswordTokenAndTick`; `TestOpenMasterAudited`.
+  - `TestOpenMasterSendsHoldThenUnlockWithAnsweredSet` (set dari jawaban tahan, bukan dari kotak).
+  - `TestOpenMasterHoldRefusedChangesNothing`; `TestOpenMasterHoldUnansweredDoesNotUnlock` (jawaban hilang → `mysql.unlockPromote` tidak terkirim, kotak tetap).
+  - `TestOpenMasterUnlockRefusedTailP165`; `TestOpenMasterOpenedLogsP152AndRecordsLockOpened`.
+  - `TestResyncAllowedAfterOpenMaster`; `TestResyncDialogP155` (dua bentuk).
+  - `TestUndoLogsP156InBoxState`; `TestUndoLogsT17Otherwise`.
+  - `TestLockStandsTailsP166InBoxState` (T12c dan T15b tidak terkirim); `TestLockStandsSentVariantsUntouched` (P112 sampai P115).
+  - `TestUnsentBoxOldAgentP157`: agent master lama; agent kandidat lama; keduanya baru.
+  - Balik `TestOwnWritesCandidateDeadEndToday` → `TestOwnWritesCandidateShowsBox`.
+  `go test ./internal/panel/orchestrator/ ./internal/panel/web/ -run 'TestUnsentBox|TestOpenMaster|TestResyncAllowedAfterOpenMaster|TestResyncDialogP155|TestUndoLogs|TestLockStands(Tails|SentVariants)|TestOwnWritesCandidateShowsBox' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+- [ ] **Step 4: Ujung ke ujung.** `TestE2EOpenMasterLeavingCandidateWrites`: promote terencana dihentikan di "Replika mengejar" dengan satu transaksi sendiri di kandidat → kotak → "Buka master" → master bisa ditulis, kandidat "Ditahan", lalu **Resync ulang** dari panel berjalan sampai selesai dan catatan tahan hilang.
+  `go test ./internal/panel/ -run 'TestE2EOpenMasterLeavingCandidateWrites' -count=1 -timeout 9m` → PASS.
+- [ ] **Step 5: Commit:** `feat(panel): decision box for a master locked beside a candidate with its own transactions`.
+
+### Task D12: Panel: "Teruskan promote" pada promote yang tidak terkirim (butir 5, Perilaku 3)
+
+Rancangan butir 5, Perilaku 3 (jawaban pemilik A atas pertanyaan 3); U10;
+teks P151 (D30); P172 (R114 butir 3).
+
+**Files:**
+- Modify: `P/promote_decide.go`, `P/promote.go` (langkah yang mengirim `mysql.promote` `:690-770`, `promoteFailed` `:1019`), `P/promote_sent.go` (`failSentOver` `:492`), `P/runner.go` (`Retry`), `internal/panel/web/handlers_promote.go`, templat kotak
+- Test: `P/promote_decide_test.go`, `P/promote_test.go`, `internal/panel/e2e_5b3b_test.go`
+
+**Interfaces:**
+- Consumes (D11): `UnsentBox`, `UnsentDecision`. Consumes (ada): `markPromoteSending`, `runAgentJob`, `promoteSentVerdict`, `failSentOver`, `unlockSuperseded`, `liveView`, `Snap.RolePin`.
+- Produces:
+  ```go
+  // ContinueUnsent is "Teruskan promote" of the box: it sends the job's
+  // mysql.promote with the lock standing, without the steps "Kunci master"
+  // and "Replika mengejar".
+  func (r *Runner) ContinueUnsent(ctx context.Context, jobID, actor string) error
+
+  // jobState gains: ContinueStanding bool `json:"continue_standing,omitempty"`
+  // (this attempt was started by ContinueUnsent: skip lock and catch-up,
+  // and skip the two candidate rules named below).
+
+  // unsentBoxHolds reports whether the box of an unsent planned promote
+  // (D11) applies to the job once it is recorded "not sent": failSentOver
+  // then answers P172, whatever the candidate reports.
+  func (r *Runner) unsentBoxHolds(jobID string) (bool, error)
+  ```
+
+Aturan:
+- Ditawarkan hanya selagi `UnsentBox.CandidateHasAll` (P149a). Kata sandi setiap kali; diaudit.
+- **Penjagaan panel sebelum mengirim (R114 butir 4), dibaca dalam permintaan yang sama:** master terbaca langsung berpin master (`RolePin`), kedua bendera ON; catatan kunci pekerjaan ini berdiri; tidak ada promosi yang lebih baru di topologi itu (`unlockSuperseded`); kandidat masih seperti di kotak. Salah satu tidak → tidak ada yang dikirim, halaman tampil lagi menurut keadaan.
+- Mengirim `mysql.promote` pekerjaan itu dengan kunci yang berdiri. Untuk tindakan ini saja panel melewati **dua** aturannya: "memuat transaksi di luar master" dan "ditahan atau berhenti"; dan dua hal yang diukur U10: T12b dan umur konfirmasi 24 jam. Tidak ada aturan lain yang dilewati.
+- Agent kandidat yang membuktikan (jalur `lockedVerdict` → `openOwnWrites` dengan tanda D7). Sisa waktu kunci tidak berperan.
+- Berhasil → langkah promote yang ada (karantina dan seterusnya).
+- Ditolak agent, atau tidak dijawab → pekerjaan berstatus terkirim ("selesai sebagian"); dicatat "tidak terkirim" lagi **hanya lewat bukti yang ada** (`promoteSentVerdict`: kandidat kedua bendera ON dan tidak ada permintaan promote di agent-nya), tidak dari penolakan itu sendiri. Bukti ada → kotak tampil lagi; kandidat terbaca bisa ditulis → aturan promote terkirim butir 3 (D16a, D16b; test-nya di D16b).
+- **P172:** `failSentOver` pada pekerjaan yang keadaan kotaknya berlaku sesudah dicatat "tidak terkirim" (`unsentBoxHolds`) menjawab P172, bukan T13b, **apa pun yang dilaporkan agent kandidat** (juga bila kandidat sudah ditahan oleh "Buka master" yang lalu ditolak P153; R115/F2), dan `promoteUndo`-nya menulis P156 (D11). D15 memakai `unsentBoxHolds` untuk urutan yang sama.
+- Versi campuran: seperti D11 (P157; tombol tidak ada).
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P151 (D30) | tombol `Teruskan promote ke %s` / dialog `Teruskan promote ke %s? %s menjadi master beserta %d transaksinya sendiri; %s menjadi master lama. Tidak ada data yang ditinggalkan.` | kotak dengan P149a | konfirmasi atau batal |
+| P172 (bukan dari rancangan; R114 butir 3) | `Promote ini belum mengganti master: kandidat %s masih baca-saja. Pekerjaan ini digagalkan. Master tetap terkunci, juga sesudah tenggat kunci. Pilihannya ada di halaman pekerjaan ini.` | "Ulangi" atau jalur gagal sesudah "Teruskan promote" ditolak, bukti "tidak mengubah apa pun" ada, keadaan kotak berlaku | kotak di halaman pekerjaan |
+
+- [ ] **Step 1: Ukur dulu U10**, dua bagian. (a) Panel: telusuri jalur dari tombol sampai `runAgentJob(…, "mysql.promote", …)` dan daftar **setiap** pemeriksaan panel yang dilewati pengiriman itu (yang diketahui: transaksi di luar master; ditahan atau berhenti; T12b; umur konfirmasi 24 jam; penolakan gelombang perbaikan `refuseCandidateLoad` tidak menyangkut promote). **Bila ada pemeriksaan lain yang menolak: laporkan sebelum dilewati.** (b) Agent, test mysqld sungguhan yang tinggal: `TestPromoteContinuesOnHeldCandidatePastDeadline`: kandidat ditahan (D10), memuat satu transaksi sendiri dan semua isi master, master terkunci, tenggat kunci sudah lewat → `mysql.promote` terencana membuka kandidat. **Bila agent menolak:** "Teruskan promote" tidak dibangun, P149a diganti P149b untuk semua kandidat (bentuk jawaban B rancangan: kalimat `Bila transaksi itu diperlukan, hubungi administrator MySQL sebelum memilih.`), dan dilaporkan.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestPromoteContinuesOnHeldCandidatePastDeadline' -count=1 -timeout 9m`
+- [ ] **Step 2: Periksa dulu.** (a) Penjaga catatan tahan D4 tidak menghentikan penerap selagi permintaan promote ada. (b) Catatan tahan pada kandidat: `finishPromote` menghapus keduanya (D3). (c) T13b (`textSentOverPlanned`, `P/promote_sent.go:264`) dan di mana `failSentOver` memilih teksnya; P172 dipakai seperti tertulis (R114 butir 3).
+- [ ] **Step 3:** Test gagal, lalu implementasi:
+  - `TestContinueUnsentOfferedOnlyWithP149a`; `TestContinueUnsentNeedsPasswordAndToken`; `TestContinueUnsentAudited`.
+  - `TestContinueUnsentSendsNoLockNoCatchUp` (agent palsu master tidak menerima `mysql.lockForPromote`; tidak ada langkah "Replika mengejar").
+  - `TestContinueUnsentSkipsOnlyNamedRules`: tiap aturan kandidat lain (agent terputus, versi lain, laporan basi, kunci start) tetap menolak.
+  - `TestContinueUnsentPanelGuard`: master berpin karantina; master tidak kedua bendera ON; catatan kunci sudah terbuka; promosi lebih baru ada → tidak ada yang dikirim.
+  - `TestContinueUnsentRefusalDoesNotRecordNotSent`: agent menolak → pekerjaan terkirim, "selesai sebagian"; baru sesudah `promoteSentVerdict` = over dicatat tidak terkirim.
+  - `TestContinueRefusedThenOverShowsBoxNotT13b`: sesudah bukti, jawaban = P172 kata demi kata (tanpa `"Buka kunci promote"`), log P156, kotak tampil lagi. Sub-kasus (R115/F2): kandidat sudah ditahan ("Buka master" mengirim perintah tahan, lalu agent master menolak dengan P153) dan melaporkan `HeldSince` → jawabannya tetap P172, bukan teks "kandidat ditahan atau menyimpan catatan promote" (P186, D15).
+  `go test ./internal/panel/orchestrator/ ./internal/panel/web/ -run 'TestContinueUnsent|TestContinueRefusedThenOver' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+- [ ] **Step 4: Ujung ke ujung.** `TestE2EContinuePromoteWithCandidateWrites`: keadaan D11 Step 4 → "Teruskan promote" → kandidat menjadi master dan transaksinya ada di sana; master lama dikarantina. Dan: sesudah "Buka master" yang ditolak P153 (transaksi disisipkan di antara), "Teruskan promote" pada kandidat yang sudah ditahan menuntaskan promote.
+  `go test ./internal/panel/ -run 'TestE2EContinuePromoteWithCandidateWrites' -count=1 -timeout 9m` → PASS.
+- [ ] **Step 5: Commit:** `feat(panel): continue a planned promote whose candidate already holds everything`.
+
+### Task D13a: Agent: tanda "terbuka" dan bukti kelanjutan; P107 dan P108 ditulis ulang (butir 3, Perilaku 1)
+
+Rancangan butir 3, Perilaku 1 (tanda "terbuka" dan kelanjutan pada catatan
+yang membuktikan); teks P182, P184 (sambungan butir 3; R115/B3). Aturan 1a
+dan P158 di D13b: di task ini catatan yang **tidak** membuktikan tetap
+ditolak seperti sesudah D0a-1, dan tidak ada penolakan yang menghapus catatan.
+
+**Files:**
+- Modify: `A/promote.go` (`checkResume` `:536`, `finishPromote` `:1048`), `A/promote_open.go` (`openSuper` `:182`, `finishWriteOpening` `:210`, `settleOpen` `:245`), `A/promote_files.go` (`Promoting`, `promotingJSON`), `A/hold.go` (`WriteHold`), `A/promoting_guard.go`
+- Test: `A/promote_resume_test.go` (baru), `A/promoting_guard_test.go`, `A/hold_test.go`
+
+**Interfaces:**
+- Consumes (D3): `Pins.WriteHold`, `Pins.ReadHold`, aturan "ditemukan agent" (`HoldCauseFound`). Consumes (D4): cabang P183 di `promotingRefusal` (catatan tahan ada). Consumes (ada): `Pins.ReadPromoting`, `Pins.WritePromoting`, `finishPromote`, `markerMaxAge`, `d.now`.
+- Produces:
+  ```go
+  // Promoting gains Opened (json "opened,omitempty"): this agent itself
+  // saw read_only OFF as the outcome of its own opening statement.
+  Opened bool
+
+  // MarkPromotingOpened rewrites the marker on file with Opened set
+  // (synced); an error when there is none or it cannot be written.
+  func (p *Pins) MarkPromotingOpened() error
+
+  // resumeProof is checkResume's first half: whether the marker proves
+  // that the promotion from key opened this server.
+  //   proved: marker from key with Opened, or without it and younger
+  //   than markerMaxAge.
+  type resumeProof struct {
+      Marker   Promoting
+      HasMark  bool   // a marker from key is on file (any age)
+      Proved   bool
+      Cause    string // why not, for D13b's P158; "" when Proved
+  }
+  func (d *Driver) resumeProof(key string) (resumeProof, error)
+  ```
+
+Aturan:
+- **Tanda:** `MarkPromotingOpened` dipanggil begitu agent ini melihat `read_only` OFF sebagai hasil pernyataannya sendiri: dijawab OK; dijawab galat tetapi terbaca terbuka; dipastikan `settleOpen` dalam pekerjaan yang sama. `WriteHold` (D3) menghapus tanda itu dari catatan promote yang ada.
+- **`checkResume`:** catatan terbukti (`resumeProof.Proved`) → **tulis tanda lebih dulu** (bila belum), baru langkah penutup; tanda gagal ditulis → langkah penutup tidak dimasuki, pekerjaan gagal, tidak ada yang diubah. Catatan bertanda dilanjutkan pada umur berapa pun. **Tidak ada penolakan yang menghapus catatan.**
+- **Catatan yang tidak membuktikan** (tanpa tanda dan lebih dari satu jam; tidak ada catatan dari master lama itu): ditolak dengan teks yang ada sesudah D0a-1 (catatan kedaluwarsa: P178; tanpa catatan: teks hari ini), catatan tetap. `resumeProof.Cause` sudah diisi (`tidak ada catatan promote` · `catatan promote tertanggal %s tidak bertanda terbuka dan lebih dari satu jam`); D13b memakainya dan mengganti kedua penolakan itu.
+- **P182 dan P184** (`A/promoting_guard.go`): lihat tabel. `textPromotingExits` dihapus. P183 (catatan tahan ada) dibangun D4; di sini cabang "tanpa catatan tahan". Penolakan `checkResume` atas catatan tidak terbaca memakai ekor P184 yang sama.
+- Versi campuran: tidak ada field protokol atau perintah baru di task ini; catatan promote dari agent lama terbaca tanpa `opened` (dihitung "tanpa tanda").
+- Tidak dikerjakan: aturan 1a dan P158 (D13b); perintah root `cancel-promote`; batas umur untuk catatan bertanda.
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P182 (menggantikan P107 tanpa catatan tahan) | `server ini menyimpan catatan promote yang belum selesai (master lama %s, sejak %s): server ini mungkin sudah menerima tulis sebagai master baru, jadi perintah %s ditolak supaya tulisan itu tidak hilang. Langkah berikutnya ada di halaman pekerjaan promote itu di panel; bila pekerjaan itu sudah berakhir atau digantikan, di halaman replika ini. Jangan jalankan sudo dbpanel agent set-role quarantined di server ini selama promote itu belum berakhir di panel: sesudahnya promote itu tidak bisa dituntaskan` | perintah `promotingGuarded` (termasuk `mysql.setReplicationFilter` dan `mysql.releaseRole`) pada server berpin replika atau unassigned, catatan promote terbaca, **tanpa** catatan tahan. Sesudah D3 itu berarti: kandidat bisa ditulis atau setengah terkunci (promote belum tuntas, atau digantikan); promote sedang berjalan di agent ini; atau paling lama satu putaran penjaga sesudah kedua bendera ON (lalu ditahan: P183) | promote belum tuntas: halaman pekerjaan promote ("Ulangi", kotak, P120). Promote digantikan dan server masih bisa ditulis: halaman replika, **Kunci kembali** (lalu "Ditahan"; pemuatan: P185 di panel, P183 di agent) |
+| P184 (menggantikan P108) | `catatan promote di server ini tidak bisa dibaca (%v): server ini mungkin sudah menerima tulis sebagai master baru dari promote yang belum selesai, jadi %s ditolak supaya tulisan itu tidak hilang. Selama berkas %s tidak terbaca, promote itu tidak bisa dituntaskan dan pemuatan tidak dijalankan. Periksa berkas itu di server ini (pemilik, izin, isinya); jangan menghapusnya. Bila tidak bisa dipulihkan, hubungi pengembang dbpanel` | catatan promote tidak terbaca: perintah `promotingGuarded` (`%s` kedua = `perintah <nama>`), dan `checkResume` (`%s` kedua = `promote`) | root memulihkan berkas; pengembang |
+
+- [ ] **Step 1: Periksa dulu.** (a) Ketiga tempat agent melihat `read_only` OFF sebagai hasil pernyataannya (`openSuper`, `finishWriteOpening`, `settleOpen`): tulis di laporan baris tempat tanda dipasang. (b) `finishPromote` menghapus kanal (`RESET REPLICA ALL`) sebelum atau sesudah catatan: kelanjutan sesudah kanal dihapus harus selalu menemukan catatan bertanda. (c) D0a-1 sudah mencabut `ClearPromoting` di cabang kedaluwarsa `checkResume`; bila belum, cabut di sini. (d) Pemanggil `textPromotingHeld`/`textPromotingUnread` sesudah D4 (cabang catatan tahan → P183): P182 hanya untuk cabang tanpa catatan tahan. (e) Di unassigned, P107 hari ini disusul penolakan `set-source`; P182 tidak lagi menyebut jalan itu. (f) **Anak kalimat "di halaman replika ini":** pada kandidat promote yang **digantikan** dan masih bisa ditulis, halaman replikanya menawarkan **Kunci kembali** hari ini (`P/controls.go:56`, `controllableReplica`) dan `mysql.setReadOnly` on di sana menulis catatan tahan (D3 aturan 2). **Berhenti dan lapor** bila tombol itu tidak tampil atau ditolak di keadaan itu: P182 lalu menyebut halaman tanpa langkah.
+- [ ] **Step 2:** Test gagal, lalu implementasi:
+  - `TestMarkOpenedOnEachOwnOpening` (tiga tempat); `TestWriteHoldClearsOpenedMark`.
+  - `TestResumeProofMatrix`: catatan (tidak ada; dari master lain; bertanda; tanpa tanda muda; tanpa tanda lebih dari satu jam; tidak terbaca) → `HasMark`, `Proved`, `Cause`.
+  - `TestResumeMarkedAtAnyAge` (dua jam, tiga hari; jam mundur).
+  - `TestResumeProvedWritesMarkBeforeClosing`; `TestResumeMarkWriteFailsEntersNothing`.
+  - `TestResumeUnprovedRefusedAsBeforeAndKept`: P178 dan teks "tanpa catatan" hari ini, kata demi kata; berkas catatan sama byte demi byte.
+  - `TestPromotingRefusalTexts`: P182 (replika dan unassigned; tiap perintah `promotingGuarded`), P184, **kata demi kata**; tidak ada `set-role quarantined` sebagai jalan keluar di keduanya; dengan catatan tahan → P183 (D4), bukan P182; server karantina tetap dikecualikan.
+  - `TestCheckResumeUnreadableMarkerP184`.
+  - **Sambungan (R115/B2):** `TestQuarantineThenReplicaKeepsGuard`: kandidat pemegang catatan promote dan catatan tahan, kedua bendera ON; `set-role quarantined` lalu `set-role replica` (petunjuk batal P57) → kedua berkas sama byte demi byte; `mysql.startReplica` dengan akun master masuk ke bukti (bukan P182); `mysql.dropDatabases`, `mysql.cloneFrom`, `mysql.setReplicationFilter` dan `mysql.releaseRole` dijawab P183 kata demi kata; `mysql.promote` pada server baca-saja itu lewat jalur terverifikasi, tidak lewat `checkResume`. Varian tanpa catatan tahan sebelum `set-role quarantined`: sesudah `set-role replica`, satu putaran penjaga menulis catatan tahan (`HoldCauseFound`) dan menghapus tanda "terbuka"; sesudahnya sama.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestMarkOpened|TestWriteHoldClearsOpenedMark|TestResumeProof|TestResume(Marked|Proved|MarkWrite|UnprovedRefused)|TestPromotingRefusalTexts|TestCheckResumeUnreadableMarker|TestQuarantineThenReplicaKeepsGuard' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS. Lalu regresi mysqld sungguhan `-run 'TestPromoteResumes|TestPromoteRerun' -count=1 -timeout 9m`.
+- [ ] **Step 3: Commit:** `feat(agent): mark a promote that opened this server; a marked promote resumes at any age`.
+
+### Task D13b: Agent: aturan 1a dan P158 (butir 3, Perilaku 1a)
+
+Rancangan butir 3, Perilaku 1a; U13; teks P158 (D37). D0a-1 menolak catatan
+kedaluwarsa dengan teks sementara P178 dan D13a membiarkannya; task ini
+mengganti P178 dan penolakan "tanpa catatan promote" dengan aturan 1a dan
+P158.
+
+**Files:**
+- Modify: `A/promote.go` (`checkResume` `:536`, `lockedVerdict` `:424`, `openOwnWrites` `:498`, `verifyOldSource` `:759`, `applyRelayLog` `:908`, penutup `giveUp` `:961`, `finishPromote` `:1048`)
+- Test: `A/promote_resume_test.go`, `A/promote_test.go`
+
+**Interfaces:**
+- Consumes (D13a): `resumeProof` (tipe dan fungsi; `Proved`, `HasMark`, `Cause`), `MarkPromotingOpened`. Consumes (D7): `ReadPeerSign`/`readPeerSign`, `signPromoteUnlock`, `openingConn`. Consumes (ada): `verifyOldSource`, `applyRelayLog`, `probePeer`, `emergencyProbes`, `probeSpacing`, `currentStatus`, `oldMasterAlive`, `textNoChannel`, `finishPromote`, `markerMaxAge`.
+- Produces (tiga yang pertama **belum ada di kode**: Step 1 mengekstraknya, tanpa perubahan perilaku):
+  ```go
+  // probeOldSource is the emergency check's probes of the old master
+  // (emergencyProbes times, probeSpacing apart, each logged), extracted
+  // from verifyOldSource: answered reports whether one was answered.
+  func probeOldSource(j *jobs.Job, old proto.PeerCred) (answered bool, err error)
+
+  // receiverConnected is the emergency check's read of this server's own
+  // channel, extracted from verifyOldSource: channel is false when there
+  // is none; connected is IORunning "Yes"; state is IORunning as read.
+  func receiverConnected(ctx context.Context, db *sql.DB) (connected, channel bool, state string, err error)
+
+  // giveUp is applyRelayLog's closure as a function: the set that was not
+  // applied is logged on the job and returned; the promote goes on.
+  func giveUp(j *jobs.Job, before int64, why, left string, n int64) (int, string, error)
+
+  // resumeUnproved is rule 1a: nil when the old master reads both flags
+  // ON (i) or the whole emergency check passes (ii); else P158.
+  func (d *Driver) resumeUnproved(ctx context.Context, db *sql.DB, p proto.PromoteParams, rp resumeProof) error
+  ```
+  Bila bentuk kode menuntut tanda tangan lain untuk ketiga ekstraksi itu, tanda tangan yang dipakai ditulis di laporan; namanya tetap.
+
+Aturan:
+- **Satu pemeriksaan darurat, bukan dua.** Aturan 1a (ii) memanggil `probeOldSource` dan `receiverConnected` yang sama dengan `verifyOldSource`; tidak ada salinan kedua (rancangan: "seluruh pemeriksaan promote darurat yang ada").
+- **1a** (catatan tidak membuktikan, `!resumeProof.Proved`: tanpa tanda dan lebih dari satu jam, atau tidak ada catatan dari master lama itu): master lama diperiksa dengan akun dari permintaan dan urutan tanda D7. Dilanjutkan bila (i) master lama menjawab dan kedua benderanya ON; atau (ii) seluruh pemeriksaan promote darurat yang ada lolos (tiga probe tidak dijawab **dan** penerima replika server ini tidak tersambung), dengan satu beda: server tanpa kanal replikasi tidak ditolak karena itu **bila catatan promote dari master lama itu ada** (umur berapa pun); tanpa kanal dan tanpa catatan → P158. Selain itu → P158, tidak ada yang diubah, catatan tetap.
+- Sebelum melanjutkan lewat 1a: sisa relay log diterapkan dengan aturan dan laporan pembukaan pertama; tanpa kanal → tidak ada yang diterapkan. **Penerap gagal:** `restore` **tidak** dijalankan; sisanya dilepas seperti `giveUp` (set yang tidak diterapkan dicatat di log pekerjaan dan dilaporkan di hasil), promote dituntaskan.
+- 1a tidak pernah membuka `read_only`; bila `super_read_only` masih ON, pernyataan pembuka kedua dikirim seperti kelanjutan hari ini (di bawah tanda D7).
+- Versi campuran: tidak ada field atau perintah baru di task ini.
+- Tidak dikerjakan: perintah root `cancel-promote`; batas umur untuk catatan bertanda.
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P158 (D37) | `server ini bisa ditulis (read_only=OFF), agent ini tidak bisa membuktikan bahwa promote dari %s yang membukanya (%s), dan master lama itu %s; promote tidak dilanjutkan dan tidak ada yang diubah. Langkah berikutnya ada di halaman pekerjaan promote itu di panel` | `checkResume`, catatan tidak membuktikan, 1a tidak lolos | halaman pekerjaan (D16b: P159 dengan ekornya, atau kotak P143t) |
+
+Sebab P158 (`%s` kedua): `tidak ada catatan promote` · `catatan promote tertanggal %s tidak bertanda terbuka dan lebih dari satu jam`. Keadaan master lama (`%s` ketiga): `terbaca bisa ditulis` · `terkunci untuk aplikasi saja` · `sedang membuka kuncinya sendiri` · `menjawab tetapi tidak bisa dibaca (%s)` · `tidak menjawab dari server ini, tetapi penerima replika server ini masih tersambung ke sana` · `tidak menjawab dari server ini, dan server ini tidak punya kanal replikasi maupun catatan promote dari master itu`. P158 menggantikan kedua penolakan `checkResume` yang menyebut `mysql.setReadOnly on` dan teks sementara P178.
+
+- [ ] **Step 1: Ekstraksi lebih dulu, tanpa perubahan perilaku.** `probeOldSource` dan `receiverConnected` dikeluarkan dari cabang darurat `verifyOldSource` (`A/promote.go:763-791`); `giveUp` dari penutup di `applyRelayLog` (`:961-964`). `verifyOldSource` dan `applyRelayLog` memanggilnya; teks log dan teks galat sama kata demi kata. Tidak ada test baru selain yang memaku teks itu bila belum ada. `go test ./internal/agent/drivers/mysql/ -race -count=1 -timeout 10m` (tanpa test mysqld sungguhan) dan `-run 'TestPromote' -count=1 -timeout 9m` hijau **sebelum dan sesudah**. Commit sendiri: `refactor(agent): extract the emergency probes and the relay give-up from promote`. **Berhenti dan lapor** bila ekstraksi itu tidak bisa dilakukan tanpa mengubah urutan baca atau teks.
+- [ ] **Step 2: Ukur dulu U13**, test mysqld sungguhan yang tinggal (`TestResumeUnprovedMeasurements`, subtest (a) sampai (h), dua instance; jam agent lewat `d.now`). Kandidat bisa ditulis dengan catatan tanpa tanda berumur dua jam, dan master lama: (a) terkunci oleh kunci promote; (b) sudah mengkarantina dirinya; (c) dimatikan, penerima replika kandidat tidak tersambung; (d) seperti (c) dengan penerima masih tersambung ke master yang hidup; (e) seperti (a) dengan kanal kandidat sudah dihapus; (f) master dimatikan, kanal dihapus, catatan ada; (g) seperti (f) tanpa catatan; (h) master dibuka lalu dikunci lagi dengan `lock-master` (berkas kunci `cli`), lalu dikarantina panel. Hari ini semuanya ditolak `checkResume`; test ditulis dengan harapan **sesudah** task ini (tuntas di a, b, c, e, f, h; P158 di d, g) dan dijalankan dulu terhadap kode sekarang untuk mencatat sebab penolakannya. **Berhenti dan lapor** sesudah implementasi bila (a), (b), (c), (e) atau (f) ditolak karena sebab di luar pemeriksaan catatan (tabel Perilaku 4 lalu punya sel tanpa jalan). **(h):** ukur juga apakah `mysql.quarantine` diterima master yang berkas kuncinya `cli` dan apa yang menghapus berkas itu sesudahnya (D0a-2: `settleRebuilt` hanya menghapus kunci kandidat); bila (h) tidak bekerja, atau berkas `cli` mengganggu bangun ulang server itu tanpa jalan keluar bernama, **P143e kehilangan kalimat sesudah titik dua** (aturan rancangan) dan keadaannya dilaporkan.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestResumeUnprovedMeasurements' -count=1 -timeout 9m` (bila melewati 9 menit, pecah menjadi `…/(a|b|c|d)` dan `…/(e|f|g|h)`).
+- [ ] **Step 3: Periksa dulu.** (a) D13a sudah ada: `resumeProof` mengisi `Cause`, dan cabang tidak membuktikan menolak dengan P178 atau teks "tanpa catatan"; task ini mengganti kedua cabang itu. (b) Tempat `lockedVerdict` dan `openOwnWrites` membaca master lama dengan urutan tanda D7: aturan 1a (i) memakai pembacaan yang sama. (c) Di jalur 1a tanpa kanal, `finishPromote` tidak mengandaikan kanal ada.
+- [ ] **Step 4:** Test gagal, lalu implementasi:
+  - `TestResumeUnprovedMatrix`: (tanpa tanda > 1 jam; tanpa catatan) × master lama (kedua bendera ON; tiga probe gagal, penerima tidak tersambung; tiga probe gagal, penerima tersambung; bisa ditulis; terkunci untuk aplikasi saja; tanda buka-kunci dipegang; menjawab tetapi tidak terbaca) × kanal (ada; tidak ada) × mode → dilanjutkan di dua yang pertama (dan tanpa kanal dengan catatan), P158 **kata demi kata** di sisanya dengan sebab dan keadaan yang benar; catatan **tidak dihapus** di semua penolakan.
+  - `TestResumeUnprovedUsesSameEmergencyCheck`: `verifyOldSource` darurat dan aturan 1a (ii) memanggil `probeOldSource` dan `receiverConnected` yang sama (pencatat panggilan), jumlah probe sama.
+  - `TestResumeUnprovedNeverOpensReadOnly`; `TestResumeUnprovedSendsSecondStatementUnderSign`.
+  - `TestResumeUnprovedRelayFailureSkipsRestore`: tidak ada `START REPLICA`, catatan tetap, sisa dilaporkan, promote tuntas.
+  - `TestResumeUnprovedNoChannelWithMarkerSkipsRelay`.
+  - `TestP178Gone`: tidak ada lagi teks P178 maupun penolakan `checkResume` yang menyebut `mysql.setReadOnly on`.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestResumeUnproved(Matrix|Uses|Never|Sends|Relay|NoChannel)|TestP178Gone' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS. Lalu U13 lagi (harapan Step 2 kini terpenuhi), dan regresi `-run 'TestPromoteResumes|TestPromoteRerun' -count=1 -timeout 9m`.
+- [ ] **Step 5: Commit:** `feat(agent): finish a promote on a server that already took writes; a refusal keeps the marker`.
+
+### Task D14: Agent: tiga field `mysql.status` (butir 3, Perilaku 1 dan 6)
+
+Rancangan butir 3, Perilaku 1 (laporan), 6 (kunci promote berdiri); U16.
+
+**Files:**
+- Modify: `A/status.go` (`registerStatus` `:17`), `internal/proto/mysql.go` (`MySQLStatus`)
+- Test: `A/status_test.go`, `internal/proto/mysql_test.go`
+
+**Interfaces:**
+- Consumes (D13a): `resumeProof`. Consumes (ada): `Pins.ReadLock`, `Pins.ReadPromoting`, `Pins.ReadPromoted`, `Pins.Role`, `PromoteRequestPending`.
+- Produces (semua opsional; tidak ada di agent 0.2.0):
+  ```go
+  // PromoteOldSource: host:port of the old master in the promoting marker
+  // on file; "" when there is none or it cannot be read.
+  PromoteOldSource string `json:"promote_old_source,omitempty"`
+  // OpenProved: whether this agent can prove the promotion from
+  // PromoteOldSource opened this server (Promoting.Opened, or a marker
+  // younger than an hour; also true once this server is pinned master by
+  // a promotion from that old master). nil: not reported.
+  OpenProved *bool `json:"open_proved,omitempty"`
+  // PromoteLockStanding: whether a promote lock file stands on this
+  // server (a candidate's or lock-master's), read BEFORE the flags in the
+  // same call. nil: not reported (0.2.0), or the file cannot be read; the
+  // panel counts nil as standing.
+  PromoteLockStanding *bool `json:"promote_lock_standing,omitempty"`
+  ```
+
+Aturan:
+- Urutan dalam satu panggilan: permintaan promote (yang ada) → berkas kunci → bendera MySQL. Pembacaan berkas kunci **tidak** menunggu `promoteMu` atau flock yang dipegang penjaga.
+- `OpenProved` pada server berpin master: `true` bila catatan promosi (`ReadPromoted`) berasal dari master lama yang sama; tanpa catatan promote dan tanpa catatan promosi → field tidak diisi.
+- Berkas kunci tidak terbaca → `PromoteLockStanding` nil dan galatnya dicatat.
+
+- [ ] **Step 1: Ukur dulu U16** (unit, dengan penjaga yang ditahan di hook-nya): `TestStatusReadsLockFileBeforeFlagsWithoutWaiting`: selagi putaran penjaga memegang `promoteMu` dan flock berkas kunci, `mysql.status` menjawab dalam batas waktunya dan urutan bacanya berkas kunci → bendera. **Berhenti dan lapor** bila pembacaan itu tidak bisa mendahului bendera atau butuh lebih dari satu field: syarat kunci Perilaku 6 dicabut bersama P143w, dan D17 menulis jendela 5 detik itu sebagai risiko tersisa.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestStatusReadsLockFileBeforeFlagsWithoutWaiting' -race -count=1`
+- [ ] **Step 2:** Test gagal, lalu implementasi: `TestStatusPromoteFieldsMatrix` (catatan: tidak ada / bertanda / tanpa tanda muda / tanpa tanda tua / tidak terbaca × pin replika / master dengan catatan promosi) ; `TestStatusLockStanding` (tidak ada berkas → `false`; kunci kandidat → `true`; kunci `cli` → `true`; tidak terbaca → nil); `TestStatusFieldsAbsentDecodeAsNil` (JSON 0.2.0).
+  `go test ./internal/agent/drivers/mysql/ ./internal/proto/ -run 'TestStatusPromoteFields|TestStatusLockStanding|TestStatusFieldsAbsent' -race -count=1` → FAIL; implementasi; → PASS.
+- [ ] **Step 3: Commit:** `feat(agent): report the promote marker's proof and the lock file in mysql.status`.
+
+### Task D15: Panel: titik tak kembali dari hasil pekerjaan; bukti "master lama dibuka sesudah dikirim"; P186 (butir 3, Perilaku 2, 3, 5)
+
+Rancangan butir 3, Perilaku 2, 3, 5; U12; teks P142 (D13), P160 (D39); P186
+(sambungan butir 3; R115/B3, F2, N4).
+
+**Files:**
+- Modify: `P/promote.go` (`promoteFailed` `:1019`, baris `PastPoint = true` `:1035`; `:754` tetap), `P/promote_sent.go` (`settleSentRetry` `:441`, baris `:452`; `promoteSentVerdict` `:168`; `failSentOver` `:492`), `P/promote_lockrecord.go` (`storeLockGone`), `P/quarantine_retry.go` (`sendPendingQuarantine`), `P/jobstate.go` (atau tempat `jobState` didefinisikan), halaman pekerjaan dan halaman master (templat, `web/handlers_mysql.go`, `web/handlers_jobs.go`)
+- Test: `P/promote_point_test.go` (baru), `P/promote_sent_test.go`, `web/web_promote_test.go`
+
+**Interfaces:**
+- Consumes (D3, D14): `MySQLStatus.HeldSince`, `PromoteOldSource`. Consumes (D12): `unsentBoxHolds`, P172 di `failSentOver`. Consumes (ada): `jobState.PromoteSent`, `PastPoint`, `SentAt`, `liveView`, `Snap.RolePin`, `markQuarantine`.
+- Produces:
+  ```go
+  // jobState gains:
+  //   OldMasterOpenedAt *time.Time `json:"old_master_opened_at,omitempty"`
+  //     the evidence of Perilaku 3 for this send; cleared when the job is
+  //     recorded "not sent".
+  //   SawOldMasterRelocked bool `json:"saw_old_master_relocked,omitempty"`
+  //     emergency only: T14u's tail applied once (the old master was back
+  //     and read-only).
+  // noteOldMaster stores the evidence from one read of the old master
+  // (a live report or a direct read) taken after the send.
+  func (r *Runner) noteOldMaster(jobID string, readOnly bool, at time.Time) error
+  // OldMasterOpened reports the evidence for the job's page and the
+  // master's page (P142).
+  func (r *Runner) OldMasterOpened(jobID string) (bool, error)
+  ```
+
+Aturan:
+- **Titik tak kembali** dicatat hanya dari hasil pekerjaan `mysql.promote` yang berhasil (`:754`). Dua pencatatan dari pembacaan bendera dihapus (`:1035`, `:452`). Selama belum dicatat: pekerjaan "selesai sebagian", kunci master tidak dibuka dari panel, tiap "Ulangi" membaca kandidat lagi. Baris log `Kandidat sudah menerima tulisan: promote dilanjutkan tanpa membuka kunci master.` tetap ditulis saat `mysql.promote` dikirim ke kandidat yang terbaca bisa ditulis.
+- **Bukti** (`OldMasterOpenedAt`): promote terencana: laporan langsung atau pembacaan langsung master lama dengan `read_only` OFF sesudah `SentAt`, atau catatan kunci yang dihapus oleh laporan seperti itu (`storeLockGone`). Promote darurat: hanya bila `SawOldMasterRelocked` dan kemudian terbaca `read_only` OFF. Dihapus saat pekerjaan dicatat "tidak terkirim". Bertahan lintas restart panel (di keadaan pekerjaan).
+- **P142** tampil di halaman pekerjaan dan halaman master selama bukti ada dan pekerjaan "selesai sebagian".
+- **Karantina tertunda** dikirim seperti sekarang, tanpa pertanyaan; bila laporan langsung pertama master lama menunjukkan ia bisa ditulis, log pekerjaan mendapat P160.
+- **Teks "sudah berakhir"** (`failSentOver`), yang pertama cocok: (1) keadaan kotak promote tidak terkirim berlaku sesudah pekerjaan dicatat "tidak terkirim" (`unsentBoxHolds`, D12) → **P172, apa pun yang dilaporkan kandidat** (R115/F2: di sana penahanan datang dari perintah tahan "Buka master", master tetap terkunci, dan pilihannya ada di kotak halaman pekerjaan); (2) pembacaan kandidat yang menjadi dasar "sudah berakhir" melaporkan pin karantina → **P186 bentuk karantina**; (3) pembacaan itu melaporkan `PromoteOldSource` tidak kosong atau `HeldSince` tidak nol → **P186**; (4) selain itu (juga agent 0.2.0) → T13/T13b seperti hari ini.
+- Versi campuran: agent kandidat 0.2.0 menolak sesudah menjawab "pekerjaan dimulai" → pekerjaan tidak terkunci lewat titik tak kembali (D16b: P159 berekor "perbarui agent").
+- Tidak dikerjakan: kotak dan tindakan (D16a, D16b, D17).
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P142 (D13) | `Master %s sudah bisa ditulis lagi sesudah perintah promote ini dikirim. Bila kandidat %s menyala dan ternyata juga bisa ditulis, panel tidak meneruskan promote ini tanpa bertanya. Jangan arahkan aplikasi ke %s.` | bukti ada, pekerjaan "selesai sebagian" | peringatan; kotak D16b saat kandidat terbaca |
+| P160 (D39) | log: `Master lama %s terbaca bisa ditulis saat agent-nya tersambung lagi; karantina dikirim sekarang. Tulisan yang masuk ke sana sesudah promote ini tidak ada di master %s; ambil lewat kotak "Master lama" di halaman server itu.` | karantina tertunda, laporan pertama master lama bisa ditulis | kotak "Master lama" |
+| P186 (bukan dari rancangan; sambungan) | `Promote ini tidak dituntaskan: kandidat %s sekarang baca-saja, tetapi agent-nya melaporkan server itu ditahan atau menyimpan catatan promote, jadi ia mungkin memuat tulisan sendiri. Pekerjaan ini digagalkan. Master yang terdaftar tetap %s. Langkah berikutnya untuk %s ada di halaman replikanya.` | "Ulangi" atau jalur gagal membuktikan promote berakhir (kandidat kedua bendera ON, tanpa permintaan promote), keadaan kotak tidak berlaku, pin kandidat bukan karantina, dan kandidat melaporkan catatan promote atau penahanan | halaman replika kandidat: baris "Ditahan" (D5; agent menahan pemegang catatan promote yang terkunci paling lambat satu putaran penjaga kemudian, D3) dengan **Start replika** berbukti; pemuatan: P183 |
+| P186, bentuk karantina | `Promote ini tidak dituntaskan: kandidat %s sekarang baca-saja dan dipin karantina di servernya, jadi ia mungkin memuat tulisan sendiri. Pekerjaan ini digagalkan. Master yang terdaftar tetap %s. Untuk membuang isi %s dan menyalinnya ulang dari master: "Resync ulang" di halaman replikanya, disetujui di server itu dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Untuk membatalkan karantina itu: sudo dbpanel agent set-role replica di server itu, lalu lihat halaman replikanya.` | seperti di atas, tetapi pin kandidat terbaca karantina (root menjalankan `set-role quarantined` di kandidat) | **Resync ulang** dengan `approve` (kedua catatan tetap sampai `settleRebuilt`, D3 dan D4); batal: `set-role replica`, lalu baris "Ditahan" (bila catatan promote ada) atau replika biasa |
+
+- [ ] **Step 1: Ukur dulu U12.** Daftar test bagian A yang bersandar pada pencatatan titik tak kembali dari pembacaan bendera: `grep -rn 'PastPoint' internal/panel --include=*_test.go`, lalu jalankan `go test ./internal/panel/orchestrator/ -run 'TestPromote|TestSent' -race -count=1 -timeout 10m` dengan kedua baris dihapus sementara di pohon kerja; tulis di laporan tiap test yang gagal dan perilaku yang diujinya. **Berhenti dan lapor** bila ada **perilaku** bagian A (bukan hanya pernyataan test) yang butuh pencatatan awal: perubahan ini menyentuh spek 5b-3 bagian 5.2.
+- [ ] **Step 2: Periksa dulu.** (a) Pembaca `PastPoint` di panel (`refuseCandidateLoad`, `promoteSupersededBy`, `Cancel` di `P/runner.go:1472-1476`, `promoteExitWorks`, `UnlockLockOffered`): tiap pembaca, apa yang berubah bila pekerjaan kini "terkirim, belum lewat titik"; tulis tabelnya di laporan. (b) **Pekerjaan lama** yang `PastPoint`-nya dicatat dari pembacaan bendera sebelum task ini tidak bisa dibedakan dari yang dicatat dari hasil: laporkan jumlah jalur yang bergantung padanya; tidak ada migrasi di task ini. (c) T14u (`textSentTailOldMaster`, P47) dipilih di mana: di sana `SawOldMasterRelocked` dipasang. (d) Di mana laporan langsung master lama tiba (`monitor` → `Runner`): tempat `noteOldMaster` dipanggil tanpa membaca view di bawah kunci Monitor.
+- [ ] **Step 3:** Test gagal, lalu implementasi:
+  - `TestPastPointOnlyFromJobResult`: kandidat terbaca bisa ditulis di "Ulangi" dan di jalur gagal → tidak dicatat; agent menolak sesudah "pekerjaan dimulai" → tidak dicatat, pekerjaan "selesai sebagian", "Ulangi" berikutnya membaca kandidat lagi; hasil berhasil → dicatat.
+  - `TestSentLogLineStillWritten`.
+  - `TestEvidencePlanned` (laporan langsung; pembacaan langsung; `storeLockGone`); `TestEvidenceEmergencyNeedsRelockedFirst`; `TestEvidenceNotBeforeSend`; `TestEvidenceSurvivesPanelRestart`; `TestEvidenceClearedOnNotSent`.
+  - `TestP142ShownOnJobAndMasterPages` (kata demi kata; hilang saat pekerjaan berhasil atau "tidak terkirim").
+  - `TestPendingQuarantineLogsP160WhenOldMasterWritable`; `TestPendingQuarantineSentWithoutQuestion`.
+  - `TestSentOverTextTruthful`: kandidat melaporkan catatan promote atau `HeldSince` → P186 kata demi kata; pin karantina → P186 bentuk karantina kata demi kata (juga bila catatan promote dilaporkan bersamanya); tidak satu pun memuat "tidak ada yang berubah"; tanpa ketiganya → T13 (darurat) dan T13b (terencana) seperti hari ini. `TestSentOverBoxStateWinsP172` (R115/F2): keadaan kotak berlaku dan kandidat melaporkan `HeldSince` (dan, terpisah, `PromoteOldSource`) → P172 kata demi kata, bukan P186.
+  - **Sambungan (S-1):** `TestQuarantinedCandidateUlangiEndsPromote`: promote darurat terkirim, kandidat bisa ditulis, lalu pin kandidat terbaca karantina dengan kedua bendera ON → "Ulangi" tidak mengirim `mysql.promote`, pekerjaan digagalkan dan dicatat "tidak terkirim" dengan P186 bentuk karantina, promosinya gagal, `refuseCandidateLoad` meloloskan pemuatan sesudahnya, dan promote baru di topologi itu tidak ditolak "promote sebelumnya belum tuntas".
+  `go test ./internal/panel/orchestrator/ ./internal/panel/web/ -run 'TestPastPointOnlyFromJobResult|TestSentLogLineStillWritten|TestEvidence|TestP142|TestPendingQuarantine|TestSentOverTextTruthful|TestSentOverBoxStateWinsP172|TestQuarantinedCandidateUlangiEndsPromote' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS. Lalu regresi `./internal/panel/... -race -count=1 -timeout 10m` tanpa e2e.
+- [ ] **Step 4: Commit:** `fix(panel): record the point of no return only from the promote job's result`.
+
+### Task D16a: Panel: `decideSent`, tabel keputusan promote terkirim sebagai fungsi murni (butir 3, Perilaku 4, 6, 10)
+
+Rancangan butir 3, Perilaku 4 (tabel), 6 (syarat "Batalkan promote"), 10
+(agent lama). Task ini **murni**: tidak ada panggilan agent, tidak ada
+halaman, tidak ada teks operator; ia mengembalikan id teks dan tindakan yang
+ditawarkan. Ditinjau sebagai tabel terhadap Perilaku 4. Pembacaan server,
+kotak dan tindakan di D16b dan D17.
+
+**Files:**
+- Create: `P/promote_sentdecide.go`, `P/promote_sentdecide_test.go`
+
+**Interfaces:**
+- Consumes: tidak ada (masukan disusun pemanggilnya di D16b).
+- Produces:
+  ```go
+  type oldMasterRead int
+  const (
+      omQuarantinedElsewhere oldMasterRead = iota // row 1
+      omUnreadable                                 // row 2
+      omQuarantinedForCandidate                    // row 3
+      omWritable                                   // row 4
+      omBothOn                                     // row 5
+      omAppsOnly                                   // row 6
+  )
+  type sentIn struct {
+      Planned        bool
+      OldMaster      oldMasterRead
+      Proved         bool // OpenProved, candidate pinned master, or a 0.2.0 candidate agent
+      Evidence       bool // Perilaku 3: the old master was opened after the send
+      CandidatePin   string
+      CandidateOld   bool  // candidate agent 0.2.0 or flagged "needs upgrade"
+      LockStanding   *bool // the old master agent's PromoteLockStanding; nil counts as standing
+      OnlyMasterHas  int   // transactions the master holds and the candidate lacks; -1 unknown
+      OnlyCandHas    int   // the other way; -1 unknown
+  }
+  type sentBox string // "", "P143", "P143t", "P143u", "P143k"
+  type sentDecision struct {
+      Superseded bool   // row 1: the existing "digantikan" refusal answers; nothing else is set
+      Box        sentBox
+      Evidence   string // "P143a".."P143e"; "" without a box
+      Continue   bool   // "Teruskan promote" offered
+      Cancel     bool   // "Batalkan promote" offered
+      NoCancel   string // "P143p","P143v","P143w","P143q","P143m"; "" when offered or not applicable
+                        // (P143w has two forms; the caller picks by LockStanding true or nil)
+      Send       bool   // no box: mysql.promote is sent as today
+      Notice     bool   // P181 shown on the job page before the send
+  }
+
+  // plainEmergencyAsks is the owner's choice for ONE cell: old master
+  // writable (row 4), opening proved, emergency promote without evidence.
+  // false (ruling R114-5, the default): the promote is sent as today, with
+  // notice P181. true: box P143 as for a planned promote, no notice.
+  // decideSent reads it in exactly one condition.
+  const plainEmergencyAsks = false
+
+  // decideSent is the table of Perilaku 4: pure, first matching row.
+  func decideSent(in sentIn) sentDecision
+  ```
+
+Aturan:
+- `decideSent` dipanggil saat kandidat promote terkirim terbaca bisa ditulis; baris dibaca dari atas, yang pertama cocok berlaku:
+
+  | Master lama | Terbukti | Tidak terbukti |
+  |---|---|---|
+  | 1 dikarantina untuk server lain | "Ulangi" ditolak pemeriksaan "digantikan" yang ada; tidak diubah | sama |
+  | 2 tidak terbaca | tanpa bukti: dikirim. Dengan bukti: kotak P143u, hanya "Teruskan promote" | sama; agent menolak → P159 ekor pertama |
+  | 3 dikarantina untuk kandidat ini | dikirim | dikirim (1a(i)) |
+  | 4 bisa ditulis | terencana, atau darurat dengan bukti: kotak P143 ("Teruskan", "Batalkan" bila syaratnya). Darurat tanpa bukti: dikirim, dengan pemberitahuan P181 | kotak P143t, hanya "Batalkan" (bila syaratnya); tidak ada yang dikirim |
+  | 5 kedua bendera ON | dikirim | dikirim (1a(i)) |
+  | 6 terkunci untuk aplikasi saja | dikirim | dikirim; agent menolak → P159 ekor ketiga; tidak ada tombol |
+
+  Sisipan di baris 3, 5, 6: master lama memuat transaksi yang tidak ada di kandidat (terencana selalu; darurat hanya dengan bukti) → kotak P143k dulu, hanya "Teruskan promote".
+- **Satu syarat untuk pertanyaan pemilik (R114 butir 5):** di baris 4, kolom terbukti, kotak P143 dipilih bila `in.Planned || in.Evidence || plainEmergencyAsks`; selain itu `Send` dan `Notice`. Konstanta itu tidak dibaca di tempat lain. Bila pemilik memilih "tambah kotak", perubahannya satu baris (`plainEmergencyAsks = true`) dan dua test D16b yang dibalik.
+- **"Batalkan promote" ditawarkan** hanya di P143 dan P143t, bila pin kandidat replika, agent kandidat versi panel, dan `LockStanding` = `false` (nil dihitung berdiri). Tidak → kalimat: di P143: P143p (pin master) · P143v (agent lama); di P143 dan P143t: P143w (dua bentuk); di P143k: P143q; di P143u: P143m.
+- Agent kandidat 0.2.0 atau "perlu dimutakhirkan" (`CandidateOld`): pemanggil mengisinya sebagai `Proved`; "Batalkan promote" tidak ditawarkan (P143v).
+- Tidak dikerjakan: membaca server, merender, mengirim (D16b); tindakan "Batalkan promote" (D17).
+
+- [ ] **Step 1: Periksa dulu.** Bandingkan tabel di atas, sel demi sel, dengan Perilaku 4 butir 3 di `docs/superpowers/specs/2026-12-06-rencana-5b-3b-tambahan-rancangan-design.md` (revisi 7), dan syarat "Batalkan promote" dengan Perilaku 6 di sana. **Berhenti dan lapor** bila ada sel yang berbeda dari rancangan selain yang ditandai di sini (pemberitahuan P181 di baris 4; konstanta `plainEmergencyAsks`).
+- [ ] **Step 2:** Test gagal, lalu implementasi:
+  - `TestDecideSentEveryCell`: enam baris × dua kolom × (terencana, darurat tanpa bukti, darurat dengan bukti) × agent kandidat (baru, 0.2.0): `Superseded`, kotak, kalimat bukti, tindakan yang ditawarkan, kalimat untuk yang tidak, `Send`, `Notice`. Sisipan P143k di baris 3, 5, 6. Tabel test ditulis sebagai tabel yang bisa dibaca berdampingan dengan tabel di atas.
+  - `TestCancelNeverOfferedUnlessOldMasterWritable` (properti atas semua masukan `decideSent`); `TestCancelNeedsLockNotStanding` (`true`, nil → `NoCancel` P143w; `false` → ditawarkan); `TestCancelNotOfferedForOldAgentOrMasterPin` (P143v, P143p).
+  - `TestBoxNeverSends` (properti: `Box != ""` → `Send` salah; `Send` → tidak ada tindakan yang ditawarkan).
+  - `TestDecideSentPlainEmergencyCellFollowsConstant`: sel baris 4, terbukti, darurat tanpa bukti → `Send` dan `Notice` selagi `plainEmergencyAsks` salah; satu-satunya sel yang hasilnya bergantung pada konstanta itu.
+  `go test ./internal/panel/orchestrator/ -run 'TestDecideSent|TestCancelNeverOffered|TestCancelNeedsLockNotStanding|TestCancelNotOffered|TestBoxNeverSends' -race -count=1` → FAIL; implementasi; → PASS.
+- [ ] **Step 3: Commit:** `feat(panel): the decision table for a sent promote whose candidate reads writable`.
+
+### Task D16b: Panel: kotak promote terkirim, "Teruskan promote", P159, P181 (butir 3, Perilaku 4, 7, 10)
+
+Rancangan butir 3, Perilaku 4, 7, 10; teks P143 (D14 dan akhirannya), P145
+(D16), P159 (D38); P181 (R114 butir 6). Keputusannya dari `decideSent`
+(D16a); task ini membaca server, merender kotak dan mengirim. Tombol
+"Batalkan promote" dan kalimatnya dirender di sini; tindakannya di D17.
+**D16b dan D17 tidak dirilis terpisah.**
+
+**Files:**
+- Create: `P/promote_sentbox.go`, `P/promote_sentbox_test.go`
+- Modify: `P/promote_sent.go` (`sentRetryVerdict` `:407`, `settleSentRetry` `:441`), `P/promote.go` (`promoteFailed` `:1019`, pengiriman `mysql.promote` `:690-770`), `P/runner.go` (`Retry`), `internal/panel/web/handlers_promote.go`, `web/handlers_jobs.go`, `web/router.go`, templat halaman pekerjaan, audit
+- Test: `P/promote_sentbox_test.go`, `web/web_promote_sentbox_test.go` (baru), `internal/panel/e2e_5b3b_test.go`
+
+**Interfaces:**
+- Consumes (D16a), di `P/promote_sentdecide.go`:
+  ```go
+  // oldMasterRead: omQuarantinedElsewhere, omUnreadable,
+  // omQuarantinedForCandidate, omWritable, omBothOn, omAppsOnly (rows 1-6).
+  // sentIn{Planned, OldMaster, Proved, Evidence, CandidatePin, CandidateOld,
+  //        LockStanding *bool, OnlyMasterHas, OnlyCandHas int}
+  // sentDecision{Superseded bool; Box sentBox; Evidence string;
+  //        Continue, Cancel bool; NoCancel string; Send, Notice bool}
+  func decideSent(in sentIn) sentDecision
+  const plainEmergencyAsks = false // the owner's choice for the P181 cell
+  ```
+- Consumes (D14): `OpenProved`, `PromoteLockStanding`, `PromoteOldSource`. Consumes (D15): `OldMasterOpened`, `jobState.OldMasterOpenedAt`. Consumes (D11, D12): kotak promote tidak terkirim (`UnsentBox`, `ContinueUnsent`). Consumes (ada): `unlockSuperseded`/`supersededBy`, `errantCount`, `gtidSet`, `agentOutdated`, `Snap.RolePin`, `QuarantineID`/sumber karantina master lama, `agentErrText`, `maxLogLine`.
+- Produces:
+  ```go
+  // SentBox reads the candidate and the old master live (10 s each) for a
+  // sent, unfinished promote job whose candidate reads writable, builds
+  // sentIn and returns decideSent's decision with the texts to render.
+  func (r *Runner) SentBox(ctx context.Context, jobID string) (SentBoxView, error)
+
+  // ContinueSent is "Teruskan promote" of P143, P143k, P143u.
+  func (r *Runner) ContinueSent(ctx context.Context, jobID, actor string) error
+
+  // jobState gains: ContinueChosen bool `json:"continue_chosen,omitempty"`
+  // (the choice of this send; cleared when the job is recorded not sent).
+  ```
+
+Aturan:
+- Di "Ulangi" dan di jalur gagal, saat kandidat terbaca bisa ditulis, panel membaca master lama (10 detik): bendera dan set GTID dalam satu pembacaan, dan pin perannya (dikarantina atau tidak, untuk master baru yang mana), menyusun `sentIn`, dan mengikuti `decideSent`: `Superseded` → penolakan "digantikan" yang ada, tidak diubah; `Box` → kotak; `Send` → `mysql.promote` dikirim seperti hari ini; `Notice` → P181.
+- `Proved` = `OpenProved` kandidat benar, atau pin kandidat master, atau agent kandidat 0.2.0/"perlu dimutakhirkan" (`CandidateOld`).
+- **Kotak tidak mengirim apa pun**; pekerjaan tetap "selesai sebagian".
+- **"Teruskan promote"** (kata sandi setiap kali, satu centang, diaudit): `ContinueChosen` disimpan untuk pengiriman ini dan tidak ditanyakan lagi; `mysql.promote` dikirim; titik tak kembali menurut D15. Agent menolak → P159 dengan **tepat satu** ekor (yang pertama cocok, dari pembacaan panel sendiri), dan kotak tampil lagi menurut keadaan.
+- **P181** (pemberitahuan, tanpa kata sandi, tanpa centang): di halaman pekerjaan promote **darurat** terkirim yang belum tuntas, selagi `SentBox` mengembalikan `Notice` (kandidat bisa ditulis, master lama bisa ditulis, tanpa bukti: sel baris 4, kolom terbukti, darurat). "Ulangi" di sana tetap satu klik. Dengan agent kandidat 0.2.0 (dihitung terbukti) "Ulangi" yang disebut P181 bisa ditolak agent itu; jawabannya P159 ekor kedua ("perbarui agent").
+- Agent kandidat 0.2.0 atau "perlu dimutakhirkan": dihitung terbukti; penolakannya P159 ekor kedua; "Batalkan promote" tidak ditawarkan (P143v).
+- **Sesudah "Teruskan promote" butir 5** (promote tidak terkirim, D12) ditolak agent atau tidak dijawab dan kandidat terbaca bisa ditulis: pekerjaan itu terkirim, dan "Ulangi" mengikuti aturan task ini (`decideSent`), bukan kotak promote tidak terkirim.
+- Tidak dikerjakan: tindakan "Batalkan promote" (D17); tombol di sel baris 6 tidak terbukti; membuka master lama dari panel selagi kandidat tidak kembali.
+
+Teks dan keadaan (judul kotak selalu diikuti kalimat bukti dan `Panel tidak memilih sendiri dan tidak mengubah apa pun. Pilih tindakan di bawah.`):
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P143 (D14) | `Dua server sekarang bisa ditulis: %s (master, dibuka lagi sesudah promote ini dikirim) dan %s (kandidat, dibuka oleh promote ini).` | baris 4, terbukti, terencana atau darurat dengan bukti | "Teruskan promote"; "Batalkan promote" |
+| P143t (D14t) | `Dua server sekarang bisa ditulis: %s (master) dan %s (kandidat promote ini). Agent %s tidak bisa membuktikan bahwa promote ini yang membuka server itu, jadi promote ini tidak bisa diteruskan.` | baris 4, tidak terbukti | "Batalkan promote"; P143e menyebut jalan tangan |
+| P143u (D14u) | `Kandidat %s bisa ditulis. Master %s tidak bisa dibaca sekarang; terakhir terbaca, ia bisa ditulis lagi sesudah promote ini dikirim.` | baris 2 dengan bukti | "Teruskan promote" |
+| P143k (D14k) | `Kandidat %s bisa ditulis. Master %s sekarang tidak bisa ditulis aplikasi, tetapi memuat %d transaksi yang tidak ada di kandidat.` | sisipan baris 3, 5, 6 | "Teruskan promote" |
+| P143a (D14a) | `Hanya %s yang memuat transaksi yang tidak ada di server satunya: "Batalkan promote" tidak meninggalkan data.` | P143, P143t: hanya master yang memuat selisih | |
+| P143b (D14b) | `Hanya %s yang memuat transaksi yang tidak ada di server satunya: "Teruskan promote" tidak meninggalkan data.` | P143: hanya kandidat | |
+| P143c (D14c) | `Keduanya memuat transaksi yang tidak ada di server satunya: pilihan mana pun meninggalkan sebagian data.` | P143 | |
+| P143d (D14d) | `Isi kedua server belum bisa dibandingkan.` | P143, P143t: set tidak terbaca | |
+| P143e (D14e) | `%s memuat %d transaksi yang tidak ada di %s: "Batalkan promote" meninggalkannya di server itu sampai di-Resync. Bila transaksi itu diperlukan, hubungi administrator MySQL sebelum memilih: promote ini bisa dituntaskan sesudah master %s dikunci di servernya dengan sudo dbpanel agent lock-master, lalu "Ulangi dari tahap ini".` | P143t, kandidat memuat selisih (kalimat sesudah titik dua dibuang bila U13 (h) gagal) | administrator MySQL; `lock-master` lalu "Ulangi" |
+| P143q (D14q) | `"Batalkan promote" tidak ditawarkan: master %s tidak bisa ditulis aplikasi. Membatalkan berarti tidak ada server yang bisa ditulis aplikasi.` | P143k | |
+| P143m (D14m) | `"Batalkan promote" tidak ditawarkan selagi master %s tidak bisa dibaca: bila master itu mati, sesudahnya tidak ada server yang menerima tulisan. Untuk membatalkan, buat master itu terbaca lagi (agent-nya tersambung dan MySQL-nya menjawab), lalu buka halaman ini lagi; selama itu %s tetap menerima tulisan.` | P143u | buat master terbaca, buka lagi |
+| P143w (D14w) | `"Batalkan promote" belum ditawarkan: agent master %s melaporkan kunci promote masih berdiri di server itu, dan penjaganya mengunci lagi master itu dalam beberapa detik. Buka halaman ini lagi.` · field tidak dilaporkan: `"Batalkan promote" belum ditawarkan: agent master %s tidak melaporkan keadaan kunci promotenya. Bila agent itu versi lama, perbarui; bila berkas kuncinya tidak terbaca, hubungi administrator MySQL. Lalu buka halaman ini lagi.` | P143, P143t; `LockStanding` true · nil | buka lagi; perbarui agent |
+| P143p (D14p) | `"Batalkan promote" tidak ditawarkan: %s sudah menyelesaikan promote di sisinya.` | P143, pin kandidat master | "Teruskan promote" |
+| P143v (D14v) | `"Batalkan promote" tidak ditawarkan: agent %s versi lama. Perbarui agent itu, lalu buka halaman ini lagi.` | P143, agent kandidat lama | perbarui agent |
+| P145 (D16) | tombol `Teruskan promote ke %s` / dialog `Teruskan promote ke %s? %s dikarantina dan berhenti menerima tulisan. Tulisan yang masuk ke %s sejak dibuka lagi tidak ada di master baru; sesudahnya hanya bisa diambil lewat kotak "Master lama".` / centang `Saya mengerti aplikasi yang masih menulis ke %s akan terhenti.` · di P143u kalimat kedua dialog: `%s dikarantina begitu agent-nya tersambung lagi, dan sampai saat itu masih bisa menerima tulisan.` · di P143k dialog dan centang: `Teruskan promote ke %s? %d transaksi yang hanya ada di %s tidak ada di master baru; sesudahnya hanya bisa diambil lewat kotak "Master lama".` / `Saya mengerti %d transaksi itu tidak ada di master baru.` | kotak P143, P143u, P143k | konfirmasi atau batal |
+| P159 (D38) | `Kandidat %s bisa ditulis, tetapi promote ini tidak diteruskan: %s. Tidak ada yang diubah.` + tepat satu ekor: (master lama tidak terbaca) `Master %s tidak bisa dibaca panel sekarang (agent-nya tidak tersambung, atau MySQL-nya tidak menjawab). Sesudah master itu terbaca lagi, tekan "Ulangi dari tahap ini" lagi.` · (agent kandidat 0.2.0) `Agent %s versi lama. Perbarui agent itu, lalu tekan "Ulangi dari tahap ini" lagi.` · (terkunci untuk aplikasi saja) `Master %s terkunci untuk aplikasi saja (read_only aktif, super_read_only mati). Hubungi administrator MySQL dan bacakan kalimat di atas.` · (selain itu) `Tekan "Ulangi dari tahap ini" lagi sebentar lagi; bila tetap ditolak, bacakan kalimat agent di atas kepada administrator MySQL.` | "Ulangi" atau "Teruskan promote", agent menolak | menurut ekornya |
+| P181 (bukan dari rancangan; R114 butir 6) | `Master lama %s hidup lagi dan bisa ditulis. "Ulangi dari tahap ini" menuntaskan promote ke %s, lalu mengkarantina %s: tulisan yang masuk ke %s sejak ia hidup lagi tidak ada di master baru, dan sesudahnya hanya bisa diambil lewat kotak "Master lama". Bila agent %s menolak karantina itu, pekerjaan ini berhenti "selesai sebagian" dan kedua server tetap bisa ditulis sampai karantina itu berhasil; panel mengirimnya lagi saat agent itu tersambung ulang, atau tekan "Ulangi dari tahap ini".` | halaman pekerjaan promote darurat terkirim, kandidat bisa ditulis, master lama bisa ditulis, tanpa bukti | "Ulangi dari tahap ini" |
+
+Kalimat agent di P159 ditampilkan sebagai teks agent (`agentErrText`, batas `maxLogLine`).
+
+- [ ] **Step 1: Periksa dulu.** (a) Bagaimana panel tahu "dikarantina untuk server mana" dari pembacaan master lama (pin peran dan sumber yang dipin di `mysql.status`/laporan): tulis field-nya; bila tidak dilaporkan, **berhenti dan lapor** (baris 1 dan 3 tidak bisa dibedakan). (b) Pemeriksaan "digantikan" (`P/promote.go:1147`, `P/runner.go` `Retry`): baris 1 tidak diubah. (c) Agent "perlu dimutakhirkan" sebagai kandidat promote terkirim: apakah keadaan itu tercapai (`agentOutdated`) dan apakah `mysql.promote` masih dikirim kepadanya; tulis di laporan. (d) Di mana penolakan agent atas `mysql.promote` menjadi teks pekerjaan hari ini; P159 menggantinya hanya bila kandidat terbaca bisa ditulis. (e) Pembaca `ContinueChosen`: dihapus bersama bukti saat "tidak terkirim" (D15). (f) Teks log `Karantina master lama gagal …` (`P/promote.go:813-817`) dan `sendPendingQuarantine` masih seperti yang dikatakan P181; bila tidak, P181 disesuaikan dan dilaporkan. (g) `plainEmergencyAsks` (D16a) masih `false`; bila pemilik sudah memilih "tambah kotak" dan konstanta itu `true`, P181 tidak dibangun dan dua test bertanda di Step 2 dibalik.
+- [ ] **Step 2:** Test gagal, lalu implementasi:
+  - `TestSentInBuiltFromReads`: tiap baris `oldMasterRead` dari pembacaan master lama (pin, sumber karantina, bendera, tidak terbaca); `Proved` dari `OpenProved`, pin master, agent 0.2.0; `Evidence` dari `OldMasterOpened`; selisih GTID dua arah (tidak terbaca → -1).
+  - `TestSentBoxSendsNothing`; `TestSentBoxTextsVerbatim` (P143 dan semua akhirannya, P145 tiga bentuk; P143w dua bentuk menurut `LockStanding` benar atau nil).
+  - `TestCancelOfferedWhilePanelLockRecordStandsButAgentReportsFalse`.
+  - `TestContinueSentNeedsPasswordTokenTick`; `TestContinueSentAudited`; `TestContinueChosenNotAskedAgain`; `TestContinueSentAgentRefusesP159AndBoxAgain`.
+  - `TestP159ExactlyOneTail` (empat ekor, urutan "yang pertama cocok").
+  - `TestPlainEmergencyStillOneClick` (baris 4, darurat tanpa bukti: `mysql.promote` dikirim tanpa kata sandi); `TestP181ShownBeforeUlangiBesideWritableOldMaster` (halaman pekerjaan memuat P181 kata demi kata sebelum "Ulangi" ditekan; tidak tampil di sel lain; hilang saat pekerjaan berhasil). Kedua test ini yang dibalik bila `plainEmergencyAsks` menjadi benar.
+  - `TestOldAgentCandidateCountsProved` (termasuk: "Ulangi" di sel P181 ditolak agent 0.2.0 → P159 ekor kedua).
+  - `TestContinueUnsentCandidateWritableGoesToSentRules`: promote terencana tidak terkirim, "Teruskan promote" butir 5 ditolak agent sesudah kandidat terbuka → "Ulangi" memanggil `decideSent` (kotak P143/P143t atau kirim), bukan kotak promote tidak terkirim.
+  `go test ./internal/panel/orchestrator/ ./internal/panel/web/ -run 'TestSentInBuiltFromReads|TestSentBox|TestCancelOfferedWhilePanelLockRecord|TestContinueSent|TestContinueChosen|TestP159|TestPlainEmergencyStillOneClick|TestP181|TestOldAgentCandidateCountsProved|TestContinueUnsentCandidateWritable' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+- [ ] **Step 3: Ujung ke ujung** (sesudah D17 ada; dijalankan dari D17 Step 4).
+- [ ] **Step 4: Commit:** `feat(panel): stop and ask before finishing a promote beside an old master in use again`.
+
+### Task D17: Panel: "Batalkan promote", "Kunci kembali", dan teks penolakan pemuatan (butir 3, Perilaku 6, 8; sambungan)
+
+Rancangan butir 3, Perilaku 6, 8; U15; teks P144 (D15), P146 (D17), P167
+(D46); P173, P185 (sambungan butir 3; R115/F4).
+
+**Files:**
+- Modify: `P/promote_sentbox.go`, `P/controls.go` (`Relock` `:56`), `P/promote_candidate.go` (`refuseCandidateLoad` `:65`, teks), `P/runner.go`, `internal/panel/web/handlers_promote.go`, `web/handlers_controls.go`, `web/router.go`, templat, audit
+- Test: `P/promote_cancel_test.go` (baru), `P/controls_test.go`, `P/promote_candidate_test.go`, `internal/panel/e2e_5b3b_test.go`; `A/pins_test.go` (satu test ukur, Step 2 (d))
+
+**Interfaces:**
+- Consumes (D10): `mysql.holdCandidate`, `proto.HoldCandidateResult`. Consumes (D15, D16a, D16b): `decideSent` (`sentDecision.Cancel`, `NoCancel`), `SentBox`, `jobState.OldMasterOpenedAt`, `ContinueChosen`. Consumes (ada): `storeNotSent`/`failSentOver` (pencatatan "tidak terkirim"), `supersededBy`, `liveView`, `Snap.RolePin`.
+- Produces:
+  ```go
+  // CancelSent is "Batalkan promote" of P143 and P143t. It touches the
+  // candidate only: nothing is ever sent to the old master.
+  func (r *Runner) CancelSent(ctx context.Context, jobID, actor string) error
+
+  // jobState gains: CancelChosen bool `json:"cancel_chosen,omitempty"`
+  // (the hold command went unanswered; nothing is concluded from it).
+
+  // RelockRefusedError is P167: Relock on the candidate of a sent,
+  // unfinished, not superseded promote that reads read_only OFF.
+  type RelockRefusedError struct{ JobID string }
+  ```
+
+Aturan "Batalkan promote" (kata sandi setiap kali, diaudit), berurutan, **dalam satu permintaan**:
+1. `SentBox` dibaca lagi: `decideSent(...).Cancel` harus masih benar (master lama terbaca bisa ditulis, tidak dikarantina, `PromoteLockStanding` = `false`, pin kandidat replika). Tidak → **tidak ada yang dikirim**; halaman tampil lagi menurut tabel.
+2. `mysql.holdCandidate` ke agent kandidat. Ditolak (P154, P130) → teks agent, tidak ada yang berubah, kotak tetap.
+3. Dijawab dengan kedua bendera ON → pekerjaan dan promosinya digagalkan, dicatat "tidak terkirim", bukti D15 dan `ContinueChosen` dihapus, log P146. Master tetap yang lama; kandidat mengikuti butir 2 (D5).
+4. Tidak dijawab → `CancelChosen` disimpan dan tidak ada yang disimpulkan: `mysql.promote` pekerjaan itu tidak dikirim dan pekerjaan tidak digagalkan. Saat kandidat terbaca lagi: kedua bendera ON dan `HeldSince` tidak nol → langkah 3; masih bisa ditulis → kotak tampil lagi, dan pilihan lain di kotak menggantikan `CancelChosen`.
+- **Kunci kembali** (`Relock`): pada kandidat promote terkirim, belum tuntas, **tidak digantikan**, yang terbaca `read_only` OFF → tidak mengirim apa pun, pada agent versi apa pun; jawaban P167. `read_only` ON dengan `super_read_only` OFF, atau promote yang digantikan → seperti hari ini.
+- **`refuseCandidateLoad`:** teks P110 → P173. Untuk promote yang **digantikan**: bila pembacaan langsung kandidat (10 detik) menunjukkan pin `quarantined` yang terbaca, pemuatan diloloskan (agent lalu menuntut persetujuan root untuk tiap perintah; bila kandidat masih dipin mengikuti master lama, agent menolak pemuatan dari master sekarang dengan penolakan pin sumber yang ada, yang menyebut `set-source`); selain itu P185. Untuk promote yang tidak digantikan tidak ada pengecualian pin: jalannya "Ulangi" (D15 mengakhiri promote itu bila kandidat dikarantina root).
+- Tidak dikerjakan: "Batalkan promote" yang juga membuka master lama; pembatalan selagi master lama tidak terbaca bisa ditulis; perintah root `cancel-promote`.
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P144 (D15) | tombol `Batalkan promote: kunci lagi %s` / dialog `Kunci lagi %s dan batalkan promote ini? %s menjadi baca-saja dan replikasinya ditahan. Master tetap %s. Tulisan yang hanya ada di %s tidak ikut ke master, dan hilang bila server itu kemudian di-Resync.` | kotak P143, P143t dengan syarat D16a | konfirmasi atau batal |
+| P146 (D17) | log `Promote ini dibatalkan atas pilihan %s: kandidat %s dikunci lagi dan ditahan. Master tetap %s. Langkah berikutnya untuk %s ada di halaman replikanya.` | langkah 3 | halaman replika kandidat (D5) |
+| P167 (D46) | `Server ini kandidat promote %s yang belum tuntas. Menguncinya dari sini bisa berarti tidak ada server yang menerima tulisan. Buka pekerjaan promote itu; langkah berikutnya ada di sana.` | **Kunci kembali** pada kandidat promote terkirim, belum tuntas, tidak digantikan, `read_only` OFF | halaman pekerjaan promote |
+| P173 (menggantikan P110) | `Server ini kandidat promote (pekerjaan %s) yang sudah dikirim dan belum tuntas, dan mungkin sudah menerima tulisan sendiri sebagai master baru. %s ditolak agar tulisan itu tidak hilang. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai pekerjaan itu berhasil atau digagalkan; bila halaman itu menampilkan pilihan, pilih di sana.` | pemuatan pada kandidat promote terkirim, belum tuntas, tidak digantikan | "Ulangi"; kotak |
+| P185 (menggantikan P111) | `Server ini kandidat promote (pekerjaan %s) yang sudah dikirim dan tidak pernah tuntas, dan mungkin sudah menerima tulisan sendiri sebagai master baru. %s ditolak agar tulisan itu tidak hilang. Promote itu tidak bisa diulangi lagi. Bila tulisan di server itu memang hendak dibuang: bila ia masih bisa ditulis, tekan "Kunci kembali" di halaman replikanya; lalu jalankan di server itu sudo dbpanel agent set-role quarantined, ulangi %s dari panel, dan setujui di server itu dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Bila agent server itu menolak karena server itu masih dipin mengikuti master lama, jalankan di server itu perintah sudo dbpanel agent set-source yang disebut penolakan itu, dengan alamat master sekarang, lalu ulangi.` | pemuatan pada kandidat promote terkirim yang **digantikan**, pin kandidat tidak terbaca karantina | **Kunci kembali**; root: `set-role quarantined` (pertanyaan P57; batal: `set-role replica`), lalu pemuatan dengan `approve`; `set-source <master sekarang>` bila pin sumbernya master lama |
+
+- [ ] **Step 1: Ukur dulu U15** sebagai dua test regresi panel (agent palsu) yang tinggal; yang pertama dibalik di Step 3: `TestRelockOnWritableSentCandidateAcceptedToday` (tombol tampil dan diterima pada kandidat bisa ditulis dari promote "selesai sebagian"; dengan master lama dikarantina, sesudahnya tidak ada server yang menerima tulisan) dan `TestRelockOnHalfLockedSentCandidateAccepted` (`read_only` ON, `super_read_only` OFF → diterima; sesudahnya master lama terbuka lewat penjaga atau **Buka kunci promote**). **Yang pertama tidak terjadi:** P167 tidak diperlukan; lapor. **Yang kedua tidak terjadi:** tiga teks agent (`A/promote.go` penolakan "kunci kembali", `A/promote_lock.go` dua tempat) menyebut jalan yang tidak ada; **berhenti dan lapor**.
+  `go test ./internal/panel/orchestrator/ -run 'TestRelockOn(Writable|HalfLocked)SentCandidate' -race -count=1`
+- [ ] **Step 2: Periksa dulu.** (a) Fungsi yang mencatat pekerjaan "tidak terkirim" dan menggagalkan promosinya (`failSentOver`/`storeNotSent`): `CancelSent` memakainya, tidak menulis jalur kedua; pastikan sesudahnya `promote_refuse.go` tidak menolak promote baru ("promote sebelumnya belum tuntas"). (b) `Cancel` di `P/runner.go:1472-1476` (pekerjaan terkirim tidak pernah dibatalkan): `CancelSent` bukan jalur itu dan tidak melonggarkannya. (c) **Kunci kembali** pada kandidat promote yang digantikan dan bisa ditulis bekerja hari ini (`controllableReplica`) dan menulis catatan tahan (D3 aturan 2), dan `set-role quarantined` di sana diterima. Pertanyaan yang dilihat root pada kandidat (pin replika) adalah **P57** (`setRoleReplicaToQuarantined`, `internal/agent/cli.go:367-372`: "Peran karantina biasanya hanya untuk master lama. Untuk membatalkan: sudo dbpanel agent set-role replica."), bukan C2; batal itu mengembalikan server yang sama terjaganya (kedua catatan tetap, D3; ditahan lagi). **Berhenti dan lapor** bila **Kunci kembali** ditolak di keadaan itu atau `set-role quarantined` tidak diterima: P185 menyebut jalan yang tidak ada. (d) **Ukur dengan pin sungguhan** (R115/F4), test paket agent tanpa mysqld yang tinggal, `TestSupersededCandidateRootPathReachesApproval` (`A/pins_test.go`): kandidat promote **digantikan**: pin replika, pin sumber = master lama, catatan promote dan catatan tahan di berkas, sedangkan master topologi sekarang server lain. Jalankan jalan P185 kata demi kata: `set-role quarantined`; perintah pemuatan pertama **Resync ulang** yang menyebut master sekarang → catat jawabannya (yang diharapkan: penolakan pin sumber yang menyebut `sudo dbpanel agent set-source <host:port>`, `A/pins.go:236-271`); `set-source <master sekarang>` pada server karantina → catat apakah diterima dan apa pertanyaannya; perintah pemuatan lagi → gerbang ketat (`needs_local_approval`); sesudah persetujuan dan salinan, `settleRebuilt` mencocokkan sumber yang dipin (`A/pins.go:817-833`), menghapus kedua catatan dan menulis pin replika. Subtest kedua: pin sumber sudah sama dengan master sekarang (tanpa `set-source`). **Berhenti dan lapor** bila pemuatan tidak sampai ke permintaan persetujuan, `set-source` ditolak pada server karantina, atau `settleRebuilt` tidak mengakhiri karantina: P185 menyebut jalan yang tidak ada. Tulis juga langkah yang dikirim panel untuk **Resync ulang** pada baris yang ia simpan sebagai replika (laporan periksa ulang panel, kasus A, menelusuri kasus tidak-digantikan sampai berhasil).
+  `go test ./internal/agent/drivers/mysql/ -run 'TestSupersededCandidateRootPathReachesApproval' -race -count=1`
+- [ ] **Step 3:** Test gagal, lalu implementasi:
+  - `TestCancelSentRereadsInSameRequest`: master lama tidak lagi bisa ditulis; sudah dikarantina; pin kandidat master → tidak ada yang dikirim.
+  - **Review Focus 2:** `TestCancelSentNotSentWhenLockStandingAtReread`: kotak dirender dengan `PromoteLockStanding` = `false`; di antara render dan tekan, agent master melaporkan `true` (atau nil) → `mysql.holdCandidate` **tidak** terkirim, halaman tampil dengan P143w.
+  - `TestCancelSentSendsNothingToOldMaster` (pencatat panggilan agent master kosong di semua cabang).
+  - `TestCancelSentRefusedByAgentChangesNothing` (P154, P130); `TestCancelSentUnansweredConcludesNothing` (`CancelChosen`; `mysql.promote` tidak dikirim; pekerjaan tidak digagalkan); `TestCancelChosenFinishedWhenCandidateReadsHeld`; `TestCancelChosenReplacedByOtherChoice`.
+  - `TestCancelSentRecordsNotSentAndLogsP146`: pekerjaan gagal, promosi gagal, bukti dan `ContinueChosen` hilang, promote baru di topologi itu tidak ditolak, `refuseCandidateLoad` nil.
+  - `TestCancelSentNeedsPasswordAndToken`; `TestCancelSentAudited`.
+  - `TestRelockWritableSentCandidateP167` (balik U15 pertama; agent 0.2.0 juga); `TestRelockHalfLockedOrSupersededAsToday`.
+  - `TestCandidateLoadTexts`: P173, P185 kata demi kata (P185 memuat kalimat `set-source`); `TestSupersededCandidateLoadPassesWhenPinQuarantined` (pembacaan langsung; pin replika, tidak terbaca, agent terputus → P185); `TestUnsupersededCandidateLoadNoPinException`.
+  - Tambahan D0b tetap hijau: `TestCandidateLoadRefusedWhilePromoteUnfinished` (sub-kasus `PastPoint`).
+  `go test ./internal/panel/orchestrator/ ./internal/panel/web/ -run 'TestCancelSent|TestCancelChosen|TestRelock(WritableSentCandidate|HalfLockedOrSuperseded)|TestCandidateLoad|TestSupersededCandidateLoad|TestUnsupersededCandidateLoad' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+- [ ] **Step 4: Ujung ke ujung** (`internal/panel/e2e_5b3b_test.go`; tiap test dengan polanya sendiri, `-count=1 -timeout 9m`):
+  - `TestE2ESilentContinuationStopsAndAsks` (keadaan bermasalah 2): promote terencana, mysqld kandidat dimatikan sesudah terbuka, `unlock-master` di master, tulis ke master, kandidat dinyalakan, "Ulangi" → P143; "Batalkan promote" ditawarkan saat itu juga, sebelum tenggat kunci lewat → master tetap, kandidat "Ditahan", tepat satu server bisa ditulis. Subtest: master dibuka lewat SQL tangan selagi berkas kunci berdiri → P143w, lalu master terkunci lagi. Subtest: "Teruskan promote" → promote tuntas.
+  - `TestE2EUnprovedOpeningFinishes` (keadaan bermasalah 1): agent kandidat dihentikan di titik uji sesudah pernyataan pembuka dan sebelum tanda "terbuka"; jam agent dimajukan dua jam; kandidat dinyalakan; penjaga master lama mengkarantina servernya; "Ulangi" → tanpa kotak, promote tuntas, tepat satu server bisa ditulis. Subtest: agent master dimatikan sebelum "Ulangi".
+  - **Sambungan (b), Review Focus 1:** `TestE2ECancelThenDiscardUnderRootApproval`: sesudah "Batalkan promote" di test pertama, **Resync ulang** kandidat dari panel → ditolak agent dengan P183 (D4); `set-role quarantined` di kandidat (CLI agent di rig; pertanyaannya P57), lalu **batal** dengan `set-role replica` → kedua catatan masih ada, baris kandidat "Ditahan" lagi, **Resync ulang** dijawab P183 lagi dan **Lepas replika** ditolak agent; `set-role quarantined` lagi, **Resync ulang** → menunggu persetujuan; `approve` → salinan selesai, kandidat replika biasa tanpa catatan tahan, tanpa catatan promote; transaksi sendirinya tidak ada lagi; promote terencana baru ke kandidat itu diterima.
+  - **Sambungan (S-1):** `TestE2ERootQuarantinesOpenedCandidate`: promote darurat terkirim, agent kandidat dimatikan sesudah terbuka, master lama dinyalakan lagi bisa ditulis, agent kandidat dinyalakan; halaman pekerjaan memuat P181; `set-role quarantined` di kandidat; "Ulangi" → P186 bentuk karantina, pekerjaan gagal "tidak terkirim"; **Resync ulang** + `approve` berhasil; tepat satu server bisa ditulis sepanjang jalan sesudah `set-role quarantined`.
+- [ ] **Step 5: Commit:** `feat(panel): cancel a sent promote by locking and holding its candidate`.
+
+### Task D18: Agent: persetujuan bangun ulang yang sudah dipakai; permintaan akhiri bernama (butir 4, Perilaku 1, 3)
+
+Rancangan butir 4, Perilaku 1, 3, 5; U7. Perilaku 2 sudah dibangun Task 24
+(`endApprovalIfSame`, `A/snapshot.go:261`).
+
+**Files:**
+- Create: `A/rebuild_used.go`, `A/rebuild_used_test.go`
+- Modify: `A/strict.go` (`strictGate` `:126`, `logApprovalUse` `:175`, `endRebuildApproval` `:209`), `A/driver.go` (`Register` `:215`), `A/rebuild_approval.go`, `A/snapshot.go` (`approvalID` `:233`), `internal/proto/mysql.go`
+- Test: `A/rebuild_used_test.go`, `A/strict_test.go`
+
+**Interfaces:**
+- Consumes (ada): `approvalID`/`idOfApproval` (`Source|Approved` dalam RFC3339Nano), `Pins.ReadRebuildApproval`, `Pins.ClearRebuild`, `endApprovalIfSame`.
+- Produces:
+  ```go
+  // RebuildUsedFile holds the id of the approval a protected command
+  // already passed under; a file of its own: approve may be writing the
+  // approval file.
+  const RebuildUsedFile = "rebuild-approval-used"
+  // MarkRebuildApprovalUsed writes id once (synced); a second call with
+  // the same id writes nothing.
+  func (p *Pins) MarkRebuildApprovalUsed(id string) error
+  func (p *Pins) ReadRebuildApprovalUsed() (id string, ok bool, err error)
+  // dropUsedApprovalAtStart removes the approval whose id equals the
+  // used mark, with its request and the mark; a mark without a matching
+  // approval is removed alone.
+  func (p *Pins) dropUsedApprovalAtStart() (dropped bool, err error)
+
+  // proto
+  type EndRebuildApprovalParams struct {
+      ApprovalID string `json:"approval_id,omitempty"`
+  }
+  // proto.RebuildApprovalResult gains:
+  //   ApprovalID string `json:"approval_id,omitempty"`
+  ```
+
+Aturan:
+- Perintah terlindung **pertama** yang lolos `strictGate` di bawah sebuah persetujuan mencatat id-nya (`MarkRebuildApprovalUsed`); gagal mencatat → perintah itu ditolak. Berkas persetujuan root tidak disentuh.
+- Saat agent menyala: persetujuan yang id-nya sama dengan tanda "dipakai" dihapus bersama permintaannya. Yang belum dipakai, dan yang id-nya lain, tetap.
+- `mysql.rebuildApproval` menjawab `ApprovalID` persetujuan yang ada.
+- `mysql.endRebuildApproval` dengan `ApprovalID`: hanya menghapus persetujuan ber-id sama; menjawab "berakhir" juga bila yang ada sekarang persetujuan lain atau tidak ada. Tanpa field (panel 0.2.0): seperti sekarang.
+- Tidak dikerjakan: satu persetujuan untuk satu pekerjaan salin (pendekatan (c)).
+
+- [ ] **Step 1: Ukur dulu U7** (baca kode, lalu satu test unit yang tinggal): apakah pekerjaan salin (`mysql.dumpFrom`, `mysql.cloneFrom`) memeriksa lagi persetujuan selagi berjalan (`grep -n 'strictGate\|ReadRebuildApproval' A/*.go`). `TestCopyJobDoesNotRecheckApprovalMidRun` menegaskan jawabannya. **Bila ya:** tulis di laporan; D19 lalu membayar utang baru sesudah pekerjaan agent itu berakhir (aturannya sudah ditulis di D19).
+- [ ] **Step 2: Periksa dulu.** (a) `SetRole` dan `approve batal` memanggil `ClearRebuild`: tanda "dipakai" ikut dihapus di sana. (b) Pekerjaan agent tidak bertahan melewati restart agent (dasar aturan "saat menyala"): tunjuk kodenya di laporan.
+- [ ] **Step 3:** Test gagal, lalu implementasi: `TestUsedMarkWrittenOnceInOwnFile`; `TestUsedMarkWriteFailureRefusesCommand`; `TestStartDropsUsedApproval`; `TestStartKeepsUnusedApproval`; `TestStartKeepsApprovalWithOtherID`; `TestEndApprovalNamedOnlySameID` (lain atau tidak ada → "berakhir", tidak ada yang dihapus); `TestEndApprovalWithoutFieldAsToday`; `TestRebuildApprovalAnswersID`; `TestCopyEndingDoesNotDropNewerApproval` (regresi Task 24).
+  `go test ./internal/agent/drivers/mysql/ ./internal/proto/ -run 'TestUsedMark|TestStart(Drops|Keeps)|TestEndApproval|TestRebuildApprovalAnswersID|TestCopyEndingDoesNotDrop|TestCopyJobDoesNotRecheck' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+- [ ] **Step 4: Commit:** `fix(agent): drop a used rebuild approval at start; end only the approval named`.
+
+### Task D19: Panel: utang "akhiri persetujuan" (butir 4, Perilaku 3, 4, 5)
+
+Rancangan butir 4, Perilaku 3, 4, 5; teks P147 (D25), P164 (D43).
+
+**Files:**
+- Modify: `P/approval.go` (`requireRebuildApproval` `:114`, `endRebuildApproval` `:327`, `endApprovalAfter` `:353`), `P/runner.go` (jalur restart panel yang menggagalkan pekerjaan terpotong; `Retry`), `P/create_replica.go` (bangun ulang baru master lama), tempat agent tersambung (`Runner` pada `Hub` connect)
+- Test: `P/approval_debt_test.go` (baru), `internal/panel/e2e_5b3b_test.go`
+
+**Interfaces:**
+- Consumes (D18): `proto.EndRebuildApprovalParams`, `RebuildApprovalResult.ApprovalID`. Consumes (ada): T21, T21b, P14 (teks yang ada, dipakai apa adanya), `agentOutdated`.
+- Produces:
+  ```go
+  // jobState gains:
+  //   ApprovalID      string `json:"approval_id,omitempty"`       // read when the attempt starts to use it
+  //   ApprovalEndDebt bool   `json:"approval_end_debt,omitempty"` // "end the approval" is still owed
+  // payApprovalDebt sends the named end request for jobID's server; it
+  // clears the debt on "ended" (logging T21, or P14 on a canceled job)
+  // and on an agent that does not know the request (T21b, as today).
+  func (r *Runner) payApprovalDebt(ctx context.Context, jobID string) (paid bool, err error)
+  ```
+
+Aturan:
+- Saat percobaan mulai memakai persetujuan, panel membaca `ApprovalID` dari agent dan menyimpannya di pekerjaan. Permintaan akhiri membawa id itu.
+- Utang dicatat: saat panel menyala lagi dan menggagalkan bangun ulang master lama yang terpotong (log P147); dan setiap kali permintaan akhiri tidak dijawab "berakhir" (log T21b seperti hari ini).
+- Utang dibayar pada yang pertama terjadi: agent itu tersambung; "Ulangi" pekerjaan itu; bangun ulang baru server itu. Selama belum terbayar, dua yang terakhir **tidak mengirim perintah terlindung** dan dijawab P164. Terbayar → T21 (P14 pada pekerjaan yang dibatalkan).
+- Bila U7 menemukan pekerjaan salin memeriksa lagi persetujuan: utang dibayar baru sesudah pekerjaan agent itu berakhir.
+- Versi campuran: agent 0.2.0 tidak mengenal permintaan → T21b, utang dihapus.
+
+| Id | Teks | Keadaan | Jalan keluar yang disebut |
+|---|---|---|---|
+| P147 (D25) | log `Panel dimulai ulang selagi bangun ulang ini berjalan. Panel meminta agent server %s mengakhiri persetujuan root begitu agent itu tersambung.` | panel menyala lagi, bangun ulang master lama terpotong | tidak ada (panel membayar sendiri) |
+| P164 (D43) | `Persetujuan root untuk percobaan sebelumnya belum bisa diakhiri di %s (%s), jadi percobaan baru belum dimulai. Coba lagi sesudah agent itu tersambung.` diikuti T21b | "Ulangi" atau bangun ulang baru selagi utang belum terbayar | coba lagi sesudah agent tersambung; T21b menyebut `approve batal` |
+
+- [ ] **Step 1: Periksa dulu.** (a) Jalur restart di `P/runner.go` yang menggagalkan pekerjaan terpotong: hanya bangun ulang **master lama** (server karantina) yang mendapat utang. (b) T21b kata demi kata dan tempatnya; P164 menyusunnya, tidak menyalinnya. (c) Hook "agent tersambung" yang ada (dipakai `sendPendingQuarantine`): utang dibayar di sana tanpa menahan sambungan.
+- [ ] **Step 2:** Test gagal, lalu implementasi: `TestRestartMidRebuildRecordsDebtAndLogsP147`; `TestDebtPaidOnAgentConnect`; `TestDebtPaidOnRetry`; `TestDebtPaidOnNewRebuild`; `TestRetryWithDebtSendsNoProtectedCommandP164` (teks utuh dengan T21b); `TestNewApprovalBeforeDebtPaidSurvives` (id lain → agent menjawab "berakhir", persetujuan baru tetap); `TestDebtClearedOnOldAgent`; `TestEndRequestCarriesStoredID`.
+  `go test ./internal/panel/orchestrator/ -run 'TestRestartMidRebuild|TestDebt|TestRetryWithDebt|TestNewApprovalBeforeDebt|TestEndRequestCarriesStoredID' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+- [ ] **Step 3: Ujung ke ujung.** `TestE2EPanelRestartMidCopyNeedsNewApproval`: panel dimatikan di tengah salinan → dinyalakan → "Ulangi" berhenti di "menunggu persetujuan" dengan kode baru.
+  `go test ./internal/panel/ -run 'TestE2EPanelRestartMidCopyNeedsNewApproval' -count=1 -timeout 9m` → PASS.
+- [ ] **Step 4: Commit:** `fix(panel): owe and pay the end of a rebuild approval after a restart`.
+
+### Task D20: README, Panduan dan daftar teks pemilik (terakhir)
+
+Satu putaran untuk setiap teks yang diubah gelombang perbaikan (P103 sampai
+P122) dan task D0a-1 sampai D19. Tidak ada kode produk. D2 sudah mengganti
+kalimat kunci start README dan R-201 spek; task ini tidak mengulangnya.
+
+**Files:**
+- Modify: `README.md`, `internal/panel/web/templates/panduan.html`, bagian "Teks baru untuk dibaca pemilik" di rencana ini
+- Test: test prosa yang ada untuk README dan Panduan (cari `README.md` dan `panduan.html` di `*_test.go`); `internal/panel/web/` test Panduan
+
+Aturan:
+- **Cari teksnya, bukan nomor barisnya.** Nomor baris di bawah diukur peninjau di `b4b2fe2` dan bergeser.
+- Setiap kutipan teks panel atau agent di README dan Panduan harus sama kata demi kata dengan konstanta di kode; di mana test prosa sudah menegakkannya, tambahkan kutipan baru ke test itu.
+- Tidak ada janji baru: README hanya mengatakan apa yang dilakukan kode sesudah D0a-1 sampai D19.
+
+Bagian yang disentuh:
+
+| Bagian README / Panduan | Sebab | Isi baru |
+|---|---|---|
+| `README.md:1796-1800`, `:1932` ("di halaman server kandidat") | P45 → P120 | kutipan P120 |
+| `README.md:393` | P74 → P121 | kutipan P121 |
+| `README.md:362-364` (T28) | P70 → P122 | periksa urutan terhadap P122 |
+| `README.md:1739-1742` (T12c), `:1746-1752` (T15b) | varian P113/P112 (terkirim), P115/P114 (digantikan); P166 di keadaan kotak (D11) | ketiga keadaan disebut |
+| dekat `README.md:1752` ("Jangan Resync kandidat …") | P110 → P173, P111 → P185 (D17); "Lepas database" tanpa hapus data kini juga ditolak (D0b) | kutipan P173, P185; jalan root P185 |
+| `README.md:1455` | P88; penolakan lain berakhir P119 | sebut P119 |
+| `README.md:1908-1922` (P61, P86, P87) | P61 → P180 (D0b); P6 bisa menjawab Hapus server dan Lepas replika | kutipan P180 |
+| `README.md:4045`, `panduan.html:98` (baris G10a) | kini tampil juga tanpa laporan | satu kalimat |
+| `panduan.html:68`; `README.md:1675`, `:3906`, `:3913` ("pakai Buka kunci promote") | catatan terkirim: P117/P118; pekerjaan aktif: P179 (D0b); keadaan kotak: P149 (D11) | tiga keadaan itu |
+| README, `unlock-master` (dekat `:957-960`) dan langkah tangan 4 "Ulangi promote" | P103, P104 (gelombang); P105 dihapus, P106 → P177, P174 sampai P176 (D0a-2) | `unlock-master` pada server bukan master hanya menghapus kunci lama sesudah bertanya; perubahan peran tidak menghapus kunci promote |
+| README "Ulangi promote", keadaan 2 (`kandidat sudah bisa ditulis: promote diteruskan sampai selesai`, dekat `:1781`) | butir 3, Perilaku 9 | kalimat itu diikuti: `Pengecualian: bila master lama terbaca bisa ditulis, atau terbukti dibuka lagi sesudah perintah promote dikirim, panel berhenti dan menampilkan kotak pilihan.` |
+| README, paragraf `Bila langkah 4 dijalankan selagi host kandidat mati, lalu host itu menyala lagi` (dekat `:1873-1880`) | butir 3, Perilaku 9 | akhir paragraf ("Jangan tekan Ulangi … hubungi administrator MySQL") diganti: `Jangan arahkan aplikasi ke server itu. Nyalakan agent-nya, pastikan agent master lama tersambung ke panel, lalu tekan "Ulangi dari tahap ini": panel tidak meneruskan sendiri dan menampilkan kotak pilihan. "Batalkan promote" mengunci lagi server itu tanpa menghapus data.` |
+| README "Batas yang belum tertutup" | P111 → P185; sel tanpa tombol (R114 butir 5, pertanyaan untuk pemilik); keadaan sisa Task 23 | menurut jawaban pemilik; selama belum dijawab: seperti rancangan, dengan P181 |
+| README, bagian replika (status) dan Panduan | butir 2: "Ditahan sesudah promote batal", empat kalimat jalan keluar P134a/b/c/k, **Start replika** berbukti; membuang tulisan server yang ditahan lewat root (P183; pertanyaan P57 dan batalnya); replika pemegang catatan promote yang terkunci ditahan agent apa pun keadaan replikasinya, dan **Lepas replika** di sana ditolak (D3); penolakan perintah lain pada server yang ditahan (P187) | bagian baru pendek |
+| README, promote terencana | butir 5: kotak P149, "Buka master", "Teruskan promote"; butir 1: P130 sampai P133 di "Bila promote gagal" | bagian baru pendek |
+| README, bangun ulang master lama | butir 4: P147, P164; satu `approve` lagi sesudah panel atau agent restart | dua kalimat |
+| README "Ulangi promote" | butir 3: tabel enam baris dalam kata operator; P181; P186 (dua bentuk); **Kunci kembali** pada kandidat promote (P167). Di baris P181: dengan agent kandidat versi lama (0.2.0) "Ulangi" yang disebut P181 bisa ditolak agent itu, dan jawabannya P159 berekor "perbarui agent". Keadaan sesudah host kandidat reboot ditulis menurut ukuran D3 Step 1 (c) | bagian diganti |
+
+- [ ] **Step 1: Periksa dulu.** Untuk tiap baris tabel: temukan teksnya (`grep -n`), tulis nomor baris sekarang di laporan. **Berhenti dan lapor** bila kalimat yang diganti di dua baris Perilaku 9 tidak ditemukan. Kumpulkan dari laporan D0a-1 sampai D19 setiap teks yang berubah dari draf ini (aturan berhenti yang terpicu, ruling R114 dan R115, jawaban pemilik atas R114 butir 5).
+- [ ] **Step 2:** Tulis perubahan README dan Panduan. Jalankan test prosa: `go test ./internal/panel/web/ ./internal/panel/... -run 'TestReadme|TestPanduan|TestGuide|Prose' -race -count=1` (sesuaikan pola dengan nama test yang ada; tulis polanya di laporan).
+- [ ] **Step 3:** Perbarui bagian "Teks baru untuk dibaca pemilik" rencana dengan teks **seperti di kode** (`grep` tiap id), termasuk N4 dan N5 laporan periksa ulang panel dan catatan pertanyaan `set-role quarantined` (P57 pada kandidat; C2 dari unassigned) dari D17 Step 2 (c).
+- [ ] **Step 4: Commit:** `docs: README and guide for the fix wave's and the addendum's texts`.
+
+### Review Focus
+
+Lima kegagalan yang paling mungkin mengenai operator dan tidak akan terlihat
+dari test tiap task sendiri. Masing-masing dipaku satu test di task
+pemiliknya.
+
+1. **Teks menyebut tombol yang lalu ditolak penjaga lain** (server yang
+   ditahan atau kandidat yang dibatalkan: "Resync ulang" melawan catatan
+   promote agent dan penolakan pemuatan panel). D4:
+   `TestHeldExitNamedByTextsWorks`; D17, ujung ke ujung:
+   `TestE2ECancelThenDiscardUnderRootApproval`.
+2. **"Batalkan promote" berpapasan dengan penjaga master lama yang mengunci
+   lagi** (akhir tanpa server yang menerima tulisan). D17:
+   `TestCancelSentNotSentWhenLockStandingAtReread`.
+3. **Sambungan pemegang tanda kembali ke kumpulan dan tanda tetap dipegang**
+   (promote berikutnya ditolak P130 selamanya, atau pernyataan pembuka
+   terkirim lewat sesi lain). D7: `TestSignMeasurements`, U3 (i) dan (ii).
+4. **Promote darurat ke server yang ditahan: replika lain didaftarkan di
+   antara tampilan dialog dan pengiriman.** D6:
+   `TestEmergencyHeldRecheckedAtSend`.
+5. **Start yang melewati kunci terjadi selagi agent mati**; alasan "belum
+   terjamin" harus tetap berdiri saat agent menyala. D2:
+   `TestBypassReasonAfterAgentDownStartStillStands`.
+
+Di luar lima itu, untuk peninjau: perubahan peran di tengah promote (D0a-2,
+`TestOldMasterRelockedAfterRoleRoundTrip`); jalur root pada kandidat yang
+sudah terbuka (D17, `TestE2ERootQuarantinesOpenedCandidate`); urutan baca
+tanda sebelum bendera (D7, `TestPeerSignReadBeforeFlags`); catatan promote yang tetap menjaga
+sesudah `set-role quarantined` lalu `set-role replica` (D13a,
+`TestQuarantineThenReplicaKeepsGuard`); `mysql.releaseRole` pada pemegang
+catatan promote (D3, `TestReleaseRoleRefusedWhilePromoteRecord`).
+
+### Teks baru untuk dibaca pemilik
+
+Teks rancangan (sudah disetujui bersama rancangan; hanya id-nya berganti):
+P130 sampai P170, kata demi kata di tabel tiap task; padanan id lama di
+"Penomoran teks". Teks berikut **bukan dari rancangan**:
+
+- P171, tidak ada di spek (agent, Task D4; R114 butir 2): `set GTID server ini atau master %s kosong atau tidak memuat GTID, jadi belum bisa dibuktikan server ini tidak memuat transaksi sendiri; replikasi tidak dijalankan dan server ini tetap ditahan. Isinya harus disalin ulang dari master: "Resync ulang" di halaman replika ini`
+- P172, tidak ada di spek (panel, Task D12; R114 butir 3): `Promote ini belum mengganti master: kandidat %s masih baca-saja. Pekerjaan ini digagalkan. Master tetap terkunci, juga sesudah tenggat kunci. Pilihannya ada di halaman pekerjaan ini.`
+- P173, menggantikan P110 (panel, Task D17): `Server ini kandidat promote (pekerjaan %s) yang sudah dikirim dan belum tuntas, dan mungkin sudah menerima tulisan sendiri sebagai master baru. %s ditolak agar tulisan itu tidak hilang. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai pekerjaan itu berhasil atau digagalkan; bila halaman itu menampilkan pilihan, pilih di sana.`
+- P174, P175, P176, tidak ada di spek (CLI agent `unlock-master` pada server bukan master, Task D0a-2): di tabel D0a-2.
+- P177, menggantikan P106 (agent, Task D0a-2): di tabel D0a-2.
+- P178, sementara, diganti P158 oleh D13b (agent, Task D0a-1): di tabel D0a-1.
+- P179, tidak ada di spek (peringatan `master_locked`, Task D0b): di tabel D0b.
+- P180, menggantikan P61 (panel, Task D0b): di tabel D0b.
+- P181, tidak ada di spek (halaman pekerjaan, Task D16b; R114 butir 6): di tabel D16b.
+- P182, menggantikan P107 tanpa catatan tahan (agent, Task D13a; diubah R115/B3: anak kalimat "bila pekerjaan itu sudah berakhir atau digantikan, di halaman replika ini"): di tabel D13a.
+- P183, menggantikan P107 pada server yang ditahan (agent, Task D4; R114 butir 1 (b)): di tabel D4.
+- P184, menggantikan P108 (agent, Task D13a): di tabel D13a.
+- P185, menggantikan P111 (panel, Task D17; R114 butir 5; diubah R115/F4: kalimat `set-source`): di tabel D17.
+- P186, tidak ada di spek, dua bentuk (panel, Task D15; diubah R115/B3 dan N4: "Master yang terdaftar tetap", kepala yang menyebut apa yang dilaporkan agent, bentuk kedua untuk pin karantina): di tabel D15.
+- P187, tidak ada di spek (agent, Task D4; R115/F1): `replikasi server ini ditahan sesudah promote yang dibatalkan; perintah %s tidak dijalankan. Jalan keluarnya ada di halaman replika ini di panel`
+- Kalimat README di D2 dan D20 (dua kalimat Perilaku 9).
+- Dihapus: P105.
+- Untuk dilihat, tidak diubah task mana pun: pertanyaan `set-role quarantined` yang ditemui root di kandidat (P183, P185, P186 bentuk karantina) adalah **P57** ("Peran karantina biasanya hanya untuk master lama. Untuk membatalkan: sudo dbpanel agent set-role replica."); sesudah task D batal itu benar (server kembali ditahan dan terjaga), tetapi kalimat pertamanya tidak menyebut keadaan kandidat. Dari unassigned pertanyaannya C2, yang petunjuk batalnya (`set-role master`, lalu `unlock-master`) tidak cocok untuk bekas kandidat. P116 diikuti T14t (N4 laporan periksa ulang panel); P122 diikuti T28 (N5 laporan itu).
+
+### Tidak dikerjakan
+
+Dari "Ditunda ke rencana berikutnya" rancangan, tidak ada di task mana pun:
+
+- Perintah root `cancel-promote` di kandidat; cap batal dan protokol "cap
+  yang diusulkan".
+- "Batalkan promote" yang juga membuka master lama; pembatalan selagi master
+  lama tidak terbaca panel.
+- Keluarga teks D18 rancangan (pengganti T14t dan T14u): T14t dan T14u tetap
+  kata demi kata.
+- Membatalkan promote yang sudah selesai di sisi kandidat; kata sandi pada
+  **Kunci kembali**.
+- Pengurangan pekerjaan operator yang diminta R48, R50, R51.
+- Butir 6 bentuk penuh (catatan start dari proses MySQL; U17, U18 sebagai
+  gerbang rilis); syarat tambahan Perilaku 2 butir 6 (`MYSQL_HOME` di
+  lingkungan agent); dua pembaca lain `--print-defaults`; perubahan arti
+  peringatan "belum terjamin".
+- Butir 1: margin kunci lebih panjang; pernyataan pembuka yang memeriksa jam;
+  tanda untuk perintah root.
+- Butir 4: satu persetujuan untuk satu pekerjaan salin.
+- Butir 5: pembaruan kunci untuk kandidat yang sama; perubahan `textOwnAdmin`.
+
+Dari laporan periksa ulang gelombang perbaikan, tidak dikerjakan: Kecil N-5,
+N-7, N-8 (agent) dan N3, N4, N5, N6 (panel); butir "LEFT" yang dinilai dapat
+diterima di kedua laporan.
+
+### Periksa diri
+
+Diulang sesudah koreksi R114 dan R115.
+
+- Cakupan rancangan: butir 6 → D1, D2; butir 2 → D3 sampai D6; butir 1 → D7
+  sampai D9; butir 5 → D10 sampai D12; butir 3 → D13a, D13b, D14, D15, D16a,
+  D16b, D17; butir 4 → D18, D19. Tiap U: U19 (D1, D2), U5 (D3), U11 (D4), U14
+  (D6), U1 sampai U4 (D7), U9 (D11), U10 (D12), U13 (D13b), U16 (D14), U12
+  (D15), U15 (D17), U7 (D18). U17 dan U18 ditunda bersama butir 6 bentuk
+  penuh.
+- Temuan periksa ulang gelombang perbaikan: N-1 → D0a-1 dan D0b; N-3 →
+  D0a-1; N-2, N-6 → D0a-2; P4, P61, N2 → D0b; S-1, N-4, T13, lolos "sudah
+  berakhir" → sambungan butir 3 (D3, D4, D13a, D15, D17).
+- Temuan pemeriksaan rencana: B1 → D3 aturan 6 dan test-nya; B2 → D3 aturan
+  5, D4 (karantina dan master tidak terkena), D13a
+  (`TestQuarantineThenReplicaKeepsGuard`), D17 Step 2 (c) dan e2e; B3 → D3
+  aturan 4 dan Step 1 (c), "Sambungan butir 3", P182, P186; F1 → P187 (D4);
+  F2 → D12 (`unsentBoxHolds`), D15 aturan teks "sudah berakhir"; F3 → D13b
+  Step 1; F4 → D17 Step 2 (c), (d), P185; F5 → D0a-1/D0a-2, D13a/D13b,
+  D16a/D16b. Catatan N1 → D0a-2 (kalimat harga, jalur (f), test); N2 → test
+  dipindah ke D16b; N3 → langkah terakhir D0a-1 dan D0b; N4 → P186; N5 → D16b
+  dan baris README D20; N6 → pertanyaan untuk pemilik; N8 → P57 (D4, D17,
+  daftar teks pemilik).
+- Catatan yang dibiarkan: **N7** (P159 ekor ketiga berakhir di "Hubungi
+  administrator MySQL" tanpa perintah): itu teks rancangan revisi 7, bukan
+  penyimpangan rencana; jalan `lock-master` lalu "Ulangi" sudah disebut P143e
+  di sel sebelahnya dan bergantung pada U13 (h).
+- Tepi yang dicatat, tidak dibangun: server **unassigned** yang masih
+  membawa catatan promote atau catatan tahan hanya tercapai lewat `set-role
+  unassigned` root (dan, tanpa catatan promote, lewat `mysql.releaseRole`
+  pada server yang ditahan); aturan "ditemukan agent" hanya untuk pin
+  replika. D4 Step 2 (e) menelusurinya dengan aturan berhenti; P182 dan P187
+  di sana menunjuk "halaman replika ini" untuk server yang panel belum tentu
+  simpan sebagai replika.
+- Kepala task: setiap task `### Task <id>: <judul>` satu baris dengan id
+  unik; teks tiap task lengkap sampai kepala `### ` berikutnya; aturan
+  bersama (termasuk "Sambungan butir 3") ada di "Berlaku untuk semua task D".
+- Nama yang dipakai lintas task: `WriteHold`/`ReadHold`/`ClearHoldAndPromoting`,
+  `HoldCauseFound` (D3 → D4, D10, D13a); `takeSign`/`signConn`/`ReadPeerSign`
+  (D7 → D8, D10, D13b); `openUnderSign` (D8 → D10); `mysql.holdCandidate`
+  (D10 → D11, D17); `UnsentBox` (D11 → D12); `unsentBoxHolds` (D12 → D15);
+  `resumeProof`, `MarkPromotingOpened` (D13a → D13b, D14); `probeOldSource`,
+  `receiverConnected`, `giveUp` (dihasilkan D13b sendiri); `OpenProved`,
+  `PromoteLockStanding`, `PromoteOldSource` (D14 → D15, D16b);
+  `OldMasterOpenedAt` (D15 → D16b, D17); `decideSent`, `sentIn`,
+  `sentDecision`, `plainEmergencyAsks` (D16a → D16b, D17); `SentBox`,
+  `ContinueChosen` (D16b → D17); `EndRebuildApprovalParams`, `ApprovalID`
+  (D18 → D19).
+- Teks yang benar hanya bila pertanyaan A ("ditemukan agent" di tiap putaran
+  penjaga) dikukuhkan: P182 (anak kalimat halaman replika), P186 (bentuk
+  pertama), petunjuk batal P57 di D4 dan D17. Bila pengendali memilih "saat
+  menyala saja", ketiganya ditulis ulang.
 
 ---
 
