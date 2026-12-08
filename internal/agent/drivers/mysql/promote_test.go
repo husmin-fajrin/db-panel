@@ -1,12 +1,16 @@
 package mysql_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -615,7 +619,7 @@ func TestPromoteResumesAfterOpenWrites(t *testing.T) {
 
 // TestPromoteResumeUsesMarker: a resume records the mode of the run that
 // opened writes, whatever is asked, and only within an hour of its
-// marker; an older marker is refused and removed.
+// marker; an older marker is refused and kept (N-3).
 func TestPromoteResumeUsesMarker(t *testing.T) {
 	r := newPromoteRig(t)
 	execAll(t, r.rdb, "STOP REPLICA", "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
@@ -633,8 +637,8 @@ func TestPromoteResumeUsesMarker(t *testing.T) {
 	if d := r.run(r.params(proto.PromotePlanned)); d.OK || !strings.Contains(d.Error, "kedaluwarsa") || !strings.Contains(d.Error, "setReadOnly on") {
 		t.Fatalf("resume with a stale marker = ok %v, %q", d.OK, d.Error)
 	}
-	if got := pinFile(t, r.dir, mysql.PromotingFile); got != "" {
-		t.Errorf("stale marker kept: %s", got)
+	if got := pinFile(t, r.dir, mysql.PromotingFile); got == "" {
+		t.Error("stale marker removed; want it kept")
 	}
 	if got := pinFile(t, r.dir, mysql.RoleFile); got != "replica" {
 		t.Errorf("role pin = %q, want replica", got)
@@ -956,5 +960,123 @@ func TestNoChannelCheckedBeforeLockedVerdict(t *testing.T) {
 		if got := pinFile(t, r.dir, mysql.RoleFile); got != "replica" {
 			t.Errorf("%s: role pin = %q, want replica", tc.name, got)
 		}
+	}
+}
+
+// p178 (temporary; D13b replaces it with P158) refuses a resume on a
+// promoting marker older than an hour, and keeps the marker: the old
+// master, the marker's time.
+const p178 = "catatan promote dari %s sudah kedaluwarsa (%s); promote ditolak, dan catatan itu tetap disimpan. " +
+	"Bila tidak ada aplikasi yang menulis ke server ini, kunci kembali replika ini (mysql.setReadOnly on) lalu ulangi promote"
+
+// expiredMarkerRefused makes the rig's replica writable with replication
+// stopped under a promoting marker from two hours ago, runs a promote
+// (refused, P178) and returns the marker and its file as written.
+func expiredMarkerRefused(t *testing.T) (*promoteRig, mysql.Promoting, []byte) {
+	t.Helper()
+	r := newPromoteRig(t)
+	execAll(t, r.rdb, "STOP REPLICA", "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
+	marker := mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: r.source,
+		At: time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)}
+	if err := r.d.Pins().WritePromoting(marker); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile(filepath.Join(r.dir, mysql.PromotingFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState {
+		t.Error("a refused resume read the old master")
+		return mysql.PeerState{}
+	})
+	t.Cleanup(restore)
+	d := r.run(r.params(proto.PromotePlanned))
+	restore()
+	if want := fmt.Sprintf(p178, r.source, marker.At.Format(time.RFC3339)); d.OK || d.Error != want {
+		t.Fatalf("promote on an expired marker = ok %v\n got %q\nwant %q", d.OK, d.Error, want)
+	}
+	return r, marker, file
+}
+
+// TestExpiredMarkerRefusedAndKept (N-3): a promote resume on a marker
+// older than an hour is refused with P178 and the marker stays, byte for
+// byte: it is what keeps the candidate's writes from a load.
+func TestExpiredMarkerRefusedAndKept(t *testing.T) {
+	r, _, file := expiredMarkerRefused(t)
+	got, err := os.ReadFile(filepath.Join(r.dir, mysql.PromotingFile))
+	if err != nil {
+		t.Fatalf("promoting marker after the refusal: %v", err)
+	}
+	if !bytes.Equal(got, file) {
+		t.Errorf("promoting marker changed:\n got %s\nwant %s", got, file)
+	}
+	if got := pinFile(t, r.dir, mysql.RoleFile); got != "replica" {
+		t.Errorf("role pin = %q, want replica", got)
+	}
+	if sro, ro := readOnly(t, r.rdb); sro || ro {
+		t.Errorf("flags changed by the refusal: super_read_only=%v read_only=%v", sro, ro)
+	}
+}
+
+// TestExpiredMarkerStillGuardsLoads (N-3): after that refusal the loads
+// and the filter are still refused under the marker (P107), and the
+// candidate's data stays.
+func TestExpiredMarkerStillGuardsLoads(t *testing.T) {
+	r, marker, _ := expiredMarkerRefused(t)
+	execAll(t, r.rdb, "INSERT INTO toko.t VALUES (100)")
+	since := marker.At.Format(time.RFC3339)
+	for cmd, params := range map[string]any{
+		"mysql.dropDatabases": proto.DropDatabasesParams{Databases: []string{"toko"}},
+		"mysql.cloneFrom": proto.SnapshotParams{Host: "127.0.0.1", Port: r.master.Port, User: "dbpanel_repl",
+			Password: replPassword},
+		"mysql.setReplicationFilter": proto.ReplicationFilterParams{Databases: []string{"toko"}},
+	} {
+		wantRefusalText(t, cmd+" after the expired refusal", r.dispatch(cmd, params), fmt.Sprintf(p107, r.source, since, cmd))
+	}
+	if n := count(t, r.rdb, "SELECT COUNT(*) FROM toko.t WHERE id = 100"); n != 1 {
+		t.Errorf("candidate's own row after the refused loads: %d; want 1", n)
+	}
+	if n := count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_status WHERE SERVICE_STATE <> 'OFF'"); n != 0 {
+		t.Errorf("candidate's receiver is running (%d)", n)
+	}
+}
+
+// TestRelockThenVerifiedPromoteOverwritesOldMarker (N-3): the exit P178
+// names works with the marker kept: "Kunci kembali" (mysql.setReadOnly
+// on), then promote again takes the verified path, which writes its own
+// marker over the old one and, once promoted, removes it.
+func TestRelockThenVerifiedPromoteOverwritesOldMarker(t *testing.T) {
+	r, marker, _ := expiredMarkerRefused(t)
+	if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: true}); !resp.OK {
+		t.Fatalf("mysql.setReadOnly on = %+v", resp)
+	}
+	if sro, ro := readOnly(t, r.rdb); !sro || !ro {
+		t.Fatalf("after Kunci kembali: super_read_only=%v read_only=%v", sro, ro)
+	}
+	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+
+	stop := crashAt(t, "before-open")
+	if d := r.run(r.params(proto.PromotePlanned)); d.OK || !strings.Contains(d.Error, "crash at before-open") {
+		t.Fatalf("crashed promote = ok %v, %q", d.OK, d.Error)
+	}
+	stop()
+	m, ok, err := r.d.Pins().ReadPromoting()
+	if err != nil || !ok {
+		t.Fatalf("promoting marker after the verified run's crash = %v, %v", ok, err)
+	}
+	if !m.At.After(marker.At.Add(time.Hour)) || m.Mode != proto.PromotePlanned || m.OldSource != r.source {
+		t.Errorf("marker = %+v; want this run's (planned, now), not the old %+v", m, marker)
+	}
+
+	peer := &fakePeer{}
+	peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: gtidExecuted(t, r.mdb)})
+	t.Cleanup(mysql.SetReadPeer(peer.read))
+	res := promoteResult(t, r.run(r.params(proto.PromotePlanned)))
+	if res.Resumed {
+		t.Errorf("result = %+v; want a verified run, not a resume", res)
+	}
+	r.wantPromoted(res, proto.PromotePlanned)
+	if _, ok, err := r.d.Pins().ReadPromoting(); ok || err != nil {
+		t.Errorf("promoting marker after the promotion: %v, %v; want none", ok, err)
 	}
 }

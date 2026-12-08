@@ -523,6 +523,12 @@ var textPromoteAppsLocked = "server ini " + appsOnlyLocked + ", jadi belum pasti
 	`Kunci penuh server ini dulu dengan tombol "Kunci kembali" di halaman replika ini (bila server ini sedang memuat data, ` +
 	"tunggu sampai selesai), lalu ulangi promote: master lama diperiksa lagi dari awal"
 
+// textPromotingExpired (P178, temporary: D13b replaces it with P158)
+// refuses a resume on a promoting marker older than markerMaxAge, and
+// keeps the marker: the old master, the marker's time.
+const textPromotingExpired = "catatan promote dari %s sudah kedaluwarsa (%s); promote ditolak, dan catatan itu tetap disimpan. " +
+	"Bila tidak ada aplikasi yang menulis ke server ini, kunci kembali replika ini (mysql.setReadOnly on) lalu ulangi promote"
+
 // checkResume allows step 1's resume only for a promotion of this replica
 // from the same old master that wrote the promoting marker (so passed its
 // verification) within markerMaxAge: a replica writable for any other
@@ -545,15 +551,12 @@ func (d *Driver) checkResume(ctx context.Context, db *sql.DB, p proto.PromotePar
 				"Bila tidak ada aplikasi yang menulis ke server ini, kunci kembali replika ini (mysql.setReadOnly on) lalu ulangi promote", key)}
 	}
 	// A marker left by a run that never opened writes (a crash before
-	// them) must not let a much later unlock pass for its resume.
+	// them) must not let a much later unlock pass for its resume. The
+	// refusal is enough for that; the marker stays, since it is what keeps
+	// a load off this server's writes (promotingRefusal). "Kunci kembali"
+	// then a promote takes the verified path, which writes its own.
 	if age := d.now().Sub(m.At); age > markerMaxAge || age < -markerMaxAge {
-		msg := fmt.Sprintf("catatan promote dari %s sudah kedaluwarsa (%s); promote ditolak dan catatannya dihapus. "+
-			"Bila tidak ada aplikasi yang menulis ke server ini, kunci kembali replika ini (mysql.setReadOnly on) lalu ulangi promote",
-			key, m.At.UTC().Format(time.RFC3339))
-		if err := d.pins.ClearPromoting(); err != nil {
-			msg += fmt.Sprintf(" (catatan gagal dihapus: %v)", err)
-		}
-		return m, &commands.ParamError{Msg: msg}
+		return m, &commands.ParamError{Msg: fmt.Sprintf(textPromotingExpired, key, m.At.UTC().Format(time.RFC3339))}
 	}
 	rs, err := currentStatus(ctx, db)
 	if err != nil {
