@@ -1514,7 +1514,7 @@ D8); "Batalkan promote" butir 3 (D17) memakai perintah tahan butir 5 (D10).
 Di dalam butir 3, tanda "terbuka" (D13a) mendahului field `mysql.status`
 (D14), dan field itu mendahului task panel yang membacanya (D15, D16b, D17);
 D16a murni (tanpa panggilan agent) dan mendahului D16b. **Tidak ada yang
-digabung ke cabang utama sebelum D0a-1, D0a-2, D0b dan D13a sampai D17
+digabung ke cabang utama sebelum D0a-1, D0a-2, D0b, D0c dan D13a sampai D17
 selesai** (R113: tidak ada Kritis yang diketahui terbuka).
 
 N-3 dibangun di D0a-1 (penghapusan catatan dicabut, teks sementara P178);
@@ -1523,11 +1523,17 @@ seluruh cabang itu. Sesudah D0a-1 dan D0b **dua-duanya** masuk, e2e panel
 dijalankan sekali (langkah terakhir kedua task itu): dengan D0a-1 saja,
 "Lepas database" tanpa hapus data gagal di langkah filternya dengan P107.
 
+D0c (agent) ditambahkan sesudah temuan pelaksana D0a-1 (MySQL pemegang catatan
+promote yang menyala ulang). Ia dibangun sesudah D0a-2 dan **sebelum D3**: D3
+memperluas syaratnya ke catatan tahan (aturan 10) dan D3 Step 1 (c) mengukur
+keadaan yang dijaminnya.
+
 | Task | Butir | Jalur | Ukuran | Isi |
 |---|---|---|---|---|
 | D0a-1 | periksa ulang | agent | kecil | N-1 (`mysql.setReplicationFilter` di himpunan catatan promote); N-3 (catatan kedaluwarsa tidak dihapus; P178) |
 | D0a-2 | periksa ulang | agent | sedang | N-2 dan N-6 (kunci promote kandidat dan perubahan peran; `unlock-master` pada server bukan master; P174 sampai P177) |
 | D0b | periksa ulang | panel | sedang | N-1 ("Lepas database" tanpa hapus data); P4 (`master_locked` selagi promote berjalan; P179); P61 (P180); N2 |
+| D0c | temuan pelaksana D0a-1 | agent | sedang | pemegang catatan promote tidak menjalankan replikasi sendiri saat MySQL menyala (`skip_replica_start` tersimpan; P190, P191); `mysql.restart` di himpunan catatan promote |
 | D1 | 6 | agent | sedang | U19 (a), (b); `basedir`; penilaian `<basedir>/my.cnf` (P170) |
 | D2 | 6 | agent | sedang | U19 (d); alasan sesudah start yang melewati kunci (P169); README, spek |
 | D3 | 2 | agent | sedang | U5 dan keadaan sesudah mysqld menyala sendiri; catatan tahan: ditulis, dihapus, dilaporkan; `mysql.releaseRole` ditolak selama catatan promote ada |
@@ -1572,7 +1578,7 @@ dipertahankan (D5a → P134a, D14t → P143t). Tiap task menyebut kedua id.
 | D10 | P139 | | | D37 | P158 | D47 | P168 |
 | | | | | D52 | P169 | D53 | P170 |
 
-Bukan dari rancangan (P171 sampai P188): P171 (R114 butir 2), P172 (R114
+Bukan dari rancangan (P171 sampai P191): P171 (R114 butir 2), P172 (R114
 butir 3), P173 (P110 ditulis ulang), P174 sampai P176 (`unlock-master` pada
 server bukan master), P177 (P106 ditulis ulang), P178 (teks sementara catatan
 kedaluwarsa), P179 (`master_locked` selagi promote berjalan), P180 (P61
@@ -1581,7 +1587,11 @@ P183 (P107 ditulis ulang, tanpa dan dengan catatan tahan), P184 (P108 ditulis
 ulang), P185 (P111 ditulis ulang), P186 (pengganti T13/T13b bila kandidat
 sudah disentuh promote; dua bentuk), P187 (penolakan perintah lain pada
 server yang ditahan; R115/F1), P188 (halaman replika server yang ditahan
-lalu dipin karantina oleh root; R117/R2). Dihapus: P105.
+lalu dipin karantina oleh root; R117/R2), P189 (alasan kunci start: `opsi
+user yang dibaca akun layanan MySQL berbeda (%s, bukan %s); kunci start
+tidak bisa dipastikan`; D1, R121), P190 (pengaman start replikasi tidak
+bisa dipasang, tulis tidak dibuka; D0c), P191 (replikasi ditemukan
+berjalan lagi di tengah promote; D0c). Dihapus: P105.
 
 ### Bacaan yang dikukuhkan (R114), koreksi pemeriksaan rencana (R115), dan yang masih terbuka
 
@@ -1819,6 +1829,10 @@ dibatasi lewat `agentText`/`agentErrText` di panel). Tambahan:
 - Teks operator disalin persis dari task; satu konstanta per id, dengan id
   di komentarnya (`// P136 (design D7)`).
 - Yang ada di "Ditunda ke rencana berikutnya" rancangan tidak dibangun.
+- **Gerbang pembukaan D0c dipertahankan** oleh tiap task yang mengubah urutan
+  pembukaan tulis atau `checkResume` (D7, D8, D10, D13a, D13b): tidak ada
+  pernyataan pembuka pertama yang dikirim sebelum `ensureReplicaStartOff`
+  berhasil, dan test D0c tetap hijau.
 
 #### Sambungan butir 3: satu cerita untuk "kandidat sudah terbuka, promote belum tuntas, master lama kembali"
 
@@ -1885,23 +1899,31 @@ ceritanya, di kedua sisi:
   "sudah berakhir" (`failSentOver`) memakai **P186**, bukan T13/T13b, bila
   agent kandidat melaporkan catatan promote, penahanan, atau pin karantina
   (D15); selama keadaan kotak promote tidak terkirim berlaku, P172 (D12).
-- *Sesudah host kandidat reboot* (yang diukur D3 Step 1 (c)): kandidat yang
-  terbaca **bisa ditulis dan replikasinya tidak berjalan** mengikuti tabel
-  Perilaku 4 ("Ulangi", kotak). Hasil ukur "bisa ditulis dan replikasi
-  berjalan sendiri" menghentikan D3 sebelum ada kode produk (R117/R4):
-  cerita ini tidak ditulis untuk keadaan itu, dan pengendali yang
-  memutuskan siapa yang menghentikan replikasi di sana. Kandidat yang
-  terbaca **kedua bendera ON** dan memegang catatan promote ditahan dalam
-  satu putaran penjaga, "Ulangi" menjawab P186 dan menggagalkan pekerjaan
-  itu, barisnya "Ditahan", dan pemuatan dijawab P183. Replikasi bisa sempat
-  berjalan sendiri sejak mysqld menyala sampai putaran penjaga pertama; yang
-  diterapkan selama itu tetap di server itu. Tulisan yang sempat diterima
-  kandidat itu sendiri juga tetap di server itu: **Start replika** tidak
-  melepasnya (P136; P137 selagi master tidak terbaca), dan jalan yang
-  tinggal adalah promote darurat ke server yang ditahan (D6, hanya bila
-  tidak ada replika lain yang terdaftar), administrator MySQL, atau
-  membuangnya lewat root. Panel tidak menambah penolakan sendiri di sana:
-  penolakan panel tanpa jalan keluar di panel hanya mengulang S-1.
+- *Sesudah MySQL kandidat menyala ulang, dengan atau tanpa reboot host*
+  (D0c; diukur D0c Step 1 dan D3 Step 1 (c)): server yang memegang catatan
+  promote (sejak D3 juga catatan tahan) tidak menjalankan replikasinya
+  sendiri saat MySQL menyala, juga selagi agent mati. Agent menyimpan
+  `skip_replica_start` di MySQL server itu sebelum pernyataan pembuka
+  pertama dikirim (bila tidak bisa, tulis tidak dibuka: P190), penjaga
+  memasangnya pada pemegang catatan lain dan melepasnya sesudah catatan
+  hilang; `mysql.restart` dari panel ditolak di sana seperti perintah
+  pemuatan. Kandidat yang sudah terbuka karena itu kembali **bisa ditulis
+  dengan replikasi berhenti** dan mengikuti tabel Perilaku 4 ("Ulangi",
+  kotak). Kandidat yang terbaca **kedua bendera ON** dan memegang catatan
+  promote ditahan dalam satu putaran penjaga, "Ulangi" menjawab P186 dan
+  menggagalkan pekerjaan itu, barisnya "Ditahan", dan pemuatan dijawab P183;
+  replikasinya tidak sempat berjalan. *Yang tersisa:* kandidat yang sudah
+  dibuka **sebelum** agent diperbarui dan MySQL-nya menyala ulang sebelum
+  putaran penjaga pertama agent baru: replikasinya sempat berjalan, penjaga
+  menghentikannya dan mencatatnya di log agent, "Ulangi" yang menemukannya
+  masih berjalan mencatat P191 di log pekerjaan, dan yang sudah diterapkan
+  tetap di server itu. Tulisan yang diterima kandidat itu sendiri juga
+  tetap di server itu: **Start replika** tidak melepasnya (P136; P137
+  selagi master tidak terbaca), dan jalan yang tinggal adalah promote
+  darurat ke server yang ditahan (D6, hanya bila tidak ada replika lain
+  yang terdaftar), administrator MySQL, atau membuangnya lewat root. Panel
+  tidak menambah penolakan sendiri di sana: penolakan panel tanpa jalan
+  keluar di panel hanya mengulang S-1.
 - *Yang tidak diselesaikan bentuk kecil* (R114 butir 5, ke pemilik): sel tanpa
   "Batalkan promote".
 
@@ -2074,6 +2096,105 @@ Teks dan keadaan:
 
 Kecil yang ditinggalkan (dari laporan periksa ulang sisi panel): N3 (gerbang dan konfirmasi diminta sebelum penolakan P110/P112), N4 (P116 diikuti T14t tanpa anteseden), N5 (P122 diikuti T28), N6 (P6 di halaman server), dan butir "LEFT" lain di laporan itu. N4 dan N5 masuk daftar teks pemilik di D20.
 
+### Task D0c: Agent: pemegang catatan promote tidak menjalankan replikasi sendiri saat MySQL menyala; `mysql.restart` di himpunan catatan promote
+
+Temuan pelaksana D0a-1, sejenis N-1. Tidak ada di rancangan. Nomor baris di
+task ini diukur di `01559e2`; cari namanya, bukan nomornya.
+
+Yang terjadi hari ini, dari kode: promote menulis catatan promote, menghentikan replikasi, membuka tulis (`SET PERSIST read_only = OFF`, `A/promote_open.go:122-123`), dan baru di `finishPromote` menghapus kanal (`RESET REPLICA ALL`, `A/promote.go:1059`). Di antara pembukaan dan penghapusan itu kanal masih ada, dan MySQL menjalankan kanal yang ada tiap kali ia menyala: tidak ada `skip_replica_start` di `internal/` (`grep -rn 'skip_replica_start\|skip_slave_start' internal/`). Kode sudah mengakuinya (`checkResume`, `A/promote.go:536-541` dan `:565-573`: "Replication running under a valid marker was started again by a MySQL restart"): replikasi itu dihentikan dan promote diteruskan, dengan satu baris `Warn` di log agent. Jadi MySQL kandidat yang menyala ulang di jendela itu, karena host reboot atau karena `mysql.restart` dari panel, menerapkan tulisan master lama yang kembali di atas tulisan kandidat sendiri. `mysql.restart` (`A/configure.go:76-92`) tidak lewat `d.allow`: ia hanya memanggil `Pins.AllowRestart` (`A/pins.go:1067`), yang membatasi pin master saja, jadi `promotingRefusal` (dipanggil dari `Pins.Allow`, `:901`) tidak pernah melihatnya.
+
+Dua keputusan (pengendali, sesudah temuan itu):
+
+1. **Jalan panel:** `mysql.restart` masuk `promotingGuarded`: ditolak pada server bukan karantina yang memegang catatan promote, dengan teks yang sama seperti perintah lain di himpunan itu (P107, tidak terbaca P108; sesudah D4 dan D13a: P183, P182, P184).
+2. **Jalan reboot (tanpa panel, juga selagi agent mati):** selama catatan promote ada di berkas, MySQL server itu menyimpan `skip_replica_start = ON` (`SET PERSIST_ONLY`), jadi MySQL sendiri yang tidak menjalankan kanal saat menyala. Agent memasangnya **sebelum** pernyataan pembuka pertama dikirim (tanpa itu tulis tidak dibuka) dan penjaga memasangnya pada pemegang catatan lain; penjaga melepasnya (`RESET PERSIST`) sesudah catatan itu hilang. `START REPLICA` yang eksplisit tetap bekerja selagi nilai itu tersimpan, jadi "Ulangi", `restore` dan bangun ulang tidak berubah.
+
+Yang ditimbang dan tidak dipilih untuk jalan reboot: (b) penjaga menghentikan replikasi yang ditemukannya berjalan: tidak berlaku selagi agent mati, dan yang sudah diterapkan tidak bisa ditarik; dipakai di sini hanya sebagai jaring kedua (aturan 5). (c) membuat kanal tidak bisa tersambung saat pembukaan: mengubah urutan promote di titik tanpa balik, `restore` kehilangan sumbernya, dan penerap relay log tetap menyala sendiri.
+
+**Harganya untuk operator:** (1) server yang tidak bisa menyimpan nilai itu (akun agent tanpa hak `PERSIST_RO_VARIABLES_ADMIN`, atau `persisted_globals_load=OFF`) tidak lagi bisa dipromosikan dari panel: promote ditolak sebelum tulis dibuka dengan P190, sampai administrator MySQL memperbaikinya. (2) **Resync ulang** dan **Buat replika** ke pemegang catatan promote ditolak agent satu langkah lebih awal bila langkah konfigurasinya butuh restart. (3) Sesudah promote yang dibatalkan, bila pelepasan langsung gagal, MySQL yang menyala ulang sebelum putaran penjaga berikutnya meninggalkan replika itu "Berhenti" sampai **Start replika** ditekan.
+
+**Files:**
+- Create: `A/replica_start.go`, `A/replica_start_test.go`
+- Modify: `A/promote.go` (`openWrites` `:592`, di antara `STOP REPLICA` `:677` dan `opening = true` `:683`; `openOwnWrites` `:498`; pemanggil `checkResume` `:542`; `restoreAs` `:630`; `finishPromote` `:1051`), `A/promote_lock.go` (`GuardTick`), `A/pins.go` (`AllowRestart` `:1067`), `A/promoting_guard.go` (`promotingGuarded`)
+- Test: `A/replica_start_test.go`, `A/promote_test.go` (atau berkas test promote yang ada), `A/promoting_guard_test.go`, `A/pins_test.go`
+
+**Interfaces:**
+- Consumes (ada): `Pins.ReadPromoting`, `Pins.promotingRefusal`, `writeJSON`, `readJSON`, `Driver.PromoteRequestPending`, `promoteMu`, `warnLimited`, `currentStatus`, `restoreAs`, `promoteCrash`.
+- Produces:
+  ```go
+  // ReplicaStartOffFile, in the pin directory (synced on write): this
+  // agent asked MySQL to persist skip_replica_start=ON. Preexisting is
+  // set when the value was already persisted before the agent asked;
+  // the agent then never removes it.
+  const ReplicaStartOffFile = "replica-start-off"
+
+  // replicaStartOffWanted: a promote record is on file or cannot be read
+  // (Task D3 adds: or a hold record).
+  func (p *Pins) replicaStartOffWanted() bool
+
+  // ensureReplicaStartOff makes MySQL's next start leave replication
+  // stopped: it writes ReplicaStartOffFile, runs
+  // SET PERSIST_ONLY skip_replica_start = ON, and reads back that the
+  // value is persisted and that persisted_globals_load is ON. Idempotent;
+  // it always asks MySQL (no cached answer).
+  func (d *Driver) ensureReplicaStartOff(ctx context.Context, db *sql.DB) error
+
+  // releaseReplicaStartOff undoes it, only while replicaStartOffWanted is
+  // false: RESET PERSIST IF EXISTS skip_replica_start (not when
+  // Preexisting), then removes the file. Without the file it does nothing.
+  func (d *Driver) releaseReplicaStartOff(ctx context.Context, db *sql.DB) error
+
+  // guardReplicaStart is the guard round's part (rules 4 and 5); the
+  // caller holds promoteMu.
+  func (d *Driver) guardReplicaStart(ctx context.Context, h Host)
+  ```
+
+Aturan:
+1. **`mysql.restart` di `promotingGuarded`.** Pemeriksaannya di `AllowRestart`, sesudah `reload` dan sebelum cabang pin master, supaya penolakan tidak menghabiskan izin restart pin master (`restartGranted`). Server karantina dikecualikan oleh `promotingRefusal` sendiri: di sana `mysql.restart` tetap lewat gerbang ketat (`strictProtected`, `A/strict.go:83`). Pengirimnya di panel, diukur di `01559e2`, hanya dua: langkah konfigurasi **Buat replika** dan **Resync ulang** bila `mysql.configure` menjawab `NeedsRestart` (`P/create_replica.go:703`), dan "Siapkan master" sesudah operator menyetujui "Restart MySQL di master sekarang" (`P/prepare_master.go:291`). Tidak ada tombol restart lain; pekerjaan TLS dan "Perbaiki pengaturan tersimpan" tidak mengirimnya. Yang dilihat operator: langkah pekerjaan itu gagal dengan teks agent P107 bernama `mysql.restart`, yang menyebut dua jalan keluar yang sama dengan penolakan pemuatan satu langkah kemudian di pekerjaan yang sama (pekerjaan promote; atau `set-role quarantined`, lalu pemuatan dengan `approve`, yang di sana juga menyetujui restart itu).
+2. **Gerbang pembukaan.** `ensureReplicaStartOff` dipanggil sebelum pernyataan pembuka **pertama** dikirim, di kedua jalur: di `openWrites` sesudah `STOP REPLICA` dan sebelum `opening = true`; di `openOwnWrites` sesudah `STOP REPLICA` dan sebelum `writeOpeningConn`. Gagal → tidak ada pernyataan pembuka yang dikirim. Di `openWrites`: `restoreAs(P190 utuh, kepala P190)`, seperti kegagalan lain sebelum pembukaan (replikasi dijalankan lagi dan catatan dihapus bila tidak ada tulisan sendiri; selain itu teks tahan, dengan kepala P190 di log pekerjaan). Di `openOwnWrites`: P190 utuh dikembalikan; replikasi tetap berhenti dan catatan yang ada tetap, seperti kegagalan lain di sana. Dua pemanggilan `writeOpeningConn` di `A/promote_open.go` (`:169`, `:213`) meneruskan pembukaan yang sudah lolos gerbang: tanpa gerbang.
+3. **Kelanjutan** (`checkResume` meloloskan server yang sudah bisa ditulis): pemanggilnya memanggil `ensureReplicaStartOff` sekali, **tanpa menggagalkan apa pun** (tulis sudah terbuka; menuntaskan promote yang menghapus kanalnya); galatnya dicatat di log agent. Bila `checkResume` menemukan replikasi berjalan dan menghentikannya (`:565-573`), log pekerjaan mendapat **P191** (tingkat `warn`) dan promote diteruskan seperti hari ini.
+4. **Penjaga** (`guardReplicaStart`): di tiap putaran `GuardTick` yang berjalan, untuk pin apa pun (pada pin karantina sesudah `guardQuarantined`; pada pin master juga bila tidak ada kunci), dilewati selagi `PromoteRequestPending()`. Yang pertama cocok: `replicaStartOffWanted()` dan pengaman belum dipastikan terpasang di proses ini → buka MySQL, `ensureReplicaStartOff`; gagal → `Error` paling banyak sekali per `warnEvery`, dicoba lagi di putaran berikutnya. Tidak `Wanted` dan berkas ada → buka MySQL, `releaseReplicaStartOff`; gagal → dicatat, dicoba lagi. Tidak `Wanted` dan berkas tidak ada → selesai **tanpa membuka MySQL** (keadaan tiap server biasa: dua pembacaan berkas per putaran). MySQL tidak menjawab → tidak ada yang diubah. Dengan itu pemegang catatan promote yang dibuka agent versi lama mendapat pengaman paling lambat satu putaran sesudah agent baru menyala.
+5. **Jaring kedua:** di putaran yang sama, pada pin replika atau unassigned dengan catatan promote, tanpa permintaan promote, bila `read_only` terbaca OFF **dan** `Replica_IO_Running` atau `Replica_SQL_Running` bukan `No` → `STOP REPLICA`, `Error` di log agent paling banyak sekali per `warnEvery`. Tidak ada jalan sah yang menjalankan replikasi di sana (perintah penjalannya ditolak catatan promote; promote sendiri menghentikannya sebelum membuka). Server yang kedua benderanya ON tidak disentuh aturan ini (D3 aturan 4 dan `guardHeld` D4).
+6. **Pelepasan langsung:** sesudah `ClearPromoting` berhasil di `finishPromote` dan di `restoreAs` yang menjalankan replikasi lagi, `releaseReplicaStartOff` dipanggil sekali; galatnya hanya dicatat (penjaga mengulang) dan tidak mengubah hasil promote.
+7. Versi campuran: tidak ada field atau perintah protokol baru; panel tidak berubah. Agent 0.2.0 tidak memasang apa pun.
+8. Tidak dikerjakan: pemberitahuan di panel bahwa penjaga menghentikan replikasi pada kandidat yang sudah terbuka (aturan 5 hanya menulis log agent); pengaman untuk catatan tahan (D3 aturan 10); perubahan urutan promote.
+
+**Yang tersisa, dikatakan terus terang:** kandidat yang sudah dibuka sebuah promote **sebelum** agent diperbarui, dan MySQL-nya menyala ulang sebelum putaran penjaga pertama agent baru, sudah menjalankan replikasinya; aturan 5 menghentikannya dan aturan 3 mencatat P191 bila "Ulangi" yang menemukannya, tetapi yang sudah diterapkan tetap di server itu. Sesudah task ini, promote baru tidak bisa sampai ke keadaan itu selama nilai yang tersimpan tidak dihapus orang dengan tangan.
+
+Teks dan keadaan:
+
+| Id | Teks | Keadaan yang mencapainya | Jalan keluar yang disebut |
+|---|---|---|---|
+| P190 (bukan dari rancangan) | kepala: `pengaman agar replikasi server ini tidak berjalan sendiri saat MySQL dinyalakan ulang (skip_replica_start) tidak bisa dipasang: %s; tulis belum dibuka` · ekor, hanya di teks utuh: `. Jalankan promote lagi; bila tetap gagal, hubungi administrator MySQL: akun agent butuh hak SYSTEM_VARIABLES_ADMIN dan PERSIST_RO_VARIABLES_ADMIN, dan persisted_globals_load harus ON` | gerbang pembukaan gagal (berkas gagal ditulis; `SET PERSIST_ONLY` dijawab galat; nilai tidak terbaca tersimpan; `persisted_globals_load` OFF), di `openWrites` atau `openOwnWrites`; belum ada pernyataan pembuka yang dikirim. `%s` = sebabnya | promote lagi ("Ulangi dari tahap ini", atau promote baru sesudah `restore`); administrator MySQL untuk hak akun dan `persisted_globals_load` |
+| P191 (bukan dari rancangan) | log pekerjaan: `replikasi server ini ditemukan berjalan lagi di tengah promote ini (IO: %s, SQL: %s), biasanya karena MySQL dinyalakan ulang, dan sudah dihentikan. Server ini mungkin sudah menerapkan tulisan yang masuk ke master lama %s sesudah promote ini dimulai. Promote diteruskan. Sebelum mengarahkan aplikasi ke server ini, minta administrator MySQL membandingkan isinya dengan master lama itu` | "Ulangi" pada kandidat yang sudah bisa ditulis, `checkResume` menemukan IO `Yes`/`Connecting` atau SQL `Yes` dan `STOP REPLICA` berhasil | tidak ada tombol; administrator MySQL |
+| P107, P108 (ada) | dengan nama `mysql.restart` | `mysql.restart` pada server bukan karantina dengan catatan promote terbaca / tidak terbaca | seperti perintah lain di himpunan itu |
+
+- [ ] **Step 1: Ukur dulu, sebelum kode produk**, sebagai test mysqld sungguhan yang tinggal (`testmysql.Start`, sepasang master dan replika; pernyataan dikirim lewat akun dan sambungan yang dipakai agent, `openAdmin`; agent tidak terlibat): `TestReplicaStartOffRealMysqld`, subtest berurutan, tiap hasil dicatat di log test:
+  - (a) `SET PERSIST_ONLY skip_replica_start = ON` diterima; nilainya ada di `performance_schema.persisted_variables` (catat nama yang tersimpan: `skip_replica_start` atau `skip_slave_start`); `@@global.skip_replica_start` yang berjalan tidak berubah; kanal yang sedang berjalan tidak berhenti. Catat `SHOW GRANTS FOR CURRENT_USER()` dan `@@global.persisted_globals_load`.
+  - (b) mysqld dinyalakan ulang → `@@global.skip_replica_start` 1; `Replica_IO_Running` dan `Replica_SQL_Running` `No`; kanal masih terkonfigurasi (`Source_Host` terisi); `START REPLICA` eksplisit menjalankannya.
+  - (c) `RESET PERSIST IF EXISTS skip_replica_start` → hilang dari `persisted_variables`; mysqld dinyalakan ulang → replikasi berjalan sendiri lagi (`Yes` atau `Connecting`).
+  - (d) keadaan temuan: replika dibuka seperti promote membukanya (`STOP REPLICA`, lalu kedua pernyataan `A/promote_open.go:122-123`), kanal tidak dihapus, master menerima satu transaksi baru. **Tanpa** nilai tersimpan: mysqld dinyalakan ulang → catat apakah replikasi berjalan sendiri dan transaksi itu sampai. **Dengan** nilai tersimpan sebelum pembukaan: mysqld dinyalakan ulang → bisa ditulis, IO dan SQL `No`, transaksi itu tidak ada di replika.
+  - (e) mysqld dijalankan dengan `--persisted-globals-load=OFF` (bila `testmysql` bisa meneruskan opsi; bila tidak, catat dan lewati): nilai yang tersimpan diabaikan dan replikasi berjalan sendiri. Itu sebabnya gerbang memeriksa `persisted_globals_load`.
+  `go test ./internal/agent/drivers/mysql/ -run 'TestReplicaStartOffRealMysqld' -count=1 -timeout 9m`
+  **Berhenti, tidak ada kode produk, lapor ke pengendali dengan keluaran ukurnya** bila: (a) ditolak (laporkan galat dan hak akun; jalan cadangan yang lalu diputuskan pengendali: baris `skip_replica_start` di blok konfigurasi terkelola agent, `writeConfigBlock`), atau hak yang dibutuhkan bukan dua hak yang disebut P190; (b) replikasi tetap berjalan sendiri, atau `START REPLICA` eksplisit gagal; (c) nilai tidak bisa dihapus atau replikasi tidak berjalan sendiri lagi sesudahnya (replika biasa akan tertinggal berhenti tiap kali reboot); (d) tanpa nilai tersimpan replikasi **tidak** berjalan sendiri (temuan tidak terbukti: pengendali memutuskan apakah aturan 2 sampai 6 tetap dibangun; aturan 1 tetap), atau dengan nilai tersimpan transaksi itu sampai.
+- [ ] **Step 2: Periksa dulu.** (a) Semua tempat pernyataan pembuka pertama dikirim: `grep -n 'sendWriteOpening(\|writeOpeningConn(' internal/agent/drivers/mysql/*.go`; pastikan hanya `openWrites` dan `openOwnWrites` yang memulai pembukaan dan dua tempat di `promote_open.go` hanya meneruskannya; bila ada jalur ketiga, ia mendapat gerbang yang sama. (b) `mysql.restart` tidak memanggil `d.allow`; `promotingRefusal` dipanggil dengan `Pins.mu` dipegang (`AllowRestart` memegangnya). (c) `TestEveryReplicationStarterIsGuardedOrExempt` (D0a-1) mencari perintah yang sampai ke literal `START REPLICA`: `mysql.restart` tidak ditemukannya dan test itu tetap hijau tanpa diubah; pastikan. (d) Pengirim `mysql.restart` di panel masih dua (`grep -rn '"mysql.restart"' internal/panel --include=*.go`, tanpa test). **Berhenti dan lapor** bila ada pengirim ketiga yang penolakannya tampil tanpa teks agent. (e) `Restart` (`A/configure.go:582`) memeriksa pengaturan blok terkelola sesudah restart (`notInEffect`): blok itu tidak memuat `skip_replica_start`, jadi nilai tersimpan tidak membuat `mysql.restart` gagal; pastikan. (f) `GuardTick`: tempat pemanggilan yang berjalan untuk pin apa pun, termasuk cabang pin master tanpa kunci dan cabang karantina; tulis di laporan. (g) `checkResume` dipanggil di mana dan bagaimana pemanggilnya tahu replikasi tadi dihentikan (nilai kembali tambahan).
+- [ ] **Step 3:** Test gagal, lalu implementasi (tanpa mysqld, lewat seam yang ada):
+  - `TestRestartRefusedWhilePromoteRecord`: `mysql.restart` pada pin replika, unassigned dan master × catatan terbaca (P107 dengan `mysql.restart`, kata demi kata) dan tidak terbaca (P108) → ditolak, layanan MySQL tidak disentuh; pin master: izin restart tidak terpakai oleh penolakan; pin karantina → sampai ke gerbang ketat (`needs_local_approval`); tanpa catatan promote → ketiga perilaku `AllowRestart` hari ini.
+  - `TestReplicaStartOffFileRoundTrip` (tersinkron; `Preexisting`).
+  - `TestEnsureReplicaStartOff`: berkas ditulis sebelum `SET PERSIST_ONLY skip_replica_start = ON`; nilai dibaca balik; `persisted_globals_load` OFF → galat dengan sebab itu; `SET` dijawab galat → galat; nilai sudah tersimpan sebelum berkas ada → `Preexisting`, tanpa `SET`; dipanggil dua kali → hasil sama.
+  - `TestReleaseReplicaStartOff`: `RESET PERSIST IF EXISTS skip_replica_start`, lalu berkas dihapus; `Preexisting` → tanpa `RESET`, berkas dihapus; `RESET` gagal → berkas tetap; `Wanted` → tidak berbuat apa-apa; tanpa berkas → tidak ada pernyataan.
+  - `TestOpeningRefusedWithoutReplicaStartOff`: `openWrites` dengan gerbang gagal → `openReadOnlyStmt` tidak pernah dikirim, galat = P190 utuh kata demi kata, `restore` berjalan; dengan penahanan (`ownWritesHeld`) → teks tahan dikembalikan dan kepala P190 ada di log pekerjaan. `openOwnWrites` → P190 utuh, replikasi tetap berhenti, tidak ada pernyataan pembuka.
+  - `TestOpeningOrderReplicaStartOffFirst`: di kedua jalur `SET PERSIST_ONLY skip_replica_start = ON` terkirim sebelum `SET PERSIST read_only = OFF`.
+  - `TestResumeEnsuresReplicaStartOffBestEffort`; `TestResumeLogsP191WhenReplicationRanAgain` (P191 kata demi kata di log pekerjaan; promote diteruskan; tanpa replikasi berjalan tidak ada P191).
+  - `TestGuardReplicaStart`: (`Wanted`, belum dipastikan) → `ensure`; (`Wanted`, sudah dipastikan) → tanpa `SET` lagi; (tidak `Wanted`, berkas ada) → `release`; (tidak `Wanted`, tanpa berkas) → MySQL tidak dibuka; permintaan promote ada → tidak ada yang dikirim; MySQL mati → tidak ada yang diubah, dicoba lagi; tiap pin (master tanpa kunci, replika, karantina, unassigned).
+  - `TestGuardStopsReplicationOnWritableMarkerHolder`: aturan 5; tidak pada pin karantina atau master, tidak selagi permintaan promote ada, tidak bila kedua bendera ON.
+  - `TestFinishAndRestoreReleaseReplicaStartOff` (aturan 6; galat pelepasan tidak mengubah hasil).
+  `go test ./internal/agent/drivers/mysql/ -run 'TestRestartRefusedWhilePromoteRecord|TestReplicaStartOffFile|TestEnsureReplicaStartOff|TestReleaseReplicaStartOff|TestOpeningRefusedWithoutReplicaStartOff|TestOpeningOrderReplicaStartOff|TestResumeEnsuresReplicaStartOff|TestResumeLogsP191|TestGuardReplicaStart|TestGuardStopsReplicationOnWritableMarkerHolder|TestFinishAndRestoreRelease|TestEveryReplicationStarterIsGuardedOrExempt' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+- [ ] **Step 4: mysqld sungguhan, sesudah implementasi** (satu proses pada satu waktu, masing-masing di bawah 9 menit):
+  - `TestOpenedCandidateDoesNotReplicateAfterMysqldRestart`: promote sungguhan dipotong di `promoteCrash("after-open")`, agent dihentikan, master lama menerima satu transaksi, mysqld kandidat dinyalakan ulang → bisa ditulis, IO dan SQL `No`, transaksi itu tidak ada di kandidat; agent dinyalakan, `mysql.promote` lagi ("Ulangi") → tuntas; dalam satu putaran penjaga nilai itu hilang dari `persisted_variables` dan berkasnya hilang.
+  - `TestPromoteLeavesNoReplicaStartOff`: promote biasa sampai tuntas → nilai dan berkas hilang; promote yang dibatalkan sebelum pembukaan (`restore`) → replika lagi, nilai dan berkas hilang, mysqld dinyalakan ulang → replikasi berjalan sendiri.
+  `-run 'TestOpenedCandidateDoesNotReplicateAfterMysqldRestart' -count=1 -timeout 9m`, lalu `-run 'TestPromoteLeavesNoReplicaStartOff' -count=1 -timeout 9m`. Lalu regresi promote yang ada: `-run 'TestPromoteResumes|TestPromoteRerun' -count=1 -timeout 9m`.
+- [ ] **Step 5: Commit** (dua): `fix(agent): refuse mysql.restart on a server holding a promoting marker`; `fix(agent): a server holding a promoting marker does not start replication when MySQL starts`.
+
 ### Task D1: Kunci start: direktori dasar mysqld dan `<basedir>/my.cnf` (butir 6, Perilaku 1 dan 2)
 
 Rancangan butir 6, Perilaku 1, 2, 5 (urutan), 7, 8 (M-1); U19 (a), (b).
@@ -2214,11 +2335,12 @@ Bukan teks layar, diterapkan di task ini:
 Rancangan butir 2, Perilaku 1; U5; teks P139 (D10), P141 (D12). Task ini hanya
 menulis, menghapus dan melaporkan catatan; penegakannya di D4. Aturan 4, 5 dan 6
 mengikuti R115 (B3, B2, B1) dan lebih ketat daripada rancangan; urutan baca
-dan tulis aturan 4 mengikuti R117 (R3).
+dan tulis aturan 4 mengikuti R117 (R3). Aturan 10 memperluas pengaman start
+D0c ke catatan tahan.
 
 **Files:**
 - Create: `A/hold.go`, `A/hold_test.go`
-- Modify: `A/promote.go` (`restoreAs` di `openWrites` `:626-647`, `ownWritesHeld` `:703`, `textOldUnread` `:749`, baris log `:653-654` versi rancangan, `finishPromote` `:1048`), `A/configure.go` (`mysql.setReadOnly` `:96`), `A/driver.go` (`Register` `:215`), `A/pins.go` (`SetRole` `:519`, `settleRebuilt` `:817`), `A/promoting_guard.go` (`promotingGuarded` `:22`), `A/promote_lock.go` (`GuardTick` `:802`, `guardRaceHook` `:884`), `A/promote_pending.go` (penghitung permintaan promote), `A/promote_open.go` (`settleLeftOpenAtStart` `:362`), `A/promote_files.go` (`WritePromoting` `:199`, `ClearPromoting` `:219`), `A/status.go`, `A/health.go`; `internal/proto/mysql.go` (`MySQLStatus`), `internal/proto/health.go` (`HealthSnapshot`)
+- Modify: `A/promote.go` (`restoreAs` di `openWrites` `:626-647`, `ownWritesHeld` `:703`, `textOldUnread` `:749`, baris log `:653-654` versi rancangan, `finishPromote` `:1048`), `A/configure.go` (`mysql.setReadOnly` `:96`), `A/driver.go` (`Register` `:215`), `A/pins.go` (`SetRole` `:519`, `settleRebuilt` `:817`), `A/promoting_guard.go` (`promotingGuarded` `:22`), `A/promote_lock.go` (`GuardTick` `:802`, `guardRaceHook` `:884`), `A/promote_pending.go` (penghitung permintaan promote), `A/promote_open.go` (`settleLeftOpenAtStart` `:362`), `A/promote_files.go` (`WritePromoting` `:199`, `ClearPromoting` `:219`), `A/replica_start.go` (`replicaStartOffWanted`, D0c), `A/status.go`, `A/health.go`; `internal/proto/mysql.go` (`MySQLStatus`), `internal/proto/health.go` (`HealthSnapshot`)
 - Test: `A/hold_test.go`, `A/promote_test.go` (atau berkas test promote yang ada), `A/pins_test.go`, `A/promoting_guard_test.go`
 
 **Interfaces:**
@@ -2283,6 +2405,7 @@ Aturan (keempat tempat tulis, lalu tempat hapus):
 7. `mysql.status` dan laporan kesehatan membawa `HeldSince` (dari `Hold.At`); berkas tidak terbaca → field tidak diisi dan galatnya dicatat (penegakan D4 tetap menolak).
 8. P139 menggantikan **hanya** kalimat penutup `textOldUnread` (`Jangan jalankan replikasi kembali sendiri; hubungi administrator MySQL, yang memeriksa hal itu begitu master lama bisa dibaca`). Tiga kepala lain (`divergedText` dengan `textNothingByHand`) tidak diubah: larangan "dengan tangan" di sana tetap benar.
 9. P141 menggantikan baris log "seperti sebelum promote" pada jalur `trusted` yang menjalankan replikasi padahal replikasi sudah berhenti saat promote mulai. **Periksa dulu** apakah baris itu masih ada (Task 21 menulis P43 di sana); bila P43 sudah berkata hal yang sama, P141 tidak dipakai dan dilaporkan.
+10. **Pengaman start D0c juga untuk catatan tahan.** `replicaStartOffWanted` (D0c) menjadi: catatan promote **atau catatan tahan** ada di berkas, atau salah satunya tidak terbaca. Dengan itu MySQL server yang ditahan tidak menjalankan replikasi sendiri saat menyala, juga selagi agent mati; `guardReplicaStart` (D0c) memasang `skip_replica_start` paling lambat satu putaran sesudah catatan tahan ditulis dan melepasnya sesudah kedua catatan hilang (bukti D4, promote tuntas, `settleRebuilt`, `set-role master`). Task ini tidak menambah pernyataan MySQL: hanya syarat itu.
 
 Teks dan keadaan:
 
@@ -2293,12 +2416,12 @@ Teks dan keadaan:
 
 - [ ] **Step 1: Ukur dulu U5 dan keadaan sesudah mysqld menyala sendiri** (R115/B3), sebagai test regresi mysqld sungguhan yang tinggal:
   - (a) `TestHeldWithoutMarkerStartReplicaRunsToday`: replikasi dihentikan sebelum promote, promote darurat batal dengan master lama tidak terbaca dan uuid sendiri di set, percobaan tidak menulis catatan promote → `mysql.startReplica` hari ini menjalankan replikasi tanpa memeriksa apa pun.
-  - (b) `TestHeldReplicationStartsItselfAfterMysqldRestart`: kandidat ditahan, mysqld dinyalakan ulang → kanal berjalan sendiri.
+  - (b) `TestHeldReplicationStartsItselfAfterMysqldRestart`: kandidat ditahan (keadaan hari ini: tanpa catatan promote dan tanpa catatan tahan, jadi tanpa pengaman D0c), mysqld dinyalakan ulang → kanal berjalan sendiri. Sesudah Step 3 test ini **dibalik** menjadi `TestHeldDoesNotReplicateAfterMysqldRestart` (aturan 10): catatan tahan ditulis, satu putaran penjaga, agent dihentikan, mysqld dinyalakan ulang → IO dan SQL `No`.
   - (c) `TestRebootStateOfMarkerHolder`, tiga subtest. Tiap subtest mencatat di log test, **sesudah mysqld menyala sendiri dan sebelum agent menyentuhnya** (agent test dihentikan dulu), lalu sekali lagi sesudah rutin menyala agent (`Register`: `settleLeftOpenAtStart`) dan satu putaran penjaga: `@@global.read_only`, `@@global.super_read_only`, `Replica_IO_Running`, `Replica_SQL_Running`, dan dari mana nilai bendera itu datang (`performance_schema.persisted_variables`, berkas konfigurasi, `init_file` kunci start):
-    - (i) kandidat pemegang catatan promote yang **belum dibuka** (promote dihentikan sesudah catatan ditulis, sebelum pernyataan pembuka), mysqld dinyalakan ulang. Harapan: kedua bendera ON; replikasi berjalan sendiri (`Yes` atau `Connecting`).
+    - (i) kandidat pemegang catatan promote yang **belum dibuka** (promote dihentikan sesudah catatan ditulis, sebelum pernyataan pembuka), mysqld dinyalakan ulang. Harapan: kedua bendera ON. Replikasi berjalan sendiri (`Yes` atau `Connecting`), kecuali putaran penjaga D0c sempat memasang `skip_replica_start` sebelum agent dihentikan: catat mana yang terjadi dan nilai `@@global.skip_replica_start`; aturan 4 menahan keduanya.
     - (ii) agent dihentikan di antara penulisan catatan promote dan `STOP REPLICA`, mysqld tidak dimatikan. Harapan: kedua bendera ON; replikasi berjalan.
-    - (iii) kandidat yang **sudah dibuka** promote (pernyataan pembuka dijawab OK, `SET PERSIST`, `A/promote_open.go:122-123`; promote dihentikan sebelum `RESET REPLICA ALL`), mysqld dinyalakan ulang. Tanpa harapan: **catat** apakah server itu kembali bisa ditulis, kedua bendera ON, atau setengah terkunci, dan apa yang menentukannya. Dua hasil punya cerita di "Sambungan butir 3": bisa ditulis **dan replikasi tidak berjalan** (`Replica_IO_Running` dan `Replica_SQL_Running` keduanya `No`, atau tanpa kanal) → tabel Perilaku 4 butir 3; kedua bendera ON → ditahan aturan 4, dan replikasi bisa sempat berjalan sendiri sampai putaran penjaga pertama. Hasil "bisa ditulis dan replikasi berjalan" tidak punya cerita: aturan berhenti di bawah (R117/R4).
-  **Lanjut** bila (a), (b), (i) dan (ii) seperti harapan. **Berhenti, tidak ada kode produk, lapor ke pengendali dengan keluaran ukurnya** bila: (a) atau (b) tidak terjadi (Fakta butir 2 salah di titik itu); di (i) atau (ii) bendera tidak terbaca kedua-duanya ON, atau replikasi tidak berjalan sendiri (aturan 4 ditulis untuk keadaan itu; pengendali memutuskan apakah ia tetap); di (iii) hasilnya setengah terkunci; di (iii) server terbaca **bisa ditulis dan** `Replica_IO_Running` atau `Replica_SQL_Running` bukan `No` (R117/R4: kandidat yang sudah terbuka lalu menerapkan tulisan master lama di atas tulisannya sendiri dan tidak ada yang menghentikannya, sebab aturan 4 hanya menahan server yang kedua benderanya ON, `guardHeld` D4 butuh catatan tahan, dan D0a-1 hanya menutup perintah panel; pengendali memutuskan apakah aturan 4 atau penjaga harus mencakup pemegang catatan promote yang bisa ditulis); atau di (iii) hasilnya berbeda antara "sebelum agent" dan "sesudah agent menyala" tanpa dijelaskan `settleLeftOpenAtStart` (agent sendiri mengubah bendera kandidat yang sudah terbuka). Catat juga, tanpa aturan berhenti, bahwa pada kandidat yang ditahan **dengan** catatan promote `mysql.startReplica` kini dijawab P107.
+    - (iii) kandidat yang **sudah dibuka** promote (pernyataan pembuka dijawab OK, `SET PERSIST`, `A/promote_open.go:122-123`; promote dihentikan sebelum `RESET REPLICA ALL`), mysqld dinyalakan ulang. Harapan (D0c): `@@global.skip_replica_start` 1 dan replikasi **tidak** berjalan (`Replica_IO_Running` dan `Replica_SQL_Running` keduanya `No`). **Catat** apakah server itu kembali bisa ditulis, kedua bendera ON, atau setengah terkunci, dan apa yang menentukannya. Dua hasil punya cerita di "Sambungan butir 3": bisa ditulis dengan replikasi berhenti → tabel Perilaku 4 butir 3; kedua bendera ON → ditahan aturan 4.
+  **Lanjut** bila (a), (b), (i), (ii) dan (iii) seperti harapan. **Berhenti, tidak ada kode produk, lapor ke pengendali dengan keluaran ukurnya** bila: (a) atau (b) tidak terjadi (Fakta butir 2 salah di titik itu); di (i) atau (ii) bendera tidak terbaca kedua-duanya ON; di (iii) hasilnya setengah terkunci; di (iii) `Replica_IO_Running` atau `Replica_SQL_Running` bukan `No` (pengaman D0c tidak bekerja di keadaan yang dijaminnya: kandidat yang sudah terbuka menerapkan tulisan master lama di atas tulisannya sendiri); atau di (iii) hasilnya berbeda antara "sebelum agent" dan "sesudah agent menyala" tanpa dijelaskan `settleLeftOpenAtStart` atau `guardReplicaStart` (agent sendiri mengubah bendera kandidat yang sudah terbuka). Catat juga, tanpa aturan berhenti, bahwa pada kandidat yang ditahan **dengan** catatan promote `mysql.startReplica` kini dijawab P107.
   `go test ./internal/agent/drivers/mysql/ -run 'TestHeldWithoutMarkerStartReplicaRunsToday|TestHeldReplicationStartsItselfAfterMysqldRestart' -count=1 -timeout 9m`, lalu `-run 'TestRebootStateOfMarkerHolder' -count=1 -timeout 9m`.
   Sesudah D4, test pertama dibalik menjadi test penolakan (D4 Step 3).
 - [ ] **Step 2: Periksa dulu.** (a) Keempat cabang `ownWritesHeld` dan satu-satunya pemanggilnya (`restoreAs`); bila ada pemanggil lain, ia juga menulis catatan. (b) Tempat `ClearPromoting` dipanggil (`A/pins.go:831`, `A/promote.go:553`, `:637`, `:1082`): `:553` (`checkResume`, catatan kedaluwarsa) sudah tidak ada sesudah D0a-1. (c) `SetRole` (`A/pins.go:519`): di mana peran baru diketahui; pastikan hari ini ia tidak menyentuh catatan promote. `mysql.releaseRole` (`A/replication.go:175`, `refuseReplicating` `:680`, `Pins.Release` `A/pins.go:704`): urutan `d.allow` terhadap `promotingRefusal`, supaya penolakan catatan promote datang sebelum ada yang diubah; pengirim perintah itu di panel, diukur di `b4b2fe2`: **Lepas replika** dengan pilihan hentikan replikasi (`DetachReplica`, `P/controls.go:131`, sesudah `mysql.stopReplica` dan `mysql.resetReplica`), **Hapus server** (`:226`) dan pembatalan **Buat replika** (`P/runner.go:1778`); ketiganya hanya mencatat galatnya dan melanjutkan. Pastikan itu masih benar dan tulis di laporan apa yang dilihat operator di tiap tempat saat agent menolak (untuk D5 dan D20). (d) `HealthSnapshot` dibandingkan dengan `==` di mana; field `int64` tidak mengubahnya. (e) `GuardTick` untuk pin replika (`A/promote_lock.go:802`): tempat pemeriksaan aturan 4 dipasang, di bawah `promoteMu`, dan bagaimana putaran yang dilewati dicoba lagi. (f) Selagi `mysql.promote` berjalan, `PromoteRequestPending` benar dari sebelum catatan promote ditulis sampai perintah itu selesai, juga di jalur `restore`: bila di dalam satu perintah promote ada jendela "catatan ada, permintaan tidak", **berhenti dan lapor** (aturan 4 akan menahan kandidat di tengah promote). Lalu jendela aturan 4 sendiri (R117/R3): telusuri urutan (1) sampai (4) terhadap sebuah `mysql.promote`, yang tidak memegang `promoteMu`. Tiap tempat `promoteReqs` naik juga menaikkan penghitung; tiap penulis dan penghapus catatan promote dan catatan tahan di proses agent memegang `recMu` (tulis daftarnya di laporan: `grep -rn 'PromotingFile\|HoldFile' internal/agent/drivers/mysql/`); tidak ada yang mengambil kunci lain di bawah `recMu` (`SetRole` dan `settleRebuilt` memanggil penghapus selagi memegang `Pins.mu`: urutannya selalu `Pins.mu` lalu `recMu`). **Berhenti dan lapor** bila ada jalur promote yang membaca catatan lalu bertindak atas isi atau tandanya tanpa membaca lagi, sehingga catatan tahan yang tertulis di antaranya memberi hasil yang berbeda dari urutan "ditahan dulu, lalu promote datang".
@@ -2312,7 +2435,8 @@ Teks dan keadaan:
   - `TestSetRoleToMasterClearsHoldAndPromoting`; `TestSetRoleToQuarantinedOrUnassignedKeepsBoth` (dari replika; kedua berkas sama byte demi byte); `TestSetRoleReplicaToReplicaKeepsHold`; `TestQuarantineThenReplicaIsHeldAgain` (`set-role quarantined` lalu `set-role replica`: kedua berkas sama byte demi byte; bila sebelumnya tidak ada catatan tahan, satu putaran penjaga menulisnya); `TestSettleRebuiltClearsHold`; `TestFinishPromoteClearsHold`.
   - **R115/B1:** `TestReleaseRoleRefusedWhilePromoteRecord`: dua keadaan, (1) bisa ditulis, pin replika, catatan promote, tanpa kanal (sesudah `RESET REPLICA ALL` di `finishPromote`, sebelum `PromoteToMaster`); (2) ditahan, kedua bendera ON, tanpa kanal; masing-masing × catatan terbaca (P107 dengan `mysql.releaseRole`) dan tidak terbaca (P108) → ditolak, pin tetap replika, berkas catatan promote dan catatan tahan sama byte demi byte, `mysql.dropDatabases` sesudahnya tetap ditolak. `TestReleaseRoleOnHeldWithoutPromoteRecordKeepsHold`. `TestEveryReplicationStarterIsGuardedOrExempt` (D0a-1) tetap hijau dengan `mysql.releaseRole` di himpunan.
   - `TestStatusAndSnapshotCarryHeldSince`; `TestSnapshotStillComparable`.
-  `go test ./internal/agent/drivers/mysql/ ./internal/proto/ -run 'TestHold|TestWriteHold|TestRestoreHold|TestRestoreStartsReplication|TestTextOldUnread|TestRelock(Over|Without|OnAlready)|TestFoundHold|TestPromoteRequestsSeen|TestHoldClearedOnMasterPin|TestSetRole(ToMaster|ToQuarantinedOrUnassigned|ReplicaToReplica)|TestQuarantineThenReplicaIsHeldAgain|TestReleaseRole(Refused|OnHeld)|TestSettleRebuiltClearsHold|TestFinishPromoteClearsHold|TestStatusAndSnapshotCarryHeldSince|TestSnapshotStillComparable' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
+  - Aturan 10: `TestReplicaStartOffWantedForHold` (catatan tahan tanpa catatan promote → `Wanted`; keduanya hilang → tidak; catatan tahan tidak terbaca → `Wanted`). mysqld sungguhan, dijalankan sendiri: `TestHeldDoesNotReplicateAfterMysqldRestart` (Step 1 (b) yang dibalik), `-run 'TestHeldDoesNotReplicateAfterMysqldRestart' -count=1 -timeout 9m`.
+  `go test ./internal/agent/drivers/mysql/ ./internal/proto/ -run 'TestHold|TestWriteHold|TestRestoreHold|TestRestoreStartsReplication|TestTextOldUnread|TestRelock(Over|Without|OnAlready)|TestFoundHold|TestPromoteRequestsSeen|TestReplicaStartOffWantedForHold|TestHoldClearedOnMasterPin|TestSetRole(ToMaster|ToQuarantinedOrUnassigned|ReplicaToReplica)|TestQuarantineThenReplicaIsHeldAgain|TestReleaseRole(Refused|OnHeld)|TestSettleRebuiltClearsHold|TestFinishPromoteClearsHold|TestStatusAndSnapshotCarryHeldSince|TestSnapshotStillComparable' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS.
 - [ ] **Step 4: Commit:** (dua) `fix(agent): refuse releaseRole on a server holding a promoting marker`; `feat(agent): record the hold of a replica after a promote that did not finish`.
 
 ### Task D4: Penegakan catatan tahan; bukti dan lepas (butir 2, Perilaku 2 sampai 5)
@@ -2406,7 +2530,7 @@ Teks dan keadaan (semua dari agent; server tetap ditahan):
   - `TestGuardStopsReplicationOnHeld`; `TestGuardLeavesHeldAloneWhilePromotePending`; `TestHeldNothingOnMasterOrQuarantined` (`heldRefusal` nil dan `guardHeld` tidak mengirim apa pun pada pin master dan karantina, catatan tahan tetap di berkas; pada karantina perintah pemuatan sampai ke gerbang ketat; R117/R2: pada karantina `mysql.startReplica` dengan `Source` sampai ke gerbang ketat (`needs_local_approval`) dan, sesudah disetujui, menjalankan `START REPLICA` tanpa memanggil `releaseHold`: tidak ada koneksi ke master yang dibuka, jawaban tanpa `HoldReleased`, berkas catatan tahan dan catatan promote sama byte demi byte).
   - `TestRepointOnHeldClearsBothWhenNoDiff`; `TestRepointOnHeldKeepsBothOnDiff`; `TestRepointFailureDoesNotRestartOldChannelOnHeld`.
   - Balik test D3: `TestHeldWithoutMarkerStartReplicaRunsToday` → `TestHeldWithoutMarkerStartReplicaRefused` (P138 tanpa akun; bukti dengan akun).
-  - mysqld sungguhan, `TestHeldRealMysqld` (satu instance pasangan, subtest berurutan, di bawah 9 menit): ditahan → mysqld restart → replikasi berhenti lagi dalam satu putaran penjaga; bukti lolos dan replikasi berjalan; satu transaksi sendiri disisipkan (`sql_log_bin=1`, akun berhak) → P136; `mysql.repoint` pada server yang ditahan.
+  - mysqld sungguhan, `TestHeldRealMysqld` (satu instance pasangan, subtest berurutan, di bawah 9 menit): ditahan → mysqld restart selagi agent berhenti → replikasi tidak berjalan sendiri (pengaman D0c, D3 aturan 10); replikasi yang lalu dijalankan dengan tangan (`START REPLICA` lewat klien MySQL) dihentikan lagi dalam satu putaran penjaga; bukti lolos dan replikasi berjalan; satu transaksi sendiri disisipkan (`sql_log_bin=1`, akun berhak) → P136; `mysql.repoint` pada server yang ditahan.
   - **Review Focus 1:** `TestHeldExitNamedByTextsWorks`: untuk tiap teks tabel di atas yang menyebut tombol, jalankan perintah agent yang dikirim tombol itu pada keadaan baris tersebut dan pastikan jawabannya menyebut langkah berikutnya yang bekerja: tanpa catatan promote tidak ada penolakan; dengan catatan promote jawabannya P183 kata demi kata, sesudah `set-role quarantined` perintah yang sama sampai ke gerbang ketat (`needs_local_approval`), tidak ke penolakan catatan promote, dan kedua catatan masih di berkas; sesudah `set-role replica` lagi (batal menurut P57) jawabannya P183 lagi dan **Start replika** masuk ke bukti. P187 dan P138: jalan keluar yang disebutnya (halaman replika: **Start replika** berbukti, **Resync ulang**) bekerja pada server yang ditahan tanpa catatan promote.
   `go test ./internal/agent/drivers/mysql/ -run 'TestHeld|TestStartReplicaOnHeld|TestReleaseHold|TestGuardStopsReplicationOnHeld|TestGuardLeavesHeldAlone|TestRepointOnHeld|TestRepointFailureDoesNotRestart' -race -count=1 -timeout 10m` → FAIL; implementasi; → PASS. `TestHeldRealMysqld` sendiri: `-run 'TestHeldRealMysqld' -count=1 -timeout 9m`.
 - [ ] **Step 4: Commit:** `feat(agent): enforce the hold; Start replika releases it only on proof`.
@@ -3526,6 +3650,7 @@ Bagian yang disentuh:
 | README "Batas yang belum tertutup" | P111 → P185; sel tanpa tombol (R114 butir 5, pertanyaan untuk pemilik); keadaan sisa Task 23 | menurut jawaban pemilik; selama belum dijawab: seperti rancangan, dengan P181 |
 | README, bagian replika (status) dan Panduan | butir 2: "Ditahan sesudah promote batal", empat kalimat jalan keluar P134a/b/c/k, **Start replika** berbukti; membuang tulisan server yang ditahan lewat root (P183; pertanyaan P57 dan batalnya); replika pemegang catatan promote yang terkunci ditahan agent apa pun keadaan replikasinya, dan **Lepas replika** dengan pilihan hentikan replikasi di sana ditolak agent (di `mysql.resetReplica`; D5); server yang ditahan lalu dipin karantina oleh root (P188); penolakan perintah lain pada server yang ditahan (P187) | bagian baru pendek |
 | README, catatan pembaruan versi (cari "pembaruan"/"upgrade"; bila tidak ada, di bagian replika di baris atas) | harga B3 (R117/N7) | satu kalimat: sesudah agent diperbarui, tiap replika terkunci yang masih menyimpan catatan promote lama dihentikan replikasinya dalam satu putaran penjaga dan tampil "Ditahan sesudah promote batal"; jalan keluarnya **Start replika** di halaman replikanya, yang melepasnya bila server itu tidak memuat apa pun di luar masternya |
+| README, promote ("Bila promote gagal"), bagian replika dan "Batas yang belum tertutup" (kalimat `persisted_globals_load=OFF`, dekat `README.md:5168`) | D0c | selama server memegang catatan promote atau catatan tahan, agent menyimpan `skip_replica_start` di MySQL-nya, jadi replikasinya tidak berjalan sendiri sesudah MySQL atau host menyala ulang; agent melepasnya sendiri sesudah catatan hilang. Bila agent dicopot selagi nilai itu tersimpan: `RESET PERSIST skip_replica_start` dengan tangan. Kutipan P190 dan P191. Batas baru: server dengan `persisted_globals_load=OFF`, atau akun agent tanpa hak `PERSIST_RO_VARIABLES_ADMIN`, tidak bisa dipromosikan dari panel (P190). `mysql.restart` dari panel ditolak pada pemegang catatan promote |
 | README, promote terencana | butir 5: kotak P149, "Buka master", "Teruskan promote"; butir 1: P130 sampai P133 di "Bila promote gagal" | bagian baru pendek |
 | README, bangun ulang master lama | butir 4: P147, P164; satu `approve` lagi sesudah panel atau agent restart | dua kalimat |
 | README "Ulangi promote" | butir 3: tabel enam baris dalam kata operator; P181; P186 (dua bentuk); **Kunci kembali** pada kandidat promote (P167). Di baris P181: dengan agent kandidat versi lama (0.2.0) "Ulangi" yang disebut P181 bisa ditolak agent itu, dan jawabannya P159 berekor "perbarui agent". Keadaan sesudah host kandidat reboot ditulis menurut ukuran D3 Step 1 (c) | bagian diganti |
@@ -3589,6 +3714,8 @@ P130 sampai P170, kata demi kata di tabel tiap task; padanan id lama di
 - P186, tidak ada di spek, dua bentuk (panel, Task D15; diubah R115/B3 dan N4: "Master yang terdaftar tetap", kepala yang menyebut apa yang dilaporkan agent, bentuk kedua untuk pin karantina): di tabel D15.
 - P187, tidak ada di spek (agent, Task D4; R115/F1): `replikasi server ini ditahan sesudah promote yang dibatalkan; perintah %s tidak dijalankan. Jalan keluarnya ada di halaman replika ini di panel`
 - P188, tidak ada di spek (halaman replika, Task D5; R117/R2): `Promote ke server ini dibatalkan pada %s, dan server ini sekarang dipin karantina di servernya. Untuk membuang isinya dan menyalinnya ulang dari master: "Resync ulang" di halaman ini, disetujui di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Bila panel menolak "Resync ulang" karena pekerjaan promotenya belum berakhir, ikuti dulu petunjuk penolakan itu. Untuk membatalkan karantina itu: sudo dbpanel agent set-role replica di server ini; sesudahnya baris ini kembali "Ditahan sesudah promote batal".`
+- P190, tidak ada di spek (agent, Task D0c): `pengaman agar replikasi server ini tidak berjalan sendiri saat MySQL dinyalakan ulang (skip_replica_start) tidak bisa dipasang: %s; tulis belum dibuka. Jalankan promote lagi; bila tetap gagal, hubungi administrator MySQL: akun agent butuh hak SYSTEM_VARIABLES_ADMIN dan PERSIST_RO_VARIABLES_ADMIN, dan persisted_globals_load harus ON`
+- P191, tidak ada di spek (agent, log pekerjaan, Task D0c): `replikasi server ini ditemukan berjalan lagi di tengah promote ini (IO: %s, SQL: %s), biasanya karena MySQL dinyalakan ulang, dan sudah dihentikan. Server ini mungkin sudah menerapkan tulisan yang masuk ke master lama %s sesudah promote ini dimulai. Promote diteruskan. Sebelum mengarahkan aplikasi ke server ini, minta administrator MySQL membandingkan isinya dengan master lama itu`
 - Kalimat README di D2 dan D20 (dua kalimat Perilaku 9).
 - Dihapus: P105.
 - Untuk dilihat, tidak diubah task mana pun: pertanyaan `set-role quarantined` yang ditemui root di kandidat (P183, P185, P186 bentuk karantina) adalah **P57** ("Peran karantina biasanya hanya untuk master lama. Untuk membatalkan: sudo dbpanel agent set-role replica."); sesudah task D batal itu benar (server kembali ditahan dan terjaga), tetapi kalimat pertamanya tidak menyebut keadaan kandidat. Dari unassigned pertanyaannya C2, yang petunjuk batalnya (`set-role master`, lalu `unlock-master`) tidak cocok untuk bekas kandidat: `set-role master` di sana menghapus catatan promote dan catatan tahan (D3 aturan 5), dan root ditanya sekali lagi oleh C5. Tepi yang sama (R117/N5; hanya tercapai lewat `set-role unassigned` root; dibiarkan): pada server unassigned yang membawa catatan promote tanpa catatan tahan, P182 menunjuk "halaman replika ini", yang belum tentu ada di panel. P116 diikuti T14t (N4 laporan periksa ulang panel); P122 diikuti T28 (N5 laporan itu).
@@ -3621,7 +3748,7 @@ diterima di kedua laporan.
 
 ### Periksa diri
 
-Diulang sesudah koreksi R114, R115 dan R117.
+Diulang sesudah koreksi R114, R115 dan R117, dan sesudah D0c ditambahkan.
 
 - Cakupan rancangan: butir 6 → D1, D2; butir 2 → D3 sampai D6; butir 1 → D7
   sampai D9; butir 5 → D10 sampai D12; butir 3 → D13a, D13b, D14, D15, D16a,
@@ -3659,6 +3786,13 @@ Diulang sesudah koreksi R114, R115 dan R117.
   tahan dan promote terencana berikutnya menjawab P135; di antara D5 dan D17
   **Resync ulang** yang disebut P188 masih bisa dijawab P111 pada kandidat
   promote yang digantikan.
+- Temuan pelaksana D0a-1 (MySQL pemegang catatan promote yang menyala
+  ulang) → D0c: `mysql.restart` di `promotingGuarded`; `skip_replica_start`
+  tersimpan selama catatan promote ada (gerbang pembukaan, penjaga, P190,
+  P191); D3 aturan 10 (catatan tahan) dan Step 1 (c)(iii); "Sambungan"
+  (butir MySQL menyala ulang); D4 `TestHeldRealMysqld`; baris D20. Yang
+  tersisa dan dikatakan di D0c: kandidat yang dibuka sebelum agent
+  diperbarui dan MySQL-nya menyala ulang sebelum putaran penjaga pertama.
 - Catatan yang dibiarkan: **N7** (P159 ekor ketiga berakhir di "Hubungi
   administrator MySQL" tanpa perintah): itu teks rancangan revisi 7, bukan
   penyimpangan rencana; jalan `lock-master` lalu "Ulangi" sudah disebut P143e
