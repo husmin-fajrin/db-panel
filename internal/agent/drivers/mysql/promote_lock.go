@@ -830,6 +830,20 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 	d.guardStartLock(ctx, h, now)
 	l, locked, err := d.pins.ReadLock()
 	if err != nil {
+		// A lock file that cannot be read keeps a pinned master locked,
+		// as at ensureLocked's re-read (M-2): it may hold a candidate's
+		// lock, and it never leads to an open.
+		if d.pins.Role() == roleMaster {
+			if db, oerr := h.Open(ctx); oerr == nil {
+				_, lerr := d.ensureLocked(ctx, db)
+				db.Close()
+				if lerr != nil {
+					return errors.Join(err, lerr)
+				}
+			} else {
+				d.guard.up = false
+			}
+		}
 		return err
 	}
 	if !locked {
@@ -1029,7 +1043,15 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		// again, and writes open only under the very lock the round
 		// read. One removed meanwhile (unlock-master) or replaced (then
 		// lock-master) is left to the next round; one that cannot be read
-		// keeps MySQL locked.
+		// keeps MySQL locked. The re-read, the open and the removal are
+		// one critical section under the lock file's flock (Task 20a M2):
+		// no other writer's lock written in between is removed. A flock
+		// that cannot be had leaves the lock to the next round.
+		unflock, err := d.pins.flockLock()
+		if err != nil {
+			return err
+		}
+		defer unflock()
 		if cur, ok, err := d.pins.ReadLock(); err != nil || !ok || cur.Candidate != l.Candidate || !cur.Deadline.Equal(l.Deadline) {
 			return err
 		}
@@ -1040,7 +1062,8 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		if err := OpenWrites(uctx, flagExec(db)); err != nil {
 			return err
 		}
-		if err := d.pins.ClearLock(); err != nil {
+		guardRaceHook("open-window")
+		if err := d.pins.removeLockFile(); err != nil {
 			return fmt.Errorf("MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %w", err)
 		}
 		g.reset(nil)

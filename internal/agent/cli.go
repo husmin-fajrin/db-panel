@@ -1034,9 +1034,7 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		// A lock file that cannot be read may hold a candidate's lock (M-3):
 		// asked as under one, with the read's error in place of the
 		// candidate (--ya skips the question and says what it bypasses).
-		if yes {
-			fmt.Fprintf(stderr, unlockMasterUnreadableYa+"\n", lerr)
-		} else {
+		if !yes {
 			fmt.Fprintf(stdout, unlockMasterUnreadableAsk, lerr)
 			line, _ := bufio.NewReader(in).ReadString('\n')
 			if strings.TrimSpace(line) != "ya" {
@@ -1104,10 +1102,15 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		flagsErr = db.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro)
 		return nil
 	})
-	switch {
-	case err != nil:
+	if err != nil {
 		fmt.Fprintf(stderr, "gagal membuka kunci MySQL: %v\n", err)
 		return 1
+	}
+	if lerr != nil && yes {
+		// P83 says MySQL was opened: printed only once it was (Task 20a M3).
+		fmt.Fprintf(stderr, unlockMasterUnreadableYa+"\n", lerr)
+	}
+	switch {
 	case clearErr != nil:
 		fmt.Fprintf(stderr, "MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %v\n", clearErr)
 		return 1

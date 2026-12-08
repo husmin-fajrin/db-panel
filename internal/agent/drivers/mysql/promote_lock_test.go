@@ -2089,6 +2089,31 @@ func TestTakeLockKeepsFileAfterUnknownStatement(t *testing.T) {
 	if got := pinFile(t, m.dir, mysql.LockFile); got != "" {
 		t.Errorf("lock file after an error packet with both flags OFF = %q; want it removed", got)
 	}
+	// Task 20b M2: no "lock kept" text (P89) over a removed lock, and the
+	// guard disarmed: its next round locks nothing.
+	if strings.Contains(resp.Error.Message, "dibiarkan berdiri") {
+		t.Errorf("error packet, flags OFF: message %q says the lock is kept; it was removed", resp.Error.Message)
+	}
+	if err := m.r.d.GuardTick(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if sro, ro := readOnly(t, mdb); sro || ro {
+		t.Errorf("after the guard's round: super_read_only=%v read_only=%v; want both OFF (nothing locked)", sro, ro)
+	}
+}
+
+// recordExec records every statement sent through it.
+type recordExec struct {
+	mysql.Execer
+	mu   *sync.Mutex
+	sent *[]string
+}
+
+func (r recordExec) ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	r.mu.Lock()
+	*r.sent = append(*r.sent, q)
+	r.mu.Unlock()
+	return r.Execer.ExecContext(ctx, q, args...)
 }
 
 // TestFirstLockDoesNotReplaceLockMaster (M-5, O6): a lock-master lock
@@ -2106,11 +2131,20 @@ func TestFirstLockDoesNotReplaceLockMaster(t *testing.T) {
 			t.Errorf("lock-master's lock: written %v, %v", written, err)
 		}
 	}))
+	// Task 20b M3: every flag statement the lock would send is recorded.
+	var mu sync.Mutex
+	var sent []string
+	t.Cleanup(mysql.SetFlagExec(func(e mysql.Execer) mysql.Execer { return recordExec{Execer: e, mu: &mu, sent: &sent} }))
 	resp := m.r.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{Candidate: m.cred, TimeoutSec: 600})
 	if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams ||
 		!strings.Contains(resp.Error.Message, "sudah dikunci untuk promosi (kandidat cli") {
 		t.Fatalf("lock over a lock-master lock = %+v; want refused naming the cli lock", resp)
 	}
+	mu.Lock()
+	if len(sent) != 0 {
+		t.Errorf("statements sent by the refused lock: %q; want none", sent)
+	}
+	mu.Unlock()
 	if l, ok, err := m.r.d.Pins().ReadLock(); err != nil || !ok || l.Candidate != mysql.CLILockCandidate {
 		t.Errorf("lock = %+v, %v, %v; want lock-master's kept", l, ok, err)
 	}
@@ -2334,5 +2368,72 @@ func TestEnsureLockedHoldsFlockThroughLock(t *testing.T) {
 	}
 	if got := pinFile(t, r.dir, mysql.LockFile); got != "" {
 		t.Errorf("lock file = %q, want none", got)
+	}
+}
+
+// TestGuardLocksMasterUnderUnreadableLockFile (final review M-2): a lock
+// file that cannot be read when the guard's round starts keeps a pinned
+// master locked, as at the round's re-read: it is never left open.
+func TestGuardLocksMasterUnderUnreadableLockFile(t *testing.T) {
+	r := newLockRig(t, guardCandidateKey)
+	r.tick(-time.Hour)
+	r.wantLocked("before")
+	execAll(t, r.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+	if err := os.WriteFile(filepath.Join(r.dir, mysql.LockFile), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.GuardTick(context.Background(), r.deadline.Add(-time.Hour+time.Second)); err == nil {
+		t.Error("GuardTick under an unreadable lock file = nil; want the read's error")
+	}
+	if sro, ro := readOnly(t, r.db); !sro || !ro {
+		t.Errorf("after the round: super_read_only=%v read_only=%v; want both ON", sro, ro)
+	}
+}
+
+// TestGuardOpenKeepsLockWrittenInItsWindow (Task 20a M2): an unlock-master
+// then lock-master run between the guard's own open and its removal of
+// the lock file wait for it (the lock file's flock), so the guard removes
+// only the lock it opened and lock-master's lock stays.
+func TestGuardOpenKeepsLockWrittenInItsWindow(t *testing.T) {
+	r := newLockRig(t, guardCandidateKey)
+	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
+	r.tick(0)
+	r.wantLocked("at the deadline")
+	other := mustPins(t, r.dir) // the CLI's own Pins
+	cli := mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: r.deadline.Add(24 * time.Hour)}
+	done := make(chan error, 1)
+	var fired bool
+	t.Cleanup(mysql.SetGuardRaceHook(func(stage string) {
+		if stage != "open-window" || fired {
+			return
+		}
+		fired = true
+		go func() {
+			if err := other.ClearLock(); err != nil {
+				done <- err
+				return
+			}
+			_, written, err := other.WriteLockIfNone(cli)
+			if err == nil && !written {
+				err = errors.New("lock-master's lock not written")
+			}
+			done <- err
+		}()
+		time.Sleep(300 * time.Millisecond)
+	}))
+	r.tick(60 * time.Second)
+	if !fired {
+		t.Fatal("the guard never opened")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("unlock-master and lock-master still waiting after the round")
+	}
+	if l, ok, err := r.d.Pins().ReadLock(); err != nil || !ok || l.Candidate != mysql.CLILockCandidate {
+		t.Errorf("lock after the round = %+v, %v, %v; want lock-master's", l, ok, err)
 	}
 }

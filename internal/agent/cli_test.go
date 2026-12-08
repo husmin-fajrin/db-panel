@@ -3146,3 +3146,27 @@ func TestUnlockMasterNoC7WhenGuardRelocks(t *testing.T) {
 		t.Errorf("after the second run: read_only %s, super_read_only %s; want 0, 0", ro, sro)
 	}
 }
+
+// TestUnlockMasterP83OnlyAfterOpen (Task 20a M3): under an unreadable lock
+// file, unlock-master --ya says MySQL was opened (P83) only once it was:
+// when the open fails, only the failure is said.
+func TestUnlockMasterP83OnlyAfterOpen(t *testing.T) {
+	dir := t.TempDir()
+	p, err := mysql.LoadPins(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetRole("master"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, mysql.LockFile), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := cliMySQLHost
+	cliMySQLHost = func(string) (mysql.Host, error) { return nil, errors.New("tidak ada MySQL (test)") }
+	t.Cleanup(func() { cliMySQLHost = old })
+	code, out, errOut := runCLI("unlock-master", "--ya", "--dir", dir)
+	if code != 1 || out != "" || strings.Contains(errOut, "MySQL dibuka untuk ditulis") || !strings.Contains(errOut, "gagal membuka kunci MySQL") {
+		t.Errorf("unlock-master --ya with the open failing = %d, stdout %q, stderr %q; want 1, the failure only, no P83", code, out, errOut)
+	}
+}

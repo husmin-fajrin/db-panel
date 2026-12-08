@@ -364,6 +364,12 @@ func (p *Pins) ClearLock() error {
 		return err
 	}
 	defer unlock()
+	return p.removeLockFile()
+}
+
+// removeLockFile removes the promote lock file; the caller holds
+// LockFlockFile. None is not an error.
+func (p *Pins) removeLockFile() error {
 	if err := os.Remove(p.path(LockFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("hapus %s: %w", p.path(LockFile), err)
 	}
