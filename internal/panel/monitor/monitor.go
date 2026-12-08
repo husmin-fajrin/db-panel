@@ -230,6 +230,9 @@ type PromoteLock struct {
 	// Superseded: that sent job is superseded, its Ulangi hidden and
 	// refused (P118).
 	Superseded bool
+	// ActiveJob: the lock record's promote job is queued, running or
+	// waiting: its own run decides about the lock (P179); "" for none.
+	ActiveJob string
 }
 
 // SetPromoteLocked installs the check master_locked's advice asks for a

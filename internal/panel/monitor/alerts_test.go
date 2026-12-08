@@ -4131,3 +4131,57 @@ func TestBackupStaleIgnoresOtherBackupGen(t *testing.T) {
 	ma.send()
 	r.openAlert(mID, KindBackupStale)
 }
+
+// TestMasterLockedOpensWithP179DuringRunningPromote (D0b, P4): a master
+// locked by the "Kunci master" step of a planned promote that is still
+// running opens master_locked with P179, which names that job and says to
+// wait for it, never the unlock-master advice: the message the alert is
+// opened with is the one the notifier sends, and a later change sends
+// nothing new. Once the job ends partial with mysql.promote sent, the
+// same alert's message becomes P117.
+func TestMasterLockedOpensWithP179DuringRunningPromote(t *testing.T) {
+	const (
+		detail = "Master dikunci (super_read_only aktif); aplikasi tidak bisa menulis. "
+		job    = "fedcba9876543210fedcba9876543210"
+		p179   = `Master ini dikunci oleh promote yang sedang berjalan (pekerjaan ` + job + `). Tunggu sampai pekerjaan itu berakhir, dan jangan jalankan sudo dbpanel agent unlock-master selama itu. Bila sesudah pekerjaan itu berakhir master masih terkunci, buka pekerjaan itu di panel dan ikuti petunjuknya.`
+		p117   = `Master ini dikunci oleh promote terencana (pekerjaan ` + job + `) yang sudah dikirim ke kandidat. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini": panel membaca kandidat lebih dulu. Jalankan sudo dbpanel agent unlock-master di server master hanya sesudah Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati.`
+	)
+	r := newRig(t)
+	mID, _ := r.master("db-master")
+	var mu sync.Mutex
+	lock := PromoteLock{ActiveJob: job}
+	r.m.SetPromoteLocked(func(int64) PromoteLock {
+		mu.Lock()
+		defer mu.Unlock()
+		return lock
+	})
+	ma := r.agent(mID, true, masterSnap(srcUUID+":1-100")).attach()
+	ma.send()
+	if r.isOpen(mID, KindMasterLocked) {
+		t.Fatal("master_locked open before the lock")
+	}
+	// "Kunci master": both flags ON while the job runs.
+	r.clk.Add(10 * time.Second)
+	ma.setSnap(func(s *proto.HealthSnapshot) { s.ReadOnly, s.SuperReadOnly = true, true })
+	ma.send()
+	opened := r.openAlert(mID, KindMasterLocked)
+	if opened.Message != detail+p179 {
+		t.Fatalf("opened with %q\nwant %q", opened.Message, detail+p179)
+	}
+	if strings.Contains(opened.Message, masterLockedAdvice) {
+		t.Fatalf("opened with the unlock-master advice: %q", opened.Message)
+	}
+	// The job ends partial, mysql.promote sent: the same alert now says P117.
+	mu.Lock()
+	lock = PromoteLock{SentJob: job}
+	mu.Unlock()
+	r.clk.Add(10 * time.Second)
+	ma.send()
+	a := r.openAlert(mID, KindMasterLocked)
+	if a.ID != opened.ID || a.Message != detail+p117 {
+		t.Fatalf("after the job ended: alert %d %q\nwant alert %d %q", a.ID, a.Message, opened.ID, detail+p117)
+	}
+	if all := r.alerts(mID, KindMasterLocked); len(all) != 1 {
+		t.Fatalf("master_locked alerts = %d, want 1", len(all))
+	}
+}

@@ -56,8 +56,10 @@ func TestReplicaUnlockedAlertVariants(t *testing.T) {
 // fix wave (cross-area Q1): a record of a job that sent mysql.promote
 // points to that job's Ulangi first and names root's unlock-master only
 // with its condition (P117); once that job is superseded (no Ulangi), the
-// conditioned command alone (P118). The open alert's message follows the
-// check.
+// conditioned command alone (P118). A record whose job is still queued,
+// running or waiting names that job and says to wait for it, never to run
+// unlock-master meanwhile (P179, D0b). The open alert's message follows
+// the check.
 func TestMasterLockedAdviceVariants(t *testing.T) {
 	const (
 		detail = "Master dikunci (super_read_only aktif); aplikasi tidak bisa menulis. "
@@ -66,6 +68,7 @@ func TestMasterLockedAdviceVariants(t *testing.T) {
 		job    = "0123456789abcdef0123456789abcdef"
 		p117   = `Master ini dikunci oleh promote terencana (pekerjaan ` + job + `) yang sudah dikirim ke kandidat. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini": panel membaca kandidat lebih dulu. Jalankan sudo dbpanel agent unlock-master di server master hanya sesudah Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati.`
 		p118   = `Master ini dikunci oleh promote terencana (pekerjaan ` + job + `) yang sudah dikirim ke kandidat dan tidak bisa diulangi lagi. Bila master masih terkunci, buka di server master: sudo dbpanel agent unlock-master, hanya sesudah Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati.`
+		p179   = `Master ini dikunci oleh promote yang sedang berjalan (pekerjaan ` + job + `). Tunggu sampai pekerjaan itu berakhir, dan jangan jalankan sudo dbpanel agent unlock-master selama itu. Bila sesudah pekerjaan itu berakhir master masih terkunci, buka pekerjaan itu di panel dan ikuti petunjuknya.`
 	)
 	r := newRig(t)
 	mID, _ := r.master("db-master")
@@ -96,6 +99,7 @@ func TestMasterLockedAdviceVariants(t *testing.T) {
 		{PromoteLock{}, detail + advice},
 		{PromoteLock{SentJob: job}, detail + p117},
 		{PromoteLock{SentJob: job, Superseded: true}, detail + p118},
+		{PromoteLock{ActiveJob: job}, detail + p179},
 		{PromoteLock{Held: true}, detail + p53},
 	} {
 		mu.Lock()

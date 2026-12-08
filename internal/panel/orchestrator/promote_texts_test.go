@@ -221,7 +221,8 @@ func TestOtherWritableTextVariants(t *testing.T) {
 // TestPromoteLockHeldFollowsButton: the check the Monitor's
 // master_locked advice asks (P53) is Held only while a lock record of a
 // job that offers "Buka kunci promote" stands: not without a record, not
-// for a sent job's record, not for a running job's; and New installs it
+// for a sent job's record, not for a running job's (ActiveJob names it,
+// P179); and New installs it
 // on a Health that takes it. A sent job's record names that job (P117),
 // and whether it is superseded (P118: its candidate detached).
 func TestPromoteLockHeldFollowsButton(t *testing.T) {
@@ -253,34 +254,9 @@ func TestPromoteLockHeldFollowsButton(t *testing.T) {
 	})
 	t.Run("running", func(t *testing.T) {
 		g := newPromoteRig(t)
-		e := g.e
-		now := time.Now()
-		promID, err := e.st.AddPromotion(store.Promotion{TopologyID: g.topo.ID, Mode: proto.PromotePlanned,
-			OldMasterServerID: g.m.id, NewMasterServerID: g.c.id, StartedAt: now, Status: promotionRunning})
-		if err != nil {
-			t.Fatal(err)
-		}
-		id := fmt.Sprintf("running%025d", promID)
-		params := fmt.Sprintf(`{"master_server_id":%d,"candidate_server_id":%d,"promotion_id":%d,"lock_tried":true,`+
-			`"lock_tried_at":"%s"}`, g.m.id, g.c.id, promID, now.UTC().Format(time.RFC3339Nano))
-		// Created queued: an active job.
-		if err := e.st.CreateJob(store.Job{ID: id, Kind: KindPromotePlanned, ServerID: g.m.id, TopologyID: g.topo.ID,
-			ParamsJSON: params, CreatedAt: now}, promotePlannedStepNames()); err != nil {
-			t.Fatal(err)
-		}
-		p, err := e.st.GetPromotion(promID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		p.JobID = id
-		if err := e.st.UpdatePromotion(p); err != nil {
-			t.Fatal(err)
-		}
-		if !g.hasRecord(id) {
-			t.Fatal("the running job's record does not stand")
-		}
-		if got := g.e.r.PromoteLock(g.m.id); got != (monitor.PromoteLock{}) {
-			t.Fatalf("running job's record: %+v", got)
+		id := g.plantActivePromote(t, store.JobQueued)
+		if got := g.e.r.PromoteLock(g.m.id); got != (monitor.PromoteLock{ActiveJob: id}) {
+			t.Fatalf("running job's record: %+v, want ActiveJob %s", got, id)
 		}
 	})
 	t.Run("installed", func(t *testing.T) {
@@ -300,3 +276,58 @@ type lockHeldHealth struct {
 }
 
 func (h *lockHeldHealth) SetPromoteLocked(f func(int64) monitor.PromoteLock) { h.f = f }
+
+// plantActivePromote stores a planned promote job of g in status (queued,
+// running or waiting) whose lock record of g's master stands, and returns
+// its id.
+func (g *promoteRig) plantActivePromote(t *testing.T, status string) string {
+	t.Helper()
+	e := g.e
+	now := time.Now()
+	promID, err := e.st.AddPromotion(store.Promotion{TopologyID: g.topo.ID, Mode: proto.PromotePlanned,
+		OldMasterServerID: g.m.id, NewMasterServerID: g.c.id, StartedAt: now, Status: promotionRunning})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := fmt.Sprintf("running%025d", promID)
+	params := fmt.Sprintf(`{"master_server_id":%d,"candidate_server_id":%d,"promotion_id":%d,"lock_tried":true,`+
+		`"lock_tried_at":"%s"}`, g.m.id, g.c.id, promID, now.UTC().Format(time.RFC3339Nano))
+	// Created queued: an active job.
+	if err := e.st.CreateJob(store.Job{ID: id, Kind: KindPromotePlanned, ServerID: g.m.id, TopologyID: g.topo.ID,
+		ParamsJSON: params, CreatedAt: now}, promotePlannedStepNames()); err != nil {
+		t.Fatal(err)
+	}
+	if status != store.JobQueued {
+		if err := e.st.UpdateJob(id, status, 0, "", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := e.st.GetPromotion(promID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.JobID = id
+	if err := e.st.UpdatePromotion(p); err != nil {
+		t.Fatal(err)
+	}
+	if !g.hasRecord(id) {
+		t.Fatal("the active job's record does not stand")
+	}
+	return id
+}
+
+// TestPromoteLockReportsActiveJob (D0b, P4): a lock record whose planned
+// promote job is queued, running or waiting is no longer skipped:
+// PromoteLock names that job (ActiveJob), so master_locked says to wait
+// for it (P179) instead of advising unlock-master while it runs.
+func TestPromoteLockReportsActiveJob(t *testing.T) {
+	for _, status := range []string{store.JobQueued, store.JobRunning, store.JobWaiting} {
+		t.Run(status, func(t *testing.T) {
+			g := newPromoteRig(t)
+			id := g.plantActivePromote(t, status)
+			if got := g.e.r.PromoteLock(g.m.id); got != (monitor.PromoteLock{ActiveJob: id}) {
+				t.Fatalf("%s job's record: %+v, want ActiveJob %s", status, got, id)
+			}
+		})
+	}
+}

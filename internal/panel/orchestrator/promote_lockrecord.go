@@ -176,13 +176,13 @@ func (r *Runner) LockRecords(masterID int64) ([]LockRecord, error) {
 }
 
 // PromoteLock is the planned promote's lock record of masterID the
-// Monitor's master_locked advice words (installed with SetPromoteLocked),
-// as UnlockLockJob picks it: the newest record whose job is not active.
-// Held when that job did not send mysql.promote ("Buka kunci promote",
-// P53); else SentJob names it ("Ulangi dari tahap ini" and root's command
-// with its condition, P117), and Superseded says its Ulangi is hidden and
-// refused (root's command alone, P118). A record of a running job is
-// skipped (its own run decides about its lock).
+// Monitor's master_locked advice words (installed with SetPromoteLocked):
+// the newest record. A record of a job that is still queued, running or
+// waiting names that job (ActiveJob, P179): its own run decides about its
+// lock (D0b, P4). Otherwise Held when that job did not send mysql.promote
+// ("Buka kunci promote", P53); else SentJob names it ("Ulangi dari tahap
+// ini" and root's command with its condition, P117), and Superseded says
+// its Ulangi is hidden and refused (root's command alone, P118).
 //
 // The Monitor asks it holding its own lock, so it reads no view: no
 // record is judged gone by the master's live report. The Monitor asks
@@ -203,7 +203,9 @@ func (r *Runner) PromoteLock(masterID int64) monitor.PromoteLock {
 		}
 		switch j.Status {
 		case store.JobQueued, store.JobRunning, store.JobWaiting:
-			continue // its own run decides about its lock
+			// Its own run decides about its lock: named, so the advice
+			// says to wait for it, never to unlock meanwhile (P179).
+			return monitor.PromoteLock{ActiveJob: j.ID}
 		}
 		if !c.rec.Sent {
 			return monitor.PromoteLock{Held: true}

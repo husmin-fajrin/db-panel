@@ -231,6 +231,8 @@ var alertRules = []alertRule{
 			// The detail may end with its own full stop (P13).
 			advice := masterLockedAdvice
 			switch pl := ctx.promoteLocked; {
+			case pl.ActiveJob != "":
+				advice = fmt.Sprintf(masterLockedByRunningPromote, pl.ActiveJob)
 			case pl.Held:
 				advice = masterLockedByPromote
 			case pl.SentJob != "" && pl.Superseded:
@@ -1185,6 +1187,18 @@ const masterLockedBySentPromote = `Master ini dikunci oleh promote terencana (pe
 	`kandidat. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini": panel membaca kandidat lebih dulu. Jalankan sudo ` +
 	`dbpanel agent unlock-master di server master hanya sesudah Anda memastikan kandidat promote itu bukan master dan ` +
 	`tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati.`
+
+// masterLockedByRunningPromote is P179 (D0b): master_locked's advice while
+// the lock record of the master belongs to a promote job (%s) that is
+// still queued, running or waiting (its "Kunci master" step until its
+// end). Its own run decides about the lock, so it says to wait and not to
+// run unlock-master meanwhile. The notifier sends the message an alert
+// opens with and no new one when the message changes, so its last
+// sentence stays true once the job has ended (P53, P117, P118 or T12b on
+// the job's page).
+const masterLockedByRunningPromote = `Master ini dikunci oleh promote yang sedang berjalan (pekerjaan %s). Tunggu ` +
+	`sampai pekerjaan itu berakhir, dan jangan jalankan sudo dbpanel agent unlock-master selama itu. Bila sesudah ` +
+	`pekerjaan itu berakhir master masih terkunci, buka pekerjaan itu di panel dan ikuti petunjuknya.`
 
 // masterLockedBySupersededPromote is P118 (not in the spec): P117 for a
 // job that is superseded (no Ulangi): root's command with its condition
