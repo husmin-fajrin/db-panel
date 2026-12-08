@@ -59,6 +59,9 @@ type replicaStartOffJSON struct {
 	RanSQL      string `json:"ran_sql,omitempty"`
 }
 
+// writeReplicaStartOffFile writes the file's JSON; tests make it fail.
+var writeReplicaStartOffFile = writeJSON
+
 // writeReplicaStartOff writes the file (synced), replacing any.
 func (p *Pins) writeReplicaStartOff(v replicaStartOff) error {
 	j := replicaStartOffJSON{At: v.At.UTC().Format(time.RFC3339), Preexisting: v.Preexisting,
@@ -66,7 +69,7 @@ func (p *Pins) writeReplicaStartOff(v replicaStartOff) error {
 	if !v.RanAt.IsZero() {
 		j.RanAt = v.RanAt.UTC().Format(time.RFC3339)
 	}
-	return writeJSON(p.path(ReplicaStartOffFile), j)
+	return writeReplicaStartOffFile(p.path(ReplicaStartOffFile), j)
 }
 
 // readReplicaStartOff reads the file; ok is false when there is none.
@@ -169,9 +172,12 @@ const (
 		"server ini. Sesudah itu jalankan promote lagi"
 )
 
-// The five causes of P190's %s.
+// The seven causes of P190's %s. causeFileUnread and causeGlobalsUnread
+// (P212, P213) were added in D0c's fix round 1.
 const (
 	causeFileUnwritten = "berkas pengaman tidak bisa ditulis: %v"
+	causeFileUnread    = "berkas pengaman tidak bisa dibaca: %v"
+	causeGlobalsUnread = "persisted_globals_load tidak bisa dibaca: %v"
 	causeSetRefused    = "SET PERSIST_ONLY skip_replica_start: %v"
 	causeUnread        = "nilai tersimpan tidak bisa dibaca: %v"
 	causeNotStored     = "skip_replica_start tidak terbaca tersimpan ON sesudah dipasang"
@@ -179,7 +185,7 @@ const (
 )
 
 // replicaStartOffError is a failed ensureReplicaStartOff: cause is one of
-// the five causes.
+// the seven causes.
 type replicaStartOffError struct{ cause string }
 
 func (e *replicaStartOffError) Error() string { return e.cause }
@@ -197,8 +203,8 @@ func replicaStartOffRefusal(err error) (head, full string) {
 // Otherwise: the file, then SET PERSIST_ONLY skip_replica_start = ON,
 // then the value read back as persisted ON. Last, in every case,
 // persisted_globals_load must read ON. A file that cannot be read is
-// not replaced (it may hold Preexisting or the guard's record): the
-// first cause. An error is a *replicaStartOffError.
+// not replaced (it may hold Preexisting or the guard's record):
+// causeFileUnread; guardReplicaStart logs its repair. An error is a *replicaStartOffError.
 // inJob false (the guard): under the mutex it does nothing when a
 // promote request is pending or replicaStartOffWanted is false.
 func (d *Driver) ensureReplicaStartOff(ctx context.Context, db *sql.DB, inJob bool) error {
@@ -216,7 +222,7 @@ func (d *Driver) ensureReplicaStartOff(ctx context.Context, db *sql.DB, inJob bo
 	}
 	f, have, err := d.pins.readReplicaStartOff()
 	if err != nil {
-		return fail(causeFileUnwritten, err)
+		return fail(causeFileUnread, err)
 	}
 	switch {
 	case on && have:
@@ -249,7 +255,7 @@ func (d *Driver) ensureReplicaStartOff(ctx context.Context, db *sql.DB, inJob bo
 	}
 	load, err := replicaStartDB.globalsLoad(ctx, db)
 	if err != nil {
-		return fail(causeUnread, err)
+		return fail(causeGlobalsUnread, err)
 	}
 	if !load {
 		return fail(causeGlobalsOff)
@@ -325,7 +331,15 @@ func (d *Driver) guardReplicaStart(ctx context.Context, h Host) {
 		return
 	}
 	defer db.Close()
-	if wanted {
+	if ferr != nil {
+		// Never replaced blindly: it may hold Preexisting or a recorded
+		// stop. Measured on MySQL 8.0 (D0c fix round 1): the RESET is
+		// accepted from root on a replica locked read-only; with the file
+		// gone and no record the next MySQL start runs replication; with
+		// a record ensureReplicaStartOff writes the file and SETs again.
+		d.errorLimited(textReplicaStartOffUnreadLog, "file", d.pins.path(ReplicaStartOffFile),
+			"promote_record", wanted, "err", ferr)
+	} else if wanted {
 		if err := d.ensureReplicaStartOff(ctx, db, false); err != nil {
 			d.errorLimited("skip_replica_start could not be persisted on a server holding a promote record; retried next round",
 				"err", err)
@@ -338,6 +352,12 @@ func (d *Driver) guardReplicaStart(ctx context.Context, h Host) {
 	}
 	d.guardStopReplication(ctx, db)
 }
+
+// textReplicaStartOffUnreadLog is the guard's log line, with the repair,
+// for a replica-start-off file that cannot be read.
+const textReplicaStartOffUnreadLog = "replica-start-off cannot be read; skip_replica_start is left as it is. " +
+	"Repair as root: in MySQL run RESET PERSIST IF EXISTS skip_replica_start, then remove the file; while a promote " +
+	"record is on file the agent persists skip_replica_start again at its next round"
 
 // guardStopReplication is rule 5, the second net: a replica or
 // unassigned server holding a promote record, writable (read_only OFF),

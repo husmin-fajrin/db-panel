@@ -61,6 +61,7 @@ type ReplicaStartFake struct {
 	SetErr     error
 	ResetErr   error
 	StoredErr  error
+	LoadErr    error // persisted_globals_load cannot be read
 	StatusErr  error
 	StopErr    error
 	Channel    *proto.ReplicaStatus
@@ -138,7 +139,7 @@ func UseReplicaStartFake(f *ReplicaStartFake) (restore func()) {
 			f.add("globals_load?")
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			return !f.LoadOff, nil
+			return !f.LoadOff, f.LoadErr
 		},
 		status: func(context.Context, *sql.DB) (*proto.ReplicaStatus, error) {
 			f.add("status?")
@@ -177,3 +178,14 @@ func WrapReplicaStartExec(f func(q string) error) (restore func()) {
 	replicaStartDB = next
 	return func() { replicaStartDB = old }
 }
+
+// FailReplicaStartOffWrite makes every write of the replica-start-off
+// file fail with err, the reads untouched.
+func FailReplicaStartOffWrite(err error) (restore func()) {
+	old := writeReplicaStartOffFile
+	writeReplicaStartOffFile = func(string, any) error { return err }
+	return func() { writeReplicaStartOffFile = old }
+}
+
+// ReplicaStartOffPath is the file's path in the pin directory.
+func (p *Pins) ReplicaStartOffPath() string { return p.path(ReplicaStartOffFile) }

@@ -647,17 +647,84 @@ func TestEnsureReplicaStartOff(t *testing.T) {
 	r.fake.StoredErr = errors.New("Error 1142 (42000): SELECT command denied")
 	cause("unread", r.ensure(true), "nilai tersimpan tidak bisa dibaca: Error 1142 (42000): SELECT command denied")
 	wantLog(t, "unread", r.fake.Take(), "stored?")
-	// The file cannot be written: nothing sent after the read.
+	// persisted_globals_load cannot be read (fix round 1, M-2).
 	r = newStartOffRig(t, "replica")
 	r.marker()
-	if err := os.Mkdir(filepath.Join(r.dir, mysql.ReplicaStartOffFile), 0o700); err != nil {
+	r.fake.LoadErr = errors.New("Error 1227 (42000): denied")
+	cause("globals load unread", r.ensure(true), "persisted_globals_load tidak bisa dibaca: Error 1227 (42000): denied")
+	// The file cannot be read (fix round 1, M-1): its own cause, nothing
+	// sent after the read, the file left as it is.
+	for _, c := range []struct{ name, content, has string }{
+		{"bad JSON", "{", "tidak valid"},
+		{"a directory", "", "harus berkas biasa"},
+		{"wrong mode", `{"at":"2026-12-01T10:00:00Z"}`, "mode 0666"},
+	} {
+		r = newStartOffRig(t, "replica")
+		r.marker()
+		path := r.d.Pins().ReplicaStartOffPath()
+		switch c.name {
+		case "a directory":
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			if err := os.WriteFile(path, []byte(c.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if c.name == "wrong mode" {
+				if err := os.Chmod(path, 0o666); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		err := r.ensure(true)
+		if err == nil || !strings.HasPrefix(err.Error(), "berkas pengaman tidak bisa dibaca: ") ||
+			!strings.Contains(err.Error(), c.has) {
+			t.Errorf("%s: %v; want the unread cause with %q", c.name, err, c.has)
+		}
+		wantLog(t, c.name, r.fake.Take(), "stored?")
+		if c.name != "a directory" {
+			if b, _ := os.ReadFile(path); string(b) != c.content {
+				t.Errorf("%s: file rewritten to %q", c.name, b)
+			}
+		}
+	}
+	// The file cannot be written after a good read (fix round 1, M-4):
+	// nothing sent after it, in each of the three write branches.
+	writeErr := errors.New("disk full (test)")
+	wantUnwritten := "berkas pengaman tidak bisa ditulis: disk full (test)"
+	// Not persisted, no file.
+	r = newStartOffRig(t, "replica")
+	r.marker()
+	restore := mysql.FailReplicaStartOffWrite(writeErr)
+	cause("unwritten, not persisted", r.ensure(true), wantUnwritten)
+	wantLog(t, "unwritten, not persisted", r.fake.Take(), "stored?")
+	restore()
+	if _, ok := r.file(); ok {
+		t.Error("unwritten, not persisted: a file is there")
+	}
+	// Persisted ON before the agent, no file.
+	r = newStartOffRig(t, "replica")
+	r.marker()
+	r.fake.Stored = true
+	restore = mysql.FailReplicaStartOffWrite(writeErr)
+	cause("unwritten, operator's value", r.ensure(true), wantUnwritten)
+	wantLog(t, "unwritten, operator's value", r.fake.Take(), "stored?")
+	restore()
+	// A Preexisting file and the value no longer persisted: the rewrite
+	// without Preexisting fails, no SET.
+	r = newStartOffRig(t, "replica")
+	r.marker()
+	if err := r.d.Pins().WriteReplicaStartOff(mysql.ReplicaStartOff{At: time.Now(), Preexisting: true}); err != nil {
 		t.Fatal(err)
 	}
-	err := r.ensure(true)
-	if err == nil || !strings.HasPrefix(err.Error(), "berkas pengaman tidak bisa ditulis: ") {
-		t.Errorf("unwritable file: %v", err)
+	restore = mysql.FailReplicaStartOffWrite(writeErr)
+	cause("unwritten, Preexisting rewrite", r.ensure(true), wantUnwritten)
+	wantLog(t, "unwritten, Preexisting rewrite", r.fake.Take(), "stored?")
+	restore()
+	if f, _ := r.file(); !f.Preexisting {
+		t.Error("unwritten, Preexisting rewrite: Preexisting lost")
 	}
-	wantLog(t, "unwritable file", r.fake.Take(), "stored?")
 
 	// The guard's call: nothing while a promote request is pending, or
 	// without a record.
@@ -906,6 +973,40 @@ func TestGuardReplicaStart(t *testing.T) {
 	}
 }
 
+// TestGuardUnreadableReplicaStartOff (fix round 1, M-1): a file that
+// cannot be read is never replaced and the value never sent or reset, with
+// a promote record on file or without; the guard logs the repair, once.
+func TestGuardUnreadableReplicaStartOff(t *testing.T) {
+	ctx := context.Background()
+	for _, record := range []bool{true, false} {
+		r := newStartOffRig(t, "replica")
+		var logs bytes.Buffer
+		r.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		if record {
+			r.marker()
+		}
+		r.fake.Stored = true
+		path := r.d.Pins().ReplicaStartOffPath()
+		if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r.d.GuardReplicaStart(ctx, r.h)
+		r.d.GuardReplicaStart(ctx, r.h)
+		if got := r.fake.Take(); slices.Contains(got, setSkip) || slices.Contains(got, resetSkip) {
+			t.Errorf("record %v: %q; want neither SET nor RESET", record, got)
+		}
+		if b, _ := os.ReadFile(path); string(b) != "{" || !r.fake.IsStored() {
+			t.Errorf("record %v: file %q, stored %v; want both kept", record, b, r.fake.IsStored())
+		}
+		want := "msg=\"replica-start-off cannot be read; skip_replica_start is left as it is. Repair as root: in MySQL run " +
+			"RESET PERSIST IF EXISTS skip_replica_start, then remove the file; while a promote record is on file the agent " +
+			"persists skip_replica_start again at its next round\""
+		if n := strings.Count(logs.String(), want); n != 1 || !strings.Contains(logs.String(), "file="+path) {
+			t.Errorf("record %v: the repair logged %d times; log:\n%s", record, n, logs.String())
+		}
+	}
+}
+
 // TestGuardStopsReplicationOnWritableMarkerHolder (rule 5): a writable
 // replica or unassigned server holding a record, replication running, no
 // promote request: STOP REPLICA, recorded once in the file (a stop
@@ -952,13 +1053,11 @@ func TestGuardStopsReplicationOnWritableMarkerHolder(t *testing.T) {
 	// The file cannot be written (ensure fails before it): stopped all the same.
 	r := newStartOffRig(t, "replica")
 	r.marker()
-	if err := os.Mkdir(filepath.Join(r.dir, mysql.ReplicaStartOffFile), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(mysql.FailReplicaStartOffWrite(errors.New("disk full (test)")))
 	r.fake.Channel = running()
 	r.d.GuardReplicaStart(ctx, r.h)
-	if got := r.fake.Take(); !slices.Contains(got, "STOP REPLICA") {
-		t.Errorf("no file: %q; want STOP REPLICA", got)
+	if got := r.fake.Take(); !slices.Contains(got, "STOP REPLICA") || slices.Contains(got, setSkip) {
+		t.Errorf("no file: %q; want STOP REPLICA, no SET", got)
 	}
 	// Not touched: quarantined, master, both flags ON, a request pending.
 	for _, c := range []struct {
@@ -1399,18 +1498,127 @@ func TestPromoteLeavesNoReplicaStartOff(t *testing.T) {
 // TestReplicaStartOffPerformanceSchemaOff (D0c fix round 1, check 3)
 // measures, on a mysqld started with performance_schema=OFF, whether
 // SET PERSIST_ONLY skip_replica_start is accepted and whether
-// performance_schema.persisted_variables shows it.
+// performance_schema.persisted_variables shows it. Measured on 8.0.46:
+// accepted, both rows shown, and applied at the next start.
 func TestReplicaStartOffPerformanceSchemaOff(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{ExtraArgs: []string{"--performance-schema=OFF"}})
 	db := rootDB(t, inst)
-	t.Logf("@@global.performance_schema = %s", scalar(t, db, "SELECT @@global.performance_schema"))
-	_, err := db.Exec(setSkip)
-	t.Logf("%s -> err %v", setSkip, err)
+	if ps := scalar(t, db, "SELECT @@global.performance_schema"); ps != "0" {
+		t.Fatalf("@@global.performance_schema = %s; want 0", ps)
+	}
+	if _, err := db.Exec(setSkip); err != nil {
+		t.Fatalf("%s: %v", setSkip, err)
+	}
 	var n int
-	qerr := db.QueryRow(`SELECT COUNT(*) FROM performance_schema.persisted_variables
-		WHERE VARIABLE_NAME IN ('skip_replica_start', 'skip_slave_start') AND UPPER(VARIABLE_VALUE) IN ('ON', '1')`).Scan(&n)
-	t.Logf("persisted_variables rows ON: %d, err %v", n, qerr)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM performance_schema.persisted_variables
+		WHERE VARIABLE_NAME IN ('skip_replica_start', 'skip_slave_start') AND UPPER(VARIABLE_VALUE) IN ('ON', '1')`).Scan(&n); err != nil || n != 2 {
+		t.Errorf("persisted_variables rows ON: %d, %v; want 2", n, err)
+	}
 	inst.Restart(t)
 	db = rootDB(t, inst)
-	t.Logf("after a restart: @@global.skip_replica_start = %s", scalar(t, db, "SELECT @@global.skip_replica_start"))
+	if v := scalar(t, db, "SELECT @@global.skip_replica_start"); v != "1" {
+		t.Errorf("after a restart: @@global.skip_replica_start = %s; want 1", v)
+	}
+}
+
+// TestUnreadableReplicaStartOffRepairRealMysqld (D0c fix round 1, M-1)
+// measures the repair the guard logs, on a real replica locked
+// read-only, for a file with bad JSON and one with a wrong mode: (i) no
+// promote record: after RESET PERSIST IF EXISTS skip_replica_start as
+// root and the file removed, the next MySQL start runs replication by
+// itself; (ii) a record on file: one guard round puts the safeguard back
+// and a MySQL start leaves replication stopped. Until the repair the
+// guard changes nothing.
+func TestUnreadableReplicaStartOffRepairRealMysqld(t *testing.T) {
+	r := newPromoteRig(t)
+	ctx := context.Background()
+	var logs bytes.Buffer
+	r.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	path := r.d.Pins().ReplicaStartOffPath()
+	for _, c := range []struct {
+		name   string
+		record bool
+		mode   bool // wrong mode instead of bad JSON
+	}{
+		{"no record, bad JSON", false, false},
+		{"no record, wrong mode", false, true},
+		{"record, bad JSON", true, false},
+		{"record, wrong mode", true, true},
+	} {
+		logs.Reset()
+		if c.record {
+			if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source,
+				At: time.Now().UTC().Truncate(time.Second)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The agent's own value and file, as a promote leaves them.
+		if err := r.d.EnsureReplicaStartOff(ctx, r.rdb, true); err != nil {
+			t.Fatalf("%s: ensure: %v", c.name, err)
+		}
+		if c.mode {
+			if err := os.Chmod(path, 0o666); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := os.ReadFile(path)
+		r.d.GuardReplicaStart(ctx, r.d.Host)
+		if after, _ := os.ReadFile(path); string(after) != string(before) || len(persistedSkip(t, r.rdb)) == 0 {
+			t.Errorf("%s: the guard changed the file or the value before the repair", c.name)
+		}
+		// errorLimited logs the line once per warnEvery: the first case.
+		if c.name == "no record, bad JSON" &&
+			!strings.Contains(logs.String(), "Repair as root: in MySQL run RESET PERSIST IF EXISTS skip_replica_start") {
+			t.Errorf("%s: no repair logged:\n%s", c.name, logs.String())
+		}
+		// The repair, as root, on the locked replica.
+		if sro := scalar(t, r.rdb, "SELECT @@global.super_read_only"); sro != "1" {
+			t.Fatalf("%s: replica not locked (super_read_only %s)", c.name, sro)
+		}
+		gtid := scalar(t, r.rdb, "SELECT @@global.gtid_executed")
+		_, err := r.rdb.Exec(resetSkip)
+		t.Logf("%s: %s as root with super_read_only=ON -> err %v", c.name, resetSkip, err)
+		if err != nil {
+			t.Fatalf("%s: the repair's RESET refused: %v", c.name, err)
+		}
+		if g := scalar(t, r.rdb, "SELECT @@global.gtid_executed"); g != gtid {
+			t.Errorf("%s: gtid_executed changed by the RESET: %s -> %s", c.name, gtid, g)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		r.d.GuardReplicaStart(ctx, r.d.Host)
+		if c.record {
+			f, ok, err := r.d.Pins().ReadReplicaStartOff()
+			if err != nil || !ok || f.Preexisting || len(persistedSkip(t, r.rdb)) == 0 {
+				t.Errorf("%s: after one round: file %+v, %v, %v, persisted %q; want the agent's own again",
+					c.name, f, ok, err, persistedSkip(t, r.rdb))
+			}
+			r.replica.Restart(t)
+			time.Sleep(3 * time.Second)
+			if io, s, _ := threads(t, r.rdb); io != "No" || s != "No" {
+				t.Errorf("%s: after a MySQL start replication runs: IO %s, SQL %s", c.name, io, s)
+			}
+			// Back to a plain replica for the next case.
+			if err := r.d.Pins().ClearPromoting(); err != nil {
+				t.Fatal(err)
+			}
+			r.d.GuardReplicaStart(ctx, r.d.Host)
+			if _, ok, _ := r.d.Pins().ReadReplicaStartOff(); ok || len(persistedSkip(t, r.rdb)) != 0 {
+				t.Fatalf("%s: not released after the record ended", c.name)
+			}
+			execAll(t, r.rdb, "START REPLICA")
+			continue
+		}
+		if _, ok, _ := r.d.Pins().ReadReplicaStartOff(); ok || len(persistedSkip(t, r.rdb)) != 0 {
+			t.Errorf("%s: after the repair and a round: file %v, persisted %q", c.name, ok, persistedSkip(t, r.rdb))
+		}
+		r.replica.Restart(t)
+		if !runningBySelf(t, r.rdb) {
+			io, s, _ := threads(t, r.rdb)
+			t.Errorf("%s: after a MySQL start replication does not run by itself: IO %s, SQL %s", c.name, io, s)
+		}
+	}
 }
