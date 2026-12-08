@@ -372,6 +372,7 @@ var (
 	MACAllows            = macAllows
 	OptionName           = optionName
 	BaseDirOptionFile    = baseDirOptionFile
+	RootOnlyPath         = rootOnlyPath
 	BaseDirTail          = baseDirTail
 	ReasonWithTail       = reasonWithTail
 )

@@ -988,44 +988,81 @@ func baseDirOptionFile(l Layout) (path string, accountOnly, ok bool) {
 	return path, !rootOnlyPath(path), true
 }
 
-// rootOnlyPath reports whether only root can change what path names, both
-// as written (mysqld opens $MYSQL_HOME/my.cnf and resolves it itself) and
-// with symlinks followed: every component of each, the file and every
-// directory up to /, is owned by root and writable by neither group nor
-// others. The components as written are read without following them
-// (lstat): a symlink among them must be root's; its own mode bits mean
-// nothing on Linux (it is changed only through its directory, which is
-// checked too). Anything unreadable counts as not.
+// maxRootOnlyHops bounds the links rootOnlyPath follows (the kernel's
+// own bound is 40).
+const maxRootOnlyHops = 40
+
+// rootOnlyPath reports whether only root can change what path names.
+// mysqld opens $MYSQL_HOME/my.cnf and resolves it itself, so the path is
+// resolved here the way the kernel does, one component at a time, and
+// every entry met on the way is read without following it (lstat): the
+// path as written, and the target of every link as that link writes it
+// (one hop at a time, relative targets from the link's own directory),
+// up to the final file. Each entry must be owned by root; each one that
+// is not a link (a directory or the file) must also be writable by
+// neither group nor others. A link's own mode bits mean nothing on Linux:
+// it changes only through its directory, which is an entry too. More
+// than maxRootOnlyHops links, or anything unreadable, counts as not.
 func rootOnlyPath(path string) bool {
-	if !filepath.IsAbs(path) {
+	if !filepath.IsAbs(path) || !rootOnlyEntry("/") {
 		return false
 	}
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false
+	cur := "/"
+	rest := splitPath(path)
+	hops := 0
+	for len(rest) > 0 {
+		c := rest[0]
+		rest = rest[1:]
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur) // cur holds no link: the parent is physical
+			continue
+		}
+		next := filepath.Join(cur, c)
+		fi, err := os.Lstat(next)
+		if err != nil || !rootOnlyInfo(fi) {
+			return false
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		if hops++; hops > maxRootOnlyHops {
+			return false
+		}
+		target, err := os.Readlink(next)
+		if err != nil || target == "" {
+			return false
+		}
+		if filepath.IsAbs(target) {
+			cur = "/"
+		}
+		rest = append(splitPath(target), rest...)
 	}
-	return rootOnlyChain(filepath.Clean(path), os.Lstat) && rootOnlyChain(real, os.Stat)
+	return true
 }
 
-// rootOnlyChain applies rootOnlyPath's rule to p and each directory above
-// it, reading each with stat.
-func rootOnlyChain(p string, stat func(string) (os.FileInfo, error)) bool {
-	for ; ; p = filepath.Dir(p) {
-		fi, err := stat(p)
-		if err != nil {
-			return false
-		}
-		st, ok := fi.Sys().(*syscall.Stat_t)
-		if !ok || st.Uid != 0 {
-			return false
-		}
-		if fi.Mode()&os.ModeSymlink == 0 && fi.Mode().Perm()&0o022 != 0 {
-			return false
-		}
-		if p == "/" || p == "." {
-			return p == "/"
-		}
+// splitPath is p's components in order, empty ones included.
+func splitPath(p string) []string {
+	return strings.Split(p, "/")
+}
+
+// rootOnlyEntry is rootOnlyInfo for the entry at p, not followed.
+func rootOnlyEntry(p string) bool {
+	fi, err := os.Lstat(p)
+	return err == nil && rootOnlyInfo(fi)
+}
+
+// rootOnlyInfo is rootOnlyPath's rule for one entry: owned by root and,
+// unless it is a link, writable by neither group nor others.
+func rootOnlyInfo(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != 0 {
+		return false
 	}
+	return fi.Mode()&os.ModeSymlink != 0 || fi.Mode().Perm()&0o022 == 0
 }
 
 // judgeBaseDir runs only on a state today's check calls Locked and can
@@ -1045,10 +1082,10 @@ func judgeBaseDir(ctx context.Context, h Host, st proto.StartLockState) proto.St
 	}
 	tail := baseDirTail(path)
 	runs, err := readBaseDirOptions(ctx, h, path, accountOnly)
-	var unreadable errBaseDirUnreadable
-	if errors.As(err, &unreadable) {
+	var direct errBaseDirReason
+	if errors.As(err, &direct) {
 		st.Locked = false
-		st.Reason = reasonWithTail(unreadable.Error(), tail)
+		st.Reason = reasonWithTail(direct.Error(), tail)
 		return st
 	}
 	if err != nil {
@@ -1084,11 +1121,16 @@ const textBaseDirAccountUser = "opsi user yang dibaca akun layanan MySQL berbeda
 // mysqld started by root at boot reads it.
 const textBaseDirUnreadable = "akun layanan MySQL %s tidak bisa membaca my.cnf di direktori dasar MySQL; kunci start tidak terjamin"
 
-// errBaseDirUnreadable is readBaseDirOptions' answer for P192; judgeBaseDir
-// gives it as the reason itself.
-type errBaseDirUnreadable struct{ account string }
+// P193 (not in the spec): account only, and the service account is root
+// (uid 0): its run would be root's own run of the file account-only mode
+// keeps root away from, so no run is made.
+const textBaseDirRootAccount = "akun layanan MySQL %s adalah root; my.cnf di direktori dasar MySQL tidak diperiksa; kunci start tidak terjamin"
 
-func (e errBaseDirUnreadable) Error() string { return fmt.Sprintf(textBaseDirUnreadable, e.account) }
+// errBaseDirReason is a refusal of readBaseDirOptions that judgeBaseDir
+// gives as the reason itself (P192, P193).
+type errBaseDirReason string
+
+func (e errBaseDirReason) Error() string { return string(e) }
 
 // readBaseDirOptions are readEffectiveOptions' runs for the <basedir>/my.cnf
 // judgement of path: --print-defaults with MYSQL_HOME=<its directory>
@@ -1096,7 +1138,8 @@ func (e errBaseDirUnreadable) Error() string { return fmt.Sprintf(textBaseDirUnr
 // service account with its home. With accountOnly the root run is left
 // out, the account is the one today's root run finds (the system option
 // files, which root reads today already), and a path the account cannot
-// read is refused (errBaseDirUnreadable).
+// read (P192), or an account that is root (P193), is refused without a
+// run (errBaseDirReason).
 func readBaseDirOptions(ctx context.Context, h Host, path string, accountOnly bool) ([]effectiveOpts, error) {
 	l := h.Layout()
 	if l.MysqldPath == "" {
@@ -1112,8 +1155,11 @@ func readBaseDirOptions(ctx context.Context, h Host, path string, accountOnly bo
 			return nil, err
 		}
 		account = o.User
+		if u, err := lookupUser(account); err == nil && u.Uid == "0" {
+			return nil, errBaseDirReason(fmt.Sprintf(textBaseDirRootAccount, account))
+		}
 		if ok, err := readableBy(path, account); err != nil || !ok {
-			return nil, errBaseDirUnreadable{account}
+			return nil, errBaseDirReason(fmt.Sprintf(textBaseDirUnreadable, account))
 		}
 	} else {
 		o, err := printDefaultsEnv(ctx, h, nil, l.MysqldPath, args, []string{"HOME=/nonexistent", home})

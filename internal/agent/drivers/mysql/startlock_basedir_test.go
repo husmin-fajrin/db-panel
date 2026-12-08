@@ -201,8 +201,9 @@ func TestBaseDirMyCnfReadByMysqldSafeStart(t *testing.T) {
 				"', yang bisa dibaca mysqld saat dijalankan mysqld_safe (misalnya saat boot)"},
 		{"no init_file", "!include " + inst.ConfigFile + "\n[mysqld]\nmax_connections=50\n", lock, ""},
 	} {
-		// Each case's two starts need 2*mysqldSafeWait; stop before writing
-		// the file when that would pass the 7 minutes.
+		// Each case's mysqld_safe start needs up to mysqldSafeWait to answer
+		// and again to stop; stop before writing the file when that would
+		// pass the 7 minutes.
 		if left := 7*time.Minute - time.Since(started); left < 2*mysqldSafeWait {
 			t.Fatalf("%s: only %v left of the test's 7 minutes", c.name, left.Round(time.Second))
 		}
@@ -272,20 +273,42 @@ func initFileOfMysqldSafeStart(t *testing.T, safe string, inst *testmysql.Instan
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/nonexistent", "USER=root"}
 	cmd.Dir = "/"
 	cmd.Stdout, cmd.Stderr = logf, logf
+	// Its own process group: mysqld_safe and the mysqld it runs are killed
+	// together on every path that leaves them running, so no mysqld_safe
+	// is left to restart mysqld on a later run's (or the host's) my.cnf.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	var waitErr error
+	exited := make(chan struct{})
+	go func() { waitErr = cmd.Wait(); close(exited) }()
+	kill := func() {
+		select {
+		case <-exited:
+			return
+		default:
+		}
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		select {
+		case <-exited:
+		case <-time.After(30 * time.Second):
+			t.Errorf("mysqld_safe (pid %d) still runs after SIGKILL to its group", cmd.Process.Pid)
+		}
+	}
+	t.Cleanup(kill)
 	shutdown := func() {
 		var out bytes.Buffer
-		sd := exec.Command("mysqladmin", "-uroot", "-S", inst.Socket, "shutdown")
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		sd := exec.CommandContext(ctx, "mysqladmin", "-uroot", "-S", inst.Socket, "shutdown")
 		sd.Stdout, sd.Stderr = &out, &out
 		_ = sd.Run()
 		select {
-		case <-done:
+		case <-exited:
 		case <-time.After(mysqldSafeWait):
 			t.Errorf("mysqld_safe did not exit after shutdown: %s", out.String())
+			kill()
 		}
 	}
 
@@ -304,7 +327,8 @@ func initFileOfMysqldSafeStart(t *testing.T, safe string, inst *testmysql.Instan
 			break
 		}
 		select {
-		case werr := <-done:
+		case <-exited:
+			werr := waitErr
 			log, _ := os.ReadFile(logf.Name())
 			elog, _ := os.ReadFile(inst.ErrorLog)
 			if len(elog) > 4096 {
@@ -315,6 +339,7 @@ func initFileOfMysqldSafeStart(t *testing.T, safe string, inst *testmysql.Instan
 		}
 		if time.Now().After(deadline) {
 			shutdown()
+			kill()
 			t.Fatalf("MySQL started by mysqld_safe does not answer: %v", err)
 		}
 		time.Sleep(500 * time.Millisecond)
@@ -1105,5 +1130,131 @@ func TestBaseDirTestCnfClaim(t *testing.T) {
 	}
 	if ok, err := claimTestCnf(p); ok || err != nil {
 		t.Errorf("dangling link: ok %v err %v", ok, err)
+	}
+}
+
+// TestBaseDirTwoHopLinkAccountRunOnly (re-review N-1): root's link to an
+// entry in a directory another user owns, that entry a link to a
+// root-only file. The other user can swap the middle link, so root must
+// not open the path: account run only.
+func TestBaseDirTwoHopLinkAccountRunOnly(t *testing.T) {
+	base := trustedDir(t)
+	nobody, err := user.Lookup("nobody")
+	if err != nil {
+		t.Skip("no nobody account")
+	}
+	uid, _ := strconv.Atoi(nobody.Uid)
+	target := filepath.Join(base, "root-only.cnf")
+	if err := os.WriteFile(target, []byte("[mysqld]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deploy := filepath.Join(base, "srv")
+	if err := os.Mkdir(deploy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(deploy, uid, -1); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(deploy, "my.cnf")); err != nil {
+		t.Fatal(err)
+	}
+	b := filepath.Join(base, "b")
+	if err := os.Mkdir(b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Relative, so the hop is resolved against the link's own directory.
+	if err := os.Symlink("../srv/my.cnf", filepath.Join(b, "my.cnf")); err != nil {
+		t.Fatal(err)
+	}
+	h, lock := newBaseDirHost(t, mysql.ServiceInitScript, b, false)
+	if _, accountOnly, ok := mysql.BaseDirOptionFile(h.Layout()); !ok || !accountOnly {
+		t.Errorf("two hops through a foreign directory: accountOnly %v ok %v, want both true", accountOnly, ok)
+	}
+	accountOnlyCheck(t, h, lock, filepath.Join(b, "my.cnf"))
+
+	// The control: the middle directory root's again.
+	if err := os.Chown(deploy, 0, -1); err != nil {
+		t.Fatal(err)
+	}
+	if !mysql.RootOnlyPath(filepath.Join(b, "my.cnf")) {
+		t.Error("two hops, all root's: not root-only")
+	}
+	// A directory reached through a link (not the leaf) counts too.
+	if err := os.Chown(deploy, uid, -1); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deploy, "real.cnf"), []byte("[mysqld]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(deploy, filepath.Join(base, "via")); err != nil {
+		t.Fatal(err)
+	}
+	if mysql.RootOnlyPath(filepath.Join(base, "via", "real.cnf")) {
+		t.Error("through a link to a foreign directory: root-only")
+	}
+}
+
+// TestBaseDirRootOnlyPathLoop: a link loop, or a chain past the hop
+// bound, is not root-only.
+func TestBaseDirRootOnlyPathLoop(t *testing.T) {
+	base := trustedDir(t)
+	a, b := filepath.Join(base, "a"), filepath.Join(base, "b")
+	if err := os.Symlink(b, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(a, b); err != nil {
+		t.Fatal(err)
+	}
+	if mysql.RootOnlyPath(a) {
+		t.Error("loop: root-only")
+	}
+	if mysql.RootOnlyPath(filepath.Join(base, "self", "my.cnf")) {
+		t.Error("missing path: root-only")
+	}
+	// 41 links in a row to a root file: past the bound.
+	prev := filepath.Join(base, "end.cnf")
+	if err := os.WriteFile(prev, []byte("[mysqld]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 41; i++ {
+		l := filepath.Join(base, fmt.Sprintf("l%02d", i))
+		if err := os.Symlink(prev, l); err != nil {
+			t.Fatal(err)
+		}
+		prev = l
+		if i == 2 && !mysql.RootOnlyPath(l) {
+			t.Error("three hops, all root's: not root-only")
+		}
+	}
+	if mysql.RootOnlyPath(prev) {
+		t.Error("41 hops: root-only")
+	}
+}
+
+// TestBaseDirRootServiceAccountNoRun (re-review, outside the diff): with
+// the root run left out and a service account that is root, the account
+// run would be root's own run of the file: no run at all, not locked (P193).
+func TestBaseDirRootServiceAccountNoRun(t *testing.T) {
+	base := trustedDir(t)
+	cnf := filepath.Join(base, "my.cnf")
+	t.Cleanup(mysql.SetListHome(func(string) ([]string, error) { return []string{"x"}, nil }))
+	h, lock := newBaseDirHost(t, mysql.ServiceInitScript, base, true)
+	t.Cleanup(func() { os.Remove(cnf) })
+	if err := os.Chmod(cnf, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	h.today = "--user=root --init_file=" + lock
+	h.extra = h.today
+	if st := mysql.CheckStartLock(context.Background(), h); !st.Locked {
+		t.Fatalf("today: %+v, want locked", st)
+	}
+	h.reset()
+	st := mysql.StartLockStatus(context.Background(), h)
+	want := "akun layanan MySQL root adalah root; my.cnf di direktori dasar MySQL tidak diperiksa; kunci start tidak terjamin" + p170(cnf)
+	if st.Locked || st.Reason != want {
+		t.Errorf("%+v\nwant reason %q", st, want)
+	}
+	if _, er, ea := h.counts(); er != 0 || ea != 0 {
+		t.Errorf("extra runs as root %d, as the account %d; want none", er, ea)
 	}
 }
