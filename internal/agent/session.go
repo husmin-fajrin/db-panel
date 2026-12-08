@@ -31,9 +31,11 @@ const (
 const textBusy = "agent sedang sibuk (terlalu banyak perintah berjalan); coba lagi sebentar"
 
 // busyResponse answers req at once without running it: proto.CodeInternal
-// (K37), textBusy, and req's params never decoded. Every panel, 0.2.0
-// included, reads an internal error as a definite refusal: the command
-// was not sent.
+// (K37), textBusy, and req's params never decoded. The panel reads an
+// internal error as a failure of the command, never as its success; for
+// most commands that is "not done", and for mysql.lockForPromote it reads
+// it as "the lock may stand" (it keeps its lock record), the safe
+// direction there.
 func busyResponse(req proto.Request) proto.Response {
 	return proto.ErrorResponse(req.ID, proto.CodeInternal, textBusy)
 }

@@ -1570,3 +1570,40 @@ func TestConfigureShorterIntervalAdvancesDeadline(t *testing.T) {
 		t.Fatalf("loop pauses %v after the check, want 30s", r.cur.d)
 	}
 }
+
+// TestConfigureLongerIntervalKeepsRunningPause (K39, Task 4 M1): a longer
+// check interval does not start the running pause over; it ends when it
+// was due, and the longer interval applies from the next pause.
+func TestConfigureLongerIntervalKeepsRunningPause(t *testing.T) {
+	r := newRig(t, base())
+	if err := r.m.Configure(proto.MonitorConfigureParams{CheckEverySec: 30, SummaryEverySec: 600}); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(15 * time.Second)
+	if r.cur.d != 30*time.Second {
+		t.Fatalf("loop pauses %v after configure, want 30s", r.cur.d)
+	}
+	r.clock.advance(20 * time.Second)
+	reads := r.src.callCount()
+	if err := r.m.Configure(proto.MonitorConfigureParams{CheckEverySec: 300, SummaryEverySec: 600}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case w := <-r.waits:
+		t.Fatalf("the longer interval started the pause over (a new pause of %v)", w.d)
+	case <-time.After(300 * time.Millisecond):
+	}
+	r.clock.advance(10 * time.Second)
+	select {
+	case r.cur.ch <- r.clock.Now():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the running pause no longer waits for its end")
+	}
+	r.idle()
+	if n := r.src.callCount(); n != reads+1 {
+		t.Fatalf("%d checks when the running pause ended, want 1", n-reads)
+	}
+	if r.cur.d != 300*time.Second {
+		t.Fatalf("next pause %v, want 300s", r.cur.d)
+	}
+}

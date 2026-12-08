@@ -587,9 +587,10 @@ func TestBusyAnswerIsDefiniteRefusalForOldPanel(t *testing.T) {
 	}
 }
 
-// TestEventsAndGuardDoNotTakeSlots: with every slot taken, events (a
-// health report and a guard's notice) still reach the panel.
-func TestEventsAndGuardDoNotTakeSlots(t *testing.T) {
+// TestEmitDoesNotTakeSlots: with every slot taken, events sent through
+// Emit (a health report and a guard's notice) still reach the panel. It
+// calls Emit only; the guard loop itself is not run.
+func TestEmitDoesNotTakeSlots(t *testing.T) {
 	r := newSlotRig(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

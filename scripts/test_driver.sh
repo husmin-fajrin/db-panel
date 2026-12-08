@@ -2,7 +2,8 @@
 # Runs the MySQL driver tests (./internal/agent/drivers/mysql/) as three
 # go test processes at once, split by the first letter of the test name.
 # Every argument is passed to each go test (for example
-# -race -short -timeout 120m); -run is taken by the shards.
+# -race -short -timeout 120m); -run and -list are refused (the shards
+# choose the tests).
 #
 # Before the shards start, the script checks that every top-level test of
 # the package matches exactly one shard pattern. Each shard writes its
@@ -17,7 +18,25 @@
 # and DBPANEL_DRIVER_SAMPLE gives, one per shard, the -run pattern each
 # shard process is started with instead of its own (the check still uses
 # the shard patterns), so a short sample can stand in for a whole run.
+# A warning line says when either is set.
 set -euo pipefail
+
+# A -run or -list of the caller would replace every shard's own -run, or
+# list instead of testing, and the gate would still end green: refused.
+for arg in "$@"; do
+	case $arg in
+	-run | -run=* | --run | --run=* | -test.run | -test.run=* | --test.run | --test.run=* | \
+		-list | -list=* | --list | --list=* | -test.list | -test.list=* | --test.list | --test.list=*)
+		echo "FAIL: $arg is not allowed: the shards choose the tests; run go test -run for a few tests" >&2
+		exit 2
+		;;
+	esac
+done
+for var in DBPANEL_DRIVER_SHARDS DBPANEL_DRIVER_SAMPLE; do
+	if [[ -n ${!var:-} ]]; then
+		echo "WARNING: $var is set (${!var}): this is not the whole driver gate" >&2
+	fi
+done
 
 pkg=./internal/agent/drivers/mysql/
 default_shards='^Test[A-L] ^Test[M-Q] ^Test[^A-Q]'
@@ -57,7 +76,7 @@ while IFS= read -r name; do
 		names=$((names + 1))
 		hits=0
 		for p in "${shards[@]}"; do
-			if grep -Eq -- "$p" <<<"$name"; then
+			if LC_ALL=C grep -Eq -- "$p" <<<"$name"; then
 				hits=$((hits + 1))
 			fi
 		done

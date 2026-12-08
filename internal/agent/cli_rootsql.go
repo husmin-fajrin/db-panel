@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -437,6 +438,12 @@ func runLifted(ctx context.Context, s *rootSession, dir, lockPath string, rechec
 		ran = true
 		p, err = callDo(dctx, c, do)
 	}
+	if p.panicked {
+		// Logged before step 5: a second panic there would otherwise hide
+		// this one, and the trace of the re-thrown panic shows this
+		// function, not the line in do that failed.
+		slog.Error("lifted command panicked; putting read-only back", "panic", p.value, "stack", string(p.stack))
+	}
 	liftedAfterDo()
 	close(returned)
 	end := <-fired
@@ -470,10 +477,12 @@ func runLifted(ctx context.Context, s *rootSession, dir, lockPath string, rechec
 	return err
 }
 
-// doPanic is a panic callDo caught: panicked, and the value it had.
+// doPanic is a panic callDo caught: panicked, the value it had, and the
+// stack where it was caught (do's failing line in it).
 type doPanic struct {
 	panicked bool
 	value    any
+	stack    []byte
 }
 
 // callDo runs do and catches a panic of it, so runLifted puts read-only
@@ -483,6 +492,7 @@ func callDo(ctx context.Context, c *sql.Conn, do func(ctx context.Context, c *sq
 	defer func() {
 		if p.panicked {
 			p.value = recover()
+			p.stack = debug.Stack()
 		}
 	}()
 	err = do(ctx, c)

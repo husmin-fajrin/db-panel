@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -1033,3 +1034,31 @@ func TestRunLiftedPanicRestoresBothFlags(t *testing.T) {
 		t.Errorf("after the panic: flags %s, lock free %v; want 1 1 and free", f, r.lockFree())
 	}
 }
+
+// TestRunLiftedPanicLoggedWithStackFirst (Task 6 M-1, M-2): the panic of
+// do is logged with the stack where it was caught (do's failing line in
+// it) before read-only is put back, so a second panic in the put-back
+// cannot hide it.
+func TestRunLiftedPanicLoggedWithStackFirst(t *testing.T) {
+	r := newDropRig(t)
+	s := r.session()
+	var logBuf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	func() {
+		defer func() { recover() }()
+		runLifted(context.Background(), s, r.dir, r.lock, noRecheck, func(ctx context.Context, c *sql.Conn) error {
+			panicInLiftedDo()
+			return nil
+		})
+	}()
+	out := logBuf.String()
+	i := strings.Index(out, "lifted command panicked; putting read-only back")
+	if i < 0 || !strings.Contains(out[i:], "panicInLiftedDo") || !strings.Contains(out[i:], "boom in lifted do") {
+		t.Errorf("log after a panic of do:\n%s\nwant the panic value and a stack naming panicInLiftedDo", out)
+	}
+}
+
+// panicInLiftedDo is the failing line the stack must name.
+func panicInLiftedDo() { panic("boom in lifted do") }

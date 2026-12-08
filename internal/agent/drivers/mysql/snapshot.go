@@ -251,14 +251,14 @@ func idOfApproval(a RebuildApproval) string {
 }
 
 // endApprovalIfSame ends root's approval and its request on a quarantined
-// server only while the approval on file is still id (approvalID when the
+// server, after cmd failed, only while the approval on file is still id (approvalID when the
 // attempt began): an approval root gave for a later attempt, after the
 // panel ended this one, stays (M-2). No approval when the attempt began
 // (id ""), none on file now, a server that is not quarantined, or pins
 // that cannot be read change nothing (strict mode then refuses every
 // protected command anyway). The error is a failure to remove the files.
 // The deferred end of a copy job and a drop that does not succeed use it.
-func (d *Driver) endApprovalIfSame(id string) error {
+func (d *Driver) endApprovalIfSame(cmd, id string) error {
 	if d.pins == nil || id == "" {
 		return nil
 	}
@@ -275,7 +275,7 @@ func (d *Driver) endApprovalIfSame(id string) error {
 		return err
 	}
 	if d.Logger != nil {
-		d.Logger.Warn("rebuild approval ended: the attempt it was given for failed")
+		d.Logger.Warn("rebuild approval ended: the attempt it was given for failed", "cmd", cmd)
 	}
 	return nil
 }
@@ -286,7 +286,7 @@ func (d *Driver) endApprovalIfSame(id string) error {
 // attempt, whatever the panel sends afterwards. A failure to remove the
 // files is logged: the job or the command fails either way.
 func (d *Driver) endApprovalAfterFailure(cmd, id string) {
-	if err := d.endApprovalIfSame(id); err != nil && d.Logger != nil {
+	if err := d.endApprovalIfSame(cmd, id); err != nil && d.Logger != nil {
 		d.Logger.Error("rebuild approval not ended after a failed attempt", "cmd", cmd, "err", err)
 	}
 }

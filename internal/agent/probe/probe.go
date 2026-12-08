@@ -186,8 +186,11 @@ func probeMySQL(ctx context.Context, sys System) proto.MySQLInfo {
 		break
 	}
 
-	// Clean: a MYSQL_HOME of the agent's would add an option file mysqld
-	// does not read at start.
+	// Clean: no MYSQL_* variable of the agent's own steers the answer, so
+	// the port and data directory are those of the option files mysqld
+	// reads without a MYSQL_HOME. An init script that starts mysqld with
+	// a MYSQL_HOME of its own is not followed here: there the option file
+	// it adds is read at start but not by this probe.
 	if out, err := sys.OutputClean(ctx, mysqld, "--verbose", "--help"); err == nil {
 		port, dir := parseMysqldHelp(out)
 		if port > 0 {
