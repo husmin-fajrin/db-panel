@@ -908,8 +908,9 @@ func TestGuardReplicaStart(t *testing.T) {
 
 // TestGuardStopsReplicationOnWritableMarkerHolder (rule 5): a writable
 // replica or unassigned server holding a record, replication running, no
-// promote request: STOP REPLICA, recorded once in the file; a later round
-// does not overwrite it; without the file, or when it cannot be written,
+// promote request: STOP REPLICA, recorded once in the file (a stop
+// recorded before the record's At is replaced); a later round does not
+// overwrite it; without the file, or when it cannot be written,
 // STOP REPLICA is still sent. Not on a quarantined server or a master,
 // not while a request is pending, not with both flags ON.
 func TestGuardStopsReplicationOnWritableMarkerHolder(t *testing.T) {
@@ -919,9 +920,15 @@ func TestGuardStopsReplicationOnWritableMarkerHolder(t *testing.T) {
 	}
 	for _, role := range []string{"replica", "unassigned"} {
 		r := newStartOffRig(t, role)
-		at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-		r.d.Now = func() time.Time { return at }
 		r.marker()
+		m, _, _ := r.d.Pins().ReadPromoting()
+		// A stop recorded before this record's At (M-3) is replaced.
+		if err := r.d.Pins().WriteReplicaStartOff(mysql.ReplicaStartOff{At: m.At.Add(-2 * time.Hour),
+			RanAt: m.At.Add(-time.Hour), RanIO: "No", RanSQL: "Yes"}); err != nil {
+			t.Fatal(err)
+		}
+		at := m.At.Add(time.Minute)
+		r.d.Now = func() time.Time { return at }
 		r.fake.Channel = running()
 		r.d.GuardReplicaStart(ctx, r.h)
 		if got := r.fake.Take(); !slices.Contains(got, "STOP REPLICA") {
@@ -1263,6 +1270,32 @@ func TestResumeLogsP191AfterGuardStopped(t *testing.T) {
 	r.wantNoStartOff("after the promote")
 }
 
+// TestResumeIgnoresStaleRanAt (D0c fix round 1, M-3): a stop recorded in
+// the file before this promote's record was written (a file kept from an
+// earlier record whose release failed) is not this promote's: the resume
+// prints no P191 for it.
+func TestResumeIgnoresStaleRanAt(t *testing.T) {
+	r := openedCandidate(t)
+	m, ok, err := r.d.Pins().ReadPromoting()
+	if err != nil || !ok {
+		t.Fatalf("promote record = %v, %v", ok, err)
+	}
+	f, ok, err := r.d.Pins().ReadReplicaStartOff()
+	if err != nil || !ok {
+		t.Fatalf("file = %v, %v", ok, err)
+	}
+	f.RanAt, f.RanIO, f.RanSQL = m.At.Add(-time.Hour), "Yes", "Yes"
+	if err := r.d.Pins().WriteReplicaStartOff(f); err != nil {
+		t.Fatal(err)
+	}
+	res := promoteResult(t, r.run(r.params(proto.PromotePlanned)))
+	if l := r.p191Lines(); len(l) != 0 {
+		t.Errorf("P191 for a stop recorded before this promote: %q", l)
+	}
+	r.wantPromoted(res, proto.PromotePlanned)
+	r.wantNoStartOff("after the promote")
+}
+
 // TestFinishAndRestoreReleaseReplicaStartOff (rule 6): a failed release
 // does not change the promote's outcome; the file stays and the guard
 // releases at its next round.
@@ -1361,4 +1394,23 @@ func TestPromoteLeavesNoReplicaStartOff(t *testing.T) {
 			t.Errorf("after a restart the restored replica does not replicate by itself: IO %s, SQL %s", io, s)
 		}
 	})
+}
+
+// TestReplicaStartOffPerformanceSchemaOff (D0c fix round 1, check 3)
+// measures, on a mysqld started with performance_schema=OFF, whether
+// SET PERSIST_ONLY skip_replica_start is accepted and whether
+// performance_schema.persisted_variables shows it.
+func TestReplicaStartOffPerformanceSchemaOff(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{ExtraArgs: []string{"--performance-schema=OFF"}})
+	db := rootDB(t, inst)
+	t.Logf("@@global.performance_schema = %s", scalar(t, db, "SELECT @@global.performance_schema"))
+	_, err := db.Exec(setSkip)
+	t.Logf("%s -> err %v", setSkip, err)
+	var n int
+	qerr := db.QueryRow(`SELECT COUNT(*) FROM performance_schema.persisted_variables
+		WHERE VARIABLE_NAME IN ('skip_replica_start', 'skip_slave_start') AND UPPER(VARIABLE_VALUE) IN ('ON', '1')`).Scan(&n)
+	t.Logf("persisted_variables rows ON: %d, err %v", n, qerr)
+	inst.Restart(t)
+	db = rootDB(t, inst)
+	t.Logf("after a restart: @@global.skip_replica_start = %s", scalar(t, db, "SELECT @@global.skip_replica_start"))
 }

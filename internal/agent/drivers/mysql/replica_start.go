@@ -40,8 +40,9 @@ const ReplicaStartOffFile = "replica-start-off"
 //	Preexisting: the value was already persisted ON before the agent
 //	asked; the agent then never removes it. A persisted OFF is not ON.
 //	RanAt, RanIO, RanSQL: the guard found replication running on a
-//	writable holder and stopped it (rule 5). Written once, never
-//	overwritten, gone with the file. The resume prints P191 from them.
+//	writable holder and stopped it (rule 5). Written once per promote
+//	record (a stop older than the record's At is replaced), gone with the
+//	file. The resume prints P191 from them (ranThisPromote).
 type replicaStartOff struct {
 	At          time.Time
 	Preexisting bool
@@ -351,7 +352,8 @@ func (d *Driver) guardStopReplication(ctx context.Context, db *sql.DB) {
 	if role, err := d.pins.roleErr(); err != nil || (role != roleReplica && role != roleUnassigned) {
 		return
 	}
-	if _, ok, err := d.pins.ReadPromoting(); err != nil || !ok {
+	m, ok, err := d.pins.ReadPromoting()
+	if err != nil || !ok {
 		return
 	}
 	ro, err := replicaStartDB.readOnly(ctx, db)
@@ -372,13 +374,21 @@ func (d *Driver) guardStopReplication(ctx context.Context, db *sql.DB) {
 	d.replicaStartMu.Lock()
 	defer d.replicaStartMu.Unlock()
 	f, have, err := d.pins.readReplicaStartOff()
-	if err != nil || !have || !f.RanAt.IsZero() {
+	if err != nil || !have || ranThisPromote(f, m.At) {
 		return
 	}
 	f.RanAt, f.RanIO, f.RanSQL = d.now(), rs.IORunning, rs.SQLRunning
 	if err := d.pins.writeReplicaStartOff(f); err != nil {
 		d.errorLimited("the stop of replication could not be recorded; only this log keeps it", "err", err)
 	}
+}
+
+// ranThisPromote: f records a stop of replication made while the promote
+// record written at markerAt was on file. A stop recorded before it (a
+// file kept from an earlier record whose release failed) belongs to an
+// earlier promote: it is neither printed nor kept in place of a new one.
+func ranThisPromote(f replicaStartOff, markerAt time.Time) bool {
+	return !f.RanAt.IsZero() && !f.RanAt.Before(markerAt)
 }
 
 // errorLimited is warnLimited at the error level.
@@ -413,8 +423,9 @@ const textReplicationRanAgain = "replikasi server ini ditemukan berjalan lagi di
 // anything (writes are open; finishing the promote removes the channel),
 // and P191 is logged once when the guard recorded a stop of replication
 // (its states and time, the earlier) or checkResume stopped it now
-// (ranIO, ranSQL not empty).
-func (d *Driver) resumeReplicaStartOff(ctx context.Context, j *jobs.Job, db *sql.DB, oldSource, ranIO, ranSQL string) {
+// (ranIO, ranSQL not empty). m is the promote record being resumed: a
+// stop recorded before m.At is not this promote's (ranThisPromote).
+func (d *Driver) resumeReplicaStartOff(ctx context.Context, j *jobs.Job, db *sql.DB, m Promoting, ranIO, ranSQL string) {
 	if err := d.ensureReplicaStartOff(ctx, db, true); err != nil {
 		d.warn("promote resume: skip_replica_start could not be persisted", "err", err)
 	}
@@ -422,11 +433,11 @@ func (d *Driver) resumeReplicaStartOff(ctx context.Context, j *jobs.Job, db *sql
 	if ranIO != "" || ranSQL != "" {
 		at = d.now()
 	}
-	if f, ok, err := d.pins.readReplicaStartOff(); err == nil && ok && !f.RanAt.IsZero() {
+	if f, ok, err := d.pins.readReplicaStartOff(); err == nil && ok && ranThisPromote(f, m.At) {
 		at, ranIO, ranSQL = f.RanAt, f.RanIO, f.RanSQL
 	}
 	if !at.IsZero() {
-		j.Logf("warn", textReplicationRanAgain, ranIO, ranSQL, at.UTC().Format(time.RFC3339), oldSource)
+		j.Logf("warn", textReplicationRanAgain, ranIO, ranSQL, at.UTC().Format(time.RFC3339), m.OldSource)
 	}
 }
 

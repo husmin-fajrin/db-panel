@@ -275,7 +275,7 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 		if err != nil {
 			return res, err
 		}
-		d.resumeReplicaStartOff(ctx, j, db, m.OldSource, ranIO, ranSQL)
+		d.resumeReplicaStartOff(ctx, j, db, m, ranIO, ranSQL)
 		if step == openFinish {
 			// read_only OFF with super_read_only ON: the first
 			// write-opening statement was applied and a MySQL restart came
