@@ -36,7 +36,10 @@ var (
 	// superCovers are the dynamic privileges SUPER implies; SUPER does not
 	// stand in for the others (BACKUP_ADMIN, CLONE_ADMIN, PERSIST_RO_...,
 	// CONNECTION_ADMIN, which ALTER INSTANCE RELOAD TLS checks by name).
-	superCovers = map[string]bool{"SYSTEM_VARIABLES_ADMIN": true, "REPLICATION_SLAVE_ADMIN": true}
+	// Nor for SYSTEM_VARIABLES_ADMIN: MySQL 8.0.46 refuses SET PERSIST_ONLY
+	// (skip_replica_start, before a promote opens writes) to an account
+	// holding SUPER without it (error 3630), though SET PERSIST passes.
+	superCovers = map[string]bool{"REPLICATION_SLAVE_ADMIN": true}
 	// grantableDynamic are the dynamic privileges handed to the replication
 	// user (BACKUP_ADMIN) and the dump users (FLUSH_TABLES).
 	grantableDynamic = map[string]bool{"BACKUP_ADMIN": true, "FLUSH_TABLES": true}

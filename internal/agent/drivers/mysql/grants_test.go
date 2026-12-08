@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -21,9 +22,9 @@ func TestMissingGrants(t *testing.T) {
 			"GRANT " + allStatic + " ON *.* TO `adm`@`10.0.0.%` WITH GRANT OPTION",
 			"GRANT SYSTEM_VARIABLES_ADMIN, REPLICATION_SLAVE_ADMIN, BACKUP_ADMIN, CLONE_ADMIN, PERSIST_RO_VARIABLES_ADMIN, CONNECTION_ADMIN ON *.* TO `adm`@`10.0.0.%` WITH GRANT OPTION",
 		}, nil},
-		{"super stands in only for two dynamic privileges", []string{
+		{"super stands in only for REPLICATION_SLAVE_ADMIN", []string{
 			"GRANT " + allStatic + ", SUPER ON *.* TO `adm`@`10.0.0.%` WITH GRANT OPTION"},
-			[]string{"GRANT BACKUP_ADMIN, CLONE_ADMIN, PERSIST_RO_VARIABLES_ADMIN, CONNECTION_ADMIN" + to + " WITH GRANT OPTION"}},
+			[]string{"GRANT SYSTEM_VARIABLES_ADMIN, BACKUP_ADMIN, CLONE_ADMIN, PERSIST_RO_VARIABLES_ADMIN, CONNECTION_ADMIN" + to + " WITH GRANT OPTION"}},
 		{"dynamic privilege missing; BACKUP_ADMIN held but not grantable", []string{
 			"GRANT " + allStatic + " ON *.* TO `adm`@`10.0.0.%` WITH GRANT OPTION",
 			"GRANT SYSTEM_VARIABLES_ADMIN, BACKUP_ADMIN, CLONE_ADMIN, PERSIST_RO_VARIABLES_ADMIN, CONNECTION_ADMIN ON *.* TO `adm`@`10.0.0.%`",
@@ -133,5 +134,37 @@ func TestQuoteAccount(t *testing.T) {
 		if got := quoteAccount(in); got != want {
 			t.Errorf("quoteAccount(%q) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+// TestMissingGrantsSuperIsNotSystemVariablesAdmin (D0c, R128): MySQL
+// 8.0.46 refuses SET PERSIST_ONLY to an account holding SUPER but not
+// SYSTEM_VARIABLES_ADMIN (error 3630, TestReplicaStartOffRealMysqld (a2)),
+// so such an account is reported with SYSTEM_VARIABLES_ADMIN missing; an
+// account with exactly the required list is reported complete.
+func TestMissingGrantsSuperIsNotSystemVariablesAdmin(t *testing.T) {
+	const acct = "adm@localhost"
+	const version = "8.0.46"
+	req := requiredGrants(masterGrants, version)
+	without := func(drop string) []string {
+		var out []string
+		for _, p := range req.dynamic {
+			if p != drop {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	static := "GRANT " + strings.Join(req.static, ", ")
+	super := []string{static + ", SUPER ON *.* TO `adm`@`localhost` WITH GRANT OPTION",
+		"GRANT " + strings.Join(without("SYSTEM_VARIABLES_ADMIN"), ",") + " ON *.* TO `adm`@`localhost` WITH GRANT OPTION"}
+	want := []string{"GRANT SYSTEM_VARIABLES_ADMIN ON *.* TO 'adm'@'localhost'"}
+	if got := missingGrants(super, acct, req); !reflect.DeepEqual(got, want) {
+		t.Errorf("SUPER without SYSTEM_VARIABLES_ADMIN:\n got %q\nwant %q", got, want)
+	}
+	exact := []string{static + " ON *.* TO `adm`@`localhost` WITH GRANT OPTION",
+		"GRANT " + strings.Join(req.dynamic, ",") + " ON *.* TO `adm`@`localhost` WITH GRANT OPTION"}
+	if got := missingGrants(exact, acct, req); got != nil {
+		t.Errorf("exactly the required list: %q; want complete", got)
 	}
 }
