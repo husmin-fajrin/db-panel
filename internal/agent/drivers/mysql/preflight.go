@@ -122,9 +122,11 @@ type preflightFacts struct {
 	VersionComment string   // @@version_comment, which names forks such as Percona Server
 	Account        string   // CURRENT_USER()
 	MissingGrants  []string // GRANT statements the account lacks
-	// SuperReadOnly is @@global.super_read_only, read when grants are
-	// missing: a plain GRANT is refused on a locked server (error 1290).
-	// LockErr: it could not be read.
+	// ReadOnly and SuperReadOnly are @@global.read_only and
+	// @@global.super_read_only, read when grants are missing: root's
+	// plain GRANT is refused (error 1290) only when both are ON (measured,
+	// TestGrantsFourFlagStatesRealMysqld). LockErr: they could not be read.
+	ReadOnly      bool
 	SuperReadOnly bool
 	LockErr       error
 	Databases     []proto.DatabaseInfo
@@ -178,9 +180,10 @@ func gatherPreflight(ctx context.Context, h Host, db *sql.DB, p proto.PreflightP
 		return f, err
 	}
 	if f.MissingGrants = missingGrants(grants, f.Account, requiredGrants(required, version)); len(f.MissingGrants) > 0 {
-		// The fix the check prints depends on the lock: a plain GRANT is
-		// refused under super_read_only (error 1290).
-		f.LockErr = db.QueryRowContext(ctx, "SELECT @@global.super_read_only").Scan(&f.SuperReadOnly)
+		// The fix the check prints depends on the lock: root's plain
+		// GRANT is refused (error 1290) only with both flags ON.
+		f.LockErr = db.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only").
+			Scan(&f.ReadOnly, &f.SuperReadOnly)
 		return f, nil
 	}
 	if statusErr != nil {
@@ -305,7 +308,7 @@ func evaluatePreflight(p proto.PreflightParams, f preflightFacts) proto.Prefligh
 		case f.LockErr != nil:
 			c.Detail = fmt.Sprintf(grantsLockUnreadText, f.Account, f.LockErr)
 			c.FixSQL = f.MissingGrants
-		case f.SuperReadOnly:
+		case f.ReadOnly && f.SuperReadOnly:
 			c.Detail = fmt.Sprintf(grantsLockedText, f.Account)
 			c.FixSQL = lockedGrantSession(f.MissingGrants)
 		default:
@@ -340,22 +343,20 @@ func evaluatePreflight(p proto.PreflightParams, f preflightFacts) proto.Prefligh
 // statements: they could not run on a read-only server as they stand), T13
 // at the end of dedicated.
 const (
-	// grantsPlainText: the account lacks privileges on a server that is
-	// not locked read-only; FixSQL holds the GRANT statements.
+	// grantsPlainText: the account lacks privileges on a server where
+	// root's plain GRANT is accepted (not both read-only flags ON); FixSQL
+	// holds the GRANT statements.
 	grantsPlainText = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu periksa ulang"
-	// grantsLockedText (P210, not in the spec): the same on a server with
-	// super_read_only ON, where MySQL refuses a plain GRANT (error 1290);
-	// FixSQL holds lockedGrantSession. Measured for the dropped session
-	// (D0c fix round 2): the saved value is gone, the last statement is
-	// refused with error 1231, and read_only still reads 1 only on a
-	// server that was locked.
-	grantsLockedText = "akun %s belum punya semua hak yang dibutuhkan. Server ini terkunci baca-saja (super_read_only=ON), " +
-		"jadi GRANT biasa ditolak MySQL (galat 1290): jalankan pernyataan berikut di server ini sebagai root MySQL, semuanya " +
-		"dalam satu sesi (SET SESSION sql_log_bin = 0 menjaga GRANT itu di luar log biner, dan pernyataan terakhir " +
-		"mengembalikan kunci seperti semula), lalu periksa ulang. Bila satu pernyataan gagal di tengah jalan, tetap jalankan " +
-		"pernyataan terakhir di sesi yang sama. Bila sesinya terputus, nilai " + lockSavedVar + " ikut hilang dan pernyataan " +
-		"terakhir ditolak MySQL (galat 1231): jalankan SELECT @@global.read_only; bila jawabannya 1, server ini tadinya " +
-		"terkunci, jadi jalankan SET GLOBAL super_read_only = ON; bila 0, server ini tidak terkunci, jadi jangan jalankan apa-apa"
+	// grantsLockedText (P210, not in the spec): the same on a server
+	// locked for everyone (read_only and super_read_only ON), the one
+	// state where MySQL refuses root's plain GRANT (error 1290); FixSQL
+	// holds lockedGrantSession. From (read_only OFF, super_read_only ON)
+	// root's plain GRANT is accepted and applications write: the plain
+	// fix (D0c fix round 3, R138).
+	grantsLockedText = "akun %s belum punya semua hak yang dibutuhkan. Server ini terkunci baca-saja (read_only dan " +
+		"super_read_only ON), jadi GRANT biasa ditolak MySQL (galat 1290): jalankan pernyataan berikut di server ini sebagai " +
+		"root MySQL, semuanya dalam satu sesi (SET SESSION sql_log_bin = 0 menjaga GRANT itu di luar log biner, dan dua " +
+		"pernyataan terakhir mengembalikan kunci seperti semula), lalu periksa ulang. " + lockedGrantHalfway
 	// grantsLockUnreadText (P211, not in the spec) is below, built from
 	// lockedGrantSessionText.
 	grantsQuarantinedText = "akun %s belum punya semua hak yang dibutuhkan. Jalankan di server ini: sudo dbpanel " +
@@ -730,21 +731,32 @@ func worstStatus(checks []proto.Check) string {
 
 func gigabytes(b uint64) string { return fmt.Sprintf("%.2f GB", float64(b)/(1<<30)) }
 
-// lockSavedVar is the session variable lockedGrantSession keeps the lock in.
-const lockSavedVar = "@dbpanel_sro"
-
 // lockedGrantSession is the one root session that runs grants on a server
-// that may be locked read-only (R137): out of the binary log, the lock
-// saved, lifted, the grants, then the lock put back as it was, never
-// forced ON. Measured on MySQL 8.0 (D0c fix round 2): on a locked server
-// the grants land, both flags read ON again and gtid_executed is
-// unchanged; on an unlocked one both flags stay OFF.
+// that may be locked read-only (R137, R138): out of the binary log, both
+// flags saved, super_read_only lifted, the grants, then both put back,
+// super_read_only first, never forced ON. Measured on MySQL 8.0 from all
+// four (read_only, super_read_only) states (D0c fix round 3,
+// TestGrantsFourFlagStatesRealMysqld): an ordinary account writes
+// exactly as before and gtid_executed is unchanged; the flags come back
+// exactly except from (OFF,ON), which ends (OFF,OFF) because setting
+// read_only OFF turns super_read_only OFF.
 func lockedGrantSession(grants []string) []string {
-	out := []string{"SET SESSION sql_log_bin = 0", "SET " + lockSavedVar + " = @@global.super_read_only",
+	out := []string{"SET SESSION sql_log_bin = 0",
+		"SET @dbpanel_ro = @@global.read_only, @dbpanel_sro = @@global.super_read_only",
 		"SET GLOBAL super_read_only = OFF"}
 	out = append(out, grants...)
-	return append(out, "SET GLOBAL super_read_only = "+lockSavedVar)
+	return append(out, "SET GLOBAL super_read_only = @dbpanel_sro", "SET GLOBAL read_only = @dbpanel_ro")
 }
+
+// lockedGrantHalfway (R138, N2-2) is what P190, P210 and P211 say about a
+// session that stops half-way or drops. Measured: a dropped session
+// loses both saved values, each restore then answers error 1231, and
+// read_only still reads as it did before the session.
+const lockedGrantHalfway = "Bila satu pernyataan gagal di tengah jalan, tetap jalankan dua pernyataan terakhir di sesi " +
+	"yang sama. Bila sesinya terputus, nilai @dbpanel_ro dan @dbpanel_sro ikut hilang dan dua pernyataan terakhir ditolak " +
+	"MySQL (galat 1231): jalankan SELECT @@global.read_only; bila jawabannya 1, aplikasi tidak bisa menulis ke server ini, " +
+	"jadi jalankan SET GLOBAL super_read_only = ON; bila 0, aplikasi bisa menulis seperti sebelumnya, jadi jangan jalankan " +
+	"apa-apa"
 
 // lockedGrantSessionText is lockedGrantSession written in a text, the
 // grants named "pernyataan GRANT itu" (P190, P211).
@@ -754,4 +766,4 @@ var lockedGrantSessionText = strings.Join(lockedGrantSession([]string{"pernyataa
 // read; FixSQL holds the plain GRANT statements.
 var grantsLockUnreadText = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu " +
 	"periksa ulang. Kunci baca-saja server ini tidak bisa dibaca (%v): bila MySQL menolak GRANT itu dengan galat 1290 " +
-	"(super_read_only), jalankan dalam satu sesi root: " + lockedGrantSessionText
+	"(super_read_only), jalankan dalam satu sesi root: " + lockedGrantSessionText + ". " + lockedGrantHalfway

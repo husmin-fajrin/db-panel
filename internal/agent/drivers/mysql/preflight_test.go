@@ -867,52 +867,63 @@ func TestGrantsCheckOnQuarantinedHasNoFixSQL(t *testing.T) {
 	}
 }
 
+// lockHalfway is the clause P190, P210 and P211 share (R138, N2-2): what
+// to run when the root session stops half-way or drops.
+const lockHalfway = "Bila satu pernyataan gagal di tengah jalan, tetap jalankan dua pernyataan terakhir di sesi yang sama. " +
+	"Bila sesinya terputus, nilai @dbpanel_ro dan @dbpanel_sro ikut hilang dan dua pernyataan terakhir ditolak MySQL " +
+	"(galat 1231): jalankan SELECT @@global.read_only; bila jawabannya 1, aplikasi tidak bisa menulis ke server ini, jadi " +
+	"jalankan SET GLOBAL super_read_only = ON; bila 0, aplikasi bisa menulis seperti sebelumnya, jadi jangan jalankan apa-apa"
+
+// lockSessionText is the root session as P190 and P211 write it.
+const lockSessionText = "SET SESSION sql_log_bin = 0; SET @dbpanel_ro = @@global.read_only, @dbpanel_sro = " +
+	"@@global.super_read_only; SET GLOBAL super_read_only = OFF; pernyataan GRANT itu; SET GLOBAL super_read_only = " +
+	"@dbpanel_sro; SET GLOBAL read_only = @dbpanel_ro"
+
 // p210 and p211 are the grants check's texts on a server locked
-// read-only (super_read_only ON) and on one whose lock cannot be read.
+// read-only for everyone (read_only and super_read_only ON) and on one
+// whose flags cannot be read.
 const (
-	p210 = "akun %s belum punya semua hak yang dibutuhkan. Server ini terkunci baca-saja (super_read_only=ON), jadi GRANT " +
-		"biasa ditolak MySQL (galat 1290): jalankan pernyataan berikut di server ini sebagai root MySQL, semuanya dalam satu " +
-		"sesi (SET SESSION sql_log_bin = 0 menjaga GRANT itu di luar log biner, dan pernyataan terakhir mengembalikan kunci " +
-		"seperti semula), lalu periksa ulang. Bila satu pernyataan gagal di tengah jalan, tetap jalankan pernyataan terakhir " +
-		"di sesi yang sama. Bila sesinya terputus, nilai @dbpanel_sro ikut hilang dan pernyataan terakhir ditolak MySQL " +
-		"(galat 1231): jalankan SELECT @@global.read_only; bila jawabannya 1, server ini tadinya terkunci, jadi jalankan " +
-		"SET GLOBAL super_read_only = ON; bila 0, server ini tidak terkunci, jadi jangan jalankan apa-apa"
+	p210 = "akun %s belum punya semua hak yang dibutuhkan. Server ini terkunci baca-saja (read_only dan super_read_only ON), " +
+		"jadi GRANT biasa ditolak MySQL (galat 1290): jalankan pernyataan berikut di server ini sebagai root MySQL, semuanya " +
+		"dalam satu sesi (SET SESSION sql_log_bin = 0 menjaga GRANT itu di luar log biner, dan dua pernyataan terakhir " +
+		"mengembalikan kunci seperti semula), lalu periksa ulang. " + lockHalfway
 	p211 = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu periksa ulang. " +
 		"Kunci baca-saja server ini tidak bisa dibaca (%v): bila MySQL menolak GRANT itu dengan galat 1290 (super_read_only), " +
-		"jalankan dalam satu sesi root: SET SESSION sql_log_bin = 0; SET @dbpanel_sro = @@global.super_read_only; SET GLOBAL " +
-		"super_read_only = OFF; pernyataan GRANT itu; SET GLOBAL super_read_only = @dbpanel_sro"
+		"jalankan dalam satu sesi root: " + lockSessionText + ". " + lockHalfway
 	grantsPlain = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu periksa ulang"
 )
 
-// TestGrantsFixFollowsReadOnlyLock (R134): the grants check's fix is
-// true for the lock the server reads: locked (super_read_only ON), the
-// GRANT statements inside the four-statement root session; unlocked, the
-// plain GRANT; the lock unread, the plain GRANT with what to do on error
-// 1290.
+// TestGrantsFixFollowsReadOnlyLock (R134, R138): the grants check's fix
+// is true for the flags the server reads: the recipe only from (ON,ON),
+// where root's plain GRANT is refused (TestGrantsFourFlagStatesRealMysqld);
+// the plain GRANT from (ON,OFF), (OFF,OFF) and (OFF,ON); either flag
+// unread, the plain GRANT with what to do on error 1290.
 func TestGrantsFixFollowsReadOnlyLock(t *testing.T) {
 	missing := []string{"GRANT SYSTEM_VARIABLES_ADMIN ON *.* TO 'adm'@'localhost'", "GRANT USAGE ON *.* TO 'adm'@'localhost' WITH GRANT OPTION"}
 	base := mysql.PreflightFacts{Status: proto.MySQLStatus{Version: "8.0.46"}, Account: "adm@localhost", MissingGrants: missing}
 	p := proto.PreflightParams{Role: "master"}
-
-	locked := base
-	locked.SuperReadOnly = true
-	c := wantCheck(t, mysql.EvaluatePreflight(p, locked), "grants", proto.CheckFail)
-	wantSQL := append(append([]string{"SET SESSION sql_log_bin = 0", "SET @dbpanel_sro = @@global.super_read_only",
-		"SET GLOBAL super_read_only = OFF"}, missing...), "SET GLOBAL super_read_only = @dbpanel_sro")
-	if c.Detail != fmt.Sprintf(p210, "adm@localhost") || !reflect.DeepEqual(c.FixSQL, wantSQL) {
-		t.Errorf("locked:\n detail %q\nFixSQL %q\nwant %q\n%q", c.Detail, c.FixSQL, fmt.Sprintf(p210, "adm@localhost"), wantSQL)
-	}
-
-	c = wantCheck(t, mysql.EvaluatePreflight(p, base), "grants", proto.CheckFail)
-	if c.Detail != fmt.Sprintf(grantsPlain, "adm@localhost") || !reflect.DeepEqual(c.FixSQL, missing) {
-		t.Errorf("unlocked: detail %q, FixSQL %q", c.Detail, c.FixSQL)
+	wantSQL := append(append([]string{"SET SESSION sql_log_bin = 0",
+		"SET @dbpanel_ro = @@global.read_only, @dbpanel_sro = @@global.super_read_only",
+		"SET GLOBAL super_read_only = OFF"}, missing...),
+		"SET GLOBAL super_read_only = @dbpanel_sro", "SET GLOBAL read_only = @dbpanel_ro")
+	for _, s := range fourLockStates {
+		f := base
+		f.ReadOnly, f.SuperReadOnly = s.ro, s.sro
+		c := wantCheck(t, mysql.EvaluatePreflight(p, f), "grants", proto.CheckFail)
+		detail, sql := fmt.Sprintf(grantsPlain, "adm@localhost"), missing
+		if s.ro && s.sro {
+			detail, sql = fmt.Sprintf(p210, "adm@localhost"), wantSQL
+		}
+		if c.Detail != detail || !reflect.DeepEqual(c.FixSQL, sql) {
+			t.Errorf("%s:\n detail %q\nFixSQL %q\nwant %q\n%q", s, c.Detail, c.FixSQL, detail, sql)
+		}
 	}
 
 	unread := base
 	unread.LockErr = errors.New("Error 2013: Lost connection")
-	c = wantCheck(t, mysql.EvaluatePreflight(p, unread), "grants", proto.CheckFail)
+	c := wantCheck(t, mysql.EvaluatePreflight(p, unread), "grants", proto.CheckFail)
 	if c.Detail != fmt.Sprintf(p211, "adm@localhost", unread.LockErr) || !reflect.DeepEqual(c.FixSQL, missing) {
-		t.Errorf("lock unread: detail %q, FixSQL %q", c.Detail, c.FixSQL)
+		t.Errorf("lock unread:\n detail %q\nwant   %q\nFixSQL %q", c.Detail, fmt.Sprintf(p211, "adm@localhost", unread.LockErr), c.FixSQL)
 	}
 }
 
@@ -934,7 +945,7 @@ func TestGrantsFixRunsOnLockedReplica(t *testing.T) {
 	// R137: nothing in them forces the lock ON; the last puts back what
 	// the second saved.
 	if slices.Contains(c.FixSQL, "SET GLOBAL super_read_only = ON") ||
-		c.FixSQL[len(c.FixSQL)-1] != "SET GLOBAL super_read_only = @dbpanel_sro" {
+		c.FixSQL[len(c.FixSQL)-1] != "SET GLOBAL read_only = @dbpanel_ro" {
 		t.Errorf("FixSQL %q forces the lock or does not restore it", c.FixSQL)
 	}
 	before := gtidExecuted(t, root)
@@ -1174,4 +1185,44 @@ func TestGrantsFourFlagStatesRealMysqld(t *testing.T) {
 			t.Errorf("%s: gtid_executed changed", s)
 		}
 	}
+}
+
+// TestGrantsFixFromWritableSuperLockedState (R138) runs the grants check
+// end to end from (read_only OFF, super_read_only ON), the state a
+// promoted master reaches with a replica's super_read_only=ON in its
+// option file: the preflight gives the plain GRANT, root runs the printed
+// statements, an ordinary account still writes, and the check passes.
+func TestGrantsFixFromWritableSuperLockedState(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	base, err := os.ReadFile(inst.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := rootDB(t, inst)
+	execAll(t, root, "CREATE DATABASE toko", "CREATE TABLE toko.t (id INT PRIMARY KEY)",
+		"CREATE USER 'app'@'localhost'", "GRANT INSERT ON toko.* TO 'app'@'localhost'",
+		"CREATE USER 'limited'@'%' IDENTIFIED BY 'pw-1'", "GRANT SELECT ON *.* TO 'limited'@'%'")
+	enterLockState(t, inst, root, base, lockState{false, true})
+	app := accountDB(t, inst, "app")
+	if err := appWrites(t, app, 1); err != nil {
+		t.Fatalf("before: the application cannot write: %v", err)
+	}
+	h := inst.HostWith(&memCreds{proto.ConnectParams{User: "limited", Password: "pw-1", Host: "127.0.0.1", Port: inst.Port}})
+	p := proto.PreflightParams{Role: "master"}
+	c := wantCheck(t, callPreflight(t, h, p), "grants", proto.CheckFail)
+	if c.Detail != fmt.Sprintf(grantsPlain, "limited@%") || slices.ContainsFunc(c.FixSQL, func(q string) bool {
+		return strings.Contains(q, "read_only")
+	}) {
+		t.Fatalf("(OFF,ON): detail %q, FixSQL %q; want the plain GRANT", c.Detail, c.FixSQL)
+	}
+	if err := runSession(t, root, c.FixSQL); err != nil {
+		t.Fatalf("the printed statements: %v", err)
+	}
+	if err := appWrites(t, app, 2); err != nil {
+		t.Errorf("after: the application cannot write: %v", err)
+	}
+	if sro, ro := readOnly(t, root); ro || !sro {
+		t.Errorf("after: read_only=%v super_read_only=%v; want as before (OFF,ON)", ro, sro)
+	}
+	wantCheck(t, callPreflight(t, h, p), "grants", proto.CheckOK)
 }

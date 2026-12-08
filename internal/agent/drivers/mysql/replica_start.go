@@ -178,7 +178,7 @@ var textReplicaStartOffTail = ". Jalankan promote lagi. Bila tetap gagal, sebabn
 	"SYSTEM_VARIABLES_ADMIN dan PERSIST_RO_VARIABLES_ADMIN; pernyataan GRANT untuk hak yang dilaporkan kurang, dengan nama " +
 	"akunnya, ada di halaman server ini di panel (klik Segarkan dulu). Pada server yang terkunci baca-saja, administrator " +
 	"MySQL menjalankan GRANT itu di server ini sebagai root MySQL, dalam satu sesi dan tanpa masuk log biner: " +
-	lockedGrantSessionText + ". Bila " +
+	lockedGrantSessionText + ". " + lockedGrantHalfway + ". Bila " +
 	"sebabnya persisted_globals_load=OFF: hapus pengaturan itu dari konfigurasi MySQL server ini, lalu restart MySQL di " +
 	"server ini. Sesudah itu jalankan promote lagi"
 
