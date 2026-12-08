@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
+	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/panel/web"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -292,5 +294,126 @@ func TestE2EAgentBusy(t *testing.T) {
 	}
 	if loc := ui.postRedirect(refresh, nil); !strings.HasPrefix(loc, serverPath(ag.srv)+"?pesan=") {
 		t.Fatalf("Segarkan after the commands ended redirected to %q", loc)
+	}
+}
+
+// Operator texts of Task D19 the end-to-end test looks for.
+const (
+	// P147: the job log line of a rebuild a panel restart cut off; %s is the
+	// old master.
+	text5b3P147 = "Panel dimulai ulang selagi bangun ulang ini berjalan. Panel meminta agent server %s mengakhiri " +
+		"persetujuan root begitu agent itu tersambung."
+	// The job's error after a restart.
+	text5b3ResumeError = "panel dimulai ulang saat job berjalan"
+)
+
+// freeLoopbackAddr is a loopback address with a port nothing listens on.
+func freeLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
+}
+
+// restartPanel stops the panel and starts a new one on the same data, at
+// the same addresses (the agents reconnect to them), and logs in again.
+func (e *e2ePromoteTopology) restartPanel(t *testing.T) {
+	t.Helper()
+	e.stopPanel()
+	if err := e.p.Close(); err != nil {
+		t.Fatalf("close the panel: %v", err)
+	}
+	p, err := New(e.opts)
+	if err != nil {
+		t.Fatalf("start the panel again: %v", err)
+	}
+	t.Cleanup(func() { p.Close() })
+	trustPanel(p)
+	configureE2EMonitoring(t, p, e.tg)
+	uiAddr, stop := startPanel(t, p)
+	e.p, e.stopPanel = p, stop
+	e.ui = newUIClient(t, "https://"+uiAddr)
+	e.ui.login(readInitialPassword(t, e.opts))
+}
+
+// TestE2EPanelRestartMidCopyNeedsNewApproval (Task D19): the panel is
+// stopped while the copy of a rebuild runs on the old master, root's
+// approval already used by it. The panel started again fails the job, owes
+// the agent the end of that approval (P147) and sends it when the agent
+// connects (T21); "Ulangi" then stops at the approval with a new code,
+// not the one the copy used.
+func TestE2EPanelRestartMidCopyNeedsNewApproval(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopologyWith(t, func(o *Options) {
+		o.HTTPAddr, o.AgentAddr = freeLoopbackAddr(t), freeLoopbackAddr(t)
+	})
+	m, ra := e.master, e.ra
+	e.promotePlannedTo(t, ra)
+	formPath := fmt.Sprintf("/masters/%d/replicas/new?bangun-ulang=%d", ra.srv(), m.srv())
+	firstCode := approveCodeOf(e.ui.get(formPath))
+	if firstCode == "" {
+		t.Fatal("the rebuild form shows no code")
+	}
+	id := e.startRebuild(t, ra, m)
+
+	// The panel is stopped as soon as the copy command is sent.
+	approvedAt := -1
+	waitForWithin(t, e2eCreateTimeout, "the copy of the rebuild to be sent", func() bool {
+		j, _, err := e.p.Store.GetJob(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch j.Status {
+		case store.JobWaiting:
+			if approvedAt != j.CurrentStep {
+				e.ui.approveJobAck(j, false, rebuildApproveTick(t, j))
+				approvedAt = j.CurrentStep
+			}
+		case store.JobRunning:
+			return strings.Contains(j.ParamsJSON, `"copy_sent":true`)
+		default:
+			t.Fatalf("rebuild ended %s before its copy was sent: %s\n%s", j.Status, j.Error, jobLogText(t, e.p, id))
+		}
+		return false
+	})
+	e.restartPanel(t)
+
+	// The restart fails the job, which owes the end of the approval; the
+	// agent reconnects and is sent it.
+	waitForWithin(t, e2eWait, "the agent to connect to the new panel", func() bool { return e.p.Hub.IsOnline(m.srv()) })
+	job := waitJob(t, e.p, id, e2eWait, nil)
+	if job.Status != store.JobFailed || job.Error != text5b3ResumeError {
+		t.Fatalf("rebuild after the restart ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, id))
+	}
+	waitForWithin(t, e2eWait, "the owed end of the approval to be paid", func() bool {
+		j, _, err := e.p.Store.GetJob(id)
+		return err == nil && !strings.Contains(j.ParamsJSON, `"approval_end_debt":true`)
+	})
+	log := jobLogText(t, e.p, id)
+	for _, want := range []string{fmt.Sprintf(text5b3P147, m.name), fmt.Sprintf(text5b3T21, m.name)} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("job log lacks %q:\n%s", want, log)
+		}
+	}
+
+	// Ulangi stops at the approval, with a code root has not used.
+	jobPath := "/jobs/" + id
+	j, _, err := e.p.Store.GetJob(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := e.ui.retryForm(id, m.srv(), orchestrator.RebuildAsksBackupTick(j))
+	status, body := e.ui.post(jobPath+"/retry", form)
+	refusal := pageText(body)
+	code := approveCodeOf(refusal)
+	if status != http.StatusConflict || !strings.Contains(refusal, "butuh persetujuan di server itu") || code == "" ||
+		code == firstCode {
+		t.Fatalf("Ulangi after the restart = %d (code the copy used %s):\n%s", status, firstCode, refusal)
+	}
+	if j, _, _ := e.p.Store.GetJob(id); j.Status != store.JobFailed {
+		t.Fatalf("job after the refused Ulangi = %+v", j)
 	}
 }

@@ -427,7 +427,7 @@ func TestEndApprovalTexts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if g.e.r.endRebuildApproval(ctx, g.m.id) {
+	if out, _ := g.e.r.endRebuildApproval(ctx, g.m.id, ""); out == endEnded {
 		t.Error("a silent agent counted as ended")
 	}
 	if took := time.Since(start); took > 5*time.Second {

@@ -233,6 +233,9 @@ type Runner struct {
 	retries   map[int64]*quarantineDue
 	retryScan time.Duration
 	retryOnce sync.Once
+	// debtMu: one end request of an owed approval at a time
+	// (payApprovalDebt).
+	debtMu sync.Mutex
 
 	// ports keeps the gate's probes of the masters' MySQL ports.
 	ports portProbes
@@ -1103,7 +1106,11 @@ func (r *Runner) launchRefused(id string) error {
 // promote's lock record stands, as its Ulangi is.
 func (r *Runner) Approve(jobID string, ack JobAck) error {
 	connsClear := r.retryConnectionsClear(jobID, ack)
-	if err := r.rebuildApprovalForJob(jobID, ack.Approval); err != nil {
+	seen := ack.Approval
+	if seen == nil {
+		seen = new(ApprovalSeen)
+	}
+	if err := r.rebuildApprovalForJob(jobID, seen); err != nil {
 		return err
 	}
 	r.startMu.Lock()
@@ -1133,6 +1140,9 @@ func (r *Runner) Approve(jobID string, ack JobAck) error {
 		return err
 	}
 	if err := r.confirmDrop(j, ack, false, connsClear); err != nil {
+		return err
+	}
+	if err := r.storeApprovalID(jobID, approvalIDOf(*seen)); err != nil {
 		return err
 	}
 	return r.launch(jobID, action{kind: actApprove, step: j.CurrentStep})
@@ -1182,7 +1192,11 @@ func (r *Runner) refuseCutWipeList(j store.Job) error {
 // refuses and nothing changes.
 func (r *Runner) Retry(jobID string, ack JobAck) error {
 	connsClear := r.retryConnectionsClear(jobID, ack)
-	if err := r.rebuildApprovalForJob(jobID, ack.Approval); err != nil {
+	seen := ack.Approval
+	if seen == nil {
+		seen = new(ApprovalSeen)
+	}
+	if err := r.rebuildApprovalForJob(jobID, seen); err != nil {
 		return err
 	}
 	// Agent reads, before startMu; judged under it.
@@ -1254,6 +1268,9 @@ func (r *Runner) Retry(jobID string, ack JobAck) error {
 			return err
 		}
 		if err := r.confirmDrop(j, ack, true, connsClear); err != nil {
+			return err
+		}
+		if err := r.storeApprovalID(jobID, approvalIDOf(*seen)); err != nil {
 			return err
 		}
 		// A failed (or partial) job is reopened before startMu is
@@ -1541,6 +1558,7 @@ func (r *Runner) resumeJobs(ctx context.Context) []store.Job {
 			continue
 		}
 		now := r.now()
+		owed := r.oweApprovalEnd(j)
 		if err := r.d.Store.SetStep(j.ID, j.CurrentStep, store.StepFailed, resumeError, now); err != nil {
 			r.log.Warn("fail step on resume", "job", j.ID, "err", err)
 		}
@@ -1566,6 +1584,9 @@ func (r *Runner) resumeJobs(ctx context.Context) []store.Job {
 		}
 		if _, err := r.d.Store.AppendJobLog(j.ID, "error", resumeError, now); err != nil {
 			r.log.Warn("job log", "job", j.ID, "err", err)
+		}
+		if owed {
+			r.jobLogLine(j.ID, "warn", fmt.Sprintf(approvalRestartedText, r.nameOf(j.ServerID)))
 		}
 		r.jobFailed(j.ServerID, j.ID, j.Kind, r.stepName(j.ID, j.CurrentStep), resumeError)
 		if j.Kind == KindTightenTLS {
@@ -1849,6 +1870,17 @@ type jobState struct {
 	// the answer and the save leaves it unset (the safe side); a Retry of
 	// the connect step sets it.
 	QuarantineEnded bool `json:"quarantine_ended,omitempty"`
+	// ApprovalID: the id of root's approval (RebuildApprovalResult.ApprovalID)
+	// the attempt that started last began under; the end request names it,
+	// so an approval root gave later is not ended. Empty when the agent
+	// named none.
+	ApprovalID string `json:"approval_id,omitempty"`
+	// ApprovalEndDebt: the end of that approval is still owed to the
+	// agent (a restart cut the attempt off, or the agent did not answer
+	// "ended"). It is paid when the agent connects, on "Ulangi" and on a
+	// new rebuild of the server, and until then neither sends a
+	// protected command (payApprovalDebt).
+	ApprovalEndDebt bool `json:"approval_end_debt,omitempty"`
 	// RebuildPromotionID: the promotion whose old master this rebuild
 	// rebuilds, recorded at its start (H-4); RebuildCopyState matches the
 	// job to the promotion by it. Jobs stored before it have 0.

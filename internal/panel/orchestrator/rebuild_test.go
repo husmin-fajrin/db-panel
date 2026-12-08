@@ -386,7 +386,7 @@ func TestCancelTimeoutBoundsEndRequest(t *testing.T) {
 		g.e.hub.Attach(g.m.id, dc)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 		defer cancel()
-		if !g.e.r.endRebuildApproval(ctx, g.m.id) {
+		if out, _ := g.e.r.endRebuildApproval(ctx, g.m.id, ""); out != endEnded {
 			t.Fatal("not ended")
 		}
 		within(t, "direct", dc.lefts())

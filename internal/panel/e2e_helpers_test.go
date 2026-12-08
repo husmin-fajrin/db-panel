@@ -839,6 +839,10 @@ type e2ePromoteTopology struct {
 	tg             *fakeTelegram
 	logs           *syncBuffer
 	master, ra, rb *e2eNode
+	// opts are the panel's options and stopPanel ends its Run; restartPanel
+	// uses them.
+	opts      Options
+	stopPanel func()
 }
 
 // startE2EPromoteTopology starts three mysqld instances (the baseline
@@ -846,6 +850,13 @@ type e2ePromoteTopology struct {
 // three agents, then runs "Siapkan master" and "Buat replika" of every
 // database twice over the UI. Replica B's create starts once A is ready.
 func startE2EPromoteTopology(t *testing.T) *e2ePromoteTopology {
+	t.Helper()
+	return startE2EPromoteTopologyWith(t, nil)
+}
+
+// startE2EPromoteTopologyWith is startE2EPromoteTopology with tune
+// applied to the panel's options before it starts.
+func startE2EPromoteTopologyWith(t *testing.T, tune func(*Options)) *e2ePromoteTopology {
 	t.Helper()
 	start := time.Now()
 	// The instances first, so their cleanup (stop mysqld) runs last.
@@ -864,6 +875,10 @@ func startE2EPromoteTopology(t *testing.T) *e2ePromoteTopology {
 	// The agents' version (version.Version), as after an update of both:
 	// a promotion refuses agents of another version than the panel's.
 	o.Version = version.Version
+	if tune != nil {
+		tune(&o)
+	}
+	e.opts = o
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("panel and agent log:\n%s", tail(e.logs.String(), 300))
@@ -872,7 +887,8 @@ func startE2EPromoteTopology(t *testing.T) *e2ePromoteTopology {
 	e.p = newPanel(t, o)
 	e.tg = newFakeTelegram(t)
 	configureE2EMonitoring(t, e.p, e.tg)
-	uiAddr, _ := startPanel(t, e.p)
+	uiAddr, stop := startPanel(t, e.p)
+	e.stopPanel = stop
 	for _, n := range []*e2eNode{e.master, e.ra, e.rb} {
 		n.agent = pairE2EAgent(t, e.p, n.name, n.inst, e.logs)
 		n.agent.start(t)

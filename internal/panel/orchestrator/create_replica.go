@@ -94,6 +94,14 @@ func (r *Runner) StartCreateReplica(ctx context.Context, p CreateReplicaParams) 
 	if p.MasterServerID == p.TargetServerID {
 		return "", errors.New("server tujuan tidak boleh sama dengan master")
 	}
+	// The end of an earlier attempt's approval, if still owed, is paid
+	// before anything else is asked of the old master; until it is paid
+	// nothing protected is sent (P164).
+	if p.RebuildOldMaster {
+		if err := r.payDebtsOf(ctx, p.TargetServerID); err != nil {
+			return "", err
+		}
+	}
 	// What the rebuild throws away is read again now, before the start
 	// lock (an agent call), not taken from the form: connections can have
 	// come back since it was drawn.
@@ -110,8 +118,12 @@ func (r *Runner) StartCreateReplica(ctx context.Context, p CreateReplicaParams) 
 	}
 	// Root's approval on the old master, asked before the start lock (an
 	// agent call): its agent refuses the wipe without one anyway.
+	seen := p.Approval
+	if seen == nil {
+		seen = new(ApprovalSeen)
+	}
 	if p.RebuildOldMaster {
-		if err := r.requireRebuildApproval(ctx, p.TargetServerID, p.Approval); err != nil {
+		if err := r.requireRebuildApproval(ctx, p.TargetServerID, seen); err != nil {
 			return "", err
 		}
 		// After a panel restart the agent may still be copying for the
@@ -235,6 +247,8 @@ func (r *Runner) StartCreateReplica(ctx context.Context, p CreateReplicaParams) 
 	st := jobState{MasterServerID: p.MasterServerID, Databases: dbs, ForceDump: p.ForceDump, ConfirmWipe: p.ConfirmWipe,
 		RebuildOldMaster: p.RebuildOldMaster, AcceptConnections: p.RebuildOldMaster && p.AcceptConnections}
 	if p.RebuildOldMaster {
+		// The approval this attempt begins under: its end request names it.
+		st.ApprovalID = approvalIDOf(*seen)
 		// The promotion this rebuild belongs to (H-4: matched by identity,
 		// not by the clock).
 		// Without it (a store error) the job is matched by time, as one

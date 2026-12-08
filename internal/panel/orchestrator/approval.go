@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/redact"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -161,8 +162,14 @@ func (r *Runner) rebuildApprovalForJob(jobID string, seen *ApprovalSeen) error {
 	if !st.RebuildOldMaster {
 		return nil
 	}
+	// The end an earlier attempt's approval is owed comes first: until
+	// it is paid nothing protected is sent (P164).
 	ctx, cancel := context.WithTimeout(r.base, callTimeout)
 	defer cancel()
+	if paid, err := r.payApprovalDebt(ctx, jobID); !paid {
+		r.log.Info("rebuild approval end still owed", "job", jobID, "server_id", j.ServerID, "err", logErr(err))
+		return r.approvalDebtRefusal(j.ServerID, err)
+	}
 	return r.requireRebuildApproval(ctx, j.ServerID, seen)
 }
 
@@ -318,22 +325,73 @@ const (
 	approvalMayLastText     = `Persetujuan root di server %s mungkin masih berlaku sampai 24 jam sejak disetujui. Bila bangun ulang tidak dilanjutkan, akhiri di server itu: sudo dbpanel agent approve batal`
 )
 
+// endOutcome is how an end request to an agent went.
+type endOutcome int
+
+const (
+	// endFailed: no answer, an error, or an answer that is not "ended".
+	endFailed endOutcome = iota
+	// endEnded: the agent answered ended.
+	endEnded
+	// endUnknown: an agent without the command (0.2.0): it ends nothing
+	// and owes nothing.
+	endUnknown
+)
+
 // endRebuildApproval asks serverID's agent to end root's approval of its
-// rebuild (mysql.endRebuildApproval, R-203), within cancelTimeout. ended
-// is true only when the agent answered so; an agent without the command
-// (0.2.0), no answer or any other error is false. An unknown command is
-// expected here and does not mark the agent as needing an upgrade: that
-// agent ends nothing, and T21b says so.
-func (r *Runner) endRebuildApproval(ctx context.Context, serverID int64) (ended bool) {
+// rebuild (mysql.endRebuildApproval, R-203), within cancelTimeout. id is
+// the approval the attempt began under (RebuildApprovalResult.ApprovalID):
+// the agent ends only that one. An empty id is sent as no field at all, and
+// the agent then ends the approval on file whichever it is (a 0.2.0 panel's
+// request). An agent without the command (0.2.0) is endUnknown; it does
+// not mark the agent as needing an upgrade: that agent ends nothing, and
+// T21b says so. No answer or any other error is endFailed, with the error.
+func (r *Runner) endRebuildApproval(ctx context.Context, serverID int64, id string) (endOutcome, error) {
 	ctx, cancel := context.WithTimeout(ctx, cancelTimeout)
 	defer cancel()
 	var res proto.EndRebuildApprovalResult
-	if err := r.d.Hub.Call(ctx, serverID, "mysql.endRebuildApproval", nil, &res); err != nil {
+	err := r.d.Hub.Call(ctx, serverID, "mysql.endRebuildApproval", proto.EndRebuildApprovalParams{ApprovalID: id}, &res)
+	if errors.Is(err, &proto.Error{Code: proto.CodeUnknownCommand}) {
 		r.log.Warn("end rebuild approval", "server_id", serverID, "err", logErr(err))
-		return false
+		return endUnknown, nil
 	}
-	return res.Ended
+	if err != nil {
+		r.log.Warn("end rebuild approval", "server_id", serverID, "err", logErr(err))
+		return endFailed, err
+	}
+	if !res.Ended {
+		return endFailed, errEndNotEnded
+	}
+	return endEnded, nil
 }
+
+// errEndNotEnded is an agent's answer to the end request that is not
+// "ended".
+var errEndNotEnded = errors.New("agent did not answer ended")
+
+// approvalIDOf is the id of the approval an answer shows as holding (from
+// which an attempt that uses it names it in its end request): "" for an
+// answer that was not read, shows none, or names one that cannot be an id
+// (the agent's words are bounded: printable, at most maxApprovalID bytes).
+func approvalIDOf(seen ApprovalSeen) string {
+	if !seen.Read || !seen.Result.Required || !seen.Result.Approved {
+		return ""
+	}
+	id := seen.Result.ApprovalID
+	if len(id) > maxApprovalID {
+		return ""
+	}
+	for _, c := range id {
+		if c < ' ' || c == 0x7f {
+			return ""
+		}
+	}
+	return id
+}
+
+// maxApprovalID bounds an approval id taken from an agent (source host:port
+// and a time).
+const maxApprovalID = 300
 
 // approvalQuarantineEndedText is P60 (the task brief's text): endApprovalAfter
 // when the live report says the quarantine already ended; %s is the old
@@ -365,15 +423,22 @@ func (jr *jobRun) endApprovalAfter(ctx context.Context, st jobState, canceled bo
 		jr.logf("warn", approvalQuarantineEndedText, name)
 		return
 	}
-	if jr.r.endRebuildApproval(ctx, jr.job.ServerID) {
+	outcome, _ := jr.r.endRebuildApproval(ctx, jr.job.ServerID, jr.st.ApprovalID)
+	if outcome == endEnded {
 		text := approvalEndedText
 		if canceled {
 			text = approvalEndedCancelText
 		}
 		jr.logf("info", text, name)
-		return
+	} else {
+		jr.logf("warn", approvalMayLastText, name)
 	}
-	jr.logf("warn", approvalMayLastText, name)
+	// Only an end that could not be asked or answered is owed: it is paid
+	// when the agent connects, on "Ulangi" and on a new rebuild of this
+	// server (payApprovalDebt). An agent without the command (0.2.0) is
+	// owed nothing.
+	jr.st.ApprovalEndDebt = outcome == endFailed
+	jr.save()
 }
 
 // quarantineReportedEnded reports whether serverID's live report
@@ -434,4 +499,203 @@ func RebuildAsksBackupTick(j store.Job) bool {
 		return true
 	}
 	return rebuildBeforeDestruction(j, st)
+}
+
+// The words of the debt of an approval's end (not in the spec beyond P147
+// and P164).
+const (
+	// approvalRestartedText is P147 (design D25): a job log line when the
+	// panel starts again and fails a rebuild of an old master the restart
+	// cut off; %s is the old master's name.
+	approvalRestartedText = `Panel dimulai ulang selagi bangun ulang ini berjalan. Panel meminta agent server %s mengakhiri persetujuan root begitu agent itu tersambung.`
+	// approvalDebtText is P164 (design D43): the refusal of "Ulangi" and of
+	// a new rebuild while the end of an earlier attempt's approval is
+	// still owed, followed by T21b (approvalMayLastText); %s are the old
+	// master's name and why the end failed (P203, P204).
+	approvalDebtText = `Persetujuan root untuk percobaan sebelumnya belum bisa diakhiri di %s (%s), jadi percobaan baru belum dimulai. Coba lagi sesudah agent itu tersambung.`
+	// approvalDebtNoAnswer is P203 (not in the spec): why the end failed
+	// when the agent did not answer (offline, or its time ran out).
+	approvalDebtNoAnswer = "agent tidak menjawab"
+	// approvalDebtNotEnded is P204 (not in the spec): why the end failed
+	// when the agent answered something other than ended.
+	approvalDebtNotEnded = "agent tidak mengakhirinya"
+)
+
+// errDebtJobRunning: the job whose debt was to be paid is running.
+var errDebtJobRunning = errors.New("the job that owes the end of its approval is running")
+
+// payApprovalDebt sends jobID's server the end request it owes (naming the
+// approval the job's attempt began under) and reports whether nothing is
+// owed afterwards. It clears the debt on "ended" (logging T21 to the job,
+// or P14 when the job was canceled) and on an agent that does not know the
+// request (T21b, as the failed end logs it today). A job that owes nothing
+// is paid. Otherwise the debt stays and err says why. It sends the request
+// for one job at a time, so a connect and a "Ulangi" never send it twice.
+func (r *Runner) payApprovalDebt(ctx context.Context, jobID string) (paid bool, err error) {
+	r.debtMu.Lock()
+	defer r.debtMu.Unlock()
+	j, _, err := r.d.Store.GetJob(jobID)
+	if err != nil {
+		return false, err
+	}
+	var st jobState
+	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil {
+		return false, err
+	}
+	if !st.ApprovalEndDebt {
+		return true, nil
+	}
+	if j.Status == store.JobRunning || j.Status == store.JobQueued {
+		return false, errDebtJobRunning
+	}
+	name := r.nameOf(j.ServerID)
+	outcome, err := r.endRebuildApproval(ctx, j.ServerID, st.ApprovalID)
+	switch outcome {
+	case endEnded:
+		text := approvalEndedText
+		if j.Status == store.JobCanceled {
+			text = approvalEndedCancelText
+		}
+		r.jobLogLine(j.ID, "info", fmt.Sprintf(text, name))
+	case endUnknown:
+		r.jobLogLine(j.ID, "warn", fmt.Sprintf(approvalMayLastText, name))
+	default:
+		return false, err
+	}
+	st.ApprovalEndDebt = false
+	b, err := json.Marshal(st)
+	if err != nil {
+		return false, err
+	}
+	if err := r.d.Store.SetJobParams(j.ID, string(b)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// jobLogLine appends one panel line to jobID's log, for a job no goroutine
+// runs.
+func (r *Runner) jobLogLine(jobID, level, msg string) {
+	if _, err := r.d.Store.AppendJobLog(jobID, level, redact.Quotes(msg), r.now()); err != nil {
+		r.log.Warn("job log", "job", jobID, "err", err)
+	}
+}
+
+// debtJobs are the create_replica jobs of serverID that owe the end of a
+// rebuild approval, newest first.
+func (r *Runner) debtJobs(serverID int64) ([]string, error) {
+	jobs, err := r.d.Store.ListJobsForServer(serverID, 0)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, j := range jobs {
+		if j.Kind != KindCreateReplica {
+			continue
+		}
+		var st jobState
+		if json.Unmarshal([]byte(j.ParamsJSON), &st) == nil && st.ApprovalEndDebt {
+			ids = append(ids, j.ID)
+		}
+	}
+	return ids, nil
+}
+
+// payDebtsOf pays every debt of serverID (payApprovalDebt). It returns nil
+// when nothing is owed afterwards, else P164 naming why the end failed,
+// followed by T21b: the caller sends no protected command.
+func (r *Runner) payDebtsOf(ctx context.Context, serverID int64) error {
+	ids, err := r.debtJobs(serverID)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if paid, err := r.payApprovalDebt(ctx, id); !paid {
+			r.log.Info("rebuild approval end still owed", "job", id, "server_id", serverID, "err", logErr(err))
+			return r.approvalDebtRefusal(serverID, err)
+		}
+	}
+	return nil
+}
+
+// approvalDebtRefusal is P164 and T21b for serverID; cause is why the end
+// request failed.
+func (r *Runner) approvalDebtRefusal(serverID int64, cause error) error {
+	why := approvalDebtNotEnded
+	if cause == nil || quarantineNoAnswer(cause) {
+		why = approvalDebtNoAnswer
+	}
+	name := r.nameOf(serverID)
+	return rebuildApprovalError{fmt.Sprintf(approvalDebtText, name, why) + " " + fmt.Sprintf(approvalMayLastText, name)}
+}
+
+// payDebtsOnConnect pays what serverID's agent is owed when it connects;
+// a failure stays owed and is tried again by the next connect, "Ulangi" or
+// rebuild.
+func (r *Runner) payDebtsOnConnect(serverID int64) {
+	ids, err := r.debtJobs(serverID)
+	if err != nil {
+		r.log.Warn("rebuild approval debts not read", "server_id", serverID, "err", logErr(err))
+		return
+	}
+	if len(ids) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.base, r.onlineSend)
+	defer cancel()
+	for _, id := range ids {
+		if _, err := r.payApprovalDebt(ctx, id); err != nil {
+			r.log.Warn("rebuild approval end still owed", "job", id, "server_id", serverID, "err", logErr(err))
+		}
+	}
+}
+
+// oweApprovalEnd records the debt of the end of j's approval when j is a
+// running rebuild of an old master (a quarantined server whose quarantine
+// has not ended) that the panel's restart cut off: its approval may have
+// been used by a copy that went on. Only a job that began (running) owes
+// it; a queued one used no approval. It reports whether the debt was
+// stored; callers hold startMu.
+func (r *Runner) oweApprovalEnd(j store.Job) bool {
+	if j.Kind != KindCreateReplica || j.Status != store.JobRunning {
+		return false
+	}
+	var st jobState
+	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil || !st.RebuildOldMaster || st.QuarantineEnded {
+		return false
+	}
+	srv, err := r.d.Store.GetServer(j.ServerID)
+	if err != nil || srv.Role != store.RoleQuarantined {
+		return false
+	}
+	st.ApprovalEndDebt = true
+	b, err := json.Marshal(st)
+	if err != nil {
+		return false
+	}
+	if err := r.d.Store.SetJobParams(j.ID, string(b)); err != nil {
+		r.log.Warn("record the owed end of a rebuild approval", "job", j.ID, "err", err)
+		return false
+	}
+	return true
+}
+
+// storeApprovalID stores id, the approval a rebuild's attempt is about to
+// begin under (approvalIDOf), in jobID's state; any other job is left as
+// it is. Callers hold startMu and the job is not running.
+func (r *Runner) storeApprovalID(jobID, id string) error {
+	j, _, err := r.d.Store.GetJob(jobID)
+	if err != nil {
+		return err
+	}
+	var st jobState
+	if j.Kind != KindCreateReplica || json.Unmarshal([]byte(j.ParamsJSON), &st) != nil || !st.RebuildOldMaster || st.ApprovalID == id {
+		return nil
+	}
+	st.ApprovalID = id
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return r.d.Store.SetJobParams(jobID, string(b))
 }
