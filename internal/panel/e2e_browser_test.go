@@ -142,3 +142,68 @@ func TestE2EBrowserLightConfirm(t *testing.T) {
 		t.Fatalf("replica after the second Stop replika = %+v, %v; want stopped", r, err)
 	}
 }
+
+// Texts of "Perbaiki pengaturan tersimpan" (spec 5.4 item 4), copied from
+// the code.
+const (
+	// T20: the master page's warning while read_only is stored ON.
+	browserT20 = `MySQL di master ini akan menjadi baca-saja sesudah restart berikutnya, karena pengaturan baca-saja ` +
+		`lama masih tersimpan. Sekarang aplikasi tetap bisa menulis. Tekan "Perbaiki pengaturan tersimpan": tidak ada ` +
+		`restart dan tidak ada gangguan.`
+	// The confirmation text of "Ya, perbaiki" (master_detail.html); %s
+	// is the master.
+	browserRepairText = "Perbaiki pengaturan tersimpan di master %s: read_only dan super_read_only disimpan OFF."
+	// T20b: the notice after the repair; %s is the master.
+	browserT20b = "Pengaturan tersimpan di master %s sudah dibetulkan; master tetap bisa ditulis sesudah restart."
+)
+
+// TestE2EBrowserRepairDialog runs scripts/e2e_browser_repair.js against a
+// panel whose master stores read_only ON while it runs writable (SET
+// PERSIST_ONLY): in Chromium, the master page shows T20 and "Perbaiki
+// pengaturan tersimpan", whose dialog is the second on that page asking
+// the heavy password confirmation of unlock_master; its confirmation
+// shows the repair's own text, needs the master's name and the password,
+// and posts the unlock form with repair=1; the page shows T20b, and the
+// master's MySQL stores both read-only flags OFF. Not part of go test:
+//
+//	go test -tags e2e_browser -run TestE2EBrowserRepairDialog ./internal/panel/
+//
+// It needs mysqld, Node with the playwright package and its Chromium.
+func TestE2EBrowserRepairDialog(t *testing.T) {
+	skipWithoutE2E(t)
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node not installed")
+	}
+	if err := exec.Command("node", "-e", `require("playwright")`).Run(); err != nil {
+		t.Skip("the playwright package is not installed for node")
+	}
+	e := startE2ETopology(t)
+	execSQL(t, e.masterDB, "SET PERSIST_ONLY read_only = ON")
+	waitForWithin(t, e2eWait, "the master's report of read_only stored ON", func() bool {
+		v, ok := e.p.Monitor.View(e.masterSrv)
+		return ok && v.Snap != nil && v.Snap.RestartReadOnly
+	})
+	cmd := exec.Command("node", "../../scripts/e2e_browser_repair.js")
+	cmd.Env = append(noProxyEnv(),
+		"BASE="+e.ui.base,
+		"PASSWORD="+e.ui.password,
+		"MASTER_ID="+strconv.FormatInt(e.masterSrv, 10),
+		"MASTER_NAME="+e.masterName,
+		"T20="+browserT20,
+		"REPAIR_TEXT="+fmt.Sprintf(browserRepairText, e.masterName),
+		"T20B="+fmt.Sprintf(browserT20b, e.masterName),
+	)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("browser check: %v", err)
+	}
+	if got, want := strings.TrimSpace(string(out)), fmt.Sprintf("/masters/%d?pesan=tersimpan-dibetulkan", e.masterSrv); got != want {
+		t.Fatalf("browser check ended on %q, want %q", got, want)
+	}
+	wantMasterOpen(t, e.masterName, e.masterDB)
+	waitForWithin(t, e2eWait, "the master's report without read_only stored", func() bool {
+		v, ok := e.p.Monitor.View(e.masterSrv)
+		return ok && v.Snap != nil && !v.Snap.RestartReadOnly
+	})
+}

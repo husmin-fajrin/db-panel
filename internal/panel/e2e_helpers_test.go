@@ -606,6 +606,10 @@ type e2eAgent struct {
 	// the panel gets.
 	dropStartEvents bool
 
+	// commands, when set, registers more commands with the agent's own
+	// (a test's stand-in for a command that hangs).
+	commands func(*commands.Registry)
+
 	stopFn func() // nil while stopped
 }
 
@@ -684,6 +688,9 @@ func (ag *e2eAgent) start(t *testing.T) {
 	// intervals with monitor.configure once the agent is online.
 	mon := agentmon.New(d, a, logger, agentmon.Options{Pins: d.Pins()})
 	mon.Register(reg)
+	if ag.commands != nil {
+		ag.commands(reg)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
