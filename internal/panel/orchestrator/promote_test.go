@@ -2072,18 +2072,18 @@ func TestEmergencyPromoteCandidateRulesUnchanged(t *testing.T) {
 
 // ---- deleting a server while its topology's promote is unfinished ----
 
-// wantP61 is P61 naming job.
-func wantP61(job string) string {
+// wantP180 is P180 (P61 without its promise of a delete) naming job.
+func wantP180(job string) string {
 	return "Server ini belum bisa dihapus: promote di topologinya (pekerjaan " + job + ") sudah dikirim dan belum tuntas. " +
-		`Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai promote selesai, lalu hapus server ini.`
+		`Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai pekerjaan itu berhasil atau digagalkan.`
 }
 
-// wantDeleteP61 fails unless err is ErrPromoteUnfinished with P61 naming
+// wantDeleteP180 fails unless err is ErrPromoteUnfinished with P180 naming
 // job, and the server and the job are still stored.
-func wantDeleteP61(t *testing.T, e *env, what string, err error, serverID int64, job string) {
+func wantDeleteP180(t *testing.T, e *env, what string, err error, serverID int64, job string) {
 	t.Helper()
-	if !errors.Is(err, ErrPromoteUnfinished) || err.Error() != wantP61(job) {
-		t.Fatalf("%s = %v, want P61 %q", what, err, wantP61(job))
+	if !errors.Is(err, ErrPromoteUnfinished) || err.Error() != wantP180(job) {
+		t.Fatalf("%s = %v, want P180 %q", what, err, wantP180(job))
 	}
 	if _, err := e.st.GetServer(serverID); err != nil {
 		t.Fatalf("%s: server gone after the refusal: %v", what, err)
@@ -2124,7 +2124,7 @@ func (g *promoteRig) partialAtRepoint(t *testing.T, refuseQuarantine bool) strin
 // return, and is not finished would take the job with it (its server is
 // the old master: ON DELETE CASCADE) or its topology, and leave a
 // promotion that refuses every later promote with no job to finish it.
-// Delete and Hapus tanpa karantina refuse it with P61 naming the job, the
+// Delete and Hapus tanpa karantina refuse it with P180 naming the job, the
 // candidate with P87; a registered third replica keeps its own refusal
 // (Lepas replika is its exit). The candidate reads writable (the rig's
 // default): readable, so the refusals apply (R99).
@@ -2138,7 +2138,7 @@ func TestDeleteServerRefusedWhilePromoteUnfinished(t *testing.T) {
 		if _, err := e.r.ConfirmCutover(g.topo.ID); err != nil {
 			t.Fatalf("ConfirmCutover: %v", err)
 		}
-		wantDeleteP61(t, e, "delete of the old master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
+		wantDeleteP180(t, e, "delete of the old master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
 		wantCandidateRefused(t, e, "delete of the new master", e.r.DeleteServer(ctx, g.c.id), wantP87(id), g.c.id, id)
 		if err := e.r.DeleteServer(ctx, g.d.id); !errors.Is(err, ErrServerIsReplica) {
 			t.Fatalf("delete of a replica = %v, want ErrServerIsReplica", err)
@@ -2164,13 +2164,13 @@ func TestDeleteServerRefusedWhilePromoteUnfinished(t *testing.T) {
 		if err := e.r.DeleteServer(ctx, g.m.id); !errors.Is(err, ErrQuarantinePending) {
 			t.Fatalf("delete of the unquarantined old master = %v, want ErrQuarantinePending", err)
 		}
-		wantDeleteP61(t, e, "Hapus tanpa karantina", e.r.DeleteUnquarantined(ctx, g.m.id), g.m.id, id)
+		wantDeleteP180(t, e, "Hapus tanpa karantina", e.r.DeleteUnquarantined(ctx, g.m.id), g.m.id, id)
 	})
 	t.Run("sent", func(t *testing.T) {
 		g := newPromoteRig(t)
 		e := g.e
 		id, _, _ := g.sentUnanswered(t, false)
-		wantDeleteP61(t, e, "delete of the master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
+		wantDeleteP180(t, e, "delete of the master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
 		// The candidate gets the promote's refusal, not "lepas replika
 		// dulu" (review I2).
 		wantCandidateRefused(t, e, "delete of the candidate", e.r.DeleteServer(ctx, g.c.id), wantP87(id), g.c.id, id)
@@ -2202,7 +2202,7 @@ func TestDeleteServerAllowedForUnsentPromote(t *testing.T) {
 
 // TestRetryFinishesAfterOldMasterDeadForGood: past the point of no return,
 // the old master gone for good (its agent never connects again), the
-// promote job's Ulangi finishes it, as P61 promises: the old master's
+// promote job's Ulangi finishes it, as P180 says: the old master's
 // quarantine is left pending and needs nothing of it. Then the old master
 // is deleted (Hapus tanpa karantina) and the topology may be promoted
 // again.
@@ -2220,7 +2220,7 @@ func TestRetryFinishesAfterOldMasterDeadForGood(t *testing.T) {
 		if err := e.r.DeleteServer(ctx, g.m.id); !errors.Is(err, ErrQuarantinePending) {
 			t.Fatalf("delete of the unquarantined old master = %v, want ErrQuarantinePending", err)
 		}
-		wantDeleteP61(t, e, "Hapus tanpa karantina", e.r.DeleteUnquarantined(ctx, g.m.id), g.m.id, id)
+		wantDeleteP180(t, e, "Hapus tanpa karantina", e.r.DeleteUnquarantined(ctx, g.m.id), g.m.id, id)
 		g.d.reply("mysql.repoint", proto.RepointResult{IORunning: true})
 		if err := e.r.Retry(id, JobAck{}); err != nil {
 			t.Fatalf("Retry with the old master dead: %v", err)
@@ -2252,7 +2252,7 @@ func TestRetryFinishesAfterOldMasterDeadForGood(t *testing.T) {
 		if _, err := e.r.ConfirmCutover(g.topo.ID); err != nil {
 			t.Fatalf("ConfirmCutover: %v", err)
 		}
-		wantDeleteP61(t, e, "Hapus tanpa karantina", e.r.DeleteUnquarantined(ctx, g.m.id), g.m.id, id)
+		wantDeleteP180(t, e, "Hapus tanpa karantina", e.r.DeleteUnquarantined(ctx, g.m.id), g.m.id, id)
 		g.b.reply("mysql.repoint", proto.RepointResult{IORunning: true})
 		if err := e.r.Retry(id, JobAck{}); err != nil {
 			t.Fatalf("Retry with the old master dead: %v", err)
@@ -2311,7 +2311,7 @@ func wantStillReplica(t *testing.T, e *env, fa *fakeAgent) {
 }
 
 // TestSentPromoteRefusalsWhileCandidateReadable (SNP rows with the
-// candidate readable): Delete of the master (P61), of the candidate (P87)
+// candidate readable): Delete of the master (P180), of the candidate (P87)
 // and Lepas replika of the candidate (P86) are refused, and the exit they
 // name finishes: Ulangi continues a writable candidate to the end, or
 // fails a promote proven over, after which the candidate is let go.
@@ -2330,7 +2330,7 @@ func TestSentPromoteRefusalsWhileCandidateReadable(t *testing.T) {
 		g.c.job("mysql.promote", func(*jobs.Job, json.RawMessage) (any, error) {
 			return proto.PromoteResult{GTIDExecuted: masterGTID, ServerUUID: targetUUID, Resumed: true, Mode: proto.PromotePlanned}, nil
 		})
-		wantDeleteP61(t, e, "delete of the master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
+		wantDeleteP180(t, e, "delete of the master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
 		wantCandidateRefused(t, e, "delete of the candidate", e.r.DeleteServer(ctx, g.c.id), wantP87(id), g.c.id, id)
 		wantCandidateRefused(t, e, "Lepas replika (stop) of the candidate", e.r.DetachReplica(ctx, g.c.id, true), wantP86(id), g.c.id, id)
 		wantCandidateRefused(t, e, "Lepas replika of the candidate", e.r.DetachReplica(ctx, g.c.id, false), wantP86(id), g.c.id, id)
@@ -2349,7 +2349,7 @@ func TestSentPromoteRefusalsWhileCandidateReadable(t *testing.T) {
 		e := g.e
 		id, _, _ := g.sentUnanswered(t, false)
 		candStatus(g.c, true, new(true))
-		wantDeleteP61(t, e, "delete of the master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
+		wantDeleteP180(t, e, "delete of the master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
 		wantCandidateRefused(t, e, "delete of the candidate", e.r.DeleteServer(ctx, g.c.id), wantP87(id), g.c.id, id)
 		wantCandidateRefused(t, e, "Lepas replika of the candidate", e.r.DetachReplica(ctx, g.c.id, true), wantP86(id), g.c.id, id)
 		wantStillReplica(t, e, g.c)
@@ -2407,7 +2407,7 @@ func TestSentPromoteCandidateUnreadableKeepsRules(t *testing.T) {
 
 // TestPastPointRefusalsFollowCandidateReading (PP rows): with the
 // candidate readable and applications-writable, Delete of the old master
-// (P61) and of the new master (P87) are refused and Ulangi finishes; with
+// (P180) and of the new master (P87) are refused and Ulangi finishes; with
 // the candidate dead for good and the old master's agent connected
 // (review C1) Ulangi cannot finish (the quarantine is refused again), and
 // Delete, Hapus tanpa karantina and the new master's delete follow the
@@ -2422,7 +2422,7 @@ func TestPastPointRefusalsFollowCandidateReading(t *testing.T) {
 		if _, err := e.r.ConfirmCutover(g.topo.ID); err != nil {
 			t.Fatalf("ConfirmCutover: %v", err)
 		}
-		wantDeleteP61(t, e, "delete of the old master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
+		wantDeleteP180(t, e, "delete of the old master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
 		wantCandidateRefused(t, e, "delete of the new master", e.r.DeleteServer(ctx, g.c.id), wantP87(id), g.c.id, id)
 		g.d.reply("mysql.repoint", proto.RepointResult{IORunning: true})
 		if err := e.r.Retry(id, JobAck{}); err != nil {

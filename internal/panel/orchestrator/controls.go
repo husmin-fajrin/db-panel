@@ -176,8 +176,14 @@ func (r *Runner) detachable(serverID int64, hold promoteHold) error {
 
 // refuseCandidateDetach refuses detaching serverID (P86) while hold says
 // it is the candidate of its topology's sent, unfinished promote whose
-// Ulangi can finish. Callers hold startMu.
+// Ulangi can finish. A job changed since hold was read refuses with P6
+// only that job's candidate: the promote holds no other replica (D0b,
+// N2). Callers hold startMu.
 func (r *Runner) refuseCandidateDetach(serverID int64, hold promoteHold) error {
+	_, st, ok, err := r.unfinishedPromote(serverID)
+	if err != nil || !ok || st.CandidateServerID != serverID {
+		return err
+	}
 	held, err := r.refusePromoteUnfinished(serverID, hold)
 	if err != nil || held == nil || !held.Candidate {
 		return err
@@ -282,9 +288,12 @@ var ErrPromoteUnfinished = errors.New("promote unfinished")
 
 // Texts of ErrPromoteUnfinished (not in the spec); %s is the job's id.
 const (
-	// msgDeletePromoteUnfinished is P61: Delete (and Hapus tanpa
-	// karantina) of the master or the old master.
-	msgDeletePromoteUnfinished = `Server ini belum bisa dihapus: promote di topologinya (pekerjaan %s) sudah dikirim dan belum tuntas. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai promote selesai, lalu hapus server ini.`
+	// msgDeletePromoteUnfinished is P180 (D0b; it replaces P61): Delete
+	// (and Hapus tanpa karantina) of the master or the old master. It
+	// promises no delete afterwards: after an Ulangi that proves the
+	// promote over the master is still a master, and its delete follows
+	// its own rules.
+	msgDeletePromoteUnfinished = `Server ini belum bisa dihapus: promote di topologinya (pekerjaan %s) sudah dikirim dan belum tuntas. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai pekerjaan itu berhasil atau digagalkan.`
 	// msgDeletePromoteCandidate is P87: Delete of the candidate (the new
 	// master past the swap). It promises no delete afterwards: a promote
 	// that finishes makes it the master, one proven over leaves it a
@@ -295,7 +304,7 @@ const (
 )
 
 // PromoteUnfinishedError is ErrPromoteUnfinished naming the promote job:
-// its text is P61, P87 for the candidate's delete or P86 for its detach,
+// its text is P180, P87 for the candidate's delete or P86 for its detach,
 // written for the user.
 type PromoteUnfinishedError struct {
 	JobID     string
@@ -520,7 +529,7 @@ func (r *Runner) promoteExitWorks(ctx context.Context, j store.Job, st jobState)
 
 // refusePromoteUnfinished is the refusal of deleting serverID while the
 // promote of its topology is unfinished (unfinishedPromote) and its
-// Ulangi can finish: P61, or P87 (Candidate) for that promote's
+// Ulangi can finish: P180, or P87 (Candidate) for that promote's
 // candidate, when hold, read before startMu, is of the same job
 // unchanged (params, status, step) and says it finishes (R99). The same
 // unchanged job whose hold says it does not finish lets the delete and
