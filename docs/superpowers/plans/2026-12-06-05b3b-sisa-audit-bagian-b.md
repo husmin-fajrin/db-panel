@@ -1578,7 +1578,7 @@ dipertahankan (D5a → P134a, D14t → P143t). Tiap task menyebut kedua id.
 | D10 | P139 | | | D37 | P158 | D47 | P168 |
 | | | | | D52 | P169 | D53 | P170 |
 
-Bukan dari rancangan (P171 sampai P191): P171 (R114 butir 2), P172 (R114
+Bukan dari rancangan (P171 sampai P199): P171 (R114 butir 2), P172 (R114
 butir 3), P173 (P110 ditulis ulang), P174 sampai P176 (`unlock-master` pada
 server bukan master), P177 (P106 ditulis ulang), P178 (teks sementara catatan
 kedaluwarsa), P179 (`master_locked` selagi promote berjalan), P180 (P61
@@ -1591,7 +1591,13 @@ lalu dipin karantina oleh root; R117/R2), P189 (alasan kunci start: `opsi
 user yang dibaca akun layanan MySQL berbeda (%s, bukan %s); kunci start
 tidak bisa dipastikan`; D1, R121), P190 (pengaman start replikasi tidak
 bisa dipasang, tulis tidak dibuka; D0c), P191 (replikasi ditemukan
-berjalan lagi di tengah promote; D0c). Dihapus: P105.
+berjalan lagi di tengah promote; D0c), P192 sampai P194 (teks tambahan
+pelaksana D1 dan D0a-2, di luar tabel rencana ini; ada di laporan task
+itu, dan D20 memasukkannya ke daftar teks pemilik), P195 sampai P199 (sel tabel promote
+terkirim yang tidak dijawab rancangan, D16a dan D16b: P195 kalimat bukti
+set yang sama; P196 pin kandidat bukan replika, dua bentuk; P197 dan P198
+bentuk "belum bisa dibandingkan" dari P143k dan dialognya; P199 pembacaan
+master lama yang tidak dikenal panel). Dihapus: P105.
 
 ### Bacaan yang dikukuhkan (R114), koreksi pemeriksaan rencana (R115), dan yang masih terbuka
 
@@ -3379,7 +3385,8 @@ kotak dan tindakan di D16b dan D17.
   ```go
   type oldMasterRead int
   const (
-      omQuarantinedElsewhere oldMasterRead = iota // row 1
+      omUnset oldMasterRead = iota                 // 0: not filled in; not a row (Invalid)
+      omQuarantinedElsewhere                       // row 1
       omUnreadable                                 // row 2
       omQuarantinedForCandidate                    // row 3
       omWritable                                   // row 4
@@ -3391,7 +3398,7 @@ kotak dan tindakan di D16b dan D17.
       OldMaster      oldMasterRead
       Proved         bool // OpenProved, candidate pinned master, or a 0.2.0 candidate agent
       Evidence       bool // Perilaku 3: the old master was opened after the send
-      CandidatePin   string
+      CandidatePin   string // "master", "replica", "quarantined", "unassigned"; "" when not readable
       CandidateOld   bool  // candidate agent 0.2.0 or flagged "needs upgrade"
       LockStanding   *bool // the old master agent's PromoteLockStanding; nil counts as standing
       OnlyMasterHas  int   // transactions the master holds and the candidate lacks; -1 unknown
@@ -3399,13 +3406,16 @@ kotak dan tindakan di D16b dan D17.
   }
   type sentBox string // "", "P143", "P143t", "P143u", "P143k"
   type sentDecision struct {
+      Invalid    bool   // OldMaster is not one of the six rows (a panel fault): nothing else is set
       Superseded bool   // row 1: the existing "digantikan" refusal answers; nothing else is set
       Box        sentBox
-      Evidence   string // "P143a".."P143e"; "" without a box
+      Evidence   string // "P143a".."P143e", "P195"; "" without a box and in boxes P143k, P143u
       Continue   bool   // "Teruskan promote" offered
       Cancel     bool   // "Batalkan promote" offered
-      NoCancel   string // "P143p","P143v","P143w","P143q","P143m"; "" when offered or not applicable
-                        // (P143w has two forms; the caller picks by LockStanding true or nil)
+      NoCancel   string // "P196","P143p","P143v","P143w","P143q","P143m"; "" when offered or not applicable
+                        // (P143w has two forms; the caller picks by LockStanding true or nil.
+                        //  P196 has two forms; the caller picks by CandidatePin; with P196
+                        //  neither action is offered.)
       Send       bool   // no box: mysql.promote is sent as today
       Notice     bool   // P181 shown on the job page before the send
   }
@@ -3433,20 +3443,41 @@ Aturan:
   | 5 kedua bendera ON | dikirim | dikirim (1a(i)) |
   | 6 terkunci untuk aplikasi saja | dikirim | dikirim; agent menolak → P159 ekor ketiga; tidak ada tombol |
 
-  Sisipan di baris 3, 5, 6: master lama memuat transaksi yang tidak ada di kandidat (terencana selalu; darurat hanya dengan bukti) → kotak P143k dulu, hanya "Teruskan promote".
+  Sisipan di baris 3, 5, 6: master lama memuat transaksi yang tidak ada di kandidat (terencana selalu; darurat hanya dengan bukti) → kotak P143k dulu, hanya "Teruskan promote". Syaratnya `(in.Planned || in.Evidence) && in.OnlyMasterHas != 0`: **jumlah yang tidak diketahui (`-1`) dihitung "mungkin memuat"** dan menanyakan kotak yang sama (baris yang paling hati-hati; "Teruskan promote" tetap ada, jadi bukan jalan buntu). Judul P143k menyebut angka, jadi untuk `-1` pemanggil memakai bentuk P197 dan dialog P198 (D16b). `OnlyCandHas` **tidak dibaca** di baris 3, 5, 6: satu-satunya tindakan di sana meneruskan promote, dan itu tidak meninggalkan apa pun yang dimuat kandidat. Darurat tanpa bukti: dikirim, berapa pun jumlahnya.
 - **Satu syarat untuk pertanyaan pemilik (R114 butir 5):** di baris 4, kolom terbukti, kotak P143 dipilih bila `in.Planned || in.Evidence || plainEmergencyAsks`; selain itu `Send` dan `Notice`. Konstanta itu tidak dibaca di tempat lain. Bila pemilik memilih "tambah kotak", perubahannya satu baris (`plainEmergencyAsks = true`) dan dua test D16b yang dibalik.
-- **"Batalkan promote" ditawarkan** hanya di P143 dan P143t, bila pin kandidat replika, agent kandidat versi panel, dan `LockStanding` = `false` (nil dihitung berdiri). Tidak → kalimat: di P143: P143p (pin master) · P143v (agent lama); di P143 dan P143t: P143w (dua bentuk); di P143k: P143q; di P143u: P143m.
+- **"Batalkan promote" ditawarkan** hanya di P143 dan P143t, bila pin kandidat replika, agent kandidat versi panel, dan `LockStanding` = `false` (nil dihitung berdiri). Bila tidak, **tepat satu** kalimat (`NoCancel`), yang pertama cocok dari atas; urutannya dari penghalang yang tetap ke yang lewat sendiri, supaya kalimat yang tampil tidak menjanjikan tombol yang tidak akan pernah datang:
+  1. di P143: pin kandidat master → P143p;
+  2. di P143: agent kandidat lama (`CandidateOld`) → P143v. Sebelum butir 3, karena agent lama bisa tidak melaporkan pin sama sekali;
+  3. di **semua kotak** (P143, P143t, P143k, P143u): pin kandidat bukan `replica` dan bukan `master` (`quarantined`, `unassigned`, atau "" tidak terbaca) **dan agent kandidat versi panel** (`CandidateOld` salah; agent lama tetap mengikuti tabel dan P159 ekor kedua) → **P196, dan tidak ada tindakan yang ditawarkan**: `Continue` dan `Cancel` keduanya salah. Agent menolak `mysql.promote` pada pin apa pun selain replika (`A/pins.go:965-968`; pada server karantina juga `A/strict.go:97`) dan menolak perintah tahan pada pin bukan replika (P154), jadi kedua tombol di sana hanya akan ditolak. P143p **tidak** dipakai untuk pin ini: kalimatnya ("sudah menyelesaikan promote di sisinya") hanya benar untuk pin master. Kotaknya bukan jalan buntu: P196 menyebut langkah berikutnya untuk tiap pin (D16b);
+  4. di P143 dan P143t: `LockStanding` benar atau nil → P143w (dua bentuk);
+  5. di P143k: P143q; di P143u: P143m (di dua kotak itu "Batalkan promote" tidak pernah ditawarkan).
+  Di sel tanpa kotak (`Send`) pin kandidat tidak dibaca: `mysql.promote` dikirim, agent yang memutuskan, dan penolakannya dijawab P159.
+- **Kalimat bukti (`Evidence`)**, menurut `m` = `OnlyMasterHas` dan `c` = `OnlyCandHas`; tiap sel terisi:
+
+  | Kotak | `m` < 0 atau `c` < 0 | `m` > 0, `c` > 0 | `m` > 0, `c` = 0 | `m` = 0, `c` > 0 | `m` = 0, `c` = 0 |
+  |---|---|---|---|---|---|
+  | P143 | P143d | P143c | P143a | P143b | **P195** |
+  | P143t | P143d | P143e | P143a | P143e | **P195** |
+  | P143k, P143u | "" | "" | "" | "" | "" |
+
+  Set yang sama (`m` = 0 dan `c` = 0) tercapai pada promote terencana dengan kandidat yang sudah menyusul; tidak satu pun dari P143a sampai P143e benar di sana (P143e akan berkata "0 transaksi"), jadi kalimatnya P195. Kotaknya tetap tampil: dua server bisa ditulis, dan yang memilih tetap operator. Di P143k dan P143u rancangan tidak punya kalimat bukti (judulnya sendiri yang menyebut selisih atau master yang tidak terbaca): `Evidence` kosong di sana benar, dan D16b tidak merender kalimat bukti.
+- **`OldMaster` di luar enam baris** (`omUnset`, atau nilai lain): `sentDecision{Invalid: true}` saja. **Bukan `Superseded`**: pemanggil lalu akan menampilkan penolakan "digantikan", yang di sana tidak benar. Tidak ada yang dikirim, tidak ada kotak, tidak ada tindakan; D16b menjawabnya dengan P199. Nilai nol tipe itu sengaja bukan sebuah baris, supaya `sentIn` yang lupa diisi tidak terbaca sebagai baris 1.
 - Agent kandidat 0.2.0 atau "perlu dimutakhirkan" (`CandidateOld`): pemanggil mengisinya sebagai `Proved`; "Batalkan promote" tidak ditawarkan (P143v).
 - Tidak dikerjakan: membaca server, merender, mengirim (D16b); tindakan "Batalkan promote" (D17).
 
-- [ ] **Step 1: Periksa dulu.** Bandingkan tabel di atas, sel demi sel, dengan Perilaku 4 butir 3 di `docs/superpowers/specs/2026-12-06-rencana-5b-3b-tambahan-rancangan-design.md` (revisi 7), dan syarat "Batalkan promote" dengan Perilaku 6 di sana. **Berhenti dan lapor** bila ada sel yang berbeda dari rancangan selain yang ditandai di sini (pemberitahuan P181 di baris 4; konstanta `plainEmergencyAsks`).
+- [ ] **Step 1: Periksa dulu.** Bandingkan tabel di atas, sel demi sel, dengan Perilaku 4 butir 3 di `docs/superpowers/specs/2026-12-06-rencana-5b-3b-tambahan-rancangan-design.md` (revisi 7), dan syarat "Batalkan promote" dengan Perilaku 6 di sana. **Berhenti dan lapor** bila ada sel yang berbeda dari rancangan selain yang ditandai di sini (pemberitahuan P181 di baris 4; konstanta `plainEmergencyAsks`; dan sel yang tidak dijawab rancangan dan ditetapkan di "Aturan" di atas: P195, P196 dan urutan kalimat, jumlah `-1`, `Invalid`).
 - [ ] **Step 2:** Test gagal, lalu implementasi:
   - `TestDecideSentEveryCell`: enam baris × dua kolom × (terencana, darurat tanpa bukti, darurat dengan bukti) × agent kandidat (baru, 0.2.0): `Superseded`, kotak, kalimat bukti, tindakan yang ditawarkan, kalimat untuk yang tidak, `Send`, `Notice`. Sisipan P143k di baris 3, 5, 6. Tabel test ditulis sebagai tabel yang bisa dibaca berdampingan dengan tabel di atas.
   - `TestCancelNeverOfferedUnlessOldMasterWritable` (properti atas semua masukan `decideSent`); `TestCancelNeedsLockNotStanding` (`true`, nil → `NoCancel` P143w; `false` → ditawarkan); `TestCancelNotOfferedForOldAgentOrMasterPin` (P143v, P143p).
-  - `TestBoxNeverSends` (properti: `Box != ""` → `Send` salah; `Send` → tidak ada tindakan yang ditawarkan).
+  - `TestBoxNeverSends` (properti: `Box != ""` → `Send` salah; `Send` → tidak ada tindakan yang ditawarkan; `Invalid` → tidak ada medan lain yang terisi).
   - `TestDecideSentPlainEmergencyCellFollowsConstant`: sel baris 4, terbukti, darurat tanpa bukti → `Send` dan `Notice` selagi `plainEmergencyAsks` salah; satu-satunya sel yang hasilnya bergantung pada konstanta itu.
-  `go test ./internal/panel/orchestrator/ -run 'TestDecideSent|TestCancelNeverOffered|TestCancelNeedsLockNotStanding|TestCancelNotOffered|TestBoxNeverSends' -race -count=1` → FAIL; implementasi; → PASS.
-- [ ] **Step 3: Commit:** `feat(panel): the decision table for a sent promote whose candidate reads writable`.
+  - `TestDecideSentEvidenceSentences`: tabel kalimat bukti di atas, sel demi sel (lima kolom × P143, P143t; P143k dan P143u kosong); `m` = 0 dan `c` = 0 → P195 di kedua kotak, tidak pernah "" dan tidak pernah P143e.
+  - `TestDecideSentInsertionCounts`: baris 3, 5, 6 × `OnlyMasterHas` (-1, 0, 5) × `OnlyCandHas` (-1, 0, 5) × (terencana, darurat dengan bukti, darurat tanpa bukti): P143k bila `OnlyMasterHas` bukan 0 dan (terencana atau bukti); `OnlyCandHas` tidak mengubah hasil; darurat tanpa bukti selalu `Send`.
+  - `TestNoActionWhenCandidatePinNotReplicaOrMaster`: tiap kotak (P143, P143t, P143k, P143u) × pin (`quarantined`, `unassigned`, "", kata yang tidak dikenal) dengan agent versi panel → `Continue` salah, `Cancel` salah, `NoCancel` P196; tidak pernah P143p. Dengan `CandidateOld` → P143v di P143, dan tindakan kotak lain seperti tabel.
+  - `TestNotOfferedSentenceOrder`: di P143, pin master dan agent lama dan kunci berdiri → P143p; agent lama dan kunci berdiri → P143v; pin `unassigned` dan kunci berdiri → P196; hanya kunci → P143w.
+  - `TestDecideSentUnsetOrOutOfRangeIsInvalid`: `sentIn{}` (nilai nol) dan `OldMaster` di luar enam baris → hanya `Invalid`; `Superseded` salah, tidak ada kotak, tidak ada `Send`.
+  `go test ./internal/panel/orchestrator/ -run 'TestDecideSent|TestCancelNeverOffered|TestCancelNeedsLockNotStanding|TestCancelNotOffered|TestBoxNeverSends|TestNoActionWhenCandidatePin|TestNotOfferedSentenceOrder' -race -count=1` → FAIL; implementasi; → PASS.
+- [ ] **Step 3: Commit:** `feat(panel): the decision table for a sent promote whose candidate reads writable`. Bila tabel itu sudah di-commit sebelum sel di atas ditetapkan, sel itu menjadi commit lanjutan: `fix(panel): the cells of the sent-promote table the design left open`.
 
 ### Task D16b: Panel: kotak promote terkirim, "Teruskan promote", P159, P181 (butir 3, Perilaku 4, 7, 10)
 
@@ -3464,11 +3495,12 @@ Rancangan butir 3, Perilaku 4, 7, 10; teks P143 (D14 dan akhirannya), P145
 **Interfaces:**
 - Consumes (D16a), di `P/promote_sentdecide.go`:
   ```go
-  // oldMasterRead: omQuarantinedElsewhere, omUnreadable,
-  // omQuarantinedForCandidate, omWritable, omBothOn, omAppsOnly (rows 1-6).
+  // oldMasterRead: omUnset (0, not a row), omQuarantinedElsewhere,
+  // omUnreadable, omQuarantinedForCandidate, omWritable, omBothOn,
+  // omAppsOnly (rows 1-6).
   // sentIn{Planned, OldMaster, Proved, Evidence, CandidatePin, CandidateOld,
   //        LockStanding *bool, OnlyMasterHas, OnlyCandHas int}
-  // sentDecision{Superseded bool; Box sentBox; Evidence string;
+  // sentDecision{Invalid, Superseded bool; Box sentBox; Evidence string;
   //        Continue, Cancel bool; NoCancel string; Send, Notice bool}
   func decideSent(in sentIn) sentDecision
   const plainEmergencyAsks = false // the owner's choice for the P181 cell
@@ -3491,6 +3523,13 @@ Rancangan butir 3, Perilaku 4, 7, 10; teks P143 (D14 dan akhirannya), P145
 Aturan:
 - Di "Ulangi" dan di jalur gagal, saat kandidat terbaca bisa ditulis, panel membaca master lama (10 detik): bendera dan set GTID dalam satu pembacaan, dan pin perannya (dikarantina atau tidak, untuk master baru yang mana), menyusun `sentIn`, dan mengikuti `decideSent`: `Superseded` → penolakan "digantikan" yang ada, tidak diubah; `Box` → kotak; `Send` → `mysql.promote` dikirim seperti hari ini; `Notice` → P181.
 - `Proved` = `OpenProved` kandidat benar, atau pin kandidat master, atau agent kandidat 0.2.0/"perlu dimutakhirkan" (`CandidateOld`).
+- **`CandidatePin`** diisi dari pembacaan langsung kandidat: `Snap.RolePin` bila ia salah satu dari `master`, `replica`, `quarantined`, `unassigned` **dan** `PinError` kosong; selain itu "" (pin tidak terbaca, tidak dilaporkan, atau kata yang tidak dikenal panel). Teks agent tidak pernah masuk ke kalimat panel: P196 memakai kata panel sendiri.
+- **Yang dirender menurut keputusan, tanpa menebak:**
+  - `Evidence` kosong (P143k, P143u) → tidak ada kalimat bukti.
+  - `NoCancel` P196 → bentuk karantina bila `CandidatePin` = `quarantined`; selain itu bentuk kedua, dengan kata `tanpa peran (unassigned)` untuk `unassigned` dan `tidak terbaca` untuk "". Dengan P196 tidak ada tombol di kotak itu.
+  - Kotak P143k dengan `OnlyMasterHas` < 0 → judul P197 menggantikan P143k, dan dialog serta centang P198 menggantikan bentuk P143k dari P145. P143q tetap.
+  - Kalimat penutup kotak: `Panel tidak memilih sendiri dan tidak mengubah apa pun.` selalu; `Pilih tindakan di bawah.` **hanya bila ada tindakan yang ditawarkan** (`Continue` atau `Cancel`). Tanpa itu kotak P143t yang "Batalkan promote"-nya belum ditawarkan (P143w, P196) menyuruh memilih tindakan yang tidak ada (bukan dari rancangan, yang menulis kedua kalimat itu "selalu").
+- **`Invalid`** (pembacaan master lama yang tidak menjadi salah satu dari enam baris; cacat panel, tidak tercapai bila `sentIn` disusun benar): `SentBox` mengembalikan galat berteks P199; "Ulangi" dan jalur gagal menjawab P199; tidak ada yang dikirim, keadaan pekerjaan tidak diubah, dan galat itu dicatat di log panel tingkat `Error` dengan nilai yang terbaca. Tidak pernah dijawab dengan penolakan "digantikan".
 - **Kotak tidak mengirim apa pun**; pekerjaan tetap "selesai sebagian".
 - **"Teruskan promote"** (kata sandi setiap kali, satu centang, diaudit): `ContinueChosen` disimpan untuk pengiriman ini dan tidak ditanyakan lagi; `mysql.promote` dikirim; titik tak kembali menurut D15. Agent menolak → P159 dengan **tepat satu** ekor (yang pertama cocok, dari pembacaan panel sendiri), dan kotak tampil lagi menurut keadaan.
 - **P181** (pemberitahuan, tanpa kata sandi, tanpa centang): di halaman pekerjaan promote **darurat** terkirim yang belum tuntas, selagi `SentBox` mengembalikan `Notice` (kandidat bisa ditulis, master lama bisa ditulis, tanpa bukti: sel baris 4, kolom terbukti, darurat). "Ulangi" di sana tetap satu klik. Dengan agent kandidat 0.2.0 (dihitung terbukti) "Ulangi" yang disebut P181 bisa ditolak agent itu; jawabannya P159 ekor kedua ("perbarui agent").
@@ -3498,24 +3537,29 @@ Aturan:
 - **Sesudah "Teruskan promote" butir 5** (promote tidak terkirim, D12) ditolak agent atau tidak dijawab dan kandidat terbaca bisa ditulis: pekerjaan itu terkirim, dan "Ulangi" mengikuti aturan task ini (`decideSent`), bukan kotak promote tidak terkirim.
 - Tidak dikerjakan: tindakan "Batalkan promote" (D17); tombol di sel baris 6 tidak terbukti; membuka master lama dari panel selagi kandidat tidak kembali.
 
-Teks dan keadaan (judul kotak selalu diikuti kalimat bukti dan `Panel tidak memilih sendiri dan tidak mengubah apa pun. Pilih tindakan di bawah.`):
+Teks dan keadaan (judul kotak diikuti kalimat bukti di P143 dan P143t, lalu di semua kotak `Panel tidak memilih sendiri dan tidak mengubah apa pun.`, dan `Pilih tindakan di bawah.` hanya bila ada tindakan yang ditawarkan):
 
 | Id | Teks | Keadaan | Jalan keluar yang disebut |
 |---|---|---|---|
 | P143 (D14) | `Dua server sekarang bisa ditulis: %s (master, dibuka lagi sesudah promote ini dikirim) dan %s (kandidat, dibuka oleh promote ini).` | baris 4, terbukti, terencana atau darurat dengan bukti | "Teruskan promote"; "Batalkan promote" |
 | P143t (D14t) | `Dua server sekarang bisa ditulis: %s (master) dan %s (kandidat promote ini). Agent %s tidak bisa membuktikan bahwa promote ini yang membuka server itu, jadi promote ini tidak bisa diteruskan.` | baris 4, tidak terbukti | "Batalkan promote"; P143e menyebut jalan tangan |
 | P143u (D14u) | `Kandidat %s bisa ditulis. Master %s tidak bisa dibaca sekarang; terakhir terbaca, ia bisa ditulis lagi sesudah promote ini dikirim.` | baris 2 dengan bukti | "Teruskan promote" |
-| P143k (D14k) | `Kandidat %s bisa ditulis. Master %s sekarang tidak bisa ditulis aplikasi, tetapi memuat %d transaksi yang tidak ada di kandidat.` | sisipan baris 3, 5, 6 | "Teruskan promote" |
-| P143a (D14a) | `Hanya %s yang memuat transaksi yang tidak ada di server satunya: "Batalkan promote" tidak meninggalkan data.` | P143, P143t: hanya master yang memuat selisih | |
-| P143b (D14b) | `Hanya %s yang memuat transaksi yang tidak ada di server satunya: "Teruskan promote" tidak meninggalkan data.` | P143: hanya kandidat | |
-| P143c (D14c) | `Keduanya memuat transaksi yang tidak ada di server satunya: pilihan mana pun meninggalkan sebagian data.` | P143 | |
-| P143d (D14d) | `Isi kedua server belum bisa dibandingkan.` | P143, P143t: set tidak terbaca | |
-| P143e (D14e) | `%s memuat %d transaksi yang tidak ada di %s: "Batalkan promote" meninggalkannya di server itu sampai di-Resync. Bila transaksi itu diperlukan, hubungi administrator MySQL sebelum memilih: promote ini bisa dituntaskan sesudah master %s dikunci di servernya dengan sudo dbpanel agent lock-master, lalu "Ulangi dari tahap ini".` | P143t, kandidat memuat selisih (kalimat sesudah titik dua dibuang bila U13 (h) gagal) | administrator MySQL; `lock-master` lalu "Ulangi" |
+| P143k (D14k) | `Kandidat %s bisa ditulis. Master %s sekarang tidak bisa ditulis aplikasi, tetapi memuat %d transaksi yang tidak ada di kandidat.` | sisipan baris 3, 5, 6, jumlahnya diketahui (bukan `-1`; untuk `-1`: P197) | "Teruskan promote" |
+| P143a (D14a) | `Hanya %s yang memuat transaksi yang tidak ada di server satunya: "Batalkan promote" tidak meninggalkan data.` | P143, P143t: hanya master yang memuat selisih (`m` > 0, `c` = 0) | |
+| P143b (D14b) | `Hanya %s yang memuat transaksi yang tidak ada di server satunya: "Teruskan promote" tidak meninggalkan data.` | P143: hanya kandidat (`m` = 0, `c` > 0) | |
+| P143c (D14c) | `Keduanya memuat transaksi yang tidak ada di server satunya: pilihan mana pun meninggalkan sebagian data.` | P143: keduanya (`m` > 0, `c` > 0) | |
+| P143d (D14d) | `Isi kedua server belum bisa dibandingkan.` | P143, P143t: salah satu selisih tidak terbaca (`-1`) | |
+| P143e (D14e) | `%s memuat %d transaksi yang tidak ada di %s: "Batalkan promote" meninggalkannya di server itu sampai di-Resync. Bila transaksi itu diperlukan, hubungi administrator MySQL sebelum memilih: promote ini bisa dituntaskan sesudah master %s dikunci di servernya dengan sudo dbpanel agent lock-master, lalu "Ulangi dari tahap ini".` | P143t, kandidat memuat selisih (`c` > 0, berapa pun `m`; `%d` = `c`; tidak pernah dengan `c` = 0; kalimat sesudah titik dua dibuang bila U13 (h) gagal) | administrator MySQL; `lock-master` lalu "Ulangi" |
 | P143q (D14q) | `"Batalkan promote" tidak ditawarkan: master %s tidak bisa ditulis aplikasi. Membatalkan berarti tidak ada server yang bisa ditulis aplikasi.` | P143k | |
 | P143m (D14m) | `"Batalkan promote" tidak ditawarkan selagi master %s tidak bisa dibaca: bila master itu mati, sesudahnya tidak ada server yang menerima tulisan. Untuk membatalkan, buat master itu terbaca lagi (agent-nya tersambung dan MySQL-nya menjawab), lalu buka halaman ini lagi; selama itu %s tetap menerima tulisan.` | P143u | buat master terbaca, buka lagi |
 | P143w (D14w) | `"Batalkan promote" belum ditawarkan: agent master %s melaporkan kunci promote masih berdiri di server itu, dan penjaganya mengunci lagi master itu dalam beberapa detik. Buka halaman ini lagi.` · field tidak dilaporkan: `"Batalkan promote" belum ditawarkan: agent master %s tidak melaporkan keadaan kunci promotenya. Bila agent itu versi lama, perbarui; bila berkas kuncinya tidak terbaca, hubungi administrator MySQL. Lalu buka halaman ini lagi.` | P143, P143t; `LockStanding` true · nil | buka lagi; perbarui agent |
 | P143p (D14p) | `"Batalkan promote" tidak ditawarkan: %s sudah menyelesaikan promote di sisinya.` | P143, pin kandidat master | "Teruskan promote" |
 | P143v (D14v) | `"Batalkan promote" tidak ditawarkan: agent %s versi lama. Perbarui agent itu, lalu buka halaman ini lagi.` | P143, agent kandidat lama | perbarui agent |
+| P195 (bukan dari rancangan; sel yang tidak dijawabnya) | `Saat dibaca tadi, kedua server memuat transaksi yang sama: tidak ada transaksi yang hanya ada di salah satunya. Keduanya masih bisa ditulis, jadi tulisan yang masuk sesudah pembacaan itu hanya ada di server yang menerimanya.` | kalimat bukti P143 dan P143t bila kedua selisih terbaca 0 | tindakan kotaknya |
+| P196 (bukan dari rancangan; dua bentuk) | pin karantina: `Tidak ada tindakan yang ditawarkan di sini: %s dipin karantina di servernya, dan agent-nya menolak perintah promote maupun perintah tahan pada server karantina. Agent itu mengunci %s baca-saja dalam beberapa detik; sesudah itu tekan "Ulangi dari tahap ini" dan ikuti jawabannya. Untuk membatalkan karantina itu: sudo dbpanel agent set-role replica di server itu, lalu buka halaman ini lagi. Bila kalimat ini tetap tampil, hubungi administrator MySQL.` · pin lain: `Tidak ada tindakan yang ditawarkan di sini: pin peran %s terbaca %s, bukan replika, dan agent-nya menolak perintah promote maupun perintah tahan pada server yang tidak berpin replika. Untuk memilih di halaman ini: jalankan di server itu sudo dbpanel agent set-role replica, lalu buka halaman ini lagi. Bila kalimat ini tetap tampil, hubungi administrator MySQL.` dengan kata `tanpa peran (unassigned)` · `tidak terbaca` | kotak apa pun, pin kandidat bukan replika dan bukan master, agent kandidat versi panel. Pin karantina dengan kandidat masih bisa ditulis hanya bertahan beberapa detik (penjaga karantina); sesudah terkunci, "Ulangi" mengakhiri promote itu dengan P186 bentuk karantina (D15) | karantina: tunggu, "Ulangi"; batal: `set-role replica`. Lain: `set-role replica`, lalu kotak dengan tindakannya; bila agent lalu menolak karena pin sumber, penolakannya menyebut `set-source` (P159) |
+| P197 (bukan dari rancangan; bentuk P143k tanpa angka) | `Kandidat %s bisa ditulis. Master %s sekarang tidak bisa ditulis aplikasi, tetapi isinya belum bisa dibandingkan dengan kandidat: master itu mungkin memuat transaksi yang tidak ada di kandidat.` | sisipan baris 3, 5, 6 dengan `OnlyMasterHas` = `-1` | "Teruskan promote" |
+| P198 (bukan dari rancangan; dialog dan centang P145 untuk P197) | dialog `Teruskan promote ke %s? Isi %s belum bisa dibandingkan dengan kandidat: transaksi yang hanya ada di %s, bila ada, tidak ada di master baru; sesudahnya hanya bisa diambil lewat kotak "Master lama".` / centang `Saya mengerti transaksi yang hanya ada di %s tidak ada di master baru.` | kotak P197 | konfirmasi atau batal |
+| P199 (bukan dari rancangan) | `Panel tidak bisa menentukan keadaan master %s dari pembacaannya sendiri, jadi promote ini tidak diteruskan: tidak ada yang dikirim dan tidak ada yang diubah. Tekan "Ulangi dari tahap ini" lagi. Bila kalimat ini tetap tampil, itu kesalahan di panel: hubungi administrator MySQL dan bacakan kalimat ini.` | `decideSent` mengembalikan `Invalid` | "Ulangi"; administrator MySQL |
 | P145 (D16) | tombol `Teruskan promote ke %s` / dialog `Teruskan promote ke %s? %s dikarantina dan berhenti menerima tulisan. Tulisan yang masuk ke %s sejak dibuka lagi tidak ada di master baru; sesudahnya hanya bisa diambil lewat kotak "Master lama".` / centang `Saya mengerti aplikasi yang masih menulis ke %s akan terhenti.` · di P143u kalimat kedua dialog: `%s dikarantina begitu agent-nya tersambung lagi, dan sampai saat itu masih bisa menerima tulisan.` · di P143k dialog dan centang: `Teruskan promote ke %s? %d transaksi yang hanya ada di %s tidak ada di master baru; sesudahnya hanya bisa diambil lewat kotak "Master lama".` / `Saya mengerti %d transaksi itu tidak ada di master baru.` | kotak P143, P143u, P143k | konfirmasi atau batal |
 | P159 (D38) | `Kandidat %s bisa ditulis, tetapi promote ini tidak diteruskan: %s. Tidak ada yang diubah.` + tepat satu ekor: (master lama tidak terbaca) `Master %s tidak bisa dibaca panel sekarang (agent-nya tidak tersambung, atau MySQL-nya tidak menjawab). Sesudah master itu terbaca lagi, tekan "Ulangi dari tahap ini" lagi.` · (agent kandidat 0.2.0) `Agent %s versi lama. Perbarui agent itu, lalu tekan "Ulangi dari tahap ini" lagi.` · (terkunci untuk aplikasi saja) `Master %s terkunci untuk aplikasi saja (read_only aktif, super_read_only mati). Hubungi administrator MySQL dan bacakan kalimat di atas.` · (selain itu) `Tekan "Ulangi dari tahap ini" lagi sebentar lagi; bila tetap ditolak, bacakan kalimat agent di atas kepada administrator MySQL.` | "Ulangi" atau "Teruskan promote", agent menolak | menurut ekornya |
 | P181 (bukan dari rancangan; R114 butir 6) | `Master lama %s hidup lagi dan bisa ditulis. "Ulangi dari tahap ini" menuntaskan promote ke %s, lalu mengkarantina %s: tulisan yang masuk ke %s sejak ia hidup lagi tidak ada di master baru, dan sesudahnya hanya bisa diambil lewat kotak "Master lama". Bila agent %s menolak karantina itu, pekerjaan ini berhenti "selesai sebagian" dan kedua server tetap bisa ditulis sampai karantina itu berhasil; panel mengirimnya lagi saat agent itu tersambung ulang, atau tekan "Ulangi dari tahap ini".` | halaman pekerjaan promote darurat terkirim, kandidat bisa ditulis, master lama bisa ditulis, tanpa bukti | "Ulangi dari tahap ini" |
@@ -3524,8 +3568,8 @@ Kalimat agent di P159 ditampilkan sebagai teks agent (`agentErrText`, batas `max
 
 - [ ] **Step 1: Periksa dulu.** (a) Bagaimana panel tahu "dikarantina untuk server mana" dari pembacaan master lama (pin peran dan sumber yang dipin di `mysql.status`/laporan): tulis field-nya; bila tidak dilaporkan, **berhenti dan lapor** (baris 1 dan 3 tidak bisa dibedakan). (b) Pemeriksaan "digantikan" (`P/promote.go:1147`, `P/runner.go` `Retry`): baris 1 tidak diubah. (c) Agent "perlu dimutakhirkan" sebagai kandidat promote terkirim: apakah keadaan itu tercapai (`agentOutdated`) dan apakah `mysql.promote` masih dikirim kepadanya; tulis di laporan. (d) Di mana penolakan agent atas `mysql.promote` menjadi teks pekerjaan hari ini; P159 menggantinya hanya bila kandidat terbaca bisa ditulis. (e) Pembaca `ContinueChosen`: dihapus bersama bukti saat "tidak terkirim" (D15). (f) Teks log `Karantina master lama gagal …` (`P/promote.go:813-817`) dan `sendPendingQuarantine` masih seperti yang dikatakan P181; bila tidak, P181 disesuaikan dan dilaporkan. (g) `plainEmergencyAsks` (D16a) masih `false`; bila pemilik sudah memilih "tambah kotak" dan konstanta itu `true`, P181 tidak dibangun dan dua test bertanda di Step 2 dibalik.
 - [ ] **Step 2:** Test gagal, lalu implementasi:
-  - `TestSentInBuiltFromReads`: tiap baris `oldMasterRead` dari pembacaan master lama (pin, sumber karantina, bendera, tidak terbaca); `Proved` dari `OpenProved`, pin master, agent 0.2.0; `Evidence` dari `OldMasterOpened`; selisih GTID dua arah (tidak terbaca → -1).
-  - `TestSentBoxSendsNothing`; `TestSentBoxTextsVerbatim` (P143 dan semua akhirannya, P145 tiga bentuk; P143w dua bentuk menurut `LockStanding` benar atau nil).
+  - `TestSentInBuiltFromReads`: tiap baris `oldMasterRead` dari pembacaan master lama (pin, sumber karantina, bendera, tidak terbaca); `Proved` dari `OpenProved`, pin master, agent 0.2.0; `Evidence` dari `OldMasterOpened`; selisih GTID dua arah (tidak terbaca → -1); `CandidatePin` dari `Snap.RolePin` (empat kata yang dikenal; `PinError` terisi, kosong, atau kata lain → "").
+  - `TestSentBoxSendsNothing`; `TestSentBoxTextsVerbatim` (P143 dan semua akhirannya, P145 tiga bentuk; P143w dua bentuk menurut `LockStanding` benar atau nil; P195; P196 dua bentuk menurut pin, dengan kedua kata panelnya; P197 dan P198 untuk `OnlyMasterHas` = -1). `TestSentBoxNoEvidenceSentenceInP143kAndP143u`. `TestSentBoxChooseSentenceOnlyWithAnAction` (`Pilih tindakan di bawah.` ada bila `Continue` atau `Cancel`; tidak ada di P143t dengan P143w dan di kotak apa pun dengan P196, dan di sana tidak ada tombol). `TestSentBoxInvalidSendsNothingP199` (galat P199 kata demi kata dari `SentBox` dan dari "Ulangi"; pencatat panggilan agent kosong; keadaan pekerjaan sama; tidak ada teks "digantikan").
   - `TestCancelOfferedWhilePanelLockRecordStandsButAgentReportsFalse`.
   - `TestContinueSentNeedsPasswordTokenTick`; `TestContinueSentAudited`; `TestContinueChosenNotAskedAgain`; `TestContinueSentAgentRefusesP159AndBoxAgain`.
   - `TestP159ExactlyOneTail` (empat ekor, urutan "yang pertama cocok").
@@ -3585,7 +3629,7 @@ Teks dan keadaan:
 - [ ] **Step 2: Periksa dulu.** (a) Fungsi yang mencatat pekerjaan "tidak terkirim" dan menggagalkan promosinya (`failSentOver`/`storeNotSent`): `CancelSent` memakainya, tidak menulis jalur kedua; pastikan sesudahnya `promote_refuse.go` tidak menolak promote baru ("promote sebelumnya belum tuntas"). (b) `Cancel` di `P/runner.go:1472-1476` (pekerjaan terkirim tidak pernah dibatalkan): `CancelSent` bukan jalur itu dan tidak melonggarkannya. (c) **Kunci kembali** pada kandidat promote yang digantikan dan bisa ditulis bekerja hari ini (`controllableReplica`) dan menulis catatan tahan (D3 aturan 2), dan `set-role quarantined` di sana diterima. Pertanyaan yang dilihat root pada kandidat (pin replika) adalah **P57** (`setRoleReplicaToQuarantined`, `internal/agent/cli.go:367-372`: "Peran karantina biasanya hanya untuk master lama. Untuk membatalkan: sudo dbpanel agent set-role replica."), bukan C2; batal itu mengembalikan server yang sama terjaganya (kedua catatan tetap, D3; ditahan lagi). **Berhenti dan lapor** bila **Kunci kembali** ditolak di keadaan itu atau `set-role quarantined` tidak diterima: P185 menyebut jalan yang tidak ada. (d) **Ukur dengan pin sungguhan** (R115/F4), test paket agent tanpa mysqld yang tinggal, `TestSupersededCandidateRootPathReachesApproval` (`A/pins_test.go`): kandidat promote **digantikan**: pin replika, pin sumber = master lama, catatan promote dan catatan tahan di berkas, sedangkan master topologi sekarang server lain. Jalankan jalan P185 kata demi kata: `set-role quarantined`; perintah pemuatan pertama **Resync ulang** yang menyebut master sekarang → catat jawabannya (yang diharapkan: penolakan pin sumber yang menyebut `sudo dbpanel agent set-source <host:port>`, `A/pins.go:236-271`); `set-source <master sekarang>` pada server karantina → catat apakah diterima dan apa pertanyaannya; perintah pemuatan lagi → gerbang ketat (`needs_local_approval`); sesudah persetujuan dan salinan, `settleRebuilt` mencocokkan sumber yang dipin (`A/pins.go:817-833`), menghapus kedua catatan dan menulis pin replika. Subtest kedua: pin sumber sudah sama dengan master sekarang (tanpa `set-source`). **Berhenti dan lapor** bila pemuatan tidak sampai ke permintaan persetujuan, `set-source` ditolak pada server karantina, atau `settleRebuilt` tidak mengakhiri karantina: P185 menyebut jalan yang tidak ada. Tulis juga langkah yang dikirim panel untuk **Resync ulang** pada baris yang ia simpan sebagai replika (laporan periksa ulang panel, kasus A, menelusuri kasus tidak-digantikan sampai berhasil).
   `go test ./internal/agent/drivers/mysql/ -run 'TestSupersededCandidateRootPathReachesApproval' -race -count=1`
 - [ ] **Step 3:** Test gagal, lalu implementasi:
-  - `TestCancelSentRereadsInSameRequest`: master lama tidak lagi bisa ditulis; sudah dikarantina; pin kandidat master → tidak ada yang dikirim.
+  - `TestCancelSentRereadsInSameRequest`: master lama tidak lagi bisa ditulis; sudah dikarantina; pin kandidat master → tidak ada yang dikirim; pin kandidat bukan replika (`unassigned`, `quarantined`, tidak terbaca) → tidak ada yang dikirim, halaman tampil dengan P196 (D16a).
   - **Review Focus 2:** `TestCancelSentNotSentWhenLockStandingAtReread`: kotak dirender dengan `PromoteLockStanding` = `false`; di antara render dan tekan, agent master melaporkan `true` (atau nil) → `mysql.holdCandidate` **tidak** terkirim, halaman tampil dengan P143w.
   - `TestCancelSentSendsNothingToOldMaster` (pencatat panggilan agent master kosong di semua cabang).
   - `TestCancelSentRefusedByAgentChangesNothing` (P154, P130); `TestCancelSentUnansweredConcludesNothing` (`CancelChosen`; `mysql.promote` tidak dikirim; pekerjaan tidak digagalkan); `TestCancelChosenFinishedWhenCandidateReadsHeld`; `TestCancelChosenReplacedByOtherChoice`.
@@ -3727,7 +3771,7 @@ Bagian yang disentuh:
 | README, promote ("Bila promote gagal"), bagian replika dan "Batas yang belum tertutup" (kalimat `persisted_globals_load=OFF`, dekat `README.md:5168`) | D0c | selama server memegang catatan promote atau catatan tahan, agent menyimpan `skip_replica_start` di MySQL-nya, jadi replikasinya tidak berjalan sendiri sesudah MySQL atau host menyala ulang; agent melepasnya sendiri sesudah catatan hilang (pada server berpin master: sesudah kanal replikasinya tidak ada). Bila nilai itu tertinggal (agent dicopot selagi nilai itu tersimpan, atau berkas pengamannya di direktori pin hilang), replika itu "Berhenti" **sesudah tiap kali MySQL menyala ulang**, dan **Start replika** menjalankannya lagi tiap kali, sampai `RESET PERSIST skip_replica_start` dijalankan dengan tangan. `skip_replica_start` yang disimpan operator sendiri sebelum agent memasangnya tidak disentuh; yang disimpan operator sesudahnya ikut terhapus saat agent melepas. Kutipan P190 dan P191. Batas baru: promote ditolak sebelum tulis dibuka (P190) pada server yang akun MySQL agent-nya tidak punya hak `SYSTEM_VARIABLES_ADMIN` dan `PERSIST_RO_VARIABLES_ADMIN`, atau yang memakai `persisted_globals_load=OFF`. Yang bisa mengalaminya: MySQL yang sudah ada sebelum dbpanel dan disambungkan lewat "Hubungkan MySQL" dengan akun buatan tangan yang haknya tidak lengkap, dan server yang operatornya memasang `persisted_globals_load=OFF`. **MySQL yang dipasang dbpanel tidak terkena.** Halaman server menampilkan GRANT yang kurang: lengkapi sebelum promote dibutuhkan, karena pada promote darurat tidak ada server yang bisa ditulis sampai hak itu diberi; cara memberinya pada replika yang terkunci ada di ekor P190 (empat pernyataan, oleh administrator MySQL; tidak ada perintah dbpanel untuk itu di luar server karantina). Pengaman ini **hanya diukur pada MySQL 8.0.46**; agent menerima 8.0.26 ke atas, 8.4 dan 9, dan pada seri lain penolakan yang tidak terduga berakhir di P190. `mysql.restart` dari panel ditolak pada pemegang catatan promote berpin replika atau unassigned; pada server berpin master tidak |
 | README, promote terencana | butir 5: kotak P149, "Buka master", "Teruskan promote"; butir 1: P130 sampai P133 di "Bila promote gagal" | bagian baru pendek |
 | README, bangun ulang master lama | butir 4: P147, P164; satu `approve` lagi sesudah panel atau agent restart | dua kalimat |
-| README "Ulangi promote" | butir 3: tabel enam baris dalam kata operator; P181; P186 (dua bentuk); **Kunci kembali** pada kandidat promote (P167). Di baris P181: dengan agent kandidat versi lama (0.2.0) "Ulangi" yang disebut P181 bisa ditolak agent itu, dan jawabannya P159 berekor "perbarui agent". Keadaan sesudah host kandidat reboot ditulis menurut ukuran D3 Step 1 (c) | bagian diganti |
+| README "Ulangi promote" | butir 3: tabel enam baris dalam kata operator; P181; P186 (dua bentuk); P196 (kotak tanpa tindakan selagi pin kandidat bukan replika, dengan langkah berikutnya); **Kunci kembali** pada kandidat promote (P167). Di baris P181: dengan agent kandidat versi lama (0.2.0) "Ulangi" yang disebut P181 bisa ditolak agent itu, dan jawabannya P159 berekor "perbarui agent". Keadaan sesudah host kandidat reboot ditulis menurut ukuran D3 Step 1 (c) | bagian diganti |
 
 - [ ] **Step 1: Periksa dulu.** Untuk tiap baris tabel: temukan teksnya (`grep -n`), tulis nomor baris sekarang di laporan. **Berhenti dan lapor** bila kalimat yang diganti di dua baris Perilaku 9 tidak ditemukan. Kumpulkan dari laporan D0a-1 sampai D19 setiap teks yang berubah dari draf ini (aturan berhenti yang terpicu, ruling R114 dan R115, jawaban pemilik atas R114 butir 5).
 - [ ] **Step 2:** Tulis perubahan README dan Panduan. Jalankan test prosa: `go test ./internal/panel/web/ ./internal/panel/... -run 'TestReadme|TestPanduan|TestGuide|Prose' -race -count=1` (sesuaikan pola dengan nama test yang ada; tulis polanya di laporan).
@@ -3790,6 +3834,7 @@ P130 sampai P170, kata demi kata di tabel tiap task; padanan id lama di
 - P188, tidak ada di spek (halaman replika, Task D5; R117/R2): `Promote ke server ini dibatalkan pada %s, dan server ini sekarang dipin karantina di servernya. Untuk membuang isinya dan menyalinnya ulang dari master: "Resync ulang" di halaman ini, disetujui di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Bila panel menolak "Resync ulang" karena pekerjaan promotenya belum berakhir, ikuti dulu petunjuk penolakan itu. Untuk membatalkan karantina itu: sudo dbpanel agent set-role replica di server ini; sesudahnya baris ini kembali "Ditahan sesudah promote batal".`
 - P190, tidak ada di spek (agent, Task D0c; ekor ditulis ulang R124/F3, dan lima sebab yang mengisi `%s` ada di D0c aturan 2): `pengaman agar replikasi server ini tidak berjalan sendiri saat MySQL dinyalakan ulang (skip_replica_start) tidak bisa dipasang: %s; tulis belum dibuka. Jalankan promote lagi. Bila tetap gagal, sebabnya diperbaiki di server ini, bukan dari panel. Bila sebabnya hak akses yang kurang (MySQL menjawab "Access denied"): akun MySQL yang dipakai agent butuh hak SYSTEM_VARIABLES_ADMIN dan PERSIST_RO_VARIABLES_ADMIN; pernyataan GRANT untuk hak yang dilaporkan kurang, dengan nama akunnya, ada di halaman server ini di panel (klik Segarkan dulu). Pada server yang terkunci baca-saja, administrator MySQL menjalankan GRANT itu di server ini sebagai root MySQL, dalam satu sesi dan tanpa masuk log biner: SET SESSION sql_log_bin = 0; SET GLOBAL super_read_only = OFF; pernyataan GRANT itu; SET GLOBAL super_read_only = ON. Bila sebabnya persisted_globals_load=OFF: hapus pengaturan itu dari konfigurasi MySQL server ini, lalu restart MySQL di server ini. Sesudah itu jalankan promote lagi`
 - P191, tidak ada di spek (agent, log pekerjaan, Task D0c; waktu ditambahkan R124/F5, dicetak juga bila penjaga yang lebih dulu menghentikan replikasi itu): `replikasi server ini ditemukan berjalan lagi di tengah promote ini (IO: %s, SQL: %s, pada %s), biasanya karena MySQL dinyalakan ulang, dan sudah dihentikan. Server ini mungkin sudah menerapkan tulisan yang masuk ke master lama %s sesudah promote ini dimulai. Promote diteruskan. Sebelum mengarahkan aplikasi ke server ini, minta administrator MySQL membandingkan isinya dengan master lama itu`
+- P195, P196 (dua bentuk), P197, P198, P199, tidak ada di spek (panel, kotak promote terkirim, Task D16a dan D16b; sel tabel Perilaku 4 yang tidak dijawab rancangan): di tabel D16b. Juga di sana, bukan teks baru: `Pilih tindakan di bawah.` hanya tampil bila kotaknya menawarkan tindakan.
 - Kalimat README di D2 dan D20 (dua kalimat Perilaku 9).
 - Dihapus: P105.
 - Untuk dilihat, tidak diubah task mana pun: pertanyaan `set-role quarantined` yang ditemui root di kandidat (P183, P185, P186 bentuk karantina) adalah **P57** ("Peran karantina biasanya hanya untuk master lama. Untuk membatalkan: sudo dbpanel agent set-role replica."); sesudah task D batal itu benar (server kembali ditahan dan terjaga), tetapi kalimat pertamanya tidak menyebut keadaan kandidat. Dari unassigned pertanyaannya C2, yang petunjuk batalnya (`set-role master`, lalu `unlock-master`) tidak cocok untuk bekas kandidat: `set-role master` di sana menghapus catatan promote dan catatan tahan (D3 aturan 5), dan root ditanya sekali lagi oleh C5. Tepi yang sama (R117/N5; hanya tercapai lewat `set-role unassigned` root; dibiarkan): pada server unassigned yang membawa catatan promote tanpa catatan tahan, P182 menunjuk "halaman replika ini", yang belum tentu ada di panel. P116 diikuti T14t (N4 laporan periksa ulang panel); P122 diikuti T28 (N5 laporan itu).
@@ -3888,6 +3933,16 @@ Diulang sesudah koreksi R114, R115 dan R117, sesudah D0c ditambahkan, dan sesuda
   ("tersimpan ON"), N8 ("sesudah tiap kali MySQL menyala ulang"). Tidak
   diambil: baris pilihan B1 (jawaban "sudah dipromosikan" ikut menghapus
   catatan promote yang tertinggal): dikatakan di "Yang tersisa" D0c.
+- Laporan pelaksana D16a (sel `decideSent` yang tidak dijawab rancangan) →
+  D16a "Aturan": kalimat bukti tiap sel (P195 untuk set yang sama, di P143
+  dan P143t; kosong di P143k dan P143u); urutan kalimat "tidak ditawarkan"
+  (P143p, P143v, P196, P143w); pin kandidat bukan replika dan bukan master →
+  P196 dan tidak ada tindakan di kotak mana pun; jumlah `-1` di baris 3, 5,
+  6 → P143k dalam bentuk P197/P198, `OnlyCandHas` tidak dibaca di sana;
+  `OldMaster` di luar enam baris → `Invalid` (bukan `Superseded`), dijawab
+  P199. D16b: pengisian `CandidatePin`, bentuk-bentuk itu, dan `Pilih
+  tindakan di bawah.` hanya bila ada tindakan. D17: pembacaan ulang dengan
+  pin bukan replika.
 - Catatan yang dibiarkan: **N7** (P159 ekor ketiga berakhir di "Hubungi
   administrator MySQL" tanpa perintah): itu teks rancangan revisi 7, bukan
   penyimpangan rencana; jalan `lock-master` lalu "Ulangi" sudah disebut P143e
