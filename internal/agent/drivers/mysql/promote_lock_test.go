@@ -2293,3 +2293,46 @@ func TestGuardKeptAppsLockedAfterDeadline(t *testing.T) {
 		t.Errorf("after the second read locked fully: super_read_only=%v read_only=%v, want both OFF", sro, ro)
 	}
 }
+
+// TestEnsureLockedHoldsFlockThroughLock (Task 20a M1): the guard's re-read
+// of the lock file and its lock of MySQL are one critical section under
+// the lock file's flock. unlock-master's removal of the file (ClearLock,
+// from another process) waits until the guard's lock is sent, so the
+// flags unlock-master reads after the removal show that lock.
+func TestEnsureLockedHoldsFlockThroughLock(t *testing.T) {
+	r := newLockRig(t, guardCandidateKey)
+	other := mustPins(t, r.dir) // unlock-master's own Pins
+	cleared := make(chan error, 1)
+	var fired bool
+	t.Cleanup(mysql.SetGuardRaceHook(func(stage string) {
+		if stage != "before-lock" || fired {
+			return
+		}
+		fired = true
+		go func() { cleared <- other.ClearLock() }()
+		select {
+		case err := <-cleared:
+			t.Errorf("ClearLock returned (%v) while the guard was between its re-read and its lock", err)
+			cleared <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+	}))
+	r.tick(-time.Hour)
+	if !fired {
+		t.Fatal("the guard never reached its lock")
+	}
+	select {
+	case err := <-cleared:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("ClearLock still waiting after the round")
+	}
+	if sro, ro := readOnly(t, r.db); !sro || !ro {
+		t.Errorf("after the round: super_read_only=%v read_only=%v; want both ON (the guard locked before the removal)", sro, ro)
+	}
+	if got := pinFile(t, r.dir, mysql.LockFile); got != "" {
+		t.Errorf("lock file = %q, want none", got)
+	}
+}

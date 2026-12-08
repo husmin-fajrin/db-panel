@@ -568,6 +568,12 @@ const p100 = "server ini dikunci dengan lock-master; plugin clone tidak dipasang
 // planned promotion's lock keeps its text; a lock-master lock is P55 where
 // unlock-master opens it (master, unassigned) and P100 where it does not
 // (replica, quarantined).
+// p106 is configureMayLift's refusal under a candidate's promote lock on
+// a server pinned replica or quarantined (%s, the role).
+const p106 = "server ini masih menyimpan kunci promote dari saat ia menjadi master; plugin clone tidak dipasang selama " +
+	"itu supaya server tetap tidak bisa ditulis. Hapus kunci lama itu dengan menjalankan di server ini: " +
+	"sudo dbpanel agent set-role %s"
+
 func TestConfigureLockedVariants(t *testing.T) {
 	const src = "10.0.0.1:3306"
 	for _, c := range []struct {
@@ -578,6 +584,10 @@ func TestConfigureLockedVariants(t *testing.T) {
 		{"lock-master on an unassigned server", "", "", mysql.CLILockCandidate, p55},
 		{"lock-master on a replica", "replica", src, mysql.CLILockCandidate, p100},
 		{"lock-master on a quarantined server", "quarantined", src, mysql.CLILockCandidate, p100},
+		// I-1: a candidate's lock left from when the server was a master
+		// names set-role, which removes it, not an unlock nothing can do.
+		{"promote lock on a replica", "replica", src, "10.9.9.9:3306", fmt.Sprintf(p106, "replica")},
+		{"promote lock on a quarantined server", "quarantined", src, "10.9.9.9:3306", fmt.Sprintf(p106, "quarantined")},
 	} {
 		r := newPinRig(t, nil, pinDir(t, c.role, c.source))
 		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: c.candidate, Deadline: time.Now().Add(time.Hour)}); err != nil {

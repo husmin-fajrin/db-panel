@@ -229,15 +229,31 @@ var errConfigureCLILockedElsewhere = errors.New("server ini dikunci dengan lock-
 // configureLockedErr is configureMayLift's refusal under lock l: a
 // lock-master lock names unlock-master only where it opens it.
 func (d *Driver) configureLockedErr(l PromoteLock) error {
+	role := d.pins.Role()
 	if l.Candidate != CLILockCandidate {
+		// A candidate's lock on a replica or a quarantined server is left
+		// from when it was a master: nothing opens it there, set-role
+		// removes it (P106).
+		if role == roleReplica || role == roleQuarantined {
+			return fmt.Errorf(textConfigureStaleLock, role)
+		}
 		return errConfigureLocked
 	}
-	switch d.pins.Role() {
+	switch role {
 	case roleReplica, roleQuarantined:
 		return errConfigureCLILockedElsewhere
 	}
 	return errConfigureCLILocked
 }
+
+// textConfigureStaleLock (P106, not in the spec) is configureMayLift's
+// refusal under a candidate's promote lock on a server pinned replica or
+// quarantined (%s, the role): SetRole to that role removes such a lock,
+// so it is one left by an older agent or by a set-role that ended
+// between the role and the removal; set-role again removes it.
+const textConfigureStaleLock = "server ini masih menyimpan kunci promote dari saat ia menjadi master; plugin clone tidak " +
+	"dipasang selama itu supaya server tetap tidak bisa ditulis. Hapus kunci lama itu dengan menjalankan di server ini: " +
+	"sudo dbpanel agent set-role %s"
 
 // P42 (not in the spec): configureMayLift when the promote lock file
 // cannot be read; %v is the cause.

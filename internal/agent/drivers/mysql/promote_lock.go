@@ -864,7 +864,8 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 	return d.guardExpired(ctx, db, l, now)
 }
 
-// guardRaceHook runs at the guard's stages "lock-read" and "before-open";
+// guardRaceHook runs at the guard's stages "lock-read", "before-lock"
+// (ensureLocked, under the lock file's flock) and "before-open";
 // tests replace it to cross the guard with a command run meanwhile.
 var guardRaceHook = func(stage string) {}
 
@@ -891,9 +892,22 @@ func (d *Driver) ensureLocked(ctx context.Context, db *sql.DB) (gone bool, err e
 			return false, nil
 		}
 	}
+	// The re-read and the lock are one critical section under the lock
+	// file's flock (Task 20a M1): unlock-master removes the file under the
+	// same flock after it opened MySQL, so a round that read the file
+	// before the removal has locked before it, and unlock-master's read of
+	// the flags after the removal sees that lock (never C7 over a
+	// read-only master). A flock that cannot be had keeps the lock as
+	// before: the file is read and MySQL locked without it.
+	if unlock, ferr := d.pins.flockLock(); ferr == nil {
+		defer unlock()
+	} else {
+		d.warnLimited("promote lock file flock not taken; locking without it", "err", ferr)
+	}
 	if _, locked, err := d.pins.ReadLock(); err == nil && !locked {
 		return true, nil
 	}
+	guardRaceHook("before-lock")
 	if d.guard.up {
 		d.warnLimited("promote lock present but read_only or super_read_only was off; locking again", "read_only", ro, "super_read_only", sro)
 	}

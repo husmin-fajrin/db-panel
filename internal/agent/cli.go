@@ -567,6 +567,11 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 		released = found
 	}
 	if err := p.SetRole(role); err != nil {
+		if _, written := errors.AsType[*mysql.RoleWrittenLockKeptError](err); written {
+			// The role is written; only the old promote lock stayed (P105).
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 		fmt.Fprintf(stderr, "gagal mengubah peran: %v\n", err)
 		if released {
 			fmt.Fprintln(stderr, setRoleLockGone)
@@ -1082,17 +1087,64 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 	}
 	// mysql.OpenWrites, as every other unlock: both flags OFF and
 	// persisted. On a failure the lock file stays.
-	if err := cliDB(dir, func(ctx context.Context, db *sql.DB) error { return mysql.OpenWrites(ctx, db) }); err != nil {
+	var clearErr, flagsErr error
+	var ro, sro bool
+	err := cliDB(dir, func(ctx context.Context, db *sql.DB) error {
+		if err := mysql.OpenWrites(ctx, db); err != nil {
+			return err
+		}
+		unlockAfterOpen()
+		if clearErr = p.ClearLock(); clearErr != nil || role != "master" {
+			return nil
+		}
+		// On a master the guard may have locked MySQL again between the
+		// open and the removal (Task 20a M1): it locks under the lock
+		// file's flock, which ClearLock took, so the flags read now are
+		// final for the guard. C7 is never said over a read-only master.
+		flagsErr = db.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro)
+		return nil
+	})
+	switch {
+	case err != nil:
 		fmt.Fprintf(stderr, "gagal membuka kunci MySQL: %v\n", err)
 		return 1
-	}
-	if err := p.ClearLock(); err != nil {
-		fmt.Fprintf(stderr, "MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %v\n", err)
+	case clearErr != nil:
+		fmt.Fprintf(stderr, "MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %v\n", clearErr)
+		return 1
+	case flagsErr != nil:
+		fmt.Fprintf(stderr, unlockMasterFlagsUnread+"\n", flagsErr)
+		return 1
+	case ro || sro:
+		fmt.Fprintf(stderr, unlockMasterRelocked+"\n", onOff(ro), onOff(sro))
 		return 1
 	}
 	fmt.Fprintln(stdout, unlockMasterDone)
 	return 0
 }
+
+// unlockAfterOpen runs in unlock-master between its open and the removal
+// of the lock file; tests replace it to cross it with the guard.
+var unlockAfterOpen = func() {}
+
+// onOff is a flag as MySQL names it.
+func onOff(on bool) string {
+	if on {
+		return "ON"
+	}
+	return "OFF"
+}
+
+const (
+	// unlockMasterRelocked (P103, not in the spec): on a master, the
+	// flags read after the lock file went show MySQL locked again (the
+	// guard's round between the open and the removal, or a lock taken
+	// meanwhile): read_only, then super_read_only. Running unlock-master
+	// again opens it (no lock file now) or asks about a new lock.
+	unlockMasterRelocked = "Kunci promosi sudah dihapus, tetapi MySQL server ini terkunci lagi sementara itu (read_only=%s, super_read_only=%s); jalankan lagi: sudo dbpanel agent unlock-master"
+	// unlockMasterFlagsUnread (P104, not in the spec): on a master, the
+	// flags could not be read after the lock file went: the cause.
+	unlockMasterFlagsUnread = "Kunci promosi sudah dihapus, tetapi MySQL server ini tidak bisa dibaca untuk memastikan ia bisa ditulis (%v); jalankan lagi: sudo dbpanel agent unlock-master"
+)
 
 const (
 	// unlockMasterAsk is the question under a candidate's promote lock

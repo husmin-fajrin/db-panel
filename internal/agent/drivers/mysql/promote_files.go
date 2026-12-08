@@ -370,6 +370,34 @@ func (p *Pins) ClearLock() error {
 	return nil
 }
 
+// ClearCandidateLock removes the promote lock when it holds a candidate
+// (a planned promotion's lock), under LockFlockFile, the read and the
+// removal in one critical section; it reports whether one went. A
+// lock-master lock (CLILockCandidate) is root's own and stays, and so
+// does a file that cannot be read (it may be one): neither is an error.
+// It is for a server that stops being, or has just become, the master
+// of its own promotion, where no path would ever open a candidate's lock
+// (I-1): SetRole to replica or quarantined, requarantine, and
+// PromoteToMaster.
+func (p *Pins) ClearCandidateLock() (cleared bool, err error) {
+	if _, err := os.Lstat(p.path(LockFile)); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	unlock, err := p.flockLock()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	l, ok, err := p.ReadLock()
+	if err != nil || !ok || l.Candidate == CLILockCandidate {
+		return false, nil
+	}
+	if err := os.Remove(p.path(LockFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("hapus %s: %w", p.path(LockFile), err)
+	}
+	return true, nil
+}
+
 // WritePromoted writes the promotion record, replacing any.
 func (p *Pins) WritePromoted(pr Promoted) error {
 	return writeJSON(p.path(PromotedFile), promotedJSON{At: pr.At.UTC().Format(time.RFC3339), Mode: pr.Mode,

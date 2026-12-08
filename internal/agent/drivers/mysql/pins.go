@@ -545,8 +545,37 @@ func (p *Pins) SetRole(role string) error {
 			return err
 		}
 	}
-	return p.writeRole(role)
+	if err := p.writeRole(role); err != nil {
+		return err
+	}
+	// A candidate's promote lock is opened only on a pinned master (the
+	// guard, mysql.unlockPromote, unlock-master): on a replica or a
+	// quarantined server nothing would ever remove it, and it would lock
+	// the server the day it is promoted (I-1). The role goes first: an
+	// end in between leaves the lock standing, as before this change, and
+	// set-role again (or PromoteToMaster) removes it.
+	if role == roleReplica || role == roleQuarantined {
+		if _, err := p.ClearCandidateLock(); err != nil {
+			return &RoleWrittenLockKeptError{Role: role, Err: err}
+		}
+	}
+	return nil
 }
+
+// RoleWrittenLockKeptError is SetRole's error when the role was written
+// but a candidate's promote lock could not be removed after it.
+type RoleWrittenLockKeptError struct {
+	Role string
+	Err  error
+}
+
+// Error is P105 (not in the spec).
+func (e *RoleWrittenLockKeptError) Error() string {
+	return fmt.Sprintf("Peran %s sudah ditulis, tetapi kunci promosi lama di server ini gagal dihapus (%v); "+
+		"jalankan lagi: sudo dbpanel agent set-role %s", e.Role, e.Err, e.Role)
+}
+
+func (e *RoleWrittenLockKeptError) Unwrap() error { return e.Err }
 
 // SetSource writes the source pin, whatever is pinned now (the local CLI).
 func (p *Pins) SetSource(host string, port int) error {
@@ -618,6 +647,13 @@ func (p *Pins) PromoteToMaster() error {
 	defer p.mu.Unlock()
 	defer p.forget()
 	p.settled = true
+	// A candidate's promote lock left from when this server was a master
+	// (I-1) would lock it again on the guard's next round: it goes before
+	// the role, so that an end in between never leaves a pinned master
+	// under it. A lock-master lock is root's own and stays.
+	if _, err := p.ClearCandidateLock(); err != nil {
+		return err
+	}
 	if err := p.writeRole(roleMaster); err != nil {
 		return err
 	}

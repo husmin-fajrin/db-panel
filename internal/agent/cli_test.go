@@ -3105,3 +3105,44 @@ func TestSetRoleToQuarantinedTexts(t *testing.T) {
 		}
 	}
 }
+
+// unlockRelockedP103 is unlock-master's line when MySQL reads locked again
+// after the lock file went (read_only, super_read_only).
+const unlockRelockedP103 = "Kunci promosi sudah dihapus, tetapi MySQL server ini terkunci lagi sementara itu (read_only=%s, super_read_only=%s); jalankan lagi: sudo dbpanel agent unlock-master"
+
+// TestUnlockMasterNoC7WhenGuardRelocks (Task 20a M1): a guard round
+// landing between unlock-master's open and its removal of the lock file
+// locks MySQL again; unlock-master then says so (P103, exit 1) instead of
+// C7, and running it again opens the master and prints C7.
+func TestUnlockMasterNoC7WhenGuardRelocks(t *testing.T) {
+	f := newUnlockFixture(t)
+	dir, p := f.server("master", candidateLock())
+	old := unlockAfterOpen
+	t.Cleanup(func() { unlockAfterOpen = old })
+	unlockAfterOpen = func() {
+		// What the guard's round does while the lock file still stands.
+		db, err := sql.Open("mysql", f.inst.DSN())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := mysql.LockWrites(context.Background(), db); err != nil {
+			t.Error(err)
+		}
+	}
+	code, out, errOut := runCLI("unlock-master", "--ya", "--dir", dir)
+	want := fmt.Sprintf(unlockRelockedP103, "ON", "ON")
+	if code != 1 || out != "" || !strings.HasSuffix(errOut, want+"\n") {
+		t.Errorf("unlock-master crossed by a relock = %d, stdout %q, stderr %q; want 1, no C7, stderr ending %q", code, out, errOut, want)
+	}
+	if _, ok, err := p.ReadLock(); ok || err != nil {
+		t.Errorf("lock file after unlock-master: %v, %v; want none", ok, err)
+	}
+	unlockAfterOpen = func() {}
+	if code, out, errOut := runCLI("unlock-master", "--dir", dir); code != 0 || out != unlockC7+"\n" {
+		t.Errorf("unlock-master again = %d, stdout %q, stderr %q; want 0 and C7", code, out, errOut)
+	}
+	if ro, sro := f.flags(); ro != "0" || sro != "0" {
+		t.Errorf("after the second run: read_only %s, super_read_only %s; want 0, 0", ro, sro)
+	}
+}
