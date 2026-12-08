@@ -64,6 +64,7 @@ func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 	}
 	s.StartResult = d.StartResult(d.now())
 	s.RestartReadOnly = d.restartReadOnlyNow(ctx, h, s, persisted)
+	s.HeldSince = d.heldSince()
 	if d.Sys != nil {
 		datadir := ""
 		if h != nil {

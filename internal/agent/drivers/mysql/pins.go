@@ -300,6 +300,11 @@ type Pins struct {
 	// (rebuild_used.go); no approval they name holds in this process.
 	usedStuckIDs    []string
 	usedStuckBefore time.Time
+
+	// recMu is held by every write and removal of the promote record and
+	// of the hold record in this process (hold.go). A leaf lock: it may be
+	// taken under mu, never mu under it.
+	recMu sync.Mutex
 }
 
 // fileStamp is what a stat says about a pin file; a change means re-read.
@@ -554,7 +559,18 @@ func (p *Pins) SetRole(role string) error {
 			return err
 		}
 	}
-	return p.writeRole(role)
+	if err := p.writeRole(role); err != nil {
+		return err
+	}
+	// Root's set-role master (P134k) ends a promote that did not finish:
+	// the hold record and the promote record go, after the role, so that an
+	// end in between never leaves a replica pin without them. Every other
+	// role keeps both (R115/B2): quarantined then replica is held as
+	// before; only settleRebuilt ends them after a quarantine.
+	if role == roleMaster {
+		return p.ClearHoldAndPromoting()
+	}
+	return nil
 }
 
 // SetSource writes the source pin, whatever is pinned now (the local CLI).
@@ -807,8 +823,9 @@ func (p *Pins) settleRebuilt(host string, port int) (bool, error) {
 	p.settled = true
 	// The rebuild replaced this server's data under root's approval: a
 	// promoting marker left from a promotion of it that never finished
-	// is over (R111). It goes before the role: a replica never keeps it.
-	if err := p.ClearPromoting(); err != nil {
+	// is over (R111), and so is its hold record. Both go before the role:
+	// a replica never keeps them.
+	if err := p.ClearHoldAndPromoting(); err != nil {
 		return false, err
 	}
 	// So is a candidate's promote lock left from when this server was a

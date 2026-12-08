@@ -642,6 +642,13 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 		defer cancel()
 		// Replication is never started over writes of this server's own.
 		if held := d.ownWritesHeld(rctx, j, db, p, trusted && !opening, running, wroteMarker); held != "" {
+			// The hold record, whichever of the four causes held (rule 1);
+			// one that cannot be written is logged, and a promote record
+			// left lets the guard write it (guardHold).
+			if err := d.pins.WriteHold(Hold{OldSource: key, At: d.now(), Cause: HoldCauseRestore}); err != nil {
+				j.Logf("error", "catatan tahan gagal ditulis: %v", err)
+				d.warn("hold record not written after a held restore", "old_source", key, "err", err)
+			}
 			// The cause stays in the job log; the returned text carries no
 			// advice that the hold could make false.
 			j.Logf("error", "promote dibatalkan: %v", heldCause)
@@ -649,7 +656,7 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 			return errors.New(held + ". Penyebab pembatalan tercatat di log pekerjaan ini")
 		}
 		cleared := true
-		if err := d.pins.ClearPromoting(); err != nil {
+		if err := d.pins.ClearHoldAndPromoting(); err != nil {
 			j.Logf("error", "%v", err)
 			cause = fmt.Errorf("%w; catatan promote juga gagal dihapus (%v)", cause, err)
 			cleared = false
@@ -751,14 +758,21 @@ func (d *Driver) ownWritesHeld(ctx context.Context, j *jobs.Job, db *sql.DB, p p
 			key, cutText(st.Err, maxPeerErr), again)
 		return ""
 	}
-	var set, uuid string
-	if err := db.QueryRowContext(ctx, "SELECT @@global.gtid_executed, @@global.server_uuid").Scan(&set, &uuid); err != nil {
+	set, uuid, err := ownSetRead(ctx, db)
+	if err != nil {
 		return divergedText(ownSetUnreadHead(key, err.Error()), done)
 	}
 	if gtidHasUUID(set, uuid) {
 		return textOldUnread(key, uuid, done)
 	}
 	return ""
+}
+
+// ownSetRead is ownWritesHeld's read of this server's gtid_executed and
+// server_uuid; tests replace it.
+var ownSetRead = func(ctx context.Context, db *sql.DB) (set, uuid string, err error) {
+	err = db.QueryRowContext(ctx, "SELECT @@global.gtid_executed, @@global.server_uuid").Scan(&set, &uuid)
+	return set, uuid, err
 }
 
 // textOldUnread is ownWritesHeld's text when the old master key could not
@@ -770,13 +784,17 @@ func (d *Driver) ownWritesHeld(ctx context.Context, j *jobs.Job, db *sql.DB, p p
 // replica carries its own uuid with nothing the old master lacks. It names
 // no panel button, in either mode: the panel offers no working retry of
 // the job from this state, and its start checks refuse a candidate whose
-// replication reads stopped, which this hold leaves.
+// replication reads stopped, which this hold leaves. Its closing sentence
+// is P139 (design D10): the hold record restoreAs writes (rule 1) puts the
+// way out on the replica's page.
 func textOldUnread(key, uuid, done string) string {
 	return fmt.Sprintf("master lama %s tidak bisa dibaca, jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi "+
-		"yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, %s). %s Jangan jalankan "+
-		"replikasi kembali sendiri; hubungi administrator MySQL, yang memeriksa hal itu begitu master lama bisa dibaca",
+		"yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, %s). %s "+textHeldExit,
 		key, uuid, done)
 }
+
+// textHeldExit (P139, design D10) closes textOldUnread.
+const textHeldExit = "Replikasi server ini ditahan; jalan keluarnya ada di halaman replika ini di panel"
 
 // verifyOldSource is step 2. planned reports whether this is a planned
 // promotion, whose old master step 4 reads again; an emergency one
@@ -1104,7 +1122,7 @@ func (d *Driver) finishPromote(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	if err := d.pins.WritePromoted(pr); err != nil {
 		return fmt.Errorf("server ini sudah dipin master, tetapi catatan promosi gagal ditulis: %w", err)
 	}
-	if err := d.pins.ClearPromoting(); err != nil {
+	if err := d.pins.ClearHoldAndPromoting(); err != nil {
 		return fmt.Errorf("server ini sudah master, tetapi catatan promote berjalan gagal dihapus: %w", err)
 	}
 	// The channel is gone (RESET REPLICA ALL above): the value is released.

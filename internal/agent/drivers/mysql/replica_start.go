@@ -105,10 +105,14 @@ func (p *Pins) removeReplicaStartOff() error {
 	return nil
 }
 
-// replicaStartOffWanted: a promote record is on file or cannot be read
-// (Task D3 adds: or a hold record).
+// replicaStartOffWanted: a promote record or a hold record is on file,
+// or either cannot be read (D3 rule 10: a held server does not run
+// replication by itself when MySQL starts, also while the agent is down).
 func (p *Pins) replicaStartOffWanted() bool {
-	_, ok, err := p.ReadPromoting()
+	if _, ok, err := p.ReadPromoting(); ok || err != nil {
+		return true
+	}
+	_, ok, err := p.ReadHold()
 	return ok || err != nil
 }
 
@@ -125,6 +129,9 @@ type replicaStartMySQL struct {
 	status func(ctx context.Context, db *sql.DB) (*proto.ReplicaStatus, error)
 	// readOnly is @@global.read_only.
 	readOnly func(ctx context.Context, db *sql.DB) (bool, error)
+	// flags is @@global.read_only and @@global.super_read_only, read in
+	// one statement (the hold the guard finds, hold.go).
+	flags func(ctx context.Context, db *sql.DB) (ro, sro bool, err error)
 }
 
 const (
@@ -153,6 +160,10 @@ var replicaStartDB = replicaStartMySQL{
 		var on bool
 		err := db.QueryRowContext(ctx, "SELECT @@global.read_only").Scan(&on)
 		return on, err
+	},
+	flags: func(ctx context.Context, db *sql.DB) (ro, sro bool, err error) {
+		err = db.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro)
+		return ro, sro, err
 	},
 }
 

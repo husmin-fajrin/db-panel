@@ -62,6 +62,10 @@ type MySQLStatus struct {
 	// PromoteRequest: this agent has read a mysql.promote request whose job
 	// has not ended (true), or none (false); nil from an agent before this field.
 	PromoteRequest *bool `json:"promote_request,omitempty"`
+	// HeldSince: replication on this replica is held after a promote that
+	// did not finish, since this time (unix seconds); 0 = not held, or the
+	// hold record could not be read, and from an agent before this field.
+	HeldSince int64 `json:"held_since,omitempty"`
 }
 
 // ReplicaStatus is the default channel's row of SHOW REPLICA STATUS.

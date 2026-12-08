@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"sync"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -45,9 +46,49 @@ func (d *Driver) GuardReplicaStart(ctx context.Context, h Host) {
 
 // HoldPromoteRequest counts one promote request as read until release.
 func (d *Driver) HoldPromoteRequest() (release func()) {
-	d.promoteReqs.Add(1)
+	d.promoteReqAdd()
 	return d.promoteDone
 }
+
+// GuardHold is guardHold under promoteMu, as GuardTick calls it.
+func (d *Driver) GuardHold(ctx context.Context, h Host) {
+	d.promoteMu.Lock()
+	defer d.promoteMu.Unlock()
+	d.guardHold(ctx, h)
+}
+
+// PromoteRequestsSeen is promoteRequestsSeen.
+func (d *Driver) PromoteRequestsSeen() uint64 { return d.promoteRequestsSeen() }
+
+// StartPromoteJob is startPromoteJob.
+func (d *Driver) StartPromoteJob(fn func() (any, error)) (string, error) {
+	return d.startPromoteJob(func(*jobs.Job) (any, error) { return fn() })
+}
+
+// SetHoldWrite makes every write of the hold record go through f, which
+// is handed the real write.
+func SetHoldWrite(f func(path string, v any, write func(string, any) error) error) (restore func()) {
+	old := writeHoldFile
+	writeHoldFile = func(path string, v any) error { return f(path, v, old) }
+	return func() { writeHoldFile = old }
+}
+
+// SetOwnSetRead replaces ownWritesHeld's read of this server's
+// gtid_executed and server_uuid.
+func SetOwnSetRead(f func(ctx context.Context, db *sql.DB) (set, uuid string, err error)) (restore func()) {
+	old := ownSetRead
+	ownSetRead = f
+	return func() { ownSetRead = old }
+}
+
+// TextOldUnread is textOldUnread.
+var TextOldUnread = textOldUnread
+
+// TextNothingByHand ends three of ownWritesHeld's refusal heads.
+const TextNothingByHand = textNothingByHand
+
+// ReplicaStartOffWanted is replicaStartOffWanted.
+func (p *Pins) ReplicaStartOffWanted() bool { return p.replicaStartOffWanted() }
 
 // ReplicaStartFake stands for MySQL in the guard's statements
 // (replicaStartDB): Stored is skip_replica_start persisted ON. Every
@@ -66,7 +107,10 @@ type ReplicaStartFake struct {
 	StopErr    error
 	Channel    *proto.ReplicaStatus
 	ReadOnly   bool
-	Log        []string
+	// SuperReadOnly and FlagsErr answer the read of both flags ("flags?").
+	SuperReadOnly bool
+	FlagsErr      error
+	Log           []string
 	// OnExec, when set, runs before each statement is applied.
 	OnExec func(q string)
 }
@@ -159,6 +203,12 @@ func UseReplicaStartFake(f *ReplicaStartFake) (restore func()) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			return f.ReadOnly, nil
+		},
+		flags: func(context.Context, *sql.DB) (bool, bool, error) {
+			f.add("flags?")
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.ReadOnly, f.SuperReadOnly, f.FlagsErr
 		},
 	}
 	return func() { replicaStartDB = old }

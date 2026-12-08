@@ -527,19 +527,22 @@ func TestRestartOnMasterNotRefusedByPromoteRecord(t *testing.T) {
 // TestReleaseRoleRefusedWhilePromoteRecord (R115/B1): mysql.releaseRole on
 // a replica pin holding a promote record is refused before anything is
 // changed, in two states without a channel: writable (after RESET REPLICA
-// ALL in finishPromote, before PromoteToMaster) and locked (both flags
-// ON). A readable record answers P107 with the command's name, an
-// unreadable one P108. The pin stays replica, the record stays byte for
-// byte, and mysql.dropDatabases is still refused afterwards.
+// ALL in finishPromote, before PromoteToMaster) and held (both flags ON,
+// a hold record). A readable record answers P107 with the command's name,
+// an unreadable one P108. The pin stays replica, both records stay byte
+// for byte, and mysql.dropDatabases is still refused afterwards.
 func TestReleaseRoleRefusedWhilePromoteRecord(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})
 	db := rootDB(t, inst)
-	for _, state := range []string{"writable", "locked"} {
+	for _, state := range []string{"writable", "held"} {
 		for _, readable := range []bool{true, false} {
 			dir := pinDir(t, "replica", promotingSource)
 			p := mustPins(t, dir)
-			if state == "locked" {
+			if state == "held" {
 				execAll(t, db, "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
+				if err := p.WriteHold(mysql.Hold{OldSource: promotingSource, At: time.Now(), Cause: mysql.HoldCauseFound}); err != nil {
+					t.Fatal(err)
+				}
 			} else {
 				execAll(t, db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
 			}
@@ -558,7 +561,7 @@ func TestReleaseRoleRefusedWhilePromoteRecord(t *testing.T) {
 				}
 				return fmt.Sprintf(p108, rerr, cmd)
 			}
-			bp := pinFile(t, dir, mysql.PromotingFile)
+			bp, bh := pinFile(t, dir, mysql.PromotingFile), pinFile(t, dir, mysql.HoldFile)
 			r := newPinRig(t, inst.Host(), dir)
 			what := fmt.Sprintf("%s, readable %v", state, readable)
 			resp := r.dispatch("mysql.releaseRole", nil)
@@ -568,13 +571,36 @@ func TestReleaseRoleRefusedWhilePromoteRecord(t *testing.T) {
 			if got := pinFile(t, dir, mysql.RoleFile); got != "replica" {
 				t.Errorf("%s: role pin %q; want replica", what, got)
 			}
-			if ap := pinFile(t, dir, mysql.PromotingFile); ap != bp {
-				t.Errorf("%s: promoting %q -> %q; want kept", what, bp, ap)
+			if ap, ah := pinFile(t, dir, mysql.PromotingFile), pinFile(t, dir, mysql.HoldFile); ap != bp || ah != bh {
+				t.Errorf("%s: promoting %q -> %q, hold %q -> %q; want both kept", what, bp, ap, bh, ah)
 			}
 			resp = r.dispatch("mysql.dropDatabases", proto.DropDatabasesParams{Databases: []string{"app"}})
 			if resp.OK || resp.Error == nil || resp.Error.Message != want("mysql.dropDatabases") {
 				t.Errorf("%s: mysql.dropDatabases afterwards = %+v; want refused", what, resp)
 			}
 		}
+	}
+}
+
+// TestReleaseRoleOnHeldWithoutPromoteRecordKeepsHold (R115/B1):
+// mysql.releaseRole on a held server without a promote record runs as
+// today and keeps the hold record (R116).
+func TestReleaseRoleOnHeldWithoutPromoteRecordKeepsHold(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	execAll(t, rootDB(t, inst), "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
+	dir := pinDir(t, "replica", promotingSource)
+	if err := mustPins(t, dir).WriteHold(mysql.Hold{OldSource: promotingSource, At: time.Now(), Cause: mysql.HoldCauseRestore}); err != nil {
+		t.Fatal(err)
+	}
+	before := pinFile(t, dir, mysql.HoldFile)
+	r := newPinRig(t, inst.Host(), dir)
+	if resp := r.dispatch("mysql.releaseRole", nil); !resp.OK {
+		t.Fatalf("mysql.releaseRole = %+v", resp)
+	}
+	if got := pinFile(t, dir, mysql.RoleFile); got != "unassigned" {
+		t.Errorf("role pin %q; want unassigned", got)
+	}
+	if got := pinFile(t, dir, mysql.HoldFile); got != before || got == "" {
+		t.Errorf("hold %q, before %q; want kept", got, before)
 	}
 }

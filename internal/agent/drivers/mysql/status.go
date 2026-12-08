@@ -34,6 +34,7 @@ func (d *Driver) registerStatus(reg *commands.Registry) {
 			return nil, err
 		}
 		st.PromoteRequest = &pending
+		st.HeldSince = d.heldSince()
 		return st, nil
 	})
 }

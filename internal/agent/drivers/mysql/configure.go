@@ -108,7 +108,13 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		// A pinned master is meant to be writable while replicas read it
 		// ("Buka kunci master"); elsewhere refuseOnSource stays.
 		checkSource := p.On || d.pins == nil || d.pins.Role() != roleMaster
-		if err := setReadOnly(ctx, h, p.On, checkSource); err != nil {
+		// Locking a writable replica that holds a promote record holds it
+		// (hold.go, rule 2), before the lock statements are sent.
+		var beforeLock func(context.Context, *sql.DB)
+		if p.On && d.pins != nil && d.pins.Role() == roleReplica {
+			beforeLock = d.relockHold
+		}
+		if err := setReadOnlyWith(ctx, h, p.On, checkSource, beforeLock); err != nil {
 			return nil, err
 		}
 		if d.Logger != nil {
@@ -701,6 +707,12 @@ func SetReadOnly(ctx context.Context, h Host, on bool) error {
 
 // setReadOnly is SetReadOnly; checkSource false skips refuseOnSource.
 func setReadOnly(ctx context.Context, h Host, on, checkSource bool) error {
+	return setReadOnlyWith(ctx, h, on, checkSource, nil)
+}
+
+// setReadOnlyWith is setReadOnly; beforeLock, when set, runs on the same
+// connection pool before the lock statements of on.
+func setReadOnlyWith(ctx context.Context, h Host, on, checkSource bool, beforeLock func(context.Context, *sql.DB)) error {
 	db, err := openAdmin(ctx, h)
 	if err != nil {
 		return err
@@ -713,6 +725,9 @@ func setReadOnly(ctx context.Context, h Host, on, checkSource bool) error {
 			}
 		}
 		return OpenWrites(ctx, db)
+	}
+	if beforeLock != nil {
+		beforeLock(ctx, db)
 	}
 	for _, q := range []string{"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON"} {
 		if _, err := db.ExecContext(ctx, q); err != nil {

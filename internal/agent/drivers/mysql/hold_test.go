@@ -8,7 +8,11 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,22 +89,6 @@ func TestHeldWithoutMarkerStartReplicaRunsToday(t *testing.T) {
 	waitReplState(t, r.rdb, "receiver ON, applier ON")
 	io, s, _ := threads(t, r.rdb)
 	t.Logf("(a) after mysql.startReplica: IO %s, SQL %s", io, s)
-}
-
-// TestHeldReplicationStartsItselfAfterMysqldRestart (D3 Step 1 (b)): a
-// candidate held as today (no promote record, nothing that keeps
-// replication stopped across a start) replicates by itself once its
-// mysqld restarts.
-func TestHeldReplicationStartsItselfAfterMysqldRestart(t *testing.T) {
-	r := heldWithoutMarker(t)
-	t.Logf("(b) persisted skip before the restart: %q", persistedSkip(t, r.rdb))
-	r.replica.Restart(t)
-	ran := runningBySelf(t, r.rdb)
-	io, s, _ := threads(t, r.rdb)
-	t.Logf("(b) after the restart: IO %s, SQL %s, ran by itself %v", io, s, ran)
-	if !ran {
-		t.Errorf("held candidate after a mysqld restart: IO %s, SQL %s; want replication running by itself (the measured fact)", io, s)
-	}
 }
 
 // rebootState logs, on inst's MySQL, what TestRebootStateOfMarkerHolder
@@ -247,4 +235,1149 @@ func TestRebootStateOfMarkerHolder(t *testing.T) {
 				ro, sro, io, s, ro2, sro2, io2, s2)
 		}
 	})
+}
+
+// holdRig is a driver over its own pin directory with MySQL standing in
+// as fake (ReplicaStartFake), its log in logs. Files written before
+// start() are there when Register runs.
+type holdRig struct {
+	t    *testing.T
+	dir  string
+	p    *mysql.Pins // the pin files, read and written beside the driver
+	fake *mysql.ReplicaStartFake
+	h    lazyHost
+	d    *mysql.Driver
+	reg  *commands.Registry
+	logs *syncBuffer
+}
+
+func newHoldRig(t *testing.T, role string) *holdRig {
+	t.Helper()
+	dir := pinDir(t, role, promotingSource)
+	fake := &mysql.ReplicaStartFake{ReadOnly: true, SuperReadOnly: true}
+	t.Cleanup(mysql.UseReplicaStartFake(fake))
+	return &holdRig{t: t, dir: dir, p: mustPins(t, dir), fake: fake, h: lazyHost{opened: &atomic.Int32{}}, logs: &syncBuffer{}}
+}
+
+// start runs Register: the hold the agent finds when it starts.
+func (r *holdRig) start() {
+	r.t.Helper()
+	r.d = &mysql.Driver{Host: r.h, PinDir: r.dir, Logger: slog.New(slog.NewTextHandler(r.logs, nil)),
+		SeenPath: filepath.Join(r.t.TempDir(), "replicas-seen"), SalvageDir: filepath.Join(r.t.TempDir(), "salvage")}
+	r.reg = commands.NewRegistry()
+	r.d.Register(r.reg)
+}
+
+// round is one guard round's hold part.
+func (r *holdRig) round() { r.d.GuardHold(context.Background(), r.h) }
+
+var holdMarkerAt = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+func (r *holdRig) marker() mysql.Promoting {
+	r.t.Helper()
+	m := mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: holdMarkerAt}
+	if err := r.p.WritePromoting(m); err != nil {
+		r.t.Fatal(err)
+	}
+	return m
+}
+
+func (r *holdRig) hold() (mysql.Hold, bool) {
+	r.t.Helper()
+	h, ok, err := r.p.ReadHold()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return h, ok
+}
+
+// files is the promote record's and the hold record's bytes ("" when
+// absent).
+func (r *holdRig) files() (promoting, hold string) {
+	r.t.Helper()
+	return pinFile(r.t, r.dir, mysql.PromotingFile), pinFile(r.t, r.dir, mysql.HoldFile)
+}
+
+// TestHoldRecordRoundTrip: the hold record is written in the pin
+// directory and read back with every field, for each cause; none, a
+// broken file and an unknown cause read as such.
+func TestHoldRecordRoundTrip(t *testing.T) {
+	dir := pinDir(t, "replica", promotingSource)
+	p := mustPins(t, dir)
+	if _, ok, err := p.ReadHold(); ok || err != nil {
+		t.Fatalf("no record: %v, %v", ok, err)
+	}
+	for _, cause := range []string{mysql.HoldCauseRestore, mysql.HoldCauseCommand, mysql.HoldCauseRelock, mysql.HoldCauseFound} {
+		if err := p.ClearHold(); err != nil {
+			t.Fatal(err)
+		}
+		h := mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: cause}
+		if err := p.WriteHold(h); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := p.ReadHold()
+		if err != nil || !ok || got.OldSource != h.OldSource || !got.At.Equal(h.At) || got.Cause != h.Cause {
+			t.Errorf("%s: read back %+v, %v, %v; want %+v", cause, got, ok, err, h)
+		}
+		if fi, err := os.Stat(filepath.Join(dir, mysql.HoldFile)); err != nil || fi.Mode().Perm() != 0o644 {
+			t.Errorf("%s: file %v, %v; want mode 0644", cause, fi, err)
+		}
+	}
+	if err := p.ClearHold(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := p.ReadHold(); ok || err != nil {
+		t.Errorf("after ClearHold: %v, %v; want none", ok, err)
+	}
+	if err := p.ClearHold(); err != nil {
+		t.Errorf("ClearHold without a record: %v", err)
+	}
+	for name, content := range map[string]string{
+		"broken":        "{broken",
+		"no time":       `{"old_source":"10.0.0.1:3306","cause":"found"}`,
+		"unknown cause": `{"old_source":"10.0.0.1:3306","at":"2026-12-01T10:00:00Z","cause":"later"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, mysql.HoldFile), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := p.ReadHold(); err == nil || ok {
+			t.Errorf("%s record read as %v, %v; want an error", name, ok, err)
+		}
+	}
+}
+
+// TestWriteHoldKeepsFirstTime: a hold record already on file keeps its
+// At when written again; its cause and old master are the new ones.
+func TestWriteHoldKeepsFirstTime(t *testing.T) {
+	p := mustPins(t, pinDir(t, "replica", promotingSource))
+	if err := p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseRestore}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteHold(mysql.Hold{OldSource: "10.0.0.2:3306", At: holdMarkerAt.Add(time.Hour), Cause: mysql.HoldCauseRelock}); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := p.ReadHold()
+	if err != nil || !ok || !got.At.Equal(holdMarkerAt) || got.Cause != mysql.HoldCauseRelock || got.OldSource != "10.0.0.2:3306" {
+		t.Errorf("after a rewrite: %+v, %v, %v; want At %v kept, cause relock, old master 10.0.0.2:3306", got, ok, err, holdMarkerAt)
+	}
+}
+
+// TestHoldFileSynced: WriteHold and WriteFoundHold both write through the
+// one write body, the pin files' synced write (writeJSON: a temporary
+// file synced, renamed, the directory synced), and leave no temporary
+// file.
+func TestHoldFileSynced(t *testing.T) {
+	dir := pinDir(t, "replica", promotingSource)
+	p := mustPins(t, dir)
+	var paths []string
+	t.Cleanup(mysql.SetHoldWrite(func(path string, v any, write func(string, any) error) error {
+		paths = append(paths, path)
+		return write(path, v)
+	}))
+	if err := p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseRestore}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ClearHold(); err != nil {
+		t.Fatal(err)
+	}
+	m := mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: holdMarkerAt}
+	if err := p.WritePromoting(m); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := p.WriteFoundHold(m, holdMarkerAt.Add(time.Minute)); !ok || err != nil {
+		t.Fatalf("WriteFoundHold = %v, %v", ok, err)
+	}
+	want := filepath.Join(dir, mysql.HoldFile)
+	if len(paths) != 2 || paths[0] != want || paths[1] != want {
+		t.Errorf("writes through the synced write: %q; want two of %s", paths, want)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp-") {
+			t.Errorf("temporary file left: %s", e.Name())
+		}
+	}
+}
+
+// TestTextOldUnreadEndsWithP139: textOldUnread ends with P139; the three
+// other heads of ownWritesHeld keep today's text, textNothingByHand
+// included.
+func TestTextOldUnreadEndsWithP139(t *testing.T) {
+	const key, uuid = "10.0.0.1:3306", "3e11fa47-71ca-11e1-9e33-c80aa9429562"
+	done := "Promote dibatalkan; replikasi tidak dijalankan kembali."
+	want := "master lama " + key + " tidak bisa dibaca, jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi " +
+		"yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, " + uuid + "). " + done +
+		" Replikasi server ini ditahan; jalan keluarnya ada di halaman replika ini di panel"
+	if got := mysql.TextOldUnread(key, uuid, done); got != want {
+		t.Errorf("textOldUnread\n got %q\nwant %q", got, want)
+	}
+	byHand := "Jangan kunci, buka kunci, atau jalankan replikasi di kedua server dengan tangan; hubungi administrator MySQL " +
+		"untuk mencocokkan data kedua server"
+	if mysql.TextNothingByHand != byHand {
+		t.Errorf("textNothingByHand changed: %q", mysql.TextNothingByHand)
+	}
+	tail := ": kedua server bisa berisi tulisan yang berbeda. " + done + " " + byHand
+	for _, c := range []struct{ name, got, want string }{
+		{"own writes", mysql.DivergedText(mysql.OwnWritesHead(key, uuid+":1", false), done),
+			"server ini memuat transaksi yang tidak ada di master lama " + key + " (" + uuid + ":1)" + tail},
+		{"own set unreadable", mysql.DivergedText(mysql.OwnSetUnreadHead(key, "x"), done),
+			"gtid_executed server ini tidak bisa dibaca (x), jadi tidak bisa dipastikan apakah server ini memuat tulisan " +
+				"yang tidak ada di master lama " + key + tail},
+		{"comparison failed", mysql.DivergedText(mysql.CompareFailedHead(key, "y"), done),
+			"gtid_executed master lama " + key + " terbaca, tetapi tidak bisa dibandingkan dengan gtid_executed server ini " +
+				"(y), jadi tidak bisa dipastikan apakah server ini memuat tulisan yang tidak ada di master lama itu" + tail},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, c.got, c.want)
+		}
+	}
+}
+
+// TestFoundHoldWhateverReplicationDoes (rule 4): a replica pin, a
+// readable promote record, both flags ON and no promote request: the hold
+// record is written with HoldCauseFound and the record's old master, when
+// the agent starts and at a guard round, whatever replication does.
+func TestFoundHoldWhateverReplicationDoes(t *testing.T) {
+	channels := map[string]*proto.ReplicaStatus{
+		"running":    {IORunning: "Yes", SQLRunning: "Yes"},
+		"connecting": {IORunning: "Connecting", SQLRunning: "Yes"},
+		"stopped":    {IORunning: "No", SQLRunning: "No"},
+		"no channel": nil,
+	}
+	for name, ch := range channels {
+		for _, when := range []string{"start", "round"} {
+			r := newHoldRig(t, "replica")
+			r.fake.Channel = ch
+			if when == "start" {
+				r.marker()
+				r.start()
+			} else {
+				r.start()
+				if _, ok := r.hold(); ok {
+					t.Fatalf("%s: a hold without a promote record", name)
+				}
+				r.marker()
+				r.round()
+			}
+			h, ok := r.hold()
+			if !ok || h.Cause != mysql.HoldCauseFound || h.OldSource != promotingSource || h.At.IsZero() {
+				t.Errorf("%s, %s: hold %+v, %v; want found, %s", name, when, h, ok, promotingSource)
+			}
+		}
+	}
+}
+
+// TestFoundHoldNotWhilePromotePending: a promote request read (the
+// session's read path) and not answered: no hold, at start or at a round.
+func TestFoundHoldNotWhilePromotePending(t *testing.T) {
+	r := newHoldRig(t, "replica")
+	r.start()
+	r.marker()
+	r.reg.NoteRead("mysql.promote")
+	r.round()
+	if _, ok := r.hold(); ok {
+		t.Error("hold written while a promote request is pending")
+	}
+	if !r.d.PromoteRequestPending() {
+		t.Fatal("the request is not counted")
+	}
+	r.reg.NoteAnswered("mysql.promote", false)
+	r.round()
+	if _, ok := r.hold(); !ok {
+		t.Error("no hold once the request was answered")
+	}
+}
+
+// TestFoundHoldNotWhenWritableOrHalfLocked: a server that applications or
+// SUPER accounts can write to is not held here.
+func TestFoundHoldNotWhenWritableOrHalfLocked(t *testing.T) {
+	for _, f := range []struct{ ro, sro bool }{{false, false}, {true, false}, {false, true}} {
+		r := newHoldRig(t, "replica")
+		r.fake.ReadOnly, r.fake.SuperReadOnly = f.ro, f.sro
+		r.marker()
+		r.start()
+		r.round()
+		if _, ok := r.hold(); ok {
+			t.Errorf("read_only=%v super_read_only=%v: held", f.ro, f.sro)
+		}
+	}
+}
+
+// TestFoundHoldNotWhenMarkerUnreadable: an unreadable promote record
+// writes no hold record (P108 refuses there); the read failure is logged.
+func TestFoundHoldNotWhenMarkerUnreadable(t *testing.T) {
+	r := newHoldRig(t, "replica")
+	if err := os.WriteFile(filepath.Join(r.dir, mysql.PromotingFile), []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.start()
+	r.round()
+	if got := pinFile(t, r.dir, mysql.HoldFile); got != "" {
+		t.Errorf("hold written over an unreadable promote record: %s", got)
+	}
+	if !strings.Contains(r.logs.String(), mysql.PromotingFile) {
+		t.Errorf("the unreadable promote record is not logged:\n%s", r.logs.String())
+	}
+}
+
+// TestFoundHoldRetriedUntilMySQLAnswers: MySQL down, then the flags
+// unreadable: nothing written; the next round with MySQL answering holds.
+func TestFoundHoldRetriedUntilMySQLAnswers(t *testing.T) {
+	r := newHoldRig(t, "replica")
+	r.h.down = true
+	r.marker()
+	r.start()
+	r.round()
+	if _, ok := r.hold(); ok {
+		t.Fatal("held with MySQL down")
+	}
+	r.h.down = false
+	r.d.Host = r.h
+	r.fake.FlagsErr = errors.New("flags unreadable (test)")
+	r.round()
+	if _, ok := r.hold(); ok {
+		t.Fatal("held with the flags unread")
+	}
+	r.fake.FlagsErr = nil
+	r.round()
+	if _, ok := r.hold(); !ok {
+		t.Error("not held once MySQL answered")
+	}
+}
+
+// TestFoundHoldKeepsExistingRecord: a hold record already on file is not
+// replaced (At and Cause stay).
+func TestFoundHoldKeepsExistingRecord(t *testing.T) {
+	r := newHoldRig(t, "replica")
+	r.marker()
+	if err := r.p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseRestore}); err != nil {
+		t.Fatal(err)
+	}
+	_, before := r.files()
+	r.start()
+	r.round()
+	if _, after := r.files(); after != before {
+		t.Errorf("hold record\n%s\nbefore\n%s", after, before)
+	}
+}
+
+// TestFoundHoldWriteOnlyOverSameMarker: WriteFoundHold writes nothing,
+// without an error, when the promote record on file differs from the one
+// seen (another At), is gone, or a hold record is already on file.
+func TestFoundHoldWriteOnlyOverSameMarker(t *testing.T) {
+	seen := mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: holdMarkerAt}
+	for name, setup := range map[string]func(p *mysql.Pins){
+		"another At": func(p *mysql.Pins) {
+			m := seen
+			m.At = seen.At.Add(time.Second)
+			if err := p.WritePromoting(m); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"another connection": func(p *mysql.Pins) {
+			m := seen
+			m.ConnID = 7
+			if err := p.WritePromoting(m); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"removed": func(p *mysql.Pins) {},
+		"held": func(p *mysql.Pins) {
+			if err := p.WritePromoting(seen); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.WriteHold(mysql.Hold{OldSource: "10.0.0.9:3306", At: holdMarkerAt, Cause: mysql.HoldCauseCommand}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		dir := pinDir(t, "replica", promotingSource)
+		p := mustPins(t, dir)
+		setup(p)
+		bp, bh := pinFile(t, dir, mysql.PromotingFile), pinFile(t, dir, mysql.HoldFile)
+		written, err := p.WriteFoundHold(seen, holdMarkerAt.Add(time.Hour))
+		if written || err != nil {
+			t.Errorf("%s: WriteFoundHold = %v, %v; want false, nil", name, written, err)
+		}
+		if ap, ah := pinFile(t, dir, mysql.PromotingFile), pinFile(t, dir, mysql.HoldFile); ap != bp || ah != bh {
+			t.Errorf("%s: files changed: promoting %q -> %q, hold %q -> %q", name, bp, ap, bh, ah)
+		}
+	}
+	// The same record: written, with the old master of the record.
+	dir := pinDir(t, "replica", promotingSource)
+	p := mustPins(t, dir)
+	if err := p.WritePromoting(seen); err != nil {
+		t.Fatal(err)
+	}
+	read, _, _ := p.ReadPromoting()
+	if written, err := p.WriteFoundHold(read, holdMarkerAt.Add(time.Hour)); !written || err != nil {
+		t.Fatalf("same record: WriteFoundHold = %v, %v", written, err)
+	}
+	if h, ok, err := p.ReadHold(); !ok || err != nil || h.Cause != mysql.HoldCauseFound || h.OldSource != promotingSource ||
+		!h.At.Equal(holdMarkerAt.Add(time.Hour)) {
+		t.Errorf("hold %+v, %v, %v", h, ok, err)
+	}
+}
+
+// TestFoundHoldAsksMySQLOnlyWithMarker: without a promote record, and
+// with a hold record already on file, the check opens no MySQL connection.
+func TestFoundHoldAsksMySQLOnlyWithMarker(t *testing.T) {
+	r := newHoldRig(t, "replica")
+	r.start()
+	r.round()
+	if n := r.h.opened.Load(); n != 0 {
+		t.Errorf("no promote record: MySQL opened %d times", n)
+	}
+	r.marker()
+	if err := r.p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseRestore}); err != nil {
+		t.Fatal(err)
+	}
+	r.round()
+	if n := r.h.opened.Load(); n != 0 || len(r.fake.Take()) != 0 {
+		t.Errorf("hold record on file: MySQL opened %d times", n)
+	}
+}
+
+// TestHoldClearedOnMasterPinKeptOnQuarantinedAndUnassigned: at start and
+// at a round, a hold record on a master pin is removed; on a quarantined
+// or unassigned pin both records stay as they are, and none is written.
+func TestHoldClearedOnMasterPinKeptOnQuarantinedAndUnassigned(t *testing.T) {
+	for _, role := range []string{"master", "quarantined", "unassigned"} {
+		for _, when := range []string{"start", "round"} {
+			r := newHoldRig(t, role)
+			r.marker()
+			if err := r.p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseRestore}); err != nil {
+				t.Fatal(err)
+			}
+			bp, bh := r.files()
+			if when == "round" {
+				r.start()
+				// Written again after the start's clean-up: the round's own.
+				if err := r.p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseRestore}); err != nil {
+					t.Fatal(err)
+				}
+				r.round()
+			} else {
+				r.start()
+			}
+			ap, ah := r.files()
+			switch {
+			case role == "master" && (ah != "" || ap != bp):
+				t.Errorf("%s, %s: hold %q, promoting %q; want the hold removed, the promote record kept", role, when, ah, ap)
+			case role != "master" && (ah != bh || ap != bp):
+				t.Errorf("%s, %s: files changed: hold %q -> %q, promoting %q -> %q", role, when, bh, ah, bp, ap)
+			}
+		}
+		// No hold is written on these pins either.
+		r := newHoldRig(t, role)
+		r.marker()
+		r.start()
+		r.round()
+		if _, ok := r.hold(); ok {
+			t.Errorf("%s: a hold written", role)
+		}
+	}
+}
+
+// TestFoundHoldNotAcrossPromote (R117/R3): a promote request that crosses
+// the guard's check, entering through the session's read path.
+func TestFoundHoldNotAcrossPromote(t *testing.T) {
+	// (a) at "found-read" a mysql.promote is read and ends: its restore
+	// removes the promote record and runs replication again.
+	t.Run("a", func(t *testing.T) {
+		r := newPromoteRig(t)
+		execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+		stop := crashAt(t, "before-open")
+		if d := r.run(r.params(proto.PromotePlanned)); d.OK || !strings.Contains(d.Error, "crash at before-open") {
+			t.Fatalf("crashed promote = ok %v, %q", d.OK, d.Error)
+		}
+		stop()
+		// A planned promote whose lock margin is gone: refused at step 4,
+		// restored (the record removed, replication started). Its handler
+		// takes promoteMu (releaseForPromote), which the round holds, so it
+		// is read inside the round and ends after it.
+		p := r.params(proto.PromotePlanned)
+		none := 0
+		p.LockRemainingSec = &none
+		raw := mustJSON(t, p)
+		ran := false
+		answered := make(chan proto.Response, 1)
+		t.Cleanup(mysql.SetGuardRaceHook(func(stage string) {
+			if stage != "found-read" || ran {
+				return
+			}
+			ran = true
+			r.reg.NoteRead("mysql.promote")
+			go func() {
+				resp := r.reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.promote", Params: raw})
+				r.reg.NoteAnswered("mysql.promote", resp.OK)
+				answered <- resp
+			}()
+		}))
+		r.d.GuardHold(context.Background(), r.replica.Host())
+		if !ran {
+			t.Fatal("the guard did not reach found-read")
+		}
+		if got := pinFile(t, r.dir, mysql.HoldFile); got != "" {
+			t.Errorf("hold written in the round a promote request crossed: %s", got)
+		}
+		select {
+		case resp := <-answered:
+			if !resp.OK {
+				t.Fatalf("the crossing promote was refused: %q", respText(resp))
+			}
+		case <-time.After(2 * time.Minute):
+			t.Fatal("the crossing promote was not answered")
+		}
+		select {
+		case d := <-r.ev.done:
+			if d.OK || !strings.Contains(d.Error, "tenggat kunci master hampir habis") {
+				t.Errorf("the crossing promote = ok %v, %q; want the lock margin refusal", d.OK, d.Error)
+			}
+		case <-time.After(5 * time.Minute):
+			t.Fatal("the crossing promote did not end")
+		}
+		// The next round, the promote ended: nothing left to hold.
+		r.d.GuardHold(context.Background(), r.replica.Host())
+		if got := pinFile(t, r.dir, mysql.HoldFile); got != "" {
+			t.Errorf("hold written across a promote that ended: %s", got)
+		}
+		if got := pinFile(t, r.dir, mysql.PromotingFile); got != "" {
+			t.Errorf("promote record left by the restore: %s", got)
+		}
+		waitReplState(t, r.rdb, "receiver ON, applier ON")
+	})
+	// (b) at "before-hold" a mysql.promote is read and still runs.
+	t.Run("b", func(t *testing.T) {
+		r := newHoldRig(t, "replica")
+		r.start()
+		r.marker() // after the start check, which would hold it
+		bp, _ := r.files()
+		t.Cleanup(mysql.SetGuardRaceHook(func(stage string) {
+			if stage == "before-hold" {
+				r.reg.NoteRead("mysql.promote")
+			}
+		}))
+		r.round()
+		if ap, ah := r.files(); ah != "" || ap != bp {
+			t.Errorf("hold %q, promoting %q (before %q); want no hold, the record unchanged", ah, ap, bp)
+		}
+	})
+	// (c) at "before-hold" a mysql.promote is read and already answered
+	// (refused at the gate, the record untouched): no hold in this round,
+	// one in the next.
+	t.Run("c", func(t *testing.T) {
+		r := newHoldRig(t, "replica")
+		r.start()
+		r.marker() // after the start check, which would hold it
+		bp, _ := r.files()
+		answered := false
+		t.Cleanup(mysql.SetGuardRaceHook(func(stage string) {
+			if stage != "before-hold" || answered {
+				return
+			}
+			answered = true
+			r.reg.NoteRead("mysql.promote")
+			resp := r.reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.promote", Params: []byte(`{"mode":"x"}`)})
+			r.reg.NoteAnswered("mysql.promote", resp.OK)
+			if resp.OK {
+				t.Error("the crossing promote was not refused")
+			}
+		}))
+		r.round()
+		if !answered {
+			t.Fatal("the guard did not reach before-hold")
+		}
+		if ap, ah := r.files(); ah != "" || ap != bp {
+			t.Errorf("same round: hold %q, promoting %q (before %q); want no hold", ah, ap, bp)
+		}
+		r.round()
+		if h, ok := r.hold(); !ok || h.Cause != mysql.HoldCauseFound {
+			t.Errorf("next round: hold %+v, %v; want found", h, ok)
+		}
+	})
+}
+
+// TestReplicaStartOffWantedForHold (rule 10): a hold record without a
+// promote record wants skip_replica_start, as does an unreadable hold
+// record; with both gone it is not wanted, and the guard releases it.
+func TestReplicaStartOffWantedForHold(t *testing.T) {
+	r := newHoldRig(t, "replica")
+	r.start()
+	if r.p.ReplicaStartOffWanted() {
+		t.Fatal("wanted with no record")
+	}
+	if err := r.p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseRestore}); err != nil {
+		t.Fatal(err)
+	}
+	if !r.p.ReplicaStartOffWanted() {
+		t.Error("hold record without a promote record: not wanted")
+	}
+	r.d.GuardReplicaStart(context.Background(), r.h)
+	if !r.fake.IsStored() {
+		t.Errorf("hold record: the guard did not persist skip_replica_start: %q", r.fake.Take())
+	}
+	if err := os.WriteFile(filepath.Join(r.dir, mysql.HoldFile), []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !r.p.ReplicaStartOffWanted() {
+		t.Error("unreadable hold record: not wanted")
+	}
+	if err := r.p.ClearHold(); err != nil {
+		t.Fatal(err)
+	}
+	if r.p.ReplicaStartOffWanted() {
+		t.Error("both records gone: still wanted")
+	}
+	r.d.GuardReplicaStart(context.Background(), r.h)
+	if r.fake.IsStored() {
+		t.Error("both records gone: the guard did not release skip_replica_start")
+	}
+}
+
+// TestSetRoleToMasterKeepsReplicaStartOffWhileChannel (R124/F1): root's
+// set-role master on a holder of both records with the value persisted
+// and a channel configured removes both records; the guard sends no RESET
+// PERSIST while the channel stays, and releases once it is gone.
+func TestSetRoleToMasterKeepsReplicaStartOffWhileChannel(t *testing.T) {
+	r := newHoldRig(t, "replica")
+	r.fake.Channel = &proto.ReplicaStatus{IORunning: "No", SQLRunning: "No", SourceHost: "10.0.0.1", SourcePort: 3306}
+	r.marker()
+	if err := r.p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseFound}); err != nil {
+		t.Fatal(err)
+	}
+	r.start()
+	r.d.GuardReplicaStart(context.Background(), r.h)
+	if !r.fake.IsStored() {
+		t.Fatal("value not persisted before set-role")
+	}
+	r.fake.Take()
+	if err := mustPins(t, r.dir).SetRole("master"); err != nil {
+		t.Fatal(err)
+	}
+	if p, h := r.files(); p != "" || h != "" {
+		t.Fatalf("after set-role master: promoting %q, hold %q; want both gone", p, h)
+	}
+	r.round()
+	r.d.GuardReplicaStart(context.Background(), r.h)
+	if got := r.fake.Take(); slices.Contains(got, resetSkip) || !r.fake.IsStored() {
+		t.Errorf("channel still there: MySQL saw %q, stored %v; want no RESET PERSIST", got, r.fake.IsStored())
+	}
+	if _, ok, _ := r.d.Pins().ReadReplicaStartOff(); !ok {
+		t.Error("file removed while the channel stays")
+	}
+	r.fake.Channel = nil
+	r.d.GuardReplicaStart(context.Background(), r.h)
+	if got := r.fake.Take(); !slices.Contains(got, resetSkip) || r.fake.IsStored() {
+		t.Errorf("channel gone: MySQL saw %q; want RESET PERSIST", got)
+	}
+	if _, ok, _ := r.d.Pins().ReadReplicaStartOff(); ok {
+		t.Error("file left after the release")
+	}
+}
+
+// TestSetRoleToMasterClearsHoldAndPromoting: root's set-role master (P134k)
+// removes both records.
+func TestSetRoleToMasterClearsHoldAndPromoting(t *testing.T) {
+	r := newHoldRig(t, "replica")
+	r.marker()
+	if err := r.p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseFound}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mustPins(t, r.dir).SetRole("master"); err != nil {
+		t.Fatal(err)
+	}
+	if p, h := r.files(); p != "" || h != "" {
+		t.Errorf("after set-role master: promoting %q, hold %q; want both gone", p, h)
+	}
+	if got := pinFile(t, r.dir, mysql.RoleFile); got != "master" {
+		t.Errorf("role %q", got)
+	}
+}
+
+// TestSetRoleToQuarantinedOrUnassignedKeepsBoth (R115/B2): set-role
+// quarantined or unassigned from a replica keeps both records byte for
+// byte.
+func TestSetRoleToQuarantinedOrUnassignedKeepsBoth(t *testing.T) {
+	for _, role := range []string{"quarantined", "unassigned"} {
+		r := newHoldRig(t, "replica")
+		r.marker()
+		if err := r.p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseFound}); err != nil {
+			t.Fatal(err)
+		}
+		bp, bh := r.files()
+		if err := mustPins(t, r.dir).SetRole(role); err != nil {
+			t.Fatal(err)
+		}
+		if ap, ah := r.files(); ap != bp || ah != bh || ap == "" || ah == "" {
+			t.Errorf("set-role %s: promoting %q -> %q, hold %q -> %q; want both kept", role, bp, ap, bh, ah)
+		}
+	}
+}
+
+// TestSetRoleReplicaToReplicaKeepsHold: set-role replica on a replica
+// keeps the hold record (and a promote record) byte for byte.
+func TestSetRoleReplicaToReplicaKeepsHold(t *testing.T) {
+	for _, withMarker := range []bool{false, true} {
+		r := newHoldRig(t, "replica")
+		if withMarker {
+			r.marker()
+		}
+		if err := r.p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseRestore}); err != nil {
+			t.Fatal(err)
+		}
+		bp, bh := r.files()
+		if err := mustPins(t, r.dir).SetRole("replica"); err != nil {
+			t.Fatal(err)
+		}
+		if ap, ah := r.files(); ap != bp || ah != bh {
+			t.Errorf("marker %v: promoting %q -> %q, hold %q -> %q; want both kept", withMarker, bp, ap, bh, ah)
+		}
+	}
+}
+
+// TestQuarantineThenReplicaIsHeldAgain (R115/B2): set-role quarantined,
+// then set-role replica (P57's undo): both records byte for byte as
+// before; without a hold record before, one guard round writes it.
+func TestQuarantineThenReplicaIsHeldAgain(t *testing.T) {
+	for _, held := range []bool{true, false} {
+		r := newHoldRig(t, "replica")
+		r.marker()
+		if held {
+			if err := r.p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseFound}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.start()
+		bp, bh := r.files()
+		if !held {
+			// The start's own check holds it: removed, so that the round
+			// after the undo is the one that writes it.
+			if err := r.p.ClearHold(); err != nil {
+				t.Fatal(err)
+			}
+			bh = ""
+		}
+		cli := mustPins(t, r.dir)
+		if err := cli.SetRole("quarantined"); err != nil {
+			t.Fatal(err)
+		}
+		r.round()
+		if err := cli.SetRole("replica"); err != nil {
+			t.Fatal(err)
+		}
+		if ap, ah := r.files(); ap != bp || ah != bh {
+			t.Errorf("held %v: after quarantined then replica: promoting %q -> %q, hold %q -> %q", held, bp, ap, bh, ah)
+		}
+		r.round()
+		if h, ok := r.hold(); !ok {
+			t.Errorf("held %v: no hold after one guard round", held)
+		} else if !held && h.Cause != mysql.HoldCauseFound {
+			t.Errorf("hold %+v; want found", h)
+		}
+	}
+}
+
+// TestSettleRebuiltClearsHold: the end of an approved rebuild of a
+// quarantined server removes the hold record with the promote record.
+func TestSettleRebuiltClearsHold(t *testing.T) {
+	dir := pinDir(t, "quarantined", promotingSource)
+	p := mustPins(t, dir)
+	if err := p.WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: holdMarkerAt}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseFound}); err != nil {
+		t.Fatal(err)
+	}
+	if settled, err := p.SettleRebuilt("10.0.0.1", 3306); !settled || err != nil {
+		t.Fatalf("SettleRebuilt = %v, %v", settled, err)
+	}
+	if pr, h := pinFile(t, dir, mysql.PromotingFile), pinFile(t, dir, mysql.HoldFile); pr != "" || h != "" {
+		t.Errorf("after the settled rebuild: promoting %q, hold %q; want both gone", pr, h)
+	}
+}
+
+// wantRestoreHold checks the hold record a restore that held wrote: the
+// cause, the old master, a time within the run.
+func (r *promoteRig) wantRestoreHold(what string, from time.Time) {
+	r.t.Helper()
+	h, ok, err := r.d.Pins().ReadHold()
+	if err != nil || !ok || h.Cause != mysql.HoldCauseRestore || h.OldSource != r.source ||
+		h.At.Before(from.Truncate(time.Second)) || h.At.After(time.Now()) {
+		r.t.Errorf("%s: hold %+v, %v, %v; want cause restore, old master %s, written during the run", what, h, ok, err, r.source)
+	}
+}
+
+// emergencyHeld runs an emergency promote on r whose old master answers a
+// probe again after the relay-log step (the cancel) and reads as peer
+// then: the restore's check decides.
+func emergencyHeld(t *testing.T, r *promoteRig, peer *fakePeer, at mysql.PeerState) proto.JobDone {
+	t.Helper()
+	t.Cleanup(mysql.SetProbeSpacing(50 * time.Millisecond))
+	peer.set(at)
+	probes := 0
+	t.Cleanup(mysql.SetProbePeer(func(context.Context, string, int, time.Duration) error {
+		if probes++; probes <= 3 {
+			return errors.New("dial tcp: connection refused")
+		}
+		return nil
+	}))
+	return r.run(r.params(proto.PromoteEmergency))
+}
+
+// TestRestoreHoldWritesRecord (rule 1): every cause of ownWritesHeld's
+// hold writes the hold record (HoldCauseRestore, the old master) before
+// the job's error returns.
+func TestRestoreHoldWritesRecord(t *testing.T) {
+	locked := mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true}
+	unread := mysql.PeerState{Err: "dial tcp 127.0.0.1:3306: connect: connection refused"}
+	stoppedRig := func(t *testing.T) (*promoteRig, *fakePeer) {
+		r, peer := ownTxRigMarked(t, locked, false)
+		execAll(t, r.rdb, "SET PERSIST super_read_only = ON", "STOP REPLICA")
+		return r, peer
+	}
+	t.Run("own transactions", func(t *testing.T) {
+		r, peer := stoppedRig(t)
+		from := time.Now()
+		at := locked
+		at.GTIDExecuted = gtidExecuted(t, r.mdb)
+		d := emergencyHeld(t, r, peer, at)
+		if d.OK || !strings.Contains(d.Error, "server ini memuat transaksi yang tidak ada di master lama") {
+			t.Fatalf("promote = ok %v, %q; want the own-transactions hold", d.OK, d.Error)
+		}
+		r.wantRestoreHold("own transactions", from)
+	})
+	t.Run("comparison failed", func(t *testing.T) {
+		r, peer := stoppedRig(t)
+		from := time.Now()
+		at := locked
+		at.GTIDExecuted = "bukan-set-gtid"
+		d := emergencyHeld(t, r, peer, at)
+		if d.OK || !strings.Contains(d.Error, "tetapi tidak bisa dibandingkan dengan gtid_executed server ini") {
+			t.Fatalf("promote = ok %v, %q; want the comparison hold", d.OK, d.Error)
+		}
+		r.wantRestoreHold("comparison failed", from)
+	})
+	t.Run("own set unread", func(t *testing.T) {
+		r, peer := stoppedRig(t)
+		from := time.Now()
+		t.Cleanup(mysql.SetOwnSetRead(func(context.Context, *sql.DB) (string, string, error) {
+			return "", "", errors.New("invalid connection (test)")
+		}))
+		d := emergencyHeld(t, r, peer, unread)
+		if d.OK || !strings.Contains(d.Error, "gtid_executed server ini tidak bisa dibaca (invalid connection (test))") {
+			t.Fatalf("promote = ok %v, %q; want the own-set hold", d.OK, d.Error)
+		}
+		r.wantRestoreHold("own set unread", from)
+	})
+	oldUnread := "gtid_executed server ini memuat UUID server ini sendiri"
+	t.Run("old master unread, replication stopped", func(t *testing.T) {
+		r, peer := stoppedRig(t)
+		from := time.Now()
+		d := emergencyHeld(t, r, peer, unread)
+		if d.OK || !strings.Contains(d.Error, oldUnread) {
+			t.Fatalf("promote = ok %v, %q; want textOldUnread", d.OK, d.Error)
+		}
+		r.wantRestoreHold("replication stopped", from)
+		if got := pinFile(t, r.dir, mysql.PromotingFile); got != "" {
+			t.Errorf("promote record %s; want none (the run wrote none)", got)
+		}
+	})
+	t.Run("old master unread, earlier record", func(t *testing.T) {
+		r := formerMasterRig(t)
+		t.Cleanup(mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState { return unread }))
+		if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: r.source,
+			At: time.Now().UTC().Truncate(time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+		r.masterDown()
+		waitReplState(t, r.rdb, "receiver CONNECTING, applier ON")
+		from := time.Now()
+		d := emergencyHeld(t, r, &fakePeer{}, unread)
+		if d.OK || !strings.Contains(d.Error, oldUnread) {
+			t.Fatalf("promote = ok %v, %q; want textOldUnread", d.OK, d.Error)
+		}
+		r.wantRestoreHold("earlier record", from)
+		if got := pinFile(t, r.dir, mysql.PromotingFile); got == "" {
+			t.Error("the earlier promote record is gone")
+		}
+	})
+	t.Run("old master unread, opening sent", func(t *testing.T) {
+		r := formerMasterRig(t)
+		execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+		t.Cleanup(mysql.SetOpenExec(func(ctx context.Context, c *sql.Conn, q string) error {
+			if q == "SET PERSIST read_only = OFF" {
+				q = "SET PERSIST read_only = 'tidak'" // an error packet (1231)
+			}
+			_, err := c.ExecContext(ctx, q)
+			return err
+		}))
+		var mu sync.Mutex
+		reads := 0
+		t.Cleanup(mysql.SetReadPeer(func(ctx context.Context, c proto.PeerCred, d time.Duration) mysql.PeerState {
+			mu.Lock()
+			reads++
+			n := reads
+			mu.Unlock()
+			if n <= 2 {
+				return mysql.ReadPeer(ctx, c, d)
+			}
+			return unread
+		}))
+		p := r.params(proto.PromotePlanned)
+		left := 600
+		p.LockRemainingSec = &left
+		from := time.Now()
+		d := r.run(p)
+		if d.OK || !strings.Contains(d.Error, oldUnread) {
+			t.Fatalf("promote = ok %v, %q; want textOldUnread", d.OK, d.Error)
+		}
+		r.wantRestoreHold("opening sent", from)
+		if got := pinFile(t, r.dir, mysql.PromotingFile); got == "" {
+			t.Error("this run's promote record is gone")
+		}
+	})
+}
+
+// TestRestoreStartsReplicationClearsBoth (rule 5): a restore that starts
+// replication again removes the hold record and the promote record.
+func TestRestoreStartsReplicationClearsBoth(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source,
+		At: time.Now().UTC().Truncate(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseCommand}); err != nil {
+		t.Fatal(err)
+	}
+	p := r.params(proto.PromotePlanned)
+	none := 0
+	p.LockRemainingSec = &none
+	d := r.run(p)
+	if d.OK || !strings.Contains(d.Error, "tenggat kunci master hampir habis") {
+		t.Fatalf("promote = ok %v, %q; want the lock margin refusal", d.OK, d.Error)
+	}
+	if pr, h := pinFile(t, r.dir, mysql.PromotingFile), pinFile(t, r.dir, mysql.HoldFile); pr != "" || h != "" {
+		t.Errorf("after the restore: promoting %q, hold %q; want both gone", pr, h)
+	}
+	waitReplState(t, r.rdb, "receiver ON, applier ON")
+}
+
+// TestFinishPromoteClearsHold (rule 5): a promote run to its end removes
+// the hold record with the promote record.
+func TestFinishPromoteClearsHold(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+	if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseCommand}); err != nil {
+		t.Fatal(err)
+	}
+	r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
+	if pr, h := pinFile(t, r.dir, mysql.PromotingFile), pinFile(t, r.dir, mysql.HoldFile); pr != "" || h != "" {
+		t.Errorf("after the promote: promoting %q, hold %q; want both gone", pr, h)
+	}
+}
+
+// setReadOnlyRig is a writable MySQL whose agent pins it replica of
+// promotingSource.
+func setReadOnlyRig(t *testing.T) (*pinRig, *testmysql.Instance, string) {
+	t.Helper()
+	inst := testmysql.Start(t, testmysql.Options{})
+	dir := pinDir(t, "replica", promotingSource)
+	return newPinRig(t, inst.Host(), dir), inst, dir
+}
+
+// TestRelockOverPromoteRecordHolds (rule 2): mysql.setReadOnly on, on a
+// replica pin whose read_only reads OFF and that holds a readable promote
+// record, writes the hold record (relock, the record's old master) before
+// the lock statements.
+func TestRelockOverPromoteRecordHolds(t *testing.T) {
+	r, inst, dir := setReadOnlyRig(t)
+	if err := mustPins(t, dir).WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource,
+		At: holdMarkerAt}); err != nil {
+		t.Fatal(err)
+	}
+	db := rootDB(t, inst)
+	lockedAtWrite := -1
+	t.Cleanup(mysql.SetHoldWrite(func(path string, v any, write func(string, any) error) error {
+		if err := db.QueryRow("SELECT @@global.read_only").Scan(&lockedAtWrite); err != nil {
+			t.Error(err)
+		}
+		return write(path, v)
+	}))
+	if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: true}); !resp.OK {
+		t.Fatalf("mysql.setReadOnly on = %q", respText(resp))
+	}
+	h, ok, err := mustPins(t, dir).ReadHold()
+	if err != nil || !ok || h.Cause != mysql.HoldCauseRelock || h.OldSource != promotingSource {
+		t.Errorf("hold %+v, %v, %v; want relock, %s", h, ok, err, promotingSource)
+	}
+	if lockedAtWrite != 0 {
+		t.Errorf("read_only when the hold was written = %d; want 0 (before the lock statements)", lockedAtWrite)
+	}
+	if sro, ro := readOnly(t, db); !sro || !ro {
+		t.Errorf("after the command: super_read_only=%v read_only=%v; want both ON", sro, ro)
+	}
+}
+
+// TestRelockWithoutPromoteRecordDoesNotHold (rule 2): without a promote
+// record (the load steps send the same command) no hold record; with an
+// unreadable one the command runs as today, without a hold record, and
+// the read failure is logged.
+func TestRelockWithoutPromoteRecordDoesNotHold(t *testing.T) {
+	r, inst, dir := setReadOnlyRig(t)
+	logs := &syncBuffer{}
+	r.d.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	db := rootDB(t, inst)
+	if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: true}); !resp.OK {
+		t.Fatalf("mysql.setReadOnly on = %q", respText(resp))
+	}
+	if got := pinFile(t, dir, mysql.HoldFile); got != "" {
+		t.Errorf("no promote record: hold %s", got)
+	}
+	execAll(t, db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+	if err := os.WriteFile(filepath.Join(dir, mysql.PromotingFile), []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: true}); !resp.OK {
+		t.Fatalf("unreadable record: mysql.setReadOnly on = %q", respText(resp))
+	}
+	if got := pinFile(t, dir, mysql.HoldFile); got != "" {
+		t.Errorf("unreadable promote record: hold %s", got)
+	}
+	if sro, ro := readOnly(t, db); !sro || !ro {
+		t.Errorf("unreadable record: super_read_only=%v read_only=%v; want both ON", sro, ro)
+	}
+	if !strings.Contains(logs.String(), mysql.PromotingFile) {
+		t.Errorf("the unreadable promote record is not logged:\n%s", logs.String())
+	}
+}
+
+// TestRelockOnAlreadyReadOnlyDoesNotHold (rule 2): read_only already ON:
+// no hold record, even with a promote record.
+func TestRelockOnAlreadyReadOnlyDoesNotHold(t *testing.T) {
+	r, inst, dir := setReadOnlyRig(t)
+	execAll(t, rootDB(t, inst), "SET GLOBAL read_only = ON")
+	if err := mustPins(t, dir).WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource,
+		At: holdMarkerAt}); err != nil {
+		t.Fatal(err)
+	}
+	if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: true}); !resp.OK {
+		t.Fatalf("mysql.setReadOnly on = %q", respText(resp))
+	}
+	if got := pinFile(t, dir, mysql.HoldFile); got != "" {
+		t.Errorf("hold %s; want none", got)
+	}
+}
+
+// TestPromoteRequestsSeenNeverGoesDown: the count goes up at the session's
+// read, at the job's start and at the settling at agent start, and never
+// down when a unit ends.
+func TestPromoteRequestsSeenNeverGoesDown(t *testing.T) {
+	inst := newPendingInstance(t)
+	r := newPendingRig(t, inst, pinDir(t, "replica", pendingSource))
+	if n := r.d.PromoteRequestsSeen(); n != 0 {
+		t.Fatalf("at start: %d", n)
+	}
+	probing, answer := holdProbes(t)
+	t.Cleanup(mysql.SetProbeSpacing(10 * time.Millisecond))
+	running := r.send("mysql.promote", mustJSON(t, r.params()))
+	waitFor(t, probing, "the first probe")
+	decode[proto.StartedJob](t, <-running)
+	if n := r.d.PromoteRequestsSeen(); n != 2 {
+		t.Errorf("read and job started: %d; want 2", n)
+	}
+	answer <- nil
+	r.jobDone()
+	if r.d.PromoteRequestPending() {
+		t.Fatal("still pending")
+	}
+	if n := r.d.PromoteRequestsSeen(); n != 2 {
+		t.Errorf("after both units ended: %d; want 2", n)
+	}
+	refused := r.request("mysql.promote", []byte(`{"mode":"x"}`))
+	if refused.OK {
+		t.Fatal("bad promote = ok")
+	}
+	if n := r.d.PromoteRequestsSeen(); n != 3 {
+		t.Errorf("after a refused request: %d; want 3", n)
+	}
+	// The settling at agent start counts too.
+	dir := pinDir(t, "replica", pendingSource)
+	if err := mustPins(t, dir).WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: pendingSource,
+		At: time.Now().UTC().Truncate(time.Second), ConnID: 999999}); err != nil {
+		t.Fatal(err)
+	}
+	r2 := newPendingRig(t, inst, dir)
+	if n := r2.d.PromoteRequestsSeen(); n != 1 {
+		t.Errorf("settling at start: %d; want 1", n)
+	}
+	for end := time.Now().Add(time.Minute); r2.d.PromoteRequestPending(); {
+		if time.Now().After(end) {
+			t.Fatal("the settling did not end")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := r2.d.PromoteRequestsSeen(); n != 1 {
+		t.Errorf("after the settling: %d; want 1", n)
+	}
+}
+
+// TestStatusAndSnapshotCarryHeldSince (rule 7): mysql.status and the
+// health snapshot carry the hold record's time; none without one; an
+// unreadable record leaves the field unset and is logged.
+func TestStatusAndSnapshotCarryHeldSince(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	dir := pinDir(t, "replica", promotingSource)
+	r := newPinRig(t, inst.Host(), dir)
+	logs := &syncBuffer{}
+	r.d.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	held := func() (int64, int64) {
+		t.Helper()
+		st := decode[proto.MySQLStatus](t, r.dispatch("mysql.status", nil))
+		return st.HeldSince, r.d.Snapshot(context.Background()).HeldSince
+	}
+	if s, h := held(); s != 0 || h != 0 {
+		t.Errorf("no hold: status %d, snapshot %d; want 0", s, h)
+	}
+	if err := mustPins(t, dir).WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseFound}); err != nil {
+		t.Fatal(err)
+	}
+	if s, h := held(); s != holdMarkerAt.Unix() || h != holdMarkerAt.Unix() {
+		t.Errorf("held: status %d, snapshot %d; want %d", s, h, holdMarkerAt.Unix())
+	}
+	if err := os.WriteFile(filepath.Join(dir, mysql.HoldFile), []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if s, h := held(); s != 0 || h != 0 {
+		t.Errorf("unreadable: status %d, snapshot %d; want 0", s, h)
+	}
+	if !strings.Contains(logs.String(), mysql.HoldFile) {
+		t.Errorf("the unreadable hold record is not logged:\n%s", logs.String())
+	}
+}
+
+// TestHeldDoesNotReplicateAfterMysqldRestart (D3 Step 1 (b) turned, rule
+// 10): the held candidate's hold record is written, one guard round runs,
+// the agent stops and mysqld restarts: replication does not run by
+// itself.
+func TestHeldDoesNotReplicateAfterMysqldRestart(t *testing.T) {
+	r := heldWithoutMarker(t)
+	if h, ok, err := r.d.Pins().ReadHold(); err != nil || !ok || h.Cause != mysql.HoldCauseRestore {
+		t.Fatalf("hold %+v, %v, %v; want the restore's", h, ok, err)
+	}
+	if err := r.d.GuardTick(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("persisted skip after one guard round: %q", persistedSkip(t, r.rdb))
+	r.replica.Restart(t)
+	time.Sleep(5 * time.Second)
+	io, s, src := threads(t, r.rdb)
+	t.Logf("after the restart: IO %s, SQL %s, Source_Host %q", io, s, src)
+	if io != "No" || s != "No" || src == "" {
+		t.Errorf("held candidate after a mysqld restart: IO %s, SQL %s, Source_Host %q; want both No, channel kept", io, s, src)
+	}
 }

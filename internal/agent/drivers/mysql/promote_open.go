@@ -359,7 +359,7 @@ func (d *Driver) settleLeftOpenAtStart() {
 	if !ok || m.ConnID == 0 {
 		return
 	}
-	d.promoteReqs.Add(1)
+	d.promoteReqAdd()
 	done := make(chan struct{})
 	d.leftOpen = done
 	d.warn("promoting marker names a write-opening connection; settling it before mysql.status reports no promote request",

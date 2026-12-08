@@ -113,6 +113,8 @@ type Driver struct {
 	// releaseReplicaStartOff for the whole of each: the file and the
 	// statements. The guard takes it under promoteMu; the Pins locks are
 	// taken inside it; it is never taken while a Pins lock is held.
+	// Lock order: promoteMu, replicaStartMu, Pins.mu, Pins.recMu (a leaf:
+	// file reads and writes only under it, hold.go).
 	replicaStartMu sync.Mutex
 	// startState is the start-result state of this agent run
 	// (start_result.go): published by writers holding promoteMu, read by
@@ -205,6 +207,9 @@ type Driver struct {
 	// promoteReqs counts the mysql.promote requests read and not ended
 	// (promote_pending.go).
 	promoteReqs atomic.Int64
+	// promoteSeen counts every unit ever added to promoteReqs and never
+	// goes down (promoteRequestsSeen, hold.go).
+	promoteSeen atomic.Uint64
 	// leftOpen is closed once the settling of a write-opening connection
 	// named by the promoting marker this agent started with is done
 	// (promote_open.go); nil when there was none. Set by Register.
@@ -231,6 +236,9 @@ func (d *Driver) Register(reg *commands.Registry) {
 	d.dropUsedApprovalAtStart()
 	d.liftGate()
 	d.settleLeftOpenAtStart()
+	// A locked replica holding a promote record is held from the start
+	// (hold.go, rule 4), without failing when MySQL does not answer.
+	d.holdAtStart()
 	if d.relocked == nil {
 		d.relocked = d.reportRelocked
 	}

@@ -71,3 +71,35 @@ func TestBackupGenOmittedWhenEmpty(t *testing.T) {
 		t.Fatal("backup states differing in Gen compare equal")
 	}
 }
+
+// TestSnapshotStillComparable (D3): with HeldSince the snapshot still
+// compares with ==, the field tells two otherwise equal ones apart, and
+// it is left out of the JSON when 0 (in MySQLStatus too), so an older
+// panel or agent reads what it reads today.
+func TestSnapshotStillComparable(t *testing.T) {
+	a := proto.HealthSnapshot{MySQLOK: true, RolePin: "replica", HeldSince: 1796000000}
+	b := a
+	if a != b {
+		t.Fatal("two snapshots of the same values are not equal")
+	}
+	b.HeldSince = 0
+	if a == b {
+		t.Fatal("snapshots differing in HeldSince compare equal")
+	}
+	for _, v := range []any{b, proto.MySQLStatus{}} {
+		j, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(j), "held_since") {
+			t.Errorf("held_since sent when 0: %s", j)
+		}
+	}
+	j, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(j), `"held_since":1796000000`) {
+		t.Errorf("held_since missing: %s", j)
+	}
+}

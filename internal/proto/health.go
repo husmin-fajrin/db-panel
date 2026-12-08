@@ -68,6 +68,12 @@ type HealthSnapshot struct {
 	// start lock, and both flags off now, MySQL would start read-only at its
 	// next restart. Sent only when true; an agent before this field never sends it.
 	RestartReadOnly bool `json:"restart_read_only,omitempty"`
+
+	// HeldSince: replication on this replica is held after a promote that
+	// did not finish, since this time (unix seconds); 0 = not held, or the
+	// hold record could not be read, and from an agent before this field.
+	// An int64, so that the snapshot stays comparable with ==.
+	HeldSince int64 `json:"held_since,omitempty"`
 }
 
 // BackupState is what the agent read of the backup folder: the age and

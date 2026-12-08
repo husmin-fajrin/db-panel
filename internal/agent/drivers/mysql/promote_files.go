@@ -195,8 +195,11 @@ type promotingJSON struct {
 	Boot      int64  `json:"mysqld_boot,omitempty"`
 }
 
-// WritePromoting writes the marker (synced to disk), replacing any.
+// WritePromoting writes the marker (synced to disk), replacing any, under
+// recMu (hold.go).
 func (p *Pins) WritePromoting(m Promoting) error {
+	p.recMu.Lock()
+	defer p.recMu.Unlock()
 	return writeJSON(p.path(PromotingFile), promotingJSON{Mode: m.Mode, OldSource: m.OldSource, At: m.At.UTC().Format(time.RFC3339),
 		ConnID: m.ConnID, Boot: m.Boot})
 }
@@ -215,8 +218,16 @@ func (p *Pins) ReadPromoting() (Promoting, bool, error) {
 	return Promoting{Mode: v.Mode, OldSource: v.OldSource, At: at, ConnID: v.ConnID, Boot: v.Boot}, true, nil
 }
 
-// ClearPromoting removes the marker; none is not an error.
+// ClearPromoting removes the marker; none is not an error. It takes
+// recMu (hold.go).
 func (p *Pins) ClearPromoting() error {
+	p.recMu.Lock()
+	defer p.recMu.Unlock()
+	return p.clearPromoting()
+}
+
+// clearPromoting is ClearPromoting; the caller holds recMu.
+func (p *Pins) clearPromoting() error {
 	if err := os.Remove(p.path(PromotingFile)); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil

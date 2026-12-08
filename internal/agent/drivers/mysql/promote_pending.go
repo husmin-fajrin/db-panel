@@ -30,7 +30,15 @@ func (d *Driver) PromoteRequestPending() bool {
 // trackPromoteRequests counts every mysql.promote request the session
 // reads until it is answered.
 func (d *Driver) trackPromoteRequests(reg *commands.Registry) {
-	reg.Track("mysql.promote", func() { d.promoteReqs.Add(1) }, func(bool) { d.promoteDone() })
+	reg.Track("mysql.promote", d.promoteReqAdd, func(bool) { d.promoteDone() })
+}
+
+// promoteReqAdd adds one unit: to promoteReqs, and to promoteSeen, which
+// never goes down (promoteRequestsSeen). Every place promoteReqs goes up
+// calls it.
+func (d *Driver) promoteReqAdd() {
+	d.promoteSeen.Add(1)
+	d.promoteReqs.Add(1)
 }
 
 // promoteDone removes one unit.
@@ -43,7 +51,7 @@ func (d *Driver) promoteDone() {
 // startPromoteJob starts fn as the mysql.promote job, counted from before
 // Jobs.Start until fn returns.
 func (d *Driver) startPromoteJob(fn jobs.Func) (string, error) {
-	d.promoteReqs.Add(1)
+	d.promoteReqAdd()
 	id, err := d.Jobs.Start("mysql.promote", func(j *jobs.Job) (any, error) {
 		defer d.promoteDone()
 		return fn(j)

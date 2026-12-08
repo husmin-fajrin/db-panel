@@ -788,9 +788,8 @@ func TestPromoteRerunFromHoldWithOldMasterUnreadable(t *testing.T) {
 		}
 		want := "master lama " + r.source + " tidak bisa dibaca, jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi " +
 			"yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, " + r.replicaServerID +
-			"). Promote dibatalkan; replikasi tidak dijalankan kembali. Jangan jalankan replikasi kembali sendiri; hubungi " +
-			"administrator MySQL, yang memeriksa hal itu begitu master lama bisa dibaca. Penyebab pembatalan tercatat di log " +
-			"pekerjaan ini"
+			"). Promote dibatalkan; replikasi tidak dijalankan kembali. Replikasi server ini ditahan; jalan keluarnya ada di " +
+			"halaman replika ini di panel. Penyebab pembatalan tercatat di log pekerjaan ini"
 		if d.Error != want {
 			t.Errorf("hold text\n%q\nwant\n%q", d.Error, want)
 		}
@@ -1005,9 +1004,8 @@ func TestPromoteRollbackWithEarlierMarkerHoldsFormerMaster(t *testing.T) {
 	d := r.run(r.params(proto.PromoteEmergency))
 	want := "master lama " + r.source + " tidak bisa dibaca, jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi " +
 		"yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, " + r.replicaServerID +
-		"). Promote dibatalkan; replikasi tidak dijalankan kembali. Jangan jalankan replikasi kembali sendiri; hubungi " +
-		"administrator MySQL, yang memeriksa hal itu begitu master lama bisa dibaca. Penyebab pembatalan tercatat di log " +
-		"pekerjaan ini"
+		"). Promote dibatalkan; replikasi tidak dijalankan kembali. Replikasi server ini ditahan; jalan keluarnya ada di " +
+		"halaman replika ini di panel. Penyebab pembatalan tercatat di log pekerjaan ini"
 	if d.OK || d.Error != want {
 		t.Fatalf("promote = ok %v\n%q\nwant\n%q", d.OK, d.Error, want)
 	}
@@ -1059,9 +1057,8 @@ func TestPromoteRollbackAfterWriteOpeningSentHoldsFormerMaster(t *testing.T) {
 	d := r.run(p)
 	want := "master lama " + r.source + " tidak bisa dibaca, jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi " +
 		"yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, " + r.replicaServerID +
-		"). Promote dibatalkan; replikasi tidak dijalankan kembali dan catatan promote dibiarkan. Jangan jalankan replikasi " +
-		"kembali sendiri; hubungi administrator MySQL, yang memeriksa hal itu begitu master lama bisa dibaca. Penyebab " +
-		"pembatalan tercatat di log pekerjaan ini"
+		"). Promote dibatalkan; replikasi tidak dijalankan kembali dan catatan promote dibiarkan. Replikasi server ini " +
+		"ditahan; jalan keluarnya ada di halaman replika ini di panel. Penyebab pembatalan tercatat di log pekerjaan ini"
 	if d.OK || d.Error != want {
 		t.Fatalf("promote = ok %v\n%q\nwant\n%q", d.OK, d.Error, want)
 	}
@@ -1210,9 +1207,8 @@ func TestStoppedNoEarlierMarkerNotTrusted(t *testing.T) {
 	d := r.run(r.params(proto.PromoteEmergency))
 	want := "master lama " + r.source + " tidak bisa dibaca, jadi tidak bisa dipastikan bahwa server ini tidak memuat transaksi " +
 		"yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, " + r.replicaServerID +
-		"). Promote dibatalkan; replikasi tidak dijalankan kembali. Jangan jalankan replikasi kembali sendiri; hubungi " +
-		"administrator MySQL, yang memeriksa hal itu begitu master lama bisa dibaca. Penyebab pembatalan tercatat di log " +
-		"pekerjaan ini"
+		"). Promote dibatalkan; replikasi tidak dijalankan kembali. Replikasi server ini ditahan; jalan keluarnya ada di " +
+		"halaman replika ini di panel. Penyebab pembatalan tercatat di log pekerjaan ini"
 	if d.OK || d.Error != want {
 		t.Errorf("promote = ok %v,\n%q\nwant\n%q", d.OK, d.Error, want)
 	}
