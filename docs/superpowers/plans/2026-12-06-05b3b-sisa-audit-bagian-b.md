@@ -1690,9 +1690,24 @@ masih menyebut P82 (lihat P88).
 
 ## Dibawa ke pemilik
 
-Tidak ada butir baru. R42, R46 dan R47 sudah ada pada pemilik. Butir
-lainnya diputuskan oleh aturan proyek dan direncanakan di atas; teks
-barunya ada di "Teks baru untuk dibaca pemilik".
+R42, R46 dan R47 sudah ada pada pemilik. Butir lainnya diputuskan oleh
+aturan proyek dan direncanakan di atas; teks barunya ada di "Teks baru untuk
+dibaca pemilik". Butir baru dari pengerjaan bagian B:
+
+- **Promote yang kandidatnya hilang untuk selamanya** (keputusan R99; sisa
+  keadaan di laporan Task 23): belum ada tombol di panel untuk
+  menuntaskannya. Master dibuka lewat langkah root yang ditulis README;
+  promote tetap "selesai sebagian" dan promote baru di topologi itu ditolak.
+  README mengatakannya terus terang dan menutup dengan "Hubungi pengembang
+  dbpanel": pemilik menentukan siapa yang dihubungi. Jalan keluarnya masuk
+  rancangan tambahan.
+- **Master lama yang ditinggalkan promosi kedua** (keputusan R101) tidak
+  bisa dibangun ulang dari panel; jalan keluar hari ini: hapus dari panel
+  lalu tambahkan lagi.
+- **`set-role quarantined` dari server tanpa peran**: kalimat pembatalannya
+  hanya benar sebagian (server kembali bisa ditulis tetapi tetap dipin
+  master). Urutan pembatalan yang benar diukur dulu di gelombang perbaikan
+  akhir.
 
 ## Tidak dikerjakan
 
