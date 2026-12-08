@@ -811,7 +811,7 @@ baru: <peran>." Nama host diambil dari server itu sendiri (sama dengan
 perintah `hostname`); bacalah dulu untuk memastikan Anda di server yang
 benar. Kalimat akibatnya menurut perubahan:
 
-- ke `quarantined` (dari peran apa pun): "Setelah perintah ini: dalam
+- ke `quarantined` (dari `master` atau `unassigned`): "Setelah perintah ini: dalam
   beberapa detik agent membuat MySQL server ini baca-saja (read-only) dan
   memasang kunci start; aplikasi tidak bisa menulis ke server ini, juga
   sesudah MySQL di-restart. Jalankan hanya di master lama, sesudah server
@@ -819,6 +819,12 @@ benar. Kalimat akibatnya menurut perubahan:
   master, lalu sudo dbpanel agent unlock-master." Sesudah `ya`, perintah
   menulis "Peran diperbarui. Dalam beberapa detik agent membuat MySQL
   server ini baca-saja dan memasang kunci start."
+- dari `replica` ke `quarantined`: "Setelah perintah ini: dalam beberapa
+  detik agent membuat MySQL server ini baca-saja (read-only) dan memasang
+  kunci start; aplikasi tidak bisa menulis ke server ini, juga sesudah
+  MySQL di-restart. Peran karantina biasanya hanya untuk master lama. Untuk
+  membatalkan: sudo dbpanel agent set-role replica." Sesudah `ya`,
+  perintah menulis kalimat "Peran diperbarui. …" yang sama.
 - dari `master` ke `replica`: "Setelah perintah ini: server ini tidak lagi
   dijaga sebagai master. Panel boleh membuang datanya dan menyalin ulang
   dari server lain tanpa persetujuan di server ini."
@@ -832,9 +838,11 @@ benar. Kalimat akibatnya menurut perubahan:
 - dari `unassigned` ke `master`: kalimat yang sama, bila MySQL server itu
   punya kanal replikasi, menyimpan `read_only` dan `super_read_only`
   keduanya ON, atau menjawab dengan galat (misalnya akun yang disimpan
-  agent ditolak masuk). Bila MySQL mati atau tidak menjawab dalam 5 detik,
-  perintah tidak bertanya. Jadi server baru yang akan dijadikan master pun
-  bisa bertanya; bacalah kalimatnya dan ketik `ya` bila memang benar.
+  agent ditolak masuk, atau root lewat socket ditolak masuk di server yang
+  agent-nya belum menyimpan akun). Bila MySQL mati atau tidak menjawab
+  dalam 5 detik, perintah tidak bertanya. Jadi server baru yang akan
+  dijadikan master pun bisa bertanya; bacalah kalimatnya dan ketik `ya`
+  bila memang benar.
 
 Perubahan lain (misalnya `unassigned` ke `replica`, atau peran yang sama)
 tidak bertanya.
@@ -940,9 +948,16 @@ selama Anda membaca; jalankan perintah ini lagi." **Skrip yang memanggil
 `unlock-master` di bawah kunci promote perlu menambah `--ya`**; dengan
 `--ya` perintah tidak bertanya, tetapi menulis apa yang dilewatinya
 ("Perhatian: kunci promosi untuk kandidat … dibuka tanpa memeriksa kandidat
-itu …"). Catatan promosi terakhir
-disimpan di `/etc/dbpanel/promoted`. Kedua berkas ini ditulis dan dibaca
-seperti berkas pin.
+itu …"). Bila berkas kunci promosi tidak bisa dibaca, `unlock-master` juga
+bertanya dulu, karena kunci itu mungkin milik promote yang masih berjalan:
+"Kunci promosi di server ini tidak bisa dibaca (<sebab>); kunci itu mungkin
+dipasang untuk promote ke server lain. Perintah ini membuka MySQL server
+ini untuk ditulis dan menghapus berkas kunci itu tanpa memeriksa kandidat
+atau replika mana pun; …". Dengan `--ya` perintah menulis "Perhatian:
+kunci promosi di server ini tidak bisa dibaca (<sebab>); MySQL dibuka
+untuk ditulis …". Catatan promosi terakhir disimpan di
+`/etc/dbpanel/promoted`. Kedua berkas ini ditulis dan dibaca seperti
+berkas pin.
 
 Panel mengunci master untuk promosi dengan `mysql.lockForPromote`: hanya
 pada server yang dipin `master`, hanya bila kandidat saat ini membaca binlog
@@ -1275,6 +1290,22 @@ lebih besar memutus sambungan, dan agent tersambung lagi sendiri. Pesan
 biasa jauh di bawah batas itu; hanya daftar yang sangat besar (sekitar
 10.000 database atau tabel di satu server) yang bisa melewatinya.
 
+**Laporan kesehatan terlalu besar.** Laporan kesehatan berkala paling
+besar 64 KiB. Agent tidak mengirim laporan yang lebih besar, dan panel
+membuang laporan seperti itu tanpa membacanya. Sebagai gantinya panel
+membuka peringatan **Laporan kesehatan terlalu besar** (di Telegram:
+"laporan kesehatan terlalu besar"): "Laporan kesehatan berkala dari server
+ini tidak diterima panel karena terlalu besar (diukur oleh panel atau
+dilaporkan oleh agent), jadi status server ini di panel tidak diperbarui
+dengan sendirinya. Status masih bisa diperbarui saat panel meminta laporan,
+misalnya ketika agent tersambung ke panel atau ketika pemeriksaan diminta
+dari halaman server ini. Penyebab yang biasa: daftar GTID MySQL di server
+ini sangat panjang." Laporan yang diminta panel boleh sampai 1 MiB. Di atas
+itu agent menolak mengirimnya: "laporan kesehatan lebih besar dari batas
+satu pesan yang bisa diterima panel (1 MiB); laporan tidak dikirim", dan
+status server itu tidak bisa diperbarui dari panel sampai laporannya
+mengecil. Peringatan tertutup begitu laporan berkala diterima lagi.
+
 **Retensi.** Sekali sehari panel menghapus peringatan yang sudah ditutup
 lebih dari 90 hari dan riwayat status (linimasa) yang lebih tua dari 180
 hari. Kedua angka bisa diubah di **Pengaturan > Retensi** (1 sampai 3650
@@ -1308,7 +1339,10 @@ Di halaman server ada kartu **Cadangan (backup)** dengan dua isian:
 
 Tekan **Simpan**. Panel mengirim folder itu ke agent server tersebut.
 Mengubah folder tidak meminta kata sandi panel, tetapi tercatat di
-**Audit** ("Atur folder cadangan"). Sampai agent melapor, kartu menulis
+**Audit** ("Atur folder cadangan"). Folder yang berbeda dari sebelumnya
+membuat keadaan folder belum diketahui sampai agent melaporkan folder baru
+itu: baris **Cadangan (backup)** kuning, dan promote terencana serta bangun
+ulang meminta centang cadangan. Sampai agent melapor, kartu menulis
 "Belum ada laporan dari agent." Agent versi sebelumnya tidak memindai
 folder, jadi kartunya tetap menulis kalimat itu sampai agent tersebut
 diperbarui. Sesudah itu kartu menulis umur dan ukuran
@@ -1366,8 +1400,10 @@ Folder yang ditolak, dan sebabnya:
   diterima sebagai folder cadangan. Pakai folder lain, misalnya /backup."
   Folder seperti itu yang disimpan sebelum aturan ini tetap tersimpan, dan
   baris **Cadangan (backup)** di daftar **Prasyarat** merah sampai folder
-  diganti; selama itu promote terencana dan bangun ulang meminta centang
-  cadangan.
+  diganti. Baris merah ini tidak mematikan tombol: promote terencana dan
+  bangun ulang meminta centang cadangan, juga **Ulangi** dan **Setujui**
+  bangun ulang yang belum mulai membuang data master lama. Sesudah data
+  itu mulai dibuang, **Ulangi** dan **Setujui** berjalan tanpa centang.
 
 Panel tidak bisa melihat symlink di server, jadi formulir menerima folder
 yang berupa symlink. Agent memeriksa tempat tujuannya dengan aturan yang
@@ -1413,6 +1449,13 @@ Panel mengirim peringatan ke grup Telegram lewat bot milik Anda sendiri.
 4. Di panel buka **Pengaturan > Telegram**, isi **Token bot** dan **Chat
    id**, lalu klik **Simpan pengaturan**. Token disimpan terenkripsi dengan
    `panel.key`, tidak ditampilkan lagi, dan tidak pernah ditulis ke log.
+   Simpan yang mengubah tujuan atau jenis pemberitahuan meminta
+   konfirmasi kata sandi panel (lihat "Jendela kata sandi" di
+   "Keamanan"). Bila konfirmasi itu tidak berlaku padahal Anda mengetik
+   token, panel menulis "Konfirmasi tidak berlaku. Token
+   bot yang Anda ketik tidak disimpan dan tidak ditampilkan lagi: ketik
+   ulang token itu, lalu tekan Simpan pengaturan. Bila kolom token dibiarkan
+   kosong, token bot tidak berubah."
 5. Klik **Kirim tes**. Pesan tes harus muncul di grup; bila gagal, panel
    menyebut alasannya.
 6. Isi **Alamat dasar panel** (mis. `https://192.168.1.10:8080`) agar pesan
@@ -1749,13 +1792,19 @@ pekerjaan itu sampai:
      panel belum tahu apakah ia sudah menerima tulisan. Tidak ada yang
      diubah. Tekan "Ulangi dari tahap ini" lagi sesudah agent kandidat
      tersambung.";
+   - kandidat terbaca `read_only` ON dan `super_read_only` OFF: "Kandidat
+     <server> terbaca terkunci hanya untuk aplikasi (read_only ON,
+     super_read_only OFF), jadi panel belum tahu apakah promote sudah
+     membukanya. Tidak ada yang diubah. Bila tidak ada yang menulis ke
+     kandidat itu, tekan "Kunci kembali" di halaman server kandidat, lalu
+     tekan "Ulangi dari tahap ini" lagi.";
    - pekerjaan di kandidat masih berjalan atau belum terbukti berakhir:
      "Pekerjaan promote di kandidat <server> masih berjalan, atau belum
      terbukti berakhir. Tidak ada yang diubah. Tunggu sebentar, lalu tekan
      "Ulangi dari tahap ini" lagi. Bila agent kandidat tidak melaporkannya,
      panel menganggapnya berakhir pukul <jam>."
 
-   Pada promote terencana yang masternya masih terkunci, dua kalimat
+   Pada promote terencana yang masternya masih terkunci, tiga kalimat
    terakhir disusul: "Master <server> tetap baca-saja selama itu. Bila
    kandidat tidak akan kembali, buka master di servernya: sudo dbpanel
    agent unlock-master. Jalankan itu hanya sesudah Anda memastikan
@@ -1766,9 +1815,10 @@ pekerjaan itu sampai:
    berikut:
 
    1. Di server kandidat, hentikan agent-nya (bila host kandidat mati,
-      lewati ke langkah 4). Agent dihentikan dulu karena pekerjaan promote
-      yang masih berjalan di sana bisa membuka kandidat sesudah pemeriksaan
-      di langkah 3.
+      lewati ke langkah 4, lalu baca paragraf "Bila langkah 4 dijalankan
+      selagi host kandidat mati" di bawah langkah 5). Agent dihentikan
+      dulu karena pekerjaan promote yang masih berjalan di sana bisa
+      membuka kandidat sesudah pemeriksaan di langkah 3.
 
       ```sh
       sudo systemctl stop dbpanel-agent
@@ -1825,21 +1875,59 @@ pekerjaan itu sampai:
    melakukan apa pun yang lain di server itu, kerjakan langkah 1 sampai 3
    di sana (hentikan agent-nya, mulai ulang MySQL-nya, baca kedua bendera).
    Jawaban `1 1`: lanjut dengan langkah 5 seperti tertulis. Jawaban lain:
-   kandidat sudah dibuka sebelum host-nya mati, dan master lama sudah
+   kandidat sudah dibuka (seluruhnya, atau `read_only` 1 dengan
+   `super_read_only` 0) sebelum host-nya mati, dan master lama sudah
    menerima tulisan sejak langkah 4. Jangan tekan **Ulangi dari tahap
-   ini**: tombol itu akan meneruskan promote ke server itu, dan tulisan
-   yang masuk ke master lama sejak langkah 4 akan tertinggal di sana. Jangan
-   arahkan aplikasi ke server itu, biarkan agent-nya mati, dan hubungi
+   ini** dan jangan tekan **Kunci kembali**: bila kandidat bisa ditulis,
+   Ulangi meneruskan promote ke server itu, dan tulisan yang masuk ke
+   master lama sejak langkah 4 akan tertinggal di sana. Jangan arahkan
+   aplikasi ke server itu, biarkan agent-nya mati, dan hubungi
    administrator MySQL.
 
    Bila sesudah promote darurat ke kandidat yang diam master lama dari
    promote terencana sebelumnya kembali dan masih terkunci, kalimatnya
    "Master lama <server> sudah kembali dan masih baca-saja oleh kunci
    promote terencana sebelumnya. …" dengan syarat untuk kedua kandidat.
+   Bila master lama itu kembali masih baca-saja tanpa kunci promote
+   terencana yang tercatat panel, kalimatnya "Master lama <server> sudah
+   kembali dan masih baca-saja. Bila kandidat promote darurat ini tidak
+   akan kembali, buka master lama itu di servernya: sudo dbpanel agent
+   unlock-master. Jalankan itu hanya sesudah Anda memastikan kandidat
+   promote darurat ini bukan master dan tidak akan menjadi master: MySQL-nya
+   terbaca baca-saja di servernya sendiri, atau host-nya mati."
    Promosi seperti itu tetap "selesai sebagian" dan menahan promote lain di
    topologi itu, juga sesudah root membuka master.
 3. **Sesudah master diganti** (titik tak kembali): tanpa kata sandi dan tanpa
    daftar **Prasyarat**; promote diteruskan sampai selesai, kedua jenis.
+
+**Batalkan, Hapus dan Lepas replika selagi promote terkirim belum tuntas.**
+**Batalkan** sesudah perintah promote dikirim tidak membatalkan promote;
+log pekerjaan menulis "Pembatalan diminta sesudah panel mencatat perintah
+promote terkirim; promote tidak dibatalkan dari panel." Selama **Ulangi
+dari tahap ini** bisa menuntaskan promote itu, panel menolak:
+
+- **Hapus server** pada master atau master lama topologi itu: "Server ini
+  belum bisa dihapus: promote di topologinya (pekerjaan <pekerjaan>) sudah
+  dikirim dan belum tuntas. Buka pekerjaan itu dan tekan "Ulangi dari tahap
+  ini" sampai promote selesai, lalu hapus server ini."
+- **Hapus server** pada kandidatnya: "Server ini belum bisa dihapus: ia
+  kandidat promote (pekerjaan <pekerjaan>) yang sudah dikirim dan belum
+  tuntas. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai
+  pekerjaan itu berhasil atau digagalkan."
+- **Lepas replika** pada kandidatnya: "Replika ini belum bisa dilepas: ia
+  kandidat promote (pekerjaan <pekerjaan>) yang sudah dikirim dan belum
+  tuntas, dan melepasnya sekarang membuat promote itu tidak bisa
+  diselesaikan. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai
+  pekerjaan itu berhasil atau digagalkan."
+
+Panel menolak hanya bila ia bisa membaca kandidat dan melihat bahwa
+**Ulangi** bisa menuntaskannya. **Batas yang belum tertutup:** promote yang
+kandidatnya hilang untuk selamanya (tidak terbaca, atau terbaca `read_only`
+ON dengan `super_read_only` OFF) tidak bisa dituntaskan dari panel. Selama
+itu **Hapus server** dan **Lepas replika** berjalan seperti sebelum aturan
+ini. Bila master masih terkunci, jalan keluarnya adalah langkah root di
+keadaan 2 di atas (`unlock-master` sesudah kandidat dipastikan bukan
+master).
 
 **Promote kedua selagi master lama sebelumnya masih dikarantina.** Selama
 topologi itu masih punya master lama dari promote sebelumnya yang belum
@@ -1856,7 +1944,12 @@ hanya berisi kalimat "Topologi ini sudah promote lagi sejak server ini
 dikarantina. Data tertinggal dan Bangun ulang tidak tersedia lagi untuk
 server ini. Hapus server ini dari panel, lalu pasang lagi sebagai replika
 baru bila masih dipakai." dan tombol **Hapus server** (bila topologi itu
-sudah dihapus, hanya tombolnya). Di daftar kandidat layar promote,
+sudah dihapus, hanya tombolnya). Panel tidak bisa membangun ulang server
+seperti itu: form **Bangun ulang sebagai replika** menolaknya, juga bila
+log pekerjaan bangun ulang yang lama masih menyuruh membuka form itu atau
+menekan **Ulangi dari tahap ini**. Jalan keluarnya hanya hapus server itu
+dari panel, lalu tambahkan lagi sebagai server baru (panduan "Memakai lagi
+server yang dihapus saat masih dikarantina"). Di daftar kandidat layar promote,
 master lama sebelumnya hanya tampil bila ia punya pekerjaan bangun ulang
 (yang berjalan, menunggu, atau gagal): dengan alasan "Master lama yang
 dikarantina", dan tidak bisa dipilih. Tanpa bangun ulang ia tidak tampil di
@@ -1906,15 +1999,15 @@ yang belum terpenuhi: <baris>. Cara memperbaikinya ada di daftar Prasyarat
 di halaman ini." Panel menilai lagi tepat sebelum pekerjaan dimulai, dan
 lagi pada **Ulangi** dan **Setujui** pekerjaan yang membuang data. Tidak ada
 tombol untuk melewati gerbang saat tindakan terencana dimulai. **Ulangi dari
-tahap ini** pada promote terencana yang gagal sebelum master diganti membaca
-lagi daftar **Prasyarat** dan meminta kata sandi panel setiap kali, seperti
-saat memulainya; bila master masih terkunci oleh promote itu, tekan **Buka
-kunci promote** dulu. **Ulangi dari tahap ini** dan **Setujui** pada
-pekerjaan yang langkah sisanya tidak membuang data (misalnya Buat replika
-sesudah salinannya jadi, atau promote yang masternya sudah diganti) tidak
-menilai lagi daftar itu. "Langkah sisanya" berarti langkah yang belum
-dijalankan pekerjaan itu. Cara memperbaiki tiap baris ada di panduan
-"Memperbaiki baris merah".
+tahap ini** pada promote terencana yang gagal sebelum perintah promote
+dikirim ke kandidat membaca lagi daftar **Prasyarat** dan meminta kata sandi
+panel setiap kali, seperti saat memulainya; bila master masih terkunci oleh
+promote itu, tekan **Buka kunci promote** dulu. **Ulangi dari tahap ini**
+dan **Setujui** pada pekerjaan yang langkah sisanya tidak membuang data
+(misalnya Buat replika sesudah salinannya jadi, atau promote yang
+perintahnya sudah dikirim ke kandidat) tidak menilai lagi daftar itu.
+"Langkah sisanya" berarti langkah yang belum dijalankan pekerjaan itu. Cara
+memperbaiki tiap baris ada di panduan "Memperbaiki baris merah".
 
 Baris yang diperiksa:
 
@@ -2455,7 +2548,7 @@ panel.
 **Sesudah bangun ulang gagal atau dibatalkan, persetujuan berakhir.** Panel
 meminta agent master lama mengakhiri persetujuan yang dipakai percobaan
 itu, jadi percobaan berikutnya butuh persetujuan baru dari root. Log
-pekerjaan lalu menulis salah satu dari tiga kalimat ini:
+pekerjaan lalu menulis salah satu dari empat kalimat ini:
 
 - sesudah gagal: "Persetujuan root di server <server> untuk bangun ulang
   ini sudah diakhiri. Untuk mengulang: tekan "Ulangi dari tahap ini", lalu
@@ -2472,7 +2565,15 @@ pekerjaan lalu menulis salah satu dari tiga kalimat ini:
 - bila agent tidak mengakhirinya (misalnya agent 0.2.0, atau agent tidak
   menjawab): "Persetujuan root di server <server> mungkin masih berlaku
   sampai 24 jam sejak disetujui. Bila bangun ulang tidak dilanjutkan,
-  akhiri di server itu: sudo dbpanel agent approve batal".
+  akhiri di server itu: sudo dbpanel agent approve batal";
+- bila laporan baru agent master lama menunjukkan karantinanya sudah
+  diakhiri (misalnya root menjalankan `set-role` di sana), panel tidak
+  meminta apa pun dan menulis "Agent server <server> melaporkan
+  karantinanya sudah diakhiri, tetapi jawaban itu tidak sampai ke panel;
+  persetujuan root tidak diakhiri dari sini. Buka halaman server itu
+  sebelum mengulang." Server itu tidak lagi dikarantina, jadi tidak ada
+  persetujuan yang perlu diakhiri. Halaman servernya menunjukkan perannya
+  sekarang.
 
 `approve` yang menulis persetujuan dan `approve batal` masing-masing
 menulis satu baris ke log sistem (syslog, fasilitas `auth`, tag
@@ -2520,13 +2621,17 @@ Panel memeriksa persetujuan saat bangun ulang dimulai, dan saat pekerjaan
 bangun ulang yang gagal atau menunggu dijalankan lagi. Tanpa persetujuan
 panel menolak dengan "Bangun ulang <server> butuh persetujuan di server
 itu. Jalankan di server itu sebagai root: sudo dbpanel agent approve
-<kode>, lalu coba lagi." Bila persetujuan habis di tengah pekerjaan,
+<kode>, lalu coba lagi." Bila persetujuan habis di tengah bangun ulang,
 langkah berikutnya gagal dengan "Server <server> dikarantina (quarantined):
-langkah ini butuh persetujuan di server itu. Jalankan di server itu sebagai
-root: sudo dbpanel agent approve <kode>, lalu klik Ulangi." (bila kodenya
-tidak bisa dibaca dari agent: "… Buka form Bangun ulang sebagai replika,
-klik Periksa lagi, jalankan perintah yang ditampilkan di server itu, lalu
-klik Ulangi."). Setujui lagi, lalu tekan **Ulangi dari tahap ini**.
+langkah ini butuh persetujuan di server itu. Buka form Bangun ulang sebagai
+replika, klik Periksa lagi, jalankan perintah yang ditampilkan di server
+itu, lalu klik Ulangi." Kalimat itu tidak memuat kode, karena kegagalan
+itu sendiri mengakhiri permintaan yang memegang kode lama. Setujui lagi
+dengan kode baru dari form, lalu tekan **Ulangi dari tahap ini**.
+**Ulangi** dan **Setujui** bangun ulang yang belum mulai membuang data
+master lama juga meminta centang "Saya sudah memastikan ada cadangan
+(backup) terbaru" bila baris **Cadangan (backup)** memintanya, seperti saat
+bangun ulang dimulai.
 Pekerjaan **Buat replika** (juga bangun ulang) yang parameternya tidak bisa
 dibaca panel tidak bisa diulang atau disetujui. Catatan audit bangun ulang dan **Ulangi**
 atau **Setujui**-nya menyimpan persetujuan yang dipakai keputusan itu
@@ -2616,7 +2721,15 @@ master baru: jalankan di server ini sudo dbpanel agent drop-database <nama>
 untuk tiap nama, lalu tekan "Ulangi dari tahap ini" pada pekerjaan di
 panel. Bila ada di master baru: mulai lagi Bangun ulang sebagai replika
 dari panel; panel menghapus dan menyalinnya ulang. Database itu: <nama>."
-Pin tetap `quarantined` dan persetujuan tidak dihapus oleh langkah itu.
+Nama database yang tidak aman untuk terminal root (memuat karakter selain
+huruf, angka, garis bawah dan tanda hubung, diawali tanda hubung, atau
+lebih dari 64 karakter) tidak ditulis; daftarnya diakhiri "… dan
+<jumlah> database lain dengan nama tidak biasa; lihat dengan: sudo mysql
+-e 'SHOW DATABASES'" (atau, bila tidak ada nama yang aman: "<jumlah>
+database dengan nama tidak biasa; lihat dengan: sudo mysql -e 'SHOW
+DATABASES'"). Bila root MySQL memakai kata sandi, perintah itu ditolak
+("Access denied"); pakai `mysql -u root -p -e 'SHOW DATABASES'`. Pin
+tetap `quarantined` dan persetujuan tidak dihapus oleh langkah itu.
 Database yang tidak ada di master baru tidak bisa dihapus lewat panel; ikuti
 "Database yang tidak ada di master baru" di bawah. Bila daftar database
 server itu tidak bisa dibaca saat itu, langkahnya gagal dengan "sumber
@@ -3167,7 +3280,7 @@ membuat server ini menerima tulisan.
    lalu periksa lagi. Periksa juga event terjadwal:
 
    ```sh
-   mysql -e 'SELECT EVENT_SCHEMA, EVENT_NAME FROM information_schema.EVENTS WHERE STATUS="ENABLED";'
+   mysql -e "SELECT EVENT_SCHEMA, EVENT_NAME FROM information_schema.EVENTS WHERE STATUS='ENABLED';"
    ```
 
    Event yang tampil bisa menulis seperti aplikasi begitu MySQL bisa
@@ -3472,9 +3585,10 @@ master lama.
    mati atau tidak bisa dimasuki (misalnya sesudah promote darurat), ambil
    keterangan itu dari catatan Anda atau dari orang yang memasang jadwalnya.
 2. Pasang jadwal yang sama di master baru, dengan alat cadangan yang sama.
-3. Hentikan jadwal itu di master lama, supaya tidak ada cadangan baru dari
-   data lama. Jangan hapus berkas cadangan lama: bangun ulang tidak
-   menyentuhnya.
+3. Bila master lama bisa dimasuki, hentikan jadwal itu di sana, supaya
+   tidak ada cadangan baru dari data lama. Bila master lama mati, hentikan
+   jadwal itu sebelum MySQL-nya dinyalakan lagi. Jangan hapus berkas
+   cadangan lama: bangun ulang tidak menyentuhnya.
 4. Jalankan cadangan sekali di master baru dan tunggu sampai selesai.
 5. Di panel, buka halaman server master baru. Di kartu **Cadangan
    (backup)**, isi **Folder cadangan** dengan folder tempat cadangan
@@ -3563,7 +3677,7 @@ membuat server ini menerima tulisan.
    lalu periksa lagi. Periksa juga event terjadwal:
 
    ```sh
-   mysql -e 'SELECT EVENT_SCHEMA, EVENT_NAME FROM information_schema.EVENTS WHERE STATUS="ENABLED";'
+   mysql -e "SELECT EVENT_SCHEMA, EVENT_NAME FROM information_schema.EVENTS WHERE STATUS='ENABLED';"
    ```
 
    Event yang tampil bisa menulis seperti aplikasi begitu MySQL bisa
@@ -3864,7 +3978,8 @@ jadi hasil **Periksa data tertinggal** sebelumnya tidak berlaku lagi untuk
 ### Memperbaiki baris merah
 
 Kapan dipakai: daftar **Prasyarat** di sebuah layar tindakan menampilkan
-baris bertanda "Belum terpenuhi" (merah; tombolnya mati) atau "Perlu
+baris bertanda "Belum terpenuhi" (merah; tombolnya mati, kecuali baris
+**Cadangan (backup)** untuk folder di bawah direktori sistem) atau "Perlu
 perhatian" (kuning).
 
 1. Cari sub-bagian di bawah yang judulnya sama dengan nama baris itu.
@@ -3872,15 +3987,15 @@ perhatian" (kuning).
 3. Muat ulang layar tindakan. Baris itu harus bertanda "Terpenuhi".
 
 Tidak ada tombol untuk melewati baris merah saat tindakan terencana dimulai.
-**Ulangi dari tahap ini** pada promote terencana yang gagal sebelum master
-diganti membaca lagi daftar **Prasyarat** dan meminta kata sandi panel
-setiap kali, seperti saat memulainya; bila master masih terkunci oleh
-promote itu, tekan **Buka kunci promote** dulu. **Ulangi dari tahap ini**
-dan **Setujui** pada pekerjaan yang langkah sisanya tidak membuang data
-(misalnya Buat replika sesudah salinannya jadi, atau promote yang masternya
-sudah diganti) tidak menilai lagi daftar itu. "Langkah sisanya" berarti
-langkah yang belum dijalankan pekerjaan itu. Promote darurat tidak pernah
-ditolak oleh sebuah baris.
+**Ulangi dari tahap ini** pada promote terencana yang gagal sebelum perintah
+promote dikirim ke kandidat membaca lagi daftar **Prasyarat** dan meminta
+kata sandi panel setiap kali, seperti saat memulainya; bila master masih
+terkunci oleh promote itu, tekan **Buka kunci promote** dulu. **Ulangi dari
+tahap ini** dan **Setujui** pada pekerjaan yang langkah sisanya tidak
+membuang data (misalnya Buat replika sesudah salinannya jadi, atau promote
+yang perintahnya sudah dikirim ke kandidat) tidak menilai lagi daftar itu.
+"Langkah sisanya" berarti langkah yang belum dijalankan pekerjaan itu.
+Promote darurat tidak pernah ditolak oleh sebuah baris.
 
 Baris yang belum diketahui berwarna kuning: "<baris> belum diketahui: agent
 <server> sedang tidak tersambung." (perbaikannya: "Pastikan agent di server
@@ -3972,7 +4087,10 @@ melaporkannya."
 
 Perbaikan: "Klik Segarkan di kartu MySQL halaman server <server>, lalu
 muat ulang halaman ini." Laporan berkala agent tidak membawa akun itu, jadi
-menunggu tidak menolong.
+menunggu tidak menolong. Bila baris itu tidak menulis perbaikan, MySQL
+server itu belum terhubung ke panel dan kartunya tidak punya tombol
+**Segarkan**: isi **Hubungkan MySQL** di kartu MySQL halaman server itu,
+lalu muat ulang halaman ini.
 
 Langkah membuat akun khusus panel `panel_admin` (hak yang sama dengan
 akun buatan `sudo dbpanel agent reset-admin`). Jangan memakai nama yang
@@ -4111,7 +4229,10 @@ Arahkan alat cadangan ke folder lain, misalnya `/backup`, lalu isi folder
 itu di kartu **Cadangan (backup)** halaman server master. Baris ini merah
 tetapi tidak mematikan tombol: sampai folder diganti, promote terencana dan
 bangun ulang meminta centang cadangan, dan berjalan bila Anda sudah
-memastikan sendiri cadangan terbaru ada lalu mencentangnya.
+memastikan sendiri cadangan terbaru ada lalu mencentangnya. **Ulangi** dan
+**Setujui** bangun ulang juga meminta centang itu selama bangun ulang belum
+mulai membuang data master lama; sesudahnya keduanya berjalan tanpa
+centang.
 
 Perbaikan: "Jalankan cadangan master, atau betulkan folder cadangan di
 halaman server master."
@@ -4449,16 +4570,23 @@ baru ditulis pada konfigurasi replikasi, dump, atau CLONE berikutnya (lihat
 ini memeriksa daftar **Prasyarat** sebelum tindakan terencana (lihat
 "Prasyarat" di "Promote"). Sampai langkah di bawah selesai, banyak baris
 bisa "Belum terpenuhi", dan promote terencana, **Buat replika**, **Resync
-ulang**, **Tambah database** serta bangun ulang ditolak. Promote darurat
+ulang**, **Tambah database**, bangun ulang, **Siapkan sebagai master**,
+**Lepas database** dengan hapus data, serta **Ulangi** dan **Setujui**
+pekerjaan yang membuang data ditolak. Promote darurat
 tidak ditolak oleh baris, tetapi replika yang agent-nya belum diperbarui
 tidak bisa dipilih sebagai master baru. Kerjakan langkah ini berurutan,
 sebelum promote terencana berikutnya:
 
 1. Perbarui agent di setiap server database (langkah **Pasang ulang
    agent** di atas). Selama agent sebuah server berbeda versi dari panel,
-   tindakan terencana yang melibatkan server itu ditolak (baris **Versi
-   agent**); agent itu tetap tersambung dan dipantau. Agent lama juga tidak
-   melaporkan jam dan folder cadangan yang dibaca baris lain.
+   baris **Versi agent** merah untuk setiap tindakan yang melibatkan server
+   itu: promote terencana, **Buat replika**, bangun ulang, **Resync ulang**,
+   **Tambah database**, **Siapkan sebagai master**, **Lepas database**
+   dengan hapus data, serta **Ulangi** dan **Setujui** pekerjaan yang
+   membuang data. Replika itu juga tidak bisa dipilih sebagai master baru
+   pada promote darurat. Agent itu tetap tersambung dan dipantau. Agent
+   lama juga tidak melaporkan jam dan folder cadangan yang dibaca baris
+   lain.
 2. Di halaman setiap server, klik **Segarkan** di kartu MySQL. Versi panel
    sebelumnya tidak menyimpan akun MySQL yang dipakai agent; **Segarkan**
    membacanya, sehingga baris **Akun panel** bisa dinilai.
@@ -4526,10 +4654,23 @@ sampai itu muat data dan promote terencana baru dari master itu ditolak
 (lihat "Buka kunci promote" di "Promote"). Sesi login berakhir saat panel
 dimulai ulang untuk pembaruan, seperti setiap restart.
 
+**Sesudah memperbarui ke versi Rencana 5b-3 bagian B.** Kerjakan
+berurutan:
+
+1. Perbarui panel, lalu agent di setiap server database (langkah **Pasang
+   ulang agent** di atas). Sampai agent sebuah server diperbarui, tindakan
+   yang melibatkan server itu ditolak seperti di langkah 1 bagian
+   `0.2.0` di atas. Agent `0.2.0` tidak mengirim penanda folder cadangan;
+   untuk agent itu baris **Cadangan (backup)** dinilai seperti sebelumnya.
+2. Bila baris cadangan sebuah server menjadi merah dengan teks "berada di
+   bawah direktori sistem" (T22b), pilih folder lain di halaman server itu.
+   /usr/local tetap diterima.
+
 ## Keamanan
 
 - **HTTPS.** UI panel, unduhan agent, dan pairing hanya dilayani lewat
-  HTTPS di port 8080. Di port yang sama, HTTP biasa hanya melayani halaman
+  HTTPS di port 8080 (port bawaan; `dbpanel panel --http <alamat>`, misalnya
+  `--http :9443`, memakai alamat lain). Di port yang sama, HTTP biasa hanya melayani halaman
   `/sertifikat` (beserta unduhan `dbpanel-panel.crt` dan gaya halamannya);
   jalur lain dialihkan (301) ke `https://`. Cookie sesi selalu `Secure`,
   dan jawaban HTTPS membawa `Strict-Transport-Security` (1 tahun), jadi
@@ -4597,6 +4738,36 @@ dimulai ulang untuk pembaruan, seperti setiap restart.
   sertifikat sendiri). Nama lain (mis. alias DNS yang belum ditambahkan)
   mendapat HTTP 421; tambahkan di **Pengaturan > Sertifikat keamanan panel
   > Lanjutan > Nama dan alamat tambahan**.
+- **Header keamanan.** Setiap jawaban panel membawa Content-Security-Policy
+  ketat (hanya skrip, gaya dan gambar dari panel sendiri; tidak ada skrip
+  inline, tidak boleh dibingkai situs lain), serta `X-Content-Type-Options`,
+  `X-Frame-Options` dan `Referrer-Policy`; halaman panel tidak disimpan di
+  cache (`Cache-Control: no-store`). Header `Server` tidak dikirim. Saat
+  **Keluar**, panel mengirim `Clear-Site-Data: "cache"`: browser membuang
+  salinan halaman yang sudah login, jadi orang berikutnya di komputer yang
+  sama tidak bisa membukanya dari cache. Cookie perangkat tetap.
+- **Batas sambungan dan waktu.** Panel melayani paling banyak 64 sambungan
+  sekaligus dari satu alamat (IPv6: per /64) dan 512 seluruhnya. Sambungan
+  dari host panel sendiri (loopback) tidak dihitung dalam 512. Jadi bila
+  panel menolak sambungan karena batas itu penuh, masuk lewat terowongan
+  SSH ke host panel, misalnya `ssh -L 8080:127.0.0.1:8080 <host-panel>`,
+  lalu buka `https://localhost:8080` (browser mungkin memperingatkan bahwa
+  nama itu tidak ada di sertifikat panel). Penolakan dicatat di log
+  panel. Satu jawaban paling lama 2 menit ditulis (`WriteTimeout`); halaman yang
+  menunggu agent, unduhan agent, dan aliran pembaruan halaman (`/events`)
+  mendapat waktu sendiri. Aliran `/events` memeriksa sesi tiap 20 detik
+  (tanpa memperpanjang sesi) dan berhenti begitu sesi berakhir.
+- **Batas permintaan agent.** `/agent/pair`, `/agent/install` dan
+  `/agent/bin/*` menerima paling banyak 30 permintaan per menit dari satu
+  alamat, ketiganya dihitung bersama. Kelebihannya dijawab 429 "Terlalu
+  banyak permintaan dari alamat ini; coba lagi dalam satu menit." (lihat
+  panduan "Pemasangan agent berhenti"). Agent yang tersambung tidak
+  memakai jalur ini.
+- **Berkas kata sandi awal.** Selama
+  `/etc/dbpanel/panel/admin-initial-password` masih ada, setiap halaman
+  panel sesudah login menampilkan "Berkas kata sandi awal masih ada di host
+  panel. Sesudah kata sandi itu Anda simpan di tempat aman, hapus
+  berkasnya: sudo rm /etc/dbpanel/panel/admin-initial-password".
 - `--public-host` hanya menerima alamat IPv4/IPv6 atau nama host (huruf,
   angka, titik, strip), karena nilainya masuk ke skrip pemasang agent yang
   berjalan sebagai root.
@@ -4655,6 +4826,14 @@ dimulai ulang untuk pembaruan, seperti setiap restart.
   server seperti itu, nyalakan MySQL lewat systemd atau aaPanel sendiri
   (agent hanya memberi tahu), atau pindahkan `socket` ke luar `/tmp`
   (misalnya `/run/mysqld/mysqld.sock`).
+  Unit agent tidak memasang MemoryMax. Di server yang MySQL-nya dinyalakan
+  agent sendiri (mysqld_safe atau skrip init), mysqld berada di cgroup unit
+  agent, dan batas itu bisa membuat kernel membunuh MySQL. Agent membatasi
+  jumlah perintah panel yang berjalan sekaligus (64).
+  Perintah ke-65 langsung ditolak dengan "agent sedang sibuk (terlalu
+  banyak perintah berjalan); coba lagi sebentar". Bila jawaban itu tidak
+  hilang setelah beberapa menit, mulai ulang agent di server itu (`sudo
+  systemctl restart dbpanel-agent`).
 - Master di host panel: pin peran dan sumbernya ada di `/etc/dbpanel`
   milik root, di luar jangkauan proses panel (pengguna `dbpanel`), sama
   seperti di server lain. Panel yang disusupi tetap bisa meminta apa pun
@@ -4914,14 +5093,15 @@ dimulai ulang untuk pembaruan, seperti setiap restart.
   merah padahal keadaannya baik (misalnya laporan yang salah), tindakan
   terencana tetap ditolak sampai baris itu diperbaiki. Tidak ada tombol
   untuk melewatinya saat tindakan itu dimulai. **Ulangi dari tahap ini**
-  pada promote terencana yang gagal sebelum master diganti membaca lagi
-  daftar **Prasyarat** dan meminta kata sandi panel setiap kali, seperti
-  saat memulainya; bila master masih terkunci oleh promote itu, tekan **Buka
-  kunci promote** dulu. **Ulangi dari tahap ini** dan **Setujui** pada
-  pekerjaan yang langkah sisanya tidak membuang data (misalnya Buat replika
-  sesudah salinannya jadi, atau promote yang masternya sudah diganti) tidak
-  menilai lagi daftar itu. "Langkah sisanya" berarti langkah yang belum
-  dijalankan pekerjaan itu. Promote darurat tetap bisa dijalankan.
+  pada promote terencana yang gagal sebelum perintah promote dikirim ke
+  kandidat membaca lagi daftar **Prasyarat** dan meminta kata sandi panel
+  setiap kali, seperti saat memulainya; bila master masih terkunci oleh
+  promote itu, tekan **Buka kunci promote** dulu. **Ulangi dari tahap ini**
+  dan **Setujui** pada pekerjaan yang langkah sisanya tidak membuang data
+  (misalnya Buat replika sesudah salinannya jadi, atau promote yang
+  perintahnya sudah dikirim ke kandidat) tidak menilai lagi daftar itu.
+  "Langkah sisanya" berarti langkah yang belum dijalankan pekerjaan itu.
+  Promote darurat tetap bisa dijalankan.
 - **Penerusan log audit hanya ditandai dengan tangan.** Panel tidak
   memeriksa apakah journal host panel benar diteruskan ke server lain. Tanda
   di **Pengaturan** hanya menyatakan bahwa seseorang mengaku sudah
@@ -4987,9 +5167,7 @@ sampai alamatnya dibetulkan; panel terus mencoba dan menampilkan
 penolakannya. Kunci promote yang ditulis agent master versi lama tidak
 mencatat alamat replika, jadi agent membaca replika itu lewat nama host-nya
 (DNS) selama kunci itu berdiri, juga sesudah tenggatnya selama penjaga
-kunci mempertahankannya (misalnya karena sebuah replika tidak terbaca). Sampai bagian B
-selesai, centang cadangan bisa dihindari dengan laporan lama dari agent
-master.
+kunci mempertahankannya (misalnya karena sebuah replika tidak terbaca).
 
 ### Keamanan rilis
 
@@ -5038,7 +5216,10 @@ terpasang di mesin ini, mis. `sudo apt install mysql-server-8.0`. Tanpa
 `mysqld` test itu dilewati (skip), bukan gagal. Bila dijalankan sebagai
 root, `mysqld` berjalan sebagai user `nobody` (ganti dengan
 `DBPANEL_TEST_MYSQL_USER`); direktori dasar bisa diganti dengan
-`DBPANEL_TEST_MYSQL_DIR`.
+`DBPANEL_TEST_MYSQL_DIR`. `scripts/test_driver.sh` menjalankan tiga
+proses test sekaligus, dan tiap proses menyalakan `mysqld` sendiri:
+selama itu tiga `mysqld` test atau lebih bisa berjalan bersamaan, jadi
+siapkan memori dan CPU untuk itu.
 
 Test end-to-end (perintah `make test-e2e` atau
 `go test -timeout 30m -run TestE2E ./internal/panel/`) menjalankan panel,

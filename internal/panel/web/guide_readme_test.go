@@ -37,6 +37,20 @@ const guideB4 = "Buka hanya bila server ini akan dipakai aplikasi sebagai server
 	"dipakai aplikasi mana pun. Bila master sedang tumbang dan replika ini harus menggantikannya, jangan lewat jalan " +
 	"ini: pakai Promote darurat, yang juga mengkarantina master lama."
 
+// readmeB1 is B1 (spec 5.11) as reworded by the text pass (TX14): what
+// Ulangi and Setujui judge again. The README has it in three places, the
+// guide page once (with <strong> for the bold marks).
+const readmeB1 = "**Ulangi dari tahap ini** pada promote terencana yang gagal sebelum perintah promote dikirim ke kandidat " +
+	"membaca lagi daftar **Prasyarat** dan meminta kata sandi panel setiap kali, seperti saat memulainya; bila master " +
+	"masih terkunci oleh promote itu, tekan **Buka kunci promote** dulu. **Ulangi dari tahap ini** dan **Setujui** " +
+	"pada pekerjaan yang langkah sisanya tidak membuang data (misalnya Buat replika sesudah salinannya jadi, atau " +
+	"promote yang perintahnya sudah dikirim ke kandidat) tidak menilai lagi daftar itu. \"Langkah sisanya\" berarti " +
+	"langkah yang belum dijalankan pekerjaan itu."
+
+// readmeB5 is B5 (spec 5.11): the scheduled-event check, single quotes
+// inside, so it also works under ANSI_QUOTES.
+const readmeB5 = `mysql -e "SELECT EVENT_SCHEMA, EVENT_NAME FROM information_schema.EVENTS WHERE STATUS='ENABLED';"`
+
 const (
 	guideTemplatePath = "../../../web/templates/panduan.html"
 	readmePath        = "../../../README.md"
@@ -651,5 +665,56 @@ func TestScreensLinkToGuides(t *testing.T) {
 	for _, id := range []string{"promote-darurat", "bangun-ulang-master-lama", "baris-merah", "jadwal-cadangan",
 		"bekas-replika-mandiri"} {
 		wantBody(t, rec, `id="`+id+`"`)
+	}
+}
+
+// TestReadmeGuideB1 compares B1 whole: three times in the README (the
+// "Prasyarat" section, the guide "Memperbaiki baris merah", and
+// "Keamanan"), once on the guide page, and no older wording left.
+func TestReadmeGuideB1(t *testing.T) {
+	readme := spacesRe.ReplaceAllString(readFile(t, readmePath), " ")
+	if n := strings.Count(readme, readmeB1); n != 3 {
+		t.Errorf("README has B1 %d times, want 3:\n%s", n, readmeB1)
+	}
+	page := spacesRe.ReplaceAllString(readFile(t, guideTemplatePath), " ")
+	page = strings.NewReplacer("<strong>", "**", "</strong>", "**").Replace(page)
+	if n := strings.Count(page, readmeB1); n != 1 {
+		t.Errorf("guide page has B1 %d times, want 1", n)
+	}
+	for name, s := range map[string]string{"README": readme, "guide page": page} {
+		for _, old := range []string{"gagal sebelum master diganti membaca lagi", "promote yang masternya sudah diganti) tidak menilai"} {
+			if strings.Contains(s, old) {
+				t.Errorf("%s still has the older B1 wording %q", name, old)
+			}
+		}
+	}
+}
+
+// TestReadmeGuideB5 checks the scheduled-event command is B5 everywhere it
+// is written: the README's two copies of the manual unlock steps and the
+// guide page, and nowhere in the older double-quoted form.
+func TestReadmeGuideB5(t *testing.T) {
+	readme, page := readFile(t, readmePath), html.UnescapeString(readFile(t, guideTemplatePath))
+	if n := strings.Count(readme, readmeB5); n != 2 {
+		t.Errorf("README has B5 %d times, want 2", n)
+	}
+	if n := strings.Count(page, readmeB5); n != 1 {
+		t.Errorf("guide page has B5 %d times, want 1", n)
+	}
+	for name, s := range map[string]string{"README": readme, "guide page": page} {
+		if strings.Contains(s, `STATUS="ENABLED"`) {
+			t.Errorf("%s still has the double-quoted event check", name)
+		}
+	}
+}
+
+// TestReadmeUpgradeStep5 checks the README carries spec 5.12 upgrade step 5
+// exactly, once.
+func TestReadmeUpgradeStep5(t *testing.T) {
+	const step5 = `Bila baris cadangan sebuah server menjadi merah dengan teks "berada di bawah direktori sistem" (T22b), ` +
+		`pilih folder lain di halaman server itu. /usr/local tetap diterima.`
+	readme := spacesRe.ReplaceAllString(readFile(t, readmePath), " ")
+	if n := strings.Count(readme, step5); n != 1 {
+		t.Errorf("README has upgrade step 5 %d times, want 1", n)
 	}
 }
