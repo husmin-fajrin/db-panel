@@ -1921,13 +1921,28 @@ dari tahap ini** bisa menuntaskan promote itu, panel menolak:
   pekerjaan itu berhasil atau digagalkan."
 
 Panel menolak hanya bila ia bisa membaca kandidat dan melihat bahwa
-**Ulangi** bisa menuntaskannya. **Batas yang belum tertutup:** promote yang
-kandidatnya hilang untuk selamanya (tidak terbaca, atau terbaca `read_only`
-ON dengan `super_read_only` OFF) tidak bisa dituntaskan dari panel. Selama
-itu **Hapus server** dan **Lepas replika** berjalan seperti sebelum aturan
-ini. Bila master masih terkunci, jalan keluarnya adalah langkah root di
-keadaan 2 di atas (`unlock-master` sesudah kandidat dipastikan bukan
-master).
+**Ulangi** bisa menuntaskannya. Dalam dua keadaan berikut panel tidak
+menolak **Hapus server** dan **Lepas replika**. Jangan tekan **Lepas
+replika** pada kandidat itu, dan jangan hapus server di topologi itu,
+selama promote belum tuntas: sesudah kandidat dilepas, **Ulangi** hilang
+dan promote itu tidak bisa dituntaskan lagi.
+
+- Kandidat terbaca `read_only` ON dengan `super_read_only` OFF. Promote ini
+  masih bisa dituntaskan dari panel. Ikuti jawaban **Ulangi** untuk
+  keadaan itu di atas: tekan **Kunci kembali** di halaman server kandidat,
+  lalu tekan **Ulangi dari tahap ini** lagi.
+- Kandidat tidak terbaca. Bila kandidat bisa kembali, tunggu sampai
+  agent-nya tersambung, lalu tekan **Ulangi dari tahap ini**.
+
+**Batas yang belum tertutup:** promote yang kandidatnya hilang untuk
+selamanya tidak bisa dituntaskan dari panel. Bila master masih terkunci,
+buka dengan langkah root di keadaan 2 di atas (`unlock-master` sesudah
+kandidat dipastikan bukan master). Promote itu tetap "selesai sebagian".
+Setiap promote baru di topologi itu ditolak dengan "promote sebelumnya di
+topologi ini belum tuntas; buka pekerjaannya dan tekan Ulangi". Itu
+tetap berlaku sesudah **Lepas replika** pada kandidat. Panel tidak punya
+tombol untuk menuntaskan atau membersihkan promote seperti itu. Hubungi
+pengembang dbpanel.
 
 **Promote kedua selagi master lama sebelumnya masih dikarantina.** Selama
 topologi itu masih punya master lama dari promote sebelumnya yang belum
@@ -4752,8 +4767,10 @@ berurutan:
   panel menolak sambungan karena batas itu penuh, masuk lewat terowongan
   SSH ke host panel, misalnya `ssh -L 8080:127.0.0.1:8080 <host-panel>`,
   lalu buka `https://localhost:8080` (browser mungkin memperingatkan bahwa
-  nama itu tidak ada di sertifikat panel). Penolakan dicatat di log
-  panel. Satu jawaban paling lama 2 menit ditulis (`WriteTimeout`); halaman yang
+  nama itu tidak ada di sertifikat panel). Contoh itu untuk port bawaan.
+  Bila panel dijalankan dengan `--http :<port>`, pakai `ssh -L
+  <port>:127.0.0.1:<port> <host-panel>` dan buka
+  `https://localhost:<port>`. Penolakan dicatat di log panel. Satu jawaban paling lama 2 menit ditulis (`WriteTimeout`); halaman yang
   menunggu agent, unduhan agent, dan aliran pembaruan halaman (`/events`)
   mendapat waktu sendiri. Aliran `/events` memeriksa sesi tiap 20 detik
   (tanpa memperpanjang sesi) dan berhenti begitu sesi berakhir.
