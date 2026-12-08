@@ -523,3 +523,58 @@ func TestRestartOnMasterNotRefusedByPromoteRecord(t *testing.T) {
 		wantRefused(t, what+", grant used", r.dispatch(cmd, nil), "tidak ada pengaturan yang menunggu restart")
 	}
 }
+
+// TestReleaseRoleRefusedWhilePromoteRecord (R115/B1): mysql.releaseRole on
+// a replica pin holding a promote record is refused before anything is
+// changed, in two states without a channel: writable (after RESET REPLICA
+// ALL in finishPromote, before PromoteToMaster) and locked (both flags
+// ON). A readable record answers P107 with the command's name, an
+// unreadable one P108. The pin stays replica, the record stays byte for
+// byte, and mysql.dropDatabases is still refused afterwards.
+func TestReleaseRoleRefusedWhilePromoteRecord(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	db := rootDB(t, inst)
+	for _, state := range []string{"writable", "locked"} {
+		for _, readable := range []bool{true, false} {
+			dir := pinDir(t, "replica", promotingSource)
+			p := mustPins(t, dir)
+			if state == "locked" {
+				execAll(t, db, "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
+			} else {
+				execAll(t, db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+			}
+			at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+			if readable {
+				if err := p.WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: at}); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(filepath.Join(dir, mysql.PromotingFile), []byte("{broken"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, _, rerr := p.ReadPromoting()
+			want := func(cmd string) string {
+				if readable {
+					return fmt.Sprintf(p107, promotingSource, "2026-12-01T10:00:00Z", cmd)
+				}
+				return fmt.Sprintf(p108, rerr, cmd)
+			}
+			bp := pinFile(t, dir, mysql.PromotingFile)
+			r := newPinRig(t, inst.Host(), dir)
+			what := fmt.Sprintf("%s, readable %v", state, readable)
+			resp := r.dispatch("mysql.releaseRole", nil)
+			if resp.OK || resp.Error == nil || resp.Error.Message != want("mysql.releaseRole") {
+				t.Errorf("%s: mysql.releaseRole = %+v\nwant %q", what, resp, want("mysql.releaseRole"))
+			}
+			if got := pinFile(t, dir, mysql.RoleFile); got != "replica" {
+				t.Errorf("%s: role pin %q; want replica", what, got)
+			}
+			if ap := pinFile(t, dir, mysql.PromotingFile); ap != bp {
+				t.Errorf("%s: promoting %q -> %q; want kept", what, bp, ap)
+			}
+			resp = r.dispatch("mysql.dropDatabases", proto.DropDatabasesParams{Databases: []string{"app"}})
+			if resp.OK || resp.Error == nil || resp.Error.Message != want("mysql.dropDatabases") {
+				t.Errorf("%s: mysql.dropDatabases afterwards = %+v; want refused", what, resp)
+			}
+		}
+	}
+}

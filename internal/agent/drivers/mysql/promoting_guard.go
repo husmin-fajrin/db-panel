@@ -26,7 +26,12 @@ import (
 // channel the candidate still has. A pinned master is not refused by the
 // marker (its promotion has ended, and set-role quarantined would lock the
 // hospital's master); its restart is a reboot, which skip_replica_start
-// covers.
+// covers. mysql.releaseRole (R115/B1) starts nothing, but a candidate that
+// opened writes and lost its channel (finishPromote's RESET REPLICA ALL
+// before PromoteToMaster) would be released and then loaded without root;
+// it removes no record either way (a held server without a promote record
+// is released as before and keeps its hold record). On a master and a
+// quarantined server mysql.releaseRole is refused by the role first.
 var promotingGuarded = map[string]bool{
 	"mysql.dropDatabases":        true,
 	"mysql.dumpFrom":             true,
@@ -37,6 +42,7 @@ var promotingGuarded = map[string]bool{
 	"mysql.startUntil":           true,
 	"mysql.setReplicationFilter": true,
 	"mysql.restart":              true,
+	"mysql.releaseRole":          true,
 }
 
 // textPromotingExits ends P107 and P108: the two exits, finishing the
