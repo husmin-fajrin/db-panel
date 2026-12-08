@@ -226,6 +226,9 @@ func (d *Driver) Register(reg *commands.Registry) {
 		p.logger = d.Logger
 		d.pins = p
 	}
+	// Before any request: an approval a protected command used belongs to
+	// an attempt that ended with the last agent process (rebuild_used.go).
+	d.dropUsedApprovalAtStart()
 	d.liftGate()
 	d.settleLeftOpenAtStart()
 	if d.relocked == nil {

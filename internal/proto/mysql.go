@@ -815,12 +815,27 @@ type RebuildApprovalResult struct {
 	// lifetime, expired, file; set with Invalid by newer agents. The panel
 	// words the reason from it and never shows Invalid.
 	InvalidCode string `json:"invalid_code,omitempty"`
+	// ApprovalID names the approval that holds (Approved): its source and
+	// when root gave it. The panel keeps it from when an attempt starts to
+	// use the approval and names it in mysql.endRebuildApproval. Set by
+	// newer agents only.
+	ApprovalID string `json:"approval_id,omitempty"`
 }
 
-// EndRebuildApprovalResult is the answer to mysql.endRebuildApproval (no
-// parameters), which the panel sends after a rebuild of a quarantined old
-// master failed or was canceled: the agent removed root's approval and
-// its request. An agent without the command answers unknown_command.
+// EndRebuildApprovalParams are mysql.endRebuildApproval's parameters.
+// ApprovalID (RebuildApprovalResult.ApprovalID) ends only that approval:
+// another approval on file, or none, is left as it is and the answer is
+// still ended. Without it (a 0.2.0 panel, or an empty id) the approval on
+// file is ended whichever it is. Older agents ignore the parameters.
+type EndRebuildApprovalParams struct {
+	ApprovalID string `json:"approval_id,omitempty"`
+}
+
+// EndRebuildApprovalResult is the answer to mysql.endRebuildApproval
+// (EndRebuildApprovalParams), which the panel sends after a rebuild of a
+// quarantined old master failed or was canceled: the agent removed root's
+// approval and its request, or the approval named is not on file. An agent
+// without the command answers unknown_command.
 type EndRebuildApprovalResult struct {
 	Ended bool `json:"ended"` // true also when there was none
 }

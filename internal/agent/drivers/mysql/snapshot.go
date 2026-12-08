@@ -246,6 +246,9 @@ func (d *Driver) approvalID() string {
 	return idOfApproval(a)
 }
 
+// idOfApproval is the id of approval a: its source and when root gave it,
+// in UTC RFC3339Nano. mysql.rebuildApproval answers it, the used mark
+// holds it, and a named mysql.endRebuildApproval compares it.
 func idOfApproval(a RebuildApproval) string {
 	return a.Source + "|" + a.Approved.UTC().Format(time.RFC3339Nano)
 }
@@ -265,13 +268,7 @@ func (d *Driver) endApprovalIfSame(cmd, id string) error {
 	if role, err := d.pins.roleErr(); err != nil || role != roleQuarantined {
 		return nil
 	}
-	d.approvalMu.Lock()
-	defer d.approvalMu.Unlock()
-	a, ok, err := d.pins.ReadRebuildApproval()
-	if err != nil || !ok || idOfApproval(a) != id {
-		return nil
-	}
-	if err := d.pins.ClearRebuild(); err != nil {
+	if ended, err := d.clearRebuildIfSame(id); err != nil || !ended {
 		return err
 	}
 	if d.Logger != nil {

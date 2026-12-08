@@ -144,6 +144,11 @@ func (d *Driver) strictGate(ctx context.Context, cmd string) error {
 	now := d.now()
 	// The source's name is looked up here, under no lock.
 	if a, err := d.pins.CheckRebuildApproval(ctx, now); err == nil {
+		// The first command under an approval marks it used, so an agent
+		// that starts again drops it; no command runs unmarked.
+		if err := d.markApprovalUsed(cmd, a); err != nil {
+			return err
+		}
 		d.logApprovalUse(cmd, a)
 		return nil
 	}
@@ -173,7 +178,7 @@ func (d *Driver) ensureRebuildRequest(now time.Time) (RebuildRequest, error) {
 // logApprovalUse logs the first command an approval lets through, once
 // per approval, and every command it lets through.
 func (d *Driver) logApprovalUse(cmd string, a RebuildApproval) {
-	key := a.Source + "|" + a.Approved.Format(time.RFC3339Nano)
+	key := idOfApproval(a)
 	d.approvalMu.Lock()
 	first := d.approvalLogged != key
 	d.approvalLogged = key
@@ -193,20 +198,29 @@ func (d *Driver) registerRebuildApproval(reg *commands.Registry) {
 	reg.Register("mysql.rebuildApproval", func(ctx context.Context, _ json.RawMessage) (any, error) {
 		return d.rebuildApprovalState(ctx, d.now())
 	})
-	// No parameters: any the panel sends are ignored.
-	reg.Register("mysql.endRebuildApproval", func(context.Context, json.RawMessage) (any, error) {
-		return d.endRebuildApproval()
+	// Only approval_id is read: any other parameter is ignored.
+	reg.Register("mysql.endRebuildApproval", func(_ context.Context, params json.RawMessage) (any, error) {
+		var p proto.EndRebuildApprovalParams
+		if len(params) > 0 && string(params) != "null" {
+			if err := json.Unmarshal(params, &p); err != nil {
+				return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
+			}
+		}
+		return d.endRebuildApproval(p.ApprovalID)
 	})
 }
 
 // endRebuildApproval is the answer to mysql.endRebuildApproval, which the
 // panel sends after a rebuild of this old master failed or was canceled
-// (R-203): on a quarantined server root's approval and its request are
-// removed, so the next attempt needs a new approval with a new code.
-// Elsewhere nothing changes (strict mode asks for no approval there).
-// Ended is true also when there was none; pins that cannot be read are a
-// parameter error, as for mysql.rebuildApproval.
-func (d *Driver) endRebuildApproval() (proto.EndRebuildApprovalResult, error) {
+// (R-203): on a quarantined server root's approval, its request and its
+// used mark are removed, so the next attempt needs a new approval with a
+// new code. With id (RebuildApprovalResult.ApprovalID) only that approval
+// is ended: a late request leaves the approval root gave for the next
+// attempt. Elsewhere nothing changes (strict mode asks for no approval
+// there). Ended is true also when there was none, or another is on file;
+// pins that cannot be read are a parameter error, as for
+// mysql.rebuildApproval.
+func (d *Driver) endRebuildApproval(id string) (proto.EndRebuildApprovalResult, error) {
 	if d.pins == nil {
 		return proto.EndRebuildApprovalResult{Ended: true}, nil
 	}
@@ -216,6 +230,18 @@ func (d *Driver) endRebuildApproval() (proto.EndRebuildApprovalResult, error) {
 			"pin peran/sumber agent tidak bisa dipakai, perintah mysql.endRebuildApproval ditolak: %v", err)}
 	}
 	if role != roleQuarantined {
+		return proto.EndRebuildApprovalResult{Ended: true}, nil
+	}
+	if id != "" {
+		ended, err := d.clearRebuildIfSame(id)
+		if err != nil {
+			return proto.EndRebuildApprovalResult{}, fmt.Errorf("persetujuan bangun ulang tidak bisa diakhiri: %w", err)
+		}
+		if ended {
+			d.log("rebuild approval ended at the panel's request")
+		} else {
+			d.log("rebuild approval end requested for an approval no longer on file; nothing removed")
+		}
 		return proto.EndRebuildApprovalResult{Ended: true}, nil
 	}
 	if err := d.clearRebuild(); err != nil {
@@ -264,6 +290,7 @@ func (d *Driver) rebuildApprovalState(ctx context.Context, now time.Time) (proto
 			AgeSec:       max(0, int64(now.Sub(a.Approved)/time.Second)),
 			Source:       a.Source,
 			Addr:         a.Addr,
+			ApprovalID:   idOfApproval(a),
 		}, nil
 	}
 	why, code := checkErr.Error(), InvalidCode(checkErr)

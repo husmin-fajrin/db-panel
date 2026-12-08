@@ -257,9 +257,11 @@ func (p *Pins) WriteRebuildApproval(a RebuildApproval) error {
 	return writeJSON(p.path(RebuildApprovalFile), a)
 }
 
-// ClearRebuild removes the request and the approval; none is not an error.
+// ClearRebuild removes the request, the approval and its used mark; none
+// is not an error. The mark goes last: one left by a failure names an
+// approval no longer on file.
 func (p *Pins) ClearRebuild() error {
-	for _, name := range []string{RebuildRequestFile, RebuildApprovalFile} {
+	for _, name := range []string{RebuildRequestFile, RebuildApprovalFile, RebuildUsedFile} {
 		if err := removeFile(p.path(name)); err != nil {
 			return err
 		}
