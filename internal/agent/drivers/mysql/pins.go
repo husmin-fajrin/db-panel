@@ -193,7 +193,7 @@ func roleRefusal(role, cmd string, params any) error {
 const masterRefusalText = "server ini dipin sebagai master; perintah %s ditolak karena bisa membuang atau menimpa data master. " +
 	"Jangan ubah peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini."
 
-// masterNotForMasterText (P56) is the refusal on a server pinned master
+// masterNotForMasterText (P56, not in the spec) is the refusal on a server pinned master
 // of a command that is only for a server that is not one, with its name.
 const masterNotForMasterText = "server ini dipin sebagai master; perintah %s ditolak karena hanya untuk server yang bukan master. " +
 	"Jangan ubah peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini."

@@ -102,7 +102,7 @@ func ownWritesHead(key, own string, oldMayWrite bool) string {
 	return head
 }
 
-// ownSetUnreadHead (P54) is divergedText's head when this server's own
+// ownSetUnreadHead (P54, not in the spec) is divergedText's head when this server's own
 // gtid_executed could not be read (cause); the old master key may or may
 // not have been read.
 func ownSetUnreadHead(key, cause string) string {

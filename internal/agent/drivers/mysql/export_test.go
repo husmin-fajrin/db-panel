@@ -987,3 +987,8 @@ var (
 	OwnSetUnreadHead  = ownSetUnreadHead
 	CompareFailedHead = compareFailedHead
 )
+
+// OwnWritesHeld is ownWritesHeld.
+func (d *Driver) OwnWritesHeld(ctx context.Context, j *jobs.Job, db *sql.DB, p proto.PromoteParams, trusted, wasRunning, wroteMarker bool) string {
+	return d.ownWritesHeld(ctx, j, db, p, trusted, wasRunning, wroteMarker)
+}

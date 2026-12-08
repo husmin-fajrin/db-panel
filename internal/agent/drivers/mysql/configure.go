@@ -213,17 +213,18 @@ func configure(ctx context.Context, h Host, p proto.ConfigureParams, keepServerI
 var errConfigureLocked = errors.New("server ini sedang dikunci untuk promote; plugin clone tidak dipasang selama itu supaya " +
 	"server tetap tidak bisa ditulis. Jalankan lagi sesudah promote selesai atau kuncinya dibuka")
 
-// errConfigureCLILocked (P55) is that refusal under a lock-master lock on
+// errConfigureCLILocked (P55, not in the spec) is that refusal under a lock-master lock on
 // a server unlock-master opens: one pinned master, or unassigned.
 var errConfigureCLILocked = errors.New("server ini dikunci dengan lock-master; plugin clone tidak dipasang selama itu supaya " +
 	"server tetap tidak bisa ditulis. Jalankan lagi sesudah kuncinya dibuka di server ini: sudo dbpanel agent unlock-master")
 
-// textConfigureCLILockedElsewhere (P100, not in the spec) is that refusal
-// under a lock-master lock on a server pinned replica or quarantined
-// (%s), which unlock-master refuses to open.
-const textConfigureCLILockedElsewhere = "server ini dikunci dengan lock-master; plugin clone tidak dipasang selama itu supaya " +
-	"server tetap tidak bisa ditulis. Kunci ini tidak bisa dibuka dengan sudo dbpanel agent unlock-master selama server ini " +
-	"dipin sebagai %s; hubungi administrator MySQL"
+// errConfigureCLILockedElsewhere (P100, not in the spec) is that refusal
+// under a lock-master lock on a server pinned replica or quarantined,
+// which unlock-master refuses to open. It names no role: a pin change
+// would let unlock-master open a replicating server for writes.
+var errConfigureCLILockedElsewhere = errors.New("server ini dikunci dengan lock-master; plugin clone tidak dipasang selama " +
+	"itu supaya server tetap tidak bisa ditulis. Kunci ini tidak bisa dibuka dengan sudo dbpanel agent unlock-master di " +
+	"server ini; hubungi administrator MySQL")
 
 // configureLockedErr is configureMayLift's refusal under lock l: a
 // lock-master lock names unlock-master only where it opens it.
@@ -231,9 +232,9 @@ func (d *Driver) configureLockedErr(l PromoteLock) error {
 	if l.Candidate != CLILockCandidate {
 		return errConfigureLocked
 	}
-	switch role := d.pins.Role(); role {
+	switch d.pins.Role() {
 	case roleReplica, roleQuarantined:
-		return fmt.Errorf(textConfigureCLILockedElsewhere, role)
+		return errConfigureCLILockedElsewhere
 	}
 	return errConfigureCLILocked
 }

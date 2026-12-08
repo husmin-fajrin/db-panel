@@ -183,7 +183,7 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 	var res proto.LockForPromoteResult
 	key := peerKey(p.Candidate)
 	if l, locked, err := d.pins.ReadLock(); err != nil {
-		// P58: MySQL may be locked already (a lock-master lock whose file
+		// P58 (not in the spec): MySQL may be locked already (a lock-master lock whose file
 		// broke since); what is certain is that no new lock is taken.
 		return res, &commands.ParamError{Msg: fmt.Sprintf("kunci promosi tidak bisa dibaca, jadi kunci baru tidak dipasang: %v", err)}
 	} else if locked {

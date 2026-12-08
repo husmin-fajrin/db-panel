@@ -559,10 +559,9 @@ const p55 = "server ini dikunci dengan lock-master; plugin clone tidak dipasang 
 	"ditulis. Jalankan lagi sesudah kuncinya dibuka di server ini: sudo dbpanel agent unlock-master"
 
 // p100 is P100 (not in the spec): the same refusal on a server pinned
-// replica or quarantined, where unlock-master refuses; %s is the role.
+// replica or quarantined, where unlock-master refuses. It names no role.
 const p100 = "server ini dikunci dengan lock-master; plugin clone tidak dipasang selama itu supaya server tetap tidak bisa " +
-	"ditulis. Kunci ini tidak bisa dibuka dengan sudo dbpanel agent unlock-master selama server ini dipin sebagai %s; " +
-	"hubungi administrator MySQL"
+	"ditulis. Kunci ini tidak bisa dibuka dengan sudo dbpanel agent unlock-master di server ini; hubungi administrator MySQL"
 
 // TestConfigureLockedVariants (Task 25b TX10): configureMayLift's refusal
 // under a standing lock, in full, in every state that reaches it: a
@@ -577,8 +576,8 @@ func TestConfigureLockedVariants(t *testing.T) {
 		{"promote lock on a master", "master", "", "10.9.9.9:3306", configureLockedText},
 		{"lock-master on a master", "master", "", mysql.CLILockCandidate, p55},
 		{"lock-master on an unassigned server", "", "", mysql.CLILockCandidate, p55},
-		{"lock-master on a replica", "replica", src, mysql.CLILockCandidate, fmt.Sprintf(p100, "replica")},
-		{"lock-master on a quarantined server", "quarantined", src, mysql.CLILockCandidate, fmt.Sprintf(p100, "quarantined")},
+		{"lock-master on a replica", "replica", src, mysql.CLILockCandidate, p100},
+		{"lock-master on a quarantined server", "quarantined", src, mysql.CLILockCandidate, p100},
 	} {
 		r := newPinRig(t, nil, pinDir(t, c.role, c.source))
 		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: c.candidate, Deadline: time.Now().Add(time.Hour)}); err != nil {

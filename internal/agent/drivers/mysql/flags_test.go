@@ -2,6 +2,8 @@ package mysql_test
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // flagCombo is one read_only/super_read_only combination.
@@ -275,6 +278,68 @@ func TestDivergedTextVariants(t *testing.T) {
 	} {
 		if c.got != c.want {
 			t.Errorf("%s:\n got %q\nwant %q", c.name, c.got, c.want)
+		}
+	}
+}
+
+// errStatement is what every statement on a failingDB answers.
+var errStatement = errors.New("statement gagal (uji)")
+
+// failingConn is a database/sql connection on which every statement fails
+// with errStatement.
+type failingConn struct{}
+
+func (failingConn) Prepare(string) (driver.Stmt, error) { return nil, errStatement }
+func (failingConn) Close() error                        { return nil }
+func (failingConn) Begin() (driver.Tx, error)           { return nil, errStatement }
+
+type failingConnector struct{}
+
+func (failingConnector) Connect(context.Context) (driver.Conn, error) { return failingConn{}, nil }
+func (failingConnector) Driver() driver.Driver                        { return nil }
+
+// failingDB is a *sql.DB that connects but fails every statement.
+func failingDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db := sql.OpenDB(failingConnector{})
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// TestOwnWritesHeldNamesFailedSide (Task 25b fix round 1, M2): through
+// ownWritesHeld, the two failures that reach divergedText each give their
+// own whole text: the old master read and this server's GTID_SUBTRACT
+// failing is P99; the old master unreadable (run not trusted) and this
+// server's own gtid_executed read failing is P54.
+func TestOwnWritesHeldNamesFailedSide(t *testing.T) {
+	const (
+		key  = "10.0.0.1:3306"
+		tail = ": kedua server bisa berisi tulisan yang berbeda. Promote dibatalkan; replikasi tidak dijalankan kembali. " +
+			"Jangan kunci, buka kunci, atau jalankan replikasi di kedua server dengan tangan; hubungi administrator MySQL " +
+			"untuk mencocokkan data kedua server"
+	)
+	p := proto.PromoteParams{OldSource: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}}
+	d := &mysql.Driver{}
+	db := failingDB(t)
+	for _, c := range []struct {
+		name string
+		peer mysql.PeerState
+		want string
+	}{
+		{"old master read, comparison failed (P99)",
+			mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, GTIDExecuted: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-3"},
+			"gtid_executed master lama " + key + " terbaca, tetapi tidak bisa dibandingkan dengan gtid_executed server ini " +
+				"(bandingkan set GTID: statement gagal (uji)), jadi tidak bisa dipastikan apakah server ini memuat tulisan " +
+				"yang tidak ada di master lama itu" + tail},
+		{"old master unreadable, own set unreadable (P54)", mysql.PeerState{Err: "dial tcp 10.0.0.1:3306: i/o timeout"},
+			"gtid_executed server ini tidak bisa dibaca (statement gagal (uji)), jadi tidak bisa dipastikan apakah server ini " +
+				"memuat tulisan yang tidak ada di master lama " + key + tail},
+	} {
+		restore := mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState { return c.peer })
+		got := d.OwnWritesHeld(context.Background(), nil, db, p, false, false, false)
+		restore()
+		if got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
 		}
 	}
 }
