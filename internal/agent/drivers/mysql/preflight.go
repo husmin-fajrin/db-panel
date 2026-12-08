@@ -732,8 +732,9 @@ func worstStatus(checks []proto.Check) string {
 func gigabytes(b uint64) string { return fmt.Sprintf("%.2f GB", float64(b)/(1<<30)) }
 
 // lockedGrantSession is the one root session that runs grants on a server
-// that may be locked read-only (R137, R138): out of the binary log, both
-// flags saved, super_read_only lifted, the grants, then both put back,
+// that may be locked read-only (R137, R138, R139): both flags shown to
+// the operator first, out of the binary log, both flags saved,
+// super_read_only lifted, the grants, then both put back,
 // super_read_only first, never forced ON. Measured on MySQL 8.0 from all
 // four (read_only, super_read_only) states (D0c fix round 3,
 // TestGrantsFourFlagStatesRealMysqld): an ordinary account writes
@@ -741,22 +742,27 @@ func gigabytes(b uint64) string { return fmt.Sprintf("%.2f GB", float64(b)/(1<<3
 // exactly except from (OFF,ON), which ends (OFF,OFF) because setting
 // read_only OFF turns super_read_only OFF.
 func lockedGrantSession(grants []string) []string {
-	out := []string{"SET SESSION sql_log_bin = 0",
+	out := []string{"SELECT @@global.read_only, @@global.super_read_only", "SET SESSION sql_log_bin = 0",
 		"SET @dbpanel_ro = @@global.read_only, @dbpanel_sro = @@global.super_read_only",
 		"SET GLOBAL super_read_only = OFF"}
 	out = append(out, grants...)
 	return append(out, "SET GLOBAL super_read_only = @dbpanel_sro", "SET GLOBAL read_only = @dbpanel_ro")
 }
 
-// lockedGrantHalfway (R138, N2-2) is what P190, P210 and P211 say about a
-// session that stops half-way or drops. Measured: a dropped session
-// loses both saved values, each restore then answers error 1231, and
-// read_only still reads as it did before the session.
-const lockedGrantHalfway = "Bila satu pernyataan gagal di tengah jalan, tetap jalankan dua pernyataan terakhir di sesi " +
-	"yang sama. Bila sesinya terputus, nilai @dbpanel_ro dan @dbpanel_sro ikut hilang dan dua pernyataan terakhir ditolak " +
-	"MySQL (galat 1231): jalankan SELECT @@global.read_only; bila jawabannya 1, aplikasi tidak bisa menulis ke server ini, " +
-	"jadi jalankan SET GLOBAL super_read_only = ON; bila 0, aplikasi bisa menulis seperti sebelumnya, jadi jangan jalankan " +
-	"apa-apa"
+// lockedGrantHalfway (R138, N2-2, R139) is what P190, P210 and P211 say
+// about a session that stops half-way or drops: note the two values the
+// first statement answers; on a drop put them back in a new root session,
+// super_read_only first. Measured from all four start states, dropped
+// after the OFF and between the two restores
+// (TestGrantsDroppedSessionAdviceRealMysqld): applications write exactly
+// as before, (ON,ON) is locked again, gtid_executed is unchanged; noted
+// (0,1) ends (0,0), as the recipe itself does.
+const lockedGrantHalfway = "Catat dulu dua nilai yang dijawab pernyataan pertama (SELECT @@global.read_only, " +
+	"@@global.super_read_only): nilai pertama untuk read_only, nilai kedua untuk super_read_only. Bila satu pernyataan " +
+	"gagal di tengah jalan, tetap jalankan dua pernyataan terakhir di sesi yang sama. Bila sesinya terputus, kembalikan " +
+	"kedua nilai yang dicatat itu sebagai root di sesi baru: SET GLOBAL super_read_only = <nilai kedua>; SET GLOBAL " +
+	"read_only = <nilai pertama>. Bila yang dicatat 0 lalu 1, super_read_only berakhir 0, dan itu tidak apa-apa: " +
+	"aplikasi tetap bisa menulis seperti sebelumnya"
 
 // lockedGrantSessionText is lockedGrantSession written in a text, the
 // grants named "pernyataan GRANT itu" (P190, P211).

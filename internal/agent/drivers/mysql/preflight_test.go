@@ -869,13 +869,15 @@ func TestGrantsCheckOnQuarantinedHasNoFixSQL(t *testing.T) {
 
 // lockHalfway is the clause P190, P210 and P211 share (R138, N2-2): what
 // to run when the root session stops half-way or drops.
-const lockHalfway = "Bila satu pernyataan gagal di tengah jalan, tetap jalankan dua pernyataan terakhir di sesi yang sama. " +
-	"Bila sesinya terputus, nilai @dbpanel_ro dan @dbpanel_sro ikut hilang dan dua pernyataan terakhir ditolak MySQL " +
-	"(galat 1231): jalankan SELECT @@global.read_only; bila jawabannya 1, aplikasi tidak bisa menulis ke server ini, jadi " +
-	"jalankan SET GLOBAL super_read_only = ON; bila 0, aplikasi bisa menulis seperti sebelumnya, jadi jangan jalankan apa-apa"
+const lockHalfway = "Catat dulu dua nilai yang dijawab pernyataan pertama (SELECT @@global.read_only, " +
+	"@@global.super_read_only): nilai pertama untuk read_only, nilai kedua untuk super_read_only. Bila satu pernyataan " +
+	"gagal di tengah jalan, tetap jalankan dua pernyataan terakhir di sesi yang sama. Bila sesinya terputus, kembalikan " +
+	"kedua nilai yang dicatat itu sebagai root di sesi baru: SET GLOBAL super_read_only = <nilai kedua>; SET GLOBAL " +
+	"read_only = <nilai pertama>. Bila yang dicatat 0 lalu 1, super_read_only berakhir 0, dan itu tidak apa-apa: " +
+	"aplikasi tetap bisa menulis seperti sebelumnya"
 
 // lockSessionText is the root session as P190 and P211 write it.
-const lockSessionText = "SET SESSION sql_log_bin = 0; SET @dbpanel_ro = @@global.read_only, @dbpanel_sro = " +
+const lockSessionText = "SELECT @@global.read_only, @@global.super_read_only; SET SESSION sql_log_bin = 0; SET @dbpanel_ro = @@global.read_only, @dbpanel_sro = " +
 	"@@global.super_read_only; SET GLOBAL super_read_only = OFF; pernyataan GRANT itu; SET GLOBAL super_read_only = " +
 	"@dbpanel_sro; SET GLOBAL read_only = @dbpanel_ro"
 
@@ -902,7 +904,7 @@ func TestGrantsFixFollowsReadOnlyLock(t *testing.T) {
 	missing := []string{"GRANT SYSTEM_VARIABLES_ADMIN ON *.* TO 'adm'@'localhost'", "GRANT USAGE ON *.* TO 'adm'@'localhost' WITH GRANT OPTION"}
 	base := mysql.PreflightFacts{Status: proto.MySQLStatus{Version: "8.0.46"}, Account: "adm@localhost", MissingGrants: missing}
 	p := proto.PreflightParams{Role: "master"}
-	wantSQL := append(append([]string{"SET SESSION sql_log_bin = 0",
+	wantSQL := append(append([]string{"SELECT @@global.read_only, @@global.super_read_only", "SET SESSION sql_log_bin = 0",
 		"SET @dbpanel_ro = @@global.read_only, @dbpanel_sro = @@global.super_read_only",
 		"SET GLOBAL super_read_only = OFF"}, missing...),
 		"SET GLOBAL super_read_only = @dbpanel_sro", "SET GLOBAL read_only = @dbpanel_ro")
@@ -939,7 +941,7 @@ func TestGrantsFixRunsOnLockedReplica(t *testing.T) {
 	h := inst.HostWith(&memCreds{proto.ConnectParams{User: "limited", Password: "pw-1", Host: "127.0.0.1", Port: inst.Port}})
 	p := proto.PreflightParams{Role: "replica", PeerHost: "127.0.0.1", PeerPort: inst.Port, PeerVersion: "8.0.46"}
 	c := wantCheck(t, callPreflight(t, h, p), "grants", proto.CheckFail)
-	if c.Detail != fmt.Sprintf(p210, "limited@%") || len(c.FixSQL) < 3 || c.FixSQL[0] != "SET SESSION sql_log_bin = 0" {
+	if c.Detail != fmt.Sprintf(p210, "limited@%") || len(c.FixSQL) < 3 || c.FixSQL[0] != "SELECT @@global.read_only, @@global.super_read_only" {
 		t.Fatalf("locked replica: detail %q, FixSQL %q", c.Detail, c.FixSQL)
 	}
 	// R137: nothing in them forces the lock ON; the last puts back what
