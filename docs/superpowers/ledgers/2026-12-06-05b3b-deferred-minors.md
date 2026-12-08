@@ -139,3 +139,12 @@
 - Task 22: M-1 (final fix wave candidate: read persisted_globals_load in storedOrder, keep the warning when OFF); N-1, N-2; readTail and hard links; older silent case (no channel, persisted_variables timeout → set-role asks nothing).
 - Task 24 e2e minors: no "saw a wait" guard at e2e_5b3a_test.go:358; no Setujui refusal e2e; reconnect-wait expectation unreached; wait_reason checks use strings.Contains on compact JSON.
 - Task 21 M-3 (final fix wave candidate): unreadable promoting marker → textNoChannel names no exit for a locked-again half-done promote. M-1, M-2 weak tests; M-4 comment. Owner/design: listed replica without the master's uuid read as "not a successor"; gtid_mode OFF and the no-GTID master; oldMasterAlive sentence.
+- Task 25b panel half: M2 (final fix wave candidate: no tail for an old master with no role pin), M3 (master_locked advice while a sent promote's lock record stands), M1 (brief table error only). Final review: can a "needs upgrade" agent be a sent promote's candidate (P45 names "Kunci kembali")?
+
+## Task 25b (agent half)
+- M1: C2 for `set-role quarantined` from unassigned is only partly true (undo leaves the server pinned master). Measure whether set-role master → unlock-master → set-role unassigned restores the starting state; if so add a variant text. Final-fix candidate.
+- M4(b): stale test name TestRoleRefusalOnMasterIsA1. M4(c): masterRefusalWant copies the production switch.
+- configureLockedErr reads the pins after ReadLock (race of two file reads; could name unlock-master where it refuses).
+- Security-audit list: C2 shown with unreadable pins (cli.go:550) names an undo that would make a replica with broken pins a writable master (predates part B's text pass).
+- Design-addendum list: a quarantined former master that still carries a lock-master lock file has no path that removes the file.
+- takeLock's "kunci promosi gagal ditulis, master tidak dikunci" can be false if the lock file turns unreadable between the read and WriteLockIfNone.
