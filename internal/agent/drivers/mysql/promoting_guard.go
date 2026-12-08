@@ -21,6 +21,12 @@ import (
 // the one deliberate way to discard its writes. mysql.promote (the
 // promotion's own retry), mysql.repoint (refused while the pinned source
 // answers writable) and mysql.stopReplica are not in the set.
+// mysql.restart is in it but asked about only in Pins.AllowRestart, and
+// only on a replica or unassigned server: MySQL starting again runs the
+// channel the candidate still has. A pinned master is not refused by the
+// marker (its promotion has ended, and set-role quarantined would lock the
+// hospital's master); its restart is a reboot, which skip_replica_start
+// covers.
 var promotingGuarded = map[string]bool{
 	"mysql.dropDatabases":        true,
 	"mysql.dumpFrom":             true,
@@ -30,6 +36,7 @@ var promotingGuarded = map[string]bool{
 	"mysql.startReplica":         true,
 	"mysql.startUntil":           true,
 	"mysql.setReplicationFilter": true,
+	"mysql.restart":              true,
 }
 
 // textPromotingExits ends P107 and P108: the two exits, finishing the

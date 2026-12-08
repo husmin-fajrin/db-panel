@@ -443,3 +443,83 @@ func TestMarkerHolderFilterStartsNoReplication(t *testing.T) {
 		t.Errorf("the old master's write reached the candidate")
 	}
 }
+
+// TestRestartRefusedWhilePromoteRecord (D0c rule 1): mysql.restart on a
+// replica or unassigned server holding a promoting marker is refused
+// (P107 naming mysql.restart; an unreadable marker P108) before the
+// MySQL service is reached: a MySQL that starts again runs the channel
+// still configured and applies the old master's writes over the
+// candidate's own. A quarantined server is left to strict mode; without
+// a marker every pin behaves as before.
+func TestRestartRefusedWhilePromoteRecord(t *testing.T) {
+	const cmd = "mysql.restart"
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for _, role := range []string{"replica", "unassigned"} {
+		dir := pinDir(t, role, promotingSource)
+		r := newPinRig(t, nil, dir)
+		wantPastPins(t, role+" without a marker", r.dispatch(cmd, nil))
+		if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: at}); err != nil {
+			t.Fatal(err)
+		}
+		// The refusal is answered before the driver asks for its host: a
+		// driver without one would answer ErrNoHost past the pins.
+		wantRefusalText(t, role+" with a marker", r.dispatch(cmd, nil),
+			fmt.Sprintf(p107, promotingSource, "2026-12-01T10:00:00Z", cmd))
+		if err := os.WriteFile(filepath.Join(dir, mysql.PromotingFile), []byte("{broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, rerr := r.d.Pins().ReadPromoting()
+		if rerr == nil {
+			t.Fatal("broken marker read without an error")
+		}
+		wantRefusalText(t, role+" with an unreadable marker", r.dispatch(cmd, nil), fmt.Sprintf(p108, rerr, cmd))
+	}
+
+	// A quarantined server reaches strict mode's gate, marker or not.
+	for _, marker := range []bool{false, true} {
+		dir := pinDir(t, "quarantined", promotingSource)
+		if marker {
+			if err := mustPins(t, dir).WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: at}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wantLocalRefusal(t, fmt.Sprintf("quarantined (marker %v)", marker), newPinRig(t, nil, dir).dispatch(cmd, nil),
+			cmd+" butuh persetujuan root di server ini", "sudo dbpanel agent approve ")
+	}
+
+	// A pinned master without a marker: today's grant rule.
+	r := newPinRig(t, nil, pinDir(t, "master", ""))
+	wantRefused(t, "master without a grant", r.dispatch(cmd, nil), "tidak ada pengaturan yang menunggu restart")
+	r.d.Pins().GrantRestart(true)
+	wantPastPins(t, "master with a grant", r.dispatch(cmd, nil))
+	wantRefused(t, "master, grant used", r.dispatch(cmd, nil), "tidak ada pengaturan yang menunggu restart")
+}
+
+// TestRestartOnMasterNotRefusedByPromoteRecord (D0c rule 1, R124/B1): a
+// pinned master that still carries a promoting marker (set-role master
+// on a holder, or ClearPromoting failing after finishPromote pinned it)
+// is not refused by it: neither exit of P107 exists there. The restart
+// grant decides, and is used once; without one the answer is today's.
+func TestRestartOnMasterNotRefusedByPromoteRecord(t *testing.T) {
+	const cmd = "mysql.restart"
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for _, readable := range []bool{true, false} {
+		dir := pinDir(t, "master", "")
+		r := newPinRig(t, nil, dir)
+		if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: at}); err != nil {
+			t.Fatal(err)
+		}
+		if !readable {
+			if err := os.WriteFile(filepath.Join(dir, mysql.PromotingFile), []byte("{broken"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		what := fmt.Sprintf("master (marker readable %v)", readable)
+		wantRefusalText(t, what+" without a grant", r.dispatch(cmd, nil), "server ini dipin sebagai master; perintah "+
+			"mysql.restart ditolak karena tidak ada pengaturan yang menunggu restart. Bila MySQL memang perlu dimulai "+
+			"ulang, lakukan langsung di server ini.")
+		r.d.Pins().GrantRestart(true)
+		wantPastPins(t, what+" with a grant", r.dispatch(cmd, nil))
+		wantRefused(t, what+", grant used", r.dispatch(cmd, nil), "tidak ada pengaturan yang menunggu restart")
+	}
+}

@@ -1046,12 +1046,19 @@ func (p *Pins) GrantRestart(needed bool) {
 // restarted only once after a mysql.configure in this process that needed
 // a restart, never at the panel's will (spec: a master is never restarted
 // without a human's click, which the panel's job asks for). It uses up the
-// grant.
+// grant. A replica or unassigned server holding a promoting marker is
+// refused (promotingRefusal): MySQL starting again runs the replication
+// channel the candidate still has and applies the old master's writes over
+// its own. A pinned master is not asked about the marker (neither exit of
+// P107 exists there); a quarantined server is left to strict mode.
 func (p *Pins) AllowRestart() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.reload(); err != nil {
 		return &commands.ParamError{Msg: fmt.Sprintf("pin peran/sumber agent tidak bisa dipakai, perintah mysql.restart ditolak: %v", err)}
+	}
+	if p.role == roleReplica || p.role == roleUnassigned {
+		return p.promotingRefusal("mysql.restart")
 	}
 	if p.role != roleMaster {
 		return nil
