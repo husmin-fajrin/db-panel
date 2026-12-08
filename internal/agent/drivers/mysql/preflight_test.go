@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -961,7 +962,8 @@ func TestGrantsFixRunsOnLockedReplica(t *testing.T) {
 // back: (a) on a locked server the privilege is granted, both flags stay
 // ON and gtid_executed is unchanged; (b) on a server with both flags OFF
 // both stay OFF; (c) read_only after the OFF and after the restore; (d) a
-// session dropped after the OFF.
+// session dropped after the OFF. Since fix round 3 (R138) both flags are
+// saved and put back, super_read_only first.
 func TestGrantsLockRestoreSequenceRealMysqld(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})
 	root := rootDB(t, inst)
@@ -985,9 +987,10 @@ func TestGrantsLockRestoreSequenceRealMysqld(t *testing.T) {
 			t.Logf("locked=%v %s: super_read_only=%s read_only=%s", locked, what, sro, ro)
 		}
 		readRO("before")
-		for _, q := range []string{"SET SESSION sql_log_bin = 0", "SET @dbpanel_sro = @@global.super_read_only",
+		for _, q := range []string{"SET SESSION sql_log_bin = 0",
+			"SET @dbpanel_ro = @@global.read_only, @dbpanel_sro = @@global.super_read_only",
 			"SET GLOBAL super_read_only = OFF", "GRANT SYSTEM_VARIABLES_ADMIN ON *.* TO '" + user + "'@'%'",
-			"SET GLOBAL super_read_only = @dbpanel_sro"} {
+			"SET GLOBAL super_read_only = @dbpanel_sro", "SET GLOBAL read_only = @dbpanel_ro"} {
 			_, err := conn.ExecContext(ctx, q)
 			t.Logf("locked=%v %s -> err %v", locked, q, err)
 			if err != nil {
@@ -1017,7 +1020,8 @@ func TestGrantsLockRestoreSequenceRealMysqld(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, q := range []string{"SET @dbpanel_sro = @@global.super_read_only", "SET GLOBAL super_read_only = OFF"} {
+		for _, q := range []string{"SET @dbpanel_ro = @@global.read_only, @dbpanel_sro = @@global.super_read_only",
+			"SET GLOBAL super_read_only = OFF"} {
 			if _, err := c1.ExecContext(ctx, q); err != nil {
 				t.Fatal(err)
 			}
@@ -1029,7 +1033,11 @@ func TestGrantsLockRestoreSequenceRealMysqld(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = c2.ExecContext(ctx, "SET GLOBAL super_read_only = @dbpanel_sro")
-		t.Logf("locked=%v (d) the last statement in a new session -> err %v", locked, err)
+		_, err2 := c2.ExecContext(ctx, "SET GLOBAL read_only = @dbpanel_ro")
+		t.Logf("locked=%v (d) the last two statements in a new session -> err %v; %v", locked, err, err2)
+		if err2 == nil {
+			t.Errorf("locked=%v (d): SET GLOBAL read_only = NULL accepted", locked)
+		}
 		c2.Close()
 		sro, ro := readOnly(t, root)
 		t.Logf("locked=%v (d) after a dropped session: super_read_only=%v read_only=%v", locked, sro, ro)
@@ -1037,5 +1045,133 @@ func TestGrantsLockRestoreSequenceRealMysqld(t *testing.T) {
 			t.Errorf("locked=%v (d): err %v, super_read_only=%v read_only=%v; want an error, OFF, read_only %v", locked, err, sro, ro, locked)
 		}
 		execAll(t, root, "SET GLOBAL super_read_only = "+flag)
+	}
+}
+
+// lockState is one (read_only, super_read_only) start state.
+type lockState struct{ ro, sro bool }
+
+func (s lockState) String() string {
+	on := map[bool]string{true: "ON", false: "OFF"}
+	return "(" + on[s.ro] + "," + on[s.sro] + ")"
+}
+
+// fourLockStates are the four start states; (OFF,ON) is reached as a
+// promoted master reaches it: an option file with super_read_only=ON, a
+// stored read_only=OFF, then a MySQL start (TestRestartReadOnlyMeasured).
+var fourLockStates = []lockState{{true, true}, {true, false}, {false, false}, {false, true}}
+
+// enterLockState puts inst in s, with base its first option file.
+func enterLockState(t *testing.T, inst *testmysql.Instance, root *sql.DB, base []byte, s lockState) {
+	t.Helper()
+	execAll(t, root, "RESET PERSIST IF EXISTS read_only", "RESET PERSIST IF EXISTS super_read_only")
+	if s == (lockState{false, true}) {
+		setOptionFlags(t, inst, base, mysql.FlagValues{SuperReadOnly: "ON"})
+		execAll(t, root, "SET PERSIST_ONLY read_only = OFF")
+		inst.Restart(t)
+		setOptionFlags(t, inst, base, mysql.FlagValues{})
+	} else {
+		execAll(t, root, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+		if s.ro {
+			execAll(t, root, "SET GLOBAL read_only = ON")
+		}
+		if s.sro {
+			execAll(t, root, "SET GLOBAL super_read_only = ON")
+		}
+	}
+	if sro, ro := readOnly(t, root); sro != s.sro || ro != s.ro {
+		t.Fatalf("state %s not reached: read_only=%v super_read_only=%v", s, ro, sro)
+	}
+}
+
+// appWrites reports whether an ordinary account (no SUPER, no
+// CONNECTION_ADMIN) can write, and the error when it cannot.
+func appWrites(t *testing.T, app *sql.DB, id int) error {
+	t.Helper()
+	_, err := app.Exec("INSERT INTO toko.t VALUES (?)", id)
+	return err
+}
+
+// runSession runs qs as root in one session; it stops at the first error.
+func runSession(t *testing.T, root *sql.DB, qs []string) error {
+	t.Helper()
+	conn, err := root.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, q := range qs {
+		if _, err := conn.ExecContext(context.Background(), q); err != nil {
+			return fmt.Errorf("%s: %w", q, err)
+		}
+	}
+	return nil
+}
+
+// TestGrantsFourFlagStatesRealMysqld (D0c fix round 3, R138) measures,
+// from each of the four (read_only, super_read_only) start states: (i)
+// root's plain GRANT, accepted or refused; (ii) the recipe that saves
+// both flags and puts both back (super_read_only first, then read_only):
+// the flags after it, whether an ordinary account writes before and
+// after, gtid_executed unchanged.
+func TestGrantsFourFlagStatesRealMysqld(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	base, err := os.ReadFile(inst.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := rootDB(t, inst)
+	execAll(t, root, "CREATE DATABASE toko", "CREATE TABLE toko.t (id INT PRIMARY KEY)",
+		"CREATE USER 'app'@'localhost'", "GRANT INSERT ON toko.* TO 'app'@'localhost'",
+		"CREATE USER 'fs0'@'localhost'", "CREATE USER 'fs1'@'localhost'", "CREATE USER 'fs2'@'localhost'",
+		"CREATE USER 'fs3'@'localhost'")
+	app := accountDB(t, inst, "app")
+	recipe := func(grant string) []string {
+		return []string{"SET SESSION sql_log_bin = 0",
+			"SET @dbpanel_ro = @@global.read_only, @dbpanel_sro = @@global.super_read_only",
+			"SET GLOBAL super_read_only = OFF", grant,
+			"SET GLOBAL super_read_only = @dbpanel_sro", "SET GLOBAL read_only = @dbpanel_ro"}
+	}
+	for i, s := range fourLockStates {
+		u := fmt.Sprintf("fs%d", i)
+		enterLockState(t, inst, root, base, s)
+		before := appWrites(t, app, 100+i)
+		// (i) root's plain GRANT.
+		_, plain := root.Exec("GRANT SELECT ON toko.* TO '" + u + "'@'localhost'")
+		enterLockState(t, inst, root, base, s) // as it was, whatever the GRANT did
+		// (ii) the recipe.
+		gtid := gtidExecuted(t, root)
+		rerr := runSession(t, root, recipe("GRANT SYSTEM_VARIABLES_ADMIN ON *.* TO '"+u+"'@'localhost'"))
+		gtidSame := gtidExecuted(t, root) == gtid
+		sro, ro := readOnly(t, root)
+		after := appWrites(t, app, 200+i)
+		t.Logf("%s: plain GRANT -> %v | recipe -> %v; after: read_only=%v super_read_only=%v | app writes before: %v, after: %v | gtid unchanged: %v",
+			s, plain, rerr, ro, sro, before, after, gtidSame)
+		if rerr != nil {
+			t.Errorf("%s: the recipe refused: %v", s, rerr)
+		}
+		if (before == nil) != (after == nil) {
+			t.Errorf("%s: an application wrote before: %v, after: %v", s, before == nil, after == nil)
+		}
+		if s.ro && s.sro && (!ro || !sro) {
+			t.Errorf("%s: a server locked for everyone is not locked again", s)
+		}
+		// Measured: root's plain GRANT is refused (1290) only from
+		// (ON,ON); the recipe puts both flags back exactly except from
+		// (OFF,ON), which ends (OFF,OFF) (setting read_only OFF turns
+		// super_read_only OFF), applications writing as before.
+		if wantRefused := s.ro && s.sro; (plain != nil) != wantRefused {
+			t.Errorf("%s: plain GRANT -> %v; want refused %v", s, plain, wantRefused)
+		}
+		wantEnd := s
+		if s == (lockState{false, true}) {
+			wantEnd = lockState{false, false}
+		}
+		if (lockState{ro, sro}) != wantEnd {
+			t.Errorf("%s: ends %s; want %s", s, lockState{ro, sro}, wantEnd)
+		}
+		if !gtidSame {
+			t.Errorf("%s: gtid_executed changed", s)
+		}
 	}
 }
