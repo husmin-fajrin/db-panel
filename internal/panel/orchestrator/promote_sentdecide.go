@@ -11,7 +11,8 @@ package orchestrator
 type oldMasterRead int
 
 const (
-	omQuarantinedElsewhere    oldMasterRead = iota // row 1
+	omUnset                   oldMasterRead = iota // 0: not filled in; not a row (Invalid)
+	omQuarantinedElsewhere                         // row 1
 	omUnreadable                                   // row 2
 	omQuarantinedForCandidate                      // row 3
 	omWritable                                     // row 4
@@ -23,13 +24,13 @@ const (
 type sentIn struct {
 	Planned       bool
 	OldMaster     oldMasterRead
-	Proved        bool // OpenProved, candidate pinned master, or a 0.2.0 candidate agent
-	Evidence      bool // Perilaku 3: the old master was opened after the send
-	CandidatePin  string
-	CandidateOld  bool  // candidate agent 0.2.0 or flagged "needs upgrade"
-	LockStanding  *bool // the old master agent's PromoteLockStanding; nil counts as standing
-	OnlyMasterHas int   // transactions the master holds and the candidate lacks; -1 unknown
-	OnlyCandHas   int   // the other way; -1 unknown
+	Proved        bool   // OpenProved, candidate pinned master, or a 0.2.0 candidate agent
+	Evidence      bool   // Perilaku 3: the old master was opened after the send
+	CandidatePin  string // "master", "replica", "quarantined", "unassigned"; "" when not readable
+	CandidateOld  bool   // candidate agent 0.2.0 or flagged "needs upgrade"
+	LockStanding  *bool  // the old master agent's PromoteLockStanding; nil counts as standing
+	OnlyMasterHas int    // transactions the master holds and the candidate lacks; -1 unknown
+	OnlyCandHas   int    // the other way; -1 unknown
 }
 
 // sentBox is the id of the box the job page shows: "", "P143", "P143t",
@@ -46,13 +47,16 @@ const (
 
 // sentDecision is the answer: text ids and offered actions only.
 type sentDecision struct {
+	Invalid    bool // OldMaster is not one of the six rows (a panel fault): nothing else is set
 	Superseded bool // row 1: the existing "digantikan" refusal answers; nothing else is set
 	Box        sentBox
-	Evidence   string // "P143a".."P143e"; "" without a box
+	Evidence   string // "P143a".."P143e", "P195"; "" without a box and in boxes P143k, P143u
 	Continue   bool   // "Teruskan promote" offered
 	Cancel     bool   // "Batalkan promote" offered
-	NoCancel   string // "P143p","P143v","P143w","P143q","P143m"; "" when offered or not applicable
-	// (P143w has two forms; the caller picks by LockStanding true or nil)
+	NoCancel   string // "P196","P143p","P143v","P143w","P143q","P143m"; "" when offered or not applicable
+	// (P143w has two forms; the caller picks by LockStanding true or nil.
+	// P196 has two forms; the caller picks by CandidatePin; with P196
+	// neither action is offered.)
 	Send   bool // no box: mysql.promote is sent as today
 	Notice bool // P181 shown on the job page before the send
 }
@@ -84,7 +88,7 @@ func decideSentWith(in sentIn, plainAsks bool) sentDecision {
 
 	case omUnreadable:
 		if in.Evidence {
-			return sentDecision{Box: boxUnrd, Continue: true, NoCancel: "P143m"}
+			return pinGuard(in, sentDecision{Box: boxUnrd, Continue: true, NoCancel: "P143m"})
 		}
 		return sentDecision{Send: true}
 
@@ -93,7 +97,7 @@ func decideSentWith(in sentIn, plainAsks bool) sentDecision {
 		// always, emergency only with evidence (the emergency's difference
 		// was accepted when it was decided). An unknown count may hold some.
 		if (in.Planned || in.Evidence) && in.OnlyMasterHas != 0 {
-			return sentDecision{Box: boxHold, Continue: true, NoCancel: "P143q"}
+			return pinGuard(in, sentDecision{Box: boxHold, Continue: true, NoCancel: "P143q"})
 		}
 		return sentDecision{Send: true}
 
@@ -104,34 +108,52 @@ func decideSentWith(in sentIn, plainAsks bool) sentDecision {
 			return d
 		}
 		if in.Planned || in.Evidence || plainAsks {
-			d := sentDecision{Box: boxAsk, Evidence: evidenceAsk(in), Continue: true}
+			d := sentDecision{Box: boxAsk, Evidence: evidenceAsk(in), Continue: !pinFixed(in)}
 			d.Cancel, d.NoCancel = cancelOffer(in, true)
 			return d
 		}
 		return sentDecision{Send: true, Notice: true}
 	}
 
-	// A value outside the table: nothing is sent and nothing is offered; the
-	// existing refusal answers, as in row 1.
-	return sentDecision{Superseded: true}
+	// omUnset or a value outside the table: a panel fault. Nothing is sent,
+	// no box, no action; it is not row 1, whose refusal would be untrue here.
+	return sentDecision{Invalid: true}
+}
+
+// pinFixed reports a candidate pin that is neither replica nor master, read
+// by an agent of the panel's version: the agent refuses mysql.promote and the
+// hold command on such a pin, so no button is offered in any box (P196). An
+// old agent keeps following the table.
+func pinFixed(in sentIn) bool {
+	return in.CandidatePin != "replica" && in.CandidatePin != "master" && !in.CandidateOld
+}
+
+// pinGuard applies P196 to a box: neither action is offered.
+func pinGuard(in sentIn, d sentDecision) sentDecision {
+	if pinFixed(in) {
+		d.Continue, d.Cancel, d.NoCancel = false, false, "P196"
+	}
+	return d
 }
 
 // cancelOffer says whether "Batalkan promote" is offered in box P143 (asks)
-// or P143t, and when it is not, which sentence takes its place (Perilaku 6):
-// the candidate must still be pinned replica, its agent a panel version, and
-// the old master's agent must report no promote lock standing (nil counts as
-// standing). Only reached with the old master writable.
+// or P143t, and when it is not, the one sentence that takes its place: the
+// first match of P143p (P143 only: pin master), P143v (P143 only: old agent),
+// P196 (pin neither replica nor master), P143w (promote lock standing, nil
+// counts as standing). Only reached with the old master writable.
 func cancelOffer(in sentIn, asks bool) (bool, string) {
 	switch {
-	case in.CandidatePin == "master" && asks:
+	case asks && in.CandidatePin == "master":
 		return false, "P143p"
-	case in.CandidateOld && asks:
+	case asks && in.CandidateOld:
 		return false, "P143v"
+	case pinFixed(in):
+		return false, "P196"
 	case in.LockStanding == nil || *in.LockStanding:
 		return false, "P143w"
 	case in.CandidatePin != "replica":
-		// Not covered by the design: a pin that is neither replica nor
-		// master. The cancel is withheld and the pin sentence is named.
+		// Only reachable for a pin that is master outside P143, which the
+		// proved rule keeps out of P143t; withhold the cancel.
 		return false, "P143p"
 	}
 	return true, ""
@@ -150,13 +172,13 @@ func evidenceAsk(in sentIn) string {
 	case c > 0:
 		return "P143b"
 	}
-	// Identical sets: the design has no sentence for this cell.
-	return ""
+	// Identical sets: none of P143a to P143d is true here.
+	return "P195"
 }
 
 // evidenceNoOp is the evidence sentence of box P143t: P143a when only the
 // master holds the difference, P143d when it cannot be compared, otherwise
-// P143e.
+// P143e (the candidate holds a difference); P195 for identical sets.
 func evidenceNoOp(in sentIn) string {
 	m, c := in.OnlyMasterHas, in.OnlyCandHas
 	switch {
@@ -164,6 +186,8 @@ func evidenceNoOp(in sentIn) string {
 		return "P143d"
 	case m > 0 && c == 0:
 		return "P143a"
+	case m == 0 && c == 0:
+		return "P195"
 	}
 	return "P143e"
 }

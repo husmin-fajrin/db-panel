@@ -154,40 +154,64 @@ func TestDecideSentEveryCell(t *testing.T) {
 }
 
 func TestDecideSentEvidenceSentences(t *testing.T) {
-	cases := []struct {
-		name          string
-		om            oldMasterRead
-		proved        bool
-		master, cand  int
-		wantEvidence  string
-		wantBox       sentBox
-		wantNeedsText bool
+	// Columns of the table in the brief: m<0 or c<0, m>0 c>0, m>0 c=0, m=0 c>0, m=0 c=0.
+	cols := []struct {
+		name string
+		m, c int
 	}{
-		{"P143 only master", omWritable, true, 2, 0, "P143a", "P143", true},
-		{"P143 only candidate", omWritable, true, 0, 2, "P143b", "P143", true},
-		{"P143 both", omWritable, true, 2, 3, "P143c", "P143", true},
-		{"P143 master unknown", omWritable, true, -1, 0, "P143d", "P143", true},
-		{"P143 candidate unknown", omWritable, true, 0, -1, "P143d", "P143", true},
-		{"P143 both unknown", omWritable, true, -1, -1, "P143d", "P143", true},
-		{"P143 identical sets", omWritable, true, 0, 0, "", "P143", false},
-		{"P143t only master", omWritable, false, 2, 0, "P143a", "P143t", true},
-		{"P143t master unknown", omWritable, false, -1, 0, "P143d", "P143t", true},
-		{"P143t candidate unknown", omWritable, false, 2, -1, "P143d", "P143t", true},
-		{"P143t candidate holds", omWritable, false, 0, 2, "P143e", "P143t", true},
-		{"P143t both hold", omWritable, false, 2, 3, "P143e", "P143t", true},
-		{"P143t identical sets", omWritable, false, 0, 0, "P143e", "P143t", true},
-		{"P143k carries no evidence sentence", omBothOn, true, 2, 3, "", "P143k", false},
-		{"P143u carries no evidence sentence", omUnreadable, true, 2, 3, "", "P143u", false},
+		{"unknown master", -1, 0},
+		{"unknown candidate", 0, -1},
+		{"both unknown", -1, -1},
+		{"unknown with the other holding", 3, -1},
+		{"both hold", 2, 3},
+		{"only master", 2, 0},
+		{"only candidate", 0, 2},
+		{"identical", 0, 0},
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			in := cellIn(c.om, c.proved, kindPV)
-			in.OnlyMasterHas, in.OnlyCandHas = c.master, c.cand
-			got := decideSentWith(in, false)
-			if got.Box != c.wantBox || got.Evidence != c.wantEvidence {
-				t.Fatalf("got box %q evidence %q, want %q %q", got.Box, got.Evidence, c.wantBox, c.wantEvidence)
+	want := map[sentBox][]string{
+		//        unk    unk    unk    unk    both   m      c      same
+		"P143":  {"P143d", "P143d", "P143d", "P143d", "P143c", "P143a", "P143b", "P195"},
+		"P143t": {"P143d", "P143d", "P143d", "P143d", "P143e", "P143a", "P143e", "P195"},
+		"P143k": {"", "", "", "", "", "", "", ""},
+		"P143u": {"", "", "", "", "", "", "", ""},
+	}
+	setup := map[sentBox]struct {
+		om     oldMasterRead
+		proved bool
+		kind   sentKind
+	}{
+		"P143":  {omWritable, true, kindPV},
+		"P143t": {omWritable, false, kindPV},
+		"P143k": {omBothOn, true, kindPV},
+		"P143u": {omUnreadable, true, kindPV},
+	}
+	for box, row := range want {
+		for i, col := range cols {
+			t.Run(string(box)+"/"+col.name, func(t *testing.T) {
+				su := setup[box]
+				in := cellIn(su.om, su.proved, su.kind)
+				in.OnlyMasterHas, in.OnlyCandHas = col.m, col.c
+				if box == "P143k" && col.m == 0 {
+					// P143k needs a master difference; the evidence cell is
+					// still read through P143 and P143t only.
+					t.Skip("no P143k box with nothing to hold back")
+				}
+				got := decideSentWith(in, false)
+				if got.Box != box || got.Evidence != row[i] {
+					t.Fatalf("got box %q evidence %q, want %q %q", got.Box, got.Evidence, box, row[i])
+				}
+			})
+		}
+	}
+	for _, col := range cols {
+		for _, box := range []sentBox{"P143", "P143t"} {
+			su := setup[box]
+			in := cellIn(su.om, su.proved, su.kind)
+			in.OnlyMasterHas, in.OnlyCandHas = col.m, col.c
+			if got := decideSentWith(in, false); col.m == 0 && col.c == 0 && (got.Evidence == "" || got.Evidence == "P143e") {
+				t.Errorf("%s identical sets: %q", box, got.Evidence)
 			}
-		})
+		}
 	}
 }
 
@@ -195,34 +219,22 @@ func TestDecideSentEvidenceSentences(t *testing.T) {
 // unknown count counts as "may hold": the careful answer is to ask.
 func TestDecideSentInsertionCounts(t *testing.T) {
 	for _, om := range []oldMasterRead{omQuarantinedForCandidate, omBothOn, omAppsOnly} {
-		for _, tc := range []struct {
-			kind   sentKind
-			master int
-			want   sentBox
-		}{
-			{kindP, 0, ""},
-			{kindP, 1, "P143k"},
-			{kindP, -1, "P143k"},
-			{kindPV, 0, ""},
-			{kindE, 5, ""},
-			{kindE, -1, ""},
-			{kindV, 0, ""},
-			{kindV, 5, "P143k"},
-			{kindV, -1, "P143k"},
-		} {
-			in := cellIn(om, true, tc.kind)
-			in.OnlyMasterHas = tc.master
-			got := decideSentWith(in, false)
-			if got.Box != tc.want {
-				t.Errorf("om=%d kind=%s master=%d: box %q want %q", om, tc.kind, tc.master, got.Box, tc.want)
-			}
-			if tc.want == "" && !got.Send {
-				t.Errorf("om=%d kind=%s master=%d: want plain send, got %+v", om, tc.kind, tc.master, got)
-			}
-			// What the candidate holds does not matter to the insertion.
-			in.OnlyCandHas = 7
-			if got2 := decideSentWith(in, false); got2.Box != tc.want {
-				t.Errorf("om=%d kind=%s: candidate count changed the box to %q", om, tc.kind, got2.Box)
+		for _, k := range []sentKind{kindP, kindPV, kindE, kindV} {
+			for _, m := range []int{-1, 0, 5} {
+				for _, c := range []int{-1, 0, 5} {
+					in := cellIn(om, true, k)
+					in.OnlyMasterHas, in.OnlyCandHas = m, c
+					got := decideSentWith(in, false)
+					asks := (in.Planned || in.Evidence) && m != 0
+					if asks {
+						want := sentDecision{Box: "P143k", Continue: true, NoCancel: "P143q"}
+						if got != want {
+							t.Errorf("om=%d kind=%s m=%d c=%d: %+v want %+v", om, k, m, c, got, want)
+						}
+					} else if got != wantSend {
+						t.Errorf("om=%d kind=%s m=%d c=%d: %+v want plain send", om, k, m, c, got)
+					}
+				}
 			}
 		}
 	}
@@ -237,7 +249,7 @@ func allSentInputs(f func(sentIn)) {
 		for _, planned := range []bool{false, true} {
 			for _, proved := range []bool{false, true} {
 				for _, ev := range []bool{false, true} {
-					for _, pin := range []string{"replica", "master", "", "quarantined"} {
+					for _, pin := range []string{"replica", "master", "", "quarantined", "unassigned", "other"} {
 						for _, old := range []bool{false, true} {
 							for _, lock := range locks {
 								for _, mh := range counts {
@@ -347,13 +359,16 @@ func TestBoxNeverSends(t *testing.T) {
 			if got.Notice && !got.Send {
 				t.Fatalf("Notice without Send: %+v", got)
 			}
+			if got.Invalid && got != (sentDecision{Invalid: true}) {
+				t.Fatalf("Invalid sets more: %+v -> %+v", in, got)
+			}
 			if got.Superseded && got != wantSuperseded {
 				t.Fatalf("Superseded sets more: %+v", got)
 			}
 			if got.Box == "" && got.Evidence != "" {
 				t.Fatalf("evidence without a box: %+v", got)
 			}
-			if got.Box == "" && !got.Send && !got.Superseded {
+			if got.Box == "" && !got.Send && !got.Superseded && !got.Invalid {
 				t.Fatalf("nothing decided: %+v -> %+v", in, got)
 			}
 			if got.Box != "" && !got.Continue && !got.Cancel && got.NoCancel == "" {
@@ -363,22 +378,92 @@ func TestBoxNeverSends(t *testing.T) {
 	})
 }
 
-// A box that cannot be continued and cannot be cancelled must say why; and a
-// P143/P143t box with a candidate pinned anything but replica never offers a cancel.
-func TestCancelNeedsReplicaPin(t *testing.T) {
-	for _, pin := range []string{"", "quarantined", "unassigned"} {
+// A pin that is neither replica nor master, with an agent of the panel's
+// version, offers nothing in any box: P196.
+func TestNoActionWhenCandidatePinNotReplicaOrMaster(t *testing.T) {
+	boxes := []struct {
+		box  sentBox
+		om   oldMasterRead
+		prov bool
+	}{
+		{"P143", omWritable, true},
+		{"P143t", omWritable, false},
+		{"P143k", omBothOn, true},
+		{"P143u", omUnreadable, true},
+	}
+	for _, b := range boxes {
+		for _, pin := range []string{"quarantined", "unassigned", "", "something else"} {
+			in := cellIn(b.om, b.prov, kindPV)
+			in.CandidatePin = pin
+			got := decideSentWith(in, false)
+			if got.Box != b.box || got.Continue || got.Cancel || got.NoCancel != "P196" || got.Send {
+				t.Errorf("%s pin %q: %+v", b.box, pin, got)
+			}
+			// With the old agent the table is followed: P143v in P143, the
+			// other boxes as without the pin.
+			in.CandidateOld = true
+			in.Proved = true
+			got = decideSentWith(in, false)
+			if got.NoCancel == "P196" || got.NoCancel == "P143p" {
+				t.Errorf("%s pin %q old agent: %+v", b.box, pin, got)
+			}
+			if b.box == "P143" || b.box == "P143t" {
+				if got.Box != "P143" || got.NoCancel != "P143v" || !got.Continue || got.Cancel {
+					t.Errorf("%s pin %q old agent: %+v", b.box, pin, got)
+				}
+			} else if !got.Continue {
+				t.Errorf("%s pin %q old agent: Continue lost: %+v", b.box, pin, got)
+			}
+		}
+	}
+	// Without a box the pin is not read: the promote is sent.
+	in := cellIn(omBothOn, true, kindE)
+	in.CandidatePin = "unassigned"
+	if got := decideSentWith(in, false); got != wantSend {
+		t.Errorf("no box: %+v", got)
+	}
+	// Property over every input.
+	allSentInputs(func(in sentIn) {
+		got := decideSentWith(in, false)
+		if got.Cancel && in.CandidatePin != "replica" {
+			t.Fatalf("Cancel with pin %q: %+v", in.CandidatePin, in)
+		}
+		if got.Box != "" && in.CandidatePin != "replica" && in.CandidatePin != "master" && !in.CandidateOld && (got.Continue || got.Cancel) {
+			t.Fatalf("action offered with pin %q: %+v -> %+v", in.CandidatePin, in, got)
+		}
+	})
+}
+
+func TestNotOfferedSentenceOrder(t *testing.T) {
+	standing := boolPtr(true)
+	cases := []struct {
+		name string
+		mod  func(*sentIn)
+		want string
+	}{
+		{"master pin, old agent, lock standing", func(i *sentIn) { i.CandidatePin = "master"; i.CandidateOld = true; i.LockStanding = standing }, "P143p"},
+		{"old agent, lock standing", func(i *sentIn) { i.CandidateOld = true; i.LockStanding = standing }, "P143v"},
+		{"unassigned pin, lock standing", func(i *sentIn) { i.CandidatePin = "unassigned"; i.LockStanding = standing }, "P196"},
+		{"lock only", func(i *sentIn) { i.LockStanding = standing }, "P143w"},
+		{"lock unknown", func(i *sentIn) { i.LockStanding = nil }, "P143w"},
+	}
+	for _, c := range cases {
 		in := cellIn(omWritable, true, kindP)
-		in.CandidatePin = pin
-		if got := decideSentWith(in, false); got.Cancel {
-			t.Errorf("pin %q: cancel offered: %+v", pin, got)
+		c.mod(&in)
+		if got := decideSentWith(in, false); got.Box != "P143" || got.NoCancel != c.want || got.Cancel {
+			t.Errorf("%s: %+v want %s", c.name, got, c.want)
 		}
 	}
 }
 
-func TestDecideSentOutOfRangeOldMasterOffersNothing(t *testing.T) {
-	for _, om := range []oldMasterRead{-1, omAppsOnly + 1, 99} {
+func TestDecideSentUnsetOrOutOfRangeIsInvalid(t *testing.T) {
+	want := sentDecision{Invalid: true}
+	if got := decideSent(sentIn{}); got != want {
+		t.Errorf("zero value: %+v", got)
+	}
+	for _, om := range []oldMasterRead{omUnset, -1, omAppsOnly + 1, 99} {
 		in := cellIn(om, true, kindP)
-		if got := decideSentWith(in, false); got != wantSuperseded {
+		if got := decideSentWith(in, false); got != want {
 			t.Errorf("om=%d: %+v", om, got)
 		}
 	}
