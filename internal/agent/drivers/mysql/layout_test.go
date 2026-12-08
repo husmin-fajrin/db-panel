@@ -101,6 +101,35 @@ socket                                                       ` + socket + `
 `
 }
 
+// TestParseHelpBaseDir: Layout.BaseDir is the basedir row of the
+// "Variables" table (trailing slash trimmed, as mysqld 8.0.46 prints
+// "/usr/"); "" when the row is missing, empty or has no value.
+func TestParseHelpBaseDir(t *testing.T) {
+	help := mysqldHelp("/etc/my.cnf /etc/mysql/my.cnf ~/.my.cnf", "3306", "/run/mysqld/mysqld.sock", "/var/lib/mysql/", "/run/mysqld/mysqld.pid")
+	for _, c := range []struct{ name, row, want string }{
+		{"debian", "basedir                                                      /usr/\n", "/usr"},
+		{"tarball", "basedir                                                      /usr/local/mysql/\n", "/usr/local/mysql"},
+		{"no row", "", ""},
+		{"empty", "basedir\n", ""},
+		{"no value", "basedir                                                      (No default value)\n", ""},
+	} {
+		var l Layout
+		parseHelp([]byte(help+c.row), &l)
+		if l.BaseDir != c.want {
+			t.Errorf("%s: BaseDir = %q, want %q", c.name, l.BaseDir, c.want)
+		}
+		if l.DataDir != "/var/lib/mysql" || l.Port != 3306 {
+			t.Errorf("%s: other rows: %+v", c.name, l)
+		}
+	}
+	// A basedir line above the Variables table is help text, not the row.
+	var l Layout
+	parseHelp([]byte("  basedir /opt/x/\n"+help), &l)
+	if l.BaseDir != "" {
+		t.Errorf("basedir outside the table: %q", l.BaseDir)
+	}
+}
+
 func TestDiscoverLayoutDebianPackage(t *testing.T) {
 	sys := &fakeSystem{
 		bins: map[string]string{"mysqld": "/usr/sbin/mysqld"},

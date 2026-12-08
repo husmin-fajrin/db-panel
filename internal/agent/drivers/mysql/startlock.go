@@ -642,29 +642,48 @@ func readEffectiveOptions(ctx context.Context, h Host) ([]effectiveOpts, error) 
 	if strings.HasPrefix(args[0], "--defaults-file=") {
 		return []effectiveOpts{o}, nil
 	}
-	u, home, hidden, err := serviceHome(o.User)
-	if errors.Is(err, errNoHome) {
-		return nil, errAccountWithoutHome{o.User}
-	}
-	if err != nil {
-		return nil, errNoServiceAccount{o.User, err}
-	}
-	if hidden {
-		return nil, errHomeHidden{o.User, home}
-	}
-	cred, err := accountCredential(u)
-	if err != nil {
-		return nil, fmt.Errorf("id akun layanan MySQL %s tidak bisa dibaca: %v", o.User, err)
-	}
-	o2, err := printDefaults(ctx, h, cred, l.MysqldPath, args, home)
+	o2, err := serviceAccountRun(o.User, func(cred *syscall.Credential, home string) (effectiveOpts, error) {
+		return printDefaults(ctx, h, cred, l.MysqldPath, args, home)
+	})
 	if err != nil {
 		return nil, err
 	}
 	if o2.User != o.User {
-		return nil, fmt.Errorf("opsi user di ~/.my.cnf akun layanan MySQL berbeda (%s, bukan %s); kunci start tidak bisa dipastikan", o2.User, o.User)
+		return nil, errAccountUserDiffers(o2.User, o.User)
 	}
-	o2.Home = home
 	return []effectiveOpts{o, o2}, nil
+}
+
+// errAccountUserDiffers is readEffectiveOptions' refusal when the service
+// account's run reads another user than root's.
+func errAccountUserDiffers(got, want string) error {
+	return fmt.Errorf("opsi user di ~/.my.cnf akun layanan MySQL berbeda (%s, bukan %s); kunci start tidak bisa dipastikan", got, want)
+}
+
+// serviceAccountRun makes run as account (its uid, gid and supplementary
+// groups) with its home, refusing an account it cannot find, without a
+// home or with a home it cannot see; the result's Home is that home.
+func serviceAccountRun(account string, run func(cred *syscall.Credential, home string) (effectiveOpts, error)) (effectiveOpts, error) {
+	u, home, hidden, err := serviceHome(account)
+	if errors.Is(err, errNoHome) {
+		return effectiveOpts{}, errAccountWithoutHome{account}
+	}
+	if err != nil {
+		return effectiveOpts{}, errNoServiceAccount{account, err}
+	}
+	if hidden {
+		return effectiveOpts{}, errHomeHidden{account, home}
+	}
+	cred, err := accountCredential(u)
+	if err != nil {
+		return effectiveOpts{}, fmt.Errorf("id akun layanan MySQL %s tidak bisa dibaca: %v", account, err)
+	}
+	o, err := run(cred, home)
+	if err != nil {
+		return effectiveOpts{}, err
+	}
+	o.Home = home
+	return o, nil
 }
 
 // accountCredential is the uid, gid and supplementary groups the system
@@ -728,11 +747,17 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 // start (spec 5.6, R-201). The initscript kind keeps that one key
 // (initScriptMySQLHome).
 func printDefaults(ctx context.Context, h Host, cred *syscall.Credential, mysqld string, args []string, home string) (effectiveOpts, error) {
+	return printDefaultsEnv(ctx, h, cred, mysqld, args, append([]string{"HOME=" + home}, initScriptMySQLHome(h.Layout().ServiceKind)...))
+}
+
+// printDefaultsEnv is printDefaults with env, the variables set on the
+// clean environment, given whole (the <basedir>/my.cnf judgement sets its
+// own MYSQL_HOME in place of the agent's).
+func printDefaultsEnv(ctx context.Context, h Host, cred *syscall.Credential, mysqld string, args []string, env []string) (effectiveOpts, error) {
 	var o effectiveOpts
 	ctx, cancel := context.WithTimeout(ctx, printDefaultsTimeout)
 	defer cancel()
 	out := &boundedBuffer{max: maxPrintDefaultsOutput, stop: cancel}
-	env := append([]string{"HOME=" + home}, initScriptMySQLHome(h.Layout().ServiceKind)...)
 	var err error
 	if cred == nil {
 		err = h.ExecEnv(ctx, env, nil, out, mysqld, args...)
@@ -921,9 +946,173 @@ func readableBy(path, name string) (bool, error) {
 // with no prefix and no maximum- prefix on any of them, readable by
 // mysqld's user (judgeInitFiles; every --print-defaults run of
 // readEffectiveOptions must agree) and, under AppArmor or SELinux, in a
-// place its profile allows. The state is bounded (boundStartLock).
+// place its profile allows. A locked state is then judged once more
+// against <basedir>/my.cnf for the initscript kind (judgeBaseDir), which
+// can only make it not locked. The state is bounded (boundStartLock).
 func startLockStatus(ctx context.Context, h Host) proto.StartLockState {
-	return boundStartLock(checkStartLock(ctx, h))
+	return boundStartLock(judgeBaseDir(ctx, h, checkStartLock(ctx, h)))
+}
+
+// baseDirTailFormat is P170 (design D53): the tail on a reason the
+// <basedir>/my.cnf judgement gives, %s the path or baseDirWords.
+const baseDirTailFormat = "; pemeriksaan ini ikut membaca '%s', yang bisa dibaca mysqld saat dijalankan mysqld_safe (misalnya saat boot)"
+
+// baseDirWords stand for a <basedir>/my.cnf path P170 does not carry.
+const baseDirWords = "my.cnf di direktori dasar MySQL"
+
+// maxBaseDirTailPath is the longest path P170 carries.
+const maxBaseDirTailPath = 80
+
+// baseDirOptionFile is <basedir>/my.cnf for the extra judgement: ok only
+// for the initscript kind, a non-empty BaseDir that is not the agent's
+// own MYSQL_HOME, and a file that exists now. accountOnly: the file or a
+// component of its resolved path is not owned by root or is writable by
+// group or others (root then never opens it).
+//
+// mysqld_safe exports MYSQL_HOME=<basedir> when it inherits none (design
+// item 6, U19), so an init script that starts it through su - (Debian) or
+// at boot makes mysqld read <basedir>/my.cnf after the system option
+// files; the agent's own MYSQL_HOME is read by today's check already.
+func baseDirOptionFile(l Layout) (path string, accountOnly, ok bool) {
+	if l.ServiceKind != ServiceInitScript || l.BaseDir == "" {
+		return "", false, false
+	}
+	base := filepath.Clean(l.BaseDir)
+	if v := os.Getenv("MYSQL_HOME"); v != "" && filepath.Clean(v) == base {
+		return "", false, false
+	}
+	path = filepath.Join(base, "my.cnf")
+	if _, err := os.Stat(path); err != nil {
+		return "", false, false
+	}
+	return path, !rootOnlyPath(path), true
+}
+
+// rootOnlyPath reports whether path, with symlinks followed, and every
+// directory above it up to / are owned by root and writable by neither
+// group nor others. Anything unreadable counts as not.
+func rootOnlyPath(path string) bool {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	for p := real; ; p = filepath.Dir(p) {
+		fi, err := os.Stat(p)
+		if err != nil {
+			return false
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok || st.Uid != 0 || fi.Mode().Perm()&0o022 != 0 {
+			return false
+		}
+		if p == "/" || p == "." {
+			return p == "/"
+		}
+	}
+}
+
+// judgeBaseDir runs only on a state today's check calls Locked and can
+// only turn it into not locked (reason + baseDirTail). It judges
+// <basedir>/my.cnf (baseDirOptionFile) with today's rules (judgeInitFiles):
+// both runs of readEffectiveOptions again, --print-defaults alone, with
+// MYSQL_HOME=<basedir> in place of the agent's; the service account's run
+// alone when root must not open the file. A run that fails is not locked.
+// Design item 6, Behaviours 1 and 2.
+func judgeBaseDir(ctx context.Context, h Host, st proto.StartLockState) proto.StartLockState {
+	if !st.Locked {
+		return st
+	}
+	path, accountOnly, ok := baseDirOptionFile(h.Layout())
+	if !ok {
+		return st
+	}
+	tail := baseDirTail(path)
+	runs, err := readBaseDirOptions(ctx, h, filepath.Dir(path), accountOnly)
+	if err != nil {
+		st.Locked = false
+		st.Reason = reasonWithTail(fmt.Sprintf("konfigurasi efektif MySQL tidak bisa dibaca: %v", err), tail)
+		return st
+	}
+	for _, opts := range runs {
+		operator, reason := judgeInitFiles(opts, st.File)
+		for _, f := range operator {
+			if len(st.OperatorInitFiles) < maxOperatorInitFiles && !slices.Contains(st.OperatorInitFiles, f) {
+				st.OperatorInitFiles = append(st.OperatorInitFiles, f)
+			}
+		}
+		if reason != "" {
+			st.Locked = false
+			st.Reason = reasonWithTail(reason, tail)
+			return st
+		}
+	}
+	return st
+}
+
+// textBaseDirAccountUser is P189 (D1, not in the design): the account-only
+// run of the <basedir>/my.cnf judgement reads another user than the one
+// the system option files name.
+const textBaseDirAccountUser = "opsi user yang dibaca akun layanan MySQL berbeda (%s, bukan %s); kunci start tidak bisa dipastikan"
+
+// readBaseDirOptions are readEffectiveOptions' runs for the <basedir>/my.cnf
+// judgement: --print-defaults with MYSQL_HOME=base replacing the agent's,
+// as root with HOME=/nonexistent and then as the service account with its
+// home. With accountOnly the root run is left out and the account is the
+// one today's root run finds (the system option files, which root reads
+// today already).
+func readBaseDirOptions(ctx context.Context, h Host, base string, accountOnly bool) ([]effectiveOpts, error) {
+	l := h.Layout()
+	if l.MysqldPath == "" {
+		return nil, errors.New("mysqld tidak diketahui")
+	}
+	args := []string{"--print-defaults"}
+	home := "MYSQL_HOME=" + base
+	var runs []effectiveOpts
+	var account string
+	if accountOnly {
+		o, err := printDefaults(ctx, h, nil, l.MysqldPath, printDefaultsArgs(l), "/nonexistent")
+		if err != nil {
+			return nil, err
+		}
+		account = o.User
+	} else {
+		o, err := printDefaultsEnv(ctx, h, nil, l.MysqldPath, args, []string{"HOME=/nonexistent", home})
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, o)
+		account = o.User
+	}
+	o2, err := serviceAccountRun(account, func(cred *syscall.Credential, dir string) (effectiveOpts, error) {
+		return printDefaultsEnv(ctx, h, cred, l.MysqldPath, args, []string{"HOME=" + dir, home})
+	})
+	if err != nil {
+		return nil, err
+	}
+	if o2.User != account {
+		if accountOnly {
+			return nil, fmt.Errorf(textBaseDirAccountUser, o2.User, account)
+		}
+		return nil, errAccountUserDiffers(o2.User, account)
+	}
+	return append(runs, o2), nil
+}
+
+// baseDirTail is P170 for path (replaced by the fixed words when it is
+// over 80 bytes, not printable ASCII, or holds a quote).
+func baseDirTail(path string) string {
+	shown := path
+	if len(path) > maxBaseDirTailPath || strings.ContainsAny(path, "'\"`") ||
+		strings.ContainsFunc(path, func(r rune) bool { return r < 0x20 || r > 0x7e }) {
+		shown = baseDirWords
+	}
+	return fmt.Sprintf(baseDirTailFormat, shown)
+}
+
+// reasonWithTail cuts reason, never tail, so that the whole is at most
+// maxStartLockReason bytes, on a rune boundary.
+func reasonWithTail(reason, tail string) string {
+	return cutRunes(reason, max(maxStartLockReason-len(tail), 0)) + tail
 }
 
 // checkStartLock is startLockStatus before boundStartLock.

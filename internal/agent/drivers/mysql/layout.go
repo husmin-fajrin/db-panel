@@ -35,6 +35,9 @@ type Layout struct {
 	Port        int
 	ServiceKind string // systemd | initscript | mysqld_safe | unknown (tests: "test")
 	ServiceName string // systemd unit or init script path
+	// BaseDir is the basedir row of `mysqld --verbose --help` ("" when the
+	// row is missing or empty), trailing slashes trimmed.
+	BaseDir string
 }
 
 // ErrNoMysqld is returned by DiscoverLayout when mysqld is not installed.
@@ -119,8 +122,9 @@ func DiscoverLayout(ctx context.Context, sys probe.System) (Layout, error) {
 	return l, nil
 }
 
-// parseHelp reads the option file list and the port, socket, datadir and
-// pid-file rows of the "Variables" table of `mysqld --verbose --help`.
+// parseHelp reads the option file list and the port, socket, datadir,
+// pid-file and basedir rows of the "Variables" table of
+// `mysqld --verbose --help`.
 func parseHelp(out []byte, l *Layout) {
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -155,6 +159,8 @@ func parseHelp(out []byte, l *Layout) {
 			l.DataDir = trimDir(f[1])
 		case "pid-file":
 			l.PIDFile = f[1]
+		case "basedir":
+			l.BaseDir = trimDir(f[1])
 		}
 	}
 }

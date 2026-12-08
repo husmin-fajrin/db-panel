@@ -371,7 +371,19 @@ var (
 	ReadManagedContent   = readManagedContent
 	MACAllows            = macAllows
 	OptionName           = optionName
+	BaseDirOptionFile    = baseDirOptionFile
+	BaseDirTail          = baseDirTail
+	ReasonWithTail       = reasonWithTail
 )
+
+// MaxStartLockReason bounds a start lock state's reason.
+const MaxStartLockReason = maxStartLockReason
+
+// CheckStartLock is today's start lock check, bounded as startLockStatus
+// bounds it, without the <basedir>/my.cnf judgement.
+func CheckStartLock(ctx context.Context, h Host) proto.StartLockState {
+	return boundStartLock(checkStartLock(ctx, h))
+}
 
 // StartLockContent is what the start lock file holds.
 const StartLockContent = startLockContent
