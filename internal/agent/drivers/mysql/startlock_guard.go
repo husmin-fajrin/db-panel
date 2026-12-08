@@ -322,7 +322,7 @@ func (d *Driver) checkStartLock(ctx context.Context, h Host, now time.Time, forc
 	if !force && d.StartLock() != nil && now.Sub(d.startLockCheckedAt) < startLockRetry && !now.Before(d.startLockCheckedAt) {
 		return
 	}
-	d.setStartLockState(startLockStatus(ctx, h))
+	d.setStartLockState(startLockStatus(ctx, h, d.startBypassed()))
 	d.startLockCheckedAt = now
 }
 

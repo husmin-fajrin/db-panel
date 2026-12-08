@@ -184,6 +184,13 @@ func (d *Driver) currentStartState() *startState {
 	return d.startState.Load()
 }
 
+// startBypassed reports whether the stored start result (read from its
+// file on first use) holds a "bypassed" kind record no later start ended.
+func (d *Driver) startBypassed() bool {
+	rec, ok := d.currentStartState().rec.Kinds[proto.QuarantineStartBypassed]
+	return ok && !rec.Over
+}
+
 // saveStartResult makes the file hold rec: written, or removed for an
 // empty rec.
 func (d *Driver) saveStartResult(rec startResult) error {

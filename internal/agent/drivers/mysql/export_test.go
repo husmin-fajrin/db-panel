@@ -375,7 +375,19 @@ var (
 	RootOnlyPath         = rootOnlyPath
 	BaseDirTail          = baseDirTail
 	ReasonWithTail       = reasonWithTail
+	BypassReason         = bypassReason
+	SystemdUnits         = systemdUnits
+	InitScripts          = initScripts
 )
+
+// LockStart is lockStart (the start lock written and checked, as for a
+// quarantine).
+func (d *Driver) LockStart(ctx context.Context, h Host) proto.StartLockState {
+	return d.lockStart(ctx, h)
+}
+
+// StartBypassed is startBypassed.
+func (d *Driver) StartBypassed() bool { return d.startBypassed() }
 
 // MaxStartLockReason bounds a start lock state's reason.
 const MaxStartLockReason = maxStartLockReason

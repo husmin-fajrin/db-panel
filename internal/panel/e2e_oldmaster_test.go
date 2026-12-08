@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	agentmon "github.com/husmin-fajrin/db-panel/internal/agent/monitor"
+	"github.com/husmin-fajrin/db-panel/internal/agent/probe"
 	healthmon "github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
@@ -503,4 +507,95 @@ func TestE2ERelockAlert(t *testing.T) {
 	if !found {
 		t.Fatalf("master_start_late %d not among the alerts opened since %s: %+v", late.ID, late.OpenedAt, alerts)
 	}
+}
+
+// textP169 is P169 (design D52) for a layout that names no fixed unit or
+// script (the test instances' kind), copied from the agent.
+const textP169 = "Pada start terakhir yang dilihat agent, MySQL tidak menjalankan berkas kunci start, dan agent tidak " +
+	"menemukan sebabnya. Minta administrator MySQL memeriksa perintah yang menjalankan mysqld; alasan ini berakhir " +
+	"sesudah start berikutnya yang tidak terlihat melewati kunci, selagi agent berjalan"
+
+// startOldMasterWith stops n's mysqld and starts it again with args on the
+// command line after its own option file, as a unit of its own or a hand
+// start would; n's instance finds it by its pid file as usual.
+func startOldMasterWith(t *testing.T, n *e2eNode, args ...string) {
+	t.Helper()
+	n.inst.Stop(t)
+	mysqld, err := mysql.FindMysqld(probe.RealSystem())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, mysqld, append([]string{"--defaults-file=" + n.inst.ConfigFile, "--daemonize"}, args...)...)
+	cmd.Dir = n.inst.Dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("start mysqld %v on %s: %v\n%s", args, n.name, err, out)
+	}
+	if err := n.inst.Service().WaitReady(ctx, time.Minute); err != nil {
+		t.Fatalf("mysqld %v on %s not ready: %v", args, n.name, err)
+	}
+}
+
+// TestE2EBypassedStartOpensAndClosesBothAlerts (design item 6, ruling
+// R127): the quarantined old master's MySQL is started with
+// --init-file=<another file> on its command line (--skip-init-file and an
+// empty --init-file= make mysqld 8.0.46 abort). The guard keeps it
+// read-only and judges the start "not using the lock": the server page's
+// Kunci start row says "belum terjamin" with P169, and the alerts "kunci
+// start tidak dipakai MySQL" and "belum terjamin terkunci" open. MySQL
+// started again without the option: "Terkunci", both closed.
+func TestE2EBypassedStartOpensAndClosesBothAlerts(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	p, ui, m, ra := e.p, e.ui, e.master, e.ra
+	e.promotePlannedTo(t, ra)
+	page := func() string { return ui.get(serverPath(m.srv())) }
+	waitForWithin(t, e2eWait, "Kunci start: Terkunci on the old master's page", func() bool {
+		return strings.Contains(page(), "Kunci start: Terkunci")
+	})
+	for _, kind := range []string{healthmon.KindMasterStartBypassed, healthmon.KindMasterStartUnguarded} {
+		if a, open := openAlert(t, p, kind, m.srv()); open {
+			t.Fatalf("%s open before the bypassed start: %q", kind, a.Message)
+		}
+	}
+
+	other := filepath.Join(m.inst.Dir, "other-init.sql")
+	if err := os.WriteFile(other, []byte("SELECT 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The lock file the quarantine wrote must be older than the start (by
+	// more than the agent's mysqlUptimeSlack, 2 s) for the start to be
+	// judged as not using it.
+	time.Sleep(4 * time.Second)
+	startOldMasterWith(t, m, "--init-file="+other)
+	if got := globalVar(t, m.db, "init_file"); got != other {
+		t.Fatalf("init_file of the old master = %q, want %q", got, other)
+	}
+	waitForWithin(t, e2eWait, "Kunci start: belum terjamin with P169 on the old master's page", func() bool {
+		return strings.Contains(page(), "Kunci start: belum terjamin: "+textP169)
+	})
+	if v := globalVar(t, m.db, "super_read_only"); v != "ON" {
+		t.Fatalf("super_read_only on the old master after the bypassed start = %s", v)
+	}
+	waitForWithin(t, e2eWait, "both start alerts open", func() bool {
+		_, bypassed := openAlert(t, p, healthmon.KindMasterStartBypassed, m.srv())
+		_, unguarded := openAlert(t, p, healthmon.KindMasterStartUnguarded, m.srv())
+		return bypassed && unguarded
+	})
+	if a, _ := openAlert(t, p, healthmon.KindMasterStartUnguarded, m.srv()); !strings.Contains(a.Message, textP169) {
+		t.Fatalf("master_start_unguarded message %q lacks P169", a.Message)
+	}
+
+	// Started again without the option: the lock holds, both close.
+	time.Sleep(4 * time.Second)
+	m.inst.Restart(t)
+	waitForWithin(t, e2eWait, "Kunci start: Terkunci after the clean start", func() bool {
+		return strings.Contains(page(), "Kunci start: Terkunci")
+	})
+	waitForWithin(t, e2eWait, "both start alerts closed", func() bool {
+		_, bypassed := openAlert(t, p, healthmon.KindMasterStartBypassed, m.srv())
+		_, unguarded := openAlert(t, p, healthmon.KindMasterStartUnguarded, m.srv())
+		return !bypassed && !unguarded
+	})
 }

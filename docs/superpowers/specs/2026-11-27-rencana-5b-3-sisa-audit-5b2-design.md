@@ -1640,8 +1640,21 @@ pertama, dengan perubahan yang disebut.
   bisa dipakai panel yang dibobol untuk mengetahui ada-tidaknya, umur dan
   ukuran berkas.
 - **R-201.** Start layanan MySQL oleh agent tetap membawa lingkungan root;
-  membersihkannya bisa mengubah cara `mysqld_safe` menemukan konfigurasinya,
-  dan itu tidak terukur.
+  membersihkannya bisa mengubah cara mysqld_safe menemukan konfigurasinya,
+  dan itu tidak terukur. Karena itu pada jenis initscript pemeriksaan kunci
+  start dan pembacaan tata letak membawa MYSQL_HOME milik agent (R86). Itu
+  cocok dengan start yang dibuat agent lewat skrip yang meneruskan
+  lingkungannya. Itu tidak cocok dengan start saat boot atau lewat skrip
+  yang membuang lingkungan, yang membaca <basedir>/my.cnf: di sana
+  jawabannya bisa salah ke dua arah. Bila <basedir>/my.cnf ada, pemeriksaan
+  menilai start seperti itu juga (tambahan rancangan butir 6). Bila tidak
+  ada, dan my.cnf di MYSQL_HOME agent memuat baris kunci atau
+  meng-include-nya lagi, pemeriksaan masih bisa menjawab "Terkunci" untuk
+  start saat boot yang tidak membaca berkas itu. Perintah CLI agent membaca
+  MYSQL_HOME dari shell pemanggilnya, jadi berkas konfigurasi yang dilihat
+  CLI bisa berbeda dari yang dilihat agent. Semua ini butuh MYSQL_HOME yang
+  dipasang orang di lingkungan agent atau shell. Jaring kedua tetap putaran
+  penjaga yang membaca @@init_file.
 - **R-183.** Panel yang dibobol seluruhnya tetap bisa menampilkan spanduk apa
   pun. Pemeriksaan di sisi agent (`set-source` mencocokkan identitas master)
   dicatat untuk Rencana 5c.

@@ -56,7 +56,7 @@ func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 		// than report "not checked", which the panel reads as unguarded.
 		// Not stored: the guard's own check stays the one it acts on.
 		if h != nil {
-			st := startLockStatus(ctx, h)
+			st := startLockStatus(ctx, h, d.startBypassed())
 			s.StartLock = &st
 		} else {
 			s.StartLock = &proto.StartLockState{Reason: "kunci start belum diperiksa agent"}

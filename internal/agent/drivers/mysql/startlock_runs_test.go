@@ -51,7 +51,7 @@ func serviceLockHost(t *testing.T) (newHost func(rootOut, homeOut string) *print
 func TestPrintDefaultsHomeRunAsServiceAccount(t *testing.T) {
 	newHost, lock := serviceLockHost(t)
 	h := newHost("--user=mysql --init_file="+lock, "--user=mysql --init_file="+lock)
-	if st := mysql.StartLockStatus(context.Background(), h); !st.Locked {
+	if st := mysql.StartLockStatus(context.Background(), h, false); !st.Locked {
 		t.Fatalf("both runs locked: %+v", st)
 	}
 	if len(h.creds) != 2 || h.creds[0] != nil {
@@ -71,18 +71,18 @@ func TestStartLockNeedsBothRuns(t *testing.T) {
 	ctx := context.Background()
 	ok := "--user=mysql --init_file=" + lock
 	after := ok + " --init_file=/op/sys.sql"
-	if st := mysql.StartLockStatus(ctx, newHost(after, ok)); st.Locked || st.Reason != "init_file lain dibaca sesudah baris agent: /op/sys.sql" {
+	if st := mysql.StartLockStatus(ctx, newHost(after, ok), false); st.Locked || st.Reason != "init_file lain dibaca sesudah baris agent: /op/sys.sql" {
 		t.Errorf("root run not locked: %+v", st)
 	}
-	if st := mysql.StartLockStatus(ctx, newHost(ok, ok+" --init_file=/op/home.sql")); st.Locked ||
+	if st := mysql.StartLockStatus(ctx, newHost(ok, ok+" --init_file=/op/home.sql"), false); st.Locked ||
 		st.Reason != "init_file lain dibaca sesudah baris agent: /op/home.sql" {
 		t.Errorf("home run not locked: %+v", st)
 	}
-	if st := mysql.StartLockStatus(ctx, newHost("--user=mysql", ok)); st.Locked || !strings.Contains(st.Reason, "baris init_file agent tidak dibaca mysqld") {
+	if st := mysql.StartLockStatus(ctx, newHost("--user=mysql", ok), false); st.Locked || !strings.Contains(st.Reason, "baris init_file agent tidak dibaca mysqld") {
 		t.Errorf("root run without the agent's line: %+v", st)
 	}
 	st := mysql.StartLockStatus(ctx, newHost("--user=mysql --init_file=/op/a.sql --init_file="+lock,
-		"--user=mysql --init_file=/op/b.sql --init_file="+lock))
+		"--user=mysql --init_file=/op/b.sql --init_file="+lock), false)
 	if !st.Locked || !reflect.DeepEqual(st.OperatorInitFiles, []string{"/op/a.sql", "/op/b.sql"}) {
 		t.Errorf("both locked: %+v, want operator files of both runs", st)
 	}
@@ -95,14 +95,14 @@ func TestPrintDefaultsOutputBounded(t *testing.T) {
 	ok := "--user=mysql --init_file=" + lock
 	big := ok + strings.Repeat(" --loose-x=yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy", 6000)
 	for _, c := range []struct{ name, root, home string }{{"root run", big, ok}, {"home run", ok, big}} {
-		st := mysql.StartLockStatus(context.Background(), newHost(c.root, c.home))
+		st := mysql.StartLockStatus(context.Background(), newHost(c.root, c.home), false)
 		if st.Locked || st.Reason != "konfigurasi efektif MySQL tidak bisa dibaca: keluaran --print-defaults terlalu besar" {
 			t.Errorf("%s over 256 KiB: %+v", c.name, st)
 		}
 	}
 	// Just under the bound is read.
 	under := ok + strings.Repeat(" --loose-x=y", 20000)
-	if st := mysql.StartLockStatus(context.Background(), newHost(under, ok)); !st.Locked {
+	if st := mysql.StartLockStatus(context.Background(), newHost(under, ok), false); !st.Locked {
 		t.Errorf("run of %d bytes: %+v", len(under), st)
 	}
 }
@@ -119,12 +119,12 @@ func TestStartLockStateBounded(t *testing.T) {
 		b.WriteString(" --init_file=/op/" + strings.Repeat("é", 30) + strconv.Itoa(i) + ".sql")
 	}
 	list := b.String() + " --init_file=" + lock
-	st := mysql.StartLockStatus(context.Background(), newHost(list, list))
+	st := mysql.StartLockStatus(context.Background(), newHost(list, list), false)
 	if !st.Locked || len(st.OperatorInitFiles) != 20 {
 		t.Errorf("locked %v with %d operator files, want locked with 20", st.Locked, len(st.OperatorInitFiles))
 	}
 	long := "--user=mysql --init_file=" + lock + " --init_file=/op/" + strings.Repeat("ü", 20000)
-	st = mysql.StartLockStatus(context.Background(), newHost(long, long))
+	st = mysql.StartLockStatus(context.Background(), newHost(long, long), false)
 	if st.Locked || len(st.Reason) > 300 || !utf8.ValidString(st.Reason) {
 		t.Errorf("reason of %d bytes (valid %v), want at most 300 on a rune boundary", len(st.Reason), utf8.ValidString(st.Reason))
 	}
@@ -190,7 +190,7 @@ func TestPrintDefaultsFIFOBounded(t *testing.T) {
 	l.ConfigFiles = []string{"/etc/my.cnf", "/etc/mysql/my.cnf", "~/.my.cnf"}
 	h := mysqlHomeHost{mysql.NewHost(l, inst.Service(), nil, probe.RealSystem(), nil), sys}
 	start := time.Now()
-	st := mysql.StartLockStatus(ctx, h)
+	st := mysql.StartLockStatus(ctx, h, false)
 	took := time.Since(start)
 	if st.Locked || !strings.Contains(st.Reason, "konfigurasi efektif MySQL tidak bisa dibaca") {
 		t.Errorf("FIFO include: %+v", st)

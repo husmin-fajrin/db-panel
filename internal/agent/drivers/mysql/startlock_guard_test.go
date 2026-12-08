@@ -158,7 +158,7 @@ func TestGuardRewritesMissingFileAndLine(t *testing.T) {
 	if err := os.WriteFile(r.lock, []byte("SELECT 1;\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if st := mysql.StartLockStatus(context.Background(), inst.Host()); st.Locked || st.Reason == "" {
+	if st := mysql.StartLockStatus(context.Background(), inst.Host(), false); st.Locked || st.Reason == "" {
 		t.Errorf("status with changed content = %+v, want not locked with a reason", st)
 	}
 	r.tickAt(now.Add(10 * time.Second))

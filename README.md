@@ -2225,8 +2225,16 @@ atau `/run/user` yang tidak bisa didaftar agent, atau kosong, membuat kunci
 direktori itu, jadi `~/.my.cnf` di sana tidak bisa diperiksa. Akun layanan
 yang tidak ditemukan, akun tanpa direktori home, atau `~/.my.cnf` yang
 menyebut user lain juga membuat kunci "belum terjamin". Yang tetap tidak
-terlihat oleh agent: `User=` di unit systemd MySQL yang berbeda dari opsi
-`user`, dan `MYSQL_HOME` di lingkungan layanan MySQL.
+terlihat oleh agent sebelum MySQL menyala: opsi yang diberikan unit systemd,
+drop-in-nya atau skrip init sendiri kepada mysqld (--init-file,
+--defaults-file, MYSQL_HOME di lingkungan unit), User= yang berbeda dari
+opsi user, dan MySQL yang dinyalakan dengan tangan di luar layanannya. Bila
+start seperti itu melewati kunci, penjaga mengunci lagi dalam sekitar 5
+detik selagi agent berjalan dan melaporkannya; selagi agent tidak berjalan
+tidak ada jaring. Sejak itu baris Kunci start berkata "belum terjamin"
+sampai start berikutnya yang tidak terlihat melewati kunci, jadi satu sebab
+membuka dua peringatan: "kunci start tidak dipakai MySQL" dan "belum
+terjamin terkunci". Keduanya tertutup oleh start seperti itu.
 Perubahan keadaan kunci start dilaporkan ke panel saat itu juga, dan laporan
 pertama setelah agent menyala sudah memeriksa kunci itu. Direktori yang
 namanya memuat `#`, tanda kutip, garis miring terbalik atau karakter kendali

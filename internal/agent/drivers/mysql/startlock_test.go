@@ -222,7 +222,7 @@ func TestEffectiveInitFileOrder(t *testing.T) {
 	ctx := context.Background()
 
 	h.out = "--init_file=/op/a.sql --user=nobody --init_file=" + lock
-	st := mysql.StartLockStatus(ctx, h)
+	st := mysql.StartLockStatus(ctx, h, false)
 	if !st.Present || !st.Locked || st.Reason != "" || st.File != lock || !reflect.DeepEqual(st.OperatorInitFiles, []string{"/op/a.sql"}) {
 		t.Errorf("agent's line last: %+v", st)
 	}
@@ -233,27 +233,27 @@ func TestEffectiveInitFileOrder(t *testing.T) {
 	}
 
 	h.out = "--init-file=" + lock + " --user=nobody --init_file=/op/a.sql"
-	st = mysql.StartLockStatus(ctx, h)
+	st = mysql.StartLockStatus(ctx, h, false)
 	if st.Locked || !strings.Contains(st.Reason, "init_file lain dibaca sesudah baris agent: /op/a.sql") {
 		t.Errorf("operator's line last: %+v", st)
 	}
 
 	// The line alone, the file alone.
 	h.out = "--user=nobody"
-	if st := mysql.StartLockStatus(ctx, h); st.Locked || st.Reason == "" {
+	if st := mysql.StartLockStatus(ctx, h, false); st.Locked || st.Reason == "" {
 		t.Errorf("init_file not read by mysqld: %+v", st)
 	}
 	h.out = "--init_file=" + lock
 	if err := os.Remove(lock); err != nil {
 		t.Fatal(err)
 	}
-	if st := mysql.StartLockStatus(ctx, h); st.Locked || st.Reason != "berkas kunci "+lock+" tidak ada" {
+	if st := mysql.StartLockStatus(ctx, h, false); st.Locked || st.Reason != "berkas kunci "+lock+" tidak ada" {
 		t.Errorf("no lock file: %+v", st)
 	}
 	if err := os.WriteFile(h.Layout().ConfigFile, []byte("[mysqld]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if st := mysql.StartLockStatus(ctx, h); st.Present || st.Locked || st.Reason != "baris init_file belum ada di konfigurasi MySQL" {
+	if st := mysql.StartLockStatus(ctx, h, false); st.Present || st.Locked || st.Reason != "baris init_file belum ada di konfigurasi MySQL" {
 		t.Errorf("no line: %+v", st)
 	}
 }
@@ -298,7 +298,7 @@ func TestStartLockPrefixedInitFileNotLocked(t *testing.T) {
 		{out: "--loose-init-file=/op/a.sql --init_file=" + lock, locked: true, operators: []string{"/op/a.sql"}},
 	} {
 		h.out = "--user=nobody " + c.out
-		st := mysql.StartLockStatus(ctx, h)
+		st := mysql.StartLockStatus(ctx, h, false)
 		if st.Locked != c.locked || !strings.Contains(st.Reason, c.reason) || (!c.locked && st.Reason == "") ||
 			!reflect.DeepEqual(st.OperatorInitFiles, c.operators) {
 			t.Errorf("%s: %+v", c.out, st)
@@ -358,7 +358,7 @@ func TestPrintDefaultsRunsWithServiceHome(t *testing.T) {
 	}))
 
 	h := newHost("--user=mysql --init_file=" + lock)
-	if st := mysql.StartLockStatus(ctx, h); !st.Locked {
+	if st := mysql.StartLockStatus(ctx, h, false); !st.Locked {
 		t.Errorf("--user=mysql: %+v", st)
 	}
 	if len(h.envs) != 2 || homeEnv(h.envs[0]) != "/nonexistent" || homeEnv(h.envs[1]) != "/var/lib/mysql" {
@@ -385,7 +385,7 @@ func TestPrintDefaultsRunsWithServiceHome(t *testing.T) {
 	} {
 		listing[c.home] = c.answer
 		h = newHost("--user=" + c.account + " --init_file=" + lock)
-		st := mysql.StartLockStatus(ctx, h)
+		st := mysql.StartLockStatus(ctx, h, false)
 		if st.Locked || !strings.Contains(st.Reason, "("+c.home+")") || !strings.Contains(st.Reason, "ProtectHome") {
 			t.Errorf("%s, listing %+v: %+v", c.home, c.answer, st)
 		}
@@ -398,7 +398,7 @@ func TestPrintDefaultsRunsWithServiceHome(t *testing.T) {
 	for _, c := range []struct{ account, home string }{{"app", "/home/app"}, {"root", "/root"}} {
 		listing[c.home] = answer{names: []string{".profile"}}
 		h = newHost("--user=" + c.account + " --init_file=" + lock)
-		if st := mysql.StartLockStatus(ctx, h); !st.Locked {
+		if st := mysql.StartLockStatus(ctx, h, false); !st.Locked {
 			t.Errorf("%s visible: %+v", c.home, st)
 		}
 		if n := len(h.envs); n != 2 || homeEnv(h.envs[n-1]) != c.home {
@@ -407,32 +407,32 @@ func TestPrintDefaultsRunsWithServiceHome(t *testing.T) {
 	}
 
 	h = newHost("--user=nohome --init_file=" + lock)
-	if st := mysql.StartLockStatus(ctx, h); st.Locked || !strings.Contains(st.Reason, "konfigurasi efektif MySQL tidak bisa dibaca: akun layanan MySQL nohome tidak punya direktori home; ~/.my.cnf tidak bisa diperiksa") {
+	if st := mysql.StartLockStatus(ctx, h, false); st.Locked || !strings.Contains(st.Reason, "konfigurasi efektif MySQL tidak bisa dibaca: akun layanan MySQL nohome tidak punya direktori home; ~/.my.cnf tidak bisa diperiksa") {
 		t.Errorf("account without a home: %+v", st)
 	}
 
 	// The second run fails.
 	h = newHost("--user=mysql --init_file=" + lock)
 	h.failHome = "/var/lib/mysql"
-	if st := mysql.StartLockStatus(ctx, h); st.Locked || !strings.Contains(st.Reason, "mysqld gagal (test)") {
+	if st := mysql.StartLockStatus(ctx, h, false); st.Locked || !strings.Contains(st.Reason, "mysqld gagal (test)") {
 		t.Errorf("second run fails: %+v", st)
 	}
 
 	h = newHost("--user=ghost --init_file=" + lock)
-	if st := mysql.StartLockStatus(ctx, h); st.Locked || !strings.Contains(st.Reason, "akun layanan MySQL ghost tidak ditemukan") {
+	if st := mysql.StartLockStatus(ctx, h, false); st.Locked || !strings.Contains(st.Reason, "akun layanan MySQL ghost tidak ditemukan") {
 		t.Errorf("no such account: %+v", st)
 	}
 
 	// ~/.my.cnf names another account than the first run found.
 	h = newHost("--user=mysql --init_file=" + lock)
 	h.outByHome = map[string]string{"/var/lib/mysql": "--user=app --init_file=" + lock}
-	if st := mysql.StartLockStatus(ctx, h); st.Locked || !strings.Contains(st.Reason, "opsi user di ~/.my.cnf akun layanan MySQL berbeda (app, bukan mysql); kunci start tidak bisa dipastikan") {
+	if st := mysql.StartLockStatus(ctx, h, false); st.Locked || !strings.Contains(st.Reason, "opsi user di ~/.my.cnf akun layanan MySQL berbeda (app, bukan mysql); kunci start tidak bisa dipastikan") {
 		t.Errorf("user changed by ~/.my.cnf: %+v", st)
 	}
 	// What the second run reads is what counts.
 	h = newHost("--user=mysql --init_file=" + lock)
 	h.outByHome = map[string]string{"/var/lib/mysql": "--user=mysql --init_file=" + lock + " --init-file=/op/y.sql"}
-	if st := mysql.StartLockStatus(ctx, h); st.Locked || !strings.Contains(st.Reason, "init_file lain dibaca sesudah baris agent: /op/y.sql") {
+	if st := mysql.StartLockStatus(ctx, h, false); st.Locked || !strings.Contains(st.Reason, "init_file lain dibaca sesudah baris agent: /op/y.sql") {
 		t.Errorf("~/.my.cnf init-file: %+v", st)
 	}
 }
@@ -452,7 +452,7 @@ func TestDefaultsFileIgnoresServiceHome(t *testing.T) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: syscall.ENOENT}
 	}))
 	h.out = "--user=app --init_file=" + lock
-	if st := mysql.StartLockStatus(context.Background(), h); !st.Locked {
+	if st := mysql.StartLockStatus(context.Background(), h, false); !st.Locked {
 		t.Errorf("--defaults-file, hidden home: %+v", st)
 	}
 	if len(h.envs) != 1 || !reflect.DeepEqual(h.envs[0], []string{"HOME=/nonexistent"}) {
@@ -514,13 +514,13 @@ func TestServiceAccountMyCnfBreaksStartLock(t *testing.T) {
 	if err := os.WriteFile(myCnf, []byte("[mysqld]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if st := mysql.StartLockStatus(ctx, h); !st.Locked {
+	if st := mysql.StartLockStatus(ctx, h, false); !st.Locked {
 		t.Errorf(".my.cnf without init-file: %+v", st)
 	}
 	if err := os.WriteFile(myCnf, []byte("[mysqld]\ninit-file="+op+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if st := mysql.StartLockStatus(ctx, h); st.Locked || st.Reason != "init_file lain dibaca sesudah baris agent: "+op {
+	if st := mysql.StartLockStatus(ctx, h, false); st.Locked || st.Reason != "init_file lain dibaca sesudah baris agent: "+op {
 		t.Errorf(".my.cnf with init-file: %+v", st)
 	}
 	if os.Geteuid() == 0 {
@@ -534,7 +534,7 @@ func TestServiceAccountMyCnfBreaksStartLock(t *testing.T) {
 		if err := os.WriteFile(myCnf, []byte("!include "+secret+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if st := mysql.StartLockStatus(ctx, h); !st.Locked {
+		if st := mysql.StartLockStatus(ctx, h, false); !st.Locked {
 			t.Errorf(".my.cnf including a root-only file: %+v; the run as %s cannot read it", st, account)
 		}
 	}
@@ -551,7 +551,7 @@ func TestServiceAccountMyCnfBreaksStartLock(t *testing.T) {
 	if strings.Contains(out.String(), op) {
 		t.Errorf("mysqld --defaults-file read ~/.my.cnf: %s", out.String())
 	}
-	if st := mysql.StartLockStatus(ctx, inst.Host()); !st.Locked {
+	if st := mysql.StartLockStatus(ctx, inst.Host(), false); !st.Locked {
 		t.Errorf("--defaults-file with a .my.cnf in the service home: %+v", st)
 	}
 }
@@ -569,7 +569,7 @@ func TestMACAllowedPath(t *testing.T) {
 	ctx := context.Background()
 	// AppArmor: the lock under /var/tmp is not in the mysqld profile.
 	restore := mysql.SetMACConfinement(func(mysql.Layout) string { return "apparmor" })
-	st := mysql.StartLockStatus(ctx, h)
+	st := mysql.StartLockStatus(ctx, h, false)
 	restore()
 	if st.Locked || !st.MACConfined || !strings.Contains(st.Reason, "mungkin ditolak profil AppArmor/SELinux mysqld") {
 		t.Errorf("apparmor, lock outside /etc/mysql: %+v", st)
@@ -583,11 +583,11 @@ func TestMACAllowedPath(t *testing.T) {
 		}
 		return label + "\x00", nil
 	}))
-	if st := mysql.StartLockStatus(ctx, h); !st.Locked || !st.MACConfined {
+	if st := mysql.StartLockStatus(ctx, h, false); !st.Locked || !st.MACConfined {
 		t.Errorf("selinux, mysqld_etc_t: %+v", st)
 	}
 	label = "system_u:object_r:etc_t:s0"
-	if st := mysql.StartLockStatus(ctx, h); st.Locked || !st.MACConfined || !strings.Contains(st.Reason, "AppArmor/SELinux") {
+	if st := mysql.StartLockStatus(ctx, h, false); st.Locked || !st.MACConfined || !strings.Contains(st.Reason, "AppArmor/SELinux") {
 		t.Errorf("selinux, etc_t: %+v", st)
 	}
 }
@@ -674,7 +674,7 @@ func TestStartLockFileBeforeLine(t *testing.T) {
 	if after, _ := os.ReadFile(inst.ConfigFile); !bytes.Equal(before, after) {
 		t.Errorf("second writeStartLock changed my.cnf:\n%s", after)
 	}
-	if st := mysql.StartLockStatus(ctx, h); !st.Present || !st.Locked {
+	if st := mysql.StartLockStatus(ctx, h, false); !st.Present || !st.Locked {
 		t.Errorf("status after writeStartLock: %+v", st)
 	}
 }
@@ -693,7 +693,7 @@ func TestStartLockedFalseWhenUnreadableByMysqlUser(t *testing.T) {
 	if err := os.Chmod(lock, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st := mysql.StartLockStatus(ctx, h); st.Locked || !strings.Contains(st.Reason, "tidak bisa dibaca pengguna nobody") {
+	if st := mysql.StartLockStatus(ctx, h, false); st.Locked || !strings.Contains(st.Reason, "tidak bisa dibaca pengguna nobody") {
 		t.Errorf("lock file 0600: %+v", st)
 	}
 }
@@ -1092,7 +1092,7 @@ func TestStartLockMySQLHomeClean(t *testing.T) {
 			t.Errorf("%s: runs reading the agent's $MYSQL_HOME/my.cnf: %v, want %v; init_file args %q", c.kind, got, c.want, runs)
 		}
 		if c.kind == mysql.ServiceInitScript {
-			st := mysql.StartLockStatus(ctx, h)
+			st := mysql.StartLockStatus(ctx, h, false)
 			if st.Locked || !strings.Contains(st.Reason, "init_file lain dibaca sesudah baris agent: "+marker) {
 				t.Errorf("initscript: %+v; want not locked, the agent's line overridden by %s", st, marker)
 			}

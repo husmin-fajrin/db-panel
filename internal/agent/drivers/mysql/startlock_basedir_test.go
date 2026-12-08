@@ -190,7 +190,7 @@ func TestBaseDirMyCnfReadByMysqldSafeStart(t *testing.T) {
 			t.Errorf("remove %s: ok %v, %v", cnf, ok, err)
 		}
 	})
-	if st := mysql.StartLockStatus(ctx, h); !st.Locked {
+	if st := mysql.StartLockStatus(ctx, h, false); !st.Locked {
 		t.Errorf("no %s: %+v, want locked", cnf, st)
 	}
 	for _, c := range []struct {
@@ -243,7 +243,7 @@ func measureBaseDirCase(t *testing.T, c baseDirCase, base, mysqld, runAs string,
 	if st := mysql.CheckStartLock(ctx, h); !st.Locked {
 		t.Errorf("%s: today's check: %+v, want locked", c.name, st)
 	}
-	st := mysql.StartLockStatus(ctx, h)
+	st := mysql.StartLockStatus(ctx, h, false)
 	t.Logf("%s: start lock state %+v", c.name, st)
 	if st.Locked != (c.reason == "") || st.Reason != c.reason {
 		t.Errorf("%s: start lock state %+v, want reason %q", c.name, st, c.reason)
@@ -493,79 +493,83 @@ func p170(path string) string {
 
 var allServiceKinds = []string{mysql.ServiceSystemd, mysql.ServiceInitScript, mysql.ServiceMysqldSafe, mysql.ServiceUnknown}
 
+// notLockedTodayRows are the states in which today's check says not
+// locked, each set up on a locked newBaseDirHost.
+var notLockedTodayRows = []struct {
+	name  string
+	setup func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host
+}{
+	{"no config file known", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
+		l := h.Layout()
+		l.ConfigFile = ""
+		return &baseDirFakeHost{Host: mysql.NewHost(l, nil, nil, probe.RealSystem(), nil), today: h.today, extra: h.extra}
+	}},
+	{"lock directory inside datadir", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
+		l := h.Layout()
+		l.DataDir = filepath.Dir(l.ConfigFile)
+		return &baseDirFakeHost{Host: mysql.NewHost(l, nil, nil, probe.RealSystem(), nil), today: h.today, extra: h.extra}
+	}},
+	{"no line", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
+		if err := os.WriteFile(h.Layout().ConfigFile, []byte("[mysqld]\nuser=nobody\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}},
+	{"no lock file", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
+		if err := os.Remove(lock); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}},
+	{"wrong lock content", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
+		if err := os.WriteFile(lock, []byte("SELECT 1;\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}},
+	{"--print-defaults fails", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
+		h.todayFail = true
+		return h
+	}},
+	{"service account unknown", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
+		h.today = "--user=dbpanel-no-such-user --init_file=" + lock
+		return h
+	}},
+	{"maximum- prefix", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
+		h.today = "--user=nobody --maximum-init_file=/op/m.sql --init_file=" + lock
+		return h
+	}},
+	{"agent's line not read", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
+		h.today = "--user=nobody"
+		return h
+	}},
+	{"prefixed option after the line", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
+		h.today = "--user=nobody --init_file=" + lock + " --loose-init_file=/op/l.sql"
+		return h
+	}},
+	{"other init_file after the line", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
+		h.today = "--user=nobody --init_file=/op/a.sql --init_file=" + lock + " --init_file=/op/b.sql"
+		return h
+	}},
+	{"lock file unreadable by the account", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
+		if err := os.Chmod(lock, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}},
+	{"AppArmor", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
+		t.Cleanup(mysql.SetMACConfinement(func(mysql.Layout) string { return "apparmor" }))
+		return h
+	}},
+}
+
 // TestStartLockNeverLooserThanToday is Behaviour 1's acceptance test:
 // wherever today's check says not locked, the new check says the same,
 // reason included, for every kind, with and without <basedir>/my.cnf.
 func TestStartLockNeverLooserThanToday(t *testing.T) {
 	base := trustedDir(t)
 	ctx := context.Background()
-	for _, row := range []struct {
-		name  string
-		setup func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host
-	}{
-		{"no config file known", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
-			l := h.Layout()
-			l.ConfigFile = ""
-			return &baseDirFakeHost{Host: mysql.NewHost(l, nil, nil, probe.RealSystem(), nil), today: h.today, extra: h.extra}
-		}},
-		{"lock directory inside datadir", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
-			l := h.Layout()
-			l.DataDir = filepath.Dir(l.ConfigFile)
-			return &baseDirFakeHost{Host: mysql.NewHost(l, nil, nil, probe.RealSystem(), nil), today: h.today, extra: h.extra}
-		}},
-		{"no line", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
-			if err := os.WriteFile(h.Layout().ConfigFile, []byte("[mysqld]\nuser=nobody\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			return h
-		}},
-		{"no lock file", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
-			if err := os.Remove(lock); err != nil {
-				t.Fatal(err)
-			}
-			return h
-		}},
-		{"wrong lock content", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
-			if err := os.WriteFile(lock, []byte("SELECT 1;\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			return h
-		}},
-		{"--print-defaults fails", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
-			h.todayFail = true
-			return h
-		}},
-		{"service account unknown", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
-			h.today = "--user=dbpanel-no-such-user --init_file=" + lock
-			return h
-		}},
-		{"maximum- prefix", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
-			h.today = "--user=nobody --maximum-init_file=/op/m.sql --init_file=" + lock
-			return h
-		}},
-		{"agent's line not read", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
-			h.today = "--user=nobody"
-			return h
-		}},
-		{"prefixed option after the line", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
-			h.today = "--user=nobody --init_file=" + lock + " --loose-init_file=/op/l.sql"
-			return h
-		}},
-		{"other init_file after the line", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
-			h.today = "--user=nobody --init_file=/op/a.sql --init_file=" + lock + " --init_file=/op/b.sql"
-			return h
-		}},
-		{"lock file unreadable by the account", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
-			if err := os.Chmod(lock, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			return h
-		}},
-		{"AppArmor", func(t *testing.T, h *baseDirFakeHost, lock string) mysql.Host {
-			t.Cleanup(mysql.SetMACConfinement(func(mysql.Layout) string { return "apparmor" }))
-			return h
-		}},
-	} {
+	for _, row := range notLockedTodayRows {
 		for _, kind := range allServiceKinds {
 			for _, cnf := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/cnf=%v", row.name, kind, cnf), func(t *testing.T) {
@@ -580,7 +584,7 @@ func TestStartLockNeverLooserThanToday(t *testing.T) {
 					if today.Locked || today.Reason == "" {
 						t.Fatalf("row is not a not-locked state today: %+v", today)
 					}
-					if got := mysql.StartLockStatus(ctx, hh); !reflect.DeepEqual(got, today) {
+					if got := mysql.StartLockStatus(ctx, hh, false); !reflect.DeepEqual(got, today) {
 						t.Errorf("new check %+v, today %+v", got, today)
 					}
 				})
@@ -595,7 +599,7 @@ func TestBaseDirJudgedOnlyForInitScript(t *testing.T) {
 	for _, kind := range allServiceKinds {
 		h, lock := newBaseDirHost(t, kind, base, true)
 		h.extra = "--user=nobody --init_file=" + lock + " --init_file=/op/extra.sql"
-		st := mysql.StartLockStatus(ctx, h)
+		st := mysql.StartLockStatus(ctx, h, false)
 		all, er, ea := h.counts()
 		if kind == mysql.ServiceInitScript {
 			if all != 4 || er != 1 || ea != 1 || st.Locked {
@@ -614,7 +618,7 @@ func TestBaseDirJudgedOnlyWhenFileExists(t *testing.T) {
 	ctx := context.Background()
 	h, lock := newBaseDirHost(t, mysql.ServiceInitScript, base, false)
 	h.extra = "--user=nobody --init_file=" + lock + " --init_file=/op/extra.sql"
-	if st := mysql.StartLockStatus(ctx, h); !st.Locked {
+	if st := mysql.StartLockStatus(ctx, h, false); !st.Locked {
 		t.Errorf("no my.cnf: %+v, want locked", st)
 	}
 	if all, er, ea := h.counts(); all != 2 || er+ea != 0 {
@@ -627,7 +631,7 @@ func TestBaseDirJudgedOnlyWhenFileExists(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Remove(cnf) })
 	h.reset()
-	if st := mysql.StartLockStatus(ctx, h); st.Locked {
+	if st := mysql.StartLockStatus(ctx, h, false); st.Locked {
 		t.Errorf("my.cnf: %+v, want not locked", st)
 	}
 	if all, er, ea := h.counts(); all != 4 || er != 1 || ea != 1 {
@@ -637,7 +641,7 @@ func TestBaseDirJudgedOnlyWhenFileExists(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.reset()
-	if st := mysql.StartLockStatus(ctx, h); !st.Locked {
+	if st := mysql.StartLockStatus(ctx, h, false); !st.Locked {
 		t.Errorf("my.cnf gone: %+v, want locked", st)
 	}
 	if all, _, _ := h.counts(); all != 2 {
@@ -651,7 +655,7 @@ func TestBaseDirSkippedWhenAgentMySQLHomeIsBaseDir(t *testing.T) {
 	t.Cleanup(func() { os.Remove(filepath.Join(base, "my.cnf")) })
 	h.extra = "--user=nobody --init_file=" + lock + " --init_file=/op/extra.sql"
 	t.Setenv("MYSQL_HOME", base+"/")
-	if st := mysql.StartLockStatus(context.Background(), h); !st.Locked {
+	if st := mysql.StartLockStatus(context.Background(), h, false); !st.Locked {
 		t.Errorf("%+v, want today's answer (locked)", st)
 	}
 	h.mu.Lock()
@@ -674,7 +678,7 @@ func TestBaseDirSkippedWithoutBasedirRow(t *testing.T) {
 	l.BaseDir = ""
 	h2 := &baseDirFakeHost{Host: mysql.NewHost(l, nil, nil, probe.RealSystem(), nil), today: h.today,
 		extra: "--user=nobody --init_file=" + lock + " --init_file=/op/extra.sql"}
-	if st := mysql.StartLockStatus(context.Background(), h2); !st.Locked {
+	if st := mysql.StartLockStatus(context.Background(), h2, false); !st.Locked {
 		t.Errorf("%+v, want locked", st)
 	}
 	if all, _, _ := h2.counts(); all != 2 {
@@ -690,7 +694,7 @@ func TestBaseDirRunReplacesMySQLHome(t *testing.T) {
 	h, _ := newBaseDirHost(t, mysql.ServiceInitScript, base, true)
 	t.Cleanup(func() { os.Remove(filepath.Join(base, "my.cnf")) })
 	t.Setenv("MYSQL_HOME", "/srv/agent-mysql-home")
-	if st := mysql.StartLockStatus(context.Background(), h); !st.Locked {
+	if st := mysql.StartLockStatus(context.Background(), h, false); !st.Locked {
 		t.Errorf("%+v, want locked", st)
 	}
 	h.mu.Lock()
@@ -723,7 +727,7 @@ func TestBaseDirRunReplacesMySQLHome(t *testing.T) {
 func accountOnlyCheck(t *testing.T, h *baseDirFakeHost, lock, path string) {
 	t.Helper()
 	h.extra = "--user=nobody --init_file=" + lock + " --init_file=/op/extra.sql"
-	st := mysql.StartLockStatus(context.Background(), h)
+	st := mysql.StartLockStatus(context.Background(), h, false)
 	if _, er, ea := h.counts(); er != 0 || ea != 1 {
 		t.Errorf("extra runs as root %d, as the account %d; want 0 and 1", er, ea)
 	}
@@ -821,7 +825,7 @@ func TestBaseDirInitFileAfterAgentLineNotLocked(t *testing.T) {
 	cnf := filepath.Join(base, "my.cnf")
 	t.Cleanup(func() { os.Remove(cnf) })
 	h.extra = "--user=nobody --init_file=/op/a.sql --init_file=" + lock + " --init_file=/op/b.sql"
-	st := mysql.StartLockStatus(context.Background(), h)
+	st := mysql.StartLockStatus(context.Background(), h, false)
 	want := "init_file lain dibaca sesudah baris agent: /op/b.sql; pemeriksaan ini ikut membaca '" + cnf +
 		"', yang bisa dibaca mysqld saat dijalankan mysqld_safe (misalnya saat boot)"
 	if st.Locked || st.Reason != want || !st.Present || st.File != lock {
@@ -832,7 +836,7 @@ func TestBaseDirInitFileAfterAgentLineNotLocked(t *testing.T) {
 	}
 	// A prefixed option after the line: today's text, with the tail.
 	h.extra = "--user=nobody --init_file=" + lock + " --loose-init-file=/op/c.sql"
-	st = mysql.StartLockStatus(context.Background(), h)
+	st = mysql.StartLockStatus(context.Background(), h, false)
 	if want := "opsi --loose-init-file=/op/c.sql dibaca sesudah baris agent; kunci start tidak terjamin" + p170(cnf); st.Locked || st.Reason != want {
 		t.Errorf("%+v\nwant reason %q", st, want)
 	}
@@ -873,7 +877,7 @@ func TestBaseDirTailWholeAtLongestReason(t *testing.T) {
 	cnf := filepath.Join(base, "my.cnf")
 	t.Cleanup(func() { os.Remove(cnf) })
 	h.extra = "--user=nobody --init_file=" + lock + " --init_file=/" + strings.Repeat("ö", 500)
-	st := mysql.StartLockStatus(context.Background(), h)
+	st := mysql.StartLockStatus(context.Background(), h, false)
 	if st.Locked || len(st.Reason) > mysql.MaxStartLockReason || !strings.HasSuffix(st.Reason, p170(cnf)) || !utf8.ValidString(st.Reason) ||
 		!strings.HasPrefix(st.Reason, "init_file lain dibaca sesudah baris agent: /ö") {
 		t.Errorf("%q (%d bytes)", st.Reason, len(st.Reason))
@@ -906,7 +910,7 @@ func TestBaseDirRunErrorNotLocked(t *testing.T) {
 	h, _ := newBaseDirHost(t, mysql.ServiceInitScript, base, true)
 	t.Cleanup(func() { os.Remove(cnf) })
 	h.extraFail = true
-	st := mysql.StartLockStatus(ctx, h)
+	st := mysql.StartLockStatus(ctx, h, false)
 	if want := "konfigurasi efektif MySQL tidak bisa dibaca: mysqld gagal (test)" + p170(cnf); st.Locked || st.Reason != want {
 		t.Errorf("run fails: %+v\nwant reason %q", st, want)
 	}
@@ -920,7 +924,7 @@ func TestBaseDirRunErrorNotLocked(t *testing.T) {
 	}))
 	h2, lock := newBaseDirHost(t, mysql.ServiceInitScript, base, true)
 	h2.extra = "--user=dbpanel-nohome --init_file=" + lock
-	st = mysql.StartLockStatus(ctx, h2)
+	st = mysql.StartLockStatus(ctx, h2, false)
 	if want := "konfigurasi efektif MySQL tidak bisa dibaca: akun layanan MySQL dbpanel-nohome tidak punya direktori home; ~/.my.cnf tidak bisa diperiksa" + p170(cnf); st.Locked || st.Reason != want {
 		t.Errorf("account without a home: %+v\nwant reason %q", st, want)
 	}
@@ -938,7 +942,7 @@ func TestBaseDirAccountOnlyUserDiffers(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.extra = "--user=root --init_file=" + lock
-	st := mysql.StartLockStatus(context.Background(), h)
+	st := mysql.StartLockStatus(context.Background(), h, false)
 	want := "konfigurasi efektif MySQL tidak bisa dibaca: opsi user yang dibaca akun layanan MySQL berbeda (root, bukan nobody); kunci start tidak bisa dipastikan" + p170(cnf)
 	if st.Locked || st.Reason != want {
 		t.Errorf("%+v\nwant reason %q", st, want)
@@ -1021,7 +1025,7 @@ func TestBaseDirUnreadableByAccountNotLocked(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(base, 0o755) })
 	h.extra = "--user=nobody --init_file=" + lock
-	st := mysql.StartLockStatus(context.Background(), h)
+	st := mysql.StartLockStatus(context.Background(), h, false)
 	want := "akun layanan MySQL nobody tidak bisa membaca my.cnf di direktori dasar MySQL; kunci start tidak terjamin" + p170(cnf)
 	if st.Locked || st.Reason != want {
 		t.Errorf("%+v\nwant reason %q", st, want)
@@ -1035,7 +1039,7 @@ func TestBaseDirUnreadableByAccountNotLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.reset()
-	if st := mysql.StartLockStatus(context.Background(), h); !st.Locked {
+	if st := mysql.StartLockStatus(context.Background(), h, false); !st.Locked {
 		t.Errorf("readable: %+v, want locked", st)
 	}
 	if _, er, ea := h.counts(); er != 0 || ea != 1 {
@@ -1052,7 +1056,7 @@ func TestBaseDirBothRunsUserDiffers(t *testing.T) {
 	t.Cleanup(func() { os.Remove(cnf) })
 	h.extra = "--user=nobody --init_file=" + lock
 	h.extraAccount = "--user=root --init_file=" + lock
-	st := mysql.StartLockStatus(context.Background(), h)
+	st := mysql.StartLockStatus(context.Background(), h, false)
 	want := "konfigurasi efektif MySQL tidak bisa dibaca: opsi user yang dibaca akun layanan MySQL berbeda (root, bukan nobody); kunci start tidak bisa dipastikan" + p170(cnf)
 	if st.Locked || st.Reason != want {
 		t.Errorf("%+v\nwant reason %q", st, want)
@@ -1249,7 +1253,7 @@ func TestBaseDirRootServiceAccountNoRun(t *testing.T) {
 		t.Fatalf("today: %+v, want locked", st)
 	}
 	h.reset()
-	st := mysql.StartLockStatus(context.Background(), h)
+	st := mysql.StartLockStatus(context.Background(), h, false)
 	want := "akun layanan MySQL root adalah root; my.cnf di direktori dasar MySQL tidak diperiksa; kunci start tidak terjamin" + p170(cnf)
 	if st.Locked || st.Reason != want {
 		t.Errorf("%+v\nwant reason %q", st, want)

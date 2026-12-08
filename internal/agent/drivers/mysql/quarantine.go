@@ -423,6 +423,9 @@ func (d *Driver) guardQuarantined(ctx context.Context, h Host, now time.Time) er
 	if d.qStartPending {
 		d.qStartPending = false
 		d.reportQuarantineStart(h, at, off, initFile.String, uptime)
+		// The start lock's answer follows the start just judged (and kept)
+		// in this round, not a minute later.
+		d.checkStartLock(ctx, h, now, true)
 	} else if off {
 		d.warn("quarantined server was writable while MySQL ran; read-only put back on")
 		d.relock(h, now, proto.QuarantineWhileRunning)

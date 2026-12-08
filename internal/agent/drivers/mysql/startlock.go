@@ -948,9 +948,36 @@ func readableBy(path, name string) (bool, error) {
 // readEffectiveOptions must agree) and, under AppArmor or SELinux, in a
 // place its profile allows. A locked state is then judged once more
 // against <basedir>/my.cnf for the initscript kind (judgeBaseDir), which
-// can only make it not locked. The state is bounded (boundStartLock).
-func startLockStatus(ctx context.Context, h Host) proto.StartLockState {
-	return boundStartLock(judgeBaseDir(ctx, h, checkStartLock(ctx, h)))
+// can only make it not locked. A state still locked then is not locked
+// while bypassed (Driver.startBypassed: the last start the agent saw did
+// not run the lock file), with bypassReason. Each later step runs only on
+// a locked state and can only unlock it, so the first reason found is the
+// one reported. The state is bounded (boundStartLock).
+func startLockStatus(ctx context.Context, h Host, bypassed bool) proto.StartLockState {
+	st := judgeBaseDir(ctx, h, checkStartLock(ctx, h))
+	if st.Locked && bypassed {
+		st.Locked, st.Reason = false, bypassReason(h.Layout())
+	}
+	return boundStartLock(st)
+}
+
+// bypassReasonFormat is P169 (design D52), %s naming what to check.
+const bypassReasonFormat = "Pada start terakhir yang dilihat agent, MySQL tidak menjalankan berkas kunci start, dan agent tidak menemukan sebabnya. " +
+	"Minta administrator MySQL memeriksa %s; alasan ini berakhir sesudah start berikutnya yang tidak terlihat melewati kunci, selagi agent berjalan"
+
+// bypassReason is P169 for the layout's service kind. The unit or script
+// is named only when it is one of the fixed names the layout is
+// discovered from (systemdUnits, initScripts); anything else, and the
+// mysqld_safe and unknown kinds, get the general words.
+func bypassReason(l Layout) string {
+	what := "perintah yang menjalankan mysqld"
+	switch {
+	case l.ServiceKind == ServiceSystemd && slices.Contains(systemdUnits, l.ServiceName):
+		what = "unit " + l.ServiceName + " dan drop-in-nya"
+	case l.ServiceKind == ServiceInitScript && slices.Contains(initScripts, l.ServiceName):
+		what = "skrip " + l.ServiceName
+	}
+	return fmt.Sprintf(bypassReasonFormat, what)
 }
 
 // baseDirTailFormat is P170 (design D53): the tail on a reason the
@@ -1357,7 +1384,7 @@ func (d *Driver) StartLock() *proto.StartLockState {
 // the quarantine.
 func (d *Driver) lockStart(ctx context.Context, h Host) proto.StartLockState {
 	werr := writeStartLock(ctx, h)
-	st := startLockStatus(ctx, h)
+	st := startLockStatus(ctx, h, d.startBypassed())
 	if werr != nil {
 		d.warn("start lock not written", "err", werr)
 		if !st.Locked {
