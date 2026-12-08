@@ -161,3 +161,27 @@
 - M2: a CSP violation or console error arriving between rounds or after `end` is dropped.
 - M3: visited pattern is a test-supplied label; final URL not compared with the requested path.
 - M4: tour checks only the CSP header's start and sameness. M5: job_retry page form and light job_approve form not opened; dialog coverage by regex over templates. M6: no red run for the route-list or dialog-list derivation. M7: salvage and uploaded-certificate branches never rendered; no deadline on the tour script's stdout read.
+
+## Task D0b (review task-D0b-review.md)
+- M1: three web comments still name P61 instead of P180 (internal/panel/web/handlers_servers.go:1011, handlers_mysql.go:203, web_controls_test.go:508).
+- M2: internal/panel/orchestrator/promote_candidate.go:13 — an inserted comment sentence runs past the paragraph's wrap.
+- M3: commit 870b475's message names one of two timing windows; code is right; no action.
+- Outside the diff: P110's "agar tulisan itu tidak hilang" now also covers Lepas database without drop (D17 replaces P110 with P173; owner text pass). Lepas replika with stop re-checks after its stop commands went out (predates D0b).
+
+## Task D0a-1 (review task-D0a-1-review.md)
+- M1: TestEveryReplicationStarterIsGuardedOrExempt's source scan (promoting_guard_test.go:352) counts only Register calls with a string-literal name; snapshot.go:52 registers mysql.cloneFrom/mysql.dumpFrom through a variable. Nothing missed today; a future starter added through such a helper would pass unclassified. Candidate for the addendum's fix wave.
+- M2: P178's constant comment (promote.go:526) lacks the "not in the spec" mark; one doc-comment line in promoting_guard.go:19 not re-wrapped.
+
+## Task D1 (review task-D1-review.md)
+- M-1: TestStartLockNeverLooserThanToday lacks rows for several of today's reasons (account without a home, hidden home, credential error, ~/.my.cnf user differs, readManagedContent error, odd lock directories).
+- M-2: lockStart (startlock.go:1281) appends "(kunci start gagal ditulis…)" after the P170 tail; the 300-byte bound can cut that suffix mid-word.
+- A world-writable <basedir>/my.cnf is ignored by mysqld (MySQL source), so P170 can name a file mysqld never reads (safe direction); unit tests use 0646/0666 files with a fake host.
+- (D1 re-review 1) N-2: the stricter path check widens account-only mode, where an `!include` of a root-only file from <basedir>/my.cnf is not seen ("belum terjamin" can become "Terkunci"); inside the design's accepted residual, to the owner list with AG-c14.
+- (D1 re-review 1) N-3: readableBy ignores ACLs and directory search bits of the path as written (contrived wrong "Terkunci"); P192 says "tidak bisa membaca" when the check only errored (safe, transient).
+- (D1 re-review 2) R2-M1: startlock_basedir_test.go:286-290 — the kill step does nothing once mysqld_safe itself has exited; an orphaned mysqld can survive in edge cases.
+- (D1 re-review 2, outside the diff) P193 can name the wrong account (first-vs-last --user, AG-c13); the result stays "belum terjamin".
+
+## Task D0a-2 (review task-D0a-2-review.md)
+- M1: the report's proof of the ordinary flows cites a test that never reaches configureMayLift; the three tests that do prove it are named in the ledger. No code change.
+- M2: cli.go:51 usage line still says "buka kunci master dan hapus kunci promosi"; on a non-master the command now only removes the lock. To D20 / the addendum's fix wave.
+- M3: `unlock-master --ya` prints P4 ("berubah selama Anda membaca") if the lock changes just before the flock, though with --ya nothing was read. Cosmetic.
