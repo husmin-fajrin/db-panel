@@ -73,8 +73,10 @@ func failedLoadJob(t *testing.T, g *promoteRig, fa *fakeAgent, kind, id string) 
 // the candidate of a sent, partial EMERGENCY promote (no lock record, the
 // old master back and pinned master, the gate green), Resync ulang,
 // Tambah database, Lepas database with its data, and Ulangi of a failed
-// load are refused with P110 before anything is sent to the candidate.
-// The same loads on another replica of the topology are not.
+// load are refused with P110 before anything is sent to the candidate;
+// so are Setujui of a waiting load and the loads once the job is past the
+// point of no return (D0b). The same loads on another replica of the
+// topology are not.
 func TestCandidateLoadRefusedWhilePromoteUnfinished(t *testing.T) {
 	ctx := context.Background()
 	g := newPromoteRig(t)
@@ -108,6 +110,32 @@ func TestCandidateLoadRefusedWhilePromoteUnfinished(t *testing.T) {
 	failedLoadJob(t, g, g.c, KindResyncReplica, resyncJob)
 	wantCandidateLoad(t, e, "Ulangi of a failed resync", e.r.Retry(resyncJob, JobAck{}),
 		wantP110(id, "Resync ulang"), g.c, mark)
+
+	// Setujui of a waiting load (review gap, D0b): refused alike, the job
+	// still waiting.
+	const waitingJob = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+	e.storeOldJob(waitingJob, KindResyncReplica, g.c.id, g.topo.ID, []string{"Periksa", "Salin"},
+		jobState{MasterServerID: g.m.id}, 0, store.JobWaiting)
+	err = e.r.Approve(waitingJob, JobAck{})
+	if !errors.Is(err, ErrCandidateLoad) || err.Error() != wantP110(id, "Resync ulang") {
+		t.Fatalf("Setujui of a waiting resync = %v\nwant %q", err, wantP110(id, "Resync ulang"))
+	}
+	if got := g.c.cmds(mark); len(got) != 0 {
+		t.Fatalf("Setujui: sent %v to the candidate after the refusal", got)
+	}
+	if j, _, err := e.st.GetJob(waitingJob); err != nil || j.Status != store.JobWaiting {
+		t.Fatalf("waiting job after the refusal = %+v, %v", j, err)
+	}
+	if err := e.st.UpdateJob(waitingJob, store.JobCanceled, 0, "uji", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Past the point of no return (review gap, D0b): held as well.
+	e.setState(id, func(st *jobState) { st.PastPoint = true })
+	_, err = e.r.StartResync(ctx, ResyncParams{ServerID: g.c.id})
+	wantCandidateLoad(t, e, "Resync ulang past the point", err, wantP110(id, "Resync ulang"), g.c, mark)
+	_, err = e.r.StartRemoveDatabases(ctx, g.c.id, []string{"b"}, true)
+	wantCandidateLoad(t, e, "Lepas database past the point", err, wantP110(id, "Lepas database"), g.c, mark)
 
 	// Another replica of the topology: as before.
 	rid, err := e.r.StartResync(ctx, ResyncParams{ServerID: g.b.id})

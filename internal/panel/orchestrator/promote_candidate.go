@@ -10,7 +10,8 @@ import (
 
 // A load (Resync ulang, Tambah database, Lepas database with its data,
 // Buat replika, and their Ulangi) drops, reloads or overwrites data on its
-// target server. On the candidate of a promote whose mysql.promote was
+// target server; Lepas database without its data stops replication and
+// rewrites the filter there, and is held alike (D0b). On the candidate of a promote whose mysql.promote was
 // sent and that is not finished, the candidate may already have opened
 // writes and taken writes of its own as the new master; a load from the
 // old master would destroy them (T1 of the fix wave, ruling R111). The

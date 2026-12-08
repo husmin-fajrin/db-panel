@@ -827,3 +827,74 @@ func TestAddExistingRefusesFollowedNameIgnoringCase(t *testing.T) {
 	}
 	wantNoDrop(t, r, mark)
 }
+
+// TestRemoveDatabasesWithoutDropRefusedOnCandidate (D0b, N-1): Lepas
+// database without dropping the data still stops replication, rewrites
+// the filter and starts replication on its replica, which on the
+// candidate of a sent, unfinished promote may already be the new master.
+// It is refused there with P110 before anything is sent (sent, and past
+// the point of no return), and so are Ulangi and Setujui of an older
+// remove_databases job without drop; once the promote is superseded with
+// P111. On another replica of the topology it starts as before.
+func TestRemoveDatabasesWithoutDropRefusedOnCandidate(t *testing.T) {
+	ctx := context.Background()
+	g := newPromoteRig(t)
+	e := g.e
+	id, _, _ := g.sentUnanswered(t, true)
+	g.oldMasterBack(t)
+	for _, fa := range []*fakeAgent{g.c, g.b} {
+		if err := e.st.SetReplicaDatabases(fa.id, []string{"a", "b"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const what = "Lepas database"
+	mark := g.c.mark()
+	_, err := e.r.StartRemoveDatabases(ctx, g.c.id, []string{"b"}, false)
+	wantCandidateLoad(t, e, "Lepas database without drop", err, wantP110(id, what), g.c, mark)
+
+	// Ulangi of an older failed remove_databases without drop.
+	st := jobState{MasterServerID: g.m.id, Databases: []string{"a", "b"}, Change: []string{"b"}}
+	const failedJob = "d0b0d0b0d0b0d0b0d0b0d0b0d0b0d0b1"
+	e.storeOldJob(failedJob, KindRemoveDatabases, g.c.id, g.topo.ID, removeDatabasesStepNames(), st, 0, store.JobFailed)
+	wantCandidateLoad(t, e, "Ulangi of a failed Lepas database", e.r.Retry(failedJob, JobAck{}), wantP110(id, what), g.c, mark)
+
+	// Setujui of a waiting one: refused, still waiting, nothing sent.
+	const waitingJob = "d0b0d0b0d0b0d0b0d0b0d0b0d0b0d0b2"
+	e.storeOldJob(waitingJob, KindRemoveDatabases, g.c.id, g.topo.ID, removeDatabasesStepNames(), st, 0, store.JobWaiting)
+	err = e.r.Approve(waitingJob, JobAck{})
+	if !errors.Is(err, ErrCandidateLoad) || err.Error() != wantP110(id, what) {
+		t.Fatalf("Setujui of a waiting Lepas database = %v\nwant %q", err, wantP110(id, what))
+	}
+	if got := g.c.cmds(mark); len(got) != 0 {
+		t.Fatalf("Setujui: sent %v to the candidate after the refusal", got)
+	}
+	if j, _, err := e.st.GetJob(waitingJob); err != nil || j.Status != store.JobWaiting {
+		t.Fatalf("waiting job after the refusal = %+v, %v", j, err)
+	}
+	if err := e.st.UpdateJob(waitingJob, store.JobCanceled, 0, "uji", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Past the point of no return.
+	e.setState(id, func(st *jobState) { st.PastPoint = true })
+	_, err = e.r.StartRemoveDatabases(ctx, g.c.id, []string{"b"}, false)
+	wantCandidateLoad(t, e, "Lepas database without drop past the point", err, wantP110(id, what), g.c, mark)
+
+	// Another replica of the topology: as before (a start let through
+	// ends at its first agent call).
+	g.b.fail("mysql.stopReplica", "uji: tidak dijalankan")
+	rid, err := e.r.StartRemoveDatabases(ctx, g.b.id, []string{"b"}, false)
+	if err != nil {
+		t.Fatalf("Lepas database without drop of another replica: %v", err)
+	}
+	e.waitIdle(rid)
+
+	// A newer promote job of the topology supersedes it: P111.
+	e.storeOldJob(fmt.Sprintf("%032x", 0xd0b9), KindPromoteEmergency, g.b.id, g.topo.ID, []string{"x"}, jobState{}, 0,
+		store.JobFailed)
+	if r := e.r.Superseded(id); r == "" {
+		t.Fatal("promote not superseded by a newer promote job")
+	}
+	_, err = e.r.StartRemoveDatabases(ctx, g.c.id, []string{"b"}, false)
+	wantCandidateLoad(t, e, "Lepas database without drop, promote superseded", err, wantP111(id, what), g.c, mark)
+}

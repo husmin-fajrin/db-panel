@@ -267,11 +267,16 @@ func retryLoadVerb(j store.Job) string {
 }
 
 // refuseRetryWhileLockMayStand is refuseWhileLockMayStand for an Ulangi
-// of j: a failed load retried inside the window lifts read-only as a new
-// one would.
+// (or Setujui) of j: a failed load retried inside the window lifts
+// read-only as a new one would. A remove_databases job without drop lifts
+// nothing, but it rewrites the replica's filter as a new one would: it is
+// held on the candidate of an unfinished promote alone (D0b, N-1).
 func (r *Runner) refuseRetryWhileLockMayStand(j store.Job) error {
 	what := retryLoadVerb(j)
 	if what == "" {
+		if j.Kind == KindRemoveDatabases {
+			return r.refuseCandidateLoad(j.ServerID, "Lepas database")
+		}
 		return nil
 	}
 	// Its target may be the candidate of an unfinished promote (T1).
