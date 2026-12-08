@@ -155,3 +155,9 @@
 - msgTokenNotKept's code comment (handlers_settings.go:375, :434) says P82; the id is P88.
 - Task 26 fix N1–N5 (README gap paragraph on an unfinished promote): scope words "dua keadaan"; P45's condition missing from the half-locked bullet; "panel tidak menolak Hapus server" overstated; "Hubungi pengembang dbpanel" undefined contact; nothing on what is left after Hapus. Also: "keadaan 2" label not used elsewhere; root steps 3 and 5 name Ulangi, gone after a detach. One README pass in the final fix wave.
 - Controller: add the promote-with-no-exit item (candidate gone for good) to the plan's "Dibawa ke pemilik" before the owner report.
+
+## Task 27
+- M1: tour skips a method-less router pattern as non-GET; a GET route registered outside web/router.go is invisible to it.
+- M2: a CSP violation or console error arriving between rounds or after `end` is dropped.
+- M3: visited pattern is a test-supplied label; final URL not compared with the requested path.
+- M4: tour checks only the CSP header's start and sameness. M5: job_retry page form and light job_approve form not opened; dialog coverage by regex over templates. M6: no red run for the route-list or dialog-list derivation. M7: salvage and uploaded-certificate branches never rendered; no deadline on the tour script's stdout read.
