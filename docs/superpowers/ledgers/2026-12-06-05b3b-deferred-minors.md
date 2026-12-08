@@ -185,3 +185,15 @@
 - M1: the report's proof of the ordinary flows cites a test that never reaches configureMayLift; the three tests that do prove it are named in the ledger. No code change.
 - M2: cli.go:51 usage line still says "buka kunci master dan hapus kunci promosi"; on a non-master the command now only removes the lock. To D20 / the addendum's fix wave.
 - M3: `unlock-master --ya` prints P4 ("berubah selama Anda membaca") if the lock changes just before the flock, though with --ya nothing was read. Cosmetic.
+
+## Task D2 (review task-D2-review.md)
+- M1 (triage: weigh for FIX BEFORE MERGE): an unreadable or corrupt start-result file fails open to "Terkunci" (currentStartState, start_result.go:162-185); a read error heals within a minute, a corrupt file stays wrong until the next start. Older start-result code shares it (the existing bypass alert disappears in the same case).
+- M2: after a server leaves quarantine a stale P169 can stay up to startLockRetry (one minute); fix: force the check when clearStartResult removed something. TestBypassReasonGoneOutsideQuarantine uses a fresh driver and does not cover it.
+- M3: the e2e never shows "penjaga mengunci lagi" (README promises it); `--persisted-globals-load=OFF` on the bypassing start would exercise the relock.
+- M4: when lockStart's write fails on a server already showing P169, the 300-byte bound cuts the " (kunci start gagal ditulis: …)" tail to a fragment.
+- Outside the diff: O1 after an agent restart the first round can judge a still-running bypassing mysqld "ok" and end the record (design accepts it for the existing alert); O2 = AG-c16; O3 = AG-c15; O4 P169's first sentence is loose after a failed start (text mandated verbatim; owner text list).
+- D16a M-2: `decideSentWith` is callable package-wide (only tests and `decideSent` should call it).
+- D16a M-4: one design difference missing from the report's list; the fix round names its commit by subject.
+- D18 N-1: start log line "refused until the agent starts again" is also written when only the mark could not be removed.
+- D18: "permintaan persetujuan tidak bisa dibuat: %v" (strict.go) names no exit while the pin folder is broken; give it P200's ending.
+- D18: residual — neither file readable at start, removal failed, and the clock set back: a used approval dated after the start is not refused.
