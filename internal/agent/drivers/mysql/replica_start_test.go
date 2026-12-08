@@ -441,7 +441,8 @@ const (
 		"dan PERSIST_RO_VARIABLES_ADMIN; pernyataan GRANT untuk hak yang dilaporkan kurang, dengan nama akunnya, ada di halaman " +
 		"server ini di panel (klik Segarkan dulu). Pada server yang terkunci baca-saja, administrator MySQL menjalankan GRANT " +
 		"itu di server ini sebagai root MySQL, dalam satu sesi dan tanpa masuk log biner: SET SESSION sql_log_bin = 0; SET " +
-		"GLOBAL super_read_only = OFF; pernyataan GRANT itu; SET GLOBAL super_read_only = ON. Bila sebabnya " +
+		"@dbpanel_sro = @@global.super_read_only; SET GLOBAL super_read_only = OFF; pernyataan GRANT itu; SET GLOBAL " +
+		"super_read_only = @dbpanel_sro. Bila sebabnya " +
 		"persisted_globals_load=OFF: hapus pengaturan itu dari konfigurasi MySQL server ini, lalu restart MySQL di server ini. " +
 		"Sesudah itu jalankan promote lagi"
 	// p191 is the job log line of a resume that found replication had

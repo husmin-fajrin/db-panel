@@ -3,6 +3,7 @@ package mysql_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -870,12 +871,15 @@ func TestGrantsCheckOnQuarantinedHasNoFixSQL(t *testing.T) {
 const (
 	p210 = "akun %s belum punya semua hak yang dibutuhkan. Server ini terkunci baca-saja (super_read_only=ON), jadi GRANT " +
 		"biasa ditolak MySQL (galat 1290): jalankan pernyataan berikut di server ini sebagai root MySQL, semuanya dalam satu " +
-		"sesi (SET SESSION sql_log_bin = 0 menjaga GRANT itu di luar log biner, dan pernyataan terakhir mengunci server ini " +
-		"lagi), lalu periksa ulang"
+		"sesi (SET SESSION sql_log_bin = 0 menjaga GRANT itu di luar log biner, dan pernyataan terakhir mengembalikan kunci " +
+		"seperti semula), lalu periksa ulang. Bila satu pernyataan gagal di tengah jalan, tetap jalankan pernyataan terakhir " +
+		"di sesi yang sama. Bila sesinya terputus, nilai @dbpanel_sro ikut hilang dan pernyataan terakhir ditolak MySQL " +
+		"(galat 1231): jalankan SELECT @@global.read_only; bila jawabannya 1, server ini tadinya terkunci, jadi jalankan " +
+		"SET GLOBAL super_read_only = ON; bila 0, server ini tidak terkunci, jadi jangan jalankan apa-apa"
 	p211 = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu periksa ulang. " +
 		"Kunci baca-saja server ini tidak bisa dibaca (%v): bila MySQL menolak GRANT itu dengan galat 1290 (super_read_only), " +
-		"jalankan dalam satu sesi root: SET SESSION sql_log_bin = 0; SET GLOBAL super_read_only = OFF; pernyataan GRANT itu; " +
-		"SET GLOBAL super_read_only = ON"
+		"jalankan dalam satu sesi root: SET SESSION sql_log_bin = 0; SET @dbpanel_sro = @@global.super_read_only; SET GLOBAL " +
+		"super_read_only = OFF; pernyataan GRANT itu; SET GLOBAL super_read_only = @dbpanel_sro"
 	grantsPlain = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu periksa ulang"
 )
 
@@ -892,8 +896,8 @@ func TestGrantsFixFollowsReadOnlyLock(t *testing.T) {
 	locked := base
 	locked.SuperReadOnly = true
 	c := wantCheck(t, mysql.EvaluatePreflight(p, locked), "grants", proto.CheckFail)
-	wantSQL := append(append([]string{"SET SESSION sql_log_bin = 0", "SET GLOBAL super_read_only = OFF"}, missing...),
-		"SET GLOBAL super_read_only = ON")
+	wantSQL := append(append([]string{"SET SESSION sql_log_bin = 0", "SET @dbpanel_sro = @@global.super_read_only",
+		"SET GLOBAL super_read_only = OFF"}, missing...), "SET GLOBAL super_read_only = @dbpanel_sro")
 	if c.Detail != fmt.Sprintf(p210, "adm@localhost") || !reflect.DeepEqual(c.FixSQL, wantSQL) {
 		t.Errorf("locked:\n detail %q\nFixSQL %q\nwant %q\n%q", c.Detail, c.FixSQL, fmt.Sprintf(p210, "adm@localhost"), wantSQL)
 	}
@@ -926,6 +930,12 @@ func TestGrantsFixRunsOnLockedReplica(t *testing.T) {
 	if c.Detail != fmt.Sprintf(p210, "limited@%") || len(c.FixSQL) < 3 || c.FixSQL[0] != "SET SESSION sql_log_bin = 0" {
 		t.Fatalf("locked replica: detail %q, FixSQL %q", c.Detail, c.FixSQL)
 	}
+	// R137: nothing in them forces the lock ON; the last puts back what
+	// the second saved.
+	if slices.Contains(c.FixSQL, "SET GLOBAL super_read_only = ON") ||
+		c.FixSQL[len(c.FixSQL)-1] != "SET GLOBAL super_read_only = @dbpanel_sro" {
+		t.Errorf("FixSQL %q forces the lock or does not restore it", c.FixSQL)
+	}
 	before := gtidExecuted(t, root)
 	conn, err := root.Conn(context.Background())
 	if err != nil {
@@ -944,4 +954,88 @@ func TestGrantsFixRunsOnLockedReplica(t *testing.T) {
 		t.Errorf("after the fix: super_read_only=%v read_only=%v; want both ON", sro, ro)
 	}
 	wantCheck(t, callPreflight(t, h, p), "grants", proto.CheckOK)
+}
+
+// TestGrantsLockRestoreSequenceRealMysqld (D0c fix round 2, R137)
+// measures the sequence that saves the lock in the session and puts it
+// back: (a) on a locked server the privilege is granted, both flags stay
+// ON and gtid_executed is unchanged; (b) on a server with both flags OFF
+// both stay OFF; (c) read_only after the OFF and after the restore; (d) a
+// session dropped after the OFF.
+func TestGrantsLockRestoreSequenceRealMysqld(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	root := rootDB(t, inst)
+	ctx := context.Background()
+	for i, locked := range []bool{true, false} {
+		user := fmt.Sprintf("seq%d", i)
+		flag := map[bool]string{true: "ON", false: "OFF"}[locked]
+		execAll(t, root, "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF",
+			"CREATE USER '"+user+"'@'%' IDENTIFIED BY 'pw-1'",
+			"SET PERSIST read_only = "+flag, "SET PERSIST super_read_only = "+flag)
+		before := gtidExecuted(t, root)
+		conn, err := root.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readRO := func(what string) {
+			var sro, ro string
+			if err := conn.QueryRowContext(ctx, "SELECT @@global.super_read_only, @@global.read_only").Scan(&sro, &ro); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("locked=%v %s: super_read_only=%s read_only=%s", locked, what, sro, ro)
+		}
+		readRO("before")
+		for _, q := range []string{"SET SESSION sql_log_bin = 0", "SET @dbpanel_sro = @@global.super_read_only",
+			"SET GLOBAL super_read_only = OFF", "GRANT SYSTEM_VARIABLES_ADMIN ON *.* TO '" + user + "'@'%'",
+			"SET GLOBAL super_read_only = @dbpanel_sro"} {
+			_, err := conn.ExecContext(ctx, q)
+			t.Logf("locked=%v %s -> err %v", locked, q, err)
+			if err != nil {
+				t.Fatalf("%s refused: %v", q, err)
+			}
+			if q == "SET GLOBAL super_read_only = OFF" {
+				readRO("after OFF")
+			}
+		}
+		readRO("after the restore")
+		conn.Close()
+		if after := gtidExecuted(t, root); after != before {
+			t.Errorf("locked=%v: gtid_executed %q -> %q", locked, before, after)
+		}
+		if sro, ro := readOnly(t, root); sro != locked || ro != locked {
+			t.Errorf("locked=%v: after: super_read_only=%v read_only=%v; want both %v", locked, sro, ro, locked)
+		}
+		var n int
+		if err := root.QueryRow(`SELECT COUNT(*) FROM mysql.global_grants WHERE USER = ? AND PRIV = 'SYSTEM_VARIABLES_ADMIN'`,
+			user).Scan(&n); err != nil || n != 1 {
+			t.Errorf("locked=%v: privilege rows %d, %v; want 1", locked, n, err)
+		}
+		// (d) the session dropped after the OFF: the saved value is gone;
+		// read_only still tells a locked server from an unlocked one, and
+		// the last statement in a new session sets nothing.
+		c1, err := root.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range []string{"SET @dbpanel_sro = @@global.super_read_only", "SET GLOBAL super_read_only = OFF"} {
+			if _, err := c1.ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c1.Raw(func(any) error { return driver.ErrBadConn }) // drop it
+		c1.Close()
+		c2, err := root.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c2.ExecContext(ctx, "SET GLOBAL super_read_only = @dbpanel_sro")
+		t.Logf("locked=%v (d) the last statement in a new session -> err %v", locked, err)
+		c2.Close()
+		sro, ro := readOnly(t, root)
+		t.Logf("locked=%v (d) after a dropped session: super_read_only=%v read_only=%v", locked, sro, ro)
+		if err == nil || sro || ro != locked {
+			t.Errorf("locked=%v (d): err %v, super_read_only=%v read_only=%v; want an error, OFF, read_only %v", locked, err, sro, ro, locked)
+		}
+		execAll(t, root, "SET GLOBAL super_read_only = "+flag)
+	}
 }

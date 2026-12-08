@@ -307,8 +307,7 @@ func evaluatePreflight(p proto.PreflightParams, f preflightFacts) proto.Prefligh
 			c.FixSQL = f.MissingGrants
 		case f.SuperReadOnly:
 			c.Detail = fmt.Sprintf(grantsLockedText, f.Account)
-			c.FixSQL = append(append([]string{"SET SESSION sql_log_bin = 0", "SET GLOBAL super_read_only = OFF"}, f.MissingGrants...),
-				"SET GLOBAL super_read_only = ON")
+			c.FixSQL = lockedGrantSession(f.MissingGrants)
 		default:
 			c.Detail = fmt.Sprintf(grantsPlainText, f.Account)
 			c.FixSQL = f.MissingGrants
@@ -346,17 +345,19 @@ const (
 	grantsPlainText = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu periksa ulang"
 	// grantsLockedText (P210, not in the spec): the same on a server with
 	// super_read_only ON, where MySQL refuses a plain GRANT (error 1290);
-	// FixSQL holds the one root session of Step 3 (a5) of D0c.
+	// FixSQL holds lockedGrantSession. Measured for the dropped session
+	// (D0c fix round 2): the saved value is gone, the last statement is
+	// refused with error 1231, and read_only still reads 1 only on a
+	// server that was locked.
 	grantsLockedText = "akun %s belum punya semua hak yang dibutuhkan. Server ini terkunci baca-saja (super_read_only=ON), " +
 		"jadi GRANT biasa ditolak MySQL (galat 1290): jalankan pernyataan berikut di server ini sebagai root MySQL, semuanya " +
-		"dalam satu sesi (SET SESSION sql_log_bin = 0 menjaga GRANT itu di luar log biner, dan pernyataan terakhir mengunci " +
-		"server ini lagi), lalu periksa ulang"
-	// grantsLockUnreadText (P211, not in the spec): the lock could not be
-	// read; FixSQL holds the plain GRANT statements.
-	grantsLockUnreadText = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu " +
-		"periksa ulang. Kunci baca-saja server ini tidak bisa dibaca (%v): bila MySQL menolak GRANT itu dengan galat 1290 " +
-		"(super_read_only), jalankan dalam satu sesi root: SET SESSION sql_log_bin = 0; SET GLOBAL super_read_only = OFF; " +
-		"pernyataan GRANT itu; SET GLOBAL super_read_only = ON"
+		"dalam satu sesi (SET SESSION sql_log_bin = 0 menjaga GRANT itu di luar log biner, dan pernyataan terakhir " +
+		"mengembalikan kunci seperti semula), lalu periksa ulang. Bila satu pernyataan gagal di tengah jalan, tetap jalankan " +
+		"pernyataan terakhir di sesi yang sama. Bila sesinya terputus, nilai " + lockSavedVar + " ikut hilang dan pernyataan " +
+		"terakhir ditolak MySQL (galat 1231): jalankan SELECT @@global.read_only; bila jawabannya 1, server ini tadinya " +
+		"terkunci, jadi jalankan SET GLOBAL super_read_only = ON; bila 0, server ini tidak terkunci, jadi jangan jalankan apa-apa"
+	// grantsLockUnreadText (P211, not in the spec) is below, built from
+	// lockedGrantSessionText.
 	grantsQuarantinedText = "akun %s belum punya semua hak yang dibutuhkan. Jalankan di server ini: sudo dbpanel " +
 		"agent grant-admin, lalu tekan \"Ulangi dari tahap ini\" pada pekerjaan di panel."
 	dedicatedQuarantinedText = "Untuk tiap database itu jalankan di server ini: sudo dbpanel agent drop-database " +
@@ -728,3 +729,29 @@ func worstStatus(checks []proto.Check) string {
 }
 
 func gigabytes(b uint64) string { return fmt.Sprintf("%.2f GB", float64(b)/(1<<30)) }
+
+// lockSavedVar is the session variable lockedGrantSession keeps the lock in.
+const lockSavedVar = "@dbpanel_sro"
+
+// lockedGrantSession is the one root session that runs grants on a server
+// that may be locked read-only (R137): out of the binary log, the lock
+// saved, lifted, the grants, then the lock put back as it was, never
+// forced ON. Measured on MySQL 8.0 (D0c fix round 2): on a locked server
+// the grants land, both flags read ON again and gtid_executed is
+// unchanged; on an unlocked one both flags stay OFF.
+func lockedGrantSession(grants []string) []string {
+	out := []string{"SET SESSION sql_log_bin = 0", "SET " + lockSavedVar + " = @@global.super_read_only",
+		"SET GLOBAL super_read_only = OFF"}
+	out = append(out, grants...)
+	return append(out, "SET GLOBAL super_read_only = "+lockSavedVar)
+}
+
+// lockedGrantSessionText is lockedGrantSession written in a text, the
+// grants named "pernyataan GRANT itu" (P190, P211).
+var lockedGrantSessionText = strings.Join(lockedGrantSession([]string{"pernyataan GRANT itu"}), "; ")
+
+// grantsLockUnreadText (P211, not in the spec): the lock could not be
+// read; FixSQL holds the plain GRANT statements.
+var grantsLockUnreadText = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu " +
+	"periksa ulang. Kunci baca-saja server ini tidak bisa dibaca (%v): bila MySQL menolak GRANT itu dengan galat 1290 " +
+	"(super_read_only), jalankan dalam satu sesi root: " + lockedGrantSessionText

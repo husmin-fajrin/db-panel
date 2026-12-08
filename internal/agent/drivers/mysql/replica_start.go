@@ -158,19 +158,18 @@ var replicaStartDB = replicaStartMySQL{
 
 // P190 (not in the design) refuses the opening of writes when the value
 // cannot be persisted: the head carries the cause; the whole text adds
-// what to do about each cause.
-const (
-	textReplicaStartOffHead = "pengaman agar replikasi server ini tidak berjalan sendiri saat MySQL dinyalakan ulang " +
-		"(skip_replica_start) tidak bisa dipasang: %s; tulis belum dibuka"
-	textReplicaStartOffTail = ". Jalankan promote lagi. Bila tetap gagal, sebabnya diperbaiki di server ini, bukan dari panel. " +
-		"Bila sebabnya hak akses yang kurang (MySQL menjawab \"Access denied\"): akun MySQL yang dipakai agent butuh hak " +
-		"SYSTEM_VARIABLES_ADMIN dan PERSIST_RO_VARIABLES_ADMIN; pernyataan GRANT untuk hak yang dilaporkan kurang, dengan nama " +
-		"akunnya, ada di halaman server ini di panel (klik Segarkan dulu). Pada server yang terkunci baca-saja, administrator " +
-		"MySQL menjalankan GRANT itu di server ini sebagai root MySQL, dalam satu sesi dan tanpa masuk log biner: SET SESSION " +
-		"sql_log_bin = 0; SET GLOBAL super_read_only = OFF; pernyataan GRANT itu; SET GLOBAL super_read_only = ON. Bila " +
-		"sebabnya persisted_globals_load=OFF: hapus pengaturan itu dari konfigurasi MySQL server ini, lalu restart MySQL di " +
-		"server ini. Sesudah itu jalankan promote lagi"
-)
+// what to do about each cause. The root session is lockedGrantSession's.
+const textReplicaStartOffHead = "pengaman agar replikasi server ini tidak berjalan sendiri saat MySQL dinyalakan ulang " +
+	"(skip_replica_start) tidak bisa dipasang: %s; tulis belum dibuka"
+
+var textReplicaStartOffTail = ". Jalankan promote lagi. Bila tetap gagal, sebabnya diperbaiki di server ini, bukan dari panel. " +
+	"Bila sebabnya hak akses yang kurang (MySQL menjawab \"Access denied\"): akun MySQL yang dipakai agent butuh hak " +
+	"SYSTEM_VARIABLES_ADMIN dan PERSIST_RO_VARIABLES_ADMIN; pernyataan GRANT untuk hak yang dilaporkan kurang, dengan nama " +
+	"akunnya, ada di halaman server ini di panel (klik Segarkan dulu). Pada server yang terkunci baca-saja, administrator " +
+	"MySQL menjalankan GRANT itu di server ini sebagai root MySQL, dalam satu sesi dan tanpa masuk log biner: " +
+	lockedGrantSessionText + ". Bila " +
+	"sebabnya persisted_globals_load=OFF: hapus pengaturan itu dari konfigurasi MySQL server ini, lalu restart MySQL di " +
+	"server ini. Sesudah itu jalankan promote lagi"
 
 // The seven causes of P190's %s. causeFileUnread and causeGlobalsUnread
 // (P212, P213) were added in D0c's fix round 1.
