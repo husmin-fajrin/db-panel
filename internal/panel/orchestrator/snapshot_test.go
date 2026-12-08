@@ -507,7 +507,10 @@ func TestDumpUserWarningUsesPanelStatement(t *testing.T) {
 	const good = "GRANT FLUSH_TABLES ON *.* TO 'adm'@'%' WITH GRANT OPTION"
 	pad := strings.Repeat("ɐ", 40)
 	p73 := fmt.Sprintf(textDumpGrant, good)
-	p74 := textDumpReload + " " + textDumpUnmatched
+	// P121 (Task 14 fix 2 m1, was P74), as a whole string.
+	p74 := textDumpReload + " Panel tidak bisa mencocokkan peringatan agent master tentang akun dump ini dengan " +
+		"akun admin MySQL master yang tercatat, jadi perintahnya tidak ditampilkan. Buka halaman server master dan " +
+		"klik Segarkan; hak yang kurang lalu tampil di sana."
 	cases := []struct {
 		name, account, warning, want string
 	}{

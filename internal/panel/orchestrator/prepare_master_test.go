@@ -484,8 +484,11 @@ func TestPrepareMasterErrorUsesPanelStatement(t *testing.T) {
 		"GRANT SUPER ON *.* TO 'adm'@'%'",
 	}
 	const allOK = "akun MySQL admin kurang hak; jalankan GRANT berikut di server ini lalu Segarkan: " + good + "; " + goodGO
-	const some = "akun MySQL admin kurang hak. " + grants.TextUnknownGrants +
-		" Sebelum itu, jalankan GRANT berikut di server ini: " + good + "; " + goodGO
+	// P122 (Task 14 M5, was P70): the statements first, then T28, so
+	// nothing reads as coming "before" an unclear step.
+	const some = "akun MySQL admin kurang hak; jalankan GRANT berikut di server ini: " + good + "; " + goodGO +
+		". Agent melaporkan hak yang kurang dalam bentuk yang tidak dikenal panel, jadi perintahnya tidak ditampilkan. " +
+		"Klik Segarkan; bila tetap begini, perbarui agent server ini."
 	const none = "akun MySQL admin kurang hak. " + grants.TextUnknownGrants
 	cases := []struct {
 		name, account string

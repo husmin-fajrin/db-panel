@@ -772,6 +772,40 @@ func TestJobPageSupersededBeforeGate(t *testing.T) {
 	wantCalls(t, f, "retry "+resyncJob)
 }
 
+// TestJobPageRetryRefusedBeforeGate (final review web M5, Task 18 M-A):
+// Ulangi of a job whose Ulangi the orchestrator refuses whatever is acked
+// (RetryRefused) is refused with those words before its gate is judged or
+// its token used; once it is not refused, the same token goes on.
+func TestJobPageRetryRefusedBeforeGate(t *testing.T) {
+	e, f, _ := controlEnv(t)
+	c := e.cookie()
+	failedResyncJob(t, e, f, resyncJob, "gudang", "toko")
+	f.setGate(redDisk)
+	refusal := orchestrator.ErrPromoteRetryBeforePoint.Error()
+	f.mu.Lock()
+	f.retryRefused = map[string]string{resyncJob: refusal}
+	f.mu.Unlock()
+
+	form := withToken(t, e, url.Values{}, "job_retry:"+resyncJob, "job", 2)
+	rec := e.do("POST", "/jobs/"+resyncJob+"/retry", form, c)
+	wantCode(t, rec, http.StatusConflict)
+	wantBody(t, rec, template.HTMLEscapeString(refusal))
+	wantNoBody(t, rec, wantG14Disk, "Kosongkan ruang")
+	wantCalls(t, f)
+	if got := f.gateInputs(); len(got) != 0 {
+		t.Fatalf("gate judged for a refused Ulangi: %+v", got)
+	}
+
+	// The token was not spent: the same one goes on once not refused.
+	f.mu.Lock()
+	f.retryRefused = nil
+	f.mu.Unlock()
+	f.setGate(nil)
+	rec = e.do("POST", "/jobs/"+resyncJob+"/retry", form, c)
+	wantCode(t, rec, http.StatusSeeOther)
+	wantCalls(t, f, "retry "+resyncJob)
+}
+
 // TestRetryPrepareNoRefreshOnStaleRed: /retry/prepare reads no inventory
 // while the job's gate is held by the master-pin row of a master whose
 // report is not live (monitor.Live, as the gate judges it): no read can

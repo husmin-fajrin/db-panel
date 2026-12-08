@@ -1083,6 +1083,12 @@ func TestGateMasterPinNotLive(t *testing.T) {
 		{"no report", func(g *gateRig) {
 			g.h.set(g.m.id, monitor.View{Status: monitor.Status{Code: monitor.StatusHealthy}, ReceivedAt: g.now()})
 		}, "Agent master db-master tidak melaporkan pin master (yang dilaporkan: tidak ada).", wantG2f},
+		// The agent away and no report at all: G10a with its fix, not
+		// G2a, whose fix (re-pair the agent) is not the way out.
+		{"a/away, no report", func(g *gateRig) {
+			g.h.set(g.m.id, monitor.View{Status: monitor.Status{Code: monitor.StatusAwaitingReport}})
+			g.m.detach()
+		}, "Pin master belum diketahui: agent db-master sedang tidak tersambung.", wantG10af},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -338,6 +338,9 @@ type fakeAlerts struct {
 	upgrade []int64
 	// forgotten holds the servers of Forget calls.
 	forgotten []int64
+	// onEnded, when set, runs after a JobEnded call is recorded, outside
+	// the lock.
+	onEnded func(serverID int64, jobID string)
 }
 
 func (a *fakeAlerts) Forget(serverID int64) {
@@ -360,8 +363,12 @@ func (a *fakeAlerts) JobFailed(serverID int64, jobID, kind, step, errText string
 
 func (a *fakeAlerts) JobEnded(serverID int64, jobID string) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.ended = append(a.ended, fmt.Sprintf("%d %s", serverID, jobID))
+	on := a.onEnded
+	a.mu.Unlock()
+	if on != nil {
+		on(serverID, jobID)
+	}
 }
 
 func (a *fakeAlerts) AgentNeedsUpgrade(serverID int64) {

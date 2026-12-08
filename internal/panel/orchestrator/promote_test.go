@@ -2661,9 +2661,10 @@ func TestJobFailedClosedBySupersedingPromote(t *testing.T) {
 }
 
 // TestJobFailedKeptWhenNotSuperseded (K54): a promote that succeeds
-// leaves the job_failed of a failed promote that was sent, of one of
-// another topology, of one whose server had a job since (its alert may
-// be that job's), and of a promote that was canceled, not failed.
+// leaves the job_failed of a failed promote that was sent, of one whose
+// server had a job since (its alert may be that job's), and of a promote
+// that was canceled, not failed. (A promote of another topology is never
+// listed: the case was dropped as one that cannot fail, Task 19.)
 func TestJobFailedKeptWhenNotSuperseded(t *testing.T) {
 	g := newPromoteRig(t)
 	e := g.e
@@ -2672,9 +2673,39 @@ func TestJobFailedKeptWhenNotSuperseded(t *testing.T) {
 	g.storeFailedPromote(fmt.Sprintf("%032x", 2), newer.id, g.topo.ID, jobState{}, store.JobFailed)
 	e.storeOldJob(fmt.Sprintf("%032x", 3), KindPrepareMaster, newer.id, 0, []string{"Langkah"}, jobState{}, 0, store.JobFailed)
 	g.storeFailedPromote(fmt.Sprintf("%032x", 4), canceled.id, g.topo.ID, jobState{}, store.JobCanceled)
-	other, otherTopo := e.readyMaster("db-lain")
-	g.storeFailedPromote(fmt.Sprintf("%032x", 5), other.id, otherTopo.ID, jobState{}, store.JobFailed)
 
+	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+	if err != nil {
+		t.Fatalf("StartPromote: %v", err)
+	}
+	e.waitJob(id, store.JobSucceeded)
+	e.waitFor("the promote's own JobEnded", func() bool { return len(g.endedBy(id)) >= 1 })
+	if got, want := g.endedBy(id), []string{fmt.Sprint(g.m.id)}; !slices.Equal(got, want) {
+		t.Fatalf("job_failed closed by the promote for servers %v, want only its own %v", got, want)
+	}
+}
+
+// TestJobFailedKeptWhenJobFailsDuringEnd (K54, Task 19): a job that
+// starts and fails on the superseded promote's server after the
+// superseded failures were read, before the Monitor is told, keeps its
+// fresh job_failed: the newer-job check is made again just before
+// JobEnded.
+func TestJobFailedKeptWhenJobFailsDuringEnd(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	x := e.agent("db-lama-dulu", "10.0.0.8")
+	g.storeFailedPromote(fmt.Sprintf("%032x", 1), x.id, g.topo.ID, jobState{}, store.JobFailed)
+	var once sync.Once
+	e.alerts.mu.Lock()
+	e.alerts.onEnded = func(serverID int64, _ string) {
+		if serverID != g.m.id {
+			return
+		}
+		once.Do(func() {
+			e.storeOldJob(fmt.Sprintf("%032x", 2), KindPrepareMaster, x.id, 0, []string{"Langkah"}, jobState{}, 0, store.JobFailed)
+		})
+	}
+	e.alerts.mu.Unlock()
 	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
 	if err != nil {
 		t.Fatalf("StartPromote: %v", err)

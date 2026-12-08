@@ -590,6 +590,17 @@ func (a *app) confirmedJobAction(w http.ResponseWriter, r *http.Request, name st
 			a.renderJob(w, r, http.StatusConflict, "")
 			return
 		}
+		// An Ulangi the orchestrator refuses whatever is acked
+		// (RetryRefused) is refused with its words before the gate and
+		// the token too (final review web M5, Task 18 M-A).
+		if name == ActJobRetry && offeredAgain(job) {
+			if refused := a.Orchestrator.RetryRefused(job.ID); refused != "" {
+				a.audit(r, name, auditJob, job.ServerID, detail, refused)
+				a.Logger.Warn("job action refused", "action", name, "job", job.ID, "err", refused)
+				a.renderJobFlash(w, r, http.StatusConflict, refused, "")
+				return
+			}
+		}
 		// The precondition gate of what the job runs on, before the token
 		// (a promote past the point of no return, or sent, is never judged
 		// again); a planned promote's also asks for the backup tick, and so

@@ -698,7 +698,11 @@ func unlockRefusalLine(err error) string {
 		return truncate(redact.Quotes(err.Error()), maxLogLine)
 	}
 	c := *e
-	c.AgentText = redact.Quotes(c.AgentText)
+	// Trimmed as Error trims it, so that the cut below is measured on the
+	// words Error shows: a cut text ends in "…", which Error keeps, and
+	// the final truncate would otherwise eat T11's end, root command
+	// included (Task 23 N1).
+	c.AgentText = strings.TrimRight(redact.Quotes(c.AgentText), ". ")
 	if over := len(c.Error()) - maxLogLine; over > 0 {
 		const mark = "…"
 		cut := max(len(c.AgentText)-over-len(mark), 0)

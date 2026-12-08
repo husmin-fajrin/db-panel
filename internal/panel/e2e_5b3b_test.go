@@ -30,7 +30,8 @@ const (
 	// super_read_only OFF; %s is the candidate.
 	text5b3P45 = `Kandidat %s terbaca terkunci hanya untuk aplikasi (read_only ON, super_read_only OFF), jadi panel ` +
 		`belum tahu apakah promote sudah membukanya. Tidak ada yang diubah. Bila tidak ada yang menulis ke kandidat itu, ` +
-		`tekan "Kunci kembali" di halaman server kandidat, lalu tekan "Ulangi dari tahap ini" lagi.`
+		`tekan "Kunci kembali" di halaman replika kandidat (bila tombol itu belum ada, tunggu pekerjaan lain di kandidat ` +
+		`itu selesai atau laporan berikutnya masuk), lalu tekan "Ulangi dari tahap ini" lagi.`
 	// T14t: the tail of P45 for a planned promote whose lock record
 	// stands; %s is the master.
 	text5b3T14t = "Master %s tetap baca-saja selama itu. Bila kandidat tidak akan kembali, buka master di " +

@@ -296,7 +296,9 @@ func (a *app) detachReplica(w http.ResponseWriter, r *http.Request) {
 	a.audit(r, "replica_detach", auditReplica, srv.ID, detail, a.outcomeOf(err))
 	if err != nil {
 		a.Logger.Warn("detach refused", "server", srv.ID, "err", logErr(err))
-		a.replicaError(w, r, srv, rep, a.shownError(err))
+		p := replicaPage{Page: a.page(r), Server: srv, Replica: rep}
+		p.Flash, p.FlashJob = a.shownError(err), refusalJob(err)
+		a.renderReplica(w, r, http.StatusBadRequest, p)
 		return
 	}
 	a.Logger.Info("replica detached", "server", srv.ID, "mode", mode, "by", auth.UsernameFrom(r.Context()))

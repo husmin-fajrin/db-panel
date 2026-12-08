@@ -379,7 +379,9 @@ func (jr *jobRun) endApprovalAfter(ctx context.Context, st jobState, canceled bo
 // quarantineReportedEnded reports whether serverID's live report
 // (liveView) holds a readable role pin that is not quarantined: its
 // quarantine ended. A report that is not live, one without a role pin, or
-// one whose pins could not be read is unknown, never "ended".
+// one whose pins could not be read is unknown, never "ended". An agent
+// 0.2.0 old master reports no role pin, so this says nothing for it and
+// the end request goes as before (final review panelcore M5).
 func (r *Runner) quarantineReportedEnded(serverID int64) bool {
 	v, live := r.liveView(serverID)
 	if !live || v.Snap == nil || v.Snap.PinError != "" || v.Snap.RolePin == "" {

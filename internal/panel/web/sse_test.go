@@ -178,22 +178,23 @@ func stalledGet(t *testing.T, srv *httptest.Server, path string, c *http.Cookie)
 }
 
 // TestEventsStalledClientEndsAfterLogout: a stream whose client stopped
-// reading cannot outlive its session: once the socket buffers are full
-// each write may block for at most the WriteTimeout, so the stream, its
-// subscription and its connection end after the logout.
+// reading cannot outlive its session. The client reads nothing, but the
+// stream's small pings still fit the socket buffers, so no write blocks
+// and the WriteTimeout (one minute here) never cuts it: only the session
+// check at a ping ends the stream, its subscription and its connection
+// after the logout (final review web M8). A client whose writes block is
+// cut by the WriteTimeout, session or not (TestEventsStalledClientCut).
 func TestEventsStalledClientEndsAfterLogout(t *testing.T) {
-	e := newEnv(t, func(d *web.Deps) { d.WriteTimeout = testWriteTimeout })
+	e := newEnv(t, func(d *web.Deps) { d.WriteTimeout = time.Minute })
 	web.SetPingInterval(e.broker, 50*time.Millisecond)
 	srv := serveWithWriteTimeout(t, e.h, 0)
 	c := e.cookie()
 	stalledGet(t, srv, "/events", c)
 	waitFor(t, func() bool { return web.SubscriberCount(e.broker) == 1 })
-	// Events (64 KiB each) fill the socket buffers first, so the stream's
-	// writes block before the session ends.
-	big := strings.Repeat("x", 64<<10)
-	for range 200 {
-		e.broker.Publish("job_log", map[string]string{"line": big})
-		time.Sleep(time.Millisecond)
+	// A few pings go out unread, and the stream stays.
+	time.Sleep(300 * time.Millisecond)
+	if n := web.SubscriberCount(e.broker); n != 1 {
+		t.Fatalf("stream of a logged-in stalled client ended before the logout (%d subscribers)", n)
 	}
 	wantCode(t, e.do("POST", "/logout", nil, c), http.StatusSeeOther)
 	deadline := time.Now().Add(10 * time.Second)
@@ -201,7 +202,6 @@ func TestEventsStalledClientEndsAfterLogout(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("stream of a stalled client still open 10 s after logout")
 		}
-		e.broker.Publish("job_log", map[string]string{"line": big})
 		time.Sleep(5 * time.Millisecond)
 	}
 }

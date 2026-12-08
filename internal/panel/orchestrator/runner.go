@@ -2213,9 +2213,7 @@ func (jr *jobRun) run(from int, approved bool) {
 	jr.logf("info", "Pekerjaan selesai.")
 	if jr.setJob(store.JobSucceeded, "") {
 		jr.r.jobEnded(jr.job.ServerID, jr.job.ID)
-		for _, id := range superseded {
-			jr.r.jobEnded(id, jr.job.ID)
-		}
+		jr.r.endSuperseded(jr.job.ID, superseded)
 	}
 }
 

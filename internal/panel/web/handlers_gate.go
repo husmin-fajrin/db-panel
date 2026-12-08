@@ -34,12 +34,14 @@ type gateView struct {
 	Err                                     string
 }
 
-// newGateView is the view of g; with onlyRed only its red rows are kept.
+// newGateView is the view of g; with onlyRed only its red rows are kept,
+// and the row that asks for the backup tick the page shows (final review
+// web M6: the tick never stands without the row that explains it).
 func newGateView(g orchestrator.GateResult, emergency, onlyRed bool) gateView {
 	v := gateView{Red: len(g.Red()) > 0, Held: len(g.Held()) > 0, NeedsAck: !emergency && g.NeedsBackupAck(),
 		Emergency: emergency, OnlyRed: onlyRed}
 	for _, r := range g.Rows {
-		if onlyRed && r.Status != orchestrator.GateRed {
+		if onlyRed && r.Status != orchestrator.GateRed && !(v.NeedsAck && r.NeedsAck) {
 			continue
 		}
 		row := gateRowView{Key: r.Key, Label: r.Label, Backup: r.Key == "backup"}
@@ -60,9 +62,10 @@ func newGateView(g orchestrator.GateResult, emergency, onlyRed bool) gateView {
 }
 
 // Shown reports whether the list is drawn: always, unless the page lists
-// red rows only and none is red (and the gate could be read).
+// red rows only, none is red, no row asks for the backup tick, and the
+// gate could be read.
 func (v gateView) Shown() bool {
-	return !v.OnlyRed || v.Red || v.Err != ""
+	return !v.OnlyRed || v.Red || v.NeedsAck || v.Err != ""
 }
 
 // Off reports whether the gated button is disabled: a red row that the

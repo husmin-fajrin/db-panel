@@ -200,6 +200,11 @@ func refusalJob(err error) string {
 	if e, ok := errors.AsType[*orchestrator.CandidateLoadError](err); ok {
 		return e.JobID
 	}
+	// P61, P86, P87: the unfinished promote job a delete or detach was
+	// refused on.
+	if e, ok := errors.AsType[*orchestrator.PromoteUnfinishedError](err); ok {
+		return e.JobID
+	}
 	return ""
 }
 
@@ -309,6 +314,7 @@ type connectForm struct {
 type serverView struct {
 	Status        int
 	Flash, Notice string
+	FlashJob      string // a job id Flash names (K13)
 	Form          connectForm
 	// Repair is the re-pairing token the post being answered created; the
 	// page shows its command (spec 5.1: only this answer does). nil

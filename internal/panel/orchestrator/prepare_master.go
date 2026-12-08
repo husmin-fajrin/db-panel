@@ -26,7 +26,7 @@ const (
 // missingGrantsError refuses a job whose admin account lacks grants (inv
 // has MissingGrants): it names only the statements the panel builds from a
 // strict parse of the agent's items (grants.Advise), each once, and, when
-// any item was dropped, T28 once (new texts P69, P70), never the dropped
+// any item was dropped, T28 once (new texts P69, P122), never the dropped
 // items. An account whose name the panel will not quote gets P72 alone
 // (ruling R87), with the privileges by the panel's own names.
 func missingGrantsError(inv store.Inventory) error {
@@ -40,7 +40,8 @@ func missingGrantsError(inv store.Inventory) error {
 	case len(adv.Statements) == 0:
 		return errors.New(textGrantsUnknown) // P69
 	default:
-		return fmt.Errorf("%s Sebelum itu, jalankan GRANT berikut di server ini: %s", textGrantsUnknown, list) // P70
+		// P122 (was P70): the statements first, then T28.
+		return fmt.Errorf("akun MySQL admin kurang hak; jalankan GRANT berikut di server ini: %s. %s", list, grants.TextUnknownGrants)
 	}
 }
 

@@ -800,7 +800,7 @@ func (a *app) pairCommandFor(tok store.PairToken) (string, error) {
 func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store.Server, v serverView, backupForm *backupCard) {
 	p := serverDetailPage{Page: a.page(r), Server: srv, Local: a.isLocal(srv), Connect: v.Form,
 		RepairConfirm: fmt.Sprintf(msgRepairConfirm, srv.Name)}
-	p.Flash, p.Notice = v.Flash, v.Notice
+	p.Flash, p.FlashJob, p.Notice = v.Flash, v.FlashJob, v.Notice
 	now := a.Now()
 	tok, found, err := a.Store.ActivePairToken(srv.ID, now)
 	// The panel host's agent pairs with the token the panel wrote for it;
@@ -1056,7 +1056,7 @@ func (a *app) deleteServer(w http.ResponseWriter, r *http.Request) {
 		errors.Is(err, orchestrator.ErrNotQuarantinePending), errors.Is(err, orchestrator.ErrPromoteUnfinished):
 		// The orchestrator's refusals are written for the user.
 		a.Logger.Warn("delete server refused", "id", srv.ID, "err", logErr(err))
-		a.renderServer(w, r, srv, serverView{Status: http.StatusBadRequest, Flash: err.Error()})
+		a.renderServer(w, r, srv, serverView{Status: http.StatusBadRequest, Flash: err.Error(), FlashJob: refusalJob(err)})
 		return
 	case err != nil:
 		a.internalError(w, "delete server", err)

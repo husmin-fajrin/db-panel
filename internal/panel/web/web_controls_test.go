@@ -418,7 +418,7 @@ func TestDetachModes(t *testing.T) {
 	f.err = p86
 	rec = e.do("POST", "/replicas/2/detach", withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {"stop"}}, web.ActDetach, "replica", 2), c)
 	wantCode(t, rec, http.StatusBadRequest)
-	wantBody(t, rec, template.HTMLEscapeString(p86.Error()))
+	wantBody(t, rec, linkedJob(p86.Error(), p86.JobID))
 	wantCalls(t, f, "detach 2 stop=false", "detach 2 stop=true", "detach 2 stop=true", "detach 2 stop=true")
 }
 
@@ -505,7 +505,13 @@ func TestDeleteRefusalMessageShown(t *testing.T) {
 		f.err = refusal
 		rec = e.do("POST", "/servers/1/delete", withToken(t, e, url.Values{"confirm_name": {"db-master"}}, web.ActDeleteServer, "server", 1), c)
 		wantCode(t, rec, http.StatusBadRequest)
-		wantBody(t, rec, template.HTMLEscapeString(refusal.Error()), "db-master")
+		// P61, P87 (Task 23 M6): the promote job the refusal names is a
+		// link (K13); the whole text around it.
+		want := template.HTMLEscapeString(refusal.Error())
+		if e, ok := errors.AsType[*orchestrator.PromoteUnfinishedError](refusal); ok {
+			want = linkedJob(refusal.Error(), e.JobID)
+		}
+		wantBody(t, rec, want, "db-master")
 	}
 	// Any other failure is the panel's: a generic 500, its text only in
 	// the log.
@@ -940,4 +946,12 @@ func TestRepairRefusedUnderPromoteLock(t *testing.T) {
 	if en := lastAudit(t, e, "master_unlock"); en.DetailJSON != `{"repair":true}` || en.Outcome == "ok" {
 		t.Errorf("refused repair audited %+v, want detail {\"repair\":true} and a refusal", en)
 	}
+}
+
+// linkedJob is a flash text as the page shows it with the job id it names
+// as a link (K13): escaped, the id cut out at its last occurrence.
+func linkedJob(text, jobID string) string {
+	i := strings.LastIndex(text, jobID)
+	return template.HTMLEscapeString(text[:i]) + `<a class="link mono" href="/jobs/` + jobID + `">` + jobID + `</a>` +
+		template.HTMLEscapeString(text[i+len(jobID):])
 }

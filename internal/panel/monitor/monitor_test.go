@@ -239,13 +239,19 @@ func (r *rig) agent(id int64, modern bool, snap proto.HealthSnapshot) *fakeAgent
 			}
 			return a.report(), nil
 		})
-		reg.Register("monitor.snapshot", func(context.Context, json.RawMessage) (any, error) {
+		reg.Register("monitor.snapshot", func(ctx context.Context, _ json.RawMessage) (any, error) {
 			a.mu.Lock()
 			a.calls = append(a.calls, "monitor.snapshot")
 			gate := a.gate
 			a.mu.Unlock()
 			if gate != nil {
-				<-gate
+				// As over a real connection, the call ends with the
+				// caller's context.
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
 			}
 			return a.report(), nil
 		})
@@ -1882,5 +1888,31 @@ func TestConfigureServerKeepsCurrentBackupGen(t *testing.T) {
 	r.m.ConfigureServer(context.Background(), mID)
 	if b := r.view(mID).Snap.Backup; b != nil {
 		t.Fatalf("another folder: backup state %+v kept, want forgotten", b)
+	}
+}
+
+// TestCheckNowBounded (Task 9 N1): "Periksa sekarang" on an agent that
+// never answers ends after checkNowTimeout instead of holding the request
+// (and its spinner) until the client gives up.
+func TestCheckNowBounded(t *testing.T) {
+	r := newRig(t)
+	_, topo := r.master("db-master")
+	rID := r.replica("db-replica", topo)
+	ra := r.agent(rID, true, replicaSnap(srcUUID+":1-100")).attach()
+	ra.holdSnapshots()
+	old := checkNowTimeout
+	checkNowTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { checkNowTimeout = old })
+
+	done := make(chan error, 1)
+	go func() { done <- r.m.CheckNow(context.Background(), rID) }()
+	select {
+	case err := <-done:
+		// The deadline crosses the connection as the agent's error text.
+		if err == nil || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
+			t.Fatalf("CheckNow on a silent agent = %v, want a deadline", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("CheckNow on a silent agent still waiting after 5 s")
 	}
 }

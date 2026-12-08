@@ -282,11 +282,15 @@ const (
 		"unlock-master. Jalankan itu hanya sesudah Anda memastikan kandidat promote darurat ini dan kandidat promote " +
 		"terencana sebelumnya bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di servernya " +
 		"sendiri, atau host-nya mati."
-	// textSentHalfLocked is P45: the candidate read read_only ON,
-	// super_read_only OFF ("Kunci kembali" is on its replica page then).
+	// textSentHalfLocked is P45, reworded as P120 (final review web M3,
+	// panelcore M6): the candidate read read_only ON, super_read_only OFF.
+	// "Kunci kembali" is on its replica page, hidden while another job
+	// runs on the candidate or it is flagged "needs upgrade" until its
+	// next report.
 	textSentHalfLocked = `Kandidat %s terbaca terkunci hanya untuk aplikasi (read_only ON, super_read_only OFF), jadi panel ` +
 		`belum tahu apakah promote sudah membukanya. Tidak ada yang diubah. Bila tidak ada yang menulis ke kandidat itu, ` +
-		`tekan "Kunci kembali" di halaman server kandidat, lalu tekan "Ulangi dari tahap ini" lagi.`
+		`tekan "Kunci kembali" di halaman replika kandidat (bila tombol itu belum ada, tunggu pekerjaan lain di kandidat ` +
+		`itu selesai atau laporan berikutnya masuk), lalu tekan "Ulangi dari tahap ini" lagi.`
 	// textSentTailOldMasterUnlocked is P47: T14u for an old master the
 	// panel holds no planned promote's lock record of.
 	textSentTailOldMasterUnlocked = "Master lama %s sudah kembali dan masih baca-saja. Bila kandidat promote darurat ini " +

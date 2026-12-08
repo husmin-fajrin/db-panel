@@ -512,7 +512,8 @@ func (c *gateCtx) agentVersionRow() (GateRow, error) {
 // (G2); red when there is no report. A report that is not live is red too
 // (R-197: a pin not known must not pass a planned promote), with the way
 // out as its fix, since pages that list red rows only show no other row
-// (Ruling R80): the agent away, G10a with its fix; connected and the
+// (Ruling R80): the agent away, G10a with its fix, with or without a
+// report; connected and the
 // report older than StaleAfter, T23b with the G10a fix; connected and the
 // report young but not live (backlog, restored, dated ahead of the
 // panel's clock), T23b alone: the next report makes it live. A live
@@ -522,10 +523,13 @@ func (c *gateCtx) agentVersionRow() (GateRow, error) {
 func (c *gateCtx) masterPinRow() (GateRow, error) {
 	m := c.master
 	pin := ""
+	// The agent away comes first, report or not: re-pairing (G2f) is not
+	// the way out of an agent that is not connected.
+	if !m.online {
+		return combine(keyMasterPin, labelMasterPin, []verdict{red(textG10a, labelMasterPin, m.srv.Name)}, textG10af), nil
+	}
 	if m.view.Snap != nil {
 		switch {
-		case !m.online:
-			return combine(keyMasterPin, labelMasterPin, []verdict{red(textG10a, labelMasterPin, m.srv.Name)}, textG10af), nil
 		case !m.live && m.old:
 			return combine(keyMasterPin, labelMasterPin, []verdict{red(textG2s, ReportAgeWords(m.age))}, textG10af), nil
 		case !m.live:

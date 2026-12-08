@@ -11,9 +11,13 @@ const (
 	// StartReplica, Relock, UnlockMaster, Connect, RefreshInventory,
 	// SalvageDelete).
 	WaitCall = callTimeout
-	// WaitDetachStop: DetachReplica with stop sends mysql.stopReplica,
-	// mysql.resetReplica and mysql.releaseRole, one after the other.
-	WaitDetachStop = 3 * callTimeout
+	// WaitDetachStop: DetachReplica first reads the hold of an unfinished
+	// promote whose candidate the server is (readPromoteHold: the agent
+	// job's job.status and the candidate's mysql.status, each within
+	// sentStatusRead; Task 23 N2), then with stop sends
+	// mysql.stopReplica, mysql.resetReplica and mysql.releaseRole, one
+	// after the other.
+	WaitDetachStop = 2*sentStatusRead + 3*callTimeout
 	// WaitUnlockPromote: UnlockPromoteLock stores the CA on the master
 	// (peerCred → trustCAOn), sends mysql.unlockPromote (unlockTimeout,
 	// callTimeout outside tests) and, on a refusal, reads the candidate.

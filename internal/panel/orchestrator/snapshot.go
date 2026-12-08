@@ -44,8 +44,9 @@ const (
 		"karena akun admin MySQL master tidak bisa memberikan FLUSH_TABLES."
 	// textDumpGrant is P73.
 	textDumpGrant = textDumpReload + " Jalankan di master sebagai root: %s"
-	// textDumpUnmatched is P74.
-	textDumpUnmatched = "Panel tidak bisa mencocokkan peringatan ini dengan akun admin MySQL master yang tercatat, " +
+	// textDumpUnmatched is P121 (was P74, whose "peringatan ini" pointed
+	// at a warning no longer shown).
+	textDumpUnmatched = "Panel tidak bisa mencocokkan peringatan agent master tentang akun dump ini dengan akun admin MySQL master yang tercatat, " +
 		"jadi perintahnya tidak ditampilkan. Buka halaman server master dan klik Segarkan; hak yang kurang lalu tampil di sana."
 )
 

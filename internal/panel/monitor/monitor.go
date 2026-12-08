@@ -20,6 +20,12 @@ const (
 	defaultTickEvery = 5 * time.Second
 )
 
+// checkNowTimeout bounds "Periksa sekarang" (Task 9 N1): an agent that
+// never answers ends the request with an error instead of a spinner held
+// until the client gives up. Well under the UI server's WriteTimeout. A
+// variable for tests.
+var checkNowTimeout = configureTimeout
+
 // ErrCheckTooSoon answers a CheckNow within 10 s of the previous one.
 var ErrCheckTooSoon = errors.New("tunggu 10 detik sebelum memeriksa lagi")
 
@@ -485,6 +491,8 @@ func (m *Monitor) CheckNow(ctx context.Context, serverID int64) error {
 	m.lastCheck[serverID] = now
 	m.mu.Unlock()
 
+	ctx, cancel := context.WithTimeout(ctx, checkNowTimeout)
+	defer cancel()
 	var he proto.HealthEvent
 	if err := m.hub.Call(ctx, serverID, "monitor.snapshot", nil, &he); err != nil {
 		if unknownCommand(err) {

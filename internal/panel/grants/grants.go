@@ -181,13 +181,17 @@ func Advise(items []string, account string) Advice {
 		}
 		return a
 	}
+	// Each statement once, in the agent's order; a set, not a scan of the
+	// list, since the agent controls the list's length (Task 14 M3).
+	seen := make(map[string]bool)
 	for _, it := range items {
 		s, ok := Statement(it, account)
 		if !ok {
 			a.Unknown = true
 			continue
 		}
-		if !slices.Contains(a.Statements, s) {
+		if !seen[s] {
+			seen[s] = true
 			a.Statements = append(a.Statements, s)
 		}
 	}
