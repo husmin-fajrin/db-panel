@@ -830,8 +830,7 @@ func TestUnlockMasterYaFlagSkipsQuestion(t *testing.T) {
 
 // TestUnlockMasterNoQuestionWithoutCandidateLock: a master without a lock,
 // a master or unassigned server under a lock-master lock, open without a
-// question and without input; a refused server is refused before any
-// question.
+// question and without input.
 func TestUnlockMasterNoQuestionWithoutCandidateLock(t *testing.T) {
 	f := newUnlockFixture(t)
 	for _, role := range []string{"master", ""} {
@@ -859,23 +858,8 @@ func TestUnlockMasterNoQuestionWithoutCandidateLock(t *testing.T) {
 	if ro, sro := f.flags(); ro != "0" || sro != "0" {
 		t.Errorf("no lock: read_only %s, super_read_only %s; want 0, 0", ro, sro)
 	}
-
-	// Refusals come first: a replica or a quarantined server under a
-	// candidate's lock is refused without a question, even answered ya.
-	for _, role := range []string{"replica", "quarantined"} {
-		dir, _ := f.server(role, candidateLock())
-		before := lockFile(t, dir)
-		code, out, errOut := runSetRole("ya\n", "unlock-master", "--dir", dir)
-		if code != 1 || out != "" || !strings.Contains(errOut, "unlock-master hanya untuk master") {
-			t.Errorf("role %s: code %d, stdout %q, stderr %q; want 1, no question, a refusal", role, code, out, errOut)
-		}
-		if ro, sro := f.flags(); ro != "1" || sro != "1" {
-			t.Errorf("role %s: read_only %s, super_read_only %s; want 1, 1", role, ro, sro)
-		}
-		if after := lockFile(t, dir); after != before {
-			t.Errorf("role %s: lock file %q, want %q unchanged", role, after, before)
-		}
-	}
+	// A server pinned otherwise: TestUnlockMasterOnNonMasterRemovesCandidateLockOnly
+	// and TestUnlockMasterOnNonMasterOtherLocksAsToday.
 }
 
 // TestUnlockMasterLockChangedDuringQuestion (P4): the lock file is read
@@ -3168,5 +3152,222 @@ func TestUnlockMasterP83OnlyAfterOpen(t *testing.T) {
 	code, out, errOut := runCLI("unlock-master", "--ya", "--dir", dir)
 	if code != 1 || out != "" || strings.Contains(errOut, "MySQL dibuka untuk ditulis") || !strings.Contains(errOut, "gagal membuka kunci MySQL") {
 		t.Errorf("unlock-master --ya with the open failing = %d, stdout %q, stderr %q; want 1, the failure only, no P83", code, out, errOut)
+	}
+}
+
+// unlock-master on a server pinned replica, quarantined or unassigned that
+// holds a candidate's promote lock (R113): P174 is the question (role,
+// candidate, deadline), P175 the end, P176 what --ya bypasses (candidate,
+// deadline, role).
+const (
+	unlockP174 = "Server ini dipin sebagai %s dan masih menyimpan kunci promote untuk kandidat %s (tenggat %s) dari saat ia " +
+		"menjadi master. Perintah ini hanya menghapus berkas kunci itu; MySQL server ini tidak dibuka dan tidak diubah. Sesudah " +
+		"kunci ini dihapus, server ini bisa dibuka tanpa pemeriksaan kandidat itu bila kelak dipin master lagi; bila kandidat " +
+		"itu sudah menjadi master, Anda lalu punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja " +
+		"untuk membatalkan: "
+	unlockP175 = "Kunci promote lama dihapus. MySQL server ini tidak diubah."
+	unlockP176 = "Perhatian: kunci promote untuk kandidat %s (tenggat %s) dihapus dari server yang dipin %s tanpa memeriksa " +
+		"kandidat itu; MySQL server ini tidak diubah."
+)
+
+// noMySQL makes every MySQL connection of the CLI fail the test.
+func noMySQL(t *testing.T) {
+	t.Helper()
+	old := cliMySQLHost
+	cliMySQLHost = func(string) (mysql.Host, error) {
+		t.Error("the CLI opened a MySQL connection")
+		return nil, errors.New("no MySQL in this test")
+	}
+	t.Cleanup(func() { cliMySQLHost = old })
+}
+
+// pinnedWithLock is a new agent directory pinned role ("unassigned": no
+// role pin) holding the promote lock l.
+func pinnedWithLock(t *testing.T, role string, l mysql.PromoteLock) (string, *mysql.Pins) {
+	t.Helper()
+	dir := t.TempDir()
+	p, err := mysql.LoadPins(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if role != "unassigned" {
+		if err := p.SetRole(role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.WriteLock(l); err != nil {
+		t.Fatal(err)
+	}
+	return dir, p
+}
+
+// TestUnlockMasterOnNonMasterRemovesCandidateLockOnly (R113, N-2): on a
+// server pinned replica, quarantined or unassigned holding a candidate's
+// promote lock, unlock-master asks P174; "ya" removes the lock file under
+// its flock and opens no MySQL connection (P175); any other answer cancels
+// with P3 and keeps the file; a role or lock changed while root read the
+// question is refused and keeps the file; --ya removes it without asking,
+// saying P176, then P175.
+func TestUnlockMasterOnNonMasterRemovesCandidateLockOnly(t *testing.T) {
+	noMySQL(t)
+	l := candidateLock()
+	deadline := l.Deadline.Local().Format(time.RFC3339)
+	for _, role := range []string{"replica", "quarantined", "unassigned"} {
+		question := fmt.Sprintf(unlockP174, role, l.Candidate, deadline)
+
+		for _, input := range []string{"ya\n", "  ya  \n", "ya"} {
+			dir, _ := pinnedWithLock(t, role, l)
+			code, out, errOut := runSetRole(input, "unlock-master", "--dir", dir)
+			if code != 0 || out != question+unlockP175+"\n" || errOut != "" {
+				t.Errorf("%s, answer %q: code %d, stdout %q, stderr %q; want 0, P174 then P175", role, input, code, out, errOut)
+			}
+			if got := lockFile(t, dir); got != "" {
+				t.Errorf("%s, answer %q: lock file %q, want gone", role, input, got)
+			}
+		}
+
+		for _, input := range []string{"", "\n", "tidak\n", "y\n"} {
+			dir, _ := pinnedWithLock(t, role, l)
+			before := lockFile(t, dir)
+			code, out, errOut := runSetRole(input, "unlock-master", "--dir", dir)
+			if code != 1 || out != question+unlockCancelledP3+"\n" || errOut != "" {
+				t.Errorf("%s, answer %q: code %d, stdout %q, stderr %q; want 1, P174 then P3", role, input, code, out, errOut)
+			}
+			if got := lockFile(t, dir); got != before {
+				t.Errorf("%s, answer %q: lock file %q, want %q kept", role, input, got, before)
+			}
+		}
+
+		other := l
+		other.Candidate, other.Addr = "10.0.0.4:3306", "10.0.0.4"
+		rearmed := l
+		rearmed.Deadline = l.Deadline.Add(time.Hour)
+		newRole := "replica"
+		if role == "replica" {
+			newRole = "quarantined"
+		}
+		for _, c := range []struct {
+			name   string
+			change func(p *mysql.Pins) error
+			want   string
+		}{
+			{"lock removed", func(p *mysql.Pins) error { return p.ClearLock() }, unlockChangedP4},
+			{"other candidate", func(p *mysql.Pins) error { return p.WriteLock(other) }, unlockChangedP4},
+			{"re-armed", func(p *mysql.Pins) error { return p.WriteLock(rearmed) }, unlockChangedP4},
+			{"lock-master lock", func(p *mysql.Pins) error {
+				return p.WriteLock(mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: l.Deadline})
+			}, unlockChangedP4},
+			{"role changed", func(p *mysql.Pins) error { return p.SetRole(newRole) }, "Peran server ini berubah selama Anda membaca; jalankan perintah ini lagi."},
+			{"pinned master", func(p *mysql.Pins) error { return p.SetRole("master") }, "Peran server ini berubah selama Anda membaca; jalankan perintah ini lagi."},
+		} {
+			dir, p := pinnedWithLock(t, role, l)
+			var changed string
+			in := &hookReader{r: strings.NewReader("ya\n"), f: func() {
+				if err := c.change(p); err != nil {
+					t.Error(err)
+				}
+				changed = lockFile(t, dir)
+			}}
+			var stdout, stderr bytes.Buffer
+			code := RunCLI([]string{"unlock-master", "--dir", dir}, in, &stdout, &stderr)
+			if code != 1 || stdout.String() != question || stderr.String() != c.want+"\n" {
+				t.Errorf("%s, %s: code %d, stdout %q, stderr %q; want 1, P174, then %q", role, c.name, code, stdout.String(), stderr.String(), c.want)
+			}
+			if got := lockFile(t, dir); got != changed {
+				t.Errorf("%s, %s: lock file %q, want %q as the change left it", role, c.name, got, changed)
+			}
+		}
+
+		dir, _ := pinnedWithLock(t, role, l)
+		code, out, errOut := runSetRole("", "unlock-master", "--ya", "--dir", dir)
+		if want := fmt.Sprintf(unlockP176, l.Candidate, deadline, role) + "\n"; code != 0 || out != unlockP175+"\n" || errOut != want {
+			t.Errorf("%s, --ya: code %d, stdout %q, stderr %q; want 0, P175, and P176 on stderr", role, code, out, errOut)
+		}
+		if got := lockFile(t, dir); got != "" {
+			t.Errorf("%s, --ya: lock file %q, want gone", role, got)
+		}
+	}
+}
+
+// TestUnlockMasterOnNonMasterOtherLocksAsToday: on a server pinned
+// replica or quarantined, a lock-master lock, a lock file that cannot be
+// read, or no lock at all are refused as before R113, word for word,
+// without a question and without touching the lock file or MySQL; so is
+// an unassigned server whose lock file cannot be read, or that has none.
+func TestUnlockMasterOnNonMasterOtherLocksAsToday(t *testing.T) {
+	noMySQL(t)
+	cli := mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: time.Now().Add(time.Hour).UTC().Truncate(time.Second)}
+	refusal := "server ini dipin sebagai %s; unlock-master hanya untuk master atau server yang dikunci dengan lock-master\n"
+	for _, role := range []string{"replica", "quarantined", "unassigned"} {
+		if role != "unassigned" {
+			dir, _ := pinnedWithLock(t, role, cli)
+			before := lockFile(t, dir)
+			code, out, errOut := runSetRole("ya\n", "unlock-master", "--dir", dir)
+			if code != 1 || out != "" || errOut != fmt.Sprintf(refusal, role) {
+				t.Errorf("%s, lock-master lock: code %d, stdout %q, stderr %q; want 1 and %q", role, code, out, errOut, fmt.Sprintf(refusal, role))
+			}
+			if got := lockFile(t, dir); got != before {
+				t.Errorf("%s, lock-master lock: lock file %q, want %q kept", role, got, before)
+			}
+		}
+
+		dir, p := pinnedWithLock(t, role, cli)
+		if err := os.WriteFile(filepath.Join(dir, mysql.LockFile), []byte("{bukan json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, cause := p.ReadLock()
+		if cause == nil {
+			t.Fatal("the broken lock file reads")
+		}
+		want := fmt.Sprintf("server ini dipin sebagai %s dan kunci promosi tidak bisa dibaca (%v); unlock-master hanya untuk master\n", role, cause)
+		code, out, errOut := runSetRole("ya\n", "unlock-master", "--ya", "--dir", dir)
+		if code != 1 || out != "" || errOut != want {
+			t.Errorf("%s, unreadable lock: code %d, stdout %q, stderr %q; want 1 and %q", role, code, out, errOut, want)
+		}
+		if got := lockFile(t, dir); got != "{bukan json" {
+			t.Errorf("%s, unreadable lock: lock file %q, want it kept", role, got)
+		}
+
+		if err := p.ClearLock(); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errOut = runSetRole("ya\n", "unlock-master", "--dir", dir)
+		if code != 1 || out != "" || errOut != fmt.Sprintf(refusal, role) {
+			t.Errorf("%s, no lock: code %d, stdout %q, stderr %q; want 1 and %q", role, code, out, errOut, fmt.Sprintf(refusal, role))
+		}
+	}
+}
+
+// TestP105Gone (R113): set-role no longer touches the promote lock, so it
+// has no "role written, lock left" outcome (P105): with the lock file's
+// flock held by another process, set-role replica or quarantined on a
+// master holding a candidate's lock writes the role at once and leaves the
+// lock file as it was.
+func TestP105Gone(t *testing.T) {
+	for _, role := range []string{"replica", "quarantined"} {
+		dir, _ := pinnedWithLock(t, "master", candidateLock())
+		before := lockFile(t, dir)
+		f, err := os.OpenFile(filepath.Join(dir, mysql.LockFlockFile), os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		code, out, errOut := runSetRole("", "set-role", role, "--ya", "--dir", dir)
+		f.Close()
+		if code != 0 || strings.Contains(out+errOut, "sudah ditulis") || strings.Contains(out+errOut, "kunci promosi lama") {
+			t.Errorf("set-role %s with the lock's flock held: code %d, stdout %q, stderr %q; want 0 and no word of the lock", role, code, out, errOut)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("set-role %s waited %v for the lock's flock", role, d)
+		}
+		if got := lockFile(t, dir); got != before {
+			t.Errorf("set-role %s: lock file %q, want %q unchanged", role, got, before)
+		}
+		if p, err := mysql.LoadPins(dir); err != nil || p.Role() != role {
+			t.Errorf("set-role %s: role %v (%v)", role, p.Role(), err)
+		}
 	}
 }

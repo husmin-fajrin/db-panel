@@ -190,7 +190,7 @@ func newMasterRefusal(key string, st PeerState, refused string) error {
 // requarantine is mysql.quarantine on a server already quarantined: it
 // makes sure read-only is on when MySQL is up and the start lock is
 // written. A new master other than the pinned source is refused (only
-// root moves that pin).
+// root moves that pin). It leaves the promote lock file alone.
 func (d *Driver) requarantine(ctx context.Context, h Host, nm proto.PeerCred, up bool) (proto.QuarantineResult, error) {
 	res := proto.QuarantineResult{Already: true}
 	host, port, ok := d.pins.Source()
@@ -204,15 +204,9 @@ func (d *Driver) requarantine(ctx context.Context, h Host, nm proto.PeerCred, up
 			pinned, peerKey(nm))}}
 	}
 	// A candidate's promote lock left from when this server was a master
-	// (set-role quarantined by an older agent, I-1) is opened by nothing on
-	// a quarantined server; it goes here as in SetRole. Failing to remove
-	// it does not fail the quarantine: PromoteToMaster removes it too.
-	if cleared, err := d.pins.ClearCandidateLock(); err != nil {
-		d.warn("stale candidate promote lock on a quarantined server not removed", "err", err)
-	} else if cleared {
-		d.guard.reset(nil)
-		d.warn("stale candidate promote lock removed from a quarantined server")
-	}
+	// stays (R113): nothing here reads the new master, so nothing proves
+	// the lock stale. settleRebuilt, PromoteToMaster and unlock-master
+	// (after asking) remove it.
 	if up {
 		db, err := openAdmin(ctx, h)
 		if err == nil {

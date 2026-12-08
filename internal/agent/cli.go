@@ -567,11 +567,6 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 		released = found
 	}
 	if err := p.SetRole(role); err != nil {
-		if _, written := errors.AsType[*mysql.RoleWrittenLockKeptError](err); written {
-			// The role is written; only the old promote lock stayed (P105).
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
 		fmt.Fprintf(stderr, "gagal mengubah peran: %v\n", err)
 		if released {
 			fmt.Fprintln(stderr, setRoleLockGone)
@@ -1002,7 +997,10 @@ func parseUnlockMasterArgs(args []string, stderr io.Writer) (dir string, yes, ok
 // after a restart) and the promote lock removed. Running it again on a
 // master is harmless. It runs only on a server pinned master, or an
 // unassigned one holding a lock-master lock (candidate "cli"): a replica
-// or quarantined server is never made writable by it.
+// or quarantined server is never made writable by it. On a server pinned
+// replica, quarantined or unassigned that holds a candidate's lock left
+// from when it was a master, it only removes that lock file, after asking
+// (unlockStaleCandidateLock, R113).
 //
 // Under a promote lock with a candidate it asks first (C9; --ya skips the
 // question and prints what it bypasses instead): it opens only on "ya",
@@ -1019,6 +1017,9 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 	role := p.Role()
 	l, locked, lerr := p.ReadLock()
 	cliLocked := role == "unassigned" && lerr == nil && locked && l.Candidate == mysql.CLILockCandidate
+	if perr == nil && role != "master" && lerr == nil && locked && l.Candidate != mysql.CLILockCandidate {
+		return unlockStaleCandidateLock(p, role, l, yes, in, stdout, stderr)
+	}
 	if role != "master" && !cliLocked {
 		switch {
 		case perr != nil:
@@ -1124,6 +1125,64 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 	fmt.Fprintln(stdout, unlockMasterDone)
 	return 0
 }
+
+// unlockStaleCandidateLock is unlock-master on a server pinned role
+// (replica, quarantined or unassigned) holding l, a candidate's promote
+// lock left from when it was a master (R113): it asks P174 (--ya skips the
+// question and says P176 once the lock is gone), reads the role and the
+// lock again as under C9, and removes the lock file under its flock only
+// while it is still l. No MySQL connection is opened: the server stays as
+// its role and the guard keep it.
+func unlockStaleCandidateLock(p *mysql.Pins, role string, l mysql.PromoteLock, yes bool, in io.Reader, stdout, stderr io.Writer) int {
+	deadline := l.Deadline.Local().Format(time.RFC3339)
+	if !yes {
+		fmt.Fprintf(stdout, unlockStaleLockAsk, role, l.Candidate, deadline)
+		line, _ := bufio.NewReader(in).ReadString('\n')
+		if strings.TrimSpace(line) != "ya" {
+			fmt.Fprintln(stdout, unlockMasterCancelled)
+			return 1
+		}
+		// Nothing is removed on what was shown unless the role is the same.
+		if now, err := p.RoleErr(); err != nil || now != role {
+			fmt.Fprintln(stderr, setRoleChanged)
+			return 1
+		}
+	}
+	// The lock is read again under its flock and removed only while it is
+	// still the one shown (or, with --ya, read): another is a changed lock.
+	removed, err := p.ClearCandidateLockOf(l)
+	if err != nil {
+		fmt.Fprintf(stderr, unlockStaleLockFailed+"\n", err)
+		return 1
+	}
+	if !removed {
+		fmt.Fprintln(stderr, unlockMasterLockChanged)
+		return 1
+	}
+	if yes {
+		fmt.Fprintf(stderr, unlockStaleLockYa+"\n", l.Candidate, deadline, role)
+	}
+	fmt.Fprintln(stdout, unlockStaleLockDone)
+	return 0
+}
+
+const (
+	// unlockStaleLockAsk is P174: the role, the candidate, the deadline.
+	unlockStaleLockAsk = "Server ini dipin sebagai %s dan masih menyimpan kunci promote untuk kandidat %s (tenggat %s) dari " +
+		"saat ia menjadi master. Perintah ini hanya menghapus berkas kunci itu; MySQL server ini tidak dibuka dan tidak " +
+		"diubah. Sesudah kunci ini dihapus, server ini bisa dibuka tanpa pemeriksaan kandidat itu bila kelak dipin master " +
+		"lagi; bila kandidat itu sudah menjadi master, Anda lalu punya dua master yang bisa ditulis. Ketik ya untuk " +
+		"melanjutkan, atau apa saja untuk membatalkan: "
+	// unlockStaleLockDone is P175.
+	unlockStaleLockDone = "Kunci promote lama dihapus. MySQL server ini tidak diubah."
+	// unlockStaleLockYa is P176, what --ya bypasses: the candidate, the
+	// deadline, the role.
+	unlockStaleLockYa = "Perhatian: kunci promote untuk kandidat %s (tenggat %s) dihapus dari server yang dipin %s tanpa " +
+		"memeriksa kandidat itu; MySQL server ini tidak diubah."
+	// unlockStaleLockFailed (P189, not in the spec): the lock file could
+	// not be removed (its flock not had, or the removal failed): the cause.
+	unlockStaleLockFailed = "Kunci promote lama gagal dihapus (%v); MySQL server ini tidak diubah. Jalankan lagi: sudo dbpanel agent unlock-master"
+)
 
 // unlockAfterOpen runs in unlock-master between its open and the removal
 // of the lock file; tests replace it to cross it with the guard.

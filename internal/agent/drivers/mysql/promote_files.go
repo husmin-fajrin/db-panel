@@ -381,10 +381,12 @@ func (p *Pins) removeLockFile() error {
 // removal in one critical section; it reports whether one went. A
 // lock-master lock (CLILockCandidate) is root's own and stays, and so
 // does a file that cannot be read (it may be one): neither is an error.
-// It is for a server that stops being, or has just become, the master
-// of its own promotion, where no path would ever open a candidate's lock
-// (I-1): SetRole to replica or quarantined, requarantine, and
-// PromoteToMaster.
+// It opens nothing, and is called only where the lock is proved stale
+// (R113): PromoteToMaster (this server has just become the master of its
+// own promotion, I-1) and settleRebuilt (its data was replaced under
+// root's approval). A role change never calls it; root removes such a
+// lock on a server that is not a master with unlock-master, which asks
+// first (ClearCandidateLockOf).
 func (p *Pins) ClearCandidateLock() (cleared bool, err error) {
 	if _, err := os.Lstat(p.path(LockFile)); errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -400,6 +402,32 @@ func (p *Pins) ClearCandidateLock() (cleared bool, err error) {
 	}
 	if err := os.Remove(p.path(LockFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, fmt.Errorf("hapus %s: %w", p.path(LockFile), err)
+	}
+	return true, nil
+}
+
+// ClearCandidateLockOf removes the promote lock when it is still l, a
+// candidate's lock (same candidate and deadline), under LockFlockFile, the
+// read and the removal in one critical section; it reports whether it
+// went. Another lock, a lock-master lock, a file that cannot be read or
+// none is left as it is (removed false, no error). It opens nothing: it
+// is unlock-master's on a server that is not a master (R113), once root
+// was asked about l.
+func (p *Pins) ClearCandidateLockOf(l PromoteLock) (removed bool, err error) {
+	if l.Candidate == CLILockCandidate {
+		return false, nil
+	}
+	unlock, err := p.flockLock()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	cur, ok, err := p.ReadLock()
+	if err != nil || !ok || cur.Candidate != l.Candidate || !cur.Deadline.Equal(l.Deadline) {
+		return false, nil
+	}
+	if err := p.removeLockFile(); err != nil {
+		return false, err
 	}
 	return true, nil
 }
