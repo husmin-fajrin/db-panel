@@ -1,8 +1,12 @@
 package orchestrator
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -360,4 +364,162 @@ func TestEndRequestCarriesStoredID(t *testing.T) {
 			t.Fatalf("end request params = %q, want no approval_id field", raw)
 		}
 	})
+}
+
+// p164With is P164 with reason and T21b, for db-master.
+func p164With(reason string) string {
+	return `Persetujuan root untuk percobaan sebelumnya belum bisa diakhiri di db-master (` + reason +
+		`), jadi percobaan baru belum dimulai. Coba lagi sesudah agent itu tersambung. ` + t21b
+}
+
+// TestDebtRefusalReasonIsTrue (M2): the reason in P164 names the true
+// cause, and no Go error text reaches the operator.
+func TestDebtRefusalReasonIsTrue(t *testing.T) {
+	t.Run("store", func(t *testing.T) {
+		g := rebuildRig(t)
+		e := g.e
+		id := owedRebuild(t, g)
+		db, err := sql.Open("sqlite", "file:"+e.dbPath+"?_pragma=busy_timeout(5000)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.Exec(`CREATE TRIGGER no_params BEFORE UPDATE OF params_json ON jobs
+			BEGIN SELECT RAISE(ABORT, 'disk penuh'); END`); err != nil {
+			t.Fatal(err)
+		}
+		err = e.r.Retry(id, JobAck{Confirmed: true, AcceptConnections: true})
+		want := p164With("panel tidak bisa membaca atau menyimpan catatannya sendiri")
+		if err == nil || err.Error() != want {
+			t.Fatalf("Retry = %v\nwant %s", err, want)
+		}
+	})
+	t.Run("running", func(t *testing.T) {
+		g := rebuildRig(t)
+		e := g.e
+		id := owedRebuild(t, g)
+		if err := e.st.ReopenJob(id, e.r.now()); err != nil {
+			t.Fatal(err)
+		}
+		_, err := g.e.r.StartCreateReplica(t.Context(), CreateReplicaParams{MasterServerID: g.c.id,
+			TargetServerID: g.m.id, RebuildOldMaster: true, ConfirmWipe: true, AcceptConnections: true})
+		want := p164With("pekerjaan sebelumnya belum selesai berakhir")
+		if err == nil || err.Error() != want {
+			t.Fatalf("StartCreateReplica = %v\nwant %s", err, want)
+		}
+	})
+}
+
+type lockedBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// TestDebtNotLostWhenSaveFails (M1): the debt of a failed attempt whose
+// state could not be written is logged and still paid by "Ulangi".
+func TestDebtNotLostWhenSaveFails(t *testing.T) {
+	g := rebuildRig(t)
+	e := g.e
+	var logs lockedBuf
+	e.r.log = slog.New(slog.NewTextHandler(&logs, nil))
+	e.r.paramsStore = func(jobID, params string) error {
+		if strings.Contains(params, `"approval_end_debt":true`) {
+			return errors.New("disk penuh")
+		}
+		return e.st.SetJobParams(jobID, params)
+	}
+	g.m.reply("mysql.rebuildApproval", approvedWithID(idA))
+	failingCopy(g.m)
+	g.m.fail("mysql.endRebuildApproval", "berkas tidak bisa dihapus")
+	id, err := g.startRebuild()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobFailed)
+	e.waitIdle(id)
+	out := logs.String()
+	if !strings.Contains(out, "could not store the owed end of a rebuild approval") || !strings.Contains(out, "job="+id) ||
+		!strings.Contains(out, fmt.Sprintf("server_id=%d", g.m.id)) {
+		t.Fatalf("the lost write was not logged with job and server:\n%s", out)
+	}
+
+	scriptReplicaTarget(g.m, "db-master", "clone")
+	g.m.reply("mysql.rebuildApproval", approvedWithID(idA))
+	before := g.m.count("mysql.endRebuildApproval")
+	if err := e.r.Retry(id, JobAck{Confirmed: true, AcceptConnections: true}); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	if n := g.m.count("mysql.endRebuildApproval"); n != before+1 {
+		t.Fatalf("Retry sent %d end requests, want %d: the debt was lost", n, before+1)
+	}
+	if ids := endIDs(g); ids[len(ids)-1] != idA {
+		t.Fatalf("end request named %q, want %q", ids[len(ids)-1], idA)
+	}
+	e.waitJob(id, store.JobSucceeded)
+}
+
+// TestRetryPaysEveryDebtOfTheServer (M4): "Ulangi" pays the debts of the
+// server's older jobs too, not only its own.
+func TestRetryPaysEveryDebtOfTheServer(t *testing.T) {
+	g := rebuildRig(t)
+	e := g.e
+	const older = "99999999999999999999999999999901"
+	if err := e.st.CreateJob(store.Job{ID: older, Kind: KindCreateReplica, ServerID: g.m.id, TopologyID: g.topo.ID,
+		ParamsJSON: `{"master_server_id":1,"rebuild_old_master":true}`, CreatedAt: e.r.now()}, createReplicaStepNames()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.UpdateJob(older, store.JobFailed, 0, "x", e.r.now()); err != nil {
+		t.Fatal(err)
+	}
+	newer := owedRebuild(t, g)
+	const idOld = "10.0.0.1:3306|2026-11-01T10:00:00Z"
+	e.setState(older, func(st *jobState) { st.ApprovalEndDebt, st.ApprovalID = true, idOld })
+	before := len(endIDs(g))
+	if err := e.r.Retry(newer, JobAck{Confirmed: true, AcceptConnections: true}); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	ids := endIDs(g)[before:]
+	if len(ids) != 2 || !slices.Contains(ids, idOld) || !slices.Contains(ids, idA) {
+		t.Fatalf("Retry paid %q, want the debts of both jobs (%q, %q)", ids, idOld, idA)
+	}
+	if e.storedState(older).ApprovalEndDebt {
+		t.Fatal("the older job's debt is kept")
+	}
+}
+
+// TestApprovalIDOfKeepsOnlyIDsThatSurviveJSON (M6): an id that is not
+// printable ASCII counts as none.
+func TestApprovalIDOfKeepsOnlyIDsThatSurviveJSON(t *testing.T) {
+	for _, c := range []struct{ name, id, want string }{
+		{"agent shape", idA, idA},
+		{"host name", "db-1.example.org:3306|2026-12-01T10:00:00.123456789Z", "db-1.example.org:3306|2026-12-01T10:00:00.123456789Z"},
+		{"invalid utf-8", "10.0.0.1:3306|\xff\xfe", ""},
+		{"non-ascii", "h\u00e9:3306|2026", ""},
+		{"control", "a\nb", ""},
+		{"too long", strings.Repeat("a", maxApprovalID+1), ""},
+	} {
+		res := proto.RebuildApprovalResult{Required: true, Approved: true, ApprovalID: c.id}
+		if got := approvalIDOf(ApprovalSeen{Read: true, Result: res}); got != c.want {
+			t.Errorf("%s: approvalIDOf = %q, want %q", c.name, got, c.want)
+		}
+		if c.want != "" {
+			b, _ := json.Marshal(proto.EndRebuildApprovalParams{ApprovalID: c.want})
+			var back proto.EndRebuildApprovalParams
+			if json.Unmarshal(b, &back) != nil || back.ApprovalID != c.id {
+				t.Errorf("%s: id changes in the JSON round trip", c.name)
+			}
+		}
+	}
 }

@@ -166,9 +166,10 @@ func (r *Runner) rebuildApprovalForJob(jobID string, seen *ApprovalSeen) error {
 	// it is paid nothing protected is sent (P164).
 	ctx, cancel := context.WithTimeout(r.base, callTimeout)
 	defer cancel()
-	if paid, err := r.payApprovalDebt(ctx, jobID); !paid {
-		r.log.Info("rebuild approval end still owed", "job", jobID, "server_id", j.ServerID, "err", logErr(err))
-		return r.approvalDebtRefusal(j.ServerID, err)
+	// Every debt of the server, not only this job's: the safety does not
+	// rest on the order in which jobs were made.
+	if err := r.payDebtsOf(ctx, j.ServerID); err != nil {
+		return err
 	}
 	return r.requireRebuildApproval(ctx, j.ServerID, seen)
 }
@@ -372,7 +373,7 @@ var errEndNotEnded = errors.New("agent did not answer ended")
 // approvalIDOf is the id of the approval an answer shows as holding (from
 // which an attempt that uses it names it in its end request): "" for an
 // answer that was not read, shows none, or names one that cannot be an id
-// (the agent's words are bounded: printable, at most maxApprovalID bytes).
+// (the agent's words are bounded: printable ASCII, at most maxApprovalID bytes).
 func approvalIDOf(seen ApprovalSeen) string {
 	if !seen.Read || !seen.Result.Required || !seen.Result.Approved {
 		return ""
@@ -381,8 +382,12 @@ func approvalIDOf(seen ApprovalSeen) string {
 	if len(id) > maxApprovalID {
 		return ""
 	}
-	for _, c := range id {
-		if c < ' ' || c == 0x7f {
+	// Printable ASCII only (the agent builds it from a host:port and a
+	// time): such an id is the same after the JSON round trip, so the agent
+	// ends the approval it named, not a different one. Any other id counts
+	// as none: the request then carries no field.
+	for i := 0; i < len(id); i++ {
+		if id[i] < ' ' || id[i] > '~' {
 			return ""
 		}
 	}
@@ -438,7 +443,15 @@ func (jr *jobRun) endApprovalAfter(ctx context.Context, st jobState, canceled bo
 	// server (payApprovalDebt). An agent without the command (0.2.0) is
 	// owed nothing.
 	jr.st.ApprovalEndDebt = outcome == endFailed
-	jr.save()
+	if err := jr.saveState(); err != nil {
+		jr.r.log.Warn("could not store the owed end of a rebuild approval", "job", jr.job.ID,
+			"server_id", jr.job.ServerID, "owed", jr.st.ApprovalEndDebt, "err", logErr(err))
+		if jr.st.ApprovalEndDebt {
+			// Still owed in this process: Ulangi, a new rebuild and a
+			// connect pay it.
+			jr.r.owedInMemory(jr.job.ID, jr.st.ApprovalID)
+		}
+	}
 }
 
 // quarantineReportedEnded reports whether serverID's live report
@@ -511,7 +524,7 @@ const (
 	// approvalDebtText is P164 (design D43): the refusal of "Ulangi" and of
 	// a new rebuild while the end of an earlier attempt's approval is
 	// still owed, followed by T21b (approvalMayLastText); %s are the old
-	// master's name and why the end failed (P203, P204).
+	// master's name and why the end failed (P203 to P206).
 	approvalDebtText = `Persetujuan root untuk percobaan sebelumnya belum bisa diakhiri di %s (%s), jadi percobaan baru belum dimulai. Coba lagi sesudah agent itu tersambung.`
 	// approvalDebtNoAnswer is P203 (not in the spec): why the end failed
 	// when the agent did not answer (offline, or its time ran out).
@@ -519,10 +532,49 @@ const (
 	// approvalDebtNotEnded is P204 (not in the spec): why the end failed
 	// when the agent answered something other than ended.
 	approvalDebtNotEnded = "agent tidak mengakhirinya"
+	// approvalDebtStore is P205 (not in the spec): why the end failed when
+	// the panel could not read or write its own record of it.
+	approvalDebtStore = "panel tidak bisa membaca atau menyimpan catatannya sendiri"
+	// approvalDebtRunning is P206 (not in the spec): why the end failed
+	// when the earlier job that owes it has not finished ending.
+	approvalDebtRunning = "pekerjaan sebelumnya belum selesai berakhir"
 )
 
 // errDebtJobRunning: the job whose debt was to be paid is running.
 var errDebtJobRunning = errors.New("the job that owes the end of its approval is running")
+
+// debtStoreError is a failure of the panel's own store while a debt was
+// read, paid or recorded; it never reaches an operator (P205).
+type debtStoreError struct{ err error }
+
+func (e debtStoreError) Error() string { return "approval debt store: " + e.err.Error() }
+func (e debtStoreError) Unwrap() error { return e.err }
+
+// owedInMemory records that jobID owes the end of approval id although the
+// debt could not be stored (a failed write): this process still treats it
+// as owed, so "Ulangi", a new rebuild and a connect pay it; it is lost
+// only with the process.
+func (r *Runner) owedInMemory(jobID, id string) {
+	r.memMu.Lock()
+	defer r.memMu.Unlock()
+	if r.memDebt == nil {
+		r.memDebt = make(map[string]string)
+	}
+	r.memDebt[jobID] = id
+}
+
+func (r *Runner) memOwed(jobID string) (id string, ok bool) {
+	r.memMu.Lock()
+	defer r.memMu.Unlock()
+	id, ok = r.memDebt[jobID]
+	return id, ok
+}
+
+func (r *Runner) memPaid(jobID string) {
+	r.memMu.Lock()
+	defer r.memMu.Unlock()
+	delete(r.memDebt, jobID)
+}
 
 // payApprovalDebt sends jobID's server the end request it owes (naming the
 // approval the job's attempt began under) and reports whether nothing is
@@ -536,11 +588,15 @@ func (r *Runner) payApprovalDebt(ctx context.Context, jobID string) (paid bool, 
 	defer r.debtMu.Unlock()
 	j, _, err := r.d.Store.GetJob(jobID)
 	if err != nil {
-		return false, err
+		return false, debtStoreError{err}
 	}
 	var st jobState
 	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil {
-		return false, err
+		return false, debtStoreError{err}
+	}
+	stored := st.ApprovalEndDebt
+	if memID, ok := r.memOwed(jobID); ok {
+		st.ApprovalEndDebt, st.ApprovalID = true, memID
 	}
 	if !st.ApprovalEndDebt {
 		return true, nil
@@ -563,13 +619,16 @@ func (r *Runner) payApprovalDebt(ctx context.Context, jobID string) (paid bool, 
 		return false, err
 	}
 	st.ApprovalEndDebt = false
-	b, err := json.Marshal(st)
-	if err != nil {
-		return false, err
+	if stored {
+		b, err := json.Marshal(st)
+		if err != nil {
+			return false, debtStoreError{err}
+		}
+		if err := r.d.Store.SetJobParams(j.ID, string(b)); err != nil {
+			return false, debtStoreError{err}
+		}
 	}
-	if err := r.d.Store.SetJobParams(j.ID, string(b)); err != nil {
-		return false, err
-	}
+	r.memPaid(j.ID)
 	return true, nil
 }
 
@@ -586,7 +645,7 @@ func (r *Runner) jobLogLine(jobID, level, msg string) {
 func (r *Runner) debtJobs(serverID int64) ([]string, error) {
 	jobs, err := r.d.Store.ListJobsForServer(serverID, 0)
 	if err != nil {
-		return nil, err
+		return nil, debtStoreError{err}
 	}
 	var ids []string
 	for _, j := range jobs {
@@ -594,7 +653,8 @@ func (r *Runner) debtJobs(serverID int64) ([]string, error) {
 			continue
 		}
 		var st jobState
-		if json.Unmarshal([]byte(j.ParamsJSON), &st) == nil && st.ApprovalEndDebt {
+		_, mem := r.memOwed(j.ID)
+		if mem || (json.Unmarshal([]byte(j.ParamsJSON), &st) == nil && st.ApprovalEndDebt) {
 			ids = append(ids, j.ID)
 		}
 	}
@@ -607,7 +667,8 @@ func (r *Runner) debtJobs(serverID int64) ([]string, error) {
 func (r *Runner) payDebtsOf(ctx context.Context, serverID int64) error {
 	ids, err := r.debtJobs(serverID)
 	if err != nil {
-		return err
+		r.log.Warn("rebuild approval debts not read", "server_id", serverID, "err", logErr(err))
+		return r.approvalDebtRefusal(serverID, err)
 	}
 	for _, id := range ids {
 		if paid, err := r.payApprovalDebt(ctx, id); !paid {
@@ -622,7 +683,12 @@ func (r *Runner) payDebtsOf(ctx context.Context, serverID int64) error {
 // request failed.
 func (r *Runner) approvalDebtRefusal(serverID int64, cause error) error {
 	why := approvalDebtNotEnded
-	if cause == nil || quarantineNoAnswer(cause) {
+	switch {
+	case errors.Is(cause, errDebtJobRunning):
+		why = approvalDebtRunning
+	case errors.As(cause, new(debtStoreError)):
+		why = approvalDebtStore
+	case cause == nil || quarantineNoAnswer(cause):
 		why = approvalDebtNoAnswer
 	}
 	name := r.nameOf(serverID)
@@ -665,17 +731,26 @@ func (r *Runner) oweApprovalEnd(j store.Job) bool {
 		return false
 	}
 	srv, err := r.d.Store.GetServer(j.ServerID)
-	if err != nil || srv.Role != store.RoleQuarantined {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return false
+	case err != nil:
+		// The role cannot be read: the debt is recorded all the same (an
+		// agent that is not quarantined answers the end as ended).
+		r.log.Warn("server role not readable on resume; the rebuild approval end is owed", "job", j.ID,
+			"server_id", j.ServerID, "err", logErr(err))
+	case srv.Role != store.RoleQuarantined:
 		return false
 	}
 	st.ApprovalEndDebt = true
 	b, err := json.Marshal(st)
-	if err != nil {
-		return false
+	if err == nil {
+		err = r.d.Store.SetJobParams(j.ID, string(b))
 	}
-	if err := r.d.Store.SetJobParams(j.ID, string(b)); err != nil {
-		r.log.Warn("record the owed end of a rebuild approval", "job", j.ID, "err", err)
-		return false
+	if err != nil {
+		r.log.Warn("could not store the owed end of a rebuild approval", "job", j.ID, "server_id", j.ServerID,
+			"err", logErr(err))
+		r.owedInMemory(j.ID, st.ApprovalID)
 	}
 	return true
 }

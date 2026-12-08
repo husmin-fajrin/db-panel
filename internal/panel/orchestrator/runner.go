@@ -236,6 +236,10 @@ type Runner struct {
 	// debtMu: one end request of an owed approval at a time
 	// (payApprovalDebt).
 	debtMu sync.Mutex
+	// memDebt: jobs whose owed end could not be stored (job id -> approval
+	// id), guarded by memMu.
+	memMu   sync.Mutex
+	memDebt map[string]string
 
 	// ports keeps the gate's probes of the masters' MySQL ports.
 	ports portProbes
