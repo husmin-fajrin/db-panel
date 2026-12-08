@@ -122,7 +122,12 @@ type preflightFacts struct {
 	VersionComment string   // @@version_comment, which names forks such as Percona Server
 	Account        string   // CURRENT_USER()
 	MissingGrants  []string // GRANT statements the account lacks
-	Databases      []proto.DatabaseInfo
+	// SuperReadOnly is @@global.super_read_only, read when grants are
+	// missing: a plain GRANT is refused on a locked server (error 1290).
+	// LockErr: it could not be read.
+	SuperReadOnly bool
+	LockErr       error
+	Databases     []proto.DatabaseInfo
 
 	// Master.
 	SkipNetworking bool
@@ -173,6 +178,9 @@ func gatherPreflight(ctx context.Context, h Host, db *sql.DB, p proto.PreflightP
 		return f, err
 	}
 	if f.MissingGrants = missingGrants(grants, f.Account, requiredGrants(required, version)); len(f.MissingGrants) > 0 {
+		// The fix the check prints depends on the lock: a plain GRANT is
+		// refused under super_read_only (error 1290).
+		f.LockErr = db.QueryRowContext(ctx, "SELECT @@global.super_read_only").Scan(&f.SuperReadOnly)
 		return f, nil
 	}
 	if statusErr != nil {
@@ -292,9 +300,19 @@ func evaluatePreflight(p proto.PreflightParams, f preflightFacts) proto.Prefligh
 		return finish()
 	}
 	if len(f.MissingGrants) > 0 {
-		c := l.add("grants", proto.CheckFail, "Hak akses akun admin", fmt.Sprintf(
-			"akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu periksa ulang", f.Account))
-		c.FixSQL = f.MissingGrants
+		c := l.add("grants", proto.CheckFail, "Hak akses akun admin", "")
+		switch {
+		case f.LockErr != nil:
+			c.Detail = fmt.Sprintf(grantsLockUnreadText, f.Account, f.LockErr)
+			c.FixSQL = f.MissingGrants
+		case f.SuperReadOnly:
+			c.Detail = fmt.Sprintf(grantsLockedText, f.Account)
+			c.FixSQL = append(append([]string{"SET SESSION sql_log_bin = 0", "SET GLOBAL super_read_only = OFF"}, f.MissingGrants...),
+				"SET GLOBAL super_read_only = ON")
+		default:
+			c.Detail = fmt.Sprintf(grantsPlainText, f.Account)
+			c.FixSQL = f.MissingGrants
+		}
 		return finish()
 	}
 	l.add("grants", proto.CheckOK, "Hak akses akun admin", "hak yang diperiksa lengkap untuk peran "+p.Role)
@@ -323,6 +341,22 @@ func evaluatePreflight(p proto.PreflightParams, f preflightFacts) proto.Prefligh
 // statements: they could not run on a read-only server as they stand), T13
 // at the end of dedicated.
 const (
+	// grantsPlainText: the account lacks privileges on a server that is
+	// not locked read-only; FixSQL holds the GRANT statements.
+	grantsPlainText = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu periksa ulang"
+	// grantsLockedText (P210, not in the spec): the same on a server with
+	// super_read_only ON, where MySQL refuses a plain GRANT (error 1290);
+	// FixSQL holds the one root session of Step 3 (a5) of D0c.
+	grantsLockedText = "akun %s belum punya semua hak yang dibutuhkan. Server ini terkunci baca-saja (super_read_only=ON), " +
+		"jadi GRANT biasa ditolak MySQL (galat 1290): jalankan pernyataan berikut di server ini sebagai root MySQL, semuanya " +
+		"dalam satu sesi (SET SESSION sql_log_bin = 0 menjaga GRANT itu di luar log biner, dan pernyataan terakhir mengunci " +
+		"server ini lagi), lalu periksa ulang"
+	// grantsLockUnreadText (P211, not in the spec): the lock could not be
+	// read; FixSQL holds the plain GRANT statements.
+	grantsLockUnreadText = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu " +
+		"periksa ulang. Kunci baca-saja server ini tidak bisa dibaca (%v): bila MySQL menolak GRANT itu dengan galat 1290 " +
+		"(super_read_only), jalankan dalam satu sesi root: SET SESSION sql_log_bin = 0; SET GLOBAL super_read_only = OFF; " +
+		"pernyataan GRANT itu; SET GLOBAL super_read_only = ON"
 	grantsQuarantinedText = "akun %s belum punya semua hak yang dibutuhkan. Jalankan di server ini: sudo dbpanel " +
 		"agent grant-admin, lalu tekan \"Ulangi dari tahap ini\" pada pekerjaan di panel."
 	dedicatedQuarantinedText = "Untuk tiap database itu jalankan di server ini: sudo dbpanel agent drop-database " +

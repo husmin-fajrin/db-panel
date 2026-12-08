@@ -864,3 +864,84 @@ func TestGrantsCheckOnQuarantinedHasNoFixSQL(t *testing.T) {
 		}
 	}
 }
+
+// p210 and p211 are the grants check's texts on a server locked
+// read-only (super_read_only ON) and on one whose lock cannot be read.
+const (
+	p210 = "akun %s belum punya semua hak yang dibutuhkan. Server ini terkunci baca-saja (super_read_only=ON), jadi GRANT " +
+		"biasa ditolak MySQL (galat 1290): jalankan pernyataan berikut di server ini sebagai root MySQL, semuanya dalam satu " +
+		"sesi (SET SESSION sql_log_bin = 0 menjaga GRANT itu di luar log biner, dan pernyataan terakhir mengunci server ini " +
+		"lagi), lalu periksa ulang"
+	p211 = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu periksa ulang. " +
+		"Kunci baca-saja server ini tidak bisa dibaca (%v): bila MySQL menolak GRANT itu dengan galat 1290 (super_read_only), " +
+		"jalankan dalam satu sesi root: SET SESSION sql_log_bin = 0; SET GLOBAL super_read_only = OFF; pernyataan GRANT itu; " +
+		"SET GLOBAL super_read_only = ON"
+	grantsPlain = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu periksa ulang"
+)
+
+// TestGrantsFixFollowsReadOnlyLock (R134): the grants check's fix is
+// true for the lock the server reads: locked (super_read_only ON), the
+// GRANT statements inside the four-statement root session; unlocked, the
+// plain GRANT; the lock unread, the plain GRANT with what to do on error
+// 1290.
+func TestGrantsFixFollowsReadOnlyLock(t *testing.T) {
+	missing := []string{"GRANT SYSTEM_VARIABLES_ADMIN ON *.* TO 'adm'@'localhost'", "GRANT USAGE ON *.* TO 'adm'@'localhost' WITH GRANT OPTION"}
+	base := mysql.PreflightFacts{Status: proto.MySQLStatus{Version: "8.0.46"}, Account: "adm@localhost", MissingGrants: missing}
+	p := proto.PreflightParams{Role: "master"}
+
+	locked := base
+	locked.SuperReadOnly = true
+	c := wantCheck(t, mysql.EvaluatePreflight(p, locked), "grants", proto.CheckFail)
+	wantSQL := append(append([]string{"SET SESSION sql_log_bin = 0", "SET GLOBAL super_read_only = OFF"}, missing...),
+		"SET GLOBAL super_read_only = ON")
+	if c.Detail != fmt.Sprintf(p210, "adm@localhost") || !reflect.DeepEqual(c.FixSQL, wantSQL) {
+		t.Errorf("locked:\n detail %q\nFixSQL %q\nwant %q\n%q", c.Detail, c.FixSQL, fmt.Sprintf(p210, "adm@localhost"), wantSQL)
+	}
+
+	c = wantCheck(t, mysql.EvaluatePreflight(p, base), "grants", proto.CheckFail)
+	if c.Detail != fmt.Sprintf(grantsPlain, "adm@localhost") || !reflect.DeepEqual(c.FixSQL, missing) {
+		t.Errorf("unlocked: detail %q, FixSQL %q", c.Detail, c.FixSQL)
+	}
+
+	unread := base
+	unread.LockErr = errors.New("Error 2013: Lost connection")
+	c = wantCheck(t, mysql.EvaluatePreflight(p, unread), "grants", proto.CheckFail)
+	if c.Detail != fmt.Sprintf(p211, "adm@localhost", unread.LockErr) || !reflect.DeepEqual(c.FixSQL, missing) {
+		t.Errorf("lock unread: detail %q, FixSQL %q", c.Detail, c.FixSQL)
+	}
+}
+
+// TestGrantsFixRunsOnLockedReplica (R134): on a real replica locked
+// read-only, the printed FixSQL run as root in one session gives the
+// account its privileges, leaves super_read_only ON and gtid_executed as
+// it was; the preflight then passes the grants check.
+func TestGrantsFixRunsOnLockedReplica(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	root := rootDB(t, inst)
+	execAll(t, root, "CREATE USER 'limited'@'%' IDENTIFIED BY 'pw-1'", "GRANT SELECT ON *.* TO 'limited'@'%'",
+		"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+	h := inst.HostWith(&memCreds{proto.ConnectParams{User: "limited", Password: "pw-1", Host: "127.0.0.1", Port: inst.Port}})
+	p := proto.PreflightParams{Role: "replica", PeerHost: "127.0.0.1", PeerPort: inst.Port, PeerVersion: "8.0.46"}
+	c := wantCheck(t, callPreflight(t, h, p), "grants", proto.CheckFail)
+	if c.Detail != fmt.Sprintf(p210, "limited@%") || len(c.FixSQL) < 3 || c.FixSQL[0] != "SET SESSION sql_log_bin = 0" {
+		t.Fatalf("locked replica: detail %q, FixSQL %q", c.Detail, c.FixSQL)
+	}
+	before := gtidExecuted(t, root)
+	conn, err := root.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range c.FixSQL {
+		if _, err := conn.ExecContext(context.Background(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	conn.Close()
+	if after := gtidExecuted(t, root); after != before {
+		t.Errorf("gtid_executed %q -> %q", before, after)
+	}
+	if sro, ro := readOnly(t, root); !sro || !ro {
+		t.Errorf("after the fix: super_read_only=%v read_only=%v; want both ON", sro, ro)
+	}
+	wantCheck(t, callPreflight(t, h, p), "grants", proto.CheckOK)
+}
