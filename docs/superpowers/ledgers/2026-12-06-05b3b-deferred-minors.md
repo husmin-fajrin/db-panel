@@ -148,3 +148,10 @@
 - Security-audit list: C2 shown with unreadable pins (cli.go:550) names an undo that would make a replica with broken pins a writable master (predates part B's text pass).
 - Design-addendum list: a quarantined former master that still carries a lock-master lock file has no path that removes the file.
 - takeLock's "kunci promosi gagal ditulis, master tidak dikunci" can be false if the lock file turns unreadable between the read and WriteLockIfNone.
+
+## Task 26
+- M4: README heading "Sesudah memperbarui ke versi Rencana 5b-3 bagian B" names a plan, not a version — replace with the version number at merge.
+- M6: operator texts README quotes from code (P44, P45, P47, P60, P61, P86, P87, P88, P12b, P75, P76, …) are not pinned by a test.
+- msgTokenNotKept's code comment (handlers_settings.go:375, :434) says P82; the id is P88.
+- Task 26 fix N1–N5 (README gap paragraph on an unfinished promote): scope words "dua keadaan"; P45's condition missing from the half-locked bullet; "panel tidak menolak Hapus server" overstated; "Hubungi pengembang dbpanel" undefined contact; nothing on what is left after Hapus. Also: "keadaan 2" label not used elsewhere; root steps 3 and 5 name Ulangi, gone after a detach. One README pass in the final fix wave.
+- Controller: add the promote-with-no-exit item (candidate gone for good) to the plan's "Dibawa ke pemilik" before the owner report.
