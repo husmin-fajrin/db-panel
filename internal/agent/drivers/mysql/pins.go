@@ -825,6 +825,12 @@ func (p *Pins) settleRebuilt(host string, port int) (bool, error) {
 	}
 	defer p.forget()
 	p.settled = true
+	// The rebuild replaced this server's data under root's approval: a
+	// promoting marker left from a promotion of it that never finished
+	// is over (R111). It goes before the role: a replica never keeps it.
+	if err := p.ClearPromoting(); err != nil {
+		return false, err
+	}
 	if err := p.writeRole(roleReplica); err != nil {
 		return false, err
 	}
@@ -889,6 +895,11 @@ func (p *Pins) Allow(cmd string, params any) error {
 	}
 	if refused {
 		return roleRefusal(p.role, cmd, params)
+	}
+	// A server holding an unfinished promote's marker keeps its data: it
+	// may have taken writes as the new master (R111, P107, P108).
+	if err := p.promotingRefusal(cmd); err != nil {
+		return err
 	}
 	// Under the promote lock a master stays read-only (spec 5.1).
 	if ro, ok := params.(proto.ReadOnlyParams); ok && p.role == roleMaster && cmd == "mysql.setReadOnly" && !ro.On {
