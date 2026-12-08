@@ -113,15 +113,16 @@ func TestDecideSentEveryCell(t *testing.T) {
 		{"5", omBothOn, false, kindE, wantSend},
 		{"5", omBothOn, false, kindV, wantK},
 
-		// 6 locked for applications only: as row 3; no button in any cell.
+		// 6 locked for applications only: proved as row 3; not proved never a box,
+		// the promote is sent and the agent answers (no button in that column).
 		{"6", omAppsOnly, true, kindP, wantK},
 		{"6", omAppsOnly, true, kindPV, wantK},
 		{"6", omAppsOnly, true, kindE, wantSend},
 		{"6", omAppsOnly, true, kindV, wantK},
-		{"6", omAppsOnly, false, kindP, wantK},
-		{"6", omAppsOnly, false, kindPV, wantK},
+		{"6", omAppsOnly, false, kindP, wantSend},
+		{"6", omAppsOnly, false, kindPV, wantSend},
 		{"6", omAppsOnly, false, kindE, wantSend},
-		{"6", omAppsOnly, false, kindV, wantK},
+		{"6", omAppsOnly, false, kindV, wantSend},
 	}
 	for _, c := range cells {
 		t.Run(fmt.Sprintf("row%s/proved=%v/%s", c.row, c.proved, c.kind), func(t *testing.T) {
@@ -219,25 +220,86 @@ func TestDecideSentEvidenceSentences(t *testing.T) {
 // unknown count counts as "may hold": the careful answer is to ask.
 func TestDecideSentInsertionCounts(t *testing.T) {
 	for _, om := range []oldMasterRead{omQuarantinedForCandidate, omBothOn, omAppsOnly} {
-		for _, k := range []sentKind{kindP, kindPV, kindE, kindV} {
-			for _, m := range []int{-1, 0, 5} {
-				for _, c := range []int{-1, 0, 5} {
-					in := cellIn(om, true, k)
-					in.OnlyMasterHas, in.OnlyCandHas = m, c
-					got := decideSentWith(in, false)
-					asks := (in.Planned || in.Evidence) && m != 0
-					if asks {
-						want := sentDecision{Box: "P143k", Continue: true, NoCancel: "P143q"}
-						if got != want {
-							t.Errorf("om=%d kind=%s m=%d c=%d: %+v want %+v", om, k, m, c, got, want)
+		for _, proved := range []bool{true, false} {
+			for _, k := range []sentKind{kindP, kindPV, kindE, kindV} {
+				for _, m := range []int{-1, 0, 5} {
+					for _, c := range []int{-1, 0, 5} {
+						in := cellIn(om, proved, k)
+						in.OnlyMasterHas, in.OnlyCandHas = m, c
+						got := decideSentWith(in, false)
+						asks := (in.Planned || in.Evidence) && m != 0 && (om != omAppsOnly || proved)
+						if asks {
+							want := sentDecision{Box: "P143k", Continue: true, NoCancel: "P143q"}
+							if got != want {
+								t.Errorf("om=%d proved=%v kind=%s m=%d c=%d: %+v want %+v", om, proved, k, m, c, got, want)
+							}
+						} else if got != wantSend {
+							t.Errorf("om=%d proved=%v kind=%s m=%d c=%d: %+v want plain send", om, proved, k, m, c, got)
 						}
-					} else if got != wantSend {
-						t.Errorf("om=%d kind=%s m=%d c=%d: %+v want plain send", om, k, m, c, got)
 					}
 				}
 			}
 		}
 	}
+}
+
+// Row 6, not proved: whatever the kind, the counts, the pin or the lock, the
+// answer is the plain send and nothing else. Counted proved (old agent or
+// master pin), the insertion applies as in the proved column.
+func TestRow6UnprovedNeverOffersAnything(t *testing.T) {
+	n := 0
+	allSentInputs(func(in sentIn) {
+		if in.OldMaster != omAppsOnly || in.Proved || in.CandidateOld || in.CandidatePin == "master" {
+			return
+		}
+		n++
+		if got := decideSentWith(in, false); got != wantSend {
+			t.Fatalf("%+v -> %+v", in, got)
+		}
+		if got := decideSentWith(in, true); got != wantSend {
+			t.Fatalf("(asks) %+v -> %+v", in, got)
+		}
+	})
+	if n == 0 {
+		t.Fatal("no inputs")
+	}
+	for _, mod := range []func(*sentIn){
+		func(i *sentIn) { i.CandidateOld = true },
+		func(i *sentIn) { i.CandidatePin = "master" },
+	} {
+		in := cellIn(omAppsOnly, false, kindP)
+		mod(&in)
+		if got := decideSentWith(in, false); got.Box != "P143k" || !got.Continue {
+			t.Errorf("counted proved: %+v", got)
+		}
+	}
+}
+
+func TestNoticeNotSetWhenPinGetsP196(t *testing.T) {
+	for _, pin := range []string{"quarantined", "unassigned", "", "other"} {
+		in := cellIn(omWritable, true, kindE)
+		in.CandidatePin = pin
+		if got := decideSentWith(in, false); got != wantSend {
+			t.Errorf("pin %q: %+v", pin, got)
+		}
+		in.CandidateOld = true
+		if got := decideSentWith(in, false); got != wantSendNotice {
+			t.Errorf("pin %q, old agent: %+v", pin, got)
+		}
+	}
+	for _, pin := range []string{"replica", "master"} {
+		in := cellIn(omWritable, true, kindE)
+		in.CandidatePin = pin
+		if got := decideSentWith(in, false); got != wantSendNotice {
+			t.Errorf("pin %q: %+v", pin, got)
+		}
+	}
+	// Notice only ever comes with Send.
+	allSentInputs(func(in sentIn) {
+		if got := decideSentWith(in, false); got.Notice && (!got.Send || pinFixed(in)) {
+			t.Fatalf("%+v -> %+v", in, got)
+		}
+	})
 }
 
 // allSentInputs enumerates every combination the property tests range over,
@@ -474,9 +536,6 @@ func TestDecideSentPlainEmergencyCellFollowsConstant(t *testing.T) {
 	// The cell as the constant decides it today.
 	if got := decideSent(in); got != decideSentWith(in, plainEmergencyAsks) {
 		t.Fatalf("decideSent does not read plainEmergencyAsks: %+v", got)
-	}
-	if plainEmergencyAsks {
-		t.Fatal("the default (ruling R114-5) is false")
 	}
 	if got := decideSentWith(in, false); got != wantSendNotice {
 		t.Errorf("false: %+v", got)

@@ -22,15 +22,17 @@ const (
 
 // sentIn is everything the table looks at.
 type sentIn struct {
-	Planned       bool
-	OldMaster     oldMasterRead
-	Proved        bool   // OpenProved, candidate pinned master, or a 0.2.0 candidate agent
-	Evidence      bool   // Perilaku 3: the old master was opened after the send
-	CandidatePin  string // "master", "replica", "quarantined", "unassigned"; "" when not readable
-	CandidateOld  bool   // candidate agent 0.2.0 or flagged "needs upgrade"
-	LockStanding  *bool  // the old master agent's PromoteLockStanding; nil counts as standing
-	OnlyMasterHas int    // transactions the master holds and the candidate lacks; -1 unknown
-	OnlyCandHas   int    // the other way; -1 unknown
+	Planned      bool
+	OldMaster    oldMasterRead
+	Proved       bool   // OpenProved, candidate pinned master, or a 0.2.0 candidate agent
+	Evidence     bool   // Perilaku 3: the old master was opened after the send
+	CandidatePin string // "master", "replica", "quarantined", "unassigned": a live report's word;
+	// "": a live report says the pin cannot be used. With no live word on
+	// the pin the caller passes "replica" (D16b): the agent decides.
+	CandidateOld  bool  // candidate agent 0.2.0 or flagged "needs upgrade"
+	LockStanding  *bool // the old master agent's PromoteLockStanding; nil counts as standing
+	OnlyMasterHas int   // transactions the master holds and the candidate lacks; -1 unknown
+	OnlyCandHas   int   // the other way; -1 unknown
 }
 
 // sentBox is the id of the box the job page shows: "", "P143", "P143t",
@@ -38,7 +40,6 @@ type sentIn struct {
 type sentBox string
 
 const (
-	boxNone sentBox = ""
 	boxAsk  sentBox = "P143"
 	boxNoOp sentBox = "P143t"
 	boxUnrd sentBox = "P143u"
@@ -58,7 +59,7 @@ type sentDecision struct {
 	// P196 has two forms; the caller picks by CandidatePin; with P196
 	// neither action is offered.)
 	Send   bool // no box: mysql.promote is sent as today
-	Notice bool // P181 shown on the job page before the send
+	Notice bool // P181 shown on the job page before the send; never with a pin that gets P196
 }
 
 // plainEmergencyAsks is the owner's choice for ONE cell: old master
@@ -93,6 +94,14 @@ func decideSentWith(in sentIn, plainAsks bool) sentDecision {
 		return sentDecision{Send: true}
 
 	case omQuarantinedForCandidate, omBothOn, omAppsOnly:
+		// Row 6, not proved: never a box. An unproved candidate is continued
+		// by the agent only when the old master answers with both flags ON
+		// or not at all; locked for applications only, the agent refuses
+		// from wherever the command comes, so "Teruskan promote" would only
+		// be refused, each time with a password. Sent; the agent answers.
+		if in.OldMaster == omAppsOnly && !proved {
+			return sentDecision{Send: true}
+		}
 		// The old master holds transactions the candidate lacks: planned
 		// always, emergency only with evidence (the emergency's difference
 		// was accepted when it was decided). An unknown count may hold some.
@@ -112,7 +121,9 @@ func decideSentWith(in sentIn, plainAsks bool) sentDecision {
 			d.Cancel, d.NoCancel = cancelOffer(in, true)
 			return d
 		}
-		return sentDecision{Send: true, Notice: true}
+		// P181 says "Ulangi" finishes the promote; with a pin that gets P196
+		// the agent refuses, so the notice would be untrue.
+		return sentDecision{Send: true, Notice: !pinFixed(in)}
 	}
 
 	// omUnset or a value outside the table: a panel fault. Nothing is sent,
