@@ -94,8 +94,10 @@ func printDefaultsInitFiles(t *testing.T, mysqld string, cred *syscall.Credentia
 // the init_file arguments in that order; (iii) a <basedir>/my.cnf without
 // init_file leaves the lock file the one mysqld runs. mysqld_safe does not
 // follow a basedir option in an option file for MYSQL_HOME (U19 (a)), so
-// the host's real basedir is used: the test skips when <basedir>/my.cnf
-// already exists and removes the one it writes. The agent's line sits in
+// the host's real basedir is used. Every mysqld test on the host would
+// read that file, so it carries testCnfMark, exists only while its case
+// runs, is removed again by the next run when a timeout or a kill left it,
+// and the test skips when the host has a <basedir>/my.cnf of its own. The agent's line sits in
 // the instance's own my.cnf, which <basedir>/my.cnf includes first (the
 // host's system option files cannot be touched by a test).
 func TestBaseDirMyCnfReadByMysqldSafeStart(t *testing.T) {
@@ -120,9 +122,19 @@ func TestBaseDirMyCnfReadByMysqldSafeStart(t *testing.T) {
 		t.Skipf("mysqld_safe's basedir %s is not mysqld's %s", d, base)
 	}
 	cnf := filepath.Join(base, "my.cnf")
-	if _, err := os.Lstat(cnf); err == nil {
-		t.Skipf("%s already exists on this host", cnf)
+	// A leftover of this test's own (a timeout or a killed run skips
+	// t.Cleanup) is removed; the host's own file is never touched.
+	if ok, err := claimTestCnf(cnf); err != nil {
+		t.Fatalf("%s: %v", cnf, err)
+	} else if !ok {
+		t.Skipf("%s exists on this host and is not this test's", cnf)
 	}
+	// The test's own deadline, well inside -timeout: each mysqld_safe
+	// start below needs at most mysqldSafeWait to answer and to stop.
+	if dl, ok := t.Deadline(); ok && time.Until(dl) < 7*time.Minute {
+		t.Skipf("needs 7 minutes, -timeout leaves %v", time.Until(dl).Round(time.Second))
+	}
+	started := time.Now()
 
 	// mysqld keeps the first --user it reads and mysqld_safe's start reads
 	// the host's system option files first, so the instance runs as the
@@ -174,8 +186,8 @@ func TestBaseDirMyCnfReadByMysqldSafeStart(t *testing.T) {
 	ctx := context.Background()
 
 	t.Cleanup(func() {
-		if err := os.Remove(cnf); err != nil && !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("remove %s: %v", cnf, err)
+		if ok, err := claimTestCnf(cnf); !ok || err != nil {
+			t.Errorf("remove %s: ok %v, %v", cnf, ok, err)
 		}
 	})
 	if st := mysql.StartLockStatus(ctx, h); !st.Locked {
@@ -189,37 +201,62 @@ func TestBaseDirMyCnfReadByMysqldSafeStart(t *testing.T) {
 				"', yang bisa dibaca mysqld saat dijalankan mysqld_safe (misalnya saat boot)"},
 		{"no init_file", "!include " + inst.ConfigFile + "\n[mysqld]\nmax_connections=50\n", lock, ""},
 	} {
-		if err := os.WriteFile(cnf, []byte(c.body), 0o644); err != nil {
+		// Each case's two starts need 2*mysqldSafeWait; stop before writing
+		// the file when that would pass the 7 minutes.
+		if left := 7*time.Minute - time.Since(started); left < 2*mysqldSafeWait {
+			t.Fatalf("%s: only %v left of the test's 7 minutes", c.name, left.Round(time.Second))
+		}
+		if err := writeTestCnf(cnf, c.body); err != nil {
 			t.Fatal(err)
 		}
-		env := []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "MYSQL_HOME=" + base}
-		for _, run := range []struct {
-			who  string
-			cred *syscall.Credential
-			home string
-		}{{"root", nil, "/nonexistent"}, {runAs, cred, acct.HomeDir}} {
-			files := printDefaultsInitFiles(t, mysqld, run.cred, append(env, "HOME="+run.home))
-			if len(files) == 0 || files[len(files)-1] != c.want {
-				t.Errorf("%s: --print-defaults as %s with MYSQL_HOME=%s: init_file %q, want %s last", c.name, run.who, base, files, c.want)
-			} else {
-				t.Logf("%s: --print-defaults as %s: init_file %q", c.name, run.who, files)
-			}
-		}
-		if st := mysql.CheckStartLock(ctx, h); !st.Locked {
-			t.Errorf("%s: today's check: %+v, want locked", c.name, st)
-		}
-		st := mysql.StartLockStatus(ctx, h)
-		t.Logf("%s: start lock state %+v", c.name, st)
-		if st.Locked != (c.reason == "") || st.Reason != c.reason {
-			t.Errorf("%s: start lock state %+v, want reason %q", c.name, st, c.reason)
-		}
-		got := initFileOfMysqldSafeStart(t, safe, inst)
-		t.Logf("%s: mysqld_safe start: @@init_file = %s", c.name, got)
-		if got != c.want {
-			t.Errorf("%s: @@init_file = %q, want %q", c.name, got, c.want)
+		measureBaseDirCase(t, baseDirCase{c.name, c.want, c.reason}, base, mysqld, runAs, cred, acct.HomeDir, safe, inst, h)
+		// The file is on the host only while its case runs.
+		if err := os.Remove(cnf); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
+
+// mysqldSafeWait bounds how long a mysqld_safe start may take to answer,
+// and again to stop.
+const mysqldSafeWait = 75 * time.Second
+
+// measureBaseDirCase is one case of TestBaseDirMyCnfReadByMysqldSafeStart
+// with <basedir>/my.cnf in place.
+func measureBaseDirCase(t *testing.T, c baseDirCase, base, mysqld, runAs string, cred *syscall.Credential, home, safe string, inst *testmysql.Instance, h mysql.Host) {
+	t.Helper()
+	ctx := context.Background()
+	env := []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "MYSQL_HOME=" + base}
+	for _, run := range []struct {
+		who  string
+		cred *syscall.Credential
+		home string
+	}{{"root", nil, "/nonexistent"}, {runAs, cred, home}} {
+		files := printDefaultsInitFiles(t, mysqld, run.cred, append(env, "HOME="+run.home))
+		if len(files) == 0 || files[len(files)-1] != c.want {
+			t.Errorf("%s: --print-defaults as %s with MYSQL_HOME=%s: init_file %q, want %s last", c.name, run.who, base, files, c.want)
+		} else {
+			t.Logf("%s: --print-defaults as %s: init_file %q", c.name, run.who, files)
+		}
+	}
+	if st := mysql.CheckStartLock(ctx, h); !st.Locked {
+		t.Errorf("%s: today's check: %+v, want locked", c.name, st)
+	}
+	st := mysql.StartLockStatus(ctx, h)
+	t.Logf("%s: start lock state %+v", c.name, st)
+	if st.Locked != (c.reason == "") || st.Reason != c.reason {
+		t.Errorf("%s: start lock state %+v, want reason %q", c.name, st, c.reason)
+	}
+	got := initFileOfMysqldSafeStart(t, safe, inst)
+	t.Logf("%s: mysqld_safe start: @@init_file = %s", c.name, got)
+	if got != c.want {
+		t.Errorf("%s: @@init_file = %q, want %q", c.name, got, c.want)
+	}
+}
+
+// baseDirCase is one case of TestBaseDirMyCnfReadByMysqldSafeStart: the
+// init_file mysqld runs and the start lock reason ("" for locked).
+type baseDirCase struct{ name, want, reason string }
 
 // initFileOfMysqldSafeStart starts inst's server through mysqld_safe with
 // no arguments and no MYSQL_HOME (as an init script's su - does), reads
@@ -247,7 +284,7 @@ func initFileOfMysqldSafeStart(t *testing.T, safe string, inst *testmysql.Instan
 		_ = sd.Run()
 		select {
 		case <-done:
-		case <-time.After(2 * time.Minute):
+		case <-time.After(mysqldSafeWait):
 			t.Errorf("mysqld_safe did not exit after shutdown: %s", out.String())
 		}
 	}
@@ -257,7 +294,7 @@ func initFileOfMysqldSafeStart(t *testing.T, safe string, inst *testmysql.Instan
 		t.Fatal(err)
 	}
 	defer db.Close()
-	deadline := time.Now().Add(2 * time.Minute)
+	deadline := time.Now().Add(mysqldSafeWait)
 	var initFile sql.NullString
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -296,8 +333,11 @@ type baseDirFakeHost struct {
 	extra     string
 	extraFail bool
 	todayFail bool
-	envs      [][]string
-	creds     []*syscall.Credential
+	// extraAccount, when set, answers the extra runs as the service
+	// account in place of extra.
+	extraAccount string
+	envs         [][]string
+	creds        []*syscall.Credential
 }
 
 func (h *baseDirFakeHost) Exec(ctx context.Context, stdin io.Reader, stdout io.Writer, name string, args ...string) error {
@@ -316,6 +356,9 @@ func (h *baseDirFakeHost) ExecEnvAs(_ context.Context, cred *syscall.Credential,
 	extra := h.isExtra(env)
 	if extra {
 		out = h.extra
+		if cred != nil && h.extraAccount != "" {
+			out = h.extraAccount
+		}
 	}
 	fail := extra && h.extraFail || !extra && h.todayFail
 	h.mu.Unlock()
@@ -877,5 +920,190 @@ func TestBaseDirAccountOnlyUserDiffers(t *testing.T) {
 	}
 	if _, er, ea := h.counts(); er != 0 || ea != 1 {
 		t.Errorf("extra runs as root %d, as the account %d; want 0 and 1", er, ea)
+	}
+}
+
+// TestBaseDirSymlinkInForeignDirAccountRunOnly (review I-1): mysqld opens
+// <basedir>/my.cnf as written, so a link the account can swap gives the
+// account's run only, even when it points at a root-owned file now.
+func TestBaseDirSymlinkInForeignDirAccountRunOnly(t *testing.T) {
+	base := trustedDir(t)
+	nobody, err := user.Lookup("nobody")
+	if err != nil {
+		t.Skip("no nobody account")
+	}
+	uid, _ := strconv.Atoi(nobody.Uid)
+	target := filepath.Join(base, "root-only.cnf")
+	if err := os.WriteFile(target, []byte("[mysqld]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A directory nobody owns holding a link to the root-owned file.
+	foreign := filepath.Join(base, "foreign")
+	if err := os.Mkdir(foreign, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(foreign, uid, -1); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(foreign, "my.cnf")); err != nil {
+		t.Fatal(err)
+	}
+	h, lock := newBaseDirHost(t, mysql.ServiceInitScript, foreign, false)
+	if _, accountOnly, ok := mysql.BaseDirOptionFile(h.Layout()); !ok || !accountOnly {
+		t.Errorf("link in a foreign directory: accountOnly %v ok %v, want both true", accountOnly, ok)
+	}
+	accountOnlyCheck(t, h, lock, filepath.Join(foreign, "my.cnf"))
+
+	// A link nobody owns in a root directory.
+	own := filepath.Join(base, "own")
+	if err := os.Mkdir(own, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(own, "my.cnf")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Lchown(link, uid, -1); err != nil {
+		t.Fatal(err)
+	}
+	if _, accountOnly, ok := mysql.BaseDirOptionFile(mysql.Layout{ServiceKind: mysql.ServiceInitScript, BaseDir: own}); !ok || !accountOnly {
+		t.Errorf("link owned by nobody: accountOnly %v ok %v, want both true", accountOnly, ok)
+	}
+
+	// The control: root's link in root's directory to root's file.
+	if err := os.Lchown(link, 0, -1); err != nil {
+		t.Fatal(err)
+	}
+	if _, accountOnly, ok := mysql.BaseDirOptionFile(mysql.Layout{ServiceKind: mysql.ServiceInitScript, BaseDir: own}); !ok || accountOnly {
+		t.Errorf("root's link: accountOnly %v ok %v, want ok, both runs", accountOnly, ok)
+	}
+}
+
+// TestBaseDirUnreadableByAccountNotLocked (review I-2): with the root run
+// left out, a <basedir>/my.cnf the account cannot read would be skipped by
+// its run without a word, while root reads it at boot: not locked (P192).
+func TestBaseDirUnreadableByAccountNotLocked(t *testing.T) {
+	base := trustedDir(t)
+	cnf := filepath.Join(base, "my.cnf")
+	h, lock := newBaseDirHost(t, mysql.ServiceInitScript, base, true)
+	t.Cleanup(func() { os.Remove(cnf) })
+	if err := os.Chmod(cnf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(base, 0o755) })
+	h.extra = "--user=nobody --init_file=" + lock
+	st := mysql.StartLockStatus(context.Background(), h)
+	want := "akun layanan MySQL nobody tidak bisa membaca my.cnf di direktori dasar MySQL; kunci start tidak terjamin" + p170(cnf)
+	if st.Locked || st.Reason != want {
+		t.Errorf("%+v\nwant reason %q", st, want)
+	}
+	if _, er, _ := h.counts(); er != 0 {
+		t.Errorf("extra runs as root %d, want 0", er)
+	}
+
+	// Readable by the account: judged by its run as before.
+	if err := os.Chmod(cnf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.reset()
+	if st := mysql.StartLockStatus(context.Background(), h); !st.Locked {
+		t.Errorf("readable: %+v, want locked", st)
+	}
+	if _, er, ea := h.counts(); er != 0 || ea != 1 {
+		t.Errorf("readable: extra runs as root %d, as the account %d; want 0 and 1", er, ea)
+	}
+}
+
+// TestBaseDirBothRunsUserDiffers (review I-3): with both runs, the user
+// can differ because of <basedir>/my.cnf, not ~/.my.cnf: P189.
+func TestBaseDirBothRunsUserDiffers(t *testing.T) {
+	base := trustedDir(t)
+	cnf := filepath.Join(base, "my.cnf")
+	h, lock := newBaseDirHost(t, mysql.ServiceInitScript, base, true)
+	t.Cleanup(func() { os.Remove(cnf) })
+	h.extra = "--user=nobody --init_file=" + lock
+	h.extraAccount = "--user=root --init_file=" + lock
+	st := mysql.StartLockStatus(context.Background(), h)
+	want := "konfigurasi efektif MySQL tidak bisa dibaca: opsi user yang dibaca akun layanan MySQL berbeda (root, bukan nobody); kunci start tidak bisa dipastikan" + p170(cnf)
+	if st.Locked || st.Reason != want {
+		t.Errorf("%+v\nwant reason %q", st, want)
+	}
+	if _, er, ea := h.counts(); er != 1 || ea != 1 {
+		t.Errorf("extra runs as root %d, as the account %d; want 1 and 1", er, ea)
+	}
+}
+
+// testCnfMark is the first line of every <basedir>/my.cnf the real-mysqld
+// test writes, so a leftover of its own (a timeout or a killed run skips
+// t.Cleanup) is told from the host's file.
+const testCnfMark = "# dbpanel test TestBaseDirMyCnfReadByMysqldSafeStart: safe to remove"
+
+// claimTestCnf makes path free for the test: absent, or a leftover with
+// testCnfMark, which it removes. Any other file is the host's: ok false.
+func claimTestCnf(path string) (ok bool, err error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, lerr := os.Lstat(path); lerr == nil {
+			return false, nil // a dangling link is not ours
+		}
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if fi, lerr := os.Lstat(path); lerr != nil || !fi.Mode().IsRegular() {
+		return false, nil
+	}
+	first, _, _ := strings.Cut(string(b), "\n")
+	if first != testCnfMark {
+		return false, nil
+	}
+	return true, os.Remove(path)
+}
+
+// writeTestCnf writes body to path behind testCnfMark.
+func writeTestCnf(path, body string) error {
+	return os.WriteFile(path, []byte(testCnfMark+"\n"+body), 0o644)
+}
+
+// TestBaseDirTestCnfClaim (review M-3): the real-mysqld test removes its
+// own leftover <basedir>/my.cnf and never touches another.
+func TestBaseDirTestCnfClaim(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "my.cnf")
+	if ok, err := claimTestCnf(p); !ok || err != nil {
+		t.Errorf("absent: ok %v err %v", ok, err)
+	}
+	if err := writeTestCnf(p, "[mysqld]\n"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := claimTestCnf(p); !ok || err != nil {
+		t.Errorf("own leftover: ok %v err %v", ok, err)
+	}
+	if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("own leftover not removed: %v", err)
+	}
+	host := "[mysqld]\n" + testCnfMark + "\n"
+	if err := os.WriteFile(p, []byte(host), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := claimTestCnf(p); ok || err != nil {
+		t.Errorf("host's file: ok %v err %v", ok, err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != host {
+		t.Errorf("host's file changed: %q", b)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "none"), p); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := claimTestCnf(p); ok || err != nil {
+		t.Errorf("dangling link: ok %v err %v", ok, err)
 	}
 }

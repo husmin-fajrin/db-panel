@@ -966,8 +966,8 @@ const maxBaseDirTailPath = 80
 // baseDirOptionFile is <basedir>/my.cnf for the extra judgement: ok only
 // for the initscript kind, a non-empty BaseDir that is not the agent's
 // own MYSQL_HOME, and a file that exists now. accountOnly: the file or a
-// component of its resolved path is not owned by root or is writable by
-// group or others (root then never opens it).
+// component of its path, as written or resolved, is not owned by root or
+// is writable by group or others (rootOnlyPath; root then never opens it).
 //
 // mysqld_safe exports MYSQL_HOME=<basedir> when it inherits none (design
 // item 6, U19), so an init script that starts it through su - (Debian) or
@@ -988,21 +988,38 @@ func baseDirOptionFile(l Layout) (path string, accountOnly, ok bool) {
 	return path, !rootOnlyPath(path), true
 }
 
-// rootOnlyPath reports whether path, with symlinks followed, and every
-// directory above it up to / are owned by root and writable by neither
-// group nor others. Anything unreadable counts as not.
+// rootOnlyPath reports whether only root can change what path names, both
+// as written (mysqld opens $MYSQL_HOME/my.cnf and resolves it itself) and
+// with symlinks followed: every component of each, the file and every
+// directory up to /, is owned by root and writable by neither group nor
+// others. The components as written are read without following them
+// (lstat): a symlink among them must be root's; its own mode bits mean
+// nothing on Linux (it is changed only through its directory, which is
+// checked too). Anything unreadable counts as not.
 func rootOnlyPath(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return false
 	}
-	for p := real; ; p = filepath.Dir(p) {
-		fi, err := os.Stat(p)
+	return rootOnlyChain(filepath.Clean(path), os.Lstat) && rootOnlyChain(real, os.Stat)
+}
+
+// rootOnlyChain applies rootOnlyPath's rule to p and each directory above
+// it, reading each with stat.
+func rootOnlyChain(p string, stat func(string) (os.FileInfo, error)) bool {
+	for ; ; p = filepath.Dir(p) {
+		fi, err := stat(p)
 		if err != nil {
 			return false
 		}
 		st, ok := fi.Sys().(*syscall.Stat_t)
-		if !ok || st.Uid != 0 || fi.Mode().Perm()&0o022 != 0 {
+		if !ok || st.Uid != 0 {
+			return false
+		}
+		if fi.Mode()&os.ModeSymlink == 0 && fi.Mode().Perm()&0o022 != 0 {
 			return false
 		}
 		if p == "/" || p == "." {
@@ -1027,7 +1044,13 @@ func judgeBaseDir(ctx context.Context, h Host, st proto.StartLockState) proto.St
 		return st
 	}
 	tail := baseDirTail(path)
-	runs, err := readBaseDirOptions(ctx, h, filepath.Dir(path), accountOnly)
+	runs, err := readBaseDirOptions(ctx, h, path, accountOnly)
+	var unreadable errBaseDirUnreadable
+	if errors.As(err, &unreadable) {
+		st.Locked = false
+		st.Reason = reasonWithTail(unreadable.Error(), tail)
+		return st
+	}
 	if err != nil {
 		st.Locked = false
 		st.Reason = reasonWithTail(fmt.Sprintf("konfigurasi efektif MySQL tidak bisa dibaca: %v", err), tail)
@@ -1049,24 +1072,38 @@ func judgeBaseDir(ctx context.Context, h Host, st proto.StartLockState) proto.St
 	return st
 }
 
-// textBaseDirAccountUser is P189 (D1, not in the design): the account-only
-// run of the <basedir>/my.cnf judgement reads another user than the one
-// the system option files name.
+// P189 (not in the spec): the service account's run of the
+// <basedir>/my.cnf judgement reads another user than the run before it
+// (root's with that file, or, account only, today's root run). The other
+// user can come from <basedir>/my.cnf, from a file only one of them can
+// read, or from ~/.my.cnf.
 const textBaseDirAccountUser = "opsi user yang dibaca akun layanan MySQL berbeda (%s, bukan %s); kunci start tidak bisa dipastikan"
 
+// P192 (not in the spec): account only, and the service account cannot
+// read <basedir>/my.cnf; its run would skip the file without a word, while
+// mysqld started by root at boot reads it.
+const textBaseDirUnreadable = "akun layanan MySQL %s tidak bisa membaca my.cnf di direktori dasar MySQL; kunci start tidak terjamin"
+
+// errBaseDirUnreadable is readBaseDirOptions' answer for P192; judgeBaseDir
+// gives it as the reason itself.
+type errBaseDirUnreadable struct{ account string }
+
+func (e errBaseDirUnreadable) Error() string { return fmt.Sprintf(textBaseDirUnreadable, e.account) }
+
 // readBaseDirOptions are readEffectiveOptions' runs for the <basedir>/my.cnf
-// judgement: --print-defaults with MYSQL_HOME=base replacing the agent's,
-// as root with HOME=/nonexistent and then as the service account with its
-// home. With accountOnly the root run is left out and the account is the
-// one today's root run finds (the system option files, which root reads
-// today already).
-func readBaseDirOptions(ctx context.Context, h Host, base string, accountOnly bool) ([]effectiveOpts, error) {
+// judgement of path: --print-defaults with MYSQL_HOME=<its directory>
+// replacing the agent's, as root with HOME=/nonexistent and then as the
+// service account with its home. With accountOnly the root run is left
+// out, the account is the one today's root run finds (the system option
+// files, which root reads today already), and a path the account cannot
+// read is refused (errBaseDirUnreadable).
+func readBaseDirOptions(ctx context.Context, h Host, path string, accountOnly bool) ([]effectiveOpts, error) {
 	l := h.Layout()
 	if l.MysqldPath == "" {
 		return nil, errors.New("mysqld tidak diketahui")
 	}
 	args := []string{"--print-defaults"}
-	home := "MYSQL_HOME=" + base
+	home := "MYSQL_HOME=" + filepath.Dir(path)
 	var runs []effectiveOpts
 	var account string
 	if accountOnly {
@@ -1075,6 +1112,9 @@ func readBaseDirOptions(ctx context.Context, h Host, base string, accountOnly bo
 			return nil, err
 		}
 		account = o.User
+		if ok, err := readableBy(path, account); err != nil || !ok {
+			return nil, errBaseDirUnreadable{account}
+		}
 	} else {
 		o, err := printDefaultsEnv(ctx, h, nil, l.MysqldPath, args, []string{"HOME=/nonexistent", home})
 		if err != nil {
@@ -1090,10 +1130,7 @@ func readBaseDirOptions(ctx context.Context, h Host, base string, accountOnly bo
 		return nil, err
 	}
 	if o2.User != account {
-		if accountOnly {
-			return nil, fmt.Errorf(textBaseDirAccountUser, o2.User, account)
-		}
-		return nil, errAccountUserDiffers(o2.User, account)
+		return nil, fmt.Errorf(textBaseDirAccountUser, o2.User, account)
 	}
 	return append(runs, o2), nil
 }
