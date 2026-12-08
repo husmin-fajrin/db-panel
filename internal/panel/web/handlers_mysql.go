@@ -196,6 +196,10 @@ func refusalJob(err error) string {
 	if e, ok := errors.AsType[*orchestrator.UnlockLockError](err); ok {
 		return e.NewerJobID
 	}
+	// P110, P111: the promote job of the candidate a load was refused on.
+	if e, ok := errors.AsType[*orchestrator.CandidateLoadError](err); ok {
+		return e.JobID
+	}
 	return ""
 }
 
@@ -682,11 +686,17 @@ const (
 	// finishes it. No root command: the candidate is a master.
 	msgSentLockPastPoint = `Kandidat %s sudah menerima tulisan sebagai master baru, tetapi pekerjaan promote-nya belum ` +
 		`selesai. Buka pekerjaan promote-nya dan tekan "Ulangi dari tahap ini" untuk menyelesaikannya.`
+	// msgSentLockSuperseded is P116 (not in the spec): P46 for a job that
+	// is superseded, whose Ulangi is hidden and refused (final review
+	// I3); T14t follows with root's command and its condition.
+	msgSentLockSuperseded = `Promote ke kandidat %s sudah dikirim, tetapi pekerjaannya tidak bisa diulangi lagi, jadi panel ` +
+		`tidak punya tombol untuk membuka kunci master ini.`
 )
 
 // sentLockText is the master page's text for the planned promote job
 // jobID of master, whose mysql.promote was sent: P46 with its tail T14t,
-// or P93 once the job is past the point of no return.
+// P93 once the job is past the point of no return, or P116 with T14t
+// once the job is superseded (no Ulangi then).
 func (a *app) sentLockText(jobID, master string) string {
 	cand := "?"
 	var past bool
@@ -696,6 +706,9 @@ func (a *app) sentLockText(jobID, master string) string {
 	}
 	if past {
 		return fmt.Sprintf(msgSentLockPastPoint, cand)
+	}
+	if a.Orchestrator.Superseded(jobID) != "" {
+		return fmt.Sprintf(msgSentLockSuperseded, cand) + " " + orchestrator.PlannedLockTail(master)
 	}
 	return fmt.Sprintf(msgSentLock, cand) + " " + orchestrator.PlannedLockTail(master)
 }

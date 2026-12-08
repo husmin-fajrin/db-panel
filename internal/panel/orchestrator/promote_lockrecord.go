@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -174,36 +175,47 @@ func (r *Runner) LockRecords(masterID int64) ([]LockRecord, error) {
 	return out, nil
 }
 
-// PromoteLockHeld reports whether the panel holds a planned promote's lock
-// record of masterID whose job offers "Buka kunci promote" (the
-// Monitor's master_locked advice P53, installed with SetPromoteLocked):
-// as UnlockLockJob picks it, the newest record whose job is not active,
-// and that job did not send mysql.promote. A record of a running job, or
-// of a sent one, is not (the job page offers no such button then).
+// PromoteLock is the planned promote's lock record of masterID the
+// Monitor's master_locked advice words (installed with SetPromoteLocked),
+// as UnlockLockJob picks it: the newest record whose job is not active.
+// Held when that job did not send mysql.promote ("Buka kunci promote",
+// P53); else SentJob names it ("Ulangi dari tahap ini" and root's command
+// with its condition, P117), and Superseded says its Ulangi is hidden and
+// refused (root's command alone, P118). A record of a running job is
+// skipped (its own run decides about its lock).
 //
 // The Monitor asks it holding its own lock, so it reads no view: no
 // record is judged gone by the master's live report. The Monitor asks
 // only for a master whose report reads Terkunci, and only a report that
 // reads MySQL open proves a record gone, so the records are LockRecords'
-// then. Records that cannot be read count as none.
-func (r *Runner) PromoteLockHeld(masterID int64) bool {
+// then. It reads only the store (supersededBy included). Records that
+// cannot be read count as none.
+func (r *Runner) PromoteLock(masterID int64) monitor.PromoteLock {
 	cs, err := r.lockCandidates(masterID, false)
 	if err != nil {
 		r.log.Warn("lock records", "master", masterID, "err", err)
-		return false
+		return monitor.PromoteLock{}
 	}
 	for _, c := range cs {
 		j, _, err := r.d.Store.GetJob(c.rec.JobID)
 		if err != nil {
-			return false
+			return monitor.PromoteLock{}
 		}
 		switch j.Status {
 		case store.JobQueued, store.JobRunning, store.JobWaiting:
 			continue // its own run decides about its lock
 		}
-		return !c.rec.Sent
+		if !c.rec.Sent {
+			return monitor.PromoteLock{Held: true}
+		}
+		reason, err := r.supersededBy(j)
+		if err != nil {
+			r.log.Warn("superseded check", "job", j.ID, "err", err)
+			return monitor.PromoteLock{}
+		}
+		return monitor.PromoteLock{SentJob: j.ID, Superseded: reason != ""}
 	}
-	return false
+	return monitor.PromoteLock{}
 }
 
 // settleLockRecords is LockRecords, and stores LockUnlocked, with the job

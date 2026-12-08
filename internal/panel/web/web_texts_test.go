@@ -27,6 +27,9 @@ const (
 	textP96             = `Bisa ditulis (read_only mati); mungkin sudah menjadi master`
 	textP51             = `Kunci hanya-baca (read_only dan super_read_only) di MySQL master ini dilepas bila agent master menerimanya. Bila master dikunci untuk promote, agent menolak dan menyebut jalan keluarnya.`
 	textP52             = `Buka kunci master %s? Bila agent menerimanya, aplikasi bisa menulis lagi ke server ini.`
+	// textP116 leads T14t for a sent promote that is superseded (final
+	// review I3): no Ulangi there.
+	textP116 = `Promote ke kandidat %s sudah dikirim, tetapi pekerjaannya tidak bisa diulangi lagi, jadi panel tidak punya tombol untuk membuka kunci master ini.`
 )
 
 // inner is the part of s after the first from up to the next to (both
@@ -51,15 +54,21 @@ func sentBanner(t *testing.T, body string) string {
 // job whose lock record stands sent mysql.promote: the banner reads P46
 // with its tail T14t, before the link to the job. Row added by the text
 // pass: a job past the point of no return (the candidate took writes, a
-// later step failed) reads P93, without T14t's root command.
+// later step failed) reads P93, without T14t's root command. Row of the
+// fix wave (final review I3): a sent job that is superseded hides and
+// refuses Ulangi, so P46 gives way to P116 and T14t.
 func TestMasterPageSentLockTextP46(t *testing.T) {
 	for _, c := range []struct {
 		name, params, want string
+		superseded         string
 	}{
 		{"sent", `{"master_server_id":1,"candidate_server_id":2,"lock_tried":true,"promote_sent":true}`,
-			fmt.Sprintf(textP46, "db-replika") + " " + fmt.Sprintf(textT14t, "db-master")},
+			fmt.Sprintf(textP46, "db-replika") + " " + fmt.Sprintf(textT14t, "db-master"), ""},
 		{"past the point", `{"master_server_id":1,"candidate_server_id":2,"lock_tried":true,"promote_sent":true,"past_point":true}`,
-			fmt.Sprintf(textP93, "db-replika")},
+			fmt.Sprintf(textP93, "db-replika"), ""},
+		{"sent, superseded", `{"master_server_id":1,"candidate_server_id":2,"lock_tried":true,"promote_sent":true}`,
+			fmt.Sprintf(textP116, "db-replika") + " " + fmt.Sprintf(textT14t, "db-master"),
+			"kandidat tidak lagi replika topologi ini"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, f, mon := controlEnv(t)
@@ -67,6 +76,11 @@ func TestMasterPageSentLockTextP46(t *testing.T) {
 			storeJob(t, e.st, sentJob, orchestrator.KindPromotePlanned, 1, c.params, store.JobPartial,
 				"Kunci master", "Jadikan master baru")
 			f.unlockJob, f.unlockSent = sentJob, true
+			if c.superseded != "" {
+				f.mu.Lock()
+				f.superseded = map[string]string{sentJob: c.superseded}
+				f.mu.Unlock()
+			}
 			mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusLocked}})
 			rec := e.do("GET", "/masters/1", nil, e.cookie())
 			wantCode(t, rec, http.StatusOK)

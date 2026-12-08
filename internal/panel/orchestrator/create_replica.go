@@ -141,6 +141,11 @@ func (r *Runner) StartCreateReplica(ctx context.Context, p CreateReplicaParams) 
 			return "", err
 		}
 	}
+	// The candidate of an unfinished promote, detached or not, may hold
+	// writes of its own.
+	if err := r.refuseCandidateLoad(target.ID, "Buat replika"); err != nil {
+		return "", err
+	}
 	if err := r.refuseUnconnectedTarget(target); err != nil {
 		return "", err
 	}

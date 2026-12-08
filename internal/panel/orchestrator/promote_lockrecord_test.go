@@ -575,6 +575,43 @@ func wantT15b(what, job string) string {
 		`master bisa mengkarantina master. Tekan "Buka kunci promote" pada pekerjaan promote ` + job + " dulu."
 }
 
+// wantP112 is P112 (T15b for a sent record) for what, naming the job.
+func wantP112(what, job string) string {
+	return "Master db-master mungkin masih terkunci oleh promote terencana sebelumnya yang sudah dikirim ke kandidat. " +
+		what + " tidak dijalankan selama itu: memuat data membuat replika bisa ditulis sebentar, dan penjaga kunci " +
+		`master bisa mengkarantina master. Buka pekerjaan promote ` + job + ` dan tekan "Ulangi dari tahap ini": ` +
+		"panel membaca kandidat lebih dulu."
+}
+
+// wantP114 is P114 (T15b for a superseded sent record) for what, naming
+// the job and the record's Until.
+func wantP114(what, job string, until time.Time) string {
+	return "Master db-master mungkin masih terkunci oleh promote terencana sebelumnya (pekerjaan " + job + ") yang " +
+		"sudah dikirim ke kandidat dan tidak bisa diulangi lagi. " + what + " tidak dijalankan selama itu: memuat data " +
+		"membuat replika bisa ditulis sebentar, dan penjaga kunci master bisa mengkarantina master. Bila master masih " +
+		"terkunci, buka di server master: sudo dbpanel agent unlock-master, hanya sesudah Anda memastikan kandidat " +
+		"promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu " +
+		"sendiri, atau host-nya mati. " + what + " baru bisa dijalankan sesudah master tidak terkunci lagi dan tenggat " +
+		"kuncinya lewat (" + until.Local().Format("02-01-2006 15:04:05") + ")."
+}
+
+// wantP113 is P113 (T12c for a sent record) naming the job.
+func wantP113(job string) string {
+	return `Master db-master masih terkunci, atau kunci promote terencana sebelumnya belum terbukti dibuka. ` +
+		`Buka pekerjaan promote ` + job + ` dan tekan "Ulangi dari tahap ini" sampai pekerjaan itu berhasil atau ` +
+		`digagalkan, lalu periksa lagi halaman master sebelum memulai promote.`
+}
+
+// wantP115 is P115 (T12c for a superseded sent record).
+func wantP115(job string, until time.Time) string {
+	return "Master db-master mungkin masih terkunci oleh promote terencana sebelumnya (pekerjaan " + job + ") yang " +
+		"sudah dikirim ke kandidat dan tidak bisa diulangi lagi. Bila master masih terkunci, buka di server master: " +
+		"sudo dbpanel agent unlock-master, hanya sesudah Anda memastikan kandidat promote itu bukan master dan tidak " +
+		"akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati. Promote " +
+		"ini baru bisa dimulai sesudah master tidak terkunci lagi dan tenggat kuncinya lewat (" +
+		until.Local().Format("02-01-2006 15:04:05") + ")."
+}
+
 // wantT12c is T12c naming the promote job.
 func wantT12c(job string) string {
 	return `Master db-master masih terkunci, atau kunci promote terencana sebelumnya belum terbukti dibuka. ` +
@@ -657,7 +694,12 @@ func (g *promoteRig) loadStarts() []loadStart {
 // wantLoadRefused checks err is T15b for s naming job.
 func wantLoadRefused(t *testing.T, s loadStart, err error, job, when string) {
 	t.Helper()
-	want := wantT15b(s.what, job)
+	wantLoadRefusedText(t, s, err, job, when, wantT15b(s.what, job))
+}
+
+// wantLoadRefusedText checks err is the load refusal want for s naming job.
+func wantLoadRefusedText(t *testing.T, s loadStart, err error, job, when, want string) {
+	t.Helper()
 	ls, ok := errors.AsType[*LockStandsError](err)
 	if !ok || err.Error() != want || ls.Code != "load" || ls.What != s.what || ls.JobID != job {
 		t.Errorf("%s %s %s: %v (%T), want %q", s.what, s.how, when, err, err, want)
@@ -675,22 +717,34 @@ func wantPastLockCheck(t *testing.T, what string, err error) {
 
 // TestLoadRefusedWhileLockRecordStands (5.13 guard): a lock kept by a
 // failed planned promote, two hours past its deadline, the master reading
-// Terkunci: every load, started or retried, is refused with T15b naming
-// that job; a job whose mysql.promote was sent holds them the same way.
+// Terkunci: every load, started or retried, is refused naming that job:
+// T15b ("Buka kunci promote"); P112 for a job whose mysql.promote was
+// sent, whose page offers "Ulangi dari tahap ini" instead (final review
+// I2); P114, naming root's command with its condition, once that sent job
+// is superseded (its candidate detached: Ulangi hidden, I3).
 func TestLoadRefusedWhileLockRecordStands(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		plant func(g *promoteRig, tried time.Time) (string, int64)
+		name       string
+		plant      func(g *promoteRig, tried time.Time) (string, int64)
+		superseded bool
+		want       func(what, job string, until time.Time) string
 	}{
-		{"not sent", (*promoteRig).plantStanding},
-		{"sent", (*promoteRig).plantSentAt},
+		{"not sent", (*promoteRig).plantStanding, false, func(what, job string, _ time.Time) string { return wantT15b(what, job) }},
+		{"sent", (*promoteRig).plantSentAt, false, func(what, job string, _ time.Time) string { return wantP112(what, job) }},
+		{"sent, superseded", (*promoteRig).plantSentAt, true, wantP114},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newPromoteRig(t)
 			id, _ := tc.plant(g, time.Now().Add(-30*time.Minute-2*time.Hour))
 			g.h.set(g.m.id, lockedMaster())
+			until := g.lockRecords()[0].Until
+			if tc.superseded {
+				if err := g.e.st.RemoveReplica(g.c.id); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, s := range g.loadStarts() {
-				wantLoadRefused(t, s, s.run(), id, "two hours past the deadline")
+				wantLoadRefusedText(t, s, s.run(), id, "two hours past the deadline", tc.want(s.what, id, until))
 			}
 			if st := g.e.storedState(id); st.LockUnlocked {
 				t.Fatal("record stored as unlocked")
@@ -832,14 +886,21 @@ func TestLoadIgnoresRecordOfFormerMaster(t *testing.T) {
 // Terkunci, and for a job whose mysql.promote was sent; nothing is sent.
 func TestPlannedStartRefusedWhileLockStands(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		tried  time.Duration
-		plant  func(g *promoteRig, tried time.Time) (string, int64)
-		locked bool
+		name       string
+		tried      time.Duration
+		plant      func(g *promoteRig, tried time.Time) (string, int64)
+		locked     bool
+		superseded bool
+		want       func(job string, until time.Time) string
 	}{
-		{"inside the window", -time.Minute, (*promoteRig).plantStanding, false},
-		{"past the window, master Terkunci", -2 * time.Hour, (*promoteRig).plantStanding, true},
-		{"sent", -time.Minute, (*promoteRig).plantSentAt, false},
+		{"inside the window", -time.Minute, (*promoteRig).plantStanding, false, false,
+			func(job string, _ time.Time) string { return wantT12c(job) }},
+		{"past the window, master Terkunci", -2 * time.Hour, (*promoteRig).plantStanding, true, false,
+			func(job string, _ time.Time) string { return wantT12c(job) }},
+		// Final review I2: a sent job offers Ulangi, not "Buka kunci promote".
+		{"sent", -time.Minute, (*promoteRig).plantSentAt, false, false,
+			func(job string, _ time.Time) string { return wantP113(job) }},
+		{"sent, superseded", -time.Minute, (*promoteRig).plantSentAt, false, true, wantP115},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newPromoteRig(t)
@@ -849,10 +910,18 @@ func TestPlannedStartRefusedWhileLockStands(t *testing.T) {
 			if tc.locked {
 				g.h.set(g.m.id, lockedMaster())
 			}
-			_, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+			until := g.lockRecords()[0].Until
+			p := PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id}
+			if tc.superseded {
+				if err := e.st.RemoveReplica(g.c.id); err != nil {
+					t.Fatal(err)
+				}
+				p.CandidateServerID = g.b.id
+			}
+			_, err := e.r.StartPromote(context.Background(), p)
 			ls, ok := errors.AsType[*LockStandsError](err)
-			if !ok || ls.Code != "planned" || ls.JobID != id || err.Error() != wantT12c(id) {
-				t.Fatalf("StartPromote = %v (%T), want %q", err, err, wantT12c(id))
+			if want := tc.want(id, until); !ok || ls.Code != "planned" || ls.JobID != id || err.Error() != want {
+				t.Fatalf("StartPromote = %v (%T), want %q", err, err, want)
 			}
 			if n := g.m.count("mysql.lockForPromote"); n != 0 {
 				t.Fatalf("lockForPromote sent %d times", n)

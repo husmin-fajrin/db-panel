@@ -127,10 +127,9 @@ type ruleCtx struct {
 	online bool
 	// reportSize: serverState.reportSize.
 	reportSize reportSize
-	// promoteLocked: a master reading Terkunci whose promote lock record
-	// the panel holds, its job offering "Buka kunci promote"
-	// (Monitor.promoteLocked).
-	promoteLocked bool
+	// promoteLocked: the promote lock record the panel holds of a master
+	// reading Terkunci (Monitor.promoteLocked).
+	promoteLocked PromoteLock
 }
 
 // reportSize is what the panel last heard of the size of a server's
@@ -231,8 +230,13 @@ var alertRules = []alertRule{
 			}
 			// The detail may end with its own full stop (P13).
 			advice := masterLockedAdvice
-			if ctx.promoteLocked {
+			switch pl := ctx.promoteLocked; {
+			case pl.Held:
 				advice = masterLockedByPromote
+			case pl.SentJob != "" && pl.Superseded:
+				advice = fmt.Sprintf(masterLockedBySupersededPromote, pl.SentJob)
+			case pl.SentJob != "":
+				advice = fmt.Sprintf(masterLockedBySentPromote, pl.SentJob)
 			}
 			return true, strings.TrimSuffix(redact.Quotes(v.Status.Detail), ".") + ". " + advice
 		},
@@ -1171,6 +1175,24 @@ func tlsExpiringMessage(server string, left time.Duration) string {
 // kunci promote".
 const masterLockedByPromote = `Master ini dikunci oleh promote: buka pekerjaan promote itu dan tekan "Buka kunci ` +
 	`promote"; agent memeriksa kandidat lebih dulu.`
+
+// masterLockedBySentPromote is P117 (not in the spec): master_locked's
+// advice while the panel holds the lock record of a planned promote job
+// (%s) that sent mysql.promote, whose candidate may already be master:
+// that job's Ulangi first, and root's unlock-master, which reads no
+// candidate, only with the condition the panel uses for it (T14t, P47).
+const masterLockedBySentPromote = `Master ini dikunci oleh promote terencana (pekerjaan %s) yang sudah dikirim ke ` +
+	`kandidat. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini": panel membaca kandidat lebih dulu. Jalankan sudo ` +
+	`dbpanel agent unlock-master di server master hanya sesudah Anda memastikan kandidat promote itu bukan master dan ` +
+	`tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati.`
+
+// masterLockedBySupersededPromote is P118 (not in the spec): P117 for a
+// job that is superseded (no Ulangi): root's command with its condition
+// alone.
+const masterLockedBySupersededPromote = `Master ini dikunci oleh promote terencana (pekerjaan %s) yang sudah dikirim ` +
+	`ke kandidat dan tidak bisa diulangi lagi. Bila master masih terkunci, buka di server master: sudo dbpanel agent ` +
+	`unlock-master, hanya sesudah Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: ` +
+	`MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati.`
 
 // Messages of replica_unlocked by the flags the replica reads: both OFF
 // (the text from before the text pass), read_only ON alone (P49),

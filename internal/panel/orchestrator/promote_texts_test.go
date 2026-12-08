@@ -219,29 +219,36 @@ func TestOtherWritableTextVariants(t *testing.T) {
 }
 
 // TestPromoteLockHeldFollowsButton: the check the Monitor's
-// master_locked advice asks (P53) is true only while a lock record of a
+// master_locked advice asks (P53) is Held only while a lock record of a
 // job that offers "Buka kunci promote" stands: not without a record, not
 // for a sent job's record, not for a running job's; and New installs it
-// on a Health that takes it.
+// on a Health that takes it. A sent job's record names that job (P117),
+// and whether it is superseded (P118: its candidate detached).
 func TestPromoteLockHeldFollowsButton(t *testing.T) {
 	t.Run("none", func(t *testing.T) {
 		g := newPromoteRig(t)
-		if g.e.r.PromoteLockHeld(g.m.id) {
-			t.Fatal("held without a record")
+		if got := g.e.r.PromoteLock(g.m.id); got != (monitor.PromoteLock{}) {
+			t.Fatalf("without a record: %+v", got)
 		}
 	})
 	t.Run("standing", func(t *testing.T) {
 		g := newPromoteRig(t)
 		g.plantStanding(time.Now().Add(-time.Minute))
-		if !g.e.r.PromoteLockHeld(g.m.id) {
-			t.Fatal("not held with a standing record")
+		if got := g.e.r.PromoteLock(g.m.id); got != (monitor.PromoteLock{Held: true}) {
+			t.Fatalf("standing record: %+v, want held", got)
 		}
 	})
 	t.Run("sent", func(t *testing.T) {
 		g := newPromoteRig(t)
-		g.plantSent()
-		if g.e.r.PromoteLockHeld(g.m.id) {
-			t.Fatal("held for a sent job's record")
+		id := g.plantSent()
+		if got := g.e.r.PromoteLock(g.m.id); got != (monitor.PromoteLock{SentJob: id}) {
+			t.Fatalf("sent job's record: %+v, want SentJob %s", got, id)
+		}
+		if err := g.e.st.RemoveReplica(g.c.id); err != nil {
+			t.Fatal(err)
+		}
+		if got := g.e.r.PromoteLock(g.m.id); got != (monitor.PromoteLock{SentJob: id, Superseded: true}) {
+			t.Fatalf("superseded sent job's record: %+v, want SentJob %s superseded", got, id)
 		}
 	})
 	t.Run("running", func(t *testing.T) {
@@ -272,8 +279,8 @@ func TestPromoteLockHeldFollowsButton(t *testing.T) {
 		if !g.hasRecord(id) {
 			t.Fatal("the running job's record does not stand")
 		}
-		if g.e.r.PromoteLockHeld(g.m.id) {
-			t.Fatal("held for a running job's record")
+		if got := g.e.r.PromoteLock(g.m.id); got != (monitor.PromoteLock{}) {
+			t.Fatalf("running job's record: %+v", got)
 		}
 	})
 	t.Run("installed", func(t *testing.T) {
@@ -289,7 +296,7 @@ func TestPromoteLockHeldFollowsButton(t *testing.T) {
 // lockHeldHealth is a Health that takes SetPromoteLocked.
 type lockHeldHealth struct {
 	fakeHealth
-	f func(int64) bool
+	f func(int64) monitor.PromoteLock
 }
 
-func (h *lockHeldHealth) SetPromoteLocked(f func(int64) bool) { h.f = f }
+func (h *lockHeldHealth) SetPromoteLocked(f func(int64) monitor.PromoteLock) { h.f = f }

@@ -271,7 +271,14 @@ func retryLoadVerb(j store.Job) string {
 // one would.
 func (r *Runner) refuseRetryWhileLockMayStand(j store.Job) error {
 	what := retryLoadVerb(j)
-	if what == "" || j.TopologyID == 0 {
+	if what == "" {
+		return nil
+	}
+	// Its target may be the candidate of an unfinished promote (T1).
+	if err := r.refuseCandidateLoad(j.ServerID, what); err != nil {
+		return err
+	}
+	if j.TopologyID == 0 {
 		return nil
 	}
 	// A promote of the topology still running refuses it first (M-1).
@@ -310,7 +317,11 @@ func (r *Runner) refuseWhileLockMayStand(masterID int64, what string) error {
 		if err != nil || len(recs) == 0 {
 			return err
 		}
-		return &LockStandsError{Code: "load", Master: r.nameOf(masterID), What: what, JobID: recs[0].JobID}
+		ls, err := r.lockStandsError("load", masterID, what, recs[0])
+		if err != nil {
+			return err
+		}
+		return ls
 	}
 	recs, err := r.LockRecords(masterID)
 	if err != nil {
@@ -344,7 +355,11 @@ func (r *Runner) refusePlannedWhileLockStands(masterID int64) error {
 		return err
 	}
 	if len(recs) > 0 {
-		return &LockStandsError{Code: "planned", Master: r.nameOf(masterID), JobID: recs[0].JobID}
+		ls, err := r.lockStandsError("planned", masterID, "", recs[0])
+		if err != nil {
+			return err
+		}
+		return ls
 	}
 	if v, ok := r.view(masterID); ok && v.Status.Code == monitor.StatusLocked {
 		return &LockStandsError{Code: "master_locked", Master: r.nameOf(masterID)}

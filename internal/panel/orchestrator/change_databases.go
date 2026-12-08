@@ -85,6 +85,10 @@ func (r *Runner) StartAddDatabases(ctx context.Context, replicaServerID int64, d
 	if err != nil {
 		return "", err
 	}
+	// The candidate of an unfinished promote may hold writes of its own.
+	if err := r.refuseCandidateLoad(replicaServerID, "Tambah database"); err != nil {
+		return "", err
+	}
 	// The dump load makes the replica writable for a while.
 	if err := r.refuseWhileLockMayStand(topo.MasterServerID, "Tambah database"); err != nil {
 		return "", err
@@ -132,6 +136,9 @@ func (r *Runner) StartRemoveDatabases(ctx context.Context, replicaServerID int64
 	// Dropping the data lifts read-only on the replica for a while
 	// (mysql.dropDatabases).
 	if dropData {
+		if err := r.refuseCandidateLoad(replicaServerID, "Lepas database"); err != nil {
+			return "", err
+		}
 		if err := r.refuseWhileLockMayStand(topo.MasterServerID, "Lepas database"); err != nil {
 			return "", err
 		}

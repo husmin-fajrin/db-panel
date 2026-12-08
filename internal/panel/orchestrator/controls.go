@@ -521,18 +521,25 @@ func (r *Runner) promoteExitWorks(ctx context.Context, j store.Job, st jobState)
 // refusePromoteUnfinished is the refusal of deleting serverID while the
 // promote of its topology is unfinished (unfinishedPromote) and its
 // Ulangi can finish: P61, or P87 (Candidate) for that promote's
-// candidate. Only when hold, read before startMu, is of the same job
-// unchanged (params, status, step) and says it finishes (R99): in every
-// other state the delete and the detach follow the rules they followed
-// before (the report's residual states). nil when nothing holds; err is
-// a store error. Callers hold startMu.
+// candidate, when hold, read before startMu, is of the same job
+// unchanged (params, status, step) and says it finishes (R99). The same
+// unchanged job whose hold says it does not finish lets the delete and
+// the detach follow the rules they followed before (the report's residual
+// states). A job that is not the one read, or changed since (an Ulangi in
+// another tab, a load start that stored LockUnlocked on it), is refused
+// with P6 (*PromoteSentError, PromoteSentChanged): the reading is stale,
+// and a reload reads it again (final review I1). nil when nothing holds;
+// err is a store error or P6. Callers hold startMu.
 func (r *Runner) refusePromoteUnfinished(serverID int64, hold promoteHold) (*PromoteUnfinishedError, error) {
 	j, st, ok, err := r.unfinishedPromote(serverID)
 	if err != nil || !ok {
 		return nil, err
 	}
-	if !hold.finishes || hold.job.ID != j.ID || hold.job.ParamsJSON != j.ParamsJSON || hold.job.Status != j.Status ||
+	if hold.job.ID != j.ID || hold.job.ParamsJSON != j.ParamsJSON || hold.job.Status != j.Status ||
 		hold.job.CurrentStep != j.CurrentStep {
+		return nil, &PromoteSentError{Code: PromoteSentChanged}
+	}
+	if !hold.finishes {
 		return nil, nil
 	}
 	return &PromoteUnfinishedError{JobID: j.ID, Candidate: serverID == st.CandidateServerID}, nil

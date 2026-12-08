@@ -83,6 +83,38 @@ const (
 	// textPlannedLockStands is T12c: the master, the promote job.
 	textPlannedLockStands = `Master %s masih terkunci, atau kunci promote terencana sebelumnya belum terbukti dibuka. ` +
 		`Tekan "Buka kunci promote" pada pekerjaan promote %s dulu, lalu mulai promote ini lagi.`
+	// textLoadLockStandsSent is P112 (not in the spec): T15b for a record
+	// whose job sent mysql.promote, which offers "Ulangi dari tahap ini"
+	// and no "Buka kunci promote" (final review I2): the master, the
+	// action, the promote job.
+	textLoadLockStandsSent = `Master %s mungkin masih terkunci oleh promote terencana sebelumnya yang sudah dikirim ke ` +
+		`kandidat. %s tidak dijalankan selama itu: memuat data membuat replika bisa ditulis sebentar, dan penjaga kunci ` +
+		`master bisa mengkarantina master. Buka pekerjaan promote %s dan tekan "Ulangi dari tahap ini": panel membaca ` +
+		`kandidat lebih dulu.`
+	// textLoadLockStandsSuperseded is P114 (not in the spec): T15b for a
+	// sent record whose job is superseded, so its Ulangi is hidden and
+	// refused (final review I3): the master, the job, the action, the
+	// action, the record's Until.
+	textLoadLockStandsSuperseded = `Master %s mungkin masih terkunci oleh promote terencana sebelumnya (pekerjaan %s) ` +
+		`yang sudah dikirim ke kandidat dan tidak bisa diulangi lagi. %s tidak dijalankan selama itu: memuat data ` +
+		`membuat replika bisa ditulis sebentar, dan penjaga kunci master bisa mengkarantina master. ` + textRootUnlockIf +
+		` %s baru bisa dijalankan sesudah master tidak terkunci lagi dan tenggat kuncinya lewat (%s).`
+	// textPlannedLockStandsSent is P113 (not in the spec): T12c for a
+	// record whose job sent mysql.promote: the master, the promote job.
+	textPlannedLockStandsSent = `Master %s masih terkunci, atau kunci promote terencana sebelumnya belum terbukti ` +
+		`dibuka. Buka pekerjaan promote %s dan tekan "Ulangi dari tahap ini" sampai pekerjaan itu berhasil atau ` +
+		`digagalkan, lalu periksa lagi halaman master sebelum memulai promote.`
+	// textPlannedLockStandsSuperseded is P115 (not in the spec): T12c for
+	// a sent record whose job is superseded: the master, the job, the
+	// record's Until.
+	textPlannedLockStandsSuperseded = `Master %s mungkin masih terkunci oleh promote terencana sebelumnya (pekerjaan %s) ` +
+		`yang sudah dikirim ke kandidat dan tidak bisa diulangi lagi. ` + textRootUnlockIf + ` Promote ini baru bisa ` +
+		`dimulai sesudah master tidak terkunci lagi dan tenggat kuncinya lewat (%s).`
+	// textRootUnlockIf names root's command with the condition the panel
+	// uses for it (T14t, P47): unlock-master reads no candidate.
+	textRootUnlockIf = `Bila master masih terkunci, buka di server master: sudo dbpanel agent unlock-master, hanya ` +
+		`sesudah Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca ` +
+		`baca-saja di server kandidat itu sendiri, atau host-nya mati.`
 	// textPlannedMasterLocked is T12d.
 	textPlannedMasterLocked = `Master %s masih terkunci. Buka kuncinya dulu dengan "Buka kunci master" di halaman master, ` +
 		`lalu mulai promote ini lagi.`
@@ -230,16 +262,49 @@ type LockStandsError struct {
 	Master string
 	What   string // load: "Resync ulang", "Buat replika", "Tambah database", "Lepas database"
 	JobID  string // the promote job whose lock record stands; "" for master_locked
+	// Sent: that job sent mysql.promote (P112, P113: its Ulangi, not
+	// "Buka kunci promote"); Superseded: it is superseded as well (P114,
+	// P115: root's command with its condition, and Until).
+	Sent, Superseded bool
+	Until            time.Time
 }
 
 func (e *LockStandsError) Error() string {
-	switch e.Code {
-	case "planned":
-		return fmt.Sprintf(textPlannedLockStands, e.Master, e.JobID)
-	case "master_locked":
+	until := e.Until.Local().Format("02-01-2006 15:04:05")
+	switch {
+	case e.Code == "master_locked":
 		return fmt.Sprintf(textPlannedMasterLocked, e.Master)
+	case e.Code == "planned" && e.Superseded:
+		return fmt.Sprintf(textPlannedLockStandsSuperseded, e.Master, e.JobID, until)
+	case e.Code == "planned" && e.Sent:
+		return fmt.Sprintf(textPlannedLockStandsSent, e.Master, e.JobID)
+	case e.Code == "planned":
+		return fmt.Sprintf(textPlannedLockStands, e.Master, e.JobID)
+	case e.Superseded:
+		return fmt.Sprintf(textLoadLockStandsSuperseded, e.Master, e.JobID, e.What, e.What, until)
+	case e.Sent:
+		return fmt.Sprintf(textLoadLockStandsSent, e.Master, e.What, e.JobID)
 	}
 	return fmt.Sprintf(textLoadLockStands, e.Master, e.What, e.JobID)
+}
+
+// lockStandsError is the *LockStandsError of code for the record rec of
+// master: Sent and Superseded as rec's job reads now (supersededBy).
+func (r *Runner) lockStandsError(code string, masterID int64, what string, rec LockRecord) (*LockStandsError, error) {
+	e := &LockStandsError{Code: code, Master: r.nameOf(masterID), What: what, JobID: rec.JobID, Sent: rec.Sent,
+		Until: rec.Until}
+	if rec.Sent {
+		j, _, err := r.d.Store.GetJob(rec.JobID)
+		if err != nil {
+			return nil, err
+		}
+		reason, err := r.supersededBy(j)
+		if err != nil {
+			return nil, err
+		}
+		e.Superseded = reason != ""
+	}
+	return e, nil
 }
 
 // UnlockOutcomeText is the page's notice of out for master: T10 or T10b.

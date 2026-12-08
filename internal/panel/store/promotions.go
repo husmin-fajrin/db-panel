@@ -122,6 +122,12 @@ func (s *Store) PromotionByOldMaster(serverID int64) (Promotion, error) {
 	return s.onePromotion(`old_master_server_id = ?`, serverID)
 }
 
+// PromotionByNewMaster returns the newest promotion whose candidate (the
+// new master) is serverID, or ErrNotFound.
+func (s *Store) PromotionByNewMaster(serverID int64) (Promotion, error) {
+	return s.onePromotion(`new_master_server_id = ?`, serverID)
+}
+
 // maxListPromotions bounds ListPromotions.
 const maxListPromotions = 200
 

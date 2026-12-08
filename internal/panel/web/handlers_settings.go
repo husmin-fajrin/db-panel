@@ -372,12 +372,17 @@ func (a *app) showSettings(w http.ResponseWriter, r *http.Request) {
 // changes the Telegram notifications.
 const msgTelegramConfirm = "Simpan perubahan pemberitahuan Telegram? Peringatan akan dikirim ke tujuan baru, atau tidak dikirim lagi untuk jenis yang dimatikan."
 
-// msgTokenNotKept is P82 (not in the spec): the refusal of a Telegram
+// msgTokenNotKept is P88 (not in the spec): the refusal of a Telegram
 // confirmation for a post that carried a bot token. The page shows the
 // other fields as sent but never the token, so the operator must type it
 // again; left empty, the next save keeps the stored token (or none).
-const msgTokenNotKept = "Konfirmasi tidak berlaku. Token bot yang Anda ketik tidak disimpan dan tidak ditampilkan " +
-	"lagi: ketik ulang token itu, lalu tekan Simpan pengaturan. Bila kolom token dibiarkan kosong, token bot tidak berubah."
+const msgTokenNotKept = "Konfirmasi tidak berlaku. " + msgTokenDropped
+
+// msgTokenDropped is P119 (not in the spec), P88 after its first
+// sentence: it ends any other refusal (400) of a save that carried a bot
+// token, a field refused or the token itself (final review web I1).
+const msgTokenDropped = "Token bot yang Anda ketik tidak disimpan dan tidak ditampilkan lagi: ketik ulang token itu, " +
+	"lalu tekan Simpan pengaturan. Bila kolom token dibiarkan kosong, token bot tidak berubah."
 
 // telegramChange reports whether a save of f with the bot token field
 // token changes where alerts go or silences some (spec 5.1): a bot token
@@ -431,7 +436,7 @@ func (a *app) saveSettings(w http.ResponseWriter, r *http.Request) {
 	// A refused confirmation shows the form as it was sent, so the
 	// operator's edits are not lost; the bot token typed is not in it
 	// (settingsForm never holds it), and the template escapes the rest.
-	// A post that carried a token says so (P82): the next save without
+	// A post that carried a token says so (P88): the next save without
 	// it keeps the stored token and, when the token was the only
 	// Telegram change, asks no confirmation.
 	if telegramChange(f, token, prevChat, prevKinds) &&
@@ -445,9 +450,18 @@ func (a *app) saveSettings(w http.ResponseWriter, r *http.Request) {
 		}) {
 		return
 	}
+	// A refusal of a post that carried a token says the token was not
+	// kept (P119): the page never shows it again, and the next save with
+	// the field empty keeps the stored token.
 	refuse := func(msg string) {
 		a.audit(r, "settings_update", auditSettings, 0, nil, msg)
 		saved, _ := a.tokenSaved()
+		if token != "" {
+			if !strings.HasSuffix(msg, ".") {
+				msg += "."
+			}
+			msg += " " + msgTokenDropped
+		}
 		a.renderSettings(w, r, http.StatusBadRequest, f, saved, msg)
 	}
 	set, msg := f.validate(prev)

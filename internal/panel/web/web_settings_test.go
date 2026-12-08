@@ -3,6 +3,7 @@ package web_test
 import (
 	"context"
 	"encoding/json"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -994,11 +995,47 @@ func TestRefusedTelegramKeepsEdits(t *testing.T) {
 	}
 }
 
-// msgTokenNotKept is P82 (not in the spec): the refusal of a Telegram
+// msgTokenNotKept is P88 (not in the spec): the refusal of a Telegram
 // confirmation for a post that carried a bot token. The page keeps the
 // other edits but never the token, so it says the token was not kept.
-const msgTokenNotKept = "Konfirmasi tidak berlaku. Token bot yang Anda ketik tidak disimpan dan tidak ditampilkan " +
-	"lagi: ketik ulang token itu, lalu tekan Simpan pengaturan. Bila kolom token dibiarkan kosong, token bot tidak berubah."
+const msgTokenNotKept = "Konfirmasi tidak berlaku. " + msgTokenDropped
+
+// msgTokenDropped is P119 (not in the spec), P88 after its first
+// sentence: it ends any other refusal of a save that carried a bot token
+// (a field refused, or the token itself refused).
+const msgTokenDropped = "Token bot yang Anda ketik tidak disimpan dan tidak ditampilkan lagi: ketik ulang token itu, " +
+	"lalu tekan Simpan pengaturan. Bila kolom token dibiarkan kosong, token bot tidak berubah."
+
+// TestRefusedFieldSaysTokenDropped (final review web I1): a save that
+// passed its Telegram confirmation, carrying a new bot token and a new
+// chat id, but refused (400) for another field, says that the token was
+// not kept (P119 after the field's message); nothing Telegram is stored,
+// the token never shows. The same for a token the store refuses.
+func TestRefusedFieldSaysTokenDropped(t *testing.T) {
+	e := telegramBaseline(t)
+	c := e.cookie()
+	before := telegramStored(t, e)
+	newToken := "987654321:AAH-tokenBaruYangLain_12"
+	for _, tc := range []struct {
+		name, token, field, value, msg string
+	}{
+		{"a field refused", newToken, "check_every", "5", "Interval pemeriksaan harus 10 sampai 300 detik."},
+		{"the token refused", "bukan token", "lag", "120",
+			"token bot tidak valid: bentuknya angka, titik dua, lalu kode dari BotFather."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := with(validSettings(), "token", tc.token, "chat_id", "-1009999999999", tc.field, tc.value)
+			f.Set("confirm_token", windowToken(t, e.env, web.ActTelegram, "settings", 0, c))
+			rec := e.do("POST", "/settings", f, c)
+			wantCode(t, rec, http.StatusBadRequest)
+			wantBody(t, rec, template.HTMLEscapeString(tc.msg+" "+msgTokenDropped))
+			wantNoBody(t, rec, newToken, "tokenBaru", botToken, "rahasiaBot", "Konfirmasi tidak berlaku")
+			if got := telegramStored(t, e); got != before {
+				t.Fatalf("telegram settings changed by a refused save: %q -> %q", before, got)
+			}
+		})
+	}
+}
 
 // TestRefusedTokenOnlySaysTokenDropped (R98): a refused save whose only
 // Telegram change is a newly typed bot token keeps the other edits, never

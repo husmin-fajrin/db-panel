@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -51,13 +52,20 @@ func TestReplicaUnlockedAlertVariants(t *testing.T) {
 // TestMasterLockedAdviceVariants: master_locked ends with P53 while the
 // panel holds a promote's lock record of the master whose job offers
 // "Buka kunci promote" (the Runner's check, SetPromoteLocked), and with
-// masterLockedAdvice without one (or with no check installed). The open
-// alert's message follows the check.
+// masterLockedAdvice without one (or with no check installed). Rows of the
+// fix wave (cross-area Q1): a record of a job that sent mysql.promote
+// points to that job's Ulangi first and names root's unlock-master only
+// with its condition (P117); once that job is superseded (no Ulangi), the
+// conditioned command alone (P118). The open alert's message follows the
+// check.
 func TestMasterLockedAdviceVariants(t *testing.T) {
 	const (
 		detail = "Master dikunci (super_read_only aktif); aplikasi tidak bisa menulis. "
 		p53    = `Master ini dikunci oleh promote: buka pekerjaan promote itu dan tekan "Buka kunci promote"; agent memeriksa kandidat lebih dulu.`
 		advice = "Bila master dikunci untuk promosi dan kandidatnya hilang, atau dikunci dengan lock-master, buka kuncinya dengan menjalankan di server master: sudo dbpanel agent unlock-master"
+		job    = "0123456789abcdef0123456789abcdef"
+		p117   = `Master ini dikunci oleh promote terencana (pekerjaan ` + job + `) yang sudah dikirim ke kandidat. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini": panel membaca kandidat lebih dulu. Jalankan sudo dbpanel agent unlock-master di server master hanya sesudah Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati.`
+		p118   = `Master ini dikunci oleh promote terencana (pekerjaan ` + job + `) yang sudah dikirim ke kandidat dan tidak bisa diulangi lagi. Bila master masih terkunci, buka di server master: sudo dbpanel agent unlock-master, hanya sesudah Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati.`
 	)
 	r := newRig(t)
 	mID, _ := r.master("db-master")
@@ -71,20 +79,31 @@ func TestMasterLockedAdviceVariants(t *testing.T) {
 	if a := r.openAlert(mID, KindMasterLocked); a.Message != detail+advice {
 		t.Fatalf("no check: %q\nwant %q", a.Message, detail+advice)
 	}
-	var held atomic.Bool
+	var mu sync.Mutex
+	var lock PromoteLock
 	var asked atomic.Int64
-	r.m.SetPromoteLocked(func(id int64) bool {
+	r.m.SetPromoteLocked(func(id int64) PromoteLock {
 		asked.Store(id)
-		return held.Load()
+		mu.Lock()
+		defer mu.Unlock()
+		return lock
 	})
 	for _, c := range []struct {
-		held bool
+		lock PromoteLock
 		want string
-	}{{true, detail + p53}, {false, detail + advice}, {true, detail + p53}} {
-		held.Store(c.held)
+	}{
+		{PromoteLock{Held: true}, detail + p53},
+		{PromoteLock{}, detail + advice},
+		{PromoteLock{SentJob: job}, detail + p117},
+		{PromoteLock{SentJob: job, Superseded: true}, detail + p118},
+		{PromoteLock{Held: true}, detail + p53},
+	} {
+		mu.Lock()
+		lock = c.lock
+		mu.Unlock()
 		step()
 		if a := r.openAlert(mID, KindMasterLocked); a.Message != c.want {
-			t.Fatalf("held %v: %q\nwant %q", c.held, a.Message, c.want)
+			t.Fatalf("%+v: %q\nwant %q", c.lock, a.Message, c.want)
 		}
 		if asked.Load() != mID {
 			t.Fatalf("check asked for %d, want %d", asked.Load(), mID)

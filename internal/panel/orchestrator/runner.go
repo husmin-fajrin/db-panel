@@ -36,6 +36,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
+	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/redact"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -272,8 +273,10 @@ func New(d Deps) *Runner {
 	}
 	// The Monitor words master_locked by whether the panel holds a
 	// promote's lock record (P53); it cannot import this package.
-	if pl, ok := d.Health.(interface{ SetPromoteLocked(func(int64) bool) }); ok {
-		pl.SetPromoteLocked(r.PromoteLockHeld)
+	if pl, ok := d.Health.(interface {
+		SetPromoteLocked(func(int64) monitor.PromoteLock)
+	}); ok {
+		pl.SetPromoteLocked(r.PromoteLock)
 	}
 	return r
 }

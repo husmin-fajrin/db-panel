@@ -163,10 +163,10 @@ type Monitor struct {
 	webCert         func() (int64, time.Time, bool)
 	version         string
 	copyStarted     func(serverID int64) (bool, error) // Deps.CopyStarted; nil never
-	// promoteLocked, set by SetPromoteLocked (under mu), reports whether
-	// the panel holds a promote's lock record of a master whose job offers
-	// "Buka kunci promote" (master_locked's advice P53); nil: never.
-	promoteLocked func(serverID int64) bool
+	// promoteLocked, set by SetPromoteLocked (under mu), reports which
+	// promote's lock record of a master the panel holds (master_locked's
+	// advice P53, P117, P118); nil: none.
+	promoteLocked func(serverID int64) PromoteLock
 
 	sampleMu    sync.Mutex            // guards the two maps below; never held with mu
 	lastSample  map[int64]time.Time   // when each server's last sample was taken in
@@ -213,12 +213,25 @@ func New(d Deps) *Monitor {
 	return m
 }
 
+// PromoteLock is what the panel holds of a planned promote's lock record
+// of a master that reads Terkunci, as master_locked's advice words it.
+type PromoteLock struct {
+	// Held: the record's job offers "Buka kunci promote" (P53).
+	Held bool
+	// SentJob: the record's job sent mysql.promote, so it offers
+	// "Ulangi dari tahap ini" instead (P117); "" for none.
+	SentJob string
+	// Superseded: that sent job is superseded, its Ulangi hidden and
+	// refused (P118).
+	Superseded bool
+}
+
 // SetPromoteLocked installs the check master_locked's advice asks for a
-// master that reads Terkunci: true while the panel holds a promote's lock
-// record of it whose job offers "Buka kunci promote" (P53). The Runner
-// installs it (this package cannot import the orchestrator). f is called
-// with mu held, so it must not call the Monitor.
-func (m *Monitor) SetPromoteLocked(f func(serverID int64) bool) {
+// master that reads Terkunci: which promote's lock record of it the panel
+// holds (PromoteLock). The Runner installs it (this package cannot import
+// the orchestrator). f is called with mu held, so it must not call the
+// Monitor.
+func (m *Monitor) SetPromoteLocked(f func(serverID int64) PromoteLock) {
 	m.mu.Lock()
 	m.promoteLocked = f
 	m.mu.Unlock()
