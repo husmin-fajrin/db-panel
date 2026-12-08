@@ -271,10 +271,11 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 	if step == openResume || step == openFinish {
 		// Never opens writes itself: an earlier run opened them, after
 		// its verification, and left the promoting marker.
-		m, err := d.checkResume(ctx, db, p)
+		m, ranIO, ranSQL, err := d.checkResume(ctx, db, p)
 		if err != nil {
 			return res, err
 		}
+		d.resumeReplicaStartOff(ctx, j, db, m.OldSource, ranIO, ranSQL)
 		if step == openFinish {
 			// read_only OFF with super_read_only ON: the first
 			// write-opening statement was applied and a MySQL restart came
@@ -305,6 +306,7 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 		}
 		res.Applied, res.Unapplied = applied, unapplied
 	}
+	crashPoint("before-finish")
 	if err := d.finishPromote(j, h, db, p, mode, &res); err != nil {
 		return res, err
 	}
@@ -500,6 +502,12 @@ func (d *Driver) openOwnWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, k
 	if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
 		return "", fmt.Errorf("STOP REPLICA: %w; tulis belum dibuka, jalankan promote lagi", err)
 	}
+	// No opening statement before MySQL keeps replication stopped across
+	// its next start (P190); replication stays stopped and a record kept.
+	if err := d.ensureReplicaStartOff(ctx, db, true); err != nil {
+		_, full := replicaStartOffRefusal(err)
+		return "", errors.New(full)
+	}
 	m := Promoting{Mode: p.Mode, OldSource: key, At: d.now()}
 	if old, ok, err := d.pins.ReadPromoting(); err == nil && ok && strings.EqualFold(old.OldSource, key) {
 		m.Mode = old.Mode
@@ -538,15 +546,16 @@ const textPromotingExpired = "catatan promote dari %s sudah kedaluwarsa (%s); pr
 // REPLICA ALL (the replica's channel starts with MySQL): it is stopped
 // and the promotion resumed, since the old master may already have
 // quarantined itself under this server and only finishing it leaves a
-// writable master.
-func (d *Driver) checkResume(ctx context.Context, db *sql.DB, p proto.PromoteParams) (Promoting, error) {
+// writable master; the IO and SQL states it found are returned then
+// (P191), "" otherwise.
+func (d *Driver) checkResume(ctx context.Context, db *sql.DB, p proto.PromoteParams) (m Promoting, ranIO, ranSQL string, err error) {
 	key := peerKey(p.OldSource)
 	m, ok, err := d.pins.ReadPromoting()
 	if err != nil {
-		return m, &commands.ParamError{Msg: fmt.Sprintf("catatan promote tidak bisa dibaca, promote ditolak: %v", err)}
+		return m, "", "", &commands.ParamError{Msg: fmt.Sprintf("catatan promote tidak bisa dibaca, promote ditolak: %v", err)}
 	}
 	if !ok || !strings.EqualFold(m.OldSource, key) {
-		return m, &commands.ParamError{Msg: fmt.Sprintf(
+		return m, "", "", &commands.ParamError{Msg: fmt.Sprintf(
 			"server ini bisa ditulis (read_only=OFF) tanpa catatan promote dari %s yang sedang berjalan; promote ditolak. "+
 				"Bila tidak ada aplikasi yang menulis ke server ini, kunci kembali replika ini (mysql.setReadOnly on) lalu ulangi promote", key)}
 	}
@@ -556,27 +565,29 @@ func (d *Driver) checkResume(ctx context.Context, db *sql.DB, p proto.PromotePar
 	// a load off this server's writes (promotingRefusal). "Kunci kembali"
 	// then a promote takes the verified path, which writes its own.
 	if age := d.now().Sub(m.At); age > markerMaxAge || age < -markerMaxAge {
-		return m, &commands.ParamError{Msg: fmt.Sprintf(textPromotingExpired, key, m.At.UTC().Format(time.RFC3339))}
+		return m, "", "", &commands.ParamError{Msg: fmt.Sprintf(textPromotingExpired, key, m.At.UTC().Format(time.RFC3339))}
 	}
 	rs, err := currentStatus(ctx, db)
 	if err != nil {
-		return m, err
+		return m, "", "", err
 	}
 	if rs != nil && (rs.IORunning == "Yes" || rs.IORunning == "Connecting" || rs.SQLRunning == "Yes") {
 		if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
-			return m, fmt.Errorf("server ini sudah bisa ditulis oleh promote sebelumnya, tetapi replikasinya berjalan lagi "+
+			return m, "", "", fmt.Errorf("server ini sudah bisa ditulis oleh promote sebelumnya, tetapi replikasinya berjalan lagi "+
 				"(IO: %s, SQL: %s) dan gagal dihentikan (STOP REPLICA: %w); jalankan promote lagi", rs.IORunning, rs.SQLRunning, err)
 		}
 		if d.Logger != nil {
 			d.Logger.Warn("promote resume: replication was running again (MySQL restarted); stopped",
 				"io", rs.IORunning, "sql", rs.SQLRunning)
 		}
+		return m, rs.IORunning, rs.SQLRunning, nil
 	}
-	return m, nil
+	return m, "", "", nil
 }
 
 // promoteCrash, when set, is called at the stages "before-open" (marker
-// written, replication stopped) and "after-open" (writes open); tests
+// written, replication stopped), "after-open" (writes open) and
+// "before-finish" (writes open, before finishPromote); tests
 // make it panic to stand for a crash there.
 var promoteCrash func(stage string)
 
@@ -637,9 +648,14 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 			j.Logf("error", "%s", held)
 			return errors.New(held + ". Penyebab pembatalan tercatat di log pekerjaan ini")
 		}
+		cleared := true
 		if err := d.pins.ClearPromoting(); err != nil {
 			j.Logf("error", "%v", err)
 			cause = fmt.Errorf("%w; catatan promote juga gagal dihapus (%v)", cause, err)
+			cleared = false
+		}
+		if cleared {
+			d.releaseAfterPromote(rctx, db)
 		}
 		if _, err := db.ExecContext(rctx, "START REPLICA"); err != nil {
 			j.Logf("error", "START REPLICA gagal: %v", err)
@@ -676,6 +692,12 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 	defer conn.Close()
 	if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
 		return 0, "", restore(fmt.Errorf("STOP REPLICA: %w", err))
+	}
+	// No opening statement before MySQL keeps replication stopped across
+	// its next start (P190).
+	if err := d.ensureReplicaStartOff(ctx, db, true); err != nil {
+		head, full := replicaStartOffRefusal(err)
+		return 0, "", restoreAs(errors.New(full), errors.New(head))
 	}
 	crashPoint("before-open")
 	// The point of no return: no rollback once read_only is off.
@@ -1085,6 +1107,8 @@ func (d *Driver) finishPromote(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	if err := d.pins.ClearPromoting(); err != nil {
 		return fmt.Errorf("server ini sudah master, tetapi catatan promote berjalan gagal dihapus: %w", err)
 	}
+	// The channel is gone (RESET REPLICA ALL above): the value is released.
+	d.releaseAfterPromote(ctx, db)
 	j.Logf("info", "server ini sekarang master")
 	return nil
 }

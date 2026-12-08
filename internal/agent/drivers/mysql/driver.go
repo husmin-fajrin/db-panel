@@ -109,6 +109,11 @@ type Driver struct {
 	// The promote lock (promote_lock.go): lockForPromote, unlockPromote,
 	// quarantine, repoint and the guard run one at a time.
 	promoteMu sync.Mutex
+	// replicaStartMu is held by ensureReplicaStartOff and by
+	// releaseReplicaStartOff for the whole of each: the file and the
+	// statements. The guard takes it under promoteMu; the Pins locks are
+	// taken inside it; it is never taken while a Pins lock is held.
+	replicaStartMu sync.Mutex
 	// startState is the start-result state of this agent run
 	// (start_result.go): published by writers holding promoteMu, read by
 	// the health snapshot without a lock; nil until first used.

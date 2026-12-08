@@ -819,6 +819,10 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 	defer d.promoteMu.Unlock()
 	// The quarantine notice is queued last, on every path.
 	defer d.sendRoundEvents()
+	// skip_replica_start follows the promote record on every pin and
+	// every path of the round: on a quarantined server after
+	// guardQuarantined, on a master after the lock (D0c rules 4, 5).
+	defer d.guardReplicaStart(ctx, h)
 	// A quarantined server is read-only before anything else, lock or
 	// not; the start lock's housekeeping (which may run --print-defaults)
 	// comes after it, whatever it answered (FR-13 b).
@@ -879,7 +883,8 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 }
 
 // guardRaceHook runs at the guard's stages "lock-read", "before-lock"
-// (ensureLocked, under the lock file's flock) and "before-open";
+// (ensureLocked, under the lock file's flock), "before-open" and
+// "before-release" (guardReplicaStart decided to release skip_replica_start);
 // tests replace it to cross the guard with a command run meanwhile.
 var guardRaceHook = func(stage string) {}
 
