@@ -1226,3 +1226,87 @@ func TestGrantsFixFromWritableSuperLockedState(t *testing.T) {
 	}
 	wantCheck(t, callPreflight(t, h, p), "grants", proto.CheckOK)
 }
+
+// droppedAdvice is what the texts tell root to run in a new session after
+// the recipe's session dropped (R139): the two values the recipe's first
+// statement answered, super_read_only first, then read_only. Round 3's
+// advice (read_only 1 -> SET GLOBAL super_read_only = ON, else nothing)
+// failed this test from (ON,OFF) and from (OFF,ON).
+func droppedAdvice(noted lockState) []string {
+	v := map[bool]string{true: "1", false: "0"}
+	return []string{"SET GLOBAL super_read_only = " + v[noted.sro], "SET GLOBAL read_only = " + v[noted.ro]}
+}
+
+// TestGrantsDroppedSessionAdviceRealMysqld (D0c fix round 4, R139): from
+// each of the four start states the recipe's session is dropped after
+// SET GLOBAL super_read_only = OFF and, separately, between the two
+// restores; the advised statements then run in a new root session. An
+// ordinary account writes exactly what it could before, the noted state
+// comes back (from (OFF,ON): (OFF,OFF), applications writing as before),
+// and gtid_executed is unchanged.
+func TestGrantsDroppedSessionAdviceRealMysqld(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	base, err := os.ReadFile(inst.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := rootDB(t, inst)
+	execAll(t, root, "CREATE DATABASE toko", "CREATE TABLE toko.t (id INT PRIMARY KEY)",
+		"CREATE USER 'app'@'localhost'", "GRANT INSERT ON toko.* TO 'app'@'localhost'")
+	app := accountDB(t, inst, "app")
+	ctx := context.Background()
+	id := 1000
+	for _, s := range fourLockStates {
+		for _, dropAfter := range []string{"SET GLOBAL super_read_only = OFF", "SET GLOBAL super_read_only = @dbpanel_sro"} {
+			enterLockState(t, inst, root, base, s)
+			id++
+			before := appWrites(t, app, id)
+			gtid := gtidExecuted(t, root)
+			conn, err := root.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var noted lockState
+			if err := conn.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&noted.ro, &noted.sro); err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range []string{"SET SESSION sql_log_bin = 0",
+				"SET @dbpanel_ro = @@global.read_only, @dbpanel_sro = @@global.super_read_only",
+				"SET GLOBAL super_read_only = OFF", "GRANT SELECT ON toko.* TO 'app'@'localhost'",
+				"SET GLOBAL super_read_only = @dbpanel_sro"} {
+				if _, err := conn.ExecContext(ctx, q); err != nil {
+					t.Fatalf("%s: %s: %v", s, q, err)
+				}
+				if q == dropAfter {
+					break
+				}
+			}
+			conn.Raw(func(any) error { return driver.ErrBadConn }) // the session drops
+			conn.Close()
+			advice := droppedAdvice(noted)
+			if err := runSession(t, root, advice); err != nil {
+				t.Fatalf("%s: advice: %v", s, err)
+			}
+			gtidSame := gtidExecuted(t, root) == gtid
+			sro, ro := readOnly(t, root)
+			id++
+			after := appWrites(t, app, id)
+			end := lockState{ro, sro}
+			t.Logf("%s, dropped after %q: noted %s, advice %q -> ends %s | app writes before: %v, after: %v | gtid unchanged: %v",
+				s, dropAfter, noted, advice, end, before == nil, after == nil, gtidSame)
+			if (before == nil) != (after == nil) {
+				t.Errorf("%s, dropped after %q: an application wrote before: %v, after: %v", s, dropAfter, before == nil, after == nil)
+			}
+			wantEnd := s
+			if s == (lockState{false, true}) {
+				wantEnd = lockState{false, false}
+			}
+			if end != wantEnd {
+				t.Errorf("%s, dropped after %q: ends %s; want %s", s, dropAfter, end, wantEnd)
+			}
+			if !gtidSame {
+				t.Errorf("%s, dropped after %q: gtid_executed changed", s, dropAfter)
+			}
+		}
+	}
+}
