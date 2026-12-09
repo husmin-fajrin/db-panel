@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -499,5 +500,160 @@ func TestUnsentBoxHoldsReadsTheBoxState(t *testing.T) {
 	}
 	if _, known := c.e.r.unsentBoxState(c.id); known {
 		t.Fatal("an unreadable state was noted as known")
+	}
+}
+
+// TestContinueUnsentRefusedReadableEndsWithP172 (fix round 1, I1): the
+// common path. The candidate's agent refuses mysql.promote after "Teruskan
+// promote" and stays readable: both flags ON, no promote request. The job
+// ends failed at once with P172 (not the agent's words, not T13b), the
+// agent's words stay in the job log, P156 follows from the master's refusal
+// to unlock, and the box shows again with its "Teruskan promote". When the
+// candidate reads without a transaction of its own the box does not apply
+// and the job's error stays the failed step's.
+func TestContinueUnsentRefusedReadableEndsWithP172(t *testing.T) {
+	for _, box := range []bool{true, false} {
+		t.Run(fmt.Sprintf("box %v", box), func(t *testing.T) {
+			c := newContinueRig(t)
+			e := c.e
+			var readable atomic.Bool
+			readable.Store(true)
+			c.refusedAfterSend(&readable)
+			// Own transactions when the press is checked; after the refusal
+			// the candidate reads as the box wants it.
+			c.c.on("mysql.status", func(json.RawMessage) (any, error) {
+				gtid := ownCandidateGTID
+				if !box && c.c.count("mysql.promote") > 0 {
+					gtid = masterGTID
+				}
+				return proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: gtid, ReadOnly: true,
+					SuperReadOnly: true, TLSAvailable: true, PromoteRequest: new(false)}, nil
+			})
+			c.m.fail("mysql.unlockPromote", unlockOwnWords)
+			if err := c.cont(1); err != nil {
+				t.Fatalf("ContinueUnsent: %v", err)
+			}
+			j, _ := e.waitJob(c.id, store.JobFailed)
+			e.waitIdle(c.id)
+			j, _, _ = e.r.d.Store.GetJob(c.id)
+			if box {
+				if j.Error != wantP172 {
+					t.Fatalf("job error = %q\nwant P172 %q", j.Error, wantP172)
+				}
+				if strings.Contains(j.Error, "Buka kunci promote") {
+					t.Fatalf("the error names a button the master would refuse: %q", j.Error)
+				}
+				if !strings.Contains(e.jobLog(c.id), wantP156) {
+					t.Fatalf("job log lacks P156:\n%s", e.jobLog(c.id))
+				}
+				if !strings.Contains(e.jobLog(c.id), "promote ditolak dan tidak ada yang diubah") {
+					t.Fatalf("job log lacks the agent's words:\n%s", e.jobLog(c.id))
+				}
+				if b := c.decision(); !b.Show || !b.CanContinue() {
+					t.Fatalf("box after the refusal = %+v, want shown with Teruskan promote", b)
+				}
+			} else if j.Error == wantP172 {
+				t.Fatalf("P172 without the box state: %q", j.Error)
+			}
+			if st := e.storedState(c.id); st.PromoteSent || st.ContinueStanding {
+				t.Fatalf("state = %+v, want recorded not sent, continue flag gone", st)
+			}
+		})
+	}
+}
+
+// jobSnapshot is what a failed press of "Teruskan promote" must leave as it
+// found it.
+type jobSnapshot struct {
+	status, errText, params string
+	step                    int
+	steps                   []string
+}
+
+func (c *continueRig) snapshot() jobSnapshot {
+	c.e.t.Helper()
+	j, steps, err := c.e.st.GetJob(c.id)
+	if err != nil {
+		c.e.t.Fatal(err)
+	}
+	s := jobSnapshot{status: j.Status, errText: j.Error, params: j.ParamsJSON, step: j.CurrentStep}
+	for _, st := range steps {
+		s.steps = append(s.steps, st.Status+"|"+st.Message)
+	}
+	return s
+}
+
+// TestContinueUnsentFailureLeavesJobAsItWas (fix round 1, M1): when the
+// press fails after it stored its state (here: no goroutine can be started
+// for the job), the job ends as it was before: status, step, error, params
+// (no continue flag, the confirmation age as before) and steps (none marked
+// skipped with P261). Both a failed and a canceled job.
+func TestContinueUnsentFailureLeavesJobAsItWas(t *testing.T) {
+	for _, status := range []string{store.JobFailed, store.JobCanceled} {
+		t.Run(status, func(t *testing.T) {
+			c := newContinueRig(t)
+			if err := c.e.st.ReopenJob(c.id, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.e.st.UpdateJob(c.id, status, 2, "Replika mengejar: gagal", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			before := c.snapshot()
+			c.e.r.afterReopen = func(string) {
+				c.e.r.mu.Lock()
+				c.e.r.closed = true
+				c.e.r.mu.Unlock()
+			}
+			if err := c.cont(1); err == nil {
+				t.Fatal("ContinueUnsent succeeded though the job could not be launched")
+			}
+			c.e.r.mu.Lock()
+			c.e.r.closed = false
+			c.e.r.mu.Unlock()
+			after := c.snapshot()
+			if after.status != before.status || after.step != before.step || after.errText != before.errText {
+				t.Fatalf("job after = %s step %d %q, before %s step %d %q", after.status, after.step, after.errText,
+					before.status, before.step, before.errText)
+			}
+			if after.params != before.params {
+				t.Fatalf("params changed:\nbefore %s\nafter  %s", before.params, after.params)
+			}
+			if !slices.Equal(after.steps, before.steps) {
+				t.Fatalf("steps changed:\nbefore %q\nafter  %q", before.steps, after.steps)
+			}
+			for _, s := range after.steps {
+				if strings.Contains(s, textContinueSkipped) {
+					t.Fatalf("a step is left marked skipped: %q", after.steps)
+				}
+			}
+		})
+	}
+}
+
+// TestRetryAfterContinueAttemptClearsTheFlag (fix round 1, M1): a job that
+// an attempt of "Teruskan promote" left with the flag set and nothing sent
+// is never run as a continue by Ulangi: the flag is cleared before any
+// check, also when Ulangi is refused (here by T12b: the job's lock record
+// stands), and nothing is sent to the master or the candidate.
+func TestRetryAfterContinueAttemptClearsTheFlag(t *testing.T) {
+	c := newContinueRig(t)
+	c.e.setState(c.id, func(st *jobState) { st.ContinueStanding = true })
+	if err := c.e.st.ReopenJob(c.id, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.e.st.UpdateJob(c.id, store.JobFailed, 2, "Jadikan master baru: gagal", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	err := c.e.r.Retry(c.id, JobAck{Confirmed: true, BackupAck: true})
+	if !errors.Is(err, ErrPromoteLockStands) {
+		t.Fatalf("Retry = %v, want T12b", err)
+	}
+	if st := c.e.storedState(c.id); st.ContinueStanding {
+		t.Fatalf("state after Retry = %+v, want the continue flag cleared", st)
+	}
+	for _, cmd := range []string{"mysql.lockForPromote", "mysql.promote"} {
+		if n := c.m.count(cmd) + c.c.count(cmd); n != 0 {
+			t.Fatalf("%s sent %d times by a refused Ulangi", cmd, n)
+		}
 	}
 }

@@ -1065,6 +1065,7 @@ func (jr *jobRun) promoteFailed() string {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(jr.lj.ctx), cancelTimeout)
 	defer cancel()
 	if !jr.st.PastPoint && jr.st.PromoteSent {
+		continued := jr.st.ContinueStanding
 		v, _ := jr.r.promoteSentVerdict(ctx, jr.job, jr.st)
 		switch v {
 		case sentUnreadable:
@@ -1092,6 +1093,16 @@ func (jr *jobRun) promoteFailed() string {
 					"untuk mencobanya lagi.", err)
 				jr.setPromotionStatus(promotionPartial)
 				return store.JobPartial
+			}
+			// A refused "Teruskan promote" that changed nothing, with the
+			// decision box applying: the job ends with P172, as Ulangi
+			// does (failSentOver), not with T13b's way out through
+			// "Buka kunci promote" nor with the agent's words alone.
+			if continued && jr.job.Kind == KindPromotePlanned {
+				if box, err := jr.r.unsentBoxHolds(jr.job.ID); err == nil && box {
+					jr.failText = (&PromoteSentError{Code: PromoteSentOverPlannedBox,
+						Candidate: jr.r.nameOf(jr.candidate())}).Error()
+				}
 			}
 		}
 	}
@@ -2069,4 +2080,26 @@ func plannedRetryFrom(failed int, steps []store.JobStep) int {
 		return failed // an unknown step list: newRun fails it
 	}
 	return min(failed, lock)
+}
+
+// clearContinueFlag stores ContinueStanding false on a planned promote job
+// whose mysql.promote was not sent, and returns the job read again. An
+// attempt of "Teruskan promote" that ended before it sent anything must not
+// make the next Ulangi skip the lock and the catch-up; a sent job keeps the
+// flag (it is settled by the candidate's evidence, failSentOver clears it).
+func (r *Runner) clearContinueFlag(j store.Job) (store.Job, error) {
+	var st jobState
+	if j.Kind != KindPromotePlanned || json.Unmarshal([]byte(j.ParamsJSON), &st) != nil || !st.ContinueStanding || st.PromoteSent {
+		return j, nil
+	}
+	st.ContinueStanding = false
+	b, err := json.Marshal(st)
+	if err != nil {
+		return j, err
+	}
+	if err := r.d.Store.SetJobParams(j.ID, string(b)); err != nil {
+		return j, err
+	}
+	j.ParamsJSON = string(b)
+	return j, nil
 }

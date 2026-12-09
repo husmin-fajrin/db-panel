@@ -1228,6 +1228,12 @@ func (r *Runner) Retry(jobID string, ack JobAck) error {
 	}
 	switch j.Status {
 	case store.JobFailed, store.JobPartial, store.JobWaiting:
+		// An Ulangi never runs as a "Teruskan promote" attempt: the flag a
+		// continue attempt left on a job that did not send mysql.promote is
+		// cleared before anything else is read from the job.
+		if j, err = r.clearContinueFlag(j); err != nil {
+			return err
+		}
 		if err := r.refuseRetryWhileUnlocking(j); err != nil {
 			return err
 		}
@@ -2121,6 +2127,9 @@ type jobRun struct {
 	// agentStarted: the last runAgentJob had an agent job (started, or
 	// one from an earlier attempt); false when its start call failed.
 	agentStarted bool
+	// failText, when promoteFailed sets it, is the job's error instead of
+	// the failed step's text (P172 after a refused "Teruskan promote").
+	failText string
 	// lastRefused: the last call's error was the agent's own answer (not a
 	// timeout or a lost connection), so the agent refused before doing
 	// anything (promoteStartRefused).
@@ -2328,6 +2337,9 @@ func (jr *jobRun) fail(err error) {
 	status := store.JobFailed
 	if isPromote(jr.job.Kind) {
 		status = jr.promoteFailed()
+		if jr.failText != "" {
+			msg = jr.failText
+		}
 	}
 	if jr.setJob(status, msg) {
 		jr.r.jobFailed(jr.job.ServerID, jr.job.ID, jr.job.Kind, jr.steps[jr.idx].title, msg)

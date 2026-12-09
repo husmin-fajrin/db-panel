@@ -458,10 +458,28 @@ func (r *Runner) ContinueUnsent(ctx context.Context, jobID, actor string, consen
 		return notBox // a step list this panel does not know
 	}
 	now := r.now()
+	origParams := j.ParamsJSON
 	st.ContinueStanding, st.ConfirmedAt = true, now
 	b, err := json.Marshal(st)
 	if err != nil {
 		return err
+	}
+	// Whatever fails from here on leaves the job as it was before the
+	// press: its params (the continue flag and the confirmation age), its
+	// steps and its status.
+	var marked []store.JobStep
+	restore := func() {
+		if uerr := r.d.Store.UpdateJob(jobID, j.Status, j.CurrentStep, j.Error, r.now()); uerr != nil {
+			r.log.Warn("re-end unlaunched continue", "job", jobID, "err", uerr)
+		}
+		for _, s := range marked {
+			if serr := r.d.Store.SetStep(jobID, s.Idx, s.Status, s.Message, r.now()); serr != nil {
+				r.log.Warn("restore step of unlaunched continue", "job", jobID, "step", s.Idx, "err", serr)
+			}
+		}
+		if perr := r.d.Store.SetJobParams(jobID, origParams); perr != nil {
+			r.log.Warn("restore params of unlaunched continue", "job", jobID, "err", perr)
+		}
 	}
 	if err := r.d.Store.SetJobParams(jobID, string(b)); err != nil {
 		return err
@@ -472,12 +490,10 @@ func (r *Runner) ContinueUnsent(ctx context.Context, jobID, actor string, consen
 		err = r.d.Store.ReopenJob(jobID, now)
 	}
 	if err != nil {
-		return err
-	}
-	undoReopen := func() {
-		if uerr := r.d.Store.UpdateJob(jobID, j.Status, j.CurrentStep, j.Error, r.now()); uerr != nil {
-			r.log.Warn("re-end unlaunched continue", "job", jobID, "err", uerr)
+		if perr := r.d.Store.SetJobParams(jobID, origParams); perr != nil {
+			r.log.Warn("restore params of refused continue", "job", jobID, "err", perr)
 		}
+		return err
 	}
 	// The steps before the send that this attempt does not run: not done
 	// ones are marked skipped, so the page does not show a failed step on
@@ -489,16 +505,17 @@ func (r *Runner) ContinueUnsent(ctx context.Context, jobID, actor string, consen
 		if err := r.d.Store.SetStep(jobID, i, store.StepSkipped, textContinueSkipped, now); err != nil {
 			r.log.Warn("skip step of continued promote", "job", jobID, "step", i, "err", err)
 		}
+		marked = append(marked, steps[i])
 	}
 	if err := r.d.Store.UpdateJob(jobID, store.JobRunning, from, "", now); err != nil {
-		undoReopen()
+		restore()
 		return err
 	}
 	if r.afterReopen != nil {
 		r.afterReopen(jobID)
 	}
 	if err := r.launch(jobID, action{kind: actRetry, step: from}); err != nil {
-		undoReopen()
+		restore()
 		return err
 	}
 	r.appendJobLog(jobID, "info", fmt.Sprintf(textContinuedLog, actor, candName, o.Own, masterName))
