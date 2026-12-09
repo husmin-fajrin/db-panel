@@ -26,6 +26,12 @@ const p158 = "server ini bisa ditulis (read_only=OFF), agent ini tidak bisa memb
 	"dan master lama itu %s; promote tidak dilanjutkan dan tidak ada yang diubah. " +
 	"Langkah berikutnya ada di halaman pekerjaan promote itu di panel"
 
+// p264 is P158's text for a locked server with no replication channel that
+// holds a promote record of the old master: the old master, its state.
+const p264 = "server ini terkunci (read_only=ON, super_read_only=ON) dan tidak punya kanal replikasi, tetapi menyimpan " +
+	"catatan promote dari %s; agent ini tidak bisa membuktikan bahwa promote itu boleh dituntaskan, karena master lama itu %s; " +
+	"promote tidak dilanjutkan dan tidak ada yang diubah. Langkah berikutnya ada di halaman pekerjaan promote itu di panel"
+
 const (
 	causeNoRecord = "tidak ada catatan promote"
 	causeOld      = "catatan promote tertanggal %s tidak bertanda terbuka dan lebih dari satu jam"

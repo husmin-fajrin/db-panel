@@ -924,8 +924,9 @@ func TestOpenRefuseExplicit(t *testing.T) {
 // flags ON and on read_only ON with super_read_only OFF: it gets no text
 // about the old master and is never opened as the master in fact. A server
 // holding the marker of an earlier run of this promotion (whose channel
-// that run removed after opening writes) still gets the verdict, so that
-// the promotion can be finished.
+// that run removed after opening writes) goes the way of D13b instead: the
+// old master's proof (oldMasterProof), never lockedVerdict; here the old
+// master is writable, so it is refused with P264.
 func TestNoChannelCheckedBeforeLockedVerdict(t *testing.T) {
 	r := newPromoteRig(t)
 	execAll(t, r.rdb, "STOP REPLICA", "RESET REPLICA ALL")
@@ -943,14 +944,16 @@ func TestNoChannelCheckedBeforeLockedVerdict(t *testing.T) {
 		return calls
 	}
 	const want = "replikasi tidak dikonfigurasi di server ini; tidak ada yang bisa dipromosikan"
+	wantMarker := fmt.Sprintf(p264, r.source, stateWritable)
 	for _, tc := range []struct {
 		name, flags string
 		marker      bool
 		verdicts    int
+		want        string
 	}{
-		{"on_on", "SET GLOBAL super_read_only = ON", false, 0},
-		{"read_only_only", "SET GLOBAL super_read_only = OFF", false, 0},
-		{"earlier run's marker", "SET GLOBAL super_read_only = ON", true, 1},
+		{"on_on", "SET GLOBAL super_read_only = ON", false, 0, want},
+		{"read_only_only", "SET GLOBAL super_read_only = OFF", false, 0, want},
+		{"earlier run's marker", "SET GLOBAL super_read_only = ON", true, 0, wantMarker},
 	} {
 		execAll(t, r.rdb, tc.flags)
 		if tc.marker {
@@ -961,10 +964,8 @@ func TestNoChannelCheckedBeforeLockedVerdict(t *testing.T) {
 		}
 		before := verdicts()
 		for _, mode := range []string{proto.PromotePlanned, proto.PromoteEmergency} {
-			// With the marker the stand-in verdict answers neither open
-			// nor refuse: the verified path then finds no channel.
-			if d := r.run(r.params(mode)); d.OK || d.Error != want {
-				t.Errorf("%s, %s: promote = ok %v, %q; want %q", tc.name, mode, d.OK, d.Error, want)
+			if d := r.run(r.params(mode)); d.OK || d.Error != tc.want {
+				t.Errorf("%s, %s: promote = ok %v, %q; want %q", tc.name, mode, d.OK, d.Error, tc.want)
 			}
 		}
 		if got := verdicts() - before; got != 2*tc.verdicts {

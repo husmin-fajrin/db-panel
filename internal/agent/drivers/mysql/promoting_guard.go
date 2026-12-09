@@ -58,6 +58,14 @@ const textPromotingHeld = "server ini menyimpan catatan promote yang belum seles
 	"di halaman replika ini. Jangan jalankan sudo dbpanel agent set-role quarantined di server ini selama promote itu " +
 	"belum berakhir di panel: sesudahnya promote itu tidak bisa dituntaskan"
 
+// textPromotingHeldUnassigned (P265, not in the spec) is P182 for a server
+// pinned unassigned, where there is no replica page: the job page is the
+// only exit it names.
+const textPromotingHeldUnassigned = "server ini menyimpan catatan promote yang belum selesai (master lama %s, sejak %s): server ini " +
+	"mungkin sudah menerima tulis sebagai master baru, jadi perintah %s ditolak supaya tulisan itu tidak hilang. " +
+	"Langkah berikutnya ada di halaman pekerjaan promote itu di panel. Jangan jalankan sudo dbpanel agent set-role quarantined " +
+	"di server ini selama promote itu belum berakhir di panel: sesudahnya promote itu tidak bisa dituntaskan"
+
 // textPromotingUnread (P184, not in the spec; replaces P108) refuses when
 // the promote record cannot be read: the cause, what is refused ("perintah
 // <name>", or "promote" for checkResume), the file.
@@ -99,6 +107,9 @@ func (p *Pins) promotingRefusal(cmd string) error {
 				return nil
 			}
 			return &commands.ParamError{Msg: fmt.Sprintf(textPromotingHeldHold, h.OldSource, h.At.UTC().Format(time.RFC3339), cmd)}
+		}
+		if p.role == roleUnassigned {
+			return &commands.ParamError{Msg: fmt.Sprintf(textPromotingHeldUnassigned, m.OldSource, m.At.UTC().Format(time.RFC3339), cmd)}
 		}
 		return &commands.ParamError{Msg: fmt.Sprintf(textPromotingHeld, m.OldSource, m.At.UTC().Format(time.RFC3339), cmd)}
 	}

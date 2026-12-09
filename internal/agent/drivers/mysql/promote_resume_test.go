@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -311,28 +312,25 @@ func TestCheckResumeUnreadableMarkerP184(t *testing.T) {
 	}
 }
 
-// TestHeldAfterChannelGoneMeasured (R160): a candidate whose promote
-// opened it (the mark is set) and whose finishPromote already ran STOP
-// REPLICA and RESET REPLICA ALL and then failed (stood for by the crash
-// after the opening, then the two statements by hand), pin still replica,
-// promote record on file. A hold is then written by a way an operator can
-// reach: mysql.setReadOnly on ("Kunci kembali", relockHold) or
-// mysql.holdCandidate; the flags are ON/ON, the hold record is on file and
-// the mark is gone. mysql.promote from the same old master is sent again,
-// with the old master readable and locked as the first run left it, and
-// with the old master down. A control case locks the candidate by hand
-// (no hold record, the mark kept).
+// TestHeldAfterChannelGoneMeasured (R160, flipped by D13b carried item 1):
+// a candidate whose promote opened it (the mark is set) and whose
+// finishPromote already ran STOP REPLICA and RESET REPLICA ALL and then
+// failed (stood for by the crash after the opening, then the two statements
+// by hand), pin still replica, promote record on file, and a row of its
+// own written while it was open. It is then locked again by a way an
+// operator can reach: mysql.setReadOnly on ("Kunci kembali", relockHold),
+// mysql.holdCandidate, or by hand (no hold record, the mark kept); the
+// flags are ON/ON. mysql.promote from the same old master is sent again.
 //
-// MEASURED, and kept as it is today: no case finishes. Each is refused with
-// textNoChannel (openWrites needs the channel finishPromote removed), the
-// record stays, the pin stays replica, both flags stay ON and no channel
-// exists, so the promote cannot be finished by running it again. The
-// control is refused the same way: the cause is the missing channel, not
-// the removed mark. The controller is ruling on this (R160); this test
-// asserts what happens today and changes with that ruling.
+// Measured before D13b: every case was refused with textNoChannel and the
+// promote could not be finished. Now, the old master readable and locked
+// (planned: proof i) and the old master down (emergency: proof ii, the
+// three probes unanswered) finish: pin master, both records gone, the row
+// of its own still there; the old master readable and writable is refused
+// with P264 and nothing changes.
 func TestHeldAfterChannelGoneMeasured(t *testing.T) {
 	for _, via := range []string{"setReadOnly on", "holdCandidate", "control: locked by hand"} {
-		for _, oldMaster := range []string{"readable and locked", "down"} {
+		for _, oldMaster := range []string{"readable and locked", "down", "readable and writable"} {
 			t.Run(via+", old master "+oldMaster, func(t *testing.T) {
 				r := newPromoteRig(t)
 				t.Cleanup(mysql.SetProbeSpacing(50 * time.Millisecond))
@@ -346,7 +344,7 @@ func TestHeldAfterChannelGoneMeasured(t *testing.T) {
 					t.Fatal("the opened candidate's record has no mark")
 				}
 				// finishPromote's first statements ran, then it failed.
-				execAll(t, r.rdb, "STOP REPLICA", "RESET REPLICA ALL")
+				execAll(t, r.rdb, "STOP REPLICA", "RESET REPLICA ALL", "INSERT INTO toko.t VALUES (5001)")
 				switch via {
 				case "setReadOnly on":
 					if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: true}); !resp.OK {
@@ -366,23 +364,124 @@ func TestHeldAfterChannelGoneMeasured(t *testing.T) {
 				if control := via == "control: locked by hand"; control == ok || recordOpened(t, r.dir) == !control {
 					t.Fatalf("hold record %+v, %v, mark %v; want a hold and no mark (control: no hold, the mark kept)", h, ok, recordOpened(t, r.dir))
 				}
-				before := pinFile(t, r.dir, mysql.PromotingFile)
+				before, holdBefore := pinFile(t, r.dir, mysql.PromotingFile), pinFile(t, r.dir, mysql.HoldFile)
 				mode := proto.PromotePlanned
-				if oldMaster == "down" {
+				var probes atomic.Int32
+				switch oldMaster {
+				case "down":
 					r.masterDown()
 					mode = proto.PromoteEmergency
+					t.Cleanup(mysql.SetProbePeer(func(ctx context.Context, h string, port int, d time.Duration) error {
+						probes.Add(1)
+						return mysql.ProbePeer(ctx, h, port, d)
+					}))
+				case "readable and writable":
+					execAll(t, r.mdb, "SET GLOBAL read_only = OFF", "SET GLOBAL super_read_only = OFF")
 				}
 				d := r.run(r.params(mode))
-				if d.OK || d.Error != "replikasi tidak dikonfigurasi di server ini; tidak ada yang bisa dipromosikan" {
-					t.Errorf("promote again: ok %v, %q; want the no-channel refusal (measured today)", d.OK, d.Error)
+				if oldMaster == "readable and writable" {
+					if want := fmt.Sprintf(p264, r.source, stateWritable); d.OK || d.Error != want {
+						t.Errorf("promote again: ok %v, %q\nwant %q", d.OK, d.Error, want)
+					}
+					sro, ro := readOnly(t, r.rdb)
+					if !sro || !ro || pinFile(t, r.dir, mysql.RoleFile) != "replica" || pinFile(t, r.dir, mysql.PromotingFile) != before ||
+						pinFile(t, r.dir, mysql.HoldFile) != holdBefore ||
+						count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration") != 0 {
+						t.Errorf("state changed by a refusal: super_read_only=%v read_only=%v role=%q record %q (before %q) hold %q (before %q)",
+							sro, ro, pinFile(t, r.dir, mysql.RoleFile), pinFile(t, r.dir, mysql.PromotingFile), before,
+							pinFile(t, r.dir, mysql.HoldFile), holdBefore)
+					}
+					return
 				}
-				sro, ro := readOnly(t, r.rdb)
-				if !sro || !ro || pinFile(t, r.dir, mysql.RoleFile) != "replica" || pinFile(t, r.dir, mysql.PromotingFile) != before ||
-					count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration") != 0 {
-					t.Errorf("state left: super_read_only=%v read_only=%v role=%q promote record %q (before %q)", sro, ro,
-						pinFile(t, r.dir, mysql.RoleFile), pinFile(t, r.dir, mysql.PromotingFile), before)
+				res := promoteResult(t, d)
+				if !res.Resumed || res.Mode != proto.PromotePlanned {
+					t.Errorf("result %+v; want resumed, as the record's mode (planned)", res)
 				}
+				if oldMaster == "down" && probes.Load() != 3 {
+					t.Errorf("%d probes of the old master, want 3", probes.Load())
+				}
+				wantFinishedLocked(t, r)
 			})
 		}
+	}
+}
+
+// wantFinishedLocked checks a promote finished on a candidate that held an
+// own row: pinned master, writable for good, no channel, no promote record,
+// no hold record, the own row kept.
+func wantFinishedLocked(t *testing.T, r *promoteRig) {
+	t.Helper()
+	if sro, ro := readOnly(t, r.rdb); sro || ro {
+		t.Errorf("after the promote: super_read_only=%v read_only=%v", sro, ro)
+	}
+	if got := pinFile(t, r.dir, mysql.RoleFile); got != "master" {
+		t.Errorf("role pin %q, want master", got)
+	}
+	for _, f := range []string{mysql.PromotingFile, mysql.HoldFile, mysql.SourceFile} {
+		if got := pinFile(t, r.dir, f); got != "" {
+			t.Errorf("%s left: %s", f, got)
+		}
+	}
+	if n := count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration"); n != 0 {
+		t.Errorf("%d replication channels left", n)
+	}
+	if n := count(t, r.rdb, "SELECT COUNT(*) FROM toko.t WHERE id = 5001"); n != 1 {
+		t.Errorf("the server's own row after the promote: %d, want 1", n)
+	}
+	execAll(t, r.rdb, "INSERT INTO toko.t VALUES (5002)")
+}
+
+// TestPromoteFailedAfterChannelGoneThenKunciKembali (carried items 1 and
+// 2, P182's route): the promote fails for real after RESET REPLICA ALL, at
+// the master pin write (the quarantine-id path is blocked); then either the
+// operator presses "Kunci kembali" (mysql.setReadOnly on) or the flags are
+// ON by SQL with no hold yet (the window before the hold is written), the
+// block is gone, and mysql.promote again finishes under the old master's
+// proof.
+func TestPromoteFailedAfterChannelGoneThenKunciKembali(t *testing.T) {
+	for _, via := range []string{"Kunci kembali", "flags ON by SQL, no hold yet"} {
+		t.Run(via, func(t *testing.T) {
+			r := newPromoteRig(t)
+			execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+			block := filepath.Join(r.dir, mysql.QuarantineIDFile)
+			if err := os.MkdirAll(block, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(block, "x"), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			d := r.run(r.params(proto.PromotePlanned))
+			if d.OK || !strings.Contains(d.Error, "pin master gagal ditulis") {
+				t.Fatalf("promote with a blocked pin write = ok %v, %q", d.OK, d.Error)
+			}
+			if got := pinFile(t, r.dir, mysql.RoleFile); got != "replica" || !recordOpened(t, r.dir) {
+				t.Fatalf("after the failure: role %q, record marked %v; want replica, marked", got, recordOpened(t, r.dir))
+			}
+			if n := count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration"); n != 0 {
+				t.Fatalf("%d channels after the failure; want the channel gone", n)
+			}
+			execAll(t, r.rdb, "INSERT INTO toko.t VALUES (5001)")
+			if via == "Kunci kembali" {
+				if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: true}); !resp.OK {
+					t.Fatalf("setReadOnly on = %+v", resp.Error)
+				}
+				if _, ok := r.holdRecord(); !ok {
+					t.Fatal("Kunci kembali wrote no hold record")
+				}
+			} else {
+				execAll(t, r.rdb, "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+				if !recordOpened(t, r.dir) {
+					t.Fatal("the record lost its mark")
+				}
+			}
+			if err := os.RemoveAll(block); err != nil {
+				t.Fatal(err)
+			}
+			res := promoteResult(t, r.run(r.params(proto.PromotePlanned)))
+			if !res.Resumed {
+				t.Errorf("result %+v; want resumed", res)
+			}
+			wantFinishedLocked(t, r)
+		})
 	}
 }

@@ -240,6 +240,23 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 	mode := p.Mode
 	step := resumeOpen(ro, sro)
 	var pre *oldRead
+	if step == openVerify {
+		// A locked server with no replication channel that holds a promote
+		// record of this old master: an earlier run of this promotion
+		// removed the channel, so it is finished under rule 1a's proof of
+		// the old master, never refused for the missing channel.
+		done, m, err := d.noChannelWithRecord(ctx, db, p)
+		if err != nil {
+			return res, err
+		}
+		if done {
+			if mode, err = d.openNoChannel(j, h, db, p, m); err != nil {
+				return res, err
+			}
+			res.Resumed = true
+			step = openOwnDone
+		}
+	}
 	if step == openRefuse || step == openVerify {
 		// A server with no replication channel is no replica to promote:
 		// refused before the old master is read (M-A).
@@ -318,6 +335,70 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 		return res, err
 	}
 	return res, nil
+}
+
+// noChannelWithRecord reports whether this server has no replication
+// channel and holds a readable promote record of the old master of p (any
+// age, marked or not, with or without a hold record): openNoChannel's
+// case. A record that cannot be read is no such case (channelBeforeVerdict
+// refuses, changing nothing).
+func (d *Driver) noChannelWithRecord(ctx context.Context, db *sql.DB, p proto.PromoteParams) (bool, Promoting, error) {
+	rs, err := currentStatus(ctx, db)
+	if err != nil {
+		return false, Promoting{}, err
+	}
+	if rs != nil {
+		return false, Promoting{}, nil
+	}
+	m, ok, err := d.pins.ReadPromoting()
+	if err != nil || !ok || !strings.EqualFold(m.OldSource, peerKey(p.OldSource)) {
+		return false, Promoting{}, nil
+	}
+	return true, m, nil
+}
+
+// openNoChannel finishes the opening of a server both of whose flags are ON
+// that has no replication channel and holds the promote record rec of the
+// old master: the closing step of an earlier run removed the channel and
+// failed, and the server was locked again. There is no relay log to apply.
+// It is opened only under the proof rule 1a asks of the old master
+// (oldMasterProof, read under this server's own intent sign, taken first:
+// nothing is changed if another session holds it), with the same
+// write-opening statements on the sign's session and the marker written
+// before them; the mark is put on the record as soon as read_only is read
+// OFF (sendWriteOpening). When the proof fails it refuses with P264 and
+// changes nothing. Nothing is rolled back: a statement that left this
+// server read-only is reported, the record stays and the run can be
+// repeated. It returns the mode the promote is recorded with.
+func (d *Driver) openNoChannel(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteParams, rec Promoting) (string, error) {
+	ctx := context.WithoutCancel(j.Context())
+	key := peerKey(p.OldSource)
+	s, err := d.openingConn(ctx, h)
+	if err != nil {
+		return "", fmt.Errorf("%w; tulis belum dibuka, jalankan promote lagi", err)
+	}
+	defer s.Close()
+	ok, state, err := d.oldMasterProof(j, db, p, true)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", &commands.ParamError{Msg: fmt.Sprintf(textLockedNoChannelUnproved, key, state)}
+	}
+	// No opening statement before MySQL keeps replication stopped across
+	// its next start (P190).
+	if err := d.ensureReplicaStartOff(ctx, db, true); err != nil {
+		_, full := replicaStartOffRefusal(err)
+		return "", errors.New(full)
+	}
+	m, err := d.writeOpeningMarker(ctx, s, Promoting{Mode: rec.Mode, OldSource: key, At: d.now()})
+	if err != nil {
+		return "", fmt.Errorf("%w; tulis belum dibuka, jalankan promote lagi", err)
+	}
+	keep := func(cause error) error {
+		return fmt.Errorf("%w; tulis belum terbuka, tidak ada yang dikembalikan: jalankan promote lagi", cause)
+	}
+	return m.Mode, d.sendWriteOpening(j, h, db, s, m, keep)
 }
 
 // textNoChannel refuses a promote on a server with no replication channel.
@@ -587,7 +668,15 @@ const textResumeUnproved = "server ini bisa ditulis (read_only=OFF), agent ini t
 	"dan master lama itu %s; promote tidak dilanjutkan dan tidak ada yang diubah. " +
 	"Langkah berikutnya ada di halaman pekerjaan promote itu di panel"
 
-// The old master's states in P158 (oldMasterProof).
+// textLockedNoChannelUnproved (P264, not in the spec) is P158's text for a
+// locked server (both flags ON) that has no replication channel but holds
+// a promote record of the old master: the same proof of the old master
+// fails (openNoChannel). Nothing is changed and the records stay.
+const textLockedNoChannelUnproved = "server ini terkunci (read_only=ON, super_read_only=ON) dan tidak punya kanal replikasi, tetapi menyimpan " +
+	"catatan promote dari %s; agent ini tidak bisa membuktikan bahwa promote itu boleh dituntaskan, karena master lama itu %s; " +
+	"promote tidak dilanjutkan dan tidak ada yang diubah. Langkah berikutnya ada di halaman pekerjaan promote itu di panel"
+
+// The old master's states in P158 and P264 (oldMasterProof).
 const (
 	oldStateWritable   = "terbaca bisa ditulis"
 	oldStateAppsOnly   = "terkunci untuk aplikasi saja"
@@ -598,7 +687,8 @@ const (
 )
 
 // oldMasterProof is rule 1a's proof of the old master for a server that is
-// already writable. The old master is read with the request's
+// already writable, or locked with no channel and a promote record of the
+// old master (carried item 1). The old master is read with the request's
 // account in the sign order of D7 (readPeerSign: its unlock sign first,
 // then its flags). ok is true when
 //
@@ -609,7 +699,7 @@ const (
 //	     with no channel is not refused for that when haveRecord (a promote
 //	     record of that old master is on file, of any age).
 //
-// Otherwise state is the old master's state for P158. It changes
+// Otherwise state is the old master's state for P158 or P264. It changes
 // nothing. err is a failure to check (the job is cancelled, this server
 // cannot be read).
 func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, haveRecord bool) (ok bool, state string, err error) {

@@ -33,6 +33,51 @@ const p182 = "server ini menyimpan catatan promote yang belum selesai (master la
 	"Jangan jalankan sudo dbpanel agent set-role quarantined di server ini selama promote itu belum berakhir di panel: " +
 	"sesudahnya promote itu tidak bisa dituntaskan"
 
+// p265 is P182 for a server pinned unassigned: no replica page exists
+// there, so the job page is the only exit it names.
+const p265 = "server ini menyimpan catatan promote yang belum selesai (master lama %s, sejak %s): server ini mungkin sudah " +
+	"menerima tulis sebagai master baru, jadi perintah %s ditolak supaya tulisan itu tidak hilang. Langkah berikutnya ada " +
+	"di halaman pekerjaan promote itu di panel. Jangan jalankan sudo dbpanel agent set-role quarantined di server ini " +
+	"selama promote itu belum berakhir di panel: sesudahnya promote itu tidak bisa dituntaskan"
+
+// p182For is the refusal text of a role: P265 for unassigned, else P182.
+func p182For(role string) string {
+	if role == "unassigned" {
+		return p265
+	}
+	return p182
+}
+
+// TestPromotingRefusalTextsBothPins: P182 for the replica pin and P265 for
+// the unassigned pin, word for word; the replica pin's text is as D13a
+// left it and the unassigned one has no clause about a replica page.
+func TestPromotingRefusalTextsBothPins(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for role, want := range map[string]string{
+		"replica": "server ini menyimpan catatan promote yang belum selesai (master lama 10.0.0.1:3306, sejak 2026-12-01T10:00:00Z): server ini mungkin sudah " +
+			"menerima tulis sebagai master baru, jadi perintah mysql.dropDatabases ditolak supaya tulisan itu tidak hilang. Langkah berikutnya ada " +
+			"di halaman pekerjaan promote itu di panel; bila pekerjaan itu sudah berakhir atau digantikan, di halaman replika ini. " +
+			"Jangan jalankan sudo dbpanel agent set-role quarantined di server ini selama promote itu belum berakhir di panel: " +
+			"sesudahnya promote itu tidak bisa dituntaskan",
+		"unassigned": "server ini menyimpan catatan promote yang belum selesai (master lama 10.0.0.1:3306, sejak 2026-12-01T10:00:00Z): server ini mungkin sudah " +
+			"menerima tulis sebagai master baru, jadi perintah mysql.dropDatabases ditolak supaya tulisan itu tidak hilang. Langkah berikutnya ada " +
+			"di halaman pekerjaan promote itu di panel. Jangan jalankan sudo dbpanel agent set-role quarantined di server ini " +
+			"selama promote itu belum berakhir di panel: sesudahnya promote itu tidak bisa dituntaskan",
+	} {
+		p := mustPins(t, pinDir(t, role, promotingSource))
+		if err := p.WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: at}); err != nil {
+			t.Fatal(err)
+		}
+		err := p.Allow("mysql.dropDatabases", promotingGuarded()["mysql.dropDatabases"])
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: %v\nwant %q", role, err, want)
+		}
+		if strings.Contains(want, "halaman replika") != (role == "replica") {
+			t.Errorf("%s: the replica page clause is wrong in %q", role, want)
+		}
+	}
+}
+
 // p184 is that refusal when the promote record cannot be read: the cause,
 // what is refused ("perintah <name>", or "promote"), the file.
 const p184Format = "catatan promote di server ini tidak bisa dibaca (%v): server ini mungkin sudah menerima tulis sebagai master " +
@@ -85,7 +130,7 @@ func TestPromotingMarkerRefusesWipes(t *testing.T) {
 				t.Errorf("%s with a marker: %s = %v; want a refusal", role, cmd, err)
 				continue
 			}
-			if want := fmt.Sprintf(p182, promotingSource, "2026-12-01T10:00:00Z", cmd); err.Error() != want {
+			if want := fmt.Sprintf(p182For(role), promotingSource, "2026-12-01T10:00:00Z", cmd); err.Error() != want {
 				t.Errorf("%s: %s\n got %q\nwant %q", role, cmd, err, want)
 			}
 		}
@@ -206,7 +251,7 @@ func TestPromotingGuardRefusesSetReplicationFilter(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantRefusalText(t, role+" with a marker", r.dispatch(cmd, params),
-			fmt.Sprintf(p182, promotingSource, "2026-12-01T10:00:00Z", cmd))
+			fmt.Sprintf(p182For(role), promotingSource, "2026-12-01T10:00:00Z", cmd))
 		if err := os.WriteFile(filepath.Join(dir, mysql.PromotingFile), []byte("{broken"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -468,7 +513,7 @@ func TestRestartRefusedWhilePromoteRecord(t *testing.T) {
 		// The refusal is answered before the driver asks for its host: a
 		// driver without one would answer ErrNoHost past the pins.
 		wantRefusalText(t, role+" with a marker", r.dispatch(cmd, nil),
-			fmt.Sprintf(p182, promotingSource, "2026-12-01T10:00:00Z", cmd))
+			fmt.Sprintf(p182For(role), promotingSource, "2026-12-01T10:00:00Z", cmd))
 		if err := os.WriteFile(filepath.Join(dir, mysql.PromotingFile), []byte("{broken"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -649,13 +694,13 @@ func TestPromotingRefusalTexts(t *testing.T) {
 		}
 		for cmd, pr := range params {
 			err := p.Allow(cmd, pr)
-			if err == nil || err.Error() != fmt.Sprintf(p182, promotingSource, "2026-12-01T10:00:00Z", cmd) {
+			if err == nil || err.Error() != fmt.Sprintf(p182For(role), promotingSource, "2026-12-01T10:00:00Z", cmd) {
 				t.Errorf("%s: %s = %v\nwant P182", role, cmd, err)
 				continue
 			}
 			noExit(role+" "+cmd, err.Error())
 		}
-		if err := p.AllowRestart(); err == nil || err.Error() != fmt.Sprintf(p182, promotingSource, "2026-12-01T10:00:00Z", "mysql.restart") {
+		if err := p.AllowRestart(); err == nil || err.Error() != fmt.Sprintf(p182For(role), promotingSource, "2026-12-01T10:00:00Z", "mysql.restart") {
 			t.Errorf("%s: mysql.restart = %v\nwant P182", role, err)
 		}
 		// A hold record on file: P183 (D4), not P182.
