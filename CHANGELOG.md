@@ -1,0 +1,94 @@
+# Daftar perubahan dbpanel
+
+Setiap task yang selesai dan lolos tinjauan mendapat satu nomor versi.
+Nomor **bertanda rilis** sudah lolos audit keamanan dan uji akhir, dan hanya
+nomor itulah yang boleh dipasang. Nomor lain adalah penanda kemajuan di
+cabang kerja: sebagian baru aman setelah task pasangannya selesai.
+
+| Versi | Status |
+|---|---|
+| 0.2.0 | **rilis** (cabang `main`) |
+| 0.2.1 sampai 0.2.63 | cabang kerja, belum diaudit sebagai satu kesatuan |
+
+## Sesudah 0.2.0 (belum dirilis)
+
+### Bagian A (sisa audit 5b-2)
+
+| Versi | Task | Isi |
+|---|---|---|
+| 0.2.1 | 1 | Batas percobaan: anggaran konfirmasi per sesi dan cookie perangkat |
+| 0.2.2 | 2 | Laporan langsung, catatan kunci, tenggat terpotong |
+| 0.2.3 | 3 | Tindakan Buka kunci promote |
+| 0.2.4 | 4 | Penolakan selagi catatan kunci berdiri |
+| 0.2.5 | 5 | Penolakan bersama dan pembacaan langsung replika lain |
+| 0.2.6 | 6 | "Ulangi" promote terencana sebelum kirim, seperti memulainya |
+| 0.2.7 | 7 | Agent melaporkan "permintaan promote" di `mysql.status` |
+| 0.2.8 | 8 | Terkirim, hasil belum diketahui |
+| 0.2.9 | 9 | Jendela kata sandi |
+| 0.2.10 | 10 | Pasang ulang agent |
+| 0.2.11 | 11 | Alamat master untuk replika |
+| 0.2.12 | 12 | Tindakan ringan lain |
+| 0.2.13 | 13 | Masukan gerbang dan audit |
+| 0.2.14 | 14 | Kunci per server dan karantina tertunda |
+| 0.2.15 | 23 | Teks Lepas replika |
+| 0.2.16 | 15 | R-188: ukur dulu |
+| 0.2.17 | 16 | R-188: satu pasang fungsi kunci dan buka |
+| 0.2.18 | 17 | `unlock-master` bertanya |
+| 0.2.19 | 20a | Penjaga kunci membaca replika di alamat tercatat (bagian pertama) |
+| 0.2.20 | 19 | Field "akan baca-saja sesudah restart" dan Perbaiki pengaturan tersimpan |
+| 0.2.21 | 20 | Penjaga kunci membaca replika di alamat tercatat |
+| 0.2.22 | 21 | `set-role` bertanya |
+| 0.2.23 | 22 | Persetujuan bangun ulang berakhir bersama percobaannya |
+| 0.2.24 | 24 | README, Panduan, pembaruan, test ujung ke ujung, catatan ukur, daftar teks |
+| 0.2.25 | 18 | Status master membaca kedua bendera |
+
+### Bagian B dan tambahan rancangan
+
+| Versi | Task | Isi |
+|---|---|---|
+| 0.2.26 | 1 | Port dan direktori test MySQL; rig |
+| 0.2.27 | 8 | Header: CSP, Clear-Site-Data, versi |
+| 0.2.28 | 10 | Spanduk berkas kata sandi awal (T25) |
+| 0.2.29 | 9 | Batas server HTTP dan sesi SSE |
+| 0.2.30 | 2 | Paket test driver dipecah |
+| 0.2.31 | 11 | Batas laju agent HTTP; inventaris otomatis |
+| 0.2.32 | 12 | Pertumbuhan: peringatan, log pekerjaan, kejadian sambungan |
+| 0.2.33 | 3 | 64 slot perintah agent |
+| 0.2.34 | 4 | Tenggat putaran; folder sistem di agent; test pemindaian |
+| 0.2.35 | 7 | Baris Prasyarat dari laporan segar; urutan Buat replika |
+| 0.2.36 | 15 | Nama database tidak biasa di teks agent (A3) |
+| 0.2.37 | 5 | Folder sistem di panel (T22, T22b) |
+| 0.2.38 | 6 | Lingkungan bersih dan `runLifted` |
+| 0.2.39 | 14 | Hak yang kurang dan pin tidak dikenal (T28) |
+| 0.2.40 | 16 | T29, kartu Ganti master, tab lama |
+| 0.2.41 | 18 | Sisa 5.10 sisi orchestrator dan web |
+| 0.2.42 | 13 | Ukuran laporan agent |
+| 0.2.43 | 25 | Sisa: halaman web |
+| 0.2.44 | 19 | Sisa 5.10 sisi monitor panel |
+| 0.2.45 | 23 | Sisa: promote di panel |
+| 0.2.46 | 17 | Penanda generasi folder cadangan |
+| 0.2.47 | 24 | Sisa: bangun ulang dan persetujuan |
+| 0.2.48 | 20a | Sisa: membaca dan membuka kunci di agent |
+| 0.2.49 | 20b | Sisa: memasang kunci promote di agent |
+| 0.2.50 | 21 | Sisa: promote dan penjaga di agent |
+| 0.2.51 | 22 | Sisa: restart baca-saja dan `set-role` |
+| 0.2.52 | 25b | Putaran teks |
+| 0.2.53 | 26 | README dan Panduan, sekali; daftar teks |
+| 0.2.54 | 27 | Ujung ke ujung dan Chromium (CSP) |
+| 0.2.55 | D0b | Panel: temuan periksa ulang gelombang perbaikan yang berdiri sendiri (N-1, P4, P61, N2) |
+| 0.2.56 | D0a-1 | Agent: temuan periksa ulang gelombang perbaikan, bagian 1: `mysql.setReplicationFilter` dan catatan kedaluwarsa (N-1, N-3) |
+| 0.2.57 | D1 | Kunci start: direktori dasar mysqld dan `<basedir>/my.cnf` (butir 6, Perilaku 1 dan 2) |
+| 0.2.58 | D0a-2 | Agent: kunci promote kandidat tidak lagi hilang oleh perubahan peran; `unlock-master` pada server bukan master (N-2, N-6) |
+| 0.2.59 | D2 | Kunci start: "belum terjamin" sesudah start yang melewati kunci (butir 6, Perilaku 4, 5, 8) |
+| 0.2.60 | D16a | Panel: `decideSent`, tabel keputusan promote terkirim sebagai fungsi murni (butir 3, Perilaku 4, 6, 10) |
+| 0.2.61 | D18 | Agent: persetujuan bangun ulang yang sudah dipakai; permintaan akhiri bernama (butir 4, Perilaku 1, 3) |
+| 0.2.62 | D19 | Panel: utang "akhiri persetujuan" (butir 4, Perilaku 3, 4, 5) |
+| 0.2.63 | D0c | Agent: pemegang catatan promote tidak menjalankan replikasi sendiri saat MySQL menyala; `mysql.restart` di himpunan catatan promote |
+
+## 0.2.0 dan sebelumnya
+
+134 task dalam 11 rencana (fondasi panel dan agent, buat replika, pemantauan,
+prasyarat keamanan dan HTTPS, promote, penguatan audit, sistem desain, dua
+master dan kehilangan data, mode ketat, satu aturan master lama, gerbang
+prasyarat dan panduan). Rinciannya ada di `docs/superpowers/plans/` dan
+`docs/superpowers/ledgers/`.
