@@ -955,3 +955,24 @@ func linkedJob(text, jobID string) string {
 	return template.HTMLEscapeString(text[:i]) + `<a class="link mono" href="/jobs/` + jobID + `">` + jobID + `</a>` +
 		template.HTMLEscapeString(text[i+len(jobID):])
 }
+
+// TestDetachOfflineReplicaWhileMasterDown (U14, design D6 step 1): while the
+// master reads down, the page of a replica whose agent is offline offers
+// Lepas replika, and the keep mode (replication left running) detaches it.
+func TestDetachOfflineReplicaWhileMasterDown(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	c := e.cookie()
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster,
+		Status: monitor.Status{Code: monitor.StatusDown, Severity: monitor.SevCrit}})
+	mon.setView(monitor.View{ServerID: 2, Role: store.RoleReplica,
+		Status: monitor.Status{Code: monitor.StatusAgentOffline, Severity: monitor.SevCrit}})
+
+	rec := e.do("GET", "/replicas/2", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, `data-open-modal="modal-detach"`, `action="/replicas/2/detach"`, `name="mode" value="keep"`)
+	rec = e.do("POST", "/replicas/2/detach", withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {"keep"}},
+		web.ActDetach, "replica", 2), c)
+	wantCode(t, rec, http.StatusSeeOther)
+	wantLocation(t, rec, "/servers/2?pesan=dilepas")
+	wantCalls(t, f, "detach 2 stop=false")
+}

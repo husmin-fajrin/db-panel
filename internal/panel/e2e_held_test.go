@@ -10,8 +10,11 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/agent"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	healthmon "github.com/husmin-fajrin/db-panel/internal/panel/monitor"
+	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/panel/web"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // heldDetach is "Lepas replika" of n over the UI (mode "keep" leaves its
@@ -253,4 +256,125 @@ func TestE2EHeldNeedsRepointNoChannelThreeStepExit(t *testing.T) {
 	if port != nm.inst.Port || ioState != "ON" || applier != "ON" {
 		t.Errorf("replication on %s: source port %d, io %s, applier %s; want the new master %d, ON, ON", held.name, port, ioState, applier, nm.inst.Port)
 	}
+}
+
+// TestE2EHeldThenEmergencyPromote (Task D6): replika-b is detached, so
+// replika-a is the only replica row; replika-a is held (its promote record
+// and hold record on file, replication stopped) and the master's MySQL
+// crashes. The emergency promote screen offers replika-a, its dialog says
+// P163 (with the held time; no second sentence while it holds nothing of its
+// own), and the promote succeeds: replika-a takes writes and the agent's
+// records are gone.
+func TestE2EHeldThenEmergencyPromote(t *testing.T) {
+	e := startE2EPromoteTopology(t)
+	m, ra, rb := e.master, e.ra, e.rb
+	e.waitReplicasSeen(t)
+
+	// replika-b leaves the panel: its row is gone, replication left running.
+	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(rb.srv(), 10)+"/detach", url.Values{"confirm_name": {rb.name},
+		"mode": {"keep"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
+		t.Fatalf("Lepas replika of %s = %d:\n%s", rb.name, status, pageText(body))
+	}
+
+	// replika-a is held as a promote that did not finish leaves it.
+	execSQL(t, ra.db, "STOP REPLICA")
+	ra.agent.stop(t)
+	pins, err := mysql.LoadPins(ra.agent.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Hour)
+	if err := pins.WritePromoting(mysql.Promoting{Mode: "emergency", OldSource: m.addr(), At: at}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pins.WriteHold(mysql.Hold{OldSource: m.addr(), At: at, Cause: mysql.HoldCauseFound}); err != nil {
+		t.Fatal(err)
+	}
+	ra.agent.start(t)
+	waitStatus(t, e.p, ra.srv(), healthmon.StatusHeld)
+
+	// The master's MySQL crashes; its agent stays online.
+	killMySQL(t, m.inst)
+	waitForWithin(t, e2eWait, "the master's report of MySQL down", func() bool {
+		v, ok := e.p.Monitor.View(m.srv())
+		return ok && v.Snap != nil && !v.Snap.MySQLOK
+	})
+	waitStatus(t, e.p, ra.srv(), healthmon.StatusHeld)
+
+	promotePath := "/masters/" + strconv.FormatInt(m.srv(), 10) + "/promote"
+	page := e.ui.get(promotePath)
+	held := time.Unix(pinsHeldSince(t, ra), 0).Local().Format("02-01-2006 15:04")
+	wantP163 := "Server ini ditahan sejak " + held + " dan tidak menerima data dari master sejak itu: semua tulisan ke master " +
+		"sesudahnya tidak ikut. Ia boleh dipromosikan karena tidak ada replika lain yang terdaftar di panel."
+	if !strings.Contains(page, wantP163) {
+		t.Fatalf("the emergency dialog lacks P163 %q:\n%s", wantP163, textOf(page))
+	}
+	if strings.Contains(page, "masih terdaftar di panel dan bisa memuat data yang lebih baru") {
+		t.Fatalf("the screen refuses replika-a with P168:\n%s", textOf(page))
+	}
+
+	id, _ := e.startPromote(t, ra, proto.PromoteEmergency, url.Values{"confirm_name": {m.name}})
+	job := waitJob(t, e.p, id, e2ePromoteTimeout, nil)
+	if job.Kind != orchestrator.KindPromoteEmergency || job.Status != store.JobSucceeded {
+		t.Fatalf("promote job %s ended %s: %s\n%s", job.Kind, job.Status, job.Error, jobLogText(t, e.p, id))
+	}
+	if v := globalVar(t, ra.db, "super_read_only"); v != "OFF" {
+		t.Errorf("replika-a super_read_only = %s after the promote, want OFF", v)
+	}
+	if topo, err := e.p.Store.GetTopologyByMaster(ra.srv()); err != nil || topo.MasterServerID != ra.srv() {
+		t.Errorf("topology master after the promote: %+v, %v; want replika-a", topo, err)
+	}
+	pins, _ = mysql.LoadPins(ra.agent.dir)
+	if _, held, _ := pins.ReadHold(); held {
+		t.Error("the hold record remains after the promote")
+	}
+	if _, promoting, _ := pins.ReadPromoting(); promoting {
+		t.Error("the promote record remains after the promote")
+	}
+}
+
+// pinsHeldSince is the time of the hold record on n's agent.
+func pinsHeldSince(t *testing.T, n *e2eNode) int64 {
+	t.Helper()
+	pins, err := mysql.LoadPins(n.agent.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, ok, err := pins.ReadHold()
+	if err != nil || !ok {
+		t.Fatalf("hold record of %s: %v, %v", n.name, ok, err)
+	}
+	return h.At.Unix()
+}
+
+// TestE2EResyncAndCreateReplicaLeaveNoHold (Task D6): Resync ulang and Buat
+// replika on an ordinary replica leave no hold: the agent's report carries no
+// HeldSince afterwards and no hold record is on file.
+func TestE2EResyncAndCreateReplicaLeaveNoHold(t *testing.T) {
+	e := startE2EPromoteTopology(t)
+	wantNoHold := func(t *testing.T, n *e2eNode) {
+		t.Helper()
+		takeHealthReports(t, e.p, n.srv(), 1)
+		if v, ok := e.p.Monitor.View(n.srv()); !ok || v.Snap == nil || v.Snap.HeldSince != 0 || !v.Status.HeldSince.IsZero() {
+			t.Errorf("report of %s after the job: %+v, want no HeldSince", n.name, v.Snap)
+		}
+		pins, _ := mysql.LoadPins(n.agent.dir)
+		if _, held, _ := pins.ReadHold(); held {
+			t.Errorf("%s has a hold record after the job", n.name)
+		}
+		if _, promoting, _ := pins.ReadPromoting(); promoting {
+			t.Errorf("%s has a promote record after the job", n.name)
+		}
+	}
+
+	resyncThroughUI(t, e.p, e.ui, e.ra.srv(), e.ra.name)
+	t.Run("resync", func(t *testing.T) { wantNoHold(t, e.ra) })
+
+	rb := e.rb
+	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(rb.srv(), 10)+"/detach", url.Values{"confirm_name": {rb.name},
+		"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
+		t.Fatalf("Lepas replika of %s = %d:\n%s", rb.name, status, pageText(body))
+	}
+	e.createReplica(t, e.master, rb, false, false)
+	t.Run("create", func(t *testing.T) { wantNoHold(t, rb) })
 }

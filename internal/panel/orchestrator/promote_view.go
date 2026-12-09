@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -69,6 +70,17 @@ type Candidate struct {
 	// offline) or when the probe itself failed (ProbeErr).
 	ProbeOK  *bool
 	ProbeErr string
+	// Held: its live report carries HeldSince (the agent holds its
+	// replication after a promote that did not finish); HeldSince is that
+	// time.
+	Held      bool
+	HeldSince time.Time
+	// OwnCount: transactions it holds that the master lacks (in an
+	// emergency the master's own uuid is not counted); 0 when unknown.
+	OwnCount int
+	// Others: the names of the other registered replicas that keep a held
+	// server from being promoted (otherRegisteredReplicas).
+	Others []string
 }
 
 // PromoteView is the consideration screen's data for promoting a replica
@@ -282,6 +294,13 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 				}
 			}
 		}
+		if !rv.Status.HeldSince.IsZero() {
+			c.Held, c.HeldSince = true, rv.Status.HeldSince
+			c.Others = otherRegisteredReplicas(reps, srvs, oldMasters, rep.ServerID)
+		}
+		if setsOK && lastMasterOK {
+			c.OwnCount = errantCount(executed, lastMaster, masterUUID, v.Mode)
+		}
 		c.Writable, c.WritableSilent, c.Unread = reads[i].judge(rv)
 		c.WritableReadOnlyOffOnly = c.Writable && reads[i].readOnlyOffOnly()
 		if c.Unread {
@@ -317,11 +336,21 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 			if hv, err := r.HeldView(rep.ServerID); err == nil && hv.Held && hv.Exit == HeldExitStart {
 				c.Reason = reasonHeldPlanned
 			}
+		case c.Held && v.Mode == proto.PromoteEmergency && len(c.Others) > 0:
+			// A held server is promoted in an emergency only when no other
+			// replica is registered (D6); the rules that follow stay.
+			c.Reason = heldOthersReason(c.Others)
 		case c.Status == monitor.StatusHeld:
-			// An emergency promote: the way a held candidate is judged there
-			// is Task D6's. Until then it stays refused, as its report read
-			// before the hold had a status of its own.
-			c.Reason = heldEmergencyReason(rv)
+			// Held, no other replica registered, and the report reads held
+			// (stopped): in an emergency the rules "stopped" and "holds
+			// transactions the master lacks" do not apply, the rest do.
+			if !ok || rv.ReceivedAt.IsZero() {
+				c.Reason = "Belum ada laporan kesehatan"
+			} else if !c.Fresh {
+				c.Reason = fmt.Sprintf("Data tidak segar (laporan terakhir %s lalu)", c.ReportAgo.Round(time.Second))
+			} else if !setsOK {
+				c.Reason = "MySQL replika tidak menjawab"
+			}
 		case c.Status == monitor.StatusStopped:
 			c.Reason = "Berhenti dengan error"
 		case c.Status == monitor.StatusStoppedOutside:
@@ -332,7 +361,7 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 			c.Reason = fmt.Sprintf("Data tidak segar (laporan terakhir %s lalu)", c.ReportAgo.Round(time.Second))
 		case !setsOK:
 			c.Reason = "MySQL replika tidak menjawab"
-		case lastMasterOK && errantCount(executed, lastMaster, masterUUID, v.Mode) > 0:
+		case lastMasterOK && c.OwnCount > 0 && !(c.Held && v.Mode == proto.PromoteEmergency):
 			c.Reason = "Mempunyai transaksi di luar master"
 		}
 		c.Eligible = c.Reason == ""
@@ -464,6 +493,24 @@ func errantCount(executed, master gtidSet, masterUUID, mode string) int {
 	return executed.minusCount(master, skip)
 }
 
+// otherRegisteredReplicas names every replica row of the topology but self,
+// whatever its agent, report or replication state, except rows in state
+// "Perlu dibangun ulang" (its data is no better than a rebuild's) and an old
+// master still quarantined. srvs[i] is the server of reps[i]. A held server
+// is promoted only when this is empty (design D6): a replica the panel still
+// registers may hold data the held server does not.
+func otherRegisteredReplicas(reps []store.Replica, srvs []store.Server, oldMasters []store.Server, self int64) []string {
+	var names []string
+	for i, rep := range reps {
+		if rep.ServerID == self || rep.State == store.ReplicaNeedsRebuild ||
+			slices.ContainsFunc(oldMasters, func(o store.Server) bool { return o.ID == rep.ServerID }) {
+			continue
+		}
+		names = append(names, srvs[i].Name)
+	}
+	return names
+}
+
 func replicaIDs(reps []store.Replica) []int64 {
 	out := make([]int64, len(reps))
 	for i, rep := range reps {
@@ -550,12 +597,13 @@ func promoteMode(mv monitor.View, online bool) string {
 // candidate of a planned promote.
 const reasonHeldPlanned = "Ditahan sesudah promote batal: tekan \"Start replika\" di halaman replikanya dulu"
 
-// heldEmergencyReason is the reason a held replica is refused in an emergency
-// promote until Task D6 words it: the one its status read before the hold
-// took its place.
-func heldEmergencyReason(rv monitor.View) string {
-	if rv.Snap != nil && rv.Snap.Replica != nil && (rv.Snap.Replica.LastSQLErrno != 0 || rv.Snap.Replica.LastIOErrno != 0) {
-		return "Berhenti dengan error"
-	}
-	return "Dihentikan di luar panel"
+// reasonHeldOthers is P168 (design D47): the reason a held server is not a
+// candidate of an emergency promote while other replicas are registered; the
+// %s is their names, in row order.
+const reasonHeldOthers = "Ditahan sesudah promote batal, dan replika %s masih terdaftar di panel dan bisa memuat data yang lebih baru. " +
+	"Promosikan replika itu; bila belum bisa, alasannya ada di barisnya. Bila server itu sudah tidak ada atau tidak bisa " +
+	"diperbaiki, lepaskan dulu dari panel dengan \"Lepas replika\" di halamannya, lalu buka halaman ini lagi."
+
+func heldOthersReason(names []string) string {
+	return fmt.Sprintf(reasonHeldOthers, strings.Join(names, ", "))
 }

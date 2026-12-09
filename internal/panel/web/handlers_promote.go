@@ -507,8 +507,24 @@ func confirmText(v orchestrator.PromoteView, cand orchestrator.Candidate) string
 	case v.Branched:
 		s += " Ketik nama replika: replika lain yang bercabang dibangun ulang dari master baru."
 	}
+	if v.Mode == proto.PromoteEmergency && cand.Held && cand.Eligible {
+		s += " " + fmt.Sprintf(textEmergencyHeld, fmtDateTime(cand.HeldSince))
+		if cand.OwnCount > 0 {
+			s += " " + fmt.Sprintf(textEmergencyHeldOwn, cand.OwnCount)
+		}
+	}
 	return s
 }
+
+// P163 (design D42): the dialog of an emergency promote of a held server that
+// no other registered replica keeps from being promoted; the %s is the time
+// the hold began, in the page's time format.
+const textEmergencyHeld = "Server ini ditahan sejak %s dan tidak menerima data dari master sejak itu: semua tulisan ke master " +
+	"sesudahnya tidak ikut. Ia boleh dipromosikan karena tidak ada replika lain yang terdaftar di panel."
+
+// P163, second sentence: only when the server holds transactions the master
+// lacks; %d is how many.
+const textEmergencyHeldOwn = "Server ini memuat %d transaksi yang tidak ada di master; transaksi itu menjadi bagian master baru."
 
 func modeWord(mode string) string {
 	if mode == proto.PromoteEmergency {

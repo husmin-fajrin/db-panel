@@ -90,9 +90,9 @@ func TestStoppedNotHeldCandidateKeepsTodaysReason(t *testing.T) {
 	}
 }
 
-// TestHeldEmergencyCandidateStaysRefused: until the emergency mode words the
-// hold (D6), a held replica in an emergency promote is refused as the same
-// report read before the hold had its own status, never eligible.
+// TestHeldEmergencyCandidateStaysRefused: with other replicas registered a
+// held replica in an emergency promote is refused with P168, never eligible
+// (D6 words the rule; promote_held_test.go has the rest).
 func TestHeldEmergencyCandidateStaysRefused(t *testing.T) {
 	g := emergencyRigFrom(newPromoteRig(t))
 	g.h.set(g.b.id, heldReplica(""))
@@ -101,7 +101,7 @@ func TestHeldEmergencyCandidateStaysRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range v.Candidates {
-		if c.ServerID == g.b.id && (c.Eligible || c.Reason == "") {
+		if c.ServerID == g.b.id && (c.Eligible || c.Reason != heldOthersReason([]string{"cand", "rep-d"})) {
 			t.Errorf("held candidate in an emergency promote: eligible %v, reason %q", c.Eligible, c.Reason)
 		}
 	}
@@ -614,5 +614,37 @@ func TestQuarantinedHeldResyncReachesApproval(t *testing.T) {
 	j, _ := e.waitJob(id, store.JobFailed)
 	if !strings.Contains(j.Error, "sudo dbpanel agent approve 222222, lalu klik Ulangi.") {
 		t.Fatalf("job error = %q, want the approval request with its code", j.Error)
+	}
+}
+
+// TestDetachOfflineReplicaWhileMasterDown (U14, design D6 step 1): the master
+// reads down and its agent is away; another replica's agent is disconnected.
+// Lepas replika without the stop option on that other replica succeeds,
+// sends nothing to its agent, and leaves the held server the only replica
+// row of the topology.
+func TestDetachOfflineReplicaWhileMasterDown(t *testing.T) {
+	g := newPromoteRig(t)
+	if err := g.e.st.RemoveReplica(g.c.id); err != nil {
+		t.Fatal(err)
+	}
+	g.m.detach()
+	g.h.set(g.m.id, monitor.View{Status: monitor.Status{Code: monitor.StatusDown}, ReceivedAt: time.Now(),
+		Snap: &proto.HealthSnapshot{MySQLOK: true, GTIDExecuted: masterGTID}})
+	g.h.set(g.b.id, heldReplica(""))
+	g.offline(g.d)
+	markD, markB, markM := g.d.mark(), g.b.mark(), g.m.mark()
+
+	if err := g.e.r.DetachReplica(context.Background(), g.d.id, false); err != nil {
+		t.Fatalf("DetachReplica of the offline replica while the master is down: %v", err)
+	}
+	wantCmds(t, "offline replica", g.d.cmds(markD), nil)
+	wantCmds(t, "held replica", g.b.cmds(markB), nil)
+	wantCmds(t, "master", g.m.cmds(markM), nil)
+	reps, err := g.e.st.ListReplicas(g.topo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reps) != 1 || reps[0].ServerID != g.b.id {
+		t.Fatalf("replica rows after the detach = %+v, want only the held server", reps)
 	}
 }

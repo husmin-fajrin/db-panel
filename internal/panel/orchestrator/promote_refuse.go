@@ -256,6 +256,18 @@ func (r *Runner) promoteRefusals(p PromoteParams, view PromoteView, topo store.T
 	} else if err := r.refusePlannedWhileLockStands(p.MasterServerID); err != nil {
 		return Candidate{}, "", err
 	}
+	// A held server is chosen in an emergency only while no other replica is
+	// registered (D6). The view may be older than the dialog the operator
+	// confirmed: the rows are read again here, under startMu.
+	if mode == proto.PromoteEmergency && cand.Held {
+		reps, srvs, oldMasters, err := r.promoteReplicas(topo.ID)
+		if err != nil {
+			return Candidate{}, "", err
+		}
+		if others := otherRegisteredReplicas(reps, srvs, oldMasters, cand.ServerID); len(others) > 0 {
+			return Candidate{}, "", errors.New(heldOthersReason(others))
+		}
+	}
 	if !cand.Eligible {
 		return Candidate{}, "", fmt.Errorf("%s tidak bisa dipromosikan: %s", cand.Name, cand.Reason)
 	}

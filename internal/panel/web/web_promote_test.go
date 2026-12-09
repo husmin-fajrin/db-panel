@@ -1245,3 +1245,56 @@ func TestPromoteNoReplicaT29(t *testing.T) {
 	wantBody(t, rec, "Master ini belum punya replika, jadi tidak ada yang bisa dijadikan master baru.")
 	wantNoBody(t, rec, t29, "pulihkan master ini")
 }
+
+// TestEmergencyDialogP163: the confirmation text of an emergency promote of a
+// held candidate carries P163, word for word; its second sentence only with
+// transactions of its own. A candidate that is not held, or a planned
+// promote, carries neither.
+func TestEmergencyDialogP163(t *testing.T) {
+	const (
+		first = "Server ini ditahan sejak %s dan tidak menerima data dari master sejak itu: semua tulisan ke master sesudahnya " +
+			"tidak ikut. Ia boleh dipromosikan karena tidak ada replika lain yang terdaftar di panel."
+		second = "Server ini memuat %d transaksi yang tidak ada di master; transaksi itu menjadi bagian master baru."
+	)
+	since := time.Date(2026, 12, 3, 9, 30, 0, 0, time.UTC)
+	sinceText := since.Local().Format("02-01-2006 15:04")
+	e, f, _ := promoteEnv(t)
+	c := e.cookie()
+	dataText := func(t *testing.T, body string, id int) string {
+		t.Helper()
+		tag := between(body, fmt.Sprintf(`name="candidate" value="%d"`, id), ">")
+		return strings.TrimSuffix(strings.TrimPrefix(between(tag, `data-text="`, `"`), `data-text="`), `"`)
+	}
+	for _, own := range []int{0, 4} {
+		t.Run(fmt.Sprintf("own %d", own), func(t *testing.T) {
+			v := emergencyView()
+			v.Candidates = v.Candidates[:1]
+			v.Candidates[0].Held, v.Candidates[0].HeldSince, v.Candidates[0].OwnCount = true, since, own
+			f.setView(v)
+			rec := e.do("GET", "/masters/1/promote", nil, c)
+			wantCode(t, rec, http.StatusOK)
+			text := dataText(t, rec.Body.String(), 2)
+			want := fmt.Sprintf(first, sinceText)
+			if own > 0 {
+				want += " " + fmt.Sprintf(second, own)
+			}
+			if !strings.HasSuffix(text, " "+want) || strings.Count(text, "Server ini ditahan sejak") != 1 {
+				t.Errorf("confirmation text %q, want it to end with P163 %q", text, want)
+			}
+			if own == 0 && strings.Contains(text, "transaksi yang tidak ada di master") {
+				t.Errorf("second sentence shown without transactions of its own: %q", text)
+			}
+		})
+	}
+	// Not held: no P163. Planned: none either.
+	v := emergencyView()
+	f.setView(v)
+	rec := e.do("GET", "/masters/1/promote", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantNoBody(t, rec, "Server ini ditahan sejak")
+	v = plannedView()
+	v.Candidates[0].Held, v.Candidates[0].HeldSince = true, since
+	f.setView(v)
+	rec = e.do("GET", "/masters/1/promote", nil, c)
+	wantNoBody(t, rec, "Server ini ditahan sejak")
+}
