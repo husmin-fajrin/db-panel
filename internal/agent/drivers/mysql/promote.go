@@ -922,33 +922,23 @@ func (d *Driver) verifyOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams,
 	old := p.OldSource
 	key := peerKey(old)
 	if p.Mode == proto.PromoteEmergency {
-		answered := false
-		for i := range emergencyProbes {
-			if i > 0 {
-				if err := pause(ctx, probeSpacing); err != nil {
-					return false, err
-				}
-			}
-			perr := probePeer(ctx, old.Host, old.Port, peerTimeout)
-			if perr == nil {
-				answered = true
-				break
-			}
-			j.Logf("info", "master lama %s tidak menjawab (percobaan %d dari %d): %v", key, i+1, emergencyProbes, perr)
+		answered, err := probeOldSource(j, old)
+		if err != nil {
+			return false, err
 		}
 		if !answered {
-			rs, err := currentStatus(ctx, db)
+			connected, channel, state, err := receiverConnected(ctx, db)
 			if err != nil {
 				return false, err
 			}
-			if rs == nil {
+			if !channel {
 				return false, &commands.ParamError{Msg: textNoChannel}
 			}
-			if rs.IORunning == "Yes" {
+			if connected {
 				return false, &commands.ParamError{Msg: fmt.Sprintf(
 					"master lama %s tidak menjawab dari agent, tetapi thread IO replika ini masih tersambung ke master; promote darurat ditolak", key)}
 			}
-			j.Logf("warn", "master lama %s tidak terjangkau dan thread IO replika tidak tersambung (%s): promote darurat dilanjutkan", key, rs.IORunning)
+			j.Logf("warn", "master lama %s tidak terjangkau dan thread IO replika tidak tersambung (%s): promote darurat dilanjutkan", key, state)
 			return false, nil
 		}
 		return false, oldMasterAlive(key)
@@ -971,6 +961,41 @@ func (d *Driver) verifyOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams,
 	}
 	j.Logf("info", "master lama %s menjawab dan read-only", key)
 	return true, caughtUp(ctx, db, key, st.GTIDExecuted)
+}
+
+// probeOldSource is the emergency check's probes of the old master
+// (emergencyProbes times, probeSpacing apart, each logged), extracted
+// from verifyOldSource: answered reports whether one was answered.
+func probeOldSource(j *jobs.Job, old proto.PeerCred) (answered bool, err error) {
+	ctx := j.Context()
+	key := peerKey(old)
+	for i := range emergencyProbes {
+		if i > 0 {
+			if err := pause(ctx, probeSpacing); err != nil {
+				return false, err
+			}
+		}
+		perr := probePeer(ctx, old.Host, old.Port, peerTimeout)
+		if perr == nil {
+			return true, nil
+		}
+		j.Logf("info", "master lama %s tidak menjawab (percobaan %d dari %d): %v", key, i+1, emergencyProbes, perr)
+	}
+	return false, nil
+}
+
+// receiverConnected is the emergency check's read of this server's own
+// channel, extracted from verifyOldSource: channel is false when there
+// is none; connected is IORunning "Yes"; state is IORunning as read.
+func receiverConnected(ctx context.Context, db *sql.DB) (connected, channel bool, state string, err error) {
+	rs, err := currentStatus(ctx, db)
+	if err != nil {
+		return false, false, "", err
+	}
+	if rs == nil {
+		return false, false, "", nil
+	}
+	return rs.IORunning == "Yes", true, rs.IORunning, nil
 }
 
 // verifyOldRefusal is step 2's refusal of a planned promotion on what the
@@ -1123,10 +1148,6 @@ func applyRelayLog(j *jobs.Job, db *sql.DB) (int, string, error) {
 		}
 		waited <- err
 	}()
-	giveUp := func(why, left string, n int64) (int, string, error) {
-		j.Logf("warn", "transaksi yang belum diterapkan diabaikan (%s): %s", why, left)
-		return int(before - n), left, nil
-	}
 	tick := time.NewTicker(relayLogEvery)
 	defer tick.Stop()
 	start := time.Now()
@@ -1167,7 +1188,7 @@ func applyRelayLog(j *jobs.Job, db *sql.DB) (int, string, error) {
 			return 0, "", errors.New("thread SQL replika berhenti sebelum relay log selesai diterapkan")
 		}
 		if timedOut || time.Since(start) > time.Duration(relayWaitSec)*time.Second {
-			return giveUp(fmt.Sprintf("batas waktu %d detik habis", relayWaitSec), left, n)
+			return giveUp(j, before, fmt.Sprintf("batas waktu %d detik habis", relayWaitSec), left, n)
 		}
 		// Progress is any change of gtid_executed; the rest is given up
 		// only once it stood still for relayStall with the coordinator
@@ -1184,13 +1205,20 @@ func applyRelayLog(j *jobs.Job, db *sql.DB) (int, string, error) {
 				return 0, "", err
 			}
 			if idle {
-				return giveUp("relay log sudah habis dibaca", left, n)
+				return giveUp(j, before, "relay log sudah habis dibaca", left, n)
 			}
 		}
 		msg := fmt.Sprintf("menerapkan relay log: %d dari %d transaksi, %d tersisa", before-n, before, n)
 		j.Logf("info", "%s", msg)
 		j.Progress(percentOf(uint64(before-n), uint64(before)), msg)
 	}
+}
+
+// giveUp is applyRelayLog's closure as a function: the set that was not
+// applied is logged on the job and returned; the promote goes on.
+func giveUp(j *jobs.Job, before int64, why, left string, n int64) (int, string, error) {
+	j.Logf("warn", "transaksi yang belum diterapkan diabaikan (%s): %s", why, left)
+	return int(before - n), left, nil
 }
 
 // applierIdle reports whether the applier is idle: the coordinator (or
