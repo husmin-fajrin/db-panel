@@ -397,8 +397,8 @@ func (jr *jobRun) setFilter(ctx context.Context, dbs []string) (outcome, error) 
 	if err := jr.call(ctx, jr.target(), "mysql.setReplicationFilter", proto.ReplicationFilterParams{Databases: dbs}, nil); err != nil {
 		return outcome{}, err
 	}
-	var rs proto.ReplicaStatus
-	if err := jr.call(ctx, jr.target(), "mysql.startReplica", nil, &rs); err != nil {
+	rs, err := jr.startReplicaOn(ctx, jr.target())
+	if err != nil {
 		return outcome{}, err
 	}
 	jr.logf("info", "Filter replikasi sekarang: %s. Replikasi berjalan: IO %s, SQL %s.",
@@ -426,7 +426,7 @@ func (jr *jobRun) removeDrop(ctx context.Context, _ bool) (outcome, error) {
 		}
 	}
 	// Replication starts again also when the drop failed.
-	serr := jr.call(ctx, jr.target(), "mysql.startReplica", nil, nil)
+	_, serr := jr.startReplicaOn(ctx, jr.target())
 	if derr != nil {
 		return outcome{}, derr
 	}

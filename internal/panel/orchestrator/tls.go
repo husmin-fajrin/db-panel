@@ -679,8 +679,8 @@ func (jr *jobRun) tightenRepoint(serverID int64) func(ctx context.Context, appro
 				jr.serverName(serverID), topo.SourceHost)
 			return done("verifikasi diatur; replikasi tetap dihentikan, tanda terverifikasi menunggu replikasi berjalan"), nil
 		}
-		var rs proto.ReplicaStatus
-		if err := jr.call(ctx, serverID, "mysql.startReplica", nil, &rs); err != nil {
+		rs, err := jr.startReplicaOn(ctx, serverID)
+		if err != nil {
 			// The replica cannot connect with verification (a name or
 			// chain mismatch, or an applier error it had before): the
 			// unverified source is gone, so it goes back.
@@ -765,10 +765,12 @@ func (jr *jobRun) restartReplica(ctx context.Context, serverID int64) {
 	}
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelTimeout)
 	defer cancel()
-	if err := jr.r.d.Hub.Call(sctx, serverID, "mysql.startReplica", nil, nil); err != nil {
+	var rs proto.ReplicaStatus
+	if err := jr.r.d.Hub.Call(sctx, serverID, "mysql.startReplica", jr.r.startReplicaParams(sctx, serverID), &rs); err != nil {
 		jr.r.log.Warn("start replica after unfinished redirect", "job", jr.job.ID, "server_id", serverID, "err", logErr(err))
 		return
 	}
+	jr.logHoldReleased(rs)
 	jr.unpause(serverID)
 }
 

@@ -3371,3 +3371,82 @@ func TestP105Gone(t *testing.T) {
 		}
 	}
 }
+
+// TestSetRoleMasterThenUnlockMasterOpensHeldReplica (Task D5 check-first
+// (b), P134k): on a replica pin holding both the promote record and the
+// hold record, root's set-role master removes both records, and
+// unlock-master then opens MySQL. This is the way out P134k names when the
+// master is dead.
+func TestSetRoleMasterThenUnlockMasterOpensHeldReplica(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	dir := t.TempDir()
+	old := cliMySQLHost
+	cliMySQLHost = func(d string) (mysql.Host, error) { return inst.Host(), nil }
+	t.Cleanup(func() { cliMySQLHost = old })
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return inst.Host(), nil })
+	run := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		code := Main(args, &stdout, &stderr)
+		return code, stdout.String(), stderr.String()
+	}
+	flags := func() (ro, sro string) {
+		t.Helper()
+		db, err := sql.Open("mysql", inst.DSN())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if err := db.QueryRow("SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only").Scan(&ro, &sro); err != nil {
+			t.Fatal(err)
+		}
+		return ro, sro
+	}
+	if code, _, errOut := run("set-role", "replica", "--ya", "--dir", dir); code != 0 {
+		t.Fatalf("set-role replica = %d, %q", code, errOut)
+	}
+	p, err := mysql.LoadPins(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	if err := p.WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: "10.0.0.1:3306", At: at}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteHold(mysql.Hold{OldSource: "10.0.0.1:3306", At: at, Cause: mysql.HoldCauseFound}); err != nil {
+		t.Fatal(err)
+	}
+	// The server is locked, as a held replica is.
+	db, err := sql.Open("mysql", inst.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("SET GLOBAL read_only=ON"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("SET GLOBAL super_read_only=ON"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if code, _, errOut := run("unlock-master", "--dir", dir); code != 1 {
+		t.Fatalf("unlock-master on the held replica = %d, %q; want 1", code, errOut)
+	}
+	if code, _, errOut := run("set-role", "master", "--ya", "--dir", dir); code != 0 {
+		t.Fatalf("set-role master = %d, %q", code, errOut)
+	}
+	q, err := mysql.LoadPins(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := q.ReadPromoting(); ok || err != nil {
+		t.Errorf("promote record after set-role master: %v, %v; want none", ok, err)
+	}
+	if _, ok, err := q.ReadHold(); ok || err != nil {
+		t.Errorf("hold record after set-role master: %v, %v; want none", ok, err)
+	}
+	if code, _, errOut := run("unlock-master", "--dir", dir); code != 0 {
+		t.Fatalf("unlock-master after set-role master = %d, %q", code, errOut)
+	}
+	if ro, sro := flags(); ro != "0" || sro != "0" {
+		t.Errorf("after the two commands: read_only %s, super_read_only %s; want 0, 0", ro, sro)
+	}
+}

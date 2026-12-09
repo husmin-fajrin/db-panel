@@ -25,6 +25,13 @@
   </div>
 </div>
 {{end}}
+{{with .Held}}{{if .Show}}
+<div role="alert" class="banner {{if .Quarantined}}banner-warning{{else}}banner-error{{end}}" {{if .Quarantined}}data-held-quarantined{{else}}data-held{{end}}>{{template "banner-icon" (or (and .Quarantined "warning") "error")}}
+  <div class="flex flex-1 flex-col items-start gap-2">
+    <span>{{.Lead}}{{if .Job}} {{.ExitBefore}}<a class="link" href="/jobs/{{.Job}}">{{.Job}}</a>{{.ExitAfter}}{{else if .Exit}} {{.Exit}}{{end}}</span>
+  </div>
+</div>
+{{end}}{{end}}
 {{with .RepointInfo}}{{template "banner" (banner "info" .)}}{{end}}
 
 <section class="card bg-base-100 mb-4">

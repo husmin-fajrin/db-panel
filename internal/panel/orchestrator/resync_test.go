@@ -263,7 +263,7 @@ func TestResyncRefusedWhileBusy(t *testing.T) {
 	mark := r.mark()
 	for name, fn := range map[string]func() error{
 		"StopReplica":   func() error { return e.r.StopReplica(ctx, r.id) },
-		"StartReplica":  func() error { return e.r.StartReplica(ctx, r.id) },
+		"StartReplica":  func() error { _, err := e.r.StartReplica(ctx, r.id); return err },
 		"Relock":        func() error { return e.r.Relock(ctx, r.id) },
 		"DetachReplica": func() error { return e.r.DetachReplica(ctx, r.id, true) },
 	} {

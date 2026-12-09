@@ -36,8 +36,8 @@ func TestStopStartSetsPaused(t *testing.T) {
 	if n := e.alerts.changes(r.id); n != 1 {
 		t.Fatalf("ReplicaChanged after StopReplica called %d times, want 1", n)
 	}
-	if err := e.r.StartReplica(ctx, r.id); err != nil {
-		t.Fatalf("StartReplica: %v", err)
+	if released, err := e.r.StartReplica(ctx, r.id); err != nil || released {
+		t.Fatalf("StartReplica = %v, %v; want no release and no error", released, err)
 	}
 	if e.replica(r.id).Paused {
 		t.Fatal("paused still set after StartReplica")
@@ -62,7 +62,7 @@ func TestStopStartSetsPaused(t *testing.T) {
 		t.Fatal(err)
 	}
 	mark := r.mark()
-	if err := e.r.StartReplica(ctx, r.id); err == nil {
+	if _, err := e.r.StartReplica(ctx, r.id); err == nil {
 		t.Fatal("StartReplica on a replica being created succeeded")
 	}
 	if err := e.r.StopReplica(ctx, m.id); err == nil || !strings.Contains(err.Error(), "bukan replika") {

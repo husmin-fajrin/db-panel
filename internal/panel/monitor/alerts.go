@@ -687,8 +687,11 @@ func ruleApplies(kind string, v View) bool {
 func isReplica(v View) bool { return v.Role == store.RoleReplica }
 func isMaster(v View) bool  { return v.Role == store.RoleMaster }
 
-// stopped: the replica stopped without the panel (never Dihentikan).
-func stopped(code string) bool { return code == StatusStopped || code == StatusStoppedOutside }
+// stopped: the replica stopped without the panel (never Dihentikan); a
+// replica the agent holds after an unfinished promote is one of them.
+func stopped(code string) bool {
+	return code == StatusStopped || code == StatusStoppedOutside || code == StatusHeld
+}
 
 // notFollowing: the replica does not take the master's binlog.
 func notFollowing(code string) bool {
@@ -726,6 +729,10 @@ func connPercent(snap *proto.HealthSnapshot) (int, bool) {
 // guards a detail built from another source).
 func stoppedMessage(v View) string {
 	msg := redact.Quotes(v.Status.Detail) + "."
+	if v.Status.Code == StatusHeld {
+		// Not an error of MySQL's: the last errno, if any, is not the cause.
+		return msg
+	}
 	if v.Snap == nil || v.Snap.Replica == nil {
 		return msg
 	}

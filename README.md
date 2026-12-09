@@ -1180,6 +1180,7 @@ Status replika, dalam kata sederhana:
 | Ketinggalan | replikasi berjalan tetapi tertinggal dari master (bawaan: 60 detik atau lebih) |
 | Terputus | replika tidak tersambung ke master; MySQL mencoba menyambung sendiri (merah setelah 3 menit) |
 | Dihentikan | replikasi dihentikan lewat panel (**Stop replika**) |
+| Ditahan sesudah promote batal | agent menahan replikasi sesudah promote ke server ini dibatalkan, sampai agent membuktikan server ini tidak memuat transaksi sendiri; halaman replika menyebut jalan keluarnya (panduan "Replika yang ditahan sesudah promote batal") |
 | Berhenti (di luar panel) | replikasi berhenti tanpa lewat panel, misalnya ada yang menjalankan `STOP REPLICA` |
 | Berhenti | replikasi berhenti karena error; panel menyebut nomor error, artinya, dan sarannya |
 | Tidak terjangkau | MySQL di replika tidak menjawab |
@@ -4463,6 +4464,43 @@ Kapan dipakai: perintah pemasangan agent yang disalin dari halaman server berhen
 Bila perintah pemasangan agent berhenti dengan "error: 429", panel sedang membatasi permintaan dari alamat itu. Tunggu satu menit, lalu jalankan lagi.
 
 Bila pairing gagal karena token kedaluwarsa atau sudah dipakai, buat token baru dari halaman server lalu jalankan perintah barunya.
+
+### Replika yang ditahan sesudah promote batal
+
+Kapan dipakai: baris replika berstatus **Ditahan sesudah promote batal**, atau halaman replikanya menulis "Promote ke server ini dibatalkan pada …".
+
+Agent di server itu menahan replikasinya sesudah promote ke server itu dibatalkan, karena belum terbukti server itu tidak memuat transaksi sendiri. Panel tidak pernah memutuskan bahwa tahanan itu selesai: hanya agent yang membuktikannya, saat **Start replika** ditekan. Status ini membuka peringatan replikasi berhenti, seperti **Dihentikan** dan **Berhenti (di luar panel)**.
+
+Halaman replika menulis kalimat ini, lalu satu jalan keluar yang berlaku saat itu:
+
+"Promote ke server ini dibatalkan pada <waktu>. Sejak itu server ini tidak menerima data dari master. Agent menahan replikasinya karena belum terbukti server ini tidak memuat transaksi sendiri."
+
+- Master terbaca dan tidak terkunci untuk server ini: "Jalan keluarnya: "Start replika". Agent membandingkan dulu isi server ini dengan master; bila berbeda ia menolak, dan jalannya "Resync ulang"."
+- Ada kunci promote terencana ke server ini: "Master masih terkunci oleh promote itu. Selesaikan dulu di halaman pekerjaan promote <nomor pekerjaan>."
+- Master tidak tersambung atau laporannya tidak baru: "Master tidak tersambung. Bila master hidup lagi: "Start replika". Bila master memang mati: buka Promote darurat dari halaman master; halaman itu menunjukkan server mana yang bisa dipromosikan. Bila server ini yang dipromosikan, tulisan yang masuk ke master sejak <waktu> tidak ikut."
+- Pengaturan replikasi server ini sudah tidak ada: "Pengaturan replikasi server ini sudah tidak ada. Selagi master menyala: "Resync ulang". Bila master mati, hubungi administrator MySQL: server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master."
+
+Kalimat terakhir itu hanya untuk master yang memang mati dan tidak lagi dipakai aplikasi. Jalankan di server yang ditahan itu, lalu ketik `ya` bila diminta:
+
+```
+sudo dbpanel agent set-role master
+```
+
+Lalu buka server itu:
+
+```
+sudo dbpanel agent unlock-master
+```
+
+Bila server yang ditahan itu dipin karantina di servernya, halaman tidak menulis kalimat di atas, tetapi: "Promote ke server ini dibatalkan pada <waktu>, dan server ini sekarang dipin karantina di servernya. Untuk membuang isinya dan menyalinnya ulang dari master: "Resync ulang" di halaman ini, disetujui di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Bila panel menolak "Resync ulang" karena pekerjaan promotenya belum berakhir, ikuti dulu petunjuk penolakan itu. Untuk membatalkan karantina itu: sudo dbpanel agent set-role replica di server ini; sesudahnya baris ini kembali "Ditahan sesudah promote batal"." Perintah untuk membatalkan karantina itu, di server itu:
+
+```
+sudo dbpanel agent set-role replica
+```
+
+**Start replika** mengirim akun replikasi master ke agent, supaya agent bisa membuktikan isi server ini. Bila agent melepas tahanan, panel menulis: "Agent membuktikan server ini tidak memuat transaksi sendiri; replikasi dijalankan lagi." Bila agent menolak, panel menulis pesan agent itu apa adanya, diberi label sebagai pesan agent, bukan pesan panel.
+
+Promote terencana menolak replika yang ditahan sebagai kandidat dengan alasan: "Ditahan sesudah promote batal: tekan "Start replika" di halaman replikanya dulu". Selama server ditahan, jangan pakai **Detail teknis** atau database di server itu untuk menilai apakah datanya utuh: hanya agent yang membuktikannya.
 
 ## Catatan audit
 

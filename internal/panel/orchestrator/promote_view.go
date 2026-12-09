@@ -310,6 +310,13 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 			c.Reason = "Replika " + replicaStateText(rep.State)
 		case rep.Paused || c.Status == monitor.StatusPaused:
 			c.Reason = "Dihentikan"
+		case c.Status == monitor.StatusHeld && v.Mode == proto.PromotePlanned:
+			c.Reason = reasonHeldPlanned
+		case c.Status == monitor.StatusHeld:
+			// An emergency promote: the way a held candidate is judged there
+			// is Task D6's. Until then it stays refused, as its report read
+			// before the hold had a status of its own.
+			c.Reason = heldEmergencyReason(rv)
 		case c.Status == monitor.StatusStopped:
 			c.Reason = "Berhenti dengan error"
 		case c.Status == monitor.StatusStoppedOutside:
@@ -532,4 +539,18 @@ func promoteMode(mv monitor.View, online bool) string {
 		}
 	}
 	return proto.PromoteEmergency
+}
+
+// reasonHeldPlanned is P135 (design D6): the reason a held replica is not a
+// candidate of a planned promote.
+const reasonHeldPlanned = "Ditahan sesudah promote batal: tekan \"Start replika\" di halaman replikanya dulu"
+
+// heldEmergencyReason is the reason a held replica is refused in an emergency
+// promote until Task D6 words it: the one its status read before the hold
+// took its place.
+func heldEmergencyReason(rv monitor.View) string {
+	if rv.Snap != nil && rv.Snap.Replica != nil && (rv.Snap.Replica.LastSQLErrno != 0 || rv.Snap.Replica.LastIOErrno != 0) {
+		return "Berhenti dengan error"
+	}
+	return "Dihentikan di luar panel"
 }

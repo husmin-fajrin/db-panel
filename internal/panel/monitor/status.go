@@ -18,7 +18,11 @@ const (
 	StatusNeedsUpgrade = "Agent perlu dimutakhirkan"
 	StatusUnreachable  = "Tidak terjangkau"
 	StatusStopped      = "Berhenti"
-	StatusPaused       = "Dihentikan"
+	// StatusHeld: the agent holds this replica's replication after a
+	// promote that did not finish (design item 2, P134); it takes the place
+	// of Berhenti and Berhenti (di luar panel) while its report says so.
+	StatusHeld   = "Ditahan sesudah promote batal"
+	StatusPaused = "Dihentikan"
 	// StatusStoppedOutside: stopped without the panel's doing.
 	StatusStoppedOutside = "Berhenti (di luar panel)"
 	StatusDisconnected   = "Terputus"
@@ -51,7 +55,7 @@ const (
 // here; DeriveReplica raises it to SevCrit after Thresholds.DisconnectAlert.
 func SeverityOf(code string) Severity {
 	switch code {
-	case StatusAgentOffline, StatusUnreachable, StatusStopped, StatusStoppedOutside, StatusDown, StatusLocked,
+	case StatusAgentOffline, StatusUnreachable, StatusStopped, StatusStoppedOutside, StatusHeld, StatusDown, StatusLocked,
 		StatusNeedsRebuild:
 		return SevCrit
 	case StatusPaused, StatusDisconnected, StatusLagging, StatusNeedsRepoint:
@@ -73,6 +77,11 @@ type Status struct {
 	// only accounts with SUPER can write (P48, P49 word it).
 	LockLostReadOnly bool
 	LagSec           *int64
+	// HeldSince: the agent holds this replica's replication since this time
+	// (its report's HeldSince); zero when not held, and zero when the
+	// report's role pin reads quarantined: there the hold is not enforced
+	// and the status is the one the report would have without it (R117/R2).
+	HeldSince time.Time
 	// GTIDGap: transactions of the master that the replica has not received.
 	GTIDGap int
 	// GTIDGapKnown: GTIDGap was computed (a judged replica whose MySQL
@@ -99,6 +108,10 @@ const (
 	replicaNeedsRepoint = "needs_repoint"
 	replicaNeedsRebuild = "needs_rebuild"
 )
+
+// detailHeld is the detail of StatusHeld (P231). The page's own sentence
+// (P134) says since when and the way out.
+const detailHeld = "Replikasi ditahan agent sesudah promote yang dibatalkan; jalan keluarnya ada di halaman replika di panel"
 
 // downAgentOffline starts the detail of a master presumed down because its
 // agent is offline (the alternative is MySQL not answering).
@@ -180,10 +193,26 @@ func DeriveReplica(in ReplicaInput, th Thresholds) Status {
 	// has no lock to lose yet. The lock holds only while both flags are ON.
 	st.LockLost = !NoWrites(snap.ReadOnly, snap.SuperReadOnly)
 	st.LockLostReadOnly = st.LockLost && snap.ReadOnly
+	// The agent's hold (D3) counts only where the agent enforces it: a
+	// quarantined pin does not (R117/R2), so there the report reads as it
+	// would without HeldSince.
+	held := snap.HeldSince > 0 && snap.RolePin != "quarantined"
+	if held {
+		st.HeldSince = time.Unix(snap.HeldSince, 0)
+	}
+	// stoppedOrHeld is Berhenti or Berhenti (di luar panel) as the report reads;
+	// a held replica reads Ditahan instead, and its alert stays the
+	// replica_stopped one (stopped in alerts.go counts it).
+	stoppedOrHeld := func(code, detail string) Status {
+		if held {
+			return set(StatusHeld, detailHeld)
+		}
+		return set(code, detail)
+	}
 	rs := snap.Replica
 	if rs == nil {
 		// MySQL answered, but no replication source is configured.
-		return set(StatusStoppedOutside, "konfigurasi replikasi tidak ditemukan di MySQL")
+		return stoppedOrHeld(StatusStoppedOutside, "konfigurasi replikasi tidak ditemukan di MySQL")
 	}
 	st.LagSec = rs.SecondsBehind
 	// A transaction the replica applied was received once, so the executed
@@ -194,11 +223,11 @@ func DeriveReplica(in ReplicaInput, th Thresholds) Status {
 	if rs.SQLRunning == "No" || (rs.IORunning == "No" && rs.LastIOErrno != 0) {
 		switch {
 		case hasErrno:
-			return set(StatusStopped, fmt.Sprintf("Replikasi berhenti karena error %d", firstNonZero(rs.LastSQLErrno, rs.LastIOErrno)))
+			return stoppedOrHeld(StatusStopped, fmt.Sprintf("Replikasi berhenti karena error %d", firstNonZero(rs.LastSQLErrno, rs.LastIOErrno)))
 		case in.Paused:
 			return set(StatusPaused, "Replikasi dihentikan lewat panel")
 		default:
-			return set(StatusStoppedOutside, "Replikasi berhenti tanpa lewat panel")
+			return stoppedOrHeld(StatusStoppedOutside, "Replikasi berhenti tanpa lewat panel")
 		}
 	}
 	if rs.IORunning == "No" && in.Paused {

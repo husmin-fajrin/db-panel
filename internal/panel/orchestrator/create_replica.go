@@ -1037,7 +1037,8 @@ func (jr *jobRun) replicaConnect(ctx context.Context, _ bool) (outcome, error) {
 	if !jr.st.TLSVerify {
 		jr.logf("warn", "%s. Jalankan Wajibkan pemeriksaan sertifikat TLS di halaman master.", msgUnverified)
 	}
-	if err := jr.call(ctx, jr.target(), "mysql.startReplica", nil, &rs); err != nil {
+	rs, err = jr.startReplicaOn(ctx, jr.target())
+	if err != nil {
 		return outcome{}, err
 	}
 	jr.logf("info", "Replikasi berjalan: IO %s, SQL %s.", rs.IORunning, rs.SQLRunning)
@@ -1078,7 +1079,7 @@ func (jr *jobRun) settle() error {
 func (jr *jobRun) replicaVerify(ctx context.Context, _ bool) (outcome, error) {
 	// A failed verify stopped replication (stopReplicaAfter); a retry
 	// starts it again. START REPLICA on running threads changes nothing.
-	if err := jr.call(ctx, jr.target(), "mysql.startReplica", nil, nil); err != nil {
+	if _, err := jr.startReplicaOn(ctx, jr.target()); err != nil {
 		return outcome{}, err
 	}
 	if _, err := jr.waitCaughtUp(ctx); err != nil {

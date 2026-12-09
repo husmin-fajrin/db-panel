@@ -48,6 +48,12 @@ type fakeOrch struct {
 	connects []proto.ConnectParams
 	replicas []orchestrator.CreateReplicaParams
 
+	// released is what StartReplica answers as the agent's release of a hold;
+	// held what HeldView answers per server, heldErr its error.
+	released bool
+	held     map[int64]orchestrator.HeldView
+	heldErr  error
+
 	result proto.ConnectResult
 	// results answers Connect and RefreshInventory per server instead of
 	// result (the master and the replica hold different databases).
@@ -238,9 +244,20 @@ func (f *fakeOrch) StopReplica(_ context.Context, id int64) error {
 	f.record(fmt.Sprintf("stop-replica %d", id))
 	return f.err
 }
-func (f *fakeOrch) StartReplica(_ context.Context, id int64) error {
+func (f *fakeOrch) StartReplica(_ context.Context, id int64) (bool, error) {
 	f.record(fmt.Sprintf("start-replica %d", id))
-	return f.err
+	f.mu.Lock()
+	released := f.released
+	f.mu.Unlock()
+	return released && f.err == nil, f.err
+}
+
+// HeldView answers what held scripts for the server (the zero value: not
+// held).
+func (f *fakeOrch) HeldView(id int64) (orchestrator.HeldView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.held[id], f.heldErr
 }
 func (f *fakeOrch) Relock(_ context.Context, id int64) error {
 	f.record(fmt.Sprintf("relock %d", id))

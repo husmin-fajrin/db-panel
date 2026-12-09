@@ -37,19 +37,25 @@ func (r *Runner) StopReplica(ctx context.Context, serverID int64) error {
 	return nil
 }
 
-// StartReplica starts replication on a ready replica and clears paused.
-func (r *Runner) StartReplica(ctx context.Context, serverID int64) error {
+// StartReplica starts replication on a ready replica and clears paused. It
+// always sends the master's account (startReplicaParams): on a replica the
+// agent holds after an unfinished promote, that account is the proof the
+// agent needs to release the hold; released says the agent did (P140).
+func (r *Runner) StartReplica(ctx context.Context, serverID int64) (released bool, err error) {
 	if err := r.controllableReplica(serverID); err != nil {
-		return err
+		return false, err
 	}
-	if err := r.directCall(ctx, serverID, "mysql.startReplica", nil); err != nil {
-		return err
+	sctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	var rs proto.ReplicaStatus
+	if err := r.d.Hub.Call(sctx, serverID, "mysql.startReplica", r.startReplicaParams(ctx, serverID), &rs); err != nil {
+		return false, err
 	}
 	if err := r.d.Store.SetReplicaPaused(serverID, false); err != nil {
-		return err
+		return false, err
 	}
 	r.replicaChanged(serverID)
-	return nil
+	return rs.HoldReleased, nil
 }
 
 // Relock makes a ready replica read-only (super_read_only) again.

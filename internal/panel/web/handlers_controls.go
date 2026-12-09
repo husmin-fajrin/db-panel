@@ -85,8 +85,17 @@ func (a *app) stopReplica(w http.ResponseWriter, r *http.Request) {
 	a.replicaControl(w, r, "replica_stop", "dihentikan", ActStopReplica, a.Orchestrator.StopReplica)
 }
 
+// startReplica is Start replika. It sends the master's account with the
+// command, so that the agent can release a hold it keeps after an unfinished
+// promote; when it did, the flash is P140.
 func (a *app) startReplica(w http.ResponseWriter, r *http.Request) {
-	a.replicaControl(w, r, "replica_start", "dijalankan", "", a.Orchestrator.StartReplica)
+	a.replicaControlNotice(w, r, "replica_start", "", func(ctx context.Context, id int64) (string, error) {
+		released, err := a.Orchestrator.StartReplica(ctx, id)
+		if released {
+			return noticeHoldReleased, err
+		}
+		return "dijalankan", err
+	})
 }
 
 func (a *app) relockReplica(w http.ResponseWriter, r *http.Request) {
@@ -98,6 +107,15 @@ func (a *app) relockReplica(w http.ResponseWriter, r *http.Request) {
 // the light action whose token the post needs, checked first.
 func (a *app) replicaControl(w http.ResponseWriter, r *http.Request, action, notice, confirm string,
 	do func(ctx context.Context, serverID int64) error) {
+	a.replicaControlNotice(w, r, action, confirm, func(ctx context.Context, id int64) (string, error) {
+		return notice, do(ctx, id)
+	})
+}
+
+// replicaControlNotice is replicaControl for a control whose notice depends
+// on what the agent answered.
+func (a *app) replicaControlNotice(w http.ResponseWriter, r *http.Request, action, confirm string,
+	do func(ctx context.Context, serverID int64) (notice string, err error)) {
 	srv, rep, ok := a.replicaFromPath(w, r)
 	if !ok {
 		return
@@ -105,7 +123,7 @@ func (a *app) replicaControl(w http.ResponseWriter, r *http.Request, action, not
 	if confirm != "" && !a.requireConfirmLight(w, r, confirm, auditReplica, srv.ID) {
 		return
 	}
-	err := do(r.Context(), srv.ID)
+	notice, err := do(r.Context(), srv.ID)
 	a.audit(r, action, auditReplica, srv.ID, nil, a.outcomeOf(err))
 	if err != nil {
 		a.Logger.Warn("replica control refused", "action", action, "server", srv.ID, "err", logErr(err))

@@ -34,7 +34,10 @@ type Orchestrator interface {
 	StartTightenTLS(ctx context.Context, masterServerID int64) (string, error)
 	// Direct controls: refused while the server has an unfinished job.
 	StopReplica(ctx context.Context, serverID int64) error
-	StartReplica(ctx context.Context, serverID int64) error
+	// StartReplica reports whether the agent released a hold (P140).
+	StartReplica(ctx context.Context, serverID int64) (released bool, err error)
+	// HeldView is what the replica page shows of the agent's hold.
+	HeldView(serverID int64) (orchestrator.HeldView, error)
 	Relock(ctx context.Context, serverID int64) error
 	UnlockMaster(ctx context.Context, serverID int64) error
 	DetachReplica(ctx context.Context, serverID int64, stop bool) error
@@ -275,7 +278,9 @@ var notices = map[string]string{
 		"Replika yang sudah ada perlu diarahkan ke alamat ini di servernya sendiri: lihat perintahnya di bawah.",
 	"dihentikan": "Replikasi dihentikan. Lag membesar sampai Anda menjalankannya lagi dengan Start replika.",
 	"dijalankan": "Replikasi dijalankan lagi. Status terbaru tampil setelah laporan berikutnya dari agent.",
-	"dikunci":    "Replika dikunci hanya-baca lagi.",
+	// P140 (design D11): the agent proved the held server holds nothing of its own.
+	noticeHoldReleased: msgHoldReleased,
+	"dikunci":          "Replika dikunci hanya-baca lagi.",
 	"dilepas": "Replika dilepas. MySQL di server ini terus mengikuti master sampai Anda menghentikannya sendiri; " +
 		"panel tidak lagi memantaunya.",
 	// T27 (spec 5.9, R-190): no SQL here; the guide gives it under its
@@ -1222,6 +1227,9 @@ type replicaPage struct {
 	// ResyncGate is the precondition list of Resync ulang (red rows
 	// only); nil when it is not offered.
 	ResyncGate *gateView
+	// Held is the sentence of the agent's hold (P134, or P188 on a
+	// quarantined pin); the zero value shows nothing.
+	Held heldBanner
 }
 
 // ButtonClass is the extra class of the control an explanation's Primary
@@ -1338,6 +1346,11 @@ func (a *app) renderReplica(w http.ResponseWriter, r *http.Request, status int, 
 		p.Health = &shown
 	}
 	p.Status = newStatusView(srv.ID, srv.Role, v, monitored, a.Now())
+	hv, herr := a.Orchestrator.HeldView(srv.ID)
+	if herr != nil {
+		a.Logger.Warn("read the hold of a replica", "server", srv.ID, "err", logErr(herr))
+	}
+	p.Held = heldBannerOf(hv)
 	if p.Timeline, err = a.timeline(r, srv.ID); err != nil {
 		a.internalError(w, "timeline", err)
 		return
@@ -1369,8 +1382,8 @@ func (a *app) renderReplica(w http.ResponseWriter, r *http.Request, status int, 
 	p.Wipe = groupWipe(inv.Databases, masterInv.Databases)
 
 	controllable := !p.Busy && canChangeDatabases(rep) // the orchestrator's rule for stop, start, relock
-	stopped := p.Health != nil &&
-		(p.Health.Status.Code == monitor.StatusStopped || p.Health.Status.Code == monitor.StatusStoppedOutside)
+	stopped := p.Health != nil && (p.Health.Status.Code == monitor.StatusStopped ||
+		p.Health.Status.Code == monitor.StatusStoppedOutside || p.Health.Status.Code == monitor.StatusHeld)
 	p.CanStop = controllable && !rep.Paused && !stopped
 	p.StopConfirm = fmt.Sprintf(msgStopReplicaConfirm, srv.Name)
 	p.CanStart = controllable && (rep.Paused || stopped)

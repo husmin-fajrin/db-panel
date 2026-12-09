@@ -185,7 +185,16 @@ func TestCreateReplicaVerifiesWhenMasterHasCert(t *testing.T) {
 			if tc.verified {
 				want = append(want, "mysql.tlsTrust")
 			}
-			want = append(want, "mysql.configureReplication", "mysql.startReplica", "mysql.startReplica", "mysql.waitSynced")
+			// Start replika carries the master's account (Task D5), which with
+			// the master's certificate names the CA stored on the replica.
+			want = append(want, "mysql.configureReplication")
+			for range 2 {
+				if tc.verified {
+					want = append(want, "mysql.tlsTrust")
+				}
+				want = append(want, "mysql.startReplica")
+			}
+			want = append(want, "mysql.waitSynced")
 			wantCmds(t, "replica", r.cmds(0), want)
 
 			// The replica gets its own certificate either way.
@@ -255,7 +264,7 @@ func TestTightenTLSSkipsOfflineReplica(t *testing.T) {
 	}
 	wantCmds(t, "master", m.cmds(0), []string{"mysql.tlsRequest", "mysql.tlsInstall"})
 	wantCmds(t, "replica1", r1.cmds(0), []string{"mysql.tlsRequest", "mysql.tlsInstall", "mysql.stopReplica",
-		"mysql.tlsTrust", "mysql.configureReplication", "mysql.startReplica"})
+		"mysql.tlsTrust", "mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica"})
 	mcert, _ := e.installedCert(m)
 	e.wantRecorded(m, mcert)
 	rcert, _ := e.installedCert(r1)
@@ -452,7 +461,7 @@ func TestTightenRepointMarksReplicaPaused(t *testing.T) {
 	}
 	e.waitJob(id, store.JobFailed)
 	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.tlsRequest", "mysql.tlsInstall", "mysql.stopReplica",
-		"mysql.tlsTrust", "mysql.configureReplication", "mysql.startReplica"})
+		"mysql.tlsTrust", "mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica"})
 	if rep := e.replica(r.id); rep.Paused {
 		t.Fatal("replica left paused after a failed redirect")
 	}
@@ -567,8 +576,8 @@ func TestTightenStartFailureReverts(t *testing.T) {
 		t.Fatalf("job error = %q", j.Error)
 	}
 	wantCmds(t, "replica", r.cmds(0), []string{"mysql.tlsRequest", "mysql.tlsInstall", "mysql.stopReplica",
-		"mysql.tlsTrust", "mysql.configureReplication", "mysql.startReplica", "mysql.stopReplica",
-		"mysql.configureReplication", "mysql.startReplica"})
+		"mysql.tlsTrust", "mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.stopReplica",
+		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica"})
 	srcs := r.allParams("mysql.configureReplication")
 	var last proto.ReplicationSourceParams
 	if err := json.Unmarshal([]byte(srcs[len(srcs)-1]), &last); err != nil {
@@ -787,7 +796,7 @@ func TestTLSVerifiedAfterIOThread(t *testing.T) {
 			t.Fatal("tls_verified not set once the receiver connected with verification")
 		}
 		wantCmds(t, "replica", r.cmds(mark), []string{"mysql.tlsRequest", "mysql.tlsInstall", "mysql.stopReplica",
-			"mysql.tlsTrust", "mysql.configureReplication", "mysql.startReplica", "mysql.status"})
+			"mysql.tlsTrust", "mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.status"})
 	})
 	t.Run("create replica", func(t *testing.T) {
 		e := newEnv(t)
