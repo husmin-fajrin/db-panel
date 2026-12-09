@@ -271,11 +271,18 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 	if step == openResume || step == openFinish {
 		// Never opens writes itself: an earlier run opened them, after
 		// its verification, and left the promoting marker.
-		m, ranIO, ranSQL, err := d.checkResume(ctx, db, p)
+		m, ranIO, ranSQL, unproved, err := d.checkResume(j, db, p)
 		if err != nil {
 			return res, err
 		}
 		d.resumeReplicaStartOff(ctx, j, db, m, ranIO, ranSQL)
+		if unproved {
+			// Rule 1a let this through: what the receiver already
+			// retrieved is applied first, as the first opening would.
+			if res.Applied, res.Unapplied, err = d.applyRelayUnproved(j, db); err != nil {
+				return res, err
+			}
+		}
 		if step == openFinish {
 			// read_only OFF with super_read_only ON: the first
 			// write-opening statement was applied and a MySQL restart came
@@ -571,11 +578,93 @@ var textPromoteAppsLocked = "server ini " + appsOnlyLocked + ", jadi belum pasti
 	`Kunci penuh server ini dulu dengan tombol "Kunci kembali" di halaman replika ini (bila server ini sedang memuat data, ` +
 	"tunggu sampai selesai), lalu ulangi promote: master lama diperiksa lagi dari awal"
 
-// textPromotingExpired (P178, temporary: D13b replaces it with P158)
-// refuses a resume on a promoting marker older than markerMaxAge, and
-// keeps the marker: the old master, the marker's time.
-const textPromotingExpired = "catatan promote dari %s sudah kedaluwarsa (%s); promote ditolak, dan catatan itu tetap disimpan. " +
-	"Bila tidak ada aplikasi yang menulis ke server ini, kunci kembali replika ini (mysql.setReadOnly on) lalu ulangi promote"
+// textResumeUnproved (P158) refuses a promote on a writable server whose
+// promote record does not prove that the promote opened it, when rule 1a's
+// proof of the old master fails (resumeUnproved): the old master, why the
+// record does not prove (resumeProof.Cause), the old master's state
+// (oldState). Nothing is changed and the record stays.
+const textResumeUnproved = "server ini bisa ditulis (read_only=OFF), agent ini tidak bisa membuktikan bahwa promote dari %s yang membukanya (%s), " +
+	"dan master lama itu %s; promote tidak dilanjutkan dan tidak ada yang diubah. " +
+	"Langkah berikutnya ada di halaman pekerjaan promote itu di panel"
+
+// The old master's states in P158 (oldMasterProof).
+const (
+	oldStateWritable   = "terbaca bisa ditulis"
+	oldStateAppsOnly   = "terkunci untuk aplikasi saja"
+	oldStateOpening    = "sedang membuka kuncinya sendiri"
+	oldStateUnreadable = "menjawab tetapi tidak bisa dibaca (%s)"
+	oldStateConnected  = "tidak menjawab dari server ini, tetapi penerima replika server ini masih tersambung ke sana"
+	oldStateNoRecord   = "tidak menjawab dari server ini, dan server ini tidak punya kanal replikasi maupun catatan promote dari master itu"
+)
+
+// oldMasterProof is rule 1a's proof of the old master for a server that is
+// already writable. The old master is read with the request's
+// account in the sign order of D7 (readPeerSign: its unlock sign first,
+// then its flags). ok is true when
+//
+//	(i)  it answers, no unlock sign is held, and both flags are ON; or
+//	(ii) the emergency check passes (the same probeOldSource and
+//	     receiverConnected as verifyOldSource): the probes are not
+//	     answered and this server's receiver is not connected. A server
+//	     with no channel is not refused for that when haveRecord (a promote
+//	     record of that old master is on file, of any age).
+//
+// Otherwise state is the old master's state for P158. It changes
+// nothing. err is a failure to check (the job is cancelled, this server
+// cannot be read).
+func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, haveRecord bool) (ok bool, state string, err error) {
+	ctx := j.Context()
+	st := readPeerSign(ctx, p.OldSource, peerTimeout, signPromoteUnlock)
+	if st.Reachable || st.SignHeld {
+		switch {
+		case st.SignHeld:
+			return false, oldStateOpening, nil
+		case NoWrites(st.ReadOnly, st.SuperReadOnly):
+			j.Logf("info", "master lama %s menjawab dan kedua bendera read-only-nya ON", peerKey(p.OldSource))
+			return true, "", nil
+		case AppsWrite(st.ReadOnly):
+			return false, oldStateWritable, nil
+		}
+		return false, oldStateAppsOnly, nil
+	}
+	answered, err := probeOldSource(j, p.OldSource)
+	if err != nil {
+		return false, "", err
+	}
+	if answered {
+		return false, fmt.Sprintf(oldStateUnreadable, cutText(st.Err, maxPeerErr)), nil
+	}
+	connected, channel, state, err := receiverConnected(ctx, db)
+	if err != nil {
+		return false, "", err
+	}
+	switch {
+	case !channel && !haveRecord:
+		return false, oldStateNoRecord, nil
+	case connected:
+		return false, oldStateConnected, nil
+	}
+	how := "server ini tidak punya kanal replikasi"
+	if channel {
+		how = "thread IO replika tidak tersambung (" + state + ")"
+	}
+	j.Logf("warn", "master lama %s tidak terjangkau dan %s: promote dilanjutkan", peerKey(p.OldSource), how)
+	return true, "", nil
+}
+
+// resumeUnproved is rule 1a: nil when the old master reads both flags ON
+// (i) or the whole emergency check passes (ii) (oldMasterProof); else
+// P158 with rp's cause and the old master's state. It changes nothing.
+func (d *Driver) resumeUnproved(j *jobs.Job, db *sql.DB, p proto.PromoteParams, rp resumeProof) error {
+	ok, state, err := d.oldMasterProof(j, db, p, rp.HasMark)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return nil
+	}
+	return &commands.ParamError{Msg: fmt.Sprintf(textResumeUnproved, peerKey(p.OldSource), rp.Cause, state)}
+}
 
 // resumeProof is checkResume's first half: whether the promote record
 // proves that the promotion from key opened this server.
@@ -611,62 +700,74 @@ func (d *Driver) resumeProof(key string) (resumeProof, error) {
 	return p, nil
 }
 
-// checkResume allows step 1's resume only for a promotion of this replica
-// from the same old master that wrote the promoting marker (so passed its
-// verification) within markerMaxAge: a replica writable for any other
-// reason (a load interrupted by a crash, a manual SET GLOBAL) is never
-// promoted unverified. Replication running under a valid marker was
+// checkResume allows step 1's resume on a writable server. The promote
+// record of the same old master proves it (resumeProof: marked, or younger
+// than markerMaxAge); when it does not (no record of that old master, or an
+// unmarked one over an hour old) rule 1a decides (resumeUnproved): the old
+// master's own state, never the record, and a refusal (P158) changes
+// nothing and removes no record. A record that proves, or rule 1a's proof,
+// is marked before anything else is done. Replication running under it was
 // started again by a MySQL restart between opening writes and RESET
 // REPLICA ALL (the replica's channel starts with MySQL): it is stopped
 // and the promotion resumed, since the old master may already have
 // quarantined itself under this server and only finishing it leaves a
 // writable master; the IO and SQL states it found are returned then
-// (P191), "" otherwise.
-func (d *Driver) checkResume(ctx context.Context, db *sql.DB, p proto.PromoteParams) (m Promoting, ranIO, ranSQL string, err error) {
+// (P191), "" otherwise. unproved is true when rule 1a let it through: the
+// relay log that is left is then applied (applyRelayUnproved).
+func (d *Driver) checkResume(j *jobs.Job, db *sql.DB, p proto.PromoteParams) (m Promoting, ranIO, ranSQL string, unproved bool, err error) {
+	ctx := j.Context()
 	key := peerKey(p.OldSource)
 	proof, err := d.resumeProof(key)
 	if err != nil {
-		return m, "", "", &commands.ParamError{Msg: fmt.Sprintf(textPromotingUnread, err, "promote", d.pins.path(PromotingFile))}
+		return m, "", "", false, &commands.ParamError{Msg: fmt.Sprintf(textPromotingUnread, err, "promote", d.pins.path(PromotingFile))}
 	}
 	m = proof.Marker
-	switch {
-	case !proof.HasMark:
-		return m, "", "", &commands.ParamError{Msg: fmt.Sprintf(
-			"server ini bisa ditulis (read_only=OFF) tanpa catatan promote dari %s yang sedang berjalan; promote ditolak. "+
-				"Bila tidak ada aplikasi yang menulis ke server ini, kunci kembali replika ini (mysql.setReadOnly on) lalu ulangi promote", key)}
-	case !proof.Proved:
-		// The refusal is enough; the record stays, since it is what keeps
-		// a load off this server's writes (promotingRefusal). "Kunci
-		// kembali" then a promote takes the verified path, which writes
-		// its own. No refusal removes the record.
-		return m, "", "", &commands.ParamError{Msg: fmt.Sprintf(textPromotingExpired, key, m.At.UTC().Format(time.RFC3339))}
+	if !proof.Proved {
+		// Rule 1a. A refusal changes nothing and removes no record (the
+		// record is what keeps a load off this server's writes,
+		// promotingRefusal).
+		if err := d.resumeUnproved(j, db, p, proof); err != nil {
+			return m, "", "", false, err
+		}
+		unproved = true
+		if !proof.HasMark {
+			// No record of this old master: one is written, marked, so that
+			// a run that stops half way is resumed at any age. A record of
+			// another old master is replaced by it: the proof above is of
+			// this one.
+			m = Promoting{Mode: p.Mode, OldSource: key, At: d.now(), Opened: true}
+			if err := d.pins.WritePromoting(m); err != nil {
+				return m, "", "", false, fmt.Errorf("server ini sudah bisa ditulis, tetapi catatan promote tidak bisa ditulis: %w; "+
+					"tidak ada yang diubah, jalankan promote lagi", err)
+			}
+		}
 	}
 	// A record that proves is marked before anything else is done: a
 	// resume that stops half way is then resumed at any age. When the mark
 	// cannot be written nothing has been changed and the job fails.
 	if !m.Opened {
 		if err := d.pins.MarkPromotingOpened(); err != nil {
-			return m, "", "", fmt.Errorf("server ini sudah bisa ditulis oleh promote sebelumnya, tetapi catatan promote tidak bisa ditandai: %w; "+
+			return m, "", "", false, fmt.Errorf("server ini sudah bisa ditulis oleh promote sebelumnya, tetapi catatan promote tidak bisa ditandai: %w; "+
 				"tidak ada yang diubah, jalankan promote lagi", err)
 		}
 		m.Opened = true
 	}
 	rs, err := currentStatus(ctx, db)
 	if err != nil {
-		return m, "", "", err
+		return m, "", "", unproved, err
 	}
 	if rs != nil && (rs.IORunning == "Yes" || rs.IORunning == "Connecting" || rs.SQLRunning == "Yes") {
 		if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
-			return m, "", "", fmt.Errorf("server ini sudah bisa ditulis oleh promote sebelumnya, tetapi replikasinya berjalan lagi "+
+			return m, "", "", unproved, fmt.Errorf("server ini sudah bisa ditulis oleh promote sebelumnya, tetapi replikasinya berjalan lagi "+
 				"(IO: %s, SQL: %s) dan gagal dihentikan (STOP REPLICA: %w); jalankan promote lagi", rs.IORunning, rs.SQLRunning, err)
 		}
 		if d.Logger != nil {
 			d.Logger.Warn("promote resume: replication was running again (MySQL restarted); stopped",
 				"io", rs.IORunning, "sql", rs.SQLRunning)
 		}
-		return m, rs.IORunning, rs.SQLRunning, nil
+		return m, rs.IORunning, rs.SQLRunning, unproved, nil
 	}
-	return m, "", "", nil
+	return m, "", "", unproved, nil
 }
 
 // promoteCrash, when set, is called at the stages "before-open" (marker
@@ -1088,6 +1189,58 @@ func (d *Driver) recheckOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams
 	return caughtUp(ctx, db, key, st.GTIDExecuted)
 }
 
+// relayPending is what of the relay log's retrieved set this server has
+// not executed yet, with its transaction count.
+func relayPending(ctx context.Context, db *sql.DB, retrieved string) (string, int64, error) {
+	var left string
+	if err := db.QueryRowContext(ctx, "SELECT GTID_SUBTRACT(?, @@global.gtid_executed)", retrieved).Scan(&left); err != nil {
+		return "", 0, fmt.Errorf("bandingkan set GTID relay log: %w", err)
+	}
+	left = strings.ReplaceAll(left, "\n", "")
+	n, err := gtidCount(left)
+	return left, n, err
+}
+
+// applyRelayUnproved applies the relay log that is left, for a promote that
+// rule 1a let through (checkResume), on a server that is writable already:
+// what the first opening does (applyRelayLog), with one difference. When the
+// applier fails, nothing is restored (replication is never started again
+// over this server's own writes): the set not applied is released as
+// giveUp does (logged on the job, reported in the result) and the promote
+// goes on to its end. A server with no channel has nothing to apply. A
+// job that is cancelled stops here, the record already marked.
+func (d *Driver) applyRelayUnproved(j *jobs.Job, db *sql.DB) (int, string, error) {
+	ctx := j.Context()
+	rs, err := currentStatus(ctx, db)
+	if err != nil {
+		return 0, "", err
+	}
+	if rs == nil {
+		j.Logf("info", "server ini tidak punya kanal replikasi: tidak ada relay log yang diterapkan")
+		return 0, "", nil
+	}
+	_, before, err := relayPending(ctx, db, rs.RetrievedGTID)
+	if err != nil {
+		return 0, "", err
+	}
+	applied, unapplied, err := applyRelayLog(j, db)
+	if err == nil {
+		return applied, unapplied, nil
+	}
+	if ctx.Err() != nil {
+		return 0, "", err
+	}
+	j.Logf("error", "relay log gagal diterapkan: %v", err)
+	left, n, perr := relayPending(context.WithoutCancel(ctx), db, rs.RetrievedGTID)
+	if perr != nil {
+		return 0, "", fmt.Errorf("%w; sisa relay log tidak bisa dibaca (%v); catatan promote sudah ditandai, jalankan promote lagi", err, perr)
+	}
+	if n == 0 {
+		return int(before), "", nil
+	}
+	return giveUp(j, before, err.Error(), left, n)
+}
+
 // applyRelayLog is step 3: it stops the receiver and waits until this
 // server executed every transaction it retrieved, reporting every
 // relayLogEvery. It returns how many transactions were applied, and the
@@ -1108,15 +1261,7 @@ func applyRelayLog(j *jobs.Job, db *sql.DB) (int, string, error) {
 		return 0, "", errNotReplica
 	}
 	retrieved := rs.RetrievedGTID
-	pending := func() (string, int64, error) {
-		var left string
-		if err := db.QueryRowContext(ctx, "SELECT GTID_SUBTRACT(?, @@global.gtid_executed)", retrieved).Scan(&left); err != nil {
-			return "", 0, fmt.Errorf("bandingkan set GTID relay log: %w", err)
-		}
-		left = strings.ReplaceAll(left, "\n", "")
-		n, err := gtidCount(left)
-		return left, n, err
-	}
+	pending := func() (string, int64, error) { return relayPending(ctx, db, retrieved) }
 	_, before, err := pending()
 	if err != nil {
 		return 0, "", err

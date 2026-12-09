@@ -20,10 +20,6 @@ import (
 
 const (
 	superOffStmt = "SET PERSIST super_read_only = OFF"
-	p178Format   = "catatan promote dari %s sudah kedaluwarsa (%s); promote ditolak, dan catatan itu tetap disimpan. " +
-		"Bila tidak ada aplikasi yang menulis ke server ini, kunci kembali replika ini (mysql.setReadOnly on) lalu ulangi promote"
-	noRecordFormat = "server ini bisa ditulis (read_only=OFF) tanpa catatan promote dari %s yang sedang berjalan; promote ditolak. " +
-		"Bila tidak ada aplikasi yang menulis ke server ini, kunci kembali replika ini (mysql.setReadOnly on) lalu ulangi promote"
 )
 
 // recordOpened reports whether the promote record in dir carries the mark.
@@ -257,12 +253,12 @@ func TestResumeMarkWriteFailsEntersNothing(t *testing.T) {
 	}
 }
 
-// TestResumeUnprovedRefusedAsBeforeAndKept: a writable replica whose
-// record does not prove (no record, a record of another old master,
-// unmarked over an hour old) is refused with the texts of before, P178
-// and the one without a record, word for word, and the record is the same
-// byte for byte.
-func TestResumeUnprovedRefusedAsBeforeAndKept(t *testing.T) {
+// TestResumeUnprovedRefusedKeepsRecord: a writable replica whose record
+// does not prove (no record, a record of another old master, unmarked over
+// an hour old), the old master readable and writable, is refused with P158
+// (the cause and the state in their words) and the record is the same byte
+// for byte.
+func TestResumeUnprovedRefusedKeepsRecord(t *testing.T) {
 	r := newPromoteRig(t)
 	execAll(t, r.rdb, "STOP REPLICA", "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
 	at := time.Now().UTC().Truncate(time.Second)
@@ -280,16 +276,16 @@ func TestResumeUnprovedRefusedAsBeforeAndKept(t *testing.T) {
 			t.Errorf("%s: role pin %q", what, got)
 		}
 	}
-	check("no record", fmt.Sprintf(noRecordFormat, r.source))
+	check("no record", fmt.Sprintf(p158, r.source, causeNoRecord, stateWritable))
 	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: "10.9.9.9:3306", At: at}); err != nil {
 		t.Fatal(err)
 	}
-	check("another old master", fmt.Sprintf(noRecordFormat, r.source))
+	check("another old master", fmt.Sprintf(p158, r.source, causeNoRecord, stateWritable))
 	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: r.source, At: at}); err != nil {
 		t.Fatal(err)
 	}
 	r.d.Now = func() time.Time { return at.Add(61 * time.Minute) }
-	check("unmarked, over an hour", fmt.Sprintf(p178Format, r.source, at.Format(time.RFC3339)))
+	check("unmarked, over an hour", fmt.Sprintf(p158, r.source, fmt.Sprintf(causeOld, at.Format(time.RFC3339)), stateWritable))
 	r.d.Now = nil
 }
 

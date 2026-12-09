@@ -526,8 +526,8 @@ func TestPromoteRefusesWritableReplicaWithoutMarker(t *testing.T) {
 		return nil
 	}))
 	d := r.run(r.params(proto.PromoteEmergency))
-	if d.OK || !strings.Contains(d.Error, "tanpa catatan promote") || !strings.Contains(d.Error, "setReadOnly on") {
-		t.Fatalf("promote of a writable replica = ok %v, %q", d.OK, d.Error)
+	if want := fmt.Sprintf(p158, r.source, causeNoRecord, stateWritable); d.OK || d.Error != want {
+		t.Fatalf("promote of a writable replica = ok %v, %q\nwant %q", d.OK, d.Error, want)
 	}
 	if n := count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration"); n != 1 {
 		t.Errorf("%d replication channels, want the replica's", n)
@@ -601,9 +601,14 @@ func TestPromoteResumesAfterOpenWrites(t *testing.T) {
 	if err := r.d.Pins().SetSource("localhost", r.master.Port); err != nil {
 		t.Fatal(err)
 	}
-	if d := r.run(other); d.OK || !strings.Contains(d.Error, "tanpa catatan promote") {
-		t.Errorf("resume for another old master = ok %v, %q", d.OK, d.Error)
+	// The record is not that old master's: rule 1a reads the old master
+	// itself, which here is writable.
+	execAll(t, r.mdb, "SET GLOBAL read_only = OFF", "SET GLOBAL super_read_only = OFF")
+	wantOther := fmt.Sprintf(p158, fmt.Sprintf("localhost:%d", r.master.Port), causeNoRecord, stateWritable)
+	if d := r.run(other); d.OK || d.Error != wantOther {
+		t.Errorf("resume for another old master = ok %v, %q\nwant %q", d.OK, d.Error, wantOther)
 	}
+	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
 	if err := r.d.Pins().SetSource("127.0.0.1", r.master.Port); err != nil {
 		t.Fatal(err)
 	}
@@ -634,13 +639,10 @@ func TestPromoteResumeUsesMarker(t *testing.T) {
 	if err := r.d.Pins().WritePromoting(marker); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState {
-		t.Error("resume read the old master")
-		return mysql.PeerState{}
-	}))
 
 	r.d.Now = func() time.Time { return at.Add(61 * time.Minute) }
-	if d := r.run(r.params(proto.PromotePlanned)); d.OK || !strings.Contains(d.Error, "kedaluwarsa") || !strings.Contains(d.Error, "setReadOnly on") {
+	if d := r.run(r.params(proto.PromotePlanned)); d.OK || !strings.HasPrefix(d.Error, "server ini bisa ditulis (read_only=OFF), agent ini tidak bisa membuktikan") ||
+		!strings.Contains(d.Error, "lebih dari satu jam") {
 		t.Fatalf("resume with a stale marker = ok %v, %q", d.OK, d.Error)
 	}
 	if got := pinFile(t, r.dir, mysql.PromotingFile); got == "" {
@@ -650,6 +652,11 @@ func TestPromoteResumeUsesMarker(t *testing.T) {
 		t.Errorf("role pin = %q, want replica", got)
 	}
 
+	// A record that proves is resumed without reading the old master.
+	t.Cleanup(mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState {
+		t.Error("a resume that the record proves read the old master")
+		return mysql.PeerState{}
+	}))
 	if err := r.d.Pins().WritePromoting(marker); err != nil {
 		t.Fatal(err)
 	}
@@ -969,15 +976,10 @@ func TestNoChannelCheckedBeforeLockedVerdict(t *testing.T) {
 	}
 }
 
-// p178 (temporary; D13b replaces it with P158) refuses a resume on a
-// promoting marker older than an hour, and keeps the marker: the old
-// master, the marker's time.
-const p178 = "catatan promote dari %s sudah kedaluwarsa (%s); promote ditolak, dan catatan itu tetap disimpan. " +
-	"Bila tidak ada aplikasi yang menulis ke server ini, kunci kembali replika ini (mysql.setReadOnly on) lalu ulangi promote"
-
 // expiredMarkerRefused makes the rig's replica writable with replication
 // stopped under a promoting marker from two hours ago, runs a promote
-// (refused, P178) and returns the marker and its file as written.
+// (refused, P158: the old master reads writable) and returns the marker and
+// its file as written.
 func expiredMarkerRefused(t *testing.T) (*promoteRig, mysql.Promoting, []byte) {
 	t.Helper()
 	r := newPromoteRig(t)
@@ -991,21 +993,16 @@ func expiredMarkerRefused(t *testing.T) (*promoteRig, mysql.Promoting, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restore := mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState {
-		t.Error("a refused resume read the old master")
-		return mysql.PeerState{}
-	})
-	t.Cleanup(restore)
 	d := r.run(r.params(proto.PromotePlanned))
-	restore()
-	if want := fmt.Sprintf(p178, r.source, marker.At.Format(time.RFC3339)); d.OK || d.Error != want {
+	cause := fmt.Sprintf(causeOld, marker.At.Format(time.RFC3339))
+	if want := fmt.Sprintf(p158, r.source, cause, stateWritable); d.OK || d.Error != want {
 		t.Fatalf("promote on an expired marker = ok %v\n got %q\nwant %q", d.OK, d.Error, want)
 	}
 	return r, marker, file
 }
 
 // TestExpiredMarkerRefusedAndKept (N-3): a promote resume on a marker
-// older than an hour is refused with P178 and the marker stays, byte for
+// older than an hour is refused with P158 (the old master writable) and the marker stays, byte for
 // byte: it is what keeps the candidate's writes from a load.
 func TestExpiredMarkerRefusedAndKept(t *testing.T) {
 	r, _, file := expiredMarkerRefused(t)
@@ -1047,8 +1044,8 @@ func TestExpiredMarkerStillGuardsLoads(t *testing.T) {
 	}
 }
 
-// TestRelockThenVerifiedPromoteOverwritesOldMarker (N-3): the exit P178
-// names works with the marker kept: "Kunci kembali" (mysql.setReadOnly
+// TestRelockThenVerifiedPromoteOverwritesOldMarker (N-3): the exit the old
+// refusal named works with the marker kept: "Kunci kembali" (mysql.setReadOnly
 // on), then promote again takes the verified path, which writes its own
 // marker over the old one and, once promoted, removes it.
 func TestRelockThenVerifiedPromoteOverwritesOldMarker(t *testing.T) {
