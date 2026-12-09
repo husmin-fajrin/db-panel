@@ -234,3 +234,7 @@
 - D5 re-review N4 (first part): P238 promises the exit on the server page, but P237 needs a live report; right after the detach or with the agent offline nothing shows.
 - D5 re-review N5: P134a names "Resync ulang" without gating on it; P236 also shows while a Resync job runs.
 - D5 re-review (outside): HeldWithoutRow does not require MySQL to answer while HeldView does; a panel-quarantined row with a quarantined pin shows no hold text.
+- D6 F-M1: P235 also shows in the MasterDown cell, where "Arahkan sekarang" is refused until the new master is back (sentence is conditional).
+- D6 F-M2: OwnCount is 0 when the master's GTID set or UUID is unknown; P163 then shows without its second sentence.
+- D6 F-M3: P168 edges — two held servers name each other and both are refused; an "other" replica with a running job is named but Lepas replika is refused while it is busy.
+- D6 (cannot verify): a held replica row that is also Paused would be refused "Dihentikan" as an emergency candidate with no exit named; check together with D5 M2.
