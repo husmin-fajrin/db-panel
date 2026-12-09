@@ -244,3 +244,8 @@
 - D7 (cannot verify): where a MySQL restart takes a candidate with read_only OFF persisted and super_read_only ON.
 - Gate: testmysql TestRestartRightAfterKill fails under full-gate load (mysqld in state D when the test expects an unreaped zombie); passes alone.
 - D7 re-review N-3: resetPersistProblems applies a ToUpper index to the original text (misaligned after invalid UTF-8 or case-length changes); other guard gaps listed in task-D7-rereview-1.md (RESET/PERSIST split across literals, `//` line inside a raw string, SET PERSIST_ONLY not covered).
+- D8 M3: "Buka kunci promote" answers P247 plus the T11 tail when root's CLI unlock-master opened the master during the button's read; before D8 this answered success. Sentences literally true; pressing again is handled.
+- D8 M4: the guard's reads under the sign run on a context that agent shutdown does not cancel (promote_lock.go near 1111); a stop can take up to about 45 s.
+- D8 M5: English fallback in sign.go stays (unreachable); TestEverySignHeldTextIsIndonesian lists the signs by hand.
+- D8 M6: openUnderSign returns kept, both callers discard it.
+- D8 (outside): keepLock does not re-send a changed kept reason within keptEvery when the host list is unchanged.
