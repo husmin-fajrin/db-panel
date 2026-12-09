@@ -956,3 +956,32 @@ func TestOpenMasterHoldRefusedForLockHeldByAnotherSession(t *testing.T) {
 		t.Fatalf("press after an unanswered hold = %v, want\n%s", err, want)
 	}
 }
+
+// TestOpenMasterHoldRefusedForStopReplicaWait (fix round 1, I2): the
+// candidate's agent answers P263 (its STOP REPLICA waits for another
+// session's lock). It is an answer: the operator reads the agent's words
+// alone behind the label, the master is not opened, the box stays. Pressed
+// again while the abandoned statement still holds the sign, the agent's
+// answer is P130, read the same way.
+func TestOpenMasterHoldRefusedForStopReplicaWait(t *testing.T) {
+	const words = "server ini tidak ditahan: replikasi server ini belum berhenti: perintah berhentinya menunggu sesi lain " +
+		"di MySQL server ini yang memegang kunci (misalnya cadangan), dan sesudah 20 detik tidak ditunggu lagi. Perintah itu " +
+		"tetap menunggu di server ini dan selesai sendiri begitu sesi itu berakhir; sebelum itu, penekanan lagi dijawab bahwa " +
+		"tanda pembuka tulis masih dipegang. Tunggu sampai sesi itu berakhir lalu tekan lagi, atau minta administrator MySQL " +
+		"mengakhiri sesi itu"
+	o := newOpenRig(t)
+	for _, w := range []string{words, signHeldWords} {
+		o.c.fail("mysql.holdCandidate", w)
+		_, err := o.e.r.OpenMaster(context.Background(), o.id, "admin", 1)
+		want := "Pesan dari agent cand (bukan dari panel): " + w
+		if ue, ok := errors.AsType[*UnlockLockError](err); !ok || ue.Code != UnlockHoldRefused || err.Error() != want {
+			t.Fatalf("OpenMaster = %v, want\n%s", err, want)
+		}
+	}
+	if n := o.m.count("mysql.unlockPromote"); n != 0 {
+		t.Fatalf("mysql.unlockPromote sent %d times", n)
+	}
+	if !o.hasRecord(o.id) || !o.decision().Show {
+		t.Fatal("the record or the box is gone")
+	}
+}

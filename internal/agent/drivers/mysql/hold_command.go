@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
 	drv "github.com/go-sql-driver/mysql"
 
@@ -32,7 +33,12 @@ const (
 	textHoldNotReplica = "server ini dipin sebagai %s, bukan replika"
 	// textHoldLockHeld is P262 (not in the spec): the sign's session waited
 	// for a lock another session of this MySQL holds (a table lock, as a
-	// backup takes it) and gave up; %d is the seconds it waited. The other
+	// backup takes it) and gave up; %d is the seconds it waited. Only the
+	// statements of LockWrites wait on lock_wait_timeout, and they wait only
+	// on a candidate that is writable (a flag that changes nothing takes no
+	// lock): the panel sends the command after it read both flags ON, so
+	// this is a direct call on a writable replica. STOP REPLICA is not
+	// bounded by it (measured), see P263. The other
 	// session is not ended. Replication was stopped before, and is not
 	// started again; the next press does the rest.
 	textHoldLockHeld = "sesi lain di MySQL server ini memegang kunci, jadi penguncian server ini menunggu %d detik lalu " +
@@ -40,10 +46,23 @@ const (
 		"tekan lagi, atau minta administrator MySQL mengakhiri sesi itu"
 )
 
-// holdLockWait is the seconds the sign's session waits for a lock another
-// session holds (SET SESSION lock_wait_timeout; a year by default). It is
-// well inside the two minutes the panel waits for the answer; tests
-// shorten it.
+// textHoldStopWaits is P263 (not in the spec): STOP REPLICA did not return
+// within holdLockWait seconds because another session of this MySQL holds
+// a lock the applier waits for (FLUSH TABLES WITH READ LOCK, LOCK TABLES
+// ... READ, as a backup takes them). The statement is abandoned on the
+// client side only: on the server it keeps waiting, holds the sign, and
+// ends the replication by itself when the other session lets go
+// (measured). %d is the seconds waited.
+const textHoldStopWaits = "replikasi server ini belum berhenti: perintah berhentinya menunggu sesi lain di MySQL server ini yang " +
+	"memegang kunci (misalnya cadangan), dan sesudah %d detik tidak ditunggu lagi. Perintah itu tetap menunggu di server ini " +
+	"dan selesai sendiri begitu sesi itu berakhir; sebelum itu, penekanan lagi dijawab bahwa tanda pembuka tulis masih " +
+	"dipegang. Tunggu sampai sesi itu berakhir lalu tekan lagi, atau minta administrator MySQL mengakhiri sesi itu"
+
+// holdLockWait is the seconds the command waits for a lock another session
+// holds: SET SESSION lock_wait_timeout for the statements of LockWrites (a
+// year by default), a deadline on STOP REPLICA (which ignores it: its wait
+// is rpl_stop_replica_timeout, a global of a year). It is well inside the
+// two minutes the panel waits for the answer; tests shorten it.
 var holdLockWait = 20
 
 // holdRefusal is P154 with cause.
@@ -63,9 +82,10 @@ func lockWaitTimedOut(err error) bool {
 //
 //  1. the pin is not a replica, or a promote request is pending (P154);
 //  2. the candidate's open sign is taken (P130 when it is held);
-//  3. STOP REPLICA, always, on the sign's session (a lock another session
-//     holds is waited for holdLockWait seconds, then P262);
-//  4. both flags ON and stored (LockWrites), every time;
+//  3. STOP REPLICA, always, on the sign's session (waited for holdLockWait
+//     seconds when another session's lock holds the applier, then P263);
+//  4. both flags ON and stored (LockWrites), every time (a lock another
+//     session holds is waited for holdLockWait seconds, then P262);
 //  5. the hold record, unless this server is held already (it keeps its
 //     time, cause and old source);
 //  6. the flags and gtid_executed are read on the sign's session, then the
@@ -122,9 +142,18 @@ func (d *Driver) holdCandidate(ctx context.Context, h Host) (proto.HoldCandidate
 	if _, err := conn.ExecContext(ctx, "SET SESSION lock_wait_timeout = "+strconv.Itoa(holdLockWait)); err != nil {
 		return res, fmt.Errorf("SET SESSION lock_wait_timeout: %w", err)
 	}
-	if _, err := ex.ExecContext(ctx, "STOP REPLICA"); err != nil {
-		if lockWaitTimedOut(err) {
-			return res, holdRefusal(fmt.Sprintf(textHoldLockHeld, holdLockWait))
+	// STOP REPLICA waits for the applier, which waits for a lock another
+	// session holds; neither lock_wait_timeout nor KILL QUERY ends that
+	// wait. The client gives up after holdLockWait seconds: the session is
+	// then closed with the statement still running on the server, which
+	// ends the replication when the lock goes and keeps the sign till then.
+	stopCtx, stopCancel := context.WithTimeout(ctx, time.Duration(holdLockWait)*time.Second)
+	_, err = ex.ExecContext(stopCtx, "STOP REPLICA")
+	stopWaited := stopCtx.Err() != nil
+	stopCancel()
+	if err != nil {
+		if stopWaited && ctx.Err() == nil {
+			return res, holdRefusal(fmt.Sprintf(textHoldStopWaits, holdLockWait))
 		}
 		return res, fmt.Errorf("STOP REPLICA: %w", err)
 	}
