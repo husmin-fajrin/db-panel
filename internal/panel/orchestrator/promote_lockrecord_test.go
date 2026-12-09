@@ -59,6 +59,9 @@ func (g *promoteRig) plantPlanned(paramsJSON string, finished *time.Time) (strin
 	if err := e.st.UpdatePromotion(p); err != nil {
 		e.t.Fatal(err)
 	}
+	// As if a job page had been read and was not the box: the state is known
+	// (the tests of the unknown state forget it with noteBoxState).
+	g.e.r.noteUnsentBox(id, false)
 	return id, promID
 }
 
@@ -1008,6 +1011,7 @@ func (e *env) plantRecordOf(topo store.Topology, masterID, candidateID int64) st
 	if err := e.st.UpdatePromotion(p); err != nil {
 		e.t.Fatal(err)
 	}
+	e.r.noteUnsentBox(id, false) // a known state, as after a page read
 	return id
 }
 

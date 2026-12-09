@@ -59,7 +59,8 @@ func TestJobPageShowsUnsentBox(t *testing.T) {
 	rec := e.do("GET", "/jobs/"+plannedJob, nil, c)
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, esc(wantP149Lead+wantP149aWeb), esc(wantP150Btn), esc(wantP150Dlg), esc(wantP150Tick),
-		`action="/jobs/`+plannedJob+`/open-master"`, `name="ack_own"`, `data-confirm-action="job_open_master:`+plannedJob+`"`)
+		`action="/jobs/`+plannedJob+`/open-master"`, `name="ack_own"`, `data-confirm-action="job_open_master:`+plannedJob+`"`,
+		`<input type="hidden" name="own_count" value="3">`)
 	wantNoBody(t, rec, `action="/jobs/`+plannedJob+`/unlock-lock"`, ">Buka kunci promote<", "mungkin masih terkunci oleh promote ini")
 
 	f.mu.Lock()
@@ -95,6 +96,33 @@ func openMasterForm(t *testing.T, e *env, tick bool) url.Values {
 		form.Set("ack_own", "1")
 	}
 	return withToken(t, e, form, "job_open_master:"+plannedJob, "job", 1)
+}
+
+// TestOpenMasterPostsTheShownCount: the count of the dialog travels with the
+// post and reaches the orchestrator untouched (it is only compared there); a
+// post without it or with junk goes on as 0, which the orchestrator refuses.
+func TestOpenMasterPostsTheShownCount(t *testing.T) {
+	for name, posted := range map[string]string{"shown": "3", "missing": "", "junk": "tiga"} {
+		t.Run(name, func(t *testing.T) {
+			e, f, c := boxEnv(t, theBox(true))
+			form := openMasterForm(t, e, true)
+			if posted != "" {
+				form.Set("own_count", posted)
+			}
+			rec := e.do("POST", "/jobs/"+plannedJob+"/open-master", form, c)
+			wantCode(t, rec, http.StatusSeeOther)
+			want := 0
+			if posted == "3" {
+				want = 3
+			}
+			f.mu.Lock()
+			got := f.openCount
+			f.mu.Unlock()
+			if got != want {
+				t.Fatalf("OpenMaster got count %d, want %d", got, want)
+			}
+		})
+	}
 }
 
 func openMasterCalls(f *fakeOrch) []string {
@@ -231,9 +259,15 @@ func TestPromoteScreenT12cPointerInBoxState(t *testing.T) {
 	rec := e.do("GET", "/masters/1/promote", nil, c)
 	wantBody(t, rec, esc(fmt.Sprintf("Buka pekerjaan promote %s dan pilih salah satu tindakan di sana dulu.", plannedJob)))
 	wantNoBody(t, rec, esc(`Tekan "Buka kunci promote" pada pekerjaan promote`))
-	f.boxState = nil
+	// Known not to be the box: today's ending.
+	f.boxState = map[string]bool{plannedJob: false}
 	rec = e.do("GET", "/masters/1/promote", nil, c)
 	wantBody(t, rec, esc(`Tekan "Buka kunci promote" pada pekerjaan promote `+plannedJob))
+	// Unknown (nothing read it): P256, which names no button.
+	f.boxState = nil
+	rec = e.do("GET", "/masters/1/promote", nil, c)
+	wantBody(t, rec, esc(fmt.Sprintf("Buka pekerjaan promote %s: tindakan yang tersedia ada di sana.", plannedJob)))
+	wantNoBody(t, rec, esc(`Tekan "Buka kunci promote" pada pekerjaan promote`))
 }
 
 var _ = web.ActJobOpenMaster

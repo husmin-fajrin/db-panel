@@ -129,6 +129,7 @@ type fakeOrch struct {
 	// answers.
 	unsentBox map[string]orchestrator.UnsentBox
 	boxState  map[string]bool
+	openCount int // the count OpenMaster was posted with
 	openOut   orchestrator.UnlockOutcome
 	openErr   error
 }
@@ -533,16 +534,18 @@ func (f *fakeOrch) UnsentDecision(_ context.Context, id string) (orchestrator.Un
 	return f.unsentBox[id], nil
 }
 
-func (f *fakeOrch) UnsentBoxState(id string) bool {
+func (f *fakeOrch) UnsentBoxState(id string) (box, known bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.boxState[id]
+	box, known = f.boxState[id]
+	return box, known
 }
 
-func (f *fakeOrch) OpenMaster(_ context.Context, id, actor string) (orchestrator.UnlockOutcome, error) {
+func (f *fakeOrch) OpenMaster(_ context.Context, id, actor string, consented int) (orchestrator.UnlockOutcome, error) {
 	f.record("open-master " + id + " by " + actor)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.openCount = consented
 	if f.openErr != nil {
 		return 0, f.openErr
 	}

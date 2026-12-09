@@ -1112,10 +1112,20 @@ func (jr *jobRun) promoteUndo(ctx context.Context) {
 	}
 	if err != nil {
 		r.log.Warn("unlock promote", "job", jr.job.ID, "err", logErr(err))
-		if hub.SentByAgent(err) && r.candidateHoldsOwn(ctx, jr.master(), jr.candidate()) {
-			// The master's agent refused, and the panel's own reads show
-			// the candidate holding transactions the master lacks: the
-			// choice is on the job page (P156).
+		box := false
+		if hub.SentByAgent(err) {
+			// The master's agent refused: the lock stands. The panel reads
+			// both sets here and records what it learns, so that the
+			// refusals of a load or a new promote know the job's page state
+			// without a page read (an unknown state is forgotten).
+			var known bool
+			box, known = r.readBoxState(ctx, jr.master(), jr.candidate())
+			r.noteBoxState(jr.job.ID, box, known)
+		}
+		if box {
+			// The panel's own reads show the candidate holding
+			// transactions the master lacks: the choice is on the job
+			// page (P156).
 			jr.logf("error", textUndoOwn, r.nameOf(jr.candidate()))
 			return
 		}

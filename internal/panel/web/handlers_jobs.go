@@ -997,7 +997,10 @@ func (a *app) openMaster(w http.ResponseWriter, r *http.Request) {
 	if !a.requireConfirm(w, r, jobConfirmAction(ActJobOpenMaster, job.ID), auditJob, job.ServerID) {
 		return
 	}
-	out, err := a.Orchestrator.OpenMaster(r.Context(), job.ID, auth.UsernameFrom(r.Context()))
+	// The count the operator saw and ticked travels with the post; it is
+	// only compared with the live reads (an unreadable one is 0: refused).
+	consented, _ := strconv.Atoi(r.PostFormValue("own_count"))
+	out, err := a.Orchestrator.OpenMaster(r.Context(), job.ID, auth.UsernameFrom(r.Context()), consented)
 	result := "error"
 	switch {
 	case err == nil && out == orchestrator.UnlockOpened:

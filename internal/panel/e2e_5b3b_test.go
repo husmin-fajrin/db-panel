@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -529,7 +530,12 @@ func TestE2EOpenMasterLeavingCandidateWrites(t *testing.T) {
 		t.Fatalf("master super_read_only = %s after a refused Buka master, want ON", got)
 	}
 	// With the tick and a password token: the master opens.
-	loc := ui.postRedirect("/jobs/"+id+"/open-master", url.Values{"ack_own": {"1"}, "confirm_token": {token()}})
+	// The count travels in the page's hidden field, as the browser posts it.
+	cm := regexp.MustCompile(`name="own_count" value="(\d+)"`).FindStringSubmatch(page)
+	if cm == nil {
+		t.Fatalf("job page has no own_count field:\n%s", text)
+	}
+	loc := ui.postRedirect("/jobs/"+id+"/open-master", url.Values{"ack_own": {"1"}, "own_count": {cm[1]}, "confirm_token": {token()}})
 	if !strings.HasPrefix(loc, "/jobs/"+id) {
 		t.Fatalf("open-master redirected to %q", loc)
 	}

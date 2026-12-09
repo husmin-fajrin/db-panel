@@ -1119,6 +1119,7 @@ func TestPromoteScreenShowsLockRefusal(t *testing.T) {
 	f.setView(plannedView())
 	f.setLockRecords(orchestrator.LockRecord{JobID: job, MasterID: 1, CandidateID: 2},
 		orchestrator.LockRecord{JobID: older, MasterID: 1, CandidateID: 3})
+	f.boxState = map[string]bool{job: false, older: false} // known: not the box
 	rec := e.do("GET", "/masters/1/promote", nil, c)
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, "data-promote-blocked", wantT12cStart+job+wantT12cEnd, `href="/jobs/`+job+`"`,

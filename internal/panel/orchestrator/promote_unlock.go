@@ -75,8 +75,8 @@ const (
 	// "tunggu sampai selesai").
 	textUnlockBusy = "master %s masih punya pekerjaan yang belum selesai; tunggu sampai selesai"
 	// textUnlockInFlight is P11 (not in the spec).
-	textUnlockInFlight = "Kunci promote master %s sedang dibuka dari panel; tunggu sampai selesai (paling lama dua menit), " +
-		"lalu coba lagi."
+	textUnlockInFlight = "Kunci promote master %s sedang dibuka dari panel; tunggu sampai selesai (paling lama dua menit untuk " +
+		`"Buka kunci promote", empat menit untuk "Buka master"), lalu coba lagi.`
 	// textPromoteLockStands is T12b.
 	textPromoteLockStands = `Master %s mungkin masih terkunci oleh promote ini. Tekan "Buka kunci promote" dulu; sesudah ` +
 		`kuncinya terbuka, "Ulangi dari tahap ini" tersedia lagi.`
@@ -210,6 +210,7 @@ const (
 	UnlockHoldUnanswered = "hold_unanswered" // P252
 	UnlockOpenRefused    = "open_refused"    // the master's agent refused: its words, then P165
 	UnlockOpenUnanswered = "open_unanswered" // P253
+	UnlockCountChanged   = "count_changed"   // P258, P259: the hold answer's count is not the consented one
 )
 
 // UnlockLockError is a refusal of "Buka kunci promote"; Code picks the text.
@@ -226,8 +227,13 @@ type UnlockLockError struct {
 	OwnTxns bool
 	// OldAgent: old_agent, the server whose agent is too old.
 	OldAgent string
-	// OwnCount: old_agent, the candidate's transactions the master lacks.
-	OwnCount int
+	// OwnCount: old_agent, the candidate's transactions the master lacks;
+	// count_changed, the count the held candidate showed (Consented: the one
+	// the operator ticked).
+	OwnCount, Consented int
+	// AfterUnanswered: hold_refused, and a hold of this job was not
+	// answered before (P257 follows the agent's words).
+	AfterUnanswered bool
 }
 
 func (e *UnlockLockError) Error() string {
@@ -265,7 +271,15 @@ func (e *UnlockLockError) Error() string {
 	case UnlockOldAgent:
 		return fmt.Sprintf(textBoxOldAgent, e.Candidate, e.OldAgent)
 	case UnlockHoldRefused:
+		if e.AfterUnanswered {
+			return strings.TrimRight(e.AgentText, ". ") + ". " + fmt.Sprintf(textHoldRefusedAfter, e.Master)
+		}
 		return e.AgentText
+	case UnlockCountChanged:
+		if e.OwnCount == 0 {
+			return fmt.Sprintf(textCountGone, e.Candidate, e.Consented, e.Master, e.Candidate)
+		}
+		return fmt.Sprintf(textCountChanged, e.Candidate, e.OwnCount, e.Consented, e.Master, e.Candidate)
 	case UnlockHoldUnanswered:
 		return fmt.Sprintf(textHoldUnanswered, e.Candidate, e.Master)
 	case UnlockOpenRefused:
@@ -309,6 +323,10 @@ type LockStandsError struct {
 	// the sentence that sends the operator to "Buka kunci promote" ends
 	// with P166 instead.
 	Box bool
+	// BoxUnknown: that job, not sent, has a state nobody has read or noted
+	// (a restart, a failed read): the sentence ends with P256, which names
+	// no button.
+	BoxUnknown bool
 }
 
 func (e *LockStandsError) Error() string {
@@ -320,6 +338,8 @@ func (e *LockStandsError) Error() string {
 		return fmt.Sprintf(textPlannedLockStandsSuperseded, e.Master, e.JobID, until)
 	case e.Code == "planned" && e.Sent:
 		return fmt.Sprintf(textPlannedLockStandsSent, e.Master, e.JobID)
+	case e.Code == "planned" && e.BoxUnknown:
+		return fmt.Sprintf(textPlannedLockStandsHead+textBoxUnknownPointer, e.Master, e.JobID)
 	case e.Code == "planned" && e.Box:
 		return fmt.Sprintf(textPlannedLockStandsHead+textBoxPointer, e.Master, e.JobID)
 	case e.Code == "planned":
@@ -328,6 +348,9 @@ func (e *LockStandsError) Error() string {
 		return fmt.Sprintf(textLoadLockStandsSuperseded, e.Master, e.JobID, e.What, e.What, until)
 	case e.Sent:
 		return fmt.Sprintf(textLoadLockStandsSent, e.Master, e.What, e.JobID)
+	}
+	if e.BoxUnknown {
+		return fmt.Sprintf(textLoadLockStandsHead+textBoxUnknownPointer, e.Master, e.What, e.JobID)
 	}
 	if e.Box {
 		return fmt.Sprintf(textLoadLockStandsHead+textBoxPointer, e.Master, e.What, e.JobID)
@@ -338,8 +361,9 @@ func (e *LockStandsError) Error() string {
 // lockStandsError is the *LockStandsError of code for the record rec of
 // master: Sent and Superseded as rec's job reads now (supersededBy).
 func (r *Runner) lockStandsError(code string, masterID int64, what string, rec LockRecord) (*LockStandsError, error) {
+	box, known := r.unsentBoxState(rec.JobID)
 	e := &LockStandsError{Code: code, Master: r.nameOf(masterID), What: what, JobID: rec.JobID, Sent: rec.Sent,
-		Until: rec.Until, Box: !rec.Sent && r.unsentBoxState(rec.JobID)}
+		Until: rec.Until, Box: !rec.Sent && box, BoxUnknown: !rec.Sent && !known}
 	if rec.Sent {
 		j, _, err := r.d.Store.GetJob(rec.JobID)
 		if err != nil {

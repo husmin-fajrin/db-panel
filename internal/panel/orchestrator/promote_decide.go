@@ -59,16 +59,49 @@ const (
 	// textBoxPointer is P166 (D45), the end of T12c and T15b in the box's
 	// state: the promote job.
 	textBoxPointer = "Buka pekerjaan promote %s dan pilih salah satu tindakan di sana dulu."
+	// textBoxUnknownPointer is P256 (not in the spec), the end of T12c and
+	// T15b when the panel does not know whether the job's page shows the
+	// box (nothing read it since the panel started, or a read failed):
+	// true in both states, it names no button. The promote job.
+	textBoxUnknownPointer = "Buka pekerjaan promote %s: tindakan yang tersedia ada di sana."
+	// textRootClause is the last clause of P157 as P252, P253 and P257
+	// carry it: the root command, with what must be sure before it.
+	textRootClause = "Atau hubungi administrator MySQL: master dibuka di servernya dengan sudo dbpanel agent unlock-master, " +
+		"hanya sesudah memastikan transaksi kandidat itu tidak diperlukan dan MySQL kandidat terbaca baca-saja di servernya sendiri."
+	// textHoldExits are the exits after a hold that was not answered (end
+	// of P252 and P257): press again; a table lock of another session on the
+	// candidate's MySQL (the hold's super_read_only waits for it); the root
+	// command.
+	textHoldExits = `Tekan "Buka master" lagi; bila berulang, mungkin ada sesi lain di MySQL kandidat yang memegang kunci tabel ` +
+		"(misalnya cadangan): tunggu sampai sesi itu berakhir. " + textRootClause
 	// textHoldUnanswered is P252 (not in the spec): the candidate's agent
 	// gave no usable answer to the hold command (or could not be read
 	// first); the master was not opened. The candidate, the master.
 	textHoldUnanswered = "Agent kandidat %s tidak memberi jawaban yang bisa dipakai, jadi panel tidak tahu apakah server itu " +
-		"sudah ditahan. Master %s tidak dibuka. Pilihan di halaman ini masih berlaku."
+		"sudah ditahan. Master %s tidak dibuka. Pilihan di halaman ini masih berlaku. " + textHoldExits
+	// textHoldRefusedAfter is P257 (not in the spec), the tail after the
+	// candidate's agent's own words when a hold of this job was not answered
+	// before (that hold may still wait on the candidate, and a second one is
+	// refused while it does, P130): the master.
+	textHoldRefusedAfter = "Penahanan dari penekanan sebelumnya tidak dijawab dan mungkin masih berjalan di kandidat. " +
+		"Master %s tidak dibuka. Pilihan di halaman ini masih berlaku. " + textHoldExits
 	// textOpenUnanswered is P253 (not in the spec): the master's agent did not
-	// answer the unlock. The master, the candidate.
+	// answer the unlock. The master, the candidate. The next press holds
+	// again and sends the unlock; "tidak dikunci untuk promosi" from the
+	// master is stored as opened (UnlockNotLocked, storeLockOpened).
 	textOpenUnanswered = "Agent master %s tidak menjawab, jadi panel tidak tahu apakah master itu sudah dibuka. %s tetap " +
-		"ditahan. Sambungkan agent itu bila terputus lalu tekan \"Buka master\" lagi di halaman ini; bila master " +
-		"sudah terbuka, panel mencatatnya."
+		`ditahan. Sambungkan agent itu bila terputus lalu tekan "Buka master" lagi di halaman ini; bila master sudah ` +
+		"terbuka, tekanan itu mencatatnya sebagai terbuka dan kotak ini hilang. " + textRootClause
+	// textCountChanged is P258 (not in the spec): the held candidate holds
+	// another number of transactions the master lacks than the operator
+	// consented to, more than none: the candidate, the new count, the
+	// consented count, the master, the candidate.
+	textCountChanged = "Kandidat %s sesudah ditahan memuat %d transaksi yang tidak ada di master, bukan %d yang Anda setujui. " +
+		"Master %s tidak dibuka dan %s tetap ditahan. Kotak keputusan dengan angka yang baru masih berlaku: muat ulang halaman pekerjaan ini."
+	// textCountGone is P259 (not in the spec): the same when none is left:
+	// the candidate, the consented count, the master, the candidate.
+	textCountGone = "Kandidat %s sesudah ditahan tidak lagi memuat transaksi yang tidak ada di master (tadi %d yang Anda setujui). " +
+		"Master %s tidak dibuka dan %s tetap ditahan. Muat ulang halaman pekerjaan ini: tindakan yang tersedia ada di sana."
 	// textBoxGone is P254 (not in the spec): "Buka master" was asked while
 	// the box's state could not be read or no longer holds. The master.
 	textBoxGone = "Keadaan yang ditunjukkan kotak keputusan ini tidak terbaca atau sudah berubah, jadi master %s tidak " +
@@ -173,8 +206,19 @@ func (r *Runner) masterLacks(ctx context.Context, masterID int64, cand string) (
 // candidateHoldsOwn reports, from the panel's own reads, whether the
 // candidate reads both flags ON and holds transactions the master lacks.
 func (r *Runner) candidateHoldsOwn(ctx context.Context, masterID, candID int64) bool {
+	box, known := r.readBoxState(ctx, masterID, candID)
+	return known && box
+}
+
+// readBoxState reads both servers and says whether the candidate is in
+// the box's state (both flags ON, transactions the master lacks); known
+// is false when a read failed.
+func (r *Runner) readBoxState(ctx context.Context, masterID, candID int64) (box, known bool) {
 	o, err := r.readOwn(ctx, masterID, candID)
-	return err == nil && o.BothOn && o.Own > 0
+	if err != nil {
+		return false, false
+	}
+	return o.BothOn && o.Own > 0, true
 }
 
 // UnsentDecision reads the candidate and the master live (10 s each). Show
@@ -182,7 +226,10 @@ func (r *Runner) candidateHoldsOwn(ctx context.Context, masterID, candID int64) 
 // then as it was without the box.
 func (r *Runner) UnsentDecision(ctx context.Context, jobID string) (box UnsentBox, err error) {
 	box = UnsentBox{JobID: jobID}
-	defer func() { r.noteUnsentBox(jobID, box.Show) }()
+	// What is known after this read: nothing when no lock record is offered
+	// or a read failed, else whether the box shows.
+	known := false
+	defer func() { r.noteBoxState(jobID, box.Show, known) }()
 	if !r.UnlockLockOffered(jobID) {
 		return box, nil
 	}
@@ -195,6 +242,7 @@ func (r *Runner) UnsentDecision(ctx context.Context, jobID string) (box UnsentBo
 		r.log.Info("decision box: read failed", "job", jobID, "err", logErr(err))
 		return box, nil
 	}
+	known = true
 	if !o.BothOn || o.Own == 0 {
 		return box, nil
 	}
@@ -215,35 +263,61 @@ func (r *Runner) oldBoxAgent(t unlockTarget) string {
 	return ""
 }
 
-// noteUnsentBox records whether the box of jobID was shown when last read.
-func (r *Runner) noteUnsentBox(jobID string, shown bool) {
+// noteHoldUnanswered records that a hold of jobID was not answered (or that
+// one was, when false): until one is, a refusal of a later hold carries P257.
+func (r *Runner) noteHoldUnanswered(jobID string, unanswered bool) {
 	r.boxMu.Lock()
 	defer r.boxMu.Unlock()
-	if !shown {
+	if !unanswered {
+		delete(r.holdSilent, jobID)
+		return
+	}
+	if r.holdSilent == nil {
+		r.holdSilent = make(map[string]bool)
+	}
+	r.holdSilent[jobID] = true
+}
+
+func (r *Runner) holdWasUnanswered(jobID string) bool {
+	r.boxMu.Lock()
+	defer r.boxMu.Unlock()
+	return r.holdSilent[jobID]
+}
+
+// noteUnsentBox records that the box of jobID is (or is not) shown now.
+func (r *Runner) noteUnsentBox(jobID string, shown bool) { r.noteBoxState(jobID, shown, true) }
+
+// noteBoxState records the box state of jobID, or forgets it (known
+// false): an unknown state is the absence of an entry.
+func (r *Runner) noteBoxState(jobID string, shown, known bool) {
+	r.boxMu.Lock()
+	defer r.boxMu.Unlock()
+	if !known {
 		delete(r.boxSeen, jobID)
 		return
 	}
 	if r.boxSeen == nil {
 		r.boxSeen = make(map[string]bool)
 	}
-	r.boxSeen[jobID] = true
+	r.boxSeen[jobID] = shown
 }
 
 // unsentBoxState reports, from records only (no agent call), whether jobID
-// is in the box state last time it was read.
-func (r *Runner) unsentBoxState(jobID string) bool {
+// is in the box state as last read or noted, and whether anything was.
+func (r *Runner) unsentBoxState(jobID string) (box, known bool) {
 	r.boxMu.Lock()
 	defer r.boxMu.Unlock()
-	return r.boxSeen[jobID]
+	box, known = r.boxSeen[jobID]
+	return box, known
 }
 
 // UnsentBoxState is unsentBoxState for the promote screen.
-func (r *Runner) UnsentBoxState(jobID string) bool { return r.unsentBoxState(jobID) }
+func (r *Runner) UnsentBoxState(jobID string) (box, known bool) { return r.unsentBoxState(jobID) }
 
 // OpenMasterLeaving is "Buka master": hold command to the candidate, then
 // mysql.unlockPromote with the candidate's set from its answer.
-func (r *Runner) OpenMasterLeaving(ctx context.Context, jobID, actor string) error {
-	_, err := r.OpenMaster(ctx, jobID, actor)
+func (r *Runner) OpenMasterLeaving(ctx context.Context, jobID, actor string, consented int) error {
+	_, err := r.OpenMaster(ctx, jobID, actor, consented)
 	return err
 }
 
@@ -263,7 +337,7 @@ func (r *Runner) OpenMasterLeaving(ctx context.Context, jobID, actor string) err
 //     record opened with the line P152.
 //
 // The master is marked in flight from before the hold to the end.
-func (r *Runner) OpenMaster(ctx context.Context, jobID, actor string) (UnlockOutcome, error) {
+func (r *Runner) OpenMaster(ctx context.Context, jobID, actor string, consented int) (UnlockOutcome, error) {
 	t, err := r.unlockFirstChecks(jobID, false)
 	if err != nil {
 		return 0, err
@@ -276,10 +350,12 @@ func (r *Runner) OpenMaster(ctx context.Context, jobID, actor string) (UnlockOut
 		return 0, &UnlockLockError{Code: UnlockNotBox, Master: masterName}
 	}
 	o, err := r.readOwn(ctx, t.master, t.candidate)
-	if err != nil || !o.BothOn || o.Own == 0 {
+	if err != nil || !o.BothOn || o.Own == 0 || o.Own != consented {
 		if err != nil {
 			r.log.Info("open master: read failed", "job", jobID, "err", logErr(err))
 		}
+		// Also when the count read now is not the one the operator was shown
+		// and ticked: nothing is sent.
 		return 0, &UnlockLockError{Code: UnlockNotBox, Master: masterName}
 	}
 	if old := r.oldBoxAgent(t); old != "" {
@@ -314,12 +390,29 @@ func (r *Runner) OpenMaster(ctx context.Context, jobID, actor string) (UnlockOut
 		default:
 			herr = &UnlockLockError{Code: UnlockHoldUnanswered, Master: masterName, Candidate: candName}
 		}
+		// What the panel knows of its own earlier press picks the tail, never
+		// the agent's words: a hold not answered may still wait.
+		if herr.Code == UnlockHoldRefused {
+			herr.AfterUnanswered = r.holdWasUnanswered(jobID)
+		}
+		r.noteHoldUnanswered(jobID, herr.Code == UnlockHoldUnanswered)
 		r.logUnlockRefusal(jobID, herr)
 		return 0, herr
 	}
+	r.noteHoldUnanswered(jobID, false)
+	// The count of the answered set against the master's, which must be
+	// the one consented to; else nothing is sent and the candidate stays held.
 	own, _, err := compareSets(hold.GTIDExecuted, o.MasterSet)
-	if err != nil {
-		own = o.Own
+	if err != nil || own != consented {
+		r.log.Warn("open master: the held candidate's count is not the consented one", "job", jobID,
+			"consented", consented, "own", own, "err", logErr(err))
+		cerr := &UnlockLockError{Code: UnlockCountChanged, Master: masterName, Candidate: candName, OwnCount: own,
+			Consented: consented}
+		if err != nil {
+			cerr.Code = UnlockHoldUnanswered
+		}
+		r.logUnlockRefusal(jobID, cerr)
+		return 0, cerr
 	}
 	line := func(out UnlockOutcome) string {
 		if out == UnlockNotLocked {

@@ -492,7 +492,7 @@ func TestEmergencyLockWindowTextT15(t *testing.T) {
 // could not record.
 const (
 	wantP10 = `Agent master db-master sudah membuka kunci promote, tetapi panel tidak mencatatnya karena pekerjaan atau topologi berubah saat perintah berjalan. Master itu sekarang tidak lagi dikunci oleh promote ini. Periksa pekerjaan promote yang lebih baru di halaman Pekerjaan sebelum melakukan apa pun pada master ini.`
-	wantP11 = `Kunci promote master db-master sedang dibuka dari panel; tunggu sampai selesai (paling lama dua menit), lalu coba lagi.`
+	wantP11 = `Kunci promote master db-master sedang dibuka dari panel; tunggu sampai selesai (paling lama dua menit untuk "Buka kunci promote", empat menit untuk "Buka master"), lalu coba lagi.`
 )
 
 // unlockInFlightNow reports whether an unlock of master is marked in flight.

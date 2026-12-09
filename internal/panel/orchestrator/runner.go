@@ -211,6 +211,8 @@ type Runner struct {
 	// last time it read them (unsentBoxState); guarded by boxMu.
 	boxMu   sync.Mutex
 	boxSeen map[string]bool
+	// holdSilent: the jobs whose last hold ("Buka master") was not answered; boxMu.
+	holdSilent map[string]bool
 	// cancelChecked, when set (tests), runs in Cancel between its check of
 	// the stored job and the cancel it hands to the job's goroutine.
 	cancelChecked func(jobID string)

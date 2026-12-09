@@ -83,8 +83,8 @@ type Orchestrator interface {
 	// UnsentBoxState says, from records, whether the box was shown when last
 	// read.
 	UnsentDecision(ctx context.Context, jobID string) (orchestrator.UnsentBox, error)
-	OpenMaster(ctx context.Context, jobID, actor string) (orchestrator.UnlockOutcome, error)
-	UnsentBoxState(jobID string) bool
+	OpenMaster(ctx context.Context, jobID, actor string, consented int) (orchestrator.UnlockOutcome, error)
+	UnsentBoxState(jobID string) (box, known bool)
 	UnlockLockJob(masterID int64) (jobID string, sent bool, err error)
 	// LockRecords are the standing lock records of the master's planned
 	// promotes, newest first; it writes nothing (K10). The promote screen

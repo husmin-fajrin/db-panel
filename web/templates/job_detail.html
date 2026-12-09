@@ -91,6 +91,7 @@
         {{else}}
         <form method="post" action="/jobs/{{$.Job.ID}}/open-master" class="flex w-full flex-col items-start gap-2" data-unsent-box>
           <p class="text-sm">{{.Text}}</p>
+          <input type="hidden" name="own_count" value="{{.OwnCount}}">
           <label class="flex items-start gap-2" data-open-master-tick>
             <input type="checkbox" class="checkbox checkbox-sm" name="ack_own" value="1" required>
             <span>{{.TickText}}</span>
