@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.69 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.70 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -90,6 +90,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.67 | D6 | Panel: promote darurat ke server yang ditahan bila tidak ada replika lain yang terdaftar (butir 2) |
 | 0.2.68 | D7 | Agent: tanda niat di kandidat sebelum membuka tulis (butir 1) |
 | 0.2.69 | D8 | Agent: tanda niat di master: penjaga dan buka kunci promote (butir 1) |
+| 0.2.70 | D9 | Panel: kalimat penutup "Buka kunci promote" selagi promote masih berjalan di kandidat (butir 1) |
 
 ## 0.2.0 dan sebelumnya
 
