@@ -253,3 +253,7 @@
 - D9 M2: a writable candidate with a pending promote request keeps T11c; its "kunci lagi" advice could be followed too early.
 - D9 M3: no test for P133's condition with an unreadable candidate status (falls to T11, covered elsewhere).
 - D9 (report): one whole-package run of internal/panel/orchestrator failed once, test name not captured; two later runs green.
+- D10 m1: holdCandidate does not use promoteRequestsSeen; a promote crossing the hold keeps a stale heldBefore and, failing with the old master unreadable, can remove the command's hold and start replication (flags stay ON).
+- D10 m3: the unlock refusal for "another server at the candidate's address" still starts "tidak bisa dibaca" (guard got P251).
+- D10 m4: P250 is checked before the role refusal.
+- D10 (outside): comment at promote.go:672-674 says only releaseHold's proof or a repoint ends a hold; a restore without the own uuid also does.
