@@ -279,3 +279,10 @@
 - D13a M3: a hold write that cannot remove the mark writes no hold at all, every round; the server stays on P182 instead of P183.
 - D13a M4: a running promote job can write the mark back over a hold when mysql.setReadOnly on arrives between the mark and the marker rewrite (not serialized with a promote); checkResume marks a held server that is still writable.
 - D13a M5: two proxy assertions in TestQuarantineThenReplicaKeepsGuard (Allow returning nil; pure ResumeOpen check).
+- D13b M3: when rule 1a passes, a record of another old master is replaced without a job-log line and without a test (not a two-writer path).
+- D13b M5: TestResumeUnprovedUsesSameEmergencyCheck proves the shared check by parsing source, not by recording calls.
+- D13b cannot-verify → D16b: the job page must give a real exit for P158 and P264 (refused Ulangi on a locked, channel-less candidate); the leftover page and the old master's extra rows (M4).
+- D13b → D16b (must check, measured): P264 with state P266 names the job page, where "Ulangi" resends planned and is refused again; the only emergency sender is "Promote darurat" on the master page. D16b's job-page text for this state must name emergency promote, and an e2e must show that screen offers a held candidate with no channel (promote_view.go:342-354 can exclude held candidates, P168). If it does not, the state has no exit.
+- D13b M-a: after a relay-wait timeout the applier still runs, so P271 (and the older "diabaikan" line on the verified path) can count transactions applied milliseconds later.
+- D13b M-b: when applyRelayUnproved returns an error (cancelled job, P275, failed status read) the old-master-only line is never logged, not on the rerun either.
+- D13b: P277 has no test (count parse failure not producible from MySQL output).
