@@ -238,3 +238,9 @@
 - D6 F-M2: OwnCount is 0 when the master's GTID set or UUID is unknown; P163 then shows without its second sentence.
 - D6 F-M3: P168 edges — two held servers name each other and both are refused; an "other" replica with a running job is named but Lepas replika is refused while it is busy.
 - D6 (cannot verify): a held replica row that is also Paused would be refused "Dihentikan" as an emergency candidate with no exit named; check together with D5 M2.
+- D7 M-1: TestOldMasterAgentBehavesAsToday fakes the read with ReadPeer, so the real NULL-sign path is not exercised.
+- D7 M-4: exactStatements unused with a wrong comment; measDB comment says measConn; peerFlagsFirst/peerBetween also fire for plain ReadPeer.
+- D7 (outside): takeSign opens with h.Open, not openAdmin; a login failure there carries raw driver text.
+- D7 (cannot verify): where a MySQL restart takes a candidate with read_only OFF persisted and super_read_only ON.
+- Gate: testmysql TestRestartRightAfterKill fails under full-gate load (mysqld in state D when the test expects an unreaped zombie); passes alone.
+- D7 re-review N-3: resetPersistProblems applies a ToUpper index to the original text (misaligned after invalid UTF-8 or case-length changes); other guard gaps listed in task-D7-rereview-1.md (RESET/PERSIST split across literals, `//` line inside a raw string, SET PERSIST_ONLY not covered).
