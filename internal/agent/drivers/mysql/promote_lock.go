@@ -141,6 +141,24 @@ func (d *Driver) registerPromote(reg *commands.Registry) {
 		return res, nil
 	})
 
+	reg.Register("mysql.holdCandidate", func(ctx context.Context, _ json.RawMessage) (any, error) {
+		if err := d.allow("mysql.holdCandidate", nil); err != nil {
+			return nil, err
+		}
+		h, err := d.host()
+		if err != nil {
+			return nil, err
+		}
+		d.promoteMu.Lock()
+		defer d.promoteMu.Unlock()
+		res, err := d.holdCandidate(ctx, h)
+		if err != nil {
+			return nil, err
+		}
+		d.log("mysql candidate held", "held_since", res.HeldSince)
+		return res, nil
+	})
+
 	reg.Register("mysql.unlockPromote", func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p proto.UnlockPromoteParams
 		if err := json.Unmarshal(params, &p); err != nil {
@@ -148,6 +166,16 @@ func (d *Driver) registerPromote(reg *commands.Registry) {
 		}
 		if err := validatePeer(&p.Candidate, "kandidat:"); err != nil {
 			return nil, err
+		}
+		// A field that is sent empty is not the same as no field.
+		var sent map[string]json.RawMessage
+		_ = json.Unmarshal(params, &sent)
+		var approved *string
+		if _, ok := sent["candidate_gtid"]; ok {
+			if err := validApprovedSet(p.CandidateGTID); err != nil {
+				return nil, err
+			}
+			approved = &p.CandidateGTID
 		}
 		if err := d.allow("mysql.unlockPromote", p); err != nil {
 			return nil, err
@@ -161,7 +189,7 @@ func (d *Driver) registerPromote(reg *commands.Registry) {
 		}
 		d.promoteMu.Lock()
 		defer d.promoteMu.Unlock()
-		if err := d.unlockPromote(ctx, h, p.Candidate); err != nil {
+		if err := d.unlockPromote(ctx, h, p.Candidate, approved); err != nil {
 			return nil, err
 		}
 		d.log("mysql promotion lock cancelled", "candidate", peerKey(p.Candidate))
@@ -672,7 +700,14 @@ func (d *Driver) now() time.Time {
 // with c's account, all under this server's unlock sign (openUnderSign): one that cannot be read keeps the lock; one that is a
 // writable master holding this server's transactions quarantines this
 // server, as the guard does. The caller holds promoteMu.
-func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred) error {
+//
+// approved, when not nil, is the candidate's gtid_executed the
+// administrator approved (mysql.holdCandidate's answer): the candidate may
+// then hold transactions of its own, but only while its set is exactly
+// that one (P153 otherwise); the checks of its set that refuse a candidate
+// with own transactions (P91, unlockOwnText) are not made. Its flags, its
+// open sign and every listed replica are checked as without it.
+func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred, approved *string) error {
 	key := peerKey(c)
 	l, locked, err := d.pins.ReadLock()
 	switch {
@@ -702,6 +737,21 @@ func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred) er
 	check := func(cst PeerState) error {
 		if !cst.Reachable || AppsWrite(cst.ReadOnly) {
 			return unlockCandidateRefusal(key, peerKey(at), cst, l.Deadline)
+		}
+		if approved != nil {
+			// Both flags ON first (the candidate may not be writable for
+			// anyone), then the set: exactly the approved one.
+			if err := unlockCandidateRefusal(key, peerKey(at), cst, l.Deadline); err != nil {
+				return err
+			}
+			same, err := sameGTIDSet(ctx, db, cst.GTIDExecuted, *approved)
+			if err != nil {
+				return fmt.Errorf("%w; kunci tidak dibuka", err)
+			}
+			if !same {
+				return &commands.ParamError{Msg: fmt.Sprintf(textCandidateChanged, key)}
+			}
+			return nil
 		}
 		// A candidate whose set says nothing of its transactions may hold
 		// writes of its own: unknown, never "nothing own" (P91).

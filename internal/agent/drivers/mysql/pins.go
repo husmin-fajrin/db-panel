@@ -132,6 +132,8 @@ var roleRefuses = map[string]map[string]bool{
 		// Only a finished rebuild or root on the host ends a quarantine.
 		"mysql.releaseRole":   true,
 		"mysql.unlockPromote": true,
+		// Holding a candidate belongs to a replica about to be promoted.
+		"mysql.holdCandidate": true,
 		// An approval is for a rebuild, which never installs MySQL.
 		"mysql.install": true,
 	},

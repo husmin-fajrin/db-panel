@@ -97,6 +97,7 @@ var strictCommands = map[string]strictClass{
 	"mysql.promote":        strictRoleRefused,
 	"mysql.repoint":        strictRoleRefused,
 	"mysql.unlockPromote":  strictRoleRefused,
+	"mysql.holdCandidate":  strictRoleRefused,
 	"mysql.releaseRole":    strictRoleRefused,
 }
 

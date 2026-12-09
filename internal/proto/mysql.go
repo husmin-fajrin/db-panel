@@ -420,8 +420,26 @@ type RecordReplicasResult struct {
 
 // UnlockPromoteParams are the parameters of mysql.unlockPromote: the
 // lock's candidate, which must still be a replica.
+//
+// CandidateGTID, when the field is sent, is the candidate's gtid_executed
+// the administrator approved (read from a held candidate, mysql.holdCandidate):
+// the master is opened beside a candidate holding transactions of its own
+// only while the candidate's set is exactly this one. Sent empty it is a
+// parameter error, never "no field".
 type UnlockPromoteParams struct {
-	Candidate PeerCred `json:"candidate"`
+	Candidate     PeerCred `json:"candidate"`
+	CandidateGTID string   `json:"candidate_gtid,omitempty"`
+}
+
+// HoldCandidateResult is the answer of mysql.holdCandidate (no
+// parameters): the candidate after it was held, the flags and the GTID
+// set read on the session that held its open sign, and when the hold
+// record began (unix seconds; kept when the server was held already).
+type HoldCandidateResult struct {
+	ReadOnly      bool   `json:"read_only"`
+	SuperReadOnly bool   `json:"super_read_only"`
+	GTIDExecuted  string `json:"gtid_executed"`
+	HeldSince     int64  `json:"held_since"`
 }
 
 // Promotion modes of mysql.promote.

@@ -1,0 +1,618 @@
+package mysql_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+// Texts of Task D10, spelled out (P153 and P154 verbatim from the design).
+const (
+	textHoldPending = "server ini tidak ditahan: pekerjaan promote masih berjalan di server ini; tunggu sampai berakhir, lalu tekan lagi"
+	textChanged     = "isi kandidat 10.9.9.9:3306 berubah sejak tindakan ini disetujui (set GTID-nya tidak lagi sama); kunci tidak dibuka. " +
+		"Buka pekerjaan promote itu lagi dan periksa angkanya"
+)
+
+func textHoldNotReplica(role string) string {
+	return fmt.Sprintf("server ini tidak ditahan: server ini dipin sebagai %s, bukan replika", role)
+}
+
+// holdResp dispatches mysql.holdCandidate on the rig's candidate.
+func (r *promoteRig) holdResp() proto.Response { return r.dispatch("mysql.holdCandidate", nil) }
+
+func (r *promoteRig) holdRecord() (mysql.Hold, bool) {
+	r.t.Helper()
+	h, ok, err := r.d.Pins().ReadHold()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return h, ok
+}
+
+// replicaStopped reports whether neither replication thread runs.
+func replicaStopped(t *testing.T, db *sql.DB) bool {
+	t.Helper()
+	row := replicaRow(t, db)
+	return row == nil || (row["Replica_IO_Running"] == "No" && row["Replica_SQL_Running"] == "No")
+}
+
+// wantNothingSent fails when the general log holds a statement that
+// changes the candidate (the sign, the stop, the lock statements).
+// The attempt to take the sign (GET_LOCK, which answered 0) is a
+// statement too: signTried says it was sent.
+func wantNothingSent(t *testing.T, db *sql.DB, when string, signTried bool) {
+	t.Helper()
+	bads := []string{"STOP REPLICA", "SET PERSIST"}
+	if !signTried {
+		bads = append(bads, "GET_LOCK('dbpanel_promote_open'")
+	}
+	for _, st := range loggedStatements(t, db) {
+		for _, bad := range bads {
+			if strings.Contains(st.Text, bad) {
+				t.Errorf("%s: statement %q was sent", when, st.Text)
+			}
+		}
+	}
+}
+
+// TestHoldCandidateRefusals: the three refusals leave everything as it
+// was: no statement sent, no hold record, the flags and replication
+// untouched.
+func TestHoldCandidateRefusals(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(r *promoteRig) (want string)
+	}{
+		{"P154 promote running", func(r *promoteRig) string {
+			r.reg.NoteRead("mysql.promote")
+			t.Cleanup(func() { r.reg.NoteAnswered("mysql.promote", true) })
+			return textHoldPending
+		}},
+		{"P130 open sign held", func(r *promoteRig) string {
+			id := holdSign(t, r.rdb, mysql.SignPromoteOpen)
+			return fmt.Sprintf(mysql.TextSignOpenHeld, fmt.Sprint(id))
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newPromoteRig(t)
+			want := c.setup(r)
+			enableGeneralLog(t, r.rdb)
+			resp := r.holdResp()
+			if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams || resp.Error.Message != want {
+				t.Fatalf("hold = %+v, want bad_params %q", resp, want)
+			}
+			wantNothingSent(t, r.rdb, c.name, strings.HasPrefix(c.name, "P130"))
+			if _, ok := r.holdRecord(); ok {
+				t.Error("a hold record was written")
+			}
+			if sro, ro := readOnly(t, r.rdb); !sro || !ro {
+				t.Errorf("flags = %v/%v, want ON/ON as before", sro, ro)
+			}
+			if replicaStopped(t, r.rdb) {
+				t.Error("replication was stopped")
+			}
+		})
+	}
+}
+
+// TestHoldCandidateOnlyOnReplica: a master and an unassigned server get
+// P154 with the second cause, and nothing is sent; a quarantined server is
+// refused by the role table.
+func TestHoldCandidateOnlyOnReplica(t *testing.T) {
+	for _, role := range []string{"master", "unassigned", "quarantined"} {
+		t.Run(role, func(t *testing.T) {
+			inst := testmysql.Start(t, testmysql.Options{})
+			db := rootDB(t, inst)
+			enableGeneralLog(t, db)
+			pins := ""
+			if role == "quarantined" {
+				pins = "127.0.0.1:3399"
+			}
+			r := newPinRig(t, inst.Host(), pinDir(t, role, pins))
+			resp := r.dispatch("mysql.holdCandidate", nil)
+			if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams {
+				t.Fatalf("hold on %s = %+v, want bad_params", role, resp)
+			}
+			if role == "quarantined" {
+				if !strings.Contains(resp.Error.Message, "perintah mysql.holdCandidate ditolak") {
+					t.Errorf("quarantined: %q, want the role table's refusal", resp.Error.Message)
+				}
+			} else if resp.Error.Message != textHoldNotReplica(role) {
+				t.Errorf("%s: %q, want %q", role, resp.Error.Message, textHoldNotReplica(role))
+			}
+			wantNothingSent(t, db, role, false)
+			if _, ok, _ := r.d.Pins().ReadHold(); ok {
+				t.Error("a hold record was written")
+			}
+		})
+	}
+}
+
+// TestHoldCandidateStopsReplicationAlways: STOP REPLICA is sent even when
+// both flags are ON already and replication is stopped; on a server with
+// no channel it is no error.
+func TestHoldCandidateStopsReplicationAlways(t *testing.T) {
+	t.Run("running", func(t *testing.T) {
+		r := newPromoteRig(t)
+		enableGeneralLog(t, r.rdb)
+		if replicaStopped(t, r.rdb) {
+			t.Fatal("rig replication is not running")
+		}
+		if resp := r.holdResp(); !resp.OK {
+			t.Fatalf("hold = %+v", resp.Error)
+		}
+		if n := exactStatements(t, r.rdb, "STOP REPLICA"); n != 1 {
+			t.Errorf("STOP REPLICA sent %d times, want 1", n)
+		}
+		if !replicaStopped(t, r.rdb) {
+			t.Error("replication still runs")
+		}
+	})
+	t.Run("already stopped", func(t *testing.T) {
+		r := newPromoteRig(t)
+		execAll(t, r.rdb, "STOP REPLICA")
+		enableGeneralLog(t, r.rdb)
+		if resp := r.holdResp(); !resp.OK {
+			t.Fatalf("hold = %+v", resp.Error)
+		}
+		if n := exactStatements(t, r.rdb, "STOP REPLICA"); n != 1 {
+			t.Errorf("STOP REPLICA sent %d times with replication stopped already, want 1", n)
+		}
+	})
+	t.Run("no channel", func(t *testing.T) {
+		inst := testmysql.Start(t, testmysql.Options{})
+		db := rootDB(t, inst)
+		execAll(t, db, "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+		enableGeneralLog(t, db)
+		r := newPinRig(t, inst.Host(), pinDir(t, "replica", "127.0.0.1:3399"))
+		resp := r.dispatch("mysql.holdCandidate", nil)
+		if !resp.OK {
+			t.Fatalf("hold without a channel = %+v", resp.Error)
+		}
+		if n := exactStatements(t, db, "STOP REPLICA"); n != 1 {
+			t.Errorf("STOP REPLICA sent %d times, want 1", n)
+		}
+		if _, ok, err := r.d.Pins().ReadHold(); err != nil || !ok {
+			t.Errorf("hold record = %v, %v; want written", ok, err)
+		}
+	})
+}
+
+// TestHoldCandidateLocksWritable: OFF/OFF and ON/OFF both end ON/ON,
+// running and stored.
+func TestHoldCandidateLocksWritable(t *testing.T) {
+	for _, st := range []struct {
+		name  string
+		setup []string
+	}{
+		{"OFF/OFF", []string{"SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF"}},
+		{"ON/OFF", []string{"SET PERSIST super_read_only = OFF", "SET PERSIST read_only = ON"}},
+	} {
+		t.Run(st.name, func(t *testing.T) {
+			r := newPromoteRig(t)
+			execAll(t, r.rdb, st.setup...)
+			var res proto.HoldCandidateResult
+			res = decode[proto.HoldCandidateResult](t, r.holdResp())
+			if !res.ReadOnly || !res.SuperReadOnly {
+				t.Errorf("answer flags = %v/%v, want ON/ON", res.ReadOnly, res.SuperReadOnly)
+			}
+			if sro, ro := readOnly(t, r.rdb); !sro || !ro {
+				t.Errorf("running flags = %v/%v, want ON/ON", sro, ro)
+			}
+			if p, q := persisted(t, r.rdb, "read_only"), persisted(t, r.rdb, "super_read_only"); p != "ON" || q != "ON" {
+				t.Errorf("stored flags = %q/%q, want ON/ON", p, q)
+			}
+		})
+	}
+}
+
+// TestHoldCandidateWritesHoldThenReleasesSign: replication is stopped and
+// both flags are ON before the hold record is written, and the sign is
+// still held while it is written and free once the command returned.
+func TestHoldCandidateWritesHoldThenReleasesSign(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.rdb, "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
+	var at struct {
+		wrote, signHeld, stopped, locked bool
+	}
+	t.Cleanup(mysql.SetHoldWrite(func(path string, v any, write func(string, any) error) error {
+		at.wrote = true
+		at.signHeld = signHolderOf(t, r.rdb, mysql.SignPromoteOpen) != 0
+		at.stopped = replicaStopped(t, r.rdb)
+		sro, ro := readOnly(t, r.rdb)
+		at.locked = sro && ro
+		return write(path, v)
+	}))
+	if resp := r.holdResp(); !resp.OK {
+		t.Fatalf("hold = %+v", resp.Error)
+	}
+	if !at.wrote || !at.signHeld || !at.stopped || !at.locked {
+		t.Errorf("at the hold write: %+v; want written with the sign held, replication stopped and both flags ON", at)
+	}
+	if h := signHolderOf(t, r.rdb, mysql.SignPromoteOpen); h != 0 {
+		t.Errorf("sign still held by %d after the command", h)
+	}
+	h, ok := r.holdRecord()
+	if !ok || h.Cause != mysql.HoldCauseCommand || h.OldSource != r.source {
+		t.Errorf("hold record = %+v, %v; want cause command, old source %s (the pinned source)", h, ok, r.source)
+	}
+}
+
+// TestHoldCandidateOldSourceFromPromoteRecord: with a promote record on
+// file the hold's old source is the record's.
+func TestHoldCandidateOldSourceFromPromoteRecord(t *testing.T) {
+	r := newPromoteRig(t)
+	const old = "10.1.2.3:3306"
+	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: old, At: time.Now().UTC().Truncate(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if resp := r.holdResp(); !resp.OK {
+		t.Fatalf("hold = %+v", resp.Error)
+	}
+	if h, ok := r.holdRecord(); !ok || h.OldSource != old || h.Cause != mysql.HoldCauseCommand {
+		t.Errorf("hold record = %+v, %v; want old source %s", h, ok, old)
+	}
+}
+
+// TestHoldCandidateTwiceChangesNothing: a second call on a held server
+// writes nothing (the record keeps its time, cause and old source, also
+// when another cause wrote it) and answers the state now.
+func TestHoldCandidateTwiceChangesNothing(t *testing.T) {
+	r := newPromoteRig(t)
+	first := decode[proto.HoldCandidateResult](t, r.holdResp())
+	before := pinFile(t, r.dir, mysql.HoldFile)
+	r.d.Now = func() time.Time { return time.Now().Add(3 * time.Hour) }
+	var writes atomic.Int32
+	t.Cleanup(mysql.SetHoldWrite(func(path string, v any, write func(string, any) error) error {
+		writes.Add(1)
+		return write(path, v)
+	}))
+	// A transaction on the master does not reach the stopped replica.
+	execAll(t, r.mdb, "INSERT INTO toko.t VALUES (1)")
+	second := decode[proto.HoldCandidateResult](t, r.holdResp())
+	if after := pinFile(t, r.dir, mysql.HoldFile); after != before {
+		t.Errorf("hold record changed:\n%s\n->\n%s", before, after)
+	}
+	if writes.Load() != 0 {
+		t.Errorf("hold record written %d times by the second call", writes.Load())
+	}
+	if second != first {
+		t.Errorf("second answer %+v, want %+v", second, first)
+	}
+	// Another cause's record is left as it is.
+	other := mysql.Hold{OldSource: "10.9.8.7:3306", At: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), Cause: mysql.HoldCauseRestore}
+	if err := r.d.Pins().ClearHold(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Pins().WriteHold(other); err != nil {
+		t.Fatal(err)
+	}
+	third := decode[proto.HoldCandidateResult](t, r.holdResp())
+	if h, ok := r.holdRecord(); !ok || h != other {
+		t.Errorf("hold record = %+v, %v; want %+v untouched", h, ok, other)
+	}
+	if third.HeldSince != other.At.Unix() {
+		t.Errorf("held_since = %d, want the record's %d", third.HeldSince, other.At.Unix())
+	}
+}
+
+// TestHoldCandidateAnswerReadAfterStop: the answer's GTID set is read on
+// the sign's session after STOP REPLICA and the lock statements, and it
+// is the set the server ends with.
+func TestHoldCandidateAnswerReadAfterStop(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.rdb, "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
+	for i := 0; i < 20; i++ {
+		execAll(t, r.mdb, fmt.Sprintf("INSERT INTO toko.t VALUES (%d)", 100+i))
+	}
+	enableGeneralLog(t, r.rdb)
+	res := decode[proto.HoldCandidateResult](t, r.holdResp())
+	sts := loggedStatements(t, r.rdb)
+	get := indexOfStatement(sts, func(s string) bool { return strings.Contains(s, "GET_LOCK('dbpanel_promote_open'") })
+	if get < 0 {
+		t.Fatal("the sign was not taken")
+	}
+	thread := sts[get].Thread
+	idx := func(match func(string) bool) int {
+		for i, s := range sts {
+			if s.Thread == thread && match(s.Text) {
+				return i
+			}
+		}
+		return -1
+	}
+	stop := idx(func(s string) bool { return s == "STOP REPLICA" })
+	super := idx(func(s string) bool { return s == "SET PERSIST super_read_only = ON" })
+	ro := idx(func(s string) bool { return s == "SET PERSIST read_only = ON" })
+	read := idx(func(s string) bool { return strings.Contains(s, "gtid_executed") })
+	if !(get < stop && stop < super && super < ro && ro < read) {
+		t.Errorf("order on the sign's session: GET_LOCK %d, STOP REPLICA %d, super %d, read_only %d, answer read %d; want ascending",
+			get, stop, super, ro, read)
+	}
+	if want := gtidExecuted(t, r.rdb); res.GTIDExecuted != want {
+		t.Errorf("answer gtid_executed = %q, want %q", res.GTIDExecuted, want)
+	}
+}
+
+// TestHoldCandidateFailureWritesNoHold: a lock statement or STOP REPLICA
+// that fails answers an error, writes no hold record, and starts nothing.
+func TestHoldCandidateFailureWritesNoHold(t *testing.T) {
+	for _, failing := range []string{"STOP REPLICA", "SET PERSIST super_read_only = ON", "SET PERSIST read_only = ON"} {
+		t.Run(failing, func(t *testing.T) {
+			r := newPromoteRig(t)
+			execAll(t, r.rdb, "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
+			t.Cleanup(mysql.SetFlagExec(func(e mysql.Execer) mysql.Execer {
+				return failOn{e, failing}
+			}))
+			resp := r.holdResp()
+			if resp.OK {
+				t.Fatalf("hold with %q failing = ok", failing)
+			}
+			if _, ok := r.holdRecord(); ok {
+				t.Error("a hold record was written")
+			}
+			if failing != "STOP REPLICA" && !replicaStopped(t, r.rdb) {
+				t.Error("replication runs again after the failure")
+			}
+			if h := signHolderOf(t, r.rdb, mysql.SignPromoteOpen); h != 0 {
+				t.Errorf("sign still held by %d", h)
+			}
+		})
+	}
+}
+
+// failOn fails the statement q and sends the others.
+type failOn struct {
+	mysql.Execer
+	q string
+}
+
+func (f failOn) ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	if q == f.q {
+		return nil, errors.New("statement refused by the test")
+	}
+	return f.Execer.ExecContext(ctx, q, args...)
+}
+
+// ownTransaction gives the candidate rig's replica a transaction of its
+// own (its own server_uuid in gtid_executed), and locks it again.
+func ownTransaction(t *testing.T, db *sql.DB, name string) {
+	t.Helper()
+	execAll(t, db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "CREATE DATABASE "+name,
+		"SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
+}
+
+// TestHoldCandidateThenPromote (Task D3, M2): what a later mysql.promote
+// does on a server held by this command (a hold record with no promote
+// record, replication stopped) when the old master cannot be read. The
+// outcome and its evidence are pinned:
+//   - a promote that fails after it changed replication does not trust the
+//     unreadable old master (the hold on file counts like an earlier
+//     promote record in openWrites); what decides is this server's own
+//     gtid_executed: with a transaction of its own the hold is kept and
+//     replication stays stopped; with none the hold is removed and
+//     replication starts again (nothing of its own to protect: the proof
+//     is local, not the old master's);
+//   - an emergency promote that finishes removes the hold, as every
+//     finished promote does (finishPromote).
+func TestHoldCandidateThenPromote(t *testing.T) {
+	t.Run("fails mid-way, a transaction of its own", func(t *testing.T) {
+		r := newPromoteRig(t)
+		ownTransaction(t, r.rdb, "ownx")
+		if resp := r.holdResp(); !resp.OK {
+			t.Fatalf("hold = %+v", resp.Error)
+		}
+		before := pinFile(t, r.dir, mysql.HoldFile)
+		r.masterDown()
+		holdSign(t, r.rdb, mysql.SignPromoteOpen)
+		d := r.run(r.params(proto.PromoteEmergency))
+		sro, ro := readOnly(t, r.rdb)
+		t.Logf("emergency promote on the held server with an own transaction, old master down, open sign held: ok=%v error=%q", d.OK, d.Error)
+		t.Logf("after: hold on file:\n%s\nsuper_read_only=%v read_only=%v replication stopped=%v",
+			pinFile(t, r.dir, mysql.HoldFile), sro, ro, replicaStopped(t, r.rdb))
+		if d.OK {
+			t.Fatal("promote finished with the sign held")
+		}
+		if got := pinFile(t, r.dir, mysql.HoldFile); got == "" {
+			t.Errorf("the hold was removed by a failed promote on a server with a transaction of its own")
+		} else if got != before && !strings.Contains(got, `"old_source"`) {
+			t.Errorf("hold record = %s", got)
+		}
+		if !replicaStopped(t, r.rdb) {
+			t.Error("replication runs again after the failed promote")
+		}
+		if !sro || !ro {
+			t.Errorf("flags = %v/%v, want ON/ON", sro, ro)
+		}
+	})
+	t.Run("fails mid-way, nothing of its own", func(t *testing.T) {
+		r := newPromoteRig(t)
+		if resp := r.holdResp(); !resp.OK {
+			t.Fatalf("hold = %+v", resp.Error)
+		}
+		r.masterDown()
+		holdSign(t, r.rdb, mysql.SignPromoteOpen)
+		d := r.run(r.params(proto.PromoteEmergency))
+		_, held := r.holdRecord()
+		t.Logf("emergency promote on the held server with nothing of its own, old master down, open sign held: ok=%v error=%q", d.OK, d.Error)
+		t.Logf("after: hold on file=%v replication stopped=%v", held, replicaStopped(t, r.rdb))
+		if d.OK {
+			t.Fatal("promote finished with the sign held")
+		}
+		if held || replicaStopped(t, r.rdb) {
+			t.Errorf("hold on file=%v, replication stopped=%v; want the hold removed and replication running (no transaction of its own)",
+				held, replicaStopped(t, r.rdb))
+		}
+	})
+	t.Run("emergency finishes", func(t *testing.T) {
+		r := newPromoteRig(t)
+		if resp := r.holdResp(); !resp.OK {
+			t.Fatalf("hold = %+v", resp.Error)
+		}
+		r.masterDown()
+		d := r.run(r.params(proto.PromoteEmergency))
+		_, held := r.holdRecord()
+		sro, ro := readOnly(t, r.rdb)
+		t.Logf("emergency promote on the held server, old master down: ok=%v error=%q; hold on file=%v, super_read_only=%v read_only=%v",
+			d.OK, d.Error, held, sro, ro)
+		if !d.OK || held {
+			t.Errorf("ok=%v, hold on file=%v; want the promote finished and the hold removed", d.OK, held)
+		}
+	})
+}
+
+// TestOpenMasterLeavingRealMysqld: two real servers. The candidate holds a
+// transaction of its own and the master is locked. Without the command the
+// master stays locked (unlockOwnText); after mysql.holdCandidate the
+// master opens with the set the command answered; one more transaction on
+// the candidate in between answers P153 and leaves the master locked,
+// also after the lock's deadline.
+func TestOpenMasterLeavingRealMysqld(t *testing.T) {
+	cinst := testmysql.Start(t, testmysql.Options{})
+	replUser(t, cinst)
+	cdb := rootDB(t, cinst)
+	key := net.JoinHostPort("127.0.0.1", strconv.Itoa(cinst.Port))
+	cand := proto.PeerCred{Host: "127.0.0.1", Port: cinst.Port, User: "dbpanel_repl", Password: replPassword}
+	r := newLockRig(t, key)
+	t.Cleanup(mysql.SetReadPeer(mysql.ReadPeer))
+	t.Cleanup(mysql.SetReadPeerSign(mysql.ReadPeerSign))
+	execAll(t, cdb, "RESET MASTER")
+	r.asReplica(cinst)
+	execAll(t, cdb, "SET PERSIST super_read_only = ON", "SET PERSIST read_only = ON")
+	ca := newPinRig(t, cinst.Host(), pinDir(t, "replica", "127.0.0.1:3399"))
+	own := func(name string) {
+		execAll(t, cdb, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "CREATE DATABASE "+name,
+			"SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
+	}
+	lock := func() {
+		execAll(t, r.db, "SET PERSIST super_read_only = ON")
+		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: key, Addr: "127.0.0.1", Deadline: r.deadline}); err != nil {
+			t.Fatal(err)
+		}
+		r.d.ArmGuard(cand)
+	}
+	lock()
+	own("own1")
+
+	resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: cand})
+	wantRefused(t, "unlock without the command", resp, "memuat transaksi yang tidak ada di master ini")
+	r.wantLocked("without the command")
+
+	held := decode[proto.HoldCandidateResult](t, ca.dispatch("mysql.holdCandidate", nil))
+	if !held.ReadOnly || !held.SuperReadOnly || !strings.Contains(held.GTIDExecuted, ":1") {
+		t.Fatalf("hold answer = %+v", held)
+	}
+	resp = r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: cand, CandidateGTID: held.GTIDExecuted})
+	if !resp.OK {
+		t.Fatalf("unlock with the answered set = %+v", resp.Error)
+	}
+	wantOpen(t, r, "unlocked with the approved set")
+	if _, err := r.db.Exec("INSERT INTO lockrig.t VALUES (100)"); err != nil {
+		t.Errorf("the master cannot be written after the unlock: %v", err)
+	}
+
+	// Locked again; one more transaction lands on the candidate after the
+	// set was approved.
+	lock()
+	own("own2")
+	wantChanged := fmt.Sprintf("isi kandidat %s berubah sejak tindakan ini disetujui (set GTID-nya tidak lagi sama); kunci tidak dibuka. "+
+		"Buka pekerjaan promote itu lagi dan periksa angkanya", key)
+	resp = r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: cand, CandidateGTID: held.GTIDExecuted})
+	wantRefused(t, "unlock with a stale set", resp, wantChanged)
+	if resp.Error != nil && resp.Error.Message != wantChanged {
+		t.Errorf("message = %q, want %q", resp.Error.Message, wantChanged)
+	}
+	r.wantLocked("stale set")
+	// Past the lock's deadline the guard keeps the lock for a candidate with
+	// a transaction of its own, and the stale set still opens nothing.
+	r.tick(2 * time.Hour)
+	r.wantLocked("guard after the deadline")
+	resp = r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: cand, CandidateGTID: held.GTIDExecuted})
+	wantRefused(t, "unlock with a stale set after the deadline", resp, wantChanged)
+	r.wantLocked("stale set after the deadline")
+}
+
+// TestHoldCandidateLatePromoteDoesNotOpen: a mysql.promote request read
+// before the master was opened, and held at its first job log line until
+// after, reads the master under the candidate's sign, finds it writable,
+// and opens nothing on the candidate.
+func TestHoldCandidateLatePromoteDoesNotOpen(t *testing.T) {
+	for _, own := range []bool{true, false} {
+		t.Run(fmt.Sprintf("transaction of its own %v", own), func(t *testing.T) { latePromote(t, own) })
+	}
+}
+
+func latePromote(t *testing.T, own bool) {
+	r := signRig(t)
+	if own {
+		ownTransaction(t, r.rdb, "ownx")
+	}
+	if resp := r.holdResp(); !resp.OK {
+		t.Fatalf("hold = %+v", resp.Error)
+	}
+	ev := newHeldEvents()
+	runner := jobs.NewRunner(ev, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d2 := &mysql.Driver{Host: r.replica.Host(), PinDir: r.dir, Jobs: runner}
+	reg := commands.NewRegistry()
+	runner.Register(reg)
+	d2.Register(reg)
+	release := ev.holdLogs()
+	reg.NoteRead("mysql.promote")
+	resp := reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.promote", Params: mustJSON(t, r.params(proto.PromotePlanned))})
+	reg.NoteAnswered("mysql.promote", resp.OK)
+	if !resp.OK {
+		t.Fatalf("promote request = %+v", resp.Error)
+	}
+	select {
+	case <-ev.held:
+	case <-time.After(time.Minute):
+		t.Fatal("the promote job never reached its first log line")
+	}
+	if !d2.PromoteRequestPending() {
+		t.Fatal("no promote request pending while the job waits")
+	}
+	// The master is opened (what its agent does for an approved set).
+	execAll(t, r.mdb, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+	release()
+	var done proto.JobDone
+	select {
+	case done = <-ev.done:
+	case <-time.After(5 * time.Minute):
+		t.Fatal("the promote job did not end")
+	}
+	t.Logf("late promote on the held candidate, master opened meanwhile: ok=%v error=%q", done.OK, done.Error)
+	if done.OK {
+		t.Error("the late promote finished: the candidate opened beside an open master")
+	}
+	if sro, ro := readOnly(t, r.rdb); !sro || !ro {
+		t.Errorf("candidate flags = %v/%v, want ON/ON: it must not open", sro, ro)
+	}
+	if own {
+		// Nothing proves the candidate holds nothing the master lacks: the
+		// hold stays and replication stays stopped.
+		if _, ok := r.holdRecord(); !ok {
+			t.Error("the hold was removed by the late promote on a candidate with a transaction of its own")
+		}
+		if !replicaStopped(t, r.rdb) {
+			t.Error("replication runs again after the late promote")
+		}
+	} else if !strings.Contains(done.Error, "bisa ditulis lagi sebelum tulis dibuka di sini") {
+		t.Errorf("error = %q, want the read of the master under the sign to be what stopped it", done.Error)
+	}
+}

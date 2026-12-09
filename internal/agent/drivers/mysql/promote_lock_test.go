@@ -2442,3 +2442,168 @@ func TestGuardOpenKeepsLockWrittenInItsWindow(t *testing.T) {
 		t.Errorf("lock after the round = %+v, %v, %v; want lock-master's", l, ok, err)
 	}
 }
+
+// relock puts the rig back under its promote lock, both flags ON, after a
+// case that opened it.
+func (r *lockRig) relock() {
+	r.t.Helper()
+	execAll(r.t, r.db, "SET PERSIST super_read_only = ON")
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline}); err != nil {
+		r.t.Fatal(err)
+	}
+	r.d.ArmGuard(guardCandidate)
+}
+
+const candUUID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+// TestUnlockWithCandidateGTIDMatrix: mysql.unlockPromote opens beside a
+// candidate holding a transaction of its own only with the field, both
+// flags ON, the open sign free and the candidate's set exactly the
+// approved one; every other cell leaves the lock. Without the field the
+// candidate's own transaction still refuses.
+func TestUnlockWithCandidateGTIDMatrix(t *testing.T) {
+	r := newLockRig(t, guardCandidateKey)
+	s := newSignReads(t, r)
+	base := gtidExecuted(t, r.db)
+	actual := base + "," + candUUID + ":1"
+	const textBadSet = "set GTID kandidat yang disetujui tidak sah; kunci tidak dibuka"
+	sets := []struct {
+		name  string
+		field string
+		same  bool
+	}{
+		{"same", actual, true},
+		{"same reordered", candUUID + ":1," + base, true},
+		{"more than approved", base, false}, // the candidate holds more than was approved
+		{"less than approved", actual + "," + candUUID + ":3-4", false},
+		{"invalid", "bukan set gtid", false},
+	}
+	flags := []struct {
+		name    string
+		sro, ro bool
+	}{{"ON/ON", true, true}, {"ON/OFF", false, true}, {"OFF/OFF", false, false}}
+	for _, set := range sets {
+		for _, fl := range flags {
+			for _, signHeld := range []bool{false, true} {
+				name := fmt.Sprintf("field %s, flags %s, sign held %v", set.name, fl.name, signHeld)
+				t.Run(name, func(t *testing.T) {
+					r.relock()
+					s.candState = mysql.PeerState{Reachable: true, SuperReadOnly: fl.sro, ReadOnly: fl.ro, GTIDExecuted: actual}
+					s.candHeld = nil
+					if signHeld {
+						s.candHeld = func(int) int { return 88 }
+					}
+					resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate, CandidateGTID: set.field})
+					wantOpened := set.same && fl.sro && fl.ro && !signHeld
+					if wantOpened {
+						if !resp.OK {
+							t.Fatalf("unlock = %+v, want it to open", resp.Error)
+						}
+						wantOpen(t, r, name)
+						return
+					}
+					if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams {
+						t.Fatalf("unlock = %+v, want refused", resp)
+					}
+					r.wantLocked(name)
+					msg := resp.Error.Message
+					switch {
+					case set.name == "invalid":
+						if msg != textBadSet {
+							t.Errorf("message = %q, want %q", msg, textBadSet)
+						}
+					case signHeld:
+						if !strings.Contains(msg, "sedang membuka tulis") {
+							t.Errorf("message = %q, want P132", msg)
+						}
+					case fl.ro && fl.sro:
+						if msg != textChanged {
+							t.Errorf("message = %q, want P153 %q", msg, textChanged)
+						}
+					default:
+						if msg == textChanged {
+							t.Errorf("P153 with the candidate's flags %s: %q", fl.name, msg)
+						}
+					}
+				})
+			}
+		}
+	}
+	t.Run("without the field the own transaction still refuses", func(t *testing.T) {
+		r.relock()
+		s.candState = mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: actual}
+		s.candHeld = nil
+		resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate})
+		wantRefused(t, "unlock without the field", resp, "memuat transaksi yang tidak ada di master ini ("+candUUID+":1)")
+		r.wantLocked("no field")
+	})
+	t.Run("without the field a candidate with nothing own opens as before", func(t *testing.T) {
+		r.relock()
+		s.candState = mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: base}
+		resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate})
+		if !resp.OK {
+			t.Fatalf("unlock = %+v", resp.Error)
+		}
+		wantOpen(t, r, "no field, nothing own")
+	})
+	t.Run("an empty field is a parameter error", func(t *testing.T) {
+		r.relock()
+		s.candState = mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: actual}
+		resp := r.dispatch("mysql.unlockPromote", map[string]any{"candidate": guardCandidate, "candidate_gtid": ""})
+		wantRefused(t, "unlock with an empty field", resp, textBadSet)
+		r.wantLocked("empty field")
+	})
+	t.Run("an invalid field is refused before anything is read", func(t *testing.T) {
+		r.relock()
+		before := len(s.reads())
+		resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate, CandidateGTID: "x:y"})
+		wantRefused(t, "unlock with an invalid field", resp, textBadSet)
+		if n := len(s.reads()); n != before {
+			t.Errorf("%d reads of other servers made for an invalid field", n-before)
+		}
+		r.wantLocked("invalid field")
+	})
+}
+
+// TestUnlockWithCandidateGTIDStillReadsListed: with the field the replicas
+// the lock lists are read as before: an unreadable one keeps the lock, a
+// writable one with this server's transactions quarantines it, and all
+// read-only ones let it open.
+func TestUnlockWithCandidateGTIDStillReadsListed(t *testing.T) {
+	r := listedRig(t)
+	s := newSignReads(t, r)
+	base := gtidExecuted(t, r.db)
+	actual := base + "," + candUUID + ":1"
+	s.candState = mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: actual}
+	params := proto.UnlockPromoteParams{Candidate: guardCandidate, CandidateGTID: actual}
+
+	s.listedSt = mysql.PeerState{Err: "connection refused"}
+	resp := r.dispatch("mysql.unlockPromote", params)
+	wantRefused(t, "unlock with the listed replica unreadable", resp, "replika yang terbaca saat kunci dipasang tidak bisa dibaca sekarang ("+listedKey+")")
+	r.wantLocked("listed unreadable")
+
+	s.listedSt = mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"}
+	s.listedHeld = func(int) int { return 77 }
+	resp = r.dispatch("mysql.unlockPromote", params)
+	wantRefused(t, "unlock with the listed replica's sign held", resp, textOpenHeld("replika", listedKey, listedKey, 77))
+	r.wantLocked("listed sign held")
+	s.listedHeld = nil
+
+	resp = r.dispatch("mysql.unlockPromote", params)
+	if !resp.OK {
+		t.Fatalf("unlock with every listed replica read-only = %+v", resp.Error)
+	}
+	wantOpen(t, r, "listed read-only")
+	if n := len(s.reads()); n == 0 {
+		t.Error("nothing was read")
+	}
+	listed := 0
+	for _, rd := range s.reads() {
+		if strings.HasPrefix(rd, "listed") {
+			listed++
+		}
+	}
+	if listed < 3 {
+		t.Errorf("listed replica read %d times over three unlocks, want at least 3", listed)
+	}
+}
