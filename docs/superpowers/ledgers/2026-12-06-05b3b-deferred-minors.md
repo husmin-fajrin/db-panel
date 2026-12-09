@@ -213,3 +213,14 @@
 - D0c round 4: dropped-session advice from noted values (0,1) locks the server between its two statements; say "bila nilai pertama 0, cukup jalankan SET GLOBAL read_only = 0".
 - D0c round 4: in P190 and P211 the "Catat dulu" sentence comes after the statements it refers to.
 - D3 M5: `samePromoting` lists the promote record's fields by hand (D13a adds a field). D3 M6: releaseRole also refused on an unassigned record holder. D3 M4: TestFoundHoldNotWhenMarkerUnreadable passes on a log line an earlier start step writes.
+- D4 m3: skip_replica_start can stay ON for good after a hold that was not written (Preexisting file; pending hold dropped on a master pin); fails safe, nothing says so.
+- D4 m6: releaseHold proves against the pinned source but does not check the channel points at it before starting.
+- D4 m7: failure texts after a passed proof have no id and no exit; one says "catatan tahan gagal dihapus" when the hold was removed.
+- D4 m8: restoreAs clears a hold when the old master is unreadable and this server's UUID is not in its set (weaker than the proof).
+- D4 m9: TestHeldExitNamedByTextsWorks does not exercise P161's "Kunci kembali", P227's set-source, P138's Resync without Source.
+- D4 m10: P183 also answers mysql.restart, which its exit text does not fit.
+- D4 m11: releaseHold holds promoteMu through the master read and start wait (~15 s); can delay an emergency promote.
+- D4 n3: P228's "the guard stops replication next round" is false when the hold write failed, a promote record exists, the server is half-locked and the stop failed.
+- D4 m5 residual (for the final review and the owner's list): a mysql.startReplica sent while a promote is cancelled before its marker can let the old master's new transactions be applied for about one poll over the server's own writes before the second read stops it.
+- D4 (outside): the guard's ensureReplicaStartOff still stores skip_replica_start when persisted_globals_load is OFF; the panel-cut test counts bytes, the panel counts characters.
+- D4 round 2: P226 does not name the window until the first guard round after a MySQL restart with persisted_globals_load OFF.
