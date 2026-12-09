@@ -440,6 +440,10 @@ func TestCandidateSignRealMysqld(t *testing.T) {
 		if got := pinFile(t, r.dir, mysql.PromotingFile); got != "" {
 			t.Errorf("marker left: %s", got)
 		}
+		if !r.ev.logged("promote dibatalkan; replikasi dijalankan kembali") {
+			t.Errorf("job log does not say replication was started again: %q", r.ev.logs)
+		}
+		waitReplState(t, r.rdb, "receiver ON, applier ON")
 		// "Ulangi" once the master's sign is gone.
 		execAll(t, r.mdb, "DO 1")
 		releaseAllSigns(t, r.mdb)
@@ -522,4 +526,109 @@ func releaseAllSigns(t *testing.T, db *sql.DB) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("a sign is still held after its session was killed")
+}
+
+// TestSignRefusedAfterWritesOpenedSaysSo (P245, R149): on the two paths
+// that only run once writes are open, a sign held by another session is
+// not P130 ("tulis tidak dibuka", restart advice): the job error says the
+// next opening statement was not sent, and keeps its tail.
+func TestSignRefusedAfterWritesOpenedSaysSo(t *testing.T) {
+	wantErr := func(id uint64) string {
+		return "SET PERSIST super_read_only = OFF: " +
+			fmt.Sprintf(mysql.TextSignOpenHeldAfterOpen, fmt.Sprint(id)) +
+			"; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan"
+	}
+	notP130 := func(t *testing.T, msg string) {
+		t.Helper()
+		for _, bad := range []string{"tulis tidak dibuka", "mulai ulang"} {
+			if strings.Contains(msg, bad) {
+				t.Errorf("job error %q contains %q", msg, bad)
+			}
+		}
+	}
+	t.Run("finishWriteOpening", func(t *testing.T) {
+		r := newPromoteRig(t)
+		at := time.Now().UTC().Truncate(time.Second)
+		if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source, At: at}); err != nil {
+			t.Fatal(err)
+		}
+		// The earlier run: STOP REPLICA, then the first statement only
+		// (read_only OFF running, super_read_only OFF not stored).
+		execAll(t, r.rdb, "STOP REPLICA", "SET PERSIST read_only = OFF")
+		if sro, ro := readOnly(t, r.rdb); sro || ro {
+			t.Fatalf("before the rerun: super_read_only=%v read_only=%v, want both off", sro, ro)
+		}
+		id := holdSign(t, r.rdb, mysql.SignPromoteOpen)
+		d := r.run(r.params(proto.PromotePlanned))
+		if d.OK || d.Error != wantErr(id) {
+			t.Fatalf("promote = ok %v\n%q\nwant\n%q", d.OK, d.Error, wantErr(id))
+		}
+		notP130(t, d.Error)
+	})
+	t.Run("replacement session", func(t *testing.T) {
+		shortSettle(t)
+		r := signRig(t)
+		var id uint64
+		first := true
+		t.Cleanup(mysql.SetOpenExec(func(ctx context.Context, c *sql.Conn, q string) error {
+			_, err := c.ExecContext(ctx, q)
+			if first && err == nil {
+				first = false
+				return errors.New("connection lost after the statement was applied")
+			}
+			return err
+		}))
+		// The first session is closed before settling starts: another
+		// session takes the sign then.
+		var once sync.Once
+		t.Cleanup(mysql.SetOpenSettleHook(func() error {
+			once.Do(func() { id = holdSign(t, r.rdb, mysql.SignPromoteOpen) })
+			return nil
+		}))
+		d := r.run(r.params(proto.PromotePlanned))
+		if id == 0 {
+			t.Fatal("the settle hook never ran")
+		}
+		if d.OK || d.Error != wantErr(id) {
+			t.Fatalf("promote = ok %v\n%q\nwant\n%q", d.OK, d.Error, wantErr(id))
+		}
+		notP130(t, d.Error)
+		if sro, ro := readOnly(t, r.rdb); ro {
+			t.Errorf("candidate read_only=%v super_read_only=%v; the first statement was applied", ro, sro)
+		}
+	})
+}
+
+// TestOpenOwnWritesTakesSignBeforeReadingMaster: the master in fact holds
+// its sign when it reads the old master, and has not stopped replication,
+// written its marker or sent a statement by then.
+func TestOpenOwnWritesTakesSignBeforeReadingMaster(t *testing.T) {
+	r, _ := ownTxRig(t, mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true})
+	enableGeneralLog(t, r.rdb)
+	marker := pinFile(t, r.dir, mysql.PromotingFile)
+	var reads int
+	t.Cleanup(mysql.SetReadPeerSign(func(_ context.Context, _ proto.PeerCred, _ time.Duration, sign string) mysql.PeerState {
+		reads++
+		if sign != mysql.SignPromoteUnlock {
+			t.Errorf("old master asked about sign %q", sign)
+		}
+		if holder := signHolderOf(t, r.rdb, mysql.SignPromoteOpen); holder == 0 {
+			t.Error("the old master was read before the candidate held its sign")
+		}
+		if got := pinFile(t, r.dir, mysql.PromotingFile); got != marker {
+			t.Errorf("marker changed before the old master was read: %q", got)
+		}
+		for _, s := range loggedStatements(t, r.rdb) {
+			if s.Text == "STOP REPLICA" || strings.HasPrefix(s.Text, "SET PERSIST") {
+				t.Errorf("the candidate ran %q before the old master was read under its sign", s.Text)
+			}
+		}
+		return mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, GTIDExecuted: gtidExecuted(t, r.mdb)}
+	}))
+	if d := r.runExpired(); !d.OK {
+		t.Fatalf("promote = %q", d.Error)
+	}
+	if reads != 1 {
+		t.Errorf("old master read %d times under its sign, want 1", reads)
+	}
 }

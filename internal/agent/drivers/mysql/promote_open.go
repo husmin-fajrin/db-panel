@@ -173,7 +173,7 @@ func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, 
 		// something else took it (P130).
 		next, err := d.openingConn(ctx, h)
 		if err != nil {
-			return fmt.Errorf("%s: %w; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan", openSuperOnlyStmt, err)
+			return fmt.Errorf("%s: %w; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan", openSuperOnlyStmt, openedSignRefusal(err))
 		}
 		nm, err := d.writeOpeningMarker(ctx, next, m)
 		if err != nil {
@@ -225,7 +225,7 @@ func (d *Driver) finishWriteOpening(j *jobs.Job, h Host, db *sql.DB, m Promoting
 	ctx := context.WithoutCancel(j.Context())
 	s, err := d.openingConn(ctx, h)
 	if err != nil {
-		return fmt.Errorf("%s: %w; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan", openSuperOnlyStmt, err)
+		return fmt.Errorf("%s: %w; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan", openSuperOnlyStmt, openedSignRefusal(err))
 	}
 	nm, err := d.writeOpeningMarker(ctx, s, m)
 	if err != nil {

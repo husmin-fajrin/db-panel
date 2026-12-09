@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -28,11 +29,36 @@ const textSignOpenHeld = `tanda "sedang membuka tulis" di MySQL server ini dipeg
 	"perintah pembuka tulis dari promote sebelumnya mungkin masih berjalan, atau sambungan lain memakai nama itu; " +
 	"tulis tidak dibuka. Bila ini berulang, mulai ulang MySQL di server ini"
 
+// textSignOpenHeldAfterOpen is P245 (ruling R149): the candidate's sign
+// was not taken for a later opening statement, on a path that is reached
+// only once writes are open (the replacement session after a settled
+// first statement, and finishWriteOpening on a server already writable).
+// P130 does not fit there: it says the write was not opened. %s is the
+// holder's connection id, or "tidak diketahui".
+const textSignOpenHeldAfterOpen = `tanda "sedang membuka tulis" di MySQL server ini dipegang sambungan lain (id %s), ` +
+	"jadi perintah pembuka tulis berikutnya tidak dikirim"
+
 // textUnlockSignSeen is P131 (design D2): the old master's unlock sign is
 // held. The first %s is the old master's host:port, %d the holder's
 // connection id.
 const textUnlockSignSeen = `tanda "sedang membuka kunci" di MySQL master lama %s sedang dipegang (sambungan id %d): ` +
 	"agent master sedang membuka kuncinya sendiri, atau sambungan lain memakai nama itu; tulis tidak dibuka di server ini"
+
+// openedSignRefusal is the cause of a sign not taken on a path where
+// writes are already open: P245 for a sign held by another session, the
+// error itself for anything else (a connection that could not be made
+// says nothing about a holder).
+func openedSignRefusal(err error) error {
+	var held signHeldError
+	if !errors.As(err, &held) {
+		return err
+	}
+	holder := "tidak diketahui"
+	if held.Holder != 0 {
+		holder = strconv.FormatUint(held.Holder, 10)
+	}
+	return fmt.Errorf(textSignOpenHeldAfterOpen, holder)
+}
 
 // signConn is one MySQL session of its own holding a sign: closing it
 // ends the session (it never goes back to a pool), which is the only way
