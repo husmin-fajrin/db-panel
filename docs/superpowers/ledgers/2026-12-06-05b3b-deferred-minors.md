@@ -266,3 +266,12 @@
 - D11: unlockLogged allows one refusal log line per job per minute; a second quick refusal may be missing from the job log.
 - D11 re-review: P257's "another session may hold a table lock" exit also shows after a hold refusal that is not the sign-held one; no test that the box shows after P258; stale-state window of the recorded box state.
 - D11 re-review 2: nothing clears the unanswered-hold note when the lock record is stored open (harmless unless a job re-enters the box state).
+- D12 M2: WaitRetry is not raised for the new read.
+- D12 M3: a refusal of the STOP REPLICA kind is placed under P154 ("server ini tidak ditahan").
+- D12 M4: the box state is noted from a read made while the job is still stored "sent".
+- D12 M5: ContinueUnsent's panel guard accepts an unreported pin.
+- D12 M6: the P260 log line comes after launch and its present tense reads as an outcome.
+- D12 M7: test fidelity — unit/web tests written after the code; e2e part 2 replaces the master agent's strict gate.
+- D12 re-review N1: the 20 s deadline can cut a STOP REPLICA slow only because of a long applied transaction; P263 then names a lock-holding session that does not exist (not reachable from the panel's box state).
+- D12 re-review N2: P130's "mulai ulang MySQL" on a second press would end the backup P263 just said to wait for (true, poor advice).
+- D12 re-review N3: the failure restore of ContinueUnsent does not put back finished_at/started_at.
