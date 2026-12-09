@@ -275,3 +275,7 @@
 - D12 re-review N1: the 20 s deadline can cut a STOP REPLICA slow only because of a long applied transaction; P263 then names a lock-holding session that does not exist (not reachable from the panel's box state).
 - D12 re-review N2: P130's "mulai ulang MySQL" on a second press would end the backup P263 just said to wait for (true, poor advice).
 - D12 re-review N3: the failure restore of ContinueUnsent does not put back finished_at/started_at.
+- D13a M2: new operator texts without a P id (resume error when the mark cannot be written; "tanda terbuka … gagal dihapus" reaching the operator through holdCandidate).
+- D13a M3: a hold write that cannot remove the mark writes no hold at all, every round; the server stays on P182 instead of P183.
+- D13a M4: a running promote job can write the mark back over a hold when mysql.setReadOnly on arrives between the mark and the marker rewrite (not serialized with a promote); checkResume marks a held server that is still writable.
+- D13a M5: two proxy assertions in TestQuarantineThenReplicaKeepsGuard (Allow returning nil; pure ResumeOpen check).
