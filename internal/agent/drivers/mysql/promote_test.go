@@ -44,8 +44,14 @@ type promoteRig struct {
 
 func newPromoteRig(t *testing.T) *promoteRig {
 	t.Helper()
+	return newPromoteRigOpts(t, testmysql.Options{})
+}
+
+// newPromoteRigOpts is newPromoteRig with the replica started with opts.
+func newPromoteRigOpts(t *testing.T, opts testmysql.Options) *promoteRig {
+	t.Helper()
 	master := testmysql.Start(t, testmysql.Options{})
-	replica := testmysql.Start(t, testmysql.Options{})
+	replica := testmysql.Start(t, opts)
 	// dbpanel_repl@'%', as preparing a master makes it.
 	if err := mysql.CreateReplUser(context.Background(), master.Host(),
 		proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: replPassword}); err != nil {

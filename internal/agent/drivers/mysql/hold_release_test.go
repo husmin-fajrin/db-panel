@@ -50,13 +50,15 @@ const (
 		"memuat transaksi sendiri; replikasi tidak dijalankan dan server ini tetap ditahan. Isinya harus disalin ulang dari " +
 		"master: \"Resync ulang\" di halaman replika ini"
 	// P225 to P227: texts of this task beyond the brief.
-	p225 = "Catatan tahan server ini tidak bisa ditulis (%v), jadi penahanan ini belum tercatat di berkas. Agent tetap " +
-		"menahan replikasi server ini selama agent berjalan dan mencoba menulis catatan itu lagi di tiap putaran penjaga, " +
-		"dan MySQL server ini sudah diatur agar tidak menjalankan replikasi sendiri saat dinyalakan ulang " +
-		"(skip_replica_start tersimpan ON). Perbaiki penyebabnya di server ini (misalnya ruang disk atau hak akses " +
-		"direktori %s). Bila agent dinyalakan ulang sebelum catatan itu tertulis, penahanan ini hilang dari agent: jangan " +
-		"tekan \"Start replika\", tetapi salin ulang server ini dengan \"Resync ulang\" di halaman replika ini; " +
-		"skip_replica_start tetap tersimpan ON sampai administrator MySQL menghapusnya (RESET PERSIST skip_replica_start)"
+	// p225 is P225 around its details (%s): p225Lead + details + p225Tail.
+	p225Lead = "Server ini ditahan, tetapi catatan tahannya tidak bisa ditulis, jadi penahanan ini hanya diingat agent yang " +
+		"sedang berjalan: bila agent dinyalakan ulang sebelum catatan itu tertulis, jangan tekan \"Start replika\", tetapi " +
+		"salin ulang server ini dengan \"Resync ulang\" di halaman replika ini. Rinciannya: "
+	p225Tail = ". MySQL server ini sudah diatur agar tidak menjalankan replikasi sendiri saat dinyalakan ulang " +
+		"(skip_replica_start tersimpan ON sampai administrator MySQL menghapusnya dengan RESET PERSIST skip_replica_start). " +
+		"Agent mencoba menulis catatan itu lagi di tiap putaran penjaga; perbaiki penyebabnya di server ini (%s; direktori %s)"
+	p229 = "server ini ditahan saat perintah mysql.startReplica berjalan, jadi replikasi dihentikan lagi dan server ini " +
+		"tetap ditahan. Jalan keluarnya ada di halaman replika ini di panel"
 	p227 = "server ini ditahan dan tidak punya sumber replikasi yang dipin, jadi master untuk pembanding tidak bisa " +
 		"dipastikan; replikasi tidak dijalankan dan server ini tetap ditahan. Pin sumbernya dulu di server ini: sudo " +
 		"dbpanel agent set-source <host:port>, lalu tekan \"Start replika\" lagi"
@@ -817,18 +819,14 @@ func TestPromoteOnHeldWithRunningReplicationKeepsHold(t *testing.T) {
 	if err != nil || !ok || !h.At.Equal(holdMarkerAt) {
 		t.Errorf("hold %+v, %v, %v; want the hold kept (its time %v)", h, ok, err, holdMarkerAt)
 	}
-	// The restore left the applier as the relay-log step left it; the
-	// receiver is not started. The guard's next round stops what runs.
-	time.Sleep(time.Second)
-	t.Logf("after the promote: %s", replState(t, r.rdb))
-	if got := replState(t, r.rdb); !strings.HasPrefix(got, "receiver OFF") {
-		t.Errorf("replication %s; want the receiver stopped", got)
-	}
-	if err := r.d.GuardTick(context.Background(), time.Now()); err != nil {
-		t.Logf("guard round: %v", err)
-	}
+	// The held restore stops what the relay-log step started (review m1):
+	// "replikasi tidak dijalankan kembali" is true when the answer comes.
 	if got := replState(t, r.rdb); got != "receiver OFF, applier OFF" {
-		t.Errorf("after one guard round: replication %s; want stopped", got)
+		t.Errorf("after the promote: replication %s; want stopped", got)
+	}
+	time.Sleep(time.Second)
+	if got := replState(t, r.rdb); got != "receiver OFF, applier OFF" {
+		t.Errorf("a second later: replication %s; want stopped", got)
 	}
 }
 
@@ -861,10 +859,12 @@ func TestHoldUnrecordedRealMysqld(t *testing.T) {
 	}))
 	d := r.run(r.params(proto.PromoteEmergency))
 	t.Logf("promote: ok %v, %q", d.OK, d.Error)
-	wantEnd := fmt.Sprintf(p225, werr, r.dir) + ". Penyebab pembatalan tercatat di log pekerjaan ini"
-	if d.OK || !strings.HasSuffix(d.Error, wantEnd) || strings.Contains(d.Error, "Replikasi server ini ditahan; jalan keluarnya") ||
+	wantEnd := fmt.Sprintf(p225Tail, werr, r.dir) + ". Penyebab pembatalan tercatat di log pekerjaan ini"
+	if d.OK || !strings.HasPrefix(d.Error, p225Lead+"master lama "+r.source+" tidak bisa dibaca") ||
+		!strings.HasSuffix(d.Error, "Promote dibatalkan; replikasi tidak dijalankan kembali"+wantEnd) ||
+		strings.Contains(d.Error, "Replikasi server ini ditahan; jalan keluarnya") ||
 		!strings.Contains(d.Error, "gtid_executed server ini memuat UUID server ini sendiri") {
-		t.Errorf("promote error\n%q\nwant it to end with\n%q", d.Error, wantEnd)
+		t.Errorf("promote error\n%q\nwant P225: %q, the held text, %q", d.Error, p225Lead, wantEnd)
 	}
 	if pr, h := pinFile(t, r.dir, mysql.PromotingFile), pinFile(t, r.dir, mysql.HoldFile); pr != "" || h != "" {
 		t.Fatalf("records: promoting %q, hold %q; want none", pr, h)
@@ -1069,5 +1069,172 @@ func TestEmergencyPromoteToHeldCandidateWithRelayLog(t *testing.T) {
 	r.wantPromoted(res, proto.PromoteEmergency)
 	if h := pinFile(t, r.dir, mysql.HoldFile); h != "" {
 		t.Errorf("hold record after the promote: %s; want none", h)
+	}
+}
+
+// holdUnrecordedWarning is the sentence of P225 and P226 that stops
+// replication over own writes after an agent restart.
+const holdUnrecordedWarning = `jangan tekan "Start replika", tetapi salin ulang server ini dengan "Resync ulang" di halaman replika ini`
+
+// TestHoldUnrecordedWarningInsidePanelCut (review m4, m2): the panel cuts
+// an agent's text at maxLogLine (1024 bytes, internal/panel/orchestrator
+// runner.go) on jobs.error, job.log and the step, after its label. For the
+// longest held texts restoreAs can build (each head with the longest key,
+// causes and GTID set it quotes) followed by P225 or P226 with long
+// causes and a long pin directory, the restart warning ends inside that
+// cut, and with P226 the "do not restart" sentence too. With
+// persisted_globals_load OFF nothing is persisted and the text does not
+// claim that MySQL will not start replication by itself (P226).
+func TestHoldUnrecordedWarningInsidePanelCut(t *testing.T) {
+	const (
+		panelCut = 1024
+		// The label with a 64-byte server name, 64 bytes of the panel's
+		// own words before it, and the cut mark.
+		overhead  = len("Pesan dari agent  (bukan dari panel): ") + 64 + 64 + len(" …(dipotong)")
+		noRestart = "jangan nyalakan ulang MySQL atau agent di server ini"
+		claim     = "sudah diatur agar tidak menjalankan replikasi sendiri"
+	)
+	key := "[fd00:1234:5678:9abc:def0:1234:5678:9abc]:3306"
+	uuid := "4a4d3896-f385-11f1-8012-02fc00000001"
+	long := strings.Repeat("x", 400)
+	own := strings.Repeat(uuid+":1-1000000,", 12)
+	done := "Promote dibatalkan; replikasi tidak dijalankan kembali."
+	heads := []struct{ name, text string }{
+		{"textOldUnread", mysql.TextOldUnread(key, uuid, done)},
+		{"own writes", mysql.DivergedText(mysql.OwnWritesHead(key, own, true), done)},
+		{"own set unread", mysql.DivergedText(mysql.OwnSetUnreadHead(key, long), done)},
+		{"compare failed", mysql.DivergedText(mysql.CompareFailedHead(key, long), done)},
+	}
+	dir := filepath.Join(t.TempDir(), strings.Repeat("p", 100))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	werr := errors.New("open " + filepath.Join(dir, "promote-hold.tmp") + ": no space left on device" + long)
+	privErr := errors.New("Error 1227 (42000): Access denied; you need (at least one of) the SYSTEM_VARIABLES_ADMIN or " +
+		"PERSIST_RO_VARIABLES_ADMIN privilege(s) for this operation" + long)
+	for _, c := range []struct {
+		name      string
+		fake      *mysql.ReplicaStartFake
+		unclaimed bool // P226: the restart is not covered by MySQL
+	}{
+		{"P225", &mysql.ReplicaStartFake{}, false},
+		{"P226, persist refused", &mysql.ReplicaStartFake{SetErr: privErr}, true},
+		{"P226, persisted_globals_load OFF", &mysql.ReplicaStartFake{LoadOff: true}, true},
+	} {
+		for _, hd := range heads {
+			what := c.name + ", " + hd.name
+			restore := mysql.UseReplicaStartFake(c.fake)
+			r := newPinRig(t, nil, dir)
+			full := r.d.HoldUnrecorded(context.Background(), mysql.Hold{OldSource: key, At: holdMarkerAt, Cause: mysql.HoldCauseRestore},
+				werr, hd.text) + ". Penyebab pembatalan tercatat di log pekerjaan ini"
+			restore()
+			t.Logf("%s: %d bytes", what, len(full))
+			if i := strings.Index(full, holdUnrecordedWarning); i < 0 || i+len(holdUnrecordedWarning)+overhead > panelCut {
+				t.Errorf("%s: the restart warning ends at byte %d (+%d label) of %d; want inside %d\n%s", what,
+					i+len(holdUnrecordedWarning), overhead, len(full), panelCut, full)
+			}
+			if c.unclaimed {
+				if i := strings.Index(full, noRestart); i < 0 || i+len(noRestart)+overhead > panelCut {
+					t.Errorf("%s: %q at byte %d; want inside %d", what, noRestart, i, panelCut)
+				}
+				if strings.Contains(full, claim) {
+					t.Errorf("%s: the text claims %q", what, claim)
+				}
+			}
+			if c.fake.LoadOff && slices.Contains(c.fake.Take(), "SET PERSIST_ONLY skip_replica_start = ON") {
+				t.Errorf("%s: skip_replica_start persisted although MySQL ignores persisted values at start", what)
+			}
+		}
+	}
+}
+
+// TestHoldUnrecordedGlobalsOffRealMysqld (review m2): on a replica started
+// with persisted_globals_load=OFF a hold that cannot be written is
+// answered with P226 (the restart is not covered) and nothing is
+// persisted. Measured on the real mysqld: a skip_replica_start persisted
+// ON by hand there does not keep replication stopped at a MySQL restart,
+// which is why P225's claim would be false.
+func TestHoldUnrecordedGlobalsOffRealMysqld(t *testing.T) {
+	werr := errors.New("disk penuh (test)")
+	t.Cleanup(mysql.SetHoldWrite(func(string, any, func(string, any) error) error { return werr }))
+	rig := newPromoteRigOpts(t, testmysql.Options{ExtraArgs: []string{"--persisted-globals-load=OFF"}})
+	var load bool
+	if err := rig.rdb.QueryRow("SELECT @@global.persisted_globals_load").Scan(&load); err != nil || load {
+		t.Fatalf("persisted_globals_load = %v, %v; want OFF", load, err)
+	}
+	r, peer := ownTxRigOn(t, rig, mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true}, false)
+	execAll(t, r.rdb, "SET GLOBAL super_read_only = ON", "STOP REPLICA")
+	t.Cleanup(mysql.SetProbeSpacing(50 * time.Millisecond))
+	peer.set(mysql.PeerState{Err: "dial tcp 127.0.0.1:3306: connect: connection refused"})
+	probes := 0
+	t.Cleanup(mysql.SetProbePeer(func(context.Context, string, int, time.Duration) error {
+		if probes++; probes <= 3 {
+			return errors.New("dial tcp: connection refused")
+		}
+		return nil
+	}))
+	d := r.run(r.params(proto.PromoteEmergency))
+	t.Logf("promote: ok %v, %q", d.OK, d.Error)
+	if d.OK || !strings.Contains(d.Error, "jangan nyalakan ulang MySQL atau agent di server ini") ||
+		!strings.Contains(d.Error, "persisted_globals_load=OFF") || strings.Contains(d.Error, "sudah diatur agar tidak menjalankan") ||
+		!strings.Contains(d.Error, holdUnrecordedWarning) {
+		t.Errorf("promote error %q; want P226 naming persisted_globals_load=OFF", d.Error)
+	}
+	if !r.d.HeldInMemory() {
+		t.Error("the hold is not kept in memory")
+	}
+	if got := persistedSkip(t, r.rdb); len(got) != 0 {
+		t.Errorf("persisted %q; want nothing (MySQL ignores it at start)", got)
+	}
+	if got := replState(t, r.rdb); got != "receiver OFF, applier OFF" {
+		t.Errorf("after the promote: replication %s; want stopped", got)
+	}
+	// The measurement: persisted ON by hand, then a MySQL restart.
+	execAll(t, r.rdb, "SET PERSIST_ONLY skip_replica_start = ON")
+	r.replica.Restart(t)
+	deadline := time.Now().Add(30 * time.Second)
+	io2, s, src := threads(t, r.rdb)
+	for (io2 == "No" || s != "Yes") && time.Now().Before(deadline) {
+		time.Sleep(500 * time.Millisecond)
+		io2, s, src = threads(t, r.rdb)
+	}
+	t.Logf("persisted_globals_load=OFF, skip_replica_start persisted ON, after the restart: IO %s, SQL %s, Source_Host %q; persisted %q",
+		io2, s, src, persistedSkip(t, r.rdb))
+	if io2 == "No" || s != "Yes" {
+		t.Errorf("after the restart: IO %s, SQL %s; the measurement expects MySQL to run replication by itself", io2, s)
+	}
+}
+
+// TestStartReplicaHeldWhileStartingStopsAgain (review m5): a hold written
+// after mysql.startReplica decided the server is not held (a promote
+// job's restore, or the guard's rule 4, landing before START REPLICA) is
+// seen right after the start: replication is stopped again and the answer
+// is P229, with or without the master's account.
+func TestStartReplicaHeldWhileStartingStopsAgain(t *testing.T) {
+	r := newPromoteRig(t)
+	src := r.params(proto.PromoteEmergency).OldSource
+	for _, c := range []struct {
+		name   string
+		params any
+	}{{"no account", nil}, {"account", proto.StartReplicaParams{Source: &src}}} {
+		execAll(t, r.rdb, "STOP REPLICA")
+		if err := r.d.Pins().ClearHoldAndPromoting(); err != nil {
+			t.Fatal(err)
+		}
+		restore := mysql.SetStartReplicaHook(func(stage string) {
+			if stage == "decided" {
+				if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: r.source, At: holdMarkerAt, Cause: mysql.HoldCauseRestore}); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		wantText(t, c.name, r.dispatch("mysql.startReplica", c.params), p229)
+		restore()
+		if got := replState(t, r.rdb); got != "receiver OFF, applier OFF" {
+			t.Errorf("%s: replication %s; want stopped again", c.name, got)
+		}
+		if h, ok, err := r.d.Pins().ReadHold(); err != nil || !ok || h.Cause != mysql.HoldCauseRestore {
+			t.Errorf("%s: hold %+v, %v, %v; want kept", c.name, h, ok, err)
+		}
 	}
 }

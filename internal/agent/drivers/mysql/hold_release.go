@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -83,6 +84,18 @@ const textHoldSetUnknown = "set GTID server ini atau master %s kosong atau tidak
 const textHoldNoSourcePin = "server ini ditahan dan tidak punya sumber replikasi yang dipin, jadi master untuk pembanding " +
 	"tidak bisa dipastikan; replikasi tidak dijalankan dan server ini tetap ditahan. Pin sumbernya dulu di server ini: " +
 	"sudo dbpanel agent set-source <host:port>, lalu tekan \"Start replika\" lagi"
+
+// P229 (not in the design; review m5): mysql.startReplica found the
+// server not held, and a hold was recorded before its START REPLICA took
+// effect; replication was stopped again.
+const textHeldWhileStarting = "server ini ditahan saat perintah mysql.startReplica berjalan, jadi replikasi dihentikan lagi " +
+	"dan server ini tetap ditahan. Jalan keluarnya ada di halaman replika ini di panel"
+
+// P230 (not in the design; review m5): as P229, but STOP REPLICA failed
+// (the cause).
+const textHeldWhileStartingNoStop = "server ini ditahan saat perintah mysql.startReplica berjalan, dan replikasi yang baru " +
+	"dijalankan tidak bisa dihentikan lagi (%s); penjaga agent menghentikannya pada putaran berikutnya. Jalan keluarnya ada " +
+	"di halaman replika ini di panel"
 
 // pendingHold is a hold restoreAs could not write (M1): kept in memory
 // and counted as a hold until the guard writes it. direct: restoreAs
@@ -336,8 +349,18 @@ func (d *Driver) holdPendingWrite(ctx context.Context, h Host, role string) {
 
 // persistSkipDirect persists skip_replica_start ON without the
 // replica-start-off file (the pin directory may refuse writes), read back
-// as persisted ON.
+// as persisted ON. When MySQL ignores persisted values at start
+// (persisted_globals_load OFF, review m2) nothing is persisted: the value
+// would not keep replication stopped at the next start, and would stay
+// persisted once the option is turned on.
 func persistSkipDirect(ctx context.Context, db *sql.DB) error {
+	load, err := replicaStartDB.globalsLoad(ctx, db)
+	if err != nil {
+		return fmt.Errorf(causeGlobalsUnread, err)
+	}
+	if !load {
+		return errors.New(causeGlobalsOff)
+	}
 	if err := replicaStartDB.exec(ctx, db, persistSkipStmt); err != nil {
 		return err
 	}
@@ -351,44 +374,45 @@ func persistSkipDirect(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-// P225 (not in the design; R140 M1): restoreAs held a server whose run
-// left no promote record, and the hold record could not be written (the
-// cause): the agent holds it in memory; skip_replica_start is persisted.
-// The pin directory is named.
-const textHoldUnrecorded = "Catatan tahan server ini tidak bisa ditulis (%v), jadi penahanan ini belum tercatat di berkas. " +
-	"Agent tetap menahan replikasi server ini selama agent berjalan dan mencoba menulis catatan itu lagi di tiap putaran " +
-	"penjaga, dan MySQL server ini sudah diatur agar tidak menjalankan replikasi sendiri saat dinyalakan ulang " +
-	"(skip_replica_start tersimpan ON). Perbaiki penyebabnya di server ini (misalnya ruang disk atau hak akses direktori %s). " +
-	"Bila agent dinyalakan ulang sebelum catatan itu tertulis, penahanan ini hilang dari agent: jangan tekan \"Start " +
-	"replika\", tetapi salin ulang server ini dengan \"Resync ulang\" di halaman replika ini; skip_replica_start tetap " +
-	"tersimpan ON sampai administrator MySQL menghapusnya (RESET PERSIST skip_replica_start)"
+// P225 (not in the design; R140 M1; reordered in review m4): restoreAs
+// held a server whose run left no promote record, and the hold record
+// could not be written: the agent holds it in memory; skip_replica_start
+// is persisted. The restart warning comes first, so that it survives the
+// panel's cut (1024 bytes) whatever the held text (%s, the details) and
+// the causes; the cause and the pin directory come last.
+const textHoldUnrecorded = "Server ini ditahan, tetapi catatan tahannya tidak bisa ditulis, jadi penahanan ini hanya diingat " +
+	"agent yang sedang berjalan: bila agent dinyalakan ulang sebelum catatan itu tertulis, jangan tekan \"Start replika\", " +
+	"tetapi salin ulang server ini dengan \"Resync ulang\" di halaman replika ini. Rinciannya: %s. MySQL server ini sudah " +
+	"diatur agar tidak menjalankan replikasi sendiri saat dinyalakan ulang (skip_replica_start tersimpan ON sampai " +
+	"administrator MySQL menghapusnya dengan RESET PERSIST skip_replica_start). Agent mencoba menulis catatan itu lagi " +
+	"di tiap putaran penjaga; perbaiki penyebabnya di server ini (%s; direktori %s)"
 
-// P226 (not in the design; R140 M1): as P225, but skip_replica_start
-// could not be persisted either (its cause).
-const textHoldUnrecordedNoSkip = "Catatan tahan server ini tidak bisa ditulis (%v), jadi penahanan ini belum tercatat di berkas. " +
-	"Agent tetap menahan replikasi server ini selama agent berjalan dan mencoba lagi di tiap putaran penjaga, tetapi MySQL " +
-	"server ini juga belum bisa diatur agar tidak menjalankan replikasi sendiri saat dinyalakan ulang (%v). Jangan nyalakan " +
-	"ulang MySQL atau agent di server ini sebelum penyebabnya diperbaiki (misalnya ruang disk atau hak akses direktori %s, " +
-	"dan hak SYSTEM_VARIABLES_ADMIN dan PERSIST_RO_VARIABLES_ADMIN akun MySQL agent). Bila agent dinyalakan ulang sebelum " +
-	"catatan itu tertulis, penahanan ini hilang dari agent: jangan tekan \"Start replika\", tetapi salin ulang server ini " +
-	"dengan \"Resync ulang\" di halaman replika ini"
+// P226 (not in the design; R140 M1; reworded in review m2 and m4): as
+// P225, but skip_replica_start could not be persisted either, or MySQL
+// ignores persisted values at start (persisted_globals_load OFF): a MySQL
+// restart runs replication by itself, so the text says not to restart.
+// The two warnings come first; the details and both causes last.
+const textHoldUnrecordedNoSkip = "Server ini ditahan, tetapi catatan tahannya tidak bisa ditulis dan MySQL server ini belum " +
+	"bisa diatur agar tidak menjalankan replikasi sendiri saat dinyalakan ulang, jadi penahanan ini hanya diingat agent " +
+	"yang sedang berjalan: jangan nyalakan ulang MySQL atau agent di server ini sebelum penyebabnya diperbaiki, dan bila " +
+	"agent dinyalakan ulang sebelum catatan itu tertulis, jangan tekan \"Start replika\", tetapi salin ulang server ini " +
+	"dengan \"Resync ulang\" di halaman replika ini. Rinciannya: %s. Catatan tahan tidak bisa ditulis (%s; direktori %s); " +
+	"skip_replica_start tidak bisa dipasang (%s). Agent mencoba keduanya lagi di tiap putaran penjaga"
 
 // holdUnrecorded is restoreAs's answer when the hold record could not be
 // written (werr) on a run that left no promote record (M1): the hold is
 // kept in memory (pendingHold), skip_replica_start is persisted without
-// the replica-start-off file, and the text held, whose closing P139
-// would claim a recorded hold, ends with P225 (or P226 when the value
-// could not be persisted) instead.
+// the replica-start-off file, and the answer is P225 (or P226 when the
+// value could not be persisted, or MySQL would ignore it), the text held
+// within it without its closing P139, which would claim a recorded hold.
 func (d *Driver) holdUnrecorded(ctx context.Context, db *sql.DB, h Hold, werr error, held string) string {
 	serr := persistSkipDirect(ctx, db)
 	d.pendingHold.Store(&pendingHold{h: h, direct: serr == nil})
-	tail := fmt.Sprintf(textHoldUnrecorded, werr, d.pins.dir)
+	details := strings.TrimRight(strings.TrimSuffix(held, textHeldExit), " .")
+	wcause := cutText(werr.Error(), maxPeerErr)
 	if serr != nil {
 		d.warn("skip_replica_start not persisted after a hold that could not be written; retried by the guard", "err", serr)
-		tail = fmt.Sprintf(textHoldUnrecordedNoSkip, werr, serr, d.pins.dir)
+		return fmt.Sprintf(textHoldUnrecordedNoSkip, details, wcause, d.pins.dir, cutText(serr.Error(), maxPeerErr))
 	}
-	if strings.HasSuffix(held, textHeldExit) {
-		return strings.TrimSuffix(held, textHeldExit) + tail
-	}
-	return held + ". " + tail
+	return fmt.Sprintf(textHoldUnrecorded, details, wcause, d.pins.dir)
 }

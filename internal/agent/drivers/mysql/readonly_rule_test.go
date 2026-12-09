@@ -435,7 +435,12 @@ func ownTxRig(t *testing.T, old mysql.PeerState) (*promoteRig, *fakePeer) {
 // with no promote record at all.
 func ownTxRigMarked(t *testing.T, old mysql.PeerState, marker bool) (*promoteRig, *fakePeer) {
 	t.Helper()
-	r := newPromoteRig(t)
+	return ownTxRigOn(t, newPromoteRig(t), old, marker)
+}
+
+// ownTxRigOn is ownTxRigMarked on the rig r.
+func ownTxRigOn(t *testing.T, r *promoteRig, old mysql.PeerState, marker bool) (*promoteRig, *fakePeer) {
+	t.Helper()
 	if marker {
 		if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source,
 			At: time.Now().UTC().Truncate(time.Second)}); err != nil {

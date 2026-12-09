@@ -166,7 +166,20 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err := d.refuseForeignChannel(ctx, h, "mysql.startReplica"); err != nil {
 			return nil, err
 		}
+		startReplicaHook("decided")
 		rs, err := StartReplica(ctx, h)
+		// A hold recorded after the decision above (a promote job's
+		// restore, or the guard's rule 4; review m5) is seen here: the
+		// writer records the hold and then stops replication, this path
+		// starts and then reads the hold, so one of the two stops it.
+		if d.heldReplica() {
+			if _, serr := StopReplica(context.WithoutCancel(ctx), h); serr != nil {
+				d.warn("mysql.startReplica crossed a hold; replication not stopped again", "err", serr)
+				return nil, &commands.ParamError{Msg: fmt.Sprintf(textHeldWhileStartingNoStop, cutText(serr.Error(), maxPeerErr))}
+			}
+			d.warn("mysql.startReplica crossed a hold; replication stopped again")
+			return nil, &commands.ParamError{Msg: textHeldWhileStarting}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -864,3 +877,7 @@ func untilError(ctx context.Context, db *sql.DB, rs *proto.ReplicaStatus, msg st
 	}
 	return errors.New(msg)
 }
+
+// startReplicaHook is called by mysql.startReplica's plain path at the
+// stage "decided" (not held, before START REPLICA); tests use it.
+var startReplicaHook = func(stage string) {}

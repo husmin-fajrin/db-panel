@@ -260,3 +260,16 @@ func (d *Driver) HeldInMemory() bool { return d.pendingHold.Load() != nil }
 
 // HeldRefusal is heldRefusal.
 func (d *Driver) HeldRefusal(cmd string) error { return d.heldRefusal(cmd) }
+
+// SetStartReplicaHook sets startReplicaHook.
+func SetStartReplicaHook(f func(stage string)) (restore func()) {
+	old := startReplicaHook
+	startReplicaHook = f
+	return func() { startReplicaHook = old }
+}
+
+// HoldUnrecorded is holdUnrecorded, MySQL reached through replicaStartDB
+// (a ReplicaStartFake).
+func (d *Driver) HoldUnrecorded(ctx context.Context, h Hold, werr error, held string) string {
+	return d.holdUnrecorded(ctx, nil, h, werr, held)
+}

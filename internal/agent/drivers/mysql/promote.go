@@ -661,6 +661,16 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 					held = d.holdUnrecorded(rctx, db, hold, err, held)
 				}
 			}
+			// The relay-log step may have started the applier (review m1):
+			// stopped here, after the hold is recorded (or kept in memory),
+			// so that "replikasi tidak dijalankan kembali" is true when the
+			// answer comes, and a mysql.startReplica that crossed the hold
+			// decision is stopped too (its own re-check sees the hold).
+			if _, err := db.ExecContext(rctx, "STOP REPLICA"); err != nil {
+				j.Logf("error", "STOP REPLICA gagal: %v", err)
+				d.warn("replication not stopped after a held restore; the guard stops it", "err", err)
+				held += ". " + fmt.Sprintf(textHeldStopFailed, cutText(err.Error(), maxPeerErr))
+			}
 			// The cause stays in the job log; the returned text carries no
 			// advice that the hold could make false.
 			j.Logf("error", "promote dibatalkan: %v", heldCause)
@@ -804,6 +814,11 @@ func textOldUnread(key, uuid, done string) string {
 		"yang tidak ada di master lama itu (gtid_executed server ini memuat UUID server ini sendiri, %s). %s "+textHeldExit,
 		key, uuid, done)
 }
+
+// textHeldStopFailed (P228, not in the design; review m1) follows a held
+// restore's text when its STOP REPLICA failed (the cause).
+const textHeldStopFailed = "STOP REPLICA gagal (%s), jadi replikasi yang dijalankan langkah relay log mungkin masih berjalan " +
+	"sampai penjaga agent menghentikannya pada putaran berikutnya"
 
 // textHeldExit (P139, design D10) closes textOldUnread.
 const textHeldExit = "Replikasi server ini ditahan; jalan keluarnya ada di halaman replika ini di panel"
