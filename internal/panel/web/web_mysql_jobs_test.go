@@ -53,6 +53,8 @@ type fakeOrch struct {
 	released bool
 	held     map[int64]orchestrator.HeldView
 	heldErr  error
+	// heldNoRow is what HeldWithoutRow answers per server.
+	heldNoRow map[int64]time.Time
 
 	result proto.ConnectResult
 	// results answers Connect and RefreshInventory per server instead of
@@ -258,6 +260,12 @@ func (f *fakeOrch) HeldView(id int64) (orchestrator.HeldView, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.held[id], f.heldErr
+}
+func (f *fakeOrch) HeldWithoutRow(id int64) (time.Time, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	at, ok := f.heldNoRow[id]
+	return at, ok
 }
 func (f *fakeOrch) Relock(_ context.Context, id int64) error {
 	f.record(fmt.Sprintf("relock %d", id))

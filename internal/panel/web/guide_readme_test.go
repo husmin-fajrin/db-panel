@@ -719,3 +719,21 @@ func TestReadmeUpgradeStep5(t *testing.T) {
 		t.Errorf("README has upgrade step 5 %d times, want 1", n)
 	}
 }
+
+// TestGuideHeldAlertSentenceIsTrue (review M3): the guide says which
+// statuses the held status opens the replica-stopped alert with: Berhenti
+// and Berhenti (di luar panel), the ones that open it (monitor.stopped);
+// Dihentikan does not, and the guide does not say it does.
+func TestGuideHeldAlertSentenceIsTrue(t *testing.T) {
+	const good = "seperti Berhenti dan Berhenti (di luar panel)"
+	page := pageProse(readFile(t, guideTemplatePath))
+	readme := readmeProse(readFile(t, readmePath))
+	for name, text := range map[string]string{"panduan.html": page, "README.md": readme} {
+		if strings.Contains(text, "seperti Dihentikan") {
+			t.Errorf("%s says the held status opens the alert like Dihentikan, which never opens it", name)
+		}
+		if !strings.Contains(text, "Status ini membuka peringatan replikasi berhenti, "+good) {
+			t.Errorf("%s lacks the sentence %q", name, "Status ini membuka peringatan replikasi berhenti, "+good)
+		}
+	}
+}

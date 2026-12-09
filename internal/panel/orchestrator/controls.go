@@ -47,8 +47,17 @@ func (r *Runner) StartReplica(ctx context.Context, serverID int64) (released boo
 	}
 	sctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
+	params := r.startReplicaParams(ctx, serverID)
+	// On a server the live report holds, a command without the master's
+	// account is certain to be refused (P138): the panel says why itself
+	// (P239). Its cause went to the panel's log in startReplicaParams.
+	if params.Source == nil {
+		if hv, err := r.HeldView(serverID); err == nil && hv.Held {
+			return false, ErrHeldNoAccount
+		}
+	}
 	var rs proto.ReplicaStatus
-	if err := r.d.Hub.Call(sctx, serverID, "mysql.startReplica", r.startReplicaParams(ctx, serverID), &rs); err != nil {
+	if err := r.d.Hub.Call(sctx, serverID, "mysql.startReplica", params, &rs); err != nil {
 		return false, err
 	}
 	if err := r.d.Store.SetReplicaPaused(serverID, false); err != nil {

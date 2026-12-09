@@ -186,6 +186,9 @@ type serverDetailPage struct {
 	// item was dropped; P72 for an account it will not quote (R-192, R87).
 	// The page never shows the agent's items themselves.
 	Grants grants.Advice
+	// HeldNoRow is P237 when the agent holds this server's replication and
+	// the panel has no replica row for it; "" otherwise.
+	HeldNoRow string
 	// LockedGrants: the server's last report says read_only and
 	// super_read_only are both ON, the one state where MySQL refuses root's
 	// plain GRANT (error 1290); the page then shows the locked session
@@ -843,6 +846,9 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 			p.ActiveJob = &job
 		}
 		p.ShowMySQL = p.Probe == nil || p.Probe.MySQL.Installed
+		if since, held := a.Orchestrator.HeldWithoutRow(srv.ID); held {
+			p.HeldNoRow = fmt.Sprintf(textHeldNoRow, fmtDateTime(since))
+		}
 		p.Grants = grants.Advise(p.Inventory.MissingGrants, p.Inventory.Account)
 		p.InventoryCut = len(p.Inventory.Databases) >= inventoryCap
 		// Not on a quarantined old master either: it waits for Bangun ulang or

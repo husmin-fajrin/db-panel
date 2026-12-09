@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/auth"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
@@ -38,6 +39,9 @@ type Orchestrator interface {
 	StartReplica(ctx context.Context, serverID int64) (released bool, err error)
 	// HeldView is what the replica page shows of the agent's hold.
 	HeldView(serverID int64) (orchestrator.HeldView, error)
+	// HeldWithoutRow is whether the server's live report carries a hold and
+	// the panel has no replica row for it (P237).
+	HeldWithoutRow(serverID int64) (since time.Time, held bool)
 	Relock(ctx context.Context, serverID int64) error
 	UnlockMaster(ctx context.Context, serverID int64) error
 	DetachReplica(ctx context.Context, serverID int64, stop bool) error
@@ -285,6 +289,7 @@ var notices = map[string]string{
 		"panel tidak lagi memantaunya.",
 	// T27 (spec 5.9, R-190): no SQL here; the guide gives it under its
 	// condition.
+	noticeDetachedHeld: msgDetachedHeld,
 	"dilepas-henti": "Replika dilepas dan replikasinya dihentikan. MySQL di server ini tetap terkunci hanya-baca. " +
 		"Kapan aman membukanya, dan caranya, ada di Panduan: \"Memakai bekas replika sebagai server mandiri\".",
 	"kunci-dibuka":       "Kunci hanya-baca master dibuka; aplikasi bisa menulis lagi.",
@@ -1350,7 +1355,6 @@ func (a *app) renderReplica(w http.ResponseWriter, r *http.Request, status int, 
 	if herr != nil {
 		a.Logger.Warn("read the hold of a replica", "server", srv.ID, "err", logErr(herr))
 	}
-	p.Held = heldBannerOf(hv)
 	if p.Timeline, err = a.timeline(r, srv.ID); err != nil {
 		a.internalError(w, "timeline", err)
 		return
@@ -1401,6 +1405,8 @@ func (a *app) renderReplica(w http.ResponseWriter, r *http.Request, status int, 
 		p.Quarantined = true
 		p.CanResync, p.CanDetach = false, false
 	}
+	p.Held = heldBannerOf(hv, heldOffers{Start: p.CanStart, Resync: p.CanResync, Repoint: p.CanRepoint,
+		PanelQuarantined: p.Quarantined})
 	if p.CanDetach && masterMonitored && mv.Status.Code == monitor.StatusDown {
 		p.DetachWarning = fmt.Sprintf(msgDetachMasterDown, p.Master.Name)
 	}

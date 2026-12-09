@@ -4469,7 +4469,7 @@ Bila pairing gagal karena token kedaluwarsa atau sudah dipakai, buat token baru 
 
 Kapan dipakai: baris replika berstatus **Ditahan sesudah promote batal**, atau halaman replikanya menulis "Promote ke server ini dibatalkan pada …".
 
-Agent di server itu menahan replikasinya sesudah promote ke server itu dibatalkan, karena belum terbukti server itu tidak memuat transaksi sendiri. Panel tidak pernah memutuskan bahwa tahanan itu selesai: hanya agent yang membuktikannya, saat **Start replika** ditekan. Status ini membuka peringatan replikasi berhenti, seperti **Dihentikan** dan **Berhenti (di luar panel)**.
+Agent di server itu menahan replikasinya sesudah promote ke server itu dibatalkan, karena belum terbukti server itu tidak memuat transaksi sendiri. Panel tidak pernah memutuskan bahwa tahanan itu selesai: hanya agent yang membuktikannya, saat **Start replika** ditekan. Status ini membuka peringatan replikasi berhenti, seperti **Berhenti** dan **Berhenti (di luar panel)**; **Dihentikan** tidak membukanya.
 
 Halaman replika menulis kalimat ini, lalu satu jalan keluar yang berlaku saat itu:
 

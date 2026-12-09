@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 )
 
 // The replica page of a server the agent holds after a promote that did not
@@ -47,6 +48,40 @@ const textHeldQuarantined = "Promote ke server ini dibatalkan pada %s, dan serve
 	"pekerjaan promotenya belum berakhir, ikuti dulu petunjuk penolakan itu. Untuk membatalkan karantina itu: " +
 	"sudo dbpanel agent set-role replica di server ini; sesudahnya baris ini kembali \"Ditahan sesudah promote batal\"."
 
+// P234 (not in the design; review I1): the way out on a row that is failed
+// or needs_rebuild, where Start replika is not offered.
+const textHeldExitResync = "Jalan keluarnya: \"Resync ulang\", selagi master tersambung. Isi server ini disalin ulang dari master, " +
+	"lalu agent melepas penahanannya. Bila master memang mati: buka Promote darurat dari halaman master; halaman itu " +
+	"menunjukkan server mana yang bisa dipromosikan."
+
+// P235 (not in the design; review I1): the way out on a row that needs
+// repointing.
+const textHeldExitRepoint = "Master topologi ini sudah berganti. Jalan keluarnya: \"Arahkan sekarang\", selagi master baru " +
+	"tersambung. Agent membandingkan dulu isi server ini dengan master baru; bila berbeda, baris ini menjadi " +
+	"\"perlu dibangun ulang\" dan jalannya \"Resync ulang\"."
+
+// P236 (not in the design; review I1): P188 on a row the page offers no
+// Resync ulang.
+const textHeldQuarantinedNoResync = "Promote ke server ini dibatalkan pada %s, dan server ini sekarang dipin karantina di servernya. " +
+	"Untuk membatalkan karantina itu: sudo dbpanel agent set-role replica di server ini; sesudahnya baris ini kembali " +
+	"\"Ditahan sesudah promote batal\" dan halaman ini menunjukkan jalan keluarnya."
+
+// P237 (not in the design; review I3): the server page of a server the agent
+// holds that has no replica row.
+const textHeldNoRow = "Agent di server ini menahan replikasinya sejak promote yang dibatalkan pada %s, dan server ini tidak " +
+	"terdaftar sebagai replika di panel. Untuk memakainya lagi sebagai replika: \"Buat replika\" dari halaman master, " +
+	"dengan server ini sebagai tujuan; isinya disalin ulang dari master. Bila master mati, hubungi administrator MySQL: " +
+	"server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent " +
+	"unlock-master."
+
+// P238 (not in the design; review I4): the notice of Lepas replika on a
+// server the agent holds; its key is ?pesan=dilepas-ditahan.
+const (
+	noticeDetachedHeld = "dilepas-ditahan"
+	msgDetachedHeld    = "Replika dilepas. Agent di server ini masih menahan replikasinya sesudah promote yang dibatalkan; " +
+		"melepas replika tidak mengakhiri penahanan itu. Jalan keluarnya ada di halaman server ini."
+)
+
 // P140 (design D11): the flash when mysql.startReplica answered that the
 // agent released the hold; the notice key is ?pesan=tahan-dilepas.
 const (
@@ -78,29 +113,76 @@ func (b heldBanner) Sentence() string {
 	return strings.TrimSpace(b.Lead + " " + b.Exit)
 }
 
-// heldBannerOf words hv for the page.
-func heldBannerOf(hv orchestrator.HeldView) heldBanner {
+// heldOffers is what the replica page offers on the request that shows the
+// banner: a sentence that names a button is shown only when it is offered.
+type heldOffers struct {
+	Start, Resync, Repoint bool
+	// PanelQuarantined: the panel quarantined the server (an old master);
+	// its actions are on the server page and the page says nothing of the
+	// pin's hold.
+	PanelQuarantined bool
+}
+
+// heldSentence is the sentence of the way out for the row state and exit of
+// hv (the table of review I1) and the buttons it relies on; "" none. The
+// promote job's sentence is not here (it carries a link).
+func heldSentence(hv orchestrator.HeldView, since string) (sentence string, needs []string) {
+	start, down := hv.Exit == orchestrator.HeldExitStart, hv.Exit == orchestrator.HeldExitMasterDown
+	switch hv.RowState {
+	case store.ReplicaReady, store.ReplicaAttention, "":
+		switch {
+		case start:
+			return textHeldExitStart, []string{"start"}
+		case down:
+			return fmt.Sprintf(textHeldExitMasterDown, since), []string{"start"}
+		case hv.Exit == orchestrator.HeldExitNoChannel:
+			return textHeldExitNoChannel, []string{"resync"}
+		}
+	case store.ReplicaFailed, store.ReplicaNeedsRebuild:
+		switch {
+		case start || down:
+			return textHeldExitResync, []string{"resync"}
+		case hv.Exit == orchestrator.HeldExitNoChannel:
+			return textHeldExitNoChannel, []string{"resync"}
+		}
+	case store.ReplicaNeedsRepoint:
+		// A repoint of a server without a channel is refused by the agent
+		// (measured): no sentence there.
+		if start || down {
+			return textHeldExitRepoint, []string{"repoint"}
+		}
+	}
+	return "", nil
+}
+
+// heldBannerOf words hv for the page, by the row's state and the buttons the
+// page offers.
+func heldBannerOf(hv orchestrator.HeldView, o heldOffers) heldBanner {
 	since := fmtDateTime(hv.Since)
 	switch {
 	case hv.Quarantined:
-		return heldBanner{Lead: fmt.Sprintf(textHeldQuarantined, since), Quarantined: true}
+		if o.PanelQuarantined {
+			return heldBanner{}
+		}
+		if o.Resync {
+			return heldBanner{Lead: fmt.Sprintf(textHeldQuarantined, since), Quarantined: true}
+		}
+		return heldBanner{Lead: fmt.Sprintf(textHeldQuarantinedNoResync, since), Quarantined: true}
 	case !hv.Held:
 		return heldBanner{}
 	}
-	b := heldBanner{}
-	var exit string
-	switch hv.Exit {
-	case orchestrator.HeldExitStart:
-		exit = textHeldExitStart
-	case orchestrator.HeldExitMasterDown:
-		exit = fmt.Sprintf(textHeldExitMasterDown, since)
-	case orchestrator.HeldExitNoChannel:
-		exit = textHeldExitNoChannel
-	case orchestrator.HeldExitPromoteJob:
+	b := heldBanner{Lead: strings.TrimSpace(fmt.Sprintf(textHeld, since, ""))}
+	if hv.Exit == orchestrator.HeldExitPromoteJob {
 		b.ExitBefore, b.ExitAfter, _ = strings.Cut(textHeldExitPromoteJob, "%s")
 		b.Job = hv.JobID
+		return b
 	}
-	b.Lead = strings.TrimSpace(fmt.Sprintf(textHeld, since, ""))
-	b.Exit = exit
+	sentence, needs := heldSentence(hv, since)
+	for _, n := range needs {
+		if (n == "start" && !o.Start) || (n == "resync" && !o.Resync) || (n == "repoint" && !o.Repoint) {
+			return b
+		}
+	}
+	b.Exit = sentence
 	return b
 }

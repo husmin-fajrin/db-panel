@@ -136,6 +136,9 @@
     </section>
   </div>
 </div>
+{{with .HeldNoRow}}
+<div role="alert" class="banner banner-error mb-4" data-held-no-row>{{template "banner-icon" "error"}}<div class="flex-1">{{.}}</div></div>
+{{end}}
 {{if or .Pins .ReportsDropped .StartLock}}
 <section class="card bg-base-100 mb-4">
   <div class="card-body p-6">

@@ -367,3 +367,27 @@ func TestRepointRetryingReceiverReportsIOError(t *testing.T) {
 		t.Errorf("result shows the password: %s", resp.Result)
 	}
 }
+
+// TestRepointHeldWithoutChannelRefusedWithNoWayOut (Task D5 fix round 1,
+// measurement (d)): a held server whose replication channel is gone is not
+// repointed: the agent refuses with "replikasi tidak dikonfigurasi di server
+// ini", the hold record stays, and nothing is changed. "Arahkan sekarang"
+// is therefore no way out for a needs_repoint row that is held without a
+// channel (the panel's P235 is not said there).
+func TestRepointHeldWithoutChannelRefusedWithNoWayOut(t *testing.T) {
+	r := newRepointRig(t, nil)
+	r.lockA()
+	r.promoteB()
+	execAll(t, r.cdb, "STOP REPLICA", "RESET REPLICA ALL")
+	if err := mustPins(t, r.dir).WriteHold(mysql.Hold{OldSource: r.source, At: holdMarkerAt, Cause: mysql.HoldCauseRestore}); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, "repoint of a held server without a channel", r.dispatch("mysql.repoint", r.params()),
+		"replikasi tidak dikonfigurasi di server ini; tidak ada yang diarahkan ulang")
+	if _, ok, err := mustPins(t, r.dir).ReadHold(); !ok || err != nil {
+		t.Errorf("hold record after the refusal: %v, %v; want it kept", ok, err)
+	}
+	if n := count(t, r.cdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration"); n != 0 {
+		t.Errorf("channel rows after the refusal = %d, want 0", n)
+	}
+}

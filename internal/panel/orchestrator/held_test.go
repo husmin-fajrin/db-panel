@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -471,7 +472,10 @@ func TestNoStartReplicaWithoutParamsInSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	named := regexp.MustCompile(`"mysql\.startReplica"`)
-	viaHelper := regexp.MustCompile(`"mysql\.startReplica",\s*(jr\.r\.|r\.)startReplicaParams\(`)
+	// The button builds its parameters first (it refuses a held server it
+	// has no account for, P239) and passes them as params.
+	viaHelper := regexp.MustCompile(`"mysql\.startReplica",\s*((jr\.r\.|r\.)startReplicaParams\(|params,)`)
+	paramsFromHelper := regexp.MustCompile(`params := r\.startReplicaParams\(`)
 	seen := 0
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
@@ -482,6 +486,9 @@ func TestNoStartReplicaWithoutParamsInSource(t *testing.T) {
 			t.Fatal(err)
 		}
 		all, ok := len(named.FindAll(b, -1)), len(viaHelper.FindAll(b, -1))
+		if bytes.Contains(b, []byte(`"mysql.startReplica", params,`)) && !paramsFromHelper.Match(b) {
+			t.Errorf("%s passes params to mysql.startReplica that startReplicaParams did not build", f)
+		}
 		if all != ok {
 			t.Errorf("%s names mysql.startReplica %d times, %d of them with startReplicaParams", f, all, ok)
 		}

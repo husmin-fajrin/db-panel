@@ -43,6 +43,10 @@ type HeldView struct {
 	// and no P134 sentence (R117/R2): the agent does not enforce the hold
 	// there, and Start replika runs no proof.
 	Quarantined bool
+	// RowState is the replica row's state (store.Replica.State); the page
+	// words the way out by it (P134a, P234, P235) and by the buttons it
+	// offers.
+	RowState string
 }
 
 // HeldView is what the replica page shows for serverID; it reads only
@@ -61,7 +65,7 @@ func (r *Runner) HeldView(serverID int64) (HeldView, error) {
 	if !live || v.Snap == nil || !v.Snap.MySQLOK || v.Snap.HeldSince <= 0 {
 		return HeldView{}, nil
 	}
-	hv := HeldView{Since: time.Unix(v.Snap.HeldSince, 0)}
+	hv := HeldView{Since: time.Unix(v.Snap.HeldSince, 0), RowState: rep.State}
 	if v.Snap.RolePin == store.RoleQuarantined {
 		hv.Quarantined = true
 		return hv, nil
@@ -173,4 +177,35 @@ func (jr *jobRun) logHoldReleased(rs proto.ReplicaStatus) {
 	if rs.HoldReleased {
 		jr.logf("info", "%s", textHoldReleased)
 	}
+}
+
+// ErrHeldNoAccount is P239: the button Start replika on a held server whose
+// master account the panel cannot assemble. The cause goes to the panel's
+// log, never into this text.
+var ErrHeldNoAccount = errors.New(`Panel tidak bisa menyiapkan akun master yang dipakai agent untuk membandingkan server ini dengan master, ` +
+	`jadi "Start replika" tidak dikirim dan server ini tetap ditahan. Pastikan agent master dan agent server ini ` +
+	`tersambung, lalu tekan lagi. Bila tetap ditolak, "Resync ulang" juga tidak akan berjalan; penyebabnya tercatat ` +
+	`di log layanan panel dan perlu ditangani administrator panel.`)
+
+// reasonHeldOther is P240 (not in the design): the reason a held replica is
+// not a candidate of a planned promote when its way out is not Start replika.
+const reasonHeldOther = "Ditahan sesudah promote batal: jalan keluarnya ada di halaman replikanya"
+
+// HeldWithoutRow reads whether the live report of serverID carries a hold
+// while the panel has no replica row for it (P237); since is the report's
+// HeldSince.
+func (r *Runner) HeldWithoutRow(serverID int64) (since time.Time, held bool) {
+	if _, err := r.d.Store.GetReplicaByServer(serverID); !errors.Is(err, store.ErrNotFound) {
+		return time.Time{}, false
+	}
+	v, live := r.liveView(serverID)
+	if !live || v.Snap == nil || v.Snap.HeldSince <= 0 {
+		return time.Time{}, false
+	}
+	// A quarantined pin does not enforce the hold (R117/R2), and a pin the
+	// panel does not know says nothing about this server.
+	if pin := v.Snap.RolePin; pin != store.RoleReplica && pin != store.RoleUnassigned {
+		return time.Time{}, false
+	}
+	return time.Unix(v.Snap.HeldSince, 0), true
 }

@@ -311,7 +311,12 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 		case rep.Paused || c.Status == monitor.StatusPaused:
 			c.Reason = "Dihentikan"
 		case c.Status == monitor.StatusHeld && v.Mode == proto.PromotePlanned:
-			c.Reason = reasonHeldPlanned
+			// P135 names "Start replika": only the exit Start has it as a
+			// way out (review M1); another exit is said on the replica's page.
+			c.Reason = reasonHeldOther
+			if hv, err := r.HeldView(rep.ServerID); err == nil && hv.Held && hv.Exit == HeldExitStart {
+				c.Reason = reasonHeldPlanned
+			}
 		case c.Status == monitor.StatusHeld:
 			// An emergency promote: the way a held candidate is judged there
 			// is Task D6's. Until then it stays refused, as its report read
