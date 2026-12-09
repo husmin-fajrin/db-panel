@@ -2,10 +2,13 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -102,6 +105,21 @@ const (
 	// the candidate, the consented count, the master, the candidate.
 	textCountGone = "Kandidat %s sesudah ditahan tidak lagi memuat transaksi yang tidak ada di master (tadi %d yang Anda setujui). " +
 		"Master %s tidak dibuka dan %s tetap ditahan. Muat ulang halaman pekerjaan ini: tindakan yang tersedia ada di sana."
+	// textContinueButton is the button of P151 (D30): the candidate.
+	textContinueButton = "Teruskan promote ke %s"
+	// textContinueConfirm is the dialog of P151: the candidate, the
+	// candidate, its own transactions, the master.
+	textContinueConfirm = "Teruskan promote ke %s? %s menjadi master beserta %d transaksinya sendiri; %s menjadi " +
+		"master lama. Tidak ada data yang ditinggalkan."
+	// textContinuedLog is P260 (not in the spec), the job log line when
+	// "Teruskan promote" started the attempt: the operator, the candidate,
+	// its own transactions, the master.
+	textContinuedLog = "Promote diteruskan atas pilihan %s: %s menjadi master beserta %d transaksinya sendiri, dengan kunci " +
+		"master %s sebagaimana adanya (tanpa mengunci lagi dan tanpa menunggu replika)."
+	// textContinueSkipped is P261 (not in the spec), the message of the
+	// steps "Kunci master" and "Replika mengejar" that "Teruskan promote"
+	// does not run (a step that was done is left as it is).
+	textContinueSkipped = "dilewati: master sudah terkunci dan kandidat sudah memuat semua isi master"
 	// textBoxGone is P254 (not in the spec): "Buka master" was asked while
 	// the box's state could not be read or no longer holds. The master.
 	textBoxGone = "Keadaan yang ditunjukkan kotak keputusan ini tidak terbaca atau sudah berubah, jadi master %s tidak " +
@@ -140,6 +158,19 @@ func (b UnsentBox) OldAgentText() string {
 // ButtonText is the button of P150.
 func (b UnsentBox) ButtonText() string { return fmt.Sprintf(textOpenButton, b.Master, b.Candidate) }
 
+// ContinueButtonText is the button of P151.
+func (b UnsentBox) ContinueButtonText() string { return fmt.Sprintf(textContinueButton, b.Candidate) }
+
+// ContinueConfirmText is the dialog of P151.
+func (b UnsentBox) ContinueConfirmText() string {
+	return fmt.Sprintf(textContinueConfirm, b.Candidate, b.Candidate, b.OwnCount, b.Master)
+}
+
+// CanContinue reports whether "Teruskan promote" is offered with this box:
+// the candidate holds everything the master holds (P149a) and no agent
+// is too old (P157 replaces the box).
+func (b UnsentBox) CanContinue() bool { return b.Show && b.CandidateHasAll && b.OldAgent == "" }
+
 // ConfirmText is the dialog of P150.
 func (b UnsentBox) ConfirmText() string {
 	return fmt.Sprintf(textOpenConfirm, b.Master, b.OwnCount, b.Candidate, b.Candidate, b.Candidate)
@@ -150,11 +181,14 @@ func (b UnsentBox) TickText() string { return fmt.Sprintf(textOpenTick, b.OwnCou
 
 // ownRead is what the panel read of the candidate and of the master.
 type ownRead struct {
-	BothOn    bool   // the candidate reads read_only and super_read_only ON
-	Own       int    // the candidate's transactions the master lacks
-	HasAll    bool   // the master holds nothing the candidate lacks
-	CandSet   string // the candidate's gtid_executed as read
-	MasterSet string
+	BothOn bool // the candidate reads read_only and super_read_only ON
+	// MasterBothOn: the master reads both flags ON as well (its status was
+	// read in the same call).
+	MasterBothOn bool
+	Own          int    // the candidate's transactions the master lacks
+	HasAll       bool   // the master holds nothing the candidate lacks
+	CandSet      string // the candidate's gtid_executed as read
+	MasterSet    string
 }
 
 // readOwn reads mysql.status of the candidate and of the master (each
@@ -174,7 +208,8 @@ func (r *Runner) readOwn(ctx context.Context, masterID, candID int64) (ownRead, 
 	if err != nil {
 		return ownRead{}, fmt.Errorf("master status: %w", err)
 	}
-	out := ownRead{BothOn: noWrites(cs.ReadOnly, cs.SuperReadOnly), CandSet: cs.GTIDExecuted, MasterSet: ms.GTIDExecuted}
+	out := ownRead{BothOn: noWrites(cs.ReadOnly, cs.SuperReadOnly), MasterBothOn: noWrites(ms.ReadOnly, ms.SuperReadOnly),
+		CandSet: cs.GTIDExecuted, MasterSet: ms.GTIDExecuted}
 	out.Own, out.HasAll, err = compareSets(cs.GTIDExecuted, ms.GTIDExecuted)
 	return out, err
 }
@@ -313,6 +348,212 @@ func (r *Runner) unsentBoxState(jobID string) (box, known bool) {
 
 // UnsentBoxState is unsentBoxState for the promote screen.
 func (r *Runner) UnsentBoxState(jobID string) (box, known bool) { return r.unsentBoxState(jobID) }
+
+// ContinueUnsent is "Teruskan promote" of the decision box: it sends the
+// job's mysql.promote with the master's lock as it stands, without the
+// steps "Kunci master" and "Replika mengejar", to the candidate that
+// holds everything the master holds besides transactions of its own. The
+// candidate's agent proves that itself (the master is locked and refuses
+// every write, the candidate holds all of its transactions, the sign and
+// the master read again under it); the lock's time left plays no part.
+//
+// consented is the count of the candidate's own transactions the operator
+// saw in the dialog (P151); it is compared with the live reads in the same
+// request as the guard below, and a mismatch sends nothing (P254; the page
+// shows the box with the new count). backupAck is the backup tick the
+// gate's backup row asks for, as an Ulangi of a planned promote takes it.
+//
+// Under startMu, with nothing sent before: the checks of "Buka kunci
+// promote" (unlockChecks: not sent, not running, not superseded by a newer
+// promotion, P11); the master online, read live pinned master with both
+// flags ON; this job's lock record standing; the candidate read both
+// flags ON holding exactly consented transactions the master lacks and
+// nothing the master holds more; no agent too old; then the rules of a
+// planned promote's start (promoteRefusals with ContinueJobID) and its
+// gate and backup tick. Only these are passed, and only here: T12b for
+// this job's own record, the confirmation's age, and in the candidate's
+// eligibility the rules "memuat transaksi di luar master" and "ditahan
+// atau berhenti"; a candidate whose agent is offline, of another version,
+// whose report is stale or that has a start lock still refuses. The
+// password and the confirmation token are the web layer's (ActJobContinue).
+// The attempt runs from "Jadikan master baru" with ContinueStanding.
+func (r *Runner) ContinueUnsent(ctx context.Context, jobID, actor string, consented int, backupAck bool) error {
+	t, err := r.unlockFirstChecks(jobID, false)
+	if err != nil {
+		return err
+	}
+	masterName, candName := r.nameOf(t.master), r.nameOf(t.candidate)
+	notBox := &UnlockLockError{Code: UnlockNotBox, Master: masterName}
+	if !r.d.Hub.IsOnline(t.master) {
+		return &UnlockLockError{Code: UnlockAgentOffline, Master: masterName}
+	}
+	if !r.UnlockLockOffered(jobID) {
+		return notBox
+	}
+	// The master read live: pinned master (a report that is live), both
+	// flags ON. The candidate read live as the box reads it.
+	if v, live := r.liveView(t.master); !live || !pinnedMasterOrUnreported(v) {
+		r.log.Info("continue unsent: the master is not read live pinned master", "job", jobID)
+		return notBox
+	}
+	o, err := r.readOwn(ctx, t.master, t.candidate)
+	if err != nil || !o.BothOn || !o.MasterBothOn || o.Own == 0 || !o.HasAll || o.Own != consented {
+		if err != nil {
+			r.log.Info("continue unsent: read failed", "job", jobID, "err", logErr(err))
+		}
+		// Also when the count read now is not the one the operator was
+		// shown: nothing is sent.
+		return notBox
+	}
+	if old := r.oldBoxAgent(t); old != "" {
+		return &UnlockLockError{Code: UnlockOldAgent, Master: masterName, Candidate: candName, OldAgent: old}
+	}
+	view, err := r.PromoteView(ctx, t.master)
+	if err != nil {
+		return err
+	}
+
+	r.startMu.Lock()
+	defer r.startMu.Unlock()
+	t2, err := r.unlockChecks(jobID)
+	if err != nil {
+		return err
+	}
+	if t2.job.ParamsJSON != t.job.ParamsJSON || t2.job.Status != t.job.Status || t2.job.CurrentStep != t.job.CurrentStep {
+		return notBox // the job changed while the panel read the servers
+	}
+	if err := r.refuseUnlockInFlight(t2.master); err != nil {
+		return err
+	}
+	st, j := t2.st, t2.job
+	topo, err := r.d.Store.GetTopologyByMaster(t2.master)
+	if errors.Is(err, store.ErrNotFound) {
+		return errors.New("server ini bukan master")
+	}
+	if err != nil {
+		return err
+	}
+	p := PromoteParams{MasterServerID: t2.master, CandidateServerID: t2.candidate, Mode: proto.PromotePlanned,
+		AcceptPartial: st.PartialCandidate, AcceptUnreachable: st.AcceptUnreachable, AcceptBranched: st.AcceptBranched,
+		BackupAck: backupAck, ContinueJobID: jobID}
+	if _, _, err := r.promoteRefusals(p, view, topo, st.PromotionID); err != nil {
+		return err
+	}
+	res, err := r.refuseRedGate(GateInput{Action: GatePromotePlanned, MasterID: t2.master, TargetID: t2.candidate})
+	if err != nil {
+		return err
+	}
+	if res.NeedsBackupAck() && !backupAck {
+		return ErrBackupAck
+	}
+	if err := r.launchRefused(jobID); err != nil {
+		return err
+	}
+	_, steps, err := r.d.Store.GetJob(jobID)
+	if err != nil {
+		return err
+	}
+	from := slices.IndexFunc(steps, func(s store.JobStep) bool { return s.Name == stepPromoteNewMaster })
+	if from < 0 {
+		return notBox // a step list this panel does not know
+	}
+	now := r.now()
+	st.ContinueStanding, st.ConfirmedAt = true, now
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	if err := r.d.Store.SetJobParams(jobID, string(b)); err != nil {
+		return err
+	}
+	if j.Status == store.JobCanceled {
+		err = r.d.Store.ReopenCanceledJob(jobID, now)
+	} else {
+		err = r.d.Store.ReopenJob(jobID, now)
+	}
+	if err != nil {
+		return err
+	}
+	undoReopen := func() {
+		if uerr := r.d.Store.UpdateJob(jobID, j.Status, j.CurrentStep, j.Error, r.now()); uerr != nil {
+			r.log.Warn("re-end unlaunched continue", "job", jobID, "err", uerr)
+		}
+	}
+	// The steps before the send that this attempt does not run: not done
+	// ones are marked skipped, so the page does not show a failed step on
+	// a job that goes on.
+	for i := 0; i < from; i++ {
+		if steps[i].Status == store.StepDone || steps[i].Status == store.StepSkipped {
+			continue
+		}
+		if err := r.d.Store.SetStep(jobID, i, store.StepSkipped, textContinueSkipped, now); err != nil {
+			r.log.Warn("skip step of continued promote", "job", jobID, "step", i, "err", err)
+		}
+	}
+	if err := r.d.Store.UpdateJob(jobID, store.JobRunning, from, "", now); err != nil {
+		undoReopen()
+		return err
+	}
+	if r.afterReopen != nil {
+		r.afterReopen(jobID)
+	}
+	if err := r.launch(jobID, action{kind: actRetry, step: from}); err != nil {
+		undoReopen()
+		return err
+	}
+	r.appendJobLog(jobID, "info", fmt.Sprintf(textContinuedLog, actor, candName, o.Own, masterName))
+	r.log.Info("planned promote continued with the lock standing", "job", jobID, "master", t2.master,
+		"candidate", t2.candidate, "by", actor)
+	return nil
+}
+
+// unsentBoxHolds reports whether the decision box applies to the planned
+// promote job jobID once it is recorded "not sent": its lock record
+// stands, no newer promotion supersedes it, and the panel reads the
+// candidate with both flags ON holding transactions the master lacks (the
+// reads of UnsentDecision: readBoxState). failSentOver then answers P172
+// whatever the candidate's agent reports (a hold that "Buka master" put
+// on it included). The job may still be stored sent: the sent flags are
+// the very thing the evidence is about. The state read is noted as the
+// page's (noteBoxState). An error (a record or a read that fails) means
+// the state is not known: the caller answers as it did without the box.
+func (r *Runner) unsentBoxHolds(jobID string) (bool, error) {
+	j, _, err := r.d.Store.GetJob(jobID)
+	if err != nil {
+		return false, err
+	}
+	var st jobState
+	if j.Kind != KindPromotePlanned || json.Unmarshal([]byte(j.ParamsJSON), &st) != nil {
+		return false, nil
+	}
+	master := st.MasterServerID
+	if master == 0 {
+		master = j.ServerID
+	}
+	recs, err := r.LockRecords(master)
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(recs, func(rec LockRecord) bool { return rec.JobID == jobID }) {
+		return false, nil
+	}
+	t := unlockTarget{job: j, st: st, master: master, candidate: st.CandidateServerID}
+	if err := r.unlockSuperseded(t); err != nil {
+		var ue *UnlockLockError
+		if errors.As(err, &ue) {
+			return false, nil
+		}
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(r.base, 2*unlockCandidateRead)
+	defer cancel()
+	box, known := r.readBoxState(ctx, master, st.CandidateServerID)
+	r.noteBoxState(jobID, box, known)
+	if !known {
+		return false, errors.New("decision box state not readable")
+	}
+	return box, nil
+}
 
 // OpenMasterLeaving is "Buka master": hold command to the candidate, then
 // mysql.unlockPromote with the candidate's set from its answer.

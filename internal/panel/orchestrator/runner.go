@@ -2019,6 +2019,13 @@ type jobState struct {
 	// the job is never failed (finding 1 of the Task 7 review): it ends
 	// partial, so no other promotion of the topology can start.
 	PromoteSent bool `json:"promote_sent,omitempty"`
+	// ContinueStanding: this attempt was started by ContinueUnsent
+	// ("Teruskan promote" of the decision box): the master's lock stands
+	// and the candidate holds everything the master holds, so the steps
+	// "Kunci master" and "Replika mengejar" are not run. Cleared whenever
+	// the job is recorded "not sent" or retried by any other action, so a
+	// later Ulangi runs from "Kunci master" as it always did.
+	ContinueStanding bool `json:"continue_standing,omitempty"`
 	// PromoteSentAt: when mysql.promote was last sent; PromoteUnanswered:
 	// that send's start call has not been answered with a job id. Both
 	// are stored before the command goes out (markPromoteSending), and

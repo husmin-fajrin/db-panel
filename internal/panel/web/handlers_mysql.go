@@ -84,6 +84,10 @@ type Orchestrator interface {
 	// read.
 	UnsentDecision(ctx context.Context, jobID string) (orchestrator.UnsentBox, error)
 	OpenMaster(ctx context.Context, jobID, actor string, consented int) (orchestrator.UnlockOutcome, error)
+	// ContinueUnsent is "Teruskan promote" (Task D12): consented is the
+	// count of the candidate's own transactions the dialog showed,
+	// backupAck the backup tick the gate's backup row asks for.
+	ContinueUnsent(ctx context.Context, jobID, actor string, consented int, backupAck bool) error
 	UnsentBoxState(jobID string) (box, known bool)
 	UnlockLockJob(masterID int64) (jobID string, sent bool, err error)
 	// LockRecords are the standing lock records of the master's planned

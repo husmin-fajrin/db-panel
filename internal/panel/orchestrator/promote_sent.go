@@ -245,10 +245,13 @@ func (r *Runner) readSentJob(ctx context.Context, st jobState) sentJob {
 const (
 	PromoteSentOverEmergency = "over_emergency"
 	PromoteSentOverPlanned   = "over_planned"
-	PromoteSentUnreadable    = "unreadable"
-	PromoteSentRunning       = "running"
-	PromoteSentChanged       = "changed"
-	PromoteSentHalfLocked    = "half_locked"
+	// PromoteSentOverPlannedBox is T13b's place when the decision box of
+	// the job applies (unsentBoxHolds): P172.
+	PromoteSentOverPlannedBox = "over_planned_box"
+	PromoteSentUnreadable     = "unreadable"
+	PromoteSentRunning        = "running"
+	PromoteSentChanged        = "changed"
+	PromoteSentHalfLocked     = "half_locked"
 
 	PromoteSentTailPlannedLocked     = "planned_locked"
 	PromoteSentTailOldMasterLocked   = "old_master_locked"
@@ -264,6 +267,13 @@ const (
 	textSentOverPlanned = `Promote ini belum mengganti master: kandidat %s masih baca-saja. Pekerjaan ini digagalkan. Bila ` +
 		`master masih terkunci, tekan "Buka kunci promote". Sesudah itu: "Ulangi dari tahap ini" bila konfirmasi ` +
 		`terakhirnya belum lewat 24 jam, atau promote baru.`
+	// textSentOverPlannedBox is P172 (not in the design; ruling R114 item 3):
+	// the answer of a planned promote proven not to have changed the
+	// candidate while the decision box applies to it (the master stays
+	// locked beside a candidate holding transactions of its own). It names
+	// no button: the page of this job shows the box.
+	textSentOverPlannedBox = "Promote ini belum mengganti master: kandidat %s masih baca-saja. Pekerjaan ini digagalkan. " +
+		"Master tetap terkunci, juga sesudah tenggat kunci. Pilihannya ada di halaman pekerjaan ini."
 	// textSentUnreadable is T14.
 	textSentUnreadable = `Kandidat %s belum bisa dibaca, jadi panel belum tahu apakah ia sudah menerima tulisan. Tidak ada ` +
 		`yang diubah. Tekan "Ulangi dari tahap ini" lagi sesudah agent kandidat tersambung.`
@@ -303,7 +313,7 @@ const (
 
 // PromoteSentError is "Ulangi" of a sent promote that could not continue.
 type PromoteSentError struct {
-	Code      string    // over_emergency (T13) | over_planned (T13b) | unreadable (T14) | half_locked (P45) | running (T14b) | changed (P6)
+	Code      string    // over_emergency (T13) | over_planned (T13b) | over_planned_box (P172) | unreadable (T14) | half_locked (P45) | running (T14b) | changed (P6)
 	Candidate string    // server names
 	Over      time.Time // running: when the panel takes the agent job as ended
 	Tail      string    // "" | planned_locked (T14t, Master) | old_master_locked (T14u, Master) | old_master_unrecorded (P47, Master)
@@ -317,6 +327,8 @@ func (e *PromoteSentError) Error() string {
 		return fmt.Sprintf(textSentOverEmergency, e.Candidate)
 	case PromoteSentOverPlanned:
 		return fmt.Sprintf(textSentOverPlanned, e.Candidate)
+	case PromoteSentOverPlannedBox:
+		return fmt.Sprintf(textSentOverPlannedBox, e.Candidate)
 	case PromoteSentChanged:
 		return textSentChanged
 	case PromoteSentRunning:
@@ -399,6 +411,9 @@ type sentRetry struct {
 	verdict sentVerdict
 	over    time.Time
 	ok      bool
+	// box: the verdict is over and the job's decision box applies once it
+	// is recorded not sent (unsentBoxHolds, read before startMu).
+	box bool
 }
 
 // sentRetryVerdict reads, before startMu, the verdict of a failed or
@@ -414,7 +429,12 @@ func (r *Runner) sentRetryVerdict(jobID string) sentRetry {
 		return sentRetry{}
 	}
 	v, over := r.promoteSentVerdict(r.base, j, st)
-	return sentRetry{job: j, verdict: v, over: over, ok: true}
+	sr := sentRetry{job: j, verdict: v, over: over, ok: true}
+	if v == sentOver && j.Kind == KindPromotePlanned {
+		// An unreadable state is no box: the answer is T13b, as it was.
+		sr.box, _ = r.unsentBoxHolds(jobID)
+	}
+	return sr
 }
 
 // sentNotPast is j's state when j's mysql.promote was sent and it is not
@@ -461,7 +481,7 @@ func (r *Runner) settleSentRetry(j store.Job, st jobState, sr sentRetry) (store.
 		r.appendJobLog(j.ID, "warn", "Kandidat sudah menerima tulisan: promote dilanjutkan tanpa membuka kunci master.")
 		return j, nil, nil
 	case sentOver:
-		return r.failSentOver(j, st, cand, master)
+		return r.failSentOver(j, st, cand, master, sr.box)
 	}
 	tail, err := r.sentTail(j, st)
 	if err != nil {
@@ -489,8 +509,9 @@ func (r *Runner) settleSentRetry(j store.Job, st jobState, sr sentRetry) (store.
 // (P11 for its other actions); an unlock that fails leaves the lock
 // record standing, so "Buka kunci promote" is offered (row 2), as T13b
 // says.
-func (r *Runner) failSentOver(j store.Job, st jobState, cand string, master int64) (store.Job, func(), error) {
+func (r *Runner) failSentOver(j store.Job, st jobState, cand string, master int64, box bool) (store.Job, func(), error) {
 	st.PromoteSent, st.PromoteUnanswered, st.PromoteSentAt = false, false, nil
+	st.ContinueStanding = false
 	b, err := json.Marshal(st)
 	if err != nil {
 		return j, nil, err
@@ -498,6 +519,14 @@ func (r *Runner) failSentOver(j store.Job, st jobState, cand string, master int6
 	e := &PromoteSentError{Code: PromoteSentOverEmergency, Candidate: cand}
 	if j.Kind == KindPromotePlanned {
 		e.Code = PromoteSentOverPlanned
+		if box {
+			// The decision box applies (P172): the candidate holds
+			// transactions of its own beside the locked master, whatever
+			// its agent reports (a hold that "Buka master" put on it
+			// included). T13b names "Buka kunci promote", which the master
+			// would refuse.
+			e.Code = PromoteSentOverPlannedBox
+		}
 	}
 	fail := r.d.Store.FailSentPromote
 	if r.failSentStore != nil {

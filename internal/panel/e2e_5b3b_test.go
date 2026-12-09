@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -577,4 +578,203 @@ func TestE2EOpenMasterLeavingCandidateWrites(t *testing.T) {
 	if _, held, _ := pins.ReadHold(); held {
 		t.Errorf("%s has a hold record after the resync", ra.name)
 	}
+}
+
+// reachUnsentBox brings e to the state of Task D11's decision box: a planned
+// promote of replika-a was canceled at "Replika mengejar" while the candidate
+// holds one transaction of its own (a row of ownwrites.t), the master's
+// agent keeps its lock and the job page shows the box. It returns the job
+// and its id.
+func reachUnsentBox(t *testing.T, e *e2ePromoteTopology) (store.Job, string) {
+	t.Helper()
+	p, ui, m, ra := e.p, e.ui, e.master, e.ra
+	execSQL(t, m.db, "CREATE DATABASE ownwrites", "CREATE TABLE ownwrites.t (id INT PRIMARY KEY)")
+	waitForWithin(t, e2eWait, "ownwrites.t on the candidate", func() bool {
+		var n int
+		return ra.db.QueryRow("SELECT COUNT(*) FROM ownwrites.t").Scan(&n) == nil
+	})
+	e.waitReplicasSeen(t)
+	ctx := context.Background()
+	hold, err := ra.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { hold.Close() })
+	if _, err := hold.ExecContext(ctx, "LOCK TABLES a.t READ"); err != nil {
+		t.Fatalf("LOCK TABLES on %s: %v", ra.name, err)
+	}
+	execSQL(t, m.db, "INSERT INTO a.t VALUES (10, 'mengejar')")
+	id, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	waitForWithin(t, e2eWait, "the promote job at Replika mengejar", func() bool {
+		j, steps, err := p.Store.GetJob(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.Status != store.JobRunning && j.Status != store.JobQueued {
+			t.Fatalf("promote job %s before the catch-up: %s\n%s", j.Status, j.Error, jobLogText(t, p, id))
+		}
+		return j.CurrentStep < len(steps) && steps[j.CurrentStep].Name == "Replika mengejar"
+	})
+	waitVar(t, m.db, "super_read_only", "ON")
+	execSQL(t, ra.db, "SET GLOBAL super_read_only = OFF", "INSERT INTO ownwrites.t VALUES (1)")
+	if status, body := ui.post("/jobs/"+id+"/cancel", url.Values{}); status != http.StatusSeeOther {
+		t.Fatalf("cancel = %d:\n%s", status, pageText(body))
+	}
+	job := waitJob(t, p, id, e2ePromoteTimeout, nil)
+	if job.Status != store.JobCanceled {
+		t.Fatalf("promote ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, id))
+	}
+	if _, err := hold.ExecContext(ctx, "UNLOCK TABLES"); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, ra.db, "SET GLOBAL super_read_only = ON")
+	waitRow(t, ra.db, "a", 10, "mengejar")
+	// The refusal of "Buka kunci promote" (P156) is what makes the panel
+	// show the box.
+	if status, body := ui.post("/jobs/"+id+"/unlock-lock", url.Values{}); status != http.StatusConflict {
+		t.Fatalf("Buka kunci promote beside the candidate's own rows = %d:\n%s", status, pageText(body))
+	}
+	return job, id
+}
+
+// continuePromote presses "Teruskan promote" the way the browser posts it:
+// the count of the page's hidden field, the backup tick and a password
+// token. It returns the redirect.
+func continuePromote(t *testing.T, e *e2ePromoteTopology, job store.Job, id string) string {
+	t.Helper()
+	page := e.ui.get("/jobs/" + id)
+	if !strings.Contains(page, `action="/jobs/`+id+`/continue-promote"`) {
+		t.Fatalf("job page offers no Teruskan promote:\n%s", pageText(page))
+	}
+	cm := regexp.MustCompile(`action="/jobs/` + id + `/continue-promote"[^>]*>\s*(?:<[^>]*>\s*)*?<input[^>]*name="own_count" value="(\d+)"`).
+		FindStringSubmatch(page)
+	if cm == nil {
+		cm = regexp.MustCompile(`name="own_count" value="(\d+)"`).FindStringSubmatch(page)
+	}
+	if cm == nil {
+		t.Fatalf("job page has no own_count field:\n%s", pageText(page))
+	}
+	form := url.Values{"own_count": {cm[1]}, "backup_ack": {"1"},
+		"confirm_token": {e.ui.confirmToken("job_continue_promote:"+id, "job", job.ServerID)}}
+	return e.ui.postRedirect("/jobs/"+id+"/continue-promote", form)
+}
+
+// TestE2EContinuePromoteWithCandidateWrites (Task D12): "Teruskan promote"
+// in the decision box of a planned promote whose candidate holds a
+// transaction of its own. The candidate becomes master with that transaction
+// in it and the old master is quarantined; nothing is left behind. The
+// second part presses "Buka master" first: the candidate's set changes
+// before the master opens, the master's agent refuses (P153) and the
+// candidate stays held, and "Teruskan promote" on that held candidate also
+// completes the promote.
+func TestE2EContinuePromoteWithCandidateWrites(t *testing.T) {
+	skipWithoutE2E(t)
+	t.Run("box", func(t *testing.T) {
+		e := startE2EPromoteTopology(t)
+		m, ra := e.master, e.ra
+		job, id := reachUnsentBox(t, e)
+		text := pageText(e.ui.get("/jobs/" + id))
+		for _, want := range []string{
+			fmt.Sprintf("Teruskan promote ke %s", ra.name),
+			fmt.Sprintf("%s sudah memuat semua isi master", ra.name),
+		} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("job page lacks %q:\n%s", want, text)
+			}
+		}
+		// Without a password token (nothing posted) nothing is sent.
+		if status, _ := e.ui.post("/jobs/"+id+"/continue-promote", url.Values{"own_count": {"1"}, "backup_ack": {"1"}}); status == http.StatusSeeOther {
+			t.Fatalf("Teruskan promote without a token was accepted")
+		}
+		if got := globalVar(t, m.db, "super_read_only"); got != "ON" {
+			t.Fatalf("master super_read_only = %s after a refused press, want ON", got)
+		}
+		if loc := continuePromote(t, e, job, id); !strings.HasPrefix(loc, "/jobs/"+id) {
+			t.Fatalf("continue-promote redirected to %q", loc)
+		}
+		done := waitJob(t, e.p, id, e2ePromoteTimeout, nil)
+		if done.Status != store.JobSucceeded {
+			t.Fatalf("continued promote ended %s: %s\n%s", done.Status, done.Error, jobLogText(t, e.p, id))
+		}
+		e.wantPromoted(t, ra, m, e.rb, 2)
+		e.wantQuarantined(t, m)
+		var n int
+		if err := ra.db.QueryRow("SELECT COUNT(*) FROM ownwrites.t WHERE id = 1").Scan(&n); err != nil || n != 1 {
+			t.Fatalf("the candidate's own row after the promote: count %d, err %v", n, err)
+		}
+		if log := jobLogText(t, e.p, id); !strings.Contains(log, fmt.Sprintf("Promote diteruskan atas pilihan admin: %s menjadi master beserta 1 transaksinya sendiri", ra.name)) {
+			t.Fatalf("job log lacks P260:\n%s", log)
+		}
+	})
+
+	t.Run("held after P153", func(t *testing.T) {
+		e := startE2EPromoteTopology(t)
+		m, ra := e.master, e.ra
+		// The master's agent lets one more transaction land on the
+		// candidate between the hold and the open: the set the master
+		// compares is not the one the hold answered (P153).
+		var once sync.Once
+		var armed atomic.Bool
+		m.agent.stop(t)
+		m.agent.commands = func(reg *commands.Registry) {
+			reg.SetGate(func(_ context.Context, cmd string) error {
+				if cmd == "mysql.unlockPromote" && armed.Load() {
+					once.Do(func() {
+						execSQL(t, ra.db, "SET GLOBAL super_read_only = OFF", "INSERT INTO ownwrites.t VALUES (2)",
+							"SET GLOBAL super_read_only = ON")
+					})
+				}
+				return nil
+			})
+		}
+		m.agent.start(t)
+		job, id := reachUnsentBox(t, e)
+		armed.Store(true)
+		page := e.ui.get("/jobs/" + id)
+		cm := regexp.MustCompile(`name="own_count" value="(\d+)"`).FindStringSubmatch(page)
+		if cm == nil {
+			t.Fatalf("job page has no own_count field:\n%s", pageText(page))
+		}
+		form := url.Values{"ack_own": {"1"}, "own_count": {cm[1]},
+			"confirm_token": {e.ui.confirmToken("job_open_master:"+id, "job", job.ServerID)}}
+		status, body := e.ui.post("/jobs/"+id+"/open-master", form)
+		if status == http.StatusSeeOther || !strings.Contains(pageText(body), "berubah sejak tindakan ini disetujui") {
+			t.Fatalf("Buka master with a changed candidate = %d, want P153:\n%s", status, pageText(body))
+		}
+		if got := globalVar(t, m.db, "super_read_only"); got != "ON" {
+			t.Fatalf("master super_read_only = %s after the refused open, want ON", got)
+		}
+		if pins, err := mysql.LoadPins(ra.agent.dir); err != nil {
+			t.Fatal(err)
+		} else if _, held, _ := pins.ReadHold(); !held {
+			t.Fatalf("%s has no hold record after the refused Buka master", ra.name)
+		}
+		// The candidate is held and the box stays; Teruskan promote
+		// completes the promote with both transactions.
+		if loc := continuePromote(t, e, job, id); !strings.HasPrefix(loc, "/jobs/"+id) {
+			t.Fatalf("continue-promote redirected to %q", loc)
+		}
+		done := waitJob(t, e.p, id, e2ePromoteTimeout, nil)
+		if done.Status != store.JobSucceeded {
+			t.Fatalf("continued promote ended %s: %s\n%s", done.Status, done.Error, jobLogText(t, e.p, id))
+		}
+		e.wantPromoted(t, ra, m, e.rb, 2)
+		e.wantQuarantined(t, m)
+		var n int
+		if err := ra.db.QueryRow("SELECT COUNT(*) FROM ownwrites.t").Scan(&n); err != nil || n != 2 {
+			t.Fatalf("the candidate's own rows after the promote: count %d, err %v", n, err)
+		}
+		if _, held, _ := mustPins(t, ra.agent.dir).ReadHold(); held {
+			t.Fatalf("%s still has a hold record after the promote", ra.name)
+		}
+	})
+}
+
+func mustPins(t *testing.T, dir string) *mysql.Pins {
+	t.Helper()
+	pins, err := mysql.LoadPins(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pins
 }

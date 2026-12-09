@@ -47,7 +47,11 @@ type Candidate struct {
 	ReportAgo        time.Duration // age of its last report; 0 when none
 	Eligible         bool
 	Reason           string // why it cannot be chosen, in Indonesian; "" when Eligible
-	MostCurrent      bool   // holds every transaction any other eligible replica holds
+	// ContinueReason is Reason without the two rules "Teruskan promote"
+	// passes ("ditahan atau berhenti" and "memuat transaksi di luar
+	// master"); "" when only those two (or nothing) refuse the candidate.
+	ContinueReason string
+	MostCurrent    bool // holds every transaction any other eligible replica holds
 	// Branched: the replicas are branched (PromoteView.Branched) and this
 	// one holds transactions no other eligible replica covers; choosing
 	// one of them needs PromoteParams.AcceptBranched.
@@ -318,52 +322,63 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 		if !online && c.Status == "" {
 			c.Status = monitor.StatusAgentOffline
 		}
-		switch {
-		case !online:
-			c.Reason = reasonAgentOffline
-		case r.agentOutdated(srv):
-			c.Reason = reasonAgentOutdated
-		case rv.Snap != nil && rv.Snap.StartLock != nil && rv.Snap.StartLock.Present:
-			c.Reason = reasonStartLock
-		case rep.State != store.ReplicaReady && rep.State != store.ReplicaAttention:
-			c.Reason = "Replika " + replicaStateText(rep.State)
-		case rep.Paused || c.Status == monitor.StatusPaused:
-			c.Reason = "Dihentikan"
-		case c.Status == monitor.StatusHeld && v.Mode == proto.PromotePlanned:
-			// P135 names "Start replika": only the exit Start has it as a
-			// way out (review M1); another exit is said on the replica's page.
-			c.Reason = reasonHeldOther
-			if hv, err := r.HeldView(rep.ServerID); err == nil && hv.Held && hv.Exit == HeldExitStart {
-				c.Reason = reasonHeldPlanned
+		// reasonOf is the rule that refuses the candidate. With cont (only
+		// "Teruskan promote" asks for it, Candidate.ContinueReason) the two
+		// rules that action passes are left out: "ditahan atau berhenti"
+		// (held, paused, stopped with or outside the panel) and "memuat
+		// transaksi di luar master"; every other rule stays as it is.
+		reasonOf := func(cont bool) string {
+			switch {
+			case !online:
+				return reasonAgentOffline
+			case r.agentOutdated(srv):
+				return reasonAgentOutdated
+			case rv.Snap != nil && rv.Snap.StartLock != nil && rv.Snap.StartLock.Present:
+				return reasonStartLock
+			case rep.State != store.ReplicaReady && rep.State != store.ReplicaAttention:
+				return "Replika " + replicaStateText(rep.State)
+			case !cont && (rep.Paused || c.Status == monitor.StatusPaused):
+				return "Dihentikan"
+			case !cont && c.Status == monitor.StatusHeld && v.Mode == proto.PromotePlanned:
+				// P135 names "Start replika": only the exit Start has it as a
+				// way out (review M1); another exit is said on the replica's page.
+				if hv, err := r.HeldView(rep.ServerID); err == nil && hv.Held && hv.Exit == HeldExitStart {
+					return reasonHeldPlanned
+				}
+				return reasonHeldOther
+			case !cont && c.Held && v.Mode == proto.PromoteEmergency && len(c.Others) > 0:
+				// A held server is promoted in an emergency only when no other
+				// replica is registered (D6); the rules that follow stay.
+				return heldOthersReason(c.Others)
+			case !cont && c.Status == monitor.StatusHeld:
+				// Held, no other replica registered, and the report reads held
+				// (stopped): in an emergency the rules "stopped" and "holds
+				// transactions the master lacks" do not apply, the rest do.
+				if !ok || rv.ReceivedAt.IsZero() {
+					return "Belum ada laporan kesehatan"
+				} else if !c.Fresh {
+					return fmt.Sprintf("Data tidak segar (laporan terakhir %s lalu)", c.ReportAgo.Round(time.Second))
+				} else if !setsOK {
+					return "MySQL replika tidak menjawab"
+				}
+				return ""
+			case !cont && c.Status == monitor.StatusStopped:
+				return "Berhenti dengan error"
+			case !cont && c.Status == monitor.StatusStoppedOutside:
+				return "Dihentikan di luar panel"
+			case !ok || rv.ReceivedAt.IsZero():
+				return "Belum ada laporan kesehatan"
+			case !c.Fresh:
+				return fmt.Sprintf("Data tidak segar (laporan terakhir %s lalu)", c.ReportAgo.Round(time.Second))
+			case !setsOK:
+				return "MySQL replika tidak menjawab"
+			case !cont && lastMasterOK && c.OwnCount > 0 && !(c.Held && v.Mode == proto.PromoteEmergency):
+				return "Mempunyai transaksi di luar master"
 			}
-		case c.Held && v.Mode == proto.PromoteEmergency && len(c.Others) > 0:
-			// A held server is promoted in an emergency only when no other
-			// replica is registered (D6); the rules that follow stay.
-			c.Reason = heldOthersReason(c.Others)
-		case c.Status == monitor.StatusHeld:
-			// Held, no other replica registered, and the report reads held
-			// (stopped): in an emergency the rules "stopped" and "holds
-			// transactions the master lacks" do not apply, the rest do.
-			if !ok || rv.ReceivedAt.IsZero() {
-				c.Reason = "Belum ada laporan kesehatan"
-			} else if !c.Fresh {
-				c.Reason = fmt.Sprintf("Data tidak segar (laporan terakhir %s lalu)", c.ReportAgo.Round(time.Second))
-			} else if !setsOK {
-				c.Reason = "MySQL replika tidak menjawab"
-			}
-		case c.Status == monitor.StatusStopped:
-			c.Reason = "Berhenti dengan error"
-		case c.Status == monitor.StatusStoppedOutside:
-			c.Reason = "Dihentikan di luar panel"
-		case !ok || rv.ReceivedAt.IsZero():
-			c.Reason = "Belum ada laporan kesehatan"
-		case !c.Fresh:
-			c.Reason = fmt.Sprintf("Data tidak segar (laporan terakhir %s lalu)", c.ReportAgo.Round(time.Second))
-		case !setsOK:
-			c.Reason = "MySQL replika tidak menjawab"
-		case lastMasterOK && c.OwnCount > 0 && !(c.Held && v.Mode == proto.PromoteEmergency):
-			c.Reason = "Mempunyai transaksi di luar master"
+			return ""
 		}
+		c.Reason = reasonOf(false)
+		c.ContinueReason = reasonOf(true)
 		c.Eligible = c.Reason == ""
 		if c.Eligible {
 			sets[i] = held

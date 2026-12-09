@@ -92,6 +92,8 @@ var auditActionLabels = map[string]string{
 	"promote_unlock_lock":    "Buka kunci promote",
 	"promote_open_master":    "Buka master",
 	"job_open_master":        "Buka master",
+	"promote_continue":       "Teruskan promote",
+	"job_continue_promote":   "Teruskan promote",
 	"promote":                "Promote replika",
 	"create_replica":         "Buat replika",
 	"add_databases":          "Tambah database",

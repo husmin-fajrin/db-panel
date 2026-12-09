@@ -132,6 +132,11 @@ type fakeOrch struct {
 	openCount int // the count OpenMaster was posted with
 	openOut   orchestrator.UnlockOutcome
 	openErr   error
+	// ContinueUnsent: the count and the backup tick it was posted with,
+	// and what it answers.
+	contCount  int
+	contBackup bool
+	contErr    error
 }
 
 func (f *fakeOrch) Gate(in orchestrator.GateInput) (orchestrator.GateResult, error) {
@@ -553,6 +558,14 @@ func (f *fakeOrch) OpenMaster(_ context.Context, id, actor string, consented int
 		return orchestrator.UnlockOpened, nil
 	}
 	return f.openOut, nil
+}
+
+func (f *fakeOrch) ContinueUnsent(_ context.Context, id, actor string, consented int, backupAck bool) error {
+	f.record("continue-promote " + id + " by " + actor)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.contCount, f.contBackup = consented, backupAck
+	return f.contErr
 }
 
 func (f *fakeOrch) UnlockLockJob(int64) (string, bool, error) {

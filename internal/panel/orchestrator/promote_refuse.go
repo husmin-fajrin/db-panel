@@ -249,12 +249,21 @@ func (r *Runner) promoteRefusals(p PromoteParams, view PromoteView, topo store.T
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return Candidate{}, "", err
 	}
-	if mode == proto.PromoteEmergency {
+	switch {
+	case mode == proto.PromoteEmergency:
 		if err := r.refuseWhileLockMayStand(p.MasterServerID, verbEmergency); err != nil {
 			return Candidate{}, "", err
 		}
-	} else if err := r.refusePlannedWhileLockStands(p.MasterServerID); err != nil {
-		return Candidate{}, "", err
+	case p.ContinueJobID != "":
+		// "Teruskan promote" passes T12b for the record of its own job
+		// only: every other record of the master still refuses.
+		if err := r.refuseOtherLockRecords(p.MasterServerID, p.ContinueJobID); err != nil {
+			return Candidate{}, "", err
+		}
+	default:
+		if err := r.refusePlannedWhileLockStands(p.MasterServerID); err != nil {
+			return Candidate{}, "", err
+		}
 	}
 	// A held server is chosen in an emergency only while no other replica is
 	// registered (D6). The view may be older than the dialog the operator
@@ -268,7 +277,12 @@ func (r *Runner) promoteRefusals(p PromoteParams, view PromoteView, topo store.T
 			return Candidate{}, "", errors.New(heldOthersReason(others))
 		}
 	}
-	if !cand.Eligible {
+	if p.ContinueJobID != "" && mode == proto.PromotePlanned {
+		// Every rule but the two "Teruskan promote" passes.
+		if cand.ContinueReason != "" {
+			return Candidate{}, "", fmt.Errorf("%s tidak bisa dipromosikan: %s", cand.Name, cand.ContinueReason)
+		}
+	} else if !cand.Eligible {
 		return Candidate{}, "", fmt.Errorf("%s tidak bisa dipromosikan: %s", cand.Name, cand.Reason)
 	}
 	// SEC-62: on a planned promotion the master's agent takes part too.

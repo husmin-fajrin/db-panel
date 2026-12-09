@@ -139,6 +139,13 @@ type PromoteParams struct {
 	// emergency promote needs it (ErrOldMasterAck), a planned one does
 	// not ask.
 	OldMasterDeadAck bool
+	// ContinueJobID is set only by ContinueUnsent ("Teruskan promote"): the
+	// planned promote job whose lock record stands and whose candidate
+	// holds everything the master holds. For it alone promoteRefusals
+	// skips T12b (the standing record of this very job) and, in the
+	// candidate's eligibility, the rules "memuat transaksi di luar master"
+	// and "ditahan atau berhenti" (Candidate.ContinueReason).
+	ContinueJobID string
 }
 
 // ErrOldMasterAck: an emergency promote without the tick that the old
@@ -368,6 +375,34 @@ func (r *Runner) refusePlannedWhileLockStands(masterID int64) error {
 	}
 	if v, ok := r.view(masterID); ok && v.Status.Code == monitor.StatusLocked {
 		return &LockStandsError{Code: "master_locked", Master: r.nameOf(masterID)}
+	}
+	return nil
+}
+
+// refuseOtherLockRecords is refusePlannedWhileLockStands for "Teruskan
+// promote" of job jobID: the record of that job must stand (settled as
+// T12b settles it; callers hold startMu) and no other record of the
+// master may, nor may the master read Terkunci without one. A record of
+// jobID that no longer stands is UnlockNotBox (the box's state changed).
+func (r *Runner) refuseOtherLockRecords(masterID int64, jobID string) error {
+	recs, err := r.settleLockRecords(masterID)
+	if err != nil {
+		return err
+	}
+	own := false
+	for _, rec := range recs {
+		if rec.JobID == jobID {
+			own = true
+			continue
+		}
+		ls, err := r.lockStandsError("planned", masterID, "", rec)
+		if err != nil {
+			return err
+		}
+		return ls
+	}
+	if !own {
+		return &UnlockLockError{Code: UnlockNotBox, Master: r.nameOf(masterID)}
 	}
 	return nil
 }
@@ -729,7 +764,12 @@ func (jr *jobRun) promoteNewMaster(ctx context.Context, _ bool) (outcome, error)
 		// may be quarantined by its guard by now and refuse a lock, and the
 		// candidate's agent verifies the request itself (it answers from
 		// its promotion record, resumes, or refuses).
-		if !jr.locked() && !jr.st.PromoteSent {
+		//
+		// "Teruskan promote" (ContinueStanding) sends it with the lock as it
+		// stands, past its deadline or not: no relock and no catch-up (the
+		// candidate holds everything the master holds, and its agent
+		// proves that itself). The lock's time left does not matter to it.
+		if !jr.locked() && !jr.st.PromoteSent && !jr.st.ContinueStanding {
 			if _, err := jr.promoteCatchUp(ctx, false); err != nil {
 				return outcome{}, err
 			}
@@ -1075,6 +1115,7 @@ func (jr *jobRun) storeNotSent() error {
 	}
 	st := jr.st
 	st.PromoteSent, st.PromoteUnanswered, st.PromoteSentAt = false, false, nil
+	st.ContinueStanding = false
 	b, err := json.Marshal(st)
 	if err != nil {
 		return err
@@ -2010,6 +2051,7 @@ func (r *Runner) confirmPlannedRetry(j store.Job, st jobState, pv plannedView, a
 		return err
 	}
 	st.ConfirmedAt = now
+	st.ContinueStanding = false // an Ulangi starts from "Kunci master" again
 	b, err := json.Marshal(st)
 	if err != nil {
 		return err

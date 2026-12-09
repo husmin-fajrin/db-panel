@@ -49,3 +49,10 @@ const (
 // (callTimeout) and mysql.unlockPromote (unlockTimeout, callTimeout outside
 // tests).
 const WaitOpenMaster = 2*unlockCandidateRead + 2*callTimeout + callTimeout
+
+// WaitContinueUnsent: ContinueUnsent reads both servers (2 ×
+// unlockCandidateRead) and the consideration data (WaitPromoteView); what
+// it starts afterwards runs on the job's own goroutine. It stays under the
+// write deadline's default, so the route needs no entry of its own in the
+// web layer's table (AgentWaitRoutes).
+const WaitContinueUnsent = 2*unlockCandidateRead + WaitPromoteView

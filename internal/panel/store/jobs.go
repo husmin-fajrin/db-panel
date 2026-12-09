@@ -419,9 +419,21 @@ func (s *Store) SetJobParams(id, paramsJSON string) error {
 // status is left alone and ErrJobFinished (succeeded, canceled) or an error
 // naming the status is returned; ErrNotFound for an unknown id.
 func (s *Store) ReopenJob(id string, now time.Time) error {
+	return s.reopenJob(id, now, JobFailed, JobPartial)
+}
+
+// ReopenCanceledJob is ReopenJob for a job that was canceled, which only
+// "Teruskan promote" of a planned promote that was canceled before it sent
+// anything does (the job was never sent; the caller checks that under its
+// own lock). A job in any other status is left alone.
+func (s *Store) ReopenCanceledJob(id string, now time.Time) error {
+	return s.reopenJob(id, now, JobCanceled, JobCanceled)
+}
+
+func (s *Store) reopenJob(id string, now time.Time, from1, from2 string) error {
 	res, err := s.db.Exec(`UPDATE jobs SET status = ?, error = '', finished_at = NULL,
 		started_at = COALESCE(started_at, ?) WHERE id = ? AND status IN (?, ?)`,
-		JobRunning, formatTime(now), id, JobFailed, JobPartial)
+		JobRunning, formatTime(now), id, from1, from2)
 	if err != nil {
 		return fmt.Errorf("reopen job: %w", err)
 	}

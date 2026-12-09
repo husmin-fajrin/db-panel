@@ -415,6 +415,14 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 		}
 		p.NeedsConfirm = need || err != nil || p.DropsData
 	}
+	// "Teruskan promote" is judged by the gate of the promote's start and
+	// takes its backup tick, as Ulangi of this job would: the list and the
+	// tick are drawn for the box even where T12b hides Ulangi.
+	if p.Unsent != nil && p.Unsent.CanContinue() && p.Gate == nil {
+		if in, gated := orchestrator.JobGateInput(job); gated {
+			p.Gate = a.gateFor(in, true)
+		}
+	}
 	p.ApproveLight = p.CanApprove && !p.NeedsConfirm && masterRestartApproval(job)
 	if (p.CanApprove || p.CanRetry) && p.NeedsConfirm {
 		// The list G14 points at; the gate asks no agent.
@@ -1026,4 +1034,59 @@ func (a *app) openMaster(w http.ResponseWriter, r *http.Request) {
 		notice = noticeUnlockNotLocked
 	}
 	http.Redirect(w, r, jobURL(job.ID)+"?pesan="+notice, http.StatusSeeOther)
+}
+
+// continuePromote is "Teruskan promote" of the planned promote job of
+// {id}: the operator's password every time (a heavy job_continue_promote
+// token, never one from the password window), the gate and backup tick of
+// the promote's start (the job page shows the tick when the gate asks for
+// it), and the orchestrator's own guard (ContinueUnsent), which compares
+// the count the dialog showed (own_count) with the live reads in the same
+// request. Audited as promote_continue with its result (started, or the
+// refusal's code) under the operator's name. The job page follows: the job
+// running on, or the refusal.
+func (a *app) continuePromote(w http.ResponseWriter, r *http.Request) {
+	job, _, ok := a.jobFromPath(w, r)
+	if !ok {
+		return
+	}
+	detail := map[string]any{"job_id": job.ID, "candidate": promoteParamsOf(job).CandidateServerID}
+	backupAck := r.PostFormValue("backup_ack") == "1"
+	if in, gated := orchestrator.JobGateInput(job); gated {
+		var ack *bool
+		if in.Action == orchestrator.GatePromotePlanned {
+			ack = &backupAck
+			detail["backup_ack"] = backupAck
+		}
+		if g := a.gateCheck(in, ack); g.status != 0 {
+			detail["result"] = "gate"
+			a.audit(r, "promote_continue", auditJob, job.ServerID, detail, g.outcome)
+			a.renderJob(w, r, g.status, g.flash)
+			return
+		}
+	}
+	if !a.requireConfirm(w, r, jobConfirmAction(ActJobContinue, job.ID), auditJob, job.ServerID) {
+		return
+	}
+	// The count the operator saw travels with the post; it is only compared
+	// with the live reads (an unreadable one is 0: refused).
+	consented, _ := strconv.Atoi(r.PostFormValue("own_count"))
+	err := a.Orchestrator.ContinueUnsent(r.Context(), job.ID, auth.UsernameFrom(r.Context()), consented, backupAck)
+	result := "started"
+	if err != nil {
+		result = "error"
+		if e, ok := errors.AsType[*orchestrator.UnlockLockError](err); ok {
+			result = e.Code
+		}
+	}
+	detail["result"] = result
+	a.audit(r, "promote_continue", auditJob, job.ServerID, detail, a.outcomeOf(err))
+	if err != nil {
+		a.Logger.Warn("continue promote refused", "job", job.ID, "result", result, "err", logErr(err))
+		status, flash := a.startRefusal(err, http.StatusConflict)
+		a.renderJobFlash(w, r, status, flash, refusalJob(err))
+		return
+	}
+	a.Logger.Info("planned promote continued with the lock standing", "job", job.ID, "by", auth.UsernameFrom(r.Context()))
+	http.Redirect(w, r, jobURL(job.ID), http.StatusSeeOther)
 }

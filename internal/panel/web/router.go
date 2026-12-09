@@ -307,6 +307,8 @@ func newRouter(d Deps) (http.Handler, []string) {
 	handle("POST /jobs/{id}/unlock-lock", authedPost(a.unlockPromoteLock))
 	// "Buka master" (Task D11): the operator's password, a token and the tick.
 	handle("POST /jobs/{id}/open-master", authedPost(a.openMaster))
+	// "Teruskan promote" (Task D12): the operator's password, a token, the gate.
+	handle("POST /jobs/{id}/continue-promote", authedPost(a.continuePromote))
 	handle("GET /alerts", authed(a.alertsPage))
 	handle("GET /alerts/count", authed(a.alertCount))
 	handle("GET /settings", authed(a.showSettings))

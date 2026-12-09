@@ -98,6 +98,13 @@
           </label>
           <button type="submit" class="btn btn-warning" data-confirm-action="job_open_master:{{$.Job.ID}}" data-confirm-kind="job" data-confirm-id="{{$.Job.ServerID}}" data-confirm-danger="1" data-confirm-text="{{.ConfirmText}}">{{.ButtonText}}</button>
         </form>
+        {{if .CanContinue}}
+        <form method="post" action="/jobs/{{$.Job.ID}}/continue-promote" class="flex w-full flex-col items-start gap-2" data-continue-promote>
+          <input type="hidden" name="own_count" value="{{.OwnCount}}">
+          {{if and $.Gate $.Gate.NeedsAck}}{{template "backup-ack"}}{{end}}
+          <button type="submit" class="btn btn-primary"{{if and $.Gate $.Gate.Off}} disabled{{end}} data-gate-button data-confirm-action="job_continue_promote:{{$.Job.ID}}" data-confirm-kind="job" data-confirm-id="{{$.Job.ServerID}}" data-confirm-danger="1" data-confirm-text="{{.ContinueConfirmText}}">{{.ContinueButtonText}}</button>
+        </form>
+        {{end}}
         {{end}}
         {{end}}
         {{if .UnlockLock}}
