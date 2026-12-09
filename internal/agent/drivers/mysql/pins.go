@@ -904,7 +904,7 @@ func (p *Pins) Allow(cmd string, params any) error {
 		return roleRefusal(p.role, cmd, params)
 	}
 	// A server holding an unfinished promote's marker keeps its data: it
-	// may have taken writes as the new master (R111, P107, P108).
+	// may have taken writes as the new master (R111, P182, P184).
 	if err := p.promotingRefusal(cmd); err != nil {
 		return err
 	}
@@ -1088,7 +1088,7 @@ func (p *Pins) GrantRestart(needed bool) {
 // refused (promotingRefusal): MySQL starting again runs the replication
 // channel the candidate still has and applies the old master's writes over
 // its own. A pinned master is not asked about the marker (neither exit of
-// P107 exists there); a quarantined server is left to strict mode.
+// P182 exists there); a quarantined server is left to strict mode.
 func (p *Pins) AllowRestart() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()

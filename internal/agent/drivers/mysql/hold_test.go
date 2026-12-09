@@ -562,6 +562,13 @@ func TestFoundHoldWriteOnlyOverSameMarker(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"same except the mark": func(p *mysql.Pins) {
+			m := seen
+			m.Opened = true
+			if err := p.WritePromoting(m); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"removed": func(p *mysql.Pins) {},
 		"held": func(p *mysql.Pins) {
 			if err := p.WritePromoting(seen); err != nil {
@@ -597,6 +604,70 @@ func TestFoundHoldWriteOnlyOverSameMarker(t *testing.T) {
 	if h, ok, err := p.ReadHold(); !ok || err != nil || h.Cause != mysql.HoldCauseFound || h.OldSource != promotingSource ||
 		!h.At.Equal(holdMarkerAt.Add(time.Hour)) {
 		t.Errorf("hold %+v, %v, %v", h, ok, err)
+	}
+}
+
+// TestWriteHoldClearsOpenedMark (D13a): every write of the hold record,
+// WriteHold and WriteFoundHold, removes the "opened" mark from the promote
+// record on file and nothing else of it; without a promote record none is
+// made; an unreadable one is left as it is.
+func TestWriteHoldClearsOpenedMark(t *testing.T) {
+	marked := mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: holdMarkerAt, ConnID: 9, Boot: 77, Opened: true}
+	want := marked
+	want.Opened = false
+	hold := mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseCommand}
+	for name, write := range map[string]func(p *mysql.Pins) error{
+		"WriteHold": func(p *mysql.Pins) error { return p.WriteHold(hold) },
+		"WriteFoundHold": func(p *mysql.Pins) error {
+			seen, _, err := p.ReadPromoting()
+			if err != nil {
+				return err
+			}
+			written, err := p.WriteFoundHold(seen, holdMarkerAt)
+			if err == nil && !written {
+				err = errors.New("not written")
+			}
+			return err
+		},
+	} {
+		dir := pinDir(t, "replica", promotingSource)
+		p := mustPins(t, dir)
+		if err := p.WritePromoting(marked); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ := p.ReadPromoting(); got != marked {
+			t.Fatalf("%s: mark did not round-trip: %+v", name, got)
+		}
+		if err := write(p); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got, ok, err := p.ReadPromoting(); err != nil || !ok || got != want {
+			t.Errorf("%s: promote record after the hold = %+v, %v, %v; want %+v", name, got, ok, err, want)
+		}
+		if _, ok, err := p.ReadHold(); !ok || err != nil {
+			t.Errorf("%s: no hold written: %v, %v", name, ok, err)
+		}
+	}
+	// No promote record: none is made.
+	dir := pinDir(t, "replica", promotingSource)
+	p := mustPins(t, dir)
+	if err := p.WriteHold(hold); err != nil {
+		t.Fatal(err)
+	}
+	if got := pinFile(t, dir, mysql.PromotingFile); got != "" {
+		t.Errorf("a promote record made by a hold write: %s", got)
+	}
+	// Unreadable: left as it is, the hold written.
+	dir = pinDir(t, "replica", promotingSource)
+	p = mustPins(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, mysql.PromotingFile), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteHold(hold); err != nil {
+		t.Fatal(err)
+	}
+	if got := pinFile(t, dir, mysql.PromotingFile); got != "{broken" {
+		t.Errorf("unreadable promote record rewritten: %q", got)
 	}
 }
 
@@ -742,6 +813,33 @@ func TestFoundHoldNotAcrossPromote(t *testing.T) {
 		r.round()
 		if ap, ah := r.files(); ah != "" || ap != bp {
 			t.Errorf("hold %q, promoting %q (before %q); want no hold, the record unchanged", ah, ap, bp)
+		}
+	})
+	// (d) at "before-hold" the running promote marks its record "opened"
+	// (no promote request in sight): the record is no longer the one the
+	// guard read, so no hold is written and the mark stays.
+	t.Run("d", func(t *testing.T) {
+		r := newHoldRig(t, "replica")
+		r.start()
+		r.marker() // after the start check, which would hold it
+		marked := false
+		t.Cleanup(mysql.SetGuardRaceHook(func(stage string) {
+			if stage == "before-hold" && !marked {
+				marked = true
+				if err := r.p.MarkPromotingOpened(); err != nil {
+					t.Error(err)
+				}
+			}
+		}))
+		r.round()
+		if !marked {
+			t.Fatal("the guard did not reach before-hold")
+		}
+		if m, ok, err := r.p.ReadPromoting(); err != nil || !ok || !m.Opened {
+			t.Errorf("promote record = %+v, %v, %v; want the mark kept", m, ok, err)
+		}
+		if _, ok := r.hold(); ok {
+			t.Error("hold written over a record marked since the read")
 		}
 	})
 	// (c) at "before-hold" a mysql.promote is read and already answered

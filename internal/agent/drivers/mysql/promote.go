@@ -577,6 +577,40 @@ var textPromoteAppsLocked = "server ini " + appsOnlyLocked + ", jadi belum pasti
 const textPromotingExpired = "catatan promote dari %s sudah kedaluwarsa (%s); promote ditolak, dan catatan itu tetap disimpan. " +
 	"Bila tidak ada aplikasi yang menulis ke server ini, kunci kembali replika ini (mysql.setReadOnly on) lalu ulangi promote"
 
+// resumeProof is checkResume's first half: whether the promote record
+// proves that the promotion from key opened this server.
+//
+// Proved: a record from key with the "opened" mark, at any age, or one
+// without it younger than markerMaxAge. Cause says why not (D13b's P158
+// speaks of it); it is "" when Proved.
+type resumeProof struct {
+	Marker  Promoting
+	HasMark bool // a record from key is on file (any age)
+	Proved  bool
+	Cause   string
+}
+
+// resumeProof reads the promote record; an error when it cannot be read.
+func (d *Driver) resumeProof(key string) (resumeProof, error) {
+	m, ok, err := d.pins.ReadPromoting()
+	if err != nil {
+		return resumeProof{}, err
+	}
+	if !ok || !strings.EqualFold(m.OldSource, key) {
+		return resumeProof{Cause: "tidak ada catatan promote"}, nil
+	}
+	p := resumeProof{Marker: m, HasMark: true}
+	// A marked record is resumed at any age. An unmarked one (an older
+	// agent's, or a run that never saw writes open) must not let a much
+	// later unlock pass for its resume.
+	if age := d.now().Sub(m.At); m.Opened || (age <= markerMaxAge && age >= -markerMaxAge) {
+		p.Proved = true
+		return p, nil
+	}
+	p.Cause = fmt.Sprintf("catatan promote tertanggal %s tidak bertanda terbuka dan lebih dari satu jam", m.At.UTC().Format(time.RFC3339))
+	return p, nil
+}
+
 // checkResume allows step 1's resume only for a promotion of this replica
 // from the same old master that wrote the promoting marker (so passed its
 // verification) within markerMaxAge: a replica writable for any other
@@ -590,22 +624,32 @@ const textPromotingExpired = "catatan promote dari %s sudah kedaluwarsa (%s); pr
 // (P191), "" otherwise.
 func (d *Driver) checkResume(ctx context.Context, db *sql.DB, p proto.PromoteParams) (m Promoting, ranIO, ranSQL string, err error) {
 	key := peerKey(p.OldSource)
-	m, ok, err := d.pins.ReadPromoting()
+	proof, err := d.resumeProof(key)
 	if err != nil {
-		return m, "", "", &commands.ParamError{Msg: fmt.Sprintf("catatan promote tidak bisa dibaca, promote ditolak: %v", err)}
+		return m, "", "", &commands.ParamError{Msg: fmt.Sprintf(textPromotingUnread, err, "promote", d.pins.path(PromotingFile))}
 	}
-	if !ok || !strings.EqualFold(m.OldSource, key) {
+	m = proof.Marker
+	switch {
+	case !proof.HasMark:
 		return m, "", "", &commands.ParamError{Msg: fmt.Sprintf(
 			"server ini bisa ditulis (read_only=OFF) tanpa catatan promote dari %s yang sedang berjalan; promote ditolak. "+
 				"Bila tidak ada aplikasi yang menulis ke server ini, kunci kembali replika ini (mysql.setReadOnly on) lalu ulangi promote", key)}
-	}
-	// A marker left by a run that never opened writes (a crash before
-	// them) must not let a much later unlock pass for its resume. The
-	// refusal is enough for that; the marker stays, since it is what keeps
-	// a load off this server's writes (promotingRefusal). "Kunci kembali"
-	// then a promote takes the verified path, which writes its own.
-	if age := d.now().Sub(m.At); age > markerMaxAge || age < -markerMaxAge {
+	case !proof.Proved:
+		// The refusal is enough; the record stays, since it is what keeps
+		// a load off this server's writes (promotingRefusal). "Kunci
+		// kembali" then a promote takes the verified path, which writes
+		// its own. No refusal removes the record.
 		return m, "", "", &commands.ParamError{Msg: fmt.Sprintf(textPromotingExpired, key, m.At.UTC().Format(time.RFC3339))}
+	}
+	// A record that proves is marked before anything else is done: a
+	// resume that stops half way is then resumed at any age. When the mark
+	// cannot be written nothing has been changed and the job fails.
+	if !m.Opened {
+		if err := d.pins.MarkPromotingOpened(); err != nil {
+			return m, "", "", fmt.Errorf("server ini sudah bisa ditulis oleh promote sebelumnya, tetapi catatan promote tidak bisa ditandai: %w; "+
+				"tidak ada yang diubah, jalankan promote lagi", err)
+		}
+		m.Opened = true
 	}
 	rs, err := currentStatus(ctx, db)
 	if err != nil {

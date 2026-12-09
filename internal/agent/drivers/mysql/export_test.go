@@ -1076,3 +1076,20 @@ func SetHoldLockWait(sec int) func() {
 	holdLockWait = sec
 	return func() { holdLockWait = old }
 }
+
+// ResumeProof is checkResume's first half (resumeProof).
+type ResumeProof = resumeProof
+
+// ResumeProof reads the promote record against the old master key.
+func (d *Driver) ResumeProof(key string) (ResumeProof, error) { return d.resumeProof(key) }
+
+// SetWritePromotingFile replaces how the promote record is written;
+// tests make it fail.
+func SetWritePromotingFile(f func(path string, v any) error) (restore func()) {
+	old := writePromotingFile
+	writePromotingFile = f
+	return func() { writePromotingFile = old }
+}
+
+// WriteJSON is the pin files' own writer (writeJSON).
+var WriteJSON = writeJSON

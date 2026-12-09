@@ -191,7 +191,7 @@ func TestStartReplicaOnHeldGoesToProofNotP107(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantText(t, "promote record only", r.dispatch("mysql.startReplica", proto.StartReplicaParams{Source: heldSource()}),
-		fmt.Sprintf(p107, promotingSource, holdMarkerAt.Format(time.RFC3339), "mysql.startReplica"))
+		fmt.Sprintf(p182, promotingSource, holdMarkerAt.Format(time.RFC3339), "mysql.startReplica"))
 
 	r.writeHold()
 	if err := os.WriteFile(filepath.Join(r.dir, mysql.PromotingFile), []byte("{broken"), 0o644); err != nil {
@@ -199,7 +199,7 @@ func TestStartReplicaOnHeldGoesToProofNotP107(t *testing.T) {
 	}
 	_, _, merr := r.p.ReadPromoting()
 	wantText(t, "promote record unreadable", r.dispatch("mysql.startReplica", proto.StartReplicaParams{Source: heldSource()}),
-		fmt.Sprintf(p108, merr, "mysql.startReplica"))
+		p184(merr, "perintah "+"mysql.startReplica", r.dir))
 }
 
 // TestHeldPromoteRecordRefusesLoadsWithP183 (R114 item 1 (b)): every

@@ -184,12 +184,20 @@ type promotedJSON struct {
 // instance it belongs to (its start time, instanceBoot; 0 when unknown);
 // they are written before the first statement leaves (promote_open.go).
 // A marker without them (an older agent's) is read as before.
+//
+// Opened is the "opened" mark: this agent itself saw read_only OFF as the
+// outcome of its own write-opening statement (promote_open.go), or proved
+// the promotion at a resume (checkResume). A marker with it is resumed at
+// any age; without it only while younger than markerMaxAge. Every write of
+// the hold record removes it (writeHold): a held server proves itself
+// again through the verified path. An older agent's marker has none.
 type Promoting struct {
 	Mode      string
 	OldSource string
 	At        time.Time
 	ConnID    uint64
 	Boot      int64
+	Opened    bool
 }
 
 type promotingJSON struct {
@@ -198,15 +206,49 @@ type promotingJSON struct {
 	At        string `json:"at"`
 	ConnID    uint64 `json:"conn_id,omitempty"`
 	Boot      int64  `json:"mysqld_boot,omitempty"`
+	Opened    bool   `json:"opened,omitempty"`
 }
+
+// writePromotingFile writes the promote record's JSON (synced); tests
+// wrap it.
+var writePromotingFile = writeJSON
 
 // WritePromoting writes the marker (synced to disk), replacing any, under
 // recMu (hold.go).
 func (p *Pins) WritePromoting(m Promoting) error {
 	p.recMu.Lock()
 	defer p.recMu.Unlock()
-	return writeJSON(p.path(PromotingFile), promotingJSON{Mode: m.Mode, OldSource: m.OldSource, At: m.At.UTC().Format(time.RFC3339),
-		ConnID: m.ConnID, Boot: m.Boot})
+	return p.writePromoting(m)
+}
+
+// writePromoting is WritePromoting; the caller holds recMu.
+func (p *Pins) writePromoting(m Promoting) error {
+	return writePromotingFile(p.path(PromotingFile), promotingJSON{Mode: m.Mode, OldSource: m.OldSource, At: m.At.UTC().Format(time.RFC3339),
+		ConnID: m.ConnID, Boot: m.Boot, Opened: m.Opened})
+}
+
+// MarkPromotingOpened rewrites the marker on file with Opened set
+// (synced), under recMu, the lock the hold record's writes take: a hold
+// write and the mark never cross. An error when there is no marker or it
+// cannot be read or written; one already marked is left as it is.
+func (p *Pins) MarkPromotingOpened() error {
+	p.recMu.Lock()
+	defer p.recMu.Unlock()
+	m, ok, err := p.ReadPromoting()
+	if err != nil {
+		return fmt.Errorf("catatan promote tidak bisa dibaca: %w", err)
+	}
+	if !ok {
+		return errors.New("tidak ada catatan promote untuk ditandai terbuka")
+	}
+	if m.Opened {
+		return nil
+	}
+	m.Opened = true
+	if err := p.writePromoting(m); err != nil {
+		return fmt.Errorf("tanda terbuka pada catatan promote gagal ditulis: %w", err)
+	}
+	return nil
 }
 
 // ReadPromoting reads the marker; ok is false when there is none.
@@ -220,7 +262,7 @@ func (p *Pins) ReadPromoting() (Promoting, bool, error) {
 	if err != nil || v.OldSource == "" {
 		return Promoting{}, false, fmt.Errorf("%s tidak valid", p.path(PromotingFile))
 	}
-	return Promoting{Mode: v.Mode, OldSource: v.OldSource, At: at, ConnID: v.ConnID, Boot: v.Boot}, true, nil
+	return Promoting{Mode: v.Mode, OldSource: v.OldSource, At: at, ConnID: v.ConnID, Boot: v.Boot, Opened: v.Opened}, true, nil
 }
 
 // ClearPromoting removes the marker; none is not an error. It takes

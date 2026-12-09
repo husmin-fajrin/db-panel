@@ -59,7 +59,8 @@ type holdJSON struct {
 // pins); tests wrap it.
 var writeHoldFile = writeJSON
 
-// WriteHold writes the record; one already on file keeps its At.
+// WriteHold writes the record; one already on file keeps its At. It also
+// removes the "opened" mark from the promote record on file (writeHold).
 func (p *Pins) WriteHold(h Hold) error {
 	p.recMu.Lock()
 	defer p.recMu.Unlock()
@@ -70,7 +71,16 @@ func (p *Pins) WriteHold(h Hold) error {
 // WriteFoundHold both come here. A record already on file keeps its At;
 // one that cannot be read is replaced. A zero At is now. The caller holds
 // recMu.
+//
+// Every write of the hold record removes the "opened" mark from the
+// promote record on file (design: a held server proves itself again
+// through the verified path, never by an old mark), first: when the mark
+// cannot be removed nothing is written and the error is returned. A
+// promote record that is absent or cannot be read is left alone.
 func (p *Pins) writeHold(h Hold) error {
+	if err := p.clearOpenedMark(); err != nil {
+		return err
+	}
 	if cur, ok, err := p.ReadHold(); err == nil && ok {
 		h.At = cur.At
 	}
@@ -78,6 +88,20 @@ func (p *Pins) writeHold(h Hold) error {
 		h.At = time.Now()
 	}
 	return writeHoldFile(p.path(HoldFile), holdJSON{OldSource: h.OldSource, At: h.At.UTC().Format(time.RFC3339), Cause: h.Cause})
+}
+
+// clearOpenedMark rewrites the promote record without the mark when it has
+// one; the caller holds recMu.
+func (p *Pins) clearOpenedMark() error {
+	m, ok, err := p.ReadPromoting()
+	if err != nil || !ok || !m.Opened {
+		return nil
+	}
+	m.Opened = false
+	if err := p.writePromoting(m); err != nil {
+		return fmt.Errorf("tanda terbuka pada catatan promote gagal dihapus: %w", err)
+	}
+	return nil
 }
 
 // WriteFoundHold is rule 4's write. Under recMu (the lock every write
@@ -110,9 +134,12 @@ func (p *Pins) WriteFoundHold(seen Promoting, at time.Time) (written bool, err e
 }
 
 // samePromoting reports whether two promote records are the same, field
-// by field (At by Equal).
+// by field (At by Equal). The "opened" mark counts: a record marked since
+// the guard read it is not the one it read, and no hold is written over it
+// (a running promote's mark is never removed by the guard).
 func samePromoting(a, b Promoting) bool {
-	return a.Mode == b.Mode && a.OldSource == b.OldSource && a.At.Equal(b.At) && a.ConnID == b.ConnID && a.Boot == b.Boot
+	return a.Mode == b.Mode && a.OldSource == b.OldSource && a.At.Equal(b.At) && a.ConnID == b.ConnID && a.Boot == b.Boot &&
+		a.Opened == b.Opened
 }
 
 // ReadHold reads the hold record; ok is false when there is none.

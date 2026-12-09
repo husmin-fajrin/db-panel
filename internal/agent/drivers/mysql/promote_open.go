@@ -154,6 +154,11 @@ func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, 
 			return restore(fmt.Errorf("%s: %w", openReadOnlyStmt, err))
 		}
 	}
+	if !unknown {
+		// read_only is OFF as the outcome of this agent's own statement
+		// (answered OK, or an error packet with the flag read OFF).
+		d.markOpened(j, &m)
+	}
 	if unknown {
 		// The sign stays with the session until it ends: a statement stuck
 		// in mysqld keeps it (settleOpen waits for the session to be gone).
@@ -165,8 +170,9 @@ func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, 
 				openReadOnlyStmt, err))
 		}
 		j.Logf("info", "perintah pembuka tulis sudah berhenti di MySQL dan sudah dijalankan: tulis terbuka, promote dilanjutkan")
-		// Writes opened now: a resume after a later failure counts the
-		// marker's age from here (checkResume).
+		// Writes opened now: marked, and a resume after a later failure
+		// counts an unmarked record's age from here (checkResume).
+		d.markOpened(j, &m)
 		m.At = d.now()
 		// The second statement goes on a new session that takes the sign
 		// first; the first session is gone, so the sign is free unless
@@ -183,6 +189,20 @@ func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, 
 		s, m = next, nm
 	}
 	return openSuper(ctx, j, db, s, m)
+}
+
+// markOpened puts the "opened" mark on the promote record on file, and on
+// m (so that every rewrite of the marker carries it), as soon as this agent
+// saw read_only OFF as the outcome of its own write-opening statement. Writes
+// are open then and nothing can undo that, so a mark that cannot be written
+// is logged and the job goes on: the record is still resumed while younger
+// than markerMaxAge, and the next rewrite of the marker carries the mark.
+func (d *Driver) markOpened(j *jobs.Job, m *Promoting) {
+	m.Opened = true
+	if err := d.pins.MarkPromotingOpened(); err != nil {
+		j.Logf("error", "tanda terbuka tidak bisa ditulis ke catatan promote: %v", err)
+		d.warn("promote record not marked opened", "err", err)
+	}
 }
 
 // openSuper sends the second write-opening statement on s (named in the

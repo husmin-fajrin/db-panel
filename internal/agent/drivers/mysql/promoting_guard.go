@@ -45,25 +45,27 @@ var promotingGuarded = map[string]bool{
 	"mysql.releaseRole":          true,
 }
 
-// textPromotingExits ends P107 and P108: the two exits, finishing the
-// promotion from its job, or discarding this server's writes on purpose
-// (set-role quarantined, then the load under root's approval).
-const textPromotingExits = "Untuk menyelesaikan promote itu, ikuti petunjuk pada pekerjaan promote tersebut di halaman " +
-	"Pekerjaan (\"Ulangi dari tahap ini\"). Bila tulisan di server ini memang hendak dibuang dan server ini dimuat ulang " +
-	"dari sumbernya, jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu ulangi pemuatan dari panel dan " +
-	"setujui di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel"
-
-// textPromotingHeld (P107, not in the spec) refuses cmd under a readable
-// promoting marker: the old master, the marker's time, the command.
+// textPromotingHeld (P182, not in the spec; replaces P107) refuses cmd
+// under a readable promote record without a hold record: the old master,
+// the record's time, the command. There the record may belong to a promote
+// that is still to be finished from its job, or to one that was replaced;
+// the page of that job in the panel, or the replica's page, names the next
+// step. set-role quarantined is not an exit here: it ends the way to finish
+// the promote, and the text says so.
 const textPromotingHeld = "server ini menyimpan catatan promote yang belum selesai (master lama %s, sejak %s): server ini " +
 	"mungkin sudah menerima tulis sebagai master baru, jadi perintah %s ditolak supaya tulisan itu tidak hilang. " +
-	textPromotingExits
+	"Langkah berikutnya ada di halaman pekerjaan promote itu di panel; bila pekerjaan itu sudah berakhir atau digantikan, " +
+	"di halaman replika ini. Jangan jalankan sudo dbpanel agent set-role quarantined di server ini selama promote itu " +
+	"belum berakhir di panel: sesudahnya promote itu tidak bisa dituntaskan"
 
-// textPromotingUnread (P108, not in the spec) refuses cmd when the
-// promoting marker cannot be read: the cause, the command.
+// textPromotingUnread (P184, not in the spec; replaces P108) refuses when
+// the promote record cannot be read: the cause, what is refused ("perintah
+// <name>", or "promote" for checkResume), the file.
 const textPromotingUnread = "catatan promote di server ini tidak bisa dibaca (%v): server ini mungkin sudah menerima tulis " +
-	"sebagai master baru dari promote yang belum selesai, jadi perintah %s ditolak supaya tulisan itu tidak hilang. " +
-	textPromotingExits
+	"sebagai master baru dari promote yang belum selesai, jadi %s ditolak supaya tulisan itu tidak hilang. " +
+	"Selama berkas %s tidak terbaca, promote itu tidak bisa dituntaskan dan pemuatan tidak dijalankan. " +
+	"Periksa berkas itu di server ini (pemilik, izin, isinya); jangan menghapusnya. " +
+	"Bila tidak bisa dipulihkan, hubungi pengembang dbpanel"
 
 // textPromotingHeldHold (P183, not in the spec; R114 item 1 (b)) refuses
 // cmd under a readable promoting marker on a server that also holds a
@@ -79,8 +81,8 @@ const textPromotingHeldHold = "server ini ditahan sesudah promote yang tidak tun
 
 // promotingRefusal refuses cmd (one of promotingGuarded) on a server that
 // is not quarantined while a promoting marker is on file or cannot be
-// read: P108 for a marker that cannot be read; under a readable one, P183
-// when a readable hold record is on file too, else P107. A held server's
+// read: P184 for a marker that cannot be read; under a readable one, P183
+// when a readable hold record is on file too, else P182. A held server's
 // mysql.startReplica under a readable marker is not refused here: it goes
 // to the hold's proof (R114 item 1 (a); releaseHold). The caller holds mu.
 func (p *Pins) promotingRefusal(cmd string) error {
@@ -90,7 +92,7 @@ func (p *Pins) promotingRefusal(cmd string) error {
 	m, ok, err := p.ReadPromoting()
 	switch {
 	case err != nil:
-		return &commands.ParamError{Msg: fmt.Sprintf(textPromotingUnread, err, cmd)}
+		return &commands.ParamError{Msg: fmt.Sprintf(textPromotingUnread, err, "perintah "+cmd, p.path(PromotingFile))}
 	case ok:
 		if h, held, herr := p.ReadHold(); herr == nil && held {
 			if cmd == "mysql.startReplica" {

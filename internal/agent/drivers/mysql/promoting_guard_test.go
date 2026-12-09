@@ -24,21 +24,25 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
-// p107 is the refusal of a command that would discard or overwrite this
-// server's data while it holds an unfinished promote's marker: the old
-// master, the marker's time, the command.
-const p107 = "server ini menyimpan catatan promote yang belum selesai (master lama %s, sejak %s): server ini mungkin sudah " +
-	"menerima tulis sebagai master baru, jadi perintah %s ditolak supaya tulisan itu tidak hilang. " + promotingExits
+// p182 is the refusal of a command that would discard or overwrite this
+// server's data while it holds an unfinished promote's record and no hold
+// record: the old master, the record's time, the command.
+const p182 = "server ini menyimpan catatan promote yang belum selesai (master lama %s, sejak %s): server ini mungkin sudah " +
+	"menerima tulis sebagai master baru, jadi perintah %s ditolak supaya tulisan itu tidak hilang. Langkah berikutnya ada " +
+	"di halaman pekerjaan promote itu di panel; bila pekerjaan itu sudah berakhir atau digantikan, di halaman replika ini. " +
+	"Jangan jalankan sudo dbpanel agent set-role quarantined di server ini selama promote itu belum berakhir di panel: " +
+	"sesudahnya promote itu tidak bisa dituntaskan"
 
-// p108 is that refusal when the marker cannot be read: the cause, the
-// command.
-const p108 = "catatan promote di server ini tidak bisa dibaca (%v): server ini mungkin sudah menerima tulis sebagai master " +
-	"baru dari promote yang belum selesai, jadi perintah %s ditolak supaya tulisan itu tidak hilang. " + promotingExits
+// p184 is that refusal when the promote record cannot be read: the cause,
+// what is refused ("perintah <name>", or "promote"), the file.
+const p184Format = "catatan promote di server ini tidak bisa dibaca (%v): server ini mungkin sudah menerima tulis sebagai master " +
+	"baru dari promote yang belum selesai, jadi %s ditolak supaya tulisan itu tidak hilang. Selama berkas %s tidak terbaca, " +
+	"promote itu tidak bisa dituntaskan dan pemuatan tidak dijalankan. Periksa berkas itu di server ini (pemilik, izin, " +
+	"isinya); jangan menghapusnya. Bila tidak bisa dipulihkan, hubungi pengembang dbpanel"
 
-const promotingExits = "Untuk menyelesaikan promote itu, ikuti petunjuk pada pekerjaan promote tersebut di halaman Pekerjaan " +
-	"(\"Ulangi dari tahap ini\"). Bila tulisan di server ini memang hendak dibuang dan server ini dimuat ulang dari " +
-	"sumbernya, jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu ulangi pemuatan dari panel dan " +
-	"setujui di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel"
+func p184(err error, what, dir string) string {
+	return fmt.Sprintf(p184Format, err, what, filepath.Join(dir, mysql.PromotingFile))
+}
 
 const promotingSource = "10.0.0.1:3306"
 
@@ -81,7 +85,7 @@ func TestPromotingMarkerRefusesWipes(t *testing.T) {
 				t.Errorf("%s with a marker: %s = %v; want a refusal", role, cmd, err)
 				continue
 			}
-			if want := fmt.Sprintf(p107, promotingSource, "2026-12-01T10:00:00Z", cmd); err.Error() != want {
+			if want := fmt.Sprintf(p182, promotingSource, "2026-12-01T10:00:00Z", cmd); err.Error() != want {
 				t.Errorf("%s: %s\n got %q\nwant %q", role, cmd, err, want)
 			}
 		}
@@ -95,7 +99,7 @@ func TestPromotingMarkerRefusesWipes(t *testing.T) {
 		}
 		for cmd, params := range promotingGuarded() {
 			err := p.Allow(cmd, params)
-			if want := fmt.Sprintf(p108, rerr, cmd); err == nil || err.Error() != want {
+			if want := p184(rerr, "perintah "+cmd, dir); err == nil || err.Error() != want {
 				t.Errorf("%s unreadable marker: %s\n got %v\nwant %q", role, cmd, err, want)
 			}
 		}
@@ -202,7 +206,7 @@ func TestPromotingGuardRefusesSetReplicationFilter(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantRefusalText(t, role+" with a marker", r.dispatch(cmd, params),
-			fmt.Sprintf(p107, promotingSource, "2026-12-01T10:00:00Z", cmd))
+			fmt.Sprintf(p182, promotingSource, "2026-12-01T10:00:00Z", cmd))
 		if err := os.WriteFile(filepath.Join(dir, mysql.PromotingFile), []byte("{broken"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +214,7 @@ func TestPromotingGuardRefusesSetReplicationFilter(t *testing.T) {
 		if rerr == nil {
 			t.Fatal("broken marker read without an error")
 		}
-		wantRefusalText(t, role+" with an unreadable marker", r.dispatch(cmd, params), fmt.Sprintf(p108, rerr, cmd))
+		wantRefusalText(t, role+" with an unreadable marker", r.dispatch(cmd, params), p184(rerr, "perintah "+cmd, dir))
 		if n := opened.Load(); n != 0 {
 			t.Errorf("%s: MySQL opened %d times; want no statement sent", role, n)
 		}
@@ -429,7 +433,7 @@ func TestMarkerHolderFilterStartsNoReplication(t *testing.T) {
 
 	wantRefusalText(t, "setReplicationFilter on the candidate",
 		r.dispatch("mysql.setReplicationFilter", proto.ReplicationFilterParams{Databases: []string{"toko"}}),
-		fmt.Sprintf(p107, r.source, m.At.UTC().Format(time.RFC3339), "mysql.setReplicationFilter"))
+		fmt.Sprintf(p182, r.source, m.At.UTC().Format(time.RFC3339), "mysql.setReplicationFilter"))
 
 	// Long enough for a started receiver to fetch and apply the write.
 	time.Sleep(3 * time.Second)
@@ -464,7 +468,7 @@ func TestRestartRefusedWhilePromoteRecord(t *testing.T) {
 		// The refusal is answered before the driver asks for its host: a
 		// driver without one would answer ErrNoHost past the pins.
 		wantRefusalText(t, role+" with a marker", r.dispatch(cmd, nil),
-			fmt.Sprintf(p107, promotingSource, "2026-12-01T10:00:00Z", cmd))
+			fmt.Sprintf(p182, promotingSource, "2026-12-01T10:00:00Z", cmd))
 		if err := os.WriteFile(filepath.Join(dir, mysql.PromotingFile), []byte("{broken"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -472,7 +476,7 @@ func TestRestartRefusedWhilePromoteRecord(t *testing.T) {
 		if rerr == nil {
 			t.Fatal("broken marker read without an error")
 		}
-		wantRefusalText(t, role+" with an unreadable marker", r.dispatch(cmd, nil), fmt.Sprintf(p108, rerr, cmd))
+		wantRefusalText(t, role+" with an unreadable marker", r.dispatch(cmd, nil), p184(rerr, "perintah "+cmd, dir))
 	}
 
 	// A quarantined server reaches strict mode's gate, marker or not.
@@ -562,9 +566,9 @@ func TestReleaseRoleRefusedWhilePromoteRecord(t *testing.T) {
 					return fmt.Sprintf(p183, promotingSource, heldAt.Format(time.RFC3339), cmd)
 				}
 				if readable {
-					return fmt.Sprintf(p107, promotingSource, "2026-12-01T10:00:00Z", cmd)
+					return fmt.Sprintf(p182, promotingSource, "2026-12-01T10:00:00Z", cmd)
 				}
-				return fmt.Sprintf(p108, rerr, cmd)
+				return p184(rerr, "perintah "+cmd, dir)
 			}
 			bp, bh := pinFile(t, dir, mysql.PromotingFile), pinFile(t, dir, mysql.HoldFile)
 			r := newPinRig(t, inst.Host(), dir)
@@ -608,4 +612,162 @@ func TestReleaseRoleOnHeldWithoutPromoteRecordKeepsHold(t *testing.T) {
 	if got := pinFile(t, dir, mysql.HoldFile); got != before || got == "" {
 		t.Errorf("hold %q, before %q; want kept", got, before)
 	}
+}
+
+// TestPromotingRefusalTexts (D13a, P182 and P184): every command of
+// promotingGuarded, and mysql.restart, on a replica or an unassigned
+// server holding a readable promote record and no hold record, is
+// refused with P182; with an unreadable record with P184; both word for
+// word. Neither names set-role quarantined as an exit (P182 warns
+// against it); with a hold record the refusal is P183, not P182; a
+// quarantined server is left to strict mode.
+func TestPromotingRefusalTexts(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	params := promotingGuarded()
+	params["mysql.releaseRole"] = nil
+	for cmd := range params {
+		if !mysql.PromotingGuarded(cmd) {
+			t.Fatalf("%s is not in promotingGuarded", cmd)
+		}
+	}
+	if !mysql.PromotingGuarded("mysql.restart") {
+		t.Fatal("mysql.restart is not in promotingGuarded")
+	}
+	noExit := func(what, text string) {
+		t.Helper()
+		for _, bad := range []string{"jalankan di server ini: sudo dbpanel agent set-role", "agent approve", "Ulangi dari tahap ini", "set-source"} {
+			if strings.Contains(text, bad) {
+				t.Errorf("%s: %q names the exit %q", what, text, bad)
+			}
+		}
+	}
+	for _, role := range []string{"replica", "unassigned"} {
+		dir := pinDir(t, role, promotingSource)
+		p := mustPins(t, dir)
+		if err := p.WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: at}); err != nil {
+			t.Fatal(err)
+		}
+		for cmd, pr := range params {
+			err := p.Allow(cmd, pr)
+			if err == nil || err.Error() != fmt.Sprintf(p182, promotingSource, "2026-12-01T10:00:00Z", cmd) {
+				t.Errorf("%s: %s = %v\nwant P182", role, cmd, err)
+				continue
+			}
+			noExit(role+" "+cmd, err.Error())
+		}
+		if err := p.AllowRestart(); err == nil || err.Error() != fmt.Sprintf(p182, promotingSource, "2026-12-01T10:00:00Z", "mysql.restart") {
+			t.Errorf("%s: mysql.restart = %v\nwant P182", role, err)
+		}
+		// A hold record on file: P183 (D4), not P182.
+		heldAt := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
+		if err := p.WriteHold(mysql.Hold{OldSource: promotingSource, At: heldAt, Cause: mysql.HoldCauseFound}); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Allow("mysql.dropDatabases", params["mysql.dropDatabases"]); err == nil ||
+			err.Error() != fmt.Sprintf(p183, promotingSource, heldAt.Format(time.RFC3339), "mysql.dropDatabases") {
+			t.Errorf("%s with a hold: %v; want P183", role, err)
+		}
+		if err := p.ClearHold(); err != nil {
+			t.Fatal(err)
+		}
+		// Unreadable: P184, the file named.
+		if err := os.WriteFile(filepath.Join(dir, mysql.PromotingFile), []byte("{broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, rerr := p.ReadPromoting()
+		if rerr == nil {
+			t.Fatal("broken record read without an error")
+		}
+		for cmd, pr := range params {
+			err := p.Allow(cmd, pr)
+			if err == nil || err.Error() != p184(rerr, "perintah "+cmd, dir) {
+				t.Errorf("%s unreadable: %s = %v\nwant P184", role, cmd, err)
+				continue
+			}
+			noExit(role+" unreadable "+cmd, err.Error())
+		}
+	}
+	// Quarantined: not refused by the record.
+	dir := pinDir(t, "quarantined", promotingSource)
+	p := mustPins(t, dir)
+	if err := p.WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: at}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Allow("mysql.dropDatabases", params["mysql.dropDatabases"]); err != nil {
+		t.Errorf("quarantined: %v", err)
+	}
+}
+
+// TestQuarantineThenReplicaKeepsGuard (R115/B2): a candidate holding a
+// promote record and a hold record, both flags ON, that is set to
+// quarantined and back to replica (the cancelled instruction of P57)
+// keeps both records byte for byte, and the guard goes on: a start with
+// the master's account goes to the hold's proof, the loads and the filter
+// and mysql.releaseRole are answered P183, and mysql.promote on its
+// read-only server takes the verified path, never checkResume. Without a
+// hold record the guard writes one at its next round (found) and removes
+// the "opened" mark; the round after changes nothing.
+func TestQuarantineThenReplicaKeepsGuard(t *testing.T) {
+	t.Run("with a hold", func(t *testing.T) {
+		dir := pinDir(t, "replica", promotingSource)
+		p := mustPins(t, dir)
+		if err := p.WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: holdMarkerAt}); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.WriteHold(mysql.Hold{OldSource: promotingSource, At: holdMarkerAt, Cause: mysql.HoldCauseRestore}); err != nil {
+			t.Fatal(err)
+		}
+		bp, bh := pinFile(t, dir, mysql.PromotingFile), pinFile(t, dir, mysql.HoldFile)
+		if err := p.SetRole("quarantined"); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.SetRole("replica"); err != nil {
+			t.Fatal(err)
+		}
+		if ap, ah := pinFile(t, dir, mysql.PromotingFile), pinFile(t, dir, mysql.HoldFile); ap != bp || ah != bh {
+			t.Errorf("records changed: promoting %q -> %q, hold %q -> %q", bp, ap, bh, ah)
+		}
+		if err := p.Allow("mysql.startReplica", nil); err != nil {
+			t.Errorf("mysql.startReplica with both records: %v; want it to reach the hold's proof", err)
+		}
+		params := promotingGuarded()
+		params["mysql.releaseRole"] = nil
+		for _, cmd := range []string{"mysql.dropDatabases", "mysql.cloneFrom", "mysql.setReplicationFilter", "mysql.releaseRole"} {
+			err := p.Allow(cmd, params[cmd])
+			if want := fmt.Sprintf(p183, promotingSource, holdMarkerAt.Format(time.RFC3339), cmd); err == nil || err.Error() != want {
+				t.Errorf("%s = %v\nwant %q", cmd, err, want)
+			}
+		}
+		if got := mysql.ResumeOpen(true, true); got != mysql.OpenVerify {
+			t.Errorf("both flags ON: step %d, want the verified path", got)
+		}
+	})
+	t.Run("without a hold", func(t *testing.T) {
+		r := newHoldRig(t, "replica")
+		r.start()
+		m := mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: promotingSource, At: holdMarkerAt, Opened: true}
+		if err := r.p.WritePromoting(m); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.p.SetRole("quarantined"); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.p.SetRole("replica"); err != nil {
+			t.Fatal(err)
+		}
+		r.round()
+		h, ok := r.hold()
+		if !ok || h.Cause != mysql.HoldCauseFound {
+			t.Fatalf("hold after the round = %+v, %v; want a found hold", h, ok)
+		}
+		got, _, err := r.p.ReadPromoting()
+		if err != nil || got.Opened || got.OldSource != promotingSource || !got.At.Equal(holdMarkerAt) {
+			t.Errorf("promote record after the hold = %+v, %v; want the same without the mark", got, err)
+		}
+		bp, bh := r.files()
+		r.round()
+		if ap, ah := r.files(); ap != bp || ah != bh {
+			t.Errorf("the second round changed the records")
+		}
+	})
 }

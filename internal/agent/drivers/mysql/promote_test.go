@@ -1037,7 +1037,7 @@ func TestExpiredMarkerStillGuardsLoads(t *testing.T) {
 			Password: replPassword},
 		"mysql.setReplicationFilter": proto.ReplicationFilterParams{Databases: []string{"toko"}},
 	} {
-		wantRefusalText(t, cmd+" after the expired refusal", r.dispatch(cmd, params), fmt.Sprintf(p107, r.source, since, cmd))
+		wantRefusalText(t, cmd+" after the expired refusal", r.dispatch(cmd, params), fmt.Sprintf(p182, r.source, since, cmd))
 	}
 	if n := count(t, r.rdb, "SELECT COUNT(*) FROM toko.t WHERE id = 100"); n != 1 {
 		t.Errorf("candidate's own row after the refused loads: %d; want 1", n)
