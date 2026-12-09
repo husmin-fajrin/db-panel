@@ -224,3 +224,13 @@
 - D4 m5 residual (for the final review and the owner's list): a mysql.startReplica sent while a promote is cancelled before its marker can let the old master's new transactions be applied for about one poll over the server's own writes before the second read stops it.
 - D4 (outside): the guard's ensureReplicaStartOff still stores skip_replica_start when persisted_globals_load is OFF; the panel-cut test counts bytes, the panel counts characters.
 - D4 round 2: P226 does not name the window until the first guard round after a MySQL restart with persisted_globals_load OFF.
+- D5 M2: StatusHeld is hidden by Paused, an IO-only stop and running threads; HeldView is empty while MySQL does not answer.
+- D5 M4: the unlock-SQL test exception is by file and literal, not by caller.
+- D5 M5: Hapus server and the cancel of Buat replika write only a slog warning when the agent refuses releaseRole; the operator sees nothing.
+- D5 M6: test weaknesses (compile-failure red; vacuous "row stays" check; source scan covers only orchestrator; hand-copied P136 string).
+- D5 M7: logFixSQL collapses whitespace inside a statement; P232 comes after the list.
+- D5 M8: P134 says "dibatalkan" also for holds with cause found/relock.
+- D5 re-review N1: P239 is skipped when HeldView fails (LockRecords error); the button then gets the agent's P138.
+- D5 re-review N4 (first part): P238 promises the exit on the server page, but P237 needs a live report; right after the detach or with the agent offline nothing shows.
+- D5 re-review N5: P134a names "Resync ulang" without gating on it; P236 also shows while a Resync job runs.
+- D5 re-review (outside): HeldWithoutRow does not require MySQL to answer while HeldView does; a panel-quarantined row with a quarantined pin shows no hold text.
