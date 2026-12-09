@@ -379,25 +379,34 @@ func persistSkipDirect(ctx context.Context, db *sql.DB) error {
 // could not be written: the agent holds it in memory; skip_replica_start
 // is persisted. The restart warning comes first, so that it survives the
 // panel's cut (1024 bytes) whatever the held text (%s, the details) and
-// the causes; the cause and the pin directory come last.
+// the causes; the cause and the pin directory come last. RESET PERSIST is
+// named only under the agent-restart condition (review n1): while the
+// hold is only in memory, the value is what keeps a MySQL restart from
+// running replication.
 const textHoldUnrecorded = "Server ini ditahan, tetapi catatan tahannya tidak bisa ditulis, jadi penahanan ini hanya diingat " +
 	"agent yang sedang berjalan: bila agent dinyalakan ulang sebelum catatan itu tertulis, jangan tekan \"Start replika\", " +
 	"tetapi salin ulang server ini dengan \"Resync ulang\" di halaman replika ini. Rinciannya: %s. MySQL server ini sudah " +
-	"diatur agar tidak menjalankan replikasi sendiri saat dinyalakan ulang (skip_replica_start tersimpan ON sampai " +
-	"administrator MySQL menghapusnya dengan RESET PERSIST skip_replica_start). Agent mencoba menulis catatan itu lagi " +
-	"di tiap putaran penjaga; perbaiki penyebabnya di server ini (%s; direktori %s)"
+	"diatur agar tidak menjalankan replikasi sendiri saat dinyalakan ulang (skip_replica_start tersimpan ON); jangan hapus " +
+	"nilai itu selama catatan tahan belum tertulis. Agent mencoba menulis catatan itu lagi di tiap putaran penjaga; " +
+	"perbaiki penyebabnya di server ini (%s; direktori %s). Bila agent dinyalakan ulang sebelum catatan itu tertulis, " +
+	"skip_replica_start tetap tersimpan ON sampai administrator MySQL menghapusnya dengan RESET PERSIST skip_replica_start " +
+	"sesudah server ini disalin ulang"
 
-// P226 (not in the design; R140 M1; reworded in review m2 and m4): as
+// P226 (not in the design; R140 M1; reworded in review m2, m4, n2): as
 // P225, but skip_replica_start could not be persisted either, or MySQL
-// ignores persisted values at start (persisted_globals_load OFF): a MySQL
-// restart runs replication by itself, so the text says not to restart.
-// The two warnings come first; the details and both causes last.
+// ignores persisted values at start (persisted_globals_load OFF, which
+// only a MySQL restart can change): until the hold is on file a MySQL
+// restart runs replication with nothing to stop it, so the text says to
+// fix the hold file's cause first and not to restart before the hold is
+// written. The warnings come first; the details and both causes last.
 const textHoldUnrecordedNoSkip = "Server ini ditahan, tetapi catatan tahannya tidak bisa ditulis dan MySQL server ini belum " +
 	"bisa diatur agar tidak menjalankan replikasi sendiri saat dinyalakan ulang, jadi penahanan ini hanya diingat agent " +
-	"yang sedang berjalan: jangan nyalakan ulang MySQL atau agent di server ini sebelum penyebabnya diperbaiki, dan bila " +
-	"agent dinyalakan ulang sebelum catatan itu tertulis, jangan tekan \"Start replika\", tetapi salin ulang server ini " +
-	"dengan \"Resync ulang\" di halaman replika ini. Rinciannya: %s. Catatan tahan tidak bisa ditulis (%s; direktori %s); " +
-	"skip_replica_start tidak bisa dipasang (%s). Agent mencoba keduanya lagi di tiap putaran penjaga"
+	"yang sedang berjalan: perbaiki dulu penyebab catatan tahan tidak tertulis (di bawah), dan jangan nyalakan ulang MySQL " +
+	"atau agent di server ini sebelum catatan itu tertulis; bila agent dinyalakan ulang sebelum itu, jangan tekan " +
+	"\"Start replika\", tetapi salin ulang server ini dengan \"Resync ulang\" di halaman replika ini. Rinciannya: %s. " +
+	"Catatan tahan tidak bisa ditulis (%s; direktori %s); skip_replica_start tidak bisa dipasang (%s). Agent mencoba " +
+	"keduanya lagi di tiap putaran penjaga; sesudah catatan tahan tertulis, penjaga menghentikan replikasi yang dijalankan " +
+	"MySQL sendiri saat menyala"
 
 // holdUnrecorded is restoreAs's answer when the hold record could not be
 // written (werr) on a run that left no promote record (M1): the hold is

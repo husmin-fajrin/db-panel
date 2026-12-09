@@ -55,8 +55,10 @@ const (
 		"sedang berjalan: bila agent dinyalakan ulang sebelum catatan itu tertulis, jangan tekan \"Start replika\", tetapi " +
 		"salin ulang server ini dengan \"Resync ulang\" di halaman replika ini. Rinciannya: "
 	p225Tail = ". MySQL server ini sudah diatur agar tidak menjalankan replikasi sendiri saat dinyalakan ulang " +
-		"(skip_replica_start tersimpan ON sampai administrator MySQL menghapusnya dengan RESET PERSIST skip_replica_start). " +
-		"Agent mencoba menulis catatan itu lagi di tiap putaran penjaga; perbaiki penyebabnya di server ini (%s; direktori %s)"
+		"(skip_replica_start tersimpan ON); jangan hapus nilai itu selama catatan tahan belum tertulis. Agent mencoba " +
+		"menulis catatan itu lagi di tiap putaran penjaga; perbaiki penyebabnya di server ini (%s; direktori %s). Bila " +
+		"agent dinyalakan ulang sebelum catatan itu tertulis, skip_replica_start tetap tersimpan ON sampai administrator " +
+		"MySQL menghapusnya dengan RESET PERSIST skip_replica_start sesudah server ini disalin ulang"
 	p229 = "server ini ditahan saat perintah mysql.startReplica berjalan, jadi replikasi dihentikan lagi dan server ini " +
 		"tetap ditahan. Jalan keluarnya ada di halaman replika ini di panel"
 	p227 = "server ini ditahan dan tidak punya sumber replikasi yang dipin, jadi master untuk pembanding tidak bisa " +
@@ -1140,6 +1142,25 @@ func TestHoldUnrecordedWarningInsidePanelCut(t *testing.T) {
 				if strings.Contains(full, claim) {
 					t.Errorf("%s: the text claims %q", what, claim)
 				}
+			}
+			// Review n1: RESET PERSIST only under the agent-restart condition,
+			// and no reset while the hold is only in memory.
+			if !c.unclaimed {
+				const conditional = "Bila agent dinyalakan ulang sebelum catatan itu tertulis, skip_replica_start tetap tersimpan " +
+					"ON sampai administrator MySQL menghapusnya dengan RESET PERSIST skip_replica_start"
+				if strings.Count(full, "RESET PERSIST") != 1 || !strings.Contains(full, conditional) ||
+					!strings.Contains(full, "jangan hapus nilai itu selama catatan tahan belum tertulis") {
+					t.Errorf("%s: RESET PERSIST must be named only under the agent-restart condition, with no reset "+
+						"while the hold is not on file\n%s", what, full)
+				}
+			}
+			// Review n2: P226 says to fix the hold file's cause first and not to
+			// restart before the hold is on file (a cause MySQL alone can fix
+			// only by a restart, persisted_globals_load, is not a condition).
+			if c.unclaimed && (!strings.Contains(full, "perbaiki dulu penyebab catatan tahan tidak tertulis") ||
+				!strings.Contains(full, noRestart+" sebelum catatan itu tertulis") ||
+				strings.Contains(full, "sebelum penyebabnya diperbaiki")) {
+				t.Errorf("%s: P226 must name the hold file's cause first and wait for the hold on file\n%s", what, full)
 			}
 			if c.fake.LoadOff && slices.Contains(c.fake.Take(), "SET PERSIST_ONLY skip_replica_start = ON") {
 				t.Errorf("%s: skip_replica_start persisted although MySQL ignores persisted values at start", what)
