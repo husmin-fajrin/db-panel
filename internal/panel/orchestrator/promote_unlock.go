@@ -57,6 +57,10 @@ const (
 	// textUnlockCandidateWritable is the end of T11c.
 	textUnlockCandidateWritable = "Kandidat %s terbaca bisa ditulis dan mungkin sudah menjadi master: jangan buka master ini. " +
 		"Periksa kandidat itu dulu. Bila ia memang bukan master, kunci lagi di halaman replikanya, lalu tekan tombol ini lagi."
+	// textUnlockPromoteRunning is P133, the end of T11 when the candidate
+	// still holds its promote request; %s is the candidate.
+	textUnlockPromoteRunning = "Promote masih berjalan di kandidat %s: jangan buka master ini. Tunggu sampai pekerjaan itu berakhir, " +
+		"lalu tekan tombol ini lagi. Bila sesudah 15 menit masih begini, mulai ulang MySQL di server kandidat, lalu tekan lagi."
 	// textUnlockQuarantined is the end of T11d.
 	textUnlockQuarantined = "Server ini sudah dikarantina; tindakannya ada di kotak Master lama di halaman server."
 	// textUnlockNoCredential is P2; T11's end follows.
@@ -186,7 +190,9 @@ const (
 	UnlockCandidateWritable = "candidate_writable"
 	UnlockQuarantined       = "quarantined"
 	UnlockRefused           = "refused"
-	UnlockNoCredential      = "no_credential"
+	// UnlockPromoteRunning: refused, and the candidate still holds its promote request (P133).
+	UnlockPromoteRunning = "promote_running"
+	UnlockNoCredential   = "no_credential"
 	// UnlockBusy: another job (not a promotion) is active on the master.
 	UnlockBusy = "busy"
 	// UnlockInFlight: an unlock of the same master is on its way (P11).
@@ -226,6 +232,8 @@ func (e *UnlockLockError) Error() string {
 		return refused() + fmt.Sprintf(textUnlockCandidateWritable, e.Candidate)
 	case UnlockQuarantined:
 		return refused() + textUnlockQuarantined
+	case UnlockPromoteRunning:
+		return refused() + fmt.Sprintf(textUnlockPromoteRunning, e.Candidate)
 	case UnlockBusy:
 		return fmt.Sprintf(textUnlockBusy, e.Master)
 	case UnlockInFlight:
@@ -608,7 +616,8 @@ func (r *Runner) refuseRetryWhileUnlocking(j store.Job) error {
 // state the panel reads, never from those words: the master quarantined
 // (its role, or the pin its live report shows) T11d; the candidate read
 // with anything but both flags ON (!noWrites: some account may write)
-// T11c; otherwise (both ON, or not readable) T11.
+// T11c; both ON and its promote request still there P133; otherwise
+// (both ON, or not readable) T11.
 func (r *Runner) unlockRefusal(ctx context.Context, t unlockTarget, err error) error {
 	words, _ := fromAgent(err)
 	e := &UnlockLockError{Code: UnlockRefused, Master: r.nameOf(t.master), Candidate: r.nameOf(t.candidate),
@@ -620,8 +629,13 @@ func (r *Runner) unlockRefusal(ctx context.Context, t unlockTarget, err error) e
 	cctx, cancel := context.WithTimeout(ctx, unlockCandidateRead)
 	defer cancel()
 	var cs proto.MySQLStatus
-	if err := r.d.Hub.Call(cctx, t.candidate, "mysql.status", nil, &cs); err == nil && !noWrites(cs.ReadOnly, cs.SuperReadOnly) {
-		e.Code = UnlockCandidateWritable
+	if err := r.d.Hub.Call(cctx, t.candidate, "mysql.status", nil, &cs); err == nil {
+		switch {
+		case !noWrites(cs.ReadOnly, cs.SuperReadOnly):
+			e.Code = UnlockCandidateWritable
+		case cs.PromoteRequest != nil && *cs.PromoteRequest:
+			e.Code = UnlockPromoteRunning
+		}
 	}
 	return e
 }

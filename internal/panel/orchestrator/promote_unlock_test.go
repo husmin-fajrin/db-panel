@@ -931,3 +931,76 @@ func TestAlreadyLockedAnswerKeepsUnlockButton(t *testing.T) {
 		t.Fatal("\"Buka kunci promote\" not offered")
 	}
 }
+
+// candidateReadOnly is a candidate status with both flags ON and the
+// given promote_request (nil: an agent before the field).
+func candidateReadOnly(req *bool) proto.MySQLStatus {
+	return proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID, ReadOnly: true,
+		SuperReadOnly: true, PromoteRequest: req}
+}
+
+// TestUnlockRefusedWhilePromoteRunsTailP133: the master's agent refuses
+// and the candidate reads read-only with its promote request still there:
+// the agent's sentence, then P133; no unlock-master, no Resync advice.
+func TestUnlockRefusedWhilePromoteRunsTailP133(t *testing.T) {
+	const words = "kandidat cand sedang membuka tulis"
+	quoted := "Pesan dari agent db-master (bukan dari panel): " + words
+	const p133 = `Promote masih berjalan di kandidat cand: jangan buka master ini. Tunggu sampai pekerjaan itu berakhir, lalu tekan tombol ini lagi. Bila sesudah 15 menit masih begini, mulai ulang MySQL di server kandidat, lalu tekan lagi.`
+	g := newPromoteRig(t)
+	id, _ := g.plantStanding(time.Now().Add(-time.Minute))
+	g.m.fail("mysql.unlockPromote", words)
+	yes := true
+	g.c.reply("mysql.status", candidateReadOnly(&yes))
+	_, err := g.e.r.UnlockPromoteLock(context.Background(), id)
+	want := "Agent master db-master tidak membuka kunci. " + quoted + ". " + p133
+	wantUnlockRefused(t, err, UnlockPromoteRunning, want)
+	if strings.Contains(err.Error(), "unlock-master") || strings.Contains(err.Error(), "Resync") {
+		t.Fatalf("P133 names a command it must not: %q", err.Error())
+	}
+	if !g.hasRecord(id) {
+		t.Fatal("a refused unlock removed the record")
+	}
+}
+
+// TestUnlockRefusedTailsUnchangedOtherwise: T11, T11c and T11d stay as
+// they were; a candidate of 0.2.0 (no promote_request) or one that says
+// none is T11.
+func TestUnlockRefusedTailsUnchangedOtherwise(t *testing.T) {
+	const words = "kunci tidak dibuka"
+	quoted := "Pesan dari agent db-master (bukan dari panel): " + words
+	no := false
+	cases := []struct {
+		name  string
+		setup func(g *promoteRig)
+		code  string
+		want  string
+	}{
+		{"candidate 0.2.0, no field", func(g *promoteRig) { g.c.reply("mysql.status", candidateReadOnly(nil)) },
+			UnlockRefused, fmt.Sprintf(wantT11, quoted)},
+		{"promote_request false", func(g *promoteRig) { g.c.reply("mysql.status", candidateReadOnly(&no)) },
+			UnlockRefused, fmt.Sprintf(wantT11, quoted)},
+		{"candidate writable", func(g *promoteRig) {
+			yes := true
+			s := candidateReadOnly(&yes)
+			s.ReadOnly, s.SuperReadOnly = false, false
+			g.c.reply("mysql.status", s)
+		}, UnlockCandidateWritable, fmt.Sprintf(wantT11c, quoted)},
+		{"master quarantined", func(g *promoteRig) {
+			yes := true
+			g.c.reply("mysql.status", candidateReadOnly(&yes))
+			if err := g.e.st.SetServerRole(g.m.id, store.RoleQuarantined); err != nil {
+				g.e.t.Fatal(err)
+			}
+		}, UnlockQuarantined, fmt.Sprintf(wantT11d, quoted)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newPromoteRig(t)
+			id, _ := g.plantStanding(time.Now().Add(-time.Minute))
+			g.m.fail("mysql.unlockPromote", words)
+			tc.setup(g)
+			_, err := g.e.r.UnlockPromoteLock(context.Background(), id)
+			wantUnlockRefused(t, err, tc.code, tc.want)
+		})
+	}
+}
