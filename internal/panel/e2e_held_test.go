@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -139,5 +140,107 @@ func TestE2EHeldWithPromoteRecordWithoutRowBuatReplika(t *testing.T) {
 	t.Logf("after the job: pin %q, hold %v, promote record %v", pins.Role(), held, promoting)
 	if held || promoting {
 		t.Errorf("records remain after the job: hold %v, promote record %v", held, promoting)
+	}
+}
+
+// heldNeedsRepointNoChannel makes n, a replica row of the master, what a
+// held server left behind by a master change is: no replication channel, a
+// hold record (and with promoting a promote record too), the source pin on
+// the old master, and its row needs_repoint. Its agent is restarted so that
+// it reads the pins from disk.
+func (e *e2ePromoteTopology) heldNeedsRepointNoChannel(t *testing.T, n *e2eNode, oldMaster *e2eNode, promoting bool) {
+	t.Helper()
+	execSQL(t, n.db, "STOP REPLICA", "RESET REPLICA ALL")
+	n.agent.stop(t)
+	pins, err := mysql.LoadPins(n.agent.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pins.SetRole("replica"); err != nil {
+		t.Fatal(err)
+	}
+	if err := pins.SetSource("127.0.0.1", oldMaster.inst.Port); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Hour)
+	if promoting {
+		if err := pins.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: oldMaster.addr(), At: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := pins.WriteHold(mysql.Hold{OldSource: oldMaster.addr(), At: at, Cause: mysql.HoldCauseFound}); err != nil {
+		t.Fatal(err)
+	}
+	n.agent.start(t)
+	if err := e.p.Store.SetReplicaState(n.srv(), store.ReplicaNeedsRepoint, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestE2EHeldNeedsRepointNoChannelLeaveThenCreateRefused (Task D5 fix round
+// 2, R145 stop rule): the exit "Lepas replika, then Buat replika from the
+// new master" does NOT work for a held replica whose row needs_repoint and
+// whose channel is gone. replika-a is made the new master (its own
+// topology); replika-b is the held server, its source pin on the old master.
+// Lepas replika is offered; with the stop option and a promote record the
+// agent refuses it (P183); otherwise the server is released, but the new
+// master's Buat replika is refused by the agent's source pin (it names
+// set-source) or by the promote record (P183). So no P241 is shown there.
+func TestE2EHeldNeedsRepointNoChannelLeaveThenCreateRefused(t *testing.T) {
+	e := startE2EPromoteTopology(t)
+	nm, held := e.ra, e.rb
+	path := "/replicas/" + strconv.FormatInt(nm.srv(), 10)
+	if status, body := e.ui.post(path+"/detach", url.Values{"confirm_name": {nm.name}, "mode": {"stop"},
+		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", nm.srv())}}); status != http.StatusSeeOther {
+		t.Fatalf("Lepas replika of %s = %d:\n%s", nm.name, status, pageText(body))
+	}
+	// The accounts of the old master came with the copy; the new master makes
+	// its own replication account, and is open for writes (its replica
+	// settings kept it locked).
+	execSQL(t, nm.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "DROP USER IF EXISTS 'dbpanel_repl'@'%'")
+	prepareID := e.ui.prepareMaster(nm.srv())
+	job := waitJob(t, e.p, prepareID, e2ePrepareTimeout, func(j store.Job) bool { e.ui.approveJob(j); return true })
+	if job.Status != store.JobSucceeded {
+		t.Fatalf("prepare_master of the new master ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, prepareID))
+	}
+	takeHealthReports(t, e.p, nm.srv(), 1)
+	execSQL(t, nm.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+	e.connectRoot(t, nm)
+
+	for _, c := range []struct {
+		mode      string
+		promoting bool
+		// wantDetach: Lepas replika is accepted; wantInError: what the agent's
+		// refusal of the load or of Lepas replika says.
+		wantDetach  bool
+		wantInError string
+	}{
+		{"stop", false, true, "sudo dbpanel agent set-source <host:port>"},
+		{"keep", false, true, "sudo dbpanel agent set-source <host:port>"},
+		{"stop", true, false, ""},
+		{"keep", true, true, "sudo dbpanel agent set-role quarantined"},
+	} {
+		name := fmt.Sprintf("detach %s, promote record %v", c.mode, c.promoting)
+		e.heldNeedsRepointNoChannel(t, held, e.master, c.promoting)
+		heldPath := "/replicas/" + strconv.FormatInt(held.srv(), 10)
+		if !strings.Contains(e.ui.get(heldPath), heldPath+"/detach") {
+			t.Errorf("%s: Lepas replika is not offered on the page", name)
+		}
+		status, _ := e.ui.post(heldPath+"/detach", url.Values{"confirm_name": {held.name}, "mode": {c.mode},
+			"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", held.srv())}})
+		if (status == http.StatusSeeOther) != c.wantDetach {
+			t.Errorf("%s: Lepas replika answered %d, want accepted %v", name, status, c.wantDetach)
+			continue
+		}
+		if !c.wantDetach {
+			if _, err := e.p.Store.GetReplicaByServer(held.srv()); err != nil {
+				t.Errorf("%s: the row is gone after a refused Lepas replika: %v", name, err)
+			}
+			continue
+		}
+		job, log := e.tryCreateReplica(t, nm, held)
+		if job.Status != store.JobFailed || !strings.Contains(job.Error, c.wantInError) {
+			t.Errorf("%s: Buat replika under the new master ended %s: %q; want a failure naming %q\n%s", name, job.Status, job.Error, c.wantInError, log)
+		}
 	}
 }
