@@ -488,6 +488,48 @@ func TestUnprovedOldMasterOnlyTransactionsLoggedNotRefused(t *testing.T) {
 	}
 }
 
+// TestUnprovedRetrievedRowNotCalledOldOnly (N1): the candidate retrieved a
+// row of the old master but its applier was stopped, so the row sits in the
+// relay log. Under proof (i) the 1a path applies it; the job log must not
+// call it a row that stays only on the old master, and the row is on the
+// new master afterwards.
+func TestUnprovedRetrievedRowNotCalledOldOnly(t *testing.T) {
+	r := newUnprovedRig(t, proto.PromotePlanned, true)
+	r.receivedNotApplied(1)
+	if _, err := mysql.LockWrites(context.Background(), r.mdb); err != nil {
+		t.Fatal(err)
+	}
+	res := r.wantFinished(r.run(r.params(proto.PromotePlanned)), proto.PromotePlanned)
+	if res.Applied != 1 {
+		t.Errorf("result %+v; want the retrieved row applied", res)
+	}
+	if n := count(t, r.rdb, "SELECT COUNT(*) FROM toko.t WHERE id = 1"); n != 1 {
+		t.Errorf("the retrieved row on the new master: %d, want 1", n)
+	}
+	if r.ev.logged("hanya ada di master lama") {
+		t.Errorf("the log calls an applied row old-master-only: %q", r.ev.logs)
+	}
+}
+
+// TestOldOnlyTransactionsLineFailureIsSaid (N2): when the comparison
+// cannot be made or its count cannot be read, one line says so (or prints
+// the set without a count); nothing is refused and no "0 transaksi" is
+// printed.
+func TestOldOnlyTransactionsLineFailureIsSaid(t *testing.T) {
+	r := newUnprovedRig(t, proto.PromotePlanned, true)
+	execAll(t, r.rdb, "STOP REPLICA")
+	t.Cleanup(mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState {
+		return mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, GTIDExecuted: "bukan-gtid"}
+	}))
+	r.wantFinished(r.run(r.params(proto.PromotePlanned)), proto.PromotePlanned)
+	if !r.ev.logged("tidak bisa dibandingkan dengan server ini") {
+		t.Errorf("no line says the comparison could not be made: %q", r.ev.logs)
+	}
+	if r.ev.logged("memuat 0 transaksi") {
+		t.Errorf("a zero count was printed: %q", r.ev.logs)
+	}
+}
+
 // wantFinishedLocked checks a promote finished on a candidate that held an
 // own row: pinned master, writable for good, no channel, no promote record,
 // no hold record, the own row kept.

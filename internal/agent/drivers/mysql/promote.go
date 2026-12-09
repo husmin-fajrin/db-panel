@@ -288,7 +288,8 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 	if step == openResume || step == openFinish {
 		// Never opens writes itself: an earlier run opened them, after
 		// its verification, and left the promoting marker.
-		m, ranIO, ranSQL, unproved, err := d.checkResume(j, db, p)
+		var pass unprovedPass
+		m, ranIO, ranSQL, unproved, err := d.checkResume(j, db, p, &pass)
 		if err != nil {
 			return res, err
 		}
@@ -299,6 +300,7 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 			if res.Applied, res.Unapplied, err = d.applyRelayUnproved(j, db); err != nil {
 				return res, err
 			}
+			d.logOldOnly(j, db, p, pass.oldSet)
 		}
 		if step == openFinish {
 			// read_only OFF with super_read_only ON: the first
@@ -388,13 +390,16 @@ func (d *Driver) openNoChannel(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 		return "", fmt.Errorf("%w; tulis belum dibuka, jalankan promote lagi", err)
 	}
 	defer s.Close()
-	ok, state, err := d.oldMasterProof(j, db, p, true, p.Mode == proto.PromoteEmergency)
+	var pass unprovedPass
+	ok, state, err := d.oldMasterProof(j, db, p, true, p.Mode == proto.PromoteEmergency, &pass)
 	if err != nil {
 		return "", err
 	}
 	if !ok {
 		return "", &commands.ParamError{Msg: fmt.Sprintf(textLockedNoChannelUnproved, key, state)}
 	}
+	// No channel, so no relay log: this server's set is what it is.
+	d.logOldOnly(j, db, p, pass.oldSet)
 	// No opening statement before MySQL keeps replication stopped across
 	// its next start (P190).
 	if err := d.ensureReplicaStartOff(ctx, db, true); err != nil {
@@ -723,9 +728,9 @@ const (
 // master to answer, so that a live old master cut off from this server
 // is never taken for dead.
 //
-// Job-log lines (not in the spec): P267 proof (i), P268 proof (ii), P271
-// transactions only the old master holds.
-func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, haveRecord, allowSilent bool) (ok bool, state string, err error) {
+// Job-log lines (not in the spec): P267 proof (i), P268 proof (ii). Under
+// proof (i) the old master's executed set goes to pass (logOldOnly).
+func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, haveRecord, allowSilent bool, pass *unprovedPass) (ok bool, state string, err error) {
 	ctx := j.Context()
 	st := readPeerSign(ctx, p.OldSource, peerTimeout, signPromoteUnlock)
 	if st.Reachable || st.SignHeld {
@@ -735,11 +740,8 @@ func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, 
 		case NoWrites(st.ReadOnly, st.SuperReadOnly):
 			j.Logf("info", "master lama %s menjawab dan kedua bendera read-only-nya ON: itu yang membuktikan promote ini boleh dilanjutkan", // P267
 				peerKey(p.OldSource))
-			// Not refused: rows only the old master holds stay there.
-			if _, behind, cerr := compareWithOld(ctx, db, st.GTIDExecuted); cerr == nil && behind != "" {
-				n, _ := gtidCount(behind)
-				j.Logf("warn", "master lama %s memuat %d transaksi yang tidak ada di server ini (%s); transaksi itu hanya ada di master lama, "+ // P271
-					"tidak ikut dipromosikan", peerKey(p.OldSource), n, cutText(behind, maxGTIDText))
+			if pass != nil {
+				pass.oldSet = st.GTIDExecuted
 			}
 			return true, "", nil
 		case AppsWrite(st.ReadOnly):
@@ -776,11 +778,44 @@ func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, 
 	return true, "", nil
 }
 
+// unprovedPass is what rule 1a's proof hands on: the old master's executed
+// set as read under proof (i) ("" otherwise).
+type unprovedPass struct{ oldSet string }
+
+// logOldOnly tells the job log which transactions the old master holds that
+// this server lacks, once this server's own set is final (after the relay
+// log was applied or released): they stay only on the old master. Nothing
+// is refused. When the comparison cannot be made, or its count cannot be
+// read, the line says so (P276) or prints the set without a count (P277).
+// Lines (not in the spec): P271 with the count, P276, P277.
+func (d *Driver) logOldOnly(j *jobs.Job, db *sql.DB, p proto.PromoteParams, oldSet string) {
+	if oldSet == "" {
+		return
+	}
+	key := peerKey(p.OldSource)
+	_, behind, err := compareWithOld(context.WithoutCancel(j.Context()), db, oldSet)
+	switch {
+	case err != nil:
+		j.Logf("warn", "himpunan transaksi master lama %s tidak bisa dibandingkan dengan server ini (%v); tidak diketahui apakah ada transaksi "+ // P276
+			"yang hanya ada di master lama", key, err)
+	case behind == "":
+	default:
+		n, cerr := gtidCount(behind)
+		if cerr != nil {
+			j.Logf("warn", "master lama %s memuat transaksi yang tidak ada di server ini (%s); transaksi itu hanya ada di master lama, "+ // P277
+				"tidak ikut dipromosikan", key, cutText(behind, maxGTIDText))
+			return
+		}
+		j.Logf("warn", "master lama %s memuat %d transaksi yang tidak ada di server ini (%s); transaksi itu hanya ada di master lama, "+ // P271
+			"tidak ikut dipromosikan", key, n, cutText(behind, maxGTIDText))
+	}
+}
+
 // resumeUnproved is rule 1a: nil when the old master reads both flags ON
 // (i) or the whole emergency check passes (ii) (oldMasterProof); else
 // P158 with rp's cause and the old master's state. It changes nothing.
-func (d *Driver) resumeUnproved(j *jobs.Job, db *sql.DB, p proto.PromoteParams, rp resumeProof) error {
-	ok, state, err := d.oldMasterProof(j, db, p, rp.HasMark, true)
+func (d *Driver) resumeUnproved(j *jobs.Job, db *sql.DB, p proto.PromoteParams, rp resumeProof, pass *unprovedPass) error {
+	ok, state, err := d.oldMasterProof(j, db, p, rp.HasMark, true, pass)
 	if err != nil {
 		return err
 	}
@@ -838,7 +873,7 @@ func (d *Driver) resumeProof(key string) (resumeProof, error) {
 // writable master; the IO and SQL states it found are returned then
 // (P191), "" otherwise. unproved is true when rule 1a let it through: the
 // relay log that is left is then applied (applyRelayUnproved).
-func (d *Driver) checkResume(j *jobs.Job, db *sql.DB, p proto.PromoteParams) (m Promoting, ranIO, ranSQL string, unproved bool, err error) {
+func (d *Driver) checkResume(j *jobs.Job, db *sql.DB, p proto.PromoteParams, pass *unprovedPass) (m Promoting, ranIO, ranSQL string, unproved bool, err error) {
 	ctx := j.Context()
 	key := peerKey(p.OldSource)
 	proof, err := d.resumeProof(key)
@@ -850,7 +885,7 @@ func (d *Driver) checkResume(j *jobs.Job, db *sql.DB, p proto.PromoteParams) (m 
 		// Rule 1a. A refusal changes nothing and removes no record (the
 		// record is what keeps a load off this server's writes,
 		// promotingRefusal).
-		if err := d.resumeUnproved(j, db, p, proof); err != nil {
+		if err := d.resumeUnproved(j, db, p, proof, pass); err != nil {
 			return m, "", "", false, err
 		}
 		unproved = true
