@@ -1,7 +1,6 @@
 package panel
 
 import (
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -177,16 +176,15 @@ func (e *e2ePromoteTopology) heldNeedsRepointNoChannel(t *testing.T, n *e2eNode,
 	}
 }
 
-// TestE2EHeldNeedsRepointNoChannelLeaveThenCreateRefused (Task D5 fix round
-// 2, R145 stop rule): the exit "Lepas replika, then Buat replika from the
-// new master" does NOT work for a held replica whose row needs_repoint and
-// whose channel is gone. replika-a is made the new master (its own
-// topology); replika-b is the held server, its source pin on the old master.
-// Lepas replika is offered; with the stop option and a promote record the
-// agent refuses it (P183); otherwise the server is released, but the new
-// master's Buat replika is refused by the agent's source pin (it names
-// set-source) or by the promote record (P183). So no P241 is shown there.
-func TestE2EHeldNeedsRepointNoChannelLeaveThenCreateRefused(t *testing.T) {
+// TestE2EHeldNeedsRepointNoChannelThreeStepExit (Task D5 fix round 3, R146):
+// the exit P241 names, end to end. replika-a is made the new master;
+// replika-b is held with its row needs_repoint, no channel, no promote
+// record, its source pin on the old master. (1) Lepas replika (stop) is
+// accepted; Buat replika from the new master is refused by the source pin
+// until (2) root runs set-source with the new master's address through the
+// CLI; then (3) Buat replika ends with the hold released (P140) and the
+// replication running from the new master.
+func TestE2EHeldNeedsRepointNoChannelThreeStepExit(t *testing.T) {
 	e := startE2EPromoteTopology(t)
 	nm, held := e.ra, e.rb
 	path := "/replicas/" + strconv.FormatInt(nm.srv(), 10)
@@ -207,40 +205,52 @@ func TestE2EHeldNeedsRepointNoChannelLeaveThenCreateRefused(t *testing.T) {
 	execSQL(t, nm.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
 	e.connectRoot(t, nm)
 
-	for _, c := range []struct {
-		mode      string
-		promoting bool
-		// wantDetach: Lepas replika is accepted; wantInError: what the agent's
-		// refusal of the load or of Lepas replika says.
-		wantDetach  bool
-		wantInError string
-	}{
-		{"stop", false, true, "sudo dbpanel agent set-source <host:port>"},
-		{"keep", false, true, "sudo dbpanel agent set-source <host:port>"},
-		{"stop", true, false, ""},
-		{"keep", true, true, "sudo dbpanel agent set-role quarantined"},
-	} {
-		name := fmt.Sprintf("detach %s, promote record %v", c.mode, c.promoting)
-		e.heldNeedsRepointNoChannel(t, held, e.master, c.promoting)
-		heldPath := "/replicas/" + strconv.FormatInt(held.srv(), 10)
-		if !strings.Contains(e.ui.get(heldPath), heldPath+"/detach") {
-			t.Errorf("%s: Lepas replika is not offered on the page", name)
-		}
-		status, _ := e.ui.post(heldPath+"/detach", url.Values{"confirm_name": {held.name}, "mode": {c.mode},
-			"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", held.srv())}})
-		if (status == http.StatusSeeOther) != c.wantDetach {
-			t.Errorf("%s: Lepas replika answered %d, want accepted %v", name, status, c.wantDetach)
-			continue
-		}
-		if !c.wantDetach {
-			if _, err := e.p.Store.GetReplicaByServer(held.srv()); err != nil {
-				t.Errorf("%s: the row is gone after a refused Lepas replika: %v", name, err)
-			}
-			continue
-		}
-		job, log := e.tryCreateReplica(t, nm, held)
-		if job.Status != store.JobFailed || !strings.Contains(job.Error, c.wantInError) {
-			t.Errorf("%s: Buat replika under the new master ended %s: %q; want a failure naming %q\n%s", name, job.Status, job.Error, c.wantInError, log)
-		}
+	e.heldNeedsRepointNoChannel(t, held, e.master, false)
+	heldPath := "/replicas/" + strconv.FormatInt(held.srv(), 10)
+	if !strings.Contains(e.ui.get(heldPath), heldPath+"/detach") {
+		t.Fatal("step 1: Lepas replika is not offered on the page")
+	}
+	if status, body := e.ui.post(heldPath+"/detach", url.Values{"confirm_name": {held.name}, "mode": {"stop"},
+		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", held.srv())}}); status != http.StatusSeeOther {
+		t.Fatalf("step 1: Lepas replika = %d:\n%s", status, pageText(body))
+	}
+
+	// Without step 2 the agent refuses, naming set-source.
+	job, log := e.tryCreateReplica(t, nm, held)
+	if job.Status != store.JobFailed || !strings.Contains(job.Error+log, "sudo dbpanel agent set-source") {
+		t.Fatalf("without set-source, Buat replika ended %s: %q; want a refusal naming set-source\n%s", job.Status, job.Error, log)
+	}
+
+	// Step 2: root, on the server, through the CLI.
+	var out, errOut strings.Builder
+	seams, _ := nodeCLISeams(held)
+	if rc := agent.RunCLIWith([]string{"set-source", nm.addr(), "--dir", held.agent.dir}, strings.NewReader(""), &out, &errOut,
+		seams); rc != 0 {
+		t.Fatalf("set-source exited %d\nstdout:\n%s\nstderr:\n%s", rc, out.String(), errOut.String())
+	}
+
+	// Step 3.
+	job, log = e.tryCreateReplica(t, nm, held)
+	t.Logf("step 3 job %s ended %s: %s\n%s", job.ID, job.Status, job.Error, log)
+	if job.Status != store.JobSucceeded {
+		t.Fatalf("step 3: Buat replika from the new master ended %s: %s", job.Status, job.Error)
+	}
+	if !strings.Contains(log, "Agent membuktikan server ini tidak memuat transaksi sendiri; replikasi dijalankan lagi.") {
+		t.Errorf("the job log does not say the hold was released (P140)")
+	}
+	pins, _ := mysql.LoadPins(held.agent.dir)
+	_, isHeld, _ := pins.ReadHold()
+	if isHeld {
+		t.Error("the hold record remains after step 3")
+	}
+	var port int
+	var ioState, applier string
+	if err := held.db.QueryRow("SELECT c.PORT, s.SERVICE_STATE, a.SERVICE_STATE FROM performance_schema.replication_connection_configuration c "+
+		"JOIN performance_schema.replication_connection_status s USING (CHANNEL_NAME) "+
+		"JOIN performance_schema.replication_applier_status a USING (CHANNEL_NAME)").Scan(&port, &ioState, &applier); err != nil {
+		t.Fatalf("replication of %s: %v", held.name, err)
+	}
+	if port != nm.inst.Port || ioState != "ON" || applier != "ON" {
+		t.Errorf("replication on %s: source port %d, io %s, applier %s; want the new master %d, ON, ON", held.name, port, ioState, applier, nm.inst.Port)
 	}
 }

@@ -1405,7 +1405,7 @@ func (a *app) renderReplica(w http.ResponseWriter, r *http.Request, status int, 
 		p.Quarantined = true
 		p.CanResync, p.CanDetach = false, false
 	}
-	p.Held = heldBannerOf(hv, heldOffers{Start: p.CanStart, Resync: p.CanResync, Repoint: p.CanRepoint,
+	p.Held = heldBannerOf(hv, heldOffers{Start: p.CanStart, Resync: p.CanResync, Repoint: p.CanRepoint, Detach: p.CanDetach,
 		PanelQuarantined: p.Quarantined})
 	if p.CanDetach && masterMonitored && mv.Status.Code == monitor.StatusDown {
 		p.DetachWarning = fmt.Sprintf(msgDetachMasterDown, p.Master.Name)

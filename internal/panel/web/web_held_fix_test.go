@@ -28,12 +28,16 @@ const (
 	wantP235 = `Master topologi ini sudah berganti. Jalan keluarnya: "Arahkan sekarang", selagi master baru tersambung. ` +
 		`Agent membandingkan dulu isi server ini dengan master baru; bila berbeda, baris ini menjadi "perlu dibangun ulang" ` +
 		`dan jalannya "Resync ulang".`
+	wantP241 = `Master topologi ini sudah berganti dan server ini tidak punya kanal replikasi. Jalan keluarnya tiga langkah: ` +
+		`(1) "Lepas replika" di halaman ini; (2) di server ini jalankan sudo dbpanel agent set-source %s; (3) "Buat replika" ` +
+		`dari halaman master baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru.`
 	wantP236 = `Promote ke server ini dibatalkan pada %s, dan server ini sekarang dipin karantina di servernya. Untuk ` +
 		`membatalkan karantina itu: sudo dbpanel agent set-role replica di server ini; sesudahnya baris ini kembali ` +
 		`"Ditahan sesudah promote batal" dan halaman ini menunjukkan jalan keluarnya.`
 	wantP237 = `Agent di server ini menahan replikasinya sejak promote yang dibatalkan pada %s, dan server ini tidak ` +
 		`terdaftar sebagai replika di panel. Untuk memakainya lagi sebagai replika: "Buat replika" dari halaman master, ` +
-		`dengan server ini sebagai tujuan; isinya disalin ulang dari master. Bila master mati, hubungi administrator ` +
+		`dengan server ini sebagai tujuan; isinya disalin ulang dari master. Bila agent menolak karena server ini dipin ` +
+		`ke master lain, jalankan dulu di server ini perintah set-source yang disebut penolakan itu, lalu ulangi. Bila master mati, hubungi administrator ` +
 		`MySQL: server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel ` +
 		`agent unlock-master.`
 	wantP238 = `Replika dilepas. Agent di server ini masih menahan replikasinya sesudah promote yang dibatalkan; melepas ` +
@@ -43,6 +47,9 @@ const (
 		`tersambung, lalu tekan lagi. Bila tetap ditolak, "Resync ulang" juga tidak akan berjalan; penyebabnya tercatat ` +
 		`di log layanan panel dan perlu ditangani administrator panel.`
 )
+
+// heldMasterAddr is the topology's master address the fake view carries.
+const heldMasterAddr = "10.9.9.9:3306"
 
 var heldBannerRe = regexp.MustCompile(`(?s)data-held(?:-quarantined)?>.*?<span>(.*?)</span>`)
 
@@ -75,6 +82,7 @@ func heldCells() []heldCell {
 		start    = "Start replika"
 		resync   = "Resync ulang"
 		repoint  = "Arahkan sekarang"
+		detach   = "Lepas replika"
 		jobSent  = "job"
 		noButton = ""
 	)
@@ -83,11 +91,11 @@ func heldCells() []heldCell {
 	table := map[string]row{
 		"ready+attention": {wantP134a, jobSent, wantP134c, wantP134k},
 		"failed+rebuild":  {wantP234, jobSent, wantP234, wantP134k},
-		"repoint":         {wantP235, jobSent, wantP235, ""},
+		"repoint":         {wantP235, jobSent, wantP235, wantP241},
 		"busy":            {"", jobSent, "", ""},
 	}
 	needs := map[string][]string{wantP134a: {start}, wantP134c: {start}, wantP134k: {resync}, wantP234: {resync},
-		wantP235: {repoint}, jobSent: nil, "": nil}
+		wantP235: {repoint}, wantP241: {detach}, jobSent: nil, "": nil}
 	var out []heldCell
 	for group, states := range rowStates {
 		for _, st := range states {
@@ -115,7 +123,7 @@ func heldCellPage(t *testing.T, c heldCell, mutate func(e *env)) (string, string
 		mutate(e)
 	}
 	mon.setView(heldReplicaView())
-	hv := orchestrator.HeldView{Held: true, Since: heldAt, Exit: c.exit, RowState: c.state}
+	hv := orchestrator.HeldView{Held: true, Since: heldAt, Exit: c.exit, RowState: c.state, MasterAddr: heldMasterAddr}
 	if c.exit == orchestrator.HeldExitPromoteJob {
 		hv.JobID = "job-promote-7"
 	}
@@ -140,6 +148,8 @@ func TestHeldSentenceByRowState(t *testing.T) {
 				want = lead
 			case c.want == "job":
 				want = lead + " " + wantP134bBefore + "job-promote-7."
+			case c.want == wantP241:
+				want = lead + " " + fmt.Sprintf(c.want, heldMasterAddr)
 			case strings.Contains(c.want, "%s"):
 				want = lead + " " + fmt.Sprintf(c.want, tm)
 			default:
@@ -157,7 +167,7 @@ func TestHeldSentenceByRowState(t *testing.T) {
 // row, which gets no Resync ulang, gets no sentence that relies on it.
 func TestHeldSentenceNamesOnlyOfferedButtons(t *testing.T) {
 	offered := map[string]string{"Start replika": `action="/replicas/2/start"`, "Resync ulang": `action="/replicas/2/resync/prepare"`,
-		"Arahkan sekarang": `action="/replicas/2/repoint"`}
+		"Arahkan sekarang": `action="/replicas/2/repoint"`, "Lepas replika": `data-open-modal="modal-detach"`}
 	for _, c := range heldCells() {
 		t.Run(fmt.Sprintf("%s/exit %d", c.state, c.exit), func(t *testing.T) {
 			body, _ := heldCellPage(t, c, nil)
@@ -310,5 +320,22 @@ func TestDetachHeldNoticeP238(t *testing.T) {
 			wantLocation(t, rec, "/servers/2?pesan="+notice)
 			_ = f
 		})
+	}
+}
+
+// TestHeldRepointNoChannelNeedsAMasterAddress (R146): P241 carries the
+// master's address; without one the cell says nothing of a way out.
+func TestHeldRepointNoChannelNeedsAMasterAddress(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	if err := e.st.SetReplicaState(2, store.ReplicaNeedsRepoint, ""); err != nil {
+		t.Fatal(err)
+	}
+	mon.setView(heldReplicaView())
+	f.held = map[int64]orchestrator.HeldView{2: {Held: true, Since: heldAt, Exit: orchestrator.HeldExitNoChannel,
+		RowState: store.ReplicaNeedsRepoint}}
+	rec := e.do("GET", "/replicas/2", nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	if got, want := heldBannerText(rec.Body.String()), fmt.Sprintf(wantP134, heldTime()); got != want {
+		t.Errorf("banner without an address = %q, want the lead only", got)
 	}
 }

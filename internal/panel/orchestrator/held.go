@@ -3,6 +3,8 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"net"
+	"strconv"
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
@@ -47,6 +49,10 @@ type HeldView struct {
 	// words the way out by it (P134a, P234, P235) and by the buttons it
 	// offers.
 	RowState string
+	// MasterAddr is the address of the topology's master as the agent is
+	// given it (host:port, the one Buat replika sends); "" when the
+	// topology does not hold one.
+	MasterAddr string
 }
 
 // HeldView is what the replica page shows for serverID; it reads only
@@ -71,6 +77,11 @@ func (r *Runner) HeldView(serverID int64) (HeldView, error) {
 		return hv, nil
 	}
 	hv.Held = true
+	// A topology without a complete source leaves MasterAddr empty: the page
+	// then does not name an address it does not know.
+	if topo, terr := r.d.Store.GetTopology(rep.TopologyID); terr == nil && topo.SourceHost != "" && topo.SourcePort != 0 {
+		hv.MasterAddr = net.JoinHostPort(topo.SourceHost, strconv.Itoa(topo.SourcePort))
+	}
 	// A failure reading the records leaves Exit at None: the page says the
 	// hold and no way out it cannot vouch for.
 	hv.Exit, hv.JobID, err = r.heldExit(serverID, rep, v)

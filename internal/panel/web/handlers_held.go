@@ -60,6 +60,14 @@ const textHeldExitRepoint = "Master topologi ini sudah berganti. Jalan keluarnya
 	"tersambung. Agent membandingkan dulu isi server ini dengan master baru; bila berbeda, baris ini menjadi " +
 	"\"perlu dibangun ulang\" dan jalannya \"Resync ulang\"."
 
+// P241 (R146, measured end to end): needs_repoint on a held server without a
+// channel. The agent does not move the source pin by itself, so the exit is
+// three steps; %s is the new master's host:port as the agent must be given it.
+const textHeldExitRepointNoChannel = "Master topologi ini sudah berganti dan server ini tidak punya kanal replikasi. " +
+	"Jalan keluarnya tiga langkah: (1) \"Lepas replika\" di halaman ini; (2) di server ini jalankan sudo dbpanel agent " +
+	"set-source %s; (3) \"Buat replika\" dari halaman master baru dengan server ini sebagai tujuan; isinya disalin " +
+	"ulang dari master baru."
+
 // P236 (not in the design; review I1): P188 on a row the page offers no
 // Resync ulang.
 const textHeldQuarantinedNoResync = "Promote ke server ini dibatalkan pada %s, dan server ini sekarang dipin karantina di servernya. " +
@@ -70,7 +78,8 @@ const textHeldQuarantinedNoResync = "Promote ke server ini dibatalkan pada %s, d
 // holds that has no replica row.
 const textHeldNoRow = "Agent di server ini menahan replikasinya sejak promote yang dibatalkan pada %s, dan server ini tidak " +
 	"terdaftar sebagai replika di panel. Untuk memakainya lagi sebagai replika: \"Buat replika\" dari halaman master, " +
-	"dengan server ini sebagai tujuan; isinya disalin ulang dari master. Bila master mati, hubungi administrator MySQL: " +
+	"dengan server ini sebagai tujuan; isinya disalin ulang dari master. Bila agent menolak karena server ini dipin ke master lain, jalankan dulu di " +
+	"server ini perintah set-source yang disebut penolakan itu, lalu ulangi. Bila master mati, hubungi administrator MySQL: " +
 	"server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent " +
 	"unlock-master."
 
@@ -116,7 +125,7 @@ func (b heldBanner) Sentence() string {
 // heldOffers is what the replica page offers on the request that shows the
 // banner: a sentence that names a button is shown only when it is offered.
 type heldOffers struct {
-	Start, Resync, Repoint bool
+	Start, Resync, Repoint, Detach bool
 	// PanelQuarantined: the panel quarantined the server (an old master);
 	// its actions are on the server page and the page says nothing of the
 	// pin's hold.
@@ -147,9 +156,12 @@ func heldSentence(hv orchestrator.HeldView, since string) (sentence string, need
 		}
 	case store.ReplicaNeedsRepoint:
 		// A repoint of a server without a channel is refused by the agent
-		// (measured): no sentence there.
+		// (measured); its way out is P241, and only with an address to name.
 		if start || down {
 			return textHeldExitRepoint, []string{"repoint"}
+		}
+		if hv.Exit == orchestrator.HeldExitNoChannel && hv.MasterAddr != "" {
+			return fmt.Sprintf(textHeldExitRepointNoChannel, hv.MasterAddr), []string{"detach"}
 		}
 	}
 	return "", nil
@@ -179,7 +191,7 @@ func heldBannerOf(hv orchestrator.HeldView, o heldOffers) heldBanner {
 	}
 	sentence, needs := heldSentence(hv, since)
 	for _, n := range needs {
-		if (n == "start" && !o.Start) || (n == "resync" && !o.Resync) || (n == "repoint" && !o.Repoint) {
+		if (n == "start" && !o.Start) || (n == "resync" && !o.Resync) || (n == "repoint" && !o.Repoint) || (n == "detach" && !o.Detach) {
 			return b
 		}
 	}

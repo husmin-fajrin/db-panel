@@ -202,3 +202,22 @@ func TestPlannedCandidateHeldNamesOnlyAWorkingExit(t *testing.T) {
 	_ = monitor.StatusHeld
 	_ = proto.PromotePlanned
 }
+
+// TestHeldViewCarriesMasterAddr (R146): the view carries the topology's
+// master address as the agent must be given it, for P241's set-source; ""
+// when the topology holds none.
+func TestHeldViewCarriesMasterAddr(t *testing.T) {
+	g := heldRig(t)
+	if err := g.e.st.SetTopologySource(g.topo.ID, "10.9.9.9", 3307, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if hv := g.heldView(); hv.MasterAddr != "10.9.9.9:3307" {
+		t.Errorf("MasterAddr = %q, want 10.9.9.9:3307", hv.MasterAddr)
+	}
+	if err := g.e.st.SetTopologySource(g.topo.ID, "2001:db8::9", 3306, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if hv := g.heldView(); hv.MasterAddr != "[2001:db8::9]:3306" {
+		t.Errorf("MasterAddr = %q, want [2001:db8::9]:3306", hv.MasterAddr)
+	}
+}
