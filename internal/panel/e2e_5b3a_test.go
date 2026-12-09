@@ -33,7 +33,12 @@ const (
 	// T15b, its parts around the action's name and the job.
 	text5b3T15bHead = "Master %s mungkin masih terkunci oleh promote terencana sebelumnya."
 	text5b3T15bBody = "tidak dijalankan selama itu: memuat data membuat replika bisa ditulis sebentar, dan penjaga kunci " +
-		`master bisa mengkarantina master. Tekan "Buka kunci promote" pada pekerjaan promote`
+		`master bisa mengkarantina master.`
+	// P256: the ending of T15b while the panel does not know whether the
+	// job's page shows the decision box (here its read of the candidate
+	// failed: the candidate's MySQL is down); %s is the job, which the page
+	// shows as a link (its words are split by spaces on the page).
+	text5b3P256 = "Buka pekerjaan promote %s : tindakan yang tersedia ada di sana."
 	// The start of T17, the job log line of a lock the panel could not
 	// open.
 	text5b3T17 = "Kunci master tidak bisa dibuka ("
@@ -168,9 +173,13 @@ func TestE2EKeptPromoteLockThenUnlockLock(t *testing.T) {
 
 	// Resync ulang of replika-b is refused with T15b.
 	status, body := resyncPost(t, ui, rb.srv(), rb.name)
-	text := pageText(body)
-	if status != http.StatusBadRequest || !strings.Contains(text, fmt.Sprintf(text5b3T15bHead, m.name)) ||
-		!strings.Contains(text, text5b3T15bBody) {
+	text := strings.Join(strings.Fields(pageText(body)), " ")
+	// The master's agent refused the unlock and the candidate's MySQL is
+	// down, so the panel could not read the box state: P256 ends T15b, and
+	// the old ending (which names a button) is not there.
+	if status != http.StatusBadRequest ||
+		!strings.Contains(text, fmt.Sprintf(text5b3T15bHead+" Resync ulang "+text5b3T15bBody+" "+text5b3P256, m.name, id)) ||
+		strings.Contains(text, `Tekan "Buka kunci promote" pada pekerjaan promote`) {
 		t.Fatalf("Resync ulang while the lock record stands = %d:\n%s", status, text)
 	}
 	if j, busy, err := p.Store.ActiveJobForServer(rb.srv()); err != nil || busy {
