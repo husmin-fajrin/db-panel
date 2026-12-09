@@ -16,11 +16,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/coder/websocket"
 
@@ -932,21 +934,15 @@ func TestUnlockMasterLockChangedDuringQuestion(t *testing.T) {
 // RESET PERSIST [IF EXISTS] <other name> passes.
 func resetPersistProblems(src string) []string {
 	var out []string
-	const stmt = "RESET PERSIST"
-	for off := 0; ; {
-		i := strings.Index(strings.ToUpper(src[off:]), stmt)
-		if i < 0 {
-			return out
-		}
-		at := off + i
-		off = at + len(stmt)
+	for _, loc := range resetPersistRE.FindAllStringIndex(src, -1) {
+		at, off := loc[0], loc[1]
 		line := src[strings.LastIndex(src[:at], "\n")+1:]
 		if strings.HasPrefix(strings.TrimSpace(line), "//") {
 			continue
 		}
-		rest := strings.TrimLeft(src[off:], " \t\n")
-		if up := strings.ToUpper(rest); strings.HasPrefix(up, "IF EXISTS") {
-			rest = strings.TrimLeft(rest[len("IF EXISTS"):], " \t\n")
+		rest := strings.TrimLeftFunc(src[off:], unicode.IsSpace)
+		if m := ifExistsRE.FindString(rest); m != "" {
+			rest = strings.TrimLeftFunc(rest[len(m):], unicode.IsSpace)
 		}
 		end := 0
 		for end < len(rest) && (rest[end] == '_' || rest[end] == '.' || rest[end] >= '0' && rest[end] <= '9' ||
@@ -961,7 +957,15 @@ func resetPersistProblems(src string) []string {
 			out = append(out, "RESET PERSIST of "+name)
 		}
 	}
+	return out
 }
+
+// The words of the statement are separated by any white space, and MySQL
+// ignores case.
+var (
+	resetPersistRE = regexp.MustCompile(`(?i)RESET\s+PERSIST`)
+	ifExistsRE     = regexp.MustCompile(`(?i)^IF\s+EXISTS`)
+)
 
 func TestResetPersistProblems(t *testing.T) {
 	for _, c := range []struct {
@@ -979,6 +983,17 @@ func TestResetPersistProblems(t *testing.T) {
 		{`db.Exec("RESET PERSIST " + name)`, 1},
 		{"// RESET PERSIST read_only is never sent", 0},
 		{"x := \"a\" // RESET PERSIST read_only", 1},
+		// Any run of white space between the words is one separator.
+		{`db.Exec("RESET PERSIST IF  EXISTS read_only")`, 1},
+		{"db.Exec(\"RESET PERSIST IF\tEXISTS read_only\")", 1},
+		{"db.Exec(`RESET PERSIST IF\nEXISTS super_read_only`)", 1},
+		{"db.Exec(`RESET PERSIST IF \n\t EXISTS super_read_only`)", 1},
+		{`db.Exec("RESET  PERSIST read_only")`, 1},
+		{"db.Exec(\"RESET\tPERSIST read_only\")", 1},
+		{"db.Exec(`RESET\nPERSIST super_read_only`)", 1},
+		{"db.Exec(`RESET PERSIST\n\tread_only`)", 1},
+		{`db.Exec("RESET PERSIST IF  EXISTS skip_replica_start")`, 0},
+		{"db.Exec(`RESET\nPERSIST IF\tEXISTS skip_replica_start`)", 0},
 	} {
 		if got := len(resetPersistProblems(c.src)); got != c.want {
 			t.Errorf("%q: %d problems %v, want %d", c.src, got, resetPersistProblems(c.src), c.want)

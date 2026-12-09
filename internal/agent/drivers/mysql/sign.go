@@ -43,6 +43,13 @@ const textSignOpenHeldAfterOpen = `tanda "sedang membuka tulis" di MySQL server 
 // this time. %s is the holder's connection id, or "tidak diketahui".
 const textSignUnlockHeld = `tanda buka-kunci di MySQL master ini dipegang sambungan lain (id %s); kunci tidak dibuka`
 
+// textSignOpenHeldRestart is P249 (ruling R149, measured in
+// TestOpenSignHeldRestartMeasured): the second sentence of P245. A MySQL
+// restart ends every session, so a sign that does not go away by itself
+// is gone afterwards, and the promote then finishes (the job error goes on
+// with "jalankan promote lagi untuk melanjutkan").
+const textSignOpenHeldRestart = "Bila tanda itu tidak kunjung lepas, mulai ulang MySQL di server ini (semua sambungan berakhir)"
+
 // textUnlockSignSeen is P131 (design D2): the old master's unlock sign is
 // held. The first %s is the old master's host:port, %d the holder's
 // connection id.
@@ -62,7 +69,7 @@ func openedSignRefusal(err error) error {
 	if held.Holder != 0 {
 		holder = strconv.FormatUint(held.Holder, 10)
 	}
-	return fmt.Errorf(textSignOpenHeldAfterOpen, holder)
+	return fmt.Errorf(textSignOpenHeldAfterOpen+". "+textSignOpenHeldRestart, holder)
 }
 
 // signConn is one MySQL session of its own holding a sign: closing it

@@ -204,6 +204,7 @@ const (
 	SignPromoteUnlock         = signPromoteUnlock
 	TextSignOpenHeld          = textSignOpenHeld
 	TextSignUnlockHeld        = textSignUnlockHeld
+	TextSignOpenHeldRestart   = textSignOpenHeldRestart
 	TextUnlockSignSeen        = textUnlockSignSeen
 	TextSignOpenHeldAfterOpen = textSignOpenHeldAfterOpen
 )
