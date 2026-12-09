@@ -249,3 +249,7 @@
 - D8 M5: English fallback in sign.go stays (unreachable); TestEverySignHeldTextIsIndonesian lists the signs by hand.
 - D8 M6: openUnderSign returns kept, both callers discard it.
 - D8 (outside): keepLock does not re-send a changed kept reason within keptEvery when the host list is unchanged.
+- D9 M1: the comment at promote_unlock.go:55 lists the tails textUnlockRefused starts and omits P133.
+- D9 M2: a writable candidate with a pending promote request keeps T11c; its "kunci lagi" advice could be followed too early.
+- D9 M3: no test for P133's condition with an unreadable candidate status (falls to T11, covered elsewhere).
+- D9 (report): one whole-package run of internal/panel/orchestrator failed once, test name not captured; two later runs green.
