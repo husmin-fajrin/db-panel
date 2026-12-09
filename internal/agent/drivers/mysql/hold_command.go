@@ -42,7 +42,7 @@ func holdRefusal(cause string) error {
 //  1. the pin is not a replica, or a promote request is pending (P154);
 //  2. the candidate's open sign is taken (P130 when it is held);
 //  3. STOP REPLICA, always, on the sign's session;
-//  4. both flags ON and stored (LockWrites), unless both read ON;
+//  4. both flags ON and stored (LockWrites), every time;
 //  5. the hold record, unless this server is held already (it keeps its
 //     time, cause and old source);
 //  6. the flags and gtid_executed are read on the sign's session, then the
@@ -96,14 +96,11 @@ func (d *Driver) holdCandidate(ctx context.Context, h Host) (proto.HoldCandidate
 	if _, err := ex.ExecContext(ctx, "STOP REPLICA"); err != nil {
 		return res, fmt.Errorf("STOP REPLICA: %w", err)
 	}
-	var ro, sro bool
-	if err := conn.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro); err != nil {
-		return res, fmt.Errorf("baca read_only dan super_read_only: %w", err)
-	}
-	if !ro || !sro {
-		if _, err := LockWrites(ctx, ex); err != nil {
-			return res, err
-		}
+	// Always sent, also when both flags read ON: running ON/ON says nothing
+	// of what is stored (a first try may have failed after its first
+	// statement), and a restart must never bring the candidate up writable.
+	if _, err := LockWrites(ctx, ex); err != nil {
+		return res, err
 	}
 	// A hold on file, or one this agent keeps in memory, is left as it is;
 	// one that cannot be read is replaced.

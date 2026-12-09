@@ -775,9 +775,9 @@ func TestOpenSignHeldRestartMeasuredManagedBlock(t *testing.T) {
 		// is locked, as the verified path wants it.
 		{"nothing persisted yet", []string{"STOP REPLICA"}, []string{"P130"}},
 		// read_only stored OFF, super_read_only still stored ON.
-		{"first statement applied", []string{"STOP REPLICA", "SET PERSIST read_only = OFF"}, []string{"P245", "P130"}},
+		{"first statement applied", []string{"STOP REPLICA", "SET PERSIST read_only = OFF"}, []string{"P245"}},
 		// Both flags running OFF with super_read_only not stored at all.
-		{"super_read_only not stored", []string{"STOP REPLICA", "SET PERSIST read_only = OFF", "RESET PERSIST super_read_only"}, []string{"P245", "P130"}},
+		{"super_read_only not stored", []string{"STOP REPLICA", "SET PERSIST read_only = OFF", "RESET PERSIST super_read_only"}, []string{"P245"}},
 		// Both stored OFF: nothing is left to send.
 		{"both stored off", []string{"STOP REPLICA", "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF"}, nil},
 	}

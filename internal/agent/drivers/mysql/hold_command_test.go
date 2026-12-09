@@ -222,6 +222,45 @@ func TestHoldCandidateLocksWritable(t *testing.T) {
 	}
 }
 
+// TestHoldCandidateStoresBothFlagsEveryTime: both flags are stored ON
+// also when they run ON/ON already: with read_only stored OFF, and on a
+// retry after the first try failed on its second statement.
+func TestHoldCandidateStoresBothFlagsEveryTime(t *testing.T) {
+	stored := func(t *testing.T, r *promoteRig) {
+		t.Helper()
+		if p, q := persisted(t, r.rdb, "read_only"), persisted(t, r.rdb, "super_read_only"); p != "ON" || q != "ON" {
+			t.Errorf("stored flags = %q/%q, want ON/ON", p, q)
+		}
+	}
+	t.Run("running ON/ON, read_only stored OFF", func(t *testing.T) {
+		r := newPromoteRig(t)
+		execAll(t, r.rdb, "SET PERSIST read_only = OFF", "SET GLOBAL super_read_only = ON")
+		if sro, ro := readOnly(t, r.rdb); !sro || !ro || persisted(t, r.rdb, "read_only") != "OFF" {
+			t.Fatalf("setup: running %v/%v, stored read_only %q", sro, ro, persisted(t, r.rdb, "read_only"))
+		}
+		if resp := r.holdResp(); !resp.OK {
+			t.Fatalf("hold = %+v", resp.Error)
+		}
+		stored(t, r)
+	})
+	t.Run("retry after a failed second statement", func(t *testing.T) {
+		r := newPromoteRig(t)
+		execAll(t, r.rdb, "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
+		restore := mysql.SetFlagExec(func(e mysql.Execer) mysql.Execer { return failOn{e, "SET PERSIST read_only = ON"} })
+		if resp := r.holdResp(); resp.OK {
+			t.Fatal("first hold did not fail")
+		}
+		restore()
+		if sro, ro := readOnly(t, r.rdb); !sro || !ro || persisted(t, r.rdb, "read_only") != "OFF" {
+			t.Fatalf("after the failed try: running %v/%v, stored read_only %q", sro, ro, persisted(t, r.rdb, "read_only"))
+		}
+		if resp := r.holdResp(); !resp.OK {
+			t.Fatalf("retry = %+v", resp.Error)
+		}
+		stored(t, r)
+	})
+}
+
 // TestHoldCandidateWritesHoldThenReleasesSign: replication is stopped and
 // both flags are ON before the hold record is written, and the sign is
 // still held while it is written and free once the command returned.
