@@ -255,7 +255,7 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 		pre = read
 		switch {
 		case openOwn:
-			if mode, err = d.openOwnWrites(j, db, p, peerKey(p.OldSource)); err != nil {
+			if mode, err = d.openOwnWrites(j, h, db, p, peerKey(p.OldSource)); err != nil {
 				return res, err
 			}
 			res.Resumed = true
@@ -283,7 +283,7 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 			// the opening is finished, never rolled back.
 			j.Logf("warn", "server ini sudah bisa ditulis oleh promote sebelumnya, tetapi super_read_only masih ON "+
 				"(MySQL dimulai ulang sebelum pembukaan tulis selesai); pembukaan tulis diselesaikan")
-			if err := d.finishWriteOpening(j, db, m); err != nil {
+			if err := d.finishWriteOpening(j, h, db, m); err != nil {
 				return res, err
 			}
 		} else if superStoredOn(ctx, db) {
@@ -292,7 +292,7 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 			// stored it, and no restart came since. Sent again, as for
 			// the mix, so that a restart does not make this master
 			// read-only.
-			if err := d.finishWriteOpening(j, db, m); err != nil {
+			if err := d.finishWriteOpening(j, h, db, m); err != nil {
 				return res, err
 			}
 		}
@@ -300,7 +300,7 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 			m.Mode, m.At.UTC().Format(time.RFC3339))
 		res.Resumed, mode = true, m.Mode
 	} else if step == openVerify {
-		applied, unapplied, err := d.openWrites(j, db, p, lockBy, pre)
+		applied, unapplied, err := d.openWrites(j, h, db, p, lockBy, pre)
 		if err != nil {
 			return res, err
 		}
@@ -492,13 +492,27 @@ func textOwnBehind(key, own, behind string) string {
 }
 
 // openOwnWrites opens writes on a server that is the master in fact
-// (lockedVerdict, after the caught-up proof): replication stopped, the promoting marker (the
-// earlier run's mode and time when it names the same old master), then
-// the two write-opening statements of promote_open.go. Nothing is rolled
-// back: a statement that left this server read-only is reported, the
-// marker and stopped replication stay, and the run can be repeated.
-func (d *Driver) openOwnWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, key string) (string, error) {
+// (lockedVerdict, after the caught-up proof). Under the candidate's intent
+// sign (taken first: nothing is changed if another session holds it, P130)
+// the old master is read once more (ReadPeerSign): its unlock sign held
+// (P131), or no longer refusing every write, opens nothing. Then
+// replication is stopped, the promoting marker written (the earlier run's
+// mode and time when it names the same old master), and the two
+// write-opening statements of promote_open.go go on the sign's session.
+// Nothing is rolled back: a statement that left this server read-only is
+// reported, the marker and stopped replication stay, and the run can be
+// repeated. There is no lock-margin check here (R41): the old master is
+// already refusing every write, whatever its lock says.
+func (d *Driver) openOwnWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteParams, key string) (string, error) {
 	ctx := context.WithoutCancel(j.Context())
+	s, err := d.openingConn(ctx, h)
+	if err != nil {
+		return "", fmt.Errorf("%w; tulis belum dibuka, jalankan promote lagi", err)
+	}
+	defer s.Close()
+	if err := d.ownWritesRecheck(ctx, db, p, key); err != nil {
+		return "", err
+	}
 	if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
 		return "", fmt.Errorf("STOP REPLICA: %w; tulis belum dibuka, jalankan promote lagi", err)
 	}
@@ -512,14 +526,40 @@ func (d *Driver) openOwnWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, k
 	if old, ok, err := d.pins.ReadPromoting(); err == nil && ok && strings.EqualFold(old.OldSource, key) {
 		m.Mode = old.Mode
 	}
-	c, m, err := d.writeOpeningConn(ctx, db, m)
+	m, err = d.writeOpeningMarker(ctx, s, m)
 	if err != nil {
 		return "", fmt.Errorf("%w; tulis belum dibuka, jalankan promote lagi", err)
 	}
 	keep := func(cause error) error {
 		return fmt.Errorf("%w; tulis belum terbuka, tidak ada yang dikembalikan (replikasi tetap berhenti): jalankan promote lagi", cause)
 	}
-	return m.Mode, d.sendWriteOpening(j, db, c, m, keep)
+	return m.Mode, d.sendWriteOpening(j, h, db, s, m, keep)
+}
+
+// ownWritesRecheck is openOwnWrites' last read of the old master, under
+// the candidate's sign: it opens nothing, and changes nothing, unless the
+// old master's unlock sign is free and it still refuses every write. The
+// texts are lockedVerdict's for the same states (the old master now
+// readable no more, or writable), and P131 for a sign held.
+func (d *Driver) ownWritesRecheck(ctx context.Context, db *sql.DB, p proto.PromoteParams, key string) error {
+	st := readPeerSign(ctx, p.OldSource, peerTimeout, signPromoteUnlock)
+	if st.SignHeld {
+		return &commands.ParamError{Msg: fmt.Sprintf(textUnlockSignSeen, key, st.SignHolder)}
+	}
+	if !st.Reachable {
+		return verifyOldRefusal(key, st)
+	}
+	if NoWrites(st.ReadOnly, st.SuperReadOnly) {
+		return nil
+	}
+	own, _, err := compareWithOld(ctx, db, st.GTIDExecuted)
+	if err != nil {
+		return fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)
+	}
+	if own == "" {
+		return verifyOldRefusal(key, st)
+	}
+	return &commands.ParamError{Msg: divergedText(ownWritesHead(key, own, true), "Promote ditolak dan tidak ada yang diubah.")}
 }
 
 // textPromoteAppsLocked refuses a promote run on read_only ON with
@@ -600,7 +640,7 @@ func crashPoint(stage string) {
 // openWrites runs steps 2 to 5 and returns how many relay log
 // transactions were applied and the incomplete ones left unapplied.
 // Writes are open when it returns nil.
-func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lockBy *time.Time, pre *oldRead) (int, string, error) {
+func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteParams, lockBy *time.Time, pre *oldRead) (int, string, error) {
 	ctx := j.Context()
 	key := peerKey(p.OldSource)
 	rs, err := currentStatus(ctx, db)
@@ -698,6 +738,14 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 	if err != nil {
 		return 0, "", restore(err)
 	}
+	// The candidate's intent sign, before the last read of the old master
+	// and held until the opening statements are done (promote_open.go).
+	// Held by another session: cancelled, replication started again (P130).
+	sc, err := d.openingConn(ctx, h)
+	if err != nil {
+		return 0, "", restore(err)
+	}
+	defer sc.Close()
 	if planned {
 		if err := d.recheckOldSource(j, db, p, lockBy); err != nil {
 			return 0, "", restore(err)
@@ -711,14 +759,13 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 		// found is logged (P90).
 		return 0, "", restoreAs(oldMasterAlive(key), errors.New(oldMasterAliveHead(key)))
 	}
-	// The marker names the connection the write-opening statements go on
-	// (promote_open.go).
-	conn, m, err := d.writeOpeningConn(ctx, db, Promoting{Mode: p.Mode, OldSource: key, At: d.now()})
+	// The marker names the session the write-opening statements go on, the
+	// one that holds the sign (promote_open.go).
+	m, err := d.writeOpeningMarker(ctx, sc, Promoting{Mode: p.Mode, OldSource: key, At: d.now()})
 	if err != nil {
 		return 0, "", restore(err)
 	}
 	wroteMarker = true
-	defer conn.Close()
 	if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
 		return 0, "", restore(fmt.Errorf("STOP REPLICA: %w", err))
 	}
@@ -732,7 +779,7 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 	// The point of no return: no rollback once read_only is off.
 	j.Logf("info", "membuka tulis di server ini (titik tanpa balik)")
 	opening = true
-	if err := d.sendWriteOpening(j, db, conn, m, restore); err != nil {
+	if err := d.sendWriteOpening(j, h, db, sc, m, restore); err != nil {
 		return 0, "", err
 	}
 	crashPoint("after-open")
@@ -902,6 +949,8 @@ func verifyOldRefusal(key string, st PeerState) error {
 // verifyOldRefusal.
 func recheckOldRefusal(key string, st PeerState) error {
 	switch {
+	case st.SignHeld:
+		return &commands.ParamError{Msg: fmt.Sprintf(textUnlockSignSeen, key, st.SignHolder)}
 	case !st.Reachable:
 		return &commands.ParamError{Msg: fmt.Sprintf("master lama %s tidak bisa dibaca lagi sebelum tulis dibuka (%s); promote dibatalkan", key, st.Err)}
 	case !NoWrites(st.ReadOnly, st.SuperReadOnly):
@@ -961,7 +1010,9 @@ func (d *Driver) recheckOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams
 		}
 		return &commands.ParamError{Msg: "tenggat kunci master hampir habis; ulangi promote"}
 	}
-	st := readPeer(ctx, p.OldSource, peerTimeout)
+	// The last read before writes are opened, under the candidate's sign:
+	// the sign of the old master's own unlock is read first (ReadPeerSign).
+	st := readPeerSign(ctx, p.OldSource, peerTimeout, signPromoteUnlock)
 	if err := recheckOldRefusal(key, st); err != nil {
 		return err
 	}

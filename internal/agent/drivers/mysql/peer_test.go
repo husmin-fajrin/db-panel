@@ -141,3 +141,85 @@ func TestReadPeerRequiresTLS(t *testing.T) {
 		t.Errorf("ReadPeer of a server without TLS = %+v; want unreachable, a TLS error", st)
 	}
 }
+
+// TestPeerSignReadBeforeFlags: ReadPeerSign reads the sign with a
+// statement of its own before the flags. A peer that lets go of its sign
+// between the two statements is still seen holding it; with the order
+// reversed (the seam's mutation) the same peer reads free, so this test
+// fails for a reader that reads the flags first. A replication-only
+// account can read the sign (U1).
+func TestPeerSignReadBeforeFlags(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	db := rootDB(t, inst)
+	execAll(t, db, "CREATE USER 'peer'@'%' IDENTIFIED BY "+sqlLiteral(replPassword), "GRANT REPLICATION SLAVE ON *.* TO 'peer'@'%'",
+		"SET GLOBAL super_read_only = ON")
+	ctx := context.Background()
+	cred := proto.PeerCred{Host: "127.0.0.1", Port: inst.Port, User: "peer", Password: replPassword}
+	side, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer side.Close()
+	holder := func() uint64 {
+		var id uint64
+		if err := side.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	take := func() uint64 {
+		var got int
+		if err := side.QueryRowContext(ctx, "SELECT GET_LOCK('"+mysql.SignPromoteUnlock+"', 0)").Scan(&got); err != nil || got != 1 {
+			t.Fatalf("GET_LOCK = %d, %v", got, err)
+		}
+		return holder()
+	}
+	release := func() {
+		if _, err := side.ExecContext(ctx, "DO RELEASE_LOCK('"+mysql.SignPromoteUnlock+"')"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Free: nothing held, flags read.
+	st := mysql.ReadPeerSign(ctx, cred, 5*time.Second, mysql.SignPromoteUnlock)
+	if !st.Reachable || st.SignHeld || st.SignHolder != 0 || !st.SuperReadOnly || !st.ReadOnly || st.ServerUUID == "" {
+		t.Fatalf("ReadPeerSign on a peer holding nothing = %+v", st)
+	}
+	// Held: the holder's id.
+	id := take()
+	st = mysql.ReadPeerSign(ctx, cred, 5*time.Second, mysql.SignPromoteUnlock)
+	if !st.Reachable || !st.SignHeld || st.SignHolder != id {
+		t.Fatalf("ReadPeerSign on a peer holding the sign = %+v, want holder %d", st, id)
+	}
+	// ReadPeer does not look at signs.
+	if st := mysql.ReadPeer(ctx, cred, 5*time.Second); st.SignHeld || st.SignHolder != 0 {
+		t.Errorf("ReadPeer = %+v; it does not read signs", st)
+	}
+	// Another sign name is another lock.
+	if st := mysql.ReadPeerSign(ctx, cred, 5*time.Second, mysql.SignPromoteOpen); st.SignHeld {
+		t.Errorf("ReadPeerSign for %s saw %s held", mysql.SignPromoteOpen, mysql.SignPromoteUnlock)
+	}
+	release()
+
+	// The peer opens and lets go of its sign right after the sign was
+	// read: the read still says held.
+	take()
+	var between int
+	restore := mysql.SetPeerReadSeams(false, func() { between++; release() })
+	st = mysql.ReadPeerSign(ctx, cred, 5*time.Second, mysql.SignPromoteUnlock)
+	restore()
+	if between != 1 || !st.Reachable || !st.SignHeld {
+		t.Errorf("sign taken and given up between the two statements: ReadPeerSign = %+v (seam ran %d times); want it seen held", st, between)
+	}
+
+	// Mutation: with the flags read first, the same peer reads free. If
+	// this ever sees the sign held, the seam no longer proves the order.
+	take()
+	between = 0
+	restore = mysql.SetPeerReadSeams(true, func() { between++; release() })
+	st = mysql.ReadPeerSign(ctx, cred, 5*time.Second, mysql.SignPromoteUnlock)
+	restore()
+	if between != 1 || !st.Reachable || st.SignHeld {
+		t.Errorf("flags read first: ReadPeerSign = %+v (seam ran %d times); want the sign read free, which is what the real order prevents", st, between)
+	}
+}

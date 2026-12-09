@@ -98,24 +98,24 @@ func instanceBoot(ctx context.Context, c *sql.Conn) int64 {
 	return b
 }
 
-// writeOpeningConn takes one connection of db for the write-opening
-// statements and writes the promoting marker m with its id and instance
-// (synced) before anything is sent on it.
-func (d *Driver) writeOpeningConn(ctx context.Context, db *sql.DB, m Promoting) (*sql.Conn, Promoting, error) {
-	c, err := db.Conn(ctx)
-	if err != nil {
-		return nil, m, fmt.Errorf("sambungan untuk membuka tulis: %w", err)
-	}
-	if err := c.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&m.ConnID); err != nil {
-		c.Close()
-		return nil, m, fmt.Errorf("baca CONNECTION_ID(): %w", err)
-	}
-	m.Boot = instanceBoot(ctx, c)
+// openingConn takes the candidate's intent sign on a session of its own
+// (signPromoteOpen, GET_LOCK with 0 seconds): the session the
+// write-opening statements are sent on. The sign is held when it returns
+// without error; a sign held by another session is a signHeldError.
+func (d *Driver) openingConn(ctx context.Context, h Host) (*signConn, error) {
+	return takeSign(ctx, h, signPromoteOpen)
+}
+
+// writeOpeningMarker writes the promoting marker m with the id and the
+// mysqld instance of the sign's session (synced) before anything is sent
+// on it.
+func (d *Driver) writeOpeningMarker(ctx context.Context, s *signConn, m Promoting) (Promoting, error) {
+	m.ConnID = s.ID()
+	m.Boot = instanceBoot(ctx, s.Conn())
 	if err := d.pins.WritePromoting(m); err != nil {
-		c.Close()
-		return nil, m, fmt.Errorf("catatan promote gagal ditulis: %w", err)
+		return m, fmt.Errorf("catatan promote gagal ditulis: %w", err)
 	}
-	return c, m, nil
+	return m, nil
 }
 
 const (
@@ -133,12 +133,12 @@ const (
 // error packet, is settled first (settleOpen): still read-only rolls
 // back, writable goes on with the second on a new connection the marker
 // names. Writes are open when it returns nil.
-func (d *Driver) sendWriteOpening(j *jobs.Job, db *sql.DB, c *sql.Conn, m Promoting, restore func(error) error) error {
+func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, m Promoting, restore func(error) error) error {
 	// Past the point of no return a cancel does not stop anything.
 	ctx := context.WithoutCancel(j.Context())
-	defer func() { c.Close() }()
+	defer func() { s.Close() }()
 	jobDB := func(context.Context) (*sql.DB, func(), error) { return db, func() {}, nil }
-	err := openExec(ctx, c, openReadOnlyStmt)
+	err := openExec(ctx, s.Conn(), openReadOnlyStmt)
 	unknown := !knownOutcome(err)
 	if err != nil && !unknown {
 		writable, rerr := answeredWritable(ctx, db)
@@ -155,7 +155,9 @@ func (d *Driver) sendWriteOpening(j *jobs.Job, db *sql.DB, c *sql.Conn, m Promot
 		}
 	}
 	if unknown {
-		c.Close()
+		// The sign stays with the session until it ends: a statement stuck
+		// in mysqld keeps it (settleOpen waits for the session to be gone).
+		s.Close()
 		j.Logf("warn", "MySQL tidak menjawab %s dengan pasti (%v); promote ditahan sampai pasti perintah itu sudah berhenti di MySQL", openReadOnlyStmt, err)
 		if settleOpen(ctx, m, jobDB, j.Logf) {
 			j.Logf("info", "perintah pembuka tulis sudah berhenti di MySQL dan server ini tetap baca-saja (read-only)")
@@ -166,22 +168,32 @@ func (d *Driver) sendWriteOpening(j *jobs.Job, db *sql.DB, c *sql.Conn, m Promot
 		// Writes opened now: a resume after a later failure counts the
 		// marker's age from here (checkResume).
 		m.At = d.now()
-		next, nm, err := d.writeOpeningConn(ctx, db, m)
+		// The second statement goes on a new session that takes the sign
+		// first; the first session is gone, so the sign is free unless
+		// something else took it (P130).
+		next, err := d.openingConn(ctx, h)
 		if err != nil {
 			return fmt.Errorf("%s: %w; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan", openSuperOnlyStmt, err)
 		}
-		c, m = next, nm
+		nm, err := d.writeOpeningMarker(ctx, next, m)
+		if err != nil {
+			next.Close()
+			return fmt.Errorf("%s: %w; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan", openSuperOnlyStmt, err)
+		}
+		s, m = next, nm
 	}
-	return openSuper(ctx, j, db, c, m)
+	return openSuper(ctx, j, db, s, m)
 }
 
-// openSuper sends the second write-opening statement on c (named in the
+// openSuper sends the second write-opening statement on s (named in the
 // marker m), read_only being off already. Writes are open either way; only
 // an unknown outcome, or flags that cannot be read after an error packet,
 // is settled before the error is returned (run promote again to resume).
-func openSuper(ctx context.Context, j *jobs.Job, db *sql.DB, c *sql.Conn, m Promoting) error {
-	defer c.Close()
-	err := openExec(ctx, c, openSuperOnlyStmt)
+func openSuper(ctx context.Context, j *jobs.Job, db *sql.DB, s *signConn, m Promoting) error {
+	// The sign is given up here, once read_only is off and the statement's
+	// outcome is known or settled, and not before.
+	defer s.Close()
+	err := openExec(ctx, s.Conn(), openSuperOnlyStmt)
 	if err == nil {
 		return nil
 	}
@@ -193,7 +205,7 @@ func openSuper(ctx context.Context, j *jobs.Job, db *sql.DB, c *sql.Conn, m Prom
 		}
 	}
 	if unknown {
-		c.Close()
+		s.Close()
 		j.Logf("warn", "MySQL tidak menjawab %s dengan pasti (%v); promote ditahan sampai pasti perintah itu sudah berhenti di MySQL", openSuperOnlyStmt, err)
 		jobDB := func(context.Context) (*sql.DB, func(), error) { return db, func() {}, nil }
 		settleOpen(ctx, m, jobDB, j.Logf)
@@ -205,16 +217,22 @@ func openSuper(ctx context.Context, j *jobs.Job, db *sql.DB, c *sql.Conn, m Prom
 // finishWriteOpening is a resumed promotion on a server whose read_only is
 // off and super_read_only still on (resumeOpen): the first statement was
 // applied by an earlier run, whose marker m checkResume accepted. The
-// marker is written again naming a new connection, and the second
-// statement goes on it (openSuper), as in the earlier run.
-func (d *Driver) finishWriteOpening(j *jobs.Job, db *sql.DB, m Promoting) error {
+// marker is written again naming a new connection (the session that took
+// the sign), and the second statement goes on it (openSuper), as in the
+// earlier run.
+func (d *Driver) finishWriteOpening(j *jobs.Job, h Host, db *sql.DB, m Promoting) error {
 	// Past the point of no return a cancel does not stop anything.
 	ctx := context.WithoutCancel(j.Context())
-	c, nm, err := d.writeOpeningConn(ctx, db, m)
+	s, err := d.openingConn(ctx, h)
 	if err != nil {
 		return fmt.Errorf("%s: %w; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan", openSuperOnlyStmt, err)
 	}
-	return openSuper(ctx, j, db, c, nm)
+	nm, err := d.writeOpeningMarker(ctx, s, m)
+	if err != nil {
+		s.Close()
+		return fmt.Errorf("%s: %w; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan", openSuperOnlyStmt, err)
+	}
+	return openSuper(ctx, j, db, s, nm)
 }
 
 // openReadFlags reads read_only and super_read_only on db; tests replace

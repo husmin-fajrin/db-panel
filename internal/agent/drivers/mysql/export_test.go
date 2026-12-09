@@ -174,10 +174,46 @@ var (
 )
 
 // SetReadPeer replaces how the driver reads another server's globals.
+//
+// A peer faked this way holds no sign: the read that asks for one
+// (readPeerSign) is answered by f too, with SignHeld false, so that a
+// test of a promote that fakes the old master keeps faking it.
 func SetReadPeer(f func(context.Context, proto.PeerCred, time.Duration) PeerState) (restore func()) {
-	old := readPeer
+	old, oldSign := readPeer, readPeerSign
 	readPeer = f
-	return func() { readPeer = old }
+	readPeerSign = func(ctx context.Context, c proto.PeerCred, d time.Duration, _ string) PeerState {
+		st := f(ctx, c, d)
+		st.SignHeld, st.SignHolder = false, 0
+		return st
+	}
+	return func() { readPeer, readPeerSign = old, oldSign }
+}
+
+// SetReadPeerSign replaces how the driver reads another server's globals
+// together with one of its signs (the old master's last read before
+// writes are opened).
+func SetReadPeerSign(f func(context.Context, proto.PeerCred, time.Duration, string) PeerState) (restore func()) {
+	old := readPeerSign
+	readPeerSign = f
+	return func() { readPeerSign = old }
+}
+
+// The intent signs and their texts.
+const (
+	SignPromoteOpen    = signPromoteOpen
+	SignPromoteUnlock  = signPromoteUnlock
+	TextSignOpenHeld   = textSignOpenHeld
+	TextUnlockSignSeen = textUnlockSignSeen
+)
+
+type (
+	SignConn      = signConn
+	SignHeldError = signHeldError
+)
+
+// TakeSign is takeSign.
+func TakeSign(ctx context.Context, h Host, sign string) (*SignConn, error) {
+	return takeSign(ctx, h, sign)
 }
 
 // ArmGuard gives the guard the candidate's account, as lockForPromote
@@ -1021,3 +1057,11 @@ func (d *Driver) OwnWritesHeld(ctx context.Context, j *jobs.Job, db *sql.DB, p p
 // PromotingGuarded reports whether cmd is refused while a promoting
 // marker stands (promotingGuarded).
 func PromotingGuarded(cmd string) bool { return promotingGuarded[cmd] }
+
+// SetPeerReadSeams sets ReadPeerSign's seams: between runs between the
+// sign statement and the flags statement; flagsFirst reverses their order.
+func SetPeerReadSeams(flagsFirst bool, between func()) (restore func()) {
+	oldF, oldB := peerFlagsFirst, peerBetween
+	peerFlagsFirst, peerBetween = flagsFirst, between
+	return func() { peerFlagsFirst, peerBetween = oldF, oldB }
+}

@@ -486,8 +486,10 @@ func TestPromoteOnAppsLockedCandidateWithOwnTransactionsFinishesOpening(t *testi
 	if !res.Resumed || res.Mode != proto.PromotePlanned {
 		t.Errorf("result = %+v; want resumed as planned", res)
 	}
-	if peer.count() != 1 {
-		t.Errorf("old master read %d times, want 1", peer.count())
+	// Once for the verdict, once more under the candidate's sign just
+	// before writes are opened.
+	if peer.count() != 2 {
+		t.Errorf("old master read %d times, want 2", peer.count())
 	}
 	wantFlags(t, r.replica, "after the promote", runFlags{})
 	if n := count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration"); n != 0 {
@@ -596,8 +598,10 @@ func TestPromoteFullyLockedCandidateWithOwnTransactionsOpens(t *testing.T) {
 	if res := promoteResult(t, d); res.Mode != proto.PromotePlanned {
 		t.Errorf("result = %+v", res)
 	}
-	if n := peer.count(); n != 1 {
-		t.Errorf("old master read %d times, want 1", n)
+	// Once for the verdict, once more under the candidate's sign just
+	// before writes are opened.
+	if n := peer.count(); n != 2 {
+		t.Errorf("old master read %d times, want 2", n)
 	}
 	wantFlags(t, r.replica, "after the promote", runFlags{})
 	if n := count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration"); n != 0 {
