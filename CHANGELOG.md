@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.73 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.74 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -94,6 +94,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.71 | D10 | Agent: perintah "tahan" untuk kandidat; buka kunci master di samping kandidat yang isinya sudah disetujui (butir 5) |
 | 0.2.72 | D11 | Panel: kotak pilihan dan "Buka master" saat kandidat memuat transaksi yang tidak ada di master (butir 5) |
 | 0.2.73 | D12 | Panel: "Teruskan promote" di kotak pilihan; agent: batas waktu tunggu perintah "tahan" (butir 5) |
+| 0.2.74 | D13a | Agent: tanda "terbuka" pada catatan promote; promote bertanda bisa dituntaskan kapan pun (butir 3) |
 
 ## 0.2.0 dan sebelumnya
 
