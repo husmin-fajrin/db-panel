@@ -31,6 +31,19 @@ const (
 	wantP241 = `Master topologi ini sudah berganti dan server ini tidak punya kanal replikasi. Jalan keluarnya tiga langkah: ` +
 		`(1) "Lepas replika" di halaman ini; (2) di server ini jalankan sudo dbpanel agent set-source %s; (3) "Buat replika" ` +
 		`dari halaman master baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru.`
+	// P242 (Task D6, carried item 1): follows P241 and P243 where the server
+	// may hold a promote record, which the panel cannot read.
+	wantP242 = `Bila agent menolak langkah 1 (pilihan "Lepas dan hentikan replikasi") atau langkah 3 dengan kalimat yang ` +
+		`menyebut sudo dbpanel agent set-role quarantined, server ini masih menyimpan catatan promote yang belum selesai. ` +
+		`Ikuti jalan yang disebut agent itu: jalankan di server ini sudo dbpanel agent set-role quarantined, lalu ulangi ` +
+		`"Buat replika" dari halaman master baru dan setujui di server ini dengan sudo dbpanel agent approve yang ditampilkan panel.`
+	// P243 (Task D6, carried item 2): P241 when the topology's address does
+	// not pass the shape check, so no address is printed as a command.
+	wantP243 = `Master topologi ini sudah berganti dan server ini tidak punya kanal replikasi. Jalan keluarnya tiga langkah: ` +
+		`(1) "Lepas replika" di halaman ini; (2) di server ini jalankan sudo dbpanel agent set-source dengan alamat master ` +
+		`baru (host:port); alamat yang tersimpan di panel tidak berbentuk alamat yang sah, jadi panel tidak menuliskannya di ` +
+		`sini: baca alamatnya di halaman master baru dan perbaiki di sana bila salah; (3) "Buat replika" dari halaman master ` +
+		`baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru.`
 	wantP236 = `Promote ke server ini dibatalkan pada %s, dan server ini sekarang dipin karantina di servernya. Untuk ` +
 		`membatalkan karantina itu: sudo dbpanel agent set-role replica di server ini; sesudahnya baris ini kembali ` +
 		`"Ditahan sesudah promote batal" dan halaman ini menunjukkan jalan keluarnya.`
@@ -149,7 +162,7 @@ func TestHeldSentenceByRowState(t *testing.T) {
 			case c.want == "job":
 				want = lead + " " + wantP134bBefore + "job-promote-7."
 			case c.want == wantP241:
-				want = lead + " " + fmt.Sprintf(c.want, heldMasterAddr)
+				want = lead + " " + fmt.Sprintf(c.want, heldMasterAddr) + " " + wantP242
 			case strings.Contains(c.want, "%s"):
 				want = lead + " " + fmt.Sprintf(c.want, tm)
 			default:
@@ -337,5 +350,76 @@ func TestHeldRepointNoChannelNeedsAMasterAddress(t *testing.T) {
 	wantCode(t, rec, http.StatusOK)
 	if got, want := heldBannerText(rec.Body.String()), fmt.Sprintf(wantP134, heldTime()); got != want {
 		t.Errorf("banner without an address = %q, want the lead only", got)
+	}
+}
+
+// TestHeldRepointNoChannelBadAddress (Task D6 carried item 2): a topology
+// address that fails the shape check is never printed as a command; the
+// sentence is P243 (with P242), and the page offers the same buttons.
+func TestHeldRepointNoChannelBadAddress(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	if err := e.st.SetReplicaState(2, store.ReplicaNeedsRepoint, ""); err != nil {
+		t.Fatal(err)
+	}
+	mon.setView(heldReplicaView())
+	f.held = map[int64]orchestrator.HeldView{2: {Held: true, Since: heldAt, Exit: orchestrator.HeldExitNoChannel,
+		RowState: store.ReplicaNeedsRepoint, MasterAddrBad: true}}
+	rec := e.do("GET", "/replicas/2", nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	want := fmt.Sprintf(wantP134, heldTime()) + " " + wantP243 + " " + wantP242
+	if got := heldBannerText(rec.Body.String()); got != want {
+		t.Errorf("banner = %q\nwant     %q", got, want)
+	}
+	wantBody(t, rec, `data-open-modal="modal-detach"`)
+}
+
+// TestHeldRepointNoChannelP242InEveryCommandCell (Task D6 carried item 1):
+// P242 ends the sentence of both variants of the three-step exit.
+func TestHeldRepointNoChannelP242InEveryCommandCell(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	if err := e.st.SetReplicaState(2, store.ReplicaNeedsRepoint, ""); err != nil {
+		t.Fatal(err)
+	}
+	mon.setView(heldReplicaView())
+	for _, hv := range []orchestrator.HeldView{
+		{Held: true, Since: heldAt, Exit: orchestrator.HeldExitNoChannel, RowState: store.ReplicaNeedsRepoint, MasterAddr: heldMasterAddr},
+		{Held: true, Since: heldAt, Exit: orchestrator.HeldExitNoChannel, RowState: store.ReplicaNeedsRepoint, MasterAddrBad: true},
+	} {
+		f.held = map[int64]orchestrator.HeldView{2: hv}
+		rec := e.do("GET", "/replicas/2", nil, e.cookie())
+		wantCode(t, rec, http.StatusOK)
+		if got := heldBannerText(rec.Body.String()); !strings.HasSuffix(got, " "+wantP242) {
+			t.Errorf("banner %q does not end with P242", got)
+		}
+	}
+}
+
+// wantP244 (Task D6, carried item 3): the notice of Lepas replika on a server
+// whose pin reads quarantined while its report carries a hold; the server
+// page of such a server offers no hold sentence (P237 excludes the pin), so
+// the notice says what the way out is.
+const wantP244 = `Replika dilepas. Di servernya, server ini masih dipin karantina dan memuat catatan penahanan dari promote ` +
+	`yang dibatalkan. Untuk memakainya lagi sebagai replika: "Buat replika" dari halaman master, dengan server ini ` +
+	`sebagai tujuan; isinya dibuang lalu disalin ulang dari master, dan disetujui di server ini dengan perintah sudo ` +
+	`dbpanel agent approve yang ditampilkan panel. Untuk membatalkan karantina itu: sudo dbpanel agent set-role replica ` +
+	`di server ini; sesudahnya server ini kembali ditahan dan halaman server ini menunjukkan jalan keluarnya.`
+
+// TestDetachQuarantinedHeldNoticeP244: Lepas replika on a held server whose
+// pin is quarantined ends in P244, in both modes, never in the notice that
+// says MySQL keeps following the master.
+func TestDetachQuarantinedHeldNoticeP244(t *testing.T) {
+	for _, mode := range []string{"keep", "stop"} {
+		t.Run(mode, func(t *testing.T) {
+			e, f, _ := controlEnv(t)
+			c := e.cookie()
+			f.held = map[int64]orchestrator.HeldView{2: {Quarantined: true, Since: heldAt, RowState: store.ReplicaReady}}
+			form := withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {mode}}, web.ActDetach, "replica", 2)
+			rec := e.do("POST", "/replicas/2/detach", form, c)
+			wantCode(t, rec, http.StatusSeeOther)
+			wantLocation(t, rec, "/servers/2?pesan=dilepas-karantina")
+			page := e.do("GET", "/servers/2?pesan=dilepas-karantina", nil, c)
+			wantBody(t, page, template.HTMLEscapeString(wantP244))
+			wantNoBody(t, page, "terus mengikuti master")
+		})
 	}
 }

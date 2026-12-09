@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -219,5 +220,41 @@ func TestHeldViewCarriesMasterAddr(t *testing.T) {
 	}
 	if hv := g.heldView(); hv.MasterAddr != "[2001:db8::9]:3306" {
 		t.Errorf("MasterAddr = %q, want [2001:db8::9]:3306", hv.MasterAddr)
+	}
+}
+
+// TestHeldViewMasterAddrShape (Task D6 carried item 2): the address P241 has
+// root type as a command passes the shape check the panel applies to a
+// master's replication address (ValidHost, port 1-65535); anything else leaves
+// MasterAddr empty and sets MasterAddrBad. The topology's own, well formed,
+// address still comes through.
+func TestHeldViewMasterAddrShape(t *testing.T) {
+	for _, host := range []string{"evil host", "a;b", "$(reboot)", "`reboot`", "a\nb", "a b;c$(x)`y`\nz", "10.0.0.1:99", "[::1]", ""} {
+		t.Run(fmt.Sprintf("%q", host), func(t *testing.T) {
+			g := heldRig(t)
+			if err := g.e.st.SetTopologySource(g.topo.ID, host, 3306, "test", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			hv := g.heldView()
+			if hv.MasterAddr != "" {
+				t.Errorf("MasterAddr = %q for host %q, want none", hv.MasterAddr, host)
+			}
+			if want := host != ""; hv.MasterAddrBad != want {
+				t.Errorf("MasterAddrBad = %v for host %q, want %v", hv.MasterAddrBad, host, want)
+			}
+		})
+	}
+	g := heldRig(t)
+	if err := g.e.st.SetTopologySource(g.topo.ID, "db-baru.example.com", 70000, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if hv := g.heldView(); hv.MasterAddr != "" || !hv.MasterAddrBad {
+		t.Errorf("port 70000: MasterAddr %q, MasterAddrBad %v; want none, true", hv.MasterAddr, hv.MasterAddrBad)
+	}
+	if err := g.e.st.SetTopologySource(g.topo.ID, "db-baru.example.com", 3306, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if hv := g.heldView(); hv.MasterAddr != "db-baru.example.com:3306" || hv.MasterAddrBad {
+		t.Errorf("a host name: MasterAddr %q, MasterAddrBad %v", hv.MasterAddr, hv.MasterAddrBad)
 	}
 }

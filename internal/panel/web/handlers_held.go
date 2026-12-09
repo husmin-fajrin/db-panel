@@ -68,6 +68,24 @@ const textHeldExitRepointNoChannel = "Master topologi ini sudah berganti dan ser
 	"set-source %s; (3) \"Buat replika\" dari halaman master baru dengan server ini sebagai tujuan; isinya disalin " +
 	"ulang dari master baru."
 
+// P242 (Task D6, carried item 1): follows P241 and P243. The panel cannot read
+// whether the agent holds a promote record (the report carries HeldSince only),
+// and the agent answers step 1 (with the stop option) and step 3 with its own
+// refusal when it does (measured end to end); the refusal names the way out.
+const textHeldExitPromoteRecord = "Bila agent menolak langkah 1 (pilihan \"Lepas dan hentikan replikasi\") atau langkah 3 dengan kalimat yang " +
+	"menyebut sudo dbpanel agent set-role quarantined, server ini masih menyimpan catatan promote yang belum selesai. " +
+	"Ikuti jalan yang disebut agent itu: jalankan di server ini sudo dbpanel agent set-role quarantined, lalu ulangi " +
+	"\"Buat replika\" dari halaman master baru dan setujui di server ini dengan sudo dbpanel agent approve yang ditampilkan panel."
+
+// P243 (Task D6, carried item 2): P241 when the address the topology holds for
+// its master does not pass the shape check of a master's replication address;
+// no address is printed as a command.
+const textHeldExitRepointNoChannelNoAddr = "Master topologi ini sudah berganti dan server ini tidak punya kanal replikasi. " +
+	"Jalan keluarnya tiga langkah: (1) \"Lepas replika\" di halaman ini; (2) di server ini jalankan sudo dbpanel agent " +
+	"set-source dengan alamat master baru (host:port); alamat yang tersimpan di panel tidak berbentuk alamat yang sah, " +
+	"jadi panel tidak menuliskannya di sini: baca alamatnya di halaman master baru dan perbaiki di sana bila salah; " +
+	"(3) \"Buat replika\" dari halaman master baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru."
+
 // P236 (not in the design; review I1): P188 on a row the page offers no
 // Resync ulang.
 const textHeldQuarantinedNoResync = "Promote ke server ini dibatalkan pada %s, dan server ini sekarang dipin karantina di servernya. " +
@@ -89,6 +107,20 @@ const (
 	noticeDetachedHeld = "dilepas-ditahan"
 	msgDetachedHeld    = "Replika dilepas. Agent di server ini masih menahan replikasinya sesudah promote yang dibatalkan; " +
 		"melepas replika tidak mengakhiri penahanan itu. Jalan keluarnya ada di halaman server ini."
+)
+
+// P244 (Task D6, carried item 3): the notice of Lepas replika on a server whose
+// report carries a hold while its pin reads quarantined (the agent does not
+// enforce the hold there, so P238 would be false); its key is
+// ?pesan=dilepas-karantina. The server page offers nothing for such a server
+// (P237 excludes the pin), so the notice names what the page cannot.
+const (
+	noticeDetachedHeldQuarantined = "dilepas-karantina"
+	msgDetachedHeldQuarantined    = "Replika dilepas. Di servernya, server ini masih dipin karantina dan memuat catatan penahanan dari promote " +
+		"yang dibatalkan. Untuk memakainya lagi sebagai replika: \"Buat replika\" dari halaman master, dengan server ini " +
+		"sebagai tujuan; isinya dibuang lalu disalin ulang dari master, dan disetujui di server ini dengan perintah sudo " +
+		"dbpanel agent approve yang ditampilkan panel. Untuk membatalkan karantina itu: sudo dbpanel agent set-role replica " +
+		"di server ini; sesudahnya server ini kembali ditahan dan halaman server ini menunjukkan jalan keluarnya."
 )
 
 // P140 (design D11): the flash when mysql.startReplica answered that the
@@ -156,12 +188,18 @@ func heldSentence(hv orchestrator.HeldView, since string) (sentence string, need
 		}
 	case store.ReplicaNeedsRepoint:
 		// A repoint of a server without a channel is refused by the agent
-		// (measured); its way out is P241, and only with an address to name.
+		// (measured); its way out is P241, or P243 when the address is not fit to
+		// print, each followed by P242, and nothing when the topology has none.
 		if start || down {
 			return textHeldExitRepoint, []string{"repoint"}
 		}
-		if hv.Exit == orchestrator.HeldExitNoChannel && hv.MasterAddr != "" {
-			return fmt.Sprintf(textHeldExitRepointNoChannel, hv.MasterAddr), []string{"detach"}
+		if hv.Exit == orchestrator.HeldExitNoChannel {
+			switch {
+			case hv.MasterAddr != "":
+				return fmt.Sprintf(textHeldExitRepointNoChannel, hv.MasterAddr) + " " + textHeldExitPromoteRecord, []string{"detach"}
+			case hv.MasterAddrBad:
+				return textHeldExitRepointNoChannelNoAddr + " " + textHeldExitPromoteRecord, []string{"detach"}
+			}
 		}
 	}
 	return "", nil

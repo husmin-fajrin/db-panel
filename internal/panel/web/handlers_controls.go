@@ -311,7 +311,8 @@ func (a *app) detachReplica(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Read before the detach: a server the agent holds keeps its hold when
-	// the row is gone, which the notice says (P238).
+	// the row is gone, which the notice says (P238; P244 when its pin reads
+	// quarantined).
 	hv, _ := a.Orchestrator.HeldView(srv.ID)
 	err := a.Orchestrator.DetachReplica(r.Context(), srv.ID, mode == "stop")
 	a.audit(r, "replica_detach", auditReplica, srv.ID, detail, a.outcomeOf(err))
@@ -327,8 +328,11 @@ func (a *app) detachReplica(w http.ResponseWriter, r *http.Request) {
 	if mode == "stop" {
 		notice = "dilepas-henti"
 	}
-	if hv.Held {
+	switch {
+	case hv.Held:
 		notice = noticeDetachedHeld
+	case hv.Quarantined:
+		notice = noticeDetachedHeldQuarantined
 	}
 	http.Redirect(w, r, serverURL(srv.ID)+"?pesan="+notice, http.StatusSeeOther)
 }

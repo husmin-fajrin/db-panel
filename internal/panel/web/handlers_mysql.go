@@ -289,7 +289,8 @@ var notices = map[string]string{
 		"panel tidak lagi memantaunya.",
 	// T27 (spec 5.9, R-190): no SQL here; the guide gives it under its
 	// condition.
-	noticeDetachedHeld: msgDetachedHeld,
+	noticeDetachedHeld:            msgDetachedHeld,
+	noticeDetachedHeldQuarantined: msgDetachedHeldQuarantined,
 	"dilepas-henti": "Replika dilepas dan replikasinya dihentikan. MySQL di server ini tetap terkunci hanya-baca. " +
 		"Kapan aman membukanya, dan caranya, ada di Panduan: \"Memakai bekas replika sebagai server mandiri\".",
 	"kunci-dibuka":       "Kunci hanya-baca master dibuka; aplikasi bisa menulis lagi.",

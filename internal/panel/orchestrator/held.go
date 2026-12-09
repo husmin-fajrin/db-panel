@@ -53,6 +53,11 @@ type HeldView struct {
 	// given it (host:port, the one Buat replika sends); "" when the
 	// topology does not hold one.
 	MasterAddr string
+	// MasterAddrBad: the topology holds a source host and port, and they do
+	// not pass the shape check the panel applies to a master's replication
+	// address (ValidHost, port 1-65535); MasterAddr is "" then. The page
+	// names no address it would have the operator type as a command.
+	MasterAddrBad bool
 }
 
 // HeldView is what the replica page shows for serverID; it reads only
@@ -79,8 +84,14 @@ func (r *Runner) HeldView(serverID int64) (HeldView, error) {
 	hv.Held = true
 	// A topology without a complete source leaves MasterAddr empty: the page
 	// then does not name an address it does not know.
+	// The address is typed as a command by root (set-source): only one that
+	// passes the shape check of a master's replication address is named.
 	if topo, terr := r.d.Store.GetTopology(rep.TopologyID); terr == nil && topo.SourceHost != "" && topo.SourcePort != 0 {
-		hv.MasterAddr = net.JoinHostPort(topo.SourceHost, strconv.Itoa(topo.SourcePort))
+		if ValidHost(topo.SourceHost) && topo.SourcePort >= 1 && topo.SourcePort <= 65535 {
+			hv.MasterAddr = net.JoinHostPort(topo.SourceHost, strconv.Itoa(topo.SourcePort))
+		} else {
+			hv.MasterAddrBad = true
+		}
 	}
 	// A failure reading the records leaves Exit at None: the page says the
 	// hold and no way out it cannot vouch for.
