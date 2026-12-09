@@ -305,8 +305,13 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 			// write-opening statement was applied and a MySQL restart came
 			// before the second was stored. Every account writes already;
 			// the opening is finished, never rolled back.
-			j.Logf("warn", "server ini sudah bisa ditulis oleh promote sebelumnya, tetapi super_read_only masih ON "+
-				"(MySQL dimulai ulang sebelum pembukaan tulis selesai); pembukaan tulis diselesaikan")
+			if unproved {
+				j.Logf("warn", "server ini sudah bisa ditulis, tetapi super_read_only masih ON; pembukaan tulis diselesaikan "+ // P269
+					"karena master lama terbukti (lihat baris di atas)")
+			} else {
+				j.Logf("warn", "server ini sudah bisa ditulis oleh promote sebelumnya, tetapi super_read_only masih ON "+
+					"(MySQL dimulai ulang sebelum pembukaan tulis selesai); pembukaan tulis diselesaikan")
+			}
 			if err := d.finishWriteOpening(j, h, db, m); err != nil {
 				return res, err
 			}
@@ -320,8 +325,13 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 				return res, err
 			}
 		}
-		j.Logf("warn", "server ini sudah bisa ditulis oleh promote sebelumnya (%s, %s); dilanjutkan tanpa verifikasi ulang",
-			m.Mode, m.At.UTC().Format(time.RFC3339))
+		if unproved {
+			j.Logf("warn", "server ini sudah bisa ditulis dan catatan promote tidak membuktikan siapa yang membukanya; "+ // P270
+				"promote dilanjutkan karena master lama terbukti (%s)", m.Mode)
+		} else {
+			j.Logf("warn", "server ini sudah bisa ditulis oleh promote sebelumnya (%s, %s); dilanjutkan tanpa verifikasi ulang",
+				m.Mode, m.At.UTC().Format(time.RFC3339))
+		}
 		res.Resumed, mode = true, m.Mode
 	} else if step == openVerify {
 		applied, unapplied, err := d.openWrites(j, h, db, p, lockBy, pre)
@@ -378,7 +388,7 @@ func (d *Driver) openNoChannel(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 		return "", fmt.Errorf("%w; tulis belum dibuka, jalankan promote lagi", err)
 	}
 	defer s.Close()
-	ok, state, err := d.oldMasterProof(j, db, p, true)
+	ok, state, err := d.oldMasterProof(j, db, p, true, p.Mode == proto.PromoteEmergency)
 	if err != nil {
 		return "", err
 	}
@@ -676,14 +686,18 @@ const textLockedNoChannelUnproved = "server ini terkunci (read_only=ON, super_re
 	"catatan promote dari %s; agent ini tidak bisa membuktikan bahwa promote itu boleh dituntaskan, karena master lama itu %s; " +
 	"promote tidak dilanjutkan dan tidak ada yang diubah. Langkah berikutnya ada di halaman pekerjaan promote itu di panel"
 
-// The old master's states in P158 and P264 (oldMasterProof).
+// The old master's states in P158 and P264 (oldMasterProof, P266 among its states).
 const (
 	oldStateWritable   = "terbaca bisa ditulis"
 	oldStateAppsOnly   = "terkunci untuk aplikasi saja"
 	oldStateOpening    = "sedang membuka kuncinya sendiri"
 	oldStateUnreadable = "menjawab tetapi tidak bisa dibaca (%s)"
 	oldStateConnected  = "tidak menjawab dari server ini, tetapi penerima replika server ini masih tersambung ke sana"
-	oldStateNoRecord   = "tidak menjawab dari server ini, dan server ini tidak punya kanal replikasi maupun catatan promote dari master itu"
+	// oldStateSilent (P266, not in the spec) is the state P264 shows when the
+	// old master does not answer and the request is planned: only an
+	// emergency request is let through on unanswered probes there.
+	oldStateSilent   = "tidak menjawab dari server ini"
+	oldStateNoRecord = "tidak menjawab dari server ini, dan server ini tidak punya kanal replikasi maupun catatan promote dari master itu"
 )
 
 // oldMasterProof is rule 1a's proof of the old master for a server that is
@@ -702,7 +716,16 @@ const (
 // Otherwise state is the old master's state for P158 or P264. It changes
 // nothing. err is a failure to check (the job is cancelled, this server
 // cannot be read).
-func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, haveRecord bool) (ok bool, state string, err error) {
+//
+// allowSilent is whether proof (ii) is accepted at all: true for a writable
+// server (rule 1a), and for the locked, channel-less opening only when the
+// request is an emergency one (R163): a planned request needs the old
+// master to answer, so that a live old master cut off from this server
+// is never taken for dead.
+//
+// Job-log lines (not in the spec): P267 proof (i), P268 proof (ii), P271
+// transactions only the old master holds.
+func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, haveRecord, allowSilent bool) (ok bool, state string, err error) {
 	ctx := j.Context()
 	st := readPeerSign(ctx, p.OldSource, peerTimeout, signPromoteUnlock)
 	if st.Reachable || st.SignHeld {
@@ -710,7 +733,14 @@ func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, 
 		case st.SignHeld:
 			return false, oldStateOpening, nil
 		case NoWrites(st.ReadOnly, st.SuperReadOnly):
-			j.Logf("info", "master lama %s menjawab dan kedua bendera read-only-nya ON", peerKey(p.OldSource))
+			j.Logf("info", "master lama %s menjawab dan kedua bendera read-only-nya ON: itu yang membuktikan promote ini boleh dilanjutkan", // P267
+				peerKey(p.OldSource))
+			// Not refused: rows only the old master holds stay there.
+			if _, behind, cerr := compareWithOld(ctx, db, st.GTIDExecuted); cerr == nil && behind != "" {
+				n, _ := gtidCount(behind)
+				j.Logf("warn", "master lama %s memuat %d transaksi yang tidak ada di server ini (%s); transaksi itu hanya ada di master lama, "+ // P271
+					"tidak ikut dipromosikan", peerKey(p.OldSource), n, cutText(behind, maxGTIDText))
+			}
 			return true, "", nil
 		case AppsWrite(st.ReadOnly):
 			return false, oldStateWritable, nil
@@ -723,6 +753,9 @@ func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, 
 	}
 	if answered {
 		return false, fmt.Sprintf(oldStateUnreadable, cutText(st.Err, maxPeerErr)), nil
+	}
+	if !allowSilent {
+		return false, oldStateSilent, nil
 	}
 	connected, channel, state, err := receiverConnected(ctx, db)
 	if err != nil {
@@ -738,7 +771,8 @@ func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, 
 	if channel {
 		how = "thread IO replika tidak tersambung (" + state + ")"
 	}
-	j.Logf("warn", "master lama %s tidak terjangkau dan %s: promote dilanjutkan", peerKey(p.OldSource), how)
+	j.Logf("warn", "master lama %s tidak terjangkau dan %s: itu yang membuktikan promote ini boleh dilanjutkan", // P268
+		peerKey(p.OldSource), how)
 	return true, "", nil
 }
 
@@ -746,7 +780,7 @@ func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, 
 // (i) or the whole emergency check passes (ii) (oldMasterProof); else
 // P158 with rp's cause and the old master's state. It changes nothing.
 func (d *Driver) resumeUnproved(j *jobs.Job, db *sql.DB, p proto.PromoteParams, rp resumeProof) error {
-	ok, state, err := d.oldMasterProof(j, db, p, rp.HasMark)
+	ok, state, err := d.oldMasterProof(j, db, p, rp.HasMark, true)
 	if err != nil {
 		return err
 	}
@@ -827,6 +861,7 @@ func (d *Driver) checkResume(j *jobs.Job, db *sql.DB, p proto.PromoteParams) (m 
 			// this one.
 			m = Promoting{Mode: p.Mode, OldSource: key, At: d.now(), Opened: true}
 			if err := d.pins.WritePromoting(m); err != nil {
+				// P274
 				return m, "", "", false, fmt.Errorf("server ini sudah bisa ditulis, tetapi catatan promote tidak bisa ditulis: %w; "+
 					"tidak ada yang diubah, jalankan promote lagi", err)
 			}
@@ -1306,7 +1341,7 @@ func (d *Driver) applyRelayUnproved(j *jobs.Job, db *sql.DB) (int, string, error
 		return 0, "", err
 	}
 	if rs == nil {
-		j.Logf("info", "server ini tidak punya kanal replikasi: tidak ada relay log yang diterapkan")
+		j.Logf("info", "server ini tidak punya kanal replikasi: tidak ada relay log yang diterapkan") // P272
 		return 0, "", nil
 	}
 	_, before, err := relayPending(ctx, db, rs.RetrievedGTID)
@@ -1320,10 +1355,10 @@ func (d *Driver) applyRelayUnproved(j *jobs.Job, db *sql.DB) (int, string, error
 	if ctx.Err() != nil {
 		return 0, "", err
 	}
-	j.Logf("error", "relay log gagal diterapkan: %v", err)
+	j.Logf("error", "relay log gagal diterapkan: %v", err) // P273
 	left, n, perr := relayPending(context.WithoutCancel(ctx), db, rs.RetrievedGTID)
 	if perr != nil {
-		return 0, "", fmt.Errorf("%w; sisa relay log tidak bisa dibaca (%v); catatan promote sudah ditandai, jalankan promote lagi", err, perr)
+		return 0, "", fmt.Errorf("%w; sisa relay log tidak bisa dibaca (%v); catatan promote sudah ditandai, jalankan promote lagi", err, perr) // P275
 	}
 	if n == 0 {
 		return int(before), "", nil

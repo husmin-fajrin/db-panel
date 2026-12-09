@@ -36,12 +36,13 @@ const (
 	causeNoRecord = "tidak ada catatan promote"
 	causeOld      = "catatan promote tertanggal %s tidak bertanda terbuka dan lebih dari satu jam"
 
-	stateWritable   = "terbaca bisa ditulis"
-	stateAppsOnly   = "terkunci untuk aplikasi saja"
-	stateOpeningNow = "sedang membuka kuncinya sendiri"
-	stateUnreadable = "menjawab tetapi tidak bisa dibaca (%s)"
-	stateConnected  = "tidak menjawab dari server ini, tetapi penerima replika server ini masih tersambung ke sana"
-	stateNoChannel  = "tidak menjawab dari server ini, dan server ini tidak punya kanal replikasi maupun catatan promote dari master itu"
+	stateWritable      = "terbaca bisa ditulis"
+	stateAppsOnly      = "terkunci untuk aplikasi saja"
+	stateOpeningNow    = "sedang membuka kuncinya sendiri"
+	stateUnreadable    = "menjawab tetapi tidak bisa dibaca (%s)"
+	stateConnected     = "tidak menjawab dari server ini, tetapi penerima replika server ini masih tersambung ke sana"
+	stateSilentPlanned = "tidak menjawab dari server ini"
+	stateNoChannel     = "tidak menjawab dari server ini, dan server ini tidak punya kanal replikasi maupun catatan promote dari master itu"
 )
 
 // unprovedRig is a promote rig whose candidate is writable (both flags

@@ -370,6 +370,13 @@ func TestHeldAfterChannelGoneMeasured(t *testing.T) {
 				switch oldMaster {
 				case "down":
 					r.masterDown()
+					// A planned request does not take a silent old master for
+					// dead (R163): P264, nothing changed.
+					d := r.run(r.params(proto.PromotePlanned))
+					if want := fmt.Sprintf(p264, r.source, stateSilentPlanned); d.OK || d.Error != want {
+						t.Errorf("planned promote, old master down: ok %v, %q\nwant %q", d.OK, d.Error, want)
+					}
+					wantLockedUnchanged(t, r, before, holdBefore)
 					mode = proto.PromoteEmergency
 					t.Cleanup(mysql.SetProbePeer(func(ctx context.Context, h string, port int, d time.Duration) error {
 						probes.Add(1)
@@ -383,14 +390,7 @@ func TestHeldAfterChannelGoneMeasured(t *testing.T) {
 					if want := fmt.Sprintf(p264, r.source, stateWritable); d.OK || d.Error != want {
 						t.Errorf("promote again: ok %v, %q\nwant %q", d.OK, d.Error, want)
 					}
-					sro, ro := readOnly(t, r.rdb)
-					if !sro || !ro || pinFile(t, r.dir, mysql.RoleFile) != "replica" || pinFile(t, r.dir, mysql.PromotingFile) != before ||
-						pinFile(t, r.dir, mysql.HoldFile) != holdBefore ||
-						count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration") != 0 {
-						t.Errorf("state changed by a refusal: super_read_only=%v read_only=%v role=%q record %q (before %q) hold %q (before %q)",
-							sro, ro, pinFile(t, r.dir, mysql.RoleFile), pinFile(t, r.dir, mysql.PromotingFile), before,
-							pinFile(t, r.dir, mysql.HoldFile), holdBefore)
-					}
+					wantLockedUnchanged(t, r, before, holdBefore)
 					return
 				}
 				res := promoteResult(t, d)
@@ -403,6 +403,88 @@ func TestHeldAfterChannelGoneMeasured(t *testing.T) {
 				wantFinishedLocked(t, r)
 			})
 		}
+	}
+}
+
+// wantLockedUnchanged checks a refusal changed nothing on the locked,
+// channel-less candidate: both flags ON, role replica, no channel, the
+// promote record and the hold record byte for byte.
+func wantLockedUnchanged(t *testing.T, r *promoteRig, record, hold string) {
+	t.Helper()
+	sro, ro := readOnly(t, r.rdb)
+	if !sro || !ro || pinFile(t, r.dir, mysql.RoleFile) != "replica" || pinFile(t, r.dir, mysql.PromotingFile) != record ||
+		pinFile(t, r.dir, mysql.HoldFile) != hold ||
+		count(t, r.rdb, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration") != 0 {
+		t.Errorf("state changed by a refusal: super_read_only=%v read_only=%v role=%q record %q (before %q) hold %q (before %q)",
+			sro, ro, pinFile(t, r.dir, mysql.RoleFile), pinFile(t, r.dir, mysql.PromotingFile), record,
+			pinFile(t, r.dir, mysql.HoldFile), hold)
+	}
+}
+
+// TestPlannedPromoteOnLockedCandidateNeedsOldMasterToAnswer (R163): the
+// promote failed after RESET REPLICA ALL, the candidate was locked again
+// (Kunci kembali), the old master was reopened and takes writes but cannot
+// be reached from the candidate. A planned mysql.promote is refused with
+// P264 (state: does not answer) and nothing changes; the same state with
+// an emergency request finishes.
+func TestPlannedPromoteOnLockedCandidateNeedsOldMasterToAnswer(t *testing.T) {
+	r := newPromoteRig(t)
+	t.Cleanup(mysql.SetProbeSpacing(50 * time.Millisecond))
+	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+	block := filepath.Join(r.dir, mysql.QuarantineIDFile)
+	if err := os.MkdirAll(block, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(block, "x"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d := r.run(r.params(proto.PromotePlanned)); d.OK || !strings.Contains(d.Error, "pin master gagal ditulis") {
+		t.Fatalf("promote with a blocked pin write = ok %v, %q", d.OK, d.Error)
+	}
+	execAll(t, r.rdb, "INSERT INTO toko.t VALUES (5001)")
+	if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: true}); !resp.OK {
+		t.Fatalf("setReadOnly on = %+v", resp.Error)
+	}
+	if err := os.RemoveAll(block); err != nil {
+		t.Fatal(err)
+	}
+	// The old master is open again and takes writes, but not from here.
+	execAll(t, r.mdb, "SET GLOBAL read_only = OFF", "SET GLOBAL super_read_only = OFF")
+	t.Cleanup(mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState {
+		return mysql.PeerState{Err: "tidak terjangkau (test)"}
+	}))
+	t.Cleanup(mysql.SetProbePeer(func(context.Context, string, int, time.Duration) error { return errors.New("tidak terjangkau (test)") }))
+	record, hold := pinFile(t, r.dir, mysql.PromotingFile), pinFile(t, r.dir, mysql.HoldFile)
+	d := r.run(r.params(proto.PromotePlanned))
+	if want := fmt.Sprintf(p264, r.source, stateSilentPlanned); d.OK || d.Error != want {
+		t.Errorf("planned: ok %v, %q\nwant %q", d.OK, d.Error, want)
+	}
+	wantLockedUnchanged(t, r, record, hold)
+	promoteResult(t, r.run(r.params(proto.PromoteEmergency)))
+	wantFinishedLocked(t, r)
+}
+
+// TestUnprovedOldMasterOnlyTransactionsLoggedNotRefused (R164, R165): the
+// old master took a write the candidate lacks and was locked again: proof
+// (i) lets the promote through, one job-log line says the old master holds
+// transactions the candidate lacks, and the 1a path's own lines name the
+// proof instead of claiming an earlier promote opened the server.
+func TestUnprovedOldMasterOnlyTransactionsLoggedNotRefused(t *testing.T) {
+	r := newUnprovedRig(t, proto.PromotePlanned, true)
+	execAll(t, r.rdb, "STOP REPLICA")
+	execAll(t, r.mdb, "INSERT INTO toko.t VALUES (7001)")
+	if _, err := mysql.LockWrites(context.Background(), r.mdb); err != nil {
+		t.Fatal(err)
+	}
+	r.wantFinished(r.run(r.params(proto.PromotePlanned)), proto.PromotePlanned)
+	if !r.ev.logged("memuat 1 transaksi yang tidak ada di server ini") || !r.ev.logged("hanya ada di master lama") {
+		t.Errorf("no line about the old master's own transactions: %q", r.ev.logs)
+	}
+	if !r.ev.logged("itu yang membuktikan promote ini boleh dilanjutkan") {
+		t.Errorf("no line naming the proof: %q", r.ev.logs)
+	}
+	if r.ev.logged("oleh promote sebelumnya") || r.ev.logged("tanpa verifikasi ulang") {
+		t.Errorf("a line claims an earlier promote opened the server: %q", r.ev.logs)
 	}
 }
 
