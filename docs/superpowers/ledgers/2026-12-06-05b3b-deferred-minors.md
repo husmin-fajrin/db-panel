@@ -197,3 +197,19 @@
 - D18 N-1: start log line "refused until the agent starts again" is also written when only the mark could not be removed.
 - D18: "permintaan persetujuan tidak bisa dibuat: %v" (strict.go) names no exit while the pin folder is broken; give it P200's ending.
 - D18: residual — neither file readable at start, removal failed, and the clock set back: a used approval dated after the start is not refused.
+- D0c M-5: red evidence for seven unit tests is a compile failure only.
+- D0c M-6: `TestFinishAndRestoreReleaseReplicaStartOff` does not test a failed release in restore; GuardTick wiring on quarantined and unassigned pins is tested only through the export.
+- D19 M3: P164 says "Coba lagi sesudah agent itu tersambung" also when the agent is connected and answered a refusal (owner's fixed text).
+- D19 M5: one debt lock for all servers; after a restart slow agents serialise payments (up to 15 s each) and "Ulangi" on any server waits behind them.
+- D19 M7: no test that a running rebuild with QuarantineEnded, a non-quarantined rebuild or a queued rebuild gets no restart debt; connect test calls the hook directly; new-rebuild test checks order only.
+- D19 M8: e2e cut point depends on timing; a hook holding the agent's copy would make it deterministic.
+- D19 (outside the diff): Retry after a panel restart does not cancel an agent copy still running, as StartCreateReplica does.
+- D19 N1: P164's last sentence fits reasons P205 and P206 poorly (owner wording).
+- D19 N3: a debt held only in memory is lost if the panel dies before it is paid; memory entries for deleted jobs are never removed.
+- D19 (outside the fix): `rebuildApprovalForJob` returns a raw store error from its first `GetJob`.
+- D0c N-3: on a master that reads locked at preflight, `sql_log_bin = 0` keeps the GRANT from replicas that take accounts from it.
+- D0c M-1r: P190 with cause P212 (unreadable replica-start-off file) names no repair on the screen; the measured steps are in the guard's log line and go to the README.
+- D0c (outside the diff, for the final review): the preflight's plain GRANT is written to the binary log; on a pinned replica in (read_only ON, super_read_only OFF) that adds a transaction the old master lacks. Candidate fix: `SET SESSION sql_log_bin = 0` before the GRANT when the pin is replica.
+- D0c round 4: dropped-session advice from noted values (0,1) locks the server between its two statements; say "bila nilai pertama 0, cukup jalankan SET GLOBAL read_only = 0".
+- D0c round 4: in P190 and P211 the "Catat dulu" sentence comes after the statements it refers to.
+- D3 M5: `samePromoting` lists the promote record's fields by hand (D13a adds a field). D3 M6: releaseRole also refused on an unassigned record holder. D3 M4: TestFoundHoldNotWhenMarkerUnreadable passes on a log line an earlier start step writes.
