@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.65 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.66 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -86,6 +86,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.63 | D0c | Agent: pemegang catatan promote tidak menjalankan replikasi sendiri saat MySQL menyala; `mysql.restart` di himpunan catatan promote |
 | 0.2.64 | D3 | Agent: catatan tahan (ditulis, dihapus, dilaporkan); `mysql.releaseRole` ditolak selama catatan promote ada (butir 2) |
 | 0.2.65 | D4 | Agent: penolakan selama replika ditahan, penjaga, bukti dan lepas (butir 2) |
+| 0.2.66 | D5 | Panel: status "Ditahan", kalimat jalan keluar, Start replika dengan akun (butir 2) |
 
 ## 0.2.0 dan sebelumnya
 
