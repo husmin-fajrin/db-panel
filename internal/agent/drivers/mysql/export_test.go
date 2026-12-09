@@ -1068,3 +1068,11 @@ func SetPeerReadSeams(flagsFirst bool, between func()) (restore func()) {
 	peerFlagsFirst, peerBetween = flagsFirst, between
 	return func() { peerFlagsFirst, peerBetween = oldF, oldB }
 }
+
+// SetHoldLockWait sets the seconds mysql.holdCandidate waits for a lock
+// another session holds and returns the function that restores it.
+func SetHoldLockWait(sec int) func() {
+	old := holdLockWait
+	holdLockWait = sec
+	return func() { holdLockWait = old }
+}

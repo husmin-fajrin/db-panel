@@ -655,3 +655,120 @@ func latePromote(t *testing.T, own bool) {
 		t.Errorf("error = %q, want the read of the master under the sign to be what stopped it", done.Error)
 	}
 }
+
+// TestPromoteContinuesOnHeldCandidatePastDeadline (Task D12, U10 b): a
+// candidate held by mysql.holdCandidate (replication stopped, both flags
+// ON, hold record), holding one transaction of its own and everything the
+// master holds, behind a locked master whose lock deadline has passed. A
+// planned mysql.promote started with the standing lock opens it: the
+// candidate is the master in fact (the old master refuses every write and
+// the candidate holds all of its transactions), whatever the lock's time
+// says. The transaction of its own is on the new master.
+func TestPromoteContinuesOnHeldCandidatePastDeadline(t *testing.T) {
+	r := signRig(t) // the master is locked: super_read_only (so read_only) ON
+	ownTransaction(t, r.rdb, "ownx")
+	held := decode[proto.HoldCandidateResult](t, r.holdResp())
+	if !held.ReadOnly || !held.SuperReadOnly {
+		t.Fatalf("hold answer = %+v", held)
+	}
+	if _, ok := r.holdRecord(); !ok {
+		t.Fatal("no hold record after the hold command")
+	}
+	var own string
+	if err := r.rdb.QueryRow("SELECT GTID_SUBTRACT(?, ?)", gtidExecuted(t, r.rdb), gtidExecuted(t, r.mdb)).Scan(&own); err != nil || own == "" {
+		t.Fatalf("candidate transactions the master lacks = %q (%v), want some", own, err)
+	}
+	// The lock deadline has passed: no seconds left, and a deadline an hour ago.
+	p := r.params(proto.PromotePlanned)
+	none := 0
+	past := time.Now().Add(-time.Hour)
+	p.LockRemainingSec, p.LockDeadline = &none, &past
+	d := r.run(p)
+	t.Logf("planned promote on a held candidate with one transaction of its own, master locked, lock deadline passed: ok=%v error=%q", d.OK, d.Error)
+	if !d.OK {
+		t.Fatalf("promote = %q; want the held candidate opened", d.Error)
+	}
+	res := promoteResult(t, d)
+	t.Logf("result: %+v", res)
+	wantFlags(t, r.replica, "after the promote", runFlags{})
+	if n := count(t, r.rdb, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = 'ownx'"); n != 1 {
+		t.Errorf("own database count = %d, want 1", n)
+	}
+	if _, ok := r.holdRecord(); ok {
+		t.Error("the hold record is left after the promote finished")
+	}
+	if got := pinFile(t, r.dir, mysql.RoleFile); got != "master" {
+		t.Errorf("role pin = %q, want master", got)
+	}
+}
+
+// TestHoldCandidateWaitUnderOtherSessionLock (carried item of Task D12,
+// P262): another session of the candidate's MySQL holds LOCK TABLES ...
+// WRITE. Before the bound the handler waited for as long as the lock stood
+// (measured: still waiting after 130 s, with replication stopped, the sign
+// taken and no hold record; a second press answered P130). Now it gives up
+// after holdLockWait seconds, answers P262, ends no session, releases the
+// sign, writes no hold record, and a press after the lock is gone holds the
+// candidate.
+func TestHoldCandidateWaitUnderOtherSessionLock(t *testing.T) {
+	const wait = 3
+	t.Cleanup(mysql.SetHoldLockWait(wait))
+	r := signRig(t)
+	ownTransaction(t, r.rdb, "ownx")
+	ctx := context.Background()
+	// The session took its lock while the server was writable.
+	execAll(t, r.rdb, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+	other, err := r.rdb.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err := other.ExecContext(ctx, "LOCK TABLES toko.t WRITE"); err != nil {
+		t.Fatal(err)
+	}
+	otherID := measID(t, ctx, other)
+	want := fmt.Sprintf("server ini tidak ditahan: sesi lain di MySQL server ini memegang kunci, jadi penguncian server ini "+
+		"menunggu %d detik lalu dibatalkan. Replikasi server ini sudah dihentikan. Tunggu sampai sesi itu berakhir "+
+		"(misalnya cadangan) lalu tekan lagi, atau minta administrator MySQL mengakhiri sesi itu", wait)
+	for press := 1; press <= 2; press++ {
+		start := time.Now()
+		resp := r.holdResp()
+		took := time.Since(start)
+		if resp.OK || resp.Error == nil || resp.Error.Message != want {
+			t.Fatalf("press %d = ok %v, %+v; want %q", press, resp.OK, resp.Error, want)
+		}
+		if took < wait*time.Second || took > (wait+10)*time.Second {
+			t.Errorf("press %d waited %s, want about %ds", press, took, wait)
+		}
+		if _, held := r.holdRecord(); held {
+			t.Errorf("press %d: a hold record was written", press)
+		}
+		if !replicaStopped(t, r.rdb) {
+			t.Errorf("press %d: replication still runs", press)
+		}
+		var used sql.NullInt64
+		if err := r.rdb.QueryRow("SELECT IS_USED_LOCK('dbpanel_promote_open')").Scan(&used); err != nil || used.Valid {
+			t.Errorf("press %d: the sign is taken (%v, %v)", press, used, err)
+		}
+		// The other session lives and keeps its lock.
+		var n int
+		if err := other.QueryRowContext(ctx, "SELECT COUNT(*) FROM toko.t").Scan(&n); err != nil {
+			t.Fatalf("press %d: the other session (%d) was ended: %v", press, otherID, err)
+		}
+	}
+	// Once the lock is gone, the next press completes the hold.
+	if _, err := other.ExecContext(ctx, "UNLOCK TABLES"); err != nil {
+		t.Fatal(err)
+	}
+	resp := r.holdResp()
+	if !resp.OK {
+		t.Fatalf("press after the lock = %+v", resp.Error)
+	}
+	res := decode[proto.HoldCandidateResult](t, resp)
+	if !res.ReadOnly || !res.SuperReadOnly {
+		t.Errorf("hold answer = %+v", res)
+	}
+	if _, held := r.holdRecord(); !held {
+		t.Error("no hold record after the press that completed")
+	}
+}

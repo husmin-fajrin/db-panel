@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	drv "github.com/go-sql-driver/mysql"
+
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -28,11 +30,31 @@ const (
 	textHoldPromoteRunning = "pekerjaan promote masih berjalan di server ini; tunggu sampai berakhir, lalu tekan lagi"
 	// textHoldNotReplica is P154's second cause; %s is the pinned role.
 	textHoldNotReplica = "server ini dipin sebagai %s, bukan replika"
+	// textHoldLockHeld is P262 (not in the spec): the sign's session waited
+	// for a lock another session of this MySQL holds (a table lock, as a
+	// backup takes it) and gave up; %d is the seconds it waited. The other
+	// session is not ended. Replication was stopped before, and is not
+	// started again; the next press does the rest.
+	textHoldLockHeld = "sesi lain di MySQL server ini memegang kunci, jadi penguncian server ini menunggu %d detik lalu " +
+		"dibatalkan. Replikasi server ini sudah dihentikan. Tunggu sampai sesi itu berakhir (misalnya cadangan) lalu " +
+		"tekan lagi, atau minta administrator MySQL mengakhiri sesi itu"
 )
+
+// holdLockWait is the seconds the sign's session waits for a lock another
+// session holds (SET SESSION lock_wait_timeout; a year by default). It is
+// well inside the two minutes the panel waits for the answer; tests
+// shorten it.
+var holdLockWait = 20
 
 // holdRefusal is P154 with cause.
 func holdRefusal(cause string) error {
 	return &commands.ParamError{Msg: fmt.Sprintf(textHoldRefused, cause)}
+}
+
+// lockWaitTimedOut reports MySQL error 1205 (ER_LOCK_WAIT_TIMEOUT) in err.
+func lockWaitTimedOut(err error) bool {
+	me, ok := errors.AsType[*drv.MySQLError](err)
+	return ok && me.Number == 1205
 }
 
 // holdCandidate is mysql.holdCandidate; it holds promoteMu itself (the
@@ -41,7 +63,8 @@ func holdRefusal(cause string) error {
 //
 //  1. the pin is not a replica, or a promote request is pending (P154);
 //  2. the candidate's open sign is taken (P130 when it is held);
-//  3. STOP REPLICA, always, on the sign's session;
+//  3. STOP REPLICA, always, on the sign's session (a lock another session
+//     holds is waited for holdLockWait seconds, then P262);
 //  4. both flags ON and stored (LockWrites), every time;
 //  5. the hold record, unless this server is held already (it keeps its
 //     time, cause and old source);
@@ -93,13 +116,25 @@ func (d *Driver) holdCandidate(ctx context.Context, h Host) (proto.HoldCandidate
 
 	conn := s.Conn()
 	ex := flagExec(conn)
+	// Every statement below waits for a lock another session holds at most
+	// holdLockWait seconds, on the server: the session is never ended from
+	// here, and the other session is left alone.
+	if _, err := conn.ExecContext(ctx, "SET SESSION lock_wait_timeout = "+strconv.Itoa(holdLockWait)); err != nil {
+		return res, fmt.Errorf("SET SESSION lock_wait_timeout: %w", err)
+	}
 	if _, err := ex.ExecContext(ctx, "STOP REPLICA"); err != nil {
+		if lockWaitTimedOut(err) {
+			return res, holdRefusal(fmt.Sprintf(textHoldLockHeld, holdLockWait))
+		}
 		return res, fmt.Errorf("STOP REPLICA: %w", err)
 	}
 	// Always sent, also when both flags read ON: running ON/ON says nothing
 	// of what is stored (a first try may have failed after its first
 	// statement), and a restart must never bring the candidate up writable.
 	if _, err := LockWrites(ctx, ex); err != nil {
+		if lockWaitTimedOut(err) {
+			return res, holdRefusal(fmt.Sprintf(textHoldLockHeld, holdLockWait))
+		}
 		return res, err
 	}
 	// A hold on file, or one this agent keeps in memory, is left as it is;

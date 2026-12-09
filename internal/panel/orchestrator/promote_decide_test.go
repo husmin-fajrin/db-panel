@@ -913,3 +913,46 @@ func TestOpenMasterEveryRefusalAfterUnansweredHoldCarriesP257(t *testing.T) {
 		t.Fatalf("press 6 = %v, want the agent's words alone:\n%s", err, want)
 	}
 }
+
+// TestOpenMasterHoldRefusedForLockHeldByAnotherSession (carried item of
+// Task D12): the candidate's agent answers P262 after it waited for a lock
+// another session holds. It is an answer, not silence: the operator reads
+// the agent's words alone (no P252, no P257 tail), the master is not
+// opened, the record and the box stay. After an earlier unanswered hold
+// the same words carry P257's tail.
+func TestOpenMasterHoldRefusedForLockHeldByAnotherSession(t *testing.T) {
+	const words = "server ini tidak ditahan: sesi lain di MySQL server ini memegang kunci, jadi penguncian server ini " +
+		"menunggu 20 detik lalu dibatalkan. Replikasi server ini sudah dihentikan. Tunggu sampai sesi itu berakhir " +
+		"(misalnya cadangan) lalu tekan lagi, atau minta administrator MySQL mengakhiri sesi itu"
+	o := newOpenRig(t)
+	o.c.fail("mysql.holdCandidate", words)
+	_, err := o.e.r.OpenMaster(context.Background(), o.id, "admin", 1)
+	want := "Pesan dari agent cand (bukan dari panel): " + words
+	if ue, ok := errors.AsType[*UnlockLockError](err); !ok || ue.Code != UnlockHoldRefused || err.Error() != want {
+		t.Fatalf("OpenMaster = %v, want\n%s", err, want)
+	}
+	if n := o.m.count("mysql.unlockPromote"); n != 0 {
+		t.Fatalf("mysql.unlockPromote sent %d times", n)
+	}
+	if !o.hasRecord(o.id) || !o.decision().Show {
+		t.Fatal("the record or the box is gone")
+	}
+
+	o2 := newOpenRig(t)
+	o2.e.r.unlockTimeout = 200 * time.Millisecond
+	o2.c.mu.Lock()
+	o2.c.silent = map[string]bool{"mysql.holdCandidate": true}
+	o2.c.mu.Unlock()
+	if _, err := o2.e.r.OpenMaster(context.Background(), o2.id, "admin", 1); err == nil || err.Error() != wantP252 {
+		t.Fatalf("first press = %v, want P252", err)
+	}
+	o2.c.mu.Lock()
+	o2.c.silent = nil
+	o2.c.mu.Unlock()
+	o2.c.fail("mysql.holdCandidate", words)
+	_, err = o2.e.r.OpenMaster(context.Background(), o2.id, "admin", 1)
+	want = "Pesan dari agent cand (bukan dari panel): " + words + ". " + wantP257Tail
+	if err == nil || err.Error() != want {
+		t.Fatalf("press after an unanswered hold = %v, want\n%s", err, want)
+	}
+}
