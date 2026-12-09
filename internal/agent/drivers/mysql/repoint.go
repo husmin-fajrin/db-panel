@@ -48,6 +48,12 @@ import (
 //     in IOError with IORunning false; any other receiver error is
 //     returned. Either way replication stays on the new master (the
 //     panel decides).
+//
+// On a held server (a hold record, D3) replication is never started again
+// on the old channel: every path that would resume it returns its cause
+// instead. A clean repoint (no errant transactions) clears the hold and
+// the promote record before START REPLICA; when that fails, replication
+// is not started and the error says so.
 
 // repointIOWait bounds the wait for the receiver after START REPLICA.
 var repointIOWait = 15 * time.Second
@@ -186,11 +192,14 @@ func (d *Driver) repoint(ctx context.Context, h Host, p proto.RepointParams, caP
 	// From here every way out but the new channel's START REPLICA starts
 	// replication again when it ran before (resume).
 	wasRunning := rs.IORunning == "Yes" || rs.IORunning == "Connecting" || rs.SQLRunning == "Yes"
+	// A held server (D4) never runs its old channel again: only the new
+	// channel's START REPLICA, after this repoint's own check, runs it.
+	held, _ := d.held()
 	if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
 		return res, fmt.Errorf("STOP REPLICA: %w", err)
 	}
 	resume := func(cause error) error {
-		if !wasRunning {
+		if !wasRunning || held {
 			return cause
 		}
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
@@ -229,6 +238,14 @@ func (d *Driver) repoint(ctx context.Context, h Host, p proto.RepointParams, caP
 	}
 	if _, err := ConfigureReplication(ctx, h, src); err != nil {
 		return res, resume(err)
+	}
+	// This server holds nothing the new master lacks (step 3): a hold
+	// ends with its promote record before replication runs (D4).
+	if held {
+		if err := d.clearHeld(); err != nil {
+			return res, fmt.Errorf("replikasi sudah diarahkan ke %s, tetapi catatan tahan gagal dihapus, jadi replikasi tidak dijalankan: %w", key, err)
+		}
+		d.warn("hold released: repointed to a new master holding everything this server holds", "new_source", key)
 	}
 	if _, err := db.ExecContext(ctx, "START REPLICA"); err != nil {
 		return res, fmt.Errorf("replikasi sudah diarahkan ke %s, tetapi START REPLICA gagal: %w", key, err)

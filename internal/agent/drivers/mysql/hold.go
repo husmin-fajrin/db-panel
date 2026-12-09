@@ -206,6 +206,9 @@ func (d *Driver) heldSince() int64 {
 	if d.pins == nil {
 		return 0
 	}
+	if p := d.pendingHold.Load(); p != nil {
+		return p.h.At.Unix()
+	}
 	h, ok, err := d.pins.ReadHold()
 	if err != nil {
 		d.warnLimited("hold record cannot be read; held_since not reported", "file", d.pins.path(HoldFile), "err", err)
@@ -258,6 +261,7 @@ func (d *Driver) guardHold(ctx context.Context, h Host) {
 	if err != nil {
 		return
 	}
+	d.holdPendingWrite(ctx, h, role)
 	switch role {
 	case roleMaster:
 		if _, held, err := d.pins.ReadHold(); held || err != nil {

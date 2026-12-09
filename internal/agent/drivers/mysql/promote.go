@@ -627,10 +627,15 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 	// one is sent (opening), its outcome may have opened writes for a
 	// moment (a MySQL restart while it was in flight can apply it and then
 	// lose it), so the fall-back holds again. wroteMarker: this run wrote a
-	// promote record, which a hold leaves.
+	// promote record, which a hold leaves. A hold record on file (or one
+	// that cannot be read, or one this agent could not write) counts like
+	// an earlier marker (R140 M2): it is there because own writes could not
+	// be ruled out, and running replication on a held server proves nothing
+	// (only releaseHold's proof or a repoint's ends a hold).
 	_, earlier, merr := d.pins.ReadPromoting()
+	heldBefore, _ := d.held()
 	running := rs.IORunning == "Yes" || rs.IORunning == "Connecting" || rs.SQLRunning == "Yes"
-	trusted := pre != nil || (running && !earlier && merr == nil)
+	trusted := pre != nil || (running && !earlier && !heldBefore && merr == nil)
 	opening, wroteMarker := false, false
 
 	// From here replication is changed: a failure removes the marker and
@@ -645,9 +650,16 @@ func (d *Driver) openWrites(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lock
 			// The hold record, whichever of the four causes held (rule 1);
 			// one that cannot be written is logged, and a promote record
 			// left lets the guard write it (guardHold).
-			if err := d.pins.WriteHold(Hold{OldSource: key, At: d.now(), Cause: HoldCauseRestore}); err != nil {
+			hold := Hold{OldSource: key, At: d.now(), Cause: HoldCauseRestore}
+			if err := d.pins.WriteHold(hold); err != nil {
 				j.Logf("error", "catatan tahan gagal ditulis: %v", err)
 				d.warn("hold record not written after a held restore", "old_source", key, "err", err)
+				// Without a promote record nothing else holds this server
+				// (R140 M1): the hold is kept in memory, skip_replica_start
+				// persisted, and the text says the hold is not on file.
+				if _, marked, merr := d.pins.ReadPromoting(); !marked && merr == nil {
+					held = d.holdUnrecorded(rctx, db, hold, err, held)
+				}
 			}
 			// The cause stays in the job log; the returned text carries no
 			// advice that the hold could make false.

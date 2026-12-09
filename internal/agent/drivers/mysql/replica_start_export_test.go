@@ -239,3 +239,24 @@ func FailReplicaStartOffWrite(err error) (restore func()) {
 
 // ReplicaStartOffPath is the file's path in the pin directory.
 func (p *Pins) ReplicaStartOffPath() string { return p.path(ReplicaStartOffFile) }
+
+// GuardHeld is guardHeld under promoteMu, as GuardTick calls it.
+func (d *Driver) GuardHeld(ctx context.Context, h Host) {
+	d.promoteMu.Lock()
+	defer d.promoteMu.Unlock()
+	d.guardHeld(ctx, h)
+}
+
+// SetHoldReleaseHook replaces releaseHold's hook ("proved").
+func SetHoldReleaseHook(f func(stage string)) (restore func()) {
+	old := holdReleaseHook
+	holdReleaseHook = f
+	return func() { holdReleaseHook = old }
+}
+
+// HeldInMemory reports whether a hold this agent could not write is kept
+// in memory (pendingHold).
+func (d *Driver) HeldInMemory() bool { return d.pendingHold.Load() != nil }
+
+// HeldRefusal is heldRefusal.
+func (d *Driver) HeldRefusal(cmd string) error { return d.heldRefusal(cmd) }

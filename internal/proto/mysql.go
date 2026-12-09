@@ -86,6 +86,10 @@ type ReplicaStatus struct {
 	// SOURCE_SSL_VERIFY_SERVER_CERT=1, so a connected receiver (IORunning
 	// Yes) verified the master's certificate. False from agents before it.
 	SSLVerifyServerCert bool `json:"ssl_verify_server_cert,omitempty"`
+	// HoldReleased: in mysql.startReplica's answer only, this start
+	// released the hold of a replica held after a promote that did not
+	// finish (its proof passed); false from agents before it.
+	HoldReleased bool `json:"hold_released,omitempty"`
 }
 
 // PreflightParams are the parameters of mysql.preflight.
@@ -302,6 +306,14 @@ type WaitSyncedResult struct {
 	Synced   bool          `json:"synced"`   // GTIDSet is executed on this server
 	Executed string        `json:"executed"` // this server's @@gtid_executed, as MySQL returns it
 	Status   ReplicaStatus `json:"status"`   // zero when no replication source is configured
+}
+
+// StartReplicaParams are the parameters of mysql.startReplica (absent
+// from a 0.2.0 panel).
+type StartReplicaParams struct {
+	// Source is the master's account for the hold's proof; nil when the
+	// panel sends none.
+	Source *PeerCred `json:"source,omitempty"`
 }
 
 // StartUntilParams are the parameters of mysql.startUntil.

@@ -823,6 +823,9 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 	// every path of the round: on a quarantined server after
 	// guardQuarantined, on a master after the lock (D0c rules 4, 5).
 	defer d.guardReplicaStart(ctx, h)
+	// Replication running on a held replica pin is stopped (D4), after the
+	// hold part below, which may write the hold record in this round.
+	defer d.guardHeld(ctx, h)
 	// The hold record (hold.go, rule 4) on every path of the round, before
 	// guardReplicaStart, so that a hold written now has skip_replica_start
 	// made sure of in the same round.

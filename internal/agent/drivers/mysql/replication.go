@@ -108,6 +108,9 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err := d.allow("mysql.setReplicationFilter", p); err != nil {
 			return nil, err
 		}
+		if err := d.heldRefusal("mysql.setReplicationFilter"); err != nil {
+			return nil, err
+		}
 		h, err := d.host()
 		if err != nil {
 			return nil, err
@@ -124,13 +127,41 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		return rs, nil
 	})
 
-	reg.Register("mysql.startReplica", func(ctx context.Context, _ json.RawMessage) (any, error) {
-		if err := d.allow("mysql.startReplica", nil); err != nil {
+	reg.Register("mysql.startReplica", func(ctx context.Context, params json.RawMessage) (any, error) {
+		// A 0.2.0 panel sends no parameters (null).
+		var p proto.StartReplicaParams
+		if len(params) > 0 {
+			if err := json.Unmarshal(params, &p); err != nil {
+				return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
+			}
+		}
+		if p.Source != nil {
+			if err := validatePeer(p.Source, "master:"); err != nil {
+				return nil, err
+			}
+		}
+		if err := d.allow("mysql.startReplica", p); err != nil {
 			return nil, err
 		}
 		h, err := d.host()
 		if err != nil {
 			return nil, err
+		}
+		if d.heldReplica() {
+			// The hold (D4): only the proof starts replication here.
+			if p.Source == nil {
+				return nil, d.heldRefusal("mysql.startReplica")
+			}
+			d.promoteMu.Lock()
+			defer d.promoteMu.Unlock()
+			rs, err := d.releaseHold(ctx, h, *p.Source)
+			if err != nil {
+				d.warn("mysql.startReplica on a held server refused", "err", err)
+				return nil, err
+			}
+			d.log("mysql replica started; hold released", "source", net.JoinHostPort(rs.SourceHost, strconv.Itoa(rs.SourcePort)),
+				"io", rs.IORunning, "sql", rs.SQLRunning)
+			return rs, nil
 		}
 		if err := d.refuseForeignChannel(ctx, h, "mysql.startReplica"); err != nil {
 			return nil, err
@@ -228,6 +259,9 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 			return nil, &commands.ParamError{Msg: "set GTID tujuan wajib diisi"}
 		}
 		if err := d.allow("mysql.startUntil", p); err != nil {
+			return nil, err
+		}
+		if err := d.heldRefusal("mysql.startUntil"); err != nil {
 			return nil, err
 		}
 		h, err := d.host()

@@ -65,9 +65,24 @@ const textPromotingUnread = "catatan promote di server ini tidak bisa dibaca (%v
 	"sebagai master baru dari promote yang belum selesai, jadi perintah %s ditolak supaya tulisan itu tidak hilang. " +
 	textPromotingExits
 
+// textPromotingHeldHold (P183, not in the spec; R114 item 1 (b)) refuses
+// cmd under a readable promoting marker on a server that also holds a
+// readable hold record: the hold's old master, its time, the command. It
+// names root's way to discard this server's writes, which works there
+// (set-role quarantined keeps both records; strict mode, then
+// settleRebuilt).
+const textPromotingHeldHold = "server ini ditahan sesudah promote yang tidak tuntas (master lama %s, sejak %s) dan mungkin " +
+	"memuat tulisan sendiri, jadi perintah %s ditolak supaya tulisan itu tidak hilang. Bila tulisan itu memang hendak " +
+	"dibuang dan server ini dimuat ulang dari masternya, jalankan di server ini: sudo dbpanel agent set-role quarantined, " +
+	"lalu ulangi pemuatan dari panel dan setujui di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan " +
+	"panel. Bila panel menolak pemuatan itu karena pekerjaan promotenya belum berakhir, ikuti dulu petunjuk penolakan itu"
+
 // promotingRefusal refuses cmd (one of promotingGuarded) on a server that
 // is not quarantined while a promoting marker is on file or cannot be
-// read. The caller holds mu.
+// read: P108 for a marker that cannot be read; under a readable one, P183
+// when a readable hold record is on file too, else P107. A held server's
+// mysql.startReplica under a readable marker is not refused here: it goes
+// to the hold's proof (R114 item 1 (a); releaseHold). The caller holds mu.
 func (p *Pins) promotingRefusal(cmd string) error {
 	if !promotingGuarded[cmd] || p.role == roleQuarantined {
 		return nil
@@ -77,6 +92,12 @@ func (p *Pins) promotingRefusal(cmd string) error {
 	case err != nil:
 		return &commands.ParamError{Msg: fmt.Sprintf(textPromotingUnread, err, cmd)}
 	case ok:
+		if h, held, herr := p.ReadHold(); herr == nil && held {
+			if cmd == "mysql.startReplica" {
+				return nil
+			}
+			return &commands.ParamError{Msg: fmt.Sprintf(textPromotingHeldHold, h.OldSource, h.At.UTC().Format(time.RFC3339), cmd)}
+		}
 		return &commands.ParamError{Msg: fmt.Sprintf(textPromotingHeld, m.OldSource, m.At.UTC().Format(time.RFC3339), cmd)}
 	}
 	return nil

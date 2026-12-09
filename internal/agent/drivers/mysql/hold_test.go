@@ -62,35 +62,6 @@ func respText(resp proto.Response) string {
 	return resp.Error.Message
 }
 
-// TestHeldWithoutMarkerStartReplicaRunsToday (D3 Step 1 (a)): on a
-// candidate held without a promote record, mysql.startReplica runs
-// replication without checking anything. With a promote record on file
-// the same command is refused (P107).
-func TestHeldWithoutMarkerStartReplicaRunsToday(t *testing.T) {
-	r := heldWithoutMarker(t)
-	at := time.Now().UTC().Truncate(time.Second)
-	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: r.source, At: at}); err != nil {
-		t.Fatal(err)
-	}
-	resp := r.dispatch("mysql.startReplica", nil)
-	want := fmt.Sprintf(p107, r.source, at.Format(time.RFC3339), "mysql.startReplica")
-	t.Logf("(a) with a promote record: mysql.startReplica -> ok %v, %q", resp.OK, respText(resp))
-	if resp.OK || respText(resp) != want {
-		t.Errorf("with a promote record: mysql.startReplica = ok %v, %q; want %q", resp.OK, respText(resp), want)
-	}
-	if err := r.d.Pins().ClearPromoting(); err != nil {
-		t.Fatal(err)
-	}
-	resp = r.dispatch("mysql.startReplica", nil)
-	t.Logf("(a) without a promote record: mysql.startReplica -> ok %v, %q", resp.OK, respText(resp))
-	if !resp.OK {
-		t.Fatalf("mysql.startReplica on the held candidate = %q; want it run as today", respText(resp))
-	}
-	waitReplState(t, r.rdb, "receiver ON, applier ON")
-	io, s, _ := threads(t, r.rdb)
-	t.Logf("(a) after mysql.startReplica: IO %s, SQL %s", io, s)
-}
-
 // rebootState logs, on inst's MySQL, what TestRebootStateOfMarkerHolder
 // records: both flags, the replication threads, skip_replica_start, and
 // where the flags come from (persisted_variables, the option file,
@@ -179,7 +150,12 @@ func TestRebootStateOfMarkerHolder(t *testing.T) {
 		}
 		r.agentAgain()
 		rebootState(t, "(i) after the agent's start and one guard round", r.replica)
-		t.Logf("(i) files: promoting %q", pinFile(t, r.dir, mysql.PromotingFile))
+		t.Logf("(i) files: promoting %q, hold %q", pinFile(t, r.dir, mysql.PromotingFile), pinFile(t, r.dir, mysql.HoldFile))
+		// Rule 4 on a real mysqld (R140 M4): the agent found the locked
+		// replica holding a promote record and wrote the hold record.
+		if h, ok, err := r.d.Pins().ReadHold(); err != nil || !ok || h.Cause != mysql.HoldCauseFound || h.OldSource != r.source {
+			t.Errorf("(i) hold after the agent's start: %+v, %v, %v; want cause found, old master %s", h, ok, err, r.source)
+		}
 	})
 
 	// (ii) the agent ended between the record's write and STOP REPLICA
@@ -518,8 +494,10 @@ func TestFoundHoldNotWhenMarkerUnreadable(t *testing.T) {
 	if got := pinFile(t, r.dir, mysql.HoldFile); got != "" {
 		t.Errorf("hold written over an unreadable promote record: %s", got)
 	}
-	if !strings.Contains(r.logs.String(), mysql.PromotingFile) {
-		t.Errorf("the unreadable promote record is not logged:\n%s", r.logs.String())
+	// Rule 4's own line (R140 M4), not the start's settling, which logs
+	// the file's path too.
+	if !strings.Contains(r.logs.String(), "promote record cannot be read; no hold record is written") {
+		t.Errorf("rule 4 does not log the unreadable promote record:\n%s", r.logs.String())
 	}
 }
 

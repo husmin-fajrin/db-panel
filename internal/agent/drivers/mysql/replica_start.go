@@ -116,6 +116,12 @@ func (p *Pins) replicaStartOffWanted() bool {
 	return ok || err != nil
 }
 
+// replicaStartOffWanted is Pins.replicaStartOffWanted, or a hold this
+// agent could not write (pendingHold, hold_release.go).
+func (d *Driver) replicaStartOffWanted() bool {
+	return d.pendingHold.Load() != nil || d.pins.replicaStartOffWanted()
+}
+
 // replicaStartMySQL is what the guard sends to MySQL; tests replace it.
 type replicaStartMySQL struct {
 	// storedOn reports whether skip_replica_start (or its old name
@@ -220,7 +226,7 @@ func replicaStartOffRefusal(err error) (head, full string) {
 func (d *Driver) ensureReplicaStartOff(ctx context.Context, db *sql.DB, inJob bool) error {
 	d.replicaStartMu.Lock()
 	defer d.replicaStartMu.Unlock()
-	if !inJob && (d.PromoteRequestPending() || !d.pins.replicaStartOffWanted()) {
+	if !inJob && (d.PromoteRequestPending() || !d.replicaStartOffWanted()) {
 		return nil
 	}
 	fail := func(format string, args ...any) error {
@@ -284,7 +290,7 @@ func (d *Driver) ensureReplicaStartOff(ctx context.Context, db *sql.DB, inJob bo
 func (d *Driver) releaseReplicaStartOff(ctx context.Context, db *sql.DB, inJob bool) error {
 	d.replicaStartMu.Lock()
 	defer d.replicaStartMu.Unlock()
-	if d.pins.replicaStartOffWanted() || (!inJob && d.PromoteRequestPending()) {
+	if d.replicaStartOffWanted() || (!inJob && d.PromoteRequestPending()) {
 		return nil
 	}
 	f, have, err := d.pins.readReplicaStartOff()
@@ -331,7 +337,7 @@ func (d *Driver) guardReplicaStart(ctx context.Context, h Host) {
 	if d.pins == nil || d.PromoteRequestPending() {
 		return
 	}
-	wanted := d.pins.replicaStartOffWanted()
+	wanted := d.replicaStartOffWanted()
 	_, have, ferr := d.pins.readReplicaStartOff()
 	if !wanted && !have && ferr == nil {
 		return

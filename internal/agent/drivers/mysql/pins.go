@@ -972,6 +972,20 @@ func sourceOf(cmd string, params any) (host string, port int, names bool, err er
 			return "", 0, false, fmt.Errorf("pins: %s with %T", cmd, params)
 		}
 		return v.OldSource.Host, v.OldSource.Port, true, nil
+	case "mysql.startReplica":
+		// The master's account for the hold's proof (D4) must be the pinned
+		// source's; without one the command names no source.
+		if params == nil {
+			return "", 0, false, nil
+		}
+		v, ok := params.(proto.StartReplicaParams)
+		if !ok {
+			return "", 0, false, fmt.Errorf("pins: %s with %T", cmd, params)
+		}
+		if v.Source == nil {
+			return "", 0, false, nil
+		}
+		return v.Source.Host, v.Source.Port, true, nil
 	}
 	return "", 0, false, nil
 }

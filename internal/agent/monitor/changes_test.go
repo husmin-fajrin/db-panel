@@ -202,3 +202,24 @@ func TestRestartReadOnlyChangeReported(t *testing.T) {
 		}
 	}
 }
+
+// TestHeldSinceChangeReported (R140 M3): a hold that appears, goes, or
+// begins anew is reported at once; the same hold twice is not a change.
+func TestHeldSinceChangeReported(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		from, to int64
+		want     bool
+	}{
+		{"appears", 0, 1796119200, true},
+		{"goes", 1796119200, 0, true},
+		{"anew", 1796119200, 1796119300, true},
+		{"same", 1796119200, 1796119200, false},
+	} {
+		prev, cur := base(), base()
+		prev.HeldSince, cur.HeldSince = c.from, c.to
+		if got := changed(prev, cur, time.Minute, 85, 95, 80); got != c.want {
+			t.Errorf("%s: changed = %v; want %v", c.name, got, c.want)
+		}
+	}
+}

@@ -23,7 +23,9 @@ const (
 // connections crossing connPct percent of max_connections, a restart (uptime went down), the start lock's state
 // (startLockChanged) and the state of the quarantine's starts
 // (startResultChanged), performance_schema (by value, not pointer) and
-// the backup folder's state (backupChanged). The agent's clock
+// the backup folder's state (backupChanged) and the hold of a replica
+// after a promote that did not finish (HeldSince: appeared, went or
+// began anew). The agent's clock
 // (ClockUnixMS) moves on every reading and is not a change. An empty prev
 // is always a change.
 func changed(prev, cur proto.HealthSnapshot, lagThreshold time.Duration, diskWarn, diskCrit, connPct int) bool {
@@ -45,7 +47,8 @@ func changed(prev, cur proto.HealthSnapshot, lagThreshold time.Duration, diskWar
 		startLockChanged(prev.StartLock, cur.StartLock),
 		startResultChanged(prev.StartResult, cur.StartResult),
 		boolPtrChanged(prev.PerfSchema, cur.PerfSchema),
-		backupChanged(prev.Backup, cur.Backup):
+		backupChanged(prev.Backup, cur.Backup),
+		prev.HeldSince != cur.HeldSince:
 		return true
 	}
 	return replicaChanged(prev.Replica, cur.Replica, lagThreshold)

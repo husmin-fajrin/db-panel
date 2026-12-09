@@ -528,8 +528,9 @@ func TestRestartOnMasterNotRefusedByPromoteRecord(t *testing.T) {
 // a replica pin holding a promote record is refused before anything is
 // changed, in two states without a channel: writable (after RESET REPLICA
 // ALL in finishPromote, before PromoteToMaster) and held (both flags ON,
-// a hold record). A readable record answers P107 with the command's name,
-// an unreadable one P108. The pin stays replica, both records stay byte
+// a hold record). A readable record answers P107 with the command's name
+// when writable, P183 (the hold's old master and time, D4) when held; an
+// unreadable one P108. The pin stays replica, both records stay byte
 // for byte, and mysql.dropDatabases is still refused afterwards.
 func TestReleaseRoleRefusedWhilePromoteRecord(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})
@@ -538,9 +539,10 @@ func TestReleaseRoleRefusedWhilePromoteRecord(t *testing.T) {
 		for _, readable := range []bool{true, false} {
 			dir := pinDir(t, "replica", promotingSource)
 			p := mustPins(t, dir)
+			heldAt := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
 			if state == "held" {
 				execAll(t, db, "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
-				if err := p.WriteHold(mysql.Hold{OldSource: promotingSource, At: time.Now(), Cause: mysql.HoldCauseFound}); err != nil {
+				if err := p.WriteHold(mysql.Hold{OldSource: promotingSource, At: heldAt, Cause: mysql.HoldCauseFound}); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -556,6 +558,9 @@ func TestReleaseRoleRefusedWhilePromoteRecord(t *testing.T) {
 			}
 			_, _, rerr := p.ReadPromoting()
 			want := func(cmd string) string {
+				if readable && state == "held" {
+					return fmt.Sprintf(p183, promotingSource, heldAt.Format(time.RFC3339), cmd)
+				}
 				if readable {
 					return fmt.Sprintf(p107, promotingSource, "2026-12-01T10:00:00Z", cmd)
 				}

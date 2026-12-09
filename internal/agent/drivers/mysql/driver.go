@@ -210,6 +210,9 @@ type Driver struct {
 	// promoteSeen counts every unit ever added to promoteReqs and never
 	// goes down (promoteRequestsSeen, hold.go).
 	promoteSeen atomic.Uint64
+	// pendingHold: a hold restoreAs could not write (hold_release.go),
+	// counted as a hold until the guard writes it; nil without one.
+	pendingHold atomic.Pointer[pendingHold]
 	// leftOpen is closed once the settling of a write-opening connection
 	// named by the promoting marker this agent started with is done
 	// (promote_open.go); nil when there was none. Set by Register.
