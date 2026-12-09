@@ -456,7 +456,7 @@ func TestCandidateUUIDRecordedAndChecked(t *testing.T) {
 		r.tick(time.Minute)
 		r.wantLocked("another server at the candidate's address")
 		ev := r.ev.lockEvent(t, 0)
-		want := fmt.Sprintf("kandidat tidak terjangkau: server di alamat kandidat ber-server_uuid %s, bukan %s yang tercatat saat kunci dipasang", other, recorded)
+		want := fmt.Sprintf("kandidat tidak ditemukan di alamatnya: server di alamat kandidat ber-server_uuid %s, bukan %s yang tercatat saat kunci dipasang", other, recorded)
 		if ev.Action != "kept" || ev.Reason != want {
 			t.Errorf("event = %+v, want kept with %q", ev, want)
 		}
@@ -475,6 +475,26 @@ func TestCandidateUUIDRecordedAndChecked(t *testing.T) {
 			t.Fatalf("unlock answered by another server = %+v", resp)
 		}
 		r.wantLocked("another server at the candidate's address")
+	})
+	t.Run("an over-long uuid is cut in the guard's reason and the unlock's refusal", func(t *testing.T) {
+		long := strings.Repeat("x", 5000)
+		r := newLockRig(t, guardCandidateKey)
+		lockWith(r, recorded)
+		s := newSignReads(t, r)
+		s.candState.ServerUUID = long
+		r.tick(0)
+		r.tick(time.Minute)
+		ev := r.ev.lockEvent(t, 0)
+		if ev.Action != "kept" || !strings.HasPrefix(ev.Reason, "kandidat tidak ditemukan di alamatnya: server di alamat kandidat ber-server_uuid ") ||
+			strings.Contains(ev.Reason, strings.Repeat("x", 100)) || len(ev.Reason) > 400 {
+			t.Errorf("guard reason (%d bytes) = %q, want the uuid cut", len(ev.Reason), ev.Reason)
+		}
+		resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate})
+		if resp.OK || resp.Error == nil || strings.Contains(resp.Error.Message, strings.Repeat("x", 100)) || len(resp.Error.Message) > 400 ||
+			!strings.Contains(resp.Error.Message, recorded) {
+			t.Errorf("unlock refusal = %+v, want the uuid cut and the recorded one named", resp)
+		}
+		r.wantLocked("over-long uuid")
 	})
 	t.Run("older lock is not checked", func(t *testing.T) {
 		r := newLockRig(t, guardCandidateKey)

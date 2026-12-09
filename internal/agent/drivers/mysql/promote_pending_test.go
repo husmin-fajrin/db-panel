@@ -2,6 +2,7 @@ package mysql_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -371,4 +373,57 @@ func TestPromoteRequestCountsEveryRequest(t *testing.T) {
 	answer <- nil
 	r.jobDone()
 	r.want("both ended", false)
+}
+
+// TestPromoteRequestPendingEndsAfterMySQLRestartMeasured (R153): the way
+// out the panel's P133 names, "after 15 minutes restart MySQL on the
+// candidate and press again". A mysql.promote job is blocked inside a
+// statement in mysqld (here a SLEEP standing in for a statement another
+// session blocks, sent on the opening session), PromoteRequestPending()
+// is true, MySQL is restarted, and the test measures how long until the
+// job's function has returned and the answer is false. The measurement is
+// logged; the test fails if the answer is still true when the job has
+// ended, or the job does not end within five minutes of the restart.
+func TestPromoteRequestPendingEndsAfterMySQLRestartMeasured(t *testing.T) {
+	r := signRig(t)
+	blocked := make(chan struct{}, 1)
+	var first atomic.Bool
+	t.Cleanup(mysql.SetOpenExec(func(ctx context.Context, c *sql.Conn, q string) error {
+		if first.CompareAndSwap(false, true) {
+			blocked <- struct{}{}
+			if _, err := c.ExecContext(ctx, "SELECT SLEEP(3600)"); err != nil {
+				return err
+			}
+		}
+		_, err := c.ExecContext(ctx, q)
+		return err
+	}))
+	started := decode[proto.StartedJob](t, r.dispatch("mysql.promote", r.params(proto.PromotePlanned)))
+	if started.JobID == "" {
+		t.Fatal("no job id")
+	}
+	select {
+	case <-blocked:
+	case <-time.After(2 * time.Minute):
+		t.Fatal("the promote job never reached its opening statement")
+	}
+	if !r.d.PromoteRequestPending() {
+		t.Fatal("no promote request pending while the job is blocked")
+	}
+	t0 := time.Now()
+	r.replica.Restart(t)
+	restarted := time.Since(t0)
+	var done proto.JobDone
+	select {
+	case done = <-r.ev.done:
+	case <-time.After(5 * time.Minute):
+		t.Fatalf("STOP: the promote job had not ended 5 minutes after MySQL was restarted (pending=%v)", r.d.PromoteRequestPending())
+	}
+	ended := time.Since(t0)
+	pending := r.d.PromoteRequestPending()
+	t.Logf("restart returned after %v; the job ended %v after the restart began: ok=%v error=%q; PromoteRequestPending=%v",
+		restarted.Round(time.Millisecond), ended.Round(time.Millisecond), done.OK, done.Error, pending)
+	if pending {
+		t.Fatal("STOP: the job ended and PromoteRequestPending is still true")
+	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -752,5 +753,89 @@ func TestOpenSignHeldReplacementSessionRestartMeasured(t *testing.T) {
 	}
 	if sro, ro := readOnly(t, r.rdb); ro || sro {
 		t.Errorf("after the finished promote: super_read_only=%v read_only=%v, want both OFF", sro, ro)
+	}
+}
+
+// TestOpenSignHeldRestartMeasuredManagedBlock (R152 item 1) is
+// TestOpenSignHeldRestartMeasured on a candidate that carries the managed
+// option block production replicas have (read_only=ON and
+// super_read_only=ON in the option file, as configure.go writes them): a
+// restart reads the stored values over the file, and the measurement is
+// whether the rerun after the restart finishes from every state the
+// opening can be left in, with the sign held by a foreign session before.
+func TestOpenSignHeldRestartMeasuredManagedBlock(t *testing.T) {
+	managed := testmysql.Options{ExtraArgs: []string{"--read_only=ON", "--super_read_only=ON"}}
+	states := []struct {
+		name     string
+		setup    []string
+		wantHeld []string // the rerun with the sign held is refused with one of these; none: it finishes
+	}{
+		// Nothing of the opening is persisted yet: the sign is the first
+		// thing the rerun needs (P130, nothing was changed). The old master
+		// is locked, as the verified path wants it.
+		{"nothing persisted yet", []string{"STOP REPLICA"}, []string{"P130"}},
+		// read_only stored OFF, super_read_only still stored ON.
+		{"first statement applied", []string{"STOP REPLICA", "SET PERSIST read_only = OFF"}, []string{"P245", "P130"}},
+		// Both flags running OFF with super_read_only not stored at all.
+		{"super_read_only not stored", []string{"STOP REPLICA", "SET PERSIST read_only = OFF", "RESET PERSIST super_read_only"}, []string{"P245", "P130"}},
+		// Both stored OFF: nothing is left to send.
+		{"both stored off", []string{"STOP REPLICA", "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF"}, nil},
+	}
+	for _, st := range states {
+		t.Run(st.name, func(t *testing.T) {
+			r := newPromoteRigOpts(t, managed)
+			read := func() string {
+				sro, ro := readOnly(t, r.rdb)
+				return fmt.Sprintf("running read_only=%v super_read_only=%v; persisted read_only=%q super_read_only=%q",
+					ro, sro, persisted(t, r.rdb, "read_only"), persisted(t, r.rdb, "super_read_only"))
+			}
+			at := time.Now().UTC().Truncate(time.Second)
+			if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source, At: at}); err != nil {
+				t.Fatal(err)
+			}
+			execAll(t, r.rdb, st.setup...)
+			if st.name == "nothing persisted yet" {
+				execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+			}
+			t.Logf("state before the rerun: %s", read())
+			id, release := holdSignUntil(t, r.rdb, mysql.SignPromoteOpen)
+			d := r.run(r.params(proto.PromotePlanned))
+			t.Logf("rerun with the sign held by id %d: ok=%v error=%q", id, d.OK, d.Error)
+			t.Logf("state after that rerun: %s", read())
+			if st.wantHeld == nil {
+				if !d.OK {
+					t.Fatalf("rerun with both flags stored OFF = %q, want it to finish without the sign", d.Error)
+				}
+				return
+			}
+			held := false
+			for _, p := range st.wantHeld {
+				switch p {
+				case "P245":
+					held = held || (!d.OK && strings.Contains(d.Error, fmt.Sprintf(mysql.TextSignOpenHeldAfterOpen, fmt.Sprint(id))) &&
+						strings.Contains(d.Error, mysql.TextSignOpenHeldRestart))
+				case "P130":
+					held = held || (!d.OK && strings.Contains(d.Error, fmt.Sprintf(mysql.TextSignOpenHeld, fmt.Sprint(id))))
+				}
+			}
+			if !held {
+				t.Fatalf("rerun with the sign held = ok %v %q, want %v", d.OK, d.Error, st.wantHeld)
+			}
+			r.replica.Restart(t)
+			release()
+			t.Logf("state after the MySQL restart: %s", read())
+			if h := signHolderOf(t, r.rdb, mysql.SignPromoteOpen); h != 0 {
+				t.Fatalf("the sign is still held by %d after the restart", h)
+			}
+			d = r.run(r.params(proto.PromotePlanned))
+			t.Logf("rerun after the restart: ok=%v error=%q", d.OK, d.Error)
+			t.Logf("state after the finished promote: %s", read())
+			if !d.OK {
+				t.Fatalf("STOP: rerun after the restart did not finish: %q", d.Error)
+			}
+			if sro, ro := readOnly(t, r.rdb); ro || sro {
+				t.Errorf("after the finished promote: super_read_only=%v read_only=%v, want both OFF", sro, ro)
+			}
+		})
 	}
 }

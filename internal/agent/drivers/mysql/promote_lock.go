@@ -1099,7 +1099,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 	switch step {
 	case guardUnreachable:
 		g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck)
-		d.keepLock(now, key, "kandidat tidak terjangkau: "+st.Err)
+		d.keepLock(now, key, candidateUnreachableReason(st))
 	case guardPromoted:
 		return d.guardPromotedStep(ctx, db, l, now, st)
 	case guardAppsLocked:
@@ -1209,7 +1209,7 @@ func (d *Driver) guardUnderSignCheck(ctx context.Context, db *sql.DB, l PromoteL
 	}
 	switch step {
 	case guardUnreachable:
-		return &keepReason{Reason: "kandidat tidak terjangkau: " + st.Err}
+		return &keepReason{Reason: candidateUnreachableReason(st)}
 	case guardPromoted:
 		return &candidatePromoted{St: st}
 	case guardAppsLocked:

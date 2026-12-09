@@ -29,6 +29,25 @@ func textCandidateOpening(who, key, readAt string, holder uint64) string {
 // recorded one. It is the Err of a read counted as not made.
 const textCandidateOtherUUID = "server di alamat kandidat ber-server_uuid %s, bukan %s yang tercatat saat kunci dipasang"
 
+// textCandidateElsewhere is P251 (not in the spec): what the guard's
+// reason for a kept lock starts with when P248 is the cause. The usual
+// start, "kandidat tidak terjangkau", is false there: a server did answer,
+// it is another one.
+const textCandidateElsewhere = "kandidat tidak ditemukan di alamatnya: "
+
+// maxServerUUIDText bounds the server_uuid of whatever answered at the
+// candidate's address when it goes into a text (a real one has 36 bytes).
+const maxServerUUIDText = 80
+
+// candidateUnreachableReason is the guard's kept reason for a candidate
+// read st that did not answer as the candidate.
+func candidateUnreachableReason(st PeerState) string {
+	if st.OtherServer {
+		return textCandidateElsewhere + st.Err
+	}
+	return "kandidat tidak terjangkau: " + st.Err
+}
+
 // textLockChanged is P247 (not in the spec): the promote lock file was
 // removed or replaced between the check and the opening.
 const textLockChanged = "kunci promosi berubah selagi diperiksa; kunci tidak dibuka"
@@ -38,7 +57,7 @@ const textLockChanged = "kunci promosi berubah selagi diperiksa; kunci tidak dib
 // not made.
 func candidateAtLock(l PromoteLock, st PeerState) PeerState {
 	if st.Reachable && l.CandidateUUID != "" && st.ServerUUID != l.CandidateUUID {
-		return PeerState{Err: fmt.Sprintf(textCandidateOtherUUID, st.ServerUUID, l.CandidateUUID)}
+		return PeerState{OtherServer: true, Err: fmt.Sprintf(textCandidateOtherUUID, cutText(st.ServerUUID, maxServerUUIDText), l.CandidateUUID)}
 	}
 	return st
 }

@@ -35,6 +35,9 @@ type PeerState struct {
 	GTIDExecuted            string
 	ServerUUID              string
 	Err                     string
+	// OtherServer: not Reachable because the server that answered is not
+	// the one the promote lock recorded (candidateAtLock); Err says so.
+	OtherServer bool
 	// SignHeld: the sign ReadPeerSign was asked about is held on the
 	// peer (IS_USED_LOCK not NULL); SignHolder is the holder's
 	// connection id. Never set by ReadPeer.
