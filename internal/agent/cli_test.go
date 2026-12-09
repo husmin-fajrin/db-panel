@@ -924,9 +924,73 @@ func TestUnlockMasterLockChangedDuringQuestion(t *testing.T) {
 	}
 }
 
+// resetPersistProblems reads every RESET PERSIST of src that is not in a
+// whole-line // comment and returns what is wrong with each: no variable
+// name follows (a bare RESET PERSIST resets every persisted variable, and
+// a name built by concatenation or a format verb cannot be read here, so
+// it fails too), or the variable is read_only or super_read_only.
+// RESET PERSIST [IF EXISTS] <other name> passes.
+func resetPersistProblems(src string) []string {
+	var out []string
+	const stmt = "RESET PERSIST"
+	for off := 0; ; {
+		i := strings.Index(strings.ToUpper(src[off:]), stmt)
+		if i < 0 {
+			return out
+		}
+		at := off + i
+		off = at + len(stmt)
+		line := src[strings.LastIndex(src[:at], "\n")+1:]
+		if strings.HasPrefix(strings.TrimSpace(line), "//") {
+			continue
+		}
+		rest := strings.TrimLeft(src[off:], " \t\n")
+		if up := strings.ToUpper(rest); strings.HasPrefix(up, "IF EXISTS") {
+			rest = strings.TrimLeft(rest[len("IF EXISTS"):], " \t\n")
+		}
+		end := 0
+		for end < len(rest) && (rest[end] == '_' || rest[end] == '.' || rest[end] >= '0' && rest[end] <= '9' ||
+			rest[end] >= 'a' && rest[end] <= 'z' || rest[end] >= 'A' && rest[end] <= 'Z') {
+			end++
+		}
+		name := strings.ToLower(rest[:end])
+		switch {
+		case name == "":
+			out = append(out, "no readable variable name after RESET PERSIST")
+		case strings.HasSuffix(name, "read_only"):
+			out = append(out, "RESET PERSIST of "+name)
+		}
+	}
+}
+
+func TestResetPersistProblems(t *testing.T) {
+	for _, c := range []struct {
+		src  string
+		want int
+	}{
+		{`db.Exec("RESET PERSIST")`, 1},
+		{`db.Exec("RESET PERSIST read_only")`, 1},
+		{`db.Exec("RESET PERSIST IF EXISTS super_read_only")`, 1},
+		{`db.Exec("reset persist if exists super_read_only")`, 1}, // MySQL ignores case
+		{`db.Exec("RESET PERSIST @@persist.read_only")`, 1},
+		{`db.Exec("RESET PERSIST IF EXISTS skip_replica_start")`, 0},
+		{`db.Exec("RESET PERSIST skip_replica_start")`, 0},
+		{`db.Exec("RESET PERSIST IF EXISTS %s")`, 1},
+		{`db.Exec("RESET PERSIST " + name)`, 1},
+		{"// RESET PERSIST read_only is never sent", 0},
+		{"x := \"a\" // RESET PERSIST read_only", 1},
+	} {
+		if got := len(resetPersistProblems(c.src)); got != c.want {
+			t.Errorf("%q: %d problems %v, want %d", c.src, got, resetPersistProblems(c.src), c.want)
+		}
+	}
+}
+
 // TestNoResetPersistOfReadOnlyFlags (spec 5.4 item 2): no agent code
 // takes read_only or super_read_only out of the persisted set; every
-// path stores both explicitly (mysql.OpenWrites, mysql.LockWrites).
+// path stores both explicitly (mysql.OpenWrites, mysql.LockWrites). The
+// guard reads each RESET PERSIST statement, not the file: a statement
+// for another variable passes, a bare one or an unreadable one fails.
 func TestNoResetPersistOfReadOnlyFlags(t *testing.T) {
 	err := filepath.WalkDir(".", func(path string, e os.DirEntry, err error) error {
 		if err != nil {
@@ -939,8 +1003,8 @@ func TestNoResetPersistOfReadOnlyFlags(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if src := string(b); strings.Contains(src, "RESET PERSIST") && strings.Contains(src, "read_only") {
-			t.Errorf("%s holds RESET PERSIST and read_only", path)
+		for _, p := range resetPersistProblems(string(b)) {
+			t.Errorf("%s: %s", path, p)
 		}
 		return nil
 	})
