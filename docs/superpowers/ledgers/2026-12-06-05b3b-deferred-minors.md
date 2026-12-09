@@ -257,3 +257,12 @@
 - D10 m3: the unlock refusal for "another server at the candidate's address" still starts "tidak bisa dibaca" (guard got P251).
 - D10 m4: P250 is checked before the role refusal.
 - D10 (outside): comment at promote.go:672-674 says only releaseHold's proof or a repoint ends a hold; a restore without the own uuid also does.
+- D11: box text says "tetap terkunci" from the record alone.
+- D11: the not-locked outcome of "Buka master" says nothing about the candidate's hold.
+- D11: weak tests — window-token branch only runs if /confirm returns 200; TestResyncAllowedAfterOpenMaster passes if Resync is refused for another reason; web tests were written after the code.
+- D11: root-command text in the no-credential refusal omits the own-transactions condition.
+- D11: credential/CA stored on the master before the hold.
+- D11 (pre-existing): T9/T12b tell the operator to press "Buka kunci promote" when a transient read failure hides the box.
+- D11: unlockLogged allows one refusal log line per job per minute; a second quick refusal may be missing from the job log.
+- D11 re-review: P257's "another session may hold a table lock" exit also shows after a hold refusal that is not the sign-held one; no test that the box shows after P258; stale-state window of the recorded box state.
+- D11 re-review 2: nothing clears the unanswered-hold note when the lock record is stored open (harmless unless a job re-enters the box state).
