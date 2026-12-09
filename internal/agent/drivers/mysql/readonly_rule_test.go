@@ -1023,8 +1023,8 @@ func TestPromoteRollbackWithEarlierMarkerHoldsFormerMaster(t *testing.T) {
 		t.Errorf("marker %q, before %q", got, marker)
 	}
 	time.Sleep(time.Second)
-	if got := replState(t, r.rdb); got != "receiver OFF, applier ON" {
-		t.Errorf("replication after the hold: %s; want the receiver not started", got)
+	if got := replState(t, r.rdb); got != "receiver OFF, applier OFF" {
+		t.Errorf("replication after the hold: %s; want both threads stopped (a held restore stops the replication the relay-log step may have started)", got)
 	}
 }
 
