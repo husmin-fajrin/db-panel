@@ -395,7 +395,11 @@ func (r *Runner) OpenMaster(ctx context.Context, jobID, actor string, consented 
 		if herr.Code == UnlockHoldRefused {
 			herr.AfterUnanswered = r.holdWasUnanswered(jobID)
 		}
-		r.noteHoldUnanswered(jobID, herr.Code == UnlockHoldUnanswered)
+		// Only an unanswered hold sets the note; a refusal never clears it
+		// (the first hold may still stall): an answered hold does, below.
+		if herr.Code == UnlockHoldUnanswered {
+			r.noteHoldUnanswered(jobID, true)
+		}
 		r.logUnlockRefusal(jobID, herr)
 		return 0, herr
 	}

@@ -871,3 +871,45 @@ func TestOpenMasterConsentedCount(t *testing.T) {
 		}
 	})
 }
+
+// TestOpenMasterEveryRefusalAfterUnansweredHoldCarriesP257 (re-review N1):
+// the note of an unanswered hold is cleared only by an answered hold, never
+// by a refusal: every refused press carries P257 while the first hold
+// stalls, and once a hold is answered a later refusal is the agent's words
+// alone.
+func TestOpenMasterEveryRefusalAfterUnansweredHoldCarriesP257(t *testing.T) {
+	o := newOpenRig(t)
+	o.e.r.unlockTimeout = 200 * time.Millisecond
+	o.c.mu.Lock()
+	o.c.silent = map[string]bool{"mysql.holdCandidate": true}
+	o.c.mu.Unlock()
+	if _, err := o.e.r.OpenMaster(context.Background(), o.id, "admin", 1); err == nil || err.Error() != wantP252 {
+		t.Fatalf("first press = %v, want P252", err)
+	}
+	o.c.mu.Lock()
+	o.c.silent = nil
+	o.c.mu.Unlock()
+	o.c.fail("mysql.holdCandidate", signHeldWords)
+	want := "Pesan dari agent cand (bukan dari panel): " + signHeldWords + ". " + wantP257Tail
+	for i := 2; i <= 4; i++ {
+		_, err := o.e.r.OpenMaster(context.Background(), o.id, "admin", 1)
+		if ue, ok := errors.AsType[*UnlockLockError](err); !ok || ue.Code != UnlockHoldRefused || err.Error() != want {
+			t.Fatalf("press %d = %v, want\n%s", i, err, want)
+		}
+	}
+	if n := o.m.count("mysql.unlockPromote"); n != 0 {
+		t.Fatalf("mysql.unlockPromote sent %d times", n)
+	}
+	// An answered hold clears the note (here the unlock then refuses, the
+	// box stays); a later hold refusal is the agent's words alone.
+	o.holdAnswers(heldCandidateGTID)
+	o.m.fail("mysql.unlockPromote", "ditolak")
+	if _, err := o.e.r.OpenMaster(context.Background(), o.id, "admin", 1); err == nil {
+		t.Fatal("press 5: unlock not refused")
+	}
+	o.c.fail("mysql.holdCandidate", signHeldWords)
+	_, err := o.e.r.OpenMaster(context.Background(), o.id, "admin", 1)
+	if want := "Pesan dari agent cand (bukan dari panel): " + signHeldWords; err == nil || err.Error() != want {
+		t.Fatalf("press 6 = %v, want the agent's words alone:\n%s", err, want)
+	}
+}
