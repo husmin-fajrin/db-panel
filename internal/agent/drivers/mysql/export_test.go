@@ -203,6 +203,7 @@ const (
 	SignPromoteOpen           = signPromoteOpen
 	SignPromoteUnlock         = signPromoteUnlock
 	TextSignOpenHeld          = textSignOpenHeld
+	TextSignUnlockHeld        = textSignUnlockHeld
 	TextUnlockSignSeen        = textUnlockSignSeen
 	TextSignOpenHeldAfterOpen = textSignOpenHeldAfterOpen
 )
@@ -875,7 +876,7 @@ type Execer = execer
 // OpenWrites and LockWrites on: f wraps the real one.
 func SetFlagExec(f func(Execer) Execer) (restore func()) {
 	old := flagExec
-	flagExec = func(db *sql.DB) execer { return f(old(db)) }
+	flagExec = func(db execer) execer { return f(old(db)) }
 	return func() { flagExec = old }
 }
 

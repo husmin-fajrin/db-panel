@@ -433,8 +433,10 @@ func TestGuardUnlocksAfterGraceWhenStillReplica(t *testing.T) {
 	}
 	r.wantEvents()
 	r.tick(60 * time.Second)
-	if n := r.peer.count(); n != 2 {
-		t.Errorf("peer read %d times, want 2", n)
+	// The two reads of the grace, and one more under the master's unlock
+	// sign right before it opens.
+	if n := r.peer.count(); n != 3 {
+		t.Errorf("peer read %d times, want 3", n)
 	}
 	if sro, ro := readOnly(t, r.db); sro || ro {
 		t.Errorf("after the grace: super_read_only=%v read_only=%v, want both OFF", sro, ro)
@@ -770,8 +772,9 @@ func TestGuardChecksListedReplicasBeforeUnlock(t *testing.T) {
 		t.Fatalf("other replica read %d times at the first read of the candidate, want 0", n)
 	}
 	r.tick(time.Minute)
-	if got := reads(); len(got) != 1 || !got[0].Reachable || got[0].SuperReadOnly {
-		t.Fatalf("other replica reads = %+v, want one writable", got)
+	// Once before the master's unlock sign is taken and once under it.
+	if got := reads(); len(got) != 2 || !got[0].Reachable || got[0].SuperReadOnly || !got[1].Reachable || got[1].SuperReadOnly {
+		t.Fatalf("other replica reads = %+v, want two writable", got)
 	}
 	if sro, ro := readOnly(t, r.db); sro || ro {
 		t.Errorf("other replica writable without this server's transactions: super_read_only=%v read_only=%v, want unlocked", sro, ro)
@@ -1356,8 +1359,10 @@ func TestOldLockFileReadByName(t *testing.T) {
 			listed = append(listed, c)
 		}
 	}
-	if len(listed) != 1 || listed[0].Host != "db-c.example" || listed[0].ServerName != "" {
-		t.Errorf("listed replica reads = %+v, want one by the name db-c.example", listed)
+	// Read before the master's unlock sign is taken, and again under it.
+	if len(listed) != 2 || listed[0].Host != "db-c.example" || listed[0].ServerName != "" ||
+		listed[1].Host != "db-c.example" || listed[1].ServerName != "" {
+		t.Errorf("listed replica reads = %+v, want two by the name db-c.example", listed)
 	}
 	if sro, ro := readOnly(t, r.db); sro || ro {
 		t.Errorf("super_read_only=%v read_only=%v, want unlocked", sro, ro)

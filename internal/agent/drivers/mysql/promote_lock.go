@@ -57,6 +57,11 @@ const (
 	// removed), which runs on its own context: never on what the replica
 	// reads left of the tick's.
 	unlockTimeout = 10 * time.Second
+	// signRoundBudget bounds the guard's hold of the master's unlock sign:
+	// the sign, the candidate's read, the listed replicas' reads (up to
+	// maxLockReads, maxPeerReads at a time, peerTimeout each) and the
+	// opening (unlockTimeout).
+	signRoundBudget = time.Minute
 	// maxPeerReads is how many replicas are read at once (readPeers).
 	maxPeerReads = 16
 	// maxLockReads is how many host:port reads lockForPromote makes at
@@ -214,10 +219,11 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 	// The credential must log in to the candidate now: unlockPromote, the
 	// guard, the quarantine and the repoints all read it with this
 	// account, and a wrong one would only show after writes moved.
-	if st := readPeer(ctx, dialAt(p.Candidate, addr), peerTimeout); !st.Reachable {
+	cst := readPeer(ctx, dialAt(p.Candidate, addr), peerTimeout)
+	if !cst.Reachable {
 		return res, &commands.ParamError{Msg: fmt.Sprintf(
 			"kandidat %s tidak bisa dibaca dengan akun replikasi (%s); periksa akun %s dan sandinya di kandidat. Master tidak dikunci",
-			key, st.Err, p.Candidate.User)}
+			key, cst.Err, p.Candidate.User)}
 	}
 	ports, fullAt := d.recordedPorts(seenPorts)
 	if !fullAt.IsZero() {
@@ -258,7 +264,7 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 	// for a lock found standing at the write (nothing written, nothing
 	// sent); every other error from the write on goes through
 	// notRefusal, so none of them can ever answer bad_params.
-	res, err = d.takeLock(ctx, db, p, key, addr, readable, readableAt)
+	res, err = d.takeLock(ctx, db, p, key, addr, cst.ServerUUID, readable, readableAt)
 	if stands, ok := errors.AsType[*lockStandsError](err); ok {
 		return res, stands.pe
 	}
@@ -279,7 +285,7 @@ type lockStandsError struct{ pe *commands.ParamError }
 func (e *lockStandsError) Error() string { return e.pe.Error() }
 
 // takeLock writes the promote lock file for p's candidate (key, matched
-// at addr, readable: the other replicas read, readableAt: the address
+// at addr, candUUID: its server_uuid as read, readable: the other replicas read, readableAt: the address
 // each answered at) and then locks MySQL (LockWrites). The caller holds
 // promoteMu.
 //
@@ -288,7 +294,7 @@ func (e *lockStandsError) Error() string { return e.pe.Error() }
 // replaced, and the lock is refused (lockStandsError) with nothing written
 // or sent. When the first lock statement fails, the file is removed only
 // when nothing was locked for certain (firstLockFailed, M-4).
-func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromoteParams, key, addr string, readable []string,
+func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromoteParams, key, addr, candUUID string, readable []string,
 	readableAt map[string]string) (proto.LockForPromoteResult, error) {
 	var res proto.LockForPromoteResult
 	// The lock file first: a failure or a crash after it leaves a lock
@@ -297,7 +303,8 @@ func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromot
 	// lock file keeps whole seconds.
 	res.LockedAt = d.now().UTC().Truncate(time.Second)
 	res.Deadline = res.LockedAt.Add(time.Duration(p.TimeoutSec) * time.Second)
-	cur, written, err := writeLock(d.pins, PromoteLock{Candidate: key, Addr: addr, Deadline: res.Deadline, Readable: readable, ReadableAt: readableAt})
+	cur, written, err := writeLock(d.pins, PromoteLock{Candidate: key, Addr: addr, Deadline: res.Deadline, Readable: readable, ReadableAt: readableAt,
+		CandidateUUID: candUUID})
 	if err != nil {
 		return res, fmt.Errorf("kunci promosi gagal ditulis, master tidak dikunci: %w", err)
 	}
@@ -521,9 +528,21 @@ func lockReadTargets(cred proto.PeerCred, candAddr string, candPort int, hosts [
 // that is locked for applications only (read_only ON, super_read_only
 // OFF): not proved a replica, so this server is not opened past it.
 func readListed(ctx context.Context, cred proto.PeerCred, list []string, at map[string]string, uuid string) (unreadable []string, writable string, appsLocked []string) {
+	unreadable, writable, appsLocked, _ = readListedSign(ctx, cred, list, at, uuid, "")
+	return unreadable, writable, appsLocked
+}
+
+// readListedSign is readListed that, with a sign, reads each entry with
+// readPeerSign: an entry whose sign reads held is not counted in the
+// other results; the first such entry, in list order, is held (the lock
+// is kept for it, its sign being a statement of its own that may open
+// writes there).
+func readListedSign(ctx context.Context, cred proto.PeerCred, list []string, at map[string]string, uuid, sign string) (unreadable []string,
+	writable string, appsLocked []string, held *heldReplica) {
 	var creds []proto.PeerCred
 	var idx []int // idx[i]: the index in list of creds[i]
 	bad := make([]bool, len(list))
+	readAt := make([]string, len(list))
 	for i, e := range list {
 		h, ps, err := net.SplitHostPort(e)
 		port, perr := strconv.Atoi(ps)
@@ -536,16 +555,23 @@ func readListed(ctx context.Context, cred proto.PeerCred, list []string, at map[
 		if a, ok := at[e]; ok {
 			c = dialAt(c, a)
 		}
+		readAt[i] = peerKey(c)
 		creds, idx = append(creds, c), append(idx, i)
 	}
 	sts := make([]PeerState, len(list))
-	for j, st := range readPeers(ctx, creds) {
+	for j, st := range readPeersSign(ctx, creds, sign) {
 		sts[idx[j]] = st
 	}
 	for i, e := range list {
 		st := sts[i]
 		if bad[i] {
 			st = PeerState{}
+		}
+		if sign != "" && st.Reachable && st.SignHeld {
+			if held == nil {
+				held = &heldReplica{Key: e, ReadAt: readAt[i], Holder: st.SignHolder}
+			}
+			continue
 		}
 		switch listedVerdict(st, uuid) {
 		case listedUnread:
@@ -558,7 +584,7 @@ func readListed(ctx context.Context, cred proto.PeerCred, list []string, at map[
 			appsLocked = append(appsLocked, e)
 		}
 	}
-	return unreadable, writable, appsLocked
+	return unreadable, writable, appsLocked, held
 }
 
 // listed is what one listed replica's read says to this server
@@ -595,6 +621,12 @@ func listedVerdict(st PeerState, uuid string) listed {
 // read not started before ctx ends is not made: its state is unreachable.
 // Every read has ended when it returns.
 func readPeers(ctx context.Context, creds []proto.PeerCred) []PeerState {
+	return readPeersSign(ctx, creds, "")
+}
+
+// readPeersSign is readPeers that, with a sign, reads each cred with
+// readPeerSign.
+func readPeersSign(ctx context.Context, creds []proto.PeerCred, sign string) []PeerState {
 	sts := make([]PeerState, len(creds))
 	sem := make(chan struct{}, maxPeerReads)
 	var wg sync.WaitGroup
@@ -616,7 +648,11 @@ func readPeers(ctx context.Context, creds []proto.PeerCred) []PeerState {
 		}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			sts[i] = readPeer(ctx, c, peerTimeout)
+			if sign != "" {
+				sts[i] = readPeerSign(ctx, c, peerTimeout, sign)
+			} else {
+				sts[i] = readPeer(ctx, c, peerTimeout)
+			}
 		})
 	}
 	wg.Wait()
@@ -633,7 +669,7 @@ func (d *Driver) now() time.Time {
 
 // unlockPromote cancels the lock while its candidate c is reachable and
 // still read-only, and every replica the lock lists (Readable) is read
-// with c's account: one that cannot be read keeps the lock; one that is a
+// with c's account, all under this server's unlock sign (openUnderSign): one that cannot be read keeps the lock; one that is a
 // writable master holding this server's transactions quarantines this
 // server, as the guard does. The caller holds promoteMu.
 func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred) error {
@@ -655,67 +691,79 @@ func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred) er
 			"alamat kandidat %s tidak tercatat di kunci promosi, kandidat tidak bisa diperiksa; buka kunci di server ini dengan: sudo dbpanel agent unlock-master", key)}
 	}
 	at := dialAt(c, addr)
-	cst := readPeer(ctx, at, peerTimeout)
-	if !cst.Reachable || AppsWrite(cst.ReadOnly) {
-		return unlockCandidateRefusal(key, peerKey(at), cst, l.Deadline)
-	}
 	db, err := openAdmin(ctx, h)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	// A candidate whose set says nothing of its transactions may hold
-	// writes of its own: unknown, never "nothing own" (P91).
-	if candidateSetUnknown(cst.GTIDExecuted) {
-		return &commands.ParamError{Msg: candidateSetUnknownText(key, peerKey(at), "tidak dibuka")}
-	}
-	// A candidate not writable for applications that holds transactions
-	// this server lacks took writes of its own: this master stays locked,
-	// and the way out is the administrator's (unlockOwnText).
-	own, err := peerOwnWrites(ctx, db, cst.GTIDExecuted)
-	if err != nil {
-		return fmt.Errorf("%w; kunci tidak dibuka", err)
-	}
-	if own != "" {
-		return &commands.ParamError{Msg: unlockOwnText(key, peerKey(at), own)}
-	}
-	if err := unlockCandidateRefusal(key, peerKey(at), cst, l.Deadline); err != nil {
-		return err
+	// The candidate is read, and the listed replicas, under this server's
+	// own unlock sign (openUnderSign); check is what this command asks of
+	// the candidate's read.
+	check := func(cst PeerState) error {
+		if !cst.Reachable || AppsWrite(cst.ReadOnly) {
+			return unlockCandidateRefusal(key, peerKey(at), cst, l.Deadline)
+		}
+		// A candidate whose set says nothing of its transactions may hold
+		// writes of its own: unknown, never "nothing own" (P91).
+		if candidateSetUnknown(cst.GTIDExecuted) {
+			return &commands.ParamError{Msg: candidateSetUnknownText(key, peerKey(at), "tidak dibuka")}
+		}
+		// A candidate not writable for applications that holds
+		// transactions this server lacks took writes of its own: this
+		// master stays locked, and the way out is the administrator's
+		// (unlockOwnText).
+		own, err := peerOwnWrites(ctx, db, cst.GTIDExecuted)
+		if err != nil {
+			return fmt.Errorf("%w; kunci tidak dibuka", err)
+		}
+		if own != "" {
+			return &commands.ParamError{Msg: unlockOwnText(key, peerKey(at), own)}
+		}
+		return unlockCandidateRefusal(key, peerKey(at), cst, l.Deadline)
 	}
 	// Another replica may have been promoted meanwhile (an emergency
 	// promote with this server out of reach): every replica readable when
-	// the lock was set is read first, as the guard does (spec 5.4).
-	uuid, err := serverUUID(ctx, db)
-	if err != nil {
-		return err
-	}
-	unreadable, writable, appsLocked := readListed(ctx, c, l.Readable, l.ReadableAt, uuid)
-	switch {
-	case writable != "":
-		d.warn("unlock refused: another replica is a writable master with this server's transactions; quarantining",
-			"candidate", key, "new_source", writable)
-		if _, err := d.selfQuarantine(ctx, writable, l.ReadableAt[writable]); err != nil {
-			return fmt.Errorf("replika %s sudah menjadi master yang bisa ditulis dengan transaksi server ini; karantina gagal: %w", writable, err)
-		}
-		return &commands.ParamError{Msg: fmt.Sprintf("replika %s sudah menjadi master yang bisa ditulis dengan transaksi server ini; "+
-			"server ini dikarantina, kunci tidak dibuka", writable)}
-	case len(unreadable) > 0:
-		return &commands.ParamError{Msg: fmt.Sprintf("replika yang terbaca saat kunci dipasang tidak bisa dibaca sekarang (%s); "+
-			"kunci tidak dibuka", strings.Join(unreadable, ", "))}
-	case len(appsLocked) > 0:
-		return &commands.ParamError{Msg: listedAppsLockedText(appsLocked, len(appsLocked)) +
-			`; kunci tidak dibuka. Tekan "Buka kunci promote" lagi sesudah replika itu terkunci penuh. ` + unlockBySelfText(l.Deadline)}
-	}
-	// Both flags stored OFF; on an error the lock file stays and the
+	// the lock was set is read as well, as the guard does (spec 5.4).
+	// Both flags are stored OFF; on an error the lock file stays and the
 	// guard locks again on its next round (fail closed).
-	if err := OpenWrites(ctx, flagExec(db)); err != nil {
-		return err
-	}
-	if err := d.pins.ClearLock(); err != nil {
-		return fmt.Errorf("MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %w", err)
+	_, err = d.openUnderSign(ctx, h, l, c, check)
+	if err != nil {
+		return d.unlockOpenRefusal(ctx, l, key, err)
 	}
 	d.guard.reset(nil)
 	return nil
+}
+
+// unlockOpenRefusal is mysql.unlockPromote's answer to openUnderSign's
+// error err: the refusal each reason stands for.
+func (d *Driver) unlockOpenRefusal(ctx context.Context, l PromoteLock, key string, err error) error {
+	if kr, ok := errors.AsType[*keepReason](err); ok {
+		return &commands.ParamError{Msg: kr.Reason}
+	}
+	if errors.Is(err, errLockChanged) {
+		return &commands.ParamError{Msg: textLockChanged}
+	}
+	if qn, ok := errors.AsType[*quarantineNeeded](err); ok {
+		d.warn("unlock refused: another replica is a writable master with this server's transactions; quarantining",
+			"candidate", key, "new_source", qn.NewSource)
+		if _, err := d.selfQuarantine(ctx, qn.NewSource, l.ReadableAt[qn.NewSource]); err != nil {
+			return fmt.Errorf("replika %s sudah menjadi master yang bisa ditulis dengan transaksi server ini; karantina gagal: %w", qn.NewSource, err)
+		}
+		return &commands.ParamError{Msg: fmt.Sprintf("replika %s sudah menjadi master yang bisa ditulis dengan transaksi server ini; "+
+			"server ini dikarantina, kunci tidak dibuka", qn.NewSource)}
+	}
+	if lk, ok := errors.AsType[*listedKept](err); ok {
+		switch {
+		case lk.Held != nil:
+			return &commands.ParamError{Msg: textCandidateOpening("replika", lk.Held.Key, lk.Held.ReadAt, lk.Held.Holder)}
+		case len(lk.Unreadable) > 0:
+			return &commands.ParamError{Msg: fmt.Sprintf("replika yang terbaca saat kunci dipasang tidak bisa dibaca sekarang (%s); "+
+				"kunci tidak dibuka", strings.Join(lk.Unreadable, ", "))}
+		}
+		return &commands.ParamError{Msg: listedAppsLockedText(lk.AppsLocked, len(lk.AppsLocked)) +
+			`; kunci tidak dibuka. Tekan "Buka kunci promote" lagi sesudah replika itu terkunci penuh. ` + unlockBySelfText(l.Deadline)}
+	}
+	return err
 }
 
 // unlockCandidateRefusal refuses unlockPromote on the candidate's read
@@ -967,7 +1015,15 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		d.keepLock(now, key, "alamat kandidat tidak tercatat di kunci promosi, kandidat tidak bisa diperiksa")
 		return nil
 	}
-	st := readPeer(ctx, dialAt(*g.cred, addr), peerTimeout)
+	st := candidateAtLock(l, readPeerSign(ctx, dialAt(*g.cred, addr), peerTimeout, signPromoteOpen))
+	if st.Reachable && st.SignHeld {
+		// The candidate is opening writes now (or another session of its
+		// MySQL holds the sign): not a read-only read, the grace starts
+		// over and the lock is read again after lockRecheck.
+		g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck)
+		d.keepLock(now, key, textCandidateOpening("kandidat", key, peerKey(dialAt(*g.cred, addr)), st.SignHolder))
+		return nil
+	}
 	step := guardCandidateStep(st, !g.graceAt.IsZero())
 	if step != guardUnreachable && step != guardPromoted {
 		// Whatever its flags read, a candidate holding transactions this
@@ -995,16 +1051,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck)
 		d.keepLock(now, key, "kandidat tidak terjangkau: "+st.Err)
 	case guardPromoted:
-		uuid, err := serverUUID(ctx, db)
-		if err != nil {
-			return err
-		}
-		if gtidHasUUID(st.GTIDExecuted, uuid) {
-			_, err := d.selfQuarantine(ctx, key, addr)
-			return err
-		}
-		g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck)
-		d.keepLock(now, key, "kandidat bisa ditulis tetapi gtid_executed-nya tidak memuat transaksi server ini")
+		return d.guardPromotedStep(ctx, db, l, now, st)
 	case guardAppsLocked:
 		// Neither promoted nor proved a replica: the master is not opened
 		// on it; the grace starts over once it reads read-only.
@@ -1050,41 +1097,130 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 			return nil
 		}
 		// Every listed replica read read-only (or writable without this
-		// server's transactions): open, on a context of its own so that
-		// what the reads left of the tick's never cuts the unlock short.
+		// server's transactions): open, under this server's own sign
+		// (openUnderSign reads the candidate and the replicas once more
+		// under it).
 		guardRaceHook("before-open")
-		// The reads above take up to a minute: the lock file is read
-		// again, and writes open only under the very lock the round
-		// read. One removed meanwhile (unlock-master) or replaced (then
-		// lock-master) is left to the next round; one that cannot be read
-		// keeps MySQL locked. The re-read, the open and the removal are
-		// one critical section under the lock file's flock (Task 20a M2):
-		// no other writer's lock written in between is removed. A flock
-		// that cannot be had leaves the lock to the next round.
-		unflock, err := d.pins.flockLock()
+		h, err := d.host()
 		if err != nil {
 			return err
 		}
-		defer unflock()
-		if cur, ok, err := d.pins.ReadLock(); err != nil || !ok || cur.Candidate != l.Candidate || !cur.Deadline.Equal(l.Deadline) {
-			return err
-		}
-		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
+		// On a context of its own, bounded: what the reads above left of
+		// the tick's never cuts the opening short, and the sign is held
+		// for one round at most.
+		octx, cancel := context.WithTimeout(context.WithoutCancel(ctx), signRoundBudget)
 		defer cancel()
-		// Both flags stored OFF; on an error the lock file stays and the
-		// next round locks again, then reads the candidate again.
-		if err := OpenWrites(uctx, flagExec(db)); err != nil {
+		check := func(st PeerState) error { return d.guardUnderSignCheck(octx, db, l, st) }
+		_, err = d.openUnderSign(octx, h, l, *g.cred, check)
+		return d.guardOpenResult(ctx, db, l, now, err)
+	}
+	return nil
+}
+
+// guardPromotedStep is guardExpired on a candidate read writable: it
+// holds this server's transactions (this server is quarantined under it)
+// or it does not (the lock stays).
+func (d *Driver) guardPromotedStep(ctx context.Context, db *sql.DB, l PromoteLock, now time.Time, st PeerState) error {
+	g := &d.guard
+	key, addr := l.Candidate, lockAddr(l)
+	uuid, err := serverUUID(ctx, db)
+	if err != nil {
+		return err
+	}
+	if gtidHasUUID(st.GTIDExecuted, uuid) {
+		_, err := d.selfQuarantine(ctx, key, addr)
+		return err
+	}
+	g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck)
+	d.keepLock(now, key, "kandidat bisa ditulis tetapi gtid_executed-nya tidak memuat transaksi server ini")
+	return nil
+}
+
+// guardUnderSignCheck is the guard's rule for the candidate's read st
+// under the master's unlock sign: the same as at the second read (it must
+// read read-only for every account, hold nothing of its own), and
+// anything else leaves the lock, as the rounds before did.
+func (d *Driver) guardUnderSignCheck(ctx context.Context, db *sql.DB, l PromoteLock, st PeerState) error {
+	g := &d.guard
+	key := l.Candidate
+	readAt := peerKey(dialAt(*g.cred, lockAddr(l)))
+	step := guardCandidateStep(st, true)
+	if step != guardUnreachable && step != guardPromoted {
+		if candidateSetUnknown(st.GTIDExecuted) {
+			return &keepReason{Reason: candidateSetUnknownText(key, readAt, "dipertahankan")}
+		}
+		own, err := peerOwnWrites(ctx, db, st.GTIDExecuted)
+		if err != nil {
 			return err
 		}
-		guardRaceHook("open-window")
-		if err := d.pins.removeLockFile(); err != nil {
-			return fmt.Errorf("MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %w", err)
+		if own != "" {
+			return &keepReason{Reason: keptOwnText(key, readAt, own)}
 		}
+	}
+	switch step {
+	case guardUnreachable:
+		return &keepReason{Reason: "kandidat tidak terjangkau: " + st.Err}
+	case guardPromoted:
+		return &candidatePromoted{St: st}
+	case guardAppsLocked:
+		return &keepReason{Reason: candidateAppsLockedText(key, readAt) + keptAppsLockedTail}
+	}
+	return nil
+}
+
+// guardOpenResult is guardExpired's handling of what openUnderSign
+// answered: opened (nil), or the lock left for a reason, which is
+// reported the way every other kept lock is.
+func (d *Driver) guardOpenResult(ctx context.Context, db *sql.DB, l PromoteLock, now time.Time, err error) error {
+	g := &d.guard
+	key := l.Candidate
+	restart := func() { g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck) }
+	if err == nil {
 		g.reset(nil)
 		d.warn("promote lock expired with the candidate still a replica; master unlocked", "candidate", key)
 		d.enqueue(proto.EventLockExpired, proto.LockExpiredEvent{Action: "unlocked", Candidate: key})
+		return nil
 	}
-	return nil
+	if errors.Is(err, errLockChanged) {
+		// Removed (unlock-master) or replaced since the round read it:
+		// left to the next round.
+		return nil
+	}
+	if kr, ok := errors.AsType[*keepReason](err); ok {
+		restart()
+		d.keepLock(now, key, kr.Reason, kr.Hosts...)
+		return nil
+	}
+	if cp, ok := errors.AsType[*candidatePromoted](err); ok {
+		restart()
+		return d.guardPromotedStep(ctx, db, l, now, cp.St)
+	}
+	if qn, ok := errors.AsType[*quarantineNeeded](err); ok {
+		d.warnLimited("promote lock expired but another replica is a writable master with this server's transactions; quarantining",
+			"candidate", key, "new_source", qn.NewSource)
+		_, err := d.selfQuarantine(ctx, qn.NewSource, l.ReadableAt[qn.NewSource])
+		return err
+	}
+	if lk, ok := errors.AsType[*listedKept](err); ok {
+		switch {
+		case lk.Held != nil:
+			restart()
+			d.keepLock(now, key, textCandidateOpening("replika", lk.Held.Key, lk.Held.ReadAt, lk.Held.Holder))
+		case len(lk.Unreadable) > 0:
+			restart()
+			d.keepLock(now, key, "replika yang terbaca saat kunci dipasang tidak bisa dibaca sekarang", lk.Unreadable...)
+		default:
+			// The candidate read read-only at the reads: the grace stays,
+			// as at the reads before.
+			g.nextRead = now.Add(lockRecheck)
+			d.warnLimited("promote lock expired but a listed replica is locked for applications only; lock kept",
+				"candidate", key, "hosts", lk.AppsLocked)
+			d.keepLock(now, key, listedAppsLockedText(lk.AppsLocked, maxReasonHosts)+
+				"; sesudah itu master ini membuka kuncinya sendiri pada pemeriksaan berikutnya (tiap menit)")
+		}
+		return nil
+	}
+	return err
 }
 
 // keptAppsLockedTail (P102, not in the spec) ends the guard's reason for

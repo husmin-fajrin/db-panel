@@ -119,6 +119,9 @@ type PromoteLock struct {
 	// ReadableAt maps a Readable entry (host:port) to the address
 	// that answered when the lock was set; an older agent's lock has none.
 	ReadableAt map[string]string
+	// CandidateUUID is the candidate's server_uuid read when the lock was
+	// set; "" in an older agent's lock.
+	CandidateUUID string
 }
 
 // lockAddr is the address the candidate of l is read at: Addr, else the
@@ -145,6 +148,8 @@ type lockJSON struct {
 	// ReadableAt (K32) is PromoteLock.ReadableAt as pairs sorted by key.
 	// An older agent skips it and reads Readable by name.
 	ReadableAt []lockPeerJSON `json:"readable_at,omitempty"`
+	// CandidateUUID is PromoteLock.CandidateUUID; an older agent skips it.
+	CandidateUUID string `json:"candidate_uuid,omitempty"`
 }
 
 // lockPeerJSON is one Readable entry (Key, host:port) and the address it
@@ -290,7 +295,7 @@ func (p *Pins) writeLockFile(l PromoteLock) error {
 		at = append(at, lockPeerJSON{Key: k, Addr: l.ReadableAt[k]})
 	}
 	return writeJSON(p.path(LockFile), lockJSON{Candidate: l.Candidate, Addr: l.Addr, Deadline: l.Deadline.UTC().Format(time.RFC3339),
-		Readable: l.Readable, ReadableAt: at})
+		Readable: l.Readable, ReadableAt: at, CandidateUUID: l.CandidateUUID})
 }
 
 // ReadLock reads the promote lock; ok is false when there is none. A lock
@@ -318,7 +323,8 @@ func (p *Pins) ReadLock() (PromoteLock, bool, error) {
 			"sudo dbpanel agent unlock-master menghapusnya dan membuka MySQL tanpa memeriksa kandidat atau replika mana pun, "+
 			"jadi pastikan dulu tidak ada replika yang sudah menjadi master", p.path(LockFile))
 	}
-	return PromoteLock{Candidate: v.Candidate, Addr: v.Addr, Deadline: d, Readable: v.Readable, ReadableAt: at}, true, nil
+	return PromoteLock{Candidate: v.Candidate, Addr: v.Addr, Deadline: d, Readable: v.Readable, ReadableAt: at,
+		CandidateUUID: v.CandidateUUID}, true, nil
 }
 
 // afterForgetRead runs in ForgetLockHost between reading the lock and

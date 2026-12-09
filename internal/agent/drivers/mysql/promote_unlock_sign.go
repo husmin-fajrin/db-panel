@@ -1,0 +1,172 @@
+package mysql
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+// The master's side of the intent signs (design item 1, D8): the guard
+// and mysql.unlockPromote open the master's promote lock only through
+// openUnderSign. Lock order: promoteMu, then the sign, then the lock
+// file's flock; nothing that holds the flock waits for a sign (a sign is
+// only ever taken with GET_LOCK(sign, 0)).
+
+// textCandidateOpening is P132 (design D3): the candidate's (or a listed
+// replica's) open sign reads held. who is "kandidat" or "replika", key
+// its host:port, readAt where it was read, holder the connection id that
+// holds the sign.
+func textCandidateOpening(who, key, readAt string, holder uint64) string {
+	return fmt.Sprintf("%s %s (dibaca di %s) sedang membuka tulis, atau sambungan lain di MySQL-nya memegang tanda itu (id %d); kunci tidak dibuka",
+		who, key, readAt, holder)
+}
+
+// textCandidateOtherUUID is P248 (not in the spec): the server that
+// answered at the candidate's recorded address is not the one the lock
+// recorded. The first %s is the answering server_uuid, the second the
+// recorded one. It is the Err of a read counted as not made.
+const textCandidateOtherUUID = "server di alamat kandidat ber-server_uuid %s, bukan %s yang tercatat saat kunci dipasang"
+
+// textLockChanged is P247 (not in the spec): the promote lock file was
+// removed or replaced between the check and the opening.
+const textLockChanged = "kunci promosi berubah selagi diperiksa; kunci tidak dibuka"
+
+// candidateAtLock is st, unless the lock records the candidate's
+// server_uuid and another server answered: then it is a read that was
+// not made.
+func candidateAtLock(l PromoteLock, st PeerState) PeerState {
+	if st.Reachable && l.CandidateUUID != "" && st.ServerUUID != l.CandidateUUID {
+		return PeerState{Err: fmt.Sprintf(textCandidateOtherUUID, st.ServerUUID, l.CandidateUUID)}
+	}
+	return st
+}
+
+// keepReason is a decision to leave the lock this round, with the
+// operator's reason (and the hosts the reason is about, when it is that
+// they could not be read).
+type keepReason struct {
+	Reason string
+	Hosts  []string
+}
+
+func (e *keepReason) Error() string { return e.Reason }
+
+// candidatePromoted is the candidate reading writable under the sign:
+// not a reason to open, and the caller handles it as it handles a
+// promoted candidate.
+type candidatePromoted struct{ St PeerState }
+
+func (e *candidatePromoted) Error() string { return "kandidat bisa ditulis" }
+
+// quarantineNeeded is a listed replica found writable with this server's
+// transactions: this server is quarantined under it, never opened.
+type quarantineNeeded struct{ NewSource string }
+
+func (e *quarantineNeeded) Error() string { return "replika " + e.NewSource + " bisa ditulis" }
+
+// heldReplica is a listed replica whose open sign read held.
+type heldReplica struct {
+	Key, ReadAt string
+	Holder      uint64
+}
+
+// listedKept is the listed replicas' read under the sign keeping the
+// lock: replicas not read, locked for applications only, or holding
+// their open sign.
+type listedKept struct {
+	Unreadable, AppsLocked []string
+	Held                   *heldReplica
+}
+
+func (e *listedKept) Error() string { return "replika dalam daftar belum siap; kunci tidak dibuka" }
+
+// errLockChanged: the lock file was removed or replaced since the round
+// read it; nothing was sent and the next round decides.
+var errLockChanged = errors.New(textLockChanged)
+
+// openUnderSign opens the master's promote lock l the one way the guard
+// and mysql.unlockPromote do: it takes the unlock sign (never waiting),
+// reads the candidate (its open sign first) and the listed replicas under
+// it, sends both opening statements on the sign's own session, removes
+// the lock file, and only then gives the sign up.
+//
+// check decides on the candidate's read, the guard's and the unlock's
+// rules differing: a non-nil error from it leaves the lock. kept is true
+// whenever the lock was deliberately left (the sign not available, the
+// candidate's or a replica's sign held, check, the listed replicas, a
+// lock file that changed); err then says why (keepReason, candidatePromoted,
+// quarantineNeeded, listedKept, errLockChanged, or check's own error).
+// kept is false with an error when something failed (a statement, the
+// lock file): the lock file stays unless both statements are known done.
+// A failure past the first statement leaves the lock file, and the guard
+// locks again on its next round.
+func (d *Driver) openUnderSign(ctx context.Context, h Host, l PromoteLock, cred proto.PeerCred,
+	check func(st PeerState) error) (kept bool, err error) {
+	addr := lockAddr(l)
+	if addr == "" {
+		return true, &keepReason{Reason: "alamat kandidat tidak tercatat di kunci promosi, kandidat tidak bisa diperiksa"}
+	}
+	s, err := takeSign(ctx, h, signPromoteUnlock)
+	if held, ok := errors.AsType[signHeldError](err); ok {
+		return true, &keepReason{Reason: held.Error()}
+	}
+	if err != nil {
+		return false, err
+	}
+	// Released last: the lock file is gone (or kept for good) before.
+	defer s.Close()
+
+	at := dialAt(cred, addr)
+	st := candidateAtLock(l, readPeerSign(ctx, at, peerTimeout, signPromoteOpen))
+	if st.Reachable && st.SignHeld {
+		return true, &keepReason{Reason: textCandidateOpening("kandidat", l.Candidate, peerKey(at), st.SignHolder)}
+	}
+	if err := check(st); err != nil {
+		return true, err
+	}
+
+	var uuid string
+	if err := s.Conn().QueryRowContext(ctx, "SELECT @@global.server_uuid").Scan(&uuid); err != nil {
+		return false, fmt.Errorf("baca server_uuid: %w", err)
+	}
+	unreadable, writable, appsLocked, held := readListedSign(ctx, cred, l.Readable, l.ReadableAt, uuid, signPromoteOpen)
+	switch {
+	case writable != "":
+		return true, &quarantineNeeded{NewSource: writable}
+	case held != nil || len(unreadable) > 0 || len(appsLocked) > 0:
+		return true, &listedKept{Unreadable: unreadable, AppsLocked: appsLocked, Held: held}
+	}
+
+	// The re-read, the opening and the removal are one critical section
+	// under the lock file's flock (Task 20a M2): no other writer's lock
+	// written in between is removed.
+	unflock, err := d.pins.flockLock()
+	if err != nil {
+		return false, err
+	}
+	defer unflock()
+	cur, ok, err := d.pins.ReadLock()
+	if err != nil {
+		return false, err
+	}
+	if !ok || cur.Candidate != l.Candidate || !cur.Deadline.Equal(l.Deadline) {
+		return true, errLockChanged
+	}
+	// On its own context: what the reads left of the caller's never cuts
+	// the opening short, and a cancel never stops it half way.
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
+	defer cancel()
+	// Both flags stored OFF, on the session that holds the sign; on an
+	// error the lock file stays and the next round locks again.
+	if err := OpenWrites(uctx, flagExec(s.Conn())); err != nil {
+		return false, err
+	}
+	guardRaceHook("open-window")
+	if err := d.pins.removeLockFile(); err != nil {
+		return false, fmt.Errorf("MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %w", err)
+	}
+	guardRaceHook("opened")
+	return false, nil
+}

@@ -2,7 +2,6 @@ package mysql
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 )
 
@@ -70,5 +69,6 @@ func LockWrites(ctx context.Context, db execer) (locked bool, err error) {
 }
 
 // flagExec is the execer the driver's lock and unlock paths send
+// (a pool, or the session that holds the master's unlock sign)
 // OpenWrites and LockWrites on; tests replace it to fail one statement.
-var flagExec = func(db *sql.DB) execer { return db }
+var flagExec = func(db execer) execer { return db }

@@ -38,6 +38,11 @@ const textSignOpenHeld = `tanda "sedang membuka tulis" di MySQL server ini dipeg
 const textSignOpenHeldAfterOpen = `tanda "sedang membuka tulis" di MySQL server ini dipegang sambungan lain (id %s), ` +
 	"jadi perintah pembuka tulis berikutnya tidak dikirim"
 
+// textSignUnlockHeld is P246 (design D8): the master's own unlock sign is
+// held by another session, so its agent does not open the promote lock
+// this time. %s is the holder's connection id, or "tidak diketahui".
+const textSignUnlockHeld = `tanda buka-kunci di MySQL master ini dipegang sambungan lain (id %s); kunci tidak dibuka`
+
 // textUnlockSignSeen is P131 (design D2): the old master's unlock sign is
 // held. The first %s is the old master's host:port, %d the holder's
 // connection id.
@@ -85,9 +90,13 @@ func (e signHeldError) Error() string {
 	if e.Holder != 0 {
 		holder = strconv.FormatUint(e.Holder, 10)
 	}
-	if e.Sign == signPromoteOpen {
+	switch e.Sign {
+	case signPromoteOpen:
 		return fmt.Sprintf(textSignOpenHeld, holder)
+	case signPromoteUnlock:
+		return fmt.Sprintf(textSignUnlockHeld, holder)
 	}
+	// Not reachable: takeSign is called with the two signs above only.
 	return fmt.Sprintf("sign %s is held by connection %s", e.Sign, holder)
 }
 
