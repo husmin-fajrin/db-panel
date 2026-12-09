@@ -51,7 +51,7 @@ var agentCommands = []string{
 	"mysql.stopReplica", "mysql.resetReplica", "mysql.waitSynced", "mysql.startUntil", "mysql.dropDatabases",
 	"mysql.createDumpUser", "mysql.dropUser", "mysql.sweepDumpUsers", "mysql.releaseRole",
 	"mysql.tlsRequest", "mysql.tlsInstall", "mysql.tlsTrust",
-	"mysql.lockForPromote", "mysql.unlockPromote", "mysql.promote", "mysql.probeSource", "mysql.binlogTail",
+	"mysql.lockForPromote", "mysql.unlockPromote", "mysql.holdCandidate", "mysql.promote", "mysql.probeSource", "mysql.binlogTail",
 	"mysql.quarantine", "mysql.repoint", "mysql.recordReplicas",
 	"mysql.leftover", "mysql.salvage", "mysql.connections", "mysql.salvageList", "mysql.salvageRead", "mysql.salvageDelete",
 	"mysql.rebuildApproval", "mysql.endRebuildApproval",

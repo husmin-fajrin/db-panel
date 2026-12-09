@@ -124,6 +124,13 @@ type fakeOrch struct {
 	unlockErr     error
 	// lockRecords answers LockRecords.
 	lockRecords []orchestrator.LockRecord
+	// "Buka master": unsentBox answers UnsentDecision per job (absent:
+	// no box), boxState UnsentBoxState; openOut and openErr what OpenMaster
+	// answers.
+	unsentBox map[string]orchestrator.UnsentBox
+	boxState  map[string]bool
+	openOut   orchestrator.UnlockOutcome
+	openErr   error
 }
 
 func (f *fakeOrch) Gate(in orchestrator.GateInput) (orchestrator.GateResult, error) {
@@ -518,6 +525,31 @@ func (f *fakeOrch) UnlockLockOffered(id string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.unlockOffered[id]
+}
+
+func (f *fakeOrch) UnsentDecision(_ context.Context, id string) (orchestrator.UnsentBox, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.unsentBox[id], nil
+}
+
+func (f *fakeOrch) UnsentBoxState(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.boxState[id]
+}
+
+func (f *fakeOrch) OpenMaster(_ context.Context, id, actor string) (orchestrator.UnlockOutcome, error) {
+	f.record("open-master " + id + " by " + actor)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.openErr != nil {
+		return 0, f.openErr
+	}
+	if f.openOut == 0 {
+		return orchestrator.UnlockOpened, nil
+	}
+	return f.openOut, nil
 }
 
 func (f *fakeOrch) UnlockLockJob(int64) (string, bool, error) {

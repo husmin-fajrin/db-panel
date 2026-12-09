@@ -16,8 +16,10 @@ import (
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
+	healthmon "github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/panel/web"
@@ -415,5 +417,158 @@ func TestE2EPanelRestartMidCopyNeedsNewApproval(t *testing.T) {
 	}
 	if j, _, _ := e.p.Store.GetJob(id); j.Status != store.JobFailed {
 		t.Fatalf("job after the refused Ulangi = %+v", j)
+	}
+}
+
+// TestE2EOpenMasterLeavingCandidateWrites (Task D11, design item 5): a
+// planned promote is canceled at "Replika mengejar" while its candidate
+// holds one transaction of its own (a row inserted on it, with
+// super_read_only switched off for a moment). The master's agent keeps the
+// lock (it will not open beside such a candidate) and the job page shows
+// the decision box instead of "Buka kunci promote". "Buka master" (with the
+// tick and a password token) holds the candidate, opens the master with
+// the set the hold answered, and the master takes writes. The candidate
+// reads "Ditahan" with P155 in its Resync dialog; Resync ulang from the
+// panel runs to the end, drops that row and leaves no hold record.
+func TestE2EOpenMasterLeavingCandidateWrites(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	p, ui, m, ra := e.p, e.ui, e.master, e.ra
+	// A table both servers have, for the candidate's own row.
+	execSQL(t, m.db, "CREATE DATABASE ownwrites", "CREATE TABLE ownwrites.t (id INT PRIMARY KEY)")
+	waitForWithin(t, e2eWait, "ownwrites.t on the candidate", func() bool {
+		var n int
+		return ra.db.QueryRow("SELECT COUNT(*) FROM ownwrites.t").Scan(&n) == nil
+	})
+	e.waitReplicasSeen(t)
+
+	// replika-a falls behind, so the promote waits at "Replika mengejar".
+	ctx := context.Background()
+	hold, err := ra.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { hold.Close() })
+	if _, err := hold.ExecContext(ctx, "LOCK TABLES a.t READ"); err != nil {
+		t.Fatalf("LOCK TABLES on %s: %v", ra.name, err)
+	}
+	execSQL(t, m.db, "INSERT INTO a.t VALUES (10, 'mengejar')")
+	id, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	waitForWithin(t, e2eWait, "the promote job at Replika mengejar", func() bool {
+		j, steps, err := p.Store.GetJob(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.Status != store.JobRunning && j.Status != store.JobQueued {
+			t.Fatalf("promote job %s before the catch-up: %s\n%s", j.Status, j.Error, jobLogText(t, p, id))
+		}
+		return j.CurrentStep < len(steps) && steps[j.CurrentStep].Name == "Replika mengejar"
+	})
+	waitVar(t, m.db, "super_read_only", "ON")
+
+	// The candidate takes a transaction of its own (a row in a table both
+	// servers have) while super_read_only is OFF; the operator cancels the
+	// promote. The master's agent will not open beside that candidate: it
+	// keeps its lock.
+	execSQL(t, ra.db, "SET GLOBAL super_read_only = OFF", "INSERT INTO ownwrites.t VALUES (1)")
+	if status, body := ui.post("/jobs/"+id+"/cancel", url.Values{}); status != http.StatusSeeOther {
+		t.Fatalf("cancel = %d:\n%s", status, pageText(body))
+	}
+	job := waitJob(t, p, id, e2ePromoteTimeout, nil)
+	if job.Status != store.JobCanceled {
+		t.Fatalf("promote ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, id))
+	}
+	// The candidate reads both flags ON again (the table lock goes first:
+	// setting a flag waits for it) and catches up.
+	if _, err := hold.ExecContext(ctx, "UNLOCK TABLES"); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, ra.db, "SET GLOBAL super_read_only = ON")
+	waitRow(t, ra.db, "a", 10, "mengejar")
+	if ro, sro := globalVar(t, ra.db, "read_only"), globalVar(t, ra.db, "super_read_only"); ro != "ON" || sro != "ON" {
+		t.Fatalf("candidate reads read_only %s, super_read_only %s; want ON, ON", ro, sro)
+	}
+	// "Buka kunci promote" (the master page's button) is refused by the
+	// master's agent; the panel's own reads show why, and the job log says P156.
+	if status, body := ui.post("/jobs/"+id+"/unlock-lock", url.Values{}); status != http.StatusConflict {
+		t.Fatalf("Buka kunci promote beside the candidate's own rows = %d:\n%s", status, pageText(body))
+	}
+	if log := jobLogText(t, p, id); !strings.Contains(log, fmt.Sprintf(
+		"Kunci master tidak dibuka: kandidat %s memuat transaksi yang tidak ada di master. ", ra.name)) {
+		t.Fatalf("job log lacks P156:\n%s", log)
+	}
+	for _, v := range []string{"read_only", "super_read_only"} {
+		if got := globalVar(t, m.db, v); got != "ON" {
+			t.Fatalf("%s on the master after the canceled promote = %s, want ON", v, got)
+		}
+	}
+
+	// The box is on the job page; "Buka kunci promote" is not.
+	page := ui.get("/jobs/" + id)
+	text := pageText(page)
+	for _, want := range []string{
+		fmt.Sprintf("Master %s tetap terkunci: kandidat %s memuat 1 transaksi yang tidak ada di master. ", m.name, ra.name),
+		fmt.Sprintf(`%s sudah memuat semua isi master: "Teruskan promote" tidak meninggalkan data; "Buka master" meninggalkan transaksi itu di %s.`, ra.name, ra.name),
+		fmt.Sprintf("Buka master %s; tinggalkan transaksi %s", m.name, ra.name),
+		"Saya mengerti 1 transaksi itu tidak ada di master.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("job page lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(page, `action="/jobs/`+id+`/unlock-lock"`) {
+		t.Fatalf("job page offers Buka kunci promote beside the box:\n%s", text)
+	}
+
+	// Without the tick: refused, nothing changes.
+	token := func() string { return ui.confirmToken("job_open_master:"+id, "job", job.ServerID) }
+	if status, body := ui.post("/jobs/"+id+"/open-master", url.Values{"confirm_token": {token()}}); status != http.StatusBadRequest {
+		t.Fatalf("Buka master without the tick = %d:\n%s", status, pageText(body))
+	}
+	if got := globalVar(t, m.db, "super_read_only"); got != "ON" {
+		t.Fatalf("master super_read_only = %s after a refused Buka master, want ON", got)
+	}
+	// With the tick and a password token: the master opens.
+	loc := ui.postRedirect("/jobs/"+id+"/open-master", url.Values{"ack_own": {"1"}, "confirm_token": {token()}})
+	if !strings.HasPrefix(loc, "/jobs/"+id) {
+		t.Fatalf("open-master redirected to %q", loc)
+	}
+	wantMasterOpen(t, m.name, m.db)
+	execSQL(t, m.db, "INSERT INTO a.t VALUES (11, 'sesudah-buka-master')")
+	log := jobLogText(t, p, id)
+	if want := fmt.Sprintf("Kunci master %s dibuka atas pilihan admin. 1 transaksi yang hanya ada di %s tidak ikut ke master "+
+		"dan tetap tersimpan di sana; replikasi %s ditahan. Langkah berikutnya untuk %s ada di halaman replikanya.",
+		m.name, ra.name, ra.name, ra.name); !strings.Contains(log, want) {
+		t.Fatalf("job log lacks P152:\n%s", log)
+	}
+	if pins, err := mysql.LoadPins(ra.agent.dir); err != nil {
+		t.Fatal(err)
+	} else if _, held, _ := pins.ReadHold(); !held {
+		t.Fatalf("%s has no hold record after Buka master", ra.name)
+	}
+
+	// The candidate reads Ditahan; its Resync dialog says P155.
+	waitStatus(t, p, ra.srv(), healthmon.StatusHeld)
+	takeHealthReports(t, p, m.srv(), 1)
+	takeHealthReports(t, p, ra.srv(), 1)
+	raPath := "/replicas/" + strconv.FormatInt(ra.srv(), 10)
+	if text := pageText(ui.get(raPath)); !strings.Contains(text, "Server ini memuat 1 transaksi yang tidak ada di master; Resync menghapusnya.") {
+		t.Fatalf("the candidate's page lacks P155:\n%s", text)
+	}
+
+	// Resync ulang runs from the panel, to the end.
+	resyncThroughUI(t, p, ui, ra.srv(), ra.name)
+	waitRow(t, ra.db, "a", 11, "sesudah-buka-master")
+	var n int
+	if err := ra.db.QueryRow("SELECT COUNT(*) FROM ownwrites.t").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("rows of ownwrites.t on %s after the resync: count %d, err %v", ra.name, n, err)
+	}
+	takeHealthReports(t, p, ra.srv(), 1)
+	if v, ok := p.Monitor.View(ra.srv()); !ok || v.Snap == nil || v.Snap.HeldSince != 0 || !v.Status.HeldSince.IsZero() {
+		t.Errorf("report of %s after the resync: %+v, want no HeldSince", ra.name, v.Snap)
+	}
+	pins, _ := mysql.LoadPins(ra.agent.dir)
+	if _, held, _ := pins.ReadHold(); held {
+		t.Errorf("%s has a hold record after the resync", ra.name)
 	}
 }

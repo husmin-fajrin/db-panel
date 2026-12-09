@@ -81,12 +81,15 @@ const (
 	textPromoteLockStands = `Master %s mungkin masih terkunci oleh promote ini. Tekan "Buka kunci promote" dulu; sesudah ` +
 		`kuncinya terbuka, "Ulangi dari tahap ini" tersedia lagi.`
 	// textLoadLockStands is T15b: the master, the action, the promote job.
-	textLoadLockStands = `Master %s mungkin masih terkunci oleh promote terencana sebelumnya. %s tidak dijalankan selama ` +
-		`itu: memuat data membuat replika bisa ditulis sebentar, dan penjaga kunci master bisa mengkarantina master. ` +
-		`Tekan "Buka kunci promote" pada pekerjaan promote %s dulu.`
+	textLoadLockStands = textLoadLockStandsHead + `Tekan "Buka kunci promote" pada pekerjaan promote %s dulu.`
+	// textLoadLockStandsHead is T15b up to its last sentence: the master,
+	// the action.
+	textLoadLockStandsHead = `Master %s mungkin masih terkunci oleh promote terencana sebelumnya. %s tidak dijalankan selama ` +
+		`itu: memuat data membuat replika bisa ditulis sebentar, dan penjaga kunci master bisa mengkarantina master. `
 	// textPlannedLockStands is T12c: the master, the promote job.
-	textPlannedLockStands = `Master %s masih terkunci, atau kunci promote terencana sebelumnya belum terbukti dibuka. ` +
-		`Tekan "Buka kunci promote" pada pekerjaan promote %s dulu, lalu mulai promote ini lagi.`
+	textPlannedLockStands = textPlannedLockStandsHead + `Tekan "Buka kunci promote" pada pekerjaan promote %s dulu, lalu mulai promote ini lagi.`
+	// textPlannedLockStandsHead is T12c up to its last sentence: the master.
+	textPlannedLockStandsHead = `Master %s masih terkunci, atau kunci promote terencana sebelumnya belum terbukti dibuka. `
 	// textLoadLockStandsSent is P112 (not in the spec): T15b for a record
 	// whose job sent mysql.promote, which offers "Ulangi dari tahap ini"
 	// and no "Buka kunci promote" (final review I2): the master, the
@@ -200,6 +203,13 @@ const (
 	// UnlockOpenedUnrecorded: the agent lifted the lock, but the repeated
 	// checks refused before the record was stored (P10).
 	UnlockOpenedUnrecorded = "opened_unrecorded"
+	// The codes of "Buka master" (promote_decide.go).
+	UnlockNotBox         = "not_box"         // P254
+	UnlockOldAgent       = "old_agent"       // P157
+	UnlockHoldRefused    = "hold_refused"    // the candidate's agent refused to hold it (P154, P130)
+	UnlockHoldUnanswered = "hold_unanswered" // P252
+	UnlockOpenRefused    = "open_refused"    // the master's agent refused: its words, then P165
+	UnlockOpenUnanswered = "open_unanswered" // P253
 )
 
 // UnlockLockError is a refusal of "Buka kunci promote"; Code picks the text.
@@ -210,6 +220,14 @@ type UnlockLockError struct {
 	AgentText  string // labelled and bounded; "" when no agent answered
 	NewerJobID string // newer_open: the promote job to finish first
 	Cause      string // no_credential: why
+	// OwnTxns: refused, and the panel's own reads show the candidate
+	// holding transactions the master lacks with both flags ON (P156 in the
+	// job log); the agent's words never decide it.
+	OwnTxns bool
+	// OldAgent: old_agent, the server whose agent is too old.
+	OldAgent string
+	// OwnCount: old_agent, the candidate's transactions the master lacks.
+	OwnCount int
 }
 
 func (e *UnlockLockError) Error() string {
@@ -242,6 +260,18 @@ func (e *UnlockLockError) Error() string {
 		return fmt.Sprintf(textUnlockUnrecorded, e.Master)
 	case UnlockNoCredential:
 		return fmt.Sprintf(textUnlockNoCredential, e.Candidate, e.Cause) + textUnlockNoResync
+	case UnlockNotBox:
+		return fmt.Sprintf(textBoxGone, e.Master)
+	case UnlockOldAgent:
+		return fmt.Sprintf(textBoxOldAgent, e.Candidate, e.OldAgent)
+	case UnlockHoldRefused:
+		return e.AgentText
+	case UnlockHoldUnanswered:
+		return fmt.Sprintf(textHoldUnanswered, e.Candidate, e.Master)
+	case UnlockOpenRefused:
+		return refused() + fmt.Sprintf(textOpenRefusedTail, e.Master, e.Candidate)
+	case UnlockOpenUnanswered:
+		return fmt.Sprintf(textOpenUnanswered, e.Master, e.Candidate)
 	}
 	return refused() + textUnlockNoResync
 }
@@ -275,6 +305,10 @@ type LockStandsError struct {
 	// P115: root's command with its condition, and Until).
 	Sent, Superseded bool
 	Until            time.Time
+	// Box: that job, not sent, is in the decision box's state (unsentBoxState):
+	// the sentence that sends the operator to "Buka kunci promote" ends
+	// with P166 instead.
+	Box bool
 }
 
 func (e *LockStandsError) Error() string {
@@ -286,12 +320,17 @@ func (e *LockStandsError) Error() string {
 		return fmt.Sprintf(textPlannedLockStandsSuperseded, e.Master, e.JobID, until)
 	case e.Code == "planned" && e.Sent:
 		return fmt.Sprintf(textPlannedLockStandsSent, e.Master, e.JobID)
+	case e.Code == "planned" && e.Box:
+		return fmt.Sprintf(textPlannedLockStandsHead+textBoxPointer, e.Master, e.JobID)
 	case e.Code == "planned":
 		return fmt.Sprintf(textPlannedLockStands, e.Master, e.JobID)
 	case e.Superseded:
 		return fmt.Sprintf(textLoadLockStandsSuperseded, e.Master, e.JobID, e.What, e.What, until)
 	case e.Sent:
 		return fmt.Sprintf(textLoadLockStandsSent, e.Master, e.What, e.JobID)
+	}
+	if e.Box {
+		return fmt.Sprintf(textLoadLockStandsHead+textBoxPointer, e.Master, e.What, e.JobID)
 	}
 	return fmt.Sprintf(textLoadLockStands, e.Master, e.What, e.JobID)
 }
@@ -300,7 +339,7 @@ func (e *LockStandsError) Error() string {
 // master: Sent and Superseded as rec's job reads now (supersededBy).
 func (r *Runner) lockStandsError(code string, masterID int64, what string, rec LockRecord) (*LockStandsError, error) {
 	e := &LockStandsError{Code: code, Master: r.nameOf(masterID), What: what, JobID: rec.JobID, Sent: rec.Sent,
-		Until: rec.Until}
+		Until: rec.Until, Box: !rec.Sent && r.unsentBoxState(rec.JobID)}
 	if rec.Sent {
 		j, _, err := r.d.Store.GetJob(rec.JobID)
 		if err != nil {
@@ -364,9 +403,16 @@ func (r *Runner) promoteUnlockCred(ctx context.Context, topoID int64, st jobStat
 // returned as it is (hub.SentByAgent tells an agent's refusal from no
 // answer).
 func (r *Runner) sendUnlockPromote(ctx context.Context, masterID int64, cred proto.PeerCred) (unlockAnswer, error) {
+	return r.sendUnlockPromoteSet(ctx, masterID, cred, "")
+}
+
+// sendUnlockPromoteSet is sendUnlockPromote with the candidate's set the
+// operator approved (proto.UnlockPromoteParams.CandidateGTID; "": not
+// sent).
+func (r *Runner) sendUnlockPromoteSet(ctx context.Context, masterID int64, cred proto.PeerCred, approved string) (unlockAnswer, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.unlockTimeout)
 	defer cancel()
-	err := r.d.Hub.Call(ctx, masterID, "mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: cred}, nil)
+	err := r.d.Hub.Call(ctx, masterID, "mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: cred, CandidateGTID: approved}, nil)
 	switch {
 	case err == nil:
 		return unlockLifted, nil
@@ -548,12 +594,24 @@ func (r *Runner) unlockFirstChecks(jobID string, mark bool) (unlockTarget, error
 // after rules 1 to 4 passed again under startMu; it removes the mark on
 // every path. sendErr is the call's failure; err any later refusal.
 func (r *Runner) unlockMarked(ctx context.Context, t unlockTarget, cred proto.PeerCred) (out UnlockOutcome, sendErr, err error) {
-	defer func() {
-		r.startMu.Lock()
-		delete(r.unlocking, t.master)
-		r.startMu.Unlock()
-	}()
-	ans, sendErr := r.sendUnlockPromote(ctx, t.master, cred)
+	defer r.clearUnlocking(t.master)
+	return r.unlockSend(ctx, t, cred, "", func(out UnlockOutcome) string { return UnlockOutcomeText(out, r.nameOf(t.master)) })
+}
+
+// clearUnlocking removes the in-flight mark of masterID's unlock.
+func (r *Runner) clearUnlocking(masterID int64) {
+	r.startMu.Lock()
+	delete(r.unlocking, masterID)
+	r.startMu.Unlock()
+}
+
+// unlockSend is the body of unlockMarked: it sends mysql.unlockPromote
+// (with the approved set when not ""), and on the agent's "lifted" or
+// "not locked" stores the record, with the job log line opened(out), after
+// rules 1 to 4 passed again under startMu. The caller removes the mark.
+func (r *Runner) unlockSend(ctx context.Context, t unlockTarget, cred proto.PeerCred, approved string,
+	opened func(UnlockOutcome) string) (out UnlockOutcome, sendErr, err error) {
+	ans, sendErr := r.sendUnlockPromoteSet(ctx, t.master, cred, approved)
 	if sendErr != nil {
 		return 0, sendErr, nil
 	}
@@ -574,7 +632,7 @@ func (r *Runner) unlockMarked(ctx context.Context, t unlockTarget, cred proto.Pe
 		r.appendJobLog(t.job.ID, "warn", line)
 		return 0, nil, &UnlockLockError{Code: UnlockOpenedUnrecorded, Master: masterName}
 	}
-	if err := r.storeLockOpened(t.job.ID, UnlockOutcomeText(out, masterName)); err != nil {
+	if err := r.storeLockOpened(t.job.ID, opened(out)); err != nil {
 		return 0, nil, err
 	}
 	return out, nil, nil
@@ -635,6 +693,12 @@ func (r *Runner) unlockRefusal(ctx context.Context, t unlockTarget, err error) e
 			e.Code = UnlockCandidateWritable
 		case cs.PromoteRequest != nil && *cs.PromoteRequest:
 			e.Code = UnlockPromoteRunning
+		default:
+			// Both flags ON: does it hold transactions the master lacks?
+			// Read by the panel from the two servers, not from the agent's
+			// words (P156).
+			own, _, ok := r.masterLacks(cctx, t.master, cs.GTIDExecuted)
+			e.OwnTxns = ok && own > 0
 		}
 	}
 	return e
@@ -710,6 +774,9 @@ func unlockRefusalLine(err error) string {
 	e, ok := errors.AsType[*UnlockLockError](err)
 	if !ok {
 		return truncate(redact.Quotes(err.Error()), maxLogLine)
+	}
+	if e.Code == UnlockRefused && e.OwnTxns {
+		return fmt.Sprintf(textUndoOwn, e.Candidate)
 	}
 	c := *e
 	// Trimmed as Error trims it, so that the cut below is measured on the

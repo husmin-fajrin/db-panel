@@ -90,6 +90,8 @@ var auditActionLabels = map[string]string{
 	"master_source":          "Ubah alamat untuk replika",
 	"master_unlock":          "Buka kunci master",
 	"promote_unlock_lock":    "Buka kunci promote",
+	"promote_open_master":    "Buka master",
+	"job_open_master":        "Buka master",
 	"promote":                "Promote replika",
 	"create_replica":         "Buat replika",
 	"add_databases":          "Tambah database",

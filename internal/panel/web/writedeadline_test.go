@@ -40,6 +40,7 @@ func TestAgentWaitRoutes(t *testing.T) {
 		"POST /jobs/{id}/retry":                    orchestrator.WaitRetry,
 		"POST /jobs/{id}/retry/prepare":            2 * orchestrator.WaitCall,
 		"POST /jobs/{id}/unlock-lock":              orchestrator.WaitUnlockPromote,
+		"POST /jobs/{id}/open-master":              orchestrator.WaitOpenMaster,
 	}
 	got := web.AgentWaitRoutes()
 	for p, w := range want {

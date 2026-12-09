@@ -83,6 +83,22 @@
         <form method="post" action="/jobs/{{$.Job.ID}}/retry"><button type="submit" class="btn btn-primary"{{if and $.Gate $.Gate.Off}} disabled{{end}}>{{.}}</button></form>
         {{end}}
         {{end}}
+        {{with .Unsent}}
+        {{if .OldAgent}}
+        <div class="flex w-full flex-col items-start gap-2" data-unsent-box data-unsent-old-agent>
+          <p class="text-sm">{{.OldAgentText}}</p>
+        </div>
+        {{else}}
+        <form method="post" action="/jobs/{{$.Job.ID}}/open-master" class="flex w-full flex-col items-start gap-2" data-unsent-box>
+          <p class="text-sm">{{.Text}}</p>
+          <label class="flex items-start gap-2" data-open-master-tick>
+            <input type="checkbox" class="checkbox checkbox-sm" name="ack_own" value="1" required>
+            <span>{{.TickText}}</span>
+          </label>
+          <button type="submit" class="btn btn-warning" data-confirm-action="job_open_master:{{$.Job.ID}}" data-confirm-kind="job" data-confirm-id="{{$.Job.ServerID}}" data-confirm-danger="1" data-confirm-text="{{.ConfirmText}}">{{.ButtonText}}</button>
+        </form>
+        {{end}}
+        {{end}}
         {{if .UnlockLock}}
         <div class="flex w-full flex-col items-start gap-2" data-unlock-lock>
           <p class="text-sm">{{.UnlockText}}</p>

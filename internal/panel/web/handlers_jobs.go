@@ -152,6 +152,9 @@ type jobPage struct {
 	// under UnlockText (T9).
 	UnlockLock bool
 	UnlockText string
+	// Unsent: the decision box (Task D11) replaces T12b and "Buka kunci
+	// promote" while Orchestrator.UnsentDecision shows it; nil otherwise.
+	Unsent     *unsentView
 	StatusJSON string
 	// DropsData: approving or retrying the job drops data, behind a
 	// job_approve or job_retry token (spec 5.6). "Ulangi" then goes
@@ -389,8 +392,15 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 		}
 	}
 	if job.Kind == orchestrator.KindPromotePlanned && a.Orchestrator.UnlockLockOffered(job.ID) {
-		p.UnlockLock = true
-		p.UnlockText = fmt.Sprintf(msgUnlockLock, a.serverName(params.MasterServerID))
+		// The box needs both servers read live (10 s each); a failed read
+		// leaves the page as it was without it.
+		if box, err := a.Orchestrator.UnsentDecision(r.Context(), job.ID); err == nil && box.Show {
+			p.Unsent = &unsentView{UnsentBox: box, ServerID: job.ServerID}
+			p.RetryRefused = "" // T12b names the button the box replaces
+		} else {
+			p.UnlockLock = true
+			p.UnlockText = fmt.Sprintf(msgUnlockLock, a.serverName(params.MasterServerID))
+		}
 	}
 	if p.CanApprove || p.CanRetry {
 		drops, err := a.Orchestrator.DropsData(job.ID)
@@ -953,3 +963,64 @@ func (a *app) unlockPromoteLock(w http.ResponseWriter, r *http.Request) {
 }
 
 func jobURL(id string) string { return "/jobs/" + id }
+
+// unsentView is the decision box as the job page draws it.
+type unsentView struct {
+	orchestrator.UnsentBox
+	ServerID int64
+}
+
+// msgOpenMasterTick: "Buka master" posted without the tick (P255, not in
+// the spec).
+const msgOpenMasterTick = `Centang kotak persetujuan di bawah tombol "Buka master" untuk melanjutkan.`
+
+// openMaster is "Buka master" of the planned promote job of {id}: the
+// operator's password every time (a heavy job_open_master token, never one
+// from the password window), the tick of P150, and the orchestrator's own
+// checks and the agents' (OpenMaster). Audited as promote_open_master with
+// its result (opened, not_locked, or the refusal's code) under the
+// operator's name. The job page follows, with T10 or T10b, or the refusal.
+func (a *app) openMaster(w http.ResponseWriter, r *http.Request) {
+	job, _, ok := a.jobFromPath(w, r)
+	if !ok {
+		return
+	}
+	detail := map[string]any{"job_id": job.ID, "candidate": promoteParamsOf(job).CandidateServerID}
+	// The tick before the token, as the emergency promote's: a post
+	// without it leaves the token unused.
+	if r.PostFormValue("ack_own") != "1" {
+		detail["result"] = "no_tick"
+		a.audit(r, "promote_open_master", auditJob, job.ServerID, detail, msgOpenMasterTick)
+		a.renderJob(w, r, http.StatusBadRequest, msgOpenMasterTick)
+		return
+	}
+	if !a.requireConfirm(w, r, jobConfirmAction(ActJobOpenMaster, job.ID), auditJob, job.ServerID) {
+		return
+	}
+	out, err := a.Orchestrator.OpenMaster(r.Context(), job.ID, auth.UsernameFrom(r.Context()))
+	result := "error"
+	switch {
+	case err == nil && out == orchestrator.UnlockOpened:
+		result = "opened"
+	case err == nil && out == orchestrator.UnlockNotLocked:
+		result = "not_locked"
+	default:
+		if e, ok := errors.AsType[*orchestrator.UnlockLockError](err); ok {
+			result = e.Code
+		}
+	}
+	detail["result"] = result
+	a.audit(r, "promote_open_master", auditJob, job.ServerID, detail, a.outcomeOf(err))
+	if err != nil {
+		a.Logger.Warn("open master refused", "job", job.ID, "result", result, "err", logErr(err))
+		a.renderJobFlash(w, r, http.StatusConflict, a.shownError(err), refusalJob(err))
+		return
+	}
+	a.Logger.Info("master opened leaving the candidate's transactions", "job", job.ID, "result", result,
+		"by", auth.UsernameFrom(r.Context()))
+	notice := noticeUnlockOpened
+	if out == orchestrator.UnlockNotLocked {
+		notice = noticeUnlockNotLocked
+	}
+	http.Redirect(w, r, jobURL(job.ID)+"?pesan="+notice, http.StatusSeeOther)
+}

@@ -1,0 +1,375 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+// The decision box of a planned promote that was not sent while its master
+// stays locked beside a candidate holding transactions of its own (design
+// item 5), and "Buka master": the operator's choice to open the master and
+// leave those transactions on the candidate. The agents enforce it (the
+// candidate's agent holds the server and answers its set; the master's
+// agent opens only for exactly that set); the panel reads, asks for the
+// operator's password, the token and the tick, and never picks the set
+// from anywhere but the hold command's answer.
+
+// Texts of the box and of "Buka master".
+const (
+	// textBoxLead is P149 (D28): the master, the candidate, the count and
+	// the evidence sentence.
+	textBoxLead = "Master %s tetap terkunci: kandidat %s memuat %d transaksi yang tidak ada di master. " +
+		"Panel tidak memilih sendiri dan tidak mengubah apa pun. %s"
+	// textBoxHasAll is P149a (D28a); %s is the candidate, twice.
+	textBoxHasAll = `%s sudah memuat semua isi master: "Teruskan promote" tidak meninggalkan data; ` +
+		`"Buka master" meninggalkan transaksi itu di %s.`
+	// textBoxHasNotAll is P149b (D28b); %s is the candidate, twice.
+	textBoxHasNotAll = `%s belum memuat semua isi master, jadi promote ke sana belum bisa dituntaskan. ` +
+		`"Buka master" meninggalkan transaksi itu di %s. Bila transaksi itu mungkin diperlukan, hubungi ` +
+		`administrator MySQL sebelum memilih.`
+	// textOpenButton is the button of P150 (D29): the master, the candidate.
+	textOpenButton = "Buka master %s; tinggalkan transaksi %s"
+	// textOpenConfirm is the dialog of P150: the master, the count, the
+	// candidate three times.
+	textOpenConfirm = "Buka master %s lagi? Aplikasi bisa menulis ke sana lagi. %d transaksi yang hanya ada di %s " +
+		"tidak ikut ke master: tetap tersimpan di %s sampai server itu di-Resync. Sesudah master dibuka, promote " +
+		"ke %s tidak bisa lagi dituntaskan, dan replikasinya ditahan."
+	// textOpenTick is the tick of P150: the count.
+	textOpenTick = "Saya mengerti %d transaksi itu tidak ada di master."
+	// textOpenedLog is P152 (D31), the job log line when "Buka master" worked:
+	// the master, the operator, the count, the candidate three times.
+	textOpenedLog = "Kunci master %s dibuka atas pilihan %s. %d transaksi yang hanya ada di %s tidak ikut ke master " +
+		"dan tetap tersimpan di sana; replikasi %s ditahan. Langkah berikutnya untuk %s ada di halaman replikanya."
+	// textUndoOwn is P156 (D35), the job log line when the lock was not
+	// opened because of the candidate's own transactions: the candidate.
+	textUndoOwn = "Kunci master tidak dibuka: kandidat %s memuat transaksi yang tidak ada di master. " +
+		"Master tetap terkunci, juga sesudah tenggat kunci. Pilihannya ada di halaman pekerjaan ini."
+	// textBoxOldAgent is P157 (D36): the candidate, the server whose agent is too old.
+	textBoxOldAgent = "Kandidat %s memuat transaksi yang tidak ada di master, dan agent %s terlalu lama untuk membuka " +
+		"master dari panel. Perbarui agent itu lalu buka pekerjaan ini lagi; atau hubungi administrator MySQL: " +
+		"master dibuka di servernya dengan sudo dbpanel agent unlock-master, hanya sesudah memastikan transaksi " +
+		"kandidat itu tidak diperlukan dan MySQL kandidat terbaca baca-saja di servernya sendiri."
+	// textOpenRefusedTail is P165 (D44), the tail of the master's agent's
+	// refusal: the master, the candidate.
+	textOpenRefusedTail = "Master %s tetap terkunci dan %s tetap ditahan. Pilihan di halaman ini masih berlaku."
+	// textBoxPointer is P166 (D45), the end of T12c and T15b in the box's
+	// state: the promote job.
+	textBoxPointer = "Buka pekerjaan promote %s dan pilih salah satu tindakan di sana dulu."
+	// textHoldUnanswered is P252 (not in the spec): the candidate's agent
+	// gave no usable answer to the hold command (or could not be read
+	// first); the master was not opened. The candidate, the master.
+	textHoldUnanswered = "Agent kandidat %s tidak memberi jawaban yang bisa dipakai, jadi panel tidak tahu apakah server itu " +
+		"sudah ditahan. Master %s tidak dibuka. Pilihan di halaman ini masih berlaku."
+	// textOpenUnanswered is P253 (not in the spec): the master's agent did not
+	// answer the unlock. The master, the candidate.
+	textOpenUnanswered = "Agent master %s tidak menjawab, jadi panel tidak tahu apakah master itu sudah dibuka. %s tetap " +
+		"ditahan. Sambungkan agent itu bila terputus lalu tekan \"Buka master\" lagi di halaman ini; bila master " +
+		"sudah terbuka, panel mencatatnya."
+	// textBoxGone is P254 (not in the spec): "Buka master" was asked while
+	// the box's state could not be read or no longer holds. The master.
+	textBoxGone = "Keadaan yang ditunjukkan kotak keputusan ini tidak terbaca atau sudah berubah, jadi master %s tidak " +
+		"dibuka dan tidak ada yang berubah. Muat ulang halaman pekerjaan ini."
+)
+
+// UnsentBox is the decision box of a planned promote that failed or was
+// canceled, was not sent, whose lock record stands, and whose candidate
+// the panel just read with both flags ON holding transactions the master
+// lacks.
+type UnsentBox struct {
+	Show            bool
+	JobID           string
+	Master          string
+	Candidate       string
+	OwnCount        int    // candidate's transactions the master lacks
+	CandidateHasAll bool   // the master holds nothing the candidate lacks: P149a, else P149b
+	OldAgent        string // set: P157 replaces the box (that server's agent is too old)
+	CandidateGTID   string // the set the numbers were computed from
+}
+
+// Text is P149 with its evidence sentence (P149a or P149b).
+func (b UnsentBox) Text() string {
+	ev := textBoxHasNotAll
+	if b.CandidateHasAll {
+		ev = textBoxHasAll
+	}
+	return fmt.Sprintf(textBoxLead, b.Master, b.Candidate, b.OwnCount, fmt.Sprintf(ev, b.Candidate, b.Candidate))
+}
+
+// OldAgentText is P157, shown in place of the box when OldAgent is set.
+func (b UnsentBox) OldAgentText() string {
+	return fmt.Sprintf(textBoxOldAgent, b.Candidate, b.OldAgent)
+}
+
+// ButtonText is the button of P150.
+func (b UnsentBox) ButtonText() string { return fmt.Sprintf(textOpenButton, b.Master, b.Candidate) }
+
+// ConfirmText is the dialog of P150.
+func (b UnsentBox) ConfirmText() string {
+	return fmt.Sprintf(textOpenConfirm, b.Master, b.OwnCount, b.Candidate, b.Candidate, b.Candidate)
+}
+
+// TickText is the tick of P150.
+func (b UnsentBox) TickText() string { return fmt.Sprintf(textOpenTick, b.OwnCount) }
+
+// ownRead is what the panel read of the candidate and of the master.
+type ownRead struct {
+	BothOn    bool   // the candidate reads read_only and super_read_only ON
+	Own       int    // the candidate's transactions the master lacks
+	HasAll    bool   // the master holds nothing the candidate lacks
+	CandSet   string // the candidate's gtid_executed as read
+	MasterSet string
+}
+
+// readOwn reads mysql.status of the candidate and of the master (each
+// bounded by unlockCandidateRead) and compares their sets. An error: a
+// read failed or a set could not be read.
+func (r *Runner) readOwn(ctx context.Context, masterID, candID int64) (ownRead, error) {
+	var cs, ms proto.MySQLStatus
+	cctx, cancel := context.WithTimeout(ctx, unlockCandidateRead)
+	err := r.d.Hub.Call(cctx, candID, "mysql.status", nil, &cs)
+	cancel()
+	if err != nil {
+		return ownRead{}, fmt.Errorf("candidate status: %w", err)
+	}
+	mctx, cancel := context.WithTimeout(ctx, unlockCandidateRead)
+	err = r.d.Hub.Call(mctx, masterID, "mysql.status", nil, &ms)
+	cancel()
+	if err != nil {
+		return ownRead{}, fmt.Errorf("master status: %w", err)
+	}
+	out := ownRead{BothOn: noWrites(cs.ReadOnly, cs.SuperReadOnly), CandSet: cs.GTIDExecuted, MasterSet: ms.GTIDExecuted}
+	out.Own, out.HasAll, err = compareSets(cs.GTIDExecuted, ms.GTIDExecuted)
+	return out, err
+}
+
+// compareSets counts the transactions of cand that master lacks, and
+// whether master holds nothing that cand lacks.
+func compareSets(cand, master string) (own int, hasAll bool, err error) {
+	cs, ok1 := parseGTIDSet(cand)
+	ms, ok2 := parseGTIDSet(master)
+	if !ok1 || !ok2 {
+		return 0, false, errors.New("gtid set not readable")
+	}
+	return cs.minusCount(ms, ""), ms.minusCount(cs, "") == 0, nil
+}
+
+// masterLacks reads the master's gtid_executed and counts the transactions
+// of cand the master lacks; ok is false when it could not be read.
+func (r *Runner) masterLacks(ctx context.Context, masterID int64, cand string) (own int, hasAll, ok bool) {
+	var ms proto.MySQLStatus
+	mctx, cancel := context.WithTimeout(ctx, unlockCandidateRead)
+	defer cancel()
+	if err := r.d.Hub.Call(mctx, masterID, "mysql.status", nil, &ms); err != nil {
+		return 0, false, false
+	}
+	own, hasAll, err := compareSets(cand, ms.GTIDExecuted)
+	return own, hasAll, err == nil
+}
+
+// candidateHoldsOwn reports, from the panel's own reads, whether the
+// candidate reads both flags ON and holds transactions the master lacks.
+func (r *Runner) candidateHoldsOwn(ctx context.Context, masterID, candID int64) bool {
+	o, err := r.readOwn(ctx, masterID, candID)
+	return err == nil && o.BothOn && o.Own > 0
+}
+
+// UnsentDecision reads the candidate and the master live (10 s each). Show
+// is false whenever a read fails or the state is another one: the page is
+// then as it was without the box.
+func (r *Runner) UnsentDecision(ctx context.Context, jobID string) (box UnsentBox, err error) {
+	box = UnsentBox{JobID: jobID}
+	defer func() { r.noteUnsentBox(jobID, box.Show) }()
+	if !r.UnlockLockOffered(jobID) {
+		return box, nil
+	}
+	t, err := r.unlockChecks(jobID)
+	if err != nil {
+		return box, nil
+	}
+	o, err := r.readOwn(ctx, t.master, t.candidate)
+	if err != nil {
+		r.log.Info("decision box: read failed", "job", jobID, "err", logErr(err))
+		return box, nil
+	}
+	if !o.BothOn || o.Own == 0 {
+		return box, nil
+	}
+	box.Show, box.Master, box.Candidate = true, r.nameOf(t.master), r.nameOf(t.candidate)
+	box.OwnCount, box.CandidateHasAll, box.CandidateGTID = o.Own, o.HasAll, o.CandSet
+	box.OldAgent = r.oldBoxAgent(t)
+	return box, nil
+}
+
+// oldBoxAgent is the name of the master's agent, else the candidate's,
+// when it is too old to open the master from the panel; "" when neither is.
+func (r *Runner) oldBoxAgent(t unlockTarget) string {
+	for _, id := range []int64{t.master, t.candidate} {
+		if srv, err := r.d.Store.GetServer(id); err == nil && r.agentOutdated(srv) {
+			return srv.Name
+		}
+	}
+	return ""
+}
+
+// noteUnsentBox records whether the box of jobID was shown when last read.
+func (r *Runner) noteUnsentBox(jobID string, shown bool) {
+	r.boxMu.Lock()
+	defer r.boxMu.Unlock()
+	if !shown {
+		delete(r.boxSeen, jobID)
+		return
+	}
+	if r.boxSeen == nil {
+		r.boxSeen = make(map[string]bool)
+	}
+	r.boxSeen[jobID] = true
+}
+
+// unsentBoxState reports, from records only (no agent call), whether jobID
+// is in the box state last time it was read.
+func (r *Runner) unsentBoxState(jobID string) bool {
+	r.boxMu.Lock()
+	defer r.boxMu.Unlock()
+	return r.boxSeen[jobID]
+}
+
+// UnsentBoxState is unsentBoxState for the promote screen.
+func (r *Runner) UnsentBoxState(jobID string) bool { return r.unsentBoxState(jobID) }
+
+// OpenMasterLeaving is "Buka master": hold command to the candidate, then
+// mysql.unlockPromote with the candidate's set from its answer.
+func (r *Runner) OpenMasterLeaving(ctx context.Context, jobID, actor string) error {
+	_, err := r.OpenMaster(ctx, jobID, actor)
+	return err
+}
+
+// OpenMaster is OpenMasterLeaving telling how the master's agent answered
+// (UnlockOpened, or UnlockNotLocked when it was not locked any more); it:
+//
+//   - runs the checks of "Buka kunci promote" (unlockChecks: not sent, not
+//     superseded, the master not busy, P11 while one runs) and refuses
+//     unless the box's state holds now (P254), reading both servers;
+//   - refuses P157 when an agent is too old;
+//   - sends mysql.holdCandidate to the candidate: its refusal (P154, P130)
+//     is shown in the agent's words and nothing changes; no usable answer
+//     leaves the master locked (P252);
+//   - sends mysql.unlockPromote with the set from that answer, never the
+//     one the box read: the master's agent refusal is its words and P165,
+//     the candidate staying held; no answer is P253; "lifted" stores the
+//     record opened with the line P152.
+//
+// The master is marked in flight from before the hold to the end.
+func (r *Runner) OpenMaster(ctx context.Context, jobID, actor string) (UnlockOutcome, error) {
+	t, err := r.unlockFirstChecks(jobID, false)
+	if err != nil {
+		return 0, err
+	}
+	masterName, candName := r.nameOf(t.master), r.nameOf(t.candidate)
+	if !r.d.Hub.IsOnline(t.master) {
+		return 0, &UnlockLockError{Code: UnlockAgentOffline, Master: masterName}
+	}
+	if offered := r.UnlockLockOffered(jobID); !offered {
+		return 0, &UnlockLockError{Code: UnlockNotBox, Master: masterName}
+	}
+	o, err := r.readOwn(ctx, t.master, t.candidate)
+	if err != nil || !o.BothOn || o.Own == 0 {
+		if err != nil {
+			r.log.Info("open master: read failed", "job", jobID, "err", logErr(err))
+		}
+		return 0, &UnlockLockError{Code: UnlockNotBox, Master: masterName}
+	}
+	if old := r.oldBoxAgent(t); old != "" {
+		return 0, &UnlockLockError{Code: UnlockOldAgent, Master: masterName, Candidate: candName, OldAgent: old}
+	}
+	cred, err := r.promoteUnlockCred(ctx, t.job.TopologyID, t.st)
+	if err != nil {
+		r.log.Warn("open master: candidate credential", "job", jobID, "err", logErr(err))
+		return 0, &UnlockLockError{Code: UnlockNoCredential, Master: masterName, Candidate: candName,
+			Cause: r.agentErrText(err)}
+	}
+	if t, err = r.unlockFirstChecks(jobID, true); err != nil {
+		return 0, err
+	}
+	defer r.clearUnlocking(t.master)
+
+	hold, err := r.holdCandidate(ctx, t.candidate)
+	if err != nil {
+		r.log.Warn("open master: hold refused", "job", jobID, "candidate", t.candidate, "err", logErr(err))
+		var herr *UnlockLockError
+		words, fromAgentOK := fromAgent(err)
+		switch {
+		case errors.Is(err, &proto.Error{Code: proto.CodeUnknownCommand}):
+			// An agent that does not know the command is too old (P157).
+			if r.d.Alerts != nil {
+				r.d.Alerts.AgentNeedsUpgrade(t.candidate)
+			}
+			herr = &UnlockLockError{Code: UnlockOldAgent, Master: masterName, Candidate: candName, OldAgent: candName}
+		case fromAgentOK:
+			herr = &UnlockLockError{Code: UnlockHoldRefused, Master: masterName, Candidate: candName,
+				AgentText: unlockRefusalQuote(candName, words)}
+		default:
+			herr = &UnlockLockError{Code: UnlockHoldUnanswered, Master: masterName, Candidate: candName}
+		}
+		r.logUnlockRefusal(jobID, herr)
+		return 0, herr
+	}
+	own, _, err := compareSets(hold.GTIDExecuted, o.MasterSet)
+	if err != nil {
+		own = o.Own
+	}
+	line := func(out UnlockOutcome) string {
+		if out == UnlockNotLocked {
+			return UnlockOutcomeText(out, masterName)
+		}
+		return fmt.Sprintf(textOpenedLog, masterName, actor, own, candName, candName, candName)
+	}
+	out, sendErr, err := r.unlockSend(ctx, t, cred, hold.GTIDExecuted, line)
+	if sendErr != nil {
+		r.log.Warn("open master refused", "job", jobID, "master", t.master, "err", logErr(sendErr))
+		if !hub.SentByAgent(sendErr) {
+			return 0, &UnlockLockError{Code: UnlockOpenUnanswered, Master: masterName, Candidate: candName}
+		}
+		words, _ := fromAgent(sendErr)
+		rerr := &UnlockLockError{Code: UnlockOpenRefused, Master: masterName, Candidate: candName,
+			AgentText: unlockRefusalQuote(masterName, words)}
+		r.logUnlockRefusal(jobID, rerr)
+		return 0, rerr
+	}
+	if err != nil {
+		return 0, err
+	}
+	r.noteUnsentBox(jobID, false)
+	r.log.Info("master opened beside a candidate with transactions of its own", "job", jobID, "master", t.master,
+		"candidate", t.candidate, "by", actor)
+	return out, nil
+}
+
+// holdCandidate sends mysql.holdCandidate to the candidate (bounded by
+// unlockTimeout, as the unlock is) and checks that
+// the answer says both flags ON and a readable, non-empty set; anything
+// else is an error that is not the agent's refusal.
+func (r *Runner) holdCandidate(ctx context.Context, candID int64) (proto.HoldCandidateResult, error) {
+	var res proto.HoldCandidateResult
+	hctx, cancel := context.WithTimeout(ctx, r.unlockTimeout)
+	defer cancel()
+	if err := r.d.Hub.Call(hctx, candID, "mysql.holdCandidate", nil, &res); err != nil {
+		return res, err
+	}
+	set, ok := parseGTIDSet(res.GTIDExecuted)
+	if !res.ReadOnly || !res.SuperReadOnly || !ok || len(set) == 0 {
+		return res, errors.New("the hold answer does not prove both flags ON and a readable set")
+	}
+	return res, nil
+}
+
+// GTIDOwnCount counts the transactions of replica's set that master's set
+// lacks, for the Resync dialog's P155 from the servers' last reports; ok
+// is false when either set cannot be read.
+func GTIDOwnCount(replica, master string) (n int, ok bool) {
+	n, _, err := compareSets(replica, master)
+	return n, err == nil
+}

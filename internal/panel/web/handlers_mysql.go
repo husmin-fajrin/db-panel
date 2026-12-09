@@ -75,6 +75,16 @@ type Orchestrator interface {
 	// job sent mysql.promote, no button).
 	UnlockPromoteLock(ctx context.Context, jobID string) (orchestrator.UnlockOutcome, error)
 	UnlockLockOffered(jobID string) bool
+	// The decision box of a planned promote not sent whose master stays
+	// locked beside a candidate with transactions of its own, and "Buka
+	// master" (Task D11): UnsentDecision reads both servers live;
+	// OpenMaster holds the candidate and opens the master with the set it
+	// answers (the handler checked the password, token and tick);
+	// UnsentBoxState says, from records, whether the box was shown when last
+	// read.
+	UnsentDecision(ctx context.Context, jobID string) (orchestrator.UnsentBox, error)
+	OpenMaster(ctx context.Context, jobID, actor string) (orchestrator.UnlockOutcome, error)
+	UnsentBoxState(jobID string) bool
 	UnlockLockJob(masterID int64) (jobID string, sent bool, err error)
 	// LockRecords are the standing lock records of the master's planned
 	// promotes, newest first; it writes nothing (K10). The promote screen
@@ -1228,8 +1238,11 @@ type replicaPage struct {
 	Wipe                wipeGroups
 	MasterInventoryRead bool
 	OpenResync          bool // open the resync dialog on load (after prepareResync)
-	Status              statusView
-	Timeline            timelineView
+	// HeldOwn is P155: the sentence of the Resync dialog of a server the
+	// agent holds, from the two servers' last reports; "" for a server not held.
+	HeldOwn  string
+	Status   statusView
+	Timeline timelineView
 	// ResyncGate is the precondition list of Resync ulang (red rows
 	// only); nil when it is not offered.
 	ResyncGate *gateView
@@ -1410,6 +1423,14 @@ func (a *app) renderReplica(w http.ResponseWriter, r *http.Request, status int, 
 		PanelQuarantined: p.Quarantined})
 	if p.CanDetach && masterMonitored && mv.Status.Code == monitor.StatusDown {
 		p.DetachWarning = fmt.Sprintf(msgDetachMasterDown, p.Master.Name)
+	}
+	if p.CanResync && hv.Held {
+		p.HeldOwn = textResyncHeldMaybe
+		if v.Snap != nil && mv.Snap != nil {
+			if n, ok := orchestrator.GTIDOwnCount(v.Snap.GTIDExecuted, mv.Snap.GTIDExecuted); ok && n > 0 {
+				p.HeldOwn = fmt.Sprintf(textResyncHeldOwn, n)
+			}
+		}
 	}
 	if p.CanResync {
 		p.ResyncGate = a.gateFor(orchestrator.GateInput{Action: orchestrator.GateResync, MasterID: p.Master.ID,

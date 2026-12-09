@@ -186,6 +186,7 @@
   <form method="post" action="/replicas/{{.Server.ID}}/resync" class="modal-box flex flex-col gap-2">
     <h2>Resync ulang {{.Server.Name}}?</h2>
     <p>Panel menyalin ulang data dari master <strong>{{.Master.Name}}</strong> ke replika ini, lalu menyambungkan replikasinya lagi.</p>
+    {{with .HeldOwn}}<p data-held-own>{{.}}</p>{{end}}
     {{if not .MasterInventoryRead}}
     <p>Daftar database master belum pernah dibaca. Tutup dialog ini lalu klik <strong>Resync ulang</strong> lagi agar panel membacanya.</p>
     {{else if .WipeList}}

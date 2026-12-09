@@ -693,7 +693,8 @@ func (a *app) plannedLockRefusal(p *promotePage) bool {
 	var refusal *orchestrator.LockStandsError
 	switch {
 	case len(recs) > 0:
-		refusal = &orchestrator.LockStandsError{Code: "planned", Master: p.Master.Name, JobID: recs[0].JobID}
+		refusal = &orchestrator.LockStandsError{Code: "planned", Master: p.Master.Name, JobID: recs[0].JobID,
+			Box: !recs[0].Sent && a.Orchestrator.UnsentBoxState(recs[0].JobID)}
 	case p.MasterStatus == monitor.StatusLocked:
 		refusal = &orchestrator.LockStandsError{Code: "master_locked", Master: p.Master.Name}
 	default:

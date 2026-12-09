@@ -207,6 +207,10 @@ type Runner struct {
 	// line (logUnlockRefusal); guarded by unlockLogMu, made on first use.
 	unlockLogMu  sync.Mutex
 	unlockLogged map[string]time.Time
+	// boxSeen: the jobs whose decision box UnsentDecision read as shown the
+	// last time it read them (unsentBoxState); guarded by boxMu.
+	boxMu   sync.Mutex
+	boxSeen map[string]bool
 	// cancelChecked, when set (tests), runs in Cancel between its check of
 	// the stored job and the cancel it hands to the job's goroutine.
 	cancelChecked func(jobID string)

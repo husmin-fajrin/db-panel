@@ -43,3 +43,9 @@ const (
 	// lock (cancelTimeout + unlockTimeout).
 	WaitRetry = max(WaitApprove, WaitPromoteView+2*sentStatusRead+cancelTimeout+callTimeout)
 )
+
+// WaitOpenMaster: OpenMaster reads both servers (2 × unlockCandidateRead),
+// stores the CA on the master (peerCred), sends mysql.holdCandidate
+// (callTimeout) and mysql.unlockPromote (unlockTimeout, callTimeout outside
+// tests).
+const WaitOpenMaster = 2*unlockCandidateRead + 2*callTimeout + callTimeout

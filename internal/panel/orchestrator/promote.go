@@ -1112,6 +1112,13 @@ func (jr *jobRun) promoteUndo(ctx context.Context) {
 	}
 	if err != nil {
 		r.log.Warn("unlock promote", "job", jr.job.ID, "err", logErr(err))
+		if hub.SentByAgent(err) && r.candidateHoldsOwn(ctx, jr.master(), jr.candidate()) {
+			// The master's agent refused, and the panel's own reads show
+			// the candidate holding transactions the master lacks: the
+			// choice is on the job page (P156).
+			jr.logf("error", textUndoOwn, r.nameOf(jr.candidate()))
+			return
+		}
 		jr.logf("error", textUnlockFailed, r.agentErrText(err))
 		return
 	}

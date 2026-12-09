@@ -305,6 +305,8 @@ func newRouter(d Deps) (http.Handler, []string) {
 	handle("POST /jobs/{id}/cancel", authedPost(a.cancelJob))
 	// "Buka kunci promote" (K11): no confirmation token, no gate.
 	handle("POST /jobs/{id}/unlock-lock", authedPost(a.unlockPromoteLock))
+	// "Buka master" (Task D11): the operator's password, a token and the tick.
+	handle("POST /jobs/{id}/open-master", authedPost(a.openMaster))
 	handle("GET /alerts", authed(a.alertsPage))
 	handle("GET /alerts/count", authed(a.alertCount))
 	handle("GET /settings", authed(a.showSettings))
@@ -385,6 +387,7 @@ var agentWaitRoutes = map[string]time.Duration{
 	"POST /jobs/{id}/retry":       orchestrator.WaitRetry,
 	// "Buka kunci promote": its refusal is the master's named exit.
 	"POST /jobs/{id}/unlock-lock": orchestrator.WaitUnlockPromote,
+	"POST /jobs/{id}/open-master": orchestrator.WaitOpenMaster,
 }
 
 // moveWriteDeadline serves h with the write deadline d from now.

@@ -1,0 +1,581 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+const (
+	ownUUID = "5a33bc69-93ec-33a3-b0e1-e02cc1641784"
+	// ownCandidateGTID is the candidate's set: the master's plus one
+	// transaction of its own.
+	ownCandidateGTID = masterGTID + "," + ownUUID + ":1"
+	// unlockOwnWords is the start of the agent's refusal of a candidate
+	// holding transactions the master lacks (unlockOwnText).
+	unlockOwnWords = "kandidat cand memuat transaksi yang tidak ada di master ini (" + ownUUID + ":1), jadi kunci master ini " +
+		"tidak dibuka. Hubungi administrator MySQL"
+	// heldCandidateGTID is what the hold command answers in the tests: not
+	// the set the box read, so that the one sent on can be told.
+	heldCandidateGTID = masterGTID + "," + ownUUID + ":1-2"
+
+	wantP149Head = "Master db-master tetap terkunci: kandidat cand memuat 1 transaksi yang tidak ada di master. " +
+		"Panel tidak memilih sendiri dan tidak mengubah apa pun. "
+	wantP149a = `cand sudah memuat semua isi master: "Teruskan promote" tidak meninggalkan data; "Buka master" meninggalkan transaksi itu di cand.`
+	wantP149b = `cand belum memuat semua isi master, jadi promote ke sana belum bisa dituntaskan. "Buka master" meninggalkan transaksi itu di cand. Bila transaksi itu mungkin diperlukan, hubungi administrator MySQL sebelum memilih.`
+	wantP152  = "Kunci master db-master dibuka atas pilihan admin. 2 transaksi yang hanya ada di cand tidak ikut ke master dan tetap tersimpan di sana; replikasi cand ditahan. Langkah berikutnya untuk cand ada di halaman replikanya."
+	wantP156  = "Kunci master tidak dibuka: kandidat cand memuat transaksi yang tidak ada di master. Master tetap terkunci, juga sesudah tenggat kunci. Pilihannya ada di halaman pekerjaan ini."
+	wantP157  = "Kandidat cand memuat transaksi yang tidak ada di master, dan agent %s terlalu lama untuk membuka master dari panel. Perbarui agent itu lalu buka pekerjaan ini lagi; atau hubungi administrator MySQL: master dibuka di servernya dengan sudo dbpanel agent unlock-master, hanya sesudah memastikan transaksi kandidat itu tidak diperlukan dan MySQL kandidat terbaca baca-saja di servernya sendiri."
+	wantP165  = "Master db-master tetap terkunci dan cand tetap ditahan. Pilihan di halaman ini masih berlaku."
+	wantP166  = "Buka pekerjaan promote %s dan pilih salah satu tindakan di sana dulu."
+)
+
+// ownCandidate makes the rig's candidate read both flags ON with one
+// transaction of its own, and the master refuse the unlock as its agent
+// does for such a candidate.
+func (g *promoteRig) ownCandidate() {
+	g.candidateReads(ownCandidateGTID, true, true)
+	g.m.fail("mysql.unlockPromote", unlockOwnWords)
+}
+
+// candidateReads sets what the candidate's mysql.status answers.
+func (g *promoteRig) candidateReads(gtid string, readOnly, superReadOnly bool) {
+	g.c.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: gtid,
+		ReadOnly: readOnly, SuperReadOnly: superReadOnly, TLSAvailable: true})
+}
+
+// holdAnswers makes the candidate's hold command answer set, both flags ON.
+func (g *promoteRig) holdAnswers(set string) {
+	g.c.reply("mysql.holdCandidate", proto.HoldCandidateResult{ReadOnly: true, SuperReadOnly: true, GTIDExecuted: set,
+		HeldSince: time.Now().Unix()})
+}
+
+func (g *promoteRig) decision() UnsentBox {
+	g.e.t.Helper()
+	box, err := g.e.r.UnsentDecision(context.Background(), g.jobForBox)
+	if err != nil {
+		g.e.t.Fatalf("UnsentDecision: %v", err)
+	}
+	return box
+}
+
+// TestOwnWritesCandidateShowsBox (U9 turned: it was
+// TestOwnWritesCandidateDeadEndToday, which showed that a planned promote
+// that was not sent, with a candidate reading both flags ON and holding a
+// transaction of its own, had no action left: "Buka kunci promote"
+// refused with the agent's sentence, Ulangi refused (T12b), Resync ulang
+// of the candidate refused (T15b)). Those three refusals stand; the page
+// now has the box.
+func TestOwnWritesCandidateShowsBox(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	id, _ := g.plantStanding(time.Now().Add(-time.Minute))
+	g.jobForBox = id
+	g.ownCandidate()
+	_, err := e.r.UnlockPromoteLock(context.Background(), id)
+	ue, ok := errors.AsType[*UnlockLockError](err)
+	if !ok || ue.Code != UnlockRefused || !strings.Contains(ue.AgentText, "memuat transaksi yang tidak ada di master ini") {
+		t.Fatalf("UnlockPromoteLock = %v, want the agent's refusal of the own-transactions candidate", err)
+	}
+	if err := e.r.Retry(id, JobAck{Confirmed: true}); !errors.Is(err, ErrPromoteLockStands) {
+		t.Fatalf("Retry = %v, want T12b", err)
+	}
+	_, err = e.r.StartResync(context.Background(), ResyncParams{ServerID: g.c.id})
+	if ls, ok := errors.AsType[*LockStandsError](err); !ok || ls.Code != "load" {
+		t.Fatalf("StartResync of the candidate = %v, want T15b", err)
+	}
+	box := g.decision()
+	want := UnsentBox{Show: true, JobID: id, Master: "db-master", Candidate: "cand", OwnCount: 1, CandidateHasAll: true,
+		CandidateGTID: ownCandidateGTID}
+	if box != want {
+		t.Fatalf("box = %+v, want %+v", box, want)
+	}
+}
+
+// TestUnsentBoxOnlyInItsState: every condition of the box taken away one
+// at a time, Show is false.
+func TestUnsentBoxOnlyInItsState(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(g *promoteRig, id string)
+	}{
+		{"sent", func(g *promoteRig, id string) {
+			g.e.setState(id, func(st *jobState) { st.PromoteSent = true })
+		}},
+		{"lock record opened", func(g *promoteRig, id string) {
+			g.e.setState(id, func(st *jobState) { st.LockUnlocked = true })
+		}},
+		{"candidate read_only OFF", func(g *promoteRig, id string) { g.candidateReads(ownCandidateGTID, false, true) }},
+		{"candidate super_read_only OFF", func(g *promoteRig, id string) { g.candidateReads(ownCandidateGTID, true, false) }},
+		{"no difference", func(g *promoteRig, id string) { g.candidateReads(masterGTID, true, true) }},
+		{"candidate holds less", func(g *promoteRig, id string) { g.candidateReads(masterUUID+":1-100", true, true) }},
+		{"candidate not readable", func(g *promoteRig, id string) { g.offline(g.c) }},
+		{"master not readable", func(g *promoteRig, id string) { g.offline(g.m) }},
+		{"candidate set not readable", func(g *promoteRig, id string) { g.candidateReads("not a set", true, true) }},
+		{"superseded by a newer promotion", func(g *promoteRig, id string) {
+			if _, err := g.e.st.AddPromotion(store.Promotion{TopologyID: g.topo.ID, Mode: proto.PromotePlanned,
+				OldMasterServerID: g.m.id, NewMasterServerID: g.b.id, StartedAt: time.Now(), Status: promotionDone}); err != nil {
+				g.e.t.Fatal(err)
+			}
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			g := newPromoteRig(t)
+			id, _ := g.plantStanding(time.Now().Add(-time.Minute))
+			g.jobForBox = id
+			g.ownCandidate()
+			if !g.decision().Show {
+				t.Fatal("the box is not shown in its own state")
+			}
+			c.setup(g, id)
+			if box := g.decision(); box.Show {
+				t.Fatalf("box shown: %+v", box)
+			}
+			if g.e.r.unsentBoxState(id) {
+				t.Fatal("unsentBoxState still true after a read that did not show it")
+			}
+		})
+	}
+}
+
+// TestUnsentBoxEvidenceSentences: P149 with P149a when the master holds
+// nothing the candidate lacks, with P149b otherwise, word for word.
+func TestUnsentBoxEvidenceSentences(t *testing.T) {
+	g := newPromoteRig(t)
+	id, _ := g.plantStanding(time.Now().Add(-time.Minute))
+	g.jobForBox = id
+	g.ownCandidate()
+	if got, want := g.decision().Text(), wantP149Head+wantP149a; got != want {
+		t.Fatalf("P149 + P149a:\n%q\nwant\n%q", got, want)
+	}
+	// The master holds 101-120 that the candidate lacks.
+	g.candidateReads(masterUUID+":1-100,"+ownUUID+":1", true, true)
+	box := g.decision()
+	if box.CandidateHasAll {
+		t.Fatal("CandidateHasAll with a master that holds more")
+	}
+	if got, want := box.Text(), wantP149Head+wantP149b; got != want {
+		t.Fatalf("P149 + P149b:\n%q\nwant\n%q", got, want)
+	}
+	wantButton := "Buka master db-master; tinggalkan transaksi cand"
+	wantConfirm := "Buka master db-master lagi? Aplikasi bisa menulis ke sana lagi. 1 transaksi yang hanya ada di cand tidak ikut ke master: tetap tersimpan di cand sampai server itu di-Resync. Sesudah master dibuka, promote ke cand tidak bisa lagi dituntaskan, dan replikasinya ditahan."
+	if box.ButtonText() != wantButton || box.ConfirmText() != wantConfirm ||
+		box.TickText() != "Saya mengerti 1 transaksi itu tidak ada di master." {
+		t.Fatalf("P150: %q %q %q", box.ButtonText(), box.ConfirmText(), box.TickText())
+	}
+}
+
+// TestUnsentBoxOldAgentP157: an agent too old on the master, on the
+// candidate, or none.
+func TestUnsentBoxOldAgentP157(t *testing.T) {
+	for _, c := range []struct{ name, old string }{{"master", "db-master"}, {"candidate", "cand"}, {"none", ""}} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newPromoteRig(t)
+			e := g.e
+			id, _ := g.plantStanding(time.Now().Add(-time.Minute))
+			g.jobForBox = id
+			g.ownCandidate()
+			e.r.d.Version = "1.4.0"
+			for _, srv := range []struct {
+				id   int64
+				name string
+			}{{g.m.id, "db-master"}, {g.c.id, "cand"}} {
+				v := "1.4.0"
+				if srv.name == c.old {
+					v = "0.2.0"
+				}
+				if err := e.st.UpdateProbe(srv.id, proto.ProbeResult{Hostname: srv.name}, v, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			box := g.decision()
+			if !box.Show || box.OldAgent != c.old {
+				t.Fatalf("box = %+v, want shown with OldAgent %q", box, c.old)
+			}
+			if c.old == "" {
+				return
+			}
+			if got, want := box.OldAgentText(), fmt.Sprintf(wantP157, c.old); got != want {
+				t.Fatalf("P157:\n%q\nwant\n%q", got, want)
+			}
+			// The server refuses it too, and sends nothing.
+			_, err := e.r.OpenMaster(context.Background(), id, "admin")
+			if ue, ok := errors.AsType[*UnlockLockError](err); !ok || ue.Code != UnlockOldAgent || err.Error() != box.OldAgentText() {
+				t.Fatalf("OpenMaster = %v, want P157", err)
+			}
+			if g.c.count("mysql.holdCandidate") != 0 || g.m.count("mysql.unlockPromote") != 0 {
+				t.Fatal("a command was sent to an old agent's server")
+			}
+		})
+	}
+}
+
+// openRig is a rig in the box's state with the hold command scripted to
+// answer heldCandidateGTID; the master's agent opens when asked with that
+// set. It records the order of the two commands and the set the unlock
+// carried.
+type openRig struct {
+	*promoteRig
+	id string
+
+	mu     sync.Mutex
+	order  []string
+	approv string
+	sent   bool
+}
+
+func newOpenRig(t *testing.T) *openRig {
+	g := newPromoteRig(t)
+	id, _ := g.plantStanding(time.Now().Add(-time.Minute))
+	g.jobForBox = id
+	g.ownCandidate()
+	o := &openRig{promoteRig: g, id: id}
+	g.c.on("mysql.holdCandidate", func(json.RawMessage) (any, error) {
+		o.mu.Lock()
+		o.order = append(o.order, "hold")
+		o.mu.Unlock()
+		return proto.HoldCandidateResult{ReadOnly: true, SuperReadOnly: true, GTIDExecuted: heldCandidateGTID,
+			HeldSince: time.Now().Unix()}, nil
+	})
+	g.m.on("mysql.unlockPromote", func(raw json.RawMessage) (any, error) {
+		var p proto.UnlockPromoteParams
+		json.Unmarshal(raw, &p)
+		o.mu.Lock()
+		o.order = append(o.order, "unlock")
+		o.approv, o.sent = p.CandidateGTID, p.CandidateGTID != ""
+		o.mu.Unlock()
+		return nil, nil
+	})
+	return o
+}
+
+// TestOpenMasterSendsHoldThenUnlockWithAnsweredSet: the hold command goes
+// first, the unlock second, and it carries the set the hold command
+// answered, not the one the box read.
+func TestOpenMasterSendsHoldThenUnlockWithAnsweredSet(t *testing.T) {
+	o := newOpenRig(t)
+	box := o.decision()
+	if box.CandidateGTID == heldCandidateGTID {
+		t.Fatal("the test cannot tell the two sets apart")
+	}
+	if err := o.e.r.OpenMasterLeaving(context.Background(), o.id, "admin"); err != nil {
+		t.Fatalf("OpenMasterLeaving: %v", err)
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if strings.Join(o.order, ",") != "hold,unlock" || !o.sent || o.approv != heldCandidateGTID {
+		t.Fatalf("order %v, unlock carried %q (sent %v), want hold then unlock with %q", o.order, o.approv, o.sent, heldCandidateGTID)
+	}
+}
+
+// TestOpenMasterOpenedLogsP152AndRecordsLockOpened: the record is stored
+// open, the job logs P152 with the operator's name and the count read from
+// the held set, and the box is gone.
+func TestOpenMasterOpenedLogsP152AndRecordsLockOpened(t *testing.T) {
+	o := newOpenRig(t)
+	if !o.decision().Show {
+		t.Fatal("no box")
+	}
+	out, err := o.e.r.OpenMaster(context.Background(), o.id, "admin")
+	if err != nil || out != UnlockOpened {
+		t.Fatalf("OpenMaster = %v, %v", out, err)
+	}
+	if o.hasRecord(o.id) {
+		t.Fatal("the lock record stands after Buka master")
+	}
+	if st := o.e.storedState(o.id); !st.LockUnlocked {
+		t.Fatalf("job state %+v, want the lock stored open", st)
+	}
+	if lines := strings.Split(o.e.jobLog(o.id), "\n"); !contains(lines, wantP152) {
+		t.Fatalf("job log %q lacks P152", lines)
+	}
+	if o.e.r.unsentBoxState(o.id) {
+		t.Fatal("the box state stands after Buka master")
+	}
+	if box := o.decision(); box.Show {
+		t.Fatalf("box still shown: %+v", box)
+	}
+}
+
+func contains(lines []string, want string) bool {
+	for _, l := range lines {
+		if l == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TestOpenMasterHoldRefusedChangesNothing: the candidate's agent refuses
+// (P154): its words are shown labelled, no unlock goes out, the record
+// stands.
+func TestOpenMasterHoldRefusedChangesNothing(t *testing.T) {
+	o := newOpenRig(t)
+	const words = "server ini tidak ditahan: pekerjaan promote masih berjalan di server ini; tunggu sampai berakhir, lalu tekan lagi"
+	o.c.fail("mysql.holdCandidate", words)
+	_, err := o.e.r.OpenMaster(context.Background(), o.id, "admin")
+	ue, ok := errors.AsType[*UnlockLockError](err)
+	if !ok || ue.Code != UnlockHoldRefused || err.Error() != "Pesan dari agent cand (bukan dari panel): "+words {
+		t.Fatalf("OpenMaster = %v, want the hold refusal in the agent's words", err)
+	}
+	if n := o.m.count("mysql.unlockPromote"); n != 0 {
+		t.Fatalf("mysql.unlockPromote sent %d times after a refused hold", n)
+	}
+	if !o.hasRecord(o.id) {
+		t.Fatal("the record was removed")
+	}
+}
+
+// TestOpenMasterHoldUnansweredDoesNotUnlock: the hold answer is lost, or
+// does not prove the flags: the master is not opened and the box stays.
+func TestOpenMasterHoldUnansweredDoesNotUnlock(t *testing.T) {
+	cases := map[string]func(g *promoteRig){
+		"lost": func(g *promoteRig) {
+			// Never answered: the call ends at its bound.
+			g.e.r.unlockTimeout = 200 * time.Millisecond
+			g.c.mu.Lock()
+			g.c.silent = map[string]bool{"mysql.holdCandidate": true}
+			g.c.mu.Unlock()
+		},
+		"flags not ON": func(g *promoteRig) {
+			g.c.reply("mysql.holdCandidate", proto.HoldCandidateResult{ReadOnly: true, GTIDExecuted: heldCandidateGTID})
+		},
+		"empty set": func(g *promoteRig) {
+			g.c.reply("mysql.holdCandidate", proto.HoldCandidateResult{ReadOnly: true, SuperReadOnly: true})
+		},
+	}
+	for name, script := range cases {
+		t.Run(name, func(t *testing.T) {
+			o := newOpenRig(t)
+			script(o.promoteRig)
+			_, err := o.e.r.OpenMaster(context.Background(), o.id, "admin")
+			want := "Agent kandidat cand tidak memberi jawaban yang bisa dipakai, jadi panel tidak tahu apakah server itu sudah ditahan. " +
+				"Master db-master tidak dibuka. Pilihan di halaman ini masih berlaku."
+			if ue, ok := errors.AsType[*UnlockLockError](err); !ok || ue.Code != UnlockHoldUnanswered || err.Error() != want {
+				t.Fatalf("OpenMaster = %v, want P252", err)
+			}
+			if n := o.m.count("mysql.unlockPromote"); n != 0 {
+				t.Fatalf("mysql.unlockPromote sent %d times", n)
+			}
+			if !o.hasRecord(o.id) || !o.decision().Show {
+				t.Fatal("the record or the box is gone")
+			}
+		})
+	}
+}
+
+// TestOpenMasterUnlockRefusedTailP165: the master's agent refuses (P153):
+// the answer is T11's head, its words and P165; the candidate stays held
+// (nothing is sent to release it), the record stands, the box stays.
+func TestOpenMasterUnlockRefusedTailP165(t *testing.T) {
+	o := newOpenRig(t)
+	const words = "isi kandidat 10.0.0.2:3306 berubah sejak tindakan ini disetujui (set GTID-nya tidak lagi sama); kunci tidak dibuka. " +
+		"Buka pekerjaan promote itu lagi dan periksa angkanya"
+	o.m.fail("mysql.unlockPromote", words)
+	_, err := o.e.r.OpenMaster(context.Background(), o.id, "admin")
+	want := "Agent master db-master tidak membuka kunci. Pesan dari agent db-master (bukan dari panel): " + words + ". " + wantP165
+	if ue, ok := errors.AsType[*UnlockLockError](err); !ok || ue.Code != UnlockOpenRefused || err.Error() != want {
+		t.Fatalf("OpenMaster = %v\nwant %q", err, want)
+	}
+	if !o.hasRecord(o.id) || !o.decision().Show {
+		t.Fatal("the record or the box is gone")
+	}
+	if n := o.c.count("mysql.holdCandidate"); n != 1 {
+		t.Fatalf("hold sent %d times", n)
+	}
+	if lines := strings.Split(o.e.jobLog(o.id), "\n"); !contains(lines, want) {
+		t.Fatalf("job log %q lacks the refusal line", lines)
+	}
+}
+
+// TestOpenMasterUnlockUnanswered: the master's agent does not answer: P253,
+// the record stands (the panel cannot tell), the box stays.
+func TestOpenMasterUnlockUnanswered(t *testing.T) {
+	o := newOpenRig(t)
+	o.e.r.unlockTimeout = 200 * time.Millisecond
+	o.m.mu.Lock()
+	o.m.silent = map[string]bool{"mysql.unlockPromote": true}
+	o.m.mu.Unlock()
+	_, err := o.e.r.OpenMaster(context.Background(), o.id, "admin")
+	if ue, ok := errors.AsType[*UnlockLockError](err); !ok || ue.Code != UnlockOpenUnanswered ||
+		!strings.HasPrefix(err.Error(), "Agent master db-master tidak menjawab") {
+		t.Fatalf("OpenMaster = %v, want P253", err)
+	}
+	if !o.hasRecord(o.id) {
+		t.Fatal("the record was removed")
+	}
+}
+
+// TestOpenMasterRefusedOutsideBoxState: not in the box's state, nothing is
+// sent (P254).
+func TestOpenMasterRefusedOutsideBoxState(t *testing.T) {
+	o := newOpenRig(t)
+	o.candidateReads(masterGTID, true, true) // nothing of its own
+	_, err := o.e.r.OpenMaster(context.Background(), o.id, "admin")
+	if ue, ok := errors.AsType[*UnlockLockError](err); !ok || ue.Code != UnlockNotBox {
+		t.Fatalf("OpenMaster = %v, want P254", err)
+	}
+	if o.c.count("mysql.holdCandidate") != 0 || o.m.count("mysql.unlockPromote") != 0 {
+		t.Fatal("a command was sent outside the box's state")
+	}
+	// A job whose mysql.promote was sent is refused by the checks of the
+	// unlock, before any read.
+	id := o.plantSent()
+	if _, err := o.e.r.OpenMaster(context.Background(), id, "admin"); err == nil {
+		t.Fatal("a sent job was opened")
+	}
+}
+
+// TestResyncAllowedAfterOpenMaster: once the master is opened, Resync ulang
+// of the candidate is no longer refused by T15b.
+func TestResyncAllowedAfterOpenMaster(t *testing.T) {
+	o := newOpenRig(t)
+	if _, err := o.e.r.StartResync(context.Background(), ResyncParams{ServerID: o.c.id}); err == nil {
+		t.Fatal("Resync ulang allowed while the master stands locked")
+	}
+	if err := o.e.r.OpenMasterLeaving(context.Background(), o.id, "admin"); err != nil {
+		t.Fatalf("OpenMasterLeaving: %v", err)
+	}
+	if _, err := o.e.r.StartResync(context.Background(), ResyncParams{ServerID: o.c.id}); err != nil {
+		var ls *LockStandsError
+		if errors.As(err, &ls) {
+			t.Fatalf("Resync ulang still refused by the lock record: %v", err)
+		}
+		t.Logf("Resync ulang refused for another reason: %v", err)
+	}
+}
+
+// failedOwnPromote runs a planned promotion that fails in "Replika
+// mengejar" with the candidate reading status and the master's agent
+// refusing the unlock with words; it returns the job log.
+func (g *promoteRig) failedOwnPromote(t *testing.T, candidateGTID, words string) string {
+	t.Helper()
+	e := g.e
+	e.r.promoteCatchUp = 100 * time.Millisecond
+	g.c.reply("mysql.waitSynced", proto.WaitSyncedResult{Synced: false, Executed: lagUUIDs,
+		Status: proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes"}})
+	g.candidateReads(candidateGTID, true, true)
+	g.m.fail("mysql.unlockPromote", words)
+	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+	if err != nil {
+		t.Fatalf("StartPromote: %v", err)
+	}
+	e.waitJob(id, store.JobFailed)
+	e.waitIdle(id)
+	g.jobForBox = id
+	return e.jobLog(id)
+}
+
+// TestUndoLogsP156InBoxState: the master's agent refuses at the end of a
+// failed promote and the panel's own reads show the candidate with
+// transactions the master lacks: P156, not T17 (P98).
+func TestUndoLogsP156InBoxState(t *testing.T) {
+	g := newPromoteRig(t)
+	log := g.failedOwnPromote(t, ownCandidateGTID, unlockOwnWords)
+	lines := strings.Split(log, "\n")
+	if !contains(lines, wantP156) {
+		t.Fatalf("job log %q lacks P156", lines)
+	}
+	if strings.Contains(log, "Kunci master tidak bisa dibuka") {
+		t.Fatalf("job log has T17 as well:\n%s", log)
+	}
+	// "Buka kunci promote" refused on the master's agent's refusal: the job
+	// log's line is P156 too.
+	if _, err := g.e.r.UnlockPromoteLock(context.Background(), g.jobForBox); err == nil {
+		t.Fatal("unlock not refused")
+	}
+	if n := strings.Count(g.e.jobLog(g.jobForBox), wantP156); n != 2 {
+		t.Fatalf("P156 written %d times, want 2:\n%s", n, g.e.jobLog(g.jobForBox))
+	}
+}
+
+// TestUndoLogsT17Otherwise: the same refusal with a candidate holding
+// nothing of its own: T17, whatever the agent's words say.
+func TestUndoLogsT17Otherwise(t *testing.T) {
+	g := newPromoteRig(t)
+	log := g.failedOwnPromote(t, masterGTID, unlockOwnWords)
+	if strings.Contains(log, wantP156) {
+		t.Fatalf("job log has P156 for a candidate without transactions of its own:\n%s", log)
+	}
+	if !strings.Contains(log, "Kunci master tidak bisa dibuka (") {
+		t.Fatalf("job log lacks T17:\n%s", log)
+	}
+	// Both flags must be ON: a writable candidate with a difference is T17.
+	g2 := newPromoteRig(t)
+	g2.e.r.promoteCatchUp = 100 * time.Millisecond
+	g2.c.reply("mysql.waitSynced", proto.WaitSyncedResult{Synced: false, Executed: lagUUIDs,
+		Status: proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes"}})
+	g2.candidateReads(ownCandidateGTID, true, false)
+	g2.m.fail("mysql.unlockPromote", unlockOwnWords)
+	id, err := g2.e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g2.m.id, CandidateServerID: g2.c.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2.e.waitJob(id, store.JobFailed)
+	g2.e.waitIdle(id)
+	if log := g2.e.jobLog(id); strings.Contains(log, wantP156) || !strings.Contains(log, "Kunci master tidak bisa dibuka (") {
+		t.Fatalf("job log for a writable candidate:\n%s", log)
+	}
+}
+
+// TestLockStandsTailsP166InBoxState: in the box's state the refusals of a
+// new planned promote (T12c) and of a load (T15b) for a job not sent end
+// with P166 instead of the sentence naming "Buka kunci promote".
+func TestLockStandsTailsP166InBoxState(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	id, _ := g.plantStanding(time.Now().Add(-time.Minute))
+	g.jobForBox = id
+	g.ownCandidate()
+	// Before the box was read, the old tails stand.
+	_, err := e.r.StartResync(context.Background(), ResyncParams{ServerID: g.d.id})
+	if ls, ok := errors.AsType[*LockStandsError](err); !ok || ls.Box || strings.Contains(err.Error(), "pilih salah satu tindakan") {
+		t.Fatalf("StartResync before the box = %v", err)
+	}
+	if !g.decision().Show {
+		t.Fatal("no box")
+	}
+	pointer := fmt.Sprintf(wantP166, id)
+	_, err = e.r.StartResync(context.Background(), ResyncParams{ServerID: g.d.id})
+	wantLoad := "Master db-master mungkin masih terkunci oleh promote terencana sebelumnya. Resync ulang tidak dijalankan selama itu: " +
+		"memuat data membuat replika bisa ditulis sebentar, dan penjaga kunci master bisa mengkarantina master. " + pointer
+	if err == nil || err.Error() != wantLoad {
+		t.Fatalf("T15b in the box state:\n%v\nwant\n%s", err, wantLoad)
+	}
+	_, err = e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+	wantPlanned := "Master db-master masih terkunci, atau kunci promote terencana sebelumnya belum terbukti dibuka. " + pointer
+	if err == nil || err.Error() != wantPlanned {
+		t.Fatalf("T12c in the box state:\n%v\nwant\n%s", err, wantPlanned)
+	}
+}
+
+// TestLockStandsSentVariantsUntouched: a job that sent mysql.promote keeps
+// P112 to P115 whatever the box state says.
+func TestLockStandsSentVariantsUntouched(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	id := g.plantSent()
+	e.r.noteUnsentBox(id, true)
+	_, err := e.r.StartResync(context.Background(), ResyncParams{ServerID: g.d.id})
+	ls, ok := errors.AsType[*LockStandsError](err)
+	if !ok || !ls.Sent || ls.Box {
+		t.Fatalf("StartResync = %v, want the sent variant without the box tail", err)
+	}
+	want := fmt.Sprintf(textLoadLockStandsSent, "db-master", "Resync ulang", id)
+	if err.Error() != want || strings.Contains(err.Error(), "pilih salah satu tindakan") {
+		t.Fatalf("P112 changed:\n%v\nwant\n%s", err, want)
+	}
+	_, err = e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+	if want := fmt.Sprintf(textPlannedLockStandsSent, "db-master", id); err == nil || err.Error() != want {
+		t.Fatalf("P113 changed:\n%v\nwant\n%s", err, want)
+	}
+}

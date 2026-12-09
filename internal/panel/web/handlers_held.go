@@ -236,3 +236,11 @@ func heldBannerOf(hv orchestrator.HeldView, o heldOffers) heldBanner {
 	b.Exit = sentence
 	return b
 }
+
+// P155 (design D34): the line of the Resync dialog of a server the agent holds. The
+// number is from the last reports of the server and its master; with the sets
+// unread, or none counted, the second form.
+const (
+	textResyncHeldOwn   = "Server ini memuat %d transaksi yang tidak ada di master; Resync menghapusnya."
+	textResyncHeldMaybe = "Server ini mungkin memuat transaksi yang tidak ada di master; Resync menghapusnya."
+)

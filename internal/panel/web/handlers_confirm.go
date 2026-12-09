@@ -49,6 +49,9 @@ const (
 	// jobConfirmAction(act, jobID), and bound to the job's server.
 	ActJobRetry   = "job_retry"
 	ActJobApprove = "job_approve"
+	// ActJobOpenMaster is "Buka master" of a planned promote job (heavy:
+	// the password every time).
+	ActJobOpenMaster = "job_open_master"
 )
 
 // Light actions (spec 5.1, "Jendela kata sandi"): inside the session's
@@ -86,7 +89,7 @@ func jobConfirmAction(act, jobID string) string { return act + ":" + jobID }
 // jobActions are the confirmActions issued only for one job, as
 // jobConfirmAction(action, jobID), with target kind auditJob and the job's
 // server as target id.
-var jobActions = []string{ActJobRetry, ActJobApprove}
+var jobActions = []string{ActJobRetry, ActJobApprove, ActJobOpenMaster}
 
 // confirmActions are the actions POST /confirm issues tokens for.
 var confirmActions = []string{ActResync, ActDetach, ActDeleteServer, ActRemoveDatabases, ActUnlockMaster,

@@ -124,11 +124,13 @@ const (
 // 10.0.0.2), b (10.0.0.3) and d (10.0.0.4), every agent online and every
 // report fresh, the master Sehat.
 type promoteRig struct {
-	e       *env
-	h       *fakeHealth
-	m, c, b *fakeAgent
-	d       *fakeAgent
-	topo    store.Topology
+	// jobForBox is the job the decision-box tests read.
+	jobForBox string
+	e         *env
+	h         *fakeHealth
+	m, c, b   *fakeAgent
+	d         *fakeAgent
+	topo      store.Topology
 }
 
 func healthyView(code, gtid string, replica *proto.ReplicaStatus) monitor.View {
