@@ -2542,8 +2542,43 @@ func (jr *jobRun) logChecks(checks []proto.Check) {
 		// a detail keeps its anchors (redact).
 		jr.logf(level, agentLogPrefix+"%s [%s]: %s", agentPart(c.Title, maxLogLine), agentPart(c.Status, 32),
 			agentPart(c.Detail, maxLogLine))
+		jr.logFixSQL(level, c.FixSQL)
 	}
 }
+
+// maxFixSQLLines bounds the statements of one finding the log shows.
+const maxFixSQLLines = 40
+
+// logFixSQL writes the statements a finding proposes (R136), one per line
+// under the finding's own, each after "agent: " as every line of the
+// agent's. They are written as they are, not through logf: its censor of
+// quoted literals would turn the account in a GRANT into '…', and the
+// statement is there to be run. Each is one line (agentPart: control
+// characters and line breaks become a space). A statement that does not fit
+// a log line, and the ones past maxFixSQLLines, are not shown, never shown
+// cut: a statement cut in the middle that is run does the wrong thing. The
+// list then says it is incomplete (P232).
+func (jr *jobRun) logFixSQL(level string, stmts []string) {
+	omitted := 0
+	for i, s := range stmts {
+		flat := agentPart(s, maxLogLine)
+		line := agentLogPrefix + fixSQLIndent + flat
+		if i >= maxFixSQLLines || utf8.RuneCountInString(flat) > maxLogLine || len(line) > maxLogLine {
+			omitted++
+			continue
+		}
+		jr.logLine(level, line)
+	}
+	if omitted > 0 {
+		jr.logLine(level, fmt.Sprintf(agentLogPrefix+textFixSQLIncomplete, omitted, len(stmts)))
+	}
+}
+
+// textFixSQLIncomplete is P232 (not in the spec): the log shows fewer
+// statements of a finding than the agent proposed: how many are not shown
+// and how many it proposed.
+const textFixSQLIncomplete = "daftar pernyataan di atas tidak lengkap: %d dari %d pernyataan tidak ditampilkan (terlalu " +
+	"panjang untuk satu baris, atau terlalu banyak); jangan jalankan sebagian dari daftar ini"
 
 // logErr is err's text for the panel's log (journald), with the quoted
 // literals censored (redact.Quotes): an agent's error may quote MySQL's
@@ -2578,3 +2613,7 @@ func failedChecks(checks []proto.Check, status string) string {
 	}
 	return strings.Join(out, "; ")
 }
+
+// fixSQLIndent starts a statement a finding proposes (Check.FixSQL) in the
+// job log, under the finding's own line.
+const fixSQLIndent = "    "

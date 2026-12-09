@@ -764,6 +764,14 @@ const lockedGrantHalfway = "Catat dulu dua nilai yang dijawab pernyataan pertama
 	"read_only = <nilai pertama>. Bila yang dicatat 0 lalu 1, super_read_only berakhir 0, dan itu tidak apa-apa: " +
 	"aplikasi tetap bisa menulis seperti sebelumnya"
 
+// LockedGrantSession is lockedGrantSession for the panel's drift test: the
+// panel shows the same recipe on a locked server's page and keeps a mirror
+// of it (internal/panel/grants), which a test holds equal to this.
+func LockedGrantSession(grants []string) []string { return lockedGrantSession(grants) }
+
+// LockedGrantHalfway is lockedGrantHalfway, for the same drift test.
+func LockedGrantHalfway() string { return lockedGrantHalfway }
+
 // lockedGrantSessionText is lockedGrantSession written in a text, the
 // grants named "pernyataan GRANT itu" (P190, P211).
 var lockedGrantSessionText = strings.Join(lockedGrantSession([]string{"pernyataan GRANT itu"}), "; ")

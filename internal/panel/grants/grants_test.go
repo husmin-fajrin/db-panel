@@ -298,3 +298,16 @@ func TestKnownPin(t *testing.T) {
 		}
 	}
 }
+
+// TestLockedRecipeMatchesAgent: the recipe the panel shows for a server
+// locked for everyone is word for word the one the agent prints
+// (lockedGrantSession, lockedGrantHalfway); a change on one side fails here.
+func TestLockedRecipeMatchesAgent(t *testing.T) {
+	probe := []string{"G1", "G2"}
+	if got, want := LockedSession(probe), mysql.LockedGrantSession(probe); !slices.Equal(got, want) {
+		t.Errorf("LockedSession = %q\nagent        = %q", got, want)
+	}
+	if LockedHalfway != mysql.LockedGrantHalfway() {
+		t.Errorf("LockedHalfway = %q\nagent         = %q", LockedHalfway, mysql.LockedGrantHalfway())
+	}
+}

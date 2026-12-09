@@ -302,3 +302,30 @@ func KnownPin(pin string) bool {
 	}
 	return false
 }
+
+// LockedSession is the statements an operator runs, in one root session, on
+// a server locked for everyone (read_only and super_read_only both ON),
+// the one state where MySQL refuses root's plain GRANT with error 1290: both
+// flags shown, out of the binary log, both flags saved, super_read_only
+// lifted, stmts, then both put back (super_read_only first). It mirrors the
+// agent's lockedGrantSession; a test keeps the two equal.
+func LockedSession(stmts []string) []string {
+	out := []string{"SELECT @@global.read_only, @@global.super_read_only", "SET SESSION sql_log_bin = 0",
+		"SET @dbpanel_ro = @@global.read_only, @dbpanel_sro = @@global.super_read_only",
+		"SET GLOBAL super_read_only = OFF"}
+	out = append(out, stmts...)
+	return append(out, "SET GLOBAL super_read_only = @dbpanel_sro", "SET GLOBAL read_only = @dbpanel_ro")
+}
+
+// LockedHalfway is what to do when that session stops half-way or drops
+// (the agent's lockedGrantHalfway, word for word).
+const LockedHalfway = "Catat dulu dua nilai yang dijawab pernyataan pertama (SELECT @@global.read_only, " +
+	"@@global.super_read_only): nilai pertama untuk read_only, nilai kedua untuk super_read_only. Bila satu pernyataan " +
+	"gagal di tengah jalan, tetap jalankan dua pernyataan terakhir di sesi yang sama. Bila sesinya terputus, kembalikan " +
+	"kedua nilai yang dicatat itu sebagai root di sesi baru: SET GLOBAL super_read_only = <nilai kedua>; SET GLOBAL " +
+	"read_only = <nilai pertama>. Bila yang dicatat 0 lalu 1, super_read_only berakhir 0, dan itu tidak apa-apa: " +
+	"aplikasi tetap bisa menulis seperti sebelumnya"
+
+// TextLockedGrant is said above the locked recipe (P233).
+const TextLockedGrant = "Server ini terkunci baca-saja (read_only dan super_read_only ON), jadi GRANT biasa ditolak MySQL (galat 1290). " +
+	"Jalankan perintah berikut di MySQL server ini (sebagai root), semuanya dalam satu sesi, lalu klik Segarkan:"

@@ -751,6 +751,14 @@ func TestNoUnlockSQLOutsideGuide(t *testing.T) {
 		ast.Inspect(f, func(n ast.Node) bool {
 			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
 				if s, err := strconv.Unquote(lit.Value); err == nil && unlockSQLRe.MatchString(s) {
+					// The one exception (design D5, carried item 4): the
+					// locked-session recipe on the server page, where the
+					// statement lifts super_read_only for the GRANT and the
+					// recipe puts it back in the same session
+					// (grants.LockedSession, equal to the agent's own).
+					if filepath.ToSlash(path) == "../grants/grants.go" && s == "SET GLOBAL super_read_only = OFF" {
+						return true
+					}
 					t.Errorf("%s: a panel text holds the unlock SQL: %q", path, s)
 				}
 			}

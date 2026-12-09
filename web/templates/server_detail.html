@@ -264,6 +264,12 @@
     {{/* R-192: only the statements the panel builds itself (Grants.Statements); an item it cannot parse is never shown, T28 names it once (P71 when none parses); an account the panel will not quote gets P72 alone (R87) */}}
     {{if .Grants.Unquotable}}
     <span>{{grantsUnquotableText .Grants}}</span>
+    {{else if and .Grants.Statements .LockedGrants}}
+    <span>Akun admin MySQL ini kurang hak. {{lockedGrantText}}</span>
+    <pre class="w-full overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">{{range .LockedGrants}}{{.}};
+{{end}}</pre>
+    <span>{{lockedHalfwayText}}.</span>
+    {{if .Grants.Unknown}}<span>{{grantsUnknownText}}</span>{{end}}
     {{else if .Grants.Statements}}
     <span>Akun admin MySQL ini kurang hak. Jalankan perintah berikut di MySQL server ini (sebagai root), lalu klik <strong>Segarkan</strong>:</span>
     <pre class="w-full overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">{{range .Grants.Statements}}{{.}};

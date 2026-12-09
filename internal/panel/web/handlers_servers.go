@@ -185,10 +185,15 @@ type serverDetailPage struct {
 	// (grants.Advise): its own statements, each once; T28 once when some
 	// item was dropped; P72 for an account it will not quote (R-192, R87).
 	// The page never shows the agent's items themselves.
-	Grants     grants.Advice
-	CanPrepare bool        // connected, no missing grants, not a replica
-	Connect    connectForm // the account form after a failed attempt
-	ActiveJob  *store.Job  // the server's unfinished job, if any
+	Grants grants.Advice
+	// LockedGrants: the server's last report says read_only and
+	// super_read_only are both ON, the one state where MySQL refuses root's
+	// plain GRANT (error 1290); the page then shows the locked session
+	// (grants.LockedSession) in place of the plain statements.
+	LockedGrants []string
+	CanPrepare   bool        // connected, no missing grants, not a replica
+	Connect      connectForm // the account form after a failed attempt
+	ActiveJob    *store.Job  // the server's unfinished job, if any
 	// PrepareAgain: the server already is a master (it has a topology), so
 	// preparing it again asks for the password.
 	PrepareAgain bool
@@ -867,6 +872,9 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 		if v, ok := a.Monitor.View(srv.ID); ok {
 			p.Pins = newPinFacts(srv.Name, v.Snap)
 			p.StartLock = newStartLockFacts(v.Snap)
+			if v.Snap != nil && v.Snap.ReadOnly && v.Snap.SuperReadOnly && len(p.Grants.Statements) > 0 && !p.Grants.Unquotable {
+				p.LockedGrants = grants.LockedSession(p.Grants.Statements)
+			}
 			p.ReportsDropped = reportsDroppedText(v.ReportsDropped)
 			if p.Probe != nil && v.Snap != nil && v.Snap.MySQLError != mysqlNotConnected {
 				sl := serviceLineOf(p.Probe.MySQL.ServiceName, p.Probe.MySQL.ServiceActive, v.Snap.MySQLOK)
