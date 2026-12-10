@@ -141,8 +141,10 @@ func (r *Runner) heldExit(serverID int64, rep store.Replica, v monitor.View) (He
 // for serverID: Source set when the replica has a topology and its account
 // can be assembled (the topology's replication account, the master's
 // address as the replica reaches it, TLS as promote's sends it), nil
-// otherwise. Without Source the agent answers P138 on a held server and
-// ignores the field on one that is not held.
+// otherwise. Without Source the agent answers P138 on a held server. On a
+// server that is not held it does not ignore the field: its pin check
+// (Pins.Allow) compares the source with the pinned one on every command that
+// names a source, so a Source other than the pin is refused there too.
 func (r *Runner) startReplicaParams(ctx context.Context, serverID int64) proto.StartReplicaParams {
 	rep, err := r.d.Store.GetReplicaByServer(serverID)
 	if errors.Is(err, store.ErrNotFound) {
