@@ -218,11 +218,13 @@ func TestConnectionsBoundAgentText(t *testing.T) {
 	f.mu.Unlock()
 	rec := e.do("GET", "/servers/1/connections-fragment", nil, c)
 	wantCode(t, rec, http.StatusOK)
-	wantBody(t, rec, "tidak terbaca")
+	// WB-7: the words are labelled as the agent's, not the panel's.
+	wantBody(t, rec, " (bukan dari panel): tidak terbaca")
 	wantNoBody(t, rec, "‮", strings.Repeat("u", 400))
 	f.mu.Lock()
 	f.connections[1] = proto.ConnectionsResult{Typed: true, TakenAt: time.Now(), Incomplete: long}
 	f.mu.Unlock()
 	rec = e.do("GET", "/servers/1/connections-fragment", nil, c)
+	wantBody(t, rec, " (bukan dari panel): tidak terbaca")
 	wantNoBody(t, rec, "‮", strings.Repeat("u", 400))
 }

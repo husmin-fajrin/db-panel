@@ -886,8 +886,10 @@ func TestOldMasterPageShowsStartLockAndOperatorInitFiles(t *testing.T) {
 	view(&proto.StartLockState{Present: true, Locked: false, Reason: "alasan <b>bebas</b> dari agent",
 		OperatorInitFiles: []string{"/etc/mysql/conf.d/ops<init>.sql", "/srv/mysql/init2.sql"}})
 	rec = e.do("GET", "/servers/1", nil, c)
-	wantBody(t, rec, "Kunci start: belum terjamin: alasan &lt;b&gt;bebas&lt;/b&gt; dari agent",
-		"init_file milik operator berikut tidak dijalankan selama karantina:",
+	wantBody(t, rec, "Kunci start: belum terjamin: Pesan dari agent ",
+		" (bukan dari panel): alasan &lt;b&gt;bebas&lt;/b&gt; dari agent",
+		"init_file milik operator berikut tidak dijalankan selama karantina (daftar dari agent ",
+		", bukan dari panel):",
 		"/etc/mysql/conf.d/ops&lt;init&gt;.sql", "/srv/mysql/init2.sql")
 	wantNoBody(t, rec, "<b>bebas</b>", "ops<init>", "Kunci start: Terkunci")
 

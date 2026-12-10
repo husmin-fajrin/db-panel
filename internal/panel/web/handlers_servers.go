@@ -757,14 +757,15 @@ func (p *serverDetailPage) startLockHolds() bool {
 	return p.StartLock != nil && p.StartLock.Locked
 }
 
-// newStartLockFacts reads the start lock of snap; nil without a report or
-// from an agent that reports none.
-func newStartLockFacts(snap *proto.HealthSnapshot) *startLockFacts {
+// newStartLockFacts reads the start lock of snap, the report of server;
+// nil without a report or from an agent that reports none. The reason is
+// the agent's text, labelled as such (WB-7).
+func newStartLockFacts(server string, snap *proto.HealthSnapshot) *startLockFacts {
 	if snap == nil || snap.StartLock == nil {
 		return nil
 	}
 	sl := snap.StartLock
-	f := &startLockFacts{Locked: sl.Locked, Reason: monitor.AgentText(sl.Reason, maxAgentWords)}
+	f := &startLockFacts{Locked: sl.Locked, Reason: agentLine(server, sl.Reason)}
 	for i, file := range sl.OperatorInitFiles {
 		if i == maxAgentFiles {
 			f.OperatorInitFiles = append(f.OperatorInitFiles, fmt.Sprintf("… dan %d lagi", len(sl.OperatorInitFiles)-maxAgentFiles))
@@ -864,7 +865,7 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 		}
 		if v, ok := a.Monitor.View(srv.ID); ok {
 			p.Pins = newPinFacts(srv.Name, v.Snap)
-			p.StartLock = newStartLockFacts(v.Snap)
+			p.StartLock = newStartLockFacts(srv.Name, v.Snap)
 			if v.Snap != nil && v.Snap.ReadOnly && v.Snap.SuperReadOnly && len(p.Grants.Statements) > 0 && !p.Grants.Unquotable {
 				p.LockedGrants = grants.LockedSession(p.Grants.Statements)
 			} else if v.Snap != nil && v.Snap.RolePin == store.RoleReplica && len(p.Grants.Statements) > 0 && !p.Grants.Unquotable {

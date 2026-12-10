@@ -173,11 +173,11 @@ func (a *app) connectionsOf(ctx context.Context, srv store.Server) connectionsVi
 	// The agent's own words, shown bounded (SP-11) and never matched on.
 	switch {
 	case res.Unreadable != "":
-		v.Unreadable = monitor.AgentText(res.Unreadable, maxAgentWords)
+		v.Unreadable = agentLine(srv.Name, res.Unreadable)
 	case !res.Typed:
 		v.Uncertain = msgConnsOldAgent
 	case res.Incomplete != "":
-		v.Uncertain = monitor.AgentText(res.Incomplete, maxAgentWords)
+		v.Uncertain = agentLine(srv.Name, res.Incomplete)
 	}
 	return v
 }

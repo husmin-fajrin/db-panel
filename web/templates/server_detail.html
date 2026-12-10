@@ -153,7 +153,7 @@
         {{with .StartLock}}
         <p data-start-lock>Kunci start: {{if .Locked}}Terkunci{{else}}belum terjamin{{with .Reason}}: {{.}}{{end}}{{end}}</p>
         {{with .OperatorInitFiles}}
-        <p>init_file milik operator berikut tidak dijalankan selama karantina:</p>
+        <p>init_file milik operator berikut tidak dijalankan selama karantina (daftar dari agent {{$.Server.Name}}, bukan dari panel):</p>
         <ul class="list-disc pl-5">{{range .}}<li><code class="break-all">{{.}}</code></li>{{end}}</ul>
         {{end}}
         {{end}}
