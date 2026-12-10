@@ -712,3 +712,40 @@ func TestRenewDeviceKeepsID(t *testing.T) {
 		t.Error("a renewed cookie is valid under another key")
 	}
 }
+
+// WB-5: a background request (RequireLoginQuiet) is served for a live
+// session but does not extend it, so an open page cannot keep a session
+// past its idle limit; a navigation (RequireLogin) still does.
+func TestRequireLoginQuietDoesNotSlide(t *testing.T) {
+	c := newClock()
+	s := NewSessions(12*time.Hour, c.now)
+	tok := s.Create("admin")
+	var got string
+	quiet := RequireLoginQuiet(s, "/login")(okHandler(&got))
+	slide := RequireLogin(s, "/login")(okHandler(&got))
+	do := func(h http.Handler) int {
+		req := httptest.NewRequest("GET", "/servers/1/status-fragment", nil)
+		req.AddCookie(&http.Cookie{Name: SecureCookieName, Value: tok})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	c.advance(11 * time.Hour)
+	if code := do(quiet); code != http.StatusOK || got != "admin" {
+		t.Fatalf("quiet request of a live session: %d, user %q", code, got)
+	}
+	c.advance(2 * time.Hour) // 13 h after the last navigation or login
+	if code := do(quiet); code != http.StatusSeeOther {
+		t.Fatalf("quiet request after 13 h idle: %d, want 303", code)
+	}
+
+	tok = s.Create("admin")
+	c.advance(11 * time.Hour)
+	if code := do(slide); code != http.StatusOK {
+		t.Fatalf("navigation at 11 h: %d", code)
+	}
+	c.advance(2 * time.Hour)
+	if code := do(quiet); code != http.StatusOK {
+		t.Fatalf("a navigation 2 h ago keeps the session: %d", code)
+	}
+}

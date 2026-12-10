@@ -33,10 +33,22 @@ type tokenCtxKey struct{}
 // loginPath?next=<request URI> (303) and otherwise stores the username and
 // the session token in the request context.
 func RequireLogin(s *Sessions, loginPath string) func(http.Handler) http.Handler {
+	return requireLogin(s, loginPath, s.Get)
+}
+
+// RequireLoginQuiet is RequireLogin for requests a page makes by itself
+// (status fragments, the alert count, the job log): a live session is
+// accepted but not extended (Sessions.Peek), so an open page cannot keep a
+// session past its idle limit (WB-5, spec 5.8).
+func RequireLoginQuiet(s *Sessions, loginPath string) func(http.Handler) http.Handler {
+	return requireLogin(s, loginPath, s.Peek)
+}
+
+func requireLogin(s *Sessions, loginPath string, lookup func(string) (string, bool)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if tok, ok := SessionToken(r); ok {
-				if user, ok := s.Get(tok); ok {
+				if user, ok := lookup(tok); ok {
 					ctx := context.WithValue(r.Context(), ctxKey{}, user)
 					ctx = context.WithValue(ctx, tokenCtxKey{}, tok)
 					next.ServeHTTP(w, r.WithContext(ctx))

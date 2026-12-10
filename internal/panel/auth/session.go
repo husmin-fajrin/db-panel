@@ -93,6 +93,18 @@ func (s *Sessions) Get(token string) (string, bool) {
 	return sess.username, true
 }
 
+// Peek is Get without the extension: the user for token while its session
+// is live. It removes nothing and changes nothing.
+func (s *Sessions) Peek(token string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.m[token]
+	if !ok || s.expired(sess, s.now()) || (s.valid != nil && !s.valid(sess.created)) {
+		return "", false
+	}
+	return sess.username, true
+}
+
 // Alive reports whether token names a live session without extending it.
 // It changes nothing (an ended session is left for Get or the sweep to
 // remove) and costs a map lookup under the store's lock, so an open event

@@ -235,6 +235,11 @@ func newRouter(d Deps) (http.Handler, []string) {
 	}
 	login := auth.RequireLogin(d.Sessions, "/login")
 	authed := func(h http.HandlerFunc) http.Handler { return login(h) }
+	// quiet is authed for what a page fetches by itself in the background
+	// (fragments, the alert count, the job log): it does not extend the
+	// session (WB-5), so an open page cannot keep a login alive.
+	loginQuiet := auth.RequireLoginQuiet(d.Sessions, "/login")
+	quiet := func(h http.HandlerFunc) http.Handler { return loginQuiet(h) }
 	post := func(h http.Handler) http.Handler { return sameOrigin(limitForm(h)) }
 	authedPost := func(h http.HandlerFunc) http.Handler { return login(post(h)) }
 
@@ -268,8 +273,8 @@ func newRouter(d Deps) (http.Handler, []string) {
 	handle("POST /servers/{id}/check", authedPost(a.checkServer))
 	handle("POST /servers/{id}/snooze", authedPost(a.snoozeServer))
 	handle("POST /servers/{id}/backup", authedPost(a.saveServerBackup))
-	handle("GET /servers/{id}/status-fragment", authed(a.statusFragment))
-	handle("GET /servers/{id}/connections-fragment", authed(a.connectionsFragment))
+	handle("GET /servers/{id}/status-fragment", quiet(a.statusFragment))
+	handle("GET /servers/{id}/connections-fragment", quiet(a.connectionsFragment))
 	handle("POST /servers/{id}/leftover", authedPost(a.startLeftover))
 	handle("POST /servers/{id}/salvage", authedPost(a.startSalvage))
 	handle("GET /servers/{id}/salvage/{name}", authed(a.salvageDownload))
@@ -298,7 +303,7 @@ func newRouter(d Deps) (http.Handler, []string) {
 	handle("POST /replicas/{id}/repoint", authedPost(a.repointReplica))
 	handle("GET /jobs", authed(a.listJobs))
 	handle("GET /jobs/{id}", authed(a.jobDetail))
-	handle("GET /jobs/{id}/log", authed(a.jobLog))
+	handle("GET /jobs/{id}/log", quiet(a.jobLog))
 	handle("POST /jobs/{id}/approve", authedPost(a.approveJob))
 	handle("POST /jobs/{id}/retry", authedPost(a.retryJob))
 	handle("POST /jobs/{id}/retry/prepare", authedPost(a.prepareRetry))
@@ -314,7 +319,7 @@ func newRouter(d Deps) (http.Handler, []string) {
 	// "Batalkan promote" of a sent promote's box (Task D17): the password and a token.
 	handle("POST /jobs/{id}/cancel-sent", authedPost(a.cancelSent))
 	handle("GET /alerts", authed(a.alertsPage))
-	handle("GET /alerts/count", authed(a.alertCount))
+	handle("GET /alerts/count", quiet(a.alertCount))
 	handle("GET /settings", authed(a.showSettings))
 	handle("POST /settings", authedPost(a.saveSettings))
 	handle("POST /settings/telegram-test", authedPost(a.testTelegram))
