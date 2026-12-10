@@ -319,7 +319,13 @@ pernah lewat: ia tetap di aturan penuntasan dan mendapat P308.
 lain, penolakannya memakai teks yang sudah diberikan aturan pembukaan pertama
 untuk sebab yang sama (set GTID atau tanda master lama tak terbaca: P307;
 nomor terpakai: P319; waktu nyala: P321). P304 tidak pernah tampil di sana,
-dan tidak ada id teks baru. Penyerang
+dan tidak ada id teks baru. Syarat bendera sudah dipastikan langkah 1
+`mysql.promote` (`resumeOpen`). Bila pembacaan penggantian sendiri menemukan
+bendera server ini tidak keduanya ON, penggantian tidak melakukan apa pun
+(nomor tidak dipindah, catatan tidak disentuh), dan panggilan itu dipilah
+menurut keadaan yang terbaca, persis seperti langkah 1: `read_only` ON dengan
+`super_read_only` OFF ditolak dengan `textPromoteAppsLocked`; bisa ditulis
+lewat jalur `checkResume` / aturan 1a dengan teksnya sendiri. Penyerang
 tidak mendapat apa pun: n2 hanya ada bila agent M mengunci untuk server ini,
 dan hasilnya sama dengan pembukaan pertama tanpa catatan.
 
