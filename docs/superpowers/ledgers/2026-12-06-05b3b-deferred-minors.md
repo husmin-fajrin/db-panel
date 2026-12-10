@@ -301,3 +301,12 @@
 - D15 rr1: `watching` runs ListJobs(0) synchronously inside Monitor.report on the first writable report.
 - D15 rr1: sendPendingQuarantine writes P160 before the send result is known; a refused send leaves the line false and de-dup blocks a corrected one.
 - D15 rr1: failure path does up to 2 live reads at job end for the box probe; the first run of a promote never defers a report that arrives while it runs.
+- D16b M1: ContinueChosen has no reader; a stale value costs one spurious P6 on the next "Ulangi".
+- D16b M2: ContinueSent (spec'd) used only by tests; the handler uses ContinueSentConsent.
+- D16b M4: consent compares box id and count, not the evidence sentence.
+- D16b M6: a quarantine pin with an empty SourcePin falls to row 1, so the "digantikan" refusal may be untrue (D16a's table).
+- D16b: sentCalls map never pruned.
+- D11 (found in D16b): UnsentDecision makes two live reads of up to 10 s per GET, no cache, no sharing — same exposure R169 closed for SentBox. For the final wave / audit (AP: logged-in session piling reads on an agent).
+- D16b rr1 N1: old candidate agent with an unreadable old master gets P159 tail one, which does not name the update exit (tail two does once the master is readable).
+- D16b rr1 N2: a persistently failing candidate read is retried by every page view with no gap (short back-off would bound it).
+- D16b rr1: emergency job with an old candidate agent keeps "lalu jalankan promote lagi" (promoteAgainErr); SentBox reads even when the page discards the result under RetryRefused/Superseded.
