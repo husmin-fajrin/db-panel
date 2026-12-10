@@ -881,6 +881,26 @@ func TestResyncLogSaysDroppedOnlyAfterTheDrop(t *testing.T) {
 			t.Fatalf("log after a copy that failed once the agent began:\n%s", log)
 		}
 	})
+	t.Run("copy start answer lost", func(t *testing.T) {
+		// The agent started the copy, but its answer never arrived: it may
+		// already have dropped the databases.
+		const maybe = "mungkin sudah dibuang dari server itu"
+		e := newEnv(t)
+		_, topo := e.readyMaster("db-master")
+		r := e.resyncReplica(topo, []proto.DatabaseInfo{{Name: "a", Bytes: 100}, {Name: "x", Bytes: 50}}, "a")
+		r.job("mysql.dumpFrom", func(*jobs.Job, json.RawMessage) (any, error) {
+			return nil, errors.New("koneksi ke master terputus")
+		})
+		r.dropReply = map[string]bool{"mysql.dumpFrom": true}
+		id, err := e.r.StartResync(context.Background(), ResyncParams{ServerID: r.id, WipeList: []string{"x", "a"}, WipeOnly: []string{"x"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.waitJob(id, store.JobFailed)
+		if log := e.jobLog(id); !strings.Contains(log, maybe) {
+			t.Fatalf("log after a lost start answer lacks the warning:\n%s", log)
+		}
+	})
 	t.Run("refused before the drop", func(t *testing.T) {
 		e := newEnv(t)
 		_, topo := e.readyMaster("db-master")

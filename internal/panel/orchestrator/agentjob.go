@@ -21,7 +21,7 @@ import (
 func (jr *jobRun) runAgentJob(ctx context.Context, serverID int64, cmd string, params, result any) error {
 	r := jr.r
 	agentID := ""
-	jr.agentStarted, jr.startRefused = false, false
+	jr.agentStarted, jr.startRefused, jr.startLost = false, false, false
 	if jr.st.AgentJobID != "" && jr.st.AgentServerID == serverID && jr.st.AgentCmd == cmd {
 		var s proto.JobStatus
 		err := jr.call(ctx, serverID, "job.status", proto.JobIDParams{JobID: jr.st.AgentJobID}, &s)
@@ -56,6 +56,7 @@ func (jr *jobRun) runAgentJob(ctx context.Context, serverID int64, cmd string, p
 		var started proto.StartedJob
 		if err := jr.call(ctx, serverID, cmd, params, &started); err != nil {
 			jr.startRefused = jr.lastRefused
+			jr.startLost = !jr.lastRefused
 			if promote && commandUnknownToAgent(err) {
 				// The agent's registry answered before any handler: an
 				// agent without mysql.promote started nothing.

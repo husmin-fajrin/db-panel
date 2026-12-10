@@ -825,9 +825,9 @@ func (jr *jobRun) replicaSnapshot(ctx context.Context, approved bool) (outcome, 
 			jr.st.CopySent = false
 			jr.save()
 		}
-		// The agent began the copy and it failed: the listed databases are
+		// The agent began the copy (or may have: its start answer was lost) and it failed: the listed databases are
 		// dropped before the copy starts, so they may already be gone.
-		if jr.st.Resync && len(jr.st.WipeList) > 0 && jr.agentStarted {
+		if jr.st.Resync && len(jr.st.WipeList) > 0 && (jr.agentStarted || jr.startLost) {
 			jr.logf("warn", textWipeMaybeGone, strings.Join(jr.st.WipeList, ", "))
 		}
 		return outcome{}, err

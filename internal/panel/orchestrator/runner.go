@@ -2220,6 +2220,9 @@ type jobRun struct {
 	// startRefused: the last runAgentJob's start call was refused by the
 	// agent itself (lastRefused of that call).
 	startRefused bool
+	// startLost: the last runAgentJob's start call got no answer from the
+	// agent (timeout or a lost link): the agent may have started the job.
+	startLost bool
 	// copyWatch: the agent job being waited for is the copy of a rebuild
 	// (H-1d): its progress events are evidence that the copy began.
 	copyWatch bool
