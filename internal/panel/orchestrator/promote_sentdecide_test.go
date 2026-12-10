@@ -430,7 +430,7 @@ func TestBoxNeverSends(t *testing.T) {
 			if got.Box == "" && got.Evidence != "" {
 				t.Fatalf("evidence without a box: %+v", got)
 			}
-			if got.Box == "" && !got.Send && !got.Superseded && !got.Invalid {
+			if got.Box == "" && !got.Send && !got.Superseded && !got.Invalid && !got.Unmatched {
 				t.Fatalf("nothing decided: %+v -> %+v", in, got)
 			}
 			if got.Box != "" && !got.Continue && !got.Cancel && got.NoCancel == "" {
