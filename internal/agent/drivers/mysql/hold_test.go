@@ -1501,3 +1501,49 @@ func TestRestoreKeepsHoldWrittenDuringRun(t *testing.T) {
 		t.Errorf("replication after the restore: %s; want it left stopped", got)
 	}
 }
+
+// TestRelockPersistsSkipAtOnce (review M2): "Kunci kembali" over a promote
+// record persists skip_replica_start with the hold, so a MySQL restart at
+// once leaves the channel stopped; a failed persist answers P287 with the
+// server locked and held.
+func TestRelockPersistsSkipAtOnce(t *testing.T) {
+	r := newPromoteRig(t)
+	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: r.source,
+		At: time.Now().UTC().Truncate(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, r.rdb, "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
+	if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: true}); !resp.OK {
+		t.Fatalf("mysql.setReadOnly on = %q", respText(resp))
+	}
+	if _, ok, err := r.d.Pins().ReadHold(); err != nil || !ok {
+		t.Fatalf("hold %v, %v; want written", ok, err)
+	}
+	holdThenRestartWantsStopped(t, r, "relock")
+}
+
+func TestRelockSkipNotPersisted(t *testing.T) {
+	r := newPromoteRig(t)
+	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: r.source,
+		At: time.Now().UTC().Truncate(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, r.rdb, "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
+	t.Cleanup(mysql.WrapReplicaStartExec(func(q string) error {
+		if strings.Contains(q, "skip_replica_start") {
+			return errors.New("Access denied (test)")
+		}
+		return nil
+	}))
+	resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: true})
+	if resp.OK || !strings.Contains(respText(resp), "server ini sudah dikunci baca-saja dan ditahan, tetapi pengaman agar replikasi "+
+		"tidak berjalan sendiri saat MySQL dinyalakan ulang (skip_replica_start) tidak bisa dipasang: ") {
+		t.Fatalf("mysql.setReadOnly on = ok %v, %q; want P287", resp.OK, respText(resp))
+	}
+	if _, ok, _ := r.d.Pins().ReadHold(); !ok {
+		t.Error("no hold record; want the hold kept")
+	}
+	if sro, ro := readOnly(t, r.rdb); !sro || !ro {
+		t.Errorf("flags super_read_only=%v read_only=%v; want both ON", sro, ro)
+	}
+}

@@ -934,3 +934,54 @@ func waitUntil(t *testing.T, d time.Duration, what string, cond func() bool) {
 	}
 	t.Fatalf("timed out waiting for %s", what)
 }
+
+// holdThenRestartWantsStopped checks, after r.replica restarted at once,
+// that skip_replica_start was persisted by the command itself and the
+// channel is kept but not running (review M2).
+func holdThenRestartWantsStopped(t *testing.T, r *promoteRig, what string) {
+	t.Helper()
+	if got := strings.Join(persistedSkip(t, r.rdb), " "); !strings.Contains(got, "skip_replica_start=ON") {
+		t.Errorf("%s: persisted %q before the restart; want skip_replica_start=ON", what, got)
+	}
+	r.replica.Restart(t)
+	time.Sleep(5 * time.Second)
+	io, sqlRun, src := threads(t, r.rdb)
+	if io != "No" || sqlRun != "No" || src == "" {
+		t.Errorf("%s: after a MySQL restart IO %s, SQL %s, source %q; want both No, channel kept", what, io, sqlRun, src)
+	}
+}
+
+// TestHoldCandidatePersistsSkipAtOnce (review M2): the hold command
+// persists skip_replica_start before it answers, so a MySQL restart before
+// the guard's next round does not start the channel it stopped.
+func TestHoldCandidatePersistsSkipAtOnce(t *testing.T) {
+	r := newPromoteRig(t)
+	if resp := r.holdResp(); !resp.OK {
+		t.Fatalf("hold = %+v", resp.Error)
+	}
+	holdThenRestartWantsStopped(t, r, "hold")
+}
+
+// TestHoldCandidateSkipNotPersisted (P286): the hold is on file, the
+// answer is a refusal that says what is held and what is not persisted.
+func TestHoldCandidateSkipNotPersisted(t *testing.T) {
+	r := newPromoteRig(t)
+	t.Cleanup(mysql.WrapReplicaStartExec(func(q string) error {
+		if strings.Contains(q, "skip_replica_start") {
+			return errors.New("Access denied (test)")
+		}
+		return nil
+	}))
+	resp := r.holdResp()
+	if resp.OK || !strings.Contains(respText(resp), "server ini sudah ditahan (replikasi dihentikan, kedua bendera ON, catatan tahan tertulis), "+
+		"tetapi pengaman agar replikasi tidak berjalan sendiri saat MySQL dinyalakan ulang (skip_replica_start) tidak bisa dipasang: ") ||
+		!strings.Contains(respText(resp), "Access denied (test)") {
+		t.Fatalf("hold = ok %v, %q; want P286", resp.OK, respText(resp))
+	}
+	if _, ok := r.holdRecord(); !ok {
+		t.Error("no hold record; want the hold kept")
+	}
+	if !replicaStopped(t, r.rdb) {
+		t.Error("replication runs after the refusal; want it stopped")
+	}
+}

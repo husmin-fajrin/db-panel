@@ -110,7 +110,7 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		checkSource := p.On || d.pins == nil || d.pins.Role() != roleMaster
 		// Locking a writable replica that holds a promote record holds it
 		// (hold.go, rule 2), before the lock statements are sent.
-		var beforeLock func(context.Context, *sql.DB)
+		var beforeLock func(context.Context, *sql.DB) error
 		if p.On && d.pins != nil && d.pins.Role() == roleReplica {
 			beforeLock = d.relockHold
 		}
@@ -712,7 +712,7 @@ func setReadOnly(ctx context.Context, h Host, on, checkSource bool) error {
 
 // setReadOnlyWith is setReadOnly; beforeLock, when set, runs on the same
 // connection pool before the lock statements of on.
-func setReadOnlyWith(ctx context.Context, h Host, on, checkSource bool, beforeLock func(context.Context, *sql.DB)) error {
+func setReadOnlyWith(ctx context.Context, h Host, on, checkSource bool, beforeLock func(context.Context, *sql.DB) error) error {
 	db, err := openAdmin(ctx, h)
 	if err != nil {
 		return err
@@ -726,13 +726,19 @@ func setReadOnlyWith(ctx context.Context, h Host, on, checkSource bool, beforeLo
 		}
 		return OpenWrites(ctx, db)
 	}
+	// A failure of beforeLock (the hold's skip_replica_start) is answered
+	// after the lock statements ran: the server is locked either way.
+	var holdErr error
 	if beforeLock != nil {
-		beforeLock(ctx, db)
+		holdErr = beforeLock(ctx, db)
 	}
 	for _, q := range []string{"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON"} {
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("%s: %w", q, err)
 		}
+	}
+	if holdErr != nil {
+		return holdNoSkipRefusal(textRelockNoSkip, holdErr)
 	}
 	return nil
 }

@@ -70,6 +70,38 @@ func holdRefusal(cause string) error {
 	return &commands.ParamError{Msg: fmt.Sprintf(textHoldRefused, cause)}
 }
 
+// textHoldNoSkip is P286 (not in the spec): mysql.holdCandidate stopped
+// replication, locked the server and wrote the hold record, but
+// skip_replica_start could not be persisted. %s is the cause.
+const textHoldNoSkip = "server ini sudah ditahan (replikasi dihentikan, kedua bendera ON, catatan tahan tertulis), tetapi pengaman " +
+	"agar replikasi tidak berjalan sendiri saat MySQL dinyalakan ulang (skip_replica_start) tidak bisa dipasang: %s. " +
+	"Penjaga agent mencoba memasangnya lagi di tiap putaran; sampai terpasang, jangan nyalakan ulang MySQL di server ini"
+
+// textRelockNoSkip is P287 (not in the spec): mysql.setReadOnly on locked a
+// replica over a promote record and wrote the hold record, but
+// skip_replica_start could not be persisted. %s is the cause.
+const textRelockNoSkip = "server ini sudah dikunci baca-saja dan ditahan, tetapi pengaman agar replikasi tidak berjalan sendiri " +
+	"saat MySQL dinyalakan ulang (skip_replica_start) tidak bisa dipasang: %s. Penjaga agent mencoba memasangnya lagi di tiap " +
+	"putaran; sampai terpasang, jangan nyalakan ulang MySQL di server ini"
+
+// holdNoSkipRefusal is the answer when the hold is on file and
+// skip_replica_start could not be persisted (cause err).
+func holdNoSkipRefusal(format string, err error) error {
+	return &commands.ParamError{Msg: fmt.Sprintf(format, cutText(err.Error(), maxPeerErr))}
+}
+
+// persistSkipForHold makes MySQL's next start leave replication stopped
+// (ensureReplicaStartOff, on a connection of its own), for a hold this
+// agent has just written.
+func (d *Driver) persistSkipForHold(ctx context.Context, h Host) error {
+	db, err := h.Open(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return d.ensureReplicaStartOff(ctx, db, true)
+}
+
 // lockWaitTimedOut reports MySQL error 1205 (ER_LOCK_WAIT_TIMEOUT) in err.
 func lockWaitTimedOut(err error) bool {
 	me, ok := errors.AsType[*drv.MySQLError](err)
@@ -172,6 +204,12 @@ func (d *Driver) holdCandidate(ctx context.Context, h Host) (proto.HoldCandidate
 		if err := d.pins.WriteHold(Hold{OldSource: oldSource, At: d.now(), Cause: HoldCauseCommand}); err != nil {
 			return res, fmt.Errorf("catatan tahan gagal ditulis: %w", err)
 		}
+	}
+	// skip_replica_start is persisted before the command answers: a MySQL
+	// restart in the window before the guard's next round would start the
+	// channel this command stopped (review M2). The hold stays on a failure.
+	if err := d.persistSkipForHold(ctx, h); err != nil {
+		return res, holdNoSkipRefusal(textHoldNoSkip, err)
 	}
 	var gtid string
 	if err := conn.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only, @@global.gtid_executed").

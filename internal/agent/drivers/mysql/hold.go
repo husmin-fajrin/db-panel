@@ -201,29 +201,37 @@ func (p *Pins) ClearHoldAndPromoting() error {
 // read writes nothing and is logged; the command runs as before, and a
 // hold record that cannot be written is logged too: the guard's next
 // round holds a locked replica with a promote record (foundHold).
-func (d *Driver) relockHold(ctx context.Context, db *sql.DB) {
+func (d *Driver) relockHold(ctx context.Context, db *sql.DB) error {
 	ro, err := replicaStartDB.readOnly(ctx, db)
 	if err != nil {
 		d.warn("mysql.setReadOnly on: read_only cannot be read; no hold record is written", "err", err)
-		return
+		return nil
 	}
 	if ro {
-		return
+		return nil
 	}
 	m, ok, err := d.pins.ReadPromoting()
 	if err != nil {
 		d.warn("mysql.setReadOnly on: promote record cannot be read; no hold record is written",
 			"file", d.pins.path(PromotingFile), "err", err)
-		return
+		return nil
 	}
 	if !ok {
-		return
+		return nil
 	}
 	if err := d.pins.WriteHold(Hold{OldSource: m.OldSource, At: d.now(), Cause: HoldCauseRelock}); err != nil {
 		d.warn("mysql.setReadOnly on: hold record not written", "err", err)
-		return
+		return nil
 	}
 	d.warn("replication of this replica is held: locked again over a promote record", "old_source", m.OldSource)
+	// skip_replica_start goes with the hold, not at the guard's next
+	// round: a MySQL restart in between would start the channel the hold
+	// stopped (review M2). The caller locks first and then answers P287.
+	if err := d.ensureReplicaStartOff(ctx, db, true); err != nil {
+		d.warn("mysql.setReadOnly on: skip_replica_start not persisted after the hold record", "err", err)
+		return err
+	}
+	return nil
 }
 
 // heldSince is the hold record's time as unix seconds for mysql.status
