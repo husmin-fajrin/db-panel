@@ -484,7 +484,7 @@ terbaca), seperti yang sudah dibangun. Empat keadaan lain:
 3. **Catatan tak terbaca di `set-role master` root** (pin sudah master):
    tidak ada yang dihapus, P329.
 4. **Catatan tak terbaca di `settleRebuilt`** (data sudah diganti, pin masih
-   karantina): tidak ada yang dihapus dan pin tetap karantina, P331.
+   karantina): tidak ada yang dihapus dan pin tetap karantina, P334.
 
 Di keadaan 2 (master lama tidak akan menyala lagi), 3 dan 4, jalan keluarnya
 tindakan root yang dipercaya: berkas catatan dipindah ke luar direktori
@@ -493,9 +493,9 @@ tidak tercatat; itu bagian dari R4.
 
 - **P328**: `promote ke server ini sudah tuntas dan server ini sudah master yang bisa ditulis, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), dan master lama %s tidak bisa dibaca (%s) untuk memastikan tanda kuncinya tidak lagi menunjuk server ini; catatan itu dibiarkan dan tidak ada yang dibatalkan. Bila master lama itu menyala lagi: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote ini. Bila master lama itu tidak akan menyala lagi: di server ini sebagai root, pindahkan berkas itu ke luar direktori agent (jangan hapus isinya), lalu tekan "Ulangi dari tahap ini"`
 - **P329**: `Peran server ini sudah master, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), jadi catatan itu dan catatan tahan dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu jalankan lagi: sudo dbpanel agent set-role master`
-- **P331**: `Data server ini sudah disalin ulang, tetapi catatan promote lama di server ini (berkas %s) tidak bisa dibaca (%v), jadi server ini tetap dipin karantina dan catatan itu dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu jalankan "Resync ulang" lagi dari halaman replika server ini`
+- **P334**: `Data server ini sudah disalin ulang, tetapi catatan promote lama di server ini (berkas %s) tidak bisa dibaca (%v), jadi server ini tetap dipin karantina dan catatan itu dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu jalankan "Resync ulang" lagi dari halaman replika server ini`
 
-P330 sudah dipakai rencana lain dan dilewati.
+P330 sampai P333 sudah dipakai kode panel lain dan dilewati.
 
 ## 6. Alur yang ada, ditelusuri
 
@@ -622,7 +622,7 @@ Semua dari agent kecuali P318. Panel menampilkannya dengan label "Pesan dari
 agent <server> (bukan dari panel): ". `%s` untuk tanda dibaca "kunci untuk
 server lain (server_uuid <uuid>)", "kunci untuk server ini", atau "tidak
 satu server pun". Nomor kunci dan waktu nyala tidak pernah ditampilkan. P320,
-P322, P323 dan P330 tidak dipakai rencana ini.
+P322, P323 dan P330 sampai P333 tidak dipakai rencana ini.
 
 - **P304**, kandidat, tanda kunci untuk server lain:
   `tanda kunci promote di master lama %s menunjuk %s, bukan server ini: master itu dikunci untuk promote ke server lain. Promote ditolak dan tidak ada yang diubah di server ini. Jangan buka kunci master lama itu dengan tangan karena penolakan ini: promote ke server lain itu mungkin sedang berjalan. Langkah berikutnya ada di halaman pekerjaan promote ini di panel`
