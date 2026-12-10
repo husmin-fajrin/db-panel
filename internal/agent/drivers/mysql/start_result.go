@@ -143,11 +143,13 @@ func (d *Driver) startResultPath() string {
 // one. unsaved: the file does not hold rec yet (a write or a removal
 // failed); every guard round retries it (retryStartResult while the role
 // pin is quarantined, clearStartResult otherwise). warned: a failed retry
-// of this unsaved state was logged.
+// of this unsaved state was logged. corrupt: the file was read but does not
+// parse, so what the last start did is unknown (startBypassed).
 type startState struct {
 	rec     startResult // Result "": nothing judged in this quarantine (no file)
 	unsaved bool
 	warned  bool
+	corrupt bool
 }
 
 // currentStartState is the published state, loaded from the file on first
@@ -174,6 +176,7 @@ func (d *Driver) currentStartState() *startState {
 		var r startResult
 		if err := json.Unmarshal([]byte(content), &r); err != nil {
 			d.warn("stored start result unreadable; ignored", "file", path, "err", err)
+			st.corrupt = true
 		} else {
 			st.rec = r
 		}
@@ -185,10 +188,14 @@ func (d *Driver) currentStartState() *startState {
 }
 
 // startBypassed reports whether the stored start result (read from its
-// file on first use) holds a "bypassed" kind record no later start ended.
+// file on first use) holds a "bypassed" kind record no later start ended,
+// or is a file that does not parse: then nothing says the last start ran
+// the lock file, which the start lock reads as not guaranteed until the
+// next judged start replaces the file.
 func (d *Driver) startBypassed() bool {
-	rec, ok := d.currentStartState().rec.Kinds[proto.QuarantineStartBypassed]
-	return ok && !rec.Over
+	st := d.currentStartState()
+	rec, ok := st.rec.Kinds[proto.QuarantineStartBypassed]
+	return st.corrupt || (ok && !rec.Over)
 }
 
 // saveStartResult makes the file hold rec: written, or removed for an

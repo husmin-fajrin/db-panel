@@ -702,3 +702,25 @@ func TestRelockedHookWiredByRegister(t *testing.T) {
 		t.Error("Register left Driver.relocked nil")
 	}
 }
+
+// TestStartResultCorruptFileIsNotGuaranteed (deferred D2 M1): a start-result
+// file that does not parse cannot say the last start used the lock file, so
+// the start lock reads as bypassed (not guaranteed) until a judged start
+// replaces the file; it must not read as locked.
+func TestStartResultCorruptFileIsNotGuaranteed(t *testing.T) {
+	dir := t.TempDir()
+	d := &mysql.Driver{SeenPath: filepath.Join(dir, "replicas-seen"), Logger: logDriver(&bytes.Buffer{})}
+	path := filepath.Join(dir, "start-result")
+	if err := os.WriteFile(path, []byte("garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !d.StartBypassed() {
+		t.Error("a corrupt start-result file does not count as bypassed")
+	}
+	if err := d.RecordStartResult(mysql.StartResultRecord{Result: "ok", Decided: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if d.StartBypassed() {
+		t.Error("still bypassed after a judged start replaced the file")
+	}
+}
