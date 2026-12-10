@@ -2383,11 +2383,18 @@ keluar":
   ini bila tidak ada replika lain yang terdaftar di panel; bila ada,
   halaman itu menyebut replika itu (kalimat "Ditahan sesudah promote
   batal, dan replika ... masih terdaftar di panel ..."), dan promote
-  darurat ke replika lain yang terdaftar ditolak sampai tenggat kunci
-  (lihat "Tiga puluh menit tanpa promote darurat" di bawah). Promote
+  darurat ke replika lain yang terdaftar ditolak sampai tenggat kunci.
+  Selama catatan kunci promote masih berdiri, promote darurat ditolak untuk
+  setiap kandidat, kandidat ini juga, sampai tenggat yang disebut
+  penolakannya ("... baru bisa dijalankan mulai <waktu> ..."): sekitar 31
+  sampai 46 menit (lihat "Tiga puluh menit tanpa promote darurat" di
+  bawah). Menunggu itu jalan yang biasa, bukan tanda bahwa Promote darurat
+  tidak bisa dipakai: tekan lagi sesudah waktu itu. Setelah itu promote
   darurat ke kandidat ini dituntaskan agent dan dicatat panel: topologinya
   berganti dan master lama dikarantina begitu ia tersambung lagi. Jalan
-  terakhir, bila itu tidak bisa dipakai, adalah root di server kandidat,
+  root hanya untuk bila agent kandidat atau panelnya sama sekali tidak bisa
+  dipakai, bukan untuk menyingkat menunggu; ia adalah jalan terakhir,
+  di server kandidat,
   persis seperti kalimat di halaman replikanya: `sudo dbpanel agent
   set-role master` (ketik `ya`), lalu `sudo dbpanel agent unlock-master`
   (ketik `ya`). Sesudahnya kandidat itu satu-satunya server yang menerima
@@ -5543,7 +5550,7 @@ Halaman replika menulis kalimat ini, lalu satu jalan keluar yang berlaku saat it
 - Master tidak tersambung atau laporannya tidak baru: "Master tidak tersambung. Bila master hidup lagi: "Start replika". Bila master memang mati: buka Promote darurat dari halaman master; halaman itu menunjukkan server mana yang bisa dipromosikan. Bila server ini yang dipromosikan, tulisan yang masuk ke master sejak <waktu> tidak ikut."
 - Pengaturan replikasi server ini sudah tidak ada: "Pengaturan replikasi server ini sudah tidak ada. Selagi master menyala: "Resync ulang". Bila master memang mati: buka Promote darurat dari halaman master; halaman itu menunjukkan server mana yang bisa dipromosikan. Jalan terakhir, bila itu tidak bisa dipakai: hubungi administrator MySQL; server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak mengarantina master lama, dan halaman ini tidak punya langkah untuk menyamakan topologinya. Master lama jangan dipakai lagi sebagai master: administrator itu menjalankan di servernya, segera dan juga selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined; agent memasang kunci start, sehingga MySQL itu baca-saja begitu hidup."
 
-Jalan pertama bila master mati adalah Promote darurat dari halaman master: halaman itu menawarkan server yang ditahan ini bila tidak ada replika lain yang terdaftar di panel (bila ada, halaman itu menyebut replika itu), mencatat promosinya, dan mengarantina master lama begitu ia tersambung lagi. Jalan root di bawah hanya untuk master yang memang mati dan tidak lagi dipakai aplikasi, dan hanya bila Promote darurat tidak bisa dipakai. Jalankan di server yang ditahan itu, lalu ketik `ya` bila diminta:
+Jalan pertama bila master mati adalah Promote darurat dari halaman master: halaman itu menawarkan server yang ditahan ini bila tidak ada replika lain yang terdaftar di panel (bila ada, halaman itu menyebut replika itu), mencatat promosinya, dan mengarantina master lama begitu ia tersambung lagi. Selama catatan kunci promote masih berdiri, promote darurat ditolak untuk setiap kandidat sampai tenggat yang disebut penolakannya (sekitar 31 sampai 46 menit); menunggu itu jalan yang biasa, jadi tekan lagi sesudah waktu itu. Jalan root di bawah hanya untuk master yang memang mati dan tidak lagi dipakai aplikasi, dan hanya bila agent server ini atau panelnya sama sekali tidak bisa dipakai. Jalankan di server yang ditahan itu, lalu ketik `ya` bila diminta:
 
 ```
 sudo dbpanel agent set-role master
