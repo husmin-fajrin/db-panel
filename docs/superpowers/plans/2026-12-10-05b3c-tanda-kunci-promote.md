@@ -135,14 +135,6 @@ Abbreviations as in the spec: `A/` = `internal/agent/drivers/mysql/`,
 
 ---
 
-## Open item for the controller
-
-- **O1 (remaining part).** Re-key (spec 5.2 "Penggantian nomor") refused
-  because this server's own flags are not both ON: the first-opening rule
-  has no text for that cause, so by the controller's ruling no text is
-  chosen here. Task C6c stops and reports if its test reaches that cell.
-  The other causes are decided (spec 5.2, clarifications 2026-12-10).
-
 ## Part 1: the lock marker (AG-1)
 
 ### Task C1: Measure U-AG1-1 … U-AG1-5 on real mysqld (no product code)
@@ -385,13 +377,13 @@ Spec 5.2 "Penggantian nomor (revisi 4)"; section 6 row 20.
 - Consumes (C3): `addUsedNonce`, `WritePromoting`; (C6a, C6b): `markerRuleFor`, `firstOpeningCheck`, `finishingCheck`; existing `ownWrites`.
 - Produces: `func (d *Driver) rekeyRecord(j *jobs.Job, db *sql.DB, st PeerState, selfUUID string, rec Promoting, key string) (rekeyed bool, err error)`
 
-Rules: state = live record with nonce n, lock marker for this server with nonce n2 ≠ n. Re-key only when, on the same read: n2 passes every first-opening condition; both local flags ON; `ownWrites` against the old master's GTID set just read is empty (old master unreadable → no re-key). Order: `addUsedNonce(n)`, then the record rewritten with n2 (one file write), then P326 in the job log at info. Either write failing → refuse with its error, old record kept. Then the run continues under the first-opening rule. Own transactions → P308 (C6b). Any other failed condition refuses with the first-opening rule's text for that cause: old master's GTID set or marker unreadable → P307; n2 used → P319; start time → P321; P304 never (spec 5.2, clarification 2026-12-10). Local flags not both ON → open item O1: stop and report.
+Rules: state = live record with nonce n, lock marker for this server with nonce n2 ≠ n. Re-key only when, on the same read: n2 passes every first-opening condition; both local flags ON; `ownWrites` against the old master's GTID set just read is empty (old master unreadable → no re-key). Order: `addUsedNonce(n)`, then the record rewritten with n2 (one file write), then P326 in the job log at info. Either write failing → refuse with its error, old record kept. Then the run continues under the first-opening rule. Own transactions → P308 (C6b). Any other failed condition refuses with the first-opening rule's text for that cause: old master's GTID set or marker unreadable → P307; n2 used → P319; start time → P321; P304 never (spec 5.2, clarification 2026-12-10). Local flags not both ON on the re-key's own read (step 1, `resumeOpen`, already required both ON): the re-key does nothing (no nonce moved, record untouched) and the call is classified by the observed state as step 1 would: `read_only` ON with `super_read_only` OFF → `textPromoteAppsLocked` (existing, `A/promote.go:678-681`); writable → the existing `checkResume` / rule 1a path with its own text. Never P304 (spec 5.2, clarification 2026-12-10).
 
 | Id | Text |
 |---|---|
 | P326 (job log, info) | `catatan promote dari master lama %s berasal dari kunci promote sebelumnya yang sudah dibuka; server ini masih baca-saja dan tidak memuat transaksi sendiri, jadi catatan itu dipindah ke kunci promote yang baru dan promote dilanjutkan sebagai promote baru` |
 
-- [ ] **Step 1: Failing tests:** `TestRekeyNeverOpenedCandidate` (n into the list before the record write, P326 verbatim, then first opening passes); `TestRekeyRefusedWithOwnWrites` (P308); `TestRekeyRefusedOldMasterUnreadable` (P307 verbatim, never P304), `TestRekeyRefusedMarkerUnreadable` (P307), `TestRekeyRefusedUsedN2` (P319), `TestRekeyRefusedStartTime` (P321), `TestRekeyNeverShowsP304` (every refusal cell of the table); `TestRekeyWriteFailureKeepsRecord`; `TestReplayOldLockNoRekey` (marker still n → finishing rule, no re-key). Run `go test ./internal/agent/drivers/mysql/ -run 'TestRekey|TestReplayOldLockNoRekey' -race -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 1: Failing tests:** `TestRekeyNeverOpenedCandidate` (n into the list before the record write, P326 verbatim, then first opening passes); `TestRekeyRefusedWithOwnWrites` (P308); `TestRekeyRefusedOldMasterUnreadable` (P307 verbatim, never P304), `TestRekeyRefusedMarkerUnreadable` (P307), `TestRekeyRefusedUsedN2` (P319), `TestRekeyRefusedStartTime` (P321), `TestRekeyNeverShowsP304` (every refusal cell of the table); `TestRekeyFlagsAppsOnlyLockedRefuses` (`textPromoteAppsLocked`) and `TestRekeyFlagsWritableTakesResumePath` (`checkResume` / rule 1a), each asserting the promote record and the used-nonce list are unchanged; `TestRekeyWriteFailureKeepsRecord`; `TestReplayOldLockNoRekey` (marker still n → finishing rule, no re-key). Run `go test ./internal/agent/drivers/mysql/ -run 'TestRekey|TestReplayOldLockNoRekey' -race -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement.**
 - [ ] **Step 3:** Same → PASS.
 - [ ] **Step 4:** `graphify update .`; CHANGELOG row; commit `feat(agent): move a never-opened candidate's record to the new lock`.
@@ -565,4 +557,4 @@ Rules: when `cliMySQLHost` fails, `set-role master` from `unassigned` asks C5 wi
 
 - **Spec coverage.** 5.1 → C2, C3; 5.2 → C4, C6a, C6b, C6c; 5.3 items 1-2 → C5, items 3-5 → C7, items 6-7 → C8; 5.4 → C2 (`liftGate` only), C7; 5.5 S1-S5 → C6a, C7, C8, C9; section 6 rows → C9; section 8 versions → Review Focus 5; section 9 texts → C5, C6a-c, C8, C10; section 10 → C11-C14 (AG-3 none); section 12 measurements → C1, unit → C2-C8, real/e2e → C9; section 14 → Review Focus 1-3 with named tests.
 - **Proportion.** Signatures, rules, test names and assertions only; no bodies.
-- **Open item O1 (flags cause)** has no text by the controller's ruling; C6c stops on it rather than choose.
+- **Open items:** none; O1 and O2 are settled by the spec's 5.2 clarifications of 2026-12-10.
