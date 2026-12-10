@@ -102,10 +102,10 @@ func TestPromoteCancelRacingSendEndsAsSent(t *testing.T) {
 	if err := e.r.Retry(id, JobAck{}); err != nil {
 		t.Fatalf("Retry: %v", err)
 	}
-	if st := e.storedState(id); !st.PastPoint {
-		t.Fatalf("job state = %+v, want past the point", st)
-	}
 	e.waitJob(id, store.JobSucceeded)
+	if st := e.storedState(id); !st.PastPoint {
+		t.Fatalf("job state = %+v, want past the point (recorded from the job's result)", st)
+	}
 	if p := g.promotion(); p.Status != promotionDone {
 		t.Fatalf("promotion = %s, want done", p.Status)
 	}

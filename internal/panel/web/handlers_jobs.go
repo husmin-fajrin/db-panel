@@ -154,8 +154,12 @@ type jobPage struct {
 	UnlockText string
 	// Unsent: the decision box (Task D11) replaces T12b and "Buka kunci
 	// promote" while Orchestrator.UnsentDecision shows it; nil otherwise.
-	Unsent     *unsentView
-	StatusJSON string
+	Unsent *unsentView
+	// OldMasterOpened is P142 on the page of a partial promote job whose
+	// old master was opened after the send (Orchestrator.OldMasterOpened);
+	// "" otherwise.
+	OldMasterOpened string
+	StatusJSON      string
 	// DropsData: approving or retrying the job drops data, behind a
 	// job_approve or job_retry token (spec 5.6). "Ulangi" then goes
 	// through /retry/prepare and opens the retry dialog (OpenRetry, after
@@ -390,6 +394,9 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 		if p.RetryRefused = a.Orchestrator.RetryRefused(job.ID); p.RetryRefused != "" {
 			p.CanRetry = false
 		}
+	}
+	if (job.Kind == orchestrator.KindPromotePlanned || job.Kind == orchestrator.KindPromoteEmergency) && job.Status == store.JobPartial {
+		p.OldMasterOpened = a.oldMasterOpenedText(job.ID)
 	}
 	if job.Kind == orchestrator.KindPromotePlanned && a.Orchestrator.UnlockLockOffered(job.ID) {
 		// The box needs both servers read live (10 s each); a failed read

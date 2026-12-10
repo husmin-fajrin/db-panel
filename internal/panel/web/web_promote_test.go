@@ -1299,3 +1299,46 @@ func TestEmergencyDialogP163(t *testing.T) {
 	rec = e.do("GET", "/masters/1/promote", nil, c)
 	wantNoBody(t, rec, "Server ini ditahan sejak")
 }
+
+// wantP142 is P142 (design D13), letter for letter, for the old master
+// db-master and the candidate db-replika.
+const wantP142 = `Master db-master sudah bisa ditulis lagi sesudah perintah promote ini dikirim. Bila kandidat db-replika menyala dan ternyata juga bisa ditulis, panel tidak meneruskan promote ini tanpa bertanya. Jangan arahkan aplikasi ke db-replika.`
+
+// TestP142ShownOnJobAndMasterPages: while the orchestrator holds the
+// evidence that the old master was opened after the send, the job page of
+// the partial promote and the old master's page both show P142; neither
+// does once it does not.
+func TestP142ShownOnJobAndMasterPages(t *testing.T) {
+	e, f, _ := controlEnv(t)
+	c := e.cookie()
+	const id = "5555555555555555555555555555555e"
+	storeJob(t, e.st, id, orchestrator.KindPromotePlanned, 1,
+		`{"master_server_id":1,"candidate_server_id":2,"promote_sent":true}`, store.JobPartial, "Jadikan master baru")
+	topo, err := e.st.GetTopologyByMaster(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.AddPromotion(store.Promotion{TopologyID: topo.ID, Mode: "planned", OldMasterServerID: 1,
+		NewMasterServerID: 2, Status: "partial", JobID: id, StartedAt: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/jobs/" + id, "/masters/1"} {
+		rec := e.do("GET", path, nil, c)
+		wantCode(t, rec, http.StatusOK)
+		wantNoBody(t, rec, wantP142)
+	}
+	f.mu.Lock()
+	f.oldOpened = map[string]bool{id: true}
+	f.mu.Unlock()
+	for _, path := range []string{"/jobs/" + id, "/masters/1"} {
+		rec := e.do("GET", path, nil, c)
+		wantCode(t, rec, http.StatusOK)
+		wantBody(t, rec, wantP142, "data-old-master-opened")
+	}
+	f.mu.Lock()
+	f.oldOpened = nil
+	f.mu.Unlock()
+	for _, path := range []string{"/jobs/" + id, "/masters/1"} {
+		wantNoBody(t, e.do("GET", path, nil, c), wantP142)
+	}
+}

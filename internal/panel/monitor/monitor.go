@@ -173,6 +173,9 @@ type Monitor struct {
 	// promote's lock record of a master the panel holds (master_locked's
 	// advice P53, P117, P118); nil: none.
 	promoteLocked func(serverID int64) PromoteLock
+	// writableReport, set by SetWritableReport (under mu), is told of each
+	// live report that reads MySQL up with read_only OFF; nil: none.
+	writableReport func(serverID int64, at time.Time)
 
 	sampleMu    sync.Mutex            // guards the two maps below; never held with mu
 	lastSample  map[int64]time.Time   // when each server's last sample was taken in
@@ -243,6 +246,17 @@ type PromoteLock struct {
 func (m *Monitor) SetPromoteLocked(f func(serverID int64) PromoteLock) {
 	m.mu.Lock()
 	m.promoteLocked = f
+	m.mu.Unlock()
+}
+
+// SetWritableReport installs f, which the Monitor calls, outside its lock,
+// for each live report of a server that reads MySQL up with read_only OFF,
+// with the time the report was taken (the panel's clock). The Runner
+// installs it: an old master read writable after a promote was sent is
+// evidence of two servers that may take writes. f must not block.
+func (m *Monitor) SetWritableReport(f func(serverID int64, at time.Time)) {
+	m.mu.Lock()
+	m.writableReport = f
 	m.mu.Unlock()
 }
 
@@ -689,6 +703,7 @@ func (m *Monitor) report(serverID int64, he proto.HealthEvent, periodic bool) {
 	m.mu.Lock()
 	at := now.Add(-m.reportAge(serverID, he.TakenAgoMS))
 	ups, taken := m.ingest(serverID, he, at)
+	told := m.writableReport
 	var alerts []alertUpdate
 	if taken {
 		m.state(serverID).arrivedAt = now
@@ -706,6 +721,9 @@ func (m *Monitor) report(serverID int64, he proto.HealthEvent, periodic bool) {
 	m.mu.Unlock()
 	m.emit(ups)
 	m.emitAlerts(alerts)
+	if told != nil && taken && !he.Backlog && he.Snapshot.MySQLOK && !he.Snapshot.ReadOnly {
+		told(serverID, at)
+	}
 	if !he.Backlog {
 		m.syncTLSVerified(serverID, he.Snapshot.Replica, he.Snapshot.MySQLOK)
 	}

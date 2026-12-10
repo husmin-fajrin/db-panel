@@ -365,9 +365,6 @@ func TestRetrySentCandidateWritableContinues(t *testing.T) {
 	if err := e.r.Retry(id, JobAck{}); err != nil {
 		t.Fatalf("Retry: %v", err)
 	}
-	if st := e.storedState(id); !st.PastPoint {
-		t.Fatalf("job state = %+v, want past the point", st)
-	}
 	e.waitFor("quarantine sent", func() bool { return g.m.count("mysql.quarantine") > quarantines })
 }
 
@@ -402,7 +399,17 @@ func TestRetrySentCandidateUnreadable(t *testing.T) {
 		params := e.paramsOf(emergency)
 		sentRefusal(t, e.r.Retry(emergency, JobAck{}), PromoteSentUnreadable,
 			fmt.Sprintf(wantT14, "cand")+" "+fmt.Sprintf(wantT14u, "db-master"))
-		g.wantUnchanged(t, emergency, params)
+		// T14u's tail applied: the one thing stored is the flag that says so.
+		st := e.storedState(emergency)
+		if !st.SawOldMasterRelocked {
+			t.Fatalf("job state = %+v, want the relocked flag", st)
+		}
+		st.SawOldMasterRelocked = false
+		b, _ := json.Marshal(st)
+		if string(b) != params {
+			t.Fatalf("params changed beyond the flag:\n%s\nwas %s", b, params)
+		}
+		g.wantUnchanged(t, emergency, e.paramsOf(emergency))
 		marks := g.marks()
 		_, err := e.r.UnlockPromoteLock(context.Background(), planned)
 		wantUnlockRefused(t, err, UnlockNewerOpen, fmt.Sprintf(wantT11t, emergency))
@@ -602,12 +609,12 @@ func TestSentVerdictFlagCombinations(t *testing.T) {
 				if err := e.r.Retry(id, JobAck{}); err != nil {
 					t.Fatalf("Retry: %v", err)
 				}
-				if st := e.storedState(id); !st.PastPoint {
-					t.Fatalf("job state = %+v, want past the point", st)
-				}
 				e.waitIdle(id)
 				if j, _, _ := e.st.GetJob(id); j.Status == store.JobFailed {
 					t.Fatalf("job failed: %s", j.Error)
+				}
+				if st := e.storedState(id); !st.PastPoint {
+					t.Fatalf("job state = %+v, want past the point (recorded from the job's result)", st)
 				}
 				if n := g.m.count("mysql.unlockPromote") - unlocks; n != 0 {
 					t.Fatalf("mysql.unlockPromote sent %d times", n)
@@ -819,10 +826,10 @@ func TestSentReadsJobStatusFirst(t *testing.T) {
 			if len(order) < 2 || order[0] != "job.status" || order[1] != "mysql.status" {
 				t.Fatalf("reads %v, want job.status before mysql.status", order)
 			}
-			if st := e.storedState(id); !st.PastPoint {
-				t.Fatalf("job state = %+v, want past the point", st)
-			}
 			e.waitIdle(id)
+			if st := e.storedState(id); !st.PastPoint {
+				t.Fatalf("job state = %+v, want past the point (recorded from the job's result)", st)
+			}
 			if n := g.m.count("mysql.unlockPromote") - unlocks; n != 0 {
 				t.Fatalf("mysql.unlockPromote sent %d times", n)
 			}

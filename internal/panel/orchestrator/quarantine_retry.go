@@ -122,6 +122,14 @@ func (r *Runner) sendPendingQuarantine(serverID int64) bool {
 	if !ok {
 		return false
 	}
+	// The quarantine goes out as it always did, with no question. When the
+	// old master's live report reads it writable, the job's log says what
+	// that means (P160).
+	if v, live := r.liveView(serverID); live && v.Snap != nil && v.Snap.MySQLOK && !v.Snap.ReadOnly {
+		if prom, err := r.d.Store.PromotionByOldMaster(serverID); err == nil {
+			r.noteOldMasterWritable(serverID, prom, v.ReceivedAt)
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.base, r.onlineSend)
 	defer cancel()
 	if err := send(ctx); err != nil {

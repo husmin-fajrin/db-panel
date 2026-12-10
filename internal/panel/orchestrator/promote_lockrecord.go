@@ -258,6 +258,9 @@ func (r *Runner) storeLockGone(id string) error {
 		return fmt.Errorf("catatan promote sebelumnya tidak terbaca: %w", err)
 	}
 	st.LockUnlocked = true
+	// A live report of the master read it writable past the lock's end:
+	// evidence it was opened after the send (Perilaku 3).
+	markOpened(j, &st, r.now())
 	b, err := json.Marshal(st)
 	if err != nil {
 		return err

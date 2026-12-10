@@ -166,6 +166,46 @@ func promoteUnanswered(st jobState) bool {
 // and ends between the two reads is read writable, never "ended" with
 // both flags read ON before it ended.
 func (r *Runner) promoteSentVerdict(ctx context.Context, j store.Job, st jobState) (sentVerdict, time.Time) {
+	rd := r.promoteSentRead(ctx, j, st)
+	return rd.verdict, rd.over
+}
+
+// sentReading is a verdict with what the candidate's agent reported when
+// it was read: what failSentOver words the answer of a job proven over
+// with (reported).
+type sentReading struct {
+	verdict  sentVerdict
+	over     time.Time
+	reported sentReport
+}
+
+// sentReport says what the candidate's reading of an over verdict adds:
+// nothing (T13, T13b), a promote record or a hold (P186), or a role pin of
+// quarantine (P186 in its quarantine form, which wins).
+type sentReport int
+
+const (
+	reportNothing sentReport = iota
+	reportHeld
+	reportQuarantined
+)
+
+// candidateReport is what the candidate's mysql.status cs (read just now)
+// and its live report say about a server that may hold writes of its own:
+// a promote record (PromoteOldSource) or a hold (HeldSince) in the first,
+// a role pin of quarantine in the Monitor's live report in the second.
+func (r *Runner) candidateReport(candidate int64, cs proto.MySQLStatus) sentReport {
+	if v, live := r.liveView(candidate); live && v.Snap != nil && v.Snap.RolePin == store.RoleQuarantined {
+		return reportQuarantined
+	}
+	if cs.PromoteOldSource != "" || cs.HeldSince != 0 {
+		return reportHeld
+	}
+	return reportNothing
+}
+
+// promoteSentRead is promoteSentVerdict with the candidate's report.
+func (r *Runner) promoteSentRead(ctx context.Context, j store.Job, st jobState) sentReading {
 	sent := promoteSentAt(j, st)
 	over := sent.Add(promoteUnansweredBound)
 	var job sentJob
@@ -176,37 +216,42 @@ func (r *Runner) promoteSentVerdict(ctx context.Context, j store.Job, st jobStat
 	var cs proto.MySQLStatus
 	err := r.d.Hub.Call(sctx, st.CandidateServerID, "mysql.status", nil, &cs)
 	cancel()
+	// ended is an over verdict, with what the candidate reported.
+	ended := func() sentReading {
+		return sentReading{verdict: sentOver, over: over, reported: r.candidateReport(st.CandidateServerID, cs)}
+	}
+	other := func(v sentVerdict) sentReading { return sentReading{verdict: v, over: over} }
 	switch {
 	case err != nil:
-		return sentUnreadable, over
+		return other(sentUnreadable)
 	case appsWrite(cs.ReadOnly):
-		return sentWritable, over
+		return other(sentWritable)
 	case !noWrites(cs.ReadOnly, cs.SuperReadOnly):
 		// read_only ON, super_read_only OFF: not the state the evidence
 		// below was written for; never over.
-		return sentHalfLocked, over
+		return other(sentHalfLocked)
 	case cs.PromoteRequest != nil:
 		if *cs.PromoteRequest {
-			return sentRunning, over
+			return other(sentRunning)
 		}
-		return sentOver, over
+		return ended()
 	}
 	if promoteUnanswered(st) {
 		if d := r.now().Sub(sent); d >= 0 && d >= promoteUnansweredBound {
-			return sentOver, over
+			return ended()
 		}
-		return sentRunning, over
+		return other(sentRunning)
 	}
 	if !holdsPromoteJob(st) {
-		return sentOver, over
+		return ended()
 	}
 	switch job {
 	case sentJobEnded:
-		return sentOver, over
+		return ended()
 	case sentJobSucceeded:
-		return sentWritable, over
+		return other(sentWritable)
 	}
-	return sentRunning, over
+	return other(sentRunning)
 }
 
 // sentJob is what job.status says of a sent promote's agent job.
@@ -248,10 +293,15 @@ const (
 	// PromoteSentOverPlannedBox is T13b's place when the decision box of
 	// the job applies (unsentBoxHolds): P172.
 	PromoteSentOverPlannedBox = "over_planned_box"
-	PromoteSentUnreadable     = "unreadable"
-	PromoteSentRunning        = "running"
-	PromoteSentChanged        = "changed"
-	PromoteSentHalfLocked     = "half_locked"
+	// PromoteSentOverHeld and PromoteSentOverQuarantined are P186 (in its
+	// quarantine form): the candidate's agent reports a promote record or
+	// a hold, or its pin reads quarantine.
+	PromoteSentOverHeld        = "over_held"
+	PromoteSentOverQuarantined = "over_quarantined"
+	PromoteSentUnreadable      = "unreadable"
+	PromoteSentRunning         = "running"
+	PromoteSentChanged         = "changed"
+	PromoteSentHalfLocked      = "half_locked"
 
 	PromoteSentTailPlannedLocked     = "planned_locked"
 	PromoteSentTailOldMasterLocked   = "old_master_locked"
@@ -274,6 +324,21 @@ const (
 	// no button: the page of this job shows the box.
 	textSentOverPlannedBox = "Promote ini belum mengganti master: kandidat %s masih baca-saja. Pekerjaan ini digagalkan. " +
 		"Master tetap terkunci, juga sesudah tenggat kunci. Pilihannya ada di halaman pekerjaan ini."
+	// textSentOverHeld is P186 (not in the design; the story of a candidate
+	// open before the promote ended): the answer of a promote proven not to
+	// have run while the candidate's agent reports a promote record or a
+	// hold. It names no button the page may not have: the candidate's
+	// replica page shows its state.
+	textSentOverHeld = "Promote ini tidak dituntaskan: kandidat %s sekarang baca-saja, tetapi agent-nya melaporkan server itu " +
+		"ditahan atau menyimpan catatan promote, jadi ia mungkin memuat tulisan sendiri. Pekerjaan ini digagalkan. Master " +
+		"yang terdaftar tetap %s. Langkah berikutnya untuk %s ada di halaman replikanya."
+	// textSentOverQuarantined is P186, quarantine form: the candidate's pin
+	// reads quarantine.
+	textSentOverQuarantined = `Promote ini tidak dituntaskan: kandidat %s sekarang baca-saja dan dipin karantina di servernya, ` +
+		`jadi ia mungkin memuat tulisan sendiri. Pekerjaan ini digagalkan. Master yang terdaftar tetap %s. Untuk membuang ` +
+		`isi %s dan menyalinnya ulang dari master: "Resync ulang" di halaman replikanya, disetujui di server itu dengan ` +
+		`perintah sudo dbpanel agent approve yang ditampilkan panel. Untuk membatalkan karantina itu: sudo dbpanel agent ` +
+		`set-role replica di server itu, lalu lihat halaman replikanya.`
 	// textSentUnreadable is T14.
 	textSentUnreadable = `Kandidat %s belum bisa dibaca, jadi panel belum tahu apakah ia sudah menerima tulisan. Tidak ada ` +
 		`yang diubah. Tekan "Ulangi dari tahap ini" lagi sesudah agent kandidat tersambung.`
@@ -313,7 +378,7 @@ const (
 
 // PromoteSentError is "Ulangi" of a sent promote that could not continue.
 type PromoteSentError struct {
-	Code      string    // over_emergency (T13) | over_planned (T13b) | over_planned_box (P172) | unreadable (T14) | half_locked (P45) | running (T14b) | changed (P6)
+	Code      string    // over_emergency (T13) | over_planned (T13b) | over_planned_box (P172) | over_held (P186) | over_quarantined (P186, quarantine form) | unreadable (T14) | half_locked (P45) | running (T14b) | changed (P6)
 	Candidate string    // server names
 	Over      time.Time // running: when the panel takes the agent job as ended
 	Tail      string    // "" | planned_locked (T14t, Master) | old_master_locked (T14u, Master) | old_master_unrecorded (P47, Master)
@@ -329,6 +394,10 @@ func (e *PromoteSentError) Error() string {
 		return fmt.Sprintf(textSentOverPlanned, e.Candidate)
 	case PromoteSentOverPlannedBox:
 		return fmt.Sprintf(textSentOverPlannedBox, e.Candidate)
+	case PromoteSentOverHeld:
+		return fmt.Sprintf(textSentOverHeld, e.Candidate, e.Master, e.Candidate)
+	case PromoteSentOverQuarantined:
+		return fmt.Sprintf(textSentOverQuarantined, e.Candidate, e.Master, e.Candidate)
 	case PromoteSentChanged:
 		return textSentChanged
 	case PromoteSentRunning:
@@ -414,6 +483,9 @@ type sentRetry struct {
 	// box: the verdict is over and the job's decision box applies once it
 	// is recorded not sent (unsentBoxHolds, read before startMu).
 	box bool
+	// reported: the verdict is over and the candidate's agent reported a
+	// promote record or a hold, or its role pin read quarantine (P186).
+	reported sentReport
 }
 
 // sentRetryVerdict reads, before startMu, the verdict of a failed or
@@ -428,8 +500,9 @@ func (r *Runner) sentRetryVerdict(jobID string) sentRetry {
 	if !ok {
 		return sentRetry{}
 	}
-	v, over := r.promoteSentVerdict(r.base, j, st)
-	sr := sentRetry{job: j, verdict: v, over: over, ok: true}
+	rd := r.promoteSentRead(r.base, j, st)
+	v := rd.verdict
+	sr := sentRetry{job: j, verdict: v, over: rd.over, ok: true, reported: rd.reported}
 	if v == sentOver && j.Kind == KindPromotePlanned {
 		// An unreadable state is no box: the answer is T13b, as it was.
 		sr.box, _ = r.unsentBoxHolds(jobID)
@@ -469,23 +542,31 @@ func (r *Runner) settleSentRetry(j store.Job, st jobState, sr sentRetry) (store.
 	}
 	switch sr.verdict {
 	case sentWritable:
-		st.PastPoint = true
-		b, err := json.Marshal(st)
-		if err != nil {
-			return j, nil, err
-		}
-		if err := r.d.Store.SetJobParams(j.ID, string(b)); err != nil {
-			return j, nil, err
-		}
-		j.ParamsJSON = string(b)
+		// Not recorded as the point of no return: that comes from the
+		// result of the mysql.promote job this attempt sends, and until
+		// then every Ulangi reads the candidate again.
 		r.appendJobLog(j.ID, "warn", "Kandidat sudah menerima tulisan: promote dilanjutkan tanpa membuka kunci master.")
 		return j, nil, nil
 	case sentOver:
-		return r.failSentOver(j, st, cand, master, sr.box)
+		return r.failSentOver(j, st, cand, master, sr.box, sr.reported)
 	}
 	tail, err := r.sentTail(j, st)
 	if err != nil {
 		return j, nil, err
+	}
+	if j.Kind == KindPromoteEmergency && !st.SawOldMasterRelocked &&
+		(tail == PromoteSentTailOldMasterLocked || tail == PromoteSentTailOldMasterUnlocked) {
+		// T14u's tail applies: the old master is back and read-only. A
+		// later read of it writable is evidence it was opened after the
+		// send (an emergency promote's old master was away, so a writable
+		// report before this proves nothing). Not stored: no evidence ever
+		// arises, the safe side.
+		st.SawOldMasterRelocked = true
+		if b, err := json.Marshal(st); err != nil {
+			r.log.Warn("old master relocked not stored", "job", j.ID, "err", err)
+		} else if err := r.d.Store.SetJobParams(j.ID, string(b)); err != nil {
+			r.log.Warn("old master relocked not stored", "job", j.ID, "err", err)
+		}
 	}
 	e := &PromoteSentError{Code: PromoteSentUnreadable, Candidate: cand, Tail: tail, Master: r.nameOf(master)}
 	switch sr.verdict {
@@ -509,9 +590,10 @@ func (r *Runner) settleSentRetry(j store.Job, st jobState, sr sentRetry) (store.
 // (P11 for its other actions); an unlock that fails leaves the lock
 // record standing, so "Buka kunci promote" is offered (row 2), as T13b
 // says.
-func (r *Runner) failSentOver(j store.Job, st jobState, cand string, master int64, box bool) (store.Job, func(), error) {
+func (r *Runner) failSentOver(j store.Job, st jobState, cand string, master int64, box bool, reported sentReport) (store.Job, func(), error) {
 	st.PromoteSent, st.PromoteUnanswered, st.PromoteSentAt = false, false, nil
 	st.ContinueStanding = false
+	st.OldMasterOpenedAt, st.SawOldMasterRelocked = nil, false
 	b, err := json.Marshal(st)
 	if err != nil {
 		return j, nil, err
@@ -519,14 +601,20 @@ func (r *Runner) failSentOver(j store.Job, st jobState, cand string, master int6
 	e := &PromoteSentError{Code: PromoteSentOverEmergency, Candidate: cand}
 	if j.Kind == KindPromotePlanned {
 		e.Code = PromoteSentOverPlanned
-		if box {
-			// The decision box applies (P172): the candidate holds
-			// transactions of its own beside the locked master, whatever
-			// its agent reports (a hold that "Buka master" put on it
-			// included). T13b names "Buka kunci promote", which the master
-			// would refuse.
-			e.Code = PromoteSentOverPlannedBox
-		}
+	}
+	switch {
+	case j.Kind == KindPromotePlanned && box:
+		// The decision box applies (P172): the candidate holds
+		// transactions of its own beside the locked master, whatever its
+		// agent reports (a hold that "Buka master" put on it included).
+		// T13b names "Buka kunci promote", which the master would refuse.
+		e.Code = PromoteSentOverPlannedBox
+	case reported == reportQuarantined:
+		e.Code, e.Master = PromoteSentOverQuarantined, r.nameOf(master)
+	case reported == reportHeld:
+		// T13 says nothing changed, which a candidate holding a promote
+		// record or a hold of its own may not be.
+		e.Code, e.Master = PromoteSentOverHeld, r.nameOf(master)
 	}
 	fail := r.d.Store.FailSentPromote
 	if r.failSentStore != nil {

@@ -239,6 +239,10 @@ type Runner struct {
 	retries   map[int64]*quarantineDue
 	retryScan time.Duration
 	retryOnce sync.Once
+	// writableNoted: the promotions whose job log got P160 (an old master
+	// read writable when its pending quarantine was sent); guarded by
+	// retryMu. Not kept across a restart: one more line at most.
+	writableNoted map[int64]bool
 	// debtMu: one end request of an owed approval at a time
 	// (payApprovalDebt).
 	debtMu sync.Mutex
@@ -290,6 +294,13 @@ func New(d Deps) *Runner {
 		SetPromoteLocked(func(int64) monitor.PromoteLock)
 	}); ok {
 		pl.SetPromoteLocked(r.PromoteLock)
+	}
+	// The Monitor tells it when a live report reads a server writable, as
+	// evidence that an old master was opened after a promote was sent.
+	if wr, ok := d.Health.(interface {
+		SetWritableReport(func(int64, time.Time))
+	}); ok {
+		wr.SetWritableReport(r.reportedWritable)
 	}
 	return r
 }
@@ -2039,6 +2050,15 @@ type jobState struct {
 	// A job of 0.2.0 has neither (promoteSentAt, promoteUnanswered).
 	PromoteSentAt     *time.Time `json:"promote_sent_at,omitempty"`
 	PromoteUnanswered bool       `json:"promote_unanswered,omitempty"`
+	// OldMasterOpenedAt: the evidence that the old master was opened after
+	// this send (a live report or a direct read with read_only OFF, or a
+	// lock record such a report proved gone; an emergency promote only
+	// after SawOldMasterRelocked). Cleared when the job is recorded "not
+	// sent".
+	OldMasterOpenedAt *time.Time `json:"old_master_opened_at,omitempty"`
+	// SawOldMasterRelocked: emergency only: T14u's tail was applied once
+	// (the old master was back and read-only).
+	SawOldMasterRelocked bool `json:"saw_old_master_relocked,omitempty"`
 	// LockTried: mysql.lockForPromote was sent; an undo then always asks
 	// for unlockPromote ("not locked" is harmless). LockTriedAt is when it
 	// was last sent.

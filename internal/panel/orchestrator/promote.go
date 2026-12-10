@@ -1066,8 +1066,8 @@ func (jr *jobRun) promoteFailed() string {
 	defer cancel()
 	if !jr.st.PastPoint && jr.st.PromoteSent {
 		continued := jr.st.ContinueStanding
-		v, _ := jr.r.promoteSentVerdict(ctx, jr.job, jr.st)
-		switch v {
+		rd := jr.r.promoteSentRead(ctx, jr.job, jr.st)
+		switch rd.verdict {
 		case sentUnreadable:
 			jr.logf("warn", "Keadaan kandidat tidak bisa dibaca; kandidat mungkin sudah menerima tulisan, jadi kunci master "+
 				"tidak dibuka. Tekan Ulangi untuk melanjutkan promote.")
@@ -1078,9 +1078,13 @@ func (jr *jobRun) promoteFailed() string {
 			jr.setPromotionStatus(promotionPartial)
 			return store.JobPartial
 		case sentWritable:
-			jr.st.PastPoint = true
-			jr.save()
+			// The candidate reads writable, but the point of no return is
+			// recorded only from the result of its mysql.promote job: the
+			// job ends partial, the master's lock is not lifted, and the
+			// next Ulangi reads the candidate again.
 			jr.logf("warn", "Kandidat sudah menerima tulisan: promote tidak dibatalkan. Tekan Ulangi untuk melanjutkan.")
+			jr.setPromotionStatus(promotionPartial)
+			return store.JobPartial
 		case sentRunning:
 			jr.logf("warn", "Pekerjaan promote di kandidat masih berjalan, atau belum terbukti berakhir; kunci master tidak "+
 				"dibuka. Tekan Ulangi untuk melanjutkan promote.")
@@ -1097,12 +1101,24 @@ func (jr *jobRun) promoteFailed() string {
 			// A refused "Teruskan promote" that changed nothing, with the
 			// decision box applying: the job ends with P172, as Ulangi
 			// does (failSentOver), not with T13b's way out through
-			// "Buka kunci promote" nor with the agent's words alone.
+			// "Buka kunci promote" nor with the agent's words alone. With
+			// no box, a candidate that reports a promote record, a hold or
+			// a quarantine pin ends with P186, as Ulangi does.
+			box := false
 			if continued && jr.job.Kind == KindPromotePlanned {
-				if box, err := jr.r.unsentBoxHolds(jr.job.ID); err == nil && box {
+				if b, err := jr.r.unsentBoxHolds(jr.job.ID); err == nil && b {
+					box = true
 					jr.failText = (&PromoteSentError{Code: PromoteSentOverPlannedBox,
 						Candidate: jr.r.nameOf(jr.candidate())}).Error()
 				}
+			}
+			if !box && rd.reported != reportNothing {
+				code := PromoteSentOverHeld
+				if rd.reported == reportQuarantined {
+					code = PromoteSentOverQuarantined
+				}
+				jr.failText = (&PromoteSentError{Code: code, Candidate: jr.r.nameOf(jr.candidate()),
+					Master: jr.r.nameOf(jr.master())}).Error()
 			}
 		}
 	}
@@ -1127,6 +1143,7 @@ func (jr *jobRun) storeNotSent() error {
 	st := jr.st
 	st.PromoteSent, st.PromoteUnanswered, st.PromoteSentAt = false, false, nil
 	st.ContinueStanding = false
+	st.OldMasterOpenedAt, st.SawOldMasterRelocked = nil, false
 	b, err := json.Marshal(st)
 	if err != nil {
 		return err

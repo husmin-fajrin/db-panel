@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -89,6 +90,10 @@ type Orchestrator interface {
 	// backupAck the backup tick the gate's backup row asks for.
 	ContinueUnsent(ctx context.Context, jobID, actor string, consented int, backupAck bool) error
 	UnsentBoxState(jobID string) (box, known bool)
+	// OldMasterOpened says whether the panel holds the evidence that the
+	// old master of the partial promote job was opened after its
+	// mysql.promote was sent (P142).
+	OldMasterOpened(jobID string) (bool, error)
 	UnlockLockJob(masterID int64) (jobID string, sent bool, err error)
 	// LockRecords are the standing lock records of the master's planned
 	// promotes, newest first; it writes nothing (K10). The promote screen
@@ -574,6 +579,10 @@ type masterPage struct {
 	// link to the job.
 	SentLockJob  string
 	SentLockText string
+	// OldMasterOpened is P142 while the orchestrator holds the evidence
+	// that this old master was opened after its partial promote was sent;
+	// "" otherwise.
+	OldMasterOpened string
 	// RestartReadOnly is T20 while a live report (liveReport) of a master
 	// whose status is "Sehat" carries restart_read_only ("Perbaiki
 	// pengaturan tersimpan" is offered): every sentence of T20 holds only
@@ -744,6 +753,40 @@ func (a *app) sentLockText(jobID, master string) string {
 	return fmt.Sprintf(msgSentLock, cand) + " " + orchestrator.PlannedLockTail(master)
 }
 
+// msgOldMasterOpened is P142 (design D13): the old master read writable
+// after the promote was sent, the promote is partial. Master, candidate,
+// candidate.
+const msgOldMasterOpened = `Master %s sudah bisa ditulis lagi sesudah perintah promote ini dikirim. Bila kandidat %s menyala ` +
+	`dan ternyata juga bisa ditulis, panel tidak meneruskan promote ini tanpa bertanya. Jangan arahkan aplikasi ke %s.`
+
+// oldMasterOpenedText is P142 for the promote job jobID when the
+// orchestrator holds the evidence and the job is partial; "" otherwise (an
+// evidence that cannot be read shows nothing).
+func (a *app) oldMasterOpenedText(jobID string) string {
+	opened, err := a.Orchestrator.OldMasterOpened(jobID)
+	if err != nil {
+		a.Logger.Warn("old master evidence", "job", jobID, "err", logErr(err))
+		return ""
+	}
+	if !opened {
+		return ""
+	}
+	job, _, err := a.Store.GetJob(jobID)
+	if err != nil {
+		return ""
+	}
+	p := promoteParamsOf(job)
+	master := job.ServerID
+	var st struct {
+		MasterServerID int64 `json:"master_server_id"`
+	}
+	if json.Unmarshal([]byte(job.ParamsJSON), &st) == nil && st.MasterServerID != 0 {
+		master = st.MasterServerID
+	}
+	cand := a.serverName(p.CandidateServerID)
+	return fmt.Sprintf(msgOldMasterOpened, a.serverName(master), cand, cand)
+}
+
 // liveReport reports whether v, the monitor's view of serverID, holds a
 // live report (monitor.Live: the agent online now, the report neither
 // from its backlog nor restored at the panel's start, and no older than
@@ -775,6 +818,9 @@ func (a *app) renderMaster(w http.ResponseWriter, r *http.Request, status int, p
 		} else if id != "" {
 			p.SentLockJob, p.SentLockText = id, a.sentLockText(id, srv.Name)
 		}
+	}
+	if prom, err := a.Store.PromotionByOldMaster(srv.ID); err == nil && prom.JobID != "" {
+		p.OldMasterOpened = a.oldMasterOpenedText(prom.JobID)
 	}
 	p.Status = newStatusView(srv.ID, srv.Role, v, monitored, a.Now())
 	p.Local = a.isLocal(srv)

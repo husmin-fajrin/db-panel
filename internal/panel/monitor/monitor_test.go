@@ -1916,3 +1916,41 @@ func TestCheckNowBounded(t *testing.T) {
 		t.Fatal("CheckNow on a silent agent still waiting after 5 s")
 	}
 }
+
+// TestWritableReportHook: a live report that reads MySQL up with read_only
+// OFF is told to the hook with the time it was taken; a read-only report,
+// a report with MySQL down, and one from the agent's backlog are not.
+func TestWritableReportHook(t *testing.T) {
+	r := newRig(t)
+	id, _ := r.master("db-master")
+	type told struct {
+		id int64
+		at time.Time
+	}
+	var mu sync.Mutex
+	var got []told
+	r.m.SetWritableReport(func(id int64, at time.Time) {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, told{id, at})
+	})
+	report := func(seq uint64, he proto.HealthEvent) {
+		he.Seq = seq
+		r.m.report(id, he, true)
+	}
+	report(1, proto.HealthEvent{Snapshot: proto.HealthSnapshot{MySQLOK: true, ReadOnly: true, SuperReadOnly: true}})
+	report(2, proto.HealthEvent{Snapshot: proto.HealthSnapshot{MySQLOK: false}})
+	report(3, proto.HealthEvent{Backlog: true, Snapshot: proto.HealthSnapshot{MySQLOK: true}})
+	mu.Lock()
+	n := len(got)
+	mu.Unlock()
+	if n != 0 {
+		t.Fatalf("hook told %d times for reports that do not read writable", n)
+	}
+	report(4, proto.HealthEvent{Snapshot: proto.HealthSnapshot{MySQLOK: true}})
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0].id != id || !got[0].at.Equal(r.clk.Now()) {
+		t.Fatalf("hook told %+v, want one call for server %d at %v", got, id, r.clk.Now())
+	}
+}

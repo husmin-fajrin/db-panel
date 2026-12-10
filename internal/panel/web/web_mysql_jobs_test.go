@@ -137,6 +137,14 @@ type fakeOrch struct {
 	contCount  int
 	contBackup bool
 	contErr    error
+	// oldOpened answers OldMasterOpened per job (P142).
+	oldOpened map[string]bool
+}
+
+func (f *fakeOrch) OldMasterOpened(id string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.oldOpened[id], nil
 }
 
 func (f *fakeOrch) Gate(in orchestrator.GateInput) (orchestrator.GateResult, error) {
