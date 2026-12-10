@@ -82,6 +82,11 @@ type Candidate struct {
 	// OwnCount: transactions it holds that the master lacks (in an
 	// emergency the master's own uuid is not counted); 0 when unknown.
 	OwnCount int
+	// OwnUnknown: an emergency view could not count them (no server uuid
+	// of the master known, or no set of the master): OwnCount is then 0
+	// without meaning it, the rule "Mempunyai transaksi di luar master"
+	// cannot refuse, and the screen says so (P333) instead of refusing.
+	OwnUnknown bool
 	// Others: the names of the other registered replicas that keep a held
 	// server from being promoted (otherRegisteredReplicas).
 	Others []string
@@ -212,10 +217,15 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 		t := mv.ArrivedAt
 		v.LastReportArrivedAt = &t
 	}
-	reportGTID, masterUUID := "", ""
+	reportGTID := ""
 	if mv.Snap != nil {
-		reportGTID, masterUUID = mv.Snap.GTIDExecuted, mv.Snap.ServerUUID
+		reportGTID = mv.Snap.GTIDExecuted
 	}
+	// The master's uuid for errantCount (N11): the one the Monitor kept,
+	// else its last report's. The replicas' retrieved sets (the outside
+	// check's fallback) are not used here: a uuid skipped wrongly would
+	// hide a replica's own writes.
+	masterUUID := keptServerUUID(mv)
 	v.LastMasterGTID = reportGTID
 	if masterOnline {
 		cctx, cancel := context.WithTimeout(ctx, binlogTailTime)
@@ -315,6 +325,7 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 		if setsOK && lastMasterOK {
 			c.OwnCount = errantCount(executed, lastMaster, masterUUID, v.Mode)
 		}
+		c.OwnUnknown = setsOK && v.Mode == proto.PromoteEmergency && (!lastMasterOK || masterUUID == "")
 		c.Writable, c.WritableSilent, c.Unread = reads[i].judge(rv)
 		c.WritableReadOnlyOffOnly = c.Writable && reads[i].readOnlyOffOnly()
 		if c.Unread {

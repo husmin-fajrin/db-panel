@@ -1418,3 +1418,30 @@ func TestPromoteViewsBeforePasswordAreShared(t *testing.T) {
 		t.Fatalf("orchestrator calls = %q, want the tokened POST to read fresh (promote-view 1)", got)
 	}
 }
+
+// wantP333 is the warning on a candidate whose transactions outside the
+// master the panel could not count (N11).
+const wantP333 = "Transaksi di luar master: tidak diketahui. Panel tidak punya server uuid atau kumpulan transaksi master, jadi tidak bisa memeriksa apakah replika ini memuat transaksi yang tidak ada di master; bila ada, transaksi itu menjadi bagian master baru."
+
+// N11: an emergency candidate whose count is unknown shows P333 on its
+// row and in its confirmation, and can still be chosen; a known count shows
+// nothing of it.
+func TestPromoteOwnUnknownWarnsButStaysSelectable(t *testing.T) {
+	e, f, _ := promoteEnv(t)
+	c := e.cookie()
+	v := emergencyView()
+	v.Candidates[0].OwnUnknown = true
+	f.setView(v)
+	rec := e.do("GET", "/masters/1/promote", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	body := rec.Body.String()
+	if n := strings.Count(body, wantP333); n < 2 {
+		t.Fatalf("P333 shown %d times, want on the row and in the confirmation", n)
+	}
+	if !strings.Contains(between(body, `name="candidate" value="2"`, ">"), wantP333) {
+		t.Error("the candidate's confirmation text lacks P333")
+	}
+	f.setView(emergencyView())
+	rec = e.do("GET", "/masters/1/promote", nil, c)
+	wantNoBody(t, rec, "Transaksi di luar master: tidak diketahui")
+}

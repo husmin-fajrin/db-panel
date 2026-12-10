@@ -132,7 +132,7 @@
               </td>
               <td>{{if .Status}}{{template "badge" (badgeOf .StatusTone .Status)}}{{else}}-{{end}}</td>
               <td class="mono whitespace-nowrap">{{.Lag}}</td>
-              <td>{{.Position}}{{with .Backlog}}<div class="help mt-1">{{.}}</div>{{end}}</td>
+              <td>{{.Position}}{{with .Backlog}}<div class="help mt-1">{{.}}</div>{{end}}{{with .OwnNote}}<div class="help mt-1 text-warning">{{.}}</div>{{end}}</td>
               <td>{{if .Partial}}{{if .MissingDatabases}}sebagian: tidak ada {{range $i, $d := .MissingDatabases}}{{if $i}}, {{end}}<code>{{$d}}</code>{{end}}{{else}}sebagian (saat ini mencakup semua database master){{end}}{{else}}semua database{{end}}</td>
               <td>{{.Freshness}}</td>
               <td class="min-w-28">{{with .NotSelectable}}<span class="text-warning-text">Tidak: {{.}}</span>{{else}}<span class="text-success-text">Ya</span>{{end}}</td>

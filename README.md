@@ -3170,6 +3170,14 @@ menyambung ke master (**Periksa sekarang** mengulangnya). Transaksi yang
 belum sampai ke replika terpilih hilang dari master baru; bila master lama
 hidup lagi, panel bisa memeriksa dan mengamankannya (lihat di bawah).
 
+Replika yang memuat transaksi yang tidak ada di master tidak bisa dipilih
+("Mempunyai transaksi di luar master"). Pada promote darurat panel mengenali
+transaksi master dari server uuid master yang terakhir dilaporkan agent-nya;
+uuid itu tetap tersimpan walau laporan sesudahnya (saat MySQL master mati) tidak
+memuatnya, dan walau panel di-restart. Bila panel tidak punya uuid itu atau
+kumpulan transaksi master sama sekali, replika tetap bisa dipilih dan baris serta
+konfirmasinya menulis: "Transaksi di luar master: tidak diketahui. Panel tidak punya server uuid atau kumpulan transaksi master, jadi tidak bisa memeriksa apakah replika ini memuat transaksi yang tidak ada di master; bila ada, transaksi itu menjadi bagian master baru."
+
 **Replika sebagian** (yang hanya mengikuti beberapa database) boleh
 dipilih. Layar menampilkan kotak merah "Database berikut tidak akan ada di
 master baru: …"; data itu tetap utuh di master lama yang dikarantina dan
@@ -4617,7 +4625,12 @@ mengamankannya.
 
 5. Di kotak **Pilih replika yang dijadikan master baru**, pilih replikanya.
    Pilihan bawaan adalah replika lengkap yang paling mutakhir (tanda
-   **Paling mutakhir**).
+   **Paling mutakhir**). Bila kolom posisi replika itu menulis "Transaksi di
+   luar master: tidak diketahui. Panel tidak punya server uuid atau kumpulan
+   transaksi master, jadi tidak bisa memeriksa apakah replika ini memuat
+   transaksi yang tidak ada di master; bila ada, transaksi itu menjadi bagian
+   master baru.", promote tetap bisa dijalankan; periksa sendiri replika itu
+   bila Anda ragu ada tulisan aplikasi langsung ke sana.
 6. Baca daftar **Prasyarat** replika itu. Baris yang belum terpenuhi tidak
    menghalangi promote darurat. Catat baris bertanda "Belum terpenuhi", lalu
    perbaiki sesudah promote (panduan "Memperbaiki baris merah").

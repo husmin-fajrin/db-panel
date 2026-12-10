@@ -364,13 +364,8 @@ func (r *Runner) promoteRefusals(p PromoteParams, view PromoteView, topo store.T
 // agent text. Sorted; none when nothing is known.
 func (r *Runner) topologyMasterUUIDs(masterServerID int64) []string {
 	mv, _ := r.view(masterServerID)
-	if u, ok := monitor.ServerUUIDForm(mv.LastServerUUID); ok {
+	if u := keptServerUUID(mv); u != "" {
 		return []string{u}
-	}
-	if mv.Snap != nil {
-		if u, ok := monitor.ServerUUIDForm(mv.Snap.ServerUUID); ok {
-			return []string{u}
-		}
 	}
 	topo, err := r.d.Store.GetTopologyByMaster(masterServerID)
 	if err != nil {
@@ -404,6 +399,22 @@ func (r *Runner) topologyMasterUUIDs(masterServerID int64) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// keptServerUUID is the server uuid of v's server as the panel knows it:
+// the last well-formed one the Monitor kept (it survives reports sent while
+// MySQL did not answer, and a panel restart), else the one of its last
+// report when well formed; "" when neither.
+func keptServerUUID(v monitor.View) string {
+	if u, ok := monitor.ServerUUIDForm(v.LastServerUUID); ok {
+		return u
+	}
+	if v.Snap != nil {
+		if u, ok := monitor.ServerUUIDForm(v.Snap.ServerUUID); ok {
+			return u
+		}
+	}
+	return ""
 }
 
 // outsideMasters names the registered servers tied to a topology whose

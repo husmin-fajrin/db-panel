@@ -118,7 +118,10 @@ type promoteRow struct {
 	MasterName  string
 	ReplicaName string
 	ConfirmText string
-	Checked     bool
+	// OwnNote is P333 on an emergency candidate whose own transactions
+	// could not be counted (Candidate.OwnUnknown); "" otherwise.
+	OwnNote string
+	Checked bool
 	// AcceptPartial / AcceptUnreachable: the boxes as posted.
 	AcceptPartial     bool
 	AcceptUnreachable bool
@@ -509,6 +512,9 @@ func confirmText(v orchestrator.PromoteView, cand orchestrator.Candidate) string
 	case v.Branched:
 		s += " Ketik nama replika: replika lain yang bercabang dibangun ulang dari master baru."
 	}
+	if v.Mode == proto.PromoteEmergency && cand.OwnUnknown {
+		s += " " + textOwnUnknown
+	}
 	if v.Mode == proto.PromoteEmergency && cand.Held && cand.Eligible {
 		s += " " + fmt.Sprintf(textEmergencyHeld, fmtDateTime(cand.HeldSince))
 		if cand.OwnCount > 0 {
@@ -517,6 +523,15 @@ func confirmText(v orchestrator.PromoteView, cand orchestrator.Candidate) string
 	}
 	return s
 }
+
+// textOwnUnknown is P333 (not in the spec, audit N11): an emergency
+// candidate whose transactions outside the master the panel could not
+// count (no server uuid or no set of the master known); shown on its row
+// and in its confirmation. It is a warning, never a refusal: the master is
+// gone and refusing would leave no exit.
+const textOwnUnknown = "Transaksi di luar master: tidak diketahui. Panel tidak punya server uuid atau kumpulan transaksi " +
+	"master, jadi tidak bisa memeriksa apakah replika ini memuat transaksi yang tidak ada di master; bila ada, transaksi " +
+	"itu menjadi bagian master baru."
 
 // P163 (design D42): the dialog of an emergency promote of a held server that
 // no other registered replica keeps from being promoted; the %s is the time
@@ -569,6 +584,9 @@ func (a *app) newPromotePage(r *http.Request, srv store.Server, topo store.Topol
 			row.Freshness = "laporan " + agoWords(c.ReportAgo)
 		}
 		row.Position, row.Backlog = positionText(v, c, p.LastReport), backlogText(c)
+		if p.Emergency && c.OwnUnknown && c.Eligible {
+			row.OwnNote = textOwnUnknown
+		}
 		switch {
 		case c.Writable && c.WritableReadOnlyOffOnly:
 			row.NotSelectable = reasonWritableReadOnlyOff
