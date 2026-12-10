@@ -359,7 +359,9 @@ const (
 	textSentOverQuarantined = `Promote ini tidak dituntaskan: kandidat %s sekarang baca-saja dan dipin karantina di servernya, ` +
 		`jadi ia mungkin memuat tulisan sendiri. Pekerjaan ini digagalkan. Master yang terdaftar tetap %s. Untuk membuang ` +
 		`isi %s dan menyalinnya ulang dari master: "Resync ulang" di halaman replikanya, disetujui di server itu dengan ` +
-		`perintah sudo dbpanel agent approve yang ditampilkan panel. Untuk membatalkan karantina itu: sudo dbpanel agent ` +
+		`perintah sudo dbpanel agent approve yang ditampilkan panel. Bila agent server itu menolak karena server itu dipin ` +
+		`karantina tanpa sumber, jalankan di server itu perintah sudo dbpanel agent set-source yang disebut penolakan itu, ` +
+		`dengan alamat master sekarang, lalu ulangi. Untuk membatalkan karantina itu: sudo dbpanel agent ` +
 		`set-role replica di server itu, lalu lihat halaman replikanya.`
 	// textSentUnreadable is T14.
 	textSentUnreadable = `Kandidat %s belum bisa dibaca, jadi panel belum tahu apakah ia sudah menerima tulisan. Tidak ada ` +

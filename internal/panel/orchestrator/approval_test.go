@@ -928,3 +928,30 @@ func TestOldPanelRetryMeetsApprovalRequest(t *testing.T) {
 		t.Fatalf("job log does not hold T21:\n%s", log)
 	}
 }
+
+// TestApprovalRefusedBySetSourceShowsAgentText (task D17 fix round 1, I1):
+// a step refused with needs_local_approval whose approval read is itself
+// refused by the agent (a quarantined server without a source pin) shows the
+// agent's refusal, which names set-source, labelled as the agent's words and
+// bounded, instead of P12b, whose form does not take that server.
+func TestApprovalRefusedBySetSourceShowsAgentText(t *testing.T) {
+	g := rebuildRig(t)
+	const refusal = "server ini dipin sebagai quarantined tanpa sumber yang dipin; perintah mysql.rebuildApproval ditolak. " +
+		"Pin master barunya dulu di server ini: sudo dbpanel agent set-source <host:port>"
+	g.m.failCode("mysql.stopReplica", "butuh persetujuan")
+	g.m.fail("mysql.rebuildApproval", refusal+strings.Repeat(" x", 400))
+	jr := &jobRun{r: g.e.r, steps: []step{{title: "Langkah"}}}
+	err := jr.call(context.Background(), g.m.id, "mysql.stopReplica", nil, nil)
+	if err == nil {
+		t.Fatal("no error")
+	}
+	got := err.Error()
+	want := "Server db-master dikarantina (quarantined): langkah ini butuh persetujuan di server itu, tetapi agent-nya " +
+		"tidak memberi kodenya. Pesan dari agent db-master (bukan dari panel): " + refusal
+	if !strings.HasPrefix(got, want) || strings.Contains(got, "Buka form Bangun ulang") {
+		t.Fatalf("error = %q\nwant prefix %q", got, want)
+	}
+	if len(got) > 1200 {
+		t.Fatalf("agent text not bounded: %d bytes", len(got))
+	}
+}

@@ -186,6 +186,15 @@ func (r *Runner) localApprovalErr(ctx context.Context, serverID int64, err error
 	res, rerr := r.RebuildApproval(ctx, serverID)
 	// A code only from a request (RebuildApproval let through only a
 	// usable answer: its code is six ASCII digits).
+	// The agent refused to give the code (a quarantined server without a
+	// source pin refuses it and names set-source): its refusal is shown, as
+	// its words, because it is what tells root the next step (P12b names a
+	// form that does not take that server).
+	if text, ok := fromAgent(rerr); ok {
+		r.log.Warn("needs local approval; the approval read was refused", "server_id", serverID, "err", logErr(rerr))
+		return stepError(fmt.Sprintf("Server %s dikarantina (quarantined): langkah ini butuh persetujuan di server itu, "+
+			"tetapi agent-nya tidak memberi kodenya. %s", name, AgentQuote(name, text)))
+	}
 	if rerr != nil || !res.Required || res.Approved || !validApprovalCode(res.Code) {
 		r.log.Warn("needs local approval; code not readable", "server_id", serverID, "err", logErr(rerr))
 		return approvalWithoutCodeErr(name)

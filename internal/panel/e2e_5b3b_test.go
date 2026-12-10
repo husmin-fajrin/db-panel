@@ -1690,25 +1690,26 @@ const (
 	text5b3P186Quarantined = `Promote ini tidak dituntaskan: kandidat %s sekarang baca-saja dan dipin karantina di servernya, ` +
 		`jadi ia mungkin memuat tulisan sendiri. Pekerjaan ini digagalkan. Master yang terdaftar tetap %s. Untuk membuang ` +
 		`isi %s dan menyalinnya ulang dari master: "Resync ulang" di halaman replikanya, disetujui di server itu dengan ` +
-		`perintah sudo dbpanel agent approve yang ditampilkan panel. Untuk membatalkan karantina itu: sudo dbpanel agent ` +
+		`perintah sudo dbpanel agent approve yang ditampilkan panel. Bila agent server itu menolak karena server itu dipin ` +
+		`karantina tanpa sumber, jalankan di server itu perintah sudo dbpanel agent set-source yang disebut penolakan itu, ` +
+		`dengan alamat master sekarang, lalu ulangi. Untuk membatalkan karantina itu: sudo dbpanel agent ` +
 		`set-role replica di server itu, lalu lihat halaman replikanya.`
 )
 
-// TestE2ERootQuarantinesOpenedCandidate (task D17): an emergency promote
+// startOpenedQuarantined (task D17): an emergency promote
 // opens its candidate, whose agent stops before the panel hears it. The old
 // master's mysqld starts again, writable, and the candidate's agent comes
 // back. The job page says P181. Root quarantines the opened candidate
 // (set-role quarantined): "Ulangi" sends nothing, answers P186 in its
 // quarantine form and fails the job as not sent; "Resync ulang" with root's
-// approval rebuilds the candidate from the master. Exactly one server takes
-// writes from the quarantine on.
-func TestE2ERootQuarantinesOpenedCandidate(t *testing.T) {
-	skipWithoutE2E(t)
+// approval rebuilds the candidate from the master. It returns after the
+// failed job, with exactly one server taking writes.
+func startOpenedQuarantined(t *testing.T) (*e2ePromoteTopology, store.Job) {
+	t.Helper()
 	var e *e2ePromoteTopology
 	h := installStageHook(t, "after-open", func() { e.ra.agent.stopFn() })
 	e = startE2EPromoteTopology(t)
 	m, ra := e.master, e.ra
-	raPath := "/replicas/" + strconv.FormatInt(ra.srv(), 10)
 	e.waitReplicasSeen(t)
 
 	killMySQL(t, m.inst)
@@ -1773,30 +1774,36 @@ func TestE2ERootQuarantinesOpenedCandidate(t *testing.T) {
 	}
 	t.Logf("step 4: the failed job: error %q; log:\n%s", done.Error, jobLogText(t, e.p, id))
 	e.wantOneWritable(t, m.name)
+	return e, job
+}
 
-	// Resync ulang: MEASURED, the quarantined candidate of an opened
-	// emergency promote has no hold and no promote record, so the load is
-	// not the approve-code path P186 names but the existing one for a
-	// quarantined server: the job fails and sends root to the rebuild form
-	// ("Bangun ulang sebagai replika"), which shows the approve command.
+// TestE2ERootQuarantinesOpenedCandidate walks P186's quarantine exit word
+// for word (task D17 fix round 1, I1): the opened emergency candidate has no
+// source pin, so "Resync ulang" is refused with the agent's sentence naming
+// set-source (shown as the agent's words); root runs set-source with the
+// master's address, "Resync ulang" again waits for approval, root approves,
+// "Ulangi", and the candidate is rebuilt, with exactly one writable server.
+func TestE2ERootQuarantinesOpenedCandidate(t *testing.T) {
+	skipWithoutE2E(t)
+	e, _ := startOpenedQuarantined(t)
+	m, ra := e.master, e.ra
+	raPath := "/replicas/" + strconv.FormatInt(ra.srv(), 10)
+
 	rj, log := e.followJob(t, e.startResync(t, ra))
 	t.Logf("step 5: Resync ulang ended %s: %s", rj.Status, rj.Error)
-	if rj.Status != store.JobFailed || !strings.Contains(rj.Error, "Bangun ulang sebagai replika") {
-		t.Fatalf("Resync ulang of the quarantined candidate ended %s: %s\n%s", rj.Status, rj.Error, log)
+	if rj.Status != store.JobFailed || !strings.Contains(rj.Error, "sudo dbpanel agent set-source") ||
+		!strings.Contains(rj.Error, "Pesan dari agent "+ra.name+" (bukan dari panel): ") ||
+		strings.Contains(rj.Error, "Bangun ulang sebagai replika") {
+		t.Fatalf("Resync ulang of the unsourced quarantined candidate ended %s: %s\n%s", rj.Status, rj.Error, log)
 	}
 	e.wantOneWritable(t, m.name)
-	// MEASURED: the form the refusal names does not take this server.
-	formStatus, formBody := getAnyStatus(t, e.ui, fmt.Sprintf("/masters/%d/replicas/new?bangun-ulang=%d", m.srv(), ra.srv()))
-	t.Logf("step 5: the rebuild form of %s = %d: %s", ra.name, formStatus, trunc(emergencyRefusal(formBody), 200))
 	t.Logf("step 5: the candidate's page: %s", replicaTextOf(e.ui.get(raPath)))
-	// The other exit P186 names: root cancels the quarantine (set-role
-	// replica); the server is then an ordinary replica, loaded by Resync
-	// ulang.
-	t.Logf("step 6: root: %s", strings.TrimSpace(runCLI(t, ra, 0, "set-role", "replica", "--ya")))
-	rj, log = e.followJob(t, e.startResync(t, ra))
-	t.Logf("step 6: Resync ulang after set-role replica ended %s: %s", rj.Status, rj.Error)
+
+	t.Logf("step 6: root: %s", strings.TrimSpace(runCLI(t, ra, 0, "set-source", m.addr())))
+	rj, log = e.resyncAfterApproval(t, ra, e.startResync(t, ra))
+	t.Logf("step 7: Resync ulang after set-source and approve ended %s: %s", rj.Status, rj.Error)
 	if rj.Status != store.JobSucceeded {
-		t.Fatalf("Resync ulang after set-role replica ended %s: %s\n%s", rj.Status, rj.Error, log)
+		t.Fatalf("Resync ulang after set-source ended %s: %s\n%s", rj.Status, rj.Error, log)
 	}
 	e.wantOneWritable(t, m.name)
 	execSQL(t, m.db, "INSERT INTO a.t VALUES (60, 'sesudah-karantina')")
@@ -1807,7 +1814,34 @@ func TestE2ERootQuarantinesOpenedCandidate(t *testing.T) {
 	if pins.Role() != "replica" || held || rec {
 		t.Fatalf("candidate after the load: pin %q, hold %v, promote record %v", pins.Role(), held, rec)
 	}
-	t.Logf("step 7: the candidate is rebuilt; its page: %s", trunc(replicaTextOf(e.ui.get(raPath)), 500))
+	waitStatus(t, e.p, ra.srv(), healthmon.StatusSynced)
+	t.Logf("step 8: the candidate is rebuilt; its page: %s", trunc(replicaTextOf(e.ui.get(raPath)), 500))
+}
+
+// TestE2ERootQuarantinesOpenedCandidateCancelsQuarantine keeps the other
+// exit P186 names: root cancels the quarantine (set-role replica), after
+// which "Resync ulang" loads the server as an ordinary replica.
+func TestE2ERootQuarantinesOpenedCandidateCancelsQuarantine(t *testing.T) {
+	skipWithoutE2E(t)
+	e, _ := startOpenedQuarantined(t)
+	m, ra := e.master, e.ra
+	raPath := "/replicas/" + strconv.FormatInt(ra.srv(), 10)
+	t.Logf("step 5: root: %s", strings.TrimSpace(runCLI(t, ra, 0, "set-role", "replica", "--ya")))
+	rj, log := e.followJob(t, e.startResync(t, ra))
+	t.Logf("step 5: Resync ulang after set-role replica ended %s: %s", rj.Status, rj.Error)
+	if rj.Status != store.JobSucceeded {
+		t.Fatalf("Resync ulang after set-role replica ended %s: %s\n%s", rj.Status, rj.Error, log)
+	}
+	e.wantOneWritable(t, m.name)
+	execSQL(t, m.db, "INSERT INTO a.t VALUES (61, 'sesudah-batal-karantina')")
+	waitRow(t, ra.db, "a", 61, "sesudah-batal-karantina")
+	pins := mustPins(t, ra.agent.dir)
+	_, held, _ := pins.ReadHold()
+	_, rec, _ := pins.ReadPromoting()
+	if pins.Role() != "replica" || held || rec {
+		t.Fatalf("candidate after the load: pin %q, hold %v, promote record %v", pins.Role(), held, rec)
+	}
+	t.Logf("step 6: the candidate is rebuilt; its page: %s", trunc(replicaTextOf(e.ui.get(raPath)), 500))
 }
 
 // getAnyStatus answers the status and body of a GET, whatever the status.
