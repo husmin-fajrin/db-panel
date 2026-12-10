@@ -177,9 +177,12 @@ const (
 		"itu sebenarnya kandidat yang ditulis lain, atau belum diisi: jalankan di server %s sudo dbpanel agent set-source " +
 		`%s, lalu tekan "Ulangi dari tahap ini". Bila server lain sudah menjadi master di luar panel, hubungi ` +
 		"administrator MySQL."
-	// pinUnset and pinRead are the two forms of the pin in P291.
-	pinUnset = "tidak diisi"
-	pinRead  = "terbaca %s"
+	// pinUnset, pinRead and pinNotHostPort are the three forms of the pin in
+	// P291. pinNotHostPort is P301 (not in the design; PC-1/WB-2): the pin
+	// the agent reported is not a host:port, so none of its words is shown.
+	pinUnset       = "tidak diisi"
+	pinRead        = "terbaca %s"
+	pinNotHostPort = "terbaca tetapi bukan alamat host:port yang sah (nilainya tidak ditampilkan)"
 
 	// textTopologyNewer is the reason of the "digantikan" refusal of a
 	// promotion whose topology has a newer one; row 1 of the table answers
@@ -355,14 +358,16 @@ func (r *Runner) oldMasterRow(ctx context.Context, master int64, candHost string
 }
 
 // sourceIsCandidate reports whether source (host:port, a quarantine pin) is
-// the candidate at candHost:candPort: the same host written alike, or both
-// resolved to the same address; the same port, 0 counting as 3306. An empty
-// or unparsable source is not.
+// the candidate at candHost:candPort: the same host written alike, or the
+// pin's host an IP literal equal to the address candHost resolves to; the
+// same port, 0 counting as 3306. A source that is not host:port is not.
+// Only the panel's own stored address (candHost) is ever resolved: a name
+// the agent chose is compared as written and never looked up (PC-1).
 func (r *Runner) sourceIsCandidate(ctx context.Context, source, candHost string, candPort int) bool {
-	host, port, err := net.SplitHostPort(source)
-	if err != nil {
+	if !HostPortPin(source) {
 		return false
 	}
+	host, port, _ := net.SplitHostPort(source)
 	if candPort == 0 {
 		candPort = 3306
 	}
@@ -372,11 +377,14 @@ func (r *Runner) sourceIsCandidate(ctx context.Context, source, candHost string,
 	if strings.EqualFold(host, candHost) {
 		return true
 	}
+	pip := net.ParseIP(host)
+	if pip == nil {
+		return false
+	}
 	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	a, aerr := dumpAccountHost(rctx, host)
-	b, berr := dumpAccountHost(rctx, candHost)
-	return aerr == nil && berr == nil && a == b
+	b, err := dumpAccountHost(rctx, candHost)
+	return err == nil && b == pip.String()
 }
 
 // sentInputs builds sentIn from the reads: cs the candidate's status (read
@@ -397,12 +405,23 @@ func (r *Runner) sentInputs(j store.Job, st jobState, cs, ms proto.MySQLStatus, 
 	}
 	pin := r.candidatePinWord(f.candID)
 	superseded := false
-	if reason, serr := r.supersededBy(j); serr == nil && reason != "" {
+	supersededBy := r.supersededBy
+	if r.supersededFn != nil {
+		supersededBy = r.supersededFn
+	}
+	reason, serr := supersededBy(j)
+	if serr == nil && reason != "" {
 		superseded = true
 	}
 	octx, ocancel := context.WithTimeout(r.base, 5*time.Second)
 	oldRow, oldPin := r.oldMasterRow(octx, f.masterID, candHost, f.candPort, superseded, ms, merr)
 	ocancel()
+	if serr != nil && oldRow == omQuarantinedUnmatched {
+		// P291 says no newer promotion was found; the store did not answer,
+		// so the panel cannot say that. The decision is Invalid (P199).
+		r.log.Warn("sent promote: cannot tell whether a newer promotion exists", "job", j.ID, "err", serr)
+		oldRow = omUnset
+	}
 	f.oldPin, f.candAddr = oldPin, net.JoinHostPort(candHost, fmt.Sprint(f.candPort))
 	in := sentIn{
 		Planned:      j.Kind == KindPromotePlanned,
@@ -484,8 +503,12 @@ func (r *Runner) invalidSent(jobID string, f sentFacts) error {
 // unmatchedText is P291 with the pin as read.
 func (f sentFacts) unmatchedText() string {
 	pin := pinUnset
-	if f.oldPin != "" {
+	switch {
+	case f.oldPin == "":
+	case HostPortPin(f.oldPin):
 		pin = fmt.Sprintf(pinRead, f.oldPin)
+	default:
+		pin = pinNotHostPort
 	}
 	return fmt.Sprintf(textSentPinUnmatched, f.masterName, pin, f.candName, f.candAddr, f.masterName, f.candAddr)
 }

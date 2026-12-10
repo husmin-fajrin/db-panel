@@ -4,9 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -737,25 +735,10 @@ func newPinFacts(server string, snap *proto.HealthSnapshot) *pinFacts {
 	return f
 }
 
-// sourceHostRe is the agent's rule for a source host (sourceHostRe and
-// validSourceHost in internal/agent/drivers/mysql): an IPv4/IPv6 literal
-// or a host name of at most 255 characters, with no quote, space, comma
-// or zone. A host holding ":" must also be an IP (net.ParseIP).
-var sourceHostRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,255}$`)
-
-// hostPortPin reports whether a source pin reads as host:port: it splits
-// (net.SplitHostPort), its host passes the agent's rule for a source host
-// (sourceHostRe; with ":" only as an IP) and its port is a number 1-65535
-// written without sign or leading zeros. Such a pin is shown as it is; any
-// other is the agent's text.
-func hostPortPin(pin string) bool {
-	host, port, err := net.SplitHostPort(pin)
-	if err != nil || !sourceHostRe.MatchString(host) || (strings.Contains(host, ":") && net.ParseIP(host) == nil) {
-		return false
-	}
-	n, err := strconv.Atoi(port)
-	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == port
-}
+// hostPortPin reports whether a source pin reads as host:port
+// (orchestrator.HostPortPin). Such a pin is shown as it is; any other is
+// the agent's text.
+func hostPortPin(pin string) bool { return orchestrator.HostPortPin(pin) }
 
 // startLockFacts is the start lock of a quarantined server in words.
 type startLockFacts struct {

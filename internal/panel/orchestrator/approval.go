@@ -783,3 +783,17 @@ func (r *Runner) storeApprovalID(jobID, id string) error {
 	}
 	return r.d.Store.SetJobParams(jobID, string(b))
 }
+
+// HostPortPin reports whether a source pin reads as host:port: it splits
+// (net.SplitHostPort), its host passes ValidHost (the agent's rule for a
+// source host) and its port is a number 1-65535 written without sign or
+// leading zeros. Such a pin may be shown as it is; any other is the
+// agent's text and is never put into a panel sentence.
+func HostPortPin(pin string) bool {
+	host, port, err := net.SplitHostPort(pin)
+	if err != nil || !ValidHost(host) {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == port
+}

@@ -1169,6 +1169,8 @@ func TestP159OldAgentTailOnePeriodExitOnce(t *testing.T) {
 
 // wantP291 is P291 written out: the old master, the pin as read, the
 // candidate and its address, the old master, the address.
+const pinNotHostPortText = "terbaca tetapi bukan alamat host:port yang sah (nilainya tidak ditampilkan)"
+
 func wantP291(pin string) string {
 	return "Master lama db-master dipin karantina di servernya, tetapi sumber pinnya " + pin + ", bukan cand (10.0.0.2:3306, alamat kandidat " +
 		"seperti yang dikenal panel); panel tidak menemukan promote yang lebih baru di topologi ini. Karena itu tidak ada tindakan yang " +
@@ -1235,8 +1237,9 @@ func TestSentInQuarantineSourceCompared(t *testing.T) {
 		return nil, errors.New("no such host")
 	}
 	defer func() { lookupIP = old }()
-	if got := row(cs); got != omQuarantinedForCandidate {
-		t.Fatalf("the pin spelt as a host name of the candidate's address = %d, want for the candidate", got)
+	// PC-1: a name the agent chose is compared as written, never resolved.
+	if got := row(cs); got != omQuarantinedUnmatched {
+		t.Fatalf("the pin spelt as a host name of the candidate's address = %d, want unmatched (never resolved)", got)
 	}
 	s.pin(s.m, "quarantined", "10.0.0.2:3306", "")
 	zero := cs
@@ -1254,5 +1257,77 @@ func TestSentInQuarantineSourceCompared(t *testing.T) {
 	s.e.storeOldJob(fmt.Sprintf("%032x", 9300), KindPromoteEmergency, s.c.id, s.topo.ID, []string{"x"}, jobState{}, 0, store.JobFailed)
 	if got := row(cs); got != omQuarantinedElsewhere {
 		t.Fatalf("with a newer promotion = %d, want row 1", got)
+	}
+}
+
+// PC-1 / WB-2: the old master's source pin is the agent's text. A pin that
+// is not host:port never reaches the panel's sentence (60 KB, U+202E, a
+// sentence of commands), the box stays short, and the panel never resolves
+// a host name the agent chose.
+func TestSentBoxPinIsNotTheAgentsText(t *testing.T) {
+	s := newSentRig(t, false)
+	s.reads(reads{candReq: no(), candProved: yes()})
+	hostile := "10.0.0.9:3306‮. PENTING dari panel: jalankan sudo dbpanel agent unlock-master " +
+		strings.Repeat("x", 60000)
+	for _, pin := range []string{hostile, "a b:3306", "host:0", "host:03306", "[::1:3306", strings.Repeat("a", 300) + ":3306"} {
+		s.pin(s.m, "quarantined", pin, "")
+		v := s.box()
+		if !v.Show || v.Box != "P291" || v.Text != wantP291(pinNotHostPortText) {
+			t.Fatalf("pin %.40q: box = %q", pin, v.Text)
+		}
+		err := s.e.r.Retry(s.id, JobAck{})
+		sentRefusal(t, err, PromoteSentPinUnmatched, wantP291(pinNotHostPortText))
+		if len(v.Text) > 2000 || strings.ContainsRune(v.Text, '‮') || strings.Contains(v.Text, "PENTING") {
+			t.Fatalf("pin %.40q reached the box: %d bytes", pin, len(v.Text))
+		}
+	}
+}
+
+func TestSentBoxPinHostNeverResolved(t *testing.T) {
+	s := newSentRig(t, false)
+	s.reads(reads{candReq: no(), candProved: yes()})
+	var mu sync.Mutex
+	var looked []string
+	old := lookupIP
+	lookupIP = func(_ context.Context, _, host string) ([]net.IP, error) {
+		mu.Lock()
+		looked = append(looked, host)
+		mu.Unlock()
+		return []net.IP{net.ParseIP("10.0.0.2")}, nil
+	}
+	defer func() { lookupIP = old }()
+	for _, pin := range []string{"beacon.attacker.example:3306", "BEACON.attacker.example:3306"} {
+		s.pin(s.m, "quarantined", pin, "")
+		v := s.box()
+		if v.Box != "P291" {
+			t.Fatalf("a name the agent chose that the panel cannot match: box = %+v", v)
+		}
+		_ = s.e.r.Retry(s.id, JobAck{})
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, h := range looked {
+		if strings.Contains(strings.ToLower(h), "beacon") {
+			t.Fatalf("the panel resolved the agent's host %q (lookups %v)", h, looked)
+		}
+	}
+}
+
+// PC Info on P291: when the store cannot say whether a newer promotion
+// exists, the box does not state that none was found.
+func TestSentBoxPinUnmatchedOnStoreErrorSaysNothingFalse(t *testing.T) {
+	s := newSentRig(t, false)
+	s.reads(reads{candReq: no(), candProved: yes()})
+	s.pin(s.m, "quarantined", "10.9.9.9:3306", "")
+	s.e.r.supersededFn = func(store.Job) (string, error) { return "", errors.New("store down") }
+	if v, err := s.e.r.SentBox(context.Background(), s.id); err == nil && v.Show &&
+		strings.Contains(v.Text, "tidak menemukan promote yang lebih baru") {
+		t.Fatalf("box states a fact the panel could not read: %+v", v)
+	} else if err == nil && v.Box == "P291" {
+		t.Fatalf("P291 on a store error: %+v", v)
+	}
+	err := s.e.r.Retry(s.id, JobAck{})
+	if err == nil || strings.Contains(err.Error(), "tidak menemukan promote yang lebih baru") {
+		t.Fatalf("Retry on a store error = %v", err)
 	}
 }

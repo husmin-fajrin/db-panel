@@ -226,6 +226,9 @@ type Runner struct {
 	sentReuse     time.Duration
 	// sentDecide replaces decideSent when set (tests, to reach Invalid).
 	sentDecide func(sentIn) sentDecision
+	// supersededFn replaces supersededBy in the sent-promote reads when set
+	// (tests, to reach a store error).
+	supersededFn func(store.Job) (string, error)
 	// cancelChecked, when set (tests), runs in Cancel between its check of
 	// the stored job and the cancel it hands to the job's goroutine.
 	cancelChecked func(jobID string)

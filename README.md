@@ -2802,8 +2802,9 @@ meneruskan promote ini tanpa bertanya. Jangan arahkan aplikasi ke
    atau server lain) dan panel tidak menemukan promote yang lebih baru di
    topologi itu, kotak tidak menawarkan tindakan dan **Ulangi dari tahap
    ini** menjawab dengan kalimat yang sama, bukan "digantikan": "Master lama
-   <master> dipin karantina di servernya, tetapi sumber pinnya <tidak diisi
-   atau terbaca host:port>, bukan <kandidat> (<host:port>, alamat kandidat
+   <master> dipin karantina di servernya, tetapi sumber pinnya <tidak diisi,
+   terbaca host:port, atau terbaca tetapi bukan alamat host:port yang sah
+   (nilainya tidak ditampilkan)>, bukan <kandidat> (<host:port>, alamat kandidat
    seperti yang dikenal panel); panel tidak menemukan promote yang lebih baru
    di topologi ini. Karena itu tidak ada tindakan yang ditawarkan di sini dan
    "Ulangi dari tahap ini" belum bisa menuntaskan promote ini. Bila sumber
