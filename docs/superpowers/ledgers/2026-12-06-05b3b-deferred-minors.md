@@ -286,3 +286,9 @@
 - D13b M-a: after a relay-wait timeout the applier still runs, so P271 (and the older "diabaikan" line on the verified path) can count transactions applied milliseconds later.
 - D13b M-b: when applyRelayUnproved returns an error (cancelled job, P275, failed status read) the old-master-only line is never logged, not on the rerun either.
 - D13b: P277 has no test (count parse failure not producible from MySQL output).
+- D14 M1: proto/mysql.go:370-374 OpenProved comment suggests true on a finished master, but it is nil there; add that the panel takes that proof from the pin.
+- D14 M2: status.go:114-132 promoteProof reads the marker twice (ReadPromoting, then inside resumeProof); second error path not logged.
+- D14 M3: status matrix lacks master-side cases: young marker without mark; unreadable marker with promotion record.
+- D14 M4: unreadable lock file test does not assert the error is logged.
+- D14 → D16a/D16b: with no live pin report the panel treats the candidate as a replica and shows buttons the agent refuses until the next health report.
+- D14 → D17 (cannot verify): any lock file reports as standing, even past its deadline; confirm the guard still re-locks the master under an expired lock file as the D14w text claims.
