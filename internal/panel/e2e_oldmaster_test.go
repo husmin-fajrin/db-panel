@@ -542,9 +542,10 @@ func startOldMasterWith(t *testing.T, n *e2eNode, args ...string) {
 // --init-file=<another file> on its command line (--skip-init-file and an
 // empty --init-file= make mysqld 8.0.46 abort). The guard keeps it
 // read-only and judges the start "not using the lock": the server page's
-// Kunci start row says "belum terjamin" with P169, and the alerts "kunci
-// start tidak dipakai MySQL" and "belum terjamin terkunci" open. MySQL
-// started again without the option: "Terkunci", both closed.
+// Kunci start row says "belum terjamin" with P169, quoted under the agent
+// label since the start lock reason is the agent's text (WB-7), and the
+// alerts "kunci start tidak dipakai MySQL" and "belum terjamin terkunci"
+// open. MySQL started again without the option: "Terkunci", both closed.
 func TestE2EBypassedStartOpensAndClosesBothAlerts(t *testing.T) {
 	skipWithoutE2E(t)
 	e := startE2EPromoteTopology(t)
@@ -573,7 +574,7 @@ func TestE2EBypassedStartOpensAndClosesBothAlerts(t *testing.T) {
 		t.Fatalf("init_file of the old master = %q, want %q", got, other)
 	}
 	waitForWithin(t, e2eWait, "Kunci start: belum terjamin with P169 on the old master's page", func() bool {
-		return strings.Contains(page(), "Kunci start: belum terjamin: "+textP169)
+		return strings.Contains(page(), "Kunci start: belum terjamin: "+fmt.Sprintf(text5b3AgentLabel, m.name, textP169))
 	})
 	if v := globalVar(t, m.db, "super_read_only"); v != "ON" {
 		t.Fatalf("super_read_only on the old master after the bypassed start = %s", v)
