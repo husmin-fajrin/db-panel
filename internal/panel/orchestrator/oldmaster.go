@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -370,18 +371,54 @@ func (r *Runner) directRead(ctx context.Context, serverID int64, cmd string, par
 	return r.oldAgentErr(serverID, r.d.Hub.Call(ctx, serverID, cmd, params, result))
 }
 
+// ErrInFlight is the answer of a read that met the same read in flight; the
+// web layer says it as a line, never as an error page.
+var ErrInFlight = errBusy
+
+// IsBusy reports whether err is the answer of a call that met the same call
+// in flight on the server (no call was made).
+func IsBusy(err error) bool { return errors.Is(err, errBusy) }
+
+// claimedRead is directRead with one call per key at a time (PC-2, N5): the
+// reads of these pages need no password, so a second one that meets a call
+// in flight answers errBusy and makes no call. The call is detached from the
+// request and bounded by directReadTimeout; the caller waits for it only as
+// long as its own context lasts, and the claim is held until the call has
+// ended, so a hang-up cannot release it while the agent's handler runs.
+func (r *Runner) claimedRead(ctx context.Context, key string, serverID int64, cmd string, params, result any) error {
+	release, err := r.flight(key + ":" + fmt.Sprint(serverID))
+	if err != nil {
+		return err
+	}
+	// The answer goes to a copy: the caller may be gone when it arrives.
+	rv := reflect.New(reflect.TypeOf(result).Elem())
+	done := make(chan error, 1)
+	go func() {
+		err := r.directRead(context.WithoutCancel(ctx), serverID, cmd, params, rv.Interface())
+		release() // before the answer: the caller's next call must find it free
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		reflect.ValueOf(result).Elem().Set(rv.Elem())
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Connections are the client connections of serverID's MySQL grouped by
 // host, account and database (the cutover screen).
 func (r *Runner) Connections(ctx context.Context, serverID int64) (proto.ConnectionsResult, error) {
 	var res proto.ConnectionsResult
-	err := r.directRead(ctx, serverID, "mysql.connections", nil, &res)
+	err := r.claimedRead(ctx, "connections", serverID, "mysql.connections", nil, &res)
 	return res, err
 }
 
 // SalvageList lists the salvage files on serverID, newest first.
 func (r *Runner) SalvageList(ctx context.Context, serverID int64) ([]proto.SalvageFile, error) {
 	var res proto.SalvageListResult
-	err := r.directRead(ctx, serverID, "mysql.salvageList", nil, &res)
+	err := r.claimedRead(ctx, "salvage-list", serverID, "mysql.salvageList", nil, &res)
 	return res.Files, err
 }
 
@@ -392,7 +429,7 @@ func (r *Runner) SalvageRead(ctx context.Context, serverID int64, name string, o
 	if !ValidSalvageName(name) || offset < 0 {
 		return res, errBadSalvageName
 	}
-	err := r.directRead(ctx, serverID, "mysql.salvageRead", proto.SalvageReadParams{Name: name, Offset: offset}, &res)
+	err := r.claimedRead(ctx, "salvage-read", serverID, "mysql.salvageRead", proto.SalvageReadParams{Name: name, Offset: offset}, &res)
 	return res, err
 }
 

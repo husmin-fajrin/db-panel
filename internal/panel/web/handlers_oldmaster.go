@@ -53,6 +53,8 @@ const (
 	// Failed agent calls are worded by the panel: the agent's own text
 	// (file paths, mysqlbinlog output) goes to the panel's log only.
 	msgSalvageRead     = "Berkas data tertinggal tidak bisa dibaca; rinciannya ada di log panel."
+	msgConnsBusy       = "Daftar koneksi sedang dibaca oleh permintaan lain; muat ulang sebentar lagi."
+	msgSalvageBusy     = "Daftar berkas data tertinggal sedang dibaca oleh permintaan lain; muat ulang sebentar lagi."
 	msgSalvageList     = "Daftar berkas data tertinggal tidak bisa dibaca; rinciannya ada di log panel."
 	msgSalvageDeleteKO = "Berkas data tertinggal tidak bisa dihapus; rinciannya ada di log panel."
 	// msgRepointFailed and msgRepointOffline are "Arahkan sekarang" that
@@ -152,6 +154,8 @@ func (a *app) connectionsOf(ctx context.Context, srv store.Server) connectionsVi
 	switch {
 	case errors.Is(err, proto.ErrOffline):
 		v.Unreadable = unreachable
+	case orchestrator.IsBusy(err):
+		v.Unreadable = msgConnsBusy
 	case err != nil:
 		a.Logger.Warn("read connections", "server", srv.ID, "err", logErr(err))
 		v.Unreadable = agentFailure(err, msgConnsFailed)
@@ -568,7 +572,9 @@ func (a *app) oldMasterViews(ctx context.Context, srv store.Server, p *serverDet
 		lctx, cancel := context.WithTimeout(ctx, pageCallTimeout)
 		files, err := a.Orchestrator.SalvageList(lctx, srv.ID)
 		cancel()
-		if err != nil {
+		if orchestrator.IsBusy(err) {
+			sf.Unreadable = msgSalvageBusy
+		} else if err != nil {
 			a.Logger.Warn("list salvage files", "server", srv.ID, "err", logErr(err))
 			sf.Unreadable = agentFailure(err, msgSalvageList)
 		}

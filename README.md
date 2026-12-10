@@ -1924,6 +1924,15 @@ lama topologi mana pun, server berperan karantina, laporan basi, agent offline,
 dan agent yang tidak melaporkan pin tidak menolak. Ulangi dan "Teruskan" dari
 promote darurat yang sudah dikirim melewati pemeriksaan yang sama.
 
+Daftar koneksi di layar alih (juga yang dimuat ulang tiap 15 detik) dan daftar
+berkas data tertinggal di master lama dibaca satu per server: bila bacaan yang
+sama masih berjalan, halaman menulis "Daftar koneksi sedang dibaca oleh permintaan
+lain; muat ulang sebentar lagi." (atau "Daftar berkas data tertinggal sedang
+dibaca oleh permintaan lain; …") dan tidak memanggil agent lagi. Panggilannya
+terlepas dari permintaan: browser yang ditutup tidak melepas kunci selama agent
+masih mengerjakannya. Unduhan berkas tidak terpotong oleh tampilan lain karena
+membaca dengan kunci tersendiri.
+
 Bila master menjawab dari replika tetapi agent master tidak bisa dipulihkan,
 promote darurat tidak bisa dipakai: pulihkan agent master lalu jalankan
 promote terencana. Master yang dikunci dengan `sudo dbpanel agent

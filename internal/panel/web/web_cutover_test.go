@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -227,4 +228,18 @@ func TestConnectionsBoundAgentText(t *testing.T) {
 	rec = e.do("GET", "/servers/1/connections-fragment", nil, c)
 	wantBody(t, rec, " (bukan dari panel): tidak terbaca")
 	wantNoBody(t, rec, "‮", strings.Repeat("u", 400))
+}
+
+// N5: a view of the connections or of the salvage list that meets a read in
+// flight shows the busy line, not an error page.
+func TestConnectionsAndSalvageListBusyIsALine(t *testing.T) {
+	e, f, _ := promotedEnv(t)
+	c := e.cookie()
+	f.setConnErr(1, orchestrator.ErrInFlight)
+	rec := e.do("GET", "/servers/1/connections-fragment", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "Daftar koneksi sedang dibaca oleh permintaan lain; muat ulang sebentar lagi.")
+	rec = e.do("GET", "/masters/2/cutover", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "Daftar koneksi sedang dibaca oleh permintaan lain; muat ulang sebentar lagi.")
 }

@@ -608,6 +608,18 @@ func TestHangUpDoesNotReleaseTheClaim(t *testing.T) {
 			_, err := e.r.RefreshInventory(ctx, id)
 			return err
 		}},
+		{"connections", "mysql.connections", func(ctx context.Context, e *env, id int64) error {
+			_, err := e.r.Connections(ctx, id)
+			return err
+		}},
+		{"salvage list", "mysql.salvageList", func(ctx context.Context, e *env, id int64) error {
+			_, err := e.r.SalvageList(ctx, id)
+			return err
+		}},
+		{"salvage read", "mysql.salvageRead", func(ctx context.Context, e *env, id int64) error {
+			_, err := e.r.SalvageRead(ctx, id, "20260101T000000Z-1.sql", 0)
+			return err
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
