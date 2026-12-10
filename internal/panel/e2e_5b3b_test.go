@@ -1488,6 +1488,12 @@ func TestE2ELockedCandidateWithoutChannelHasAnExit(t *testing.T) {
 		if status == http.StatusSeeOther {
 			t.Fatalf("an emergency promote was started while the lock record stands")
 		}
+		// The master's MySQL is down: the refusal names the time and not
+		// "Buka kunci promote", which cannot work (task D17 fix round 1, M2).
+		if refusal := emergencyRefusal(body); status != http.StatusBadRequest || !strings.Contains(refusal, "baru bisa dijalankan mulai") ||
+			strings.Contains(refusal, "Buka kunci promote") {
+			t.Fatalf("emergency promote refusal = %d: %s", status, refusal)
+		}
 
 		// The candidate's page: root's commands, word for word.
 		rp := replicaTextOf(e.ui.get(raPath))

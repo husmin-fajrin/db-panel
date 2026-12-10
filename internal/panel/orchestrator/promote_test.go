@@ -1207,13 +1207,15 @@ func TestPromoteEmergencyRefusedWhileLockMayStand(t *testing.T) {
 		t.Fatal("emergency promote while the earlier lock may stand was accepted")
 	}
 	until := deadline.Add(proto.PromoteLockGrace).Local().Format("02-01-2006 15:04:05")
-	for _, part := range []string{"mungkin masih terkunci", "Promote darurat baru bisa dijalankan mulai " + until,
-		// T15 ends it.
-		`Sebelum itu, bila agent master tersambung, tekan "Buka kunci promote" pada pekerjaan promote terencana itu: ` +
-			`begitu agent menjawab, panel mencatat kunci terbuka dan promote darurat bisa langsung dijalankan.`} {
+	for _, part := range []string{"mungkin masih terkunci", "Promote darurat baru bisa dijalankan mulai " + until} {
 		if !strings.Contains(err.Error(), part) {
 			t.Errorf("refusal %q lacks %q", err, part)
 		}
+	}
+	// The master does not answer here: T15 would name a button that cannot
+	// work, so the text names only the time (task D17 fix round 1, M2).
+	if strings.Contains(err.Error(), "Buka kunci promote") || !strings.HasSuffix(err.Error(), "masih replika.") {
+		t.Errorf("refusal %q names Buka kunci promote or does not end at the time", err)
 	}
 	if strings.Contains(err.Error(), "memuat data") {
 		t.Errorf("emergency refusal %q carries the data-load reason", err)

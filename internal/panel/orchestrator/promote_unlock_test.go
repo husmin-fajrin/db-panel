@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -485,6 +486,22 @@ func TestEmergencyLockWindowTextT15(t *testing.T) {
 	err := g.e.r.refuseWhileLockMayStand(g.m.id, verbEmergency)
 	if err == nil || !strings.HasSuffix(err.Error(), ". "+wantT15) || strings.Contains(err.Error(), "Ulangi") {
 		t.Fatalf("emergency refusal = %v, want it to end with T15", err)
+	}
+}
+
+// TestEmergencyLockWindowWithoutMySQLNamesOnlyTheTime (task D17 fix round 1,
+// M2): with the master's agent connected but its MySQL not answering,
+// "Buka kunci promote" cannot work, so the refusal ends at the time from
+// which the emergency promote is accepted and does not name it.
+func TestEmergencyLockWindowWithoutMySQLNamesOnlyTheTime(t *testing.T) {
+	g := newPromoteRig(t)
+	g.plantStanding(time.Now().Add(-time.Minute))
+	g.h.set(g.m.id, monitor.View{Status: monitor.Status{Code: monitor.StatusDown}, ReceivedAt: time.Now(),
+		Snap: &proto.HealthSnapshot{MySQLOK: false, MySQLError: "MySQL tidak menjawab"}})
+	err := g.e.r.refuseWhileLockMayStand(g.m.id, verbEmergency)
+	if err == nil || strings.Contains(err.Error(), "Buka kunci promote") || !strings.Contains(err.Error(), "baru bisa dijalankan mulai") ||
+		!strings.HasSuffix(err.Error(), "masih replika.") {
+		t.Fatalf("emergency refusal = %v, want the time only", err)
 	}
 }
 

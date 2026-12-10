@@ -350,9 +350,16 @@ func (r *Runner) refuseWhileLockMayStand(masterID int64, what string) error {
 		return nil
 	}
 	at := until.Local().Format("02-01-2006 15:04:05")
-	return fmt.Errorf("master %s mungkin masih terkunci oleh promote terencana sebelumnya: kuncinya belum terbukti dibuka. "+
+	msg := fmt.Sprintf("master %s mungkin masih terkunci oleh promote terencana sebelumnya: kuncinya belum terbukti dibuka. "+
 		"%s baru bisa dijalankan mulai %s, saat agent master sudah membuka kunci itu sendiri bila kandidat lama "+
-		"masih replika. %s", r.nameOf(masterID), what, at, textEmergencyLockStands)
+		"masih replika.", r.nameOf(masterID), what, at)
+	// "Buka kunci promote" works only while the master's MySQL answers: the
+	// agent opens the lock through it. Without that answer (the panel's own
+	// live report) the text names only the time above.
+	if v, live := r.liveView(masterID); live && v.Snap != nil && v.Snap.MySQLOK {
+		msg += " " + textEmergencyLockStands
+	}
+	return errors.New(msg)
 }
 
 // refusePlannedWhileLockStands refuses a new planned promotion of
