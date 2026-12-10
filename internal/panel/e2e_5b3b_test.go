@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -1673,4 +1674,152 @@ func TestE2ECancelThenDiscardUnderRootApproval(t *testing.T) {
 		t.Fatalf("the new planned promote ended %s: %s\n%s", pj.Status, pj.Error, jobLogText(t, e.p, pid))
 	}
 	t.Logf("step 7: a new planned promote to %s succeeded", ra.name)
+}
+
+// Operator texts of the quarantine form of P186 and of the notice P181,
+// copied from the code.
+const (
+	// P181: the old master (five times, its agent last: m, ra, m, m, m).
+	text5b3P181 = `Master lama %s hidup lagi dan bisa ditulis. "Ulangi dari tahap ini" menuntaskan promote ke %s, ` +
+		"lalu mengkarantina %s: tulisan yang masuk ke %s sejak ia hidup lagi tidak ada di master baru, dan " +
+		`sesudahnya hanya bisa diambil lewat kotak "Master lama". Bila agent %s menolak karantina itu, pekerjaan ini ` +
+		`berhenti "selesai sebagian" dan kedua server tetap bisa ditulis sampai karantina itu berhasil; panel ` +
+		`mengirimnya lagi saat agent itu tersambung ulang, atau tekan "Ulangi dari tahap ini".`
+	// P186, quarantine form: the candidate, the master, the candidate.
+	text5b3P186Quarantined = `Promote ini tidak dituntaskan: kandidat %s sekarang baca-saja dan dipin karantina di servernya, ` +
+		`jadi ia mungkin memuat tulisan sendiri. Pekerjaan ini digagalkan. Master yang terdaftar tetap %s. Untuk membuang ` +
+		`isi %s dan menyalinnya ulang dari master: "Resync ulang" di halaman replikanya, disetujui di server itu dengan ` +
+		`perintah sudo dbpanel agent approve yang ditampilkan panel. Untuk membatalkan karantina itu: sudo dbpanel agent ` +
+		`set-role replica di server itu, lalu lihat halaman replikanya.`
+)
+
+// TestE2ERootQuarantinesOpenedCandidate (task D17): an emergency promote
+// opens its candidate, whose agent stops before the panel hears it. The old
+// master's mysqld starts again, writable, and the candidate's agent comes
+// back. The job page says P181. Root quarantines the opened candidate
+// (set-role quarantined): "Ulangi" sends nothing, answers P186 in its
+// quarantine form and fails the job as not sent; "Resync ulang" with root's
+// approval rebuilds the candidate from the master. Exactly one server takes
+// writes from the quarantine on.
+func TestE2ERootQuarantinesOpenedCandidate(t *testing.T) {
+	skipWithoutE2E(t)
+	var e *e2ePromoteTopology
+	h := installStageHook(t, "after-open", func() { e.ra.agent.stopFn() })
+	e = startE2EPromoteTopology(t)
+	m, ra := e.master, e.ra
+	raPath := "/replicas/" + strconv.FormatInt(ra.srv(), 10)
+	e.waitReplicasSeen(t)
+
+	killMySQL(t, m.inst)
+	waitForWithin(t, e2eWait, "the master reads MySQL down", func() bool {
+		v, ok := e.p.Monitor.View(m.srv())
+		return ok && v.Snap != nil && !v.Snap.MySQLOK
+	})
+	h.armed.Store(true)
+	id, _ := e.startPromote(t, ra, proto.PromoteEmergency, url.Values{"confirm_name": {m.name}})
+	job := waitEnded(t, e.p, id)
+	if !h.fired.Load() {
+		t.Fatalf("the stage hook did not fire:\n%s", jobLogText(t, e.p, id))
+	}
+	t.Logf("step 1: the emergency promote ended %s: %s", job.Status, job.Error)
+
+	// The old master lives again, writable; the candidate's agent returns.
+	restartMySQL(t, m.inst)
+	waitForForWithinWritable := func(n *e2eNode) {
+		waitForWithin(t, e2eWait, n.name+" reads writable", func() bool {
+			var ro string
+			return n.db.QueryRow(globalVarQuery, "read_only").Scan(&ro) == nil && ro == "OFF"
+		})
+	}
+	waitForForWithinWritable(m)
+	ra.agent.start(t)
+	waitForForWithinWritable(ra)
+	if got := e.writableServers(t); !slices.Contains(got, m.name) || !slices.Contains(got, ra.name) {
+		t.Fatalf("writable servers = %q, want the old master and the candidate", got)
+	}
+	time.Sleep(sentBoxFresh)
+	jp := e.ui.get("/jobs/" + id)
+	wantP181 := fmt.Sprintf(text5b3P181, m.name, ra.name, m.name, m.name, m.name)
+	t.Logf("step 2: the job page offers %q; notice: %s", offeredButtons(jp), trunc(boxTextOf(jp), 900))
+	if !strings.Contains(strings.Join(strings.Fields(pageText(jp)), " "), wantP181) {
+		t.Fatalf("the job page lacks P181 %q:\n%s", wantP181, pageText(jp))
+	}
+
+	// Root quarantines the opened candidate.
+	t.Logf("step 3: root: %s", strings.TrimSpace(runCLI(t, ra, 0, "set-role", "quarantined", "--ya")))
+	waitForWithin(t, e2eWait, "the candidate reads read-only", func() bool {
+		var ro string
+		return ra.db.QueryRow(globalVarQuery, "read_only").Scan(&ro) == nil && ro == "ON"
+	})
+	e.wantOneWritable(t, m.name)
+	waitForWithin(t, 3*e2eWait, "the monitor sees the candidate quarantined", func() bool {
+		v, ok := e.p.Monitor.View(ra.srv())
+		return ok && v.Snap != nil && v.Snap.RolePin == "quarantined"
+	})
+	time.Sleep(sentBoxFresh)
+
+	// Ulangi sends nothing: P186, quarantine form; the job fails.
+	status, body := e.pressUlangi(t, job)
+	text := pageText(body)
+	want := fmt.Sprintf(text5b3P186Quarantined, ra.name, m.name, ra.name)
+	t.Logf("step 4: Ulangi = %d: %s", status, trunc(strings.Join(strings.Fields(text), " "), 700))
+	if status != http.StatusConflict || !strings.Contains(strings.Join(strings.Fields(text), " "), want) {
+		t.Fatalf("Ulangi over the quarantined candidate = %d, want 409 with %q:\n%s", status, want, text)
+	}
+	done, _, err := e.p.Store.GetJob(id)
+	if err != nil || done.Status != store.JobFailed {
+		t.Fatalf("job after Ulangi = %+v, %v; want failed", done, err)
+	}
+	t.Logf("step 4: the failed job: error %q; log:\n%s", done.Error, jobLogText(t, e.p, id))
+	e.wantOneWritable(t, m.name)
+
+	// Resync ulang: MEASURED, the quarantined candidate of an opened
+	// emergency promote has no hold and no promote record, so the load is
+	// not the approve-code path P186 names but the existing one for a
+	// quarantined server: the job fails and sends root to the rebuild form
+	// ("Bangun ulang sebagai replika"), which shows the approve command.
+	rj, log := e.followJob(t, e.startResync(t, ra))
+	t.Logf("step 5: Resync ulang ended %s: %s", rj.Status, rj.Error)
+	if rj.Status != store.JobFailed || !strings.Contains(rj.Error, "Bangun ulang sebagai replika") {
+		t.Fatalf("Resync ulang of the quarantined candidate ended %s: %s\n%s", rj.Status, rj.Error, log)
+	}
+	e.wantOneWritable(t, m.name)
+	// MEASURED: the form the refusal names does not take this server.
+	formStatus, formBody := getAnyStatus(t, e.ui, fmt.Sprintf("/masters/%d/replicas/new?bangun-ulang=%d", m.srv(), ra.srv()))
+	t.Logf("step 5: the rebuild form of %s = %d: %s", ra.name, formStatus, trunc(emergencyRefusal(formBody), 200))
+	t.Logf("step 5: the candidate's page: %s", replicaTextOf(e.ui.get(raPath)))
+	// The other exit P186 names: root cancels the quarantine (set-role
+	// replica); the server is then an ordinary replica, loaded by Resync
+	// ulang.
+	t.Logf("step 6: root: %s", strings.TrimSpace(runCLI(t, ra, 0, "set-role", "replica", "--ya")))
+	rj, log = e.followJob(t, e.startResync(t, ra))
+	t.Logf("step 6: Resync ulang after set-role replica ended %s: %s", rj.Status, rj.Error)
+	if rj.Status != store.JobSucceeded {
+		t.Fatalf("Resync ulang after set-role replica ended %s: %s\n%s", rj.Status, rj.Error, log)
+	}
+	e.wantOneWritable(t, m.name)
+	execSQL(t, m.db, "INSERT INTO a.t VALUES (60, 'sesudah-karantina')")
+	waitRow(t, ra.db, "a", 60, "sesudah-karantina")
+	pins := mustPins(t, ra.agent.dir)
+	_, held, _ := pins.ReadHold()
+	_, rec, _ := pins.ReadPromoting()
+	if pins.Role() != "replica" || held || rec {
+		t.Fatalf("candidate after the load: pin %q, hold %v, promote record %v", pins.Role(), held, rec)
+	}
+	t.Logf("step 7: the candidate is rebuilt; its page: %s", trunc(replicaTextOf(e.ui.get(raPath)), 500))
+}
+
+// getAnyStatus answers the status and body of a GET, whatever the status.
+func getAnyStatus(t *testing.T, u *uiClient, path string) (int, string) {
+	t.Helper()
+	resp, err := u.c.Get(u.base + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(b)
 }
