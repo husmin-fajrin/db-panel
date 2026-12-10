@@ -327,3 +327,30 @@
 - D20: not verified by the reviewer: the guard-round upgrade claim.
 - D20 rr2 F1: README.md:2375 and :6222 say "disimpan oleh panel atau agent 0.2.0"; it is the panel that stores jobs, and with FinishedAt stored the fallback is 31 minutes from the failure, not 46.
 - D20 rr2 F2: outcome (3) of "Ulangi promote" does not name the emergency promote without evidence where the old master is locked and holds transactions (it sends).
+- fix2 agent rr N5: P169 reused for a corrupt start-result file claims a bypass and points to the unit, not the agent's file.
+- fix2 agent rr: start_result.go:171-173 an unreadable (I/O error) start-result file still reads "Terkunci".
+- fix2 agent rr: internal/panel/grants/grants.go server-page GRANT recipe has no sql_log_bin=0 variant for a pinned replica (D0c's binlogged GRANT still offered there).
+- fix2 panel rr: no real-mysqld test for the exact P134k state (locked, no channel, lock record standing, old master dead); supported by code reading only.
+- fix2 panel rr: ContinueUnsent's mismatch refusal (promote_decide.go:486) does not drop the reused view (old count ≤5 s); a drop during a running read lets one second read start.
+- fix2 panel rr: Relock (controls.go:706-723) with no unfinished promote returns success; the agent's P287 warning reaches only the service log.
+- fix2 panel rr: a hold refused for an unrelated reason counts as done when an earlier hold record exists (harmless: server is held).
+- fix2 panel rr: P159 tail three picked by the master's flags, not by the refusal; "bisa dituntaskan sesudah lock-master" can be false for a proved candidate refused for another reason (lock-master harmless).
+- fix2 panel rr: create_replica.go:856 relock after the copy not adapted to the agent's new answer; job fails with the agent's sentence.
+- fix2 agent fu rr F5: P294/P295 overstate (safe side) when the value is stored and only the file or read-back failed; the guard claim does not hold while a promote request is pending or for an in-memory hold after an agent restart.
+- fix2 agent fu rr F6: a second relock press answers plain OK while skip_replica_start is still not stored (hold.go:209-211).
+- fix2 agent fu rr: monitor/status.go:244-252 "MySQL akan menyambung sendiri" is wrong for any IO=No with no IO error (pre-existing).
+- fix2 panel fu rr F1-b: "sehingga baca-saja begitu hidup" is unconditional; the start lock can fail to hold (MAC confinement, unwritable config).
+- fix2 panel fu rr F1-c: "segera" gives no sign the start lock is in place (up to one 5 s guard round).
+- fix2 panel fu rr: relockTarget (create_replica.go:1257) has no test; startLost/agentStarted reset only at the top of runAgentJob.
+- fix2 panel fu rr: no e2e for P237 with a dead master and no replica row.
+- fix2 agent fu rr2 m1: promote.go:1021 + :1540-1543 — another session stops replication fully, applyRelayLog restarts the applier, the "stopped by someone else" check misses it and the receiver is restarted; suffix not written. Have applyRelayLog report that it started the applier.
+- fix2 agent fu rr2 m2: P300 misses the cause "status unreadable or channel gone"; leaves IO=No/SQL=Yes with no exit named while the panel says "akan menyambung sendiri".
+- fix2 agent fu rr2 m3: P298 "kunci … tidak diubah" (start lock may have been released; say "kunci baca-saja"); P299 "replikasi server ini berhenti" while the applier runs.
+- fix2 agent fu rr2 m4: no test for the stopped-applier branch, P299, P300, the suffix.
+- fix2 agent fu rr2 m5: hold_command_test.go:1046-1051 test doc still claims a promote record on file.
+- fix2 agent fu rr2 unverified: after an agent P130 failure, does the panel's promote job end (else the replica page is Busy and hides the buttons P299 names)? Does SHOW REPLICA STATUS / STOP REPLICA IO_THREAD block behind a pending P263 stop?
+- FIRST in the minor wave — fix2 panel fu rr2 M1: in P237/P134k/README/guide, "MySQL di sana" follows commands run on the candidate and can be read as the new master; say "MySQL di master lama".
+- fix2 panel fu rr2 M2: no way named to tell the start lock was placed (agent not running on the old master, MAC, unwritable config); say what to check or not to restart MySQL there.
+- fix2 panel fu rr2 M3: "jaringan yang dipakai aplikasi" assumes the host can be separated; no alternative named.
+- fix2 panel fu rr2: resync_test.go:904 comment says the databases cannot be dropped; they are dropped before the copy (create_replica.go:795).
+- fix2 panel fu rr2 (outside diff): agentStarted can be stale-true from mysql.install if copySnapshot fails before runAgentJob (snapshot.go:98-126).
