@@ -310,3 +310,14 @@
 - D16b rr1 N1: old candidate agent with an unreadable old master gets P159 tail one, which does not name the update exit (tail two does once the master is readable).
 - D16b rr1 N2: a persistently failing candidate read is retried by every page view with no gap (short back-off would bound it).
 - D16b rr1: emergency job with an old candidate agent keeps "lalu jalankan promote lagi" (promoteAgainErr); SentBox reads even when the page discards the result under RetryRefused/Superseded.
+- D17 M3: refuseCandidateLoad's pin exception reads the live report, not a direct 10 s read (brief deviation); P185 can repeat briefly after root acted.
+- D17 M5: on "Ulangi after an unanswered hold" the lock record is settled from the earlier press's read; comment says otherwise.
+- D17 M6: P188, P183, P282, P284, P285 asserted by fragment, not word for word; password-window token case claimed in a comment, not tested.
+- D17 M8: "Batalkan promote" and "Teruskan promote" pressed at once can end the job with P186 instead of P146 (safe: the agent arbitrates).
+- D17: Step 2 (d)'s "Resync ulang on a row stored as replica" not traced.
+- D17 → owner: after a failed planned promote with the master's MySQL dead, emergency promote is refused for about 30 minutes (SEC-66, deliberate). Owner decides whether that wait is acceptable.
+- D17 → D20: the locked channel-less candidate's exit is root commands named by P134k, not a panel button; document it.
+- D17 rr1 (candidate for the final wave's must-fix, data information): after a copy that fails once the agent has already dropped the listed databases, the Resync log says only "akan dibuang"; it no longer tells the operator the old databases may be gone.
+- D17 rr1: a held row that a refused Resync marked failed keeps raising the same replica_stopped alert.
+- D17 rr1: a source pin naming a server other than the master gets a different agent refusal (after the approval) that names set-source; P186's "tanpa sumber" wording does not cover it.
+- D17 rr1: M2 stale report says MySQL down while it is back → only the time is named; the operator may wait longer than needed.
