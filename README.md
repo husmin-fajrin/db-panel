@@ -1637,7 +1637,11 @@ tidak memintanya lagi." Lihat "Keamanan".
   menulis "Database replika lama yang akan dibuang sebelum salinan:
   <daftar>." sebelum salinan dimulai, dan "Database replika lama yang
   dibuang sebelum salinan: <daftar>." sesudah database itu benar-benar
-  dibuang; baris pertama bukan bukti bahwa datanya sudah hilang.
+  dibuang; baris pertama bukan bukti bahwa datanya sudah hilang. Bila
+  salinan gagal sesudah agent mulai bekerja di replika, log menambah:
+  "Salinan gagal sesudah agent mulai bekerja di replika: database replika
+  lama yang disebut tadi (<daftar>) mungkin sudah dibuang dari server itu,
+  karena pembuangan berjalan sebelum salinan dimulai."
 - **Lepas replika:** ketik nama server, lalu pilih:
   - **Lepas, biarkan replikasi berjalan:** panel berhenti mengelola dan
     memantau server ini; MySQL di sana terus mengikuti master sampai Anda

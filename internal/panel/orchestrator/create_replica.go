@@ -825,6 +825,11 @@ func (jr *jobRun) replicaSnapshot(ctx context.Context, approved bool) (outcome, 
 			jr.st.CopySent = false
 			jr.save()
 		}
+		// The agent began the copy and it failed: the listed databases are
+		// dropped before the copy starts, so they may already be gone.
+		if jr.st.Resync && len(jr.st.WipeList) > 0 && jr.agentStarted {
+			jr.logf("warn", textWipeMaybeGone, strings.Join(jr.st.WipeList, ", "))
+		}
 		return outcome{}, err
 	}
 	if jr.st.Resync && len(jr.st.WipeList) > 0 {
@@ -857,6 +862,12 @@ func (jr *jobRun) replicaSnapshot(ctx context.Context, approved bool) (outcome, 
 	}
 	return done("%s selesai (%d byte)", jr.st.Method, res.Bytes), nil
 }
+
+// textWipeMaybeGone is P293 (not in the design; deferred D17 rr1): the line
+// after a copy that failed once the agent began it, in a Resync that listed
+// databases to drop; the %s is that list.
+const textWipeMaybeGone = "Salinan gagal sesudah agent mulai bekerja di replika: database replika lama yang disebut tadi (%s) mungkin " +
+	"sudah dibuang dari server itu, karena pembuangan berjalan sebelum salinan dimulai."
 
 // snapshotCmd is the agent command that copies the data by jr.st.Method.
 func (jr *jobRun) snapshotCmd() string {

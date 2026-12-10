@@ -862,6 +862,25 @@ func TestResyncLogSaysDroppedOnlyAfterTheDrop(t *testing.T) {
 			t.Fatalf("log lacks %q before %q:\n%s", will, did, log)
 		}
 	})
+	t.Run("copy failed after the agent began", func(t *testing.T) {
+		const maybe = "Salinan gagal sesudah agent mulai bekerja di replika: database replika lama yang disebut tadi (a, x) mungkin " +
+			"sudah dibuang dari server itu, karena pembuangan berjalan sebelum salinan dimulai."
+		e := newEnv(t)
+		_, topo := e.readyMaster("db-master")
+		r := e.resyncReplica(topo, []proto.DatabaseInfo{{Name: "a", Bytes: 100}, {Name: "x", Bytes: 50}}, "a")
+		r.job("mysql.dumpFrom", func(*jobs.Job, json.RawMessage) (any, error) {
+			return nil, errors.New("koneksi ke master terputus")
+		})
+		id, err := e.r.StartResync(context.Background(), ResyncParams{ServerID: r.id, WipeList: []string{"x", "a"}, WipeOnly: []string{"x"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.waitJob(id, store.JobFailed)
+		log := e.jobLog(id)
+		if !strings.Contains(log, will) || strings.Contains(log, did) || !strings.Contains(log, maybe) {
+			t.Fatalf("log after a copy that failed once the agent began:\n%s", log)
+		}
+	})
 	t.Run("refused before the drop", func(t *testing.T) {
 		e := newEnv(t)
 		_, topo := e.readyMaster("db-master")
@@ -873,7 +892,7 @@ func TestResyncLogSaysDroppedOnlyAfterTheDrop(t *testing.T) {
 		}
 		e.waitJob(id, store.JobFailed)
 		log := e.jobLog(id)
-		if !strings.Contains(log, will) || strings.Contains(log, did) {
+		if !strings.Contains(log, will) || strings.Contains(log, did) || strings.Contains(log, "mungkin sudah dibuang") {
 			t.Fatalf("log after a refusal before the drop:\n%s", log)
 		}
 	})
