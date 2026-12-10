@@ -16,9 +16,13 @@ type Health struct {
 	StatusSince  time.Time
 	LockOK       bool
 	AgentVersion string
+	// ServerUUID is the last well-formed server uuid the agent reported;
+	// SetHealth with "" keeps the stored one (a report while MySQL does
+	// not answer carries none).
+	ServerUUID string
 }
 
-const healthColumns = `server_id, received_at, snapshot_json, status, status_since, lock_ok, agent_version`
+const healthColumns = `server_id, received_at, snapshot_json, status, status_since, lock_ok, agent_version, server_uuid`
 
 func scanHealth(r rowScanner) (Health, error) {
 	var (
@@ -27,7 +31,7 @@ func scanHealth(r rowScanner) (Health, error) {
 		since    string
 		lockOK   int
 	)
-	if err := r.Scan(&h.ServerID, &received, &h.SnapshotJSON, &h.Status, &since, &lockOK, &h.AgentVersion); err != nil {
+	if err := r.Scan(&h.ServerID, &received, &h.SnapshotJSON, &h.Status, &since, &lockOK, &h.AgentVersion, &h.ServerUUID); err != nil {
 		return Health{}, err
 	}
 	h.LockOK = lockOK != 0
@@ -42,18 +46,19 @@ func scanHealth(r rowScanner) (Health, error) {
 }
 
 // SetHealth stores h as the server's latest health, replacing the previous
-// one.
+// one, except that an empty ServerUUID keeps the one stored.
 func (s *Store) SetHealth(h Health) error {
 	lock := 0
 	if h.LockOK {
 		lock = 1
 	}
-	_, err := s.db.Exec(`INSERT INTO server_health (`+healthColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)
+	_, err := s.db.Exec(`INSERT INTO server_health (`+healthColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(server_id) DO UPDATE SET received_at = excluded.received_at,
 			snapshot_json = excluded.snapshot_json, status = excluded.status,
 			status_since = excluded.status_since, lock_ok = excluded.lock_ok,
-			agent_version = excluded.agent_version`,
-		h.ServerID, formatTime(h.ReceivedAt), h.SnapshotJSON, h.Status, formatTime(h.StatusSince), lock, h.AgentVersion)
+			agent_version = excluded.agent_version,
+			server_uuid = CASE WHEN excluded.server_uuid = '' THEN server_health.server_uuid ELSE excluded.server_uuid END`,
+		h.ServerID, formatTime(h.ReceivedAt), h.SnapshotJSON, h.Status, formatTime(h.StatusSince), lock, h.AgentVersion, h.ServerUUID)
 	if err != nil {
 		return fmt.Errorf("set health: %w", err)
 	}

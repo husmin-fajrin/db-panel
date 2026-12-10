@@ -349,17 +349,71 @@ func (r *Runner) promoteRefusals(p PromoteParams, view PromoteView, topo store.T
 	return cand, mode, nil
 }
 
-// outsideMasters names the registered servers tied to the topology whose
-// master has server uuid masterUUID (from the master's last report, which
-// the Monitor keeps across a restart; "" when it never reported: no server
-// can be tied then, so none is named). A server counts when it is in no
-// topology (neither master nor replica), is not a topology's old master and
-// not stored as quarantined, its live report says role pin master with
-// MySQL writable, and its executed GTID set holds transactions of
-// masterUUID. A stale or offline report and a report with no pin are not
-// seen.
-func (r *Runner) outsideMasters(masterUUID string) ([]string, error) {
-	if masterUUID == "" {
+// topologyMasterUUIDs are the server uuids by which a server outside every
+// topology is tied to the topology of master masterServerID (N8): the
+// master's last well-formed uuid the Monitor kept (monitor.View
+// LastServerUUID, which survives reports sent while MySQL did not answer
+// and a panel restart, else the uuid of its last report); when the panel
+// never had one, the source uuids in the retrieved GTID sets of the
+// topology's registered replicas' last reports (the transactions each
+// received from its source), each replica's own uuid left out. Only
+// well-formed uuids (monitor.ServerUUIDForm) are kept: the reports are
+// agent text. Sorted; none when nothing is known.
+func (r *Runner) topologyMasterUUIDs(masterServerID int64) []string {
+	mv, _ := r.view(masterServerID)
+	if u, ok := monitor.ServerUUIDForm(mv.LastServerUUID); ok {
+		return []string{u}
+	}
+	if mv.Snap != nil {
+		if u, ok := monitor.ServerUUIDForm(mv.Snap.ServerUUID); ok {
+			return []string{u}
+		}
+	}
+	topo, err := r.d.Store.GetTopologyByMaster(masterServerID)
+	if err != nil {
+		return nil
+	}
+	reps, _, _, err := r.promoteReplicas(topo.ID)
+	if err != nil {
+		r.log.Warn("replicas for the outside-master check", "server_id", masterServerID, "err", err)
+		return nil
+	}
+	var out []string
+	for _, rep := range reps {
+		rv, _ := r.view(rep.ServerID)
+		if rv.Snap == nil || rv.Snap.Replica == nil {
+			continue
+		}
+		own, _ := monitor.ServerUUIDForm(rv.LastServerUUID)
+		if own == "" {
+			own, _ = monitor.ServerUUIDForm(rv.Snap.ServerUUID)
+		}
+		set, ok := parseGTIDSet(rv.Snap.Replica.RetrievedGTID)
+		if !ok {
+			continue
+		}
+		for k, iv := range set {
+			u, _, _ := strings.Cut(k, ":")
+			if u, ok := monitor.ServerUUIDForm(u); ok && len(iv) > 0 && u != own && !slices.Contains(out, u) {
+				out = append(out, u)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// outsideMasters names the registered servers tied to a topology whose
+// master has one of the server uuids masterUUIDs (topologyMasterUUIDs;
+// none known: no server can be tied, so none is named). A server counts
+// when it is in no topology (neither master nor replica), is not a
+// topology's old master and not stored as quarantined, its live report
+// says role pin master with MySQL writable, and its executed GTID set
+// holds transactions of one of masterUUIDs. A stale or offline report and
+// a report with no pin are not seen.
+func (r *Runner) outsideMasters(masterUUIDs ...string) ([]string, error) {
+	masterUUIDs = slices.DeleteFunc(slices.Clone(masterUUIDs), func(u string) bool { return u == "" })
+	if len(masterUUIDs) == 0 {
 		return nil, nil
 	}
 	srvs, err := r.d.Store.ListServers()
@@ -391,7 +445,7 @@ func (r *Runner) outsideMasters(masterUUID string) ([]string, error) {
 		if !live || rv.Snap == nil || rv.Snap.RolePin != "master" || !reportMayWrite(rv) {
 			continue
 		}
-		if holdsSource(rv.Snap.GTIDExecuted, masterUUID) {
+		if slices.ContainsFunc(masterUUIDs, func(u string) bool { return holdsSource(rv.Snap.GTIDExecuted, u) }) {
 			out = append(out, s.Name)
 		}
 	}

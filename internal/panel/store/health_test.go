@@ -133,3 +133,21 @@ func TestDeleteServerCascadesHealthAndAlerts(t *testing.T) {
 		t.Fatalf("audit after delete = %+v, %v", au, err)
 	}
 }
+
+// TestHealthKeepsLastServerUUID (N8): a row written without a server uuid
+// (a report sent while MySQL did not answer) keeps the last one stored; a
+// new uuid replaces it.
+func TestHealthKeepsLastServerUUID(t *testing.T) {
+	s := openTemp(t)
+	srv := mustServer(t, s, "db1")
+	t0 := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	const u1, u2 = "3e11fa47-71ca-11e1-9e33-c80aa9429562", "4f22ab58-82db-22f2-af44-d91bb0530673"
+	for i, c := range []struct{ set, want string }{{u1, u1}, {"", u1}, {u2, u2}, {"", u2}} {
+		if err := s.SetHealth(Health{ServerID: srv.ID, ReceivedAt: t0, StatusSince: t0, ServerUUID: c.set}); err != nil {
+			t.Fatal(err)
+		}
+		if h, err := s.GetHealth(srv.ID); err != nil || h.ServerUUID != c.want {
+			t.Fatalf("step %d: ServerUUID = %q, %v; want %q", i, h.ServerUUID, err, c.want)
+		}
+	}
+}

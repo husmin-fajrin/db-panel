@@ -72,6 +72,10 @@ type serverState struct {
 	// snapRestored: snap was loaded from the store at startup and no
 	// report has been taken since (View.Restored).
 	snapRestored bool
+	// lastUUID: the last well-formed server uuid a report carried
+	// (View.LastServerUUID), kept through reports without one and stored
+	// with the health row.
+	lastUUID string
 	// marks: the start marks of the store (start_marks), loaded on first
 	// use; nil until then.
 	marks map[string]string
@@ -148,7 +152,8 @@ func (m *Monitor) state(id int64) *serverState {
 
 func (s *serverState) view(id int64) View {
 	v := View{ServerID: id, Role: s.role, Status: s.status, Since: s.since, ReceivedAt: s.receivedAt, ArrivedAt: s.arrivedAt,
-		Snap: s.snap, Backlog: s.snapBacklog, Restored: s.snapRestored, NeedsUpgrade: s.needsUpgrade, QuarantinePending: s.quarantinePending}
+		Snap: s.snap, Backlog: s.snapBacklog, Restored: s.snapRestored, NeedsUpgrade: s.needsUpgrade, QuarantinePending: s.quarantinePending,
+		LastServerUUID: s.lastUUID}
 	if s.snooze != nil {
 		t := *s.snooze
 		v.SnoozeUntil = &t
@@ -190,7 +195,13 @@ func (m *Monitor) load() {
 				snap = redactSnapshot(snap) // stored before the panel censored them
 				s.snap, s.snapRestored = &snap, true
 				m.snapshotEvents(h.ServerID, s, &snap, h.ReceivedAt, false)
+				if u, ok := ServerUUIDForm(snap.ServerUUID); ok {
+					s.lastUUID = u
+				}
 			}
+		}
+		if u, ok := ServerUUIDForm(h.ServerUUID); ok {
+			s.lastUUID = u // the row keeps the last one; the snapshot may have none
 		}
 		s.receivedAt = h.ReceivedAt
 		s.graceUntil = m.startedAt.Add(m.settings.StaleAfter)
@@ -217,6 +228,9 @@ func (m *Monitor) ingest(id int64, he proto.HealthEvent, at time.Time) ([]health
 	m.reportSample(id, &snap, at)
 	s.snap, s.receivedAt, s.snapBacklog, s.graceUntil = &snap, at, he.Backlog, time.Time{}
 	s.snapRestored = false
+	if u, ok := ServerUUIDForm(snap.ServerUUID); ok {
+		s.lastUUID = u
+	}
 	s.needsUpgrade = false // only a current agent reports
 	s.dirty = true
 	if !he.Backlog {
@@ -248,6 +262,30 @@ func (m *Monitor) ingest(id int64, he proto.HealthEvent, at time.Time) ([]health
 		return nil, true
 	}
 	return m.commit(id, s, nil), true
+}
+
+// ServerUUIDForm is s, lower-cased, when it has the form of a MySQL
+// server uuid (8-4-4-4-12 hexadecimal digits); ok is false (and "" is
+// returned) otherwise. An agent's report is untrusted text: only a uuid of
+// this form is kept or compared.
+func ServerUUIDForm(s string) (string, bool) {
+	if len(s) != 36 {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return "", false
+			}
+			continue
+		}
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			return "", false
+		}
+	}
+	return strings.ToLower(s), true
 }
 
 // redactSnapshot is snap with MySQL's error texts censored (spec 5.12):
@@ -709,6 +747,7 @@ func (m *Monitor) storeHealth(id int64, s *serverState) {
 		}
 		h.AgentVersion = s.snap.AgentVersion
 	}
+	h.ServerUUID = s.lastUUID
 	if err := m.st.SetHealth(h); err != nil {
 		m.log.Warn("store server health", "server_id", id, "err", err)
 	}

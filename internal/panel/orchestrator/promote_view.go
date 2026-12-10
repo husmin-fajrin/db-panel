@@ -200,11 +200,7 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 	masterOnline := r.d.Hub.IsOnline(masterServerID)
 	v.Mode = promoteMode(mv, masterOnline)
 	if v.Mode == proto.PromoteEmergency {
-		uuid := ""
-		if mv.Snap != nil {
-			uuid = mv.Snap.ServerUUID
-		}
-		if v.Outside, err = r.outsideMasters(uuid); err != nil {
+		if v.Outside, err = r.outsideMasters(r.topologyMasterUUIDs(masterServerID)...); err != nil {
 			return PromoteView{}, err
 		}
 	}

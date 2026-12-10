@@ -49,18 +49,18 @@ func TestMigrateSkipsApplied(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 17 {
-		t.Fatalf("schema_migrations rows = %d, want 17", n)
+	if n != 18 {
+		t.Fatalf("schema_migrations rows = %d, want 18", n)
 	}
 }
 
 // TestMigrate0004Applies: the monitoring tables and columns exist (0004
-// to 0017) and the schema is at version 17.
+// to 0018) and the schema is at version 18.
 func TestMigrate0004Applies(t *testing.T) {
 	s := openTemp(t)
 	var v int
-	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 17 {
-		t.Fatalf("schema version = %d, %v; want 17", v, err)
+	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 18 {
+		t.Fatalf("schema version = %d, %v; want 18", v, err)
 	}
 	for _, table := range []string{"server_health", "status_events", "alerts", "audit_log", "confirmations", "server_tls", "health_samples", "start_marks", "alert_opens"} {
 		var n int
@@ -154,7 +154,7 @@ func TestMigrate0009BackfillsEmptyAndLarge(t *testing.T) {
 			t.Logf("migration 0009 over %d rows: %v", n, time.Since(start))
 			defer s.Close()
 			var v int
-			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 17 {
+			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 18 {
 				t.Fatalf("schema version = %d, %v", v, err)
 			}
 			lastOK, brokenAt, err := s.VerifyAuditChain()
@@ -426,6 +426,38 @@ func TestMigration0017AddsBackupGen(t *testing.T) {
 		}
 		if err := s.SetServerBackup(1, fmt.Sprintf("/srv/backup-%d", i), 48); err != nil {
 			t.Fatal(err)
+		}
+		s.Close()
+	}
+}
+
+// TestMigration0018AddsHealthServerUUID: 0018 adds server_health.server_uuid
+// (” by default) to a schema-17 database whose health rows keep their
+// snapshot; the migration runs once.
+func TestMigration0018AddsHealthServerUUID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel.db")
+	db := openAtVersion(t, path, 17)
+	if _, err := db.Exec(`INSERT INTO servers (name, created_at) VALUES ('db1', '2026-10-30T10:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO server_health (server_id, received_at, snapshot_json, status_since)
+		VALUES (1, '2026-10-30T10:00:00Z', '{"a":1}', '2026-10-30T10:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	for range 2 {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 18`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("version 18 rows = %d, %v", n, err)
+		}
+		h, err := s.GetHealth(1)
+		if err != nil || h.SnapshotJSON != `{"a":1}` || h.ServerUUID != "" {
+			t.Fatalf("GetHealth = %+v, %v", h, err)
 		}
 		s.Close()
 	}

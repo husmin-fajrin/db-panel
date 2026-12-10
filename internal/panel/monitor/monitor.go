@@ -87,6 +87,10 @@ type View struct {
 	// ReportsDropped: health reports the hub dropped over its rate limit
 	// in the last hour (spec 5.12, Detail teknis).
 	ReportsDropped int
+	// LastServerUUID: the last well-formed server uuid the agent reported
+	// (ServerUUIDForm), lower case; kept through reports without one (MySQL
+	// did not answer) and across a panel restart; "" when none ever came.
+	LastServerUUID string
 }
 
 // Live reports whether v holds a live report (spec 5.7, "laporan

@@ -185,3 +185,90 @@ func TestEmergencyOutsideMasterDeleteServerClears(t *testing.T) {
 	}
 	g.e.waitJob(id, store.JobSucceeded)
 }
+
+// noUUIDRig is the emergency rig whose master's last report came while its
+// MySQL did not answer (no server uuid in it), and whose replicas' reports
+// name no retrieved transaction; lastUUID is the uuid the Monitor kept from
+// an earlier report ("" none).
+func noUUIDRig(t *testing.T, lastUUID string) *promoteRig {
+	g := emergencyRigFrom(newPromoteRig(t))
+	g.h.set(g.m.id, monitor.View{Status: monitor.Status{Code: monitor.StatusAgentOffline}, ReceivedAt: time.Now().Add(-time.Hour),
+		Snap: &proto.HealthSnapshot{MySQLOK: false}, LastServerUUID: lastUUID})
+	for _, fa := range []*fakeAgent{g.c, g.b, g.d} {
+		g.h.set(fa.id, replicaView(masterGTID, ""))
+	}
+	return g
+}
+
+// N8: the master's last report has no uuid (MySQL down, agent still
+// reporting); the uuid the panel kept from an earlier report ties the
+// root-made master to this topology.
+func TestEmergencyRefusedByRootMadeMasterWhenLastReportHasNoUUID(t *testing.T) {
+	g := noUUIDRig(t, masterUUID)
+	out := g.e.agent("luar", "10.0.0.9")
+	g.h.set(out.id, masterPinView("master"))
+	_, err := emergencyStart(g)
+	if want := strings.ReplaceAll(wantP330, "%s", "luar"); err == nil || err.Error() != want {
+		t.Fatalf("StartPromote = %v, want %q", err, want)
+	}
+	noPromotionStarted(t, g)
+}
+
+// N8: the master never reported a uuid; a registered replica's report
+// names it (its retrieved GTID set), and that ties the root-made master.
+func TestEmergencyRefusedByRootMadeMasterTiedThroughReplica(t *testing.T) {
+	g := noUUIDRig(t, "")
+	g.h.set(g.b.id, replicaView(masterGTID, masterGTID))
+	out := g.e.agent("luar", "10.0.0.9")
+	g.h.set(out.id, masterPinView("master"))
+	_, err := emergencyStart(g)
+	if want := strings.ReplaceAll(wantP330, "%s", "luar"); err == nil || err.Error() != want {
+		t.Fatalf("StartPromote = %v, want %q", err, want)
+	}
+	noPromotionStarted(t, g)
+}
+
+// N8: with the uuid known through either way, an outside master holding
+// no transaction of it still does not block.
+func TestEmergencyNotRefusedByUnrelatedOutsideMasterWithKeptOrReplicaUUID(t *testing.T) {
+	for _, name := range []string{"kept", "replica"} {
+		t.Run(name, func(t *testing.T) {
+			g := noUUIDRig(t, masterUUID)
+			if name == "replica" {
+				g = noUUIDRig(t, "")
+				g.h.set(g.b.id, replicaView(masterGTID, masterGTID))
+			}
+			out := g.e.agent("luar", "10.0.0.9")
+			v := masterPinView("master")
+			v.Snap.GTIDExecuted = otherUUID + ":1-5"
+			g.h.set(out.id, v)
+			id, err := emergencyStart(g)
+			if err != nil {
+				t.Fatalf("an unrelated outside master blocked the promote: %v", err)
+			}
+			g.e.waitJob(id, store.JobSucceeded)
+		})
+	}
+}
+
+// N8: an agent-supplied uuid is untrusted text: a malformed one, from the
+// master's report or a replica's, ties nothing.
+func TestOutsideMasterMalformedUUIDTiesNothing(t *testing.T) {
+	const bad = "zz"
+	g := noUUIDRig(t, "")
+	g.h.set(g.m.id, monitor.View{Status: monitor.Status{Code: monitor.StatusAgentOffline}, ReceivedAt: time.Now().Add(-time.Hour),
+		Snap: &proto.HealthSnapshot{MySQLOK: true, ServerUUID: bad}})
+	g.h.set(g.b.id, replicaView(masterGTID, bad+":1-5"))
+	out := g.e.agent("luar", "10.0.0.9")
+	v := masterPinView("master")
+	v.Snap.GTIDExecuted = bad + ":1-5"
+	g.h.set(out.id, v)
+	if got := g.e.r.topologyMasterUUIDs(g.m.id); len(got) != 0 {
+		t.Fatalf("uuids = %v, want none", got)
+	}
+	id, err := emergencyStart(g)
+	if err != nil {
+		t.Fatalf("a malformed uuid tied the outside master: %v", err)
+	}
+	g.e.waitJob(id, store.JobSucceeded)
+}

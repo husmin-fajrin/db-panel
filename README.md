@@ -1906,8 +1906,13 @@ sekali: <server>.").
 Promote darurat juga ditolak bila ada server terdaftar yang terikat pada
 topologi itu tetapi di luar topologi mana pun: laporan terbarunya (masih hidup,
 tidak basi) menyebut pin master, MySQL-nya bisa ditulis, dan kumpulan GTID yang
-sudah dijalankannya memuat transaksi dari master topologi itu (server uuid
-master dari laporan terakhirnya, yang tetap tersimpan walau agent master mati).
+sudah dijalankannya memuat transaksi dari master topologi itu. Server uuid
+master yang dipakai adalah uuid terakhir yang pernah dilaporkan agent master:
+panel menyimpannya, juga melewati laporan yang dikirim saat MySQL-nya tidak
+menjawab (laporan itu tanpa uuid) dan melewati restart panel. Bila master tidak
+pernah melaporkan uuid, panel memakai uuid sumber yang tercatat di kumpulan GTID
+yang sudah diterima replika terdaftar topologi itu (laporan terakhir
+masing-masing). Uuid yang bentuknya bukan uuid diabaikan.
 Contohnya master yang dibuat root dengan tangan: "Server <server> terdaftar di
 panel tetapi bukan master atau replika topologi mana pun, melaporkan dirinya
 master (pin master) dan bisa ditulis, dan memuat transaksi dari master topologi
