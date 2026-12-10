@@ -66,6 +66,19 @@ type MySQLStatus struct {
 	// did not finish, since this time (unix seconds); 0 = not held, or the
 	// hold record could not be read, and from an agent before this field.
 	HeldSince int64 `json:"held_since,omitempty"`
+	// PromoteOldSource: host:port of the old master in the promoting marker
+	// on file; "" when there is none or it cannot be read.
+	PromoteOldSource string `json:"promote_old_source,omitempty"`
+	// OpenProved: whether this agent can prove the promotion from
+	// PromoteOldSource opened this server (Promoting.Opened, or a marker
+	// younger than an hour; also true once this server is pinned master by
+	// a promotion from that old master). nil: not reported.
+	OpenProved *bool `json:"open_proved,omitempty"`
+	// PromoteLockStanding: whether a promote lock file stands on this
+	// server (a candidate's or lock-master's), read BEFORE the flags in the
+	// same call. nil: not reported (0.2.0), or the file cannot be read; the
+	// panel counts nil as standing.
+	PromoteLockStanding *bool `json:"promote_lock_standing,omitempty"`
 }
 
 // ReplicaStatus is the default channel's row of SHOW REPLICA STATUS.

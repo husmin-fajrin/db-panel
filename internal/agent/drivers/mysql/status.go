@@ -14,12 +14,22 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
+// statusAfterLockRead runs in mysql.status once the lock file is read,
+// before the MySQL flags; tests replace it.
+var statusAfterLockRead = func() {}
+
 func (d *Driver) registerStatus(reg *commands.Registry) {
 	reg.Register("mysql.status", func(ctx context.Context, _ json.RawMessage) (any, error) {
 		// Read before MySQL's state, so "no promote request" never comes
 		// with a read-only state read before a promote that ended in
 		// between had opened writes.
 		pending := d.PromoteRequestPending()
+		// Then the lock file, before the flags: a lock that stands is never
+		// reported as gone beside flags read before it was cleared. The
+		// read takes neither promoteMu nor the lock's flock (the writers
+		// replace the file whole), so a guard round never delays it.
+		lockStanding := d.lockStanding()
+		statusAfterLockRead()
 		h, err := d.host()
 		if err != nil {
 			return nil, err
@@ -35,8 +45,54 @@ func (d *Driver) registerStatus(reg *commands.Registry) {
 		}
 		st.PromoteRequest = &pending
 		st.HeldSince = d.heldSince()
+		st.PromoteLockStanding = lockStanding
+		st.PromoteOldSource, st.OpenProved = d.promoteProof()
 		return st, nil
 	})
+}
+
+// lockStanding reports whether a promote lock file stands: nil when it
+// cannot be read (the panel counts that as standing) or there are no pins.
+func (d *Driver) lockStanding() *bool {
+	if d.pins == nil {
+		return nil
+	}
+	_, ok, err := d.pins.ReadLock()
+	if err != nil {
+		d.warnLimited("promote lock file cannot be read; promote_lock_standing not reported", "file", d.pins.path(LockFile), "err", err)
+		return nil
+	}
+	return &ok
+}
+
+// promoteProof is the old master in the promote record on file and whether
+// this agent can prove that promotion opened writes here (resumeProof; a
+// server pinned master also proves it when its promotion record is from
+// the same old master). "" and nil without a record, or when it cannot be
+// read.
+func (d *Driver) promoteProof() (string, *bool) {
+	if d.pins == nil {
+		return "", nil
+	}
+	m, ok, err := d.pins.ReadPromoting()
+	if err != nil {
+		d.warnLimited("promote record cannot be read; promote_old_source and open_proved not reported", "file", d.pins.path(PromotingFile), "err", err)
+		return "", nil
+	}
+	if !ok {
+		return "", nil
+	}
+	proof, err := d.resumeProof(m.OldSource)
+	if err != nil {
+		return "", nil
+	}
+	proved := proof.Proved
+	if !proved && d.pins.RoleIs(roleMaster) {
+		if pr, ok, err := d.pins.ReadPromoted(); err == nil && ok && strings.EqualFold(pr.OldSource, m.OldSource) {
+			proved = true
+		}
+	}
+	return m.OldSource, &proved
 }
 
 // Status reads the server's version, binary log, GTID, read-only and

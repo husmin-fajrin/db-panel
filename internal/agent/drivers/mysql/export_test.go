@@ -1093,3 +1093,12 @@ func SetWritePromotingFile(f func(path string, v any) error) (restore func()) {
 
 // WriteJSON is the pin files' own writer (writeJSON).
 var WriteJSON = writeJSON
+
+// SetStatusAfterLockRead replaces the hook mysql.status runs once the lock
+// file is read, before the MySQL flags; it returns the function that
+// restores it.
+func SetStatusAfterLockRead(f func()) (restore func()) {
+	old := statusAfterLockRead
+	statusAfterLockRead = f
+	return func() { statusAfterLockRead = old }
+}

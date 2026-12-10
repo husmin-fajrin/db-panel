@@ -50,3 +50,24 @@ func TestMySQLStatusOmitsPromoteRequestWhenNil(t *testing.T) {
 		}
 	}
 }
+
+// TestStatusFieldsAbsentDecodeAsNil: an agent before the promote fields
+// answers without them; they decode as not reported.
+func TestStatusFieldsAbsentDecodeAsNil(t *testing.T) {
+	var st proto.MySQLStatus
+	if err := json.Unmarshal([]byte(`{"version":"8.0.46","read_only":false,"promote_request":false}`), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.PromoteOldSource != "" || st.OpenProved != nil || st.PromoteLockStanding != nil {
+		t.Errorf("absent fields decoded as %q, %v, %v; want empty, nil, nil", st.PromoteOldSource, st.OpenProved, st.PromoteLockStanding)
+	}
+	out, err := json.Marshal(proto.MySQLStatus{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"promote_old_source", "open_proved", "promote_lock_standing"} {
+		if strings.Contains(string(out), k) {
+			t.Errorf("zero status carries %s: %s", k, out)
+		}
+	}
+}
