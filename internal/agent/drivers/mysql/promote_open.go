@@ -157,6 +157,7 @@ func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, 
 	if !unknown {
 		// read_only is OFF as the outcome of this agent's own statement
 		// (answered OK, or an error packet with the flag read OFF).
+		crashPoint("before-opened-mark")
 		d.markOpened(j, &m)
 	}
 	if unknown {

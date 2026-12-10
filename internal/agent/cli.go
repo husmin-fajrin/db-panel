@@ -139,6 +139,9 @@ type CLISeams struct {
 	LayoutHost func(config.Config) (mysql.Host, error)
 	// Syslog writes one line to the system log.
 	Syslog func(line string) error
+	// MySQLHost is the agent's MySQL in a --dir, for the commands that open
+	// a connection to it (lock-master, unlock-master). Nil: the machine's.
+	MySQLHost func(dir string) (mysql.Host, error)
 }
 
 // RunCLIWith is RunCLI with seams in place of the machine's MySQL layout
@@ -149,6 +152,11 @@ func RunCLIWith(args []string, in io.Reader, stdout, stderr io.Writer, seams CLI
 	}
 	if seams.Syslog == nil {
 		seams.Syslog = cliSyslog
+	}
+	if seams.MySQLHost != nil {
+		old := cliMySQLHost
+		cliMySQLHost = seams.MySQLHost
+		defer func() { cliMySQLHost = old }()
 	}
 	if len(args) > 0 {
 		switch args[0] {

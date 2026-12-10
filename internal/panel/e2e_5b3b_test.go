@@ -2,6 +2,7 @@ package panel
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,14 +10,18 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent"
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
@@ -778,3 +783,462 @@ func mustPins(t *testing.T, dir string) *mysql.Pins {
 	}
 	return pins
 }
+
+// killMySQLNow kills inst's mysqld with SIGKILL from a goroutine that is not
+// the test's (an agent's stage hook), so it reports an error instead of
+// failing the test.
+func killMySQLNow(inst *testmysql.Instance) error {
+	b, err := os.ReadFile(inst.PIDFile)
+	if err != nil {
+		return err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		return fmt.Errorf("pid file %q", b)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(e2eWait)
+	for time.Now().Before(deadline) {
+		cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+		if err != nil || !strings.Contains(string(cmdline), "--defaults-file="+inst.ConfigFile+"\x00") {
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return fmt.Errorf("mysqld %d still there", pid)
+}
+
+// stageHook is the agents' promote stage hook of a test: at stage, once
+// armed, it runs act in the agent's job goroutine (the "crash" the test
+// stands for). It is installed before the agents start.
+type stageHook struct {
+	stage string
+	armed atomic.Bool
+	fired atomic.Bool
+	act   func()
+}
+
+func installStageHook(t *testing.T, stage string, act func()) *stageHook {
+	t.Helper()
+	h := &stageHook{stage: stage, act: act}
+	t.Cleanup(mysql.SetPromoteStageHook(func(s string) {
+		if s == h.stage && h.armed.Load() && h.fired.CompareAndSwap(false, true) {
+			h.act()
+		}
+	}))
+	return h
+}
+
+// Operator texts of Task D17 the end-to-end tests look for, copied from the
+// code.
+const (
+	// P143 (D14): the master, the candidate.
+	text5b3P143 = "Dua server sekarang bisa ditulis: %s (master, dibuka lagi sesudah promote ini dikirim) dan %s " +
+		"(kandidat, dibuka oleh promote ini)."
+	// P143a: only the master holds transactions the other lacks; the master.
+	text5b3P143a = `Hanya %s yang memuat transaksi yang tidak ada di server satunya: "Batalkan promote" tidak ` +
+		"meninggalkan data."
+	// P143w: the promote lock standing; the master.
+	text5b3P143w = `"Batalkan promote" belum ditawarkan: agent master %s melaporkan kunci promote masih ` +
+		"berdiri di server itu, dan penjaganya mengunci lagi master itu dalam beberapa detik. Buka halaman ini lagi."
+	// P144: the button of "Batalkan promote"; the candidate.
+	text5b3P144Button = "Batalkan promote: kunci lagi %s"
+	// P146: the job's log line after "Batalkan promote": the operator, the
+	// candidate, the master, the candidate.
+	text5b3P146 = "Promote ini dibatalkan atas pilihan %s: kandidat %s dikunci lagi dan ditahan. Master tetap %s. " +
+		"Langkah berikutnya untuk %s ada di halaman replikanya."
+	// P278: "Ulangi" met a box and sent nothing.
+	text5b3P278 = `Promote ini tidak dikirim lagi: panel tidak memilih sendiri. Kotak di halaman pekerjaan ini ` +
+		"menjelaskan keadaan dan tindakan yang tersedia. Tidak ada yang dikirim dan tidak ada yang diubah."
+	// The job's log line when the panel could not read the candidate after
+	// the promote command failed.
+	text5b3CandidateUnreadable = "Keadaan kandidat tidak bisa dibaca; kandidat mungkin sudah menerima tulisan, jadi kunci master " +
+		"tidak dibuka. Tekan Ulangi untuk melanjutkan promote."
+)
+
+// waitEnded waits until the job is no longer queued or running (a partial
+// or waiting job counts as ended) and returns it.
+func waitEnded(t *testing.T, p *Panel, id string) store.Job {
+	t.Helper()
+	var job store.Job
+	waitForWithin(t, e2ePromoteTimeout, "the job to end", func() bool {
+		j, _, err := p.Store.GetJob(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job = j
+		return j.Status != store.JobRunning && j.Status != store.JobQueued
+	})
+	return job
+}
+
+// nodeCLISeamsWithMySQL is nodeCLISeams with n's MySQL also standing for the
+// agent's own in the commands that open a connection to it (unlock-master).
+func nodeCLISeamsWithMySQL(n *e2eNode) (agent.CLISeams, *cliSeamCalls) {
+	seams, calls := nodeCLISeams(n)
+	seams.MySQLHost = func(string) (mysql.Host, error) { return n.inst.Host(), nil }
+	return seams, calls
+}
+
+// runCLI runs the agent's CLI on n as root would and returns what it
+// printed; the test fails unless it exits with want.
+func runCLI(t *testing.T, n *e2eNode, want int, args ...string) string {
+	t.Helper()
+	var out, errOut strings.Builder
+	seams, _ := nodeCLISeamsWithMySQL(n)
+	rc := agent.RunCLIWith(append(args, "--dir", n.agent.dir), strings.NewReader(""), &out, &errOut, seams)
+	if rc != want {
+		t.Fatalf("dbpanel agent %s on %s exited %d, want %d\nstdout:\n%s\nstderr:\n%s", args[0], n.name, rc, want, out.String(), errOut.String())
+	}
+	return out.String() + errOut.String()
+}
+
+// flagsOf reads read_only and super_read_only of db.
+func flagsOf(t *testing.T, db *sql.DB) (readOnly, superReadOnly string) {
+	t.Helper()
+	return globalVar(t, db, "read_only"), globalVar(t, db, "super_read_only")
+}
+
+// writableServers names the servers of e whose MySQL takes writes from an
+// application account (read_only OFF).
+func (e *e2ePromoteTopology) writableServers(t *testing.T) []string {
+	t.Helper()
+	var names []string
+	for _, n := range []*e2eNode{e.master, e.ra, e.rb} {
+		if globalVar(t, n.db, "read_only") == "OFF" {
+			names = append(names, n.name)
+		}
+	}
+	return names
+}
+
+// wantOneWritable checks that exactly the named server takes writes.
+func (e *e2ePromoteTopology) wantOneWritable(t *testing.T, name string) {
+	t.Helper()
+	if got := e.writableServers(t); len(got) != 1 || got[0] != name {
+		t.Fatalf("writable servers = %q, want only %q", got, name)
+	}
+}
+
+// offeredButtons names which of the job page's actions a page offers.
+func offeredButtons(page string) []string {
+	var got []string
+	for _, b := range []struct{ name, marker string }{
+		{"Batalkan promote", `data-cancel-promote`},
+		{"Teruskan promote", `data-continue-sent`},
+		{"Ulangi dari tahap ini", `/retry"`},
+		{"Buka kunci promote", `/unlock-lock"`},
+	} {
+		if strings.Contains(page, b.marker) {
+			got = append(got, b.name)
+		}
+	}
+	return got
+}
+
+// startSilentSent starts the topology with the stage hook that kills the
+// candidate's mysqld the moment its writes are open, runs a planned promote
+// of replika-a and returns when the job ended partial: the promote opened
+// the candidate, which then went silent (task D17, "keadaan bermasalah 2").
+// With offset set, the master's agent runs on a clock that is that much
+// ahead of the real one (it reads it at every use), so a test can pass the
+// promote lock's deadline.
+func startSilentSent(t *testing.T, offset *atomic.Int64) (*e2ePromoteTopology, store.Job, string) {
+	t.Helper()
+	var e *e2ePromoteTopology
+	h := installStageHook(t, "after-open", func() {
+		if err := killMySQLNow(e.ra.inst); err != nil {
+			t.Errorf("kill the candidate's mysqld: %v", err)
+		}
+	})
+	e = startE2EPromoteTopology(t)
+	m, ra := e.master, e.ra
+	if offset != nil {
+		m.agent.stop(t)
+		m.agent.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+		m.agent.start(t)
+	}
+	e.waitReplicasSeen(t)
+	h.armed.Store(true)
+	id, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	job := waitEnded(t, e.p, id)
+	if !h.fired.Load() || job.Status != store.JobPartial {
+		t.Fatalf("promote ended %s: %s (hook fired %v)\n%s", job.Status, job.Error, h.fired.Load(), jobLogText(t, e.p, id))
+	}
+	if log := jobLogText(t, e.p, id); !strings.Contains(log, text5b3CandidateUnreadable) {
+		t.Fatalf("job log lacks the unreadable-candidate line:\n%s", log)
+	}
+	// The master is locked by the promote, its lock file standing.
+	if ro, sro := flagsOf(t, m.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("master after the silent promote reads read_only %s, super_read_only %s; want ON, ON", ro, sro)
+	}
+	if _, locked, err := mustPins(t, m.agent.dir).ReadLock(); err != nil || !locked {
+		t.Fatalf("master's promote lock file: locked %v, %v; want standing", locked, err)
+	}
+	return e, job, id
+}
+
+// candidateBack starts the candidate's mysqld again and waits until it
+// reads writable (its opening was stored).
+func (e *e2ePromoteTopology) candidateBack(t *testing.T) {
+	t.Helper()
+	restartMySQL(t, e.ra.inst)
+	waitForWithin(t, e2eWait, "the candidate reads writable", func() bool {
+		var ro string
+		return e.ra.db.QueryRow(globalVarQuery, "read_only").Scan(&ro) == nil && ro == "OFF"
+	})
+}
+
+// postCancelSent presses "Batalkan promote" of job id with a password token,
+// as the browser posts it; it answers the status and the page.
+func (e *e2ePromoteTopology) postCancelSent(t *testing.T, job store.Job, id string) (int, string) {
+	t.Helper()
+	return e.ui.post("/jobs/"+id+"/cancel-sent", url.Values{
+		"confirm_token": {e.ui.confirmToken("job_cancel_promote:"+id, "job", job.ServerID)}})
+}
+
+// TestE2ESilentContinuationStopsAndAsks (Task D17, "keadaan bermasalah 2"):
+// a planned promote opens its candidate, whose mysqld then dies before the
+// job could go on; the job ends partial with the old master locked. Root
+// opens the old master with unlock-master and the application writes to it;
+// the candidate's mysqld starts again, writable. "Ulangi" is refused with
+// P278 and the page shows the box P143, which offers "Batalkan promote"
+// before the lock's deadline could matter: it locks the candidate again and
+// holds it (P146), the master stays the master, exactly one server takes
+// writes. The other subtests: the old master opened by hand while its lock
+// file stands (P143w, before and past the lock's deadline) and "Teruskan
+// promote" completing the promote.
+func TestE2ESilentContinuationStopsAndAsks(t *testing.T) {
+	skipWithoutE2E(t)
+
+	t.Run("cancel", func(t *testing.T) {
+		e, job, id := startSilentSent(t, nil)
+		m, ra := e.master, e.ra
+		page := e.ui.get("/jobs/" + id)
+		t.Logf("job page while the candidate is down offers %q", offeredButtons(page))
+		if got := offeredButtons(page); slices.Contains(got, "Batalkan promote") || slices.Contains(got, "Teruskan promote") {
+			t.Fatalf("the page offers %q before the master is opened", got)
+		}
+
+		// Root opens the old master and the application writes to it; the
+		// candidate's mysqld starts again.
+		out := runCLI(t, m, 0, "unlock-master", "--ya")
+		t.Logf("unlock-master: %s", strings.TrimSpace(out))
+		execSQL(t, m.db, "INSERT INTO a.t VALUES (20, 'tulis-master')")
+		e.candidateBack(t)
+
+		// Ulangi sends nothing and shows the box.
+		time.Sleep(sentBoxFresh)
+		status, body := e.ui.post("/jobs/"+id+"/retry", url.Values{"backup_ack": {"1"},
+			"confirm_token": {e.ui.confirmToken(web.ActJobRetry+":"+id, "job", job.ServerID)}})
+		text := pageText(body)
+		t.Logf("Ulangi = %d; the page offers %q", status, offeredButtons(body))
+		wantP143 := fmt.Sprintf(text5b3P143, m.name, ra.name) + " " + fmt.Sprintf(text5b3P143a, m.name)
+		for _, want := range []string{text5b3P278, wantP143, fmt.Sprintf(text5b3P144Button, ra.name)} {
+			if status != http.StatusConflict || !strings.Contains(text, want) {
+				t.Fatalf("Ulangi with both servers writable = %d, want 409 with %q:\n%s", status, want, text)
+			}
+		}
+		if got := offeredButtons(body); !slices.Contains(got, "Batalkan promote") || !slices.Contains(got, "Teruskan promote") {
+			t.Fatalf("the box offers %q, want Batalkan promote and Teruskan promote", got)
+		}
+		if j, _, err := e.p.Store.GetJob(id); err != nil || j.Status != store.JobPartial {
+			t.Fatalf("job after Ulangi = %+v, %v; want partial, nothing sent", j, err)
+		}
+
+		// Batalkan promote.
+		if got := e.writableServers(t); len(got) != 2 {
+			t.Fatalf("before Batalkan promote the writable servers are %q, want the master and the candidate", got)
+		}
+		if status, body := e.ui.post("/jobs/"+id+"/cancel-sent", url.Values{}); status == http.StatusSeeOther {
+			t.Fatalf("Batalkan promote without a password token was accepted:\n%s", pageText(body))
+		}
+		if status, body := e.postCancelSent(t, job, id); status != http.StatusSeeOther {
+			t.Fatalf("Batalkan promote = %d:\n%s", status, pageText(body))
+		}
+		done, _, err := e.p.Store.GetJob(id)
+		if err != nil || done.Status != store.JobFailed {
+			t.Fatalf("job after Batalkan promote = %+v, %v; want failed", done, err)
+		}
+		wantLog := fmt.Sprintf(text5b3P146, "admin", ra.name, m.name, ra.name)
+		if log := jobLogText(t, e.p, id); !strings.Contains(log, wantLog) {
+			t.Fatalf("job log lacks P146 %q:\n%s", wantLog, log)
+		}
+		if ro, sro := flagsOf(t, ra.db); ro != "ON" || sro != "ON" {
+			t.Fatalf("candidate after Batalkan promote reads read_only %s, super_read_only %s; want ON, ON", ro, sro)
+		}
+		e.wantOneWritable(t, m.name)
+		if _, held, _ := mustPins(t, ra.agent.dir).ReadHold(); !held {
+			t.Fatalf("%s has no hold record after Batalkan promote", ra.name)
+		}
+		waitStatus(t, e.p, ra.srv(), healthmon.StatusHeld)
+		execSQL(t, m.db, "INSERT INTO a.t VALUES (21, 'sesudah-batal')")
+		e.wantOneWritable(t, m.name)
+		// The cancel settled the job's lock record: the master reported no
+		// lock, so neither page says the master is still locked by it.
+		jp := e.ui.get("/jobs/" + id)
+		if recs, err := e.p.Orchestrator.LockRecords(m.srv()); err != nil || len(recs) != 0 {
+			t.Fatalf("lock records after the cancel = %+v, %v; want none", recs, err)
+		}
+		if got := offeredButtons(jp); slices.Contains(got, "Buka kunci promote") || slices.Contains(got, "Batalkan promote") ||
+			slices.Contains(got, "Teruskan promote") || strings.Contains(pageText(jp), "mungkin masih terkunci") {
+			t.Fatalf("the cancelled job's page offers %q:\n%s", got, pageText(jp))
+		}
+		rp := pageText(e.ui.get("/replicas/" + strconv.FormatInt(ra.srv(), 10)))
+		if strings.Contains(rp, "Master masih terkunci oleh promote itu") || !strings.Contains(rp, `Jalan keluarnya: "Start replika".`) {
+			t.Fatalf("the candidate's page after the cancel:\n%s", rp)
+		}
+		if !strings.Contains(rp, "Ditahan sesudah promote batal") {
+			t.Fatalf("the candidate's page does not read Ditahan:\n%s", rp)
+		}
+	})
+
+	t.Run("continue", func(t *testing.T) {
+		e, job, id := startSilentSent(t, nil)
+		m, ra := e.master, e.ra
+		runCLI(t, m, 0, "unlock-master", "--ya")
+		execSQL(t, m.db, "INSERT INTO a.t VALUES (20, 'tulis-master')")
+		e.candidateBack(t)
+		time.Sleep(sentBoxFresh)
+		page := e.ui.get("/jobs/" + id)
+		if got := offeredButtons(page); !slices.Contains(got, "Teruskan promote") {
+			t.Fatalf("the box offers %q, want Teruskan promote:\n%s", got, boxTextOf(page))
+		}
+		// Without the tick nothing is sent.
+		if status, _ := e.ui.post("/jobs/"+id+"/continue-sent", url.Values{"box": {"P143"},
+			"confirm_token": {e.ui.confirmToken("job_continue_promote:"+id, "job", job.ServerID)}}); status != http.StatusBadRequest {
+			t.Fatalf("Teruskan promote without the tick = %d, want 400", status)
+		}
+		if j, _, err := e.p.Store.GetJob(id); err != nil || j.Status != store.JobPartial {
+			t.Fatalf("job after the refused press = %+v, %v; want partial", j, err)
+		}
+		loc := e.ui.postRedirect("/jobs/"+id+"/continue-sent", url.Values{"box": {"P143"}, "ack_sent": {"1"},
+			"confirm_token": {e.ui.confirmToken("job_continue_promote:"+id, "job", job.ServerID)}})
+		if !strings.HasPrefix(loc, "/jobs/"+id) {
+			t.Fatalf("Teruskan promote redirected to %q", loc)
+		}
+		done := waitJob(t, e.p, id, e2ePromoteTimeout, nil)
+		if done.Status != store.JobSucceeded {
+			t.Fatalf("the continued promote ended %s: %s\n%s", done.Status, done.Error, jobLogText(t, e.p, id))
+		}
+		// The candidate is the master and the old master is quarantined.
+		// The transaction the application wrote to the old master (row 20)
+		// reached replika-b before the old master was locked again: the new
+		// master lacks it, so replika-b needs a rebuild, as P145's tick
+		// says ("tidak ada di master baru").
+		topo, err := e.p.Store.GetTopologyByMaster(ra.srv())
+		if err != nil || topo.OldMasterServerID != m.srv() {
+			t.Fatalf("topology after the continued promote = %+v, %v; want %s as master", topo, err, ra.name)
+		}
+		if got := globalVar(t, ra.db, "read_only"); got != "OFF" {
+			t.Fatalf("read_only on the new master = %s", got)
+		}
+		e.wantQuarantined(t, m)
+		e.wantOneWritable(t, ra.name)
+		waitForWithin(t, e2eWait, "replika-b to read needs_rebuild", func() bool {
+			rep, err := e.p.Store.GetReplicaByServer(e.rb.srv())
+			return err == nil && rep.State == store.ReplicaNeedsRebuild
+		})
+	})
+
+	// The old master is opened by hand (SQL) while its promote lock file
+	// stands: P143w says its guard locks it again within seconds. Measured
+	// with the clock before the lock's deadline, and with the master's
+	// agent clock past it (the lock file then stands past its deadline).
+	for _, c := range []struct {
+		name string
+		past bool
+	}{{"lock file standing before its deadline", false}, {"lock file standing past its deadline", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			var offset atomic.Int64
+			var e *e2ePromoteTopology
+			var id string
+			if c.past {
+				e, _, id = startSilentSent(t, &offset)
+			} else {
+				e, _, id = startSilentSent(t, nil)
+			}
+			m, ra := e.master, e.ra
+			if c.past {
+				// Two hours on the master agent's clock: past the lock's
+				// deadline of 30 minutes. Its guard reads the candidate
+				// (down) in its next round and keeps the lock.
+				offset.Store(int64(2 * time.Hour))
+				time.Sleep(2 * e2eCheckEvery)
+			}
+			pin := func() string { return readPin(t, m.agent.dir, mysql.RoleFile) }
+			lockFile := func() bool { _, locked, err := mustPins(t, m.agent.dir).ReadLock(); return err == nil && locked }
+			masterFlags := func() []string {
+				return []string{globalVar(t, m.db, "read_only"), globalVar(t, m.db, "super_read_only")}
+			}
+			t.Logf("before: master pin %s, lock file %v, flags %v", pin(), lockFile(), masterFlags())
+
+			e.candidateBack(t)
+			if !c.past {
+				time.Sleep(sentBoxFresh)
+				page := e.ui.get("/jobs/" + id)
+				t.Logf("master locked, candidate writable: page offers %q; text: %s", offeredButtons(page), boxTextOf(page))
+				time.Sleep(sentBoxFresh)
+			}
+			// Opened by hand with the lock file standing; the page is read
+			// at once (a fresh read), and the guard's relock is waited for.
+			execSQL(t, m.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+			openedAt := time.Now()
+			page := e.ui.get("/jobs/" + id)
+			t.Logf("master opened by hand, %s later: page offers %q; text: %s", time.Since(openedAt).Round(time.Millisecond),
+				offeredButtons(page), boxTextOf(page))
+			if want := fmt.Sprintf(text5b3P143w, m.name); !strings.Contains(pageText(page), want) {
+				t.Fatalf("the page does not say P143w %q:\n%s", want, boxTextOf(page))
+			}
+			if got := offeredButtons(page); slices.Contains(got, "Batalkan promote") {
+				t.Fatalf("Batalkan promote is offered while the master's lock file stands: %q", got)
+			}
+			waitForWithin(t, e2eWait, "the guard to lock the master again", func() bool {
+				ro, sro := flagsOf(t, m.db)
+				return ro == "ON" && sro == "ON"
+			})
+			t.Logf("the guard locked the master again %s after it was opened by hand (pin %s, lock file %v)",
+				time.Since(openedAt).Round(100*time.Millisecond), pin(), lockFile())
+
+			if c.past {
+				// The candidate is writable and holds the master's
+				// transactions: the guard past the deadline decides.
+				start := time.Now()
+				for time.Since(start) < 100*time.Second && pin() != "quarantined" {
+					time.Sleep(time.Second)
+				}
+				t.Logf("%s after the hand opening: master pin %s, lock file %v, flags %v", time.Since(openedAt).Round(time.Second),
+					pin(), lockFile(), masterFlags())
+				time.Sleep(sentBoxFresh)
+				page := e.ui.get("/jobs/" + id)
+				t.Logf("page offers %q; text: %s", offeredButtons(page), boxTextOf(page))
+				for _, l := range strings.Split(e.logs.String(), "\n") {
+					if strings.Contains(l, "agent="+m.name) && (strings.Contains(l, "promote lock") || strings.Contains(l, "quarantin")) {
+						t.Logf("agent log: %s", l)
+					}
+				}
+				e.wantOneWritable(t, ra.name)
+			}
+		})
+	}
+}
+
+// boxTextOf is the text of the page's decision box (or notice) and nothing
+// else of the page: the part between the stage list and the buttons.
+func boxTextOf(page string) string {
+	text := strings.Join(strings.Fields(pageText(page)), " ")
+	if i := strings.Index(text, "Selesai Antre"); i >= 0 {
+		text = text[i+len("Selesai Antre"):]
+	}
+	if i := strings.Index(text, "Rincian"); i >= 0 {
+		text = text[:i]
+	}
+	return strings.TrimSpace(text)
+}
+
+// sentBoxFresh is longer than the time a page view reuses its last read of
+// the two servers (sentBoxReuse in the orchestrator): a read after it is a
+// new one.
+const sentBoxFresh = 6 * time.Second

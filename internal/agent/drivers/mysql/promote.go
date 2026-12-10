@@ -931,10 +931,22 @@ func (d *Driver) checkResume(j *jobs.Job, db *sql.DB, p proto.PromoteParams, pas
 }
 
 // promoteCrash, when set, is called at the stages "before-open" (marker
-// written, replication stopped), "after-open" (writes open) and
-// "before-finish" (writes open, before finishPromote); tests
-// make it panic to stand for a crash there.
+// written, replication stopped), "before-opened-mark" (the opening
+// statement was answered, the "opened" mark not yet written), "after-open"
+// (writes open) and "before-finish" (writes open, before finishPromote);
+// tests make it panic to stand for a crash there.
 var promoteCrash func(stage string)
+
+// SetPromoteStageHook sets the function called at the promote stages of
+// promoteCrash and returns what undoes it. It is for tests of other
+// packages that drive a real agent in process (the panel's end-to-end
+// tests); nothing sets it in the agent, so it does nothing in a running
+// agent. Set it before the agents start.
+func SetPromoteStageHook(f func(stage string)) (restore func()) {
+	old := promoteCrash
+	promoteCrash = f
+	return func() { promoteCrash = old }
+}
 
 func crashPoint(stage string) {
 	if promoteCrash != nil {

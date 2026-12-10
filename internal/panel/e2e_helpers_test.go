@@ -606,6 +606,10 @@ type e2eAgent struct {
 	// the panel gets.
 	dropStartEvents bool
 
+	// now, when set, is the agent's driver clock (the promote lock's time) at
+	// its next start.
+	now func() time.Time
+
 	// commands, when set, registers more commands with the agent's own
 	// (a test's stand-in for a command that hangs).
 	commands func(*commands.Registry)
@@ -682,11 +686,11 @@ func (ag *e2eAgent) start(t *testing.T) {
 	}
 	d := &mysql.Driver{Host: ag.inst.HostWith(creds), Creds: creds, Jobs: runner, Logger: logger, Sys: sys, Cfg: ag.cfg,
 		PinDir: ag.dir, SeenPath: filepath.Join(ag.dir, "replicas-seen"), SalvageDir: filepath.Join(ag.dir, "salvage"),
-		LiftLock: filepath.Join(ag.dir, "agent", "lift.lock"), Events: events}
+		LiftLock: filepath.Join(ag.dir, "agent", "lift.lock"), Events: events, Now: ag.now}
 	d.Register(reg)
 	// The health monitor, as "dbpanel agent" runs it; the panel sends its
 	// intervals with monitor.configure once the agent is online.
-	mon := agentmon.New(d, a, logger, agentmon.Options{Pins: d.Pins()})
+	mon := agentmon.New(d, a, logger, agentmon.Options{Pins: d.Pins(), Now: ag.now})
 	mon.Register(reg)
 	if ag.commands != nil {
 		ag.commands(reg)
