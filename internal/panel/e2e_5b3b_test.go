@@ -1271,8 +1271,9 @@ const (
 		"dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent " +
 		"unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak " +
 		"mengarantina master lama, dan halaman ini tidak punya langkah untuk menyamakan topologinya. Master " +
-		"lama jangan dipakai lagi sebagai master: begitu servernya hidup, administrator itu menjalankan di " +
-		"sana sudo dbpanel agent set-role quarantined."
+		"lama jangan dipakai lagi sebagai master: administrator itu menjalankan di servernya, segera dan juga " +
+		"selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined; agent memasang kunci start, sehingga " +
+		"MySQL itu baca-saja begitu hidup."
 	// The agent's refusal of a load onto a held server that keeps a promote
 	// record (P183): its root path.
 	text5b3P183Path = "jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu ulangi pemuatan dari panel dan " +

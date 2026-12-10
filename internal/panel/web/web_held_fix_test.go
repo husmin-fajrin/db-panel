@@ -50,9 +50,13 @@ const (
 	wantP237 = `Agent di server ini menahan replikasinya sejak promote yang dibatalkan pada %s, dan server ini tidak ` +
 		`terdaftar sebagai replika di panel. Untuk memakainya lagi sebagai replika: "Buat replika" dari halaman master, ` +
 		`dengan server ini sebagai tujuan; isinya disalin ulang dari master. Bila agent menolak karena server ini dipin ` +
-		`ke master lain, jalankan dulu di server ini perintah set-source yang disebut penolakan itu, lalu ulangi. Bila master mati, hubungi administrator ` +
-		`MySQL: server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel ` +
-		`agent unlock-master.`
+		`ke master lain, jalankan dulu di server ini perintah set-source yang disebut penolakan itu, lalu ulangi. Bila master mati dan server ini harus ` +
+		`menggantikannya: Promote darurat tidak bisa memilih server yang tidak terdaftar sebagai replika, jadi hubungi ` +
+		`administrator MySQL; server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu ` +
+		`sudo dbpanel agent unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak ` +
+		`mengarantina master lama. Master lama jangan dipakai lagi sebagai master: administrator itu menjalankan di ` +
+		`servernya, segera dan juga selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined; agent memasang ` +
+		`kunci start, sehingga MySQL itu baca-saja begitu hidup.`
 	wantP238 = `Replika dilepas. Agent di server ini masih menahan replikasinya sesudah promote yang dibatalkan; melepas ` +
 		`replika tidak mengakhiri penahanan itu. Jalan keluarnya ada di halaman server ini.`
 	wantP239 = `Panel tidak bisa menyiapkan akun master yang dipakai agent untuk membandingkan server ini dengan master, ` +

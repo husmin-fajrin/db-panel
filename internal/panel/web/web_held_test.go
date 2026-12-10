@@ -35,8 +35,9 @@ const (
 		"dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent " +
 		"unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak " +
 		"mengarantina master lama, dan halaman ini tidak punya langkah untuk menyamakan topologinya. Master " +
-		"lama jangan dipakai lagi sebagai master: begitu servernya hidup, administrator itu menjalankan di " +
-		"sana sudo dbpanel agent set-role quarantined."
+		"lama jangan dipakai lagi sebagai master: administrator itu menjalankan di servernya, segera dan juga " +
+		"selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined; agent memasang kunci start, sehingga " +
+		"MySQL itu baca-saja begitu hidup."
 	wantP188 = `Promote ke server ini dibatalkan pada %s, dan server ini sekarang dipin karantina di servernya. ` +
 		`Untuk membuang isinya dan menyalinnya ulang dari master: "Resync ulang" di halaman ini, disetujui di server ini ` +
 		`dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Bila panel menolak "Resync ulang" karena ` +

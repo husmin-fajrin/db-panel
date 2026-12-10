@@ -1701,8 +1701,7 @@ ini ringkasannya:
   Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak
   mengarantina master lama, dan halaman ini tidak punya langkah untuk
   menyamakan topologinya. Master lama jangan dipakai lagi sebagai master:
-  begitu servernya hidup, administrator itu menjalankan di sana sudo dbpanel
-  agent set-role quarantined."
+  administrator itu menjalankan di servernya, segera dan juga selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined; agent memasang kunci start, sehingga MySQL itu baca-saja begitu hidup."
 - **Start replika** berbukti: panel mengirim akun replikasi master ke agent,
   dan agent hanya melepas tahanan bila server itu tidak memuat apa pun di
   luar masternya; kedua catatan (promote dan tahan) lalu dihapus dan panel
@@ -1854,9 +1853,7 @@ ini ringkasannya:
   replika" dari halaman master, dengan server ini sebagai tujuan; isinya
   disalin ulang dari master. Bila agent menolak karena server ini dipin ke
   master lain, jalankan dulu di server ini perintah set-source yang disebut
-  penolakan itu, lalu ulangi. Bila master mati, hubungi administrator MySQL:
-  server ini dijadikan master di servernya dengan sudo dbpanel agent
-  set-role master, lalu sudo dbpanel agent unlock-master."
+  penolakan itu, lalu ulangi. Bila master mati dan server ini harus menggantikannya: Promote darurat tidak bisa memilih server yang tidak terdaftar sebagai replika, jadi hubungi administrator MySQL; server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak mengarantina master lama. Master lama jangan dipakai lagi sebagai master: administrator itu menjalankan di servernya, segera dan juga selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined; agent memasang kunci start, sehingga MySQL itu baca-saja begitu hidup."
 
 ## Promote
 
@@ -2367,8 +2364,7 @@ keluar":
   unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi
   master dan tidak mengarantina master lama, dan halaman ini tidak punya
   langkah untuk menyamakan topologinya. Master lama jangan dipakai lagi
-  sebagai master: begitu servernya hidup, administrator itu menjalankan di
-  sana sudo dbpanel agent set-role quarantined."
+  sebagai master: administrator itu menjalankan di servernya, segera dan juga selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined; agent memasang kunci start, sehingga MySQL itu baca-saja begitu hidup."
   Tekan **Ulangi dari tahap ini** pada pekerjaan promote itu: jawabannya
   kalimat "kandidat … ditahan" (lihat "Jawaban "Ulangi" yang menolak karena
   kandidat bukan lagi yang dulu"), pekerjaan itu digagalkan, dan kunci master
@@ -2399,8 +2395,7 @@ keluar":
   mati. Panel lalu tidak tahu server itu master dan tidak punya promosi
   yang bisa dikarantinakan: master lama yang hidup lagi bisa menerima
   tulisan juga, jadi dua master. Karena itu master lama jangan dipakai lagi
-  sebagai master: begitu servernya hidup, jalankan di sana `sudo dbpanel
-  agent set-role quarantined` (ketik `ya`), dan hubungi administrator MySQL
+  sebagai master: jalankan di servernya segera, juga selagi MySQL-nya mati, `sudo dbpanel agent set-role quarantined` (ketik `ya`; perintah itu hanya menulis pin, dan agent memasang kunci start sehingga MySQL itu baca-saja begitu hidup), dan hubungi administrator MySQL
   untuk menyamakan topologi di panel; halaman replika itu tidak punya
   langkah untuk itu. Hanya lakukan ini bila master lama memang mati dan
   tidak dipakai aplikasi.
@@ -5546,7 +5541,7 @@ Halaman replika menulis kalimat ini, lalu satu jalan keluar yang berlaku saat it
 - Master terbaca dan tidak terkunci untuk server ini: "Jalan keluarnya: "Start replika". Agent membandingkan dulu isi server ini dengan master; bila berbeda ia menolak, dan jalannya "Resync ulang"."
 - Ada kunci promote terencana ke server ini: "Master masih terkunci oleh promote itu. Selesaikan dulu di halaman pekerjaan promote <nomor pekerjaan>."
 - Master tidak tersambung atau laporannya tidak baru: "Master tidak tersambung. Bila master hidup lagi: "Start replika". Bila master memang mati: buka Promote darurat dari halaman master; halaman itu menunjukkan server mana yang bisa dipromosikan. Bila server ini yang dipromosikan, tulisan yang masuk ke master sejak <waktu> tidak ikut."
-- Pengaturan replikasi server ini sudah tidak ada: "Pengaturan replikasi server ini sudah tidak ada. Selagi master menyala: "Resync ulang". Bila master memang mati: buka Promote darurat dari halaman master; halaman itu menunjukkan server mana yang bisa dipromosikan. Jalan terakhir, bila itu tidak bisa dipakai: hubungi administrator MySQL; server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak mengarantina master lama, dan halaman ini tidak punya langkah untuk menyamakan topologinya. Master lama jangan dipakai lagi sebagai master: begitu servernya hidup, administrator itu menjalankan di sana sudo dbpanel agent set-role quarantined."
+- Pengaturan replikasi server ini sudah tidak ada: "Pengaturan replikasi server ini sudah tidak ada. Selagi master menyala: "Resync ulang". Bila master memang mati: buka Promote darurat dari halaman master; halaman itu menunjukkan server mana yang bisa dipromosikan. Jalan terakhir, bila itu tidak bisa dipakai: hubungi administrator MySQL; server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak mengarantina master lama, dan halaman ini tidak punya langkah untuk menyamakan topologinya. Master lama jangan dipakai lagi sebagai master: administrator itu menjalankan di servernya, segera dan juga selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined; agent memasang kunci start, sehingga MySQL itu baca-saja begitu hidup."
 
 Jalan pertama bila master mati adalah Promote darurat dari halaman master: halaman itu menawarkan server yang ditahan ini bila tidak ada replika lain yang terdaftar di panel (bila ada, halaman itu menyebut replika itu), mencatat promosinya, dan mengarantina master lama begitu ia tersambung lagi. Jalan root di bawah hanya untuk master yang memang mati dan tidak lagi dipakai aplikasi, dan hanya bila Promote darurat tidak bisa dipakai. Jalankan di server yang ditahan itu, lalu ketik `ya` bila diminta:
 
@@ -5560,7 +5555,7 @@ Lalu buka server itu:
 sudo dbpanel agent unlock-master
 ```
 
-Sesudah jalan root itu panel tidak tahu server itu sudah menjadi master dan tidak punya promosi yang bisa dikarantinakan; halaman replika itu tidak punya langkah untuk menyamakan topologinya, jadi hubungi administrator MySQL untuk itu. Master lama tidak boleh dinyalakan lagi sebagai master, karena MySQL-nya yang menyala sendiri bisa menerima tulisan juga dan hasilnya dua master. Begitu servernya hidup lagi, jalankan di master lama itu, lalu ketik `ya` bila diminta:
+Sesudah jalan root itu panel tidak tahu server itu sudah menjadi master dan tidak punya promosi yang bisa dikarantinakan; halaman replika itu tidak punya langkah untuk menyamakan topologinya, jadi hubungi administrator MySQL untuk itu. Master lama tidak boleh dinyalakan lagi sebagai master, karena MySQL-nya yang menyala sendiri bisa menerima tulisan juga dan hasilnya dua master. Jalankan di server master lama itu segera, juga selagi MySQL-nya mati (perintah itu hanya menulis pin, dan agent memasang kunci start sehingga MySQL itu baca-saja begitu hidup), lalu ketik `ya` bila diminta:
 
 ```
 sudo dbpanel agent set-role quarantined
