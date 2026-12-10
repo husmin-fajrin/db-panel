@@ -1840,3 +1840,19 @@ func TestServerPageUnknownGrantsT28(t *testing.T) {
 	}
 	noEvil("unquotable account", body)
 }
+
+// PC-5: the live job page shows the reason a job_update carries while the
+// job still reads running (P303, the store would not take the end), as
+// text and not as HTML.
+func TestJobPageScriptShowsNotStoredReason(t *testing.T) {
+	b, err := os.ReadFile("../../../web/static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(b)
+	for _, want := range []string{`d.status === "running" && typeof d.error === "string"`, `data-job-not-stored`, `.firstChild.textContent = d.error`} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js lacks %q", want)
+		}
+	}
+}

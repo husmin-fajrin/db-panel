@@ -320,10 +320,17 @@ func TestJobFinalStatusNotStoredIsSaidNotAnnounced(t *testing.T) {
 	}
 	e.pubMu.Lock()
 	defer e.pubMu.Unlock()
+	told := false
 	for _, p := range e.pubs {
-		if m, ok := p.Data.(map[string]any); ok && p.Event == "job_update" && m["id"] == id &&
-			(m["status"] == store.JobFailed || m["status"] == store.JobPartial) {
-			t.Fatalf("a final status was published although it was not stored: %v", m)
+		if m, ok := p.Data.(map[string]any); ok && p.Event == "job_update" && m["id"] == id {
+			if m["status"] == store.JobFailed || m["status"] == store.JobPartial {
+				t.Fatalf("a final status was published although it was not stored: %v", m)
+			}
+			// The live page learns why from this event, not from the store.
+			told = told || (m["status"] == store.JobRunning && m["error"] == textJobNotStored)
 		}
+	}
+	if !told {
+		t.Fatal("no job_update carried P303 to the live job page")
 	}
 }

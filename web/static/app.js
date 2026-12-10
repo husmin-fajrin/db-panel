@@ -295,6 +295,23 @@
               msg.textContent = d.message || "";
             }
           }
+          if (d.status === "running" && typeof d.error === "string" && d.error !== "") {
+            // Pekerjaan berakhir tetapi penyimpanan menolak mencatatnya:
+            // halaman tetap "berjalan", jadi alasannya ditampilkan di sini
+            // (teks panel; textContent, bukan HTML).
+            let spanduk = el.querySelector("[data-job-not-stored]");
+            if (!spanduk) {
+              spanduk = document.createElement("div");
+              spanduk.setAttribute("role", "alert");
+              spanduk.className = "banner banner-error";
+              spanduk.setAttribute("data-job-not-stored", "");
+              const isi = document.createElement("div");
+              isi.className = "flex-1";
+              spanduk.append(isi);
+              el.prepend(spanduk);
+            }
+            spanduk.firstChild.textContent = d.error;
+          }
           if (d.status !== undefined && d.status !== status) {
             if (kelompokTombol(d.status) !== kelompokTombol(status)) {
               location.reload();
