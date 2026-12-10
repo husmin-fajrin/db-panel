@@ -758,6 +758,7 @@ var quotedTexts = map[string][]string{
 		"textOpenedLog", "textContinueConfirm", "textContinuedLog", "textContinueSkipped", "textUndoOwn", "textBoxOldAgent",
 		"textOpenRefusedTail", "textBoxGone", "textCountChanged", "textCountGone", "textBoxUnknownPointer", "textBoxPointer"},
 	"../orchestrator/promote_unlock.go":    {"textUnlockPromoteRunning", "textLoadLockStandsSent", "textPlannedLockStandsSent"},
+	"../orchestrator/gate.go":              {"textG10a", "textG2a"},
 	"../orchestrator/promote_candidate.go": {"msgCandidateLoad", "msgCandidateLoadSuperseded"},
 	"../orchestrator/promote_sent.go":      {"textSentOverPlannedBox", "textSentOverHeld", "textSentOverQuarantined"},
 	"../orchestrator/approval.go":          {"approvalRestartedText", "approvalDebtText", "approvalMayLastText"},
