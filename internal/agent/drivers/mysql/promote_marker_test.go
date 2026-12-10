@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -93,6 +94,9 @@ func TestParseMarkerGrants(t *testing.T) {
 		"7 hex boot":       {g("dbp-" + testUUID + "-" + testNonce + "-000004d")},
 		"nobody suffix":    {g("dbp-nobody2")},
 		"bare prefix":      {g("dbp-")},
+		"routine level":    {"GRANT EXECUTE ON PROCEDURE `dbp-x`.`p` TO `dbpanel_repl`@`%`"},
+		"function level":   {"GRANT EXECUTE ON FUNCTION `dbp-nobody`.`f` TO `dbpanel_repl`@`%`"},
+		"unquoted":         {"GRANT SELECT ON dbp-nobody.* TO dbpanel_repl@%"},
 		"table level only": {"GRANT SELECT ON `dbp-nobody`.`t` TO `dbpanel_repl`@`%`"},
 	}
 	for label, lines := range bad {
@@ -121,13 +125,15 @@ func TestSameBoot(t *testing.T) {
 // fakeMy is a scripted MySQL: global flags, the account's host rows and
 // the grant lines of each host. It records every statement in order.
 type fakeMy struct {
-	mu        sync.Mutex
-	ro, sro   bool
-	hosts     []string
-	grants    map[string][]string // host -> grant lines (backtick form)
-	stmts     []string
-	failGrant error  // returned by every GRANT ... dbp- statement
-	skipHost  string // a GRANT on this host is accepted but does nothing
+	mu             sync.Mutex
+	ro, sro        bool
+	hosts          []string
+	grants         map[string][]string // host -> grant lines (backtick form)
+	stmts          []string
+	failGrant      error  // returned by every GRANT ... dbp- statement
+	skipHost       string // a GRANT on this host is accepted but does nothing
+	grantFailHost  string // a GRANT on this host fails with 1205
+	revokeFailHost string // a REVOKE on this host fails with 1205
 }
 
 func newFakeMy(sro bool, hosts ...string) *fakeMy {
@@ -201,13 +207,20 @@ func (c *fakeConn) ExecContext(_ context.Context, q string, _ []driver.NamedValu
 		if f.sro {
 			return nil, &gomysql.MySQLError{Number: 1290, Message: "running with --super-read-only"}
 		}
-		if m[2] != f.skipHost {
-			f.grants[m[2]] = append(f.grants[m[2]], "GRANT SELECT ON `"+m[1]+"`.* TO `dbpanel_repl`@`"+m[2]+"`")
+		if f.grantFailHost == m[2] {
+			return nil, &gomysql.MySQLError{Number: 1205, Message: "Lock wait timeout exceeded"}
+		}
+		line := "GRANT SELECT ON `" + m[1] + "`.* TO `dbpanel_repl`@`" + m[2] + "`"
+		if m[2] != f.skipHost && !slices.Contains(f.grants[m[2]], line) {
+			f.grants[m[2]] = append(f.grants[m[2]], line)
 		}
 	case reRevokeOn.MatchString(q):
 		m := reRevokeOn.FindStringSubmatch(q)
 		if f.sro {
 			return nil, &gomysql.MySQLError{Number: 1290, Message: "running with --super-read-only"}
+		}
+		if f.revokeFailHost == m[2] {
+			return nil, &gomysql.MySQLError{Number: 1205, Message: "Lock wait timeout exceeded"}
 		}
 		var keep []string
 		for _, l := range f.grants[m[2]] {
@@ -316,15 +329,18 @@ func TestMarkPromoteLiftsOnlyThroughGate(t *testing.T) {
 			t.Fatalf("super_read_only not put back: %q", f.log())
 		}
 		bin := f.index("SET SESSION sql_log_bin", 0)
-		rev := f.index("REVOKE ", 0)
 		g1 := f.index("GRANT SELECT ON `"+name, 0)
 		g2 := f.index("GRANT SELECT ON `"+name, g1+1)
-		reread := f.index("SHOW GRANTS FOR", g2)
-		if !(bin >= 0 && bin < rev && rev < g1 && g1 < g2 && g2 < reread) {
-			t.Fatalf("order wrong: bin=%d rev=%d grants=%d,%d reread=%d\n%q", bin, rev, g1, g2, reread, f.log())
+		rev := f.index("REVOKE ", g2)
+		reread := f.index("SHOW GRANTS FOR", rev)
+		if !(bin >= 0 && bin < g1 && g1 < g2 && g2 < rev && rev < reread) {
+			t.Fatalf("order wrong: bin=%d grants=%d,%d rev=%d reread=%d\n%q", bin, g1, g2, rev, reread, f.log())
 		}
-		if !(off < rev && reread < on) {
-			t.Fatalf("statements outside the hold: off=%d rev=%d reread=%d on=%d", off, rev, reread, on)
+		if first := f.index("REVOKE ", 0); first != rev {
+			t.Fatalf("a REVOKE (%d) before the last GRANT (%d)", first, g2)
+		}
+		if !(off < g1 && reread < on) {
+			t.Fatalf("statements outside the hold: off=%d grant=%d reread=%d on=%d", off, g1, reread, on)
 		}
 		if got := f.log()[bin]; got != "SET SESSION sql_log_bin=0" {
 			t.Errorf("first session statement = %q", got)
@@ -469,6 +485,29 @@ func TestMarkPromoteReal(t *testing.T) {
 		t.Fatalf("before: %+v, %v", m, err)
 	}
 
+	// 0. the dedicated connection is discarded: on a pool of one, the
+	// next query runs on a new connection with sql_log_bin back at 1.
+	one := rootDB(t, r.inst)
+	one.SetMaxOpenConns(1)
+	var idBefore int64
+	if err := one.QueryRow("SELECT CONNECTION_ID()").Scan(&idBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := mysql.MarkPromote(ctx, one, g, mysql.NobodyMarker, (&liftLog{}).logf); err != nil {
+		t.Fatal(err)
+	}
+	var idAfter int64
+	var bin int
+	if err := one.QueryRow("SELECT CONNECTION_ID(), @@session.sql_log_bin").Scan(&idAfter, &bin); err != nil {
+		t.Fatal(err)
+	}
+	if bin != 1 || idAfter == idBefore {
+		t.Fatalf("pool of one: sql_log_bin=%d, connection %d -> %d; the marker connection was not discarded", bin, idBefore, idAfter)
+	}
+	execAll(t, r.root, "REVOKE ALL PRIVILEGES ON `"+mysql.NobodyMarker+"`.* FROM dbpanel_repl@'%'", "REVOKE ALL PRIVILEGES ON `"+mysql.NobodyMarker+"`.* FROM dbpanel_repl@'10.9.9.9'")
+
+	before = gtid() // the cleanup above is binlogged; measure from here
+
 	// 1. a lock marker on a writable instance
 	nonce, err := mysql.NewLockNonce()
 	if err != nil {
@@ -535,4 +574,94 @@ func TestBootEpochStableWithinTwoSeconds(t *testing.T) {
 			t.Fatalf("read %d: boot epoch %d vs first %d differ by more than 2 s", i, got, first)
 		}
 	}
+}
+
+// readIsError asserts readOwnMarker over the fake says "unreadable".
+func readIsError(t *testing.T, label string, f *fakeMy) {
+	t.Helper()
+	m, err := mysql.ReadOwnMarker(context.Background(), fakeDB(t, f))
+	if err == nil {
+		t.Fatalf("%s: readOwnMarker = %+v with no error; want unreadable", label, m)
+	}
+}
+
+func TestMarkPromoteNeverLeavesNoMarker(t *testing.T) {
+	old := mysql.LockMarkerName(testUUID, "1111111111111111", 5)
+	oldLine := func(h string) string { return "GRANT SELECT ON `" + old + "`.* TO `dbpanel_repl`@`" + h + "`" }
+	withOld := func() *fakeMy {
+		f := newFakeMy(false, "%", "10.9.9.9")
+		for _, h := range f.hosts {
+			f.grants[h] = append(f.grants[h], oldLine(h))
+		}
+		return f
+	}
+	run := func(f *fakeMy) error {
+		return mysql.MarkPromote(context.Background(), fakeDB(t, f), mysql.NewLiftGate(lockPath(t)), mysql.NobodyMarker, (&liftLog{}).logf)
+	}
+
+	t.Run("first GRANT fails: the old marker stays", func(t *testing.T) {
+		f := withOld()
+		f.grantFailHost = "%"
+		if err := run(f); err == nil {
+			t.Fatal("no error")
+		}
+		m, err := mysql.ReadOwnMarker(context.Background(), fakeDB(t, f))
+		if err != nil || m.Kind != mysql.MarkerLock {
+			t.Fatalf("after: %+v, %v; want the old lock marker", m, err)
+		}
+		if f.count("REVOKE ") != 0 {
+			t.Errorf("REVOKE sent before the GRANTs finished: %q", f.log())
+		}
+	})
+	t.Run("second GRANT fails: unreadable", func(t *testing.T) {
+		f := withOld()
+		f.grantFailHost = "10.9.9.9"
+		if err := run(f); err == nil {
+			t.Fatal("no error")
+		}
+		readIsError(t, "second GRANT fails", f)
+	})
+	t.Run("GRANT done, REVOKE fails: two markers", func(t *testing.T) {
+		f := withOld()
+		f.revokeFailHost = "%"
+		if err := run(f); err == nil {
+			t.Fatal("no error")
+		}
+		readIsError(t, "REVOKE fails on the first row", f)
+	})
+	t.Run("partial REVOKE: unreadable", func(t *testing.T) {
+		f := withOld()
+		f.revokeFailHost = "10.9.9.9"
+		if err := run(f); err == nil {
+			t.Fatal("no error")
+		}
+		readIsError(t, "REVOKE fails on the second row", f)
+	})
+	t.Run("same name again is idempotent", func(t *testing.T) {
+		f := newFakeMy(false, "%", "10.9.9.9")
+		if err := run(f); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		f.stmts = nil
+		f.mu.Unlock()
+		if err := run(f); err != nil {
+			t.Fatal(err)
+		}
+		if f.count("REVOKE ") != 0 {
+			t.Errorf("REVOKE on a rewrite of the same name: %q", f.log())
+		}
+		m, err := mysql.ReadOwnMarker(context.Background(), fakeDB(t, f))
+		if err != nil || m.Kind != mysql.MarkerNobody {
+			t.Fatalf("after: %+v, %v", m, err)
+		}
+	})
+	t.Run("a routine-level dbp- grant is unreadable and blocks the write", func(t *testing.T) {
+		f := newFakeMy(false, "%")
+		f.grants["%"] = append(f.grants["%"], "GRANT EXECUTE ON PROCEDURE `dbp-x`.`p` TO `dbpanel_repl`@`%`")
+		readIsError(t, "routine grant", f)
+		if err := run(f); err == nil {
+			t.Fatal("markPromote accepted a grant it cannot revoke")
+		}
+	})
 }

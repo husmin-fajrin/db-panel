@@ -77,23 +77,37 @@ func sameBoot(a, b int64) bool {
 // backtick or the double-quote (ANSI_QUOTES) form.
 var markerSchemaRe = regexp.MustCompile("^GRANT .*? ON (`(?:[^`]|``)*`|\"(?:[^\"]|\"\")*\")\\.(\\S+) ")
 
+// oddMarkerPrefix starts the pseudo name markerSchemas gives a line that
+// mentions dbp- but is not a quoted database-level grant it can read (a
+// routine grant, an unquoted form): no form matches it, so the account
+// reads as unreadable, never as absent.
+const oddMarkerPrefix = "\x00"
+
 // markerSchemas returns every schema of lines whose name starts with dbp-,
-// unquoted, in order.
+// unquoted, in order. A table-level grant gives the name with ".object"
+// appended; a line that mentions dbp- and does not match the pattern at
+// all gives oddMarkerPrefix plus the line.
 func markerSchemas(lines []string) []string {
 	var out []string
 	for _, l := range lines {
 		m := markerSchemaRe.FindStringSubmatch(l)
 		if m == nil {
+			if strings.Contains(l, markerPrefix) {
+				out = append(out, oddMarkerPrefix+l)
+			}
 			continue
 		}
 		q := m[1]
 		name := strings.ReplaceAll(q[1:len(q)-1], q[:1]+q[:1], q[:1])
 		if strings.HasPrefix(name, markerPrefix) {
 			if m[2] != "*" {
-				// A table or routine grant: no form matches the dot.
+				// A table grant: no form matches the dot.
 				name += "." + m[2]
 			}
 			out = append(out, name)
+		} else if strings.Contains(l, markerPrefix) {
+			// dbp- somewhere else in the line (a column or object name).
+			out = append(out, oddMarkerPrefix+l)
 		}
 	}
 	return out
@@ -199,11 +213,22 @@ func hostGrants(ctx context.Context, conn *sql.Conn, host string) ([]string, err
 
 // markPromote writes name (a lock marker or dbp-nobody) on every
 // dbpanel_repl host row of the server db is connected to: outside the
-// binary log, on one dedicated connection whose lock_wait_timeout and
-// max_execution_time are the guard's, lifting super_read_only (through g,
-// never by itself) only when it reads ON. It REVOKEs every dbp- grant it
-// reads on each row, GRANTs name on each, and reads every row back: exactly
-// one marker, equal to name, else an error.
+// binary log, on one dedicated connection (discarded afterwards, so no
+// session variable returns to the pool), lifting super_read_only (through g,
+// never by itself) only when it reads ON. It GRANTs name on each row first,
+// then REVOKEs every other dbp- grant it reads there, and reads every row
+// back: exactly one marker, equal to name, else an error. A failure at any
+// point leaves the old marker, or two markers, or the new one on some rows:
+// never no marker where one existed, and readOwnMarker reads each of those
+// as an error.
+//
+// What bounds the statements: lock_wait_timeout (10 s, the guard's) for the
+// wait on a lock, and the context (one minute in all). max_execution_time
+// is set too but MySQL applies it to SELECT only. A statement the context
+// cancels may still commit on the server afterwards, so an error from
+// markPromote means "unknown", never "not written"; the caller reads the
+// marker again before it trusts any state. The pool must allow two
+// connections (this one and the lift's).
 func markPromote(ctx context.Context, db *sql.DB, g *liftGate, name string, logf func(level, format string, args ...any)) (err error) {
 	if name != nobodyMarkerName && !lockMarkerRe.MatchString(name) {
 		return fmt.Errorf("nama tanda kunci %q tidak sah", name)
@@ -218,7 +243,7 @@ func markPromote(ctx context.Context, db *sql.DB, g *liftGate, name string, logf
 	sets := []string{
 		"SET SESSION sql_log_bin=0",
 		"SET SESSION lock_wait_timeout = " + strconv.Itoa(guardLockWaitTimeout),
-		"SET SESSION max_execution_time = " + strconv.Itoa(guardLockWaitTimeout*1000),
+		"SET SESSION max_execution_time = " + strconv.Itoa(guardLockWaitTimeout*1000), // SELECT only
 	}
 	for _, q := range sets {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
@@ -250,22 +275,31 @@ func markPromote(ctx context.Context, db *sql.DB, g *liftGate, name string, logf
 	if len(hosts) == 0 {
 		return fmt.Errorf("akun %s tidak ada", replUserName)
 	}
+	// GRANT first, REVOKE after: a failure between the two leaves two
+	// markers (unreadable, refused), never none (which reads as absent).
+	// GRANT of a name already present changes nothing.
+	for _, h := range hosts {
+		q := "GRANT SELECT ON " + quoteIdent(name) + ".* TO " + replAccount(h)
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("tulis tanda kunci untuk %s@%s: %w", replUserName, h, err)
+		}
+	}
 	for _, h := range hosts {
 		lines, err := hostGrants(ctx, conn, h)
 		if err != nil {
 			return err
 		}
 		for _, old := range markerSchemas(lines) {
+			if old == name {
+				continue
+			}
+			if strings.HasPrefix(old, oddMarkerPrefix) {
+				return fmt.Errorf("hak %s@%s yang memuat dbp- tidak bisa dicabut otomatis: %q", replUserName, h, strings.TrimPrefix(old, oddMarkerPrefix))
+			}
 			q := "REVOKE ALL PRIVILEGES ON " + quoteIdent(old) + ".* FROM " + replAccount(h)
 			if _, err := conn.ExecContext(ctx, q); err != nil {
 				return fmt.Errorf("cabut tanda kunci lama untuk %s@%s: %w", replUserName, h, err)
 			}
-		}
-	}
-	for _, h := range hosts {
-		q := "GRANT SELECT ON " + quoteIdent(name) + ".* TO " + replAccount(h)
-		if _, err := conn.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("tulis tanda kunci untuk %s@%s: %w", replUserName, h, err)
 		}
 	}
 	for _, h := range hosts {
