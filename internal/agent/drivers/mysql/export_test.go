@@ -1102,3 +1102,27 @@ func SetStatusAfterLockRead(f func()) (restore func()) {
 	statusAfterLockRead = f
 	return func() { statusAfterLockRead = old }
 }
+
+// The promote lock marker (promote_marker.go).
+type PromoteMarker = promoteMarker
+
+const (
+	MarkerAbsent = markerAbsent
+	MarkerLock   = markerLock
+	MarkerNobody = markerNobody
+	NobodyMarker = nobodyMarkerName
+)
+
+var (
+	LockMarkerName    = lockMarkerName
+	NewLockNonce      = newLockNonce
+	ParseMarkerGrants = parseMarkerGrants
+	SameBoot          = sameBoot
+	ReadOwnMarker     = readOwnMarker
+)
+
+func MarkPromote(ctx context.Context, db *sql.DB, g *LiftGate, name string, logf func(level, format string, args ...any)) error {
+	return markPromote(ctx, db, g, name, logf)
+}
+
+func ReadBootEpoch(ctx context.Context, c *sql.Conn) (int64, error) { return readBootEpoch(ctx, c) }

@@ -1,0 +1,320 @@
+package mysql
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"database/sql/driver"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The promote lock marker (spec 5.1): the old master records, as a GRANT
+// SELECT on a schema that is never created, to which candidate it locked
+// itself for. The grant is written outside the binary log, so it never
+// reaches a replica, and it is read back by dbpanel_repl's own SHOW
+// GRANTS. Three forms:
+//
+//	absent                          no dbp- grant at all
+//	dbp-<uuid>-<nonce>-<boot>       a lock for the candidate with server_uuid
+//	                                <uuid> (32 lowercase hex), nonce (16) and
+//	                                the MySQL start time (8 hex digits)
+//	dbp-nobody                      locked for nobody
+
+type markerKind int
+
+const (
+	markerAbsent markerKind = iota // no dbp- grant at all
+	markerLock                     // dbp-<uuid>-<nonce>-<boot>
+	markerNobody                   // dbp-nobody
+)
+
+// promoteMarker is one parsed marker.
+type promoteMarker struct {
+	Kind  markerKind
+	UUID  string // 32 lowercase hex, markerLock only
+	Nonce string // 16 lowercase hex, markerLock only
+	Boot  int64  // Unix seconds, markerLock only
+}
+
+const (
+	nobodyMarkerName = "dbp-nobody"
+	markerPrefix     = "dbp-"
+	// markerBudget bounds one markPromote as a whole.
+	markerBudget = time.Minute
+)
+
+var lockMarkerRe = regexp.MustCompile(`^dbp-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{8})$`)
+
+// lockMarkerName is the schema name of a lock marker: 62 characters.
+func lockMarkerName(uuid, nonce string, boot int64) string {
+	return fmt.Sprintf("%s%s-%s-%08x", markerPrefix, uuid, nonce, boot)
+}
+
+// newLockNonce is a random nonce: 16 lowercase hex digits.
+func newLockNonce() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("buat nonce: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// sameBoot reports whether two start times read are the same start of
+// mysqld: they differ by the rounding of three clock reads, two seconds at
+// most.
+func sameBoot(a, b int64) bool {
+	d := a - b
+	return d >= -2 && d <= 2
+}
+
+// markerSchemaRe finds the schema of a database-level grant line, in the
+// backtick or the double-quote (ANSI_QUOTES) form.
+var markerSchemaRe = regexp.MustCompile("^GRANT .*? ON (`(?:[^`]|``)*`|\"(?:[^\"]|\"\")*\")\\.(\\S+) ")
+
+// markerSchemas returns every schema of lines whose name starts with dbp-,
+// unquoted, in order.
+func markerSchemas(lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		m := markerSchemaRe.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		q := m[1]
+		name := strings.ReplaceAll(q[1:len(q)-1], q[:1]+q[:1], q[:1])
+		if strings.HasPrefix(name, markerPrefix) {
+			if m[2] != "*" {
+				// A table or routine grant: no form matches the dot.
+				name += "." + m[2]
+			}
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// parseMarkerGrants reads the marker out of the grant lines of one account
+// row. An error means two dbp- grants, or a dbp- name that matches no form:
+// never "absent".
+func parseMarkerGrants(lines []string) (promoteMarker, error) {
+	names := markerSchemas(lines)
+	switch len(names) {
+	case 0:
+		return promoteMarker{}, nil
+	case 1:
+	default:
+		return promoteMarker{}, fmt.Errorf("%d tanda kunci promote di satu akun", len(names))
+	}
+	return parseMarkerName(names[0])
+}
+
+func parseMarkerName(name string) (promoteMarker, error) {
+	if name == nobodyMarkerName {
+		return promoteMarker{Kind: markerNobody}, nil
+	}
+	m := lockMarkerRe.FindStringSubmatch(name)
+	if m == nil {
+		return promoteMarker{}, fmt.Errorf("tanda kunci promote %q tidak cocok dengan bentuk mana pun", name)
+	}
+	boot, err := strconv.ParseInt(m[3], 16, 64)
+	if err != nil {
+		return promoteMarker{}, fmt.Errorf("waktu mulai pada tanda kunci %q: %w", name, err)
+	}
+	return promoteMarker{Kind: markerLock, UUID: m[1], Nonce: m[2], Boot: boot}, nil
+}
+
+// queryRower is the one-method part of *sql.DB and *sql.Conn the readers use.
+type queryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// readBootEpoch is the start time of mysqld: UNIX_TIMESTAMP() minus Uptime,
+// both read on q, which must be one connection (a *sql.Conn). Rounding
+// makes two reads of one start differ by a second at most.
+func readBootEpoch(ctx context.Context, q queryRower) (int64, error) {
+	var now int64
+	if err := q.QueryRowContext(ctx, "SELECT UNIX_TIMESTAMP()").Scan(&now); err != nil {
+		return 0, fmt.Errorf("baca UNIX_TIMESTAMP(): %w", err)
+	}
+	var name string
+	var up int64
+	if err := q.QueryRowContext(ctx, "SHOW GLOBAL STATUS LIKE 'Uptime'").Scan(&name, &up); err != nil {
+		return 0, fmt.Errorf("baca Uptime: %w", err)
+	}
+	if up < 0 || now <= 0 {
+		return 0, fmt.Errorf("waktu mulai MySQL tidak terbaca (sekarang %d, Uptime %d)", now, up)
+	}
+	return now - up, nil
+}
+
+// discardConn makes the pool close c when it is released: the session
+// variables a marker statement sets (sql_log_bin above all) must never go
+// back to the pool.
+func discardConn(c *sql.Conn) {
+	c.Raw(func(any) error { return driver.ErrBadConn })
+	c.Close()
+}
+
+func quoteIdent(s string) string { return "`" + strings.ReplaceAll(s, "`", "``") + "`" }
+
+func replAccount(host string) string { return quoteString(replUserName) + "@" + quoteString(host) }
+
+// markerReadSets make SHOW GRANTS print backtick quotes whatever the
+// server's own settings are (U-AG1-1).
+var markerReadSets = []string{"SET SESSION sql_quote_show_create=ON", "SET SESSION sql_mode=''"}
+
+func setReadQuoting(ctx context.Context, conn *sql.Conn) error {
+	for _, q := range markerReadSets {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("%s: %w", q, err)
+		}
+	}
+	return nil
+}
+
+// hostGrants is the grant lines of dbpanel_repl@host. conn has had
+// setReadQuoting.
+func hostGrants(ctx context.Context, conn *sql.Conn, host string) ([]string, error) {
+	rows, err := conn.QueryContext(ctx, "SHOW GRANTS FOR "+replAccount(host))
+	if err != nil {
+		return nil, fmt.Errorf("SHOW GRANTS untuk %s@%s: %w", replUserName, host, err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var l string
+		if err := rows.Scan(&l); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// markPromote writes name (a lock marker or dbp-nobody) on every
+// dbpanel_repl host row of the server db is connected to: outside the
+// binary log, on one dedicated connection whose lock_wait_timeout and
+// max_execution_time are the guard's, lifting super_read_only (through g,
+// never by itself) only when it reads ON. It REVOKEs every dbp- grant it
+// reads on each row, GRANTs name on each, and reads every row back: exactly
+// one marker, equal to name, else an error.
+func markPromote(ctx context.Context, db *sql.DB, g *liftGate, name string, logf func(level, format string, args ...any)) (err error) {
+	if name != nobodyMarkerName && !lockMarkerRe.MatchString(name) {
+		return fmt.Errorf("nama tanda kunci %q tidak sah", name)
+	}
+	ctx, cancel := context.WithTimeout(ctx, markerBudget)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("buka sambungan MySQL: %w", err)
+	}
+	defer discardConn(conn)
+	sets := []string{
+		"SET SESSION sql_log_bin=0",
+		"SET SESSION lock_wait_timeout = " + strconv.Itoa(guardLockWaitTimeout),
+		"SET SESSION max_execution_time = " + strconv.Itoa(guardLockWaitTimeout*1000),
+	}
+	for _, q := range sets {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("%s: %w", q, err)
+		}
+	}
+	if err := setReadQuoting(ctx, conn); err != nil {
+		return err
+	}
+	var sro bool
+	if err := conn.QueryRowContext(ctx, "SELECT @@GLOBAL.super_read_only").Scan(&sro); err != nil {
+		return fmt.Errorf("baca super_read_only: %w", err)
+	}
+	if sro {
+		h, err := g.begin(ctx, db, logf)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if eerr := h.end(); eerr != nil {
+				err = errors.Join(err, eerr)
+			}
+		}()
+	}
+	hosts, err := accountHosts(ctx, conn, replUserName)
+	if err != nil {
+		return fmt.Errorf("baca baris akun %s: %w", replUserName, err)
+	}
+	if len(hosts) == 0 {
+		return fmt.Errorf("akun %s tidak ada", replUserName)
+	}
+	for _, h := range hosts {
+		lines, err := hostGrants(ctx, conn, h)
+		if err != nil {
+			return err
+		}
+		for _, old := range markerSchemas(lines) {
+			q := "REVOKE ALL PRIVILEGES ON " + quoteIdent(old) + ".* FROM " + replAccount(h)
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				return fmt.Errorf("cabut tanda kunci lama untuk %s@%s: %w", replUserName, h, err)
+			}
+		}
+	}
+	for _, h := range hosts {
+		q := "GRANT SELECT ON " + quoteIdent(name) + ".* TO " + replAccount(h)
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("tulis tanda kunci untuk %s@%s: %w", replUserName, h, err)
+		}
+	}
+	for _, h := range hosts {
+		lines, err := hostGrants(ctx, conn, h)
+		if err != nil {
+			return err
+		}
+		names := markerSchemas(lines)
+		if len(names) != 1 || names[0] != name {
+			return fmt.Errorf("tanda kunci pada %s@%s tidak sama dengan yang ditulis (terbaca %q)", replUserName, h, names)
+		}
+	}
+	return nil
+}
+
+// readOwnMarker is the marker on every dbpanel_repl host row of the server
+// db is connected to. Rows that differ, an account with no row, or a row
+// whose grants do not parse are errors.
+func readOwnMarker(ctx context.Context, db *sql.DB) (promoteMarker, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return promoteMarker{}, fmt.Errorf("buka sambungan MySQL: %w", err)
+	}
+	defer discardConn(conn)
+	if err := setReadQuoting(ctx, conn); err != nil {
+		return promoteMarker{}, err
+	}
+	hosts, err := accountHosts(ctx, conn, replUserName)
+	if err != nil {
+		return promoteMarker{}, fmt.Errorf("baca baris akun %s: %w", replUserName, err)
+	}
+	if len(hosts) == 0 {
+		return promoteMarker{}, fmt.Errorf("akun %s tidak ada", replUserName)
+	}
+	var first promoteMarker
+	for i, h := range hosts {
+		lines, err := hostGrants(ctx, conn, h)
+		if err != nil {
+			return promoteMarker{}, err
+		}
+		m, err := parseMarkerGrants(lines)
+		if err != nil {
+			return promoteMarker{}, fmt.Errorf("%s@%s: %w", replUserName, h, err)
+		}
+		if i == 0 {
+			first = m
+		} else if m != first {
+			return promoteMarker{}, fmt.Errorf("tanda kunci berbeda antara baris akun %s (%s dan %s)", replUserName, hosts[0], h)
+		}
+	}
+	return first, nil
+}
