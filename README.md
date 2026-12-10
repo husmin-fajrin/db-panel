@@ -2028,9 +2028,24 @@ sesi itu berakhir; sebelum itu, penekanan lagi dijawab bahwa tanda pembuka
 tulis masih dipegang. Tunggu sampai sesi itu berakhir lalu tekan lagi, atau
 minta administrator MySQL mengakhiri sesi itu". Bila agent master tidak
 membuka sesudah kandidat ditahan: "Master <server> tetap terkunci dan
-<kandidat> tetap ditahan. Pilihan di halaman ini masih berlaku." Bila salah
-satu agent tidak menjawab, master tetap terkunci dan tidak ada yang diubah
-(tekan lagi sesudah agent itu tersambung). Bila agent kandidat atau master
+<kandidat> tetap ditahan. Pilihan di halaman ini masih berlaku." Bila agent
+kandidat tidak menjawab perintah menahan: "Agent kandidat <server> tidak
+memberi jawaban yang bisa dipakai, jadi panel tidak tahu apakah server itu
+sudah ditahan. Master <server> tidak dibuka. Pilihan di halaman ini masih
+berlaku. Tekan "Buka master" lagi; bila berulang, mungkin ada sesi lain di
+MySQL kandidat yang memegang kunci tabel (misalnya cadangan): tunggu sampai
+sesi itu berakhir. Atau hubungi administrator MySQL: master dibuka di
+servernya dengan sudo dbpanel agent unlock-master, hanya sesudah memastikan
+transaksi kandidat itu tidak diperlukan dan MySQL kandidat terbaca baca-saja
+di servernya sendiri." Bila agent master yang tidak menjawab: "Agent master
+<server> tidak menjawab, jadi panel tidak tahu apakah master itu sudah
+dibuka. <kandidat> tetap ditahan. Sambungkan agent itu bila terputus lalu
+tekan "Buka master" lagi di halaman ini; bila master sudah terbuka, tekanan
+itu mencatatnya sebagai terbuka dan kotak ini hilang." disusul kalimat
+administrator MySQL yang sama. Tekanan yang mengikuti penahanan yang tidak
+terjawab mendapat kalimat agent, lalu "Penahanan dari penekanan sebelumnya
+tidak dijawab dan mungkin masih berjalan di kandidat. Master <server> tidak
+dibuka. Pilihan di halaman ini masih berlaku." dan petunjuk yang sama. Bila agent kandidat atau master
 terlalu lama untuk perintah ini: "Kandidat <server> memuat transaksi yang
 tidak ada di master, dan agent <server> terlalu lama untuk membuka master
 dari panel. Perbarui agent itu lalu buka pekerjaan ini lagi; atau hubungi
@@ -2300,7 +2315,9 @@ membukanya; promote dilanjutkan karena master lama terbukti (<mode>)",
 diterapkan", "relay log gagal diterapkan: <galat>", dan, bila catatan promote
 tidak bisa ditulis: "server ini sudah bisa ditulis, tetapi catatan promote
 tidak bisa ditulis: <galat>; tidak ada yang diubah, jalankan promote lagi".
-Sesudah relay log, log menyebut transaksi yang hanya ada di master lama:
+Bila relay log gagal diterapkan dan sisanya tidak bisa dibaca, promote
+berhenti dengan "<galat>; sisa relay log tidak bisa dibaca (<sebab>); catatan
+promote sudah ditandai, jalankan promote lagi". Sesudah relay log, log menyebut transaksi yang hanya ada di master lama:
 "master lama <host:port> memuat <angka> transaksi yang tidak ada di server
 ini (<himpunan>); transaksi itu hanya ada di master lama, tidak ikut
 dipromosikan" (atau tanpa angka bila angkanya tidak bisa dibaca; atau
@@ -3124,6 +3141,7 @@ tidak ada jaring. Sejak itu baris Kunci start berkata "belum terjamin"
 sampai start berikutnya yang tidak terlihat melewati kunci, jadi satu sebab
 membuka dua peringatan: "kunci start tidak dipakai MySQL" dan "belum
 terjamin terkunci". Keduanya tertutup oleh start seperti itu.
+Alasan untuk start yang melewati kunci berbunyi: "Pada start terakhir yang dilihat agent, MySQL tidak menjalankan berkas kunci start, dan agent tidak menemukan sebabnya. Minta administrator MySQL memeriksa unit <nama> dan drop-in-nya; alasan ini berakhir sesudah start berikutnya yang tidak terlihat melewati kunci, selagi agent berjalan". Unit atau skrip disebut hanya bila namanya salah satu nama tetap yang dikenal agent (skrip init: "skrip <nama>"); selain itu kalimatnya menyebut "perintah yang menjalankan mysqld". Alasan lain yang berasal dari `my.cnf` di direktori dasar MySQL (dibaca mysqld_safe, misalnya saat boot) berakhir dengan: "; pemeriksaan ini ikut membaca '<jalur>', yang bisa dibaca mysqld saat dijalankan mysqld_safe (misalnya saat boot)"; bila jalurnya tidak muat, <jalur> diganti "my.cnf di direktori dasar MySQL".
 Perubahan keadaan kunci start dilaporkan ke panel saat itu juga, dan laporan
 pertama setelah agent menyala sudah memeriksa kunci itu. Direktori yang
 namanya memuat `#`, tanda kutip, garis miring terbalik atau karakter kendali
