@@ -149,6 +149,7 @@ func newPromoteRig(t *testing.T) *promoteRig {
 	e := newEnv(t)
 	h := e.health
 	e.r.promoteCatchUp = 2 * time.Second
+	e.r.sentReuse = 0 // a page view reads fresh unless a test asks for reuse
 	m, topo := e.readyMaster("db-master")
 	g := &promoteRig{e: e, h: h, m: m, topo: topo}
 	h.set(m.id, healthyView(monitor.StatusHealthy, masterGTID, nil))

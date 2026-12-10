@@ -217,8 +217,11 @@ type Runner struct {
 	// concurrent page views share one and a later one reuses it for
 	// sentReuse; guarded by sentMu. sentReadBound bounds each of its
 	// reads and those of the sent promote's Ulangi; tests shorten both.
-	sentMu        sync.Mutex
-	sentCalls     map[string]*sentCall
+	sentMu    sync.Mutex
+	sentCalls map[string]*sentCall
+	// unsentCalls: the same for UnsentDecision (the decision box of a planned
+	// promote that was not sent); guarded by sentMu.
+	unsentCalls   map[string]*unsentCall
 	sentReadBound time.Duration
 	sentReuse     time.Duration
 	// sentDecide replaces decideSent when set (tests, to reach Invalid).

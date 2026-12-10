@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
@@ -256,35 +257,109 @@ func (r *Runner) readBoxState(ctx context.Context, masterID, candID int64) (box,
 	return o.BothOn && o.Own > 0, true
 }
 
+// unsentCall is one UnsentDecision read of a job, running or done (the
+// counterpart of sentCall).
+type unsentCall struct {
+	done chan struct{}
+	at   time.Time // when it ended; read after done is closed
+	box  UnsentBox
+	// known: the read answered; an unanswered read is never kept.
+	known bool
+}
+
 // UnsentDecision reads the candidate and the master live (10 s each). Show
 // is false whenever a read fails or the state is another one: the page is
 // then as it was without the box.
-func (r *Runner) UnsentDecision(ctx context.Context, jobID string) (box UnsentBox, err error) {
-	box = UnsentBox{JobID: jobID}
-	// What is known after this read: nothing when no lock record is offered
-	// or a read failed, else whether the box shows.
-	known := false
-	defer func() { r.noteBoxState(jobID, box.Show, known) }()
+//
+// It is a page view, so it is bounded like SentBox: nothing is read unless
+// the job is in the state the box exists for (a lock record is offered and
+// the unlock checks pass: store only), one read per job is in flight at a
+// time (concurrent views share it), its result is reused for sentReuse and
+// a read that failed is not kept. The actions ("Buka master", "Teruskan
+// promote") never come through here: they read both servers themselves.
+func (r *Runner) UnsentDecision(ctx context.Context, jobID string) (UnsentBox, error) {
+	box := UnsentBox{JobID: jobID}
 	if !r.UnlockLockOffered(jobID) {
+		r.noteBoxState(jobID, false, false)
 		return box, nil
 	}
 	t, err := r.unlockChecks(jobID)
 	if err != nil {
+		r.noteBoxState(jobID, false, false)
 		return box, nil
 	}
+	r.sentMu.Lock()
+	c := r.unsentCalls[jobID]
+	running := false
+	if c != nil {
+		select {
+		case <-c.done:
+		default:
+			running = true
+		}
+	}
+	if c == nil || (!running && r.now().Sub(c.at) >= r.sentReuse) {
+		c = &unsentCall{done: make(chan struct{})}
+		if r.unsentCalls == nil {
+			r.unsentCalls = make(map[string]*unsentCall)
+		}
+		r.unsentCalls[jobID] = c
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			delete(r.unsentCalls, jobID)
+			r.sentMu.Unlock()
+			return box, errors.New("panel sedang berhenti")
+		}
+		r.wg.Add(1)
+		r.mu.Unlock()
+		go func() {
+			defer r.wg.Done()
+			rctx, cancel := context.WithTimeout(r.base, 2*unlockCandidateRead+time.Second)
+			defer cancel()
+			b, known := r.readUnsentBox(rctx, jobID, t)
+			r.sentMu.Lock()
+			c.box, c.known, c.at = b, known, r.now()
+			if !known && r.unsentCalls[jobID] == c {
+				delete(r.unsentCalls, jobID) // the next view reads again
+			}
+			r.sentMu.Unlock()
+			close(c.done)
+		}()
+	}
+	r.sentMu.Unlock()
+	wait := time.NewTimer(2*unlockCandidateRead + 2*time.Second)
+	defer wait.Stop()
+	select {
+	case <-c.done:
+		r.sentMu.Lock()
+		defer r.sentMu.Unlock()
+		return c.box, nil
+	case <-wait.C:
+		return box, nil
+	case <-ctx.Done():
+		return box, nil
+	}
+}
+
+// readUnsentBox is one read of UnsentDecision. known is false when a read
+// failed; the state it read is noted as the page's.
+func (r *Runner) readUnsentBox(ctx context.Context, jobID string, t unlockTarget) (box UnsentBox, known bool) {
+	box = UnsentBox{JobID: jobID}
+	defer func() { r.setBoxState(jobID, box.Show, known) }()
 	o, err := r.readOwn(ctx, t.master, t.candidate)
 	if err != nil {
 		r.log.Info("decision box: read failed", "job", jobID, "err", logErr(err))
-		return box, nil
+		return box, false
 	}
 	known = true
 	if !o.BothOn || o.Own == 0 {
-		return box, nil
+		return box, true
 	}
 	box.Show, box.Master, box.Candidate = true, r.nameOf(t.master), r.nameOf(t.candidate)
 	box.OwnCount, box.CandidateHasAll, box.CandidateGTID = o.Own, o.HasAll, o.CandSet
 	box.OldAgent = r.oldBoxAgent(t)
-	return box, nil
+	return box, true
 }
 
 // oldBoxAgent is the name of the master's agent, else the candidate's,
@@ -324,7 +399,24 @@ func (r *Runner) noteUnsentBox(jobID string, shown bool) { r.noteBoxState(jobID,
 
 // noteBoxState records the box state of jobID, or forgets it (known
 // false): an unknown state is the absence of an entry.
+//
+// An action (or a read of its own) that notes the state makes the page's
+// reused view stale, so it is dropped: the next view reads again.
 func (r *Runner) noteBoxState(jobID string, shown, known bool) {
+	r.dropUnsentView(jobID)
+	r.setBoxState(jobID, shown, known)
+}
+
+// dropUnsentView forgets the reused view of UnsentDecision for jobID.
+func (r *Runner) dropUnsentView(jobID string) {
+	r.sentMu.Lock()
+	delete(r.unsentCalls, jobID)
+	r.sentMu.Unlock()
+}
+
+// setBoxState is noteBoxState without dropping the reused view (the read
+// that makes it).
+func (r *Runner) setBoxState(jobID string, shown, known bool) {
 	r.boxMu.Lock()
 	defer r.boxMu.Unlock()
 	if !known {
@@ -613,7 +705,8 @@ func (r *Runner) OpenMaster(ctx context.Context, jobID, actor string, consented 
 			r.log.Info("open master: read failed", "job", jobID, "err", logErr(err))
 		}
 		// Also when the count read now is not the one the operator was shown
-		// and ticked: nothing is sent.
+		// and ticked: nothing is sent. What a page kept of the box is stale.
+		r.dropUnsentView(jobID)
 		return 0, &UnlockLockError{Code: UnlockNotBox, Master: masterName}
 	}
 	if old := r.oldBoxAgent(t); old != "" {

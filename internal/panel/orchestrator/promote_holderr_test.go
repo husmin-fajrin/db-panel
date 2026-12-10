@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -137,5 +138,85 @@ func TestRelockErrorNotHeldIsRefusedAsBefore(t *testing.T) {
 	holdsThenFails(s.c, "mysql.setReadOnly", nil, "ditolak")
 	if err := s.e.r.Relock(context.Background(), s.c.id); err == nil {
 		t.Fatal("Relock = nil, want the agent's refusal")
+	}
+}
+
+// ---- UnsentDecision is shared and bounded like SentBox (P1) ----------------
+
+// TestUnsentDecisionSilentServerOneReadForManyViews: many page views of a
+// planned promote whose candidate's agent never answers make one read in
+// flight, not one pair of reads each.
+func TestUnsentDecisionSilentServerOneReadForManyViews(t *testing.T) {
+	o := newOpenRig(t)
+	o.e.r.sentReuse = time.Minute
+	o.c.silence("mysql.status")
+	before := o.c.count("mysql.status")
+	const views = 40
+	var wg sync.WaitGroup
+	for i := 0; i < views; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			if box, err := o.e.r.UnsentDecision(ctx, o.id); err != nil || box.Show {
+				t.Errorf("UnsentDecision = %+v, %v; want no box and no error", box, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := o.c.count("mysql.status") - before; n != 1 {
+		t.Fatalf("the candidate's agent got %d mysql.status reads from %d views, want 1", n, views)
+	}
+	if n := o.m.count("mysql.status"); n != 0 {
+		t.Fatalf("the master's agent got %d reads while the candidate's read was in flight", n)
+	}
+}
+
+// TestUnsentDecisionReusesAndDoesNotKeepAFailedRead: a read that answered is
+// reused for sentReuse; one that failed is read again by the next view; and
+// "Buka master" reads fresh whatever a page kept.
+func TestUnsentDecisionReusesAndDoesNotKeepAFailedRead(t *testing.T) {
+	o := newOpenRig(t)
+	o.e.r.sentReuse = time.Minute
+	ctx := context.Background()
+	start := o.c.count("mysql.status")
+	for i := 0; i < 3; i++ {
+		if !o.decision().Show {
+			t.Fatal("no box")
+		}
+	}
+	if n := o.c.count("mysql.status") - start; n != 1 {
+		t.Fatalf("three views made %d candidate reads, want 1", n)
+	}
+
+	// A failed read is not kept.
+	o2 := newOpenRig(t)
+	o2.e.r.sentReuse = time.Minute
+	o2.c.fail("mysql.status", "MySQL mati")
+	s2 := o2.c.count("mysql.status")
+	for i := 0; i < 3; i++ {
+		if box, _ := o2.e.r.UnsentDecision(ctx, o2.id); box.Show {
+			t.Fatal("a box from a failed read")
+		}
+	}
+	if n := o2.c.count("mysql.status") - s2; n != 3 {
+		t.Fatalf("three views of a failing read made %d reads, want 3 (a failed read is not cached)", n)
+	}
+
+	// The action reads fresh although the page's view is reused, and it
+	// makes the page read again.
+	o3 := newOpenRig(t)
+	o3.e.r.sentReuse = time.Minute
+	if !o3.decision().Show {
+		t.Fatal("no box")
+	}
+	o3.c.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: ownCandidateGTID, ReadOnly: false,
+		SuperReadOnly: false, TLSAvailable: true})
+	if _, err := o3.e.r.OpenMaster(ctx, o3.id, "admin", 1); err == nil {
+		t.Fatal("OpenMaster went on a reused view of a candidate that now reads writable")
+	}
+	if box := o3.decision(); box.Show {
+		t.Fatalf("the page still shows a box the action found gone: %+v", box)
 	}
 }
