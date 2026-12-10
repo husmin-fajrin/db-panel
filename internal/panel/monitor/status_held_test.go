@@ -173,3 +173,28 @@ func TestHeldFieldAbsentBehavesAsToday(t *testing.T) {
 		t.Errorf("got %q, HeldSince %v", got.Code, got.HeldSince)
 	}
 }
+
+// TestStatusHeldWinsOverFailedRow (task D17 fix round 1, M1): the row of a
+// held server that a refused Resync marked failed reads Ditahan, as P188
+// and P236 promise; a failed row with no hold, or whose hold is not
+// enforced (quarantined pin), keeps reading "Belum siap".
+func TestStatusHeldWinsOverFailedRow(t *testing.T) {
+	in := heldInput(func(in *ReplicaInput) { in.State = "failed" })
+	if got := DeriveReplica(in, th); got.Code != StatusHeld {
+		t.Errorf("failed and held: %q, want %q", got.Code, StatusHeld)
+	}
+	in = heldInput(func(in *ReplicaInput) { in.State = "failed" })
+	in.Snap.HeldSince = 0
+	if got := DeriveReplica(in, th); got.Code != StatusNotReady {
+		t.Errorf("failed, not held: %q, want %q", got.Code, StatusNotReady)
+	}
+	in = heldInput(func(in *ReplicaInput) { in.State = "failed" })
+	in.Snap.RolePin = "quarantined"
+	if got := DeriveReplica(in, th); got.Code != StatusNotReady {
+		t.Errorf("failed, held but quarantined: %q, want %q", got.Code, StatusNotReady)
+	}
+	in = heldInput(func(in *ReplicaInput) { in.State = "creating" })
+	if got := DeriveReplica(in, th); got.Code != StatusNotReady {
+		t.Errorf("creating and held: %q, want %q", got.Code, StatusNotReady)
+	}
+}

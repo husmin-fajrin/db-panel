@@ -1611,13 +1611,10 @@ func TestE2ECancelThenDiscardUnderRootApproval(t *testing.T) {
 
 	// Cancel the quarantine: both records stay and the row reads Ditahan.
 	t.Logf("step 4: root: %s", strings.TrimSpace(runCLI(t, ra, 0, "set-role", "replica", "--ya")))
-	// The row follows with the agent's next report. MEASURED, not as P188
-	// says: the row does not read "Ditahan sesudah promote batal" again but
-	// "Belum siap" with the exit of a failed row (P234), although the agent
-	// reports the hold (held_since set) and the replica pin; reported, not
-	// asserted either way.
-	waitForWithin(t, 3*e2eWait, "the candidate's page drops P188", func() bool {
-		return !strings.Contains(replicaTextOf(e.ui.get(raPath)), "server ini sekarang dipin karantina di servernya")
+	// The row follows with the agent's next report; the refused Resync
+	// marked it failed, and it reads Ditahan again all the same (P188).
+	waitForWithin(t, 3*e2eWait, "the candidate reads Ditahan again", func() bool {
+		return strings.Contains(replicaTextOf(e.ui.get(raPath)), "Status Ditahan sesudah promote batal")
 	})
 	t.Logf("step 4: after set-role replica the candidate's page reads: %s", replicaTextOf(e.ui.get(raPath)))
 	pins := mustPins(t, ra.agent.dir)

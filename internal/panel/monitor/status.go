@@ -106,6 +106,7 @@ const (
 	replicaReady        = "ready"
 	replicaAttention    = "attention"
 	replicaNeedsRepoint = "needs_repoint"
+	replicaFailed       = "failed"
 	replicaNeedsRebuild = "needs_rebuild"
 )
 
@@ -172,7 +173,14 @@ func DeriveReplica(in ReplicaInput, th Thresholds) Status {
 			offlineNote(in, th))
 	case replicaReady, replicaAttention:
 	default:
-		return set(StatusNotReady, "Replika belum siap dipantau")
+		// A refused Resync marks the row failed, and the agent's hold
+		// still stands (P188, P236): the report is judged as for a ready
+		// row, so a held replica reads Ditahan. Any other failed or
+		// unfinished row, and a hold the agent does not enforce
+		// (quarantined pin), stays "Belum siap".
+		if !(in.State == replicaFailed && snap != nil && snap.MySQLOK && snap.HeldSince > 0 && snap.RolePin != "quarantined") {
+			return set(StatusNotReady, "Replika belum siap dipantau")
+		}
 	}
 	if detail, off := agentOffline(in.AgentOnline, in.OfflineSince, in.ReceivedAt, in.Now, th.StaleAfter); off {
 		return set(StatusAgentOffline, detail)
