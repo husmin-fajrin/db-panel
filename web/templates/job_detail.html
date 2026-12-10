@@ -19,6 +19,8 @@
 {{with .RetryRefused}}{{template "banner" (banner "info" .)}}{{end}}
 {{if and (eq .Job.Status "failed") .Job.Error}}{{template "banner" (banner "error" .Job.Error)}}{{end}}
 {{with .OldMasterOpened}}<div role="alert" class="banner banner-warning" data-old-master-opened>{{template "banner-icon" "warning"}}<div class="flex-1">{{.}}</div></div>{{end}}
+{{with .SentError}}<div role="alert" class="banner banner-error" data-sent-error>{{template "banner-icon" "error"}}<div class="flex-1">{{.}}</div></div>{{end}}
+{{with .Sent}}{{with .Notice}}<div role="alert" class="banner banner-warning" data-sent-notice>{{template "banner-icon" "warning"}}<div class="flex-1">{{.}}</div></div>{{end}}{{end}}
 
 <div class="mb-4 grid gap-4 lg:grid-cols-12">
   <section class="card bg-base-100 min-w-0 lg:col-span-8">
@@ -108,6 +110,26 @@
         {{end}}
         {{end}}
         {{end}}
+        {{with .Sent}}{{if .Show}}
+        <div class="flex w-full flex-col items-start gap-2" data-sent-box="{{.Box}}">
+          <p class="text-sm">{{.Text}}</p>
+          {{if .Continue}}
+          <form method="post" action="/jobs/{{$.Job.ID}}/continue-sent" class="flex w-full flex-col items-start gap-2" data-continue-sent>
+            <input type="hidden" name="box" value="{{.Box}}">
+            {{if or (eq .Box "P143k") (eq .Box "P197")}}<input type="hidden" name="own_count" value="{{.OnlyMasterHas}}">{{end}}
+            <label class="flex items-start gap-2" data-continue-sent-tick>
+              <input type="checkbox" class="checkbox checkbox-sm" name="ack_sent" value="1" required>
+              <span>{{.ContinueTick}}</span>
+            </label>
+            <button type="submit" class="btn btn-warning" data-confirm-action="job_continue_promote:{{$.Job.ID}}" data-confirm-kind="job" data-confirm-id="{{$.Job.ServerID}}" data-confirm-danger="1" data-confirm-text="{{.ContinueConfirm}}">{{.ContinueButton}}</button>
+          </form>
+          {{end}}
+          {{if .Cancel}}
+          {{/* "Batalkan promote": drawn here, made to work by Task D17. */}}
+          <button type="button" class="btn btn-outline btn-error" disabled data-cancel-promote>{{.CancelButton}}</button>
+          {{end}}
+        </div>
+        {{end}}{{end}}
         {{if .UnlockLock}}
         <div class="flex w-full flex-col items-start gap-2" data-unlock-lock>
           <p class="text-sm">{{.UnlockText}}</p>

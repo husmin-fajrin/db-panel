@@ -177,6 +177,13 @@ type sentReading struct {
 	verdict  sentVerdict
 	over     time.Time
 	reported sentReport
+	// cand is the candidate's mysql.status as read; candRead is false when
+	// the read failed. candWritable: it read read_only OFF just now (the
+	// state the sent box (D16b) is about; a verdict writable only by a
+	// succeeded agent job is not it).
+	cand         proto.MySQLStatus
+	candRead     bool
+	candWritable bool
 }
 
 // sentReport says what the candidate's reading of an over verdict adds:
@@ -218,9 +225,13 @@ func (r *Runner) promoteSentRead(ctx context.Context, j store.Job, st jobState) 
 	cancel()
 	// ended is an over verdict, with what the candidate reported.
 	ended := func() sentReading {
-		return sentReading{verdict: sentOver, over: over, reported: r.candidateReport(st.CandidateServerID, cs)}
+		return sentReading{verdict: sentOver, over: over, reported: r.candidateReport(st.CandidateServerID, cs),
+			cand: cs, candRead: err == nil}
 	}
-	other := func(v sentVerdict) sentReading { return sentReading{verdict: v, over: over} }
+	other := func(v sentVerdict) sentReading {
+		return sentReading{verdict: v, over: over, cand: cs, candRead: err == nil,
+			candWritable: err == nil && appsWrite(cs.ReadOnly)}
+	}
 	switch {
 	case err != nil:
 		return other(sentUnreadable)
@@ -302,6 +313,12 @@ const (
 	PromoteSentRunning         = "running"
 	PromoteSentChanged         = "changed"
 	PromoteSentHalfLocked      = "half_locked"
+	// PromoteSentInvalid is P199 (decideSent returned Invalid), PromoteSentAsked
+	// P278 (Ulangi met a box) and PromoteSentBoxChanged P279 ("Teruskan
+	// promote" met another state than its box): D16b.
+	PromoteSentInvalid    = "invalid"
+	PromoteSentAsked      = "asked"
+	PromoteSentBoxChanged = "box_changed"
 
 	PromoteSentTailPlannedLocked     = "planned_locked"
 	PromoteSentTailOldMasterLocked   = "old_master_locked"
@@ -400,6 +417,12 @@ func (e *PromoteSentError) Error() string {
 		return fmt.Sprintf(textSentOverQuarantined, e.Candidate, e.Master, e.Candidate)
 	case PromoteSentChanged:
 		return textSentChanged
+	case PromoteSentInvalid:
+		return fmt.Sprintf(textSentInvalid, e.Master)
+	case PromoteSentAsked:
+		return textSentAsked
+	case PromoteSentBoxChanged:
+		return textSentBoxChanged
 	case PromoteSentRunning:
 		s = fmt.Sprintf(textSentRunning, e.Candidate, e.Over.Local().Format("02-01-2006 15:04:05"))
 	case PromoteSentHalfLocked:
@@ -486,6 +509,10 @@ type sentRetry struct {
 	// reported: the verdict is over and the candidate's agent reported a
 	// promote record or a hold, or its role pin read quarantine (P186).
 	reported sentReport
+	// facts: the verdict is writable (the candidate read read_only OFF) and
+	// the old master was read after it: decideSent's input and answer (D16b).
+	facts   sentFacts
+	factsOK bool
 }
 
 // sentRetryVerdict reads, before startMu, the verdict of a failed or
@@ -506,6 +533,12 @@ func (r *Runner) sentRetryVerdict(jobID string) sentRetry {
 	if v == sentOver && j.Kind == KindPromotePlanned {
 		// An unreadable state is no box: the answer is T13b, as it was.
 		sr.box, _ = r.unsentBoxHolds(jobID)
+	}
+	if v == sentWritable && rd.candWritable {
+		// The old master is read live before the send: the table of
+		// Perilaku 4 decides whether to send, ask or only tell.
+		ms, merr := r.readOldMaster(r.base, sentMaster(j, st))
+		sr.facts, sr.factsOK = r.sentInputs(j, st, rd.cand, ms, merr), true
 	}
 	return sr
 }
@@ -531,7 +564,7 @@ func sentNotPast(j store.Job) (jobState, bool) {
 // after startMu is released (the master is marked in flight until then).
 // Unreadable, half-locked and running refuse with T14, P45 and T14b,
 // changing nothing.
-func (r *Runner) settleSentRetry(j store.Job, st jobState, sr sentRetry) (store.Job, func(), error) {
+func (r *Runner) settleSentRetry(j store.Job, st jobState, sr sentRetry, chosen *sentChoice) (store.Job, func(), error) {
 	if !sr.ok || sr.job.ParamsJSON != j.ParamsJSON || sr.job.Status != j.Status || sr.job.CurrentStep != j.CurrentStep {
 		return j, nil, &PromoteSentError{Code: PromoteSentChanged}
 	}
@@ -540,8 +573,19 @@ func (r *Runner) settleSentRetry(j store.Job, st jobState, sr sentRetry) (store.
 	if master == 0 {
 		master = j.ServerID
 	}
+	if chosen != nil && (sr.verdict != sentWritable || !sr.factsOK) {
+		// "Teruskan promote" of a box that no longer stands: nothing is
+		// sent and nothing changes.
+		return j, nil, &PromoteSentError{Code: PromoteSentBoxChanged, Master: r.nameOf(master)}
+	}
 	switch sr.verdict {
 	case sentWritable:
+		if sr.factsOK {
+			var err error
+			if j, err = r.applySentDecision(j, st, sr.facts, chosen); err != nil {
+				return j, nil, err
+			}
+		}
 		// Not recorded as the point of no return: that comes from the
 		// result of the mysql.promote job this attempt sends, and until
 		// then every Ulangi reads the candidate again.
@@ -592,7 +636,7 @@ func (r *Runner) settleSentRetry(j store.Job, st jobState, sr sentRetry) (store.
 // says.
 func (r *Runner) failSentOver(j store.Job, st jobState, cand string, master int64, box bool, reported sentReport) (store.Job, func(), error) {
 	st.PromoteSent, st.PromoteUnanswered, st.PromoteSentAt = false, false, nil
-	st.ContinueStanding = false
+	st.ContinueStanding, st.ContinueChosen = false, false
 	st.OldMasterOpenedAt, st.SawOldMasterRelocked = nil, false
 	b, err := json.Marshal(st)
 	if err != nil {

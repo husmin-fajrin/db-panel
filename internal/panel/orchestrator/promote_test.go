@@ -159,6 +159,10 @@ func newPromoteRig(t *testing.T) *promoteRig {
 	m.reply("mysql.quarantine", proto.QuarantineResult{Applied: true})
 	m.reply("mysql.binlogTail", proto.BinlogTailResult{GTIDExecuted: masterGTID, File: "binlog.000007", MySQLRunning: true})
 	m.reply("mysql.releaseRole", nil)
+	// The old master as the sent promote's Ulangi reads it (D16b): both
+	// flags ON, as a locked master reads (row 5 of the table: send).
+	m.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID, ReadOnly: true,
+		SuperReadOnly: true, TLSAvailable: true})
 
 	add := func(name, addr string, dbs ...string) *fakeAgent {
 		fa := e.agent(name, addr)
@@ -906,7 +910,7 @@ func TestPromoteFailureAtNewMasterUnlocksOrGoesPartial(t *testing.T) {
 
 	// It fails again, but the candidate answers writable this time: past
 	// the point of no return, nothing is undone and the job is partial.
-	g.c.reply("mysql.status", proto.MySQLStatus{Port: 3306})
+	g.c.reply("mysql.status", proto.MySQLStatus{Port: 3306, GTIDExecuted: masterGTID})
 	if err := e.r.Retry(id, JobAck{Confirmed: true}); err != nil { // not sent: a token
 		t.Fatalf("Retry: %v", err)
 	}
@@ -990,7 +994,7 @@ func TestPromoteRetryAfterDeadlineSkipsRelock(t *testing.T) {
 	// refuses a lock now. The candidate opened writes (Ulangi reads it
 	// first) and answers from its promotion record.
 	e.r.now = func() time.Time { return time.Now().Add(time.Hour) }
-	g.c.reply("mysql.status", proto.MySQLStatus{Port: 3306})
+	g.c.reply("mysql.status", proto.MySQLStatus{Port: 3306, GTIDExecuted: masterGTID})
 	g.m.fail("mysql.lockForPromote", "perintah mysql.lockForPromote hanya untuk server yang dipin sebagai master; server ini dipin sebagai quarantined")
 	g.c.job("mysql.promote", func(j *jobs.Job, _ json.RawMessage) (any, error) {
 		return proto.PromoteResult{GTIDExecuted: masterGTID, ServerUUID: targetUUID, Resumed: true, Mode: proto.PromotePlanned}, nil

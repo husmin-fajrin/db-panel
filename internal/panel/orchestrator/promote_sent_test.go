@@ -511,7 +511,7 @@ func TestRetrySentChangedMeanwhile(t *testing.T) {
 	j, _, _ := e.st.GetJob(id)
 	st, _ := sentNotPast(j)
 	e.r.startMu.Lock()
-	_, undo, err := e.r.settleSentRetry(j, st, sr)
+	_, undo, err := e.r.settleSentRetry(j, st, sr, nil)
 	e.r.startMu.Unlock()
 	if undo != nil {
 		t.Fatal("an undo for a changed job")

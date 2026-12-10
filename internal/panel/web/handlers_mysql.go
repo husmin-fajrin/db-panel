@@ -90,6 +90,13 @@ type Orchestrator interface {
 	// backupAck the backup tick the gate's backup row asks for.
 	ContinueUnsent(ctx context.Context, jobID, actor string, consented int, backupAck bool) error
 	UnsentBoxState(jobID string) (box, known bool)
+	// SentBox is the box (or the notice P181) of a sent, unfinished promote
+	// whose candidate reads writable (Task D16b): it reads both servers live,
+	// at most once at a time per job, and writes nothing. ContinueSentConsent
+	// is "Teruskan promote" of that box: box and consented are what the
+	// dialog showed; the handler checked the password, the token and the tick.
+	SentBox(ctx context.Context, jobID string) (orchestrator.SentBoxView, error)
+	ContinueSentConsent(ctx context.Context, jobID, actor string, consented int, box string) error
 	// OldMasterOpened says whether the panel holds the evidence that the
 	// old master of the partial promote job was opened after its
 	// mysql.promote was sent (P142).

@@ -213,6 +213,16 @@ type Runner struct {
 	boxSeen map[string]bool
 	// holdSilent: the jobs whose last hold ("Buka master") was not answered; boxMu.
 	holdSilent map[string]bool
+	// sentCalls: per job, the last SentBox read (running or done), so that
+	// concurrent page views share one and a later one reuses it for
+	// sentReuse; guarded by sentMu. sentReadBound bounds each of its
+	// reads and those of the sent promote's Ulangi; tests shorten both.
+	sentMu        sync.Mutex
+	sentCalls     map[string]*sentCall
+	sentReadBound time.Duration
+	sentReuse     time.Duration
+	// sentDecide replaces decideSent when set (tests, to reach Invalid).
+	sentDecide func(sentIn) sentDecision
 	// cancelChecked, when set (tests), runs in Cancel between its check of
 	// the stored job and the cancel it hands to the job's goroutine.
 	cancelChecked func(jobID string)
@@ -293,7 +303,7 @@ func New(d Deps) *Runner {
 	r := &Runner{
 		d: d, log: d.Logger, now: d.Now,
 		offlineGrace: defaultOfflineGrace, pollEvery: defaultPollEvery, catchUpMax: defaultCatchUpMax,
-		promoteCatchUp: defaultPromoteCatchUp, verifyIOWait: defaultVerifyIOWait, unlockTimeout: callTimeout,
+		promoteCatchUp: defaultPromoteCatchUp, verifyIOWait: defaultVerifyIOWait, unlockTimeout: callTimeout, sentReadBound: unlockCandidateRead, sentReuse: sentBoxReuse,
 		otherReadTimeout: otherReplicaReadTimeout, base: base, stop: stop, live: make(map[string]*liveJob), unlocking: make(map[int64]bool),
 		targets: make(map[int64]*targetLock), onlineSend: onlineSendTimeout, retries: make(map[int64]*quarantineDue),
 		retryScan: quarantineRetryScan, autoInvAt: make(map[int64]time.Time),
@@ -1221,7 +1231,13 @@ func (r *Runner) refuseCutWipeList(j store.Job) error {
 // goes on past the point; proven over fails the job (T13, T13b; a
 // planned one's lock lifted after startMu); otherwise T14 or T14b
 // refuses and nothing changes.
-func (r *Runner) Retry(jobID string, ack JobAck) error {
+func (r *Runner) Retry(jobID string, ack JobAck) error { return r.retry(jobID, ack, nil) }
+
+// retry is Retry; chosen is set by ContinueSent: the operator's "Teruskan
+// promote" of the sent promote's box, which sends without asking again
+// (and refuses, changing nothing, when the job or the box is not as the
+// dialog showed).
+func (r *Runner) retry(jobID string, ack JobAck, chosen *sentChoice) error {
 	connsClear := r.retryConnectionsClear(jobID, ack)
 	seen := ack.Approval
 	if seen == nil {
@@ -1255,6 +1271,9 @@ func (r *Runner) Retry(jobID string, ack JobAck) error {
 		if j, err = r.clearContinueFlag(j); err != nil {
 			return err
 		}
+		if j, err = r.clearChosenFlag(j, chosen != nil); err != nil {
+			return err
+		}
 		if err := r.refuseRetryWhileUnlocking(j); err != nil {
 			return err
 		}
@@ -1280,9 +1299,13 @@ func (r *Runner) Retry(jobID string, ack JobAck) error {
 		// candidate's evidence, read before startMu, decides; never
 		// refused by a lock record.
 		if st, ok := sentNotPast(j); ok && isPromote(j.Kind) {
-			if j, undo, err = r.settleSentRetry(j, st, sent); err != nil {
+			if j, undo, err = r.settleSentRetry(j, st, sent, chosen); err != nil {
 				return err
 			}
+		} else if chosen != nil {
+			// "Teruskan promote" of a box: the job is not a sent promote
+			// any more.
+			return &PromoteSentError{Code: PromoteSentBoxChanged, Master: r.nameOf(sentMaster(j, jobState{}))}
 		}
 		// Before anything is sent (the checks above only read the
 		// store): a relock would move the window of a lock that may
@@ -2056,6 +2079,11 @@ type jobState struct {
 	// the job is recorded "not sent" or retried by any other action, so a
 	// later Ulangi runs from "Kunci master" as it always did.
 	ContinueStanding bool `json:"continue_standing,omitempty"`
+	// ContinueChosen: the operator chose "Teruskan promote" of a sent
+	// promote's box (D16b) for the send now under way; Retry honors it only
+	// when it is called by that action, and it is cleared when the attempt
+	// ends and when the job is recorded "not sent".
+	ContinueChosen bool `json:"continue_chosen,omitempty"`
 	// PromoteSentAt: when mysql.promote was last sent; PromoteUnanswered:
 	// that send's start call has not been answered with a job id. Both
 	// are stored before the command goes out (markPromoteSending), and
@@ -2163,6 +2191,9 @@ type jobRun struct {
 	// failText, when promoteFailed sets it, is the job's error instead of
 	// the failed step's text (P172 after a refused "Teruskan promote").
 	failText string
+	// sentErr is the failure of the step that sent mysql.promote, while
+	// promoteFailed runs (P159 words it when the candidate reads writable).
+	sentErr error
 	// lastRefused: the last call's error was the agent's own answer (not a
 	// timeout or a lost connection), so the agent refused before doing
 	// anything (promoteStartRefused).
@@ -2369,6 +2400,9 @@ func (jr *jobRun) fail(err error) {
 	jr.endApprovalAfter(context.WithoutCancel(jr.lj.ctx), jr.st, false)
 	status := store.JobFailed
 	if isPromote(jr.job.Kind) {
+		if jr.steps[jr.idx].title == stepPromoteNewMaster {
+			jr.sentErr = err // the refusal of mysql.promote, for P159
+		}
 		status = jr.promoteFailed()
 		if jr.failText != "" {
 			msg = jr.failText

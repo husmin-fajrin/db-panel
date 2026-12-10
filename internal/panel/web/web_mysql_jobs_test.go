@@ -137,6 +137,14 @@ type fakeOrch struct {
 	contCount  int
 	contBackup bool
 	contErr    error
+	// SentBox: sentBox answers per job (absent: nothing), sentBoxErr the
+	// error; ContinueSentConsent records its box, count and the error it
+	// answers (contSentErr).
+	sentBox     map[string]orchestrator.SentBoxView
+	sentBoxErr  error
+	contSentBox string
+	contSentCnt int
+	contSentErr error
 	// oldOpened answers OldMasterOpened per job (P142).
 	oldOpened map[string]bool
 }
@@ -545,6 +553,20 @@ func (f *fakeOrch) UnsentDecision(_ context.Context, id string) (orchestrator.Un
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.unsentBox[id], nil
+}
+
+func (f *fakeOrch) SentBox(_ context.Context, id string) (orchestrator.SentBoxView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sentBox[id], f.sentBoxErr
+}
+
+func (f *fakeOrch) ContinueSentConsent(_ context.Context, id, actor string, consented int, box string) error {
+	f.record("continue-sent " + id + " by " + actor)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.contSentBox, f.contSentCnt = box, consented
+	return f.contSentErr
 }
 
 func (f *fakeOrch) UnsentBoxState(id string) (box, known bool) {

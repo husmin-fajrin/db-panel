@@ -797,6 +797,7 @@ func (jr *jobRun) promoteNewMaster(ctx context.Context, _ bool) (outcome, error)
 		return outcome{}, jr.promoteAgainErr(jr.r.promoteCmdErr(jr.candidate(), err))
 	}
 	jr.st.PastPoint = true
+	jr.st.ContinueChosen = false
 	jr.save()
 	jr.r.updatePromotion(jr.st.PromotionID, func(p *store.Promotion) { p.NewMasterGTID = res.GTIDExecuted })
 	if res.Resumed {
@@ -1064,6 +1065,11 @@ const textHalfLockedKept = "Kandidat terbaca terkunci hanya untuk aplikasi (read
 func (jr *jobRun) promoteFailed() string {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(jr.lj.ctx), cancelTimeout)
 	defer cancel()
+	if jr.st.ContinueChosen {
+		// The attempt the operator chose ends here; the next Ulangi asks again.
+		jr.st.ContinueChosen = false
+		jr.save()
+	}
 	if !jr.st.PastPoint && jr.st.PromoteSent {
 		rd := jr.r.promoteSentRead(ctx, jr.job, jr.st)
 		switch rd.verdict {
@@ -1083,6 +1089,12 @@ func (jr *jobRun) promoteFailed() string {
 			// next Ulangi reads the candidate again.
 			jr.logf("warn", "Kandidat sudah menerima tulisan: promote tidak dibatalkan. Tekan Ulangi untuk melanjutkan.")
 			jr.setPromotionStatus(promotionPartial)
+			// The agent refused the promote while the candidate reads writable:
+			// P159 is the job's error, with the one tail the panel's own read
+			// picks (D38). A failure with no answer keeps its text.
+			if rd.candWritable && agentRefused(jr.sentErr) {
+				jr.failText = jr.r.refusedText(ctx, jr.job, jr.st, jr.sentErr, rd.cand)
+			}
 			return store.JobPartial
 		case sentRunning:
 			jr.logf("warn", "Pekerjaan promote di kandidat masih berjalan, atau belum terbukti berakhir; kunci master tidak "+
@@ -1141,7 +1153,7 @@ func (jr *jobRun) storeNotSent() error {
 	}
 	st := jr.st
 	st.PromoteSent, st.PromoteUnanswered, st.PromoteSentAt = false, false, nil
-	st.ContinueStanding = false
+	st.ContinueStanding, st.ContinueChosen = false, false
 	st.OldMasterOpenedAt, st.SawOldMasterRelocked = nil, false
 	b, err := json.Marshal(st)
 	if err != nil {
@@ -1240,7 +1252,7 @@ func (r *Runner) promoteSupersededBy(j store.Job) (string, error) {
 		return "", err
 	}
 	if prom, err := r.d.Store.LatestPromotion(j.TopologyID); err == nil && prom.ID != st.PromotionID {
-		return "topologi ini sudah punya promote yang lebih baru", nil
+		return textTopologyNewer, nil
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return "", err
 	}
@@ -2096,6 +2108,26 @@ func plannedRetryFrom(failed int, steps []store.JobStep) int {
 		return failed // an unknown step list: newRun fails it
 	}
 	return min(failed, lock)
+}
+
+// clearChosenFlag stores ContinueChosen false on a job that has it set,
+// before an action other than "Teruskan promote" of a sent promote's box
+// runs (keep: that action itself). It writes only when the flag is set.
+func (r *Runner) clearChosenFlag(j store.Job, keep bool) (store.Job, error) {
+	var st jobState
+	if keep || json.Unmarshal([]byte(j.ParamsJSON), &st) != nil || !st.ContinueChosen {
+		return j, nil
+	}
+	st.ContinueChosen = false
+	b, err := json.Marshal(st)
+	if err != nil {
+		return j, err
+	}
+	if err := r.d.Store.SetJobParams(j.ID, string(b)); err != nil {
+		return j, err
+	}
+	j.ParamsJSON = string(b)
+	return j, nil
 }
 
 // clearContinueFlag stores ContinueStanding false on a planned promote job

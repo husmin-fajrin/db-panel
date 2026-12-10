@@ -93,6 +93,7 @@ var auditActionLabels = map[string]string{
 	"promote_open_master":    "Buka master",
 	"job_open_master":        "Buka master",
 	"promote_continue":       "Teruskan promote",
+	"promote_continue_sent":  "Teruskan promote",
 	"job_continue_promote":   "Teruskan promote",
 	"promote":                "Promote replika",
 	"create_replica":         "Buat replika",

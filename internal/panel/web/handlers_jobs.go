@@ -159,7 +159,12 @@ type jobPage struct {
 	// old master was opened after the send (Orchestrator.OldMasterOpened);
 	// "" otherwise.
 	OldMasterOpened string
-	StatusJSON      string
+	// Sent is the box of a sent, unfinished promote whose candidate reads
+	// writable, and the notice P181 (Orchestrator.SentBox, Task D16b); nil
+	// otherwise. SentError is P199 when the panel could not decide.
+	Sent       *orchestrator.SentBoxView
+	SentError  string
+	StatusJSON string
 	// DropsData: approving or retrying the job drops data, behind a
 	// job_approve or job_retry token (spec 5.6). "Ulangi" then goes
 	// through /retry/prepare and opens the retry dialog (OpenRetry, after
@@ -397,6 +402,22 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 	}
 	if (job.Kind == orchestrator.KindPromotePlanned || job.Kind == orchestrator.KindPromoteEmergency) && job.Status == store.JobPartial {
 		p.OldMasterOpened = a.oldMasterOpenedText(job.ID)
+	}
+	if (job.Kind == orchestrator.KindPromotePlanned || job.Kind == orchestrator.KindPromoteEmergency) &&
+		(job.Status == store.JobPartial || job.Status == store.JobFailed) {
+		// Reads the candidate and the old master live (bounded, shared by
+		// concurrent views, nothing for any other job); a read that fails
+		// leaves the page as it was.
+		switch v, err := a.Orchestrator.SentBox(r.Context(), job.ID); {
+		case err == nil:
+			if v.Show || v.Notice != "" {
+				p.Sent = &v
+			}
+		case isSentInvalid(err):
+			p.SentError = err.Error()
+		default:
+			a.Logger.Info("sent box not read", "job", job.ID, "err", logErr(err))
+		}
 	}
 	if job.Kind == orchestrator.KindPromotePlanned && a.Orchestrator.UnlockLockOffered(job.ID) {
 		// The box needs both servers read live (10 s each); a failed read
@@ -983,6 +1004,70 @@ func jobURL(id string) string { return "/jobs/" + id }
 type unsentView struct {
 	orchestrator.UnsentBox
 	ServerID int64
+}
+
+// isSentInvalid reports whether err is P199 (decideSent could not decide).
+func isSentInvalid(err error) bool {
+	e, ok := errors.AsType[*orchestrator.PromoteSentError](err)
+	return ok && e.Code == orchestrator.PromoteSentInvalid
+}
+
+// msgContinueSentTick is P280 (Task D16b): "Teruskan promote" of a sent
+// promote's box posted without the tick.
+const msgContinueSentTick = `Centang kotak persetujuan di bawah tombol "Teruskan promote" untuk melanjutkan.`
+
+// continueSent is "Teruskan promote" of the box of the sent promote job of
+// {id}: the tick (P145, P198), the operator's password every time (a heavy
+// token, never one from the password window; the action of the box of an
+// unsent promote, for the same job), then the orchestrator's own fresh
+// reads and checks (ContinueSentConsent), which compare the box and the
+// count the dialog showed. Audited as promote_continue_sent with its result
+// (started, or the refusal's code). The job page follows: the job running
+// on, or the refusal.
+func (a *app) continueSent(w http.ResponseWriter, r *http.Request) {
+	job, _, ok := a.jobFromPath(w, r)
+	if !ok {
+		return
+	}
+	detail := map[string]any{"job_id": job.ID, "candidate": promoteParamsOf(job).CandidateServerID}
+	if r.PostFormValue("ack_sent") != "1" {
+		detail["result"] = "no_tick"
+		a.audit(r, "promote_continue_sent", auditJob, job.ServerID, detail, msgContinueSentTick)
+		a.renderJob(w, r, http.StatusBadRequest, msgContinueSentTick)
+		return
+	}
+	if !a.requireConfirm(w, r, jobConfirmAction(ActJobContinue, job.ID), auditJob, job.ServerID) {
+		return
+	}
+	// The box and the count the dialog showed travel with the post; they
+	// are compared with the fresh reads (no count posted: none to compare).
+	consented := orchestrator.NoConsent
+	if v := r.PostFormValue("own_count"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			n = orchestrator.NoConsent - 1 // matches no count
+		}
+		consented = n
+	}
+	err := a.Orchestrator.ContinueSentConsent(r.Context(), job.ID, auth.UsernameFrom(r.Context()), consented,
+		r.PostFormValue("box"))
+	result := "started"
+	if err != nil {
+		result = "error"
+		if e, ok := errors.AsType[*orchestrator.PromoteSentError](err); ok {
+			result = e.Code
+		}
+	}
+	detail["result"] = result
+	a.audit(r, "promote_continue_sent", auditJob, job.ServerID, detail, a.outcomeOf(err))
+	if err != nil {
+		a.Logger.Warn("continue sent promote refused", "job", job.ID, "result", result, "err", logErr(err))
+		status, flash := a.startRefusal(err, http.StatusConflict)
+		a.renderJobFlash(w, r, status, flash, refusalJob(err))
+		return
+	}
+	a.Logger.Info("sent promote continued by choice", "job", job.ID, "by", auth.UsernameFrom(r.Context()))
+	http.Redirect(w, r, jobURL(job.ID), http.StatusSeeOther)
 }
 
 // msgOpenMasterTick: "Buka master" posted without the tick (P255, not in

@@ -40,8 +40,9 @@ const (
 	// WaitRetry: Retry of a rebuild waits as Approve does; Retry of a
 	// promote reads the view of a planned one, the sent verdict (two
 	// reads) and, when it proves the promote over, lifts the planned
-	// lock (cancelTimeout + unlockTimeout).
-	WaitRetry = max(WaitApprove, WaitPromoteView+2*sentStatusRead+cancelTimeout+callTimeout)
+	// lock (cancelTimeout + unlockTimeout); with the old master's read
+	// (D16b) before a send beside a writable candidate.
+	WaitRetry = max(WaitApprove, WaitPromoteView+3*sentStatusRead+cancelTimeout+callTimeout)
 )
 
 // WaitOpenMaster: OpenMaster reads both servers (2 × unlockCandidateRead),
