@@ -292,3 +292,12 @@
 - D14 M4: unreadable lock file test does not assert the error is logged.
 - D14 → D16a/D16b: with no live pin report the panel treats the candidate as a replica and shows buttons the agent refuses until the next health report.
 - D14 → D17 (cannot verify): any lock file reports as standing, even past its deadline; confirm the guard still re-locks the master under an expired lock file as the D14w text claims.
+- D15 F5: emergency evidence needs an operator "Ulangi" to set SawOldMasterRelocked; a read-only live report could set it.
+- D15 F6: P186 quarantine form and the T13 fall-through read the pin from a live report up to StaleAfter old.
+- D15: P160 de-dup is in memory (one extra line possible after a panel restart); P160 lost if the quarantine lands before the first report (the "Master lama" box still exists).
+- D15 → D16b (must show): P142 "panel tidak meneruskan promote ini tanpa bertanya" is true only once Ulangi on a writable candidate asks (R167).
+- D15 → D20: P142, P160, P186 not yet in panduan.html / README.
+- D15 rr1: noteOldMaster keeps the first deferred report time; on a retry that sends later, that evidence is lost until the next live report after the job ends (keep the latest time).
+- D15 rr1: `watching` runs ListJobs(0) synchronously inside Monitor.report on the first writable report.
+- D15 rr1: sendPendingQuarantine writes P160 before the send result is known; a refused send leaves the line false and de-dup blocks a corrected one.
+- D15 rr1: failure path does up to 2 live reads at job end for the box probe; the first run of a promote never defers a report that arrives while it runs.
