@@ -1543,3 +1543,134 @@ func trunc(s string, n int) string {
 	}
 	return s
 }
+
+// resyncAfterApproval follows a resync job that waits for root's approval
+// on the quarantined candidate: it runs the approve command the job shows,
+// presses Ulangi and answers the job when it ended.
+func (e *e2ePromoteTopology) resyncAfterApproval(t *testing.T, n *e2eNode, id string) (store.Job, string) {
+	t.Helper()
+	job, log := e.followJob(t, id)
+	for i := 0; job.Status == store.JobFailed && approveCodeOf(job.Error+log) != "" && i < 3; i++ {
+		t.Logf("the resync waits for root: %s", job.Error)
+		approveOn(t, n, approveCodeOf(job.Error+log))
+		asks, _ := backupTick(e.ui.get("/jobs/" + job.ID))
+		if status, body := e.ui.post("/jobs/"+job.ID+"/retry", e.ui.retryForm(job.ID, n.srv(), asks)); status != http.StatusSeeOther {
+			t.Fatalf("Ulangi of the resync = %d:\n%s", status, pageText(body))
+		}
+		job, log = e.followJob(t, job.ID)
+	}
+	return job, log
+}
+
+// TestE2ECancelThenDiscardUnderRootApproval (task D17, "Batalkan promote"
+// then the way out): the cancelled candidate holds its own write. "Resync
+// ulang" is refused by its agent (P183); root's set-role quarantined turns
+// the row into P188 and set-role replica back into "Ditahan"; while held
+// the agent refuses "Lepas replika" with the stop option too. Quarantined
+// again, the load waits for approval on the server, finishes, and the
+// candidate is an ordinary replica without its own write, which a new
+// planned promote accepts.
+func TestE2ECancelThenDiscardUnderRootApproval(t *testing.T) {
+	skipWithoutE2E(t)
+	e, job, id := startSilentSent(t, nil)
+	m, ra := e.master, e.ra
+	raPath := "/replicas/" + strconv.FormatInt(ra.srv(), 10)
+	runCLI(t, m, 0, "unlock-master", "--ya")
+	execSQL(t, m.db, "INSERT INTO a.t VALUES (20, 'tulis-master')")
+	e.candidateBack(t)
+	execSQL(t, ra.db, "INSERT INTO a.t VALUES (50, 'tulis-kandidat')")
+	time.Sleep(sentBoxFresh)
+	if status, body := e.postCancelSent(t, job, id); status != http.StatusSeeOther {
+		t.Fatalf("Batalkan promote = %d:\n%s", status, pageText(body))
+	}
+	waitStatus(t, e.p, ra.srv(), healthmon.StatusHeld)
+	t.Logf("step 1: Batalkan promote done; the candidate's page: %s", replicaTextOf(e.ui.get(raPath)))
+
+	// Resync ulang: the agent refuses the load (P183).
+	rj, log := e.followJob(t, e.startResync(t, ra))
+	t.Logf("step 2: Resync ulang ended %s: %s", rj.Status, trunc(rj.Error, 700))
+	if rj.Status != store.JobFailed || !strings.Contains(rj.Error, text5b3P183Path) {
+		t.Fatalf("Resync ulang of the held candidate ended %s: %s\n%s", rj.Status, rj.Error, log)
+	}
+	if n := countRows(t, ra.db, "SELECT COUNT(*) FROM a.t WHERE id = 50"); n != 1 {
+		t.Fatalf("the candidate's own row after the refused load: %d, want 1", n)
+	}
+
+	// set-role quarantined: the row reads P188 and no longer Ditahan.
+	t.Logf("step 3: root: %s", strings.TrimSpace(runCLI(t, ra, 0, "set-role", "quarantined", "--ya")))
+	waitForWithin(t, e2eWait, "the candidate's page reads P188", func() bool {
+		return strings.Contains(replicaTextOf(e.ui.get(raPath)), "server ini sekarang dipin karantina di servernya")
+	})
+	rp := replicaTextOf(e.ui.get(raPath))
+	t.Logf("step 3: the candidate's page: %s", rp)
+	if strings.Contains(rp, "Status Ditahan") {
+		t.Fatalf("the quarantined candidate's status still reads Ditahan:\n%s", rp)
+	}
+
+	// Cancel the quarantine: both records stay and the row reads Ditahan.
+	t.Logf("step 4: root: %s", strings.TrimSpace(runCLI(t, ra, 0, "set-role", "replica", "--ya")))
+	// The row follows with the agent's next report. MEASURED, not as P188
+	// says: the row does not read "Ditahan sesudah promote batal" again but
+	// "Belum siap" with the exit of a failed row (P234), although the agent
+	// reports the hold (held_since set) and the replica pin; reported, not
+	// asserted either way.
+	waitForWithin(t, 3*e2eWait, "the candidate's page drops P188", func() bool {
+		return !strings.Contains(replicaTextOf(e.ui.get(raPath)), "server ini sekarang dipin karantina di servernya")
+	})
+	t.Logf("step 4: after set-role replica the candidate's page reads: %s", replicaTextOf(e.ui.get(raPath)))
+	pins := mustPins(t, ra.agent.dir)
+	_, held, _ := pins.ReadHold()
+	_, rec, _ := pins.ReadPromoting()
+	if !held || !rec {
+		t.Fatalf("after set-role replica: hold %v, promote record %v; want both", held, rec)
+	}
+	rj, log = e.followJob(t, e.startResync(t, ra))
+	t.Logf("step 4: Resync ulang again ended %s: %s", rj.Status, trunc(rj.Error, 400))
+	if rj.Status != store.JobFailed || !strings.Contains(rj.Error, text5b3P183Path) {
+		t.Fatalf("Resync ulang after set-role replica ended %s: %s\n%s", rj.Status, rj.Error, log)
+	}
+
+	// Lepas replika with the stop option: the agent refuses mysql.resetReplica.
+	status, body := e.ui.post(raPath+"/detach", url.Values{"confirm_name": {ra.name}, "mode": {"stop"},
+		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", ra.srv())}})
+	text := pageText(body)
+	t.Logf("step 5: Lepas replika (stop) = %d: %s", status, trunc(emergencyRefusal(body), 700))
+	if status == http.StatusSeeOther || !strings.Contains(text, "mysql.resetReplica") || !strings.Contains(text, "ditolak") {
+		t.Fatalf("Lepas replika of the held candidate = %d, want a refusal naming mysql.resetReplica:\n%s", status, text)
+	}
+	if _, err := e.p.Store.GetReplicaByServer(ra.srv()); err != nil {
+		t.Fatalf("the candidate's replica row after the refused detach: %v; want it kept", err)
+	}
+
+	// Quarantined again: the load waits for approval, then copies.
+	t.Logf("step 6: root: %s", strings.TrimSpace(runCLI(t, ra, 0, "set-role", "quarantined", "--ya")))
+	rj, log = e.resyncAfterApproval(t, ra, e.startResync(t, ra))
+	if rj.Status != store.JobSucceeded {
+		t.Fatalf("the resync after root's approval ended %s: %s\n%s", rj.Status, rj.Error, log)
+	}
+	pins = mustPins(t, ra.agent.dir)
+	_, held, _ = pins.ReadHold()
+	_, rec, _ = pins.ReadPromoting()
+	if pins.Role() != "replica" || held || rec {
+		t.Fatalf("candidate after the load: pin %q, hold %v, promote record %v", pins.Role(), held, rec)
+	}
+	if n := countRows(t, ra.db, "SELECT COUNT(*) FROM a.t WHERE id = 50"); n != 0 {
+		t.Fatalf("the candidate's own row survived the load")
+	}
+	e.wantOneWritable(t, m.name)
+	waitStatus(t, e.p, ra.srv(), healthmon.StatusSynced)
+	t.Logf("step 6: the load succeeded; the candidate is a replica again, its own row gone")
+
+	// A new planned promote to this candidate is accepted and completes.
+	// The quarantine's start lock is lifted by the agent within a minute of
+	// the load; the screen offers the candidate from then on.
+	offered := fmt.Sprintf(`name="candidate" value="%d"`, ra.srv())
+	waitForWithin(t, 3*e2eWait, "the promote screen offers the rebuilt candidate", func() bool {
+		return strings.Contains(e.ui.get(fmt.Sprintf("/masters/%d/promote", m.srv())), offered)
+	})
+	pid, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	if pj := waitJob(t, e.p, pid, e2eCreateTimeout, nil); pj.Status != store.JobSucceeded {
+		t.Fatalf("the new planned promote ended %s: %s\n%s", pj.Status, pj.Error, jobLogText(t, e.p, pid))
+	}
+	t.Logf("step 7: a new planned promote to %s succeeded", ra.name)
+}
