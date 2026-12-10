@@ -1312,3 +1312,34 @@ func TestGrantsDroppedSessionAdviceRealMysqld(t *testing.T) {
 		}
 	}
 }
+
+// p289 is the grants check's text on a pinned replica whose root GRANT is
+// accepted (flags not both ON): the statements run out of the binary log.
+const p289 = "akun %s belum punya semua hak yang dibutuhkan; jalankan pernyataan berikut sebagai root, semuanya dalam satu sesi " +
+	"(SET SESSION sql_log_bin = 0 menjaga GRANT itu di luar log biner, supaya tidak menjadi transaksi milik replika ini sendiri), " +
+	"lalu periksa ulang"
+
+// TestGrantsFixOnPinnedReplicaStaysOutOfBinlog (deferred D0c): on a server
+// pinned replica the plain GRANT (read_only ON, super_read_only OFF, as in
+// the other states where root's GRANT is accepted) runs with
+// sql_log_bin = 0, so it does not become a transaction of the replica's
+// own that a later promote comparison reads as own writes. Other pins keep
+// the plain statements.
+func TestGrantsFixOnPinnedReplicaStaysOutOfBinlog(t *testing.T) {
+	missing := []string{"GRANT SYSTEM_VARIABLES_ADMIN ON *.* TO 'adm'@'localhost'", "GRANT USAGE ON *.* TO 'adm'@'localhost' WITH GRANT OPTION"}
+	base := mysql.PreflightFacts{Status: proto.MySQLStatus{Version: "8.0.46"}, Account: "adm@localhost", MissingGrants: missing}
+	p := proto.PreflightParams{Role: "master"}
+	for _, s := range fourLockStates {
+		if s.ro && s.sro {
+			continue
+		}
+		f := base
+		f.ReadOnly, f.SuperReadOnly = s.ro, s.sro
+		f.PinnedReplica = true
+		c := wantCheck(t, mysql.EvaluatePreflight(p, f), "grants", proto.CheckFail)
+		want := append([]string{"SET SESSION sql_log_bin = 0"}, missing...)
+		if c.Detail != fmt.Sprintf(p289, "adm@localhost") || !reflect.DeepEqual(c.FixSQL, want) {
+			t.Errorf("%s on a pinned replica:\n detail %q\nFixSQL %q\nwant %q\n%q", s, c.Detail, c.FixSQL, fmt.Sprintf(p289, "adm@localhost"), want)
+		}
+	}
+}

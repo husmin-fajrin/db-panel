@@ -61,7 +61,12 @@ func (d *Driver) registerPreflight(reg *commands.Registry) {
 			role, err := d.pins.roleErr()
 			quarantined = err != nil || role == roleQuarantined
 		}
-		return Preflight(ctx, h, p, quarantined)
+		pinnedReplica := false
+		if d.pins != nil {
+			role, err := d.pins.roleErr()
+			pinnedReplica = err == nil && role == roleReplica
+		}
+		return preflight(ctx, h, p, quarantined, pinnedReplica)
 	})
 }
 
@@ -101,6 +106,12 @@ func validatePreflight(p *proto.PreflightParams) error {
 // quarantined is whether the server is a quarantined old master: its
 // remedies are the dbpanel agent commands run on it (T13, T14), not SQL.
 func Preflight(ctx context.Context, h Host, p proto.PreflightParams, quarantined bool) (proto.PreflightResult, error) {
+	return preflight(ctx, h, p, quarantined, false)
+}
+
+// preflight is Preflight; pinnedReplica is whether this server's role pin is
+// replica, whose plain GRANT fix runs out of the binary log (grantsReplicaText).
+func preflight(ctx context.Context, h Host, p proto.PreflightParams, quarantined, pinnedReplica bool) (proto.PreflightResult, error) {
 	db, err := openAdmin(ctx, h)
 	if err != nil {
 		return proto.PreflightResult{}, err
@@ -111,6 +122,7 @@ func Preflight(ctx context.Context, h Host, p proto.PreflightParams, quarantined
 		return proto.PreflightResult{}, err
 	}
 	f.Quarantined = quarantined
+	f.PinnedReplica = pinnedReplica
 	return evaluatePreflight(p, f), nil
 }
 
@@ -129,6 +141,8 @@ type preflightFacts struct {
 	ReadOnly      bool
 	SuperReadOnly bool
 	LockErr       error
+	// PinnedReplica: the role pin of this server is replica.
+	PinnedReplica bool
 	Databases     []proto.DatabaseInfo
 
 	// Master.
@@ -311,6 +325,12 @@ func evaluatePreflight(p proto.PreflightParams, f preflightFacts) proto.Prefligh
 		case f.ReadOnly && f.SuperReadOnly:
 			c.Detail = fmt.Sprintf(grantsLockedText, f.Account)
 			c.FixSQL = lockedGrantSession(f.MissingGrants)
+		case f.PinnedReplica:
+			// Written to the binary log, a GRANT here would be a transaction
+			// of this replica's own, which a later promote reads as own
+			// writes: the session keeps it out.
+			c.Detail = fmt.Sprintf(grantsReplicaText, f.Account)
+			c.FixSQL = append([]string{"SET SESSION sql_log_bin = 0"}, f.MissingGrants...)
 		default:
 			c.Detail = fmt.Sprintf(grantsPlainText, f.Account)
 			c.FixSQL = f.MissingGrants
@@ -347,6 +367,12 @@ const (
 	// root's plain GRANT is accepted (not both read-only flags ON); FixSQL
 	// holds the GRANT statements.
 	grantsPlainText = "akun %s belum punya semua hak yang dibutuhkan; jalankan perintah GRANT berikut sebagai root lalu periksa ulang"
+	// grantsReplicaText (P289, not in the spec): the same as grantsPlainText
+	// on a server pinned replica; FixSQL holds SET SESSION sql_log_bin = 0
+	// and the GRANT statements, to run in one session.
+	grantsReplicaText = "akun %s belum punya semua hak yang dibutuhkan; jalankan pernyataan berikut sebagai root, semuanya dalam " +
+		"satu sesi (SET SESSION sql_log_bin = 0 menjaga GRANT itu di luar log biner, supaya tidak menjadi transaksi milik " +
+		"replika ini sendiri), lalu periksa ulang"
 	// grantsLockedText (P210, not in the spec): the same on a server
 	// locked for everyone (read_only and super_read_only ON), the one
 	// state where MySQL refuses root's plain GRANT (error 1290); FixSQL
