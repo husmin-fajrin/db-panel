@@ -68,8 +68,9 @@ Abbreviations as in the spec: `A/` = `internal/agent/drivers/mysql/`,
   contradicts the spec, the task stops, changes no product code, and
   reports the measurement; nobody improvises a different mechanism.
 - **Real-mysqld tests:** every command that starts mysqld runs under
-  `flock` on the shared mysqld test lock named in the implementer notes
-  (written below as `"$MYSQLD_TEST_LOCK"`), always with a `-run` pattern,
+  `flock` on the shared mysqld test lock
+  (the shared mysqld test lock path given in the dispatch, written below as
+  `flock <lock>`), always with a `-run` pattern,
   `-timeout 9m`, one mysqld-using process at a time, foreground only. Never
   `pkill`/`killall` mysqld; never run the whole driver package (it takes
   over an hour).
@@ -134,21 +135,13 @@ Abbreviations as in the spec: `A/` = `internal/agent/drivers/mysql/`,
 
 ---
 
-## Open items for the controller (not resolved by this plan)
+## Open item for the controller
 
-- **O1.** Spec 5.2, finishing rule, "Selain itu: … jalur lain P304 atau P324":
-  on a path other than the own-writes branch and `openNoChannel`, a live
-  record with a lock marker for this server under another nonce, where the
-  re-key (5.2 "Penggantian nomor") does not pass for a reason other than own
-  transactions (flags not both ON, old master's GTID set unreadable), has no
-  text the spec names; P304 ("dikunci untuk promote ke server lain") would
-  be false there. Task C6c stops and reports if its tests reach that cell;
-  it does not pick a text.
-- **O2.** Spec 5.2 does not say which text an *unreadable* marker gives
-  under the finishing rule (P307, or P308/P264 with a P307 cause). Task C6b
-  uses P307 on the paths that already return text before any change (it
-  changes nothing) and stops and reports if the own-writes branch or
-  `openNoChannel` needs a different text.
+- **O1 (remaining part).** Re-key (spec 5.2 "Penggantian nomor") refused
+  because this server's own flags are not both ON: the first-opening rule
+  has no text for that cause, so by the controller's ruling no text is
+  chosen here. Task C6c stops and reports if its test reaches that cell.
+  The other causes are decided (spec 5.2, clarifications 2026-12-10).
 
 ## Part 1: the lock marker (AG-1)
 
@@ -169,7 +162,7 @@ Spec 12 "Tugas pertama bagian 1". Test-only task.
   - `U3_NoBinlogAndReadOnlyRules`: `gtid_executed` and `SHOW MASTER STATUS` position unchanged by the GRANT with `sql_log_bin=0`; the GRANT by the admin account fails with `super_read_only=ON`, succeeds with only `read_only=ON`.
   - `U4_SurvivesRestart`: the grant is there after a mysqld restart.
   - `U5_StartTimeAndInitFile`: `dbpanel_repl` reads `@@global.init_file`, `UNIX_TIMESTAMP()` and `SHOW GLOBAL STATUS LIKE 'Uptime'`; with an `init_file` line naming a file `dbpanel-start-lock.sql` at start, `@@global.init_file` names it, and still names it after the line is removed from the config without restart; `UNIX_TIMESTAMP() - Uptime` read 5 times over 10 s varies by at most 2 s, and changes after a restart.
-- [ ] **Step 2: Run** `flock "$MYSQLD_TEST_LOCK" go test ./internal/agent/drivers/mysql/ -run 'TestMarkerMeasurements' -count=1 -timeout 9m` and record every subtest result with the values read.
+- [ ] **Step 2: Run** `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestMarkerMeasurements' -count=1 -timeout 9m` and record every subtest result with the values read.
 - [ ] **Step 3: Stop rule.** U1 fails → stop: the plan halts and the owner is asked again (spec fallback (d)). U2, U3 or U4 fails → stop and report. U5 fails → stop and report; the controller then drops the start-time check (P321, the `<nyala>` part of the marker) from C2, C4 and C6 per spec 12 before those tasks start. Change no product code either way.
 - [ ] **Step 4: Commit** `test(agent): measure the promote lock marker on real mysqld`.
 
@@ -218,7 +211,7 @@ Rules: the server_uuid in the name is lowercase without hyphens; `Boot` is writt
   - `TestMarkPromoteVerifiesEveryHost` (fake): a re-read missing one host → error.
   Run `go test ./internal/agent/drivers/mysql/ -run 'TestLockMarkerNameShape|TestParseMarkerGrants|TestSameBoot|TestMarkPromote' -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement** the interfaces above in `A/promote_marker.go`.
-- [ ] **Step 3: Real mysqld:** `TestMarkPromoteReal` (writes a lock marker on a writable instance, then `dbp-nobody` under `super_read_only=ON` through a real `liftGate`, `readOwnMarker` and a `dbpanel_repl` `SHOW GRANTS` agree each time; `gtid_executed` unchanged); `TestBootEpochStableWithinTwoSeconds`. Run `flock "$MYSQLD_TEST_LOCK" go test ./internal/agent/drivers/mysql/ -run 'TestMarkPromoteReal|TestBootEpochStable|TestLockMarkerNameShape|TestParseMarkerGrants|TestSameBoot|TestMarkPromote' -race -count=1 -timeout 9m` → PASS.
+- [ ] **Step 3: Real mysqld:** `TestMarkPromoteReal` (writes a lock marker on a writable instance, then `dbp-nobody` under `super_read_only=ON` through a real `liftGate`, `readOwnMarker` and a `dbpanel_repl` `SHOW GRANTS` agree each time; `gtid_executed` unchanged); `TestBootEpochStableWithinTwoSeconds`. Run `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestMarkPromoteReal|TestBootEpochStable|TestLockMarkerNameShape|TestParseMarkerGrants|TestSameBoot|TestMarkPromote' -race -count=1 -timeout 9m` → PASS.
 - [ ] **Step 4:** `graphify update .`; CHANGELOG row; commit `feat(agent): promote lock marker primitives`.
 
 ### Task C3: Nonce in the promote record, used-nonce list, live record
@@ -274,7 +267,7 @@ Spec 5.2, first paragraph.
 
 Cause strings for P307 come from here, verbatim from the spec: `dibaca dengan akun %s, bukan dbpanel_repl`, `dua pembacaan berbeda`, `lebih dari satu tanda`, `tanda rusak`, `waktu nyala MySQL tidak bisa dibaca`, or the read error.
 
-- [ ] **Step 1: Failing tests** (fake MySQL or real, as `A/peer_test.go` does today): `TestPeerMarkerUnreadableCases` (each cause above gives `markerReadable` an error with that exact cause); `TestPeerMarkedReadsOneConnection` (one connection, the order above); `TestStartLockInitFile` (`/etc/mysql/dbpanel-start-lock.sql` true, `""` false, `/x/other.sql` false, `/x/dbpanel-start-lock.sql.bak` false). Run with the flock if real: `flock "$MYSQLD_TEST_LOCK" go test ./internal/agent/drivers/mysql/ -run 'TestPeerMarker|TestPeerMarked|TestStartLockInitFile' -race -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 1: Failing tests** (fake MySQL or real, as `A/peer_test.go` does today): `TestPeerMarkerUnreadableCases` (each cause above gives `markerReadable` an error with that exact cause); `TestPeerMarkedReadsOneConnection` (one connection, the order above); `TestStartLockInitFile` (`/etc/mysql/dbpanel-start-lock.sql` true, `""` false, `/x/other.sql` false, `/x/dbpanel-start-lock.sql.bak` false). Run with the flock if real: `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestPeerMarker|TestPeerMarked|TestStartLockInitFile' -race -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement.**
 - [ ] **Step 3:** Same → PASS; regression `-run 'TestPeer|TestReadPeer' -count=1 -timeout 9m`.
 - [ ] **Step 4:** `graphify update .`; CHANGELOG row; commit `feat(agent): read the old master's lock marker with its flags`.
@@ -299,7 +292,7 @@ Rules: in `takeLock`, after every existing refusal and inside one hold of the lo
 
 - [ ] **Step 1: Failing tests:** `TestLockWritesMarkerBeforeLockFile` (fake: marker GRANT precedes the lock file write; lock file holds nonce and boot; two locks give two nonces); `TestLockMarkerFailureRefusesP310` (P310 verbatim, no lock file, no `LockWrites`); `TestLockMarkerAndFileUnderOneFlock` (a concurrent `markNobodyIfUnlocked` cannot interleave between marker and lock file); `TestOpenUnderSignWritesNobody` (after open; an error is logged and the opening still succeeds; a new lock file present → no write). Run `go test ./internal/agent/drivers/mysql/ -run 'TestLockWritesMarker|TestLockMarkerFailure|TestLockMarkerAndFile|TestOpenUnderSignWritesNobody' -race -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement.**
-- [ ] **Step 3:** Same → PASS; regression `flock "$MYSQLD_TEST_LOCK" go test ./internal/agent/drivers/mysql/ -run 'TestLockForPromote|TestPromoteLock|TestUnlockPromote' -count=1 -timeout 9m`. Candidates do not read the marker yet, so every promote test stays green.
+- [ ] **Step 3:** Same → PASS; regression `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestLockForPromote|TestPromoteLock|TestUnlockPromote' -count=1 -timeout 9m`. Candidates do not read the marker yet, so every promote test stays green.
 - [ ] **Step 4:** `graphify update .`; CHANGELOG row; commit `feat(agent): the old master writes the promote lock marker with its lock`.
 
 ### Task C6a: Candidate rule selector and the first-opening rule
@@ -343,7 +336,7 @@ Rules: a planned `lockedVerdict`, `verifyOldSource` and `recheckOldSource` call 
 
 - [ ] **Step 1: Failing tests:** `TestFirstOpeningCheckTable` (every marker form × nonce used/unused/list unreadable × init_file with/without start lock × boot same/±3 s → the exact text, verbatim); `TestFirstOpeningStartTimeTolerance` (±2 s pass, ±3 s P321, no start lock ignores boot); `TestVariantsRefusedFirstOpening` (AG-1 variants 1 and 2 with fakes: P304, P324); `TestRecheckMarkerChangeP306`. Run `go test ./internal/agent/drivers/mysql/ -run 'TestFirstOpeningCheck|TestFirstOpeningStartTime|TestVariantsRefused|TestRecheckMarkerChange' -race -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement;** switch every existing fake promote executor's default to the passing marker.
-- [ ] **Step 3:** Same → PASS; regression `flock "$MYSQLD_TEST_LOCK" go test ./internal/agent/drivers/mysql/ -run 'TestPromotePlanned|TestPromoteSign|TestPromoteOpen' -count=1 -timeout 9m` (real masters now write markers, so real promotes pass).
+- [ ] **Step 3:** Same → PASS; regression `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestPromotePlanned|TestPromoteSign|TestPromoteOpen' -count=1 -timeout 9m` (real masters now write markers, so real promotes pass).
 - [ ] **Step 4:** `graphify update .`; CHANGELOG row; commit `feat(agent): a candidate opens writes only under a lock marker for itself`.
 
 ### Task C6b: Finishing rule, record placement, P264 and P308
@@ -367,7 +360,7 @@ Rules:
 - The selector runs on every one of the five paths; under `ruleFinishing` neither the used list nor `init_file` is read.
 - The promote record is written, with the nonce of the lock marker it passed, after the last read under the write-open sign passed and right before the opening statement, on every planned opening path. `openWrites` already does this (`:1175` after `recheckOldSource` `:1161`); the implementer checks `openNoChannel` and `openOwnWrites` and moves `writeOpeningMarker` only if it is earlier there. `openOwnWrites` and `openNoChannel` keep the existing record's nonce; emergency records carry `""`.
 - `checkResume` writes the nonce of the marker when the marker names this server, never as a condition.
-- Under `ruleFinishing`, unreadable marker: see open item O2.
+- Under `ruleFinishing`, an unreadable marker refuses with P307 on every path (own-writes branch and `openNoChannel` included), never P308 or P264 (spec 5.2, clarification 2026-12-10).
 
 | Id | Text |
 |---|---|
@@ -375,9 +368,9 @@ Rules:
 | P309 (state inside P264) | `tidak lagi dikunci untuk promote ini (tanda kuncinya menunjuk %s)` |
 | P264 (changed, whole) | `server ini terkunci (read_only=ON, super_read_only=ON) dan tidak punya kanal replikasi, tetapi menyimpan catatan promote dari %s; agent ini tidak bisa membuktikan bahwa promote itu boleh dituntaskan, karena master lama itu %s; promote tidak dilanjutkan dan tidak ada yang diubah. Bila server ini master baru (aplikasi sudah menulis ke sini) dan master lama itu sudah dikarantina: administrator MySQL menjadikan server ini master dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master, di server ini; jangan pakai "Resync ulang", yang menyalin ulang server ini dari master yang dicatat panel dan membuang tulisan yang sudah masuk ke sini. Bila server lain yang menjadi master baru, ikuti jalan keluar di halaman replika server ini di panel ("Resync ulang" selagi master itu menyala)` |
 
-- [ ] **Step 1: Failing tests:** `TestMarkerRuleByStateEveryPath` (for each of the five paths: live record present → finishing rule, absent → first-opening rule; a path that reads the used list under a live record fails the test); `TestRerunAfterFailedOpeningNeverShowsP319` (record with n written, opening statement fails with the keep text, rerun: `lockedVerdict` and `verifyOldSource` pass on lock(me, n)); `TestRecordWrittenAfterLastRecheck` (a `restore` after a failing last read leaves no record and n unused); `TestAgentDeathBetweenRecordAndOpening` (crash point `before-open`, restart, rerun finishes; P319 never appears); `TestFinishingRuleOldRecordOnlyWithoutMarker`; `TestFinishingRuleUnreadableRefuses`; `TestOpenNoChannelNobodyP264` (P264 whole, verbatim, with P309); `TestOwnWritesNobodyP308`; `TestCheckResumeStoresNonceNotRequired`. Run `go test ./internal/agent/drivers/mysql/ -run 'TestMarkerRuleByState|TestRerunAfterFailedOpening|TestRecordWrittenAfterLastRecheck|TestAgentDeathBetween|TestFinishingRule|TestOpenNoChannelNobody|TestOwnWritesNobody|TestCheckResumeStoresNonce' -race -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 1: Failing tests:** `TestMarkerRuleByStateEveryPath` (for each of the five paths: live record present → finishing rule, absent → first-opening rule; a path that reads the used list under a live record fails the test); `TestRerunAfterFailedOpeningNeverShowsP319` (record with n written, opening statement fails with the keep text, rerun: `lockedVerdict` and `verifyOldSource` pass on lock(me, n)); `TestRecordWrittenAfterLastRecheck` (a `restore` after a failing last read leaves no record and n unused); `TestAgentDeathBetweenRecordAndOpening` (crash point `before-open`, restart, rerun finishes; P319 never appears); `TestFinishingRuleOldRecordOnlyWithoutMarker`; `TestFinishingRuleUnreadableRefuses` (each of the five paths, each P307 cause: P307 verbatim, no P308, no P264); `TestOpenNoChannelNobodyP264` (P264 whole, verbatim, with P309); `TestOwnWritesNobodyP308`; `TestCheckResumeStoresNonceNotRequired`. Run `go test ./internal/agent/drivers/mysql/ -run 'TestMarkerRuleByState|TestRerunAfterFailedOpening|TestRecordWrittenAfterLastRecheck|TestAgentDeathBetween|TestFinishingRule|TestOpenNoChannelNobody|TestOwnWritesNobody|TestCheckResumeStoresNonce' -race -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement.**
-- [ ] **Step 3:** Same → PASS; regression `flock "$MYSQLD_TEST_LOCK" go test ./internal/agent/drivers/mysql/ -run 'TestPromoteResumes|TestPromoteRerun|TestResumeUnproved|TestOpenNoChannel|TestOpenOwnWrites' -count=1 -timeout 9m`.
+- [ ] **Step 3:** Same → PASS; regression `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestPromoteResumes|TestPromoteRerun|TestResumeUnproved|TestOpenNoChannel|TestOpenOwnWrites' -count=1 -timeout 9m`.
 - [ ] **Step 4:** `graphify update .`; CHANGELOG row; commit `feat(agent): a candidate with a live promote record finishes only under its own lock`.
 
 ### Task C6c: Re-key a never-opened candidate to the new lock (P326)
@@ -392,13 +385,13 @@ Spec 5.2 "Penggantian nomor (revisi 4)"; section 6 row 20.
 - Consumes (C3): `addUsedNonce`, `WritePromoting`; (C6a, C6b): `markerRuleFor`, `firstOpeningCheck`, `finishingCheck`; existing `ownWrites`.
 - Produces: `func (d *Driver) rekeyRecord(j *jobs.Job, db *sql.DB, st PeerState, selfUUID string, rec Promoting, key string) (rekeyed bool, err error)`
 
-Rules: state = live record with nonce n, lock marker for this server with nonce n2 ≠ n. Re-key only when, on the same read: n2 passes every first-opening condition; both local flags ON; `ownWrites` against the old master's GTID set just read is empty (old master unreadable → no re-key). Order: `addUsedNonce(n)`, then the record rewritten with n2 (one file write), then P326 in the job log at info. Either write failing → refuse with its error, old record kept. Then the run continues under the first-opening rule. Own transactions → P308 (C6b). Any other failed condition → open item O1: stop and report.
+Rules: state = live record with nonce n, lock marker for this server with nonce n2 ≠ n. Re-key only when, on the same read: n2 passes every first-opening condition; both local flags ON; `ownWrites` against the old master's GTID set just read is empty (old master unreadable → no re-key). Order: `addUsedNonce(n)`, then the record rewritten with n2 (one file write), then P326 in the job log at info. Either write failing → refuse with its error, old record kept. Then the run continues under the first-opening rule. Own transactions → P308 (C6b). Any other failed condition refuses with the first-opening rule's text for that cause: old master's GTID set or marker unreadable → P307; n2 used → P319; start time → P321; P304 never (spec 5.2, clarification 2026-12-10). Local flags not both ON → open item O1: stop and report.
 
 | Id | Text |
 |---|---|
 | P326 (job log, info) | `catatan promote dari master lama %s berasal dari kunci promote sebelumnya yang sudah dibuka; server ini masih baca-saja dan tidak memuat transaksi sendiri, jadi catatan itu dipindah ke kunci promote yang baru dan promote dilanjutkan sebagai promote baru` |
 
-- [ ] **Step 1: Failing tests:** `TestRekeyNeverOpenedCandidate` (n into the list before the record write, P326 verbatim, then first opening passes); `TestRekeyRefusedWithOwnWrites` (P308); `TestRekeyRefusedFlagsOff`, `TestRekeyRefusedOldMasterUnreadable`, `TestRekeyRefusedUsedN2` (P319), `TestRekeyRefusedStartTime` (P321); `TestRekeyWriteFailureKeepsRecord`; `TestReplayOldLockNoRekey` (marker still n → finishing rule, no re-key). Run `go test ./internal/agent/drivers/mysql/ -run 'TestRekey|TestReplayOldLockNoRekey' -race -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 1: Failing tests:** `TestRekeyNeverOpenedCandidate` (n into the list before the record write, P326 verbatim, then first opening passes); `TestRekeyRefusedWithOwnWrites` (P308); `TestRekeyRefusedOldMasterUnreadable` (P307 verbatim, never P304), `TestRekeyRefusedMarkerUnreadable` (P307), `TestRekeyRefusedUsedN2` (P319), `TestRekeyRefusedStartTime` (P321), `TestRekeyNeverShowsP304` (every refusal cell of the table); `TestRekeyWriteFailureKeepsRecord`; `TestReplayOldLockNoRekey` (marker still n → finishing rule, no re-key). Run `go test ./internal/agent/drivers/mysql/ -run 'TestRekey|TestReplayOldLockNoRekey' -race -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement.**
 - [ ] **Step 3:** Same → PASS.
 - [ ] **Step 4:** `graphify update .`; CHANGELOG row; commit `feat(agent): move a never-opened candidate's record to the new lock`.
@@ -430,7 +423,7 @@ Rules:
 
 - [ ] **Step 1: Failing tests:** `TestGuardPromotedStepKeepsMarker`; `TestPanelQuarantineKeepsMarkerOnlyOnOwnRead` (lockedFor and candidate writable at lock address with lock uuid → keep; candidate read-only, other uuid, other address, MySQL down, no lock → `dbp-nobody`); `TestQuarantineOtherCallersWriteNobody` (listed replica, both `quarantineNeeded`, root `set-role quarantined`; writable M without lift, locked M through `liftGate`); `TestGuardQuarantinedUnreadableBitWritesNobody`; `TestOldQuarantinePinReadsNoKeep`; `TestGuardQuarantinedNormalRoundNoWrite`; `TestLeaveQuarantineClearsBit`; `TestRebuildEndWritesNobody`. Run `go test ./internal/agent/drivers/mysql/ -run 'TestGuardPromotedStepKeeps|TestPanelQuarantineKeeps|TestQuarantineOtherCallers|TestGuardQuarantined(Unreadable|NormalRound)|TestOldQuarantinePin|TestLeaveQuarantine|TestRebuildEndWritesNobody' -race -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement.**
-- [ ] **Step 3:** Same → PASS; real: `flock "$MYSQLD_TEST_LOCK" go test ./internal/agent/drivers/mysql/ -run 'TestQuarantine|TestSelfQuarantine|TestSettleRebuilt|TestRequarantine' -count=1 -timeout 9m`, and `TestMarkerQuarantineMySQLDownReal` (new: lock for A, MySQL down, quarantine under X, MySQL starts with the start lock: A's first opening gets P321 before the guard round, `dbp-nobody` after it).
+- [ ] **Step 3:** Same → PASS; real: `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestQuarantine|TestSelfQuarantine|TestSettleRebuilt|TestRequarantine' -count=1 -timeout 9m`, and `TestMarkerQuarantineMySQLDownReal` (new: lock for A, MySQL down, quarantine under X, MySQL starts with the start lock: A's first opening gets P321 before the guard round, `dbp-nobody` after it).
 - [ ] **Step 4: Keep the panel e2e green here, not later.** Run, one pattern per run under the flock, `TestE2ERootQuarantinesOpenedCandidate`, `TestE2ELockedCandidateWithoutChannelHasAnExit`, `TestE2EContinuePromoteWithCandidateWrites` in `./internal/panel/` with `-count=1 -timeout 9m`. A test that finished through the agent in a state of section 6 row 6 or 7 is changed in this task to take the root path its text names (P264 or P308), and the change is listed in the report.
 - [ ] **Step 5:** `graphify update .`; CHANGELOG row; commit `feat(agent): quarantine keeps the lock marker only for the candidate it read writable`.
 
@@ -469,8 +462,8 @@ Spec 12 "mysqld sungguhan bagian 1", "Ujung ke ujung yang harus tetap lulus", "U
 - Consumes: the e2e helpers in `internal/panel/e2e_helpers_test.go`; every agent change from C2 … C8.
 
 - [ ] **Step 1: Write the new tests** (each with M, A, B on the rig): `TestE2EMarkerVariant1` (lock M for A through the panel, `mysql.promote` planned straight to B → P304, nothing changed, promote to A finishes); `TestE2EMarkerVariant2` (after a finished promote to A and M's quarantine, B not repointed gets a direct planned promote → P324); `TestE2EMarkerS1` (A set `unassigned`, claimed again as replica of M, planned promote with `OldSource` M → P319); `TestE2EMarkerS2` (M locked for A, root `set-role quarantined` on M, one guard round: A → P324; after an emergency promote through the panel, A's row reads "Perlu diarahkan ulang" and "Arahkan sekarang" succeeds); `TestE2EMarkerS5` (B held without a channel, M quarantined with M's agent stopped: B → P264, the replica page shows P134k, the root path `set-role master` + `unlock-master` on B finishes); `TestE2EMarkerOldMasterWithoutMarker` (marker revoked to stand in for an old agent: P305, the panel unlocks M, "Ulangi dari tahap ini" finishes); `TestE2EMarkerRerunAfterFailedOpening` (D2: the opening statement fails after the record, rerun finishes, no P319); `TestE2EMarkerRekeyAfterUnlock` (section 6 row 20: restore holds A with its record, the panel unlocks M, "Ulangi dari tahap ini" relocks, A re-keys with P326 in the job log and finishes); `TestE2EMarkerPanelQuarantineThenContinue` (normal promote with the panel's quarantine first, A re-locked, "Teruskan promote" finishes through the agent); `TestE2EMarkerReusedMasterNoRestart` (a server rebuilt from quarantine, promoted, then locked again without a MySQL restart: the next promote passes).
-- [ ] **Step 2: Run each** `flock "$MYSQLD_TEST_LOCK" go test ./internal/panel/ -run 'TestE2EMarker<Name>' -count=1 -timeout 9m`; all PASS.
-- [ ] **Step 3: Must stay green:** `flock "$MYSQLD_TEST_LOCK" go test ./internal/panel/ -run '<pattern>' -count=1 -timeout 9m` for, one pattern per run: `TestE2EOpenMasterLeavingCandidateWrites|TestE2EContinuePromoteWithCandidateWrites`, `TestE2ESilentContinuationStopsAndAsks|TestE2ELockedCandidateWithoutChannelHasAnExit`, `TestE2ECancelThenDiscardUnderRootApproval|TestE2ERootQuarantinesOpenedCandidate`, `TestE2EUnprovedOpeningFinishes|TestE2EKeptPromoteLockThenUnlockLock`, `TestE2EMasterWithPersistedReadOnly|TestE2EUnlockOfferedOnOneZeroCandidate`, `TestE2EPromotePlanned|TestE2EPromoteEmergency`. A red one here goes back to the task that changed its behaviour.
+- [ ] **Step 2: Run each** `flock <lock> go test ./internal/panel/ -run 'TestE2EMarker<Name>' -count=1 -timeout 9m`; all PASS.
+- [ ] **Step 3: Must stay green:** `flock <lock> go test ./internal/panel/ -run '<pattern>' -count=1 -timeout 9m` for, one pattern per run: `TestE2EOpenMasterLeavingCandidateWrites|TestE2EContinuePromoteWithCandidateWrites`, `TestE2ESilentContinuationStopsAndAsks|TestE2ELockedCandidateWithoutChannelHasAnExit`, `TestE2ECancelThenDiscardUnderRootApproval|TestE2ERootQuarantinesOpenedCandidate`, `TestE2EUnprovedOpeningFinishes|TestE2EKeptPromoteLockThenUnlockLock`, `TestE2EMasterWithPersistedReadOnly|TestE2EUnlockOfferedOnOneZeroCandidate`, `TestE2EPromotePlanned|TestE2EPromoteEmergency`. A red one here goes back to the task that changed its behaviour.
 - [ ] **Step 4:** CHANGELOG row; commit `test(panel): end-to-end checks for the promote lock marker`.
 
 ### Task C10: README "Pembaruan" (P318)
@@ -508,7 +501,7 @@ Rules: on a master, `setReadOnly{on:false}` takes `promoteMu`, then the unlock s
 
 - [ ] **Step 1: Failing tests:** `TestSetReadOnlyOffTakesSignAndFlock` (order), `TestSetReadOnlyOffSignHeldP311`, `TestSetReadOnlyOffLockAppearedRefuses`. `go test ./internal/agent/drivers/mysql/ -run 'TestSetReadOnlyOff' -race -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement.**
-- [ ] **Step 3:** → PASS; `flock "$MYSQLD_TEST_LOCK" go test ./internal/panel/ -run 'TestE2EMasterWithPersistedReadOnly' -count=1 -timeout 9m` → PASS.
+- [ ] **Step 3:** → PASS; `flock <lock> go test ./internal/panel/ -run 'TestE2EMasterWithPersistedReadOnly' -count=1 -timeout 9m` → PASS.
 - [ ] **Step 4:** `graphify update .`; CHANGELOG row; commit `fix(agent): opening a master's writes takes the unlock sign and the lock flock`.
 
 ### Task C12: AG-4: a writable listed replica keeps the lock unless the master has its own transactions (P312, P313)
@@ -528,7 +521,7 @@ Rules: `listedVerdict` gains "the master holds transactions of its own". Without
 
 - [ ] **Step 1: Failing tests:** `TestListedWritableNoOwnTxKeepsLockP312`, `TestUnlockPromoteListedWritableP313`, `TestListedWritableWithOwnTxUnchanged`. `go test ./internal/agent/drivers/mysql/ -run 'TestListedWritable|TestUnlockPromoteListedWritable' -race -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement.**
-- [ ] **Step 3:** → PASS; `flock "$MYSQLD_TEST_LOCK" go test ./internal/panel/ -run 'TestE2EKeptPromoteLockThenUnlockLock' -count=1 -timeout 9m` → PASS.
+- [ ] **Step 3:** → PASS; `flock <lock> go test ./internal/panel/ -run 'TestE2EKeptPromoteLockThenUnlockLock' -count=1 -timeout 9m` → PASS.
 - [ ] **Step 4:** `graphify update .`; CHANGELOG row; commit `fix(agent): a writable listed replica keeps the lock when the master has no writes of its own`.
 
 ### Task C13: AG-5 and AG-8: panel text cleaned in `Pair`; malformed-message warnings rate-limited
@@ -572,4 +565,4 @@ Rules: when `cliMySQLHost` fails, `set-role master` from `unassigned` asks C5 wi
 
 - **Spec coverage.** 5.1 → C2, C3; 5.2 → C4, C6a, C6b, C6c; 5.3 items 1-2 → C5, items 3-5 → C7, items 6-7 → C8; 5.4 → C2 (`liftGate` only), C7; 5.5 S1-S5 → C6a, C7, C8, C9; section 6 rows → C9; section 8 versions → Review Focus 5; section 9 texts → C5, C6a-c, C8, C10; section 10 → C11-C14 (AG-3 none); section 12 measurements → C1, unit → C2-C8, real/e2e → C9; section 14 → Review Focus 1-3 with named tests.
 - **Proportion.** Signatures, rules, test names and assertions only; no bodies.
-- **Open items O1, O2** are the spec's own gaps; tasks stop on them rather than choose.
+- **Open item O1 (flags cause)** has no text by the controller's ruling; C6c stops on it rather than choose.
