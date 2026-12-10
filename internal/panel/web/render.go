@@ -196,6 +196,7 @@ var templateFuncs = template.FuncMap{
 	// T28 on the server page's missing-grants box (R-192).
 	"grantsUnknownText": func() string { return grants.TextUnknownGrants },
 	"lockedGrantText":   func() string { return grants.TextLockedGrant },
+	"replicaGrantText":  func() string { return grants.TextReplicaGrant },
 	"lockedHalfwayText": func() string { return grants.LockedHalfway },
 	// P72 on the same box for an account the panel will not quote (R87).
 	"grantsUnquotableText": func(adv grants.Advice) string {

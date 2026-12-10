@@ -273,6 +273,11 @@
 {{end}}</pre>
     <span>{{lockedHalfwayText}}.</span>
     {{if .Grants.Unknown}}<span>{{grantsUnknownText}}</span>{{end}}
+    {{else if and .Grants.Statements .ReplicaGrants}}
+    <span>Akun admin MySQL ini kurang hak. {{replicaGrantText}}</span>
+    <pre class="w-full overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">{{range .ReplicaGrants}}{{.}};
+{{end}}</pre>
+    {{if .Grants.Unknown}}<span>{{grantsUnknownText}}</span>{{end}}
     {{else if .Grants.Statements}}
     <span>Akun admin MySQL ini kurang hak. Jalankan perintah berikut di MySQL server ini (sebagai root), lalu klik <strong>Segarkan</strong>:</span>
     <pre class="w-full overflow-x-auto rounded-lg bg-base-200 p-3 text-xs">{{range .Grants.Statements}}{{.}};

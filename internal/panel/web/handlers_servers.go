@@ -194,6 +194,10 @@ type serverDetailPage struct {
 	// plain GRANT (error 1290); the page then shows the locked session
 	// (grants.LockedSession) in place of the plain statements.
 	LockedGrants []string
+	// ReplicaGrants: the live report says this server is pinned replica and
+	// not locked for everyone: the same recipe the agent's check gives
+	// (grants.ReplicaSession), the GRANT out of the binary log.
+	ReplicaGrants []string
 	CanPrepare   bool        // connected, no missing grants, not a replica
 	Connect      connectForm // the account form after a failed attempt
 	ActiveJob    *store.Job  // the server's unfinished job, if any
@@ -880,6 +884,8 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 			p.StartLock = newStartLockFacts(v.Snap)
 			if v.Snap != nil && v.Snap.ReadOnly && v.Snap.SuperReadOnly && len(p.Grants.Statements) > 0 && !p.Grants.Unquotable {
 				p.LockedGrants = grants.LockedSession(p.Grants.Statements)
+			} else if v.Snap != nil && v.Snap.RolePin == store.RoleReplica && len(p.Grants.Statements) > 0 && !p.Grants.Unquotable {
+				p.ReplicaGrants = grants.ReplicaSession(p.Grants.Statements)
 			}
 			p.ReportsDropped = reportsDroppedText(v.ReportsDropped)
 			if p.Probe != nil && v.Snap != nil && v.Snap.MySQLError != mysqlNotConnected {

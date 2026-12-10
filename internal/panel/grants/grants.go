@@ -317,6 +317,22 @@ func LockedSession(stmts []string) []string {
 	return append(out, "SET GLOBAL super_read_only = @dbpanel_sro", "SET GLOBAL read_only = @dbpanel_ro")
 }
 
+// ReplicaSession is the statements an operator runs, in one root session, on
+// a server pinned replica where root's plain GRANT is accepted: the GRANT
+// out of the binary log first, so that it is not a transaction of the
+// replica's own (a later promote reads that as own writes). It mirrors the
+// agent's preflight fix on a pinned replica (P289).
+func ReplicaSession(stmts []string) []string {
+	return append([]string{"SET SESSION sql_log_bin = 0"}, stmts...)
+}
+
+// TextReplicaGrant is said above the replica recipe; it is the sentence the
+// agent's preflight check gives for the same recipe (P289), written for the
+// panel page.
+const TextReplicaGrant = "Jalankan pernyataan berikut di MySQL server ini (sebagai root), semuanya dalam satu sesi " +
+	"(SET SESSION sql_log_bin = 0 menjaga GRANT itu di luar log biner, supaya tidak menjadi transaksi milik replika ini " +
+	"sendiri), lalu klik Segarkan:"
+
 // LockedHalfway is what to do when that session stops half-way or drops
 // (the agent's lockedGrantHalfway, word for word).
 const LockedHalfway = "Catat dulu dua nilai yang dijawab pernyataan pertama (SELECT @@global.read_only, " +

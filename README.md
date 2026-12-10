@@ -2241,7 +2241,12 @@ terakhir di sesi yang sama; bila sesinya terputus, kembalikan kedua nilai
 itu sebagai root di sesi baru: `SET GLOBAL super_read_only = <nilai kedua>;
 SET GLOBAL read_only = <nilai pertama>`. Bila yang dicatat 0 lalu 1,
 `super_read_only` berakhir 0, dan itu tidak apa-apa: aplikasi tetap bisa
-menulis seperti sebelumnya. Bila sebabnya `persisted_globals_load=OFF`: hapus
+menulis seperti sebelumnya. Pada server yang dipin replika dan tidak
+terkunci untuk semua, GRANT itu juga dijalankan di luar log biner, supaya
+bukan transaksi milik replika itu sendiri: halaman server di panel dan
+pemeriksaan agent memberi resep yang sama, `SET SESSION sql_log_bin = 0` lebih
+dulu, lalu pernyataan GRANT, semuanya dalam satu sesi. Bila sebabnya
+`persisted_globals_load=OFF`: hapus
 pengaturan itu dari konfigurasi MySQL server itu, mulai ulang MySQL di server
 itu, lalu jalankan promote lagi.
 
