@@ -1,7 +1,7 @@
 # Rencana 5b-3 bagian C: Tanda Kunci Promote di Master Lama (AG-1)
 
 - Tanggal: 2026-12-10
-- Status: rancangan **revisi 3**, belum ditinjau. Belum ada kode yang ditulis.
+- Status: rancangan **revisi 4**, belum ditinjau. Belum ada kode yang ditulis.
 - Asal: temuan AG-1 (Tinggi) dan AG-2 sampai AG-8 (Rendah) audit keamanan
   5b-3 area agent; rancangan baca-saja AG-1, yang mekanisme (e)-nya dipilih
   pemilik; keputusan pemilik untuk membangun perbaikan ini sekarang, sebelum
@@ -11,6 +11,9 @@
   (tanpa bentuk tanda karantina), memilih aturan menurut keadaan server,
   bukan tempat pemanggilan, menolak setiap pembacaan yang gagal, dan mengganti
   syarat restart MySQL dengan pembacaan waktu nyala MySQL (bagian 5.0).
+  Revisi 4 menambah penggantian nomor untuk kandidat yang terbukti belum
+  pernah membuka tulis (5.2), dan membuat karantina dari panel
+  mempertahankan tanda kunci dengan syarat yang sama dengan penjaga (5.3).
 - Dibangun di atas: cabang kerja pada kepala `e9f2ab4`. Kode agent tidak
   berubah sejak kepala yang diaudit (`806e16c`), jadi nomor baris audit dan
   rancangan baca-saja masih berlaku. Menambah, tidak mengganti, spek 5b-3 dan
@@ -27,7 +30,7 @@
 3. Untuk operator di hari biasa tidak ada tombol, kata sandi, restart, atau langkah baru. Promote terencana dan darurat berjalan seperti sekarang.
 4. Saat pembaruan: perbarui panel, lalu agent di semua server database, sebelum promote terencana pertama. Panel sudah menahan promote terencana selama versi agent berbeda.
 5. Promote terencana yang masih setengah jalan sebaiknya diselesaikan sebelum memperbarui. Bila tidak, promote itu ditolak sekali dan bisa diulang sesudah pembaruan.
-6. Beberapa promote setengah jalan yang langka tidak lagi dituntaskan agent, tetapi lewat perintah root yang sudah tertulis di halaman replika: promote darurat yang lalu dikunci lagi, dan promote yang server lamanya dikarantina dengan tangan atau selagi database-nya mati.
+6. Dua jenis promote setengah jalan tidak lagi dituntaskan agent, tetapi lewat perintah root yang sudah tertulis di halaman replika: promote darurat yang lalu dikunci lagi, dan promote terencana yang server barunya dikunci lagi sesudah server lamanya dikarantina dengan tangan, selagi database-nya mati, atau tanpa server baru terbaca bisa ditulis. Promote terencana yang biasa, juga bila server barunya dikunci lagi, tetap dituntaskan agent. Keduanya sudah jarang hari ini: butuh pembatalan atau kunci ulang di tengah promote.
 7. Risiko yang tersisa: beberapa detik bila karantina tidak bisa menulis catatannya; server yang agent-nya belum diperbarui; direktori agent yang dipulihkan dari cadangan lama; pengangkatan baca-saja sekejap di karantina yang langka; dan promote darurat yang memang tidak membaca server lama.
 8. Pekerjaan dibagi dua rencana: bagian 1 tanda kunci (AG-1), bagian 2 enam temuan kecil lain. Satu temuan kecil (antrean perintah yang bisa menunda penjaga) tetap tercatat sebagai risiko.
 9. Ada dua pertanyaan untuk pemilik di bagian 13; isi dokumen ditulis untuk jawaban yang disarankan.
@@ -206,8 +209,9 @@ Di dalam (e):
 
 - Bentuk tanda karantina `pq-<uuid>` dan penerimaan "dikarantina di bawah
   saya" dibuang, bersama uuid master baru yang dibawa karantina. Karantina
-  apa pun selain langkah penjaga yang melihat calon kuncinya sendiri bisa
-  ditulis menjadikan tanda `nobody`.
+  apa pun selain yang membaca calon kuncinya sendiri bisa ditulis (penjaga,
+  atau karantina panel dengan syarat yang sama sejak revisi 4) menjadikan
+  tanda `nobody`.
 - Aturan dipilih menurut keadaan: catatan hidup memilih aturan penuntasan di
   setiap jalur, juga `verifyOldSource` dan `recheckOldSource`.
 - Nomor kunci terpakai tersimpan di catatan promote itu sendiri, dan baru
@@ -289,19 +293,61 @@ dalam `openNoChannel`), agent membaca catatan promote-nya sekali per jalan:
 Di `recheckOldSource`, perubahan apa pun antara pembacaan awal dan akhir
 menjadi P306, lalu `restore` seperti sekarang.
 
+**Penggantian nomor (revisi 4).** Keadaan: ada catatan hidup dari M dengan
+nomor n, dan tanda adalah tanda kunci untuk server ini dengan nomor lain n2.
+Artinya kunci lama sudah dibuka dan M dikunci lagi untuk server ini. Agent
+mengganti nomor catatan dengan n2, lalu jalan itu berlanjut dengan aturan
+pembukaan pertama, **hanya bila semuanya terbukti** pada pembacaan yang sama:
+
+- n2 lolos semua syarat pembukaan pertama (belum terpakai, waktu nyala);
+- server ini baca-saja (kedua bendera ON) dan tidak memuat transaksi sendiri
+  terhadap M: set GTID server ini adalah bagian dari set GTID M yang baru
+  dibaca (`ownWrites` kosong). Bila M tidak bisa dibaca, tidak ada
+  penggantian.
+
+Urutannya: n masuk daftar nomor terpakai, lalu catatan ditulis ulang dengan
+n2 (satu tulisan berkas), lalu log P326. Bila salah satu tulisan gagal,
+promote ditolak dengan galatnya dan catatan lama tetap. Server yang pernah
+membuka tulis tetapi tidak memuat transaksi sendiri boleh lewat jalan ini:
+isinya sama dengan replika yang belum pernah membuka tulis, dan n2 adalah
+kunci baru untuk server ini juga. Server yang memuat transaksi sendiri tidak
+pernah lewat: ia tetap di aturan penuntasan dan mendapat P308. Penyerang
+tidak mendapat apa pun: n2 hanya ada bila agent M mengunci untuk server ini,
+dan hasilnya sama dengan pembukaan pertama tanpa catatan.
+
+Kapan ini terjadi, dibaca di kode: `openWrites` gagal sesudah catatan
+ditulis (`A/promote.go:1175-1192`), dan `restore` (`:1084-1140`) tidak bisa
+membuktikan server ini tanpa transaksi sendiri (M tidak terbaca), jadi server
+ini ditahan dengan catatannya. Bila terbukti, `restore` menghapus catatan
+(`clearHeld`) dan menjalankan replikasi lagi, dan tidak ada yang perlu
+diganti. Panel lalu membaca kandidat baca-saja dengan pekerjaan berakhir
+(`sentOver`), menulis P186, dan membuka kunci M lewat `promoteUndo`
+(`P/promote.go:1116-1151`, `P/promote_sent.go:710-735`): tanda menjadi
+`nobody`. **Ulangi dari tahap ini** memasang kunci baru dengan n2. Panel
+menolak replika yang ditahan sebagai kandidat promote baru (P135,
+`P/promote_view.go:360`), tetapi tanpa penggantian nomor, Ulangi yang
+sampai ke agent atau agent yang menemukan catatan sesudah mati di titik
+`before-open` (tahanan "found") akan terus ditolak.
+
 **Kapan catatan ditulis.** Di semua jalur pembukaan terencana, catatan
 (dengan nomornya) ditulis **sesudah** pembacaan terakhir di bawah tanda
 buka-tulis lolos, tepat sebelum pernyataan pembukaan. Pelaksana memindahkan
 `writeOpeningMarker` ke titik itu bila hari ini ia lebih awal. Jadi promote
 yang dibatalkan (`restore`) sebelum pembukaan tidak memakai kuncinya.
 
-**Urutan yang harus lolos (keputusan D2).** `openWrites` lolos pembacaan
-terakhir, menulis catatan bernomor n, lalu pernyataan pembukaan gagal;
-teks "keep" menyuruh menjalankan promote lagi. Jalan berikutnya: pemilih
-menemukan catatan hidup, jadi `lockedVerdict` dan `verifyOldSource` memakai
-aturan penuntasan, tanda kunci(A,n) diterima, dan P319 tidak pernah tampil
-untuk promote yang masih berjalan. Bila agent mati di antara menulis catatan
-dan pembukaan, sama.
+**Urutan yang harus lolos (keputusan D2).** Dua bentuk, dibaca di kode:
+
+- Kunci M masih berdiri (agent kandidat mati di antara catatan dan
+  pembukaan, atau teks "jalankan promote lagi" dari `openNoChannel` dan
+  `openOwnWrites`, `A/promote.go:419-421`, `:642-644`; panel tidak membuka
+  kunci selama pekerjaan "sebagian"). Jalan berikutnya: pemilih menemukan
+  catatan hidup, `lockedVerdict` dan `verifyOldSource` memakai aturan
+  penuntasan, tanda kunci(A,n) diterima, P319 tidak tampil.
+- Kunci M sudah dibuka panel dan dipasang lagi dengan n2: penggantian nomor
+  di atas.
+
+`openOwnWrites` menulis ulang catatan yang ada (`:632-638`); ia
+mempertahankan nomor catatan lama.
 
 **Tidak berubah:** `checkResume` dan aturan 1a untuk server yang sudah bisa
 ditulis, P158, semua jalur darurat, bukti (ii).
@@ -330,10 +376,21 @@ tidak ada berkas kunci. Karantina menghapus berkas kunci dan menulis
    kunci baru: `nobody`, tanpa pengangkatan. Galat hanya dicatat.
 3. **Karantina.** Satu bit disimpan bersama pin karantina, ditulis dalam
    langkah yang sama: "tanda kunci dipertahankan untuk kandidat". Bit itu
-   hanya ditulis oleh `guardPromotedStep`, yaitu penjaga yang membaca calon
-   kuncinya sendiri bisa ditulis; tanda tidak disentuh, tanpa pengangkatan.
-   Setiap karantina lain (replika dalam daftar yang bisa ditulis, kedua tempat
-   `quarantineNeeded`, karantina panel, karantina dengan MySQL mati,
+   ditulis hanya bila agent M sendiri, dengan MySQL M menyala, membaca calon
+   kunci yang masih berdiri bisa ditulis, di alamat yang dicatat kunci, dengan
+   server_uuid sama dengan `CandidateUUID` kunci. Dua tempat memenuhinya:
+   `guardPromotedStep`, dan `mysql.quarantine` dari panel bila `lockedFor`
+   benar (kunci untuk master baru itu, `A/quarantine.go:97-110`) dan
+   pembacaan master baru oleh karantina itu sendiri di alamat kunci memenuhi
+   syarat tadi. Tanda tidak disentuh, tanpa pengangkatan. Panel tidak bisa
+   memalsukannya: yang dipercaya hanya pembacaan agent M atas calon itu, dan
+   calon yang bisa ditulis sudah master baru. Dibaca di kode, langkah karantina
+   panel berjalan tepat sesudah langkah promote (`P/promote.go:98`, `:848-870`,
+   `:1355`), jadi pada promote yang biasa ia hampir selalu mendahului penjaga;
+   tanpa tempat kedua ini, setiap kunci ulang kandidat yang biasa berakhir di
+   jalan root. Setiap karantina lain (replika dalam daftar yang bisa ditulis,
+   kedua tempat `quarantineNeeded`, karantina panel tanpa syarat itu,
+   karantina dengan MySQL mati,
    `set-role quarantined` root, pin karantina dari agent lama) tidak menulis
    bit itu. Dengan MySQL menyala dan M bisa ditulis, `nobody` ditulis lalu
    `persistReadOnly`; bila M terkunci, `persistReadOnly` lalu `nobody` lewat
@@ -392,12 +449,12 @@ berubah oleh rencana ini.
 
 | # | Alur | Tanda di M | Hasil |
 |---|---|---|---|
-| 1 | Promote terencana normal ke A | Kunci(A,n); tetap sesudah karantina oleh penjaga | Lolos; catatan bernomor n ditulis tepat sebelum pembukaan; karantina tanpa tulis tanda |
+| 1 | Promote terencana normal ke A | Kunci(A,n); tetap sesudah karantina oleh panel atau penjaga, karena agent M membaca A bisa ditulis | Lolos; catatan bernomor n ditulis tepat sebelum pembukaan; karantina tanpa tulis tanda |
 | 2 | **Ulangi dari tahap ini** sebelum titik tak kembali, sesudah restart agent M, MySQL M atau panel | Kunci(A,n) | Lolos bila A belum menulis catatan. Bila sudah, A punya catatan hidup: aturan penuntasan. MySQL M yang terkunci tanpa kunci start: `init_file` tidak berperan |
 | 3 | Pembukaan gagal sesudah catatan ditulis, lalu promote dijalankan lagi | Kunci(A,n) | Lolos dengan aturan penuntasan; tidak ada P319 |
 | 4 | Sesudah titik tak kembali: kandidat bisa ditulis | tidak disyaratkan | `checkResume`, aturan 1a tidak berubah |
-| 5 | Kandidat terencana dikunci lagi, dengan transaksi sendiri (**Teruskan promote**) atau tanpa kanal, M dikarantina penjaganya di bawah A | Kunci(A,n) | Lolos dengan catatan hidup |
-| 6 | Sama, tetapi M dikarantina root, oleh panel, atau selagi MySQL M mati | `nobody` (*baru*) | **Jalan root**: P308 atau P264, lalu halaman replika (P134k) |
+| 5 | Kandidat terencana dikunci lagi, dengan transaksi sendiri (**Teruskan promote**) atau tanpa kanal, M dikarantina panel atau penjaganya selagi A terbaca bisa ditulis | Kunci(A,n) | Lolos dengan catatan hidup |
+| 6 | Sama, tetapi M dikarantina root, selagi MySQL M mati, atau tanpa A terbaca bisa ditulis (karantina tertunda dikirim sesudah A dikunci lagi) | `nobody` (*baru*) | **Jalan root**: P308 atau P264, lalu halaman replika (P134k) |
 | 7 | Promote darurat ke B, B dikunci lagi tanpa kanal, M kembali | `nobody` atau tanda lama (*baru*) | **Jalan root**: P264/P309, P186, P134k. Tetap otomatis bila M tidak punya tanda (agent lama) |
 | 8 | **Batalkan promote**, **Buka kunci promote**, **Buka master**, pembukaan penjaga di tenggat | `nobody` (*baru*) | Pembukaan tidak berubah |
 | 9 | Promote darurat, master mati | tidak dibaca | Tidak berubah |
@@ -411,11 +468,14 @@ berubah oleh rencana ini.
 | 17 | **Buka kunci master**, **Perbaiki pengaturan tersimpan** | tidak disentuh | AG-2 (bagian 2 rencana) |
 | 18 | Root `set-role quarantined` di M saat kunci untuk A berdiri, A belum membuka tulis | `nobody` (*baru*) | A ditolak dengan P324, tetap replika M; jalan keluarnya disebut P324 |
 | 19 | Varian 1 dan 2 AG-1, AG-c18, S1 | | Ditolak (P304, P319, P321, P324) |
+| 20 | `openWrites` gagal sesudah catatan, `restore` menahan (M tak terbaca), panel membuka kunci, **Ulangi dari tahap ini** mengunci lagi | Kunci(A,n2) | *Baru*: penggantian nomor bila A baca-saja tanpa transaksi sendiri (P326); bila tidak, P308. Jalan biasa tetap **Start replika** dulu (P135) |
 
 **Alur jujur yang kini berakhir di jalan root (keputusan D1).** Baris 6 dan 7.
 Keduanya promote setengah jalan yang servernya sudah membuka tulis lalu
-dikunci lagi, dan master lamanya dikarantina bukan oleh langkah penjaga yang
-melihat server itu. Jalan keluar masing-masing benar dan bernama:
+dikunci lagi, dan master lamanya dikarantina tanpa agent M membaca server
+itu bisa ditulis (root, MySQL M mati, karantina tertunda). Promote terencana
+yang biasa tidak termasuk: karantina panel dan penjaga sama-sama membaca
+kandidat yang sudah bisa ditulis. Jalan keluar masing-masing benar dan bernama:
 
 - P264 (tanpa kanal) menyebut perintahnya langsung, dan halaman replika
   server itu menampilkan P134k dengan perintah yang sama (`heldExit` memilih
@@ -438,7 +498,7 @@ lolos.
 | Kunci untuk A berdiri | A saja, sekali per nomor | calon tunggal kunci itu |
 | Kunci berakhir dibuka (penjaga, panel, root) | tidak ada | `nobody` |
 | `lock-master` root | tidak ada | `nobody`; tidak menimpa kunci kandidat |
-| Dikarantina penjaga di bawah A (normal) | A dengan catatan hidup bernomor n | A master baru; A yang sudah tuntas tidak punya catatan hidup dan n terpakai |
+| Dikarantina panel atau penjaga selagi A terbaca bisa ditulis (normal) | A dengan catatan hidup bernomor n | A master baru; A yang sudah tuntas tidak punya catatan hidup dan n terpakai |
 | Dikarantina dengan cara lain | tidak ada, sesudah penjaga menulis `nobody` | R3 untuk detik sebelumnya |
 | Dikarantina dengan MySQL mati, MySQL lalu menyala | tidak ada pembukaan pertama | waktu nyala di tanda berbeda (P321) |
 | Bekas karantina, dibangun ulang | tidak ada | `nobody` |
@@ -528,7 +588,10 @@ P322, P323 dan P330 tidak dipakai rencana ini.
 - **P309**, keadaan di P264:
   `tidak lagi dikunci untuk promote ini (tanda kuncinya menunjuk %s)`.
 - **P264, berubah** (penutupnya). Utuh:
-  `server ini terkunci (read_only=ON, super_read_only=ON) dan tidak punya kanal replikasi, tetapi menyimpan catatan promote dari %s; agent ini tidak bisa membuktikan bahwa promote itu boleh dituntaskan, karena master lama itu %s; promote tidak dilanjutkan dan tidak ada yang diubah. Bila master lama itu sudah dikarantina dan tidak ada server lain yang menjadi master, administrator MySQL menjadikan server ini master dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master, di server ini. Jangan pakai "Resync ulang" untuk server ini: itu membuang tulisan yang sudah masuk ke sini. Penjelasan lengkapnya ada di halaman replika server ini di panel`
+  `server ini terkunci (read_only=ON, super_read_only=ON) dan tidak punya kanal replikasi, tetapi menyimpan catatan promote dari %s; agent ini tidak bisa membuktikan bahwa promote itu boleh dituntaskan, karena master lama itu %s; promote tidak dilanjutkan dan tidak ada yang diubah. Bila server ini master baru (aplikasi sudah menulis ke sini) dan master lama itu sudah dikarantina: administrator MySQL menjadikan server ini master dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master, di server ini; jangan pakai "Resync ulang", yang menyalin ulang server ini dari master yang dicatat panel dan membuang tulisan yang sudah masuk ke sini. Bila server lain yang menjadi master baru, ikuti jalan keluar di halaman replika server ini di panel ("Resync ulang" selagi master itu menyala)`
+  Kedua cabang sama dengan P134k: "Resync ulang" P134k adalah jalan untuk
+  server yang bukan master baru, dan "jalan terakhir" P134k adalah jalan untuk
+  server yang menjadi master baru.
 - **P310**, master, `lockForPromote`:
   `tanda kunci promote untuk kandidat %s tidak bisa dipasang di MySQL server ini (%s); master tidak dikunci`
 - **P316**, CLI `unlock-master`, sesudah pesan selesai yang ada:
@@ -548,6 +611,9 @@ P322, P323 dan P330 tidak dipakai rencana ini.
   `master lama %s tidak dikunci untuk server ini (tanda kunci promote-nya menunjuk tidak satu server pun): kunci promote-nya sudah dibuka, atau master itu sudah dikarantina karena server lain menjadi master. Promote ditolak; server ini tidak diubah dan tetap replika master lama itu. Bila master itu masih master: jalankan promote terencana lagi dari halaman masternya. Bila server lain sudah menjadi master lewat panel: buka halaman replika server ini; bila barisnya "Perlu diarahkan ulang", tekan "Arahkan sekarang". Bila server lain dijadikan master dengan perintah root di luar panel: hubungi administrator MySQL untuk menyambungkan server ini ke master baru itu. Jangan jadikan server ini master`
 - **P325** (keputusan D3), kandidat, daftar nomor terpakai tidak terbaca:
   `daftar kunci promote yang sudah dipakai server ini (%s) tidak bisa dibaca (%v); tanpa daftar itu agent tidak bisa memastikan kunci ini belum pernah dipakai. Promote ditolak dan tidak ada yang diubah di server ini. Jangan hapus atau ganti berkas itu dengan salinan lama. Jalankan promote terencana ke replika lain dari halaman masternya, atau minta administrator memeriksa disk server ini`
+
+- **P326** (revisi 4), kandidat, log pekerjaan (info), penggantian nomor:
+  `catatan promote dari master lama %s berasal dari kunci promote sebelumnya yang sudah dibuka; server ini masih baca-saja dan tidak memuat transaksi sendiri, jadi catatan itu dipindah ke kunci promote yang baru dan promote dilanjutkan sebagai promote baru`
 
 P311 sampai P315 (bagian 2 rencana) tetap seperti revisi 2, di bagian 10.
 
@@ -588,7 +654,7 @@ P311 sampai P315 (bagian 2 rencana) tetap seperti revisi 2, di bagian 10.
   tetap menyebut calon terakhir dengan nomornya. Bila master itu kemudian
   dibuat baca-saja dengan tangan, calon itu bisa naik sekali, hanya bila belum
   pernah memakai nomor itu.
-- **R3.** Karantina selain langkah penjaga atas calon kunci, selagi MySQL M
+- **R3.** Karantina tanpa agent M membaca calon kunci bisa ditulis, selagi MySQL M
   menyala dan tanpa restart sesudahnya, yang tidak bisa menulis `nobody`
   (pengangkatan gagal, agent M berhenti tepat sesudah menulis pin, putaran
   tertunda antrean AG-3, atau `set-role quarantined` root selagi MySQL
@@ -669,7 +735,18 @@ kode apa pun.**
   `nobody` bila bit tidak ada atau tak terbaca, juga sesudah agent restart.
 - `settleRebuilt` dan `set-role` dari `quarantined` menghapus bit; akhir
   bangun ulang menulis `nobody`.
-- P264, P304 sampai P310, P316 sampai P319, P321, P324, P325 kata demi kata.
+- Penggantian nomor: lolos untuk catatan n, tanda kunci(saya,n2), baca-saja,
+  tanpa transaksi sendiri (n masuk daftar sebelum catatan ditulis ulang, P326
+  di log); tidak lolos dengan transaksi sendiri (P308), dengan bendera tidak
+  ON, dengan M tak terbaca, dengan n2 terpakai (P319), dengan waktu nyala
+  berbeda (P321); tulisan daftar atau catatan gagal: catatan lama tetap.
+  Penyerang yang mengirim ulang promote lama dengan kunci lama tidak
+  mendapat penggantian (tanda tidak menyebut nomor baru).
+- Karantina panel: bit ditulis hanya dengan `lockedFor`, MySQL menyala, dan
+  calon terbaca bisa ditulis di alamat kunci dengan uuid kunci; panel yang
+  menyebut calon yang masih baca-saja, uuid lain, atau alamat lain mendapat
+  `nobody`.
+- P264, P304 sampai P310, P316 sampai P319, P321, P324 sampai P326 kata demi kata.
 - Setiap pelaksana palsu promote yang ada berbalik ke "tanda kunci saya,
   nomor baru, tanpa kunci start" sebagai bawaan.
 
@@ -697,7 +774,10 @@ disebut teksnya, dan perubahan itu dicatat di laporan pelaksana.
 P324); S1 (P319); S2 (P324, lalu **Arahkan sekarang** sesudah promote darurat
 lewat panel); S5 (P264, P134k, jalan root tuntas); master dengan tanda
 dicabut (P305, lalu **Ulangi dari tahap ini** tuntas); urutan D2 (pembukaan
-gagal sesudah catatan, promote dijalankan lagi, tuntas).
+gagal sesudah catatan, promote dijalankan lagi, tuntas); baris 20 bagian 6
+(Ulangi sesudah panel membuka kunci, tuntas lewat penggantian nomor); promote
+biasa dengan karantina panel lebih dulu, lalu A dikunci lagi dan **Teruskan
+promote** tuntas lewat agent.
 
 **Bagian 2.** Unit: AG-2 urutan kunci, tanda dipegang (P311), kunci muncul di
 antara; AG-4 di penjaga (P312) dan `unlockPromote` (P313); AG-5 sampai AG-8;
@@ -754,7 +834,7 @@ tulisan akun SUPER.
 - **Bagian 1** (rencana pertama): tanda, nomor, waktu nyala, aturan kandidat
   menurut keadaan, aturan master lama, karantina dan penjaganya, CLI
   `lock-master`/`unlock-master`, P264, P304 sampai P310, P316 sampai P319,
-  P321, P324, P325, README P318. Verifikasinya berdiri sendiri (bagian 12).
+  P321, P324 sampai P326, README P318. Verifikasinya berdiri sendiri (bagian 12).
 - **Bagian 2** (rencana kedua, sesudah bagian 1): AG-2, AG-4 sampai AG-8,
   P311 sampai P315.
 - Diserahkan: nama fungsi pembantu; bentuk berkas daftar nomor dan bit
