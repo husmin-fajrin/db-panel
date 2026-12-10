@@ -299,7 +299,8 @@ func (a *app) renderSettings(w http.ResponseWriter, r *http.Request, status int,
 		a.Logger.Warn("load telegram settings", "err", err)
 		p.TelegramChanged = true
 	} else {
-		p.TelegramChanged = telegramChange(f, "", chat, kinds)
+		base, _ := a.Store.GetSetting(store.SettingPanelBaseURL)
+		p.TelegramChanged = telegramChange(f, "", chat, base, kinds)
 	}
 	p.Flash = flash
 	p.Notice = notices[r.URL.Query().Get("pesan")]
@@ -386,10 +387,12 @@ const msgTokenDropped = "Token bot yang Anda ketik tidak disimpan dan tidak dita
 
 // telegramChange reports whether a save of f with the bot token field
 // token changes where alerts go or silences some (spec 5.1): a bot token
-// filled in, a chat id other than chat, or a kind on in kinds (as stored:
-// a kind not listed is on) turned off. Turning a kind on is not one.
-func telegramChange(f settingsForm, token, chat string, kinds map[string]bool) bool {
-	if token != "" || f.ChatID != chat {
+// filled in, a chat id other than chat, a base URL of the alert links
+// other than base (WB-1: every alert links to it), or a kind on in kinds
+// (as stored: a kind not listed is on) turned off. Turning a kind on is
+// not one.
+func telegramChange(f settingsForm, token, chat, base string, kinds map[string]bool) bool {
+	if token != "" || f.ChatID != chat || f.BaseURL != base {
 		return true
 	}
 	for _, k := range monitor.AllKinds() {
@@ -439,7 +442,7 @@ func (a *app) saveSettings(w http.ResponseWriter, r *http.Request) {
 	// A post that carried a token says so (P88): the next save without
 	// it keeps the stored token and, when the token was the only
 	// Telegram change, asks no confirmation.
-	if telegramChange(f, token, prevChat, prevKinds) &&
+	if telegramChange(f, token, prevChat, prev.PanelBaseURL, prevKinds) &&
 		!a.consumeConfirmOr(w, r, r.PostFormValue("confirm_token"), ActTelegram, auditSettings, 0, true, func() {
 			saved, _ := a.tokenSaved()
 			msg := msgConfirmInvalid

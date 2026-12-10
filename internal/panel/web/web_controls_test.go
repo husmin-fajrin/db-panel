@@ -837,7 +837,7 @@ func TestLightButtonsCarryDialogTexts(t *testing.T) {
 	save := `<button type="submit" class="btn btn-primary" data-confirm-action="telegram_settings" data-confirm-kind="settings" ` +
 		`data-confirm-id="0" data-confirm-light="1" data-confirm-text="` + msgTelegramConfirm + `"`
 	rec = s.do("GET", "/settings", nil, s.cookie())
-	wantBody(t, rec, save+` data-confirm-when-changed="token chat_id kinds">Simpan pengaturan</button>`)
+	wantBody(t, rec, save+` data-confirm-when-changed="token chat_id kinds base_url">Simpan pengaturan</button>`)
 	// Shown again after a refused range with a new chat id: the stored
 	// one differs, so the dialog always opens.
 	rec = s.do("POST", "/settings", withToken(t, s.env, with(validSettings(), "check_every", "5"), web.ActTelegram, "settings", 0),

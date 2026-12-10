@@ -927,12 +927,48 @@ func TestTelegramChangeNeedsConfirm(t *testing.T) {
 	}
 }
 
+// TestBaseURLChangeNeedsConfirm (WB-1): the address the alert links point
+// to is a Telegram change like the chat id: a save that changes it is
+// refused with 403 without a telegram_settings token and stores nothing;
+// with a window token it is saved; a save that leaves it unchanged needs
+// none, and the page asks the browser to confirm when it changes.
+func TestBaseURLChangeNeedsConfirm(t *testing.T) {
+	e := telegramBaseline(t)
+	c := e.cookie()
+	stored := func() string {
+		v, _ := e.st.GetSetting(store.SettingPanelBaseURL)
+		return v
+	}
+	before := stored()
+	changed := with(validSettings(), "base_url", "https://panel-rs.example.net")
+	for _, tok := range []string{"", "salah"} {
+		f := with(changed)
+		if tok != "" {
+			f.Set("confirm_token", tok)
+		}
+		rec := e.do("POST", "/settings", f, c)
+		wantCode(t, rec, http.StatusForbidden)
+		wantBody(t, rec, msgConfirmInvalid)
+		if got := stored(); got != before {
+			t.Fatalf("base URL after a refused save = %q, want %q", got, before)
+		}
+	}
+	wantCode(t, e.do("POST", "/settings", with(validSettings(), "lag", "120"), c), http.StatusSeeOther)
+	rec := e.do("GET", "/settings", nil, c)
+	wantBody(t, rec, `data-confirm-when-changed="token chat_id kinds base_url"`)
+	wantCode(t, e.do("POST", "/settings", with(changed,
+		"confirm_token", windowToken(t, e.env, web.ActTelegram, "settings", 0, c)), c), http.StatusSeeOther)
+	if got := stored(); got != "https://panel-rs.example.net" {
+		t.Fatalf("base URL after a confirmed save = %q", got)
+	}
+}
+
 // TestOtherSettingsSaveNeedsNoConfirm (spec 5.1): a save that changes only
 // a threshold, or only turns a kind on, needs no token; neither does the
 // first save of the defaults (no chat id, every kind on).
 func TestOtherSettingsSaveNeedsNoConfirm(t *testing.T) {
 	fresh := settingsEnv(t)
-	defaults := with(validSettings(), "chat_id", "")
+	defaults := with(validSettings(), "chat_id", "", "base_url", "")
 	defaults["kinds"] = monitor.AllKinds()
 	wantCode(t, fresh.do("POST", "/settings", defaults, fresh.cookie()), http.StatusSeeOther)
 
@@ -1058,7 +1094,7 @@ func TestRefusedTokenOnlySaysTokenDropped(t *testing.T) {
 		wantCode(t, rec, http.StatusForbidden)
 		wantBody(t, rec, msgTokenNotKept, `name="lag" value="120"`,
 			// The browser asks again once the token is typed again.
-			`data-confirm-when-changed="token chat_id kinds"`)
+			`data-confirm-when-changed="token chat_id kinds base_url"`)
 		wantNoBody(t, rec, newToken, "tokenBaru", botToken, "rahasiaBot", "ulangi konfirmasi")
 		if strings.Contains(between(rec.Body.String(), `name="token"`, ">"), "value=") {
 			t.Errorf("token field has a value: %s", between(rec.Body.String(), `name="token"`, ">"))
