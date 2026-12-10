@@ -412,9 +412,22 @@ func (w *webCerts) getCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error
 // pin is the SPKI pin of the certificate in use.
 func (w *webCerts) pin() string { return w.active().pin }
 
+// uiCipherSuites are the TLS 1.2 suites of the UI listener: ECDHE with an
+// AEAD (AES-GCM, ChaCha20-Poly1305), for ECDSA and RSA certificates. No CBC
+// or SHA-1 suite (WB-6); OpenSSL 1.0.2 clients keep ECDHE-GCM. TLS 1.3
+// suites are not configurable and stay as Go has them.
+var uiCipherSuites = []uint16{
+	tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+	tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+	tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+	tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+	tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+	tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+}
+
 // tlsConfig is the UI listener's TLS configuration.
 func (w *webCerts) tlsConfig() *tls.Config {
-	return &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: w.getCertificate}
+	return &tls.Config{MinVersion: tls.VersionTLS12, CipherSuites: uiCipherSuites, GetCertificate: w.getCertificate}
 }
 
 // info describes the certificate in use; CANeedsReinstall holds from a web
