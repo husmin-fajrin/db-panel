@@ -10,6 +10,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -984,4 +985,78 @@ func TestHoldCandidateSkipNotPersisted(t *testing.T) {
 	if !replicaStopped(t, r.rdb) {
 		t.Error("replication runs after the refusal; want it stopped")
 	}
+}
+
+// TestPromoteFailingOnHeldSignLeavesHoldCommandAlone (re-review N1): the
+// hold command holds the candidate's open sign (parked just before it
+// writes its hold record) when a promote fails at once with P130.
+// The promote must not start replication, nor remove the hold or the
+// promote record; afterwards the server is held, both flags ON,
+// replication not running, and the promote record is on file.
+func TestPromoteFailingOnHeldSignLeavesHoldCommandAlone(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+	parked, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	// Parked after the lock statements, before the hold record is written
+	// (the sign is held, no record lock is).
+	t.Cleanup(mysql.SetFlagExec(func(e mysql.Execer) mysql.Execer {
+		return &parkExec{Execer: e, parked: parked, release: release, once: &once}
+	}))
+	holdDone := make(chan proto.Response, 1)
+	// The hold command takes promoteMu, checks that no promote request is
+	// pending, takes the sign and parks, all in the window between the
+	// promote handler's release of promoteMu and its request registering.
+	t.Cleanup(mysql.SetPromoteCrash(func(stage string) {
+		if stage != "after-release" {
+			return
+		}
+		go func() { holdDone <- r.holdResp() }()
+		select {
+		case <-parked:
+		case <-time.After(60 * time.Second):
+			t.Error("the hold command did not reach its lock statements")
+		}
+	}))
+	p := r.params(proto.PromotePlanned)
+	left := 600
+	p.LockRemainingSec = &left
+	d := r.run(p)
+	close(release)
+	if resp := <-holdDone; !resp.OK {
+		t.Fatalf("hold = %+v", resp.Error)
+	}
+	if d.OK || !strings.Contains(d.Error, "dipegang sambungan lain") {
+		t.Errorf("promote = ok %v, %q; want P130", d.OK, d.Error)
+	}
+	if _, ok := r.holdRecord(); !ok {
+		t.Error("the hold record is gone")
+	}
+	if sro, ro := readOnly(t, r.rdb); !sro || !ro {
+		t.Errorf("flags super_read_only=%v read_only=%v; want both ON", sro, ro)
+	}
+	time.Sleep(time.Second)
+	if got := replState(t, r.rdb); got != "receiver OFF, applier OFF" {
+		t.Errorf("replication: %s; want it not running", got)
+	}
+}
+
+// parkExec parks the caller after the statement that sets read_only ON
+// (the second statement of LockWrites) once, until release is closed.
+type parkExec struct {
+	mysql.Execer
+	parked  chan struct{}
+	release chan struct{}
+	once    *sync.Once
+}
+
+func (p *parkExec) ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	res, err := p.Execer.ExecContext(ctx, q, args...)
+	if err == nil && strings.Contains(q, "read_only = ON") && !strings.Contains(q, "super_read_only") {
+		p.once.Do(func() {
+			close(p.parked)
+			<-p.release
+		})
+	}
+	return res, err
 }

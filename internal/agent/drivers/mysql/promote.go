@@ -134,6 +134,9 @@ func (d *Driver) registerPromoteJob(reg *commands.Registry) {
 			return nil, &commands.ParamError{Msg: "server ini masih membawa kunci start dari karantina dan kunci itu tidak bisa dilepas: " +
 				err.Error() + "; promote ditolak"}
 		}
+		// The window between the release (which took promoteMu) and the
+		// registration of the request: a test stands the hold command here.
+		crashPoint("after-release")
 		lockBy := promoteLockBy(p, d.now())
 		id, err := d.startPromoteJob(func(j *jobs.Job) (any, error) {
 			res, err := d.promote(j, h, p, lockBy)
@@ -1071,6 +1074,16 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 	// and held until the opening statements are done (promote_open.go).
 	// Held by another session: cancelled, replication started again (P130).
 	sc, err := d.openingConn(ctx, h)
+	if _, held := errors.AsType[signHeldError](err); held {
+		// Another session holds the sign: the hold command (which stops
+		// replication, locks and writes its hold record under it) or
+		// another opener. This run cannot tell what that session has done
+		// or will do, so it restores nothing: no replication started, no
+		// hold or promote record removed (re-review N1).
+		j.Logf("error", "promote dibatalkan: %v", err)
+		d.warn("promote cancelled: the open sign is held by another session; replication and records left as they are", "err", err)
+		return 0, "", err
+	}
 	if err != nil {
 		return 0, "", restore(err)
 	}
