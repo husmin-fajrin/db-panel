@@ -1201,12 +1201,13 @@ func (g *gateRig) setBackup(b *proto.BackupState) {
 // current generation is judged.
 func TestOldGenReportIsUnknown(t *testing.T) {
 	g := newGateRig(t)
+	was := g.backupGenNow()
 	if err := g.e.st.SetServerBackup(g.m.id, "/srv/backup-baru", 0); err != nil {
 		t.Fatal(err)
 	}
 	cur := g.backupGenNow()
-	if cur != "2" {
-		t.Fatalf("generation after two saves = %s, want 2", cur)
+	if cur == was || cur == "0" {
+		t.Fatalf("generation after a save of another folder = %s (was %s), want a new one", cur, was)
 	}
 	for _, b := range []proto.BackupState{
 		{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10},
@@ -1233,7 +1234,7 @@ func TestOldGenReportIsUnknown(t *testing.T) {
 	wantRow(t, g.row(GatePromotePlanned, "backup"), GateRed, "Folder cadangan master db-master tidak berisi berkas.", wantG8f)
 	// A generation that is no decimal number, or one that would parse to
 	// the current one, is another generation all the same.
-	for _, gen := range []string{"02", "+2", " 2", "2 ", "x"} {
+	for _, gen := range []string{"0" + cur, "+" + cur, " " + cur, cur + " ", "x"} {
 		g.setBackup(&proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10, Gen: gen})
 		if got := g.row(GatePromotePlanned, "backup"); got.Status == GateGreen || !got.NeedsAck {
 			t.Errorf("gen %q: row %+v, want T8 with the tick", gen, got)
@@ -1261,11 +1262,12 @@ func TestFolderChangedWhileMasterOfflineAsksTick(t *testing.T) {
 		}
 	}
 	// The folder is saved again while the agent is away.
+	was := g.backupGenNow()
 	if err := g.e.st.SetServerBackup(g.m.id, "/srv/backup-baru", 0); err != nil {
 		t.Fatal(err)
 	}
 	for _, b := range []*proto.BackupState{
-		{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10, Gen: "1"},
+		{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10, Gen: was},
 		nil,
 	} {
 		v := g.goodView("master")
@@ -1419,20 +1421,24 @@ func TestBackupGenNeverLoosensRow(t *testing.T) {
 func TestBackupGenFolderSetAgain(t *testing.T) {
 	g := newGateRig(t) // /srv/backup at gen 1
 	first := g.backupGenNow()
+	var mid string
 	for _, dir := range []string{"/srv/other", "/srv/backup"} {
 		if err := g.e.st.SetServerBackup(g.m.id, dir, 0); err != nil {
 			t.Fatal(err)
 		}
+		if mid == "" {
+			mid = g.backupGenNow()
+		}
 	}
 	last := g.backupGenNow()
-	if first != "1" || last != "3" {
-		t.Fatalf("generations %s, %s; want 1, 3", first, last)
+	if first == mid || mid == last || first == last || first == "0" {
+		t.Fatalf("generations %s, %s, %s; want three different ones", first, mid, last)
 	}
 	g.setBackup(&proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10, Gen: first})
 	if got := g.row(GatePromotePlanned, "backup"); got.Detail != wantT8 || !got.NeedsAck {
 		t.Fatalf("late report of the first A: %+v, want T8 with the tick", got)
 	}
-	g.setBackup(&proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10, Gen: "2"})
+	g.setBackup(&proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 60, NewestSize: 10, Gen: mid})
 	if got := g.row(GatePromotePlanned, "backup"); got.Detail != wantT8 || !got.NeedsAck {
 		t.Fatalf("report of B: %+v, want T8 with the tick", got)
 	}

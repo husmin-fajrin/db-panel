@@ -61,13 +61,18 @@ func TestTwoQuickSavesDistinct(t *testing.T) {
 	if srv.BackupGen != 0 {
 		t.Fatalf("new server: backup gen %d, want 0", srv.BackupGen)
 	}
+	// PC-4: a change of folder draws a new random generation, not the old
+	// one plus 1 (a restored panel.db that rewound the counter could then
+	// match a state the agent still holds); the same folder keeps it.
+	prev, consecutive, changes := srv.BackupGen, 0, 0
+	seen := map[int64]bool{0: true}
 	for i, c := range []struct {
 		dir    string
 		maxAge int
-		gen    int64
+		change bool
 	}{
-		{"/srv/a", 48, 1}, {"/srv/b", 48, 2}, {"/srv/b", 48, 2}, {"/srv/b", 24, 2},
-		{"/srv/a", 24, 3}, {"", 24, 4}, {"", 48, 4}, {"/srv/a", 48, 5},
+		{"/srv/a", 48, true}, {"/srv/b", 48, true}, {"/srv/b", 48, false}, {"/srv/b", 24, false},
+		{"/srv/a", 24, true}, {"", 24, true}, {"", 48, false}, {"/srv/a", 48, true},
 	} {
 		if err := s.SetServerBackup(srv.ID, c.dir, c.maxAge); err != nil {
 			t.Fatal(err)
@@ -76,14 +81,28 @@ func TestTwoQuickSavesDistinct(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.BackupGen != c.gen || got.BackupDir != c.dir || got.BackupMaxAgeHours != c.maxAge {
-			t.Fatalf("save %d (%q, %d): dir %q, max age %d, gen %d; want gen %d",
-				i+1, c.dir, c.maxAge, got.BackupDir, got.BackupMaxAgeHours, got.BackupGen, c.gen)
+		if got.BackupDir != c.dir || got.BackupMaxAgeHours != c.maxAge {
+			t.Fatalf("save %d (%q, %d): dir %q, max age %d", i+1, c.dir, c.maxAge, got.BackupDir, got.BackupMaxAgeHours)
 		}
+		switch {
+		case !c.change && got.BackupGen != prev:
+			t.Fatalf("save %d (%q, %d) kept the folder: gen %d -> %d", i+1, c.dir, c.maxAge, prev, got.BackupGen)
+		case c.change && (got.BackupGen <= 0 || seen[got.BackupGen]):
+			t.Fatalf("save %d (%q): gen %d is not a new positive value (seen %v)", i+1, c.dir, got.BackupGen, seen)
+		case c.change:
+			changes++
+			if got.BackupGen == prev+1 {
+				consecutive++
+			}
+		}
+		seen[got.BackupGen], prev = true, got.BackupGen
 		list, err := s.ListServers()
 		if err != nil || len(list) != 1 || list[0].BackupGen != got.BackupGen {
 			t.Fatalf("ListServers = %+v, %v", list, err)
 		}
+	}
+	if consecutive == changes {
+		t.Fatalf("every one of %d changes was the previous generation plus 1: the generation is still a counter", changes)
 	}
 	// A refused save (unknown server) moves nothing.
 	if err := s.SetServerBackup(srv.ID+100, "/srv/c", 48); !errors.Is(err, ErrNotFound) {

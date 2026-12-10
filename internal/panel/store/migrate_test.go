@@ -394,7 +394,7 @@ func TestMigration0013Columns(t *testing.T) {
 
 // TestMigration0017AddsBackupGen: 0017 adds servers.backup_gen (0 by
 // default) to a schema-16 database whose servers keep their folder; the
-// next save of another folder moves it to 1; the migration runs once.
+// next save of another folder moves it to a new positive value; the migration runs once.
 func TestMigration0017AddsBackupGen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "panel.db")
 	db := openAtVersion(t, path, 16)
@@ -420,8 +420,9 @@ func TestMigration0017AddsBackupGen(t *testing.T) {
 		if i > 0 {
 			wantDir = "/srv/backup-0"
 		}
-		if srv.BackupDir != wantDir || srv.BackupGen != int64(i) {
-			t.Fatalf("open %d: dir %q, gen %d; want %s, %d", i, srv.BackupDir, srv.BackupGen, wantDir, i)
+		// 0 after the migration; a random positive value after a save (PC-4).
+		if srv.BackupDir != wantDir || (i == 0 && srv.BackupGen != 0) || (i > 0 && srv.BackupGen <= 0) {
+			t.Fatalf("open %d: dir %q, gen %d; want %s, gen 0 then positive", i, srv.BackupDir, srv.BackupGen, wantDir)
 		}
 		if err := s.SetServerBackup(1, fmt.Sprintf("/srv/backup-%d", i), 48); err != nil {
 			t.Fatal(err)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1821,22 +1822,37 @@ func TestConfigureSendsBackupGen(t *testing.T) {
 	if p := ma.lastConfig(); p.BackupGen != "0" || p.BackupFolder != "" {
 		t.Fatalf("never saved: OnOnline sent folder %q gen %q, want \"\", \"0\"", p.BackupFolder, p.BackupGen)
 	}
-	for _, c := range []struct{ dir, want string }{
-		{"/srv/backup/mysql", "1"}, {"/srv/backup/other", "2"}, {"/srv/backup/other", "2"},
+	// Each save of another folder sends the new generation (random, PC-4),
+	// the same folder the same one.
+	last := "0"
+	for _, c := range []struct {
+		dir    string
+		change bool
+	}{
+		{"/srv/backup/mysql", true}, {"/srv/backup/other", true}, {"/srv/backup/other", false},
 	} {
 		if err := r.st.SetServerBackup(mID, c.dir, 48); err != nil {
 			t.Fatal(err)
 		}
+		srv, err := r.st.GetServer(mID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := strconv.FormatInt(srv.BackupGen, 10)
+		if c.change == (want == last) || want == "0" {
+			t.Fatalf("save of %s: stored generation %s after %s (change %v)", c.dir, want, last, c.change)
+		}
+		last = want
 		r.m.ConfigureServer(context.Background(), mID)
 		r.settle()
-		if p := ma.lastConfig(); p.BackupFolder != c.dir || p.BackupGen != c.want {
-			t.Fatalf("ConfigureServer sent folder %q gen %q, want %s gen %s", p.BackupFolder, p.BackupGen, c.dir, c.want)
+		if p := ma.lastConfig(); p.BackupFolder != c.dir || p.BackupGen != want {
+			t.Fatalf("ConfigureServer sent folder %q gen %q, want %s gen %s", p.BackupFolder, p.BackupGen, c.dir, want)
 		}
 	}
 	r.m.Reconfigure()
 	r.settle()
-	if got := ma.lastConfig().BackupGen; got != "2" {
-		t.Fatalf("Reconfigure sent gen %q, want 2", got)
+	if got := ma.lastConfig().BackupGen; got != last {
+		t.Fatalf("Reconfigure sent gen %q, want %s", got, last)
 	}
 	if got := ra.lastConfig().BackupGen; got != "0" {
 		t.Fatalf("replica: Reconfigure sent gen %q, want 0", got)
@@ -1855,13 +1871,18 @@ func TestConfigureServerKeepsCurrentBackupGen(t *testing.T) {
 	if err := r.st.SetServerBackup(mID, "/srv/backup", 48); err != nil {
 		t.Fatal(err)
 	}
+	srvRow, err := r.st.GetServer(mID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g1 := strconv.FormatInt(srvRow.BackupGen, 10)
 	snap := masterSnap(srcUUID + ":1-100")
-	snap.Backup = &proto.BackupState{Status: proto.BackupUnreadable, Reason: proto.BackupReasonTimeout, Gen: "1"}
+	snap.Backup = &proto.BackupState{Status: proto.BackupUnreadable, Reason: proto.BackupReasonTimeout, Gen: g1}
 	ma := r.agent(mID, true, snap).attach()
 	kept := func(what string) {
 		t.Helper()
-		if b := r.view(mID).Snap.Backup; b == nil || b.Status != proto.BackupUnreadable || b.Gen != "1" {
-			t.Fatalf("%s: backup state %+v, want the timeout under gen 1 kept", what, b)
+		if b := r.view(mID).Snap.Backup; b == nil || b.Status != proto.BackupUnreadable || b.Gen != g1 {
+			t.Fatalf("%s: backup state %+v, want the timeout under the first generation kept", what, b)
 		}
 	}
 	release := ma.holdConfigures()

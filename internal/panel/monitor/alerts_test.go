@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -4078,24 +4079,36 @@ func TestRelockAlertWithinOneInterval(t *testing.T) {
 func TestBackupStaleIgnoresOtherBackupGen(t *testing.T) {
 	r := newRig(t)
 	mID, _ := r.master("db-master")
-	if err := r.st.SetServerBackup(mID, "/srv/backup", 48); err != nil { // gen 1
+	genNow := func() string {
+		srv, err := r.st.GetServer(mID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strconv.FormatInt(srv.BackupGen, 10)
+	}
+	if err := r.st.SetServerBackup(mID, "/srv/backup", 48); err != nil {
 		t.Fatal(err)
 	}
+	g1 := genNow()
 	h := int64(3600)
-	stale := &proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 50 * h, NewestSize: 100, Gen: "1"}
+	stale := &proto.BackupState{Status: proto.BackupOK, NewestAgeSec: 50 * h, NewestSize: 100, Gen: g1}
 	snap := masterSnap(srcUUID + ":1-100")
 	snap.Backup = stale
 	ma := r.agent(mID, true, snap).attach()
 	ma.send()
 	a := r.openAlert(mID, KindBackupStale)
 
-	// The folder is changed (gen 2); a late fresh report of the old one
+	// The folder is changed (a new generation); a late fresh report of the old one
 	// does not close the alert.
 	if err := r.st.SetServerBackup(mID, "/srv/backup-baru", 48); err != nil {
 		t.Fatal(err)
 	}
+	g2 := genNow()
+	if g2 == g1 {
+		t.Fatal("a save of another folder kept the generation")
+	}
 	ma.setSnap(func(s *proto.HealthSnapshot) {
-		s.Backup = &proto.BackupState{Status: proto.BackupOK, NewestAgeSec: h, NewestSize: 100, Gen: "1"}
+		s.Backup = &proto.BackupState{Status: proto.BackupOK, NewestAgeSec: h, NewestSize: 100, Gen: g1}
 	})
 	ma.send()
 	if got := r.openAlert(mID, KindBackupStale); got.ID != a.ID || got.Message != a.Message {
@@ -4103,21 +4116,21 @@ func TestBackupStaleIgnoresOtherBackupGen(t *testing.T) {
 	}
 	// The current generation's fresh report closes it.
 	ma.setSnap(func(s *proto.HealthSnapshot) {
-		s.Backup = &proto.BackupState{Status: proto.BackupOK, NewestAgeSec: h, NewestSize: 100, Gen: "2"}
+		s.Backup = &proto.BackupState{Status: proto.BackupOK, NewestAgeSec: h, NewestSize: 100, Gen: g2}
 	})
 	ma.send()
 	if r.isOpen(mID, KindBackupStale) {
 		t.Fatal("a fresh report under the current generation left backup_stale open")
 	}
 	// A late empty report of the old folder does not open one.
-	ma.setSnap(func(s *proto.HealthSnapshot) { s.Backup = &proto.BackupState{Status: proto.BackupNone, Gen: "1"} })
+	ma.setSnap(func(s *proto.HealthSnapshot) { s.Backup = &proto.BackupState{Status: proto.BackupNone, Gen: g1} })
 	ma.send()
 	if r.isOpen(mID, KindBackupStale) {
 		t.Fatal("a late empty report of the old folder opened backup_stale")
 	}
 	// The current generation's empty report opens it; one without a
 	// generation is judged as before (closes when fresh).
-	ma.setSnap(func(s *proto.HealthSnapshot) { s.Backup = &proto.BackupState{Status: proto.BackupNone, Gen: "2"} })
+	ma.setSnap(func(s *proto.HealthSnapshot) { s.Backup = &proto.BackupState{Status: proto.BackupNone, Gen: g2} })
 	ma.send()
 	r.openAlert(mID, KindBackupStale)
 	ma.setSnap(func(s *proto.HealthSnapshot) {

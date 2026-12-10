@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -363,10 +364,16 @@ func TestBackupCardAfterSaveForgetsOldReport(t *testing.T) {
 func TestBackupCardOldBackupGen(t *testing.T) {
 	e, mon, srv := backupEnv(t)
 	c := e.cookie()
+	var gens []string
 	for _, dir := range []string{"/var/backups/lama", "/var/backups/mysql"} {
 		if err := e.st.SetServerBackup(srv.ID, dir, 24); err != nil {
 			t.Fatal(err)
 		}
+		row, err := e.st.GetServer(srv.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gens = append(gens, strconv.FormatInt(row.BackupGen, 10))
 	}
 	card := func(gen string) string {
 		t.Helper()
@@ -376,12 +383,12 @@ func TestBackupCardOldBackupGen(t *testing.T) {
 		wantCode(t, rec, http.StatusOK)
 		return backupCardOf(t, rec.Body.String())
 	}
-	for _, gen := range []string{"1", "x"} {
+	for _, gen := range []string{gens[0], "x"} {
 		if got := card(gen); !strings.Contains(got, "Belum ada laporan dari agent.") || strings.Contains(got, "Berkas terbaru") {
 			t.Errorf("gen %q: card\n%s", gen, got)
 		}
 	}
-	for _, gen := range []string{"2", ""} {
+	for _, gen := range []string{gens[1], ""} {
 		if got := card(gen); !strings.Contains(got, "Berkas terbaru: 1 jam lalu, 4 KB.") {
 			t.Errorf("gen %q: card\n%s", gen, got)
 		}
