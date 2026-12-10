@@ -282,6 +282,9 @@ dalam `openNoChannel`), agent membaca catatan promote-nya sekali per jalan:
   memang menyala dengan kunci start). Selain itu: cabang "master
   sebenarnya" P308, `openNoChannel` P264 dengan P309, jalur lain P304 atau
   P324 seperti di bawah.
+  *Klarifikasi 2026-12-10:* tanda yang tak terbaca di aturan penuntasan
+  ditolak dengan P307, di semua jalur, seperti di aturan pembukaan pertama;
+  tidak pernah dibaca "tidak ada", dan tidak pernah P308 atau P264.
 - **Tidak ada catatan hidup: aturan pembukaan pertama.** Wajib semuanya:
   - tanda kunci dengan uuid server ini. Tanda kunci untuk server lain menjadi
     P304, `nobody` P324, tidak ada tanda P305, tak terbaca P307;
@@ -311,7 +314,12 @@ promote ditolak dengan galatnya dan catatan lama tetap. Server yang pernah
 membuka tulis tetapi tidak memuat transaksi sendiri boleh lewat jalan ini:
 isinya sama dengan replika yang belum pernah membuka tulis, dan n2 adalah
 kunci baru untuk server ini juga. Server yang memuat transaksi sendiri tidak
-pernah lewat: ia tetap di aturan penuntasan dan mendapat P308. Penyerang
+pernah lewat: ia tetap di aturan penuntasan dan mendapat P308.
+*Klarifikasi 2026-12-10:* bila penggantian tidak bisa berjalan karena sebab
+lain, penolakannya memakai teks yang sudah diberikan aturan pembukaan pertama
+untuk sebab yang sama (set GTID atau tanda master lama tak terbaca: P307;
+nomor terpakai: P319; waktu nyala: P321). P304 tidak pernah tampil di sana,
+dan tidak ada id teks baru. Penyerang
 tidak mendapat apa pun: n2 hanya ada bila agent M mengunci untuk server ini,
 dan hasilnya sama dengan pembukaan pertama tanpa catatan.
 
