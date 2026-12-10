@@ -668,3 +668,180 @@ func TestPromoteLockFlockExcludesAcrossOpens(t *testing.T) {
 		t.Errorf("flock file removed: %v", err)
 	}
 }
+
+const (
+	nonceA = "0123456789abcdef"
+	nonceB = "fedcba9876543210"
+)
+
+func writeRaw(t *testing.T, dir, name, content string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestPromotingWithoutNonceReads: an older agent's record has no nonce and
+// reads with Nonce == ""; a nonce round-trips; a nonce that is not 16 hex
+// is an unreadable record.
+func TestPromotingWithoutNonceReads(t *testing.T) {
+	dir := pinDir(t, "replica", "10.0.0.1:3306")
+	p := mustPins(t, dir)
+	writeRaw(t, dir, mysql.PromotingFile, `{"mode":"planned","old_source":"10.0.0.1:3306","at":"2026-12-10T10:00:00Z"}`)
+	m, ok, err := p.ReadPromoting()
+	if err != nil || !ok || m.Nonce != "" || m.OldSource != "10.0.0.1:3306" {
+		t.Fatalf("ReadPromoting old record = %+v, %v, %v", m, ok, err)
+	}
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: "10.0.0.1:3306", At: at, Nonce: nonceA}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pinFile(t, dir, mysql.PromotingFile); !strings.Contains(got, `"nonce":"`+nonceA+`"`) {
+		t.Errorf("record = %s; want the nonce", got)
+	}
+	m, ok, err = p.ReadPromoting()
+	if err != nil || !ok || m.Nonce != nonceA {
+		t.Errorf("ReadPromoting = %+v, %v, %v", m, ok, err)
+	}
+	writeRaw(t, dir, mysql.PromotingFile, `{"mode":"planned","old_source":"10.0.0.1:3306","at":"2026-12-10T10:00:00Z","nonce":"zz"}`)
+	if _, _, err := p.ReadPromoting(); err == nil {
+		t.Error("ReadPromoting accepted a nonce that is not 16 hex")
+	}
+}
+
+// TestNonceUsedFromRecordAndList: a nonce is used when the record on file
+// carries it or the list holds it.
+func TestNonceUsedFromRecordAndList(t *testing.T) {
+	dir := pinDir(t, "replica", "10.0.0.1:3306")
+	p := mustPins(t, dir)
+	if used, err := p.NonceUsed(nonceA); err != nil || used {
+		t.Fatalf("NonceUsed on a fresh agent = %v, %v", used, err)
+	}
+	if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: "10.0.0.1:3306", At: time.Now(), Nonce: nonceA}); err != nil {
+		t.Fatal(err)
+	}
+	if used, err := p.NonceUsed(nonceA); err != nil || !used {
+		t.Errorf("NonceUsed(record's nonce) = %v, %v", used, err)
+	}
+	if used, err := p.NonceUsed(nonceB); err != nil || used {
+		t.Errorf("NonceUsed(other) = %v, %v", used, err)
+	}
+	writeRaw(t, dir, mysql.UsedNoncesFile, nonceB+"\n")
+	if used, err := p.NonceUsed(nonceB); err != nil || !used {
+		t.Errorf("NonceUsed(listed nonce) = %v, %v", used, err)
+	}
+}
+
+// TestUsedNoncesMissingIsEmpty: no list file is an empty list.
+func TestUsedNoncesMissingIsEmpty(t *testing.T) {
+	p := mustPins(t, pinDir(t, "replica", "10.0.0.1:3306"))
+	if used, err := p.NonceUsed(nonceA); err != nil || used {
+		t.Errorf("NonceUsed without a list = %v, %v", used, err)
+	}
+}
+
+// TestUsedNoncesCorruptIsError: a list that exists but is not a plain list
+// of nonces, or a path that cannot be read, is an error, never empty.
+func TestUsedNoncesCorruptIsError(t *testing.T) {
+	for name, content := range map[string]string{
+		"junk line":      nonceB + "\nbukan-nomor\n",
+		"short nonce":    "abc\n",
+		"upper case":     strings.ToUpper(nonceB) + "\n",
+		"two on a line":  nonceA + " " + nonceB + "\n",
+		"binary garbage": "\x00\xff\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := pinDir(t, "replica", "10.0.0.1:3306")
+			p := mustPins(t, dir)
+			writeRaw(t, dir, mysql.UsedNoncesFile, content)
+			if used, err := p.NonceUsed(nonceA); err == nil || used {
+				t.Errorf("NonceUsed = %v, %v; want an error", used, err)
+			}
+			// The nonce listed before the bad line must not be taken as the answer either.
+			if _, err := p.NonceUsed(nonceB); err == nil {
+				t.Error("NonceUsed(nonce before the bad line) gave no error")
+			}
+		})
+	}
+	t.Run("directory", func(t *testing.T) {
+		dir := pinDir(t, "replica", "10.0.0.1:3306")
+		p := mustPins(t, dir)
+		if err := os.Mkdir(filepath.Join(dir, mysql.UsedNoncesFile), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.NonceUsed(nonceA); err == nil {
+			t.Error("NonceUsed accepted a directory")
+		}
+	})
+	t.Run("record unreadable", func(t *testing.T) {
+		dir := pinDir(t, "replica", "10.0.0.1:3306")
+		p := mustPins(t, dir)
+		writeRaw(t, dir, mysql.PromotingFile, "{")
+		if used, err := p.NonceUsed(nonceA); err == nil || used {
+			t.Errorf("NonceUsed with a corrupt record = %v, %v; want an error", used, err)
+		}
+	})
+}
+
+// TestLiveRecordCases: the live record of an old master.
+func TestLiveRecordCases(t *testing.T) {
+	const old = "10.0.0.1:3306"
+	t0 := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	rec := mysql.Promoting{Mode: "planned", OldSource: old, At: t0, Nonce: nonceA}
+	cases := []struct {
+		name     string
+		role     string
+		record   *mysql.Promoting
+		rawRec   string
+		promoted *mysql.Promoted
+		rawProm  string
+		ask      string
+		want     bool
+		wantErr  bool
+	}{
+		{name: "no record", role: "replica", ask: old},
+		{name: "record", role: "replica", record: &rec, ask: old, want: true},
+		{name: "case insensitive", role: "replica", record: &mysql.Promoting{Mode: "planned", OldSource: "DB-1.example:3306", At: t0}, ask: "db-1.EXAMPLE:3306", want: true},
+		{name: "other old source", role: "replica", record: &rec, ask: "10.0.0.2:3306"},
+		{name: "role master", role: "master", record: &rec, ask: old},
+		{name: "promoted same source newer", role: "replica", record: &rec, promoted: &mysql.Promoted{At: t0.Add(time.Minute), OldSource: old}, ask: old},
+		{name: "promoted same source equal", role: "replica", record: &rec, promoted: &mysql.Promoted{At: t0, OldSource: old}, ask: old},
+		{name: "promoted older", role: "replica", record: &rec, promoted: &mysql.Promoted{At: t0.Add(-time.Minute), OldSource: old}, ask: old, want: true},
+		{name: "promoted other source", role: "replica", record: &rec, promoted: &mysql.Promoted{At: t0.Add(time.Hour), OldSource: "10.0.0.2:3306"}, ask: old, want: true},
+		{name: "record unreadable", role: "replica", rawRec: "{", ask: old, wantErr: true},
+		{name: "promoted unreadable", role: "replica", record: &rec, rawProm: "{", ask: old, wantErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := pinDir(t, c.role, old)
+			p := mustPins(t, dir)
+			if c.record != nil {
+				if err := p.WritePromoting(*c.record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.rawRec != "" {
+				writeRaw(t, dir, mysql.PromotingFile, c.rawRec)
+			}
+			if c.promoted != nil {
+				if err := p.WritePromoted(*c.promoted); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.rawProm != "" {
+				writeRaw(t, dir, mysql.PromotedFile, c.rawProm)
+			}
+			m, ok, err := p.LiveRecord(c.ask)
+			if (err != nil) != c.wantErr || ok != c.want {
+				t.Fatalf("LiveRecord = %+v, %v, %v; want ok=%v err=%v", m, ok, err, c.want, c.wantErr)
+			}
+			if ok && m.OldSource == "" {
+				t.Errorf("LiveRecord true without the record: %+v", m)
+			}
+		})
+	}
+}

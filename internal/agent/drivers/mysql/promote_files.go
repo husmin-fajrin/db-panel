@@ -34,6 +34,10 @@ const (
 	// replica: only with it does mysql.promote resume on a writable
 	// server.
 	PromotingFile = "promoting"
+	// UsedNoncesFile lists, one per line, the lock nonces this server has
+	// spent: the nonce of every promote record that ClearHoldAndPromoting
+	// ended. It is written like a pin file and never pruned.
+	UsedNoncesFile = "promote-used-nonces"
 )
 
 // LockFlockFile, beside LockFile, is flocked by every writer of the promote
@@ -198,6 +202,10 @@ type Promoting struct {
 	ConnID    uint64
 	Boot      int64
 	Opened    bool
+	// Nonce is the lock nonce (16 lower-case hex) of the promote lock marker
+	// this promotion was allowed by; "" for an emergency promote and for an
+	// older agent's record.
+	Nonce string
 }
 
 type promotingJSON struct {
@@ -207,6 +215,7 @@ type promotingJSON struct {
 	ConnID    uint64 `json:"conn_id,omitempty"`
 	Boot      int64  `json:"mysqld_boot,omitempty"`
 	Opened    bool   `json:"opened,omitempty"`
+	Nonce     string `json:"nonce,omitempty"`
 }
 
 // writePromotingFile writes the promote record's JSON (synced); tests
@@ -224,7 +233,7 @@ func (p *Pins) WritePromoting(m Promoting) error {
 // writePromoting is WritePromoting; the caller holds recMu.
 func (p *Pins) writePromoting(m Promoting) error {
 	return writePromotingFile(p.path(PromotingFile), promotingJSON{Mode: m.Mode, OldSource: m.OldSource, At: m.At.UTC().Format(time.RFC3339),
-		ConnID: m.ConnID, Boot: m.Boot, Opened: m.Opened})
+		ConnID: m.ConnID, Boot: m.Boot, Opened: m.Opened, Nonce: m.Nonce})
 }
 
 // MarkPromotingOpened rewrites the marker on file with Opened set
@@ -262,7 +271,121 @@ func (p *Pins) ReadPromoting() (Promoting, bool, error) {
 	if err != nil || v.OldSource == "" {
 		return Promoting{}, false, fmt.Errorf("%s tidak valid", p.path(PromotingFile))
 	}
-	return Promoting{Mode: v.Mode, OldSource: v.OldSource, At: at, ConnID: v.ConnID, Boot: v.Boot, Opened: v.Opened}, true, nil
+	if v.Nonce != "" && !validNonce(v.Nonce) {
+		return Promoting{}, false, fmt.Errorf("%s tidak valid: nomor kunci rusak", p.path(PromotingFile))
+	}
+	return Promoting{Mode: v.Mode, OldSource: v.OldSource, At: at, ConnID: v.ConnID, Boot: v.Boot, Opened: v.Opened, Nonce: v.Nonce}, true, nil
+}
+
+// validNonce reports whether s is a lock nonce: 16 lower-case hex digits.
+func validNonce(s string) bool {
+	if len(s) != 16 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// maxUsedNoncesSize bounds the used-nonce list (and what is written to it).
+const maxUsedNoncesSize = 1 << 20
+
+// readUsedNonces reads the used-nonce list; a missing file is an empty list.
+// A file that exists but cannot be read, or holds anything but nonces one
+// per line, is an error, never an empty list.
+func (p *Pins) readUsedNonces() ([]string, error) {
+	path := p.path(UsedNoncesFile)
+	content, ok, err := readTrustedFile(path, maxUsedNoncesSize)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
+	var out []string
+	for _, line := range strings.Split(content, "\n") {
+		if line == "" {
+			continue
+		}
+		if !validNonce(line) {
+			return nil, fmt.Errorf("%s tidak valid: baris bukan nomor kunci", path)
+		}
+		out = append(out, line)
+	}
+	return out, nil
+}
+
+// NonceUsed reports whether nonce is spent on this server: it is the nonce
+// of the promote record on file or is in the used-nonce list. A record or a
+// list that exists but cannot be read is an error, never "not used".
+func (p *Pins) NonceUsed(nonce string) (bool, error) {
+	list, err := p.readUsedNonces()
+	if err != nil {
+		return false, err
+	}
+	m, ok, err := p.ReadPromoting()
+	if err != nil {
+		return false, err
+	}
+	if ok && m.Nonce != "" && m.Nonce == nonce {
+		return true, nil
+	}
+	return slices.Contains(list, nonce), nil
+}
+
+// addUsedNonce appends nonce to the used-nonce list (written like a pin
+// file, synced); one already listed is left as it is. A list that cannot be
+// read, or would pass its size bound, is an error and nothing is written.
+func (p *Pins) addUsedNonce(nonce string) error {
+	if !validNonce(nonce) {
+		return errors.New("nomor kunci rusak, tidak dicatat sebagai terpakai")
+	}
+	list, err := p.readUsedNonces()
+	if err != nil {
+		return err
+	}
+	if slices.Contains(list, nonce) {
+		return nil
+	}
+	list = append(list, nonce)
+	body := strings.Join(list, "\n")
+	if len(body)+1 > maxUsedNoncesSize {
+		return fmt.Errorf("%s penuh: tidak bisa menambah nomor", p.path(UsedNoncesFile))
+	}
+	return writePin(p.path(UsedNoncesFile), body)
+}
+
+// LiveRecord is the live promote record of the old master oldSource
+// (host:port, compared case-insensitively): the record exists, names
+// oldSource, this server's role is replica, and no Promoted record names
+// the same old source with At equal or later than the record's. A record,
+// Promoted file or role that cannot be read is an error, never false.
+func (p *Pins) LiveRecord(oldSource string) (Promoting, bool, error) {
+	m, ok, err := p.ReadPromoting()
+	if err != nil || !ok {
+		return Promoting{}, false, err
+	}
+	if !strings.EqualFold(m.OldSource, oldSource) {
+		return Promoting{}, false, nil
+	}
+	role, err := p.roleErr()
+	if err != nil {
+		return Promoting{}, false, err
+	}
+	if role != roleReplica {
+		return Promoting{}, false, nil
+	}
+	pr, ok, err := p.ReadPromoted()
+	if err != nil {
+		return Promoting{}, false, err
+	}
+	if ok && strings.EqualFold(pr.OldSource, m.OldSource) && !pr.At.Before(m.At) {
+		return Promoting{}, false, nil
+	}
+	return m, true, nil
 }
 
 // ClearPromoting removes the marker; none is not an error. It takes

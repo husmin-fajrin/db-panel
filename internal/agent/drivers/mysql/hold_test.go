@@ -1609,3 +1609,89 @@ func TestSettleRebuiltClearsPendingHold(t *testing.T) {
 		t.Error("the hold kept in memory is still there after the rebuilt replica settled")
 	}
 }
+
+// TestClearHoldAndPromotingSpendsNonceFirst: the record's nonce is moved to
+// the used list before the record is deleted; when the list cannot be
+// written nothing is deleted and the error comes back; a rerun after a step
+// that stopped between the two finishes.
+func TestClearHoldAndPromotingSpendsNonceFirst(t *testing.T) {
+	const old = "10.0.0.1:3306"
+	dir := pinDir(t, "replica", old)
+	p := mustPins(t, dir)
+	if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: old, At: time.Now(), Nonce: nonceA}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteHold(mysql.Hold{OldSource: old, At: time.Now(), Cause: mysql.HoldCauseRelock}); err != nil {
+		t.Fatal(err)
+	}
+	// The list cannot be written: a directory sits where it should be.
+	listPath := filepath.Join(dir, mysql.UsedNoncesFile)
+	if err := os.Mkdir(listPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ClearHoldAndPromoting(); err == nil {
+		t.Fatal("ClearHoldAndPromoting succeeded though the used list cannot be written")
+	}
+	if pinFile(t, dir, mysql.PromotingFile) == "" {
+		t.Error("promote record deleted although the nonce was not spent")
+	}
+	if _, ok, err := p.ReadPromoting(); err != nil || !ok {
+		t.Errorf("record after the failure = %v, %v", ok, err)
+	}
+	if err := os.Remove(listPath); err != nil {
+		t.Fatal(err)
+	}
+	// Crash between the two steps: the nonce is on the list, the record is
+	// still there. Both say "used"; the rerun finishes and does not list it twice.
+	writeRaw(t, dir, mysql.UsedNoncesFile, nonceA+"\n")
+	if used, err := p.NonceUsed(nonceA); err != nil || !used {
+		t.Fatalf("NonceUsed between the steps = %v, %v", used, err)
+	}
+	if err := p.ClearHoldAndPromoting(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pinFile(t, dir, mysql.UsedNoncesFile); got != nonceA {
+		t.Errorf("used list after the rerun = %q; want the nonce once", got)
+	}
+	if got := pinFile(t, dir, mysql.PromotingFile); got != "" {
+		t.Errorf("record after the rerun = %s", got)
+	}
+	if _, ok, err := p.ReadHold(); err != nil || ok {
+		t.Errorf("hold after the rerun = %v, %v", ok, err)
+	}
+
+	// A second promote's nonce is appended, the first stays.
+	if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: old, At: time.Now(), Nonce: nonceB}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ClearHoldAndPromoting(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pinFile(t, dir, mysql.UsedNoncesFile); got != nonceA+"\n"+nonceB {
+		t.Errorf("used list = %q", got)
+	}
+	for _, n := range []string{nonceA, nonceB} {
+		if used, err := p.NonceUsed(n); err != nil || !used {
+			t.Errorf("NonceUsed(%s) = %v, %v", n, used, err)
+		}
+	}
+
+	// A corrupt list stops the clear too: nothing is deleted.
+	if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: old, At: time.Now(), Nonce: "1111111111111111"}); err != nil {
+		t.Fatal(err)
+	}
+	writeRaw(t, dir, mysql.UsedNoncesFile, "rusak\n")
+	if err := p.ClearHoldAndPromoting(); err == nil {
+		t.Error("ClearHoldAndPromoting succeeded over a corrupt used list")
+	}
+	if pinFile(t, dir, mysql.PromotingFile) == "" {
+		t.Error("record deleted over a corrupt used list")
+	}
+	// A record without a nonce clears without touching the list.
+	if err := p.WritePromoting(mysql.Promoting{Mode: "emergency", OldSource: old, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ClearHoldAndPromoting(); err != nil {
+		t.Errorf("ClearHoldAndPromoting for a record without a nonce: %v", err)
+	}
+}

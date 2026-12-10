@@ -184,9 +184,22 @@ func (p *Pins) clearHold() error {
 // an end in between leaves a promote record without a hold, which the
 // guard holds again on a locked replica, never a hold without its cause
 // gone.
+//
+// A record that carries a lock nonce has it moved to the used-nonce list
+// first; when that fails (or the record cannot be read) the error comes back
+// and nothing is deleted.
 func (p *Pins) ClearHoldAndPromoting() error {
 	p.recMu.Lock()
 	defer p.recMu.Unlock()
+	m, ok, err := p.ReadPromoting()
+	if err != nil {
+		return fmt.Errorf("catatan promote tidak bisa dibaca, tidak dihapus: %w", err)
+	}
+	if ok && m.Nonce != "" {
+		if err := p.addUsedNonce(m.Nonce); err != nil {
+			return fmt.Errorf("nomor kunci tidak bisa dicatat terpakai, catatan promote tidak dihapus: %w", err)
+		}
+	}
 	if err := p.clearHold(); err != nil {
 		return err
 	}
