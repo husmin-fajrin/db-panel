@@ -100,6 +100,17 @@ func (r *promoteRig) unreadable(t *testing.T) {
 	writeRaw(t, r.dir, mysql.PromotingFile, garbageRecord)
 }
 
+// unreadableOld is unreadable with the record written an hour ago: it pairs
+// with a promoted record made now.
+func (r *promoteRig) unreadableOld(t *testing.T) {
+	t.Helper()
+	r.unreadable(t)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(r.dir, mysql.PromotingFile), old, old); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // again is p marked as the repeat of the same promotion (the panel's
 // "Ulangi dari tahap ini").
 func (r *promoteRig) again() proto.PromoteParams {
@@ -110,11 +121,12 @@ func (r *promoteRig) again() proto.PromoteParams {
 
 func (r *promoteRig) wantP328(t *testing.T, errText, reason string) {
 	t.Helper()
+	path := filepath.Join(r.dir, mysql.PromotingFile)
 	cause := ""
 	if _, _, err := r.d.Pins().ReadPromoting(); err != nil {
-		cause = err.Error()
+		cause = stripPath(err.Error(), path)
 	}
-	want := fmt.Sprintf(wantP328, filepath.Join(r.dir, mysql.PromotingFile), cause, r.source, reason)
+	want := fmt.Sprintf(wantP328, path, cause, r.source, reason)
 	if errText != want {
 		t.Errorf("error =\n%q\nwant\n%q", errText, want)
 	}
@@ -211,7 +223,7 @@ func TestFinishPromoteRecordUnreadableNobodyClears(t *testing.T) {
 		"nobody again": {Kind: mysql.MarkerNobody},
 	} {
 		fm.set(markedAs(m))
-		r.unreadable(t)
+		r.unreadableOld(t)
 		if res := promoteResult(t, r.run(r.again())); !res.Resumed {
 			t.Errorf("%s: repeat = %+v", name, res)
 		}
@@ -236,6 +248,10 @@ func TestFinishPromoteRecordUnreadableOldMasterUnreadableP328(t *testing.T) {
 	}
 	r.wantP328(t, d.Error, down)
 	r.wantFilesUnchanged(t)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(r.dir, mysql.PromotingFile), old, old); err != nil {
+		t.Fatal(err)
+	}
 
 	for name, c := range map[string]struct {
 		st     mysql.PeerState
@@ -314,7 +330,15 @@ func causeOf(t *testing.T, dir string) string {
 	if err == nil {
 		t.Fatal("the promote record reads")
 	}
-	return err.Error()
+	return stripPath(err.Error(), filepath.Join(dir, mysql.PromotingFile))
+}
+
+// stripPath is s without a leading path: the texts name the file once.
+func stripPath(s, path string) string {
+	if rest, ok := strings.CutPrefix(s, path); ok {
+		return strings.TrimLeft(rest, " :")
+	}
+	return s
 }
 
 // TestSetRoleMasterRecordUnreadableP329: set-role master writes the role,
@@ -425,5 +449,151 @@ func TestNoSilentDropOfUnreadableRecord(t *testing.T) {
 	}
 	if len(callers) != len(want) {
 		t.Errorf("callers = %v; want only %v", callers, want)
+	}
+}
+
+// promotedFromM1 is a rig promoted from its old master (M1) whose promoted
+// record is on file; later records name another old master (M2).
+const otherOld = "10.9.9.9:3306"
+
+func promotedFromM1(t *testing.T) (*promoteRig, *markedReads) {
+	t.Helper()
+	r := lockedRig(t)
+	fm := fakeMarked(t, markedAs(mysql.PromoteMarker{Kind: mysql.MarkerAbsent}))
+	r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
+	return r, fm
+}
+
+// TestAlreadyPromotedUnpairedRecordNotCleared (review I-1): a record that
+// does not belong to the promotion the promoted record describes (a later
+// promote from M2, found unreadable) is neither read through M1's marker nor
+// removed: P329, nothing spent. A readable record of M2 is left too.
+func TestAlreadyPromotedUnpairedRecordNotCleared(t *testing.T) {
+	r, fm := promotedFromM1(t)
+	path := filepath.Join(r.dir, mysql.PromotingFile)
+	later := time.Now().Add(time.Hour)
+	for name, setup := range map[string]func(){
+		"written after the promoted record": func() {
+			writeRaw(t, r.dir, mysql.PromotingFile, garbageRecord)
+			if err := os.Chtimes(path, later, later); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseCommand}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"hold names another old master": func() {
+			writeRaw(t, r.dir, mysql.PromotingFile, garbageRecord)
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: otherOld, At: time.Now(), Cause: mysql.HoldCauseCommand}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"hold unreadable": func() {
+			writeRaw(t, r.dir, mysql.PromotingFile, garbageRecord)
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+			writeRaw(t, r.dir, mysql.HoldFile, "{rusak")
+		},
+	} {
+		setup()
+		hold := pinFile(t, r.dir, mysql.HoldFile)
+		before := fm.count()
+		d := r.run(r.again())
+		if d.OK {
+			t.Fatalf("%s: the repeat succeeded", name)
+		}
+		_, _, rerr := r.d.Pins().ReadPromoting()
+		want := fmt.Sprintf(wantP329, path, stripPath(rerr.Error(), path))
+		if d.Error != want {
+			t.Errorf("%s: error =\n%q\nwant\n%q", name, d.Error, want)
+		}
+		if fm.count() != before {
+			t.Errorf("%s: the old master's marker was read for a record that is not its own", name)
+		}
+		if got := pinFile(t, r.dir, mysql.PromotingFile); got != garbageRecord {
+			t.Errorf("%s: record = %q; want it left", name, got)
+		}
+		if got := pinFile(t, r.dir, mysql.HoldFile); got != hold || got == "" {
+			t.Errorf("%s: hold changed: %q", name, got)
+		}
+		if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != "" {
+			t.Errorf("%s: used list = %q; want nothing spent", name, got)
+		}
+	}
+	// A readable record of another old master: the answer is given, the
+	// record and the hold stay, no marker is read.
+	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: otherOld,
+		At: time.Now().UTC().Truncate(time.Second), Nonce: nonceB}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: otherOld, At: time.Now(), Cause: mysql.HoldCauseCommand}); err != nil {
+		t.Fatal(err)
+	}
+	before := fm.count()
+	if res := promoteResult(t, r.run(r.again())); !res.Resumed {
+		t.Errorf("repeat = %+v", res)
+	}
+	if m, ok, err := r.d.Pins().ReadPromoting(); err != nil || !ok || m.OldSource != otherOld || m.Nonce != nonceB {
+		t.Errorf("record after the repeat = %+v, %v, %v; want M2's left", m, ok, err)
+	}
+	if h, ok, err := r.d.Pins().ReadHold(); err != nil || !ok || h.OldSource != otherOld {
+		t.Errorf("hold after the repeat = %+v, %v, %v; want it left", h, ok, err)
+	}
+	if fm.count() != before || pinFile(t, r.dir, mysql.UsedNoncesFile) != "" {
+		t.Error("a marker was read or a nonce spent for a record of another old master")
+	}
+}
+
+// TestClearHoldAndPromotingUnreadSpendFails (review m-3): when the marker's
+// nonce cannot be listed nothing is removed; a record that turned readable
+// under the lock is cleared the ordinary way, its own nonce listed too.
+func TestClearHoldAndPromotingUnreadSpendFails(t *testing.T) {
+	const old = "10.0.0.1:3306"
+	dir := pinDir(t, "master", old)
+	p := mustPins(t, dir)
+	writeRaw(t, dir, mysql.PromotingFile, garbageRecord)
+	if err := p.WriteHold(mysql.Hold{OldSource: old, At: time.Now(), Cause: mysql.HoldCauseRelock}); err != nil {
+		t.Fatal(err)
+	}
+	list := filepath.Join(dir, mysql.UsedNoncesFile)
+	if err := os.Mkdir(list, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ClearHoldAndPromotingUnread(nonceA); err == nil {
+		t.Fatal("cleared although the nonce could not be listed")
+	}
+	if got := pinFile(t, dir, mysql.PromotingFile); got != garbageRecord {
+		t.Errorf("record = %q; want it left", got)
+	}
+	if pinFile(t, dir, mysql.HoldFile) == "" {
+		t.Error("hold removed although the nonce was not spent")
+	}
+	if err := os.Remove(list); err != nil {
+		t.Fatal(err)
+	}
+
+	// The record turns readable while the nonce is being listed.
+	restore := mysql.SetUsedNoncesWriteHook(func(path, value string) error {
+		rec := fmt.Sprintf(`{"mode":"planned","old_source":%q,"at":"2026-12-10T10:00:00Z","nonce":%q}`, old, nonceB)
+		if err := os.WriteFile(filepath.Join(dir, mysql.PromotingFile), []byte(rec), 0o644); err != nil {
+			return err
+		}
+		return os.WriteFile(path, []byte(value+"\n"), 0o644)
+	})
+	defer restore()
+	if err := p.ClearHoldAndPromotingUnread(nonceA); err != nil {
+		t.Fatal(err)
+	}
+	if got := pinFile(t, dir, mysql.UsedNoncesFile); got != nonceA+"\n"+nonceB {
+		t.Errorf("used list = %q; want the marker's nonce and the record's", got)
+	}
+	if pr, h := pinFile(t, dir, mysql.PromotingFile), pinFile(t, dir, mysql.HoldFile); pr != "" || h != "" {
+		t.Errorf("record %q, hold %q; want both gone", pr, h)
 	}
 }

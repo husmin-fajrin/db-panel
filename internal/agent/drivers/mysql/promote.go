@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -112,9 +113,15 @@ func (d *Driver) registerPromoteJob(reg *commands.Registry) {
 					return nil, fmt.Errorf("baca server_uuid: %w", err)
 				}
 				// A promote record left by an end between the pin and the
-				// clear (or a list that could not be read) is cleared now.
-				if err := d.clearAfterPromote(context.WithoutCancel(j.Context()), p, res.ServerUUID); err != nil {
+				// clear (or a list that could not be read) is cleared now,
+				// when it belongs to the promotion answered here.
+				left, err := d.clearForPromoted(context.WithoutCancel(j.Context()), p, pr, res.ServerUUID)
+				if err != nil {
 					return nil, err
+				}
+				if left != "" {
+					j.Logf("warn", "catatan promote di server ini menyebut master lama %s, bukan %s; catatan itu dan catatan tahan dibiarkan",
+						left, old)
 				}
 				j.Logf("info", "server ini sudah dipromosikan dari %s pada %s; tidak ada yang diulang",
 					old, pr.At.UTC().Format(time.RFC3339))
@@ -1729,13 +1736,67 @@ func (d *Driver) clearAfterPromote(ctx context.Context, p proto.PromoteParams, s
 	m, mErr := st.markerReadable()
 	if mErr != nil {
 		return &commands.ParamError{Msg: fmt.Sprintf(textPromoteRecordUnreadAfterPromote,
-			d.pins.path(PromotingFile), unread.cause, peerKey(p.OldSource), mErr)}
+			d.pins.path(PromotingFile), causeText(unread.cause, d.pins.path(PromotingFile)), peerKey(p.OldSource), mErr)}
 	}
 	spend := ""
 	if m.Kind == markerLock && m.UUID == markerUUID(selfUUID) {
 		spend = m.Nonce
 	}
 	return usedNoncesText(d.pins.clearHoldAndPromotingUnread(spend))
+}
+
+// clearForPromoted is clearAfterPromote for the "already promoted" answer,
+// where p.OldSource is bound only to the promoted record pr, not to the
+// promote record on file. A record is cleared only when it belongs to the
+// promotion pr describes (the record of a promotion is written before its
+// promoted record):
+//   - a readable record must name pr's old master; one that names another
+//     is left with the hold, and its old master comes back as left (the
+//     promotion answered here is complete either way);
+//   - an unreadable record is paired by the file's modification time (not
+//     later than pr.At, which is stored in whole seconds) and by the hold
+//     record, which when it can be read must name pr's old master. When the
+//     pairing does not hold, or cannot be checked, no marker is read and
+//     nothing is removed: P329.
+func (d *Driver) clearForPromoted(ctx context.Context, p proto.PromoteParams, pr Promoted, selfUUID string) (left string, err error) {
+	m, ok, rerr := d.pins.ReadPromoting()
+	switch {
+	case rerr != nil:
+		if !d.unreadRecordPairs(pr) {
+			return "", &PromoteRecordKeptError{Msg: fmt.Sprintf(textPromoteRecordUnreadSetRole,
+				d.pins.path(PromotingFile), causeText(rerr, d.pins.path(PromotingFile)))}
+		}
+	case ok && !strings.EqualFold(m.OldSource, pr.OldSource):
+		return m.OldSource, nil
+	}
+	return "", d.clearAfterPromote(ctx, p, selfUUID)
+}
+
+// unreadRecordPairs reports whether the promote record on file, which cannot
+// be read, provably belongs to the promotion pr (see clearForPromoted). Any
+// doubt is false.
+func (d *Driver) unreadRecordPairs(pr Promoted) bool {
+	fi, err := os.Stat(d.pins.path(PromotingFile))
+	if err != nil || fi.ModTime().Truncate(time.Second).After(pr.At) {
+		return false
+	}
+	h, held, err := d.pins.ReadHold()
+	if err != nil {
+		return false
+	}
+	return !held || strings.EqualFold(h.OldSource, pr.OldSource)
+}
+
+// causeText is err's text without a leading path (the texts that name the
+// file already say it).
+func causeText(err error, path string) string {
+	s := err.Error()
+	if rest, ok := strings.CutPrefix(s, path); ok {
+		if t := strings.TrimLeft(rest, " :"); t != "" {
+			return t
+		}
+	}
+	return s
 }
 
 // markerUUID is a server_uuid as a marker names it: 32 lower-case hex digits.

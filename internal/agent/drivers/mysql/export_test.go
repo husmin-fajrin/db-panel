@@ -1165,3 +1165,8 @@ func SetReadPeerMarked(f func(context.Context, proto.PeerCred, time.Duration, st
 	readPeerMarkedFn = f
 	return func() { readPeerMarkedFn = old }
 }
+
+// ClearHoldAndPromotingUnread is clearHoldAndPromotingUnread.
+func (p *Pins) ClearHoldAndPromotingUnread(spend string) error {
+	return p.clearHoldAndPromotingUnread(spend)
+}

@@ -574,9 +574,12 @@ func (p *Pins) SetRole(role string) error {
 		var unread *errPromoteRecordUnreadable
 		if errors.As(err, &unread) {
 			// P329: the role is written, both records stay.
-			return &PromoteRecordKeptError{Msg: fmt.Sprintf(textPromoteRecordUnreadSetRole, p.path(PromotingFile), unread.cause)}
+			return &PromoteRecordKeptError{Msg: fmt.Sprintf(textPromoteRecordUnreadSetRole, p.path(PromotingFile), causeText(unread.cause, p.path(PromotingFile)))}
 		}
-		return usedNoncesText(err)
+		if err != nil {
+			// The role is written already: P335 says so before the cause.
+			return &RoleWrittenError{Err: usedNoncesText(err)}
+		}
 	}
 	return nil
 }
@@ -837,7 +840,7 @@ func (p *Pins) settleRebuilt(host string, port int) (bool, error) {
 		var unread *errPromoteRecordUnreadable
 		if errors.As(err, &unread) {
 			// P334: nothing is removed and the role stays quarantined.
-			return false, &PromoteRecordKeptError{Msg: fmt.Sprintf(textPromoteRecordUnreadSettle, p.path(PromotingFile), unread.cause)}
+			return false, &PromoteRecordKeptError{Msg: fmt.Sprintf(textPromoteRecordUnreadSettle, p.path(PromotingFile), causeText(unread.cause, p.path(PromotingFile)))}
 		}
 		return false, usedNoncesText(err)
 	}

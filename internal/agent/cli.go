@@ -576,8 +576,9 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 		released = found
 	}
 	if err := p.SetRole(role); err != nil {
-		if kept := (*mysql.PromoteRecordKeptError)(nil); errors.As(err, &kept) {
-			// The role is written; the text says what is left (P329).
+		kept, written := (*mysql.PromoteRecordKeptError)(nil), (*mysql.RoleWrittenError)(nil)
+		if errors.As(err, &kept) || errors.As(err, &written) {
+			// The role is written; the text says what is left (P329, P335).
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

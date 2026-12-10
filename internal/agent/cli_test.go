@@ -3641,3 +3641,44 @@ func TestCLISetRoleMasterRecordUnreadable(t *testing.T) {
 		t.Errorf("set-role master after the file was moved = %d, %q", code, errOut)
 	}
 }
+
+// TestCLISetRoleMasterUsedListUnreadable (P335): set-role master writes the
+// role, then meets a used-nonce list it cannot read: the output says the
+// role is master and gives the list's own text, with neither "gagal mengubah
+// peran" nor "peran belum diubah"; the same command finishes once the list is
+// repaired.
+func TestCLISetRoleMasterUsedListUnreadable(t *testing.T) {
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return nil, mysql.ErrNoMysqld })
+	dir := t.TempDir()
+	run := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		code := Main(args, &stdout, &stderr)
+		return code, stdout.String(), stderr.String()
+	}
+	if code, _, errOut := run("set-role", "master", "--dir", dir); code != 0 {
+		t.Fatalf("set-role master = %d, %q", code, errOut)
+	}
+	p, _ := mysql.LoadPins(dir)
+	if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: "10.0.0.1:3306", At: time.Now(), Nonce: "0123456789abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	list := filepath.Join(dir, mysql.UsedNoncesFile)
+	if err := os.WriteFile(list, []byte("rusak\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := run("set-role", "master", "--dir", dir)
+	if code != 1 || !strings.HasPrefix(errOut, "Peran server ini sudah master, tetapi menghapus catatan promote dan catatan tahan belum selesai: daftar nomor kunci promote") {
+		t.Fatalf("set-role master = %d, %q, %q; want P335 then P327, exit 1", code, out, errOut)
+	}
+	for _, bad := range []string{"gagal mengubah peran", "peran belum diubah"} {
+		if strings.Contains(out+errOut, bad) {
+			t.Errorf("output holds %q, false once the role is written: %q %q", bad, out, errOut)
+		}
+	}
+	if err := os.Remove(list); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := run("set-role", "master", "--dir", dir); code != 0 {
+		t.Errorf("set-role master after the list was repaired = %d, %q", code, errOut)
+	}
+}

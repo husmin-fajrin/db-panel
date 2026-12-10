@@ -347,6 +347,19 @@ const textPromoteRecordUnreadSetRole = `Peran server ini sudah master, tetapi ca
 // stay. Arguments: the record file, why it cannot be read.
 const textPromoteRecordUnreadSettle = `Data server ini sudah disalin ulang, tetapi catatan promote lama di server ini (berkas %s) tidak bisa dibaca (%v), jadi server ini tetap dipin karantina dan catatan itu dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu ulangi pekerjaan yang tadi gagal: tekan "Ulangi dari tahap ini" di halaman pekerjaan itu, atau mulai lagi dari halaman server ini dengan tombol yang tadi dipakai ("Bangun ulang sebagai replika" atau "Resync ulang")`
 
+// textRoleWrittenClearFailed is P335 (not in the spec): set-role master wrote
+// the role and then could not finish removing the records (a used-nonce list
+// that cannot be read, a file that cannot be removed). %v is the cause, which
+// names its own exit.
+const textRoleWrittenClearFailed = "Peran server ini sudah master, tetapi menghapus catatan promote dan catatan tahan belum selesai: %v"
+
+// RoleWrittenError is a failure of set-role master after the role was
+// written; its text starts by saying so, so a caller prints it as it is.
+type RoleWrittenError struct{ Err error }
+
+func (e *RoleWrittenError) Error() string { return fmt.Sprintf(textRoleWrittenClearFailed, e.Err) }
+func (e *RoleWrittenError) Unwrap() error { return e.Err }
+
 // PromoteRecordKeptError is the refusal of a step that met a promote record
 // it cannot read and left both records as they were (P329, P334). Its text
 // is the whole operator text; callers print it without a prefix.
