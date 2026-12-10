@@ -1271,14 +1271,17 @@ const (
 		"dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent " +
 		"unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak " +
 		"mengarantina master lama, dan halaman ini tidak punya langkah untuk menyamakan topologinya. Master " +
-		"lama jangan dipakai lagi sebagai master: administrator itu menjalankan di servernya, segera dan juga " +
-		"selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined. " +
-		"Bila server master lama itu sendiri mati: jangan nyalakan dulu, dan jangan sambungkan ke jaringan " +
-		"yang dipakai aplikasi, sebelum Anda siap menjalankan perintah itu saat itu juga, karena MySQL-nya " +
-		"bisa menyala sendiri dan bisa ditulis sebelum perintah itu sempat dijalankan. Bila MySQL di sana " +
-		"sudah menyala, hentikan MySQL itu dulu, jalankan perintahnya, dan jauhkan aplikasi dari server itu. " +
-		"Hanya bila perintah itu sudah dijalankan sebelum MySQL menyala, dan agent sudah memasang kunci start " +
-		"(dalam beberapa detik), MySQL itu baca-saja begitu hidup."
+		"lama jangan dipakai lagi sebagai master. Bila server master lama itu masih menyala, administrator " +
+		"itu menjalankan lebih dulu di server master lama, segera dan juga selagi MySQL-nya mati, sudo " +
+		"dbpanel agent set-role quarantined, dan baru sesudahnya di server ini perintah set-role master dan " +
+		"unlock-master di atas; bila urutannya dibalik dan MySQL di master lama menyala sendiri di antara dua " +
+		"langkah itu, dua server bisa ditulis sekaligus. Bila server master lama itu sendiri mati: jangan " +
+		"nyalakan dulu, dan jangan sambungkan ke jaringan yang dipakai aplikasi, sebelum Anda siap " +
+		"menjalankan perintah karantina itu saat itu juga, karena MySQL-nya bisa menyala sendiri dan bisa " +
+		"ditulis sebelum perintah itu sempat dijalankan. Bila MySQL di master lama sudah menyala, hentikan " +
+		"MySQL itu dulu, jalankan perintahnya, dan jauhkan aplikasi dari server itu. Hanya bila perintah " +
+		"karantina itu sudah dijalankan sebelum MySQL menyala, dan agent sudah memasang kunci start (dalam " +
+		"beberapa detik), MySQL itu baca-saja begitu hidup."
 	// The agent's refusal of a load onto a held server that keeps a promote
 	// record (P183): its root path.
 	text5b3P183Path = "jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu ulangi pemuatan dari panel dan " +
