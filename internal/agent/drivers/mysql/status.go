@@ -82,11 +82,9 @@ func (d *Driver) promoteProof() (string, *bool) {
 	if !ok {
 		return "", nil
 	}
-	proof, err := d.resumeProof(m.OldSource)
-	if err != nil {
-		return "", nil
-	}
-	proved := proof.Proved
+	// The proof comes from the record read above, not from a second read
+	// that could see another file.
+	proved := d.proofOf(m, true, m.OldSource).Proved
 	if !proved && d.pins.RoleIs(roleMaster) {
 		if pr, ok, err := d.pins.ReadPromoted(); err == nil && ok && strings.EqualFold(pr.OldSource, m.OldSource) {
 			proved = true

@@ -844,8 +844,14 @@ func (d *Driver) resumeProof(key string) (resumeProof, error) {
 	if err != nil {
 		return resumeProof{}, err
 	}
+	return d.proofOf(m, ok, key), nil
+}
+
+// proofOf is resumeProof for a record already read (m, ok): mysql.status
+// computes its proof from the one read it logs the error of.
+func (d *Driver) proofOf(m Promoting, ok bool, key string) resumeProof {
 	if !ok || !strings.EqualFold(m.OldSource, key) {
-		return resumeProof{Cause: "tidak ada catatan promote"}, nil
+		return resumeProof{Cause: "tidak ada catatan promote"}
 	}
 	p := resumeProof{Marker: m, HasMark: true}
 	// A marked record is resumed at any age. An unmarked one (an older
@@ -853,10 +859,10 @@ func (d *Driver) resumeProof(key string) (resumeProof, error) {
 	// later unlock pass for its resume.
 	if age := d.now().Sub(m.At); m.Opened || (age <= markerMaxAge && age >= -markerMaxAge) {
 		p.Proved = true
-		return p, nil
+		return p
 	}
 	p.Cause = fmt.Sprintf("catatan promote tertanggal %s tidak bertanda terbuka dan lebih dari satu jam", m.At.UTC().Format(time.RFC3339))
-	return p, nil
+	return p
 }
 
 // checkResume allows step 1's resume on a writable server. The promote
