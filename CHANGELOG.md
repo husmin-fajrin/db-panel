@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.81 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.82 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -102,6 +102,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.79 | D17 | Panel: "Batalkan promote" (kunci dan tahan kandidat; master lama tidak disentuh); "Kunci kembali" ditolak pada kandidat promote yang masih bisa ditulis; teks penolakan pemuatan baru; uji ujung-ke-ujung di MySQL sungguhan |
 | 0.2.80 | D20 | Dokumen: README dan Panduan untuk semua teks dan batas rancangan tambahan; daftar teks baru untuk dibaca pemilik |
 | 0.2.81 | Tinjauan seluruh rancangan tambahan | Perbaikan atas temuan tinjauan: teks untuk kandidat yang ditahan dan server tanpa baris kini menyebut langkah karantina master lama; kotak promote lama dibatasi; penolakan "digantikan" yang keliru diganti kotak dengan perintah perbaikan; promote yang bertabrakan tidak mengubah apa pun dan menyalakan kembali penerima data di replika bersih; peringatan agent tampil di log pekerjaan |
+| 0.2.82 | Audit keamanan: panel dan web | Perubahan alamat tautan Telegram butuh konfirmasi; teks dari agent tidak lagi masuk kalimat panel tanpa tanda; tombol dan halaman tanpa kata sandi hanya memicu satu panggilan agent pada satu waktu; promote darurat ditolak bila ada master buatan root yang terkait topologi itu, dan menolak replika bertransaksi sendiri juga saat MySQL master mati; teks kandidat yang ditahan mengarantina master lama lebih dulu; TLS 1.2 hanya sandi AEAD; sesi tidak diperpanjang oleh muat ulang latar belakang |
 
 ## 0.2.0 dan sebelumnya
 
