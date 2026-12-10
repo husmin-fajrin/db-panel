@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.77 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.78 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -98,6 +98,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.75 | D13b | Agent: promote pada server yang sudah bisa ditulis dituntaskan hanya bila master lama terbukti terkunci atau mati; kandidat terkunci tanpa kanal replikasi bisa dituntaskan (darurat bila master lama tidak menjawab); log menyebut transaksi yang hanya ada di master lama |
 | 0.2.76 | D14 | Agent: laporan status menyebut master lama pada catatan promote, apakah pembukaannya terbukti, dan apakah berkas kunci promote masih berdiri |
 | 0.2.77 | D15 | Panel: titik tak kembali promote dicatat hanya dari hasil pekerjaan; peringatan bila master lama terbuka lagi sesudah promote dikirim; teks "promote berakhir" yang jujur untuk kandidat yang ditahan atau dikarantina |
+| 0.2.78 | D16b | Panel: berhenti dan bertanya sebelum menuntaskan promote di samping master lama yang dipakai lagi; kotak pilihan dengan "Teruskan promote" (kata sandi); pemberitahuan untuk promote darurat |
 
 ## 0.2.0 dan sebelumnya
 
