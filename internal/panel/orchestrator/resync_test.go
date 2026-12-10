@@ -836,3 +836,45 @@ func TestWipeOnlyRefusalAdviceFitsJobKind(t *testing.T) {
 		t.Fatalf("job error = %q, want %q", j.Error, want)
 	}
 }
+
+// TestResyncLogSaysDroppedOnlyAfterTheDrop (task D17 fix round 1, M4): the
+// job log says the old databases "akan dibuang" where the checks end and
+// "dibuang" only after the copy that replaced them ran; a refusal before
+// the drop never leaves "dibuang" in the log.
+func TestResyncLogSaysDroppedOnlyAfterTheDrop(t *testing.T) {
+	const will = "Database replika lama yang akan dibuang sebelum salinan: a, x."
+	const did = "Database replika lama yang dibuang sebelum salinan: a, x."
+	t.Run("copied", func(t *testing.T) {
+		e := newEnv(t)
+		_, topo := e.readyMaster("db-master")
+		r := e.resyncReplica(topo, []proto.DatabaseInfo{{Name: "a", Bytes: 100}, {Name: "x", Bytes: 50}}, "a")
+		r.job("mysql.dumpFrom", func(*jobs.Job, json.RawMessage) (any, error) {
+			return proto.SnapshotResult{Method: "dump", Bytes: 100, GTIDExecuted: masterGTID}, nil
+		})
+		id, err := e.r.StartResync(context.Background(), ResyncParams{ServerID: r.id, WipeList: []string{"x", "a"}, WipeOnly: []string{"x"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.waitJob(id, store.JobSucceeded)
+		log := e.jobLog(id)
+		i, j := strings.Index(log, will), strings.Index(log, did)
+		if i < 0 || j < 0 || i > j {
+			t.Fatalf("log lacks %q before %q:\n%s", will, did, log)
+		}
+	})
+	t.Run("refused before the drop", func(t *testing.T) {
+		e := newEnv(t)
+		_, topo := e.readyMaster("db-master")
+		r := e.resyncReplica(topo, []proto.DatabaseInfo{{Name: "a", Bytes: 100}, {Name: "x", Bytes: 50}}, "a")
+		r.fail("mysql.configure", "server ini ditahan")
+		id, err := e.r.StartResync(context.Background(), ResyncParams{ServerID: r.id, WipeList: []string{"x", "a"}, WipeOnly: []string{"x"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.waitJob(id, store.JobFailed)
+		log := e.jobLog(id)
+		if !strings.Contains(log, will) || strings.Contains(log, did) {
+			t.Fatalf("log after a refusal before the drop:\n%s", log)
+		}
+	})
+}

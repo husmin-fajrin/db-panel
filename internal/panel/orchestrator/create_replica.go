@@ -575,7 +575,7 @@ func (jr *jobRun) replicaPreflight(ctx context.Context, approved bool) (outcome,
 			agentTextError{server: jr.serverName(jr.target()), text: left}.Error())
 	}
 	if jr.st.Resync && len(jr.st.WipeList) > 0 {
-		jr.logf("info", "Database replika lama yang dibuang sebelum salinan: %s.", strings.Join(jr.st.WipeList, ", "))
+		jr.logf("info", "Database replika lama yang akan dibuang sebelum salinan: %s.", strings.Join(jr.st.WipeList, ", "))
 	}
 	method := res.Method
 	if jr.st.ForceDump {
@@ -826,6 +826,11 @@ func (jr *jobRun) replicaSnapshot(ctx context.Context, approved bool) (outcome, 
 			jr.save()
 		}
 		return outcome{}, err
+	}
+	if jr.st.Resync && len(jr.st.WipeList) > 0 {
+		// Said only now that the copy replaced them (M4): a refusal before
+		// the drop leaves only "akan dibuang".
+		jr.logf("info", "Database replika lama yang dibuang sebelum salinan: %s.", strings.Join(jr.st.WipeList, ", "))
 	}
 	jr.st.SnapshotGTID = res.GTIDExecuted
 	if jr.st.RebuildOldMaster {

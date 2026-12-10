@@ -906,23 +906,30 @@ func flagsOf(t *testing.T, db *sql.DB) (readOnly, superReadOnly string) {
 
 // writableServers names the servers of e whose MySQL takes writes from an
 // application account (read_only OFF).
-func (e *e2ePromoteTopology) writableServers(t *testing.T) []string {
+func (e *e2ePromoteTopology) writableServers(t *testing.T, stopped ...*e2eNode) []string {
 	t.Helper()
 	var names []string
 	for _, n := range []*e2eNode{e.master, e.ra, e.rb} {
 		var ro string
-		// A server whose MySQL is down takes no writes.
-		if n.db.QueryRow(globalVarQuery, "read_only").Scan(&ro) == nil && ro == "OFF" {
+		err := n.db.QueryRow(globalVarQuery, "read_only").Scan(&ro)
+		switch {
+		case err != nil && slices.Contains(stopped, n):
+			// The test itself stopped this server's MySQL: it takes no writes.
+		case err != nil:
+			t.Fatalf("read_only of %s: %v", n.name, err)
+		case ro == "OFF":
 			names = append(names, n.name)
 		}
 	}
 	return names
 }
 
-// wantOneWritable checks that exactly the named server takes writes.
-func (e *e2ePromoteTopology) wantOneWritable(t *testing.T, name string) {
+// wantOneWritable checks that name is the only server taking writes;
+// stopped names the servers whose MySQL the test stopped (their read may
+// fail).
+func (e *e2ePromoteTopology) wantOneWritable(t *testing.T, name string, stopped ...*e2eNode) {
 	t.Helper()
-	if got := e.writableServers(t); len(got) != 1 || got[0] != name {
+	if got := e.writableServers(t, stopped...); len(got) != 1 || got[0] != name {
 		t.Fatalf("writable servers = %q, want only %q", got, name)
 	}
 }
@@ -1511,7 +1518,7 @@ func TestE2ELockedCandidateWithoutChannelHasAnExit(t *testing.T) {
 		if pins.Role() != "master" || held || rec {
 			t.Fatalf("candidate after root's commands: pin %q, hold %v, promote record %v", pins.Role(), held, rec)
 		}
-		if got := e.writableServers(t); !slices.Equal(got, []string{ra.name}) {
+		if got := e.writableServers(t, m); !slices.Equal(got, []string{ra.name}) {
 			t.Fatalf("writable servers = %q, want only %q", got, ra.name)
 		}
 		t.Logf("step 5: %s takes writes, no hold, no promote record; the master's MySQL stays down", ra.name)
@@ -1602,6 +1609,10 @@ func TestE2ECancelThenDiscardUnderRootApproval(t *testing.T) {
 	}
 	if n := countRows(t, ra.db, "SELECT COUNT(*) FROM a.t WHERE id = 50"); n != 1 {
 		t.Fatalf("the candidate's own row after the refused load: %d, want 1", n)
+	}
+	// The refusal came before any drop: the log never says "dibuang" (M4).
+	if strings.Contains(log, "Database replika lama yang dibuang") || !strings.Contains(log, "yang akan dibuang") {
+		t.Fatalf("log of the refused Resync ulang:\n%s", log)
 	}
 
 	// set-role quarantined: the row reads P188 and no longer Ditahan.
