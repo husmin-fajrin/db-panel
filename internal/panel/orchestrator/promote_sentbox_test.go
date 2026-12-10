@@ -1331,3 +1331,15 @@ func TestSentBoxPinUnmatchedOnStoreErrorSaysNothingFalse(t *testing.T) {
 		t.Fatalf("Retry on a store error = %v", err)
 	}
 }
+
+// PC-2: 80 passwordless "Ulangi" of a sent promote make one live read of the
+// candidate; the others get the busy answer, and nothing is sent.
+func TestSentRetryFloodIsOneRead(t *testing.T) {
+	s := newSentRig(t, false)
+	s.reads(reads{candReq: no(), candProved: yes()})
+	s.pin(s.m, "quarantined", "10.0.0.2:3306", "")
+	peak, busy := flood(t, s.c, "mysql.status", func() error { return s.e.r.Retry(s.id, JobAck{}) })
+	if peak != 1 || busy != 79 {
+		t.Fatalf("peak candidate reads in flight = %d, busy answers = %d; want 1 and 79", peak, busy)
+	}
+}

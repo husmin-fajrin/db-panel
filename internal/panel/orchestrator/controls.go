@@ -45,6 +45,12 @@ func (r *Runner) StartReplica(ctx context.Context, serverID int64) (released boo
 	if err := r.controllableReplica(serverID); err != nil {
 		return false, err
 	}
+	// One live call per server (PC-2): the button needs no password.
+	release, err := r.flight("start:" + fmt.Sprint(serverID))
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	sctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	params := r.startReplicaParams(ctx, serverID)
@@ -77,11 +83,18 @@ func (r *Runner) Relock(ctx context.Context, serverID int64) error {
 	if err := r.controllableReplica(serverID); err != nil {
 		return err
 	}
+	// One live call per server (PC-2): the button needs no password. The
+	// claim covers the candidate read and the lock itself.
+	release, err := r.flight("relock:" + fmt.Sprint(serverID))
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := r.refuseRelockOfOpenCandidate(ctx, serverID); err != nil {
 		return err
 	}
 	var res proto.ReadOnlyResult
-	err := r.directCallInto(ctx, serverID, "mysql.setReadOnly", proto.ReadOnlyParams{On: true}, &res)
+	err = r.directCallInto(ctx, serverID, "mysql.setReadOnly", proto.ReadOnlyParams{On: true}, &res)
 	var warn string
 	switch {
 	case err == nil && res.Warning == "":

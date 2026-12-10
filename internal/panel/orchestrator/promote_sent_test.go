@@ -503,7 +503,7 @@ func TestRetrySentChangedMeanwhile(t *testing.T) {
 	e := g.e
 	id, _, _ := g.sentUnanswered(t, false)
 	candStatus(g.c, true, new(false))
-	sr := e.r.sentRetryVerdict(id)
+	sr, _ := e.r.sentRetryVerdict(id)
 	if !sr.ok || sr.verdict != sentOver {
 		t.Fatalf("verdict = %+v", sr)
 	}

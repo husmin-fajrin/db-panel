@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"strings"
 	"testing"
 	"time"
@@ -503,5 +505,85 @@ func TestForgetOnServerDelete(t *testing.T) {
 	}
 	if got := e.alerts.forgot(); !slices.Equal(got, []int64{r.id}) {
 		t.Fatalf("forgotten after the delete = %v, want [%d]", got, r.id)
+	}
+}
+
+// flood presses press 80 times at once while the agent's handler of cmd
+// holds every call until release: it returns the most calls the agent ever
+// had in flight and how many presses were answered errBusy.
+func flood(t *testing.T, fa *fakeAgent, cmd string, press func() error) (peak, busy int) {
+	t.Helper()
+	var cur, max atomic.Int32
+	entered := make(chan struct{}, 200)
+	release := make(chan struct{})
+	h := func(json.RawMessage) (any, error) {
+		n := cur.Add(1)
+		for {
+			m := max.Load()
+			if n <= m || max.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		entered <- struct{}{}
+		<-release
+		cur.Add(-1)
+		return proto.ReadOnlyResult{}, nil
+	}
+	fa.on(cmd, h)
+	var wg sync.WaitGroup
+	var nbusy atomic.Int32
+	for i := 0; i < 80; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := press(); errors.Is(err, errBusy) {
+				nbusy.Add(1)
+			}
+		}()
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no press reached the agent")
+	}
+	// Hold the first call until the other presses have been answered (or
+	// the wait ends), so none of them arrives after it has finished.
+	for end := time.Now().Add(5 * time.Second); nbusy.Load() < 79 && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond) // a press that would reach the agent has done so
+	close(release)
+	wg.Wait()
+	return int(max.Load()), int(nbusy.Load())
+}
+
+// PC-2: 80 passwordless presses of "Kunci kembali" or "Start replika" on one
+// server make one live agent call; the others get the busy answer; a press
+// afterwards works.
+func TestRelockAndStartFloodIsOneCall(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cmd   string
+		press func(e *env, id int64) error
+	}{
+		{"relock", "mysql.setReadOnly", func(e *env, id int64) error { return e.r.Relock(context.Background(), id) }},
+		{"start", "mysql.startReplica", func(e *env, id int64) error {
+			_, err := e.r.StartReplica(context.Background(), id)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			_, topo := e.readyMaster("db-master")
+			r := e.followingReplica(topo, "a")
+			peak, busy := flood(t, r, tc.cmd, func() error { return tc.press(e, r.id) })
+			if peak != 1 || busy != 79 {
+				t.Fatalf("peak calls in flight = %d, busy answers = %d; want 1 and 79", peak, busy)
+			}
+			r.reply(tc.cmd, proto.ReadOnlyResult{})
+			if err := tc.press(e, r.id); err != nil {
+				t.Fatalf("a single press after the flood: %v", err)
+			}
+		})
 	}
 }

@@ -229,6 +229,11 @@ type Runner struct {
 	// supersededFn replaces supersededBy in the sent-promote reads when set
 	// (tests, to reach a store error).
 	supersededFn func(store.Job) (string, error)
+
+	// flights holds the keys of the passwordless live agent calls in
+	// flight (flight), guarded by flightMu.
+	flightMu sync.Mutex
+	flights  map[string]struct{}
 	// cancelChecked, when set (tests), runs in Cancel between its check of
 	// the stored job and the cancel it hands to the job's goroutine.
 	cancelChecked func(jobID string)
@@ -659,6 +664,28 @@ var (
 	errBusy       = errors.New("pekerjaan sedang diproses; coba lagi sebentar")
 	errCanceling  = errors.New("pekerjaan sedang dibatalkan")
 )
+
+// flight claims key for one live agent call a passwordless button makes
+// (PC-2): "Kunci kembali" and "Start replika" of a server, the reads of an
+// "Ulangi" of a sent promote. A second claim of a key held answers errBusy,
+// the answer the panel already uses, and makes no call. The release must
+// run when the call has ended.
+func (r *Runner) flight(key string) (release func(), err error) {
+	r.flightMu.Lock()
+	defer r.flightMu.Unlock()
+	if _, held := r.flights[key]; held {
+		return nil, errBusy
+	}
+	if r.flights == nil {
+		r.flights = map[string]struct{}{}
+	}
+	r.flights[key] = struct{}{}
+	return func() {
+		r.flightMu.Lock()
+		delete(r.flights, key)
+		r.flightMu.Unlock()
+	}, nil
+}
 
 // launch hands act to the job's goroutine, starting one when it has none.
 func (r *Runner) launch(id string, act action) error {
@@ -1254,7 +1281,10 @@ func (r *Runner) retry(jobID string, ack JobAck, chosen *sentChoice) error {
 	}
 	// Agent reads, before startMu; judged under it.
 	view, viewed, viewErr := r.plannedRetryView(jobID)
-	sent := r.sentRetryVerdict(jobID)
+	sent, err := r.sentRetryVerdict(jobID)
+	if err != nil {
+		return err
+	}
 	// A planned promotion proven over lifts its lock after startMu is
 	// released (defers run last in, first out).
 	var undo func()

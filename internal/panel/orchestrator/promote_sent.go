@@ -540,15 +540,24 @@ type sentRetry struct {
 // sentRetryVerdict reads, before startMu, the verdict of a failed or
 // partial promote job whose mysql.promote was sent and that is not past
 // the point of no return; ok is false for any other job.
-func (r *Runner) sentRetryVerdict(jobID string) sentRetry {
+//
+// At most one such read per job is in flight (PC-2): "Ulangi" needs no
+// password, so a second press while the reads run answers errBusy and
+// reads nothing.
+func (r *Runner) sentRetryVerdict(jobID string) (sentRetry, error) {
 	j, _, err := r.d.Store.GetJob(jobID)
 	if err != nil || !isPromote(j.Kind) || (j.Status != store.JobFailed && j.Status != store.JobPartial) {
-		return sentRetry{}
+		return sentRetry{}, nil
 	}
 	st, ok := sentNotPast(j)
 	if !ok {
-		return sentRetry{}
+		return sentRetry{}, nil
 	}
+	release, err := r.flight("retry:" + jobID)
+	if err != nil {
+		return sentRetry{}, err
+	}
+	defer release()
 	rd := r.promoteSentRead(r.base, j, st)
 	v := rd.verdict
 	sr := sentRetry{job: j, verdict: v, over: rd.over, ok: true, reported: rd.reported, heldSince: rd.cand.HeldSince != 0}
@@ -562,7 +571,7 @@ func (r *Runner) sentRetryVerdict(jobID string) sentRetry {
 		ms, merr := r.readOldMaster(r.base, sentMaster(j, st))
 		sr.facts, sr.factsOK = r.sentInputs(j, st, rd.cand, ms, merr), true
 	}
-	return sr
+	return sr, nil
 }
 
 // sentNotPast is j's state when j's mysql.promote was sent and it is not
