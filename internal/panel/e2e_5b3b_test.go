@@ -1265,9 +1265,14 @@ const (
 		"ditahan atau menyimpan catatan promote, jadi ia mungkin memuat tulisan sendiri. Pekerjaan ini digagalkan. Master " +
 		"yang terdaftar tetap %s. Langkah berikutnya untuk %s ada di halaman replikanya."
 	// P134k: the exit of a held server without a replication channel.
-	text5b3P134k = `Pengaturan replikasi server ini sudah tidak ada. Selagi master menyala: "Resync ulang". Bila master mati, ` +
-		"hubungi administrator MySQL: server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, " +
-		"lalu sudo dbpanel agent unlock-master."
+	text5b3P134k = "Pengaturan replikasi server ini sudah tidak ada. Selagi master menyala: \"Resync ulang\". Bila master " +
+		"memang mati: buka Promote darurat dari halaman master; halaman itu menunjukkan server mana yang bisa " +
+		"dipromosikan. Jalan terakhir, bila itu tidak bisa dipakai: hubungi administrator MySQL; server ini " +
+		"dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent " +
+		"unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak " +
+		"mengarantina master lama, dan halaman ini tidak punya langkah untuk menyamakan topologinya. Master " +
+		"lama jangan dipakai lagi sebagai master: begitu servernya hidup, administrator itu menjalankan di " +
+		"sana sudo dbpanel agent set-role quarantined."
 	// The agent's refusal of a load onto a held server that keeps a promote
 	// record (P183): its root path.
 	text5b3P183Path = "jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu ulangi pemuatan dari panel dan " +

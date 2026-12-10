@@ -35,9 +35,14 @@ const textHeldExitMasterDown = "Master tidak tersambung. Bila master hidup lagi:
 	"Bila server ini yang dipromosikan, tulisan yang masuk ke master sejak %s tidak ikut."
 
 // P134k (design D5k): the replication channel is gone.
-const textHeldExitNoChannel = "Pengaturan replikasi server ini sudah tidak ada. Selagi master menyala: \"Resync ulang\". " +
-	"Bila master mati, hubungi administrator MySQL: server ini dijadikan master di servernya dengan " +
-	"sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master."
+const textHeldExitNoChannel = "Pengaturan replikasi server ini sudah tidak ada. Selagi master menyala: \"Resync ulang\". Bila master " +
+	"memang mati: buka Promote darurat dari halaman master; halaman itu menunjukkan server mana yang bisa " +
+	"dipromosikan. Jalan terakhir, bila itu tidak bisa dipakai: hubungi administrator MySQL; server ini " +
+	"dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent " +
+	"unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak mengarantina " +
+	"master lama, dan halaman ini tidak punya langkah untuk menyamakan topologinya. Master lama jangan dipakai " +
+	"lagi sebagai master: begitu servernya hidup, administrator itu menjalankan di sana sudo dbpanel agent " +
+	"set-role quarantined."
 
 // P188 (not in the design; R117/R2): the agent reports a hold and a
 // quarantined pin; the status is the one the report would have without the

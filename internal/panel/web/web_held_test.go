@@ -29,9 +29,14 @@ const (
 	wantP134c       = `Master tidak tersambung. Bila master hidup lagi: "Start replika". Bila master memang mati: ` +
 		`buka Promote darurat dari halaman master; halaman itu menunjukkan server mana yang bisa dipromosikan. ` +
 		`Bila server ini yang dipromosikan, tulisan yang masuk ke master sejak %s tidak ikut.`
-	wantP134k = `Pengaturan replikasi server ini sudah tidak ada. Selagi master menyala: "Resync ulang". ` +
-		`Bila master mati, hubungi administrator MySQL: server ini dijadikan master di servernya dengan ` +
-		`sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master.`
+	wantP134k = "Pengaturan replikasi server ini sudah tidak ada. Selagi master menyala: \"Resync ulang\". Bila master " +
+		"memang mati: buka Promote darurat dari halaman master; halaman itu menunjukkan server mana yang bisa " +
+		"dipromosikan. Jalan terakhir, bila itu tidak bisa dipakai: hubungi administrator MySQL; server ini " +
+		"dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent " +
+		"unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak " +
+		"mengarantina master lama, dan halaman ini tidak punya langkah untuk menyamakan topologinya. Master " +
+		"lama jangan dipakai lagi sebagai master: begitu servernya hidup, administrator itu menjalankan di " +
+		"sana sudo dbpanel agent set-role quarantined."
 	wantP188 = `Promote ke server ini dibatalkan pada %s, dan server ini sekarang dipin karantina di servernya. ` +
 		`Untuk membuang isinya dan menyalinnya ulang dari master: "Resync ulang" di halaman ini, disetujui di server ini ` +
 		`dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Bila panel menolak "Resync ulang" karena ` +
