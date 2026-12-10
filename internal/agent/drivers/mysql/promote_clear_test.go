@@ -1,0 +1,429 @@
+package mysql_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+// Task C4b: clearing a promote record that cannot be read, or whose nonce
+// cannot be listed.
+
+// The texts, copied here so a change of wording in the code fails a test.
+const (
+	wantP328 = `promote ke server ini sudah tuntas dan server ini sudah master yang bisa ditulis, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), dan master lama %s tidak bisa dibaca (%s) untuk memastikan tanda kuncinya tidak lagi menunjuk server ini; catatan itu dibiarkan dan tidak ada yang dibatalkan. Bila master lama itu menyala lagi: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote ini. Bila master lama itu tidak akan menyala lagi: di server ini sebagai root, pindahkan berkas itu ke luar direktori agent (jangan hapus isinya), lalu tekan "Ulangi dari tahap ini"`
+	wantP329 = `Peran server ini sudah master, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), jadi catatan itu dan catatan tahan dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu jalankan lagi: sudo dbpanel agent set-role master`
+	wantP334 = `Data server ini sudah disalin ulang, tetapi catatan promote lama di server ini (berkas %s) tidak bisa dibaca (%v), jadi server ini tetap dipin karantina dan catatan itu dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu ulangi pekerjaan yang tadi gagal: tekan "Ulangi dari tahap ini" di halaman pekerjaan itu, atau mulai lagi dari halaman server ini dengan tombol yang tadi dipakai ("Bangun ulang sebagai replika" atau "Resync ulang")`
+)
+
+const garbageRecord = "{ini bukan catatan"
+
+// markedAs is a readable marked read of an old master that carries m.
+func markedAs(m mysql.PromoteMarker) mysql.PeerState {
+	return mysql.PeerState{Reachable: true, MarkerUser: "dbpanel_repl@%", MarkerA: m, MarkerC: m}
+}
+
+func lockFor(uuid, nonce string) mysql.PromoteMarker {
+	return mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: strings.ReplaceAll(uuid, "-", ""), Nonce: nonce, Boot: 1}
+}
+
+// markedReads fakes the marked read of the old master, counts it and keeps
+// the credentials it was asked with.
+type markedReads struct {
+	mu    sync.Mutex
+	state mysql.PeerState
+	calls int
+	cred  proto.PeerCred
+}
+
+func (m *markedReads) set(st mysql.PeerState) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.state = st
+}
+
+func (m *markedReads) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.calls
+}
+
+func fakeMarked(t *testing.T, st mysql.PeerState) *markedReads {
+	t.Helper()
+	m := &markedReads{state: st}
+	t.Cleanup(mysql.SetReadPeerMarked(func(_ context.Context, c proto.PeerCred, _ time.Duration, _ string) mysql.PeerState {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.calls++
+		m.cred = c
+		return m.state
+	}))
+	return m
+}
+
+// lockedRig is a promote rig whose old master is locked, as a planned
+// promote needs it.
+func lockedRig(t *testing.T) *promoteRig {
+	t.Helper()
+	r := newPromoteRig(t)
+	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+	return r
+}
+
+// leaveUnreadable makes the promote record unreadable (garbage) and writes a
+// hold record, right before finishPromote.
+func (r *promoteRig) leaveUnreadable(t *testing.T) {
+	t.Helper()
+	t.Cleanup(mysql.SetPromoteStageHook(func(stage string) {
+		if stage != "before-finish" {
+			return
+		}
+		r.unreadable(t)
+	}))
+}
+
+// unreadable puts a hold record and an unreadable promote record on file.
+func (r *promoteRig) unreadable(t *testing.T) {
+	t.Helper()
+	if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseCommand}); err != nil {
+		t.Error(err)
+	}
+	writeRaw(t, r.dir, mysql.PromotingFile, garbageRecord)
+}
+
+// again is p marked as the repeat of the same promotion (the panel's
+// "Ulangi dari tahap ini").
+func (r *promoteRig) again() proto.PromoteParams {
+	p := r.params(proto.PromotePlanned)
+	p.NotBefore = time.Now().Add(-time.Hour)
+	return p
+}
+
+func (r *promoteRig) wantP328(t *testing.T, errText, reason string) {
+	t.Helper()
+	cause := ""
+	if _, _, err := r.d.Pins().ReadPromoting(); err != nil {
+		cause = err.Error()
+	}
+	want := fmt.Sprintf(wantP328, filepath.Join(r.dir, mysql.PromotingFile), cause, r.source, reason)
+	if errText != want {
+		t.Errorf("error =\n%q\nwant\n%q", errText, want)
+	}
+}
+
+func (r *promoteRig) wantFilesUnchanged(t *testing.T) {
+	t.Helper()
+	if got := pinFile(t, r.dir, mysql.PromotingFile); got != garbageRecord {
+		t.Errorf("promote record = %q; want it left as it was", got)
+	}
+	if got := pinFile(t, r.dir, mysql.HoldFile); got == "" {
+		t.Error("hold record removed")
+	}
+}
+
+func (r *promoteRig) wantCleared(t *testing.T) {
+	t.Helper()
+	if pr, h := pinFile(t, r.dir, mysql.PromotingFile), pinFile(t, r.dir, mysql.HoldFile); pr != "" || h != "" {
+		t.Errorf("promote record %q, hold %q; want both gone", pr, h)
+	}
+}
+
+// TestFinishPromoteListUnreadableP327ThenRepeatClears: a used-nonce list that
+// cannot be read ends the promote with P327 and removes nothing; with the
+// list repaired the repeated promote answers from the record and clears.
+func TestFinishPromoteListUnreadableP327ThenRepeatClears(t *testing.T) {
+	r := lockedRig(t)
+	t.Cleanup(mysql.SetPromoteStageHook(func(stage string) {
+		if stage != "before-finish" {
+			return
+		}
+		if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source,
+			At: time.Now().UTC().Truncate(time.Second), Nonce: nonceA}); err != nil {
+			t.Error(err)
+		}
+		if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseCommand}); err != nil {
+			t.Error(err)
+		}
+		writeRaw(t, r.dir, mysql.UsedNoncesFile, "rusak\n")
+	}))
+	d := r.run(r.params(proto.PromotePlanned))
+	if d.OK || !strings.Contains(d.Error, "daftar nomor kunci promote yang sudah terpakai di server ini (berkas "+
+		filepath.Join(r.dir, mysql.UsedNoncesFile)+") tidak terbaca") {
+		t.Fatalf("promote = ok %v, %q; want P327", d.OK, d.Error)
+	}
+	if _, ok, err := r.d.Pins().ReadPromoting(); err != nil || !ok {
+		t.Errorf("record after P327 = %v, %v; want it kept", ok, err)
+	}
+	if pinFile(t, r.dir, mysql.HoldFile) == "" {
+		t.Error("hold removed with the list unreadable")
+	}
+	if err := os.Remove(filepath.Join(r.dir, mysql.UsedNoncesFile)); err != nil {
+		t.Fatal(err)
+	}
+	res := promoteResult(t, r.run(r.again()))
+	if !res.Resumed {
+		t.Errorf("repeat = %+v; want the answer from the record", res)
+	}
+	r.wantCleared(t)
+	if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != nonceA {
+		t.Errorf("used list = %q; want the record's nonce", got)
+	}
+}
+
+// TestFinishPromoteRecordUnreadableSpendsMarkerNonce: the old master's marker
+// names this server with a nonce: the nonce is listed, then both records go.
+func TestFinishPromoteRecordUnreadableSpendsMarkerNonce(t *testing.T) {
+	r := lockedRig(t)
+	r.leaveUnreadable(t)
+	fm := fakeMarked(t, markedAs(lockFor(r.replicaServerID, nonceA)))
+	res := promoteResult(t, r.run(r.params(proto.PromotePlanned)))
+	r.wantPromoted(res, proto.PromotePlanned)
+	if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != nonceA {
+		t.Errorf("used list = %q; want the marker's nonce", got)
+	}
+	r.wantCleared(t)
+	if fm.count() != 1 || fm.cred.Host != "127.0.0.1" || fm.cred.Port != r.master.Port {
+		t.Errorf("marked read: %d calls, %+v; want one, of the old master", fm.count(), fm.cred)
+	}
+}
+
+// TestFinishPromoteRecordUnreadableNobodyClears: dbp-nobody, an absent
+// marker, or a lock marker of another server remove both records and spend
+// nothing, in finishPromote and in the "already promoted" answer.
+func TestFinishPromoteRecordUnreadableNobodyClears(t *testing.T) {
+	r := lockedRig(t)
+	r.leaveUnreadable(t)
+	fm := fakeMarked(t, markedAs(mysql.PromoteMarker{Kind: mysql.MarkerNobody}))
+	r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
+	r.wantCleared(t)
+	for name, m := range map[string]mysql.PromoteMarker{
+		"absent":       {Kind: mysql.MarkerAbsent},
+		"other server": lockFor("00000000-1111-2222-3333-444444444444", nonceA),
+		"nobody again": {Kind: mysql.MarkerNobody},
+	} {
+		fm.set(markedAs(m))
+		r.unreadable(t)
+		if res := promoteResult(t, r.run(r.again())); !res.Resumed {
+			t.Errorf("%s: repeat = %+v", name, res)
+		}
+		r.wantCleared(t)
+	}
+	if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != "" {
+		t.Errorf("used list = %q; want nothing spent", got)
+	}
+}
+
+// TestFinishPromoteRecordUnreadableOldMasterUnreadableP328: an old master
+// that cannot be reached, or whose marker cannot be trusted, is never "no
+// marker": nothing is removed and the answer is P328.
+func TestFinishPromoteRecordUnreadableOldMasterUnreadableP328(t *testing.T) {
+	r := lockedRig(t)
+	r.leaveUnreadable(t)
+	const down = "127.0.0.1:1: connection refused"
+	fm := fakeMarked(t, mysql.PeerState{Err: down})
+	d := r.run(r.params(proto.PromotePlanned))
+	if d.OK {
+		t.Fatal("promote succeeded with the old master unreachable and the record unreadable")
+	}
+	r.wantP328(t, d.Error, down)
+	r.wantFilesUnchanged(t)
+
+	for name, c := range map[string]struct {
+		st     mysql.PeerState
+		reason string
+	}{
+		"marker unreadable": {mysql.PeerState{Reachable: true, MarkerErr: fmt.Errorf("tanda rusak")}, "tanda rusak"},
+		"wrong account": {mysql.PeerState{Reachable: true, MarkerUser: "root@localhost"},
+			"dibaca dengan akun root@localhost, bukan dbpanel_repl"},
+		"readings differ": {mysql.PeerState{Reachable: true, MarkerUser: "dbpanel_repl@%", MarkerA: lockFor(r.replicaServerID, nonceA)},
+			"dua pembacaan berbeda"},
+	} {
+		fm.set(c.st)
+		d := r.run(r.again())
+		if d.OK {
+			t.Fatalf("%s: the repeat succeeded", name)
+		}
+		r.wantP328(t, d.Error, c.reason)
+		r.wantFilesUnchanged(t)
+	}
+	if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != "" {
+		t.Errorf("used list = %q; want nothing spent", got)
+	}
+}
+
+// TestAlreadyPromotedRetriesClear: a promote whose records were left (the
+// end between the pin and the clear) is cleared by its repeat, which still
+// answers "sudah dipromosikan" and repeats nothing else.
+func TestAlreadyPromotedRetriesClear(t *testing.T) {
+	r := lockedRig(t)
+	r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
+	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source,
+		At: time.Now().UTC().Truncate(time.Second), Nonce: nonceB}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseCommand}); err != nil {
+		t.Fatal(err)
+	}
+	if res := promoteResult(t, r.run(r.again())); !res.Resumed {
+		t.Errorf("repeat = %+v; want the answer from the record", res)
+	}
+	r.wantCleared(t)
+	if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != nonceB {
+		t.Errorf("used list = %q; want the record's nonce", got)
+	}
+}
+
+// unreadableRecordDir is a pin directory with a promote record that cannot be
+// read, a hold record and a used-nonce list.
+func unreadableRecordDir(t *testing.T, role, source string) string {
+	t.Helper()
+	dir := pinDir(t, role, source)
+	writeRaw(t, dir, mysql.PromotingFile, garbageRecord)
+	writeRaw(t, dir, mysql.UsedNoncesFile, nonceB+"\n")
+	if err := mustPins(t, dir).WriteHold(mysql.Hold{OldSource: source, At: time.Now(), Cause: mysql.HoldCauseRelock}); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func wantRecordKept(t *testing.T, dir string) {
+	t.Helper()
+	if got := pinFile(t, dir, mysql.PromotingFile); got != garbageRecord {
+		t.Errorf("promote record = %q; want it left as it was", got)
+	}
+	if got := pinFile(t, dir, mysql.HoldFile); got == "" {
+		t.Error("hold record removed")
+	}
+	if got := pinFile(t, dir, mysql.UsedNoncesFile); got != nonceB {
+		t.Errorf("used list = %q; want it unchanged", got)
+	}
+}
+
+func causeOf(t *testing.T, dir string) string {
+	t.Helper()
+	_, _, err := mustPins(t, dir).ReadPromoting()
+	if err == nil {
+		t.Fatal("the promote record reads")
+	}
+	return err.Error()
+}
+
+// TestSetRoleMasterRecordUnreadableP329: set-role master writes the role,
+// removes nothing of an unreadable record and says P329; once root moved
+// the file away, the same command finishes.
+func TestSetRoleMasterRecordUnreadableP329(t *testing.T) {
+	const old = "10.0.0.1:3306"
+	dir := unreadableRecordDir(t, "replica", old)
+	p := mustPins(t, dir)
+	err := p.SetRole("master")
+	want := fmt.Sprintf(wantP329, filepath.Join(dir, mysql.PromotingFile), causeOf(t, dir))
+	if err == nil || err.Error() != want {
+		t.Fatalf("SetRole(master) = %v; want\n%s", err, want)
+	}
+	var kept *mysql.PromoteRecordKeptError
+	if !errors.As(err, &kept) {
+		t.Errorf("error %T; want *PromoteRecordKeptError", err)
+	}
+	if got := pinFile(t, dir, mysql.RoleFile); got != "master" {
+		t.Errorf("role = %q; want master (already written)", got)
+	}
+	wantRecordKept(t, dir)
+	// The same command again, the file still there: the same answer.
+	if err := p.SetRole("master"); err == nil || err.Error() != want {
+		t.Errorf("second SetRole(master) = %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, mysql.PromotingFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := mustPins(t, dir).SetRole("master"); err != nil {
+		t.Fatalf("SetRole(master) after the file was moved: %v", err)
+	}
+	if got := pinFile(t, dir, mysql.HoldFile); got != "" {
+		t.Errorf("hold after the repeat = %q; want gone", got)
+	}
+}
+
+// TestSettleRebuiltRecordUnreadableP334: a rebuilt quarantined server whose
+// promote record cannot be read stays quarantined with both records and says
+// P334; after the file is moved the same settle ends the quarantine.
+func TestSettleRebuiltRecordUnreadableP334(t *testing.T) {
+	dir := unreadableRecordDir(t, "quarantined", strictSource)
+	r := newPinRig(t, readOnlyHost(t), dir)
+	if !r.d.MarkRebuildLoaded("10.0.0.1", 3306) {
+		t.Fatal("no load mark toward the pinned source")
+	}
+	err := r.d.SettleRebuilt("10.0.0.1", 3306)
+	want := fmt.Sprintf(wantP334, filepath.Join(dir, mysql.PromotingFile), causeOf(t, dir))
+	if err == nil || err.Error() != want {
+		t.Fatalf("settle = %v; want\n%s", err, want)
+	}
+	if got := pinFile(t, dir, mysql.RoleFile); got != "quarantined" {
+		t.Errorf("role = %q; want quarantined", got)
+	}
+	wantRecordKept(t, dir)
+	if err := os.Remove(filepath.Join(dir, mysql.PromotingFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.SettleRebuilt("10.0.0.1", 3306); err != nil {
+		t.Fatalf("settle after the file was moved: %v", err)
+	}
+	if got := pinFile(t, dir, mysql.RoleFile); got != "replica" {
+		t.Errorf("role after the repeat = %q; want replica", got)
+	}
+}
+
+// TestNoSilentDropOfUnreadableRecord: nothing but clearAfterPromote (after
+// its read of the old master's marker) removes a promote record that cannot
+// be read: the ordinary clear refuses and leaves everything, and the one
+// function that removes without reading has one caller.
+func TestNoSilentDropOfUnreadableRecord(t *testing.T) {
+	const old = "10.0.0.1:3306"
+	dir := unreadableRecordDir(t, "replica", old)
+	if err := mustPins(t, dir).ClearHoldAndPromoting(); err == nil {
+		t.Error("ClearHoldAndPromoting succeeded over an unreadable record")
+	}
+	wantRecordKept(t, dir)
+	callers := map[string]int{}
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "//") {
+				continue
+			}
+			if strings.Contains(line, "clearHoldAndPromotingUnread(") && !strings.Contains(line, "func ") {
+				callers[f]++
+			}
+			if strings.Contains(line, ".clearPromoting()") {
+				callers["clearPromoting:"+f]++
+			}
+		}
+	}
+	want := map[string]int{"promote.go": 1, "clearPromoting:hold.go": 2, "clearPromoting:promote_files.go": 1}
+	for k, n := range want {
+		if callers[k] != n {
+			t.Errorf("callers %s = %d; want %d (all: %v)", k, callers[k], n, callers)
+		}
+	}
+	if len(callers) != len(want) {
+		t.Errorf("callers = %v; want only %v", callers, want)
+	}
+}

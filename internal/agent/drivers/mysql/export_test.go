@@ -1157,3 +1157,11 @@ func ReadPeerMarkedOn(ctx context.Context, c *sql.Conn, sign string) (PeerState,
 func (st PeerState) MarkerReadable() (PromoteMarker, error) { return st.markerReadable() }
 
 var StartLockInitFile = startLockInitFile
+
+// SetReadPeerMarked replaces how the driver reads the old master's marked
+// state (readPeerMarkedFn).
+func SetReadPeerMarked(f func(context.Context, proto.PeerCred, time.Duration, string) PeerState) (restore func()) {
+	old := readPeerMarkedFn
+	readPeerMarkedFn = f
+	return func() { readPeerMarkedFn = old }
+}

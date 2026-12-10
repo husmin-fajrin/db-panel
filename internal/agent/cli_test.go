@@ -3607,3 +3607,37 @@ func TestSetRoleMasterThenUnlockMasterOpensHeldUnassigned(t *testing.T) {
 		t.Errorf("after the two commands: read_only %s, super_read_only %s; want 0, 0", ro, sro)
 	}
 }
+
+// TestCLISetRoleMasterRecordUnreadable (P329): set-role master on a server
+// whose promote record cannot be read writes the role, prints the text alone
+// and exits 1; the same command, run again on the pinned master, finishes
+// once root moved the file away.
+func TestCLISetRoleMasterRecordUnreadable(t *testing.T) {
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return nil, mysql.ErrNoMysqld })
+	dir := t.TempDir()
+	run := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		code := Main(args, &stdout, &stderr)
+		return code, stdout.String(), stderr.String()
+	}
+	if code, _, errOut := run("set-role", "master", "--dir", dir); code != 0 {
+		t.Fatalf("set-role master = %d, %q", code, errOut)
+	}
+	record := filepath.Join(dir, mysql.PromotingFile)
+	if err := os.WriteFile(record, []byte("{rusak"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		code, _, errOut := run("set-role", "master", "--dir", dir)
+		if code != 1 || !strings.HasPrefix(errOut, "Peran server ini sudah master, tetapi catatan promote di server ini (berkas "+record+") tidak bisa dibaca (") ||
+			!strings.HasSuffix(strings.TrimSpace(errOut), "lalu jalankan lagi: sudo dbpanel agent set-role master") {
+			t.Fatalf("run %d: set-role master = %d, %q; want P329 alone and exit 1", i, code, errOut)
+		}
+	}
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := run("set-role", "master", "--dir", dir); code != 0 {
+		t.Errorf("set-role master after the file was moved = %d, %q", code, errOut)
+	}
+}

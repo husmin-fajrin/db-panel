@@ -570,7 +570,13 @@ func (p *Pins) SetRole(role string) error {
 	// role keeps both (R115/B2): quarantined then replica is held as
 	// before; only settleRebuilt ends them after a quarantine.
 	if role == roleMaster {
-		return usedNoncesText(p.ClearHoldAndPromoting())
+		err := p.ClearHoldAndPromoting()
+		var unread *errPromoteRecordUnreadable
+		if errors.As(err, &unread) {
+			// P329: the role is written, both records stay.
+			return &PromoteRecordKeptError{Msg: fmt.Sprintf(textPromoteRecordUnreadSetRole, p.path(PromotingFile), unread.cause)}
+		}
+		return usedNoncesText(err)
 	}
 	return nil
 }
@@ -828,6 +834,11 @@ func (p *Pins) settleRebuilt(host string, port int) (bool, error) {
 	// is over (R111), and so is its hold record. Both go before the role:
 	// a replica never keeps them.
 	if err := p.ClearHoldAndPromoting(); err != nil {
+		var unread *errPromoteRecordUnreadable
+		if errors.As(err, &unread) {
+			// P334: nothing is removed and the role stays quarantined.
+			return false, &PromoteRecordKeptError{Msg: fmt.Sprintf(textPromoteRecordUnreadSettle, p.path(PromotingFile), unread.cause)}
+		}
 		return false, usedNoncesText(err)
 	}
 	// So is a candidate's promote lock left from when this server was a

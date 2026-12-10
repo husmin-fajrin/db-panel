@@ -331,6 +331,29 @@ func usedNoncesText(err error) error {
 	return err
 }
 
+// textPromoteRecordUnreadAfterPromote is P328: the promote record cannot be
+// read after the promote finished and the old master's marker cannot be read
+// either, so nothing is removed. Arguments: the record file, why it cannot be
+// read, the old master (host:port), why its marker cannot be read.
+const textPromoteRecordUnreadAfterPromote = `promote ke server ini sudah tuntas dan server ini sudah master yang bisa ditulis, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), dan master lama %s tidak bisa dibaca (%s) untuk memastikan tanda kuncinya tidak lagi menunjuk server ini; catatan itu dibiarkan dan tidak ada yang dibatalkan. Bila master lama itu menyala lagi: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote ini. Bila master lama itu tidak akan menyala lagi: di server ini sebagai root, pindahkan berkas itu ke luar direktori agent (jangan hapus isinya), lalu tekan "Ulangi dari tahap ini"`
+
+// textPromoteRecordUnreadSetRole is P329: set-role master met a promote
+// record it cannot read; the role is written, both records stay. Arguments:
+// the record file, why it cannot be read.
+const textPromoteRecordUnreadSetRole = `Peran server ini sudah master, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), jadi catatan itu dan catatan tahan dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu jalankan lagi: sudo dbpanel agent set-role master`
+
+// textPromoteRecordUnreadSettle is P334: the settle of a rebuilt server met a
+// promote record it cannot read; the pin stays quarantined and both records
+// stay. Arguments: the record file, why it cannot be read.
+const textPromoteRecordUnreadSettle = `Data server ini sudah disalin ulang, tetapi catatan promote lama di server ini (berkas %s) tidak bisa dibaca (%v), jadi server ini tetap dipin karantina dan catatan itu dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu ulangi pekerjaan yang tadi gagal: tekan "Ulangi dari tahap ini" di halaman pekerjaan itu, atau mulai lagi dari halaman server ini dengan tombol yang tadi dipakai ("Bangun ulang sebagai replika" atau "Resync ulang")`
+
+// PromoteRecordKeptError is the refusal of a step that met a promote record
+// it cannot read and left both records as they were (P329, P334). Its text
+// is the whole operator text; callers print it without a prefix.
+type PromoteRecordKeptError struct{ Msg string }
+
+func (e *PromoteRecordKeptError) Error() string { return e.Msg }
+
 // writeUsedNoncesFile writes the list (synced, replaced by rename); tests
 // wrap it.
 var writeUsedNoncesFile = writePin

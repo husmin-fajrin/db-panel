@@ -60,9 +60,10 @@ type PeerState struct {
 
 // readPeer and probePeer are ReadPeer and ProbePeer; tests replace them.
 var (
-	readPeer     = ReadPeer
-	readPeerSign = ReadPeerSign
-	probePeer    = ProbePeer
+	readPeer         = ReadPeer
+	readPeerSign     = ReadPeerSign
+	readPeerMarkedFn = readPeerMarked
+	probePeer        = ProbePeer
 )
 
 // ReadPeer logs in to c's server and reads @@global.super_read_only,

@@ -711,6 +711,10 @@ func (d *Driver) settleRebuilt(ctx context.Context, host string, port int) error
 	}
 	settled, err := d.pins.settleRebuilt(host, port)
 	if err != nil {
+		var kept *PromoteRecordKeptError
+		if errors.As(err, &kept) {
+			return err
+		}
 		return fmt.Errorf("sumber replikasi sudah diatur, tetapi pin peran replica gagal ditulis: %w", err)
 	}
 	if !settled {

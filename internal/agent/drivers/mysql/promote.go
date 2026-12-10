@@ -111,6 +111,11 @@ func (d *Driver) registerPromoteJob(reg *commands.Registry) {
 				if err := db.QueryRowContext(j.Context(), "SELECT @@global.server_uuid").Scan(&res.ServerUUID); err != nil {
 					return nil, fmt.Errorf("baca server_uuid: %w", err)
 				}
+				// A promote record left by an end between the pin and the
+				// clear (or a list that could not be read) is cleared now.
+				if err := d.clearAfterPromote(context.WithoutCancel(j.Context()), p, res.ServerUUID); err != nil {
+					return nil, err
+				}
 				j.Logf("info", "server ini sudah dipromosikan dari %s pada %s; tidak ada yang diulang",
 					old, pr.At.UTC().Format(time.RFC3339))
 				return res, nil
@@ -1683,13 +1688,59 @@ func (d *Driver) finishPromote(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	if err := d.pins.WritePromoted(pr); err != nil {
 		return fmt.Errorf("server ini sudah dipin master, tetapi catatan promosi gagal ditulis: %w", err)
 	}
-	if err := d.pins.ClearHoldAndPromoting(); err != nil {
+	if err := d.clearAfterPromote(ctx, p, res.ServerUUID); err != nil {
+		var text *commands.ParamError
+		if errors.As(err, &text) {
+			return err
+		}
 		return fmt.Errorf("server ini sudah master, tetapi catatan promote berjalan gagal dihapus: %w", err)
 	}
 	// The channel is gone (RESET REPLICA ALL above): the value is released.
 	d.releaseAfterPromote(ctx, db)
 	j.Logf("info", "server ini sekarang master")
 	return nil
+}
+
+// markedReadTimeout bounds the marked read of the old master in
+// clearAfterPromote: its login plus about ten statements.
+const markedReadTimeout = 15 * time.Second
+
+// clearAfterPromote removes the hold record and the promote record of a
+// promote that opened writes (finishPromote, and the "already promoted"
+// answer). A used-nonce list that cannot be read comes back as P327 and
+// nothing is removed.
+//
+// A promote record that cannot be read hides its nonce, which the old master
+// may still hold in its lock marker: the record is cleared only when that
+// marker cannot name this server any more. So the old master's marker is
+// read (readPeerMarked, through markerReadable): a lock marker for this
+// server (selfUUID) has its nonce added to the used-nonce list first, then
+// the hold and the record go without reading the record; dbp-nobody, an
+// absent marker or a lock marker for another server remove both; a marker
+// that cannot be read, or an old master that cannot be reached, is never
+// "none": nothing is removed and the answer is P328.
+func (d *Driver) clearAfterPromote(ctx context.Context, p proto.PromoteParams, selfUUID string) error {
+	err := d.pins.ClearHoldAndPromoting()
+	var unread *errPromoteRecordUnreadable
+	if err == nil || !errors.As(err, &unread) {
+		return usedNoncesText(err)
+	}
+	st := readPeerMarkedFn(ctx, p.OldSource, markedReadTimeout, "")
+	m, mErr := st.markerReadable()
+	if mErr != nil {
+		return &commands.ParamError{Msg: fmt.Sprintf(textPromoteRecordUnreadAfterPromote,
+			d.pins.path(PromotingFile), unread.cause, peerKey(p.OldSource), mErr)}
+	}
+	spend := ""
+	if m.Kind == markerLock && m.UUID == markerUUID(selfUUID) {
+		spend = m.Nonce
+	}
+	return usedNoncesText(d.pins.clearHoldAndPromotingUnread(spend))
+}
+
+// markerUUID is a server_uuid as a marker names it: 32 lower-case hex digits.
+func markerUUID(uuid string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(uuid), "-", ""))
 }
 
 // ensureReplUser makes dbpanel_repl@'%' for this server's replicas when no

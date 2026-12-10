@@ -191,6 +191,11 @@ func (p *Pins) clearHold() error {
 func (p *Pins) ClearHoldAndPromoting() error {
 	p.recMu.Lock()
 	defer p.recMu.Unlock()
+	return p.clearHoldAndPromotingLocked()
+}
+
+// clearHoldAndPromotingLocked is ClearHoldAndPromoting; the caller holds recMu.
+func (p *Pins) clearHoldAndPromotingLocked() error {
 	m, ok, err := p.ReadPromoting()
 	if err != nil {
 		return &errPromoteRecordUnreadable{cause: err}
@@ -199,6 +204,31 @@ func (p *Pins) ClearHoldAndPromoting() error {
 		if err := p.addUsedNonce(m.Nonce); err != nil {
 			return err
 		}
+	}
+	if err := p.clearHold(); err != nil {
+		return err
+	}
+	return p.clearPromoting()
+}
+
+// clearHoldAndPromotingUnread removes the hold record, then the promote
+// record, for a record that could not be read (clearAfterPromote is the only
+// caller, after it learned from the old master's marker that nothing can
+// replay the record's nonce). spend is the nonce the marker carried ("" for
+// none): it is added to the used-nonce list first, and when that fails
+// nothing is removed. The record is read once more under the lock: one that
+// has become readable meanwhile goes the ordinary way (its own nonce is
+// spent too), so a record written since is never dropped unread.
+func (p *Pins) clearHoldAndPromotingUnread(spend string) error {
+	p.recMu.Lock()
+	defer p.recMu.Unlock()
+	if spend != "" {
+		if err := p.addUsedNonce(spend); err != nil {
+			return err
+		}
+	}
+	if _, _, err := p.ReadPromoting(); err == nil {
+		return p.clearHoldAndPromotingLocked()
 	}
 	if err := p.clearHold(); err != nil {
 		return err
