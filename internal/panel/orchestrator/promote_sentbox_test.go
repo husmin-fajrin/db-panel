@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -192,9 +193,10 @@ func TestSentInBuiltFromReads(t *testing.T) {
 		err  error
 		want oldMasterRead
 	}{
-		{"quarantined for another server", [3]string{"quarantined", "10.9.9.9:3306", ""}, ms(true, true, masterGTID), nil, omQuarantinedElsewhere},
-		{"quarantined, source unknown", [3]string{"quarantined", "", ""}, ms(true, true, masterGTID), nil, omQuarantinedElsewhere},
-		{"quarantined elsewhere beats unreadable", [3]string{"quarantined", "10.9.9.9:3306", ""}, proto.MySQLStatus{}, errors.New("x"), omQuarantinedElsewhere},
+		{"quarantined for another server, no newer promotion", [3]string{"quarantined", "10.9.9.9:3306", ""}, ms(true, true, masterGTID), nil, omQuarantinedUnmatched},
+		{"quarantined, source unknown", [3]string{"quarantined", "", ""}, ms(true, true, masterGTID), nil, omQuarantinedUnmatched},
+		{"quarantined elsewhere beats unreadable", [3]string{"quarantined", "10.9.9.9:3306", ""}, proto.MySQLStatus{}, errors.New("x"), omQuarantinedUnmatched},
+		{"quarantined for the candidate, port 0 reads 3306", [3]string{"quarantined", "10.0.0.2:3306", ""}, ms(true, true, masterGTID), nil, omQuarantinedForCandidate},
 		{"unreadable", [3]string{}, proto.MySQLStatus{}, errors.New("x"), omUnreadable},
 		{"unreadable beats quarantined for the candidate", [3]string{"quarantined", "10.0.0.2:3306", ""}, proto.MySQLStatus{}, errors.New("x"), omUnreadable},
 		{"quarantined for the candidate", [3]string{"quarantined", "10.0.0.2:3306", ""}, ms(true, true, masterGTID), nil, omQuarantinedForCandidate},
@@ -1160,5 +1162,97 @@ func TestP159OldAgentTailOnePeriodExitOnce(t *testing.T) {
 	}
 	if strings.Contains(got, "..") || strings.Count(got, "Ulangi") != 1 {
 		t.Fatalf("doubled period or the exit twice: %q", got)
+	}
+}
+
+// ---- the old master's quarantine source (P2) -------------------------------
+
+// wantP291 is P291 written out: the old master, the pin as read, the
+// candidate and its address, the old master, the address.
+func wantP291(pin string) string {
+	return "Master lama db-master dipin karantina di servernya, tetapi sumber pinnya " + pin + ", bukan cand (10.0.0.2:3306, alamat kandidat " +
+		"seperti yang dikenal panel); panel tidak menemukan promote yang lebih baru di topologi ini. Karena itu tidak ada tindakan yang " +
+		`ditawarkan di sini dan "Ulangi dari tahap ini" belum bisa menuntaskan promote ini. Bila sumber itu sebenarnya kandidat yang ` +
+		"ditulis lain, atau belum diisi: jalankan di server db-master sudo dbpanel agent set-source 10.0.0.2:3306, lalu tekan " +
+		`"Ulangi dari tahap ini". Bila server lain sudah menjadi master di luar panel, hubungi administrator MySQL.`
+}
+
+// An empty quarantine source is no "digantikan": the box says what the pin
+// reads and the command that repairs it, Ulangi gives the same words, and
+// nothing is sent.
+func TestSentBoxQuarantineWithoutSourceNamesTheRepair(t *testing.T) {
+	for _, c := range []struct{ name, source, pin string }{
+		{"empty source", "", "tidak diisi"},
+		{"another server", "10.9.9.9:3306", "terbaca 10.9.9.9:3306"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSentRig(t, false)
+			s.reads(reads{candReq: no(), candProved: yes()})
+			s.pin(s.m, "quarantined", c.source, "")
+			v := s.box()
+			if !v.Show || v.Box != "P291" || v.Text != wantP291(c.pin) || v.Continue || v.Cancel {
+				t.Fatalf("box = %+v, want P291 with no action", v)
+			}
+			mc, cc := s.m.mark(), s.c.mark()
+			err := s.e.r.Retry(s.id, JobAck{})
+			sentRefusal(t, err, PromoteSentPinUnmatched, wantP291(c.pin))
+			if strings.Contains(err.Error(), "sudah punya promote yang lebih baru") {
+				t.Fatalf("answered with the superseded refusal: %v", err)
+			}
+			for _, fa := range []*fakeAgent{s.m, s.c} {
+				from := mc
+				if fa == s.c {
+					from = cc
+				}
+				for _, cmd := range fa.cmds(from) {
+					if cmd != "mysql.status" {
+						t.Fatalf("%s got %s", fa.name, cmd)
+					}
+				}
+			}
+		})
+	}
+}
+
+// The same candidate written another way, or a candidate port 0 read, is the
+// candidate; a real newer promotion keeps the "digantikan" row.
+func TestSentInQuarantineSourceCompared(t *testing.T) {
+	s := newSentRig(t, false)
+	j, st := s.job()
+	ms := proto.MySQLStatus{Port: 3306, GTIDExecuted: masterGTID, ReadOnly: true, SuperReadOnly: true}
+	row := func(cs proto.MySQLStatus) oldMasterRead { return s.e.r.sentInputs(j, st, cs, ms, nil).in.OldMaster }
+	cs := proto.MySQLStatus{Port: 3306, GTIDExecuted: masterGTID, PromoteRequest: no()}
+
+	s.pin(s.m, "quarantined", "cand.example.test:3306", "")
+	if got := row(cs); got != omQuarantinedUnmatched {
+		t.Fatalf("a host name that does not resolve = %d, want unmatched", got)
+	}
+	old := lookupIP
+	lookupIP = func(_ context.Context, _, host string) ([]net.IP, error) {
+		if host == "cand.example.test" {
+			return []net.IP{net.ParseIP("10.0.0.2")}, nil
+		}
+		return nil, errors.New("no such host")
+	}
+	defer func() { lookupIP = old }()
+	if got := row(cs); got != omQuarantinedForCandidate {
+		t.Fatalf("the pin spelt as a host name of the candidate's address = %d, want for the candidate", got)
+	}
+	s.pin(s.m, "quarantined", "10.0.0.2:3306", "")
+	zero := cs
+	zero.Port = 0
+	if got := row(zero); got != omQuarantinedForCandidate {
+		t.Fatalf("candidate port 0 against 3306 = %d, want for the candidate", got)
+	}
+	s.pin(s.m, "quarantined", "10.0.0.2:3307", "")
+	if got := row(zero); got != omQuarantinedUnmatched {
+		t.Fatalf("another port = %d, want unmatched", got)
+	}
+
+	// A real newer promotion of the topology: row 1, "digantikan".
+	s.pin(s.m, "quarantined", "10.9.9.9:3306", "")
+	s.e.storeOldJob(fmt.Sprintf("%032x", 9300), KindPromoteEmergency, s.c.id, s.topo.ID, []string{"x"}, jobState{}, 0, store.JobFailed)
+	if got := row(cs); got != omQuarantinedElsewhere {
+		t.Fatalf("with a newer promotion = %d, want row 1", got)
 	}
 }

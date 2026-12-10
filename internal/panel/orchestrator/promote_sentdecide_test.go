@@ -518,12 +518,25 @@ func TestNotOfferedSentenceOrder(t *testing.T) {
 	}
 }
 
+// The unmatched quarantine (P291) is its own row: no action, nothing sent,
+// not "digantikan", whatever the kind of promote and the proof.
+func TestDecideSentUnmatchedQuarantineIsItsOwnRow(t *testing.T) {
+	want := sentDecision{Unmatched: true}
+	for _, k := range []sentKind{kindP, kindPV, kindE, kindV} {
+		for _, proved := range []bool{true, false} {
+			if got := decideSent(cellIn(omQuarantinedUnmatched, proved, k)); got != want {
+				t.Errorf("kind %v proved %v: %+v", k, proved, got)
+			}
+		}
+	}
+}
+
 func TestDecideSentUnsetOrOutOfRangeIsInvalid(t *testing.T) {
 	want := sentDecision{Invalid: true}
 	if got := decideSent(sentIn{}); got != want {
 		t.Errorf("zero value: %+v", got)
 	}
-	for _, om := range []oldMasterRead{omUnset, -1, omAppsOnly + 1, 99} {
+	for _, om := range []oldMasterRead{omUnset, -1, omQuarantinedUnmatched + 1, 99} {
 		in := cellIn(om, true, kindP)
 		if got := decideSentWith(in, false); got != want {
 			t.Errorf("om=%d: %+v", om, got)

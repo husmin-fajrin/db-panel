@@ -18,6 +18,12 @@ const (
 	omWritable                                     // row 4
 	omBothOn                                       // row 5
 	omAppsOnly                                     // row 6
+	// omQuarantinedUnmatched: the old master is pinned quarantined with a
+	// source that is not the candidate (empty, another spelling the panel
+	// cannot match, or another server), and the store holds no newer
+	// promotion of the topology. Not row 1: nothing says the promote was
+	// replaced.
+	omQuarantinedUnmatched
 )
 
 // sentIn is everything the table looks at.
@@ -50,11 +56,15 @@ const (
 type sentDecision struct {
 	Invalid    bool // OldMaster is not one of the six rows (a panel fault): nothing else is set
 	Superseded bool // row 1: the existing "digantikan" refusal answers; nothing else is set
-	Box        sentBox
-	Evidence   string // "P143a".."P143e", "P195"; "" without a box and in boxes P143k, P143u
-	Continue   bool   // "Teruskan promote" offered
-	Cancel     bool   // "Batalkan promote" offered
-	NoCancel   string // "P196","P143p","P143v","P143w","P143q","P143m"; "" when offered or not applicable
+	// Unmatched: the old master's quarantine source is not the candidate and
+	// no newer promotion exists (P291): no box action, nothing is sent; the
+	// text names the pin as read and the root command that repairs it.
+	Unmatched bool
+	Box       sentBox
+	Evidence  string // "P143a".."P143e", "P195"; "" without a box and in boxes P143k, P143u
+	Continue  bool   // "Teruskan promote" offered
+	Cancel    bool   // "Batalkan promote" offered
+	NoCancel  string // "P196","P143p","P143v","P143w","P143q","P143m"; "" when offered or not applicable
 	// (P143w has two forms; the caller picks by LockStanding true or nil.
 	// P196 has two forms; the caller picks by CandidatePin; with P196
 	// neither action is offered.)
@@ -86,6 +96,9 @@ func decideSentWith(in sentIn, plainAsks bool) sentDecision {
 	switch in.OldMaster {
 	case omQuarantinedElsewhere:
 		return sentDecision{Superseded: true}
+
+	case omQuarantinedUnmatched:
+		return sentDecision{Unmatched: true}
 
 	case omUnreadable:
 		if in.Evidence {

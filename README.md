@@ -2747,6 +2747,22 @@ meneruskan promote ini tanpa bertanya. Jangan arahkan aplikasi ke
    Untuk memilih di halaman ini: jalankan di server itu sudo dbpanel agent
    set-role replica, lalu buka halaman ini lagi. Bila kalimat ini tetap
    tampil, hubungi administrator MySQL.")
+   Bila master lama dipin karantina di servernya dengan sumber yang bukan
+   kandidat (sumbernya kosong, atau alamat kandidat yang sama ditulis lain,
+   atau server lain) dan panel tidak menemukan promote yang lebih baru di
+   topologi itu, kotak tidak menawarkan tindakan dan **Ulangi dari tahap
+   ini** menjawab dengan kalimat yang sama, bukan "digantikan": "Master lama
+   <master> dipin karantina di servernya, tetapi sumber pinnya <tidak diisi
+   atau terbaca host:port>, bukan <kandidat> (<host:port>, alamat kandidat
+   seperti yang dikenal panel); panel tidak menemukan promote yang lebih baru
+   di topologi ini. Karena itu tidak ada tindakan yang ditawarkan di sini dan
+   "Ulangi dari tahap ini" belum bisa menuntaskan promote ini. Bila sumber
+   itu sebenarnya kandidat yang ditulis lain, atau belum diisi: jalankan di
+   server <master> sudo dbpanel agent set-source <host:port>, lalu tekan
+   "Ulangi dari tahap ini". Bila server lain sudah menjadi master di luar
+   panel, hubungi administrator MySQL." Hanya bila topologi itu punya promote
+   yang lebih baru, jawabannya tetap "topologi ini sudah punya promote yang
+   lebih baru".
 
 Setiap kotak berakhir dengan "Panel tidak memilih sendiri dan tidak mengubah
 apa pun." dan, hanya bila ada tindakan, "Pilih tindakan di bawah." Kotak

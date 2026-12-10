@@ -316,9 +316,12 @@ const (
 	// PromoteSentInvalid is P199 (decideSent returned Invalid), PromoteSentAsked
 	// P278 (Ulangi met a box) and PromoteSentBoxChanged P279 ("Teruskan
 	// promote" met another state than its box): D16b.
-	PromoteSentInvalid    = "invalid"
-	PromoteSentAsked      = "asked"
-	PromoteSentBoxChanged = "box_changed"
+	PromoteSentInvalid = "invalid"
+	PromoteSentAsked   = "asked"
+	// PromoteSentPinUnmatched is P291: the old master's quarantine source is
+	// not the candidate and no newer promotion exists; Text carries it.
+	PromoteSentPinUnmatched = "pin_unmatched"
+	PromoteSentBoxChanged   = "box_changed"
 	// PromoteSentCancelChanged is P281 ("Batalkan promote" met another state
 	// than its box) and PromoteSentCancelled P146 (the promote ended as
 	// cancelled, answered to the Ulangi that found the candidate held): D17.
@@ -408,11 +411,14 @@ type PromoteSentError struct {
 	By        string    // cancelled: the operator who chose "Batalkan promote"
 	Tail      string    // "" | planned_locked (T14t, Master) | old_master_locked (T14u, Master) | old_master_unrecorded (P47, Master)
 	Master    string
+	Text      string // pin_unmatched: P291 as the box shows it
 }
 
 func (e *PromoteSentError) Error() string {
 	var s string
 	switch e.Code {
+	case PromoteSentPinUnmatched:
+		return e.Text
 	case PromoteSentOverEmergency:
 		return fmt.Sprintf(textSentOverEmergency, e.Candidate)
 	case PromoteSentOverPlanned:

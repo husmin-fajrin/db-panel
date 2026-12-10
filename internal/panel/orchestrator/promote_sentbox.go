@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -163,6 +164,21 @@ const (
 	textSentBoxChanged = "Keadaan yang ditunjukkan kotak ini tidak terbaca atau sudah berubah, jadi promote ini tidak " +
 		"diteruskan dan tidak ada yang diubah. Muat ulang halaman pekerjaan ini: tindakan yang tersedia ada di sana."
 
+	// P291 (not in the design; review P2): the old master is pinned
+	// quarantined with a source that is not the candidate, and the store holds
+	// no newer promotion. The old master, the pin as read (pinUnset or
+	// `terbaca "<host:port>"`), the candidate, the candidate's address as the
+	// panel stores it, the old master, the address.
+	textSentPinUnmatched = "Master lama %s dipin karantina di servernya, tetapi sumber pinnya %s, bukan %s (%s, alamat kandidat " +
+		"seperti yang dikenal panel); panel tidak menemukan promote yang lebih baru di topologi ini. Karena itu tidak " +
+		`ada tindakan yang ditawarkan di sini dan "Ulangi dari tahap ini" belum bisa menuntaskan promote ini. Bila sumber ` +
+		"itu sebenarnya kandidat yang ditulis lain, atau belum diisi: jalankan di server %s sudo dbpanel agent set-source " +
+		`%s, lalu tekan "Ulangi dari tahap ini". Bila server lain sudah menjadi master di luar panel, hubungi ` +
+		"administrator MySQL."
+	// pinUnset and pinRead are the two forms of the pin in P291.
+	pinUnset = "tidak diisi"
+	pinRead  = "terbaca %s"
+
 	// textTopologyNewer is the reason of the "digantikan" refusal of a
 	// promotion whose topology has a newer one; row 1 of the table answers
 	// with the same refusal.
@@ -176,6 +192,7 @@ const (
 	sentBoxIDUnrd    = "P143u"
 	sentBoxIDHold    = "P143k"
 	sentBoxIDHoldUnk = "P197"
+	sentBoxIDUnmatch = "P291"
 )
 
 // NoConsent is the count a caller passes to ContinueSentConsent when its
@@ -222,6 +239,10 @@ type sentFacts struct {
 	masterName string
 	candName   string
 	candPort   int
+	// oldPin is the quarantine source the old master's live report gave and
+	// candAddr the candidate's address as the panel stores it (P291).
+	oldPin   string
+	candAddr string
 }
 
 func (f sentFacts) box() string {
@@ -300,28 +321,60 @@ func (r *Runner) candidatePinWord(cand int64) string {
 
 // oldMasterRow classifies the old master from its live report (the pin:
 // quarantined, and for which server) and from its mysql.status ms (err:
-// not read): the six rows of the table in their order, the first that
-// matches. omUnset is never returned.
-func (r *Runner) oldMasterRow(master int64, candHost string, candPort int, ms proto.MySQLStatus, err error) oldMasterRead {
-	quarantined, forCand := false, false
+// not read): the rows of the table in their order, the first that
+// matches. omUnset is never returned. A quarantine for another source is
+// row 1 ("digantikan") only when the store holds a newer promotion
+// (superseded); otherwise it is omQuarantinedUnmatched. The source is
+// compared with the candidate's address normalised as the panel does for a
+// dump account (dumpAccountHost), and a candidate port of 0 counts as 3306.
+func (r *Runner) oldMasterRow(ctx context.Context, master int64, candHost string, candPort int, superseded bool,
+	ms proto.MySQLStatus, err error) (oldMasterRead, string) {
+	quarantined, forCand, pin := false, false, ""
 	if v, live := r.liveView(master); live && v.Snap != nil && v.Snap.PinError == "" && v.Snap.RolePin == store.RoleQuarantined {
 		quarantined = true
-		host, port, serr := net.SplitHostPort(v.Snap.SourcePin)
-		forCand = serr == nil && strings.EqualFold(host, candHost) && port == fmt.Sprint(candPort)
+		pin = v.Snap.SourcePin
+		forCand = r.sourceIsCandidate(ctx, pin, candHost, candPort)
 	}
 	switch {
+	case quarantined && !forCand && superseded:
+		return omQuarantinedElsewhere, pin
 	case quarantined && !forCand:
-		return omQuarantinedElsewhere
+		return omQuarantinedUnmatched, pin
 	case err != nil:
-		return omUnreadable
+		return omUnreadable, pin
 	case quarantined:
-		return omQuarantinedForCandidate
+		return omQuarantinedForCandidate, pin
 	case noWrites(ms.ReadOnly, ms.SuperReadOnly):
-		return omBothOn
+		return omBothOn, pin
 	case appsWrite(ms.ReadOnly):
-		return omWritable
+		return omWritable, pin
 	}
-	return omAppsOnly
+	return omAppsOnly, pin
+}
+
+// sourceIsCandidate reports whether source (host:port, a quarantine pin) is
+// the candidate at candHost:candPort: the same host written alike, or both
+// resolved to the same address; the same port, 0 counting as 3306. An empty
+// or unparsable source is not.
+func (r *Runner) sourceIsCandidate(ctx context.Context, source, candHost string, candPort int) bool {
+	host, port, err := net.SplitHostPort(source)
+	if err != nil {
+		return false
+	}
+	if candPort == 0 {
+		candPort = 3306
+	}
+	if n, perr := strconv.Atoi(port); perr != nil || n != candPort {
+		return false
+	}
+	if strings.EqualFold(host, candHost) {
+		return true
+	}
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	a, aerr := dumpAccountHost(rctx, host)
+	b, berr := dumpAccountHost(rctx, candHost)
+	return aerr == nil && berr == nil && a == b
 }
 
 // sentInputs builds sentIn from the reads: cs the candidate's status (read
@@ -341,9 +394,17 @@ func (r *Runner) sentInputs(j store.Job, st jobState, cs, ms proto.MySQLStatus, 
 		candOld = candOld || r.agentOutdated(srv)
 	}
 	pin := r.candidatePinWord(f.candID)
+	superseded := false
+	if reason, serr := r.supersededBy(j); serr == nil && reason != "" {
+		superseded = true
+	}
+	octx, ocancel := context.WithTimeout(r.base, 5*time.Second)
+	oldRow, oldPin := r.oldMasterRow(octx, f.masterID, candHost, f.candPort, superseded, ms, merr)
+	ocancel()
+	f.oldPin, f.candAddr = oldPin, net.JoinHostPort(candHost, fmt.Sprint(f.candPort))
 	in := sentIn{
 		Planned:      j.Kind == KindPromotePlanned,
-		OldMaster:    r.oldMasterRow(f.masterID, candHost, f.candPort, ms, merr),
+		OldMaster:    oldRow,
 		Evidence:     st.OldMasterOpenedAt != nil,
 		CandidatePin: pin,
 		CandidateOld: candOld,
@@ -418,12 +479,26 @@ func (r *Runner) invalidSent(jobID string, f sentFacts) error {
 	return &PromoteSentError{Code: PromoteSentInvalid, Master: f.masterName}
 }
 
+// unmatchedText is P291 with the pin as read.
+func (f sentFacts) unmatchedText() string {
+	pin := pinUnset
+	if f.oldPin != "" {
+		pin = fmt.Sprintf(pinRead, f.oldPin)
+	}
+	return fmt.Sprintf(textSentPinUnmatched, f.masterName, pin, f.candName, f.candAddr, f.masterName, f.candAddr)
+}
+
 // view turns a decision into what the page draws.
 func (f sentFacts) view(jobID string) SentBoxView {
 	v := SentBoxView{JobID: jobID, Master: f.masterName, Candidate: f.candName, OnlyMasterHas: f.in.OnlyMasterHas}
 	d := f.dec
 	if d.Notice {
 		v.Notice = fmt.Sprintf(textSentNotice, f.masterName, f.candName, f.masterName, f.masterName, f.masterName)
+	}
+	if d.Unmatched {
+		v.Show, v.Box = true, sentBoxIDUnmatch
+		v.Text = f.unmatchedText()
+		return v
 	}
 	if d.Box == "" {
 		return v
@@ -658,6 +733,9 @@ func (r *Runner) applySentDecision(j store.Job, st jobState, f sentFacts, ch *se
 		return j, r.invalidSent(j.ID, f)
 	case d.Superseded:
 		return j, SupersededRefusal(textTopologyNewer)
+	case d.Unmatched:
+		return j, &PromoteSentError{Code: PromoteSentPinUnmatched, Master: f.masterName, Candidate: f.candName,
+			Text: f.unmatchedText()}
 	case ch != nil:
 		if !d.Continue || (ch.box != "" && ch.box != f.box()) ||
 			(ch.consented != NoConsent && ch.consented != f.in.OnlyMasterHas) {
