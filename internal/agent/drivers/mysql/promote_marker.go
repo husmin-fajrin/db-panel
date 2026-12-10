@@ -73,40 +73,74 @@ func sameBoot(a, b int64) bool {
 	return d >= -2 && d <= 2
 }
 
-// markerSchemaRe finds the schema of a database-level grant line, in the
-// backtick or the double-quote (ANSI_QUOTES) form.
-var markerSchemaRe = regexp.MustCompile("^GRANT .*? ON (`(?:[^`]|``)*`|\"(?:[^\"]|\"\")*\")\\.(\\S+) ")
+// markerObjectRe cuts a privilege grant line at its object: what follows
+// the first " ON ", past an optional PROCEDURE, FUNCTION or TABLE keyword.
+// Only that position is ever tested for dbp-; the account (after TO), a
+// role, or a column never is.
+var markerObjectRe = regexp.MustCompile(`^GRANT .*? ON (?:(?:PROCEDURE|FUNCTION|TABLE) )?(.*)$`)
 
-// oddMarkerPrefix starts the pseudo name markerSchemas gives a line that
-// mentions dbp- but is not a quoted database-level grant it can read (a
-// routine grant, an unquoted form): no form matches it, so the account
-// reads as unreadable, never as absent.
+// oddMarkerPrefix starts the pseudo name markerSchemas gives a grant whose
+// object name starts with dbp- but is not a database-level grant in the
+// backtick or double-quote form (a routine or table of a dbp- schema, an
+// unquoted form): no form matches it, so the account reads as unreadable,
+// never as absent.
 const oddMarkerPrefix = "\x00"
 
-// markerSchemas returns every schema of lines whose name starts with dbp-,
-// unquoted, in order. A table-level grant gives the name with ".object"
-// appended; a line that mentions dbp- and does not match the pattern at
-// all gives oddMarkerPrefix plus the line.
+// unquoteIdent reads one quoted identifier at the start of s and returns
+// its name and the rest of s.
+func unquoteIdent(s string) (name, rest string, ok bool) {
+	if s == "" || (s[0] != '`' && s[0] != '"') {
+		return "", "", false
+	}
+	q := s[0]
+	var b strings.Builder
+	for i := 1; i < len(s); i++ {
+		if s[i] != q {
+			b.WriteByte(s[i])
+			continue
+		}
+		if i+1 < len(s) && s[i+1] == q {
+			b.WriteByte(q)
+			i++
+			continue
+		}
+		return b.String(), s[i+1:], true
+	}
+	return "", "", false
+}
+
+// markerSchemas returns the dbp- schemas of the database-level grants in
+// lines, unquoted, in order. A grant whose object name starts with dbp- in
+// any other shape (table or routine, unquoted) gives oddMarkerPrefix plus
+// the line. Grants on other objects are ignored, whatever the account
+// host, a role or a column is called.
 func markerSchemas(lines []string) []string {
 	var out []string
 	for _, l := range lines {
-		m := markerSchemaRe.FindStringSubmatch(l)
+		m := markerObjectRe.FindStringSubmatch(l)
 		if m == nil {
-			if strings.Contains(l, markerPrefix) {
+			continue
+		}
+		obj := m[1]
+		name, rest, ok := unquoteIdent(obj)
+		if !ok {
+			if strings.HasPrefix(obj, markerPrefix) {
 				out = append(out, oddMarkerPrefix+l)
 			}
 			continue
 		}
-		q := m[1]
-		name := strings.ReplaceAll(q[1:len(q)-1], q[:1]+q[:1], q[:1])
-		if strings.HasPrefix(name, markerPrefix) {
-			if m[2] != "*" {
-				// A table grant: no form matches the dot.
-				name += "." + m[2]
+		if !strings.HasPrefix(name, markerPrefix) {
+			// A table or routine whose own name starts with dbp-.
+			if sub, ok := strings.CutPrefix(rest, "."); ok {
+				if n2, _, ok := unquoteIdent(sub); (ok && strings.HasPrefix(n2, markerPrefix)) || (!ok && strings.HasPrefix(sub, markerPrefix)) {
+					out = append(out, oddMarkerPrefix+l)
+				}
 			}
+			continue
+		}
+		if rest == ".*" || strings.HasPrefix(rest, ".* TO ") {
 			out = append(out, name)
-		} else if strings.Contains(l, markerPrefix) {
-			// dbp- somewhere else in the line (a column or object name).
+		} else {
 			out = append(out, oddMarkerPrefix+l)
 		}
 	}
