@@ -790,6 +790,9 @@ tulisan akun SUPER.
 
 ## 13. Pertanyaan untuk pemilik
 
+**Jawaban pemilik (2026-12-10): "ya" untuk kedua pertanyaan.** Pemeriksaan
+waktu nyala dibangun (dengan syarat U-AG1-5 lulus), dan AG-4 dibangun.
+
 1. **Memakai waktu nyala MySQL master untuk menutup celah karantina saat
    MySQL mati.** Ini menggantikan usulan revisi 2 yang menuntut restart MySQL
    master sebelum promote dari server yang pernah dikarantina atau dibangun
