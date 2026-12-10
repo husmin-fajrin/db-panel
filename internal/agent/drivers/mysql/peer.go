@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +44,18 @@ type PeerState struct {
 	// connection id. Never set by ReadPeer.
 	SignHeld   bool
 	SignHolder uint64
+
+	// Set by readPeerMarked only, all on the one connection the flags came
+	// from. MarkerA and MarkerC are the marker read before and after the
+	// flags; MarkerUser is CURRENT_USER() as read; InitFile is
+	// @@global.init_file ("" when NULL); BootEpoch is UNIX_TIMESTAMP() minus
+	// Uptime. MarkerErr non-nil: the marker or the start time could not be
+	// read, which is never the same as an absent marker (markerReadable).
+	MarkerA, MarkerC promoteMarker
+	MarkerUser       string
+	InitFile         string
+	BootEpoch        int64
+	MarkerErr        error
 }
 
 // readPeer and probePeer are ReadPeer and ProbePeer; tests replace them.
@@ -72,50 +85,11 @@ func readPeerWith(ctx context.Context, c proto.PeerCred, timeout time.Duration, 
 		// it goes to the logs and into the kept event (SA-10).
 		return PeerState{Err: cutText(fmt.Sprintf("%s: %v", net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), err), maxPeerErr)}
 	}
-	cfg := drv.NewConfig()
-	cfg.User, cfg.Passwd = c.User, c.Password
-	cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
-	cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = timeout, timeout, timeout
-	// What a peer can send is bounded too (a squatter at a recorded
-	// address could stream for the whole timeout).
-	cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		return &limitedConn{Conn: conn, left: maxPeerAnswer}, nil
-	}
-	tagAgent(cfg)
-	if c.Verify {
-		pem, err := os.ReadFile(c.SSLCA)
-		if err != nil {
-			return fail(fmt.Errorf("baca berkas CA: %w", err))
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return fail(fmt.Errorf("berkas CA %s tidak berisi sertifikat", c.SSLCA))
-		}
-		name := c.Host
-		if c.ServerName != "" {
-			name = c.ServerName
-		}
-		cfg.TLS = &tls.Config{RootCAs: pool, ServerName: name, MinVersion: tls.VersionTLS12}
-	} else {
-		cfg.TLSConfig = "skip-verify"
-	}
-	conn, err := drv.NewConnector(cfg)
+	pc, db, err := openPeerConn(ctx, c, timeout)
 	if err != nil {
 		return fail(err)
 	}
-	db := sql.OpenDB(conn)
 	defer db.Close()
-	db.SetMaxOpenConns(1)
-	// One connection for every statement: a sign read on one session and
-	// flags read on another would not be read in order.
-	pc, err := db.Conn(ctx)
-	if err != nil {
-		return fail(err)
-	}
 	defer pc.Close()
 	var st PeerState
 	readSign := func() error {
@@ -152,6 +126,57 @@ func readPeerWith(ctx context.Context, c proto.PeerCred, timeout time.Duration, 
 	return st
 }
 
+// openPeerConn logs in to c's server (TLS required, see ReadPeer) and
+// returns the one connection every statement of a peer read runs on, and the
+// pool that holds it; the caller closes both. ctx bounds the login.
+func openPeerConn(ctx context.Context, c proto.PeerCred, timeout time.Duration) (*sql.Conn, *sql.DB, error) {
+	cfg := drv.NewConfig()
+	cfg.User, cfg.Passwd = c.User, c.Password
+	cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = timeout, timeout, timeout
+	// What a peer can send is bounded too (a squatter at a recorded
+	// address could stream for the whole timeout).
+	cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &limitedConn{Conn: conn, left: maxPeerAnswer}, nil
+	}
+	tagAgent(cfg)
+	if c.Verify {
+		pem, err := os.ReadFile(c.SSLCA)
+		if err != nil {
+			return nil, nil, fmt.Errorf("baca berkas CA: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, nil, fmt.Errorf("berkas CA %s tidak berisi sertifikat", c.SSLCA)
+		}
+		name := c.Host
+		if c.ServerName != "" {
+			name = c.ServerName
+		}
+		cfg.TLS = &tls.Config{RootCAs: pool, ServerName: name, MinVersion: tls.VersionTLS12}
+	} else {
+		cfg.TLSConfig = "skip-verify"
+	}
+	conn, err := drv.NewConnector(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	db := sql.OpenDB(conn)
+	db.SetMaxOpenConns(1)
+	// One connection for every statement: a sign read on one session and
+	// flags read on another would not be read in order.
+	pc, err := db.Conn(ctx)
+	if err != nil {
+		db.Close()
+		return nil, nil, err
+	}
+	return pc, db, nil
+}
+
 // peerFlagsFirst and peerBetween are seams of ReadPeerSign for tests:
 // peerBetween runs between the statement that reads the sign and the one
 // that reads the flags; peerFlagsFirst reverses the two (the mutation
@@ -172,6 +197,156 @@ var (
 // It is the only function that reads another server's sign.
 func ReadPeerSign(ctx context.Context, c proto.PeerCred, timeout time.Duration, sign string) PeerState {
 	return readPeerWith(ctx, c, timeout, sign)
+}
+
+// readPeerMarked is ReadPeerSign that also reads the old master's promote
+// lock marker (spec 5.2), on the one connection the flags come from, so that
+// the marker, flags, GTID set, init_file and start time all describe one
+// server at one moment. Order on that connection: the session settings that
+// make SHOW GRANTS print backtick quotes (U-AG1-1), the sign (when sign is
+// not empty), the marker (a), then flags, GTID set, init_file,
+// UNIX_TIMESTAMP() and Uptime, then the marker again (c). One timeout bounds
+// the whole read; the connection is discarded afterwards so the session
+// settings go nowhere.
+//
+// A marker that cannot be read leaves the state reachable (its flags are
+// real) with MarkerErr set; markerReadable turns that into the refusal.
+func readPeerMarked(ctx context.Context, c proto.PeerCred, timeout time.Duration, sign string) PeerState {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	fail := func(err error) PeerState {
+		return PeerState{Err: cutText(fmt.Sprintf("%s: %v", net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), err), maxPeerErr)}
+	}
+	pc, db, err := openPeerConn(ctx, c, timeout)
+	if err != nil {
+		return fail(err)
+	}
+	defer db.Close()
+	defer discardConn(pc)
+	st, err := readMarkedOn(ctx, pc, sign)
+	if err != nil {
+		return fail(err)
+	}
+	return st
+}
+
+// The causes markerReadable gives (spec 5.2, P307).
+var (
+	errMarkerMany   = errors.New("lebih dari satu tanda")
+	errMarkerBroken = errors.New("tanda rusak")
+	errMarkerDiffer = errors.New("dua pembacaan berbeda")
+	errBootUnread   = errors.New("waktu nyala MySQL tidak bisa dibaca")
+)
+
+// readMarkedOn is the marked read on pc, which must be one dedicated
+// connection. An error is a failure of the sign or of the flags: the state
+// is then not trustworthy at all. A failure of the marker or the start time
+// is MarkerErr.
+func readMarkedOn(ctx context.Context, pc *sql.Conn, sign string) (PeerState, error) {
+	var st PeerState
+	setErr := setReadQuoting(ctx, pc)
+	if setErr != nil {
+		st.MarkerErr = setErr
+	}
+	if sign != "" {
+		var holder sql.NullInt64
+		if err := pc.QueryRowContext(ctx, "SELECT IS_USED_LOCK(?)", sign).Scan(&holder); err != nil {
+			return PeerState{}, err
+		}
+		if holder.Valid {
+			st.SignHeld, st.SignHolder = true, uint64(holder.Int64)
+		}
+	}
+	if setErr == nil {
+		if st.MarkerUser, st.MarkerA, st.MarkerErr = readConnMarker(ctx, pc); st.MarkerErr != nil {
+			st.MarkerUser = ""
+		}
+	}
+	var initFile sql.NullString
+	if err := pc.QueryRowContext(ctx, `SELECT @@global.super_read_only, @@global.read_only,
+		@@global.gtid_executed, @@global.server_uuid, @@global.init_file`).Scan(
+		&st.SuperReadOnly, &st.ReadOnly, &st.GTIDExecuted, &st.ServerUUID, &initFile); err != nil {
+		return PeerState{}, err
+	}
+	st.InitFile = initFile.String
+	boot, err := readBootEpoch(ctx, pc)
+	if err != nil {
+		if st.MarkerErr == nil {
+			st.MarkerErr = errBootUnread
+		}
+	} else {
+		st.BootEpoch = boot
+	}
+	if st.MarkerErr == nil {
+		var user string
+		user, st.MarkerC, st.MarkerErr = readConnMarker(ctx, pc)
+		if st.MarkerErr == nil && user != st.MarkerUser {
+			st.MarkerErr = errMarkerDiffer
+		}
+	}
+	st.Reachable = true
+	return st, nil
+}
+
+// readConnMarker is CURRENT_USER() and the marker in that account's grants,
+// on pc, which has had setReadQuoting. Every failure is an error: two markers
+// and a name that matches no form are told apart, an absent marker is not an
+// error.
+func readConnMarker(ctx context.Context, pc *sql.Conn) (string, promoteMarker, error) {
+	var user string
+	if err := pc.QueryRowContext(ctx, "SELECT CURRENT_USER()").Scan(&user); err != nil {
+		return "", promoteMarker{}, fmt.Errorf("baca CURRENT_USER(): %s", cutText(err.Error(), maxPeerErr))
+	}
+	rows, err := pc.QueryContext(ctx, "SHOW GRANTS FOR CURRENT_USER()")
+	if err != nil {
+		return "", promoteMarker{}, fmt.Errorf("SHOW GRANTS: %s", cutText(err.Error(), maxPeerErr))
+	}
+	defer rows.Close()
+	var lines []string
+	for rows.Next() {
+		var l string
+		if err := rows.Scan(&l); err != nil {
+			return "", promoteMarker{}, fmt.Errorf("SHOW GRANTS: %s", cutText(err.Error(), maxPeerErr))
+		}
+		lines = append(lines, l)
+	}
+	if err := rows.Err(); err != nil {
+		return "", promoteMarker{}, fmt.Errorf("SHOW GRANTS: %s", cutText(err.Error(), maxPeerErr))
+	}
+	m, err := parseMarkerGrants(lines)
+	if err != nil {
+		if len(markerSchemas(lines)) > 1 {
+			return "", promoteMarker{}, errMarkerMany
+		}
+		return "", promoteMarker{}, errMarkerBroken
+	}
+	return user, m, nil
+}
+
+// markerReadable is the marker a marked read found, or the reason it cannot
+// be trusted: an unreached peer, a failed read, a read with an account other
+// than dbpanel_repl, or two readings (a) and (c) that differ. An absent
+// marker is a marker (Kind markerAbsent) and no error; nothing unreadable
+// ever comes back as that.
+func (st PeerState) markerReadable() (promoteMarker, error) {
+	switch {
+	case !st.Reachable:
+		return promoteMarker{}, errors.New(cutText(st.Err, maxPeerErr))
+	case st.MarkerErr != nil:
+		return promoteMarker{}, st.MarkerErr
+	}
+	if name, _, ok := strings.Cut(st.MarkerUser, "@"); !ok || name != replUserName {
+		return promoteMarker{}, fmt.Errorf("dibaca dengan akun %s, bukan dbpanel_repl", st.MarkerUser)
+	}
+	if st.MarkerA != st.MarkerC {
+		return promoteMarker{}, errMarkerDiffer
+	}
+	return st.MarkerA, nil
+}
+
+// startLockInitFile reports whether init_file names the start lock file.
+func startLockInitFile(initFile string) bool {
+	return initFile != "" && filepath.Base(initFile) == StartLockFile
 }
 
 // maxPeerAnswer bounds what one ReadPeer reads from the peer (TLS

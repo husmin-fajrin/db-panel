@@ -1143,3 +1143,17 @@ func SetNonceUsedHook(f func()) (restore func()) {
 
 // ClearHeld is clearHeld.
 func (d *Driver) ClearHeld(what string) error { return d.clearHeld(what) }
+
+// The marked peer read (peer.go).
+func ReadPeerMarked(ctx context.Context, c proto.PeerCred, timeout time.Duration, sign string) PeerState {
+	return readPeerMarked(ctx, c, timeout, sign)
+}
+
+// ReadPeerMarkedOn is the marked read on one given connection.
+func ReadPeerMarkedOn(ctx context.Context, c *sql.Conn, sign string) (PeerState, error) {
+	return readMarkedOn(ctx, c, sign)
+}
+
+func (st PeerState) MarkerReadable() (PromoteMarker, error) { return st.markerReadable() }
+
+var StartLockInitFile = startLockInitFile
