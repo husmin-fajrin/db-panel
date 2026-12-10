@@ -99,7 +99,7 @@ func (r *Runner) Relock(ctx context.Context, serverID int64) error {
 			return err
 		}
 	}
-	r.log.Warn("relock answered with a warning", "server", serverID)
+	r.log.Warn("relock answered with a warning", "server", serverID, "warning", warn)
 	r.startMu.Lock()
 	j, st, ok, uerr := r.unfinishedPromote(serverID)
 	r.startMu.Unlock()

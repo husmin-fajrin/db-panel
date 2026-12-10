@@ -1,9 +1,11 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -294,5 +296,22 @@ func TestRelockWarningReachesThePromoteJobLog(t *testing.T) {
 	}
 	if log := jobLogText(t, s); !strings.Contains(log, "(bukan dari panel): "+skipWarnWords) {
 		t.Fatalf("the promote job's log lacks the agent's warning:\n%s", log)
+	}
+}
+
+// TestRelockWarningWithoutPromoteJobGoesToThePanelLog: no unfinished promote
+// to carry the sentence, so the panel log has it, labelled as the agent's.
+func TestRelockWarningWithoutPromoteJobGoesToThePanelLog(t *testing.T) {
+	e := newEnv(t)
+	_, topo := e.readyMaster("db-master")
+	r := e.followingReplica(topo, "a")
+	var logs bytes.Buffer
+	e.r.log = slog.New(slog.NewTextHandler(&logs, nil))
+	r.reply("mysql.setReadOnly", proto.ReadOnlyResult{Warning: skipWarnWords})
+	if err := e.r.Relock(context.Background(), r.id); err != nil {
+		t.Fatalf("Relock with a warning: %v", err)
+	}
+	if !strings.Contains(logs.String(), "(bukan dari panel)") || !strings.Contains(logs.String(), "skip_replica_start") {
+		t.Fatalf("panel log lacks the agent's labelled sentence:\n%s", logs.String())
 	}
 }
