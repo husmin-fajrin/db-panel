@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.83 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.84 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -109,6 +109,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Tugas | Isi |
 |---|---|---|
 | 0.2.83 | C1 | Pengukuran di MySQL 8.0.46 untuk tanda kunci promote: lima hal yang diandalkan rancangan terbukti benar (tanda terbaca oleh akun replikasi, tidak bisa diubah akun replikasi atau akun dump, tidak masuk binlog, bertahan setelah MySQL dinyalakan ulang, waktu nyala terbaca stabil). Hanya uji, belum ada perubahan perilaku |
+| 0.2.84 | C2 | Agent: bagian dasar tanda kunci promote (nama tanda, tulis, baca, waktu nyala MySQL). Tanda baru ditulis dulu baru yang lama dihapus, sehingga gangguan di tengah menyisakan dua tanda (ditolak), tidak pernah nol. Baris izin yang aneh dibaca sebagai "tidak terbaca", bukan "tidak ada". Belum dipakai oleh promote |
 
 ## 0.2.0 dan sebelumnya
 
