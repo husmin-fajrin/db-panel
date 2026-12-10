@@ -57,10 +57,11 @@ Abbreviations as in the spec: `A/` = `internal/agent/drivers/mysql/`,
 - **Unreadable is never "none".** Every read that fails or does not parse
   (marker grants, used-nonce list, promote record, lock file nonce, the
   quarantine keep bit) refuses or, for the keep bit, means "do not keep".
-- **Text ids.** P264 (changed), P304 … P319, P321, P324, P325, P326 as the
-  spec reserves them; P320, P322, P323 and P330 are not used by this plan.
+- **Text ids.** P264 (changed), P304 … P319, P321, P324 … P329, P331 as the
+  spec reserves them (P327 was added while building C3); P320, P322, P323 and
+  P330 are not used by this plan.
   Texts are copied verbatim from the spec into each task. A text an
-  implementer must add beyond the plan gets the next free P id after P326,
+  implementer must add beyond the plan gets the next free P id after P331,
   is listed in the task report, and must be true in every state it can
   appear in.
 - **Measure first.** Task C1 measures U-AG1-1 … U-AG1-5 on real mysqld
@@ -263,6 +264,36 @@ Cause strings for P307 come from here, verbatim from the spec: `dibaca dengan ak
 - [ ] **Step 2: Implement.**
 - [ ] **Step 3:** Same → PASS; regression `-run 'TestPeer|TestReadPeer' -count=1 -timeout 9m`.
 - [ ] **Step 4:** `graphify update .`; CHANGELOG row; commit `feat(agent): read the old master's lock marker with its flags`.
+
+### Task C4b: Clearing a record that is unreadable, or whose nonce cannot be listed
+
+Spec 5.6 (Klarifikasi 2026-12-10). Builds on C3 (`ClearHoldAndPromoting`, `errPromoteRecordUnreadable`, `errUsedNoncesUnreadable`, P327 in `clearHeld`/`SetRole(master)`/`settleRebuilt`, P184 in `clearHeld`) and C4 (`readPeerMarked`).
+
+**Files:**
+- Modify: `A/promote.go` (`finishPromote` `:1652-1693`, the "sudah dipromosikan" path `:100-122` with `promotedSince` `:197`), `A/pins.go` (`SetRole` `:535-575`, `settleRebuilt` `:815-849`), `A/hold.go` (`ClearHoldAndPromoting` `:191`)
+- Test: `A/promote_test.go`, `A/pins_test.go`, `A/hold_test.go`
+
+**Interfaces:**
+- Consumes (C3): `ClearHoldAndPromoting`, `addUsedNonce`, `errPromoteRecordUnreadable`, `errUsedNoncesUnreadable`, `usedNoncesText`; (C4): `readPeerMarked`, `markerReadable`; (C2): `markerLock`.
+- Produces: `func (d *Driver) clearAfterPromote(ctx context.Context, p proto.PromoteParams, selfUUID string) error` — `ClearHoldAndPromoting`; on `errPromoteRecordUnreadable`, reads `p.OldSource`'s marker: lock marker for `selfUUID` → `addUsedNonce(nonce)` then remove the hold and the record without reading the record; `dbp-nobody`, absent, or a lock marker for another uuid → remove both; marker unreadable or old master unreachable → nothing removed, P328. `func (p *Pins) clearHoldAndPromotingUnread() error` (removes hold then record, no read; only `clearAfterPromote` calls it).
+
+Rules:
+- Case 1: `finishPromote` and the "sudah dipromosikan" path both call `clearAfterPromote` whenever a promote record is on file; a used-nonce list error returns P327 (`usedNoncesText`). The already-promoted answer otherwise stays as today.
+- Case 2: as `clearAfterPromote` above, in both paths.
+- Case 3: `SetRole(master)` with an unreadable record: role already written, nothing removed, P329 (CLI prints it, exit 1).
+- Case 4: `settleRebuilt` with an unreadable record: nothing removed, role stays quarantined, P331.
+- **Stop and report** if re-running `sudo dbpanel agent set-role master` on a server already pinned master does not reach the clear again, or if a quarantined server whose `settleRebuilt` failed is not offered "Resync ulang" on its replica page (then P329/P331 would name a false exit).
+
+| Id | Text |
+|---|---|
+| P328 | `promote ke server ini sudah tuntas dan server ini sudah master yang bisa ditulis, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), dan master lama %s tidak bisa dibaca (%s) untuk memastikan tanda kuncinya tidak lagi menunjuk server ini; catatan itu dibiarkan dan tidak ada yang dibatalkan. Bila master lama itu menyala lagi: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote ini. Bila master lama itu tidak akan menyala lagi: di server ini sebagai root, pindahkan berkas itu ke luar direktori agent (jangan hapus isinya), lalu tekan "Ulangi dari tahap ini"` |
+| P329 | `Peran server ini sudah master, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), jadi catatan itu dan catatan tahan dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu jalankan lagi: sudo dbpanel agent set-role master` |
+| P331 | `Data server ini sudah disalin ulang, tetapi catatan promote lama di server ini (berkas %s) tidak bisa dibaca (%v), jadi server ini tetap dipin karantina dan catatan itu dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu jalankan "Resync ulang" lagi dari halaman replika server ini` |
+
+- [ ] **Step 1: Failing tests:** `TestFinishPromoteListUnreadableP327ThenRepeatClears` (list corrupt → P327, record kept; list repaired, promote repeated → the "sudah dipromosikan" path clears the record); `TestFinishPromoteRecordUnreadableSpendsMarkerNonce` (old master's marker lock(me, n) → n in the list, record and hold gone); `TestFinishPromoteRecordUnreadableNobodyClears` (`dbp-nobody`, absent, lock for another uuid → cleared, list unchanged); `TestFinishPromoteRecordUnreadableOldMasterUnreadableP328` (P328 verbatim, files unchanged); `TestAlreadyPromotedRetriesClear`; `TestSetRoleMasterRecordUnreadableP329` (role master, record and hold unchanged); `TestSettleRebuiltRecordUnreadableP331` (role quarantined, files unchanged); `TestNoSilentDropOfUnreadableRecord` (no path removes an unreadable record without the marker read). Run `go test ./internal/agent/drivers/mysql/ -run 'TestFinishPromote(List|Record)|TestAlreadyPromotedRetriesClear|TestSetRoleMasterRecordUnreadable|TestSettleRebuiltRecordUnreadable|TestNoSilentDrop' -race -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 2: Implement.**
+- [ ] **Step 3:** Same → PASS; regression `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestPromoteResumes|TestPromoteRerun|TestSettleRebuilt|TestSetRole' -count=1 -timeout 9m`.
+- [ ] **Step 4:** `graphify update .`; CHANGELOG row; commit `fix(agent): an unreadable promote record is cleared only when its nonce cannot be replayed`.
 
 ### Task C5: Master writes the marker: lock and opening
 
@@ -555,6 +586,6 @@ Rules: when `cliMySQLHost` fails, `set-role master` from `unassigned` asks C5 wi
 
 ## Self-review
 
-- **Spec coverage.** 5.1 → C2, C3; 5.2 → C4, C6a, C6b, C6c; 5.3 items 1-2 → C5, items 3-5 → C7, items 6-7 → C8; 5.4 → C2 (`liftGate` only), C7; 5.5 S1-S5 → C6a, C7, C8, C9; section 6 rows → C9; section 8 versions → Review Focus 5; section 9 texts → C5, C6a-c, C8, C10; section 10 → C11-C14 (AG-3 none); section 12 measurements → C1, unit → C2-C8, real/e2e → C9; section 14 → Review Focus 1-3 with named tests.
+- **Spec coverage.** 5.1 → C2, C3; 5.6 → C4b; 5.2 → C4, C6a, C6b, C6c; 5.3 items 1-2 → C5, items 3-5 → C7, items 6-7 → C8; 5.4 → C2 (`liftGate` only), C7; 5.5 S1-S5 → C6a, C7, C8, C9; section 6 rows → C9; section 8 versions → Review Focus 5; section 9 texts → C5, C6a-c, C8, C10; section 10 → C11-C14 (AG-3 none); section 12 measurements → C1, unit → C2-C8, real/e2e → C9; section 14 → Review Focus 1-3 with named tests.
 - **Proportion.** Signatures, rules, test names and assertions only; no bodies.
 - **Open items:** none; O1 and O2 are settled by the spec's 5.2 clarifications of 2026-12-10.
