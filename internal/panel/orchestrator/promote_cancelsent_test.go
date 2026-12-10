@@ -148,6 +148,29 @@ func TestCancelSentRecordsNotSentAndLogsP146(t *testing.T) {
 	}
 }
 
+// TestCancelSentMarksLockRecordGone: the box offered "Batalkan promote" only
+// because the old master's agent reported no promote lock standing. After the
+// cancel the job's lock record must not stand any more: a record that stood
+// would make the candidate's page say the master is still locked by the
+// promote (P134b) and the failed job offer "Buka kunci promote" on a master
+// that is open (found end to end).
+func TestCancelSentMarksLockRecordGone(t *testing.T) {
+	s := cancelRig(t)
+	s.e.setState(s.id, func(st *jobState) { st.LockTried = true })
+	if recs, err := s.e.r.LockRecords(s.m.id); err != nil || len(recs) != 1 {
+		t.Fatalf("lock records before the cancel = %+v, %v; want the promote's record", recs, err)
+	}
+	if err := s.e.r.CancelSent(context.Background(), s.id, "admin"); err != nil {
+		t.Fatalf("CancelSent: %v", err)
+	}
+	if _, st := s.job(); !st.LockUnlocked {
+		t.Fatalf("job state after the cancel = %+v; want the lock record settled", st)
+	}
+	if recs, err := s.e.r.LockRecords(s.m.id); err != nil || len(recs) != 0 {
+		t.Fatalf("lock records after the cancel = %+v, %v; want none", recs, err)
+	}
+}
+
 // TestCancelSentRereadsInSameRequest: the box is read again in the request.
 // Nothing is sent to the candidate (not even the hold) when the old master
 // can no longer be written, is quarantined, or the candidate's pin is not

@@ -184,12 +184,16 @@ func (r *Runner) storeCancelChosen(jobID, actor string) error {
 
 // failSentCancelled ends j, a sent promote the operator cancelled and whose
 // candidate is held, as failed and "not sent" with P146, and its promotion
-// failed (storeSentFailed). The old master is not touched: no lock is lifted
-// (the box was offered only while its agent reported no promote lock). Callers
-// hold startMu.
+// failed (storeSentFailed). The old master is not touched: no lock is lifted.
+// The box was offered only while its agent, read in this request, reported no
+// promote lock standing: that is the master's own proof that the job's lock
+// record is gone, so it is settled (LockUnlocked) with the failure; left
+// standing it would make the candidate's page and the failed job's page say
+// the master is still locked by this promote. Callers hold startMu.
 func (r *Runner) failSentCancelled(j store.Job, st jobState, by string) (store.Job, error) {
 	text := fmt.Sprintf(textCancelLog, by, r.nameOf(st.CandidateServerID), r.nameOf(sentMaster(j, st)),
 		r.nameOf(st.CandidateServerID))
+	st.LockUnlocked = true
 	j, _, err := r.storeSentFailed(j, st, text, "info")
 	if err != nil {
 		return j, err
