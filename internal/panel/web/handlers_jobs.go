@@ -410,7 +410,11 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 		// leaves the page as it was.
 		switch v, err := a.Orchestrator.SentBox(r.Context(), job.ID); {
 		case err == nil:
-			if v.Show || v.Notice != "" {
+			// The notice and the boxes name "Ulangi" as their exit, and
+			// "Teruskan promote" runs through it: with the button hidden
+			// (refused, or superseded) the page shows the refusal's words
+			// instead of what it does not offer.
+			if (v.Show || v.Notice != "") && p.RetryRefused == "" && p.Superseded == "" {
 				p.Sent = &v
 			}
 		case isSentInvalid(err):

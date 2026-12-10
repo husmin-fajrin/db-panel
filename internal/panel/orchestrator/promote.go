@@ -504,6 +504,12 @@ func (e oldPromoteAgent) text(then string) string {
 
 func (e oldPromoteAgent) Error() string { return e.text("lalu Ulangi.") }
 
+// refusal is the agent's answer alone, with no exit and no closing period:
+// P159 states the exit once, in its tail.
+func (e oldPromoteAgent) refusal() string {
+	return fmt.Sprintf("Agent di %s versi lama dan belum mengenal promote", e.name)
+}
+
 // Unwrap makes it a stepError: its text is the step's whole message.
 func (e oldPromoteAgent) Unwrap() error { return stepError(e.Error()) }
 
@@ -1092,7 +1098,7 @@ func (jr *jobRun) promoteFailed() string {
 			// The agent refused the promote while the candidate reads writable:
 			// P159 is the job's error, with the one tail the panel's own read
 			// picks (D38). A failure with no answer keeps its text.
-			if rd.candWritable && agentRefused(jr.sentErr) {
+			if rd.candWritable && jr.sentStartRefused && agentRefused(jr.sentErr) {
 				jr.failText = jr.r.refusedText(ctx, jr.job, jr.st, jr.sentErr, rd.cand)
 			}
 			return store.JobPartial

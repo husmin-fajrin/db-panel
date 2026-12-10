@@ -1342,3 +1342,56 @@ func TestP142ShownOnJobAndMasterPages(t *testing.T) {
 		wantNoBody(t, e.do("GET", path, nil, c), wantP142)
 	}
 }
+
+// TestP142NeedsOldMasterNotReadingReadOnly (R170): with the evidence
+// stored and the job partial, P142 shows on both pages unless the old
+// master's latest live report reads read_only ON; no live report, a stale
+// one or one from a MySQL that did not answer count as "not read ON".
+func TestP142NeedsOldMasterNotReadingReadOnly(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	c := e.cookie()
+	const id = "5555555555555555555555555555555f"
+	storeJob(t, e.st, id, orchestrator.KindPromotePlanned, 1,
+		`{"master_server_id":1,"candidate_server_id":2,"promote_sent":true}`, store.JobPartial, "Jadikan master baru")
+	topo, err := e.st.GetTopologyByMaster(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.AddPromotion(store.Promotion{TopologyID: topo.ID, Mode: "planned", OldMasterServerID: 1,
+		NewMasterServerID: 2, Status: "partial", JobID: id, StartedAt: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.oldOpened = map[string]bool{id: true}
+	f.mu.Unlock()
+	view := func(ro, ok bool, age time.Duration) monitor.View {
+		return monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusHealthy},
+			ReceivedAt: time.Now().Add(-age),
+			Snap:       &proto.HealthSnapshot{MySQLOK: ok, RolePin: "master", ReadOnly: ro}}
+	}
+	for _, tc := range []struct {
+		name string
+		v    *monitor.View
+		show bool
+	}{
+		{"no live report", nil, true},
+		{"live, writable", ptr(view(false, true, 0)), true},
+		{"live, read_only ON", ptr(view(true, true, 0)), false},
+		{"stale, read_only ON", ptr(view(true, true, 24*time.Hour)), true},
+		{"live, MySQL not answering", ptr(view(true, false, 0)), true},
+	} {
+		if tc.v != nil {
+			mon.setView(*tc.v)
+		}
+		for _, path := range []string{"/jobs/" + id, "/masters/1"} {
+			rec := e.do("GET", path, nil, c)
+			wantCode(t, rec, http.StatusOK)
+			if tc.show {
+				wantBody(t, rec, wantP142)
+			} else {
+				wantNoBody(t, rec, wantP142, "data-old-master-opened")
+			}
+			t.Log(tc.name)
+		}
+	}
+}

@@ -2194,6 +2194,9 @@ type jobRun struct {
 	// sentErr is the failure of the step that sent mysql.promote, while
 	// promoteFailed runs (P159 words it when the candidate reads writable).
 	sentErr error
+	// sentStartRefused: sentErr is the agent's answer to the start call
+	// (nothing ran), not the end of a job that started (I2).
+	sentStartRefused bool
 	// lastRefused: the last call's error was the agent's own answer (not a
 	// timeout or a lost connection), so the agent refused before doing
 	// anything (promoteStartRefused).
@@ -2401,7 +2404,7 @@ func (jr *jobRun) fail(err error) {
 	status := store.JobFailed
 	if isPromote(jr.job.Kind) {
 		if jr.steps[jr.idx].title == stepPromoteNewMaster {
-			jr.sentErr = err // the refusal of mysql.promote, for P159
+			jr.sentErr, jr.sentStartRefused = err, jr.startRefused // the refusal of mysql.promote, for P159
 		}
 		status = jr.promoteFailed()
 		if jr.failText != "" {

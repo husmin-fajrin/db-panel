@@ -1083,3 +1083,75 @@ func TestSentBoxOneReadInFlightAndBoundedPage(t *testing.T) {
 		t.Fatal("a job that is no sent promote was read")
 	}
 }
+
+// TestSentBoxFailedReadNotCached (M3): a view whose candidate read failed
+// is not kept for the reuse window: the next view reads again and shows the
+// box; one read in flight at a time still holds.
+func TestSentBoxFailedReadNotCached(t *testing.T) {
+	s := newSentRig(t, false)
+	s.e.r.sentReuse = time.Minute
+	s.reads(reads{masterGTID: extraGTID, candProved: yes(), candReq: no(), lock: no()})
+	s.c.fail("mysql.status", "mysql tidak menjawab")
+	if v := s.box(); v.Show || v.Notice != "" {
+		t.Fatalf("a view with the candidate unreadable: %+v", v)
+	}
+	s.reads(reads{masterGTID: extraGTID, candProved: yes(), candReq: no(), lock: no()})
+	if v := s.box(); !v.Show {
+		t.Fatalf("the next view after a failed read = %+v, want the box (not the failed view kept for the window)", v)
+	}
+	// A good read is kept for the window.
+	before := s.c.count("mysql.status")
+	s.box()
+	if got := s.c.count("mysql.status") - before; got != 0 {
+		t.Fatalf("a view within the window read the candidate %d times", got)
+	}
+}
+
+// TestAgentStartedJobFailingIsNotRefusal (I2): the agent starts
+// mysql.promote, the job opens the candidate and then fails: P159 ("Tidak
+// ada yang diubah") is not used; the job keeps its own failure text, and
+// the page follows the state afterwards.
+func TestAgentStartedJobFailingIsNotRefusal(t *testing.T) {
+	s := newSentRig(t, false)
+	s.reads(reads{masterRO: true, masterSRO: true, candReq: no(), candProved: yes()})
+	s.c.job("mysql.promote", func(*jobs.Job, json.RawMessage) (any, error) {
+		return nil, &commands.ParamError{Msg: "gagal di tengah jalan"}
+	})
+	if err := s.ulangi(); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	j, _ := s.e.waitJob(s.id, store.JobPartial)
+	s.e.waitIdle(s.id)
+	if n := s.c.count("mysql.promote"); n < 2 {
+		t.Fatalf("mysql.promote sent %d times, want a new one", n)
+	}
+	if strings.Contains(j.Error, "Tidak ada yang diubah") || strings.HasPrefix(j.Error, wantP159Head) {
+		t.Fatalf("job error = %q: a job that ran is not P159", j.Error)
+	}
+	if !strings.Contains(j.Error, "gagal di tengah jalan") {
+		t.Fatalf("job error = %q, want the agent's own failure text", j.Error)
+	}
+	// The page follows the state: the candidate reads writable and the old
+	// master locked with nothing to lose: no box, no notice.
+	if v := s.box(); v.Show || v.Notice != "" {
+		t.Fatalf("the page after the failed job: %+v", v)
+	}
+}
+
+// TestP159OldAgentTailOnePeriodExitOnce (M5b): an agent that does not know
+// mysql.promote: the reason has no closing "lalu Ulangi.", so the sentence
+// has no doubled period and the exit is stated once, in the tail.
+func TestP159OldAgentTailOnePeriodExitOnce(t *testing.T) {
+	s := newSentRig(t, false)
+	s.reads(reads{masterRO: true, masterSRO: true, candReq: no()})
+	j, st := s.job()
+	got := s.e.r.refusedText(context.Background(), j, st, oldPromoteAgent{"cand"}, proto.MySQLStatus{PromoteRequest: no()})
+	want := `Kandidat cand bisa ditulis, tetapi promote ini tidak diteruskan: Agent di cand versi lama dan belum mengenal promote. ` +
+		`Tidak ada yang diubah. ` + wantTail2
+	if got != want {
+		t.Fatalf("P159 =\n %q\nwant\n %q", got, want)
+	}
+	if strings.Contains(got, "..") || strings.Count(got, "Ulangi") != 1 {
+		t.Fatalf("doubled period or the exit twice: %q", got)
+	}
+}

@@ -380,11 +380,12 @@ func (r *Runner) sentJobState(jobID string) (store.Job, jobState, bool) {
 // readSentFacts reads the candidate and the old master of the sent
 // promote of jobID live (each within sentReadBound, at the same time) and
 // returns decideSent's input and answer; ok is false when the job is not
-// a sent, unfinished promote or the candidate does not read writable.
-func (r *Runner) readSentFacts(ctx context.Context, jobID string) (f sentFacts, ok bool) {
+// a sent, unfinished promote or the candidate does not read writable;
+// readErr is the failed read of the candidate (nothing is known then).
+func (r *Runner) readSentFacts(ctx context.Context, jobID string) (f sentFacts, ok bool, readErr error) {
 	j, st, sent := r.sentJobState(jobID)
 	if !sent {
-		return f, false
+		return f, false, nil
 	}
 	type candRead struct {
 		cs  proto.MySQLStatus
@@ -397,10 +398,13 @@ func (r *Runner) readSentFacts(ctx context.Context, jobID string) (f sentFacts, 
 	}()
 	ms, merr := r.readOldMaster(ctx, sentMaster(j, st))
 	c := <-ch
-	if c.err != nil || !appsWrite(c.cs.ReadOnly) {
-		return f, false
+	if c.err != nil {
+		return f, false, c.err
 	}
-	return r.sentInputs(j, st, c.cs, ms, merr), true
+	if !appsWrite(c.cs.ReadOnly) {
+		return f, false, nil
+	}
+	return r.sentInputs(j, st, c.cs, ms, merr), true, nil
 }
 
 // invalidSent logs a panel fault (Invalid) at the Error level with the
@@ -568,9 +572,12 @@ func (r *Runner) SentBox(ctx context.Context, jobID string) (SentBoxView, error)
 			defer r.wg.Done()
 			rctx, cancel := context.WithTimeout(r.base, r.sentReadBound+time.Second)
 			defer cancel()
-			v, err := r.readSentBox(rctx, jobID)
+			v, failed, err := r.readSentBox(rctx, jobID)
 			r.sentMu.Lock()
 			c.view, c.err, c.at = v, err, r.now()
+			if failed && r.sentCalls[jobID] == c {
+				delete(r.sentCalls, jobID) // the next view reads again
+			}
 			r.sentMu.Unlock()
 			close(c.done)
 		}()
@@ -593,15 +600,17 @@ func (r *Runner) SentBox(ctx context.Context, jobID string) (SentBoxView, error)
 }
 
 // readSentBox is one read of SentBox.
-func (r *Runner) readSentBox(ctx context.Context, jobID string) (SentBoxView, error) {
-	f, ok := r.readSentFacts(ctx, jobID)
+// failed is true when the candidate could not be read: the view is empty
+// and not worth keeping for the reuse window (M3).
+func (r *Runner) readSentBox(ctx context.Context, jobID string) (v SentBoxView, failed bool, err error) {
+	f, ok, readErr := r.readSentFacts(ctx, jobID)
 	if !ok {
-		return SentBoxView{JobID: jobID}, nil
+		return SentBoxView{JobID: jobID}, readErr != nil, nil
 	}
 	if f.dec.Invalid {
-		return SentBoxView{JobID: jobID}, r.invalidSent(jobID, f)
+		return SentBoxView{JobID: jobID}, false, r.invalidSent(jobID, f)
 	}
-	return f.view(jobID), nil
+	return f.view(jobID), false, nil
 }
 
 // sentChoice is the "Teruskan promote" of the operator that Retry carries
@@ -675,6 +684,10 @@ func (r *Runner) refusedText(ctx context.Context, j store.Job, st jobState, err 
 	master := sentMaster(j, st)
 	ms, merr := r.readOldMaster(ctx, master)
 	candOld := cs.PromoteRequest == nil
+	reason := r.agentErrText(err)
+	if old, ok := errors.AsType[oldPromoteAgent](err); ok {
+		reason, candOld = old.refusal(), true
+	}
 	if srv, serr := r.d.Store.GetServer(cand); serr == nil {
 		candOld = candOld || r.agentOutdated(srv)
 	}
@@ -689,7 +702,7 @@ func (r *Runner) refusedText(ctx context.Context, j store.Job, st jobState, err 
 	default:
 		tail = textSentTailAgain
 	}
-	return fmt.Sprintf(textSentRefused, r.nameOf(cand), r.agentErrText(err)) + " " + tail
+	return fmt.Sprintf(textSentRefused, r.nameOf(cand), reason) + " " + tail
 }
 
 // agentRefused reports whether err is an agent's answer to the

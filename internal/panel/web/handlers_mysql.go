@@ -790,6 +790,13 @@ func (a *app) oldMasterOpenedText(jobID string) string {
 	if json.Unmarshal([]byte(job.ParamsJSON), &st) == nil && st.MasterServerID != 0 {
 		master = st.MasterServerID
 	}
+	// R170: once the old master's latest live report reads read_only ON it
+	// is locked again, and a continued promote loses nothing; the sentence
+	// "does not continue without asking" is then not true of every cell.
+	// No live report, a stale one, or a MySQL that did not answer keeps it.
+	if v, ok := a.Monitor.View(master); ok && v.Snap != nil && v.Snap.MySQLOK && v.Snap.ReadOnly && a.liveReport(master, v) {
+		return ""
+	}
 	cand := a.serverName(p.CandidateServerID)
 	return fmt.Sprintf(msgOldMasterOpened, a.serverName(master), cand, cand)
 }

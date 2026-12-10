@@ -212,3 +212,31 @@ func TestContinueSentAudited(t *testing.T) {
 		t.Fatalf("outcomes %q %q %q", got[0].Outcome, got[1].Outcome, got[2].Outcome)
 	}
 }
+
+// TestJobPageSentBoxNotShownWithoutUlangi (M5a): where the page hides
+// "Ulangi" (RetryRefused, or a superseded job), P181 and the box, whose
+// exits are that button, are not shown as if it were there; the refusal's
+// own words are.
+func TestJobPageSentBoxNotShownWithoutUlangi(t *testing.T) {
+	const refused = "Ulangi ditolak karena alasan uji."
+	for _, c := range []struct {
+		name string
+		view orchestrator.SentBoxView
+	}{
+		{"notice P181", orchestrator.SentBoxView{JobID: plannedJob, Notice: wantP181Web}},
+		{"box P143", sentView("P143")},
+	} {
+		e, f, cookie := sentEnv(t, c.view)
+		f.mu.Lock()
+		f.retryRefused = map[string]string{plannedJob: refused}
+		f.mu.Unlock()
+		rec := e.do("GET", "/jobs/"+plannedJob, nil, cookie)
+		wantCode(t, rec, http.StatusOK)
+		wantBody(t, rec, esc(refused))
+		wantNoBody(t, rec, "data-sent-box", "data-sent-notice", sentURLPart, esc(wantP181Web), esc(wantP143Web))
+		f.mu.Lock()
+		f.retryRefused = nil
+		f.mu.Unlock()
+		wantBody(t, e.do("GET", "/jobs/"+plannedJob, nil, cookie), "data-sent-")
+	}
+}
