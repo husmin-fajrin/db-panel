@@ -354,3 +354,10 @@
 - fix2 panel fu rr2 M3: "jaringan yang dipakai aplikasi" assumes the host can be separated; no alternative named.
 - fix2 panel fu rr2: resync_test.go:904 comment says the databases cannot be dropped; they are dropped before the copy (create_replica.go:795).
 - fix2 panel fu rr2 (outside diff): agentStarted can be stale-true from mysql.install if copySnapshot fails before runAgentJob (snapshot.go:98-126).
+- audit recheck 2 PC-5 rest: P303 banner only on the live job page; a reload shows a running job with no P303; no alert.
+- audit recheck 2 N6: busy answer to a held Relock/Start/Segarkan reads "pekerjaan sedang diproses" though no job runs.
+- audit recheck 2 WB-3 rest (Rendah): the outside-master check misses a stale report, an offline agent, an agent with no pin, an unregistered root-made master.
+- audit recheck 2 N1 Info: wording nits (README ~2425 "satu-satunya server yang menerima tulisan").
+- audit wave r4: TestCallWithinLocalApprovalMapping (orchestrator/approval_test.go:519) flaky ~1 in 10, depends on map order; present before the wave.
+- audit residuals (panel/web, Rendah): a hung agent holds a relock/start/inventory claim up to 2 min; connections and salvage-list show "busy" while MySQL is slow; GET /servers/{id} makes an unshared mysql.rebuildApproval (5 s); the outside-master fallback ties a server of older lineage (both exits work); a kept uuid gone stale after an unseen MySQL re-init can wrongly refuse an emergency promote; promote page can show a refusal up to 5 s old after Hapus server.
+- audit residuals (Info): N10 salvage downloads per server interrupt each other; a hostile outside server evades by omitting its GTID set; the panel's local server has only set-role; audit entry lacks an own_unknown flag; cache entry kept for a deleted master.
