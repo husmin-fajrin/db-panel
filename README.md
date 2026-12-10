@@ -2118,7 +2118,7 @@ halaman master dan kalimat penolakan lain menunjuk ke pekerjaan itu dengan
   tidak punya tombol untuk membuka kunci master ini."
 - Pekerjaan promote yang belum dikirim sedang menampilkan kotak pilihan
   (kandidat memuat transaksi yang tidak ada di master; lihat "Kandidat
-  yang memuat transaksinya sendiri" di bawah): kalimat
+  yang memuat transaksinya sendiri" di atas): kalimat
   penolakan tidak menyuruh menekan **Buka kunci promote**, tetapi berakhir
   "Buka pekerjaan promote <pekerjaan> dan pilih salah satu tindakan di sana
   dulu." Bila keadaan pekerjaan itu belum pernah terbaca atau dicatat
@@ -2344,14 +2344,18 @@ sesudah master lama dikarantina.
 
 **Kandidat terkunci tanpa kanal replikasi yang memegang catatan promote.**
 Keadaan ini terjadi bila promote gagal sesudah kanal replikasinya dihapus
-dan server itu lalu dikunci lagi. Promote terencana menuntaskannya hanya
-selagi master lama menjawab dan terkunci. Bila master lama tidak menjawab,
-hanya promote darurat yang menuntaskannya: pada permintaan terencana agent
-menolak dengan kalimat "server ini terkunci (read_only=ON,
-super_read_only=ON) dan tidak punya kanal replikasi, tetapi menyimpan catatan
-promote dari <master lama>; … karena master lama itu tidak menjawab dari
-server ini; …". Langkah berikutnya, urut seperti yang dijalankan tes
-end-to-end "kandidat terkunci tanpa kanal punya jalan keluar":
+dan server itu lalu dikunci lagi. Di panel, **Ulangi dari tahap ini** pada
+promote terencana tidak menuntaskannya, di sel mana pun: agent menahan
+kandidat itu lebih dulu, jadi pekerjaan itu digagalkan (langkah di bawah).
+Yang menuntaskan promote itu hanya promote darurat, selagi master lama mati,
+atau jalan root. Aturan agent di baliknya: permintaan promote terencana ke
+server seperti itu hanya diterima selagi master lama menjawab dan terkunci;
+bila master lama tidak menjawab, agent menolaknya dengan kalimat "server ini
+terkunci (read_only=ON, super_read_only=ON) dan tidak punya kanal replikasi,
+tetapi menyimpan catatan promote dari <master lama>; … karena master lama itu
+tidak menjawab dari server ini; …". Langkah berikutnya, urut seperti yang
+dijalankan tes end-to-end "kandidat terkunci tanpa kanal punya jalan
+keluar":
 
 - Master lama hidup dan terkunci: halaman replika kandidat menulis "Ditahan
   sesudah promote batal" dan "Pengaturan replikasi server ini sudah tidak
@@ -2411,9 +2415,12 @@ ditolak sampai tenggat kunci itu lewat (kunci dipasang untuk 1800 detik, dan pen
 Dihitung dari saat promote meminta master mengunci, waktunya biasanya sekitar
 31 menit; sekitar 36 menit bila jawaban master atas permintaan kunci hilang;
 paling lama sekitar 41 menit bila jam master mendahului jam panel; dan
-sampai sekitar 46 menit untuk pekerjaan promote yang disimpan oleh panel
-atau agent 0.2.0. Dihitung dari saat promote gagal, waktunya lebih pendek;
-kalimat penolakan menulis waktu yang tepat, dan itu yang diikuti). Kalimat penolakannya: "master <server> mungkin masih terkunci
+sampai sekitar 46 menit, dihitung dari saat promote dimulai, untuk pekerjaan
+promote yang tersimpan tanpa waktu permintaan kunci (pekerjaan dari panel
+versi lama; hanya panel yang menyimpan pekerjaan) dan tanpa waktu selesai.
+Bila waktu selesainya tersimpan, waktunya sekitar 31 menit dari saat promote
+gagal. Kalimat penolakan menulis waktu yang tepat, dan itu yang diikuti.
+Kalimat penolakannya: "master <server> mungkin masih terkunci
 oleh promote terencana sebelumnya: kuncinya belum terbukti dibuka. Promote
 darurat baru bisa dijalankan mulai <dd-mm-yyyy hh:mm:ss, waktu setempat panel>, saat agent master
 sudah membuka kunci itu sendiri bila kandidat lama masih replika." Kalimat
@@ -2460,10 +2467,16 @@ pekerjaan itu sampai:
      bukan replika dan bukan master, "Ulangi" dikirim tanpa pemberitahuan dan
      agent yang menjawab). (3) Panel **mengirim tanpa bertanya** bila master
      lama terkunci dan tidak menyimpan transaksi yang belum dimiliki
-     kandidat, atau tidak terbaca dan tidak ada bukti. (4) Master lama
-     dikarantina untuk server lain: panel menolak dengan "pekerjaan ini sudah
-     tidak berlaku: topologi ini sudah punya promote yang lebih baru; mulai
-     pekerjaan baru bila perlu"; langkahnya ada di keadaan 1 di bawah.
+     kandidat; pada promote darurat tanpa bukti, juga bila master lama
+     terkunci dan menyimpan transaksi itu (kotak hanya muncul bila ada bukti
+     master lama dibuka lagi); atau bila master lama tidak terbaca dan tidak
+     ada bukti. (4) Master lama
+     dikarantina untuk server lain: bila topologi itu punya promote yang
+     lebih baru, panel menolak dengan "pekerjaan ini sudah tidak berlaku:
+     topologi ini sudah punya promote yang lebih baru; mulai pekerjaan baru
+     bila perlu"; bila tidak, kotak tanpa tindakan dan jawaban yang sama
+     menyebut pin dan perintah perbaikannya; langkahnya ada di keadaan 1 di
+     bawah.
      (5) Panel tidak bisa menilai keadaan master lama: "Panel tidak bisa
      menentukan keadaan master <server> dari pembacaannya sendiri, jadi
      promote ini tidak diteruskan: tidak ada yang dikirim dan tidak ada yang
@@ -2607,11 +2620,19 @@ kandidat <server> menyala dan ternyata juga bisa ditulis, panel tidak
 meneruskan promote ini tanpa bertanya. Jangan arahkan aplikasi ke
 <kandidat>."
 
-1. **Master lama dikarantina untuk server lain:** pekerjaan ini sudah
-   digantikan, jadi **Ulangi dari tahap ini** ditolak oleh pemeriksaan
-   "digantikan". Kandidat yang masih bisa ditulis dikunci dengan **Kunci
-   kembali** di halaman replikanya; bila barisnya sudah "Perlu dibangun
-   ulang": **Resync ulang**.
+1. **Master lama dikarantina untuk server lain, dan topologi itu punya
+   promote yang lebih baru:** pekerjaan ini sudah digantikan, jadi
+   **Ulangi dari tahap ini** ditolak oleh pemeriksaan "digantikan". Kandidat
+   yang masih bisa ditulis dikunci dengan **Kunci kembali** di halaman
+   replikanya; bila barisnya sudah "Perlu dibangun ulang": **Resync ulang**.
+   Bila topologi itu tidak punya promote yang lebih baru (sumber karantina
+   master lama kosong, alamat kandidat yang sama ditulis lain, atau server
+   lain), pekerjaan ini tidak digantikan: kotak tanpa tindakan menulis
+   keadaan pin itu dan perintah `sudo dbpanel agent set-source <host:port>`
+   di master lama (kalimat itu ada di paragraf "Bila master lama dipin
+   karantina di servernya dengan sumber yang bukan kandidat" di atas), dan
+   **Ulangi dari tahap ini** menjawab kalimat yang sama sampai
+   pin itu cocok dengan kandidat.
 2. **Master lama tidak terbaca** (agent-nya tidak tersambung, atau
    MySQL-nya tidak menjawab). Tanpa bukti: tidak ada kotak, perintah promote
    dikirim dan kandidat menjadi master; master lama dikarantina begitu
