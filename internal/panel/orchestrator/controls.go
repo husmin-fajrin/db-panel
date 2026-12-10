@@ -80,17 +80,26 @@ func (r *Runner) Relock(ctx context.Context, serverID int64) error {
 	if err := r.refuseRelockOfOpenCandidate(ctx, serverID); err != nil {
 		return err
 	}
-	err := r.directCall(ctx, serverID, "mysql.setReadOnly", proto.ReadOnlyParams{On: true})
-	if err == nil {
+	var res proto.ReadOnlyResult
+	err := r.directCallInto(ctx, serverID, "mysql.setReadOnly", proto.ReadOnlyParams{On: true}, &res)
+	var warn string
+	switch {
+	case err == nil && res.Warning == "":
 		return nil
+	case err == nil:
+		// The agent locked and held the server and said something (P295).
+		warn = fmt.Sprintf(textHeldWarning, AgentQuoteN(r.nameOf(serverID), res.Warning, maxLogLine))
+	default:
+		// An agent from before the warning answers an error after it did
+		// lock and hold the server (only skip_replica_start could not be
+		// stored). The panel reads the server again and follows the read,
+		// never the agent's words.
+		var held bool
+		if _, warn, held = r.heldAfterAgentError(ctx, serverID, err); !held {
+			return err
+		}
 	}
-	// The agent can answer an error after it did lock and hold the server
-	// (P287: only skip_replica_start could not be stored). The panel reads
-	// the server again and follows the read, never the agent's words.
-	_, warn, held := r.heldAfterAgentError(ctx, serverID, err)
-	if !held {
-		return err
-	}
+	r.log.Warn("relock answered with a warning", "server", serverID)
 	r.startMu.Lock()
 	j, st, ok, uerr := r.unfinishedPromote(serverID)
 	r.startMu.Unlock()
@@ -138,9 +147,14 @@ func (r *Runner) controllableReplica(serverID int64) error {
 }
 
 func (r *Runner) directCall(ctx context.Context, serverID int64, cmd string, params any) error {
+	return r.directCallInto(ctx, serverID, cmd, params, nil)
+}
+
+// directCallInto is directCall with the agent's answer decoded into result.
+func (r *Runner) directCallInto(ctx context.Context, serverID int64, cmd string, params, result any) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return r.d.Hub.Call(ctx, serverID, cmd, params, nil)
+	return r.d.Hub.Call(ctx, serverID, cmd, params, result)
 }
 
 // DetachReplica stops managing the replica on serverID: its replica row

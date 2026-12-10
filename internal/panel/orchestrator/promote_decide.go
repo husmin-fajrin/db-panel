@@ -831,6 +831,11 @@ func (r *Runner) holdCandidate(ctx context.Context, candID int64) (res proto.Hol
 	if !res.ReadOnly || !res.SuperReadOnly || !ok || len(set) == 0 {
 		return res, "", errors.New("the hold answer does not prove both flags ON and a readable set")
 	}
+	if res.Warning != "" {
+		// The agent held the server and said something (P294): its words,
+		// labelled, for the job log.
+		warn = fmt.Sprintf(textHeldWarning, AgentQuoteN(r.nameOf(candID), res.Warning, maxLogLine))
+	}
 	return res, warn, nil
 }
 
@@ -863,6 +868,12 @@ func (r *Runner) heldAfterAgentError(ctx context.Context, candID int64, err erro
 // labelled.
 const textHeldDespiteError = "Agent menjawab dengan galat, tetapi server itu terbaca ditahan dan terkunci (kedua bendera ON, catatan " +
 	"tahan ada), jadi langkah ini dianggap selesai. Jawaban agent: %s"
+
+// textHeldWarning is P297 (not in the design; review F4): the job log line
+// when the agent held and locked the server and answered OK with a warning
+// (P294 for the hold, P295 for the relock). The %s is the agent's sentence,
+// labelled.
+const textHeldWarning = "Agent menahan dan mengunci server itu, tetapi memberi peringatan. Peringatan agent: %s"
 
 // GTIDOwnCount counts the transactions of replica's set that master's set
 // lacks, for the Resync dialog's P155 from the servers' last reports; ok

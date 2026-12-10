@@ -240,3 +240,59 @@ func TestOpenMasterAgentRefusalMakesThePageReadAgain(t *testing.T) {
 		t.Fatal("the page reused a view taken before the agent's refusal")
 	}
 }
+
+// ---- the agent's OK answers carry a warning (P294, P295) ------------------
+
+const skipWarnWords = "server ini sudah ditahan: replikasi dihentikan dan kunci baca-saja terpasang. Pengaman skip_replica_start " +
+	"tidak bisa disimpan: disk penuh"
+
+// TestCancelSentHoldWarningReachesTheJobLog: the hold's OK answer with a
+// warning is done as before, and the job log carries the agent's sentence
+// labelled as the agent's.
+func TestCancelSentHoldWarningReachesTheJobLog(t *testing.T) {
+	s := cancelRig(t)
+	s.c.reply("mysql.holdCandidate", proto.HoldCandidateResult{ReadOnly: true, SuperReadOnly: true, GTIDExecuted: masterGTID,
+		HeldSince: time.Now().Unix(), Warning: skipWarnWords})
+	if err := s.e.r.CancelSent(context.Background(), s.id, "admin"); err != nil {
+		t.Fatalf("CancelSent with a hold warning: %v", err)
+	}
+	if j, _ := s.job(); j.Status != store.JobFailed {
+		t.Fatalf("job = %s, want failed (cancelled)", j.Status)
+	}
+	if log := jobLogText(t, s); !strings.Contains(log, "(bukan dari panel): "+skipWarnWords) {
+		t.Fatalf("job log lacks the agent's warning:\n%s", log)
+	}
+}
+
+// TestOpenMasterHoldWarningReachesTheJobLog is the same for Buka master.
+func TestOpenMasterHoldWarningReachesTheJobLog(t *testing.T) {
+	o := newOpenRig(t)
+	if !o.decision().Show {
+		t.Fatal("no box")
+	}
+	o.c.reply("mysql.holdCandidate", proto.HoldCandidateResult{ReadOnly: true, SuperReadOnly: true,
+		GTIDExecuted: heldCandidateGTID, HeldSince: time.Now().Unix(), Warning: skipWarnWords})
+	o.m.reply("mysql.unlockPromote", nil)
+	if _, err := o.e.r.OpenMaster(context.Background(), o.id, "admin", 1); err != nil {
+		t.Fatalf("OpenMaster with a hold warning: %v", err)
+	}
+	if log := o.e.jobLog(o.id); !strings.Contains(log, "(bukan dari panel): "+skipWarnWords) {
+		t.Fatalf("job log lacks the agent's warning:\n%s", log)
+	}
+}
+
+// TestRelockWarningReachesThePromoteJobLog: "Kunci kembali" answered OK with
+// a warning: done, and the unfinished promote's log carries the sentence.
+func TestRelockWarningReachesThePromoteJobLog(t *testing.T) {
+	s := newSentRig(t, false)
+	s.reads(reads{masterRO: true, masterSRO: true, candReq: no(), candProved: yes()})
+	s.c.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID, ReadOnly: true,
+		SuperReadOnly: false, TLSAvailable: true, PromoteRequest: no(), OpenProved: yes()})
+	s.c.reply("mysql.setReadOnly", proto.ReadOnlyResult{Warning: skipWarnWords})
+	if err := s.e.r.Relock(context.Background(), s.c.id); err != nil {
+		t.Fatalf("Relock with a warning: %v", err)
+	}
+	if log := jobLogText(t, s); !strings.Contains(log, "(bukan dari panel): "+skipWarnWords) {
+		t.Fatalf("the promote job's log lacks the agent's warning:\n%s", log)
+	}
+}

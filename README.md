@@ -2252,6 +2252,20 @@ dulu, lalu pernyataan GRANT, semuanya dalam satu sesi. Bila sebabnya
 pengaturan itu dari konfigurasi MySQL server itu, mulai ulang MySQL di server
 itu, lalu jalankan promote lagi.
 
+Bila agent menahan atau mengunci kembali sebuah replika dan hanya pengaman
+itu yang tidak bisa disimpan, jawabannya OK dengan peringatan (bukan galat):
+langkahnya selesai, dan log pekerjaan menulis "Agent menahan dan mengunci
+server itu, tetapi memberi peringatan. Peringatan agent: <kalimat agent,
+berlabel>". Itu terjadi pada "Batalkan promote", "Buka master" (promote
+terkirim), "Kunci kembali" pada kandidat promote yang belum selesai, dan
+langkah mengunci tujuan pada Buat replika dan Resync ulang. Agent yang lebih
+lama menjawab galat dalam keadaan yang sama; panel lalu membaca server itu
+lagi, dan bila terbaca ditahan dan terkunci, langkah dianggap selesai dengan
+kalimat "Agent menjawab dengan galat, tetapi server itu terbaca ditahan dan
+terkunci (kedua bendera ON, catatan tahan ada), jadi langkah ini dianggap
+selesai. Jawaban agent: <kalimat agent, berlabel>". Pada "Kunci kembali" tanpa
+pekerjaan promote yang belum selesai, peringatan itu hanya masuk ke log panel.
+
 Batas baru: promote ditolak sebelum tulis dibuka dengan kalimat di atas pada
 server yang akun MySQL agent-nya tidak punya hak `SYSTEM_VARIABLES_ADMIN` dan
 `PERSIST_RO_VARIABLES_ADMIN`, atau yang memakai `persisted_globals_load=OFF`.

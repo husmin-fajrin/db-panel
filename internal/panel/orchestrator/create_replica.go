@@ -718,7 +718,7 @@ func (jr *jobRun) replicaPrepare(ctx context.Context, _ bool) (outcome, error) {
 			return outcome{}, err
 		}
 	}
-	if err := jr.call(ctx, jr.target(), "mysql.setReadOnly", proto.ReadOnlyParams{On: true}, nil); err != nil {
+	if err := jr.relockTarget(ctx); err != nil {
 		return outcome{}, err
 	}
 	jr.logf("info", "Server tujuan sekarang hanya-baca (super_read_only).")
@@ -853,7 +853,7 @@ func (jr *jobRun) replicaSnapshot(ctx context.Context, approved bool) (outcome, 
 		// The agent lifts the lock for CLONE and the restart applies it
 		// again from the persisted settings; make sure (idempotent) before
 		// replication is connected.
-		if err := jr.call(ctx, jr.target(), "mysql.setReadOnly", proto.ReadOnlyParams{On: true}, nil); err != nil {
+		if err := jr.relockTarget(ctx); err != nil {
 			return outcome{}, err
 		}
 	}
@@ -940,7 +940,7 @@ func (jr *jobRun) verifyCopyAfterReconnect(ctx context.Context) (outcome, error)
 	}
 	// The load lifted read-only and may not have put it back under the
 	// replaced account.
-	if err := jr.call(ctx, jr.target(), "mysql.setReadOnly", proto.ReadOnlyParams{On: true}, nil); err != nil {
+	if err := jr.relockTarget(ctx); err != nil {
 		return outcome{}, err
 	}
 	if _, err := jr.r.RefreshInventory(ctx, jr.target()); err != nil {
@@ -1249,5 +1249,18 @@ func (jr *jobRun) enforceWipeOnly(ctx context.Context) error {
 	}
 	jr.st.PeerDatabases = names
 	jr.save()
+	return nil
+}
+
+// relockTarget sends mysql.setReadOnly on to the target and writes the
+// agent's warning, when its OK answer has one (P295), to the job log.
+func (jr *jobRun) relockTarget(ctx context.Context) error {
+	var res proto.ReadOnlyResult
+	if err := jr.call(ctx, jr.target(), "mysql.setReadOnly", proto.ReadOnlyParams{On: true}, &res); err != nil {
+		return err
+	}
+	if res.Warning != "" {
+		jr.logf("warn", textHeldWarning, AgentQuoteN(jr.serverName(jr.target()), res.Warning, maxLogLine))
+	}
 	return nil
 }
