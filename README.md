@@ -2657,7 +2657,9 @@ meneruskan promote ini tanpa bertanya. Jangan arahkan aplikasi ke
    bila tetap ditolak, bacakan kalimat agent di atas kepada administrator
    MySQL."; "Master <server> terkunci untuk aplikasi saja (read_only aktif,
    super_read_only mati). Hubungi administrator MySQL dan bacakan kalimat di
-   atas."; "Master <server> tidak bisa dibaca panel sekarang (agent-nya tidak
+   atas: promote ini bisa dituntaskan sesudah master <server> dikunci di
+   servernya dengan sudo dbpanel agent lock-master, lalu "Ulangi dari tahap
+   ini"."; "Master <server> tidak bisa dibaca panel sekarang (agent-nya tidak
    tersambung, atau MySQL-nya tidak menjawab). Sesudah master itu terbaca
    lagi, tekan "Ulangi dari tahap ini" lagi."; atau, untuk agent versi lama:
    "Agent <server> versi lama. Perbarui agent itu, lalu tekan "Ulangi dari

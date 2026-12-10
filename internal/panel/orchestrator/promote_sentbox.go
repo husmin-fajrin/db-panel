@@ -144,9 +144,11 @@ const (
 		`tidak menjawab). Sesudah master itu terbaca lagi, tekan "Ulangi dari tahap ini" lagi.`
 	// P159, tail two: the candidate's agent is old.
 	textSentTailOldAgent = `Agent %s versi lama. Perbarui agent itu, lalu tekan "Ulangi dari tahap ini" lagi.`
-	// P159, tail three: the old master is locked for applications only.
+	// P159, tail three: the old master is locked for applications only; the
+	// exit is P143e's (lock-master on it, then Ulangi). The master twice.
 	textSentTailAppsOnly = "Master %s terkunci untuk aplikasi saja (read_only aktif, super_read_only mati). Hubungi " +
-		"administrator MySQL dan bacakan kalimat di atas."
+		"administrator MySQL dan bacakan kalimat di atas: promote ini bisa dituntaskan sesudah master %s dikunci di " +
+		`servernya dengan sudo dbpanel agent lock-master, lalu "Ulangi dari tahap ini".`
 	// P159, tail four.
 	textSentTailAgain = `Tekan "Ulangi dari tahap ini" lagi sebentar lagi; bila tetap ditolak, bacakan kalimat agent di ` +
 		"atas kepada administrator MySQL."
@@ -785,7 +787,7 @@ func (r *Runner) refusedText(ctx context.Context, j store.Job, st jobState, err 
 	case candOld:
 		tail = fmt.Sprintf(textSentTailOldAgent, r.nameOf(cand))
 	case ms.ReadOnly && !ms.SuperReadOnly:
-		tail = fmt.Sprintf(textSentTailAppsOnly, r.nameOf(master))
+		tail = fmt.Sprintf(textSentTailAppsOnly, r.nameOf(master), r.nameOf(master))
 	default:
 		tail = textSentTailAgain
 	}

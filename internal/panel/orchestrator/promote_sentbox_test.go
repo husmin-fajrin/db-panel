@@ -77,7 +77,7 @@ const (
 	wantP159Tail = ` Tidak ada yang diubah. `
 	wantTail1    = `Master db-master tidak bisa dibaca panel sekarang (agent-nya tidak tersambung, atau MySQL-nya tidak menjawab). Sesudah master itu terbaca lagi, tekan "Ulangi dari tahap ini" lagi.`
 	wantTail2    = `Agent cand versi lama. Perbarui agent itu, lalu tekan "Ulangi dari tahap ini" lagi.`
-	wantTail3    = `Master db-master terkunci untuk aplikasi saja (read_only aktif, super_read_only mati). Hubungi administrator MySQL dan bacakan kalimat di atas.`
+	wantTail3    = `Master db-master terkunci untuk aplikasi saja (read_only aktif, super_read_only mati). Hubungi administrator MySQL dan bacakan kalimat di atas: promote ini bisa dituntaskan sesudah master db-master dikunci di servernya dengan sudo dbpanel agent lock-master, lalu "Ulangi dari tahap ini".`
 	wantTail4    = `Tekan "Ulangi dari tahap ini" lagi sebentar lagi; bila tetap ditolak, bacakan kalimat agent di atas kepada administrator MySQL.`
 )
 
