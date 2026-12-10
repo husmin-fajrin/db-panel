@@ -97,6 +97,10 @@ type Orchestrator interface {
 	// dialog showed; the handler checked the password, the token and the tick.
 	SentBox(ctx context.Context, jobID string) (orchestrator.SentBoxView, error)
 	ContinueSentConsent(ctx context.Context, jobID, actor string, consented int, box string) error
+	// CancelSent is "Batalkan promote" of that box (Task D17): it reads both
+	// servers again in the request and holds the candidate; nothing is sent
+	// to the old master. The handler checked the password and the token.
+	CancelSent(ctx context.Context, jobID, actor string) error
 	// OldMasterOpened says whether the panel holds the evidence that the
 	// old master of the partial promote job was opened after its
 	// mysql.promote was sent (P142).
@@ -229,7 +233,11 @@ func refusalJob(err error) string {
 	if e, ok := errors.AsType[*orchestrator.UnlockLockError](err); ok {
 		return e.NewerJobID
 	}
-	// P110, P111: the promote job of the candidate a load was refused on.
+	// P167: the promote job of the candidate "Kunci kembali" was refused on.
+	if e, ok := errors.AsType[*orchestrator.RelockRefusedError](err); ok {
+		return e.JobID
+	}
+	// P173, P185: the promote job of the candidate a load was refused on.
 	if e, ok := errors.AsType[*orchestrator.CandidateLoadError](err); ok {
 		return e.JobID
 	}

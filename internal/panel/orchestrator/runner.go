@@ -2084,6 +2084,13 @@ type jobState struct {
 	// when it is called by that action, and it is cleared when the attempt
 	// ends and when the job is recorded "not sent".
 	ContinueChosen bool `json:"continue_chosen,omitempty"`
+	// CancelChosen: the operator chose "Batalkan promote" of a sent
+	// promote's box (D17) and the candidate's hold command went unanswered:
+	// nothing is concluded from it. CancelBy is the operator, for the log
+	// line the promote ends with. Both are cleared when the job ends "not
+	// sent" and when another choice replaces them.
+	CancelChosen bool   `json:"cancel_chosen,omitempty"`
+	CancelBy     string `json:"cancel_by,omitempty"`
 	// PromoteSentAt: when mysql.promote was last sent; PromoteUnanswered:
 	// that send's start call has not been answered with a job id. Both
 	// are stored before the command goes out (markPromoteSending), and

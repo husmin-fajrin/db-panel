@@ -319,6 +319,11 @@ const (
 	PromoteSentInvalid    = "invalid"
 	PromoteSentAsked      = "asked"
 	PromoteSentBoxChanged = "box_changed"
+	// PromoteSentCancelChanged is P281 ("Batalkan promote" met another state
+	// than its box) and PromoteSentCancelled P146 (the promote ended as
+	// cancelled, answered to the Ulangi that found the candidate held): D17.
+	PromoteSentCancelChanged = "cancel_changed"
+	PromoteSentCancelled     = "cancelled"
 
 	PromoteSentTailPlannedLocked     = "planned_locked"
 	PromoteSentTailOldMasterLocked   = "old_master_locked"
@@ -398,6 +403,7 @@ type PromoteSentError struct {
 	Code      string    // over_emergency (T13) | over_planned (T13b) | over_planned_box (P172) | over_held (P186) | over_quarantined (P186, quarantine form) | unreadable (T14) | half_locked (P45) | running (T14b) | changed (P6)
 	Candidate string    // server names
 	Over      time.Time // running: when the panel takes the agent job as ended
+	By        string    // cancelled: the operator who chose "Batalkan promote"
 	Tail      string    // "" | planned_locked (T14t, Master) | old_master_locked (T14u, Master) | old_master_unrecorded (P47, Master)
 	Master    string
 }
@@ -423,6 +429,10 @@ func (e *PromoteSentError) Error() string {
 		return textSentAsked
 	case PromoteSentBoxChanged:
 		return textSentBoxChanged
+	case PromoteSentCancelChanged:
+		return textCancelChanged
+	case PromoteSentCancelled:
+		return fmt.Sprintf(textCancelLog, e.By, e.Candidate, e.Master, e.Candidate)
 	case PromoteSentRunning:
 		s = fmt.Sprintf(textSentRunning, e.Candidate, e.Over.Local().Format("02-01-2006 15:04:05"))
 	case PromoteSentHalfLocked:
@@ -509,6 +519,10 @@ type sentRetry struct {
 	// reported: the verdict is over and the candidate's agent reported a
 	// promote record or a hold, or its role pin read quarantine (P186).
 	reported sentReport
+	// heldSince: the candidate reported the hold record (HeldSince not
+	// zero): the proof "Batalkan promote" waits for after an unanswered
+	// hold command (D17).
+	heldSince bool
 	// facts: the verdict is writable (the candidate read read_only OFF) and
 	// the old master was read after it: decideSent's input and answer (D16b).
 	facts   sentFacts
@@ -529,7 +543,7 @@ func (r *Runner) sentRetryVerdict(jobID string) sentRetry {
 	}
 	rd := r.promoteSentRead(r.base, j, st)
 	v := rd.verdict
-	sr := sentRetry{job: j, verdict: v, over: rd.over, ok: true, reported: rd.reported}
+	sr := sentRetry{job: j, verdict: v, over: rd.over, ok: true, reported: rd.reported, heldSince: rd.cand.HeldSince != 0}
 	if v == sentOver && j.Kind == KindPromotePlanned {
 		// An unreadable state is no box: the answer is T13b, as it was.
 		sr.box, _ = r.unsentBoxHolds(jobID)
@@ -592,6 +606,15 @@ func (r *Runner) settleSentRetry(j store.Job, st jobState, sr sentRetry, chosen 
 		r.appendJobLog(j.ID, "warn", "Kandidat sudah menerima tulisan: promote dilanjutkan tanpa membuka kunci master.")
 		return j, nil, nil
 	case sentOver:
+		if st.CancelChosen && sr.heldSince {
+			// "Batalkan promote" whose hold went unanswered: the candidate
+			// now reads locked and holding (D17).
+			j, err := r.failSentCancelled(j, st, st.CancelBy)
+			if err == nil {
+				err = &PromoteSentError{Code: PromoteSentCancelled, Candidate: cand, Master: r.nameOf(master), By: st.CancelBy}
+			}
+			return j, nil, err
+		}
 		return r.failSentOver(j, st, cand, master, sr.box, sr.reported)
 	}
 	tail, err := r.sentTail(j, st)
@@ -622,6 +645,39 @@ func (r *Runner) settleSentRetry(j store.Job, st jobState, sr sentRetry, chosen 
 	return j, nil, e
 }
 
+// storeSentFailed records j, a sent promote proven to have changed nothing at
+// the candidate (or ended by "Batalkan promote"), "not sent" and failed with
+// text, and its promotion failed, in one store transaction
+// (store.FailSentPromote, through the failSentStore seam), and logs text at
+// level. It returns the job and the state as stored. When the transaction
+// fails nothing has changed: the job is still partial or failed and stored
+// sent (P6 when the job changed meanwhile).
+func (r *Runner) storeSentFailed(j store.Job, st jobState, text, level string) (store.Job, jobState, error) {
+	st.PromoteSent, st.PromoteUnanswered, st.PromoteSentAt = false, false, nil
+	st.ContinueStanding, st.ContinueChosen = false, false
+	st.CancelChosen, st.CancelBy = false, ""
+	st.OldMasterOpenedAt, st.SawOldMasterRelocked = nil, false
+	b, err := json.Marshal(st)
+	if err != nil {
+		return j, st, err
+	}
+	fail := r.d.Store.FailSentPromote
+	if r.failSentStore != nil {
+		fail = r.failSentStore
+	}
+	if err := fail(j.ID, j.ParamsJSON, string(b), j.CurrentStep, text, st.PromotionID, r.now()); err != nil {
+		if errors.Is(err, store.ErrJobChanged) {
+			return j, st, &PromoteSentError{Code: PromoteSentChanged}
+		}
+		return j, st, err
+	}
+	j.ParamsJSON = string(b)
+	r.appendJobLog(j.ID, level, text)
+	r.d.Publish("job_update", map[string]any{"id": j.ID, "kind": j.Kind, "server_id": j.ServerID,
+		"status": store.JobFailed, "step": j.CurrentStep, "error": text})
+	return j, st, nil
+}
+
 // failSentOver fails j, whose mysql.promote is proven to have changed
 // nothing at the candidate (sentOver). The job's params ("not sent"), its
 // status (failed, with T13 or T13b) and its promotion's status (failed)
@@ -635,13 +691,6 @@ func (r *Runner) settleSentRetry(j store.Job, st jobState, sr sentRetry, chosen 
 // record standing, so "Buka kunci promote" is offered (row 2), as T13b
 // says.
 func (r *Runner) failSentOver(j store.Job, st jobState, cand string, master int64, box bool, reported sentReport) (store.Job, func(), error) {
-	st.PromoteSent, st.PromoteUnanswered, st.PromoteSentAt = false, false, nil
-	st.ContinueStanding, st.ContinueChosen = false, false
-	st.OldMasterOpenedAt, st.SawOldMasterRelocked = nil, false
-	b, err := json.Marshal(st)
-	if err != nil {
-		return j, nil, err
-	}
 	e := &PromoteSentError{Code: PromoteSentOverEmergency, Candidate: cand}
 	if j.Kind == KindPromotePlanned {
 		e.Code = PromoteSentOverPlanned
@@ -660,20 +709,10 @@ func (r *Runner) failSentOver(j store.Job, st jobState, cand string, master int6
 		// record or a hold of its own may not be.
 		e.Code, e.Master = PromoteSentOverHeld, r.nameOf(master)
 	}
-	fail := r.d.Store.FailSentPromote
-	if r.failSentStore != nil {
-		fail = r.failSentStore
-	}
-	if err := fail(j.ID, j.ParamsJSON, string(b), j.CurrentStep, e.Error(), st.PromotionID, r.now()); err != nil {
-		if errors.Is(err, store.ErrJobChanged) {
-			return j, nil, &PromoteSentError{Code: PromoteSentChanged}
-		}
+	j, st, err := r.storeSentFailed(j, st, e.Error(), "warn")
+	if err != nil {
 		return j, nil, err
 	}
-	j.ParamsJSON = string(b)
-	r.appendJobLog(j.ID, "warn", e.Error())
-	r.d.Publish("job_update", map[string]any{"id": j.ID, "kind": j.Kind, "server_id": j.ServerID,
-		"status": store.JobFailed, "step": j.CurrentStep, "error": e.Error()})
 	if j.Kind != KindPromotePlanned || !st.LockTried {
 		return j, nil, e
 	}

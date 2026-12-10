@@ -95,6 +95,8 @@ var auditActionLabels = map[string]string{
 	"promote_continue":       "Teruskan promote",
 	"promote_continue_sent":  "Teruskan promote",
 	"job_continue_promote":   "Teruskan promote",
+	"promote_cancel_sent":    "Batalkan promote",
+	"job_cancel_promote":     "Batalkan promote",
 	"promote":                "Promote replika",
 	"create_replica":         "Buat replika",
 	"add_databases":          "Tambah database",

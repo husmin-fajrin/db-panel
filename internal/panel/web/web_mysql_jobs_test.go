@@ -145,6 +145,8 @@ type fakeOrch struct {
 	contSentBox string
 	contSentCnt int
 	contSentErr error
+	// cancelSentErr is what CancelSent answers.
+	cancelSentErr error
 	// oldOpened answers OldMasterOpened per job (P142).
 	oldOpened map[string]bool
 }
@@ -567,6 +569,13 @@ func (f *fakeOrch) ContinueSentConsent(_ context.Context, id, actor string, cons
 	defer f.mu.Unlock()
 	f.contSentBox, f.contSentCnt = box, consented
 	return f.contSentErr
+}
+
+func (f *fakeOrch) CancelSent(_ context.Context, id, actor string) error {
+	f.record("cancel-sent " + id + " by " + actor)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cancelSentErr
 }
 
 func (f *fakeOrch) UnsentBoxState(id string) (box, known bool) {

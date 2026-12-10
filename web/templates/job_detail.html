@@ -125,8 +125,9 @@
           </form>
           {{end}}
           {{if .Cancel}}
-          {{/* "Batalkan promote": drawn here, made to work by Task D17. */}}
-          <button type="button" class="btn btn-outline btn-error" disabled data-cancel-promote>{{.CancelButton}}</button>
+          <form method="post" action="/jobs/{{$.Job.ID}}/cancel-sent" class="flex w-full flex-col items-start gap-2" data-cancel-sent>
+            <button type="submit" class="btn btn-outline btn-error" data-confirm-action="job_cancel_promote:{{$.Job.ID}}" data-confirm-kind="job" data-confirm-id="{{$.Job.ServerID}}" data-confirm-danger="1" data-confirm-text="{{.CancelConfirm}}" data-cancel-promote>{{.CancelButton}}</button>
+          </form>
           {{end}}
         </div>
         {{end}}{{end}}

@@ -311,6 +311,8 @@ func newRouter(d Deps) (http.Handler, []string) {
 	handle("POST /jobs/{id}/continue-promote", authedPost(a.continuePromote))
 	// "Teruskan promote" of a sent promote's box (Task D16b): the password, a token and the tick.
 	handle("POST /jobs/{id}/continue-sent", authedPost(a.continueSent))
+	// "Batalkan promote" of a sent promote's box (Task D17): the password and a token.
+	handle("POST /jobs/{id}/cancel-sent", authedPost(a.cancelSent))
 	handle("GET /alerts", authed(a.alertsPage))
 	handle("GET /alerts/count", authed(a.alertCount))
 	handle("GET /settings", authed(a.showSettings))
@@ -391,6 +393,8 @@ var agentWaitRoutes = map[string]time.Duration{
 	"POST /jobs/{id}/retry":       orchestrator.WaitRetry,
 	// "Teruskan promote" of a sent promote's box runs Retry's reads.
 	"POST /jobs/{id}/continue-sent": orchestrator.WaitRetry,
+	// "Batalkan promote" reads both servers, then holds the candidate.
+	"POST /jobs/{id}/cancel-sent": orchestrator.WaitRetry,
 	// "Buka kunci promote": its refusal is the master's named exit.
 	"POST /jobs/{id}/unlock-lock": orchestrator.WaitUnlockPromote,
 	"POST /jobs/{id}/open-master": orchestrator.WaitOpenMaster,

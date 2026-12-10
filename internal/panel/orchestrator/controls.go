@@ -67,9 +67,17 @@ func (r *Runner) StartReplica(ctx context.Context, serverID int64) (released boo
 	return rs.HoldReleased, nil
 }
 
-// Relock makes a ready replica read-only (super_read_only) again.
+// Relock makes a ready replica read-only (super_read_only) again. The
+// candidate of a sent, unfinished, not superseded promote that reads
+// read_only OFF is refused (P167) before anything is sent, whatever its
+// agent's version: locking it could leave no server that takes writes, and
+// the promote job has the way out. read_only ON with super_read_only OFF,
+// and a superseded promote, are relocked as before.
 func (r *Runner) Relock(ctx context.Context, serverID int64) error {
 	if err := r.controllableReplica(serverID); err != nil {
+		return err
+	}
+	if err := r.refuseRelockOfOpenCandidate(ctx, serverID); err != nil {
 		return err
 	}
 	return r.directCall(ctx, serverID, "mysql.setReadOnly", proto.ReadOnlyParams{On: true})

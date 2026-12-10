@@ -11,20 +11,11 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 )
 
-// wantP110 is P110 naming the promote job and the load.
-func wantP110(job, what string) string {
-	return "Server ini kandidat promote (pekerjaan " + job + ") yang sudah dikirim dan belum tuntas, dan mungkin sudah " +
-		"menerima tulisan sendiri sebagai master baru. " + what + " ditolak agar tulisan itu tidak hilang. Buka pekerjaan " +
-		`itu dan tekan "Ulangi dari tahap ini" sampai pekerjaan itu berhasil atau digagalkan.`
-}
+// wantP110 is P173 (it replaced P110) naming the promote job and the load.
+func wantP110(job, what string) string { return wantP173(job, what) }
 
-// wantP111 is P111 naming the superseded promote job and the load.
-func wantP111(job, what string) string {
-	return "Server ini kandidat promote (pekerjaan " + job + ") yang sudah dikirim dan tidak pernah tuntas, dan mungkin " +
-		"sudah menerima tulisan sendiri sebagai master baru. " + what + " ditolak agar tulisan itu tidak hilang. Promote " +
-		"itu tidak bisa diulangi lagi, dan panel tidak punya tombol untuk menuntaskan atau membersihkannya. Hubungi " +
-		"pengembang dbpanel."
-}
+// wantP111 is P185 (it replaced P111) naming the superseded promote job and the load.
+func wantP111(job, what string) string { return wantP185(job, what) }
 
 // wantCandidateLoad fails unless err is ErrCandidateLoad with text want,
 // nothing was sent to fa since mark, and fa has no unfinished job.

@@ -55,6 +55,9 @@ const (
 	// ActJobContinue is "Teruskan promote" of a planned promote job (heavy:
 	// the password every time).
 	ActJobContinue = "job_continue_promote"
+	// ActJobCancelPromote is "Batalkan promote" of a sent promote's box
+	// (heavy: the password every time).
+	ActJobCancelPromote = "job_cancel_promote"
 )
 
 // Light actions (spec 5.1, "Jendela kata sandi"): inside the session's
@@ -92,7 +95,7 @@ func jobConfirmAction(act, jobID string) string { return act + ":" + jobID }
 // jobActions are the confirmActions issued only for one job, as
 // jobConfirmAction(action, jobID), with target kind auditJob and the job's
 // server as target id.
-var jobActions = []string{ActJobRetry, ActJobApprove, ActJobOpenMaster, ActJobContinue}
+var jobActions = []string{ActJobRetry, ActJobApprove, ActJobOpenMaster, ActJobContinue, ActJobCancelPromote}
 
 // confirmActions are the actions POST /confirm issues tokens for.
 var confirmActions = []string{ActResync, ActDetach, ActDeleteServer, ActRemoveDatabases, ActUnlockMaster,

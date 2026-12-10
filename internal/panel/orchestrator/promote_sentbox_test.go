@@ -54,6 +54,10 @@ const (
 	wantClose  = `Panel tidak memilih sendiri dan tidak mengubah apa pun.`
 	wantChoose = ` Pilih tindakan di bawah.`
 
+	// P144 (D15, made to work by D17): the button and the dialog of "Batalkan promote".
+	wantP144Btn = `Batalkan promote: kunci lagi cand`
+	wantP144Dlg = `Kunci lagi cand dan batalkan promote ini? cand menjadi baca-saja dan replikasinya ditahan. Master tetap db-master. Tulisan yang hanya ada di cand tidak ikut ke master, dan hilang bila server itu kemudian di-Resync.`
+
 	wantP145Btn   = `Teruskan promote ke cand`
 	wantP145Dlg   = `Teruskan promote ke cand? db-master dikarantina dan berhenti menerima tulisan. Tulisan yang masuk ke db-master sejak dibuka lagi tidak ada di master baru; sesudahnya hanya bisa diambil lewat kotak "Master lama".`
 	wantP145Tick  = `Saya mengerti aplikasi yang masih menulis ke db-master akan terhenti.`
@@ -346,17 +350,17 @@ func TestSentBoxTextsVerbatim(t *testing.T) {
 		{"P143 with P143w (field not reported)", want{reads: reads{masterGTID: extraGTID, masterRO: false, candProved: yes(), candReq: no()},
 			text: wantBoxText(wantP143a+wantEvA+wantW2, true), cont: true, btn: wantP145Btn, dlg: wantP145Dlg, tick: wantP145Tick}},
 		{"P143 with P143b, cancel offered", want{reads: reads{candGTID: bothGTID[:0] + candOnlyOnly(), masterRO: false, candProved: yes(), candReq: no(), lock: no()},
-			text: wantBoxText(wantP143a+wantEvB, true), cont: true, cancel: true, btn: wantP145Btn, dlg: wantP145Dlg, tick: wantP145Tick, cancel_: "Batalkan promote"}},
+			text: wantBoxText(wantP143a+wantEvB, true), cont: true, cancel: true, btn: wantP145Btn, dlg: wantP145Dlg, tick: wantP145Tick, cancel_: wantP144Btn}},
 		{"P143 with P143c", want{reads: reads{candGTID: bothGTID, masterGTID: extraGTID, masterRO: false, candProved: yes(), candReq: no(), lock: no()},
-			text: wantBoxText(wantP143a+wantEvC, true), cont: true, cancel: true, btn: wantP145Btn, dlg: wantP145Dlg, tick: wantP145Tick, cancel_: "Batalkan promote"}},
+			text: wantBoxText(wantP143a+wantEvC, true), cont: true, cancel: true, btn: wantP145Btn, dlg: wantP145Dlg, tick: wantP145Tick, cancel_: wantP144Btn}},
 		{"P143 with P143d", want{reads: reads{masterGTID: "???", masterRO: false, candProved: yes(), candReq: no(), lock: no()},
-			text: wantBoxText(wantP143a+wantEvD, true), cont: true, cancel: true, btn: wantP145Btn, dlg: wantP145Dlg, tick: wantP145Tick, cancel_: "Batalkan promote"}},
+			text: wantBoxText(wantP143a+wantEvD, true), cont: true, cancel: true, btn: wantP145Btn, dlg: wantP145Dlg, tick: wantP145Tick, cancel_: wantP144Btn}},
 		{"P143 with P195", want{reads: reads{masterRO: false, candProved: yes(), candReq: no(), lock: no()},
-			text: wantBoxText(wantP143a+wantP195, true), cont: true, cancel: true, btn: wantP145Btn, dlg: wantP145Dlg, tick: wantP145Tick, cancel_: "Batalkan promote"}},
+			text: wantBoxText(wantP143a+wantP195, true), cont: true, cancel: true, btn: wantP145Btn, dlg: wantP145Dlg, tick: wantP145Tick, cancel_: wantP144Btn}},
 		{"P143t with P143a, cancel offered", want{reads: reads{masterGTID: extraGTID, masterRO: false, candReq: no(), lock: no()},
-			text: wantBoxText(wantP143tt+wantEvA, true), cancel: true, cancel_: "Batalkan promote"}},
+			text: wantBoxText(wantP143tt+wantEvA, true), cancel: true, cancel_: wantP144Btn}},
 		{"P143t with P143e", want{reads: reads{candGTID: bothGTID, masterRO: false, candReq: no(), lock: no()},
-			text: wantBoxText(wantP143tt+wantEvE, true), cancel: true, cancel_: "Batalkan promote"}},
+			text: wantBoxText(wantP143tt+wantEvE, true), cancel: true, cancel_: wantP144Btn}},
 		{"P143t with P143w: no action, no choose sentence", want{reads: reads{masterGTID: extraGTID, masterRO: false, candReq: no(), lock: yes()},
 			text: wantBoxText(wantP143tt+wantEvA+wantW1, false)}},
 		{"P143k with a count", want{reads: reads{masterGTID: extraGTID, masterRO: true, masterSRO: true, candReq: no()},
@@ -395,6 +399,9 @@ func TestSentBoxTextsVerbatim(t *testing.T) {
 			}
 			if v.Continue != c.w.cont || v.Cancel != c.w.cancel {
 				t.Fatalf("continue %v cancel %v, want %v %v", v.Continue, v.Cancel, c.w.cont, c.w.cancel)
+			}
+			if (v.CancelConfirm != wantP144Dlg) == c.w.cancel {
+				t.Fatalf("%s: cancel dialog %q, want %q only with the cancel offered", c.name, v.CancelConfirm, wantP144Dlg)
 			}
 			if v.ContinueButton != c.w.btn || v.ContinueConfirm != c.w.dlg || v.ContinueTick != c.w.tick || v.CancelButton != c.w.cancel_ {
 				t.Fatalf("button %q dialog %q tick %q cancel %q\nwant %q %q %q %q", v.ContinueButton, v.ContinueConfirm, v.ContinueTick,
@@ -565,7 +572,7 @@ func TestCancelOfferedWhilePanelLockRecordStandsButAgentReportsFalse(t *testing.
 	}{{no(), true, ""}, {yes(), false, wantW1}, {nil, false, wantW2}} {
 		s.reads(reads{masterGTID: extraGTID, masterRO: false, candProved: yes(), candReq: no(), lock: c.lock})
 		v := s.box()
-		if v.Box != "P143" || v.Cancel != c.cancel || v.CancelButton != map[bool]string{true: "Batalkan promote"}[c.cancel] {
+		if v.Box != "P143" || v.Cancel != c.cancel || v.CancelButton != map[bool]string{true: wantP144Btn}[c.cancel] {
 			t.Fatalf("lock %v: box %q cancel %v %q", c.lock, v.Box, v.Cancel, v.CancelButton)
 		}
 		if c.w != "" && !strings.Contains(v.Text+" ", c.w) {

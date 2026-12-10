@@ -15,20 +15,22 @@ import (
 // texts are written out here, not taken from the code.
 
 const (
-	sentURLPart  = "/continue-sent"
-	actSent      = "promote_continue_sent"
-	wantP181Web  = `Master lama db-master hidup lagi dan bisa ditulis. "Ulangi dari tahap ini" menuntaskan promote ke db-replika, lalu mengkarantina db-master: tulisan yang masuk ke db-master sejak ia hidup lagi tidak ada di master baru, dan sesudahnya hanya bisa diambil lewat kotak "Master lama". Bila agent db-master menolak karantina itu, pekerjaan ini berhenti "selesai sebagian" dan kedua server tetap bisa ditulis sampai karantina itu berhasil; panel mengirimnya lagi saat agent itu tersambung ulang, atau tekan "Ulangi dari tahap ini".`
-	wantP143Web  = `Dua server sekarang bisa ditulis: db-master (master, dibuka lagi sesudah promote ini dikirim) dan db-replika (kandidat, dibuka oleh promote ini). Hanya db-master yang memuat transaksi yang tidak ada di server satunya: "Batalkan promote" tidak meninggalkan data. Panel tidak memilih sendiri dan tidak mengubah apa pun. Pilih tindakan di bawah.`
-	wantP145Dlg  = `Teruskan promote ke db-replika? db-master dikarantina dan berhenti menerima tulisan. Tulisan yang masuk ke db-master sejak dibuka lagi tidak ada di master baru; sesudahnya hanya bisa diambil lewat kotak "Master lama".`
-	wantP145Tick = `Saya mengerti aplikasi yang masih menulis ke db-master akan terhenti.`
-	wantP199Web  = `Panel tidak bisa menentukan keadaan master db-master dari pembacaannya sendiri, jadi promote ini tidak diteruskan: tidak ada yang dikirim dan tidak ada yang diubah. Tekan "Ulangi dari tahap ini" lagi. Bila kalimat ini tetap tampil, itu kesalahan di panel: hubungi administrator MySQL dan bacakan kalimat ini.`
-	wantP280     = `Centang kotak persetujuan di bawah tombol "Teruskan promote" untuk melanjutkan.`
+	sentURLPart    = "/continue-sent"
+	actSent        = "promote_continue_sent"
+	wantP181Web    = `Master lama db-master hidup lagi dan bisa ditulis. "Ulangi dari tahap ini" menuntaskan promote ke db-replika, lalu mengkarantina db-master: tulisan yang masuk ke db-master sejak ia hidup lagi tidak ada di master baru, dan sesudahnya hanya bisa diambil lewat kotak "Master lama". Bila agent db-master menolak karantina itu, pekerjaan ini berhenti "selesai sebagian" dan kedua server tetap bisa ditulis sampai karantina itu berhasil; panel mengirimnya lagi saat agent itu tersambung ulang, atau tekan "Ulangi dari tahap ini".`
+	wantP143Web    = `Dua server sekarang bisa ditulis: db-master (master, dibuka lagi sesudah promote ini dikirim) dan db-replika (kandidat, dibuka oleh promote ini). Hanya db-master yang memuat transaksi yang tidak ada di server satunya: "Batalkan promote" tidak meninggalkan data. Panel tidak memilih sendiri dan tidak mengubah apa pun. Pilih tindakan di bawah.`
+	wantP145Dlg    = `Teruskan promote ke db-replika? db-master dikarantina dan berhenti menerima tulisan. Tulisan yang masuk ke db-master sejak dibuka lagi tidak ada di master baru; sesudahnya hanya bisa diambil lewat kotak "Master lama".`
+	wantP145Tick   = `Saya mengerti aplikasi yang masih menulis ke db-master akan terhenti.`
+	wantP199Web    = `Panel tidak bisa menentukan keadaan master db-master dari pembacaannya sendiri, jadi promote ini tidak diteruskan: tidak ada yang dikirim dan tidak ada yang diubah. Tekan "Ulangi dari tahap ini" lagi. Bila kalimat ini tetap tampil, itu kesalahan di panel: hubungi administrator MySQL dan bacakan kalimat ini.`
+	wantP144BtnWeb = `Batalkan promote: kunci lagi db-replika`
+	wantP144DlgWeb = `Kunci lagi db-replika dan batalkan promote ini? db-replika menjadi baca-saja dan replikasinya ditahan. Master tetap db-master. Tulisan yang hanya ada di db-replika tidak ikut ke master, dan hilang bila server itu kemudian di-Resync.`
+	wantP280       = `Centang kotak persetujuan di bawah tombol "Teruskan promote" untuk melanjutkan.`
 )
 
 func sentView(box string) orchestrator.SentBoxView {
 	return orchestrator.SentBoxView{JobID: plannedJob, Show: true, Box: box, Text: wantP143Web, Continue: true, Cancel: true,
 		ContinueButton: "Teruskan promote ke db-replika", ContinueConfirm: wantP145Dlg, ContinueTick: wantP145Tick,
-		CancelButton: "Batalkan promote", OnlyMasterHas: 3, Master: "db-master", Candidate: "db-replika"}
+		CancelButton: wantP144BtnWeb, CancelConfirm: wantP144DlgWeb, OnlyMasterHas: 3, Master: "db-master", Candidate: "db-replika"}
 }
 
 // sentEnv is the page of a partial planned promote that was sent.
@@ -62,14 +64,16 @@ func sentForm(t *testing.T, e *env, tick bool) url.Values {
 }
 
 // TestJobPageShowsSentBox: the box text, its button with the dialog of
-// P145 and the tick; "Batalkan promote" drawn and not yet working.
+// P145 and the tick; "Batalkan promote" (P144) with its own form, token
+// and dialog, and no tick.
 func TestJobPageShowsSentBox(t *testing.T) {
 	e, f, c := sentEnv(t, sentView("P143"))
 	rec := e.do("GET", "/jobs/"+plannedJob, nil, c)
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, esc(wantP143Web), esc("Teruskan promote ke db-replika"), esc(wantP145Dlg), esc(wantP145Tick),
 		`action="/jobs/`+plannedJob+sentURLPart+`"`, `data-confirm-action="job_continue_promote:`+plannedJob+`"`,
-		`name="ack_sent"`, `data-cancel-promote`, ">Batalkan promote<")
+		`name="ack_sent"`, `data-cancel-promote`, ">"+esc(wantP144BtnWeb)+"<", esc(wantP144DlgWeb),
+		`action="/jobs/`+plannedJob+`/cancel-sent"`, `data-confirm-action="job_cancel_promote:`+plannedJob+`"`)
 	wantNoBody(t, rec, `name="own_count"`)
 
 	// A box with a count posts it back; one without an action has no form.

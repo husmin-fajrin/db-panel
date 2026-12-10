@@ -1074,6 +1074,44 @@ func (a *app) continueSent(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, jobURL(job.ID), http.StatusSeeOther)
 }
 
+// cancelSent is "Batalkan promote" of the box of the sent promote job of
+// {id}: the operator's password every time (a heavy job_cancel_promote
+// token, never one from the password window), then the orchestrator's own
+// fresh reads and checks (CancelSent), which hold the candidate and send
+// nothing to the old master. Audited as promote_cancel_sent with its result
+// (cancelled, or the refusal's code) under the operator's name. The job
+// page follows: the failed job with P146, or the refusal.
+func (a *app) cancelSent(w http.ResponseWriter, r *http.Request) {
+	job, _, ok := a.jobFromPath(w, r)
+	if !ok {
+		return
+	}
+	if !a.requireConfirm(w, r, jobConfirmAction(ActJobCancelPromote, job.ID), auditJob, job.ServerID) {
+		return
+	}
+	detail := map[string]any{"job_id": job.ID, "candidate": promoteParamsOf(job).CandidateServerID}
+	err := a.Orchestrator.CancelSent(r.Context(), job.ID, auth.UsernameFrom(r.Context()))
+	result := "cancelled"
+	if err != nil {
+		result = "error"
+		if e, ok := errors.AsType[*orchestrator.PromoteSentError](err); ok {
+			result = e.Code
+		} else if e, ok := errors.AsType[*orchestrator.PromoteCancelError](err); ok {
+			result = e.Code
+		}
+	}
+	detail["result"] = result
+	a.audit(r, "promote_cancel_sent", auditJob, job.ServerID, detail, a.outcomeOf(err))
+	if err != nil {
+		a.Logger.Warn("cancel sent promote refused", "job", job.ID, "result", result, "err", logErr(err))
+		status, flash := a.startRefusal(err, http.StatusConflict)
+		a.renderJobFlash(w, r, status, flash, refusalJob(err))
+		return
+	}
+	a.Logger.Info("sent promote cancelled by choice", "job", job.ID, "by", auth.UsernameFrom(r.Context()))
+	http.Redirect(w, r, jobURL(job.ID), http.StatusSeeOther)
+}
+
 // msgOpenMasterTick: "Buka master" posted without the tick (P255, not in
 // the spec).
 const msgOpenMasterTick = `Centang kotak persetujuan di bawah tombol "Buka master" untuk melanjutkan.`

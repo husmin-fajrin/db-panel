@@ -122,8 +122,11 @@ const (
 		`yang hanya ada di %s, bila ada, tidak ada di master baru; sesudahnya hanya bisa diambil lewat kotak "Master lama".`
 	// P198, the tick: the master.
 	textSentContinueTickUnknown = "Saya mengerti transaksi yang hanya ada di %s tidak ada di master baru."
-	// The button of "Batalkan promote", drawn here and made to work in D17.
-	textSentCancelButton = "Batalkan promote"
+	// P144 (design D15), the button of "Batalkan promote": the candidate.
+	textSentCancelButton = "Batalkan promote: kunci lagi %s"
+	// P144, the dialog: the candidate, the candidate, the master, the candidate.
+	textSentCancelConfirm = "Kunci lagi %s dan batalkan promote ini? %s menjadi baca-saja dan replikasinya ditahan. " +
+		"Master tetap %s. Tulisan yang hanya ada di %s tidak ikut ke master, dan hilang bila server itu kemudian di-Resync."
 
 	// P181 (not in the design; ruling R114 item 6): the old master, the
 	// candidate, the old master three times (its agent last).
@@ -200,9 +203,9 @@ type SentBoxView struct {
 	Continue, Cancel bool
 	// "Teruskan promote": the button, the dialog and the tick (P145, P198).
 	ContinueButton, ContinueConfirm, ContinueTick string
-	// CancelButton is the label of "Batalkan promote" when it is offered
-	// (D17 makes it work).
-	CancelButton string
+	// CancelButton and CancelConfirm are the label and the dialog of
+	// "Batalkan promote" (P144) when it is offered.
+	CancelButton, CancelConfirm string
 	// OnlyMasterHas is the count the dialog shows (-1: not comparable); the
 	// page posts it back.
 	OnlyMasterHas int
@@ -469,7 +472,8 @@ func (f sentFacts) view(jobID string) SentBoxView {
 		}
 	}
 	if d.Cancel {
-		v.CancelButton = textSentCancelButton
+		v.CancelButton = fmt.Sprintf(textSentCancelButton, f.candName)
+		v.CancelConfirm = fmt.Sprintf(textSentCancelConfirm, f.candName, f.candName, f.masterName, f.candName)
 	}
 	return v
 }
@@ -660,6 +664,8 @@ func (r *Runner) applySentDecision(j store.Job, st jobState, f sentFacts, ch *se
 			return j, &PromoteSentError{Code: PromoteSentBoxChanged, Master: f.masterName}
 		}
 		st.ContinueChosen = true
+		// Another choice replaces an unanswered "Batalkan promote" (D17).
+		st.CancelChosen, st.CancelBy = false, ""
 		b, err := json.Marshal(st)
 		if err != nil {
 			return j, err
@@ -672,7 +678,10 @@ func (r *Runner) applySentDecision(j store.Job, st jobState, f sentFacts, ch *se
 	case d.Box != "":
 		return j, &PromoteSentError{Code: PromoteSentAsked, Candidate: f.candName, Master: f.masterName}
 	}
-	return j, nil
+	// No box: the send goes on, and an unanswered "Batalkan promote" of
+	// the box that stood before is no longer a choice (D17).
+	j, _, err := r.clearCancelChosen(j, st)
+	return j, err
 }
 
 // refusedText is P159: the candidate reads writable and the agent refused

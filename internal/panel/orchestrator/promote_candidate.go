@@ -26,13 +26,16 @@ var ErrCandidateLoad = errors.New("load on the candidate of an unfinished promot
 // Texts of *CandidateLoadError (not in the spec). The first %s is the
 // promote job's id, the second the load ("Resync ulang", ...).
 const (
-	// msgCandidateLoad is P110: the promote's Ulangi is offered (the job
-	// is sent or past the point, failed or partial, not superseded).
-	msgCandidateLoad = `Server ini kandidat promote (pekerjaan %s) yang sudah dikirim dan belum tuntas, dan mungkin sudah menerima tulisan sendiri sebagai master baru. %s ditolak agar tulisan itu tidak hilang. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai pekerjaan itu berhasil atau digagalkan.`
-	// msgCandidateLoadSuperseded is P111: the promote is superseded, so
-	// its Ulangi is hidden and refused, and the panel has no other button
-	// that finishes or clears it (README, "Batas yang belum tertutup").
-	msgCandidateLoadSuperseded = `Server ini kandidat promote (pekerjaan %s) yang sudah dikirim dan tidak pernah tuntas, dan mungkin sudah menerima tulisan sendiri sebagai master baru. %s ditolak agar tulisan itu tidak hilang. Promote itu tidak bisa diulangi lagi, dan panel tidak punya tombol untuk menuntaskan atau membersihkannya. Hubungi pengembang dbpanel.`
+	// msgCandidateLoad is P173 (it replaced P110): the promote's Ulangi is
+	// offered (the job is sent or past the point, failed or partial, not
+	// superseded), and its page may show a choice.
+	msgCandidateLoad = `Server ini kandidat promote (pekerjaan %s) yang sudah dikirim dan belum tuntas, dan mungkin sudah menerima tulisan sendiri sebagai master baru. %s ditolak agar tulisan itu tidak hilang. Buka pekerjaan itu dan tekan "Ulangi dari tahap ini" sampai pekerjaan itu berhasil atau digagalkan; bila halaman itu menampilkan pilihan, pilih di sana.`
+	// msgCandidateLoadSuperseded is P185 (it replaced P111): the promote is
+	// superseded, so its Ulangi is hidden and refused. The exits that work
+	// there are "Kunci kembali" (a writable candidate) and root's:
+	// set-role quarantined, the load again with the approval, and set-source
+	// when the candidate still follows the old master.
+	msgCandidateLoadSuperseded = `Server ini kandidat promote (pekerjaan %s) yang sudah dikirim dan tidak pernah tuntas, dan mungkin sudah menerima tulisan sendiri sebagai master baru. %[2]s ditolak agar tulisan itu tidak hilang. Promote itu tidak bisa diulangi lagi. Bila tulisan di server itu memang hendak dibuang: bila ia masih bisa ditulis, tekan "Kunci kembali" di halaman replikanya; lalu jalankan di server itu sudo dbpanel agent set-role quarantined, ulangi %[2]s dari panel, dan setujui di server itu dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Bila agent server itu menolak karena server itu masih dipin mengikuti master lama, jalankan di server itu perintah sudo dbpanel agent set-source yang disebut penolakan itu, dengan alamat master sekarang, lalu ulangi.`
 )
 
 // CandidateLoadError refuses a load on the candidate of an unfinished,
@@ -96,5 +99,21 @@ func (r *Runner) refuseCandidateLoad(serverID int64, what string) error {
 	if err != nil {
 		return err
 	}
+	// A superseded promote whose candidate the live report reads pinned
+	// quarantined (root ran set-role quarantined there) is let through: the
+	// agent then asks root's approval for every load, and refuses a source
+	// that is not the pinned one with the set-source sentence (D17). The
+	// live report only: no agent is asked while startMu is held. No such
+	// exception for a promote that is not superseded: its way is "Ulangi".
+	if reason != "" && r.candidatePinQuarantined(serverID) {
+		return nil
+	}
 	return &CandidateLoadError{JobID: j.ID, What: what, Superseded: reason != ""}
+}
+
+// candidatePinQuarantined reports whether the live report of serverID reads
+// its role pin as quarantined (a pin it could read).
+func (r *Runner) candidatePinQuarantined(serverID int64) bool {
+	v, live := r.liveView(serverID)
+	return live && v.Snap != nil && v.Snap.PinError == "" && v.Snap.RolePin == store.RoleQuarantined
 }
