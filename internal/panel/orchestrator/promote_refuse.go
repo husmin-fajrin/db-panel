@@ -36,6 +36,15 @@ const (
 	textOtherWritableSilent = "Replika %s terakhir melaporkan bisa ditulis dan sekarang tidak menjawab, jadi panel tidak " +
 		"bisa memastikannya; promote ditolak, juga promote darurat. Bila Anda yakin %s bukan master: lepas dengan " +
 		"Lepas replika, lalu buka halaman ini lagi."
+	// textOtherOutside is P320: the server's name three times. Its exits
+	// are the ones that work with the old master dead: a pin change on that
+	// server, or the MySQL administrator for the replicas.
+	textOtherOutside = "Server %s melaporkan dirinya master (pin master) dan bisa ditulis, padahal ia bukan master atau replika " +
+		"topologi mana pun di panel, jadi mungkin sudah dijadikan master di luar panel; promote darurat ditolak agar tidak " +
+		"ada dua master yang bisa ditulis. Bila %s memang master baru yang dipakai aplikasi: jangan promote; " +
+		"memindahkan replika ke server itu dilakukan administrator MySQL, panel tidak punya langkah untuk itu. Bila %s " +
+		"bukan master baru: jalankan di server itu sudo dbpanel agent set-role unassigned, tunggu laporan " +
+		"berikutnya dari agent-nya, lalu buka halaman ini lagi."
 	// textOtherUnreadable is T24c.
 	textOtherUnreadable = "Replika %s tidak bisa dibaca sekarang, jadi panel tidak bisa memastikan ia masih baca-saja; " +
 		"promote terencana ditolak. Sambungkan agent replika itu, atau lepas dengan Lepas replika, lalu buka halaman " +
@@ -47,7 +56,7 @@ const (
 
 // PromoteWritableError is a promote refused over another replica.
 type PromoteWritableError struct {
-	Code string // writable (T24, P97) | writable_silent (T24b) | unreadable (T24c)
+	Code string // writable (T24, P97) | writable_silent (T24b) | outside (P320) | unreadable (T24c)
 	Name string
 	// ReadOnlyOffOnly: writable, read read_only OFF with super_read_only
 	// ON (only a MySQL start leaves it): P97 in place of T24.
@@ -63,6 +72,8 @@ func (e *PromoteWritableError) Error() string {
 		return fmt.Sprintf(textOtherWritable, e.Name, e.Name, e.Name)
 	case "writable_silent":
 		return fmt.Sprintf(textOtherWritableSilent, e.Name, e.Name)
+	case "outside":
+		return fmt.Sprintf(textOtherOutside, e.Name, e.Name, e.Name)
 	}
 	return fmt.Sprintf(textOtherUnreadable, e.Name)
 }
@@ -165,6 +176,9 @@ func (v PromoteView) OtherReplicaRefusal() error {
 		if c.WritableSilent {
 			return &PromoteWritableError{Code: "writable_silent", Name: c.Name}
 		}
+	}
+	if len(v.Outside) > 0 {
+		return &PromoteWritableError{Code: "outside", Name: v.Outside[0]}
 	}
 	if v.Mode != proto.PromoteEmergency {
 		for _, c := range v.Candidates {
@@ -329,4 +343,40 @@ func (r *Runner) promoteRefusals(p PromoteParams, view PromoteView, topo store.T
 		}
 	}
 	return cand, mode, nil
+}
+
+// outsideMasters names the registered servers that belong to no topology
+// (neither its master nor a replica) and whose live report says role pin
+// master with MySQL writable: a master made outside the panel. A stale or
+// offline report and a report with no pin are not seen.
+func (r *Runner) outsideMasters() ([]string, error) {
+	srvs, err := r.d.Store.ListServers()
+	if err != nil {
+		return nil, err
+	}
+	topos, err := r.d.Store.ListTopologies()
+	if err != nil {
+		return nil, err
+	}
+	inTopo := map[int64]bool{}
+	for _, t := range topos {
+		inTopo[t.MasterServerID] = true
+		reps, err := r.d.Store.ListReplicas(t.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, rep := range reps {
+			inTopo[rep.ServerID] = true
+		}
+	}
+	var out []string
+	for _, s := range srvs {
+		if inTopo[s.ID] {
+			continue
+		}
+		if rv, live := r.liveView(s.ID); live && rv.Snap != nil && rv.Snap.RolePin == "master" && reportMayWrite(rv) {
+			out = append(out, s.Name)
+		}
+	}
+	return out, nil
 }

@@ -114,6 +114,10 @@ type PromoteView struct {
 	PendingOldMaster string
 	// Unread are the names of the Unread candidates, in row order (T24d).
 	Unread []string
+	// Outside are the names of registered servers outside every topology
+	// whose live report says pin master and writable; an emergency view
+	// only (WB-3).
+	Outside []string
 }
 
 // Reasons a replica cannot be chosen.
@@ -194,6 +198,11 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 	mv, _ := r.view(masterServerID)
 	masterOnline := r.d.Hub.IsOnline(masterServerID)
 	v.Mode = promoteMode(mv, masterOnline)
+	if v.Mode == proto.PromoteEmergency {
+		if v.Outside, err = r.outsideMasters(); err != nil {
+			return PromoteView{}, err
+		}
+	}
 	if !mv.ReceivedAt.IsZero() {
 		t := mv.ReceivedAt
 		v.LastReportAt = &t
