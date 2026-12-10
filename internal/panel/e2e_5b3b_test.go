@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -907,7 +908,9 @@ func (e *e2ePromoteTopology) writableServers(t *testing.T) []string {
 	t.Helper()
 	var names []string
 	for _, n := range []*e2eNode{e.master, e.ra, e.rb} {
-		if globalVar(t, n.db, "read_only") == "OFF" {
+		var ro string
+		// A server whose MySQL is down takes no writes.
+		if n.db.QueryRow(globalVarQuery, "read_only").Scan(&ro) == nil && ro == "OFF" {
 			names = append(names, n.name)
 		}
 	}
@@ -1242,3 +1245,301 @@ func boxTextOf(page string) string {
 // the two servers (sentBoxReuse in the orchestrator): a read after it is a
 // new one.
 const sentBoxFresh = 6 * time.Second
+
+// Operator texts the exit check of the locked candidate without a channel
+// looks for, copied from the code.
+const (
+	// P186 (D15): "Ulangi" of a sent promote whose candidate reads
+	// read-only and reports a hold or a promote record; the candidate, the
+	// master, the candidate.
+	text5b3P186 = "Promote ini tidak dituntaskan: kandidat %s sekarang baca-saja, tetapi agent-nya melaporkan server itu " +
+		"ditahan atau menyimpan catatan promote, jadi ia mungkin memuat tulisan sendiri. Pekerjaan ini digagalkan. Master " +
+		"yang terdaftar tetap %s. Langkah berikutnya untuk %s ada di halaman replikanya."
+	// P134k: the exit of a held server without a replication channel.
+	text5b3P134k = `Pengaturan replikasi server ini sudah tidak ada. Selagi master menyala: "Resync ulang". Bila master mati, ` +
+		"hubungi administrator MySQL: server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, " +
+		"lalu sudo dbpanel agent unlock-master."
+	// The agent's refusal of a load onto a held server that keeps a promote
+	// record (P183): its root path.
+	text5b3P183Path = "jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu ulangi pemuatan dari panel dan " +
+		"setujui di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel"
+)
+
+// startLockedChannelless builds the state of carried item 4: a planned
+// promote opens the candidate, which runs RESET REPLICA ALL and then fails
+// (its pin write is blocked, as TestPromoteFailedAfterChannelGoneThenKunciKembali
+// blocks it); the candidate is then locked again with both flags ON (by SQL:
+// "Kunci kembali" of the panel refuses a writable candidate of a sent
+// promote, P167) and holds a promote record, which its agent's guard turns
+// into a hold. It returns the topology, the job and the function that
+// removes the block (the cause of the failure, mended).
+func startLockedChannelless(t *testing.T) (*e2ePromoteTopology, store.Job, func()) {
+	t.Helper()
+	e := startE2EPromoteTopology(t)
+	ra := e.ra
+	e.waitReplicasSeen(t)
+	block := filepath.Join(ra.agent.dir, mysql.QuarantineIDFile)
+	if err := os.MkdirAll(block, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(block, "x"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	job := waitEnded(t, e.p, id)
+	if job.Status != store.JobPartial || !strings.Contains(job.Error, "pin master gagal ditulis") {
+		t.Fatalf("promote ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, id))
+	}
+	if ro, sro := flagsOf(t, ra.db); ro != "OFF" || sro != "OFF" {
+		t.Fatalf("candidate after the failed promote reads %s, %s; want OFF, OFF", ro, sro)
+	}
+	var channels int
+	if err := ra.db.QueryRow("SELECT COUNT(*) FROM performance_schema.replication_connection_configuration").Scan(&channels); err != nil || channels != 0 {
+		t.Fatalf("channels on the candidate = %d, %v; want none", channels, err)
+	}
+	execSQL(t, ra.db, "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+	waitStatus(t, e.p, ra.srv(), healthmon.StatusHeld)
+	pins := mustPins(t, ra.agent.dir)
+	if _, held, _ := pins.ReadHold(); !held {
+		t.Fatalf("%s has no hold record", ra.name)
+	}
+	if _, rec, _ := pins.ReadPromoting(); !rec {
+		t.Fatalf("%s has no promote record", ra.name)
+	}
+	return e, job, func() { os.RemoveAll(block) }
+}
+
+// pressUlangi posts "Ulangi dari tahap ini" of job id the way the page does
+// and answers the status and the page.
+func (e *e2ePromoteTopology) pressUlangi(t *testing.T, job store.Job) (int, string) {
+	t.Helper()
+	return e.ui.post("/jobs/"+job.ID+"/retry", url.Values{"backup_ack": {"1"},
+		"confirm_token": {e.ui.confirmToken(web.ActJobRetry+":"+job.ID, "job", job.ServerID)}})
+}
+
+// followJob waits for job id, approving every wait the way the page asks
+// (the drop list of a resync, its backup tick when the page asks one), and
+// returns it with its log.
+func (e *e2ePromoteTopology) followJob(t *testing.T, id string) (store.Job, string) {
+	t.Helper()
+	job := waitJob(t, e.p, id, e2eCreateTimeout, func(j store.Job) bool {
+		asks, _ := backupTick(e.ui.get("/jobs/" + j.ID))
+		e.ui.approveJobAck(j, false, asks)
+		return true
+	})
+	return job, jobLogText(t, e.p, id)
+}
+
+// startResync presses "Resync ulang" of the replica n with the list its
+// dialog shows and answers the job's id.
+func (e *e2ePromoteTopology) startResync(t *testing.T, n *e2eNode) string {
+	t.Helper()
+	path := "/replicas/" + strconv.FormatInt(n.srv(), 10)
+	var wipe []string
+	for _, m := range wipeListRe.FindAllStringSubmatch(e.ui.get(path+"?buka=resync"), -1) {
+		wipe = append(wipe, m[1])
+	}
+	return e.ui.postJob(path+"/resync", url.Values{"confirm_name": {n.name}, "wipe_list[]": wipe,
+		"confirm_token": {e.ui.confirmToken(web.ActResync, "replica", n.srv())}})
+}
+
+// replicaTextOf is the part of a replica page between its title and its
+// summary: the status, the hold and its way out.
+func replicaTextOf(page string) string {
+	text := strings.Join(strings.Fields(pageText(page)), " ")
+	if i := strings.Index(text, "Halaman server"); i >= 0 {
+		text = text[i+len("Halaman server"):]
+	}
+	if i := strings.Index(text, "Ringkasan"); i >= 0 {
+		text = text[:i]
+	}
+	return strings.TrimSpace(text)
+}
+
+// TestE2ELockedCandidateWithoutChannelHasAnExit (task D17, carried item 4):
+// a planned promote opened its candidate, which ran RESET REPLICA ALL and
+// then failed; the candidate is locked again (both flags ON), has no
+// replication channel and keeps a promote record, held by its agent. The
+// test follows the panel only, pressing what its pages offer and the root
+// commands its texts name, in two cells: (a) the old master up and locked
+// by the promote, (b) the old master's mysqld stopped. Each must end with
+// exactly one server taking writes and no promote record left, or with the
+// candidate rebuilt; the steps and the texts seen are logged.
+func TestE2ELockedCandidateWithoutChannelHasAnExit(t *testing.T) {
+	skipWithoutE2E(t)
+
+	t.Run("old master up", func(t *testing.T) {
+		e, job, unblock := startLockedChannelless(t)
+		m, ra := e.master, e.ra
+		raPath := "/replicas/" + strconv.FormatInt(ra.srv(), 10)
+		jp := e.ui.get("/jobs/" + job.ID)
+		t.Logf("step 1: the job page (partial) offers %q", offeredButtons(jp))
+		t.Logf("step 1: the candidate's page: %s", replicaTextOf(e.ui.get(raPath)))
+		if got := offeredButtons(jp); !slices.Equal(got, []string{"Ulangi dari tahap ini"}) {
+			t.Fatalf("the job page offers %q, want only Ulangi", got)
+		}
+
+		// Ulangi: the agent reports a hold and a promote record (P186); the
+		// job fails as not sent and the master's lock is lifted.
+		status, body := e.pressUlangi(t, job)
+		text := pageText(body)
+		if want := fmt.Sprintf(text5b3P186, ra.name, m.name, ra.name); status != http.StatusConflict || !strings.Contains(text, want) {
+			t.Fatalf("Ulangi = %d, want 409 with P186 %q:\n%s", status, want, text)
+		}
+		t.Logf("step 2: pressed Ulangi, saw P186; job page now offers %q", offeredButtons(e.ui.get("/jobs/"+job.ID)))
+		wantMasterOpen(t, m.name, m.db)
+		if ro, sro := flagsOf(t, ra.db); ro != "ON" || sro != "ON" {
+			t.Fatalf("candidate reads %s, %s; want ON, ON", ro, sro)
+		}
+		e.wantOneWritable(t, m.name)
+		rp := replicaTextOf(e.ui.get(raPath))
+		t.Logf("step 2: the candidate's page: %s", rp)
+		if !strings.Contains(rp, "Ditahan sesudah promote batal") || !strings.Contains(rp, text5b3P134k) {
+			t.Fatalf("the candidate's page does not read Ditahan with P134k:\n%s", rp)
+		}
+
+		// The page's way out: Resync ulang. Its drop list is approved; the
+		// agent refuses the load and names root's path (P183).
+		id := e.startResync(t, ra)
+		rj, log := e.followJob(t, id)
+		t.Logf("step 3: pressed Resync ulang and Setujui: the job ended %s: %s", rj.Status, rj.Error)
+		if rj.Status != store.JobFailed || !strings.Contains(rj.Error, text5b3P183Path) {
+			t.Fatalf("Resync ulang ended %s: %s\n%s", rj.Status, rj.Error, log)
+		}
+		if n := countRows(t, ra.db, "SELECT COUNT(*) FROM a.t"); n != 1 {
+			t.Fatalf("the candidate's data after the refused resync: %d rows, want 1", n)
+		}
+
+		// Root's path, word for word from the refusal: set-role quarantined,
+		// the load again, approve, Ulangi.
+		unblock()
+		t.Logf("step 4: root runs set-role quarantined on %s: %s", ra.name, strings.TrimSpace(runCLI(t, ra, 0, "set-role", "quarantined", "--ya")))
+		id = e.startResync(t, ra)
+		rj, log = e.followJob(t, id)
+		for i := 0; rj.Status == store.JobFailed && approveCodeOf(rj.Error+log) != "" && i < 3; i++ {
+			t.Logf("step 5: Resync ulang ended failed: %s", rj.Error)
+			approveOn(t, ra, approveCodeOf(rj.Error+log))
+			asks, _ := backupTick(e.ui.get("/jobs/" + rj.ID))
+			if status, body := e.ui.post("/jobs/"+rj.ID+"/retry", e.ui.retryForm(rj.ID, ra.srv(), asks)); status != http.StatusSeeOther {
+				t.Fatalf("Ulangi of the resync = %d:\n%s", status, pageText(body))
+			}
+			rj, log = e.followJob(t, rj.ID)
+		}
+		if rj.Status != store.JobSucceeded {
+			t.Fatalf("the resync after root's approval ended %s: %s\n%s", rj.Status, rj.Error, log)
+		}
+		t.Logf("step 6: root approved with the code the job showed, pressed Ulangi: the resync succeeded")
+
+		// The candidate is rebuilt: a replica of the master, no records.
+		pins := mustPins(t, ra.agent.dir)
+		_, held, _ := pins.ReadHold()
+		_, rec, _ := pins.ReadPromoting()
+		if pins.Role() != "replica" || held || rec {
+			t.Fatalf("candidate after the rebuild: pin %q, hold %v, promote record %v", pins.Role(), held, rec)
+		}
+		execSQL(t, m.db, "INSERT INTO a.t VALUES (40, 'sesudah-bangun-ulang')")
+		waitRow(t, ra.db, "a", 40, "sesudah-bangun-ulang")
+		e.wantOneWritable(t, m.name)
+		waitStatus(t, e.p, ra.srv(), healthmon.StatusSynced)
+	})
+
+	t.Run("old master stopped", func(t *testing.T) {
+		e, job, unblock := startLockedChannelless(t)
+		m, ra, rb := e.master, e.ra, e.rb
+		raPath := "/replicas/" + strconv.FormatInt(ra.srv(), 10)
+		killMySQL(t, m.inst)
+		waitForWithin(t, e2eWait, "the master reads MySQL down", func() bool {
+			v, ok := e.p.Monitor.View(m.srv())
+			return ok && v.Snap != nil && !v.Snap.MySQLOK
+		})
+
+		// Ulangi: P186 again; the master's lock cannot be lifted while its
+		// MySQL is down, so its page offers "Buka kunci promote".
+		status, body := e.pressUlangi(t, job)
+		text := pageText(body)
+		if want := fmt.Sprintf(text5b3P186, ra.name, m.name, ra.name); status != http.StatusConflict || !strings.Contains(text, want) {
+			t.Fatalf("Ulangi = %d, want 409 with P186 %q:\n%s", status, want, text)
+		}
+		jp := e.ui.get("/jobs/" + job.ID)
+		t.Logf("step 1: pressed Ulangi, saw P186; the job page offers %q: %s", offeredButtons(jp), boxTextOf(jp))
+		if got := offeredButtons(jp); !slices.Equal(got, []string{"Buka kunci promote"}) {
+			t.Fatalf("the failed job's page offers %q, want only Buka kunci promote", got)
+		}
+
+		// Buka kunci promote: the master's agent cannot log in to its MySQL.
+		status, body = e.ui.post("/jobs/"+job.ID+"/unlock-lock", nil)
+		t.Logf("step 2: pressed Buka kunci promote = %d: %s", status, boxTextOf(body))
+		if status != http.StatusConflict {
+			t.Fatalf("Buka kunci promote with the master's MySQL down = %d:\n%s", status, pageText(body))
+		}
+
+		// The master's page: Promote. The candidate cannot be chosen (the
+		// other replica is registered); the other replica can, but the
+		// promote lock of the failed job stands until its time.
+		promotePath := fmt.Sprintf("/masters/%d/promote", m.srv())
+		screen := boxTextOf(e.ui.get(promotePath))
+		t.Logf("step 3: the promote screen: %s", trunc(screen, 1800))
+		status, body = e.ui.post(promotePath, url.Values{"candidate": {strconv.FormatInt(rb.srv(), 10)}, "mode": {proto.PromoteEmergency},
+			"old_master_dead": {"1"}, "confirm_name": {m.name},
+			"confirm_token": {e.ui.confirmToken(web.ActPromote, "master", m.srv())}})
+		t.Logf("step 3: pressed Promote on %s = %d: %s", rb.name, status, trunc(emergencyRefusal(body), 900))
+		if status == http.StatusSeeOther {
+			t.Fatalf("an emergency promote was started while the lock record stands")
+		}
+
+		// The candidate's page: root's commands, word for word.
+		rp := replicaTextOf(e.ui.get(raPath))
+		t.Logf("step 4: the candidate's page: %s", rp)
+		if !strings.Contains(rp, text5b3P134k) {
+			t.Fatalf("the candidate's page lacks P134k:\n%s", rp)
+		}
+		unblock()
+		t.Logf("step 4: root runs set-role master on %s: %s", ra.name, strings.TrimSpace(runCLI(t, ra, 0, "set-role", "master", "--ya")))
+		t.Logf("step 4: root runs unlock-master on %s: %s", ra.name, strings.TrimSpace(runCLI(t, ra, 0, "unlock-master", "--ya")))
+
+		pins := mustPins(t, ra.agent.dir)
+		_, held, _ := pins.ReadHold()
+		_, rec, _ := pins.ReadPromoting()
+		if pins.Role() != "master" || held || rec {
+			t.Fatalf("candidate after root's commands: pin %q, hold %v, promote record %v", pins.Role(), held, rec)
+		}
+		if got := e.writableServers(t); !slices.Equal(got, []string{ra.name}) {
+			t.Fatalf("writable servers = %q, want only %q", got, ra.name)
+		}
+		t.Logf("step 5: %s takes writes, no hold, no promote record; the master's MySQL stays down", ra.name)
+		time.Sleep(sentBoxFresh)
+		takeHealthReports(t, e.p, ra.srv(), 1)
+		t.Logf("step 5: the candidate's page now: %s", replicaTextOf(e.ui.get(raPath)))
+		t.Logf("step 5: the master's page now: %s", trunc(boxTextOf(e.ui.get(fmt.Sprintf("/masters/%d", m.srv()))), 1200))
+	})
+}
+
+// emergencyRefusal is the refusal the promote screen shows after a refused
+// post: the flash line above the page.
+func emergencyRefusal(page string) string {
+	text := strings.Join(strings.Fields(pageText(page)), " ")
+	if i := strings.Index(text, "Keluar (admin)"); i >= 0 {
+		text = text[i+len("Keluar (admin)"):]
+	}
+	if i := strings.Index(text, "Berkas kata sandi awal"); i >= 0 {
+		text = text[:i]
+	}
+	return strings.TrimSpace(text)
+}
+
+// countRows is the one number the query answers.
+func countRows(t *testing.T, db *sql.DB, query string) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(query).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return n
+}
+
+func trunc(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
