@@ -114,6 +114,10 @@ type Orchestrator interface {
 	// "Sudah saya alihkan", and "Arahkan sekarang" for a replica waiting
 	// to be pointed at the new master.
 	PromoteView(ctx context.Context, masterServerID int64) (orchestrator.PromoteView, error)
+	// PromoteViewShared is PromoteView for the views before the password
+	// (the page, and a POST refused before its token): its live reads are
+	// shared per master and reused for a few seconds (audit N7).
+	PromoteViewShared(ctx context.Context, masterServerID int64) (orchestrator.PromoteView, error)
 	// PromoteMode is the mode PromoteView would answer, from the panel's
 	// own data (no agent call): the promote's POST checks the posted mode
 	// with it before its gate and its token.

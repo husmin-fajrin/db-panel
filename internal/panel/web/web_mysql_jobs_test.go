@@ -389,6 +389,13 @@ func (f *fakeOrch) PromoteView(_ context.Context, masterServerID int64) (orchest
 	return f.view, f.err
 }
 
+func (f *fakeOrch) PromoteViewShared(_ context.Context, masterServerID int64) (orchestrator.PromoteView, error) {
+	f.record(fmt.Sprintf("promote-view-shared %d", masterServerID))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.view, f.err
+}
+
 // PromoteMode is the mode of view; not in calls (no agent call).
 func (f *fakeOrch) PromoteMode(int64) string {
 	f.mu.Lock()

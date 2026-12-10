@@ -224,6 +224,12 @@ type Runner struct {
 	unsentCalls   map[string]*unsentCall
 	sentReadBound time.Duration
 	sentReuse     time.Duration
+	// viewCalls: per master, the last PromoteViewShared read (running or
+	// done), shared by the promote screen's views before the password and
+	// reused for viewReuse; guarded by viewMu.
+	viewMu    sync.Mutex
+	viewCalls map[int64]*viewCall
+	viewReuse time.Duration
 	// sentDecide replaces decideSent when set (tests, to reach Invalid).
 	sentDecide func(sentIn) sentDecision
 	// supersededFn replaces supersededBy in the sent-promote reads when set
@@ -320,7 +326,7 @@ func New(d Deps) *Runner {
 	r := &Runner{
 		d: d, log: d.Logger, now: d.Now,
 		offlineGrace: defaultOfflineGrace, pollEvery: defaultPollEvery, catchUpMax: defaultCatchUpMax,
-		promoteCatchUp: defaultPromoteCatchUp, verifyIOWait: defaultVerifyIOWait, unlockTimeout: callTimeout, sentReadBound: unlockCandidateRead, sentReuse: sentBoxReuse,
+		promoteCatchUp: defaultPromoteCatchUp, verifyIOWait: defaultVerifyIOWait, unlockTimeout: callTimeout, sentReadBound: unlockCandidateRead, sentReuse: sentBoxReuse, viewReuse: sentBoxReuse,
 		otherReadTimeout: otherReplicaReadTimeout, base: base, stop: stop, live: make(map[string]*liveJob), unlocking: make(map[int64]bool),
 		targets: make(map[int64]*targetLock), onlineSend: onlineSendTimeout, retries: make(map[int64]*quarantineDue),
 		retryScan: quarantineRetryScan, autoInvAt: make(map[int64]time.Time),

@@ -111,7 +111,7 @@ func TestPromotePageShowsModeAndCandidates(t *testing.T) {
 	if !strings.Contains(between(rec.Body.String(), `name="candidate" value="2"`, ">"), `data-name="" data-replica-name=""`) {
 		t.Errorf("complete candidate in a planned promote asks for a typed name")
 	}
-	wantCalls(t, f, "promote-view 1")
+	wantCalls(t, f, "promote-view-shared 1")
 
 	// Emergency: the mode's explanation, the master's last report, the
 	// probes, the split-network warning and the closing sentence.
@@ -1393,5 +1393,28 @@ func TestP142NeedsOldMasterNotReadingReadOnly(t *testing.T) {
 			}
 			t.Log(tc.name)
 		}
+	}
+}
+
+// N7: the promote screen's views before the password (the page, and a
+// POST refused before its token) take the shared view; the POST that
+// carries the token reads fresh.
+func TestPromoteViewsBeforePasswordAreShared(t *testing.T) {
+	e, f, _ := promoteEnv(t)
+	c := e.cookie()
+	f.setView(plannedView())
+	rec := e.do("GET", "/masters/1/promote", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantCalls(t, f, "promote-view-shared 1")
+
+	rec = e.do("POST", "/masters/1/promote", promoteForm("2", ""), c) // no mode: refused before the token
+	wantCode(t, rec, http.StatusBadRequest)
+	wantCalls(t, f, "promote-view-shared 1", "promote-view-shared 1")
+
+	rec = e.do("POST", "/masters/1/promote", withToken(t, e, promoteForm("2", "planned", "accept_unreachable", "4"),
+		web.ActPromote, "master", 1), c)
+	wantCode(t, rec, http.StatusSeeOther)
+	if got := f.callList(); len(got) < 3 || got[2] != "promote-view 1" {
+		t.Fatalf("orchestrator calls = %q, want the tokened POST to read fresh (promote-view 1)", got)
 	}
 }

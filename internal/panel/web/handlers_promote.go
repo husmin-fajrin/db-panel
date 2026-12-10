@@ -254,7 +254,8 @@ func (a *app) promoteForm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	view, err := a.Orchestrator.PromoteView(r.Context(), srv.ID)
+	// Before the password: the live reads are shared per master (N7).
+	view, err := a.Orchestrator.PromoteViewShared(r.Context(), srv.ID)
 	if err != nil {
 		a.promoteViewFailed(w, r, srv, err)
 		return
@@ -295,7 +296,8 @@ func (a *app) startPromote(w http.ResponseWriter, r *http.Request) {
 			detail["old_master_dead"] = choice.OldMasterDead
 		}
 		a.audit(r, "promote", auditMaster, srv.ID, detail, outcome)
-		view, err := a.Orchestrator.PromoteView(r.Context(), srv.ID)
+		// Before the token: shared like the page's view (N7).
+		view, err := a.Orchestrator.PromoteViewShared(r.Context(), srv.ID)
 		if err != nil {
 			a.promoteViewFailed(w, r, srv, err)
 			return

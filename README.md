@@ -1938,6 +1938,13 @@ terlepas dari permintaan: browser yang ditutup tidak melepas kunci selama agent
 masih mengerjakannya. Unduhan berkas tidak terpotong oleh tampilan lain karena
 membaca dengan kunci tersendiri.
 
+Halaman Promote (dan halaman yang muncul kembali bila formulirnya ditolak
+sebelum kata sandi diminta) membaca agent replika dan master satu kali per
+master: tampilan yang datang selagi bacaan itu berjalan menunggu hasilnya, dan
+tampilan dalam 5 detik sesudahnya memakai hasil yang sama. Bacaan itu terlepas
+dari permintaan, dengan batas waktunya sendiri. Tombol Promote sesudah kata sandi
+selalu membaca ulang semuanya.
+
 Bila master menjawab dari replika tetapi agent master tidak bisa dipulihkan,
 promote darurat tidak bisa dipakai: pulihkan agent master lalu jalankan
 promote terencana. Master yang dikunci dengan `sudo dbpanel agent
