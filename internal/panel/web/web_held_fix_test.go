@@ -63,12 +63,15 @@ const (
 		`lama, segera dan juga selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined, dan baru ` +
 		`sesudahnya di server ini perintah set-role master dan unlock-master di atas; bila urutannya dibalik ` +
 		`dan MySQL di master lama menyala sendiri di antara dua langkah itu, dua server bisa ditulis ` +
-		`sekaligus. Bila server master lama itu sendiri mati: jangan nyalakan dulu, dan jangan sambungkan ke ` +
-		`jaringan yang dipakai aplikasi, sebelum Anda siap menjalankan perintah karantina itu saat itu juga, ` +
-		`karena MySQL-nya bisa menyala sendiri dan bisa ditulis sebelum perintah itu sempat dijalankan. Bila ` +
-		`MySQL di master lama sudah menyala, hentikan MySQL itu dulu, jalankan perintahnya, dan jauhkan ` +
-		`aplikasi dari server itu. Hanya bila perintah karantina itu sudah dijalankan sebelum MySQL menyala, ` +
-		`dan agent sudah memasang kunci start (dalam beberapa detik), MySQL itu baca-saja begitu hidup.`
+		`sekaligus. Bila server master lama menyala tetapi perintah itu tidak bisa dijalankan di sana ` +
+		`(jaringan terputus, server macet, atau agent-nya tidak menjawab): matikan server itu atau putuskan ` +
+		`dari jaringan yang dipakai aplikasi, lalu ikuti kalimat berikut untuk server yang mati. Bila server ` +
+		`master lama itu sendiri mati: jangan nyalakan dulu, dan jangan sambungkan ke jaringan yang dipakai ` +
+		`aplikasi, sebelum Anda siap menjalankan perintah karantina itu saat itu juga, karena MySQL-nya bisa ` +
+		`menyala sendiri dan bisa ditulis sebelum perintah itu sempat dijalankan. Bila MySQL di master lama ` +
+		`sudah menyala, hentikan MySQL itu dulu, jalankan perintahnya, dan jauhkan aplikasi dari server itu. ` +
+		`Hanya bila perintah karantina itu sudah dijalankan sebelum MySQL menyala, dan agent sudah memasang ` +
+		`kunci start (dalam beberapa detik), MySQL itu baca-saja begitu hidup.`
 	wantP238 = `Replika dilepas. Agent di server ini masih menahan replikasinya sesudah promote yang dibatalkan; melepas ` +
 		`replika tidak mengakhiri penahanan itu. Jalan keluarnya ada di halaman server ini.`
 	wantP239 = `Panel tidak bisa menyiapkan akun master yang dipakai agent untuk membandingkan server ini dengan master, ` +
