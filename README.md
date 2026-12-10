@@ -1903,18 +1903,26 @@ yang tidak terbaca ("Replika berikut tidak bisa dibaca sekarang; panel
 memakai laporan terakhirnya (baca-saja), atau tidak punya laporan sama
 sekali: <server>.").
 
-Promote darurat juga ditolak bila ada server terdaftar di luar semua topologi
-yang laporan terbarunya (masih hidup, tidak basi) menyebut pin master dan MySQL-nya
-bisa ditulis, misalnya master yang dibuat root dengan tangan: "Server <server>
-melaporkan dirinya master (pin master) dan bisa ditulis, padahal ia bukan master
-atau replika topologi mana pun di panel, jadi mungkin sudah dijadikan master di
-luar panel; promote darurat ditolak agar tidak ada dua master yang bisa
-ditulis. …" Kalimatnya menyebut dua jalan: bila server itu memang master baru,
-jangan promote dan minta administrator MySQL memindahkan replikanya (panel tidak
-punya langkah untuk itu); bila bukan, jalankan di server itu `sudo dbpanel agent
-set-role unassigned`, tunggu laporan berikutnya dari agent-nya, lalu buka halaman
-promote lagi. Master topologi lain, laporan basi, agent offline, dan agent yang
-tidak melaporkan pin tidak menolak.
+Promote darurat juga ditolak bila ada server terdaftar yang terikat pada
+topologi itu tetapi di luar topologi mana pun: laporan terbarunya (masih hidup,
+tidak basi) menyebut pin master, MySQL-nya bisa ditulis, dan kumpulan GTID yang
+sudah dijalankannya memuat transaksi dari master topologi itu (server uuid
+master dari laporan terakhirnya, yang tetap tersimpan walau agent master mati).
+Contohnya master yang dibuat root dengan tangan: "Server <server> terdaftar di
+panel tetapi bukan master atau replika topologi mana pun, melaporkan dirinya
+master (pin master) dan bisa ditulis, dan memuat transaksi dari master topologi
+ini, … promote darurat ditolak agar tidak ada dua master yang bisa ditulis. …"
+Kalimatnya menyebut jalannya: bila server itu memang master baru, jangan promote
+dan minta administrator MySQL memindahkan replikanya (panel tidak punya langkah
+untuk itu); bila bukan dan tidak seharusnya terdaftar, **Hapus server** di
+halaman server itu (MySQL-nya tidak diubah), atau bila Anda root di sana
+`sudo dbpanel agent set-role unassigned`, yang hanya melepas pin dan tidak
+mengunci MySQL: server itu tetap bisa ditulis dan panel lalu boleh menyiapkannya
+ulang, termasuk membuang semua datanya, jadi jangan jalankan di master yang
+dipakai aplikasi. Server tanpa transaksi master itu, master topologi lain, master
+lama topologi mana pun, server berperan karantina, laporan basi, agent offline,
+dan agent yang tidak melaporkan pin tidak menolak. Ulangi dan "Teruskan" dari
+promote darurat yang sudah dikirim melewati pemeriksaan yang sama.
 
 Bila master menjawab dari replika tetapi agent master tidak bisa dipulihkan,
 promote darurat tidak bisa dipakai: pulihkan agent master lalu jalankan

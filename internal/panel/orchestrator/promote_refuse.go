@@ -39,12 +39,16 @@ const (
 	// textOtherOutside is P330: the server's name three times. Its exits
 	// are the ones that work with the old master dead: a pin change on that
 	// server, or the MySQL administrator for the replicas.
-	textOtherOutside = "Server %s melaporkan dirinya master (pin master) dan bisa ditulis, padahal ia bukan master atau replika " +
-		"topologi mana pun di panel, jadi mungkin sudah dijadikan master di luar panel; promote darurat ditolak agar tidak " +
-		"ada dua master yang bisa ditulis. Bila %s memang master baru yang dipakai aplikasi: jangan promote; " +
-		"memindahkan replika ke server itu dilakukan administrator MySQL, panel tidak punya langkah untuk itu. Bila %s " +
-		"bukan master baru: jalankan di server itu sudo dbpanel agent set-role unassigned, tunggu laporan " +
-		"berikutnya dari agent-nya, lalu buka halaman ini lagi."
+	textOtherOutside = "Server %s terdaftar di panel tetapi bukan master atau replika topologi mana pun, melaporkan dirinya " +
+		"master (pin master) dan bisa ditulis, dan memuat transaksi dari master topologi ini, jadi mungkin sudah dijadikan " +
+		"master di luar panel; promote darurat ditolak agar tidak ada dua master yang bisa ditulis. Bila %s memang master " +
+		"baru yang dipakai aplikasi: jangan promote; memindahkan replika ke server itu dilakukan administrator MySQL, " +
+		"panel tidak punya langkah untuk itu. Bila %s bukan master baru dan tidak seharusnya terdaftar: tekan Hapus " +
+		"server di halaman server itu (kata sandi dan nama server diminta); server itu hanya keluar dari panel dan " +
+		"MySQL-nya tidak diubah. Bila Anda root di server itu, ada jalan lain: sudo dbpanel agent set-role unassigned; " +
+		"perintah itu hanya melepas pin dan tidak mengunci MySQL, jadi server itu tetap bisa ditulis dan panel lalu boleh " +
+		"menyiapkannya ulang, termasuk membuang semua datanya; jangan jalankan di master yang dipakai aplikasi. Sesudah " +
+		"salah satunya, tunggu laporan berikutnya dari agent-nya, lalu buka halaman ini lagi."
 	// textOtherUnreadable is T24c.
 	textOtherUnreadable = "Replika %s tidak bisa dibaca sekarang, jadi panel tidak bisa memastikan ia masih baca-saja; " +
 		"promote terencana ditolak. Sambungkan agent replika itu, atau lepas dengan Lepas replika, lalu buka halaman " +
@@ -345,11 +349,19 @@ func (r *Runner) promoteRefusals(p PromoteParams, view PromoteView, topo store.T
 	return cand, mode, nil
 }
 
-// outsideMasters names the registered servers that belong to no topology
-// (neither its master nor a replica) and whose live report says role pin
-// master with MySQL writable: a master made outside the panel. A stale or
-// offline report and a report with no pin are not seen.
-func (r *Runner) outsideMasters() ([]string, error) {
+// outsideMasters names the registered servers tied to the topology whose
+// master has server uuid masterUUID (from the master's last report, which
+// the Monitor keeps across a restart; "" when it never reported: no server
+// can be tied then, so none is named). A server counts when it is in no
+// topology (neither master nor replica), is not a topology's old master and
+// not stored as quarantined, its live report says role pin master with
+// MySQL writable, and its executed GTID set holds transactions of
+// masterUUID. A stale or offline report and a report with no pin are not
+// seen.
+func (r *Runner) outsideMasters(masterUUID string) ([]string, error) {
+	if masterUUID == "" {
+		return nil, nil
+	}
 	srvs, err := r.d.Store.ListServers()
 	if err != nil {
 		return nil, err
@@ -358,25 +370,46 @@ func (r *Runner) outsideMasters() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	inTopo := map[int64]bool{}
+	skip := map[int64]bool{}
 	for _, t := range topos {
-		inTopo[t.MasterServerID] = true
+		skip[t.MasterServerID] = true
+		skip[t.OldMasterServerID] = true
 		reps, err := r.d.Store.ListReplicas(t.ID)
 		if err != nil {
 			return nil, err
 		}
 		for _, rep := range reps {
-			inTopo[rep.ServerID] = true
+			skip[rep.ServerID] = true
 		}
 	}
 	var out []string
 	for _, s := range srvs {
-		if inTopo[s.ID] {
+		if skip[s.ID] || s.Role == store.RoleQuarantined {
 			continue
 		}
-		if rv, live := r.liveView(s.ID); live && rv.Snap != nil && rv.Snap.RolePin == "master" && reportMayWrite(rv) {
+		rv, live := r.liveView(s.ID)
+		if !live || rv.Snap == nil || rv.Snap.RolePin != "master" || !reportMayWrite(rv) {
+			continue
+		}
+		if holdsSource(rv.Snap.GTIDExecuted, masterUUID) {
 			out = append(out, s.Name)
 		}
 	}
 	return out, nil
+}
+
+// holdsSource reports whether the GTID set executed holds a transaction of
+// source uuid (tagged ones included).
+func holdsSource(executed, uuid string) bool {
+	set, ok := parseGTIDSet(executed)
+	if !ok {
+		return false
+	}
+	uuid = strings.ToLower(uuid)
+	for k, iv := range set {
+		if len(iv) > 0 && (k == uuid || strings.HasPrefix(k, uuid+":")) {
+			return true
+		}
+	}
+	return false
 }

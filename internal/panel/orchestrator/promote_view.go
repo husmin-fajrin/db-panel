@@ -115,8 +115,9 @@ type PromoteView struct {
 	// Unread are the names of the Unread candidates, in row order (T24d).
 	Unread []string
 	// Outside are the names of registered servers outside every topology
-	// whose live report says pin master and writable; an emergency view
-	// only (WB-3).
+	// whose live report says pin master and writable and whose executed
+	// GTID set holds transactions of this topology's master; an emergency
+	// view only (WB-3, N4).
 	Outside []string
 }
 
@@ -199,7 +200,11 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 	masterOnline := r.d.Hub.IsOnline(masterServerID)
 	v.Mode = promoteMode(mv, masterOnline)
 	if v.Mode == proto.PromoteEmergency {
-		if v.Outside, err = r.outsideMasters(); err != nil {
+		uuid := ""
+		if mv.Snap != nil {
+			uuid = mv.Snap.ServerUUID
+		}
+		if v.Outside, err = r.outsideMasters(uuid); err != nil {
 			return PromoteView{}, err
 		}
 	}
