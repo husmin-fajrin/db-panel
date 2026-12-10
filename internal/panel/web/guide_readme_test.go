@@ -737,3 +737,80 @@ func TestGuideHeldAlertSentenceIsTrue(t *testing.T) {
 		}
 	}
 }
+
+// quotedTexts lists, by source file and constant, the operator and agent
+// texts that the README quotes word for word (the fix wave's and the
+// addendum's). Each constant's literal parts (what is left of the text when
+// its %s, %d and %v placeholders are cut out) must stand in the README, so a
+// reworded text in the code cannot leave an old quote behind.
+var quotedTexts = map[string][]string{
+	"../orchestrator/promote_sentbox.go": {"textSentAsk", "textSentNoOp", "textSentBoxUnreadable", "textSentHold", "textSentHoldUnknown",
+		"textSentOnlyMaster", "textSentOnlyCand", "textSentBoth", "textSentNoCompare", "textSentCandHolds", "textSentSame",
+		"textSentNoCancelHold", "textSentNoCancelUnreadable", "textSentNoCancelPinMaster", "textSentNoCancelLock",
+		"textSentNoCancelLockUnknown", "textSentNoCancelOldAgent", "textSentPinQuarantine", "textSentPinOther",
+		"textSentCancelConfirm", "textSentContinueConfirm", "textSentContinueConfirmUnreadable", "textSentContinueConfirmHold",
+		"textSentContinueConfirmUnknown", "textSentContinueTick", "textSentContinueTickHold", "textSentContinueTickUnknown",
+		"textSentNotice", "textSentRefused", "textSentTailOldAgent", "textSentTailUnreadable", "textSentTailAgain",
+		"textSentTailAppsOnly", "textSentInvalid", "textSentAsked", "textSentBoxChanged"},
+	"../orchestrator/promote_cancelsent.go": {"textCancelLog", "textCancelChanged", "textCancelRefusedTail", "textCancelUnanswered",
+		"textCancelOldAgent", "textCancelRefusedAfter", "textRelockRefused"},
+	"../orchestrator/promote_decide.go": {"textBoxLead", "textBoxHasAll", "textBoxHasNotAll", "textOpenConfirm", "textOpenTick",
+		"textOpenedLog", "textContinueConfirm", "textContinuedLog", "textContinueSkipped", "textUndoOwn", "textBoxOldAgent",
+		"textOpenRefusedTail", "textBoxGone", "textCountChanged", "textCountGone", "textBoxUnknownPointer", "textBoxPointer"},
+	"../orchestrator/promote_unlock.go":    {"textUnlockPromoteRunning", "textLoadLockStandsSent", "textPlannedLockStandsSent"},
+	"../orchestrator/promote_candidate.go": {"msgCandidateLoad", "msgCandidateLoadSuperseded"},
+	"../orchestrator/promote_sent.go":      {"textSentOverPlannedBox", "textSentOverHeld", "textSentOverQuarantined"},
+	"../orchestrator/approval.go":          {"approvalRestartedText", "approvalDebtText", "approvalMayLastText"},
+	"../orchestrator/held.go":              {"textHoldReleased", "reasonHeldOther"},
+	"../orchestrator/promote_view.go":      {"reasonHeldPlanned", "reasonHeldOthers"},
+	"../orchestrator/promote_point.go":     {"textOldMasterWritable"},
+	"handlers_held.go": {"textHeld", "textHeldExitStart", "textHeldExitPromoteJob", "textHeldExitMasterDown", "textHeldExitNoChannel",
+		"textHeldExitResync", "textHeldExitRepoint", "textHeldExitRepointNoChannel", "textHeldExitPromoteRecord",
+		"textHeldExitRepointNoChannelNoAddr", "textHeldQuarantined", "textHeldQuarantinedNoResync", "textHeldNoRow",
+		"msgDetachedHeld", "msgDetachedHeldQuarantined", "textResyncHeldOwn", "textResyncHeldMaybe"},
+	"handlers_promote.go":         {"textEmergencyHeld", "textEmergencyHeldOwn"},
+	"handlers_mysql.go":           {"msgSentLockSuperseded", "msgOldMasterOpened"},
+	"../monitor/alerts.go":        {"masterLockedBySentPromote", "masterLockedBySupersededPromote", "masterLockedByRunningPromote"},
+	"../orchestrator/controls.go": {"msgDeletePromoteUnfinished", "msgDeletePromoteCandidate", "msgDetachPromoteCandidate"},
+	"../../agent/cli.go": {"unlockStaleLockAsk", "unlockStaleLockDone", "unlockStaleLockYa", "unlockStaleLockFailed",
+		"unlockMasterRelocked", "unlockMasterFlagsUnread"},
+	"../../agent/drivers/mysql/configure.go":           {"textConfigureStaleLock"},
+	"../../agent/drivers/mysql/sign.go":                {"textSignOpenHeld", "textSignOpenHeldAfterOpen", "textSignOpenHeldRestart", "textUnlockSignSeen", "textSignUnlockHeld"},
+	"../../agent/drivers/mysql/hold_release.go":        {"textHoldOwnWrites", "textHoldMasterUnread", "textHoldNoAccount", "textHoldNoChannel", "textHoldNotLocked", "textHoldPromotePending", "textHoldSetUnknown", "textHoldNoSourcePin", "textHoldStarterRefused"},
+	"../../agent/drivers/mysql/hold_command.go":        {"textCandidateChanged", "textHoldRefused", "textHoldPromoteRunning", "textHoldNotReplica", "textHoldLockHeld", "textHoldStopWaits", "textApprovedSetInvalid"},
+	"../../agent/drivers/mysql/promoting_guard.go":     {"textPromotingHeld", "textPromotingHeldHold", "textPromotingUnread"},
+	"../../agent/drivers/mysql/promote_unlock_sign.go": {"textCandidateOtherUUID", "textLockChanged", "textCandidateElsewhere"},
+	"../../agent/drivers/mysql/promote.go":             {"textResumeUnproved", "textLockedNoChannelUnproved"},
+	"../../agent/drivers/mysql/replica_start.go":       {"textReplicaStartOffHead", "textReplicationRanAgain"},
+	"../../agent/drivers/mysql/rebuild_used.go":        {"usedMarkRefusal", "usedAtStartInvalid", "approvalChangedRefusal"},
+	"../../agent/drivers/mysql/preflight.go":           {"grantsQuarantinedText"},
+}
+
+var placeholderRe = regexp.MustCompile(`%\[\d\][sdv]|%[sdv]`)
+
+// TestReadmeQuotesCodeTexts: every literal part of the texts in quotedTexts
+// stands in the README, word for word (white space folded, bold and code
+// marks dropped). A part of fewer than four words (the pieces between
+// placeholders) is skipped: it would match by chance.
+func TestReadmeQuotesCodeTexts(t *testing.T) {
+	readme := spacesRe.ReplaceAllString(strings.NewReplacer("**", "", "`", "").Replace(readFile(t, readmePath)), " ")
+	for path, names := range quotedTexts {
+		vals, _ := goConsts(t, path)
+		for _, name := range names {
+			text, ok := vals[name]
+			if !ok {
+				t.Errorf("%s: no string constant %s", path, name)
+				continue
+			}
+			for _, frag := range placeholderRe.Split(strings.ReplaceAll(text, "%%", "%"), -1) {
+				frag = strings.TrimSpace(strings.TrimLeft(spacesRe.ReplaceAllString(frag, " "), "),.;: "))
+				if len(strings.Fields(frag)) < 4 {
+					continue
+				}
+				if !strings.Contains(readme, frag) {
+					t.Errorf("README lacks %s of %s: %q", name, path, frag)
+				}
+			}
+		}
+	}
+}
