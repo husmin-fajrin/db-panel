@@ -57,11 +57,11 @@ Abbreviations as in the spec: `A/` = `internal/agent/drivers/mysql/`,
 - **Unreadable is never "none".** Every read that fails or does not parse
   (marker grants, used-nonce list, promote record, lock file nonce, the
   quarantine keep bit) refuses or, for the keep bit, means "do not keep".
-- **Text ids.** P264 (changed), P304 … P319, P321, P324 … P329, P331 as the
+- **Text ids.** P264 (changed), P304 … P319, P321, P324 … P329, P334 as the
   spec reserves them (P327 was added while building C3); P320, P322, P323 and
-  P330 are not used by this plan.
+  P330 … P333 are not used by this plan.
   Texts are copied verbatim from the spec into each task. A text an
-  implementer must add beyond the plan gets the next free P id after P331,
+  implementer must add beyond the plan gets the next free P id after P334,
   is listed in the task report, and must be true in every state it can
   appear in.
 - **Measure first.** Task C1 measures U-AG1-1 … U-AG1-5 on real mysqld
@@ -281,16 +281,16 @@ Rules:
 - Case 1: `finishPromote` and the "sudah dipromosikan" path both call `clearAfterPromote` whenever a promote record is on file; a used-nonce list error returns P327 (`usedNoncesText`). The already-promoted answer otherwise stays as today.
 - Case 2: as `clearAfterPromote` above, in both paths.
 - Case 3: `SetRole(master)` with an unreadable record: role already written, nothing removed, P329 (CLI prints it, exit 1).
-- Case 4: `settleRebuilt` with an unreadable record: nothing removed, role stays quarantined, P331.
-- **Stop and report** if re-running `sudo dbpanel agent set-role master` on a server already pinned master does not reach the clear again, or if a quarantined server whose `settleRebuilt` failed is not offered "Resync ulang" on its replica page (then P329/P331 would name a false exit).
+- Case 4: `settleRebuilt` with an unreadable record: nothing removed, role stays quarantined, P334.
+- **Stop and report** if re-running `sudo dbpanel agent set-role master` on a server already pinned master does not reach the clear again, or if a quarantined server whose `settleRebuilt` failed is not offered "Resync ulang" on its replica page (then P329/P334 would name a false exit).
 
 | Id | Text |
 |---|---|
 | P328 | `promote ke server ini sudah tuntas dan server ini sudah master yang bisa ditulis, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), dan master lama %s tidak bisa dibaca (%s) untuk memastikan tanda kuncinya tidak lagi menunjuk server ini; catatan itu dibiarkan dan tidak ada yang dibatalkan. Bila master lama itu menyala lagi: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote ini. Bila master lama itu tidak akan menyala lagi: di server ini sebagai root, pindahkan berkas itu ke luar direktori agent (jangan hapus isinya), lalu tekan "Ulangi dari tahap ini"` |
 | P329 | `Peran server ini sudah master, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), jadi catatan itu dan catatan tahan dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu jalankan lagi: sudo dbpanel agent set-role master` |
-| P331 | `Data server ini sudah disalin ulang, tetapi catatan promote lama di server ini (berkas %s) tidak bisa dibaca (%v), jadi server ini tetap dipin karantina dan catatan itu dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu jalankan "Resync ulang" lagi dari halaman replika server ini` |
+| P334 | `Data server ini sudah disalin ulang, tetapi catatan promote lama di server ini (berkas %s) tidak bisa dibaca (%v), jadi server ini tetap dipin karantina dan catatan itu dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu jalankan "Resync ulang" lagi dari halaman replika server ini` |
 
-- [ ] **Step 1: Failing tests:** `TestFinishPromoteListUnreadableP327ThenRepeatClears` (list corrupt → P327, record kept; list repaired, promote repeated → the "sudah dipromosikan" path clears the record); `TestFinishPromoteRecordUnreadableSpendsMarkerNonce` (old master's marker lock(me, n) → n in the list, record and hold gone); `TestFinishPromoteRecordUnreadableNobodyClears` (`dbp-nobody`, absent, lock for another uuid → cleared, list unchanged); `TestFinishPromoteRecordUnreadableOldMasterUnreadableP328` (P328 verbatim, files unchanged); `TestAlreadyPromotedRetriesClear`; `TestSetRoleMasterRecordUnreadableP329` (role master, record and hold unchanged); `TestSettleRebuiltRecordUnreadableP331` (role quarantined, files unchanged); `TestNoSilentDropOfUnreadableRecord` (no path removes an unreadable record without the marker read). Run `go test ./internal/agent/drivers/mysql/ -run 'TestFinishPromote(List|Record)|TestAlreadyPromotedRetriesClear|TestSetRoleMasterRecordUnreadable|TestSettleRebuiltRecordUnreadable|TestNoSilentDrop' -race -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 1: Failing tests:** `TestFinishPromoteListUnreadableP327ThenRepeatClears` (list corrupt → P327, record kept; list repaired, promote repeated → the "sudah dipromosikan" path clears the record); `TestFinishPromoteRecordUnreadableSpendsMarkerNonce` (old master's marker lock(me, n) → n in the list, record and hold gone); `TestFinishPromoteRecordUnreadableNobodyClears` (`dbp-nobody`, absent, lock for another uuid → cleared, list unchanged); `TestFinishPromoteRecordUnreadableOldMasterUnreadableP328` (P328 verbatim, files unchanged); `TestAlreadyPromotedRetriesClear`; `TestSetRoleMasterRecordUnreadableP329` (role master, record and hold unchanged); `TestSettleRebuiltRecordUnreadableP334` (role quarantined, files unchanged); `TestNoSilentDropOfUnreadableRecord` (no path removes an unreadable record without the marker read). Run `go test ./internal/agent/drivers/mysql/ -run 'TestFinishPromote(List|Record)|TestAlreadyPromotedRetriesClear|TestSetRoleMasterRecordUnreadable|TestSettleRebuiltRecordUnreadable|TestNoSilentDrop' -race -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement.**
 - [ ] **Step 3:** Same → PASS; regression `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestPromoteResumes|TestPromoteRerun|TestSettleRebuilt|TestSetRole' -count=1 -timeout 9m`.
 - [ ] **Step 4:** `graphify update .`; CHANGELOG row; commit `fix(agent): an unreadable promote record is cleared only when its nonce cannot be replayed`.
