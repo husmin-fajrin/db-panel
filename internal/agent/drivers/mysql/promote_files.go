@@ -295,8 +295,8 @@ func validNonce(s string) bool {
 	return true
 }
 
-// errUsedNoncesUnreadable: the used-nonce list exists but cannot be read or
-// does not parse (never a failed write). Its text is the cause; callers that
+// errUsedNoncesUnreadable: the used-nonce list was read but a line does not
+// parse (never a failed write, never another read failure). Its text is the cause; callers that
 // have a state-true operator text for it (textUsedNoncesUnreadable) use it.
 type errUsedNoncesUnreadable struct {
 	path  string
@@ -348,7 +348,8 @@ func (p *Pins) readUsedNonces() ([]string, error) {
 	path := p.path(UsedNoncesFile)
 	content, ok, err := readTrustedFile(path, maxUsedNoncesSize)
 	if err != nil {
-		return nil, &errUsedNoncesUnreadable{path: path, cause: err}
+		// Not a parse failure: readTrustedFile's own message names its fix.
+		return nil, err
 	}
 	if !ok {
 		return nil, nil

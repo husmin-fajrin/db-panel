@@ -1865,3 +1865,80 @@ func TestUnreadableUsedNoncesTextP327(t *testing.T) {
 		}
 	})
 }
+
+// TestUsedNoncesReadFailuresAreNotP327 (review I-4): a read failure that is
+// not a bad line (mode, symlink, directory, size) is an error with its own
+// cause and never P327, whose advice is about a bad line; a bad line still
+// gives P327 with the real path.
+func TestUsedNoncesReadFailuresAreNotP327(t *testing.T) {
+	const old = "10.0.0.1:3306"
+	classes := map[string]struct {
+		setup func(t *testing.T, path string)
+		cause string
+	}{
+		"mode": {func(t *testing.T, path string) {
+			writeRaw(t, filepath.Dir(path), filepath.Base(path), nonceB+"\n")
+			if err := os.Chmod(path, 0o666); err != nil {
+				t.Fatal(err)
+			}
+		}, "bisa ditulis grup atau pengguna lain"},
+		"symlink": {func(t *testing.T, path string) {
+			if err := os.Symlink("/etc/hostname", path); err != nil {
+				t.Fatal(err)
+			}
+		}, "harus berkas biasa"},
+		"directory": {func(t *testing.T, path string) {
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, "harus berkas biasa"},
+		"too large": {func(t *testing.T, path string) {
+			writeRaw(t, filepath.Dir(path), filepath.Base(path), strings.Repeat(nonceB+"\n", (1<<20)/17+10))
+		}, "terlalu besar"},
+	}
+	for name, c := range classes {
+		t.Run(name, func(t *testing.T) {
+			dir := pinDir(t, "replica", old)
+			p := mustPins(t, dir)
+			if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: old, At: time.Now(), Nonce: nonceA}); err != nil {
+				t.Fatal(err)
+			}
+			c.setup(t, filepath.Join(dir, mysql.UsedNoncesFile))
+			for _, run := range []func() error{
+				func() error { _, err := p.NonceUsed(nonceB); return err },
+				p.ClearHoldAndPromoting,
+				func() error { return p.SetRole("master") },
+				func() error { return newPinRig(t, nil, dir).d.ClearHeld("promote") },
+			} {
+				err := run()
+				if err == nil {
+					t.Fatal("no error for an unreadable list")
+				}
+				if strings.Contains(err.Error(), "hapus hanya baris yang rusak") {
+					t.Errorf("P327 shown for a read failure: %v", err)
+				}
+				if !strings.Contains(err.Error(), c.cause) {
+					t.Errorf("error %q lacks the cause %q", err, c.cause)
+				}
+			}
+			if pinFile(t, dir, mysql.PromotingFile) == "" {
+				t.Error("record deleted")
+			}
+		})
+	}
+	t.Run("bad line", func(t *testing.T) {
+		dir := pinDir(t, "replica", old)
+		p := mustPins(t, dir)
+		if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: old, At: time.Now(), Nonce: nonceA}); err != nil {
+			t.Fatal(err)
+		}
+		writeRaw(t, dir, mysql.UsedNoncesFile, "rusak\n")
+		want := fmt.Sprintf(p327Want, filepath.Join(dir, mysql.UsedNoncesFile))
+		if err := p.SetRole("master"); err == nil || err.Error() != want {
+			t.Errorf("SetRole = %v; want P327", err)
+		}
+		if _, err := p.NonceUsed(nonceB); err == nil {
+			t.Error("bad line read as a list")
+		}
+	})
+}
