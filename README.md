@@ -793,9 +793,10 @@ agent help`):
 ```text
   dbpanel agent set-role {master|replica|quarantined|unassigned} [--ya] [--dir DIR]
                                                          ubah peran yang dipin; --ya: tanpa pertanyaan
-  dbpanel agent unlock-master [--ya] [--dir DIR]         buka kunci master dan hapus kunci promosi;
-                                                         --ya: tanpa pertanyaan di bawah kunci promote
-                                                         sebuah kandidat
+  dbpanel agent unlock-master [--ya] [--dir DIR]         pada master: buka kunci master dan hapus kunci
+                                                         promosi; pada server lain: hanya hapus kunci
+                                                         promosi lama, sesudah bertanya; --ya: tanpa
+                                                         pertanyaan di bawah kunci promote sebuah kandidat
   dbpanel agent approve <kode> [--dir DIR]               setujui bangun ulang server yang dikarantina;
                                                          kode dari form "Bangun ulang sebagai replika"
   dbpanel agent approve batal [--dir DIR]                hapus persetujuan dan permintaan bangun ulang

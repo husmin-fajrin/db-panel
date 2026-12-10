@@ -48,9 +48,10 @@ const usage = `Penggunaan:
   dbpanel agent set-source HOST:PORT [--dir DIR]         ubah sumber replikasi yang dipin
   dbpanel agent lock-master [--dir DIR]                  kunci master (super_read_only, juga
                                                          setelah restart) tanpa kandidat promosi
-  dbpanel agent unlock-master [--ya] [--dir DIR]         buka kunci master dan hapus kunci promosi;
-                                                         --ya: tanpa pertanyaan di bawah kunci promote
-                                                         sebuah kandidat
+  dbpanel agent unlock-master [--ya] [--dir DIR]         pada master: buka kunci master dan hapus kunci
+                                                         promosi; pada server lain: hanya hapus kunci
+                                                         promosi lama, sesudah bertanya; --ya: tanpa
+                                                         pertanyaan di bawah kunci promote sebuah kandidat
   dbpanel agent forget-replica <host> [--dir DIR]        hapus replika dari daftar replika dan dari kunci
                                                          promosi yang sedang berdiri (host:port juga
                                                          diterima; portnya diabaikan)

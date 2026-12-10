@@ -4245,7 +4245,7 @@ masih menyebut P82 (lihat P88).
 ---
 
 
-**Teks dari tambahan bagian B (P103 sampai P286, N4, N5), dari kode (Task D20)**
+**Teks dari tambahan bagian B (P103 sampai P288, N4, N5), dari kode (Task D20)**
 
 Daftar ini dibuat dari konstanta berkomentar id di kode, dikelompokkan menurut tempat operator bertemu teksnya, satu baris per konstanta. `%s`, `%v` dan `%d` adalah nilai yang diisi saat teks tampil. Id tanpa konstanta (teks dirakit di dalam fungsi atau hanya ada di komentar) tidak ada di sini; D20 menyebutnya di laporannya.
 
@@ -4442,13 +4442,16 @@ Daftar ini dibuat dari konstanta berkomentar id di kode, dikelompokkan menurut t
 - P251, P248 (`internal/agent/drivers/mysql/promote_unlock_sign.go`, `textCandidateElsewhere`): "kandidat tidak ditemukan di alamatnya: "
 - P262, P263 (`internal/agent/drivers/mysql/hold_command.go`, `textHoldLockHeld`): "sesi lain di MySQL server ini memegang kunci, jadi penguncian server ini menunggu %d detik lalu dibatalkan. Replikasi server ini sudah dihentikan. Tunggu sampai sesi itu berakhir (misalnya cadangan) lalu tekan lagi, atau minta administrator MySQL mengakhiri sesi itu"
 - P263 (`internal/agent/drivers/mysql/hold_command.go`, `textHoldStopWaits`): "replikasi server ini belum berhenti: perintah berhentinya menunggu sesi lain di MySQL server ini yang memegang kunci (misalnya cadangan), dan sesudah %d detik tidak ditunggu lagi. Perintah itu tetap menunggu di server ini dan selesai sendiri begitu sesi itu berakhir; sebelum itu, penekanan lagi dijawab bahwa tanda pembuka tulis masih dipegang. Tunggu sampai sesi itu berakhir lalu tekan lagi, atau minta administrator MySQL mengakhiri sesi itu"
+- P286 (`internal/agent/drivers/mysql/hold_command.go`, `textHoldNoSkip`): "server ini sudah ditahan (replikasi dihentikan, kedua bendera ON, catatan tahan tertulis), tetapi pengaman agar replikasi tidak berjalan sendiri saat MySQL dinyalakan ulang (skip_replica_start) tidak bisa dipasang: %s. Penjaga agent mencoba memasangnya lagi di tiap putaran; sampai terpasang, jangan nyalakan ulang MySQL di server ini". Tampil: `mysql.holdCandidate` yang menahan kandidat tetapi tidak bisa memasang `skip_replica_start`.
+- P287 (`internal/agent/drivers/mysql/hold_command.go`, `textRelockNoSkip`): "server ini sudah dikunci baca-saja dan ditahan, tetapi pengaman agar replikasi tidak berjalan sendiri saat MySQL dinyalakan ulang (skip_replica_start) tidak bisa dipasang: %s. Penjaga agent mencoba memasangnya lagi di tiap putaran; sampai terpasang, jangan nyalakan ulang MySQL di server ini". Tampil: `mysql.setReadOnly` on ("Kunci kembali") pada replika dengan catatan promote, yang menulis catatan tahan tetapi tidak bisa memasang `skip_replica_start`; kuncinya sudah terpasang.
+- P288 (`internal/agent/cli.go`, baris bantuan, berubah): `unlock-master [--ya] [--dir DIR]` kini "pada master: buka kunci master dan hapus kunci promosi; pada server lain: hanya hapus kunci promosi lama, sesudah bertanya; --ya: tanpa pertanyaan di bawah kunci promote sebuah kandidat". Tampil: `dbpanel agent` tanpa argumen atau dengan bantuan.
 - P264, P158 (`internal/agent/drivers/mysql/promote.go`, `textLockedNoChannelUnproved`): "server ini terkunci (read_only=ON, super_read_only=ON) dan tidak punya kanal replikasi, tetapi menyimpan catatan promote dari %s; agent ini tidak bisa membuktikan bahwa promote itu boleh dituntaskan, karena master lama itu %s; promote tidak dilanjutkan dan tidak ada yang diubah. Langkah berikutnya ada di halaman pekerjaan promote itu di panel"
 - P265, P182 (`internal/agent/drivers/mysql/promoting_guard.go`, `textPromotingHeldUnassigned`): "server ini menyimpan catatan promote yang belum selesai (master lama %s, sejak %s): server ini mungkin sudah menerima tulis sebagai master baru, jadi perintah %s ditolak supaya tulisan itu tidak hilang. Langkah berikutnya ada di halaman pekerjaan promote itu di panel. Jangan jalankan sudo dbpanel agent set-role quarantined di server ini selama promote itu belum berakhir di panel: sesudahnya promote itu tidak bisa dituntaskan"
 - P266, P264 (`internal/agent/drivers/mysql/promote.go`, `oldStateSilent`): "tidak menjawab dari server ini"
 
 **Id tanpa konstanta (tidak disalin di atas)**
 - Teks dirakit di dalam fungsi atau ditulis langsung di panggilan log, bukan konstanta: P114, P115, P122, P132, P155, P238, P244, P239 (kalimat di `ErrHeldNoAccount`), P267 sampai P277. Teksnya ada di README di bagian Promote ("Bila promote gagal", "Replika yang ditahan").
-- Id yang tidak punya teks sendiri di kode: P105, P109, P123 sampai P129, P141, P178, P207 sampai P209, P212 sampai P224, P286, N4, N5.
+- Id yang tidak punya teks sendiri di kode: P105, P109, P123 sampai P129, P141, P178, P207 sampai P209, P212 sampai P224, N4, N5.
 
 
 ## Dibawa ke pemilik
