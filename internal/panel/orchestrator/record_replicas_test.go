@@ -191,7 +191,7 @@ func TestQuarantineStepLogsUnguardedStartLock(t *testing.T) {
 		for _, want := range []string{
 			"Master lama dipin dikarantina, tetapi belum terjamin terkunci saat MySQL menyala: Pesan dari agent db-master " +
 				"(bukan dari panel): berkas kunci tidak terbaca oleh pengguna mysql.",
-			"init_file milik operator berikut tidak dijalankan selama karantina: /etc/mysql/ops-init.sql.",
+			"init_file milik operator berikut tidak dijalankan selama karantina (daftar dari agent db-master, bukan dari panel): /etc/mysql/ops-init.sql.",
 		} {
 			if !strings.Contains(log, want) {
 				t.Fatalf("job log lacks %q:\n%s", want, log)

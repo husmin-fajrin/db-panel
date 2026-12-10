@@ -29,8 +29,9 @@ func (r *Runner) recordReplicas(ctx context.Context, masterServerID int64) {
 
 // operatorInitFilesText is the sentence, with a leading space, that names
 // the operator's own init_file options the start lock keeps MySQL from
-// running; empty when there are none.
-func operatorInitFilesText(files []string) string {
+// running, labelled as the agent's list as P302 is; empty when there are
+// none.
+func operatorInitFilesText(server string, files []string) string {
 	if len(files) == 0 {
 		return ""
 	}
@@ -38,7 +39,8 @@ func operatorInitFilesText(files []string) string {
 	for _, f := range files {
 		shown = append(shown, agentPart(f, 300)) // the agent's file names: one line each
 	}
-	return " init_file milik operator berikut tidak dijalankan selama karantina: " + strings.Join(shown, ", ") + "."
+	return " init_file milik operator berikut tidak dijalankan selama karantina (daftar dari agent " +
+		agentPart(server, maxLogLine) + ", bukan dari panel): " + strings.Join(shown, ", ") + "."
 }
 
 // startLockReasonText is server's agent's reason, labelled as its words

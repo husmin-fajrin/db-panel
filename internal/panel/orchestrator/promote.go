@@ -881,7 +881,7 @@ func (jr *jobRun) promoteQuarantine(ctx context.Context, _ bool) (outcome, error
 		// MySQL free to start writable: say so in the job log. The reason
 		// is the agent's free text, labelled as its words.
 		jr.logf("warn", "Master lama dipin dikarantina, tetapi belum terjamin terkunci saat MySQL menyala: %s.%s",
-			startLockReasonText(jr.serverName(old), qres.StartLockReason), operatorInitFilesText(qres.OperatorInitFiles))
+			startLockReasonText(jr.serverName(old), qres.StartLockReason), operatorInitFilesText(jr.serverName(old), qres.OperatorInitFiles))
 	}
 	return done("dikarantina"), nil
 }
