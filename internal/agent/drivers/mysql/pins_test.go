@@ -1465,3 +1465,113 @@ func TestMasterRefusalVariants(t *testing.T) {
 		t.Errorf("ClaimRole(replica) on a master = %v, want P56", err)
 	}
 }
+
+// TestSupersededCandidateRootPathReachesApproval (R115/F4, D17 Step 2 (d)):
+// the candidate of a promote that was superseded (a newer promotion made
+// another server the master): replica pin, source pin the old master, a
+// promote record and a hold record on file. The root path P185 names, word
+// for word: set-role quarantined; the first load command of "Resync ulang"
+// naming the current master; set-source <current master>; the load again;
+// the approval; the end of the copy (settleRebuilt). The second subtest is
+// the same with a source pin that already names the current master.
+func TestSupersededCandidateRootPathReachesApproval(t *testing.T) {
+	const current = "10.0.0.7:3306"
+	load := proto.SnapshotParams{Host: "10.0.0.7", Port: 3306, User: "dbpanel_dump", Password: "x"}
+	newSuperseded := func(t *testing.T, source string) *holdRig {
+		t.Helper()
+		r := newHoldRig(t, "replica")
+		if source != promotingSource {
+			if err := r.p.SetSource("10.0.0.7", 3306); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.start()
+		r.marker()
+		r.writeHold()
+		return r
+	}
+	rootQuarantine := func(t *testing.T, r *holdRig) {
+		t.Helper()
+		bp, bh := r.files()
+		if err := mustPins(t, r.dir).SetRole("quarantined"); err != nil {
+			t.Fatal(err)
+		}
+		if ap, ah := r.files(); ap != bp || ah != bh || bp == "" || bh == "" {
+			t.Fatalf("set-role quarantined changed the records: promote %q -> %q, hold %q -> %q", bp, ap, bh, ah)
+		}
+		if got := pinFile(t, r.dir, mysql.RoleFile); got != "quarantined" {
+			t.Fatalf("role pin = %q", got)
+		}
+	}
+	approvalWord := "sudo dbpanel agent approve"
+	settle := func(t *testing.T, r *holdRig) {
+		t.Helper()
+		approveRebuild(t, r.dir, current)
+		// The approval lets the load past the pins and the strict gate.
+		resp := r.dispatch("mysql.dumpFrom", load)
+		if resp.Error != nil && (resp.Error.Code == proto.CodeNeedsLocalApproval || strings.Contains(resp.Error.Message, "dipin")) {
+			t.Fatalf("an approved load is refused by the pins: %+v", resp.Error)
+		}
+		settled, err := r.p.SettleRebuilt("10.0.0.7", 3306)
+		if err != nil || !settled {
+			t.Fatalf("SettleRebuilt = %v, %v; want the quarantine ended", settled, err)
+		}
+		if got := pinFile(t, r.dir, mysql.RoleFile); got != "replica" {
+			t.Errorf("role pin after the copy = %q, want replica", got)
+		}
+		if ap, ah := r.files(); ap != "" || ah != "" {
+			t.Errorf("records after the copy: promote %q, hold %q; want both gone", ap, ah)
+		}
+		if got := pinFile(t, r.dir, mysql.SourceFile); got != current {
+			t.Errorf("source pin after the copy = %q, want %q", got, current)
+		}
+	}
+
+	t.Run("source pin is the old master", func(t *testing.T) {
+		r := newSuperseded(t, promotingSource)
+		// Before root acts: the load is the hold's P183 (the box and the
+		// panel's own refusal keep the page's way; the agent refuses first).
+		wantText(t, "load before set-role", r.dispatch("mysql.dumpFrom", load),
+			fmt.Sprintf(p183, promotingSource, holdMarkerAt.Format(time.RFC3339), "mysql.dumpFrom"))
+		rootQuarantine(t, r)
+		// The first load naming the current master meets the strict gate
+		// before the source pin: it asks for the approval of the pinned
+		// (old) source, and names no set-source yet.
+		resp := r.dispatch("mysql.dumpFrom", load)
+		t.Logf("load naming the current master after set-role quarantined: code=%v message=%q", errCode(resp), respText(resp))
+		wantLocalRefusal(t, "first load", resp, "dumpFrom butuh persetujuan root", "mengikuti sumber "+promotingSource, approvalWord)
+		// Root approves what the panel showed: the approval is for the old
+		// source, so the load naming the current master is now refused by
+		// the source pin, which names set-source.
+		approveRebuild(t, r.dir, promotingSource)
+		resp = r.dispatch("mysql.dumpFrom", load)
+		t.Logf("load after the approval of the old source: code=%v message=%q", errCode(resp), respText(resp))
+		wantRefused(t, "load after the approval of the old source", resp, "dipin mengikuti sumber "+promotingSource,
+			"mysql.dumpFrom ke 10.0.0.7:3306 ditolak", "sudo dbpanel agent set-source <host:port>")
+		// set-source toward the current master is accepted on the quarantined
+		// server (the CLI asks no question for it) and voids the approval.
+		if err := mustPins(t, r.dir).SetSource("10.0.0.7", 3306); err != nil {
+			t.Fatalf("set-source on the quarantined server: %v", err)
+		}
+		resp = r.dispatch("mysql.dumpFrom", load)
+		t.Logf("load after set-source: code=%v message=%q", errCode(resp), respText(resp))
+		wantLocalRefusal(t, "load after set-source", resp, "dumpFrom butuh persetujuan root", "mengikuti sumber "+current, approvalWord)
+		settle(t, r)
+	})
+	t.Run("source pin is already the current master", func(t *testing.T) {
+		r := newSuperseded(t, current)
+		rootQuarantine(t, r)
+		resp := r.dispatch("mysql.dumpFrom", load)
+		t.Logf("load naming the current master, no set-source: code=%v message=%q", errCode(resp), respText(resp))
+		wantLocalRefusal(t, "load without set-source", resp, "dumpFrom butuh persetujuan root", "mengikuti sumber "+current, approvalWord)
+		settle(t, r)
+	})
+}
+
+// errCode is a response's error code, "" when it has none.
+func errCode(resp proto.Response) string {
+	if resp.Error == nil {
+		return ""
+	}
+	return string(resp.Error.Code)
+}
