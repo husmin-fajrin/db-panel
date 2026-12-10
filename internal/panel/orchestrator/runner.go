@@ -230,6 +230,12 @@ type Runner struct {
 	// (tests, to reach a store error).
 	supersededFn func(store.Job) (string, error)
 
+	// updateJobFn replaces Store.UpdateJob when set, and storeRetryWait is
+	// the wait before a retry of a failed write of a job's status (0: the
+	// default); both for tests (PC-5).
+	updateJobFn    func(id, status string, step int, errMsg string, at time.Time) error
+	storeRetryWait time.Duration
+
 	// flights holds the keys of the passwordless live agent calls in
 	// flight (flight), guarded by flightMu.
 	flightMu sync.Mutex
@@ -2471,11 +2477,67 @@ func (jr *jobRun) fail(err error) {
 	}
 }
 
+// storeWriteTries is how many times a write of a job's status is tried
+// before the panel gives up and says so (PC-5).
+const storeWriteTries = 4
+
+// textJobNotStored is P303 (not in the design; PC-5): the job ended but
+// the store could not be written, so the store still shows it running.
+const textJobNotStored = "Pekerjaan ini sudah berakhir, tetapi panel gagal mencatat akhirnya di penyimpanannya (disk penuh atau " +
+	"basis data panel terkunci). Sampai dicatat, panel masih menganggap pekerjaan ini berjalan dan menolak tombol yang " +
+	"menunggu pekerjaan ini selesai. Perbaiki penyimpanannya, lalu mulai ulang panel: sudo systemctl restart " +
+	"dbpanel-panel; sesudahnya pekerjaan ini ditandai gagal dan tombolnya kembali."
+
+// jobEnds reports whether status is one a job does not leave.
+func jobEnds(status string) bool {
+	switch status {
+	case store.JobSucceeded, store.JobFailed, store.JobPartial, store.JobCanceled:
+		return true
+	}
+	return false
+}
+
+// updateJobRetry writes a job's status, trying again (storeWriteTries in
+// all) when the store fails; ErrJobFinished and ErrNotFound are answers,
+// not failures, and end the tries.
+func (r *Runner) updateJobRetry(id, status string, step int, errMsg string) error {
+	write := r.d.Store.UpdateJob
+	if r.updateJobFn != nil {
+		write = r.updateJobFn
+	}
+	wait := r.storeRetryWait
+	if wait == 0 {
+		wait = 300 * time.Millisecond
+	}
+	var err error
+	for try := 1; try <= storeWriteTries; try++ {
+		err = write(id, status, step, errMsg, r.now())
+		if err == nil || errors.Is(err, store.ErrJobFinished) || errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if try < storeWriteTries {
+			time.Sleep(time.Duration(try) * wait)
+		}
+	}
+	return err
+}
+
 // setJob records the job's status at the current step and reports whether
 // the job is still open (false once it already finished).
 func (jr *jobRun) setJob(status, errMsg string) bool {
-	err := jr.r.d.Store.UpdateJob(jr.job.ID, status, jr.idx, errMsg, jr.r.now())
+	err := jr.r.updateJobRetry(jr.job.ID, status, jr.idx, errMsg)
 	if errors.Is(err, store.ErrJobFinished) {
+		return false
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) && jobEnds(status) {
+		// The store keeps the job running: announcing the end would show a
+		// state the store does not hold, and the buttons the store's state
+		// refuses would have no text naming why (PC-5).
+		jr.r.log.Error("job status not stored; the job stays running in the store until the panel restarts",
+			"job", jr.job.ID, "status", status, "tries", storeWriteTries, "err", err)
+		jr.logf("error", "%s", textJobNotStored)
+		jr.r.d.Publish("job_update", map[string]any{"id": jr.job.ID, "kind": jr.job.Kind, "server_id": jr.job.ServerID,
+			"status": store.JobRunning, "step": jr.idx, "error": textJobNotStored})
 		return false
 	}
 	if err != nil {

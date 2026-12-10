@@ -2,10 +2,12 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -252,5 +254,76 @@ func TestRestartWaitPanelSentencesFirst(t *testing.T) {
 				t.Errorf("configure step message = %q", msg)
 			}
 		})
+	}
+}
+
+// failingUpdates makes the store write of a job's status (the hook) fail
+// for status while fails > 0 (every time with fails < 0), counting calls.
+func failingUpdates(e *env, status string, fails int) *int {
+	calls := new(int)
+	e.r.storeRetryWait = time.Millisecond
+	e.r.updateJobFn = func(id, st string, step int, msg string, at time.Time) error {
+		if st == status {
+			*calls++
+			if fails < 0 || *calls <= fails {
+				return errors.New("update job: database is locked")
+			}
+		}
+		return e.st.UpdateJob(id, st, step, msg, at)
+	}
+	return calls
+}
+
+// PC-5: a store write of the final status that fails is retried; a job
+// whose second try is stored ends as it should and says nothing odd.
+func TestJobFinalStatusWriteIsRetried(t *testing.T) {
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	scriptPrepare(fa)
+	fa.fail("mysql.createReplUser", "gagal")
+	calls := failingUpdates(e, store.JobFailed, 2)
+	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobFailed)
+	if *calls != 3 {
+		t.Fatalf("writes of the final status = %d, want 3 (two failures, one stored)", *calls)
+	}
+	if strings.Contains(e.jobLog(id), "mulai ulang") {
+		t.Fatalf("the log names a restart although the status was stored:\n%s", e.jobLog(id))
+	}
+}
+
+// PC-5: when the write never succeeds the panel does not announce the
+// final status as stored: it publishes the job as still running with a
+// line that names the restart, logs it, and stops after a bounded number
+// of tries.
+func TestJobFinalStatusNotStoredIsSaidNotAnnounced(t *testing.T) {
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	scriptPrepare(fa)
+	fa.fail("mysql.createReplUser", "gagal")
+	calls := failingUpdates(e, store.JobFailed, -1)
+	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitFor("the restart line in the job log", func() bool { return strings.Contains(e.jobLog(id), textJobNotStored) })
+	e.r.Close()
+	if *calls != storeWriteTries {
+		t.Fatalf("writes of the final status = %d, want %d", *calls, storeWriteTries)
+	}
+	j, _, err := e.st.GetJob(id)
+	if err != nil || j.Status != store.JobRunning {
+		t.Fatalf("stored job = %+v, %v; the store was never written", j, err)
+	}
+	e.pubMu.Lock()
+	defer e.pubMu.Unlock()
+	for _, p := range e.pubs {
+		if m, ok := p.Data.(map[string]any); ok && p.Event == "job_update" && m["id"] == id &&
+			(m["status"] == store.JobFailed || m["status"] == store.JobPartial) {
+			t.Fatalf("a final status was published although it was not stored: %v", m)
+		}
 	}
 }
