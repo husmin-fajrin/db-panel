@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1822,4 +1823,120 @@ func getAnyStatus(t *testing.T, u *uiClient, path string) (int, string) {
 		t.Fatal(err)
 	}
 	return resp.StatusCode, string(b)
+}
+
+// startUnprovedOpening builds the state of an opening nobody proved: a
+// planned promote of replika-a whose agent stops after the opening
+// statement was answered and before the "opened" mark was written (the
+// stage hook leaves the job's goroutine there). Both agents run on a clock
+// that offset moves. It returns when the job ended partial with the
+// candidate's agent offline and its mysqld writable.
+func startUnprovedOpening(t *testing.T, offset *atomic.Int64) (*e2ePromoteTopology, store.Job) {
+	t.Helper()
+	var e *e2ePromoteTopology
+	h := installStageHook(t, "before-opened-mark", func() {
+		e.ra.agent.stopFn()
+		runtime.Goexit()
+	})
+	e = startE2EPromoteTopology(t)
+	m, ra := e.master, e.ra
+	for _, n := range []*e2eNode{m, ra} {
+		n.agent.stop(t)
+		n.agent.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+		n.agent.start(t)
+	}
+	e.waitReplicasSeen(t)
+	h.armed.Store(true)
+	id, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	job := waitEnded(t, e.p, id)
+	if !h.fired.Load() || job.Status != store.JobPartial {
+		t.Fatalf("promote ended %s: %s (hook fired %v)\n%s", job.Status, job.Error, h.fired.Load(), jobLogText(t, e.p, id))
+	}
+	waitForWithin(t, e2eWait, "the candidate's agent offline", func() bool { return !e.p.Hub.IsOnline(ra.srv()) })
+	if ro := globalVar(t, ra.db, "read_only"); ro != "OFF" {
+		t.Fatalf("candidate reads read_only %s after the opening statement, want OFF", ro)
+	}
+	if _, rec, _ := mustPins(t, ra.agent.dir).ReadPromoting(); !rec {
+		t.Fatalf("candidate has no promote record")
+	}
+	t.Logf("the promote ended %s: %s", job.Status, job.Error)
+	return e, job
+}
+
+// TestE2EUnprovedOpeningFinishes (task D17): the candidate's agent stopped
+// between the opening statement and the "opened" mark, so nobody proved the
+// opening. Two hours pass (both agents' clocks); the candidate's agent
+// starts again and the old master's guard, past its lock's deadline and
+// seeing a writable candidate holding its transactions, quarantines its own
+// server. "Ulangi" then shows no box and the promote completes, with
+// exactly one server taking writes. The second subtest stops the master's
+// agent before "Ulangi" and records what the panel does then.
+func TestE2EUnprovedOpeningFinishes(t *testing.T) {
+	skipWithoutE2E(t)
+
+	t.Run("master agent up", func(t *testing.T) {
+		var offset atomic.Int64
+		e, job := startUnprovedOpening(t, &offset)
+		m, ra := e.master, e.ra
+		offset.Store(int64(2 * time.Hour))
+		ra.agent.start(t)
+		waitForWithin(t, 3*e2eWait, "the old master's guard quarantines its server", func() bool {
+			return mustPins(t, m.agent.dir).Role() == "quarantined"
+		})
+		t.Logf("step 1: the master's guard pinned %s quarantined; flags %v", m.name, e.writableServers(t))
+		if got := e.writableServers(t); !slices.Equal(got, []string{ra.name}) {
+			t.Fatalf("writable servers = %q, want only %q", got, ra.name)
+		}
+		time.Sleep(sentBoxFresh)
+		jp := e.ui.get("/jobs/" + job.ID)
+		t.Logf("step 2: the job page offers %q", offeredButtons(jp))
+		status, body := e.pressUlangi(t, job)
+		t.Logf("step 3: Ulangi = %d: %s", status, trunc(emergencyRefusal(body), 500))
+		if status != http.StatusSeeOther {
+			t.Fatalf("Ulangi = %d, want 303:\n%s", status, pageText(body))
+		}
+		done := waitJob(t, e.p, job.ID, e2ePromoteTimeout, nil)
+		if done.Status != store.JobSucceeded {
+			t.Fatalf("the promote ended %s: %s\n%s", done.Status, done.Error, jobLogText(t, e.p, job.ID))
+		}
+		e.wantOneWritable(t, ra.name)
+		pins := mustPins(t, ra.agent.dir)
+		_, rec, _ := pins.ReadPromoting()
+		if pins.Role() != "master" || rec {
+			t.Fatalf("candidate after the promote: pin %q, promote record %v", pins.Role(), rec)
+		}
+		t.Logf("step 4: the promote succeeded; %s is the one writable server", ra.name)
+	})
+
+	t.Run("master agent stopped", func(t *testing.T) {
+		var offset atomic.Int64
+		e, job := startUnprovedOpening(t, &offset)
+		m, ra := e.master, e.ra
+		m.agent.stop(t)
+		offset.Store(int64(2 * time.Hour))
+		ra.agent.start(t)
+		time.Sleep(sentBoxFresh)
+		jp := e.ui.get("/jobs/" + job.ID)
+		t.Logf("step 1: the master's agent is stopped; the job page offers %q: %s", offeredButtons(jp), trunc(boxTextOf(jp), 600))
+		status, body := e.pressUlangi(t, job)
+		t.Logf("step 2: Ulangi = %d: %s", status, trunc(emergencyRefusal(body), 700))
+		cur, _, err := e.p.Store.GetJob(job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cur.Status == store.JobRunning || cur.Status == store.JobQueued {
+			cur = waitJob(t, e.p, job.ID, e2ePromoteTimeout, nil)
+		}
+		t.Logf("step 3: the job is %s: %s\n%s", cur.Status, cur.Error, jobLogText(t, e.p, job.ID))
+		t.Logf("step 3: writable servers: %q", e.writableServers(t))
+		// The candidate's agent proves what it can read itself; the
+		// stopped master's agent changes nothing: it stays locked.
+		if cur.Status != store.JobSucceeded {
+			t.Fatalf("the promote ended %s: %s\n%s", cur.Status, cur.Error, jobLogText(t, e.p, job.ID))
+		}
+		e.wantOneWritable(t, ra.name)
+		if ro, sro := flagsOf(t, m.db); ro != "ON" || sro != "ON" {
+			t.Fatalf("the old master reads %s, %s; want it still locked ON, ON", ro, sro)
+		}
+	})
 }
