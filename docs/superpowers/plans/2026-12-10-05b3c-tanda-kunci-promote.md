@@ -192,13 +192,13 @@ Spec 5.1 (forms), 5.3 opening paragraph (`markPromote`), 5.4.
   ```
   `queryRower` is the existing interface the driver uses for `*sql.DB`/`*sql.Conn`, or a new one-method interface with `QueryRowContext` if none exists.
 
-Rules: the server_uuid in the name is lowercase without hyphens; `Boot` is written as 8 lowercase hex digits. `markPromote` uses one admin connection with `SET SESSION sql_log_bin=0`, `lock_wait_timeout` and `max_execution_time` equal to the guard's (`A/promote_lock.go`), lifts only through `g.begin` and only when `super_read_only` reads ON, REVOKEs every `dbp-*` grant read for each `accountHosts(dbpanel_repl)` row, GRANTs `name` on each row, then re-reads: exactly one marker equal to `name` on every row, else an error.
+Rules: the server_uuid in the name is lowercase without hyphens; `Boot` is written as 8 lowercase hex digits. `markPromote` uses one admin connection with `SET SESSION sql_log_bin=0`, `lock_wait_timeout` and `max_execution_time` equal to the guard's (`A/promote_lock.go`), lifts only through `g.begin` and only when `super_read_only` reads ON, GRANTs `name` on each `accountHosts(dbpanel_repl)` row first, then REVOKEs every other `dbp-*` grant read on each row (a failure in between leaves two markers, never none), then re-reads: exactly one marker equal to `name` on every row, else an error.
 
 - [ ] **Step 1: Write failing unit tests** in `A/promote_marker_test.go`:
   - `TestLockMarkerNameShape`: 62 characters, `dbp-` prefix, round trip through `parseMarkerGrants`.
   - `TestParseMarkerGrants`: absent; one lock; `dbp-nobody`; two `dbp-` grants → error; `dbp-xyz`, uppercase hex, 15-hex nonce, 7-hex boot → error; unrelated grants ignored; quoted with backticks and (from C1's ANSI_QUOTES result) double quotes.
   - `TestSameBoot`: 0, ±2 true; ±3 false.
-  - `TestMarkPromoteLiftsOnlyThroughGate` (fake executor): `super_read_only` OFF → no `begin`; ON → exactly one `begin`, statements inside the hold; statement order `sql_log_bin=0`, REVOKE all, GRANT each host, re-read.
+  - `TestMarkPromoteLiftsOnlyThroughGate` (fake executor): `super_read_only` OFF → no `begin`; ON → exactly one `begin`, statements inside the hold; statement order `sql_log_bin=0`, GRANT each host, REVOKE the others, re-read.
   - `TestMarkPromoteTimesOutAndReleases` (fake): a GRANT that exceeds the session timeout returns an error and releases the lift hold.
   - `TestMarkPromoteVerifiesEveryHost` (fake): a re-read missing one host → error.
   Run `go test ./internal/agent/drivers/mysql/ -run 'TestLockMarkerNameShape|TestParseMarkerGrants|TestSameBoot|TestMarkPromote' -count=1 -timeout 9m` → FAIL.

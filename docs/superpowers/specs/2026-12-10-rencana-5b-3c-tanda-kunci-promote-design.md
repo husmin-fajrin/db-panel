@@ -371,9 +371,12 @@ ditulis, P158, semua jalur darurat, bukti (ii).
 Semua tulisan tanda lewat `markPromote(nama)` di berkas baru
 `A/promote_marker.go`: satu sesi admin dengan `lock_wait_timeout` dan batas
 waktu pernyataan seperti penjaga, `sql_log_bin = 0`, pengangkatan hanya lewat
-`liftGate` dan hanya bila `super_read_only` ON; REVOKE setiap hak `dbp-*`,
-GRANT untuk nama itu di setiap baris `accountHosts(dbpanel_repl)`, lalu dibaca
-ulang: tepat satu tanda, sama dengan nama itu, di setiap baris.
+`liftGate` dan hanya bila `super_read_only` ON; GRANT untuk nama itu di
+setiap baris `accountHosts(dbpanel_repl)`, lalu REVOKE setiap hak `dbp-*` lain
+yang terbaca di baris itu, lalu dibaca ulang: tepat satu tanda, sama dengan
+nama itu, di setiap baris. Klarifikasi 2026-12-10: GRANT dulu, REVOKE
+sesudahnya, agar kegagalan di antaranya meninggalkan dua tanda (tak terbaca,
+ditolak), bukan nol tanda (terbaca "tidak ada").
 
 **Satu aturan:** tanda kunci dan `nobody` hanya ditulis di bawah flock berkas
 kunci. Tanda kunci hanya bersama berkas kunci calon itu; `nobody` hanya bila
@@ -744,7 +747,7 @@ kode apa pun.**
   dua genggaman flock (tanda kandidat tetap, keluar 1).
 - S5: `openNoChannel` dengan tanda `nobody` dan catatan darurat: P264 utuh
   dengan P309.
-- `markPromote`: `sql_log_bin=0`, REVOKE semua, GRANT tiap host, periksa;
+- `markPromote`: `sql_log_bin=0`, GRANT tiap host, REVOKE tanda lain, periksa;
   pengangkatan hanya lewat `liftGate` dan hanya dengan `super_read_only` ON;
   pernyataan dengan batas waktu.
 - `lockForPromote`: tanda dan berkas kunci dalam satu genggaman flock; tanpa
