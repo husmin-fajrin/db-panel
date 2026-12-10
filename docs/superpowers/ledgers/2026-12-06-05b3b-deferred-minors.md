@@ -321,3 +321,9 @@
 - D17 rr1: a held row that a refused Resync marked failed keeps raising the same replica_stopped alert.
 - D17 rr1: a source pin naming a server other than the master gets a different agent refusal (after the approval) that names set-source; P186's "tanpa sumber" wording does not cover it.
 - D17 rr1: M2 stale report says MySQL down while it is back → only the time is named; the operator may wait longer than needed.
+- D20 M5: TestReadmeQuotesCodeTexts checks only a hand-picked list of constants, code to README; not panduan.html, concatenated texts, positions or numbers.
+- D20 M6 (→ bilingual/plain-language pass): long README paragraphs with nested quotes; "Pertanyaan replika ke karantina" unexplained; GRANT recipe a run-on sentence; no glossary for karantina, tahan, dipin, kanal.
+- D20 M7: the plan's owner text list includes code values that are not operator text ("promote_running", "hold_refused"); P130 not its own line.
+- D20: not verified by the reviewer: the guard-round upgrade claim.
+- D20 rr2 F1: README.md:2375 and :6222 say "disimpan oleh panel atau agent 0.2.0"; it is the panel that stores jobs, and with FinishedAt stored the fallback is 31 minutes from the failure, not 46.
+- D20 rr2 F2: outcome (3) of "Ulangi promote" does not name the emergency promote without evidence where the old master is locked and holds transactions (it sends).
