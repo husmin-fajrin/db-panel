@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.80 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.81 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -101,6 +101,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.78 | D16b | Panel: berhenti dan bertanya sebelum menuntaskan promote di samping master lama yang dipakai lagi; kotak pilihan dengan "Teruskan promote" (kata sandi); pemberitahuan untuk promote darurat |
 | 0.2.79 | D17 | Panel: "Batalkan promote" (kunci dan tahan kandidat; master lama tidak disentuh); "Kunci kembali" ditolak pada kandidat promote yang masih bisa ditulis; teks penolakan pemuatan baru; uji ujung-ke-ujung di MySQL sungguhan |
 | 0.2.80 | D20 | Dokumen: README dan Panduan untuk semua teks dan batas rancangan tambahan; daftar teks baru untuk dibaca pemilik |
+| 0.2.81 | Tinjauan seluruh rancangan tambahan | Perbaikan atas temuan tinjauan: teks untuk kandidat yang ditahan dan server tanpa baris kini menyebut langkah karantina master lama; kotak promote lama dibatasi; penolakan "digantikan" yang keliru diganti kotak dengan perintah perbaikan; promote yang bertabrakan tidak mengubah apa pun dan menyalakan kembali penerima data di replika bersih; peringatan agent tampil di log pekerjaan |
 
 ## 0.2.0 dan sebelumnya
 
