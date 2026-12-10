@@ -56,7 +56,7 @@ func (jr *jobRun) runAgentJob(ctx context.Context, serverID int64, cmd string, p
 		var started proto.StartedJob
 		if err := jr.call(ctx, serverID, cmd, params, &started); err != nil {
 			jr.startRefused = jr.lastRefused
-			jr.startLost = !jr.lastRefused
+			jr.startLost = !jr.lastRefused && !jr.lastNotSent
 			if promote && commandUnknownToAgent(err) {
 				// The agent's registry answered before any handler: an
 				// agent without mysql.promote started nothing.

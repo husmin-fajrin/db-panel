@@ -901,6 +901,28 @@ func TestResyncLogSaysDroppedOnlyAfterTheDrop(t *testing.T) {
 			t.Fatalf("log after a lost start answer lacks the warning:\n%s", log)
 		}
 	})
+	t.Run("copy never sent", func(t *testing.T) {
+		// The target's agent is gone when the copy command is to be sent:
+		// nothing reached it, so the databases cannot be dropped.
+		e := newEnv(t)
+		m, topo := e.readyMaster("db-master")
+		r := e.resyncReplica(topo, []proto.DatabaseInfo{{Name: "a", Bytes: 100}, {Name: "x", Bytes: 50}}, "a")
+		m.on("mysql.createDumpUser", func(json.RawMessage) (any, error) {
+			r.detach()
+			return proto.DumpUserResult{}, nil
+		})
+		id, err := e.r.StartResync(context.Background(), ResyncParams{ServerID: r.id, WipeList: []string{"x", "a"}, WipeOnly: []string{"x"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.waitJob(id, store.JobFailed)
+		if log := e.jobLog(id); strings.Contains(log, "mungkin sudah dibuang") {
+			t.Fatalf("log of a copy that was never sent has the dropped-databases warning:\n%s", log)
+		}
+		if r.count("mysql.dumpFrom") != 0 {
+			t.Fatalf("mysql.dumpFrom reached the detached agent")
+		}
+	})
 	t.Run("refused before the drop", func(t *testing.T) {
 		e := newEnv(t)
 		_, topo := e.readyMaster("db-master")

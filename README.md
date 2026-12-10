@@ -1639,7 +1639,8 @@ tidak memintanya lagi." Lihat "Keamanan".
   dibuang sebelum salinan: <daftar>." sesudah database itu benar-benar
   dibuang; baris pertama bukan bukti bahwa datanya sudah hilang. Bila
   salinan gagal sesudah agent mulai bekerja di replika, atau jawaban agent
-  atas perintah mulainya hilang (agent mungkin sudah mulai), log menambah:
+  atas perintah mulainya hilang di jalan (batas waktu atau sambungan putus sesudah
+  dikirim; agent mungkin sudah mulai), log menambah:
   "Salinan gagal sesudah agent mulai bekerja di replika: database replika
   lama yang disebut tadi (<daftar>) mungkin sudah dibuang dari server itu,
   karena pembuangan berjalan sebelum salinan dimulai."
