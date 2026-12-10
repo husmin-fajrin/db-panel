@@ -721,7 +721,15 @@ kode apa pun.**
 - `ClearHoldAndPromoting` dari keempat pemanggilnya: nomor masuk daftar
   sebelum catatan terhapus; gagal menambah berarti catatan tetap.
 - Daftar nomor terpakai: tidak ada (kosong), rusak (P325), tak terbaca (P325).
-- S1, S2 (P324), S4, S5 (P264 utuh) seperti revisi 2.
+- S1: catatan promote terhapus, nomor terpakai, tanda kunci yang sama,
+  `OldSource` sama dengan pin: P319.
+- S2: pin karantina tanpa bit, tanda kunci A: penjaga menulis `nobody` pada
+  putaran pertama; A tanpa catatan ditolak dengan P324.
+- S4: `lock-master` dengan kunci kandidat yang sudah berdiri (tanda dan
+  bendera tidak disentuh), dan dengan kunci kandidat yang muncul di antara
+  dua genggaman flock (tanda kandidat tetap, keluar 1).
+- S5: `openNoChannel` dengan tanda `nobody` dan catatan darurat: P264 utuh
+  dengan P309.
 - `markPromote`: `sql_log_bin=0`, REVOKE semua, GRANT tiap host, periksa;
   pengangkatan hanya lewat `liftGate` dan hanya dengan `super_read_only` ON;
   pernyataan dengan batas waktu.
