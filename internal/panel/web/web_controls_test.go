@@ -814,7 +814,7 @@ func TestOutagePathStaysTokenless(t *testing.T) {
 	wantCalls(t, pf, "confirm-cutover "+itoa(topo.ID))
 
 	s := settingsEnv(t)
-	form := with(validSettings(), "chat_id", "")
+	form := with(validSettings(), "chat_id", "", "base_url", "")
 	form["kinds"] = monitor.AllKinds()
 	wantCode(t, s.do("POST", "/settings", form, s.cookie()), http.StatusSeeOther)
 	wantCode(t, s.do("POST", "/settings", with(form, "disk_warn", "70"), s.cookie()), http.StatusSeeOther)
