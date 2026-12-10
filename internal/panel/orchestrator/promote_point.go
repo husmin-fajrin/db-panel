@@ -71,7 +71,9 @@ func (r *Runner) noteOldMaster(jobID string, readOnly bool, at time.Time) error 
 		if r.deferredOpened == nil {
 			r.deferredOpened = map[string]time.Time{}
 		}
-		if _, ok := r.deferredOpened[jobID]; !ok {
+		// The latest report counts: markOpened rejects one taken before the
+		// job's new send, and the evidence then waits for the next report.
+		if prev, ok := r.deferredOpened[jobID]; !ok || at.After(prev) {
 			r.deferredOpened[jobID] = at
 		}
 		r.retryMu.Unlock()

@@ -207,6 +207,34 @@ func TestPromoteCancelRacingSendKeepsTheChosenText(t *testing.T) {
 	}
 }
 
+// TestDeferredOpenedKeepsTheLatestReport: reports of a writable old master
+// that come while the promote job is active are kept in memory; the latest
+// one is applied when the job ends, not the first.
+func TestDeferredOpenedKeepsTheLatestReport(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	open := gatedCatchUp(g)
+	t.Cleanup(open)
+	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+	if err != nil {
+		t.Fatalf("StartPromote: %v", err)
+	}
+	e.waitFor("catch-up", func() bool { return g.c.count("mysql.waitSynced") >= 1 })
+	first := time.Now()
+	later := first.Add(time.Minute)
+	for _, at := range []time.Time{first, later, first.Add(30 * time.Second)} {
+		if err := e.r.noteOldMaster(id, false, at); err != nil {
+			t.Fatalf("noteOldMaster: %v", err)
+		}
+	}
+	e.r.retryMu.Lock()
+	got := e.r.deferredOpened[id]
+	e.r.retryMu.Unlock()
+	if !got.Equal(later) {
+		t.Fatalf("deferred report time = %v, want the latest %v", got, later)
+	}
+}
+
 // TestPromoteCancelBeforeSendUnchanged: a Cancel while the candidate
 // catches up, with nothing sent, ends the job canceled as before: the
 // promotion failed, the master's lock lifted, mysql.promote never sent.
