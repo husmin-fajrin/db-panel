@@ -963,6 +963,14 @@ func crashPoint(stage string) {
 	}
 }
 
+// textSignHeldNoRestore is P296 (not in the spec), a job log line: the
+// promote met the open sign held (%v is P130) and restored nothing. True
+// whatever the holder does: replication is left as the relay-log step made
+// it, and "Start replika" is the button that starts it (with the hold's
+// proof when the server is held).
+const textSignHeldNoRestore = "promote dibatalkan: %v. Promote ini tidak menjalankan replikasi kembali dan tidak menghapus catatan " +
+	"apa pun; bila replikasi di server ini berhenti, jalankan lewat tombol \"Start replika\" di halaman replika ini"
+
 // openWrites runs steps 2 to 5 and returns how many relay log
 // transactions were applied and the incomplete ones left unapplied.
 // Writes are open when it returns nil.
@@ -1080,7 +1088,7 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		// another opener. This run cannot tell what that session has done
 		// or will do, so it restores nothing: no replication started, no
 		// hold or promote record removed (re-review N1).
-		j.Logf("error", "promote dibatalkan: %v", err)
+		j.Logf("error", textSignHeldNoRestore, err)
 		d.warn("promote cancelled: the open sign is held by another session; replication and records left as they are", "err", err)
 		return 0, "", err
 	}

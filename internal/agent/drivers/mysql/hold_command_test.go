@@ -450,7 +450,9 @@ func ownTransaction(t *testing.T, db *sql.DB, name string) {
 //     gtid_executed: with a transaction of its own the hold is kept and
 //     replication stays stopped; with none the hold is removed and
 //     replication starts again (nothing of its own to protect: the proof
-//     is local, not the old master's);
+//     is local, not the old master's), except when the failure is the
+//     open sign held by another session (re-review N1): then nothing is
+//     restored, in either case;
 //   - an emergency promote that finishes removes the hold, as every
 //     finished promote does (finishPromote).
 func TestHoldCandidateThenPromote(t *testing.T) {
@@ -483,7 +485,7 @@ func TestHoldCandidateThenPromote(t *testing.T) {
 			t.Errorf("flags = %v/%v, want ON/ON", sro, ro)
 		}
 	})
-	t.Run("fails mid-way, nothing of its own", func(t *testing.T) {
+	t.Run("fails on the held sign, nothing of its own", func(t *testing.T) {
 		r := newPromoteRig(t)
 		if resp := r.holdResp(); !resp.OK {
 			t.Fatalf("hold = %+v", resp.Error)
@@ -497,8 +499,11 @@ func TestHoldCandidateThenPromote(t *testing.T) {
 		if d.OK {
 			t.Fatal("promote finished with the sign held")
 		}
-		if held || replicaStopped(t, r.rdb) {
-			t.Errorf("hold on file=%v, replication stopped=%v; want the hold removed and replication running (no transaction of its own)",
+		// Since re-review N1 a promote that finds the open sign held restores
+		// nothing, whatever the server holds: the hold and the stopped
+		// replication are the sign holder's to finish.
+		if !held || !replicaStopped(t, r.rdb) {
+			t.Errorf("hold on file=%v, replication stopped=%v; want the hold kept and replication stopped (sign held: nothing restored)",
 				held, replicaStopped(t, r.rdb))
 		}
 	})

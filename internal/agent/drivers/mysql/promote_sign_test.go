@@ -178,8 +178,8 @@ func TestOpeningStatementsOnlyOnSignConn(t *testing.T) {
 }
 
 // TestOpenSignHeldAbortsWithP130: another session holds the candidate's
-// sign. A planned promote cancels with P130 and starts replication again
-// (restore); a run that opens as the master in fact changes nothing.
+// sign. A planned promote cancels with P130 and restores nothing (re-review
+// N1: the holder may be the hold command); a run that opens as the master in fact changes nothing.
 func TestOpenSignHeldAbortsWithP130(t *testing.T) {
 	t.Run("openWrites", func(t *testing.T) {
 		r := signRig(t)
@@ -189,12 +189,14 @@ func TestOpenSignHeldAbortsWithP130(t *testing.T) {
 		}))
 		id := holdSign(t, r.rdb, mysql.SignPromoteOpen)
 		d := r.run(r.params(proto.PromotePlanned))
-		r.wantFailed(d, fmt.Sprintf(mysql.TextSignOpenHeld, fmt.Sprint(id)))
+		r.wantFailedNoRestore(d, fmt.Sprintf(mysql.TextSignOpenHeld, fmt.Sprint(id)))
 		if got := pinFile(t, r.dir, mysql.PromotingFile); got != "" {
 			t.Errorf("marker left: %s", got)
 		}
-		if !r.ev.logged("promote dibatalkan; replikasi dijalankan kembali") {
-			t.Errorf("job log does not say replication was started again: %q", r.ev.logs)
+		// Re-review N1: the sign's holder may be the hold command, so the
+		// run restores nothing and does not say it started replication.
+		if r.ev.logged("replikasi dijalankan kembali") || !r.ev.logged(`promote dibatalkan: `+d.Error+`. Promote ini tidak menjalankan replikasi kembali dan tidak menghapus catatan apa pun; bila replikasi di server ini berhenti, jalankan lewat tombol "Start replika" di halaman replika ini`) {
+			t.Errorf("job log: %q; want the P296 line and no claim that replication was started", r.ev.logs)
 		}
 		if got := signHolderOf(t, r.rdb, mysql.SignPromoteOpen); got != id {
 			t.Errorf("sign holder %d, want the other session %d untouched", got, id)
@@ -454,7 +456,7 @@ func TestCandidateSignRealMysqld(t *testing.T) {
 	t.Run("open sign held on the candidate", func(t *testing.T) {
 		r := signRig(t)
 		id := holdSign(t, r.rdb, mysql.SignPromoteOpen)
-		r.wantFailed(r.run(r.params(proto.PromotePlanned)), fmt.Sprintf(mysql.TextSignOpenHeld, fmt.Sprint(id)))
+		r.wantFailedNoRestore(r.run(r.params(proto.PromotePlanned)), fmt.Sprintf(mysql.TextSignOpenHeld, fmt.Sprint(id)))
 		releaseAllSigns(t, r.rdb)
 		res := promoteResult(t, r.run(r.params(proto.PromotePlanned)))
 		r.wantPromoted(res, proto.PromotePlanned)

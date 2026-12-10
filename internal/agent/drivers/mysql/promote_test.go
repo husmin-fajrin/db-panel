@@ -113,6 +113,19 @@ func promoteResult(t *testing.T, d proto.JobDone) proto.PromoteResult {
 	return res
 }
 
+// wantFailedNoRestore is wantFailed for a run that restored nothing (the
+// open sign was held, re-review N1): the job failed with part, the flags
+// are still ON; replication is whatever the relay-log step left.
+func (r *promoteRig) wantFailedNoRestore(d proto.JobDone, part string) {
+	r.t.Helper()
+	if d.OK || !strings.Contains(d.Error, part) {
+		r.t.Fatalf("promote = ok %v, error %q; want an error with %q", d.OK, d.Error, part)
+	}
+	if sro, ro := readOnly(r.t, r.rdb); !sro || !ro {
+		r.t.Errorf("after a refused promote: super_read_only=%v read_only=%v", sro, ro)
+	}
+}
+
 // wantFailed fails unless the job failed with an error holding part, and
 // the replica is untouched: read-only, replicating, pinned replica.
 func (r *promoteRig) wantFailed(d proto.JobDone, part string) {
