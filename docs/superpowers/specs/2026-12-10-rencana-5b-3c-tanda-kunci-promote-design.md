@@ -459,6 +459,44 @@ menulis ke M. Aplikasi biasa tidak terkena.
 - **S5.** Penuntasan B ditolak (P264/P309), panel menulis P186 ke halaman
   replika B, dan halaman itu menampilkan P134k dengan jalan root.
 
+### 5.6 Klarifikasi 2026-12-10: catatan atau daftar tak terbaca saat catatan promote dihapus
+
+`ClearHoldAndPromoting` membaca catatan promote dan memindah nomornya ke
+daftar nomor terpakai sebelum menghapus apa pun. Catatan yang tak terbaca
+menyembunyikan nomor yang mungkin belum terpakai, dan server yang dibangun
+ulang tetap memakai server_uuid-nya; jadi tidak ada yang dihapus diam-diam.
+Di `clearHeld` berlaku P184 (catatan tak terbaca) dan P327 (daftar tak
+terbaca), seperti yang sudah dibangun. Empat keadaan lain:
+
+1. **Daftar tak terbaca di `finishPromote`** (server sudah master yang bisa
+   ditulis). Jalur "sudah dipromosikan" (`promotedSince`) mencoba lagi
+   menghapus catatan setiap kali catatan masih ada. Dengan itu kalimat P327
+   "ulangi langkah yang tadi gagal" benar: promote yang diulang sampai ke
+   penghapusan itu lagi.
+2. **Catatan tak terbaca di `finishPromote`**, juga di jalur "sudah
+   dipromosikan". Agent membaca tanda master lama `OldSource` permintaan
+   itu dengan pembacaan bertanda (5.2). Tanda kunci untuk server ini: nomornya
+   masuk daftar terpakai, lalu catatan dan tahanan dihapus. `dbp-nobody`,
+   tidak ada tanda, atau tanda kunci untuk server lain: catatan dan tahanan
+   dihapus (nomor lama server ini tidak ada di sana, dan master hanya pernah
+   menulis nomor baru). Master lama tak terbaca: tidak ada yang dihapus,
+   P328.
+3. **Catatan tak terbaca di `set-role master` root** (pin sudah master):
+   tidak ada yang dihapus, P329.
+4. **Catatan tak terbaca di `settleRebuilt`** (data sudah diganti, pin masih
+   karantina): tidak ada yang dihapus dan pin tetap karantina, P331.
+
+Di keadaan 2 (master lama tidak akan menyala lagi), 3 dan 4, jalan keluarnya
+tindakan root yang dipercaya: berkas catatan dipindah ke luar direktori
+agent, lalu langkah itu diulang. Nomor yang tersembunyi di berkas itu lalu
+tidak tercatat; itu bagian dari R4.
+
+- **P328**: `promote ke server ini sudah tuntas dan server ini sudah master yang bisa ditulis, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), dan master lama %s tidak bisa dibaca (%s) untuk memastikan tanda kuncinya tidak lagi menunjuk server ini; catatan itu dibiarkan dan tidak ada yang dibatalkan. Bila master lama itu menyala lagi: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote ini. Bila master lama itu tidak akan menyala lagi: di server ini sebagai root, pindahkan berkas itu ke luar direktori agent (jangan hapus isinya), lalu tekan "Ulangi dari tahap ini"`
+- **P329**: `Peran server ini sudah master, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), jadi catatan itu dan catatan tahan dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu jalankan lagi: sudo dbpanel agent set-role master`
+- **P331**: `Data server ini sudah disalin ulang, tetapi catatan promote lama di server ini (berkas %s) tidak bisa dibaca (%v), jadi server ini tetap dipin karantina dan catatan itu dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu jalankan "Resync ulang" lagi dari halaman replika server ini`
+
+P330 sudah dipakai rencana lain dan dilewati.
+
 ## 6. Alur yang ada, ditelusuri
 
 "Kunci(A,n)" adalah tanda kunci untuk A dengan nomor n. Yang ditandai *baru*
@@ -679,7 +717,7 @@ P311 sampai P315 (bagian 2 rencana) tetap seperti revisi 2, di bagian 10.
   masih berdiri dengan A belum pernah membuka tulis, server lain sudah menjadi
   master, dan mengirim promote terencana ke A dalam detik-detik sebelum
   penjaga M menulis `nobody`.
-- **R4.** Nomor terpakai ada di disk kandidat. Bila direktori agent kandidat
+- **R4.** Nomor terpakai ada di disk kandidat. Ini juga mencakup berkas catatan promote rusak yang dipindah root di keadaan 2 sampai 4 bagian 5.6. Bila direktori agent kandidat
   dihapus atau dipulihkan dari cadangan yang lebih tua dari promote-nya
   (pin lama, nomor itu belum tercatat), dan server itu replika yang dipin
   ke master lama yang dikarantina penjaganya di bawahnya, panel yang dibobol
