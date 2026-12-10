@@ -36,8 +36,13 @@ const (
 		"unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak " +
 		"mengarantina master lama, dan halaman ini tidak punya langkah untuk menyamakan topologinya. Master " +
 		"lama jangan dipakai lagi sebagai master: administrator itu menjalankan di servernya, segera dan juga " +
-		"selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined; agent memasang kunci start, sehingga " +
-		"MySQL itu baca-saja begitu hidup."
+		"selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined. " +
+		"Bila server master lama itu sendiri mati: jangan nyalakan dulu, dan jangan sambungkan ke jaringan " +
+		"yang dipakai aplikasi, sebelum Anda siap menjalankan perintah itu saat itu juga, karena MySQL-nya " +
+		"bisa menyala sendiri dan bisa ditulis sebelum perintah itu sempat dijalankan. Bila MySQL di sana " +
+		"sudah menyala, hentikan MySQL itu dulu, jalankan perintahnya, dan jauhkan aplikasi dari server itu. " +
+		"Hanya bila perintah itu sudah dijalankan sebelum MySQL menyala, dan agent sudah memasang kunci start " +
+		"(dalam beberapa detik), MySQL itu baca-saja begitu hidup."
 	wantP188 = `Promote ke server ini dibatalkan pada %s, dan server ini sekarang dipin karantina di servernya. ` +
 		`Untuk membuang isinya dan menyalinnya ulang dari master: "Resync ulang" di halaman ini, disetujui di server ini ` +
 		`dengan perintah sudo dbpanel agent approve yang ditampilkan panel. Bila panel menolak "Resync ulang" karena ` +

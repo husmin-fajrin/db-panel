@@ -42,7 +42,13 @@ const textHeldExitNoChannel = "Pengaturan replikasi server ini sudah tidak ada. 
 	"unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak mengarantina " +
 	"master lama, dan halaman ini tidak punya langkah untuk menyamakan topologinya. Master lama jangan dipakai " +
 	"lagi sebagai master: administrator itu menjalankan di servernya, segera dan juga selagi MySQL-nya mati, " +
-	"sudo dbpanel agent set-role quarantined; agent memasang kunci start, sehingga MySQL itu baca-saja begitu hidup."
+	"sudo dbpanel agent set-role quarantined. " +
+	"Bila server master lama itu sendiri mati: jangan nyalakan dulu, dan jangan sambungkan ke jaringan " +
+	"yang dipakai aplikasi, sebelum Anda siap menjalankan perintah itu saat itu juga, karena MySQL-nya " +
+	"bisa menyala sendiri dan bisa ditulis sebelum perintah itu sempat dijalankan. Bila MySQL di sana " +
+	"sudah menyala, hentikan MySQL itu dulu, jalankan perintahnya, dan jauhkan aplikasi dari server itu. " +
+	"Hanya bila perintah itu sudah dijalankan sebelum MySQL menyala, dan agent sudah memasang kunci start " +
+	"(dalam beberapa detik), MySQL itu baca-saja begitu hidup."
 
 // P188 (not in the design; R117/R2): the agent reports a hold and a
 // quarantined pin; the status is the one the report would have without the
@@ -107,8 +113,13 @@ const textHeldNoRow = "Agent di server ini menahan replikasinya sejak promote ya
 	"server ini dijadikan master di servernya dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent " +
 	"unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi master dan tidak mengarantina " +
 	"master lama. Master lama jangan dipakai lagi sebagai master: administrator itu menjalankan di servernya, " +
-	"segera dan juga selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined; agent memasang kunci start, " +
-	"sehingga MySQL itu baca-saja begitu hidup."
+	"segera dan juga selagi MySQL-nya mati, sudo dbpanel agent set-role quarantined. " +
+	"Bila server master lama itu sendiri mati: jangan nyalakan dulu, dan jangan sambungkan ke jaringan " +
+	"yang dipakai aplikasi, sebelum Anda siap menjalankan perintah itu saat itu juga, karena MySQL-nya " +
+	"bisa menyala sendiri dan bisa ditulis sebelum perintah itu sempat dijalankan. Bila MySQL di sana " +
+	"sudah menyala, hentikan MySQL itu dulu, jalankan perintahnya, dan jauhkan aplikasi dari server itu. " +
+	"Hanya bila perintah itu sudah dijalankan sebelum MySQL menyala, dan agent sudah memasang kunci start " +
+	"(dalam beberapa detik), MySQL itu baca-saja begitu hidup."
 
 // P238 (not in the design; review I4): the notice of Lepas replika on a
 // server the agent holds; its key is ?pesan=dilepas-ditahan.
