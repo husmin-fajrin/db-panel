@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.86 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.87 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -112,6 +112,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.84 | C2 | Agent: bagian dasar tanda kunci promote (nama tanda, tulis, baca, waktu nyala MySQL). Tanda baru ditulis dulu baru yang lama dihapus, sehingga gangguan di tengah menyisakan dua tanda (ditolak), tidak pernah nol. Baris izin yang aneh dibaca sebagai "tidak terbaca", bukan "tidak ada". Belum dipakai oleh promote |
 | 0.2.85 | C3 | Agent: catatan promote membawa nomor kunci, dan nomor yang sudah terpakai disimpan di server (dicatat dulu, baru catatan promote dihapus). Catatan atau daftar yang tidak terbaca dianggap galat, tidak pernah dianggap kosong. Teks baru P327 untuk daftar yang barisnya rusak |
 | 0.2.86 | C4 | Agent: calon master membaca tanda kunci master lama pada satu sambungan yang sama dengan status kunci, daftar transaksi, kunci start dan waktu nyala. Bacaan yang gagal, tidak lengkap atau berbeda antara dua kali baca dianggap "tidak terbaca", tidak pernah "tidak ada tanda". Belum dipakai oleh promote |
+| 0.2.87 | C4b | Agent: catatan promote yang tidak terbaca hanya dibersihkan bila nomor kuncinya pasti tidak bisa dipakai ulang (dicek ke tanda kunci master lama) dan terbukti milik promote yang sama; selain itu tidak ada yang dihapus dan teks menyebut langkah root. Teks baru P328, P329, P334, P335; perintah set-role master tidak lagi mencetak "peran belum diubah" saat peran sudah berubah |
 
 ## 0.2.0 dan sebelumnya
 
