@@ -232,6 +232,11 @@ func (p *Pins) WritePromoting(m Promoting) error {
 
 // writePromoting is WritePromoting; the caller holds recMu.
 func (p *Pins) writePromoting(m Promoting) error {
+	// Never a nonce ReadPromoting refuses: it would leave a record nothing
+	// can read back, on a server about to open writes.
+	if m.Nonce != "" && !validNonce(m.Nonce) {
+		return errors.New("nomor kunci tidak valid, catatan promote tidak ditulis")
+	}
 	return writePromotingFile(p.path(PromotingFile), promotingJSON{Mode: m.Mode, OldSource: m.OldSource, At: m.At.UTC().Format(time.RFC3339),
 		ConnID: m.ConnID, Boot: m.Boot, Opened: m.Opened, Nonce: m.Nonce})
 }
@@ -290,6 +295,49 @@ func validNonce(s string) bool {
 	return true
 }
 
+// errUsedNoncesUnreadable: the used-nonce list exists but cannot be read or
+// does not parse (never a failed write). Its text is the cause; callers that
+// have a state-true operator text for it (textUsedNoncesUnreadable) use it.
+type errUsedNoncesUnreadable struct {
+	path  string
+	cause error
+}
+
+func (e *errUsedNoncesUnreadable) Error() string { return e.cause.Error() }
+func (e *errUsedNoncesUnreadable) Unwrap() error { return e.cause }
+
+// errPromoteRecordUnreadable: the promote record exists but cannot be read
+// (ClearHoldAndPromoting). Its text is the cause.
+type errPromoteRecordUnreadable struct{ cause error }
+
+func (e *errPromoteRecordUnreadable) Error() string { return e.cause.Error() }
+func (e *errPromoteRecordUnreadable) Unwrap() error { return e.cause }
+
+// textUsedNoncesUnreadable (P327, not in the spec) is the text for a
+// used-nonce list that cannot be read, where the step that met it stopped
+// before changing anything further and can be repeated: the file.
+const textUsedNoncesUnreadable = "daftar nomor kunci promote yang sudah terpakai di server ini (berkas %s) tidak terbaca, " +
+	"jadi langkah ini dihentikan dan catatan promote dibiarkan seperti adanya. Yang sudah berjalan tidak dibatalkan. " +
+	"Di server ini sebagai root: buka berkas itu, hapus hanya baris yang rusak (baris yang benar berisi tepat 16 huruf " +
+	"atau angka: 0-9 dan a-f), jangan hapus berkasnya dan jangan hapus baris yang benar, lalu ulangi langkah yang tadi gagal"
+
+// usedNoncesText is err as P327 when it is an unreadable used-nonce list,
+// else err itself.
+func usedNoncesText(err error) error {
+	var u *errUsedNoncesUnreadable
+	if errors.As(err, &u) {
+		return &commands.ParamError{Msg: fmt.Sprintf(textUsedNoncesUnreadable, u.path)}
+	}
+	return err
+}
+
+// writeUsedNoncesFile writes the list (synced, replaced by rename); tests
+// wrap it.
+var writeUsedNoncesFile = writePin
+
+// nonceUsedHook runs in NonceUsed between its two reads; tests replace it.
+var nonceUsedHook = func() {}
+
 // maxUsedNoncesSize bounds the used-nonce list (and what is written to it).
 const maxUsedNoncesSize = 1 << 20
 
@@ -300,7 +348,7 @@ func (p *Pins) readUsedNonces() ([]string, error) {
 	path := p.path(UsedNoncesFile)
 	content, ok, err := readTrustedFile(path, maxUsedNoncesSize)
 	if err != nil {
-		return nil, err
+		return nil, &errUsedNoncesUnreadable{path: path, cause: err}
 	}
 	if !ok {
 		return nil, nil
@@ -311,7 +359,7 @@ func (p *Pins) readUsedNonces() ([]string, error) {
 			continue
 		}
 		if !validNonce(line) {
-			return nil, fmt.Errorf("%s tidak valid: baris bukan nomor kunci", path)
+			return nil, &errUsedNoncesUnreadable{path: path, cause: fmt.Errorf("%s tidak valid: baris bukan nomor kunci", path)}
 		}
 		out = append(out, line)
 	}
@@ -322,16 +370,24 @@ func (p *Pins) readUsedNonces() ([]string, error) {
 // of the promote record on file or is in the used-nonce list. A record or a
 // list that exists but cannot be read is an error, never "not used".
 func (p *Pins) NonceUsed(nonce string) (bool, error) {
-	list, err := p.readUsedNonces()
-	if err != nil {
-		return false, err
+	if !validNonce(nonce) {
+		return false, errors.New("nomor kunci kosong atau rusak, tidak bisa diperiksa terpakai atau tidak")
 	}
+	// The record first, then the list: ClearHoldAndPromoting adds the nonce
+	// to the list (one atomic file replace) before it deletes the record, so
+	// a record found gone was spent into the list already and a clear that
+	// runs between the two reads cannot make a spent nonce read as unused.
 	m, ok, err := p.ReadPromoting()
 	if err != nil {
 		return false, err
 	}
 	if ok && m.Nonce != "" && m.Nonce == nonce {
 		return true, nil
+	}
+	nonceUsedHook()
+	list, err := p.readUsedNonces()
+	if err != nil {
+		return false, err
 	}
 	return slices.Contains(list, nonce), nil
 }
@@ -355,7 +411,7 @@ func (p *Pins) addUsedNonce(nonce string) error {
 	if len(body)+1 > maxUsedNoncesSize {
 		return fmt.Errorf("%s penuh: tidak bisa menambah nomor", p.path(UsedNoncesFile))
 	}
-	return writePin(p.path(UsedNoncesFile), body)
+	return writeUsedNoncesFile(p.path(UsedNoncesFile), body)
 }
 
 // LiveRecord is the live promote record of the old master oldSource

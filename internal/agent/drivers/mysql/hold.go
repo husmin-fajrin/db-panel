@@ -193,11 +193,11 @@ func (p *Pins) ClearHoldAndPromoting() error {
 	defer p.recMu.Unlock()
 	m, ok, err := p.ReadPromoting()
 	if err != nil {
-		return fmt.Errorf("catatan promote tidak bisa dibaca, tidak dihapus: %w", err)
+		return &errPromoteRecordUnreadable{cause: err}
 	}
 	if ok && m.Nonce != "" {
 		if err := p.addUsedNonce(m.Nonce); err != nil {
-			return fmt.Errorf("nomor kunci tidak bisa dicatat terpakai, catatan promote tidak dihapus: %w", err)
+			return err
 		}
 	}
 	if err := p.clearHold(); err != nil {

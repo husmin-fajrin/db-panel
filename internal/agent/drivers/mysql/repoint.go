@@ -242,7 +242,7 @@ func (d *Driver) repoint(ctx context.Context, h Host, p proto.RepointParams, caP
 	// This server holds nothing the new master lacks (step 3): a hold
 	// ends with its promote record before replication runs (D4).
 	if held {
-		if err := d.clearHeld(); err != nil {
+		if err := d.clearHeld("perintah mysql.repoint"); err != nil {
 			return res, fmt.Errorf("replikasi sudah diarahkan ke %s, tetapi catatan tahan gagal dihapus, jadi replikasi tidak dijalankan: %w", key, err)
 		}
 		d.warn("hold released: repointed to a new master holding everything this server holds", "new_source", key)

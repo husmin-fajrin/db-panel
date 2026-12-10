@@ -1124,7 +1124,7 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		cleared := true
 		// clearHeld also drops a hold kept only in memory (review M1): the
 		// guard would write it back and stop the replication started below.
-		if err := d.clearHeld(); err != nil {
+		if err := d.clearHeld("promote"); err != nil {
 			j.Logf("error", "%v", err)
 			cause = fmt.Errorf("%w; catatan promote juga gagal dihapus (%v)", cause, err)
 			cleared = false

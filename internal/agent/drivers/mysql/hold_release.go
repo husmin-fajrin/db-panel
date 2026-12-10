@@ -235,7 +235,7 @@ func (d *Driver) releaseHold(ctx context.Context, h Host, src proto.PeerCred) (*
 		return nil, &commands.ParamError{Msg: fmt.Sprintf(textHoldOwnWrites, pinned, cutText(errant, maxGTIDText))}
 	}
 	holdReleaseHook("proved")
-	if err := d.clearHeld(); err != nil {
+	if err := d.clearHeld("perintah mysql.startReplica"); err != nil {
 		return nil, fmt.Errorf("server ini tidak memuat transaksi yang tidak ada di master %s, tetapi catatan tahan gagal dihapus: %w", pinned, err)
 	}
 	d.warn("hold released: this server holds nothing its pinned master lacks", "source", pinned)
@@ -257,9 +257,18 @@ var holdReleaseHook = func(stage string) {}
 // clearHeld removes the hold record and the promote record (a proof
 // passed: releaseHold, repoint) and drops a hold this agent could not
 // write.
-func (d *Driver) clearHeld() error {
+//
+// what names the refused step in P184 ("perintah mysql.repoint", "promote"):
+// a promote record that cannot be read ends the call with P184, a used-nonce
+// list that cannot be read with P327. Both are true here: the server is a
+// held replica, the step stops before changing more and can be repeated.
+func (d *Driver) clearHeld(what string) error {
 	if err := d.pins.ClearHoldAndPromoting(); err != nil {
-		return err
+		var unread *errPromoteRecordUnreadable
+		if errors.As(err, &unread) {
+			return &commands.ParamError{Msg: fmt.Sprintf(textPromotingUnread, unread.cause, what, d.pins.path(PromotingFile))}
+		}
+		return usedNoncesText(err)
 	}
 	d.pendingHold.Store(nil)
 	return nil

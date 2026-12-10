@@ -570,7 +570,7 @@ func (p *Pins) SetRole(role string) error {
 	// role keeps both (R115/B2): quarantined then replica is held as
 	// before; only settleRebuilt ends them after a quarantine.
 	if role == roleMaster {
-		return p.ClearHoldAndPromoting()
+		return usedNoncesText(p.ClearHoldAndPromoting())
 	}
 	return nil
 }
@@ -828,7 +828,7 @@ func (p *Pins) settleRebuilt(host string, port int) (bool, error) {
 	// is over (R111), and so is its hold record. Both go before the role:
 	// a replica never keeps them.
 	if err := p.ClearHoldAndPromoting(); err != nil {
-		return false, err
+		return false, usedNoncesText(err)
 	}
 	// So is a candidate's promote lock left from when this server was a
 	// master (R113): the data it guarded is gone. It too goes before the

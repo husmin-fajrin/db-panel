@@ -1126,3 +1126,20 @@ func MarkPromote(ctx context.Context, db *sql.DB, g *LiftGate, name string, logf
 }
 
 func ReadBootEpoch(ctx context.Context, c *sql.Conn) (int64, error) { return readBootEpoch(ctx, c) }
+
+// SetUsedNoncesWriteHook replaces the write of the used-nonce list.
+func SetUsedNoncesWriteHook(f func(path, value string) error) (restore func()) {
+	old := writeUsedNoncesFile
+	writeUsedNoncesFile = f
+	return func() { writeUsedNoncesFile = old }
+}
+
+// SetNonceUsedHook sets what runs between NonceUsed's two reads.
+func SetNonceUsedHook(f func()) (restore func()) {
+	old := nonceUsedHook
+	nonceUsedHook = f
+	return func() { nonceUsedHook = old }
+}
+
+// ClearHeld is clearHeld.
+func (d *Driver) ClearHeld(what string) error { return d.clearHeld(what) }

@@ -1695,3 +1695,173 @@ func TestClearHoldAndPromotingSpendsNonceFirst(t *testing.T) {
 		t.Errorf("ClearHoldAndPromoting for a record without a nonce: %v", err)
 	}
 }
+
+// TestNonceUsedClearBetweenReads (review I-1): a ClearHoldAndPromoting that
+// runs between NonceUsed's two reads cannot make the spent nonce read as
+// unused.
+func TestNonceUsedClearBetweenReads(t *testing.T) {
+	const old = "10.0.0.1:3306"
+	dir := pinDir(t, "replica", old)
+	p := mustPins(t, dir)
+	if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: old, At: time.Now(), Nonce: nonceA}); err != nil {
+		t.Fatal(err)
+	}
+	restore := mysql.SetNonceUsedHook(func() {
+		if err := p.ClearHoldAndPromoting(); err != nil {
+			t.Error(err)
+		}
+	})
+	defer restore()
+	used, err := p.NonceUsed(nonceA)
+	if err != nil || !used {
+		t.Errorf("NonceUsed with a clear between the reads = %v, %v; want used", used, err)
+	}
+}
+
+// TestClearHoldAndPromotingListWriteFails (review M-1): the list reads fine
+// and its write fails: the error comes back and nothing is deleted.
+func TestClearHoldAndPromotingListWriteFails(t *testing.T) {
+	const old = "10.0.0.1:3306"
+	dir := pinDir(t, "replica", old)
+	p := mustPins(t, dir)
+	if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: old, At: time.Now(), Nonce: nonceA}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteHold(mysql.Hold{OldSource: old, At: time.Now(), Cause: mysql.HoldCauseRelock}); err != nil {
+		t.Fatal(err)
+	}
+	restore := mysql.SetUsedNoncesWriteHook(func(string, string) error { return errors.New("disk penuh") })
+	err := p.ClearHoldAndPromoting()
+	restore()
+	if err == nil || !strings.Contains(err.Error(), "disk penuh") {
+		t.Fatalf("ClearHoldAndPromoting = %v; want the write error", err)
+	}
+	if pinFile(t, dir, mysql.PromotingFile) == "" {
+		t.Error("record deleted after the list write failed")
+	}
+	if _, ok, err := p.ReadHold(); err != nil || !ok {
+		t.Errorf("hold after the failed write = %v, %v", ok, err)
+	}
+	if pinFile(t, dir, mysql.UsedNoncesFile) != "" {
+		t.Error("list written although its write failed")
+	}
+}
+
+// TestWritePromotingRefusesBadNonce (review I-2): a nonce ReadPromoting
+// would refuse is refused before anything is written.
+func TestWritePromotingRefusesBadNonce(t *testing.T) {
+	const old = "10.0.0.1:3306"
+	dir := pinDir(t, "replica", old)
+	p := mustPins(t, dir)
+	for _, bad := range []string{"ABCDEF0123456789", "abc", "0123456789abcdef0", "0123456789abcdeg"} {
+		if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: old, At: time.Now(), Nonce: bad}); err == nil {
+			t.Errorf("WritePromoting accepted nonce %q", bad)
+		}
+		if pinFile(t, dir, mysql.PromotingFile) != "" {
+			t.Fatalf("a record was written for nonce %q", bad)
+		}
+	}
+	good := mysql.Promoting{Mode: "planned", OldSource: old, At: time.Now(), Nonce: nonceA}
+	if err := p.WritePromoting(good); err != nil {
+		t.Fatal(err)
+	}
+	good.Nonce = "BAD"
+	if err := p.WritePromoting(good); err == nil {
+		t.Error("MarkPromotingOpened-style rewrite with a bad nonce accepted")
+	}
+	if m, ok, err := p.ReadPromoting(); err != nil || !ok || m.Nonce != nonceA {
+		t.Errorf("record after the refused write = %+v, %v, %v", m, ok, err)
+	}
+}
+
+// TestNonceUsedMalformedIsError (review M-2).
+func TestNonceUsedMalformedIsError(t *testing.T) {
+	p := mustPins(t, pinDir(t, "replica", "10.0.0.1:3306"))
+	for _, bad := range []string{"", "xyz", strings.ToUpper(nonceA)} {
+		if used, err := p.NonceUsed(bad); err == nil || used {
+			t.Errorf("NonceUsed(%q) = %v, %v; want an error", bad, used, err)
+		}
+	}
+}
+
+// TestUsedNoncesEmptyAndBlankLinesAreNotCorrupt: an empty file, a trailing
+// newline and a blank last line read as a valid list.
+func TestUsedNoncesEmptyAndBlankLinesAreNotCorrupt(t *testing.T) {
+	for name, content := range map[string]string{"empty": "", "newline only": "\n", "trailing newline": nonceB + "\n", "blank last line": nonceB + "\n\n"} {
+		dir := pinDir(t, "replica", "10.0.0.1:3306")
+		p := mustPins(t, dir)
+		writeRaw(t, dir, mysql.UsedNoncesFile, content)
+		if used, err := p.NonceUsed(nonceA); err != nil || used {
+			t.Errorf("%s: NonceUsed(other) = %v, %v", name, used, err)
+		}
+		if content != "" && content != "\n" {
+			if used, err := p.NonceUsed(nonceB); err != nil || !used {
+				t.Errorf("%s: NonceUsed(listed) = %v, %v", name, used, err)
+			}
+		}
+	}
+}
+
+const p327Want = "daftar nomor kunci promote yang sudah terpakai di server ini (berkas %s) tidak terbaca, " +
+	"jadi langkah ini dihentikan dan catatan promote dibiarkan seperti adanya. Yang sudah berjalan tidak dibatalkan. " +
+	"Di server ini sebagai root: buka berkas itu, hapus hanya baris yang rusak (baris yang benar berisi tepat 16 huruf " +
+	"atau angka: 0-9 dan a-f), jangan hapus berkasnya dan jangan hapus baris yang benar, lalu ulangi langkah yang tadi gagal"
+
+// TestUnreadableUsedNoncesTextP327: with a corrupt list, set-role master
+// (P327 verbatim, nothing deleted, repeatable once the line is repaired) and
+// clearHeld (P327), and with an unreadable record clearHeld answers P184;
+// the record and hold stay.
+func TestUnreadableUsedNoncesTextP327(t *testing.T) {
+	const old = "10.0.0.1:3306"
+	setup := func() (string, *mysql.Pins) {
+		dir := pinDir(t, "replica", old)
+		p := mustPins(t, dir)
+		if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: old, At: time.Now(), Nonce: nonceA}); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.WriteHold(mysql.Hold{OldSource: old, At: time.Now(), Cause: mysql.HoldCauseRelock}); err != nil {
+			t.Fatal(err)
+		}
+		writeRaw(t, dir, mysql.UsedNoncesFile, nonceB+"\nrusak\n")
+		return dir, p
+	}
+	t.Run("set-role master", func(t *testing.T) {
+		dir, p := setup()
+		want := fmt.Sprintf(p327Want, filepath.Join(dir, mysql.UsedNoncesFile))
+		if err := p.SetRole("master"); err == nil || err.Error() != want {
+			t.Fatalf("SetRole(master) = %v; want P327", err)
+		}
+		if pinFile(t, dir, mysql.PromotingFile) == "" {
+			t.Error("record deleted")
+		}
+		writeRaw(t, dir, mysql.UsedNoncesFile, nonceB+"\n")
+		if err := p.SetRole("master"); err != nil {
+			t.Fatalf("repeat after the repair: %v", err)
+		}
+		if pinFile(t, dir, mysql.PromotingFile) != "" || !strings.Contains(pinFile(t, dir, mysql.UsedNoncesFile), nonceA) {
+			t.Error("repeat did not spend the nonce and clear the record")
+		}
+	})
+	t.Run("clearHeld list", func(t *testing.T) {
+		dir, p := setup()
+		d := newPinRig(t, nil, dir).d
+		_ = p
+		want := fmt.Sprintf(p327Want, filepath.Join(dir, mysql.UsedNoncesFile))
+		if err := d.ClearHeld("perintah mysql.repoint"); err == nil || err.Error() != want {
+			t.Fatalf("clearHeld = %v; want P327", err)
+		}
+	})
+	t.Run("clearHeld record", func(t *testing.T) {
+		dir, _ := setup()
+		writeRaw(t, dir, mysql.PromotingFile, "{")
+		d := newPinRig(t, nil, dir).d
+		err := d.ClearHeld("perintah mysql.repoint")
+		if err == nil || !strings.Contains(err.Error(), "catatan promote di server ini tidak bisa dibaca (") ||
+			!strings.Contains(err.Error(), "jadi perintah mysql.repoint ditolak") || !strings.Contains(err.Error(), "jangan menghapusnya") {
+			t.Fatalf("clearHeld = %v; want P184", err)
+		}
+		if pinFile(t, dir, mysql.PromotingFile) != "{" {
+			t.Error("unreadable record was touched")
+		}
+	})
+}
