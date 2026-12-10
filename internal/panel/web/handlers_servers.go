@@ -198,9 +198,9 @@ type serverDetailPage struct {
 	// not locked for everyone: the same recipe the agent's check gives
 	// (grants.ReplicaSession), the GRANT out of the binary log.
 	ReplicaGrants []string
-	CanPrepare   bool        // connected, no missing grants, not a replica
-	Connect      connectForm // the account form after a failed attempt
-	ActiveJob    *store.Job  // the server's unfinished job, if any
+	CanPrepare    bool        // connected, no missing grants, not a replica
+	Connect       connectForm // the account form after a failed attempt
+	ActiveJob     *store.Job  // the server's unfinished job, if any
 	// PrepareAgain: the server already is a master (it has a topology), so
 	// preparing it again asks for the password.
 	PrepareAgain bool

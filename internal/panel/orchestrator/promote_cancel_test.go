@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
@@ -160,6 +161,49 @@ func TestPromoteCancelRacingSendAgentRefused(t *testing.T) {
 	}
 	if n := g.m.count("mysql.unlockPromote"); n != 1 {
 		t.Fatalf("master unlocked %d times, want once", n)
+	}
+}
+
+// TestPromoteCancelRacingSendKeepsTheChosenText: as above, with the candidate
+// reading held after the agent's refusal: promoteFailed chooses P186, and a
+// Cancel that lost the race ends the job with that text, not with P44.
+func TestPromoteCancelRacingSendKeepsTheChosenText(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	open := gatedCatchUp(g)
+	t.Cleanup(open)
+	g.c.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID, ReadOnly: true,
+		SuperReadOnly: true, TLSAvailable: true, PromoteRequest: new(false), HeldSince: time.Now().Unix()})
+	sent := make(chan struct{})
+	g.c.job("mysql.promote", func(*jobs.Job, json.RawMessage) (any, error) {
+		close(sent)
+		return nil, errors.New("master lama tidak read-only")
+	})
+	e.r.cancelChecked = func(string) {
+		open()
+		<-sent
+		e.waitFor("agent job ended", func() bool {
+			s, ok := g.c.jobs.Status(g.c.lastJob())
+			return ok && s.State != "running"
+		})
+	}
+	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+	if err != nil {
+		t.Fatalf("StartPromote: %v", err)
+	}
+	e.waitFor("catch-up", func() bool { return g.c.count("mysql.waitSynced") >= 1 })
+	if err := e.r.Cancel(id); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	e.r.cancelChecked = nil
+	e.waitIdle(id)
+	j, _, err := e.st.GetJob(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := (&PromoteSentError{Code: PromoteSentOverHeld, Candidate: "cand", Master: "db-master"}).Error()
+	if j.Status != store.JobFailed || j.Error != want {
+		t.Fatalf("job = %s %q, want failed with P186 %q", j.Status, j.Error, want)
 	}
 }
 

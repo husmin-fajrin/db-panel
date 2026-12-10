@@ -1910,12 +1910,18 @@ func (r *Runner) endSentPromoteOnCancel(lj *liveJob, j store.Job, rows []store.J
 	jr.setStep(store.StepFailed, textCancelAfterSend)
 	jr.logf("warn", "%s", panelText(textCancelAfterSend))
 	status := jr.promoteFailed()
-	if jr.setJob(status, textCancelAfterSend) {
+	// The text promoteFailed chose (P172, P186, P159) is the job's error; the
+	// step and the log keep the line that says the cancel came late.
+	msg := textCancelAfterSend
+	if jr.failText != "" {
+		msg = jr.failText
+	}
+	if jr.setJob(status, msg) {
 		step := ""
 		if j.CurrentStep >= 0 && j.CurrentStep < len(rows) {
 			step = rows[j.CurrentStep].Name
 		}
-		r.jobFailed(j.ServerID, j.ID, j.Kind, step, textCancelAfterSend)
+		r.jobFailed(j.ServerID, j.ID, j.Kind, step, msg)
 	}
 }
 
