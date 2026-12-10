@@ -134,8 +134,11 @@ func (d *Driver) registerPromoteJob(reg *commands.Registry) {
 			return nil, &commands.ParamError{Msg: "server ini masih membawa kunci start dari karantina dan kunci itu tidak bisa dilepas: " +
 				err.Error() + "; promote ditolak"}
 		}
-		// The window between the release (which took promoteMu) and the
-		// registration of the request: a test stands the hold command here.
+		// A test seam: the window between the release (which took promoteMu)
+		// and the registration of the request. In a running agent the hold
+		// command cannot enter it (the request is counted when it is read,
+		// and the command refuses on that count); tests dispatch without
+		// that count and stand the command here.
 		crashPoint("after-release")
 		lockBy := promoteLockBy(p, d.now())
 		id, err := d.startPromoteJob(func(j *jobs.Job) (any, error) {
@@ -963,13 +966,76 @@ func crashPoint(stage string) {
 	}
 }
 
-// textSignHeldNoRestore is P296 (not in the spec), a job log line: the
-// promote met the open sign held (%v is P130) and restored nothing. True
-// whatever the holder does: replication is left as the relay-log step made
-// it, and "Start replika" is the button that starts it (with the hold's
-// proof when the server is held).
-const textSignHeldNoRestore = "promote dibatalkan: %v. Promote ini tidak menjalankan replikasi kembali dan tidak menghapus catatan " +
-	"apa pun; bila replikasi di server ini berhenti, jalankan lewat tombol \"Start replika\" di halaman replika ini"
+// The job log lines of a promote that met the open sign held (%v is P130)
+// and restored nothing but, on a clean replica, the receiver it stopped.
+// %s is "" or textSignHeldApplier. Each says what was and was not put back.
+const (
+	// textSignHeldPutBack is P298 (not in the spec): clean replica, the
+	// receiver (thread IO) this run stopped is running again.
+	textSignHeldPutBack = "promote dibatalkan: %v. Promote ini sempat menghentikan penerimaan relay log (thread IO) dan sudah " +
+		"menjalankannya kembali; kunci, catatan dan bendera tidak diubah%s"
+	// textSignHeldPutBackFailed is P299 (not in the spec): the same, the
+	// start failed (%s the cause). "Start replika" is offered on a
+	// stopped replica, "Hentikan" first on one that does not read stopped.
+	textSignHeldPutBackFailed = "promote dibatalkan: %v. Promote ini sempat menghentikan penerimaan relay log (thread IO), tetapi " +
+		"menjalankannya kembali gagal (%s): replikasi server ini berhenti. Tekan \"Start replika\" di halaman replika ini; bila " +
+		"hanya \"Hentikan\" yang tampil, tekan itu dulu%s"
+	// textSignHeldLeft is P296 (not in the spec): a hold, a promote record
+	// or an unreadable record is on this server; nothing is put back or
+	// removed, the hold or record decides what replication does next.
+	textSignHeldLeft = "promote dibatalkan: %v. Promote ini tidak menjalankan penerimaan relay log kembali dan tidak mengubah atau " +
+		"menghapus catatan apa pun: server ini ditahan, punya catatan promote, atau catatannya tidak bisa dibaca%s"
+	// textSignHeldNothingBack is P300 (not in the spec): clean, but there
+	// is nothing this run may put back.
+	textSignHeldNothingBack = "promote dibatalkan: %v. Promote ini tidak menjalankan penerimaan relay log kembali: tidak ada yang " +
+		"dihentikannya yang bisa dikembalikan dengan aman (penerimaan sudah berhenti sebelum promote ini mulai, replikasi " +
+		"ikut dihentikan sesi lain, atau bendera baca-saja server ini tidak terbaca ON); tidak ada catatan yang diubah%s"
+	// textSignHeldApplier is appended when the relay-log step started the
+	// applier and it still runs.
+	textSignHeldApplier = ". Thread SQL yang dijalankan promote ini untuk menerapkan sisa relay log masih berjalan"
+)
+
+// signHeldAfterRelay is what an openWrites run does when the open sign is
+// held by another session (the hold command, an earlier run's statement,
+// any session using the name): it restores nothing (review N1), except
+// that on a clean replica it starts again the receiver its own relay-log
+// step stopped, and only that: no hold, no promote record on file or
+// unreadable, both flags ON now, and the receiver running when the run
+// began (rs) and not stopped as a whole by another session. Whatever it did is said in the job log. The server may be
+// writable only through an earlier run's opening statement, which writes
+// its promote record first, so a clean server is never one.
+func (d *Driver) signHeldAfterRelay(ctx context.Context, j *jobs.Job, db *sql.DB, rs *proto.ReplicaStatus, cause error) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
+	defer cancel()
+	d.warn("promote cancelled: the open sign is held by another session", "err", cause)
+	applier := ""
+	now, nerr := currentStatus(rctx, db)
+	if nerr == nil && now != nil && rs.SQLRunning != "Yes" && now.SQLRunning == "Yes" {
+		applier = textSignHeldApplier
+	}
+	// The applier ran when the run began and does not now: another session
+	// (the hold command's STOP REPLICA) stopped replication as a whole, and
+	// the receiver is not this run's to start.
+	otherStopped := nerr != nil || now == nil || (rs.SQLRunning == "Yes" && now.SQLRunning != "Yes")
+	heldNow, herr := d.held()
+	_, rec, rerr := d.pins.ReadPromoting()
+	if heldNow || herr != nil || rec || rerr != nil {
+		j.Logf("error", textSignHeldLeft, cause, applier)
+		return
+	}
+	var ro, sro bool
+	flagsErr := db.QueryRowContext(rctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro)
+	if rs.IORunning == "No" || otherStopped || flagsErr != nil || !ro || !sro {
+		j.Logf("error", textSignHeldNothingBack, cause, applier)
+		return
+	}
+	if _, err := db.ExecContext(rctx, "START REPLICA IO_THREAD"); err != nil {
+		j.Logf("error", textSignHeldPutBackFailed, cause, cutText(err.Error(), maxPeerErr), applier)
+		d.warn("receiver stopped by the cancelled promote could not be started again", "err", err)
+		return
+	}
+	j.Logf("error", textSignHeldPutBack, cause, applier)
+}
 
 // openWrites runs steps 2 to 5 and returns how many relay log
 // transactions were applied and the incomplete ones left unapplied.
@@ -1080,16 +1146,11 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 	}
 	// The candidate's intent sign, before the last read of the old master
 	// and held until the opening statements are done (promote_open.go).
-	// Held by another session: cancelled, replication started again (P130).
+	// Held by another session: cancelled (P130); nothing is restored except
+	// the receiver of a clean replica (signHeldAfterRelay).
 	sc, err := d.openingConn(ctx, h)
 	if _, held := errors.AsType[signHeldError](err); held {
-		// Another session holds the sign: the hold command (which stops
-		// replication, locks and writes its hold record under it) or
-		// another opener. This run cannot tell what that session has done
-		// or will do, so it restores nothing: no replication started, no
-		// hold or promote record removed (re-review N1).
-		j.Logf("error", textSignHeldNoRestore, err)
-		d.warn("promote cancelled: the open sign is held by another session; replication and records left as they are", "err", err)
+		d.signHeldAfterRelay(ctx, j, db, rs, err)
 		return 0, "", err
 	}
 	if err != nil {

@@ -195,8 +195,8 @@ func TestOpenSignHeldAbortsWithP130(t *testing.T) {
 		}
 		// Re-review N1: the sign's holder may be the hold command, so the
 		// run restores nothing and does not say it started replication.
-		if r.ev.logged("replikasi dijalankan kembali") || !r.ev.logged(`promote dibatalkan: `+d.Error+`. Promote ini tidak menjalankan replikasi kembali dan tidak menghapus catatan apa pun; bila replikasi di server ini berhenti, jalankan lewat tombol "Start replika" di halaman replika ini`) {
-			t.Errorf("job log: %q; want the P296 line and no claim that replication was started", r.ev.logs)
+		if r.ev.logged("replikasi dijalankan kembali") || !r.ev.logged("Promote ini sempat menghentikan penerimaan relay log (thread IO) dan sudah menjalankannya kembali") {
+			t.Errorf("job log: %q; want the P298 line and no claim that replication was started", r.ev.logs)
 		}
 		if got := signHolderOf(t, r.rdb, mysql.SignPromoteOpen); got != id {
 			t.Errorf("sign holder %d, want the other session %d untouched", got, id)
@@ -840,4 +840,52 @@ func TestOpenSignHeldRestartMeasuredManagedBlock(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOpenSignHeldReceiverPutBack (follow-up F1): the promote's relay-log
+// step stopped the receiver; with the open sign held by another session
+// the run ends with P130 and, on a clean replica (no hold, no promote
+// record, both flags ON), starts the receiver again and nothing else. With
+// a hold on file it leaves replication alone.
+func TestOpenSignHeldReceiverPutBack(t *testing.T) {
+	t.Run("clean replica", func(t *testing.T) {
+		r := signRig(t)
+		id := holdSign(t, r.rdb, mysql.SignPromoteOpen)
+		flags := readFlags(t, r.replica)
+		d := r.run(r.params(proto.PromotePlanned))
+		r.wantFailedNoRestore(d, fmt.Sprintf(mysql.TextSignOpenHeld, fmt.Sprint(id)))
+		waitReplState(t, r.rdb, "receiver ON, applier ON")
+		if got := readFlags(t, r.replica); got != flags {
+			t.Errorf("flags %s, before %s", got, flags)
+		}
+		for _, f := range []string{mysql.PromotingFile, mysql.HoldFile} {
+			if got := pinFile(t, r.dir, f); got != "" {
+				t.Errorf("%s written: %s", f, got)
+			}
+		}
+		want := "promote dibatalkan: " + d.Error + ". Promote ini sempat menghentikan penerimaan relay log (thread IO) dan sudah " +
+			"menjalankannya kembali; kunci, catatan dan bendera tidak diubah"
+		if !r.ev.loggedLine(want) {
+			t.Errorf("job log %q; want the line %q", r.ev.logs, want)
+		}
+	})
+	t.Run("held replica", func(t *testing.T) {
+		r := signRig(t)
+		if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseCommand}); err != nil {
+			t.Fatal(err)
+		}
+		id := holdSign(t, r.rdb, mysql.SignPromoteOpen)
+		d := r.run(r.params(proto.PromotePlanned))
+		r.wantFailedNoRestore(d, fmt.Sprintf(mysql.TextSignOpenHeld, fmt.Sprint(id)))
+		time.Sleep(2 * time.Second)
+		if got := replState(t, r.rdb); strings.Contains(got, "receiver ON") {
+			t.Errorf("replication %s; want the receiver left stopped on a held server", got)
+		}
+		if got := pinFile(t, r.dir, mysql.HoldFile); got == "" {
+			t.Error("the hold is gone")
+		}
+		if !r.ev.logged("Promote ini tidak menjalankan penerimaan relay log kembali") {
+			t.Errorf("job log %q; want the held variant (P296)", r.ev.logs)
+		}
+	})
 }
