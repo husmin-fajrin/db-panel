@@ -1457,3 +1457,47 @@ func TestHeldDoesNotReplicateAfterMysqldRestart(t *testing.T) {
 		t.Errorf("held candidate after a mysqld restart: IO %s, SQL %s, Source_Host %q; want both No, channel kept", io, s, src)
 	}
 }
+
+// TestRestoreKeepsHoldWrittenDuringRun (review M4): a hold the hold
+// command writes after openWrites read its held state is still there when
+// restore decides. The old master cannot be read at restore, and the run
+// was trusted at its start; restore must read the hold again, leave it,
+// and not start replication on a server that holds transactions of its own.
+func TestRestoreKeepsHoldWrittenDuringRun(t *testing.T) {
+	locked := mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true}
+	unread := mysql.PeerState{Err: "dial tcp 127.0.0.1:3306: connect: connection refused"}
+	r, _ := ownTxRig(t, locked)
+	execAll(t, r.rdb, "SET PERSIST super_read_only = ON", "STOP REPLICA")
+	healthy := locked
+	healthy.GTIDExecuted = gtidExecuted(t, r.rdb)
+	var mu sync.Mutex
+	reads := 0
+	t.Cleanup(mysql.SetReadPeer(func(context.Context, proto.PeerCred, time.Duration) mysql.PeerState {
+		mu.Lock()
+		defer mu.Unlock()
+		switch reads++; reads {
+		case 1:
+			return healthy
+		case 2:
+			// The hold command crosses the run here.
+			if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseCommand}); err != nil {
+				t.Error(err)
+			}
+		}
+		return unread
+	}))
+	p := r.params(proto.PromotePlanned)
+	left := 600
+	p.LockRemainingSec = &left
+	if d := r.run(p); d.OK {
+		t.Fatal("promote succeeded; want it cancelled")
+	}
+	h, ok, err := r.d.Pins().ReadHold()
+	if err != nil || !ok {
+		t.Errorf("hold after the restore: %+v, %v, %v; want a hold left", h, ok, err)
+	}
+	time.Sleep(time.Second)
+	if got := replState(t, r.rdb); got != "receiver OFF, applier OFF" {
+		t.Errorf("replication after the restore: %s; want it left stopped", got)
+	}
+}

@@ -1003,7 +1003,11 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
 		defer cancel()
 		// Replication is never started over writes of this server's own.
-		if held := d.ownWritesHeld(rctx, j, db, p, trusted && !opening, running, wroteMarker); held != "" {
+		// heldBefore was read before this run's own steps: a hold the hold
+		// command wrote since (or one that cannot be read) takes the trust
+		// away, so the unreadable-old-master fall-back does not remove it.
+		heldNow, _ := d.held()
+		if held := d.ownWritesHeld(rctx, j, db, p, trusted && !opening && !heldNow, running, wroteMarker); held != "" {
 			// The hold record, whichever of the four causes held (rule 1);
 			// one that cannot be written is logged, and a promote record
 			// left lets the guard write it (guardHold).
