@@ -1920,10 +1920,12 @@ ini, â€¦ promote darurat ditolak agar tidak ada dua master yang bisa ditulis. â€
 Kalimatnya menyebut jalannya: bila server itu memang master baru, jangan promote
 dan minta administrator MySQL memindahkan replikanya (panel tidak punya langkah
 untuk itu); bila bukan dan tidak seharusnya terdaftar, **Hapus server** di
-halaman server itu (MySQL-nya tidak diubah), atau bila Anda root di sana
-`sudo dbpanel agent set-role unassigned`, yang hanya melepas pin dan tidak
-mengunci MySQL: server itu tetap bisa ditulis dan panel lalu boleh menyiapkannya
-ulang, termasuk membuang semua datanya, jadi jangan jalankan di master yang
+halaman server itu (server itu keluar dari panel, panel meminta agent-nya
+melepas pin perannya, dan MySQL-nya tidak diubah), atau bila Anda root di sana
+`sudo dbpanel agent set-role unassigned`, yang hanya melepas pin. Kedua jalan
+itu tidak mengunci MySQL: server itu tetap bisa ditulis dan server tanpa pin
+boleh disiapkan ulang oleh panel (sesudah Hapus server: bila didaftarkan lagi),
+termasuk membuang semua datanya, jadi jangan pakai keduanya di master yang
 dipakai aplikasi. Server tanpa transaksi master itu, master topologi lain, master
 lama topologi mana pun, server berperan karantina, laporan basi, agent offline,
 dan agent yang tidak melaporkan pin tidak menolak. Ulangi dan "Teruskan" dari

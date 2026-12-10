@@ -37,18 +37,21 @@ const (
 		"bisa memastikannya; promote ditolak, juga promote darurat. Bila Anda yakin %s bukan master: lepas dengan " +
 		"Lepas replika, lalu buka halaman ini lagi."
 	// textOtherOutside is P330: the server's name three times. Its exits
-	// are the ones that work with the old master dead: a pin change on that
-	// server, or the MySQL administrator for the replicas.
+	// are the ones that work with the old master dead: Hapus server (which
+	// also asks the agent to release its role pin, DeleteServer), a pin
+	// change on that server, or the MySQL administrator for the replicas.
 	textOtherOutside = "Server %s terdaftar di panel tetapi bukan master atau replika topologi mana pun, melaporkan dirinya " +
 		"master (pin master) dan bisa ditulis, dan memuat transaksi dari master topologi ini, jadi mungkin sudah dijadikan " +
 		"master di luar panel; promote darurat ditolak agar tidak ada dua master yang bisa ditulis. Bila %s memang master " +
 		"baru yang dipakai aplikasi: jangan promote; memindahkan replika ke server itu dilakukan administrator MySQL, " +
 		"panel tidak punya langkah untuk itu. Bila %s bukan master baru dan tidak seharusnya terdaftar: tekan Hapus " +
-		"server di halaman server itu (kata sandi dan nama server diminta); server itu hanya keluar dari panel dan " +
-		"MySQL-nya tidak diubah. Bila Anda root di server itu, ada jalan lain: sudo dbpanel agent set-role unassigned; " +
-		"perintah itu hanya melepas pin dan tidak mengunci MySQL, jadi server itu tetap bisa ditulis dan panel lalu boleh " +
-		"menyiapkannya ulang, termasuk membuang semua datanya; jangan jalankan di master yang dipakai aplikasi. Sesudah " +
-		"salah satunya, tunggu laporan berikutnya dari agent-nya, lalu buka halaman ini lagi."
+		"server di halaman server itu (kata sandi dan nama server diminta); server itu keluar dari panel, panel meminta " +
+		"agent-nya melepas pin perannya, dan MySQL-nya tidak diubah. Bila Anda root di server itu, ada jalan lain: sudo " +
+		"dbpanel agent set-role unassigned, yang hanya melepas pin. Kedua jalan itu tidak mengunci MySQL, jadi server itu " +
+		"tetap bisa ditulis, dan server tanpa pin boleh disiapkan ulang oleh panel (sesudah Hapus server: bila didaftarkan " +
+		"lagi), termasuk membuang semua datanya; jangan pakai keduanya di master yang dipakai aplikasi. Sesudah Hapus " +
+		"server, buka halaman ini lagi; sesudah perintah itu, tunggu laporan berikutnya dari agent-nya, lalu buka halaman " +
+		"ini lagi."
 	// textOtherUnreadable is T24c.
 	textOtherUnreadable = "Replika %s tidak bisa dibaca sekarang, jadi panel tidak bisa memastikan ia masih baca-saja; " +
 		"promote terencana ditolak. Sambungkan agent replika itu, atau lepas dengan Lepas replika, lalu buka halaman " +
