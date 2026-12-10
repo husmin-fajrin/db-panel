@@ -486,6 +486,19 @@ terbaca), seperti yang sudah dibangun. Empat keadaan lain:
 4. **Catatan tak terbaca di `settleRebuilt`** (data sudah diganti, pin masih
    karantina): tidak ada yang dihapus dan pin tetap karantina, P334.
 
+Jawaban "sudah dipromosikan" mengikat `OldSource` permintaan hanya ke catatan
+promosi (promoted), bukan ke catatan promote di disk. Maka di jalur itu catatan
+yang tidak terbaca hanya dibersihkan lewat tanda master lama bila terbukti
+milik promosi itu: berkas catatan tidak lebih baru dari catatan promosi
+(catatan sebuah promosi ditulis sebelum catatan promosinya), dan catatan tahan
+yang terbaca menyebut master lama yang sama. Bila pasangan itu tidak terbukti
+atau tidak bisa diperiksa, tanda tidak dibaca dan tidak ada yang dihapus: P329.
+Catatan yang terbaca dan menyebut master lama lain dibiarkan beserta catatan
+tahan; jawaban "sudah dipromosikan" tetap diberikan. Di `finishPromote` ikatan
+itu tetap pada `p.OldSource` (satu pekerjaan agent pada satu waktu).
+`set-role master` yang gagal sesudah peran ditulis (daftar nomor tak terbaca)
+menulis lebih dulu bahwa perannya sudah master (P335).
+
 Di keadaan 2 (master lama tidak akan menyala lagi), 3 dan 4, jalan keluarnya
 tindakan root yang dipercaya: berkas catatan dipindah ke luar direktori
 agent, lalu langkah itu diulang. Nomor yang tersembunyi di berkas itu lalu
