@@ -2368,12 +2368,13 @@ end-to-end "kandidat terkunci tanpa kanal punya jalan keluar":
 
 **Tiga puluh menit tanpa promote darurat.** Sesudah promote terencana gagal
 dan kunci masternya belum terbukti dibuka, promote darurat di topologi itu
-ditolak sampai tenggat kunci itu lewat (kunci dipasang untuk 1800 detik; ditambah tenggang 60 detik penjaga
-kunci dan izin 5 menit untuk panggilan kunci itu sendiri; bila jam master
-mendahului jam panel, tenggatnya bisa ditambah izin selisih jam 5 menit
-lagi. Biasanya sekitar 36 menit sejak kunci diminta, paling lama sekitar 41
-menit; kalimat penolakan sendiri menulis waktu yang tepat, dan itu yang
-diikuti). Kalimat penolakannya: "master <server> mungkin masih terkunci
+ditolak sampai tenggat kunci itu lewat (kunci dipasang untuk 1800 detik, dan penjaga kunci menambah 60 detik).
+Dihitung dari saat promote meminta master mengunci, waktunya biasanya sekitar
+31 menit; sekitar 36 menit bila jawaban master atas permintaan kunci hilang;
+paling lama sekitar 41 menit bila jam master mendahului jam panel; dan
+sampai sekitar 46 menit untuk pekerjaan promote yang disimpan oleh panel
+atau agent 0.2.0. Dihitung dari saat promote gagal, waktunya lebih pendek;
+kalimat penolakan menulis waktu yang tepat, dan itu yang diikuti). Kalimat penolakannya: "master <server> mungkin masih terkunci
 oleh promote terencana sebelumnya: kuncinya belum terbukti dibuka. Promote
 darurat baru bisa dijalankan mulai <dd-mm-yyyy hh:mm:ss, waktu setempat panel>, saat agent master
 sudah membuka kunci itu sendiri bila kandidat lama masih replika." Kalimat
@@ -2405,20 +2406,33 @@ pekerjaan itu sampai:
 2. **Sesudah perintah promote dikirim, sebelum master diganti:** tanpa kata
    sandi dan tanpa daftar **Prasyarat**. Panel membaca kandidat dulu:
    - kandidat sudah bisa ditulis: panel melihat dulu keadaan master lama,
-     lalu memilih satu dari tiga jalan. Panel **berhenti dan menampilkan
-     kotak pilihan** bila master lama masih menyimpan transaksi yang belum
-     dimiliki kandidat (promote terencana selalu; promote darurat hanya bila
-     ada bukti master lama dibuka lagi), bila master lama tidak terbaca dan ada
-     bukti itu, atau bila master lama terbaca bisa ditulis dan promotenya
-     terencana, ada bukti itu, atau pembukaan kandidat belum terbukti. Promote darurat
-     tanpa bukti, master lama terbaca bisa ditulis dan pembukaan kandidat
-     terbukti: **tidak ada kotak**, hanya pemberitahuan, dan **Ulangi dari
-     tahap ini** tetap satu klik (sel itu dijelaskan di "Satu sel yang belum
-     dijawab pemilik"). Panel **mengirim tanpa bertanya** bila master lama
-     terkunci dan tidak menyimpan transaksi yang belum dimiliki kandidat,
-     atau tidak terbaca dan tidak ada bukti. Kotak yang memuat kalimat "Tidak
-     ada tindakan yang ditawarkan di sini" tidak menawarkan tombol; kalimat
-     itu menyebut langkah berikutnya. Keenam keadaan dan jawabannya ada di
+     lalu ada lima kemungkinan. (1) Panel **berhenti dan menampilkan kotak
+     pilihan** bila master lama masih menyimpan transaksi yang belum dimiliki
+     kandidat (promote terencana selalu; promote darurat hanya bila ada bukti
+     master lama dibuka lagi), kecuali master lama terkunci untuk aplikasi
+     saja dan pembukaan kandidat belum terbukti: itu tidak pernah berkotak,
+     "Ulangi" mengirim dan agent menjawab. Kotak juga muncul bila master lama
+     tidak terbaca dan ada bukti itu, atau bila master lama terbaca bisa
+     ditulis dan promotenya terencana, ada bukti itu, atau pembukaan kandidat
+     belum terbukti. (2) Promote darurat tanpa bukti, master lama terbaca bisa
+     ditulis dan pembukaan kandidat terbukti: **tidak ada kotak**, hanya
+     pemberitahuan, dan **Ulangi dari tahap ini** tetap satu klik (sel itu
+     dijelaskan di "Satu sel yang belum dijawab pemilik"; bila pin kandidat
+     bukan replika dan bukan master, "Ulangi" dikirim tanpa pemberitahuan dan
+     agent yang menjawab). (3) Panel **mengirim tanpa bertanya** bila master
+     lama terkunci dan tidak menyimpan transaksi yang belum dimiliki
+     kandidat, atau tidak terbaca dan tidak ada bukti. (4) Master lama
+     dikarantina untuk server lain: panel menolak dengan "pekerjaan ini sudah
+     tidak berlaku: topologi ini sudah punya promote yang lebih baru; mulai
+     pekerjaan baru bila perlu"; langkahnya ada di keadaan 1 di bawah.
+     (5) Panel tidak bisa menilai keadaan master lama: "Panel tidak bisa
+     menentukan keadaan master <server> dari pembacaannya sendiri, jadi
+     promote ini tidak diteruskan: tidak ada yang dikirim dan tidak ada yang
+     diubah. Tekan "Ulangi dari tahap ini" lagi. Bila kalimat ini tetap
+     tampil, itu kesalahan di panel: hubungi administrator MySQL dan bacakan
+     kalimat ini." Kotak yang memuat kalimat "Tidak ada tindakan yang
+     ditawarkan di sini" tidak menawarkan tombol; kalimat itu menyebut
+     langkah berikutnya. Keenam keadaan master lama dan jawabannya ada di
      "Kandidat bisa ditulis: enam keadaan master lama" di bawah;
    - kandidat masih baca-saja dan pekerjaan promote di agent kandidat
      terbukti sudah berakhir: pekerjaan digagalkan. Promote terencana: "Promote
@@ -6205,7 +6219,7 @@ sebagian" dan menahan promote lain di topologi itu, juga sesudah root
 membuka master; jalan keluar master di keadaan itu adalah `unlock-master`
 oleh root, dan root yang salah menilai syaratnya mendapat dua master. Selama
 kunci promote mungkin berdiri, promote darurat menunggu tenggat kunci
-(biasanya sekitar 36 menit sejak kunci diminta, paling lama sekitar 41 menit; kalimat penolakan menulis waktunya) bila agent master tidak
+(biasanya sekitar 31 menit sejak kunci diminta, paling lama sekitar 41 menit, dan sampai sekitar 46 untuk pekerjaan simpanan 0.2.0; dihitung dari saat promote gagal lebih pendek, dan kalimat penolakan menulis waktunya) bila agent master tidak
 menjawab **Buka kunci promote**. Agent master yang disusupi bisa melaporkan
 kunci sudah terbuka. Ukuran `read_only` sesudah restart hanya diuji pada
 MySQL 8.0.46; server dengan `persisted_globals_load=OFF` mengabaikan nilai
