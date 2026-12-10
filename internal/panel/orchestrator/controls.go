@@ -80,7 +80,24 @@ func (r *Runner) Relock(ctx context.Context, serverID int64) error {
 	if err := r.refuseRelockOfOpenCandidate(ctx, serverID); err != nil {
 		return err
 	}
-	return r.directCall(ctx, serverID, "mysql.setReadOnly", proto.ReadOnlyParams{On: true})
+	err := r.directCall(ctx, serverID, "mysql.setReadOnly", proto.ReadOnlyParams{On: true})
+	if err == nil {
+		return nil
+	}
+	// The agent can answer an error after it did lock and hold the server
+	// (P287: only skip_replica_start could not be stored). The panel reads
+	// the server again and follows the read, never the agent's words.
+	_, warn, held := r.heldAfterAgentError(ctx, serverID, err)
+	if !held {
+		return err
+	}
+	r.startMu.Lock()
+	j, st, ok, uerr := r.unfinishedPromote(serverID)
+	r.startMu.Unlock()
+	if uerr == nil && ok && st.CandidateServerID == serverID {
+		r.appendJobLog(j.ID, "warn", warn)
+	}
+	return nil
 }
 
 // UnlockMaster lifts read-only on a topology's master.

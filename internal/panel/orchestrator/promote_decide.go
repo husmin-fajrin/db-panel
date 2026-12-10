@@ -630,7 +630,7 @@ func (r *Runner) OpenMaster(ctx context.Context, jobID, actor string, consented 
 	}
 	defer r.clearUnlocking(t.master)
 
-	hold, err := r.holdCandidate(ctx, t.candidate)
+	hold, holdWarn, err := r.holdCandidate(ctx, t.candidate)
 	if err != nil {
 		r.log.Warn("open master: hold refused", "job", jobID, "candidate", t.candidate, "err", logErr(err))
 		var herr *UnlockLockError
@@ -662,6 +662,9 @@ func (r *Runner) OpenMaster(ctx context.Context, jobID, actor string, consented 
 		return 0, herr
 	}
 	r.noteHoldUnanswered(jobID, false)
+	if holdWarn != "" {
+		r.appendJobLog(jobID, "warn", holdWarn)
+	}
 	// The count of the answered set against the master's, which must be
 	// the one consented to; else nothing is sent and the candidate stays held.
 	own, _, err := compareSets(hold.GTIDExecuted, o.MasterSet)
@@ -707,19 +710,62 @@ func (r *Runner) OpenMaster(ctx context.Context, jobID, actor string, consented 
 // unlockTimeout, as the unlock is) and checks that
 // the answer says both flags ON and a readable, non-empty set; anything
 // else is an error that is not the agent's refusal.
-func (r *Runner) holdCandidate(ctx context.Context, candID int64) (proto.HoldCandidateResult, error) {
-	var res proto.HoldCandidateResult
+//
+// The agent can answer an error while the server IS held and locked (P286:
+// the hold is written, replication stopped, both flags ON, only the
+// skip_replica_start guard could not be stored). The panel never reads the
+// agent's words to tell: after an error the agent sent, it reads the
+// candidate again in this request (heldAfterAgentError). Both flags ON and a
+// hold on record count as the hold done; the answer then carries the set that
+// read gave and warn is the agent's sentence, labelled, for the job log.
+func (r *Runner) holdCandidate(ctx context.Context, candID int64) (res proto.HoldCandidateResult, warn string, err error) {
 	hctx, cancel := context.WithTimeout(ctx, r.unlockTimeout)
 	defer cancel()
-	if err := r.d.Hub.Call(hctx, candID, "mysql.holdCandidate", nil, &res); err != nil {
-		return res, err
+	err = r.d.Hub.Call(hctx, candID, "mysql.holdCandidate", nil, &res)
+	if err != nil {
+		cs, w, held := r.heldAfterAgentError(ctx, candID, err)
+		if !held {
+			return res, "", err
+		}
+		res = proto.HoldCandidateResult{ReadOnly: cs.ReadOnly, SuperReadOnly: cs.SuperReadOnly, GTIDExecuted: cs.GTIDExecuted}
+		warn = w
 	}
 	set, ok := parseGTIDSet(res.GTIDExecuted)
 	if !res.ReadOnly || !res.SuperReadOnly || !ok || len(set) == 0 {
-		return res, errors.New("the hold answer does not prove both flags ON and a readable set")
+		return res, "", errors.New("the hold answer does not prove both flags ON and a readable set")
 	}
-	return res, nil
+	return res, warn, nil
 }
+
+// heldAfterAgentError reads the candidate again (mysql.status) after err, an
+// error answer the candidate's agent sent to a command that holds or locks it
+// (mysql.holdCandidate, the relock of mysql.setReadOnly: P286, P287). When
+// the read says read_only and super_read_only ON and a hold on record
+// (HeldSince), the server is held whatever the agent's sentence says: it
+// returns that status, the sentence as the job log shows it, and true. Any
+// other read, a read that fails, an old agent that does not know the command
+// and an error that did not come from the agent give false, and the caller
+// goes on as it did before. The agent's words are quoted, never parsed.
+func (r *Runner) heldAfterAgentError(ctx context.Context, candID int64, err error) (cs proto.MySQLStatus, warn string, held bool) {
+	words, fromAgentOK := fromAgent(err)
+	if !fromAgentOK || errors.Is(err, &proto.Error{Code: proto.CodeUnknownCommand}) {
+		return cs, "", false
+	}
+	cs, rerr := r.readCandidate(ctx, candID)
+	if rerr != nil || !cs.ReadOnly || !cs.SuperReadOnly || cs.HeldSince == 0 {
+		return cs, "", false
+	}
+	r.log.Warn("agent answered an error but the candidate reads held and locked", "candidate", candID, "err", logErr(err))
+	return cs, fmt.Sprintf(textHeldDespiteError, AgentQuoteN(r.nameOf(candID), words, maxLogLine)), true
+}
+
+// textHeldDespiteError is P290 (not in the design; review P10): the job log
+// line when the candidate's agent answered an error to the hold (or the
+// relock) and the panel's own read of the candidate, in the same request,
+// reads it locked (both flags ON) and held. The %s is the agent's sentence,
+// labelled.
+const textHeldDespiteError = "Agent menjawab dengan galat, tetapi server itu terbaca ditahan dan terkunci (kedua bendera ON, catatan " +
+	"tahan ada), jadi langkah ini dianggap selesai. Jawaban agent: %s"
 
 // GTIDOwnCount counts the transactions of replica's set that master's set
 // lacks, for the Resync dialog's P155 from the servers' last reports; ok

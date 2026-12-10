@@ -110,7 +110,8 @@ func (r *Runner) CancelSent(ctx context.Context, jobID, actor string) error {
 		return &PromoteSentError{Code: PromoteSentCancelChanged, Master: r.nameOf(sentMaster(j, st))}
 	}
 	candName, masterName := f.candName, f.masterName
-	if _, err := r.holdCandidate(ctx, st.CandidateServerID); err != nil {
+	_, holdWarn, err := r.holdCandidate(ctx, st.CandidateServerID)
+	if err != nil {
 		r.log.Warn("cancel sent promote: hold", "job", jobID, "candidate", st.CandidateServerID, "err", logErr(err))
 		words, fromAgentOK := fromAgent(err)
 		switch {
@@ -128,13 +129,16 @@ func (r *Runner) CancelSent(ctx context.Context, jobID, actor string) error {
 		}
 		return &PromoteCancelError{Code: PromoteCancelHoldUnanswered, Candidate: candName, Master: masterName}
 	}
+	if holdWarn != "" {
+		r.appendJobLog(jobID, "warn", holdWarn)
+	}
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
 	j, st, sent = r.sentJobState(jobID)
 	if !sent {
 		return &PromoteSentError{Code: PromoteSentChanged}
 	}
-	_, err := r.failSentCancelled(j, st, actor)
+	_, err = r.failSentCancelled(j, st, actor)
 	return err
 }
 

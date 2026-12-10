@@ -1,0 +1,141 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+// The agent's hold command and its relock can answer an error while the
+// server IS held and locked (P286, P287). Each panel caller reads the
+// candidate again in the same request and follows the read; it never parses
+// the agent's sentence.
+
+const holdNoSkipWords = "server ini sudah ditahan (replikasi dihentikan, kedua bendera ON, catatan tahan tertulis), tetapi pengaman " +
+	"skip_replica_start tidak bisa dipasang: disk penuh"
+
+// heldStatus is the candidate's mysql.status once the hold is on: both flags
+// ON, a hold on record.
+func heldStatus(gtid string) proto.MySQLStatus {
+	return proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: gtid, ReadOnly: true, SuperReadOnly: true,
+		TLSAvailable: true, HeldSince: time.Now().Unix()}
+}
+
+// holdsThenFails scripts cmd on fa to put the server in st (its status read)
+// and then answer words as an error. With st nil the status stays as it was.
+func holdsThenFails(fa *fakeAgent, cmd string, st *proto.MySQLStatus, words string) {
+	fa.on(cmd, func(json.RawMessage) (any, error) {
+		if st != nil {
+			fa.reply("mysql.status", *st)
+		}
+		return nil, &commands.ParamError{Msg: words}
+	})
+}
+
+func TestCancelSentHoldErrorWhileHeldCountsAsDone(t *testing.T) {
+	s := cancelRig(t)
+	hs := heldStatus(masterGTID)
+	holdsThenFails(s.c, "mysql.holdCandidate", &hs, holdNoSkipWords)
+	if err := s.e.r.CancelSent(context.Background(), s.id, "admin"); err != nil {
+		t.Fatalf("CancelSent after a hold error on a held, locked candidate: %v", err)
+	}
+	j, st := s.job()
+	if j.Status != store.JobFailed || st.PromoteSent {
+		t.Fatalf("job = %s %+v, want failed and not sent", j.Status, st)
+	}
+	log := jobLogText(t, s)
+	if !strings.Contains(log, "Promote ini dibatalkan atas pilihan admin") {
+		t.Fatalf("job log lacks P146:\n%s", log)
+	}
+	if !strings.Contains(log, "Agent menjawab dengan galat, tetapi server itu terbaca ditahan dan terkunci") ||
+		!strings.Contains(log, "(bukan dari panel): "+holdNoSkipWords) {
+		t.Fatalf("job log lacks the warning with the agent's words:\n%s", log)
+	}
+}
+
+func TestCancelSentHoldErrorNotHeldIsRefusedAsBefore(t *testing.T) {
+	s := cancelRig(t)
+	holdsThenFails(s.c, "mysql.holdCandidate", nil, holdNoSkipWords) // the read still says writable
+	err := s.e.r.CancelSent(context.Background(), s.id, "admin")
+	if ce, ok := errors.AsType[*PromoteCancelError](err); !ok || ce.Code != PromoteCancelHoldRefused {
+		t.Fatalf("CancelSent = %v, want the agent's refusal", err)
+	}
+	if j, st := s.job(); j.Status == store.JobFailed || !st.PromoteSent {
+		t.Fatalf("job = %s %+v, want it untouched", j.Status, st)
+	}
+}
+
+func TestOpenMasterHoldErrorWhileHeldGoesOn(t *testing.T) {
+	o := newOpenRig(t)
+	if !o.decision().Show {
+		t.Fatal("no box")
+	}
+	hs := heldStatus(heldCandidateGTID)
+	holdsThenFails(o.c, "mysql.holdCandidate", &hs, holdNoSkipWords)
+	var carried string
+	o.m.on("mysql.unlockPromote", func(raw json.RawMessage) (any, error) {
+		var p proto.UnlockPromoteParams
+		json.Unmarshal(raw, &p)
+		carried = p.CandidateGTID
+		return nil, nil
+	})
+	out, err := o.e.r.OpenMaster(context.Background(), o.id, "admin", 1)
+	if err != nil || out != UnlockOpened {
+		t.Fatalf("OpenMaster = %v, %v; want opened", out, err)
+	}
+	if carried != heldCandidateGTID {
+		t.Fatalf("the unlock carried %q, want the set the re-read gave", carried)
+	}
+	if log := o.e.jobLog(o.id); !strings.Contains(log, "(bukan dari panel): "+holdNoSkipWords) {
+		t.Fatalf("job log lacks the agent's words as a warning:\n%s", log)
+	}
+}
+
+func TestOpenMasterHoldErrorNotHeldChangesNothing(t *testing.T) {
+	o := newOpenRig(t)
+	if !o.decision().Show {
+		t.Fatal("no box")
+	}
+	holdsThenFails(o.c, "mysql.holdCandidate", nil, holdNoSkipWords)
+	_, err := o.e.r.OpenMaster(context.Background(), o.id, "admin", 1)
+	if ue, ok := errors.AsType[*UnlockLockError](err); !ok || ue.Code != UnlockHoldRefused {
+		t.Fatalf("OpenMaster = %v, want the hold refusal", err)
+	}
+	if n := o.m.count("mysql.unlockPromote"); n != 0 {
+		t.Fatalf("mysql.unlockPromote sent %d times", n)
+	}
+}
+
+func TestRelockErrorWhileHeldAndLockedIsDone(t *testing.T) {
+	s := newSentRig(t, false)
+	s.reads(reads{masterRO: true, masterSRO: true, candReq: no(), candProved: yes()})
+	half := proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID, ReadOnly: true, SuperReadOnly: false,
+		TLSAvailable: true, PromoteRequest: no(), OpenProved: yes()}
+	s.c.reply("mysql.status", half)
+	hs := heldStatus(masterGTID)
+	holdsThenFails(s.c, "mysql.setReadOnly", &hs, "server ini sudah dikunci baca-saja dan ditahan, tetapi pengaman skip_replica_start tidak bisa dipasang: disk penuh")
+	if err := s.e.r.Relock(context.Background(), s.c.id); err != nil {
+		t.Fatalf("Relock after an error on a held, locked server: %v", err)
+	}
+	if log := jobLogText(t, s); !strings.Contains(log, "Agent menjawab dengan galat, tetapi server itu terbaca ditahan dan terkunci") {
+		t.Fatalf("the promote job's log lacks the warning:\n%s", log)
+	}
+}
+
+func TestRelockErrorNotHeldIsRefusedAsBefore(t *testing.T) {
+	s := newSentRig(t, false)
+	s.reads(reads{masterRO: true, masterSRO: true, candReq: no(), candProved: yes()})
+	s.c.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID, ReadOnly: true,
+		SuperReadOnly: false, TLSAvailable: true, PromoteRequest: no(), OpenProved: yes()})
+	holdsThenFails(s.c, "mysql.setReadOnly", nil, "ditolak")
+	if err := s.e.r.Relock(context.Background(), s.c.id); err == nil {
+		t.Fatal("Relock = nil, want the agent's refusal")
+	}
+}
