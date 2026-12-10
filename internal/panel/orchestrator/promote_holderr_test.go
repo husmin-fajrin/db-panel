@@ -220,3 +220,23 @@ func TestUnsentDecisionReusesAndDoesNotKeepAFailedRead(t *testing.T) {
 		t.Fatalf("the page still shows a box the action found gone: %+v", box)
 	}
 }
+
+// TestOpenMasterAgentRefusalMakesThePageReadAgain: the master's agent refuses
+// Buka master because the candidate changed after the page's view was taken;
+// the next view reads the servers again instead of reusing the old one.
+func TestOpenMasterAgentRefusalMakesThePageReadAgain(t *testing.T) {
+	o := newOpenRig(t)
+	o.e.r.sentReuse = time.Minute
+	if !o.decision().Show {
+		t.Fatal("no box")
+	}
+	o.m.fail("mysql.unlockPromote", "isi kandidat berubah sejak tindakan ini disetujui")
+	if _, err := o.e.r.OpenMaster(context.Background(), o.id, "admin", 1); err == nil {
+		t.Fatal("OpenMaster = nil, want the agent's refusal")
+	}
+	before := o.c.count("mysql.status")
+	o.decision()
+	if o.c.count("mysql.status") == before {
+		t.Fatal("the page reused a view taken before the agent's refusal")
+	}
+}

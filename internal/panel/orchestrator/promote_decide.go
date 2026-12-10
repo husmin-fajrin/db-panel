@@ -779,6 +779,10 @@ func (r *Runner) OpenMaster(ctx context.Context, jobID, actor string, consented 
 		return fmt.Sprintf(textOpenedLog, masterName, actor, own, candName, candName, candName)
 	}
 	out, sendErr, err := r.unlockSend(ctx, t, cred, hold.GTIDExecuted, line)
+	// Whatever the answer, the servers were read after the page's view was
+	// taken (the agent may refuse because the candidate changed): the next
+	// page reads them again.
+	r.dropUnsentView(jobID)
 	if sendErr != nil {
 		r.log.Warn("open master refused", "job", jobID, "master", t.master, "err", logErr(sendErr))
 		if !hub.SentByAgent(sendErr) {
