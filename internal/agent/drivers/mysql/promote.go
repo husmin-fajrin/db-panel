@@ -1039,7 +1039,9 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 			return errors.New(held + ". Penyebab pembatalan tercatat di log pekerjaan ini")
 		}
 		cleared := true
-		if err := d.pins.ClearHoldAndPromoting(); err != nil {
+		// clearHeld also drops a hold kept only in memory (review M1): the
+		// guard would write it back and stop the replication started below.
+		if err := d.clearHeld(); err != nil {
 			j.Logf("error", "%v", err)
 			cause = fmt.Errorf("%w; catatan promote juga gagal dihapus (%v)", cause, err)
 			cleared = false

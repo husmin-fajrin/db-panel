@@ -1547,3 +1547,53 @@ func TestRelockSkipNotPersisted(t *testing.T) {
 		t.Errorf("flags super_read_only=%v read_only=%v; want both ON", sro, ro)
 	}
 }
+
+// TestHoldRestoreCleanClearsPendingHold (review M1): a restore that proves
+// nothing of its own and starts replication again also drops a hold kept
+// only in memory; otherwise the guard writes it back and stops the
+// replication the job says it started.
+func TestHoldRestoreCleanClearsPendingHold(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+	r.d.SetPendingHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseRestore})
+	p := r.params(proto.PromotePlanned)
+	none := 0
+	p.LockRemainingSec = &none
+	d := r.run(p)
+	if d.OK || !strings.Contains(d.Error, "tenggat kunci master hampir habis") {
+		t.Fatalf("promote = ok %v, %q; want the lock margin refusal", d.OK, d.Error)
+	}
+	waitReplState(t, r.rdb, "receiver ON, applier ON")
+	if r.d.HeldInMemory() {
+		t.Error("the hold kept in memory is still there after the restore started replication")
+	}
+	if err := r.d.GuardTick(context.Background(), time.Now()); err != nil {
+		t.Logf("guard round: %v", err)
+	}
+	if h, ok, err := r.d.Pins().ReadHold(); ok || err != nil {
+		t.Errorf("hold record after a guard round: %+v, %v, %v; want none", h, ok, err)
+	}
+	if got := replState(t, r.rdb); got != "receiver ON, applier ON" {
+		t.Errorf("replication after a guard round: %s; want it running", got)
+	}
+}
+
+// TestSettleRebuiltClearsPendingHold (review M1): a rebuilt replica does
+// not stay held through a hold kept only in memory.
+func TestSettleRebuiltClearsPendingHold(t *testing.T) {
+	dir := pinDir(t, "quarantined", strictSource)
+	r := newPinRig(t, readOnlyHost(t), dir)
+	if !r.d.MarkRebuildLoaded("10.0.0.1", 3306) {
+		t.Fatal("no load mark toward the pinned source")
+	}
+	r.d.SetPendingHold(mysql.Hold{OldSource: strictSource, At: time.Now(), Cause: mysql.HoldCauseRestore})
+	if err := r.d.SettleRebuilt("10.0.0.1", 3306); err != nil {
+		t.Fatalf("settle = %v", err)
+	}
+	if got := pinFile(t, dir, mysql.RoleFile); got != "replica" {
+		t.Fatalf("role pin after the settle = %q, want replica", got)
+	}
+	if r.d.HeldInMemory() {
+		t.Error("the hold kept in memory is still there after the rebuilt replica settled")
+	}
+}

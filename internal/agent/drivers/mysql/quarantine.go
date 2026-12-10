@@ -717,6 +717,9 @@ func (d *Driver) settleRebuilt(ctx context.Context, host string, port int) error
 		return nil
 	}
 	d.quarantinePending = false
+	// The rebuild replaced what a hold kept only in memory was about
+	// (settleRebuilt removed the records): the guard must not write it back.
+	d.pendingHold.Store(nil)
 	d.log("quarantine ended: rebuilt as a replica of its pinned source", "source", source)
 	d.clearStartResult()
 	// The approval was for this rebuild; the quarantine ends whether or

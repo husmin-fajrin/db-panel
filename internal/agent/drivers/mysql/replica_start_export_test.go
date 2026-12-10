@@ -273,3 +273,6 @@ func SetStartReplicaHook(f func(stage string)) (restore func()) {
 func (d *Driver) HoldUnrecorded(ctx context.Context, h Hold, werr error, held string) string {
 	return d.holdUnrecorded(ctx, nil, h, werr, held)
 }
+
+// SetPendingHold keeps h in memory as a hold this agent could not write.
+func (d *Driver) SetPendingHold(h Hold) { d.pendingHold.Store(&pendingHold{h: h}) }
