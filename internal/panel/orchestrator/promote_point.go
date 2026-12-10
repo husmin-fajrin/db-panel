@@ -1,14 +1,12 @@
 package orchestrator
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
-	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // The evidence that the old master was opened after a promote was sent
@@ -66,6 +64,18 @@ func (r *Runner) noteOldMaster(jobID string, readOnly bool, at time.Time) error 
 	}
 	switch j.Status {
 	case store.JobFailed, store.JobPartial:
+	case store.JobQueued, store.JobRunning, store.JobWaiting:
+		// Its own run saves its state: the report is kept in memory and
+		// applied when the job ends (applyDeferredOpened).
+		r.retryMu.Lock()
+		if r.deferredOpened == nil {
+			r.deferredOpened = map[string]time.Time{}
+		}
+		if _, ok := r.deferredOpened[jobID]; !ok {
+			r.deferredOpened[jobID] = at
+		}
+		r.retryMu.Unlock()
+		return nil
 	default:
 		return nil
 	}
@@ -89,9 +99,9 @@ func (r *Runner) noteOldMaster(jobID string, readOnly bool, at time.Time) error 
 
 // OldMasterOpened reports the evidence for the job's page and the old
 // master's page (P142): it is stored, and the job is partial, sent and not
-// past the point of no return. While it is not stored, the old master is
-// read directly (mysql.status within sentStatusRead) and a read of it
-// writable after the send is stored.
+// past the point of no return. It only reads the store: a page view calls
+// no agent and writes nothing; the evidence comes from live reports
+// (reportedWritable) and from lock records they proved gone.
 func (r *Runner) OldMasterOpened(jobID string) (bool, error) {
 	j, _, err := r.d.Store.GetJob(jobID)
 	if err != nil {
@@ -101,62 +111,139 @@ func (r *Runner) OldMasterOpened(jobID string) (bool, error) {
 	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil {
 		return false, err
 	}
-	if j.Status != store.JobPartial || !isPromote(j.Kind) || !st.PromoteSent || st.PastPoint {
-		return false, nil
+	return j.Status == store.JobPartial && isPromote(j.Kind) && st.PromoteSent && !st.PastPoint &&
+		st.OldMasterOpenedAt != nil, nil
+}
+
+// applyDeferredOpened applies the report that came while job jobID was
+// active, now that it has ended.
+func (r *Runner) applyDeferredOpened(jobID string) {
+	r.retryMu.Lock()
+	at, ok := r.deferredOpened[jobID]
+	delete(r.deferredOpened, jobID)
+	r.retryMu.Unlock()
+	if !ok {
+		return
 	}
-	if st.OldMasterOpenedAt != nil {
-		return true, nil
+	if err := r.noteOldMaster(jobID, false, at); err != nil {
+		r.log.Warn("old master evidence not stored", "job", jobID, "err", err)
 	}
+}
+
+// watchPromote notes the old master of job jobID when the job is a promote
+// that failed or is partial with mysql.promote sent and the point of no
+// return not recorded: the only masters whose live reports are looked at.
+func (r *Runner) watchPromote(jobID string) {
+	j, _, err := r.d.Store.GetJob(jobID)
+	if err != nil || !watchable(j) {
+		return
+	}
+	var st jobState
+	_ = json.Unmarshal([]byte(j.ParamsJSON), &st)
 	master := st.MasterServerID
 	if master == 0 {
 		master = j.ServerID
 	}
-	if !r.d.Hub.IsOnline(master) {
-		return false, nil
+	r.retryMu.Lock()
+	if r.watch == nil {
+		r.watch = map[int64]bool{}
 	}
-	ctx, cancel := context.WithTimeout(r.base, sentStatusRead)
-	defer cancel()
-	var ms proto.MySQLStatus
-	if err := r.d.Hub.Call(ctx, master, "mysql.status", nil, &ms); err != nil {
-		return false, nil
+	r.watch[master] = true
+	r.retryMu.Unlock()
+}
+
+// watchable: j is a promote job that failed or is partial, mysql.promote
+// sent, not past the point of no return, without evidence yet.
+func watchable(j store.Job) bool {
+	if !isPromote(j.Kind) || (j.Status != store.JobFailed && j.Status != store.JobPartial) {
+		return false
 	}
-	if err := r.noteOldMaster(jobID, ms.ReadOnly, r.now()); err != nil {
-		return false, err
+	var st jobState
+	if json.Unmarshal([]byte(j.ParamsJSON), &st) != nil {
+		return false
 	}
-	j, _, err = r.d.Store.GetJob(jobID)
-	if err != nil {
-		return false, err
+	return st.PromoteSent && !st.PastPoint && st.OldMasterOpenedAt == nil
+}
+
+// watching reports whether serverID is the old master of a partly done
+// promote, from memory; the store is read once, at the first report.
+func (r *Runner) watching(serverID int64) bool {
+	r.retryMu.Lock()
+	loaded := r.watchLoaded
+	r.retryMu.Unlock()
+	if !loaded {
+		all, err := r.d.Store.ListJobs(0)
+		if err != nil {
+			r.log.Warn("list jobs for the old master watch", "err", err)
+			return false
+		}
+		r.retryMu.Lock()
+		if !r.watchLoaded {
+			r.watchLoaded = true
+			if r.watch == nil {
+				r.watch = map[int64]bool{}
+			}
+			for _, j := range all {
+				if watchable(j) {
+					var st jobState
+					_ = json.Unmarshal([]byte(j.ParamsJSON), &st)
+					m := st.MasterServerID
+					if m == 0 {
+						m = j.ServerID
+					}
+					r.watch[m] = true
+				}
+			}
+		}
+		r.retryMu.Unlock()
 	}
-	st = jobState{}
-	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil {
-		return false, err
-	}
-	return j.Status == store.JobPartial && st.OldMasterOpenedAt != nil && !st.PastPoint, nil
+	r.retryMu.Lock()
+	defer r.retryMu.Unlock()
+	return r.watch[serverID]
 }
 
 // reportedWritable is the Monitor's hook: serverID's live report, taken at
-// at, reads MySQL up with read_only OFF. It runs on a goroutine of its
-// own (the Monitor's report path does not wait for the store or startMu)
-// and only reads what that server is the old master of.
+// at, reads MySQL up with read_only OFF. It starts nothing for a server
+// that is no old master of a partly done promote (decided from memory),
+// and at most one note runs at a time (a report that finds one running
+// starts nothing: the next one does), so a stalled store holds one
+// goroutine, not one per report.
 func (r *Runner) reportedWritable(serverID int64, at time.Time) {
+	if !r.watching(serverID) {
+		return
+	}
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
 		return
 	}
+	r.retryMu.Lock()
+	if r.noteBusy {
+		r.retryMu.Unlock()
+		r.mu.Unlock()
+		return
+	}
+	r.noteBusy = true
+	r.retryMu.Unlock()
 	r.wg.Add(1)
 	r.mu.Unlock()
 	go func() {
 		defer r.wg.Done()
+		defer func() {
+			r.retryMu.Lock()
+			r.noteBusy = false
+			r.retryMu.Unlock()
+		}()
 		r.onWritableReport(serverID, at)
 	}()
 }
 
 // onWritableReport notes a live report of serverID that reads it writable,
-// taken at at: as evidence for the newest promote it is the old master of,
-// and, while that promotion's quarantine is still pending, as the P160 line
-// of its job.
+// taken at at, as evidence for the newest promote it is the old master of.
 func (r *Runner) onWritableReport(serverID int64, at time.Time) {
+	if r.reportLookupHook != nil {
+		r.reportLookupHook(serverID)
+	}
 	prom, err := r.d.Store.PromotionByOldMaster(serverID)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
@@ -169,14 +256,19 @@ func (r *Runner) onWritableReport(serverID int64, at time.Time) {
 	}
 	if err := r.noteOldMaster(prom.JobID, false, at); err != nil {
 		r.log.Warn("old master evidence not stored", "job", prom.JobID, "err", err)
+		return
 	}
-	if QuarantinePending(prom) {
-		r.noteOldMasterWritable(serverID, prom, at)
+	// Nothing more to learn once the job is no longer watchable.
+	if j, _, err := r.d.Store.GetJob(prom.JobID); err == nil && j.Status != store.JobQueued && j.Status != store.JobRunning &&
+		j.Status != store.JobWaiting && !watchable(j) {
+		r.retryMu.Lock()
+		delete(r.watch, serverID)
+		r.retryMu.Unlock()
 	}
 }
 
 // noteOldMasterWritable writes P160 to the job log of prom, once for each
-// promotion, when serverID, its old master, read writable in a report
+// promotion, by the step that sends its pending quarantine, when serverID, its old master, read writable in a report
 // taken at at after the promotion began (a report from before it says
 // nothing of what came after).
 func (r *Runner) noteOldMasterWritable(serverID int64, prom store.Promotion, at time.Time) {

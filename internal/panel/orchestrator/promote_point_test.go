@@ -191,33 +191,6 @@ func TestEvidencePlanned(t *testing.T) {
 		h.f(g.m.id, at)
 		e.waitFor("evidence stored", func() bool { return e.evidenceAt(id) != nil })
 	})
-	t.Run("direct read", func(t *testing.T) {
-		g := newPromoteRig(t)
-		e := g.e
-		id, _, _ := g.sentUnanswered(t, false)
-		g.m.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID, ReadOnly: true,
-			SuperReadOnly: true, TLSAvailable: true})
-		if ok, err := e.r.OldMasterOpened(id); err != nil || ok {
-			t.Fatalf("OldMasterOpened with the old master locked = %v, %v; want false", ok, err)
-		}
-		g.m.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID, TLSAvailable: true})
-		if ok, err := e.r.OldMasterOpened(id); err != nil || !ok {
-			t.Fatalf("OldMasterOpened with the old master read writable = %v, %v; want true", ok, err)
-		}
-		if e.evidenceAt(id) == nil {
-			t.Fatal("the direct read stored no evidence")
-		}
-	})
-	t.Run("direct read, read-only", func(t *testing.T) {
-		g := newPromoteRig(t)
-		e := g.e
-		id, _, _ := g.sentUnanswered(t, false)
-		g.m.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID, ReadOnly: true,
-			SuperReadOnly: true, TLSAvailable: true})
-		if ok, _ := e.r.OldMasterOpened(id); ok || e.evidenceAt(id) != nil {
-			t.Fatal("evidence from a read-only old master")
-		}
-	})
 	t.Run("lock record proven gone", func(t *testing.T) {
 		g := newPromoteRig(t)
 		e := g.e
@@ -592,5 +565,177 @@ func TestQuarantinedCandidateUlangiEndsPromote(t *testing.T) {
 		CandidateServerID: g.b.id, Mode: proto.PromoteEmergency})
 	if err != nil && strings.Contains(err.Error(), "belum tuntas") {
 		t.Fatalf("a new promote is refused as unfinished: %v", err)
+	}
+}
+
+// TestPageViewMakesNoReadOfOldMaster: OldMasterOpened (what a GET of the
+// job page or the old master's page asks) only reports what is stored: no
+// call to the old master, no write of the job's params. Evidence from a
+// live report shows on the next view.
+func TestPageViewMakesNoReadOfOldMaster(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	id, sent, _ := g.sentUnanswered(t, false)
+	g.m.silence("mysql.status")
+	params := e.paramsOf(id)
+	marks := g.marks()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if ok, err := e.r.OldMasterOpened(id); err != nil || ok {
+			t.Errorf("OldMasterOpened = %v, %v; want false", ok, err)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OldMasterOpened waited for the silent old master")
+	}
+	g.wantNoCommands(t, marks)
+	if got := e.paramsOf(id); got != params {
+		t.Fatalf("a view wrote the job's params:\n%s\nwas %s", got, params)
+	}
+	e.r.onWritableReport(g.m.id, sent.Add(time.Minute))
+	if ok, _ := e.r.OldMasterOpened(id); !ok {
+		t.Fatal("evidence from a live report does not show on the next view")
+	}
+}
+
+// TestWritableReportHookIsBounded: the hook starts no goroutine and reads
+// no store for a server that is no old master of a partly done promote;
+// while one note runs, further reports start nothing.
+func TestWritableReportHookIsBounded(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	var looked atomic.Int32
+	e.r.reportLookupHook = func(int64) { looked.Add(1) }
+	id, sent, _ := g.sentUnanswered(t, false)
+	at := sent.Add(time.Minute)
+	e.r.reportedWritable(g.b.id, at) // a replica, not an old master
+	e.r.reportedWritable(g.d.id, at)
+	e.r.wg.Wait()
+	if n := looked.Load(); n != 0 {
+		t.Fatalf("%d lookups for servers with no partly done promote", n)
+	}
+	// A stalled note: reports meanwhile start nothing.
+	e.r.retryMu.Lock()
+	e.r.noteBusy = true
+	e.r.retryMu.Unlock()
+	for range 50 {
+		e.r.reportedWritable(g.m.id, at)
+	}
+	e.r.wg.Wait()
+	if n := looked.Load(); n != 0 {
+		t.Fatalf("%d lookups while a note was running", n)
+	}
+	e.r.retryMu.Lock()
+	e.r.noteBusy = false
+	e.r.retryMu.Unlock()
+	e.r.reportedWritable(g.m.id, at)
+	e.waitFor("evidence stored", func() bool { return e.evidenceAt(id) != nil })
+	if n := looked.Load(); n != 1 {
+		t.Fatalf("%d lookups, want 1", n)
+	}
+}
+
+// TestEvidenceNotLostWhileJobActive: a report that arrives while the job
+// runs is applied when the job ends partial, with no later report.
+func TestEvidenceNotLostWhileJobActive(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	id, _, release := g.sentUnanswered(t, false)
+	close(release)
+	e.waitFor("agent job ended", func() bool {
+		s, ok := g.c.jobs.Status(g.c.lastJob())
+		return ok && s.State != "running"
+	})
+	candStatus(g.c, false, new(false))
+	hold := make(chan struct{})
+	sends := g.c.count("mysql.promote")
+	g.c.job("mysql.promote", func(j *jobs.Job, _ json.RawMessage) (any, error) {
+		select {
+		case <-hold:
+		case <-j.Context().Done():
+		}
+		return nil, &commands.ParamError{Msg: "promote ditolak"}
+	})
+	if err := e.r.Retry(id, JobAck{}); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	e.waitFor("promote resent", func() bool { return g.c.count("mysql.promote") > sends })
+	e.r.onWritableReport(g.m.id, time.Now().Add(time.Second))
+	if e.evidenceAt(id) != nil {
+		t.Fatal("evidence stored into a running job")
+	}
+	close(hold)
+	e.waitJob(id, store.JobPartial)
+	e.waitFor("evidence applied at the end of the job", func() bool { return e.evidenceAt(id) != nil })
+}
+
+// TestPendingQuarantineP160OnlyWhenSent: P160 says "karantina dikirim
+// sekarang", so it is written only in the step that sends a pending
+// quarantine, never by a report alone and never when nothing is sent.
+func TestPendingQuarantineP160OnlyWhenSent(t *testing.T) {
+	t.Run("a report while the quarantine is pending", func(t *testing.T) {
+		g := pendingRig(t, nil)
+		e := g.e
+		id := g.promotion().JobID
+		e.r.onWritableReport(g.m.id, time.Now().Add(time.Minute))
+		if strings.Contains(e.jobLog(id), "karantina dikirim sekarang") {
+			t.Fatalf("P160 written with nothing sent:\n%s", e.jobLog(id))
+		}
+	})
+	t.Run("nothing owed", func(t *testing.T) {
+		g := pendingRig(t, nil)
+		e := g.e
+		id := g.promotion().JobID
+		g.m.attach()
+		g.h.set(g.m.id, writableMaster(time.Now()))
+		e.r.OnOnline(g.m.id)
+		e.waitFor("quarantine recorded", func() bool { return !g.pending() })
+		e.r.writableNoted = nil
+		before := strings.Count(e.jobLog(id), "karantina dikirim sekarang")
+		if e.r.sendPendingQuarantine(g.m.id) {
+			t.Fatal("sent with nothing owed")
+		}
+		if n := strings.Count(e.jobLog(id), "karantina dikirim sekarang"); n != before {
+			t.Fatalf("P160 written by a step that sent nothing (%d, was %d)", n, before)
+		}
+	})
+}
+
+// TestFailurePathBoxStateWinsP172: on the failure path, with no "Teruskan
+// promote" behind it, the decision box state still wins over what the
+// candidate reports.
+func TestFailurePathBoxStateWinsP172(t *testing.T) {
+	c := newContinueRig(t)
+	e := c.e
+	sent := time.Now().Add(-time.Minute)
+	e.setState(c.id, func(st *jobState) {
+		st.PromoteSent, st.PromoteUnanswered, st.PromoteSentAt = true, true, &sent
+		st.CandidatePort = 3306
+	})
+	var reads atomic.Int32
+	status := proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: ownCandidateGTID, ReadOnly: true, SuperReadOnly: true,
+		TLSAvailable: true}
+	c.c.on("mysql.status", func(json.RawMessage) (any, error) {
+		s := status
+		if reads.Add(1) > 1 { // the first read is Ulangi's verdict: writable
+			s.PromoteRequest, s.HeldSince = new(false), time.Now().Add(-time.Hour).Unix()
+		} else {
+			s.ReadOnly, s.SuperReadOnly = false, false
+		}
+		return s, nil
+	})
+	c.c.job("mysql.promote", func(*jobs.Job, json.RawMessage) (any, error) {
+		return nil, &commands.ParamError{Msg: "promote ditolak"}
+	})
+	c.m.fail("mysql.unlockPromote", unlockOwnWords)
+	if err := e.r.Retry(c.id, JobAck{Confirmed: true, BackupAck: true}); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	j, _ := e.waitJob(c.id, store.JobFailed)
+	if j.Error != wantP172 {
+		t.Fatalf("job error = %q\nwant P172 %q", j.Error, wantP172)
 	}
 }

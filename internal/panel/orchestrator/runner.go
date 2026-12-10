@@ -243,6 +243,16 @@ type Runner struct {
 	// read writable when its pending quarantine was sent); guarded by
 	// retryMu. Not kept across a restart: one more line at most.
 	writableNoted map[int64]bool
+	// The evidence of an opened old master (promote_point.go), guarded by
+	// retryMu: watch holds the old masters of a partly done promote (loaded
+	// once, kept by setJob and Resume); noteBusy is set while one note runs;
+	// deferredOpened holds a report that came while its job was active.
+	// reportLookupHook is a test seam.
+	watch            map[int64]bool
+	watchLoaded      bool
+	noteBusy         bool
+	deferredOpened   map[string]time.Time
+	reportLookupHook func(serverID int64)
 	// debtMu: one end request of an owed approval at a time
 	// (payApprovalDebt).
 	debtMu sync.Mutex
@@ -1609,6 +1619,9 @@ func (r *Runner) resumeJobs(ctx context.Context) []store.Job {
 			!errors.Is(err, store.ErrJobFinished) {
 			r.log.Warn("fail job on resume", "job", j.ID, "err", err)
 		}
+		if isPromote(j.Kind) {
+			r.watchPromote(j.ID)
+		}
 		if _, err := r.d.Store.AppendJobLog(j.ID, "error", resumeError, now); err != nil {
 			r.log.Warn("job log", "job", j.ID, "err", err)
 		}
@@ -2378,6 +2391,12 @@ func (jr *jobRun) setJob(status, errMsg string) bool {
 	}
 	jr.r.d.Publish("job_update", map[string]any{"id": jr.job.ID, "kind": jr.job.Kind, "server_id": jr.job.ServerID,
 		"status": status, "step": jr.idx, "error": errMsg})
+	if isPromote(jr.job.Kind) && (status == store.JobPartial || status == store.JobFailed) {
+		// A promote left half done: its old master's reports are looked at,
+		// and one that came while the job ran is applied now.
+		jr.r.watchPromote(jr.job.ID)
+		jr.r.applyDeferredOpened(jr.job.ID)
+	}
 	return true
 }
 

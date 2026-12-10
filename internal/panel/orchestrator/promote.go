@@ -1065,7 +1065,6 @@ func (jr *jobRun) promoteFailed() string {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(jr.lj.ctx), cancelTimeout)
 	defer cancel()
 	if !jr.st.PastPoint && jr.st.PromoteSent {
-		continued := jr.st.ContinueStanding
 		rd := jr.r.promoteSentRead(ctx, jr.job, jr.st)
 		switch rd.verdict {
 		case sentUnreadable:
@@ -1098,14 +1097,14 @@ func (jr *jobRun) promoteFailed() string {
 				jr.setPromotionStatus(promotionPartial)
 				return store.JobPartial
 			}
-			// A refused "Teruskan promote" that changed nothing, with the
-			// decision box applying: the job ends with P172, as Ulangi
-			// does (failSentOver), not with T13b's way out through
+			// A failed attempt (a refused "Teruskan promote" included) that
+			// changed nothing, with the decision box applying: the job ends
+			// with P172, as Ulangi does (failSentOver), not with T13b's way out through
 			// "Buka kunci promote" nor with the agent's words alone. With
 			// no box, a candidate that reports a promote record, a hold or
 			// a quarantine pin ends with P186, as Ulangi does.
 			box := false
-			if continued && jr.job.Kind == KindPromotePlanned {
+			if jr.job.Kind == KindPromotePlanned {
 				if b, err := jr.r.unsentBoxHolds(jr.job.ID); err == nil && b {
 					box = true
 					jr.failText = (&PromoteSentError{Code: PromoteSentOverPlannedBox,
