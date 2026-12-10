@@ -232,6 +232,14 @@ type ReadOnlyParams struct {
 	On bool `json:"on"`
 }
 
+// ReadOnlyResult is the answer to mysql.setReadOnly when it has something
+// to say; without a warning the answer carries no result, as before.
+type ReadOnlyResult struct {
+	// Warning is set when "on" held the server (a promote record on a
+	// replica) and skip_replica_start could not be stored.
+	Warning string `json:"warning,omitempty"`
+}
+
 // RestartResult is the answer to mysql.restart.
 type RestartResult struct {
 	TookMs int64 `json:"took_ms"`
@@ -453,6 +461,9 @@ type HoldCandidateResult struct {
 	SuperReadOnly bool   `json:"super_read_only"`
 	GTIDExecuted  string `json:"gtid_executed"`
 	HeldSince     int64  `json:"held_since"`
+	// Warning is set when the server is held but skip_replica_start could
+	// not be stored (an agent without this field never sets it).
+	Warning string `json:"warning,omitempty"`
 }
 
 // Promotion modes of mysql.promote.

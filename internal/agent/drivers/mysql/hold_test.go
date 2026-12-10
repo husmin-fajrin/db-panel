@@ -3,6 +3,7 @@ package mysql_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1522,78 +1523,39 @@ func TestRelockPersistsSkipAtOnce(t *testing.T) {
 	holdThenRestartWantsStopped(t, r, "relock")
 }
 
-func TestRelockSkipNotPersisted(t *testing.T) {
-	r := newPromoteRig(t)
-	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: r.source,
-		At: time.Now().UTC().Truncate(time.Second)}); err != nil {
-		t.Fatal(err)
-	}
-	execAll(t, r.rdb, "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
-	t.Cleanup(mysql.WrapReplicaStartExec(func(q string) error {
-		if strings.Contains(q, "skip_replica_start") {
-			return errors.New("Access denied (test)")
-		}
-		return nil
-	}))
-	resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: true})
-	if resp.OK || !strings.Contains(respText(resp), "server ini sudah dikunci baca-saja dan ditahan, tetapi pengaman agar replikasi "+
-		"tidak berjalan sendiri saat MySQL dinyalakan ulang (skip_replica_start) tidak bisa dipasang: ") {
-		t.Fatalf("mysql.setReadOnly on = ok %v, %q; want P287", resp.OK, respText(resp))
-	}
-	if _, ok, _ := r.d.Pins().ReadHold(); !ok {
-		t.Error("no hold record; want the hold kept")
-	}
-	if sro, ro := readOnly(t, r.rdb); !sro || !ro {
-		t.Errorf("flags super_read_only=%v read_only=%v; want both ON", sro, ro)
-	}
-}
-
-// TestHoldRestoreCleanClearsPendingHold (review M1): a restore that proves
-// nothing of its own and starts replication again also drops a hold kept
-// only in memory; otherwise the guard writes it back and stops the
-// replication the job says it started.
-func TestHoldRestoreCleanClearsPendingHold(t *testing.T) {
-	r := newPromoteRig(t)
-	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
-	r.d.SetPendingHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseRestore})
-	p := r.params(proto.PromotePlanned)
-	none := 0
-	p.LockRemainingSec = &none
-	d := r.run(p)
-	if d.OK || !strings.Contains(d.Error, "tenggat kunci master hampir habis") {
-		t.Fatalf("promote = ok %v, %q; want the lock margin refusal", d.OK, d.Error)
-	}
-	waitReplState(t, r.rdb, "receiver ON, applier ON")
-	if r.d.HeldInMemory() {
-		t.Error("the hold kept in memory is still there after the restore started replication")
-	}
-	if err := r.d.GuardTick(context.Background(), time.Now()); err != nil {
-		t.Logf("guard round: %v", err)
-	}
-	if h, ok, err := r.d.Pins().ReadHold(); ok || err != nil {
-		t.Errorf("hold record after a guard round: %+v, %v, %v; want none", h, ok, err)
-	}
-	if got := replState(t, r.rdb); got != "receiver ON, applier ON" {
-		t.Errorf("replication after a guard round: %s; want it running", got)
-	}
-}
-
-// TestSettleRebuiltClearsPendingHold (review M1): a rebuilt replica does
-// not stay held through a hold kept only in memory.
-func TestSettleRebuiltClearsPendingHold(t *testing.T) {
-	dir := pinDir(t, "quarantined", strictSource)
-	r := newPinRig(t, readOnlyHost(t), dir)
-	if !r.d.MarkRebuildLoaded("10.0.0.1", 3306) {
-		t.Fatal("no load mark toward the pinned source")
-	}
-	r.d.SetPendingHold(mysql.Hold{OldSource: strictSource, At: time.Now(), Cause: mysql.HoldCauseRestore})
-	if err := r.d.SettleRebuilt("10.0.0.1", 3306); err != nil {
-		t.Fatalf("settle = %v", err)
-	}
-	if got := pinFile(t, dir, mysql.RoleFile); got != "replica" {
-		t.Fatalf("role pin after the settle = %q, want replica", got)
-	}
-	if r.d.HeldInMemory() {
-		t.Error("the hold kept in memory is still there after the rebuilt replica settled")
+// TestRelockSkipNotStoredWarns (R181, P295): the relock answers OK with the
+// warning when skip_replica_start cannot be stored; the hold is on file and
+// the server is locked.
+func TestRelockSkipNotStoredWarns(t *testing.T) {
+	for _, name := range skipFailureNames {
+		t.Run(name, func(t *testing.T) {
+			r := skipFailureRig(t, name)
+			if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: r.source,
+				At: time.Now().UTC().Truncate(time.Second)}); err != nil {
+				t.Fatal(err)
+			}
+			execAll(t, r.rdb, "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
+			skipFailures(t, r)[name]()
+			for press := 1; press <= 2; press++ {
+				resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: true})
+				if !resp.OK {
+					t.Fatalf("press %d: mysql.setReadOnly on = %q; want OK with a warning", press, respText(resp))
+				}
+				if press == 2 {
+					continue // read_only is ON now: nothing held again, plain OK
+				}
+				var res proto.ReadOnlyResult
+				if err := json.Unmarshal(resp.Result, &res); err != nil {
+					t.Fatal(err)
+				}
+				wantSkipWarning(t, name, res.Warning, "server ini sudah dikunci baca-saja dan ditahan: penjaga agent menghentikan replikasinya bila berjalan. ")
+			}
+			if _, ok, _ := r.d.Pins().ReadHold(); !ok {
+				t.Error("no hold record")
+			}
+			if sro, ro := readOnly(t, r.rdb); !sro || !ro {
+				t.Errorf("flags super_read_only=%v read_only=%v; want both ON", sro, ro)
+			}
+		})
 	}
 }

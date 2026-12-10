@@ -70,24 +70,25 @@ func holdRefusal(cause string) error {
 	return &commands.ParamError{Msg: fmt.Sprintf(textHoldRefused, cause)}
 }
 
-// textHoldNoSkip is P286 (not in the spec): mysql.holdCandidate stopped
-// replication, locked the server and wrote the hold record, but
-// skip_replica_start could not be persisted. %s is the cause.
-const textHoldNoSkip = "server ini sudah ditahan (replikasi dihentikan, kedua bendera ON, catatan tahan tertulis), tetapi pengaman " +
-	"agar replikasi tidak berjalan sendiri saat MySQL dinyalakan ulang (skip_replica_start) tidak bisa dipasang: %s. " +
-	"Penjaga agent mencoba memasangnya lagi di tiap putaran; sampai terpasang, jangan nyalakan ulang MySQL di server ini"
+// textHoldSkipWarning is P294 (not in the spec; R181): the warning of
+// mysql.holdCandidate's OK answer when skip_replica_start could not be
+// stored. %s is the cause. True whatever the cause: the guard stops
+// replication found running on a held replica at each of its rounds
+// (guardHeld) whether or not the value is stored.
+const textHoldSkipWarning = "server ini sudah ditahan: replikasi dihentikan dan kunci baca-saja terpasang. Pengaman agar replikasi " +
+	"tidak berjalan sendiri sesudah MySQL dinyalakan ulang (skip_replica_start) tidak bisa disimpan: %s. Bila MySQL di server " +
+	"ini dinyalakan ulang, replikasinya berjalan lagi sampai penjaga agent menghentikannya pada putaran berikutnya"
 
-// textRelockNoSkip is P287 (not in the spec): mysql.setReadOnly on locked a
-// replica over a promote record and wrote the hold record, but
-// skip_replica_start could not be persisted. %s is the cause.
-const textRelockNoSkip = "server ini sudah dikunci baca-saja dan ditahan, tetapi pengaman agar replikasi tidak berjalan sendiri " +
-	"saat MySQL dinyalakan ulang (skip_replica_start) tidak bisa dipasang: %s. Penjaga agent mencoba memasangnya lagi di tiap " +
-	"putaran; sampai terpasang, jangan nyalakan ulang MySQL di server ini"
+// textRelockSkipWarning is P295 (not in the spec; R181): the same for
+// mysql.setReadOnly on over a promote record, which holds the server but
+// leaves stopping a running replication to the guard. %s is the cause.
+const textRelockSkipWarning = "server ini sudah dikunci baca-saja dan ditahan: penjaga agent menghentikan replikasinya bila berjalan. " +
+	"Pengaman agar replikasi tidak berjalan sendiri sesudah MySQL dinyalakan ulang (skip_replica_start) tidak bisa disimpan: %s. " +
+	"Bila MySQL di server ini dinyalakan ulang, replikasinya berjalan lagi sampai penjaga agent menghentikannya pada putaran berikutnya"
 
-// holdNoSkipRefusal is the answer when the hold is on file and
-// skip_replica_start could not be persisted (cause err).
-func holdNoSkipRefusal(format string, err error) error {
-	return &commands.ParamError{Msg: fmt.Sprintf(format, cutText(err.Error(), maxPeerErr))}
+// skipWarning is format (P294 or P295) with the cause err, cut.
+func skipWarning(format string, err error) string {
+	return fmt.Sprintf(format, cutText(err.Error(), maxPeerErr))
 }
 
 // persistSkipForHold makes MySQL's next start leave replication stopped
@@ -207,9 +208,11 @@ func (d *Driver) holdCandidate(ctx context.Context, h Host) (proto.HoldCandidate
 	}
 	// skip_replica_start is persisted before the command answers: a MySQL
 	// restart in the window before the guard's next round would start the
-	// channel this command stopped (review M2). The hold stays on a failure.
+	// channel this command stopped (review M2). A failure is a warning in the
+	// OK answer (R181): the server is held either way.
 	if err := d.persistSkipForHold(ctx, h); err != nil {
-		return res, holdNoSkipRefusal(textHoldNoSkip, err)
+		res.Warning = skipWarning(textHoldSkipWarning, err)
+		d.warn("candidate held, but skip_replica_start could not be stored", "err", err)
 	}
 	var gtid string
 	if err := conn.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only, @@global.gtid_executed").

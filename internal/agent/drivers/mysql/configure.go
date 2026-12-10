@@ -114,8 +114,15 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		if p.On && d.pins != nil && d.pins.Role() == roleReplica {
 			beforeLock = d.relockHold
 		}
-		if err := setReadOnlyWith(ctx, h, p.On, checkSource, beforeLock); err != nil {
+		warning, err := setReadOnlyWith(ctx, h, p.On, checkSource, beforeLock)
+		if err != nil {
 			return nil, err
+		}
+		if warning != "" {
+			if d.Logger != nil {
+				d.Logger.Warn("mysql read-only set on; the hold is not fully set", "warning", warning)
+			}
+			return proto.ReadOnlyResult{Warning: warning}, nil
 		}
 		if d.Logger != nil {
 			d.Logger.Info("mysql read-only set", "on", p.On)
@@ -707,38 +714,39 @@ func SetReadOnly(ctx context.Context, h Host, on bool) error {
 
 // setReadOnly is SetReadOnly; checkSource false skips refuseOnSource.
 func setReadOnly(ctx context.Context, h Host, on, checkSource bool) error {
-	return setReadOnlyWith(ctx, h, on, checkSource, nil)
+	_, err := setReadOnlyWith(ctx, h, on, checkSource, nil)
+	return err
 }
 
 // setReadOnlyWith is setReadOnly; beforeLock, when set, runs on the same
 // connection pool before the lock statements of on.
-func setReadOnlyWith(ctx context.Context, h Host, on, checkSource bool, beforeLock func(context.Context, *sql.DB) error) error {
+func setReadOnlyWith(ctx context.Context, h Host, on, checkSource bool, beforeLock func(context.Context, *sql.DB) error) (warning string, err error) {
 	db, err := openAdmin(ctx, h)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer db.Close()
 	if !on {
 		if checkSource {
 			if err := refuseOnSource(ctx, db); err != nil {
-				return err
+				return "", err
 			}
 		}
-		return OpenWrites(ctx, db)
+		return "", OpenWrites(ctx, db)
 	}
-	// A failure of beforeLock (the hold's skip_replica_start) is answered
-	// after the lock statements ran: the server is locked either way.
+	// A failure of beforeLock (the hold's skip_replica_start) is a warning
+	// in the OK answer, given after the lock statements ran (R181).
 	var holdErr error
 	if beforeLock != nil {
 		holdErr = beforeLock(ctx, db)
 	}
 	for _, q := range []string{"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON"} {
 		if _, err := db.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("%s: %w", q, err)
+			return "", fmt.Errorf("%s: %w", q, err)
 		}
 	}
 	if holdErr != nil {
-		return holdNoSkipRefusal(textRelockNoSkip, holdErr)
+		return skipWarning(textRelockSkipWarning, holdErr), nil
 	}
-	return nil
+	return "", nil
 }

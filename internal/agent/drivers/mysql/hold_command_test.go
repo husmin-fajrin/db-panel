@@ -8,6 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -963,27 +965,76 @@ func TestHoldCandidatePersistsSkipAtOnce(t *testing.T) {
 	holdThenRestartWantsStopped(t, r, "hold")
 }
 
-// TestHoldCandidateSkipNotPersisted (P286): the hold is on file, the
-// answer is a refusal that says what is held and what is not persisted.
-func TestHoldCandidateSkipNotPersisted(t *testing.T) {
-	r := newPromoteRig(t)
-	t.Cleanup(mysql.WrapReplicaStartExec(func(q string) error {
-		if strings.Contains(q, "skip_replica_start") {
-			return errors.New("Access denied (test)")
-		}
-		return nil
-	}))
-	resp := r.holdResp()
-	if resp.OK || !strings.Contains(respText(resp), "server ini sudah ditahan (replikasi dihentikan, kedua bendera ON, catatan tahan tertulis), "+
-		"tetapi pengaman agar replikasi tidak berjalan sendiri saat MySQL dinyalakan ulang (skip_replica_start) tidak bisa dipasang: ") ||
-		!strings.Contains(respText(resp), "Access denied (test)") {
-		t.Fatalf("hold = ok %v, %q; want P286", resp.OK, respText(resp))
+// skipFailures are three causes of a failed store of skip_replica_start:
+// access denied, persisted_globals_load=OFF (the store goes through and the
+// read-back of the load flag fails) and the replica-start-off file that
+// cannot be read.
+var skipFailureNames = []string{"access denied", "globals off", "file unreadable"}
+
+func skipFailures(t *testing.T, r *promoteRig) map[string]func() {
+	return map[string]func(){
+		"access denied": func() {
+			t.Cleanup(mysql.WrapReplicaStartExec(func(q string) error {
+				if strings.Contains(q, "skip_replica_start") {
+					return errors.New("Access denied (test)")
+				}
+				return nil
+			}))
+		},
+		"globals off": func() {}, // the rig starts with it OFF (skipFailureRig)
+		"file unreadable": func() {
+			if err := os.MkdirAll(filepath.Join(r.dir, mysql.ReplicaStartOffFile), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
 	}
-	if _, ok := r.holdRecord(); !ok {
-		t.Error("no hold record; want the hold kept")
+}
+
+// skipFailureRig is the rig for cause name.
+func skipFailureRig(t *testing.T, name string) *promoteRig {
+	if name == "globals off" {
+		return newPromoteRigOpts(t, testmysql.Options{ExtraArgs: []string{"--persisted-globals-load=OFF"}})
 	}
-	if !replicaStopped(t, r.rdb) {
-		t.Error("replication runs after the refusal; want it stopped")
+	return newPromoteRig(t)
+}
+
+// wantSkipWarning checks an OK answer's warning: the first words, the cause
+// and the restart clause.
+func wantSkipWarning(t *testing.T, what, warning, lead string) {
+	t.Helper()
+	if !strings.HasPrefix(warning, lead) || !strings.Contains(warning, "(skip_replica_start) tidak bisa disimpan: ") ||
+		!strings.HasSuffix(warning, "replikasinya berjalan lagi sampai penjaga agent menghentikannya pada putaran berikutnya") {
+		t.Errorf("%s: warning %q; want it to start %q and carry the cause and the restart clause", what, warning, lead)
+	}
+}
+
+// TestHoldCandidateSkipNotStoredWarns (R181, P294): a failed store of
+// skip_replica_start does not fail the command: OK, the hold on file, the
+// server locked, replication stopped, and the warning in the answer; a
+// second press answers OK again.
+func TestHoldCandidateSkipNotStoredWarns(t *testing.T) {
+	for _, name := range skipFailureNames {
+		t.Run(name, func(t *testing.T) {
+			r := skipFailureRig(t, name)
+			skipFailures(t, r)[name]()
+			for press := 1; press <= 2; press++ {
+				resp := r.holdResp()
+				if !resp.OK {
+					t.Fatalf("press %d: hold = %+v; want OK with a warning", press, resp.Error)
+				}
+				res := decode[proto.HoldCandidateResult](t, resp)
+				wantSkipWarning(t, name, res.Warning, "server ini sudah ditahan: replikasi dihentikan dan kunci baca-saja terpasang. ")
+				if !res.ReadOnly || !res.SuperReadOnly {
+					t.Errorf("press %d: flags %v/%v in the answer; want ON/ON", press, res.ReadOnly, res.SuperReadOnly)
+				}
+			}
+			if _, ok := r.holdRecord(); !ok {
+				t.Error("no hold record")
+			}
+			if !replicaStopped(t, r.rdb) {
+				t.Error("replication runs after the hold")
+			}
+		})
 	}
 }
 
