@@ -71,7 +71,9 @@ type fakeAgent struct {
 	name string
 	reg  *commands.Registry
 	jobs *jobs.Runner
-	conn hub.Conn
+	// abandonOnCancel: Call returns at its context's end while the handler runs on.
+	abandonOnCancel bool
+	conn            hub.Conn
 
 	mu      sync.Mutex
 	calls   []call
@@ -167,6 +169,21 @@ func (c fakeConn) Call(ctx context.Context, cmd string, params, result any) erro
 		c.fa.record(cmd, nil)
 		// The agent's answer, as the hub hands it on (Hub.Call names the server).
 		return &hub.AgentError{Err: &proto.Error{Code: proto.CodeUnknownCommand, Message: "perintah tidak dikenal: " + cmd}}
+	}
+	c.fa.mu.Lock()
+	abandon := c.fa.abandonOnCancel
+	c.fa.mu.Unlock()
+	if abandon {
+		// As a real connection: the caller gets its context's error while
+		// the agent's handler still runs.
+		done := make(chan error, 1)
+		go func() { done <- c.Conn.Call(context.WithoutCancel(ctx), cmd, params, result) }()
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	return c.Conn.Call(ctx, cmd, params, result)
 }

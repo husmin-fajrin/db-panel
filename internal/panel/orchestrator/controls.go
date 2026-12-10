@@ -51,6 +51,9 @@ func (r *Runner) StartReplica(ctx context.Context, serverID int64) (released boo
 		return false, err
 	}
 	defer release()
+	// The call is detached from the request: a client that hangs up must
+	// not release the claim while the agent's handler still runs.
+	ctx = context.WithoutCancel(ctx)
 	sctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	params := r.startReplicaParams(ctx, serverID)
@@ -90,6 +93,7 @@ func (r *Runner) Relock(ctx context.Context, serverID int64) error {
 		return err
 	}
 	defer release()
+	ctx = context.WithoutCancel(ctx) // as StartReplica: the claim outlives a hang-up
 	if err := r.refuseRelockOfOpenCandidate(ctx, serverID); err != nil {
 		return err
 	}

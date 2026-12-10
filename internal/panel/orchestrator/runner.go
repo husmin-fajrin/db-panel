@@ -361,7 +361,22 @@ func (r *Runner) Connect(ctx context.Context, serverID int64, p proto.ConnectPar
 
 // RefreshInventory re-reads the server's MySQL inventory with the account
 // its agent keeps and stores it.
+//
+// One read per server at a time (PC-2): the buttons that call it need no
+// password, so a second press while one runs gets errBusy, and the call is
+// detached from the request so a hang-up does not release the claim.
 func (r *Runner) RefreshInventory(ctx context.Context, serverID int64) (proto.ConnectResult, error) {
+	release, err := r.flight("inventory:" + fmt.Sprint(serverID))
+	if err != nil {
+		return proto.ConnectResult{}, err
+	}
+	defer release()
+	return r.readInventory(context.WithoutCancel(ctx), serverID)
+}
+
+// readInventory is RefreshInventory without the claim: the steps of a job
+// read through it, so a button's press never fails a job.
+func (r *Runner) readInventory(ctx context.Context, serverID int64) (proto.ConnectResult, error) {
 	res, _, err := r.refreshInventory(ctx, serverID)
 	return res, err
 }

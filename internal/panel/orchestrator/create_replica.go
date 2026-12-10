@@ -630,7 +630,7 @@ func hasCheck(checks []proto.Check, id, status string) bool {
 func (jr *jobRun) leftoverDatabases(ctx context.Context) ([]string, error) {
 	cctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	res, err := jr.r.RefreshInventory(cctx, jr.target())
+	res, err := jr.r.readInventory(cctx, jr.target())
 	if err != nil {
 		return nil, err
 	}
@@ -676,7 +676,7 @@ func (jr *jobRun) replicaInstall(ctx context.Context, approved bool) (outcome, e
 		jr.logf("info", "MySQL %s terpasang (%s).", agentPart(res.Version, maxShownValue), agentPart(res.Source, 300))
 	}
 	// The installer stored the dbpanel_admin account on the agent.
-	if _, err := jr.r.RefreshInventory(ctx, jr.target()); err != nil {
+	if _, err := jr.r.readInventory(ctx, jr.target()); err != nil {
 		return outcome{}, err
 	}
 	return jr.replicaPreflight(ctx, approved)
@@ -943,7 +943,7 @@ func (jr *jobRun) verifyCopyAfterReconnect(ctx context.Context) (outcome, error)
 	if err := jr.relockTarget(ctx); err != nil {
 		return outcome{}, err
 	}
-	if _, err := jr.r.RefreshInventory(ctx, jr.target()); err != nil {
+	if _, err := jr.r.readInventory(ctx, jr.target()); err != nil {
 		jr.r.log.Warn("refresh target inventory", "job", jr.job.ID, "err", logErr(err))
 	}
 	jr.st.AdminReplaced = false

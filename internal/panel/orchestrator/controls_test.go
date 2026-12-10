@@ -587,3 +587,67 @@ func TestRelockAndStartFloodIsOneCall(t *testing.T) {
 		})
 	}
 }
+
+// PC-2 rest: a press whose client hangs up 50 ms later keeps its claim until
+// the agent's call ends, so 80 such presses one after the other never have
+// more than one call in flight at the agent. The three inventory readers
+// (Refresh, resync/prepare and retry/prepare read through RefreshInventory)
+// are covered by the one claim.
+func TestHangUpDoesNotReleaseTheClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cmd   string
+		press func(ctx context.Context, e *env, id int64) error
+	}{
+		{"relock", "mysql.setReadOnly", func(ctx context.Context, e *env, id int64) error { return e.r.Relock(ctx, id) }},
+		{"start", "mysql.startReplica", func(ctx context.Context, e *env, id int64) error {
+			_, err := e.r.StartReplica(ctx, id)
+			return err
+		}},
+		{"inventory", "mysql.inventory", func(ctx context.Context, e *env, id int64) error {
+			_, err := e.r.RefreshInventory(ctx, id)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			_, topo := e.readyMaster("db-master")
+			r := e.followingReplica(topo, "a")
+			r.mu.Lock()
+			r.abandonOnCancel = true
+			r.mu.Unlock()
+			var cur, peak atomic.Int32
+			r.on(tc.cmd, func(json.RawMessage) (any, error) {
+				n := cur.Add(1)
+				for {
+					m := peak.Load()
+					if n <= m || peak.CompareAndSwap(m, n) {
+						break
+					}
+				}
+				time.Sleep(120 * time.Millisecond)
+				cur.Add(-1)
+				return proto.ReadOnlyResult{}, nil
+			})
+			var wg sync.WaitGroup
+			for i := 0; i < 80; i++ {
+				ctx, cancel := context.WithCancel(context.Background())
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					tc.press(ctx, e, r.id)
+				}()
+				time.Sleep(50 * time.Millisecond)
+				cancel()
+			}
+			wg.Wait()
+			time.Sleep(200 * time.Millisecond)
+			if peak.Load() > 1 {
+				t.Fatalf("calls in flight at the agent peaked at %d, want at most 1", peak.Load())
+			}
+			if peak.Load() == 0 {
+				t.Fatal("no press reached the agent")
+			}
+		})
+	}
+}

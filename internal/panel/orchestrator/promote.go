@@ -911,7 +911,7 @@ func (jr *jobRun) promoteSwap(ctx context.Context, _ bool) (outcome, error) {
 	// empty replica target: read it again so "Buat replika" and the old
 	// master's rebuild offer its databases. A failure leaves "Segarkan" to
 	// the user and does not fail the step.
-	if _, err := jr.r.RefreshInventory(ctx, jr.candidate()); err != nil {
+	if _, err := jr.r.readInventory(ctx, jr.candidate()); err != nil {
 		jr.logf("warn", "Inventaris MySQL %s belum diperbarui: %v. Tekan Segarkan di halaman servernya.",
 			jr.serverName(jr.candidate()), err)
 	}
@@ -1602,7 +1602,7 @@ func (r *Runner) refreshUnknownAccount(ctx context.Context, serverID int64) {
 	if r.autoInvTaken != nil {
 		r.autoInvTaken(serverID)
 	}
-	_, err = r.RefreshInventory(ctx, serverID)
+	_, err = r.readInventory(ctx, serverID)
 	if hub.NotSent(err) {
 		r.giveBackAutoInventory(serverID, taken)
 		r.log.Info("inventory not read on connect: the agent went offline first", "server_id", serverID)
