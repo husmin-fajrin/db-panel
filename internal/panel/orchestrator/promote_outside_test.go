@@ -12,9 +12,9 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
-// wantP320 is the refusal of an emergency promote over a master made
+// wantP330 is the refusal of an emergency promote over a master made
 // outside the panel; the name three times.
-const wantP320 = `Server %s melaporkan dirinya master (pin master) dan bisa ditulis, padahal ia bukan master atau replika topologi mana pun di panel, jadi mungkin sudah dijadikan master di luar panel; promote darurat ditolak agar tidak ada dua master yang bisa ditulis. Bila %s memang master baru yang dipakai aplikasi: jangan promote; memindahkan replika ke server itu dilakukan administrator MySQL, panel tidak punya langkah untuk itu. Bila %s bukan master baru: jalankan di server itu sudo dbpanel agent set-role unassigned, tunggu laporan berikutnya dari agent-nya, lalu buka halaman ini lagi.`
+const wantP330 = `Server %s melaporkan dirinya master (pin master) dan bisa ditulis, padahal ia bukan master atau replika topologi mana pun di panel, jadi mungkin sudah dijadikan master di luar panel; promote darurat ditolak agar tidak ada dua master yang bisa ditulis. Bila %s memang master baru yang dipakai aplikasi: jangan promote; memindahkan replika ke server itu dilakukan administrator MySQL, panel tidak punya langkah untuk itu. Bila %s bukan master baru: jalankan di server itu sudo dbpanel agent set-role unassigned, tunggu laporan berikutnya dari agent-nya, lalu buka halaman ini lagi.`
 
 func masterPinView(pin string) monitor.View {
 	return monitor.View{Role: store.RoleUnassigned, Status: monitor.Status{Code: monitor.StatusHealthy}, ReceivedAt: time.Now(),
@@ -31,7 +31,7 @@ func TestEmergencyRefusedByRootMadeMaster(t *testing.T) {
 	out := g.e.agent("luar", "10.0.0.9")
 	g.h.set(out.id, masterPinView("master"))
 	_, err := emergencyStart(g)
-	if want := strings.ReplaceAll(wantP320, "%s", "luar"); err == nil || err.Error() != want {
+	if want := strings.ReplaceAll(wantP330, "%s", "luar"); err == nil || err.Error() != want {
 		t.Fatalf("StartPromote = %v, want %q", err, want)
 	}
 	var we *PromoteWritableError

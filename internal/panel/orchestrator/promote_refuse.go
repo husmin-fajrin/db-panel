@@ -36,7 +36,7 @@ const (
 	textOtherWritableSilent = "Replika %s terakhir melaporkan bisa ditulis dan sekarang tidak menjawab, jadi panel tidak " +
 		"bisa memastikannya; promote ditolak, juga promote darurat. Bila Anda yakin %s bukan master: lepas dengan " +
 		"Lepas replika, lalu buka halaman ini lagi."
-	// textOtherOutside is P320: the server's name three times. Its exits
+	// textOtherOutside is P330: the server's name three times. Its exits
 	// are the ones that work with the old master dead: a pin change on that
 	// server, or the MySQL administrator for the replicas.
 	textOtherOutside = "Server %s melaporkan dirinya master (pin master) dan bisa ditulis, padahal ia bukan master atau replika " +
@@ -56,7 +56,7 @@ const (
 
 // PromoteWritableError is a promote refused over another replica.
 type PromoteWritableError struct {
-	Code string // writable (T24, P97) | writable_silent (T24b) | outside (P320) | unreadable (T24c)
+	Code string // writable (T24, P97) | writable_silent (T24b) | outside (P330) | unreadable (T24c)
 	Name string
 	// ReadOnlyOffOnly: writable, read read_only OFF with super_read_only
 	// ON (only a MySQL start leaves it): P97 in place of T24.
