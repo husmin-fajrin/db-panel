@@ -6187,7 +6187,7 @@ kunci promote mungkin berdiri, promote darurat menunggu tenggat kunci
 menjawab **Buka kunci promote**. Agent master yang disusupi bisa melaporkan
 kunci sudah terbuka. Ukuran `read_only` sesudah restart hanya diuji pada
 MySQL 8.0.46; server dengan `persisted_globals_load=OFF` mengabaikan nilai
-tersimpan. Nilai OFF yang tersimpan (`SET PERSIST`) mengalahkan
+tersimpan (untuk `skip_replica_start`, lihat "Bila promote gagal"). Nilai OFF yang tersimpan (`SET PERSIST`) mengalahkan
 `read_only=ON` yang kelak ditulis orang ke my.cnf. Master yang agent-nya
 belum diperbarui tidak menampilkan peringatan baca-saja sesudah restart.
 Replika yang tidak tersambung dan laporan terakhirnya baca-saja tidak
