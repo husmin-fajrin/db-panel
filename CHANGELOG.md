@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.93 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.94 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -119,6 +119,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.91 | C6c | Agent: calon master yang belum pernah membuka tulis, tidak tertinggal, dan tidak memuat transaksi sendiri memindahkan catatan promote lamanya ke kunci promote yang baru (P326); catatan yang dipindah tetap diperiksa seketat pembukaan pertama sampai lolos pembacaan terakhir. Teks P337 kini menyebut jalan keluar yang benar (Start replika, lalu promote lagi); teks baru P338. |
 | 0.2.92 | C7 | Agent: master lama yang dikarantina mempertahankan tanda kunci hanya untuk calon yang ia baca sendiri sudah bisa ditulis; selain itu tanda dikembalikan ke "tidak untuk siapa pun". Server karantina yang dibangun ulang tidak bisa keluar dari karantina sambil membawa tanda kunci salinan (teks baru P339, P340). Penulisan tanda yang tidak mungkin berhasil tidak lagi membuka super_read_only, dan percobaan ulang diberi jeda. |
 | 0.2.93 | C7b | Agent: server yang dimuat dari salinan (pasang replika, resync, bangun ulang) tidak lagi menyimpan tanda kunci promote milik server sumbernya; tanda salinan dikembalikan ke "tidak untuk siapa pun" sebelum pekerjaan dinyatakan berhasil, juga bila root memakai set-role di tengah penyalinan atau agent mati di tengah jalan. Teks baru P341-P344. |
+| 0.2.94 | C8 | Agent (perintah root): lock-master dan unlock-master mengosongkan tanda kunci promote, dan lock-master membaca tanda serta menulis kuncinya dalam satu langkah yang tidak bisa disela, jadi kunci yang dipasang dengan tangan tidak pernah bisa dipakai calon master sebagai kunci promote. Teks baru P316, P317, P345. |
 
 ## 0.2.0 dan sebelumnya
 
