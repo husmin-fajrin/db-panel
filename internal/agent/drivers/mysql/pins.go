@@ -58,6 +58,11 @@ const (
 	// one quarantine (the leftover set) carries it and counts only while
 	// it is the one here.
 	QuarantineIDFile = "quarantine-id"
+	// QuarantineKeepMarkerFile, beside a quarantined role pin, is the bit
+	// "the promote lock marker is kept for the candidate this agent read
+	// writable" (spec 5.3 item 3). Missing, unreadable, or a pin written by
+	// an older agent (which has no such file) all read as "no keep".
+	QuarantineKeepMarkerFile = "quarantine-keep-marker"
 )
 
 const (
@@ -546,8 +551,12 @@ func (p *Pins) SetRole(role string) error {
 	}
 	p.settled = true
 	// Root's decision on the role ends whatever was recorded for the
-	// quarantine so far, also when it pins quarantined again.
+	// quarantine so far (its id and the keep bit), also when it pins
+	// quarantined again.
 	if err := removeFile(p.path(QuarantineIDFile)); err != nil {
+		return err
+	}
+	if err := p.clearQuarantineKeepsMarker(); err != nil {
 		return err
 	}
 	if role == roleUnassigned {
@@ -1132,10 +1141,10 @@ func (p *Pins) RoleIs(role string) bool {
 // forget makes the next check read the files again (after a write).
 func (p *Pins) forget() { p.loaded = false }
 
-// removePins removes the role and the source pin, and the quarantine id
-// first.
+// removePins removes the role and the source pin, and the keep bit and the
+// quarantine id first.
 func (p *Pins) removePins() error {
-	for _, name := range []string{QuarantineIDFile, RoleFile, SourceFile, SourceAddrFile} {
+	for _, name := range []string{QuarantineKeepMarkerFile, QuarantineIDFile, RoleFile, SourceFile, SourceAddrFile} {
 		if err := os.Remove(p.path(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("hapus %s: %w", p.path(name), err)
 		}
@@ -1150,6 +1159,12 @@ func (p *Pins) removePins() error {
 func (p *Pins) writeRole(role string) error {
 	cur, ok, err := readPinFile(p.path(RoleFile))
 	if err != nil || !ok || cur != roleQuarantined || role != roleQuarantined {
+		// The keep bit goes first: a crash after it leaves a quarantine
+		// with no bit (the guard then resets the marker), never a bit
+		// under a role that is not quarantined.
+		if err := p.clearQuarantineKeepsMarker(); err != nil {
+			return err
+		}
 		if err := removeFile(p.path(QuarantineIDFile)); err != nil {
 			return err
 		}
@@ -1238,4 +1253,54 @@ func syncDir(dir string) error {
 	}
 	defer d.Close()
 	return d.Sync()
+}
+
+// keepBitValue is what the keep bit's file holds.
+const keepBitValue = "1"
+
+// SetQuarantineKeepsMarker writes the keep bit (QuarantineKeepMarkerFile):
+// "the promote lock marker is kept for the candidate this agent read
+// writable". It is written after the quarantine's role pin and only while the
+// role pin reads quarantined, so no bit ever stands under another role.
+func (p *Pins) SetQuarantineKeepsMarker() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.reload(); err != nil {
+		return err
+	}
+	if p.role != roleQuarantined {
+		return fmt.Errorf("keep bit not written: the role pin is %q, not quarantined", p.role)
+	}
+	return writePin(p.path(QuarantineKeepMarkerFile), keepBitValue)
+}
+
+// QuarantineKeepsMarker reads the keep bit: true only for a role pin that
+// reads quarantined and a bit file that holds exactly the bit. A missing
+// file (an older agent's quarantine pin has none) is false without an error;
+// a file or pin that cannot be read, or text that is not the bit, is an
+// error and the callers treat it as false: an unreadable bit never keeps a
+// marker.
+func (p *Pins) QuarantineKeepsMarker() (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.reload(); err != nil {
+		return false, err
+	}
+	if p.role != roleQuarantined {
+		return false, nil
+	}
+	v, ok, err := readPinFile(p.path(QuarantineKeepMarkerFile))
+	if err != nil || !ok {
+		return false, err
+	}
+	if v != keepBitValue {
+		return false, fmt.Errorf("%s holds %q, not the keep bit", p.path(QuarantineKeepMarkerFile), cutText(v, 20))
+	}
+	return true, nil
+}
+
+// clearQuarantineKeepsMarker removes the keep bit; none is not an error. The
+// caller holds mu.
+func (p *Pins) clearQuarantineKeepsMarker() error {
+	return removeFile(p.path(QuarantineKeepMarkerFile))
 }

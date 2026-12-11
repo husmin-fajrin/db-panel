@@ -202,6 +202,9 @@ func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams
 			return res, err
 		}
 	}
+	if mark != nil && !replaced {
+		markNobodyAtRebuildEnd(ctx, db, g, j.Logf)
+	}
 	if replaced {
 		// The master's accounts replaced this server's, and the stored one
 		// no longer logs in. Recorded before the deferred hold.end clears
@@ -574,6 +577,25 @@ func liftReadOnly(ctx context.Context, logf func(level, format string, args ...a
 	}
 	hold.mark = mark
 	return hold, nil
+}
+
+// markNobodyAtRebuildEnd writes dbp-nobody at the end of a rebuild's load,
+// on db, while the rebuild's lift still holds (hold, on g, is ended only after
+// this returns): the copy may have brought the source's promote lock marker,
+// or this server's own lock marker may have been kept by its quarantine
+// (spec 5.3 item 5). It never lifts on its own: markPromote joins the
+// rebuild's lift through g, and the rebuild's own end puts super_read_only
+// back. A failure (the stored login refused after a full copy, no
+// replication account) is only logged; the rebuilt server is a replica
+// after settleRebuilt and the marker matters only to a later promote of it.
+func markNobodyAtRebuildEnd(ctx context.Context, db *sql.DB, g *liftGate, logf func(level, format string, args ...any)) {
+	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markerBudget)
+	defer cancel()
+	if err := markPromoteFn(mctx, db, g, nobodyMarkerName, logf, false); err != nil {
+		logf("warn", "promote lock marker dbp-nobody not written at the end of the rebuild: %v", err)
+		return
+	}
+	logf("info", "promote lock marker set to dbp-nobody at the end of the rebuild")
 }
 
 // errLoadAccountWeak is T10: a load account with neither CONNECTION_ADMIN

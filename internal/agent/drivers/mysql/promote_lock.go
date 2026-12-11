@@ -814,7 +814,7 @@ func (d *Driver) unlockOpenRefusal(ctx context.Context, l PromoteLock, key strin
 	if qn, ok := errors.AsType[*quarantineNeeded](err); ok {
 		d.warn("unlock refused: another replica is a writable master with this server's transactions; quarantining",
 			"candidate", key, "new_source", qn.NewSource)
-		if _, err := d.selfQuarantine(ctx, qn.NewSource, l.ReadableAt[qn.NewSource]); err != nil {
+		if _, err := d.selfQuarantine(ctx, qn.NewSource, l.ReadableAt[qn.NewSource], false); err != nil {
 			return fmt.Errorf("replika %s sudah menjadi master yang bisa ditulis dengan transaksi server ini; karantina gagal: %w", qn.NewSource, err)
 		}
 		return &commands.ParamError{Msg: fmt.Sprintf("replika %s sudah menjadi master yang bisa ditulis dengan transaksi server ini; "+
@@ -1143,7 +1143,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		case writable != "":
 			d.warnLimited("promote lock expired but another replica is a writable master with this server's transactions; quarantining",
 				"candidate", key, "new_source", writable)
-			_, err := d.selfQuarantine(ctx, writable, l.ReadableAt[writable])
+			_, err := d.selfQuarantine(ctx, writable, l.ReadableAt[writable], false)
 			return err
 		case len(unreadable) > 0:
 			g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck)
@@ -1196,7 +1196,10 @@ func (d *Driver) guardPromotedStep(ctx context.Context, db *sql.DB, l PromoteLoc
 		return err
 	}
 	if gtidHasUUID(st.GTIDExecuted, uuid) {
-		_, err := d.selfQuarantine(ctx, key, addr)
+		// This agent's own read of the lock's candidate, writable at the
+		// lock's address with the lock's server_uuid, is what keeps the
+		// marker for it (keepsMarker).
+		_, err := d.selfQuarantine(ctx, key, addr, keepsMarker(l, st))
 		return err
 	}
 	g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck)
@@ -1266,7 +1269,7 @@ func (d *Driver) guardOpenResult(ctx context.Context, db *sql.DB, l PromoteLock,
 	if qn, ok := errors.AsType[*quarantineNeeded](err); ok {
 		d.warnLimited("promote lock expired but another replica is a writable master with this server's transactions; quarantining",
 			"candidate", key, "new_source", qn.NewSource)
-		_, err := d.selfQuarantine(ctx, qn.NewSource, l.ReadableAt[qn.NewSource])
+		_, err := d.selfQuarantine(ctx, qn.NewSource, l.ReadableAt[qn.NewSource], false)
 		return err
 	}
 	if lk, ok := errors.AsType[*listedKept](err); ok {
@@ -1380,7 +1383,29 @@ func (d *Driver) keepLock(now time.Time, key, reason string, hosts ...string) {
 // cannot be written leaves the quarantine in place. Once the pin is
 // written the start lock is written even when removing the promote lock
 // fails. The caller holds promoteMu.
-func (d *Driver) selfQuarantine(ctx context.Context, newSource, addr string) (proto.StartLockState, error) {
+//
+// The promote lock marker (spec 5.3 items 3 and 4). keepMarker is true only
+// when this server's own agent, with MySQL up, read the standing lock's
+// candidate writable at the lock's recorded address with the lock's
+// server_uuid (keepsMarker): then the marker is the candidate's to finish
+// with, and the order is the role pin, then the keep bit, with no marker
+// write and no lift. Otherwise the marker becomes dbp-nobody, decided by what
+// the flags read now: a server that is not read-only for every account is
+// marked first, with no lift, and then made read-only; a server that reads
+// read-only (or whose flags cannot be read) is made read-only for good and
+// pinned first, and marked last through the lift gate. A marker error is
+// logged and never fails the quarantine: the pin stands without the bit, and
+// the quarantine guard resets a lock marker (or one it cannot read) on each of
+// its rounds.
+//
+// A crash after each step. keepMarker: before the pin, this server is
+// still the locked master and the guard asks again; after the pin and before
+// the bit, it is quarantined with no bit, so the guard resets the marker (the
+// candidate is then refused and finishes by root's way, P264 or P308); after
+// the bit, the lock file may remain (R113) and stays harmless, and the bit
+// keeps the marker. Without keepMarker: a crash anywhere leaves no bit, and
+// the guard resets whatever lock marker is left.
+func (d *Driver) selfQuarantine(ctx context.Context, newSource, addr string, keepMarker bool) (proto.StartLockState, error) {
 	var lock proto.StartLockState
 	if d.pins == nil {
 		return lock, fmt.Errorf("karantina butuh pin peran")
@@ -1394,24 +1419,88 @@ func (d *Driver) selfQuarantine(ctx context.Context, newSource, addr string) (pr
 		return lock, err
 	}
 	defer db.Close()
+	markLast := !keepMarker
+	if !keepMarker && !flagsLocked(ctx, db) {
+		// Not read-only for every account: nothing to lift, so the marker
+		// goes first and the flags after it.
+		d.quarantineMarkNobody(ctx, db, "before the flags")
+		markLast = false
+	}
 	if err := persistReadOnly(ctx, db); err != nil {
 		return lock, err
 	}
 	if err := d.setQuarantined(newSource, addr); err != nil {
 		return lock, fmt.Errorf("MySQL sudah read-only, tetapi pin quarantined gagal ditulis: %w", err)
 	}
+	if keepMarker {
+		// After the role pin: the bit is never written under another role.
+		if err := d.pins.SetQuarantineKeepsMarker(); err != nil {
+			d.warn("quarantine written without the keep bit; the guard resets the promote lock marker", "err", err)
+		}
+	}
 	// MySQL is up and was not quarantined: there is no start to report.
 	d.startLockProved, d.qUp = true, true
-	if err := clearLock(d.pins); err != nil {
+	clearErr := clearLock(d.pins)
+	if markLast {
+		d.quarantineMarkNobody(ctx, db, "after the pin")
+	}
+	if clearErr != nil {
 		d.lockStart(ctx, h)
-		return lock, fmt.Errorf("server sudah dikarantina, tetapi kunci promosi gagal dihapus: %w", err)
+		return lock, fmt.Errorf("server sudah dikarantina, tetapi kunci promosi gagal dihapus: %w", clearErr)
 	}
 	d.guard.reset(nil)
-	d.warn("server quarantined under its new master", "new_source", newSource, "verified_addr", addr)
+	d.warn("server quarantined under its new master", "new_source", newSource, "verified_addr", addr, "marker_kept", keepMarker)
 	// The start lock first, then the notice for the panel.
 	lock = d.lockStart(ctx, h)
 	d.enqueue(proto.EventQuarantined, proto.QuarantinedEvent{NewSource: newSource})
 	return lock, nil
+}
+
+// keepsMarker reports whether st, this server's own read of the standing
+// lock l's candidate at the lock's recorded address, shows the candidate
+// writable for applications with the server_uuid the lock recorded: the one
+// read that lets a quarantine keep the promote lock marker. A lock that
+// records no server_uuid (an older agent's) never does.
+func keepsMarker(l PromoteLock, st PeerState) bool {
+	return st.Reachable && AppsWrite(st.ReadOnly) && l.CandidateUUID != "" && strings.EqualFold(st.ServerUUID, l.CandidateUUID)
+}
+
+// flagsLocked reports whether db's server reads read-only for every account
+// (both flags ON). A read that fails says nothing and counts as locked, the
+// order that never writes the marker before the flags are on.
+func flagsLocked(ctx context.Context, db *sql.DB) bool {
+	var sro, ro bool
+	if err := db.QueryRowContext(ctx, "SELECT @@global.super_read_only, @@global.read_only").Scan(&sro, &ro); err != nil {
+		return true
+	}
+	return NoWrites(ro, sro)
+}
+
+// markNobodyQuarantined writes dbp-nobody on the server db is connected to
+// for a quarantine, under the lock file's flock (spec 5.3 one rule: the
+// quarantine removes the lock file and writes dbp-nobody, never a lock
+// marker; the flock is taken before the lift gate); markPromote lifts
+// super_read_only through the lift gate only when it reads ON. It runs
+// on a context of its own so that a cancelled caller never leaves it half
+// done; a lift that is open is never left open by it. The error is the
+// caller's to log: it never fails a quarantine.
+func (d *Driver) markNobodyQuarantined(ctx context.Context, db *sql.DB) error {
+	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget)
+	defer cancel()
+	unflock, err := d.pins.flockLock()
+	if err != nil {
+		return err
+	}
+	defer unflock()
+	return markPromoteFn(mctx, db, d.liftGate(), nobodyMarkerName, d.markLogf, false)
+}
+
+// quarantineMarkNobody is markNobodyQuarantined for selfQuarantine: a failure
+// is only logged.
+func (d *Driver) quarantineMarkNobody(ctx context.Context, db *sql.DB, when string) {
+	if err := d.markNobodyQuarantined(ctx, db); err != nil {
+		d.warn("quarantine: promote lock marker dbp-nobody not written; the guard tries again", "when", when, "err", err)
+	}
 }
 
 func (d *Driver) warn(msg string, args ...any) {

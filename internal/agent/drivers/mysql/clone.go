@@ -175,6 +175,10 @@ func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *l
 	// while the mark still holds the guard off, whatever CLONE did to
 	// mysqld-auto.cnf.
 	if mark != nil {
+		// The copy brought the donor's marker: dbp-nobody replaces it while
+		// the rebuild's lift still holds (before the flags are persisted,
+		// so that no lift of the marker's own is left to put back).
+		markNobodyAtRebuildEnd(vctx, after, g, j.Logf)
 		if err := persistReadOnly(vctx, after); err != nil {
 			return res, fmt.Errorf("CLONE selesai, tetapi read-only tidak bisa dipasang lagi: %w", err)
 		}

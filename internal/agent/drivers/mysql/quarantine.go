@@ -146,7 +146,12 @@ func (d *Driver) quarantine(ctx context.Context, h Host, nm proto.PeerCred) (pro
 	}
 
 	if up {
-		lock, err := d.selfQuarantine(ctx, key, addr)
+		// The marker is kept only on this agent's own read of the lock's
+		// candidate: lockedFor (the lock names this new master) and st, read
+		// just now at the lock's recorded address (up skips the seen
+		// check), writable with the lock's server_uuid. The panel supplies
+		// nothing that counts here.
+		lock, err := d.selfQuarantine(ctx, key, addr, lockedFor && keepsMarker(l, st))
 		if err != nil {
 			return res, err
 		}
@@ -288,6 +293,9 @@ const mysqlUptimeSlack = 2
 //     error of its own, the flags not read, or a flag off and its relock
 //     failed under the lock, error 1205 included) counts; three in a row
 //     are reported as unverified (unverifiedRound).
+//  7. A round that ended with both flags on (steps 2 and 5) ends with the
+//     promote lock marker step (guardQuarantineMarker): without a keep bit
+//     it resets a lock marker, or one it cannot read, to dbp-nobody.
 //
 // The caller holds promoteMu.
 func (d *Driver) guardQuarantined(ctx context.Context, h Host, now time.Time) error {
@@ -326,6 +334,15 @@ func (d *Driver) guardQuarantined(ctx context.Context, h Host, now time.Time) er
 		return fmt.Errorf("buka sambungan MySQL: %w", err)
 	}
 	defer conn.Close()
+	// Every round that could check and (when needed) put the flags on ends
+	// with the promote lock marker step (spec 5.3 item 4), after the flags and
+	// the lift lock of the round are done with.
+	markerDue := false
+	defer func() {
+		if markerDue {
+			d.guardQuarantineMarker(ctx, db)
+		}
+	}()
 	if _, err := conn.ExecContext(ctx, "SET SESSION lock_wait_timeout = "+strconv.Itoa(guardLockWaitTimeout)); err != nil {
 		d.unverifiedRound(h, now)
 		return fmt.Errorf("SET SESSION lock_wait_timeout: %w", err)
@@ -360,6 +377,7 @@ func (d *Driver) guardQuarantined(ctx context.Context, h Host, now time.Time) er
 	off := !NoWrites(ro, sro)
 	if !off && d.guard.up && sameRun {
 		d.checkedRound()
+		markerDue = true
 		return nil
 	}
 
@@ -417,6 +435,7 @@ func (d *Driver) guardQuarantined(ctx context.Context, h Host, now time.Time) er
 	checked()
 	d.startLockProved = true
 	d.guard.up = true
+	markerDue = true
 	if off {
 		d.noteWritableAfterLoad()
 	}
@@ -441,6 +460,48 @@ func (d *Driver) guardQuarantined(ctx context.Context, h Host, now time.Time) er
 	d.warn("quarantine in effect: read-only on", "new_source", src, "flags_put_back", off)
 	d.qNotice = &proto.QuarantinedEvent{NewSource: src}
 	return nil
+}
+
+// guardQuarantineMarker is the marker step of a quarantine guard round that
+// found MySQL answering and both flags on (spec 5.3 item 4). A keep bit that
+// reads true leaves the marker alone. A bit that is missing (an older agent's
+// pin included) or unreadable keeps nothing: the marker is read first, and
+// only a lock marker, or a marker that cannot be read, is replaced by
+// dbp-nobody (through the lift gate, under the lock file's flock); dbp-nobody
+// and no marker are left, so a normal round neither writes nor lifts. A round
+// that finds a lift open, or a rebuild load running (its end writes
+// dbp-nobody itself), leaves it to the next one. Nothing here fails the round:
+// an error is logged and the next round asks again. The caller holds
+// promoteMu.
+func (d *Driver) guardQuarantineMarker(ctx context.Context, db *sql.DB) {
+	keep, err := d.pins.QuarantineKeepsMarker()
+	if err != nil {
+		d.warnLimited("quarantine guard cannot read the keep bit; the promote lock marker is not kept", "err", err)
+		keep = false
+	}
+	if keep {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
+	m, rerr := readOwnMarker(rctx, db)
+	cancel()
+	if rerr == nil && m.Kind != markerLock {
+		return
+	}
+	if d.rebuildMarked() {
+		return
+	}
+	release, free, openErr := d.liftGate().tryGuard()
+	release()
+	if openErr == nil && !free {
+		return
+	}
+	if err := d.markNobodyQuarantined(ctx, db); err != nil {
+		d.warnLimited("quarantine guard: promote lock marker not reset to dbp-nobody; asking again next round",
+			"marker_read_err", rerr, "err", err)
+		return
+	}
+	d.warnLimited("quarantine guard: promote lock marker reset to dbp-nobody", "marker_read_err", rerr)
 }
 
 // Rounds of the guard that could not check the flags (guardQuarantined,
