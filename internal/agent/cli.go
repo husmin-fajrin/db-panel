@@ -1867,11 +1867,19 @@ var panelDirMessage = "Direktori ini milik panel (ada ca.key). Pasang agent di d
 // web pin come from the file (the panel host's local-pair-token), which is
 // deleted once the agent is paired. The pin authenticates the panel, so no
 // --ca-sha256 is needed.
-// textTokenFilePaired is P363: "agent pair --token-file" refused because
-// the agent in dir is paired already (agent.yaml exists). The route is
-// install.sh's: without /etc/dbpanel/agent.yaml it releases this host's
-// server in the panel (reset-local-agent) and hands the new token over.
-const textTokenFilePaired = "agent di %s sudah dipasangkan (berkas %s ada); token tidak dikirim ke panel. Untuk memasangkan ulang agent host panel: pindahkan /etc/dbpanel/agent.yaml ke tempat lain, lalu jalankan ulang install.sh di host panel (perintah yang sama dengan bagian Pasang panel di README)."
+// textTokenFilePaired is P372 (replaces P363): "agent pair --token-file"
+// refused because the agent in dir is paired already (agent.yaml exists),
+// in install.sh's directory (config.DefaultDir). The route is install.sh's:
+// without its agent.yaml it releases this host's server in the panel
+// (reset-local-agent) and hands the new token over. Arguments: dir, the
+// agent.yaml path twice.
+const textTokenFilePaired = "agent di %s sudah dipasangkan (berkas %s ada); token tidak dikirim ke panel. Untuk memasangkan ulang agent host panel: pindahkan %s ke tempat lain, lalu jalankan ulang install.sh di host panel (perintah yang sama dengan bagian Pasang panel di README)."
+
+// textTokenFilePairedElsewhere is P373: the same refusal in a directory
+// install.sh does not pair; there the command itself goes on once
+// agent.yaml is moved aside. Arguments: dir, the agent.yaml path,
+// config.DefaultDir, dir, the agent.yaml path.
+const textTokenFilePairedElsewhere = "agent di %s sudah dipasangkan (berkas %s ada); token tidak dikirim ke panel. install.sh hanya memasangkan agent di %s. Untuk memasangkan ulang agent di %s dengan token ini: pindahkan %s ke tempat lain, lalu jalankan lagi perintah ini."
 
 func mainPairTokenFile(panelURL, path string, otherSource bool, agentAddr, dir string, stdout, stderr io.Writer) int {
 	if otherSource {
@@ -1891,7 +1899,11 @@ func mainPairTokenFile(panelURL, path string, otherSource bool, agentAddr, dir s
 	// over only while agent.yaml is absent).
 	yaml := filepath.Join(dir, "agent.yaml")
 	if _, err := os.Stat(yaml); err == nil {
-		fmt.Fprintf(stderr, textTokenFilePaired+"\n", dir, yaml)
+		if filepath.Clean(dir) == filepath.Clean(config.DefaultDir) {
+			fmt.Fprintf(stderr, textTokenFilePaired+"\n", dir, yaml, yaml)
+		} else {
+			fmt.Fprintf(stderr, textTokenFilePairedElsewhere+"\n", dir, yaml, config.DefaultDir, dir, yaml)
+		}
 		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
