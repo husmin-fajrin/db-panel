@@ -720,7 +720,8 @@ func confirmedNames(ctx context.Context, ip net.IP) []string {
 // (errWritableSinceLoad) when the guard found the server writable, or could
 // not check it, since the load began (writableAfterLoad), or when the
 // flags, read under the lift lock right before the end, are not both on
-// (a read that could not be made answers errFlagsUnread instead);
+// (a read that could not be made answers errFlagsUnread instead, and so does
+// a marker step that could not open MySQL to check the lock marker);
 // while a dbpanel agent command holds that lock it answers T12
 // (ErrLiftHeldByCommand), and when the lock file cannot be opened it names
 // the file and the cause (errLiftLockUnopenable). Once settled, the rebuild request and approval
@@ -922,7 +923,8 @@ func (d *Driver) flagsOnNow(ctx context.Context) error {
 }
 
 // errFlagsUnread is the settle's answer (F2) when it could not read the
-// flags right before the end: unlike T7 it proves nothing about the
+// flags right before the end, or could not open MySQL in its marker step to
+// check the lock marker: unlike T7 it proves nothing about the
 // server, nothing is recorded, and "Ulangi dari tahap ini" works once
 // MySQL answers again.
 type errFlagsUnread struct{ cause error }

@@ -373,8 +373,8 @@ func shortList(l nameList, k int) string {
 
 // AdviceTexts are the agent's texts that tell the operator what to run or
 // press (T7, T8a, T8b, T10, T11, T11b, T12, T13, T14, T15, T16, T17, the
-// settle's answers for a lift lock file it cannot open and for flags it
-// cannot read, and mysql.leftover's for a result it cannot store), each
+// settle's answers for a lift lock file it cannot open and for flags or
+// a lock marker it cannot read, and mysql.leftover's for a result it cannot store), each
 // with its values filled with examples, as the panel shows them: the
 // panel's tests check that its redaction leaves the advice whole.
 func AdviceTexts() []string {

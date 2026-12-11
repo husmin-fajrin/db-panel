@@ -1504,24 +1504,27 @@ func TestGuardQuietWhileAdminReplaced(t *testing.T) {
 	r.wantRelocks("three refused rounds after a login", proto.QuarantineWhileUnverified)
 }
 
-// openFailHost is a Host whose Open fails while fails is above zero, one
-// failure per call, then opens as h does.
+// openFailHost is a Host whose Open lets skip calls through first, then fails
+// while fails is above zero, one failure per call, then opens as h does.
 type openFailHost struct {
 	mysql.Host
+	skip  atomic.Int32
 	fails atomic.Int32
 }
 
 func (h *openFailHost) Open(ctx context.Context) (*sql.DB, error) {
-	if h.fails.Add(-1) >= 0 {
+	if h.skip.Add(-1) < 0 && h.fails.Add(-1) >= 0 {
 		return nil, errors.New("dial unix /var/run/mysqld/mysqld.sock: connect: connection refused")
 	}
 	return h.Host.Open(ctx)
 }
 
-// TestSettleTransientReadIsNotT7 (A-M3): the settle's own read of the
-// flags fails once (MySQL not answering): that proves nothing about the
-// flags, so the answer is F2 (retry), not T7, and nothing is recorded. The
-// next settle reads both flags on and ends the quarantine.
+// TestSettleTransientReadIsNotT7 (A-M3): MySQL does not answer once. The
+// settle opens MySQL first in its marker step, so the single failure lands
+// on that open (the flag read is covered by
+// TestSettleFlagReadFailsKeepsQuarantine). Nothing was checked, which proves
+// nothing about the flags, so the answer is F2 (retry), not T7, and nothing
+// is recorded. The next settle reads both flags on and ends the quarantine.
 func TestSettleTransientReadIsNotT7(t *testing.T) {
 	dir := pinDir(t, "quarantined", strictSource)
 	h := &openFailHost{Host: readOnlyHost(t)}
@@ -1571,6 +1574,10 @@ func TestSettleMarkerStepOpenFailsKeepsQuarantine(t *testing.T) {
 	if !r.d.MarkRebuildLoaded("10.0.0.1", 3306) {
 		t.Fatal("no load mark toward the pinned source")
 	}
+	before, rerr := mysql.ReadOwnMarker(context.Background(), db)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
 	h.fails.Store(1) // the marker step's open: the first Open of the settle
 	err := r.d.SettleRebuilt("10.0.0.1", 3306)
 	var unread = "kunci baca-saja server ini tidak bisa diperiksa sebelum karantina diakhiri ("
@@ -1583,11 +1590,53 @@ func TestSettleMarkerStepOpenFailsKeepsQuarantine(t *testing.T) {
 	if r.d.WritableAfterLoad() {
 		t.Error("a failed open recorded as writable since the load")
 	}
+	if !strings.HasSuffix(err.Error(), `); karantina tidak diakhiri dan tidak ada yang diubah. Tekan "Ulangi dari tahap ini"`) {
+		t.Errorf("settle with the marker step's open failed = %q, want F2's end", err)
+	}
 	wantMarker(t, db, "after the failed marker step", int(mysql.MarkerLock))
+	if after, rerr := mysql.ReadOwnMarker(context.Background(), db); rerr != nil || after != before {
+		t.Errorf("marker after the failed marker step = %+v, %v; want unchanged %+v", after, rerr, before)
+	}
 	if err := r.d.SettleRebuilt("10.0.0.1", 3306); err != nil {
 		t.Fatalf("second settle = %v, want the quarantine ended", err)
 	}
 	wantMarker(t, db, "after the second settle", int(mysql.MarkerNobody))
+	if got := pinFile(t, dir, mysql.RoleFile); got != "replica" {
+		t.Errorf("role pin after the second settle = %q, want replica", got)
+	}
+}
+
+// TestSettleFlagReadFailsKeepsQuarantine (A-M3): the marker step opens MySQL
+// and finds no lock marker, then the flag read's open fails once. That
+// proves nothing about the flags: F2 (retry), not T7, the quarantine is not
+// ended and nothing is recorded. The next settle reads both flags on and ends
+// the quarantine.
+func TestSettleFlagReadFailsKeepsQuarantine(t *testing.T) {
+	dir := pinDir(t, "quarantined", strictSource)
+	h := &openFailHost{Host: readOnlyHost(t)}
+	r := newPinRig(t, h, dir)
+	if !r.d.MarkRebuildLoaded("10.0.0.1", 3306) {
+		t.Fatal("no load mark toward the pinned source")
+	}
+	h.skip.Store(1)  // the marker step's open succeeds
+	h.fails.Store(1) // the flag read's open fails
+	err := r.d.SettleRebuilt("10.0.0.1", 3306)
+	const want = "kunci baca-saja server ini tidak bisa diperiksa sebelum karantina diakhiri ("
+	if err == nil || errors.Is(err, mysql.ErrWritableSinceLoad) || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("settle with a failed flag read = %v, want F2", err)
+	}
+	if !strings.HasSuffix(err.Error(), `); karantina tidak diakhiri dan tidak ada yang diubah. Tekan "Ulangi dari tahap ini"`) {
+		t.Errorf("settle with a failed flag read = %q, want F2's end", err)
+	}
+	if r.d.WritableAfterLoad() {
+		t.Error("a failed read recorded as writable since the load")
+	}
+	if got := pinFile(t, dir, mysql.RoleFile); got != "quarantined" {
+		t.Errorf("role pin after the failed read = %q, want quarantined", got)
+	}
+	if err := r.d.SettleRebuilt("10.0.0.1", 3306); err != nil {
+		t.Fatalf("second settle = %v, want the quarantine ended", err)
+	}
 	if got := pinFile(t, dir, mysql.RoleFile); got != "replica" {
 		t.Errorf("role pin after the second settle = %q, want replica", got)
 	}
