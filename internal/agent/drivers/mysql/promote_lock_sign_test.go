@@ -902,6 +902,25 @@ func TestSetReadOnlyOffSignHeldP311(t *testing.T) {
 	}
 }
 
+// TestSetReadOnlyOffSignHolderUnknownP311: when the holder of the unlock sign
+// cannot be read, P311 says "id tidak diketahui" (never "id 0", a connection
+// that does not exist); a known holder keeps its number (the test above).
+func TestSetReadOnlyOffSignHolderUnknownP311(t *testing.T) {
+	r := openRig(t)
+	restore := mysql.SetUnlockSignHolder(0)
+	defer restore()
+	const want = "tanda \"sedang membuka kunci\" di MySQL server ini dipegang sambungan lain (id tidak diketahui): agent sedang membuka kunci promote-nya sendiri, " +
+		"atau sambungan lain memakai nama itu; MySQL tidak dibuka. Coba lagi sebentar lagi; bila tetap ditolak, jalankan di server ini: " +
+		"sudo dbpanel agent unlock-master"
+	resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false})
+	if resp.OK || resp.Error == nil || resp.Error.Message != want {
+		t.Fatalf("setReadOnly off with an unreadable holder = %+v, want refused with %q", resp, want)
+	}
+	if sro, ro := readOnly(t, r.db); !sro || !ro {
+		t.Errorf("super_read_only=%v read_only=%v, want both still ON", sro, ro)
+	}
+}
+
 // TestSetReadOnlyOffLockAppearedRefuses (AG-2): a lock written after the
 // command was allowed but before it holds the flock is found by the
 // re-read: the existing lock refusal, nothing opened, the sign given up.

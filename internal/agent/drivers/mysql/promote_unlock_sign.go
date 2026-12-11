@@ -16,8 +16,14 @@ import (
 // only ever taken with GET_LOCK(sign, 0)).
 
 // textSetReadOnlySignHeld is P311 (design AG-2): mysql.setReadOnly{on:false}
-// on a master found the unlock sign held by another connection (%d).
-const textSetReadOnlySignHeld = `tanda "sedang membuka kunci" di MySQL server ini dipegang sambungan lain (id %d): agent sedang membuka kunci promote-nya sendiri, atau sambungan lain memakai nama itu; MySQL tidak dibuka. Coba lagi sebentar lagi; bila tetap ditolak, jalankan di server ini: sudo dbpanel agent unlock-master`
+// on a master found the unlock sign held by another connection (%s: its id, or
+// "tidak diketahui" when the holder could not be read; owner ruling, spec text
+// had "id %d").
+const textSetReadOnlySignHeld = `tanda "sedang membuka kunci" di MySQL server ini dipegang sambungan lain (id %s): agent sedang membuka kunci promote-nya sendiri, atau sambungan lain memakai nama itu; MySQL tidak dibuka. Coba lagi sebentar lagi; bila tetap ditolak, jalankan di server ini: sudo dbpanel agent unlock-master`
+
+// takeUnlockSign is takeSign for the unlock sign of openMasterWrites; tests
+// replace it to stand for a holder that cannot be read.
+var takeUnlockSign = takeSign
 
 // openMasterWrites is mysql.setReadOnly{on:false} on a pinned master: in
 // the lock order of openUnderSign it takes promoteMu, the unlock sign
@@ -28,9 +34,9 @@ const textSetReadOnlySignHeld = `tanda "sedang membuka kunci" di MySQL server in
 func (d *Driver) openMasterWrites(ctx context.Context, h Host) error {
 	d.promoteMu.Lock()
 	defer d.promoteMu.Unlock()
-	s, err := takeSign(ctx, h, signPromoteUnlock)
+	s, err := takeUnlockSign(ctx, h, signPromoteUnlock)
 	if held, ok := errors.AsType[signHeldError](err); ok {
-		return &commands.ParamError{Msg: fmt.Sprintf(textSetReadOnlySignHeld, held.Holder)}
+		return &commands.ParamError{Msg: fmt.Sprintf(textSetReadOnlySignHeld, holderText(held.Holder))}
 	}
 	if err != nil {
 		return err

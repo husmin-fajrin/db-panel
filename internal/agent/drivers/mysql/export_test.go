@@ -254,6 +254,16 @@ type (
 	SignHeldError = signHeldError
 )
 
+// SetUnlockSignHolder makes the unlock sign of mysql.setReadOnly{on:false}
+// read as held by a holder that could not be read (id 0).
+func SetUnlockSignHolder(holder uint64) (restore func()) {
+	old := takeUnlockSign
+	takeUnlockSign = func(_ context.Context, _ Host, sign string) (*signConn, error) {
+		return nil, signHeldError{Sign: sign, Holder: holder}
+	}
+	return func() { takeUnlockSign = old }
+}
+
 // TakeSign is takeSign.
 func TakeSign(ctx context.Context, h Host, sign string) (*SignConn, error) {
 	return takeSign(ctx, h, sign)

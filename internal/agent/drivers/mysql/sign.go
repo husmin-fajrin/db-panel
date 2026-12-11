@@ -56,6 +56,15 @@ const textSignOpenHeldRestart = "Bila tanda itu tidak kunjung lepas, mulai ulang
 const textUnlockSignSeen = `tanda "sedang membuka kunci" di MySQL master lama %s sedang dipegang (sambungan id %d): ` +
 	"agent master sedang membuka kuncinya sendiri, atau sambungan lain memakai nama itu; tulis tidak dibuka di server ini"
 
+// holderText is a sign holder's connection id for a text, "tidak diketahui"
+// when it could not be read (0): no connection has id 0.
+func holderText(holder uint64) string {
+	if holder == 0 {
+		return "tidak diketahui"
+	}
+	return strconv.FormatUint(holder, 10)
+}
+
 // openedSignRefusal is the cause of a sign not taken on a path where
 // writes are already open: P245 for a sign held by another session, the
 // error itself for anything else (a connection that could not be made
@@ -65,11 +74,7 @@ func openedSignRefusal(err error) error {
 	if !errors.As(err, &held) {
 		return err
 	}
-	holder := "tidak diketahui"
-	if held.Holder != 0 {
-		holder = strconv.FormatUint(held.Holder, 10)
-	}
-	return fmt.Errorf(textSignOpenHeldAfterOpen+". "+textSignOpenHeldRestart, holder)
+	return fmt.Errorf(textSignOpenHeldAfterOpen+". "+textSignOpenHeldRestart, holderText(held.Holder))
 }
 
 // signConn is one MySQL session of its own holding a sign: closing it
@@ -93,10 +98,7 @@ type signHeldError struct {
 }
 
 func (e signHeldError) Error() string {
-	holder := "tidak diketahui"
-	if e.Holder != 0 {
-		holder = strconv.FormatUint(e.Holder, 10)
-	}
+	holder := holderText(e.Holder)
 	switch e.Sign {
 	case signPromoteOpen:
 		return fmt.Sprintf(textSignOpenHeld, holder)
