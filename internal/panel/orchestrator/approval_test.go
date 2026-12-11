@@ -507,18 +507,33 @@ func TestCallWithinLocalApprovalMapping(t *testing.T) {
 		t.Fatalf("stopReplica refusal = %v, want P12", err)
 	}
 
-	for name, set := range map[string]func(){
-		"old agent":     func() { fa.oldAgent("mysql.rebuildApproval") },
-		"agent refuses": func() { fa.fail("mysql.rebuildApproval", "pin peran/sumber agent tidak bisa dipakai") },
+	// A slice, not a map: each case starts from the same state (the old-agent
+	// mark and the scripted reply of the case before are cleared), so the
+	// order cannot change what a case reads.
+	p12b := "Server db-old dikarantina (quarantined): langkah ini butuh persetujuan di server itu. Buka form Bangun ulang " +
+		"sebagai replika, klik Periksa lagi, jalankan perintah yang ditampilkan di server itu, lalu klik Ulangi."
+	for _, tc := range []struct {
+		name string
+		set  func()
+		want string
+	}{
+		{"old agent", func() { fa.oldAgent("mysql.rebuildApproval") }, p12b},
+		{"agent refuses", func() { fa.fail("mysql.rebuildApproval", "pin peran/sumber agent tidak bisa dipakai") },
+			"Server db-old dikarantina (quarantined): langkah ini butuh persetujuan di server itu, tetapi agent-nya tidak memberi " +
+				"kodenya. Pesan dari agent db-old (bukan dari panel): pin peran/sumber agent tidak bisa dipakai"},
 	} {
-		set()
+		fa.mu.Lock()
+		fa.unknown = nil
+		fa.mu.Unlock()
+		tc.set()
 		err = jr.call(ctx, fa.id, "mysql.stopReplica", nil, nil)
-		want := "Server db-old dikarantina (quarantined): langkah ini butuh persetujuan di server itu. Buka form Bangun ulang " +
-			"sebagai replika, klik Periksa lagi, jalankan perintah yang ditampilkan di server itu, lalu klik Ulangi."
-		if !errors.As(err, &se) || err.Error() != want {
-			t.Fatalf("%s: stopReplica refusal = %v, want P12b", name, err)
+		if !errors.As(err, &se) || err.Error() != tc.want {
+			t.Fatalf("%s: stopReplica refusal = %v, want %q", tc.name, err, tc.want)
 		}
 	}
+	fa.mu.Lock()
+	fa.unknown = nil
+	fa.mu.Unlock()
 
 	// Other errors of the agent pass in its words, labelled (spec 5.6).
 	fa.fail("mysql.startReplica", "gagal")
