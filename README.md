@@ -988,9 +988,12 @@ set-role <peran>; jadikan master hanya bila server ini tidak mengikuti
 master lain." Sesudah `ya`, perintah menulis kalimat "Peran diperbarui. …"
 yang sama.
 
-Tambahkan `--ya` untuk melewati pertanyaan itu, misalnya di skrip. **Skrip
-yang memanggil `set-role` perlu menambah `--ya`**: tanpa itu perintah
-menunggu jawaban, dan input kosong membatalkan.
+**`--ya` melewati pertanyaan di atas, dan pertanyaan itu menjaga agar dua
+server tidak sama-sama menjadi master.** Tambahkan `--ya` hanya bila seorang
+manusia sudah memeriksa apa yang ditanyakan (misalnya server lain memang
+sudah berhenti menjadi master), jangan hanya supaya skrip tidak berhenti.
+Tanpa `--ya`, input kosong atau jawaban selain `ya` membatalkan perintah
+dan tidak ada yang diubah.
 
 ```sh
 sudo dbpanel agent set-role unassigned --ya
@@ -1110,8 +1113,13 @@ Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan,
 atau apa saja untuk membatalkan:". Jawaban selain `ya` menulis
 "Dibatalkan; kunci tidak dibuka." Bila kunci berubah selagi pertanyaan
 ditampilkan, perintah berhenti dengan "Kunci promosi di server ini berubah
-selama Anda membaca; jalankan perintah ini lagi." **Skrip yang memanggil
-`unlock-master` di bawah kunci promote perlu menambah `--ya`**; dengan
+selama Anda membaca; jalankan perintah ini lagi." **`--ya` melewati
+pertanyaan itu, pertanyaan "tanda dipegang sambungan lain" di bawah, dan
+pertanyaan kunci yang tidak terbaca; ketiganya menjaga agar dua server tidak
+sama-sama menerima tulisan.** Jangan menambahkan `--ya` supaya skrip
+`unlock-master` tidak berhenti di bawah kunci promote; biarkan skrip itu
+berhenti dan selesaikan dengan tangan. Pakai `--ya` hanya bila seorang manusia
+sudah memeriksa apa yang ditanyakan. Dengan
 `--ya` perintah tidak bertanya, tetapi menulis apa yang dilewatinya
 ("Perhatian: kunci promosi untuk kandidat … dibuka tanpa memeriksa kandidat
 itu …"). Bila berkas kunci promosi tidak bisa dibaca, `unlock-master` juga
@@ -6481,12 +6489,21 @@ berdua). Kerjakan berurutan:
 3. Login sekali dari setiap browser yang akan dipakai saat gangguan (lihat
    "Login pertama"): browser itu lalu tidak terkunci oleh login salah dari
    luar.
-4. Skrip yang memanggil `set-role` perlu menambah `--ya` (lihat "Peran dan
-   sumber yang dipin").
+4. Skrip yang memanggil `set-role` kini berhenti dan bertanya sebelum
+   perubahan yang bisa menghentikan master atau membuka server yang mungkin
+   masih mengikuti master lain. Jangan menambah `--ya` hanya supaya skrip
+   lewat: `--ya` melewati pertanyaan yang menjaga agar dua server tidak
+   sama-sama menjadi master. Pakai `--ya` hanya bila seorang manusia sudah
+   memeriksa apa yang ditanyakan (lihat "Peran dan sumber yang dipin").
 5. Promote terencana kini menolak bila ada replika lain di topologi itu
    yang tidak bisa dibaca: sambungkan agentnya atau lepas replikanya dulu.
-6. Skrip yang memanggil `unlock-master` di bawah kunci promote perlu
-   menambah `--ya`.
+6. Skrip yang memanggil `unlock-master` kini berhenti dan bertanya bila
+   server dikunci untuk promote, kunci promotenya tidak terbaca, atau tanda
+   "sedang membuka kunci" dipegang sambungan lain. Jangan menambah `--ya`
+   supaya skrip lewat: `--ya` membuka MySQL tanpa memeriksa kandidat promote
+   dan tanpa tanda itu, sehingga dua server bisa menerima tulisan. Biarkan
+   skrip berhenti di keadaan itu dan selesaikan dengan tangan; pakai `--ya`
+   hanya bila seorang manusia sudah memeriksa apa yang ditanyakan.
 
 Master yang **sudah** di-restart dan kini menolak tulisan aplikasi karena
 pengaturan lama tampil **Terkunci** (bila hanya `read_only` yang menyala:
