@@ -1326,6 +1326,12 @@ func (p *Pins) dropQuarantineKeepsMarker() error {
 // record is removed only for that generation (ClearLoadMarkerPending), so
 // that a load that began after a reader read the record is never erased by
 // it.
+//
+// A set-role record that stands is kept a set-role record (review W6 m-1):
+// the load's new generation keeps roleRecordPrefix, so that the retry stays
+// the stronger one (dbp-nobody over an absent marker, whatever the role)
+// instead of falling back to the after-load rule. A load over no record, a
+// load record or a record that cannot be read writes a plain load record.
 func (p *Pins) SetLoadMarkerPending() (gen string, err error) {
 	return p.setMarkerPending("")
 }
@@ -1349,15 +1355,21 @@ func (p *Pins) SetRoleMarkerPending() (gen string, err error) {
 func IsRoleMarkerRecord(gen string) bool { return strings.HasPrefix(gen, roleRecordPrefix) }
 
 // setMarkerPending writes the record with a new generation that starts
-// with prefix.
+// with prefix; with an empty prefix, a set-role record that stands keeps its
+// kind (SetLoadMarkerPending).
 func (p *Pins) setMarkerPending(prefix string) (gen string, err error) {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		return "", fmt.Errorf("buat nomor catatan: %w", err)
 	}
-	gen = prefix + hex.EncodeToString(b)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if prefix == "" {
+		if v, ok, rerr := readPinFile(p.path(LoadMarkerPendingFile)); rerr == nil && ok && IsRoleMarkerRecord(v) {
+			prefix = roleRecordPrefix
+		}
+	}
+	gen = prefix + hex.EncodeToString(b)
 	if err := writePin(p.path(LoadMarkerPendingFile), gen); err != nil {
 		return "", err
 	}

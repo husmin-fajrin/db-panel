@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"path/filepath"
 	"testing"
@@ -75,5 +76,50 @@ func TestCLIResetMarkerHoldsSignals(t *testing.T) {
 	}
 	if !during || held() {
 		t.Errorf("hold during the step %v, after %v; want true, false", during, held())
+	}
+}
+
+// TestCLIResetMarkerFailedWritesRoleRecordOverLoadRecord (W6 m-2): set-role's
+// own marker step failed. A load's record that already stands is replaced by
+// a set-role record, so the agent's retry writes dbp-nobody over an absent
+// marker too; a set-role record that stands is kept as it is, and with no
+// record one is written.
+func TestCLIResetMarkerFailedWritesRoleRecordOverLoadRecord(t *testing.T) {
+	old := cliMySQLHost
+	cliMySQLHost = func(string) (mysql.Host, error) { return lazyHost{}, nil }
+	t.Cleanup(func() { cliMySQLHost = old })
+	oldStep := resetMarkerStep
+	resetMarkerStep = func(context.Context, mysql.Host, *mysql.Pins, string) error { return errors.New("boom") }
+	t.Cleanup(func() { resetMarkerStep = oldStep })
+	for _, c := range []struct {
+		name  string
+		setup func(*mysql.Pins) (string, error)
+		same  bool // the record written before must stay
+	}{
+		{"no record", func(*mysql.Pins) (string, error) { return "", nil }, false},
+		{"load record", func(p *mysql.Pins) (string, error) { return p.SetLoadMarkerPending() }, false},
+		{"set-role record", func(p *mysql.Pins) (string, error) { return p.SetRoleMarkerPending() }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p, err := mysql.LoadPins(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := c.setup(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			warn, ok := cliResetMarker(t.TempDir(), p, io.Discard)
+			if !ok || warn == "" {
+				t.Fatalf("ok %v, warn %q; want ok with the P343 warning", ok, warn)
+			}
+			gen, pending, rerr := p.LoadMarkerPending()
+			if !pending || rerr != nil || !mysql.IsRoleMarkerRecord(gen) {
+				t.Fatalf("record %q pending %v err %v; want a set-role record", gen, pending, rerr)
+			}
+			if c.same && gen != before {
+				t.Errorf("a set-role record that stood was replaced: %q -> %q", before, gen)
+			}
+		})
 	}
 }

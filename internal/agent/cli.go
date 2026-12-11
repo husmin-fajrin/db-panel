@@ -702,9 +702,12 @@ func cliResetMarker(dir string, p *mysql.Pins, stderr io.Writer) (warn string, o
 	if err == nil {
 		return "", true
 	}
-	// A record that stands already (a load running or one that died) is the
-	// agent's: it is left as it is, never replaced by a new generation.
-	if _, pending, rerr := p.LoadMarkerPending(); !pending || rerr != nil {
+	// A set-role record that stands already is left as it is. Any other
+	// record (a load running or one that died, whose own retry leaves an
+	// absent marker alone) is replaced by a set-role record, as is one that
+	// cannot be read (review W6 m-2); a load that ends later finds another
+	// generation and keeps it.
+	if gen, pending, rerr := p.LoadMarkerPending(); !pending || rerr != nil || !mysql.IsRoleMarkerRecord(gen) {
 		// A set-role record: the agent's retry writes dbp-nobody over an
 		// absent marker too, as this step does (review W6 rr1-1).
 		if _, perr := p.SetRoleMarkerPending(); perr != nil {

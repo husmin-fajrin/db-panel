@@ -446,3 +446,67 @@ func TestLockMasterWriteLockMarksInTheHoldOfTheLock(t *testing.T) {
 		}
 	})
 }
+
+// TestLoadRecordKeepsRoleKindOverRoleRecord (W6 m-1): a load that begins
+// while a set-role record stands (root's set-role could not replace the
+// marker) must not turn it into a load record: the set-role retry (dbp-nobody
+// over an absent marker, whatever the role) is the stronger one. A load that
+// begins with no record, or over a load record, writes a plain load record,
+// which keeps the after-load rule (C7b).
+func TestLoadRecordKeepsRoleKindOverRoleRecord(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		before   func(*Pins) (string, error)
+		wantRole bool
+	}{
+		{"no record", func(*Pins) (string, error) { return "", nil }, false},
+		{"load record", func(p *Pins) (string, error) { return p.SetLoadMarkerPending() }, false},
+		{"set-role record", func(p *Pins) (string, error) { return p.SetRoleMarkerPending() }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := mustPins(t)
+			if err := p.SetRole("replica"); err != nil {
+				t.Fatal(err)
+			}
+			old, err := c.before(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := &Driver{pins: p, LiftLock: filepath.Join(t.TempDir(), "lift.lock")}
+			gen, err := d.beginLoad()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.endLoad()
+			if gen == old {
+				t.Fatalf("the load did not write a new generation (%q)", gen)
+			}
+			if IsRoleMarkerRecord(gen) != c.wantRole {
+				t.Fatalf("load generation %q: set-role kind %v, want %v", gen, !c.wantRole, c.wantRole)
+			}
+			if got, pending, rerr := p.LoadMarkerPending(); !pending || rerr != nil || got != gen {
+				t.Fatalf("record %q pending %v err %v; want %q", got, pending, rerr, gen)
+			}
+			// The rule that follows from the kind: an absent marker on a
+			// replica is written over only under a set-role record.
+			oldRead := readOwnMarkerFn
+			readOwnMarkerFn = func(context.Context, *sql.DB) (promoteMarker, error) { return promoteMarker{Kind: markerAbsent}, nil }
+			t.Cleanup(func() { readOwnMarkerFn = oldRead })
+			writes := 0
+			oldMark := markPromoteFn
+			markPromoteFn = func(context.Context, *sql.DB, *liftGate, string, func(string, string, ...any), bool) error {
+				writes++
+				return nil
+			}
+			t.Cleanup(func() { markPromoteFn = oldMark })
+			db, _ := lazyOpenHost{}.Open(context.Background())
+			defer db.Close()
+			if err := d.checkLoadMarker(context.Background(), db, gen); err != nil {
+				t.Fatal(err)
+			}
+			if (writes == 1) != c.wantRole || writes > 1 {
+				t.Errorf("writes=%d over an absent marker; want a write only with a set-role record (%v)", writes, c.wantRole)
+			}
+		})
+	}
+}
