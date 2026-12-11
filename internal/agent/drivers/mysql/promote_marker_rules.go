@@ -84,7 +84,7 @@ const textNotLockedForThis = `tidak lagi dikunci untuk promote ini (tanda kuncin
 // the hold because the button is offered only then. It does not say that
 // nothing was changed: the same words stand for the first read and the last.
 // Argument: the old master.
-const textMarkerOtherKey = `tanda kunci promote di master lama %s menunjuk kunci untuk server ini, tetapi bukan kunci yang dipakai catatan promote server ini, dan catatan itu tidak dipindahkan ke kunci ini; promote tidak dilanjutkan. Bila server ini ditahan, tekan "Start replika" di halaman replika server ini, lalu jalankan promote terencana lagi`
+const textMarkerOtherKey = `tanda kunci promote di master lama %s menunjuk kunci untuk server ini, tetapi bukan kunci yang dipakai catatan promote server ini, dan catatan itu tidak dipindahkan ke kunci ini; promote tidak dilanjutkan. Bila server ini ditahan, tekan "Start replika" di halaman replika server ini (bila halaman itu meminta menyelesaikan pekerjaan promote lebih dulu, ikuti petunjuknya), lalu jalankan promote terencana lagi`
 
 // textRekeyed (P326, spec 5.2) is the job log line (info) of a record moved to
 // the new lock. Argument: the old master.
@@ -200,11 +200,31 @@ func finishingVerdict(st PeerState, selfUUID string, rec Promoting) (ok bool, m 
 	}
 	switch {
 	case m.Kind == markerAbsent:
-		return true, m, nil
+		// A re-keyed record needs its lock: no marker is no proof for it.
+		return !rec.Rekeyed, m, nil
 	case m.Kind == markerLock && m.UUID == markerUUID(selfUUID) && rec.Nonce != "" && m.Nonce == rec.Nonce:
-		return true, m, nil
+		return !rekeyedBootChanged(rec, st, m), m, nil
 	}
 	return false, m, nil
+}
+
+// rekeyedBootChanged: rec carries the re-key's mark, m is a lock marker, and
+// the old master's init_file names the start lock with a start time other than
+// the one in the marker: the first-opening rule's P321 condition, which a
+// re-keyed record keeps until it passed a last read (spec 5.2, R201).
+func rekeyedBootChanged(rec Promoting, st PeerState, m promoteMarker) bool {
+	return rec.Rekeyed && m.Kind == markerLock && startLockInitFile(st.InitFile) && !sameBoot(m.Boot, st.BootEpoch)
+}
+
+// rekeyedStale is the P321 refusal when finishingVerdict refused a read only
+// because of rekeyedBootChanged (the marker is the record's own lock), else
+// nil.
+func rekeyedStale(rec Promoting, st PeerState, selfUUID, key string) error {
+	m, err := st.markerReadable()
+	if err != nil || m.Kind != markerLock || m.UUID != markerUUID(selfUUID) || m.Nonce != rec.Nonce || !rekeyedBootChanged(rec, st, m) {
+		return nil
+	}
+	return &commands.ParamError{Msg: fmt.Sprintf(textBootChanged, key)}
 }
 
 // finishingCheck is the finishing rule's test of one marked read st (see
@@ -236,6 +256,10 @@ func (d *Driver) ruleCheck(rule markerRule, rec Promoting, st PeerState, selfUUI
 		return markerUnread(key, err, lastRead)
 	case ok:
 		return nil
+	case rec.Rekeyed && m.Kind == markerAbsent:
+		return refuse(textMarkerAbsent, key)
+	case rekeyedStale(rec, st, selfUUID, key) != nil:
+		return rekeyedStale(rec, st, selfUUID, key)
 	case m.Kind == markerNobody:
 		return refuse(textMarkerNobody, key)
 	case m.Kind == markerLock && m.UUID != markerUUID(selfUUID):
@@ -301,8 +325,8 @@ func (e *errFlagsMoved) Error() string {
 // "Penggantian nomor": st, one marked read of the old master, names a lock for
 // this server with another key n2. It does so only when, on that same read,
 // all of: this server's flags are both ON (read again here), it holds no
-// transaction the old master lacks (ownWrites against st's set, which is empty
-// only when st was read), and n2 passes every first-opening condition (a never
+// transaction the old master lacks (ownWrites against st's set) and lacks
+// none of the old master's (behind: then not applicable), and n2 passes every first-opening condition (a never
 // used key, the start time when the start lock is in force). The order is
 // fixed: n goes into the used-key list, then the record is rewritten with n2
 // (one file write, only over the record that still holds n), then P326. A
@@ -326,6 +350,17 @@ func (d *Driver) rekeyRecord(j *jobs.Job, db *sql.DB, st PeerState, selfUUID str
 		return false, nil
 	}
 	ctx := j.Context()
+	// A candidate that lacks transactions of the old master is not re-keyed
+	// (R202): it could not be opened on this read, a held replica's
+	// replication stays stopped, and moving the record would only repeat. It
+	// is left to the finishing rule (P337), whose way out is Start replika.
+	behind, err := peerOwnWrites(ctx, db, st.GTIDExecuted)
+	if err != nil {
+		return false, fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)
+	}
+	if behind != "" {
+		return false, nil
+	}
 	ro, sro, err := rekeyFlags(ctx, db)
 	if err != nil {
 		return false, fmt.Errorf("baca read_only: %w; promote ditolak dan tidak ada yang diubah", err)

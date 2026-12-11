@@ -214,6 +214,15 @@ type Promoting struct {
 	// this promotion was allowed by; "" for an emergency promote and for an
 	// older agent's record.
 	Nonce string
+	// Rekeyed marks a record the re-key (rekeyRecord) moved to a new lock: it
+	// has not yet passed a last read of the old master before the opening
+	// statement. While set, every read applies the first-opening conditions to
+	// Nonce (but the used-key test, the record's own key being spent by it).
+	// Every record written for an opening is built without it, which clears
+	// it. An older agent ignores the field and reads the record as one with a
+	// key (the finishing rule, no start-time test); an older agent's rewrite
+	// of the record drops the mark.
+	Rekeyed bool
 }
 
 type promotingJSON struct {
@@ -224,6 +233,7 @@ type promotingJSON struct {
 	Boot      int64  `json:"mysqld_boot,omitempty"`
 	Opened    bool   `json:"opened,omitempty"`
 	Nonce     string `json:"nonce,omitempty"`
+	Rekeyed   bool   `json:"rekeyed,omitempty"`
 }
 
 // writePromotingFile writes the promote record's JSON (synced); tests
@@ -246,7 +256,7 @@ func (p *Pins) writePromoting(m Promoting) error {
 		return errors.New("nomor kunci tidak valid, catatan promote tidak ditulis")
 	}
 	return writePromotingFile(p.path(PromotingFile), promotingJSON{Mode: m.Mode, OldSource: m.OldSource, At: m.At.UTC().Format(time.RFC3339),
-		ConnID: m.ConnID, Boot: m.Boot, Opened: m.Opened, Nonce: m.Nonce})
+		ConnID: m.ConnID, Boot: m.Boot, Opened: m.Opened, Nonce: m.Nonce, Rekeyed: m.Rekeyed})
 }
 
 // MarkPromotingOpened rewrites the marker on file with Opened set
@@ -288,7 +298,7 @@ func (p *Pins) RekeyPromoting(from, to string) error {
 	if !ok || m.Nonce != from {
 		return errors.New("catatan promote berubah selagi dipindahkan")
 	}
-	m.Nonce = to
+	m.Nonce, m.Rekeyed = to, true
 	return p.writePromoting(m)
 }
 
@@ -306,7 +316,7 @@ func (p *Pins) ReadPromoting() (Promoting, bool, error) {
 	if v.Nonce != "" && !validNonce(v.Nonce) {
 		return Promoting{}, false, fmt.Errorf("%s tidak valid: nomor kunci rusak", p.path(PromotingFile))
 	}
-	return Promoting{Mode: v.Mode, OldSource: v.OldSource, At: at, ConnID: v.ConnID, Boot: v.Boot, Opened: v.Opened, Nonce: v.Nonce}, true, nil
+	return Promoting{Mode: v.Mode, OldSource: v.OldSource, At: at, ConnID: v.ConnID, Boot: v.Boot, Opened: v.Opened, Nonce: v.Nonce, Rekeyed: v.Rekeyed}, true, nil
 }
 
 // validNonce reports whether s is a lock nonce: 16 lower-case hex digits.

@@ -562,3 +562,176 @@ func TestMarkerOtherKeyRecordWithoutKey(t *testing.T) {
 	}
 	r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
 }
+
+// lockWithStartLock makes every read of the old master show the start lock in
+// force and a MySQL start time that is not the marker's.
+func startedAgain(st *mysql.PeerState) {
+	st.InitFile, st.BootEpoch = ruleStartLock, ruleBootAt+3600
+}
+
+// TestRekeyBehindNotRekeyed (R202): a candidate that lacks a transaction of
+// the old master is not re-keyed: nothing moves, no P326, and the run is
+// refused with P337, whose way out (Start replika, then promote again) is the
+// right one for a held replica that can never catch up by waiting.
+func TestRekeyBehindNotRekeyed(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.rdb, "STOP REPLICA")
+	execAll(t, r.mdb, "INSERT INTO toko.t VALUES (801)", "SET GLOBAL super_read_only = ON")
+	r.liveRecord(t, rekeyOldNonce)
+	everyRead(t, lockForMe(r, rekeyNewNonce))
+	flags, record, repl := readFlags(t, r.replica), pinFile(t, r.dir, mysql.PromotingFile), replState(t, r.rdb)
+	d := r.run(r.params(proto.PromotePlanned))
+	if want := fmt.Sprintf(wantMarkerOtherKey, r.source); d.OK || d.Error != want {
+		t.Fatalf("promote = ok %v, %q\nwant %q", d.OK, d.Error, want)
+	}
+	wantUntouched(t, r, flags, record, repl)
+	if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != "" {
+		t.Errorf("used-key list %q; want none", got)
+	}
+	if r.ev.logged("dipindah ke kunci promote yang baru") {
+		t.Error("P326 logged")
+	}
+}
+
+// TestRekeyLastReadStartTime (R201 a): the old master's MySQL starts again with
+// the start lock between the first read and the last read of a re-keyed run:
+// the last read refuses with P321, nothing is opened, and the replica is as
+// restore leaves it.
+func TestRekeyLastReadStartTime(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+	r.liveRecord(t, rekeyOldNonce)
+	overlayMarked(t, func(sign string, _ int, st *mysql.PeerState) {
+		markerIs(lockForMe(r, rekeyNewNonce))(st)
+		if sign != "" {
+			startedAgain(st)
+		}
+	})
+	d := r.run(r.params(proto.PromotePlanned))
+	r.wantFailed(d, "")
+	if want := fmt.Sprintf(wantBootChanged, r.source); d.Error != want {
+		t.Fatalf("promote error %q\nwant P321 %q", d.Error, want)
+	}
+	if got := r.ev.logged("dipindah ke kunci promote yang baru"); !got {
+		t.Error("the re-key did not happen before the last read")
+	}
+	if readFlags(t, r.replica).running() != (runFlags{RO: true, SRO: true}) {
+		t.Errorf("writes opened: %s", readFlags(t, r.replica))
+	}
+}
+
+// TestRekeyedRecordKeepsStrictRuleInLaterRuns (R201 b): the record the re-key
+// wrote carries a mark until the opening record replaces it; a later run with
+// the same lock applies the start-time condition (P321); the same record
+// without the mark does not (the finishing rule); and the honest run with the
+// mark finishes.
+func TestRekeyedRecordKeepsStrictRuleInLaterRuns(t *testing.T) {
+	setup := func(t *testing.T, marked bool, again bool) *promoteRig {
+		r := newPromoteRig(t)
+		execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+		if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source,
+			At: time.Now().UTC().Truncate(time.Second), Nonce: rekeyNewNonce, Rekeyed: marked}); err != nil {
+			t.Fatal(err)
+		}
+		writeRaw(t, r.dir, mysql.UsedNoncesFile, rekeyOldNonce+"\n")
+		overlayMarked(t, func(_ string, _ int, st *mysql.PeerState) {
+			markerIs(lockForMe(r, rekeyNewNonce))(st)
+			if again {
+				startedAgain(st)
+			}
+		})
+		return r
+	}
+	t.Run("marked, started again: P321", func(t *testing.T) {
+		r := setup(t, true, true)
+		flags, record, repl := readFlags(t, r.replica), pinFile(t, r.dir, mysql.PromotingFile), replState(t, r.rdb)
+		d := r.run(r.params(proto.PromotePlanned))
+		if want := fmt.Sprintf(wantBootChanged, r.source); d.OK || d.Error != want {
+			t.Fatalf("promote = ok %v, %q\nwant %q", d.OK, d.Error, want)
+		}
+		wantUntouched(t, r, flags, record, repl)
+	})
+	t.Run("marked, nothing changed: finishes", func(t *testing.T) {
+		r := setup(t, true, false)
+		r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
+	})
+	t.Run("without the mark, started again: the finishing rule", func(t *testing.T) {
+		r := setup(t, false, true)
+		r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
+	})
+}
+
+// TestRekeyMarkClearedByOpeningRecord: the re-key marks the record; the record
+// written right before the opening statement does not carry the mark, so a run
+// after a crash there is under the finishing rule again: no P319 for the
+// record's own key n2, and no P321 because of the mark.
+func TestRekeyMarkClearedByOpeningRecord(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+	r.liveRecord(t, rekeyOldNonce)
+	var marker atomic.Value
+	marker.Store(lockForMe(r, rekeyNewNonce))
+	var again atomic.Bool
+	overlayMarked(t, func(_ string, _ int, st *mysql.PeerState) {
+		markerIs(marker.Load().(mysql.PromoteMarker))(st)
+		if again.Load() {
+			startedAgain(st)
+		}
+	})
+	var atFirstWrite string
+	restoreW := mysql.SetWritePromotingFile(func(path string, v any) error {
+		if atFirstWrite == "" {
+			atFirstWrite = pinFile(t, r.dir, mysql.PromotingFile)
+		}
+		return mysql.WriteJSON(path, v)
+	})
+	stop := crashAt(t, "before-open")
+	if d := r.run(r.params(proto.PromotePlanned)); d.OK || !strings.Contains(d.Error, "crash at before-open") {
+		t.Fatalf("crashed promote = ok %v, %q", d.OK, d.Error)
+	}
+	stop()
+	restoreW()
+	if !strings.Contains(atFirstWrite, `"nonce":"`+rekeyOldNonce) {
+		t.Errorf("record before the opening write: %s; want the old key (the re-key wrote it first)", atFirstWrite)
+	}
+	rec := r.record(t)
+	if rec.Rekeyed || rec.Nonce != rekeyNewNonce {
+		t.Errorf("record after the opening write = %+v; want key n2 and no mark", rec)
+	}
+	again.Store(true)
+	r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
+	if r.ev.logged("kunci yang sudah dipakai") {
+		t.Error("P319 on the rerun")
+	}
+}
+
+// TestRekeyMarkSetByRekey: the record the re-key leaves carries the mark.
+func TestRekeyMarkSetByRekey(t *testing.T) {
+	e := newRekeyEnv(t)
+	rekeyed, err, _ := e.call(e.state(e.newLock()), e.rec())
+	if !rekeyed || err != nil {
+		t.Fatalf("rekeyRecord = %v, %v", rekeyed, err)
+	}
+	if rec := e.rec(); !rec.Rekeyed || rec.Nonce != rekeyNewNonce {
+		t.Errorf("record = %+v; want key n2 and the mark", rec)
+	}
+}
+
+// TestRekeyMarkMalformedIsNeverNotSet: a mark that is not a boolean makes the
+// record unreadable, so the run is refused, never run as if the mark were
+// absent.
+func TestRekeyMarkMalformedIsNeverNotSet(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+	writeRaw(t, r.dir, mysql.PromotingFile, fmt.Sprintf(`{"mode":"planned","old_source":%q,"at":"2026-12-11T00:00:00Z","nonce":%q,"rekeyed":"ya"}`,
+		r.source, rekeyNewNonce))
+	if _, _, err := r.d.Pins().ReadPromoting(); err == nil {
+		t.Fatal("a malformed mark reads as a record")
+	}
+	flags, record, repl := readFlags(t, r.replica), pinFile(t, r.dir, mysql.PromotingFile), replState(t, r.rdb)
+	d := r.run(r.params(proto.PromotePlanned))
+	if d.OK || !strings.Contains(d.Error, "catatan promote di server ini tidak bisa dibaca") {
+		t.Fatalf("promote = ok %v, %q; want the unreadable-record refusal", d.OK, d.Error)
+	}
+	wantUntouched(t, r, flags, record, repl)
+}
