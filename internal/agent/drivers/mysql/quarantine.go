@@ -774,6 +774,14 @@ func (d *Driver) settleRebuilt(ctx context.Context, host string, port int) error
 	// it is dbp-nobody, or no marker can exist, before the quarantine ends
 	// and the guard stops looking (spec 5.3 item 5).
 	if err := d.settleMarkerStep(ctx); err != nil {
+		var unread *errFlagsUnread
+		if errors.As(err, &unread) {
+			if d.Logger != nil {
+				d.Logger.Warn("quarantine kept: the settle cannot check the promote lock marker", "source", source,
+					"err", unread.cause)
+			}
+			return unread
+		}
 		if d.Logger != nil {
 			d.Logger.Warn("quarantine kept: the promote lock marker cannot be reset to dbp-nobody", "source", source, "err", err)
 		}
@@ -862,16 +870,18 @@ const textLoadKeepBitKept = `bit tanda kunci promote di server ini tidak bisa di
 // is dbp-nobody or that none can exist, before settleRebuilt ends the
 // quarantine. It reads the marker first: dbp-nobody, none, and a server with
 // no replication account are left alone (no write, no lift). A server whose
-// login cannot be made here is left to the flag check that follows (F2). The
+// login cannot be made here, or that has no host, was not checked: the step
+// answers F2 (*errFlagsUnread: nothing ended, nothing changed, retry) and the
+// quarantine does not end in that round, even if a later open would work. The
 // caller holds promoteMu.
 func (d *Driver) settleMarkerStep(ctx context.Context) error {
 	h, err := d.host()
 	if err != nil {
-		return nil
+		return &errFlagsUnread{cause: err}
 	}
 	db, err := openAdmin(ctx, h)
 	if err != nil {
-		return nil
+		return &errFlagsUnread{cause: err}
 	}
 	defer db.Close()
 	rctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)

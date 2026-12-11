@@ -1552,6 +1552,47 @@ func TestSettleTransientReadIsNotT7(t *testing.T) {
 	}
 }
 
+// TestSettleMarkerStepOpenFailsKeepsQuarantine: the marker step of a settle
+// cannot open MySQL (one failed open) while a later open would work, on a
+// rebuilt server that still holds a copied lock marker. The settle must not
+// end the quarantine in a round where the marker was not checked: it answers
+// F2 (retry), nothing is recorded, the marker is untouched. The next settle
+// (no failure) checks the marker, resets it to dbp-nobody and ends the
+// quarantine.
+func TestSettleMarkerStepOpenFailsKeepsQuarantine(t *testing.T) {
+	dir := pinDir(t, "quarantined", strictSource)
+	inst := testmysql.Start(t, testmysql.Options{})
+	db := rootDB(t, inst)
+	replUser(t, inst)
+	h := &openFailHost{Host: inst.Host()}
+	r := newPinRig(t, h, dir)
+	writeLockMarker(t, r.d, db, keepCandUUID)
+	execAll(t, db, "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
+	if !r.d.MarkRebuildLoaded("10.0.0.1", 3306) {
+		t.Fatal("no load mark toward the pinned source")
+	}
+	h.fails.Store(1) // the marker step's open: the first Open of the settle
+	err := r.d.SettleRebuilt("10.0.0.1", 3306)
+	var unread = "kunci baca-saja server ini tidak bisa diperiksa sebelum karantina diakhiri ("
+	if err == nil || errors.Is(err, mysql.ErrWritableSinceLoad) || !strings.HasPrefix(err.Error(), unread) {
+		t.Fatalf("settle with the marker step's open failed = %v, want F2", err)
+	}
+	if got := pinFile(t, dir, mysql.RoleFile); got != "quarantined" {
+		t.Errorf("role pin = %q, want quarantined", got)
+	}
+	if r.d.WritableAfterLoad() {
+		t.Error("a failed open recorded as writable since the load")
+	}
+	wantMarker(t, db, "after the failed marker step", int(mysql.MarkerLock))
+	if err := r.d.SettleRebuilt("10.0.0.1", 3306); err != nil {
+		t.Fatalf("second settle = %v, want the quarantine ended", err)
+	}
+	wantMarker(t, db, "after the second settle", int(mysql.MarkerNobody))
+	if got := pinFile(t, dir, mysql.RoleFile); got != "replica" {
+		t.Errorf("role pin after the second settle = %q, want replica", got)
+	}
+}
+
 // TestSettleFlagsOffIsStillT7: flags read and found off are still T7.
 func TestSettleFlagsOffIsStillT7(t *testing.T) {
 	dir := pinDir(t, "quarantined", strictSource)
