@@ -132,9 +132,9 @@ func TestCLIMarkerStepsUnderFlock(t *testing.T) {
 
 // TestCLIMarkerStepsReadFirst (C8-M1): lock-master's and unlock-master's
 // marker steps read the marker first: dbp-nobody and a server with no
-// dbpanel_repl account cost no write and no lift; a lock marker, one that
-// cannot be read, and privilege rows left without an account (removed by
-// markNobodyCLI) go to the write.
+// dbpanel_repl account cost no write and no lift; a lock marker, an absent
+// one, one that cannot be read, and privilege rows left without an account
+// (removed by markNobodyCLI) go to the write.
 func TestCLIMarkerStepsReadFirst(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -144,6 +144,9 @@ func TestCLIMarkerStepsReadFirst(t *testing.T) {
 		{"dbp-nobody", func() (promoteMarker, error) { return promoteMarker{Kind: markerNobody}, nil }, false},
 		{"no account", func() (promoteMarker, error) { return promoteMarker{}, errNoReplAccount{} }, false},
 		{"lock marker", func() (promoteMarker, error) { return promoteMarker{Kind: markerLock}, nil }, true},
+		// An account with no dbp- grant is not dbp-nobody: the finishing
+		// rule lets a live record that is not re-keyed pass beside it.
+		{"absent", func() (promoteMarker, error) { return promoteMarker{Kind: markerAbsent}, nil }, true},
 		{"orphan rows", func() (promoteMarker, error) { return promoteMarker{}, &errOrphanMarker{rows: 1} }, true},
 		{"unreadable", func() (promoteMarker, error) { return promoteMarker{}, errors.New("tidak terbaca") }, true},
 	}
@@ -181,6 +184,46 @@ func TestCLIMarkerStepsReadFirst(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestLockMasterAbsentMarkerRefusesFinishing (review I1): the old master's
+// marker is absent and a candidate holds a live promote record for it that
+// is not re-keyed. Before lock-master the finishing rule lets that record
+// pass; after lock-master's marker step the marker is dbp-nobody, and the
+// rule refuses: a promote sent again cannot finish beside the lock.
+func TestLockMasterAbsentMarkerRefusesFinishing(t *testing.T) {
+	const self = "0123456789abcdef0123456789abcdef"
+	rec := Promoting{Nonce: "0123456789abcdef"}
+	peer := func(m promoteMarker) PeerState {
+		return PeerState{Reachable: true, MarkerUser: replUserName + "@%", MarkerA: m, MarkerC: m}
+	}
+	marker := promoteMarker{Kind: markerAbsent}
+	if ok, _, err := finishingVerdict(peer(marker), self, rec); err != nil || !ok {
+		t.Fatalf("before lock-master: ok=%v err=%v; the case needs a rule that passes", ok, err)
+	}
+	oldRead := readOwnMarkerFn
+	readOwnMarkerFn = func(context.Context, *sql.DB) (promoteMarker, error) { return marker, nil }
+	t.Cleanup(func() { readOwnMarkerFn = oldRead })
+	old := markPromoteFn
+	markPromoteFn = func(_ context.Context, _ *sql.DB, _ *liftGate, name string, _ func(string, string, ...any), _ bool) error {
+		m, err := parseMarkerName(name)
+		if err != nil {
+			t.Fatalf("marker written %q: %v", name, err)
+		}
+		marker = m
+		return nil
+	}
+	t.Cleanup(func() { markPromoteFn = old })
+	p := mustPins(t)
+	if _, stands, readErr, err := LockMasterMarker(context.Background(), (*sql.DB)(nil), p, filepath.Join(t.TempDir(), "lift.lock")); stands || readErr != nil || err != nil {
+		t.Fatalf("LockMasterMarker: stands=%v readErr=%v err=%v", stands, readErr, err)
+	}
+	if marker.Kind != markerNobody {
+		t.Errorf("marker after lock-master = %+v; want dbp-nobody", marker)
+	}
+	if ok, _, err := finishingVerdict(peer(marker), self, rec); err != nil || ok {
+		t.Errorf("after lock-master: finishing rule ok=%v err=%v; want refused", ok, err)
 	}
 }
 

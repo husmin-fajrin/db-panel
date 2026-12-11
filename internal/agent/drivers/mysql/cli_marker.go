@@ -13,7 +13,8 @@ import (
 // with stands true and the marker, the flags and the lock are not touched;
 // a lock file that cannot be read is readErr, also untouched; else the
 // marker is read (ensureNobodyCLI): dbp-nobody, or a server with no account,
-// costs no write and no lift; any other marker becomes dbp-nobody, lifting
+// costs no write and no lift; any other marker, an absent one included,
+// becomes dbp-nobody, lifting
 // super_read_only through a lift gate on liftLock only when the server reads
 // it ON (read_only stays ON). err is why
 // the marker could not be replaced: the caller still locks. A server with no
@@ -45,9 +46,10 @@ func UnlockMasterMarker(ctx context.Context, db *sql.DB, pins *Pins, liftLock st
 // whatever the agent did between lock-master's first hold and this one (a
 // candidate's lock written and removed again leaves its marker with no lock
 // file, because the agent removes a lock file and writes dbp-nobody in two
-// holds), the marker is dbp-nobody (or there is none: no account) when this
-// lock file is written, or markErr says why it could not be made so. A marker
-// that is dbp-nobody costs no write and no lift. markErr never stops the
+// holds), the marker is dbp-nobody (or the server has no dbpanel_repl
+// account) when this lock file is written, or markErr says why it could not
+// be made so; an absent marker is written as dbp-nobody. A marker that is
+// dbp-nobody costs no write and no lift. markErr never stops the
 // lock: the lock file is written all the same. A lock that stands is cur with
 // written false, and its marker is not read. db must allow two connections.
 func LockMasterWriteLock(ctx context.Context, db *sql.DB, pins *Pins, liftLock string, l PromoteLock) (cur PromoteLock, written bool, markErr, err error) {
@@ -63,14 +65,17 @@ func LockMasterWriteLock(ctx context.Context, db *sql.DB, pins *Pins, liftLock s
 }
 
 // ensureNobodyCLI reads the marker and writes dbp-nobody unless it is that,
-// or none (no account, nothing to clear), under the caller's flock. A marker
-// that cannot be read is written over, as a lock marker is; privilege rows
-// left without an account (errOrphanMarker) are removed by markNobodyCLI.
+// or the server has no dbpanel_repl account (nothing to clear), under the
+// caller's flock. An absent marker (an account with no dbp- grant) is
+// written: the finishing rule lets a live record that is not re-keyed pass
+// beside it, never beside dbp-nobody. A marker that cannot be read is
+// written over, as a lock marker is; privilege rows left without an account
+// (errOrphanMarker) are removed by markNobodyCLI.
 func ensureNobodyCLI(ctx context.Context, db *sql.DB, g *liftGate, logf func(level, format string, args ...any), noLift bool) error {
 	rctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
 	m, err := readOwnMarkerFn(rctx, db)
 	cancel()
-	if _, none := err.(errNoReplAccount); none || (err == nil && m.Kind != markerLock) {
+	if _, none := err.(errNoReplAccount); none || (err == nil && m.Kind == markerNobody) {
 		return nil
 	}
 	return markNobodyCLI(ctx, db, g, logf, noLift)
