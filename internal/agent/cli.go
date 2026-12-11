@@ -617,11 +617,10 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 	}
 	if markerWarn != "" {
 		fmt.Fprintln(stderr, markerWarn)
-	} else if role != "quarantined" && (was == "quarantined" || readErr != nil) {
-		// The step read the marker settled: a record of an earlier load is
-		// satisfied too.
-		p.ClearLoadMarkerPending("")
 	}
+	// A record is never removed here: this step read the marker as it is
+	// now, which says nothing about a copy that runs or died; the agent's
+	// guard removes it after a read that follows the copy.
 	switch {
 	case role == "master":
 		fmt.Fprintln(stdout, setRoleNextMaster)
@@ -654,9 +653,13 @@ func cliResetMarker(dir string, p *mysql.Pins, stderr io.Writer) (warn string, o
 	if err == nil {
 		return "", true
 	}
-	if _, perr := p.SetLoadMarkerPending(); perr != nil {
-		fmt.Fprintf(stderr, setRoleMarkerNoRecord+"\n", perr)
-		return "", false
+	// A record that stands already (a load running or one that died) is the
+	// agent's: it is left as it is, never replaced by a new generation.
+	if _, pending, rerr := p.LoadMarkerPending(); !pending || rerr != nil {
+		if _, perr := p.SetLoadMarkerPending(); perr != nil {
+			fmt.Fprintf(stderr, setRoleMarkerNoRecord+"\n", perr)
+			return "", false
+		}
 	}
 	return fmt.Sprintf(setRoleMarkerKept, err), true
 }

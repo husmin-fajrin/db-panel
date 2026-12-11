@@ -3844,6 +3844,24 @@ func TestRootSetRoleFromQuarantinedResetsMarker(t *testing.T) {
 			t.Errorf("code %d, role %q, err %q; want 1, quarantined and P344", code, role(r.dir), errOut)
 		}
 	})
+	t.Run("a record that stands is never removed or replaced", func(t *testing.T) {
+		for _, ok := range []bool{true, false} {
+			r := newRig(t, "dbp-nobody")
+			if !ok {
+				setVar(t, &cliMySQLHost, func(string) (mysql.Host, error) { return nil, errors.New("tidak ada akun admin (test)") })
+			}
+			rec := filepath.Join(r.dir, mysql.LoadMarkerPendingFile)
+			if err := os.WriteFile(rec, []byte("0123456789abcdef\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if code, out, errOut := runSetRole("ya\n", "set-role", "replica", "--dir", r.dir); code != 0 || role(r.dir) != "replica" {
+				t.Fatalf("step ok=%v: code %d, out %q, err %q", ok, code, out, errOut)
+			}
+			if b, err := os.ReadFile(rec); err != nil || string(b) != "0123456789abcdef\n" {
+				t.Errorf("step ok=%v: record = %q, %v; want it kept as it was", ok, b, err)
+			}
+		}
+	})
 	t.Run("to quarantined: no step", func(t *testing.T) {
 		r := newRig(t, lockName)
 		code, _, errOut := runSetRole("ya\n", "set-role", "quarantined", "--dir", r.dir)

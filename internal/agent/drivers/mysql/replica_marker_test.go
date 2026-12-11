@@ -551,3 +551,103 @@ func TestOrphanMarkerRowsReadAsUnreadable(t *testing.T) {
 		}
 	})
 }
+
+// cliSetRoleDuringCopy is what root's set-role away from quarantined does,
+// run in the middle of a rebuild copy: the marker step (which cannot lift
+// while the job holds the lift, and reads the marker as it was before the
+// copy), a record only when none stands, and the role change. It never
+// removes a record.
+func cliSetRoleDuringCopy(t *testing.T, r *rebuildRig, to string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	p := r.d.Pins()
+	if err := mysql.ResetMarkerBeforeRoleChange(ctx, r.target.Host(), p, r.d.LiftLock); err != nil {
+		if _, pending, rerr := p.LoadMarkerPending(); !pending || rerr != nil {
+			if _, err := p.SetLoadMarkerPending(); err != nil {
+				t.Errorf("record: %v", err)
+			}
+		}
+	}
+	if err := p.SetRole(to); err != nil {
+		t.Errorf("set-role %s: %v", to, err)
+	}
+}
+
+// TestSetRoleDuringRebuildCopyIsRepaired: root's set-role away from quarantined
+// while a rebuild copy runs (the marker is read before the copy, or cannot be
+// replaced while the job holds the lift) must not leave the donor's lock
+// marker on the server: the record written before the copy stands until a
+// reset that happened after it. With the accounts replaced the login works
+// again only after the reconnect; the guard (also of a restarted agent) then
+// resets the marker, and a guard round in the middle of the copy resets
+// nothing and removes nothing.
+func TestSetRoleDuringRebuildCopyIsRepaired(t *testing.T) {
+	for _, replaced := range []bool{true, false} {
+		for _, pre := range []string{"kept lock marker", "nobody"} {
+			for _, to := range []string{"replica", "master"} {
+				name := "accounts kept"
+				admin := ""
+				if replaced {
+					name, admin = "accounts replaced", "adm"
+				}
+				t.Run(name+"/pre-copy "+pre+"/to "+to, func(t *testing.T) {
+					r := newRebuildRigAs(t, false, admin)
+					ctx := context.Background()
+					if pre == "nobody" {
+						if err := r.d.RealMarkPromote(ctx, r.tdb, mysql.NobodyMarker); err != nil {
+							t.Fatal(err)
+						}
+					}
+					ml := &markLog{}
+					ml.install(t, r.d, true, nil)
+					var midCopy int
+					restore := mysql.SetLoadBegan(func() {
+						cliSetRoleDuringCopy(t, r, to)
+						// A guard round in the middle of the copy (the role is
+						// no longer quarantined): it must neither reset nor
+						// remove the record.
+						midCopy = ml.n()
+						if err := r.d.GuardTick(ctx, time.Now()); err != nil {
+							t.Errorf("guard in the middle of the copy: %v", err)
+						}
+						midCopy = ml.n() - midCopy
+					})
+					r.rig.run(t, "mysql.dumpFrom", dumpParams(r.master))
+					restore()
+					r.tdb.Close()
+					r.tdb = rootDB(t, r.target)
+					if midCopy != 0 {
+						t.Errorf("%d marker writes by a guard round in the middle of the copy", midCopy)
+					}
+					if replaced {
+						if m, err := mysql.ReadOwnMarker(ctx, r.tdb); err != nil || m.Kind != mysql.MarkerLock {
+							t.Fatalf("marker after the copy = %+v, %v; want the donor's lock marker", m, err)
+						}
+						if pinFile(t, r.dir, mysql.LoadMarkerPendingFile) == "" {
+							t.Fatal("no record after a copy whose marker was not seen settled")
+						}
+						execAll(t, r.tdb, "SET GLOBAL super_read_only = OFF", "CREATE USER adm@localhost IDENTIFIED BY "+sqlLiteral(admPassword),
+							"GRANT ALL PRIVILEGES ON *.* TO adm@localhost WITH GRANT OPTION", "SET GLOBAL super_read_only = ON")
+						// The agent restarted meanwhile.
+						creds := &memCreds{p: proto.ConnectParams{User: "adm", Password: admPassword}}
+						d2 := &mysql.Driver{Host: r.target.HostWith(creds), Creds: creds, PinDir: r.dir, LiftLock: lockPath(t),
+							SeenPath: filepath.Join(t.TempDir(), "replicas-seen")}
+						d2.Register(commands.NewRegistry())
+						if err := d2.GuardTick(ctx, time.Now()); err != nil {
+							t.Fatal(err)
+						}
+					} else if err := r.d.GuardTick(ctx, time.Now()); err != nil {
+						t.Fatal(err)
+					}
+					wantMarker(t, r.tdb, "after the guard round that follows the copy", int(mysql.MarkerNobody))
+					if got := pinFile(t, r.dir, mysql.LoadMarkerPendingFile); got != "" {
+						t.Errorf("record %q left after a reset that followed the copy", got)
+					}
+					if sro, ro := readOnly(t, r.tdb); !sro || !ro {
+						t.Errorf("flags super_read_only=%v read_only=%v", sro, ro)
+					}
+				})
+			}
+		}
+	}
+}

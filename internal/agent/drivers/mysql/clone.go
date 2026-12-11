@@ -93,6 +93,7 @@ func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *l
 	if err != nil {
 		return res, err
 	}
+	loadBegan()
 	dataReplaced := false
 	defer func() {
 		if dataReplaced {

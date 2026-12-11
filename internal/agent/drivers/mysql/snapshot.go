@@ -87,14 +87,15 @@ func (d *Driver) registerSnapshotJob(reg *commands.Registry, cmd, method string,
 			// latest.
 			mark := d.rebuildMark(p.Host, p.Port)
 			defer mark.clear()
-			// A load that marks no rebuild (a first install, an ordinary
-			// resync) may copy the donor's promote lock marker: the record
-			// is written before anything changes, so that a job that dies
-			// before its marker step is repaired by the guard
-			// (load_marker.go). A rebuild of a quarantined server has the
-			// quarantine's own steps.
+			// Every load, a rebuild of a quarantined server included, may
+			// copy the donor's promote lock marker: the record is written
+			// before anything changes and the load is counted, so that a
+			// job that dies before its marker step, or root's set-role
+			// that ends a quarantine while the copy runs, is repaired by
+			// the guard once the copy is over (load_marker.go). Only a step
+			// that read the marker after the copy removes the record.
 			loadGen := ""
-			if mark == nil && d.pins != nil {
+			if d.pins != nil {
 				gen, err := d.beginLoad()
 				if err != nil {
 					return nil, err

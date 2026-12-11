@@ -1311,3 +1311,11 @@ var RekeyFlagsMoved = flagsMovedOf
 // LiftSends is how many SET GLOBAL super_read_only = OFF the driver's lift
 // gate has sent.
 func (d *Driver) LiftSends() int64 { return d.liftGate().sends.Load() }
+
+// SetLoadBegan replaces the hook that runs in the middle of a copy: the lift
+// is held and no data has been copied yet.
+func SetLoadBegan(f func()) (restore func()) {
+	old := loadBegan
+	loadBegan = f
+	return func() { loadBegan = old }
+}

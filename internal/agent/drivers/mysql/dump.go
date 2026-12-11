@@ -175,6 +175,7 @@ func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams
 	if err := mark.listBefore(ctx, db); err != nil {
 		return res, err
 	}
+	loadBegan()
 	j.Logf("info", "dumping %s from %s:%d as %s (gtid purged %s)", databaseList(p.Databases), p.Host, p.Port, p.User, gtidMode)
 	j.Progress(0, "dump dimulai")
 	var dumpGTID string
@@ -562,6 +563,10 @@ func writeDefaultsFile(h Host, p proto.ConnectParams, socket string, port int, t
 	}
 	return f.Name(), nil
 }
+
+// loadBegan runs once the lift is held and before the data is copied (dump
+// and clone); tests replace it to act in the middle of a copy.
+var loadBegan = func() {}
 
 // liftReadOnly lifts read-only for one of its users through the driver's
 // gate g (lift.go): only super_read_only is turned off, read_only stays on,
