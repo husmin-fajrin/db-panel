@@ -1110,7 +1110,7 @@ func (d *Driver) checkResume(j *jobs.Job, db *sql.DB, p proto.PromoteParams, pas
 		unproved = true
 		// The key of the lock the old master's marker named for this server
 		// goes into the record: never a condition (an unreadable or foreign
-		// marker, a failed read, a request that is not planned: no key).
+		// marker, a failed read: no key).
 		nonce := d.markerKeyFor(ctx, db, p, pass)
 		if proof.HasMark && m.Nonce == "" && nonce != "" {
 			m.Nonce = nonce
@@ -1160,11 +1160,12 @@ func (d *Driver) checkResume(j *jobs.Job, db *sql.DB, p proto.PromoteParams, pas
 	return m, "", "", unproved, nil
 }
 
-// markerKeyFor is the key of the lock marker a planned request's proof read
-// (pass.marker) when that marker is a lock for this server, else "": what
-// checkResume stores in the record. Nothing about it can refuse a promote.
+// markerKeyFor is the key of the lock marker the proof read (pass.marker)
+// when that marker is a lock for this server, whatever the mode (spec 5.1),
+// else "": what checkResume stores in the record. Nothing about it can refuse
+// a promote.
 func (d *Driver) markerKeyFor(ctx context.Context, db *sql.DB, p proto.PromoteParams, pass *unprovedPass) string {
-	if p.Mode != proto.PromotePlanned || pass == nil || pass.marker == nil || pass.marker.Kind != markerLock {
+	if pass == nil || pass.marker == nil || pass.marker.Kind != markerLock {
 		return ""
 	}
 	self, err := selfServerUUID(ctx, db)

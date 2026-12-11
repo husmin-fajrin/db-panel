@@ -844,7 +844,8 @@ func TestOpenNoChannelNonLiveRecordFirstOpening(t *testing.T) {
 // of the old master's lock into the record when the marker is a lock for this
 // server, and never needs it: a marker for another server, nobody, none, or
 // one that cannot be read leaves the key out and the promote goes on. A key the
-// record has is kept, and an emergency request stores none.
+// record has is kept, and an emergency request stores it too (spec 5.1: the
+// key is stored whatever the mode, when the marker names this server).
 func TestCheckResumeStoresNonceNotRequired(t *testing.T) {
 	const (
 		fresh = "00000000000000c3"
@@ -883,7 +884,7 @@ func TestCheckResumeStoresNonceNotRequired(t *testing.T) {
 		{"nobody", proto.PromotePlanned, func() {}, nobodyMarker, false, ""},
 		{"no marker", proto.PromotePlanned, func() {}, func() mysql.PromoteMarker { return mysql.PromoteMarker{} }, false, ""},
 		{"a marker that cannot be read", proto.PromotePlanned, func() {}, func() mysql.PromoteMarker { return lockForMe(r.promoteRig, fresh) }, true, ""},
-		{"an emergency request", proto.PromoteEmergency, func() {}, func() mysql.PromoteMarker { return lockForMe(r.promoteRig, fresh) }, false, ""},
+		{"an emergency request", proto.PromoteEmergency, func() {}, func() mysql.PromoteMarker { return lockForMe(r.promoteRig, fresh) }, false, fresh},
 	} {
 		if err := os.Remove(filepath.Join(r.dir, mysql.PromotingFile)); err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
