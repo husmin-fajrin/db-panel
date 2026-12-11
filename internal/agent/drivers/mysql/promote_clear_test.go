@@ -290,8 +290,9 @@ func TestFinishPromoteRecordUnreadableOldMasterUnreadableP328(t *testing.T) {
 func TestAlreadyPromotedRetriesClear(t *testing.T) {
 	r := lockedRig(t)
 	r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
+	pr, _, _ := r.d.Pins().ReadPromoted()
 	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source,
-		At: time.Now().UTC().Truncate(time.Second), Nonce: nonceB}); err != nil {
+		At: pr.At.UTC().Truncate(time.Second), Nonce: nonceB}); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseCommand}); err != nil {
@@ -305,6 +306,44 @@ func TestAlreadyPromotedRetriesClear(t *testing.T) {
 	if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != r.nonce+"\n"+nonceB {
 		t.Errorf("used list = %q; want the first promote's key and the record's nonce", got)
 	}
+}
+
+// TestAlreadyPromotedKeepsNewerRecordOfSameOldMaster: a readable record of the
+// same old master that is newer than the Promoted record is another
+// promotion's; an old NotBefore re-send answers "sudah dipromosikan" and
+// removes neither the record nor the hold.
+func TestAlreadyPromotedKeepsNewerRecordOfSameOldMaster(t *testing.T) {
+	r := lockedRig(t)
+	r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
+	pr, ok, err := r.d.Pins().ReadPromoted()
+	if err != nil || !ok {
+		t.Fatalf("ReadPromoted = %v, %v", ok, err)
+	}
+	newer := mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source, At: pr.At.Add(time.Minute).UTC().Truncate(time.Second), Nonce: nonceB}
+	if err := r.d.Pins().WritePromoting(newer); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseCommand}); err != nil {
+		t.Fatal(err)
+	}
+	if res := promoteResult(t, r.run(r.again())); !res.Resumed {
+		t.Errorf("repeat = %+v; want the answer from the record", res)
+	}
+	got, ok, err := r.d.Pins().ReadPromoting()
+	if err != nil || !ok || got.Nonce != nonceB || !got.At.Equal(newer.At) {
+		t.Errorf("promote record = %+v, %v, %v; want the newer record kept", got, ok, err)
+	}
+	if _, held, _ := r.d.Pins().ReadHold(); !held {
+		t.Error("hold record removed")
+	}
+	// A record not newer than the promotion is still cleared.
+	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source, At: pr.At.UTC().Truncate(time.Second), Nonce: nonceB}); err != nil {
+		t.Fatal(err)
+	}
+	if res := promoteResult(t, r.run(r.again())); !res.Resumed {
+		t.Errorf("second repeat = %+v", res)
+	}
+	r.wantCleared(t)
 }
 
 // unreadableRecordDir is a pin directory with a promote record that cannot be

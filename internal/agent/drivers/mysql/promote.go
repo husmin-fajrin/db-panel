@@ -120,8 +120,12 @@ func (d *Driver) registerPromoteJob(reg *commands.Registry) {
 					return nil, err
 				}
 				if left != "" {
-					j.Logf("warn", "catatan promote di server ini menyebut master lama %s, bukan %s; catatan itu dan catatan tahan dibiarkan",
-						left, old)
+					if strings.EqualFold(left, old) {
+						j.Logf("warn", textPromoteRecordNewer, old)
+					} else {
+						j.Logf("warn", "catatan promote di server ini menyebut master lama %s, bukan %s; catatan itu dan catatan tahan dibiarkan",
+							left, old)
+					}
 				}
 				j.Logf("info", "server ini sudah dipromosikan dari %s pada %s; tidak ada yang diulang",
 					old, pr.At.UTC().Format(time.RFC3339))
@@ -2002,14 +2006,19 @@ func (d *Driver) clearAfterPromote(ctx context.Context, p proto.PromoteParams, s
 	return usedNoncesText(d.pins.clearHoldAndPromotingUnread(spend))
 }
 
+// textPromoteRecordNewer (P364) is the job log line when the promote record
+// names the old master of the answered promotion but was written after it.
+const textPromoteRecordNewer = "catatan promote di server ini untuk master lama %s lebih baru daripada promote yang dijawab; catatan itu dan catatan tahan dibiarkan"
+
 // clearForPromoted is clearAfterPromote for the "already promoted" answer,
 // where p.OldSource is bound only to the promoted record pr, not to the
 // promote record on file. A record is cleared only when it belongs to the
 // promotion pr describes (the record of a promotion is written before its
 // promoted record):
-//   - a readable record must name pr's old master; one that names another
-//     is left with the hold, and its old master comes back as left (the
-//     promotion answered here is complete either way);
+//   - a readable record must name pr's old master and not be newer than pr;
+//     one that names another, or was written after pr, is left with the hold,
+//     and its old master comes back as left (the promotion answered here is
+//     complete either way);
 //   - an unreadable record is paired by the file's modification time (not
 //     later than pr.At, which is stored in whole seconds) and by the hold
 //     record, which when it can be read must name pr's old master. When the
@@ -2023,7 +2032,10 @@ func (d *Driver) clearForPromoted(ctx context.Context, p proto.PromoteParams, pr
 			return "", &PromoteRecordKeptError{Msg: fmt.Sprintf(textPromoteRecordUnreadSetRole,
 				d.pins.path(PromotingFile), causeText(rerr, d.pins.path(PromotingFile)))}
 		}
-	case ok && !strings.EqualFold(m.OldSource, pr.OldSource):
+	case ok && (!strings.EqualFold(m.OldSource, pr.OldSource) || m.At.After(pr.At)):
+		// Another old master, or the same one but a record written after this
+		// promotion: a newer promotion's, which an old NotBefore re-send must
+		// not drop (the record is stored in whole seconds, like pr.At).
 		return m.OldSource, nil
 	}
 	return "", d.clearAfterPromote(ctx, p, selfUUID)
