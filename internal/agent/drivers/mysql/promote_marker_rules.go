@@ -306,9 +306,9 @@ func (e *errFlagsMoved) Error() string {
 // used key, the start time when the start lock is in force). The order is
 // fixed: n goes into the used-key list, then the record is rewritten with n2
 // (one file write, only over the record that still holds n), then P326. A
-// state where it does not apply (no key in the record, no lock for this
-// server, the record's own key, an unreadable marker excepted) is
-// (false, nil) and nothing is touched. An unreadable old master or marker is
+// state where it does not apply (no key in the record, a marker that is no
+// lock for this server, the record's own key) is (false, nil) and nothing is
+// touched. With a key in the record, an unreadable old master or marker is
 // P307, a used n2 P319 (an unreadable list P325), the start time P321, own
 // transactions P308; never P304. Flags not both ON: errFlagsMoved, nothing
 // moved. A failure of either write refuses with its error; the old record
