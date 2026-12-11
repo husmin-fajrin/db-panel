@@ -1777,7 +1777,7 @@ func localPairFailed(err error, refused bool, stderr io.Writer) (code int, ok bo
 	case errors.Is(err, ErrBadAgentAddr):
 		return badAddrLocal(stderr), true
 	case errors.As(err, &spent):
-		fmt.Fprintf(stderr, "pemasangan gagal: %s. %s %s\n", panelText(spent.Cause.Error(), maxPairErr), spent.tokenText(), textBadAddrLocal)
+		fmt.Fprintf(stderr, "pemasangan gagal: %s. %s %s\n", panelText(spent.Cause.Error(), maxPairErr), spent.tokenText(), spent.localExit())
 		return 1, true
 	case refused && errors.Is(err, errTokenRefused):
 		fmt.Fprintf(stderr, "pemasangan gagal: %s. %s\n", errTokenRefused, textTokenRefusedLocal)

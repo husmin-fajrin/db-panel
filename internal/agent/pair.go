@@ -100,6 +100,18 @@ const (
 	textTokenRefusedLocal = "Server ini adalah host panel: jalankan ulang install.sh di host panel (perintah yang sama dengan " +
 		"bagian Pasang panel di README). Memulai ulang dbpanel-agent saja tidak cukup: berkas tokennya masih berisi token " +
 		"yang ditolak itu."
+	// textPairServerError is P375 (not in the spec): the token sentence
+	// after a 5xx answer, which may come before or after the panel consumed
+	// the token; it never cut off an old agent (that follows the pairing's
+	// write). The exit (P358, or P377 on the panel host) follows.
+	textPairServerError = "Panel gagal menyelesaikan pairing; token pairing ini mungkin sudah terpakai, jadi perintah yang " +
+		"sama bisa ditolak. Agent lama server ini, bila ada, tidak diputus oleh pairing ini."
+	// textPairServerErrorLocal is P377 (not in the spec): the panel host's
+	// exit after a 5xx answer: install.sh, as P359, with the token only
+	// maybe spent.
+	textPairServerErrorLocal = "Server ini adalah host panel: jalankan ulang install.sh di host panel (perintah yang sama " +
+		"dengan bagian Pasang panel di README). Memulai ulang dbpanel-agent saja mungkin tidak cukup: berkas tokennya masih " +
+		"berisi token yang mungkin sudah terpakai."
 )
 
 // PairSpentError is Pair's error for a failure after the panel answered
@@ -108,9 +120,15 @@ const (
 // not be written. Cause is why; Sure is whether the answer came from the
 // panel whose key is pinned (PairOptions.WebPin), so that the token is
 // certainly spent.
+//
+// Server marks a 5xx answer instead: the panel's handler answers 500 both
+// before it consumes the token and after (a certificate, server read or
+// pairing write that failed), so the token may be spent; the old agent is
+// never cut off then (that comes after the pairing is written).
 type PairSpentError struct {
-	Cause error
-	Sure  bool
+	Cause  error
+	Sure   bool
+	Server bool
 }
 
 func (e *PairSpentError) Error() string {
@@ -119,12 +137,24 @@ func (e *PairSpentError) Error() string {
 
 func (e *PairSpentError) Unwrap() error { return e.Cause }
 
-// tokenText is P356 or P357.
+// tokenText is P356, P357, or P375 for a 5xx answer.
 func (e *PairSpentError) tokenText() string {
+	if e.Server {
+		return textPairServerError
+	}
 	if e.Sure {
 		return textPairSpentSure
 	}
 	return textPairSpentMaybe
+}
+
+// localExit is the panel host's exit after e: P377 for a 5xx answer
+// (the token may still be good), textBadAddrLocal otherwise.
+func (e *PairSpentError) localExit() string {
+	if e.Server {
+		return textPairServerErrorLocal
+	}
+	return textBadAddrLocal
 }
 
 // errTokenRefused is Pair's error when the panel refused the token (403).
@@ -306,10 +336,15 @@ func Pair(ctx context.Context, panelURL, token, dir string, client *http.Client,
 		var e struct {
 			Error string `json:"error"`
 		}
+		err := fmt.Errorf("panel menjawab %s", panelText(resp.Status, maxPanelText))
 		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
-			return config.Config{}, fmt.Errorf("panel menjawab %s: %s", panelText(resp.Status, maxPanelText), panelText(e.Error, maxPanelText))
+			err = fmt.Errorf("panel menjawab %s: %s", panelText(resp.Status, maxPanelText), panelText(e.Error, maxPanelText))
 		}
-		return config.Config{}, fmt.Errorf("panel menjawab %s", panelText(resp.Status, maxPanelText))
+		if resp.StatusCode >= 500 {
+			// The token may be spent (see PairSpentError.Server).
+			return config.Config{}, &PairSpentError{Cause: err, Server: true}
+		}
+		return config.Config{}, err
 	}
 
 	var pr proto.PairResponse

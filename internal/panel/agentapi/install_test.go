@@ -560,7 +560,7 @@ func TestInstallScriptPairRateLimited(t *testing.T) {
 		// 4: the pairing failed after the panel answered; the agent named the
 		// exit (the token may be spent), so the script says nothing about
 		// running it again (P360).
-		{"sesudah-jawaban", 4, 4, "Pairing gagal setelah jawaban pairing diterima; ikuti petunjuk di atas.", "ulangi"},
+		{"sesudah-jawaban", 4, 4, "Pairing gagal; token pairing ini mungkin sudah terpakai. Ikuti petunjuk di atas.", "ulangi"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

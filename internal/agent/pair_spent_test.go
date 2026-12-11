@@ -251,3 +251,70 @@ func TestRunLocalTokenRefusedNamesInstaller(t *testing.T) {
 		t.Errorf("token file: %v; want it kept", err)
 	}
 }
+
+const (
+	// wantP375 is the token sentence after a 5xx answer: the panel's
+	// handler answers 500 both before it consumes the token and after.
+	wantP375 = "Panel gagal menyelesaikan pairing; token pairing ini mungkin sudah terpakai, jadi perintah yang sama bisa ditolak. Agent lama server ini, bila ada, tidak diputus oleh pairing ini."
+	// wantP377 is the panel host's exit after a 5xx answer.
+	wantP377 = "Server ini adalah host panel: jalankan ulang install.sh di host panel (perintah yang sama dengan bagian Pasang panel di README). Memulai ulang dbpanel-agent saja mungkin tidak cukup: berkas tokennya masih berisi token yang mungkin sudah terpakai."
+)
+
+// TestPairServerErrorMaySpendToken (review o1): a 5xx answer may come after
+// the panel consumed the token, so it is said as "may be spent" with the
+// exit from the server's page, exit 4; a 4xx answer is not.
+func TestPairServerErrorMaySpendToken(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		body   string
+		cause  string
+	}{
+		{500, `{"error":"kesalahan internal"}`, "panel menjawab 500 Internal Server Error: kesalahan internal"},
+		{502, "", "panel menjawab 502 Bad Gateway"},
+	} {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(c.status)
+			io.WriteString(w, c.body)
+		}))
+		_, err := Pair(context.Background(), ts.URL, "AAAAA-BBBBB-CCCCC", t.TempDir(), nil, PairOptions{})
+		ts.Close()
+		var spent *PairSpentError
+		if !errors.As(err, &spent) {
+			t.Errorf("%d: err = %v; want PairSpentError", c.status, err)
+			continue
+		}
+		var errb bytes.Buffer
+		want := "pemasangan gagal: " + c.cause + ". " + wantP375 + " " + textPairSpentRemote + "\n"
+		if code := pairFailed(err, &errb); code != 4 || errb.String() != want {
+			t.Errorf("%d: pairFailed = %d, %q; want 4, %q", c.status, code, errb.String(), want)
+		}
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer ts.Close()
+	_, err := Pair(context.Background(), ts.URL, "AAAAA-BBBBB-CCCCC", t.TempDir(), nil, PairOptions{})
+	var spent *PairSpentError
+	if errors.As(err, &spent) || pairFailed(err, io.Discard) != 1 {
+		t.Errorf("400: err = %v; want not spent, exit 1", err)
+	}
+}
+
+// TestRunLocalServerErrorNamesInstaller (review o1): on the panel host a
+// 5xx answer names install.sh with "may be spent", and the token file stays.
+func TestRunLocalServerErrorNamesInstaller(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(ts.Close)
+	dir := t.TempDir()
+	path := writeTokenFile(t, dir, "LOCAL-AAAAA-BBBBB\n"+pinOf(t, ts)+"\n")
+	var errb bytes.Buffer
+	code := Main([]string{"--dir", dir, "--panel", ts.URL}, io.Discard, &errb)
+	if want := "pemasangan gagal: panel menjawab 500 Internal Server Error. " + wantP375 + " " + wantP377 + "\n"; code != 1 || errb.String() != want {
+		t.Errorf("exit %d, stderr %q; want 1, %q", code, errb.String(), want)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("token file: %v; want it kept", err)
+	}
+}

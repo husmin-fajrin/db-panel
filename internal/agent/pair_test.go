@@ -170,6 +170,9 @@ func TestPairCutsLongText(t *testing.T) {
 	long := strings.Repeat("a", 5000)
 	body, _ := json.Marshal(map[string]string{"error": long})
 	got := pairError(t, rawJSON("500 "+long, string(body)))
+	// A 5xx error ends with the agent's own sentences (P375, P358): only
+	// the panel's words before them are bounded.
+	got = strings.TrimSuffix(got, ". "+textPairServerError+" "+textPairSpentRemote)
 	if n := len([]rune(got)); n > 2*maxPanelText+200 {
 		t.Fatalf("error text has %d characters", n)
 	}
