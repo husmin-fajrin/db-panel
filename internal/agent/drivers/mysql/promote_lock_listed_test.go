@@ -1,6 +1,8 @@
 package mysql_test
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -140,4 +142,45 @@ func TestListedWritableWithOwnTxUnchanged(t *testing.T) {
 	if resp := u.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate}); !resp.OK {
 		t.Errorf("unlockPromote = %+v, want it to open", resp.Error)
 	}
+}
+
+// TestOwnTxReadFailureKeepsLock (C12-M2, plan Review Focus 2): when the read
+// of the master's own gtid_executed fails, "no own transactions" is never
+// assumed. The guard keeps the lock (an error, the master stays locked) and
+// mysql.unlockPromote refuses; once the read works again both open.
+func TestOwnTxReadFailureKeepsLock(t *testing.T) {
+	failing := errors.New("baca gtid_executed master: koneksi terputus")
+	t.Run("guard", func(t *testing.T) {
+		r := newLockRig(t, guardCandidateKey)
+		r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
+		restore := mysql.SetMasterOwnTxRead(func(context.Context) error { return failing })
+		defer restore()
+		for _, after := range []time.Duration{0, time.Minute, 2 * time.Minute} {
+			err := r.d.GuardTick(context.Background(), r.deadline.Add(after))
+			if after > 0 && (err == nil || !strings.Contains(err.Error(), failing.Error())) {
+				t.Fatalf("GuardTick(+%v) = %v; want the read's error", after, err)
+			}
+			r.wantLocked("own-transactions read failing")
+		}
+		restore()
+		r.tick(3 * time.Minute)
+		if sro, ro := readOnly(t, r.db); sro || ro {
+			t.Errorf("read working again: super_read_only=%v read_only=%v, want both OFF", sro, ro)
+		}
+	})
+	t.Run("unlockPromote", func(t *testing.T) {
+		r := newLockRig(t, guardCandidateKey)
+		r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
+		restore := mysql.SetMasterOwnTxRead(func(context.Context) error { return failing })
+		defer restore()
+		resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate})
+		if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, failing.Error()) {
+			t.Fatalf("unlockPromote = %+v; want refused with the read's error", resp)
+		}
+		r.wantLocked("unlock refused while the own-transactions read fails")
+		restore()
+		if resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate}); !resp.OK {
+			t.Fatalf("unlockPromote with the read working = %+v", resp.Error)
+		}
+	})
 }

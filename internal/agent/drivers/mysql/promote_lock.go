@@ -673,6 +673,9 @@ func listedVerdict(st PeerState, uuid string, ownTx bool) listed {
 	return listedReplica
 }
 
+// masterOwnTxRead is masterOwnTx; tests replace it to fail the read.
+var masterOwnTxRead = masterOwnTx
+
 // masterOwnTx reports whether the server q asks has transactions of its own
 // (of uuid, its server_uuid) in its gtid_executed. A read that fails is an
 // error, never "none".
@@ -1192,7 +1195,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		if err != nil {
 			return err
 		}
-		ownTx, err := masterOwnTx(ctx, db, uuid)
+		ownTx, err := masterOwnTxRead(ctx, db, uuid)
 		if err != nil {
 			return err
 		}

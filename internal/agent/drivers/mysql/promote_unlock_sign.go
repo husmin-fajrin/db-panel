@@ -192,7 +192,7 @@ func (d *Driver) openUnderSign(ctx context.Context, h Host, l PromoteLock, cred 
 	if err := s.Conn().QueryRowContext(ctx, "SELECT @@global.server_uuid").Scan(&uuid); err != nil {
 		return false, fmt.Errorf("baca server_uuid: %w", err)
 	}
-	ownTx, err := masterOwnTx(ctx, s.Conn(), uuid)
+	ownTx, err := masterOwnTxRead(ctx, s.Conn(), uuid)
 	if err != nil {
 		return false, err
 	}

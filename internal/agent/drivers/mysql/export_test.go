@@ -221,6 +221,19 @@ func (d *Driver) CheckLoadMarker(ctx context.Context, db *sql.DB, gen string) er
 // LoadMarkerKept is the operator text of a failed step after a load.
 var LoadMarkerKept = loadMarkerKept
 
+// SetMasterOwnTxRead replaces the master's own-transactions read (f gets the
+// asking connection's *sql.DB or *sql.Conn as a QueryRowContext-er).
+func SetMasterOwnTxRead(f func(ctx context.Context) error) (restore func()) {
+	old := masterOwnTxRead
+	masterOwnTxRead = func(ctx context.Context, q rowQuerier, uuid string) (bool, error) {
+		if err := f(ctx); err != nil {
+			return false, err
+		}
+		return old(ctx, q, uuid)
+	}
+	return func() { masterOwnTxRead = old }
+}
+
 // BehindRefusal is caughtUp's refusal (P367).
 var BehindRefusal = behindRefusal
 
