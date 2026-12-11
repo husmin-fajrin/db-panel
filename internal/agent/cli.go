@@ -682,7 +682,7 @@ func cliResetMarker(dir string, p *mysql.Pins, stderr io.Writer) (warn string, o
 		defer stop()
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		err = mysql.ResetMarkerBeforeRoleChange(ctx, h, p, cliLiftLock)
+		err = resetMarkerStep(ctx, h, p, cliLiftLock)
 	}
 	if err == nil {
 		return "", true
@@ -695,7 +695,29 @@ func cliResetMarker(dir string, p *mysql.Pins, stderr io.Writer) (warn string, o
 			return "", false
 		}
 	}
-	return fmt.Sprintf(setRoleMarkerKept, err), true
+	return fmt.Sprintf(setRoleMarkerKept, cliLiftCause(err)), true
+}
+
+// resetMarkerStep is set-role's marker step; tests replace it.
+var resetMarkerStep = mysql.ResetMarkerBeforeRoleChange
+
+// textCLILiftHeld is P355 (not in the spec): the cause a root command
+// prints when its lift of read-only found the lift lock held by another
+// holder (an agent job, or another dbpanel agent command). The agent job's
+// own text for that (T12, mysql.ErrLiftHeldByCommand) names the panel's
+// "Ulangi dari tahap ini", which does nothing for a root command, and
+// assumes the holder is a command; ErrLiftBusy's "coba lagi" would be wrong
+// too (a lock-master run again is refused by its own lock). It names no
+// action: each text it is printed in names its own.
+const textCLILiftHeld = "kunci baca-saja server ini sedang dibuka pekerjaan atau perintah lain"
+
+// cliLiftCause is err as a cause in a root command's text: the agent job's
+// lift-lock text becomes P355; any other error is returned as it is.
+func cliLiftCause(err error) error {
+	if errors.Is(err, mysql.ErrLiftHeldByCommand) {
+		return errors.New(textCLILiftHeld)
+	}
+	return err
 }
 
 // mainApprove is "agent approve <kode>|batal": root approves the rebuild
@@ -1153,6 +1175,7 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, lockMasterDone)
 	}
 	if markErr != nil {
+		markErr = cliLiftCause(markErr)
 		switch {
 		case rerr != nil:
 			fmt.Fprintf(stderr, lockMasterMarkerWarnNoExit+"\n", markErr)
@@ -1385,7 +1408,7 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 	}
 	fmt.Fprintln(stdout, unlockMasterDone)
 	if markErr != nil {
-		fmt.Fprintf(stderr, unlockMasterMarkerWarn+"\n", markErr)
+		fmt.Fprintf(stderr, unlockMasterMarkerWarn+"\n", cliLiftCause(markErr))
 	}
 	return 0
 }
