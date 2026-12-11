@@ -476,6 +476,11 @@ func TestCandidateSignRealMysqld(t *testing.T) {
 		d := r.run(r.params(proto.PromotePlanned))
 		restore()
 		r.wantFailed(d, "tetap baca-saja")
+		// The failed run spent its lock's key with its record: the old
+		// master is locked again, under a new key.
+		r.restoreMarker()
+		r.nonce, r.restoreMarker = mysql.SetDefaultMarker(r.replicaServerID)
+		t.Cleanup(r.restoreMarker)
 		res := promoteResult(t, r.run(r.params(proto.PromotePlanned)))
 		r.wantPromoted(res, proto.PromotePlanned)
 	})
@@ -552,7 +557,7 @@ func TestSignRefusedAfterWritesOpenedSaysSo(t *testing.T) {
 	t.Run("finishWriteOpening", func(t *testing.T) {
 		r := newPromoteRig(t)
 		at := time.Now().UTC().Truncate(time.Second)
-		if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source, At: at}); err != nil {
+		if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source, At: at, Nonce: r.nonce}); err != nil {
 			t.Fatal(err)
 		}
 		// The earlier run: STOP REPLICA, then the first statement only
@@ -666,7 +671,7 @@ func TestOpenSignHeldRestartMeasured(t *testing.T) {
 		t.Run(st.name, func(t *testing.T) {
 			r := newPromoteRig(t)
 			at := time.Now().UTC().Truncate(time.Second)
-			if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source, At: at}); err != nil {
+			if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source, At: at, Nonce: r.nonce}); err != nil {
 				t.Fatal(err)
 			}
 			execAll(t, r.rdb, st.setup...)
@@ -792,7 +797,7 @@ func TestOpenSignHeldRestartMeasuredManagedBlock(t *testing.T) {
 					ro, sro, persisted(t, r.rdb, "read_only"), persisted(t, r.rdb, "super_read_only"))
 			}
 			at := time.Now().UTC().Truncate(time.Second)
-			if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source, At: at}); err != nil {
+			if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source, At: at, Nonce: r.nonce}); err != nil {
 				t.Fatal(err)
 			}
 			execAll(t, r.rdb, st.setup...)

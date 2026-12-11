@@ -1225,7 +1225,7 @@ func TestRestoreStartsReplicationClearsBoth(t *testing.T) {
 	r := newPromoteRig(t)
 	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
 	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source,
-		At: time.Now().UTC().Truncate(time.Second)}); err != nil {
+		At: time.Now().UTC().Truncate(time.Second), Nonce: r.nonce}); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseCommand}); err != nil {

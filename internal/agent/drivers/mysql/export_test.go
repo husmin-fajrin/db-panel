@@ -1282,3 +1282,8 @@ func SetDefaultMarker(serverUUID string) (nonce string, restore func()) {
 	}
 	return n, func() { fakeMarker, readPeerMarkedFn = old, oldFn }
 }
+
+// FinishingCheck is finishingCheck.
+func FinishingCheck(st PeerState, selfUUID string, rec Promoting) (ok bool, state string, err error) {
+	return finishingCheck(st, selfUUID, rec)
+}

@@ -442,8 +442,9 @@ func ownTxRigMarked(t *testing.T, old mysql.PeerState, marker bool) (*promoteRig
 func ownTxRigOn(t *testing.T, r *promoteRig, old mysql.PeerState, marker bool) (*promoteRig, *fakePeer) {
 	t.Helper()
 	if marker {
+		// The record of an earlier run carries the key of the lock it passed.
 		if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source,
-			At: time.Now().UTC().Truncate(time.Second)}); err != nil {
+			At: time.Now().UTC().Truncate(time.Second), Nonce: r.nonce}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -856,6 +857,11 @@ func TestPromoteRerunFromHoldWithOldMasterUnreadable(t *testing.T) {
 		}
 		waitReplState(t, r.rdb, "receiver ON, applier ON")
 
+		// The cancelled run spent its lock's key with its record: the old
+		// master is locked again, under a new key.
+		healthy.MarkerUser = "dbpanel_repl@%"
+		healthy.MarkerA = lockForMe(r, "00000000000000c3")
+		healthy.MarkerC = healthy.MarkerA
 		peer.set(healthy)
 		wantMaster(t, r, r.run(p), proto.PromotePlanned)
 	})

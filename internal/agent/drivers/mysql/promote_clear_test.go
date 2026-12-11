@@ -301,8 +301,9 @@ func TestAlreadyPromotedRetriesClear(t *testing.T) {
 		t.Errorf("repeat = %+v; want the answer from the record", res)
 	}
 	r.wantCleared(t)
-	if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != nonceB {
-		t.Errorf("used list = %q; want the record's nonce", got)
+	// The promote above spent the key of its own lock when it finished.
+	if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != r.nonce+"\n"+nonceB {
+		t.Errorf("used list = %q; want the first promote's key and the record's nonce", got)
 	}
 }
 
@@ -530,8 +531,9 @@ func TestAlreadyPromotedUnpairedRecordNotCleared(t *testing.T) {
 		if got := pinFile(t, r.dir, mysql.HoldFile); got != hold || got == "" {
 			t.Errorf("%s: hold changed: %q", name, got)
 		}
-		if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != "" {
-			t.Errorf("%s: used list = %q; want nothing spent", name, got)
+		// Only the key the promote from M1 spent itself is on the list.
+		if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != r.nonce {
+			t.Errorf("%s: used list = %q; want nothing spent beyond the promote's own key", name, got)
 		}
 	}
 	// A readable record of another old master: the answer is given, the
@@ -553,7 +555,7 @@ func TestAlreadyPromotedUnpairedRecordNotCleared(t *testing.T) {
 	if h, ok, err := r.d.Pins().ReadHold(); err != nil || !ok || h.OldSource != otherOld {
 		t.Errorf("hold after the repeat = %+v, %v, %v; want it left", h, ok, err)
 	}
-	if fm.count() != before || pinFile(t, r.dir, mysql.UsedNoncesFile) != "" {
+	if fm.count() != before || pinFile(t, r.dir, mysql.UsedNoncesFile) != r.nonce {
 		t.Error("a marker was read or a nonce spent for a record of another old master")
 	}
 }

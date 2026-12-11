@@ -1080,6 +1080,20 @@ func TestRelockThenVerifiedPromoteOverwritesOldMarker(t *testing.T) {
 		t.Fatalf("after Kunci kembali: super_read_only=%v read_only=%v", sro, ro)
 	}
 	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+	// The old record is an emergency record, which has no lock key: the
+	// finishing rule takes it only beside an old master that has no lock
+	// marker (spec section 8), so that is the old master here.
+	noMarker := func(st mysql.PeerState) mysql.PeerState {
+		if st.Reachable {
+			st.MarkerUser, st.MarkerErr = "dbpanel_repl@%", nil
+			st.MarkerA, st.MarkerC = mysql.PromoteMarker{}, mysql.PromoteMarker{}
+		}
+		return st
+	}
+	base := mysql.CurrentReadPeerMarked()
+	t.Cleanup(mysql.SetReadPeerMarked(func(ctx context.Context, c proto.PeerCred, d time.Duration, sign string) mysql.PeerState {
+		return noMarker(base(ctx, c, d, sign))
+	}))
 
 	stop := crashAt(t, "before-open")
 	if d := r.run(r.params(proto.PromotePlanned)); d.OK || !strings.Contains(d.Error, "crash at before-open") {
@@ -1095,7 +1109,7 @@ func TestRelockThenVerifiedPromoteOverwritesOldMarker(t *testing.T) {
 	}
 
 	peer := &fakePeer{}
-	peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: gtidExecuted(t, r.mdb)})
+	peer.set(noMarker(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: gtidExecuted(t, r.mdb)}))
 	t.Cleanup(mysql.SetReadPeer(peer.read))
 	res := promoteResult(t, r.run(r.params(proto.PromotePlanned)))
 	if res.Resumed {

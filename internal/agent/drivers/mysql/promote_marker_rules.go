@@ -57,6 +57,23 @@ const textMarkerNobody = `master lama %s tidak dikunci untuk server ini (tanda k
 // P325: the used-nonce list cannot be read. Arguments: the list's file, the cause.
 const textUsedListUnread = `daftar kunci promote yang sudah dipakai server ini (%s) tidak bisa dibaca (%v); tanpa daftar itu agent tidak bisa memastikan kunci ini belum pernah dipakai. Promote ditolak dan tidak ada yang diubah di server ini. Jangan hapus atau ganti berkas itu dengan salinan lama. Jalankan promote terencana ke replika lain dari halaman masternya, atau minta administrator memeriksa disk server ini`
 
+// The texts of the finishing rule (spec section 9), character for character.
+
+// P308: this server holds transactions of its own, has a live promote record,
+// and the old master's marker is not the key of that record. Arguments: the old master, its transactions this server lacks (own), the marker as markerDescr gives it.
+const textMasterInFactMarker = `server ini memuat transaksi yang tidak ada di master lama %s (%s), dan tanda kunci promote master lama itu menunjuk %s, bukan kunci promote ini: kuncinya sudah dibuka, master itu sudah dikarantina, atau dikunci untuk server lain. Promote tidak dilanjutkan dan tidak ada yang diubah. Jangan kunci, buka kunci, atau jalankan replikasi di kedua server dengan tangan. Bila master lama itu sudah dikarantina dan tidak ada server lain yang menjadi master, server ini dijadikan master dengan jalan root di panduan panel "Replika yang ditahan sesudah promote batal"; bila tidak, hubungi administrator MySQL untuk mencocokkan data kedua server`
+
+// P309 is the state P264 gives when the old master's marker is not the key of this server's promote record. Argument: the marker as markerDescr gives it.
+const textNotLockedForThis = `tidak lagi dikunci untuk promote ini (tanda kuncinya menunjuk %s)`
+
+// textMarkerOtherKey (P337, not in the spec) is the refusal of the finishing
+// rule, outside the master-in-fact branch and the no-channel opening, when the
+// old master's marker is a lock for this server that is not the key of this
+// server's promote record (the lock was opened and set again, or the record
+// carries no key). Nothing is said to have been changed: the same words stand
+// for the first read and the last. Argument: the old master.
+const textMarkerOtherKey = `tanda kunci promote di master lama %s menunjuk kunci untuk server ini, tetapi bukan kunci yang dipakai catatan promote server ini; promote tidak dilanjutkan. Hubungi pengembang dbpanel untuk memeriksa catatan promote server ini`
+
 // textRulesRecordUnread (P336, not in the spec) is the refusal when this
 // server's role or promotion record cannot be read, so that it cannot be
 // told whether a promote record of the old master is live: the cause. Nothing
@@ -143,6 +160,91 @@ func (d *Driver) firstOpeningCheck(st PeerState, selfUUID, key string, lastRead 
 		return refuse(textBootChanged, key)
 	}
 	return nil
+}
+
+// finishingVerdict reads st, one marked read of the old master, under the
+// finishing rule (spec 5.2): ok when the marker is a lock marker for selfUUID
+// with the key of rec (rec.Nonce, never empty), or no marker at all (an older
+// agent on the old master); else m is the marker that was read. err is the
+// cause when the marker cannot be read (markerReadable): never "no marker".
+// The used-nonce list and init_file are not looked at: rec holds the key
+// itself, and the old master under this server may have started with the
+// start lock.
+func finishingVerdict(st PeerState, selfUUID string, rec Promoting) (ok bool, m promoteMarker, err error) {
+	m, err = st.markerReadable()
+	if err != nil {
+		return false, promoteMarker{}, err
+	}
+	switch {
+	case m.Kind == markerAbsent:
+		return true, m, nil
+	case m.Kind == markerLock && m.UUID == markerUUID(selfUUID) && rec.Nonce != "" && m.Nonce == rec.Nonce:
+		return true, m, nil
+	}
+	return false, m, nil
+}
+
+// finishingCheck is the finishing rule's test of one marked read st (see
+// finishingVerdict): ok, or state, P309, the old master's state for P264.
+// err is the cause when the marker cannot be read; the caller refuses with
+// P307 (markerUnread), never with P308 or P264.
+func finishingCheck(st PeerState, selfUUID string, rec Promoting) (ok bool, state string, err error) {
+	ok, m, err := finishingVerdict(st, selfUUID, rec)
+	if err != nil || ok {
+		return ok, "", err
+	}
+	return false, fmt.Sprintf(textNotLockedForThis, markerDescr(m, selfUUID)), nil
+}
+
+// ruleCheck is the refusal, or nil, of the rule markerRuleFor chose for one
+// marked read st of the old master key. Under ruleFinishing: P307 for a
+// marker that cannot be read, P324 for nobody, P304 for another server's lock,
+// P337 for a lock for this server that is not the key of rec; the used list is
+// never read. lastRead selects P307's form for the last read before writes
+// open.
+func (d *Driver) ruleCheck(rule markerRule, rec Promoting, st PeerState, selfUUID, key string, lastRead bool) error {
+	if rule == ruleFirstOpening {
+		return d.firstOpeningCheck(st, selfUUID, key, lastRead)
+	}
+	ok, m, err := finishingVerdict(st, selfUUID, rec)
+	refuse := func(text string, args ...any) error { return &commands.ParamError{Msg: fmt.Sprintf(text, args...)} }
+	switch {
+	case err != nil:
+		return markerUnread(key, err, lastRead)
+	case ok:
+		return nil
+	case m.Kind == markerNobody:
+		return refuse(textMarkerNobody, key)
+	case m.Kind == markerLock && m.UUID != markerUUID(selfUUID):
+		return refuse(textMarkerOther, key, markerDescr(m, selfUUID))
+	}
+	return refuse(textMarkerOtherKey, key)
+}
+
+// ruleRun reads this server's server_uuid and applies ruleCheck to st. It
+// returns the marker the read passed on (the lock marker, or the absent one
+// under the finishing rule). An unreadable server_uuid refuses; nothing is
+// changed.
+func (d *Driver) ruleRun(ctx context.Context, db *sql.DB, rule markerRule, rec Promoting, st PeerState, key string, lastRead bool) (*promoteMarker, error) {
+	self, err := selfServerUUID(ctx, db)
+	if err != nil {
+		return nil, fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)
+	}
+	if err := d.ruleCheck(rule, rec, st, self, key, lastRead); err != nil {
+		return nil, err
+	}
+	m := st.MarkerA
+	return &m, nil
+}
+
+// recordNonce is the key the promote record is written with once the rule
+// passed: the lock marker of the first opening, the record's own key under the
+// finishing rule ("" for a record that has none).
+func recordNonce(rule markerRule, rec Promoting, st PeerState) string {
+	if rule == ruleFinishing {
+		return rec.Nonce
+	}
+	return st.MarkerA.Nonce
 }
 
 // selfServerUUID is this server's server_uuid, read once per run by each of
