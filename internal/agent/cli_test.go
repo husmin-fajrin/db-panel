@@ -3872,21 +3872,39 @@ func TestRootSetRoleFromQuarantinedResetsMarker(t *testing.T) {
 			t.Errorf("code %d, role %q, err %q; want 1, quarantined and P344", code, role(r.dir), errOut)
 		}
 	})
-	t.Run("a record that stands is never removed or replaced", func(t *testing.T) {
-		for _, ok := range []bool{true, false} {
+	t.Run("a set-role record that stands is kept; a load record is replaced by one", func(t *testing.T) {
+		// Review W6 m-2: a load record that stands (or an unreadable one)
+		// is replaced by a set-role record when the step fails; a set-role
+		// record is left as it is. With the step ok nothing is touched.
+		for _, tc := range []struct {
+			name     string
+			ok       bool
+			rec      string
+			wantKept bool
+		}{
+			{"step ok, load record", true, "0123456789abcdef\n", true},
+			{"step ok, set-role record", true, "role-0123456789abcdef\n", true},
+			{"step fails, set-role record", false, "role-0123456789abcdef\n", true},
+			{"step fails, load record", false, "0123456789abcdef\n", false},
+		} {
 			r := newRig(t, "dbp-nobody")
-			if !ok {
+			if !tc.ok {
 				setVar(t, &cliMySQLHost, func(string) (mysql.Host, error) { return nil, errors.New("tidak ada akun admin (test)") })
 			}
 			rec := filepath.Join(r.dir, mysql.LoadMarkerPendingFile)
-			if err := os.WriteFile(rec, []byte("0123456789abcdef\n"), 0o644); err != nil {
+			if err := os.WriteFile(rec, []byte(tc.rec), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if code, out, errOut := runSetRole("ya\n", "set-role", "replica", "--dir", r.dir); code != 0 || role(r.dir) != "replica" {
-				t.Fatalf("step ok=%v: code %d, out %q, err %q", ok, code, out, errOut)
+				t.Fatalf("%s: code %d, out %q, err %q", tc.name, code, out, errOut)
 			}
-			if b, err := os.ReadFile(rec); err != nil || string(b) != "0123456789abcdef\n" {
-				t.Errorf("step ok=%v: record = %q, %v; want it kept as it was", ok, b, err)
+			b, err := os.ReadFile(rec)
+			if err != nil {
+				t.Errorf("%s: record: %v", tc.name, err)
+			} else if tc.wantKept && string(b) != tc.rec {
+				t.Errorf("%s: record = %q; want it kept as it was", tc.name, b)
+			} else if !tc.wantKept && (string(b) == tc.rec || !mysql.IsRoleMarkerRecord(strings.TrimSpace(string(b)))) {
+				t.Errorf("%s: record = %q; want a set-role record over the load record", tc.name, b)
 			}
 		}
 	})
