@@ -99,7 +99,7 @@ func TestDeriveReplicaPriority(t *testing.T) {
 			in.Snap.Replica.LastSQLErrno = 1032
 		}, StatusStopped, SevCrit},
 		{"io connecting", func(in *ReplicaInput) { in.Snap.Replica.IORunning = "Connecting" }, StatusDisconnected, SevWarn},
-		{"io no without errno while sql yes", func(in *ReplicaInput) { in.Snap.Replica.IORunning = "No" }, StatusDisconnected, SevWarn},
+		{"io no without errno while sql yes", func(in *ReplicaInput) { in.Snap.Replica.IORunning = "No" }, StatusStoppedOutside, SevCrit},
 		{"stopped beats disconnected", func(in *ReplicaInput) {
 			in.Snap.Replica.SQLRunning = "No"
 			in.Snap.Replica.IORunning = "Connecting"
@@ -491,9 +491,39 @@ func TestPausedIOOnlyWithoutErrnoIsDihentikan(t *testing.T) {
 	if got.Code != StatusPaused || got.Severity != SevWarn {
 		t.Errorf("got %q/%v, want Dihentikan/warn", got.Code, got.Severity)
 	}
-	in.Paused = false // not paused: still Terputus
-	if got := DeriveReplica(in, th); got.Code != StatusDisconnected {
-		t.Errorf("unpaused: got %q, want Terputus", got.Code)
+	in.Paused = false // not paused: stopped from outside, never "Terputus"
+	if got := DeriveReplica(in, th); got.Code != StatusStoppedOutside {
+		t.Errorf("unpaused: got %q, want %q", got.Code, StatusStoppedOutside)
+	}
+}
+
+// TestStoppedReceiverIsNotSelfReconnecting (M5): MySQL retries a lost
+// connection with the IO thread shown as Connecting; a receiver shown as No
+// without an error is stopped, and MySQL does not start it again. Its
+// status and detail must not promise a reconnect.
+func TestStoppedReceiverIsNotSelfReconnecting(t *testing.T) {
+	in := healthyReplica()
+	in.Snap.Replica.IORunning = "No" // SQL thread Yes, no errno
+	got := DeriveReplica(in, th)
+	if got.Code != StatusStoppedOutside || got.Severity != SevCrit {
+		t.Fatalf("got %q/%v, want %q/crit", got.Code, got.Severity, StatusStoppedOutside)
+	}
+	if want := "Penerima replikasi (thread IO) berhenti tanpa lewat panel"; got.Detail != want {
+		t.Errorf("Detail = %q, want %q", got.Detail, want)
+	}
+	if strings.Contains(got.Detail, "menyambung") {
+		t.Errorf("Detail promises a reconnect: %q", got.Detail)
+	}
+	// Held: the agent's hold reads Ditahan, as for any other stop.
+	in.Snap.HeldSince = now.Unix()
+	if got := DeriveReplica(in, th); got.Code != StatusHeld {
+		t.Errorf("held: got %q, want %q", got.Code, StatusHeld)
+	}
+	// Connecting stays what it was: MySQL is retrying.
+	in = healthyReplica()
+	in.Snap.Replica.IORunning = "Connecting"
+	if got := DeriveReplica(in, th); got.Code != StatusDisconnected || !strings.Contains(got.Detail, "MySQL akan menyambung sendiri") {
+		t.Errorf("connecting: got %q (%s)", got.Code, got.Detail)
 	}
 }
 

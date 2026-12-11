@@ -189,6 +189,58 @@ func TestStoppedOutsidePanelAlertsButPausedDoesNot(t *testing.T) {
 	}
 }
 
+// TestStoppedReceiverAlertsAsStoppedNotDisconnected (M5): IO=No without an
+// error is a stopped receiver; replica_stopped opens at once, and
+// replica_disconnected ("MySQL akan menyambung sendiri") never does.
+func TestStoppedReceiverAlertsAsStoppedNotDisconnected(t *testing.T) {
+	r := newRig(t)
+	_, topo := r.master("db-master")
+	rID := r.replica("db-replica", topo)
+	ra := r.agent(rID, true, replicaSnap(srcUUID+":1-100")).attach()
+	ra.setSnap(func(s *proto.HealthSnapshot) { s.Replica.IORunning = "No" })
+	ra.send()
+	t0 := r.clk.Now()
+	r.clk.Set(t0.Add(10 * time.Minute))
+	ra.send()
+	r.m.tick()
+	if v := r.view(rID); v.Status.Code != StatusStoppedOutside {
+		t.Fatalf("status %q, want %q", v.Status.Code, StatusStoppedOutside)
+	}
+	a := r.openAlert(rID, KindReplicaStopped)
+	if !strings.Contains(a.Message, "Penerima replikasi (thread IO) berhenti tanpa lewat panel") || strings.Contains(a.Message, "menyambung") {
+		t.Fatalf("message = %q", a.Message)
+	}
+	if r.isOpen(rID, KindReplicaDisconnected) {
+		t.Fatal("replica_disconnected open for a stopped receiver")
+	}
+}
+
+// TestOpenDisconnectedAlertClosesWhenReceiverIsStopped (M5): an open
+// replica_disconnected alert says MySQL will reconnect; once the receiver
+// reads No (stopped), that is no longer true and replica_stopped takes over.
+func TestOpenDisconnectedAlertClosesWhenReceiverIsStopped(t *testing.T) {
+	r := newRig(t)
+	_, topo := r.master("db-master")
+	rID := r.replica("db-replica", topo)
+	ra := r.agent(rID, true, replicaSnap(srcUUID+":1-100")).attach()
+	ra.setSnap(func(s *proto.HealthSnapshot) { s.Replica.IORunning = "Connecting" })
+	ra.send()
+	r.clk.Add(4 * time.Minute)
+	r.m.tick()
+	if !r.isOpen(rID, KindReplicaDisconnected) {
+		t.Fatal("replica_disconnected not open after 4 min of Connecting")
+	}
+	ra.setSnap(func(s *proto.HealthSnapshot) { s.Replica.IORunning = "No" })
+	ra.send()
+	r.m.tick()
+	if r.isOpen(rID, KindReplicaDisconnected) {
+		t.Fatal("replica_disconnected still open for a stopped receiver")
+	}
+	if !r.isOpen(rID, KindReplicaStopped) {
+		t.Fatal("replica_stopped not open for a stopped receiver")
+	}
+}
+
 func TestDisconnectedOpensAfter3Min(t *testing.T) {
 	r := newRig(t)
 	_, topo := r.master("db-master")

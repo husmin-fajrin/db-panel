@@ -976,3 +976,19 @@ func TestDetachOfflineReplicaWhileMasterDown(t *testing.T) {
 	wantLocation(t, rec, "/servers/2?pesan=dilepas")
 	wantCalls(t, f, "detach 2 stop=false")
 }
+
+// TestStartReplicaOfferedForStoppedReceiver (M5): a receiver shown as No
+// with no error reads Berhenti (di luar panel) with the stopped-receiver
+// detail, and the page offers Start replika (not Stop replika) and does not
+// say MySQL will reconnect by itself.
+func TestStartReplicaOfferedForStoppedReceiver(t *testing.T) {
+	e, _, mon := controlEnv(t)
+	c := e.cookie()
+	mon.setView(monitor.View{ServerID: 2, Role: store.RoleReplica,
+		Status: monitor.Status{Code: monitor.StatusStoppedOutside, Severity: monitor.SevCrit,
+			Detail: "Penerima replikasi (thread IO) berhenti tanpa lewat panel"}})
+	rec := e.do("GET", "/replicas/2", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, `action="/replicas/2/start"`, "Start replika", "Penerima replikasi (thread IO) berhenti tanpa lewat panel")
+	wantNoBody(t, rec, `action="/replicas/2/stop"`, "menyambung sendiri")
+}

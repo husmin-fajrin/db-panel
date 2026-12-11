@@ -193,9 +193,11 @@ var alertRules = []alertRule{
 				formatDuration(ctx.set.DisconnectAlert))
 		},
 		close: func(v View, _ ruleCtx) bool {
-			// The IO thread runs again, or the replica was stopped through
-			// the panel on purpose.
-			return !isReplica(v) || ioRunning(v.Snap) || v.Status.Code == StatusPaused
+			// The IO thread runs again, the replica was stopped through
+			// the panel on purpose, or the receiver is stopped (shown as
+			// No): MySQL does not reconnect that by itself, and
+			// replica_stopped says so.
+			return !isReplica(v) || ioRunning(v.Snap) || v.Status.Code == StatusPaused || stopped(v.Status.Code)
 		},
 	},
 	{

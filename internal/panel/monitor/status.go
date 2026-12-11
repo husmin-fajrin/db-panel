@@ -242,7 +242,14 @@ func DeriveReplica(in ReplicaInput, th Thresholds) Status {
 		// IO thread stopped through the panel, no error (spec 5.2: Dihentikan).
 		return set(StatusPaused, "Replikasi dihentikan lewat panel")
 	}
-	if rs.IORunning == "Connecting" || rs.IORunning == "No" {
+	if rs.IORunning == "No" {
+		// A receiver shown as No with no error is stopped: MySQL retries a
+		// lost connection with the thread shown as Connecting, and does not
+		// start a stopped IO thread again by itself. Not paused through the
+		// panel (that case returned above), so it was stopped from outside.
+		return stoppedOrHeld(StatusStoppedOutside, "Penerima replikasi (thread IO) berhenti tanpa lewat panel")
+	}
+	if rs.IORunning == "Connecting" {
 		detail := "Terputus"
 		if !in.DisconnectedSince.IsZero() {
 			detail += " " + formatDuration(in.Now.Sub(in.DisconnectedSince))
