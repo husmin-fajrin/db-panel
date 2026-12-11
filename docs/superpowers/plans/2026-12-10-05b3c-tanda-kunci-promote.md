@@ -513,6 +513,28 @@ Spec 12 "mysqld sungguhan bagian 1", "Ujung ke ujung yang harus tetap lulus", "U
 - [ ] **Step 3: Must stay green:** `flock <lock> go test ./internal/panel/ -run '<pattern>' -count=1 -timeout 9m` for, one pattern per run: `TestE2EOpenMasterLeavingCandidateWrites|TestE2EContinuePromoteWithCandidateWrites`, `TestE2ESilentContinuationStopsAndAsks|TestE2ELockedCandidateWithoutChannelHasAnExit`, `TestE2ECancelThenDiscardUnderRootApproval|TestE2ERootQuarantinesOpenedCandidate`, `TestE2EUnprovedOpeningFinishes|TestE2EKeptPromoteLockThenUnlockLock`, `TestE2EMasterWithPersistedReadOnly|TestE2EUnlockOfferedOnOneZeroCandidate`, `TestE2EPromotePlanned|TestE2EPromoteEmergency`. A red one here goes back to the task that changed its behaviour.
 - [ ] **Step 4:** CHANGELOG row; commit `test(panel): end-to-end checks for the promote lock marker`.
 
+### Task C9b: "Teruskan promote" finishes when the old master is already quarantined
+
+**Why:** found by Task C9 (`TestE2EMarkerPanelQuarantineThenContinue`, skipped). Spec 6 row 5 and spec 12: an ordinary promote whose old master M was quarantined first (by the panel's quarantine step or by M's own guard, the lock marker kept), with the candidate A locked again holding its own transactions, is finished by **Teruskan promote**. The agent finishes it (finishing rule; proven by `TestE2EMarkerPanelQuarantineThenAgentFinishes`), but the panel refuses the button with the gate row "Pin master" (text G2a, fix G2f "Jalankan Siapkan master"), because M's live report reads pin `quarantined`. A half-done promote then has no panel button, and the fix text names an exit that does not exist.
+
+**Files:**
+- Modify: `internal/panel/orchestrator/gate.go`, `internal/panel/orchestrator/promote_decide.go` (and `promote_sent.go` only if the same gate blocks the same state there)
+- Test: `internal/panel/orchestrator/` unit tests next to the existing gate tests; `internal/panel/e2e_5b3c_test.go` (remove the skip)
+
+**Required behaviour:**
+- For the continuation of a promote job that was already sent to the candidate ("Teruskan promote", and "Ulangi dari tahap ini" of the same sent job if the same row blocks it), the row "Pin master" is not red when M's agent is connected, its report is live and its pin is `quarantined`. Every other verdict of that row is unchanged (agent away G10a, report not live T23b, pin empty, pin unknown, pin `replica`).
+- For a promote that was not sent yet (a fresh planned or emergency promote, and every other gated action) the row is unchanged: a quarantined M stays red.
+- Nothing else in the gate changes. No agent code changes. The agent stays the judge: with M quarantined by root (`dbp-nobody`) the candidate's own refusal (P324 and its exit) is what the operator sees.
+- After the relaxed gate the job runs to the end: its quarantine step meets an M that is already quarantined and must not fail on that.
+- No new operator text is expected. If one is unavoidable the next free id is P346.
+
+**Tests:**
+- Unit, gate level: sent-job continuation with M pin `quarantined`, live: row not red. The same with M away, report not live, pin empty, pin unknown, pin `replica`: red with the text it has today. Fresh planned promote and fresh emergency promote with M pin `quarantined`: red as today.
+- `TestE2EMarkerPanelQuarantineThenContinue`: the `t.Skipf` branch is removed; the test passes plain and with `-race` (job succeeds, no P304/P319/P324 in the log, A promoted with row 71... as the test already asserts, M quarantined, exactly one writable server).
+- Must stay green, each run alone: `TestE2EContinuePromoteWithCandidateWrites`, `TestE2EOpenMasterLeavingCandidateWrites`, `TestE2ESilentContinuationStopsAndAsks`, `TestE2EPromotePlanned`, the orchestrator package's gate and promote unit tests.
+
+**Stop rule:** if finishing needs an agent change, or the relaxed row would let the panel send anything other than the same promote to the same candidate of the same job, stop and report instead of widening.
+
 ### Task C10: README "Pembaruan" (P318)
 
 Spec 9 P318; section 8.
