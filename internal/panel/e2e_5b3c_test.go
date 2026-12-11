@@ -39,6 +39,12 @@ const (
 	// P319: the nonce was already used by this server. Argument: the old
 	// master.
 	text5b3cP319 = `tanda kunci promote di master lama %s menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu, yang sudah selesai atau dibatalkan; promote ditolak dan tidak ada yang diubah di server ini. Promote baru ke server ini membutuhkan kunci baru: jalankan promote terencana lagi dari halaman masternya. Bila master lama itu sudah dikarantina, server ini tidak dipromote darinya`
+	// P369: P319 at the last read before writes open (owner ruling). Argument:
+	// the old master.
+	text5b3cP369 = `tanda kunci promote di master lama %s menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu, yang sudah selesai atau dibatalkan; promote dibatalkan. Promote baru ke server ini membutuhkan kunci baru: jalankan promote terencana lagi dari halaman masternya. Bila master lama itu sudah dikarantina, server ini tidak dipromote darinya`
+	// P370: P321 at the last read before writes open (owner ruling). Argument:
+	// the old master.
+	text5b3cP370 = `MySQL master lama %s menyala ulang dengan kunci start karantina sesudah kunci promote ini dipasang: master itu kemungkinan sudah dikarantina. Promote terencana ke server ini dibatalkan. Jangan buka kunci master lama itu dengan tangan karena pembatalan ini. Bila master itu memang masih master, panel membuka kuncinya (atau tekan "Buka kunci promote" bila ditawarkan), lalu "Ulangi dari tahap ini" memasang kunci baru`
 	// P324: the old master is locked for nobody. Argument: the old master.
 	text5b3cP324 = `master lama %s tidak dikunci untuk server ini (tanda kunci promote-nya menunjuk tidak satu server pun): kunci promote-nya sudah dibuka, atau master itu sudah dikarantina karena server lain menjadi master. Promote ditolak; server ini tidak diubah dan tetap replika master lama itu. Bila master itu masih master: jalankan promote terencana lagi dari halaman masternya. Bila server lain sudah menjadi master lewat panel: buka halaman replika server ini; bila barisnya "Perlu diarahkan ulang", tekan "Arahkan sekarang". Bila server lain dijadikan master dengan perintah root di luar panel: hubungi administrator MySQL untuk menyambungkan server ini ke master baru itu. Jangan jadikan server ini master`
 	// P326: the job log line of a record moved to the new lock. Argument:
@@ -850,7 +856,7 @@ func TestE2EMarkerRekeyAfterUnlock(t *testing.T) {
 		if want := "info " + fmt.Sprintf(text5b3cP326, m.addr()); !strings.Contains(log, want) {
 			t.Fatalf("the agent job log lacks P326:\n%s\nwant a line:\n%s", log, want)
 		}
-		for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324} {
+		for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370} {
 			if strings.Contains(log+errText, fmt.Sprintf(bad, m.addr())) {
 				t.Fatalf("a refusal text appeared on the re-key:\n%s", log)
 			}
@@ -985,7 +991,7 @@ func TestE2EMarkerPanelQuarantineThenAgentFinishes(t *testing.T) {
 	if state != "succeeded" {
 		t.Fatalf("promote of the locked-again A under the kept lock: state %q: %s\n%s", state, errText, log)
 	}
-	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324} {
+	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370} {
 		if strings.Contains(log+errText, fmt.Sprintf(bad, m.addr())) {
 			t.Fatalf("a marker refusal appeared:\n%s", log)
 		}
@@ -1039,7 +1045,7 @@ func TestE2EMarkerPanelQuarantineThenContinue(t *testing.T) {
 	if done.Status != store.JobSucceeded {
 		t.Fatalf("the continued promote ended %s: %s\n%s", done.Status, done.Error, log)
 	}
-	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324} {
+	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370} {
 		if strings.Contains(log, redact.Quotes(fmt.Sprintf(bad, m.addr()))) {
 			t.Fatalf("a marker refusal is in the job log:\n%s", log)
 		}
@@ -1084,6 +1090,15 @@ func TestE2EMarkerReusedMasterNoRestart(t *testing.T) {
 	waitForWithin(t, 3*time.Minute, "the start lock of the rebuilt M to be released", func() bool {
 		line, file := startLockOnDisk(t, m)
 		return !line && !file
+	})
+	// The promote screen judges M from the panel's last report of it, and the
+	// agent reports the release only on its next check, so wait for a report
+	// received after the release that shows no start lock.
+	released := time.Now()
+	waitForWithin(t, 3*e2eCheckEvery, "a report of the rebuilt M without the start lock", func() bool {
+		v, ok := e.p.Monitor.View(m.srv())
+		return ok && v.Snap != nil && !v.ReceivedAt.Before(released) &&
+			(v.Snap.StartLock == nil || !v.Snap.StartLock.Present)
 	})
 	e.promotePlannedTo(t, m)
 	e.wantOneWritable(t, m.name)
