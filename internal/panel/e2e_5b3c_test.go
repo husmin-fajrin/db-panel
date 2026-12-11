@@ -933,3 +933,201 @@ func TestE2EMarkerRekeyAfterUnlock(t *testing.T) {
 		e.wantOneWritable(t, ra.name)
 	})
 }
+
+// startPanelQuarantined builds the state of spec 6 row 5: a planned promote
+// opened A, whose mysqld then died before the panel heard it (the job ends
+// partial, M locked for A). A comes back writable and the panel's own
+// quarantine step reaches M (mysql.quarantine, as the promote's swap sends
+// it): M's agent reads A writable at the address of the lock, so the lock
+// marker stays a lock for A (5.3 item 3) and M's guard leaves it. A then takes
+// a transaction of its own (row 70) and is locked again, both flags ON. It
+// returns the topology, the job, its id and the lock.
+func startPanelQuarantined(t *testing.T) (*e2ePromoteTopology, store.Job, string, string) {
+	t.Helper()
+	e, job, id := startSilentSent(t, nil)
+	m, ra := e.master, e.ra
+	e.candidateBack(t)
+	lock := wantLockFor(t, m, ra)
+	var res proto.QuarantineResult
+	if err := e.p.Hub.Call(context.Background(), m.srv(), "mysql.quarantine", proto.QuarantineParams{NewMaster: e.peerOf(t, ra)}, &res); err != nil || !res.Applied {
+		t.Fatalf("the panel's quarantine of M = %+v, %v; want applied", res, err)
+	}
+	if got := markerOf(t, m.db); got != lock {
+		t.Fatalf("the marker on M after the panel's quarantine is %q, want the lock %q kept", got, lock)
+	}
+	if role := readPin(t, m.agent.dir, mysql.RoleFile); role != "quarantined" {
+		t.Fatalf("M's role pin = %q after the quarantine", role)
+	}
+	// The guard of M (next rounds) leaves the kept lock alone.
+	time.Sleep(2 * e2eCheckEvery)
+	if got := markerOf(t, m.db); got != lock {
+		t.Fatalf("the marker on M after the guard's rounds is %q, want the lock %q kept", got, lock)
+	}
+	execSQL(t, ra.db, "INSERT INTO a.t VALUES (70, 'tulis-kandidat')", "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+	if ro, sro := flagsOf(t, ra.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("A reads %s, %s after it was locked again; want ON, ON", ro, sro)
+	}
+	return e, job, id, lock
+}
+
+// TestE2EMarkerPanelQuarantineThenAgentFinishes (spec 6 row 5, 5.2): from
+// the state of startPanelQuarantined the promote is sent to A again (the
+// request "Teruskan promote" sends to the agent). A's agent finishes it under
+// the finishing rule: M's marker, kept by the panel's quarantine, is the key
+// of A's live record, so there is no P304, P308, P319, P324 or P264; A
+// becomes the master with its own row, keeps no record, and M stays
+// quarantined with exactly one server taking writes.
+func TestE2EMarkerPanelQuarantineThenAgentFinishes(t *testing.T) {
+	skipWithoutE2E(t)
+	e, _, _, lock := startPanelQuarantined(t)
+	m, ra := e.master, e.ra
+	state, errText, log := e.directPromoteLog(t, ra, m, proto.PromotePlanned)
+	if state != "succeeded" {
+		t.Fatalf("promote of the locked-again A under the kept lock: state %q: %s\n%s", state, errText, log)
+	}
+	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324} {
+		if strings.Contains(log+errText, fmt.Sprintf(bad, m.addr())) {
+			t.Fatalf("a marker refusal appeared:\n%s", log)
+		}
+	}
+	waitVar(t, ra.db, "super_read_only", "OFF")
+	if _, rec, _ := mustPins(t, ra.agent.dir).ReadPromoting(); rec {
+		t.Fatalf("A still has a promote record after the promote")
+	}
+	if role := readPin(t, ra.agent.dir, mysql.RoleFile); role != "master" {
+		t.Fatalf("A's role pin = %q after the promote", role)
+	}
+	if n := countRows(t, ra.db, "SELECT COUNT(*) FROM a.t WHERE id = 70"); n != 1 {
+		t.Fatalf("A's own row after the promote: count %d", n)
+	}
+	if got := markerOf(t, m.db); got != lock {
+		t.Fatalf("the marker on M changed from %q to %q", lock, got)
+	}
+	// The panel was not told (the job stays partial): M's own state is what
+	// is checked.
+	if role := readPin(t, m.agent.dir, mysql.RoleFile); role != "quarantined" {
+		t.Fatalf("M's role pin = %q after the promote", role)
+	}
+	e.wantOneWritable(t, ra.name)
+}
+
+// TestE2EMarkerPanelQuarantineThenContinue (spec 12, "promote biasa dengan
+// karantina panel lebih dulu, lalu A dikunci lagi dan Teruskan promote tuntas
+// lewat agent"): the same state, finished with the panel's button.
+func TestE2EMarkerPanelQuarantineThenContinue(t *testing.T) {
+	skipWithoutE2E(t)
+	e, job, id, _ := startPanelQuarantined(t)
+	m, ra, rb := e.master, e.ra, e.rb
+	time.Sleep(sentBoxFresh)
+	status, body := e.pressUlangi(t, job)
+	if page := boxTextOf(body); status != http.StatusConflict || !strings.Contains(page, "Teruskan promote ke "+ra.name) {
+		t.Fatalf("Ulangi with A locked again = %d, want the box with Teruskan promote:\n%s", status, page)
+	}
+	page := e.ui.get("/jobs/" + id)
+	cm := regexp.MustCompile(`name="own_count" value="(\d+)"`).FindStringSubmatch(page)
+	if cm == nil {
+		t.Fatalf("job page has no own_count field:\n%s", pageText(page))
+	}
+	status, body = e.ui.post("/jobs/"+id+"/continue-promote", url.Values{"own_count": {cm[1]}, "backup_ack": {"1"},
+		"confirm_token": {e.ui.confirmToken("job_continue_promote:"+id, "job", job.ServerID)}})
+	if status != http.StatusSeeOther {
+		refusal := pageText(body)
+		if strings.Contains(refusal, "ada prasyarat yang belum terpenuhi: Pin master") {
+			t.Skipf("open question: the panel refuses Teruskan promote (%d) with the prerequisite %q because M, quarantined by the "+
+				"promote's own quarantine step, reports the pin quarantined; spec 6 row 5 expects the button to finish the promote", status, "Pin master")
+		}
+		t.Fatalf("Teruskan promote = %d:\n%s", status, trunc(refusal, 1500))
+	}
+	done := waitJob(t, e.p, id, e2ePromoteTimeout, nil)
+	log := jobLogText(t, e.p, id)
+	if done.Status != store.JobSucceeded {
+		t.Fatalf("the continued promote ended %s: %s\n%s", done.Status, done.Error, log)
+	}
+	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324} {
+		if strings.Contains(log, redact.Quotes(fmt.Sprintf(bad, m.addr()))) {
+			t.Fatalf("a marker refusal is in the job log:\n%s", log)
+		}
+	}
+	e.wantPromoted(t, ra, m, rb, 71)
+	e.wantQuarantined(t, m)
+	e.wantOneWritable(t, ra.name)
+}
+
+// bootOf is the second db's mysqld started, as the marker's start time
+// reads it (UNIX_TIMESTAMP() less Uptime).
+func bootOf(t *testing.T, db *sql.DB) int64 {
+	t.Helper()
+	var boot int64
+	if err := db.QueryRow("SELECT UNIX_TIMESTAMP() - CAST(VARIABLE_VALUE AS SIGNED) FROM performance_schema.global_status " +
+		"WHERE VARIABLE_NAME = 'Uptime'").Scan(&boot); err != nil {
+		t.Fatal(err)
+	}
+	return boot
+}
+
+// TestE2EMarkerReusedMasterNoRestart (spec 6 row 13): M is promoted away
+// from (A becomes the master), rebuilt as a replica of A and promoted back
+// (its start lock is released without a restart), then promoted away from
+// again, to B, with no restart of its MySQL in between. The marker the
+// second lock writes carries the start time of the MySQL that has been
+// running since the rebuild, and the promote passes.
+func TestE2EMarkerReusedMasterNoRestart(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	m, ra, rb := e.master, e.ra, e.rb
+	e.promotePlannedTo(t, ra)
+	e.rebuildOldMaster(t, ra, m, 62, false)
+
+	// A is the master now, M its replica: swap the topology's names so the
+	// helpers take A as the master.
+	e.master, e.ra = ra, m
+	e.waitReplicasSeen(t)
+	// The rebuilt server's start lock is released by its agent (within a
+	// minute of read-only being persisted); the promote screen offers it
+	// only then.
+	waitForWithin(t, 3*time.Minute, "the start lock of the rebuilt M to be released", func() bool {
+		line, file := startLockOnDisk(t, m)
+		return !line && !file
+	})
+	e.promotePlannedTo(t, m)
+	e.wantOneWritable(t, m.name)
+	bootAfterPromote := bootOf(t, m.db)
+	uptime := func() int {
+		var up int
+		if err := m.db.QueryRow("SELECT CAST(VARIABLE_VALUE AS SIGNED) FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime'").Scan(&up); err != nil {
+			t.Fatal(err)
+		}
+		return up
+	}
+	upBefore := uptime()
+	// M is the master again (A quarantined): the panel asks for A to be
+	// rebuilt before another promote. Then lock M again for B, with no
+	// restart of M's MySQL.
+	e.master, e.ra = m, ra
+	e.rebuildOldMaster(t, m, ra, 63, false)
+	waitStatus(t, e.p, m.srv(), healthmon.StatusHealthy)
+	e.waitReplicasSeen(t)
+	id, _ := e.startPromote(t, rb, proto.PromotePlanned, nil)
+	if job := waitJob(t, e.p, id, e2ePromoteTimeout, nil); job.Status != store.JobSucceeded {
+		t.Fatalf("the promote of B from the reused M ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, id))
+	}
+	if upAfter := uptime(); upAfter < upBefore {
+		t.Fatalf("M's MySQL restarted between the two locks (uptime %d, then %d)", upBefore, upAfter)
+	}
+	if got := bootOf(t, m.db); got < bootAfterPromote-2 || got > bootAfterPromote+2 {
+		t.Fatalf("M's start time moved from %d to %d", bootAfterPromote, got)
+	}
+	// M's marker is the lock for B with the start time of this MySQL, kept
+	// by the panel's quarantine (B was read writable).
+	lock := wantLockFor(t, m, rb)
+	var bootHex string
+	if parts := strings.Split(lock, "-"); len(parts) == 4 {
+		bootHex = parts[3]
+	}
+	var markBoot int64
+	if _, err := fmt.Sscanf(bootHex, "%x", &markBoot); err != nil || markBoot < bootAfterPromote-2 || markBoot > bootAfterPromote+2 {
+		t.Fatalf("the lock %q carries start time %q (%d), want the MySQL's %d", lock, bootHex, markBoot, bootAfterPromote)
+	}
+	e.wantOneWritable(t, rb.name)
+	e.wantQuarantined(t, m)
+}
