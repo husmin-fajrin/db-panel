@@ -1131,3 +1131,52 @@ func TestE2EMarkerReusedMasterNoRestart(t *testing.T) {
 	e.wantOneWritable(t, rb.name)
 	e.wantQuarantined(t, m)
 }
+
+// TestE2EMarkerLoadedReplicaHasNoCopiedLock (spec 5.3 item 5, C7b): M is
+// locked for A (its marker names A) and B is resynced from M by a full
+// copy, which copies M's replication account and with it the grants of
+// dbpanel_repl, the lock marker among them. When the job succeeds, B's own
+// marker is dbp-nobody or none: never the lock for A, which only M's agent
+// may write. M is locked by its agent (mysql.lockForPromote, as the
+// promote's first step, without a promote job: the panel allows a resync of
+// a replica while a lock it knows nothing of stands) and stays locked and
+// marked for A.
+func TestE2EMarkerLoadedReplicaHasNoCopiedLock(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	m, ra, rb := e.master, e.ra, e.rb
+	e.waitReplicasSeen(t)
+	e.lockMasterFor(t, ra)
+	lock := wantLockFor(t, m, ra)
+	if got := markerOf(t, rb.db); got != "" {
+		t.Fatalf("B has the marker %q before the resync; a replica never writes one", got)
+	}
+
+	id := e.startResync(t, rb)
+	job, log := e.followJob(t, id)
+	if job.Status != store.JobSucceeded {
+		t.Fatalf("Resync ulang of B ended %s: %s\n%s", job.Status, job.Error, log)
+	}
+	got := markerOf(t, rb.db)
+	if got != "" && got != "dbp-nobody" {
+		t.Fatalf("B's marker after the resync from the locked M is %q, want dbp-nobody or none", got)
+	}
+	if strings.Contains(got, uuidOf(t, ra.db)) {
+		t.Fatalf("B's marker %q names A", got)
+	}
+	t.Logf("B's marker after the resync: %q", got)
+	if got := markerOf(t, m.db); got != lock {
+		t.Fatalf("the marker on M changed from %q to %q", lock, got)
+	}
+	if ro, sro := flagsOf(t, m.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("M reads %s, %s after the resync; want ON, ON", ro, sro)
+	}
+	// B is a replica of M again, read-only and without a record.
+	waitStatus(t, e.p, rb.srv(), healthmon.StatusSynced)
+	if ro, sro := flagsOf(t, rb.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("B reads %s, %s after the resync; want ON, ON", ro, sro)
+	}
+	if role := readPin(t, rb.agent.dir, mysql.RoleFile); role != "replica" {
+		t.Fatalf("B's role pin = %q after the resync", role)
+	}
+}
