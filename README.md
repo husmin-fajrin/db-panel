@@ -226,8 +226,42 @@ atau sistem operasi ke Indonesia agar urutannya hari/bulan/tahun.
 4. Server tampil online di panel beserta info sistem dan MySQL.
 
 Server database harus bisa menjangkau panel di port 8080 (unduhan dan
-pairing) dan 8443 (koneksi agent). Bila pairing gagal (token kedaluwarsa
-atau sudah dipakai), buat token baru dari halaman server lalu ulangi.
+pairing) dan 8443 (koneksi agent). Bila panel menolak token pairing
+(kedaluwarsa, sudah dipakai, atau salah), `dbpanel agent pair` berhenti
+dengan "pemasangan gagal: token ditolak oleh panel". Token itu tidak bisa
+dipakai lagi: buat token baru dari halaman server (bila server itu sudah
+pernah terpasang dan tombol **Buat token baru** tidak ada, klik **Pasang ulang
+agent**), lalu jalankan perintah pemasangan yang ditampilkan.
+
+Bila `dbpanel agent pair` berhenti sesudah panel menjawab (jawabannya tidak
+bisa dibaca atau tidak lengkap, CA-nya bukan yang diharapkan, sertifikatnya
+tidak sah, berkas tidak bisa ditulis di server ini, atau panel menjawab
+galat 5xx), tokennya sudah atau mungkin sudah terpakai, jadi jangan ulangi
+perintah yang sama. Agent menulis "pemasangan gagal: <sebab>.", lalu satu
+kalimat tentang tokennya, lalu jalan keluarnya, dan berhenti dengan kode 4
+(skrip pemasang menulis "Pairing gagal; token pairing ini mungkin sudah
+terpakai. Ikuti petunjuk di atas." dan juga berhenti dengan kode 4). Kalimat
+tentang tokennya ada tiga, menurut keadaannya:
+
+- jawaban datang dari panel yang pinnya diberikan (`--web-pin`, selalu ada di
+  perintah dari halaman server): "Panel sudah menerima token pairing ini,
+  jadi token itu sudah terpakai dan perintah yang sama akan ditolak. Bila
+  server ini sudah pernah terpasang, agent lamanya sudah diputus dari panel
+  dan sertifikatnya tidak diterima lagi.";
+- tanpa pin, jawaban itu bisa datang dari yang bukan panel Anda: "Bila
+  jawaban itu datang dari panel Anda, token pairing ini sudah terpakai dan
+  perintah yang sama akan ditolak; bila server ini juga sudah pernah
+  terpasang, agent lamanya sudah diputus dari panel dan sertifikatnya tidak
+  diterima lagi.";
+- panel menjawab galat 5xx (sebab yang ditulis diawali "panel menjawab 5…"):
+  "Panel gagal menyelesaikan pairing; token pairing ini mungkin sudah
+  terpakai, jadi perintah yang sama bisa ditolak. Agent lama server ini,
+  bila ada, tidak diputus oleh pairing ini."
+
+Jalan keluarnya sama untuk ketiganya: "Buka halaman server ini di panel: bila
+ada tombol Buat token baru, klik itu; bila tidak, klik Pasang ulang agent.
+Lalu jalankan perintah pemasangan yang ditampilkan di server ini."
+
 Bila `dbpanel agent pair` berhenti dengan "alamat agent dari panel tidak
 valid; tidak ada yang disimpan di server ini. Token pairing ini sudah
 terpakai, jadi perintah yang sama akan ditolak. Bila server ini sudah pernah
@@ -235,14 +269,65 @@ terpasang, agent lamanya sudah diputus dari panel dan sertifikatnya tidak
 diterima lagi. Buka halaman server ini di panel, klik Pasang ulang agent
 (dengan kata sandi panel), lalu jalankan perintah pemasangan yang
 ditampilkan di server ini.", ikuti kalimat itu: jangan ulangi perintah yang
-sama, karena tokennya sudah terpakai. Di host panel sendiri (agent-nya
-berpasangan lewat `local-pair-token`, termasuk `dbpanel agent pair
---token-file`) dua kalimat terakhirnya: "Server ini adalah host panel:
-jalankan ulang install.sh di host panel (perintah yang sama dengan bagian
-Pasang panel di README). Memulai ulang dbpanel-agent saja tidak cukup: berkas
-tokennya masih berisi token yang sudah terpakai." Skrip menghentikan panel,
-melepas agent lama (`dbpanel panel reset-local-agent`), menyalakan panel,
-lalu menyerahkan token baru ke agent dan menyalakan `dbpanel-agent`.
+sama, karena tokennya sudah terpakai (kodenya juga 4).
+
+Di host panel sendiri, agent berpasangan lewat `local-pair-token` (saat
+`dbpanel agent` dimulai tanpa `agent.yaml`, atau lewat `dbpanel agent pair
+--token-file`), dan halaman server tidak punya tombol untuk itu: jalan
+keluarnya `install.sh`, dan kodenya 1. Sesudah panel menjawab, agent menulis
+"pemasangan gagal: <sebab>.", kalimat tentang tokennya seperti di atas,
+lalu dua kalimat terakhir ini: "Server ini adalah host panel: jalankan ulang
+install.sh di host panel (perintah yang sama dengan bagian Pasang panel di
+README). Memulai ulang dbpanel-agent saja tidak cukup: berkas tokennya masih
+berisi token yang sudah terpakai." Untuk galat 5xx dua kalimat itu berbunyi
+"Server ini adalah host panel: jalankan ulang install.sh di host panel
+(perintah yang sama dengan bagian Pasang panel di README). Memulai ulang
+dbpanel-agent saja mungkin tidak cukup: berkas tokennya masih berisi token
+yang mungkin sudah terpakai." Skrip menghentikan panel, melepas agent lama
+(`dbpanel panel reset-local-agent`), menyalakan panel, lalu menyerahkan
+token baru ke agent dan menyalakan `dbpanel-agent`. Untuk "alamat agent dari
+panel tidak valid" di host panel, dua kalimat terakhirnya yang pertama.
+
+Dua penolakan lain di host panel:
+
+- Panel menolak token dari `local-pair-token` (403) saat `dbpanel agent`
+  dimulai: agent menulis "pemasangan gagal: token ditolak oleh panel. Server
+  ini adalah host panel: jalankan ulang install.sh di host panel (perintah
+  yang sama dengan bagian Pasang panel di README). Memulai ulang
+  dbpanel-agent saja tidak cukup: berkas tokennya masih berisi token yang
+  ditolak itu."
+- Panel menolak token dari `dbpanel agent pair --token-file <berkas>`: agent
+  menulis "pemasangan gagal: token ditolak oleh panel. Token di <berkas>
+  ditolak panel. Bila panel menolaknya hanya karena perintah ini tidak
+  menghubungi panel lewat 127.0.0.1 atau ::1, token itu belum terpakai:
+  jalankan lagi perintah ini di host panel dengan --panel yang menunjuk ke
+  127.0.0.1 (seperti https://127.0.0.1:8080, alamat yang dipakai agent host
+  panel). Selain itu token itu tidak bisa dipakai lagi; token baru untuk agent
+  host panel hanya dibuat oleh install.sh, yang memasangkan agent di
+  /etc/dbpanel: jalankan ulang install.sh di host panel (perintah yang sama
+  dengan bagian Pasang panel di README)."
+
+`dbpanel agent pair --token-file` tidak mengirim token bila agent di
+direktorinya sudah dipasangkan (ada `agent.yaml`). Di `/etc/dbpanel`, direktori
+yang dipasangkan `install.sh`, agent menulis "agent di /etc/dbpanel sudah
+dipasangkan (berkas /etc/dbpanel/agent.yaml ada); token tidak dikirim ke
+panel. Untuk memasangkan ulang agent host panel: pindahkan
+/etc/dbpanel/agent.yaml ke tempat lain, lalu jalankan ulang install.sh di
+host panel (perintah yang sama dengan bagian Pasang panel di README)." Di
+direktori lain (`--dir`) ia menulis "agent di <direktori> sudah dipasangkan
+(berkas <direktori>/agent.yaml ada); token tidak dikirim ke panel. install.sh
+hanya memasangkan agent di /etc/dbpanel. Untuk memasangkan ulang agent di
+<direktori> dengan token ini: pindahkan <direktori>/agent.yaml ke tempat
+lain, lalu jalankan lagi perintah ini."
+
+Bila `dbpanel agent` (service `dbpanel-agent`) dimulai sebelum agent
+dipasangkan, ia tidak berjalan dan berhenti dengan kode 2: "agent belum
+dipasangkan. Buka halaman server ini di panel (Tambah server bila belum ada)
+dan jalankan perintah pemasangan yang ditampilkan; bila tidak ada perintah,
+klik Buat token baru, atau Pasang ulang agent bila server ini pernah
+terpasang. Di host panel: jalankan ulang install.sh." Perintah `lock-master`,
+`unlock-master` dan `set-role` yang perlu masuk ke MySQL menulis "agent belum
+dipasangkan" sebagai sebab galatnya.
 Bila perintah pemasangan agent berhenti dengan "error: 429", panel sedang membatasi permintaan dari alamat itu. Tunggu satu menit, lalu jalankan lagi.
 Lihat juga panduan "Pemasangan agent berhenti".
 
@@ -5877,7 +5962,11 @@ Kapan dipakai: perintah pemasangan agent yang disalin dari halaman server berhen
 
 Bila perintah pemasangan agent berhenti dengan "error: 429", panel sedang membatasi permintaan dari alamat itu. Tunggu satu menit, lalu jalankan lagi.
 
-Bila pairing gagal karena token kedaluwarsa atau sudah dipakai, buat token baru dari halaman server lalu jalankan perintah barunya.
+Bila pairing gagal dengan "pemasangan gagal: token ditolak oleh panel", token itu kedaluwarsa, sudah dipakai atau salah, dan tidak bisa dipakai lagi. Buat token baru dari halaman server (bila server itu sudah pernah terpasang dan tombol Buat token baru tidak ada, klik Pasang ulang agent) lalu jalankan perintah barunya.
+
+Bila pairing berhenti sesudah panel menjawab, atau skrip pemasang menulis "Pairing gagal; token pairing ini mungkin sudah terpakai. Ikuti petunjuk di atas.", tokennya sudah atau mungkin sudah terpakai: jangan ulangi perintah yang sama. Baca baris galat di atasnya dan ikuti jalan keluarnya: "Buka halaman server ini di panel: bila ada tombol Buat token baru, klik itu; bila tidak, klik Pasang ulang agent. Lalu jalankan perintah pemasangan yang ditampilkan di server ini." Di host panel sendiri jalan keluarnya menjalankan ulang install.sh di host panel; memulai ulang dbpanel-agent saja belum tentu cukup.
+
+Bila service dbpanel-agent berhenti dengan "agent belum dipasangkan. Buka halaman server ini di panel (Tambah server bila belum ada) dan jalankan perintah pemasangan yang ditampilkan; bila tidak ada perintah, klik Buat token baru, atau Pasang ulang agent bila server ini pernah terpasang. Di host panel: jalankan ulang install.sh.", agent itu belum dipasangkan: lakukan yang ditulis.
 
 ### Replika yang ditahan sesudah promote batal
 

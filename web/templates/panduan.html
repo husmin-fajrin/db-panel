@@ -176,7 +176,9 @@ SET PERSIST read_only=OFF;</pre><p><code>SET PERSIST</code> (bukan <code>SET GLO
     <h2 id="pemasangan-agent-berhenti">Pemasangan agent berhenti</h2>
     <p>Kapan dipakai: perintah pemasangan agent yang disalin dari halaman server berhenti dengan pesan galat di server database.</p>
     <p>Bila perintah pemasangan agent berhenti dengan &quot;error: 429&quot;, panel sedang membatasi permintaan dari alamat itu. Tunggu satu menit, lalu jalankan lagi.</p>
-    <p>Bila pairing gagal karena token kedaluwarsa atau sudah dipakai, buat token baru dari halaman server lalu jalankan perintah barunya.</p>
+    <p>Bila pairing gagal dengan &quot;pemasangan gagal: token ditolak oleh panel&quot;, token itu kedaluwarsa, sudah dipakai atau salah, dan tidak bisa dipakai lagi. Buat token baru dari halaman server (bila server itu sudah pernah terpasang dan tombol Buat token baru tidak ada, klik Pasang ulang agent) lalu jalankan perintah barunya.</p>
+    <p>Bila pairing berhenti sesudah panel menjawab, atau skrip pemasang menulis &quot;Pairing gagal; token pairing ini mungkin sudah terpakai. Ikuti petunjuk di atas.&quot;, tokennya sudah atau mungkin sudah terpakai: jangan ulangi perintah yang sama. Baca baris galat di atasnya dan ikuti jalan keluarnya: &quot;Buka halaman server ini di panel: bila ada tombol Buat token baru, klik itu; bila tidak, klik Pasang ulang agent. Lalu jalankan perintah pemasangan yang ditampilkan di server ini.&quot; Di host panel sendiri jalan keluarnya menjalankan ulang install.sh di host panel; memulai ulang dbpanel-agent saja belum tentu cukup.</p>
+    <p>Bila service dbpanel-agent berhenti dengan &quot;agent belum dipasangkan. Buka halaman server ini di panel (Tambah server bila belum ada) dan jalankan perintah pemasangan yang ditampilkan; bila tidak ada perintah, klik Buat token baru, atau Pasang ulang agent bila server ini pernah terpasang. Di host panel: jalankan ulang install.sh.&quot;, agent itu belum dipasangkan: lakukan yang ditulis.</p>
   </div>
 </section>
 <section class="card bg-base-100 min-w-0" aria-labelledby="replika-ditahan">
