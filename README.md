@@ -833,8 +833,13 @@ dbpanel agent set-role <peran>". Tanpa persetujuan yang berlaku, agent menolak d
 kode `needs_local_approval` dan teks "server ini dikarantina (quarantined)
 mengikuti sumber <host:port>; perintah <perintah> butuh persetujuan root di
 server ini. Jalankan di server ini: sudo dbpanel agent approve <kode> (kode
-berlaku <N> menit lagi)". Cara menyetujui ada di "Persetujuan di server
-untuk bangun ulang" (bagian "Master lama" di "Promote"). Perintah promosi
+berlaku <N> menit lagi)". Bila permintaan persetujuannya sendiri tidak bisa
+dibuat, agent menolak dengan "server ini dikarantina (quarantined); perintah
+<perintah> butuh persetujuan root di server ini, tetapi permintaan
+persetujuan tidak bisa dibuat: <sebab>. Perbaiki folder pin agent di server
+ini (disk atau izin), lalu ulangi dari panel." Cara menyetujui ada di
+"Persetujuan di server untuk bangun ulang" (bagian "Master lama" di
+"Promote"). Perintah promosi
 dan pelepasan peran tidak pernah diberi kode: tabel peran menolaknya, apa
 pun persetujuannya. Server yang dikarantina tanpa pin sumber menolak
 perintah yang butuh persetujuan dengan "server ini dipin sebagai
@@ -893,10 +898,12 @@ agent help`):
 ```text
   dbpanel agent set-role {master|replica|quarantined|unassigned} [--ya] [--dir DIR]
                                                          ubah peran yang dipin; --ya: tanpa pertanyaan
-  dbpanel agent unlock-master [--ya] [--dir DIR]         pada master: buka kunci master dan hapus kunci
-                                                         promosi; pada server lain: hanya hapus kunci
-                                                         promosi lama, sesudah bertanya; --ya: tanpa
-                                                         pertanyaan di bawah kunci promote sebuah kandidat
+  dbpanel agent unlock-master [--ya] [--dir DIR]         pada master (atau server tanpa peran yang
+                                                         dikunci dengan lock-master): buka kunci master
+                                                         dan hapus kunci promosi; pada server lain:
+                                                         hanya hapus kunci promosi lama atau kunci
+                                                         lock-master, sesudah bertanya; --ya: tanpa
+                                                         pertanyaan
   dbpanel agent approve <kode> [--dir DIR]               setujui bangun ulang server yang dikarantina;
                                                          kode dari form "Bangun ulang sebagai replika"
   dbpanel agent approve batal [--dir DIR]                hapus persetujuan dan permintaan bangun ulang
@@ -943,12 +950,16 @@ benar. Kalimat akibatnya menurut perubahan:
   keduanya ON, atau menjawab dengan galat (misalnya akun yang disimpan
   agent ditolak masuk, atau root lewat socket ditolak masuk di server yang
   agent-nya belum menyimpan akun). Bila MySQL mati, tidak menjawab dalam 5
-  detik, atau belum terpasang di server itu, perintah tidak bertanya.
-  Bila MySQL server itu tidak bisa diperiksa sama sekali (agent belum
-  dipasangkan, berkas `agent.yaml` rusak, atau kunci kredensial agent
-  hilang padahal akun tersimpan masih ada), perintah menulis lebih dulu
-  satu baris: "MySQL server ini tidak bisa diperiksa (<sebab>), jadi tidak
-  diketahui apakah ia masih mengikuti master lain." Baris itu disusul
+  detik, atau belum terpasang di server itu, perintah tidak bertanya:
+  itu hanya berlaku untuk agent yang sudah dipasangkan, dengan berkas
+  `agent.yaml` dan kunci kredensial yang baik. Bila MySQL server itu tidak
+  bisa diperiksa sama sekali (agent belum dipasangkan, berkas `agent.yaml`
+  rusak, atau kunci kredensial agent hilang padahal akun tersimpan masih
+  ada), perintah tidak sampai ke MySQL (juga bila MySQL belum terpasang) dan
+  menulis lebih dulu satu baris: "MySQL server ini tidak bisa diperiksa
+  (<sebab>), jadi tidak diketahui apakah ia masih mengikuti master lain."
+  Untuk agent yang belum dipasangkan <sebab> adalah "agent belum
+  dipasangkan". Baris itu disusul
   baris keadaan, kalimat akibat di atas, dan pertanyaannya. Baca
   <sebab>nya. Bila server ini memang baru dan tidak mengikuti master
   lain, ketik `ya`; bila ragu, jawab apa saja untuk membatalkan, perbaiki
@@ -993,6 +1004,22 @@ Setiap `set-role` lebih dulu menghapus permintaan dan persetujuan bangun
 ulang (`/etc/dbpanel/rebuild-request` dan `/etc/dbpanel/rebuild-approval`).
 `set-role master` juga menghapus pin sumber (`/etc/dbpanel/source` dan
 `/etc/dbpanel/source-addr`): master tidak mengikuti server lain.
+
+`set-role` dari `quarantined` ke peran lain (juga dari pin yang tidak
+terbaca, yang mungkin menyembunyikan karantina) lebih dulu mengganti tanda
+kunci promote di MySQL dengan `dbp-nobody`, sehingga server itu sesudahnya
+selalu bertanda `dbp-nobody` atau tidak punya akun replikasi; tanda yang
+tidak ada ikut diganti. Bila langkah itu gagal, perannya tetap berubah dan
+agent mengulangnya sendiri: lihat "Perintah root yang menyentuh tanda kunci
+promote" di bagian "Promote".
+
+`set-role master` juga menghapus catatan promote dan catatan tahan server itu,
+juga bila servernya sudah dipin `master`.
+Bila penghapusan itu gagal sesudah peran ditulis, perintah menulis "Peran
+server ini sudah master, tetapi menghapus catatan promote dan catatan tahan
+belum selesai: <sebab>" dan, bila sebabnya tidak menyebut langkah perbaikannya
+sendiri, menambah: "Setelah penyebabnya diperbaiki, jalankan lagi: sudo
+dbpanel agent set-role master". Menjalankannya lagi mengulang penghapusan itu.
 
 `set-role master` berjalan dalam dua langkah. Langkah pertama melepas kunci
 start (start lock) master lama (lihat "Master lama" di "Promote"). Langkah
@@ -1045,7 +1072,17 @@ sudo dbpanel agent unlock-master   # SET PERSIST super_read_only=OFF lalu read_o
 `/etc/dbpanel/promote-lock` tanpa kandidat promosi (`"candidate":"cli"`);
 selama berkas itu ada, master yang dipin menolak dibuka kuncinya dari panel,
 dan tidak ada proses otomatis yang membukanya. `lock-master` menolak bila
-kunci sudah ada; `unlock-master` aman diulang dan hanya berjalan di server
+kunci sudah ada. Kalimat berhasilnya menyebut apa yang dilakukan
+`unlock-master` di server itu: di server yang dipin `master` atau
+`unassigned`, "master dikunci (super_read_only, juga setelah restart); buka
+dengan: sudo dbpanel agent unlock-master"; di server yang dipin `replica` atau
+`quarantined`, "server ini dikunci (super_read_only, juga setelah restart);
+hapus kunci ini dengan: sudo dbpanel agent unlock-master (di server ini
+perintah itu hanya menghapus berkas kunci; MySQL tidak dibuka)"; bila pin
+peran tidak bisa dibaca, "server ini dikunci (super_read_only, juga setelah
+restart), tetapi pin peran server ini tidak bisa dibaca (<sebab>);
+unlock-master menolak membuka atau menghapus kunci ini sampai pin itu bisa
+dibaca lagi". `unlock-master` aman diulang dan hanya membuka MySQL di server
 yang dipin `master` (atau server `unassigned` yang dikunci dengan
 `lock-master`): replika dan server `quarantined` tidak pernah dibuat bisa
 ditulis olehnya. `unlock-master` menyimpan `super_read_only` dan
@@ -1079,6 +1116,39 @@ kunci promosi di server ini tidak bisa dibaca (<sebab>); MySQL dibuka
 untuk ditulis …". Catatan promosi terakhir disimpan di
 `/etc/dbpanel/promoted`. Kedua berkas ini ditulis dan dibaca seperti
 berkas pin.
+
+Sebelum membuka MySQL, `unlock-master` mengambil tanda "sedang membuka kunci"
+di MySQL server itu, tanda yang juga dipakai agent untuk pembukaannya sendiri,
+dan memegangnya sampai kunci promosi dihapus. Promote ke server lain
+memeriksa tanda ini sebelum membuka tulis di sana, jadi promote yang membaca
+sesudah tanda itu diambil menolak. Tanda diambil tanpa menunggu, lalu peran
+dan kunci dibaca lagi; bila salah satunya berubah, perintah berhenti dengan
+"Peran server ini berubah selama Anda membaca; jalankan perintah ini lagi."
+atau "Kunci promosi di server ini berubah selama Anda membaca; jalankan
+perintah ini lagi." Bila MySQL tidak bisa dihubungi untuk mengambil tanda,
+atau pembukaannya gagal, perintah berhenti dengan "gagal membuka kunci MySQL:
+<sebab>" dan berkas kunci tetap; jalankan lagi sesudah sebabnya diperbaiki.
+Bila tanda itu dipegang sambungan lain, perintah bertanya (sesudah
+pertanyaan lain yang sudah dijawab): "Tanda "sedang membuka kunci" di MySQL
+server ini dipegang sambungan lain (id <id sambungan, atau "tidak
+diketahui">): agent sedang membuka kunci promote-nya sendiri atau membuka
+MySQL atas perintah panel, atau sambungan lain memakai nama itu. Promote ke
+server lain memeriksa tanda ini sebelum membuka tulis di sana. Bila perintah
+ini membuka MySQL server ini tanpa tanda itu, promote ke server lain yang
+sedang berjalan tidak melihatnya dan bisa tetap membuka tulis, sehingga dua
+server menerima tulisan. Sebaiknya batalkan dan jalankan perintah ini lagi
+sebentar lagi. Ketik ya untuk tetap membuka tanpa tanda itu, atau apa saja
+untuk membatalkan:". Jawaban selain `ya` menulis "Dibatalkan; kunci tidak
+dibuka." Dengan `--ya` perintah tidak bertanya, membuka MySQL tanpa tanda itu,
+lalu menulis "Perhatian: tanda "sedang membuka kunci" di MySQL server ini
+dipegang sambungan lain (id <id sambungan, atau "tidak diketahui">); MySQL
+dibuka tanpa tanda itu. Promote ke server lain yang sedang berjalan tidak
+melihat pembukaan ini; bila server lain itu juga membuka tulis, kini ada dua
+server yang bisa ditulis." Tanda ini mempersempit jendela dua master, tetapi
+tidak menutupnya: promote ke server lain yang pembacaan terakhirnya selesai
+sebelum tanda diambil masih bisa membuka tulis di sana. Karena itu
+pastikan dulu tidak ada promote ke server lain yang berjalan sebelum
+`unlock-master` dijalankan di master lama.
 
 Sesudah `unlock-master` menghapus kunci pada master, agent membaca lagi
 kedua bendera. Bila MySQL ternyata terkunci lagi sementara itu, perintah
@@ -1117,6 +1187,55 @@ menghapus kunci, dan tidak membuka MySQL), lalu ulangi". Jadi untuk membangun
 ulang lewat salinan klon server yang perannya diubah dengan tangan selagi
 kunci promote masih berdiri, ada satu langkah root lagi: `unlock-master`
 di server itu, lalu ulangi pekerjaannya.
+
+Kunci `lock-master` di server yang dipin `replica` atau `quarantined`
+diperlakukan sama: `unlock-master` tidak membuka MySQL dan tidak mengubahnya,
+hanya menghapus berkas kunci itu, sesudah bertanya: "Server ini dipin
+sebagai <peran> dan dikunci dengan lock-master. Perintah ini hanya menghapus
+berkas kunci itu; MySQL server ini tidak dibuka dan tidak diubah, jadi tetap
+baca-saja (read-only) bila sekarang begitu. Sesudah kunci ini dihapus, kunci
+itu tidak lagi menahan server ini baca-saja bila kelak ia menjadi master
+(lewat promote atau sudo dbpanel agent set-role master). Ketik ya untuk
+melanjutkan, atau apa saja untuk membatalkan:". Sesudah `ya` perintah menulis
+"Kunci lock-master dihapus. MySQL server ini tidak diubah." Dengan `--ya`
+perintah tidak bertanya dan menulis "Perhatian: kunci lock-master dihapus dari
+server yang dipin <peran> tanpa bertanya; kunci itu tidak lagi menahan server
+ini baca-saja (read-only) bila kelak ia menjadi master. MySQL server ini tidak
+diubah." Jawaban selain `ya` menulis "Dibatalkan; kunci tidak dibuka."; peran
+yang berubah selagi pertanyaan ditampilkan, atau kunci yang berubah,
+berhenti dengan kalimat yang sama seperti di atas. Bila berkas kunci tidak
+bisa dihapus: "Kunci lock-master gagal dihapus (<sebab>); MySQL server ini
+tidak diubah. Jalankan lagi: sudo dbpanel agent unlock-master". Di server
+yang dipin `replica`, `quarantined` atau `unassigned` yang tidak menyimpan
+kunci apa pun, `unlock-master` menulis "server ini dipin sebagai <peran> dan
+tidak menyimpan kunci promosi; unlock-master tidak mengubah apa pun di sini"
+dan berhenti dengan kode 1. Bila pin peran tidak bisa dibaca, `unlock-master`
+menolak lebih dulu dengan "pin peran tidak bisa dibaca (<sebab>);
+unlock-master hanya untuk master" (atau, bila pinnya terbaca tetapi berkas
+kunci promosi tidak, "server ini dipin sebagai <peran> dan kunci promosi
+tidak bisa dibaca (<sebab>); unlock-master hanya untuk master"). Baca
+sebab di dalam kurung dan perbaiki berkas itu lebih dulu (jangan
+menghapusnya); bila tidak bisa dipulihkan, hubungi administrator MySQL
+sebelum server ini dipakai.
+
+Kunci `lock-master` yang masih berdiri juga menahan pemasangan plugin clone,
+seperti kunci kandidat di atas. Penolakannya menyebut jalan keluar menurut
+peran server: di server yang dipin `master` atau `unassigned`,
+"server ini dikunci dengan lock-master; plugin clone tidak dipasang selama
+itu supaya server tetap tidak bisa ditulis. Jalankan lagi sesudah kuncinya
+dibuka di server ini: sudo dbpanel agent unlock-master"; di server yang dipin
+`replica` atau `quarantined`, "server ini dikunci dengan lock-master; plugin
+clone tidak dipasang selama itu supaya server tetap tidak bisa ditulis. Hapus
+kunci itu di server ini dengan sudo dbpanel agent unlock-master (di server
+yang dipin replika atau dikarantina perintah itu bertanya dulu, hanya
+menghapus berkas kunci, dan tidak membuka MySQL), lalu ulangi"; bila pin
+peran tidak bisa dibaca, "server ini dikunci dengan lock-master, tetapi pin
+peran server ini tidak bisa dibaca (<sebab>); plugin clone tidak dipasang
+selama itu supaya server tetap tidak bisa ditulis. sudo dbpanel agent
+unlock-master menolak kunci ini sampai pin itu bisa dibaca lagi. Perbaiki
+dulu berkas pin itu (untuk isi yang tidak valid, keterangan di dalam kurung
+menyebut perintahnya), lalu jalankan sudo dbpanel agent unlock-master di
+server ini, dan ulangi".
 
 Panel mengunci master untuk promosi dengan `mysql.lockForPromote`: hanya
 pada server yang dipin `master`, hanya bila kandidat saat ini membaca binlog
@@ -2797,37 +2916,71 @@ untuk siapa pun" (`dbp-nobody`). Bila itu gagal:
 **Perintah root yang menyentuh tanda kunci promote.** Teks ini tampil di
 terminal server, bukan di panel:
 
-- `sudo dbpanel agent set-role` mengubah peran dulu, lalu mengganti tanda;
-  bila tanda tidak bisa diganti: "Peran sudah diubah, tetapi tanda kunci
-  promote di MySQL server ini tidak bisa diperiksa atau diganti dengan
-  dbp-nobody (<sebab>). Agent mencoba lagi sendiri tiap beberapa menit begitu
-  MySQL bisa dihubungi dengan akun adminnya. Sampai itu beres, anggap server
-  ini belum aman dipakai sebagai master". Jangan buka server itu untuk
-  aplikasi sampai agent berhasil mencoba lagi.
+- `sudo dbpanel agent set-role` dari `quarantined` (atau dari pin yang tidak
+  terbaca, yang mungkin menyembunyikan karantina) ke peran lain mengganti
+  tanda lebih dulu, baru mengubah peran. Tanda kunci untuk server lain,
+  tanda yang tidak terbaca, dan tanda yang tidak ada diganti dengan
+  dbp-nobody; sesudahnya tanda itu selalu dbp-nobody, atau server itu tidak
+  punya akun replikasi (`dbpanel_repl`). Root yang menentukan peran, jadi
+  tanda yang tidak bisa diperiksa atau diganti tidak menahan perubahan
+  peran; perintah mengubah peran lalu menulis: "Peran sudah diubah, tetapi
+  tanda kunci promote di MySQL server ini tidak bisa diperiksa atau diganti
+  dengan dbp-nobody (<sebab>). Agent mencoba lagi sendiri tiap beberapa menit
+  begitu MySQL bisa dihubungi dengan akun adminnya. Sampai itu beres, anggap
+  server ini belum aman dipakai sebagai master". Kalimat itu benar untuk
+  semua peran tujuan: agent yang berjalan mengulang langkah itu dan menulis
+  dbp-nobody juga di atas tanda yang tidak ada. Jangan buka server itu untuk
+  aplikasi sampai agent berhasil mencoba lagi. Bila agent belum dipasangkan
+  tidak ada agent yang mencoba lagi, dan perintah menulis: "Peran sudah
+  diubah, tetapi tanda kunci promote di MySQL server ini belum diperiksa atau
+  diganti dengan dbp-nobody, karena agent belum dipasangkan. Agent
+  memeriksanya sendiri sesudah dipasangkan dan berjalan, begitu MySQL bisa
+  dihubungi dengan akun adminnya. Untuk memasangkan: buka halaman server ini
+  di panel (Tambah server bila belum ada) dan jalankan perintah pemasangan
+  yang ditampilkan; bila tidak ada perintah, klik Buat token baru, atau Pasang
+  ulang agent bila server ini pernah terpasang. Di host panel: jalankan ulang
+  install.sh. Sampai itu beres, anggap server ini belum aman dipakai sebagai
+  master".
 - Bila catatan pemeriksaan tidak bisa ditulis lebih dulu, peran tidak
   diubah: "Peran tidak diubah: catatan pemeriksaan tanda kunci promote tidak
   bisa ditulis di direktori agent (<sebab>). Perbaiki sebabnya, lalu jalankan
   lagi perintah ini".
-- `sudo dbpanel agent lock-master` yang berhasil mengunci tetapi tidak bisa
-  mengosongkan tanda: "Perhatian: tanda kunci promote di MySQL server ini
+- `sudo dbpanel agent lock-master` yang berhasil mengunci mengganti tanda
+  dengan dbp-nobody juga bila tanda itu tidak ada (server yang kuncinya
+  dipasang agent lama), kecuali server tanpa akun replikasi. Bila tanda tidak
+  bisa dikosongkan: "Perhatian: tanda kunci promote di MySQL server ini
   tidak bisa dikosongkan (<sebab>); kunci ini tetap dipasang. Selama kunci ini
   berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka
   tulis sebagai master baru. Buka kunci ini dengan sudo dbpanel agent
-  unlock-master bila tidak lagi diperlukan." Di server yang dipin replika atau
-  dikarantina, atau yang berkas pinnya tidak bisa dibaca (tempat
-  unlock-master menolak membuka kunci itu), kalimat terakhir itu tidak ada: "Perhatian: tanda kunci promote di MySQL server ini
+  unlock-master bila tidak lagi diperlukan." Di server yang dipin replika
+  atau dikarantina, unlock-master hanya menghapus berkas kunci, jadi kalimat
+  terakhirnya diganti: "Perhatian: tanda kunci promote di MySQL server ini
   tidak bisa dikosongkan (<sebab>); kunci ini tetap dipasang. Selama kunci ini
   berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka
-  tulis sebagai master baru." Masalahnya ada di MySQL server itu. Di server
-  seperti itu sudo dbpanel agent unlock-master menolak membuka kunci ini
-  ("unlock-master hanya untuk master atau server yang dikunci dengan
-  lock-master"), jadi kalimat ini tidak menyebut perintah untuk membukanya;
-  hubungi administrator MySQL sebelum server ini dipakai.
+  tulis sebagai master baru. Kunci ini bisa dihapus dengan sudo dbpanel agent
+  unlock-master bila tidak lagi diperlukan; di server ini perintah itu hanya
+  menghapus berkas kunci dan tidak membuka MySQL." Bila berkas pin tidak bisa
+  dibaca (unlock-master menolak membuka atau menghapus kunci itu sampai pin
+  terbaca), kalimat itu tidak menyebut perintah apa pun: "Perhatian: tanda
+  kunci promote di MySQL server ini tidak bisa dikosongkan (<sebab>); kunci
+  ini tetap dipasang. Selama kunci ini berdiri, server yang terakhir disebut
+  tanda itu mungkin masih bisa membuka tulis sebagai master baru." Masalahnya
+  ada di MySQL server itu; perbaiki berkas pin lebih dulu (lihat di atas),
+  dan hubungi administrator MySQL sebelum server ini dipakai.
 - `sudo dbpanel agent unlock-master` yang berhasil membuka tetapi tidak bisa
   mengosongkan tanda: "Perhatian: tanda kunci promote di MySQL server ini
   tidak bisa dikosongkan (<sebab>); server ini tetap bisa ditulis. Tanda itu
   diganti saat server ini dikunci lagi." Tidak ada yang perlu dilakukan bila
   server ini memang master.
+- Di ketiga perintah itu <sebab> bisa berupa "kunci baca-saja server ini
+  sedang dibuka pekerjaan atau perintah lain": pekerjaan agent atau perintah
+  `dbpanel agent` lain sedang membuka kunci baca-saja server ini, dan
+  langkah tanda mengalah. Kalimat itu sendiri tidak menyebut tindakan; ikuti
+  kalimat yang menyertainya. Bila agent belum dipasangkan, `lock-master` dan
+  `unlock-master` tidak mengubah apa pun dan berhenti dengan "gagal
+  mengunci MySQL: agent belum dipasangkan" atau "gagal membuka kunci MySQL:
+  agent belum dipasangkan"; pasangkan agent lebih dulu (lihat "Tambah
+  server database").
 
 #### Ulangi promote
 
