@@ -3713,7 +3713,7 @@ Baris yang diperiksa:
 | Baris | Merah bila | Dipakai untuk |
 |---|---|---|
 | Versi agent | agent di salah satu server yang terlibat berbeda versi dari panel, atau versinya belum diketahui | semua tindakan di atas |
-| Pin master | agent master tidak melaporkan pin peran `master` (juga bila belum ada laporan, atau laporan terakhirnya bukan laporan baru dari agent yang tersambung); pada **Teruskan promote** untuk promote terencana yang perintahnya sudah dikirim ke kandidat, pin `quarantined` yang dilaporkan agent yang tersambung tetap hijau | promote, Buat replika, Resync ulang, Tambah database |
+| Pin master | agent master tidak melaporkan pin peran `master` (juga bila belum ada laporan, atau laporan terakhirnya bukan laporan baru dari agent yang tersambung); pada **Teruskan promote** (kotak keputusan di halaman pekerjaan) untuk promote terencana yang perintah promote-nya belum terkirim ke kandidat dan kunci promote-nya masih terpasang, pin `quarantined` yang dilaporkan agent yang tersambung tetap hijau | promote, Buat replika, Resync ulang, Tambah database |
 | Jam (clock) | jam server berbeda lebih dari 30 detik dari jam host panel | promote |
 | Pemeriksaan sertifikat TLS | master belum punya sertifikat MySQL dari panel; pada promote juga bila ada replika yang belum memeriksa sertifikat master | promote, Bangun ulang |
 | Ruang disk | disk server mencapai ambang kritis di Pengaturan atau 95%, mana yang lebih rendah | Buat replika, Bangun ulang, Resync ulang, Tambah database |
@@ -5817,10 +5817,12 @@ server), lalu muat ulang halaman ini."
 
 Tertulis: "Agent master <server> tidak melaporkan pin master (yang
 dilaporkan: <pin>)." Pin yang tidak dikenal panel tertulis `tidak dikenal`,
-tanpa nilai dari agent. Satu pengecualian: pada **Teruskan promote** untuk
-promote terencana yang perintahnya sudah dikirim ke kandidat, baris ini hijau
-bila agent master yang tersambung melaporkan pin `quarantined` (master lama
-sudah dikarantina); pin lain tetap merah.
+tanpa nilai dari agent. Satu pengecualian: pada **Teruskan promote** (kotak
+keputusan di halaman pekerjaan) untuk promote terencana yang perintah
+promote-nya belum terkirim ke kandidat dan kunci promote-nya masih terpasang,
+baris ini hijau bila agent master yang tersambung melaporkan pin
+`quarantined` (master lama sudah dikarantina); pada promote yang perintahnya
+sudah terkirim, pin `quarantined` tetap merah. Pin lain tetap merah.
 
 Perbaikan: "Jalankan Siapkan master di halaman server itu. Bila baru saja
 dijalankan, klik Periksa sekarang di halaman server, lalu muat ulang halaman
