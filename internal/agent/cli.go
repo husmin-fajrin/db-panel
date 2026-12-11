@@ -370,6 +370,12 @@ const (
 	// changed: the promote lock marker could not be checked or replaced
 	// before the change. Argument: why.
 	setRoleMarkerKept = "Peran sudah diubah, tetapi tanda kunci promote di MySQL server ini tidak bisa diperiksa atau diganti dengan dbp-nobody (%v). Agent mencoba lagi sendiri tiap beberapa menit begitu MySQL bisa dihubungi dengan akun adminnya. Sampai itu beres, anggap server ini belum aman dipakai sebagai master"
+	// setRoleMarkerKeptUnpaired is P378 (not in the spec): P343 when the
+	// agent is not paired (no agent.yaml): no agent runs, so the retry
+	// waits for pairing, whose exits are P361's. The record is written all
+	// the same; the guard's round makes the step once the agent runs
+	// (guardLoadMarker, every role but quarantined).
+	setRoleMarkerKeptUnpaired = "Peran sudah diubah, tetapi tanda kunci promote di MySQL server ini belum diperiksa atau diganti dengan dbp-nobody, karena agent belum dipasangkan. Agent memeriksanya sendiri sesudah dipasangkan dan berjalan, begitu MySQL bisa dihubungi dengan akun adminnya. Untuk memasangkan: buka halaman server ini di panel (Tambah server bila belum ada) dan jalankan perintah pemasangan yang ditampilkan; bila tidak ada perintah, klik Buat token baru, atau Pasang ulang agent bila server ini pernah terpasang. Di host panel: jalankan ulang install.sh. Sampai itu beres, anggap server ini belum aman dipakai sebagai master"
 	// setRoleMarkerNoRecord is P344 (not in the spec): the role was not
 	// changed because the record that lets the agent finish the marker check
 	// could not be written first. Argument: why.
@@ -703,6 +709,10 @@ func cliResetMarker(dir string, p *mysql.Pins, stderr io.Writer) (warn string, o
 			fmt.Fprintf(stderr, setRoleMarkerNoRecord+"\n", perr)
 			return "", false
 		}
+	}
+	if errors.Is(err, config.ErrNotPaired) {
+		// No agent runs to retry until it is paired.
+		return setRoleMarkerKeptUnpaired, true
 	}
 	return fmt.Sprintf(setRoleMarkerKept, cliLiftCause(err)), true
 }

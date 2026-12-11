@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/config"
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 )
 
 const (
@@ -61,5 +62,31 @@ func TestCLIConfigLoadNotPairedIsCauseOnly(t *testing.T) {
 	_, err = cliMySQLHost(t.TempDir())
 	if err == nil || err.Error() != "agent belum dipasangkan" || !errors.Is(err, config.ErrNotPaired) {
 		t.Errorf("cliMySQLHost: %v; want the cause only, Is ErrNotPaired", err)
+	}
+}
+
+// textP378 is P343's form for an agent that is not paired: no agent runs
+// to retry, so it names pairing first (review o2).
+const textP378 = "Peran sudah diubah, tetapi tanda kunci promote di MySQL server ini belum diperiksa atau diganti dengan dbp-nobody, karena agent belum dipasangkan. Agent memeriksanya sendiri sesudah dipasangkan dan berjalan, begitu MySQL bisa dihubungi dengan akun adminnya. Untuk memasangkan: buka halaman server ini di panel (Tambah server bila belum ada) dan jalankan perintah pemasangan yang ditampilkan; bila tidak ada perintah, klik Buat token baru, atau Pasang ulang agent bila server ini pernah terpasang. Di host panel: jalankan ulang install.sh. Sampai itu beres, anggap server ini belum aman dipakai sebagai master"
+
+// TestSetRoleUnpairedP343NamesPairing (review o2): leaving quarantined on a
+// server whose agent is not paired (no agent.yaml) changes the role, keeps
+// the record for the agent, and says P378, not "Agent mencoba lagi sendiri".
+func TestSetRoleUnpairedP343NamesPairing(t *testing.T) {
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return nil, mysql.ErrNoMysqld })
+	dir := roleDir(t, "quarantined")
+	code, _, errOut := runSetRole("", "set-role", "replica", "--ya", "--dir", dir)
+	if code != 0 || errOut != textP378+"\n" || strings.Contains(errOut, "mencoba lagi sendiri") {
+		t.Errorf("set-role = %d, stderr %q; want 0 and %q", code, errOut, textP378+"\n")
+	}
+	if got := pinnedRole(t, dir); got != "replica" {
+		t.Errorf("role %q, want replica", got)
+	}
+	p, err := mysql.LoadPins(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, pending, err := p.LoadMarkerPending(); err != nil || !pending {
+		t.Errorf("load marker record: pending %v, err %v; want it written", pending, err)
 	}
 }
