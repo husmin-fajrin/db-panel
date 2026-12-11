@@ -339,7 +339,7 @@ func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromot
 	res.LockedAt = d.now().UTC().Truncate(time.Second)
 	res.Deadline = res.LockedAt.Add(time.Duration(p.TimeoutSec) * time.Second)
 	cur, written, err := writeLock(d.pins, PromoteLock{Candidate: key, Addr: addr, Deadline: res.Deadline, Readable: readable, ReadableAt: readableAt,
-		CandidateUUID: candUUID}, func(l *PromoteLock) error { return d.writeLockMarker(ctx, db, key, candUUID, l) })
+		CandidateUUID: candUUID}, func(l *PromoteLock) (func(), error) { return d.writeLockMarker(ctx, db, key, candUUID, l) })
 	if refused, ok := errors.AsType[*lockStandsError](err); ok {
 		// P310: the marker is not written for certain, so nothing is
 		// written and nothing is sent (see writeLockMarker).
@@ -396,6 +396,12 @@ func (d *Driver) firstLockFailed(ctx context.Context, db *sql.DB, err error) err
 				return fmt.Errorf("%w; berkas kunci promosi juga gagal dihapus (%v), hapus dengan: sudo dbpanel agent unlock-master", err, cerr)
 			}
 			d.guard.reset(nil)
+			// Nothing was locked and no lock file stands: the lock marker
+			// written with it goes back to nobody (spec 5.3, one rule).
+			// Best effort; the answer is the statement's own error.
+			if merr := d.markNobodyIfUnlocked(context.WithoutCancel(ctx), db); merr != nil {
+				d.warn("promote lock marker not returned to dbp-nobody after a lock that was not taken", "err", merr)
+			}
 			return err
 		}
 	}
@@ -1462,10 +1468,10 @@ const markerStartTimeBudget = 10 * time.Second
 // and the marker only adds a condition. The next lock or opening replaces
 // the marker (markPromote revokes every other dbp- grant it reads). The pool
 // db allows several connections (openAdmin: four), as markPromote needs two.
-func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID string, l *PromoteLock) error {
-	refuse := func(err error) error {
+func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID string, l *PromoteLock) (undo func(), err error) {
+	refuse := func(err error) (func(), error) {
 		d.warn("promote lock marker not written; no lock taken", "candidate", key, "err", err)
-		return &lockStandsError{pe: &commands.ParamError{Msg: fmt.Sprintf(textLockMarkerFailed, key, cutText(err.Error(), maxPeerErr))}}
+		return nil, &lockStandsError{pe: &commands.ParamError{Msg: fmt.Sprintf(textLockMarkerFailed, key, cutText(err.Error(), maxPeerErr))}}
 	}
 	nonce, err := newLockNonce()
 	if err != nil {
@@ -1484,12 +1490,34 @@ func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID 
 		return refuse(err)
 	}
 	name := lockMarkerName(strings.ReplaceAll(candUUID, "-", ""), nonce, boot)
-	if err := markPromote(ctx, db, d.liftGate(), name, d.markLogf); err != nil {
+	repair := func() { d.repairMarker(ctx, db) }
+	if err := markPromoteFn(ctx, db, d.liftGate(), name, d.markLogf, false); err != nil {
+		// The GRANT may have been applied before the error: a lock marker
+		// would then stand with no lock file (spec 5.3, one rule). Still
+		// inside the flock, put it back to nobody; the refusal is the same
+		// whether or not that works.
+		repair()
 		return refuse(err)
 	}
 	l.Nonce, l.Boot = nonce, boot
-	return nil
+	return repair, nil
 }
+
+// repairMarker returns the marker to dbp-nobody after a lock whose lock file
+// did not follow it (spec 5.3: a lock marker stands only with its lock
+// file). The caller holds the lock file's flock when it must be one hold with
+// the marker's write. Best effort on a context of its own: a failure is
+// logged and never changes the answer of the lock.
+func (d *Driver) repairMarker(ctx context.Context, db *sql.DB) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markerBudget+markerStartTimeBudget)
+	defer cancel()
+	if err := markPromoteFn(rctx, db, d.liftGate(), nobodyMarkerName, d.markLogf, false); err != nil {
+		d.warn("promote lock marker not returned to dbp-nobody after a lock that was not taken", "err", err)
+	}
+}
+
+// markPromoteFn is markPromoteOpt; tests replace it.
+var markPromoteFn = markPromoteOpt
 
 // markLogf is markPromote's log function: the driver's logger.
 func (d *Driver) markLogf(level, format string, args ...any) {
@@ -1515,6 +1543,12 @@ func (d *Driver) markLogf(level, format string, args ...any) {
 // of super_read_only, when the master is read-only, goes through the lift
 // gate inside markPromote. db must allow two connections.
 func (d *Driver) markNobodyIfUnlocked(ctx context.Context, db *sql.DB) error {
+	return d.markNobodyIfUnlockedOpt(ctx, db, false)
+}
+
+// markNobodyIfUnlockedOpt is markNobodyIfUnlocked; with noLift it never
+// lifts super_read_only (the write fails with errMarkerNoLift when it is ON).
+func (d *Driver) markNobodyIfUnlockedOpt(ctx context.Context, db *sql.DB, noLift bool) error {
 	unflock, err := d.pins.flockLock()
 	if err != nil {
 		return err
@@ -1525,5 +1559,5 @@ func (d *Driver) markNobodyIfUnlocked(ctx context.Context, db *sql.DB) error {
 	} else if stands {
 		return nil
 	}
-	return markPromote(ctx, db, d.liftGate(), nobodyMarkerName, d.markLogf)
+	return markPromoteFn(ctx, db, d.liftGate(), nobodyMarkerName, d.markLogf, noLift)
 }

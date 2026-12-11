@@ -709,6 +709,27 @@ func TestOpenUnderSignWritesNobody(t *testing.T) {
 			t.Errorf("log = %q; want a line about the nobody marker", logs.String())
 		}
 	})
+	t.Run("never lifts super_read_only", func(t *testing.T) {
+		r := markedRig(t)
+		var logs syncBuffer
+		r.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		t.Cleanup(mysql.SetGuardRaceHook(func(stage string) {
+			if stage == "before-nobody" {
+				execAll(t, r.db, "SET GLOBAL super_read_only = ON")
+			}
+		}))
+		r.tick(0)
+		r.tick(time.Minute)
+		if sro, _ := readOnly(t, r.db); !sro {
+			t.Error("super_read_only is OFF after the opening; the nobody write must not lift or lower it")
+		}
+		if mk, err := ownMarker(t, r.db); err != nil || mk.Kind != mysql.MarkerLock {
+			t.Errorf("marker = %+v, %v; want the lock marker kept (no lift)", mk, err)
+		}
+		if !strings.Contains(logs.String(), "dbp-nobody") {
+			t.Errorf("log = %q; want the skipped write logged", logs.String())
+		}
+	})
 	t.Run("a new lock file means no write", func(t *testing.T) {
 		r := markedRig(t)
 		cli := mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: r.deadline.Add(24 * time.Hour)}

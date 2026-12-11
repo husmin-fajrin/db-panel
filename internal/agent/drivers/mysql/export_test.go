@@ -230,9 +230,9 @@ var GTIDHasUUID = gtidHasUUID
 // f's nil is a lock written.
 func SetWriteLock(f func(*Pins, PromoteLock) error) (restore func()) {
 	old := writeLock
-	writeLock = func(p *Pins, l PromoteLock, mark func(*PromoteLock) error) (PromoteLock, bool, error) {
+	writeLock = func(p *Pins, l PromoteLock, mark func(*PromoteLock) (func(), error)) (PromoteLock, bool, error) {
 		if mark != nil {
-			if err := mark(&l); err != nil {
+			if _, err := mark(&l); err != nil {
 				return PromoteLock{}, false, err
 			}
 		}
@@ -1187,4 +1187,19 @@ func SetAfterLockMarker(f func()) (restore func()) {
 // MarkNobodyIfUnlocked is markNobodyIfUnlocked on the admin pool db.
 func (d *Driver) MarkNobodyIfUnlocked(ctx context.Context, db *sql.DB) error {
 	return d.markNobodyIfUnlocked(ctx, db)
+}
+
+// SetMarkPromote replaces the marker writer of the lock step and its repairs.
+func SetMarkPromote(f func(ctx context.Context, db *sql.DB, name string) error) (restore func()) {
+	old := markPromoteFn
+	markPromoteFn = func(ctx context.Context, db *sql.DB, g *liftGate, name string, logf func(level, format string, args ...any), noLift bool) error {
+		return f(ctx, db, name)
+	}
+	return func() { markPromoteFn = old }
+}
+
+// RealMarkPromote is markPromote without a gate-less shortcut: for a
+// replacement made with SetMarkPromote to call through.
+func (d *Driver) RealMarkPromote(ctx context.Context, db *sql.DB, name string) error {
+	return markPromote(ctx, db, d.liftGate(), name, d.markLogf)
 }

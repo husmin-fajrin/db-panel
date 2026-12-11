@@ -546,12 +546,14 @@ var afterLockMarker = func() {}
 // WriteLockIfNoneMarked is WriteLockIfNone with mark run first, in the same
 // hold of LockFlockFile, once it is known that no lock stands: mark writes
 // the promote lock marker and sets l.Nonce and l.Boot, and the lock file
-// follows at once. When mark fails nothing is written and its error is
-// returned with written false; the marker it may have left on the server
-// is the caller's to account for. Nothing that takes LockFlockFile
+// follows at once. mark returns an undo (may be nil) that runs, still
+// inside the flock, when the lock file write then fails: it puts the marker
+// back to dbp-nobody (best effort, its own error is the undo's to log). When
+// mark fails nothing is written and its error is returned with written
+// false; the marker it may have left on the server is mark's to repair. Nothing that takes LockFlockFile
 // (markNobodyIfUnlocked, the guard, the CLI) can run between the marker
 // and the lock file.
-func (p *Pins) WriteLockIfNoneMarked(l PromoteLock, mark func(*PromoteLock) error) (cur PromoteLock, written bool, err error) {
+func (p *Pins) WriteLockIfNoneMarked(l PromoteLock, mark func(*PromoteLock) (undo func(), err error)) (cur PromoteLock, written bool, err error) {
 	if l.Candidate == "" || l.Deadline.IsZero() {
 		return PromoteLock{}, false, errors.New("kunci promosi butuh kandidat dan tenggat")
 	}
@@ -564,13 +566,18 @@ func (p *Pins) WriteLockIfNoneMarked(l PromoteLock, mark func(*PromoteLock) erro
 	if err != nil || ok {
 		return cur, false, err
 	}
+	var undo func()
 	if mark != nil {
-		if err := mark(&l); err != nil {
+		var err error
+		if undo, err = mark(&l); err != nil {
 			return PromoteLock{}, false, err
 		}
 		afterLockMarker()
 	}
 	if err := p.writeLockFile(l); err != nil {
+		if undo != nil {
+			undo()
+		}
 		return PromoteLock{}, false, err
 	}
 	return l, true, nil

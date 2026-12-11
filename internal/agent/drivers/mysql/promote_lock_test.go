@@ -314,12 +314,14 @@ func TestLockRequiresConnectedCandidate(t *testing.T) {
 	// the master not locked.
 	execAll(t, mdb, "CREATE USER 'adm'@'localhost' IDENTIFIED BY 'Adm-pw-1'", "GRANT PROCESS ON *.* TO 'adm'@'localhost'")
 	weak := newPinRig(t, master.HostWith(&memCreds{p: proto.ConnectParams{User: "adm", Password: "Adm-pw-1"}}), dir)
-	if resp := weak.dispatch("mysql.lockForPromote", p); resp.OK || resp.Error.Code != proto.CodeBadParams ||
-		!strings.HasPrefix(resp.Error.Message, "tanda kunci promote untuk kandidat "+key+" tidak bisa dipasang di MySQL server ini (") {
+	resp = weak.dispatch("mysql.lockForPromote", p)
+	if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams ||
+		!strings.HasPrefix(resp.Error.Message, "tanda kunci promote untuk kandidat "+key+" tidak bisa dipasang di MySQL server ini (") ||
+		!strings.HasSuffix(resp.Error.Message, "); master tidak dikunci") {
 		t.Errorf("lock with an account that cannot write the marker = %+v", resp)
 	}
 	if sro, _ := readOnly(t, mdb); sro || pinFile(t, dir, mysql.LockFile) != "" {
-		t.Errorf("refused PERSIST left super_read_only=%v, lock file %q", sro, pinFile(t, dir, mysql.LockFile))
+		t.Errorf("refused marker left super_read_only=%v, lock file %q", sro, pinFile(t, dir, mysql.LockFile))
 	}
 
 	var uuid string
@@ -2861,4 +2863,161 @@ func replUserOnRig(t *testing.T, r *lockRig) {
 	execAll(t, r.db, "SET GLOBAL super_read_only = OFF")
 	replUser(t, r.inst)
 	execAll(t, r.db, "SET GLOBAL super_read_only = ON")
+}
+
+// addHandGrant writes a table-level dbp- grant for the replication account
+// by hand (outside the binary log): markPromote can grant beside it but
+// never revoke it, so every later marker write fails.
+func addHandGrant(t *testing.T, mdb *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := mdb.Conn(ctx)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer conn.Close()
+	var host string
+	if err := mdb.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl'").Scan(&host); err != nil {
+		t.Error(err)
+		return
+	}
+	for _, q := range []string{
+		"SET SESSION sql_log_bin = 0",
+		"CREATE DATABASE IF NOT EXISTS `dbp-hand`",
+		"CREATE TABLE IF NOT EXISTS `dbp-hand`.t (id INT)",
+		"GRANT SELECT ON `dbp-hand`.t TO 'dbpanel_repl'@" + sqlLiteral(host),
+	} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Errorf("%s: %v", q, err)
+			return
+		}
+	}
+}
+
+// TestLockFileWriteFailureReturnsMarkerToNobody (spec 5.3, one rule): the
+// lock file cannot be written after the marker was: still inside the flock
+// the marker goes back to dbp-nobody; when that fails too it is only logged
+// and the answer is the same.
+func TestLockFileWriteFailureReturnsMarkerToNobody(t *testing.T) {
+	for _, repairFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("repair fails=%v", repairFails), func(t *testing.T) {
+			m := newLockedMaster(t)
+			mdb := rootDB(t, m.master)
+			var logs syncBuffer
+			m.r.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			lockPathDir := filepath.Join(m.dir, mysql.LockFile)
+			t.Cleanup(mysql.SetAfterLockMarker(func() {
+				// A directory where the file goes: the write fails.
+				if err := os.Mkdir(lockPathDir, 0o700); err != nil {
+					t.Error(err)
+				}
+				if repairFails {
+					addHandGrant(t, mdb)
+				}
+			}))
+			resp := m.r.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{Candidate: m.cred, TimeoutSec: 600})
+			os.Remove(lockPathDir)
+			if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, "kunci promosi gagal ditulis, master tidak dikunci") {
+				t.Fatalf("lock with a failing lock file = %+v", resp)
+			}
+			mk, err := ownMarker(t, mdb)
+			if repairFails {
+				if err == nil && mk.Kind == mysql.MarkerNobody {
+					t.Errorf("marker = nobody although the repair could not run")
+				}
+				if !strings.Contains(logs.String(), "not returned to dbp-nobody") {
+					t.Errorf("log = %q; want the failed repair logged", logs.String())
+				}
+			} else if err != nil || mk.Kind != mysql.MarkerNobody {
+				t.Errorf("marker = %+v, %v; want nobody (no lock marker without its lock file)", mk, err)
+			}
+			if sro, ro := readOnly(t, mdb); sro || ro {
+				t.Errorf("flags: super_read_only=%v read_only=%v; want both OFF", sro, ro)
+			}
+		})
+	}
+}
+
+// TestFirstLockFailureReturnsMarkerToNobody: the first lock statement fails
+// with an error packet and both flags read OFF: the lock file is removed and
+// the marker returns to nobody (after the removal); a repair that fails is
+// only logged and the answer is the statement's own error.
+func TestFirstLockFailureReturnsMarkerToNobody(t *testing.T) {
+	for _, repairFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("repair fails=%v", repairFails), func(t *testing.T) {
+			m := newLockedMaster(t)
+			mdb := rootDB(t, m.master)
+			var logs syncBuffer
+			m.r.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			if repairFails {
+				t.Cleanup(mysql.SetAfterLockMarker(func() { addHandGrant(t, mdb) }))
+			}
+			restore := mysql.SetFlagExec(func(e mysql.Execer) mysql.Execer {
+				return failExec{Execer: e, fail: "SET PERSIST super_read_only = ON", err: &gomysql.MySQLError{Number: 1205, Message: "Lock wait timeout exceeded"}}
+			})
+			resp := m.r.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{Candidate: m.cred, TimeoutSec: 600})
+			restore()
+			if resp.OK || resp.Error == nil || resp.Error.Code == proto.CodeBadParams ||
+				!strings.Contains(resp.Error.Message, "Lock wait timeout exceeded") || strings.Contains(resp.Error.Message, "dibiarkan berdiri") {
+				t.Fatalf("first lock statement failing = %+v", resp)
+			}
+			if got := pinFile(t, m.dir, mysql.LockFile); got != "" {
+				t.Errorf("lock file = %q, want removed", got)
+			}
+			mk, err := ownMarker(t, mdb)
+			if repairFails {
+				if err == nil && mk.Kind == mysql.MarkerNobody {
+					t.Errorf("marker = nobody although the repair could not run")
+				}
+				if !strings.Contains(logs.String(), "not returned to dbp-nobody") {
+					t.Errorf("log = %q; want the failed repair logged", logs.String())
+				}
+			} else if err != nil || mk.Kind != mysql.MarkerNobody {
+				t.Errorf("marker = %+v, %v; want nobody", mk, err)
+			}
+		})
+	}
+}
+
+// TestLockMarkerErrorAfterGrantReturnsToNobody: markPromote answers an error
+// after its GRANT was applied (P310): still inside the flock the marker goes
+// back to nobody; when that fails too the P310 text is the same.
+func TestLockMarkerErrorAfterGrantReturnsToNobody(t *testing.T) {
+	for _, repairFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("repair fails=%v", repairFails), func(t *testing.T) {
+			m := newLockedMaster(t)
+			mdb := rootDB(t, m.master)
+			ctx := context.Background()
+			t.Cleanup(mysql.SetMarkPromote(func(ctx context.Context, db *sql.DB, name string) error {
+				if name == mysql.NobodyMarker {
+					if repairFails {
+						return errors.New("repair refused")
+					}
+					return m.r.d.RealMarkPromote(ctx, db, name)
+				}
+				if err := m.r.d.RealMarkPromote(ctx, db, name); err != nil {
+					return err
+				}
+				return errors.New("answer lost after the grant")
+			}))
+			resp := m.r.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{Candidate: m.cred, TimeoutSec: 600})
+			want := "tanda kunci promote untuk kandidat " + peerKeyOf(m.cred) +
+				" tidak bisa dipasang di MySQL server ini (answer lost after the grant); master tidak dikunci"
+			if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams || resp.Error.Message != want {
+				t.Fatalf("lock = %+v; want bad_params %q", resp, want)
+			}
+			if got := pinFile(t, m.dir, mysql.LockFile); got != "" {
+				t.Errorf("lock file = %q, want none", got)
+			}
+			mk, err := mysql.ReadOwnMarker(ctx, mdb)
+			if repairFails {
+				if err != nil || mk.Kind != mysql.MarkerLock {
+					t.Errorf("marker = %+v, %v; want the lock marker left (repair refused)", mk, err)
+				}
+			} else if err != nil || mk.Kind != mysql.MarkerNobody {
+				t.Errorf("marker = %+v, %v; want nobody", mk, err)
+			}
+		})
+	}
 }

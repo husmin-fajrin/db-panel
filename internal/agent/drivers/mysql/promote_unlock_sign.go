@@ -164,8 +164,10 @@ func (d *Driver) openUnderSign(ctx context.Context, h Host, l PromoteLock, cred 
 	}
 	// Opened and the lock file gone, the sign still held (released by the
 	// deferred Close): dbp-nobody, unless a lock file was written since.
-	// A failure only costs the marker (the lock marker of the lock just
-	// opened stays, which a candidate takes as "locked"); the opening stands.
+	// A failure only costs the marker: the lock marker of the lock just
+	// opened stays, and what refuses a candidate beside this writable master
+	// is its own check that the old master reads locked, not the marker.
+	// The opening stands.
 	guardRaceHook("before-nobody")
 	d.markNobodyAfterOpen(ctx, h)
 	return false, nil
@@ -216,7 +218,9 @@ func (d *Driver) markNobodyAfterOpen(ctx context.Context, h Host) {
 	db, err := openAdmin(mctx, h)
 	if err == nil {
 		defer db.Close()
-		err = d.markNobodyIfUnlocked(mctx, db)
+		// No lift (spec 5.3 item 2): a server that is read-only again here
+		// is left alone and the skip is logged.
+		err = d.markNobodyIfUnlockedOpt(mctx, db, true)
 	}
 	if err != nil {
 		d.warn("promote lock marker dbp-nobody not written after the opening", "err", err)

@@ -264,6 +264,16 @@ func hostGrants(ctx context.Context, conn *sql.Conn, host string) ([]string, err
 // marker again before it trusts any state. The pool must allow two
 // connections (this one and the lift's).
 func markPromote(ctx context.Context, db *sql.DB, g *liftGate, name string, logf func(level, format string, args ...any)) (err error) {
+	return markPromoteOpt(ctx, db, g, name, logf, false)
+}
+
+// errMarkerNoLift: markPromoteOpt with noLift found super_read_only ON and
+// wrote nothing.
+var errMarkerNoLift = errors.New("super_read_only menyala dan pengangkatan tidak diizinkan di sini; tanda kunci tidak ditulis")
+
+// markPromoteOpt is markPromote; with noLift it never lifts super_read_only:
+// when it reads ON, nothing is written and errMarkerNoLift is returned.
+func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, logf func(level, format string, args ...any), noLift bool) (err error) {
 	if name != nobodyMarkerName && !lockMarkerRe.MatchString(name) {
 		return fmt.Errorf("nama tanda kunci %q tidak sah", name)
 	}
@@ -290,6 +300,9 @@ func markPromote(ctx context.Context, db *sql.DB, g *liftGate, name string, logf
 	var sro bool
 	if err := conn.QueryRowContext(ctx, "SELECT @@GLOBAL.super_read_only").Scan(&sro); err != nil {
 		return fmt.Errorf("baca super_read_only: %w", err)
+	}
+	if sro && noLift {
+		return errMarkerNoLift
 	}
 	if sro {
 		h, err := g.begin(ctx, db, logf)
