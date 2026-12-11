@@ -137,8 +137,18 @@ type ReplicaInput struct {
 	// DisconnectedSince is when the IO thread stopped being connected; zero
 	// when unknown (then Terputus never turns critical).
 	DisconnectedSince time.Time
-	Now               time.Time
+	// PromoteRunning: a promote job of the replica's topology is queued or
+	// running; its relay-log step stops only the candidate's IO thread.
+	PromoteRunning bool
+	Now            time.Time
 }
+
+// ioStopConfirm is how long a receiver read as No with no error is judged
+// a transient before it reads as stopped from outside: four reports at the
+// default 15 s. On the real MySQL 8.0.46 no such state shows after START
+// REPLICA or a restart (replication is already running when the server
+// first answers), so the only transient is a panel job's own IO-only step.
+const ioStopConfirm = time.Minute
 
 type MasterInput struct {
 	AgentOnline  bool
@@ -247,6 +257,15 @@ func DeriveReplica(in ReplicaInput, th Thresholds) Status {
 		// lost connection with the thread shown as Connecting, and does not
 		// start a stopped IO thread again by itself. Not paused through the
 		// panel (that case returned above), so it was stopped from outside.
+		//
+		// A panel job's own IO-only step (a promote's relay-log step) reads
+		// the same while it runs, so for the first ioStopConfirm of reports,
+		// and for as long as a promote job of the topology runs, the status
+		// is Terputus with a detail that claims nothing about a reconnect.
+		// A held replica is the agent's own condition and does not wait.
+		if !held && (in.PromoteRunning || in.DisconnectedSince.IsZero() || in.Now.Sub(in.DisconnectedSince) < ioStopConfirm) {
+			return set(StatusDisconnected, "Penerima replikasi (thread IO) belum berjalan; diperiksa lagi")
+		}
 		return stoppedOrHeld(StatusStoppedOutside, "Penerima replikasi (thread IO) berhenti tanpa lewat panel")
 	}
 	if rs.IORunning == "Connecting" {

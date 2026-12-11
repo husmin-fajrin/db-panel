@@ -392,3 +392,18 @@ func TestEmergencyHeldPausedAloneIsOffered(t *testing.T) {
 		}
 	})
 }
+
+// TestEmergencyHeldPausedWithOthersStaysDihentikan: the held rule comes
+// before "Dihentikan" only for a held replica that is alone; with other
+// replicas registered a held, paused one stays refused as Dihentikan.
+func TestEmergencyHeldPausedWithOthersStaysDihentikan(t *testing.T) {
+	g := emergencyRigFrom(newPromoteRig(t))
+	g.h.set(g.b.id, heldReplica(""))
+	if err := g.e.st.SetReplicaPaused(g.b.id, true); err != nil {
+		t.Fatal(err)
+	}
+	c := g.candidateView(g.b.id)
+	if c.Eligible || c.Reason != "Dihentikan" || !c.Held || len(c.Others) == 0 {
+		t.Fatalf("eligible %v, reason %q, held %v, others %v; want refused as Dihentikan with other replicas", c.Eligible, c.Reason, c.Held, c.Others)
+	}
+}

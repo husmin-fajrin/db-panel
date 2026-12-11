@@ -189,6 +189,12 @@ var alertRules = []alertRule{
 			if !isReplica(v) || v.Status.Code != StatusDisconnected || ctx.now.Sub(v.Since) < ctx.set.DisconnectAlert {
 				return false, ""
 			}
+			// Its text says MySQL reconnects by itself: true of Connecting
+			// only. A receiver reading No is a stopped one (replica_stopped
+			// when it lasts), whatever the status reads meanwhile.
+			if v.Snap != nil && v.Snap.Replica != nil && v.Snap.Replica.IORunning == "No" {
+				return false, ""
+			}
 			return true, fmt.Sprintf("Replika terputus dari master lebih dari %s; MySQL akan menyambung sendiri.",
 				formatDuration(ctx.set.DisconnectAlert))
 		},

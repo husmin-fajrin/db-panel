@@ -555,10 +555,14 @@ func (m *Monitor) derive(id int64, s *serverState, now time.Time, fromReport boo
 				s.gapSince = time.Time{}
 			}
 		}
+		promoteRunning := false
+		if s.snap != nil && s.snap.Replica != nil && s.snap.Replica.IORunning == "No" {
+			promoteRunning = m.promoteJobRunning(s.topoID)
+		}
 		st = DeriveReplica(ReplicaInput{
 			State: s.repState, Paused: s.repPaused, AgentOnline: online, OfflineSince: offlineSince,
 			ReceivedAt: m.staleBase(s, now), NeedsUpgrade: s.needsUpgrade, Snap: s.snap,
-			MasterGTIDExecuted: masterGTID, GapSince: s.gapSince, DisconnectedSince: s.disconnectedSince, Now: now,
+			MasterGTIDExecuted: masterGTID, GapSince: s.gapSince, DisconnectedSince: s.disconnectedSince, PromoteRunning: promoteRunning, Now: now,
 		}, th)
 	}
 	// Connected again after Agent offline: the report before says nothing
@@ -779,4 +783,12 @@ func (m *Monitor) forgetBackup(id int64, keepGen string) {
 	if !s.dirty {
 		m.storeHealth(id, s)
 	}
+}
+
+// promoteJobRunning reports whether a promote job of the topology is queued
+// or running. A read that fails counts as running: the only effect is that a
+// receiver read as No keeps its provisional status a little longer.
+func (m *Monitor) promoteJobRunning(topoID int64) bool {
+	_, busy, err := m.st.ActiveJobForTopology(topoID, "promote_planned", "promote_emergency")
+	return busy || err != nil
 }

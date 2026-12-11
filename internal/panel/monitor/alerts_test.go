@@ -190,8 +190,10 @@ func TestStoppedOutsidePanelAlertsButPausedDoesNot(t *testing.T) {
 }
 
 // TestStoppedReceiverAlertsAsStoppedNotDisconnected (M5): IO=No without an
-// error is a stopped receiver; replica_stopped opens at once, and
-// replica_disconnected ("MySQL akan menyambung sendiri") never does.
+// error is a stopped receiver. replica_stopped opens only after the state
+// held for ioStopConfirm of reports (a panel job's own IO-only step shows
+// the same for a while); replica_disconnected ("MySQL akan menyambung
+// sendiri") never opens for it.
 func TestStoppedReceiverAlertsAsStoppedNotDisconnected(t *testing.T) {
 	r := newRig(t)
 	_, topo := r.master("db-master")
@@ -200,7 +202,15 @@ func TestStoppedReceiverAlertsAsStoppedNotDisconnected(t *testing.T) {
 	ra.setSnap(func(s *proto.HealthSnapshot) { s.Replica.IORunning = "No" })
 	ra.send()
 	t0 := r.clk.Now()
-	r.clk.Set(t0.Add(10 * time.Minute))
+	for d := 15 * time.Second; d < ioStopConfirm; d += 15 * time.Second {
+		r.clk.Set(t0.Add(d))
+		ra.send()
+		r.m.tick()
+		if r.isOpen(rID, KindReplicaStopped) || r.isOpen(rID, KindReplicaDisconnected) {
+			t.Fatalf("an alert is open %v into a transient receiver stop", d)
+		}
+	}
+	r.clk.Set(t0.Add(ioStopConfirm))
 	ra.send()
 	r.m.tick()
 	if v := r.view(rID); v.Status.Code != StatusStoppedOutside {
@@ -210,8 +220,85 @@ func TestStoppedReceiverAlertsAsStoppedNotDisconnected(t *testing.T) {
 	if !strings.Contains(a.Message, "Penerima replikasi (thread IO) berhenti tanpa lewat panel") || strings.Contains(a.Message, "menyambung") {
 		t.Fatalf("message = %q", a.Message)
 	}
+	r.clk.Set(t0.Add(10 * time.Minute))
+	ra.send()
+	r.m.tick()
 	if r.isOpen(rID, KindReplicaDisconnected) {
 		t.Fatal("replica_disconnected open for a stopped receiver")
+	}
+}
+
+// TestShortReceiverStopOpensNoAlert: Yes, No for less than the confirmation,
+// Yes again (a promote's relay-log step) opens nothing; Connecting then No
+// then running closes and opens correctly.
+func TestShortReceiverStopOpensNoAlert(t *testing.T) {
+	r := newRig(t)
+	_, topo := r.master("db-master")
+	rID := r.replica("db-replica", topo)
+	ra := r.agent(rID, true, replicaSnap(srcUUID+":1-100")).attach()
+	t0 := r.clk.Now()
+	ra.setSnap(func(s *proto.HealthSnapshot) { s.Replica.IORunning = "No" })
+	r.clk.Set(t0.Add(10 * time.Second))
+	ra.send()
+	r.m.tick()
+	r.clk.Set(t0.Add(40 * time.Second))
+	ra.send()
+	r.m.tick()
+	ra.setSnap(running)
+	r.clk.Set(t0.Add(50 * time.Second))
+	ra.send()
+	r.m.tick()
+	for _, k := range []string{KindReplicaStopped, KindReplicaDisconnected} {
+		if as := r.alerts(rID, k); len(as) != 0 {
+			t.Fatalf("%s alerts after a short stop: %+v", k, as)
+		}
+	}
+	// Running again, then a stop that lasts: the clock starts anew.
+	ra.setSnap(func(s *proto.HealthSnapshot) { s.Replica.IORunning = "No" })
+	r.clk.Set(t0.Add(70 * time.Second))
+	ra.send()
+	r.m.tick()
+	r.clk.Set(t0.Add(70*time.Second + ioStopConfirm))
+	ra.send()
+	r.m.tick()
+	if !r.isOpen(rID, KindReplicaStopped) {
+		t.Fatal("replica_stopped not open after a lasting stop")
+	}
+	ra.setSnap(running)
+	r.clk.Add(10 * time.Second)
+	ra.send()
+	r.m.tick()
+	if r.isOpen(rID, KindReplicaStopped) {
+		t.Fatal("replica_stopped still open after the receiver runs")
+	}
+}
+
+// TestReceiverStopDuringPromoteJobOpensNoAlert: while a promote job of the
+// topology runs, an IO-only stop is its own relay-log step, however long.
+func TestReceiverStopDuringPromoteJobOpensNoAlert(t *testing.T) {
+	r := newRig(t)
+	mID, topo := r.master("db-master")
+	rID := r.replica("db-replica", topo)
+	ra := r.agent(rID, true, replicaSnap(srcUUID+":1-100")).attach()
+	if err := r.st.CreateJob(store.Job{ID: "0123456789abcdef0123456789abcdef", Kind: "promote_planned", ServerID: mID,
+		TopologyID: topo.ID, ParamsJSON: `{}`, CreatedAt: r.clk.Now()}, []string{"Kunci master"}); err != nil {
+		t.Fatal(err)
+	}
+	t0 := r.clk.Now()
+	ra.setSnap(func(s *proto.HealthSnapshot) { s.Replica.IORunning = "No" })
+	for _, d := range []time.Duration{10 * time.Second, 5 * time.Minute, 9 * time.Minute} {
+		r.clk.Set(t0.Add(d))
+		ra.send()
+		r.m.tick()
+		if as := r.alerts(rID, KindReplicaStopped); len(as) != 0 {
+			t.Fatalf("replica_stopped during a promote job at %v: %+v", d, as)
+		}
+		if as := r.alerts(rID, KindReplicaDisconnected); len(as) != 0 {
+			t.Fatalf("replica_disconnected during a promote job at %v: %+v", d, as)
+		}
+		if v := r.view(rID); strings.Contains(v.Status.Detail, "menyambung") || strings.Contains(v.Status.Detail, "tanpa lewat panel") {
+			t.Fatalf("status detail during a promote job: %q", v.Status.Detail)
+		}
 	}
 }
 

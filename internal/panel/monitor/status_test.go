@@ -99,7 +99,10 @@ func TestDeriveReplicaPriority(t *testing.T) {
 			in.Snap.Replica.LastSQLErrno = 1032
 		}, StatusStopped, SevCrit},
 		{"io connecting", func(in *ReplicaInput) { in.Snap.Replica.IORunning = "Connecting" }, StatusDisconnected, SevWarn},
-		{"io no without errno while sql yes", func(in *ReplicaInput) { in.Snap.Replica.IORunning = "No" }, StatusStoppedOutside, SevCrit},
+		{"io no without errno while sql yes, for long", func(in *ReplicaInput) {
+			in.Snap.Replica.IORunning = "No"
+			in.DisconnectedSince = now.Add(-5 * time.Minute)
+		}, StatusStoppedOutside, SevCrit},
 		{"stopped beats disconnected", func(in *ReplicaInput) {
 			in.Snap.Replica.SQLRunning = "No"
 			in.Snap.Replica.IORunning = "Connecting"
@@ -492,6 +495,7 @@ func TestPausedIOOnlyWithoutErrnoIsDihentikan(t *testing.T) {
 		t.Errorf("got %q/%v, want Dihentikan/warn", got.Code, got.Severity)
 	}
 	in.Paused = false // not paused: stopped from outside, never "Terputus"
+	in.DisconnectedSince = now.Add(-5 * time.Minute)
 	if got := DeriveReplica(in, th); got.Code != StatusStoppedOutside {
 		t.Errorf("unpaused: got %q, want %q", got.Code, StatusStoppedOutside)
 	}
@@ -504,6 +508,7 @@ func TestPausedIOOnlyWithoutErrnoIsDihentikan(t *testing.T) {
 func TestStoppedReceiverIsNotSelfReconnecting(t *testing.T) {
 	in := healthyReplica()
 	in.Snap.Replica.IORunning = "No" // SQL thread Yes, no errno
+	in.DisconnectedSince = now.Add(-5 * time.Minute)
 	got := DeriveReplica(in, th)
 	if got.Code != StatusStoppedOutside || got.Severity != SevCrit {
 		t.Fatalf("got %q/%v, want %q/crit", got.Code, got.Severity, StatusStoppedOutside)
@@ -688,3 +693,58 @@ func TestNeedsRepointRebuildStatus(t *testing.T) {
 }
 
 func itoa(v int64) string { return strconv.FormatInt(v, 10) }
+
+// TestStoppedReceiverIsConfirmedBeforeItReadsStopped: a receiver that reads
+// No with no error is a stopped one, but a panel job's own step (a promote's
+// relay-log step stops only the IO thread) shows the same for a while, so
+// the first minute reads Terputus with a detail that promises nothing; a
+// held replica and a long stop do not wait.
+func TestStoppedReceiverIsConfirmedBeforeItReadsStopped(t *testing.T) {
+	cases := []struct {
+		name  string
+		since time.Time
+		step  bool
+		held  bool
+		want  string
+	}{
+		{"first report", time.Time{}, false, false, StatusDisconnected},
+		{"30 seconds", now.Add(-30 * time.Second), false, false, StatusDisconnected},
+		{"just under the confirmation", now.Add(-ioStopConfirm + time.Second), false, false, StatusDisconnected},
+		{"confirmed", now.Add(-ioStopConfirm), false, false, StatusStoppedOutside},
+		{"long, but a promote job runs", now.Add(-10 * time.Minute), true, false, StatusDisconnected},
+		{"held does not wait", now.Add(-time.Second), false, true, StatusHeld},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			in := healthyReplica()
+			in.Snap.Replica.IORunning = "No"
+			in.DisconnectedSince, in.PromoteRunning = c.since, c.step
+			if c.held {
+				in.Snap.HeldSince = now.Unix()
+			}
+			got := DeriveReplica(in, th)
+			if got.Code != c.want {
+				t.Fatalf("got %q (%s), want %q", got.Code, got.Detail, c.want)
+			}
+			if strings.Contains(got.Detail, "menyambung") {
+				t.Errorf("Detail promises a reconnect: %q", got.Detail)
+			}
+			if got.Code == StatusDisconnected && (got.Severity != SevWarn || !strings.HasPrefix(got.Detail, "Penerima replikasi (thread IO) belum berjalan")) {
+				t.Errorf("provisional status = %v / %q", got.Severity, got.Detail)
+			}
+		})
+	}
+}
+
+// TestPausedAndHeldIOStopReadsPaused: IO stopped with no error on a replica
+// the agent holds that was also stopped through the panel reads Dihentikan
+// (the panel's own stop), as before the receiver rule.
+func TestPausedAndHeldIOStopReadsPaused(t *testing.T) {
+	in := healthyReplica()
+	in.Paused = true
+	in.Snap.Replica.IORunning = "No"
+	in.Snap.HeldSince = now.Unix()
+	if got := DeriveReplica(in, th); got.Code != StatusPaused {
+		t.Errorf("got %q (%s), want %q", got.Code, got.Detail, StatusPaused)
+	}
+}
