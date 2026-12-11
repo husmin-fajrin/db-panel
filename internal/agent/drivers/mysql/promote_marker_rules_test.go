@@ -393,3 +393,68 @@ func TestPlannedPromoteUnreadableRecordRefuses(t *testing.T) {
 		t.Errorf("promote record = %q; want it left as it was", got)
 	}
 }
+
+// TestMasterInFactRefusedWithoutOwnLock (review I1): a candidate that holds
+// transactions the old master lacks, with no promote record, is the master in
+// fact and a run opens writes; it does so only under a lock marker for this
+// server with a nonce never used. Another server's lock, nobody, no marker, a
+// used nonce and an unreadable marker each refuse with their exact text, with
+// both flags and replication as they were and no promote record written. Both
+// flag states that reach the branch are covered.
+func TestMasterInFactRefusedWithoutOwnLock(t *testing.T) {
+	const spent = "00000000000000b2"
+	for _, fully := range []bool{true, false} {
+		for _, c := range []struct {
+			name string
+			m    func(r *promoteRig) mysql.PromoteMarker
+			err  error
+			want func(r *promoteRig) string
+		}{
+			{"another server", func(*promoteRig) mysql.PromoteMarker { return ruleLock(ruleOtherUUID, "00000000000000e5", ruleBootAt) }, nil,
+				func(r *promoteRig) string {
+					return fmt.Sprintf(wantMarkerOther, r.source, "kunci untuk server lain (server_uuid "+ruleOtherUUID+")")
+				}},
+			{"nobody", func(*promoteRig) mysql.PromoteMarker { return mysql.PromoteMarker{Kind: mysql.MarkerNobody} }, nil,
+				func(r *promoteRig) string { return fmt.Sprintf(wantMarkerNobody, r.source) }},
+			{"absent", func(*promoteRig) mysql.PromoteMarker { return mysql.PromoteMarker{} }, nil,
+				func(r *promoteRig) string { return fmt.Sprintf(wantMarkerAbsent, r.source) }},
+			{"used nonce", func(r *promoteRig) mysql.PromoteMarker { return ruleLock(markerUUIDOf(r), spent, ruleBootAt) }, nil,
+				func(r *promoteRig) string { return fmt.Sprintf(wantNonceUsed, r.source) }},
+			{"unreadable", func(*promoteRig) mysql.PromoteMarker { return mysql.PromoteMarker{} }, fmt.Errorf("SHOW GRANTS: ditolak"),
+				func(r *promoteRig) string {
+					return fmt.Sprintf(wantMarkerUnreadFirst, r.source, "SHOW GRANTS: ditolak")
+				}},
+		} {
+			name := c.name + "/read_only_only"
+			if fully {
+				name = c.name + "/on_on"
+			}
+			t.Run(name, func(t *testing.T) {
+				r, peer := ownTxRigMarked(t, mysql.PeerState{}, false)
+				if fully {
+					execAll(t, r.rdb, "SET PERSIST super_read_only = ON")
+				}
+				writeRaw(t, r.dir, mysql.UsedNoncesFile, spent+"\n")
+				st := markedState(c.m(r))
+				st.MarkerUser, st.MarkerErr = "dbpanel_repl@%", c.err
+				st.GTIDExecuted = gtidExecuted(t, r.mdb)
+				peer.set(st)
+				flags, repl := readFlags(t, r.replica), replState(t, r.rdb)
+				d := r.runExpired()
+				if d.OK || d.Error != c.want(r) {
+					t.Fatalf("promote = ok %v, %q\nwant %q", d.OK, d.Error, c.want(r))
+				}
+				if got := readFlags(t, r.replica); got != flags {
+					t.Errorf("flags %s, before %s", got, flags)
+				}
+				if got := pinFile(t, r.dir, mysql.PromotingFile); got != "" {
+					t.Errorf("promote record written: %s", got)
+				}
+				time.Sleep(time.Second)
+				if got := replState(t, r.rdb); got != repl {
+					t.Errorf("replication %s, before %s", got, repl)
+				}
+			})
+		}
+	}
+}
