@@ -215,7 +215,7 @@ func TestPairRefusesHostileAgentAddr(t *testing.T) {
 			if err == nil {
 				t.Fatal("Pair succeeded")
 			}
-			if !errors.Is(err, ErrBadAgentAddr) || len(err.Error()) > 400 || strings.ContainsAny(err.Error(), "\x1b\n‮") {
+			if !errors.Is(err, ErrBadAgentAddr) || len(err.Error()) > 700 || strings.ContainsAny(err.Error(), "\x1b\n‮") {
 				t.Fatalf("error text echoes the address: %q", err)
 			}
 			if ents, _ := os.ReadDir(dir); len(ents) != 0 {
@@ -276,15 +276,26 @@ func TestPairChecksCABeforeAgentAddr(t *testing.T) {
 	}
 }
 
-// TestBadAgentAddrTextNamesRealExit: P346 names the button of the panel and
-// says the token is used up.
+// TestBadAgentAddrTextNamesRealExit: P346 names the exits that exist: the
+// server page's "Pasang ulang agent" for a remote server, and
+// reset-local-agent for the panel host; neither text offers the button that
+// the page does not show.
 func TestBadAgentAddrTextNamesRealExit(t *testing.T) {
-	for _, w := range []string{"Token pairing ini sudah terpakai", "Buat token baru", "tidak ada yang disimpan"} {
-		if !strings.Contains(ErrBadAgentAddr.Error(), w) {
-			t.Errorf("P346 lacks %q", w)
+	remote := ErrBadAgentAddr.Error()
+	local := textBadAddrBase + " " + textBadAddrLocal
+	for _, w := range []string{"Token pairing ini sudah terpakai", "tidak ada yang disimpan", "Pasang ulang agent"} {
+		if !strings.Contains(remote, w) {
+			t.Errorf("remote P346 lacks %q", w)
 		}
 	}
-	if strings.Contains(ErrBadAgentAddr.Error(), "pairing lagi") {
-		t.Error("P346 still says to run pairing again")
+	for _, w := range []string{"Token pairing ini sudah terpakai", "dbpanel panel reset-local-agent", "mulai ulang panel"} {
+		if !strings.Contains(local, w) {
+			t.Errorf("local P346 lacks %q", w)
+		}
+	}
+	for _, s := range []string{remote, local} {
+		if strings.Contains(s, "Buat token baru") || strings.Contains(s, "pairing lagi") {
+			t.Errorf("P346 names an exit that is not there: %q", s)
+		}
 	}
 }

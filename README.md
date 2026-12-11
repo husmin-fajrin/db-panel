@@ -230,11 +230,15 @@ pairing) dan 8443 (koneksi agent). Bila pairing gagal (token kedaluwarsa
 atau sudah dipakai), buat token baru dari halaman server lalu ulangi.
 Bila `dbpanel agent pair` berhenti dengan "alamat agent dari panel tidak
 valid; tidak ada yang disimpan di server ini. Token pairing ini sudah
-terpakai, jadi perintah yang sama akan ditolak. Bila server ini sudah
-pernah terpasang, agent lamanya sudah diputus dari panel dan sertifikatnya
-tidak diterima lagi. Buka halaman server ini di panel, klik Buat token baru,
-lalu jalankan perintah pemasangannya", ikuti kalimat itu: jangan ulangi
-perintah yang sama, karena tokennya sudah terpakai.
+terpakai, jadi perintah yang sama akan ditolak. Bila server ini sudah pernah
+terpasang, agent lamanya sudah diputus dari panel dan sertifikatnya tidak
+diterima lagi. Buka halaman server ini di panel, klik Pasang ulang agent
+(panel meminta kata sandi), lalu jalankan perintah pemasangan yang
+ditampilkan di server ini.", ikuti kalimat itu: jangan ulangi perintah yang
+sama, karena tokennya sudah terpakai. Di host panel sendiri (agent-nya
+berpasangan lewat `local-pair-token`) kalimat terakhirnya: "Server ini adalah
+host panel: jalankan sudo -u dbpanel dbpanel panel reset-local-agent, mulai
+ulang panel supaya menulis token baru, lalu mulai ulang dbpanel-agent."
 Bila perintah pemasangan agent berhenti dengan "error: 429", panel sedang membatasi permintaan dari alamat itu. Tunggu satu menit, lalu jalankan lagi.
 Lihat juga panduan "Pemasangan agent berhenti".
 

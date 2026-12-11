@@ -781,7 +781,7 @@ var quotedTexts = map[string][]string{
 	"../../agent/cli.go": {"unlockStaleLockAsk", "unlockStaleLockDone", "unlockStaleLockYa", "unlockStaleLockFailed",
 		"unlockMasterRelocked", "unlockMasterFlagsUnread", "setRoleMarkerKept", "setRoleMarkerNoRecord", "lockMasterMarkerWarn",
 		"lockMasterMarkerWarnNoExit", "unlockMasterMarkerWarn", "setRoleMySQLUnreadable", "setRoleUnreadableToQuarantined"},
-	"../../agent/pair.go":                              {"ErrBadAgentAddr"},
+	"../../agent/pair.go":                              {"textBadAddrBase", "textBadAddrRemote", "textBadAddrLocal"},
 	"../../agent/drivers/mysql/configure.go":           {"textConfigureStaleLock"},
 	"../../agent/drivers/mysql/sign.go":                {"textSignOpenHeld", "textSignOpenHeldAfterOpen", "textSignOpenHeldRestart", "textUnlockSignSeen", "textSignUnlockHeld"},
 	"../../agent/drivers/mysql/hold_release.go":        {"textHoldOwnWrites", "textHoldMasterUnread", "textHoldNoAccount", "textHoldNoChannel", "textHoldNotLocked", "textHoldPromotePending", "textHoldSetUnknown", "textHoldNoSourcePin", "textHoldStarterRefused"},

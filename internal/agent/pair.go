@@ -44,12 +44,26 @@ const (
 // longer than a panel reason).
 const maxPairErr = 600
 
-// ErrBadAgentAddr is P346 (not in the spec): the pairing answer carried an
-// agent address that is not a plain host:port. It never echoes the value.
-var ErrBadAgentAddr = errors.New("alamat agent dari panel tidak valid; tidak ada yang disimpan di server ini. " +
-	"Token pairing ini sudah terpakai, jadi perintah yang sama akan ditolak. Bila server ini sudah pernah terpasang, " +
-	"agent lamanya sudah diputus dari panel dan sertifikatnya tidak diterima lagi. " +
-	"Buka halaman server ini di panel, klik Buat token baru, lalu jalankan perintah pemasangannya")
+// P346 (not in the spec): the pairing answer carried an agent address that
+// is not a plain host:port. It never echoes the value. By then the panel has
+// spent the token and, on a re-pair, cut the old agent, so the exit is a new
+// command from the panel: the server's page action "Pasang ulang agent"
+// (the card with "Buat token baru" is not shown for a server that is paired
+// with no active token), and for the panel host's own server (which has
+// neither) "dbpanel panel reset-local-agent".
+const (
+	textBadAddrBase = "alamat agent dari panel tidak valid; tidak ada yang disimpan di server ini. " +
+		"Token pairing ini sudah terpakai, jadi perintah yang sama akan ditolak. Bila server ini sudah pernah terpasang, " +
+		"agent lamanya sudah diputus dari panel dan sertifikatnya tidak diterima lagi."
+	textBadAddrRemote = "Buka halaman server ini di panel, klik Pasang ulang agent (panel meminta kata sandi), " +
+		"lalu jalankan perintah pemasangan yang ditampilkan di server ini."
+	textBadAddrLocal = "Server ini adalah host panel: jalankan sudo -u dbpanel dbpanel panel reset-local-agent, " +
+		"mulai ulang panel supaya menulis token baru, lalu mulai ulang dbpanel-agent."
+)
+
+// ErrBadAgentAddr is P346 as "agent pair" prints it; mainRun, the panel
+// host's own pairing, prints textBadAddrBase and textBadAddrLocal instead.
+var ErrBadAgentAddr = errors.New(textBadAddrBase + " " + textBadAddrRemote)
 
 // plainHostPort reports whether s is host:port with a host of letters,
 // digits and . - _ : % (names, IPv4, bracketed IPv6 with a zone) and a
@@ -233,7 +247,8 @@ func Pair(ctx context.Context, panelURL, token, dir string, client *http.Client,
 			return config.Config{}, ErrCAMismatch
 		}
 	}
-	// After the CA check: P346 is printed only for an answer from the pinned panel.
+	// After the CA check, so that with a pin set a panel other than the pinned
+	// one is a CA mismatch, not an address problem.
 	if !plainHostPort(pr.AgentAddr) {
 		return config.Config{}, ErrBadAgentAddr
 	}

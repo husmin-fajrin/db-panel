@@ -217,6 +217,10 @@ func mainRun(args []string, stderr io.Writer) int {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		cfg, err := pairFromFile(ctx, *panelURL, filepath.Join(*dir, LocalPairTokenFile), *dir, "")
 		stop()
+		if errors.Is(err, ErrBadAgentAddr) {
+			fmt.Fprintf(stderr, "pemasangan gagal: %s %s\n", textBadAddrBase, textBadAddrLocal)
+			return 1
+		}
 		if err != nil {
 			fmt.Fprintf(stderr, "pemasangan gagal: %s\n", panelText(err.Error(), maxPairErr))
 			return 1
