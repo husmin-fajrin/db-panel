@@ -29,7 +29,7 @@ const wantNotLockedForThis = `tidak lagi dikunci untuk promote ini (tanda kuncin
 const wantLockedNoChannel = `server ini terkunci (read_only=ON, super_read_only=ON) dan tidak punya kanal replikasi, tetapi menyimpan catatan promote dari %s; agent ini tidak bisa membuktikan bahwa promote itu boleh dituntaskan, karena master lama itu %s; promote tidak dilanjutkan dan tidak ada yang diubah. Bila server ini master baru (aplikasi sudah menulis ke sini) dan master lama itu sudah dikarantina: administrator MySQL menjadikan server ini master dengan sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master, di server ini; jangan pakai "Resync ulang", yang menyalin ulang server ini dari master yang dicatat panel dan membuang tulisan yang sudah masuk ke sini. Bila server lain yang menjadi master baru, ikuti jalan keluar di halaman replika server ini di panel ("Resync ulang" selagi master itu menyala)`
 
 // P337 (not in the spec). Argument: the old master.
-const wantMarkerOtherKey = `tanda kunci promote di master lama %s menunjuk kunci untuk server ini, tetapi bukan kunci yang dipakai catatan promote server ini; promote tidak dilanjutkan. Hubungi pengembang dbpanel untuk memeriksa catatan promote server ini`
+const wantMarkerOtherKey = `tanda kunci promote di master lama %s menunjuk kunci untuk server ini, tetapi bukan kunci yang dipakai catatan promote server ini, dan catatan itu tidak dipindahkan ke kunci ini; promote tidak dilanjutkan. Bila server ini ditahan, tekan "Start replika" di halaman replika server ini, lalu jalankan promote terencana lagi`
 
 const (
 	descrSelf   = "kunci untuk server ini"
@@ -229,9 +229,10 @@ func TestFinishingCheckTable(t *testing.T) {
 // live promote record of the old master, died after writing it, and is run
 // again with the old master locked and caught up, opens writes only when the
 // old master's marker is the key of that record, or when it has no marker at
-// all (an older agent). A lock for another server, nobody, a lock for this
-// server with another key, and a record with no key beside any lock marker are
-// refused with the exact text, nothing changed.
+// all (an older agent). A lock for another server, nobody, and a record with
+// no key beside a lock for this server are refused with the exact text,
+// nothing changed. A lock for this server with another key moves the record
+// (C6c, promote_rekey_test.go) and the promote finishes.
 func TestFinishingRuleOldRecordOnlyWithoutMarker(t *testing.T) {
 	absent := mysql.PromoteMarker{}
 	for _, c := range []struct {
@@ -252,9 +253,12 @@ func TestFinishingRuleOldRecordOnlyWithoutMarker(t *testing.T) {
 		{"quarantined, locked for nobody", func(r *promoteRig) string { return r.nonce },
 			func(*promoteRig) mysql.PromoteMarker { return nobodyMarker() },
 			func(r *promoteRig) string { return fmt.Sprintf(wantMarkerNobody, r.source) }},
+		// C6c: a record with a key beside a lock for this server with another
+		// key, a server that never opened writes and holds nothing of its own:
+		// the record moves to the new lock and the promote finishes (before
+		// C6c this cell was refused with P337).
 		{"locked again for me with a new key", func(r *promoteRig) string { return r.nonce },
-			func(r *promoteRig) mysql.PromoteMarker { return lockForMe(r, finOtherNonce) },
-			func(r *promoteRig) string { return fmt.Sprintf(wantMarkerOtherKey, r.source) }},
+			func(r *promoteRig) mysql.PromoteMarker { return lockForMe(r, finOtherNonce) }, nil},
 		{"record without a key beside a lock for me", func(*promoteRig) string { return "" },
 			func(r *promoteRig) mysql.PromoteMarker { return lockForMe(r, r.nonce) },
 			func(r *promoteRig) string { return fmt.Sprintf(wantMarkerOtherKey, r.source) }},

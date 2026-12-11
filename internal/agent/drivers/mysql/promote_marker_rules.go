@@ -3,10 +3,12 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
+	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -69,10 +71,31 @@ const textNotLockedForThis = `tidak lagi dikunci untuk promote ini (tanda kuncin
 // textMarkerOtherKey (P337, not in the spec) is the refusal of the finishing
 // rule, outside the master-in-fact branch and the no-channel opening, when the
 // old master's marker is a lock for this server that is not the key of this
-// server's promote record (the lock was opened and set again, or the record
-// carries no key). Nothing is said to have been changed: the same words stand
-// for the first read and the last. Argument: the old master.
-const textMarkerOtherKey = `tanda kunci promote di master lama %s menunjuk kunci untuk server ini, tetapi bukan kunci yang dipakai catatan promote server ini; promote tidak dilanjutkan. Hubungi pengembang dbpanel untuk memeriksa catatan promote server ini`
+// server's promote record and the record was not moved to that lock. That is
+// the state of a record without a key (an emergency record, or an older
+// agent's: nothing ties it to a lock, so rekeyRecord leaves it), and, only in
+// a run whose first read did not pass through the re-key, a record with a key
+// that meets another lock at a later read. The way out is the one that exists
+// there: when the guard has held this replica (it does so on its next round,
+// both flags being ON and the record on file), "Start replika" on this
+// replica's page proves nothing of its own is held (the old master is read),
+// clears the hold and the record and runs replication again; a planned
+// promote run after that starts without a record. The text is conditional on
+// the hold because the button is offered only then. It does not say that
+// nothing was changed: the same words stand for the first read and the last.
+// Argument: the old master.
+const textMarkerOtherKey = `tanda kunci promote di master lama %s menunjuk kunci untuk server ini, tetapi bukan kunci yang dipakai catatan promote server ini, dan catatan itu tidak dipindahkan ke kunci ini; promote tidak dilanjutkan. Bila server ini ditahan, tekan "Start replika" di halaman replika server ini, lalu jalankan promote terencana lagi`
+
+// textRekeyed (P326, spec 5.2) is the job log line (info) of a record moved to
+// the new lock. Argument: the old master.
+const textRekeyed = `catatan promote dari master lama %s berasal dari kunci promote sebelumnya yang sudah dibuka; server ini masih baca-saja dan tidak memuat transaksi sendiri, jadi catatan itu dipindah ke kunci promote yang baru dan promote dilanjutkan sebagai promote baru`
+
+// textRekeyRecordWriteFailed (P338, not in the spec) refuses a run whose
+// re-key put the old key in the used-key list and then could not rewrite the
+// record: the record keeps the old key, so the run is finishable as before
+// (the same lock again moves it; the finishing rule never reads the list).
+// Argument: the cause.
+const textRekeyRecordWriteFailed = `catatan promote server ini tidak bisa dipindahkan ke kunci promote yang baru (%v); catatan itu tetap memuat kunci lama, yang sudah dicatat terpakai, dan promote ditolak. Jalankan promote terencana lagi dari halaman masternya; bila server ini ditahan, tekan "Start replika" di halaman replika server ini lebih dulu`
 
 // textRulesRecordUnread (P336, not in the spec) is the refusal when this
 // server's role or promotion record cannot be read, so that it cannot be
@@ -255,4 +278,115 @@ func selfServerUUID(ctx context.Context, db *sql.DB) (string, error) {
 		return "", fmt.Errorf("baca server_uuid: %w", err)
 	}
 	return strings.TrimSpace(uuid), nil
+}
+
+// rekeyFlags is rekeyRecord's read of this server's flags; tests replace it.
+var rekeyFlags = func(ctx context.Context, db *sql.DB) (ro, sro bool, err error) {
+	err = db.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro)
+	return ro, sro, err
+}
+
+// errFlagsMoved is rekeyRecord's answer when its own read finds this server's
+// flags not both ON: it moved nothing, and promote classifies the call by
+// these flags as step 1 does (resumeOpen). Its text is only for a caller that
+// does not handle it.
+type errFlagsMoved struct{ ro, sro bool }
+
+func (e *errFlagsMoved) Error() string {
+	return "read_only/super_read_only of this server not both ON at the re-key read"
+}
+
+// rekeyRecord moves the promote record rec (a live record of the old master
+// key with a key n) to the lock the old master carries now, spec 5.2
+// "Penggantian nomor": st, one marked read of the old master, names a lock for
+// this server with another key n2. It does so only when, on that same read,
+// all of: this server's flags are both ON (read again here), it holds no
+// transaction the old master lacks (ownWrites against st's set, which is empty
+// only when st was read), and n2 passes every first-opening condition (a never
+// used key, the start time when the start lock is in force). The order is
+// fixed: n goes into the used-key list, then the record is rewritten with n2
+// (one file write, only over the record that still holds n), then P326. A
+// state where it does not apply (no key in the record, no lock for this
+// server, the record's own key, an unreadable marker excepted) is
+// (false, nil) and nothing is touched. An unreadable old master or marker is
+// P307, a used n2 P319 (an unreadable list P325), the start time P321, own
+// transactions P308; never P304. Flags not both ON: errFlagsMoved, nothing
+// moved. A failure of either write refuses with its error; the old record
+// stays (after the list took n, P338). It reads and writes only this server's
+// own files and one flag read: nothing on the old master.
+func (d *Driver) rekeyRecord(j *jobs.Job, db *sql.DB, st PeerState, selfUUID string, rec Promoting, key string) (rekeyed bool, err error) {
+	if rec.Nonce == "" {
+		return false, nil
+	}
+	m, err := st.markerReadable()
+	if err != nil {
+		return false, markerUnread(key, err, false)
+	}
+	if m.Kind != markerLock || m.UUID != markerUUID(selfUUID) || m.Nonce == rec.Nonce {
+		return false, nil
+	}
+	ctx := j.Context()
+	ro, sro, err := rekeyFlags(ctx, db)
+	if err != nil {
+		return false, fmt.Errorf("baca read_only: %w; promote ditolak dan tidak ada yang diubah", err)
+	}
+	if !NoWrites(ro, sro) {
+		return false, &errFlagsMoved{ro: ro, sro: sro}
+	}
+	own, err := ownWrites(ctx, db, st.GTIDExecuted)
+	if err != nil {
+		return false, fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)
+	}
+	if own != "" {
+		return false, &commands.ParamError{Msg: fmt.Sprintf(textMasterInFactMarker, key, cutText(own, maxGTIDText), markerDescr(m, selfUUID))}
+	}
+	if err := d.firstOpeningCheck(st, selfUUID, key, false); err != nil {
+		return false, err
+	}
+	if err := d.pins.addUsedNonce(rec.Nonce); err != nil {
+		var unread *errUsedNoncesUnreadable
+		if errors.As(err, &unread) {
+			return false, usedNoncesText(err)
+		}
+		return false, fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)
+	}
+	crashPoint("rekey-after-list")
+	if err := d.pins.RekeyPromoting(rec.Nonce, m.Nonce); err != nil {
+		return false, &commands.ParamError{Msg: fmt.Sprintf(textRekeyRecordWriteFailed, err)}
+	}
+	j.Logf("info", textRekeyed, key)
+	return true, nil
+}
+
+// rekeyIfStale is the run's first read of the old master under the rule
+// markerRuleFor chose: under the finishing rule it tries the re-key (a state
+// where it does not apply leaves everything as it was), and when the record
+// was moved it picks the rule from the state again, which reads the record
+// now on file (key n2 beside the lock for n2: the finishing rule passes it).
+// Later reads of the same run never call it: they compare with the marker
+// this read passed (P306), under the rule their own state chooses. The caller
+// calls it only when this server holds nothing the old master lacks.
+func (d *Driver) rekeyIfStale(j *jobs.Job, db *sql.DB, p proto.PromoteParams, st PeerState, rule markerRule, rec Promoting, key string) (markerRule, Promoting, error) {
+	if rule != ruleFinishing {
+		return rule, rec, nil
+	}
+	self, err := selfServerUUID(j.Context(), db)
+	if err != nil {
+		return rule, rec, fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)
+	}
+	rekeyed, err := d.rekeyRecord(j, db, st, self, rec, key)
+	if err != nil || !rekeyed {
+		return rule, rec, err
+	}
+	return d.markerRuleFor(p)
+}
+
+// flagsMovedOf reports whether err is rekeyRecord's "flags not both ON"
+// answer, with the flags it read.
+func flagsMovedOf(err error) (ro, sro, ok bool) {
+	var m *errFlagsMoved
+	if errors.As(err, &m) {
+		return m.ro, m.sro, true
+	}
+	return false, false, false
 }

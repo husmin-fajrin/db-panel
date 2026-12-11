@@ -273,6 +273,25 @@ func (p *Pins) MarkPromotingOpened() error {
 	return nil
 }
 
+// RekeyPromoting rewrites the promote record's key from the key from to the
+// key to (one synced file write, under recMu), only over a record that is on
+// file, readable and still holds from: a record cleared or replaced meanwhile
+// is never written back. Every other field is kept. The write's own error is
+// returned as it is.
+func (p *Pins) RekeyPromoting(from, to string) error {
+	p.recMu.Lock()
+	defer p.recMu.Unlock()
+	m, ok, err := p.ReadPromoting()
+	if err != nil {
+		return fmt.Errorf("catatan promote tidak bisa dibaca: %w", err)
+	}
+	if !ok || m.Nonce != from {
+		return errors.New("catatan promote berubah selagi dipindahkan")
+	}
+	m.Nonce = to
+	return p.writePromoting(m)
+}
+
 // ReadPromoting reads the marker; ok is false when there is none.
 func (p *Pins) ReadPromoting() (Promoting, bool, error) {
 	var v promotingJSON

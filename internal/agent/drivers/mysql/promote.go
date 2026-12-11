@@ -268,11 +268,17 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 			return res, err
 		}
 		if done {
-			if mode, err = d.openNoChannel(j, h, db, p, m); err != nil {
+			mode, err = d.openNoChannel(j, h, db, p, m)
+			if ro, sro, moved := flagsMovedOf(err); moved {
+				// The re-key found the flags not both ON and moved nothing:
+				// the call goes the way step 1 sends those flags.
+				mode, step = p.Mode, resumeOpen(ro, sro)
+			} else if err != nil {
 				return res, err
+			} else {
+				res.Resumed = true
+				step = openOwnDone
 			}
-			res.Resumed = true
-			step = openOwnDone
 		}
 	}
 	if step == openRefuse || step == openVerify {
@@ -284,6 +290,19 @@ func (d *Driver) promote(j *jobs.Job, h Host, p proto.PromoteParams, lockBy *tim
 		// Nothing changed yet: the old master's read and the comparison of
 		// transactions decide (lockedVerdict).
 		openOwn, read, err := lockedVerdictOf(d, j, db, p, step == openRefuse)
+		if ro, sro, moved := flagsMovedOf(err); moved {
+			// The re-key found the flags not both ON and moved nothing: the
+			// call is classified by those flags as step 1 does (never both ON,
+			// so never openVerify). Read-only for applications only is judged
+			// by lockedVerdict again, which refuses it before any re-key
+			// (own is empty there), so that it cannot answer "moved" a second
+			// time; a writable server goes on to the resume below.
+			if step = resumeOpen(ro, sro); step == openRefuse {
+				openOwn, read, err = lockedVerdictOf(d, j, db, p, true)
+			} else {
+				openOwn, read, err = false, nil, nil
+			}
+		}
 		if err != nil {
 			return res, err
 		}
@@ -419,10 +438,14 @@ func (d *Driver) openNoChannel(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	}
 	defer s.Close()
 	var pass unprovedPass
-	ok, state, err := d.oldMasterProof(j, db, p, true, p.Mode == proto.PromoteEmergency, &pass, &markerGate{rule: rule, rec: live})
+	gate := &markerGate{rule: rule, rec: live}
+	ok, state, err := d.oldMasterProof(j, db, p, true, p.Mode == proto.PromoteEmergency, &pass, gate)
 	if err != nil {
 		return "", err
 	}
+	// The proof may have moved the record to a new lock: the key written
+	// below is the one of the rule and record it ended with.
+	rule, live = gate.rule, gate.rec
 	if !ok {
 		return "", &commands.ParamError{Msg: fmt.Sprintf(textLockedNoChannelUnproved, key, state)}
 	}
@@ -621,6 +644,15 @@ func (d *Driver) lockedVerdict(j *jobs.Job, db *sql.DB, p proto.PromoteParams, a
 	// its own under the finishing rule is refused with P308 when the marker is
 	// not its record's key (an unreadable marker is P307, as everywhere).
 	read := &oldRead{st: st, own: own, behind: behind, marked: true}
+	// A live record with a key beside a lock for this server with another
+	// key, on a server that holds nothing of its own: the record moves to the
+	// new lock (rekeyRecord), and the rule is then picked from the state
+	// again. This is the run's first read; later reads never move a record.
+	if own == "" {
+		if rule, rec, err = d.rekeyIfStale(j, db, p, st, rule, rec, key); err != nil {
+			return false, nil, err
+		}
+	}
 	if own != "" && rule == ruleFinishing {
 		self, err := selfServerUUID(ctx, db)
 		if err != nil {
@@ -846,7 +878,7 @@ func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, 
 			return false, oldStateOpening, nil
 		case NoWrites(st.ReadOnly, st.SuperReadOnly):
 			if gate != nil {
-				if ok, state, err := d.gateCheck(ctx, db, gate, st, key); err != nil || !ok {
+				if ok, state, err := d.gateCheck(j, db, p, gate, st, key); err != nil || !ok {
 					return false, state, err
 				}
 			}
@@ -914,7 +946,24 @@ type markerGate struct {
 // rule must pass and its own refusal comes back as err. Under the finishing
 // rule a marker that cannot be read is P307 (err), and one that is not the
 // record's key is no proof: ok is false and state is P309, for P264.
-func (d *Driver) gateCheck(ctx context.Context, db *sql.DB, gate *markerGate, st PeerState, key string) (ok bool, state string, err error) {
+func (d *Driver) gateCheck(j *jobs.Job, db *sql.DB, p proto.PromoteParams, gate *markerGate, st PeerState, key string) (ok bool, state string, err error) {
+	ctx := j.Context()
+	// The first read of this run under the finishing rule: a record with a
+	// key beside a lock for this server with another key moves to the new
+	// lock when this server holds nothing of its own (rekeyRecord); the gate
+	// then carries the record and the rule the state gives now. A server that
+	// holds transactions of its own is never moved: finishingCheck decides.
+	if gate.rule == ruleFinishing && gate.rec.Nonce != "" {
+		own, err := ownWrites(ctx, db, st.GTIDExecuted)
+		if err != nil {
+			return false, "", fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)
+		}
+		if own == "" {
+			if gate.rule, gate.rec, err = d.rekeyIfStale(j, db, p, st, gate.rule, gate.rec, key); err != nil {
+				return false, "", err
+			}
+		}
+	}
 	self, err := selfServerUUID(ctx, db)
 	if err != nil {
 		return false, "", fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)

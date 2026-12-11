@@ -1288,3 +1288,19 @@ func SetDefaultMarker(serverUUID string) (nonce string, restore func()) {
 func FinishingCheck(st PeerState, selfUUID string, rec Promoting) (ok bool, state string, err error) {
 	return finishingCheck(st, selfUUID, rec)
 }
+
+// RekeyRecord is rekeyRecord.
+func (d *Driver) RekeyRecord(j *jobs.Job, db *sql.DB, st PeerState, selfUUID string, rec Promoting, key string) (bool, error) {
+	return d.rekeyRecord(j, db, st, selfUUID, rec, key)
+}
+
+// SetRekeyFlags replaces rekeyRecord's read of this server's flags.
+func SetRekeyFlags(f func(ctx context.Context, db *sql.DB) (ro, sro bool, err error)) (restore func()) {
+	old := rekeyFlags
+	rekeyFlags = f
+	return func() { rekeyFlags = old }
+}
+
+// RekeyFlagsMoved reports whether err is rekeyRecord's "flags not both ON"
+// answer, with the flags it read.
+var RekeyFlagsMoved = flagsMovedOf
