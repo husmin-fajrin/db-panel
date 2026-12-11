@@ -87,6 +87,9 @@ func (d *Driver) registerPromoteJob(reg *commands.Registry) {
 		if err := validatePromote(&p); err != nil {
 			return nil, err
 		}
+		if err := d.checkCA(p.OldSource.Verify, p.OldSource.SSLCA); err != nil {
+			return nil, err
+		}
 		if d.pins == nil {
 			return nil, &commands.ParamError{Msg: "agent ini tidak punya pin peran; promote ditolak"}
 		}

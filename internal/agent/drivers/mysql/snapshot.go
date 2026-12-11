@@ -57,6 +57,9 @@ func (d *Driver) registerSnapshotJob(reg *commands.Registry, cmd, method string,
 		if err := validateSnapshot(&p, method); err != nil {
 			return nil, err
 		}
+		if err := d.checkCA(p.VerifyIdentity, p.SSLCA); err != nil {
+			return nil, err
+		}
 		if err := d.allow(cmd, p); err != nil {
 			return nil, err
 		}

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -146,13 +145,14 @@ func openPeerConn(ctx context.Context, c proto.PeerCred, timeout time.Duration) 
 	}
 	tagAgent(cfg)
 	if c.Verify {
-		pem, err := os.ReadFile(c.SSLCA)
+		// The path is the panel's (AG2-3): never os.ReadFile on it.
+		pem, err := readCAFile(c.SSLCA)
 		if err != nil {
-			return nil, nil, fmt.Errorf("baca berkas CA: %w", err)
+			return nil, nil, err
 		}
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(pem) {
-			return nil, nil, fmt.Errorf("berkas CA %s tidak berisi sertifikat", c.SSLCA)
+			return nil, nil, errors.New("berkas CA tidak berisi sertifikat")
 		}
 		name := c.Host
 		if c.ServerName != "" {

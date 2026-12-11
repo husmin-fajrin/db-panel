@@ -77,6 +77,9 @@ func (d *Driver) registerRepoint(reg *commands.Registry) {
 		if err := validatePeer(&p.NewMaster, "master baru:"); err != nil {
 			return nil, err
 		}
+		if err := d.checkCA(p.NewMaster.Verify, p.NewMaster.SSLCA); err != nil {
+			return nil, err
+		}
 		var caPEM []byte
 		if p.Verify && p.CAPEM != "" {
 			ca, err := parseCA(p.CAPEM)
@@ -143,6 +146,10 @@ func (d *Driver) repoint(ctx context.Context, h Host, p proto.RepointParams, caP
 			writeCA = true
 		} else if err != nil {
 			return res, fmt.Errorf("periksa berkas CA %s: %w", caPath, err)
+		} else if err := checkCAInLayout(h.Layout(), caPath); err != nil {
+			// Written by the agent into its own directory; checked all the
+			// same, as MySQL reads it (AG2-3).
+			return res, &commands.ParamError{Msg: err.Error()}
 		}
 	}
 	if err := validateSource(&src); err != nil {

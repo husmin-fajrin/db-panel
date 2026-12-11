@@ -118,6 +118,9 @@ func (d *Driver) registerPromote(reg *commands.Registry) {
 		if err := validatePeer(&p.Candidate, "kandidat:"); err != nil {
 			return nil, err
 		}
+		if err := d.checkCA(p.Candidate.Verify, p.Candidate.SSLCA); err != nil {
+			return nil, err
+		}
 		if p.TimeoutSec < minLockSec || p.TimeoutSec > maxLockSec {
 			return nil, &commands.ParamError{Msg: fmt.Sprintf("batas waktu kunci harus antara %d dan %d detik", minLockSec, maxLockSec)}
 		}
@@ -165,6 +168,9 @@ func (d *Driver) registerPromote(reg *commands.Registry) {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
 		}
 		if err := validatePeer(&p.Candidate, "kandidat:"); err != nil {
+			return nil, err
+		}
+		if err := d.checkCA(p.Candidate.Verify, p.Candidate.SSLCA); err != nil {
 			return nil, err
 		}
 		// A field that is sent empty is not the same as no field.

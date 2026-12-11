@@ -72,6 +72,9 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err := validateSource(&p); err != nil {
 			return nil, err
 		}
+		if err := d.checkCA(p.VerifyServerCert, p.SSLCA); err != nil {
+			return nil, err
+		}
 		if err := d.allow("mysql.configureReplication", p); err != nil {
 			return nil, err
 		}
@@ -142,6 +145,9 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		}
 		if p.Source != nil {
 			if err := validatePeer(p.Source, "master:"); err != nil {
+				return nil, err
+			}
+			if err := d.checkCA(p.Source.Verify, p.Source.SSLCA); err != nil {
 				return nil, err
 			}
 		}

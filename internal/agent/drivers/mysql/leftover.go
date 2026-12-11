@@ -47,6 +47,9 @@ func (d *Driver) registerLeftover(reg *commands.Registry) {
 		if err := validatePeer(&p.NewMaster, "master baru:"); err != nil {
 			return nil, err
 		}
+		if err := d.checkCA(p.NewMaster.Verify, p.NewMaster.SSLCA); err != nil {
+			return nil, err
+		}
 		if d.pins == nil {
 			return nil, &commands.ParamError{Msg: "agent ini tidak punya pin peran; perintah mysql.leftover ditolak"}
 		}
