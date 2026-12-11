@@ -1191,8 +1191,11 @@ func (a *app) continuePromote(w http.ResponseWriter, r *http.Request) {
 		if in.Action == orchestrator.GatePromotePlanned {
 			ack = &backupAck
 			detail["backup_ack"] = backupAck
-			// Only this button's own check: the decision box of the job is
-			// offered (ContinueUnsent checks it again under its lock).
+			// Only this button's own check, for a promote job recorded but
+			// not sent: the job's lock record stands and the decision box of
+			// the job is offered (ContinueUnsent checks it again under its
+			// lock). It lets the Pin master row read a live quarantined pin
+			// as green.
 			in.ContinueSent = a.Orchestrator.UnlockLockOffered(job.ID)
 		}
 		if g := a.gateCheck(in, ack); g.status != 0 {

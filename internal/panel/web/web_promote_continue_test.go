@@ -9,6 +9,7 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
+	"github.com/husmin-fajrin/db-panel/internal/panel/web"
 )
 
 // "Teruskan promote" on the job page (Task D12). The texts are written out
@@ -209,4 +210,77 @@ func TestContinueUnsentAudited(t *testing.T) {
 			t.Fatalf("audit entry %d = %+v", i, a)
 		}
 	}
+}
+
+// pinMasterGate is a gate whose "Pin master" row is red unless the input
+// asks for the continuation of a recorded promote (ContinueSent), as the
+// orchestrator's row is for a live quarantined pin.
+func pinMasterGate(in orchestrator.GateInput) (orchestrator.GateResult, error) {
+	row := orchestrator.GateRow{Key: "master_pin", Label: "Pin master"}
+	if !in.ContinueSent {
+		row.Status = orchestrator.GateRed
+	}
+	return orchestrator.GateResult{Rows: []orchestrator.GateRow{row}}, nil
+}
+
+const wantGateRedPinMaster = "Tindakan ini ditolak karena ada prasyarat yang belum terpenuhi: Pin master. " +
+	"Cara memperbaikinya ada di daftar Prasyarat di halaman ini."
+
+// TestContinuePassesPinMasterRowOnlyForRecordedPromote (C9b-m4): the
+// handler's pre-check sets ContinueSent (the Pin master row reads a live
+// quarantined pin as green) only for "Teruskan promote" of a job whose
+// "Buka kunci promote" is offered (recorded, not sent, lock record
+// standing). Without the offer, and for a fresh promote from the promote
+// page, the row stays strict.
+func TestContinuePassesPinMasterRowOnlyForRecordedPromote(t *testing.T) {
+	t.Run("recorded promote, offered", func(t *testing.T) {
+		e, f, c := boxEnv(t, theBox(true))
+		f.setGate(pinMasterGate)
+		rec := e.do("POST", "/jobs/"+plannedJob+continueURLPart, continueForm(t, e), c)
+		wantCode(t, rec, http.StatusSeeOther)
+		got := f.gateInputs()
+		if len(got) == 0 || !got[0].ContinueSent || got[0].Action != orchestrator.GatePromotePlanned {
+			t.Fatalf("gate inputs = %+v, want ContinueSent for a planned promote", got)
+		}
+	})
+	t.Run("recorded promote, not offered", func(t *testing.T) {
+		e, f, c := boxEnv(t, theBox(true))
+		f.mu.Lock()
+		f.unlockOffered[plannedJob] = false
+		f.mu.Unlock()
+		f.setGate(pinMasterGate)
+		rec := e.do("POST", "/jobs/"+plannedJob+continueURLPart, continueForm(t, e), c)
+		wantCode(t, rec, http.StatusConflict)
+		wantBody(t, rec, wantGateRedPinMaster)
+		if got := f.gateInputs(); len(got) == 0 || got[0].ContinueSent {
+			t.Fatalf("gate inputs = %+v, want no ContinueSent", got)
+		}
+		if len(continueCalls(f)) != 0 {
+			t.Fatalf("the orchestrator was called: %q", continueCalls(f))
+		}
+	})
+	t.Run("fresh promote from the promote page", func(t *testing.T) {
+		e, f, _ := promoteEnv(t)
+		c := e.cookie()
+		f.setView(plannedView())
+		// Even with a recorded job on offer for this master, a fresh promote
+		// is judged strictly.
+		failedPlanned(t, e, plannedJob)
+		f.mu.Lock()
+		f.unlockOffered = map[string]bool{plannedJob: true}
+		f.mu.Unlock()
+		f.setGate(pinMasterGate)
+		form := withToken(t, e, promoteForm("2", "planned", "accept_unreachable", "4"), web.ActPromote, "master", 1)
+		rec := e.do("POST", "/masters/1/promote", form, c)
+		wantCode(t, rec, http.StatusConflict)
+		wantBody(t, rec, wantGateRedPinMaster)
+		for _, in := range f.gateInputs() {
+			if in.ContinueSent {
+				t.Fatalf("a fresh promote asked for the continuation row: %+v", in)
+			}
+		}
+		if len(f.promoteList()) != 0 {
+			t.Fatal("a fresh promote started past a red Pin master row")
+		}
+	})
 }

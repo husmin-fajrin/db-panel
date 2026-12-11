@@ -70,12 +70,13 @@ type GateInput struct {
 	MasterID int64 // topology master; for prepare_master the server itself
 	TargetID int64 // candidate, target or replica; 0 for prepare_master
 	Approval *bool // rebuild only: nil = not asked yet, else the agent's answer
-	// ContinueSent is set only by ContinueUnsent ("Teruskan promote"), for a
-	// planned promote job whose mysql.promote was already sent to the
-	// candidate: the master pin row then reads a live pin quarantined as
-	// green (the old master was quarantined by this same promote, or by its
-	// own guard). Read for GatePromotePlanned only; the default is the
-	// strict row.
+	// ContinueSent is set only for the continuation of a planned promote job
+	// recorded but not sent (ContinueUnsent, "Teruskan promote"; the job's
+	// mysql.promote was not sent and its lock record stands): the master pin
+	// row then reads a live pin quarantined as green (the old master was
+	// quarantined by its own guard, which this continuation finishes). The
+	// name is older than that reading. Read for GatePromotePlanned only; a
+	// fresh promote gets the strict row.
 	ContinueSent bool
 }
 
@@ -547,9 +548,9 @@ func (c *gateCtx) masterPinRow() (GateRow, error) {
 	if pin == pinMaster {
 		return combine(keyMasterPin, labelMasterPin, nil, ""), nil
 	}
-	// The continuation of a promote already sent (ContinueSent): the old
-	// master read live and quarantined is where this promote leaves it, and
-	// the candidate's agent judges the rest.
+	// The continuation of a promote job recorded but not sent
+	// (ContinueSent): the old master read live and quarantined is where
+	// the promote leaves it, and the candidate's agent judges the rest.
 	if pin == pinQuarantined && c.in.ContinueSent && c.in.Action == GatePromotePlanned {
 		return combine(keyMasterPin, labelMasterPin, nil, ""), nil
 	}
