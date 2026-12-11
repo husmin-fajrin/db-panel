@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -28,6 +29,9 @@ const wantRekeyed = `catatan promote dari master lama %s berasal dari kunci prom
 
 // P338 (not in the spec): the used-key list took the old key, the record could not be rewritten. Argument: the cause.
 const wantRekeyRecordWriteFailed = `catatan promote server ini tidak bisa dipindahkan ke kunci promote yang baru (%v); catatan itu tetap memuat kunci lama, yang sudah dicatat terpakai, dan promote ditolak. Jalankan promote terencana lagi dari halaman masternya; bila server ini ditahan, tekan "Start replika" di halaman replika server ini lebih dulu`
+
+// P366 (not in the spec): the record was removed or re-keyed by someone else between the list write and the re-key.
+const wantRekeyRecordChanged = `catatan promote server ini berubah selagi dipindahkan ke kunci promote yang baru (dihapus atau diganti oleh yang lain), dan kunci lamanya sudah dicatat terpakai; tidak ada yang ditulis ke catatan itu dan promote ditolak. Jalankan promote terencana lagi dari halaman masternya; bila server ini ditahan, tekan "Start replika" di halaman replika server ini lebih dulu`
 
 const (
 	rekeyOldNonce = "00000000000000a1" // n: the key of the earlier lock, in the record
@@ -423,6 +427,48 @@ func TestRekeyWriteFailureKeepsRecord(t *testing.T) {
 		restore()
 		r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
 	})
+}
+
+// TestRekeyRecordChangedMeanwhile: the record is removed, or given another key,
+// between the list write and RekeyPromoting: P366 (not P338, which says the
+// record still holds the old key), and nothing is written to the record.
+func TestRekeyRecordChangedMeanwhile(t *testing.T) {
+	const otherNonce = "00000000000000e5"
+	for _, c := range []struct {
+		name   string
+		change func(t *testing.T, r *promoteRig)
+	}{
+		{"record removed", func(t *testing.T, r *promoteRig) {
+			if err := os.Remove(filepath.Join(r.dir, mysql.PromotingFile)); err != nil {
+				t.Error(err)
+			}
+		}},
+		{"record given another key", func(t *testing.T, r *promoteRig) {
+			if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source, At: time.Now().UTC().Truncate(time.Second), Nonce: otherNonce}); err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newPromoteRig(t)
+			execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+			r.liveRecord(t, rekeyOldNonce)
+			everyRead(t, lockForMe(r, rekeyNewNonce))
+			restore := mysql.SetPromoteCrash(func(s string) {
+				if s == "rekey-after-list" {
+					c.change(t, r)
+				}
+			})
+			t.Cleanup(restore)
+			d := r.run(r.params(proto.PromotePlanned))
+			if d.OK || d.Error != wantRekeyRecordChanged {
+				t.Fatalf("promote = ok %v, %q\nwant %q", d.OK, d.Error, wantRekeyRecordChanged)
+			}
+			if got, ok, _ := r.d.Pins().ReadPromoting(); ok && got.Nonce != otherNonce {
+				t.Errorf("record = %+v; want it untouched by the re-key", got)
+			}
+		})
+	}
 }
 
 // TestRekeyCrashBetweenWrites: the agent dies after n went into the used-key

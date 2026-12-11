@@ -97,6 +97,11 @@ const textRekeyed = `catatan promote dari master lama %s berasal dari kunci prom
 // Argument: the cause.
 const textRekeyRecordWriteFailed = `catatan promote server ini tidak bisa dipindahkan ke kunci promote yang baru (%v); catatan itu tetap memuat kunci lama, yang sudah dicatat terpakai, dan promote ditolak. Jalankan promote terencana lagi dari halaman masternya; bila server ini ditahan, tekan "Start replika" di halaman replika server ini lebih dulu`
 
+// textRekeyRecordChanged (P366, not in the spec) refuses a run whose re-key
+// found the record removed or holding another key after the used-key list took
+// the old key: nothing was written to the record. The exits are P338's.
+const textRekeyRecordChanged = `catatan promote server ini berubah selagi dipindahkan ke kunci promote yang baru (dihapus atau diganti oleh yang lain), dan kunci lamanya sudah dicatat terpakai; tidak ada yang ditulis ke catatan itu dan promote ditolak. Jalankan promote terencana lagi dari halaman masternya; bila server ini ditahan, tekan "Start replika" di halaman replika server ini lebih dulu`
+
 // textRulesRecordUnread (P336, not in the spec) is the refusal when this
 // server's role or promotion record cannot be read, so that it cannot be
 // told whether a promote record of the old master is live: the cause. Nothing
@@ -387,6 +392,9 @@ func (d *Driver) rekeyRecord(j *jobs.Job, db *sql.DB, st PeerState, selfUUID str
 	}
 	crashPoint("rekey-after-list")
 	if err := d.pins.RekeyPromoting(rec.Nonce, m.Nonce); err != nil {
+		if errors.Is(err, errRekeyRecordChanged) {
+			return false, &commands.ParamError{Msg: textRekeyRecordChanged}
+		}
 		return false, &commands.ParamError{Msg: fmt.Sprintf(textRekeyRecordWriteFailed, err)}
 	}
 	j.Logf("info", textRekeyed, key)

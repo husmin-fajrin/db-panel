@@ -283,6 +283,10 @@ func (p *Pins) MarkPromotingOpened() error {
 	return nil
 }
 
+// errRekeyRecordChanged is RekeyPromoting finding the record gone or holding
+// another key than the one being moved (rekeyRecord answers P366 for it).
+var errRekeyRecordChanged = errors.New("catatan promote berubah selagi dipindahkan")
+
 // RekeyPromoting rewrites the promote record's key from the key from to the
 // key to (one synced file write, under recMu), only over a record that is on
 // file, readable and still holds from: a record cleared or replaced meanwhile
@@ -296,7 +300,7 @@ func (p *Pins) RekeyPromoting(from, to string) error {
 		return fmt.Errorf("catatan promote tidak bisa dibaca: %w", err)
 	}
 	if !ok || m.Nonce != from {
-		return errors.New("catatan promote berubah selagi dipindahkan")
+		return errRekeyRecordChanged
 	}
 	m.Nonce, m.Rekeyed = to, true
 	return p.writePromoting(m)
