@@ -2162,12 +2162,26 @@ func TestLockKeptWithHostsIsCritical(t *testing.T) {
 		t.Fatalf("after another host set = %+v", as)
 	}
 
-	// A kept without hosts is master_lock_expired as before and closes nothing.
+	// A kept without hosts is master_lock_expired, and it closes the open
+	// master_lock_kept: that alert's text is only for unreadable replicas,
+	// which this later report no longer names (P380).
 	r.m.HandleEvent(mID, lockExpired(t, "kept", ""))
-	if !r.isOpen(mID, KindMasterLockExpired) || !r.isOpen(mID, KindMasterLockKept) {
-		t.Fatal("kept without hosts must open master_lock_expired and leave master_lock_kept")
+	if !r.isOpen(mID, KindMasterLockExpired) {
+		t.Fatal("kept without hosts must open master_lock_expired")
+	}
+	as = r.alerts(mID, KindMasterLockKept)
+	if len(as) != 1 || as[0].ClosedAt == nil || as[0].CloseReason != "laporan terbaru agent tidak menyebut replika yang tidak terbaca" {
+		t.Fatalf("master_lock_kept after a kept without hosts = %+v", as)
+	}
+	if strings.Contains(r.openAlert(mID, KindMasterLockExpired).Message, "tidak terbaca") {
+		t.Fatalf("master_lock_expired says tidak terbaca: %q", r.openAlert(mID, KindMasterLockExpired).Message)
 	}
 
+	// Kept with hosts again: an alert is open again.
+	r.m.HandleEvent(mID, keptEvent(t, "10.0.0.8:3306"))
+	if !r.isOpen(mID, KindMasterLockKept) {
+		t.Fatal("kept with hosts did not open master_lock_kept again")
+	}
 	// The guard unlocked the master: closed with a reason.
 	r.m.HandleEvent(mID, lockExpired(t, "unlocked", ""))
 	closedWithReason(t, r.alerts(mID, KindMasterLockKept))

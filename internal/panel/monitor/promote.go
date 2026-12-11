@@ -32,6 +32,7 @@ const (
 	lockExpiredUnlocked     = "unlocked"
 	lockExpiredKept         = "kept"
 	lockKeptUnlockedReason  = "agent membuka kunci promote"
+	lockKeptNoHostsReason   = "laporan terbaru agent tidak menyebut replika yang tidak terbaca" // P380
 	startBlockedOverReason  = "MySQL master lama menyala lagi"
 	leftoverCheckedReason   = "Periksa data tertinggal sudah dijalankan"
 	noticeExpiredReason     = "ditutup otomatis setelah 24 jam"
@@ -378,6 +379,12 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 			// that stays while the lock holds, its hosts kept current.
 			m.raise(serverID, KindMasterLockKept, lockKeptMessage(hosts))
 			return true
+		}
+		if le.Action == lockExpiredKept {
+			// The latest report names no unreadable replica: the open
+			// master_lock_kept text (only for unreadable hosts) would be
+			// stale, and master_lock_expired below carries the reason.
+			m.closeAlert(serverID, KindMasterLockKept, lockKeptNoHostsReason)
 		}
 		kind, msg = KindMasterLockExpired, lockExpiredMessage(le)
 	}
