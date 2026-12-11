@@ -31,6 +31,7 @@ type peerFake struct {
 	init    string
 	uptime  string // "" = reads fine (100)
 	failOn  string // a statement prefix that fails
+	failLen int    // extra bytes in the failure text (a squatting server's long error)
 	signOf  *int64 // IS_USED_LOCK answer, nil = NULL
 	now     int64
 }
@@ -70,7 +71,7 @@ func (c *peerFakeConn) ExecContext(_ context.Context, q string, _ []driver.Named
 	c.f.stmts = append(c.f.stmts, q)
 	c.f.conns[c.id] = true
 	if c.f.failOn != "" && strings.HasPrefix(q, c.f.failOn) {
-		return nil, fmt.Errorf("fake: %s refused", q)
+		return nil, fmt.Errorf("fake: %s refused%s", q, strings.Repeat("x", c.f.failLen))
 	}
 	return driver.RowsAffected(0), nil
 }
@@ -152,6 +153,23 @@ func markedOn(t *testing.T, f *peerFake, sign string) mysql.PeerState {
 		t.Fatalf("ReadPeerMarkedOn: %v", err)
 	}
 	return st
+}
+
+// TestPeerSetErrorIsCut: a server that answers the SET of the quoting with an
+// 8 KiB error does not put it whole into the state (it reaches the agent's
+// reply): the cause is cut to the peer-error bound.
+func TestPeerSetErrorIsCut(t *testing.T) {
+	f := newPeerFake([]string{usageLine})
+	f.failOn = "SET SESSION sql_quote_show_create"
+	f.failLen = 8 << 10
+	st := markedOn(t, f, "")
+	if !st.Reachable || st.MarkerErr == nil {
+		t.Fatalf("state = %+v; want reachable with a marker error", st)
+	}
+	got := st.MarkerErr.Error()
+	if len(got) > 300 || !strings.HasPrefix(got, "SET SESSION sql_quote_show_create") || !strings.HasSuffix(got, " …(dipotong)") {
+		t.Errorf("marker error = %d bytes %q; want at most 300, cut", len(got), got)
+	}
 }
 
 // TestStartLockInitFile: only a file whose base name is the start lock

@@ -247,7 +247,8 @@ func readMarkedOn(ctx context.Context, pc *sql.Conn, sign string) (PeerState, er
 	var st PeerState
 	setErr := setReadQuoting(ctx, pc)
 	if setErr != nil {
-		st.MarkerErr = setErr
+		// A server that squats the address may answer with any length.
+		st.MarkerErr = errors.New(cutText(setErr.Error(), maxPeerErr))
 	}
 	if sign != "" {
 		var holder sql.NullInt64
