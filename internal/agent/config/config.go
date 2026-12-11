@@ -19,8 +19,10 @@ var DefaultDir = "/etc/dbpanel"
 // FileName is the agent configuration in the agent directory.
 const FileName = "agent.yaml"
 
-// ErrNotPaired is returned by Load when the agent has no configuration yet.
-var ErrNotPaired = errors.New("agent belum dipasangkan (jalankan: dbpanel agent pair)")
+// ErrNotPaired is returned by Load when the agent has no configuration yet
+// (P361). Its exits are the server's page in the panel, whose install
+// command pairs the agent, and install.sh on the panel host.
+var ErrNotPaired = errors.New("agent belum dipasangkan. Buka halaman server ini di panel (Tambah server bila belum ada) dan jalankan perintah pemasangan yang ditampilkan; bila tidak ada perintah, klik Buat token baru, atau Pasang ulang agent bila server ini pernah terpasang. Di host panel: jalankan ulang install.sh.")
 
 // Config is the agent's configuration.
 type Config struct {

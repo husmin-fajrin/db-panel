@@ -393,6 +393,10 @@ const (
 	// setRoleMySQLUnreadable is P314 (spec AG-6): printed before C1 when
 	// this server's MySQL cannot be opened for the check. Argument: why.
 	setRoleMySQLUnreadable = "MySQL server ini tidak bisa diperiksa (%v), jadi tidak diketahui apakah ia masih mengikuti master lain."
+	// setRoleNotPairedCause is P362: P314's cause when the agent has no
+	// agent.yaml; config.ErrNotPaired itself is a whole instruction and
+	// would nest in P314's parentheses.
+	setRoleNotPairedCause = "agent belum dipasangkan"
 	// setRoleReplicaToQuarantined is P57 (not in the spec): replica to
 	// quarantined; %s is the role it was, which set-role undoes it with
 	// (the agent then releases the start lock, and the replica stays
@@ -581,7 +585,11 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 		if hostErr != nil {
 			// P314: MySQL could not be examined, so the question is asked.
 			consequence, ask = setRoleToMaster, true
-			head = fmt.Sprintf(setRoleMySQLUnreadable+"\n", hostErr) + head
+			cause := hostErr
+			if errors.Is(hostErr, config.ErrNotPaired) {
+				cause = errors.New(setRoleNotPairedCause)
+			}
+			head = fmt.Sprintf(setRoleMySQLUnreadable+"\n", cause) + head
 		}
 		if ask {
 			if !askSetRole(in, stdout, head, consequence) {
