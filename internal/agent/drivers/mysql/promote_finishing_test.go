@@ -313,9 +313,16 @@ func TestFinishingRuleOldRecordOnlyWithoutMarker(t *testing.T) {
 // that fails with the keep text).
 func TestMarkerRuleByStateEveryPath(t *testing.T) {
 	garbage := func(t *testing.T, r *promoteRig) { writeRaw(t, r.dir, mysql.UsedNoncesFile, "bukan-nomor\n") }
-	p325 := func(r *promoteRig) string {
+	// p325 is P325 in the form of the read: the first-read form for the
+	// paths that refuse before anything is done, the last-read form (P371,
+	// "promote dibatalkan") for recheckOldSource and ownWritesRecheck, the
+	// last read before writes open.
+	p325 := func(r *promoteRig, lastRead bool) string {
 		path := filepath.Join(r.dir, mysql.UsedNoncesFile)
 		_, err := r.d.Pins().NonceUsed("00000000000000a1")
+		if lastRead {
+			return fmt.Sprintf(wantUsedListUnreadLast, path, err)
+		}
 		return fmt.Sprintf(wantUsedListUnread, path, err)
 	}
 	verified := func(t *testing.T, stub bool, atLast bool) (*promoteRig, func() proto.JobDone) {
@@ -351,8 +358,8 @@ func TestMarkerRuleByStateEveryPath(t *testing.T) {
 			r, run := verified(t, c.stub, c.atLas)
 			record := pinFile(t, r.dir, mysql.PromotingFile)
 			flags, repl := readFlags(t, r.replica), replState(t, r.rdb)
-			if d := run(); d.OK || !strings.Contains(d.Error, p325(r)) {
-				t.Fatalf("no live record: ok %v, %q\nwant %q", d.OK, d.Error, p325(r))
+			if d := run(); d.OK || !strings.Contains(d.Error, p325(r, c.atLas)) {
+				t.Fatalf("no live record: ok %v, %q\nwant %q", d.OK, d.Error, p325(r, c.atLas))
 			}
 			if !c.atLas {
 				wantUntouched(t, r, flags, record, repl)
@@ -371,8 +378,8 @@ func TestMarkerRuleByStateEveryPath(t *testing.T) {
 		t.Cleanup(mysql.SetLockedVerdict(func(*mysql.Driver, *jobs.Job, *sql.DB, proto.PromoteParams, bool) (bool, error) { return true, nil }))
 		garbage(t, r)
 		finKeepOpening(t)
-		if d := r.runExpired(); d.OK || !strings.Contains(d.Error, p325(r)) {
-			t.Fatalf("no live record: ok %v, %q\nwant %q", d.OK, d.Error, p325(r))
+		if d := r.runExpired(); d.OK || !strings.Contains(d.Error, p325(r, true)) {
+			t.Fatalf("no live record: ok %v, %q\nwant %q", d.OK, d.Error, p325(r, true))
 		}
 		if got := pinFile(t, r.dir, mysql.PromotingFile); got != "" {
 			t.Errorf("record written by a refused run: %s", got)
@@ -395,8 +402,8 @@ func TestMarkerRuleByStateEveryPath(t *testing.T) {
 		marker.Store(lockForMe(r, finOtherNonce))
 		overlayMarked(t, func(_ string, _ int, st *mysql.PeerState) { markerIs(marker.Load().(mysql.PromoteMarker))(st) })
 		garbage(t, r)
-		if d := r.run(r.params(proto.PromotePlanned)); d.OK || !strings.Contains(d.Error, p325(r)) {
-			t.Fatalf("no live record: ok %v, %q\nwant %q", d.OK, d.Error, p325(r))
+		if d := r.run(r.params(proto.PromotePlanned)); d.OK || !strings.Contains(d.Error, p325(r, false)) {
+			t.Fatalf("no live record: ok %v, %q\nwant %q", d.OK, d.Error, p325(r, false))
 		}
 		// Live again: the promoted record is older than the promote record,
 		// and the lock is the record's key.
