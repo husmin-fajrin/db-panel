@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.90 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.91 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -116,6 +116,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.88 | C5 | Agent: master lama menulis tanda kunci promote bersamaan dengan kuncinya (satu langkah yang tidak bisa disela), dan mengembalikannya ke "tidak untuk siapa pun" saat tulis dibuka lagi atau saat penguncian gagal di tengah. Teks baru P310 bila tanda tidak bisa dipasang; master tidak dikunci dalam keadaan itu. Calon master belum membaca tanda ini |
 | 0.2.89 | C6a | Calon master hanya membuka tulis untuk pertama kali bila tanda kunci master lama menunjuk dirinya dengan nomor kunci yang belum pernah dipakai; tanda yang tidak terbaca selalu berarti ditolak (P304-P307, P319, P321, P324, P325, P336). Belum lengkap tanpa 0.2.90 (aturan penyelesaian). |
 | 0.2.90 | C6b | Agent: calon master yang sudah menyimpan catatan promote hanya menuntaskannya bila tanda kunci master lama masih menunjuk kunci yang sama; nomor kunci disimpan di catatan promote tepat sebelum tulis dibuka. Menutup celah dua master saat promote diulang sesudah calon master mati di tengah jalan. Teks P264 diubah; teks baru P308, P309, P337 (sementara). |
+| 0.2.91 | C6c | Agent: calon master yang belum pernah membuka tulis, tidak tertinggal, dan tidak memuat transaksi sendiri memindahkan catatan promote lamanya ke kunci promote yang baru (P326); catatan yang dipindah tetap diperiksa seketat pembukaan pertama sampai lolos pembacaan terakhir. Teks P337 kini menyebut jalan keluar yang benar (Start replika, lalu promote lagi); teks baru P338. |
 
 ## 0.2.0 dan sebelumnya
 
