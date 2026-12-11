@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.108 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.109 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -134,6 +134,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.106 | gelombang akhir 3 | Panel: replika yang penerimanya berhenti tampil "Berhenti (di luar panel)" (bukan "akan menyambung sendiri") dan tidak ditawarkan untuk promote; alarmnya muncul setelah 1 menit dan tidak dipicu oleh promote panel sendiri; lima perbaikan kecil |
 | 0.2.107 | gelombang akhir 6 | Agent: percobaan ulang sesudah set-role gagal menulis tanda pengaman kini berlaku di semua peran |
 | 0.2.108 | gelombang akhir 4 | README dan halaman Panduan disamakan dengan semua perubahan gelombang akhir (pemasangan, lock-master/unlock-master/set-role, penolakan promote, status dan alarm replika) |
+| 0.2.109 | perbaikan audit 2 | Agent: jalur berkas CA dari panel dibatasi, peran dibaca ulang tepat sebelum master dibuka untuk tulis, setiap set-role master menulis tanda pengaman; README menjelaskan apa yang dilewati --ya |
 
 ## 0.2.0 dan sebelumnya
 
