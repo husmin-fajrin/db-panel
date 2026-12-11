@@ -333,6 +333,60 @@ func TestGateMasterPin(t *testing.T) {
 	wantGreen(t, g.row(GatePromotePlanned, "master_pin"))
 }
 
+// TestGateMasterPinContinuePromote: the continuation of a promote already
+// sent to its candidate ("Teruskan promote") reads a live pin quarantined
+// as green; every other verdict of the row, and every other action or a
+// promote not sent yet, stays as it is.
+func TestGateMasterPinContinuePromote(t *testing.T) {
+	g := newGateRig(t)
+	cont := func(action GateAction) GateRow {
+		in := g.input(action)
+		in.ContinueSent = true
+		return gateRow(t, g.gate(in), "master_pin")
+	}
+	const redQuarantined = "Agent master db-master tidak melaporkan pin master (yang dilaporkan: quarantined)."
+
+	g.h.set(g.m.id, g.goodView("quarantined"))
+	wantGreen(t, cont(GatePromotePlanned))
+	// Not the continuation: red as before, whatever the action.
+	for _, a := range []GateAction{GatePromotePlanned, GatePromoteEmergency, GateResync, GateAddDatabases, GateCreateReplica} {
+		wantRow(t, g.row(a, "master_pin"), GateRed, redQuarantined, wantG2f)
+	}
+	// The flag is read for the planned promote only.
+	wantRow(t, cont(GatePromoteEmergency), GateRed, redQuarantined, wantG2f)
+	wantRow(t, cont(GateResync), GateRed, redQuarantined, wantG2f)
+
+	// The other verdicts are unchanged with the flag set.
+	g.h.set(g.m.id, g.goodView("master"))
+	wantGreen(t, cont(GatePromotePlanned))
+	g.h.set(g.m.id, g.goodView("replica"))
+	wantRow(t, cont(GatePromotePlanned), GateRed,
+		"Agent master db-master tidak melaporkan pin master (yang dilaporkan: replica).", wantG2f)
+	g.h.set(g.m.id, g.goodView(""))
+	wantRow(t, cont(GatePromotePlanned), GateRed,
+		"Agent master db-master tidak melaporkan pin master (yang dilaporkan: tidak ada).", wantG2f)
+	g.h.set(g.m.id, g.goodView("quarantined\n"))
+	wantRow(t, cont(GatePromotePlanned), GateRed,
+		"Agent master db-master tidak melaporkan pin master (yang dilaporkan: tidak dikenal).", wantG2f)
+	// A report that is not live (old, or young but backlog).
+	g.h.set(g.m.id, g.goodView("quarantined"))
+	g.advance(time.Hour)
+	if got := cont(GatePromotePlanned); got.Status != GateRed || !strings.Contains(got.Detail, "Pin master belum terbaca dari laporan baru") {
+		t.Fatalf("an old report with the flag = {%v %q}", got.Status, got.Detail)
+	}
+	g.h.set(g.m.id, g.goodView("quarantined"))
+	v, _ := g.h.View(g.m.id)
+	v.Backlog = true
+	g.h.set(g.m.id, v)
+	if got := cont(GatePromotePlanned); got.Status != GateRed || !strings.Contains(got.Detail, "Pin master belum terbaca dari laporan baru") {
+		t.Fatalf("a backlog report with the flag = {%v %q}", got.Status, got.Detail)
+	}
+	// The agent away.
+	g.h.set(g.m.id, g.goodView("quarantined"))
+	g.m.detach()
+	wantRow(t, cont(GatePromotePlanned), GateRed, "Pin master belum diketahui: agent db-master sedang tidak tersambung.", wantG10af)
+}
+
 // TestUnknownPinShownWithoutAgentText (R-192): G2a names a role pin the
 // panel does not know "tidak dikenal", with nothing of the agent's value.
 func TestUnknownPinShownWithoutAgentText(t *testing.T) {

@@ -161,6 +161,44 @@ func TestContinueUnsentSendsNoLockNoCatchUp(t *testing.T) {
 	}
 }
 
+// TestContinueUnsentMasterQuarantined: the old master read live pinned
+// quarantined (by this promote's own quarantine step, or by its guard) does
+// not stop "Teruskan promote": the gate's pin row and the panel guard both
+// pass, the candidate gets mysql.promote once, and the job runs to its end
+// although its quarantine step meets a master that is already quarantined.
+func TestContinueUnsentMasterQuarantined(t *testing.T) {
+	c := newContinueRig(t)
+	v := lockedMasterView()
+	v.Snap.RolePin = store.RoleQuarantined
+	c.h.set(c.m.id, v)
+	c.m.reply("mysql.quarantine", proto.QuarantineResult{Applied: true, Already: true})
+	var sent proto.PromoteParams
+	c.c.job("mysql.promote", func(j *jobs.Job, raw json.RawMessage) (any, error) {
+		json.Unmarshal(raw, &sent)
+		return proto.PromoteResult{GTIDExecuted: ownCandidateGTID, ServerUUID: targetUUID, Mode: sent.Mode}, nil
+	})
+	if err := c.cont(1); err != nil {
+		t.Fatalf("ContinueUnsent with the master quarantined: %v", err)
+	}
+	c.e.waitJob(c.id, store.JobSucceeded)
+	if n := c.c.count("mysql.promote"); n != 1 {
+		t.Errorf("mysql.promote sent %d times, want 1", n)
+	}
+	if n := c.m.count("mysql.lockForPromote"); n != 0 {
+		t.Errorf("the master was asked to lock again (%d)", n)
+	}
+	// The same master, pinned quarantined, with another red row still
+	// refuses at the gate.
+	c2 := newContinueRig(t)
+	v2 := lockedMasterView()
+	v2.Snap.RolePin = store.RoleQuarantined
+	v2.Snap.ClockUnixMS = v2.ReceivedAt.Add(time.Hour).UnixMilli()
+	c2.h.set(c2.m.id, v2)
+	if err := c2.cont(1); !errors.Is(err, ErrGateRed) {
+		t.Fatalf("ContinueUnsent, master quarantined and the clock off = %v, want ErrGateRed", err)
+	}
+}
+
 // TestContinueUnsentOfCanceledJob: a job canceled before it sent anything
 // is continued too.
 func TestContinueUnsentOfCanceledJob(t *testing.T) {
@@ -281,9 +319,14 @@ func TestContinueUnsentPanelGuard(t *testing.T) {
 		setup func(c *continueRig)
 		code  string
 	}{
-		{"master pinned quarantined", func(c *continueRig) {
+		{"master pinned replica", func(c *continueRig) {
 			v := lockedMasterView()
-			v.Snap.RolePin = store.RoleQuarantined
+			v.Snap.RolePin = store.RoleReplica
+			c.h.set(c.m.id, v)
+		}, UnlockNotBox},
+		{"master pin unknown", func(c *continueRig) {
+			v := lockedMasterView()
+			v.Snap.RolePin = "other"
 			c.h.set(c.m.id, v)
 		}, UnlockNotBox},
 		{"master report not live", func(c *continueRig) {

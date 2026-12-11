@@ -70,6 +70,13 @@ type GateInput struct {
 	MasterID int64 // topology master; for prepare_master the server itself
 	TargetID int64 // candidate, target or replica; 0 for prepare_master
 	Approval *bool // rebuild only: nil = not asked yet, else the agent's answer
+	// ContinueSent is set only by ContinueUnsent ("Teruskan promote"), for a
+	// planned promote job whose mysql.promote was already sent to the
+	// candidate: the master pin row then reads a live pin quarantined as
+	// green (the old master was quarantined by this same promote, or by its
+	// own guard). Read for GatePromotePlanned only; the default is the
+	// strict row.
+	ContinueSent bool
 }
 
 // GateResult is the rows of one action, in the order they are shown.
@@ -540,6 +547,12 @@ func (c *gateCtx) masterPinRow() (GateRow, error) {
 	if pin == pinMaster {
 		return combine(keyMasterPin, labelMasterPin, nil, ""), nil
 	}
+	// The continuation of a promote already sent (ContinueSent): the old
+	// master read live and quarantined is where this promote leaves it, and
+	// the candidate's agent judges the rest.
+	if pin == pinQuarantined && c.in.ContinueSent && c.in.Action == GatePromotePlanned {
+		return combine(keyMasterPin, labelMasterPin, nil, ""), nil
+	}
 	// A pin the panel does not know is named so, with nothing of the
 	// agent's value (R-192).
 	shown := pin
@@ -554,6 +567,9 @@ func (c *gateCtx) masterPinRow() (GateRow, error) {
 
 // pinMaster is the role pin of a master's agent.
 const pinMaster = "master"
+
+// pinQuarantined is the role pin of a quarantined old master's agent.
+const pinQuarantined = "quarantined"
 
 // clockRow: each server's clock within 30 seconds of the panel host's
 // (G3).

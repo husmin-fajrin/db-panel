@@ -484,7 +484,10 @@ func (r *Runner) ContinueUnsent(ctx context.Context, jobID, actor string, consen
 	}
 	// The master read live: pinned master (a report that is live), both
 	// flags ON. The candidate read live as the box reads it.
-	if v, live := r.liveView(t.master); !live || !pinnedMasterOrUnreported(v) {
+	// A master pinned quarantined is the state this promote itself leaves
+	// the old master in (its quarantine step, or the master's own guard);
+	// the candidate's agent judges it when it finishes the promote.
+	if v, live := r.liveView(t.master); !live || !(pinnedMasterOrUnreported(v) || pinnedQuarantined(v)) {
 		r.log.Info("continue unsent: the master is not read live pinned master", "job", jobID)
 		return notBox
 	}
@@ -531,7 +534,8 @@ func (r *Runner) ContinueUnsent(ctx context.Context, jobID, actor string, consen
 	if _, _, err := r.promoteRefusals(p, view, topo, st.PromotionID); err != nil {
 		return err
 	}
-	res, err := r.refuseRedGate(GateInput{Action: GatePromotePlanned, MasterID: t2.master, TargetID: t2.candidate})
+	res, err := r.refuseRedGate(GateInput{Action: GatePromotePlanned, MasterID: t2.master, TargetID: t2.candidate,
+		ContinueSent: true})
 	if err != nil {
 		return err
 	}

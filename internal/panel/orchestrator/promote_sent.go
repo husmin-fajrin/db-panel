@@ -514,6 +514,12 @@ func pinnedMasterOrUnreported(v monitor.View) bool {
 	return v.Snap.RolePin == "master" || (v.Snap.RolePin == "" && v.Snap.PinError == "")
 }
 
+// pinnedQuarantined reports whether v's agent reports its role pinned
+// quarantined, with no pin error.
+func pinnedQuarantined(v monitor.View) bool {
+	return v.Snap != nil && v.Snap.PinError == "" && v.Snap.RolePin == pinQuarantined
+}
+
 // sentRetry is the verdict a Retry of a sent promote job read before
 // startMu: the job as it was read, and ok when one was read.
 type sentRetry struct {

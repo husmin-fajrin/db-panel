@@ -1191,6 +1191,9 @@ func (a *app) continuePromote(w http.ResponseWriter, r *http.Request) {
 		if in.Action == orchestrator.GatePromotePlanned {
 			ack = &backupAck
 			detail["backup_ack"] = backupAck
+			// Only this button's own check: the decision box of the job is
+			// offered (ContinueUnsent checks it again under its lock).
+			in.ContinueSent = a.Orchestrator.UnlockLockOffered(job.ID)
 		}
 		if g := a.gateCheck(in, ack); g.status != 0 {
 			detail["result"] = "gate"

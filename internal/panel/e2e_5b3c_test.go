@@ -1032,10 +1032,6 @@ func TestE2EMarkerPanelQuarantineThenContinue(t *testing.T) {
 		"confirm_token": {e.ui.confirmToken("job_continue_promote:"+id, "job", job.ServerID)}})
 	if status != http.StatusSeeOther {
 		refusal := pageText(body)
-		if strings.Contains(refusal, "ada prasyarat yang belum terpenuhi: Pin master") {
-			t.Skipf("open question: the panel refuses Teruskan promote (%d) with the prerequisite %q because M, quarantined by the "+
-				"promote's own quarantine step, reports the pin quarantined; spec 6 row 5 expects the button to finish the promote", status, "Pin master")
-		}
 		t.Fatalf("Teruskan promote = %d:\n%s", status, trunc(refusal, 1500))
 	}
 	done := waitJob(t, e.p, id, e2ePromoteTimeout, nil)
