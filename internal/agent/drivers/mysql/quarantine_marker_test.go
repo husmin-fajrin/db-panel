@@ -206,6 +206,74 @@ func TestPanelQuarantineKeepsMarkerOnlyOnOwnRead(t *testing.T) {
 	}
 }
 
+// TestPanelQuarantineReadsAtLockAddress: the lock's recorded address differs
+// from the candidate's name. The keep decision rests on the read at that
+// address only: the right server_uuid there keeps the marker even when the
+// name answers with another uuid; another uuid there writes dbp-nobody even
+// when the name answers with the right one; a read-only server there
+// quarantines nothing, whatever answers at the name.
+func TestPanelQuarantineReadsAtLockAddress(t *testing.T) {
+	const lockedAt = "10.9.9.7:3306"
+	const otherUUID = "11111111-2222-3333-4444-555555555555"
+	cases := []struct {
+		name     string
+		atLock   string // server_uuid read at the lock's address
+		atName   string // server_uuid read at the candidate's name
+		readOnly bool   // the read at the lock's address
+		keep     bool
+		refused  bool
+	}{
+		{name: "right uuid at the lock address", atLock: keepCandUUID, atName: otherUUID, keep: true},
+		{name: "other uuid at the lock address", atLock: otherUUID, atName: keepCandUUID},
+		{name: "read-only at the lock address", atLock: keepCandUUID, atName: keepCandUUID, readOnly: true, refused: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newQuarantineRig(t)
+			replUser(t, r.inst)
+			r.seenHosts("10.9.9.9")
+			ml := &markLog{}
+			ml.install(t, r.d, true, nil)
+			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Addr: "10.9.9.7", Deadline: time.Now().Add(time.Hour), CandidateUUID: keepCandUUID}); err != nil {
+				t.Fatal(err)
+			}
+			writable := func(uuid string) mysql.PeerState {
+				return mysql.PeerState{Reachable: true, GTIDExecuted: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1-4,\n" + r.uuid + ":1-9", ServerUUID: uuid}
+			}
+			r.peer.set(writable(c.atName))
+			at := writable(c.atLock)
+			if c.readOnly {
+				at = mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-9", ServerUUID: c.atLock}
+			}
+			r.peer.setAt(lockedAt, at)
+			resp := r.quarantine(quarantineParams)
+			if c.refused {
+				wantRefused(t, c.name, resp, "read-only")
+				wantMaster(t, r.dir, c.name)
+				if ml.n() != 0 || bitFile(t, r.dir) != "" {
+					t.Errorf("%s: refused quarantine wrote markers %v or a bit %q", c.name, ml.all(), bitFile(t, r.dir))
+				}
+				return
+			}
+			if !resp.OK {
+				t.Fatalf("%s: quarantine = %+v", c.name, resp.Error)
+			}
+			if c.keep {
+				if bitFile(t, r.dir) == "" || ml.n() != 0 {
+					t.Errorf("%s: bit %q, marker writes %v; want the bit and no write", c.name, bitFile(t, r.dir), ml.all())
+				}
+				return
+			}
+			if bitFile(t, r.dir) != "" {
+				t.Errorf("%s: bit %q written", c.name, bitFile(t, r.dir))
+			}
+			if calls := ml.all(); len(calls) != 1 || calls[0].name != mysql.NobodyMarker {
+				t.Errorf("%s: marker writes = %+v; want one dbp-nobody", c.name, calls)
+			}
+		})
+	}
+}
+
 // TestPanelQuarantineMySQLDownWritesNobodyOnStart: a quarantine written
 // while MySQL was down keeps no marker; the guard writes dbp-nobody once
 // MySQL answers.
