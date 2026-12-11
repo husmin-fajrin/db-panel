@@ -359,21 +359,21 @@ func TestLockMasterLeavesCandidateLock(t *testing.T) {
 }
 
 // TestLockMasterMarkerErrorP317: a marker that cannot be written is said
-// once the lock stands (P317, or P345 where unlock-master does not open the
-// lock: a replica or quarantined pin); the lock is taken anyway, and the
-// marker is left as it was. A marker error with no lock taken says nothing
-// about the marker.
+// once the lock stands (P317, or P354 where unlock-master only removes the
+// lock file: a replica or quarantined pin); the lock is taken anyway, and
+// the marker is left as it was. A marker error with no lock taken says
+// nothing about the marker.
 func TestLockMasterMarkerErrorP317(t *testing.T) {
 	for _, tc := range []struct {
 		role string
 		want string
 	}{
-		{"master", wantP317}, {"unassigned", wantP317}, {"replica", wantP345}, {"quarantined", wantP345},
+		{"master", wantP317}, {"unassigned", wantP317}, {"replica", wantP354}, {"quarantined", wantP354},
 	} {
 		t.Run(tc.role, func(t *testing.T) {
 			r := newMarkerRig(t, markerRigOpts{marker: rigLockMarker, oddGrant: true, role: tc.role, flagsOn: true})
 			code, out, errOut := runMain("lock-master", "--dir", r.dir)
-			if code != 0 || !strings.Contains(out, "master dikunci") {
+			if code != 0 || !strings.Contains(out, "dikunci (super_read_only") {
 				t.Fatalf("lock-master = %d, %q, %q; want 0: the lock is taken", code, out, errOut)
 			}
 			cause := between(errOut, "tidak bisa dikosongkan (", "); kunci ini")
@@ -387,9 +387,10 @@ func TestLockMasterMarkerErrorP317(t *testing.T) {
 				t.Errorf("lock = %+v, %v, %v; want the lock-master lock", l, ok, err)
 			}
 			r.wantFlags(t, true, true)
-			// The text names unlock-master only where it opens this lock.
+			// The text names unlock-master only where it opens or removes
+			// this lock.
 			opens := strings.Contains(errOut, "sudo dbpanel agent unlock-master")
-			code, _, uerr := runRoot("", "unlock-master", "--dir", r.dir)
+			code, _, uerr := runRoot("ya\n", "unlock-master", "--dir", r.dir)
 			if opens != (code == 0) {
 				t.Errorf("text names unlock-master = %v, but unlock-master = %d, %q", opens, code, uerr)
 			}

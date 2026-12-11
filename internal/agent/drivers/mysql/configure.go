@@ -243,16 +243,21 @@ var errConfigureLocked = errors.New("server ini sedang dikunci untuk promote; pl
 var errConfigureCLILocked = errors.New("server ini dikunci dengan lock-master; plugin clone tidak dipasang selama itu supaya " +
 	"server tetap tidak bisa ditulis. Jalankan lagi sesudah kuncinya dibuka di server ini: sudo dbpanel agent unlock-master")
 
-// errConfigureCLILockedElsewhere (P100, not in the spec) is that refusal
-// under a lock-master lock on a server pinned replica or quarantined,
-// which unlock-master refuses to open. It names no role: a pin change
-// would let unlock-master open a replicating server for writes.
+// errConfigureCLILockedElsewhere (P100, not in the spec; changed by M1) is
+// that refusal under a lock-master lock on a server pinned replica or
+// quarantined, where unlock-master removes the lock file after asking and
+// never opens MySQL (Pins.ClearCLILockOf); the panel's work is then
+// repeated. It names no pin change: one would let unlock-master open a
+// replicating server for writes.
 var errConfigureCLILockedElsewhere = errors.New("server ini dikunci dengan lock-master; plugin clone tidak dipasang selama " +
-	"itu supaya server tetap tidak bisa ditulis. Kunci ini tidak bisa dibuka dengan sudo dbpanel agent unlock-master di " +
-	"server ini; hubungi administrator MySQL")
+	"itu supaya server tetap tidak bisa ditulis. Hapus kunci itu di server ini dengan sudo dbpanel agent unlock-master (di " +
+	"server yang dipin replika atau dikarantina perintah itu bertanya dulu, hanya menghapus berkas kunci, dan tidak membuka " +
+	"MySQL), lalu ulangi")
 
 // configureLockedErr is configureMayLift's refusal under lock l: a
-// lock-master lock names unlock-master only where it opens it.
+// lock-master lock names what unlock-master does with it on this role
+// (opens it on a master or unassigned server, removes only the lock file on
+// a replica or quarantined one).
 func (d *Driver) configureLockedErr(l PromoteLock) error {
 	role := d.pins.Role()
 	if l.Candidate != CLILockCandidate {

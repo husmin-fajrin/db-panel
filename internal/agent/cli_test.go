@@ -3370,27 +3370,15 @@ func TestUnlockMasterOnNonMasterRemovesCandidateLockOnly(t *testing.T) {
 }
 
 // TestUnlockMasterOnNonMasterOtherLocksAsToday: on a server pinned
-// replica or quarantined, a lock-master lock, a lock file that cannot be
-// read, or no lock at all are refused as before R113, word for word,
-// without a question and without touching the lock file or MySQL; so is
-// an unassigned server whose lock file cannot be read, or that has none.
+// replica, quarantined or unassigned, a lock file that cannot be read, or
+// no lock at all, is refused without a question and without touching the
+// lock file or MySQL: no lock with P351. (A lock-master lock on a replica or
+// quarantined server: TestUnlockMasterRemovesCLILockOnReplicaAndQuarantined.)
 func TestUnlockMasterOnNonMasterOtherLocksAsToday(t *testing.T) {
 	noMySQL(t)
 	cli := mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: time.Now().Add(time.Hour).UTC().Truncate(time.Second)}
-	refusal := "server ini dipin sebagai %s; unlock-master hanya untuk master atau server yang dikunci dengan lock-master\n"
+	refusal := unlockP351 + "\n"
 	for _, role := range []string{"replica", "quarantined", "unassigned"} {
-		if role != "unassigned" {
-			dir, _ := pinnedWithLock(t, role, cli)
-			before := lockFile(t, dir)
-			code, out, errOut := runSetRole("ya\n", "unlock-master", "--dir", dir)
-			if code != 1 || out != "" || errOut != fmt.Sprintf(refusal, role) {
-				t.Errorf("%s, lock-master lock: code %d, stdout %q, stderr %q; want 1 and %q", role, code, out, errOut, fmt.Sprintf(refusal, role))
-			}
-			if got := lockFile(t, dir); got != before {
-				t.Errorf("%s, lock-master lock: lock file %q, want %q kept", role, got, before)
-			}
-		}
-
 		dir, p := pinnedWithLock(t, role, cli)
 		if err := os.WriteFile(filepath.Join(dir, mysql.LockFile), []byte("{bukan json"), 0o600); err != nil {
 			t.Fatal(err)

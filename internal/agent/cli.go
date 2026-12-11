@@ -48,10 +48,12 @@ const usage = `Penggunaan:
   dbpanel agent set-source HOST:PORT [--dir DIR]         ubah sumber replikasi yang dipin
   dbpanel agent lock-master [--dir DIR]                  kunci master (super_read_only, juga
                                                          setelah restart) tanpa kandidat promosi
-  dbpanel agent unlock-master [--ya] [--dir DIR]         pada master: buka kunci master dan hapus kunci
-                                                         promosi; pada server lain: hanya hapus kunci
-                                                         promosi lama, sesudah bertanya; --ya: tanpa
-                                                         pertanyaan di bawah kunci promote sebuah kandidat
+  dbpanel agent unlock-master [--ya] [--dir DIR]         pada master (atau server tanpa peran yang
+                                                         dikunci dengan lock-master): buka kunci master
+                                                         dan hapus kunci promosi; pada server lain:
+                                                         hanya hapus kunci promosi lama atau kunci
+                                                         lock-master, sesudah bertanya; --ya: tanpa
+                                                         pertanyaan
   dbpanel agent forget-replica <host> [--dir DIR]        hapus replika dari daftar replika dan dari kunci
                                                          promosi yang sedang berdiri (host:port juga
                                                          diterima; portnya diabaikan)
@@ -1136,20 +1138,48 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 			"kunci itu dibiarkan dan kunci lock-master tidak ditulis\n", l.Candidate, l.Deadline.Local().Format(time.RFC3339))
 		return 1
 	}
-	fmt.Fprintln(stdout, "master dikunci (super_read_only, juga setelah restart); buka dengan: sudo dbpanel agent unlock-master")
+	// The success line and P317 name, per role, what unlock-master does
+	// with this lock there (one read of the role): on a master or an
+	// unassigned server it opens it; on a replica or quarantined server it
+	// removes only the lock file (P352, P354); with pins that cannot be read
+	// it refuses (P353, P345, which name no command).
+	role, rerr := p.RoleErr()
+	switch {
+	case rerr != nil:
+		fmt.Fprintf(stdout, lockMasterDoneUnreadPins+"\n", rerr)
+	case role == "replica" || role == "quarantined":
+		fmt.Fprintln(stdout, lockMasterDoneElsewhere)
+	default:
+		fmt.Fprintln(stdout, lockMasterDone)
+	}
 	if markErr != nil {
-		// P317 names unlock-master, so only where unlock-master opens this
-		// lock: a server pinned master, or unassigned (a lock-master lock);
-		// a replica, a quarantined server or unreadable pins are refused by
-		// it, and P345 stops before that sentence.
-		if role, rerr := p.RoleErr(); rerr == nil && (role == "master" || role == "unassigned") {
-			fmt.Fprintf(stderr, lockMasterMarkerWarn+"\n", markErr)
-		} else {
+		switch {
+		case rerr != nil:
 			fmt.Fprintf(stderr, lockMasterMarkerWarnNoExit+"\n", markErr)
+		case role == "replica" || role == "quarantined":
+			fmt.Fprintf(stderr, lockMasterMarkerWarnRemove+"\n", markErr)
+		default:
+			fmt.Fprintf(stderr, lockMasterMarkerWarn+"\n", markErr)
 		}
 	}
 	return 0
 }
+
+const (
+	// lockMasterDone is lock-master's success line on a server pinned
+	// master or unassigned, where unlock-master opens the lock.
+	lockMasterDone = "master dikunci (super_read_only, juga setelah restart); buka dengan: sudo dbpanel agent unlock-master"
+	// lockMasterDoneElsewhere is P352 (not in the spec): the success line
+	// on a server pinned replica or quarantined, where unlock-master removes
+	// only the lock file (unlockCLILockElsewhere).
+	lockMasterDoneElsewhere = "server ini dikunci (super_read_only, juga setelah restart); hapus kunci ini dengan: sudo dbpanel agent " +
+		"unlock-master (di server ini perintah itu hanya menghapus berkas kunci; MySQL tidak dibuka)"
+	// lockMasterDoneUnreadPins is P353 (not in the spec): the success line
+	// when the pins cannot be read (the cause), where unlock-master refuses
+	// to open or remove the lock.
+	lockMasterDoneUnreadPins = "server ini dikunci (super_read_only, juga setelah restart), tetapi pin peran server ini tidak bisa dibaca " +
+		"(%v); unlock-master menolak membuka atau menghapus kunci ini sampai pin itu bisa dibaca lagi"
+)
 
 // lockMasterRefuse is the refusal of lock-master under a promote lock that
 // stands.
@@ -1167,11 +1197,16 @@ const (
 		"Selama kunci ini berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka tulis sebagai master baru. " +
 		"Buka kunci ini dengan sudo dbpanel agent unlock-master bila tidak lagi diperlukan."
 	// lockMasterMarkerWarnNoExit is P345 (not in the spec): P317 for a
-	// server pinned replica or quarantined (or whose pins cannot be read),
-	// where unlock-master refuses to open the lock, so its last sentence,
-	// which names that command, is left out.
+	// server whose pins cannot be read, where unlock-master refuses to open
+	// or remove the lock, so its last sentence, which names that command, is
+	// left out.
 	lockMasterMarkerWarnNoExit = "Perhatian: tanda kunci promote di MySQL server ini tidak bisa dikosongkan (%v); kunci ini tetap dipasang. " +
 		"Selama kunci ini berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka tulis sebagai master baru."
+	// lockMasterMarkerWarnRemove is P354 (not in the spec): P345 for a
+	// server pinned replica or quarantined, naming the removal unlock-master
+	// does there (the lock file only; MySQL is not opened).
+	lockMasterMarkerWarnRemove = lockMasterMarkerWarnNoExit + " Kunci ini bisa dihapus dengan sudo dbpanel agent unlock-master " +
+		"bila tidak lagi diperlukan; di server ini perintah itu hanya menghapus berkas kunci dan tidak membuka MySQL."
 	// unlockMasterMarkerWarn is P316: unlock-master on a master opened
 	// writes and removed the lock, but the promote lock marker could not be
 	// replaced with dbp-nobody (the cause). Printed after the done message.
@@ -1201,7 +1236,8 @@ func parseUnlockMasterArgs(args []string, stderr io.Writer) (dir string, yes, ok
 // or quarantined server is never made writable by it. On a server pinned
 // replica, quarantined or unassigned that holds a candidate's lock left
 // from when it was a master, it only removes that lock file, after asking
-// (unlockStaleCandidateLock, R113).
+// (unlockStaleCandidateLock, R113); so it does with a lock-master lock on a
+// server pinned replica or quarantined (unlockCLILockElsewhere, M1).
 //
 // Under a promote lock with a candidate it asks first (C9; --ya skips the
 // question and prints what it bypasses instead): it opens only on "ya",
@@ -1214,12 +1250,16 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 	if !ok {
 		return 2
 	}
-	p, perr := mysql.LoadPins(dir)
-	role := p.Role()
+	p, _ := mysql.LoadPins(dir)
+	// One read: pins that cannot be read are never taken for a role.
+	role, perr := p.RoleErr()
 	l, locked, lerr := p.ReadLock()
-	cliLocked := role == "unassigned" && lerr == nil && locked && l.Candidate == mysql.CLILockCandidate
+	cliLocked := perr == nil && role == "unassigned" && lerr == nil && locked && l.Candidate == mysql.CLILockCandidate
 	if perr == nil && role != "master" && lerr == nil && locked && l.Candidate != mysql.CLILockCandidate {
 		return unlockStaleCandidateLock(p, role, l, yes, in, stdout, stderr)
+	}
+	if perr == nil && (role == "replica" || role == "quarantined") && lerr == nil && locked && l.Candidate == mysql.CLILockCandidate {
+		return unlockCLILockElsewhere(p, role, l, yes, in, stdout, stderr)
 	}
 	if role != "master" && !cliLocked {
 		switch {
@@ -1228,7 +1268,9 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		case lerr != nil:
 			fmt.Fprintf(stderr, "server ini dipin sebagai %s dan kunci promosi tidak bisa dibaca (%v); unlock-master hanya untuk master\n", role, lerr)
 		default:
-			fmt.Fprintf(stderr, "server ini dipin sebagai %s; unlock-master hanya untuk master atau server yang dikunci dengan lock-master\n", role)
+			// Every lock on a server not pinned master is handled above:
+			// what is left here holds none.
+			fmt.Fprintf(stderr, unlockMasterNothing+"\n", role)
 		}
 		return 1
 	}
@@ -1387,6 +1429,72 @@ func unlockStaleCandidateLock(p *mysql.Pins, role string, l mysql.PromoteLock, y
 	fmt.Fprintln(stdout, unlockStaleLockDone)
 	return 0
 }
+
+// unlockCLILockElsewhere is unlock-master on a server pinned role (replica
+// or quarantined) holding l, a lock-master lock (M1): unlock-master never
+// opens MySQL there, so it removes only the lock file, as for a candidate's
+// stale lock. It asks P347 (--ya skips the question and says P349 once the
+// lock is gone), reads the role again after "ya", and removes the lock file
+// under its flock only while it is still l. No MySQL connection is opened:
+// the server stays read-only as its role and the guard keep it; the lock
+// only held a pinned master read-only, and stood in the way of a rebuild's
+// clone plugin (P100).
+func unlockCLILockElsewhere(p *mysql.Pins, role string, l mysql.PromoteLock, yes bool, in io.Reader, stdout, stderr io.Writer) int {
+	if !yes {
+		fmt.Fprintf(stdout, unlockCLILockAsk, role)
+		line, _ := bufio.NewReader(in).ReadString('\n')
+		if strings.TrimSpace(line) != "ya" {
+			fmt.Fprintln(stdout, unlockMasterCancelled)
+			return 1
+		}
+		// Nothing is removed on what was shown unless the role is the same.
+		if now, err := p.RoleErr(); err != nil || now != role {
+			fmt.Fprintln(stderr, setRoleChanged)
+			return 1
+		}
+	}
+	// The lock is read again under its flock and removed only while it is
+	// still the one shown (or, with --ya, read): another is a changed lock.
+	removed, err := p.ClearCLILockOf(l)
+	if err != nil {
+		fmt.Fprintf(stderr, unlockCLILockFailed+"\n", err)
+		return 1
+	}
+	if !removed {
+		fmt.Fprintln(stderr, unlockMasterLockChanged)
+		return 1
+	}
+	if yes {
+		fmt.Fprintf(stderr, unlockCLILockYa+"\n", role)
+	}
+	fmt.Fprintln(stdout, unlockCLILockDone)
+	return 0
+}
+
+const (
+	// unlockCLILockAsk is P347 (not in the spec): unlock-master's question
+	// on a server pinned replica or quarantined (%s, the role) that holds a
+	// lock-master lock.
+	unlockCLILockAsk = "Server ini dipin sebagai %s dan dikunci dengan lock-master. Perintah ini hanya menghapus berkas kunci " +
+		"itu; MySQL server ini tidak dibuka dan tidak diubah, jadi tetap baca-saja (read-only) bila sekarang begitu. " +
+		"Sesudah kunci ini dihapus, kunci itu tidak lagi menahan server ini baca-saja bila kelak ia menjadi master " +
+		"(lewat promote atau sudo dbpanel agent set-role master). Ketik ya untuk melanjutkan, atau apa saja untuk " +
+		"membatalkan: "
+	// unlockCLILockDone is P348 (not in the spec).
+	unlockCLILockDone = "Kunci lock-master dihapus. MySQL server ini tidak diubah."
+	// unlockCLILockYa is P349 (not in the spec), what --ya bypasses: the
+	// role.
+	unlockCLILockYa = "Perhatian: kunci lock-master dihapus dari server yang dipin %s tanpa bertanya; kunci itu tidak lagi " +
+		"menahan server ini baca-saja (read-only) bila kelak ia menjadi master. MySQL server ini tidak diubah."
+	// unlockCLILockFailed is P350 (not in the spec): the lock file could
+	// not be removed (its flock not had, or the removal failed): the cause.
+	unlockCLILockFailed = "Kunci lock-master gagal dihapus (%v); MySQL server ini tidak diubah. Jalankan lagi: sudo dbpanel agent unlock-master"
+	// unlockMasterNothing is P351 (not in the spec, replaces "...; unlock-master
+	// hanya untuk master atau server yang dikunci dengan lock-master"):
+	// unlock-master on a server pinned %s (not master) that holds no promote
+	// lock.
+	unlockMasterNothing = "server ini dipin sebagai %s dan tidak menyimpan kunci promosi; unlock-master tidak mengubah apa pun di sini"
+)
 
 const (
 	// unlockStaleLockAsk is P174: the role, the candidate, the deadline.

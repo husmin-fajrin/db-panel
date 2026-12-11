@@ -774,6 +774,34 @@ func (p *Pins) ClearCandidateLockOf(l PromoteLock) (removed bool, err error) {
 	return true, nil
 }
 
+// ClearCLILockOf removes the promote lock when it is still l, a lock-master
+// lock (CLILockCandidate, same deadline), under LockFlockFile, the read and
+// the removal in one critical section; it reports whether it went. Another
+// lock, a candidate's lock, a file that cannot be read or none is left as it
+// is (removed false, no error). It opens nothing: it is unlock-master's on a
+// server pinned replica or quarantined, once root was asked about l. Such a
+// server is kept read-only by its role (the panel's mysql.setReadOnly{off}
+// is refused there, and a quarantined server is locked by the guard) and
+// never by this file, which only the guard of a pinned master reads.
+func (p *Pins) ClearCLILockOf(l PromoteLock) (removed bool, err error) {
+	if l.Candidate != CLILockCandidate {
+		return false, nil
+	}
+	unlock, err := p.flockLock()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	cur, ok, err := p.ReadLock()
+	if err != nil || !ok || cur.Candidate != CLILockCandidate || !cur.Deadline.Equal(l.Deadline) {
+		return false, nil
+	}
+	if err := p.removeLockFile(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // WritePromoted writes the promotion record, replacing any.
 func (p *Pins) WritePromoted(pr Promoted) error {
 	return writeJSON(p.path(PromotedFile), promotedJSON{At: pr.At.UTC().Format(time.RFC3339), Mode: pr.Mode,

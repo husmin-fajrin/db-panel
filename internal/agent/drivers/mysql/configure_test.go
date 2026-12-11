@@ -558,10 +558,12 @@ func TestConfigureLockUnreadableTextP42(t *testing.T) {
 const p55 = "server ini dikunci dengan lock-master; plugin clone tidak dipasang selama itu supaya server tetap tidak bisa " +
 	"ditulis. Jalankan lagi sesudah kuncinya dibuka di server ini: sudo dbpanel agent unlock-master"
 
-// p100 is P100 (not in the spec): the same refusal on a server pinned
-// replica or quarantined, where unlock-master refuses. It names no role.
+// p100 is P100 (not in the spec, changed by M1): the same refusal on a
+// server pinned replica or quarantined, where unlock-master removes the lock
+// file after asking and does not open MySQL. It names no role.
 const p100 = "server ini dikunci dengan lock-master; plugin clone tidak dipasang selama itu supaya server tetap tidak bisa " +
-	"ditulis. Kunci ini tidak bisa dibuka dengan sudo dbpanel agent unlock-master di server ini; hubungi administrator MySQL"
+	"ditulis. Hapus kunci itu di server ini dengan sudo dbpanel agent unlock-master (di server yang dipin replika atau " +
+	"dikarantina perintah itu bertanya dulu, hanya menghapus berkas kunci, dan tidak membuka MySQL), lalu ulangi"
 
 // TestConfigureLockedVariants (Task 25b TX10): configureMayLift's refusal
 // under a standing lock, in full, in every state that reaches it: a
