@@ -629,3 +629,41 @@ func TestConfigureStaleLockTextP177(t *testing.T) {
 		}
 	}
 }
+
+// p379 is P379 (review o3): the refusal under a lock-master lock when the
+// pins cannot be read, where unlock-master refuses. Argument: the pins'
+// read error.
+const p379 = "server ini dikunci dengan lock-master, tetapi pin peran server ini tidak bisa dibaca (%v); plugin clone " +
+	"tidak dipasang selama itu supaya server tetap tidak bisa ditulis. sudo dbpanel agent unlock-master menolak kunci ini " +
+	"sampai pin itu bisa dibaca lagi. Perbaiki dulu berkas pin itu (untuk isi yang tidak valid, keterangan di dalam " +
+	"kurung menyebut perintahnya), lalu jalankan sudo dbpanel agent unlock-master di server ini, dan ulangi"
+
+// TestConfigureCLILockUnreadablePinsP379 (review o3): with a lock-master
+// lock and pins that cannot be read (a role file or a source file that is
+// not valid), the refusal is P379 with the read's error, not P55, which
+// names an unlock-master that refuses there.
+func TestConfigureCLILockUnreadablePinsP379(t *testing.T) {
+	for _, c := range []struct{ name, role, source string }{
+		{"role file not valid", "bukan-peran", ""},
+		{"source file not valid", "replica", "bukan sumber"},
+	} {
+		r := newPinRig(t, nil, pinDir(t, c.role, c.source))
+		p := r.d.Pins()
+		if err := p.WriteLock(mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: time.Now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		_, perr := p.RoleErr()
+		if perr == nil {
+			t.Fatalf("%s: pins read; the case needs pins that cannot be read", c.name)
+		}
+		release, err := r.d.ConfigureMayLift()
+		if err == nil {
+			release()
+			t.Errorf("%s: configureMayLift allowed the lift", c.name)
+			continue
+		}
+		if want := fmt.Sprintf(p379, perr); err.Error() != want {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, err, want)
+		}
+	}
+}

@@ -270,12 +270,28 @@ func (d *Driver) configureLockedErr(l PromoteLock) error {
 		}
 		return errConfigureLocked
 	}
+	// unlock-master refuses on pins that cannot be read: P55 would name a
+	// command that refuses there.
+	if _, perr := d.pins.RoleErr(); perr != nil {
+		return fmt.Errorf(textConfigureCLILockedPinsUnread, perr)
+	}
 	switch role {
 	case roleReplica, roleQuarantined:
 		return errConfigureCLILockedElsewhere
 	}
 	return errConfigureCLILocked
 }
+
+// textConfigureCLILockedPinsUnread is P379 (not in the spec): the refusal
+// under a lock-master lock when the pins cannot be read (%v, the read's
+// error, which names set-role or set-source for a file whose content is
+// not valid). unlock-master refuses until the pins read, so they come
+// first.
+const textConfigureCLILockedPinsUnread = "server ini dikunci dengan lock-master, tetapi pin peran server ini tidak bisa " +
+	"dibaca (%v); plugin clone tidak dipasang selama itu supaya server tetap tidak bisa ditulis. sudo dbpanel agent " +
+	"unlock-master menolak kunci ini sampai pin itu bisa dibaca lagi. Perbaiki dulu berkas pin itu (untuk isi yang " +
+	"tidak valid, keterangan di dalam kurung menyebut perintahnya), lalu jalankan sudo dbpanel agent unlock-master di " +
+	"server ini, dan ulangi"
 
 // textConfigureStaleLock is P177 (replaces P106; R113, N-6):
 // configureMayLift's refusal under a candidate's promote lock on a server
