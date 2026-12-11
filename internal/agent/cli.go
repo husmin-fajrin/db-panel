@@ -381,6 +381,13 @@ const (
 	setRoleThisServer = "Server ini: %s. Peran sekarang: %s. Peran baru: %s."
 	// setRoleToQuarantined is C2: any role but quarantined to quarantined.
 	setRoleToQuarantined = "Setelah perintah ini: dalam beberapa detik agent membuat MySQL server ini baca-saja (read-only) dan memasang kunci start; aplikasi tidak bisa menulis ke server ini, juga sesudah MySQL di-restart. Jalankan hanya di master lama, sesudah server lain menjadi master. Untuk membatalkan: sudo dbpanel agent set-role master, lalu sudo dbpanel agent unlock-master."
+	// setRoleUnreadableToQuarantined is P315 (spec AG-7): C2 when the pins
+	// cannot be read, where the role this server had is not known, so the
+	// way back is "the role as before" and master only if it follows nobody.
+	setRoleUnreadableToQuarantined = "Setelah perintah ini: dalam beberapa detik agent membuat MySQL server ini baca-saja (read-only) dan memasang kunci start; aplikasi tidak bisa menulis ke server ini, juga sesudah MySQL di-restart. Jalankan hanya di master lama, sesudah server lain menjadi master. Untuk membatalkan: kembalikan peran server ini seperti sebelumnya dengan sudo dbpanel agent set-role <peran>; jadikan master hanya bila server ini tidak mengikuti master lain."
+	// setRoleMySQLUnreadable is P314 (spec AG-6): printed before C1 when
+	// this server's MySQL cannot be opened for the check. Argument: why.
+	setRoleMySQLUnreadable = "MySQL server ini tidak bisa diperiksa (%v), jadi tidak diketahui apakah ia masih mengikuti master lain."
 	// setRoleReplicaToQuarantined is P57 (not in the spec): replica to
 	// quarantined; %s is the role it was, which set-role undoes it with
 	// (the agent then releases the start lock, and the replica stays
@@ -438,12 +445,18 @@ func setRoleQuestion(was, role string, mysqlFollows bool) (consequence string, a
 // channel or both read-only flags persisted ON (mysql.FollowsOrLocked), or
 // it answers with an error (a refused login or statement: what it holds
 // cannot be read, so it may follow one). A MySQL that is not running, does
-// not answer within the bound, or cannot be reached at all is false.
-func cliMySQLFollows(dir string) bool {
+// not answer within the bound, or cannot be reached at all is false. When
+// cliMySQLHost itself fails (no config, no sealing key, no installation),
+// the server cannot be examined: hostErr is that error and follows false.
+func cliMySQLFollows(dir string) (follows bool, hostErr error) {
 	h, err := cliMySQLHost(dir)
 	if err != nil {
-		return false
+		return false, err
 	}
+	return cliMySQLFollowsHost(h), nil
+}
+
+func cliMySQLFollowsHost(h mysql.Host) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), setRoleMySQLWait)
 	defer cancel()
 	db, err := h.Open(ctx)
@@ -548,9 +561,20 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 		// R-187: ask before a change that can stop a master or open a
 		// server that may still replicate. This server's MySQL is read
 		// only for unassigned to master.
-		follows := was == "unassigned" && role == "master" && cliMySQLFollows(dir)
-		if consequence, ask := setRoleQuestion(was, role, follows); ask {
-			if !askSetRole(in, stdout, setRoleThisServerLine(was, role), consequence) {
+		var follows bool
+		var hostErr error
+		if was == "unassigned" && role == "master" {
+			follows, hostErr = cliMySQLFollows(dir)
+		}
+		consequence, ask := setRoleQuestion(was, role, follows)
+		head := setRoleThisServerLine(was, role)
+		if hostErr != nil {
+			// P314: MySQL could not be examined, so the question is asked.
+			consequence, ask = setRoleToMaster, true
+			head = fmt.Sprintf(setRoleMySQLUnreadable+"\n", hostErr) + head
+		}
+		if ask {
+			if !askSetRole(in, stdout, head, consequence) {
 				fmt.Fprintln(stdout, setRoleCancelled)
 				return 1
 			}
@@ -564,7 +588,7 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 		// Pins that cannot be read may hide a live master (R46): asked
 		// with C2, the unreadable line in place of C1. Pins that became
 		// readable meanwhile are a changed role.
-		if !askSetRole(in, stdout, fmt.Sprintf(setRoleUnreadable, readErr), setRoleToQuarantined) {
+		if !askSetRole(in, stdout, fmt.Sprintf(setRoleUnreadable, readErr), setRoleUnreadableToQuarantined) {
 			fmt.Fprintln(stdout, setRoleCancelled)
 			return 1
 		}

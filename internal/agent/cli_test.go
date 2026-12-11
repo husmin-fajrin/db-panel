@@ -261,7 +261,7 @@ func TestCLISetRoleAndSetSource(t *testing.T) {
 		return string(b)
 	}
 
-	code, out, errOut := run("set-role", "master", "--dir", dir)
+	code, out, errOut := run("set-role", "master", "--dir", dir, "--ya")
 	if code != 0 || !strings.Contains(out, "peran diperbarui; agent membacanya ulang pada perintah berikutnya") {
 		t.Fatalf("set-role master = %d, %q, %q", code, out, errOut)
 	}
@@ -2027,7 +2027,7 @@ func TestSetRoleMasterNeverTouchesSecrets(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte("panel_addr: [\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := runSetRole("", "set-role", "master", "--dir", dir)
+	code, out, errOut := runSetRole("", "set-role", "master", "--dir", dir, "--ya")
 	if code != 0 {
 		t.Fatalf("set-role master = %d, %q, %q", code, out, errOut)
 	}
@@ -2267,8 +2267,9 @@ func TestSetRoleAsks(t *testing.T) {
 		{"unassigned", "replica", false},
 		{"master", "master", false},
 		{"quarantined", "quarantined", false},
-		// The MySQL of this server does not answer (stubNoMySQL).
-		{"unassigned", "master", false},
+		// This server's MySQL cannot be opened (stubNoMySQL): asked with
+		// P314 (TestSetRoleMasterUnreadableMySQLAsksP314).
+		{"unassigned", "master", true},
 	} {
 		for _, a := range []struct {
 			name, in string
@@ -2462,7 +2463,7 @@ func unreadablePins(t *testing.T) string {
 
 // TestSetRoleUnreadablePinsToQuarantinedAsks (ruling R46a): pins that
 // cannot be read may hide a live master, so set-role quarantined asks: the
-// unreadable line in place of C1, then C2, then the question. Only "ya" or
+// unreadable line in place of C1, then P315 (in place of C2), then the question. Only "ya" or
 // --ya pins quarantined; pins that became readable meanwhile change
 // nothing.
 func TestSetRoleUnreadablePinsToQuarantinedAsks(t *testing.T) {
@@ -2479,7 +2480,7 @@ func TestSetRoleUnreadablePinsToQuarantinedAsks(t *testing.T) {
 			}
 			code, out, errOut := runSetRole(a.in, args...)
 			asked := strings.HasPrefix(out, "Pin server ini tidak bisa dibaca (") &&
-				strings.Contains(out, "); server ini mungkin dikarantina (quarantined).\n"+textC2+"\n\n"+askText)
+				strings.Contains(out, "); server ini mungkin dikarantina (quarantined).\n"+textP315+"\n\n"+askText)
 			if asked == a.yes || strings.Contains(out, "Server ini: ") {
 				t.Errorf("asked %v, want %v; stdout %q", asked, !a.yes, out)
 			}
@@ -3620,7 +3621,7 @@ func TestCLISetRoleMasterRecordUnreadable(t *testing.T) {
 		code := Main(args, &stdout, &stderr)
 		return code, stdout.String(), stderr.String()
 	}
-	if code, _, errOut := run("set-role", "master", "--dir", dir); code != 0 {
+	if code, _, errOut := run("set-role", "master", "--dir", dir, "--ya"); code != 0 {
 		t.Fatalf("set-role master = %d, %q", code, errOut)
 	}
 	record := filepath.Join(dir, mysql.PromotingFile)
@@ -3655,7 +3656,7 @@ func TestCLISetRoleMasterUsedListUnreadable(t *testing.T) {
 		code := Main(args, &stdout, &stderr)
 		return code, stdout.String(), stderr.String()
 	}
-	if code, _, errOut := run("set-role", "master", "--dir", dir); code != 0 {
+	if code, _, errOut := run("set-role", "master", "--dir", dir, "--ya"); code != 0 {
 		t.Fatalf("set-role master = %d, %q", code, errOut)
 	}
 	p, _ := mysql.LoadPins(dir)
@@ -3872,4 +3873,46 @@ func TestRootSetRoleFromQuarantinedResetsMarker(t *testing.T) {
 			t.Errorf("marker = %q; want it untouched by a set-role to quarantined", got)
 		}
 	})
+}
+
+const (
+	textP314 = "MySQL server ini tidak bisa diperiksa (tidak ada MySQL (test)), jadi tidak diketahui apakah ia masih mengikuti master lain."
+	textP315 = "Setelah perintah ini: dalam beberapa detik agent membuat MySQL server ini baca-saja (read-only) dan memasang kunci start; aplikasi tidak bisa menulis ke server ini, juga sesudah MySQL di-restart. Jalankan hanya di master lama, sesudah server lain menjadi master. Untuk membatalkan: kembalikan peran server ini seperti sebelumnya dengan sudo dbpanel agent set-role <peran>; jadikan master hanya bila server ini tidak mengikuti master lain."
+)
+
+// TestSetRoleMasterUnreadableMySQLAsksP314 (AG-6): when cliMySQLHost fails,
+// unassigned to master asks C5 with P314 before C1.
+func TestSetRoleMasterUnreadableMySQLAsksP314(t *testing.T) {
+	stubNoMySQL(t)
+	dir := roleDir(t, "unassigned")
+	code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+	want := textP314 + "\n" + setRoleScreen(t, "unassigned", "master", textC5)
+	if code != 1 || out != want || pinnedRole(t, dir) != "unassigned" {
+		t.Errorf("code %d, stdout %q, stderr %q, role %q; want 1, stdout %q, unassigned", code, out, errOut, pinnedRole(t, dir), want)
+	}
+	if code, _, errOut := runSetRole("ya\n", "set-role", "master", "--dir", dir); code != 0 || pinnedRole(t, dir) != "master" {
+		t.Errorf("ya: code %d, stderr %q, role %q; want 0, master", code, errOut, pinnedRole(t, dir))
+	}
+}
+
+// TestSetRoleMasterYaSkipsP314: --ya skips the question and P314.
+func TestSetRoleMasterYaSkipsP314(t *testing.T) {
+	stubNoMySQL(t)
+	dir := roleDir(t, "unassigned")
+	code, out, errOut := runSetRole("", "set-role", "master", "--dir", dir, "--ya")
+	if code != 0 || pinnedRole(t, dir) != "master" || strings.Contains(out, "tidak bisa diperiksa") || strings.Contains(out, askText) {
+		t.Errorf("code %d, stdout %q, stderr %q, role %q; want 0, master, no P314, no question", code, out, errOut, pinnedRole(t, dir))
+	}
+}
+
+// TestSetRoleQuarantinedUnreadablePinP315 (AG-7): with pins that cannot be
+// read, set-role quarantined shows P315 in place of C2.
+func TestSetRoleQuarantinedUnreadablePinP315(t *testing.T) {
+	stubNoMySQL(t)
+	dir := unreadablePins(t)
+	code, out, errOut := runSetRole("tidak\n", "set-role", "quarantined", "--dir", dir)
+	if code != 1 || !strings.Contains(out, "); server ini mungkin dikarantina (quarantined).\n"+textP315+"\n\n"+askText) ||
+		strings.Contains(out, textC2) || strings.Contains(out, "Server ini: ") {
+		t.Errorf("code %d, stdout %q, stderr %q; want P315 in place of C2", code, out, errOut)
+	}
 }
