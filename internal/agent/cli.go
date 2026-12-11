@@ -393,10 +393,10 @@ const (
 	// setRoleMySQLUnreadable is P314 (spec AG-6): printed before C1 when
 	// this server's MySQL cannot be opened for the check. Argument: why.
 	setRoleMySQLUnreadable = "MySQL server ini tidak bisa diperiksa (%v), jadi tidak diketahui apakah ia masih mengikuti master lain."
-	// setRoleNotPairedCause is P362: P314's cause when the agent has no
-	// agent.yaml; config.ErrNotPaired itself is a whole instruction and
-	// would nest in P314's parentheses.
-	setRoleNotPairedCause = "agent belum dipasangkan"
+	// textNotPairedCause is P362: the cause printed inside other texts'
+	// parentheses (P314, textNoLayout, P316, P317, P343) when the agent
+	// has no agent.yaml; config.ErrNotPaired itself is a whole instruction.
+	textNotPairedCause = "agent belum dipasangkan"
 	// setRoleReplicaToQuarantined is P57 (not in the spec): replica to
 	// quarantined; %s is the role it was, which set-role undoes it with
 	// (the agent then releases the start lock, and the replica stays
@@ -585,11 +585,7 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 		if hostErr != nil {
 			// P314: MySQL could not be examined, so the question is asked.
 			consequence, ask = setRoleToMaster, true
-			cause := hostErr
-			if errors.Is(hostErr, config.ErrNotPaired) {
-				cause = errors.New(setRoleNotPairedCause)
-			}
-			head = fmt.Sprintf(setRoleMySQLUnreadable+"\n", cause) + head
+			head = fmt.Sprintf(setRoleMySQLUnreadable+"\n", hostErr) + head
 		}
 		if ask {
 			if !askSetRole(in, stdout, head, consequence) {
@@ -974,11 +970,28 @@ func cliReleaseStartLock(dir string, stdout, stderr io.Writer, layout func(confi
 	return true, found
 }
 
+// errNotPairedCause is config.ErrNotPaired as a cause only (P362).
+type errNotPairedCause struct{}
+
+func (errNotPairedCause) Error() string        { return textNotPairedCause }
+func (errNotPairedCause) Is(target error) bool { return target == config.ErrNotPaired }
+
+// cliConfigLoad is config.Load for the commands that print a config error
+// inside another text: ErrNotPaired comes back as its cause only, so that
+// text names no exit of its own and nests no parentheses.
+func cliConfigLoad(dir string) (config.Config, error) {
+	cfg, err := config.Load(dir)
+	if errors.Is(err, config.ErrNotPaired) {
+		return cfg, errNotPairedCause{}
+	}
+	return cfg, err
+}
+
 // cliMySQLHost is the MySQL of the agent in dir, logged in to with the
 // admin account the agent stores there (as RegisterMySQL wires it). It
 // writes no file (cliCreds). Tests replace it.
 var cliMySQLHost = func(dir string) (mysql.Host, error) {
-	cfg, err := config.Load(dir)
+	cfg, err := cliConfigLoad(dir)
 	if err != nil {
 		return nil, err
 	}

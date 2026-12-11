@@ -287,7 +287,7 @@ func mainGrantAdmin(args []string, in io.Reader, stdout, stderr io.Writer, write
 	}
 	// Without agent.yaml (corrupt or missing) the MySQL its socket
 	// override names is not known: refused (ruling D57).
-	cfg, err := config.Load(dir)
+	cfg, err := cliConfigLoad(dir)
 	if err != nil {
 		return a.fail(textNoLayout, err)
 	}
@@ -474,7 +474,7 @@ func mainResetAdmin(args []string, in io.Reader, stdout, stderr io.Writer, write
 	}
 	// Without agent.yaml (corrupt or missing) the MySQL its socket
 	// override names is not known: refused (ruling D57).
-	cfg, err := config.Load(dir)
+	cfg, err := cliConfigLoad(dir)
 	if err != nil {
 		return a.fail(textNoLayout, err)
 	}

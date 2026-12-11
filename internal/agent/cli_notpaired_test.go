@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -46,5 +47,19 @@ func TestRunUnpairedNamesWorkingExit(t *testing.T) {
 	code := mainRun([]string{"--dir", t.TempDir()}, &stderr)
 	if code != 2 || stderr.String() != textP361+"\n" {
 		t.Errorf("code %d, stderr %q; want 2, %q", code, stderr.String(), textP361+"\n")
+	}
+}
+
+// TestCLIConfigLoadNotPairedIsCauseOnly: the CLI texts that put a config
+// error in parentheses (P314, textNoLayout, P316, P317, P343) get only
+// the cause; errors.Is still finds ErrNotPaired.
+func TestCLIConfigLoadNotPairedIsCauseOnly(t *testing.T) {
+	_, err := cliConfigLoad(t.TempDir())
+	if err == nil || err.Error() != "agent belum dipasangkan" || !errors.Is(err, config.ErrNotPaired) {
+		t.Errorf("cliConfigLoad: %v; want the cause only, Is ErrNotPaired", err)
+	}
+	_, err = cliMySQLHost(t.TempDir())
+	if err == nil || err.Error() != "agent belum dipasangkan" || !errors.Is(err, config.ErrNotPaired) {
+		t.Errorf("cliMySQLHost: %v; want the cause only, Is ErrNotPaired", err)
 	}
 }

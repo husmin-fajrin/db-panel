@@ -20,7 +20,6 @@ import (
 
 	drv "github.com/go-sql-driver/mysql"
 
-	"github.com/husmin-fajrin/db-panel/internal/agent/config"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/probe"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -194,7 +193,7 @@ func openRootSession(ctx context.Context, dir, user string, in *promptReader, st
 	// Without agent.yaml (corrupt or missing: an agent dbpanel installed
 	// always has it) the MySQL its socket override names is not known:
 	// refused before anything is opened (ruling D57).
-	cfg, err := config.Load(dir)
+	cfg, err := cliConfigLoad(dir)
 	if err != nil {
 		return nil, fmt.Errorf(textNoLayout, err)
 	}
