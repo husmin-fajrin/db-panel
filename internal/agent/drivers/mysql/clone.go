@@ -162,6 +162,10 @@ func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *l
 		// gone. The data is in place; the panel checks clone_status and
 		// the GTID set once the user reconnects with the master's account.
 		res.AdminReplaced = true
+		if mark != nil {
+			j.Logf("warn", "promote lock marker not written at the end of the rebuild: the stored login is refused; "+
+				"the guard and the end of the quarantine (settleRebuilt) reset it once the account works again")
+		}
 		res.Bytes = p.EstimateBytes
 		res.TookMs = time.Since(start).Milliseconds()
 		j.Logf("warn", "clone finished; the stored admin account is refused now (the master's accounts came with the copy): %v", err)

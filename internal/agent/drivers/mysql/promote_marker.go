@@ -267,6 +267,14 @@ func markPromote(ctx context.Context, db *sql.DB, g *liftGate, name string, logf
 	return markPromoteOpt(ctx, db, g, name, logf, false)
 }
 
+// errNoReplAccount: the server has no dbpanel_repl account. No marker can
+// exist there (it is a grant to that account, and the candidate reads it as
+// that account), so nothing ever lifts for it and a guard has nothing to
+// reset. Its text is the one the marker errors always had.
+type errNoReplAccount struct{}
+
+func (errNoReplAccount) Error() string { return fmt.Sprintf("akun %s tidak ada", replUserName) }
+
 // errMarkerNoLift: markPromoteOpt with noLift found super_read_only ON and
 // wrote nothing.
 var errMarkerNoLift = errors.New("super_read_only menyala dan pengangkatan tidak diizinkan di sini; tanda kunci tidak ditulis")
@@ -305,6 +313,12 @@ func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, l
 		return errMarkerNoLift
 	}
 	if sro {
+		// Everything that can already be seen to make the write fail is
+		// checked before super_read_only is lifted: a write that cannot
+		// succeed never lifts (spec 5.4: the lift is for the write).
+		if err := markerPreflight(ctx, conn); err != nil {
+			return err
+		}
 		h, err := g.begin(ctx, db, logf)
 		if err != nil {
 			return err
@@ -320,7 +334,7 @@ func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, l
 		return fmt.Errorf("baca baris akun %s: %w", replUserName, err)
 	}
 	if len(hosts) == 0 {
-		return fmt.Errorf("akun %s tidak ada", replUserName)
+		return errNoReplAccount{}
 	}
 	// GRANT first, REVOKE after: a failure between the two leaves two
 	// markers (unreadable, refused), never none (which reads as absent).
@@ -362,6 +376,31 @@ func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, l
 	return nil
 }
 
+// markerPreflight reads, without writing, what markPromote needs before it
+// may lift: the replication account has a row, and no dbp- grant on it is in
+// a form markPromote cannot revoke.
+func markerPreflight(ctx context.Context, conn *sql.Conn) error {
+	hosts, err := accountHosts(ctx, conn, replUserName)
+	if err != nil {
+		return fmt.Errorf("baca baris akun %s: %w", replUserName, err)
+	}
+	if len(hosts) == 0 {
+		return errNoReplAccount{}
+	}
+	for _, h := range hosts {
+		lines, err := hostGrants(ctx, conn, h)
+		if err != nil {
+			return err
+		}
+		for _, old := range markerSchemas(lines) {
+			if strings.HasPrefix(old, oddMarkerPrefix) {
+				return fmt.Errorf("hak %s@%s yang memuat dbp- tidak bisa dicabut otomatis: %q", replUserName, h, strings.TrimPrefix(old, oddMarkerPrefix))
+			}
+		}
+	}
+	return nil
+}
+
 // readOwnMarker is the marker on every dbpanel_repl host row of the server
 // db is connected to. Rows that differ, an account with no row, or a row
 // whose grants do not parse are errors.
@@ -379,7 +418,7 @@ func readOwnMarker(ctx context.Context, db *sql.DB) (promoteMarker, error) {
 		return promoteMarker{}, fmt.Errorf("baca baris akun %s: %w", replUserName, err)
 	}
 	if len(hosts) == 0 {
-		return promoteMarker{}, fmt.Errorf("akun %s tidak ada", replUserName)
+		return promoteMarker{}, errNoReplAccount{}
 	}
 	var first promoteMarker
 	for i, h := range hosts {

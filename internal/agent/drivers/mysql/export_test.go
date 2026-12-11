@@ -1304,3 +1304,7 @@ func SetRekeyFlags(f func(ctx context.Context, db *sql.DB) (ro, sro bool, err er
 // RekeyFlagsMoved reports whether err is rekeyRecord's "flags not both ON"
 // answer, with the flags it read.
 var RekeyFlagsMoved = flagsMovedOf
+
+// LiftSends is how many SET GLOBAL super_read_only = OFF the driver's lift
+// gate has sent.
+func (d *Driver) LiftSends() int64 { return d.liftGate().sends.Load() }

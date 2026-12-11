@@ -495,6 +495,8 @@ func TestLeaveQuarantineClearsBit(t *testing.T) {
 // super_read_only back when it was left OFF.
 func TestQuarantineMarkerErrorNeverFails(t *testing.T) {
 	r := newQuarantineRig(t)
+	replUser(t, r.inst)
+	writeLockMarker(t, r.d, r.db, keepCandUUID)
 	r.seenHosts("10.9.9.9")
 	r.promoted()
 	var logs syncBuffer
@@ -509,8 +511,15 @@ func TestQuarantineMarkerErrorNeverFails(t *testing.T) {
 	if ml.n() != 1 || !strings.Contains(logs.String(), "marker refused") {
 		t.Errorf("marker writes %v, log %q; want one attempt, logged", ml.all(), logs.String())
 	}
-	// The guard tries again: nothing says the marker is not a lock marker.
-	r.tick()
+	base := time.Now()
+	tickAt := func(after time.Duration) {
+		t.Helper()
+		if err := r.d.GuardTick(context.Background(), base.Add(after)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The guard tries again: the marker is still a lock marker.
+	tickAt(0)
 	if ml.n() < 2 {
 		t.Errorf("guard round did not try the marker again: %v", ml.all())
 	}
@@ -522,12 +531,12 @@ func TestQuarantineMarkerErrorNeverFails(t *testing.T) {
 		}
 		return errors.New("agent died")
 	}))
-	r.tick()
+	tickAt(2 * time.Minute)
 	if _, ro := readOnly(t, r.db); !ro {
 		t.Error("read_only is OFF after a lift that was never put back")
 	}
 	t.Cleanup(mysql.SetMarkPromote(func(context.Context, *sql.DB, string) error { return nil }))
-	r.tick()
+	tickAt(2*time.Minute + 5*time.Second)
 	if sro, ro := readOnly(t, r.db); !sro || !ro {
 		t.Errorf("guard left super_read_only=%v read_only=%v after a lift that was never put back", sro, ro)
 	}
@@ -703,8 +712,8 @@ func TestQuarantineOtherCallersWriteNobody(t *testing.T) {
 // TestRebuildEndWritesNobody: a rebuild's load from the pinned source ends
 // with dbp-nobody on the rebuilt server, written while the rebuild's lift
 // holds (the copy may have brought the source's marker); the server is
-// read-only for every account afterwards and the keep bit stays until
-// settleRebuilt.
+// read-only for every account afterwards and the keep bit goes when the
+// load starts.
 func TestRebuildEndWritesNobody(t *testing.T) {
 	master := testmysql.Start(t, testmysql.Options{})
 	target := testmysql.Start(t, testmysql.Options{})
@@ -738,8 +747,8 @@ func TestRebuildEndWritesNobody(t *testing.T) {
 	if sro, ro := readOnly(t, tdb); !sro || !ro {
 		t.Errorf("after the load super_read_only=%v read_only=%v", sro, ro)
 	}
-	if bitFile(t, dir) == "" {
-		t.Error("the bit went before the rebuild ended the quarantine")
+	if got := bitFile(t, dir); got != "" {
+		t.Errorf("bit %q after the load: the copy replaced what it vouched for", got)
 	}
 	decode[proto.ReplicaStatus](t, (&pinRig{t: t, reg: rig.reg}).dispatch("mysql.configureReplication", sourceParams(master)))
 	if role := pinFile(t, dir, mysql.RoleFile); role != "replica" {
@@ -809,4 +818,307 @@ func TestMarkerQuarantineMySQLDownReal(t *testing.T) {
 	if sro, ro := readOnly(t, rootDB(t, m.master)); !sro || !ro {
 		t.Errorf("after the round super_read_only=%v read_only=%v", sro, ro)
 	}
+}
+
+// rebuildRig is a quarantined server (keep bit, lock marker of its own) and
+// its pinned source, a master that carries a lock marker for someone else,
+// the rebuild approved; load runs the job (mysql.dumpFrom or
+// mysql.cloneFrom, every database) and returns its result.
+type rebuildRig struct {
+	t      *testing.T
+	master *testmysql.Instance
+	target *testmysql.Instance
+	tdb    *sql.DB
+	dir    string
+	d      *mysql.Driver
+	rig    *snapshotRig
+	pr     *pinRig
+	clone  bool
+}
+
+const donorUUID = "99999999-8888-7777-6666-555555555555"
+
+func newRebuildRig(t *testing.T, clone bool) *rebuildRig {
+	t.Helper()
+	return newRebuildRigAs(t, clone, "")
+}
+
+const admPassword = "adm-secret-1"
+
+// newRebuildRigAs is newRebuildRig whose driver logs in as the local account
+// admin (created on the target only, so that a full copy replaces it); ""
+// is root.
+func newRebuildRigAs(t *testing.T, clone bool, admin string) *rebuildRig {
+	t.Helper()
+	var opts testmysql.Options
+	if clone {
+		opts.ExtraArgs = cloneArgs
+	}
+	master := testmysql.Start(t, opts)
+	target := testmysql.Start(t, opts)
+	mdb := rootDB(t, master)
+	if clone {
+		fillMaster(t, mdb)
+	} else {
+		dumpUser(t, mdb)
+		execAll(t, mdb, "CREATE DATABASE toko", "CREATE TABLE toko.t (id INT PRIMARY KEY)", "INSERT INTO toko.t VALUES (1), (2)")
+	}
+	replUser(t, master)
+	replUser(t, target)
+	tdb := rootDB(t, target)
+	src := "127.0.0.1:" + strconv.Itoa(master.Port)
+	dir := pinDir(t, "quarantined", src)
+	creds := &memCreds{p: proto.ConnectParams{User: "root"}}
+	if admin != "" {
+		creds.p = proto.ConnectParams{User: admin, Password: admPassword}
+		execAll(t, tdb, "CREATE USER "+admin+"@localhost IDENTIFIED BY "+sqlLiteral(admPassword),
+			"GRANT ALL PRIVILEGES ON *.* TO "+admin+"@localhost WITH GRANT OPTION")
+	}
+	jev := &jobEvents{done: make(chan proto.JobDone, 4)}
+	runner := jobs.NewRunner(jev, slog.New(slog.DiscardHandler))
+	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev}
+	d := &mysql.Driver{Host: target.HostWith(creds), Creds: creds, Jobs: runner, PinDir: dir, LiftLock: lockPath(t),
+		SeenPath: filepath.Join(t.TempDir(), "replicas-seen")}
+	d.Register(rig.reg)
+	approveRebuild(t, dir, src)
+	// The donor carries a lock marker for a third server; this server's own
+	// marker is a lock marker kept by its quarantine.
+	writeLockMarker(t, d, mdb, donorUUID)
+	writeLockMarker(t, d, tdb, keepCandUUID)
+	if err := d.Pins().SetQuarantineKeepsMarker(); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, tdb, "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+	r := &rebuildRig{t: t, master: master, target: target, tdb: tdb, dir: dir, d: d, rig: rig, clone: clone,
+		pr: &pinRig{t: t, reg: rig.reg, d: d}}
+	if clone {
+		decode[proto.ConfigureResult](t, r.pr.dispatch("mysql.configure", proto.ConfigureParams{Role: "replica"}))
+		decode[proto.RestartResult](t, r.pr.dispatch("mysql.restart", nil))
+		r.tdb = rootDB(t, target)
+		execAll(t, r.tdb, "RESET PERSIST read_only", "RESET PERSIST super_read_only")
+	}
+	return r
+}
+
+// load runs the rebuild's job; the marker writer is replaced by write for its
+// duration when write is not nil.
+func (r *rebuildRig) load(write func(ctx context.Context, db *sql.DB, name string) error) {
+	r.t.Helper()
+	if write != nil {
+		restore := mysql.SetMarkPromote(write)
+		defer restore()
+	}
+	cmd, p := "mysql.dumpFrom", dumpParams(r.master)
+	if r.clone {
+		cmd, p = "mysql.cloneFrom", cloneParams(r.master)
+	}
+	snapshotResult(r.t, r.rig.run(r.t, cmd, p))
+	r.tdb.Close()
+	r.tdb = rootDB(r.t, r.target)
+}
+
+func (r *rebuildRig) settle() proto.Response {
+	return r.pr.dispatch("mysql.configureReplication", sourceParams(r.master))
+}
+
+var errAgentDied = errors.New("agent died")
+
+func died(context.Context, *sql.DB, string) error { return errAgentDied }
+
+// TestRebuildEndsWithNoCopiedLockMarker: after a full-dump or a clone
+// rebuild of a quarantined server that kept a lock marker (bit set) from a
+// donor that carries another lock marker, the server ends with dbp-nobody
+// and no bit, the quarantine ends only then, and the role is replica; when
+// the end-of-load write never happened (the agent died, the write failed)
+// the guard, and in any case settleRebuilt, replace the copy before the
+// role changes.
+func TestRebuildEndsWithNoCopiedLockMarker(t *testing.T) {
+	for _, clone := range []bool{false, true} {
+		name := "full dump"
+		if clone {
+			name = "clone"
+		}
+		t.Run(name+"/normal", func(t *testing.T) {
+			r := newRebuildRig(t, clone)
+			r.load(nil)
+			if got := bitFile(t, r.dir); got != "" {
+				t.Errorf("bit %q after the load", got)
+			}
+			wantMarker(t, r.tdb, "after the load", int(mysql.MarkerNobody))
+			decode[proto.ReplicaStatus](t, r.settle())
+			if role := pinFile(t, r.dir, mysql.RoleFile); role != "replica" {
+				t.Errorf("role = %q", role)
+			}
+			wantMarker(t, r.tdb, "after the settle", int(mysql.MarkerNobody))
+			if sro, ro := readOnly(t, r.tdb); !sro || !ro {
+				t.Errorf("flags super_read_only=%v read_only=%v", sro, ro)
+			}
+		})
+		t.Run(name+"/the end write never happened, settle resets", func(t *testing.T) {
+			r := newRebuildRig(t, clone)
+			r.load(died)
+			if m, err := mysql.ReadOwnMarker(context.Background(), r.tdb); err != nil || m.Kind != mysql.MarkerLock {
+				t.Fatalf("marker after the load = %+v, %v; want the copy's lock marker", m, err)
+			}
+			if got := bitFile(t, r.dir); got != "" {
+				t.Errorf("bit %q after the load", got)
+			}
+			decode[proto.ReplicaStatus](t, r.settle())
+			if role := pinFile(t, r.dir, mysql.RoleFile); role != "replica" {
+				t.Errorf("role = %q", role)
+			}
+			wantMarker(t, r.tdb, "after the settle", int(mysql.MarkerNobody))
+			if sro, ro := readOnly(t, r.tdb); !sro || !ro {
+				t.Errorf("flags super_read_only=%v read_only=%v", sro, ro)
+			}
+		})
+		if clone {
+			continue
+		}
+		t.Run(name+"/accounts replaced", func(t *testing.T) {
+			r := newRebuildRigAs(t, false, "adm")
+			res := r.rig.run(t, "mysql.dumpFrom", dumpParams(r.master))
+			if sr := snapshotResult(t, res); !sr.AdminReplaced {
+				t.Fatalf("result = %+v; want AdminReplaced", sr)
+			}
+			r.tdb.Close()
+			r.tdb = rootDB(t, r.target)
+			if m, err := mysql.ReadOwnMarker(context.Background(), r.tdb); err != nil || m.Kind != mysql.MarkerLock {
+				t.Fatalf("marker after the load = %+v, %v; want the copy's lock marker", m, err)
+			}
+			if got := bitFile(t, r.dir); got != "" {
+				t.Errorf("bit %q after the load", got)
+			}
+			// The stored login is refused: the quarantine cannot end.
+			if resp := r.settle(); resp.OK {
+				t.Errorf("settle with a refused login = %+v; want it refused", resp)
+			}
+			if role := pinFile(t, r.dir, mysql.RoleFile); role != "quarantined" {
+				t.Errorf("role = %q; want quarantined", role)
+			}
+			// "Hubungkan MySQL": the account works again; the guard resets
+			// the copy, and the settle ends the quarantine.
+			execAll(t, r.tdb, "SET GLOBAL super_read_only = OFF", "CREATE USER adm@localhost IDENTIFIED BY "+sqlLiteral(admPassword),
+				"GRANT ALL PRIVILEGES ON *.* TO adm@localhost WITH GRANT OPTION", "SET GLOBAL super_read_only = ON")
+			if err := r.d.GuardTick(context.Background(), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			wantMarker(t, r.tdb, "after the guard round", int(mysql.MarkerNobody))
+			decode[proto.ReplicaStatus](t, r.settle())
+			if role := pinFile(t, r.dir, mysql.RoleFile); role != "replica" {
+				t.Errorf("role = %q", role)
+			}
+		})
+		t.Run(name+"/the end write never happened, guard then settle", func(t *testing.T) {
+			r := newRebuildRig(t, clone)
+			r.load(died)
+			// The marker cannot be reset: the quarantine is kept (P339).
+			restore := mysql.SetMarkPromote(died)
+			resp := r.settle()
+			restore()
+			if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, "tanda kunci promote di MySQL server ini masih tanda kunci") ||
+				!strings.Contains(resp.Error.Message, "agent died") {
+				t.Errorf("settle with a failing write = %+v; want P339", resp)
+			}
+			if role := pinFile(t, r.dir, mysql.RoleFile); role != "quarantined" {
+				t.Errorf("role = %q; want quarantined", role)
+			}
+			if err := r.d.GuardTick(context.Background(), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			wantMarker(t, r.tdb, "after the guard round", int(mysql.MarkerNobody))
+			decode[proto.ReplicaStatus](t, r.settle())
+			if role := pinFile(t, r.dir, mysql.RoleFile); role != "replica" {
+				t.Errorf("role = %q", role)
+			}
+		})
+	}
+}
+
+// TestGuardMarkerNeverLiftsWithoutAWrite: a quarantine guard that finds the
+// marker unreadable because dbpanel_repl does not exist, or because of a
+// dbp- grant it cannot revoke, lifts super_read_only never; the failed
+// write is asked again after one minute, then two, then four; once the cause
+// is fixed the next attempt resets the marker.
+func TestGuardMarkerNeverLiftsWithoutAWrite(t *testing.T) {
+	t.Run("no replication account", func(t *testing.T) {
+		r := newQuarantineRig(t)
+		execAll(t, r.db, "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+		if err := r.d.Pins().SetQuarantinedAt(guardCandidateKey, ""); err != nil {
+			t.Fatal(err)
+		}
+		t0 := time.Now()
+		for i := range 6 {
+			if err := r.d.GuardTick(context.Background(), t0.Add(time.Duration(i)*5*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := r.d.LiftSends(); n != 0 {
+			t.Errorf("%d lifts of super_read_only with no replication account", n)
+		}
+		if sro, ro := readOnly(t, r.db); !sro || !ro {
+			t.Errorf("flags super_read_only=%v read_only=%v", sro, ro)
+		}
+		// The account appears with a lock marker: the next round resets it.
+		execAll(t, r.db, "SET GLOBAL super_read_only = OFF")
+		replUser(t, r.inst)
+		writeLockMarker(t, r.d, r.db, keepCandUUID)
+		execAll(t, r.db, "SET GLOBAL super_read_only = ON")
+		if err := r.d.GuardTick(context.Background(), t0.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		wantMarker(t, r.db, "after the account appeared", int(mysql.MarkerNobody))
+	})
+	t.Run("grant that cannot be revoked", func(t *testing.T) {
+		r := newQuarantineRig(t)
+		replUser(t, r.inst)
+		writeLockMarker(t, r.d, r.db, keepCandUUID)
+		addHandGrant(t, r.db)
+		execAll(t, r.db, "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+		if err := r.d.Pins().SetQuarantinedAt(guardCandidateKey, ""); err != nil {
+			t.Fatal(err)
+		}
+		ml := &markLog{}
+		ml.install(t, r.d, true, nil)
+		t0 := time.Now()
+		tick := func(after time.Duration) {
+			t.Helper()
+			if err := r.d.GuardTick(context.Background(), t0.Add(after)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		attempts := func(want int, when string) {
+			t.Helper()
+			if n := ml.n(); n != want {
+				t.Errorf("%s: %d write attempts, want %d", when, n, want)
+			}
+		}
+		tick(0)
+		attempts(1, "first round")
+		tick(5 * time.Second)
+		tick(30 * time.Second)
+		attempts(1, "inside the one minute back-off")
+		tick(61 * time.Second)
+		attempts(2, "after one minute")
+		tick(100 * time.Second)
+		attempts(2, "inside the two minute back-off")
+		tick(61*time.Second + 121*time.Second)
+		attempts(3, "after two more minutes")
+		if n := r.d.LiftSends(); n != 0 {
+			t.Errorf("%d lifts of super_read_only although the write could not succeed", n)
+		}
+		if sro, ro := readOnly(t, r.db); !sro || !ro {
+			t.Errorf("flags super_read_only=%v read_only=%v", sro, ro)
+		}
+		// The cause is fixed: the attempt after the back-off resets the marker.
+		byHand(t, r.db, func(host string) string {
+			return "REVOKE SELECT ON `dbp-hand`.t FROM 'dbpanel_repl'@" + sqlLiteral(host)
+		})
+		tick(61*time.Second + 121*time.Second + 241*time.Second)
+		attempts(4, "after the cause was fixed")
+		wantMarker(t, r.db, "after the fix", int(mysql.MarkerNobody))
+		if sro, ro := readOnly(t, r.db); !sro || !ro {
+			t.Errorf("flags super_read_only=%v read_only=%v", sro, ro)
+		}
+	})
 }

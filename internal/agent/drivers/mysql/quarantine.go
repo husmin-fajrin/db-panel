@@ -340,7 +340,7 @@ func (d *Driver) guardQuarantined(ctx context.Context, h Host, now time.Time) er
 	markerDue := false
 	defer func() {
 		if markerDue {
-			d.guardQuarantineMarker(ctx, db)
+			d.guardQuarantineMarker(ctx, db, now)
 		}
 	}()
 	if _, err := conn.ExecContext(ctx, "SET SESSION lock_wait_timeout = "+strconv.Itoa(guardLockWaitTimeout)); err != nil {
@@ -473,22 +473,36 @@ func (d *Driver) guardQuarantined(ctx context.Context, h Host, now time.Time) er
 // dbp-nobody itself), leaves it to the next one. Nothing here fails the round:
 // an error is logged and the next round asks again. The caller holds
 // promoteMu.
-func (d *Driver) guardQuarantineMarker(ctx context.Context, db *sql.DB) {
+func (d *Driver) guardQuarantineMarker(ctx context.Context, db *sql.DB, now time.Time) {
 	keep, err := d.pins.QuarantineKeepsMarker()
 	if err != nil {
 		d.warnLimited("quarantine guard cannot read the keep bit; the promote lock marker is not kept", "err", err)
 		keep = false
 	}
 	if keep {
+		d.qMarkFails, d.qMarkNext = 0, time.Time{}
 		return
 	}
 	rctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
 	m, rerr := readOwnMarker(rctx, db)
 	cancel()
+	if _, noAccount := rerr.(errNoReplAccount); noAccount {
+		// No dbpanel_repl account: no marker can exist and none can be
+		// written; nothing to reset, nothing to lift for.
+		d.qMarkFails, d.qMarkNext = 0, time.Time{}
+		return
+	}
 	if rerr == nil && m.Kind != markerLock {
+		d.qMarkFails, d.qMarkNext = 0, time.Time{}
 		return
 	}
 	if d.rebuildMarked() {
+		return
+	}
+	if now.Before(d.qMarkNext) {
+		// A write that failed is asked again only after its back-off, so
+		// that a cause that cannot be cured by itself costs a read, not a
+		// lift, every round.
 		return
 	}
 	release, free, openErr := d.liftGate().tryGuard()
@@ -497,11 +511,26 @@ func (d *Driver) guardQuarantineMarker(ctx context.Context, db *sql.DB) {
 		return
 	}
 	if err := d.markNobodyQuarantined(ctx, db); err != nil {
-		d.warnLimited("quarantine guard: promote lock marker not reset to dbp-nobody; asking again next round",
-			"marker_read_err", rerr, "err", err)
+		d.qMarkFails++
+		d.qMarkNext = now.Add(markerBackoff(d.qMarkFails))
+		d.warnLimited("quarantine guard: promote lock marker not reset to dbp-nobody; asking again later",
+			"marker_read_err", rerr, "err", err, "retry_at", d.qMarkNext)
 		return
 	}
+	d.qMarkFails, d.qMarkNext = 0, time.Time{}
 	d.warnLimited("quarantine guard: promote lock marker reset to dbp-nobody", "marker_read_err", rerr)
+}
+
+// markerBackoff is the wait before the guard asks again after its nth failed
+// marker write in a row: one minute, doubling, at most unverifiedRepeat (ten
+// minutes). A stale lock marker is therefore tried again at least every ten
+// minutes for as long as it stands, whenever its cause has been fixed.
+func markerBackoff(fails int) time.Duration {
+	w := time.Minute
+	for i := 1; i < fails && w < unverifiedRepeat; i++ {
+		w *= 2
+	}
+	return min(w, unverifiedRepeat)
 }
 
 // Rounds of the guard that could not check the flags (guardQuarantined,
@@ -741,6 +770,15 @@ func (d *Driver) settleRebuilt(ctx context.Context, host string, port int) error
 			return notReplaced(source, copied, left)
 		}
 	}
+	// The copy may have brought a lock marker (or left this server's own):
+	// it is dbp-nobody, or no marker can exist, before the quarantine ends
+	// and the guard stops looking (spec 5.3 item 5).
+	if err := d.settleMarkerStep(ctx); err != nil {
+		if d.Logger != nil {
+			d.Logger.Warn("quarantine kept: the promote lock marker cannot be reset to dbp-nobody", "source", source, "err", err)
+		}
+		return err
+	}
 	// Read the flags under the lift lock, right before the quarantine
 	// ends: a lift by a dbpanel agent command is waited for (T12, retried
 	// by the operator); flags read and not both on are T7, a read that
@@ -799,6 +837,44 @@ func (d *Driver) settleRebuilt(ctx context.Context, host string, port int) error
 	// (lastLeftover).
 	if _, err := d.forgetLeftover(); err != nil && d.Logger != nil {
 		d.Logger.Error("leftover set file not removed after the rebuild", "err", err)
+	}
+	return nil
+}
+
+// textSettleMarkerKept (P339, not in the spec): the settle of a rebuilt server
+// found its promote lock marker a lock marker, or unreadable, and could not
+// replace it with dbp-nobody. The pin stays quarantined. Argument: why.
+const textSettleMarkerKept = `Data server ini sudah disalin ulang, tetapi tanda kunci promote di MySQL server ini masih tanda kunci atau tidak terbaca, dan agent tidak berhasil menggantinya dengan dbp-nobody (%v), jadi server ini tetap dikarantina. Perbaiki sebabnya, lalu ulangi pekerjaan yang tadi gagal: tekan "Ulangi dari tahap ini" di halaman pekerjaan itu, atau mulai lagi dari halaman server ini dengan tombol yang tadi dipakai ("Bangun ulang sebagai replika" atau "Resync ulang")`
+
+// textLoadKeepBitKept (P340, not in the spec): a rebuild's load did not start
+// because the keep bit could not be removed first; nothing was changed.
+// Argument: why.
+const textLoadKeepBitKept = `bit tanda kunci promote di server ini tidak bisa dihapus sebelum salinan dimuat (%v); tidak ada yang diubah di server ini. Perbaiki sebabnya, lalu tekan "Ulangi dari tahap ini"`
+
+// settleMarkerStep makes sure the promote lock marker of the rebuilt server
+// is dbp-nobody or that none can exist, before settleRebuilt ends the
+// quarantine. It reads the marker first: dbp-nobody, none, and a server with
+// no replication account are left alone (no write, no lift). A server whose
+// login cannot be made here is left to the flag check that follows (F2). The
+// caller holds promoteMu.
+func (d *Driver) settleMarkerStep(ctx context.Context) error {
+	h, err := d.host()
+	if err != nil {
+		return nil
+	}
+	db, err := openAdmin(ctx, h)
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	rctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
+	m, rerr := readOwnMarker(rctx, db)
+	cancel()
+	if _, noAccount := rerr.(errNoReplAccount); noAccount || (rerr == nil && m.Kind != markerLock) {
+		return nil
+	}
+	if err := d.markNobodyQuarantined(ctx, db); err != nil {
+		return fmt.Errorf(textSettleMarkerKept, cutText(err.Error(), maxPeerErr))
 	}
 	return nil
 }

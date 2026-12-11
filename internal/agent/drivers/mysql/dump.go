@@ -204,6 +204,9 @@ func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams
 	}
 	if mark != nil && !replaced {
 		markNobodyAtRebuildEnd(ctx, db, g, j.Logf)
+	} else if mark != nil {
+		j.Logf("warn", "promote lock marker not written at the end of the rebuild: the stored login is refused; "+
+			"the guard and the end of the quarantine (settleRebuilt) reset it once the account works again")
 	}
 	if replaced {
 		// The master's accounts replaced this server's, and the stored one
@@ -570,6 +573,17 @@ func writeDefaultsFile(h Host, p proto.ConnectParams, socket string, port int, t
 // start, and cleared once the hold has ended.
 func liftReadOnly(ctx context.Context, logf func(level, format string, args ...any), db *sql.DB, mark *loadMark, g *liftGate) (*liftHold, error) {
 	mark.set()
+	// Before anything local changes: the copy replaces the data and the
+	// accounts, marker included, so the keep bit vouches for nothing from
+	// here on. A bit that cannot be removed stops the load (nothing was
+	// changed); the guard then resets any marker the copy brought, and so
+	// does settleRebuilt before the quarantine ends.
+	if mark != nil && mark.pins != nil {
+		if err := mark.pins.dropQuarantineKeepsMarker(); err != nil {
+			mark.clear()
+			return nil, fmt.Errorf(textLoadKeepBitKept, err)
+		}
+	}
 	hold, err := g.begin(ctx, db, logf)
 	if err != nil {
 		mark.clear()
@@ -580,6 +594,8 @@ func liftReadOnly(ctx context.Context, logf func(level, format string, args ...a
 }
 
 // markNobodyAtRebuildEnd writes dbp-nobody at the end of a rebuild's load,
+// as a first attempt (what certainly ends with no copied lock marker is
+// settleRebuilt's own marker step, and the quarantine guard before it),
 // on db, while the rebuild's lift still holds (hold, on g, is ended only after
 // this returns): the copy may have brought the source's promote lock marker,
 // or this server's own lock marker may have been kept by its quarantine

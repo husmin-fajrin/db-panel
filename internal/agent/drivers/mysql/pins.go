@@ -1304,3 +1304,11 @@ func (p *Pins) QuarantineKeepsMarker() (bool, error) {
 func (p *Pins) clearQuarantineKeepsMarker() error {
 	return removeFile(p.path(QuarantineKeepMarkerFile))
 }
+
+// dropQuarantineKeepsMarker removes the keep bit under mu: a rebuild's load
+// is about to replace the data and the accounts the bit vouched for.
+func (p *Pins) dropQuarantineKeepsMarker() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.clearQuarantineKeepsMarker()
+}

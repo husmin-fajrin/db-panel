@@ -69,6 +69,8 @@ type loadCopy struct {
 type loadMark struct {
 	r      *rebuildLoad
 	source string
+	// pins: the pins whose keep bit the load drops when it starts.
+	pins *Pins
 	// listed: a dump recorded the databases present before its load
 	// (before); a dump without that record never counts as a copy.
 	listed bool
@@ -85,7 +87,7 @@ func (d *Driver) rebuildMark(host string, port int) *loadMark {
 	if d.pins == nil || !d.pins.quarantinedUnder(host, port) {
 		return nil
 	}
-	return &loadMark{r: &d.rebuild, source: net.JoinHostPort(host, strconv.Itoa(port))}
+	return &loadMark{r: &d.rebuild, source: net.JoinHostPort(host, strconv.Itoa(port)), pins: d.pins}
 }
 
 // set marks the load in progress. A load that begins changing local data

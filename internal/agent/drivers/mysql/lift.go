@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -246,6 +247,9 @@ type liftGate struct {
 	holders int
 	lock    *os.File // the gate's flock while holders > 0
 	superOn bool     // both flags ON (NoWrites) as the first opener read them
+
+	// sends counts the SET GLOBAL super_read_only = OFF this gate sent.
+	sends atomic.Int64
 }
 
 func newLiftGate(path string) *liftGate { return &liftGate{path: path} }
@@ -299,6 +303,7 @@ func (g *liftGate) begin(ctx context.Context, db *sql.DB, logf func(level, forma
 		g.lock, g.superOn = f, NoWrites(ro, sro)
 	}
 	// Sent by every opener: the first one's may have been put back since.
+	g.sends.Add(1)
 	if _, err := conn.ExecContext(ctx, "SET GLOBAL super_read_only = OFF"); err != nil {
 		if first {
 			// The OFF may have been applied before it failed (a cancel

@@ -143,7 +143,12 @@ type Driver struct {
 	// promoteMu.
 	qUnverified   int
 	qUnverifiedAt time.Time
-	qLockOpenAt   time.Time
+	// qMarkFails and qMarkNext: the quarantine guard's marker step failed
+	// qMarkFails times in a row and tries again at qMarkNext at the earliest
+	// (markerBackoff).
+	qMarkFails  int
+	qMarkNext   time.Time
+	qLockOpenAt time.Time
 	// relocked reports that the guard found a quarantined server writable
 	// without a legitimate lift (while: proto.QuarantineWhileRunning) or
 	// could not check it (proto.QuarantineWhileUnverified); nil reports
