@@ -1006,7 +1006,8 @@ ulang (`/etc/dbpanel/rebuild-request` dan `/etc/dbpanel/rebuild-approval`).
 `/etc/dbpanel/source-addr`): master tidak mengikuti server lain.
 
 `set-role` dari `quarantined` ke peran lain (juga dari pin yang tidak
-terbaca, yang mungkin menyembunyikan karantina) lebih dulu mengganti tanda
+terbaca, yang mungkin menyembunyikan karantina), dan setiap `set-role master`
+(dari `replica`, `unassigned` atau `master` juga), lebih dulu mengganti tanda
 kunci promote di MySQL dengan `dbp-nobody`, sehingga server itu sesudahnya
 selalu bertanda `dbp-nobody` atau tidak punya akun replikasi; tanda yang
 tidak ada ikut diganti. Bila langkah itu gagal, perannya tetap berubah dan
@@ -1014,6 +1015,10 @@ agent yang sudah dipasangkan mengulangnya sendiri; bila agent belum
 dipasangkan tidak ada yang mengulang, dan bila catatan pemeriksaannya tidak
 bisa ditulis perannya tidak diubah: lihat "Perintah root yang menyentuh tanda
 kunci promote" di bagian "Promote".
+Kunci promote yang masih berdiri (atau berkas kuncinya tidak terbaca) di
+server yang dipin `replica`, `unassigned` atau `master` membuat `set-role
+master` membiarkan tandanya: tanda itu milik kunci, yang ikut kembali bersama
+pin master dan dijaga lagi.
 
 `set-role master` juga menghapus catatan promote dan catatan tahan server itu,
 juga bila servernya sudah dipin `master`.
@@ -3019,8 +3024,8 @@ untuk siapa pun" (`dbp-nobody`). Bila itu gagal:
 terminal server, bukan di panel:
 
 - `sudo dbpanel agent set-role` dari `quarantined` (atau dari pin yang tidak
-  terbaca, yang mungkin menyembunyikan karantina) ke peran lain mengganti
-  tanda lebih dulu, baru mengubah peran. Tanda kunci untuk server lain,
+  terbaca, yang mungkin menyembunyikan karantina) ke peran lain, dan setiap
+  `set-role master`, mengganti tanda lebih dulu, baru mengubah peran. Tanda kunci untuk server lain,
   tanda yang tidak terbaca, dan tanda yang tidak ada diganti dengan
   dbp-nobody; sesudahnya tanda itu selalu dbp-nobody, atau server itu tidak
   punya akun replikasi (`dbpanel_repl`). Root yang menentukan peran, jadi
