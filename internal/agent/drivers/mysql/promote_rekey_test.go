@@ -641,8 +641,8 @@ func TestRekeyBehindNotRekeyed(t *testing.T) {
 
 // TestRekeyLastReadStartTime (R201 a): the old master's MySQL starts again with
 // the start lock between the first read and the last read of a re-keyed run:
-// the last read refuses with P321, nothing is opened, and the replica is as
-// restore leaves it.
+// the last read refuses with P321's last-read form (P370), nothing is opened,
+// and the replica is as restore leaves it.
 func TestRekeyLastReadStartTime(t *testing.T) {
 	r := newPromoteRig(t)
 	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
@@ -655,8 +655,8 @@ func TestRekeyLastReadStartTime(t *testing.T) {
 	})
 	d := r.run(r.params(proto.PromotePlanned))
 	r.wantFailed(d, "")
-	if want := fmt.Sprintf(wantBootChanged, r.source); d.Error != want {
-		t.Fatalf("promote error %q\nwant P321 %q", d.Error, want)
+	if want := fmt.Sprintf(wantBootChangedLast, r.source); d.Error != want {
+		t.Fatalf("promote error %q\nwant P370 %q", d.Error, want)
 	}
 	if got := r.ev.logged("dipindah ke kunci promote yang baru"); !got {
 		t.Error("the re-key did not happen before the last read")
