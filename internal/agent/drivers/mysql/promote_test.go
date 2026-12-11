@@ -40,6 +40,10 @@ type promoteRig struct {
 	reg             *commands.Registry
 	ev              *jobEvents
 	replicaServerID string
+	// nonce is the lock nonce the default marker names; restoreMarker puts
+	// the marked read back as it was before the rig.
+	nonce         string
+	restoreMarker func()
 }
 
 func newPromoteRig(t *testing.T) *promoteRig {
@@ -72,6 +76,11 @@ func newPromoteRigOpts(t *testing.T, opts testmysql.Options) *promoteRig {
 	if err := r.rdb.QueryRow("SELECT @@global.server_uuid").Scan(&r.replicaServerID); err != nil {
 		t.Fatal(err)
 	}
+	// Every old master of the rig, real or faked, is locked for this
+	// candidate with a fresh nonce and no start lock, unless a test says
+	// otherwise (SetReadPeerMarked).
+	r.nonce, r.restoreMarker = mysql.SetDefaultMarker(r.replicaServerID)
+	t.Cleanup(r.restoreMarker)
 	return r
 }
 

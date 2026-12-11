@@ -57,10 +57,18 @@ func (m *markedReads) count() int {
 	return m.calls
 }
 
-func fakeMarked(t *testing.T, st mysql.PeerState) *markedReads {
+// fakeMarked fakes the marked read that clearAfterPromote makes of the old
+// master: only while r's promote record cannot be read (the state that read
+// is for). Every other marked read of the run, the planned run's own reads of
+// the old master, is the one in force before (the rig's default marker).
+func fakeMarked(t *testing.T, r *promoteRig, st mysql.PeerState) *markedReads {
 	t.Helper()
 	m := &markedReads{state: st}
-	t.Cleanup(mysql.SetReadPeerMarked(func(_ context.Context, c proto.PeerCred, _ time.Duration, _ string) mysql.PeerState {
+	passOn := mysql.CurrentReadPeerMarked()
+	t.Cleanup(mysql.SetReadPeerMarked(func(ctx context.Context, c proto.PeerCred, d time.Duration, sign string) mysql.PeerState {
+		if _, _, err := r.d.Pins().ReadPromoting(); err == nil {
+			return passOn(ctx, c, d, sign)
+		}
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.calls++
@@ -196,7 +204,7 @@ func TestFinishPromoteListUnreadableP327ThenRepeatClears(t *testing.T) {
 func TestFinishPromoteRecordUnreadableSpendsMarkerNonce(t *testing.T) {
 	r := lockedRig(t)
 	r.leaveUnreadable(t)
-	fm := fakeMarked(t, markedAs(lockFor(r.replicaServerID, nonceA)))
+	fm := fakeMarked(t, r, markedAs(lockFor(r.replicaServerID, nonceA)))
 	res := promoteResult(t, r.run(r.params(proto.PromotePlanned)))
 	r.wantPromoted(res, proto.PromotePlanned)
 	if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != nonceA {
@@ -214,7 +222,7 @@ func TestFinishPromoteRecordUnreadableSpendsMarkerNonce(t *testing.T) {
 func TestFinishPromoteRecordUnreadableNobodyClears(t *testing.T) {
 	r := lockedRig(t)
 	r.leaveUnreadable(t)
-	fm := fakeMarked(t, markedAs(mysql.PromoteMarker{Kind: mysql.MarkerNobody}))
+	fm := fakeMarked(t, r, markedAs(mysql.PromoteMarker{Kind: mysql.MarkerNobody}))
 	r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
 	r.wantCleared(t)
 	for name, m := range map[string]mysql.PromoteMarker{
@@ -241,7 +249,7 @@ func TestFinishPromoteRecordUnreadableOldMasterUnreadableP328(t *testing.T) {
 	r := lockedRig(t)
 	r.leaveUnreadable(t)
 	const down = "127.0.0.1:1: connection refused"
-	fm := fakeMarked(t, mysql.PeerState{Err: down})
+	fm := fakeMarked(t, r, mysql.PeerState{Err: down})
 	d := r.run(r.params(proto.PromotePlanned))
 	if d.OK {
 		t.Fatal("promote succeeded with the old master unreachable and the record unreadable")
@@ -459,7 +467,7 @@ const otherOld = "10.9.9.9:3306"
 func promotedFromM1(t *testing.T) (*promoteRig, *markedReads) {
 	t.Helper()
 	r := lockedRig(t)
-	fm := fakeMarked(t, markedAs(mysql.PromoteMarker{Kind: mysql.MarkerAbsent}))
+	fm := fakeMarked(t, r, markedAs(mysql.PromoteMarker{Kind: mysql.MarkerAbsent}))
 	r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
 	return r, fm
 }

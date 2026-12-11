@@ -511,6 +511,10 @@ func superStoredOn(ctx context.Context, db *sql.DB) bool {
 type oldRead struct {
 	st          PeerState
 	own, behind string
+	// marked: st is a marked read (readPeerMarkedFn), taken under the
+	// first-opening rule; verifyOldSource then checks and carries its
+	// marker.
+	marked bool
 }
 
 // compareWithOld computes own and behind (oldRead) on this server's
@@ -565,7 +569,19 @@ func (d *Driver) lockedVerdict(j *jobs.Job, db *sql.DB, p proto.PromoteParams, a
 		}
 		return false, nil, &commands.ParamError{Msg: divergedText(ownWritesHead(key, own, !NoWrites(st.ReadOnly, st.SuperReadOnly)), done)}
 	}
-	st := readPeer(ctx, p.OldSource, peerTimeout)
+	// The rule is chosen by this server's state, before the old master is
+	// read (spec 5.2). Under the finishing rule the read is today's.
+	rule, _, err := d.markerRuleFor(p)
+	if err != nil {
+		return false, nil, err
+	}
+	marked := rule == ruleFirstOpening
+	var st PeerState
+	if marked {
+		st = readPeerMarkedFn(ctx, p.OldSource, markedReadTimeout, "")
+	} else {
+		st = readPeer(ctx, p.OldSource, peerTimeout)
+	}
 	if !st.Reachable {
 		return false, nil, verifyOldRefusal(key, st)
 	}
@@ -583,10 +599,18 @@ func (d *Driver) lockedVerdict(j *jobs.Job, db *sql.DB, p proto.PromoteParams, a
 		return false, nil, &commands.ParamError{Msg: divergedText(ownWritesHead(key, own, true), done)}
 	case own == "" && appsLocked:
 		return false, nil, &commands.ParamError{Msg: textPromoteAppsLocked}
-	case own == "":
-		return false, &oldRead{st: st, own: own, behind: behind}, nil
-	case behind != "":
+	case own != "" && behind != "":
 		return false, nil, &commands.ParamError{Msg: textOwnBehind(key, own, behind)}
+	}
+	// The old master is locked: under the first-opening rule its marker
+	// must name this server, before anything opens.
+	if marked {
+		if err := d.firstOpeningRead(ctx, db, st, key, false); err != nil {
+			return false, nil, err
+		}
+	}
+	if own == "" {
+		return false, &oldRead{st: st, own: own, behind: behind, marked: marked}, nil
 	}
 	j.Logf("warn", "server ini memuat transaksi yang tidak ada di master lama %s (%s), sudah menerapkan semua transaksi "+
 		"master lama itu, dan master lama itu terkunci: server ini sudah menjadi master; tulis dibuka dan promote dilanjutkan",
@@ -1062,7 +1086,7 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 	if rs == nil {
 		return 0, "", &commands.ParamError{Msg: textNoChannel}
 	}
-	planned, err := d.verifyOldSource(j, db, p, pre)
+	planned, firstMarker, err := d.verifyOldSource(j, db, p, pre)
 	if err != nil {
 		return 0, "", err
 	}
@@ -1170,7 +1194,7 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 	}
 	defer sc.Close()
 	if planned {
-		if err := d.recheckOldSource(j, db, p, lockBy); err != nil {
+		if err := d.recheckOldSource(j, db, p, lockBy, firstMarker); err != nil {
 			return 0, "", restore(err)
 		}
 	} else if perr := probePeer(ctx, p.OldSource.Host, p.OldSource.Port, peerTimeout); perr == nil {
@@ -1295,51 +1319,99 @@ const textHeldExit = "Replikasi server ini ditahan; jalan keluarnya ada di halam
 
 // verifyOldSource is step 2. planned reports whether this is a planned
 // promotion, whose old master step 4 reads again; an emergency one
-// whose old master answers is refused.
-func (d *Driver) verifyOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams, pre *oldRead) (planned bool, err error) {
+// whose old master answers is refused. first is the marker this planned
+// run read under the first-opening rule (nil under the finishing rule and
+// in an emergency): recheckOldSource compares its last read with it.
+func (d *Driver) verifyOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams, pre *oldRead) (planned bool, first *promoteMarker, err error) {
 	ctx := j.Context()
 	old := p.OldSource
 	key := peerKey(old)
 	if p.Mode == proto.PromoteEmergency {
 		answered, err := probeOldSource(j, old)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if !answered {
 			connected, channel, state, err := receiverConnected(ctx, db)
 			if err != nil {
-				return false, err
+				return false, nil, err
 			}
 			if !channel {
-				return false, &commands.ParamError{Msg: textNoChannel}
+				return false, nil, &commands.ParamError{Msg: textNoChannel}
 			}
 			if connected {
-				return false, &commands.ParamError{Msg: fmt.Sprintf(
+				return false, nil, &commands.ParamError{Msg: fmt.Sprintf(
 					"master lama %s tidak menjawab dari agent, tetapi thread IO replika ini masih tersambung ke master; promote darurat ditolak", key)}
 			}
 			j.Logf("warn", "master lama %s tidak terjangkau dan thread IO replika tidak tersambung (%s): promote darurat dilanjutkan", key, state)
-			return false, nil
+			return false, nil, nil
 		}
-		return false, oldMasterAlive(key)
+		return false, nil, oldMasterAlive(key)
 	}
-	if pre != nil {
+	// The rule is chosen by state again, whatever lockedVerdict chose.
+	rule, _, err := d.markerRuleFor(p)
+	if err != nil {
+		return true, nil, err
+	}
+	marked := rule == ruleFirstOpening
+	if pre != nil && (pre.marked || !marked) {
 		// Step 1 read the old master and compared the sets
 		// (lockedVerdict): not read again here.
 		if err := verifyOldRefusal(key, pre.st); err != nil {
-			return false, err
+			return false, nil, err
+		}
+		if marked {
+			if first, err = d.firstOpeningMarker(ctx, db, pre.st, key); err != nil {
+				return false, nil, err
+			}
 		}
 		j.Logf("info", "master lama %s menjawab dan read-only", key)
 		if pre.behind != "" {
-			return true, behindRefusal(key, pre.behind)
+			return true, first, behindRefusal(key, pre.behind)
 		}
-		return true, nil
+		return true, first, nil
 	}
-	st := readPeer(ctx, old, peerTimeout)
+	var st PeerState
+	if marked {
+		st = readPeerMarkedFn(ctx, old, markedReadTimeout, "")
+	} else {
+		st = readPeer(ctx, old, peerTimeout)
+	}
 	if err := verifyOldRefusal(key, st); err != nil {
-		return false, err
+		return false, nil, err
+	}
+	if marked {
+		if first, err = d.firstOpeningMarker(ctx, db, st, key); err != nil {
+			return false, nil, err
+		}
 	}
 	j.Logf("info", "master lama %s menjawab dan read-only", key)
-	return true, caughtUp(ctx, db, key, st.GTIDExecuted)
+	return true, first, caughtUp(ctx, db, key, st.GTIDExecuted)
+}
+
+// firstOpeningRead is firstOpeningCheck with this server's own server_uuid,
+// read now. An unreadable server_uuid refuses (nothing is changed).
+func (d *Driver) firstOpeningRead(ctx context.Context, db *sql.DB, st PeerState, key string, lastRead bool) error {
+	_, err := d.firstOpeningRun(ctx, db, st, key, lastRead)
+	return err
+}
+
+// firstOpeningMarker is firstOpeningRead that also returns the marker the
+// read passed on.
+func (d *Driver) firstOpeningMarker(ctx context.Context, db *sql.DB, st PeerState, key string) (*promoteMarker, error) {
+	return d.firstOpeningRun(ctx, db, st, key, false)
+}
+
+func (d *Driver) firstOpeningRun(ctx context.Context, db *sql.DB, st PeerState, key string, lastRead bool) (*promoteMarker, error) {
+	self, err := selfServerUUID(ctx, db)
+	if err != nil {
+		return nil, fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)
+	}
+	if err := d.firstOpeningCheck(st, self, key, lastRead); err != nil {
+		return nil, err
+	}
+	m := st.MarkerA
+	return &m, nil
 }
 
 // probeOldSource is the emergency check's probes of the old master
@@ -1448,7 +1520,7 @@ func behindRefusal(key, missing string) error {
 // recheckOldSource is step 4: the lock's end (lockBy, this server's
 // clock) is not too close and the old master is still read-only with
 // nothing this server lacks.
-func (d *Driver) recheckOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lockBy *time.Time) error {
+func (d *Driver) recheckOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lockBy *time.Time, first *promoteMarker) error {
 	ctx := j.Context()
 	key := peerKey(p.OldSource)
 	if lockBy != nil && lockBy.Sub(d.now()) < promoteLockMargin {
@@ -1460,11 +1532,45 @@ func (d *Driver) recheckOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams
 	}
 	// The last read before writes are opened, under the candidate's sign:
 	// the sign of the old master's own unlock is read first (ReadPeerSign).
-	st := readPeerSign(ctx, p.OldSource, peerTimeout, signPromoteUnlock)
+	rule, _, err := d.markerRuleFor(p)
+	if err != nil {
+		return err
+	}
+	marked := rule == ruleFirstOpening
+	var st PeerState
+	if marked {
+		st = readPeerMarkedFn(ctx, p.OldSource, markedReadTimeout, signPromoteUnlock)
+	} else {
+		st = readPeerSign(ctx, p.OldSource, peerTimeout, signPromoteUnlock)
+	}
 	if err := recheckOldRefusal(key, st); err != nil {
 		return err
 	}
+	if marked {
+		if err := d.recheckMarker(ctx, db, st, key, first); err != nil {
+			return err
+		}
+	}
 	return caughtUp(ctx, db, key, st.GTIDExecuted)
+}
+
+// recheckMarker is the last read's marker rule under the first-opening
+// rule: an unreadable marker is P307 (last form); any change from the
+// marker the earlier read passed on (first) is P306; then the whole of the
+// rule again (the last read decides alone when no earlier marker was kept).
+func (d *Driver) recheckMarker(ctx context.Context, db *sql.DB, st PeerState, key string, first *promoteMarker) error {
+	last, err := st.markerReadable()
+	if err != nil {
+		return markerUnread(key, err, true)
+	}
+	self, err := selfServerUUID(ctx, db)
+	if err != nil {
+		return fmt.Errorf("%w; promote dibatalkan", err)
+	}
+	if first != nil && last != *first {
+		return &commands.ParamError{Msg: fmt.Sprintf(textMarkerChanged, key, markerDescr(*first, self), markerDescr(last, self))}
+	}
+	return d.firstOpeningCheck(st, self, key, true)
 }
 
 // relayPending is what of the relay log's retrieved set this server has

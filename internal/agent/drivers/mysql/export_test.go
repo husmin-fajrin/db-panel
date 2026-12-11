@@ -179,23 +179,38 @@ var (
 // (readPeerSign) is answered by f too, with SignHeld false, so that a
 // test of a promote that fakes the old master keeps faking it.
 func SetReadPeer(f func(context.Context, proto.PeerCred, time.Duration) PeerState) (restore func()) {
-	old, oldSign := readPeer, readPeerSign
+	old, oldSign, oldMarked := readPeer, readPeerSign, readPeerMarkedFn
 	readPeer = f
 	readPeerSign = func(ctx context.Context, c proto.PeerCred, d time.Duration, _ string) PeerState {
 		st := f(ctx, c, d)
 		st.SignHeld, st.SignHolder = false, 0
 		return st
 	}
-	return func() { readPeer, readPeerSign = old, oldSign }
+	// The marked read of a faked peer is the fake's state with the default
+	// marker (SetDefaultMarker) unless the fake says something of its own.
+	readPeerMarkedFn = func(ctx context.Context, c proto.PeerCred, d time.Duration, _ string) PeerState {
+		st := f(ctx, c, d)
+		st.SignHeld, st.SignHolder = false, 0
+		return withFakeMarker(st)
+	}
+	return func() { readPeer, readPeerSign, readPeerMarkedFn = old, oldSign, oldMarked }
 }
 
 // SetReadPeerSign replaces how the driver reads another server's globals
 // together with one of its signs (the old master's last read before
 // writes are opened).
 func SetReadPeerSign(f func(context.Context, proto.PeerCred, time.Duration, string) PeerState) (restore func()) {
-	old := readPeerSign
+	old, oldMarked := readPeerSign, readPeerMarkedFn
 	readPeerSign = f
-	return func() { readPeerSign = old }
+	// A marked read that asks for a sign is the sign read of the fake; one
+	// that asks for none stays what it was.
+	readPeerMarkedFn = func(ctx context.Context, c proto.PeerCred, d time.Duration, sign string) PeerState {
+		if sign == "" {
+			return oldMarked(ctx, c, d, sign)
+		}
+		return withFakeMarker(f(ctx, c, d, sign))
+	}
+	return func() { readPeerSign, readPeerMarkedFn = old, oldMarked }
 }
 
 // The intent signs and their texts.
@@ -1171,6 +1186,12 @@ func SetReadPeerMarked(f func(context.Context, proto.PeerCred, time.Duration, st
 	return func() { readPeerMarkedFn = old }
 }
 
+// CurrentReadPeerMarked is the marked read now in force, for a test that
+// answers only some of the reads itself and passes the others on.
+func CurrentReadPeerMarked() func(context.Context, proto.PeerCred, time.Duration, string) PeerState {
+	return readPeerMarkedFn
+}
+
 // ClearHoldAndPromotingUnread is clearHoldAndPromotingUnread.
 func (p *Pins) ClearHoldAndPromotingUnread(spend string) error {
 	return p.clearHoldAndPromotingUnread(spend)
@@ -1202,4 +1223,62 @@ func SetMarkPromote(f func(ctx context.Context, db *sql.DB, name string) error) 
 // replacement made with SetMarkPromote to call through.
 func (d *Driver) RealMarkPromote(ctx context.Context, db *sql.DB, name string) error {
 	return markPromote(ctx, db, d.liftGate(), name, d.markLogf)
+}
+
+// The candidate's rule selector and first-opening rule (promote_marker_rules.go).
+type MarkerRule = markerRule
+
+const (
+	RuleFirstOpening = ruleFirstOpening
+	RuleFinishing    = ruleFinishing
+)
+
+// MarkerRuleFor is markerRuleFor.
+func (d *Driver) MarkerRuleFor(p proto.PromoteParams) (MarkerRule, Promoting, error) {
+	return d.markerRuleFor(p)
+}
+
+// FirstOpeningCheck is firstOpeningCheck.
+func (d *Driver) FirstOpeningCheck(st PeerState, selfUUID, key string, lastRead bool) error {
+	return d.firstOpeningCheck(st, selfUUID, key, lastRead)
+}
+
+// The default marker of the fake old masters (the tests' "lock marker for
+// me, a fresh nonce, no start lock"): the candidate's server_uuid and the
+// nonce every default read reports.
+var fakeMarker struct{ uuid, nonce string }
+
+// withFakeMarker gives a fake peer's state the default marker when the test
+// did not say anything about the marker (no account name).
+func withFakeMarker(st PeerState) PeerState {
+	if !st.Reachable || st.MarkerErr != nil || st.MarkerUser != "" || fakeMarker.uuid == "" {
+		return st
+	}
+	st.MarkerUser = "dbpanel_repl@%"
+	st.MarkerA = promoteMarker{Kind: markerLock, UUID: markerUUID(fakeMarker.uuid), Nonce: fakeMarker.nonce}
+	st.MarkerC = st.MarkerA
+	return st
+}
+
+// SetDefaultMarker makes every old master read through the driver, real or
+// faked with SetReadPeer or SetReadPeerSign, name the candidate with
+// serverUUID and a fresh nonce, unless the master really holds a marker or
+// the test sets its own marked read (SetReadPeerMarked). It returns the nonce
+// and the function that restores the earlier reads.
+func SetDefaultMarker(serverUUID string) (nonce string, restore func()) {
+	n, err := newLockNonce()
+	if err != nil {
+		panic(err)
+	}
+	old, oldFn := fakeMarker, readPeerMarkedFn
+	fakeMarker.uuid, fakeMarker.nonce = serverUUID, n
+	readPeerMarkedFn = func(ctx context.Context, c proto.PeerCred, timeout time.Duration, sign string) PeerState {
+		st := readPeerMarked(ctx, c, timeout, sign)
+		if st.Reachable && st.MarkerErr == nil && st.MarkerA.Kind == markerAbsent && st.MarkerC.Kind == markerAbsent {
+			st.MarkerA = promoteMarker{Kind: markerLock, UUID: markerUUID(serverUUID), Nonce: n}
+			st.MarkerC = st.MarkerA
+		}
+		return st
+	}
+	return n, func() { fakeMarker, readPeerMarkedFn = old, oldFn }
 }
