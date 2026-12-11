@@ -87,9 +87,9 @@ func (d *Driver) endLoad() { d.loadsRunning.Add(-1) }
 // checkLoadMarker is the step: it reads the marker of the server db is
 // connected to and resets a lock marker or an unreadable one to dbp-nobody;
 // on success it removes the record for gen (an empty gen removes whatever
-// stands). On a master with no lock file no marker at all is reset as well
-// (root's set-role away from quarantined, review W5 I-1). The caller holds
-// promoteMu. A master that holds a promote lock
+// stands). No marker at all is reset as well on a master with no lock file,
+// and for a set-role record (SetRoleMarkerPending) on any role (reviews W5
+// I-1, W6 rr1-1). The caller holds promoteMu. A master that holds a promote lock
 // file is left alone, record and marker (the lock's own marker is the
 // agent's); the lock file is read under the same flock the write takes.
 func (d *Driver) checkLoadMarker(ctx context.Context, db *sql.DB, gen string) error {
@@ -112,11 +112,15 @@ func (d *Driver) checkLoadMarker(ctx context.Context, db *sql.DB, gen string) er
 	m, rerr := readOwnMarkerFn(rctx, db)
 	cancel()
 	_, noAccount := rerr.(errNoReplAccount)
-	// On a master with no lock file an absent marker is written over too:
-	// the record there is root's set-role away from quarantined (review W5
-	// I-1), whose own step writes over it, and an absent marker beside a
-	// live record of a candidate lets that candidate finish.
-	settled := rerr == nil && (m.Kind == markerNobody || m.Kind == markerAbsent && !master)
+	// An absent marker is written over too on a master with no lock file
+	// (review W5 I-1: beside a live record of a candidate it lets that
+	// candidate finish) and, whatever the role, for a set-role record (W6
+	// rr1-1): the step then does what root's set-role away from quarantined
+	// does itself (ResetMarkerBeforeRoleChange), so P343's retry ends with
+	// dbp-nobody. A load's record keeps the after-load rule (task C7b): an
+	// absent marker is left alone.
+	overAbsent := master || IsRoleMarkerRecord(gen)
+	settled := rerr == nil && (m.Kind == markerNobody || m.Kind == markerAbsent && !overAbsent)
 	if !noAccount && !settled {
 		var err error
 		if master {

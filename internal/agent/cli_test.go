@@ -3795,22 +3795,42 @@ func TestRootSetRoleFromQuarantinedResetsMarker(t *testing.T) {
 			}
 		})
 	}
-	t.Run("nobody or none: a read, no lift", func(t *testing.T) {
-		for _, marker := range []string{"dbp-nobody", ""} {
-			r := newRig(t, marker)
-			code, out, errOut := runSetRole("ya\n", "set-role", "replica", "--dir", r.dir)
-			if code != 0 || role(r.dir) != "replica" {
-				t.Fatalf("marker %q: code %d, role %q, out %q, err %q", marker, code, role(r.dir), out, errOut)
+	t.Run("nobody: a read, no lift", func(t *testing.T) {
+		r := newRig(t, "dbp-nobody")
+		code, out, errOut := runSetRole("ya\n", "set-role", "replica", "--dir", r.dir)
+		if code != 0 || role(r.dir) != "replica" {
+			t.Fatalf("code %d, role %q, out %q, err %q", code, role(r.dir), out, errOut)
+		}
+		if got := markerOf(t, r.db); got != "dbp-nobody" {
+			t.Errorf("marker after set-role = %q; want dbp-nobody", got)
+		}
+		if _, err := os.Stat(r.lift); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("lift lock file touched (%v) for a marker that needed no write", err)
+		}
+		flagsOn(t, r.db)
+	})
+	// No marker at all is written over, through the lift gate, for every
+	// target role (review W5 I-1): a candidate's live record that is not
+	// re-keyed would pass beside it.
+	for _, to := range []string{"replica", "master", "unassigned"} {
+		t.Run("none to "+to+": dbp-nobody through the lift gate", func(t *testing.T) {
+			r := newRig(t, "")
+			code, out, errOut := runSetRole("ya\n", "set-role", to, "--dir", r.dir)
+			if code != 0 || role(r.dir) != to && to != "unassigned" {
+				t.Fatalf("code %d, role %q, out %q, err %q", code, role(r.dir), out, errOut)
 			}
-			if got := markerOf(t, r.db); got != marker {
-				t.Errorf("marker %q after set-role = %q", marker, got)
+			if got := markerOf(t, r.db); got != "dbp-nobody" {
+				t.Errorf("marker after set-role = %q; want dbp-nobody", got)
 			}
-			if _, err := os.Stat(r.lift); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("marker %q: lift lock file touched (%v) for a marker that needed no write", marker, err)
+			if _, err := os.Stat(r.lift); err != nil {
+				t.Errorf("lift lock file: %v; the write must go through the lift gate", err)
 			}
 			flagsOn(t, r.db)
-		}
-	})
+			if _, err := os.Stat(filepath.Join(r.dir, mysql.LoadMarkerPendingFile)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("record left after a write: %v", err)
+			}
+		})
+	}
 	t.Run("cannot be replaced: role changes, record left, P343", func(t *testing.T) {
 		r := newRig(t, lockName)
 		setVar(t, &cliMySQLHost, func(string) (mysql.Host, error) { return nil, errors.New("tidak ada akun admin (test)") })
@@ -3826,6 +3846,13 @@ func TestRootSetRoleFromQuarantinedResetsMarker(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(r.dir, mysql.LoadMarkerPendingFile)); err != nil {
 			t.Errorf("no record for the guard: %v", err)
+		}
+		// A set-role record (review W6 rr1-1): the guard's retry writes
+		// dbp-nobody over an absent marker on this replica too.
+		if rp, err := mysql.LoadPins(r.dir); err != nil {
+			t.Error(err)
+		} else if gen, _, err := rp.LoadMarkerPending(); err != nil || !mysql.IsRoleMarkerRecord(gen) {
+			t.Errorf("record %q (%v); want a set-role record", gen, err)
 		}
 		if got := markerOf(t, r.db); got != lockName {
 			t.Errorf("marker = %q; want it untouched", got)

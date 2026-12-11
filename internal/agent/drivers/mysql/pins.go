@@ -1327,11 +1327,35 @@ func (p *Pins) dropQuarantineKeepsMarker() error {
 // that a load that began after a reader read the record is never erased by
 // it.
 func (p *Pins) SetLoadMarkerPending() (gen string, err error) {
+	return p.setMarkerPending("")
+}
+
+// roleRecordPrefix starts the generation of a record written by root's
+// set-role away from quarantined (SetRoleMarkerPending). An older agent
+// reads it as any other generation.
+const roleRecordPrefix = "role-"
+
+// SetRoleMarkerPending is SetLoadMarkerPending for root's set-role away
+// from quarantined when its marker step failed (review W6 rr1-1): the
+// generation starts with roleRecordPrefix, so that the agent's step for
+// this record does what set-role's own step does and writes dbp-nobody over
+// an absent marker too, whatever the role (IsRoleMarkerRecord).
+func (p *Pins) SetRoleMarkerPending() (gen string, err error) {
+	return p.setMarkerPending(roleRecordPrefix)
+}
+
+// IsRoleMarkerRecord is whether gen is the generation of a record written
+// by SetRoleMarkerPending.
+func IsRoleMarkerRecord(gen string) bool { return strings.HasPrefix(gen, roleRecordPrefix) }
+
+// setMarkerPending writes the record with a new generation that starts
+// with prefix.
+func (p *Pins) setMarkerPending(prefix string) (gen string, err error) {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		return "", fmt.Errorf("buat nomor catatan: %w", err)
 	}
-	gen = hex.EncodeToString(b)
+	gen = prefix + hex.EncodeToString(b)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := writePin(p.path(LoadMarkerPendingFile), gen); err != nil {

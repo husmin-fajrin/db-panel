@@ -86,7 +86,13 @@ func TestSetRoleUnpairedP343NamesPairing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, pending, err := p.LoadMarkerPending(); err != nil || !pending {
+	gen, pending, err := p.LoadMarkerPending()
+	if err != nil || !pending {
 		t.Errorf("load marker record: pending %v, err %v; want it written", pending, err)
+	}
+	// The record is set-role's (review W6 rr1-1): the agent's retry then
+	// writes over an absent marker on this replica too.
+	if !mysql.IsRoleMarkerRecord(gen) {
+		t.Errorf("record %q is not a set-role record", gen)
 	}
 }

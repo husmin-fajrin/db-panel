@@ -322,25 +322,42 @@ func TestSetRoleAbsentMarkerRefusesFinishing(t *testing.T) {
 	}
 }
 
-// TestLoadMarkerRetryOnMasterWritesOverAbsent (review W5 I-1): when root's
-// set-role master could not replace the marker, the record it wrote makes the
-// agent's guard repeat the step (checkLoadMarker). On a master with no lock
-// file that step writes dbp-nobody over an absent marker too, as the set-role
-// step does, and removes the record; on a replica an absent marker is left
-// alone (a load's step, spec 5.3 item 5, unchanged).
+// TestLoadMarkerRetryOnMasterWritesOverAbsent (review W5 I-1, W6 rr1-1): the
+// agent's guard repeats the marker step (checkLoadMarker) for the record that
+// stands. A set-role record (root's set-role away from quarantined could not
+// replace the marker) gets what set-role itself does: dbp-nobody over an
+// absent marker, whatever the role. A load's record keeps the after-load
+// rule (task C7b): an absent marker is left alone, except on a master with no
+// lock file. The record is removed either way.
 func TestLoadMarkerRetryOnMasterWritesOverAbsent(t *testing.T) {
 	for _, c := range []struct {
 		role  string
+		set   bool // a set-role record, else a load's
 		write bool
-	}{{"master", true}, {"replica", false}} {
-		t.Run(c.role, func(t *testing.T) {
+	}{
+		{"master", false, true}, {"master", true, true},
+		{"replica", false, false}, {"replica", true, true},
+		{"unassigned", false, false}, {"unassigned", true, true},
+	} {
+		kind := "load record"
+		if c.set {
+			kind = "set-role record"
+		}
+		t.Run(c.role+"/"+kind, func(t *testing.T) {
 			p := mustPins(t)
 			if err := p.SetRole(c.role); err != nil {
 				t.Fatal(err)
 			}
-			gen, err := p.SetLoadMarkerPending()
+			setRecord := p.SetLoadMarkerPending
+			if c.set {
+				setRecord = p.SetRoleMarkerPending
+			}
+			gen, err := setRecord()
 			if err != nil {
 				t.Fatal(err)
+			}
+			if IsRoleMarkerRecord(gen) != c.set {
+				t.Fatalf("record %q: set-role record %v, want %v", gen, !c.set, c.set)
 			}
 			oldRead := readOwnMarkerFn
 			readOwnMarkerFn = func(context.Context, *sql.DB) (promoteMarker, error) { return promoteMarker{Kind: markerAbsent}, nil }
