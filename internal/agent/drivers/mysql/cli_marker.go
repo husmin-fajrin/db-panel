@@ -12,15 +12,17 @@ import (
 // stands (a planned promotion's, or an earlier lock-master's) is returned
 // with stands true and the marker, the flags and the lock are not touched;
 // a lock file that cannot be read is readErr, also untouched; else the
-// marker becomes dbp-nobody, lifting super_read_only through a lift gate on
-// liftLock only when the server reads it ON (read_only stays ON). err is why
+// marker is read (ensureNobodyCLI): dbp-nobody, or a server with no account,
+// costs no write and no lift; any other marker becomes dbp-nobody, lifting
+// super_read_only through a lift gate on liftLock only when the server reads
+// it ON (read_only stays ON). err is why
 // the marker could not be replaced: the caller still locks. A server with no
 // dbpanel_repl account has no marker: err is nil (orphan privilege rows for a
 // dbp- schema are removed first; rows that cannot be, are an error).
 // It runs on a context of its own, so that an interrupt never leaves a lift
 // half done.
 func LockMasterMarker(ctx context.Context, db *sql.DB, pins *Pins, liftLock string) (cur PromoteLock, stands bool, readErr, err error) {
-	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget)
+	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget+markerStartTimeBudget)
 	defer cancel()
 	return markNobodyIfUnlockedFlock(mctx, db, pins, newLiftGate(liftLock), func(string, string, ...any) {}, false, true)
 }
@@ -54,7 +56,7 @@ func LockMasterWriteLock(ctx context.Context, db *sql.DB, pins *Pins, liftLock s
 	g := newLiftGate(liftLock)
 	logf := func(string, string, ...any) {}
 	cur, written, err = pins.WriteLockIfNoneMarked(l, func(*PromoteLock) (func(), error) {
-		markErr = ensureNobodyCLI(mctx, db, g, logf)
+		markErr = ensureNobodyCLI(mctx, db, g, logf, false)
 		return nil, nil
 	})
 	return cur, written, markErr, err
@@ -62,15 +64,16 @@ func LockMasterWriteLock(ctx context.Context, db *sql.DB, pins *Pins, liftLock s
 
 // ensureNobodyCLI reads the marker and writes dbp-nobody unless it is that,
 // or none (no account, nothing to clear), under the caller's flock. A marker
-// that cannot be read is written over, as a lock marker is.
-func ensureNobodyCLI(ctx context.Context, db *sql.DB, g *liftGate, logf func(level, format string, args ...any)) error {
+// that cannot be read is written over, as a lock marker is; privilege rows
+// left without an account (errOrphanMarker) are removed by markNobodyCLI.
+func ensureNobodyCLI(ctx context.Context, db *sql.DB, g *liftGate, logf func(level, format string, args ...any), noLift bool) error {
 	rctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
 	m, err := readOwnMarkerFn(rctx, db)
 	cancel()
 	if _, none := err.(errNoReplAccount); none || (err == nil && m.Kind != markerLock) {
 		return nil
 	}
-	return markNobodyCLI(ctx, db, g, logf, false)
+	return markNobodyCLI(ctx, db, g, logf, noLift)
 }
 
 // readOwnMarkerFn is readOwnMarker; tests replace it.

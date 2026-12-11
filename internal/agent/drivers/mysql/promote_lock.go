@@ -1736,7 +1736,8 @@ func (d *Driver) markNobodyIfUnlockedOpt(ctx context.Context, db *sql.DB, noLift
 // caller that has no Driver (root's lock-master and unlock-master): under
 // pins' flock it reads the lock file; a lock that stands is returned with
 // stands true and nothing written; a lock file that cannot be read is
-// readErr and nothing is written; else dbp-nobody is written through gate g.
+// readErr and nothing is written; else dbp-nobody is written through gate g
+// (with cli, only after reading the marker: ensureNobodyCLI).
 // err is the flock's or the write's. With cli, a server with no dbpanel_repl
 // account is the "nothing to clear" state: the privilege rows left for a dbp-
 // schema without an account are removed (clearOrphanMarkerRows), and when
@@ -1757,7 +1758,7 @@ func markNobodyIfUnlockedFlock(ctx context.Context, db *sql.DB, pins *Pins, g *l
 		return cur, true, nil, nil
 	}
 	if cli {
-		return PromoteLock{}, false, nil, markNobodyCLI(ctx, db, g, logf, noLift)
+		return PromoteLock{}, false, nil, ensureNobodyCLI(ctx, db, g, logf, noLift)
 	}
 	return PromoteLock{}, false, nil, markPromoteFn(ctx, db, g, nobodyMarkerName, logf, noLift)
 }

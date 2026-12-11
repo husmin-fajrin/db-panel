@@ -36,6 +36,12 @@ func flockHeld(t *testing.T, p *Pins) bool {
 // only after reading that no lock stands there; a lock that stands, or a lock
 // file that cannot be read, is never written over.
 func TestCLIMarkerStepsUnderFlock(t *testing.T) {
+	// The marker reads as a lock marker, which is written over.
+	oldRead := readOwnMarkerFn
+	readOwnMarkerFn = func(context.Context, *sql.DB) (promoteMarker, error) {
+		return promoteMarker{Kind: markerLock}, nil
+	}
+	t.Cleanup(func() { readOwnMarkerFn = oldRead })
 	type step struct {
 		name string
 		run  func(p *Pins) (stands bool, readErr, err error)
@@ -121,6 +127,60 @@ func TestCLIMarkerStepsUnderFlock(t *testing.T) {
 				t.Errorf("readErr=%v err=%v; want the unreadable lock file said, not taken for no lock", readErr, err)
 			}
 		})
+	}
+}
+
+// TestCLIMarkerStepsReadFirst (C8-M1): lock-master's and unlock-master's
+// marker steps read the marker first: dbp-nobody and a server with no
+// dbpanel_repl account cost no write and no lift; a lock marker, one that
+// cannot be read, and privilege rows left without an account (removed by
+// markNobodyCLI) go to the write.
+func TestCLIMarkerStepsReadFirst(t *testing.T) {
+	cases := []struct {
+		name  string
+		read  func() (promoteMarker, error)
+		write bool
+	}{
+		{"dbp-nobody", func() (promoteMarker, error) { return promoteMarker{Kind: markerNobody}, nil }, false},
+		{"no account", func() (promoteMarker, error) { return promoteMarker{}, errNoReplAccount{} }, false},
+		{"lock marker", func() (promoteMarker, error) { return promoteMarker{Kind: markerLock}, nil }, true},
+		{"orphan rows", func() (promoteMarker, error) { return promoteMarker{}, &errOrphanMarker{rows: 1} }, true},
+		{"unreadable", func() (promoteMarker, error) { return promoteMarker{}, errors.New("tidak terbaca") }, true},
+	}
+	steps := map[string]func(p *Pins) error{
+		"LockMasterMarker": func(p *Pins) error {
+			_, _, readErr, err := LockMasterMarker(context.Background(), (*sql.DB)(nil), p, filepath.Join(t.TempDir(), "lift.lock"))
+			return errors.Join(readErr, err)
+		},
+		"UnlockMasterMarker": func(p *Pins) error {
+			return UnlockMasterMarker(context.Background(), (*sql.DB)(nil), p, filepath.Join(t.TempDir(), "lift.lock"))
+		},
+	}
+	for name, run := range steps {
+		for _, c := range cases {
+			t.Run(name+"/"+c.name, func(t *testing.T) {
+				p := mustPins(t)
+				reads, writes := 0, 0
+				oldRead := readOwnMarkerFn
+				readOwnMarkerFn = func(context.Context, *sql.DB) (promoteMarker, error) {
+					reads++
+					if !flockHeld(t, p) {
+						t.Error("marker read outside the flock")
+					}
+					return c.read()
+				}
+				t.Cleanup(func() { readOwnMarkerFn = oldRead })
+				old := markPromoteFn
+				markPromoteFn = func(context.Context, *sql.DB, *liftGate, string, func(string, string, ...any), bool) error {
+					writes++
+					return nil
+				}
+				t.Cleanup(func() { markPromoteFn = old })
+				if err := run(p); err != nil || reads != 1 || (writes == 1) != c.write || writes > 1 {
+					t.Errorf("err=%v reads=%d writes=%d; want no error, one read, write=%v", err, reads, writes, c.write)
+				}
+			})
+		}
 	}
 }
 
