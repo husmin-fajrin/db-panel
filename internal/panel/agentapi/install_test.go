@@ -557,6 +557,10 @@ func TestInstallScriptPairRateLimited(t *testing.T) {
 	}{
 		{"dibatasi", 3, 3, p64, "Periksa token"},
 		{"token-ditolak", 1, 1, "Pairing gagal. Periksa token dan alamat panel, lalu ulangi.", ""},
+		// 4: the pairing failed after the panel answered; the agent named the
+		// exit (the token may be spent), so the script says nothing about
+		// running it again (P360).
+		{"sesudah-jawaban", 4, 4, "Pairing gagal setelah jawaban pairing diterima; ikuti petunjuk di atas.", "ulangi"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -565,6 +569,8 @@ func TestInstallScriptPairRateLimited(t *testing.T) {
 			fake := "#!/bin/sh\n"
 			if tc.exit == 3 {
 				fake += "echo '" + p64 + "' >&2\n"
+			} else if tc.exit == 4 {
+				fake += "echo 'pemasangan gagal: jawaban panel tidak lengkap. Buka halaman server ini di panel' >&2\n"
 			} else {
 				fake += "echo 'pemasangan gagal: token ditolak oleh panel' >&2\n"
 			}
@@ -595,7 +601,7 @@ main
 				t.Fatalf("exit %d, output %q; want exit %d with %q", code, out, tc.wantCode, tc.want)
 			}
 			if tc.nope != "" && strings.Contains(string(out), tc.nope) {
-				t.Fatalf("output %q names %q after a rate-limited pairing", out, tc.nope)
+				t.Fatalf("output %q names %q after a pairing that exited %d", out, tc.nope, tc.exit)
 			}
 			if strings.Contains(string(out), "systemctl") {
 				t.Fatalf("the script went on after a failed pairing: %q", out)

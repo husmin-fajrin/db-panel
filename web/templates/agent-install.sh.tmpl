@@ -139,6 +139,13 @@ UNIT
 	if [ "$rc" -eq 3 ]; then
 		exit 3
 	fi
+	# 4: the pairing failed after the panel answered; the agent said why,
+	# that the token may be spent, and what to do on the server's page.
+	# Running the same command again is no exit, so nothing says so.
+	if [ "$rc" -eq 4 ]; then
+		echo "Pairing gagal setelah jawaban pairing diterima; ikuti petunjuk di atas." >&2
+		exit 4
+	fi
 	if [ "$rc" -ne 0 ]; then
 		die "Pairing gagal. Periksa token dan alamat panel, lalu ulangi."
 	fi

@@ -219,8 +219,8 @@ func mainRun(args []string, stderr io.Writer) int {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		cfg, err := pairFromFile(ctx, *panelURL, filepath.Join(*dir, LocalPairTokenFile), *dir, "")
 		stop()
-		if errors.Is(err, ErrBadAgentAddr) {
-			return badAddrLocal(stderr)
+		if code, ok := localPairFailed(err, true, stderr); ok {
+			return code
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "pemasangan gagal: %s\n", panelText(err.Error(), maxPairErr))
@@ -1695,13 +1695,29 @@ func forgetAllReplicaPorts(stdout, stderr io.Writer) int {
 // other failures, whose advice names the token and the panel address.
 const exitPairRateLimited = 3
 
+// exitPairSpent is the exit status of "agent pair" for a failure after the
+// panel answered 200 (PairSpentError, ErrBadAgentAddr): the agent's text
+// says the token may be spent and names the exit, and the install script
+// adds no line telling to check the token and run it again.
+const exitPairSpent = 4
+
 // pairFailed reports a failed "agent pair" and returns its exit status: a
-// rate-limited request is P64 alone with exitPairRateLimited, anything
-// else "pemasangan gagal: <err>" with 1.
+// rate-limited request is P64 alone with exitPairRateLimited; a failure
+// after the panel answered is its cause (bounded) with P356 or P357 and
+// P358, or P346, with exitPairSpent; anything else "pemasangan gagal:
+// <err>" with 1.
 func pairFailed(err error, stderr io.Writer) int {
-	if errors.Is(err, ErrPanelRateLimited) {
+	var spent *PairSpentError
+	switch {
+	case errors.Is(err, ErrPanelRateLimited):
 		fmt.Fprintln(stderr, textPanelRateLimited)
 		return exitPairRateLimited
+	case errors.As(err, &spent):
+		fmt.Fprintf(stderr, "pemasangan gagal: %s. %s %s\n", panelText(spent.Cause.Error(), maxPairErr), spent.tokenText(), textPairSpentRemote)
+		return exitPairSpent
+	case errors.Is(err, ErrBadAgentAddr):
+		fmt.Fprintf(stderr, "pemasangan gagal: %s\n", err)
+		return exitPairSpent
 	}
 	fmt.Fprintf(stderr, "pemasangan gagal: %s\n", panelText(err.Error(), maxPairErr))
 	return 1
@@ -1714,6 +1730,27 @@ func pairFailed(err error, stderr io.Writer) int {
 func badAddrLocal(stderr io.Writer) int {
 	fmt.Fprintf(stderr, "pemasangan gagal: %s %s\n", textBadAddrBase, textBadAddrLocal)
 	return 1
+}
+
+// localPairFailed reports a failed pairing from the panel host's
+// local-pair-token file (mainRun, "agent pair --token-file") when it has a
+// text of its own there and returns 1 with ok true: P346, a failure after
+// the panel answered (its cause, P356 or P357, then the local exit), and,
+// with refused, the panel's refusal of the token (P359). The exit named is
+// install.sh run again: the server page's actions are not the panel host's.
+func localPairFailed(err error, refused bool, stderr io.Writer) (code int, ok bool) {
+	var spent *PairSpentError
+	switch {
+	case errors.Is(err, ErrBadAgentAddr):
+		return badAddrLocal(stderr), true
+	case errors.As(err, &spent):
+		fmt.Fprintf(stderr, "pemasangan gagal: %s. %s %s\n", panelText(spent.Cause.Error(), maxPairErr), spent.tokenText(), textBadAddrLocal)
+		return 1, true
+	case refused && errors.Is(err, errTokenRefused):
+		fmt.Fprintf(stderr, "pemasangan gagal: %s. %s\n", errTokenRefused, textTokenRefusedLocal)
+		return 1, true
+	}
+	return 0, false
 }
 
 func mainPair(args []string, stdout, stderr io.Writer) int {
@@ -1813,8 +1850,8 @@ func mainPairTokenFile(panelURL, path string, otherSource bool, agentAddr, dir s
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	cfg, err := pairFromFile(ctx, panelURL, path, dir, agentAddr)
-	if errors.Is(err, ErrBadAgentAddr) {
-		return badAddrLocal(stderr)
+	if code, ok := localPairFailed(err, false, stderr); ok {
+		return code
 	}
 	if err != nil {
 		return pairFailed(err, stderr)

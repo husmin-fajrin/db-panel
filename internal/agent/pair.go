@@ -68,6 +68,68 @@ const (
 		"berkas tokennya masih berisi token yang sudah terpakai."
 )
 
+// Texts of a pairing that failed after the panel answered 200
+// (PairSpentError, M3). By then a genuine panel has spent the token
+// (ConsumePairToken) and paired the server (MarkPaired), cutting an agent
+// paired before: running the same command again is refused, and a paired
+// server's page has no "Buat token baru" unless a re-pairing token is active.
+const (
+	// textPairSpentSure is P356 (not in the spec): the answer came from
+	// the panel whose key is pinned (--web-pin).
+	textPairSpentSure = "Panel sudah menerima token pairing ini, jadi token itu sudah terpakai dan perintah yang sama akan " +
+		"ditolak. Bila server ini sudah pernah terpasang, agent lamanya sudah diputus dari panel dan sertifikatnya tidak " +
+		"diterima lagi."
+	// textPairSpentMaybe is P357 (not in the spec): without a web pin the
+	// answer may come from something else (a wrong address, another panel
+	// with a CA other than the pinned one, a host on the path), which spent
+	// nothing.
+	textPairSpentMaybe = "Bila jawaban itu datang dari panel Anda, token pairing ini sudah terpakai dan perintah yang sama akan " +
+		"ditolak; bila server ini juga sudah pernah terpasang, agent lamanya sudah diputus dari panel dan sertifikatnya " +
+		"tidak diterima lagi."
+	// textPairSpentRemote is P358 (not in the spec): the exit from the
+	// server's page, true for a server paired now ("Pasang ulang agent";
+	// "Buat token baru" while a re-pairing token is active) and for one that
+	// is not ("Buat token baru" on its pairing card).
+	textPairSpentRemote = "Buka halaman server ini di panel: bila ada tombol Buat token baru, klik itu; bila tidak, klik Pasang " +
+		"ulang agent. Lalu jalankan perintah pemasangan yang ditampilkan di server ini."
+	// textTokenRefusedLocal is P359 (not in the spec): the exit for a
+	// pairing from the panel host's local-pair-token that the panel refused
+	// (403). The file still holds the refused token, and install.sh (run
+	// with no agent.yaml, which the local route needs) releases the local
+	// server, lets the panel write a new token and hands it over.
+	textTokenRefusedLocal = "Server ini adalah host panel: jalankan ulang install.sh di host panel (perintah yang sama dengan " +
+		"bagian Pasang panel di README). Memulai ulang dbpanel-agent saja tidak cukup: berkas tokennya masih berisi token " +
+		"yang ditolak itu."
+)
+
+// PairSpentError is Pair's error for a failure after the panel answered
+// 200: the answer could not be read, did not parse or was incomplete, its CA
+// was not the pinned one, its certificate was invalid, or the files could
+// not be written. Cause is why; Sure is whether the answer came from the
+// panel whose key is pinned (PairOptions.WebPin), so that the token is
+// certainly spent.
+type PairSpentError struct {
+	Cause error
+	Sure  bool
+}
+
+func (e *PairSpentError) Error() string {
+	return e.Cause.Error() + ". " + e.tokenText() + " " + textPairSpentRemote
+}
+
+func (e *PairSpentError) Unwrap() error { return e.Cause }
+
+// tokenText is P356 or P357.
+func (e *PairSpentError) tokenText() string {
+	if e.Sure {
+		return textPairSpentSure
+	}
+	return textPairSpentMaybe
+}
+
+// errTokenRefused is Pair's error when the panel refused the token (403).
+var errTokenRefused = errors.New("token ditolak oleh panel")
+
 // ErrBadAgentAddr is P346 as "agent pair" prints it for a token from the
 // server page. Pairing from the panel host's local-pair-token (mainRun and
 // "agent pair --token-file") prints textBadAddrBase and textBadAddrLocal
@@ -223,14 +285,21 @@ func Pair(ctx context.Context, panelURL, token, dir string, client *http.Client,
 		return config.Config{}, fmt.Errorf("hubungi panel: %s", panelText(err.Error(), maxPairErr))
 	}
 	defer resp.Body.Close()
+	// From a 200 on, a genuine panel has spent the token and paired this
+	// server: every failure says so (PairSpentError).
+	spent := func(cause error) error { return &PairSpentError{Cause: cause, Sure: opts.WebPin != ""} }
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, pairResponseSize))
 	if err != nil {
-		return config.Config{}, fmt.Errorf("baca jawaban panel: %w", err)
+		err = fmt.Errorf("baca jawaban panel: %w", err)
+		if resp.StatusCode == http.StatusOK {
+			return config.Config{}, spent(err)
+		}
+		return config.Config{}, err
 	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusForbidden:
-		return config.Config{}, errors.New("token ditolak oleh panel")
+		return config.Config{}, errTokenRefused
 	case http.StatusTooManyRequests:
 		return config.Config{}, ErrPanelRateLimited
 	default:
@@ -245,15 +314,15 @@ func Pair(ctx context.Context, panelURL, token, dir string, client *http.Client,
 
 	var pr proto.PairResponse
 	if err := json.Unmarshal(raw, &pr); err != nil {
-		return config.Config{}, fmt.Errorf("jawaban panel tidak valid: %w", err)
+		return config.Config{}, spent(fmt.Errorf("jawaban panel tidak valid: %w", err))
 	}
 	if pr.ServerID <= 0 || pr.AgentAddr == "" {
-		return config.Config{}, errors.New("jawaban panel tidak lengkap")
+		return config.Config{}, spent(errors.New("jawaban panel tidak lengkap"))
 	}
 	if opts.CASHA256 != "" {
 		fp, err := pki.Fingerprint([]byte(pr.CAPEM))
 		if err != nil || !strings.EqualFold(fp, opts.CASHA256) {
-			return config.Config{}, ErrCAMismatch
+			return config.Config{}, spent(ErrCAMismatch)
 		}
 	}
 	// After the CA check, so that with a pin set a panel other than the pinned
@@ -272,7 +341,7 @@ func Pair(ctx context.Context, panelURL, token, dir string, client *http.Client,
 	// Reject a certificate that does not match our key or a CA that does not
 	// parse before anything is written.
 	if _, err := pki.AgentClientTLS([]byte(pr.CertPEM), keyPEM, []byte(pr.CAPEM)); err != nil {
-		return config.Config{}, fmt.Errorf("sertifikat dari panel tidak valid: %s", panelText(err.Error(), maxPairErr))
+		return config.Config{}, spent(fmt.Errorf("sertifikat dari panel tidak valid: %s", panelText(err.Error(), maxPairErr)))
 	}
 
 	cfg := config.Config{
@@ -296,11 +365,11 @@ func Pair(ctx context.Context, panelURL, token, dir string, client *http.Client,
 		{cfg.CAFile, []byte(pr.CAPEM)},
 	} {
 		if err := config.WriteFile(dir, filepath.Base(f.path), f.data); err != nil {
-			return config.Config{}, err
+			return config.Config{}, spent(err)
 		}
 	}
 	if err := config.Save(dir, cfg); err != nil {
-		return config.Config{}, err
+		return config.Config{}, spent(err)
 	}
 	return cfg, nil
 }
