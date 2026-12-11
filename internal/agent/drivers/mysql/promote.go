@@ -1676,11 +1676,17 @@ func caughtUp(ctx context.Context, db *sql.DB, key, oldExecuted string) error {
 }
 
 // behindRefusal is caughtUp's refusal: this server lacks missing, of the
-// old master key.
+// old master key. A held replica's replication stays stopped, so it never
+// catches up by waiting: the clause for a held server (the button is offered
+// only then, as in P337) is conditional and true in every state.
 func behindRefusal(key, missing string) error {
-	return &commands.ParamError{Msg: fmt.Sprintf(
-		"replika ini belum menerapkan semua transaksi master lama %s (kurang: %s); tunggu replika menyusul lalu ulangi promote", key, missing)}
+	return &commands.ParamError{Msg: fmt.Sprintf(textBehindRefusal, key, missing)}
 }
+
+// textBehindRefusal (P367, changed from the earlier wording, which ended after
+// "ulangi promote") is the refusal of a candidate that lacks transactions of
+// the old master. Arguments: the old master, the missing set.
+const textBehindRefusal = `replika ini belum menerapkan semua transaksi master lama %s (kurang: %s); tunggu replika menyusul lalu ulangi promote. Bila server ini ditahan, tekan "Start replika" di halaman replika server ini (bila halaman itu meminta menyelesaikan pekerjaan promote lebih dulu, ikuti petunjuknya), lalu ulangi promote`
 
 // recheckOldSource is step 4: the lock's end (lockBy, this server's
 // clock) is not too close and the old master is still read-only with

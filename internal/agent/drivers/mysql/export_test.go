@@ -213,6 +213,9 @@ func SetReadPeerSign(f func(context.Context, proto.PeerCred, time.Duration, stri
 	return func() { readPeerSign, readPeerMarkedFn = old, oldMarked }
 }
 
+// BehindRefusal is caughtUp's refusal (P367).
+var BehindRefusal = behindRefusal
+
 // The intent signs and their texts.
 const (
 	SignPromoteOpen            = signPromoteOpen

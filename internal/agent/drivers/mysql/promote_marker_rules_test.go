@@ -458,3 +458,15 @@ func TestMasterInFactRefusedWithoutOwnLock(t *testing.T) {
 		}
 	}
 }
+
+// TestBehindRefusalNamesStartReplika: the refusal of a candidate that lacks
+// transactions of the old master tells a held replica the way out (the
+// conditional clause of P337), whole string; a replica that is only behind
+// still reads "tunggu replika menyusul".
+func TestBehindRefusalNamesStartReplika(t *testing.T) {
+	err := mysql.BehindRefusal("10.0.0.1:3306", "aaaa:1-5")
+	const want = `replika ini belum menerapkan semua transaksi master lama 10.0.0.1:3306 (kurang: aaaa:1-5); tunggu replika menyusul lalu ulangi promote. Bila server ini ditahan, tekan "Start replika" di halaman replika server ini (bila halaman itu meminta menyelesaikan pekerjaan promote lebih dulu, ikuti petunjuknya), lalu ulangi promote`
+	if err == nil || err.Error() != want {
+		t.Errorf("refusal = %v; want\n%s", err, want)
+	}
+}
