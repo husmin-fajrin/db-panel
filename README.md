@@ -2366,14 +2366,25 @@ untuk server terkunci tanpa kanal: "server ini terkunci (read_only=ON,
 super_read_only=ON) dan tidak punya kanal replikasi, tetapi menyimpan catatan
 promote dari <master lama>; agent ini tidak bisa membuktikan bahwa promote
 itu boleh dituntaskan, karena master lama itu <keadaan>; promote tidak
-dilanjutkan dan tidak ada yang diubah. Langkah berikutnya ada di halaman
-pekerjaan promote itu di panel". <keadaan> adalah salah satu dari "terbaca
+dilanjutkan dan tidak ada yang diubah. Bila server ini master baru (aplikasi
+sudah menulis ke sini) dan master lama itu sudah dikarantina: administrator
+MySQL menjadikan server ini master dengan sudo dbpanel agent set-role master,
+lalu sudo dbpanel agent unlock-master, di server ini; jangan pakai "Resync
+ulang", yang menyalin ulang server ini dari master yang dicatat panel dan
+membuang tulisan yang sudah masuk ke sini. Bila server lain yang menjadi master
+baru, ikuti jalan keluar di halaman replika server ini di panel ("Resync ulang"
+selagi master itu menyala)". <keadaan> adalah salah satu dari "terbaca
 bisa ditulis", "terkunci untuk aplikasi saja", "sedang membuka kuncinya
 sendiri", "menjawab tetapi tidak bisa dibaca (<sebab>)", "tidak menjawab dari
 server ini, tetapi penerima replika server ini masih tersambung ke sana",
-"tidak menjawab dari server ini" (pada permintaan terencana), atau "tidak
-menjawab dari server ini, dan server ini tidak punya kanal replikasi maupun
-catatan promote dari master itu". Baris log lain pada jalur ini: "server ini
+"tidak menjawab dari server ini" (pada permintaan terencana), "tidak lagi
+dikunci untuk promote ini (tanda kuncinya menunjuk <tanda>)" (master lama
+terkunci, tetapi tanda kunci promote-nya bukan kunci promote yang dipegang
+catatan server ini: kuncinya sudah dibuka, atau master itu dikunci untuk
+server lain; <tanda> adalah "tidak satu server pun", "kunci untuk server ini"
+atau "kunci untuk server lain (server_uuid <kode>)"), atau "tidak menjawab dari
+server ini, dan server ini tidak punya kanal replikasi maupun catatan promote
+dari master itu". Baris log lain pada jalur ini: "server ini
 sudah bisa ditulis, tetapi super_read_only masih ON; pembukaan tulis
 diselesaikan karena master lama terbukti (lihat baris di atas)", "server ini
 sudah bisa ditulis dan catatan promote tidak membuktikan siapa yang
@@ -2488,6 +2499,180 @@ agent membukanya lewat MySQL itu. Yang bisa dilakukan operator: menyalakan
 lagi MySQL master lalu menekan **Buka kunci promote**; menunggu waktu yang
 disebut; atau, di server kandidat yang memegang catatan promote dan sudah
 tidak punya kanal, jalan root di atas.
+
+**Tanda kunci promote.** Master yang dikunci untuk promote terencana
+mencatat di MySQL-nya sendiri server mana yang boleh menggantikannya. Sebelum
+membuka tulis, kandidat membaca tanda itu di master lama dan menolak bila
+tandanya bukan miliknya. Penolakan di bawah muncul di log pekerjaan promote
+atau di kalimat penolakan panel (teks agent, diberi label). Semuanya kalimat
+agent; "tidak ada yang diubah" berarti server itu tetap seperti sebelum
+promote dijalankan.
+
+- Tanda menunjuk server lain: "tanda kunci promote di master lama
+  <host:port> menunjuk <tanda>, bukan server ini: master itu dikunci untuk
+  promote ke server lain. Promote ditolak dan tidak ada yang diubah di server
+  ini. Jangan buka kunci master lama itu dengan tangan karena penolakan ini:
+  promote ke server lain itu mungkin sedang berjalan. Langkah berikutnya ada
+  di halaman pekerjaan promote ini di panel". Artinya ada promote lain yang
+  sedang memakai master itu. Jangan buka kuncinya; lihat halaman pekerjaan
+  promote yang lain itu.
+- Tanda tidak ada: "master lama <host:port> terkunci, tetapi tidak menyimpan
+  tanda kunci promote: agent di master itu versi lama, atau kuncinya dipasang
+  sebelum agent itu diperbarui. Promote terencana ke server ini ditolak dan
+  tidak ada yang diubah di server ini. Perbarui agent di master lama itu
+  (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu
+  menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan
+  promote terencana lagi". Lakukan persis itu.
+- Tanda tidak bisa dibaca: "tanda kunci promote di master lama <host:port>
+  tidak bisa dibaca (<sebab>); promote ditolak dan tidak ada yang diubah di
+  server ini. Bila ini berulang, periksa agent dan MySQL di master lama itu;
+  promote replika lain bisa dijalankan dari halaman masternya". Bacaan
+  terakhir sebelum tulis dibuka memakai kalimat "tanda kunci promote di
+  master lama <host:port> tidak bisa dibaca (<sebab>); promote dibatalkan".
+  Bila sebabnya menyebut akun selain `dbpanel_repl`, lihat "Replikasi yang
+  dipasang dengan tangan" di "Prasyarat".
+- Tanda berubah di antara dua bacaan: "tanda kunci promote di master lama
+  <host:port> berubah saat diperiksa terakhir sebelum tulis dibuka (terbaca
+  <tanda>, lalu <tanda>); promote dibatalkan". Artinya ada yang membuka atau
+  mengunci ulang master itu selagi promote berjalan. Periksa halaman master
+  itu, lalu jalankan promote terencana lagi bila perlu.
+- Kunci sudah dipakai: "tanda kunci promote di master lama <host:port>
+  menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu,
+  yang sudah selesai atau dibatalkan; promote ditolak dan tidak ada yang
+  diubah di server ini. Promote baru ke server ini membutuhkan kunci baru:
+  jalankan promote terencana lagi dari halaman masternya. Bila master lama
+  itu sudah dikarantina, server ini tidak dipromote darinya". Kunci lama
+  tertinggal di master; kunci baru dipasang oleh promote terencana yang baru.
+- Master lama menyala ulang: "MySQL master lama <host:port> menyala ulang
+  dengan kunci start karantina sesudah kunci promote ini dipasang: master itu
+  kemungkinan sudah dikarantina. Promote terencana ke server ini ditolak dan
+  tidak ada yang diubah di server ini. Jangan buka kunci master lama itu
+  dengan tangan karena penolakan ini. Bila master itu memang masih master,
+  panel membuka kuncinya (atau tekan "Buka kunci promote" bila ditawarkan),
+  lalu "Ulangi dari tahap ini" memasang kunci baru". Bila halaman master itu
+  menunjukkan bahwa ia memang sudah dikarantina, jangan lakukan apa pun pada
+  master itu; ia bukan master lagi.
+- Master tidak dikunci untuk siapa pun: "master lama <host:port> tidak
+  dikunci untuk server ini (tanda kunci promote-nya menunjuk tidak satu
+  server pun): kunci promote-nya sudah dibuka, atau master itu sudah
+  dikarantina karena server lain menjadi master. Promote ditolak; server ini
+  tidak diubah dan tetap replika master lama itu. Bila master itu masih
+  master: jalankan promote terencana lagi dari halaman masternya. Bila server
+  lain sudah menjadi master lewat panel: buka halaman replika server ini; bila
+  barisnya "Perlu diarahkan ulang", tekan "Arahkan sekarang". Bila server lain
+  dijadikan master dengan perintah root di luar panel: hubungi administrator
+  MySQL untuk menyambungkan server ini ke master baru itu. Jangan jadikan
+  server ini master".
+- Daftar kunci terpakai rusak: "daftar kunci promote yang sudah dipakai server
+  ini (<berkas>) tidak bisa dibaca (<sebab>); tanpa daftar itu agent tidak
+  bisa memastikan kunci ini belum pernah dipakai. Promote ditolak dan tidak
+  ada yang diubah di server ini. Jangan hapus atau ganti berkas itu dengan
+  salinan lama. Jalankan promote terencana ke replika lain dari halaman
+  masternya, atau minta administrator memeriksa disk server ini". Berkas itu
+  daftar kunci yang sudah dipakai; menggantinya dengan salinan lama membuat
+  kunci lama tampak baru.
+- Catatan promote dipindah ke kunci baru (bukan penolakan, hanya baris log):
+  "catatan promote dari master lama <host:port> berasal dari kunci promote
+  sebelumnya yang sudah dibuka; server ini masih baca-saja dan tidak memuat
+  transaksi sendiri, jadi catatan itu dipindah ke kunci promote yang baru dan
+  promote dilanjutkan sebagai promote baru". Tidak ada yang perlu dilakukan.
+- Server ini sudah memuat transaksi sendiri dan tanda master lama bukan kunci
+  promote ini: "server ini memuat transaksi yang tidak ada di master lama
+  <host:port> (<transaksi>), dan tanda kunci promote master lama itu menunjuk
+  <tanda>, bukan kunci promote ini: kuncinya sudah dibuka, master itu sudah
+  dikarantina, atau dikunci untuk server lain. Promote tidak dilanjutkan dan
+  tidak ada yang diubah. Jangan kunci, buka kunci, atau jalankan replikasi di
+  kedua server dengan tangan. Bila master lama itu sudah dikarantina dan tidak
+  ada server lain yang menjadi master, server ini dijadikan master dengan jalan
+  root di panduan panel "Replika yang ditahan sesudah promote batal"; bila
+  tidak, hubungi administrator MySQL untuk mencocokkan data kedua server".
+  Server ini sudah menerima tulisan sendiri, jadi jangan di-Resync dan jangan
+  dijalankan replikasinya; ikuti panduan itu atau hubungi administrator.
+- Tanda kunci master lama menunjuk server ini, tetapi bukan kunci catatan
+  promote server ini (catatan itu dari promote darurat atau agent lama, jadi
+  tidak ikut dipindah): "tanda kunci promote di master lama <host:port>
+  menunjuk kunci untuk server ini, tetapi bukan kunci yang dipakai catatan
+  promote server ini, dan catatan itu tidak dipindahkan ke kunci ini; promote
+  tidak dilanjutkan. Bila server ini ditahan, tekan "Start replika" di halaman
+  replika server ini (bila halaman itu meminta menyelesaikan pekerjaan promote
+  lebih dulu, ikuti petunjuknya), lalu jalankan promote terencana lagi".
+  "Start replika" hanya ada selagi server ini ditahan (agent menahannya dalam
+  satu putaran penjaga); tunggu sebentar bila belum tampil.
+- Catatan tidak bisa dipindah: "catatan promote server ini tidak bisa
+  dipindahkan ke kunci promote yang baru (<sebab>); catatan itu tetap memuat
+  kunci lama, yang sudah dicatat terpakai, dan promote ditolak. Jalankan
+  promote terencana lagi dari halaman masternya; bila server ini ditahan,
+  tekan "Start replika" di halaman replika server ini lebih dulu". Biasanya
+  disk agent bermasalah; perbaiki lebih dulu bila tombol ditolak berulang.
+- Catatan peran atau promosi tidak bisa dibaca: "peran atau catatan promosi
+  server ini tidak bisa dibaca (<sebab>), jadi tidak bisa dipastikan apakah
+  server ini menyimpan catatan promote yang masih berjalan dari master lama
+  <host:port>; promote ditolak dan tidak ada yang diubah di server ini.
+  Periksa berkas pin di direktori agent di server ini (pemilik, izin, isinya);
+  jangan menghapusnya. Bila tidak bisa dipulihkan, hubungi pengembang dbpanel".
+  Berkas pin itu menyimpan peran server; menghapusnya membuat agent lupa
+  perannya.
+
+**Tanda kunci promote sesudah server disalin ulang (Bangun ulang, Resync
+ulang, Buat replika).** Server yang dimuat dari salinan tidak boleh membawa
+tanda kunci promote milik server sumbernya; agent mengembalikannya ke "tidak
+untuk siapa pun" (`dbp-nobody`). Bila itu gagal:
+
+- Sesudah salinan dimuat: "Setelah salinan data, tanda kunci promote di MySQL
+  server ini masih tanda kunci atau tidak terbaca, dan agent tidak berhasil
+  menggantinya dengan dbp-nobody (<sebab>). Perbaiki sebabnya, lalu ulangi
+  pekerjaan yang tadi gagal: tekan "Ulangi dari tahap ini" di halaman
+  pekerjaan itu. Agent juga mencoba lagi sendiri tiap beberapa menit. Jangan
+  jadikan server ini master sebelum tanda itu beres". Pekerjaannya gagal
+  walau datanya sudah termuat; jangan pakai server itu sebagai master.
+- Pada penyelesaian bangun ulang: "Data server ini sudah disalin ulang,
+  tetapi tanda kunci promote di MySQL server ini masih tanda kunci atau tidak
+  terbaca, dan agent tidak berhasil menggantinya dengan dbp-nobody (<sebab>),
+  jadi server ini tetap dikarantina. Perbaiki sebabnya, lalu ulangi pekerjaan
+  yang tadi gagal: tekan "Ulangi dari tahap ini" di halaman pekerjaan itu,
+  atau mulai lagi dari halaman server ini dengan tombol yang tadi dipakai
+  ("Bangun ulang sebagai replika" atau "Resync ulang")". Server itu belum
+  keluar dari karantina; itu disengaja.
+- Sebelum salinan dimuat: "bit tanda kunci promote di server ini tidak bisa
+  dihapus sebelum salinan dimuat (<sebab>); tidak ada yang diubah di server
+  ini. Perbaiki sebabnya, lalu tekan "Ulangi dari tahap ini"", dan "Catatan
+  "pemeriksaan tanda kunci promote setelah salinan" tidak bisa ditulis di
+  direktori agent (<sebab>); tidak ada yang diubah di server ini. Perbaiki
+  sebabnya, lalu tekan "Ulangi dari tahap ini"". Keduanya berhenti sebelum
+  ada yang dimuat, jadi aman diulang. Sebab yang umum: direktori agent penuh
+  atau izinnya salah; periksa itu lebih dulu.
+
+**Perintah root yang menyentuh tanda kunci promote.** Teks ini tampil di
+terminal server, bukan di panel:
+
+- `sudo dbpanel agent set-role` mengubah peran dulu, lalu mengganti tanda;
+  bila tanda tidak bisa diganti: "Peran sudah diubah, tetapi tanda kunci
+  promote di MySQL server ini tidak bisa diperiksa atau diganti dengan
+  dbp-nobody (<sebab>). Agent mencoba lagi sendiri tiap beberapa menit begitu
+  MySQL bisa dihubungi dengan akun adminnya. Sampai itu beres, anggap server
+  ini belum aman dipakai sebagai master". Jangan buka server itu untuk
+  aplikasi sampai agent berhasil mencoba lagi.
+- Bila catatan pemeriksaan tidak bisa ditulis lebih dulu, peran tidak
+  diubah: "Peran tidak diubah: catatan pemeriksaan tanda kunci promote tidak
+  bisa ditulis di direktori agent (<sebab>). Perbaiki sebabnya, lalu jalankan
+  lagi perintah ini".
+- `sudo dbpanel agent lock-master` yang berhasil mengunci tetapi tidak bisa
+  mengosongkan tanda: "Perhatian: tanda kunci promote di MySQL server ini
+  tidak bisa dikosongkan (<sebab>); kunci ini tetap dipasang. Selama kunci ini
+  berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka
+  tulis sebagai master baru. Buka kunci ini dengan sudo dbpanel agent
+  unlock-master bila tidak lagi diperlukan." Di server yang dipin replika atau
+  dikarantina (tempat unlock-master menolak membuka kunci itu), kalimat
+  terakhir itu tidak ada: "Perhatian: tanda kunci promote di MySQL server ini
+  tidak bisa dikosongkan (<sebab>); kunci ini tetap dipasang. Selama kunci ini
+  berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka
+  tulis sebagai master baru." Masalahnya ada di MySQL server itu; jangan buka
+  kuncinya sebelum sebabnya diperbaiki.
+- `sudo dbpanel agent unlock-master` yang berhasil membuka tetapi tidak bisa
+  mengosongkan tanda: "Perhatian: tanda kunci promote di MySQL server ini
+  tidak bisa dikosongkan (<sebab>); server ini tetap bisa ditulis. Tanda itu
+  diganti saat server ini dikunci lagi." Tidak ada yang perlu dilakukan bila
+  server ini memang master.
 
 #### Ulangi promote
 
@@ -3151,6 +3336,22 @@ master, dan baris yang merah saat promote dimulai (nama barisnya saja).
 Dua aturan lama tetap berlaku untuk promote darurat: replika yang agent-nya
 berbeda versi dari panel tidak bisa dipilih, dan promote ditolak selama
 topologi punya pekerjaan yang belum selesai (lihat di atas).
+
+**Replikasi yang dipasang dengan tangan.** Promote terencana memakai tanda
+yang ditulis master di akun replikasi `dbpanel_repl`, dan kandidat
+membacanya dengan akun yang dipakai kanal replikasinya sendiri. Replika yang
+replikasinya dipasang dengan tangan memakai akun lain tidak bisa dipromote
+dengan promote terencana: kandidat menolak dengan kalimat "tanda kunci promote
+di master lama <host:port> tidak bisa dibaca (dibaca dengan akun <akun>, bukan
+dbpanel_repl); promote ditolak dan tidak ada yang diubah di server ini. Bila
+ini berulang, periksa agent dan MySQL di master lama itu; promote replika lain
+bisa dijalankan dari halaman masternya" (kalimat ini lengkap di "Tanda kunci
+promote" di bawah "Bila promote gagal"). Jalan keluarnya: buat ulang replika
+itu lewat panel (**Buat replika** atau **Resync ulang**), supaya replikasinya
+memakai `dbpanel_repl`. Server yang tidak punya akun `dbpanel_repl` juga
+tidak bisa dikunci untuk promote terencana: master menolak dengan "tanda kunci
+promote untuk kandidat <host:port> tidak bisa dipasang di MySQL server ini
+(<sebab>); master tidak dikunci", dan tidak ada yang dikunci.
 
 ### Layar pertimbangan
 
@@ -5891,6 +6092,8 @@ berurutan:
    kurang hak `SYSTEM_VARIABLES_ADMIN` dan `PERSIST_RO_VARIABLES_ADMIN`;
    perintah GRANT-nya tampil di halaman server itu (lihat "Bila promote
    gagal"). Lengkapi sebelum promote dibutuhkan.
+
+**Sesudah memperbarui ke versi dengan tanda kunci promote.** Master yang dikunci untuk promote terencana kini mencatat di MySQL-nya sendiri server mana yang boleh menggantikannya, untuk kunci itu saja, dan kandidat menolak naik bila catatan itu menyebut server lain, kunci yang sudah dipakai, atau tidak ada. Perbarui agent di setiap server database sebelum promote terencana pertama; baris Versi agent menahan promote terencana sampai itu selesai. Selesaikan promote terencana yang masih berjalan sebelum memperbarui. Promote yang kuncinya dipasang sebelum agent master diperbarui ditolak kandidat sekali, dengan kalimat yang menyebut langkahnya: panel membuka kunci itu (atau tekan Buka kunci promote bila ditawarkan), lalu Ulangi dari tahap ini.
 
 ## Keamanan
 
