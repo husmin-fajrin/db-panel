@@ -774,7 +774,8 @@ var quotedTexts = map[string][]string{
 	"../monitor/alerts.go":        {"masterLockedBySentPromote", "masterLockedBySupersededPromote", "masterLockedByRunningPromote"},
 	"../orchestrator/controls.go": {"msgDeletePromoteUnfinished", "msgDeletePromoteCandidate", "msgDetachPromoteCandidate"},
 	"../../agent/cli.go": {"unlockStaleLockAsk", "unlockStaleLockDone", "unlockStaleLockYa", "unlockStaleLockFailed",
-		"unlockMasterRelocked", "unlockMasterFlagsUnread"},
+		"unlockMasterRelocked", "unlockMasterFlagsUnread", "setRoleMarkerKept", "setRoleMarkerNoRecord", "lockMasterMarkerWarn",
+		"lockMasterMarkerWarnNoExit", "unlockMasterMarkerWarn"},
 	"../../agent/drivers/mysql/configure.go":           {"textConfigureStaleLock"},
 	"../../agent/drivers/mysql/sign.go":                {"textSignOpenHeld", "textSignOpenHeldAfterOpen", "textSignOpenHeldRestart", "textUnlockSignSeen", "textSignUnlockHeld"},
 	"../../agent/drivers/mysql/hold_release.go":        {"textHoldOwnWrites", "textHoldMasterUnread", "textHoldNoAccount", "textHoldNoChannel", "textHoldNotLocked", "textHoldPromotePending", "textHoldSetUnknown", "textHoldNoSourcePin", "textHoldStarterRefused"},
@@ -785,6 +786,12 @@ var quotedTexts = map[string][]string{
 	"../../agent/drivers/mysql/replica_start.go":       {"textReplicaStartOffHead", "textReplicationRanAgain"},
 	"../../agent/drivers/mysql/rebuild_used.go":        {"usedMarkRefusal", "usedAtStartInvalid", "approvalChangedRefusal"},
 	"../../agent/drivers/mysql/preflight.go":           {"grantsQuarantinedText"},
+	"../../agent/drivers/mysql/promote_marker_rules.go": {"textMarkerOther", "textMarkerAbsent", "textMarkerChanged", "textMarkerUnreadFirst",
+		"textMarkerUnreadLast", "textNonceUsed", "textBootChanged", "textMarkerNobody", "textUsedListUnread", "textMasterInFactMarker",
+		"textNotLockedForThis", "textMarkerOtherKey", "textRekeyed", "textRekeyRecordWriteFailed", "textRulesRecordUnread"},
+	"../../agent/drivers/mysql/promote_lock.go": {"textLockMarkerFailed"},
+	"../../agent/drivers/mysql/load_marker.go":  {"textLoadMarkerKept", "textLoadRecordNotWritten"},
+	"../../agent/drivers/mysql/quarantine.go":   {"textSettleMarkerKept", "textLoadKeepBitKept"},
 }
 
 var placeholderRe = regexp.MustCompile(`%\[\d\][sdv]|%[sdv]`)
