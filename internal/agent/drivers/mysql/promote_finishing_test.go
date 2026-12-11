@@ -759,7 +759,7 @@ func TestOwnWritesRecheckMarkerChangeP306(t *testing.T) {
 		{"the same lock, its key spent in between", func(st *mysql.PeerState) {
 			markerIs(lockForMe(r, fresh))(st)
 			writeRaw(t, r.dir, mysql.UsedNoncesFile, fresh+"\n")
-		}, fmt.Sprintf(wantNonceUsed, r.source)},
+		}, fmt.Sprintf(wantNonceUsedLast, r.source)},
 	} {
 		last.Store(c.last)
 		flags, repl := readFlags(t, r.replica), replState(t, r.rdb)

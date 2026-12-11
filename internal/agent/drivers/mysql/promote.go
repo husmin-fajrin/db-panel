@@ -668,8 +668,8 @@ func (d *Driver) lockedVerdict(j *jobs.Job, db *sql.DB, p proto.PromoteParams, a
 		switch ok, m, merr := finishingVerdict(st, self, rec); {
 		case merr != nil:
 			return false, nil, markerUnread(key, merr, false)
-		case !ok && rekeyedStale(rec, st, self, key) != nil:
-			return false, nil, rekeyedStale(rec, st, self, key)
+		case !ok && rekeyedStale(rec, st, self, key, false) != nil:
+			return false, nil, rekeyedStale(rec, st, self, key, false)
 		case !ok:
 			return false, nil, &commands.ParamError{Msg: fmt.Sprintf(textMasterInFactMarker, key, cutText(own, maxGTIDText), markerDescr(m, self))}
 		}
@@ -988,7 +988,7 @@ func (d *Driver) gateCheck(j *jobs.Job, db *sql.DB, p proto.PromoteParams, gate 
 		return false, "", markerUnread(key, err, false)
 	}
 	if !ok {
-		if err := rekeyedStale(gate.rec, st, self, key); err != nil {
+		if err := rekeyedStale(gate.rec, st, self, key, false); err != nil {
 			return false, "", err
 		}
 	}

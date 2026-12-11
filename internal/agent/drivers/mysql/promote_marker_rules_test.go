@@ -32,14 +32,23 @@ const wantMarkerUnreadLast = `tanda kunci promote di master lama %s tidak bisa d
 // P319: the marker's nonce was already used by this server. Argument: the old master.
 const wantNonceUsed = `tanda kunci promote di master lama %s menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu, yang sudah selesai atau dibatalkan; promote ditolak dan tidak ada yang diubah di server ini. Promote baru ke server ini membutuhkan kunci baru: jalankan promote terencana lagi dari halaman masternya. Bila master lama itu sudah dikarantina, server ini tidak dipromote darinya`
 
+// P369 (owner ruling): P319 at the last read before writes open.
+const wantNonceUsedLast = `tanda kunci promote di master lama %s menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu, yang sudah selesai atau dibatalkan; promote dibatalkan. Promote baru ke server ini membutuhkan kunci baru: jalankan promote terencana lagi dari halaman masternya. Bila master lama itu sudah dikarantina, server ini tidak dipromote darinya`
+
 // P321: the old master's MySQL started again after the marker was written, with the start lock. Argument: the old master.
 const wantBootChanged = `MySQL master lama %s menyala ulang dengan kunci start karantina sesudah kunci promote ini dipasang: master itu kemungkinan sudah dikarantina. Promote terencana ke server ini ditolak dan tidak ada yang diubah di server ini. Jangan buka kunci master lama itu dengan tangan karena penolakan ini. Bila master itu memang masih master, panel membuka kuncinya (atau tekan "Buka kunci promote" bila ditawarkan), lalu "Ulangi dari tahap ini" memasang kunci baru`
+
+// P370 (owner ruling): P321 at the last read before writes open.
+const wantBootChangedLast = `MySQL master lama %s menyala ulang dengan kunci start karantina sesudah kunci promote ini dipasang: master itu kemungkinan sudah dikarantina. Promote terencana ke server ini dibatalkan. Jangan buka kunci master lama itu dengan tangan karena pembatalan ini. Bila master itu memang masih master, panel membuka kuncinya (atau tekan "Buka kunci promote" bila ditawarkan), lalu "Ulangi dari tahap ini" memasang kunci baru`
 
 // P324: the old master is locked for nobody. Argument: the old master.
 const wantMarkerNobody = `master lama %s tidak dikunci untuk server ini (tanda kunci promote-nya menunjuk tidak satu server pun): kunci promote-nya sudah dibuka, atau master itu sudah dikarantina karena server lain menjadi master. Promote ditolak; server ini tidak diubah dan tetap replika master lama itu. Bila master itu masih master: jalankan promote terencana lagi dari halaman masternya. Bila server lain sudah menjadi master lewat panel: buka halaman replika server ini; bila barisnya "Perlu diarahkan ulang", tekan "Arahkan sekarang". Bila server lain dijadikan master dengan perintah root di luar panel: hubungi administrator MySQL untuk menyambungkan server ini ke master baru itu. Jangan jadikan server ini master`
 
 // P325: the used-nonce list cannot be read. Arguments: the list's file, the cause.
 const wantUsedListUnread = `daftar kunci promote yang sudah dipakai server ini (%s) tidak bisa dibaca (%v); tanpa daftar itu agent tidak bisa memastikan kunci ini belum pernah dipakai. Promote ditolak dan tidak ada yang diubah di server ini. Jangan hapus atau ganti berkas itu dengan salinan lama. Jalankan promote terencana ke replika lain dari halaman masternya, atau minta administrator memeriksa disk server ini`
+
+// P371 (owner ruling): P325 at the last read before writes open.
+const wantUsedListUnreadLast = `daftar kunci promote yang sudah dipakai server ini (%s) tidak bisa dibaca (%v); tanpa daftar itu agent tidak bisa memastikan kunci ini belum pernah dipakai. Promote dibatalkan. Jangan hapus atau ganti berkas itu dengan salinan lama. Jalankan promote terencana ke replika lain dari halaman masternya, atau minta administrator memeriksa disk server ini`
 
 const (
 	ruleSelfUUID  = "0123456789abcdef0123456789abcdef"
@@ -126,8 +135,9 @@ func TestFirstOpeningCheckTable(t *testing.T) {
 			fmt.Sprintf(wantMarkerUnreadFirst, ruleOldKey, "dibaca dengan akun root@localhost, bukan dbpanel_repl")},
 		{"two readings differ", d, differ, false, fmt.Sprintf(wantMarkerUnreadFirst, ruleOldKey, "dua pembacaan berbeda")},
 		{"nonce used", d, markedState(ruleLock(ruleSelfUUID, spent, ruleBootAt)), false, fmt.Sprintf(wantNonceUsed, ruleOldKey)},
-		{"nonce used, last read", d, markedState(ruleLock(ruleSelfUUID, spent, ruleBootAt)), true, fmt.Sprintf(wantNonceUsed, ruleOldKey)},
+		{"nonce used, last read", d, markedState(ruleLock(ruleSelfUUID, spent, ruleBootAt)), true, fmt.Sprintf(wantNonceUsedLast, ruleOldKey)},
 		{"used list unreadable", broken, markedState(mine), false, fmt.Sprintf(wantUsedListUnread, brokenPath, brokenErr)},
+		{"used list unreadable, last read", broken, markedState(mine), true, fmt.Sprintf(wantUsedListUnreadLast, brokenPath, brokenErr)},
 		{"another server's marker is P304 before the list is read", broken,
 			markedState(ruleLock(ruleOtherUUID, fresh, ruleBootAt)), false,
 			fmt.Sprintf(wantMarkerOther, ruleOldKey, "kunci untuk server lain (server_uuid "+ruleOtherUUID+")")},
@@ -136,7 +146,8 @@ func TestFirstOpeningCheckTable(t *testing.T) {
 		{"start lock, boot 2 s earlier", d, withStart(mine, ruleBootAt-2), false, ""},
 		{"start lock, boot 3 s later", d, withStart(mine, ruleBootAt+3), false, fmt.Sprintf(wantBootChanged, ruleOldKey)},
 		{"start lock, boot 3 s earlier", d, withStart(mine, ruleBootAt-3), false, fmt.Sprintf(wantBootChanged, ruleOldKey)},
-		{"start lock, boot far later", d, withStart(mine, ruleBootAt+86400), true, fmt.Sprintf(wantBootChanged, ruleOldKey)},
+		{"start lock, boot far later", d, withStart(mine, ruleBootAt+86400), false, fmt.Sprintf(wantBootChanged, ruleOldKey)},
+		{"start lock, boot far later, last read", d, withStart(mine, ruleBootAt+86400), true, fmt.Sprintf(wantBootChangedLast, ruleOldKey)},
 		{"another init_file ignores the boot", d, otherInit, false, ""},
 		{"nonce used and boot changed: the nonce first", d, withStart(ruleLock(ruleSelfUUID, spent, ruleBootAt), ruleBootAt+60), false,
 			fmt.Sprintf(wantNonceUsed, ruleOldKey)},

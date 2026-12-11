@@ -707,6 +707,34 @@ func TestRekeyedRecordKeepsStrictRuleInLaterRuns(t *testing.T) {
 	})
 }
 
+// TestRekeyedRecordBootChangedAtLastReadP370: the re-keyed record passes the
+// first read (nothing changed), and the old master started again with the
+// start lock before the last read: the last read refuses with P321's
+// last-read form (P370), which ends "promote dibatalkan".
+func TestRekeyedRecordBootChangedAtLastReadP370(t *testing.T) {
+	r := newPromoteRig(t)
+	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source,
+		At: time.Now().UTC().Truncate(time.Second), Nonce: rekeyNewNonce, Rekeyed: true}); err != nil {
+		t.Fatal(err)
+	}
+	writeRaw(t, r.dir, mysql.UsedNoncesFile, rekeyOldNonce+"\n")
+	overlayMarked(t, func(sign string, _ int, st *mysql.PeerState) {
+		markerIs(lockForMe(r, rekeyNewNonce))(st)
+		if sign != "" {
+			startedAgain(st)
+		}
+	})
+	flags, repl := readFlags(t, r.replica), replState(t, r.rdb)
+	d := r.run(r.params(proto.PromotePlanned))
+	if want := fmt.Sprintf(wantBootChangedLast, r.source); d.OK || d.Error != want {
+		t.Fatalf("promote = ok %v, %q\nwant %q", d.OK, d.Error, want)
+	}
+	// A refusal at the last read puts back what the run did, the record
+	// included (as the other last-read refusals).
+	wantUntouched(t, r, flags, "", repl)
+}
+
 // TestRekeyMarkClearedByOpeningRecord: the re-key marks the record; the record
 // written right before the opening statement does not carry the mark, so a run
 // after a crash there is under the finishing rule again: no P319 for the

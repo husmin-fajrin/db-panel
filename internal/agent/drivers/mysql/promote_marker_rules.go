@@ -50,14 +50,23 @@ const textMarkerUnreadLast = `tanda kunci promote di master lama %s tidak bisa d
 // P319: the marker's nonce was already used by this server. Argument: the old master.
 const textNonceUsed = `tanda kunci promote di master lama %s menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu, yang sudah selesai atau dibatalkan; promote ditolak dan tidak ada yang diubah di server ini. Promote baru ke server ini membutuhkan kunci baru: jalankan promote terencana lagi dari halaman masternya. Bila master lama itu sudah dikarantina, server ini tidak dipromote darinya`
 
+// P319, last read (P369, owner ruling): the same refusal at the last read before writes open, where the run goes on to put things back. Argument: the old master.
+const textNonceUsedLast = `tanda kunci promote di master lama %s menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu, yang sudah selesai atau dibatalkan; promote dibatalkan. Promote baru ke server ini membutuhkan kunci baru: jalankan promote terencana lagi dari halaman masternya. Bila master lama itu sudah dikarantina, server ini tidak dipromote darinya`
+
 // P321: the old master's MySQL started again after the marker was written, with the start lock. Argument: the old master.
 const textBootChanged = `MySQL master lama %s menyala ulang dengan kunci start karantina sesudah kunci promote ini dipasang: master itu kemungkinan sudah dikarantina. Promote terencana ke server ini ditolak dan tidak ada yang diubah di server ini. Jangan buka kunci master lama itu dengan tangan karena penolakan ini. Bila master itu memang masih master, panel membuka kuncinya (atau tekan "Buka kunci promote" bila ditawarkan), lalu "Ulangi dari tahap ini" memasang kunci baru`
+
+// P321, last read (P370, owner ruling). Argument: the old master.
+const textBootChangedLast = `MySQL master lama %s menyala ulang dengan kunci start karantina sesudah kunci promote ini dipasang: master itu kemungkinan sudah dikarantina. Promote terencana ke server ini dibatalkan. Jangan buka kunci master lama itu dengan tangan karena pembatalan ini. Bila master itu memang masih master, panel membuka kuncinya (atau tekan "Buka kunci promote" bila ditawarkan), lalu "Ulangi dari tahap ini" memasang kunci baru`
 
 // P324: the old master is locked for nobody. Argument: the old master.
 const textMarkerNobody = `master lama %s tidak dikunci untuk server ini (tanda kunci promote-nya menunjuk tidak satu server pun): kunci promote-nya sudah dibuka, atau master itu sudah dikarantina karena server lain menjadi master. Promote ditolak; server ini tidak diubah dan tetap replika master lama itu. Bila master itu masih master: jalankan promote terencana lagi dari halaman masternya. Bila server lain sudah menjadi master lewat panel: buka halaman replika server ini; bila barisnya "Perlu diarahkan ulang", tekan "Arahkan sekarang". Bila server lain dijadikan master dengan perintah root di luar panel: hubungi administrator MySQL untuk menyambungkan server ini ke master baru itu. Jangan jadikan server ini master`
 
 // P325: the used-nonce list cannot be read. Arguments: the list's file, the cause.
 const textUsedListUnread = `daftar kunci promote yang sudah dipakai server ini (%s) tidak bisa dibaca (%v); tanpa daftar itu agent tidak bisa memastikan kunci ini belum pernah dipakai. Promote ditolak dan tidak ada yang diubah di server ini. Jangan hapus atau ganti berkas itu dengan salinan lama. Jalankan promote terencana ke replika lain dari halaman masternya, atau minta administrator memeriksa disk server ini`
+
+// P325, last read (P371, owner ruling). Arguments: the list's file, the cause.
+const textUsedListUnreadLast = `daftar kunci promote yang sudah dipakai server ini (%s) tidak bisa dibaca (%v); tanpa daftar itu agent tidak bisa memastikan kunci ini belum pernah dipakai. Promote dibatalkan. Jangan hapus atau ganti berkas itu dengan salinan lama. Jalankan promote terencana ke replika lain dari halaman masternya, atau minta administrator memeriksa disk server ini`
 
 // The texts of the finishing rule (spec section 9), character for character.
 
@@ -177,15 +186,23 @@ func (d *Driver) firstOpeningCheck(st PeerState, selfUUID, key string, lastRead 
 	if m.UUID != markerUUID(selfUUID) {
 		return refuse(textMarkerOther, key, markerDescr(m, selfUUID))
 	}
+	// At the last read before writes open the run goes on to put things back
+	// (restore), so the refusals end "promote dibatalkan", as P307 does.
+	pick := func(first, last string) string {
+		if lastRead {
+			return last
+		}
+		return first
+	}
 	used, err := d.pins.NonceUsed(m.Nonce)
 	if err != nil {
-		return refuse(textUsedListUnread, d.pins.path(UsedNoncesFile), err)
+		return refuse(pick(textUsedListUnread, textUsedListUnreadLast), d.pins.path(UsedNoncesFile), err)
 	}
 	if used {
-		return refuse(textNonceUsed, key)
+		return refuse(pick(textNonceUsed, textNonceUsedLast), key)
 	}
 	if startLockInitFile(st.InitFile) && !sameBoot(m.Boot, st.BootEpoch) {
-		return refuse(textBootChanged, key)
+		return refuse(pick(textBootChanged, textBootChangedLast), key)
 	}
 	return nil
 }
@@ -221,13 +238,16 @@ func rekeyedBootChanged(rec Promoting, st PeerState, m promoteMarker) bool {
 	return rec.Rekeyed && m.Kind == markerLock && startLockInitFile(st.InitFile) && !sameBoot(m.Boot, st.BootEpoch)
 }
 
-// rekeyedStale is the P321 refusal when finishingVerdict refused a read only
+// rekeyedStale is the P321 refusal (P370 at the last read) when finishingVerdict refused a read only
 // because of rekeyedBootChanged (the marker is the record's own lock), else
 // nil.
-func rekeyedStale(rec Promoting, st PeerState, selfUUID, key string) error {
+func rekeyedStale(rec Promoting, st PeerState, selfUUID, key string, lastRead bool) error {
 	m, err := st.markerReadable()
 	if err != nil || m.Kind != markerLock || m.UUID != markerUUID(selfUUID) || m.Nonce != rec.Nonce || !rekeyedBootChanged(rec, st, m) {
 		return nil
+	}
+	if lastRead {
+		return &commands.ParamError{Msg: fmt.Sprintf(textBootChangedLast, key)}
 	}
 	return &commands.ParamError{Msg: fmt.Sprintf(textBootChanged, key)}
 }
@@ -263,8 +283,8 @@ func (d *Driver) ruleCheck(rule markerRule, rec Promoting, st PeerState, selfUUI
 		return nil
 	case rec.Rekeyed && m.Kind == markerAbsent:
 		return refuse(textMarkerAbsent, key)
-	case rekeyedStale(rec, st, selfUUID, key) != nil:
-		return rekeyedStale(rec, st, selfUUID, key)
+	case rekeyedStale(rec, st, selfUUID, key, lastRead) != nil:
+		return rekeyedStale(rec, st, selfUUID, key, lastRead)
 	case m.Kind == markerNobody:
 		return refuse(textMarkerNobody, key)
 	case m.Kind == markerLock && m.UUID != markerUUID(selfUUID):
