@@ -348,6 +348,13 @@ func TestAlreadyPromotedP328SaysWritableOnlyWhenBothFlagsOff(t *testing.T) {
 	}
 }
 
+// p382 is P382 (replaces P364): the job log line of an "already promoted"
+// answer that leaves a newer promote record of the same old master, with
+// the exit root has on this master. Argument: the old master.
+const p382 = "catatan promote di server ini untuk master lama %s lebih baru daripada promote yang dijawab; catatan itu " +
+	"dan catatan tahan dibiarkan. Server ini sudah dipin master: bila tidak ada promote ke server ini yang masih " +
+	"berjalan, hapus keduanya sebagai root di server ini dengan: sudo dbpanel agent set-role master"
+
 // TestAlreadyPromotedKeepsNewerRecordOfSameOldMaster: a readable record of the
 // same old master that is newer than the Promoted record is another
 // promotion's; an old NotBefore re-send answers "sudah dipromosikan" and
@@ -375,6 +382,20 @@ func TestAlreadyPromotedKeepsNewerRecordOfSameOldMaster(t *testing.T) {
 	}
 	if _, held, _ := r.d.Pins().ReadHold(); !held {
 		t.Error("hold record removed")
+	}
+	// P382 names the exit, and the exit works: this server is pinned master
+	// (promotedSince needs it), and set-role master removes both records.
+	if want := fmt.Sprintf(p382, r.source); !r.ev.logged(want) {
+		t.Errorf("job log lacks %q: %q", want, r.ev.logs)
+	}
+	if err := r.d.Pins().SetRole("master"); err != nil {
+		t.Fatalf("set-role master: %v", err)
+	}
+	if _, ok, err := r.d.Pins().ReadPromoting(); ok || err != nil {
+		t.Errorf("promote record after set-role master: %v, %v; want gone", ok, err)
+	}
+	if _, held, err := r.d.Pins().ReadHold(); held || err != nil {
+		t.Errorf("hold record after set-role master: %v, %v; want gone", held, err)
 	}
 	// A record not newer than the promotion is still cleared.
 	if err := r.d.Pins().WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: r.source, At: pr.At.UTC().Truncate(time.Second), Nonce: nonceB}); err != nil {

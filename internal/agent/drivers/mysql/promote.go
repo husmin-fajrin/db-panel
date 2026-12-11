@@ -2022,9 +2022,14 @@ func (d *Driver) clearAfterPromote(ctx context.Context, p proto.PromoteParams, s
 	return usedNoncesText(d.pins.clearHoldAndPromotingUnread(spend))
 }
 
-// textPromoteRecordNewer (P364) is the job log line when the promote record
-// names the old master of the answered promotion but was written after it.
-const textPromoteRecordNewer = "catatan promote di server ini untuk master lama %s lebih baru daripada promote yang dijawab; catatan itu dan catatan tahan dibiarkan"
+// textPromoteRecordNewer (P382, replaces P364) is the job log line when the
+// promote record names the old master of the answered promotion but was
+// written after it. The answer comes only on a server pinned master
+// (promotedSince), where root's set-role master removes both records
+// (Pins.SetRole, ClearHoldAndPromoting). Argument: the old master.
+const textPromoteRecordNewer = "catatan promote di server ini untuk master lama %s lebih baru daripada promote yang dijawab; catatan itu " +
+	"dan catatan tahan dibiarkan. Server ini sudah dipin master: bila tidak ada promote ke server ini yang masih " +
+	"berjalan, hapus keduanya sebagai root di server ini dengan: sudo dbpanel agent set-role master"
 
 // clearForPromoted is clearAfterPromote for the "already promoted" answer,
 // where p.OldSource is bound only to the promoted record pr, not to the
