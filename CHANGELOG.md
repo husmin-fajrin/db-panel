@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.101 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.102 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -127,6 +127,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.99 | C14 | Perintah set-role: bertanya dulu bila MySQL atau pin master tidak bisa dibaca, dengan teks yang menyebut akibatnya |
 | 0.2.100 | C11 | Membuka tulis master dari panel kini mengambil tanda buka kunci dan kunci berkas lebih dulu; bila sedang dipakai, ditolak dengan teks yang menyebut jalan keluarnya |
 | 0.2.101 | C12 | Kunci promote tetap terpasang bila master belum punya transaksi sendiri dan ada replika terdaftar yang bisa ditulis aplikasi; teks menyebut jalan keluarnya |
+| 0.2.102 | perbaikan | Karantina tidak diakhiri pada putaran di mana tanda kunci salinan tidak bisa diperiksa; tes karantina yang gagal diperbaiki dan ditambah |
 
 ## 0.2.0 dan sebelumnya
 
