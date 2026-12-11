@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.88 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.89 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -114,6 +114,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.86 | C4 | Agent: calon master membaca tanda kunci master lama pada satu sambungan yang sama dengan status kunci, daftar transaksi, kunci start dan waktu nyala. Bacaan yang gagal, tidak lengkap atau berbeda antara dua kali baca dianggap "tidak terbaca", tidak pernah "tidak ada tanda". Belum dipakai oleh promote |
 | 0.2.87 | C4b | Agent: catatan promote yang tidak terbaca hanya dibersihkan bila nomor kuncinya pasti tidak bisa dipakai ulang (dicek ke tanda kunci master lama) dan terbukti milik promote yang sama; selain itu tidak ada yang dihapus dan teks menyebut langkah root. Teks baru P328, P329, P334, P335; perintah set-role master tidak lagi mencetak "peran belum diubah" saat peran sudah berubah |
 | 0.2.88 | C5 | Agent: master lama menulis tanda kunci promote bersamaan dengan kuncinya (satu langkah yang tidak bisa disela), dan mengembalikannya ke "tidak untuk siapa pun" saat tulis dibuka lagi atau saat penguncian gagal di tengah. Teks baru P310 bila tanda tidak bisa dipasang; master tidak dikunci dalam keadaan itu. Calon master belum membaca tanda ini |
+| 0.2.89 | C6a | Calon master hanya membuka tulis untuk pertama kali bila tanda kunci master lama menunjuk dirinya dengan nomor kunci yang belum pernah dipakai; tanda yang tidak terbaca selalu berarti ditolak (P304-P307, P319, P321, P324, P325, P336). Belum lengkap tanpa 0.2.90 (aturan penyelesaian). |
 
 ## 0.2.0 dan sebelumnya
 
