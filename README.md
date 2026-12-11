@@ -1067,7 +1067,23 @@ replika itu. Bila salah satunya **tidak bisa dibaca**, kunci
 **dipertahankan**: master tetap baca-saja, agent membaca lagi tiap menit,
 dan panel membuka peringatan Kritis **Kunci promote master dipertahankan**
 yang menyebut replika itu. Kunci terbuka sendiri begitu semua replika itu
-terbaca dan baca-saja (atau bisa ditulis tetapi tanpa transaksi server ini). Bila replika itu memang sudah tidak dipakai,
+terbaca dan baca-saja; replika yang bisa ditulis tetapi tanpa transaksi server
+ini tidak menahan kunci hanya bila master ini sudah memuat transaksi sendiri
+(`gtid_executed`-nya memuat UUID server ini). Master yang belum memuat
+transaksi sendiri tidak bisa memastikan replika yang bisa ditulis itu bukan
+master baru, jadi kunci dipertahankan dan agent menulis (diganti nama replika
+itu dan hostnya): "replika <host:port> terbaca bisa ditulis, dan master ini
+belum memuat transaksi sendiri, jadi tidak bisa dipastikan replika itu bukan
+master baru; kunci dipertahankan. Bila replika itu menjadi master lewat promote
+darurat, biarkan master ini terkunci dan karantina di server ini dengan: sudo
+dbpanel agent set-role quarantined. Bila bukan, kunci penuh replika itu ("Kunci
+kembali" di halaman replikanya bila terdaftar di panel), atau, bila server itu
+sudah tidak dipakai, hapus dari daftar di server ini dengan: sudo dbpanel agent
+forget-replica <host>; sesudah itu master ini membuka kuncinya sendiri pada
+pemeriksaan berikutnya (tiap menit)". Tombol "Buka kunci promote" menolak
+dengan kalimat yang sama, "kunci tidak dibuka" sebagai ganti "kunci
+dipertahankan" dan penutup: "; sesudah itu tekan "Buka kunci promote" lagi".
+Bila replika itu memang sudah tidak dipakai,
 jalankan `forget-replica` (di bawah) di server master; untuk membuka kunci
 saat itu juga, `unlock-master` (pastikan dulu replika itu tidak sedang
 menjadi master di sisi jaringan lain; perintah itu bertanya dulu, lihat di

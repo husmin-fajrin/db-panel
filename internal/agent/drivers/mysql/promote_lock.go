@@ -902,24 +902,26 @@ func candidateAppsLockedText(key, readAt string) string {
 		strings.ReplaceAll(relockThere, "server itu", "kandidat itu"))
 }
 
-// The two closings of listedWritableNoOwnText (P312, P313).
+// The texts of AG-4: textListedWritableNoOwn is P312 (the guard, with
+// "dipertahankan" and textListedWritableGuardTail) and, with "tidak dibuka" and
+// textListedWritableUnlockTail, P313 (mysql.unlockPromote).
 const (
+	textListedWritableNoOwn = "replika %s terbaca bisa ditulis, dan master ini belum memuat transaksi sendiri, jadi tidak bisa dipastikan " +
+		"replika itu bukan master baru; kunci %s. Bila replika itu menjadi master lewat promote darurat, biarkan master ini terkunci " +
+		"dan karantina di server ini dengan: sudo dbpanel agent set-role quarantined. Bila bukan, kunci penuh replika itu " +
+		`("Kunci kembali" di halaman replikanya bila terdaftar di panel), atau, bila server itu sudah tidak dipakai, hapus dari daftar ` +
+		"di server ini dengan: %s"
 	textListedWritableGuardTail  = "; sesudah itu master ini membuka kuncinya sendiri pada pemeriksaan berikutnya (tiap menit)"
 	textListedWritableUnlockTail = `; sesudah itu tekan "Buka kunci promote" lagi`
 )
 
-// listedWritableNoOwnText is P312 (the guard, kept "dipertahankan") and, with
-// "tidak dibuka" and its own closing, P313 (mysql.unlockPromote), without
-// the closing: AG-4. hosts (host:port, as read; at most n named) are listed
-// replicas read writable while this server holds no transactions of its
-// own. The spec's placeholder <host> is each replica's host, so that every
-// command named is typed as it stands.
+// listedWritableNoOwnText fills textListedWritableNoOwn: hosts (host:port, as
+// read; at most n named) are listed replicas read writable while this server
+// holds no transactions of its own; kept is "dipertahankan" or "tidak dibuka".
+// The spec's placeholder <host> is each replica's host, so that every command
+// named is typed as it stands.
 func listedWritableNoOwnText(hosts []string, n int, kept string) string {
-	return fmt.Sprintf("replika %s terbaca bisa ditulis, dan master ini belum memuat transaksi sendiri, jadi tidak bisa dipastikan "+
-		"replika itu bukan master baru; kunci %s. Bila replika itu menjadi master lewat promote darurat, biarkan master ini terkunci "+
-		"dan karantina di server ini dengan: sudo dbpanel agent set-role quarantined. Bila bukan, kunci penuh replika itu "+
-		`("Kunci kembali" di halaman replikanya bila terdaftar di panel), atau, bila server itu sudah tidak dipakai, hapus dari daftar `+
-		"di server ini dengan: %s", listHosts(hosts, n), kept, forgetCommands(hosts, n))
+	return fmt.Sprintf(textListedWritableNoOwn, listHosts(hosts, n), kept, forgetCommands(hosts, n))
 }
 
 // listedAppsLockedText says that the listed replicas hosts (host:port,

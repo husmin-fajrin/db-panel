@@ -795,7 +795,7 @@ var quotedTexts = map[string][]string{
 	"../../agent/drivers/mysql/promote_marker_rules.go": {"textMarkerOther", "textMarkerAbsent", "textMarkerChanged", "textMarkerUnreadFirst",
 		"textMarkerUnreadLast", "textNonceUsed", "textBootChanged", "textMarkerNobody", "textUsedListUnread", "textMasterInFactMarker",
 		"textNotLockedForThis", "textMarkerOtherKey", "textRekeyed", "textRekeyRecordWriteFailed", "textRulesRecordUnread"},
-	"../../agent/drivers/mysql/promote_lock.go": {"textLockMarkerFailed"},
+	"../../agent/drivers/mysql/promote_lock.go": {"textLockMarkerFailed", "textListedWritableNoOwn", "textListedWritableGuardTail", "textListedWritableUnlockTail"},
 	"../../agent/drivers/mysql/load_marker.go":  {"textLoadMarkerKept", "textLoadRecordNotWritten"},
 	"../../agent/drivers/mysql/quarantine.go":   {"textSettleMarkerKept", "textLoadKeepBitKept"},
 }
