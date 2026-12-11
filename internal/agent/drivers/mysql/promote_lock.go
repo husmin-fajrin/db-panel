@@ -955,6 +955,9 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 		return err
 	}
 	d.guardStartLock(ctx, h, now)
+	// A load that began and whose marker was not seen to be settled
+	// (load_marker.go).
+	d.guardLoadMarker(ctx, h, now)
 	l, locked, err := d.pins.ReadLock()
 	if err != nil {
 		// A lock file that cannot be read keeps a pinned master locked,
@@ -1485,14 +1488,28 @@ func flagsLocked(ctx context.Context, db *sql.DB) bool {
 // done; a lift that is open is never left open by it. The error is the
 // caller's to log: it never fails a quarantine.
 func (d *Driver) markNobodyQuarantined(ctx context.Context, db *sql.DB) error {
+	return markNobodyUnderFlock(ctx, db, d.pins, d.liftGate(), d.markLogf)
+}
+
+// markNobodyUnderFlock is the body of markNobodyQuarantined, for a caller
+// that has no Driver (the CLI's set-role): dbp-nobody under the lock file's
+// flock of pins, through the lift gate g. When the server has no
+// dbpanel_repl account it removes the privilege rows left for a dbp- schema
+// without one (errOrphanMarker) and returns nil if there were some; with
+// none it returns errNoReplAccount as markPromote does.
+func markNobodyUnderFlock(ctx context.Context, db *sql.DB, pins *Pins, g *liftGate, logf func(level, format string, args ...any)) error {
 	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget)
 	defer cancel()
-	unflock, err := d.pins.flockLock()
+	unflock, err := pins.flockLock()
 	if err != nil {
 		return err
 	}
 	defer unflock()
-	return markPromoteFn(mctx, db, d.liftGate(), nobodyMarkerName, d.markLogf, false)
+	err = markPromoteFn(mctx, db, g, nobodyMarkerName, logf, false)
+	if _, noAccount := err.(errNoReplAccount); noAccount {
+		return clearOrphanMarkerRows(mctx, db, g, logf)
+	}
+	return err
 }
 
 // quarantineMarkNobody is markNobodyQuarantined for selfQuarantine: a failure

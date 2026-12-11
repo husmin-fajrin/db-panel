@@ -275,6 +275,38 @@ type errNoReplAccount struct{}
 
 func (errNoReplAccount) Error() string { return fmt.Sprintf("akun %s tidak ada", replUserName) }
 
+// errOrphanMarker: the server has no dbpanel_repl account, but the grant
+// tables still hold privilege rows of that name for a dbp- schema (left by a
+// hand edit of the grant tables on the donor of a copy). An account created
+// later would inherit them, marker included, so they read as an unreadable
+// marker, never as "none". markNobodyUnderFlock removes them.
+type errOrphanMarker struct{ rows int }
+
+func (e *errOrphanMarker) Error() string {
+	return fmt.Sprintf("akun %s tidak ada, tetapi tabel hak MySQL masih memuat %d baris hak %s untuk skema dbp-", replUserName, e.rows, replUserName)
+}
+
+// markerPrivTables are the grant tables whose rows can carry a hak on a
+// dbp- schema for an account: database, table, column and routine level.
+var markerPrivTables = []string{"db", "tables_priv", "columns_priv", "procs_priv"}
+
+// orphanMarkerRows counts the rows of the grant tables for dbpanel_repl on a
+// schema whose name starts with dbp-. A table that cannot be read is an error
+// (unreadable, never zero).
+func orphanMarkerRows(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}) (int, error) {
+	total := 0
+	for _, t := range markerPrivTables {
+		var n int
+		if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM mysql."+t+" WHERE User = ? AND Db LIKE 'dbp-%'", replUserName).Scan(&n); err != nil {
+			return 0, fmt.Errorf("baca mysql.%s: %w", t, err)
+		}
+		total += n
+	}
+	return total, nil
+}
+
 // errMarkerNoLift: markPromoteOpt with noLift found super_read_only ON and
 // wrote nothing.
 var errMarkerNoLift = errors.New("super_read_only menyala dan pengangkatan tidak diizinkan di sini; tanda kunci tidak ditulis")
@@ -401,6 +433,75 @@ func markerPreflight(ctx context.Context, conn *sql.Conn) error {
 	return nil
 }
 
+// clearOrphanMarkerRows removes the privilege rows of dbpanel_repl for dbp-
+// schemas that have no account (errOrphanMarker), on one dedicated
+// connection outside the binary log, lifting super_read_only (through g,
+// read_only stays on) only when it reads ON and only when such rows exist.
+// With none it returns errNoReplAccount; with an account present it returns
+// an error and removes nothing (the account's marker is markPromote's).
+// The rows are read again after the removal: a count that is not zero is an
+// error.
+func clearOrphanMarkerRows(ctx context.Context, db *sql.DB, g *liftGate, logf func(level, format string, args ...any)) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, markerBudget)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("buka sambungan MySQL: %w", err)
+	}
+	defer discardConn(conn)
+	for _, q := range []string{
+		"SET SESSION sql_log_bin=0",
+		"SET SESSION lock_wait_timeout = " + strconv.Itoa(guardLockWaitTimeout),
+	} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("%s: %w", q, err)
+		}
+	}
+	hosts, err := accountHosts(ctx, conn, replUserName)
+	if err != nil {
+		return fmt.Errorf("baca baris akun %s: %w", replUserName, err)
+	}
+	if len(hosts) > 0 {
+		return fmt.Errorf("akun %s ada; hak yang tersisa bukan hak tanpa akun", replUserName)
+	}
+	n, err := orphanMarkerRows(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errNoReplAccount{}
+	}
+	var sro bool
+	if err := conn.QueryRowContext(ctx, "SELECT @@GLOBAL.super_read_only").Scan(&sro); err != nil {
+		return fmt.Errorf("baca super_read_only: %w", err)
+	}
+	if sro {
+		h, err := g.begin(ctx, db, logf)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if eerr := h.end(); eerr != nil {
+				err = errors.Join(err, eerr)
+			}
+		}()
+	}
+	for _, t := range markerPrivTables {
+		if _, err := conn.ExecContext(ctx, "DELETE FROM mysql."+t+" WHERE User = ? AND Db LIKE 'dbp-%'", replUserName); err != nil {
+			return fmt.Errorf("hapus hak %s untuk skema dbp- di mysql.%s: %w", replUserName, t, err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "FLUSH PRIVILEGES"); err != nil {
+		return fmt.Errorf("FLUSH PRIVILEGES: %w", err)
+	}
+	if left, err := orphanMarkerRows(ctx, conn); err != nil {
+		return err
+	} else if left != 0 {
+		return fmt.Errorf("masih ada %d baris hak %s untuk skema dbp- sesudah dihapus", left, replUserName)
+	}
+	return nil
+}
+
 // readOwnMarker is the marker on every dbpanel_repl host row of the server
 // db is connected to. Rows that differ, an account with no row, or a row
 // whose grants do not parse are errors.
@@ -418,6 +519,13 @@ func readOwnMarker(ctx context.Context, db *sql.DB) (promoteMarker, error) {
 		return promoteMarker{}, fmt.Errorf("baca baris akun %s: %w", replUserName, err)
 	}
 	if len(hosts) == 0 {
+		n, err := orphanMarkerRows(ctx, conn)
+		if err != nil {
+			return promoteMarker{}, err
+		}
+		if n > 0 {
+			return promoteMarker{}, &errOrphanMarker{rows: n}
+		}
 		return promoteMarker{}, errNoReplAccount{}
 	}
 	var first promoteMarker

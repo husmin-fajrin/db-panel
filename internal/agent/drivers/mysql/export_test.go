@@ -1142,6 +1142,9 @@ var (
 	ReadOwnMarker     = readOwnMarker
 )
 
+// IsNoReplAccount reports whether err is "no dbpanel_repl account".
+func IsNoReplAccount(err error) bool { _, ok := err.(errNoReplAccount); return ok }
+
 func MarkPromote(ctx context.Context, db *sql.DB, g *LiftGate, name string, logf func(level, format string, args ...any)) error {
 	return markPromote(ctx, db, g, name, logf)
 }

@@ -149,6 +149,13 @@ type Driver struct {
 	qMarkFails  int
 	qMarkNext   time.Time
 	qLockOpenAt time.Time
+	// loadsRunning counts the snapshot jobs (dump, clone) running now that
+	// did not mark a rebuild; the guard's load marker step waits for it to
+	// reach zero. lmFails and lmNext are qMarkFails and qMarkNext for that
+	// step (load_marker.go); the guard holds promoteMu when it uses them.
+	loadsRunning atomic.Int32
+	lmFails      int
+	lmNext       time.Time
 	// relocked reports that the guard found a quarantined server writable
 	// without a legitimate lift (while: proto.QuarantineWhileRunning) or
 	// could not check it (proto.QuarantineWhileUnverified); nil reports

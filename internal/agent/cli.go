@@ -352,15 +352,23 @@ const (
 - agent melepas kunci start (start lock) setelah MySQL menyala dengan baca-saja (read-only) tersimpan;
 - server ini dipin sebagai replika: panel boleh membuang datanya dan menyalin ulang dari sumber yang dipin tanpa persetujuan di server ini.
 `
-	setRoleUnreadable     = "Pin server ini tidak bisa dibaca (%v); server ini mungkin dikarantina (quarantined).\n"
-	setRoleChanged        = "Peran server ini berubah selama Anda membaca; jalankan perintah ini lagi."
-	setRoleLockGone       = "Kunci start sudah dilepas, tetapi peran belum diubah. Jalankan perintah ini lagi; sampai itu MySQL tidak dipaksa baca-saja (read-only) saat menyala."
-	setRoleAsk            = "Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
-	setRoleCancelled      = "Dibatalkan; peran tidak diubah."
-	setRoleReleased       = "Kunci start dilepas: baris init_file dan berkas kuncinya dihapus dari konfigurasi MySQL."
-	setRoleNoLock         = "Kunci start tidak ditemukan; tidak ada yang dilepas."
-	setRoleNoMysqld       = "MySQL tidak ditemukan di server ini; tidak ada kunci start yang perlu dilepas."
-	setRoleNoCheck        = "kunci start tidak bisa diperiksa (%v); peran tidak diubah. Bila agent tidak bisa dijalankan, lepas dengan tangan: lihat README, bagian \"Melepas kunci start dengan tangan\"."
+	setRoleUnreadable = "Pin server ini tidak bisa dibaca (%v); server ini mungkin dikarantina (quarantined).\n"
+	setRoleChanged    = "Peran server ini berubah selama Anda membaca; jalankan perintah ini lagi."
+	setRoleLockGone   = "Kunci start sudah dilepas, tetapi peran belum diubah. Jalankan perintah ini lagi; sampai itu MySQL tidak dipaksa baca-saja (read-only) saat menyala."
+	setRoleAsk        = "Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
+	setRoleCancelled  = "Dibatalkan; peran tidak diubah."
+	setRoleReleased   = "Kunci start dilepas: baris init_file dan berkas kuncinya dihapus dari konfigurasi MySQL."
+	setRoleNoLock     = "Kunci start tidak ditemukan; tidak ada yang dilepas."
+	setRoleNoMysqld   = "MySQL tidak ditemukan di server ini; tidak ada kunci start yang perlu dilepas."
+	setRoleNoCheck    = "kunci start tidak bisa diperiksa (%v); peran tidak diubah. Bila agent tidak bisa dijalankan, lepas dengan tangan: lihat README, bagian \"Melepas kunci start dengan tangan\"."
+	// setRoleMarkerKept is P343 (not in the spec), printed after the role was
+	// changed: the promote lock marker could not be checked or replaced
+	// before the change. Argument: why.
+	setRoleMarkerKept = "Peran sudah diubah, tetapi tanda kunci promote di MySQL server ini tidak bisa diperiksa atau diganti dengan dbp-nobody (%v). Agent mencoba lagi sendiri tiap beberapa menit begitu MySQL bisa dihubungi dengan akun adminnya. Sampai itu beres, anggap server ini belum aman dipakai sebagai master"
+	// setRoleMarkerNoRecord is P344 (not in the spec): the role was not
+	// changed because the record that lets the agent finish the marker check
+	// could not be written first. Argument: why.
+	setRoleMarkerNoRecord = "Peran tidak diubah: catatan pemeriksaan tanda kunci promote tidak bisa ditulis di direktori agent (%v). Perbaiki sebabnya, lalu jalankan lagi perintah ini"
 	setRoleNextMaster     = "Langkah berikutnya: bila MySQL di server ini masih baca-saja (read-only) dan server ini memang akan dipakai aplikasi sebagai master, pastikan master lain tidak lagi dipakai, lalu buka dengan: sudo dbpanel agent unlock-master"
 	setRoleNextUnassigned = "Langkah berikutnya: bila server ini sudah dihapus dari panel, tambahkan lagi lewat Tambah server, lalu jalankan Siapkan master atau Buat replika. Perhatian: server ini tidak lagi dikarantina; agent tidak lagi menjaga MySQL-nya tetap baca-saja (read-only)."
 )
@@ -565,6 +573,20 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 			return 1
 		}
 	}
+	// Away from quarantined (or from pins that may hide one) the promote
+	// lock marker the server holds may be a copy of another server's, or
+	// the one its quarantine kept: it is dbp-nobody, or none, before the
+	// role changes. Root decides the role, so a marker that cannot be
+	// replaced does not stop the change; the record that lets the agent
+	// finish the step goes first, and the role stays as it was when it
+	// cannot be written (P344).
+	markerWarn, ok := "", true
+	if role != "quarantined" && (was == "quarantined" || readErr != nil) {
+		markerWarn, ok = cliResetMarker(dir, p, stderr)
+		if !ok {
+			return 1
+		}
+	}
 	// A master never keeps a quarantine's start lock: it goes first, and
 	// the role stays as it was when it cannot.
 	var released bool
@@ -593,6 +615,13 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 	} else {
 		fmt.Fprintln(stdout, "peran "+pinsUpdated)
 	}
+	if markerWarn != "" {
+		fmt.Fprintln(stderr, markerWarn)
+	} else if role != "quarantined" && (was == "quarantined" || readErr != nil) {
+		// The step read the marker settled: a record of an earlier load is
+		// satisfied too.
+		p.ClearLoadMarkerPending("")
+	}
 	switch {
 	case role == "master":
 		fmt.Fprintln(stdout, setRoleNextMaster)
@@ -602,6 +631,34 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 		fmt.Fprintln(stdout, setRoleNextUnassigned)
 	}
 	return 0
+}
+
+// cliResetMarker makes the marker step of set-role away from quarantined on
+// this server's MySQL (mysql.ResetMarkerBeforeRoleChange). A server with no
+// MySQL has no marker. When the marker cannot be read or replaced, warn is
+// P343 (printed once the role has changed) and the record for the agent's
+// guard is written first; ok is false, with P344 printed, only when that
+// record cannot be written.
+func cliResetMarker(dir string, p *mysql.Pins, stderr io.Writer) (warn string, ok bool) {
+	h, err := cliMySQLHost(dir)
+	if errors.Is(err, mysql.ErrNoMysqld) {
+		return "", true
+	}
+	if err == nil {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		err = mysql.ResetMarkerBeforeRoleChange(ctx, h, p, cliLiftLock)
+	}
+	if err == nil {
+		return "", true
+	}
+	if _, perr := p.SetLoadMarkerPending(); perr != nil {
+		fmt.Fprintf(stderr, setRoleMarkerNoRecord+"\n", perr)
+		return "", false
+	}
+	return fmt.Sprintf(setRoleMarkerKept, err), true
 }
 
 // mainApprove is "agent approve <kode>|batal": root approves the rebuild

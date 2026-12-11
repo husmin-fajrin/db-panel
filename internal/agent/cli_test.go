@@ -3682,3 +3682,176 @@ func TestCLISetRoleMasterUsedListUnreadable(t *testing.T) {
 		t.Errorf("set-role master after the list was repaired = %d, %q", code, errOut)
 	}
 }
+
+// markerOf is the dbp- schema the replication account holds on inst, read
+// with SHOW GRANTS ("" when none).
+func markerOf(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var host string
+	if err := db.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl'").Scan(&host); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query("SHOW GRANTS FOR 'dbpanel_repl'@'" + host + "'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := ""
+	for rows.Next() {
+		var l string
+		if err := rows.Scan(&l); err != nil {
+			t.Fatal(err)
+		}
+		if m := regexp.MustCompile("ON `(dbp-[^`]*)`\\.\\*").FindStringSubmatch(l); m != nil {
+			out += m[1]
+		}
+	}
+	return out
+}
+
+// TestRootSetRoleFromQuarantinedResetsMarker: root's set-role away from
+// quarantined makes the marker step first: a lock marker (a copy, or the one
+// the quarantine kept) becomes dbp-nobody through the lift lock with
+// read_only on throughout; dbp-nobody, or none, costs a read and never
+// touches the lift lock. When the marker cannot be read or replaced the role
+// still changes (root decides), P343 says so and a record is left for the
+// agent's guard; when that record cannot be written the role stays (P344).
+func TestRootSetRoleFromQuarantinedResetsMarker(t *testing.T) {
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return noMysqldHost(t.TempDir()), nil })
+	lockName := "dbp-99999999888877776666555555555555-0123456789abcdef-6553f100"
+	type rig struct {
+		inst *testmysql.Instance
+		db   *sql.DB
+		dir  string
+		lift string
+	}
+	newRig := func(t *testing.T, marker string) *rig {
+		t.Helper()
+		inst := testmysql.Start(t, testmysql.Options{})
+		db, err := sql.Open("mysql", inst.DSN())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		if err := mysql.CreateReplUser(context.Background(), inst.Host(), proto.ReplUserParams{User: "dbpanel_repl", Password: "repl-secret-1"}); err != nil {
+			t.Fatal(err)
+		}
+		if marker != "" {
+			conn, err := db.Conn(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			var host string
+			if err := db.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl'").Scan(&host); err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range []string{"SET SESSION sql_log_bin = 0", "GRANT SELECT ON `" + marker + "`.* TO 'dbpanel_repl'@'" + host + "'"} {
+				if _, err := conn.ExecContext(context.Background(), q); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		for _, q := range []string{"SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON"} {
+			if _, err := db.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dir := t.TempDir()
+		writePinFiles(t, dir, map[string]string{mysql.RoleFile: "quarantined\n", mysql.SourceFile: "10.0.0.1:3306\n"})
+		lift := filepath.Join(t.TempDir(), "agent", "lift.lock")
+		setVar(t, &cliLiftLock, lift)
+		setVar(t, &cliMySQLHost, func(string) (mysql.Host, error) { return inst.Host(), nil })
+		return &rig{inst: inst, db: db, dir: dir, lift: lift}
+	}
+	role := func(dir string) string {
+		b, _ := os.ReadFile(filepath.Join(dir, mysql.RoleFile))
+		return strings.TrimSpace(string(b))
+	}
+	flagsOn := func(t *testing.T, db *sql.DB) {
+		t.Helper()
+		var sro, ro bool
+		if err := db.QueryRow("SELECT @@global.super_read_only, @@global.read_only").Scan(&sro, &ro); err != nil || !sro || !ro {
+			t.Errorf("super_read_only=%v read_only=%v (%v); want both on", sro, ro, err)
+		}
+	}
+	for _, to := range []string{"replica", "master", "unassigned"} {
+		t.Run("lock marker to "+to, func(t *testing.T) {
+			r := newRig(t, lockName)
+			code, out, errOut := runSetRole("ya\n", "set-role", to, "--dir", r.dir)
+			if code != 0 || role(r.dir) != to && to != "unassigned" {
+				t.Fatalf("code %d, role %q, out %q, err %q", code, role(r.dir), out, errOut)
+			}
+			if got := markerOf(t, r.db); got != "dbp-nobody" {
+				t.Errorf("marker after set-role = %q; want dbp-nobody", got)
+			}
+			if _, err := os.Stat(r.lift); err != nil {
+				t.Errorf("lift lock file: %v; the reset must go through the lift gate", err)
+			}
+			flagsOn(t, r.db)
+			if _, err := os.Stat(filepath.Join(r.dir, mysql.LoadMarkerPendingFile)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("record left after a reset: %v", err)
+			}
+			if strings.Contains(errOut, "tanda kunci promote") {
+				t.Errorf("stderr %q after a reset that worked", errOut)
+			}
+		})
+	}
+	t.Run("nobody or none: a read, no lift", func(t *testing.T) {
+		for _, marker := range []string{"dbp-nobody", ""} {
+			r := newRig(t, marker)
+			code, out, errOut := runSetRole("ya\n", "set-role", "replica", "--dir", r.dir)
+			if code != 0 || role(r.dir) != "replica" {
+				t.Fatalf("marker %q: code %d, role %q, out %q, err %q", marker, code, role(r.dir), out, errOut)
+			}
+			if got := markerOf(t, r.db); got != marker {
+				t.Errorf("marker %q after set-role = %q", marker, got)
+			}
+			if _, err := os.Stat(r.lift); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("marker %q: lift lock file touched (%v) for a marker that needed no write", marker, err)
+			}
+			flagsOn(t, r.db)
+		}
+	})
+	t.Run("cannot be replaced: role changes, record left, P343", func(t *testing.T) {
+		r := newRig(t, lockName)
+		setVar(t, &cliMySQLHost, func(string) (mysql.Host, error) { return nil, errors.New("tidak ada akun admin (test)") })
+		code, out, errOut := runSetRole("ya\n", "set-role", "replica", "--dir", r.dir)
+		if code != 0 || role(r.dir) != "replica" {
+			t.Fatalf("code %d, role %q, out %q, err %q", code, role(r.dir), out, errOut)
+		}
+		for _, want := range []string{"Peran sudah diubah, tetapi tanda kunci promote di MySQL server ini tidak bisa diperiksa atau diganti dengan dbp-nobody",
+			"tidak ada akun admin (test)", "belum aman dipakai sebagai master"} {
+			if !strings.Contains(errOut, want) {
+				t.Errorf("stderr lacks %q: %q", want, errOut)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(r.dir, mysql.LoadMarkerPendingFile)); err != nil {
+			t.Errorf("no record for the guard: %v", err)
+		}
+		if got := markerOf(t, r.db); got != lockName {
+			t.Errorf("marker = %q; want it untouched", got)
+		}
+	})
+	t.Run("record cannot be written: role stays, P344", func(t *testing.T) {
+		r := newRig(t, lockName)
+		setVar(t, &cliMySQLHost, func(string) (mysql.Host, error) { return nil, errors.New("tidak ada akun admin (test)") })
+		if err := os.Mkdir(filepath.Join(r.dir, mysql.LoadMarkerPendingFile), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		code, _, errOut := runSetRole("ya\n", "set-role", "replica", "--dir", r.dir)
+		if code != 1 || role(r.dir) != "quarantined" || !strings.Contains(errOut, "Peran tidak diubah: catatan pemeriksaan tanda kunci promote tidak bisa ditulis") {
+			t.Errorf("code %d, role %q, err %q; want 1, quarantined and P344", code, role(r.dir), errOut)
+		}
+	})
+	t.Run("to quarantined: no step", func(t *testing.T) {
+		r := newRig(t, lockName)
+		code, _, errOut := runSetRole("ya\n", "set-role", "quarantined", "--dir", r.dir)
+		if code != 0 {
+			t.Fatalf("code %d, err %q", code, errOut)
+		}
+		if got := markerOf(t, r.db); got != lockName {
+			t.Errorf("marker = %q; want it untouched by a set-role to quarantined", got)
+		}
+	})
+}

@@ -91,6 +91,11 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 			if err := d.settleRebuilt(ctx, p.Host, p.Port); err != nil {
 				return nil, err
 			}
+			// After a load that replaced the accounts the marker could not
+			// be checked until now (load_marker.go).
+			if err := d.settleMarkerAfterConfigure(ctx); err != nil {
+				return nil, err
+			}
 		}
 		d.log("mysql replication configured", "host", p.Host, "port", p.Port, "user", p.User, "ssl", p.SSL,
 			"verify_server_cert", p.VerifyServerCert, "databases", p.Databases)

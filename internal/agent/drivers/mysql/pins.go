@@ -63,6 +63,13 @@ const (
 	// writable" (spec 5.3 item 3). Missing, unreadable, or a pin written by
 	// an older agent (which has no such file) all read as "no keep".
 	QuarantineKeepMarkerFile = "quarantine-keep-marker"
+	// LoadMarkerPendingFile records that a load (a dump or a clone) of this
+	// server began and its promote lock marker was not yet seen to be
+	// dbp-nobody or absent afterwards: the copy may have brought the
+	// donor's marker (spec 5.3 item 5). It holds a random generation and
+	// is removed only by the step that read the marker (or by a role change
+	// of root that made the same step).
+	LoadMarkerPendingFile = "load-marker-pending"
 )
 
 const (
@@ -1311,4 +1318,64 @@ func (p *Pins) dropQuarantineKeepsMarker() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.clearQuarantineKeepsMarker()
+}
+
+// SetLoadMarkerPending records, before a load changes anything, that the
+// promote lock marker of this server must be looked at once the load is
+// over (LoadMarkerPendingFile). It returns the generation written; the
+// record is removed only for that generation (ClearLoadMarkerPending), so
+// that a load that began after a reader read the record is never erased by
+// it.
+func (p *Pins) SetLoadMarkerPending() (gen string, err error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("buat nomor catatan: %w", err)
+	}
+	gen = hex.EncodeToString(b)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := writePin(p.path(LoadMarkerPendingFile), gen); err != nil {
+		return "", err
+	}
+	return gen, nil
+}
+
+// LoadMarkerPending reads the record. A record that stands but cannot be
+// read (wrong mode, a directory, empty) is pending with an empty
+// generation and the reason as err: unreadable is never "none". A missing
+// file is not pending.
+func (p *Pins) LoadMarkerPending() (gen string, pending bool, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	v, ok, err := readPinFile(p.path(LoadMarkerPendingFile))
+	if err != nil {
+		return "", true, err
+	}
+	if !ok {
+		return "", false, nil
+	}
+	if v == "" {
+		return "", true, fmt.Errorf("%s kosong", p.path(LoadMarkerPendingFile))
+	}
+	return v, true, nil
+}
+
+// ClearLoadMarkerPending removes the record when it still holds gen; an
+// empty gen removes whatever stands (the step that read the marker after
+// a record that cannot be read, a role change of root). A record of
+// another generation (a load began meanwhile) is kept.
+func (p *Pins) ClearLoadMarkerPending(gen string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	path := p.path(LoadMarkerPendingFile)
+	if gen != "" {
+		v, ok, err := readPinFile(path)
+		if err != nil {
+			return err
+		}
+		if !ok || v != gen {
+			return nil
+		}
+	}
+	return removeFile(path)
 }

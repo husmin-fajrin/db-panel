@@ -820,6 +820,11 @@ func (d *Driver) settleRebuilt(ctx context.Context, host string, port int) error
 		return nil
 	}
 	d.quarantinePending = false
+	// The marker step above read the marker settled: a record of an earlier
+	// load of this server is satisfied too.
+	if err := d.pins.ClearLoadMarkerPending(""); err != nil && d.Logger != nil {
+		d.Logger.Warn("load marker record not removed after the rebuild", "err", err)
+	}
 	// The rebuild replaced what a hold kept only in memory was about
 	// (settleRebuilt removed the records): the guard must not write it back.
 	d.pendingHold.Store(nil)

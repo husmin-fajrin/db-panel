@@ -87,6 +87,21 @@ func (d *Driver) registerSnapshotJob(reg *commands.Registry, cmd, method string,
 			// latest.
 			mark := d.rebuildMark(p.Host, p.Port)
 			defer mark.clear()
+			// A load that marks no rebuild (a first install, an ordinary
+			// resync) may copy the donor's promote lock marker: the record
+			// is written before anything changes, so that a job that dies
+			// before its marker step is repaired by the guard
+			// (load_marker.go). A rebuild of a quarantined server has the
+			// quarantine's own steps.
+			loadGen := ""
+			if mark == nil && d.pins != nil {
+				gen, err := d.beginLoad()
+				if err != nil {
+					return nil, err
+				}
+				loadGen = gen
+				defer d.endLoad()
+			}
 			res, err := run(j, h, p, mark)
 			if d.Logger != nil {
 				if err != nil {
@@ -105,6 +120,19 @@ func (d *Driver) registerSnapshotJob(reg *commands.Registry, cmd, method string,
 				mark.adminReplaced()
 			}
 			mark.done(method == methodClone, p.Databases)
+			// The copy may have brought the donor's lock marker: dbp-nobody
+			// or none, through the lift gate, before the job reports
+			// success. A login that the copy replaced cannot be used until
+			// the reconnect; configureReplication and the guard make the
+			// step then, and the record stands until one has.
+			if mark == nil && d.pins != nil {
+				if res.AdminReplaced {
+					j.Logf("warn", "promote lock marker not checked at the end of the load: the stored login is refused; "+
+						"configureReplication and the guard check it once the account works again")
+				} else if err := d.settleLoadedMarker(j.Context(), loadGen); err != nil {
+					return nil, err
+				}
+			}
 			// A copy before any source pin (create_replica copies before
 			// it configures replication) pins the master it came from.
 			if d.pins != nil {
