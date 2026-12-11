@@ -109,13 +109,16 @@ func (d *Driver) registerPromoteJob(reg *commands.Registry) {
 					return nil, err
 				}
 				defer db.Close()
-				if err := db.QueryRowContext(j.Context(), "SELECT @@global.server_uuid").Scan(&res.ServerUUID); err != nil {
+				// The flags are read on the same connection: P328 may say
+				// "bisa ditulis" only for a server that is (P365 otherwise).
+				var readOnly, superReadOnly bool
+				if err := db.QueryRowContext(j.Context(), "SELECT @@global.server_uuid, @@global.read_only, @@global.super_read_only").Scan(&res.ServerUUID, &readOnly, &superReadOnly); err != nil {
 					return nil, fmt.Errorf("baca server_uuid: %w", err)
 				}
 				// A promote record left by an end between the pin and the
 				// clear (or a list that could not be read) is cleared now,
 				// when it belongs to the promotion answered here.
-				left, err := d.clearForPromoted(context.WithoutCancel(j.Context()), p, pr, res.ServerUUID)
+				left, err := d.clearForPromoted(context.WithoutCancel(j.Context()), p, pr, res.ServerUUID, !readOnly && !superReadOnly)
 				if err != nil {
 					return nil, err
 				}
@@ -1956,7 +1959,7 @@ func (d *Driver) finishPromote(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	if err := d.pins.WritePromoted(pr); err != nil {
 		return fmt.Errorf("server ini sudah dipin master, tetapi catatan promosi gagal ditulis: %w", err)
 	}
-	if err := d.clearAfterPromote(ctx, p, res.ServerUUID); err != nil {
+	if err := d.clearAfterPromote(ctx, p, res.ServerUUID, true); err != nil {
 		var text *commands.ParamError
 		if errors.As(err, &text) {
 			return err
@@ -1976,7 +1979,9 @@ const markedReadTimeout = 15 * time.Second
 // clearAfterPromote removes the hold record and the promote record of a
 // promote that opened writes (finishPromote, and the "already promoted"
 // answer). A used-nonce list that cannot be read comes back as P327 and
-// nothing is removed.
+// nothing is removed. writable is whether this server's flags were read as
+// both OFF (finishPromote has just opened them); it only picks the wording of
+// P328 (P365 when not).
 //
 // A promote record that cannot be read hides its nonce, which the old master
 // may still hold in its lock marker: the record is cleared only when that
@@ -1987,7 +1992,7 @@ const markedReadTimeout = 15 * time.Second
 // absent marker or a lock marker for another server remove both; a marker
 // that cannot be read, or an old master that cannot be reached, is never
 // "none": nothing is removed and the answer is P328.
-func (d *Driver) clearAfterPromote(ctx context.Context, p proto.PromoteParams, selfUUID string) error {
+func (d *Driver) clearAfterPromote(ctx context.Context, p proto.PromoteParams, selfUUID string, writable bool) error {
 	err := d.pins.ClearHoldAndPromoting()
 	var unread *errPromoteRecordUnreadable
 	if err == nil || !errors.As(err, &unread) {
@@ -1996,7 +2001,11 @@ func (d *Driver) clearAfterPromote(ctx context.Context, p proto.PromoteParams, s
 	st := readPeerMarkedFn(ctx, p.OldSource, markedReadTimeout, "")
 	m, mErr := st.markerReadable()
 	if mErr != nil {
-		return &commands.ParamError{Msg: fmt.Sprintf(textPromoteRecordUnreadAfterPromote,
+		text := textPromoteRecordUnreadAfterPromote
+		if !writable {
+			text = textPromoteRecordUnreadAfterPromoteNotWritable
+		}
+		return &commands.ParamError{Msg: fmt.Sprintf(text,
 			d.pins.path(PromotingFile), causeText(unread.cause, d.pins.path(PromotingFile)), peerKey(p.OldSource), mErr)}
 	}
 	spend := ""
@@ -2024,7 +2033,7 @@ const textPromoteRecordNewer = "catatan promote di server ini untuk master lama 
 //     record, which when it can be read must name pr's old master. When the
 //     pairing does not hold, or cannot be checked, no marker is read and
 //     nothing is removed: P329.
-func (d *Driver) clearForPromoted(ctx context.Context, p proto.PromoteParams, pr Promoted, selfUUID string) (left string, err error) {
+func (d *Driver) clearForPromoted(ctx context.Context, p proto.PromoteParams, pr Promoted, selfUUID string, writable bool) (left string, err error) {
 	m, ok, rerr := d.pins.ReadPromoting()
 	switch {
 	case rerr != nil:
@@ -2038,7 +2047,7 @@ func (d *Driver) clearForPromoted(ctx context.Context, p proto.PromoteParams, pr
 		// not drop (the record is stored in whole seconds, like pr.At).
 		return m.OldSource, nil
 	}
-	return "", d.clearAfterPromote(ctx, p, selfUUID)
+	return "", d.clearAfterPromote(ctx, p, selfUUID, writable)
 }
 
 // unreadRecordPairs reports whether the promote record on file, which cannot

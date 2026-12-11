@@ -21,6 +21,8 @@ import (
 // The texts, copied here so a change of wording in the code fails a test.
 const (
 	wantP328 = `promote ke server ini sudah tuntas dan server ini sudah master yang bisa ditulis, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), dan master lama %s tidak bisa dibaca (%s) untuk memastikan tanda kuncinya tidak lagi menunjuk server ini; catatan itu dibiarkan dan tidak ada yang dibatalkan. Bila master lama itu menyala lagi: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote ini. Bila master lama itu tidak akan menyala lagi: di server ini sebagai root, pindahkan berkas itu ke luar direktori agent (jangan hapus isinya), lalu tekan "Ulangi dari tahap ini"`
+	// P365 is P328 without the claim that the server can be written.
+	wantP365 = `promote ke server ini sudah tuntas dan server ini sudah master, tetapi sekarang belum terbukti bisa ditulis (read_only atau super_read_only menyala, atau tidak terbaca). Catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), dan master lama %s tidak bisa dibaca (%s) untuk memastikan tanda kuncinya tidak lagi menunjuk server ini; catatan itu dibiarkan dan tidak ada yang dibatalkan. Bila master lama itu menyala lagi: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote ini. Bila master lama itu tidak akan menyala lagi: di server ini sebagai root, pindahkan berkas itu ke luar direktori agent (jangan hapus isinya), lalu tekan "Ulangi dari tahap ini"`
 	wantP329 = `Peran server ini sudah master, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), jadi catatan itu dan catatan tahan dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu jalankan lagi: sudo dbpanel agent set-role master`
 	wantP334 = `Data server ini sudah disalin ulang, tetapi catatan promote lama di server ini (berkas %s) tidak bisa dibaca (%v), jadi server ini tetap dipin karantina dan catatan itu dibiarkan. Sebagai root di server ini: pindahkan berkas itu ke luar direktori agent (jangan hapus isinya; simpan untuk administrator), lalu ulangi pekerjaan yang tadi gagal: tekan "Ulangi dari tahap ini" di halaman pekerjaan itu, atau mulai lagi dari halaman server ini dengan tombol yang tadi dipakai ("Bangun ulang sebagai replika" atau "Resync ulang")`
 )
@@ -305,6 +307,44 @@ func TestAlreadyPromotedRetriesClear(t *testing.T) {
 	// The promote above spent the key of its own lock when it finished.
 	if got := pinFile(t, r.dir, mysql.UsedNoncesFile); got != r.nonce+"\n"+nonceB {
 		t.Errorf("used list = %q; want the first promote's key and the record's nonce", got)
+	}
+}
+
+// TestAlreadyPromotedP328SaysWritableOnlyWhenBothFlagsOff: on the "already
+// promoted" answer P328 claims "bisa ditulis" only for a server whose two
+// read-only flags are OFF; any other flags get P365.
+func TestAlreadyPromotedP328SaysWritableOnlyWhenBothFlagsOff(t *testing.T) {
+	r := lockedRig(t)
+	r.leaveUnreadable(t)
+	const down = "127.0.0.1:1: connection refused"
+	fm := fakeMarked(t, r, markedAs(mysql.PromoteMarker{Kind: mysql.MarkerNobody}))
+	r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
+	fm.set(mysql.PeerState{Err: down})
+	for name, c := range map[string]struct {
+		set      string
+		notWrite bool
+	}{
+		"both off":         {"SET GLOBAL read_only = OFF, super_read_only = OFF", false},
+		"read_only on":     {"SET GLOBAL read_only = ON, super_read_only = OFF", true},
+		"both on":          {"SET GLOBAL super_read_only = ON", true},
+		"both off, second": {"SET GLOBAL read_only = OFF, super_read_only = OFF", false},
+	} {
+		execAll(t, r.rdb, c.set)
+		r.unreadableOld(t)
+		d := r.run(r.again())
+		if d.OK {
+			t.Fatalf("%s: the repeat succeeded", name)
+		}
+		path := filepath.Join(r.dir, mysql.PromotingFile)
+		_, _, rerr := r.d.Pins().ReadPromoting()
+		format := wantP328
+		if c.notWrite {
+			format = wantP365
+		}
+		want := fmt.Sprintf(format, path, stripPath(rerr.Error(), path), r.source, down)
+		if d.Error != want {
+			t.Errorf("%s: error =\n%q\nwant\n%q", name, d.Error, want)
+		}
 	}
 }
 

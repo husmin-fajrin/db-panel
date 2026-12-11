@@ -374,6 +374,12 @@ func usedNoncesText(err error) error {
 // read, the old master (host:port), why its marker cannot be read.
 const textPromoteRecordUnreadAfterPromote = `promote ke server ini sudah tuntas dan server ini sudah master yang bisa ditulis, tetapi catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), dan master lama %s tidak bisa dibaca (%s) untuk memastikan tanda kuncinya tidak lagi menunjuk server ini; catatan itu dibiarkan dan tidak ada yang dibatalkan. Bila master lama itu menyala lagi: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote ini. Bila master lama itu tidak akan menyala lagi: di server ini sebagai root, pindahkan berkas itu ke luar direktori agent (jangan hapus isinya), lalu tekan "Ulangi dari tahap ini"`
 
+// textPromoteRecordUnreadAfterPromoteNotWritable is P365 (not in the spec): P328
+// on the "already promoted" answer when this server's two read-only flags were
+// not both read OFF, so "bisa ditulis" is not claimed. Same arguments, same
+// exits as P328 (the repeat button on the promote job page).
+const textPromoteRecordUnreadAfterPromoteNotWritable = `promote ke server ini sudah tuntas dan server ini sudah master, tetapi sekarang belum terbukti bisa ditulis (read_only atau super_read_only menyala, atau tidak terbaca). Catatan promote di server ini (berkas %s) tidak bisa dibaca (%v), dan master lama %s tidak bisa dibaca (%s) untuk memastikan tanda kuncinya tidak lagi menunjuk server ini; catatan itu dibiarkan dan tidak ada yang dibatalkan. Bila master lama itu menyala lagi: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote ini. Bila master lama itu tidak akan menyala lagi: di server ini sebagai root, pindahkan berkas itu ke luar direktori agent (jangan hapus isinya), lalu tekan "Ulangi dari tahap ini"`
+
 // textPromoteRecordUnreadSetRole is P329: set-role master met a promote
 // record it cannot read; the role is written, both records stay. Arguments:
 // the record file, why it cannot be read.
