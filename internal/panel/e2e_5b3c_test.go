@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	healthmon "github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/redact"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/panel/web"
@@ -172,6 +175,14 @@ func wantNoLockOn(t *testing.T, n *e2eNode) string {
 // text as the agent gave it.
 func (e *e2ePromoteTopology) directPromote(t *testing.T, cand, old *e2eNode, mode string) (state, errText string) {
 	t.Helper()
+	state, errText, _ = e.directPromoteLog(t, cand, old, mode)
+	return state, errText
+}
+
+// directPromoteLog is directPromote that also answers the agent job's log,
+// one line per entry as "level message".
+func (e *e2ePromoteTopology) directPromoteLog(t *testing.T, cand, old *e2eNode, mode string) (state, errText, log string) {
+	t.Helper()
 	var topo store.Topology
 	var err error
 	// The topology is stored under its current master, the old one or, after
@@ -192,7 +203,7 @@ func (e *e2ePromoteTopology) directPromote(t *testing.T, cand, old *e2eNode, mod
 		OldSource: proto.PeerCred{Host: "127.0.0.1", Port: old.inst.Port, User: topo.ReplUser, Password: string(plain)},
 		ReplUser:  topo.ReplUser, ReplPassword: string(plain)}
 	if mode == proto.PromotePlanned {
-		left := 60
+		left := 1500
 		params.LockRemainingSec = &left
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), e2ePromoteTimeout)
@@ -200,7 +211,7 @@ func (e *e2ePromoteTopology) directPromote(t *testing.T, cand, old *e2eNode, mod
 	var started proto.StartedJob
 	if err := e.p.Hub.Call(ctx, cand.srv(), "mysql.promote", params, &started); err != nil {
 		// The agent refused the start itself.
-		return "refused", err.Error()
+		return "refused", err.Error(), ""
 	}
 	for {
 		var s proto.JobStatus
@@ -208,7 +219,15 @@ func (e *e2ePromoteTopology) directPromote(t *testing.T, cand, old *e2eNode, mod
 			t.Fatalf("job.status of the promote on %s: %v", cand.name, err)
 		}
 		if s.State != "running" {
-			return s.State, s.Error
+			var lr proto.JobLogResult
+			if err := e.p.Hub.Call(ctx, cand.srv(), "job.log", proto.JobLogParams{JobID: started.JobID}, &lr); err != nil {
+				t.Fatalf("job.log of the promote on %s: %v", cand.name, err)
+			}
+			var b strings.Builder
+			for _, l := range lr.Lines {
+				fmt.Fprintf(&b, "%s %s\n", l.Level, l.Message)
+			}
+			return s.State, s.Error, b.String()
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -425,6 +444,19 @@ func TestE2EMarkerS1(t *testing.T) {
 // master is locked and its marker names cand.
 func (e *e2ePromoteTopology) lockMasterFor(t *testing.T, cand *e2eNode) {
 	t.Helper()
+	var res proto.LockForPromoteResult
+	err := e.p.Hub.Call(context.Background(), e.master.srv(), "mysql.lockForPromote",
+		proto.LockForPromoteParams{Candidate: e.peerOf(t, cand), TimeoutSec: 1800}, &res)
+	if err != nil {
+		t.Fatalf("lockForPromote on %s for %s: %v", e.master.name, cand.name, err)
+	}
+	wantLockFor(t, e.master, cand)
+}
+
+// peerOf is how the master's agent logs in to n: its address and the
+// replication account.
+func (e *e2ePromoteTopology) peerOf(t *testing.T, n *e2eNode) proto.PeerCred {
+	t.Helper()
 	topo, err := e.p.Store.GetTopologyByMaster(e.master.srv())
 	if err != nil {
 		t.Fatal(err)
@@ -433,13 +465,7 @@ func (e *e2ePromoteTopology) lockMasterFor(t *testing.T, cand *e2eNode) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var res proto.LockForPromoteResult
-	err = e.p.Hub.Call(context.Background(), e.master.srv(), "mysql.lockForPromote", proto.LockForPromoteParams{
-		Candidate: proto.PeerCred{Host: "127.0.0.1", Port: cand.inst.Port, User: topo.ReplUser, Password: string(plain)}, TimeoutSec: 1800}, &res)
-	if err != nil {
-		t.Fatalf("lockForPromote on %s for %s: %v", e.master.name, cand.name, err)
-	}
-	wantLockFor(t, e.master, cand)
+	return proto.PeerCred{Host: "127.0.0.1", Port: n.inst.Port, User: topo.ReplUser, Password: string(plain)}
 }
 
 // TestE2EMarkerS2 (spec 5.5 S2, row 18): M is locked for A, then root
@@ -679,4 +705,231 @@ func TestE2EMarkerOldMasterWithoutMarker(t *testing.T) {
 	e.wantPromoted(t, ra, m, rb, 2)
 	e.wantQuarantined(t, m)
 	e.wantOneWritable(t, ra.name)
+}
+
+// TestE2EMarkerRerunAfterFailedOpening (design D2, spec 6 row 3): the
+// master is locked for A and A's agent writes its promote record; the
+// promote then stops at the "before-open" stage (marker written, replication
+// stopped, the opening statement not sent: the stage hook panics, which the
+// agent's job runner turns into a failed job; the statement's own failure
+// has no seam a test in this package can reach, and leaves the same state:
+// a live record with the lock's key, A read-only). The same promote is sent
+// again with M still locked by the same lock: the finishing rule reads M's
+// marker as the key of A's record, no P319 appears, the promote finishes and
+// A takes writes.
+func TestE2EMarkerRerunAfterFailedOpening(t *testing.T) {
+	skipWithoutE2E(t)
+	h := installStageHook(t, "before-open", func() { panic("crash at before-open") })
+	e := startE2EPromoteTopology(t)
+	m, ra := e.master, e.ra
+	e.waitReplicasSeen(t)
+	e.lockMasterFor(t, ra)
+	lock := wantLockFor(t, m, ra)
+	h.armed.Store(true)
+
+	state, errText := e.directPromote(t, ra, m, proto.PromotePlanned)
+	if !h.fired.Load() {
+		t.Fatalf("the before-open stage was not reached: %s: %s", state, errText)
+	}
+	if state != "failed" || !strings.Contains(errText, "crash at before-open") {
+		t.Fatalf("promote crashed before the opening: state %q: %s; want failed", state, errText)
+	}
+	rec, live, err := mustPins(t, ra.agent.dir).ReadPromoting()
+	if err != nil || !live {
+		t.Fatalf("A's promote record after the failed opening = %+v, %v, %v; want one", rec, live, err)
+	}
+	if !strings.Contains(lock, "-"+rec.Nonce+"-") {
+		t.Fatalf("A's record holds key %q, the lock on M is %q", rec.Nonce, lock)
+	}
+	if ro, sro := flagsOf(t, ra.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("A reads %s, %s after the failed opening; want ON, ON", ro, sro)
+	}
+	if got := markerOf(t, m.db); got != lock {
+		t.Fatalf("marker on M changed from %q to %q", lock, got)
+	}
+
+	h.armed.Store(false)
+	state, errText = e.directPromote(t, ra, m, proto.PromotePlanned)
+	if state != "succeeded" {
+		t.Fatalf("the promote sent again: state %q: %s; want it finished", state, errText)
+	}
+	if strings.Contains(errText, fmt.Sprintf(text5b3cP319, m.addr())) {
+		t.Fatalf("P319 appeared on the rerun: %s", errText)
+	}
+	waitVar(t, ra.db, "super_read_only", "OFF")
+	if _, live, _ := mustPins(t, ra.agent.dir).ReadPromoting(); live {
+		t.Fatalf("A still holds a promote record after the promote finished")
+	}
+	if role := readPin(t, ra.agent.dir, mysql.RoleFile); role != "master" {
+		t.Fatalf("A's role pin = %q after the promote", role)
+	}
+	if strings.Contains(e.logs.String(), fmt.Sprintf(text5b3cP319, m.addr())) {
+		t.Fatalf("P319 is in the agent log")
+	}
+}
+
+// crashedPromoteHeld runs the panel's planned promote of A with the stage
+// hook that panics at "before-open": A's agent wrote its promote record (the
+// key of the panel's lock), stopped replication and never opened. The panel
+// finds A read-only with a record (P186), fails the job and opens M (marker
+// dbp-nobody, M writable); A's agent holds A. It returns the failed job.
+func crashedPromoteHeld(t *testing.T, e *e2ePromoteTopology, h *stageHook) store.Job {
+	t.Helper()
+	m, ra := e.master, e.ra
+	e.waitReplicasSeen(t)
+	h.armed.Store(true)
+	id, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	job := waitEnded(t, e.p, id)
+	h.armed.Store(false)
+	log := jobLogText(t, e.p, id)
+	if !h.fired.Load() || job.Status != store.JobFailed || !strings.Contains(log, shownAgentText(ra.name, "panic: crash at before-open")) {
+		t.Fatalf("the promote that crashed before the opening ended %s: %s\n%s", job.Status, job.Error, log)
+	}
+	if want := fmt.Sprintf(text5b3P186, ra.name, m.name, ra.name); job.Error != want {
+		t.Fatalf("job error = %q, want P186 %q", job.Error, want)
+	}
+	waitStatus(t, e.p, ra.srv(), healthmon.StatusHeld)
+	pins := mustPins(t, ra.agent.dir)
+	if _, held, _ := pins.ReadHold(); !held {
+		t.Fatalf("%s has no hold record after the crashed promote", ra.name)
+	}
+	if _, rec, _ := pins.ReadPromoting(); !rec {
+		t.Fatalf("%s has no promote record after the crashed promote", ra.name)
+	}
+	// The panel opened the master: writable, no lock for anyone.
+	wantMasterOpen(t, m.name, m.db)
+	if got := markerOf(t, m.db); got != "dbp-nobody" {
+		t.Fatalf("the marker on %s after the panel unlocked it = %q, want dbp-nobody", m.name, got)
+	}
+	// Ulangi of the failed job is refused with P135: the candidate is held.
+	status, body := e.pressUlangi(t, job)
+	if text := pageText(body); status != http.StatusConflict || !strings.Contains(text, "Ditahan sesudah promote batal: tekan \"Start replika\" di halaman replikanya dulu") {
+		t.Fatalf("Ulangi with the candidate held = %d, want 409 with P135:\n%s", status, trunc(text, 1500))
+	}
+	return job
+}
+
+// TestE2EMarkerRekeyAfterUnlock (spec 5.2, section 6 row 20, P326 and P337):
+// a promote of A crashed after A's agent wrote its record; the panel opened
+// M (dbp-nobody) and A is held with the record, which holds the key of the
+// lock the panel had set. M is then locked for A again by a new lock (a new
+// key) and the same promote is sent to A. The panel itself refuses Ulangi
+// for a held candidate (P135), so the new lock and the promote are sent to
+// the agents directly (mysql.lockForPromote on M, mysql.promote on A), the
+// way the panel's own steps send them.
+//
+//   - caught up: A is behind nothing, holds nothing of its own, both flags
+//     ON: the record is moved to the new key, P326 is in the agent job's log
+//     and the promote finishes.
+//   - behind: M took a write while it was open, so A (held, replication
+//     stopped) lacks it: A is refused with P337, nothing changes, and the
+//     exit it names works: "Start replika" on A's page, then the panel's own
+//     planned promote of A, which finishes through the whole panel flow.
+func TestE2EMarkerRekeyAfterUnlock(t *testing.T) {
+	skipWithoutE2E(t)
+	t.Run("caught up", func(t *testing.T) {
+		h := installStageHook(t, "before-open", func() { panic("crash at before-open") })
+		e := startE2EPromoteTopology(t)
+		m, ra := e.master, e.ra
+		crashedPromoteHeld(t, e, h)
+		rec, _, _ := mustPins(t, ra.agent.dir).ReadPromoting()
+		oldNonce := rec.Nonce
+		if oldNonce == "" {
+			t.Fatalf("A's record holds no key")
+		}
+
+		e.lockMasterFor(t, ra)
+		lock := wantLockFor(t, m, ra)
+		if strings.Contains(lock, "-"+oldNonce+"-") {
+			t.Fatalf("the new lock %q has the old key %q", lock, oldNonce)
+		}
+		state, errText, log := e.directPromoteLog(t, ra, m, proto.PromotePlanned)
+		if state != "succeeded" {
+			t.Fatalf("promote of the held, caught-up A under a new lock: state %q: %s\n%s", state, errText, log)
+		}
+		if want := "info " + fmt.Sprintf(text5b3cP326, m.addr()); !strings.Contains(log, want) {
+			t.Fatalf("the agent job log lacks P326:\n%s\nwant a line:\n%s", log, want)
+		}
+		for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324} {
+			if strings.Contains(log+errText, fmt.Sprintf(bad, m.addr())) {
+				t.Fatalf("a refusal text appeared on the re-key:\n%s", log)
+			}
+		}
+		waitVar(t, ra.db, "super_read_only", "OFF")
+		pins := mustPins(t, ra.agent.dir)
+		if _, held, _ := pins.ReadHold(); held {
+			t.Fatalf("A still holds after the promote")
+		}
+		if _, rec, _ := pins.ReadPromoting(); rec {
+			t.Fatalf("A still has a promote record after the promote")
+		}
+		if role := readPin(t, ra.agent.dir, mysql.RoleFile); role != "master" {
+			t.Fatalf("A's role pin = %q after the promote", role)
+		}
+		used, err := os.ReadFile(filepath.Join(ra.agent.dir, mysql.UsedNoncesFile))
+		if err != nil || !strings.Contains(string(used), oldNonce) || !strings.Contains(string(used), strings.Split(lock, "-")[2]) {
+			t.Fatalf("A's used-key list = %q, %v; want the old key %s and the new one", used, err, oldNonce)
+		}
+		e.wantOneWritable(t, ra.name)
+	})
+
+	t.Run("behind", func(t *testing.T) {
+		h := installStageHook(t, "before-open", func() { panic("crash at before-open") })
+		e := startE2EPromoteTopology(t)
+		m, ra, rb := e.master, e.ra, e.rb
+		crashedPromoteHeld(t, e, h)
+		// M is open and takes a write A, held, cannot read.
+		execSQL(t, m.db, "INSERT INTO a.t VALUES (60, 'selagi-terbuka')")
+		e.lockMasterFor(t, ra)
+		lock := wantLockFor(t, m, ra)
+
+		state, errText := e.directPromote(t, ra, m, proto.PromotePlanned)
+		if want := fmt.Sprintf(text5b3cP337, m.addr()); state != "failed" || errText != want {
+			t.Fatalf("promote of the held, behind A under a new lock: state %q, error:\n%s\nwant failed with P337:\n%s", state, errText, want)
+		}
+		pins := mustPins(t, ra.agent.dir)
+		if _, held, _ := pins.ReadHold(); !held {
+			t.Fatalf("A's hold is gone after the refused promote")
+		}
+		if _, rec, _ := pins.ReadPromoting(); !rec {
+			t.Fatalf("A's promote record is gone after the refused promote")
+		}
+		if ro, sro := flagsOf(t, ra.db); ro != "ON" || sro != "ON" {
+			t.Fatalf("A reads %s, %s after the refused promote; want ON, ON", ro, sro)
+		}
+		if got := markerOf(t, m.db); got != lock {
+			t.Fatalf("marker on M changed from %q to %q", lock, got)
+		}
+
+		// The exit P337 names: "Start replika" on A's page, then a planned
+		// promote again. M is opened first (the lock set by hand stands).
+		raPath := "/replicas/" + strconv.FormatInt(ra.srv(), 10)
+		if rp := replicaTextOf(e.ui.get(raPath)); !strings.Contains(rp, `Jalan keluarnya: "Start replika".`) {
+			t.Fatalf("A's page does not name Start replika:\n%s", rp)
+		}
+		unlock := proto.UnlockPromoteParams{Candidate: e.peerOf(t, ra)}
+		if err := e.p.Hub.Call(context.Background(), m.srv(), "mysql.unlockPromote", unlock, nil); err != nil {
+			t.Fatalf("unlocking M: %v", err)
+		}
+		wantMasterOpen(t, m.name, m.db)
+		if loc := e.ui.postRedirect(raPath+"/start", nil); loc != raPath+"?pesan=tahan-dilepas" {
+			t.Fatalf("Start replika redirected to %q", loc)
+		}
+		pins = mustPins(t, ra.agent.dir)
+		if _, held, _ := pins.ReadHold(); held {
+			t.Fatalf("A still holds after Start replika")
+		}
+		if _, rec, _ := pins.ReadPromoting(); rec {
+			t.Fatalf("A still has a promote record after Start replika")
+		}
+		waitRow(t, ra.db, "a", 60, "selagi-terbuka")
+		waitStatus(t, e.p, ra.srv(), healthmon.StatusSynced)
+		e.promotePlannedTo(t, ra)
+		execSQL(t, ra.db, "INSERT INTO a.t VALUES (61, 'di-master-baru')")
+		waitRow(t, rb.db, "a", 61, "di-master-baru")
+		if role := readPin(t, m.agent.dir, mysql.RoleFile); role != "quarantined" {
+			t.Fatalf("the old master's role pin = %q after the promote", role)
+		}
+		e.wantOneWritable(t, ra.name)
+	})
 }
