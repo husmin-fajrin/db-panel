@@ -619,8 +619,8 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 	}
 	// Away from quarantined (or from pins that may hide one) the promote
 	// lock marker the server holds may be a copy of another server's, or
-	// the one its quarantine kept: it is dbp-nobody, or none, before the
-	// role changes. Root decides the role, so a marker that cannot be
+	// the one its quarantine kept, or none at all (an old agent's lock): it
+	// is dbp-nobody before the role changes (no account leaves none). Root decides the role, so a marker that cannot be
 	// replaced does not stop the change; the record that lets the agent
 	// finish the step goes first, and the role stays as it was when it
 	// cannot be written (P344).

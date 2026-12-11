@@ -87,7 +87,9 @@ func (d *Driver) endLoad() { d.loadsRunning.Add(-1) }
 // checkLoadMarker is the step: it reads the marker of the server db is
 // connected to and resets a lock marker or an unreadable one to dbp-nobody;
 // on success it removes the record for gen (an empty gen removes whatever
-// stands). The caller holds promoteMu. A master that holds a promote lock
+// stands). On a master with no lock file no marker at all is reset as well
+// (root's set-role away from quarantined, review W5 I-1). The caller holds
+// promoteMu. A master that holds a promote lock
 // file is left alone, record and marker (the lock's own marker is the
 // agent's); the lock file is read under the same flock the write takes.
 func (d *Driver) checkLoadMarker(ctx context.Context, db *sql.DB, gen string) error {
@@ -107,10 +109,15 @@ func (d *Driver) checkLoadMarker(ctx context.Context, db *sql.DB, gen string) er
 		}
 	}
 	rctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
-	m, rerr := readOwnMarker(rctx, db)
+	m, rerr := readOwnMarkerFn(rctx, db)
 	cancel()
 	_, noAccount := rerr.(errNoReplAccount)
-	if !noAccount && !(rerr == nil && m.Kind != markerLock) {
+	// On a master with no lock file an absent marker is written over too:
+	// the record there is root's set-role away from quarantined (review W5
+	// I-1), whose own step writes over it, and an absent marker beside a
+	// live record of a candidate lets that candidate finish.
+	settled := rerr == nil && (m.Kind == markerNobody || m.Kind == markerAbsent && !master)
+	if !noAccount && !settled {
 		var err error
 		if master {
 			err = d.markNobodyIfUnlocked(ctx, db)
@@ -219,10 +226,14 @@ var errNoLoadMarkerStep = errors.New("pin direktori tidak ada")
 
 // ResetMarkerBeforeRoleChange is the step for root's set-role away from
 // quarantined: on h (a logged-in admin host) it reads the marker and replaces
-// a lock marker or an unreadable one with dbp-nobody under pins' flock,
-// through a lift gate on liftLock. dbp-nobody, none and no replication
-// account are left alone with no write and no lift. The returned error is
-// why the marker could not be read or replaced.
+// a lock marker, no marker at all, or an unreadable one with dbp-nobody under
+// pins' flock, through a lift gate on liftLock. dbp-nobody and no replication
+// account are left alone with no write and no lift. No marker is written over
+// for every role root picks (review W5 I-1): a candidate's live record that
+// is not re-keyed passes the finishing rule beside an absent marker on its
+// old master, whatever that server's new role, while dbp-nobody refuses it
+// (P324), as after a quarantine that kept a lock marker. The returned error
+// is why the marker could not be read or replaced.
 func ResetMarkerBeforeRoleChange(ctx context.Context, h Host, pins *Pins, liftLock string) error {
 	if pins == nil {
 		return errNoLoadMarkerStep
@@ -235,9 +246,9 @@ func ResetMarkerBeforeRoleChange(ctx context.Context, h Host, pins *Pins, liftLo
 	}
 	defer db.Close()
 	rctx, rcancel := context.WithTimeout(ctx, markerStartTimeBudget)
-	m, rerr := readOwnMarker(rctx, db)
+	m, rerr := readOwnMarkerFn(rctx, db)
 	rcancel()
-	if _, noAccount := rerr.(errNoReplAccount); noAccount || (rerr == nil && m.Kind != markerLock) {
+	if _, noAccount := rerr.(errNoReplAccount); noAccount || (rerr == nil && m.Kind == markerNobody) {
 		return nil
 	}
 	err = markNobodyUnderFlock(ctx, db, pins, newLiftGate(liftLock), func(string, string, ...any) {})

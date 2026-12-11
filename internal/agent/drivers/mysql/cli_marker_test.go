@@ -227,6 +227,150 @@ func TestLockMasterAbsentMarkerRefusesFinishing(t *testing.T) {
 	}
 }
 
+// lazyOpenHost is a Host whose Open returns a pool that never connects (the
+// marker seams answer in its place).
+type lazyOpenHost struct{ Host }
+
+func (lazyOpenHost) Open(context.Context) (*sql.DB, error) {
+	return sql.Open("mysql", "nobody@tcp(127.0.0.1:1)/")
+}
+
+// TestResetMarkerBeforeRoleChangeReadsFirst: root's set-role away from
+// quarantined reads the marker first; dbp-nobody and a server with no
+// dbpanel_repl account cost no write; a lock marker, an absent one (review
+// W5 I-1) and one that cannot be read are written over with dbp-nobody under
+// the flock.
+func TestResetMarkerBeforeRoleChangeReadsFirst(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		read  func() (promoteMarker, error)
+		write bool
+	}{
+		{"dbp-nobody", func() (promoteMarker, error) { return promoteMarker{Kind: markerNobody}, nil }, false},
+		{"no account", func() (promoteMarker, error) { return promoteMarker{}, errNoReplAccount{} }, false},
+		{"lock marker", func() (promoteMarker, error) { return promoteMarker{Kind: markerLock}, nil }, true},
+		{"absent", func() (promoteMarker, error) { return promoteMarker{Kind: markerAbsent}, nil }, true},
+		{"unreadable", func() (promoteMarker, error) { return promoteMarker{}, errors.New("tidak terbaca") }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := mustPins(t)
+			reads, writes := 0, 0
+			oldRead := readOwnMarkerFn
+			readOwnMarkerFn = func(context.Context, *sql.DB) (promoteMarker, error) {
+				reads++
+				return c.read()
+			}
+			t.Cleanup(func() { readOwnMarkerFn = oldRead })
+			old := markPromoteFn
+			markPromoteFn = func(_ context.Context, _ *sql.DB, _ *liftGate, name string, _ func(string, string, ...any), _ bool) error {
+				writes++
+				if name != nobodyMarkerName {
+					t.Errorf("marker written %q; want dbp-nobody", name)
+				}
+				if !flockHeld(t, p) {
+					t.Error("marker written outside the flock")
+				}
+				return nil
+			}
+			t.Cleanup(func() { markPromoteFn = old })
+			err := ResetMarkerBeforeRoleChange(context.Background(), lazyOpenHost{}, p, filepath.Join(t.TempDir(), "lift.lock"))
+			if err != nil || reads != 1 || (writes == 1) != c.write || writes > 1 {
+				t.Errorf("err=%v reads=%d writes=%d; want no error, one read, write=%v", err, reads, writes, c.write)
+			}
+		})
+	}
+}
+
+// TestSetRoleAbsentMarkerRefusesFinishing (review W5 I-1): the quarantined
+// old master's marker is absent and a candidate holds a live promote record
+// for it that is not re-keyed. Before root's set-role away from quarantined
+// the finishing rule lets that record pass; after its marker step the marker
+// is dbp-nobody and the rule refuses: a promote sent again cannot finish
+// beside the old master that root has just made master again.
+func TestSetRoleAbsentMarkerRefusesFinishing(t *testing.T) {
+	const self = "0123456789abcdef0123456789abcdef"
+	rec := Promoting{Nonce: "0123456789abcdef"}
+	peer := func(m promoteMarker) PeerState {
+		return PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, MarkerUser: replUserName + "@%", MarkerA: m, MarkerC: m}
+	}
+	marker := promoteMarker{Kind: markerAbsent}
+	if ok, _, err := finishingVerdict(peer(marker), self, rec); err != nil || !ok {
+		t.Fatalf("before set-role: ok=%v err=%v; the case needs a rule that passes", ok, err)
+	}
+	oldRead := readOwnMarkerFn
+	readOwnMarkerFn = func(context.Context, *sql.DB) (promoteMarker, error) { return marker, nil }
+	t.Cleanup(func() { readOwnMarkerFn = oldRead })
+	old := markPromoteFn
+	markPromoteFn = func(_ context.Context, _ *sql.DB, _ *liftGate, name string, _ func(string, string, ...any), _ bool) error {
+		m, err := parseMarkerName(name)
+		if err != nil {
+			t.Fatalf("marker written %q: %v", name, err)
+		}
+		marker = m
+		return nil
+	}
+	t.Cleanup(func() { markPromoteFn = old })
+	p := mustPins(t)
+	if err := ResetMarkerBeforeRoleChange(context.Background(), lazyOpenHost{}, p, filepath.Join(t.TempDir(), "lift.lock")); err != nil {
+		t.Fatalf("ResetMarkerBeforeRoleChange: %v", err)
+	}
+	if marker.Kind != markerNobody {
+		t.Errorf("marker after set-role = %+v; want dbp-nobody", marker)
+	}
+	if ok, _, err := finishingVerdict(peer(marker), self, rec); err != nil || ok {
+		t.Errorf("after set-role: finishing rule ok=%v err=%v; want refused", ok, err)
+	}
+}
+
+// TestLoadMarkerRetryOnMasterWritesOverAbsent (review W5 I-1): when root's
+// set-role master could not replace the marker, the record it wrote makes the
+// agent's guard repeat the step (checkLoadMarker). On a master with no lock
+// file that step writes dbp-nobody over an absent marker too, as the set-role
+// step does, and removes the record; on a replica an absent marker is left
+// alone (a load's step, spec 5.3 item 5, unchanged).
+func TestLoadMarkerRetryOnMasterWritesOverAbsent(t *testing.T) {
+	for _, c := range []struct {
+		role  string
+		write bool
+	}{{"master", true}, {"replica", false}} {
+		t.Run(c.role, func(t *testing.T) {
+			p := mustPins(t)
+			if err := p.SetRole(c.role); err != nil {
+				t.Fatal(err)
+			}
+			gen, err := p.SetLoadMarkerPending()
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldRead := readOwnMarkerFn
+			readOwnMarkerFn = func(context.Context, *sql.DB) (promoteMarker, error) { return promoteMarker{Kind: markerAbsent}, nil }
+			t.Cleanup(func() { readOwnMarkerFn = oldRead })
+			writes := 0
+			old := markPromoteFn
+			markPromoteFn = func(_ context.Context, _ *sql.DB, _ *liftGate, name string, _ func(string, string, ...any), _ bool) error {
+				writes++
+				if name != nobodyMarkerName {
+					t.Errorf("marker written %q; want dbp-nobody", name)
+				}
+				return nil
+			}
+			t.Cleanup(func() { markPromoteFn = old })
+			d := &Driver{pins: p, LiftLock: filepath.Join(t.TempDir(), "lift.lock")}
+			db, _ := lazyOpenHost{}.Open(context.Background())
+			defer db.Close()
+			if err := d.checkLoadMarker(context.Background(), db, gen); err != nil {
+				t.Fatalf("checkLoadMarker: %v", err)
+			}
+			if (writes == 1) != c.write || writes > 1 {
+				t.Errorf("writes=%d; want write=%v", writes, c.write)
+			}
+			if _, pending, _ := p.LoadMarkerPending(); pending {
+				t.Error("record left after the step")
+			}
+		})
+	}
+}
+
 func mustPins(t *testing.T) *Pins {
 	t.Helper()
 	p, err := LoadPins(t.TempDir())
