@@ -133,7 +133,7 @@ func TestReadListedFlagCombinations(t *testing.T) {
 			}
 			peer.setAt(host, st)
 			restore := mysql.SetReadPeer(peer.read)
-			unreadable, writable, appsLocked := mysql.ReadListed(context.Background(), guardCandidate, []string{host}, nil, uuid)
+			unreadable, writable, appsLocked, noOwn := mysql.ReadListed(context.Background(), guardCandidate, []string{host}, nil, uuid, true)
 			restore()
 			wantW, wantA := "", ""
 			if holds {
@@ -144,7 +144,7 @@ func TestReadListedFlagCombinations(t *testing.T) {
 					wantA = host
 				}
 			}
-			if len(unreadable) != 0 || writable != wantW || strings.Join(appsLocked, ",") != wantA {
+			if len(unreadable) != 0 || len(noOwn) != 0 || writable != wantW || strings.Join(appsLocked, ",") != wantA {
 				t.Errorf("%s, holds this server's transactions %v: unreadable %v, writable %q, apps-locked %v; want writable %q, apps-locked %q",
 					c.name, holds, unreadable, writable, appsLocked, wantW, wantA)
 			}

@@ -572,10 +572,12 @@ func lockReadTargets(cred proto.PeerCred, candAddr string, candPort int, hosts [
 // this server's: a replica of this server promoted to master. appsLocked
 // is, in list order, every other entry holding this server's transactions
 // that is locked for applications only (read_only ON, super_read_only
-// OFF): not proved a replica, so this server is not opened past it.
-func readListed(ctx context.Context, cred proto.PeerCred, list []string, at map[string]string, uuid string) (unreadable []string, writable string, appsLocked []string) {
-	unreadable, writable, appsLocked, _ = readListedSign(ctx, cred, list, at, uuid, "")
-	return unreadable, writable, appsLocked
+// OFF): not proved a replica, so this server is not opened past it. noOwn
+// is, in list order, every entry that is writable while this server holds
+// no transactions of its own (ownTx false): not proved a replica either.
+func readListed(ctx context.Context, cred proto.PeerCred, list []string, at map[string]string, uuid string, ownTx bool) (unreadable []string, writable string, appsLocked, noOwn []string) {
+	unreadable, writable, appsLocked, noOwn, _ = readListedSign(ctx, cred, list, at, uuid, ownTx, "")
+	return unreadable, writable, appsLocked, noOwn
 }
 
 // readListedSign is readListed that, with a sign, reads each entry with
@@ -583,8 +585,8 @@ func readListed(ctx context.Context, cred proto.PeerCred, list []string, at map[
 // other results; the first such entry, in list order, is held (the lock
 // is kept for it, its sign being a statement of its own that may open
 // writes there).
-func readListedSign(ctx context.Context, cred proto.PeerCred, list []string, at map[string]string, uuid, sign string) (unreadable []string,
-	writable string, appsLocked []string, held *heldReplica) {
+func readListedSign(ctx context.Context, cred proto.PeerCred, list []string, at map[string]string, uuid string, ownTx bool, sign string) (unreadable []string,
+	writable string, appsLocked, noOwn []string, held *heldReplica) {
 	var creds []proto.PeerCred
 	var idx []int // idx[i]: the index in list of creds[i]
 	bad := make([]bool, len(list))
@@ -619,7 +621,7 @@ func readListedSign(ctx context.Context, cred proto.PeerCred, list []string, at 
 			}
 			continue
 		}
-		switch listedVerdict(st, uuid) {
+		switch listedVerdict(st, uuid, ownTx) {
 		case listedUnread:
 			unreadable = append(unreadable, e)
 		case listedMaster:
@@ -628,9 +630,11 @@ func readListedSign(ctx context.Context, cred proto.PeerCred, list []string, at 
 			}
 		case listedAppsLocked:
 			appsLocked = append(appsLocked, e)
+		case listedWritableNoOwn:
+			noOwn = append(noOwn, e)
 		}
 	}
-	return unreadable, writable, appsLocked, held
+	return unreadable, writable, appsLocked, noOwn, held
 }
 
 // listed is what one listed replica's read says to this server
@@ -638,20 +642,27 @@ func readListedSign(ctx context.Context, cred proto.PeerCred, list []string, at 
 type listed int
 
 const (
-	listedUnread     listed = iota // not read: the lock stays
-	listedReplica                  // read-only for every account, or not this server's successor
-	listedMaster                   // writable with this server's transactions: quarantine
-	listedAppsLocked               // read_only ON, super_read_only OFF, with this server's transactions: the lock stays
+	listedUnread        listed = iota // not read: the lock stays
+	listedReplica                     // read-only for every account, or not this server's successor
+	listedMaster                      // writable with this server's transactions: quarantine
+	listedAppsLocked                  // read_only ON, super_read_only OFF, with this server's transactions: the lock stays
+	listedWritableNoOwn               // writable, and this server holds no transactions of its own to find in it: the lock stays
 )
 
 // listedVerdict is what the read st of one listed replica says to a
 // server whose server_uuid is uuid: its successor only when applications
 // can write there (AppsWrite), a replica only when it refuses writes from
-// every account (NoWrites) or does not hold uuid's transactions.
-func listedVerdict(st PeerState, uuid string) listed {
+// every account (NoWrites) or does not hold uuid's transactions. ownTx is
+// whether this server holds transactions of its own (masterOwnTx): without
+// them a replica cannot be told from a successor by holding uuid's
+// transactions, so a writable one is not proved a replica
+// (listedWritableNoOwn).
+func listedVerdict(st PeerState, uuid string, ownTx bool) listed {
 	switch {
 	case !st.Reachable:
 		return listedUnread
+	case !ownTx && AppsWrite(st.ReadOnly):
+		return listedWritableNoOwn
 	case !gtidHasUUID(st.GTIDExecuted, uuid):
 		return listedReplica
 	case AppsWrite(st.ReadOnly):
@@ -660,6 +671,22 @@ func listedVerdict(st PeerState, uuid string) listed {
 		return listedAppsLocked
 	}
 	return listedReplica
+}
+
+// masterOwnTx reports whether the server q asks has transactions of its own
+// (of uuid, its server_uuid) in its gtid_executed. A read that fails is an
+// error, never "none".
+func masterOwnTx(ctx context.Context, q rowQuerier, uuid string) (bool, error) {
+	var set string
+	if err := q.QueryRowContext(ctx, "SELECT @@global.gtid_executed").Scan(&set); err != nil {
+		return false, fmt.Errorf("baca gtid_executed master: %w", err)
+	}
+	return gtidHasUUID(set, uuid), nil
+}
+
+// rowQuerier is a *sql.DB or a *sql.Conn.
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // readPeers reads every cred with readPeer, each within peerTimeout, at
@@ -827,6 +854,8 @@ func (d *Driver) unlockOpenRefusal(ctx context.Context, l PromoteLock, key strin
 		case len(lk.Unreadable) > 0:
 			return &commands.ParamError{Msg: fmt.Sprintf("replika yang terbaca saat kunci dipasang tidak bisa dibaca sekarang (%s); "+
 				"kunci tidak dibuka", strings.Join(lk.Unreadable, ", "))}
+		case len(lk.NoOwn) > 0:
+			return &commands.ParamError{Msg: listedWritableNoOwnText(lk.NoOwn, len(lk.NoOwn), "tidak dibuka") + textListedWritableUnlockTail}
 		}
 		return &commands.ParamError{Msg: listedAppsLockedText(lk.AppsLocked, len(lk.AppsLocked)) +
 			`; kunci tidak dibuka. Tekan "Buka kunci promote" lagi sesudah replika itu terkunci penuh. ` + unlockBySelfText(l.Deadline)}
@@ -871,6 +900,26 @@ func unlockBySelfText(deadline time.Time) string {
 func candidateAppsLockedText(key, readAt string) string {
 	return fmt.Sprintf("kandidat %s (dibaca di %s) %s, jadi belum pasti masih replika; %s", key, readAt, appsOnlyLocked,
 		strings.ReplaceAll(relockThere, "server itu", "kandidat itu"))
+}
+
+// The two closings of listedWritableNoOwnText (P312, P313).
+const (
+	textListedWritableGuardTail  = "; sesudah itu master ini membuka kuncinya sendiri pada pemeriksaan berikutnya (tiap menit)"
+	textListedWritableUnlockTail = `; sesudah itu tekan "Buka kunci promote" lagi`
+)
+
+// listedWritableNoOwnText is P312 (the guard, kept "dipertahankan") and, with
+// "tidak dibuka" and its own closing, P313 (mysql.unlockPromote), without
+// the closing: AG-4. hosts (host:port, as read; at most n named) are listed
+// replicas read writable while this server holds no transactions of its
+// own. The spec's placeholder <host> is each replica's host, so that every
+// command named is typed as it stands.
+func listedWritableNoOwnText(hosts []string, n int, kept string) string {
+	return fmt.Sprintf("replika %s terbaca bisa ditulis, dan master ini belum memuat transaksi sendiri, jadi tidak bisa dipastikan "+
+		"replika itu bukan master baru; kunci %s. Bila replika itu menjadi master lewat promote darurat, biarkan master ini terkunci "+
+		"dan karantina di server ini dengan: sudo dbpanel agent set-role quarantined. Bila bukan, kunci penuh replika itu "+
+		`("Kunci kembali" di halaman replikanya bila terdaftar di panel), atau, bila server itu sudah tidak dipakai, hapus dari daftar `+
+		"di server ini dengan: %s", listHosts(hosts, n), kept, forgetCommands(hosts, n))
 }
 
 // listedAppsLockedText says that the listed replicas hosts (host:port,
@@ -1141,7 +1190,11 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		if err != nil {
 			return err
 		}
-		unreadable, writable, appsLocked := readListed(ctx, *g.cred, l.Readable, l.ReadableAt, uuid)
+		ownTx, err := masterOwnTx(ctx, db, uuid)
+		if err != nil {
+			return err
+		}
+		unreadable, writable, appsLocked, noOwn := readListed(ctx, *g.cred, l.Readable, l.ReadableAt, uuid, ownTx)
 		switch {
 		case writable != "":
 			d.warnLimited("promote lock expired but another replica is a writable master with this server's transactions; quarantining",
@@ -1153,6 +1206,15 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 			// The hosts travel in the event's Hosts only, not again in its
 			// reason (SP-9: an event over the panel's size is not judged).
 			d.keepLock(now, key, "replika yang terbaca saat kunci dipasang tidak bisa dibaca sekarang", unreadable...)
+			return nil
+		case len(noOwn) > 0:
+			// Writable, and this master holds nothing of its own to find in
+			// it: not proved a replica. The grace stays, as for the
+			// replicas locked for applications only.
+			g.nextRead = now.Add(lockRecheck)
+			d.warnLimited("promote lock expired but a listed replica is writable and this server holds no transactions of its own; lock kept",
+				"candidate", key, "hosts", noOwn)
+			d.keepLock(now, key, listedWritableNoOwnText(noOwn, maxReasonHosts, "dipertahankan")+textListedWritableGuardTail)
 			return nil
 		case len(appsLocked) > 0:
 			// The candidate read read-only at both reads: the grace stays,
@@ -1283,6 +1345,12 @@ func (d *Driver) guardOpenResult(ctx context.Context, db *sql.DB, l PromoteLock,
 		case len(lk.Unreadable) > 0:
 			restart()
 			d.keepLock(now, key, "replika yang terbaca saat kunci dipasang tidak bisa dibaca sekarang", lk.Unreadable...)
+		case len(lk.NoOwn) > 0:
+			// The candidate read read-only at the reads: the grace stays.
+			g.nextRead = now.Add(lockRecheck)
+			d.warnLimited("promote lock expired but a listed replica is writable and this server holds no transactions of its own; lock kept",
+				"candidate", key, "hosts", lk.NoOwn)
+			d.keepLock(now, key, listedWritableNoOwnText(lk.NoOwn, maxReasonHosts, "dipertahankan")+textListedWritableGuardTail)
 		default:
 			// The candidate read read-only at the reads: the grace stays,
 			// as at the reads before.

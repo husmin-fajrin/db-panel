@@ -137,8 +137,8 @@ type heldReplica struct {
 // lock: replicas not read, locked for applications only, or holding
 // their open sign.
 type listedKept struct {
-	Unreadable, AppsLocked []string
-	Held                   *heldReplica
+	Unreadable, AppsLocked, NoOwn []string
+	Held                          *heldReplica
 }
 
 func (e *listedKept) Error() string { return "replika dalam daftar belum siap; kunci tidak dibuka" }
@@ -192,12 +192,16 @@ func (d *Driver) openUnderSign(ctx context.Context, h Host, l PromoteLock, cred 
 	if err := s.Conn().QueryRowContext(ctx, "SELECT @@global.server_uuid").Scan(&uuid); err != nil {
 		return false, fmt.Errorf("baca server_uuid: %w", err)
 	}
-	unreadable, writable, appsLocked, held := readListedSign(ctx, cred, l.Readable, l.ReadableAt, uuid, signPromoteOpen)
+	ownTx, err := masterOwnTx(ctx, s.Conn(), uuid)
+	if err != nil {
+		return false, err
+	}
+	unreadable, writable, appsLocked, noOwn, held := readListedSign(ctx, cred, l.Readable, l.ReadableAt, uuid, ownTx, signPromoteOpen)
 	switch {
 	case writable != "":
 		return true, &quarantineNeeded{NewSource: writable}
-	case held != nil || len(unreadable) > 0 || len(appsLocked) > 0:
-		return true, &listedKept{Unreadable: unreadable, AppsLocked: appsLocked, Held: held}
+	case held != nil || len(unreadable) > 0 || len(appsLocked) > 0 || len(noOwn) > 0:
+		return true, &listedKept{Unreadable: unreadable, AppsLocked: appsLocked, NoOwn: noOwn, Held: held}
 	}
 
 	kept, err = d.openAndRemove(ctx, s, l)
