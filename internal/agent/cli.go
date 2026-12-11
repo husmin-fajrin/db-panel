@@ -1855,6 +1855,12 @@ var panelDirMessage = "Direktori ini milik panel (ada ca.key). Pasang agent di d
 // web pin come from the file (the panel host's local-pair-token), which is
 // deleted once the agent is paired. The pin authenticates the panel, so no
 // --ca-sha256 is needed.
+// textTokenFilePaired is P363: "agent pair --token-file" refused because
+// the agent in dir is paired already (agent.yaml exists). The route is
+// install.sh's: without /etc/dbpanel/agent.yaml it releases this host's
+// server in the panel (reset-local-agent) and hands the new token over.
+const textTokenFilePaired = "agent di %s sudah dipasangkan (berkas %s ada); token tidak dikirim ke panel. Untuk memasangkan ulang agent host panel: pindahkan /etc/dbpanel/agent.yaml ke tempat lain, lalu jalankan ulang install.sh di host panel (perintah yang sama dengan bagian Pasang panel di README)."
+
 func mainPairTokenFile(panelURL, path string, otherSource bool, agentAddr, dir string, stdout, stderr io.Writer) int {
 	if otherSource {
 		fmt.Fprintln(stderr, "--token-file tidak bisa digabung dengan --token, --token-stdin atau --web-pin")
@@ -1866,6 +1872,14 @@ func mainPairTokenFile(panelURL, path string, otherSource bool, agentAddr, dir s
 	}
 	if _, err := os.Stat(filepath.Join(dir, "ca.key")); err == nil {
 		fmt.Fprintln(stderr, panelDirMessage)
+		return 1
+	}
+	// C13-r4: an agent paired already keeps its pairing; the token is not
+	// spent on a pairing install.sh would not finish here (it hands a token
+	// over only while agent.yaml is absent).
+	yaml := filepath.Join(dir, "agent.yaml")
+	if _, err := os.Stat(yaml); err == nil {
+		fmt.Fprintf(stderr, textTokenFilePaired+"\n", dir, yaml)
 		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

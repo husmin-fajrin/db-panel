@@ -3919,3 +3919,23 @@ func TestSetRoleMasterNoMysqldAsksNothing(t *testing.T) {
 		t.Errorf("code %d, stdout %q, stderr %q, role %q; want 0, master, no P314, no question", code, out, errOut, pinnedRole(t, dir))
 	}
 }
+
+// TestSetRoleMasterMySQLNotRunningAsksNothing (C14-M3): MySQL installed but
+// not running (a host whose socket answers nothing) follows nothing, so
+// unassigned to master neither asks nor prints P314. No mysqld is started.
+func TestSetRoleMasterMySQLNotRunningAsksNothing(t *testing.T) {
+	tmp := t.TempDir()
+	// A socket path of its own, so that no real mysqld on this machine
+	// answers in its place.
+	cnf := filepath.Join(tmp, "my.cnf")
+	h := mysql.NewHost(mysql.Layout{ConfigFile: cnf, ConfigFiles: []string{cnf}, Socket: filepath.Join(tmp, "mysql.sock")}, nil, nil, probe.RealSystem(), nil)
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return h, nil })
+	old := cliMySQLHost
+	cliMySQLHost = func(string) (mysql.Host, error) { return h, nil }
+	t.Cleanup(func() { cliMySQLHost = old })
+	dir := roleDir(t, "unassigned")
+	code, out, errOut := runSetRole("", "set-role", "master", "--dir", dir)
+	if code != 0 || pinnedRole(t, dir) != "master" || strings.Contains(out, "tidak bisa diperiksa") || strings.Contains(out, askText) {
+		t.Errorf("code %d, stdout %q, stderr %q, role %q; want 0, master, no P314, no question", code, out, errOut, pinnedRole(t, dir))
+	}
+}

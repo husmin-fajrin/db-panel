@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/husmin-fajrin/db-panel/internal/pki"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -145,14 +146,18 @@ func rawJSON(status, body string) string {
 // TestPairStripsControlAndBidi (AG-5): control and bidi characters in the
 // panel's error text and status line do not reach the operator's terminal.
 func TestPairStripsControlAndBidi(t *testing.T) {
-	body, _ := json.Marshal(map[string]string{"error": "buruk\x1b[31m\n‮terbalik⁦ \x07selesai"})
-	got := pairError(t, rawJSON("500 Rusak‮\x1b[2J\tstatus", string(body)))
+	// Also C1 CSI (U+009B), RLM (U+200F) and bytes that are not UTF-8.
+	body, _ := json.Marshal(map[string]string{"error": "buruk\x1b[31m\n‮terbalik⁦ \x07selesai\u009b2Jtamat‏akhir"})
+	got := pairError(t, rawJSON("500 Rusak‮\x1b[2J\tstatus\xff\xfeutf\xc3", string(body)))
 	for _, r := range got {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			t.Fatalf("error text keeps %U: %q", r, got)
 		}
 	}
-	for _, want := range []string{"500 Rusak", "status", "buruk", "terbalik", "selesai"} {
+	if !utf8.ValidString(got) || strings.ContainsRune(got, utf8.RuneError) {
+		t.Fatalf("error text keeps bytes that are not UTF-8: %q", got)
+	}
+	for _, want := range []string{"500 Rusak", "status", "utf", "buruk", "terbalik", "selesai", "tamat", "akhir"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("error text lost %q: %q", want, got)
 		}
@@ -252,8 +257,10 @@ func TestPairFailedCleansError(t *testing.T) {
 }
 
 // TestPairChecksCABeforeAgentAddr: an answer from a panel other than the
-// pinned one is a CA mismatch, not an agent address problem (P346 is only
-// for an answer from the pinned panel).
+// pinned one is a CA mismatch, not an agent address problem. With a CA pin,
+// P346 only follows an answer from the pinned panel; under
+// --insecure-skip-ca-pin there is no CA check, and P346 can follow any
+// answer.
 func TestPairChecksCABeforeAgentAddr(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
