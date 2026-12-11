@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -390,6 +391,41 @@ func TestReplicaGuardRepairBacksOff(t *testing.T) {
 	wantMarker(t, r.db, "after the cause was gone", int(mysql.MarkerNobody))
 	if pinFile(t, r.dir, mysql.LoadMarkerPendingFile) != "" {
 		t.Error("record left after the repair")
+	}
+}
+
+// TestLoadMarkerStepPinsUnreadableKeepsRecord: the step after a load reads the
+// role with RoleErr; pins that cannot be read are not "not a master": the
+// step returns the error, keeps the record and leaves the marker as it was
+// (an over-refusal, never a reset of a real lock's marker), and its operator
+// text (P368) says that the marker was not examined.
+func TestLoadMarkerStepPinsUnreadableKeepsRecord(t *testing.T) {
+	r := newQuarantineRig(t)
+	replUser(t, r.inst)
+	writeLockMarker(t, r.d, r.db, keepCandUUID)
+	if _, err := r.d.Pins().SetLoadMarkerPending(); err != nil {
+		t.Fatal(err)
+	}
+	gen, _, _ := r.d.Pins().LoadMarkerPending()
+	writeRaw(t, r.dir, mysql.RoleFile, "bukan-peran")
+	if _, err := r.d.Pins().RoleErr(); err == nil {
+		t.Fatal("the role pin reads")
+	}
+	err := r.d.CheckLoadMarker(context.Background(), r.db, gen)
+	if err == nil {
+		t.Fatal("the step answered nil with unreadable pins")
+	}
+	if pinFile(t, r.dir, mysql.LoadMarkerPendingFile) == "" {
+		t.Error("the record went with unreadable pins")
+	}
+	wantMarker(t, r.db, "marker after the refused step", int(mysql.MarkerLock))
+	want := fmt.Sprintf(`Setelah salinan data, agent belum bisa memeriksa tanda kunci promote di MySQL server ini karena pin peran agent tidak bisa dibaca (%s); tanda itu dan catatan pemeriksaannya dibiarkan. Perbaiki sebabnya, lalu ulangi pekerjaan yang tadi gagal: tekan "Ulangi dari tahap ini" di halaman pekerjaan itu. Jangan jadikan server ini master sebelum tanda itu beres`, err)
+	if got := mysql.LoadMarkerKept(err); got == nil || got.Error() != want {
+		t.Errorf("text = %v; want\n%s", got, want)
+	}
+	// Other failures keep P341.
+	if got := mysql.LoadMarkerKept(errors.New("ditolak")); got == nil || !strings.HasPrefix(got.Error(), "Setelah salinan data, tanda kunci promote di MySQL server ini masih tanda kunci") {
+		t.Errorf("other failure text = %v; want P341", got)
 	}
 }
 

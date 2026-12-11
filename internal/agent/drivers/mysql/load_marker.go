@@ -38,6 +38,28 @@ import (
 // with dbp-nobody. Argument: why.
 const textLoadMarkerKept = `Setelah salinan data, tanda kunci promote di MySQL server ini masih tanda kunci atau tidak terbaca, dan agent tidak berhasil menggantinya dengan dbp-nobody (%v). Perbaiki sebabnya, lalu ulangi pekerjaan yang tadi gagal: tekan "Ulangi dari tahap ini" di halaman pekerjaan itu. Agent juga mencoba lagi sendiri tiap beberapa menit. Jangan jadikan server ini master sebelum tanda itu beres`
 
+// textLoadPinsUnread (P368, not in the spec): the step after a load could not
+// tell whether this server is a master because its pins cannot be read; it
+// did not read the marker and changed nothing, record included. Argument: why.
+const textLoadPinsUnread = `Setelah salinan data, agent belum bisa memeriksa tanda kunci promote di MySQL server ini karena pin peran agent tidak bisa dibaca (%v); tanda itu dan catatan pemeriksaannya dibiarkan. Perbaiki sebabnya, lalu ulangi pekerjaan yang tadi gagal: tekan "Ulangi dari tahap ini" di halaman pekerjaan itu. Jangan jadikan server ini master sebelum tanda itu beres`
+
+// loadPinsUnreadError is checkLoadMarker's refusal when the role pin cannot be
+// read: nothing was read or written.
+type loadPinsUnreadError struct{ cause error }
+
+func (e *loadPinsUnreadError) Error() string { return e.cause.Error() }
+func (e *loadPinsUnreadError) Unwrap() error { return e.cause }
+
+// loadMarkerKept is the operator text for a failed step after a load: P368
+// when the pins could not be read, else P341.
+func loadMarkerKept(err error) error {
+	var u *loadPinsUnreadError
+	if errors.As(err, &u) {
+		return fmt.Errorf(textLoadPinsUnread, cutText(err.Error(), maxPeerErr))
+	}
+	return fmt.Errorf(textLoadMarkerKept, cutText(err.Error(), maxPeerErr))
+}
+
 // textLoadRecordNotWritten (P342, not in the spec): a load did not start because
 // the record that makes the marker check certain could not be written
 // first; nothing was changed. Argument: why.
@@ -69,7 +91,14 @@ func (d *Driver) endLoad() { d.loadsRunning.Add(-1) }
 // file is left alone, record and marker (the lock's own marker is the
 // agent's); the lock file is read under the same flock the write takes.
 func (d *Driver) checkLoadMarker(ctx context.Context, db *sql.DB, gen string) error {
-	master := d.pins.Role() == roleMaster
+	// Pins that cannot be read are not "not a master": the step stops with
+	// the error and the record stays (an over-refusal, never a reset of the
+	// marker of a master that holds a lock).
+	role, rerr := d.pins.roleErr()
+	if rerr != nil {
+		return &loadPinsUnreadError{cause: rerr}
+	}
+	master := role == roleMaster
 	if master {
 		if _, locked, err := d.pins.ReadLock(); err != nil {
 			return fmt.Errorf("berkas kunci promosi tidak terbaca: %w", err)
@@ -102,7 +131,7 @@ func (d *Driver) settleLoadedMarker(ctx context.Context, gen string) error {
 	d.promoteMu.Lock()
 	defer d.promoteMu.Unlock()
 	if err := d.checkLoadMarkerOpen(ctx, gen); err != nil {
-		return fmt.Errorf(textLoadMarkerKept, cutText(err.Error(), maxPeerErr))
+		return loadMarkerKept(err)
 	}
 	return nil
 }
@@ -140,7 +169,7 @@ func (d *Driver) settleMarkerAfterConfigure(ctx context.Context) error {
 		return nil
 	}
 	if err := d.checkLoadMarkerOpen(ctx, gen); err != nil {
-		return fmt.Errorf(textLoadMarkerKept, cutText(err.Error(), maxPeerErr))
+		return loadMarkerKept(err)
 	}
 	return nil
 }

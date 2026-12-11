@@ -213,6 +213,14 @@ func SetReadPeerSign(f func(context.Context, proto.PeerCred, time.Duration, stri
 	return func() { readPeerSign, readPeerMarkedFn = old, oldMarked }
 }
 
+// CheckLoadMarker is the step after a load, on db (checkLoadMarker).
+func (d *Driver) CheckLoadMarker(ctx context.Context, db *sql.DB, gen string) error {
+	return d.checkLoadMarker(ctx, db, gen)
+}
+
+// LoadMarkerKept is the operator text of a failed step after a load.
+var LoadMarkerKept = loadMarkerKept
+
 // BehindRefusal is caughtUp's refusal (P367).
 var BehindRefusal = behindRefusal
 
