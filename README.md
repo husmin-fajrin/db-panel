@@ -1010,8 +1010,10 @@ terbaca, yang mungkin menyembunyikan karantina) lebih dulu mengganti tanda
 kunci promote di MySQL dengan `dbp-nobody`, sehingga server itu sesudahnya
 selalu bertanda `dbp-nobody` atau tidak punya akun replikasi; tanda yang
 tidak ada ikut diganti. Bila langkah itu gagal, perannya tetap berubah dan
-agent mengulangnya sendiri: lihat "Perintah root yang menyentuh tanda kunci
-promote" di bagian "Promote".
+agent yang sudah dipasangkan mengulangnya sendiri; bila agent belum
+dipasangkan tidak ada yang mengulang, dan bila catatan pemeriksaannya tidak
+bisa ditulis perannya tidak diubah: lihat "Perintah root yang menyentuh tanda
+kunci promote" di bagian "Promote".
 
 `set-role master` juga menghapus catatan promote dan catatan tahan server itu,
 juga bila servernya sudah dipin `master`.
@@ -1021,9 +1023,10 @@ belum selesai: <sebab>" dan, bila sebabnya tidak menyebut langkah perbaikannya
 sendiri, menambah: "Setelah penyebabnya diperbaiki, jalankan lagi: sudo
 dbpanel agent set-role master". Menjalankannya lagi mengulang penghapusan itu.
 
-`set-role master` berjalan dalam dua langkah. Langkah pertama melepas kunci
-start (start lock) master lama (lihat "Master lama" di "Promote"). Langkah
-kedua baru mengubah peran. Untuk langkah pertama perintah hanya mencari
+`set-role master` berjalan dalam dua langkah, atau tiga bila server itu
+sedang dikarantina (langkah tanda kunci promote di atas didahulukan). Langkah
+pertama melepas kunci start (start lock) master lama (lihat "Master lama" di
+"Promote"). Langkah kedua baru mengubah peran. Untuk langkah pertama perintah hanya mencari
 mysqld dan berkas konfigurasinya; ia tidak memakai kunci rahasia agent
 (`secrets.key`) atau akun MySQL yang disimpan agent (`mysql.cred`). Hasil
 langkah pertama salah satu dari tiga ini, dan ketiganya lanjut mengubah
@@ -1119,7 +1122,7 @@ berkas pin.
 
 Sebelum membuka MySQL, `unlock-master` mengambil tanda "sedang membuka kunci"
 di MySQL server itu, tanda yang juga dipakai agent untuk pembukaannya sendiri,
-dan memegangnya sampai kunci promosi dihapus. Promote ke server lain
+dan memegangnya sampai perintah selesai (juga sesudah kunci promosi dihapus). Promote ke server lain
 memeriksa tanda ini sebelum membuka tulis di sana, jadi promote yang membaca
 sesudah tanda itu diambil menolak. Tanda diambil tanpa menunggu, lalu peran
 dan kunci dibaca lagi; bila salah satunya berubah, perintah berhenti dengan
@@ -1305,7 +1308,9 @@ membuka kunci promote"). Bila laporan terbaru agent tetap menyatakan kunci
 dipertahankan tetapi tidak lagi menyebut replika yang tidak terbaca, peringatan
 itu ditutup dengan alasan "laporan terbaru agent tidak menyebut replika yang
 tidak terbaca", dan pemberitahuan **Batas waktu kunci promote** (master tetap
-terkunci, dengan "Buka kunci promote" sebagai jalan keluarnya) menggantikannya
+terkunci; jalan keluarnya "Buka kunci promote" bila perintah promote-nya belum dikirim ke
+kandidat, dan bila sudah dikirim "Ulangi dari tahap ini" di pekerjaannya,
+lihat "Buka kunci promote") menggantikannya
 (pemberitahuan itu tertutup sendiri sesudah 24 jam, sedangkan master tetap
 terkunci selama kuncinya berdiri); laporan berikutnya yang menyebut replika yang tidak terbaca membuka
 peringatan itu lagi. `mysql.unlockPromote`
@@ -1573,8 +1578,8 @@ ulang, Buat replika), panel langsung meminta laporan baru dari agent dan
 menilai statusnya lagi hanya dari laporan yang diambil sesudah perubahan
 itu, jadi laporan lama tidak memicu peringatan palsu.
 
-**Kecepatan.** Replika yang berhenti (kedua thread, atau dengan error)
-terlihat di panel dan dikirim ke Telegram dalam waktu kurang dari 30 detik;
+**Kecepatan.** Replika yang berhenti (replikasi berhenti seluruhnya, hanya
+thread SQL-nya, atau dengan error) terlihat di panel dan dikirim ke Telegram dalam waktu kurang dari 30 detik;
 penerima yang berhenti sendiri tanpa error butuh sekitar satu menit lebih
 lama sebelum disebut Berhenti (di luar panel); master yang tumbang dalam
 sekitar 1 menit. Interval, ambang, dan batas waktu itu bisa diubah di
@@ -2495,7 +2500,8 @@ memilih jalan dari isinya.
 tanda di MySQL (satu sambungan memegangnya) supaya dua perintah tidak
 membuka server yang sama bersamaan. Bila tanda itu dipegang sambungan lain,
 agent menolak dan tidak ada yang dibuka. Nomor sambungan (id) yang tidak bisa
-dibaca ditulis "tidak diketahui":
+dibaca ditulis "tidak diketahui" (kecuali di teks "master lama" di bawah, yang
+menulis nomor apa adanya):
 
 - Di kandidat: "tanda "sedang membuka tulis" di MySQL server ini dipegang
   sambungan lain (id <nomor>): perintah pembuka tulis dari promote
@@ -3073,11 +3079,14 @@ terminal server, bukan di panel:
   sedang dibuka pekerjaan atau perintah lain": pekerjaan agent atau perintah
   `dbpanel agent` lain sedang membuka kunci baca-saja server ini, dan
   langkah tanda mengalah. Kalimat itu sendiri tidak menyebut tindakan; ikuti
-  kalimat yang menyertainya. Bila agent belum dipasangkan, `lock-master` dan
-  `unlock-master` tidak mengubah apa pun dan berhenti dengan "gagal
-  mengunci MySQL: agent belum dipasangkan" atau "gagal membuka kunci MySQL:
-  agent belum dipasangkan"; pasangkan agent lebih dulu (lihat "Tambah
-  server database").
+  kalimat yang menyertainya. Bila agent belum dipasangkan, `lock-master`
+  tidak mengubah apa pun dan berhenti dengan "gagal mengunci MySQL: agent
+  belum dipasangkan", dan `unlock-master` yang perlu membuka MySQL (di
+  master, atau di server tanpa peran yang dikunci dengan lock-master)
+  berhenti dengan "gagal membuka kunci MySQL: agent belum dipasangkan"
+  sebelum mengubah apa pun; pasangkan agent lebih dulu (lihat "Tambah server
+  database"). `unlock-master` yang hanya menghapus berkas kunci di replika,
+  server karantina atau tanpa peran tidak membuka MySQL dan tetap berhasil.
 
 #### Ulangi promote
 
@@ -5648,7 +5657,7 @@ padahal tidak ada promote yang berjalan atau baru selesai.
    "Server ini dikunci untuk promote kandidat …", master ini dikunci oleh
    promote terencana dan panduan ini bukan untuknya: tekan Enter saja
    (membatalkan), lalu pakai **Buka kunci promote** (lihat "Promote" di
-   README). Bila perintah bertanya "Tanda "sedang membuka kunci" di MySQL server ini dipegang sambungan lain …", ada perintah lain yang sedang membuka kunci server ini: tekan Enter saja (membatalkan) dan jalankan lagi sebentar lagi. Dengan agent 0.2.0 atau lebih lama, `unlock-master` tidak
+   README). Bila perintah bertanya "Tanda "sedang membuka kunci" di MySQL server ini dipegang sambungan lain …", ada perintah lain yang sedang membuka kunci server ini: tekan Enter saja (membatalkan) dan jalankan lagi sebentar lagi. Bila tanda itu tetap dipegang sesudah beberapa kali mencoba, ketik ya hanya bila Anda yakin tidak ada promote ke server lain yang berjalan dan master lain tidak dipakai: MySQL dibuka tanpa tanda itu, dan promote ke server lain yang sedang berjalan tidak melihatnya, sehingga dua server bisa menerima tulisan. Dengan agent 0.2.0 atau lebih lama, `unlock-master` tidak
    menghapus `read_only` yang disimpan karantina, jadi MySQL baca-saja lagi
    setelah restart; lihat langkah 4 "Menjadi master lagi" di panduan
    "Memakai lagi server yang dihapus saat masih dikarantina".
