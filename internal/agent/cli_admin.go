@@ -255,8 +255,8 @@ func (a *adminCommand) lockLine(err error) {
 
 // holdSignals keeps SIGINT, SIGTERM and SIGHUP from ending the command
 // from the first statement sent until its system log line is written;
-// stop ends the hold.
-func holdSignals() (start, stop func()) {
+// stop ends the hold. Tests replace it.
+var holdSignals = func() (start, stop func()) {
 	hold := make(chan os.Signal, 4)
 	return func() { signal.Notify(hold, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP) },
 		func() { signal.Stop(hold) }

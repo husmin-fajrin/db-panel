@@ -686,7 +686,12 @@ func cliResetMarker(dir string, p *mysql.Pins, stderr io.Writer) (warn string, o
 		defer stop()
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
+		// A lift half done by a dropped SSH session (SIGHUP) would leave
+		// super_read_only OFF: the signals are held for the whole step.
+		hold, unhold := holdSignals()
+		hold()
 		err = resetMarkerStep(ctx, h, p, cliLiftLock)
+		unhold()
 	}
 	if err == nil {
 		return "", true
@@ -1061,7 +1066,8 @@ var cliDBTimeout = time.Minute
 // unlockMarkerStep is unlock-master's marker step; tests replace it.
 var unlockMarkerStep = mysql.UnlockMasterMarker
 
-// cliDB runs f on the agent's MySQL in dir, within cliDBTimeout.
+// cliDB runs f on the agent's MySQL in dir, within cliDBTimeout, with
+// SIGINT, SIGTERM and SIGHUP held (holdSignals).
 func cliDB(dir string, f func(ctx context.Context, db *sql.DB) error) error {
 	h, err := cliMySQLHost(dir)
 	if err != nil {
@@ -1076,6 +1082,12 @@ func cliDB(dir string, f func(ctx context.Context, db *sql.DB) error) error {
 		return err
 	}
 	defer db.Close()
+	// lock-master's and unlock-master's steps lift super_read_only for the
+	// marker: SIGHUP (a dropped SSH session) must not end one half done, and
+	// SIGINT and SIGTERM only end the context above.
+	hold, unhold := holdSignals()
+	hold()
+	defer unhold()
 	return f(ctx, db)
 }
 
