@@ -273,32 +273,131 @@ func TestShortReceiverStopOpensNoAlert(t *testing.T) {
 	}
 }
 
-// TestReceiverStopDuringPromoteJobOpensNoAlert: while a promote job of the
-// topology runs, an IO-only stop is its own relay-log step, however long.
-func TestReceiverStopDuringPromoteJobOpensNoAlert(t *testing.T) {
+// promoteJobOf creates a planned promote job of topo with the candidate cand,
+// in status and at step idx with that step's status; the step started at
+// the rig's clock.
+func (r *rig) promoteJobOf(mID, cand int64, topo store.Topology, status string, idx int, stepStatus string) string {
+	r.t.Helper()
+	const id = "0123456789abcdef0123456789abcdef"
+	params := fmt.Sprintf(`{"master_server_id":%d,"candidate_server_id":%d}`, mID, cand)
+	steps := []string{"Buat akun replikasi di kandidat", "Kunci master", "Replika mengejar", "Jadikan master baru", "Selesai"}
+	if err := r.st.CreateJob(store.Job{ID: id, Kind: "promote_planned", ServerID: mID, TopologyID: topo.ID,
+		ParamsJSON: params, CreatedAt: r.clk.Now()}, steps); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.st.UpdateJob(id, status, idx, "", r.clk.Now()); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.st.SetStep(id, idx, stepStatus, "", r.clk.Now()); err != nil {
+		r.t.Fatal(err)
+	}
+	return id
+}
+
+// ioNoAt sends a report of rID with the receiver reading No, d after t0.
+func ioNoAt(r *rig, ra *fakeAgent, t0 time.Time, d time.Duration) {
+	r.clk.Set(t0.Add(d))
+	ra.send()
+	r.m.tick()
+}
+
+// TestReceiverStopMaskOnlyForTheRunningCandidateStep: the relay-log step of
+// a running promote job stops only the candidate's IO thread; only that
+// replica, only while that step runs, and only for the agent's 600 s bound
+// plus a margin, reads Terputus instead of stopped. Everything else is as
+// without a job.
+func TestReceiverStopMaskOnlyForTheRunningCandidateStep(t *testing.T) {
+	const newMasterStep, relayCap = 3, relayWaitBound + relayMargin
+	type setup struct {
+		name         string
+		status, step string
+		idx          int
+		other        bool // the stopped replica is not the candidate
+		after        time.Duration
+		masked       bool
+	}
+	for _, c := range []setup{
+		{"candidate, step running", store.JobRunning, store.StepRunning, newMasterStep, false, 5 * time.Minute, true},
+		{"queued job", store.JobQueued, store.StepPending, 0, false, 5 * time.Minute, false},
+		{"job waiting on a decision", store.JobWaiting, store.StepWaiting, newMasterStep, false, 5 * time.Minute, false},
+		{"another step of the job", store.JobRunning, store.StepRunning, 1, false, 5 * time.Minute, false},
+		{"another replica of the topology", store.JobRunning, store.StepRunning, newMasterStep, true, 5 * time.Minute, false},
+		{"cap expired", store.JobRunning, store.StepRunning, newMasterStep, false, relayCap + time.Second, false},
+		{"just inside the cap", store.JobRunning, store.StepRunning, newMasterStep, false, relayCap - time.Second, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			mID, topo := r.master("db-master")
+			cand := r.replica("db-kandidat", topo)
+			other := r.replica("db-lain", topo)
+			stopped := cand
+			if c.other {
+				stopped = other
+			}
+			ra := r.agent(stopped, true, replicaSnap(srcUUID+":1-100")).attach()
+			t0 := r.clk.Now()
+			r.promoteJobOf(mID, cand, topo, c.status, c.idx, c.step)
+			ra.setSnap(func(s *proto.HealthSnapshot) { s.Replica.IORunning = "No" })
+			// The first report is ioStopConfirm before the check, so the
+			// minute is over and only the mask can keep Terputus.
+			ioNoAt(r, ra, t0, 0)
+			ioNoAt(r, ra, t0, c.after)
+			got := r.view(stopped).Status.Code
+			if c.masked && got != StatusDisconnected {
+				t.Fatalf("status %q, want Terputus (masked)", got)
+			}
+			if !c.masked && got != StatusStoppedOutside {
+				t.Fatalf("status %q, want Berhenti (di luar panel)", got)
+			}
+			if c.masked == r.isOpen(stopped, KindReplicaStopped) {
+				t.Fatalf("replica_stopped open = %v with masked = %v", !c.masked, c.masked)
+			}
+			if r.isOpen(stopped, KindReplicaDisconnected) {
+				t.Fatal("replica_disconnected open for a stopped receiver")
+			}
+		})
+	}
+}
+
+// TestReceiverStopMaskStoreErrorUnmasks: a store that cannot say whether a
+// promote job runs masks nothing.
+func TestReceiverStopMaskStoreErrorUnmasks(t *testing.T) {
 	r := newRig(t)
 	mID, topo := r.master("db-master")
-	rID := r.replica("db-replica", topo)
-	ra := r.agent(rID, true, replicaSnap(srcUUID+":1-100")).attach()
-	if err := r.st.CreateJob(store.Job{ID: "0123456789abcdef0123456789abcdef", Kind: "promote_planned", ServerID: mID,
-		TopologyID: topo.ID, ParamsJSON: `{}`, CreatedAt: r.clk.Now()}, []string{"Kunci master"}); err != nil {
-		t.Fatal(err)
+	cand := r.replica("db-kandidat", topo)
+	ra := r.agent(cand, true, replicaSnap(srcUUID+":1-100")).attach()
+	t0 := r.clk.Now()
+	r.promoteJobOf(mID, cand, topo, store.JobRunning, 3, store.StepRunning)
+	ra.setSnap(func(s *proto.HealthSnapshot) { s.Replica.IORunning = "No" })
+	ioNoAt(r, ra, t0, 0)
+	r.m.jobsFault = func() error { return errors.New("db gone") }
+	ioNoAt(r, ra, t0, 2*time.Minute)
+	if got := r.view(cand).Status.Code; got != StatusStoppedOutside {
+		t.Fatalf("status %q with a failing store, want Berhenti (di luar panel)", got)
 	}
+}
+
+// TestStoppedReplicaDoesNotFlapWhenPromoteStarts: a receiver already shown
+// Berhenti (di luar panel), alert open, stays so when a promote job starts.
+func TestStoppedReplicaDoesNotFlapWhenPromoteStarts(t *testing.T) {
+	r := newRig(t)
+	mID, topo := r.master("db-master")
+	cand := r.replica("db-kandidat", topo)
+	ra := r.agent(cand, true, replicaSnap(srcUUID+":1-100")).attach()
 	t0 := r.clk.Now()
 	ra.setSnap(func(s *proto.HealthSnapshot) { s.Replica.IORunning = "No" })
-	for _, d := range []time.Duration{10 * time.Second, 5 * time.Minute, 9 * time.Minute} {
-		r.clk.Set(t0.Add(d))
-		ra.send()
-		r.m.tick()
-		if as := r.alerts(rID, KindReplicaStopped); len(as) != 0 {
-			t.Fatalf("replica_stopped during a promote job at %v: %+v", d, as)
-		}
-		if as := r.alerts(rID, KindReplicaDisconnected); len(as) != 0 {
-			t.Fatalf("replica_disconnected during a promote job at %v: %+v", d, as)
-		}
-		if v := r.view(rID); strings.Contains(v.Status.Detail, "menyambung") || strings.Contains(v.Status.Detail, "tanpa lewat panel") {
-			t.Fatalf("status detail during a promote job: %q", v.Status.Detail)
-		}
+	ioNoAt(r, ra, t0, 0)
+	ioNoAt(r, ra, t0, 2*time.Minute)
+	if !r.isOpen(cand, KindReplicaStopped) {
+		t.Fatal("replica_stopped not open before the promote")
+	}
+	r.promoteJobOf(mID, cand, topo, store.JobRunning, 3, store.StepRunning)
+	ioNoAt(r, ra, t0, 2*time.Minute+15*time.Second)
+	if got := r.view(cand).Status.Code; got != StatusStoppedOutside {
+		t.Fatalf("status %q after the promote started, want Berhenti (di luar panel)", got)
+	}
+	if as := r.alerts(cand, KindReplicaStopped); len(as) != 1 || as[0].ClosedAt != nil {
+		t.Fatalf("replica_stopped flapped: %+v", as)
 	}
 }
 

@@ -177,6 +177,8 @@ type Monitor struct {
 	// promote's lock record of a master the panel holds (master_locked's
 	// advice P53, P117, P118); nil: none.
 	promoteLocked func(serverID int64) PromoteLock
+	// jobsFault, when set, fails the read of the running promote job (tests).
+	jobsFault func() error
 	// writableReport, set by SetWritableReport (under mu), is told of each
 	// live report that reads MySQL up with read_only OFF; nil: none.
 	writableReport func(serverID int64, at time.Time)

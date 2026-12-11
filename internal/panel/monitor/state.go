@@ -557,12 +557,13 @@ func (m *Monitor) derive(id int64, s *serverState, now time.Time, fromReport boo
 		}
 		promoteRunning := false
 		if s.snap != nil && s.snap.Replica != nil && s.snap.Replica.IORunning == "No" {
-			promoteRunning = m.promoteJobRunning(s.topoID)
+			promoteRunning = m.promoteRelayStepRunning(s.topoID, id, now)
 		}
 		st = DeriveReplica(ReplicaInput{
 			State: s.repState, Paused: s.repPaused, AgentOnline: online, OfflineSince: offlineSince,
 			ReceivedAt: m.staleBase(s, now), NeedsUpgrade: s.needsUpgrade, Snap: s.snap,
-			MasterGTIDExecuted: masterGTID, GapSince: s.gapSince, DisconnectedSince: s.disconnectedSince, PromoteRunning: promoteRunning, Now: now,
+			MasterGTIDExecuted: masterGTID, GapSince: s.gapSince, DisconnectedSince: s.disconnectedSince, PromoteRunning: promoteRunning,
+			AlreadyStopped: s.status.Code == StatusStoppedOutside, Now: now,
 		}, th)
 	}
 	// Connected again after Agent offline: the report before says nothing
@@ -785,10 +786,34 @@ func (m *Monitor) forgetBackup(id int64, keepGen string) {
 	}
 }
 
-// promoteJobRunning reports whether a promote job of the topology is queued
-// or running. A read that fails counts as running: the only effect is that a
-// receiver read as No keeps its provisional status a little longer.
-func (m *Monitor) promoteJobRunning(topoID int64) bool {
-	_, busy, err := m.st.ActiveJobForTopology(topoID, "promote_planned", "promote_emergency")
-	return busy || err != nil
+// promoteRelayStepRunning reports whether serverID is the candidate of a
+// promote job of the topology that is Running (not queued, not waiting for
+// a decision) at the step that sends mysql.promote, which started less than
+// relayWaitBound + relayMargin ago. A read that fails, or a job whose
+// parameters cannot be read, is not a yes: the receiver then reads as it
+// would without a job.
+func (m *Monitor) promoteRelayStepRunning(topoID, serverID int64, now time.Time) bool {
+	if m.jobsFault != nil && m.jobsFault() != nil {
+		return false
+	}
+	job, busy, err := m.st.ActiveJobForTopology(topoID, "promote_planned", "promote_emergency")
+	if err != nil || !busy || job.Status != store.JobRunning {
+		return false
+	}
+	var p struct {
+		Candidate int64 `json:"candidate_server_id"`
+	}
+	if json.Unmarshal([]byte(job.ParamsJSON), &p) != nil || p.Candidate != serverID {
+		return false
+	}
+	_, steps, err := m.st.GetJob(job.ID)
+	if err != nil {
+		return false
+	}
+	for _, st := range steps {
+		if st.Idx == job.CurrentStep && st.Name == stepNewMaster && st.Status == store.StepRunning && st.StartedAt != nil {
+			return now.Sub(*st.StartedAt) <= relayWaitBound+relayMargin
+		}
+	}
+	return false
 }

@@ -705,20 +705,23 @@ func TestStoppedReceiverIsConfirmedBeforeItReadsStopped(t *testing.T) {
 		since time.Time
 		step  bool
 		held  bool
+		was   bool // already judged Berhenti (di luar panel)
 		want  string
 	}{
-		{"first report", time.Time{}, false, false, StatusDisconnected},
-		{"30 seconds", now.Add(-30 * time.Second), false, false, StatusDisconnected},
-		{"just under the confirmation", now.Add(-ioStopConfirm + time.Second), false, false, StatusDisconnected},
-		{"confirmed", now.Add(-ioStopConfirm), false, false, StatusStoppedOutside},
-		{"long, but a promote job runs", now.Add(-10 * time.Minute), true, false, StatusDisconnected},
-		{"held does not wait", now.Add(-time.Second), false, true, StatusHeld},
+		{"first report", time.Time{}, false, false, false, StatusDisconnected},
+		{"30 seconds", now.Add(-30 * time.Second), false, false, false, StatusDisconnected},
+		{"just under the confirmation", now.Add(-ioStopConfirm + time.Second), false, false, false, StatusDisconnected},
+		{"confirmed", now.Add(-ioStopConfirm), false, false, false, StatusStoppedOutside},
+		{"long, but the candidate's relay step runs", now.Add(-10 * time.Minute), true, false, false, StatusDisconnected},
+		{"held does not wait", now.Add(-time.Second), false, true, false, StatusHeld},
+		{"already stopped stays stopped inside the window", now.Add(-time.Second), false, false, true, StatusStoppedOutside},
+		{"already stopped stays stopped during the relay step", now.Add(-time.Second), true, false, true, StatusStoppedOutside},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			in := healthyReplica()
 			in.Snap.Replica.IORunning = "No"
-			in.DisconnectedSince, in.PromoteRunning = c.since, c.step
+			in.DisconnectedSince, in.PromoteRunning, in.AlreadyStopped = c.since, c.step, c.was
 			if c.held {
 				in.Snap.HeldSince = now.Unix()
 			}

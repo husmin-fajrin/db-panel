@@ -389,7 +389,7 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 				return ""
 			case !cont && c.Status == monitor.StatusStopped:
 				return "Berhenti dengan error"
-			case !cont && c.Status == monitor.StatusStoppedOutside:
+			case !cont && (c.Status == monitor.StatusStoppedOutside || receiverStopped(rv)):
 				return "Dihentikan di luar panel"
 			case !ok || rv.ReceivedAt.IsZero():
 				return "Belum ada laporan kesehatan"
@@ -646,4 +646,16 @@ const reasonHeldOthers = "Ditahan sesudah promote batal, dan replika %s masih te
 
 func heldOthersReason(names []string) string {
 	return fmt.Sprintf(reasonHeldOthers, strings.Join(names, ", "))
+}
+
+// receiverStopped reports whether the replica's own report reads its
+// receiver (IO thread) as No while the monitor's status is still Terputus:
+// the monitor holds that reading as a transient for its first minute (and
+// again after a panel restart, when it has no earlier report). A promote
+// takes no candidate on that status: the raw reading decides, not the
+// window. Held and paused replicas never read Terputus, and Connecting (a
+// real disconnect) is not No.
+func receiverStopped(rv monitor.View) bool {
+	return rv.Status.Code == monitor.StatusDisconnected && rv.Snap != nil && rv.Snap.MySQLOK &&
+		rv.Snap.Replica != nil && rv.Snap.Replica.IORunning == "No"
 }

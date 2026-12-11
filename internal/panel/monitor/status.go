@@ -137,9 +137,14 @@ type ReplicaInput struct {
 	// DisconnectedSince is when the IO thread stopped being connected; zero
 	// when unknown (then Terputus never turns critical).
 	DisconnectedSince time.Time
-	// PromoteRunning: a promote job of the replica's topology is queued or
-	// running; its relay-log step stops only the candidate's IO thread.
+	// PromoteRunning: this replica is the candidate of a promote job whose
+	// relay-log step is running now (promoteRelayStepRunning); that step
+	// stops only the candidate's IO thread.
 	PromoteRunning bool
+	// AlreadyStopped: the replica was already judged Berhenti (di luar
+	// panel); the confirmation window does not start again, so a stop that
+	// stands does not flap.
+	AlreadyStopped bool
 	Now            time.Time
 }
 
@@ -149,6 +154,20 @@ type ReplicaInput struct {
 // REPLICA or a restart (replication is already running when the server
 // first answers), so the only transient is a panel job's own IO-only step.
 const ioStopConfirm = time.Minute
+
+// The relay-log step of a promote is bounded by the agent's
+// WAIT_FOR_EXECUTED_GTID_SET timeout (relayWaitSec, 600 s). A receiver
+// read as stopped is masked at most relayWaitBound + relayMargin after the
+// start of the step "Jadikan master baru" (the panel records the step's
+// start, not its progress); the margin covers the steps the agent runs
+// around the wait and the report interval.
+const (
+	relayWaitBound = 600 * time.Second
+	relayMargin    = 2 * time.Minute
+	// stepNewMaster is the title of the job step that sends mysql.promote
+	// (orchestrator.stepPromoteNewMaster; the monitor cannot import it).
+	stepNewMaster = "Jadikan master baru"
+)
 
 type MasterInput struct {
 	AgentOnline  bool
@@ -260,10 +279,11 @@ func DeriveReplica(in ReplicaInput, th Thresholds) Status {
 		//
 		// A panel job's own IO-only step (a promote's relay-log step) reads
 		// the same while it runs, so for the first ioStopConfirm of reports,
-		// and for as long as a promote job of the topology runs, the status
+		// and while this replica's relay-log step runs, the status
 		// is Terputus with a detail that claims nothing about a reconnect.
 		// A held replica is the agent's own condition and does not wait.
-		if !held && (in.PromoteRunning || in.DisconnectedSince.IsZero() || in.Now.Sub(in.DisconnectedSince) < ioStopConfirm) {
+		if !held && !in.AlreadyStopped &&
+			(in.PromoteRunning || in.DisconnectedSince.IsZero() || in.Now.Sub(in.DisconnectedSince) < ioStopConfirm) {
 			return set(StatusDisconnected, "Penerima replikasi (thread IO) belum berjalan; diperiksa lagi")
 		}
 		return stoppedOrHeld(StatusStoppedOutside, "Penerima replikasi (thread IO) berhenti tanpa lewat panel")

@@ -407,3 +407,60 @@ func TestEmergencyHeldPausedWithOthersStaysDihentikan(t *testing.T) {
 		t.Fatalf("eligible %v, reason %q, held %v, others %v; want refused as Dihentikan with other replicas", c.Eligible, c.Reason, c.Held, c.Others)
 	}
 }
+
+// receiverView is a replica's view as the monitor shows it in the first
+// minute of a stopped receiver (or after a panel restart, when its clock is
+// empty): status Terputus, IO thread reading io, no error.
+func receiverView(io string) monitor.View {
+	v := replicaView(masterGTID, masterGTID)
+	v.Status = monitor.Status{Code: monitor.StatusDisconnected}
+	s := *v.Snap
+	rs := *s.Replica
+	rs.IORunning = io
+	s.Replica = &rs
+	v.Snap = &s
+	return v
+}
+
+// TestStoppedReceiverIsNoCandidateWhateverTheStatusReads: a receiver reading
+// No with no error is a stopped one, judged from the raw report: the view
+// and the start check refuse it as stopped outside the panel (planned and
+// emergency), also while the monitor's window still reads Terputus. A
+// receiver reading Connecting is a real disconnect and is still offered.
+func TestStoppedReceiverIsNoCandidateWhateverTheStatusReads(t *testing.T) {
+	const want = "Dihentikan di luar panel"
+	for _, mode := range []string{proto.PromotePlanned, proto.PromoteEmergency} {
+		t.Run(mode, func(t *testing.T) {
+			rig := func() *promoteRig {
+				g := newPromoteRig(t)
+				if mode == proto.PromoteEmergency {
+					g = emergencyRigFrom(g)
+				}
+				return g
+			}
+			g := rig()
+			g.h.set(g.b.id, receiverView("No"))
+			c := g.candidateView(g.b.id)
+			if c.Eligible || c.Reason != want {
+				t.Fatalf("view: eligible %v, reason %q; want refused as %q", c.Eligible, c.Reason, want)
+			}
+			p := PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.b.id, Mode: mode, OldMasterDeadAck: true}
+			mark := g.b.mark()
+			_, err := g.e.r.StartPromote(context.Background(), p)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("StartPromote = %v, want a refusal with %q", err, want)
+			}
+			for _, cmd := range g.b.cmds(mark) {
+				if cmd == "mysql.promote" {
+					t.Fatal("mysql.promote was sent")
+				}
+			}
+
+			g = rig()
+			g.h.set(g.b.id, receiverView("Connecting"))
+			if c := g.candidateView(g.b.id); !c.Eligible {
+				t.Fatalf("a Connecting candidate: eligible %v, reason %q", c.Eligible, c.Reason)
+			}
+		})
+	}
+}
