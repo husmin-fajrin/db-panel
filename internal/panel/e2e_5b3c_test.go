@@ -33,12 +33,12 @@ const (
 	// P304: the old master's marker names another server. Arguments: the old
 	// master, the marker as the agent describes it.
 	text5b3cP304 = `tanda kunci promote di master lama %s menunjuk %s, bukan server ini: master itu dikunci untuk promote ke server lain. Promote ditolak dan tidak ada yang diubah di server ini. Jangan buka kunci master lama itu dengan tangan karena penolakan ini: promote ke server lain itu mungkin sedang berjalan. Langkah berikutnya ada di halaman pekerjaan promote ini di panel`
-	// P305: the old master is locked but holds no marker. Argument: the old
-	// master.
-	text5b3cP305 = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote: agent di master itu versi lama, atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini ditolak dan tidak ada yang diubah di server ini. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
-	// P383: P305 at the last read before writes open. Argument: the old
-	// master.
-	text5b3cP383 = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote: agent di master itu versi lama, atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini dibatalkan. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
+	// P384 (was P305; the cause made conditional): the old master is locked
+	// but holds no marker. Argument: the old master.
+	text5b3cP384 = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote, biasanya karena agent di master itu versi lama atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini ditolak dan tidak ada yang diubah di server ini. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
+	// P385 (was P383): P384 at the last read before writes open. Argument:
+	// the old master.
+	text5b3cP385 = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote, biasanya karena agent di master itu versi lama atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini dibatalkan. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
 	// P319: the nonce was already used by this server. Argument: the old
 	// master.
 	text5b3cP319 = `tanda kunci promote di master lama %s menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu, yang sudah selesai atau dibatalkan; promote ditolak dan tidak ada yang diubah di server ini. Promote baru ke server ini membutuhkan kunci baru: jalankan promote terencana lagi dari halaman masternya. Bila master lama itu sudah dikarantina, server ini tidak dipromote darinya`
@@ -658,7 +658,7 @@ func revokeMarker(t *testing.T, n *e2eNode) {
 	}
 }
 
-// TestE2EMarkerOldMasterWithoutMarker (spec 5.2, P305): the old master's
+// TestE2EMarkerOldMasterWithoutMarker (spec 5.2, P384, was P305): the old master's
 // marker is revoked to stand in for an agent that never wrote one. The
 // candidate's agent refuses the planned promote with P305 and changes
 // nothing; the job fails, the panel opens the master (nothing was changed on
@@ -676,7 +676,7 @@ func TestE2EMarkerOldMasterWithoutMarker(t *testing.T) {
 
 	job := waitEnded(t, e.p, id)
 	log := jobLogText(t, e.p, id)
-	if want := shownAgentText(ra.name, fmt.Sprintf(text5b3cP305, m.addr())); job.Status != store.JobFailed || !strings.Contains(log, want) {
+	if want := shownAgentText(ra.name, fmt.Sprintf(text5b3cP384, m.addr())); job.Status != store.JobFailed || !strings.Contains(log, want) {
 		t.Fatalf("promote with no marker on M ended %s: %s\nwant a failure with P305 in the log:\n%s\n%s", job.Status, job.Error, want, log)
 	}
 	if ro, sro := flagsOf(t, ra.db); ro != "ON" || sro != "ON" {
@@ -859,7 +859,7 @@ func TestE2EMarkerRekeyAfterUnlock(t *testing.T) {
 		if want := "info " + fmt.Sprintf(text5b3cP326, m.addr()); !strings.Contains(log, want) {
 			t.Fatalf("the agent job log lacks P326:\n%s\nwant a line:\n%s", log, want)
 		}
-		for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370, text5b3cP383} {
+		for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370, text5b3cP385} {
 			if strings.Contains(log+errText, fmt.Sprintf(bad, m.addr())) {
 				t.Fatalf("a refusal text appeared on the re-key:\n%s", log)
 			}
@@ -994,7 +994,7 @@ func TestE2EMarkerPanelQuarantineThenAgentFinishes(t *testing.T) {
 	if state != "succeeded" {
 		t.Fatalf("promote of the locked-again A under the kept lock: state %q: %s\n%s", state, errText, log)
 	}
-	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370, text5b3cP383} {
+	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370, text5b3cP385} {
 		if strings.Contains(log+errText, fmt.Sprintf(bad, m.addr())) {
 			t.Fatalf("a marker refusal appeared:\n%s", log)
 		}
@@ -1048,7 +1048,7 @@ func TestE2EMarkerPanelQuarantineThenContinue(t *testing.T) {
 	if done.Status != store.JobSucceeded {
 		t.Fatalf("the continued promote ended %s: %s\n%s", done.Status, done.Error, log)
 	}
-	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370, text5b3cP383} {
+	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370, text5b3cP385} {
 		if strings.Contains(log, redact.Quotes(fmt.Sprintf(bad, m.addr()))) {
 			t.Fatalf("a marker refusal is in the job log:\n%s", log)
 		}

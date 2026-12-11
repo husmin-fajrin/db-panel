@@ -17,11 +17,11 @@ import (
 // P304: the old master's marker names another server. Arguments: the old master (host:port), the marker as markerDescr gives it.
 const wantMarkerOther = `tanda kunci promote di master lama %s menunjuk %s, bukan server ini: master itu dikunci untuk promote ke server lain. Promote ditolak dan tidak ada yang diubah di server ini. Jangan buka kunci master lama itu dengan tangan karena penolakan ini: promote ke server lain itu mungkin sedang berjalan. Langkah berikutnya ada di halaman pekerjaan promote ini di panel`
 
-// P305: the old master is locked but holds no marker (an older agent, or a lock set before the agent was updated). Argument: the old master.
-const wantMarkerAbsent = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote: agent di master itu versi lama, atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini ditolak dan tidak ada yang diubah di server ini. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
+// P384 (was P305): the old master is locked but holds no marker; the cause is said as the usual one, not the only one. Argument: the old master.
+const wantMarkerAbsent = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote, biasanya karena agent di master itu versi lama atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini ditolak dan tidak ada yang diubah di server ini. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
 
-// P383: P305 at the last read before writes open.
-const wantMarkerAbsentLast = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote: agent di master itu versi lama, atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini dibatalkan. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
+// P385 (was P383): P384 at the last read before writes open.
+const wantMarkerAbsentLast = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote, biasanya karena agent di master itu versi lama atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini dibatalkan. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
 
 // P306: the marker changed between the first and the last read before writes are opened. Arguments: the old master, the marker first read, the marker last read (markerDescr).
 const wantMarkerChanged = `tanda kunci promote di master lama %s berubah saat diperiksa terakhir sebelum tulis dibuka (terbaca %s, lalu %s); promote dibatalkan`
@@ -487,7 +487,7 @@ func TestBehindRefusalNamesStartReplika(t *testing.T) {
 }
 
 // TestRuleCheckRekeyedAbsentForms: under the finishing rule a re-keyed record
-// meets no marker: P305 at the first read, its last-read form (P383) at the
+// meets no marker: P384 at the first read, its last-read form (P385) at the
 // last read; a record that is not re-keyed passes either read.
 func TestRuleCheckRekeyedAbsentForms(t *testing.T) {
 	d, _ := rulesDriver(t)
