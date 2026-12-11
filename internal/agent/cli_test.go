@@ -3669,6 +3669,10 @@ func TestCLISetRoleMasterUsedListUnreadable(t *testing.T) {
 			t.Errorf("output holds %q, false once the role is written: %q %q", bad, out, errOut)
 		}
 	}
+	// P327 carries its own repair step: P335's rerun ending is not added.
+	if strings.Contains(out+errOut, "jalankan lagi: sudo dbpanel agent set-role master") {
+		t.Errorf("output holds P335's rerun ending after P327: %q %q", out, errOut)
+	}
 	if err := os.Remove(list); err != nil {
 		t.Fatal(err)
 	}
