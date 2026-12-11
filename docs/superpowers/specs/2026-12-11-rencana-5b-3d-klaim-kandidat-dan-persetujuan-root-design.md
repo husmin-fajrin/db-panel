@@ -1,7 +1,7 @@
 # Rencana 5b-3 bagian D: Klaim Kandidat di Master Lama dan Langkah Root untuk Bekas Replika (AG2-1, AG2-2)
 
 - Tanggal: 2026-12-11
-- Status: rancangan **revisi 3**, sesudah pemeriksaan keamanan dan
+- Status: rancangan **revisi 4**, sesudah pemeriksaan keamanan dan
   pembangun dan pemeriksaan ulang (peta perubahan di bagian 18). Belum ada
   kode yang ditulis.
 - Asal: temuan Tinggi AG2-1 dan AG2-2 audit keamanan 2026-12-11 (area agent),
@@ -25,11 +25,11 @@
 3. Masalah kedua (AG2-2): saat promote terencana, master lama memastikan kandidat belum membuka tulis dengan membaca kandidat lewat alamat dan sandi dari panel. Panel yang dibobol, dengan satu komputer lain di jaringan database, bisa memalsukan kandidat itu, lalu master lama membuka dirinya lagi padahal kandidat asli sudah master.
 4. Perbaikannya: selama terkunci, agent master lama memegang "kunci sewa" rahasia di MySQL-nya, dan hanya boleh membuka dirinya sendiri lewat sambungan yang memegang kunci itu tanpa putus. Kandidat meninggalkan "tanda klaim" di master lama, menunggu master lama melepas kunci sewanya, dan baru membuka tulis sesudah melihat kunci itu bebas. Pemalsu tidak bisa membuat kunci itu tampak bebas. Sesudah dilepas, master lama tidak pernah membuka dirinya sendiri lagi, dan promote itu bisa dituntaskan kapan pun, juga sesudah tenggat kunci, selama kandidat menerimanya. Pemeriksaannya di master lama sendiri, jadi memalsukan kandidat tidak lagi membuat master lama membuka sendiri. Pembatalan sesudah klaim tetap keputusan root. Perintahnya mengganti tanda kunci dulu dan menolak membuka selama kandidat masih memegang tanda klaim, dan teksnya menyuruh root menghentikan agent di server asli kandidat (menurut server_uuid-nya, bukan alamat dari panel) lalu memeriksanya. Ini juga menutup celah sisa perintah root `unlock-master` (A1).
 5. Untuk operator di hari biasa: promote terencana, promote darurat, **Teruskan promote**, bangun ulang, dan **Buat replika** berjalan seperti sekarang. Tidak ada langkah root baru di promote.
-6. Harganya, seperti yang sudah disetujui: (a) menjadikan bekas replika master butuh satu perintah root di server itu; (b) bila promote terencana batal **sesudah** kandidat mengklaim, master lama tetap terkunci. Panel lalu menulis dengan jelas dua jalan keluarnya: **Ulangi dari tahap ini** untuk menuntaskan promote itu, atau `sudo dbpanel agent unlock-master` di master lama untuk membatalkannya. Batal sebelum klaim, yang jauh lebih sering, tetap dibuka panel sendiri seperti sekarang, kecuali agent atau MySQL master lama menyala ulang selama kunci (pertanyaan 2).
+6. Harganya, seperti yang sudah disetujui: (a) menjadikan bekas replika master butuh satu perintah root di server itu; (b) bila promote terencana batal **sesudah** kandidat mengklaim, master lama tetap terkunci. Panel lalu menulis dengan jelas dua jalan keluarnya: **Ulangi dari tahap ini** untuk menuntaskan promote itu, atau `sudo dbpanel agent unlock-master` di master lama untuk membatalkannya. Batal sebelum klaim, yang jauh lebih sering, tetap dibuka panel sendiri seperti sekarang, kecuali agent atau MySQL master lama menyala ulang selama kunci (pertanyaan 2). Bila orang lain dengan login MySQL di master lama sengaja menahan master itu terkunci, jalan keluarnya selalu ada: `unlock-master` tanpa `--ya` dengan jalan terakhir "buka paksa" (pertanyaan 4).
 7. Revisi 3 menghapus harga "pengangkatan `super_read_only`" dari revisi sebelumnya: master lama yang terkunci tidak pernah dibuka sesaat pun selama promote terencana. Harga penggantinya: bila agent atau MySQL master lama menyala ulang selama kunci promote (paling lama 30 menit), master lama tidak lagi membuka dirinya sendiri; ia tetap baca-saja sampai operator menekan **Ulangi dari tahap ini** atau root menjalankan `unlock-master` (pertanyaan 2).
 8. Empat temuan kecil ikut dibangun: daftar kunci terpakai yang penuh tidak lagi memblokir pembersihan (AG2-4), berkas pemasangan agent ditulis utuh atau tidak sama sekali (AG2-6), token pemasangan baru habis sesudah sertifikat jadi dengan catatan audit untuk setiap kegagalan (PC2-1), dan replika yang menolak login membuat master **tidak dikunci** untuk promote (AG2-5). Yang terakhir ini tidak meninggalkan master terkunci (pertanyaan 3).
 9. Yang tetap tidak bisa dipertahankan, dan dicatat: jaringan yang dibobol, bersama panel yang dibobol, yang memutus master lama dari replika atau menyamar sebagai master lama di depan kandidat (berlaku untuk promote darurat dan terencana, sudah ada sebelum rencana ini; pertanyaan 1); panel yang dibobol yang juga root di server database; agent yang belum diperbarui.
-10. Ada tiga pertanyaan untuk pemilik di bagian 17. Isi dokumen ditulis untuk jawaban yang disarankan.
+10. Ada empat pertanyaan untuk pemilik di bagian 17. Isi dokumen ditulis untuk jawaban yang disarankan.
 
 ## 1. Maksud dan alasan
 
@@ -459,9 +459,11 @@ urutannya:
    master lama (**sesi klaim**). Dipegang sesi lain, atau galat: tolak dan
    `restore` (**P398** dengan sebabnya).
 5. **Menunggu sewa dilepas**: pada sesi klaim, `IS_FREE_LOCK('dbp-sewa-<nomor>')`
-   setiap 250 ms, paling lama 20 detik. Habis waktu, tanda berganti nomor
-   atau menjadi `nobody`, atau sesi klaim putus: tolak dan `restore`
-   (**P398**).
+   setiap 250 ms, paling lama 20 detik; NULL atau galat dihitung "tidak
+   bebas" (m2). Habis waktu, tanda berganti nomor atau menjadi `nobody`,
+   atau sesi klaim putus: tolak dan `restore` (**P398**). Saat habis waktu
+   kandidat membaca `IS_USED_LOCK` nama sewa untuk teksnya (I1): kandidat
+   tidak bisa tahu apakah pemegangnya agent M atau sambungan lain.
 6. **Pembacaan terakhir** (tidak berubah selain bentuk): sewa **bebas**,
    lalu tanda `-u` untuk server ini dengan nomor pembacaan awal, kedua
    bendera ON, tanda buka-kunci M bebas, set GTID (P306 bila berubah).
@@ -512,12 +514,23 @@ n2). Sesudah itu jalan berlanjut dengan urutan di atas untuk n2.
 
 ### 6.3 Master lama: kunci sewa dan penjaga sewa
 
-- **`lockForPromote`/`takeLock`**: nomor dibuat, lalu sesi sewa dibuka dan
-  `GET_LOCK('dbp-sewa-<nomor>', 0)` diambil (gagal: kunci tidak dipasang,
-  **P415**), lalu tanda `-u` ditulis, `LockWrites`, dan berkas kunci dengan
-  `ClaimRule` dan `LeaseConn`, seperti 5b-3c (satu genggaman flock, tanpa
-  pengangkatan). Gagal sesudah sewa diambil: sesi sewa ditutup, seperti
-  kegagalan lain hari ini.
+- **`lockForPromote`/`takeLock`**, di bawah flock, sebelum apa pun diubah:
+  - tanda klaim harus bebas: `IS_FREE_LOCK('dbpanel_promote_claim') = 1`
+    (NULL atau galat dihitung "tidak bebas"). Dipegang: **P416**, master
+    tidak dikunci dan tetap bisa ditulis (C1 pemeriksaan ulang 2: pemegang
+    klaim yang menunggu promote tidak lagi bisa memicu M terkunci);
+  - `@@GLOBAL.persisted_globals_load` harus ON, supaya M yang menyala ulang
+    kembali baca-saja. OFF: **P416** dengan sebab itu (m3, U-D15);
+  - tanda `-u` yang tertinggal tanpa berkas kunci (6.4, "tanda tertinggal")
+    diganti seperti 5b-3c; gagal: P416, tidak ada yang dikunci.
+  Lalu nomor dibuat, sesi sewa dibuka dan `GET_LOCK('dbp-sewa-<nomor>', 0)`
+  diambil (gagal: **P415**), lalu tanda `-u` ditulis, `LockWrites`, dan
+  berkas kunci dengan `ClaimRule` dan `LeaseConn`, seperti 5b-3c (satu
+  genggaman flock, tanpa pengangkatan). Gagal sesudah sewa diambil (tanda
+  atau `LockWrites` gagal): kunci dibuka seperti kegagalan 5b-3c hari ini,
+  berkas kunci dihapus atau tidak pernah ditulis, **baru** sesi sewa
+  ditutup (m6). Klaim yang diambil sesudah pemeriksaan pertama tetap
+  mungkin; akibatnya M terkunci dan diklaim, dengan jalan keluar 6.4.
 - **Penjaga sewa** (goroutine agent; tidak menulis apa pun ke MySQL). Setiap
   250 ms, pada sesi admin biasa: `SELECT IS_USED_LOCK('dbpanel_promote_claim')`.
   - Klaim bebas: tidak ada apa-apa.
@@ -615,39 +628,90 @@ bergantung padanya.
 3. **`nobody` lebih dulu** (lewat `liftGate` yang ada, karena M masih
    terkunci). Tidak ada akun `dbpanel_repl` di M (`errNoReplAccount`):
    dianggap selesai, karena tanda tidak mungkin ada (m2). Gagal lain:
-   **P413**, tidak dibuka, keluar 1.
-4. **Klaim harus bebas**: `IS_FREE_LOCK('dbpanel_promote_claim')`. Dipegang:
-   **P414** (pemegang dan jalan keluarnya), tidak dibuka, keluar 1. Tanda
-   sudah `nobody`, jadi kandidat yang sedang di tengah jalan batal di
-   pemeriksaan ulangnya dan melepas klaim; root menjalankan perintah ini
-   lagi.
+   **P413**, lalu ke butir 6.
+4. **Klaim harus bebas**: `IS_FREE_LOCK('dbpanel_promote_claim') = 1` (NULL
+   atau galat dihitung "tidak bebas", m2). Dipegang: CLI menunggu sampai 30
+   detik (kandidat yang sedang di tengah jalan membaca `nobody` dan
+   melepas klaim dalam beberapa detik). Masih dipegang: **P414**, lalu ke
+   butir 6.
 5. `OpenWrites` (di master) atau hapus berkas kunci (di peran lain). Di
    peran selain master, menghapus kunci yang diklaim juga menulis E2
    (`former-replica`, sebab P392d), jadi membukanya lewat panel sesudah itu
    butuh `set-role master` (I4). Agent M melihat berkas kunci hilang dan
    menutup sesi sewanya bila masih ada.
+6. **Jalan terakhir: buka paksa** (C1 pemeriksaan ulang 2). Hanya bila
+   butir 3 atau 4 gagal. Dengan `--ya`, CLI tidak menawarkannya: ia keluar
+   1 dengan P413 atau P414, yang menyebut bahwa jalan terakhir ada bila
+   perintah dijalankan tanpa `--ya`. Tanpa `--ya`, CLI mencetak **P417** dan
+   meminta root mengetik persis `buka paksa`; tidak ada flag yang
+   melewatinya (keputusan perancang: jalan ini hanya untuk manusia di
+   depan terminal). P417 menyebut:
+   - apa yang harus sudah dipastikan root: setiap server dengan server_uuid
+     kandidat **mati, atau agentnya sudah dihentikan**, dan tidak bisa
+     ditulis (`1 1`) bila masih menyala;
+   - siapa yang menahan: pemegang tanda klaim (id sambungan, `user@host`
+     dari PROCESSLIST M sendiri) dan, bila `nobody` gagal, sebabnya serta
+     pemegang kunci backup bila ada (dari `performance_schema`);
+   - apa yang terjadi sesudahnya (di bawah).
+   Sesudah `buka paksa`: flock diambil lagi dan keadaan dibaca ulang
+   (berubah: berhenti, keluar 1), lalu butir 5 tanpa menuntut `nobody` dan
+   tanpa menuntut klaim bebas. Kejadian ini dicatat di log agent dan di
+   berkas `promote-forced` (waktu, pemegang, apakah `nobody` tertulis).
+
+**Tanda tertinggal sesudah buka paksa atau `nobody` yang gagal (m4).**
+Bila M terbuka sementara tanda masih `-u`, agent M menulis `nobody` lagi
+setiap 30 detik (tanpa pengangkatan, karena M bisa ditulis) sampai
+berhasil, dan mencatat peringatan **P418** di log dan status (panel
+menampilkannya di halaman server). Selama tanda masih `-u`: jalan pembukaan
+milik agent sendiri tidak melepas sewa sesudah `OpenWrites` sampai
+`nobody` tertulis; setiap jalan lain yang membuat M baca-saja
+(`lockForPromote`, `mysql.setReadOnly{on:true}`, CLI `lock-master`)
+menulis `nobody` atau tanda barunya dulu, dan menolak bila itu gagal
+(P416 untuk `lockForPromote`, P418 untuk yang lain). Karantina tidak
+diperiksa: ia membuat M baca-saja selamanya. Mengapa kandidat tidak bisa
+membuka kemudian: aturan pembukaan pertama dan penuntasan menuntut kedua
+bendera M ON, dan selama tanda tertinggal M tidak pernah dikunci lagi
+kecuali dikarantina. Kandidat yang agentnya dihentikan juga tidak punya pembukaan yang
+sedang berjalan; sesudah menyala, ia hanya membuka lewat aturan penuntasan,
+yang membaca M lagi (bendera OFF: menolak).
+
+**Mengapa buka paksa tidak menjadi jalan baru ke dua master.** Agent
+kandidat memegang tanda klaim pada sambungan miliknya sendiri. Bila agent
+di setiap server dengan server_uuid kandidat sudah berhenti, sambungannya
+tertutup, jadi sambungan yang masih memegang klaim bukan agent kandidat
+yang berjalan. Bila root mengetik `buka paksa` tanpa menghentikan atau
+memastikan server itu, kandidat yang masih berjalan bisa lolos pemeriksaan
+ulangnya (butir 8) sebelum M terbuka, dan keduanya bisa ditulis: sisa
+**R-D10**, butuh root yang melanggar kalimat P417 yang diketiknya sendiri.
 
 **Mengapa pembatalan root tidak bisa berbalapan dengan kandidat (N1).**
 Kandidat memegang klaim sejak butir 4 sampai pernyataan pembukanya selesai,
 dan tepat sebelum membuka ia membaca ulang klaim dan tanda pada sesi klaim
 (butir 8). CLI menulis `nobody` dulu, lalu menuntut klaim bebas.
 
-- Kandidat masih memegang klaim saat CLI memeriksa: CLI menolak (P414).
-  Kandidat yang lalu sampai di butir 8 membaca `nobody` dan batal.
+- Kandidat masih memegang klaim saat CLI memeriksa: CLI menunggu; kandidat
+  yang sampai di butir 8 membaca `nobody` dan batal. Masih dipegang: P414
+  dan jalan terakhir (butir 6), yang hanya aman bila kandidat sudah
+  dihentikan.
 - Kandidat mengambil klaim sesudah CLI memeriksa: pembacaannya terjadi
   sesudah `nobody`, jadi ia batal.
 - Kandidat sudah membuka (klaim sudah dilepas sesudah pembukaan): CLI
   lolos, tetapi server itu sudah bisa ditulis. Ini yang ditangkap
   pemeriksaan root di P404 (server dengan server_uuid itu yang bisa ditulis).
 - Kandidat berhenti lama (VM dijeda, agent macet) sambil memegang klaim:
-  sesi klaim tetap hidup di M, CLI menolak (P414). P414 melarang
-  memutus sesi itu kecuali agent di server pemegang sudah dihentikan atau
-  server itu mati.
+  sesi klaim tetap hidup di M, CLI menolak (P414). P414 dan P417 melarang
+  memutus sesi itu atau membuka paksa kecuali agent di server pemegang
+  sudah dihentikan atau server itu mati. Mencocokkan alamat di PROCESSLIST
+  dengan server bergantung pada root mengenali host di balik alamat itu
+  (NAT atau proxy bisa menyesatkan); karena itu P417 menyuruh menghentikan
+  agent di **setiap** server dengan server_uuid kandidat, bukan hanya di
+  host yang tampak sebagai pemegang (m1).
 - **Sisa yang sempit (R-D9):** kandidat dibekukan tepat di antara
   pernyataan terakhirnya ke M di butir 8 dan pernyataan pembuka di dirinya
   sendiri (beberapa mikrodetik kode), **dan** sesi klaimnya di M berakhir
-  selama beku (jaringan putus lalu MySQL M menutupnya, biasanya sesudah
-  keepalive TCP sekitar 2 jam, atau root memutusnya melanggar P414),
+  selama beku (MySQL M menyala ulang, yang menutupnya seketika; jaringan
+  putus lalu MySQL M menutupnya, biasanya sesudah keepalive TCP sekitar 2
+  jam; atau root memutusnya atau memakai buka paksa melanggar P414/P417),
   **dan** root lalu menjawab "ya" tanpa bisa memeriksa server itu. Setelah
   dicairkan, kandidat membuka tanpa membaca M lagi. Tidak bisa ditutup
   tanpa pagar di dua server sekaligus.
@@ -749,17 +813,26 @@ Panel tetap menahan promote terencana selama versi agent berbeda (baris
 
 ### 6.7 Penolakan layanan lewat tanda klaim
 
-Siapa pun yang tahu sandi `dbpanel_repl` bisa memegang
-`dbpanel_promote_claim` di M selama kunci kandidat berdiri. Akibatnya: M
-menyimpan `Claimed`, melepas sewa, dan tidak membuka sendiri. Selama
-pemegang itu bertahan, kandidat yang sah juga tidak bisa mengklaim (P398),
-dan `unlock-master` menolak membuka (P414). Pemalsu juga bisa mengambil nama
-sewa sesudah M melepasnya, sehingga kandidat menunggu sia-sia (P398). Gagal
-aman: tidak ada yang terbuka. Jalan keluar: P414 menyebut pemegangnya
-(`user@host`, id sambungan); bila host itu bukan server dengan server_uuid
-kandidat, root memutusnya (`KILL <id>` sebagai root MySQL di M) lalu
-menjalankan `unlock-master` lagi, atau menekan **Ulangi dari tahap ini**.
-Di luar kunci kandidat, klaim tidak dibaca siapa pun.
+Siapa pun dengan login MySQL di M (sandi `dbpanel_repl`, akun aplikasi)
+bisa memegang `dbpanel_promote_claim`, dan pemegang `dbpanel_repl` bisa
+memegang `LOCK INSTANCE FOR BACKUP` (BACKUP_ADMIN), lalu menyambung lagi
+setiap kali diputus.
+
+- Memegang klaim **sebelum** promote: `lockForPromote` menolak (P416); M
+  tidak dikunci.
+- Memegang klaim **sesudah** M dikunci: M menyimpan `Claimed`, melepas
+  sewa, dan tidak membuka sendiri. Kandidat yang sah tidak bisa mengklaim
+  (P398). Pemalsu juga bisa mengambil nama sewa sesudah M melepasnya
+  (P398 dengan sebab "kunci sewa … masih dipegang sambungan id %s").
+- Memegang kunci backup: `nobody` di `unlock-master` gagal (P413).
+
+Gagal aman: tidak ada yang terbuka. Jalan keluar yang selalu bekerja:
+`sudo dbpanel agent unlock-master` di M **tanpa `--ya`**, yang sesudah P413
+atau P414 menawarkan jalan terakhir **buka paksa** (6.4 butir 6, P417).
+Jalan itu tidak bergantung pada pemegang mana pun, jadi menyambung ulang
+tidak menghalanginya. Memutus pemegang (`KILL <id>` sebagai root MySQL di
+M) tetap disebut P414 sebagai jalan pertama yang lebih ringan. Di luar
+kunci kandidat dan `lockForPromote`, klaim tidak dibaca siapa pun.
 
 ### 6.8 AG2-5: replika yang menolak login saat kunci dipasang
 
@@ -832,8 +905,9 @@ waktu.
 | Agent atau MySQL M menyala ulang selama kunci | hilang | `Claimed` (sesi sewa putus / agent menyala ulang) | Tidak (P400) | Ulangi, atau `unlock-master` (P404) |
 | Diklaim, kandidat sudah bisa ditulis | bebas | `Claimed` | Tidak; dikarantina panel atau penjaga | Seperti promote normal |
 | Kunci dari agent lama, berdiri sesudah pembaruan | tidak ada | tanpa `ClaimRule` | Tidak (P401); karantina bila calon bisa ditulis | `unlock-master` (P404) |
+| Tanda klaim dipegang sebelum promote | tidak ada | tidak ada | Master tidak dikunci (P416) | Hentikan pemegangnya, lalu Promote lagi |
 | Replika dalam daftar menjawab tetapi menolak login saat mengunci | tidak ada | tidak ada | Master tidak dikunci (P405) | Perbaiki login lalu Promote lagi, atau forget-replica |
-| Tanda klaim dipegang orang lain (6.7) | bebas | `Claimed` | Tidak | `unlock-master` menolak (P414) sampai pemegang diputus sesuai P414 |
+| Tanda klaim dipegang orang lain (6.7) | bebas | `Claimed` | Tidak | `unlock-master`: memutus pemegang menurut P414, atau tanpa `--ya` jalan terakhir buka paksa (P417) |
 | Dikarantina, dibangun ulang | tidak ada | dihapus | Tidak berlaku | Seperti hari ini |
 
 **Kandidat B**
@@ -941,7 +1015,8 @@ panel): ". Nomor kunci tidak pernah ditampilkan. Id baru mulai dari P392
 - **P398**, kandidat, klaim tidak berhasil (lalu kalimat `restore` yang
   ada). `%d` detik; sebab P398a sampai P398f: `kunci promote master itu
   sudah dibuka atau diganti`, `sambungan ke master lama terputus: %s`,
-  `master lama tidak melepas kunci sewanya`, `tanda klaim dipegang
+  `kunci sewa di master lama masih dipegang sambungan id %s (bisa agent
+  master lama, bisa sambungan lain)`, `tanda klaim dipegang
   sambungan lain`, `tanda klaim tidak bisa diambil: %s`, `klaim terlepas
   atau tanda kunci berubah tepat sebelum tulis dibuka`:
   `promote ini dibatalkan sebelum tulis dibuka di server ini: klaim di master lama %s tidak selesai dalam %d detik (%s)`
@@ -968,14 +1043,14 @@ panel): ". Nomor kunci tidak pernah ditampilkan. Id baru mulai dari P392
   `tanda klaim promote di MySQL server ini tidak bisa dibaca (%s); master ini tetap terkunci dan tidak dibuka kali ini. Bila ini berulang:` + kalimat pembatalan P400 mulai "jalankan di server ini …". Bila sebabnya akun `dbpanel_repl` tidak ada di server ini (m5), kalimat itu ditambah: `akun replikasi dbpanel_repl tidak ada di server ini, jadi tidak ada kandidat yang bisa mengklaim`.
 - **P403**, panel, kotak di halaman pekerjaan promote dan halaman master
   lama selama `PromoteLockClaimed`:
-  `Master lama %s tetap terkunci dan aman (tidak bisa ditulis). Kunci sewa promote-nya sudah dilepas (diklaim kandidat, atau agent atau MySQL di sana menyala ulang), jadi panel tidak bisa membuka kunci itu lagi. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di halaman pekerjaan ini; bila kandidat menolak, pakai jalan pembatalan. Untuk membatalkan promote: di master lama jalankan sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu.`
+  `Master lama %s tetap terkunci dan aman (tidak bisa ditulis). Kunci sewa promote-nya sudah dilepas (diklaim, sambungan pemegangnya terputus, atau agent atau MySQL di sana menyala ulang), jadi panel tidak bisa membuka kunci itu lagi. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di halaman pekerjaan ini; bila kandidat menolak, pakai jalan pembatalan. Untuk membatalkan promote: di master lama jalankan sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu.`
   P403 tidak lagi menyuruh memeriksa "halaman replika %s" (C3): halaman itu
   menunjuk alamat pilihan panel.
 - **P404**, CLI `unlock-master`, di peran apa pun, bila kunci diklaim (sewa
   tidak dipegang `LeaseConn`, `Claimed`, klaim dipegang) atau kunci dari
   agent lama; dicetak sebelum pertanyaan yang ada (C9, P174 atau P177) (C3,
   I4, N1):
-  `Kandidat promote dengan server_uuid %s mungkin sudah membuka tulis (%s). Bila server itu sudah bisa ditulis, jangan buka server ini: Anda akan punya dua master yang menerima tulisan. Alamat yang disebut panel (%s) belum tentu benar. Server yang pernah dicatat agent server ini sebagai replikanya: %s. Masuklah sendiri (bukan lewat alamat dari panel) ke setiap server yang mungkin menjadi kandidat dan periksa hostname. Di setiap server dengan server_uuid %s, hentikan dulu agentnya (sudo systemctl stop dbpanel-agent), lalu jalankan: SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; Jangan buka server ini bila ada server dengan server_uuid itu yang menjawab 0 di salah satu angka. Satu server yang menjawab 1 1 belum membuktikan apa pun. Server yang tidak bisa Anda masuki: jawab ya hanya bila Anda bisa memastikan (lewat konsol atau penyedia mesinnya) bahwa server itu mati atau agentnya berhenti. Sesudah ya, perintah ini mengganti tanda kunci lebih dulu dan menolak membuka selama ada sambungan yang memegang tanda klaim.`
+  `Kandidat promote dengan server_uuid %s mungkin sudah membuka tulis (%s). Bila server itu sudah bisa ditulis, jangan buka server ini: Anda akan punya dua master yang menerima tulisan. Alamat yang disebut panel (%s) belum tentu benar. Server yang pernah dicatat agent server ini sebagai replikanya: %s. Masuklah sendiri (bukan lewat alamat dari panel) ke setiap server yang mungkin menjadi kandidat dan periksa hostname. Di setiap server dengan server_uuid %s, hentikan dulu agentnya (sudo systemctl stop dbpanel-agent), lalu jalankan: SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; Jangan buka server ini bila ada server dengan server_uuid itu yang menjawab 0 di salah satu angka. Satu server yang menjawab 1 1 belum membuktikan apa pun. Server yang tidak bisa Anda masuki: jawab ya hanya bila Anda bisa memastikan (lewat konsol atau penyedia mesinnya) bahwa server itu mati atau agentnya berhenti. Sesudah ya, perintah ini mengganti tanda kunci lebih dulu dan menunggu tanda klaim bebas; bila salah satu tidak bisa, ia berhenti, atau (tanpa --ya) menawarkan jalan terakhir dengan pertanyaannya sendiri.`
   `%s` kedua: `diklaim sambungan %s pada %s`, `klaim dipegang sambungan id
   %s dari %s`, `sesi sewa terputus`, `agent menyala ulang`, atau `kunci
   dipasang agent versi lama`. Untuk kunci dari agent lama,
@@ -997,13 +1072,29 @@ panel): ". Nomor kunci tidak pernah ditampilkan. Id baru mulai dari P392
   `daftar kunci promote yang sudah dipakai server ini (%s) sudah mencapai batasnya; tulis tidak dibuka di server ini. Master lama sudah diklaim dan tetap terkunci. Untuk membatalkan promote: jalankan di master lama sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu`
 - **P413**, CLI `unlock-master`, menulis `nobody` gagal sebelum membuka
   kunci kandidat (M5, m2):
-  `tanda kunci promote di MySQL server ini tidak bisa diganti (%v), jadi server ini tidak dibuka: kandidat yang membaca tanda lama masih bisa membuka tulis. Perbaiki sebabnya, lalu jalankan perintah ini lagi`
+  `tanda kunci promote di MySQL server ini tidak bisa diganti (%v), jadi server ini tidak dibuka: kandidat yang membaca tanda lama masih bisa membuka tulis. Perbaiki sebabnya, lalu jalankan perintah ini lagi. Bila sebabnya tidak bisa diperbaiki (misalnya sambungan lain terus memegang kunci backup), jalankan perintah ini tanpa --ya: ia menawarkan jalan terakhir "buka paksa" dengan syaratnya`
+  Tanpa `--ya`, P413 langsung diikuti P417.
   Ditambah, bila sebabnya hak `dbp-` yang aneh pada `dbpanel_repl`: `Hapus hak itu sebagai root MySQL: REVOKE ALL ON \`%s\`.* FROM 'dbpanel_repl'@'%%';`. Akun `dbpanel_repl` yang tidak ada bukan kegagalan (6.4 butir 3).
 - **P414**, CLI `unlock-master`, tanda klaim dipegang sesudah `nobody`
   ditulis (N1):
-  `server ini tidak dibuka: tanda klaim promote di MySQL server ini dipegang sambungan id %s dari %s. Itu bisa kandidat yang sedang membuka tulis. Tanda kunci sudah diganti, jadi kandidat yang masih berjalan akan batal dalam beberapa detik; jalankan perintah ini lagi. Bila tanda tetap dipegang: putuskan sambungan itu (KILL %s; sebagai root MySQL di server ini) hanya bila host %s bukan server dengan server_uuid %s, atau bila agent di server itu sudah dihentikan (sudo systemctl stop dbpanel-agent) atau server itu dipastikan mati; lalu jalankan perintah ini lagi`
+  `server ini tidak dibuka: tanda klaim promote di MySQL server ini dipegang sambungan id %s dari %s. Itu bisa kandidat yang sedang membuka tulis. Tanda kunci sudah diganti, jadi kandidat yang masih berjalan akan batal dalam beberapa detik; jalankan perintah ini lagi. Bila tanda tetap dipegang: putuskan sambungan itu (KILL %s; sebagai root MySQL di server ini) hanya bila host %s bukan server dengan server_uuid %s, atau bila agent di server itu sudah dihentikan (sudo systemctl stop dbpanel-agent) atau server itu dipastikan mati; lalu jalankan perintah ini lagi. Bila sambungan itu muncul lagi sesudah diputus, jalankan perintah ini tanpa --ya: ia menawarkan jalan terakhir "buka paksa" dengan syaratnya`
+  Tanpa `--ya`, P414 langsung diikuti P417.
 - **P415**, agent, `lockForPromote` tidak bisa mengambil kunci sewa:
   `kunci sewa promote tidak bisa diambil di MySQL server ini (%s); master ini tidak dikunci dan tetap bisa ditulis, promote dibatalkan. Tekan Promote lagi`
+- **P416**, agent, `lockForPromote` menolak sebelum mengunci (C1 pemeriksaan
+  ulang 2, m3). Sebab dan jalan keluarnya, P416a sampai P416c:
+  - `tanda klaim promote di MySQL server ini dipegang sambungan id %s (%s), padahal belum ada promote yang berjalan. Itu bukan sambungan dbpanel. Cari pemiliknya dan hentikan, atau putuskan sambungan itu (KILL %s; sebagai root MySQL di server ini), lalu tekan Promote lagi`
+  - `persisted_globals_load di MySQL server ini OFF, jadi kunci baca-saja tidak bertahan bila MySQL menyala ulang. Nyalakan lagi (hapus persisted_globals_load=OFF dari konfigurasi MySQL lalu restart MySQL), lalu tekan Promote lagi`
+  - `tanda kunci promote lama di MySQL server ini tidak bisa diganti (%v). Perbaiki sebabnya (lihat log agent), lalu tekan Promote lagi`
+  Semua diawali `master ini tidak dikunci dan tetap bisa ditulis; promote dibatalkan: `.
+- **P417**, CLI `unlock-master`, jalan terakhir, hanya tanpa `--ya`, ketik
+  `buka paksa` (C1 pemeriksaan ulang 2):
+  `JALAN TERAKHIR: buka paksa. Server ini bisa dibuka tanpa mengganti tanda kunci promote dan tanpa menunggu tanda klaim bebas. Yang menahan sekarang: %s. Lakukan ini hanya bila Anda sudah memastikan sendiri bahwa SETIAP server dengan server_uuid %s mati, atau agentnya sudah dihentikan (sudo systemctl stop dbpanel-agent) dan MySQL-nya menjawab 1 1 untuk SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only; Bila ada server seperti itu yang masih berjalan dengan agentnya, ia bisa membuka tulis bersamaan dengan server ini, dan Anda akan punya dua master yang datanya bercabang. Sesudah dibuka: agent server ini terus mencoba mengganti tanda kunci lama setiap 30 detik sampai berhasil; selama itu server ini tidak bisa dikunci lagi, dan kandidat yang agentnya menyala lagi menolak membuka karena server ini bisa ditulis. Ketik buka paksa untuk melanjutkan, atau tekan Enter untuk berhenti:`
+  `%s` pertama memuat satu atau dua baris: `tanda klaim dipegang sambungan
+  id %s (%s)` dan/atau `tanda kunci tidak bisa diganti (%v); kunci backup
+  dipegang sambungan id %s (%s)` bila ada.
+- **P418**, agent, tanda `-u` tertinggal sesudah M terbuka (m4):
+  `tanda kunci promote lama masih ada di MySQL server ini (%v); agent mencoba menggantinya setiap 30 detik. Selama itu server ini tidak dikunci lagi (mengunci dari panel dan sudo dbpanel agent lock-master ditolak). Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent)`
 - **P408**, kandidat, pembukaan pertama di atas bentuk 62 karakter:
   `master lama %s memakai tanda kunci promote versi lama: agent di master itu belum diperbarui ke versi dengan klaim kandidat. Promote terencana ke server ini ditolak dan tidak ada yang diubah di server ini. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya). Bila sesudah itu master lama tetap terkunci, jalankan di master lama sudo dbpanel agent unlock-master (perintah itu bertanya dulu). Lalu jalankan promote terencana lagi`
 - **P409**, README "Pembaruan", paragraf baru:
@@ -1016,7 +1107,7 @@ agent. Itu belum diperiksa; test D16 membuktikannya. Bila ternyata tidak,
 P408 menyebut langkah pembaruan yang ada di README "Pembaruan" sebagai ganti
 tombol itu.
 
-README "Memperbaiki baris merah" dan Panduan mendapat P392 sampai P415
+README "Memperbaiki baris merah" dan Panduan mendapat P392 sampai P418
 (tanpa P406) dengan jalan keluarnya, seperti C10.
 
 ## 10. Bagian C: temuan kecil
@@ -1077,15 +1168,20 @@ README "Memperbaiki baris merah" dan Panduan mendapat P392 sampai P415
   terbuka terhadap AG2-2. Gerbang "Versi agent" menahan promote terencana
   yang jujur; bagian A tidak punya gerbang di agent lama selain baris
   P395 yang memakai pin sumber.
-- **R-D4. Penolakan layanan oleh pemegang sandi `dbpanel_repl`** (6.7).
-  Tidak ada risiko data; master lama tetap terkunci sampai root memutus
-  pemegang menurut P414; jalan keluarnya disebut.
+- **R-D4. Penolakan layanan oleh pemegang login MySQL di M** (6.7).
+  Tidak ada risiko data. Master lama yang sudah dikunci tetap baca-saja
+  sampai root menjalankan `unlock-master` (memutus pemegang, atau jalan
+  terakhir buka paksa tanpa `--ya`). Pemegang yang menunggu sebelum promote
+  hanya membuat promote ditolak (P416).
 - **R-D5. Sewa hilang karena restart** (6.3). Agent atau MySQL master lama
   yang menyala ulang selama kunci promote membuat master lama tidak lagi
   membuka dirinya sendiri, juga bila promote gagal sebelum klaim. Akibat
   terburuk: master lama tetap baca-saja (aplikasi tidak bisa menulis)
   sampai operator menekan **Ulangi** atau root menjalankan
-  `unlock-master`. Tidak ada risiko data. Pertanyaan 2. (Pengangkatan
+  `unlock-master`. Tidak ada risiko data. Begitu sewa lepas, tenggat
+  penjaga 5b-3c juga tidak lagi membuka M; panel yang dibobol yang
+  mengklaim lewat F kini membuat M baca-saja sampai root menjalankan
+  `unlock-master` (m8). Pertanyaan 2. (Pengangkatan
   `super_read_only` revisi 2 dihapus; tidak ada lagi jendela tulis.)
 - **R-D6. Direktori agent yang dipulihkan dari cadangan lama** (R4 5b-3c),
   kini juga: catatan E2 dan catatan klaim yang hilang. Butuh root di disk.
@@ -1102,14 +1198,22 @@ README "Memperbaiki baris merah" dan Panduan mendapat P392 sampai P415
 - **R-D9. Kandidat yang dibekukan tepat sebelum membuka** (6.4, N1).
   Kandidat yang lolos pemeriksaan ulang lalu dibekukan dalam beberapa
   mikrodetik kode sebelum pernyataan pembukanya, yang sesi klaimnya di M
-  lalu berakhir (jaringan putus dan MySQL M menutupnya, biasanya sesudah
-  keepalive TCP sekitar 2 jam, atau root memutusnya melanggar P414), dan
+  lalu berakhir (MySQL M menyala ulang; jaringan putus dan MySQL M
+  menutupnya, biasanya sesudah keepalive TCP sekitar 2 jam; atau root
+  memutusnya melanggar P414), dan
   root yang lalu menjawab "ya" tanpa bisa menghentikan agent di server itu
   atau memastikan server itu mati: setelah dicairkan, kandidat membuka di
   samping M. Menutupnya butuh pagar yang mencakup dua server sekaligus.
   P404 dan P414 menyuruh root menghentikan agent kandidat atau memastikan
   server itu mati sebelum lanjut, jadi sisa ini butuh root yang tidak bisa
   memeriksa server itu dan tetap menjawab "ya".
+- **R-D10. Buka paksa tanpa menghentikan kandidat** (6.4 butir 6, P417).
+  Root yang mengetik `buka paksa` padahal masih ada server dengan
+  server_uuid kandidat yang berjalan dengan agentnya (tidak ia ketahui,
+  tidak bisa ia hentikan, atau tidak ia hentikan) bisa membuat kandidat itu
+  dan M sama-sama bisa ditulis. Butuh root yang melanggar kalimat yang
+  diketiknya sendiri; tidak bisa dilewati dengan `--ya` atau skrip. Ini
+  harga jalan keluar yang selalu bekerja (pertanyaan 4).
 - R1, R2, R5 sampai R7 5b-3c tetap. R5 5b-3c (pengangkatan di cabang
   langka) tidak diperlebar. R3 (karantina tanpa `nobody`) tidak berubah:
   karantina berarti M baca-saja selamanya.
@@ -1170,9 +1274,18 @@ bergantung pada hasilnya; pengukuran hanya memastikan teks dan test benar.
 - **U-D9 (A1).** Tidak berlaku lagi untuk promote terencana (tidak ada
   pengangkatan). Untuk `nobody` lebih dulu di CLI `unlock-master`, yang
   memakai `liftGate` 5b-3c: apakah `LOCK INSTANCE FOR BACKUP` menahan
-  GRANT dan pengembalian ON. **Tidak diandalkan:** CLI dijalankan root
-  sekali; bila tertahan, `liftGate` habis waktu (10 detik), CLI keluar
-  dengan P413, dan penjaga memasang ulang dengan batas (6.3).
+  GRANT dan pengembalian ON. Bila tertahan, `liftGate` habis waktu (10
+  detik), CLI mencetak P413 dan, tanpa `--ya`, jalan terakhir P417; penjaga
+  memasang ulang dengan batas (6.3). **Diandalkan sebagai jalan keluar
+  (m7):** test `TestE2EForcedUnlockAgainstReconnectingHolder` membuktikannya.
+- **U-D15 (m3).** `persisted_globals_load` ON dan `mysqld-auto.cnf` bisa
+  ditulis, sehingga M yang dikunci `LockWrites` (`SET PERSIST`) kembali
+  baca-saja sesudah MySQL menyala ulang. **Diandalkan. Bila OFF:**
+  `lockForPromote` menolak (P416b).
+- **U-D16 (m2).** `IS_FREE_LOCK`/`IS_USED_LOCK` mengembalikan NULL pada
+  galat. **Tidak diandalkan:** NULL dan galat dihitung "tidak bebas" dan
+  "bukan milik sendiri" di setiap pemeriksaan (6.2 butir 5, 6, 8; 6.3; 6.4
+  butir 4; U-D14); test unit memeriksanya.
 - **U-D10 (A2, A3).** `SET GLOBAL super_read_only = ON` dengan transaksi
   akun SUPER yang terbuka (belum commit) di sesi lain dan
   `lock_wait_timeout = 2`: apakah gagal dalam sekitar 2 detik, dan apakah
@@ -1269,7 +1382,7 @@ bergantung pada hasilnya; pengukuran hanya memastikan teks dan test benar.
 - AG2-6: kematian di setiap titik pemasangan, lalu agent menyala: pasangan
   lama utuh atau baru utuh. PC2-1: setiap kegagalan sesudah token sah
   meninggalkan token belum terpakai (sebelum transaksi) atau baris audit.
-- Setiap teks P392 sampai P415 (tanpa P406) kata demi kata, termasuk P392d,
+- Setiap teks P392 sampai P418 (tanpa P406) kata demi kata, termasuk P392d,
   P392e, P407b, dan P411 hanya bila salam dijawab; setiap teks pembacaan
   terakhir tidak menjanjikan pembukaan oleh panel.
 - Setiap perintah terdaftar ke master yang dipin dan dikonfigurasi: tidak
@@ -1323,6 +1436,27 @@ bergantung pada hasilnya; pengukuran hanya memastikan teks dan test benar.
   dikarantina atau dibuka; promote tuntas.
 - `TestE2EUlangiAfterCapFull` (N4): P407b, lalu **Ulangi** mencetak P407b
   lagi (bukan P407), lalu `unlock-master` membuka M.
+- `TestE2ELockRefusedWhileClaimHeld` (C1 pemeriksaan ulang 2, m9): sesi
+  `dbpanel_repl` memegang klaim sebelum promote: promote ditolak P416a, M
+  tetap bisa ditulis, tidak ada berkas kunci, tidak ada sewa.
+- `TestE2EForcedUnlockAgainstReconnectingHolder` (C1, m7): sesudah M
+  diklaim, skrip pemegang klaim yang menyambung ulang dalam milidetik dan
+  sesi kedua yang memegang `LOCK INSTANCE FOR BACKUP`; kandidat
+  dihentikan. `unlock-master --ya` keluar 1 dengan P413 dan menyebut jalan
+  terakhir; `unlock-master` tanpa `--ya` mencetak P413 lalu P417, menolak
+  jawaban selain `buka paksa`, lalu membuka M. Sesudah kunci backup
+  dilepas, agent M menulis `nobody` dalam 30 detik (P418 hilang). Selama
+  P418, `lock-master` dan penguncian dari panel ditolak. Kandidat yang
+  agentnya dinyalakan lagi dengan **Ulangi** menolak (bendera M OFF).
+- `TestE2ELeaseNameHeldByOther` (I1, m9): sesudah M melepas sewa, sesi
+  lain mengambil nama sewa; kandidat batal P398 dengan sebab "masih
+  dipegang sambungan id …" yang menyebut id sesi itu.
+- `TestE2EOpenKeepsLeaseUntilNobody` (m4): `nobody` sesudah `OpenWrites`
+  milik agent gagal (kunci backup); sewa tetap dipegang sampai `nobody`
+  tertulis; kandidat yang menunggu tidak pernah membaca sewa bebas selagi
+  tanda masih `-u`.
+- `TestE2ELockFailureReleasesLease` (m6): `LockWrites` gagal sesudah sewa
+  diambil: tidak ada berkas kunci, sewa dilepas, M bisa ditulis.
 
 **Yang harus tetap lulus.** Seluruh `e2e_5b3c_test.go`, `e2e_5b3b_test.go`,
 `TestE2EPromotePlanned`, `TestE2EPromoteEmergency`, `e2e_oldmaster_test.go`,
@@ -1350,7 +1484,9 @@ pembukanya (R-D9; test memakai kait sebagai gantinya).
    P397a.
 6. D6 Bentuk tanda `-u`, pengurai, glos P399, aturan sesudah-muat.
 7. D7 Berkas kunci: `ClaimRule`, `LeaseConn`, `Claimed`, `ClaimCause`;
-   `lockForPromote` mengambil sewa lalu menulis `-u`; P415.
+   `lockForPromote` memeriksa klaim bebas dan `persisted_globals_load`
+   (P416), mengambil sewa lalu menulis `-u` (P415); gagal sesudah sewa
+   melepasnya (m6).
 8. D8 Sesi sewa dan penjaga sewa (agent master); pemasangan ulang penjaga
    dengan `lock_wait_timeout = 2`.
 9. D9 Jalan pembukaan di master: pemeriksaan (a) sampai (d) di dalam
@@ -1362,7 +1498,9 @@ pembukanya (R-D9; test memakai kait sebagai gantinya).
     sebelum klaim (N4); P398, P408.
 11. D11 CLI `unlock-master` dengan kunci kandidat di semua peran: P404
     dengan server_uuid dan host tercatat, `nobody` lebih dulu (P413), klaim
-    harus bebas (P414), E2 di peran bukan master.
+    harus bebas (P414), jalan terakhir buka paksa (P417, tanpa `--ya`,
+    berkas `promote-forced`), E2 di peran bukan master; tanda tertinggal:
+    `nobody` diulang setiap 30 detik, P418, penolakan mengunci.
 12. D12 AG2-5: penolakan di `lockForPromote` sebelum `LockWrites` (P405).
 13. D13 Panel bagian B: `PromoteLockClaimed`, kotak P403, tombol dan
     peringatan; tanpa kunci ulang dan tanpa batas waktu kunci selama
@@ -1438,9 +1576,10 @@ jawaban yang disarankan.
    Menutupnya butuh master yang mengunci dirinya sendiri saat jaringan
    terganggu (tulisan aplikasi berhenti) atau langkah root di setiap
    promote. Saran: **ya**.
-2. **Bila agent atau MySQL master lama menyala ulang selama kunci promote,
-   master lama tetap terkunci sampai operator menekan "Ulangi" atau root
-   menjalankan `unlock-master`?** Akibat terburuk: aplikasi tidak bisa
+2. **Bila agent atau MySQL master lama menyala ulang, atau sambungan kunci
+   sewanya terputus, selama kunci promote, master lama tetap terkunci
+   sampai operator menekan "Ulangi" atau root menjalankan
+   `unlock-master`?** Akibat terburuk: aplikasi tidak bisa
    menulis ke master lama sampai salah satu itu dilakukan; tidak ada data
    yang hilang. Ini menggantikan pengangkatan `super_read_only` revisi 2,
    yang tidak bisa dibatasi dengan jujur. Saran: **ya**.
@@ -1448,6 +1587,13 @@ jawaban yang disarankan.
    menolak login (AG2-5)?** Akibat terburuk: promote lebih sering ditolak
    selagi ada replika yang salah atur; master tetap bisa ditulis. Saran:
    **ya**.
+4. **`unlock-master` punya jalan terakhir "buka paksa" (hanya tanpa
+   `--ya`, root harus mengetik `buka paksa`) untuk master lama yang ditahan
+   terkunci oleh orang lain?** Tanpanya, siapa pun yang tahu sandi
+   `dbpanel_repl` bisa membuat master lama baca-saja tanpa jalan keluar.
+   Akibat terburuk dengan jalan ini: root yang mengetik `buka paksa` tanpa
+   menghentikan agent di server kandidat bisa membuat dua master (R-D10).
+   Saran: **ya**.
 
 ## 18. Perubahan setelah pemeriksaan
 
@@ -1465,6 +1611,8 @@ jawaban yang disarankan.
 | N1 | 6.2 butir 8, 6.4 (CLI), 9 (P404, P414), 11 (R-D9), 13 | Kandidat memegang klaim sampai pernyataan pembukanya selesai dan memeriksa ulang klaim dan tanda tepat sebelum membuka. CLI menulis `nobody` dulu, lalu menuntut klaim bebas (P414). Kandidat mati atau tak terjangkau dijelaskan; sisa sempit R-D9 dinyatakan. |
 | N2 | 4 (g), 6.1, 6.3, 11 (R-D5), 12, 17 (Q2) | Pengangkatan dihapus. Kunci sewa: M membuka sendiri hanya lewat sesi yang memegang sewa tanpa putus; kandidat membuka hanya bila sewa bebas. Pemasangan ulang penjaga dibatasi `lock_wait_timeout = 2`. Pertanyaan 2 menyebut harga baru dengan akibat terburuknya. |
 | N3 | 9 (P392d, P394) | Teks P392d dan P394 bentuk P392d menyebut server dengan server_uuid kandidat dan pemeriksaannya. |
+| C1 (pemeriksaan ulang 2) | 6.3 (`lockForPromote`), 6.4 butir 6 dan "tanda tertinggal", 6.7, 9 (P413, P414, P416 sampai P418), 11 (R-D4, R-D10), 13, 17 (Q4) | `lockForPromote` menolak selama klaim dipegang (M tetap bisa ditulis). `unlock-master` tanpa `--ya` punya jalan terakhir buka paksa dengan pertanyaan sendiri (ketik `buka paksa`), yang menyebut syarat, pemegang, dan akibatnya; sesudahnya agent mengulang `nobody` dan M tidak bisa dikunci lagi sampai tertulis. Sisa R-D10. |
+| I1 (pemeriksaan ulang 2) | 6.2 butir 5, 9 (P398) | Sebab P398 menyebut id pemegang nama sewa, tanpa menyebutnya agent M. |
 | N4 | 6.2 butir 1, 9 (P400, P403, P407, P407b) | Batas penuh sesudah sewa bebas memakai P407b (`unlock-master`); "Ulangi" di P400/P403 bersyarat "selama kandidat menerimanya". |
 
 Temuan kecil revisi 2: M1 (6.6), M2 (P398), M3 (P393), M4 (5.3, P412), M5
@@ -1472,7 +1620,10 @@ Temuan kecil revisi 2: M1 (6.6), M2 (P398), M3 (P393), M4 (5.3, P412), M5
 pengawas dan pengangkatannya dihapus), M10 (6.8, P405, Q3), M11 (6.5), M12
 (5.3, P411), M13 (10). Pemeriksaan ulang: m1 (P412 "masih dikonfigurasi"),
 m2 (6.4 CLI butir 3, P413), m3 (P405, 6.8), m4 (16), m5 (P402), m6 (tidak
-perlu perubahan: kedua cadangan teks benar).
+perlu perubahan: kedua cadangan teks benar). Pemeriksaan ulang 2: m1
+(R-D9, 6.4), m2 (U-D16, NULL dihitung tidak bebas), m3 (U-D15, P416b), m4
+(6.4 "tanda tertinggal", sewa ditahan sampai `nobody`), m5 (P403, Q2), m6
+(6.3), m7 (U-D9), m8 (R-D5), m9 (13).
 
 ## 19. Jawaban pertanyaan pembangun
 
@@ -1496,7 +1647,8 @@ perlu perubahan: kedua cadangan teks benar).
     sumber (8).
 11. AG2-6 dan PC2-1: aturan kepercayaan berkas pin; pemakaian token dengan
     pemeriksaan jumlah baris dan audit P410 (10).
-12 sampai 14. Pertanyaan pemilik di bagian 17.
+12 sampai 14. Pertanyaan pemilik di bagian 17 (pertanyaan 4 ditambahkan
+    untuk jalan terakhir buka paksa).
 
 ## 20. Ditunda
 
@@ -1504,8 +1656,8 @@ Tidak ada temuan Kritis, Penting, atau kecil yang ditunda. Yang tetap di
 luar rencana ini:
 
 - AG2-12 (log perintah sah tanpa batas laju): di luar, seperti bagian 10.
-- Batas yang tidak bisa dipertahankan: R-D1, R-D2, R-D3, R-D8, R-D9
-  (bagian 11).
+- Batas yang tidak bisa dipertahankan: R-D1, R-D2, R-D3, R-D8, R-D9,
+  R-D10 (bagian 11).
 
-Id teks yang dipakai rencana ini: P392 sampai P415 (P406 dikosongkan).
-**Id teks bebas berikutnya: P416.**
+Id teks yang dipakai rencana ini: P392 sampai P418 (P406 dikosongkan).
+**Id teks bebas berikutnya: P419.**
