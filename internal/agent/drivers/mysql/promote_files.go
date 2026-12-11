@@ -126,6 +126,11 @@ type PromoteLock struct {
 	// CandidateUUID is the candidate's server_uuid read when the lock was
 	// set; "" in an older agent's lock.
 	CandidateUUID string
+	// Nonce and Boot are the nonce and the MySQL start time written into
+	// the promote lock marker (promote_marker.go) together with this lock;
+	// "" and 0 in an older agent's lock and in a lock-master lock.
+	Nonce string
+	Boot  int64
 }
 
 // lockAddr is the address the candidate of l is read at: Addr, else the
@@ -154,6 +159,9 @@ type lockJSON struct {
 	ReadableAt []lockPeerJSON `json:"readable_at,omitempty"`
 	// CandidateUUID is PromoteLock.CandidateUUID; an older agent skips it.
 	CandidateUUID string `json:"candidate_uuid,omitempty"`
+	// Nonce and Boot are PromoteLock.Nonce and Boot; an older agent skips them.
+	Nonce string `json:"nonce,omitempty"`
+	Boot  int64  `json:"boot,omitempty"`
 }
 
 // lockPeerJSON is one Readable entry (Key, host:port) and the address it
@@ -528,6 +536,22 @@ func (p *Pins) WriteLock(l PromoteLock) error {
 // a lock written meanwhile by another writer (lockForPromote) is returned
 // with written false and kept.
 func (p *Pins) WriteLockIfNone(l PromoteLock) (cur PromoteLock, written bool, err error) {
+	return p.WriteLockIfNoneMarked(l, nil)
+}
+
+// afterLockMarker runs in WriteLockIfNoneMarked between mark and the write
+// of the lock file, inside the flock; tests replace it.
+var afterLockMarker = func() {}
+
+// WriteLockIfNoneMarked is WriteLockIfNone with mark run first, in the same
+// hold of LockFlockFile, once it is known that no lock stands: mark writes
+// the promote lock marker and sets l.Nonce and l.Boot, and the lock file
+// follows at once. When mark fails nothing is written and its error is
+// returned with written false; the marker it may have left on the server
+// is the caller's to account for. Nothing that takes LockFlockFile
+// (markNobodyIfUnlocked, the guard, the CLI) can run between the marker
+// and the lock file.
+func (p *Pins) WriteLockIfNoneMarked(l PromoteLock, mark func(*PromoteLock) error) (cur PromoteLock, written bool, err error) {
 	if l.Candidate == "" || l.Deadline.IsZero() {
 		return PromoteLock{}, false, errors.New("kunci promosi butuh kandidat dan tenggat")
 	}
@@ -539,6 +563,12 @@ func (p *Pins) WriteLockIfNone(l PromoteLock) (cur PromoteLock, written bool, er
 	cur, ok, err := p.ReadLock()
 	if err != nil || ok {
 		return cur, false, err
+	}
+	if mark != nil {
+		if err := mark(&l); err != nil {
+			return PromoteLock{}, false, err
+		}
+		afterLockMarker()
 	}
 	if err := p.writeLockFile(l); err != nil {
 		return PromoteLock{}, false, err
@@ -553,7 +583,7 @@ func (p *Pins) writeLockFile(l PromoteLock) error {
 		at = append(at, lockPeerJSON{Key: k, Addr: l.ReadableAt[k]})
 	}
 	return writeJSON(p.path(LockFile), lockJSON{Candidate: l.Candidate, Addr: l.Addr, Deadline: l.Deadline.UTC().Format(time.RFC3339),
-		Readable: l.Readable, ReadableAt: at, CandidateUUID: l.CandidateUUID})
+		Readable: l.Readable, ReadableAt: at, CandidateUUID: l.CandidateUUID, Nonce: l.Nonce, Boot: l.Boot})
 }
 
 // ReadLock reads the promote lock; ok is false when there is none. A lock
@@ -576,13 +606,14 @@ func (p *Pins) ReadLock() (PromoteLock, bool, error) {
 		}
 		at[e.Key] = e.Addr
 	}
-	if err != nil || v.Candidate == "" || (v.Addr != "" && net.ParseIP(v.Addr) == nil) {
+	if err != nil || v.Candidate == "" || (v.Addr != "" && net.ParseIP(v.Addr) == nil) ||
+		(v.Nonce != "" && !validNonce(v.Nonce)) || v.Boot < 0 {
 		return PromoteLock{}, false, fmt.Errorf("%s tidak valid; master tetap dikunci. Periksa berkas itu: "+
 			"sudo dbpanel agent unlock-master menghapusnya dan membuka MySQL tanpa memeriksa kandidat atau replika mana pun, "+
 			"jadi pastikan dulu tidak ada replika yang sudah menjadi master", p.path(LockFile))
 	}
 	return PromoteLock{Candidate: v.Candidate, Addr: v.Addr, Deadline: d, Readable: v.Readable, ReadableAt: at,
-		CandidateUUID: v.CandidateUUID}, true, nil
+		CandidateUUID: v.CandidateUUID, Nonce: v.Nonce, Boot: v.Boot}, true, nil
 }
 
 // afterForgetRead runs in ForgetLockHost between reading the lock and

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"net"
 	"strconv"
 	"strings"
@@ -629,4 +630,117 @@ func TestMasterSignRealMysqld(t *testing.T) {
 	r.wantLocked("first free read")
 	r.tick(12 * time.Minute) // second free read, sign taken, opened
 	wantOpen(t, r, "after the sign was released")
+}
+
+// markedRig is a lock rig whose master has the replication account and
+// carries a lock marker, as a promote lock leaves it.
+func markedRig(t *testing.T) *lockRig {
+	t.Helper()
+	r := newLockRig(t, guardCandidateKey)
+	replUserOnRig(t, r)
+	name := mysql.LockMarkerName(strings.ReplaceAll(r.uuid, "-", ""), testNonce, time.Now().Unix())
+	if err := mysql.MarkPromote(context.Background(), r.db, mysql.NewLiftGate(lockPath(t)), name, func(string, string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
+	return r
+}
+
+// TestOpenUnderSignWritesNobody: after OpenWrites and the lock file's
+// removal, still under the unlock sign, the opening writes dbp-nobody; an
+// error from it is logged and the opening stands; a lock file written in
+// between keeps the lock marker.
+func TestOpenUnderSignWritesNobody(t *testing.T) {
+	t.Run("after the open", func(t *testing.T) {
+		r := markedRig(t)
+		var atHook struct {
+			ran      bool
+			lockFile string
+			sro, ro  bool
+			marker   mysql.PromoteMarker
+			err      error
+			sign     uint64
+		}
+		t.Cleanup(mysql.SetGuardRaceHook(func(stage string) {
+			if stage != "before-nobody" {
+				return
+			}
+			atHook.ran = true
+			atHook.lockFile = pinFile(t, r.dir, mysql.LockFile)
+			atHook.sro, atHook.ro = readOnly(t, r.db)
+			atHook.marker, atHook.err = ownMarker(t, r.db)
+			atHook.sign = signHolderOf(t, r.db, mysql.SignPromoteUnlock)
+		}))
+		r.tick(0)
+		r.tick(time.Minute)
+		if !atHook.ran {
+			t.Fatal("the opening never reached the nobody write")
+		}
+		if atHook.lockFile != "" || atHook.sro || atHook.ro {
+			t.Errorf("before nobody: lock file %q, super_read_only=%v read_only=%v; want it opened and removed first", atHook.lockFile, atHook.sro, atHook.ro)
+		}
+		if atHook.err != nil || atHook.marker.Kind != mysql.MarkerLock {
+			t.Errorf("before nobody: marker %+v, %v; want the lock marker still", atHook.marker, atHook.err)
+		}
+		if atHook.sign == 0 {
+			t.Error("the unlock sign was not held when nobody was written")
+		}
+		if mk, err := ownMarker(t, r.db); err != nil || mk.Kind != mysql.MarkerNobody {
+			t.Errorf("marker after the opening = %+v, %v; want nobody", mk, err)
+		}
+		if sro, ro := readOnly(t, r.db); sro || ro {
+			t.Errorf("flags after the opening: super_read_only=%v read_only=%v; want both OFF", sro, ro)
+		}
+	})
+	t.Run("error is logged and the opening stands", func(t *testing.T) {
+		r := newLockRig(t, guardCandidateKey) // no replication account: the marker cannot be written
+		var logs syncBuffer
+		r.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
+		r.tick(0)
+		r.tick(time.Minute)
+		if sro, ro := readOnly(t, r.db); sro || ro {
+			t.Errorf("flags: super_read_only=%v read_only=%v; want both OFF", sro, ro)
+		}
+		if got := pinFile(t, r.dir, mysql.LockFile); got != "" {
+			t.Errorf("lock file = %q, want removed", got)
+		}
+		if !strings.Contains(logs.String(), "dbp-nobody") {
+			t.Errorf("log = %q; want a line about the nobody marker", logs.String())
+		}
+	})
+	t.Run("a new lock file means no write", func(t *testing.T) {
+		r := markedRig(t)
+		cli := mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: r.deadline.Add(24 * time.Hour)}
+		t.Cleanup(mysql.SetGuardRaceHook(func(stage string) {
+			if stage == "before-nobody" {
+				if err := r.d.Pins().WriteLock(cli); err != nil {
+					t.Error(err)
+				}
+			}
+		}))
+		r.tick(0)
+		r.tick(time.Minute)
+		if mk, err := ownMarker(t, r.db); err != nil || mk.Kind != mysql.MarkerLock {
+			t.Errorf("marker = %+v, %v; want the lock marker kept under the new lock file", mk, err)
+		}
+	})
+}
+
+// TestUnlockPromoteWritesNobodyAfterRealLock: a real lock (marker and lock
+// file) and mysql.unlockPromote leave dbp-nobody and an open master.
+func TestUnlockPromoteWritesNobodyAfterRealLock(t *testing.T) {
+	m := newLockedMaster(t)
+	mdb := rootDB(t, m.master)
+	m.lock(t)
+	if mk, err := ownMarker(t, mdb); err != nil || mk.Kind != mysql.MarkerLock {
+		t.Fatalf("marker after the lock = %+v, %v", mk, err)
+	}
+	m.unlock(t)
+	if mk, err := ownMarker(t, mdb); err != nil || mk.Kind != mysql.MarkerNobody {
+		t.Errorf("marker after the unlock = %+v, %v; want nobody", mk, err)
+	}
+	if got := pinFile(t, m.dir, mysql.LockFile); got != "" {
+		t.Errorf("lock file = %q after the unlock", got)
+	}
 }

@@ -309,12 +309,14 @@ func TestLockRequiresConnectedCandidate(t *testing.T) {
 	if sro, _ := readOnly(t, mdb); sro || pinFile(t, dir, mysql.LockFile) != "" {
 		t.Errorf("failed lock file write left super_read_only=%v, lock file %q", sro, pinFile(t, dir, mysql.LockFile))
 	}
-	// When MySQL refuses the PERSIST (an account without
-	// SYSTEM_VARIABLES_ADMIN), the lock file is removed again.
+	// An account without SYSTEM_VARIABLES_ADMIN cannot write the lock
+	// marker (its session sets are refused): P310 before the lock file,
+	// the master not locked.
 	execAll(t, mdb, "CREATE USER 'adm'@'localhost' IDENTIFIED BY 'Adm-pw-1'", "GRANT PROCESS ON *.* TO 'adm'@'localhost'")
 	weak := newPinRig(t, master.HostWith(&memCreds{p: proto.ConnectParams{User: "adm", Password: "Adm-pw-1"}}), dir)
-	if resp := weak.dispatch("mysql.lockForPromote", p); resp.OK || !strings.Contains(resp.Error.Message, "SET PERSIST") {
-		t.Errorf("lock with a refused PERSIST = %+v", resp)
+	if resp := weak.dispatch("mysql.lockForPromote", p); resp.OK || resp.Error.Code != proto.CodeBadParams ||
+		!strings.HasPrefix(resp.Error.Message, "tanda kunci promote untuk kandidat "+key+" tidak bisa dipasang di MySQL server ini (") {
+		t.Errorf("lock with an account that cannot write the marker = %+v", resp)
 	}
 	if sro, _ := readOnly(t, mdb); sro || pinFile(t, dir, mysql.LockFile) != "" {
 		t.Errorf("refused PERSIST left super_read_only=%v, lock file %q", sro, pinFile(t, dir, mysql.LockFile))
@@ -668,7 +670,7 @@ func TestLockRecordsMatchedAddress(t *testing.T) {
 	if sro, _ := readOnly(t, mdb); sro || pinFile(t, dir, mysql.LockFile) != "" {
 		t.Fatalf("refused lock left super_read_only=%v, lock file %q", sro, pinFile(t, dir, mysql.LockFile))
 	}
-	peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true})
+	peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, ServerUUID: "0a1b2c3d-4e5f-6789-abcd-ef0123456789"})
 	decode[proto.LockForPromoteResult](t, r.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{Candidate: cand, TimeoutSec: 600}))
 	// The replica's processlist name is a recorded host too: the lock
 	// reads it as another replica, at its address (R-202), the name kept
@@ -2606,4 +2608,257 @@ func TestUnlockWithCandidateGTIDStillReadsListed(t *testing.T) {
 	if listed < 3 {
 		t.Errorf("listed replica read %d times over three unlocks, want at least 3", listed)
 	}
+}
+
+// ownMarker is the promote lock marker on every dbpanel_repl row of inst.
+func ownMarker(t *testing.T, db *sql.DB) (mysql.PromoteMarker, error) {
+	t.Helper()
+	return mysql.ReadOwnMarker(context.Background(), db)
+}
+
+// TestLockWritesMarkerBeforeLockFile: the lock marker is on the server when
+// the lock file is about to be written, and not before the lock was
+// decided; the lock file keeps the nonce and the start time the marker
+// names; two locks take two nonces.
+func TestLockWritesMarkerBeforeLockFile(t *testing.T) {
+	m := newLockedMaster(t)
+	mdb := rootDB(t, m.master)
+	var atWrite struct {
+		marker   mysql.PromoteMarker
+		err      error
+		lockFile string
+		ran      int
+	}
+	t.Cleanup(mysql.SetAfterLockMarker(func() {
+		atWrite.ran++
+		atWrite.marker, atWrite.err = ownMarker(t, mdb)
+		atWrite.lockFile = pinFile(t, m.dir, mysql.LockFile)
+	}))
+	if mk, err := ownMarker(t, mdb); err != nil || mk.Kind != mysql.MarkerAbsent {
+		t.Fatalf("marker before the lock = %+v, %v; want none", mk, err)
+	}
+
+	check := func(what string) (nonce string) {
+		t.Helper()
+		l, ok, err := m.r.d.Pins().ReadLock()
+		if err != nil || !ok {
+			t.Fatalf("%s: ReadLock = %+v, %v, %v", what, l, ok, err)
+		}
+		uuid32 := strings.ReplaceAll(l.CandidateUUID, "-", "")
+		if l.Nonce == "" || len(l.Nonce) != 16 || l.Boot <= 0 {
+			t.Fatalf("%s: lock file nonce %q boot %d; want a 16 digit nonce and a start time", what, l.Nonce, l.Boot)
+		}
+		want := mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: uuid32, Nonce: l.Nonce, Boot: l.Boot}
+		if atWrite.err != nil || atWrite.marker != want {
+			t.Errorf("%s: marker when the lock file was about to be written = %+v, %v; want %+v", what, atWrite.marker, atWrite.err, want)
+		}
+		if atWrite.lockFile != "" {
+			t.Errorf("%s: lock file already written when the marker was written: %q", what, atWrite.lockFile)
+		}
+		if mk, err := ownMarker(t, mdb); err != nil || mk != want {
+			t.Errorf("%s: marker after the lock = %+v, %v; want %+v", what, mk, err, want)
+		}
+		var boot int64
+		withDB(t, m.master, func(db *sql.DB) {
+			c, err := db.Conn(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			boot, err = mysql.ReadBootEpoch(context.Background(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+		if !mysql.SameBoot(boot, l.Boot) {
+			t.Errorf("%s: start time in the lock %d, the server's own %d", what, l.Boot, boot)
+		}
+		return l.Nonce
+	}
+
+	m.lock(t)
+	first := check("first lock")
+	if err := m.r.d.Pins().ClearLock(); err != nil {
+		t.Fatal(err)
+	}
+	atWrite.ran = 0
+	m.lock(t)
+	if atWrite.ran != 1 {
+		t.Errorf("hook ran %d times for the second lock, want 1", atWrite.ran)
+	}
+	if second := check("second lock"); second == first {
+		t.Errorf("two locks took the same nonce %q", first)
+	}
+}
+
+// TestLockMarkerFailureRefusesP310: a marker that cannot be written (here a
+// table-level dbp- grant written by hand, which nothing revokes) refuses the
+// lock with P310, carrying the cause, before any lock file or lock
+// statement; the refusal is bad_params ("not locked"). Once the hand-written
+// grant is gone the retry locks.
+func TestLockMarkerFailureRefusesP310(t *testing.T) {
+	m := newLockedMaster(t)
+	mdb := rootDB(t, m.master)
+	ctx := context.Background()
+	conn, err := mdb.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var host string
+	if err := mdb.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl'").Scan(&host); err != nil {
+		t.Fatal(err)
+	}
+	account := "'dbpanel_repl'@" + sqlLiteral(host)
+	for _, q := range []string{
+		"SET SESSION sql_log_bin = 0",
+		"CREATE DATABASE `dbp-hand`",
+		"CREATE TABLE `dbp-hand`.t (id INT)",
+		"GRANT SELECT ON `dbp-hand`.t TO " + account,
+	} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	var wrote int
+	t.Cleanup(mysql.SetAfterLockMarker(func() { wrote++ }))
+	restore := mysql.SetFlagExec(func(e mysql.Execer) mysql.Execer {
+		wrote += 100 // any lock statement
+		return e
+	})
+
+	resp := m.r.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{Candidate: m.cred, TimeoutSec: 600})
+	restore()
+	if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams {
+		t.Fatalf("lock with an unwritable marker = %+v; want bad_params", resp)
+	}
+	key := peerKeyOf(m.cred)
+	head := "tanda kunci promote untuk kandidat " + key + " tidak bisa dipasang di MySQL server ini ("
+	tail := "); master tidak dikunci"
+	msg := resp.Error.Message
+	if !strings.HasPrefix(msg, head) || !strings.HasSuffix(msg, tail) {
+		t.Errorf("message = %q; want P310 %q ... %q", msg, head, tail)
+	}
+	if !strings.Contains(msg, "dbp-hand") {
+		t.Errorf("message = %q; the cause must name the hand-written grant", msg)
+	}
+	if len(msg) > 2000 {
+		t.Errorf("message is %d bytes long; the cause must be bounded", len(msg))
+	}
+	if got := pinFile(t, m.dir, mysql.LockFile); got != "" {
+		t.Errorf("lock file = %q after a marker refusal, want none", got)
+	}
+	if wrote != 0 {
+		t.Errorf("lock file hook or lock statements ran (%d); want neither", wrote)
+	}
+	if sro, ro := readOnly(t, mdb); sro || ro {
+		t.Errorf("flags after the refusal: super_read_only=%v read_only=%v; want both OFF (not locked)", sro, ro)
+	}
+	// The marker state is unknown after the refusal: here the new marker
+	// was granted and the old one could not be revoked, so two stand, and
+	// every reader takes that as unreadable.
+	if mk, err := ownMarker(t, mdb); err == nil {
+		t.Errorf("marker after the refusal = %+v; want unreadable (two markers)", mk)
+	}
+
+	if _, err := conn.ExecContext(ctx, "REVOKE SELECT ON `dbp-hand`.t FROM "+account); err != nil {
+		t.Fatal(err)
+	}
+	m.lock(t)
+	l, ok, err := m.r.d.Pins().ReadLock()
+	if err != nil || !ok {
+		t.Fatalf("retry: ReadLock = %v, %v", ok, err)
+	}
+	if mk, err := ownMarker(t, mdb); err != nil || mk.Kind != mysql.MarkerLock || mk.Nonce != l.Nonce {
+		t.Errorf("marker after the retry = %+v, %v; want the lock marker of nonce %q", mk, err, l.Nonce)
+	}
+}
+
+// TestLockMarkerAndFileUnderOneFlock: markNobodyIfUnlocked started between
+// the marker and the lock file waits for the flock, then finds the lock
+// file and writes nothing: the lock marker stays.
+func TestLockMarkerAndFileUnderOneFlock(t *testing.T) {
+	m := newLockedMaster(t)
+	mdb := rootDB(t, m.master)
+	done := make(chan error, 1)
+	var early bool
+	var fired bool
+	t.Cleanup(mysql.SetAfterLockMarker(func() {
+		fired = true
+		go func() { done <- m.r.d.MarkNobodyIfUnlocked(context.Background(), mdb) }()
+		select {
+		case err := <-done:
+			early = true
+			done <- err
+		case <-time.After(500 * time.Millisecond):
+		}
+	}))
+	m.lock(t)
+	if !fired {
+		t.Fatal("the hook between marker and lock file never ran")
+	}
+	if early {
+		t.Error("markNobodyIfUnlocked returned between the marker and the lock file")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("markNobodyIfUnlocked = %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("markNobodyIfUnlocked still waiting after the lock")
+	}
+	l, ok, err := m.r.d.Pins().ReadLock()
+	if err != nil || !ok {
+		t.Fatalf("ReadLock = %v, %v", ok, err)
+	}
+	if mk, err := ownMarker(t, mdb); err != nil || mk.Kind != mysql.MarkerLock || mk.Nonce != l.Nonce {
+		t.Errorf("marker = %+v, %v; want the lock marker of nonce %q (nobody must not overwrite it)", mk, err, l.Nonce)
+	}
+}
+
+// TestMarkNobodyIfUnlockedOnlyWithoutLockFile: nobody is written when no
+// lock file stands, and never over a lock file (a lock-master lock too, or a
+// lock file that cannot be read).
+func TestMarkNobodyIfUnlockedOnlyWithoutLockFile(t *testing.T) {
+	r := newLockRig(t, mysql.CLILockCandidate)
+	replUserOnRig(t, r)
+	ctx := context.Background()
+	g := mysql.NewLiftGate(lockPath(t))
+	name := mysql.LockMarkerName(strings.Repeat("ab", 16), testNonce, time.Now().Unix())
+	if err := mysql.MarkPromote(ctx, r.db, g, name, func(string, string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.MarkNobodyIfUnlocked(ctx, r.db); err != nil {
+		t.Fatalf("with a lock file: %v", err)
+	}
+	if mk, err := ownMarker(t, r.db); err != nil || mk.Kind != mysql.MarkerLock {
+		t.Errorf("marker with a lock file = %+v, %v; want unchanged", mk, err)
+	}
+	if err := os.WriteFile(filepath.Join(r.dir, mysql.LockFile), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.d.MarkNobodyIfUnlocked(ctx, r.db)
+	if mk, err := ownMarker(t, r.db); err != nil || mk.Kind != mysql.MarkerLock {
+		t.Errorf("marker with an unreadable lock file = %+v, %v; want unchanged", mk, err)
+	}
+	if err := os.Remove(filepath.Join(r.dir, mysql.LockFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.MarkNobodyIfUnlocked(ctx, r.db); err != nil {
+		t.Fatalf("without a lock file: %v", err)
+	}
+	if mk, err := ownMarker(t, r.db); err != nil || mk.Kind != mysql.MarkerNobody {
+		t.Errorf("marker without a lock file = %+v, %v; want nobody", mk, err)
+	}
+}
+
+// replUserOnRig creates the replication account on a lock rig's master,
+// which is read-only: the account is made with super_read_only lifted for
+// the statement, then both flags are ON again.
+func replUserOnRig(t *testing.T, r *lockRig) {
+	t.Helper()
+	execAll(t, r.db, "SET GLOBAL super_read_only = OFF")
+	replUser(t, r.inst)
+	execAll(t, r.db, "SET GLOBAL super_read_only = ON")
 }

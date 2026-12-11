@@ -305,9 +305,11 @@ func lockStandsRefusal(l PromoteLock) *commands.ParamError {
 		l.Candidate, l.Deadline.UTC().Format(time.RFC3339))}
 }
 
-// lockStandsError is takeLock finding a lock written since lockForPromote
-// read none (lock-master during the replica reads): nothing was written
-// or sent, so it is answered as the refusal pe.
+// lockStandsError is takeLock refusing with nothing written to the lock
+// file and no lock statement sent: a lock found written since
+// lockForPromote read none (lock-master during the replica reads), or the
+// lock marker (P310) that could not be written. It is answered as the
+// refusal pe.
 type lockStandsError struct{ pe *commands.ParamError }
 
 func (e *lockStandsError) Error() string { return e.pe.Error() }
@@ -317,7 +319,12 @@ func (e *lockStandsError) Error() string { return e.pe.Error() }
 // each answered at) and then locks MySQL (LockWrites). The caller holds
 // promoteMu.
 //
-// The file is written only when no lock stands (WriteLockIfNone, M-5): a
+// The lock marker (promote_marker.go) and the lock file are written inside
+// one hold of the lock file's flock (WriteLockIfNoneMarked): the marker
+// first, then the file that keeps its nonce and start time. A marker that
+// cannot be written refuses the lock with P310 before the file exists.
+//
+// The file is written only when no lock stands (WriteLockIfNoneMarked, M-5): a
 // lock-master lock written during lockForPromote's reads is never
 // replaced, and the lock is refused (lockStandsError) with nothing written
 // or sent. When the first lock statement fails, the file is removed only
@@ -332,7 +339,12 @@ func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromot
 	res.LockedAt = d.now().UTC().Truncate(time.Second)
 	res.Deadline = res.LockedAt.Add(time.Duration(p.TimeoutSec) * time.Second)
 	cur, written, err := writeLock(d.pins, PromoteLock{Candidate: key, Addr: addr, Deadline: res.Deadline, Readable: readable, ReadableAt: readableAt,
-		CandidateUUID: candUUID})
+		CandidateUUID: candUUID}, func(l *PromoteLock) error { return d.writeLockMarker(ctx, db, key, candUUID, l) })
+	if refused, ok := errors.AsType[*lockStandsError](err); ok {
+		// P310: the marker is not written for certain, so nothing is
+		// written and nothing is sent (see writeLockMarker).
+		return res, refused
+	}
 	if err != nil {
 		return res, fmt.Errorf("kunci promosi gagal ditulis, master tidak dikunci: %w", err)
 	}
@@ -400,8 +412,8 @@ func notRefusal(err error) error {
 	return err
 }
 
-// writeLock is Pins.WriteLockIfNone; tests replace it.
-var writeLock = (*Pins).WriteLockIfNone
+// writeLock is Pins.WriteLockIfNoneMarked; tests replace it.
+var writeLock = (*Pins).WriteLockIfNoneMarked
 
 // lockReadBudget bounds lockForPromote's reads of the other replicas,
 // well under the panel's two-minute call timeout, so a lock is never set
@@ -1422,4 +1434,96 @@ func (d *Driver) warnLimited(msg string, args ...any) {
 	d.warnAt[msg] = now
 	d.warnMu.Unlock()
 	d.warn(msg, args...)
+}
+
+// textLockMarkerFailed (P310) refuses a lock whose marker could not be
+// written: the master is not locked and no lock file stands. The cause is
+// the marker's own error, bounded.
+const textLockMarkerFailed = "tanda kunci promote untuk kandidat %s tidak bisa dipasang di MySQL server ini (%s); master tidak dikunci"
+
+// markerStartTimeBudget bounds the read of the MySQL start time for a lock
+// marker.
+const markerStartTimeBudget = 10 * time.Second
+
+// writeLockMarker is the mark step of takeLock, run inside the lock file's
+// flock after every other refusal: a new nonce, the start time read on the
+// same server the marker is written to (db), then the lock marker for the
+// candidate with server_uuid candUUID. It sets l.Nonce and l.Boot.
+//
+// Any error is P310 (a lockStandsError) and the caller then writes no lock
+// file and sends no lock statement. After such an error the state of the
+// marker on the server is unknown: it may be the old one (absent or
+// dbp-nobody), a lock marker already granted (the new one, with the old
+// one's revoke not done or not reported) or two markers. All of these are
+// safe: there is no lock file and the master is not locked, two markers
+// read as unreadable (a candidate refuses on them, never reads "none"), and
+// a lock marker beside a master that is not locked opens nothing by itself:
+// the candidate still requires the old master to read locked (lockedVerdict)
+// and the marker only adds a condition. The next lock or opening replaces
+// the marker (markPromote revokes every other dbp- grant it reads). The pool
+// db allows several connections (openAdmin: four), as markPromote needs two.
+func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID string, l *PromoteLock) error {
+	refuse := func(err error) error {
+		d.warn("promote lock marker not written; no lock taken", "candidate", key, "err", err)
+		return &lockStandsError{pe: &commands.ParamError{Msg: fmt.Sprintf(textLockMarkerFailed, key, cutText(err.Error(), maxPeerErr))}}
+	}
+	nonce, err := newLockNonce()
+	if err != nil {
+		return refuse(err)
+	}
+	bctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
+	conn, err := db.Conn(bctx)
+	if err != nil {
+		cancel()
+		return refuse(fmt.Errorf("buka sambungan MySQL: %w", err))
+	}
+	boot, err := readBootEpoch(bctx, conn)
+	conn.Close()
+	cancel()
+	if err != nil {
+		return refuse(err)
+	}
+	name := lockMarkerName(strings.ReplaceAll(candUUID, "-", ""), nonce, boot)
+	if err := markPromote(ctx, db, d.liftGate(), name, d.markLogf); err != nil {
+		return refuse(err)
+	}
+	l.Nonce, l.Boot = nonce, boot
+	return nil
+}
+
+// markLogf is markPromote's log function: the driver's logger.
+func (d *Driver) markLogf(level, format string, args ...any) {
+	if d.Logger == nil {
+		return
+	}
+	msg := fmt.Sprintf(format, args...)
+	switch level {
+	case "error":
+		d.Logger.Error(msg)
+	case "warn":
+		d.Logger.Warn(msg)
+	default:
+		d.Logger.Info(msg)
+	}
+}
+
+// markNobodyIfUnlocked writes dbp-nobody on the server db is connected to,
+// under the lock file's flock and only when no lock file stands: a lock file
+// (a promote lock, a lock-master lock, or one that cannot be read) keeps the
+// marker as it is. The marker and the lock file are written under the same
+// flock (WriteLockIfNoneMarked), so this cannot run between them. The lift
+// of super_read_only, when the master is read-only, goes through the lift
+// gate inside markPromote. db must allow two connections.
+func (d *Driver) markNobodyIfUnlocked(ctx context.Context, db *sql.DB) error {
+	unflock, err := d.pins.flockLock()
+	if err != nil {
+		return err
+	}
+	defer unflock()
+	if _, stands, err := d.pins.ReadLock(); err != nil {
+		return fmt.Errorf("berkas kunci promosi tidak terbaca, dbp-nobody tidak ditulis: %w", err)
+	} else if stands {
+		return nil
+	}
+	return markPromote(ctx, db, d.liftGate(), nobodyMarkerName, d.markLogf)
 }

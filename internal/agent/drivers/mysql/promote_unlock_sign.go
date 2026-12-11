@@ -158,6 +158,23 @@ func (d *Driver) openUnderSign(ctx context.Context, h Host, l PromoteLock, cred 
 		return true, &listedKept{Unreadable: unreadable, AppsLocked: appsLocked, Held: held}
 	}
 
+	kept, err = d.openAndRemove(ctx, s, l)
+	if kept || err != nil {
+		return kept, err
+	}
+	// Opened and the lock file gone, the sign still held (released by the
+	// deferred Close): dbp-nobody, unless a lock file was written since.
+	// A failure only costs the marker (the lock marker of the lock just
+	// opened stays, which a candidate takes as "locked"); the opening stands.
+	guardRaceHook("before-nobody")
+	d.markNobodyAfterOpen(ctx, h)
+	return false, nil
+}
+
+// openAndRemove is the critical section of openUnderSign: the re-read, the
+// opening and the removal of the lock file l under the lock file's flock
+// (released on return), on the session s that holds the sign.
+func (d *Driver) openAndRemove(ctx context.Context, s *signConn, l PromoteLock) (kept bool, err error) {
 	// The re-read, the opening and the removal are one critical section
 	// under the lock file's flock (Task 20a M2): no other writer's lock
 	// written in between is removed.
@@ -188,4 +205,20 @@ func (d *Driver) openUnderSign(ctx context.Context, h Host, l PromoteLock, cred 
 	}
 	guardRaceHook("opened")
 	return false, nil
+}
+
+// markNobodyAfterOpen is markNobodyIfUnlocked after an opening, on a pool of
+// its own and a context of its own (a cancelled caller never skips it); its
+// error is only logged.
+func (d *Driver) markNobodyAfterOpen(ctx context.Context, h Host) {
+	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget)
+	defer cancel()
+	db, err := openAdmin(mctx, h)
+	if err == nil {
+		defer db.Close()
+		err = d.markNobodyIfUnlocked(mctx, db)
+	}
+	if err != nil {
+		d.warn("promote lock marker dbp-nobody not written after the opening", "err", err)
+	}
 }

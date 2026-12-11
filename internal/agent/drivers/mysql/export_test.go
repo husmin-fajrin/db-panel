@@ -230,7 +230,12 @@ var GTIDHasUUID = gtidHasUUID
 // f's nil is a lock written.
 func SetWriteLock(f func(*Pins, PromoteLock) error) (restore func()) {
 	old := writeLock
-	writeLock = func(p *Pins, l PromoteLock) (PromoteLock, bool, error) {
+	writeLock = func(p *Pins, l PromoteLock, mark func(*PromoteLock) error) (PromoteLock, bool, error) {
+		if mark != nil {
+			if err := mark(&l); err != nil {
+				return PromoteLock{}, false, err
+			}
+		}
 		if err := f(p, l); err != nil {
 			return PromoteLock{}, false, err
 		}
@@ -1169,4 +1174,17 @@ func SetReadPeerMarked(f func(context.Context, proto.PeerCred, time.Duration, st
 // ClearHoldAndPromotingUnread is clearHoldAndPromotingUnread.
 func (p *Pins) ClearHoldAndPromotingUnread(spend string) error {
 	return p.clearHoldAndPromotingUnread(spend)
+}
+
+// SetAfterLockMarker runs f inside the lock file's flock, after the lock
+// marker was written and before the lock file is.
+func SetAfterLockMarker(f func()) (restore func()) {
+	old := afterLockMarker
+	afterLockMarker = f
+	return func() { afterLockMarker = old }
+}
+
+// MarkNobodyIfUnlocked is markNobodyIfUnlocked on the admin pool db.
+func (d *Driver) MarkNobodyIfUnlocked(ctx context.Context, db *sql.DB) error {
+	return d.markNobodyIfUnlocked(ctx, db)
 }
