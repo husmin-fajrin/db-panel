@@ -2684,8 +2684,11 @@ terminal server, bukan di panel:
   unlock-master menolak membuka kunci itu), kalimat terakhir itu tidak ada: "Perhatian: tanda kunci promote di MySQL server ini
   tidak bisa dikosongkan (<sebab>); kunci ini tetap dipasang. Selama kunci ini
   berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka
-  tulis sebagai master baru." Masalahnya ada di MySQL server itu; perbaiki
-  sebabnya, lalu jalankan lock-master lagi.
+  tulis sebagai master baru." Masalahnya ada di MySQL server itu. Di server
+  seperti itu sudo dbpanel agent unlock-master menolak membuka kunci ini
+  ("unlock-master hanya untuk master atau server yang dikunci dengan
+  lock-master"), jadi kalimat ini tidak menyebut perintah untuk membukanya;
+  hubungi administrator MySQL sebelum server ini dipakai.
 - `sudo dbpanel agent unlock-master` yang berhasil membuka tetapi tidak bisa
   mengosongkan tanda: "Perhatian: tanda kunci promote di MySQL server ini
   tidak bisa dikosongkan (<sebab>); server ini tetap bisa ditulis. Tanda itu
