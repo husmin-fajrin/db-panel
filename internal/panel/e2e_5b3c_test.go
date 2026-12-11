@@ -36,6 +36,9 @@ const (
 	// P305: the old master is locked but holds no marker. Argument: the old
 	// master.
 	text5b3cP305 = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote: agent di master itu versi lama, atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini ditolak dan tidak ada yang diubah di server ini. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
+	// P383: P305 at the last read before writes open. Argument: the old
+	// master.
+	text5b3cP383 = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote: agent di master itu versi lama, atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini dibatalkan. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
 	// P319: the nonce was already used by this server. Argument: the old
 	// master.
 	text5b3cP319 = `tanda kunci promote di master lama %s menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu, yang sudah selesai atau dibatalkan; promote ditolak dan tidak ada yang diubah di server ini. Promote baru ke server ini membutuhkan kunci baru: jalankan promote terencana lagi dari halaman masternya. Bila master lama itu sudah dikarantina, server ini tidak dipromote darinya`
@@ -856,7 +859,7 @@ func TestE2EMarkerRekeyAfterUnlock(t *testing.T) {
 		if want := "info " + fmt.Sprintf(text5b3cP326, m.addr()); !strings.Contains(log, want) {
 			t.Fatalf("the agent job log lacks P326:\n%s\nwant a line:\n%s", log, want)
 		}
-		for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370} {
+		for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370, text5b3cP383} {
 			if strings.Contains(log+errText, fmt.Sprintf(bad, m.addr())) {
 				t.Fatalf("a refusal text appeared on the re-key:\n%s", log)
 			}
@@ -991,7 +994,7 @@ func TestE2EMarkerPanelQuarantineThenAgentFinishes(t *testing.T) {
 	if state != "succeeded" {
 		t.Fatalf("promote of the locked-again A under the kept lock: state %q: %s\n%s", state, errText, log)
 	}
-	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370} {
+	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370, text5b3cP383} {
 		if strings.Contains(log+errText, fmt.Sprintf(bad, m.addr())) {
 			t.Fatalf("a marker refusal appeared:\n%s", log)
 		}
@@ -1045,7 +1048,7 @@ func TestE2EMarkerPanelQuarantineThenContinue(t *testing.T) {
 	if done.Status != store.JobSucceeded {
 		t.Fatalf("the continued promote ended %s: %s\n%s", done.Status, done.Error, log)
 	}
-	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370} {
+	for _, bad := range []string{text5b3cP304, text5b3cP319, text5b3cP324, text5b3cP369, text5b3cP370, text5b3cP383} {
 		if strings.Contains(log, redact.Quotes(fmt.Sprintf(bad, m.addr()))) {
 			t.Fatalf("a marker refusal is in the job log:\n%s", log)
 		}

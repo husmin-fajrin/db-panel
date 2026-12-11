@@ -20,6 +20,9 @@ const wantMarkerOther = `tanda kunci promote di master lama %s menunjuk %s, buka
 // P305: the old master is locked but holds no marker (an older agent, or a lock set before the agent was updated). Argument: the old master.
 const wantMarkerAbsent = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote: agent di master itu versi lama, atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini ditolak dan tidak ada yang diubah di server ini. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
 
+// P383: P305 at the last read before writes open.
+const wantMarkerAbsentLast = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote: agent di master itu versi lama, atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini dibatalkan. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
+
 // P306: the marker changed between the first and the last read before writes are opened. Arguments: the old master, the marker first read, the marker last read (markerDescr).
 const wantMarkerChanged = `tanda kunci promote di master lama %s berubah saat diperiksa terakhir sebelum tulis dibuka (terbaca %s, lalu %s); promote dibatalkan`
 
@@ -127,6 +130,7 @@ func TestFirstOpeningCheckTable(t *testing.T) {
 			fmt.Sprintf(wantMarkerOther, ruleOldKey, "kunci untuk server lain (server_uuid "+ruleOtherUUID+")")},
 		{"nobody", d, markedState(mysql.PromoteMarker{Kind: mysql.MarkerNobody}), false, fmt.Sprintf(wantMarkerNobody, ruleOldKey)},
 		{"absent", d, markedState(mysql.PromoteMarker{}), false, fmt.Sprintf(wantMarkerAbsent, ruleOldKey)},
+		{"absent, last read", d, markedState(mysql.PromoteMarker{}), true, fmt.Sprintf(wantMarkerAbsentLast, ruleOldKey)},
 		{"unreadable marker", d, unreadable, false, fmt.Sprintf(wantMarkerUnreadFirst, ruleOldKey, "SHOW GRANTS: ditolak")},
 		{"unreadable marker, last read", d, unreadable, true, fmt.Sprintf(wantMarkerUnreadLast, ruleOldKey, "SHOW GRANTS: ditolak")},
 		{"old master not reached", d, unreached, false, fmt.Sprintf(wantMarkerUnreadFirst, ruleOldKey, unreached.Err)},
@@ -479,5 +483,36 @@ func TestBehindRefusalNamesStartReplika(t *testing.T) {
 	const want = `replika ini belum menerapkan semua transaksi master lama 10.0.0.1:3306 (kurang: aaaa:1-5); tunggu replika menyusul lalu ulangi promote. Bila server ini ditahan, tekan "Start replika" di halaman replika server ini (bila halaman itu meminta menyelesaikan pekerjaan promote lebih dulu, ikuti petunjuknya), lalu ulangi promote`
 	if err == nil || err.Error() != want {
 		t.Errorf("refusal = %v; want\n%s", err, want)
+	}
+}
+
+// TestRuleCheckRekeyedAbsentForms: under the finishing rule a re-keyed record
+// meets no marker: P305 at the first read, its last-read form (P383) at the
+// last read; a record that is not re-keyed passes either read.
+func TestRuleCheckRekeyedAbsentForms(t *testing.T) {
+	d, _ := rulesDriver(t)
+	rec := mysql.Promoting{Mode: proto.PromotePlanned, OldSource: ruleOldKey, Nonce: "00000000000000a1", Rekeyed: true}
+	st := markedState(mysql.PromoteMarker{})
+	for _, c := range []struct {
+		name     string
+		rekeyed  bool
+		lastRead bool
+		want     string
+	}{
+		{"re-keyed, first read", true, false, fmt.Sprintf(wantMarkerAbsent, ruleOldKey)},
+		{"re-keyed, last read", true, true, fmt.Sprintf(wantMarkerAbsentLast, ruleOldKey)},
+		{"not re-keyed, first read", false, false, ""},
+		{"not re-keyed, last read", false, true, ""},
+	} {
+		r := rec
+		r.Rekeyed = c.rekeyed
+		err := d.RuleCheck(mysql.RuleFinishing, r, st, ruleSelfUUID, ruleOldKey, c.lastRead)
+		got := ""
+		if err != nil {
+			got = err.Error()
+		}
+		if got != c.want {
+			t.Errorf("%s: ruleCheck = %q\nwant %q", c.name, got, c.want)
+		}
 	}
 }

@@ -1276,6 +1276,11 @@ func (d *Driver) MarkerRuleFor(p proto.PromoteParams) (MarkerRule, Promoting, er
 	return d.markerRuleFor(p)
 }
 
+// RuleCheck is ruleCheck.
+func (d *Driver) RuleCheck(rule MarkerRule, rec Promoting, st PeerState, selfUUID, key string, lastRead bool) error {
+	return d.ruleCheck(rule, rec, st, selfUUID, key, lastRead)
+}
+
 // FirstOpeningCheck is firstOpeningCheck.
 func (d *Driver) FirstOpeningCheck(st PeerState, selfUUID, key string, lastRead bool) error {
 	return d.firstOpeningCheck(st, selfUUID, key, lastRead)

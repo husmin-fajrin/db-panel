@@ -38,6 +38,13 @@ const textMarkerOther = `tanda kunci promote di master lama %s menunjuk %s, buka
 // P305: the old master is locked but holds no marker (an older agent, or a lock set before the agent was updated). Argument: the old master.
 const textMarkerAbsent = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote: agent di master itu versi lama, atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini ditolak dan tidak ada yang diubah di server ini. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
 
+// P305, last read (P383): the same refusal at the last read before writes
+// open, where the run goes on to put things back. It prints there when the
+// live record that let no marker pass at the first read is gone by the last
+// read (root's set-role master removes it), or when a re-keyed record meets no
+// marker. Argument: the old master.
+const textMarkerAbsentLast = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote: agent di master itu versi lama, atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini dibatalkan. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
+
 // P306: the marker changed between the first and the last read before writes are opened. Arguments: the old master, the marker first read, the marker last read (markerDescr).
 const textMarkerChanged = `tanda kunci promote di master lama %s berubah saat diperiksa terakhir sebelum tulis dibuka (terbaca %s, lalu %s); promote dibatalkan`
 
@@ -166,7 +173,8 @@ func markerUnread(key string, why error, lastRead bool) error {
 // firstOpeningCheck is nil when st, one marked read of the old master key,
 // lets a candidate with server_uuid selfUUID that holds no live record open
 // writes, else the refusal. All of: a lock marker for this server (another
-// server's lock is P304, dbp-nobody P324, no marker P305, an unreadable one
+// server's lock is P304, dbp-nobody P324, no marker P305 (P383 at the last
+// read), an unreadable one
 // P307), a nonce this server never used (P319; a used-nonce list that cannot
 // be read P325), and, when the old master's init_file names the start lock,
 // the start time in the marker the same start of MySQL as the one read now
@@ -177,15 +185,6 @@ func (d *Driver) firstOpeningCheck(st PeerState, selfUUID, key string, lastRead 
 		return markerUnread(key, err, lastRead)
 	}
 	refuse := func(text string, args ...any) error { return &commands.ParamError{Msg: fmt.Sprintf(text, args...)} }
-	switch m.Kind {
-	case markerAbsent:
-		return refuse(textMarkerAbsent, key)
-	case markerNobody:
-		return refuse(textMarkerNobody, key)
-	}
-	if m.UUID != markerUUID(selfUUID) {
-		return refuse(textMarkerOther, key, markerDescr(m, selfUUID))
-	}
 	// At the last read before writes open the run goes on to put things back
 	// (restore), so the refusals end "promote dibatalkan", as P307 does.
 	pick := func(first, last string) string {
@@ -193,6 +192,15 @@ func (d *Driver) firstOpeningCheck(st PeerState, selfUUID, key string, lastRead 
 			return last
 		}
 		return first
+	}
+	switch m.Kind {
+	case markerAbsent:
+		return refuse(pick(textMarkerAbsent, textMarkerAbsentLast), key)
+	case markerNobody:
+		return refuse(textMarkerNobody, key)
+	}
+	if m.UUID != markerUUID(selfUUID) {
+		return refuse(textMarkerOther, key, markerDescr(m, selfUUID))
 	}
 	used, err := d.pins.NonceUsed(m.Nonce)
 	if err != nil {
@@ -268,8 +276,8 @@ func finishingCheck(st PeerState, selfUUID string, rec Promoting) (ok bool, stat
 // marked read st of the old master key. Under ruleFinishing: P307 for a
 // marker that cannot be read, P324 for nobody, P304 for another server's lock,
 // P337 for a lock for this server that is not the key of rec; the used list is
-// never read. lastRead selects P307's form for the last read before writes
-// open.
+// never read. lastRead selects the last-read forms (P307's, and P383 for a
+// re-keyed record that meets no marker) for the last read before writes open.
 func (d *Driver) ruleCheck(rule markerRule, rec Promoting, st PeerState, selfUUID, key string, lastRead bool) error {
 	if rule == ruleFirstOpening {
 		return d.firstOpeningCheck(st, selfUUID, key, lastRead)
@@ -281,6 +289,8 @@ func (d *Driver) ruleCheck(rule markerRule, rec Promoting, st PeerState, selfUUI
 		return markerUnread(key, err, lastRead)
 	case ok:
 		return nil
+	case rec.Rekeyed && m.Kind == markerAbsent && lastRead:
+		return refuse(textMarkerAbsentLast, key)
 	case rec.Rekeyed && m.Kind == markerAbsent:
 		return refuse(textMarkerAbsent, key)
 	case rekeyedStale(rec, st, selfUUID, key, lastRead) != nil:
