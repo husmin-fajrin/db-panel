@@ -846,6 +846,34 @@ func TestSetReadOnlyOffTakesSignAndFlock(t *testing.T) {
 	}
 }
 
+// TestSetReadOnlyOffOpensOnSignSession (C11-m2): the two opening statements of
+// mysql.setReadOnly{on:false} on a master run on the session that holds the
+// unlock sign (the one that took it with GET_LOCK), and on no other.
+func TestSetReadOnlyOffOpensOnSignSession(t *testing.T) {
+	r := openRig(t)
+	enableGeneralLog(t, r.db)
+	if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false}); !resp.OK {
+		t.Fatalf("setReadOnly off = %+v", resp.Error)
+	}
+	sts := loggedStatements(t, r.db)
+	lock := indexOfStatement(sts, func(q string) bool { return q == unlockStmtLock })
+	if lock < 0 {
+		t.Fatal("no GET_LOCK of the unlock sign on the master")
+	}
+	n := 0
+	for _, st := range sts {
+		if st.Text == "SET PERSIST super_read_only = OFF" || st.Text == "SET PERSIST read_only = OFF" {
+			n++
+			if st.Thread != sts[lock].Thread {
+				t.Errorf("%q ran on thread %d, not on the sign's session %d", st.Text, st.Thread, sts[lock].Thread)
+			}
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d opening statements ran, want 2", n)
+	}
+}
+
 // TestSetReadOnlyOffSignHeldP311 (AG-2): the unlock sign held by another
 // connection refuses with P311 naming the holder; MySQL stays closed; once
 // the sign is free the command opens.
