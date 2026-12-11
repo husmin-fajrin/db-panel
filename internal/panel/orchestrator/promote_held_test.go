@@ -340,3 +340,55 @@ func TestEmergencyHeldRecheckedAtSend(t *testing.T) {
 		}
 	}
 }
+
+// TestEmergencyHeldPausedAloneIsOffered (B-L227, B-L240): a held replica
+// that is also marked stopped through the panel, with no other replica
+// registered and the master down, is the one candidate an emergency promote
+// can take; the held rule comes before "Dihentikan". A planned promote
+// keeps refusing it.
+func TestEmergencyHeldPausedAloneIsOffered(t *testing.T) {
+	for _, how := range []string{"paused row, held status", "paused status, held report"} {
+		t.Run(how, func(t *testing.T) {
+			g := heldAloneRig(t)
+			if err := g.e.st.SetReplicaPaused(g.b.id, true); err != nil {
+				t.Fatal(err)
+			}
+			if how == "paused status, held report" {
+				v := heldReplica("")
+				v.Status.Code = monitor.StatusPaused
+				g.h.set(g.b.id, v)
+			}
+			c := g.candidateView(g.b.id)
+			if !c.Eligible || c.Reason != "" || !c.Held {
+				t.Fatalf("eligible %v, reason %q, held %v; want an eligible held candidate", c.Eligible, c.Reason, c.Held)
+			}
+		})
+	}
+	t.Run("not held stays Dihentikan", func(t *testing.T) {
+		g := heldAloneRig(t)
+		if err := g.e.st.SetReplicaPaused(g.b.id, true); err != nil {
+			t.Fatal(err)
+		}
+		v := replicaView(masterGTID, masterGTID)
+		v.Status = monitor.Status{Code: monitor.StatusPaused}
+		g.h.set(g.b.id, v)
+		if c := g.candidateView(g.b.id); c.Eligible || c.Reason != "Dihentikan" {
+			t.Errorf("eligible %v, reason %q; want Dihentikan", c.Eligible, c.Reason)
+		}
+	})
+	t.Run("planned stays Dihentikan", func(t *testing.T) {
+		g := newPromoteRig(t)
+		for _, fa := range []*fakeAgent{g.c, g.d} {
+			if err := g.e.st.RemoveReplica(fa.id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		g.h.set(g.b.id, heldReplica(""))
+		if err := g.e.st.SetReplicaPaused(g.b.id, true); err != nil {
+			t.Fatal(err)
+		}
+		if c := g.candidateView(g.b.id); c.Eligible || c.Reason != "Dihentikan" {
+			t.Errorf("eligible %v, reason %q; want Dihentikan", c.Eligible, c.Reason)
+		}
+	})
+}

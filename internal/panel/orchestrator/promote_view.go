@@ -358,7 +358,11 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 				return reasonStartLock
 			case rep.State != store.ReplicaReady && rep.State != store.ReplicaAttention:
 				return "Replika " + replicaStateText(rep.State)
-			case !cont && (rep.Paused || c.Status == monitor.StatusPaused):
+			case !cont && (rep.Paused || c.Status == monitor.StatusPaused) &&
+				!(v.Mode == proto.PromoteEmergency && c.Held && len(c.Others) == 0):
+				// A held server that is the only replica, in an emergency, is
+				// judged by the held rule below, not refused as stopped
+				// through the panel: Start replika on it needs the master.
 				return "Dihentikan"
 			case !cont && c.Status == monitor.StatusHeld && v.Mode == proto.PromotePlanned:
 				// P135 names "Start replika": only the exit Start has it as a
