@@ -52,9 +52,10 @@ const textSignUnlockHeld = `tanda buka-kunci di MySQL master ini dipegang sambun
 const textSignOpenHeldRestart = "Bila tanda itu tidak kunjung lepas, mulai ulang MySQL di server ini (semua sambungan berakhir)"
 
 // textUnlockSignSeen is P131 (design D2): the old master's unlock sign is
-// held. The first %s is the old master's host:port, %d the holder's
-// connection id.
-const textUnlockSignSeen = `tanda "sedang membuka kunci" di MySQL master lama %s sedang dipegang (sambungan id %d): ` +
+// held. The first %s is the old master's host:port, the second the holder's
+// connection id as holderText writes it ("tidak diketahui" when it could not
+// be read; an id of 0 is possible only from a hostile peer, AG2-8), as P311.
+const textUnlockSignSeen = `tanda "sedang membuka kunci" di MySQL master lama %s sedang dipegang (sambungan id %s): ` +
 	"agent master sedang membuka kuncinya sendiri, atau sambungan lain memakai nama itu; tulis tidak dibuka di server ini"
 
 // holderText is a sign holder's connection id for a text, "tidak diketahui"

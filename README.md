@@ -2500,8 +2500,7 @@ memilih jalan dari isinya.
 tanda di MySQL (satu sambungan memegangnya) supaya dua perintah tidak
 membuka server yang sama bersamaan. Bila tanda itu dipegang sambungan lain,
 agent menolak dan tidak ada yang dibuka. Nomor sambungan (id) yang tidak bisa
-dibaca ditulis "tidak diketahui" (kecuali di teks "master lama" di bawah, yang
-menulis nomor apa adanya):
+dibaca ditulis "tidak diketahui":
 
 - Di kandidat: "tanda "sedang membuka tulis" di MySQL server ini dipegang
   sambungan lain (id <nomor>): perintah pembuka tulis dari promote

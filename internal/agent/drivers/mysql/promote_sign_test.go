@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -254,7 +255,7 @@ func TestUnlockSignSeenAbortsWithP131(t *testing.T) {
 		want := fmt.Sprintf(`tanda "sedang membuka kunci" di MySQL master lama %s sedang dipegang (sambungan id 77): `+
 			"agent master sedang membuka kuncinya sendiri, atau sambungan lain memakai nama itu; tulis tidak dibuka di server ini", r.source)
 		r.wantFailed(r.run(r.params(proto.PromotePlanned)), want)
-		if got := fmt.Sprintf(mysql.TextUnlockSignSeen, r.source, holder); got != want {
+		if got := fmt.Sprintf(mysql.TextUnlockSignSeen, r.source, "77"); got != want {
 			t.Errorf("TextUnlockSignSeen gives\n%q\nwant\n%q", got, want)
 		}
 		if got := pinFile(t, r.dir, mysql.PromotingFile); got != "" {
@@ -266,6 +267,20 @@ func TestUnlockSignSeenAbortsWithP131(t *testing.T) {
 		if got := signHolderOf(t, r.rdb, mysql.SignPromoteOpen); got != 0 {
 			t.Errorf("the candidate's sign is still held by %d after the cancel", got)
 		}
+	})
+	t.Run("holder unreadable", func(t *testing.T) {
+		// AG2-8: a holder id of 0 (only a hostile peer sends one) is
+		// written as P311 writes it, not as "id 0".
+		r := signRig(t)
+		noOpen(t)
+		t.Cleanup(mysql.SetReadPeerSign(func(ctx context.Context, c proto.PeerCred, d time.Duration, sign string) mysql.PeerState {
+			st := mysql.ReadPeer(ctx, c, d)
+			st.SignHeld, st.SignHolder = true, 0
+			return st
+		}))
+		want := fmt.Sprintf(`tanda "sedang membuka kunci" di MySQL master lama %s sedang dipegang (sambungan id tidak diketahui): `+
+			"agent master sedang membuka kuncinya sendiri, atau sambungan lain memakai nama itu; tulis tidak dibuka di server ini", r.source)
+		r.wantFailed(r.run(r.params(proto.PromotePlanned)), want)
 	})
 	t.Run("openOwnWrites", func(t *testing.T) {
 		r, _ := ownTxRig(t, mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true})
@@ -279,7 +294,7 @@ func TestUnlockSignSeenAbortsWithP131(t *testing.T) {
 		}))
 		flags, marker, repl := readFlags(t, r.replica), pinFile(t, r.dir, mysql.PromotingFile), replState(t, r.rdb)
 		d := r.runExpired()
-		if d.OK || !strings.Contains(d.Error, fmt.Sprintf(mysql.TextUnlockSignSeen, r.source, 91)) {
+		if d.OK || !strings.Contains(d.Error, fmt.Sprintf(mysql.TextUnlockSignSeen, r.source, "91")) {
 			t.Fatalf("promote = ok %v, %q; want P131", d.OK, d.Error)
 		}
 		if reread != 1 {
@@ -436,7 +451,7 @@ func TestCandidateSignRealMysqld(t *testing.T) {
 	t.Run("unlock sign held on the master", func(t *testing.T) {
 		r := signRig(t)
 		id := holdSign(t, r.mdb, mysql.SignPromoteUnlock)
-		r.wantFailed(r.run(r.params(proto.PromotePlanned)), fmt.Sprintf(mysql.TextUnlockSignSeen, r.source, id))
+		r.wantFailed(r.run(r.params(proto.PromotePlanned)), fmt.Sprintf(mysql.TextUnlockSignSeen, r.source, strconv.FormatUint(uint64(id), 10)))
 		if got := signHolderOf(t, r.rdb, mysql.SignPromoteOpen); got != 0 {
 			t.Errorf("candidate sign held by %d after the cancel", got)
 		}

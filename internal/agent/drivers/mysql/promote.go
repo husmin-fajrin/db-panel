@@ -773,7 +773,7 @@ func (d *Driver) ownWritesRecheck(ctx context.Context, db *sql.DB, p proto.Promo
 	}
 	st := readPeerMarkedFn(ctx, p.OldSource, markedReadTimeout, signPromoteUnlock)
 	if st.SignHeld {
-		return "", &commands.ParamError{Msg: fmt.Sprintf(textUnlockSignSeen, key, st.SignHolder)}
+		return "", &commands.ParamError{Msg: fmt.Sprintf(textUnlockSignSeen, key, holderText(st.SignHolder))}
 	}
 	if !st.Reachable {
 		return "", verifyOldRefusal(key, st)
@@ -1638,7 +1638,7 @@ func verifyOldRefusal(key string, st PeerState) error {
 func recheckOldRefusal(key string, st PeerState) error {
 	switch {
 	case st.SignHeld:
-		return &commands.ParamError{Msg: fmt.Sprintf(textUnlockSignSeen, key, st.SignHolder)}
+		return &commands.ParamError{Msg: fmt.Sprintf(textUnlockSignSeen, key, holderText(st.SignHolder))}
 	case !st.Reachable:
 		return &commands.ParamError{Msg: fmt.Sprintf("master lama %s tidak bisa dibaca lagi sebelum tulis dibuka (%s); promote dibatalkan", key, st.Err)}
 	case !NoWrites(st.ReadOnly, st.SuperReadOnly):
