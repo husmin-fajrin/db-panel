@@ -1686,13 +1686,24 @@ func markNobodyIfUnlockedFlock(ctx context.Context, db *sql.DB, pins *Pins, g *l
 	if stands {
 		return cur, true, nil, nil
 	}
-	err = markPromoteFn(ctx, db, g, nobodyMarkerName, logf, noLift)
-	if _, none := err.(errNoReplAccount); none && cli {
+	if cli {
+		return PromoteLock{}, false, nil, markNobodyCLI(ctx, db, g, logf, noLift)
+	}
+	return PromoteLock{}, false, nil, markPromoteFn(ctx, db, g, nobodyMarkerName, logf, noLift)
+}
+
+// markNobodyCLI writes dbp-nobody for root's CLI (the caller holds the lock
+// file's flock): a server with no dbpanel_repl account is "nothing to clear"
+// after the privilege rows left for a dbp- schema were removed (none found
+// is nil; rows that cannot be read or removed are an error, never "none").
+func markNobodyCLI(ctx context.Context, db *sql.DB, g *liftGate, logf func(level, format string, args ...any), noLift bool) error {
+	err := markPromoteFn(ctx, db, g, nobodyMarkerName, logf, noLift)
+	if _, none := err.(errNoReplAccount); none {
 		if err = clearOrphanMarkerRows(ctx, db, g, logf); err != nil {
 			if _, none := err.(errNoReplAccount); none {
 				err = nil
 			}
 		}
 	}
-	return PromoteLock{}, false, nil, err
+	return err
 }

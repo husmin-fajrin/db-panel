@@ -132,3 +132,53 @@ func mustPins(t *testing.T) *Pins {
 	}
 	return p
 }
+
+// TestLockMasterWriteLockMarksInTheHoldOfTheLock: root's lock file is
+// written in the same hold of the flock that writes dbp-nobody (the marker
+// is read there); a lock that stands is kept and its marker is not touched;
+// a marker error is returned and the lock file is written all the same.
+func TestLockMasterWriteLockMarksInTheHoldOfTheLock(t *testing.T) {
+	l := PromoteLock{Candidate: CLILockCandidate, Deadline: time.Now().Add(time.Hour)}
+	lift := filepath.Join(t.TempDir(), "lift.lock")
+	t.Run("marker error: lock still written, flock held during the write", func(t *testing.T) {
+		p := mustPins(t)
+		boom := errors.New("boom")
+		held := false
+		old := markPromoteFn
+		markPromoteFn = func(context.Context, *sql.DB, *liftGate, string, func(string, string, ...any), bool) error {
+			held = flockHeld(t, p)
+			return boom
+		}
+		t.Cleanup(func() { markPromoteFn = old })
+		// A marker that cannot be read is written over, as a lock marker is.
+		oldRead := readOwnMarkerFn
+		readOwnMarkerFn = func(context.Context, *sql.DB) (promoteMarker, error) {
+			return promoteMarker{}, errors.New("tidak terbaca")
+		}
+		t.Cleanup(func() { readOwnMarkerFn = oldRead })
+		cur, written, markErr, err := LockMasterWriteLock(context.Background(), (*sql.DB)(nil), p, lift, l)
+		if !written || err != nil || !errors.Is(markErr, boom) || !held || cur.Candidate != CLILockCandidate {
+			t.Errorf("written=%v err=%v markErr=%v held=%v", written, err, markErr, held)
+		}
+		if got, ok, rerr := p.ReadLock(); rerr != nil || !ok || got.Candidate != CLILockCandidate {
+			t.Errorf("lock file = %+v, %v, %v", got, ok, rerr)
+		}
+	})
+	t.Run("lock that stands: kept, marker not touched", func(t *testing.T) {
+		p := mustPins(t)
+		if err := p.WriteLock(PromoteLock{Candidate: "10.0.0.2:3306", Addr: "10.0.0.2", Deadline: time.Now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		old := markPromoteFn
+		markPromoteFn = func(context.Context, *sql.DB, *liftGate, string, func(string, string, ...any), bool) error {
+			calls++
+			return nil
+		}
+		t.Cleanup(func() { markPromoteFn = old })
+		cur, written, markErr, err := LockMasterWriteLock(context.Background(), (*sql.DB)(nil), p, lift, l)
+		if written || calls != 0 || markErr != nil || err != nil || cur.Candidate != "10.0.0.2:3306" {
+			t.Errorf("cur=%+v written=%v markErr=%v err=%v writes=%d", cur, written, markErr, err, calls)
+		}
+	})
+}

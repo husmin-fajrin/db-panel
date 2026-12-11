@@ -497,3 +497,112 @@ func TestUnlockMasterWritesNobodyP316(t *testing.T) {
 		}
 	})
 }
+
+// TestLockMasterClearsMarkerOfGoneCandidateLock (I1): a candidate's lock that
+// appeared and was removed again between lock-master's two holds (the agent
+// removes a lock file and writes dbp-nobody in two holds) leaves its marker
+// with no lock file. The lock-master lock is written in a hold that reads the
+// marker and replaces it, so no candidate marker stands under that lock; one
+// that cannot be replaced is P317; one that is dbp-nobody costs no lift.
+func TestLockMasterClearsMarkerOfGoneCandidateLock(t *testing.T) {
+	grantCandidate := func(t *testing.T, r *markerRig, extra ...string) func() {
+		return func() {
+			// The server is read-only by now: the agent lifts for the write.
+			qs := append([]string{"SET GLOBAL super_read_only = OFF", "GRANT SELECT ON `" + rigLockMarker + "`.* TO " + rigAccount(t, r.db),
+				"REVOKE ALL PRIVILEGES ON `dbp-nobody`.* FROM " + rigAccount(t, r.db)}, extra...)
+			rigExec(t, r.db, append(qs, "SET GLOBAL super_read_only = ON")...)
+		}
+	}
+	t.Run("candidate marker, no lock file: replaced under the lock's hold", func(t *testing.T) {
+		r := newMarkerRig(t, markerRigOpts{marker: "dbp-nobody", role: "master"})
+		setVar(t, &lockMasterBetweenHolds, grantCandidate(t, r))
+		code, out, errOut := runMain("lock-master", "--dir", r.dir)
+		if code != 0 || !strings.Contains(out, "master dikunci") || errOut != "" {
+			t.Fatalf("lock-master = %d, %q, %q", code, out, errOut)
+		}
+		r.wantMarker(t, "dbp-nobody")
+		r.wantFlags(t, true, true)
+		if l, ok, err := r.p.ReadLock(); err != nil || !ok || l.Candidate != mysql.CLILockCandidate {
+			t.Errorf("lock = %+v, %v, %v; want the lock-master lock", l, ok, err)
+		}
+		if err := r.liftFile(); err != nil {
+			t.Errorf("lift lock file: %v; the write on a locked server goes through the lift gate", err)
+		}
+	})
+	t.Run("already dbp-nobody: no write, no lift", func(t *testing.T) {
+		r := newMarkerRig(t, markerRigOpts{marker: "dbp-nobody", role: "master"})
+		code, _, errOut := runMain("lock-master", "--dir", r.dir)
+		if code != 0 || errOut != "" {
+			t.Fatalf("lock-master = %d, %q", code, errOut)
+		}
+		r.wantMarker(t, "dbp-nobody")
+		if err := r.liftFile(); !os.IsNotExist(err) {
+			t.Errorf("lift lock file touched (%v) with a marker that needed no write", err)
+		}
+	})
+	t.Run("cannot be replaced: P317, lock still written", func(t *testing.T) {
+		r := newMarkerRig(t, markerRigOpts{marker: "dbp-nobody", role: "master"})
+		setVar(t, &lockMasterBetweenHolds, grantCandidate(t, r,
+			"CREATE DATABASE `dbp-zz`", "CREATE TABLE `dbp-zz`.`t` (a INT)", rigOddGrant+rigAccount(t, r.db)))
+		code, out, errOut := runMain("lock-master", "--dir", r.dir)
+		if code != 0 || !strings.Contains(out, "master dikunci") {
+			t.Fatalf("lock-master = %d, %q, %q", code, out, errOut)
+		}
+		cause := between(errOut, "tidak bisa dikosongkan (", "); kunci ini")
+		if errOut != fmt.Sprintf(wantP317, cause)+"\n" || !strings.Contains(cause, "tidak bisa dicabut otomatis") {
+			t.Errorf("stderr = %q", errOut)
+		}
+		if l, ok, err := r.p.ReadLock(); err != nil || !ok || l.Candidate != mysql.CLILockCandidate {
+			t.Errorf("lock = %+v, %v, %v; want the lock-master lock", l, ok, err)
+		}
+	})
+}
+
+// TestUnlockMasterOnUnassignedCLILockWritesNobody (M3): an unassigned server
+// holding a lock-master lock gets the same marker step, order and P316 as a
+// master.
+func TestUnlockMasterOnUnassignedCLILockWritesNobody(t *testing.T) {
+	cliLock := func(t *testing.T, r *markerRig) {
+		t.Helper()
+		if err := r.p.WriteLock(mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: time.Now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("marker replaced", func(t *testing.T) {
+		r := newMarkerRig(t, markerRigOpts{marker: rigLockMarker, role: "unassigned", flagsOn: true})
+		cliLock(t, r)
+		code, out, errOut := runRoot("", "unlock-master", "--dir", r.dir)
+		if code != 0 || out != unlockC7+"\n" || errOut != "" {
+			t.Fatalf("unlock-master = %d, %q, %q", code, out, errOut)
+		}
+		r.wantMarker(t, "dbp-nobody")
+		r.wantFlags(t, false, false)
+	})
+	t.Run("marker that cannot be replaced: P316, same result", func(t *testing.T) {
+		r := newMarkerRig(t, markerRigOpts{marker: rigLockMarker, oddGrant: true, role: "unassigned", flagsOn: true})
+		cliLock(t, r)
+		code, out, errOut := runRoot("", "unlock-master", "--dir", r.dir)
+		cause := between(errOut, "dikosongkan (", "); server ini")
+		if code != 0 || out != unlockC7+"\n" || errOut != fmt.Sprintf(wantP316, cause)+"\n" {
+			t.Errorf("unlock-master = %d, %q, %q", code, out, errOut)
+		}
+		r.wantFlags(t, false, false)
+	})
+}
+
+// TestUnlockMasterSlowMarkerStepKeepsResult (M4): a marker step that runs to
+// its own deadline, past what is left of the command's context, does not
+// change the result: the done message, then P316, exit 0.
+func TestUnlockMasterSlowMarkerStepKeepsResult(t *testing.T) {
+	r := newMarkerRig(t, markerRigOpts{marker: rigLockMarker, role: "master", flagsOn: true})
+	setVar(t, &cliDBTimeout, 400*time.Millisecond)
+	setVar(t, &unlockMarkerStep, func(ctx context.Context, _ *sql.DB, _ *mysql.Pins, _ string) error {
+		time.Sleep(800 * time.Millisecond)
+		return fmt.Errorf("terlalu lama (test)")
+	})
+	code, out, errOut := runRoot("", "unlock-master", "--dir", r.dir)
+	if code != 0 || out != unlockC7+"\n" || errOut != fmt.Sprintf(wantP316, "terlalu lama (test)")+"\n" {
+		t.Errorf("unlock-master = %d, %q, %q; want 0, C7 and P316", code, out, errOut)
+	}
+	r.wantFlags(t, false, false)
+}

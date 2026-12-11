@@ -37,3 +37,41 @@ func UnlockMasterMarker(ctx context.Context, db *sql.DB, pins *Pins, liftLock st
 	}
 	return err
 }
+
+// LockMasterWriteLock writes root's lock-master lock l only when no lock
+// stands, in one hold of the lock file's flock that also reads the marker:
+// whatever the agent did between lock-master's first hold and this one (a
+// candidate's lock written and removed again leaves its marker with no lock
+// file, because the agent removes a lock file and writes dbp-nobody in two
+// holds), the marker is dbp-nobody (or there is none: no account) when this
+// lock file is written, or markErr says why it could not be made so. A marker
+// that is dbp-nobody costs no write and no lift. markErr never stops the
+// lock: the lock file is written all the same. A lock that stands is cur with
+// written false, and its marker is not read. db must allow two connections.
+func LockMasterWriteLock(ctx context.Context, db *sql.DB, pins *Pins, liftLock string, l PromoteLock) (cur PromoteLock, written bool, markErr, err error) {
+	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget+markerStartTimeBudget)
+	defer cancel()
+	g := newLiftGate(liftLock)
+	logf := func(string, string, ...any) {}
+	cur, written, err = pins.WriteLockIfNoneMarked(l, func(*PromoteLock) (func(), error) {
+		markErr = ensureNobodyCLI(mctx, db, g, logf)
+		return nil, nil
+	})
+	return cur, written, markErr, err
+}
+
+// ensureNobodyCLI reads the marker and writes dbp-nobody unless it is that,
+// or none (no account, nothing to clear), under the caller's flock. A marker
+// that cannot be read is written over, as a lock marker is.
+func ensureNobodyCLI(ctx context.Context, db *sql.DB, g *liftGate, logf func(level, format string, args ...any)) error {
+	rctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
+	m, err := readOwnMarkerFn(rctx, db)
+	cancel()
+	if _, none := err.(errNoReplAccount); none || (err == nil && m.Kind != markerLock) {
+		return nil
+	}
+	return markNobodyCLI(ctx, db, g, logf, false)
+}
+
+// readOwnMarkerFn is readOwnMarker; tests replace it.
+var readOwnMarkerFn = readOwnMarker

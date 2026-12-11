@@ -978,7 +978,13 @@ func parseDirOnly(name string, args []string, stderr io.Writer) (dir string, ok 
 	return *d, true
 }
 
-// cliDB runs f on the agent's MySQL in dir, within a minute.
+// cliDBTimeout is how long cliDB gives f; tests shorten it.
+var cliDBTimeout = time.Minute
+
+// unlockMarkerStep is unlock-master's marker step; tests replace it.
+var unlockMarkerStep = mysql.UnlockMasterMarker
+
+// cliDB runs f on the agent's MySQL in dir, within cliDBTimeout.
 func cliDB(dir string, f func(ctx context.Context, db *sql.DB) error) error {
 	h, err := cliMySQLHost(dir)
 	if err != nil {
@@ -986,7 +992,7 @@ func cliDB(dir string, f func(ctx context.Context, db *sql.DB) error) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, cliDBTimeout)
 	defer cancel()
 	db, err := h.Open(ctx)
 	if err != nil {
@@ -1041,17 +1047,38 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		standing                  mysql.PromoteLock
 		stands                    bool
 	)
+	var (
+		l       mysql.PromoteLock
+		written bool
+		wErr    error
+	)
 	err := cliDB(dir, func(ctx context.Context, db *sql.DB) error {
 		standing, stands, readErr, markErr = mysql.LockMasterMarker(ctx, db, p, cliLiftLock)
 		if stands || readErr != nil {
 			return nil
 		}
+		// A marker step that ran long never takes the time the lock needs.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cliDBTimeout)
+		defer cancel()
 		locked, err := mysql.LockWrites(ctx, db)
 		if locked {
 			warnErr = err
-			return nil
+		} else if err != nil {
+			return err
 		}
-		return err
+		// The hold above and this write are not one step: write only when no
+		// lock appeared meanwhile (a planned promotion's), under the lock
+		// file's flock (FR-14). A lock that did keeps its marker, which
+		// lockForPromote wrote under that flock; this command never touches
+		// it. In the same hold the marker is read again: a candidate's lock
+		// that came and went in between leaves its marker with no lock, and
+		// it must not stand under this lock (I1). The lock is written even
+		// when that marker cannot be made dbp-nobody (P317).
+		lockMasterBetweenHolds()
+		// This read is the one that counts: it replaces the first step's.
+		l, written, markErr, wErr = mysql.LockMasterWriteLock(ctx, db, p, cliLiftLock,
+			mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: time.Now().Add(cliLockFor)})
+		return nil
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "gagal mengunci MySQL: %v\n", err)
@@ -1068,14 +1095,8 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 	if warnErr != nil {
 		fmt.Fprintf(stderr, "Perhatian: %v\n", warnErr)
 	}
-	// The hold above and this write are not one step: write only when no
-	// lock appeared meanwhile (a planned promotion's), under the lock
-	// file's flock (FR-14). A lock that did keeps its marker, which
-	// lockForPromote wrote under that flock; this command never touches it.
-	lockMasterBetweenHolds()
-	l, written, err := p.WriteLockIfNone(mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: time.Now().Add(cliLockFor)})
-	if err != nil {
-		fmt.Fprintf(stderr, "MySQL sudah read-only, tetapi kunci promosi gagal ditulis: %v\n", err)
+	if wErr != nil {
+		fmt.Fprintf(stderr, "MySQL sudah read-only, tetapi kunci promosi gagal ditulis: %v\n", wErr)
 		return 1
 	}
 	if !written {
@@ -1241,20 +1262,25 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 			return err
 		}
 		unlockAfterOpen()
-		if clearErr = p.ClearLock(); clearErr != nil || role != "master" {
+		if clearErr = p.ClearLock(); clearErr != nil || (role != "master" && !cliLocked) {
 			return nil
 		}
-		// On a master, with the lock gone: the promote lock marker becomes
-		// dbp-nobody, under the lock file's flock and only while no lock
-		// stands (a lock taken meanwhile keeps its marker). Before the flags
-		// are read, so that what is said about them is the final state. Its
-		// error never changes the result: it is P316 after the done message.
-		markErr = mysql.UnlockMasterMarker(ctx, db, p, cliLiftLock)
+		// With the lock gone, on a master or an unassigned server that was
+		// held by lock-master: the promote lock marker becomes dbp-nobody,
+		// under the lock file's flock and only while no lock stands (a lock
+		// taken meanwhile keeps its marker). Its error never changes the
+		// result: it is P316 after the done message. It runs on a context of
+		// its own, so that a slow step never uses up the time the flags read
+		// (and the result) depend on, and before that read, so that what is
+		// said about the flags is the final state.
+		markErr = unlockMarkerStep(ctx, db, p, cliLiftLock)
 		// On a master the guard may have locked MySQL again between the
 		// open and the removal (Task 20a M1): it locks under the lock
 		// file's flock, which ClearLock took, so the flags read now are
 		// final for the guard. C7 is never said over a read-only master.
-		flagsErr = db.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro)
+		fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), cliDBTimeout)
+		defer fcancel()
+		flagsErr = db.QueryRowContext(fctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro)
 		return nil
 	})
 	if err != nil {
