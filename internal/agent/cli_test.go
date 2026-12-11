@@ -561,8 +561,8 @@ func TestCLILockUnlockMaster(t *testing.T) {
 				t.Fatalf("set-role %s = %d, %q", role, code, errOut)
 			}
 		}
-		if code, _, errOut := run("unlock-master", "--dir", dir); code != 1 || !strings.Contains(errOut, "unlock-master hanya untuk master") {
-			t.Errorf("unlock-master on %q = %d, %q; want 1 and a refusal", role, code, errOut)
+		if code, _, errOut := run("unlock-master", "--dir", dir); code != 1 || !strings.Contains(errOut, "unlock-master tidak mengubah apa pun di sini") {
+			t.Errorf("unlock-master on %q = %d, %q; want 1 and the refusal P351", role, code, errOut)
 		}
 		if role == "" {
 			continue
@@ -575,15 +575,20 @@ func TestCLILockUnlockMaster(t *testing.T) {
 		t.Fatalf("refused unlocks changed MySQL: read_only %s, super_read_only %s", ro, sro)
 	}
 
-	// A lock-master lock does not open a replica either.
+	// A lock-master lock does not open a replica either: unlock-master
+	// only offers to remove the lock file (P347), and with no answer (stdin
+	// is empty) it removes nothing.
 	if code, _, errOut := run("set-role", "replica", "--dir", dir); code != 0 {
 		t.Fatalf("set-role replica = %d, %q", code, errOut)
 	}
 	if code, _, errOut := run("lock-master", "--dir", dir); code != 0 {
 		t.Fatalf("lock-master on replica = %d, %q", code, errOut)
 	}
-	if code, _, errOut := run("unlock-master", "--dir", dir); code != 1 || !strings.Contains(errOut, "dipin sebagai replica") {
-		t.Errorf("unlock-master on a locked replica = %d, %q; want 1 and a refusal", code, errOut)
+	if code, out, errOut := run("unlock-master", "--dir", dir); code != 1 || !strings.Contains(out, "Server ini dipin sebagai replica dan dikunci dengan lock-master.") {
+		t.Errorf("unlock-master on a locked replica = %d, stdout %q, stderr %q; want 1 and the question P347, cancelled", code, out, errOut)
+	}
+	if l, ok, err := pins().ReadLock(); err != nil || !ok || l.Candidate != mysql.CLILockCandidate {
+		t.Errorf("lock after the cancelled question = %+v, %v, %v; want the lock-master lock kept", l, ok, err)
 	}
 	if _, sro := vars(); sro != "1" {
 		t.Errorf("refused unlock on a locked replica: super_read_only %s, want 1", sro)
