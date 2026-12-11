@@ -606,3 +606,46 @@ func TestUnlockMasterSlowMarkerStepKeepsResult(t *testing.T) {
 	}
 	r.wantFlags(t, false, false)
 }
+
+// TestUnlockMasterUnassignedKeepsOldResult (N1): on an unassigned server held
+// by a lock-master lock the result of unlock-master is what it was before the
+// marker step: the flags are not read after the removal, so neither P104 nor
+// "terkunci lagi" (both say to run unlock-master again, which refuses once
+// the lock file is gone) can end it; a marker failure is P316 after the done
+// message with the same exit code.
+func TestUnlockMasterUnassignedKeepsOldResult(t *testing.T) {
+	setup := func(t *testing.T) *markerRig {
+		r := newMarkerRig(t, markerRigOpts{marker: rigLockMarker, role: "unassigned", flagsOn: true})
+		if err := r.p.WriteLock(mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: time.Now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	t.Run("flags unreadable after the removal", func(t *testing.T) {
+		r := setup(t)
+		setVar(t, &unlockMarkerStep, func(_ context.Context, db *sql.DB, _ *mysql.Pins, _ string) error { db.Close(); return nil })
+		code, out, errOut := runRoot("", "unlock-master", "--dir", r.dir)
+		if code != 0 || out != unlockC7+"\n" || errOut != "" {
+			t.Errorf("unlock-master = %d, %q, %q; want 0 and C7 only", code, out, errOut)
+		}
+	})
+	t.Run("locked again after the removal", func(t *testing.T) {
+		r := setup(t)
+		setVar(t, &unlockMarkerStep, func(_ context.Context, db *sql.DB, _ *mysql.Pins, _ string) error {
+			_, err := db.Exec("SET GLOBAL read_only = ON")
+			return err
+		})
+		code, out, errOut := runRoot("", "unlock-master", "--dir", r.dir)
+		if code != 0 || out != unlockC7+"\n" || errOut != "" {
+			t.Errorf("unlock-master = %d, %q, %q; want 0 and C7 only", code, out, errOut)
+		}
+	})
+	t.Run("marker failure: done message, then P316", func(t *testing.T) {
+		r := setup(t)
+		setVar(t, &unlockMarkerStep, func(context.Context, *sql.DB, *mysql.Pins, string) error { return fmt.Errorf("gagal (test)") })
+		code, out, errOut := runRoot("", "unlock-master", "--dir", r.dir)
+		if code != 0 || out != unlockC7+"\n" || errOut != fmt.Sprintf(wantP316, "gagal (test)")+"\n" {
+			t.Errorf("unlock-master = %d, %q, %q", code, out, errOut)
+		}
+	})
+}

@@ -1274,6 +1274,13 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		// (and the result) depend on, and before that read, so that what is
 		// said about the flags is the final state.
 		markErr = unlockMarkerStep(ctx, db, p, cliLiftLock)
+		// An unassigned server's result is what it was before this step: its
+		// flags are not read, since the texts for a flag that cannot be read
+		// or reads ON say to run unlock-master again, which refuses once the
+		// lock file is gone.
+		if role != "master" {
+			return nil
+		}
 		// On a master the guard may have locked MySQL again between the
 		// open and the removal (Task 20a M1): it locks under the lock
 		// file's flock, which ClearLock took, so the flags read now are
