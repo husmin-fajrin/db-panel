@@ -46,8 +46,10 @@ const maxPairErr = 600
 
 // ErrBadAgentAddr is P346 (not in the spec): the pairing answer carried an
 // agent address that is not a plain host:port. It never echoes the value.
-var ErrBadAgentAddr = errors.New("alamat agent dari panel tidak valid; pemasangan dibatalkan dan tidak ada yang disimpan. " +
-	"Periksa panel, lalu jalankan pairing lagi")
+var ErrBadAgentAddr = errors.New("alamat agent dari panel tidak valid; tidak ada yang disimpan di server ini. " +
+	"Token pairing ini sudah terpakai, jadi perintah yang sama akan ditolak. Bila server ini sudah pernah terpasang, " +
+	"agent lamanya sudah diputus dari panel dan sertifikatnya tidak diterima lagi. " +
+	"Buka halaman server ini di panel, klik Buat token baru, lalu jalankan perintah pemasangannya")
 
 // plainHostPort reports whether s is host:port with a host of letters,
 // digits and . - _ : % (names, IPv4, bracketed IPv6 with a zone) and a
@@ -225,14 +227,15 @@ func Pair(ctx context.Context, panelURL, token, dir string, client *http.Client,
 	if pr.ServerID <= 0 || pr.AgentAddr == "" {
 		return config.Config{}, errors.New("jawaban panel tidak lengkap")
 	}
-	if !plainHostPort(pr.AgentAddr) {
-		return config.Config{}, ErrBadAgentAddr
-	}
 	if opts.CASHA256 != "" {
 		fp, err := pki.Fingerprint([]byte(pr.CAPEM))
 		if err != nil || !strings.EqualFold(fp, opts.CASHA256) {
 			return config.Config{}, ErrCAMismatch
 		}
+	}
+	// After the CA check: P346 is printed only for an answer from the pinned panel.
+	if !plainHostPort(pr.AgentAddr) {
+		return config.Config{}, ErrBadAgentAddr
 	}
 	panelAddr := pr.AgentAddr
 	if opts.AgentAddr != "" {

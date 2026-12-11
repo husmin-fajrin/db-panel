@@ -249,3 +249,42 @@ func TestPairFailedCleansError(t *testing.T) {
 		t.Fatalf("pairFailed wrote %q", out.String())
 	}
 }
+
+// TestPairChecksCABeforeAgentAddr: an answer from a panel other than the
+// pinned one is a CA mismatch, not an agent address problem (P346 is only
+// for an answer from the pinned panel).
+func TestPairChecksCABeforeAgentAddr(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		_, _ = c.Read(make([]byte, 4096))
+		_, _ = c.Write([]byte(pairingAnswer(t, "bad\x1b addr", "x")))
+	}()
+	_, err = Pair(context.Background(), "http://"+ln.Addr().String(), "AAAAA-BBBBB-CCCCC", t.TempDir(), nil,
+		PairOptions{CASHA256: strings.Repeat("ab", 32)})
+	if !errors.Is(err, ErrCAMismatch) {
+		t.Fatalf("err = %v, want ErrCAMismatch", err)
+	}
+}
+
+// TestBadAgentAddrTextNamesRealExit: P346 names the button of the panel and
+// says the token is used up.
+func TestBadAgentAddrTextNamesRealExit(t *testing.T) {
+	for _, w := range []string{"Token pairing ini sudah terpakai", "Buat token baru", "tidak ada yang disimpan"} {
+		if !strings.Contains(ErrBadAgentAddr.Error(), w) {
+			t.Errorf("P346 lacks %q", w)
+		}
+	}
+	if strings.Contains(ErrBadAgentAddr.Error(), "pairing lagi") {
+		t.Error("P346 still says to run pairing again")
+	}
+}
