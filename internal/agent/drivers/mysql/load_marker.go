@@ -244,7 +244,12 @@ func ResetMarkerBeforeRoleChange(ctx context.Context, h Host, pins *Pins, liftLo
 	}
 	ctx, cancel := context.WithTimeout(ctx, loadMarkerTimeout)
 	defer cancel()
-	db, err := h.Open(ctx)
+	// A MySQL that hangs at the login is cut like its marker read: set-role
+	// master on a server whose MySQL hangs must not be held for the whole
+	// step (the failure is P343 and the agent's retry).
+	lctx, lcancel := context.WithTimeout(ctx, markerStartTimeBudget)
+	db, err := h.Open(lctx)
+	lcancel()
 	if err != nil {
 		return err
 	}

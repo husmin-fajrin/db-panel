@@ -624,8 +624,16 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 	// replaced does not stop the change; the record that lets the agent
 	// finish the step goes first, and the role stays as it was when it
 	// cannot be written (P344).
+	//
+	// Every set-role master makes the same step, from replica, unassigned
+	// and master as well: a candidate's live record that is not re-keyed
+	// passes the finishing rule beside an absent marker on the server it
+	// came from, whatever role that server had (audit AG2 section 4). A
+	// promote lock that stands is the exception: the lock comes back with
+	// the master pin and is guarded again, and its marker is the agent's,
+	// so a lock that stands or cannot be read leaves the marker alone.
 	markerWarn, ok := "", true
-	if role != "quarantined" && (was == "quarantined" || readErr != nil) {
+	if (role != "quarantined" && (was == "quarantined" || readErr != nil)) || (role == "master" && !lockStands(p)) {
 		markerWarn, ok = cliResetMarker(dir, p, stderr)
 		if !ok {
 			return 1
@@ -676,7 +684,14 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 	return 0
 }
 
-// cliResetMarker makes the marker step of set-role away from quarantined on
+// lockStands reports whether a promote lock file stands, or cannot be read
+// (unreadable is never "none").
+func lockStands(p *mysql.Pins) bool {
+	_, locked, err := p.ReadLock()
+	return locked || err != nil
+}
+
+// cliResetMarker makes the marker step of set-role (away from quarantined, or to master) on
 // this server's MySQL (mysql.ResetMarkerBeforeRoleChange). A server with no
 // MySQL has no marker. When the marker cannot be read or replaced, warn is
 // P343 (printed once the role has changed) and the record for the agent's

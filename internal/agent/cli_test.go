@@ -2953,14 +2953,17 @@ func socketHost(socket string) mysql.Host {
 	return mysql.NewHost(mysql.Layout{Socket: socket}, nil, nil, probe.RealSystem(), slog.New(slog.DiscardHandler))
 }
 
-// hungUpperBound is the most a set-role cut by setRoleMySQLWait (5 s)
-// may take in these tests. Measured: about 5.0 s (a subtest of
-// TestSetRoleHungMySQLCutAtFiveSeconds runs about 6 s because it first
-// runs its own 1 s context check). The 4 s over the bound are slack for
-// a loaded machine under -race only; the lower bound (4.5 s) is what
-// shows that the MySQL really hung, and a bound that did not cut would
-// hold the command for 10 minutes (the DSN read timeout).
-const hungUpperBound = 9 * time.Second
+// hungUpperBound is the most a set-role to master on a hung MySQL may take
+// in these tests: the question's read is cut by setRoleMySQLWait (5 s), then
+// the marker step that every set-role master makes is cut at its login and
+// at its marker read by markerStartTimeBudget (10 s each), and a marker that
+// cannot be read is written over within markerBudget (60 s): the step ends
+// in P343 with the record for the agent, as set-role away from quarantined
+// does on the same MySQL (a lift cut half way is worse than the wait). The lower bound (4.5 s) is what shows that
+// the MySQL really hung, and a bound that did not cut would hold the command
+// for 10 minutes (the DSN read timeout). The rest is slack for a loaded
+// machine under -race.
+const hungUpperBound = 100 * time.Second
 
 // setRoleToMasterTimed runs set-role master on an unassigned agent whose
 // MySQL is h, with input on stdin.
@@ -3017,7 +3020,7 @@ func TestSetRoleHungMySQLCutAtFiveSeconds(t *testing.T) {
 			}
 			t.Logf("set-role took %v", took)
 			if took < 4500*time.Millisecond || took > hungUpperBound {
-				t.Errorf("set-role took %v; want about 5 s", took)
+				t.Errorf("set-role took %v; want 5 s for the question and the marker step's own limits", took)
 			}
 		})
 	}
@@ -3059,7 +3062,7 @@ func TestSetRoleFiveSecondEdges(t *testing.T) {
 			}
 			t.Logf("set-role took %v", took)
 			if took < 4500*time.Millisecond || took > hungUpperBound {
-				t.Errorf("set-role took %v; want about 5 s", took)
+				t.Errorf("set-role took %v; want 5 s for the question and the marker step's own limits", took)
 			}
 		})
 	}
