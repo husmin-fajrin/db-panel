@@ -14,7 +14,8 @@ import (
 // lock held by a session of its own on the server that is about to act.
 // The candidate holds signPromoteOpen from before it reads the old master
 // until the write-opening statements are done; the master's agent holds
-// signPromoteUnlock while it opens its own lock. A lock of this kind is
+// signPromoteUnlock while it opens its own lock, as root's unlock-master
+// does while it opens MySQL (CLIUnlockSign). A lock of this kind is
 // bound to its session, and a session lives until the statement it runs
 // has ended, so a sign cannot be read free while a statement of its
 // holder is still in mysqld.

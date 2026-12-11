@@ -1311,12 +1311,22 @@ func parseUnlockMasterArgs(args []string, stderr io.Writer) (dir string, yes, ok
 // question was asked about. A lock file that cannot be read is asked
 // about the same way (P82; --ya: P83), since it may hold a candidate's
 // lock.
+//
+// The opening itself goes under this server's unlock sign (review W5 U1),
+// taken without waiting and held across a re-read of the role and the lock
+// and the opening statements (on the sign's own session). A sign held by
+// another session is asked about (P386; --ya: P387), so that this command
+// stays the exit P311 names. The candidate's open sign is not read: the CLI
+// holds no account for the candidate (the agent gets it from the panel).
 func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int {
 	dir, yes, ok := parseUnlockMasterArgs(args, stderr)
 	if !ok {
 		return 2
 	}
 	p, _ := mysql.LoadPins(dir)
+	// One reader for every question: a second bufio.Reader on in would
+	// lose what the first one buffered.
+	rd := bufio.NewReader(in)
 	// One read: pins that cannot be read are never taken for a role.
 	role, perr := p.RoleErr()
 	l, locked, lerr := p.ReadLock()
@@ -1346,7 +1356,7 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		// candidate (--ya skips the question and says what it bypasses).
 		if !yes {
 			fmt.Fprintf(stdout, unlockMasterUnreadableAsk, lerr)
-			line, _ := bufio.NewReader(in).ReadString('\n')
+			line, _ := rd.ReadString('\n')
 			if strings.TrimSpace(line) != "ya" {
 				fmt.Fprintln(stdout, unlockMasterCancelled)
 				return 1
@@ -1375,7 +1385,7 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 			fmt.Fprintln(stderr, "; bila salah satunya sudah menjadi master, kini ada dua master yang bisa ditulis.")
 		} else {
 			fmt.Fprintf(stdout, unlockMasterAsk, l.Candidate, l.Deadline.Local().Format(time.RFC3339))
-			line, _ := bufio.NewReader(in).ReadString('\n')
+			line, _ := rd.ReadString('\n')
 			if strings.TrimSpace(line) != "ya" {
 				fmt.Fprintln(stdout, unlockMasterCancelled)
 				return 1
@@ -1393,12 +1403,36 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 			}
 		}
 	}
+	// The opening goes under this server's unlock sign (review W5 U1), as
+	// the agent's own openings do: a candidate's last read refuses while it
+	// is held. It is taken without waiting; held by another session, root
+	// is asked (P386) or, with --ya, told afterwards what was bypassed
+	// (P387). The role and the lock are read again under it: nothing opens
+	// on what was decided unless it is still what is on disk.
+	sign, signHolder, ok := cliUnlockSign(dir, yes, rd, stdout, stderr)
+	if !ok {
+		return 1
+	}
+	defer sign.Close()
+	if now, err := p.RoleErr(); err != nil || now != role {
+		fmt.Fprintln(stderr, setRoleChanged)
+		return 1
+	}
+	if !unlockLockSame(p, l, locked, lerr) {
+		fmt.Fprintln(stderr, unlockMasterLockChanged)
+		return 1
+	}
 	// mysql.OpenWrites, as every other unlock: both flags OFF and
-	// persisted. On a failure the lock file stays.
+	// persisted, on the sign's session when the sign is held. On a failure
+	// the lock file stays.
 	var clearErr, flagsErr, markErr error
 	var ro, sro bool
 	err := cliDB(dir, func(ctx context.Context, db *sql.DB) error {
-		if err := mysql.OpenWrites(ctx, db); err != nil {
+		open := func() error { return mysql.OpenWrites(ctx, db) }
+		if sign != nil {
+			open = func() error { return sign.OpenWrites(ctx) }
+		}
+		if err := open(); err != nil {
 			return err
 		}
 		unlockAfterOpen()
@@ -1438,6 +1472,10 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		// P83 says MySQL was opened: printed only once it was (Task 20a M3).
 		fmt.Fprintf(stderr, unlockMasterUnreadableYa+"\n", lerr)
 	}
+	if signHolder != "" && yes {
+		// P387 says MySQL was opened: printed only once it was.
+		fmt.Fprintf(stderr, unlockMasterSignBypassed+"\n", signHolder)
+	}
 	switch {
 	case clearErr != nil:
 		fmt.Fprintf(stderr, "MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %v\n", clearErr)
@@ -1454,6 +1492,56 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, unlockMasterMarkerWarn+"\n", cliLiftCause(markErr))
 	}
 	return 0
+}
+
+// takeCLIUnlockSign is mysql.TakeCLIUnlockSign; tests replace it.
+var takeCLIUnlockSign = mysql.TakeCLIUnlockSign
+
+// cliUnlockSign takes this server's unlock sign for unlock-master's opening,
+// never waiting. When another session holds it, root is asked P386 (with
+// --ya, nothing is asked): on "ya" the opening goes on without the sign
+// (sign nil, holder the holder's id), on anything else P3 and ok false.
+// unlock-master stays a working exit while the sign is held (it is the exit
+// P311 names). A failure to reach MySQL is said as cliDB's and ok is false.
+func cliUnlockSign(dir string, yes bool, rd *bufio.Reader, stdout, stderr io.Writer) (sign *mysql.CLIUnlockSign, holder string, ok bool) {
+	h, err := cliMySQLHost(dir)
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), cliDBTimeout)
+		var held bool
+		sign, holder, held, err = takeCLIUnlockSign(ctx, h)
+		cancel()
+		if err == nil && !held {
+			return sign, "", true
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "gagal membuka kunci MySQL: %v\n", err)
+		return nil, "", false
+	}
+	if !yes {
+		fmt.Fprintf(stdout, unlockMasterSignAsk, holder)
+		line, _ := rd.ReadString('\n')
+		if strings.TrimSpace(line) != "ya" {
+			fmt.Fprintln(stdout, unlockMasterCancelled)
+			return nil, "", false
+		}
+	}
+	return nil, holder, true
+}
+
+// unlockLockSame is whether the promote lock file is still what unlock-master
+// decided on: unreadable when lerr was set, else l when locked, else none.
+func unlockLockSame(p *mysql.Pins, l mysql.PromoteLock, locked bool, lerr error) bool {
+	now, ok, err := p.ReadLock()
+	switch {
+	case lerr != nil:
+		return err != nil
+	case err != nil || ok != locked:
+		return false
+	case !locked:
+		return true
+	}
+	return now.Candidate == l.Candidate && now.Deadline.Equal(l.Deadline)
 }
 
 // unlockStaleCandidateLock is unlock-master on a server pinned role
@@ -1615,6 +1703,14 @@ const (
 	// unlockMasterUnreadableYa is what --ya bypasses when the promote
 	// lock file cannot be read (P83, not in the spec): the read's error.
 	unlockMasterUnreadableYa = "Perhatian: kunci promosi di server ini tidak bisa dibaca (%v); MySQL dibuka untuk ditulis tanpa memeriksa kandidat atau replika mana pun. Bila salah satunya sudah menjadi master, kini ada dua master yang bisa ditulis."
+	// unlockMasterSignAsk is P386 (review W5 U1, not in the spec): the
+	// question when this server's unlock sign is held by another session:
+	// its connection id, or "tidak diketahui".
+	unlockMasterSignAsk = "Tanda \"sedang membuka kunci\" di MySQL server ini dipegang sambungan lain (id %s): agent sedang membuka kunci promote-nya sendiri atau membuka MySQL atas perintah panel, atau sambungan lain memakai nama itu. Promote ke server lain memeriksa tanda ini sebelum membuka tulis di sana. Bila perintah ini membuka MySQL server ini tanpa tanda itu, promote ke server lain yang sedang berjalan tidak melihatnya dan bisa tetap membuka tulis, sehingga dua server menerima tulisan. Sebaiknya batalkan dan jalankan perintah ini lagi sebentar lagi. Ketik ya untuk tetap membuka tanpa tanda itu, atau apa saja untuk membatalkan: "
+	// unlockMasterSignBypassed is P387 (review W5 U1, not in the spec): what
+	// --ya bypassed when the unlock sign was held by another session (its
+	// connection id), printed once MySQL was opened.
+	unlockMasterSignBypassed = "Perhatian: tanda \"sedang membuka kunci\" di MySQL server ini dipegang sambungan lain (id %s); MySQL dibuka tanpa tanda itu. Promote ke server lain yang sedang berjalan tidak melihat pembukaan ini; bila server lain itu juga membuka tulis, kini ada dua server yang bisa ditulis."
 	// unlockMasterCancelled follows any answer but "ya" (P3).
 	unlockMasterCancelled = "Dibatalkan; kunci tidak dibuka."
 	// unlockMasterLockChanged: the lock was removed, or its candidate or
