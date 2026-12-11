@@ -15,10 +15,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -37,6 +39,35 @@ const (
 	// panel's words.
 	maxPanelText = 300
 )
+
+// maxPairErr bounds a pairing error line (a wrapped library error may be
+// longer than a panel reason).
+const maxPairErr = 600
+
+// ErrBadAgentAddr is P346 (not in the spec): the pairing answer carried an
+// agent address that is not a plain host:port. It never echoes the value.
+var ErrBadAgentAddr = errors.New("alamat agent dari panel tidak valid; pemasangan dibatalkan dan tidak ada yang disimpan. " +
+	"Periksa panel, lalu jalankan pairing lagi")
+
+// plainHostPort reports whether s is host:port with a host of letters,
+// digits and . - _ : % (names, IPv4, bracketed IPv6 with a zone) and a
+// numeric port, short enough to be an address.
+func plainHostPort(s string) bool {
+	if len(s) > 300 {
+		return false
+	}
+	host, port, err := net.SplitHostPort(s)
+	if err != nil || host == "" || port == "" {
+		return false
+	}
+	for _, r := range host {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(".-_:%", r)) {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == port
+}
 
 // panelText is text from the panel as data for a message to the operator.
 // Invalid UTF-8 is dropped; control, space and format characters (escape
@@ -164,7 +195,7 @@ func Pair(ctx context.Context, panelURL, token, dir string, client *http.Client,
 			"--web-pin (atau " + webPinEnv + ") dari perintah pasang di panel")
 	}
 	if err != nil {
-		return config.Config{}, fmt.Errorf("hubungi panel: %w", err)
+		return config.Config{}, fmt.Errorf("hubungi panel: %s", panelText(err.Error(), maxPairErr))
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, pairResponseSize))
@@ -194,6 +225,9 @@ func Pair(ctx context.Context, panelURL, token, dir string, client *http.Client,
 	if pr.ServerID <= 0 || pr.AgentAddr == "" {
 		return config.Config{}, errors.New("jawaban panel tidak lengkap")
 	}
+	if !plainHostPort(pr.AgentAddr) {
+		return config.Config{}, ErrBadAgentAddr
+	}
 	if opts.CASHA256 != "" {
 		fp, err := pki.Fingerprint([]byte(pr.CAPEM))
 		if err != nil || !strings.EqualFold(fp, opts.CASHA256) {
@@ -211,7 +245,7 @@ func Pair(ctx context.Context, panelURL, token, dir string, client *http.Client,
 	// Reject a certificate that does not match our key or a CA that does not
 	// parse before anything is written.
 	if _, err := pki.AgentClientTLS([]byte(pr.CertPEM), keyPEM, []byte(pr.CAPEM)); err != nil {
-		return config.Config{}, fmt.Errorf("sertifikat dari panel tidak valid: %w", err)
+		return config.Config{}, fmt.Errorf("sertifikat dari panel tidak valid: %s", panelText(err.Error(), maxPairErr))
 	}
 
 	cfg := config.Config{

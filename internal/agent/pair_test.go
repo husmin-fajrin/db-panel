@@ -1,13 +1,16 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -16,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/husmin-fajrin/db-panel/internal/pki"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // TestPairRefusesRedirect (SEC-23): the pairing request carries the token,
@@ -165,5 +169,83 @@ func TestPairCutsLongText(t *testing.T) {
 	}
 	if strings.Contains(got, strings.Repeat("a", maxPanelText+1)) {
 		t.Fatal("a panel text was not cut at maxPanelText")
+	}
+}
+
+// pairingAnswer is a panel answering 200 with the given agent address and
+// junk certificates (the address check comes before the certificate check).
+func pairingAnswer(t *testing.T, addr, certPEM string) string {
+	t.Helper()
+	body, _ := json.Marshal(proto.PairResponse{ServerID: 3, AgentAddr: addr, CAPEM: "x", CertPEM: certPEM})
+	return rawJSON("200 OK", string(body))
+}
+
+// TestPairRefusesHostileAgentAddr (AG-5): an agent address that is not a
+// plain host:port is refused before anything is written, and the text of
+// the refusal does not echo it.
+func TestPairRefusesHostileAgentAddr(t *testing.T) {
+	for name, addr := range map[string]string{
+		"esc":      "host\x1b[2K:8443",
+		"bidi":     "host‮:8443",
+		"newline":  "host\n:8443",
+		"huge":     strings.Repeat("a", 1<<19) + ":8443",
+		"no port":  "host.example",
+		"bad port": "host:port\x1b",
+		"empty":    ":8443",
+		"space":    "ho st:8443",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			go func() {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+				_, _ = c.Read(make([]byte, 4096))
+				_, _ = c.Write([]byte(pairingAnswer(t, addr, "x")))
+			}()
+			_, err = Pair(context.Background(), "http://"+ln.Addr().String(), "AAAAA-BBBBB-CCCCC", dir, nil, PairOptions{})
+			if err == nil {
+				t.Fatal("Pair succeeded")
+			}
+			if !errors.Is(err, ErrBadAgentAddr) || len(err.Error()) > 400 || strings.ContainsAny(err.Error(), "\x1b\n‮") {
+				t.Fatalf("error text echoes the address: %q", err)
+			}
+			if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+				t.Fatalf("files written: %v", ents)
+			}
+		})
+	}
+}
+
+// TestPairCleansCertificateError (AG-5): the certificate parser lists the
+// PEM block types it skipped; the panel chooses them.
+func TestPairCleansCertificateError(t *testing.T) {
+	cert := "-----BEGIN \x1b[2J‮EVIL-----\nAAAA\n-----END \x1b[2J‮EVIL-----\n"
+	got := pairError(t, pairingAnswer(t, "panel.example:8443", cert))
+	for _, r := range got {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			t.Fatalf("error text keeps %U: %q", r, got)
+		}
+	}
+	if !strings.Contains(got, "sertifikat dari panel tidak valid") {
+		t.Fatalf("meaning lost: %q", got)
+	}
+}
+
+// TestPairFailedCleansError (AG-5): the CLI's failure line carries no
+// control or bidi character, whatever wrapped error it is given.
+func TestPairFailedCleansError(t *testing.T) {
+	var out bytes.Buffer
+	pairFailed(fmt.Errorf("hubungi panel: host \x1b[2J‮ names: %w", errors.New("a\nb")), &out)
+	if s := strings.TrimSuffix(out.String(), "\n"); strings.ContainsAny(s, "\x1b\n‮") || !strings.Contains(s, "hubungi panel") {
+		t.Fatalf("pairFailed wrote %q", out.String())
 	}
 }

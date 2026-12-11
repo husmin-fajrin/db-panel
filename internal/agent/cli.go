@@ -218,7 +218,7 @@ func mainRun(args []string, stderr io.Writer) int {
 		cfg, err := pairFromFile(ctx, *panelURL, filepath.Join(*dir, LocalPairTokenFile), *dir, "")
 		stop()
 		if err != nil {
-			fmt.Fprintf(stderr, "pemasangan gagal: %v\n", err)
+			fmt.Fprintf(stderr, "pemasangan gagal: %s\n", panelText(err.Error(), maxPairErr))
 			return 1
 		}
 		fmt.Fprintf(stderr, "Agent terpasang sebagai server #%d (panel %s)\n", cfg.ServerID, cfg.PanelAddr)
@@ -1564,7 +1564,7 @@ func pairFailed(err error, stderr io.Writer) int {
 		fmt.Fprintln(stderr, textPanelRateLimited)
 		return exitPairRateLimited
 	}
-	fmt.Fprintf(stderr, "pemasangan gagal: %v\n", err)
+	fmt.Fprintf(stderr, "pemasangan gagal: %s\n", panelText(err.Error(), maxPairErr))
 	return 1
 }
 
