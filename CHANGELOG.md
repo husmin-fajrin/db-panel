@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.104 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.105 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -130,6 +130,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.102 | perbaikan | Karantina tidak diakhiri pada putaran di mana tanda kunci salinan tidak bisa diperiksa; tes karantina yang gagal diperbaiki dan ditambah |
 | 0.2.103 | gelombang akhir 2 | Agent (driver MySQL): 12 perbaikan kecil dari tinjauan; pesan penolakan promote di tahap akhir berakhir "promote dibatalkan"; pemegang tanda yang tidak terbaca ditulis "id tidak diketahui" |
 | 0.2.104 | gelombang akhir 1 | Agent (perintah root dan pemasangan): unlock-master menghapus kunci lock-master di replika/karantina; pesan pemasangan gagal menyebut jalan keluar yang benar; pesan tidak lagi menyebut tombol atau perintah yang tidak jalan |
+| 0.2.105 | gelombang akhir 5 | Agent: keluar dari karantina selalu menulis tanda pengaman (menutup satu jalur dua master); unlock-master mengambil tanda buka kunci dulu dan bertanya bila tanda itu dipegang pihak lain; beberapa pesan dibetulkan |
 
 ## 0.2.0 dan sebelumnya
 
