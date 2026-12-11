@@ -1827,9 +1827,9 @@ func TestUnreadableUsedNoncesTextP327(t *testing.T) {
 	}
 	t.Run("set-role master", func(t *testing.T) {
 		dir, p := setup()
-		want := fmt.Sprintf(p327Want, filepath.Join(dir, mysql.UsedNoncesFile))
+		want := fmt.Sprintf(mysql.TextRoleWrittenClearFailed, fmt.Sprintf(p327Want, filepath.Join(dir, mysql.UsedNoncesFile)))
 		if err := p.SetRole("master"); err == nil || err.Error() != want {
-			t.Fatalf("SetRole(master) = %v; want P327", err)
+			t.Fatalf("SetRole(master) = %v; want P335 then P327", err)
 		}
 		if pinFile(t, dir, mysql.PromotingFile) == "" {
 			t.Error("record deleted")
@@ -1933,9 +1933,9 @@ func TestUsedNoncesReadFailuresAreNotP327(t *testing.T) {
 			t.Fatal(err)
 		}
 		writeRaw(t, dir, mysql.UsedNoncesFile, "rusak\n")
-		want := fmt.Sprintf(p327Want, filepath.Join(dir, mysql.UsedNoncesFile))
+		want := fmt.Sprintf(mysql.TextRoleWrittenClearFailed, fmt.Sprintf(p327Want, filepath.Join(dir, mysql.UsedNoncesFile)))
 		if err := p.SetRole("master"); err == nil || err.Error() != want {
-			t.Errorf("SetRole = %v; want P327", err)
+			t.Errorf("SetRole = %v; want P335 then P327", err)
 		}
 		if _, err := p.NonceUsed(nonceB); err == nil {
 			t.Error("bad line read as a list")

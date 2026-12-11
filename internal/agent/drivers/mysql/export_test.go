@@ -215,13 +215,14 @@ func SetReadPeerSign(f func(context.Context, proto.PeerCred, time.Duration, stri
 
 // The intent signs and their texts.
 const (
-	SignPromoteOpen           = signPromoteOpen
-	SignPromoteUnlock         = signPromoteUnlock
-	TextSignOpenHeld          = textSignOpenHeld
-	TextSignUnlockHeld        = textSignUnlockHeld
-	TextSignOpenHeldRestart   = textSignOpenHeldRestart
-	TextUnlockSignSeen        = textUnlockSignSeen
-	TextSignOpenHeldAfterOpen = textSignOpenHeldAfterOpen
+	SignPromoteOpen            = signPromoteOpen
+	SignPromoteUnlock          = signPromoteUnlock
+	TextSignOpenHeld           = textSignOpenHeld
+	TextSignUnlockHeld         = textSignUnlockHeld
+	TextSignOpenHeldRestart    = textSignOpenHeldRestart
+	TextUnlockSignSeen         = textUnlockSignSeen
+	TextRoleWrittenClearFailed = textRoleWrittenClearFailed
+	TextSignOpenHeldAfterOpen  = textSignOpenHeldAfterOpen
 )
 
 type (
