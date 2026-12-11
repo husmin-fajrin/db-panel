@@ -390,11 +390,24 @@ const textPromoteRecordUnreadSettle = `Data server ini sudah disalin ulang, teta
 // names its own exit.
 const textRoleWrittenClearFailed = "Peran server ini sudah master, tetapi menghapus catatan promote dan catatan tahan belum selesai: %v"
 
+// textRoleWrittenRerun ends P335 for a cause that names no exit of its own (a
+// record that could not be removed or a list that could not be written): the
+// same command runs the clearing again (Pins.SetRole on a master pin does).
+const textRoleWrittenRerun = "\nSetelah penyebabnya diperbaiki, jalankan lagi: sudo dbpanel agent set-role master"
+
 // RoleWrittenError is a failure of set-role master after the role was
 // written; its text starts by saying so, so a caller prints it as it is.
 type RoleWrittenError struct{ Err error }
 
-func (e *RoleWrittenError) Error() string { return fmt.Sprintf(textRoleWrittenClearFailed, e.Err) }
+func (e *RoleWrittenError) Error() string {
+	text := fmt.Sprintf(textRoleWrittenClearFailed, e.Err)
+	// P327 (a ParamError) carries its own repair step.
+	var own *commands.ParamError
+	if errors.As(e.Err, &own) {
+		return text
+	}
+	return text + textRoleWrittenRerun
+}
 func (e *RoleWrittenError) Unwrap() error { return e.Err }
 
 // PromoteRecordKeptError is the refusal of a step that met a promote record

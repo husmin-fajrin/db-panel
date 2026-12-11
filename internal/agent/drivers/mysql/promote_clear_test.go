@@ -424,6 +424,43 @@ func TestSetRoleMasterRecordUnreadableP329(t *testing.T) {
 	}
 }
 
+// TestSetRoleMasterRemoveFailsNamesRerun: set-role master wrote the role and
+// a record could not be removed (here the hold record is a non-empty
+// directory); the text says so and ends with the command to run again, which
+// finishes once the cause is gone. A used-nonce list that cannot be read keeps
+// its own text (P327) without this ending.
+func TestSetRoleMasterRemoveFailsNamesRerun(t *testing.T) {
+	dir := pinDir(t, "master", "")
+	p := mustPins(t, dir)
+	if err := p.WritePromoting(mysql.Promoting{Mode: proto.PromotePlanned, OldSource: "10.0.0.1:3306", At: time.Now().UTC().Truncate(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	holdDir := filepath.Join(dir, mysql.HoldFile)
+	if err := os.MkdirAll(filepath.Join(holdDir, "blocker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := p.SetRole("master")
+	var written *mysql.RoleWrittenError
+	if !errors.As(err, &written) {
+		t.Fatalf("SetRole(master) = %v; want *RoleWrittenError", err)
+	}
+	cause := fmt.Sprintf("hapus %s: ", holdDir)
+	got := err.Error()
+	if !strings.HasPrefix(got, "Peran server ini sudah master, tetapi menghapus catatan promote dan catatan tahan belum selesai: "+cause) ||
+		!strings.HasSuffix(got, "\nSetelah penyebabnya diperbaiki, jalankan lagi: sudo dbpanel agent set-role master") {
+		t.Errorf("text = %q; want P335 with the cause and the rerun", got)
+	}
+	if err := os.RemoveAll(holdDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := mustPins(t, dir).SetRole("master"); err != nil {
+		t.Fatalf("rerun: %v", err)
+	}
+	if _, ok, err := mustPins(t, dir).ReadPromoting(); err != nil || ok {
+		t.Errorf("promote record after the rerun: %v, %v; want gone", ok, err)
+	}
+}
+
 // TestSettleRebuiltRecordUnreadableP334: a rebuilt quarantined server whose
 // promote record cannot be read stays quarantined with both records and says
 // P334; after the file is moved the same settle ends the quarantine.
