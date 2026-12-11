@@ -743,3 +743,43 @@ func TestRequestSlotsFreedWhenAnswerCannotBeWritten(t *testing.T) {
 	r.let(maxRequests)
 	second.responses(maxRequests)
 }
+
+// countHandler counts the warnings logged with a given message.
+type countHandler struct {
+	slog.Handler
+	n *atomic.Int32
+}
+
+func (h countHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Level == slog.LevelWarn && r.Message == "dropping malformed message from panel" {
+		h.n.Add(1)
+	}
+	return nil
+}
+func (h countHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+// TestMalformedWarningRateLimited (AG-8): a flood of malformed frames costs
+// one warning per busyWarnEvery, like the busy warning, and the session
+// keeps reading.
+func TestMalformedWarningRateLimited(t *testing.T) {
+	var warned atomic.Int32
+	reg := commands.NewRegistry()
+	reg.Register("echo", func(context.Context, json.RawMessage) (any, error) { return "ok", nil })
+	a := New(config.Config{}, reg, slog.New(countHandler{slog.DiscardHandler, &warned}))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, _ := newFakePanel(t).connect(t, ctx, a)
+	defer close(c.ended)
+	for range 50 {
+		if err := c.ws.Write(ctx, websocket.MessageText, []byte("{not json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.send("sync", "echo", nil)
+	if resp := c.answer("sync"); resp.Error != nil {
+		t.Fatalf("echo after the flood: %+v", resp)
+	}
+	if n := warned.Load(); n != 1 {
+		t.Fatalf("%d malformed-message warnings for 50 frames, want 1", n)
+	}
+}

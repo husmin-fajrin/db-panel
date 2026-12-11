@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/config"
 	"github.com/husmin-fajrin/db-panel/internal/pki"
@@ -31,7 +32,38 @@ import (
 const (
 	pairTimeout      = 30 * time.Second
 	pairResponseSize = 1 << 20
+	// maxPanelText is the panel's own limit for an agent's reason text
+	// (maxAgentReason in the panel's monitor package), here applied to the
+	// panel's words.
+	maxPanelText = 300
 )
+
+// panelText is text from the panel as data for a message to the operator.
+// Invalid UTF-8 is dropped; control, space and format characters (escape
+// sequences, newlines, bidi overrides) become single spaces; it is cut at
+// limit characters. Same rule as the panel's agentText; kept local because
+// the agent does not import the panel.
+func panelText(s string, limit int) string {
+	var b strings.Builder
+	n, gap := 0, false
+	for _, r := range strings.ToValidUTF8(s, "") {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			gap = b.Len() > 0
+			continue
+		}
+		if n == limit {
+			b.WriteString("…")
+			break
+		}
+		if gap {
+			b.WriteByte(' ')
+			gap = false
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
+}
 
 // PairOptions pin the panel and what its pairing answer may not choose by
 // itself. All come from the install script, whose hash the operator checked
@@ -150,9 +182,9 @@ func Pair(ctx context.Context, panelURL, token, dir string, client *http.Client,
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
-			return config.Config{}, fmt.Errorf("panel menjawab %s: %s", resp.Status, e.Error)
+			return config.Config{}, fmt.Errorf("panel menjawab %s: %s", panelText(resp.Status, maxPanelText), panelText(e.Error, maxPanelText))
 		}
-		return config.Config{}, fmt.Errorf("panel menjawab %s", resp.Status)
+		return config.Config{}, fmt.Errorf("panel menjawab %s", panelText(resp.Status, maxPanelText))
 	}
 
 	var pr proto.PairResponse

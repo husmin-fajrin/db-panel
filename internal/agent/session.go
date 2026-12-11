@@ -22,8 +22,8 @@ const (
 	// requestDrain bounds how long a closing session waits for running
 	// commands (whose ctx is already cancelled) before it returns anyway.
 	requestDrain = 2 * time.Second
-	// busyWarnEvery bounds the warnings about requests answered busy to
-	// one per session per interval.
+	// busyWarnEvery bounds the warnings about requests answered busy, and
+	// about malformed messages, to one of each per session per interval.
 	busyWarnEvery = time.Minute
 )
 
@@ -95,7 +95,7 @@ func (a *Agent) serve(ctx context.Context, ws *websocket.Conn) error {
 	a.setSession(s)
 	defer a.setSession(nil)
 
-	var lastBusyWarn time.Time // read loop only
+	var lastBusyWarn, lastMalformedWarn time.Time // read loop only
 	for {
 		_, data, err := ws.Read(context.Background())
 		if err != nil {
@@ -103,7 +103,10 @@ func (a *Agent) serve(ctx context.Context, ws *websocket.Conn) error {
 		}
 		env, err := proto.Decode(data)
 		if err != nil {
-			a.logger.Warn("dropping malformed message from panel", "err", err)
+			if now := time.Now(); now.Sub(lastMalformedWarn) >= busyWarnEvery {
+				lastMalformedWarn = now
+				a.logger.Warn("dropping malformed message from panel", "err", err)
+			}
 			continue
 		}
 		if env.Kind != proto.KindRequest {

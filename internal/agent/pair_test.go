@@ -2,13 +2,18 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+	"unicode"
 
 	"github.com/husmin-fajrin/db-panel/internal/pki"
 )
@@ -97,5 +102,68 @@ func TestPairOverHTTPSWithPin(t *testing.T) {
 	_, err = Pair(context.Background(), plain.URL, "AAAAA-BBBBB-CCCCC", t.TempDir(), nil, PairOptions{WebPin: pin})
 	if err == nil || !strings.Contains(err.Error(), "https") || reached.Load() != 1 {
 		t.Fatalf("Pair with a pin over http: err = %v, requests %d", err, reached.Load())
+	}
+}
+
+// pairError pairs against a panel answering with the given raw HTTP
+// response and returns the error text.
+func pairError(t *testing.T, raw string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		buf := make([]byte, 4096)
+		_, _ = c.Read(buf)
+		_, _ = c.Write([]byte(raw))
+	}()
+	_, err = Pair(context.Background(), "http://"+ln.Addr().String(), "AAAAA-BBBBB-CCCCC", t.TempDir(), nil, PairOptions{})
+	if err == nil {
+		t.Fatal("Pair succeeded")
+	}
+	return err.Error()
+}
+
+func rawJSON(status, body string) string {
+	return "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
+		strconv.Itoa(len(body)) + "\r\n\r\n" + body
+}
+
+// TestPairStripsControlAndBidi (AG-5): control and bidi characters in the
+// panel's error text and status line do not reach the operator's terminal.
+func TestPairStripsControlAndBidi(t *testing.T) {
+	body, _ := json.Marshal(map[string]string{"error": "buruk\x1b[31m\n‮terbalik⁦ \x07selesai"})
+	got := pairError(t, rawJSON("500 Rusak‮\x1b[2J\tstatus", string(body)))
+	for _, r := range got {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			t.Fatalf("error text keeps %U: %q", r, got)
+		}
+	}
+	for _, want := range []string{"500 Rusak", "status", "buruk", "terbalik", "selesai"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("error text lost %q: %q", want, got)
+		}
+	}
+}
+
+// TestPairCutsLongText (AG-5): the panel's words are cut at the panel's own
+// limit for agent text, in the error text and in the status line.
+func TestPairCutsLongText(t *testing.T) {
+	long := strings.Repeat("a", 5000)
+	body, _ := json.Marshal(map[string]string{"error": long})
+	got := pairError(t, rawJSON("500 "+long, string(body)))
+	if n := len([]rune(got)); n > 2*maxPanelText+200 {
+		t.Fatalf("error text has %d characters", n)
+	}
+	if strings.Contains(got, strings.Repeat("a", maxPanelText+1)) {
+		t.Fatal("a panel text was not cut at maxPanelText")
 	}
 }
