@@ -1481,16 +1481,28 @@ Status replika, dalam kata sederhana:
 | Sinkron | replikasi berjalan dan mengikuti master |
 | Mengejar | dinilai Sinkron (di bawah ambang), tetapi masih ada transaksi master yang belum dijalankan; tampil bersama "tertinggal N transaksi". Peringatan, Telegram, dan ringkasan mingguan tetap menyebutnya Sinkron |
 | Ketinggalan | replikasi berjalan tetapi tertinggal dari master (bawaan: 60 detik atau lebih) |
-| Terputus | replika tidak tersambung ke master; MySQL mencoba menyambung sendiri (merah setelah 3 menit) |
+| Terputus | replika tidak tersambung ke master dan penerimanya (thread IO) berstatus Connecting; MySQL mencoba menyambung sendiri (merah setelah 3 menit). Status ini juga tampil sementara dengan keterangan "Penerima replikasi (thread IO) belum berjalan; diperiksa lagi" (kuning, tanpa janji menyambung sendiri) bila penerimanya terbaca berhenti tanpa error: selama satu menit pertama, dan selama langkah "Jadikan master baru" dari promote untuk replika itu |
 | Dihentikan | replikasi dihentikan lewat panel (**Stop replika**) |
 | Ditahan sesudah promote batal | agent menahan replikasi sesudah promote ke server ini dibatalkan, sampai agent membuktikan server ini tidak memuat transaksi sendiri; halaman replika menyebut jalan keluarnya (panduan "Replika yang ditahan sesudah promote batal") |
-| Berhenti (di luar panel) | replikasi berhenti tanpa lewat panel, misalnya ada yang menjalankan `STOP REPLICA` |
+| Berhenti (di luar panel) | replikasi berhenti tanpa lewat panel, misalnya ada yang menjalankan `STOP REPLICA`. Juga bila hanya penerimanya (thread IO) yang berhenti tanpa error (keterangannya "Penerima replikasi (thread IO) berhenti tanpa lewat panel"): MySQL tidak menyalakan lagi penerima yang berhenti, jadi ini tidak sembuh sendiri. Statusnya baru begini sesudah satu menit (sebelumnya Terputus, lihat di atas); jalan keluarnya **Start replika** (lihat "Kontrol replika") |
 | Berhenti | replikasi berhenti karena error; panel menyebut nomor error, artinya, dan sarannya |
 | Tidak terjangkau | MySQL di replika tidak menjawab |
 | Agent offline | agent tidak terhubung ke panel, atau laporannya terlambat |
 | Menunggu laporan pertama | agent baru tersambung lagi setelah offline; laporan lama tidak dinilai sampai laporan baru masuk (paling lama selama batas laporan terlambat, sesudah itu Agent offline lagi); peringatan agent offline baru ditutup oleh laporan itu, dan promote master dalam status ini dianggap darurat |
 | Agent perlu dimutakhirkan | agent versi lama yang belum bisa memantau (lihat "Pembaruan") |
 | Belum siap | replika sedang dibuat atau disync ulang, atau pembuatannya gagal |
+
+Peringatan mengikuti statusnya. **Replika berhenti** dibuka oleh Berhenti,
+Berhenti (di luar panel) dan Ditahan sesudah promote batal; untuk penerima
+yang berhenti sendiri tanpa error itu artinya sesudah satu menit, bukan
+seketika. **Replika terputus** hanya dibuka untuk penerima yang berstatus
+Connecting yang lebih dari 3 menit (bawaan) tidak tersambung; penerima yang berhenti
+tidak pernah membukanya, dan peringatan itu yang sudah terbuka ditutup begitu
+penerimanya terbaca berhenti (peringatan Replika berhenti menggantikannya).
+Selama langkah "Jadikan master baru" dari sebuah promote berjalan (paling
+lama sekitar 12 menit sejak langkah itu mulai), penerima replika yang sedang
+dipromosikan itu sendiri tidak membuka peringatan, karena promote
+menghentikannya sebentar; replika lain tidak diberi kelonggaran itu.
 
 Penanda merah **Kunci terlepas** tampil di samping status apa pun bila
 `super_read_only` di replika mati: aplikasi bisa menulis langsung ke
@@ -1561,8 +1573,10 @@ ulang, Buat replika), panel langsung meminta laporan baru dari agent dan
 menilai statusnya lagi hanya dari laporan yang diambil sesudah perubahan
 itu, jadi laporan lama tidak memicu peringatan palsu.
 
-**Kecepatan.** Replika yang berhenti terlihat di panel dan dikirim ke
-Telegram dalam waktu kurang dari 30 detik; master yang tumbang dalam
+**Kecepatan.** Replika yang berhenti (kedua thread, atau dengan error)
+terlihat di panel dan dikirim ke Telegram dalam waktu kurang dari 30 detik;
+penerima yang berhenti sendiri tanpa error butuh sekitar satu menit lebih
+lama sebelum disebut Berhenti (di luar panel); master yang tumbang dalam
 sekitar 1 menit. Interval, ambang, dan batas waktu itu bisa diubah di
 **Pengaturan > Ambang dan interval** (interval pemeriksaan 10 sampai 300
 detik, di panel dan di agent; nilai lebih besar yang tersimpan dari versi
@@ -1880,7 +1894,11 @@ tidak memintanya lagi." Lihat "Keamanan".
   ulang. **Stop replika** meminta konfirmasi: "Hentikan replikasi di
   <server>? Lag membesar sampai replikasi dijalankan lagi; data yang masuk
   ke master sesudah ini tidak ada di replika ini." dengan kata sandi panel
-  bila 10 menit di atas sudah lewat. **Start replika** tidak memintanya.
+  bila 10 menit di atas sudah lewat. **Start replika** tidak memintanya. Ia
+  juga tampil bila replikasi berhenti di luar panel (**Berhenti (di luar
+  panel)**, termasuk penerima yang berhenti sendiri tanpa error, sesudah
+  satu menit itu) atau karena error, dan bila replika ditahan; di keadaan
+  itu **Stop replika** tidak tampil.
 - **Kunci kembali** (saat **Kunci terlepas**): menyalakan lagi
   `super_read_only`. Bila ada yang sempat menulis ke replika, isinya bisa
   berbeda dari master; pertimbangkan **Resync ulang**.
@@ -3732,8 +3750,8 @@ panel). Dua penolakan bersumber dari akun itu. Pertama, master tanpa akun
 dengan "tanda kunci promote untuk kandidat <host:port> tidak bisa dipasang di
 MySQL server ini (<sebab>); master tidak dikunci", dan tidak ada yang
 dikunci. Kedua, kandidat menolak membaca tanda bila MySQL di master lama
-menerima login itu sebagai akun lain (misalnya baris akun anonim `''@'<host>'`
-yang lebih spesifik daripada `dbpanel_repl@'%'`): kalimatnya "tanda kunci
+menerima login itu sebagai akun lain (hasil `SELECT CURRENT_USER()` pada login
+itu bukan `dbpanel_repl`): kalimatnya "tanda kunci
 promote di master lama <host:port> tidak bisa dibaca (dibaca dengan akun
 <akun>, bukan dbpanel_repl); promote ditolak dan tidak ada yang diubah di
 server ini. Bila ini berulang, periksa agent dan MySQL di master lama itu;
@@ -3750,8 +3768,16 @@ Layar promote menampilkan, untuk tiap replika: status, lag, posisi
 terhadap master, antrean terapan ("semua diterima, 2 belum diterapkan;
 akan diterapkan sebelum promote"), cakupan database, kesegaran laporan,
 tanda **Paling mutakhir**, dan alasan bila replika tidak bisa dipilih
-(Dihentikan, Berhenti dengan error, Agent offline, data tidak segar, atau
-mempunyai transaksi di luar master). Pilihan bawaan adalah replika lengkap
+(Dihentikan, Berhenti dengan error, Dihentikan di luar panel, Agent offline,
+data tidak segar, atau mempunyai transaksi di luar master). "Dihentikan di
+luar panel" juga dipakai untuk replika yang penerimanya (thread IO) terbaca
+berhenti, sejak laporan pertama, juga selagi barisnya masih tampil Terputus
+dalam satu menit pertama itu (**Start replika** di halaman replikanya
+jalan keluarnya, sesudah satu menit). Pada promote darurat, replika yang
+ditahan dan satu-satunya replika terdaftar tetap bisa ditawarkan (aturan
+lainnya tetap berlaku) walau tanda
+"dihentikan lewat panel" di barisnya masih menyala; tanda itu ketinggalan,
+karena replika yang ditahan tidak bisa dihentikan dari panel. Pilihan bawaan adalah replika lengkap
 yang paling mutakhir.
 
 Pada promote darurat posisi dihitung dari laporan terakhir master. Bila
@@ -5607,7 +5633,7 @@ padahal tidak ada promote yang berjalan atau baru selesai.
    dikarantina dan kuncinya tetap terpasang: perbaiki sebab di dalam kurung
    bila Anda bisa lalu jalankan `set-role master` sekali lagi, atau ikuti
    panduan "Melepas kunci master lama dengan tangan". Bila perintah meminta
-   "Jalankan perintah ini lagi", jalankan `set-role master` sekali lagi.
+   "Jalankan perintah ini lagi", jalankan `set-role master` sekali lagi. Bila perintah menulis "Peran sudah diubah, tetapi tanda kunci promote …", perannya sudah berubah tetapi tanda kunci promote di MySQL belum diganti: kalimat itu menyebut kapan agent memeriksanya lagi, dan sampai itu beres server itu belum aman dipakai sebagai master, jadi jangan jalankan langkah 6 dulu.
 6. Bila "Peran dipin" `master` tetapi MySQL masih baca-saja (misalnya
    dikunci dengan `lock-master`, atau sesudah langkah 3 sampai 5), buka
    hanya bila server ini memang dipakai aplikasi sebagai master dan master
@@ -5622,7 +5648,7 @@ padahal tidak ada promote yang berjalan atau baru selesai.
    "Server ini dikunci untuk promote kandidat …", master ini dikunci oleh
    promote terencana dan panduan ini bukan untuknya: tekan Enter saja
    (membatalkan), lalu pakai **Buka kunci promote** (lihat "Promote" di
-   README). Dengan agent 0.2.0 atau lebih lama, `unlock-master` tidak
+   README). Bila perintah bertanya "Tanda "sedang membuka kunci" di MySQL server ini dipegang sambungan lain …", ada perintah lain yang sedang membuka kunci server ini: tekan Enter saja (membatalkan) dan jalankan lagi sebentar lagi. Dengan agent 0.2.0 atau lebih lama, `unlock-master` tidak
    menghapus `read_only` yang disimpan karantina, jadi MySQL baca-saja lagi
    setelah restart; lihat langkah 4 "Menjadi master lagi" di panduan
    "Memakai lagi server yang dihapus saat masih dikarantina".
