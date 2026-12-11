@@ -114,6 +114,18 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		if p.On && d.pins != nil && d.pins.Role() == roleReplica {
 			beforeLock = d.relockHold
 		}
+		// Opening a master's writes never races the agent's own opening of
+		// a promote lock (AG-2): promoteMu, the unlock sign, the lock
+		// file's flock, a re-read of the lock, then the opening.
+		if !p.On && !checkSource {
+			if err := d.openMasterWrites(ctx, h); err != nil {
+				return nil, err
+			}
+			if d.Logger != nil {
+				d.Logger.Info("mysql read-only set", "on", p.On)
+			}
+			return nil, nil
+		}
 		warning, err := setReadOnlyWith(ctx, h, p.On, checkSource, beforeLock)
 		if err != nil {
 			return nil, err

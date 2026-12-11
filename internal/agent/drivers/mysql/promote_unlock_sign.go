@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -13,6 +14,47 @@ import (
 // openUnderSign. Lock order: promoteMu, then the sign, then the lock
 // file's flock; nothing that holds the flock waits for a sign (a sign is
 // only ever taken with GET_LOCK(sign, 0)).
+
+// textSetReadOnlySignHeld is P311 (design AG-2): mysql.setReadOnly{on:false}
+// on a master found the unlock sign held by another connection (%d).
+const textSetReadOnlySignHeld = `tanda "sedang membuka kunci" di MySQL server ini dipegang sambungan lain (id %d): agent sedang membuka kunci promote-nya sendiri, atau sambungan lain memakai nama itu; MySQL tidak dibuka. Coba lagi sebentar lagi; bila tetap ditolak, jalankan di server ini: sudo dbpanel agent unlock-master`
+
+// openMasterWrites is mysql.setReadOnly{on:false} on a pinned master: in
+// the lock order of openUnderSign it takes promoteMu, the unlock sign
+// (never waiting; held by another connection is P311), the lock file's
+// flock, reads the lock again (a lock that stands is the existing lock
+// refusal) and opens on the session that holds the sign. With no lock and
+// the sign free it opens as it always did.
+func (d *Driver) openMasterWrites(ctx context.Context, h Host) error {
+	d.promoteMu.Lock()
+	defer d.promoteMu.Unlock()
+	s, err := takeSign(ctx, h, signPromoteUnlock)
+	if held, ok := errors.AsType[signHeldError](err); ok {
+		return &commands.ParamError{Msg: fmt.Sprintf(textSetReadOnlySignHeld, held.Holder)}
+	}
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	guardRaceHook("setro-before-flock")
+	unflock, err := d.pins.flockLock()
+	if err != nil {
+		return err
+	}
+	defer unflock()
+	l, locked, err := d.pins.ReadLock()
+	if err != nil {
+		return &commands.ParamError{Msg: fmt.Sprintf("kunci promosi tidak bisa dibaca, perintah mysql.setReadOnly ditolak: %v", err)}
+	}
+	if locked {
+		return lockRefusal(l)
+	}
+	// On its own context, as openAndRemove: a cancel never stops the
+	// opening half way.
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
+	defer cancel()
+	return OpenWrites(uctx, flagExec(s.Conn()))
+}
 
 // textCandidateOpening is P132 (design D3): the candidate's (or a listed
 // replica's) open sign reads held. who is "kandidat" or "replika", key

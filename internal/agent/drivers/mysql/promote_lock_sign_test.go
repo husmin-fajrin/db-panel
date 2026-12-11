@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -763,5 +765,139 @@ func TestUnlockPromoteWritesNobodyAfterRealLock(t *testing.T) {
 	}
 	if got := pinFile(t, m.dir, mysql.LockFile); got != "" {
 		t.Errorf("lock file = %q after the unlock", got)
+	}
+}
+
+// openRig is a lock rig whose lock file is removed: a pinned master, both
+// flags ON (stored), no promote lock, for mysql.setReadOnly{on:false}.
+func openRig(t *testing.T) *lockRig {
+	t.Helper()
+	r := newLockRig(t, guardCandidateKey)
+	if err := os.Remove(filepath.Join(r.dir, mysql.LockFile)); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// TestSetReadOnlyOffTakesSignAndFlock (AG-2): mysql.setReadOnly{on:false}
+// on a master takes promoteMu, then the unlock sign (without waiting), then
+// the lock file's flock, and opens on the sign's session; a plain open
+// leaves the sign free and both flags OFF.
+func TestSetReadOnlyOffTakesSignAndFlock(t *testing.T) {
+	r := openRig(t)
+	flock, err := mysql.HoldLockFlock(r.d.Pins())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	releaseFlock := func() { once.Do(flock) }
+	defer releaseFlock()
+	release, err := r.d.ConfigureMayLift() // holds promoteMu until release
+	if err != nil {
+		t.Fatal(err)
+	}
+	var promoteMuReleased sync.Once
+	releaseMu := func() { promoteMuReleased.Do(release) }
+	defer releaseMu()
+
+	done := make(chan proto.Response, 1)
+	go func() { done <- r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false}) }()
+	waitNot := func(what string) {
+		t.Helper()
+		select {
+		case resp := <-done:
+			t.Fatalf("setReadOnly off finished while %s: %+v", what, resp)
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
+	// promoteMu first: nothing is taken while it is held elsewhere.
+	waitNot("promoteMu is held")
+	if h := signHolderOf(t, r.db, mysql.SignPromoteUnlock); h != 0 {
+		t.Errorf("unlock sign held (id %d) before promoteMu was had", h)
+	}
+	releaseMu()
+	// Then the sign, then the flock: with the flock held elsewhere the
+	// command waits on it, already holding the sign.
+	deadline := time.Now().Add(20 * time.Second)
+	for signHolderOf(t, r.db, mysql.SignPromoteUnlock) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the unlock sign was never taken while the flock was held elsewhere")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	waitNot("the lock file's flock is held")
+	if sro, ro := readOnly(t, r.db); !sro || !ro {
+		t.Errorf("opened (super_read_only=%v read_only=%v) before the flock was had", sro, ro)
+	}
+	releaseFlock()
+	select {
+	case resp := <-done:
+		if !resp.OK {
+			t.Fatalf("setReadOnly off = %+v", resp.Error)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("setReadOnly off did not finish after the flock was released")
+	}
+	if sro, ro := readOnly(t, r.db); sro || ro {
+		t.Errorf("super_read_only=%v read_only=%v, want both OFF", sro, ro)
+	}
+	if h := signHolderOf(t, r.db, mysql.SignPromoteUnlock); h != 0 {
+		t.Errorf("unlock sign still held (id %d) after the command", h)
+	}
+}
+
+// TestSetReadOnlyOffSignHeldP311 (AG-2): the unlock sign held by another
+// connection refuses with P311 naming the holder; MySQL stays closed; once
+// the sign is free the command opens.
+func TestSetReadOnlyOffSignHeldP311(t *testing.T) {
+	r := openRig(t)
+	id, release := holdSignUntil(t, r.db, mysql.SignPromoteUnlock)
+	want := fmt.Sprintf("tanda \"sedang membuka kunci\" di MySQL server ini dipegang sambungan lain (id %d): agent sedang membuka kunci promote-nya sendiri, "+
+		"atau sambungan lain memakai nama itu; MySQL tidak dibuka. Coba lagi sebentar lagi; bila tetap ditolak, jalankan di server ini: "+
+		"sudo dbpanel agent unlock-master", id)
+	resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false})
+	if resp.OK || resp.Error == nil || resp.Error.Message != want {
+		t.Fatalf("setReadOnly off with the sign held = %+v, want refused with %q", resp, want)
+	}
+	if resp.Error.Code != proto.CodeBadParams {
+		t.Errorf("code = %q, want %q", resp.Error.Code, proto.CodeBadParams)
+	}
+	if sro, ro := readOnly(t, r.db); !sro || !ro {
+		t.Errorf("super_read_only=%v read_only=%v, want both still ON", sro, ro)
+	}
+	release()
+	if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false}); !resp.OK {
+		t.Fatalf("setReadOnly off once the sign is free = %+v", resp.Error)
+	}
+	if sro, ro := readOnly(t, r.db); sro || ro {
+		t.Errorf("super_read_only=%v read_only=%v, want both OFF", sro, ro)
+	}
+}
+
+// TestSetReadOnlyOffLockAppearedRefuses (AG-2): a lock written after the
+// command was allowed but before it holds the flock is found by the
+// re-read: the existing lock refusal, nothing opened, the sign given up.
+func TestSetReadOnlyOffLockAppearedRefuses(t *testing.T) {
+	r := openRig(t)
+	dl := time.Now().Add(time.Hour)
+	restore := mysql.SetGuardRaceHook(func(stage string) {
+		if stage == "setro-before-flock" {
+			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: dl}); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	defer restore()
+	resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false})
+	wantRefused(t, "setReadOnly off with a lock that appeared", resp,
+		"server ini dikunci untuk promosi (kandidat "+guardCandidateKey, "perintah mysql.setReadOnly{off} ditolak")
+	if sro, ro := readOnly(t, r.db); !sro || !ro {
+		t.Errorf("super_read_only=%v read_only=%v, want both still ON", sro, ro)
+	}
+	if got := pinFile(t, r.dir, mysql.LockFile); got == "" {
+		t.Error("the lock file was removed")
+	}
+	if h := signHolderOf(t, r.db, mysql.SignPromoteUnlock); h != 0 {
+		t.Errorf("unlock sign still held (id %d)", h)
 	}
 }
