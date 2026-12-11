@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.97 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.98 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -123,6 +123,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.95 | C9 | Tes ujung-ke-ujung tanda kunci promote lewat panel dengan MySQL sungguhan (12 tes; hanya tes, produk tidak berubah) |
 | 0.2.96 | C9b | Tombol Teruskan promote kini menuntaskan promote walau master lama sudah dikarantina (sebelumnya ditolak baris Pin master) |
 | 0.2.97 | C10 | README: catatan Pembaruan untuk tanda kunci promote dan penjelasan semua pesan baru beserta langkahnya |
+| 0.2.98 | C13 | Pemasangan agent: teks dan alamat kiriman panel dibersihkan/ditolak sebelum tampil di terminal root; peringatan pesan rusak dibatasi lajunya |
 
 ## 0.2.0 dan sebelumnya
 
