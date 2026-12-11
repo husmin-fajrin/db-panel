@@ -1000,6 +1000,11 @@ func cliDB(dir string, f func(ctx context.Context, db *sql.DB) error) error {
 // no candidate is never lifted automatically, whatever its deadline.
 const cliLockFor = 24 * time.Hour
 
+// lockMasterBetweenHolds runs in lock-master between its hold of the lock
+// file's flock (the marker step) and the one that writes its lock file;
+// tests replace it to put a candidate's lock between the two.
+var lockMasterBetweenHolds = func() {}
+
 // mainLockMaster is "agent lock-master": root makes MySQL read-only, also
 // across restarts, and writes the promote lock with no candidate
 // (mysql.CLILockCandidate), so the panel cannot make it writable again.
@@ -1009,19 +1014,38 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	p, _ := mysql.LoadPins(dir) // the lock does not depend on the role or source pins
+	// An early read, outside the flock, so that a lock that stands is refused
+	// with no MySQL connection; the read that counts is the one under the
+	// flock below.
 	if l, locked, err := p.ReadLock(); err != nil {
 		fmt.Fprintf(stderr, "kunci promosi tidak bisa dibaca: %v\n", err)
 		return 1
 	} else if locked {
-		fmt.Fprintf(stderr, "master sudah dikunci (kandidat %s, sampai %s); buka dulu dengan: sudo dbpanel agent unlock-master\n",
-			l.Candidate, l.Deadline.Local().Format(time.RFC3339))
+		lockMasterRefuse(stderr, l)
 		return 1
 	}
-	// mysql.LockWrites, as the promote lock: both flags ON and persisted.
-	// A failure of its second statement leaves MySQL locked (now and
-	// after a restart): it is said, and the lock file is still written.
-	var warnErr error
+	// One hold of the lock file's flock: the lock is read again, and when
+	// none stands the promote lock marker becomes dbp-nobody, so that a
+	// marker copied or left by hand never names a candidate under this lock
+	// (mysql.LockMasterMarker; it lifts super_read_only through the lift
+	// gate only when it is ON already, read_only stays ON). A lock that
+	// stands now keeps the marker, the flags and the lock. A marker that
+	// cannot be written never stops the lock: it is said once the lock is
+	// taken (P317, P345).
+	//
+	// mysql.LockWrites, as the promote lock: both flags ON and persisted. A
+	// failure of its second statement leaves MySQL locked (now and after a
+	// restart): it is said, and the lock file is still written.
+	var (
+		warnErr, markErr, readErr error
+		standing                  mysql.PromoteLock
+		stands                    bool
+	)
 	err := cliDB(dir, func(ctx context.Context, db *sql.DB) error {
+		standing, stands, readErr, markErr = mysql.LockMasterMarker(ctx, db, p, cliLiftLock)
+		if stands || readErr != nil {
+			return nil
+		}
 		locked, err := mysql.LockWrites(ctx, db)
 		if locked {
 			warnErr = err
@@ -1033,12 +1057,22 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gagal mengunci MySQL: %v\n", err)
 		return 1
 	}
+	if readErr != nil {
+		fmt.Fprintf(stderr, "kunci promosi tidak bisa dibaca: %v\n", readErr)
+		return 1
+	}
+	if stands {
+		lockMasterRefuse(stderr, standing)
+		return 1
+	}
 	if warnErr != nil {
 		fmt.Fprintf(stderr, "Perhatian: %v\n", warnErr)
 	}
-	// The check above and this write are not one step: write only when
-	// no lock appeared meanwhile (a planned promotion's), under the lock
-	// file's flock (FR-14).
+	// The hold above and this write are not one step: write only when no
+	// lock appeared meanwhile (a planned promotion's), under the lock
+	// file's flock (FR-14). A lock that did keeps its marker, which
+	// lockForPromote wrote under that flock; this command never touches it.
+	lockMasterBetweenHolds()
 	l, written, err := p.WriteLockIfNone(mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: time.Now().Add(cliLockFor)})
 	if err != nil {
 		fmt.Fprintf(stderr, "MySQL sudah read-only, tetapi kunci promosi gagal ditulis: %v\n", err)
@@ -1050,8 +1084,47 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintln(stdout, "master dikunci (super_read_only, juga setelah restart); buka dengan: sudo dbpanel agent unlock-master")
+	if markErr != nil {
+		// P317 names unlock-master, so only where unlock-master opens this
+		// lock: a server pinned master, or unassigned (a lock-master lock);
+		// a replica, a quarantined server or unreadable pins are refused by
+		// it, and P345 stops before that sentence.
+		if role, rerr := p.RoleErr(); rerr == nil && (role == "master" || role == "unassigned") {
+			fmt.Fprintf(stderr, lockMasterMarkerWarn+"\n", markErr)
+		} else {
+			fmt.Fprintf(stderr, lockMasterMarkerWarnNoExit+"\n", markErr)
+		}
+	}
 	return 0
 }
+
+// lockMasterRefuse is the refusal of lock-master under a promote lock that
+// stands.
+func lockMasterRefuse(stderr io.Writer, l mysql.PromoteLock) {
+	fmt.Fprintf(stderr, "master sudah dikunci (kandidat %s, sampai %s); buka dulu dengan: sudo dbpanel agent unlock-master\n",
+		l.Candidate, l.Deadline.Local().Format(time.RFC3339))
+}
+
+const (
+	// lockMasterMarkerWarn is P317: lock-master took its lock, but the
+	// promote lock marker could not be replaced with dbp-nobody (the cause).
+	// Printed only after the lock is written and only where unlock-master
+	// opens that lock.
+	lockMasterMarkerWarn = "Perhatian: tanda kunci promote di MySQL server ini tidak bisa dikosongkan (%v); kunci ini tetap dipasang. " +
+		"Selama kunci ini berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka tulis sebagai master baru. " +
+		"Buka kunci ini dengan sudo dbpanel agent unlock-master bila tidak lagi diperlukan."
+	// lockMasterMarkerWarnNoExit is P345 (not in the spec): P317 for a
+	// server pinned replica or quarantined (or whose pins cannot be read),
+	// where unlock-master refuses to open the lock, so its last sentence,
+	// which names that command, is left out.
+	lockMasterMarkerWarnNoExit = "Perhatian: tanda kunci promote di MySQL server ini tidak bisa dikosongkan (%v); kunci ini tetap dipasang. " +
+		"Selama kunci ini berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka tulis sebagai master baru."
+	// unlockMasterMarkerWarn is P316: unlock-master on a master opened
+	// writes and removed the lock, but the promote lock marker could not be
+	// replaced with dbp-nobody (the cause). Printed after the done message.
+	unlockMasterMarkerWarn = "Perhatian: tanda kunci promote di MySQL server ini tidak bisa dikosongkan (%v); server ini tetap bisa ditulis. " +
+		"Tanda itu diganti saat server ini dikunci lagi."
+)
 
 // parseUnlockMasterArgs parses "[--ya] [--dir DIR]" with no other argument.
 func parseUnlockMasterArgs(args []string, stderr io.Writer) (dir string, yes, ok bool) {
@@ -1161,7 +1234,7 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 	}
 	// mysql.OpenWrites, as every other unlock: both flags OFF and
 	// persisted. On a failure the lock file stays.
-	var clearErr, flagsErr error
+	var clearErr, flagsErr, markErr error
 	var ro, sro bool
 	err := cliDB(dir, func(ctx context.Context, db *sql.DB) error {
 		if err := mysql.OpenWrites(ctx, db); err != nil {
@@ -1171,6 +1244,12 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		if clearErr = p.ClearLock(); clearErr != nil || role != "master" {
 			return nil
 		}
+		// On a master, with the lock gone: the promote lock marker becomes
+		// dbp-nobody, under the lock file's flock and only while no lock
+		// stands (a lock taken meanwhile keeps its marker). Before the flags
+		// are read, so that what is said about them is the final state. Its
+		// error never changes the result: it is P316 after the done message.
+		markErr = mysql.UnlockMasterMarker(ctx, db, p, cliLiftLock)
 		// On a master the guard may have locked MySQL again between the
 		// open and the removal (Task 20a M1): it locks under the lock
 		// file's flock, which ClearLock took, so the flags read now are
@@ -1198,6 +1277,9 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		return 1
 	}
 	fmt.Fprintln(stdout, unlockMasterDone)
+	if markErr != nil {
+		fmt.Fprintf(stderr, unlockMasterMarkerWarn+"\n", markErr)
+	}
 	return 0
 }
 

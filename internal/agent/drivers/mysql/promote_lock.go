@@ -1655,15 +1655,44 @@ func (d *Driver) markNobodyIfUnlocked(ctx context.Context, db *sql.DB) error {
 // markNobodyIfUnlockedOpt is markNobodyIfUnlocked; with noLift it never
 // lifts super_read_only (the write fails with errMarkerNoLift when it is ON).
 func (d *Driver) markNobodyIfUnlockedOpt(ctx context.Context, db *sql.DB, noLift bool) error {
-	unflock, err := d.pins.flockLock()
+	_, _, readErr, err := markNobodyIfUnlockedFlock(ctx, db, d.pins, d.liftGate(), d.markLogf, noLift, false)
+	if readErr != nil {
+		return fmt.Errorf("berkas kunci promosi tidak terbaca, dbp-nobody tidak ditulis: %w", readErr)
+	}
+	return err
+}
+
+// markNobodyIfUnlockedFlock is the body of markNobodyIfUnlockedOpt for a
+// caller that has no Driver (root's lock-master and unlock-master): under
+// pins' flock it reads the lock file; a lock that stands is returned with
+// stands true and nothing written; a lock file that cannot be read is
+// readErr and nothing is written; else dbp-nobody is written through gate g.
+// err is the flock's or the write's. With cli, a server with no dbpanel_repl
+// account is the "nothing to clear" state: the privilege rows left for a dbp-
+// schema without an account are removed (clearOrphanMarkerRows), and when
+// there are none err is nil; rows that cannot be read or removed stay an
+// error, never "none".
+func markNobodyIfUnlockedFlock(ctx context.Context, db *sql.DB, pins *Pins, g *liftGate, logf func(level, format string, args ...any),
+	noLift, cli bool) (cur PromoteLock, stands bool, readErr, err error) {
+	unflock, err := pins.flockLock()
 	if err != nil {
-		return err
+		return PromoteLock{}, false, nil, err
 	}
 	defer unflock()
-	if _, stands, err := d.pins.ReadLock(); err != nil {
-		return fmt.Errorf("berkas kunci promosi tidak terbaca, dbp-nobody tidak ditulis: %w", err)
-	} else if stands {
-		return nil
+	cur, stands, rerr := pins.ReadLock()
+	if rerr != nil {
+		return PromoteLock{}, false, rerr, nil
 	}
-	return markPromoteFn(ctx, db, d.liftGate(), nobodyMarkerName, d.markLogf, noLift)
+	if stands {
+		return cur, true, nil, nil
+	}
+	err = markPromoteFn(ctx, db, g, nobodyMarkerName, logf, noLift)
+	if _, none := err.(errNoReplAccount); none && cli {
+		if err = clearOrphanMarkerRows(ctx, db, g, logf); err != nil {
+			if _, none := err.(errNoReplAccount); none {
+				err = nil
+			}
+		}
+	}
+	return PromoteLock{}, false, nil, err
 }
