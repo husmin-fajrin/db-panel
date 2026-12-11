@@ -228,6 +228,13 @@ atau sistem operasi ke Indonesia agar urutannya hari/bulan/tahun.
 Server database harus bisa menjangkau panel di port 8080 (unduhan dan
 pairing) dan 8443 (koneksi agent). Bila pairing gagal (token kedaluwarsa
 atau sudah dipakai), buat token baru dari halaman server lalu ulangi.
+Bila `dbpanel agent pair` berhenti dengan "alamat agent dari panel tidak
+valid; tidak ada yang disimpan di server ini. Token pairing ini sudah
+terpakai, jadi perintah yang sama akan ditolak. Bila server ini sudah
+pernah terpasang, agent lamanya sudah diputus dari panel dan sertifikatnya
+tidak diterima lagi. Buka halaman server ini di panel, klik Buat token baru,
+lalu jalankan perintah pemasangannya", ikuti kalimat itu: jangan ulangi
+perintah yang sama, karena tokennya sudah terpakai.
 Bila perintah pemasangan agent berhenti dengan "error: 429", panel sedang membatasi permintaan dari alamat itu. Tunggu satu menit, lalu jalankan lagi.
 Lihat juga panduan "Pemasangan agent berhenti".
 
@@ -842,10 +849,20 @@ benar. Kalimat akibatnya menurut perubahan:
   punya kanal replikasi, menyimpan `read_only` dan `super_read_only`
   keduanya ON, atau menjawab dengan galat (misalnya akun yang disimpan
   agent ditolak masuk, atau root lewat socket ditolak masuk di server yang
-  agent-nya belum menyimpan akun). Bila MySQL mati atau tidak menjawab
-  dalam 5 detik, perintah tidak bertanya. Jadi server baru yang akan
-  dijadikan master pun bisa bertanya; bacalah kalimatnya dan ketik `ya`
-  bila memang benar.
+  agent-nya belum menyimpan akun). Bila MySQL mati, tidak menjawab dalam 5
+  detik, atau belum terpasang di server itu, perintah tidak bertanya.
+  Bila MySQL server itu tidak bisa diperiksa sama sekali (agent belum
+  dipasangkan, berkas `agent.yaml` rusak, atau kunci kredensial agent
+  hilang padahal akun tersimpan masih ada), perintah menulis lebih dulu
+  satu baris: "MySQL server ini tidak bisa diperiksa (<sebab>), jadi tidak
+  diketahui apakah ia masih mengikuti master lain." Baris itu disusul
+  baris keadaan, kalimat akibat di atas, dan pertanyaannya. Baca
+  <sebab>nya. Bila server ini memang baru dan tidak mengikuti master
+  lain, ketik `ya`; bila ragu, jawab apa saja untuk membatalkan, perbaiki
+  sebabnya (misalnya pasangkan agent dulu), lalu jalankan lagi. `--ya`
+  melewati baris dan pertanyaannya. Jadi server baru yang akan dijadikan
+  master pun bisa bertanya; bacalah kalimatnya dan ketik `ya` bila memang
+  benar.
 
 Perubahan lain (misalnya `unassigned` ke `replica`, atau peran yang sama)
 tidak bertanya.
@@ -856,8 +873,16 @@ diikutinya dan apa yang dilepas (kunci start, penjagaan master lama), lalu
 pertanyaan yang sama. Bila berkas pin tidak bisa dibaca, server itu mungkin
 dikarantina, jadi perintah juga bertanya: baris pertamanya "Pin server ini
 tidak bisa dibaca (<sebab>); server ini mungkin dikarantina
-(quarantined)." (untuk `set-role quarantined` disusul kalimat akibat ke
-`quarantined` di atas).
+(quarantined)." Untuk `set-role quarantined` baris itu disusul kalimat
+akibat yang sedikit lain, karena peran server ini sebelumnya tidak
+diketahui: "Setelah perintah ini: dalam beberapa detik agent membuat MySQL
+server ini baca-saja (read-only) dan memasang kunci start; aplikasi tidak
+bisa menulis ke server ini, juga sesudah MySQL di-restart. Jalankan hanya
+di master lama, sesudah server lain menjadi master. Untuk membatalkan:
+kembalikan peran server ini seperti sebelumnya dengan sudo dbpanel agent
+set-role <peran>; jadikan master hanya bila server ini tidak mengikuti
+master lain." Sesudah `ya`, perintah menulis kalimat "Peran diperbarui. …"
+yang sama.
 
 Tambahkan `--ya` untuk melewati pertanyaan itu, misalnya di skrip. **Skrip
 yang memanggil `set-role` perlu menambah `--ya`**: tanpa itu perintah

@@ -328,12 +328,17 @@ func goConsts(t *testing.T, path string) (map[string]string, []string) {
 			return a + b, ok1 && ok2 && x.Op == token.ADD
 		case *ast.ParenExpr:
 			return eval(x.X)
+		case *ast.CallExpr:
+			// errors.New("text"): a text kept in an error variable.
+			if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "New" && len(x.Args) == 1 {
+				return eval(x.Args[0])
+			}
 		}
 		return "", false
 	}
 	for _, d := range f.Decls {
 		gd, ok := d.(*ast.GenDecl)
-		if !ok || gd.Tok != token.CONST {
+		if !ok || (gd.Tok != token.CONST && gd.Tok != token.VAR) {
 			continue
 		}
 		for _, spec := range gd.Specs {
@@ -775,7 +780,8 @@ var quotedTexts = map[string][]string{
 	"../orchestrator/controls.go": {"msgDeletePromoteUnfinished", "msgDeletePromoteCandidate", "msgDetachPromoteCandidate"},
 	"../../agent/cli.go": {"unlockStaleLockAsk", "unlockStaleLockDone", "unlockStaleLockYa", "unlockStaleLockFailed",
 		"unlockMasterRelocked", "unlockMasterFlagsUnread", "setRoleMarkerKept", "setRoleMarkerNoRecord", "lockMasterMarkerWarn",
-		"lockMasterMarkerWarnNoExit", "unlockMasterMarkerWarn"},
+		"lockMasterMarkerWarnNoExit", "unlockMasterMarkerWarn", "setRoleMySQLUnreadable", "setRoleUnreadableToQuarantined"},
+	"../../agent/pair.go":                              {"ErrBadAgentAddr"},
 	"../../agent/drivers/mysql/configure.go":           {"textConfigureStaleLock"},
 	"../../agent/drivers/mysql/sign.go":                {"textSignOpenHeld", "textSignOpenHeldAfterOpen", "textSignOpenHeldRestart", "textUnlockSignSeen", "textSignUnlockHeld"},
 	"../../agent/drivers/mysql/hold_release.go":        {"textHoldOwnWrites", "textHoldMasterUnread", "textHoldNoAccount", "textHoldNoChannel", "textHoldNotLocked", "textHoldPromotePending", "textHoldSetUnknown", "textHoldNoSourcePin", "textHoldStarterRefused"},

@@ -2227,7 +2227,7 @@ func pinnedRole(t *testing.T, dir string) string {
 }
 
 // stubNoMySQL makes the agent's MySQL unreachable for set-role (an
-// unassigned server's MySQL is then not asked) and stubs the start lock's
+// unassigned server to master is then asked with P314) and stubs the start lock's
 // layout.
 func stubNoMySQL(t *testing.T) {
 	t.Helper()
@@ -3914,5 +3914,20 @@ func TestSetRoleQuarantinedUnreadablePinP315(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "); server ini mungkin dikarantina (quarantined).\n"+textP315+"\n\n"+askText) ||
 		strings.Contains(out, textC2) || strings.Contains(out, "Server ini: ") {
 		t.Errorf("code %d, stdout %q, stderr %q; want P315 in place of C2", code, out, errOut)
+	}
+}
+
+// TestSetRoleMasterNoMysqldAsksNothing: a paired server with no MySQL
+// installed follows nothing, so unassigned to master neither asks nor
+// prints P314.
+func TestSetRoleMasterNoMysqldAsksNothing(t *testing.T) {
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return nil, mysql.ErrNoMysqld })
+	old := cliMySQLHost
+	cliMySQLHost = func(string) (mysql.Host, error) { return nil, mysql.ErrNoMysqld }
+	t.Cleanup(func() { cliMySQLHost = old })
+	dir := roleDir(t, "unassigned")
+	code, out, errOut := runSetRole("", "set-role", "master", "--dir", dir)
+	if code != 0 || pinnedRole(t, dir) != "master" || strings.Contains(out, "tidak bisa diperiksa") || strings.Contains(out, askText) {
+		t.Errorf("code %d, stdout %q, stderr %q, role %q; want 0, master, no P314, no question", code, out, errOut, pinnedRole(t, dir))
 	}
 }

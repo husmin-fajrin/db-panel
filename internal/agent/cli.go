@@ -447,9 +447,14 @@ func setRoleQuestion(was, role string, mysqlFollows bool) (consequence string, a
 // cannot be read, so it may follow one). A MySQL that is not running, does
 // not answer within the bound, or cannot be reached at all is false. When
 // cliMySQLHost itself fails (no config, no sealing key, no installation),
-// the server cannot be examined: hostErr is that error and follows false.
+// the server cannot be examined: hostErr is that error and follows false;
+// no installation at all (mysql.ErrNoMysqld) follows nothing and is no error.
 func cliMySQLFollows(dir string) (follows bool, hostErr error) {
 	h, err := cliMySQLHost(dir)
+	if errors.Is(err, mysql.ErrNoMysqld) {
+		// No MySQL installed: nothing to follow, nothing to ask.
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -586,7 +591,7 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 		}
 	} else if readErr != nil && role == "quarantined" && !yes {
 		// Pins that cannot be read may hide a live master (R46): asked
-		// with C2, the unreadable line in place of C1. Pins that became
+		// with P315 (C2 reworded), the unreadable line in place of C1. Pins that became
 		// readable meanwhile are a changed role.
 		if !askSetRole(in, stdout, fmt.Sprintf(setRoleUnreadable, readErr), setRoleUnreadableToQuarantined) {
 			fmt.Fprintln(stdout, setRoleCancelled)
