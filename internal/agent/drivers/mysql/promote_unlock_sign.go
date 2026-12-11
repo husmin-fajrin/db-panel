@@ -48,6 +48,16 @@ func (d *Driver) openMasterWrites(ctx context.Context, h Host) error {
 		return err
 	}
 	defer unflock()
+	// The role was checked in Allow, before promoteMu: a root set-role may
+	// have changed it since (AG2-7). Read again under the flock, as the
+	// lock is, and refuse with the role refusal Allow itself uses.
+	role, err := d.pins.roleErr()
+	if err != nil {
+		return &commands.ParamError{Msg: fmt.Sprintf("pin peran/sumber agent tidak bisa dipakai, perintah mysql.setReadOnly ditolak: %v", err)}
+	}
+	if role != roleMaster {
+		return roleRefusal(role, "mysql.setReadOnly", proto.ReadOnlyParams{On: false})
+	}
 	l, locked, err := d.pins.ReadLock()
 	if err != nil {
 		return &commands.ParamError{Msg: fmt.Sprintf("kunci promosi tidak bisa dibaca, perintah mysql.setReadOnly ditolak: %v", err)}

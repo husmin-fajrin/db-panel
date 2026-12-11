@@ -948,3 +948,32 @@ func TestSetReadOnlyOffLockAppearedRefuses(t *testing.T) {
 		t.Errorf("unlock sign still held (id %d)", h)
 	}
 }
+
+// TestSetReadOnlyOffRoleChangedRefuses (AG2-7): a root set-role between the
+// command's role check and the flock is found by the re-read under the
+// flock: the role refusal the check itself uses, nothing opened, the sign
+// given up.
+func TestSetReadOnlyOffRoleChangedRefuses(t *testing.T) {
+	for _, role := range []string{"replica", "quarantined", "unassigned"} {
+		t.Run(role, func(t *testing.T) {
+			r := openRig(t)
+			restore := mysql.SetGuardRaceHook(func(stage string) {
+				if stage == "setro-before-flock" {
+					if err := r.d.Pins().SetRole(role); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			defer restore()
+			resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false})
+			wantRefused(t, "setReadOnly off after the role changed to "+role, resp,
+				"server ini dipin sebagai "+role+"; perintah mysql.setReadOnly ditolak")
+			if sro, ro := readOnly(t, r.db); !sro || !ro {
+				t.Errorf("super_read_only=%v read_only=%v, want both still ON", sro, ro)
+			}
+			if h := signHolderOf(t, r.db, mysql.SignPromoteUnlock); h != 0 {
+				t.Errorf("unlock sign still held (id %d)", h)
+			}
+		})
+	}
+}
