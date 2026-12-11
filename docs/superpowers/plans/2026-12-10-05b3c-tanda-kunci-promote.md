@@ -452,6 +452,28 @@ Rules:
 - [ ] **Step 4: Keep the panel e2e green here, not later.** Run, one pattern per run under the flock, `TestE2ERootQuarantinesOpenedCandidate`, `TestE2ELockedCandidateWithoutChannelHasAnExit`, `TestE2EContinuePromoteWithCandidateWrites` in `./internal/panel/` with `-count=1 -timeout 9m`. A test that finished through the agent in a state of section 6 row 6 or 7 is changed in this task to take the root path its text names (P264 or P308), and the change is listed in the report.
 - [ ] **Step 5:** `graphify update .`; CHANGELOG row; commit `feat(agent): quarantine keeps the lock marker only for the candidate it read writable`.
 
+### Task C7b: No server keeps a lock marker its own agent did not write
+
+Added during execution (review of C7, ruling R203). Spec 5.3 item 5 and the 6.1 row "Bekas karantina, dibangun ulang → nobody", extended to every copy of a donor's accounts.
+
+**Files:**
+- Modify: `A/rebuild_load.go`, `A/dump.go`, `A/clone.go` (the end of a load when the server is not quarantined), `A/quarantine.go` (`settleMarkerStep`), `A/pins.go` / `internal/agent/cli.go` (`SetRole` from quarantined by root)
+- Test: `A/quarantine_marker_test.go`, `internal/agent/cli_test.go`
+
+**Interfaces:**
+- Consumes (C2): `readOwnMarker`, `markPromote`; (C7): `settleMarkerStep`, `markNobodyQuarantined`, the marker back-off.
+
+Rules:
+- A full dump or a clone copies the donor's `dbpanel_repl` grants, and with them the donor's marker. After every load that can copy accounts (first install of a replica, ordinary resync, rebuild; quarantined or not), the loaded server ends with `dbp-nobody` or no marker before the job reports success. The marker is read first; `dbp-nobody`, absent, or no `dbpanel_repl` account are left alone with no write and no lift; a lock marker or an unreadable marker is reset to `dbp-nobody` through the lift gate without the server ever being writable. A failed reset fails the job with a text that names a real exit (repeat the job; the server stays a non-writable replica), never a silent pass.
+- If the agent dies between the load and the reset, the next run of the same job, or the replica's regular guard round, performs it; state which, and test it.
+- Root `set-role` away from quarantined (to replica, master or unassigned) performs the same marker step first; on failure it prints the text and still follows the existing rule for whether the role changes (state which, and why that is safe).
+- When the `dbpanel_repl` account is absent, privilege rows for a `dbp-` schema left without an account (which a later `CREATE USER` would inherit) are treated as an unreadable marker, not as "no marker".
+
+- [ ] **Step 1: Failing tests:** `TestReplicaLoadEndsWithNoCopiedLockMarker` (full dump and clone of a never-quarantined replica whose donor carries a lock marker: end marker `dbp-nobody`, zero lifts when the donor carries `dbp-nobody`, the server never writable); `TestReplicaLoadMarkerResetFailureFailsJob`; `TestReplicaLoadDiedBeforeResetIsRepaired`; `TestRootSetRoleFromQuarantinedResetsMarker`; `TestOrphanMarkerRowsReadAsUnreadable`.
+- [ ] **Step 2: Implement.**
+- [ ] **Step 3:** Same → PASS; regression: rebuild (dump, clone), settle, quarantine-marker and set-role groups, split to stay under 9 minutes each.
+- [ ] **Step 4:** `graphify update .`; commit `feat(agent): a loaded server never keeps a lock marker copied from its donor`.
+
 ### Task C8: CLI `lock-master` and `unlock-master` write `dbp-nobody`
 
 Spec 5.3 items 6, 7; 5.5 S4; texts P316, P317.
