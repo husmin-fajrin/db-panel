@@ -77,15 +77,19 @@ func tokenFileRefusesWhenPaired(t *testing.T, inDefault bool) {
 	}
 }
 
-// textP374 is "pair --token-file"'s exit for a token the panel refused
-// when the file is not the agent's own local-pair-token in install.sh's
-// directory. Arguments: the token file, config.DefaultDir.
-const textP374 = "Token di %s ditolak panel dan tidak bisa dipakai lagi. Token baru untuk agent host panel hanya dibuat oleh install.sh, yang memasangkan agent di %s: jalankan ulang install.sh di host panel (perintah yang sama dengan bagian Pasang panel di README)."
+// textP381 (replaces P374) is "pair --token-file"'s exit for a token the
+// panel refused when the file is not the agent's own local-pair-token in
+// install.sh's directory. The panel's loopback refusal (refuseLocal on the
+// peek) answers 403 without spending the token, so both cases are named.
+// Arguments: the token file, config.DefaultDir.
+const textP381 = "Token di %s ditolak panel. Bila panel menolaknya hanya karena perintah ini tidak menghubungi panel lewat 127.0.0.1 atau ::1, token itu belum terpakai: jalankan lagi perintah ini di host panel dengan --panel yang menunjuk ke 127.0.0.1 (seperti https://127.0.0.1:8080, alamat yang dipakai agent host panel). Selain itu token itu tidak bisa dipakai lagi; token baru untuk agent host panel hanya dibuat oleh install.sh, yang memasangkan agent di %s: jalankan ulang install.sh di host panel (perintah yang sama dengan bagian Pasang panel di README)."
 
-// TestCLIPairTokenFileRefusedNamesExit (review m3): a 403 on
-// "pair --token-file" names an exit: P359 for the agent's own
-// local-pair-token in install.sh's directory (install.sh hands a new one
-// there), P374 for any other file.
+// TestCLIPairTokenFileRefusedNamesExit (review m3, W5 r1-1): a 403 on
+// "pair --token-file" says P381 for any token file, the agent's own
+// local-pair-token in install.sh's directory included: after the panel's
+// loopback refusal the token is not spent, and the agent's own start (which
+// uses 127.0.0.1) would pair with it, so P359's "restarting is not enough"
+// would not be true there.
 func TestCLIPairTokenFileRefusedNamesExit(t *testing.T) {
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
@@ -103,10 +107,7 @@ func TestCLIPairTokenFileRefusedNamesExit(t *testing.T) {
 		path := writeTokenFile(t, dir, "FILET-AAAAA-BBBBB\n"+pin+"\n")
 		var out, errb bytes.Buffer
 		code := Main([]string{"pair", "--panel", ts.URL, "--token-file", path, "--dir", dir}, &out, &errb)
-		want := "pemasangan gagal: token ditolak oleh panel. " + textTokenRefusedLocal + "\n"
-		if !inDefault {
-			want = "pemasangan gagal: token ditolak oleh panel. " + fmt.Sprintf(textP374, path, config.DefaultDir) + "\n"
-		}
+		want := "pemasangan gagal: token ditolak oleh panel. " + fmt.Sprintf(textP381, path, config.DefaultDir) + "\n"
 		config.DefaultDir = old
 		if code != 1 || errb.String() != want {
 			t.Errorf("in install.sh's directory %v: code %d, stderr %q; want 1, %q", inDefault, code, errb.String(), want)

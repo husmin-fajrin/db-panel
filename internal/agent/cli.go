@@ -1877,11 +1877,12 @@ var panelDirMessage = "Direktori ini milik panel (ada ca.key). Pasang agent di d
 // web pin come from the file (the panel host's local-pair-token), which is
 // deleted once the agent is paired. The pin authenticates the panel, so no
 // --ca-sha256 is needed.
-// textTokenFileRefused is P374: "pair --token-file"'s exit for a token
-// the panel refused (403) when the file is not the agent's own
-// local-pair-token in install.sh's directory (there P359 is said).
-// Arguments: the token file, config.DefaultDir.
-const textTokenFileRefused = "Token di %s ditolak panel dan tidak bisa dipakai lagi. Token baru untuk agent host panel hanya dibuat oleh install.sh, yang memasangkan agent di %s: jalankan ulang install.sh di host panel (perintah yang sama dengan bagian Pasang panel di README)."
+// textTokenFileRefused is P381 (replaces P374): "pair --token-file"'s exit
+// for a token the panel refused (403). The panel refuses the panel host's
+// token from an address other than loopback without spending it
+// (refuseLocal on the peek), so both cases are named. Arguments: the token
+// file, config.DefaultDir.
+const textTokenFileRefused = "Token di %s ditolak panel. Bila panel menolaknya hanya karena perintah ini tidak menghubungi panel lewat 127.0.0.1 atau ::1, token itu belum terpakai: jalankan lagi perintah ini di host panel dengan --panel yang menunjuk ke 127.0.0.1 (seperti https://127.0.0.1:8080, alamat yang dipakai agent host panel). Selain itu token itu tidak bisa dipakai lagi; token baru untuk agent host panel hanya dibuat oleh install.sh, yang memasangkan agent di %s: jalankan ulang install.sh di host panel (perintah yang sama dengan bagian Pasang panel di README)."
 
 // textTokenFilePaired is P372 (replaces P363): "agent pair --token-file"
 // refused because the agent in dir is paired already (agent.yaml exists),
@@ -1925,11 +1926,10 @@ func mainPairTokenFile(panelURL, path string, otherSource bool, agentAddr, dir s
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	cfg, err := pairFromFile(ctx, panelURL, path, dir, agentAddr)
-	// A refused token (403) names P359 only for the agent's own token file
-	// in install.sh's directory, the one install.sh hands a new token to.
-	own := filepath.Clean(path) == filepath.Join(filepath.Clean(config.DefaultDir), LocalPairTokenFile) &&
-		filepath.Clean(dir) == filepath.Clean(config.DefaultDir)
-	if code, ok := localPairFailed(err, own, stderr); ok {
+	// A refused token (403) is P381, not P359: the panel's loopback refusal
+	// answers 403 without spending the token, and this command may have
+	// reached the panel by another address.
+	if code, ok := localPairFailed(err, false, stderr); ok {
 		return code
 	}
 	if errors.Is(err, errTokenRefused) {
