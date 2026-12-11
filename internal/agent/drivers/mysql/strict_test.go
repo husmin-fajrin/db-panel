@@ -537,6 +537,13 @@ func TestStrictModeFailsClosed(t *testing.T) {
 	resp := nr.dispatch("mysql.dropDatabases", drop)
 	wantLocalRefusal(t, "no request", resp, "server ini dikarantina (quarantined); perintah mysql.dropDatabases butuh persetujuan root di server ini, "+
 		"tetapi permintaan persetujuan tidak bisa dibuat: ")
+	// The whole text: the cause, then the exit of P200's ending (no code exists
+	// in this state, so its approve clause is left out).
+	const head = "server ini dikarantina (quarantined); perintah mysql.dropDatabases butuh persetujuan root di server ini, tetapi permintaan persetujuan tidak bisa dibuat: "
+	const tail = ". Perbaiki folder pin agent di server ini (disk atau izin), lalu ulangi dari panel."
+	if m := resp.Error.Message; !strings.HasPrefix(m, head) || !strings.HasSuffix(m, tail) || len(m) <= len(head)+len(tail) {
+		t.Errorf("refusal = %q; want %q, a cause, then %q", m, head, tail)
+	}
 	if resp.Error != nil && strings.Contains(resp.Error.Message, "approve ") {
 		t.Errorf("refusal without a request names a code: %q", resp.Error.Message)
 	}

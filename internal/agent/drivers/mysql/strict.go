@@ -157,7 +157,8 @@ func (d *Driver) strictGate(ctx context.Context, cmd string) error {
 	if err != nil {
 		return &localPinError{kind: ErrRolePinned, lae: &commands.LocalActionError{Msg: fmt.Sprintf(
 			"server ini dikarantina (quarantined); perintah %s butuh persetujuan root di server ini, "+
-				"tetapi permintaan persetujuan tidak bisa dibuat: %v", cmd, err)}}
+				"tetapi permintaan persetujuan tidak bisa dibuat: %v. "+
+				"Perbaiki folder pin agent di server ini (disk atau izin), lalu ulangi dari panel.", cmd, err)}}
 	}
 	minutesLeft := int(math.Ceil(req.Created.Add(RebuildRequestTTL).Sub(now).Minutes()))
 	if minutesLeft < 1 {
