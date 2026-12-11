@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -277,25 +278,83 @@ func TestPairChecksCABeforeAgentAddr(t *testing.T) {
 }
 
 // TestBadAgentAddrTextNamesRealExit: P346 names the exits that exist: the
-// server page's "Pasang ulang agent" for a remote server, and
-// reset-local-agent for the panel host; neither text offers the button that
-// the page does not show.
+// server page's "Pasang ulang agent" for a remote server, and re-running
+// install.sh for the panel host (a panel restart alone writes its token into
+// its own folder, and the agent's file still holds the spent token).
 func TestBadAgentAddrTextNamesRealExit(t *testing.T) {
 	remote := ErrBadAgentAddr.Error()
 	local := textBadAddrBase + " " + textBadAddrLocal
-	for _, w := range []string{"Token pairing ini sudah terpakai", "tidak ada yang disimpan", "Pasang ulang agent"} {
+	for _, w := range []string{"Token pairing ini sudah terpakai", "tidak ada yang disimpan", "Pasang ulang agent (dengan kata sandi panel)"} {
 		if !strings.Contains(remote, w) {
 			t.Errorf("remote P346 lacks %q", w)
 		}
 	}
-	for _, w := range []string{"Token pairing ini sudah terpakai", "dbpanel panel reset-local-agent", "mulai ulang panel"} {
+	for _, w := range []string{"Token pairing ini sudah terpakai", "jalankan ulang install.sh di host panel",
+		"perintah yang sama dengan bagian Pasang panel di README", "Memulai ulang dbpanel-agent saja tidak cukup"} {
 		if !strings.Contains(local, w) {
 			t.Errorf("local P346 lacks %q", w)
 		}
 	}
 	for _, s := range []string{remote, local} {
-		if strings.Contains(s, "Buat token baru") || strings.Contains(s, "pairing lagi") {
-			t.Errorf("P346 names an exit that is not there: %q", s)
+		for _, bad := range []string{"Buat token baru", "pairing lagi", "panel meminta kata sandi", "reset-local-agent", "mulai ulang panel"} {
+			if strings.Contains(s, bad) {
+				t.Errorf("P346 names %q, an exit that does not work there: %q", bad, s)
+			}
 		}
 	}
+	if strings.Contains(local, "Pasang ulang agent") {
+		t.Errorf("local P346 names the page action the panel host's page lacks: %q", local)
+	}
+}
+
+// badAddrPanel is a pinned HTTPS panel answering every pairing with 200 and
+// an agent address that is not host:port.
+func badAddrPanel(t *testing.T) *httptest.Server {
+	t.Helper()
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(proto.PairResponse{ServerID: 1, AgentAddr: "ho st:8443", CAPEM: "x", CertPEM: "x"})
+	}))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// checkLocalBadAddr checks the failure of a pairing from the panel host's
+// token file: the local P346 text, nothing saved, the spent token's file
+// kept (which is why a bare agent restart does not help).
+func checkLocalBadAddr(t *testing.T, code int, stderr, dir, tokenPath string) {
+	t.Helper()
+	want := "pemasangan gagal: " + textBadAddrBase + " " + textBadAddrLocal + "\n"
+	if code != 1 || stderr != want {
+		t.Fatalf("exit %d, stderr %q; want 1, %q", code, stderr, want)
+	}
+	if _, err := os.Stat(tokenPath); err != nil {
+		t.Errorf("token file: %v; want it kept", err)
+	}
+	if _, err := os.Stat(dir + "/agent.yaml"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("agent.yaml: %v; want none", err)
+	}
+}
+
+// TestBadAgentAddrLocalRunNamesInstaller: "dbpanel agent" on the panel host
+// (install.sh's local-pair-token, no agent.yaml) prints the local P346.
+func TestBadAgentAddrLocalRunNamesInstaller(t *testing.T) {
+	ts := badAddrPanel(t)
+	dir := t.TempDir()
+	path := writeTokenFile(t, dir, "LOCAL-AAAAA-BBBBB\n"+pinOf(t, ts)+"\n")
+	var errb bytes.Buffer
+	code := Main([]string{"--dir", dir, "--panel", ts.URL}, io.Discard, &errb)
+	checkLocalBadAddr(t, code, errb.String(), dir, path)
+}
+
+// TestBadAgentAddrTokenFileNamesInstaller: "agent pair --token-file" reads
+// the file only the panel writes, for its own server, so it prints the
+// local P346 too, not the remote one naming a page action that host lacks.
+func TestBadAgentAddrTokenFileNamesInstaller(t *testing.T) {
+	ts := badAddrPanel(t)
+	dir := t.TempDir()
+	path := writeTokenFile(t, dir, "LOCAL-AAAAA-BBBBB\n"+pinOf(t, ts)+"\n")
+	var out, errb bytes.Buffer
+	code := Main([]string{"pair", "--panel", ts.URL, "--token-file", path, "--dir", dir}, &out, &errb)
+	checkLocalBadAddr(t, code, errb.String(), dir, path)
 }

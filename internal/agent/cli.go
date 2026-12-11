@@ -218,8 +218,7 @@ func mainRun(args []string, stderr io.Writer) int {
 		cfg, err := pairFromFile(ctx, *panelURL, filepath.Join(*dir, LocalPairTokenFile), *dir, "")
 		stop()
 		if errors.Is(err, ErrBadAgentAddr) {
-			fmt.Fprintf(stderr, "pemasangan gagal: %s %s\n", textBadAddrBase, textBadAddrLocal)
-			return 1
+			return badAddrLocal(stderr)
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "pemasangan gagal: %s\n", panelText(err.Error(), maxPairErr))
@@ -1577,6 +1576,15 @@ func pairFailed(err error, stderr io.Writer) int {
 	return 1
 }
 
+// badAddrLocal prints P346 for a pairing from a local-pair-token file and
+// returns 1. Only the panel writes that file, for its own server, so the
+// exit named is the panel host's (install.sh run again), not the server
+// page's action.
+func badAddrLocal(stderr io.Writer) int {
+	fmt.Fprintf(stderr, "pemasangan gagal: %s %s\n", textBadAddrBase, textBadAddrLocal)
+	return 1
+}
+
 func mainPair(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("agent pair", stderr)
 	panelURL := fs.String("panel", "", "alamat panel, mis. https://192.168.1.10:8080")
@@ -1674,6 +1682,9 @@ func mainPairTokenFile(panelURL, path string, otherSource bool, agentAddr, dir s
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	cfg, err := pairFromFile(ctx, panelURL, path, dir, agentAddr)
+	if errors.Is(err, ErrBadAgentAddr) {
+		return badAddrLocal(stderr)
+	}
 	if err != nil {
 		return pairFailed(err, stderr)
 	}

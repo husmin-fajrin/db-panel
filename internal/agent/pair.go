@@ -55,14 +55,23 @@ const (
 	textBadAddrBase = "alamat agent dari panel tidak valid; tidak ada yang disimpan di server ini. " +
 		"Token pairing ini sudah terpakai, jadi perintah yang sama akan ditolak. Bila server ini sudah pernah terpasang, " +
 		"agent lamanya sudah diputus dari panel dan sertifikatnya tidak diterima lagi."
-	textBadAddrRemote = "Buka halaman server ini di panel, klik Pasang ulang agent (panel meminta kata sandi), " +
+	textBadAddrRemote = "Buka halaman server ini di panel, klik Pasang ulang agent (dengan kata sandi panel), " +
 		"lalu jalankan perintah pemasangan yang ditampilkan di server ini."
-	textBadAddrLocal = "Server ini adalah host panel: jalankan sudo -u dbpanel dbpanel panel reset-local-agent, " +
-		"mulai ulang panel supaya menulis token baru, lalu mulai ulang dbpanel-agent."
+	// The panel host's page has no "Pasang ulang agent". A panel restart
+	// writes a new token only after reset-local-agent, and into its own
+	// folder; the agent's local-pair-token still holds the spent token
+	// (pairFromFile deletes it only on success). install.sh run again does
+	// every step: stop the panel, reset-local-agent, start it, copy the new
+	// token over the spent one, start dbpanel-agent.
+	textBadAddrLocal = "Server ini adalah host panel: jalankan ulang install.sh di host panel " +
+		"(perintah yang sama dengan bagian Pasang panel di README). Memulai ulang dbpanel-agent saja tidak cukup: " +
+		"berkas tokennya masih berisi token yang sudah terpakai."
 )
 
-// ErrBadAgentAddr is P346 as "agent pair" prints it; mainRun, the panel
-// host's own pairing, prints textBadAddrBase and textBadAddrLocal instead.
+// ErrBadAgentAddr is P346 as "agent pair" prints it for a token from the
+// server page. Pairing from the panel host's local-pair-token (mainRun and
+// "agent pair --token-file") prints textBadAddrBase and textBadAddrLocal
+// instead (badAddrLocal).
 var ErrBadAgentAddr = errors.New(textBadAddrBase + " " + textBadAddrRemote)
 
 // plainHostPort reports whether s is host:port with a host of letters,
