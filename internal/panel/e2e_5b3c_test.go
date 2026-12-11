@@ -1,0 +1,682 @@
+package panel
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/panel/redact"
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
+	"github.com/husmin-fajrin/db-panel/internal/panel/web"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+// Operator texts of the promote lock marker (plan 5b-3c, spec section 9) the
+// end-to-end tests look for, copied character for character from the agent's
+// code (internal/agent/drivers/mysql: promote_marker_rules.go, promote.go).
+// The constants there are unexported, so a test in this package cannot import
+// them; a wording change makes the exact comparison below fail.
+const (
+	// P304: the old master's marker names another server. Arguments: the old
+	// master, the marker as the agent describes it.
+	text5b3cP304 = `tanda kunci promote di master lama %s menunjuk %s, bukan server ini: master itu dikunci untuk promote ke server lain. Promote ditolak dan tidak ada yang diubah di server ini. Jangan buka kunci master lama itu dengan tangan karena penolakan ini: promote ke server lain itu mungkin sedang berjalan. Langkah berikutnya ada di halaman pekerjaan promote ini di panel`
+	// P305: the old master is locked but holds no marker. Argument: the old
+	// master.
+	text5b3cP305 = `master lama %s terkunci, tetapi tidak menyimpan tanda kunci promote: agent di master itu versi lama, atau kuncinya dipasang sebelum agent itu diperbarui. Promote terencana ke server ini ditolak dan tidak ada yang diubah di server ini. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya); bila halaman pekerjaan ini lalu menampilkan "Buka kunci promote", tekan tombol itu; sesudah itu jalankan promote terencana lagi`
+	// P319: the nonce was already used by this server. Argument: the old
+	// master.
+	text5b3cP319 = `tanda kunci promote di master lama %s menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu, yang sudah selesai atau dibatalkan; promote ditolak dan tidak ada yang diubah di server ini. Promote baru ke server ini membutuhkan kunci baru: jalankan promote terencana lagi dari halaman masternya. Bila master lama itu sudah dikarantina, server ini tidak dipromote darinya`
+	// P324: the old master is locked for nobody. Argument: the old master.
+	text5b3cP324 = `master lama %s tidak dikunci untuk server ini (tanda kunci promote-nya menunjuk tidak satu server pun): kunci promote-nya sudah dibuka, atau master itu sudah dikarantina karena server lain menjadi master. Promote ditolak; server ini tidak diubah dan tetap replika master lama itu. Bila master itu masih master: jalankan promote terencana lagi dari halaman masternya. Bila server lain sudah menjadi master lewat panel: buka halaman replika server ini; bila barisnya "Perlu diarahkan ulang", tekan "Arahkan sekarang". Bila server lain dijadikan master dengan perintah root di luar panel: hubungi administrator MySQL untuk menyambungkan server ini ke master baru itu. Jangan jadikan server ini master`
+	// P326: the job log line of a record moved to the new lock. Argument:
+	// the old master.
+	text5b3cP326 = `catatan promote dari master lama %s berasal dari kunci promote sebelumnya yang sudah dibuka; server ini masih baca-saja dan tidak memuat transaksi sendiri, jadi catatan itu dipindah ke kunci promote yang baru dan promote dilanjutkan sebagai promote baru`
+	// P337: a live record whose key is not the lock for this server, not
+	// moved to it. Argument: the old master.
+	text5b3cP337 = `tanda kunci promote di master lama %s menunjuk kunci untuk server ini, tetapi bukan kunci yang dipakai catatan promote server ini, dan catatan itu tidak dipindahkan ke kunci ini; promote tidak dilanjutkan. Bila server ini ditahan, tekan "Start replika" di halaman replika server ini (bila halaman itu meminta menyelesaikan pekerjaan promote lebih dulu, ikuti petunjuknya), lalu jalankan promote terencana lagi`
+	// P264: a locked server without a channel that holds a promote record
+	// whose old master does not prove it. Arguments: the old master, its
+	// state.
+	text5b3cP264 = "server ini terkunci (read_only=ON, super_read_only=ON) dan tidak punya kanal replikasi, tetapi menyimpan " +
+		"catatan promote dari %s; agent ini tidak bisa membuktikan bahwa promote itu boleh dituntaskan, karena master lama itu %s; " +
+		"promote tidak dilanjutkan dan tidak ada yang diubah. Bila server ini master baru (aplikasi sudah menulis ke sini) dan master " +
+		"lama itu sudah dikarantina: administrator MySQL menjadikan server ini master dengan sudo dbpanel agent set-role master, lalu " +
+		"sudo dbpanel agent unlock-master, di server ini; jangan pakai \"Resync ulang\", yang menyalin ulang server ini dari master yang " +
+		"dicatat panel dan membuang tulisan yang sudah masuk ke sini. Bila server lain yang menjadi master baru, ikuti jalan keluar di " +
+		"halaman replika server ini di panel (\"Resync ulang\" selagi master itu menyala)"
+	// P309: the state P264 names when the marker is not this promote's key.
+	// Argument: the marker as the agent describes it.
+	text5b3cP309 = `tidak lagi dikunci untuk promote ini (tanda kuncinya menunjuk %s)`
+)
+
+// The agent's descriptions of a marker (markerDescr).
+const (
+	markerDescrNobody = "tidak satu server pun"
+	markerDescrSelf   = "kunci untuk server ini"
+)
+
+// markerDescrOther is the agent's description of a lock for the server with
+// server_uuid uuid (32 hex digits) as seen by another server.
+func markerDescrOther(uuid string) string {
+	return "kunci untuk server lain (server_uuid " + uuid + ")"
+}
+
+var markerNameRe = regexp.MustCompile("`?(dbp-[0-9a-zA-Z-]+)`?")
+
+// markerOf is the promote lock marker on db's MySQL as dbpanel_repl's own
+// grants show it: "" when no dbp- grant stands, else the reserved schema
+// name. Every account row of dbpanel_repl must show the same one.
+func markerOf(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	rows, err := db.Query("SELECT user, host FROM mysql.user WHERE user = 'dbpanel_repl'")
+	if err != nil {
+		t.Fatalf("dbpanel_repl accounts: %v", err)
+	}
+	type acct struct{ user, host string }
+	var accts []acct
+	for rows.Next() {
+		var a acct
+		if err := rows.Scan(&a.user, &a.host); err != nil {
+			t.Fatal(err)
+		}
+		accts = append(accts, a)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	seen := map[string]bool{}
+	for _, a := range accts {
+		g, err := db.Query(fmt.Sprintf("SHOW GRANTS FOR '%s'@'%s'", a.user, a.host))
+		if err != nil {
+			t.Fatalf("SHOW GRANTS for %s@%s: %v", a.user, a.host, err)
+		}
+		found := ""
+		for g.Next() {
+			var line string
+			if err := g.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(line, "dbp-") {
+				continue
+			}
+			if m := markerNameRe.FindStringSubmatch(line); m != nil {
+				if found != "" {
+					t.Fatalf("two dbp- grants on %s@%s", a.user, a.host)
+				}
+				found = m[1]
+			}
+		}
+		g.Close()
+		seen[found] = true
+	}
+	var names []string
+	for n := range seen {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return names[0]
+	}
+	t.Fatalf("the accounts of dbpanel_repl show different markers: %q", names)
+	return ""
+}
+
+// uuidOf is db's server_uuid without hyphens, as the marker names it.
+func uuidOf(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var u string
+	if err := db.QueryRow("SELECT @@server_uuid").Scan(&u); err != nil {
+		t.Fatal(err)
+	}
+	return strings.ReplaceAll(u, "-", "")
+}
+
+// wantLockFor fails unless the marker on n is a lock for cand (its uuid, a
+// 16-digit nonce and an 8-digit start time) and returns it.
+func wantLockFor(t *testing.T, n, cand *e2eNode) string {
+	t.Helper()
+	got := markerOf(t, n.db)
+	if !regexp.MustCompile("^dbp-" + uuidOf(t, cand.db) + "-[0-9a-f]{16}-[0-9a-f]{8}$").MatchString(got) {
+		t.Fatalf("the marker on %s is %q, want a lock for %s (dbp-%s-<nonce>-<boot>)", n.name, got, cand.name, uuidOf(t, cand.db))
+	}
+	return got
+}
+
+// wantMarkerNobodyOrAbsent fails when the marker on n names a server.
+func wantNoLockOn(t *testing.T, n *e2eNode) string {
+	t.Helper()
+	got := markerOf(t, n.db)
+	if got != "" && got != "dbp-nobody" {
+		t.Fatalf("the marker on %s is %q, want dbp-nobody or none", n.name, got)
+	}
+	return got
+}
+
+// directPromote sends mysql.promote of mode to cand's agent with old as its
+// old master, the way the panel's promote does after its own steps, and
+// waits for the agent job to end. It answers the job's state and its error
+// text as the agent gave it.
+func (e *e2ePromoteTopology) directPromote(t *testing.T, cand, old *e2eNode, mode string) (state, errText string) {
+	t.Helper()
+	var topo store.Topology
+	var err error
+	// The topology is stored under its current master, the old one or, after
+	// a promote, the new one.
+	for _, n := range []*e2eNode{e.master, e.ra, e.rb} {
+		if topo, err = e.p.Store.GetTopologyByMaster(n.srv()); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := e.p.box.Open(topo.ReplPasswordEnc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := proto.PromoteParams{Mode: mode,
+		OldSource: proto.PeerCred{Host: "127.0.0.1", Port: old.inst.Port, User: topo.ReplUser, Password: string(plain)},
+		ReplUser:  topo.ReplUser, ReplPassword: string(plain)}
+	if mode == proto.PromotePlanned {
+		left := 60
+		params.LockRemainingSec = &left
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), e2ePromoteTimeout)
+	defer cancel()
+	var started proto.StartedJob
+	if err := e.p.Hub.Call(ctx, cand.srv(), "mysql.promote", params, &started); err != nil {
+		// The agent refused the start itself.
+		return "refused", err.Error()
+	}
+	for {
+		var s proto.JobStatus
+		if err := e.p.Hub.Call(ctx, cand.srv(), "job.status", proto.JobIDParams{JobID: started.JobID}, &s); err != nil {
+			t.Fatalf("job.status of the promote on %s: %v", cand.name, err)
+		}
+		if s.State != "running" {
+			return s.State, s.Error
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// waitAtCatchUp starts a planned promote of cand and returns once its job is
+// at "Replika mengejar" with the master locked for cand (the candidate's
+// tables locked by hold keep it behind). release lets the candidate catch up.
+func (e *e2ePromoteTopology) startHeldAtCatchUp(t *testing.T, cand *e2eNode) (id string, release func()) {
+	t.Helper()
+	ctx := context.Background()
+	hold, err := cand.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { hold.Close() })
+	if _, err := hold.ExecContext(ctx, "LOCK TABLES a.t READ"); err != nil {
+		t.Fatalf("LOCK TABLES on %s: %v", cand.name, err)
+	}
+	execSQL(t, e.master.db, "INSERT INTO a.t VALUES (10, 'mengejar')")
+	id, _ = e.startPromote(t, cand, proto.PromotePlanned, nil)
+	waitForWithin(t, e2eWait, "the promote job at Replika mengejar", func() bool {
+		j, steps, err := e.p.Store.GetJob(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.Status != store.JobRunning && j.Status != store.JobQueued {
+			t.Fatalf("promote job %s before the catch-up: %s\n%s", j.Status, j.Error, jobLogText(t, e.p, id))
+		}
+		return j.CurrentStep < len(steps) && steps[j.CurrentStep].Name == "Replika mengejar"
+	})
+	waitVar(t, e.master.db, "super_read_only", "ON")
+	return id, func() {
+		if _, err := hold.ExecContext(ctx, "UNLOCK TABLES"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestE2EMarkerVariant1 (spec 6 row 19, variant 1): the master is locked by
+// the panel's planned promote to A. A planned mysql.promote sent straight to
+// B is refused by B's agent with P304 and nothing changes on B or the
+// master; the promote to A then finishes.
+func TestE2EMarkerVariant1(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	m, ra, rb := e.master, e.ra, e.rb
+	e.waitReplicasSeen(t)
+	id, release := e.startHeldAtCatchUp(t, ra)
+	lock := wantLockFor(t, m, ra)
+
+	state, errText := e.directPromote(t, rb, m, proto.PromotePlanned)
+	want := fmt.Sprintf(text5b3cP304, m.addr(), markerDescrOther(uuidOf(t, ra.db)))
+	if state != "failed" || errText != want {
+		t.Fatalf("planned promote of B under A's lock: state %q, error:\n%s\nwant failed with P304:\n%s", state, errText, want)
+	}
+	// Nothing changed: B reads both flags ON, stays a replica of M, the
+	// master's marker and flags are the lock for A.
+	if ro, sro := flagsOf(t, rb.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("B reads %s, %s after the refused promote; want ON, ON", ro, sro)
+	}
+	if role := readPin(t, rb.agent.dir, mysql.RoleFile); role != "replica" {
+		t.Fatalf("B's role pin = %q after the refused promote", role)
+	}
+	if _, rec, _ := mustPins(t, rb.agent.dir).ReadPromoting(); rec {
+		t.Fatalf("B holds a promote record after the refused promote")
+	}
+	if got := markerOf(t, m.db); got != lock {
+		t.Fatalf("marker on M changed from %q to %q", lock, got)
+	}
+	if ro, sro := flagsOf(t, m.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("M reads %s, %s after the refused promote; want ON, ON", ro, sro)
+	}
+
+	// The promote to A finishes.
+	release()
+	job := waitJob(t, e.p, id, e2ePromoteTimeout, nil)
+	if job.Status != store.JobSucceeded {
+		t.Fatalf("promote to A ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, id))
+	}
+	e.wantPromoted(t, ra, m, rb, 2)
+	e.wantQuarantined(t, m)
+	e.wantOneWritable(t, ra.name)
+}
+
+// TestE2EMarkerVariant2 (spec 1, variant 2): after a planned promote to A, B
+// is put back as a replica of the quarantined old master M (its channel and
+// its source pin on M, its row "Perlu diarahkan ulang": what a replica that
+// was away during the promote is). A planned mysql.promote sent to B is
+// refused (the marker on M names A, or nobody: the agent's text for what it
+// reads) and B stays a replica of M, read-only, with no record; only A takes
+// writes.
+func TestE2EMarkerVariant2(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	m, ra, rb := e.master, e.ra, e.rb
+	e.waitReplicasSeen(t)
+	e.promotePlannedTo(t, ra)
+	execSQL(t, rb.db, "STOP REPLICA",
+		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = %d", m.inst.Port), "START REPLICA")
+	rb.agent.stop(t)
+	if err := mustPins(t, rb.agent.dir).SetSource("127.0.0.1", m.inst.Port); err != nil {
+		t.Fatal(err)
+	}
+	rb.agent.start(t)
+	if err := e.p.Store.SetReplicaState(rb.srv(), store.ReplicaNeedsRepoint, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("marker on M after the promote: %q", markerOf(t, m.db))
+
+	// The panel's quarantine after a normal promote keeps the lock for A
+	// (A read writable, spec 6 row 1): B is refused as "locked for another".
+	wantLockFor(t, m, ra)
+	want := fmt.Sprintf(text5b3cP304, m.addr(), markerDescrOther(uuidOf(t, ra.db)))
+	state, errText := e.directPromote(t, rb, m, proto.PromotePlanned)
+	if state != "failed" || errText != want {
+		t.Fatalf("planned promote of B from the quarantined M: state %q, error:\n%s\nwant failed with P304:\n%s", state, errText, want)
+	}
+	// Root quarantines M by hand, which writes dbp-nobody: B is refused as
+	// "locked for nobody" (P324).
+	runCLI(t, m, 0, "set-role", "quarantined", "--ya")
+	waitForWithin(t, e2eWait, "dbp-nobody on M", func() bool { return markerOf(t, m.db) == "dbp-nobody" })
+	want = fmt.Sprintf(text5b3cP324, m.addr())
+	state, errText = e.directPromote(t, rb, m, proto.PromotePlanned)
+	if state != "failed" || errText != want {
+		t.Fatalf("planned promote of B under dbp-nobody: state %q, error:\n%s\nwant failed with P324:\n%s", state, errText, want)
+	}
+	if ro, sro := flagsOf(t, rb.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("B reads %s, %s after the refused promote; want ON, ON", ro, sro)
+	}
+	if role := readPin(t, rb.agent.dir, mysql.RoleFile); role != "replica" {
+		t.Fatalf("B's role pin = %q after the refused promote", role)
+	}
+	if _, rec, _ := mustPins(t, rb.agent.dir).ReadPromoting(); rec {
+		t.Fatalf("B holds a promote record after the refused promote")
+	}
+	e.wantOneWritable(t, ra.name)
+}
+
+// replicaOfAgain makes n, a server that was just promoted, a replica of src
+// again the way root would on the server: its agent stopped, its MySQL
+// read-only (persisted), the role pin set to unassigned and then replica, the
+// source pin and a channel to src with the replication account. Its agent is
+// started again.
+func (e *e2ePromoteTopology) replicaOfAgain(t *testing.T, n, src *e2eNode) {
+	t.Helper()
+	topo, err := e.p.Store.GetTopologyByMaster(n.srv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := e.p.box.Open(topo.ReplPasswordEnc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.agent.stop(t)
+	execSQL(t, n.db, "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+	runCLI(t, n, 0, "set-role", "unassigned", "--ya")
+	runCLI(t, n, 0, "set-role", "replica", "--ya")
+	if err := mustPins(t, n.agent.dir).SetSource("127.0.0.1", src.inst.Port); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, n.db, "STOP REPLICA", "RESET REPLICA ALL",
+		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = %d, SOURCE_USER = '%s', "+
+			"SOURCE_PASSWORD = '%s', SOURCE_AUTO_POSITION = 1, SOURCE_SSL = 1", src.inst.Port, topo.ReplUser, plain),
+		"START REPLICA")
+	n.agent.start(t)
+}
+
+// TestE2EMarkerS1 (spec 5.5 S1): after a finished promote to A, root pins A
+// to the quarantined old master M again (A unassigned, then a replica of M).
+// M's marker is still the lock for A whose number A used; A holds no promote
+// record. A planned mysql.promote with M as the old master is refused with
+// P319 and nothing changes.
+func TestE2EMarkerS1(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	m, ra := e.master, e.ra
+	e.promotePlannedTo(t, ra)
+	lock := wantLockFor(t, m, ra)
+	e.replicaOfAgain(t, ra, m)
+	waitForWithin(t, e2eWait, "A reads M's channel running", func() bool {
+		var n int
+		return ra.db.QueryRow("SELECT COUNT(*) FROM performance_schema.replication_connection_status WHERE SERVICE_STATE = 'ON'").
+			Scan(&n) == nil && n == 1
+	})
+	if _, rec, _ := mustPins(t, ra.agent.dir).ReadPromoting(); rec {
+		t.Fatalf("A holds a promote record")
+	}
+
+	state, errText := e.directPromote(t, ra, m, proto.PromotePlanned)
+	want := fmt.Sprintf(text5b3cP319, m.addr())
+	if state != "failed" || errText != want {
+		t.Fatalf("planned promote of A under its used lock: state %q, error:\n%s\nwant failed with P319:\n%s", state, errText, want)
+	}
+	if ro, sro := flagsOf(t, ra.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("A reads %s, %s after the refused promote; want ON, ON", ro, sro)
+	}
+	if role := readPin(t, ra.agent.dir, mysql.RoleFile); role != "replica" {
+		t.Fatalf("A's role pin = %q after the refused promote", role)
+	}
+	if _, rec, _ := mustPins(t, ra.agent.dir).ReadPromoting(); rec {
+		t.Fatalf("A holds a promote record after the refused promote")
+	}
+	if got := markerOf(t, m.db); got != lock {
+		t.Fatalf("marker on M changed from %q to %q", lock, got)
+	}
+	if got := e.writableServers(t); len(got) != 0 {
+		t.Fatalf("writable servers = %q, want none", got)
+	}
+}
+
+// lockMasterFor sends mysql.lockForPromote to the master's agent for cand,
+// as the panel's promote does as its first step, without a promote job: the
+// master is locked and its marker names cand.
+func (e *e2ePromoteTopology) lockMasterFor(t *testing.T, cand *e2eNode) {
+	t.Helper()
+	topo, err := e.p.Store.GetTopologyByMaster(e.master.srv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := e.p.box.Open(topo.ReplPasswordEnc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res proto.LockForPromoteResult
+	err = e.p.Hub.Call(context.Background(), e.master.srv(), "mysql.lockForPromote", proto.LockForPromoteParams{
+		Candidate: proto.PeerCred{Host: "127.0.0.1", Port: cand.inst.Port, User: topo.ReplUser, Password: string(plain)}, TimeoutSec: 1800}, &res)
+	if err != nil {
+		t.Fatalf("lockForPromote on %s for %s: %v", e.master.name, cand.name, err)
+	}
+	wantLockFor(t, e.master, cand)
+}
+
+// TestE2EMarkerS2 (spec 5.5 S2, row 18): M is locked for A, then root
+// quarantines M with set-role quarantined, which leaves dbp-nobody (a
+// quarantine by root does not keep the lock). A planned promote of A is
+// refused with P324 and A stays a replica of M, read-only. M then dies and
+// the panel runs an emergency promote to B while A's agent is away: A's row
+// reads "Perlu diarahkan ulang", and "Arahkan sekarang" on A's page, once its
+// agent is back, repoints A to B.
+func TestE2EMarkerS2(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	m, ra, rb := e.master, e.ra, e.rb
+	e.waitReplicasSeen(t)
+	e.lockMasterFor(t, ra)
+	runCLI(t, m, 0, "set-role", "quarantined", "--ya")
+	// Root also names the source the quarantined server follows (the replica
+	// that will take over), as the panel's own quarantine later requires.
+	runCLI(t, m, 0, "set-source", rb.addr())
+	waitForWithin(t, e2eWait, "dbp-nobody on M", func() bool { return markerOf(t, m.db) == "dbp-nobody" })
+
+	state, errText := e.directPromote(t, ra, m, proto.PromotePlanned)
+	if want := fmt.Sprintf(text5b3cP324, m.addr()); state != "failed" || errText != want {
+		t.Fatalf("planned promote of A under dbp-nobody: state %q, error:\n%s\nwant failed with P324:\n%s", state, errText, want)
+	}
+	if ro, sro := flagsOf(t, ra.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("A reads %s, %s after the refused promote; want ON, ON", ro, sro)
+	}
+	if role := readPin(t, ra.agent.dir, mysql.RoleFile); role != "replica" {
+		t.Fatalf("A's role pin = %q after the refused promote", role)
+	}
+
+	// M dies; the panel's emergency promote makes B the master while A's
+	// agent is away.
+	killMySQL(t, m.inst)
+	waitForWithin(t, e2eWait, "the master reads MySQL down", func() bool {
+		v, ok := e.p.Monitor.View(m.srv())
+		return ok && v.Snap != nil && !v.Snap.MySQLOK
+	})
+	ra.agent.stop(t)
+	path := fmt.Sprintf("/masters/%d/promote", m.srv())
+	id := e.ui.postJob(path, url.Values{"candidate": {strconv.FormatInt(rb.srv(), 10)}, "mode": {proto.PromoteEmergency},
+		"old_master_dead": {"1"}, "confirm_name": {m.name}, "accept_unreachable": {strconv.FormatInt(ra.srv(), 10)},
+		"confirm_token": {e.ui.confirmToken(web.ActPromote, "master", m.srv())}})
+	e.wantEmergencyAudit(t, id)
+	if job := waitJob(t, e.p, id, e2ePromoteTimeout, nil); job.Status != store.JobSucceeded {
+		t.Fatalf("emergency promote ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, id))
+	}
+	e.wantOneWritable(t, rb.name, m)
+	if rep, err := e.p.Store.GetReplicaByServer(ra.srv()); err != nil || rep.State != store.ReplicaNeedsRepoint {
+		t.Fatalf("A's row after the emergency promote = %+v, %v; want needs_repoint", rep, err)
+	}
+
+	// A's agent is back: its page reads "Perlu diarahkan ulang" and
+	// "Arahkan sekarang" repoints it to B.
+	ra.agent.start(t)
+	raPath := "/replicas/" + strconv.FormatInt(ra.srv(), 10)
+	page := e.ui.get(raPath)
+	if text := pageText(page); !strings.Contains(text, "Perlu diarahkan ulang") {
+		t.Fatalf("A's page does not read Perlu diarahkan ulang:\n%s", replicaTextOf(page))
+	}
+	if loc := e.ui.postRedirect(raPath+"/repoint", nil); !strings.HasPrefix(loc, raPath) {
+		t.Fatalf("Arahkan sekarang redirected to %q", loc)
+	}
+	execSQL(t, rb.db, "INSERT INTO a.t VALUES (30, 'sesudah-darurat')")
+	waitRow(t, ra.db, "a", 30, "sesudah-darurat")
+	if rep, err := e.p.Store.GetReplicaByServer(ra.srv()); err != nil || rep.State != store.ReplicaReady {
+		t.Fatalf("A's row after Arahkan sekarang = %+v, %v; want ready", rep, err)
+	}
+	if src := readPin(t, ra.agent.dir, mysql.SourceFile); src != rb.addr() {
+		t.Fatalf("A's source pin = %q, want %s", src, rb.addr())
+	}
+}
+
+// TestE2EMarkerS5 (spec 5.5 S5, rows 6 and 7): A (the rig's candidate; the
+// brief's B) was opened by a planned promote, which failed after RESET
+// REPLICA ALL: A is locked again with both flags ON, has no replication
+// channel and keeps a promote record, held by its agent. M is then
+// quarantined by root (dbp-nobody) and its agent stopped. A planned
+// mysql.promote on A is refused with P264, naming P309 (the marker no longer
+// names this promote's key); nothing changes. A's page shows P134k, and root's
+// way, set-role master and unlock-master on A, finishes: A alone takes writes
+// and keeps no hold or record.
+func TestE2EMarkerS5(t *testing.T) {
+	skipWithoutE2E(t)
+	e, _, unblock := startLockedChannelless(t)
+	m, ra := e.master, e.ra
+	wantLockFor(t, m, ra)
+	runCLI(t, m, 0, "set-role", "quarantined", "--ya")
+	waitForWithin(t, e2eWait, "dbp-nobody on M", func() bool { return markerOf(t, m.db) == "dbp-nobody" })
+	m.agent.stop(t)
+
+	state, errText := e.directPromote(t, ra, m, proto.PromotePlanned)
+	want := fmt.Sprintf(text5b3cP264, m.addr(), fmt.Sprintf(text5b3cP309, markerDescrNobody))
+	if state != "failed" || errText != want {
+		t.Fatalf("promote of the locked channel-less A: state %q, error:\n%s\nwant failed with P264 and P309:\n%s", state, errText, want)
+	}
+	if ro, sro := flagsOf(t, ra.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("A reads %s, %s after the refused promote; want ON, ON", ro, sro)
+	}
+	pins := mustPins(t, ra.agent.dir)
+	if _, held, _ := pins.ReadHold(); !held {
+		t.Fatalf("A's hold record is gone after the refused promote")
+	}
+	if _, rec, _ := pins.ReadPromoting(); !rec {
+		t.Fatalf("A's promote record is gone after the refused promote")
+	}
+	if got := e.writableServers(t); len(got) != 0 {
+		t.Fatalf("writable servers = %q after the refused promote, want none", got)
+	}
+
+	// A's page names root's way (P134k).
+	raPath := "/replicas/" + strconv.FormatInt(ra.srv(), 10)
+	if rp := replicaTextOf(e.ui.get(raPath)); !strings.Contains(rp, "Ditahan") || !strings.Contains(rp, text5b3P134k) {
+		t.Fatalf("A's page does not read Ditahan with P134k:\n%s", rp)
+	}
+
+	// Root's way: set-role master, then unlock-master, on A.
+	unblock()
+	runCLI(t, ra, 0, "set-role", "master", "--ya")
+	runCLI(t, ra, 0, "unlock-master", "--ya")
+	pins = mustPins(t, ra.agent.dir)
+	_, held, _ := pins.ReadHold()
+	_, rec, _ := pins.ReadPromoting()
+	if pins.Role() != "master" || held || rec {
+		t.Fatalf("A after root's commands: pin %q, hold %v, promote record %v", pins.Role(), held, rec)
+	}
+	e.wantOneWritable(t, ra.name)
+	if got := wantNoLockOn(t, ra); got == "" {
+		t.Logf("A's own marker after unlock-master: none")
+	}
+}
+
+// shownAgentText is how a job log line shows an agent's refusal: labelled
+// as the agent's words, its quotes censored.
+func shownAgentText(server, text string) string {
+	return fmt.Sprintf(text5b3AgentLabel, server, redact.Quotes(text))
+}
+
+// revokeMarker removes the promote lock marker from every dbpanel_repl
+// account of n outside the binary log, as a master of an older agent, which
+// never wrote one, stands. n is read-only: super_read_only is off for the
+// statements only.
+func revokeMarker(t *testing.T, n *e2eNode) {
+	t.Helper()
+	name := markerOf(t, n.db)
+	if name == "" {
+		t.Fatalf("no marker on %s to revoke", n.name)
+	}
+	ctx := context.Background()
+	rows, err := n.db.Query("SELECT host FROM mysql.user WHERE user = 'dbpanel_repl'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hosts []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			t.Fatal(err)
+		}
+		hosts = append(hosts, h)
+	}
+	rows.Close()
+	c, err := n.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	stmts := []string{"SET SESSION sql_log_bin = 0", "SET GLOBAL super_read_only = OFF"}
+	for _, h := range hosts {
+		stmts = append(stmts, fmt.Sprintf("REVOKE SELECT ON `%s`.* FROM 'dbpanel_repl'@'%s'", name, h))
+	}
+	stmts = append(stmts, "SET GLOBAL super_read_only = ON")
+	for _, s := range stmts {
+		if _, err := c.ExecContext(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	if got := markerOf(t, n.db); got != "" {
+		t.Fatalf("marker on %s after the revoke = %q", n.name, got)
+	}
+}
+
+// TestE2EMarkerOldMasterWithoutMarker (spec 5.2, P305): the old master's
+// marker is revoked to stand in for an agent that never wrote one. The
+// candidate's agent refuses the planned promote with P305 and changes
+// nothing; the job fails, the panel opens the master (nothing was changed on
+// A), and "Ulangi dari tahap ini" locks it again (a marker for A, new number)
+// and finishes the promote.
+func TestE2EMarkerOldMasterWithoutMarker(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	m, ra, rb := e.master, e.ra, e.rb
+	e.waitReplicasSeen(t)
+	id, release := e.startHeldAtCatchUp(t, ra)
+	lock := wantLockFor(t, m, ra)
+	revokeMarker(t, m)
+	release()
+
+	job := waitEnded(t, e.p, id)
+	log := jobLogText(t, e.p, id)
+	if want := shownAgentText(ra.name, fmt.Sprintf(text5b3cP305, m.addr())); job.Status != store.JobFailed || !strings.Contains(log, want) {
+		t.Fatalf("promote with no marker on M ended %s: %s\nwant a failure with P305 in the log:\n%s\n%s", job.Status, job.Error, want, log)
+	}
+	if ro, sro := flagsOf(t, ra.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("A reads %s, %s after the refused promote; want ON, ON", ro, sro)
+	}
+	if _, rec, _ := mustPins(t, ra.agent.dir).ReadPromoting(); rec {
+		t.Fatalf("A holds a promote record after the refused promote")
+	}
+	// The refusal changed nothing on A, so the panel opened the master
+	// itself: it takes writes, its marker is dbp-nobody or none, and the
+	// promote lock is not offered again.
+	wantMasterOpen(t, m.name, m.db)
+	if got := wantNoLockOn(t, m); got == lock {
+		t.Fatalf("the old lock %q still stands on M after the unlock", lock)
+	}
+	if got := offeredButtons(e.ui.get("/jobs/" + id)); slices.Contains(got, "Buka kunci promote") {
+		t.Fatalf("the failed job's page offers %q after the master was opened", got)
+	}
+
+	// Ulangi locks M again for A, with a new number, and the promote ends.
+	job, _, err := e.p.Store.GetJob(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, body := e.pressUlangi(t, job); status != http.StatusSeeOther {
+		t.Fatalf("Ulangi dari tahap ini = %d:\n%s", status, pageText(body))
+	}
+	waitForWithin(t, e2eWait, "a new lock for A on M", func() bool {
+		return strings.HasPrefix(markerOf(t, m.db), "dbp-"+uuidOf(t, ra.db)+"-")
+	})
+	job = waitJob(t, e.p, id, e2ePromoteTimeout, nil)
+	if job.Status != store.JobSucceeded {
+		t.Fatalf("promote after Ulangi ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, id))
+	}
+	e.wantPromoted(t, ra, m, rb, 2)
+	e.wantQuarantined(t, m)
+	e.wantOneWritable(t, ra.name)
+}
