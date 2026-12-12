@@ -139,8 +139,9 @@ var panelPhrases = []string{
 	// errNotReplaced (A6) and errListIncomplete quote README sections.
 	"Database yang tidak ada di master baru",
 	"Memberi hak SHOW DATABASES di server yang dikarantina",
-	"Paksa dump",         // clone.go cloneError
-	"Sudah saya alihkan", // orchestrator errRebuildCutoverPending, errCutoverStillPending, deletable (panel log)
+	"Paksa dump",                   // clone.go cloneError
+	"Sudah saya alihkan",           // orchestrator errRebuildCutoverPending, errCutoverStillPending, deletable (panel log)
+	"Lepas dan hentikan replikasi", // orchestrator textP393Panel (P393's panel sentence, spec 9)
 }
 
 // panelPhrase reports whether lit is exactly one of panelPhrases.

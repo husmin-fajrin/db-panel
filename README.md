@@ -1948,9 +1948,10 @@ tidak memintanya lagi." Lihat "Keamanan".
     menghentikannya sendiri.
   - **Lepas dan hentikan replikasi:** replikasi dihentikan dan
     pengaturannya dihapus, dan agent melepas peran `replica`. MySQL tetap
-    hanya-baca, juga setelah di-restart. Kapan aman membukanya, dan
-    caranya, ada di panduan "Memakai bekas replika sebagai server mandiri"
-    (bagian "Panduan" di bawah).
+    terkunci baca-saja, juga setelah di-restart. Menjadikannya master, atau
+    membukanya untuk ditulis, butuh satu perintah root di server itu;
+    caranya, dan kapan aman, ada di panduan "Memakai bekas replika sebagai
+    server mandiri" (bagian "Panduan" di bawah).
 
   Selagi master "Diduga tumbang", dialog **Lepas replika** menampilkan
   peringatan: bila replika ini harus menggantikan master, jangan lepas,

@@ -42,7 +42,9 @@ func TestQuotesKeepsPanelPhrases(t *testing.T) {
 	for _, in := range []string{textA6, textNoLoad, textUnsupported, textClone,
 		listingText("'dbpanel_admin'@'localhost'"), listingText("'panel_admin'@'10.0.0.5'"),
 		listingText("'app.user-1$'@'%'"),
-		"Tekan \"Sudah saya alihkan\" dulu", "tekan 'Sudah saya alihkan' dulu"} {
+		"Tekan \"Sudah saya alihkan\" dulu", "tekan 'Sudah saya alihkan' dulu",
+		// P393's panel sentence (spec 9).
+		"Atau dari panel: Lepas replika, pilih \"Lepas dan hentikan replikasi\", lalu jalankan perintah root di atas."} {
 		if got := Quotes(in); got != in {
 			t.Errorf("Quotes changed\n %q\nto\n %q", in, got)
 		}

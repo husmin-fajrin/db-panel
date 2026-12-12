@@ -528,3 +528,58 @@ func TestPrepareMasterErrorUsesPanelStatement(t *testing.T) {
 		}
 	}
 }
+
+// P393 of spec section 9 as the agent words it, and the sentence the panel
+// adds after it while the server is still recorded as a replica (M3).
+const (
+	wantP393Agent = "replikasi masih dikonfigurasi di server ini, jadi panel tidak boleh menjadikannya master atau membukanya " +
+		"untuk ditulis; tidak ada yang diubah. Bila server ini memang akan menjadi master dan master lamanya tidak lagi " +
+		"dipakai aplikasi: hentikan dan hapus replikasinya sebagai root MySQL (STOP REPLICA; RESET REPLICA ALL;), lalu " +
+		"jalankan di server ini sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+	wantP393Panel = `Atau dari panel: Lepas replika, pilih "Lepas dan hentikan replikasi", lalu jalankan perintah root di atas.`
+)
+
+// TestPrepareMasterP393PanelSentence (spec 9, P393; built because
+// TestE2EDetachUnassignedCompletes passes): when the agent refuses
+// configure{master} while the panel still records the server as a replica,
+// the panel adds its sentence after the agent's words, outside the agent's
+// label's text; for a server the panel does not record as a replica the
+// agent's words stand alone.
+func TestPrepareMasterP393PanelSentence(t *testing.T) {
+	for _, recorded := range []bool{true, false} {
+		e := newEnv(t)
+		_, topo := e.readyMaster("db-lama")
+		fa := e.agent("db-baru", "10.0.0.5")
+		if err := e.st.SetInventory(store.Inventory{ServerID: fa.id, Connected: true, Version: "8.4.3", Series: "8.4",
+			Databases: masterDBs, UpdatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		scriptPrepare(fa)
+		fa.fail("mysql.configure", wantP393Agent)
+		if recorded {
+			// The panel comes to record the server as a replica after the
+			// job started (Start refuses a replica).
+			fa.on("mysql.preflight", func(json.RawMessage) (any, error) {
+				if _, err := e.st.AddReplica(topo.ID, fa.id, nil); err != nil {
+					t.Error(err)
+				}
+				return proto.PreflightResult{Status: masterStatus(), Worst: proto.CheckOK}, nil
+			})
+		}
+		id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+		if err != nil {
+			t.Fatalf("recorded=%v: StartPrepareMaster: %v", recorded, err)
+		}
+		j, _ := e.waitJob(id, store.JobFailed)
+		agentWords := "Pesan dari agent db-baru (bukan dari panel): " + wantP393Agent
+		if !strings.Contains(j.Error, agentWords) {
+			t.Fatalf("recorded=%v: job error lacks the agent's words:\n%s", recorded, j.Error)
+		}
+		if recorded && !strings.HasSuffix(j.Error, agentWords+" "+wantP393Panel) {
+			t.Errorf("recorded: the job error does not end with the agent's words and then the panel's sentence:\n%s", j.Error)
+		}
+		if !recorded && strings.Contains(j.Error, "Atau dari panel") {
+			t.Errorf("not recorded: the panel's sentence is there:\n%s", j.Error)
+		}
+	}
+}

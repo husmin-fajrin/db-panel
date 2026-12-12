@@ -377,6 +377,28 @@ func TestResyncRequiresEveryReplicaOnlyTicked(t *testing.T) {
 	}
 }
 
+// TestReplicaDetailDetachTextP397a (spec 9, P397a): the option Lepas dan
+// hentikan replikasi says that making the server a master, or opening it for
+// writes, takes one root command at that server, and sends the operator to
+// the guide; the older sentence is gone.
+func TestReplicaDetailDetachTextP397a(t *testing.T) {
+	e, _, _ := controlEnv(t)
+	rec := e.do("GET", "/replicas/2", nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	choice := between(rec.Body.String(), `name="mode" value="stop"`, "</label>")
+	const p397a = "Replikasi dihentikan dan pengaturannya dihapus. MySQL di server ini tetap terkunci baca-saja. " +
+		"Menjadikannya master, atau membukanya untuk ditulis, butuh satu perintah root di server itu; caranya, dan kapan " +
+		"aman, ada di Panduan: \"" + `<a class="link" href="/panduan#bekas-replika-mandiri">Memakai bekas replika sebagai server mandiri</a>` + "\"."
+	if !strings.Contains(choice, p397a) {
+		t.Errorf("the detach choice lacks P397a:\n%s", choice)
+	}
+	for _, old := range []string{"hanya-baca", "Kapan aman membukanya, dan caranya"} {
+		if strings.Contains(choice, old) {
+			t.Errorf("the detach choice still says %q:\n%s", old, choice)
+		}
+	}
+}
+
 func TestDetachModes(t *testing.T) {
 	e, f, _ := controlEnv(t)
 	c := e.cookie()
@@ -384,9 +406,9 @@ func TestDetachModes(t *testing.T) {
 	wantBody(t, rec, `action="/replicas/2/detach"`, `name="mode" value="keep"`, `name="mode" value="stop"`,
 		"Lepas, biarkan replikasi berjalan", "Lepas dan hentikan replikasi",
 		"MySQL di server ini terus mengikuti master sampai Anda menghentikannya sendiri; panel tidak lagi memantaunya.",
-		// P7: the unlock SQL is in the guide only, under its condition (R-190).
-		"Replikasi dihentikan dan pengaturannya dihapus. MySQL di server ini tetap terkunci hanya-baca. "+
-			"Kapan aman membukanya, dan caranya, ada di Panduan: \"")
+		// P7: the unlock SQL is in the guide only, under its condition (R-190);
+		// P397a says what the way to open it is (TestReplicaDetailDetachTextP397a).
+		"Replikasi dihentikan dan pengaturannya dihapus. MySQL di server ini tetap terkunci baca-saja. ")
 	wantNoBody(t, rec, "super_read_only=OFF", "SET PERSIST", "SET GLOBAL super_read_only")
 
 	// Wrong name or no mode: nothing is called.

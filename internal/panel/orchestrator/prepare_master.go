@@ -129,7 +129,7 @@ func (jr *jobRun) masterConfigure(ctx context.Context, _ bool) (outcome, error) 
 	var res proto.ConfigureResult
 	if err := jr.call(ctx, jr.job.ServerID, "mysql.configure",
 		proto.ConfigureParams{Role: "master", EnableClone: true, GTID: true}, &res); err != nil {
-		return outcome{}, err
+		return outcome{}, jr.withP393Panel(err)
 	}
 	for i, a := range res.Applied {
 		if i == maxAgentList {
@@ -181,6 +181,29 @@ func (jr *jobRun) masterConfigure(ctx context.Context, _ bool) (outcome, error) 
 		return done(head+"%s", panelText(jr.r.agentListQuote(jr.job.ServerID, res.RestartReasons, maxStepMessage-len(head)))), nil
 	}
 	return done("diterapkan tanpa restart"), nil
+}
+
+// textP393Panel is the sentence the panel adds after the agent's refusal of
+// configure{master} (P393, spec 9, M3) while the panel still records the
+// server as a replica. It names Lepas replika, whose option Lepas dan
+// hentikan replikasi finishes on a server the agent has released
+// (TestE2EDetachUnassignedCompletes), and "perintah root di atas", which is
+// the one P393 gives.
+const textP393Panel = "Atau dari panel: Lepas replika, pilih \"Lepas dan hentikan replikasi\", lalu jalankan perintah root di atas."
+
+// withP393Panel adds textP393Panel after the agent's words in err when the
+// agent refused configure{master} and the panel records the job's server as
+// a replica. It reads no word of the agent's: the sentence follows from the
+// panel's own record. Any other error, and a record that cannot be read, is
+// returned as it is.
+func (jr *jobRun) withP393Panel(err error) error {
+	if _, ok := errors.AsType[agentTextError](err); !ok {
+		return err
+	}
+	if _, gerr := jr.r.d.Store.GetReplicaByServer(jr.job.ServerID); gerr != nil {
+		return err
+	}
+	return fmt.Errorf("%w %s", err, textP393Panel)
 }
 
 // replRowRe finds the replication account's rows the agent's refusal
