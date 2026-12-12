@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -843,5 +844,104 @@ func TestLiveRecordCases(t *testing.T) {
 				t.Errorf("LiveRecord true without the record: %+v", m)
 			}
 		})
+	}
+}
+
+// noncesList is n distinct nonces, one per line.
+func noncesList(n int) string {
+	var b strings.Builder
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "%016x\n", i)
+	}
+	return b.String()
+}
+
+// TestUsedNoncesAtCap: the list is at the soft cap when one more entry would
+// pass 1 MiB; a list that cannot be read is an error, never "not at cap".
+func TestUsedNoncesAtCap(t *testing.T) {
+	const entry = 17
+	soft := mysql.MaxUsedNoncesSize
+	dir := pinDir(t, "replica", "10.0.0.1:3306")
+	p := mustPins(t, dir)
+	if at, err := p.UsedNoncesAtCap(); err != nil || at {
+		t.Fatalf("no list: UsedNoncesAtCap = %v, %v", at, err)
+	}
+	below := soft/entry - 1
+	writeRaw(t, dir, mysql.UsedNoncesFile, noncesList(below))
+	if at, err := p.UsedNoncesAtCap(); err != nil || at {
+		t.Errorf("%d entries (one more still fits): UsedNoncesAtCap = %v, %v", below, at, err)
+	}
+	writeRaw(t, dir, mysql.UsedNoncesFile, noncesList(below+1))
+	if at, err := p.UsedNoncesAtCap(); err != nil || !at {
+		t.Errorf("%d entries (one more passes the cap): UsedNoncesAtCap = %v, %v", below+1, at, err)
+	}
+	// Past the soft cap but under the hard cap still answers.
+	writeRaw(t, dir, mysql.UsedNoncesFile, noncesList(3<<20/entry))
+	if at, err := p.UsedNoncesAtCap(); err != nil || !at {
+		t.Errorf("3 MiB list: UsedNoncesAtCap = %v, %v", at, err)
+	}
+	for name, content := range map[string]string{
+		"garbage":   "bukan-nomor\n",
+		"over hard": noncesList(mysql.MaxUsedNoncesHard/entry + 2),
+	} {
+		writeRaw(t, dir, mysql.UsedNoncesFile, content)
+		if at, err := p.UsedNoncesAtCap(); err == nil || at {
+			t.Errorf("%s: UsedNoncesAtCap = %v, %v; want an error", name, at, err)
+		}
+	}
+}
+
+// TestUsedNoncesReadUpToHardCap: a 3 MiB list reads (and answers for its
+// nonces); a list over 8 MiB is an error, never "not used".
+func TestUsedNoncesReadUpToHardCap(t *testing.T) {
+	const entry = 17
+	dir := pinDir(t, "replica", "10.0.0.1:3306")
+	p := mustPins(t, dir)
+	n := 3 << 20 / entry
+	writeRaw(t, dir, mysql.UsedNoncesFile, noncesList(n))
+	if used, err := p.NonceUsed(fmt.Sprintf("%016x", n)); err != nil || !used {
+		t.Errorf("last nonce of a 3 MiB list: NonceUsed = %v, %v", used, err)
+	}
+	if used, err := p.NonceUsed(fmt.Sprintf("%016x", n+1)); err != nil || used {
+		t.Errorf("unlisted nonce with a 3 MiB list: NonceUsed = %v, %v", used, err)
+	}
+	over := mysql.MaxUsedNoncesHard/entry + 2
+	writeRaw(t, dir, mysql.UsedNoncesFile, noncesList(over))
+	if used, err := p.NonceUsed(fmt.Sprintf("%016x", over+1)); err == nil || used {
+		t.Errorf("list over 8 MiB: NonceUsed = %v, %v; want an error", used, err)
+	}
+	if used, err := p.NonceUsed(fmt.Sprintf("%016x", 1)); err == nil || used {
+		t.Errorf("list over 8 MiB, listed nonce: NonceUsed = %v, %v; want an error", used, err)
+	}
+}
+
+// TestUsedNoncesNeverPruned: adding past the soft cap (cleanup) keeps every
+// earlier entry; the soft-cap add (rekey) refuses and writes nothing.
+func TestUsedNoncesNeverPruned(t *testing.T) {
+	const entry = 17
+	dir := pinDir(t, "replica", "10.0.0.1:3306")
+	p := mustPins(t, dir)
+	n := mysql.MaxUsedNoncesSize / entry
+	list := noncesList(n)
+	writeRaw(t, dir, mysql.UsedNoncesFile, list)
+	fresh := fmt.Sprintf("%016x", n+1000)
+	if err := mysql.AddUsedNonce(p, fresh); err == nil {
+		t.Fatal("soft-cap add past 1 MiB succeeded")
+	}
+	if got := pinFile(t, dir, mysql.UsedNoncesFile); got+"\n" != list {
+		t.Error("a refused add changed the list")
+	}
+	if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: "10.0.0.1:3306", At: time.Now(), Nonce: fresh}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ClearHoldAndPromoting(); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Fields(pinFile(t, dir, mysql.UsedNoncesFile))
+	if len(got) != n+1 {
+		t.Fatalf("list has %d entries after cleanup; want %d (nothing pruned)", len(got), n+1)
+	}
+	if got[0] != fmt.Sprintf("%016x", 1) || got[n-1] != fmt.Sprintf("%016x", n) || got[n] != fresh {
+		t.Errorf("entries moved or lost: first %s, last old %s, new %s", got[0], got[n-1], got[n])
 	}
 }

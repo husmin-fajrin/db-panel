@@ -1893,7 +1893,7 @@ func TestUsedNoncesReadFailuresAreNotP327(t *testing.T) {
 			}
 		}, "harus berkas biasa"},
 		"too large": {func(t *testing.T, path string) {
-			writeRaw(t, filepath.Dir(path), filepath.Base(path), strings.Repeat(nonceB+"\n", (1<<20)/17+10))
+			writeRaw(t, filepath.Dir(path), filepath.Base(path), strings.Repeat(nonceB+"\n", mysql.MaxUsedNoncesHard/17+10))
 		}, "terlalu besar"},
 	}
 	for name, c := range classes {
@@ -1941,4 +1941,45 @@ func TestUsedNoncesReadFailuresAreNotP327(t *testing.T) {
 			t.Error("bad line read as a list")
 		}
 	})
+}
+
+// TestUsedNoncesCleanupPastSoftCap (AG2-4): a list at the 1 MiB soft cap
+// does not stop ClearHoldAndPromoting: it still adds the nonce and deletes
+// the record. A list over the 8 MiB hard cap is an error and deletes nothing.
+func TestUsedNoncesCleanupPastSoftCap(t *testing.T) {
+	const old = "10.0.0.1:3306"
+	dir := pinDir(t, "replica", old)
+	p := mustPins(t, dir)
+	n := mysql.MaxUsedNoncesSize / 17
+	writeRaw(t, dir, mysql.UsedNoncesFile, noncesList(n))
+	if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: old, At: time.Now(), Nonce: nonceA}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteHold(mysql.Hold{OldSource: old, At: time.Now(), Cause: mysql.HoldCauseRelock}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ClearHoldAndPromoting(); err != nil {
+		t.Fatalf("cleanup at the soft cap: %v", err)
+	}
+	if used, err := p.NonceUsed(nonceA); err != nil || !used {
+		t.Errorf("nonce after cleanup: NonceUsed = %v, %v", used, err)
+	}
+	if got := pinFile(t, dir, mysql.PromotingFile); got != "" {
+		t.Errorf("record left after cleanup: %s", got)
+	}
+	if _, ok, err := p.ReadHold(); err != nil || ok {
+		t.Errorf("hold after cleanup = %v, %v", ok, err)
+	}
+
+	// Over the hard cap: an error, the record stays.
+	writeRaw(t, dir, mysql.UsedNoncesFile, noncesList(mysql.MaxUsedNoncesHard/17+2))
+	if err := p.WritePromoting(mysql.Promoting{Mode: "planned", OldSource: old, At: time.Now(), Nonce: nonceB}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ClearHoldAndPromoting(); err == nil {
+		t.Fatal("cleanup over the hard cap succeeded")
+	}
+	if _, ok, err := p.ReadPromoting(); err != nil || !ok {
+		t.Errorf("record after a refused cleanup = %v, %v", ok, err)
+	}
 }

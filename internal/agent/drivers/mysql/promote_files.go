@@ -434,15 +434,38 @@ var writeUsedNoncesFile = writePin
 // nonceUsedHook runs in NonceUsed between its two reads; tests replace it.
 var nonceUsedHook = func() {}
 
-// maxUsedNoncesSize bounds the used-nonce list (and what is written to it).
-const maxUsedNoncesSize = 1 << 20
+// maxUsedNoncesSize is the soft cap: a new nonce is USED (a record write, a
+// rekey) only while the list stays within it. maxUsedNoncesHard is the hard
+// cap: the most the list is ever read at, and the most the cleanup of a
+// promote record may grow it to, so a list filled up to the soft cap can
+// never stop a cleanup from recording its nonce. The list is never pruned
+// (the replay defence), and an unreadable or over-hard-cap list is an error,
+// never "nonce not used".
+const (
+	maxUsedNoncesSize = 1 << 20
+	maxUsedNoncesHard = 8 << 20
+)
+
+// usedNonceEntry is the size of one listed nonce with its line break.
+const usedNonceEntry = 17
+
+// UsedNoncesAtCap reports whether using one more nonce would pass the soft
+// cap (the list as written, plus one entry, over maxUsedNoncesSize). A list
+// that cannot be read, or is over the hard cap, is an error, never false.
+func (p *Pins) UsedNoncesAtCap() (bool, error) {
+	list, err := p.readUsedNonces()
+	if err != nil {
+		return false, err
+	}
+	return (len(list)+1)*usedNonceEntry > maxUsedNoncesSize, nil
+}
 
 // readUsedNonces reads the used-nonce list; a missing file is an empty list.
 // A file that exists but cannot be read, or holds anything but nonces one
 // per line, is an error, never an empty list.
 func (p *Pins) readUsedNonces() ([]string, error) {
 	path := p.path(UsedNoncesFile)
-	content, ok, err := readTrustedFile(path, maxUsedNoncesSize)
+	content, ok, err := readTrustedFile(path, maxUsedNoncesHard)
 	if err != nil {
 		// Not a parse failure: readTrustedFile's own message names its fix.
 		return nil, err
@@ -489,10 +512,17 @@ func (p *Pins) NonceUsed(nonce string) (bool, error) {
 	return slices.Contains(list, nonce), nil
 }
 
-// addUsedNonce appends nonce to the used-nonce list (written like a pin
-// file, synced); one already listed is left as it is. A list that cannot be
-// read, or would pass its size bound, is an error and nothing is written.
+// addUsedNonce is addUsedNonceUpTo at the soft cap: it is for using a new
+// nonce (rekey).
 func (p *Pins) addUsedNonce(nonce string) error {
+	return p.addUsedNonceUpTo(nonce, maxUsedNoncesSize)
+}
+
+// addUsedNonceUpTo appends nonce to the used-nonce list (written like a pin
+// file, synced); one already listed is left as it is. A list that cannot be
+// read, or would pass limit, is an error and nothing is written. The cleanup
+// of a promote record passes maxUsedNoncesHard.
+func (p *Pins) addUsedNonceUpTo(nonce string, limit int) error {
 	if !validNonce(nonce) {
 		return errors.New("nomor kunci rusak, tidak dicatat sebagai terpakai")
 	}
@@ -505,7 +535,7 @@ func (p *Pins) addUsedNonce(nonce string) error {
 	}
 	list = append(list, nonce)
 	body := strings.Join(list, "\n")
-	if len(body)+1 > maxUsedNoncesSize {
+	if len(body)+1 > limit {
 		return fmt.Errorf("%s penuh: tidak bisa menambah nomor", p.path(UsedNoncesFile))
 	}
 	return writeUsedNoncesFile(p.path(UsedNoncesFile), body)

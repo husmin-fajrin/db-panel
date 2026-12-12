@@ -201,7 +201,7 @@ func (p *Pins) clearHoldAndPromotingLocked() error {
 		return &errPromoteRecordUnreadable{cause: err}
 	}
 	if ok && m.Nonce != "" {
-		if err := p.addUsedNonce(m.Nonce); err != nil {
+		if err := p.addUsedNonceUpTo(m.Nonce, maxUsedNoncesHard); err != nil {
 			return err
 		}
 	}
@@ -223,7 +223,7 @@ func (p *Pins) clearHoldAndPromotingUnread(spend string) error {
 	p.recMu.Lock()
 	defer p.recMu.Unlock()
 	if spend != "" {
-		if err := p.addUsedNonce(spend); err != nil {
+		if err := p.addUsedNonceUpTo(spend, maxUsedNoncesHard); err != nil {
 			return err
 		}
 	}

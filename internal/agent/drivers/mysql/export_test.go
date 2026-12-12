@@ -1632,3 +1632,12 @@ func (d *Driver) LockPromote() (unlock func()) {
 func (d *Driver) LockLoadOpen(ctx context.Context) (unlock func(), err error) {
 	return d.lockLoadOpen(ctx)
 }
+
+// Used-nonce list bounds and the unexported add, for the cap tests.
+const (
+	MaxUsedNoncesSize = maxUsedNoncesSize
+	MaxUsedNoncesHard = maxUsedNoncesHard
+)
+
+// AddUsedNonce is addUsedNonce (the soft cap: to use a new nonce).
+func AddUsedNonce(p *Pins, nonce string) error { return p.addUsedNonce(nonce) }
