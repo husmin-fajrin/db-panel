@@ -103,7 +103,7 @@ func TestQueueableStatementsOnlyThroughHelpers(t *testing.T) {
 // S5 put-back), and the guards' put-backs (S5 order).
 var liftSites = map[string][]string{
 	"drivers/mysql/promote_marker.go:markPromoteOpt":        {"liftedWrite"},
-	"drivers/mysql/promote_marker.go:clearOrphanMarkerRows": {"liftedWrite"},
+	"drivers/mysql/promote_marker.go:clearOrphanMarkerRows": {"liftedWriteHold"},
 	"drivers/mysql/dump.go:dumpFrom":                        {"liftReadOnly", "putBackNow", "markNobodyAtRebuildEnd"},
 	"drivers/mysql/lift.go:putBackNow":                      {"finish"},
 	"drivers/mysql/clone.go:cloneFrom":                      {"liftReadOnly", "putBackS5", "markNobodyAtRebuildEnd"},

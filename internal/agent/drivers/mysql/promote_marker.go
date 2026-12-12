@@ -466,22 +466,26 @@ func clearOrphanMarkerRows(ctx context.Context, db *sql.DB, g *liftGate, logf fu
 	if sro {
 		// The lift and its put-back through liftedWrite (spec 6.10); its
 		// result is the named err (S6).
-		return liftedWrite(ctx, g.envFor(ctx, db, logf), liftMarker, func(ctx context.Context, _ *sql.Conn) error {
-			return deleteOrphanRows(ctx, conn)
+		env := g.envFor(ctx, db, logf)
+		return liftedWriteHold(ctx, env, liftMarker, func(ctx context.Context, h *liftHold) error {
+			return deleteOrphanRows(ctx, conn, h.env.admin, waitMarkerLifted)
 		})
 	}
-	return deleteOrphanRows(ctx, conn)
+	return deleteOrphanRows(ctx, conn, nil, waitMarker)
 }
 
 // deleteOrphanRows removes the orphan marker rows on conn and reads them
-// again: a count that is not zero is an error.
-func deleteOrphanRows(ctx context.Context, conn *sql.Conn) error {
+// again: a count that is not zero is an error. Each statement goes through
+// boundedExec with wait (under a lift waitMarkerLifted, step 5), admin
+// ending one the client gave up on.
+func deleteOrphanRows(ctx context.Context, conn *sql.Conn, admin *adminSession, wait time.Duration) error {
 	for _, t := range markerPrivTables {
-		if _, err := conn.ExecContext(ctx, "DELETE FROM mysql."+t+" WHERE User = ? AND Db LIKE 'dbp-%'", replUserName); err != nil {
+		q := "DELETE FROM mysql." + t + " WHERE User = " + quoteString(replUserName) + " AND Db LIKE 'dbp-%'"
+		if err := boundedExec(ctx, conn, admin, q, wait, nil); err != nil {
 			return fmt.Errorf("hapus hak %s untuk skema dbp- di mysql.%s: %w", replUserName, t, err)
 		}
 	}
-	if _, err := conn.ExecContext(ctx, "FLUSH PRIVILEGES"); err != nil {
+	if err := boundedExec(ctx, conn, admin, "FLUSH PRIVILEGES", wait, nil); err != nil {
 		return fmt.Errorf("FLUSH PRIVILEGES: %w", err)
 	}
 	if left, err := orphanMarkerRows(ctx, conn); err != nil {
