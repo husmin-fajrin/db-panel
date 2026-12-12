@@ -1,0 +1,348 @@
+package mysql
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+// FormerReplicaFile is the record "this server was a replica" (spec 5.1,
+// E2), beside the pins and written and read like them (writePin,
+// readTrustedFile). Only root's set-role master and PromoteToMaster remove
+// it; no panel command and no other set-role does.
+const FormerReplicaFile = "former-replica"
+
+// textFormerReplicaNotWritten is P419: the record could not be written, so
+// mysql.releaseRole or mysql.resetReplica is refused and nothing changed.
+const textFormerReplicaNotWritten = "catatan bekas replika tidak bisa ditulis di server ini (%v), jadi perintah ini ditolak dan tidak ada yang diubah: replikasi dan peran server ini tetap seperti sebelumnya. Perbaiki sebabnya (lihat log agent), lalu ulangi langkah ini dari panel"
+
+// FormerReplica is the content of FormerReplicaFile.
+type FormerReplica struct {
+	// Source is the host:port read when the record was written; "" is
+	// allowed.
+	Source string
+	At     time.Time
+	// CandidateUUID is set only when unlock-master removed a claimed lock
+	// (P392d).
+	CandidateUUID string
+}
+
+type formerReplicaJSON struct {
+	Source        string `json:"source,omitempty"`
+	At            string `json:"at"`
+	CandidateUUID string `json:"candidate_uuid,omitempty"`
+}
+
+// writeFormerReplicaFile writes the record (synced, atomically); tests wrap
+// it.
+var writeFormerReplicaFile = writeJSON
+
+// WriteFormerReplica writes the record, replacing any. An error means
+// nothing was recorded.
+func (p *Pins) WriteFormerReplica(fr FormerReplica) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if fr.Source != "" {
+		if _, _, err := ParseSource(fr.Source); err != nil {
+			return err
+		}
+	}
+	if fr.CandidateUUID != "" && !gtidUUIDRe.MatchString(fr.CandidateUUID) {
+		return fmt.Errorf("uuid kandidat tidak valid: %q", fr.CandidateUUID)
+	}
+	return writeFormerReplicaFile(p.path(FormerReplicaFile), formerReplicaJSON{
+		Source: fr.Source, At: fr.At.UTC().Format(time.RFC3339), CandidateUUID: strings.ToLower(fr.CandidateUUID)})
+}
+
+// ReadFormerReplica reads the record; ok is false when there is none. A
+// file that cannot be trusted or read back is an error, never "none".
+func (p *Pins) ReadFormerReplica() (FormerReplica, bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.readFormerReplicaLocked()
+}
+
+// readFormerReplicaLocked is ReadFormerReplica; the caller holds mu.
+func (p *Pins) readFormerReplicaLocked() (FormerReplica, bool, error) {
+	var v formerReplicaJSON
+	ok, err := readJSON(p.path(FormerReplicaFile), &v)
+	if err != nil || !ok {
+		return FormerReplica{}, false, err
+	}
+	at, err := time.Parse(time.RFC3339, v.At)
+	if err != nil {
+		return FormerReplica{}, false, fmt.Errorf("%s tidak valid: %v", p.path(FormerReplicaFile), err)
+	}
+	if v.Source != "" {
+		if _, _, err := ParseSource(v.Source); err != nil {
+			return FormerReplica{}, false, fmt.Errorf("%s tidak valid: %v", p.path(FormerReplicaFile), err)
+		}
+	}
+	if v.CandidateUUID != "" && !gtidUUIDRe.MatchString(v.CandidateUUID) {
+		return FormerReplica{}, false, fmt.Errorf("%s tidak valid: uuid kandidat %q", p.path(FormerReplicaFile), v.CandidateUUID)
+	}
+	return FormerReplica{Source: v.Source, At: at, CandidateUUID: strings.ToLower(v.CandidateUUID)}, true, nil
+}
+
+// removeFormerReplicaLocked removes the record (and syncs the directory);
+// none is not an error. The caller holds mu.
+func (p *Pins) removeFormerReplicaLocked() error {
+	path := p.path(FormerReplicaFile)
+	if err := removeFile(path); err != nil {
+		return err
+	}
+	if err := syncDir(p.dir); err != nil {
+		return fmt.Errorf("hapus %s: %w", path, err)
+	}
+	return nil
+}
+
+// EvidenceKind says which evidence of a former replica was found (spec
+// 5.1). The constants are in precedence order: Kind is the first present.
+type EvidenceKind int
+
+const (
+	EvidenceNone        EvidenceKind = iota
+	EvidenceChannel                  // E3: a replication channel exists now
+	EvidenceUnreadable               // P392e: evidence that could not be read counts as present
+	EvidenceClaimedLock              // E2 with CandidateUUID (P392d)
+	EvidenceSourcePin                // E1
+	EvidenceRecord                   // E2
+	EvidenceForeignGTID              // E4
+)
+
+// ReplicaEvidence is what readEvidence found.
+type ReplicaEvidence struct {
+	Kind          EvidenceKind
+	Source        string    // E1 pin or E2 source
+	At            time.Time // E2
+	CandidateUUID string    // P392d
+	Err           error     // EvidenceUnreadable
+}
+
+// Has reports whether any evidence is present, unreadable included.
+func (e ReplicaEvidence) Has() bool { return e.Kind != EvidenceNone }
+
+// firstEvidence is the one of a and b that comes first in the order of the
+// kinds; none ranks last.
+func firstEvidence(a, b ReplicaEvidence) ReplicaEvidence {
+	if a.Kind == EvidenceNone || (b.Kind != EvidenceNone && b.Kind < a.Kind) {
+		return b
+	}
+	return a
+}
+
+func unreadableEvidence(err error) ReplicaEvidence {
+	return ReplicaEvidence{Kind: EvidenceUnreadable, Err: err}
+}
+
+// foreignGTID reports whether gtidExecuted holds a transaction of a server
+// other than selfUUID. A set that cannot be parsed is an error.
+func foreignGTID(gtidExecuted, selfUUID string) (bool, error) {
+	set, err := parseGTIDSet(gtidExecuted)
+	if err != nil {
+		return false, err
+	}
+	if len(set) == 0 {
+		return false, nil
+	}
+	self := strings.ToLower(strings.TrimSpace(selfUUID))
+	if !gtidUUIDRe.MatchString(self) {
+		return false, fmt.Errorf("server_uuid tidak valid: %q", selfUUID)
+	}
+	for key := range set {
+		uuid, _, _ := strings.Cut(key, ":")
+		if uuid != self {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// mysqlEvidenceInput is what MySQL says that bears on the evidence.
+type mysqlEvidenceInput struct {
+	HasChannel, ReadOnly bool
+	GTIDExecuted         string
+	ServerUUID           string
+}
+
+// evidenceFromMySQL is the one rule for E3 and E4 (F8), used by readEvidence
+// and Bootstrap: a channel is E3; foreign GTIDs count (E4) only while
+// read_only is ON. A GTID set that cannot be judged is EvidenceUnreadable
+// and the error.
+func evidenceFromMySQL(in mysqlEvidenceInput) (ReplicaEvidence, error) {
+	if in.HasChannel {
+		return ReplicaEvidence{Kind: EvidenceChannel}, nil
+	}
+	if !in.ReadOnly {
+		return ReplicaEvidence{}, nil
+	}
+	foreign, err := foreignGTID(in.GTIDExecuted, in.ServerUUID)
+	if err != nil {
+		err = fmt.Errorf("baca gtid_executed: %w", err)
+		return unreadableEvidence(err), err
+	}
+	if foreign {
+		return ReplicaEvidence{Kind: EvidenceForeignGTID}, nil
+	}
+	return ReplicaEvidence{}, nil
+}
+
+// evidenceFromSnapshot is Bootstrap's entry: the MySQL evidence from the
+// health snapshot's fields through evidenceFromMySQL, then the files. It
+// takes Pins.mu itself: the caller must not hold it.
+func evidenceFromSnapshot(s proto.HealthSnapshot, p *Pins) ReplicaEvidence {
+	ev, _ := evidenceFromMySQL(mysqlEvidenceInput{HasChannel: s.Replica != nil, ReadOnly: s.ReadOnly,
+		GTIDExecuted: s.GTIDExecuted, ServerUUID: s.ServerUUID})
+	return evidenceWithFiles(ev, p)
+}
+
+// evidenceWithFiles adds the files' evidence to ev, the MySQL evidence. An
+// E3 or an unreadable MySQL read is final: the files are not read.
+func evidenceWithFiles(ev ReplicaEvidence, p *Pins) ReplicaEvidence {
+	if ev.Kind == EvidenceChannel || ev.Kind == EvidenceUnreadable {
+		return ev
+	}
+	p.mu.Lock()
+	files := p.evidenceFilesLocked()
+	p.mu.Unlock()
+	return firstEvidence(ev, files)
+}
+
+// evidenceFilesLocked is the evidence of the files: E1 (source pin) and E2
+// (the record). A pin or record that cannot be read is EvidenceUnreadable.
+// The caller holds mu.
+func (p *Pins) evidenceFilesLocked() ReplicaEvidence {
+	pinErr := p.reload()
+	fr, hasRec, recErr := p.readFormerReplicaLocked()
+	switch {
+	case pinErr != nil:
+		return unreadableEvidence(pinErr)
+	case recErr != nil:
+		return unreadableEvidence(recErr)
+	case hasRec && fr.CandidateUUID != "":
+		return ReplicaEvidence{Kind: EvidenceClaimedLock, Source: fr.Source, At: fr.At, CandidateUUID: fr.CandidateUUID}
+	case p.hasSrc:
+		return ReplicaEvidence{Kind: EvidenceSourcePin, Source: net.JoinHostPort(p.srcHost, strconv.Itoa(p.srcPort))}
+	case hasRec:
+		return ReplicaEvidence{Kind: EvidenceRecord, Source: fr.Source, At: fr.At}
+	}
+	return ReplicaEvidence{}
+}
+
+// evidenceQuerier is a rowQuerier that can also read a result of any
+// width (SHOW REPLICA STATUS): a *sql.DB or a *sql.Conn.
+type evidenceQuerier interface {
+	rowQuerier
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// The statements readEvidence runs, in this order.
+const (
+	evidenceChannelSQL  = "SHOW REPLICA STATUS"
+	evidenceReadOnlySQL = "SELECT @@global.read_only"
+	evidenceGTIDSQL     = "SELECT @@global.gtid_executed"
+	evidenceUUIDSQL     = "SELECT @@global.server_uuid"
+)
+
+// readEvidence reads the evidence of a former replica (spec 5.1): MySQL
+// first (E3 SHOW REPLICA STATUS; then read_only, gtid_executed and
+// server_uuid for E4), then the files (E1, E2). A read that fails is
+// EvidenceUnreadable, unless E3 was found before it.
+func readEvidence(ctx context.Context, q rowQuerier, p *Pins) ReplicaEvidence {
+	eq, ok := q.(evidenceQuerier)
+	if !ok {
+		return unreadableEvidence(errors.New("baca status replika: penanya tidak bisa membaca baris"))
+	}
+	var in mysqlEvidenceInput
+	rows, err := eq.QueryContext(ctx, evidenceChannelSQL)
+	if err != nil {
+		return unreadableEvidence(fmt.Errorf("baca status replika: %w", err))
+	}
+	in.HasChannel = rows.Next()
+	rows.Close()
+	if err := rows.Err(); err != nil && !in.HasChannel {
+		return unreadableEvidence(fmt.Errorf("baca status replika: %w", err))
+	}
+	if in.HasChannel {
+		return ReplicaEvidence{Kind: EvidenceChannel}
+	}
+	var ro int64
+	if err := q.QueryRowContext(ctx, evidenceReadOnlySQL).Scan(&ro); err != nil {
+		return unreadableEvidence(fmt.Errorf("baca read_only: %w", err))
+	}
+	in.ReadOnly = ro != 0
+	if err := q.QueryRowContext(ctx, evidenceGTIDSQL).Scan(&in.GTIDExecuted); err != nil {
+		return unreadableEvidence(fmt.Errorf("baca gtid_executed: %w", err))
+	}
+	if err := q.QueryRowContext(ctx, evidenceUUIDSQL).Scan(&in.ServerUUID); err != nil {
+		return unreadableEvidence(fmt.Errorf("baca server_uuid: %w", err))
+	}
+	ev, _ := evidenceFromMySQL(in)
+	return evidenceWithFiles(ev, p)
+}
+
+// ReadReplicaEvidence is the CLI's entry: readEvidence over the host's
+// MySQL. A MySQL that does not answer is EvidenceUnreadable.
+func ReadReplicaEvidence(ctx context.Context, h Host, p *Pins) ReplicaEvidence {
+	db, err := openAdmin(ctx, h)
+	if err != nil {
+		return unreadableEvidence(fmt.Errorf("MySQL tidak menjawab: %w", err))
+	}
+	defer db.Close()
+	return readEvidence(ctx, db, p)
+}
+
+// writeFormerReplica writes the record for mysql.releaseRole and
+// mysql.resetReplica; a failure is the refusal P419, with nothing changed.
+func (d *Driver) writeFormerReplica(source string) error {
+	if err := d.pins.WriteFormerReplica(FormerReplica{Source: source, At: time.Now()}); err != nil {
+		d.log("former-replica record not written", "error", err.Error())
+		return &commands.ParamError{Msg: fmt.Sprintf(textFormerReplicaNotWritten, err)}
+	}
+	return nil
+}
+
+// recordFormerReplicaBeforeReset is mysql.resetReplica's part of E2: on a
+// role other than master and with a replication channel at the time of
+// the read, the record is written before the reset. Without a channel
+// nothing is written. A channel that cannot be read is not a reason to
+// refuse: ResetReplica reads it again and reports its own failure.
+func (d *Driver) recordFormerReplicaBeforeReset(ctx context.Context, h Host) error {
+	if d.pins == nil || d.pins.Role() == roleMaster {
+		return nil
+	}
+	db, err := openAdmin(ctx, h)
+	if err != nil {
+		return err
+	}
+	rs, err := currentStatus(ctx, db)
+	db.Close()
+	if err != nil || rs == nil {
+		return err
+	}
+	source := ""
+	if host, port, ok := d.pins.Source(); ok {
+		source = net.JoinHostPort(host, strconv.Itoa(port))
+	} else if rs.SourceHost != "" && rs.SourcePort > 0 {
+		// A channel made by hand may name a host the record would not
+		// accept; the record then has no source rather than none at all.
+		if s := net.JoinHostPort(rs.SourceHost, strconv.Itoa(rs.SourcePort)); validSource(s) {
+			source = s
+		}
+	}
+	return d.writeFormerReplica(source)
+}
+
+func validSource(s string) bool {
+	_, _, err := ParseSource(s)
+	return err == nil
+}

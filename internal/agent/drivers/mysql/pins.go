@@ -580,6 +580,16 @@ func (p *Pins) SetRole(role string) error {
 	if err := p.writeRole(role); err != nil {
 		return err
 	}
+	// Root's set-role master ends "this server was a replica" (E2): the
+	// record goes after the role, so that an end in between leaves a master
+	// pin with a record, never a replica pin without one. Every other role
+	// keeps it.
+	if role == roleMaster {
+		if err := p.removeFormerReplicaLocked(); err != nil {
+			// P335: the role is written already.
+			return &RoleWrittenError{Err: err}
+		}
+	}
 	// Root's set-role master (P134k) ends a promote that did not finish:
 	// the hold record and the promote record go, after the role, so that an
 	// end in between never leaves a replica pin without them. Every other
@@ -685,7 +695,8 @@ func (p *Pins) PromoteToMaster() error {
 			return err
 		}
 	}
-	return nil
+	// A promoted candidate is the master: "was a replica" ends with it.
+	return p.removeFormerReplicaLocked()
 }
 
 // SourceDial is the pinned source as the agent itself reads it: the host

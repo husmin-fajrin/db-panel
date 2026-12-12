@@ -220,6 +220,9 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err != nil {
 			return nil, err
 		}
+		if err := d.recordFormerReplicaBeforeReset(ctx, h); err != nil {
+			return nil, err
+		}
 		if err := ResetReplica(ctx, h); err != nil {
 			return nil, err
 		}
@@ -244,6 +247,17 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		}
 		if err := refuseReplicating(ctx, h); err != nil {
 			return nil, err
+		}
+		// "Was a replica" (E2) is written before the role is released.
+		if d.pins.Role() == roleReplica {
+			host, port, _ := d.pins.Source()
+			src := ""
+			if host != "" {
+				src = net.JoinHostPort(host, strconv.Itoa(port))
+			}
+			if err := d.writeFormerReplica(src); err != nil {
+				return nil, err
+			}
 		}
 		if err := d.pins.Release(); err != nil {
 			return nil, err

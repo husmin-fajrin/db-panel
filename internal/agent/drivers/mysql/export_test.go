@@ -1358,3 +1358,39 @@ func SetLoadBegan(f func()) (restore func()) {
 	loadBegan = f
 	return func() { loadBegan = old }
 }
+
+// The former-replica record and the evidence reader (former_replica.go).
+type (
+	MySQLEvidenceInput = mysqlEvidenceInput
+)
+
+var (
+	ReadEvidence         = readEvidence
+	EvidenceFromMySQL    = evidenceFromMySQL
+	EvidenceFromSnapshot = evidenceFromSnapshot
+	ForeignGTID          = foreignGTID
+)
+
+const TextFormerReplicaNotWritten = textFormerReplicaNotWritten
+
+// EvidenceFiles is evidenceFilesLocked under mu.
+func (p *Pins) EvidenceFiles() ReplicaEvidence {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.evidenceFilesLocked()
+}
+
+// RemoveFormerReplica is removeFormerReplicaLocked under mu.
+func (p *Pins) RemoveFormerReplica() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.removeFormerReplicaLocked()
+}
+
+// SetWriteFormerReplicaFile replaces how the record is written; tests make
+// it fail or look at the state when it is written.
+func SetWriteFormerReplicaFile(f func(path string, v any) error) (restore func()) {
+	old := writeFormerReplicaFile
+	writeFormerReplicaFile = f
+	return func() { writeFormerReplicaFile = old }
+}
