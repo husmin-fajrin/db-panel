@@ -477,6 +477,8 @@ func (d *Driver) openNoChannel(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 		switch {
 		case cerr != nil:
 			return "", fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", cerr)
+		case behind != "" && own == "":
+			return "", &commands.ParamError{Msg: fmt.Sprintf(textBehindOnlyAfterLease, key, cutText(behind, maxGTIDText))}
 		case behind != "":
 			return "", &commands.ParamError{Msg: textOwnBehind(key, own, behind)}
 		}

@@ -86,6 +86,12 @@ const textBootChangedAfterLease = `MySQL master lama %s menyala ulang dengan kun
 
 // P422: the exit sentence of every last-read text printed after the lease was
 // read free, in place of that text's own exit.
+// P445 (not in the spec, R247): the candidate without a channel and without
+// transactions of its own lacks some of the old master's, read on the claim
+// session after the lease read free. No "wait for the replica to catch up"
+// (this server has no channel) and no panel opening.
+const textBehindOnlyAfterLease = `server ini belum menerapkan semua transaksi master lama %s (kurang: %s); promote dibatalkan dan tidak ada yang diubah di server ini. ` + textExitAfterLease
+
 const textExitAfterLease = `Master lama sudah melepas kunci sewanya dan tetap terkunci; panel tidak bisa membuka kuncinya. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" bila kandidat menerimanya. Untuk membatalkan promote: jalankan di master lama sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu`
 
 // P407: the used-key list is at its limit, checked before any claim while the

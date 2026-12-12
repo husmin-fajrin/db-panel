@@ -1702,3 +1702,6 @@ func (d *Driver) RecheckOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams
 func RealOpenClaim(ctx context.Context, old proto.PeerCred) (*ClaimSession, error) {
 	return openClaim(ctx, old)
 }
+
+// TextOwnBehind is textOwnBehind.
+func TextOwnBehind(key, own, behind string) string { return textOwnBehind(key, own, behind) }

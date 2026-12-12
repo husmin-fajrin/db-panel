@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -62,6 +63,8 @@ const wantUsedListFullClaimed = `daftar kunci promote yang sudah dipakai server 
 
 // P443 and P444 (not in the spec): P369 and P371 after the lease was read
 // free, their own exit replaced by P422.
+const wantBehindOnlyAfterLease = `server ini belum menerapkan semua transaksi master lama %s (kurang: %s); promote dibatalkan dan tidak ada yang diubah di server ini. ` + wantExitAfterLease
+
 const wantNonceUsedAfterLease = `tanda kunci promote di master lama %s menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu, yang sudah selesai atau dibatalkan; promote dibatalkan. ` + wantExitAfterLease
 
 const wantUsedListUnreadAfterLease = `daftar kunci promote yang sudah dipakai server ini (%s) tidak bisa dibaca (%v); tanpa daftar itu agent tidak bisa memastikan kunci ini belum pernah dipakai. Promote dibatalkan. Jangan hapus atau ganti berkas itu dengan salinan lama. ` + wantExitAfterLease
@@ -1226,33 +1229,58 @@ func TestClaimAgainstRealOldMaster(t *testing.T) {
 	})
 }
 
-// TestNoChannelFinalReadGTIDBehind (R245): on openNoChannel the old master
-// read on the claim session after the lease read free holds a transaction this
-// server lacks: no opening statement, the claim released, and a text that
-// promises no panel opening. A set this server has all of still opens.
+// TestNoChannelFinalReadGTIDBehind (R245, R247): on openNoChannel the old
+// master read on the claim session after the lease read free holds a
+// transaction this server lacks: no opening statement, no record, the claim
+// released. Without transactions of its own the text is P445; with some it is
+// textOwnBehind. Neither promises a panel opening.
 func TestNoChannelFinalReadGTIDBehind(t *testing.T) {
-	r := noChannelRig(t)
-	c := newClaimPath(t, r, r.nonce)
-	c.blockOpen.Store(true)
-	c.f.mu.Lock()
-	c.f.gtid = c.f.gtid + ",aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1-3"
-	c.f.mu.Unlock()
-	d := r.run(c.planned())
-	if d.OK || !strings.Contains(d.Error, "belum menerapkan semua transaksi master lama itu (kurang: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1-3)") {
-		t.Fatalf("promote = ok %v, %q", d.OK, d.Error)
-	}
-	if strings.Contains(d.Error, "halaman masternya") {
-		t.Errorf("the text promises a panel opening: %q", d.Error)
-	}
-	if n := c.opened.Load(); n != 0 {
-		t.Errorf("%d opening statements sent", n)
-	}
-	ev := c.seq.all()
-	if index(ev, "RELEASE_LOCK claim", 0) < 0 {
-		t.Errorf("the claim was not released: %q", ev)
-	}
-	if index(ev, "record", 0) >= 0 {
-		t.Errorf("the record was written before the refusal: %q", ev)
+	const extra = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1-3"
+	for _, ownCase := range []bool{false, true} {
+		name := map[bool]string{false: "no own transactions", true: "own transactions"}[ownCase]
+		t.Run(name, func(t *testing.T) {
+			r := noChannelRig(t)
+			c := newClaimPath(t, r, r.nonce)
+			c.blockOpen.Store(true)
+			own := ""
+			if ownCase {
+				// A transaction of this server's own, which the old master's set lacks.
+				own = "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee:1-2"
+				execAll(t, r.rdb, "SET GLOBAL gtid_purged = '+"+own+"'")
+			}
+			c.f.mu.Lock()
+			c.f.gtid = extra
+			if !ownCase {
+				c.f.gtid = gtidExecuted(t, r.rdb) + "," + extra
+			}
+			c.f.mu.Unlock()
+			var want string
+			if ownCase {
+				want = mysql.TextOwnBehind(r.source, gtidExecuted(t, r.rdb), extra)
+			} else {
+				want = fmt.Sprintf(wantBehindOnlyAfterLease, r.source, extra)
+			}
+			d := r.run(c.planned())
+			if d.OK || d.Error != want {
+				t.Fatalf("promote = ok %v, %q\nwant %q", d.OK, d.Error, want)
+			}
+			if !ownCase && strings.Contains(d.Error, "memuat transaksi") {
+				t.Errorf("says this server holds transactions: %q", d.Error)
+			}
+			if strings.Contains(d.Error, "halaman masternya") || strings.Contains(d.Error, "panel membuka") {
+				t.Errorf("the text promises a panel opening: %q", d.Error)
+			}
+			if n := c.opened.Load(); n != 0 {
+				t.Errorf("%d opening statements sent", n)
+			}
+			ev := c.seq.all()
+			if index(ev, "RELEASE_LOCK claim", 0) < 0 {
+				t.Errorf("the claim was not released: %q", ev)
+			}
+			if index(ev, "record", 0) >= 0 {
+				t.Errorf("the record was written before the refusal: %q", ev)
+			}
+		})
 	}
 }
 
@@ -1332,4 +1360,87 @@ func btoi(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+const (
+	wantMarkerOtherKeyFree         = `tanda kunci promote di master lama %s menunjuk kunci untuk server ini, tetapi bukan kunci yang dipakai catatan promote server ini, dan catatan itu tidak dipindahkan ke kunci ini; promote tidak dilanjutkan. ` + wantExitAfterLease
+	wantRekeyRecordWriteFailedFree = `catatan promote server ini tidak bisa dipindahkan ke kunci promote yang baru (%v); catatan itu tetap memuat kunci lama, yang sudah dicatat terpakai, dan promote ditolak. ` + wantExitAfterLease
+	wantRekeyRecordChangedFree     = `catatan promote server ini berubah selagi dipindahkan ke kunci promote yang baru (dihapus atau diganti oleh yang lain), dan kunci lamanya sudah dicatat terpakai; tidak ada yang ditulis ke catatan itu dan promote ditolak. ` + wantExitAfterLease
+)
+
+// TestMarkerOtherKeyLeaseFree (R248): P337 of the finishing rule, for a -u
+// marker with another key: P448 when its lease read free, today's text when it
+// read held, was not read, or the marker is the 62-character form.
+func TestMarkerOtherKeyLeaseFree(t *testing.T) {
+	rec := mysql.Promoting{Mode: proto.PromotePlanned, OldSource: ruleOldKey, At: time.Now().UTC(), Nonce: "00000000000000a1"}
+	st := func(m mysql.PromoteMarker, free, read bool) mysql.PeerState {
+		s := markedState(m)
+		s.LeaseRead, s.LeaseFree = read, free
+		return s
+	}
+	d, _ := rulesDriver(t)
+	other := claimU("00000000000000a2")
+	legacy := ruleLock(ruleSelfUUID, "00000000000000a2", ruleBootAt)
+	for _, c := range []struct {
+		label string
+		st    mysql.PeerState
+		want  string
+	}{
+		{"lease free", st(other, true, true), fmt.Sprintf(wantMarkerOtherKeyFree, ruleOldKey)},
+		{"lease held", st(other, false, true), fmt.Sprintf(wantMarkerOtherKey, ruleOldKey)},
+		{"lease not read", st(other, false, false), fmt.Sprintf(wantMarkerOtherKey, ruleOldKey)},
+		{"62-character", st(legacy, true, true), fmt.Sprintf(wantMarkerOtherKey, ruleOldKey)},
+	} {
+		err := d.RuleCheck(mysql.RuleFinishing, rec, c.st, ruleSelfUUID, ruleOldKey, false)
+		if err == nil || err.Error() != c.want {
+			t.Errorf("%s: err %v\nwant %q", c.label, err, c.want)
+		}
+		if c.label == "lease free" && err != nil && (strings.Contains(err.Error(), "promote terencana lagi") || strings.Contains(err.Error(), "Start replika")) {
+			t.Errorf("%s: still names the old exit: %v", c.label, err)
+		}
+	}
+}
+
+// TestRekeyFailureTextsLeaseFree (R248): P338 and P366 of the re-key, for a -u
+// read that saw the lease free (P446, P447) and held (today's texts).
+func TestRekeyFailureTextsLeaseFree(t *testing.T) {
+	for _, free := range []bool{true, false} {
+		side := map[bool]string{true: "lease free", false: "lease held"}[free]
+		t.Run("write fails, "+side, func(t *testing.T) {
+			r := newPromoteRig(t)
+			execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+			r.liveRecord(t, rekeyOldNonce)
+			c := newClaimPath(t, r, rekeyNewNonce)
+			c.preFree.Store(free)
+			t.Cleanup(mysql.SetWritePromotingFile(func(string, any) error { return errors.New("disk penuh") }))
+			want := fmt.Sprintf(wantRekeyRecordWriteFailed, errors.New("disk penuh"))
+			if free {
+				want = fmt.Sprintf(wantRekeyRecordWriteFailedFree, errors.New("disk penuh"))
+			}
+			d := r.run(c.planned())
+			if d.OK || !strings.Contains(d.Error, want) {
+				t.Fatalf("promote = ok %v, %q\nwant it to hold %q", d.OK, d.Error, want)
+			}
+		})
+		t.Run("record changed, "+side, func(t *testing.T) {
+			r := newPromoteRig(t)
+			execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+			r.liveRecord(t, rekeyOldNonce)
+			c := newClaimPath(t, r, rekeyNewNonce)
+			c.preFree.Store(free)
+			t.Cleanup(mysql.SetPromoteCrash(func(s string) {
+				if s == "rekey-after-list" {
+					os.Remove(filepath.Join(r.dir, mysql.PromotingFile))
+				}
+			}))
+			want := wantRekeyRecordChanged
+			if free {
+				want = wantRekeyRecordChangedFree
+			}
+			d := r.run(c.planned())
+			if d.OK || d.Error != want {
+				t.Fatalf("promote = ok %v, %q\nwant %q", d.OK, d.Error, want)
+			}
+		})
+	}
 }

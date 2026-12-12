@@ -111,6 +111,16 @@ const textMarkerOtherKey = `tanda kunci promote di master lama %s menunjuk kunci
 // the new lock. Argument: the old master.
 const textRekeyed = `catatan promote dari master lama %s berasal dari kunci promote sebelumnya yang sudah dibuka; server ini masih baca-saja dan tidak memuat transaksi sendiri, jadi catatan itu dipindah ke kunci promote yang baru dan promote dilanjutkan sebagai promote baru`
 
+// P446, P447, P448 (not in the spec, R248): P338, P366 and P337 for a -u read
+// that saw the lease free. The old master is claimed and the panel can never
+// open it, so P422's exit replaces the exit that promises a panel opening or
+// a new promote from its page.
+const (
+	textRekeyRecordWriteFailedFree = `catatan promote server ini tidak bisa dipindahkan ke kunci promote yang baru (%v); catatan itu tetap memuat kunci lama, yang sudah dicatat terpakai, dan promote ditolak. ` + textExitAfterLease
+	textRekeyRecordChangedFree     = `catatan promote server ini berubah selagi dipindahkan ke kunci promote yang baru (dihapus atau diganti oleh yang lain), dan kunci lamanya sudah dicatat terpakai; tidak ada yang ditulis ke catatan itu dan promote ditolak. ` + textExitAfterLease
+	textMarkerOtherKeyFree         = `tanda kunci promote di master lama %s menunjuk kunci untuk server ini, tetapi bukan kunci yang dipakai catatan promote server ini, dan catatan itu tidak dipindahkan ke kunci ini; promote tidak dilanjutkan. ` + textExitAfterLease
+)
+
 // textRekeyRecordWriteFailed (P338, not in the spec) refuses a run whose
 // re-key put the old key in the used-key list and then could not rewrite the
 // record: the record keeps the old key, so the run is finishable as before
@@ -346,6 +356,9 @@ func (d *Driver) ruleCheck(rule markerRule, rec Promoting, st PeerState, selfUUI
 	case m.Kind == markerLock && m.UUID != markerUUID(selfUUID):
 		return refuse(textMarkerOther, key, markerDescr(m, selfUUID))
 	}
+	if leaseReadFree(m, st) {
+		return refuse(textMarkerOtherKeyFree, key)
+	}
 	return refuse(textMarkerOtherKey, key)
 }
 
@@ -469,7 +482,13 @@ func (d *Driver) rekeyRecord(j *jobs.Job, db *sql.DB, st PeerState, selfUUID str
 	crashPoint("rekey-after-list")
 	if err := d.pins.RekeyPromoting(rec.Nonce, m.Nonce); err != nil {
 		if errors.Is(err, errRekeyRecordChanged) {
+			if leaseReadFree(m, st) {
+				return false, &commands.ParamError{Msg: textRekeyRecordChangedFree}
+			}
 			return false, &commands.ParamError{Msg: textRekeyRecordChanged}
+		}
+		if leaseReadFree(m, st) {
+			return false, &commands.ParamError{Msg: fmt.Sprintf(textRekeyRecordWriteFailedFree, err)}
 		}
 		return false, &commands.ParamError{Msg: fmt.Sprintf(textRekeyRecordWriteFailed, err)}
 	}
