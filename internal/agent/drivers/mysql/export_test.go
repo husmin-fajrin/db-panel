@@ -1419,7 +1419,6 @@ func (p *Pins) WithLock(f func()) {
 // The former-replica rules (former_replica_rules.go).
 var (
 	EvidenceRefusal  = evidenceRefusal
-	EvidenceCause    = evidenceCause
 	EvidenceKindName = evidenceKindName
 	CutUTF8          = cutUTF8
 	OpenNeedsRoot    = openNeedsRoot

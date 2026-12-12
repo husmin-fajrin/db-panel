@@ -1967,13 +1967,13 @@ func TestSetRoleOnQuarantinedAsks(t *testing.T) {
 			t.Errorf("code %d, out %q, err %q, role %q", code, out, errOut, role(dir))
 		}
 	})
-	// A replica asks too, but the new question (C5), not this one
-	// (TestSetRoleAsks).
-	t.Run("replica pin asks C5", func(t *testing.T) {
+	// A replica asks too, but the new question (P394, its source pin is
+	// evidence of a former replica), not this one (TestSetRoleAsks).
+	t.Run("replica pin asks P394", func(t *testing.T) {
 		dir := t.TempDir()
 		writePinFiles(t, dir, map[string]string{mysql.RoleFile: "replica\n", mysql.SourceFile: "10.0.0.1:3306\n"})
 		code, out, errOut := runSetRole("", "set-role", "master", "--dir", dir)
-		if code != 1 || !strings.Contains(out, textC5) || strings.Contains(out, "dikarantina") || role(dir) != "replica" {
+		if code != 1 || !strings.Contains(out, fmt.Sprintf(testP394, "sumber yang dipin 10.0.0.1:3306")) || strings.Contains(out, "dikarantina") || role(dir) != "replica" {
 			t.Errorf("code %d, out %q, err %q, role %q", code, out, errOut, role(dir))
 		}
 	})
@@ -2313,7 +2313,8 @@ func TestSetRoleScreen(t *testing.T) {
 		{"master", "quarantined", textC2},
 		{"replica", "quarantined", fmt.Sprintf(textP57, "replica")},
 		{"unassigned", "quarantined", textC2},
-		{"replica", "master", textC5},
+		// The replica's source pin is evidence of a former replica: P394.
+		{"replica", "master", fmt.Sprintf(testP394, "sumber yang dipin 10.0.0.1:3306")},
 	} {
 		dir := roleDir(t, c.was)
 		code, out, errOut := runSetRole("tidak\n", "set-role", c.role, "--dir", dir)
@@ -2346,11 +2347,11 @@ func TestSetRoleUnassignedToMaster(t *testing.T) {
 			}
 		}
 	}
-	asks := func(what string) {
+	asks := func(what, text string) {
 		t.Helper()
 		dir := roleDir(t, "unassigned")
 		code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
-		if want := setRoleScreen(t, "unassigned", "master", textC5); code != 1 || out != want || pinnedRole(t, dir) != "unassigned" {
+		if want := setRoleScreen(t, "unassigned", "master", text); code != 1 || out != want || pinnedRole(t, dir) != "unassigned" {
 			t.Errorf("%s: code %d, stdout %q, stderr %q, role %q; want 1, stdout %q, unassigned", what, code, out, errOut, pinnedRole(t, dir), want)
 		}
 		code, _, errOut = runSetRole("ya\n", "set-role", "master", "--dir", dir)
@@ -2374,14 +2375,14 @@ func TestSetRoleUnassignedToMaster(t *testing.T) {
 	doesNotAsk("plain master")
 
 	exec("CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_repl'")
-	asks("replication channel")
+	asks("replication channel", fmt.Sprintf(testP394, testP438)+" "+testP412)
 	exec("RESET REPLICA ALL")
 	doesNotAsk("channel removed")
 
 	exec("SET PERSIST read_only = ON")
 	doesNotAsk("only read_only persisted ON")
 	exec("SET PERSIST super_read_only = ON")
-	asks("both flags persisted ON")
+	asks("both flags persisted ON", textC5)
 	exec("SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
 	doesNotAsk("both flags persisted OFF")
 
@@ -2551,8 +2552,9 @@ func TestSetRoleUnassignedToMasterMySQLRefuses(t *testing.T) {
 		cliMySQLHost = func(string) (mysql.Host, error) { return inst.HostWith(creds), nil }
 		dir := roleDir(t, "unassigned")
 		code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
-		if want := setRoleScreen(t, "unassigned", "master", textC5); code != 1 || out != want || pinnedRole(t, dir) != "unassigned" {
-			t.Errorf("%s: code %d, stdout %q, stderr %q, role %q; want 1, stdout %q, unassigned", c.what, code, out, errOut, pinnedRole(t, dir), want)
+		// What MySQL holds cannot be read: P394 with the unreadable sentence.
+		if want := "\nAgent tidak bisa memastikan server ini bukan bekas replika ("; code != 1 || !strings.Contains(out, want) || !strings.HasSuffix(out, askText+cancelledText+"\n") || pinnedRole(t, dir) != "unassigned" {
+			t.Errorf("%s: code %d, stdout %q, stderr %q, role %q; want 1, a question with %q, unassigned", c.what, code, out, errOut, pinnedRole(t, dir), want)
 		}
 		if code, _, errOut := runSetRole("", "set-role", "master", "--dir", dir); code != 1 || pinnedRole(t, dir) != "unassigned" {
 			t.Errorf("%s, no input: code %d, stderr %q, role %q", c.what, code, errOut, pinnedRole(t, dir))
@@ -3049,8 +3051,10 @@ func TestSetRoleFiveSecondEdges(t *testing.T) {
 			h := socketHost(startFakeMySQL(t, c.f).Socket)
 			code, out, errOut, role, took := setRoleToMasterTimed(t, h, "tidak\n")
 			if c.asks {
-				if want := setRoleScreen(t, "unassigned", "master", textC5); code != 1 || out != want || role != "unassigned" {
-					t.Errorf("code %d, stdout %q, stderr %q, role %q; want 1, stdout %q, unassigned", code, out, errOut, role, want)
+				// MySQL answered with an error: what it holds cannot be read, so
+				// the question is P394 with the unreadable sentence.
+				if want := "Agent tidak bisa memastikan server ini bukan bekas replika ("; code != 1 || !strings.Contains(out, "\n"+want) || !strings.HasSuffix(out, askText+cancelledText+"\n") || role != "unassigned" {
+					t.Errorf("code %d, stdout %q, stderr %q, role %q; want 1, a question starting with %q, unassigned", code, out, errOut, role, want)
 				}
 				if took > 5500*time.Millisecond {
 					t.Errorf("set-role took %v", took)
@@ -3120,7 +3124,7 @@ func TestSetRoleNoKeyFileBeforeQuestion(t *testing.T) {
 		in := &hookReader{r: strings.NewReader(answer), f: func() { noKey("while the question is open") }}
 		var stdout, stderr bytes.Buffer
 		code := RunCLI([]string{"set-role", "master", "--dir", dir}, in, &stdout, &stderr)
-		if !in.done || !strings.Contains(stdout.String(), textC5) {
+		if !in.done || !strings.Contains(stdout.String(), "Agent tidak bisa memastikan server ini bukan bekas replika (") {
 			t.Fatalf("answer %q: no question asked: code %d, stdout %q, stderr %q", answer, code, stdout.String(), stderr.String())
 		}
 		noKey("after the answer " + strings.TrimSpace(answer))
@@ -3145,7 +3149,8 @@ func TestSetRoleFiltersReadFailsAsks(t *testing.T) {
 		t.Run(c.what, func(t *testing.T) {
 			h := socketHost(startFakeMySQL(t, c.f).Socket)
 			code, out, errOut, role, took := setRoleToMasterTimed(t, h, "tidak\n")
-			if want := setRoleScreen(t, "unassigned", "master", textC5); code != 1 || out != want || role != "unassigned" {
+			// The channel row was read before the failure: E3, P394 with P412.
+			if want := setRoleScreen(t, "unassigned", "master", fmt.Sprintf(testP394, testP438)+" "+testP412); code != 1 || out != want || role != "unassigned" {
 				t.Errorf("code %d, stdout %q, stderr %q, role %q, after %v; want 1, stdout %q, unassigned", code, out, errOut, role, took, want)
 			}
 		})

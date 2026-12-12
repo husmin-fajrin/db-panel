@@ -307,6 +307,13 @@ func ReadReplicaEvidence(ctx context.Context, h Host, p *Pins) ReplicaEvidence {
 	return readEvidence(ctx, db, p)
 }
 
+// ReadReplicaEvidenceDB is readEvidence over a connection the CLI opened
+// itself (so that it can tell a MySQL that answered with an error from one
+// that did not answer at all).
+func ReadReplicaEvidenceDB(ctx context.Context, db *sql.DB, p *Pins) ReplicaEvidence {
+	return readEvidence(ctx, db, p)
+}
+
 // writeFormerReplica writes the record for mysql.releaseRole and
 // mysql.resetReplica; a failure is the refusal P419, with nothing changed.
 func (d *Driver) writeFormerReplica(source string) error {
@@ -351,4 +358,11 @@ func (d *Driver) recordFormerReplicaBeforeReset(ctx context.Context, h Host) err
 func validSource(s string) bool {
 	_, _, err := ParseSource(s)
 	return err == nil
+}
+
+// ReadFileEvidence is the evidence of the files alone (E1, E2; a pin or
+// record that cannot be read is EvidenceUnreadable): the CLI's reading on a
+// server whose MySQL is not running or not installed.
+func ReadFileEvidence(p *Pins) ReplicaEvidence {
+	return evidenceWithFiles(ReplicaEvidence{}, p)
 }

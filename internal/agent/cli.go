@@ -455,27 +455,12 @@ func setRoleQuestion(was, role string, mysqlFollows bool) (consequence string, a
 	return "", false
 }
 
-// cliMySQLFollows reports whether the agent's MySQL in dir may follow
+// cliMySQLFollowsHost reports whether the agent's MySQL on h may follow
 // another master: it answers within setRoleMySQLWait and has a replication
 // channel or both read-only flags persisted ON (mysql.FollowsOrLocked), or
 // it answers with an error (a refused login or statement: what it holds
-// cannot be read, so it may follow one). A MySQL that is not running, does
-// not answer within the bound, or cannot be reached at all is false. When
-// cliMySQLHost itself fails (no config, no sealing key, no installation),
-// the server cannot be examined: hostErr is that error and follows false;
-// no installation at all (mysql.ErrNoMysqld) follows nothing and is no error.
-func cliMySQLFollows(dir string) (follows bool, hostErr error) {
-	h, err := cliMySQLHost(dir)
-	if errors.Is(err, mysql.ErrNoMysqld) {
-		// No MySQL installed: nothing to follow, nothing to ask.
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return cliMySQLFollowsHost(h), nil
-}
-
+// cannot be read, so it may follow one). A MySQL that is not running or
+// does not answer within the bound is false.
 func cliMySQLFollowsHost(h mysql.Host) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), setRoleMySQLWait)
 	defer cancel()
@@ -583,8 +568,13 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 		// only for unassigned to master.
 		var follows bool
 		var hostErr error
-		if was == "unassigned" && role == "master" {
-			follows, hostErr = cliMySQLFollows(dir)
+		var ev mysql.ReplicaEvidence
+		if role == "master" && (was == "unassigned" || was == "replica") {
+			ev, follows, hostErr = cliSetRoleEvidence(dir, p)
+			if was == "replica" {
+				// A replica is asked whatever MySQL says: no P314.
+				hostErr = nil
+			}
 		}
 		consequence, ask := setRoleQuestion(was, role, follows)
 		head := setRoleThisServerLine(was, role)
@@ -592,6 +582,11 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 			// P314: MySQL could not be examined, so the question is asked.
 			consequence, ask = setRoleToMaster, true
 			head = fmt.Sprintf(setRoleMySQLUnreadable+"\n", hostErr) + head
+		}
+		if ev.Has() {
+			// Evidence of a former replica (spec 5.3): always asked, with
+			// P394 in place of C5, also when MySQL follows nothing now.
+			consequence, ask = setRoleEvidenceText(ev, cliSetRoleGreeted(ev)), true
 		}
 		if ask {
 			if !askSetRole(in, stdout, head, consequence) {

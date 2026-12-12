@@ -311,3 +311,8 @@ func (d *Driver) readOnlyStateNow(ctx context.Context, h Host) string {
 	}
 	return textStateReadOnly
 }
+
+// EvidenceCause is the cause text of ev (P392a to P392d, the error of the
+// read for unreadable evidence, "" for a channel): what the CLI puts in the
+// parentheses of its own question.
+func EvidenceCause(ev ReplicaEvidence) string { return evidenceCause(ev) }

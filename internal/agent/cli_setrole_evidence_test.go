@@ -1,0 +1,323 @@
+package agent
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/agent/config"
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
+)
+
+// The texts as the spec fixes them (section 9), written out here so that a
+// change to the code's own constants is caught.
+const (
+	testP394 = "Server ini bekas replika (%s): datanya salinan master lain. Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Bila master lama itu masih dipakai aplikasi, Anda akan punya dua server yang menerima tulisan, dan datanya bercabang tanpa bisa disatukan lagi. Lanjutkan hanya bila master lama itu tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri. Perintah ini tidak menghentikan replikasi."
+	// testP394Unreadable is P394 with the first sentence of P392e.
+	testP394Unreadable = "Agent tidak bisa memastikan server ini bukan bekas replika (%v). Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Bila master lama itu masih dipakai aplikasi, Anda akan punya dua server yang menerima tulisan, dan datanya bercabang tanpa bisa disatukan lagi. Lanjutkan hanya bila master lama itu tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri. Perintah ini tidak menghentikan replikasi."
+	testP394d          = "Kunci promote server ini pernah diklaim kandidat dengan server_uuid %[1]s, lalu dilepas root; kandidat itu mungkin sudah menjadi master. Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Bila server dengan server_uuid %[1]s bisa ditulis, Anda akan punya dua master dan datanya bercabang tanpa bisa disatukan lagi. Sebelum itu, masuklah sendiri ke setiap server yang mungkin menjadi kandidat, hentikan agent di sana (sudo systemctl stop dbpanel-agent), lalu jalankan SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; Jangan lanjutkan bila ada server dengan server_uuid %[1]s yang menjawab 0 di salah satu angka, atau yang tidak bisa Anda periksa dan tidak bisa Anda pastikan mati."
+	testP411           = "Perhatian: master lama %s masih menjawab di port MySQL saat ini diperiksa. Pastikan aplikasi tidak lagi menulis ke sana sebelum menjawab ya."
+	testP412           = "Replikasi masih dikonfigurasi di server ini. Sesudah perintah ini panel boleh membuka server ini untuk ditulis walau replikasi masih dikonfigurasi; tulisan dari aplikasi dan dari master lama lalu bercampur. Hentikan dulu replikasinya (STOP REPLICA; RESET REPLICA ALL; sebagai root MySQL) kecuali Anda tahu mengapa tidak."
+	testP438           = "replikasi masih dikonfigurasi di server ini"
+
+	testCandidate = "11111111-2222-3333-4444-555555555555"
+)
+
+// realProbeSourceGreeting is the probe the agent runs; every test gets one
+// that finds no greeting, so that no test dials a pinned address.
+var realProbeSourceGreeting = probeSourceGreeting
+
+func init() {
+	probeSourceGreeting = func(context.Context, string, int) error { return errors.New("no greeting (test)") }
+}
+
+// stubProbe replaces the greeting probe; calls counts how often it ran.
+func stubProbe(t *testing.T, answers bool) *int {
+	t.Helper()
+	calls := new(int)
+	old := probeSourceGreeting
+	probeSourceGreeting = func(ctx context.Context, host string, port int) error {
+		*calls++
+		if answers {
+			return nil
+		}
+		return errors.New("no greeting (test)")
+	}
+	t.Cleanup(func() { probeSourceGreeting = old })
+	return calls
+}
+
+// stubNoMysqldInstalled makes set-role see a server with no MySQL installed:
+// only the files can hold evidence.
+func stubNoMysqldInstalled(t *testing.T) {
+	t.Helper()
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return nil, mysql.ErrNoMysqld })
+	old := cliMySQLHost
+	cliMySQLHost = func(string) (mysql.Host, error) { return nil, mysql.ErrNoMysqld }
+	t.Cleanup(func() { cliMySQLHost = old })
+}
+
+// writeRecord writes the former-replica record (E2) into dir.
+func writeRecord(t *testing.T, dir string, fr mysql.FormerReplica) {
+	t.Helper()
+	p, err := mysql.LoadPins(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteFormerReplica(fr); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// askedScreen is the stdout of a question answered "tidak": C1, the text
+// (P411 and P394 and the rest), the question and the refusal.
+func askedScreen(t *testing.T, was, text string) string {
+	t.Helper()
+	return setRoleScreen(t, was, "master", text)
+}
+
+var recordAt = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+// TestSetRoleMasterAsksP394WithEvidence: with evidence of a former replica
+// set-role master asks with P394 in place of C5 (also when no MySQL follows
+// anything), once for every kind of evidence the files can hold.
+func TestSetRoleMasterAsksP394WithEvidence(t *testing.T) {
+	stubNoMysqldInstalled(t)
+	stubProbe(t, false)
+	for _, c := range []struct {
+		name  string
+		was   string
+		setup func(t *testing.T, dir string)
+		text  string
+	}{
+		{"E1 source pin on a replica", "replica", func(t *testing.T, dir string) {},
+			fmt.Sprintf(testP394, "sumber yang dipin 10.0.0.1:3306")},
+		{"E1 source pin on unassigned", "unassigned", func(t *testing.T, dir string) {
+			writePinFiles(t, dir, map[string]string{mysql.SourceFile: "10.0.0.1:3306\n"})
+		}, fmt.Sprintf(testP394, "sumber yang dipin 10.0.0.1:3306")},
+		{"E2 record on unassigned", "unassigned", func(t *testing.T, dir string) {
+			writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt})
+		}, fmt.Sprintf(testP394, "dilepas dari replika 10.9.9.9:3306 pada 2026-12-01T10:00:00Z")},
+		{"unreadable record", "unassigned", func(t *testing.T, dir string) {
+			writePinFiles(t, dir, map[string]string{mysql.FormerReplicaFile: "bukan json\n"})
+		}, ""}, // text checked by prefix below
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := roleDir(t, c.was)
+			c.setup(t, dir)
+			code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+			if c.text != "" {
+				if want := askedScreen(t, c.was, c.text); code != 1 || out != want {
+					t.Errorf("code %d, stdout %q, stderr %q; want 1 and stdout %q", code, out, errOut, want)
+				}
+			} else if !strings.Contains(out, "Agent tidak bisa memastikan server ini bukan bekas replika (") ||
+				!strings.Contains(out, "). Setelah perintah ini: server ini dipin sebagai master") || !strings.HasSuffix(out, askText+cancelledText+"\n") {
+				t.Errorf("code %d, stdout %q; want the unreadable form of P394 and the question", code, out)
+			}
+			if pinnedRole(t, dir) != c.was {
+				t.Errorf("role %q after refusing, want %s", pinnedRole(t, dir), c.was)
+			}
+			if strings.Contains(out, "masih menjawab") {
+				t.Errorf("P411 printed without a greeting: %q", out)
+			}
+			if strings.Contains(out, "Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Perintah ini tidak menghentikan replikasi: bila") {
+				t.Errorf("C5 printed in place of P394: %q", out)
+			}
+			if code, _, errOut := runSetRole("ya\n", "set-role", "master", "--dir", dir); code != 0 || pinnedRole(t, dir) != "master" {
+				t.Errorf("ya: code %d, stderr %q, role %q; want 0, master", code, errOut, pinnedRole(t, dir))
+			}
+		})
+	}
+}
+
+// TestSetRoleMasterP411OnlyWhenGreeted: P411 is printed before P394 only
+// when a source pin exists and the probe of it was answered.
+func TestSetRoleMasterP411OnlyWhenGreeted(t *testing.T) {
+	stubNoMysqldInstalled(t)
+	t.Run("answered", func(t *testing.T) {
+		calls := stubProbe(t, true)
+		dir := roleDir(t, "replica")
+		code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+		want := askedScreen(t, "replica", fmt.Sprintf(testP411, "10.0.0.1:3306")+"\n"+fmt.Sprintf(testP394, "sumber yang dipin 10.0.0.1:3306"))
+		if code != 1 || out != want || *calls != 1 {
+			t.Errorf("code %d, stdout %q, stderr %q, probes %d; want 1, stdout %q, 1 probe", code, out, errOut, *calls, want)
+		}
+	})
+	t.Run("not answered", func(t *testing.T) {
+		calls := stubProbe(t, false)
+		dir := roleDir(t, "replica")
+		_, out, _ := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+		if strings.Contains(out, "masih menjawab") || *calls != 1 {
+			t.Errorf("stdout %q, probes %d; want no P411 after 1 probe", out, *calls)
+		}
+	})
+	t.Run("no source pin", func(t *testing.T) {
+		calls := stubProbe(t, true)
+		dir := roleDir(t, "unassigned")
+		writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt})
+		_, out, _ := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+		if strings.Contains(out, "masih menjawab") || *calls != 0 {
+			t.Errorf("stdout %q, probes %d; want no P411 and no probe without a source pin", out, *calls)
+		}
+	})
+}
+
+// TestSetRoleMasterP392dForm (N3): a claimed lock released by root asks the
+// P392d form, which names the candidate's server_uuid and not "master
+// lama", and prints no P411.
+func TestSetRoleMasterP392dForm(t *testing.T) {
+	stubNoMysqldInstalled(t)
+	calls := stubProbe(t, true)
+	dir := roleDir(t, "unassigned")
+	writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt, CandidateUUID: testCandidate})
+	code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+	want := askedScreen(t, "unassigned", fmt.Sprintf(testP394d, testCandidate))
+	if code != 1 || out != want || *calls != 0 {
+		t.Errorf("code %d, stdout %q, stderr %q, probes %d; want 1, stdout %q, no probe", code, out, errOut, *calls, want)
+	}
+	if strings.Contains(out, "Server ini bekas replika") || strings.Contains(out, "master lama itu") {
+		t.Errorf("the P392d form names a former master: %q", out)
+	}
+}
+
+// TestSetRoleMasterYaSkips: --ya asks nothing and probes nothing, with
+// evidence as without.
+func TestSetRoleMasterYaSkips(t *testing.T) {
+	stubNoMysqldInstalled(t)
+	calls := stubProbe(t, true)
+	dir := roleDir(t, "replica")
+	code, out, errOut := runSetRole("", "set-role", "master", "--dir", dir, "--ya")
+	if code != 0 || pinnedRole(t, dir) != "master" || strings.Contains(out, askText) || strings.Contains(out, "bekas replika") || *calls != 0 {
+		t.Errorf("code %d, stdout %q, stderr %q, role %q, probes %d; want 0, master, no question, no probe", code, out, errOut, pinnedRole(t, dir), *calls)
+	}
+}
+
+// TestSetRoleMasterProbeBounded: a source that accepts the connection and
+// never greets holds set-role for at most the 5 s bound.
+func TestSetRoleMasterProbeBounded(t *testing.T) {
+	stubNoMysqldInstalled(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	old := probeSourceGreeting
+	probeSourceGreeting = realProbeSourceGreeting
+	t.Cleanup(func() { probeSourceGreeting = old })
+	dir := roleDir(t, "replica")
+	writePinFiles(t, dir, map[string]string{mysql.SourceFile: ln.Addr().String() + "\n"})
+	start := time.Now()
+	code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+	if d := time.Since(start); d > 6*time.Second {
+		t.Errorf("set-role took %v, want at most 6 s", d)
+	}
+	if code != 1 || strings.Contains(out, "masih menjawab") || !strings.Contains(out, "sumber yang dipin "+ln.Addr().String()) {
+		t.Errorf("code %d, stdout %q, stderr %q; want the question without P411", code, out, errOut)
+	}
+}
+
+// TestSetRoleMasterRemovesFormerReplica: a "ya" pins master and removes the
+// record (E2), so the evidence is gone afterwards.
+func TestSetRoleMasterRemovesFormerReplica(t *testing.T) {
+	stubNoMysqldInstalled(t)
+	stubProbe(t, false)
+	dir := roleDir(t, "unassigned")
+	writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt})
+	code, _, errOut := runSetRole("ya\n", "set-role", "master", "--dir", dir)
+	if _, err := os.Stat(filepath.Join(dir, mysql.FormerReplicaFile)); code != 0 || pinnedRole(t, dir) != "master" || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("code %d, stderr %q, role %q, record stat error %v; want 0, master, no record", code, errOut, pinnedRole(t, dir), err)
+	}
+}
+
+// TestSetRoleMasterFormerReplicaRemoveFailsP335: the record cannot be
+// removed (a directory with a file in it stands in its place): the role is
+// master, the text is P335 with the cause, exit 1.
+func TestSetRoleMasterFormerReplicaRemoveFailsP335(t *testing.T) {
+	stubNoMysqldInstalled(t)
+	stubProbe(t, false)
+	dir := roleDir(t, "unassigned")
+	rec := filepath.Join(dir, mysql.FormerReplicaFile)
+	if err := os.MkdirAll(filepath.Join(rec, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := runSetRole("", "set-role", "master", "--dir", dir, "--ya")
+	if code != 1 || pinnedRole(t, dir) != "master" || !strings.HasPrefix(errOut, "Peran server ini sudah master, tetapi") || !strings.Contains(errOut, rec) {
+		t.Errorf("code %d, role %q, stderr %q; want 1, master and P335 naming %s", code, pinnedRole(t, dir), errOut, rec)
+	}
+}
+
+// TestSetRoleMasterEvidenceText: the pieces for E3 (P412 after P394, its
+// cause P438), E4 and unreadable evidence.
+func TestSetRoleMasterEvidenceText(t *testing.T) {
+	e3 := mysql.ReplicaEvidence{Kind: mysql.EvidenceChannel}
+	if got, want := setRoleEvidenceText(e3, false), fmt.Sprintf(testP394, testP438)+" "+testP412; got != want {
+		t.Errorf("E3 = %q, want %q", got, want)
+	}
+	e3.Source = "10.0.0.1:3306"
+	if got, want := setRoleEvidenceText(e3, true), fmt.Sprintf(testP411, "10.0.0.1:3306")+"\n"+fmt.Sprintf(testP394, testP438)+" "+testP412; got != want {
+		t.Errorf("E3 with a greeting = %q, want %q", got, want)
+	}
+	e4 := mysql.ReplicaEvidence{Kind: mysql.EvidenceForeignGTID}
+	if got, want := setRoleEvidenceText(e4, false), fmt.Sprintf(testP394, "MySQL baca-saja dan memuat transaksi dari server lain"); got != want {
+		t.Errorf("E4 = %q, want %q", got, want)
+	}
+	if got := setRoleEvidenceText(mysql.ReplicaEvidence{Kind: mysql.EvidenceNone}, false); got != "" {
+		t.Errorf("no evidence = %q, want empty", got)
+	}
+	un := mysql.ReplicaEvidence{Kind: mysql.EvidenceUnreadable, Err: errors.New("baca read_only: x")}
+	if got, want := setRoleEvidenceText(un, false), fmt.Sprintf(testP394Unreadable, "baca read_only: x"); got != want {
+		t.Errorf("unreadable = %q, want %q", got, want)
+	}
+	// A claimed lock names no master: no P411 whatever the probe said.
+	cl := mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, Source: "10.9.9.9:3306", CandidateUUID: testCandidate}
+	if got, want := setRoleEvidenceText(cl, true), fmt.Sprintf(testP394d, testCandidate); got != want {
+		t.Errorf("claimed = %q, want %q", got, want)
+	}
+}
+
+// TestSetRoleMasterP412WithChannel (real mysqld): a replication channel that
+// still exists adds P412 to P394, also on an unassigned server; "ya" still
+// pins master (the command never refuses). Its source pin is greeted.
+func TestSetRoleMasterP412WithChannel(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return noMysqldHost(t.TempDir()), nil })
+	old := cliMySQLHost
+	cliMySQLHost = func(string) (mysql.Host, error) { return inst.Host(), nil }
+	t.Cleanup(func() { cliMySQLHost = old })
+	calls := stubProbe(t, true)
+	db, err := sql.Open("mysql", inst.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_repl'"); err != nil {
+		t.Fatal(err)
+	}
+	dir := roleDir(t, "unassigned")
+	writePinFiles(t, dir, map[string]string{mysql.SourceFile: "10.0.0.1:3306\n"})
+	code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+	want := askedScreen(t, "unassigned", fmt.Sprintf(testP411, "10.0.0.1:3306")+"\n"+fmt.Sprintf(testP394, testP438)+" "+testP412)
+	if code != 1 || out != want || *calls != 1 || pinnedRole(t, dir) != "unassigned" {
+		t.Errorf("code %d, stdout %q, stderr %q, probes %d; want 1, stdout %q, 1 probe", code, out, errOut, *calls, want)
+	}
+	if code, _, errOut := runSetRole("ya\n", "set-role", "master", "--dir", dir); code != 0 || pinnedRole(t, dir) != "master" {
+		t.Errorf("ya: code %d, stderr %q, role %q; want 0, master", code, errOut, pinnedRole(t, dir))
+	}
+}
