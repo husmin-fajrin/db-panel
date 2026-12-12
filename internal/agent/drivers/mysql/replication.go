@@ -106,7 +106,11 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 				if errors.As(err, &pe) {
 					return nil, err
 				}
-				return nil, fmt.Errorf(textSourcePinFailedBefore, err)
+				locked := ""
+				if lr.Changed {
+					locked = textSourcePinLocked
+				}
+				return nil, fmt.Errorf(textSourcePinFailedBefore, locked, err)
 			}
 		}
 		unlock()
@@ -200,17 +204,22 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 			if p.Source == nil {
 				return nil, d.heldRefusal("mysql.startReplica")
 			}
-			// releaseHold refuses unless both flags read ON now (P161),
-			// so the rule can only lock the stored values here; a server
-			// that is not ON/ON now gets that refusal as it always did.
+			// The flags are read under promoteMu, as releaseHold reads them
+			// (order R235: muatBukaMu, promoteMu). releaseHold refuses
+			// unless both flags read ON now (P161), so the rule can only
+			// lock the stored values here; a server that reads not ON/ON
+			// gets that refusal as it always did. A read that fails goes
+			// to the rule, which refuses with the unread form (P430), so a
+			// released replica never keeps stored values that start it
+			// writable.
+			d.promoteMu.Lock()
+			defer d.promoteMu.Unlock()
 			var lr loadLockResult
-			if on, err := d.lockedNow(ctx, h); err == nil && on {
+			if on, err := d.lockedNow(ctx, h); err != nil || on {
 				if lr, err = d.lockBeforeLoad(ctx, h, "mysql.startReplica"); err != nil {
 					return nil, err
 				}
 			}
-			d.promoteMu.Lock()
-			defer d.promoteMu.Unlock()
 			rs, err := d.releaseHold(ctx, h, *p.Source)
 			if err != nil {
 				d.warn("mysql.startReplica on a held server refused", "err", err)

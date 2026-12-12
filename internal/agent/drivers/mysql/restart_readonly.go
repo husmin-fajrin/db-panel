@@ -223,6 +223,9 @@ type optionFlagsCache struct {
 	at    time.Time
 	stamp configStamp
 	flags []flagValues
+	// err is why no reading of the option files exists (the print-defaults
+	// run and the managed block both failed); flags then hold nothing.
+	err error
 }
 
 // configStamp tells one state of a file from another: its identity,
@@ -259,14 +262,23 @@ func managedConfigStamp(l Layout) configStamp {
 // block's lines stand in for them (the one option file dbpanel writes
 // read_only into).
 func (d *Driver) optionFileFlags(ctx context.Context, h Host, now time.Time) []flagValues {
+	flags, _ := d.optionFileFlagsErr(ctx, h, now)
+	return flags
+}
+
+// optionFileFlagsErr is optionFileFlags that also says when the option
+// files could not be read at all: neither --print-defaults nor the managed
+// block (the load rule words its refusal by it).
+func (d *Driver) optionFileFlagsErr(ctx context.Context, h Host, now time.Time) ([]flagValues, error) {
 	c := &d.optFlags
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	stamp := managedConfigStamp(h.Layout())
 	if c.host == h && !c.at.IsZero() && !now.Before(c.at) && now.Sub(c.at) < printDefaultsTTL && c.stamp == stamp {
-		return c.flags
+		return c.flags, c.err
 	}
 	var flags []flagValues
+	var readErr error
 	runs, err := readEffectiveOptions(ctx, h)
 	if err == nil {
 		for _, o := range runs {
@@ -277,6 +289,7 @@ func (d *Driver) optionFileFlags(ctx context.Context, h Host, now time.Time) []f
 		content, _, merr := readManagedContent(h.Layout())
 		if merr != nil {
 			d.warnLimited("managed config unreadable for the restart read-only check", "err", merr)
+			readErr = fmt.Errorf("opsi MySQL tidak terbaca (%v); berkas konfigurasi dbpanel: %v", err, merr)
 		}
 		opts := parseOptions(content)
 		var f flagValues
@@ -288,8 +301,8 @@ func (d *Driver) optionFileFlags(ctx context.Context, h Host, now time.Time) []f
 		}
 		flags = []flagValues{f}
 	}
-	c.host, c.at, c.stamp, c.flags = h, now, stamp, flags
-	return flags
+	c.host, c.at, c.stamp, c.flags, c.err = h, now, stamp, flags, readErr
+	return flags, readErr
 }
 
 // restartReadOnlyNow is RestartReadOnly for s, the snapshot just read

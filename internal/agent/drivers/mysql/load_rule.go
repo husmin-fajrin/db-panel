@@ -21,11 +21,14 @@ import (
 // muatBukaMu (Driver) orders the load rule against the two openers
 // (mysql.setReadOnly to off, mysql.configure to master): whichever got it
 // first is finished, claim of evidence included, before the other looks.
-// Lock order: muatBukaMu, promoteMu, the lift lock, Pins.mu. The spec's
-// text names promoteMu first; the code already took promoteMu inside the
-// opener's and the dump job's scopes, so the one order that cannot
-// deadlock is this one, and the held-server branch of mysql.startReplica
-// follows it (report of Task 3d).
+//
+// Lock order (ruling R235, binding): muatBukaMu, promoteMu, the lift lock,
+// Pins.mu. muatBukaMu is never taken while promoteMu is held: lockLoadOpen
+// is called only at the top of a command handler (and never from
+// ConfigureReplication, repoint or a promote path), and the paths that
+// need promoteMu (configureMayLift, openMasterWrites, settleLoadedMarker,
+// releaseHold) take it inside the muatBukaMu scope. A new caller of
+// lockLoadOpen must hold nothing of the others first.
 
 // loadHook is called by the load rule at the named stages; tests replace
 // it to place an opener or an agent's death at an exact point.
@@ -81,6 +84,11 @@ type loadFlags struct {
 	// (both ON). It only words a refusal; the decision to send the lock
 	// never leans on it.
 	bootsLoose bool
+	// globalsLoad is persisted_globals_load; files and filesErr are the
+	// option-file readings the decision used.
+	globalsLoad bool
+	files       []flagValues
+	filesErr    error
 }
 
 func (f loadFlags) lockedNow() bool { return NoWrites(f.ro, f.sro) }
@@ -140,7 +148,8 @@ func (d *Driver) readLoadFlags(ctx context.Context, h Host, db *sql.DB) (loadFla
 		}
 		storedOrder(ctx, db, &persisted)
 	}
-	files := d.optionFileFlags(ctx, h, d.now())
+	files, filesErr := d.optionFileFlagsErr(ctx, h, d.now())
+	f.globalsLoad, f.files, f.filesErr = load != 0, files, filesErr
 	f.boots = bootsLocked(load != 0, persisted, files)
 	loose := persisted
 	if load != 0 && loose.ReadOnly == "OFF" && loose.SuperReadOnly == "ON" && !loose.superFirst {
@@ -210,12 +219,18 @@ func (d *Driver) lockBeforeLoad(ctx context.Context, h Host, cmd string) (loadLo
 	res = loadLockResult{Changed: true, FlagsBefore: [2]bool{before.ro, before.sro}, StoredOnly: before.lockedNow()}
 	if lockErr != nil || !after.lockedNow() || !after.boots {
 		state, ro := stateOf(after)
-		switch {
-		case lockErr == nil && !after.lockedNow():
+		if lockErr == nil && !after.lockedNow() {
 			lockErr = errors.New("MySQL tidak menyalakan read_only dan super_read_only")
-			fallthrough
+		}
+		switch {
 		case lockErr != nil:
 			return res, refuse(fmt.Sprintf(textLoadCauseLock, lockErr), state, ro, textLoadExitLock)
+		case after.filesErr != nil:
+			// The option files cannot be read: what a restart does is not
+			// known, which is the unread form.
+			return res, unreadable(after.filesErr)
+		case !after.globalsLoad && readOnlyOnly(after.files):
+			return res, refuse(textLoadCauseSuperMissing, state, ro, textLoadExitSuperMissing)
 		}
 		exit := textLoadExitNotROReplica
 		if role == roleUnassigned || role == "" {
@@ -232,6 +247,17 @@ func (d *Driver) lockBeforeLoad(ctx context.Context, h Host, cmd string) (loadLo
 	return res, nil
 }
 
+// readOnlyOnly: some option file turns read_only ON and none of the files
+// that do turns super_read_only ON (P436's state).
+func readOnlyOnly(files []flagValues) bool {
+	for _, f := range files {
+		if f.ReadOnly == "ON" && f.SuperReadOnly != "ON" {
+			return true
+		}
+	}
+	return false
+}
+
 func flagInt(b bool) int64 {
 	if b {
 		return 1
@@ -239,10 +265,22 @@ func flagInt(b bool) int64 {
 	return 0
 }
 
-// textSourcePinFailedBefore is P434, not in the spec: the source pin of
-// mysql.configureReplication is written before the channel is configured,
-// so its failure now says nothing was configured.
-const textSourcePinFailedBefore = "pin sumber gagal ditulis, replikasi tidak dikonfigurasi: %w"
+// textSourcePinFailedBefore is P435, not in the spec (R237): the source pin
+// of mysql.configureReplication is written before the channel is
+// configured, so its failure says nothing was configured. The first %s is
+// textSourcePinLocked when the rule locked the server before the claim
+// failed, else empty.
+const (
+	textSourcePinFailedBefore = "pin sumber gagal ditulis, replikasi tidak dikonfigurasi%s: %w"
+	textSourcePinLocked       = "; server ini sudah dikunci baca-saja penuh oleh agent sebelum itu"
+)
+
+// P436, not in the spec (R236): persisted_globals_load is OFF and the option
+// files turn read_only ON without super_read_only.
+const (
+	textLoadCauseSuperMissing = "persisted_globals_load OFF dan konfigurasi MySQL menyalakan read_only tetapi tidak super_read_only, jadi akun MySQL dengan hak SUPER bisa menulis di server ini sesudah MySQL dinyalakan ulang"
+	textLoadExitSuperMissing  = "Tambahkan super_read_only=ON ke konfigurasi MySQL atau hapus persisted_globals_load=OFF dari konfigurasi MySQL, lalu restart MySQL dan tekan Ulangi"
+)
 
 // The texts of spec section 9, P430 and P431.
 const (
