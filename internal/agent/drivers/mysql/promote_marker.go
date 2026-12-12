@@ -368,11 +368,10 @@ func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, l
 	// lifted one: 2 s (S1).
 	admin := dbAdminOrNil(ctx, db)
 	defer admin.Close()
-	wait := waitMarker
 	if g.lifting() {
-		wait = waitMarkerLifted
+		return writeMarker(ctx, conn, db, admin, name, waitMarkerLifted)
 	}
-	return writeMarker(ctx, conn, db, admin, name, wait)
+	return writeMarker(ctx, conn, db, admin, name, waitMarker)
 }
 
 // writeMarker writes the marker name on every dbpanel_repl host row of

@@ -2,12 +2,10 @@ package mysql_test
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	gomysql "github.com/go-sql-driver/mysql"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -71,8 +69,11 @@ func TestBoundedExecAbandonedNeverLands(t *testing.T) {
 
 func TestEnsureLockedBoundedWait(t *testing.T) {
 	// U-D10 as measured: behind a backup lock alone the re-lock is not held
-	// up; behind a statement queued ahead of it, it waits for its
-	// lock_wait_timeout. The guard's re-lock has 2 s.
+	// up; behind a statement queued ahead of it, it would wait for its
+	// lock_wait_timeout. Since Task 3c the re-lock is a put-back in the S5
+	// order: it is sent first, and the writer queued ahead of it (the
+	// abandoned GRANT, holding the global lock in IX) is killed, so the
+	// re-lock lands within its 2 s; the backup lock holder is spared.
 	r := newLockRig(t, guardCandidateKey)
 	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
 	execAll(t, r.db, "SET GLOBAL super_read_only = OFF")
@@ -91,30 +92,36 @@ func TestEnsureLockedBoundedWait(t *testing.T) {
 	start := time.Now()
 	err := r.d.GuardTick(context.Background(), r.deadline.Add(-time.Hour+time.Second))
 	took := time.Since(start)
-	t.Logf("GuardTick behind the backup lock and a queued GRANT: %v after %v; threads: %s", err, took.Round(time.Millisecond), cmProc(t, r.db))
-	var me *gomysql.MySQLError
-	if !errors.As(err, &me) || me.Number != 1205 {
-		t.Errorf("GuardTick = %v, want errno 1205", err)
+	procs := cmProc(t, r.db)
+	t.Logf("GuardTick behind the backup lock and a queued GRANT: %v after %v; threads: %s", err, took.Round(time.Millisecond), procs)
+	if err != nil {
+		t.Errorf("GuardTick = %v, want the re-lock to land (S5)", err)
 	}
-	if took < time.Second || took > 8*time.Second {
-		t.Errorf("GuardTick took %v, want about 2 s plus the confirmation", took)
+	if took > 4*time.Second {
+		t.Errorf("GuardTick took %v, want within the 2 s bound plus a kill round", took)
+	}
+	if sro, ro := readOnly(t, r.db); !sro || !ro {
+		t.Errorf("after the round: super_read_only=%v read_only=%v, want ON, ON", sro, ro)
 	}
 	if !r.d.TryLockPromoteMu() {
 		t.Error("promoteMu is still held after the round returned")
 	}
-	// The re-lock statement is not left queued behind the GRANT.
-	for _, p := range strings.Split(cmProc(t, r.db), "] [") {
-		if strings.Contains(p, "SET PERSIST") {
-			t.Errorf("a re-lock statement is still on the server: %s", p)
+	for _, p := range strings.Split(procs, "] [") {
+		if strings.Contains(p, "SET PERSIST") || strings.Contains(p, "GRANT SELECT") {
+			t.Errorf("a statement is still on the server: %s", p)
 		}
 	}
-	// The queue goes (the backup lock is released, the GRANT lands or is
-	// refused), and the next round locks once.
+	// The backup lock holder was not killed: it releases its lock itself.
 	b.release(t)
-	cmSettle(t, r.db, 20*time.Second)
-	r.tick(-time.Hour + 2*time.Second)
-	r.wantLocked("after the queue went")
-	wantFlags(t, r.inst, "after the next round", bothOn)
+	time.Sleep(3 * time.Second)
+	var markers int
+	if err := r.db.QueryRow("SELECT COUNT(*) FROM mysql.db WHERE Db LIKE 'dbp-nobody'").Scan(&markers); err != nil {
+		t.Fatal(err)
+	}
+	if markers != 0 {
+		t.Errorf("the killed GRANT landed after the backup lock went: %d rows", markers)
+	}
+	wantFlags(t, r.inst, "after the backup lock went", bothOn)
 }
 
 func TestLockForPromoteLockWritesBounded(t *testing.T) {

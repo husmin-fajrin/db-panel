@@ -373,8 +373,15 @@ func TestMarkPromoteLiftsOnlyThroughGate(t *testing.T) {
 		if got := f.log()[bin]; got != "SET SESSION sql_log_bin=0" {
 			t.Errorf("first session statement = %q", got)
 		}
-		if f.count("SET SESSION lock_wait_timeout") != 1 || f.count("SET SESSION max_execution_time") != 1 {
+		// The marker session's own timeouts are set once; each lifted
+		// GRANT and REVOKE then carries the lifted bound (2 s, S1).
+		if f.count("SET SESSION max_execution_time") != 1 {
 			t.Errorf("session timeouts not set once: %q", f.log())
+		}
+		for _, i := range []int{g1, g2, rev} {
+			if j := slices.Index(f.log()[:i], "SET SESSION lock_wait_timeout = 2"); j < off {
+				t.Errorf("statement %q has no lifted bound before it: %q", f.log()[i], f.log())
+			}
 		}
 		if !f.sro {
 			t.Error("super_read_only not ON after the mark")

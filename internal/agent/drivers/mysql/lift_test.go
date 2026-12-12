@@ -29,7 +29,9 @@ import (
 
 // recorder keeps every statement sent through a recording connection.
 // failAfter, when set, is a statement that is executed and then answered
-// with an error, as a cancel landing after MySQL applied it would be.
+// with a MySQL error, as one applied before its answer failed would be (a
+// lost answer without a MySQL error is settled by boundedExec, and an OFF
+// read as landed then counts, rule S3).
 type recorder struct {
 	mu        sync.Mutex
 	stmts     []string
@@ -82,7 +84,7 @@ func (c *recConn) ExecContext(ctx context.Context, q string, args []driver.Named
 	c.rec.add(q)
 	res, err := c.Conn.(driver.ExecerContext).ExecContext(ctx, q, args)
 	if err == nil && c.rec.failsAfter(q) {
-		return nil, errors.New("answer lost after the statement was applied (test)")
+		return nil, &gomysql.MySQLError{Number: 1205, Message: "answered with an error after the statement was applied (test)"}
 	}
 	return res, err
 }
