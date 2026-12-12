@@ -693,11 +693,23 @@ func TestE2EDetachThenPrepareMasterNeedsRoot(t *testing.T) {
 	time.Sleep(sentBoxFresh)
 	takeHealthReports(t, e.p, ra.srv(), 1)
 
+	// R241: after the honest Lepas replika the agent reports no source pin
+	// (releaseRole removed it), so the row shows the agent's own text with its
+	// label, as spec 5.5 says: neither P395 nor P396.
 	row := formerRow(t, prepareMasterGate(t, e, ra))
 	t.Logf("gate row after Lepas replika: status=%v label=%q detail=%q", row.Status, row.Label, row.Detail)
-	if row.Status != orchestrator.GateRed || row.Label != "Bekas replika" ||
-		!strings.Contains(row.Detail, "sudo dbpanel agent set-role master") {
-		t.Fatalf("the Bekas replika row = %+v, want red with root's command", row)
+	if row.Status != orchestrator.GateRed || row.Label != "Bekas replika" {
+		t.Fatalf("the Bekas replika row = %+v, want red", row)
+	}
+	label := "Pesan dari agent " + ra.name + " (bukan dari panel): " + text5b3dP392Head
+	if !strings.HasPrefix(row.Detail, label) || !strings.HasSuffix(row.Detail, text5b3dP392Tail) {
+		t.Fatalf("the Bekas replika row is not the agent's labelled text (head %q, tail %q):\n%s", label, text5b3dP392Tail, row.Detail)
+	}
+	if mid := strings.TrimSuffix(strings.TrimPrefix(row.Detail, label), text5b3dP392Tail); !strings.HasPrefix(mid, "dilepas dari replika "+e.master.addr()+" pada ") {
+		t.Errorf("the agent's text names another source than the old master %s: %q", e.master.addr(), mid)
+	}
+	if strings.Contains(row.Detail, "Master lama "+e.master.name+" masih tercatat") || strings.HasPrefix(row.Detail, "Server ini bekas replika (") {
+		t.Errorf("the honest flow shows panel-voice P395/P396:\n%s", row.Detail)
 	}
 	if status, _ := e.ui.post(serverPath(ra.srv())+"/prepare-master",
 		url.Values{"confirm_token": {e.ui.confirmToken(web.ActPrepareMaster, "server", ra.srv())}}); status == http.StatusSeeOther {
@@ -746,6 +758,25 @@ func TestE2EDetachThenPrepareMasterNeedsRoot(t *testing.T) {
 	// other replica: set-role master (ya), then unlock-master.
 	rb := e.rb
 	runCLI(t, rb, 0, "set-role", "unassigned", "--ya")
+	// R241: P395 and P396 are reachable while an unassigned agent still
+	// reports its source pin (set-role unassigned left it) next to the record
+	// of a former replica (resetReplica wrote it) and the pin is the address
+	// of a master the panel records and is connected to.
+	if refusal := e.callAgent(t, rb, "mysql.resetReplica", nil); refusal != "" {
+		t.Fatalf("resetReplica on %s: %s", rb.name, refusal)
+	}
+	runCLI(t, rb, 0, "set-source", e.master.addr())
+	time.Sleep(sentBoxFresh)
+	takeHealthReports(t, e.p, rb.srv(), 1)
+	rowB := formerRow(t, prepareMasterGate(t, e, rb))
+	wantB := "Server ini bekas replika (sumber yang dipin " + e.master.addr() + "). Datanya salinan master lain, jadi agent tidak " +
+		"menjadikannya master tanpa persetujuan root di server itu. Bila master lama itu masih dipakai aplikasi, jangan jadikan " +
+		"server ini master. Bila memang akan menjadi master: jalankan di server itu sudo dbpanel agent set-role master, lalu mulai " +
+		"lagi Siapkan master. Master lama " + e.master.name + " masih tercatat di panel sebagai master yang tersambung. Selama " +
+		"master itu dipakai aplikasi, menjadikan server ini master membuat dua server menerima tulisan."
+	if rowB.Status != orchestrator.GateRed || rowB.Detail != wantB {
+		t.Errorf("the Bekas replika row of %s (unassigned, source pin kept) = %v %q, want red\n%q", rb.name, rowB.Status, rowB.Detail, wantB)
+	}
 	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(rb.srv(), 10)+"/detach", url.Values{"confirm_name": {rb.name},
 		"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
 		t.Fatalf("Lepas replika of %s = %d:\n%s", rb.name, status, pageText(body))
@@ -753,8 +784,17 @@ func TestE2EDetachThenPrepareMasterNeedsRoot(t *testing.T) {
 	out = runCLIAnswering(t, rb, 0, "ya\n", "set-role", "master")
 	t.Logf("trial (guide order): sudo dbpanel agent set-role master (typed ya) on %s:\n%s", rb.name, strings.TrimSpace(out))
 	wantLockedBoth(t, e, rb, "after set-role master, before unlock-master")
-	out = runCLI(t, rb, 0, "unlock-master", "--ya")
-	t.Logf("trial (guide order): sudo dbpanel agent unlock-master on %s:\n%s", rb.name, strings.TrimSpace(out))
+	// U-D6: the lock holds across a MySQL restart.
+	restartMySQL(t, rb.inst)
+	wantLockedBoth(t, e, rb, "after set-role master and a MySQL restart")
+	// Bare unlock-master (no --ya, nothing typed) asks nothing here: no
+	// promote lock record, the role is master.
+	out = runCLIAnswering(t, rb, 0, "", "unlock-master")
+	t.Logf("trial (guide order): sudo dbpanel agent unlock-master (nothing typed) on %s:\n%s", rb.name, strings.TrimSpace(out))
+	restartMySQL(t, rb.inst)
+	if got := e.writableServers(t); !slices.Contains(got, rb.name) {
+		t.Fatalf("after unlock-master and a MySQL restart %s is not writable (writable: %q)", rb.name, got)
+	}
 	if got := e.writableServers(t); !slices.Equal(got, []string{e.master.name, ra.name, rb.name}) {
 		t.Fatalf("writable servers after the guide's two commands = %q, want %q, %q and %q", got, e.master.name, ra.name, rb.name)
 	}
