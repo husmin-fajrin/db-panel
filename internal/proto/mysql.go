@@ -87,6 +87,12 @@ type MySQLStatus struct {
 	// same call. nil: not reported (0.2.0), or the file cannot be read; the
 	// panel counts nil as standing.
 	PromoteLockStanding *bool `json:"promote_lock_standing,omitempty"`
+	// PutBackPending is P425 or P425a while super_read_only is not back
+	// after a lift; "" once it is, and from an agent before this field.
+	PutBackPending string `json:"put_back_pending,omitempty"`
+	// LiftEscalated is the last P427 (a backup lock holder killed while a
+	// put-back waited); "" when none.
+	LiftEscalated string `json:"lift_escalated,omitempty"`
 }
 
 // ReplicaStatus is the default channel's row of SHOW REPLICA STATUS.

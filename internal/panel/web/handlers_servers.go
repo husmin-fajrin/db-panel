@@ -187,6 +187,9 @@ type serverDetailPage struct {
 	// HeldNoRow is P237 when the agent holds this server's replication and
 	// the panel has no replica row for it; "" otherwise.
 	HeldNoRow string
+	// LiftLines are the agent's PutBackPending (P425, P425a) and
+	// LiftEscalated (P427), as its words (agentLine); empty when none.
+	LiftLines []string
 	// LockedGrants: the server's last report says read_only and
 	// super_read_only are both ON, the one state where MySQL refuses root's
 	// plain GRANT (error 1290); the page then shows the locked session
@@ -866,6 +869,7 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 		if v, ok := a.Monitor.View(srv.ID); ok {
 			p.Pins = newPinFacts(srv.Name, v.Snap)
 			p.StartLock = newStartLockFacts(srv.Name, v.Snap)
+			p.LiftLines = liftLines(srv.Name, v.Snap)
 			if v.Snap != nil && v.Snap.ReadOnly && v.Snap.SuperReadOnly && len(p.Grants.Statements) > 0 && !p.Grants.Unquotable {
 				p.LockedGrants = grants.LockedSession(p.Grants.Statements)
 			} else if v.Snap != nil && v.Snap.RolePin == store.RoleReplica && len(p.Grants.Statements) > 0 && !p.Grants.Unquotable {
@@ -1111,3 +1115,18 @@ func pathID(r *http.Request) (int64, bool) {
 }
 
 func serverURL(id int64) string { return "/servers/" + strconv.FormatInt(id, 10) }
+
+// liftLines is the line of a lift whose put-back has not landed (P425,
+// P425a) and of the last escalation (P427), as the agent's words.
+func liftLines(server string, snap *proto.HealthSnapshot) []string {
+	if snap == nil {
+		return nil
+	}
+	var out []string
+	for _, t := range []string{snap.PutBackPending, snap.LiftEscalated} {
+		if t != "" {
+			out = append(out, agentLine(server, t))
+		}
+	}
+	return out
+}

@@ -136,6 +136,9 @@
     </section>
   </div>
 </div>
+{{range .LiftLines}}
+<div role="alert" class="banner banner-error mb-4" data-lift-line>{{template "banner-icon" "error"}}<div class="flex-1">{{.}}</div></div>
+{{end}}
 {{with .HeldNoRow}}
 <div role="alert" class="banner banner-error mb-4" data-held-no-row>{{template "banner-icon" "error"}}<div class="flex-1">{{.}}</div></div>
 {{end}}

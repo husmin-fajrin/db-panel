@@ -74,6 +74,12 @@ type HealthSnapshot struct {
 	// hold record could not be read, and from an agent before this field.
 	// An int64, so that the snapshot stays comparable with ==.
 	HeldSince int64 `json:"held_since,omitempty"`
+
+	// PutBackPending and LiftEscalated are MySQLStatus's (P425 or P425a
+	// while super_read_only is not back after a lift; the last P427); ""
+	// when none, and from an agent before these fields.
+	PutBackPending string `json:"put_back_pending,omitempty"`
+	LiftEscalated  string `json:"lift_escalated,omitempty"`
 }
 
 // BackupState is what the agent read of the backup folder: the age and
