@@ -117,6 +117,11 @@ type ReplicaStatus struct {
 	// released the hold of a replica held after a promote that did not
 	// finish (its proof passed); false from agents before it.
 	HoldReleased bool `json:"hold_released,omitempty"`
+	// Warning is set in the answer of mysql.configureReplication,
+	// mysql.startReplica and mysql.startUntil when the agent locked this
+	// server read-only itself before the command (P431, spec 5.2a); an
+	// agent without the load rule never sets it.
+	Warning string `json:"warning,omitempty"`
 }
 
 // PreflightParams are the parameters of mysql.preflight.
@@ -296,6 +301,10 @@ type SnapshotResult struct {
 	// GTID set are left to the panel once the account is reconnected, and
 	// GTIDExecuted may be empty.
 	AdminReplaced bool `json:"admin_replaced,omitempty"`
+	// Warning is set when the agent locked this server read-only itself
+	// before the copy (P431, spec 5.2a); an agent without the load rule
+	// never sets it.
+	Warning string `json:"warning,omitempty"`
 }
 
 // ReplicationSourceParams are the parameters of mysql.configureReplication:
