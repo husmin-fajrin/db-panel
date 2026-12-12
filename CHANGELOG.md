@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.128 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.129 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -139,6 +139,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.110 | 5b-3d tugas 1 | Pengukuran di MySQL 8.0.46 untuk kunci bernama, kunci sewa dan klaim; menemukan kelemahan jalur tanda pengaman saat kunci cadangan dipegang (diperbaiki di tugas berikutnya) |
 | 0.2.112 | 5b-3d tugas 3 | Agent: perintah panel yang akan menjadikan bekas replika sebagai master ditolak dan menyebut perintah root sebagai jalan keluarnya; pemasangan baru dan promote tidak perlu langkah root |
 | 0.2.128 | 5b-3d tugas 3b | Agent: perintah ke MySQL yang bisa tertahan antrean kini dibatasi waktunya dan dibatalkan dengan bersih; penguncian master lama saat karantina tidak pernah menyerah dan tetap menahan tulisan baru sampai kunci terpasang |
+| 0.2.129 | 5b-3d tugas 3c | Agent: setiap pembukaan kunci tulis sementara kini lewat satu jalur berbatas waktu yang memasang kunci kembali lebih dulu, memutus perintah yang menghalangi, dan menampilkan peringatan bila kunci belum terpasang; tidak membuka kunci selama backup berjalan |
 
 ## 0.2.0 dan sebelumnya
 
