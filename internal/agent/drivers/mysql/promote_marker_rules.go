@@ -220,23 +220,42 @@ func (d *Driver) firstOpeningCheck(st PeerState, selfUUID, key string, lastRead 
 	if m.UUID != markerUUID(selfUUID) {
 		return refuse(textMarkerOther, key, markerDescr(m, selfUUID))
 	}
+	// A -u marker whose lease read free (R246): the old master is claimed,
+	// which the panel can never open, so no text here promises a panel
+	// opening or a new promote from its page.
+	free := leaseReadFree(m, st)
 	used, err := d.pins.NonceUsed(m.Nonce)
 	if err != nil {
+		if free {
+			return refuse(textUsedListUnreadAfterLease, d.pins.path(UsedNoncesFile), err)
+		}
 		return refuse(pick(textUsedListUnread, textUsedListUnreadLast), d.pins.path(UsedNoncesFile), err)
 	}
 	if used {
+		if free {
+			return refuse(textNonceUsedAfterLease, key)
+		}
 		return refuse(pick(textNonceUsed, textNonceUsedLast), key)
 	}
 	if startLockInitFile(st.InitFile) && !sameBoot(m.Boot, st.BootEpoch) {
+		if free {
+			return refuse(textBootChangedAfterLease, key)
+		}
 		return refuse(pick(textBootChanged, textBootChangedLast), key)
 	}
 	// A new key is about to be used: the used-key list must still have room
 	// (AG2-4, before any claim). Only the -u form is a path to the claim; the
 	// 62-character form is checked as it was.
 	if m.Lease {
-		return d.capRefusal(st)
+		return d.capRefusal(st, lastRead, free)
 	}
 	return nil
+}
+
+// leaseReadFree: m is a -u marker and st's read saw its lease free
+// (IS_FREE_LOCK = 1). Held, NULL, unread and the 62-character form are false.
+func leaseReadFree(m promoteMarker, st PeerState) bool {
+	return m.Lease && st.LeaseRead && st.LeaseFree
 }
 
 // finishingVerdict reads st, one marked read of the old master, under the
@@ -277,6 +296,9 @@ func rekeyedStale(rec Promoting, st PeerState, selfUUID, key string, lastRead bo
 	m, err := st.markerReadableAny()
 	if err != nil || m.Kind != markerLock || m.UUID != markerUUID(selfUUID) || m.Nonce != rec.Nonce || !rekeyedBootChanged(rec, st, m) {
 		return nil
+	}
+	if leaseReadFree(m, st) {
+		return &commands.ParamError{Msg: fmt.Sprintf(textBootChangedAfterLease, key)}
 	}
 	if lastRead {
 		return &commands.ParamError{Msg: fmt.Sprintf(textBootChangedLast, key)}

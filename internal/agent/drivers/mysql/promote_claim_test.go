@@ -516,6 +516,25 @@ func TestAfterLeaseFreeTextsNoPanelUnlockPromise(t *testing.T) {
 			t.Errorf("%s: does not end with its exit sentence:\n%s", c.label, got)
 		}
 	}
+	// Step 7's cap check on a list that cannot be read is P444, never P325.
+	{
+		e := newClaimEnv(t, m)
+		writeRaw(t, e.dir, mysql.UsedNoncesFile, "bukan-nomor\n")
+		_, listErr := e.d.Pins().UsedNoncesAtCap()
+		if listErr == nil {
+			t.Fatal("a corrupt used list read as readable")
+		}
+		want := fmt.Sprintf(wantUsedListUnreadAfterLease, list(e), listErr)
+		err := e.d.ClaimCapBeforeRecord(oc(e), mysql.RuleFirstOpening)
+		if err == nil || err.Error() != want {
+			t.Errorf("claimCapBeforeRecord, list unreadable:\n got %v\nwant %q", err, want)
+		}
+		for _, bad := range []string{"panel membuka", "Buka kunci promote", "dari halaman masternya", "tidak ada yang diubah"} {
+			if err != nil && strings.Contains(err.Error(), bad) {
+				t.Errorf("claimCapBeforeRecord names %q", bad)
+			}
+		}
+	}
 	// A text of P421 has its own exits and never P422's.
 	if strings.Contains(fmt.Sprintf(wantBootChangedAfterLease, "x"), "Master lama sudah melepas kunci sewanya") {
 		t.Error("P421 carries P422")
@@ -1107,20 +1126,28 @@ func TestBootChangedAfterLeaseFreeP421(t *testing.T) {
 	if index(c.seq.all(), "RELEASE_LOCK claim", 0) < 0 {
 		t.Error("the claim was not released")
 	}
-	// Seen in the pre-claim check: P370, and no claim.
-	c2 := newClaimPath(t, r, "00000000000000b4")
-	c2.claims.Store(0)
-	overlayMarked(t, func(sign string, _ int, st *mysql.PeerState) {
-		if sign != "" && st.Reachable {
-			st.InitFile, st.BootEpoch = ruleStartLock, ruleBootAt+3600
+	// Seen in the pre-claim check with the lease HELD: P370 as today, no claim.
+	// With the lease FREE (R246) it is P421, without P422, and no claim.
+	for _, free := range []bool{false, true} {
+		c2 := newClaimPath(t, r, fmt.Sprintf("00000000000000b%d", 4+btoi(free)))
+		c2.preFree.Store(free)
+		c2.claims.Store(0)
+		overlayMarked(t, func(sign string, _ int, st *mysql.PeerState) {
+			if sign != "" && st.Reachable {
+				st.InitFile, st.BootEpoch = ruleStartLock, ruleBootAt+3600
+			}
+		})
+		want := fmt.Sprintf(wantBootChangedLast, r.source)
+		if free {
+			want = fmt.Sprintf(wantBootChangedAfterLease, r.source)
 		}
-	})
-	d = r.run(c2.planned())
-	if want := fmt.Sprintf(wantBootChangedLast, r.source); d.OK || d.Error != want {
-		t.Fatalf("pre-claim: promote = ok %v, %q\nwant P370 %q", d.OK, d.Error, want)
-	}
-	if c2.claims.Load() != 0 {
-		t.Errorf("%d claims taken before the pre-claim check passed", c2.claims.Load())
+		d = r.run(c2.planned())
+		if d.OK || d.Error != want {
+			t.Fatalf("pre-claim, lease free %v: promote = ok %v, %q\nwant %q", free, d.OK, d.Error, want)
+		}
+		if c2.claims.Load() != 0 {
+			t.Errorf("%d claims taken before the pre-claim check passed", c2.claims.Load())
+		}
 	}
 }
 
@@ -1197,4 +1224,112 @@ func TestClaimAgainstRealOldMaster(t *testing.T) {
 			t.Error("claim left held")
 		}
 	})
+}
+
+// TestNoChannelFinalReadGTIDBehind (R245): on openNoChannel the old master
+// read on the claim session after the lease read free holds a transaction this
+// server lacks: no opening statement, the claim released, and a text that
+// promises no panel opening. A set this server has all of still opens.
+func TestNoChannelFinalReadGTIDBehind(t *testing.T) {
+	r := noChannelRig(t)
+	c := newClaimPath(t, r, r.nonce)
+	c.blockOpen.Store(true)
+	c.f.mu.Lock()
+	c.f.gtid = c.f.gtid + ",aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1-3"
+	c.f.mu.Unlock()
+	d := r.run(c.planned())
+	if d.OK || !strings.Contains(d.Error, "belum menerapkan semua transaksi master lama itu (kurang: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1-3)") {
+		t.Fatalf("promote = ok %v, %q", d.OK, d.Error)
+	}
+	if strings.Contains(d.Error, "halaman masternya") {
+		t.Errorf("the text promises a panel opening: %q", d.Error)
+	}
+	if n := c.opened.Load(); n != 0 {
+		t.Errorf("%d opening statements sent", n)
+	}
+	ev := c.seq.all()
+	if index(ev, "RELEASE_LOCK claim", 0) < 0 {
+		t.Errorf("the claim was not released: %q", ev)
+	}
+	if index(ev, "record", 0) >= 0 {
+		t.Errorf("the record was written before the refusal: %q", ev)
+	}
+}
+
+// TestLeaseFreeTextsAtSteps1And3 (R246): a -u marker whose lease read free
+// never gets a text that promises a panel opening or a new promote from the
+// old master's page, at the first read (step 1) or the last read before the
+// claim (step 3): P421 replaces P370, P443's form replaces P369, P444 replaces
+// P325/P371. With the lease held, not read, or the 62-character form, today's
+// texts stay.
+func TestLeaseFreeTextsAtSteps1And3(t *testing.T) {
+	const spent = "00000000000000b2"
+	lease := func(m mysql.PromoteMarker, free, read bool, boot int64, initFile string) mysql.PeerState {
+		s := markedState(m)
+		s.LeaseRead, s.LeaseFree = read, free
+		s.InitFile, s.BootEpoch = initFile, boot
+		return s
+	}
+	u := claimU(spent)
+	bootU := claimU("00000000000000a1")
+	legacy := ruleLock(ruleSelfUUID, spent, ruleBootAt)
+	newDriver := func(content string) (*mysql.Driver, string) {
+		d, dir := rulesDriver(t)
+		if content != "" {
+			writeRaw(t, dir, mysql.UsedNoncesFile, content)
+		}
+		return d, filepath.Join(dir, mysql.UsedNoncesFile)
+	}
+	for _, last := range []bool{false, true} {
+		step := map[bool]string{false: "step 1", true: "step 3"}[last]
+		d, path := newDriver(spent + "\n")
+		dBad, badPath := newDriver("bukan-nomor\n")
+		_, badErr := dBad.Pins().NonceUsed(spent)
+		type cell struct {
+			label string
+			d     *mysql.Driver
+			st    mysql.PeerState
+			want  string
+		}
+		pickT := func(first, lastT string) string {
+			if last {
+				return lastT
+			}
+			return first
+		}
+		cells := []cell{
+			{"nonce used, lease free", d, lease(u, true, true, ruleBootAt, ""), fmt.Sprintf(wantNonceUsedAfterLease, ruleOldKey)},
+			{"nonce used, lease held", d, lease(u, false, true, ruleBootAt, ""), fmt.Sprintf(pickT(wantNonceUsed, wantNonceUsedLast), ruleOldKey)},
+			{"nonce used, lease not read", d, lease(u, false, false, ruleBootAt, ""), fmt.Sprintf(pickT(wantNonceUsed, wantNonceUsedLast), ruleOldKey)},
+			{"nonce used, 62-character", d, lease(legacy, true, true, ruleBootAt, ""), fmt.Sprintf(pickT(wantNonceUsed, wantNonceUsedLast), ruleOldKey)},
+			{"start time changed, lease free", d, lease(bootU, true, true, ruleBootAt+3600, ruleStartLock), fmt.Sprintf(wantBootChangedAfterLease, ruleOldKey)},
+			{"start time changed, lease held", d, lease(bootU, false, true, ruleBootAt+3600, ruleStartLock), fmt.Sprintf(pickT(wantBootChanged, wantBootChangedLast), ruleOldKey)},
+		}
+		_ = path
+		cells = append(cells,
+			cell{"used list unreadable, lease free", dBad, lease(claimU("00000000000000a1"), true, true, ruleBootAt, ""), fmt.Sprintf(wantUsedListUnreadAfterLease, badPath, badErr)},
+			cell{"used list unreadable, lease held", dBad, lease(claimU("00000000000000a1"), false, true, ruleBootAt, ""), fmt.Sprintf(pickT(wantUsedListUnread, wantUsedListUnreadLast), badPath, badErr)},
+		)
+		for _, c := range cells {
+			err := c.d.FirstOpeningCheck(c.st, ruleSelfUUID, ruleOldKey, last)
+			if err == nil || err.Error() != c.want {
+				t.Errorf("%s, %s:\n got %v\nwant %q", step, c.label, err, c.want)
+				continue
+			}
+			if strings.HasSuffix(c.label, "lease free") {
+				for _, bad := range []string{"panel membuka", "Buka kunci promote", "dari halaman masternya"} {
+					if strings.Contains(err.Error(), bad) {
+						t.Errorf("%s, %s: names %q", step, c.label, bad)
+					}
+				}
+			}
+		}
+	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

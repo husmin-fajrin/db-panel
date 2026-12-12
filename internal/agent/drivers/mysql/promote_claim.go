@@ -311,7 +311,7 @@ func (d *Driver) afterLeaseFree(oc *openingClaim, st PeerState, rule markerRule,
 		if startLockInitFile(st.InitFile) && !sameBoot(m.Boot, st.BootEpoch) {
 			return &commands.ParamError{Msg: fmt.Sprintf(textBootChangedAfterLease, key)}
 		}
-		if err := d.capRefusal(st); err != nil {
+		if err := d.capRefusal(st, true, true); err != nil {
 			return err
 		}
 	}
@@ -322,10 +322,21 @@ func (d *Driver) afterLeaseFree(oc *openingClaim, st PeerState, rule markerRule,
 // soft cap: P407 while the lease is not read free (the panel can still open
 // the old master), P407b once it is (the old master is claimed). An unreadable
 // list is P325 as everywhere (a list that cannot be read is never room).
-func (d *Driver) capRefusal(st PeerState) error {
+//
+// The unreadable-list text follows the step: afterLease (steps 6 and 7, the
+// lease was read free and the old master is claimed) is P444, whose exit is
+// P422; lastRead (step 3) is P371; else P325.
+func (d *Driver) capRefusal(st PeerState, lastRead, afterLease bool) error {
 	atCap, err := d.pins.UsedNoncesAtCap()
 	if err != nil {
-		return &commands.ParamError{Msg: fmt.Sprintf(textUsedListUnread, d.pins.path(UsedNoncesFile), err)}
+		text := textUsedListUnread
+		switch {
+		case afterLease:
+			text = textUsedListUnreadAfterLease
+		case lastRead:
+			text = textUsedListUnreadLast
+		}
+		return &commands.ParamError{Msg: fmt.Sprintf(text, d.pins.path(UsedNoncesFile), err)}
 	}
 	if !atCap {
 		return nil
@@ -344,5 +355,5 @@ func (d *Driver) claimCapBeforeRecord(oc *openingClaim, rule markerRule) error {
 	if oc == nil || rule == ruleFinishing {
 		return nil
 	}
-	return d.capRefusal(PeerState{LeaseFree: true})
+	return d.capRefusal(PeerState{LeaseFree: true}, true, true)
 }

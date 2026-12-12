@@ -705,11 +705,15 @@ var siteWaits = map[string]string{
 	"bounded.go:CLIOpenWrites":                "waitOpenWrites",
 	"bounded.go:lockWritesOn":                 "wait",
 	"load_rule.go:lockBeforeLoad":             "waitLockWrites",
-	"bounded.go:boundedExec":                  "wait",
-	"readonly.go:OpenWrites":                  "wait",
-	"readonly.go:LockWrites":                  "wait",
-	"../../cli.go:mainLockMaster":             "CLILockWrites",
-	"../../cli.go:mainUnlockMaster":           "CLIOpenWrites",
+	// R223 (spec 5.2a): the server locks itself, 10 s through LockWrites and boundedExecOn.
+	"load_rule.go:lockCore": "waitLockWrites",
+	// R225 (spec 5.2b): a former replica stores ON/ON before a restart, same bounded statement.
+	"release_rule.go:relockAfterRestart": "waitLockWrites",
+	"bounded.go:boundedExec":             "wait",
+	"readonly.go:OpenWrites":             "wait",
+	"readonly.go:LockWrites":             "wait",
+	"../../cli.go:mainLockMaster":        "CLILockWrites",
+	"../../cli.go:mainUnlockMaster":      "CLIOpenWrites",
 }
 
 // checkSiteWaits parses the agent's non-test sources: every call of

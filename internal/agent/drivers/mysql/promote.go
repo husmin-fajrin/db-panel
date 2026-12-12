@@ -462,17 +462,31 @@ func (d *Driver) openNoChannel(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	// A -u marker: the claim of the opening rule (spec 6.2). The proof's read
 	// is the pre-claim check; nothing was changed on this server yet.
 	var oc *openingClaim
+	oldSet := pass.oldSet
 	if claimNeeded(pass.st) {
-		if oc, _, err = d.claimForOpening(j, p, pass.st, rule, live); err != nil {
+		var fst PeerState
+		if oc, fst, err = d.claimForOpening(j, p, pass.st, rule, live); err != nil {
 			return "", err
 		}
 		defer oc.release()
+		// The set check of the opening rule, on the last read of the claim
+		// session (R245): the same comparison openOwnWrites makes. The old
+		// master holding a transaction this server lacks is no opening, and
+		// the text promises no panel opening of a claimed master.
+		own, behind, cerr := compareWithOld(ctx, db, fst.GTIDExecuted)
+		switch {
+		case cerr != nil:
+			return "", fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", cerr)
+		case behind != "":
+			return "", &commands.ParamError{Msg: textOwnBehind(key, own, behind)}
+		}
+		oldSet = fst.GTIDExecuted
 		if err := d.claimCapBeforeRecord(oc, rule); err != nil {
 			return "", err
 		}
 	}
 	// No channel, so no relay log: this server's set is what it is.
-	d.logOldOnly(j, db, p, pass.oldSet)
+	d.logOldOnly(j, db, p, oldSet)
 	// No opening statement before MySQL keeps replication stopped across
 	// its next start (P190).
 	if err := d.ensureReplicaStartOff(ctx, db, true); err != nil {
