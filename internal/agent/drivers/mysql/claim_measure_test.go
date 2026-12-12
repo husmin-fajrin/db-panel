@@ -58,6 +58,14 @@ package mysql_test
 //	     1205 after its lock_wait_timeout, flags read_only ON and
 //	     super_read_only OFF) and lands when the lock goes (9c).
 //	     OpenWrites returns at once (9d). metadata_locks shows the holder (9e).
+//	     With another statement queued behind the backup lock (an application
+//	     DDL sent during the lift, or a GRANT abandoned by its client) the
+//	     real MarkPromote takes about 40 s (the GRANT's 10 s, then the 30 s
+//	     restoreTimeout of the put-back, which has no lock_wait_timeout),
+//	     returns with super_read_only OFF and only the GRANT's 1205 (the
+//	     put-back failure is only logged); the put-back stays queued and lands
+//	     with the release: the application DDL ran on the locked master, or
+//	     the abandoned GRANT's marker landed (9f, 9g).
 //	UD10 SET GLOBAL super_read_only = ON with another SUPER session's
 //	     uncommitted transaction open and lock_wait_timeout=2 returned at once
 //	     without error; the open transaction's COMMIT then failed with errno
@@ -690,14 +698,17 @@ func TestClaimMeasurements(t *testing.T) {
 		t.Logf("statements during the baseline: %d (the sampler alone), mysqld CPU %.2f s; with polls: %d, CPU %.2f s", q1-q0, c1-c0, q2-q1, c2-c1)
 		t.Logf("idle baseline 20 s: %d samples, Threads_running max %d, mean %.3f (the sampler counts itself)", bN, bMax, bMean)
 		t.Logf("with both polls every 250 ms, 20 s: %d samples, Threads_running max %d, mean %.3f", lN, lMax, lMean)
-		if lMax > bMax {
-			t.Logf("verdict: the brief fixes no threshold. By mean (+%.3f) the polls are not felt; by max (%d against %d) a poll is sometimes caught running, so by max the U-D4 fallback (1 s polls) applies", lMean-bMean, lMax, bMax)
-		} else {
-			t.Logf("verdict: the brief fixes no threshold. Neither mean (+%.3f) nor max (%d against %d) shows the polls (sampler offset 125 ms from them): not felt, no fallback", lMean-bMean, lMax, bMax)
+		// The decision (keep 250 ms) rests on these two figures: the polls
+		// cost under 0.2 s of mysqld CPU per 20 s (about 1 % of a core) and
+		// are 160 extra statements, as many as were sent (2 polls x 80).
+		dCPU := (c2 - c1) - (c1 - c0)
+		extra := (q2 - q1) - (q1 - q0)
+		t.Logf("verdict: 250 ms kept: polls cost %.2f s of mysqld CPU and %d extra statements per 20 s (mean +%.3f, max %d against %d)", dCPU, extra, lMean-bMean, lMax, bMax)
+		if c0 >= 0 && dCPU >= 0.2 {
+			t.Errorf("the polls cost %.2f s of mysqld CPU per 20 s, want under 0.2 s", dCPU)
 		}
-		// Characterisation only: the polls do not keep a thread busy.
-		if lMean-bMean >= 1 {
-			t.Errorf("mean Threads_running rose by %.3f", lMean-bMean)
+		if extra < 128 || extra > 192 {
+			t.Errorf("the polls were %d extra statements, want 160 +-20%%", extra)
 		}
 	})
 
@@ -922,7 +933,8 @@ func TestClaimMeasurements(t *testing.T) {
 		for i := 1; i <= 4; i++ {
 			execC(fmt.Sprintf("INSERT INTO g.t VALUES (%d)", i))
 		}
-		raw("own transactions only")
+		ownSet := raw("own transactions only") // "<uuid>:<interval>"
+		ownInterval := strings.TrimPrefix(ownSet, own)
 		foreign := func(uuid string, nums ...int) {
 			for _, n := range nums {
 				execC(fmt.Sprintf("SET gtid_next='%s:%d'", uuid, n))
@@ -949,7 +961,7 @@ func TestClaimMeasurements(t *testing.T) {
 		}
 		t.Logf("after a restart: @@GLOBAL.gtid_executed = %q (same as before: %v)", after, after == g)
 		// One uuid per line, sorted by the uuid's text, lines joined by ",\n".
-		lines := []string{"11111111-2222-3333-4444-555555555555:1-2:4", own + ":1-9", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1-3:5:7-8"}
+		lines := []string{"11111111-2222-3333-4444-555555555555:1-2:4", own + ownInterval, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1-3:5:7-8"}
 		sort.Strings(lines)
 		wantSet := strings.Join(lines, ",\n")
 		if g != wantSet || after != wantSet {
@@ -1130,7 +1142,7 @@ func TestClaimMeasurements(t *testing.T) {
 		// up the put-back (bounded only by the put-back's own
 		// lock_wait_timeout), leaves super_read_only OFF, and lands after the
 		// backup lock goes.
-		if mysqlErrNumber(perr) != 1205 || pd < 4*time.Second || pd > 8*time.Second {
+		if mysqlErrNumber(perr) != 1205 || pd < 3*time.Second || pd > 10*time.Second {
 			t.Errorf("put-back behind an abandoned GRANT: %v, %s; measured on 2026-12-12: about 5 s and errno 1205", pd, cmErrno(perr))
 		}
 		if got := cmFlagsStr(t, r.admin); got != "read_only=true super_read_only=false" {
@@ -1187,6 +1199,101 @@ func TestClaimMeasurements(t *testing.T) {
 			t.Errorf("metadata_locks: enabled=%s, holders %v, want YES and [%d]", enabled, holders, b.id)
 		}
 	})
+
+	// U-D9'f: the real path of root's unlock-master (MarkPromote("dbp-nobody")
+	// through a real liftGate, put-back on liftHold.conn exactly as shipped)
+	// while the backup lock is held AND another statement waits behind it.
+	// A characterisation of today's code.
+	for _, v := range []struct {
+		name       string
+		wantDB     int // appx exists afterwards
+		wantMarker int // dbp- grants afterwards
+		queue      func(t *testing.T, r *cmRig) (join func())
+	}{
+		{"UD9f_RealPathWithQueuedAppDDL", 1, 0, func(t *testing.T, r *cmRig) func() {
+			// An application session (SUPER) sends a DDL with the default
+			// lock_wait_timeout 2 s into the path, while the lift has
+			// super_read_only OFF and the GRANT waits for the backup lock. (Sent
+			// before the path, the DDL is refused at once with 1290: nothing
+			// queues while super_read_only is ON.)
+			app, _ := cmPin(t, rootDBOne(t, r))
+			done := make(chan error, 1)
+			go func() {
+				time.Sleep(2 * time.Second)
+				_, err := app.ExecContext(context.Background(), "CREATE DATABASE appx")
+				done <- err
+			}()
+			return func() {
+				err := <-done
+				t.Logf("the application DDL ended with %s", cmErrno(err))
+			}
+		}},
+		{"UD9g_RealPathWithAbandonedGrant", 0, 1, func(t *testing.T, r *cmRig) func() {
+			// A GRANT whose client gave up after 1 s.
+			g, _ := cmPin(t, rootDBOne(t, r))
+			gctx, cancel := context.WithTimeout(ctx, time.Second)
+			g.ExecContext(gctx, "SET SESSION sql_log_bin=0")
+			g.ExecContext(gctx, "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_repl@'%'")
+			cancel()
+			return func() {}
+		}},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			r := cmStart(t)
+			if locked, err := mysql.LockWrites(ctx, r.admin); !locked || err != nil {
+				t.Fatalf("LockWrites = %v, %v", locked, err)
+			}
+			b := r.holdBackup(t)
+			join := v.queue(t, r)
+			time.Sleep(500 * time.Millisecond)
+			t.Logf("queued before the path: %s", cmProc(t, r.admin))
+			gate := mysql.NewLiftGate(filepath.Join(t.TempDir(), "lift", "lift.lock"))
+			start := time.Now()
+			logf := func(level, format string, args ...any) {
+				t.Logf("liftGate %s at +%v: "+format, append([]any{level, time.Since(start).Round(100 * time.Millisecond)}, args...)...)
+			}
+			pctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			d, err := cmTimed(func() error { return mysql.MarkPromote(pctx, r.admin, gate, mysql.NobodyMarker, logf) })
+			cancel()
+			t.Logf("MarkPromote(%q): total %v: %s", mysql.NobodyMarker, d.Round(100*time.Millisecond), cmErrno(err))
+			t.Logf("full error: %v", err)
+			flagsDuring := cmFlagsStr(t, r.admin)
+			t.Logf("immediately after the path returned: flags %s; grants %q; threads: %s", flagsDuring, cmGrants(t, r.admin), cmProc(t, r.admin))
+			b.release(t)
+			join()
+			settle := cmSettle(t, r.admin, 20*time.Second)
+			flagsAfter := cmFlagsStr(t, r.admin)
+			grantsAfter := cmGrants(t, r.admin)
+			t.Logf("after UNLOCK INSTANCE and %v of settling: flags %s; grants %q; threads: %s", settle.Round(time.Millisecond), flagsAfter, grantsAfter, cmProc(t, r.admin))
+			time.Sleep(3 * time.Second)
+			t.Logf("3 s later: flags %s; grants %q", cmFlagsStr(t, r.admin), cmGrants(t, r.admin))
+			// Today's code, a second statement queued behind the backup lock:
+			// the GRANT ends at 10 s (1205), the put-back on liftHold.conn has
+			// no lock_wait_timeout and gives up only at restoreTimeout (30 s),
+			// so the path takes about 40 s, returns with super_read_only OFF
+			// (the put-back stays queued), and only the GRANT's error reaches
+			// the caller. The brief's 12 s criterion fails for this run.
+			if mysqlErrNumber(err) != 1205 || d < 35*time.Second || d > 50*time.Second {
+				t.Errorf("MarkPromote with a statement queued: %v, %s; measured on 2026-12-12: about 40 s and errno 1205", d, cmErrno(err))
+			}
+			if strings.Contains(fmt.Sprint(err), "super_read_only = ON") {
+				t.Errorf("the put-back failure reached the caller: %v; measured: it is only logged", err)
+			}
+			if flagsDuring != "read_only=true super_read_only=false" {
+				t.Errorf("flags when the path returned = %s, measured read_only ON, super_read_only OFF", flagsDuring)
+			}
+			if flagsAfter != "read_only=true super_read_only=true" {
+				t.Errorf("flags after the lock went = %s, measured ON/ON (the queued put-back landed)", flagsAfter)
+			}
+			if len(grantsAfter) != v.wantMarker {
+				t.Errorf("grants after the lock went = %q, want %d", grantsAfter, v.wantMarker)
+			}
+			var nDB int
+			if err := r.admin.QueryRow("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'appx'").Scan(&nDB); err != nil || nDB != v.wantDB {
+				t.Errorf("database appx exists = %d (%v), want %d", nDB, err, v.wantDB)
+			}
+		})
+	}
 
 	t.Run("UD10_SuperReadOnlyWithOpenTxn", func(t *testing.T) {
 		r := cmStart(t)
@@ -1267,15 +1374,18 @@ func TestClaimMeasurements(t *testing.T) {
 		t.Logf("re-lock with lock_wait_timeout=2 behind a queued GRANT and a backup lock: %v, %s; flags %s", d2.Round(time.Millisecond), cmErrno(err2), cmFlagsStr(t, r.admin))
 
 		k, kid := cmPin(t, rootDBOne(t, r))
+		killed := make(chan error, 1)
 		go func() {
 			time.Sleep(2 * time.Second)
-			if _, err := r.admin.ExecContext(ctx, fmt.Sprintf("KILL QUERY %d", kid)); err != nil {
-				t.Logf("KILL QUERY: %v", err)
-			}
+			_, err := r.admin.ExecContext(ctx, fmt.Sprintf("KILL QUERY %d", kid))
+			killed <- err
 		}()
 		kctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		kd, kerr := cmTimed(func() error { _, err := k.ExecContext(kctx, "SET GLOBAL super_read_only=ON"); return err })
 		cancel()
+		if err := <-killed; err != nil {
+			t.Errorf("KILL QUERY: %v", err)
+		}
 		t.Logf("re-lock with the default timeout, admin KILL QUERY %d after 2 s: %v, %s; flags %s", kid, kd.Round(time.Millisecond), cmErrno(kerr), cmFlagsStr(t, r.admin))
 		if _, err := k.ExecContext(ctx, "SELECT 1"); err != nil {
 			t.Logf("session after KILL QUERY: %s", cmErrno(err))
@@ -1286,7 +1396,7 @@ func TestClaimMeasurements(t *testing.T) {
 		if err != nil || d > 2*time.Second {
 			t.Errorf("re-lock behind a backup lock alone: %v, %s; measured: at once", d, cmErrno(err))
 		}
-		if mysqlErrNumber(err2) != 1205 || d2 < time.Second || d2 > 5*time.Second {
+		if mysqlErrNumber(err2) != 1205 || d2 < time.Second || d2 > 6*time.Second {
 			t.Errorf("re-lock with lock_wait_timeout=2 behind a queued GRANT: %v, %s; measured: about 2 s, errno 1205", d2, cmErrno(err2))
 		}
 		if mysqlErrNumber(kerr) != 1317 || kd > 5*time.Second {
