@@ -15,7 +15,15 @@ import (
 // queueableStmt is a statement that can queue behind a MySQL lock and that
 // only the helpers send (spec 6.10): a lift or put-back of super_read_only,
 // the LockWrites/OpenWrites statements and the marker GRANT/REVOKE.
-var queueableStmt = regexp.MustCompile(`^(SET GLOBAL (super_)?read_only\s*=|SET PERSIST (super_)?read_only\s*=|GRANT SELECT ON |REVOKE ALL PRIVILEGES ON )`)
+// It is matched at the start of any line of a literal, after blanks and in
+// any case, so that a statement inside a stream the agent writes (the load
+// trailer) is caught as well.
+var queueableStmt = regexp.MustCompile(`(?im)^\s*(SET\s+GLOBAL\s+(super_)?read_only\s*=|SET\s+PERSIST\s+(super_)?read_only\s*=|` +
+	`GRANT\s+SELECT\s+ON\s|REVOKE\s+ALL\s+PRIVILEGES\s+ON\s)`)
+
+// boundedStream is the bound a statement inside a load stream must carry
+// (S1): its session's lock_wait_timeout, set in the same stream.
+var boundedStream = regexp.MustCompile(`(?im)^\s*SET\s+SESSION\s+lock_wait_timeout\s*=\s*\d+`)
 
 // TestQueueableStatementsOnlyThroughHelpers scans the agent's non-test
 // sources: such a statement stands only in bounded.go and lifted.go, or as
@@ -29,6 +37,11 @@ func TestQueueableStatementsOnlyThroughHelpers(t *testing.T) {
 		"drivers/mysql/startlock.go":    true, // the init_file content of the start lock
 	}
 	operatorSQL := map[string]bool{"drivers/mysql/preflight.go:lockedGrantSession": true}
+	// The full load's put-back goes in the load stream (X7: no agent
+	// session may set the flag after the master's accounts are loaded),
+	// bounded in that stream; when it does not land the agent's S5 rounds
+	// take over (dumpFrom). Allowed only with its bound.
+	streams := map[string]bool{"drivers/mysql/dump.go:loadTrailer": true}
 	root := "../.."
 	fset := token.NewFileSet()
 	found := 0
@@ -68,6 +81,7 @@ func TestQueueableStatementsOnlyThroughHelpers(t *testing.T) {
 				case helpers[rel]:
 				case definitions[rel] && isDef:
 				case operatorSQL[rel+":"+name]:
+				case streams[rel+":"+name] && boundedStream.MatchString(s):
 				default:
 					t.Errorf("%s (%s): %q is sent outside the helpers", rel, fset.Position(lit.Pos()), s)
 				}
@@ -90,7 +104,8 @@ func TestQueueableStatementsOnlyThroughHelpers(t *testing.T) {
 var liftSites = map[string][]string{
 	"drivers/mysql/promote_marker.go:markPromoteOpt":        {"liftedWrite"},
 	"drivers/mysql/promote_marker.go:clearOrphanMarkerRows": {"liftedWrite"},
-	"drivers/mysql/dump.go:dumpFrom":                        {"liftReadOnly"},
+	"drivers/mysql/dump.go:dumpFrom":                        {"liftReadOnly", "putBackNow", "markNobodyAtRebuildEnd"},
+	"drivers/mysql/lift.go:putBackNow":                      {"finish"},
 	"drivers/mysql/clone.go:cloneFrom":                      {"liftReadOnly", "putBackS5", "markNobodyAtRebuildEnd"},
 	"drivers/mysql/databases.go:dropLocalDatabases":         {"liftedWrite"},
 	"drivers/mysql/users.go:createAccount":                  {"liftReadOnly"},

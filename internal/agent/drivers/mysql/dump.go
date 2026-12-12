@@ -192,6 +192,21 @@ func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams
 	var found bool
 	trailer := hold.loadTrailer(len(p.Databases) == 0)
 	res.Bytes, dumpGTID, found, err = pipeDump(j, h, dumpBin, args, loadBin, loadArgs(localFile), trailer, p.EstimateBytes)
+	var waited *trailerPutBackError
+	if errors.As(err, &waited) {
+		// The stream's own put-back waited its 5 s (S1) and ended before
+		// FLUSH PRIVILEGES: the agent puts it back in the S5 rounds (put-back
+		// first, the waiters killed, P425/P425a, P427), then flushes.
+		j.Logf("warn", "the load stream's put-back of super_read_only did not land within %v (%v); the agent puts it back in the S5 order",
+			waitPutBack, waited.err)
+		if perr := hold.putBackNow(); perr != nil {
+			return res, perr
+		}
+		if _, ferr := db.ExecContext(ctx, "FLUSH PRIVILEGES"); ferr != nil {
+			return res, fmt.Errorf("memuat dump selesai dan read-only terpasang lagi, tetapi FLUSH PRIVILEGES gagal: %w", ferr)
+		}
+		err = nil
+	}
 	if err != nil {
 		return res, err
 	}
@@ -214,6 +229,14 @@ func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams
 		}
 	}
 	if mark != nil && !replaced {
+		// The end-of-rebuild marker waits without a lift (spec 6.10:
+		// "Menunggu lebih aman daripada mengangkat"): the load's own lift
+		// is put back first, in the S5 rounds; the marker lifts for itself
+		// only when no backup lock is visible (S4).
+		if err := hold.putBackNow(); err != nil {
+			return res, err // P425/P425a; the rounds go on (Mn-4)
+		}
+		rebuildEndBegins()
 		if err := markNobodyAtRebuildEnd(ctx, db, g, j.Logf); err != nil {
 			return res, err // P428; the deferred end puts read-only back
 		}
@@ -580,6 +603,14 @@ func writeDefaultsFile(h Host, p proto.ConnectParams, socket string, port int, t
 // and clone); tests replace it to act in the middle of a copy.
 var loadBegan = func() {}
 
+// Seams (tests): rebuildEndBegins runs right before a rebuild's load writes
+// its end-of-rebuild marker; trailerBegins right before the trailer goes
+// into a complete dump's load stream.
+var (
+	rebuildEndBegins = func() {}
+	trailerBegins    = func() {}
+)
+
 // liftReadOnly lifts read-only for one of its users through the driver's
 // gate g (lift.go): only super_read_only is turned off, read_only stays on,
 // and the hold's end puts back what was on (abandon puts back nothing).
@@ -614,12 +645,12 @@ func liftReadOnly(ctx context.Context, logf func(level, format string, args ...a
 // markNobodyAtRebuildEnd writes dbp-nobody at the end of a rebuild's load,
 // as a first attempt (what certainly ends with no copied lock marker is
 // settleRebuilt's own marker step, and the quarantine guard before it),
-// on db, while the rebuild's lift still holds (hold, on g, is ended only after
-// this returns): the copy may have brought the source's promote lock marker,
-// or this server's own lock marker may have been kept by its quarantine
-// (spec 5.3 item 5). It never lifts on its own: markPromote joins the
-// rebuild's lift through g, and the rebuild's own end puts super_read_only
-// back.
+// on db: in dumpFrom after the load's own lift was put back (putBackNow);
+// in cloneFrom after the restart, before its put-back. The copy may have brought the source's promote lock
+// marker, or this server's own lock marker may have been kept by its
+// quarantine (spec 5.3 item 5). markPromote lifts for the marker through g
+// only when no backup lock is visible (S4), so the wait below happens with
+// both flags ON.
 //
 // While a backup lock is visible it waits (S4, Mn-2): tried again every
 // rebuildNobodyEvery, for at most rebuildNobodyFor; then the job fails with
@@ -754,14 +785,36 @@ const flushTrailer = "\nFLUSH PRIVILEGES;\n"
 // lift found super_read_only on, by putting it back. That must come before
 // FLUSH PRIVILEGES: once the master's accounts are loaded, no session of
 // the agent may set it (X7).
+//
+// The put-back is bounded like every put-back round (S1: lock_wait_timeout
+// 5 s) and marked on the client's output before and after it: a stream
+// that reached the first mark but not the second ended at the put-back
+// (pipeDump's trailerPutBackError), before FLUSH PRIVILEGES, and the
+// agent's S5 rounds take over (dumpFrom).
 func loadTrailer(full, superWasOn bool) string {
 	switch {
 	case !full:
 		return ""
 	case superWasOn:
-		return "\nSET GLOBAL super_read_only = ON;" + flushTrailer
+		// 5 s: waitPutBack, a put-back round's bound (TestLoadTrailer).
+		return "\nSELECT '" + trailerBodyDone + "';" + "\nSET SESSION lock_wait_timeout = 5;\nSET GLOBAL super_read_only = ON;" +
+			"\nSELECT '" + trailerPutBackDone + "';" + flushTrailer
 	}
 	return flushTrailer
+}
+
+// The trailer's marks on the load client's output.
+const (
+	trailerBodyDone    = "dbpanel-load-body-done"
+	trailerPutBackDone = "dbpanel-load-put-back-done"
+)
+
+// trailerPutBackError is a load whose whole dump went in and whose
+// trailer's put-back of super_read_only ended without landing.
+type trailerPutBackError struct{ err error }
+
+func (e *trailerPutBackError) Error() string {
+	return "the load stream's put-back of super_read_only did not land: " + e.err.Error()
 }
 
 // pipeDump runs mysqldump into mysql through a pipe, reporting the bytes
@@ -785,6 +838,7 @@ func pipeDump(j *jobs.Job, h Host, dumpBin string, dumpArgs []string, loadBin st
 	go func() {
 		err := h.Exec(ctx, nil, counter, dumpBin, dumpArgs...)
 		if err == nil && trailer != "" {
+			trailerBegins()
 			_, err = io.WriteString(pw, trailer)
 		}
 		o := outcome{err: err, first: err != nil && !loadEnded.Load()}
@@ -792,7 +846,8 @@ func pipeDump(j *jobs.Job, h Host, dumpBin string, dumpArgs []string, loadBin st
 		dumped <- o
 	}()
 	stop := reportDumpProgress(j, &counter.n, estimate)
-	loadErr := h.Exec(ctx, pr, nil, loadBin, loadArgs...)
+	out := &limitedBuffer{max: 4096}
+	loadErr := h.Exec(ctx, pr, out, loadBin, loadArgs...)
 	loadEnded.Store(true)
 	if loadErr != nil {
 		cancel()
@@ -807,11 +862,39 @@ func pipeDump(j *jobs.Job, h Host, dumpBin string, dumpArgs []string, loadBin st
 		return n, "", false, j.Context().Err()
 	case d.first:
 		return n, "", false, fmt.Errorf("mysqldump dari master gagal: %v", d.err)
+	case loadErr != nil && trailer != "" && strings.Contains(out.String(), trailerBodyDone) &&
+		!strings.Contains(out.String(), trailerPutBackDone):
+		gtid, found = parseDumpGTID(counter.head)
+		return n, gtid, found, &trailerPutBackError{err: loadErr}
 	case loadErr != nil:
 		return n, "", false, loadFailure(loadErr)
 	}
 	gtid, found = parseDumpGTID(counter.head)
 	return n, gtid, found, nil
+}
+
+// limitedBuffer keeps the last max bytes written to it (the trailer's
+// marks come last).
+type limitedBuffer struct {
+	mu  sync.Mutex
+	b   []byte
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.b = append(l.b, p...)
+	if len(l.b) > l.max {
+		l.b = append(l.b[:0], l.b[len(l.b)-l.max:]...)
+	}
+	return len(p), nil
+}
+
+func (l *limitedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return string(l.b)
 }
 
 // loadFailure words a failed load, explaining DEFINER refusals.

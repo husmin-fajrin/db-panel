@@ -1586,3 +1586,19 @@ func RegisterAsOtherProcess(ctx context.Context, c *sql.Conn, lockPath string) (
 // SetPutBackPendingText sets the Driver's P425/P425a status line, as a
 // failed put-back round does.
 func (d *Driver) SetPutBackPendingText(text string) { d.setPutBackPending(text) }
+
+// SetRebuildEndBegins and SetTrailerBegins set the load path's seams.
+func SetRebuildEndBegins(f func()) (restore func()) {
+	old := rebuildEndBegins
+	rebuildEndBegins = f
+	return func() { rebuildEndBegins = old }
+}
+
+func SetTrailerBegins(f func()) (restore func()) {
+	old := trailerBegins
+	trailerBegins = f
+	return func() { trailerBegins = old }
+}
+
+// WaitPutBack is a put-back round's bound (S1).
+const WaitPutBack = waitPutBack

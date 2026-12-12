@@ -762,6 +762,9 @@ func TestLiftReleasesLockWhenRestoreFails(t *testing.T) {
 }
 
 func TestLoadTrailer(t *testing.T) {
+	if mysql.WaitPutBack != 5*time.Second {
+		t.Fatalf("the trailer's lock_wait_timeout 5 is not the put-back round's bound %v", mysql.WaitPutBack)
+	}
 	for _, c := range []struct {
 		full, on bool
 		want     string
@@ -769,7 +772,8 @@ func TestLoadTrailer(t *testing.T) {
 		{false, false, ""},
 		{false, true, ""},
 		{true, false, "\nFLUSH PRIVILEGES;\n"},
-		{true, true, "\nSET GLOBAL super_read_only = ON;\nFLUSH PRIVILEGES;\n"},
+		{true, true, "\nSELECT 'dbpanel-load-body-done';\nSET SESSION lock_wait_timeout = 5;\nSET GLOBAL super_read_only = ON;" +
+			"\nSELECT 'dbpanel-load-put-back-done';\nFLUSH PRIVILEGES;\n"},
 	} {
 		if got := mysql.LoadTrailer(c.full, c.on); got != c.want {
 			t.Errorf("loadTrailer(%v, %v) = %q, want %q", c.full, c.on, got, c.want)

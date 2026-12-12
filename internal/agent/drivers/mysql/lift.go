@@ -386,6 +386,11 @@ func (h *liftHold) superWasOn() bool { return h.superOn }
 // the first still lifts it, and the last holder's end restores it.
 func (h *liftHold) loadTrailer(full bool) string { return loadTrailer(full, h.superWasOn() && h.first) }
 
+// putBackNow is end without clearing the load mark: the put-back of steps
+// 6 to 8 now, for a job that goes on without its lift (a rebuild's end).
+// end afterwards only clears the mark.
+func (h *liftHold) putBackNow() error { return h.finish(true) }
+
 // end ends the hold (liftedWrite's steps 6 to 8 for the last opener): when
 // both flags were on, the put-back rounds of S5 run until 1 1; the agent's
 // are answered after the first failed round with P425/P425a and go on in
