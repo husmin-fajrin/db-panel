@@ -1,7 +1,7 @@
 # Rencana 5b-3 bagian D: Klaim Kandidat di Master Lama dan Langkah Root untuk Bekas Replika (AG2-1, AG2-2)
 
 - Tanggal: 2026-12-11
-- Status: rancangan **revisi 6** (pertanyaan pemilik dijawab, pertanyaan
+- Status: rancangan **revisi 7** (pertanyaan pemilik dijawab, pertanyaan
   penyusun rencana diselesaikan), sesudah pemeriksaan keamanan dan
   pembangun dan pemeriksaan ulang (peta perubahan di bagian 18). Belum ada
   kode yang ditulis.
@@ -438,7 +438,9 @@ membuka dirinya sendiri ditulis saat M sudah bisa ditulis.
     **diklaim** untuk pembukaan (gagal aman).
   - `LeaseConn` (id sambungan sesi sewa; untuk teks dan CLI).
   - `OpenedAt` (waktu), ditulis setiap jalan pembukaan di bawah flock
-    **sebelum** `OpenWrites` (6.4, "Urutan pembukaan").
+    **sebelum** `OpenWrites`, dan `OpenDone` (waktu), ditulis **sesudah**
+    `OpenWrites` berhasil (6.4, "Urutan pembukaan"). Hanya `OpenDone`
+    yang mengubah perilaku penjaga.
   - `Claimed` (bool, artinya "sewa tidak lagi dipegang"), `ClaimedAt`,
     `ClaimCause` (`diklaim`, `sesi sewa putus`, `agent menyala ulang`),
     `ClaimHolder` (id sambungan dan `user@host` pemegang klaim, dibaca
@@ -632,36 +634,61 @@ sebelum pembacaan calon; jawaban pertanyaan pembangun 2), dengan urutan:
 **Urutan pembukaan** (satu-satunya; berlaku untuk jalan 1, 2 dan CLI
 `unlock-master`, semuanya di bawah flock yang sama):
 
-1. `OpenedAt` ditulis ke berkas kunci (atomik, fsync).
+1. `OpenedAt` ditulis ke berkas kunci (atomik, fsync). Artinya hanya
+   "pembukaan dimulai"; tidak membuktikan apa pun.
 2. `OpenWrites`: di agent pada sesi sewa (pemeriksaan U-D14 dulu); di CLI
    pada sambungannya sendiri, sesudah `nobody` lebih dulu dan pagar klaim.
-3. `nobody` (agent: tanpa pengangkatan, karena M sudah bisa ditulis; CLI:
+3. **`OpenDone`** ditulis ke berkas kunci (atomik, fsync), hanya sesudah
+   `OpenWrites` berhasil. Inilah satu-satunya bukti bahwa jalan ini yang
+   membuka M (I1 pemeriksaan ulang 4).
+4. `nobody` (agent: tanpa pengangkatan, karena M sudah bisa ditulis; CLI:
    sudah ditulis di butir 3 CLI, atau gagal dan diulang agent).
-4. Berkas kunci dihapus, **apa pun hasil butir 3**.
-5. Agent: sewa dilepas **hanya bila `nobody` sudah tertulis**; bila belum,
+5. Berkas kunci dihapus, **apa pun hasil butir 4**.
+6. Agent: sewa dilepas **hanya bila `nobody` sudah tertulis**; bila belum,
    sewa tetap dipegang dan aturan "tanda tertinggal" berlaku (agent
    mengulang `nobody` tiap 30 detik, lalu melepas sewa).
 
-Penjaga dan `ensureLocked` **tidak pernah memasang ulang** berkas kunci
-yang ber-`OpenedAt` selagi `read_only` OFF: pembukaan itu sudah terjadi,
-dan agent hanya menuntaskannya (butir 3 sampai 5, tanpa `OpenWrites` baru).
-Berkas ber-`OpenedAt` dengan `read_only` masih ON berarti pembukaan tidak
-selesai: `OpenedAt` dihapus dan kunci dipasang seperti hari ini (arah yang
-aman), dengan teks P400 karena sewa sudah hilang.
+Pekerjaan panel baru dilaporkan berhasil sesudah butir 5.
 
-Yang ditinggalkan crash di setiap titik:
+**Yang dilakukan penjaga dan `ensureLocked` dengan berkas yang masih
+berdiri:**
 
-| Crash | Keadaan | Sesudah agent menyala | Dua master? |
+- **`OpenDone` ada:** pembukaan ini terjadi. Tidak pernah memasang ulang,
+  apa pun nilai `read_only` (juga bila seseorang menyalakannya lagi dengan
+  tangan); agent hanya menuntaskan butir 4 sampai 6, tanpa `OpenWrites`
+  baru.
+- **`OpenDone` tidak ada** (dengan atau tanpa `OpenedAt`): dianggap tidak
+  dibuka oleh jalan ini. `OpenedAt` dihapus, lalu perilaku 5b-3c hari ini:
+  `read_only` OFF dipasang ulang, dan cabang karantina tetap berjalan bila
+  calon kunci terbaca bisa ditulis. Ini arah yang aman, juga bila M dibuka
+  di luar agent (root atau akun SUPER dengan SQL) sesudah kandidat membuka.
+- `Claimed` ditulis hanya bila sewa benar-benar hilang:
+  `IS_USED_LOCK('dbp-sewa-<nomor>')` bukan `LeaseConn` milik sesi sewa
+  agent ini (NULL dan galat dihitung "hilang"). Bila agent masih memegang
+  sewa (misalnya CLI yang mati di tengah), kunci kembali ke keadaan "belum
+  diklaim" dengan teks 5b-3c yang ada, dan tombol panel tetap bekerja
+  (Mn1).
+
+Yang ditinggalkan crash atau gangguan di setiap titik:
+
+| Titik | Keadaan | Sesudahnya | Dua master? |
 |---|---|---|---|
-| Sebelum 1 | M terkunci, berkas tanpa `OpenedAt`, sewa hilang | `Claimed` (agent menyala ulang), P400; jalan keluar Ulangi atau `unlock-master` | Tidak: M tetap terkunci |
-| Antara 1 dan 2 | M terkunci, `OpenedAt`, sewa hilang | `read_only` ON: `OpenedAt` dihapus, `Claimed`, P400 | Tidak: M tetap terkunci |
-| Di tengah 2 (`super_read_only` OFF, `read_only` ON) | M setengah terbuka, sewa hilang | Dikunci lagi, `Claimed`, P400 | Tidak: kandidat menuntut kedua bendera ON dan sewa bebas terbaca sebelum bendera |
-| Antara 2 dan 4 | M bisa ditulis, berkas ber-`OpenedAt`, tanda `-u` atau `nobody` | Tidak dikunci ulang; `nobody` diulang bila perlu, berkas dihapus | Tidak: bendera M OFF, kandidat menolak |
-| Antara 4 dan 5 | M bisa ditulis, tanpa berkas, tanda `-u` mungkin tertinggal | Aturan "tanda tertinggal" (P418) | Tidak: sama |
+| Agent mati sebelum 1 | M terkunci, sewa hilang | `Claimed` (agent menyala ulang), P400; Ulangi atau `unlock-master` | Tidak: M tetap terkunci |
+| Agent mati antara 1 dan 2 | M terkunci, `OpenedAt`, sewa hilang | `OpenedAt` dihapus, `Claimed`, P400 | Tidak: M tetap terkunci; kandidat boleh membuka |
+| Sesi sewa diputus antara 1 dan 2, agent hidup (Mn5) | M terkunci, `OpenedAt` | `OpenWrites` gagal (U-D14); `OpenedAt` dihapus, `Claimed` (sesi sewa putus), P400 | Tidak: sama |
+| Di tengah 2 (`super_read_only` OFF, `read_only` ON) | M setengah terbuka, tanpa `OpenDone` | Dikunci lagi; `Claimed` bila sewa hilang, P400 | Tidak: kandidat menuntut kedua bendera ON |
+| Agent mati antara 2 berhasil dan 3 | M bisa ditulis, `OpenedAt` tanpa `OpenDone`, sewa hilang | Dibaca "tidak dibuka": M dikunci lagi, `Claimed`, P400; pekerjaan panel tidak pernah melaporkan berhasil. Jalan keluar: `unlock-master` (atau Ulangi, yang menolak dengan P306 bila M sempat ditulis) | Tidak: selama jendela itu bendera OFF dan kandidat menolak |
+| Antara 3 dan 5 | M bisa ditulis, `OpenDone`, tanda `-u` atau `nobody` | Tidak dikunci ulang; `nobody` diulang bila perlu, berkas dihapus | Tidak: bendera M OFF |
+| Antara 5 dan 6 | M bisa ditulis, tanpa berkas, tanda `-u` mungkin tertinggal | Aturan "tanda tertinggal" (P418) | Tidak: sama |
+| CLI mati antara 1 dan 2 (Mn5) | M terkunci, `OpenedAt`, `nobody` sudah tertulis, sewa mungkin masih dipegang agent | `OpenedAt` dihapus; sewa dipegang: kunci belum diklaim seperti sebelumnya; sewa hilang: `Claimed`, P400. `unlock-master` bisa dijalankan lagi | Tidak: tanda `nobody` membuat kandidat menolak |
+| CLI mati antara 2 berhasil dan 3 | M bisa ditulis, `OpenedAt` tanpa `OpenDone`, `nobody` sudah tertulis | Dikunci lagi (arah aman); `unlock-master` dijalankan lagi | Tidak: sama |
+| CLI mati antara 3 dan 5 | M bisa ditulis, `OpenDone` | Agent menuntaskan butir 4 sampai 6 | Tidak |
 
-Panel yang menerima kegagalan di tengah jalan ini melihat keadaan M
-sebenarnya lewat laporan status berikutnya; tidak ada M yang terkunci
-ulang sesudah dilaporkan terbuka.
+Tidak ada M yang dikunci ulang sesudah pekerjaannya dilaporkan berhasil:
+laporan berhasil datang sesudah butir 5, dan berkas ber-`OpenDone` tidak
+pernah dipasang ulang (Mn2). M yang dikunci ulang di baris "antara 2 dan 3"
+tidak pernah dilaporkan terbuka, dan teksnya (P400, atau teks 5b-3c bila
+sewa masih dipegang) benar.
 
 Penjaga yang ditolak (a) sampai (c) tetap menjalankan cabang karantinanya:
 bila calon kunci terbaca bisa ditulis, M dikarantina, seperti hari ini.
@@ -967,7 +994,8 @@ waktu.
   panel membuka kunci master: saat itu M sudah diklaim. Teks seperti itu
   memakai kalimat jalan keluar **P422** sebagai ganti kalimat jalan
   keluarnya sendiri. Yang diketahui: P370 (`textBootChangedLast`) menjadi
-  **P421**. P385 (`textMarkerAbsentLast`) tidak bisa tercetak sesudah klaim
+  **P421**, dengan kalimat jalan keluarnya sendiri (Ulangi tidak bisa
+  menuntaskannya). P385 (`textMarkerAbsentLast`) tidak bisa tercetak sesudah klaim
   (klaim butuh tanda `-u`, P385 berarti tidak ada tanda), jadi tidak
   berubah. Pelaksana memeriksa teks pembacaan terakhir lainnya dan
   memasang P422 bila ada yang menjanjikan pembukaan oleh panel. Teks yang
@@ -1203,10 +1231,12 @@ panel): ". Nomor kunci tidak pernah ditampilkan. Id baru mulai dari P392
 - **P420**, panel, peringatan "master terkunci" di halaman master lama
   selama `PromoteLockClaimed`, menggantikan pesan kunci-dipertahankan dan
   T16 untuk keadaan itu:
-  `Master %s tetap dikunci dan aplikasi belum bisa menulis: kunci sewa promote-nya sudah dilepas (%s), jadi kandidat %s mungkin sudah membuka tulis dan master ini tidak lagi membuka dirinya sendiri. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di pekerjaan promote itu; bila kandidat menolak, pakai jalan pembatalan. Untuk membatalkan promote: di master ini jalankan sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan Resync kandidat selama master masih terkunci.`
+  `Master %s tetap dikunci dan aplikasi belum bisa menulis: kunci sewa promote-nya sudah dilepas (%s), jadi kandidat promote mungkin sudah membuka tulis dan master ini tidak lagi membuka dirinya sendiri. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di pekerjaan promote itu; bila kandidat menolak, pakai jalan pembatalan. Untuk membatalkan promote: di master ini jalankan sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu. Jangan Resync kandidat selama master masih terkunci.`
   `%s` kedua seperti `%s` kedua P400.
 - **P421**, kandidat, P370 sesudah sewa terbaca bebas:
-  `MySQL master lama %s menyala ulang dengan kunci start karantina sesudah kunci promote ini dipasang: master itu kemungkinan sudah dikarantina. Promote terencana ke server ini dibatalkan.` + P422.
+  `MySQL master lama %s menyala ulang dengan kunci start karantina sesudah kunci promote ini dipasang: master itu kemungkinan sudah dikarantina. Promote terencana ke server ini dibatalkan dan tidak bisa dituntaskan dengan "Ulangi dari tahap ini". Jangan buka kunci master lama itu dengan tangan karena pembatalan ini. Bila master lama itu dikarantina: bangun ulang dari halaman servernya, lalu jalankan promote terencana baru. Bila master itu memang masih master: jalankan di master lama sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu`
+  P421 tidak memakai P422, karena **Ulangi** selalu ditolak di keadaan ini
+  (Mn4).
 - **P422**, kandidat, kalimat jalan keluar untuk teks pembacaan terakhir
   sesudah sewa terbaca bebas (6.9):
   `Master lama sudah melepas kunci sewanya dan tetap terkunci; panel tidak bisa membuka kuncinya. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" bila kandidat menerimanya. Untuk membatalkan promote: jalankan di master lama sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu`
@@ -1752,13 +1782,24 @@ sebagai catatan keputusan.
 |---|---|---|
 | 1 | Tanda `-k` | Tidak ada; satu-satunya bentuk baru `-u`, pengurai menolak akhiran lain (6.1). Aturan pembukaan kandidat dirumuskan sekali (6.2) dan dirujuk dari 6.9. |
 | 2 | Daftar pengukuran | U-D1 sampai U-D11 dan U-D14 sampai U-D16 diukur; U-D12, U-D13 tidak berlaku; U-D15 diandalkan (12, 14 butir 1). |
-| 3 | Urutan sesudah M membuka diri bila `nobody` gagal | "Urutan pembukaan" di 6.4: `OpenedAt` → `OpenWrites` → `nobody` → hapus berkas (selalu) → lepas sewa hanya sesudah `nobody`. Penjaga tidak mengunci ulang berkas ber-`OpenedAt` dengan `read_only` OFF. Tabel crash di 6.4. **Perilaku keselamatan berubah.** |
+| 3 | Urutan sesudah M membuka diri bila `nobody` gagal | "Urutan pembukaan" di 6.4: `OpenedAt` → `OpenWrites` → `OpenDone` → `nobody` → hapus berkas (selalu) → lepas sewa hanya sesudah `nobody`. Penjaga tidak mengunci ulang berkas ber-`OpenDone` (pemeriksaan ulang 4 I1). Tabel crash di 6.4. **Perilaku keselamatan berubah.** |
 | 4 | Test I4 | P392d di `unassigned`; di `replica`/`quarantined` E2 tertulis dan penolakan peran menjawab (13). |
 | 5 | Baris "Bekas replika" | Satu aturan di 5.5, dirujuk 8: `OpenNeedsRoot` + `OpenNeedsRootKind`; merah untuk jenis apa pun; P395 hanya jenis `replica` dengan pin. |
 | 6 | Teks pembacaan terakhir sesudah klaim | P421 (pengganti P370), kalimat P422; P385 tidak tercapai sesudah klaim (6.9). |
 | 7 | Peringatan "master terkunci" saat diklaim | P420 (8, 9). |
 | 8 | Teks gagal menulis E2 | P419 (5.1). |
 | 9 | Cadangan P408 | P408b (9). |
+
+**Pemeriksaan ulang 4:**
+
+| Id | Ditutup di | Inti perubahan |
+|---|---|---|
+| I1 | 6.1, 6.4 "Urutan pembukaan" | Bidang kedua `OpenDone`, ditulis hanya sesudah `OpenWrites` berhasil; penjaga hanya melewati pemasangan ulang bila `OpenDone` ada. `OpenedAt` tanpa `OpenDone` dibaca "tidak dibuka": dipasang ulang dan cabang karantina tetap berjalan. Tabel titik crash diperbarui. **Perilaku keselamatan berubah.** |
+| Mn1 | 6.4 | `Claimed` hanya bila sewa benar-benar hilang. |
+| Mn2 | 6.4 | Laporan berhasil sesudah butir 5; berkas ber-`OpenDone` tidak pernah dipasang ulang. |
+| Mn3 | P420 | Tidak menyebut alamat kandidat dari panel; kalimat C3 ditambahkan. |
+| Mn4 | P421, 6.9 | Kalimat jalan keluar sendiri: bangun ulang atau `unlock-master`; "jangan buka dengan tangan" dipertahankan. |
+| Mn5 | 6.4 tabel | Baris sesi sewa diputus dengan agent hidup, dan baris jalan CLI. |
 
 Temuan kecil revisi 2: M1 (6.6), M2 (P398), M3 (P393), M4 (5.3, P412), M5
 (6.4, P413), M6 (5.7, R-D1, Q1), M7 sampai M9 (tidak berlaku lagi:
