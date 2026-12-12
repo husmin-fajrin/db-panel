@@ -2,6 +2,7 @@ package mysql_test
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"sync"
 	"testing"
@@ -182,5 +183,101 @@ func TestFullLoadPutBackBehindQueuedDDL(t *testing.T) {
 	}
 	if took > 50*time.Second {
 		t.Errorf("job took %v: the put-back was not bounded", took)
+	}
+}
+
+// TestCloneRebuildEndWaitsWithoutLift (I3, clone path): a clone rebuild's
+// restarted server meets a backup lock at the end of the rebuild, with
+// super_read_only off (the restart applying whatever CLONE left in
+// mysqld-auto.cnf). Read-only is put back before the end-of-rebuild marker
+// waits: while it waits both flags read ON, or the put-back answers with
+// P425/P425a; never a 10-minute wait with super_read_only off.
+func TestCloneRebuildEndWaitsWithoutLift(t *testing.T) {
+	ctx := innerDeadline(t, 4*time.Minute)
+	r := newRebuildRig(t, true)
+	defer mysql.SetRebuildNobodyBounds(300*time.Millisecond, 8*time.Second)()
+	var holder interface {
+		ExecContext(context.Context, string, ...any) (sql.Result, error)
+		Close() error
+	}
+	var mu sync.Mutex
+	var during []string
+	sampled := make(chan struct{})
+	defer mysql.SetRebuildEndBegins(func() {
+		// The server has restarted: fresh pools.
+		reader := rootDB(t, r.target)
+		var sro, ro bool
+		if err := reader.QueryRowContext(ctx, "SELECT @@global.super_read_only, @@global.read_only").Scan(&sro, &ro); err != nil {
+			t.Errorf("read flags: %v", err)
+		}
+		t.Logf("flags after the clone restart: %s", flagsWord(ro, sro))
+		c, err := untaggedRootDB(t, r.target).Conn(ctx)
+		if err != nil {
+			t.Errorf("holder session: %v", err)
+			close(sampled)
+			return
+		}
+		holder = c
+		if _, err := c.ExecContext(ctx, "SET GLOBAL super_read_only = OFF"); err != nil {
+			t.Errorf("SET GLOBAL super_read_only = OFF: %v", err)
+		}
+		if _, err := c.ExecContext(ctx, "LOCK INSTANCE FOR BACKUP"); err != nil {
+			t.Errorf("LOCK INSTANCE FOR BACKUP: %v", err)
+			close(sampled)
+			return
+		}
+		go func() {
+			defer close(sampled)
+			for i := 0; i < 6; i++ {
+				time.Sleep(400 * time.Millisecond)
+				var sro, ro bool
+				if err := reader.QueryRowContext(ctx, "SELECT @@global.super_read_only, @@global.read_only").Scan(&sro, &ro); err != nil {
+					t.Errorf("read flags: %v", err)
+					return
+				}
+				mu.Lock()
+				during = append(during, flagsWord(ro, sro))
+				mu.Unlock()
+			}
+		}()
+	})()
+	start := time.Now()
+	done := r.rig.run(t, "mysql.cloneFrom", cloneParams(r.master))
+	took := time.Since(start)
+	<-sampled
+	if holder != nil {
+		if _, err := holder.ExecContext(ctx, "UNLOCK INSTANCE"); err != nil {
+			t.Fatal(err)
+		}
+		holder.Close()
+	}
+	mu.Lock()
+	t.Logf("job after %v: ok=%v %s; flags while the end of the rebuild waited: %v", took.Round(time.Millisecond), done.OK, done.Error, during)
+	p425 := strings.Contains(done.Error, "belum terpasang lagi")
+	off := false
+	for _, f := range during {
+		if f != "1 1" {
+			off = true
+		}
+	}
+	mu.Unlock()
+	if off && !p425 {
+		t.Errorf("flags %v while the end-of-rebuild marker waited for the backup lock, and no P425/P425a: it waits with read-only off", during)
+	}
+	if done.OK {
+		t.Errorf("job ok with a backup lock held at its end, want P428 or P425/P425a")
+	}
+	reader := rootDB(t, r.target)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		sro, ro := readOnly(t, reader)
+		if sro && ro {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("flags at the end super_read_only=%v read_only=%v", sro, ro)
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }

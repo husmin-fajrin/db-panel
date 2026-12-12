@@ -410,6 +410,12 @@ func (h *liftHold) abandon() {
 	h.mark.clear()
 }
 
+// release is abandon without clearing the load mark: a CLONE's lift died
+// with the restart, so it stops being counted (a later lift on the
+// restarted server is a first opener and puts back itself), while the mark
+// still holds the guard off until the job ends.
+func (h *liftHold) release() { h.finish(false) }
+
 func (h *liftHold) finish(restore bool) error {
 	g := h.g
 	g.mu.Lock()

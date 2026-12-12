@@ -183,21 +183,27 @@ func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *l
 	// while the mark still holds the guard off, whatever CLONE did to
 	// mysqld-auto.cnf.
 	if mark != nil {
-		// The copy brought the donor's marker: dbp-nobody replaces it while
-		// the rebuild's lift still holds (before the flags are persisted,
-		// so that no lift of the marker's own is left to put back).
-		merr := markNobodyAtRebuildEnd(vctx, after, g, j.Logf)
-		// The put-back of the rebuild's lift, in the S5 order (put-back
-		// first, the waiters killed, P425a and the escalation P427).
+		rebuildEndBegins()
+		// The rebuild's lift died with the restart: it is no longer
+		// counted, so that the marker's lift below is a first opener and
+		// puts back itself.
+		hold.release()
+		// Read-only is put back first, in the S5 order (put-back first,
+		// the waiters killed, P425a and the escalation P427), so that the
+		// end-of-rebuild marker never waits (Mn-2, up to 10 minutes) on a
+		// server that is not read-only.
 		env := g.envFor(withLiftPlace(vctx, placeRebuildEnd), after, j.Logf).withAdmin(vctx)
 		perr := putBackS5(vctx, env, persistStatements)
 		if env.closeAdmin {
 			env.admin.Close()
 		}
 		if perr != nil {
-			return res, errors.Join(fmt.Errorf("CLONE selesai, tetapi read-only tidak bisa dipasang lagi: %w", perr), merr)
+			// The copied marker stays; the guard and settleRebuilt replace
+			// it before the role changes.
+			return res, fmt.Errorf("CLONE selesai, tetapi read-only tidak bisa dipasang lagi: %w", perr)
 		}
-		if merr != nil {
+		// The copy brought the donor's marker: dbp-nobody replaces it.
+		if merr := markNobodyAtRebuildEnd(vctx, after, g, j.Logf); merr != nil {
 			return res, merr // P428: read-only is back, the marker waits
 		}
 		j.Logf("info", "read_only and super_read_only persisted again after the clone restart")
