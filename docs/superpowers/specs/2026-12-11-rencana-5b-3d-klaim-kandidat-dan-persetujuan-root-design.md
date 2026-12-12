@@ -1,7 +1,7 @@
 # Rencana 5b-3 bagian D: Klaim Kandidat di Master Lama dan Langkah Root untuk Bekas Replika (AG2-1, AG2-2)
 
 - Tanggal: 2026-12-11
-- Status: rancangan **revisi 13** (pertanyaan pemilik dijawab, pertanyaan
+- Status: rancangan **revisi 14** (pertanyaan pemilik dijawab, pertanyaan
   penyusun rencana diselesaikan), sesudah pemeriksaan keamanan dan
   pembangun dan pemeriksaan ulang (peta perubahan di bagian 18). Belum ada
   kode yang ditulis.
@@ -285,7 +285,7 @@ Peran lain tidak berubah: replika dan karantina sudah menolak keduanya
 Aturan muat 5.2a berlaku di replika dan karantina juga.
 `releaseRole` tidak butuh root; ia hanya menulis E2.
 
-### 5.2a Aturan muat: server yang bisa ditulis tidak diisi data server lain (R223)
+### 5.2a Aturan muat: server dikunci sendiri sebelum diisi data server lain (R223)
 
 **Urutan yang ditutup.** Panel yang dibobol:
 1. mengirim `setReadOnly{off}` ke server **baru** F yang `unassigned`. F
@@ -301,65 +301,113 @@ replika:
    berlaku sesudah restart, jadi F tetap bisa ditulis);
 3. `dumpFrom` dari M.
 
-**Aturan.** Di peran mana pun selain master (`unassigned`, `replica`
-termasuk yang ditahan, `quarantined`), agent menolak lima perintah:
-`mysql.configureReplication`, `mysql.dumpFrom`, `mysql.cloneFrom`,
-`mysql.startReplica` dan `mysql.startUntil`. Penolakannya **P430**,
-sebelum pernyataan atau berkas apa pun diubah, kecuali MySQL baca-saja
-untuk setiap akun:
-- **sekarang**: `NoWrites(@@GLOBAL.read_only, @@GLOBAL.super_read_only)`,
-  yaitu keduanya ON. `read_only` ON dengan `super_read_only` OFF dihitung
-  **bisa ditulis**, karena akun SUPER menulis;
-- **sesudah menyala ulang**: nilai yang tersimpan menyalakannya ON/ON.
-  Ini aturan `restart_readonly.go` yang ada: `persisted_variables` bila
-  `persisted_globals_load` ON, selain itu blok konfigurasi
-  (`optionFileFlags`). Nilai yang tidak terbaca dihitung "bisa ditulis".
+**Aturan (revisi 14, pemeriksaan ulang 9).** Di peran mana pun selain
+master (`unassigned`, `replica` termasuk yang ditahan, `quarantined`),
+sebelum `mysql.configureReplication`, `mysql.dumpFrom`, `mysql.cloneFrom`,
+`mysql.startReplica` atau `mysql.startUntil`, agent **mengunci server itu
+sendiri**:
+1. Bila MySQL belum baca-saja untuk setiap akun, sekarang atau sesudah
+   menyala ulang, agent mengirim `LockWrites` (`SET PERSIST` keduanya ON)
+   lewat `boundedExec` aturan S (6.10; 10 detik, dipastikan berhenti,
+   dibaca ulang).
+   - "Sekarang": `NoWrites(@@GLOBAL.read_only, @@GLOBAL.super_read_only)`.
+     `read_only` ON dengan `super_read_only` OFF dihitung belum terkunci,
+     karena akun SUPER menulis.
+   - "Sesudah menyala ulang": aturan `restart_readonly.go` yang ada,
+     `persisted_variables` bila `persisted_globals_load` ON, selain itu
+     blok konfigurasi (`optionFileFlags`).
+2. Agent membaca ulang kedua bendera dan nilai yang tersimpan.
+3. Perintah itu **ditolak dengan P430 hanya bila** langkah 1 gagal, atau
+   langkah 2 tidak menunjukkan ON/ON sekarang dan sesudah menyala ulang.
+   Sebelum itu tidak ada pernyataan, berkas, atau klaim lain yang diubah.
+4. Bila langkah 1 mengubah sesuatu, jawaban OK perintah itu membawa
+   peringatan **P431**, yang ditulis panel ke log pekerjaan seperti
+   peringatan `relockTarget` (P295).
 
-Di master kelima perintah itu sudah ditolak peran (A1).
+Mengunci server yang bukan master selalu aman: tidak ada peran selain
+master yang boleh menerima tulisan aplikasi. Itu juga yang dilakukan panel
+yang jujur sebelum setiap muat (`relockTarget`). Di master kelima perintah
+itu sudah ditolak peran (A1), dan aturan ini tidak mengubahnya.
 
-**Urutan dan kunci.** Kunci baru di dalam proses agent, `muatBukaMu`
-(nama usulan), dipegang:
-- oleh kelima perintah itu, dari pembacaan bendera sampai klaim E1 (pin
-  sumber) selesai. Untuk `startReplica` dan `startUntil`, yang tidak
-  mengklaim, sampai pernyataannya terkirim;
+**Pengecualian.** `mysql.startReplica` di server yang ditahan, di bawah
+catatan promote yang terbaca, dijalankan `releaseHold` (5b-3b). Server itu
+mungkin sudah menerima tulisan sebagai master baru, jadi agent **tidak**
+menguncinya di sini; bukti `releaseHold` yang berlaku. Lima perintah lain
+di bawah catatan promote sudah ditolak `promotingRefusal` sebelum aturan
+ini.
+
+**Urutan dan kunci (m-2).** Kunci baru di dalam proses agent, `muatBukaMu`
+(nama usulan), diambil di **kelima handler**, bukan di fungsi bersama
+`ConfigureReplication`, yang juga dipanggil `repoint` di bawah
+`promoteMu`. Ia dipegang:
+- oleh kelima perintah, dari langkah 1 sampai klaim E1 (pin sumber)
+  selesai. Untuk `startReplica` dan `startUntil`, yang tidak mengklaim,
+  sampai pernyataannya terkirim;
 - oleh `setReadOnly{off}` dan `configure{master}`, dari pembacaan ulang
   peran dan bukti sampai `OpenWrites` atau `claimRole` selesai.
 
-Bendera dibaca pada sambungan admin yang lalu mengirim pernyataan pertama
-perintah itu. Jadi:
-- bila pembukaan lebih dulu, perintah muat melihat bendera OFF dan
-  menolak;
+Urutan kunci: `promoteMu` (bila ada) → `muatBukaMu` → kunci pengangkatan
+→ `Pins.mu`. `muatBukaMu` tidak pernah diambil sambil memegang kunci
+pengangkatan atau `Pins.mu`. Kelima handler tidak memegang `promoteMu`.
+Akibatnya:
+- bila pembukaan lebih dulu, perintah muat mengunci server lagi dan lanjut
+  pada server baca-saja;
 - bila perintah muat lebih dulu, E1 sudah diklaim (atau peran sudah
-  replika) sebelum pembukaan membaca ulang, dan pembukaan menolak (P392,
-  atau penolakan peran `replicaLike`).
+  replika) dan server sudah terkunci, jadi pembukaan menolak (P392, atau
+  penolakan peran `replicaLike`).
 
 `dumpFrom` dan `cloneFrom` sudah mengklaim E1 hari ini (5.4). Task 3d
 memastikan `configureReplication` mengklaimnya sebelum pernyataan pertama.
 Perintah root di server itu (CLI) tidak ikut: root dipercaya.
 
-**Varian yang diperiksa.**
+**Pengangkatan lain yang sedang terbuka (m-4).** Bila kunci pengangkatan
+dipegang pekerjaan lain (misalnya `dropDatabases`), langkah 1 tidak
+mengunci di bawahnya. Perintah ditolak P430 bentuk "pekerjaan lain".
+Panel menjalankan pekerjaan satu per satu per server, jadi ini tidak
+terjadi pada alur yang jujur hari ini. Pengangkatan milik `dumpFrom` sendiri
+dimulai sesudah aturan ini, seperti hari ini.
 
-| Varian | Hasil |
+**Perintah lain yang menyentuh kanal (m-1).** `mysql.repoint` dan
+`mysql.setReplicationFilter` (juga `resetReplica`) tidak masuk daftar.
+Mereka butuh kanal yang sudah ada. Kanal tidak pernah ada di server yang
+dibuka panel: kanal yang ada adalah bukti E3, dan dengan E3 pembukaan
+ditolak. Kanal yang dibuat sesudahnya hanya lewat `configureReplication`,
+yang kini mengunci dulu. Test tabel menegaskan bahwa setiap perintah yang
+mengirim `CHANGE REPLICATION SOURCE` atau `START REPLICA` ada di daftar,
+atau menolak bila kanal tidak ada.
+
+**Tulisan yang sempat dibuat di server baru selagi terbuka** ditimpa atau
+dibuang oleh muat, sama seperti hari ini: `dumpFrom` membuang database
+yang diakui di dialog, `cloneFrom` mengganti seluruh data, dan
+`configureReplication` di atas GTID sendiri berakhir sebagai galat
+replikasi seperti hari ini.
+
+**Yang terdampak dan yang tidak.**
+
+| Alur atau keadaan | Hasil |
 |---|---|
-| Urutan di atas, peran `unassigned` | P430 di langkah 2 |
-| Varian `configure{replica}` tanpa restart | P430 di langkah 3: bendera OFF sekarang |
-| `configure{replica}` lalu restart lalu muat | Diterima hanya bila nilai tersimpan menyalakan ON/ON; `setReadOnly{off}` sebelumnya menyimpan OFF (`SET PERSIST`), jadi tanpa penguncian baru tetap P430 |
-| `configure{master}` di F baru (blok tanpa `read_only`), lalu muat sebelum restart, lalu restart | P430 sejak awal: menurut nilai tersimpan, F menyala bisa ditulis |
-| Muat dulu (F baca-saja), lalu membuat F bisa ditulis | `setReadOnly{off}` dan `configure{master}` ditolak bukti (E1, E3) atau peran; restart memakai blok replika atau nilai ON yang tersimpan; hanya root yang bisa |
-| `startReplica`/`startUntil` di F bisa ditulis dengan kanal yang sudah ada | P430. Kanal hanya ada bila dibuat saat baca-saja, dan sesudahnya pembukaan ditolak E3 |
-| `cloneFrom`: restart sesudah clone memakai konfigurasi F | Diperiksa sebelum clone menurut nilai tersimpan F |
-| Kandidat promote terencana dan darurat | Tidak terdampak: replika baca-saja, dan `mysql.promote` bukan salah satu dari lima perintah ini; sesudah dipromosikan ia master |
-| Bangun ulang karantina, resync, ganti database (`dumpFrom` dan `startUntil` di replika), TLS (`configureReplication` di replika) | Server itu baca-saja di setiap langkah; tidak terdampak |
-| **Buat replika** yang jujur | `configure{replica}`, restart bila perlu, lalu `relockTarget` (`setReadOnly{on}`: `SET PERSIST` keduanya ON), baru `dumpFrom`/`cloneFrom` dan `configureReplication` (`create_replica.go`). Lulus tanpa perubahan |
+| Urutan bermusuhan di atas (buka, lalu muat) | Server dikunci sendiri sebelum muat dan memegang E1; pembukaan berikutnya ditolak bagian A. Tidak ada server yang bisa ditulis dengan data M |
+| Varian `configure{replica}` tanpa restart, lalu `dumpFrom` | Dikunci sendiri di langkah 1 (bendera OFF sekarang, nilai tersimpan OFF) |
+| `configure{master}` di server baru, lalu muat, lalu restart | Dikunci sendiri; nilai tersimpan ON, jadi menyala baca-saja |
+| Muat dulu, lalu membuat server bisa ditulis | `setReadOnly{off}` dan `configure{master}` ditolak bukti (E1, E3) atau peran; restart memakai nilai ON yang tersimpan; hanya root yang bisa |
+| **Buat replika** yang jujur | Tidak berubah: `relockTarget` sudah mengunci; langkah 1 tidak mengirim apa pun |
+| Resync, ganti database, ganti TLS, ganti filter, **Mulai replikasi**, bangun ulang karantina | Tidak ada penolakan baru. Replika dalam keadaan "hanya aplikasi" (`read_only` ON, `super_read_only` OFF, termasuk yang ditinggalkan pemasangan kembali yang gagal) dan karantina yang disimpan OFF saat MySQL mati (m-5) **dikunci penuh** oleh langkah 1, dengan P431 di log. Akun SUPER tidak lagi bisa menulis di replika itu: memang keadaan replika yang benar |
+| Kandidat promote terencana dan darurat (`startUntil` saat mengejar) | Sudah baca-saja; langkah 1 tidak mengirim apa pun. `mysql.promote` tidak masuk daftar. Sesudah dipromosikan ia master |
+| Server ditahan dengan catatan promote (`startReplica` → `releaseHold`) | Dikecualikan (di atas); tidak berubah |
+| Master | Tidak berubah (kelima perintah sudah ditolak peran) |
 | **Lepas replika**, salvage | Tidak mengirim kelima perintah ini |
+| `persisted_globals_load` OFF dan blok konfigurasi tanpa `read_only` | P430: agent tidak bisa membuat server menyala baca-saja tanpa mengubah konfigurasi. Jalan keluarnya **Buat replika** (menulis blok replika) atau menyalakan `persisted_globals_load` |
+| Bendera atau nilai tersimpan tidak terbaca | P430, dengan berkas atau galat yang disebut |
 
-**Yang butuh lebih dari aturan ini.** Replika yang dibuat bisa ditulis
-oleh root dengan SQL tangan, lalu diisi lewat panel. Itu ditolak P430,
-dan jalan keluarnya mengunci lagi. Server yang dibuat bisa ditulis oleh
-root **sesudah** dimuat hanya bisa dibuat oleh root sendiri; itu di luar
-model, seperti 5b-3c.
+**Keadaan yang tetap ditolak, dan mengapa.** Ada empat, dan semuanya
+keadaan yang tidak bisa diperbaiki agent sendiri dengan aman:
+1. `LockWrites` gagal, misalnya tertahan pernyataan lain sampai batas S1;
+2. server tetap tidak menyala baca-saja walau `LockWrites` berhasil
+   (`persisted_globals_load` OFF dan bloknya tanpa `read_only`);
+3. pembacaan tidak bisa dipastikan;
+4. pengangkatan pekerjaan lain sedang terbuka.
 
-### 5.3 Langkah root
+### 5.3 Langkah root### 5.3 Langkah root
 
 `sudo dbpanel agent set-role master` di server itu. Perubahan:
 
@@ -1685,13 +1733,29 @@ panel): ". Nomor kunci tidak pernah ditampilkan. Id baru mulai dari P392
 - **P429**, agent, `configure{master}` yang konfigurasinya sudah ditulis,
   lalu `claimRole(master)` menolak karena bukti muncul di tengah jalan
   (I1 tinjauan Task 3). Teksnya tidak mengatakan "tidak ada yang diubah":
-  `MySQL sudah dikonfigurasi sebagai master, tetapi peran tidak dipin karena server ini ternyata bekas replika (%s); server tetap baca-saja. Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel`
-- **P430**, agent, aturan muat (5.2a, R223); `%s` pertama nama perintah:
-  `perintah %s ditolak: MySQL di server ini %s, jadi data dari server lain tidak dimuat atau direplikasi ke sini (server yang bisa ditulis dan memegang data master lain bisa menjadi master kedua). Tidak ada yang diubah. Kunci server ini dulu: jalankan sebagai root MySQL di server ini SET PERSIST read_only = ON; SET PERSIST super_read_only = ON; lalu ulangi langkah ini dari panel. Buat replika dari panel mengunci server tujuan sendiri sebelum memuat data`
-  `%s` kedua: `bisa ditulis sekarang (read_only=%s, super_read_only=%s)`,
-  `akan bisa ditulis sesudah MySQL dinyalakan ulang (%s)` (sumber nilainya:
-  `persisted_variables` atau blok konfigurasi), atau `tidak bisa dipastikan
-  baca-saja (%v)`.
+  `MySQL sudah dikonfigurasi sebagai master, tetapi peran tidak dipin karena server ini ternyata bekas replika (%s); MySQL di server ini %s. Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel`
+  `%s` kedua dibaca agent saat itu (I-2 pemeriksaan ulang 9): `bisa ditulis
+  sekarang (read_only=%s, super_read_only=%s)`, `baca-saja sekarang, tetapi
+  akan bisa ditulis sesudah MySQL dinyalakan ulang (%s)`, `baca-saja,
+  juga sesudah MySQL dinyalakan ulang`, atau `tidak bisa dipastikan
+  (%v)`.
+- **P430**, agent, aturan muat (5.2a, R223), hanya bila agent tidak bisa
+  mengunci server itu sendiri; `%s` pertama nama perintah:
+  `perintah %s ditolak: server ini tidak bisa dikunci baca-saja sebelum data dari server lain dimuat atau direplikasi ke sini (%s). Tidak ada yang diubah. %s`
+  `%s` kedua dan ketiga menurut sebabnya (m-3):
+  - penguncian gagal: `penguncian gagal: %v` /
+    `Ulangi langkah ini dari panel. Bila ini berulang, kunci server ini sebagai root MySQL di server ini: SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;`;
+  - tidak menyala baca-saja: `persisted_globals_load OFF dan konfigurasi MySQL tidak memuat read_only, jadi server ini akan bisa ditulis sesudah MySQL dinyalakan ulang` /
+    `Jalankan Buat replika ke server ini dari panel (langkah itu menulis konfigurasi replika), atau hapus persisted_globals_load=OFF dari konfigurasi MySQL lalu restart MySQL; lalu ulangi langkah ini`;
+  - tidak terbaca: `keadaan baca-saja tidak bisa dibaca: %v` /
+    `Perbaiki berkas atau sebab yang disebut, lalu ulangi langkah ini`;
+  - pengangkatan lain terbuka: `pekerjaan lain sedang membuka kunci baca-saja server ini` /
+    `Tunggu sampai pekerjaan itu selesai, lalu ulangi langkah ini`.
+- **P431**, agent, peringatan pada jawaban OK kelima perintah itu bila
+  agent mengunci server lebih dulu (5.2a langkah 4):
+  `server ini dikunci baca-saja penuh sebelum %s (sebelumnya read_only=%s, super_read_only=%s; %s). Akun MySQL dengan hak SUPER tidak lagi bisa menulis di server ini, seperti seharusnya di replika`
+  `%s` terakhir: `juga sesudah MySQL dinyalakan ulang` bila nilai yang
+  tersimpan ikut diubah, selain itu kosong beserta titik koma di depannya.
 - **P394**, CLI `set-role master` dengan bukti, menggantikan C5 (`%s` sebab
   seperti P392):
   `Server ini bekas replika (%s): datanya salinan master lain. Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Bila master lama itu masih dipakai aplikasi, Anda akan punya dua server yang menerima tulisan, dan datanya bercabang tanpa bisa disatukan lagi. Lanjutkan hanya bila master lama itu tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri. Perintah ini tidak menghentikan replikasi.`
@@ -1892,7 +1956,7 @@ P408 bersandar pada **Pasang ulang agent** yang memperbarui berkas program
 agent. Itu belum diperiksa; test D16 membuktikannya. Bila ternyata tidak,
 P408b dipakai sebagai ganti P408.
 
-README "Memperbaiki baris merah" dan Panduan mendapat P392 sampai P430
+README "Memperbaiki baris merah" dan Panduan mendapat P392 sampai P431
 (tanpa P406) dengan jalan keluarnya, seperti C10.
 
 ## 10. Bagian C: temuan kecil
@@ -2326,7 +2390,7 @@ bergantung pada hasilnya; pengukuran hanya memastikan teks dan test benar.
 - AG2-6: kematian di setiap titik pemasangan, lalu agent menyala: pasangan
   lama utuh atau baru utuh. PC2-1: setiap kegagalan sesudah token sah
   meninggalkan token belum terpakai (sebelum transaksi) atau baris audit.
-- Setiap teks P392 sampai P430 (tanpa P406), termasuk P408b, kata demi kata, termasuk P392d,
+- Setiap teks P392 sampai P431 (tanpa P406), termasuk P408b, kata demi kata, termasuk P392d,
   P392e, P407b, dan P411 hanya bila salam dijawab; setiap teks pembacaan
   terakhir tidak menjanjikan pembukaan oleh panel.
 - Setiap perintah terdaftar ke master yang dipin dan dikonfigurasi: tidak
@@ -2334,11 +2398,17 @@ bergantung pada hasilnya; pengukuran hanya memastikan teks dan test benar.
 
 - Aturan muat (5.2a, R223), dengan sambungan palsu: kelima perintah di
   `unassigned`, `replica`, `quarantined` dengan bendera OFF/OFF, ON/OFF,
-  ON/ON dengan nilai tersimpan OFF, ON/ON tak terbaca: P430 dan tidak ada
-  pernyataan atau klaim; ON/ON yang menyala ON/ON: lanjut; balapan
-  `setReadOnly{off}` dengan `dumpFrom` lewat kait di dalam `muatBukaMu`:
-  salah satunya menolak, tidak pernah keduanya lolos; `configureReplication`
-  mengklaim E1 sebelum pernyataan pertama.
+  dan ON/ON dengan nilai tersimpan OFF: `LockWrites` terkirim lewat
+  `boundedExec`, lalu perintah lanjut dengan P431. ON/ON yang menyala
+  ON/ON: tidak ada `LockWrites`, tidak ada P431. P430 untuk keempat
+  sebabnya, masing-masing dengan kalimat jalan keluarnya sendiri, tanpa
+  pernyataan atau klaim lain. `startReplica` ke `releaseHold` di bawah
+  catatan promote: tidak dikunci. Balapan `setReadOnly{off}` dengan
+  `dumpFrom` lewat kait di dalam `muatBukaMu`: tidak pernah berakhir
+  dengan server bisa ditulis yang memegang E1. `configureReplication`
+  mengklaim E1 sebelum pernyataan pertama. Tabel perintah (m-1): setiap
+  perintah yang mengirim `CHANGE REPLICATION SOURCE` atau `START REPLICA`
+  ada di daftar, atau menolak tanpa kanal.
 - P429: `claimRole` ditolak sesudah blok ditulis: teksnya P429, bukan
   "tidak ada yang diubah".
 
@@ -2376,15 +2446,22 @@ bergantung pada hasilnya; pengukuran hanya memastikan teks dan test benar.
   klaim; kandidat dilepas dari kait, membaca `nobody`, batal; CLI dijalankan
   lagi dan membuka M. Varian: kait di antara butir 6 dan penulisan catatan.
   Tidak pernah keduanya bisa ditulis.
-- `TestE2EOpenThenLoadRefused` (R223): agent F baru tanpa peran:
-  `setReadOnly{off}` (terbuka), lalu `configureReplication` ke M, `dumpFrom`
-  dan `cloneFrom` dari M, `startReplica`, `startUntil`: semuanya P430;
-  tidak ada kanal, tidak ada data M, tidak ada pin sumber. Varian
-  `configure{replica}` tanpa restart lalu `dumpFrom`: P430. Varian
-  `configure{master}` di F baru lalu `dumpFrom`: P430.
+- `TestE2EOpenThenLoadLocksFirst` (R223): agent F baru tanpa peran:
+  `setReadOnly{off}` (terbuka), lalu `dumpFrom` dari M: F dikunci ON/ON
+  (juga sesudah restart) sebelum muat, P431 di log, E1 diklaim; lalu
+  `setReadOnly{off}` dan `configure{master}` dari panel ditolak (P392);
+  sesudah `stopReplica` dan `resetReplica` F tetap baca-saja. Varian
+  `configureReplication`, `cloneFrom`, `configure{replica}` tanpa restart,
+  dan `configure{master}` di F baru: hasil yang sama. Varian
+  `persisted_globals_load` OFF dengan blok tanpa `read_only`: P430, tidak
+  ada yang dimuat.
+- `TestE2EAppsOnlyReplicaRoutineWork` (I-1 pemeriksaan ulang 9): replika
+  dengan `super_read_only` OFF (dibuat lewat SQL root): resync, ganti TLS,
+  ganti filter dan **Mulai replikasi** tuntas tanpa P430, dengan P431 di
+  log sekali, dan replika menjadi ON/ON.
 - `TestE2ECreateReplicaUnaffected` (R223): **Buat replika** yang jujur ke
   server baru dan ke server yang dilepas (**Lepas replika**), lewat dump
-  dan lewat clone: tuntas tanpa P430.
+  dan lewat clone: tuntas tanpa P430 dan tanpa P431.
 - `TestE2EMixedOldMarkerRefused`: tanda 62 karakter di M: P408; kandidat
   5b-3c disimulasikan dengan pengurai lama: menolak `-u`.
 - `TestE2EListedReplicaAuthRefusedNoLock` (AG2-5): replika dalam daftar
@@ -2715,6 +2792,18 @@ sebagai catatan keputusan.
 | I1 | 9 (P429), 13 | `claimRole` yang ditolak sesudah blok ditulis memakai P429. | Task 3d |
 | I3 (R222) | 5.5 | Hanya bagian sebab yang dipotong, sampai 600 byte; kalimat jalan keluar tidak pernah. | Task 3d (agent), Task 5 (panel menampilkan apa adanya) |
 
+**Pemeriksaan ulang 9 (revisi 14):**
+
+| Id | Ditutup di | Inti perubahan | Tugas rencana |
+|---|---|---|---|
+| I-1 | 5.2a, 9 (P430, P431), 13 | Agent mengunci server bukan-master sendiri (`LockWrites` lewat `boundedExec`) sebelum kelima perintah; P430 hanya bila itu gagal atau server tetap tidak menyala baca-saja. Tidak ada penolakan baru untuk alur jujur; replika "hanya aplikasi" dikunci penuh dengan P431. Pengecualian `releaseHold`. Tabel terdampak ditulis ulang. | Task 3d (agent), Task 5 (P431 di log pekerjaan lewat jalur P295 yang ada) |
+| I-2 | 9 (P429) | Keadaan baca-saja dibaca agent dan disebut apa adanya. | Task 3d |
+| m-1 | 5.2a | Ketergantungan `repoint`/`setReplicationFilter` pada E3 dinyatakan; test tabel perintah. | Task 3d |
+| m-2 | 5.2a | `muatBukaMu` di kelima handler; urutan kunci terhadap `promoteMu`, kunci pengangkatan, `Pins.mu`. | Task 3d |
+| m-3 | 9 (P430) | Jalan keluar menurut sebabnya; berkas tak terbaca: perbaiki berkasnya. | Task 3d |
+| m-4 | 5.2a | Pengangkatan pekerjaan lain yang terbuka: P430 bentuk "pekerjaan lain". | Task 3d |
+| m-5 | 5.2a tabel | Karantina yang disimpan OFF saat MySQL mati kini dikunci sendiri; bangun ulang tidak ditolak. | Task 3d |
+
 **Pemeriksaan ulang 8 (revisi 12):**
 
 | Id | Ditutup di | Inti perubahan | Tugas rencana |
@@ -2778,6 +2867,6 @@ luar rencana ini:
 - Batas yang tidak bisa dipertahankan: R-D1, R-D2, R-D3, R-D8, R-D9,
   R-D10, R-D11 (bagian 11).
 
-Id teks yang dipakai rencana ini: P392 sampai P430 (P406 dikosongkan;
+Id teks yang dipakai rencana ini: P392 sampai P431 (P406 dikosongkan;
 bentuk P392a sampai P392e, P398a sampai P398f, P407b, P408b, P418a, P425a, P416a sampai
-P416c). **Id teks bebas berikutnya: P431.**
+P416c). **Id teks bebas berikutnya: P432.**
