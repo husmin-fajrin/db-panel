@@ -48,10 +48,20 @@ func changed(prev, cur proto.HealthSnapshot, lagThreshold time.Duration, diskWar
 		startResultChanged(prev.StartResult, cur.StartResult),
 		boolPtrChanged(prev.PerfSchema, cur.PerfSchema),
 		backupChanged(prev.Backup, cur.Backup),
-		prev.HeldSince != cur.HeldSince:
+		prev.HeldSince != cur.HeldSince,
+		stringPtrChanged(prev.OpenNeedsRoot, cur.OpenNeedsRoot),
+		prev.OpenNeedsRootKind != cur.OpenNeedsRootKind:
 		return true
 	}
 	return replicaChanged(prev.Replica, cur.Replica, lagThreshold)
+}
+
+// stringPtrChanged: the value appeared, went, or changed.
+func stringPtrChanged(prev, cur *string) bool {
+	if (prev == nil) != (cur == nil) {
+		return true
+	}
+	return prev != nil && *prev != *cur
 }
 
 // boolPtrChanged: the value appeared, went, or changed; two pointers to

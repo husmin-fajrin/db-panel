@@ -294,6 +294,10 @@ func ServerUUIDForm(s string) (string, bool) {
 // changed in place.
 func redactSnapshot(snap proto.HealthSnapshot) proto.HealthSnapshot {
 	snap.MySQLError = redact.Quotes(snap.MySQLError)
+	if snap.OpenNeedsRoot != nil {
+		text := redact.Quotes(*snap.OpenNeedsRoot)
+		snap.OpenNeedsRoot = &text
+	}
 	if snap.Replica != nil {
 		rs := *snap.Replica
 		rs.LastIOError = redact.Quotes(rs.LastIOError)

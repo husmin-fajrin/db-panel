@@ -223,3 +223,31 @@ func TestHeldSinceChangeReported(t *testing.T) {
 		}
 	}
 }
+
+// TestOpenNeedsRootChangeReported: the evidence of a former replica
+// appearing, going, changing text or kind is reported at once; the same
+// evidence twice is not a change.
+func TestOpenNeedsRootChangeReported(t *testing.T) {
+	str := func(s string) *string { return &s }
+	for _, c := range []struct {
+		name       string
+		from, to   *string
+		fromK, toK string
+		want       bool
+	}{
+		{"appears", str(""), str("text"), "", "replica", true},
+		{"goes", str("text"), str(""), "replica", "", true},
+		{"nil to empty", nil, str(""), "", "", true},
+		{"text changes", str("a"), str("b"), "unreadable", "unreadable", true},
+		{"kind changes", str("a"), str("a"), "replica", "channel", true},
+		{"same", str("a"), str("a"), "replica", "replica", false},
+		{"both nil", nil, nil, "", "", false},
+	} {
+		prev, cur := base(), base()
+		prev.OpenNeedsRoot, cur.OpenNeedsRoot = c.from, c.to
+		prev.OpenNeedsRootKind, cur.OpenNeedsRootKind = c.fromK, c.toK
+		if got := changed(prev, cur, time.Minute, 85, 95, 80); got != c.want {
+			t.Errorf("%s: changed = %v; want %v", c.name, got, c.want)
+		}
+	}
+}
