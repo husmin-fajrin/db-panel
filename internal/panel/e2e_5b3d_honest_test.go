@@ -29,6 +29,12 @@ import (
 const (
 	logRuleLocked = `msg="mysql server locked read-only before a load"`
 	logRuleStored = `stored_only=true`
+	// logReleaseLocked is the line of the release rule (spec 5.2b) when it
+	// locks a server before resetReplica, releaseRole or restart.
+	logReleaseLocked = `msg="mysql server locked read-only before a command that changes how it starts"`
+	// The heads of P432 and P433, which no honest flow may show.
+	textP432Mark = "tidak bisa memastikan MySQL di server ini tetap baca-saja sesudah dinyalakan ulang"
+	textP433Mark = "menyala bisa ditulis (read_only="
 )
 
 // stateChanging are the commands that change a server or its replication;
@@ -116,8 +122,23 @@ func (e *e2ePromoteTopology) wantFlow(t *testing.T, flow string, offset int, n *
 	if strings.Contains(logs[offset:], "tidak bisa dipastikan baca-saja") {
 		t.Errorf("%s: the log holds P430 in an honest flow", flow)
 	}
+	for _, mark := range []string{textP432Mark, textP433Mark} {
+		if strings.Contains(logs[offset:], mark) {
+			t.Errorf("%s: the log holds P432 or P433 (%q) in an honest flow", flow, mark)
+		}
+	}
 	if locks, _ := ruleLocks(logs, offset, n.name); locks != wantLocks {
 		t.Errorf("%s: the rule locked %s %d times, want %d", flow, n.name, locks, wantLocks)
+	}
+}
+
+// wantNoReleaseLock: the release rule locked no server in the flow since
+// offset (a panel-made replica holds ON/ON stored, so nothing is sent and
+// the answer has no P431).
+func (e *e2ePromoteTopology) wantNoReleaseLock(t *testing.T, flow string, offset int) {
+	t.Helper()
+	if strings.Contains(e.logs.String()[offset:], logReleaseLocked) {
+		t.Errorf("%s: the release rule locked a server in an honest flow", flow)
 	}
 }
 
@@ -148,6 +169,7 @@ func TestE2ECreateReplicaUnaffected(t *testing.T) {
 		e.createReplica(t, e.master, c, false, false)
 		e.wantFlow(t, "create fresh", off, c, 0)
 		e.wantFlow(t, "create fresh", off, e.master, 0)
+		e.wantNoReleaseLock(t, "create fresh", off)
 		wantLockedBoth(t, e, c, "after the create")
 	})
 	t.Run("released server", func(t *testing.T) {
@@ -159,6 +181,7 @@ func TestE2ECreateReplicaUnaffected(t *testing.T) {
 		off := len(e.logs.String())
 		e.createReplica(t, e.master, rb, false, false)
 		e.wantFlow(t, "create released", off, rb, 0)
+		e.wantNoReleaseLock(t, "create released", 0)
 		wantLockedBoth(t, e, rb, "after the create")
 	})
 }

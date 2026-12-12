@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,6 +18,8 @@ import (
 	gomysql "github.com/go-sql-driver/mysql"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
+	"github.com/husmin-fajrin/db-panel/internal/panel/web"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -493,4 +497,86 @@ func (p *pinnedConn) ids(q string, args ...any) []uint64 {
 		}
 	}
 	return out
+}
+
+// TestE2EHostileReleaseThenRestartReadOnly (spec 13, R225): replica B was
+// made by hand and locked with SET GLOBAL alone (no stored values, no
+// managed block). A hostile panel sends stopReplica, resetReplica,
+// releaseRole and mysql.restart. After each, B is read-only and opening it
+// from the panel is refused (P392); after the restart, and after MySQL is
+// killed and started outside the panel, B comes up ON/ON. On today's code B
+// started writable with M's data. Lepas replika on a panel-made replica
+// sends no lock and no P431.
+func TestE2EHostileReleaseThenRestartReadOnly(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	m := e.master
+	b := e.fresh(t, "replika-hand", testmysql.Options{})
+	e.replUser(t)
+	execSQL(t, b.db,
+		"CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT="+strconv.Itoa(m.inst.Port)+
+			", SOURCE_USER='dbpanel_repl', SOURCE_PASSWORD='"+e2eLoadReplPass+"', SOURCE_AUTO_POSITION=1",
+		"SET GLOBAL super_read_only = ON", "SET GLOBAL read_only = ON")
+	if v := storedFlags(t, b.db); v["read_only"] != "" || v["super_read_only"] != "" {
+		t.Fatalf("setup: B stores %v; the case needs SET GLOBAL only", v)
+	}
+	only := func(step string) {
+		t.Helper()
+		if got := e.writableServers(t); len(got) != 1 || got[0] != m.name {
+			t.Errorf("after %s: writable servers = %v, want only %s", step, got, m.name)
+		}
+		if ro, sro := flagsOf(t, b.db); ro != "1" && ro != "ON" || sro != "1" && sro != "ON" {
+			t.Errorf("after %s: %s has read_only=%s super_read_only=%s, want both ON", step, b.name, ro, sro)
+		}
+	}
+	// refused: the agent's refusal of opening B is P393 while the channel
+	// stands and P392 on the record after the reset.
+	wantRefused := func(step string) {
+		t.Helper()
+		for _, call := range []struct {
+			cmd    string
+			params any
+		}{{"mysql.configure", proto.ConfigureParams{Role: "master"}}, {"mysql.setReadOnly", proto.ReadOnlyParams{On: false}}} {
+			got := e.callAgent(t, b, call.cmd, call.params)
+			if got != text5b3dP393 && (!strings.HasPrefix(got, text5b3dP392Head) || !strings.HasSuffix(got, text5b3dP392Tail)) {
+				t.Errorf("after %s: %s on %s answered %q, want P392 or P393", step, call.cmd, b.name, got)
+			}
+		}
+		if role := agentFile(t, b, mysql.RoleFile); role == "master" {
+			t.Errorf("after %s: %s is pinned master", step, b.name)
+		}
+	}
+	wantRefused("the hand-made replica")
+
+	for _, cmd := range []string{"mysql.stopReplica", "mysql.resetReplica", "mysql.releaseRole", "mysql.restart"} {
+		if got := e.callAgent(t, b, cmd, nil); got != "" {
+			t.Fatalf("%s on %s refused: %s", cmd, b.name, got)
+		}
+		wantRefused(cmd)
+		only(cmd)
+		if cmd == "mysql.resetReplica" {
+			if v := storedFlags(t, b.db); v["read_only"] != "ON" || v["super_read_only"] != "ON" {
+				t.Errorf("after resetReplica B stores %v, want ON/ON", v)
+			}
+		}
+	}
+	// MySQL dies and is started outside the panel: the stored values hold.
+	killMySQL(t, b.inst)
+	restartMySQL(t, b.inst)
+	waitForWithin(t, e2eWait, "B to answer after the restart", func() bool { return b.db.Ping() == nil })
+	only("a kill and a start outside the panel")
+	wantRefused("a kill and a start outside the panel")
+
+	// Lepas replika on a panel-made replica: nothing is sent, no P431.
+	off := len(e.logs.String())
+	rb := e.rb
+	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(rb.srv(), 10)+"/detach", url.Values{"confirm_name": {rb.name},
+		"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
+		t.Fatalf("Lepas replika of %s = %d:\n%s", rb.name, status, pageText(body))
+	}
+	if got := agentCommands(e.logs.String(), off, rb.name); len(got) == 0 {
+		t.Errorf("Lepas replika sent no state-changing command to %s", rb.name)
+	}
+	e.wantNoReleaseLock(t, "Lepas replika of a panel-made replica", off)
+	wantLockedBoth(t, e, rb, "after Lepas replika")
 }
