@@ -145,6 +145,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.113 | 5b-3d tugas 4 | CLI root: set-role master kini menyebut bukti bahwa server pernah menjadi replika (termasuk bila MySQL mati atau tidak terbaca) dan bertanya dulu sebelum menjadikannya master; --ya tetap melewati pertanyaan |
 | 0.2.114 | 5b-3d tugas 5 | Panel: baris merah "Bekas replika" di Siapkan master dengan jalan keluarnya; teks baru saat melepas replika; peringatan agent (server dikunci sendiri, MySQL menyala bisa ditulis lalu dikunci lagi) tampil di catatan pekerjaan dan halaman kendali; teks dari agent disensor tanpa menghilangkan kalimat jalan keluar; panduan bekas replika diperbarui |
 | 0.2.115 | 5b-3d tugas 6 | Agent: daftar kode sekali-pakai punya dua batas (1 MiB untuk memakai kode baru, 8 MiB untuk membaca dan membersihkan) sehingga pembersihan catatan promote tidak bisa dimacetkan; daftar tidak pernah dipangkas |
+| 0.2.116 | 5b-3d tugas 7 | Agent: bahan dasar klaim kandidat dan kunci sewa master lama (bentuk tanda kunci baru, sesi sewa, sesi klaim); belum dipakai, perilaku dan teks tidak berubah |
 
 ## 0.2.0 dan sebelumnya
 
