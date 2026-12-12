@@ -82,9 +82,14 @@ implementers re-check them before editing.
   `super_read_only` on a locked old master; the only lift left in part B is
   root's `unlock-master` writing `dbp-nobody` through the existing `liftGate`.
 - **Named locks are taken with timeout 0, never waited on.** The only new
-  waits are the candidate's ≤ 20 s poll for the lease and the CLI's ≤ 30 s
-  poll for the claim; neither holds `promoteMu`, the flock or a question.
-  The lease guard never takes `promoteMu` and never waits for the flock.
+  waits are the candidate's ≤ 20 s poll for the lease (holds neither
+  `promoteMu`, a flock nor a question) and the CLI's ≤ 30 s poll for the
+  claim, which runs **under the lock file's flock** as spec 6.4 CLI 2–5
+  orders (flock taken at step 2 and held through `nobody`, the claim wait and
+  the opening) but never under `promoteMu` or a question; the lease guard
+  skips its rounds while the CLI holds the flock and marks `Claimed` on the
+  first round after. The lease guard never takes `promoteMu` and never waits
+  for the flock.
 - **Exact values from the spec:** lease name `dbp-sewa-<nonce>` (nonce 16
   lowercase hex, 25 characters); claim name `dbpanel_promote_claim`; marker
   `dbp-<uuid32>-<nonce16>-<boot8>-u` (64 characters; U-D3 fallback
@@ -114,12 +119,15 @@ implementers re-check them before editing.
   lock file **whatever `nobody` did** → 6 the agent releases the lease **only
   once `nobody` is written** (otherwise the leftover-marker rule). The
   panel job reports success only after 5.
-- **Guard and `ensureLocked` on a standing lock file (spec 6.4):** `OpenDone`
+- **Guard and `ensureLocked` on a standing lock file (spec 6.4; built in Task 9):** `OpenDone`
   set → never lock again, whatever `read_only` reads; only finish 4–6 (no new
   `OpenWrites`). `OpenDone` absent (with or without `OpenedAt`) → "not opened
   by this path": clear `OpenedAt`, then today's 5b-3c behaviour (relock when
-  `read_only` is OFF; the quarantine branch still runs). `Claimed` is written
-  only when the lease is really gone, judged by the agent from its **live**
+  `read_only` is OFF; the quarantine branch still runs). On this path (a
+  standing file read by the guard, `ensureLocked` or the start settle)
+  `Claimed` is written only when the lease is really gone (the two other
+  writers are unchanged: the lease guard's claim-held round and opening rule
+  (c) write `Claimed` and **then** release the lease, spec 6.3 and 6.4 (c)), judged by the agent from its **live**
   lease session only (a pinned session exists, pings, and on it
   `IS_USED_LOCK(lease) = CONNECTION_ID()`; NULL, error, no session or a
   failed ping = gone), never from the stored `LeaseConn` (MySQL reuses ids
@@ -156,10 +164,13 @@ implementers re-check them before editing.
   text must be quoted in `W/panduan.html` and in README ("Memperbaiki baris
   merah"); `internal/panel/web/guide_readme_test.go` enforces it.
 - **Docs placement (decided):** gate-row texts go to README and Panduan in
-  the task that adds the row (the guard test demands it: Task 5); every
-  other README/Panduan change (P397b, P409, the "Memperbaiki baris merah"
-  entries for P392 … P424 and P408b, the lock-model sentence, the R-D1 limit) is done
-  in the closing docs Task 18. Commands quoted there are first run by the
+  the task that adds the row (the guard test demands it: Task 5). A text
+  that sends the operator to a README or Panduan section gets that section
+  in the task that ships the text (F5): P397b with P397a in Task 5, the
+  P416a entry in Task 14. Every other README/Panduan change (P409, the
+  "Memperbaiki baris merah" entries for the other ids of P392 … P424 and
+  P408b, the lock-model sentence, the R-D1 limit) is done in the closing
+  docs Task 18. Commands quoted there are first run by the
   writer on a trial mysqld in a temp dir; quoted texts are copied from code.
 - **Mixed versions** (spec 6.6): new proto fields are optional
   (`omitempty`, pointers where "not reported" must differ from "false");
@@ -169,11 +180,15 @@ implementers re-check them before editing.
   is 0.2.(109+N): Task 1 = 0.2.110 … Task 18 = 0.2.127). Implementers do not
   edit `CHANGELOG.md`.
 - **One worker at a time;** each task leaves the tree green for its focused
-  tests and never weaker than before it (each task says why where it
-  matters). Small commits; no amend, no force-push; commit trailers are given
+  tests and never weaker than today at its end: every task from 2 to 18
+  says why in its header. **No operator text ships before the exit it names
+  works** (F5): part B is built dormant and switched on in Task 15 (see the
+  part B header). **Every test lives in the task whose code makes it pass;**
+  a test that a later task makes false is named in that later task with its
+  replacement, never left red or silently deleted (F1, F2). Small commits; no amend, no force-push; commit trailers are given
   by the controller. Long gates are the controller's, at checkpoints.
-- **Gates (controller only):** after Task 5 (part A), Task 11 (part B core),
-  Task 15 (part B panel) and Task 18:
+- **Gates (controller only):** after Task 5 (part A), Task 11 (part B
+  dormant core and CLI), Task 15 (part B switched on) and Task 18:
   `go test ./internal/agent/... ./internal/proto/... -race -short -timeout 120m`,
   `go test ./internal/panel/... -race -timeout 60m`,
   `go test -tags e2e_browser -run 'TestE2EBrowser' -timeout 20m ./internal/panel/`;
@@ -192,25 +207,27 @@ implementers re-check them before editing.
 2. **First guard round after an agent restart runs before the start
    settle.** Expected: no opening path (guard deadline, `mysql.unlockPromote`)
    can run on a lock with `ClaimRule` before `Claimed` (cause `agent menyala
-   ulang`) is on disk; the deadline open is refused P400. Test: Task 9
-   `TestNoOpenBeforeStartSettle`.
+   ulang`) is on disk; the deadline open is refused P400. Tests: Task 9
+   `TestStartSettleBeforeFirstGuardTick` (the file) and Task 15
+   `TestNoOpenBeforeStartSettle` (no opening).
 3. **A claim that blips** (candidate takes `dbpanel_promote_claim` and its
    session drops within one guard interval, e.g. a network hiccup). Expected:
    the candidate cancels with P398 before opening; if the guard never saw the
    claim, the old master still holds its lease and **Buka kunci promote** /
    the deadline open it as today; if it saw it, P403/P400 exits apply. No
-   state where neither works. Test: Task 11 `TestClaimBlipLeavesMasterSelfOpenable`.
+   state where neither works. Test: Task 15 `TestClaimBlipLeavesMasterSelfOpenable`.
 4. **"Batalkan promote" or the automatic undo after the claim.** Expected:
    the refusal (P400/P402) leads the job page to the P403 box with
    **Ulangi dari tahap ini** still offered, never to a generic failure
-   without exits, and never to a **Buka kunci promote** button. Test: Task
-   15 `TestCancelAfterClaimShowsP403AndRetry`.
+   without exits, and never to a **Buka kunci promote** button. Tests: Task
+   13 `TestCancelAfterClaimShowsP403AndRetry`, Task 15
+   `TestE2EAbortAfterClaimHasExits`.
 5. **The panel's view of `PromoteLockClaimed` is stale or nil** right after a
    claimed failure (report not yet in, or an agent that does not report it).
    Expected: "Ulangi" decides on a fresh `mysql.status` of the old master; a
    status that cannot be read fails the step with an existing retryable text
    and the old master stays locked; it never relocks over a claimed lock and
-   never sends a lock deadline then. Test: Task 15
+   never sends a lock deadline then. Test: Task 13
    `TestPromoteRetryUnknownClaimSafe`.
 6. **The opening order's crash windows** (spec 6.4, safety behaviour changed
    in revisions 6–8). Expected: a lock file is never relocked once `OpenDone`
@@ -219,13 +236,18 @@ implementers re-check them before editing.
    panel job reports an opening done before the file is removed; `Claimed`
    is decided from the live lease session, never from the stored
    `LeaseConn`; at every crash point M and the candidate are never both
-   writable. Tests: Task 11 `TestOpenCrash*`, `TestOpenLeaseKilledAfterOpenedAtAgentAlive`,
-   `TestClaimedOnlyWhenLeaseReallyGone`, `TestOpenDoneAndRemoveFailP424`;
-   Task 13 `TestUnlockCLICrash*`, `TestUnlockLeaseStartMismatchClaimed`.
+   writable. Tests: Task 9 `TestEnsureLockedNeverRelocksOpenDone`,
+   `TestClaimedOnlyWhenLeaseReallyGone`; Task 11 `TestUnlockCLICrash*`,
+   `TestUnlockLeaseStartMismatchClaimed`; Task 15 `TestOpenCrash*`,
+   `TestOpenLeaseKilledAfterOpenedAtAgentAlive`, `TestOpenDoneAndRemoveFailP424`.
 
 ---
 
 ## Task overview
+
+Part B's task contents were reordered by the pre-flight scan (F5): see the
+part B header for the "Was" column and the restated stop rules. Versions
+stay Task N = 0.2.(109+N).
 
 | Task | Version | Part | Title | Gated by |
 |---|---|---|---|---|
@@ -235,15 +257,15 @@ implementers re-check them before editing.
 | 4 | 0.2.113 | A | `set-role master` with evidence (P394, P411, P412) | – |
 | 5 | 0.2.114 | A | Panel part A: gate row "Bekas replika", P397a, P393 sentence | – |
 | 6 | 0.2.115 | C | AG2-4: used-nonce list caps | – |
-| 7 | 0.2.116 | B | `-u` marker form, lease and claim primitives | U-D1, U-D2, U-D15 |
-| 8 | 0.2.117 | B | Candidate: claim, lease wait, final read, recheck (6.2) | U-D1, U-D2, U-D15 |
-| 9 | 0.2.118 | B | Lock file claim fields, lease guard, start settle, bounded re-lock | U-D1, U-D2, U-D15 (U-D10 fallback) |
-| 10 | 0.2.119 | B | `lockForPromote` takes the lease and writes `-u` (P415, P416, P408) | U-D1, U-D2, U-D15 (U-D3 form) |
-| 11 | 0.2.120 | B | Every self-opening path on the old master (6.4 (a)–(d), P400–P402) | U-D1, U-D2, U-D14, U-D15 |
+| 7 | 0.2.116 | B | `-u` marker form, lease and claim primitives | U-D1, U-D2, U-D14, U-D15 (U-D3 form) |
+| 8 | 0.2.117 | B | Candidate: claim, lease wait, final read, recheck (6.2) | as Task 7 |
+| 9 | 0.2.118 | B | Lock file fields, lease guard, opening-order primitives, standing-file rule (dormant) | as Task 7 (U-D10 fallback) |
+| 10 | 0.2.119 | B | Leftover `-u` marker: retry, P418, lock refusals (dormant) | as Task 7, and U-D9 |
+| 11 | 0.2.120 | B | CLI `unlock-master` with a candidate lock (P404, P413, P414, P417) | as Task 10 |
 | 12 | 0.2.121 | C | AG2-5: refuse the lock when a listed replica refuses login (P405) | U-D5 table |
-| 13 | 0.2.122 | B | CLI `unlock-master` with a candidate lock (P404, P413, P414, P417) | U-D1, U-D2, U-D9, U-D15 |
-| 14 | 0.2.123 | B | Leftover `-u` marker: retry, P418, lock refusals | as Task 13 |
-| 15 | 0.2.124 | B | Panel part B: `PromoteLockClaimed`, P403, no relock while claimed | as Task 11 |
+| 13 | 0.2.122 | B | Panel part B: `PromoteLockClaimed`, P403, P420, no relock (dormant) | as Task 10 |
+| 14 | 0.2.123 | B | `lockForPromote` preflight and lease (P415, P416a–c), 62-character marker | as Task 10 |
+| 15 | 0.2.124 | B | Activation: `-u`, `ClaimRule`, P408; every self-opening path (P400–P402, P423, P424); part B e2e | as Task 10 |
 | 16 | 0.2.125 | C | AG2-6: install files written whole or not at all | – |
 | 17 | 0.2.126 | C | PC2-1: token spent only with the certificate, audited (P410) | – |
 | 18 | 0.2.127 | – | README, Panduan, guard test | – |
@@ -325,7 +347,7 @@ written.
   type FormerReplica struct {
       Source        string    // host:port read when written; "" allowed
       At            time.Time
-      CandidateUUID string    // set only when unlock-master removed a claimed lock (Task 13, P392d)
+      CandidateUUID string    // set only when unlock-master removed a claimed lock (Task 11, P392d)
   }
   func (p *Pins) WriteFormerReplica(fr FormerReplica) error
   func (p *Pins) ReadFormerReplica() (FormerReplica, bool, error) // untrusted or corrupt: error
@@ -353,8 +375,12 @@ written.
   func ReadReplicaEvidence(ctx context.Context, h Host, p *Pins) ReplicaEvidence // the CLI's entry; MySQL that does not answer: EvidenceUnreadable
   func (p *Pins) evidenceFilesLocked() ReplicaEvidence                         // E1, E2 only; caller holds p.mu
   func foreignGTID(gtidExecuted, selfUUID string) (bool, error)
+  // the one E3/E4 rule (F8), used by readEvidence and by Bootstrap (Task 3):
+  type mysqlEvidenceInput struct{ HasChannel, ReadOnly bool; GTIDExecuted, ServerUUID string }
+  func evidenceFromMySQL(in mysqlEvidenceInput) (ReplicaEvidence, error) // E3, then E4 (only while ReadOnly); error → EvidenceUnreadable
+  func evidenceFromSnapshot(s Snapshot, p *Pins) ReplicaEvidence           // Bootstrap's entry: builds mysqlEvidenceInput from the snapshot fields Replica, ReadOnly, GTIDExecuted, ServerUUID, then evidenceFilesLocked under p.mu; no second copy of the rule
   ```
-  Read order (spec 5.1): MySQL first (E3 `SHOW REPLICA STATUS` has a row; then `read_only`, `gtid_executed`, `server_uuid` for E4, which counts only while `read_only` is ON), then files (E1 source pin, E2). Any read that fails → `EvidenceUnreadable` with the error, unless E3 was already found.
+  `readEvidence` reads the four MySQL values with its querier and calls `evidenceFromMySQL`; `evidenceFromSnapshot` calls the same function. Read order (spec 5.1): MySQL first (E3 `SHOW REPLICA STATUS` has a row; then `read_only`, `gtid_executed`, `server_uuid` for E4, which counts only while `read_only` is ON), then files (E1 source pin, E2). Any read that fails → `EvidenceUnreadable` with the error, unless E3 was already found.
 
 - [ ] **Step 1: Write failing tests** in `A/former_replica_test.go`:
   - `TestFormerReplicaWrittenBeforeRelease`: `mysql.releaseRole` on a `replica` pin writes E2 (source = the pin) before the role changes; a seam that fails the write → refused with P419 (spec section 9, verbatim, `%v` the cause), role still `replica`.
@@ -365,6 +391,7 @@ written.
   - `TestEvidenceE4OnlyWhenReadOnly`: foreign GTIDs with `read_only` OFF → none; ON → `EvidenceForeignGTID`.
   - `TestForeignGTID`: fixtures from U-D7 (own uuid only false; other uuid true; upper/lower case; multi-line; empty false; garbage error).
   - `TestEvidencePrecedence`: E3 with E1 present → `EvidenceChannel`; E2 with `CandidateUUID` and E1 → `EvidenceClaimedLock`.
+  - `TestEvidenceFromSnapshotMatchesRead`: for each fixture, `evidenceFromSnapshot` and `readEvidence` over a fake querier with the same values give the same `ReplicaEvidence`.
   Run `go test ./internal/agent/drivers/mysql/ -run 'TestFormerReplica|TestEvidence|TestForeignGTID' -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement** the interfaces in `A/former_replica.go`; call `WriteFormerReplica` in the two handlers after `allow` and before any change; remove E2 in `SetRole(master)` (after `writeRole`, with the promote record) and `PromoteToMaster`.
 - [ ] **Step 3: Run** the Step 1 command → PASS; then `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestFormerReplica|TestEvidence|TestReleaseRole|TestResetReplica' -count=1 -timeout 9m` → PASS.
@@ -373,6 +400,9 @@ written.
 ### Task 3: Former-replica refusals (configure, setReadOnly, claimRole, Bootstrap)
 
 Spec 5.2, 5.4, 5.7 (test), 7 (third table), 13 bullets 1, 4, last.
+**Never weaker than today at its end:** the new refusals name `sudo dbpanel
+agent set-role master`, which exists today and from Task 2 also clears E2,
+so the exit works as typed (Task 4 only adds the P394 question).
 
 **Files:**
 - Create: `A/former_replica_rules.go`, `A/former_replica_rules_test.go`, `A/panel_commands_table_test.go`
@@ -380,7 +410,7 @@ Spec 5.2, 5.4, 5.7 (test), 7 (third table), 13 bullets 1, 4, last.
 - Test: `internal/panel/e2e_5b3d_test.go` (create)
 
 **Interfaces:**
-- Consumes: Task 2 `ReplicaEvidence`, `readEvidence`, `evidenceFilesLocked`.
+- Consumes: Task 2 `ReplicaEvidence`, `readEvidence`, `evidenceFilesLocked`, `evidenceFromSnapshot` (Bootstrap).
 - Produces:
   ```go
   func evidenceRefusal(ev ReplicaEvidence) *commands.ParamError // P392 (+ cause P392a/b/c), P392d form, P392e, P393
@@ -405,14 +435,16 @@ Spec 5.2, 5.4, 5.7 (test), 7 (third table), 13 bullets 1, 4, last.
   - `TestNoPanelCommandStopsPinnedMaster` (spec 5.7): every registered command sent with plausible params to a pinned, configured master on real mysqld; mysqld still answers after each.
   - Update every existing test that prepares a master from a former replica without root to run `SetRole(master)` first; list them in the report.
   Run `go test ./internal/agent/drivers/mysql/ -run 'TestConfigureMasterRefused|TestSetReadOnlyOffRefused|TestClaimRoleRereads|TestBootstrapNoMaster|TestStatusOpenNeedsRoot' -count=1 -timeout 9m` → FAIL.
-- [ ] **Step 2: Implement** `A/former_replica_rules.go`; handler checks after `allow` and before `configure`; `setReadOnly{off}` on `unassigned` passes `beforeOpen` running `readEvidence` on that connection; `claimRole(master)` re-reads `evidenceFilesLocked` under `p.mu`; Bootstrap master branch skips the pin on evidence.
+- [ ] **Step 2: Implement** `A/former_replica_rules.go`; handler checks after `allow` and before `configure`; `setReadOnly{off}` on `unassigned` passes `beforeOpen` running `readEvidence` on that connection; `claimRole(master)` re-reads `evidenceFilesLocked` under `p.mu`; Bootstrap master branch calls `evidenceFromSnapshot` and skips the pin on evidence.
 - [ ] **Step 3: Write `TestE2EHostileReleaseThenOpenRefused`** in `internal/panel/e2e_5b3d_test.go` (spec 13): raw agent commands to replica B (`stopReplica`, `resetReplica`, `releaseRole`, `configure{master}`, `setReadOnly{off}`): refused P392; only M writable. Variants: `monitor.configure` with a master hint; `dropDatabases` + `dumpFrom` from the pinned source; a hand-made replica without pin (E3 → P393, then E2 after reset → P392); E4 only (pins removed by root `set-role unassigned`).
 - [ ] **Step 4: Run** Step 1 command → PASS; `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestPanelCommandTable|TestNoPanelCommandStops' -count=1 -timeout 9m` → PASS; `flock <lock> go test ./internal/panel/ -run 'TestE2EHostileReleaseThenOpenRefused' -count=1 -timeout 9m` → PASS.
 - [ ] **Step 5:** `graphify update .`; commit `feat(agent): refuse to make a former replica master without root`.
 
 ### Task 4: `set-role master` with evidence (P394, P411, P412)
 
-Spec 5.3, 9 (P394, P411, P412), 13 bullet 3, N3.
+Spec 5.3, 9 (P394, P411, P412), 13 bullet 3, N3. **Never weaker than
+today at its end:** `set-role master` only gains a question (skipped by
+`--ya` as today) and its texts name no other exit.
 
 **Files:**
 - Create: `internal/agent/cli_setrole_evidence.go`, `internal/agent/cli_setrole_evidence_test.go`
@@ -438,10 +470,14 @@ Spec 5.3, 9 (P394, P411, P412), 13 bullet 3, N3.
 Spec 5.5, 5.6, 8 (last paragraph), 9 (P393 panel sentence, P395, P396,
 P397a), 13 e2e `TestE2EDetachThenPrepareMasterNeedsRoot`, 14 item 16 (first
 exit check). Row semantics are the one rule of spec 5.5 (referred to by 8).
+**Never weaker than today at its end:** P397a sends the operator to the
+Panduan section "Memakai bekas replika sebagai server mandiri", so that
+section's P397b rewrite ships in this task (F5); the row's exits (`set-role
+master`, **Siapkan master** again) work since Task 3.
 
 **Files:**
 - Create: `P/gate_former_replica.go`, `P/gate_former_replica_test.go`
-- Modify: `P/gate.go` (`gateRows[GatePrepareMaster]` `:301`, `rules` map `:362`), `P/prepare_master.go` (`masterConfigure` refusal display, for the P393 sentence), `W/replica_detail.html` (option **Lepas dan hentikan replikasi**), `W/panduan.html` and `README.md` ("Memperbaiki baris merah": P395, P396 rows only)
+- Modify: `P/gate.go` (`gateRows[GatePrepareMaster]` `:301`, `rules` map `:362`), `P/prepare_master.go` (`masterConfigure` refusal display, for the P393 sentence), `W/replica_detail.html` (option **Lepas dan hentikan replikasi**), `W/panduan.html` and `README.md` ("Memperbaiki baris merah": P395, P396 rows; "Memakai bekas replika sebagai server mandiri" `#bekas-replika-mandiri` / README `:6181`: P397b replaces the SQL, `SET PERSIST` kept only for agent 0.2.0 or older)
 - Test: `internal/panel/e2e_5b3d_test.go`
 
 **Interfaces:**
@@ -452,11 +488,12 @@ exit check). Row semantics are the one rule of spec 5.5 (referred to by 8).
   - kind `replica` without a reported pin, and kinds `channel`, `claimed`, `unreadable` → the `OpenNeedsRoot` text as is, with the agent label, no P395 wording;
   - older agent (`OpenNeedsRoot` nil): P395 with `sumber yang dipin <SourcePin>` only when the report carries a pin; no pin → no row (R-D3);
   - an unknown kind with a non-empty text → the agent-text branch (fail red, never green).
+  The agent text shown as is is runtime data, not a new `gate.go` constant, so `TestGuideCoversAllGateTexts` covers only P395 and P396 here.
 - Texts (spec section 9): P395, P396, P397a, panel sentence after P393.
 
 - [ ] **Step 1: Write `TestE2EDetachUnassignedCompletes`** (exit check for P393's panel sentence): a replica whose agent role is `unassigned` with a live channel; **Lepas replika** with **Lepas dan hentikan replikasi** finishes (job done, channel gone, E2 on disk). Run `flock <lock> go test ./internal/panel/ -run 'TestE2EDetachUnassignedCompletes' -count=1 -timeout 9m`. PASS → build the P393 sentence in Step 3; FAIL → do not build it, keep the test as `t.Skip` with the recorded reason, report.
-- [ ] **Step 2: Write failing tests**: `TestFormerReplicaRowRed` (each of the four kinds is red; `replica` with pin → P395 (+ P396 only for a connected master); `replica` without pin → agent text verbatim with the agent label; older agent with pin → P395, without pin → no row; unknown kind → red with the agent text), `TestFormerReplicaRowNeverP395ForUnreadable` (also `channel` and `claimed` with a pin reported: agent text, never P395), `TestReplicaDetailDetachTextP397a`, `TestPrepareMasterP393PanelSentence` (only while the server is a replica in the panel; only if Step 1 passed). Run `go test ./internal/panel/orchestrator/ ./internal/panel/web/ -run 'TestFormerReplicaRow|TestReplicaDetailDetach|TestPrepareMasterP393' -count=1` → FAIL.
-- [ ] **Step 3: Implement** the row, the template sentence, the P393 sentence; add P395 and P396 to Panduan and README "Memperbaiki baris merah".
+- [ ] **Step 2: Write failing tests**: `TestFormerReplicaRowRed` (each of the four kinds is red; `replica` with pin → P395 (+ P396 only for a connected master); `replica` without pin → agent text verbatim with the agent label; older agent with pin → P395, without pin → no row; unknown kind → red with the agent text), `TestFormerReplicaRowNeverP395ForUnreadable` (also `channel` and `claimed` with a pin reported: agent text, never P395), `TestReplicaDetailDetachTextP397a`, and either `TestPrepareMasterP393PanelSentence` (written only if Step 1 passed: the sentence only while the server is a replica in the panel) or, if Step 1 skipped, `TestPrepareMasterNoP393PanelSentence` (the P393 refusal is shown as the agent text alone, without the sentence) (F13). Run `go test ./internal/panel/orchestrator/ ./internal/panel/web/ -run 'TestFormerReplicaRow|TestReplicaDetailDetach|TestPrepareMaster(No)?P393' -count=1` → FAIL.
+- [ ] **Step 3: Implement** the row, the template sentence, the P393 sentence (only if Step 1 passed); add P395 and P396 to Panduan and README "Memperbaiki baris merah"; rewrite "Memakai bekas replika sebagai server mandiri" with P397b, after running its two commands on a trial mysqld under `flock <lock>`.
 - [ ] **Step 4: Write `TestE2EDetachThenPrepareMasterNeedsRoot`**: **Lepas replika** → **Siapkan master** gate red with P395 (and P396 while M is connected) → CLI `set-role master` via `nodeCLISeams` with `ya` (P394 printed) → **Siapkan master** done → **Buka kunci master** opens; the restart checks per U-D6.
 - [ ] **Step 5: Run** Step 2 command → PASS; `go test ./internal/panel/web/ -run 'TestGuide' -count=1` → PASS; `flock <lock> go test ./internal/panel/ -run 'TestE2EDetach' -count=1 -timeout 9m` → PASS; whole `./internal/panel/orchestrator/` and `./internal/panel/web/` once without `-race`, new tests with `-race`.
 - [ ] **Step 6:** `graphify update .`; commit `feat(panel): former-replica gate row and detach text`.
@@ -468,7 +505,8 @@ exit check). Row semantics are the one rule of spec 5.5 (referred to by 8).
 ### Task 6: AG2-4: used-nonce list caps
 
 Spec 10 (AG2-4), 9 (P407, P407b are used by Task 8, not here). Not gated by
-measurements.
+measurements. **Never weaker than today at its end:** cleanup can always
+record a nonce (8 MiB); no new text.
 
 **Files:**
 - Modify: `A/promote_files.go` (`maxUsedNoncesSize` `:438`, reader `:445`, `NonceUsed` `:469`, `addUsedNonce` `:495`), `A/hold.go` (`ClearHoldAndPromoting` `:187`)
@@ -493,12 +531,56 @@ measurements.
 
 ## Part B: candidate claim and lease lock (AG2-2, A1)
 
-Tasks 7–11 and 13–15 are dispatched only when Task 1 reports U-D1, U-D2,
-U-D14 and U-D15 as expected (Task 13/14 also U-D9). The order keeps every intermediate
-tree no weaker than today: the candidate learns the claim path (Task 8)
-before any master writes `-u` (Task 10); the lease guard exists (Task 9)
-before any lease is held; until Task 11 the old master's opening paths behave
-as today.
+**Order (changed by the pre-flight scan, F5).** Every exit an operator text
+names must work at the end of the task that makes the text reachable. The
+part B texts that name exits (P400–P404, P407b, P413–P418, P420–P424) all
+point at **Ulangi dari tahap ini** without a relock (panel, C2) and at
+`unlock-master` with a candidate lock (CLI). So the master switch to `-u` and
+`ClaimRule` (which makes them reachable) comes **last**, in Task 15, and
+everything before it is dormant: it acts only on a `-u` marker, a lock file
+with `ClaimRule`, `OpenedAt` or `OpenDone`, or a held claim, none of which
+exists in production before Task 15 (except where a task says otherwise and
+names why the tree stays no weaker).
+
+| Task | Version | Content | Was (before the scan) |
+|---|---|---|---|
+| 7 | 0.2.116 | `-u` form, lease and claim primitives | 7 |
+| 8 | 0.2.117 | candidate claim path | 8 |
+| 9 | 0.2.118 | lock file fields, lease guard, opening-order primitives and the standing-file rule (dormant) | 9 + the primitives of 11 |
+| 10 | 0.2.119 | leftover `-u` marker: retry, P418, lock refusals; owner of nobody-first and the backup-lock lookup | 14 |
+| 11 | 0.2.120 | CLI `unlock-master` with a candidate lock | 13 |
+| 12 | 0.2.121 | AG2-5 (P405) | 12 (unchanged) |
+| 13 | 0.2.122 | panel part B (claimed status, P403, P420, no relock), unit tests | 15 without its e2e |
+| 14 | 0.2.123 | `lockForPromote` preflight and lease (P415, P416a–c), still the 62-character marker and no `ClaimRule` | 10, first half |
+| 15 | 0.2.124 | activation: `-u`, `ClaimRule`, P408; every self-opening path (6.4 (a)–(d), P400–P402, P423, P424); all part B end-to-end tests | 10 second half + 11 + the e2e of 10, 11, 13, 14, 15 |
+
+Task numbers 7, 8, 9 and 12 keep their content; 10, 11, 13, 14, 15 changed.
+Task 1 (already running, text frozen) names tasks by the earlier numbers;
+the controller reads every task number in Task 1 through the "Was" column
+(old 10 → 14 and 15, old 11 → 15 with the primitives in 9, old 13 → 11, old
+14 → 10, old 15 → 13 and 15): Task 1's "Task 10 uses P408b" and "Task 11
+refuses with P400" mean Task 15, "P416b that Task 10 builds" means Task 14; its part B stop list (7, 8, 9, 10, 11, 13, 14, 15; 12
+continues) is still the same set; its U-D9 line is superseded by the rule
+below.
+
+**Stop rules (restated, F6).**
+- U-D1, U-D2, U-D14 or U-D15 fails (Task 1 Step 4): Tasks 7–11 and 13–15
+  are not dispatched; Task 12 and parts A and C continue; Task 18 covers only
+  the texts that are then reachable (below).
+- **U-D9 fails** (the lift path does not return within 12 s): Tasks 10, 11,
+  13, 14 and 15 are not dispatched, and the owner is asked whether the
+  always-working exit (P413 → P417) may rely on a different bound. Tasks 7–9
+  may already be merged: they are dormant (no `-u`, no `ClaimRule` is ever
+  written), so the tree is not weaker than today. Task 12 and parts A and C
+  continue.
+- When part B stops (either rule): Task 18's `TestGuideCoversClaimTexts`
+  and docs cover only P392–P397b, P405, P409 without its claim sentences
+  (the writer drops the sentences about the claim and asks the controller
+  for the wording if a sentence cannot simply be dropped), P410, P419; the
+  part B ids are listed in the report as not built.
+
+Gated by Task 1: Tasks 7–11 and 13–15 need U-D1, U-D2, U-D14 and U-D15;
+Tasks 10, 11, 13, 14, 15 also need U-D9.
 
 ### Task 7: `-u` marker form, lease and claim primitives
 
@@ -552,7 +634,7 @@ candidate's rules exactly as an unreadable one is today (P307).
   ```
 - Texts: P399 glosses (spec section 9): `kunci untuk server ini` (`-u`), `kunci versi lama untuk server ini` (62-character form); P307's new cause `kunci sewa master lama masih dipegang saat diperiksa terakhir` (used from Task 8).
 
-- [ ] **Step 1: Write failing tests**: `TestLockMarkerNameUShape` (64 characters, `-u` suffix, round trip with `Lease` true), `TestParseMarkerNameForms` (62-character → `Lease` false; `-u` → true; `-k`, uppercase hex, 7-digit boot → error), `TestLegacyRegexRejectsU`, `TestMarkerDescrGlossP399`, `TestLockFreeNullIsNotFree`, `TestOwnsLockNullIsFalse`, `TestUMarkerRefusedUntilClaimRules` (`ruleCheck` with a `-u` marker → the unreadable refusal, first and last form). Run `go test ./internal/agent/drivers/mysql/ -run 'TestLockMarkerNameU|TestParseMarkerNameForms|TestLegacyRegex|TestMarkerDescrGloss|TestLockFreeNull|TestOwnsLockNull|TestUMarkerRefused' -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 1: Write failing tests**: `TestLockMarkerNameUShape` (64 characters, `-u` suffix, round trip with `Lease` true), `TestParseMarkerNameForms` (62-character → `Lease` false; `-u` → true; `-k`, uppercase hex, 7-digit boot → error), `TestLegacyRegexRejectsU`, `TestMarkerDescrGlossP399`, `TestLockFreeNullIsNotFree`, `TestOwnsLockNullIsFalse`, `TestUMarkerRefusedUntilClaimRules` (`ruleCheck` with a `-u` marker → the unreadable refusal, first and last form; true only until Task 8, which replaces it, see there). Run `go test ./internal/agent/drivers/mysql/ -run 'TestLockMarkerNameU|TestParseMarkerNameForms|TestLegacyRegex|TestMarkerDescrGloss|TestLockFreeNull|TestOwnsLockNull|TestUMarkerRefused' -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement.**
 - [ ] **Step 3: Real mysqld tests**: `TestLeaseSessionReal` (take, `Holds` true, admin `KILL` → `Holds` false or error and the next statement fails, `Close` frees), `TestClaimSessionReal` (`dbpanel_repl` takes the claim; a second `openClaim` fails; `FinalRead` issues `IS_FREE_LOCK` before `SHOW GRANTS` and the flags (statement log through a wrapping driver); `RecheckBeforeOpen` fails on each of: claim not own, marker changed, a flag OFF). Run `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestLeaseSessionReal|TestClaimSessionReal|TestLockMarkerNameU|TestParseMarkerNameForms|TestLockFreeNull|TestOwnsLockNull|TestUMarkerRefused' -race -count=1 -timeout 9m` → PASS.
 - [ ] **Step 4:** `graphify update .`; commit `feat(agent): lease marker form and named-lock primitives`.
@@ -563,8 +645,12 @@ Spec 6.2 (all, including the single "Aturan pembukaan kandidat", line
 498–511, which the finishing rule and 6.9 refer to), 6.5 (candidate row), 7
 (candidate table), 6.9 (R209 after the lease is read free), 9 (P398, P407,
 P407b, P399, P421, P422), 10 (AG2-4 checks), 13 (claim bullets, C2, AG2-4). The 62-
-character first-opening rule is unchanged here (Task 10 switches it to P408
-together with the master's switch to `-u`).
+character first-opening rule is unchanged here (Task 15 switches it to P408
+together with the master's switch to `-u`). **Never weaker than today at its
+end:** no master writes `-u` before Task 15, so the claim path and its texts
+(P398, P407b, P421, P422) are unreachable until then; at Task 15's end every
+exit they name exists (`unlock-master` with a candidate lock: Task 11;
+**Ulangi** without relock or deadline: Task 13).
 
 **Files:**
 - Create: `A/promote_claim.go`, `A/promote_claim_test.go`
@@ -584,7 +670,7 @@ together with the master's switch to `-u`).
   // sendWriteOpening gains beforeOpen (step 8, right before the opening statement) and releases the claim only after it:
   func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, m Promoting, restore func(error) error, oc *openingClaim) error
   ```
-  Order on every planned path that meets a `-u` marker for this server (first opening, finishing, after a rekey): (1) initial read; cap check (`UsedNoncesAtCap`: P407 while `LeaseFree` is false, P407b when true); (2) the candidate's own open sign (unchanged); (3) pre-claim check = today's last read, the 2-minute margin applied only while the lease is held (lease free: `lockBy` may be nil or past); (4) claim; (5) wait for the lease (`IS_FREE_LOCK` every `claimPollEvery`, ≤ 20 s; NULL or error = not free; timeout reads `IS_USED_LOCK` of the lease for P398c's id); (6) `FinalRead` on the claim session, lease free before marker and flags, no margin check, P306 on a changed GTID set; (7) promote record (cap re-checked: P407b); (8) `recheck` after the record write and again right before the opening statement; opening statement; then `release`. Every failure in 4–8: no opening, `restore`, P398 with cause P398a–P398f. Paths with a 62-character marker, or none, or emergency pass `oc == nil` and behave as today.
+  Order on every planned path that meets a `-u` marker for this server (first opening, finishing, after a rekey): (1) initial read; cap check (`UsedNoncesAtCap`: P407 while `LeaseFree` is false, P407b when true); (2) the candidate's own open sign (unchanged); (3) pre-claim check = today's last read, the 2-minute margin applied only while the lease is held (lease free: `lockBy` may be nil or past); (4) claim; (5) wait for the lease (`WaitLeaseFree`: `IS_FREE_LOCK` every `claimPollEvery`, ≤ 20 s; NULL or error = not free; P398c's id is `WaitLeaseFree`'s `lastHolder`, no second read); (6) `FinalRead` on the claim session, lease free before marker and flags, no margin check, P306 on a changed GTID set; (7) promote record (cap re-checked: P407b); (8) `recheck`, called at exactly two sites: once in `claimForOpening`'s caller right after the record write of step 7 returns, and once as the `beforeOpen` hook of `sendWriteOpening` right before the opening statement; opening statement; then `release`. Every failure in 4–8: no opening, `restore`, P398 with cause P398a–P398f. Paths with a 62-character marker, or none, or emergency pass `oc == nil` and behave as today.
 - Texts (spec section 9): P398 and causes P398a–P398f, P407, P407b, P307 cause, P421, P422.
 - **R209 after the lease is read free (spec 6.9).** A text is "after the lease is read free" when it is returned from step 6 (`FinalRead`, whose first read found the lease free) or later (7, 8). Such texts must not promise that the panel opens M:
   - P370 (`textBootChangedLast`) returned there becomes **P421**, verbatim, with its **own** exit sentences and **without** P422 (**Ulangi** is always refused in that state, spec Mn4); before the lease is read free it stays P370;
@@ -599,39 +685,44 @@ together with the master's switch to `-u`).
   - `TestClaimReleasedOnlyAfterOpenStatement`.
   - `TestLeaseFreeSkipsMarginCheck` (C2): lease free with `lockBy` nil or past → passes; lease held with `lockBy` under 2 minutes → refused before any claim.
   - `TestCapFullBeforeClaim` (N4): P407 with lease held, P407b with lease free, list grows between 3 and 7 → P407b; no claim taken in the first two.
-  - `TestFinishingRuleUViaClaim`, `TestRekeyContinuesWithClaim`, `TestClaimOrderEveryOpeningPath` (`openWrites`, `openOwnWrites`, `openNoChannel` each go through the claim on `-u`), `Test62CharFirstOpeningUnchanged`.
+  - `TestFinishingRuleUViaClaim`, `TestRekeyContinuesWithClaim`, `TestClaimOrderEveryOpeningPath` (`openWrites`, `openOwnWrites`, `openNoChannel` each go through the claim on `-u`), `Test62CharFirstOpeningUnchanged` (true until Task 15, which replaces it).
+  - **Retired here (F2):** Task 7's `TestUMarkerRefusedUntilClaimRules` becomes false in this task (a `-u` marker now goes through the claim); delete it and keep its coverage in `TestFinishingRuleUViaClaim` and `TestClaimStepOrder`; say so in the report.
   - `TestAfterLeaseFreeTextsNoPanelUnlockPromise` (spec 6.9 R209): every text that can be returned from step 6 on contains neither `panel membuka` nor `Buka kunci promote`, and each one that names an exit names P422's (P421 excepted: its own exits); texts from steps 4 and 5 are byte-identical to today's (P398 + `restore` sentence).
   - `TestBootChangedAfterLeaseFreeP421`: boot time changed, seen in `FinalRead` after the lease read free → P421 verbatim, not followed by P422, no opening, `restore`; the same change seen in the pre-claim check (step 3) → P370 as today.
   - `TestMarkerAbsentNeverAfterClaim`: a fake old master that drops the marker after the claim yields P398a (or P398f at step 8), never P385.
-  Run `go test ./internal/agent/drivers/mysql/ -run 'TestClaim|TestRecheckFails|TestLeaseFreeSkips|TestCapFull|TestFinishingRuleU|TestRekeyContinues|Test62CharFirst|TestAfterLeaseFreeTexts|TestBootChangedAfterLeaseFree|TestMarkerAbsentNever' -count=1 -timeout 9m` → FAIL.
+  Run `go test ./internal/agent/drivers/mysql/ -run 'TestClaim(StepOrder|HeldByOther|TakeError|WaitTimeout|NobodyMidway|NonceChanged|SessionDropped|ReleasedOnlyAfter|OrderEveryOpeningPath)|TestRecheckFails|TestLeaseFreeSkips|TestCapFull|TestFinishingRuleU|TestRekeyContinues|Test62CharFirst|TestAfterLeaseFreeTexts|TestBootChangedAfterLeaseFree|TestMarkerAbsentNever' -count=1 -timeout 9m` → FAIL (anchored so no real-mysqld test runs without the flock).
 - [ ] **Step 2: Implement** `A/promote_claim.go` and the call sites.
-- [ ] **Step 3: Real mysqld test** `TestClaimAgainstRealOldMaster`: the test plays the old master (writes a `-u` marker for the candidate through `markPromote`, holds the lease on an admin session, locks); the candidate's promote waits; the test releases the lease; the candidate opens; the claim is free after the opening; with the lease never released the candidate cancels P398 after 20 s and stays a replica. Run `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestClaimAgainstRealOldMaster|TestClaim|TestRecheckFails|TestLeaseFreeSkips|TestCapFull|TestFinishingRuleU|TestRekeyContinues|Test62CharFirst|TestAfterLeaseFreeTexts|TestBootChangedAfterLeaseFree|TestMarkerAbsentNever' -race -count=1 -timeout 9m` → PASS; then `flock <lock> go test ./internal/panel/ -run 'TestE2EPromotePlanned$|TestE2EMarkerVariant1' -count=1 -timeout 9m` → PASS (62-character path unchanged).
+- [ ] **Step 3: Real mysqld test** `TestClaimAgainstRealOldMaster`: the test plays the old master (writes a `-u` marker for the candidate through `markPromote`, holds the lease on an admin session, locks); the candidate's promote waits; the test releases the lease; the candidate opens; the claim is free after the opening; with the lease never released the candidate cancels P398 after 20 s and stays a replica. Run `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestClaimAgainstRealOldMaster|TestClaimSessionReal|TestClaim|TestRecheckFails|TestLeaseFreeSkips|TestCapFull|TestFinishingRuleU|TestRekeyContinues|Test62CharFirst|TestAfterLeaseFreeTexts|TestBootChangedAfterLeaseFree|TestMarkerAbsentNever' -race -count=1 -timeout 9m` → PASS; then `flock <lock> go test ./internal/panel/ -run 'TestE2EPromotePlanned$|TestE2EMarkerVariant1' -count=1 -timeout 9m` → PASS (62-character path unchanged).
 - [ ] **Step 4:** `graphify update .`; commit `feat(agent): candidate claims the old master before opening writes`.
 
-### Task 9: Lock file claim fields, lease guard, start settle, bounded re-lock
+### Task 9: Lock file fields, lease guard, opening-order primitives, standing-file rule (dormant)
 
-Spec 6.1 (lock file fields, including `OpenedAt` and `OpenDone`), 6.3 (lease guard, bounded
-re-lock, honest price), 6.5 (guard row), 8 (`PromoteLockClaimed`), 12
-(U-D10), 13 (lease bullets, re-lock bullet). Nothing writes `ClaimRule` or
-`OpenedAt` yet; tests write lock files directly. No behaviour change for
-locks written today. The `OpenedAt`/`OpenDone` rules of `ensureLocked`,
-`GuardTick` and the start settle land in Task 11, in the same commit as the
-first write of either field.
+Spec 6.1 (lock file fields: `ClaimRule`, `LeaseConn`, `LeaseStart`,
+`OpenedAt`, `OpenDone`, `Claimed*`), 6.3 (lease guard, bounded re-lock,
+honest price), 6.4 ("Urutan pembukaan" steps as primitives, what the guard
+and `ensureLocked` do with a standing file, "Sewa hilang"), 6.5 (guard row),
+8 (`PromoteLockClaimed`), 12 (U-D10, U-D16), 13 (lease bullets, re-lock
+bullet), 18 (re-check 4 I1, Mn1, Mn2; re-check 5 Mn-b). **Never weaker than
+today at its end:** nothing writes `ClaimRule`, `OpenedAt` or `OpenDone`
+yet, so the lease guard and the standing-file rule never act on a
+production lock file; the only behaviour change is the bounded re-lock
+(`lock_wait_timeout = 2`), which retries the next round instead of waiting
+without a bound. Tests write lock files directly.
 
 **Files:**
-- Create: `A/promote_lease_guard.go`, `A/promote_lease_guard_test.go`
-- Modify: `A/promote_files.go` (`PromoteLock` `:118`, `lockJSON` `:152`, `writeLockFile`, `ReadLock`, `flockLock` `:568`), `A/promote_lock.go` (`ensureLocked` `:1092`), `A/driver.go` (start, next to `settleLeftOpenAtStart` `:253`; lease fields), `A/status.go`, `internal/proto/mysql.go`, `internal/agent/monitor/monitor.go` (run beside `RunEvents`, `:393-401`)
+- Create: `A/promote_lease_guard.go`, `A/promote_lease_guard_test.go`, `A/promote_opening.go`, `A/promote_opening_test.go`
+- Modify: `A/promote_files.go` (`PromoteLock` `:118`, `lockJSON` `:152`, `writeLockFile`, `ReadLock`, `flockLock` `:568`), `A/promote_lock.go` (`GuardTick` `:978`, `ensureLocked` `:1092`), `A/driver.go` (start, next to `settleLeftOpenAtStart` `:253`; lease fields), `A/status.go`, `internal/proto/mysql.go`, `internal/agent/monitor/monitor.go` (run beside `RunEvents`, `:393-401`)
 
 **Interfaces:**
-- Consumes: Task 7 `leaseSession`, `lockHolder`, `holderAccount`, `claimLockName`.
+- Consumes: Task 7 `leaseSession`, `lockHolder`, `holderAccount`, `ownsLock`, `claimLockName`.
 - Produces:
   ```go
   // PromoteLock gains (json omitempty; an older file reads ClaimRule 0):
   ClaimRule   int
   LeaseConn   uint64
   LeaseStart  time.Time // MySQL start time (NOW() - Uptime) when the lease was taken; texts and CLI only, never an agent decision (spec 6.1, Mn-b)
-  OpenedAt    time.Time // spec 6.1/6.4: "opening started", written under the flock before OpenWrites (Task 11, Task 13); proves nothing
-  OpenDone    time.Time // spec 6.1/6.4: written only after OpenWrites succeeded; the only field that changes the guard's behaviour
+  OpenedAt    time.Time // "opening started", written under the flock before OpenWrites; proves nothing
+  OpenDone    time.Time // written only after OpenWrites succeeded; the only field that changes the guard's behaviour
   Claimed     bool
   ClaimedAt   time.Time
   ClaimCause  string // claimCauseClaimed | claimCauseLeaseLost | claimCauseRestart
@@ -643,13 +734,26 @@ first write of either field.
   )
   func (p *Pins) tryFlockLock() (unlock func(), ok bool, err error) // never waits
   func (p *Pins) markClaimedLocked(nonce, cause, holder string, at time.Time) (changed bool, err error) // caller holds the flock; nonce must match the file
+  func (p *Pins) setOpenedAtLocked(nonce string, at time.Time) error  // caller holds the flock; atomic write + fsync; nonce must match
+  func (p *Pins) setOpenDoneLocked(nonce string, at time.Time) error  // same; callers call it only after OpenWrites returned nil
+  func (p *Pins) clearOpenedAtLocked(nonce string) error
+  // exported for the CLI (another process; it takes the flock itself), consumed by Task 11:
+  func (p *Pins) LockFlockCLI() (unlock func(), err error)            // the export of flockLock the CLI already relies on (R213 order); if the CLI has its own flock helper today, this is that helper, not a second one
+  func (p *Pins) SetOpenedAtCLI(l PromoteLock, at time.Time) error    // = setOpenedAtLocked(l.Nonce, at); caller holds LockFlockCLI
+  func (p *Pins) SetOpenDoneCLI(l PromoteLock, at time.Time) error
+  func (p *Pins) ClearOpenedAtCLI(l PromoteLock) error
   // Driver
   func (d *Driver) setLease(s *leaseSession)      // d.leaseMu only
   func (d *Driver) leaseFor(nonce string) *leaseSession
   func (d *Driver) dropLease()                    // Close and forget
+  func (d *Driver) keepLeaseUntilNobody(nonce string) // the lease stays held after the lock file is gone, until nobody is written
+  func (d *Driver) leaseKeptForNobody() (nonce string, ok bool)
+  func (d *Driver) leaseReallyGone(ctx context.Context, l PromoteLock) bool // live lease session only: no session, failed ping, or IS_USED_LOCK(lease) = CONNECTION_ID() not 1 on it (NULL, error) → true; never reads l.LeaseConn
   func (d *Driver) RunLeaseGuard(ctx context.Context)
   func (d *Driver) leaseTick(ctx context.Context) error
   func (d *Driver) settleLeaseAtStart() error     // ClaimRule && !Claimed → Claimed, cause claimCauseRestart; runs before the monitor starts
+  func (d *Driver) finishOpening(ctx context.Context, db *sql.DB, l PromoteLock) error // spec 6.4 steps 4–6 only, never OpenWrites: nobody (no lift), remove the file whatever nobody did, release the lease only if nobody is written (else keepLeaseUntilNobody)
+  func (d *Driver) settleOpening(ctx context.Context, db *sql.DB, l PromoteLock) (finished bool, err error) // the standing-file rule; first thing in ensureLocked, GuardTick and the start settle, under the flock
   var leaseGuardEvery = 250 * time.Millisecond   // U-D4 fallback 1 s
   const leasePingEvery = 10 * time.Second
   // monitor
@@ -658,117 +762,120 @@ first write of either field.
   PromoteLockClaimed    *bool  `json:"promote_lock_claimed,omitempty"`     // nil: no candidate lock with ClaimRule, or not reported
   PromoteLockClaimedWhy string `json:"promote_lock_claimed_why,omitempty"` // set with PromoteLockClaimed true: P400's second %s, built by the agent from ClaimCause, ClaimHolder, ClaimedAt (the panel's P420 needs it; not a spec field, an implementation detail of "seperti %s kedua P400")
   ```
-  `leaseTick`: lock file gone or another nonce → `dropLease` (Task 11 adds the one exception: a lease kept because `nobody` is not yet written); claim free → nothing; claim held → `tryFlockLock` (busy: next round), re-read the file (same nonce as at the round's start, else stop), `markClaimedLocked(claimCauseClaimed, holder)`, then `RELEASE_LOCK` on the lease session and close it. Ping fails → lease lost; `Claimed` with `claimCauseLeaseLost` once the flock is had. Never `promoteMu`, never a write to MySQL, never retakes a lease. Read errors through `warnLimited`. `ensureLocked` runs `LockWrites` with `SET SESSION lock_wait_timeout = 2` on its connection (U-D10 fallback: 5 s context and `KILL QUERY` of its own id).
-
-- [ ] **Step 1: Write failing tests**: `TestLockFileClaimFieldsRoundTrip` (every new field including `OpenedAt` and `OpenDone`), `TestOldLockFileReadsClaimRuleZero`, `TestLeaseTickClaimHeldMarksClaimedThenReleases` (file written before `RELEASE_LOCK`), `TestLeaseTickFlockBusySkips` (returns in < 50 ms), `TestLeaseTickNonceChangedStops`, `TestLeaseTickLockGoneDropsLease`, `TestLeasePingFailureMarksClaimed`, `TestSettleLeaseAtStartMarksRestart`, `TestLeaseNeverRetaken`, `TestLeaseGuardWritesNoSQL` (statement log: only `IS_USED_LOCK`, `PROCESSLIST` read, ping, `RELEASE_LOCK`), `TestLeaseGuardIgnoresPromoteMu` (test holds `promoteMu`; tick still marks), `TestStatusPromoteLockClaimed` (bool and why for each of the three causes), `TestLeaseReleasedWithin20sUnderFlockContention` (Review Focus 1: a goroutine takes and releases the flock in 2 s holds with 10 ms gaps; claim held; `Claimed` and release within 20 s across 10 runs), `TestNoOpenBeforeStartSettle` (Review Focus 2: a lock file with `ClaimRule` 1, unclaimed, deadline past; driver start then the first `GuardTick`: no `OpenWrites` sent, file `Claimed` with `claimCauseRestart`). Run `go test ./internal/agent/drivers/mysql/ ./internal/agent/monitor/ -run 'TestLockFileClaim|TestOldLockFile|TestLeaseTick|TestLeasePing|TestSettleLease|TestLeaseNever|TestLeaseGuard|TestStatusPromoteLockClaimed|TestLeaseReleasedWithin|TestNoOpenBeforeStartSettle' -count=1 -timeout 9m` → FAIL.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Real mysqld test** `TestEnsureLockedBoundedWait`: a SUPER session holds an open transaction; `ensureLocked` returns within 3 s with an error, `promoteMu` is not held longer than about 2 s, and the next round locks once the transaction ends. Run `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestEnsureLockedBoundedWait|TestLeaseTick|TestLeaseReleasedWithin|TestNoOpenBeforeStartSettle|TestGuardTick' -race -count=1 -timeout 9m` → PASS.
-- [ ] **Step 4:** `graphify update .`; commit `feat(agent): lease guard and claim fields on the promote lock`.
-
-### Task 10: `lockForPromote` takes the lease and writes `-u` (P415, P416, P408)
-
-Spec 6.1 (marker form), 6.3 (`lockForPromote`/`takeLock`), 6.6, 9 (P408,
-P415, P416a–c), 13 (sewa bullets), D16 (P408 check). From this task the
-master writes only `-u`; the candidate refuses a 62-character first opening
-with P408 in the same commit, so no tree has a `-u` master and a candidate
-that opens on 62 characters without a claim. The opening paths still behave
-as today until Task 11 (same as today: the master reads its candidate before
-opening).
-
-**Files:**
-- Modify: `A/promote_lock.go` (`takeLock` `:338`, `writeLockMarker` `:1656`, `firstLockFailed` `:394`), `A/promote_marker_rules.go` (`firstOpeningCheck`, `finishingVerdict`)
-- Test: `A/promote_lock_lease_test.go` (create), `internal/panel/e2e_5b3d_test.go`
-
-**Interfaces:**
-- Consumes: Task 7 `openLease`, `lockMarkerNameU`, `lockFree`, `lockHolder`, `holderAccount`; Task 9 `PromoteLock` fields, `setLease`, `dropLease`.
-- Produces:
-  ```go
-  const textLockRefusedHead = "master ini tidak dikunci dan tetap bisa ditulis; promote dibatalkan: " // P416 prefix
-  func (d *Driver) lockPreflight(ctx context.Context, db *sql.DB) *commands.ParamError // inside the flock: claim free (P416a), persisted_globals_load ON (P416b)
-  func textLeaseNotTaken(cause string) string                                          // P415
-  ```
-  Inside the one flock hold of `WriteLockIfNoneMarked`, in the `mark` callback: `lockPreflight` → a `-u` left without a lock file is replaced as 5b-3c replaces markers (failure: P416c with the backup-lock suffix when `performance_schema` shows a holder) → nonce → `openLease` (failure: P415) → `-u` marker; then the lock file with `ClaimRule: 1`, `LeaseConn`, `LeaseStart` (`SELECT NOW() - INTERVAL VARIABLE_VALUE SECOND FROM performance_schema.global_status WHERE VARIABLE_NAME='Uptime'` on the lease session, or the equivalent); then `LockWrites`. On failure after the lease: undo as today, lock file absent, **then** `dropLease` (m6). Every refusal above is `bad_params` (`lockStandsError` or `ParamError`) before anything is locked. Candidate: a 62-character marker → first opening refused P408; finishing with a live record of the same nonce accepted.
-- Texts (spec section 9): P415, P416 prefix and P416a–c, P408 (if Task 1's reinstall check failed, **P408b** in its place; P408 is then never printed).
-
-- [ ] **Step 1: Write failing tests**: `TestLockForPromoteClaimHeldP416a` (MySQL writable, no lock file, no lease, no marker change), `TestLockForPromotePersistedOffP416b`, `TestLockForPromoteLeftoverUReplaced` and `…ReplaceFailsP416c` (with and without backup-lock suffix), `TestLockForPromoteLeaseTakenP415` (seam for `newLockNonce`; another session holds `dbp-sewa-<n>`), `TestLeaseBeforeMarkerAndLockWrites` (statement order: claim check, `persisted_globals_load`, `GET_LOCK` lease, GRANT `-u`, lock file, `LockWrites`), `TestLockFailureClosesLeaseLast` (m6), `TestCandidateRefuses62FirstOpeningP408`, `TestFinishing62WithNonceAccepted`. Run `go test ./internal/agent/drivers/mysql/ -run 'TestLockForPromote|TestLeaseBeforeMarker|TestLockFailureCloses|TestCandidateRefuses62|TestFinishing62' -count=1 -timeout 9m` → FAIL.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: E2E tests** in `internal/panel/e2e_5b3d_test.go`: `TestE2ELockRefusedWhileClaimHeld` (a `dbpanel_repl` session holds the claim before promote: refused P416a, M writable, no lock file, no lease), `TestE2ELockFailureReleasesLease` (`LockWrites` fails after the lease: no lock file, lease free, M writable), `TestE2EMixedOldMarkerRefused` (62-character marker on M: P408; a 5b-3c candidate simulated with the old parser refuses `-u`).
-- [ ] **Step 4: Run** Step 1 command → PASS; `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestLockForPromoteReal|TestMarkPromoteReal|TestGuardTick' -race -count=1 -timeout 9m` → PASS; `flock <lock> go test ./internal/panel/ -run 'TestE2ELockRefusedWhileClaimHeld|TestE2ELockFailureReleasesLease|TestE2EMixedOldMarkerRefused|TestE2EPromotePlanned$' -count=1 -timeout 9m` → PASS (the normal planned promote now goes through claim and lease).
-- [ ] **Step 5:** `graphify update .`; commit `feat(agent): promote lock holds a lease and writes the -u marker`.
-
-### Task 11: Every self-opening path on the old master (6.4 (a)–(d), P400–P402)
-
-Spec 6.1 (`OpenedAt`, `OpenDone`), 6.3 (last two bullets), 6.4 (paths 1, 2,
-3, 5, 6, rules (a)–(d), "Urutan pembukaan", what the guard and
-`ensureLocked` do with a standing file, the crash table), 6.5, 7 (old master
-table), 9 (P400, P401, P402), 12 (U-D14, U-D16), 13 (opening paths), 15
-mistakes 5 and 6, 18 (planner question 3 and re-check 4 I1, Mn1, Mn2, Mn5:
-**safety behaviour changed**).
-
-**Files:**
-- Create: `A/promote_claim_gate.go`, `A/promote_claim_gate_test.go`
-- Modify: `A/promote_unlock_sign.go` (`openUnderSign` `:182`, `openAndRemove` `:241`, `markNobodyAfterOpen` `:277`), `A/promote_lock.go` (`unlockOpenRefusal` `:843`, `GuardTick` `:978`, `ensureLocked` `:1092`, `guardOpenResult` `:1321`), `A/promote_lease_guard.go` (`leaseTick`, `settleLeaseAtStart`), `A/promote_files.go` (lock-file writer: `OpenedAt`/`OpenDone` set and cleared atomically with fsync), `A/configure.go` (`mysql.setReadOnly` handler: a candidate lock at any role)
-- Test: `internal/panel/e2e_5b3d_test.go`
-
-**Interfaces:**
-- Consumes: Task 9 `leaseFor`, `dropLease`, `markClaimedLocked`, `PromoteLock` fields; Task 7 `lockHolder`, `holderAccount`, `ownsLock`.
-- Produces:
-  ```go
-  func (d *Driver) claimGate(ctx context.Context, db *sql.DB, l PromoteLock) error // under the flock: (a) ClaimRule 0 → P401; (b) Claimed or no live lease in this process → write Claimed if not yet, P400; (c) claim held → write Claimed (holder), drop lease, P402; read error → P402 unreadable form (lease kept)
-  func textLeaseGone(candUUID, why string) string // P400; why = "diklaim sambungan %s pada %s" | "sesi sewa terputus pada %s" | "agent menyala ulang pada %s"
-  func textOldAgentLock(key string) string        // P401
-  func textClaimHeld(id, account string) string   // P402 held form + P400 exit sentence from "Untuk menuntaskan …"
-  func textClaimUnread(cause string, noRepl bool) string // P402 unreadable form (+ m5 sentence)
-  func (p *Pins) setOpenedAtLocked(nonce string, at time.Time) error // caller holds the flock; atomic write + fsync; nonce must match
-  func (p *Pins) setOpenDoneLocked(nonce string, at time.Time) error  // same; called only after OpenWrites returned nil
-  func (p *Pins) clearOpenedAtLocked(nonce string) error
-  func (d *Driver) finishOpening(ctx context.Context, db *sql.DB, l PromoteLock) error // steps 4–6 only, never OpenWrites: nobody (no lift), remove the file whatever nobody did, release the lease only if nobody is written
-  func (d *Driver) settleOpening(ctx context.Context, db *sql.DB, l PromoteLock) (finished bool, err error) // the standing-file rule below; first thing in ensureLocked, GuardTick and the start settle
-  func (d *Driver) leaseReallyGone(ctx context.Context, l PromoteLock) bool // from the live lease session only: no session, failed ping, or IS_USED_LOCK(lease) = CONNECTION_ID() not 1 on it (NULL, error) → true; never reads l.LeaseConn
-  func textOpenedAtUnwritable(err error) string // P423
-  func textOpenDoneUnwritable(err error) string // P424
-  var openCrashHook func(point string) // test seam: "before1", "after1", "mid2", "after2", "after3", "after5"; nil in production
-  // Driver: a lease kept after the file is gone because nobody is not yet written
-  func (d *Driver) keepLeaseUntilNobody(nonce string)
-  func (d *Driver) leaseKeptForNobody() (nonce string, ok bool)
-  ```
-  `openAndRemove`, inside the one flock hold: after the re-read, `claimGate`; then (d) (today's candidate read, listed replicas, the candidate's open sign, AG-4). Then the **opening order** of spec 6.4, the only one:
-  1. `setOpenedAtLocked` (atomic, fsync); failure → stop before `OpenWrites`, nothing changed, M stays locked, **P423** (the job fails);
-  2. `ownsLock(lease conn, lease name)` must be 1 on the lease session (U-D14; NULL, error or 0 → nothing opened, `OpenedAt` cleared, `Claimed` with `sesi sewa putus`, P400); then `OpenWrites` on the lease session's connection only; `OpenWrites` error → no `OpenDone`, `OpenedAt` cleared, the standing-file rule below applies;
-  3. `setOpenDoneLocked` (atomic, fsync), only after `OpenWrites` returned nil; failure → continue with 4 and 5 (removing the file still works on a full disk; with no file nothing can be relocked); if the removal in 5 **also** fails → this path runs `LockWrites` itself (bounded, as `ensureLocked`), reports no success, returns **P424**, and a lease it holds stays held (back to the state before the opening);
-  4. `dbp-nobody` without a lift;
-  5. remove the lock file **whatever step 4 did**; only now is the panel job's step reported done;
-  6. release the lease **only if `nobody` was written**; otherwise `keepLeaseUntilNobody(nonce)`: the lease stays held (Task 14 retries `nobody` every 30 s and then releases it; until Task 14 it stays held until the agent stops, which is only stricter).
-  `leaseTick`: lock file gone and `leaseKeptForNobody()` names this lease → keep it (spec 6.4 CLI step 5: the agent closes the lease when the file is gone **unless the marker is still `-u`**).
-  **Standing-file rule** (`settleOpening`, run first by `ensureLocked`, by `GuardTick` and by the start settle, under the flock):
+  `leaseTick` acts only on a lease this process holds: lock file gone or another nonce → `dropLease` (for any lock file, so Task 14's lease on a file without `ClaimRule` is freed with the file), except when `leaseKeptForNobody()` names this lease (spec 6.4 CLI step 5: the agent closes the lease when the file is gone **unless the marker is still `-u`**); the claim checks below run only for a lock file with `ClaimRule` 1: claim free → nothing; claim held → `tryFlockLock` (busy: next round), re-read the file (same nonce as at the round's start, else stop), `markClaimedLocked(claimCauseClaimed, holder)`, then `RELEASE_LOCK` on the lease session and close it. Ping fails → lease lost; `Claimed` with `claimCauseLeaseLost` once the flock is had. Never `promoteMu`, never a write to MySQL, never retakes a lease. Read errors through `warnLimited`. `ensureLocked` runs `LockWrites` with `SET SESSION lock_wait_timeout = 2` on its connection (U-D10 fallback: 5 s context and `KILL QUERY` of its own id).
+  **Standing-file rule** (`settleOpening`, spec 6.4, safety behaviour changed in revisions 6–8):
   - `OpenDone` set → this path opened M: never `LockWrites`, whatever `read_only` reads (also when someone turned it ON by hand); `finishOpening` (steps 4–6, no new `OpenWrites`);
-  - `OpenDone` absent, with or without `OpenedAt` → "not opened by this path": `clearOpenedAtLocked`, then today's 5b-3c behaviour unchanged (`read_only` OFF → the bounded re-lock; the quarantine branch still runs when the candidate reads writable). Safe also when M was opened outside the agent after the candidate opened;
-  - `Claimed` (with P400) only when `leaseReallyGone` (live session only, never the stored `LeaseConn`, Mn-b); while this agent still holds the lease (e.g. the CLI died mid-way), the lock is back to "not claimed" with today's 5b-3c texts and the panel button still works (Mn1).
-  Refused (a)–(c): the guard still runs its quarantine branch when the candidate reads writable. `mysql.setReadOnly{off}` with a candidate lock file at any role: no `ClaimRule` → P401, claimed → P400, claim held → P402, otherwise the existing `lockRefusal(l)`.
-- Texts (spec section 9): P400, P401, P402 both forms, P423, P424.
+  - `OpenDone` absent, with or without `OpenedAt` → "not opened by this path": `clearOpenedAtLocked`, then today's 5b-3c behaviour unchanged (`read_only` OFF → the bounded re-lock; the quarantine branch still runs when the candidate reads writable);
+  - for a lock file with `ClaimRule` 1: `Claimed` (with P400 in the log and status) only when `leaseReallyGone`; while this agent still holds the lease (e.g. the CLI died mid-way) the lock is "not claimed" with today's 5b-3c texts and the panel button still works (Mn1). A lock file without `ClaimRule` is never marked `Claimed` by this rule (Task 15's `claimGate` (a) handles it).
+  The opening paths that write `OpenedAt`/`OpenDone` are Task 11 (CLI) and Task 15 (agent).
 
-- [ ] **Step 1: Write failing tests**: `TestOpenPathClaimChecksInsideFlock` (spec mistake 5: a hook takes the claim between the candidate read and `OpenWrites` → P402, nothing opened), `TestOpenPathNoClaimRuleP401`, `TestOpenPathClaimedP400` (each `why` verbatim), `TestOpenPathLeaseConnDroppedNoOpen` (lease conn killed → the opening statement fails, nothing open; next attempt P400), `TestOpenPathReconnectCaught` (fake conn whose ownership check is 0 → P400, U-D14), `TestOpenWritesOnlyOnLeaseConn` (spec mistake 6), `TestOpenOrderOpenedAtWritesDoneNobodyFileLease` (statement and file-write log: `OpenedAt` fsynced before the ownership check and `OpenWrites`; `OpenDone` fsynced after `OpenWrites`; then `nobody`; then file removed; then `RELEASE_LOCK` of the lease; the job's step reported done only after the removal), `TestOpenWritesFailsNoOpenDone`, `TestOpenedAtUnwritableP423` (read-only file seam: no `OpenWrites` statement, M locked, P423 verbatim), `TestOpenDoneUnwritableStillFinishes` (`nobody` written, file removed, job done, no relock), `TestOpenDoneAndRemoveFailP424` (`LockWrites` by the path itself, P424 verbatim, lease still held, job not done), `TestOpenNobodyFailsFileRemovedLeaseKept` (`nobody` fails: file removed anyway, lease still held, `leaseTick` with the file gone keeps it), `TestEnsureLockedNeverRelocksOpenDone` (file with `OpenDone`; `read_only` OFF and, variant, ON by hand: no `LockWrites` statement; `nobody` written, file removed), `TestEnsureLockedOpenedAtWithoutDoneRelocks` (`OpenedAt` without `OpenDone`, `read_only` OFF: `OpenedAt` cleared, bounded re-lock as 5b-3c, quarantine branch still runs when the candidate reads writable), `TestClaimedOnlyWhenLeaseReallyGone` (lease still held by this agent → not `Claimed`, 5b-3c text; no session, failed ping, `IS_USED_LOCK` another id, NULL or error → `Claimed`, P400; a lock file whose `LeaseConn` equals a live unrelated connection's id after a MySQL restart → still `Claimed`: the stored id is never read for the decision), `TestGuardTickHonoursOpenDone`, `TestGuardQuarantinesWhenRefusedAndCandidateWritable`, `TestSetReadOnlyOffAnyRoleUnderCandidateLock` (master, unassigned, replica), `TestP402UnreadableNoRepl` (m5), `TestClaimBlipLeavesMasterSelfOpenable` (Review Focus 3, real mysqld: lease guard paused by a hook, a `dbpanel_repl` session takes and drops the claim; then `mysql.unlockPromote` opens M through the lease session; variant with the guard running: `Claimed`, P400, M stays locked). Run `go test ./internal/agent/drivers/mysql/ -run 'TestOpenPath|TestOpenWritesOnly|TestOpenOrder|TestOpenWritesFails|TestOpenedAtUnwritable|TestOpenDoneUnwritable|TestOpenDoneAndRemove|TestOpenNobodyFails|TestOpenedAt|TestEnsureLockedNeverRelocks|TestEnsureLockedOpenedAt|TestClaimedOnlyWhen|TestGuardTickHonours|TestGuardQuarantinesWhenRefused|TestSetReadOnlyOffAnyRole|TestP402Unreadable' -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 1: Write failing tests** (fakes; lock files written by the test):
+  - lease guard: `TestLockFileClaimFieldsRoundTrip` (every new field), `TestOldLockFileReadsClaimRuleZero`, `TestLeaseTickClaimHeldMarksClaimedThenReleases` (file written before `RELEASE_LOCK`), `TestLeaseTickFlockBusySkips` (returns in < 50 ms), `TestLeaseTickNonceChangedStops`, `TestLeaseTickLockGoneDropsLease`, `TestLeaseTickKeepsLeaseKeptForNobody`, `TestLeaseTickClaimRuleZeroOnlyDrops` (claim held, file without `ClaimRule`: no `Claimed`, lease kept; file removed: lease dropped), `TestLeasePingFailureMarksClaimed`, `TestSettleLeaseAtStartMarksRestart`, `TestLeaseNeverRetaken`, `TestLeaseGuardWritesNoSQL` (statement log: only `IS_USED_LOCK`, `PROCESSLIST` read, ping, `RELEASE_LOCK`), `TestLeaseGuardIgnoresPromoteMu` (test holds `promoteMu`; tick still marks), `TestStatusPromoteLockClaimed` (bool and why for each of the three causes), `TestLeaseReleasedWithin20sUnderFlockContention` (Review Focus 1: a goroutine takes and releases the flock in 2 s holds with 10 ms gaps; claim held; `Claimed` and release within 20 s across 10 runs), `TestStartSettleBeforeFirstGuardTick` (Review Focus 2, the part this task makes true: a lock file with `ClaimRule` 1, unclaimed, deadline past; driver start: the file reads `Claimed` with `claimCauseRestart` before the first `GuardTick` runs; the "no `OpenWrites`, P400" half is Task 15's `TestNoOpenBeforeStartSettle`);
+  - standing-file rule: `TestEnsureLockedNeverRelocksOpenDone` (file with `OpenDone`; `read_only` OFF and, variant, ON by hand: no `LockWrites` statement; `nobody` written, file removed), `TestEnsureLockedOpenedAtWithoutDoneRelocks` (`OpenedAt` without `OpenDone`, `read_only` OFF: `OpenedAt` cleared, bounded re-lock as 5b-3c, quarantine branch still runs when the candidate reads writable), `TestFinishOpeningNobodyFailsKeepsLease` (file removed anyway, `leaseKeptForNobody` set), `TestClaimedOnlyWhenLeaseReallyGone` (lease still held by this agent → not `Claimed`, 5b-3c text; no session, failed ping, `IS_USED_LOCK` another id, NULL or error → `Claimed`, P400; a lock file whose `LeaseConn` equals an unrelated connection's id → still `Claimed`: the stored id is never read for the decision), `TestGuardTickHonoursOpenDone`, `TestSetOpenedAtFsyncs` (write seam records fsync of file and directory), `TestCLIExportsUseSameWriter` (the `*CLI` functions write through `writeLockFile`).
+  Run `go test ./internal/agent/drivers/mysql/ ./internal/agent/monitor/ -run 'TestLockFileClaim|TestOldLockFile|TestLeaseTick|TestLeasePing|TestSettleLease|TestLeaseNever|TestLeaseGuard|TestStatusPromoteLockClaimed|TestLeaseReleasedWithin|TestStartSettleBefore|TestEnsureLockedNeverRelocks|TestEnsureLockedOpenedAt|TestFinishOpening|TestClaimedOnlyWhen|TestGuardTickHonours|TestSetOpenedAt|TestCLIExports' -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement.**
-- [ ] **Step 2b: Crash-point tests** (real mysqld, `A/promote_claim_gate_test.go`; one test per row of the spec 6.4 table "Yang ditinggalkan crash atau gangguan di setiap titik"). Each agent test locks M for a candidate through `lockForPromote`, runs `mysql.unlockPromote` with `openCrashHook` set to the point, where the hook ends the driver without cleanup (closes the lease session's connection as a dying process would, drops in-memory state, keeps disk and MySQL), then starts a new `Driver` on the same pin directory and MySQL (simulated agent restart: `settleLeaseAtStart`, then the first `GuardTick`), and asserts the "Sesudahnya" column, that the job's step was never reported done unless the row says so, and that M and the candidate are never both writable (a candidate `FinalRead` + `RecheckBeforeOpen` against M after the point must refuse whenever M is writable):
-  - `TestOpenCrashAgentBeforeOpenedAt`: M locked, `Claimed` (`agent menyala ulang`), P400.
-  - `TestOpenCrashAgentAfterOpenedAt` (between 1 and 2): `OpenedAt` cleared, `Claimed`, P400, M locked.
-  - `TestOpenLeaseKilledAfterOpenedAtAgentAlive` (Mn5; admin `KILL` of the lease session between 1 and 2, no restart): `OpenWrites` refused by the U-D14 check, `OpenedAt` cleared, `Claimed` (`sesi sewa putus`), P400.
-  - `TestOpenCrashMidOpenWrites` (in 2: `super_read_only` OFF, `read_only` ON; hook between the two statements): locked again; `Claimed` because the lease is gone, P400.
-  - `TestOpenCrashAgentAfterOpenWritesBeforeDone` (between 2 succeeded and 3): M writable, `OpenedAt` without `OpenDone` → read as not opened: locked again, `Claimed`, P400; the job never reported done.
-  - `TestOpenCrashAfterOpenDone` (between 3 and 5; variants marker `-u` and `nobody`, and `read_only` turned ON by hand before the restart): never relocked (no `LockWrites` in the log), `nobody` written if it was `-u`, file removed.
-  - `TestOpenCrashAfterFileRemoved` (between 5 and 6, marker `-u`): no file, M writable, leftover-marker rule: until Task 14 the marker stays and the candidate refuses (flags OFF); Task 14 extends this test with P418 and the retry.
-  The three CLI rows are Task 13's (`TestUnlockCLICrashAfterOpenedAt`, `TestUnlockCLICrashAfterOpenWritesBeforeDone`, `TestUnlockCLICrashAfterOpenDone`).
-  Run `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestOpenCrash|TestOpenLeaseKilled' -race -count=1 -timeout 9m` → PASS after Step 2.
-- [ ] **Step 3: E2E tests**: `TestE2EFakeCandidateCannotReopenMaster` (spec 13, all variants: second mysqld F with B's server_uuid; `lockForPromote` for F; promote to real B: B claims, M releases, B opens; then `unlockPromote` and the deadline guard refused P400; M read-only; only B writable; F holding the claim itself; `dbpanel_repl` `RELEASE_LOCK` and `KILL` on the lease session fail, lease still held), `TestE2EMasterRestartAfterClaim`, `TestE2ENoLiftDuringPlannedPromote` (SUPER open transaction and `LOCK INSTANCE FOR BACKUP` by `dbpanel_repl`; `super_read_only` sampled every 100 ms never OFF until quarantine or opening; promote finishes), `TestE2ELeaseNameHeldByOther` (after M released the lease another session takes the name; candidate P398 naming that id).
-- [ ] **Step 4: Run** Step 1 command → PASS; `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestClaimBlipLeavesMasterSelfOpenable|TestOpenPath|TestOpenCrash|TestOpenLeaseKilled|TestUnlockPromote|TestGuardExpired|TestEnsureLocked' -race -count=1 -timeout 9m` → PASS; `flock <lock> go test ./internal/panel/ -run 'TestE2EFakeCandidateCannotReopenMaster|TestE2EMasterRestartAfterClaim|TestE2ENoLiftDuringPlannedPromote|TestE2ELeaseNameHeldByOther' -count=1 -timeout 9m` → PASS; then the 5b-3c e2e set `-run 'TestE2EMarker'` → PASS.
-- [ ] **Step 5:** `graphify update .`; commit `feat(agent): the old master opens itself only on its unbroken lease`.
+- [ ] **Step 3: Real mysqld tests** `TestEnsureLockedBoundedWait` (a SUPER session holds an open transaction; `ensureLocked` returns within 3 s with an error, `promoteMu` is not held longer than about 2 s, and the next round locks once the transaction ends) and `TestLeaseReallyGoneAfterMySQLRestart` (lease taken, mysqld restarted, a new connection reaches the old id if the server reuses it: `leaseReallyGone` true). Run `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestEnsureLockedBoundedWait|TestLeaseReallyGoneAfterMySQLRestart|TestLeaseTick|TestLeaseReleasedWithin|TestStartSettleBefore|TestGuardTick' -race -count=1 -timeout 9m` → PASS.
+- [ ] **Step 4:** `graphify update .`; commit `feat(agent): lease guard, claim fields and the opening-order rules on the promote lock`.
 
-**Checkpoint after Task 11** (controller gates).
+### Task 10: Leftover `-u` marker: retry, P418, lock refusals
+
+Spec 6.4 ("Tanda tertinggal …", m4, Mn5), 9 (P418), 13 (the leftover
+parts). Owner of the two helpers every later task reuses (F7):
+`WriteNobodyFirst` and `BackupLockHolder`. **Never weaker than today at its
+end:** every check here acts only when this server's own marker is `-u`,
+which nothing writes before Task 15; the helpers only add code.
+
+**Files:**
+- Create: `A/promote_leftover_marker.go`, `A/promote_leftover_marker_test.go`
+- Modify: `A/promote_lock.go` (`GuardTick` `:978`), `A/configure.go` (`setReadOnly{on}` on master, `configure{replica}`), the rebuild entry commands (`A/dump.go`, `A/clone.go` handlers on a master pin), `internal/agent/cli.go` (`mainLockMaster` `:1136`), `A/cli_marker.go` (beside `UnlockMasterMarker` `:36`), `A/status.go`, `internal/proto/mysql.go`
+
+**Interfaces:**
+- Consumes: Task 9 `keepLeaseUntilNobody`, `leaseKeptForNobody`, `tryFlockLock`, `LockFlockCLI`; Task 7 marker parser; `liftGate` through the existing CLI marker helpers.
+- Produces:
+  ```go
+  const leftoverMarkerEvery = 30 * time.Second
+  func (d *Driver) leftoverMarker(ctx context.Context, db *sql.DB) (left bool, err error) // own marker is -u, no lock file, MySQL writable
+  func (d *Driver) guardLeftoverMarker(ctx context.Context, h Host, now time.Time)        // from GuardTick, every 30 s: dbp-nobody without a lift; on success release a lease kept for it
+  func (d *Driver) nobodyBeforeLock(ctx context.Context, db *sql.DB) error                // agent paths: writes nobody (or the new marker) first; failure → the caller's text (P418 here, P416c in Task 14)
+  // A/cli_marker.go, exported for the CLI (one implementation; Tasks 11 and 14 call it):
+  func WriteNobodyFirst(ctx context.Context, db *sql.DB, pins *Pins, liftLock string) error // through liftGate; errNoReplAccount counts as done
+  func BackupLockHolder(ctx context.Context, db *sql.DB) (id uint64, account string, ok bool, err error) // performance_schema; used for the P416c, P413, P417 suffixes
+  func NobodyBeforeLockCLI(ctx context.Context, db *sql.DB, pins *Pins, liftLock string) error // = WriteNobodyFirst wrapped in textMarkerLeft (P418) for lock-master
+  func textMarkerLeft(err error) string // P418
+  // proto.MySQLStatus gains:
+  PromoteMarkerLeft string `json:"promote_marker_left,omitempty"` // P418 while it stands
+  ```
+  **Mutual exclusion (F11).** The state "own marker `-u`, no lock file, MySQL writable" also exists for a moment inside `lockForPromote` (marker written, lock file not yet) and inside CLI `lock-master`. `guardLeftoverMarker` runs inside `GuardTick` under `promoteMu`, then takes the lock file flock with `tryFlockLock` (busy → skip this round, never wait), and only then reads the marker and the lock file; the existing order is kept (`promoteMu` → unlock sign → flock). `lockForPromote` holds `promoteMu` and the flock from the marker write to the lock file write (5b-3c `WriteLockIfNoneMarked`), and CLI `lock-master` holds the flock over the same span (R213), so the guard can never read the intermediate state. Quarantine is not checked (spec). Log the P418 warning through `warnLimited`. The lease is released only once `nobody` is written (spec 6.4 "Urutan pembukaan" step 6), also when the lock file is already gone.
+- Texts: P418.
+
+- [ ] **Step 1: Write failing tests**: `TestLeftoverMarkerRetriedEvery30s`, `TestLeaseKeptUntilNobody` (m4: lease held through `setLease`, marker `-u` written by the test, no lock file; a candidate-side `lockFree` poll never reads it free while the marker is `-u`; after `nobody` lands the lease is released), `TestLockPathsWriteNobodyFirst` (`setReadOnly{on}` P418; `configure{replica}` P418; `dumpFrom`/`cloneFrom` entry P418; CLI `lock-master` P418; `lockForPromote` is Task 14's), `TestLeftoverGuardSkipsDuringLockForPromote` (a hook pauses `lockForPromote` between marker and lock file; a concurrent `GuardTick` neither writes `nobody` nor reports P418), `TestLeftoverGuardSkipsWhileCLIHoldsFlock`, `TestQuarantineNotCheckedForLeftover`, `TestStatusPromoteMarkerLeft`, `TestNobodyBeforeLockCLIUsesWriteNobodyFirst` (statement log identical), `TestBackupLockHolderReadsPerformanceSchema` (fake rows; no rows → ok false). Run `go test ./internal/agent/drivers/mysql/ ./internal/agent/ -run 'TestLeftoverMarker|TestLeaseKeptUntilNobody|TestLockPathsWriteNobodyFirst|TestLeftoverGuardSkips|TestQuarantineNotCheckedForLeftover|TestStatusPromoteMarkerLeft|TestNobodyBeforeLockCLI|TestBackupLockHolder' -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 2: Implement.**
+- [ ] **Step 3: Real mysqld test** `TestWriteNobodyFirstAgainstBackupLock` (a `dbpanel_repl` session holds `LOCK INSTANCE FOR BACKUP`: `WriteNobodyFirst` returns within 12 s with an error, `BackupLockHolder` names that session; released: `nobody` written). Run `flock <lock> go test ./internal/agent/drivers/mysql/ ./internal/agent/ -run 'TestWriteNobodyFirstAgainstBackupLock|TestLeftoverMarker|TestLeaseKeptUntilNobody|TestLockPathsWriteNobodyFirst|TestLeftoverGuardSkips' -race -count=1 -timeout 9m` → PASS.
+- [ ] **Step 4:** `graphify update .`; commit `feat(agent): retry a leftover lock marker and refuse to lock meanwhile`.
+
+### Task 11: CLI `unlock-master` with a candidate lock (P404, P413, P414, P417)
+
+Spec 6.4 ("CLI `unlock-master` …" items 1–6, "Mengapa …" paragraphs, C3, the
+three CLI rows of the crash table, "Bila berkas kunci tidak bisa ditulis"),
+6.5 (CLI row), 6.7, 7, 9 (P392d via E2, P404, P413, P414, P417, P419, P423,
+P424), 13 (CLI bullets, C3, I4, M5), 18 (planner questions 3 and 4,
+re-check 5 Mn-b). **Never weaker than today at its end:** the CLI is
+stricter on every candidate lock (P404, `nobody` first, the claim must be
+free) and every exit its texts name exists in this task or before (the last
+resort here; the 30 s retry named by P417: Task 10). Until Task 15 the
+agent writes lock files without `ClaimRule`, so the CLI classifies them
+with P404's cause `kunci dipasang agent versi lama`; that is true in the
+spec's sense (a lock without the claim rule: a candidate opens on it
+without a claim), and the P404 checks are exactly what such a lock needs.
+
+**Files:**
+- Create: `A/cli_claim.go`, `A/cli_claim_test.go`, `internal/agent/cli_unlock_claimed.go`, `internal/agent/cli_unlock_claimed_test.go`
+- Modify: `internal/agent/cli.go` (`mainUnlockMaster` `:1341`, `unlockStaleCandidateLock` `:1574`), `A/cli_marker.go` (`UnlockMasterMarker` `:36`)
+
+**Interfaces:**
+- Consumes: Task 2 `WriteFormerReplica`; Task 7 `lockFree`, `lockHolder`, `holderAccount`; Task 9 lock fields, `LockFlockCLI`, `SetOpenedAtCLI`, `SetOpenDoneCLI`, `ClearOpenedAtCLI`, `markClaimedLocked`; Task 10 `WriteNobodyFirst`, `BackupLockHolder`; `ReplicaSeen` list for `seenHosts`.
+- Produces:
+  ```go
+  // A/cli_claim.go (exported for the CLI)
+  type ClaimState struct {
+      Claimed       bool
+      Cause         string   // P404 second %s
+      CandidateUUID string
+      PanelAddr     string   // the lock's Addr/Candidate, printed as "belum tentu benar"
+      SeenHosts     []string // recorded by this agent; empty → "tidak ada"
+      HolderID      uint64
+      HolderAccount string
+  }
+  func ReadClaimState(ctx context.Context, db *sql.DB, p *Pins, l PromoteLock) (ClaimState, error) // caller holds LockFlockCLI; claimed when ClaimRule 0, Claimed, claim held, IS_USED_LOCK(lease) != LeaseConn, MySQL start time (NOW() - Uptime) differs from LeaseStart by more than 5 s, or any of these reads NULL/error (doubt = claimed, spec 6.4 CLI 1, Mn-b)
+  func (p *Pins) MarkClaimedCLI(l PromoteLock, cs ClaimState) error
+  func WaitClaimFree(ctx context.Context, db *sql.DB, wait time.Duration) (holderID uint64, account string, free bool, err error)
+  type CLIClaim struct{ /* the opening conn's claim */ }
+  func TakeClaimCLI(ctx context.Context, c *sql.Conn) (*CLIClaim, error)     // GET_LOCK(claim, 0); 0 → error
+  func (c *CLIClaim) Release()
+  const PromoteForcedFile = "promote-forced" // record only: never read for a decision, never removed by the agent
+  func (p *Pins) AppendPromoteForced(at time.Time, holder string, nobodyWritten bool) error
+  // internal/agent/cli_unlock_claimed.go
+  const forceOpenAnswer = "buka paksa"
+  func unlockCandidateLock(p *mysql.Pins, role string, l mysql.PromoteLock, yes bool, rd *bufio.Reader, stdout, stderr io.Writer) int
+  ```
+  Steps exactly as spec 6.4 CLI 1–6: unlock sign (R213, P386/P387) → `LockFlockCLI` → state; claimed: write `Claimed`, release the flock, print P404 before the existing question (C9 on master, P174/P177 elsewhere); never ask under the flock. After "ya": flock again and **held from here to the end of step 5** (spec 6.4 CLI 2–5; the lease guard skips its rounds meanwhile, Global Constraints), re-read (changed → existing text, exit 1); `WriteNobodyFirst` (P413 on failure, with the `BackupLockHolder` suffix); claim free within 30 s (`WaitClaimFree`, P414); step 5: on master the spec 6.4 opening order (`SetOpenedAtCLI` (failure → P423, nothing opened, exit 1), `OpenWrites` on the CLI's own connection, `SetOpenDoneCLI`, `nobody` already written in step 3, then the lock file removed; `OpenDone` failure → still remove the file; `OpenDone` and removal both fail → `LockWrites` again, P424, exit 1); on other roles remove the lock file (a claimed lock also writes E2 with `CandidateUUID`, P392d, before the removal; E2 write failure → P419, lock file kept, exit 1). With `--ya`, P413/P414 exit 1. Without `--ya`, P413/P414 are followed by P417 and only the exact answer `buka paksa` continues: flock, re-read, claim fence (free → take it on the opening connection and hold it until `OpenWrites` is done; held → must be the same id and `user@host` P417 showed; else P414, exit 1), step 5 without `dbp-nobody` (on master: `OpenedAt` → `OpenWrites` → `OpenDone` → file removed whatever `nobody` is; the agent's leftover-marker rule of Task 10 takes over), release the claim after `OpenWrites`, log line and `promote-forced` record.
+- Texts (spec section 9): P404, P413, P414, P417, P392d cause and P392d's own form, P419, P423, P424.
+
+- [ ] **Step 1: Write failing tests** (`internal/agent/cli_unlock_claimed_test.go`, fakes and lock files written by the test; real mysqld only in Step 3): `TestUnlockLeaseStartMismatchClaimed` (`LeaseStart` differs → claimed, P404; NULL `Uptime` read → claimed), `TestUnlockCLIOpenedAtUnwritableP423`, `TestUnlockCLIOpenDoneUnwritableStillRemovesFile`, `TestUnlockCLIOpenDoneAndRemoveFailP424`, `TestUnlockClaimedP404EveryCause` (five causes; uuid from `CandidateUUID`; panel address printed apart; seen hosts or `tidak ada`), `TestUnlockOldAgentLockP404Form` (a lock without `ClaimRule`, as the agent writes until Task 15), `TestUnlockNoQuestionUnderFlock`, `TestUnlockStateChangedAfterYaExits1`, `TestUnlockOrderNobodyClaimOpen` (spec mistake 8), `TestUnlockFlockHeldFromRereadToOpen` (F4: a flock probe from another goroutine fails from the re-read to the file removal, including during the claim wait), `TestUnlockClaimHeldP414Exit1` (30 s seam shortened), `TestUnlockNoReplAccountCountsNobodyDone`, `TestUnlockYaNeverOffersForce` (P413/P414 name the run without `--ya`; exit 1), `TestForceOpenRequiresExactTyping` (`ya`, `Buka Paksa`, empty → stop, nothing opened), `TestForceOpenClaimFenceOtherHolderP414`, `TestForceOpenTakesClaimWhenFree`, `TestForceOpenRecordsPromoteForced`, `TestUnlockNonMasterClaimedWritesE2` (I4, spec 13: on `unassigned`, `replica` and `quarantined` with a claimed lock, P404 printed and after "ya" E2 written with `CandidateUUID`; then `setReadOnly{off}` from the panel: on `unassigned` refused with P392d's own form verbatim; on `replica` and `quarantined` E2 is on disk and the refusal is the existing `replicaLike` role refusal, which answers first), `TestUnlockNonMasterE2WriteFailsP419`, `TestUnlockUnclaimedNobodyFirst`.
+  **Existing tests this task makes false (F2):** existing `TestUnlockMaster*` cases on a candidate lock that expect the 5b-3c question without P404 and without `nobody` first are updated to the new flow in this task (same exits, P404 added, statement order `nobody` → claim → open); list each in the report. Cases on other locks stay unchanged.
+  Run `go test ./internal/agent/ -run 'TestUnlockLeaseStart|TestUnlockCLI|TestUnlockClaimed|TestUnlockOldAgent|TestUnlockNoQuestion|TestUnlockStateChanged|TestUnlockOrder|TestUnlockFlockHeld|TestUnlockClaimHeld|TestUnlockNoRepl|TestUnlockYa|TestForceOpen|TestUnlockNonMaster|TestUnlockUnclaimed' -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 2: Implement.**
+- [ ] **Step 3: Real mysqld tests** in `A/cli_claim_test.go`, against a real `Driver` on the same pin directory: `TestUnlockMasterOpenedAtBeforeOpenWrites` (file log: `OpenedAt` fsynced before `OpenWrites`, `OpenDone` after it, file removed last), the three CLI rows of the spec 6.4 crash table with a CLI crash hook and then the running agent's `GuardTick`: `TestUnlockCLICrashAfterOpenedAt` (`OpenedAt` cleared; agent still holding the lease → not claimed, 5b-3c text; lease gone → `Claimed`, P400; `nobody` keeps candidates out; `unlock-master` runs again), `TestUnlockCLICrashAfterOpenWritesBeforeDone` (locked again; `unlock-master` runs again and opens), `TestUnlockCLICrashAfterOpenDone` (agent finishes 4–6, no `LockWrites`); `TestUnlockClaimReleasedLetsCLIContinue` (F4: a `dbpanel_repl` session holds the claim, the CLI waits under the flock, the session releases within the 30 s: the CLI opens; afterwards the lease guard, which skipped while the CLI held the flock, marks `Claimed` on its next round when a claim is held again). Run `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestUnlockMasterOpenedAt|TestUnlockCLICrash|TestUnlockClaimReleasedLetsCLIContinue' -race -count=1 -timeout 9m` → PASS; then Step 1 command → PASS; then `flock <lock> go test ./internal/agent/ -run 'TestUnlockMaster|TestLockMaster' -count=1 -timeout 9m` → PASS (updated and unchanged existing tests).
+- [ ] **Step 4:** `graphify update .`; commit `feat(cli): unlock-master checks the candidate claim, with a typed last resort`.
+
+**Checkpoint after Task 11** (controller gates; part B is still dormant in production).
 
 ### Task 12: AG2-5: refuse the lock when a listed replica refuses login (P405)
 
 Spec 6.8, 7 (row P405), 12 (U-D5), 13 (AG2-5). Not gated by U-D1/U-D2: it
-only refuses before anything is locked.
+only refuses before anything is locked. **Never weaker than today at its
+end:** a refusal before locking leaves the master writable; its exits
+(`forget-replica`, **Promote** again) exist today.
 
 **Files:**
 - Modify: `A/peer.go` (`PeerState`, `readPeerWith` `:80`), `A/promote_lock.go` (`readReachableAt` `:475`, `lockForPromote` `:221`)
@@ -789,120 +896,150 @@ only refuses before anything is locked.
   `lockForPromote` refuses with P405 (first refused replica) after the reads and before `takeLock`: no lock file, no marker, no lease, `read_only` untouched. Not answering at all: dropped as today.
 - Texts: P405.
 
-- [ ] **Step 1: Write failing tests**: `TestAnsweredClassification` (the U-D5 table), `TestLockForPromoteRefusedReplicaP405`, `TestUnreachableReplicaDroppedAsToday`, `TestP405HostTypedAsStored`. Run `go test ./internal/agent/drivers/mysql/ -run 'TestAnsweredClassification|TestLockForPromoteRefusedReplica|TestUnreachableReplicaDropped|TestP405Host' -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 1: Write failing tests**: `TestAnsweredClassification` (the U-D5 table), `TestLockForPromoteRefusedReplicaP405`, `TestUnreachableReplicaDroppedAsToday`, `TestP405HostTypedAsStored`. Run `go test ./internal/agent/drivers/mysql/ -run 'TestAnsweredClassification|TestLockForPromoteRefusedReplicaP405|TestUnreachableReplicaDropped|TestP405Host' -count=1 -timeout 9m` → FAIL.
 - [ ] **Step 2: Implement.**
 - [ ] **Step 3: E2E** `TestE2EListedReplicaAuthRefusedNoLock`: a listed replica with a different `dbpanel_repl` password: promote refused P405, M writable, no lock file; `forget-replica <host from the text>` via `nodeCLISeams`; promote finishes.
 - [ ] **Step 4: Run** Step 1 command → PASS; `flock <lock> go test ./internal/panel/ -run 'TestE2EListedReplicaAuthRefusedNoLock|TestE2EPromotePlanned$' -count=1 -timeout 9m` → PASS.
 - [ ] **Step 5:** `graphify update .`; commit `fix(agent): refuse the promote lock when a listed replica refuses login (AG2-5)`.
 
-### Task 13: CLI `unlock-master` with a candidate lock (P404, P413, P414, P417)
-
-Spec 6.4 ("CLI `unlock-master` …" items 1–6, "Mengapa …" paragraphs, C3),
-6.5 (CLI row), 6.7, 7, 9 (P392d via E2, P404, P413, P414, P417), 13 (CLI
-bullets, C3, I4, M5), 18 (planner questions 3 and 4). Dispatched only when
-U-D9 holds.
-
-**Files:**
-- Create: `A/cli_claim.go`, `A/cli_claim_test.go`, `internal/agent/cli_unlock_claimed.go`, `internal/agent/cli_unlock_claimed_test.go`
-- Modify: `internal/agent/cli.go` (`mainUnlockMaster` `:1341`, `unlockStaleCandidateLock` `:1574`), `A/cli_marker.go` (`UnlockMasterMarker` `:36`); the CLI's master opening uses Task 11's `setOpenedAtLocked`/`setOpenDoneLocked` (exported as `SetOpenedAtCLI`, `SetOpenDoneCLI`)
-- Test: `internal/panel/e2e_5b3d_test.go`
-
-**Interfaces:**
-- Consumes: Task 2 `WriteFormerReplica`; Task 9 lock fields and `markClaimedLocked`; Task 7 `lockFree`, `lockHolder`, `holderAccount`; `liftGate` via the existing CLI marker helpers; `ReplicaSeen` list for `seenHosts`.
-- Produces:
-  ```go
-  // A/cli_claim.go (exported for the CLI)
-  type ClaimState struct {
-      Claimed       bool
-      Cause         string   // P404 second %s
-      CandidateUUID string
-      PanelAddr     string   // the lock's Addr/Candidate, printed as "belum tentu benar"
-      SeenHosts     []string // recorded by this agent; empty → "tidak ada"
-      HolderID      uint64
-      HolderAccount string
-  }
-  func ReadClaimState(ctx context.Context, db *sql.DB, p *Pins, l PromoteLock) (ClaimState, error) // caller holds the flock; claimed when ClaimRule 0, Claimed, claim held, IS_USED_LOCK(lease) != LeaseConn, MySQL start time (NOW() - Uptime) differs from LeaseStart by more than 5 s, or any of these reads NULL/error (doubt = claimed, spec 6.4 CLI 1, Mn-b)
-  func (p *Pins) MarkClaimedCLI(l PromoteLock, cs ClaimState) error
-  func WriteNobodyFirst(ctx context.Context, db *sql.DB, pins *Pins, liftLock string) error // errNoReplAccount counts as done
-  func WaitClaimFree(ctx context.Context, db *sql.DB, wait time.Duration) (holderID uint64, account string, free bool, err error)
-  type CLIClaim struct{ /* the opening conn's claim */ }
-  func TakeClaimCLI(ctx context.Context, c *sql.Conn) (*CLIClaim, error)     // GET_LOCK(claim, 0); 0 → error
-  func (c *CLIClaim) Release()
-  func BackupLockHolder(ctx context.Context, db *sql.DB) (id uint64, account string, ok bool, err error) // performance_schema
-  const PromoteForcedFile = "promote-forced" // record only: never read for a decision, never removed by the agent
-  func (p *Pins) AppendPromoteForced(at time.Time, holder string, nobodyWritten bool) error
-  // internal/agent/cli_unlock_claimed.go
-  const forceOpenAnswer = "buka paksa"
-  func unlockCandidateLock(p *mysql.Pins, role string, l mysql.PromoteLock, yes bool, rd *bufio.Reader, stdout, stderr io.Writer) int
-  ```
-  Steps exactly as spec 6.4 CLI 1–6: unlock sign (R213, P386/P387) → flock → state; claimed: write `Claimed`, release the flock, print P404 before the existing question (C9 on master, P174/P177 elsewhere); never ask under the flock. After "ya": flock again, re-read (changed → existing text, exit 1); `dbp-nobody` first (P413 on failure); claim free within 30 s (P414); step 5: on master the spec 6.4 opening order (`OpenedAt` written with fsync, then `OpenWrites` on the CLI's own connection, then `OpenDone` with fsync, `nobody` already written in step 3, then the lock file removed; the agent's guard sees `OpenDone` and never relocks; `OpenedAt` without `OpenDone` is locked again, the safe direction); on other roles remove the lock file (a claimed lock also writes E2 with `CandidateUUID`, P392d, before the removal; E2 write failure → P419, lock file kept, exit 1). With `--ya`, P413/P414 exit 1. Without `--ya`, P413/P414 are followed by P417 and only the exact answer `buka paksa` continues: flock, re-read, claim fence (free → take it on the opening connection and hold it until `OpenWrites` is done; held → must be the same id and `user@host` P417 showed; else P414, exit 1), step 5 without `dbp-nobody` (on master: `OpenedAt` → `OpenWrites` → `OpenDone` → file removed whatever `nobody` is; the agent's leftover-marker rule takes over), release the claim after `OpenWrites`, log line and `promote-forced` record.
-- Texts (spec section 9): P404, P413, P414, P417, P392d cause and P392d's own form, P419, P423, P424 (the CLI's master opening follows the same "lock file not writable" rules as Task 11).
-
-- [ ] **Step 1: Write failing tests** (`internal/agent/cli_unlock_claimed_test.go`, real mysqld where named): `TestUnlockLeaseStartMismatchClaimed` (MySQL restarted and a new connection got the stored `LeaseConn` id: `LeaseStart` differs → claimed, P404; NULL `Uptime` read → claimed), `TestUnlockCLIOpenedAtUnwritableP423`, `TestUnlockCLIOpenDoneAndRemoveFailP424`, `TestUnlockClaimedP404EveryCause` (five causes; uuid from `CandidateUUID`; panel address printed apart; seen hosts or `tidak ada`), `TestUnlockNoQuestionUnderFlock`, `TestUnlockStateChangedAfterYaExits1`, `TestUnlockOrderNobodyClaimOpen` (spec mistake 8), `TestUnlockClaimHeldP414Exit1` (30 s seam shortened), `TestUnlockNoReplAccountCountsNobodyDone`, `TestUnlockYaNeverOffersForce` (P413/P414 name the run without `--ya`; exit 1), `TestForceOpenRequiresExactTyping` (`ya`, `Buka Paksa`, empty → stop, nothing opened), `TestForceOpenClaimFenceOtherHolderP414`, `TestForceOpenTakesClaimWhenFree`, `TestForceOpenRecordsPromoteForced`, `TestUnlockNonMasterClaimedWritesE2` (I4, spec 13: on `unassigned`, `replica` and `quarantined` with a claimed lock, P404 printed and after "ya" E2 written with `CandidateUUID`; then `setReadOnly{off}` from the panel: on `unassigned` refused with P392d's own form verbatim; on `replica` and `quarantined` E2 is on disk and the refusal is the existing `replicaLike` role refusal, which answers first), `TestUnlockNonMasterE2WriteFailsP419`, `TestUnlockMasterOpenedAtBeforeOpenWrites` (file log: `OpenedAt` fsynced before `OpenWrites`, `OpenDone` after it, file removed last), the three CLI rows of the spec 6.4 crash table with a CLI crash hook and then the running agent's `GuardTick`: `TestUnlockCLICrashAfterOpenedAt` (`OpenedAt` cleared; agent still holding the lease → not claimed, 5b-3c text; lease gone → `Claimed`, P400; `nobody` keeps candidates out; `unlock-master` runs again), `TestUnlockCLICrashAfterOpenWritesBeforeDone` (locked again; `unlock-master` runs again and opens), `TestUnlockCLICrashAfterOpenDone` (agent finishes 4–6, no `LockWrites`), `TestUnlockOldAgentLockP404Form`, `TestUnlockUnclaimedNobodyFirst`. Run `flock <lock> go test ./internal/agent/ -run 'TestUnlock|TestForceOpen' -count=1 -timeout 9m` → FAIL (`TestUnlockMasterOpenedAtBeforeOpenWrites` and `TestUnlockCLICrash*` drive `A/cli_claim.go` against a real `Driver`; they live in `A/cli_claim_test.go`: `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestUnlockMasterOpenedAt|TestUnlockCLICrash' -count=1 -timeout 9m`).
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: E2E** `TestE2EUnlockMasterRaceWithCandidate` (spec 13, both hook points: between the final read and step 8, and between step 6 and the record write): `unlock-master` with `ya` refuses P414 while the candidate holds the claim; the candidate, released, reads `nobody` and cancels; the CLI run again opens M; never both writable.
-- [ ] **Step 4: Run** Step 1 command → PASS; `flock <lock> go test ./internal/agent/ -run 'TestUnlockMaster|TestLockMaster' -count=1 -timeout 9m` → PASS (existing behaviour); `flock <lock> go test ./internal/panel/ -run 'TestE2EUnlockMasterRaceWithCandidate' -count=1 -timeout 9m` → PASS.
-- [ ] **Step 5:** `graphify update .`; commit `feat(cli): unlock-master checks the candidate claim, with a typed last resort`.
-
-### Task 14: Leftover `-u` marker: retry, P418, lock refusals
-
-Spec 6.4 ("Tanda tertinggal …", m4, Mn5), 9 (P416c, P418), 13
-(`TestE2EOpenKeepsLeaseUntilNobody`, the P418 parts of
-`TestE2EForcedUnlockAgainstReconnectingHolder`, run in Task 15).
-
-**Files:**
-- Create: `A/promote_leftover_marker.go`, `A/promote_leftover_marker_test.go`
-- Modify: `A/promote_lock.go` (`GuardTick` `:978`; `lockForPromote` uses the same check for P416c), `A/configure.go` (`setReadOnly{on}` on master, `configure{replica}`), the rebuild entry commands (`A/dump.go`, `A/clone.go` handlers on a master pin), `internal/agent/cli.go` (`mainLockMaster` `:1136`), `A/status.go`, `internal/proto/mysql.go`
-
-**Interfaces:**
-- Consumes: Task 11's `keepLeaseUntilNobody`/`leaseKeptForNobody` (the lease kept after the lock file is removed because `nobody` failed) and `TestOpenCrashAfterFileRemoved`; Task 13's force-open outcome.
-- Produces:
-  ```go
-  const leftoverMarkerEvery = 30 * time.Second
-  func (d *Driver) leftoverMarker(ctx context.Context, db *sql.DB) (left bool, err error) // own marker is -u, no lock file, MySQL writable
-  func (d *Driver) guardLeftoverMarker(ctx context.Context, h Host, now time.Time)        // from GuardTick, every 30 s: dbp-nobody without a lift; on success release a lease kept for it
-  func (d *Driver) nobodyBeforeLock(ctx context.Context, db *sql.DB) error                // writes nobody (or the new marker) first; failure → P418 (P416c in lockForPromote)
-  func NobodyBeforeLockCLI(ctx context.Context, db *sql.DB, pins *Pins, liftLock string) error // for lock-master
-  func textMarkerLeft(err error) string // P418
-  // proto.MySQLStatus gains:
-  PromoteMarkerLeft string `json:"promote_marker_left,omitempty"` // P418 while it stands
-  ```
-  Quarantine is not checked (spec). Log the P418 warning through `warnLimited`. The lease is released only once `nobody` is written (spec 6.4 "Urutan pembukaan" step 6 and "Tanda tertinggal"), also when the lock file is already gone; `leaseTick` keeps it meanwhile (Task 11).
-- Texts: P418, P416c (within P416).
-
-- [ ] **Step 1: Write failing tests**: `TestLeftoverMarkerRetriedEvery30s`, `TestLeaseKeptUntilNobody` (m4: a candidate polling the lease never reads it free while the marker is `-u`), `TestLockPathsWriteNobodyFirst` (lockForPromote P416c with the backup-lock suffix; `setReadOnly{on}` P418; `configure{replica}` P418; `dumpFrom`/`cloneFrom` entry P418; CLI `lock-master` P418), `TestQuarantineNotCheckedForLeftover`, `TestStatusPromoteMarkerLeft`, and extend `TestOpenCrashAfterFileRemoved` (Task 11, crash between 5 and 6): after the restart P418 is in status, `nobody` lands within 30 s, P418 clears. Run `go test ./internal/agent/drivers/mysql/ ./internal/agent/ -run 'TestLeftoverMarker|TestLeaseKeptUntilNobody|TestLockPathsWriteNobodyFirst|TestQuarantineNotCheckedForLeftover|TestStatusPromoteMarkerLeft' -count=1 -timeout 9m` → FAIL.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: E2E** `TestE2EOpenKeepsLeaseUntilNobody`: the agent's own `dbp-nobody` after its opening fails (a `dbpanel_repl` session holds `LOCK INSTANCE FOR BACKUP`); the lease stays held; a waiting candidate never reads it free while the marker is `-u`; after the backup lock is released, `nobody` lands within 30 s and the lease is released; P418 shown in status meanwhile.
-- [ ] **Step 4: Run** Step 1 command with `flock <lock>` and `-race` → PASS; `flock <lock> go test ./internal/panel/ -run 'TestE2EOpenKeepsLeaseUntilNobody' -count=1 -timeout 9m` → PASS.
-- [ ] **Step 5:** `graphify update .`; commit `feat(agent): retry a leftover lock marker and refuse to lock meanwhile`.
-
-### Task 15: Panel part B: `PromoteLockClaimed`, P403, no relock while claimed
+### Task 13: Panel part B: `PromoteLockClaimed`, P403, P420, no relock while claimed
 
 Spec 6.2 ("Panel di atas kunci yang diklaim", C2), 7, 8 (all), 9 (P403,
-P420), 13 (C2, C3, panel e2e), 18 (planner question 7). Not weaker than today: when the status says nothing
-(older agent), the panel behaves as today.
+P420), 13 (C2, C3), 18 (planner question 7, re-check 4 Mn3). **Never weaker
+than today at its end:** the agent reports `PromoteLockClaimed` only for a
+lock with `ClaimRule` (Task 15), so every branch added here is dormant; with
+the field nil (this agent until Task 15, older agents) the panel behaves as
+today. The exits P403 and P420 name exist: **Ulangi** without relock (this
+task) and `unlock-master` with a candidate lock (Task 11). The end-to-end
+tests that need a claimed lock live in Task 15.
 
 **Files:**
 - Create: `P/promote_claimed.go`, `P/promote_claimed_test.go`
 - Modify: `P/promote.go` (`relock` `:705`, `promoteCatchUp` `:717`, `promoteNewMaster` deadline fields `:790-797`), `P/promote_unlock.go` (refusal display, `UnlockPromoteLock` `:558`), `internal/panel/monitor/promote.go` (`textLockKeptUnlock` `:412`), `W/job_detail.html` (`:137`), `W/master_detail.html` (`:111`), `W/server_detail.html` (P418 line), `internal/panel/web/handlers_jobs.go`, `internal/panel/web/handlers_mysql.go`
-- Test: `internal/panel/e2e_5b3d_test.go`, `internal/panel/web/web_jobs_test.go`
+- Test: `internal/panel/web/web_jobs_test.go`
 
 **Interfaces:**
-- Consumes: Task 9 `MySQLStatus.PromoteLockClaimed`, `PromoteLockClaimedWhy`; Task 14 `PromoteMarkerLeft`.
+- Consumes: Task 9 `MySQLStatus.PromoteLockClaimed`, `PromoteLockClaimedWhy`; Task 10 `PromoteMarkerLeft`.
 - Produces:
   ```go
   func (jr *jobRun) oldMasterClaimed(ctx context.Context) (claimed, known bool) // fresh mysql.status of the old master; nil field → (false, true); call failed → (false, false)
   func textClaimedBox(master string) string                                   // P403
-  func textLockKeptClaimed(master, why string) string                         // P420; why is P400's second %s (`diklaim sambungan %s pada %s`, `sesi sewa terputus pada %s`, `agent menyala ulang pada %s`), from the status; names no candidate address (Mn3)
+  func textLockKeptClaimed(master, why string) string                         // P420; why is P400's second %s (`diklaim sambungan %s pada %s`, `sesi sewa terputus pada %s`, `agent menyala ulang pada %s`), from PromoteLockClaimedWhy; names no candidate address (Mn3)
   ```
-  When `claimed`: no `relock`, no catch-up, `mysql.promote` without `LockRemainingSec` and `LockDeadline`. When `!known`: the step fails with the existing retryable text, nothing sent. The job page and the master page show the P403 box instead of the **Buka kunci promote** form while the old master reports claimed; on the old master's page, the "master terkunci" warning is P420 while `PromoteLockClaimed`, replacing both the lock-kept message (`textLockKeptUnlock`) and T16 for that state; the server page shows `PromoteMarkerLeft` with the agent label.
+  When `claimed`: no `relock`, no catch-up, `mysql.promote` without `LockRemainingSec` and `LockDeadline`. When `!known`: the step fails with the existing retryable text, nothing sent. The job page and the master page show the P403 box instead of the **Buka kunci promote** form while the old master reports claimed; on the old master's page, the "master terkunci" warning is P420 while `PromoteLockClaimed`, replacing both the lock-kept message (`textLockKeptUnlock`) and T16 for that state; the server page shows `PromoteMarkerLeft` with the agent label. P403 and P420 are built by code, not new `gate.go` constants, so `TestGuideCoversAllGateTexts` is unaffected; their README/Panduan entries are Task 18's.
 - Texts: P403; P420.
 
-- [ ] **Step 1: Write failing tests**: `TestPromoteRetryClaimedNoRelockNoDeadline`, `TestPromoteRetryUnknownClaimSafe` (Review Focus 5), `TestJobPageClaimedShowsP403NoUnlockButton`, `TestMasterPageClaimedShowsP403`, `TestLockKeptNoticeClaimedP420` (P420 verbatim with master and why; replaces both `textLockKeptUnlock` and T16 on the old master page while claimed; contains no candidate address from the panel), `TestServerPageShowsP418`, `TestCancelAfterClaimShowsP403AndRetry` (Review Focus 4), `TestP403NamesNoReplicaPage` (C3). Run `go test ./internal/panel/orchestrator/ ./internal/panel/web/ ./internal/panel/monitor/ -run 'TestPromoteRetryClaimed|TestPromoteRetryUnknownClaim|TestJobPageClaimed|TestMasterPageClaimed|TestLockKeptNoticeClaimed|TestServerPageShowsP418|TestCancelAfterClaim|TestP403Names' -count=1` → FAIL.
+- [ ] **Step 1: Write failing tests** (fake agent statuses): `TestPromoteRetryClaimedNoRelockNoDeadline`, `TestPromoteRetryUnknownClaimSafe` (Review Focus 5), `TestPromoteRetryNilClaimAsToday`, `TestJobPageClaimedShowsP403NoUnlockButton`, `TestMasterPageClaimedShowsP403`, `TestLockKeptNoticeClaimedP420` (P420 verbatim with master and why; replaces both `textLockKeptUnlock` and T16 on the old master page while claimed; contains no candidate address from the panel), `TestServerPageShowsP418`, `TestCancelAfterClaimShowsP403AndRetry` (Review Focus 4: a fake agent answers the cancel with P400 and reports claimed: the job page shows P403 with **Ulangi dari tahap ini** offered and no **Buka kunci promote** button), `TestP403NamesNoReplicaPage` (C3). Run `go test ./internal/panel/orchestrator/ ./internal/panel/web/ ./internal/panel/monitor/ -run 'TestPromoteRetryClaimed|TestPromoteRetryUnknownClaim|TestPromoteRetryNilClaim|TestJobPageClaimed|TestMasterPageClaimed|TestLockKeptNoticeClaimed|TestServerPageShowsP418|TestCancelAfterClaim|TestP403Names' -count=1` → FAIL.
 - [ ] **Step 2: Implement.**
-- [ ] **Step 3: E2E tests** (spec 13): `TestE2EAbortAfterClaimHasExits` (failure injected after the lease is free: P403 without the button; **Ulangi dari tahap ini** finishes; variant: `unlock-master` prints P404, `ya`, M writable, B replica), `TestE2EMasterRestartDuringLock` (MySQL M restart, and a variant with agent M restart, before the claim: `Claimed` with the cause, guard and **Buka kunci promote** do not open (P400); **Ulangi** finishes; variant `unlock-master` with `ya` opens M, B stays replica), `TestE2EClaimedPastDeadlineFinishes` (short lock timeout, failure after the lease is free, deadline passes, **Ulangi** finishes), `TestE2EUlangiAfterCapFull` (P407b, **Ulangi** prints P407b again, not P407; `unlock-master` opens M), `TestE2EForcedUnlockAgainstReconnectingHolder` (spec 13 in full: reconnecting claim holder and a backup-lock holder, candidate stopped; `--ya` exits 1 with P413 naming the last resort; without `--ya` P413 then P417, other answers refused, `buka paksa` opens M; after the backup lock is released `nobody` within 30 s and P418 gone; during P418 `lock-master` and panel locking refused; the candidate restarted with **Ulangi** refuses (M flags OFF); variant I1: while the CLI waits for `buka paksa`, **Ulangi** for a running candidate: whichever claims first wins, never both writable).
-- [ ] **Step 4: Run** Step 1 command → PASS; `flock <lock> go test ./internal/panel/ -run 'TestE2EAbortAfterClaimHasExits|TestE2EMasterRestartDuringLock|TestE2EClaimedPastDeadlineFinishes|TestE2EUlangiAfterCapFull|TestE2EForcedUnlockAgainstReconnectingHolder' -count=1 -timeout 9m` (split if over 9 min) → PASS; `go test -tags e2e_browser -run 'TestE2EBrowser' -timeout 20m ./internal/panel/` → PASS; whole touched panel packages once.
-- [ ] **Step 5:** `graphify update .`; commit `feat(panel): show the claimed promote lock and finish it without a relock`.
+- [ ] **Step 3: Run** Step 1 command → PASS (new tests also with `-race`); the whole of `./internal/panel/orchestrator/`, `./internal/panel/web/`, `./internal/panel/monitor/` once without `-race`.
+- [ ] **Step 4:** `graphify update .`; commit `feat(panel): show the claimed promote lock and finish it without a relock`.
+
+### Task 14: `lockForPromote` preflight and lease (P415, P416a–c), still the 62-character marker
+
+Spec 6.3 (`lockForPromote`/`takeLock` preflight and lease), 9 (P415, P416
+prefix, P416a–c), 13 (sewa bullets that do not need `-u`), 18 (re-check 2
+m3, m6). **Never weaker than today at its end:** the master still writes
+the 62-character marker and a lock file without `ClaimRule`, so no
+candidate claims and the lease guard ignores the file (Task 9); the lease is
+an idle admin session freed with the lock file. New refusals happen before
+anything is locked and leave the master writable; their exits work: P415 and
+P416b name **Promote** again after the fix, P416a names `KILL` and README
+"Memperbaiki baris merah", whose P416a entry (the lasting fixes, Mn1) is
+written **in this task** (F5: an exit must exist when the text ships),
+P416c names the backup-lock holder.
+
+**Files:**
+- Modify: `A/promote_lock.go` (`takeLock` `:338`, `firstLockFailed` `:394`), `README.md` and `W/panduan.html` ("Memperbaiki baris merah": the P416a entry only)
+- Test: `A/promote_lock_lease_test.go` (create), `internal/panel/e2e_5b3d_test.go`
+
+**Interfaces:**
+- Consumes: Task 7 `openLease`, `lockFree`, `lockHolder`, `holderAccount`; Task 9 `PromoteLock` fields, `setLease`, `dropLease`; Task 10 `nobodyBeforeLock`, `BackupLockHolder`.
+- Produces:
+  ```go
+  const textLockRefusedHead = "master ini tidak dikunci dan tetap bisa ditulis; promote dibatalkan: " // P416 prefix
+  func (d *Driver) lockPreflight(ctx context.Context, db *sql.DB) *commands.ParamError // inside the flock: claim free (P416a), persisted_globals_load ON (P416b), a leftover -u replaced via nobodyBeforeLock (P416c with the BackupLockHolder suffix)
+  func textLeaseNotTaken(cause string) string                                          // P415
+  func readLeaseStart(ctx context.Context, c *sql.Conn) (time.Time, error)             // NOW() - Uptime on the lease session
+  ```
+  Inside the one flock hold of `WriteLockIfNoneMarked`, in the `mark` callback: `lockPreflight` → nonce → `openLease` (failure: P415) → the 62-character marker as today; then the lock file with `LeaseConn` and `LeaseStart` (no `ClaimRule` yet); then `LockWrites`. On failure after the lease: undo as today, lock file absent, **then** `dropLease` (m6). Every refusal above is `bad_params` (`lockStandsError` or `ParamError`) before anything is locked.
+- Texts (spec section 9): P415, P416 prefix and P416a–c.
+
+- [ ] **Step 1: Write failing tests** (fakes): `TestLockForPromotePreflightClaimHeldP416a` (MySQL writable, no lock file, no lease, no marker change), `TestLockForPromotePreflightPersistedOffP416b`, `TestLockForPromotePreflightLeftoverUReplaced` and `TestLockForPromotePreflightLeftoverReplaceFailsP416c` (with and without the backup-lock suffix), `TestLockForPromotePreflightLeaseTakenP415` (seam for `newLockNonce`; another session holds `dbp-sewa-<n>`), `TestLeaseBeforeMarkerAndLockWrites` (statement order: claim check, `persisted_globals_load`, `GET_LOCK` lease, marker GRANT, lock file with `LeaseConn` and `LeaseStart`, `LockWrites`), `TestLockFailureClosesLeaseLast` (m6), `TestLockFileStillWithoutClaimRule`. Run `go test ./internal/agent/drivers/mysql/ -run 'TestLockForPromotePreflight|TestLeaseBeforeMarker|TestLockFailureCloses|TestLockFileStillWithoutClaimRule' -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 2: Implement**; write the P416a README and Panduan entry; `go test ./internal/panel/web/ -run 'TestGuide|TestReadme' -count=1` → PASS.
+- [ ] **Step 3: E2E tests** in `internal/panel/e2e_5b3d_test.go`: `TestE2ELockRefusedWhileClaimHeld` (a `dbpanel_repl` session holds the claim before promote: refused P416a, M writable, no lock file, no lease), `TestE2ELockFailureReleasesLease` (`LockWrites` fails after the lease: no lock file, lease free, M writable).
+- [ ] **Step 4: Run** Step 1 command → PASS; `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestLockForPromoteReal|TestMarkPromoteReal|TestGuardTick' -race -count=1 -timeout 9m` → PASS; `flock <lock> go test ./internal/panel/ -run 'TestE2ELockRefusedWhileClaimHeld|TestE2ELockFailureReleasesLease|TestE2EPromotePlanned$|TestE2EMarker' -count=1 -timeout 9m` → PASS (planned promote unchanged apart from the idle lease).
+- [ ] **Step 5:** `graphify update .`; commit `feat(agent): promote lock refuses a held claim and holds a lease`.
+
+### Task 15: Activation: `-u` and `ClaimRule`, every self-opening path (6.4), part B end to end
+
+Spec 6.1 (marker form), 6.3 (the `-u` write), 6.4 (paths 1, 2, 3, 5, 6,
+rules (a)–(d), "Urutan pembukaan" in the agent, "Bila berkas kunci tidak
+bisa ditulis", the agent rows of the crash table), 6.5, 6.6, 7 (old master
+table), 9 (P400, P401, P402, P408 or P408b, P423, P424), 12 (U-D14, U-D16),
+13 (opening paths and every part B end-to-end test), 15 mistakes 5 and 6,
+18 (planner question 3, re-check 4 I1, Mn1, Mn2, Mn5, re-check 5 Mn-a),
+D16 (P408 check). **This is the switch**: from this task the master writes
+only `-u` and `ClaimRule: 1`, the candidate refuses a 62-character first
+opening with P408 (P408b if Task 1's reinstall check failed), and the
+master opens itself only through its unbroken lease, all in one commit, so
+no tree has a `-u` master whose opening paths are today's, or a candidate
+that opens on 62 characters next to a `-u` master. **Never weaker than
+today at its end:** every exit the now reachable texts name exists:
+**Ulangi** without relock (Task 13), `unlock-master` with a candidate lock
+and its last resort (Task 11), the leftover retry (Task 10).
+
+**Files:**
+- Create: `A/promote_claim_gate.go`, `A/promote_claim_gate_test.go`
+- Modify: `A/promote_lock.go` (`takeLock` `:338`, `writeLockMarker` `:1656`, `unlockOpenRefusal` `:843`, `guardOpenResult` `:1321`), `A/promote_marker_rules.go` (`firstOpeningCheck`, `finishingVerdict`), `A/promote_unlock_sign.go` (`openUnderSign` `:182`, `openAndRemove` `:241`, `markNobodyAfterOpen` `:277`), `A/configure.go` (`mysql.setReadOnly` handler: a candidate lock at any role)
+- Test: `A/promote_lock_lease_test.go`, `internal/panel/e2e_5b3d_test.go`
+
+**Interfaces:**
+- Consumes: Task 7 `lockMarkerNameU`, `lockHolder`, `holderAccount`, `ownsLock`; Task 8 claim path; Task 9 `leaseFor`, `dropLease`, `markClaimedLocked`, `setOpenedAtLocked`, `setOpenDoneLocked`, `clearOpenedAtLocked`, `finishOpening`, `settleOpening`, `leaseReallyGone`, `keepLeaseUntilNobody`; Task 10 `nobodyBeforeLock`; Task 14 `lockPreflight`, `readLeaseStart`.
+- Produces:
+  ```go
+  func (d *Driver) claimGate(ctx context.Context, db *sql.DB, l PromoteLock) error // under the flock: (a) ClaimRule 0 → P401; (b) Claimed or leaseReallyGone → write Claimed if not yet, P400; (c) claim held → write Claimed (holder), drop lease, P402; read error → P402 unreadable form (lease kept)
+  func textLeaseGone(candUUID, why string) string // P400; why = "diklaim sambungan %s pada %s" | "sesi sewa terputus pada %s" | "agent menyala ulang pada %s"
+  func textOldAgentLock(key string) string        // P401
+  func textClaimHeld(id, account string) string   // P402 held form + P400 exit sentence from "Untuk menuntaskan …"
+  func textClaimUnread(cause string, noRepl bool) string // P402 unreadable form (+ m5 sentence)
+  func textOpenedAtUnwritable(err error) string   // P423
+  func textOpenDoneUnwritable(err error) string   // P424
+  var openCrashHook func(point string) // test seam: "before1", "after1", "mid2", "after2", "after3", "after5"; nil in production
+  ```
+  Lock side: in Task 14's `mark` callback the marker becomes `lockMarkerNameU` and the lock file gains `ClaimRule: 1`. Candidate side: a 62-character marker → first opening refused P408 (or P408b); finishing with a live record of the same nonce accepted.
+  `openAndRemove`, inside the one flock hold: after the re-read, `claimGate`; then (d) (today's candidate read, listed replicas, the candidate's open sign, AG-4). Then the **opening order** of spec 6.4, the only one:
+  1. `setOpenedAtLocked` (atomic, fsync); failure → stop before `OpenWrites`, nothing changed, M stays locked, **P423** (the job fails);
+  2. `ownsLock(lease conn, lease name)` must be 1 on the lease session (U-D14; NULL, error or 0 → nothing opened, `OpenedAt` cleared, `Claimed` with `sesi sewa putus`, P400); then `OpenWrites` on the lease session's connection only; `OpenWrites` error → no `OpenDone`, `OpenedAt` cleared, Task 9's standing-file rule applies;
+  3. `setOpenDoneLocked` (atomic, fsync), only after `OpenWrites` returned nil; failure → continue with 4 and 5; if the removal in 5 **also** fails → this path runs `LockWrites` itself (bounded, as `ensureLocked`), reports no success, returns **P424**, and a lease it holds stays held;
+  4. `dbp-nobody` without a lift;
+  5. remove the lock file **whatever step 4 did**; only now is the panel job's step reported done;
+  6. release the lease **only if `nobody` was written**; otherwise `keepLeaseUntilNobody(nonce)` (Task 10 retries `nobody` every 30 s and then releases it).
+  Refused (a)–(c): the guard still runs its quarantine branch when the candidate reads writable. `mysql.setReadOnly{off}` with a candidate lock file at any role: no `ClaimRule` → P401, claimed → P400, claim held → P402, otherwise the existing `lockRefusal(l)`.
+- Texts (spec section 9): P400, P401, P402 both forms, P408 (or P408b), P423, P424.
+
+- [ ] **Step 1: Write failing unit tests** (fakes; no mysqld):
+  - lock side: `TestLockWritesUMarkerAndClaimRule` (statement order as Task 14's `TestLeaseBeforeMarkerAndLockWrites`, marker now `-u`, lock file `ClaimRule: 1`), `TestCandidateRefuses62FirstOpeningP408`, `TestFinishing62WithNonceAccepted`;
+  - opening paths: `TestOpenPathClaimChecksInsideFlock` (spec mistake 5: a hook takes the claim between the candidate read and `OpenWrites` → P402, nothing opened), `TestOpenPathNoClaimRuleP401`, `TestOpenPathClaimedP400` (each `why` verbatim), `TestOpenPathReconnectCaught` (fake conn whose ownership check is 0 → P400, U-D14), `TestOpenWritesOnlyOnLeaseConn` (spec mistake 6), `TestOpenOrderOpenedAtWritesDoneNobodyFileLease` (statement and file-write log: `OpenedAt` fsynced before the ownership check and `OpenWrites`; `OpenDone` fsynced after `OpenWrites`; then `nobody`; then file removed; then `RELEASE_LOCK` of the lease; the job's step reported done only after the removal), `TestOpenWritesFailsNoOpenDone`, `TestOpenedAtUnwritableP423` (no `OpenWrites` statement, M locked, P423 verbatim), `TestOpenDoneUnwritableStillFinishes` (`nobody` written, file removed, job done, no relock), `TestOpenDoneAndRemoveFailP424` (`LockWrites` by the path itself, P424 verbatim, lease still held, job not done), `TestOpenNobodyFailsFileRemovedLeaseKept`, `TestGuardQuarantinesWhenRefusedAndCandidateWritable`, `TestSetReadOnlyOffAnyRoleUnderCandidateLock` (master, unassigned, replica), `TestP402UnreadableNoRepl` (m5), `TestNoOpenBeforeStartSettle` (Review Focus 2, the half Task 9 could not make true: a lock file with `ClaimRule` 1, unclaimed, deadline past; driver start then the first `GuardTick`: no `OpenWrites` sent, P400).
+  - **Existing tests this task makes false (F2), replaced here:** Task 8's `Test62CharFirstOpeningUnchanged` → `TestCandidateRefuses62FirstOpeningP408`; Task 14's `TestLockFileStillWithoutClaimRule` → `TestLockWritesUMarkerAndClaimRule`; existing agent tests and panel e2e that expect the old master to write a 62-character marker or to open itself without a lease (`TestE2EMarker*`, `TestE2EPromotePlanned`, Task 8's `TestE2EMarkerVariant1` run, `TestUnlockPromote*`, `TestGuardExpired*`) are updated to the `-u` and lease path; each one is listed in the report with what changed.
+  Run `go test ./internal/agent/drivers/mysql/ -run 'TestLockWritesUMarker|TestCandidateRefuses62|TestFinishing62|TestOpenPath(ClaimChecks|NoClaimRule|Claimed|Reconnect)|TestOpenWritesOnly|TestOpenOrder|TestOpenWritesFails|TestOpenedAtUnwritable|TestOpenDoneUnwritable|TestOpenDoneAndRemove|TestOpenNobodyFails|TestGuardQuarantinesWhenRefused|TestSetReadOnlyOffAnyRole|TestP402Unreadable|TestNoOpenBeforeStartSettle' -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 2: Implement.**
+- [ ] **Step 3: Real mysqld tests** (`A/promote_claim_gate_test.go`): `TestOpenPathLeaseConnDroppedNoOpen` (lease conn killed → the opening statement fails, nothing open; next attempt P400), `TestClaimBlipLeavesMasterSelfOpenable` (Review Focus 3: lease guard paused by a hook, a `dbpanel_repl` session takes and drops the claim; then `mysql.unlockPromote` opens M through the lease session; variant with the guard running: `Claimed`, P400, M stays locked), and one test per agent row of the spec 6.4 crash table. Each crash test locks M through `lockForPromote`, runs `mysql.unlockPromote` with `openCrashHook` set to the point, where the hook ends the driver without cleanup (closes the lease session's connection as a dying process would, drops in-memory state, keeps disk and MySQL), then starts a new `Driver` on the same pin directory and MySQL (`settleLeaseAtStart`, then the first `GuardTick`), and asserts the "Sesudahnya" column, that the job's step was never reported done unless the row says so, and that M and the candidate are never both writable (a candidate `FinalRead` + `RecheckBeforeOpen` against M after the point must refuse whenever M is writable):
+  - `TestOpenCrashAgentBeforeOpenedAt`: M locked, `Claimed` (`agent menyala ulang`), P400.
+  - `TestOpenCrashAgentAfterOpenedAt` (between 1 and 2): `OpenedAt` cleared, `Claimed`, P400, M locked.
+  - `TestOpenLeaseKilledAfterOpenedAtAgentAlive` (Mn5; admin `KILL` of the lease session between 1 and 2, no restart): `OpenWrites` refused by the U-D14 check, `OpenedAt` cleared, `Claimed` (`sesi sewa putus`), P400.
+  - `TestOpenCrashMidOpenWrites` (in 2: `super_read_only` OFF, `read_only` ON; hook between the two statements): locked again; `Claimed` because the lease is gone, P400.
+  - `TestOpenCrashAgentAfterOpenWritesBeforeDone` (between 2 succeeded and 3): `OpenedAt` without `OpenDone` → read as not opened: locked again, `Claimed`, P400; the job never reported done.
+  - `TestOpenCrashAfterOpenDone` (between 3 and 5; variants marker `-u` and `nobody`, and `read_only` turned ON by hand before the restart): never relocked (no `LockWrites` in the log), `nobody` written if it was `-u`, file removed.
+  - `TestOpenCrashAfterFileRemoved` (between 5 and 6, marker `-u`): no file, M writable, P418 in status after the restart, `nobody` lands within 30 s (Task 10), P418 clears; the candidate refuses throughout (flags OFF).
+  The three CLI rows are Task 11's.
+  Run `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestOpenPathLeaseConnDropped|TestClaimBlipLeavesMasterSelfOpenable|TestOpenCrash|TestOpenLeaseKilled' -race -count=1 -timeout 9m` → PASS; Step 1 command → PASS; `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestLockForPromote|TestMarkPromoteReal|TestUnlockPromote|TestGuardExpired|TestGuardTick|TestEnsureLocked' -race -count=1 -timeout 9m` → PASS.
+- [ ] **Step 4: E2E tests** in `internal/panel/e2e_5b3d_test.go` (spec 13; each needs this task's switch, so they live here):
+  - opening paths: `TestE2EFakeCandidateCannotReopenMaster` (all variants: second mysqld F with B's server_uuid; `lockForPromote` for F; promote to real B: B claims, M releases, B opens; then `unlockPromote` and the deadline guard refused P400; M read-only; only B writable; F holding the claim itself; `dbpanel_repl` `RELEASE_LOCK` and `KILL` on the lease session fail, lease still held), `TestE2EMasterRestartAfterClaim`, `TestE2ENoLiftDuringPlannedPromote` (SUPER open transaction and `LOCK INSTANCE FOR BACKUP` by `dbpanel_repl`; `super_read_only` sampled every 100 ms never OFF until quarantine or opening; promote finishes), `TestE2ELeaseNameHeldByOther` (after M released the lease another session takes the name; candidate P398 naming that id), `TestE2EMixedOldMarkerRefused` (62-character marker on M: P408; a 5b-3c candidate simulated with the old parser refuses `-u`);
+  - CLI: `TestE2EUnlockMasterRaceWithCandidate` (both hook points: between the final read and step 8, and between step 6 and the record write): `unlock-master` with `ya` refuses P414 while the candidate holds the claim; the candidate, released, reads `nobody` and cancels; the CLI run again opens M; never both writable;
+  - leftover: `TestE2EOpenKeepsLeaseUntilNobody` (the agent's own `dbp-nobody` after its opening fails because a `dbpanel_repl` session holds `LOCK INSTANCE FOR BACKUP`; the lease stays held; a waiting candidate never reads it free while the marker is `-u`; after the backup lock is released `nobody` lands within 30 s and the lease is released; P418 in status meanwhile);
+  - panel: `TestE2EAbortAfterClaimHasExits` (failure injected after the lease is free: P403 without the button; **Ulangi dari tahap ini** finishes; variant: `unlock-master` prints P404, `ya`, M writable, B replica), `TestE2EMasterRestartDuringLock` (MySQL M restart, and a variant with agent M restart, before the claim: `Claimed` with the cause, guard and **Buka kunci promote** do not open (P400); **Ulangi** finishes; variant `unlock-master` with `ya` opens M, B stays replica), `TestE2EClaimedPastDeadlineFinishes` (short lock timeout, failure after the lease is free, deadline passes, **Ulangi** finishes), `TestE2EUlangiAfterCapFull` (P407b, **Ulangi** prints P407b again, not P407; `unlock-master` opens M), `TestE2EForcedUnlockAgainstReconnectingHolder` (spec 13 in full: reconnecting claim holder and a backup-lock holder, candidate stopped; `--ya` exits 1 with P413 naming the last resort; without `--ya` P413 then P417, other answers refused, `buka paksa` opens M; after the backup lock is released `nobody` within 30 s and P418 gone; during P418 `lock-master` and panel locking refused; the candidate restarted with **Ulangi** refuses (M flags OFF); variant I1: while the CLI waits for `buka paksa`, **Ulangi** for a running candidate: whichever claims first wins, never both writable).
+- [ ] **Step 5: Run** (each command under the flock; split a command that exceeds 9 minutes by test name): `flock <lock> go test ./internal/panel/ -run 'TestE2EFakeCandidateCannotReopenMaster|TestE2EMasterRestartAfterClaim|TestE2ENoLiftDuringPlannedPromote|TestE2ELeaseNameHeldByOther|TestE2EMixedOldMarkerRefused' -count=1 -timeout 9m` → PASS; `flock <lock> go test ./internal/panel/ -run 'TestE2EUnlockMasterRaceWithCandidate|TestE2EOpenKeepsLeaseUntilNobody' -count=1 -timeout 9m` → PASS; `flock <lock> go test ./internal/panel/ -run 'TestE2EAbortAfterClaimHasExits|TestE2EMasterRestartDuringLock|TestE2EClaimedPastDeadlineFinishes|TestE2EUlangiAfterCapFull|TestE2EForcedUnlockAgainstReconnectingHolder' -count=1 -timeout 9m` → PASS; `flock <lock> go test ./internal/panel/ -run 'TestE2EMarker|TestE2EPromotePlanned$' -count=1 -timeout 9m` → PASS (updated); `flock <lock> go test -tags e2e_browser -run 'TestE2EBrowser' -timeout 20m ./internal/panel/` → PASS.
+- [ ] **Step 6:** `graphify update .`; commit `feat(agent): candidate claim and lease rule take effect on the old master`.
 
 **Checkpoint after Task 15** (controller gates incl. `make test`, `make test-e2e`).
 
@@ -912,10 +1049,13 @@ P420), 13 (C2, C3, panel e2e), 18 (planner question 7). Not weaker than today: w
 
 ### Task 16: AG2-6: install files written whole or not at all
 
-Spec 10 (AG2-6, M13), 13 (AG2-6).
+Spec 10 (AG2-6, M13), 13 (AG2-6). **Never weaker than today at its end:**
+an untrusted or half-written staging directory is discarded and the old
+files kept; no new text.
 
 **Files:**
-- Modify: `internal/agent/config/config.go` (`Save` `:69`, `WriteFile` `:80`), `internal/agent/pair.go` (`:402-406`), `internal/agent/localpair.go`, `internal/agent/runtime.go` (start)
+- Create: `internal/agent/trustfile/trustfile.go`, `internal/agent/trustfile/trustfile_test.go`
+- Modify: `internal/agent/config/config.go` (`Save` `:69`, `WriteFile` `:80`), `internal/agent/pair.go` (`:402-406`), `internal/agent/localpair.go`, `internal/agent/runtime.go` (start), `A/pins.go` (`readTrustedFile` calls `trustfile.Check` instead of its own checks)
 - Test: `internal/agent/config/staged_test.go` (create)
 
 **Interfaces:**
@@ -924,16 +1064,22 @@ Spec 10 (AG2-6, M13), 13 (AG2-6).
   const stagingDirName = ".pair-staging" // inside the config dir
   const stagingDoneName = "DONE"
   func WriteStaged(dir string, files map[string][]byte, cfg Config) error // write + fsync each into staging, DONE, then rename each into place with agent.yaml last, fsync dir
-  func SettleStaged(dir string) (settled bool, err error)                // at start: DONE and every entry passes the pin-file trust rules (root-owned, not group/other-writable, not a symlink, regular file) → finish; otherwise remove the staging dir and keep the old files
+  func SettleStaged(dir string) (settled bool, err error)                // at start: DONE and every entry passes trustfile.Check → finish; otherwise remove the staging dir and keep the old files
+  // internal/agent/trustfile (F14: one implementation, owned here):
+  func Check(path string, fi os.FileInfo) error // the checks readTrustedFile applies today (root-owned, not group/other-writable, not a symlink, regular file), moved from A/pins.go, not copied
   ```
-- [ ] **Step 1: Write failing tests**: `TestWriteStagedCrashAtEveryPoint` (a seam fails at each write, fsync, DONE and each rename; then `SettleStaged`: the old pair or the new pair is whole, never mixed), `TestSettleStagedUntrustedDiscarded` (symlink, mode 0666, non-root owner through a uid seam), `TestSettleStagedWithoutDoneDiscarded`. Run `go test ./internal/agent/config/ -run 'TestWriteStaged|TestSettleStaged' -count=1` → FAIL.
+  `A/pins.go`'s `readTrustedFile` keeps its signature and behaviour and calls `trustfile.Check`; `SettleStaged` calls the same function.
+- [ ] **Step 1: Write failing tests**: `TestWriteStagedCrashAtEveryPoint` (a seam fails at each write, fsync, DONE and each rename; then `SettleStaged`: the old pair or the new pair is whole, never mixed), `TestSettleStagedUntrustedDiscarded` (symlink, mode 0666, non-root owner through a uid seam), `TestSettleStagedWithoutDoneDiscarded`, `TestTrustfileCheckSameAsPins` (`internal/agent/trustfile`: each case the existing pin trust tests cover gives the same verdict). Run `go test ./internal/agent/config/ ./internal/agent/trustfile/ -run 'TestWriteStaged|TestSettleStaged|TestTrustfile' -count=1` → FAIL.
 - [ ] **Step 2: Implement**; `Pair` and the local pair use `WriteStaged`; agent start calls `SettleStaged` before loading the config.
-- [ ] **Step 3: Run** Step 1 command → PASS; `go test ./internal/agent/ -run 'TestPair' -count=1 -timeout 9m` → PASS; `bash scripts/install_test.sh` → PASS.
+- [ ] **Step 3: Run** Step 1 command → PASS; `go test ./internal/agent/ -run 'TestPair' -count=1 -timeout 9m` → PASS; `go test ./internal/agent/drivers/mysql/ -run 'TestPins|TestReadTrusted|TestTrusted' -count=1 -timeout 9m` → PASS (pin trust unchanged); `bash scripts/install_test.sh` → PASS.
 - [ ] **Step 4:** `graphify update .`; commit `fix(agent): write the pairing files whole or not at all (AG2-6)`.
 
 ### Task 17: PC2-1: token spent only with the certificate, audited (P410)
 
-Spec 10 (PC2-1, M13), 9 (P410), 13 (PC2-1).
+Spec 10 (PC2-1, M13), 9 (P410), 13 (PC2-1). **Never weaker than today at
+its end:** a token is spent only together with the recorded certificate;
+the losing request's certificate is signed but never recorded nor returned;
+P410 is an audit row with no exit to name.
 
 **Files:**
 - Modify: `internal/panel/store/tokens.go` (`PeekPairToken` `:211`, `ConsumePairToken` `:224`), `internal/panel/store/servers.go` (`MarkPaired` `:182`), `internal/panel/agentapi/pair.go` (`PairHandler` `:101`, audit helpers `:255-279`)
@@ -956,21 +1102,24 @@ Spec 10 (PC2-1, M13), 9 (P410), 13 (PC2-1).
 
 ### Task 18: README, Panduan, guard test
 
-Spec 5.5 (P397b), 9 (P409, "README 'Memperbaiki baris merah' dan Panduan
-mendapat P392 sampai P424 (tanpa P406)", P408b when used), P416a's README reference (Mn1),
-6.9 (lock-model sentence), 11 (R-D1 … R-D10 as operator-facing limits where
-README lists limits), owner decision 1 (documented limit).
+Spec 9 (P409, "README 'Memperbaiki baris merah' dan Panduan mendapat P392
+sampai P424 (tanpa P406)", P408b when used), 6.9 (lock-model sentence), 11
+(R-D1 … R-D10 as operator-facing limits where README lists limits), owner
+decision 1 (documented limit). P397b (Task 5), P395/P396 (Task 5) and the
+P416a entry (Task 14) are already written; this task checks them and does
+not write them again. **Never weaker than today at its end:** docs only. If
+part B stopped (part B header), only the ids reachable then are covered.
 
 **Files:**
-- Modify: `README.md` ("Memakai bekas replika sebagai server mandiri" `:6181`, "Pembaruan", "Memperbaiki baris merah", the promote lock model paragraph, the limits list), `W/panduan.html` (`#bekas-replika-mandiri` `:165`, `#baris-merah`), `internal/panel/web/guide_readme_test.go`
+- Modify: `README.md` ("Pembaruan", "Memperbaiki baris merah", the promote lock model paragraph, the limits list), `W/panduan.html` (`#baris-merah`), `internal/panel/web/guide_readme_test.go`
 
 **Interfaces:**
 - Consumes: every text constant added by Tasks 2–17 (copied from code, not from this plan).
-- Produces: `TestGuideCoversClaimTexts` in `guide_readme_test.go`: each of P392 … P424 (no P406), plus P408b instead of P408 when Task 1 chose it, appears in README and in the Panduan with an exit that exists; any id an implementer added from P425 on is listed too.
+- Produces: `TestGuideCoversClaimTexts` in `guide_readme_test.go`, by the method of the existing `TestGuideCoversAllGateTexts` (F13): for each text constant of P392 … P424 (no P406; P408b instead of P408 when Task 1 chose it; any id from P425 an implementer added), every `textFragments(text)` fragment is quoted in README and in the Panduan. The test checks quoting only; that each quoted exit exists and works as typed is checked by the writer in Step 2 and recorded in the report, not claimed by the test.
 
 - [ ] **Step 1: Write `TestGuideCoversClaimTexts`** listing the text constants; run `go test ./internal/panel/web/ -run 'TestGuideCoversClaimTexts' -count=1` → FAIL.
-- [ ] **Step 2: Run every command the new docs quote** (`set-role master`, `unlock-master` with and without `--ya`, `forget-replica`, the P393 SQL, the P416b fix) on a trial mysqld in a temp dir under `flock <lock>`; note outputs in the report.
-- [ ] **Step 3: Write the docs**: P397b replaces the SQL in "Memakai bekas replika sebagai server mandiri" (README and Panduan; `SET PERSIST` stays only for agent 0.2.0 or older); P409 paragraph in "Pembaruan"; "Memperbaiki baris merah" entries for P392 … P424 (no P406; P408b if chosen) with their exits; P416a's lasting fixes (block the host at this server's firewall, or change the `dbpanel_repl` password and point every replica at it again); the lock-model sentence of spec 6.9 ("Kalimat model kunci … tambahan") where README states the 5b-3c model; R-D1 as a documented limit (network impersonation of the old master; emergency promote without a root step).
+- [ ] **Step 2: Run every command the new docs quote** (`set-role master`, `unlock-master` with and without `--ya`, `forget-replica`, the P393 SQL, the P416b fix) on a trial mysqld in a temp dir under `flock <lock>`; for each id, record in the report the exit it names and the command output that shows the exit works.
+- [ ] **Step 3: Write the docs**: P409 paragraph in "Pembaruan"; "Memperbaiki baris merah" entries for the ids of P392 … P424 not already written (no P406; P408b if chosen) with their exits; the lock-model sentence of spec 6.9 ("Kalimat model kunci … tambahan") where README states the 5b-3c model; R-D1 as a documented limit (network impersonation of the old master; emergency promote without a root step).
 - [ ] **Step 4: Run** `go test ./internal/panel/web/ -run 'TestGuide|TestReadme|TestScreensLinkToGuides' -count=1` → PASS.
 - [ ] **Step 5:** commit `docs: candidate claim, root consent for former replicas, new exits`.
 
@@ -981,53 +1130,84 @@ README lists limits), owner decision 1 (documented limit).
 ## Self-review notes
 
 - **Coverage (spec revision 8).** Spec 5.1–5.7 → Tasks 2–5 (5.7 test in
-  Task 3; 5.5's one row rule in Tasks 3 and 5); 6.1 → Tasks 7, 9 (all lock
-  file fields incl. `LeaseStart`, `OpenedAt`, `OpenDone`), 10; 6.2 incl.
-  "Aturan pembukaan kandidat" → Task 8; 6.3 → Tasks 9, 10; 6.4 (a)–(d),
-  "Urutan pembukaan", "Bila berkas kunci tidak bisa ditulis" (P423, P424),
-  the standing-file rule, "Sewa hilang" and every row of the crash table →
-  Task 11 (agent rows) and Task 13 (three CLI rows, CLI judgement with
-  `LeaseStart`); "Tanda tertinggal" → Task 14; 6.5–6.7 → Tasks 8–15; 6.8 →
-  Task 12; 6.9 (R209: P421 own exits, P422, P385 unreachable) → Task 8;
-  8 (P420, `PromoteLockClaimed`) → Tasks 9, 15; 9 → every text id P392–P424
-  and P408b has an owning task (P406 unused); 10 → Tasks 6, 16, 17 (AG2-9 and
-  AG2-12 need no work); 12 → Task 1 (U-D1–U-D11, U-D14–U-D16 measured,
-  U-D12/13 void; stop rules for the relied-on U-D1, U-D2, U-D14, U-D15, and
-  U-D9 for Tasks 13–14; U-D10 fallback in Task 9); 13: every e2e test named
-  there is owned: HostileRelease (3), DetachThenPrepare (5), FakeCandidate
-  (11), AbortAfterClaim (15), MasterRestartDuringLock (15),
-  MasterRestartAfterClaim (11), UnlockMasterRace (13), MixedOldMarker (10),
-  ListedReplicaAuthRefused (12), ClaimedPastDeadline (15),
-  NoLiftDuringPlannedPromote (11), UlangiAfterCapFull (15),
-  LockRefusedWhileClaimHeld (10), ForcedUnlock (15), LeaseNameHeldByOther
-  (11), OpenKeepsLeaseUntilNobody (14), LockFailureReleasesLease (10); I4 →
-  Task 13 `TestUnlockNonMasterClaimedWritesE2` in the spec's shape; D16 exit
-  checks: P393 (Task 5 Step 1), P408/P408b (Task 1 Step 2). 18's planner
-  table: 1 `-u` only (Task 7), 2 (Task 1), 3 (Tasks 11, 13), 4 (Task 13), 5
-  (Tasks 3, 5), 6 (Task 8), 7 (Task 15), 8 (Task 2), 9 (Tasks 1, 10).
+  Task 3; 5.5's one row rule in Tasks 3 and 5; P397b with P397a in Task 5);
+  6.1 → Tasks 7, 9 (all lock file fields), 14 (`LeaseConn`, `LeaseStart`),
+  15 (`-u`, `ClaimRule`); 6.2 incl. "Aturan pembukaan kandidat" → Task 8;
+  6.3 → Tasks 9, 14, 15; 6.4: the standing-file rule, "Sewa hilang" and the
+  opening-order primitives → Task 9; "Tanda tertinggal" → Task 10; CLI 1–6,
+  the three CLI crash rows, the CLI lease judgement with `LeaseStart` →
+  Task 11; (a)–(d), the agent opening order, "Bila berkas kunci tidak bisa
+  ditulis" (P423, P424) and the agent crash rows → Task 15; 6.5–6.7 → Tasks
+  8–11, 13–15; 6.8 → Task 12; 6.9 (R209: P421 own exits, P422, P385
+  unreachable) → Task 8; 8 (P420, `PromoteLockClaimed`) → Tasks 9, 13; 9 →
+  every text id P392–P424 and P408b has an owning task (P406 unused); 10 →
+  Tasks 6, 16, 17 (AG2-9 and AG2-12 need no work); 12 → Task 1 (stop rules
+  restated in the part B header); 13: every e2e test named there is owned:
+  HostileRelease (3), DetachThenPrepare (5), ListedReplicaAuthRefused (12),
+  LockRefusedWhileClaimHeld and LockFailureReleasesLease (14), and in 15
+  FakeCandidate, MasterRestartAfterClaim, NoLiftDuringPlannedPromote,
+  LeaseNameHeldByOther, MixedOldMarker, UnlockMasterRace,
+  OpenKeepsLeaseUntilNobody, AbortAfterClaim, MasterRestartDuringLock,
+  ClaimedPastDeadline, UlangiAfterCapFull, ForcedUnlock; I4 → Task 11
+  `TestUnlockNonMasterClaimedWritesE2` in the spec's shape; D16 exit checks:
+  P393 (Task 5 Step 1, with the fallback assertion), P408/P408b (Task 1 Step
+  2, used in Task 15). 18's planner table: 1 (Task 7), 2 (Task 1), 3 (Tasks
+  9, 11, 15), 4 (Task 11), 5 (Tasks 3, 5), 6 (Task 8), 7 (Task 13), 8 (Task
+  2), 9 (Tasks 1, 15).
+- **Exits before texts (F5).** Every task header from 2 to 18 says why the
+  tree is never weaker than today at its end. Part B texts become reachable
+  only in Task 15; their exits exist before: `unlock-master` with a
+  candidate lock and the last resort (11), the 30 s retry named by P417
+  (10), **Ulangi** without relock (13). Texts that name a docs section ship
+  with that section (P397a/P397b in 5, P416a in 14).
+- **Tests live with the code that makes them pass (F1, F2).** Retired or
+  replaced on purpose: Task 7 `TestUMarkerRefusedUntilClaimRules` (Task 8);
+  Task 8 `Test62CharFirstOpeningUnchanged` and the 62-character e2e runs
+  (Task 15); Task 14 `TestLockFileStillWithoutClaimRule` (Task 15); existing
+  `TestUnlockMaster*` candidate-lock cases (Task 11); existing
+  `TestE2EMarker*`, `TestE2EPromotePlanned`, `TestUnlockPromote*`,
+  `TestGuardExpired*` (Task 15). Review Focus 2 is split: the file half in
+  Task 9, the no-opening half in Task 15.
 - **Spec mistakes 15.1–15.8** each have a named test: 1 → Task 9
   `TestLeaseGuardIgnoresPromoteMu`, `TestLeaseTickFlockBusySkips`; 2 → Task 8
-  `TestClaimStepOrder`, Task 11 e2e FakeCandidate; 3 → Task 2
+  `TestClaimStepOrder`, Task 15 e2e FakeCandidate; 3 → Task 2
   `TestEvidenceUnreadableCounts`, Task 3 table test; 4 → Task 8
-  `TestAfterLeaseFreeTextsNoPanelUnlockPromise`, Task 15 e2e; 5 → Task 11
-  `TestOpenPathClaimChecksInsideFlock`; 6 → Task 11
-  `TestOpenWritesOnlyOnLeaseConn`, Task 15 restart e2e; 7 → Task 8
-  `TestClaimReleasedOnlyAfterOpenStatement`, Task 13 race e2e; 8 → Task 13
+  `TestAfterLeaseFreeTextsNoPanelUnlockPromise`, Task 15 panel e2e; 5 →
+  Task 15 `TestOpenPathClaimChecksInsideFlock`; 6 → Task 15
+  `TestOpenWritesOnlyOnLeaseConn` and restart e2e; 7 → Task 8
+  `TestClaimReleasedOnlyAfterOpenStatement`, Task 15 race e2e; 8 → Task 11
   `TestUnlockOrderNobodyClaimOpen`.
+- **One implementation, one owner (F7, F8, F9, F14).** E3/E4 rule:
+  `evidenceFromMySQL` (2), used by `readEvidence` and `evidenceFromSnapshot`
+  (3's Bootstrap). Nobody-first: `WriteNobodyFirst` (10), used by
+  `NobodyBeforeLockCLI` (10) and the CLI (11); agent side `nobodyBeforeLock`
+  (10), used by `lockPreflight` (14). Backup-lock holder: `BackupLockHolder`
+  (10), used by 11 and 14. Lock-file writes from the CLI: `LockFlockCLI`,
+  `SetOpenedAtCLI`, `SetOpenDoneCLI`, `ClearOpenedAtCLI` (9), used by 11.
+  File trust: `trustfile.Check` (16), used by `A/pins.go` and
+  `SettleStaged`.
 - **Types across tasks.** `ReplicaEvidence`/`EvidenceKind` (2) used in 3, 4,
-  13; `evidenceKindName` and `OpenNeedsRoot *string` + `OpenNeedsRootKind`
+  11; `evidenceKindName` and `OpenNeedsRoot *string` + `OpenNeedsRootKind`
   (3) used in 5; `leaseSession`, `claimSession`, `lockFree`, `lockHolder`,
-  `ownsLock`, `holderAccount` (7) used in 8–11, 13; `PromoteLock` fields
-  `ClaimRule`, `LeaseConn`, `LeaseStart`, `OpenedAt`, `OpenDone`, `Claimed*`
-  and `markClaimedLocked` (9) written by 10 (`ClaimRule`, `LeaseConn`,
-  `LeaseStart`), 11 and 13 (`OpenedAt`, `OpenDone`), read by 11, 13;
-  `setOpenedAtLocked`/`setOpenDoneLocked`, `settleOpening`, `finishOpening`,
-  `leaseReallyGone`, `keepLeaseUntilNobody`/`leaseKeptForNobody` (11) used in
-  13 (CLI exports) and 14; `PromoteLockClaimed`/`PromoteLockClaimedWhy` (9)
-  used in 15 (`textLockKeptClaimed(master, why)`, two `%s` as P420 has);
-  `PromoteMarkerLeft` (14) used in 15; `UsedNoncesAtCap` (6) used in 8.
-- **Review Focus** 1–2 → Task 9, 3 and 6 → Tasks 11 and 13, 4–5 → Task 15;
-  each names its test.
+  `ownsLock`, `holderAccount` (7) used in 8–11, 14, 15; `PromoteLock`
+  fields and `markClaimedLocked`, `setOpenedAtLocked`, `setOpenDoneLocked`,
+  `clearOpenedAtLocked`, `finishOpening`, `settleOpening`,
+  `leaseReallyGone`, `keepLeaseUntilNobody`/`leaseKeptForNobody` (9) used in
+  10, 11, 15; `PromoteLockClaimed`/`PromoteLockClaimedWhy` (9) used in 13
+  (`textLockKeptClaimed(master, why)`, two `%s` as P420 has);
+  `PromoteMarkerLeft` (10) used in 13; `lockPreflight`, `readLeaseStart`
+  (14) used in 15; `UsedNoncesAtCap` (6) used in 8.
+- **Flock and races.** Every real-mysqld command runs under `flock <lock>`;
+  fake-only `-run` patterns are anchored so they match no real-mysqld test
+  (F10). The leftover guard is excluded from `lockForPromote`'s and CLI
+  `lock-master`'s intermediate state by `promoteMu` and the flock in the
+  existing order, with a test each (F11). The CLI's claim wait runs under the
+  flock as the spec orders; Global Constraints say so (F4).
+- **Review Focus** 1 → Task 9; 2 → Tasks 9 and 15; 3 → Task 15; 4 → Tasks
+  13 and 15; 5 → Task 13; 6 → Tasks 9, 11, 15; each names its test.
 - **Plan-level choice, not in the spec:** `PromoteLockClaimedWhy` (Task 9),
   the agent-built second `%s` of P420, because the panel has no other source
   for "seperti `%s` kedua P400".
+- **Not applied:** pre-flight F3 (Task 1's record-only subtests and the
+  possibly red reinstall test): Task 1 is running and its text is frozen;
+  the controller handles it.
