@@ -121,6 +121,11 @@ type Driver struct {
 	// The promote lock (promote_lock.go): lockForPromote, unlockPromote,
 	// quarantine, repoint and the guard run one at a time.
 	promoteMu sync.Mutex
+	// muatBukaMu orders the load rule (load_rule.go) against the openers
+	// of a non-master server; lockLoadOpen takes it. Lock order:
+	// muatBukaMu, promoteMu, the lift lock, Pins.mu. It is never taken in
+	// ConfigureReplication, which repoint calls under promoteMu.
+	muatBukaMu sync.Mutex
 	// replicaStartMu is held by ensureReplicaStartOff and by
 	// releaseReplicaStartOff for the whole of each: the file and the
 	// statements. The guard takes it under promoteMu; the Pins locks are

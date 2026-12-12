@@ -82,15 +82,39 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err != nil {
 			return nil, err
 		}
+		// The load rule (load_rule.go): lock this server read-only, claim
+		// the source pin (evidence E1) before the first statement, and
+		// only then let an opener in again.
+		unlock, err := d.lockLoadOpen(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		if err := d.allow("mysql.configureReplication", p); err != nil {
+			return nil, err
+		}
+		lr, err := d.lockBeforeLoad(ctx, h, "mysql.configureReplication")
+		if err != nil {
+			return nil, err
+		}
+		// The first source this server follows is pinned, before the
+		// channel exists: a load that dies in the middle leaves the
+		// evidence, never a channel without it.
+		if d.pins != nil {
+			if err := d.pins.claimSource(p.Host, p.Port); err != nil {
+				var pe *commands.ParamError
+				if errors.As(err, &pe) {
+					return nil, err
+				}
+				return nil, fmt.Errorf(textSourcePinFailedBefore, err)
+			}
+		}
+		unlock()
 		rs, err := ConfigureReplication(ctx, h, p)
 		if err != nil {
 			return nil, err
 		}
-		// The first source this server follows is pinned.
 		if d.pins != nil {
-			if err := d.pins.claimSource(p.Host, p.Port); err != nil {
-				return nil, fmt.Errorf("sumber replikasi sudah diatur, tetapi pin sumber gagal ditulis: %w", err)
-			}
 			if err := d.settleRebuilt(ctx, p.Host, p.Port); err != nil {
 				return nil, err
 			}
@@ -99,6 +123,9 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 			if err := d.settleMarkerAfterConfigure(ctx); err != nil {
 				return nil, err
 			}
+		}
+		if rs != nil {
+			rs.Warning = lr.Warning
 		}
 		d.log("mysql replication configured", "host", p.Host, "port", p.Port, "user", p.User, "ssl", p.SSL,
 			"verify_server_cert", p.VerifyServerCert, "databases", p.Databases)
@@ -158,10 +185,29 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err != nil {
 			return nil, err
 		}
+		// The load rule (load_rule.go): muatBukaMu from here until the
+		// statement is sent.
+		unlock, err := d.lockLoadOpen(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		if err := d.allow("mysql.startReplica", p); err != nil {
+			return nil, err
+		}
 		if d.heldReplica() {
 			// The hold (D4): only the proof starts replication here.
 			if p.Source == nil {
 				return nil, d.heldRefusal("mysql.startReplica")
+			}
+			// releaseHold refuses unless both flags read ON now (P161),
+			// so the rule can only lock the stored values here; a server
+			// that is not ON/ON now gets that refusal as it always did.
+			var lr loadLockResult
+			if on, err := d.lockedNow(ctx, h); err == nil && on {
+				if lr, err = d.lockBeforeLoad(ctx, h, "mysql.startReplica"); err != nil {
+					return nil, err
+				}
 			}
 			d.promoteMu.Lock()
 			defer d.promoteMu.Unlock()
@@ -170,6 +216,7 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 				d.warn("mysql.startReplica on a held server refused", "err", err)
 				return nil, err
 			}
+			rs.Warning = lr.Warning
 			d.log("mysql replica started; hold released", "source", net.JoinHostPort(rs.SourceHost, strconv.Itoa(rs.SourcePort)),
 				"io", rs.IORunning, "sql", rs.SQLRunning)
 			return rs, nil
@@ -177,8 +224,12 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err := d.refuseForeignChannel(ctx, h, "mysql.startReplica"); err != nil {
 			return nil, err
 		}
+		lr, err := d.lockBeforeLoad(ctx, h, "mysql.startReplica")
+		if err != nil {
+			return nil, err
+		}
 		startReplicaHook("decided")
-		rs, err := StartReplica(ctx, h)
+		rs, err := startReplicaSent(ctx, h, unlock)
 		// A hold recorded after the decision above (a promote job's
 		// restore, or the guard's rule 4; review m5) is seen here: the
 		// writer records the hold and then stops replication, this path
@@ -193,6 +244,9 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		}
 		if err != nil {
 			return nil, err
+		}
+		if rs != nil {
+			rs.Warning = lr.Warning
 		}
 		d.log("mysql replica started", "source", net.JoinHostPort(rs.SourceHost, strconv.Itoa(rs.SourcePort)),
 			"io", rs.IORunning, "sql", rs.SQLRunning)
@@ -306,12 +360,27 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err != nil {
 			return nil, err
 		}
+		unlock, err := d.lockLoadOpen(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		if err := d.allow("mysql.startUntil", p); err != nil {
+			return nil, err
+		}
 		if err := d.refuseForeignChannel(ctx, h, "mysql.startUntil"); err != nil {
 			return nil, err
 		}
-		rs, err := StartUntil(ctx, h, p)
+		lr, err := d.lockBeforeLoad(ctx, h, "mysql.startUntil")
 		if err != nil {
 			return nil, err
+		}
+		rs, err := startUntilSent(ctx, h, p, unlock)
+		if err != nil {
+			return nil, err
+		}
+		if rs != nil {
+			rs.Warning = lr.Warning
 		}
 		d.log("mysql replica applied until gtid set", "timeout_sec", p.TimeoutSec)
 		return rs, nil
@@ -646,6 +715,16 @@ func SetReplicationFilter(ctx context.Context, h Host, dbs []string) (*proto.Rep
 // StartReplica starts the configured replica, or leaves a running one,
 // and returns once both threads run.
 func StartReplica(ctx context.Context, h Host) (*proto.ReplicaStatus, error) {
+	return startReplicaSent(ctx, h, nil)
+}
+
+// startReplicaSent is StartReplica that calls sent (when not nil) once
+// START REPLICA has been sent, or the command has failed before it.
+func startReplicaSent(ctx context.Context, h Host, sent func()) (*proto.ReplicaStatus, error) {
+	if sent == nil {
+		sent = func() {}
+	}
+	defer sent()
 	db, err := openAdmin(ctx, h)
 	if err != nil {
 		return nil, err
@@ -659,6 +738,7 @@ func StartReplica(ctx context.Context, h Host) (*proto.ReplicaStatus, error) {
 	if _, err := db.ExecContext(ctx, "START REPLICA"); err != nil {
 		return nil, fmt.Errorf("START REPLICA: %w", err)
 	}
+	sent()
 	return awaitStarted(ctx, db)
 }
 
@@ -838,6 +918,16 @@ func WaitSynced(ctx context.Context, h Host, p proto.WaitSyncedParams) (proto.Wa
 // receiver keeps running. A running replica is stopped first. On a
 // timeout the replica is left running toward the set.
 func StartUntil(ctx context.Context, h Host, p proto.StartUntilParams) (*proto.ReplicaStatus, error) {
+	return startUntilSent(ctx, h, p, nil)
+}
+
+// startUntilSent is StartUntil that calls sent (when not nil) once START
+// REPLICA UNTIL has been sent, or the command has failed before it.
+func startUntilSent(ctx context.Context, h Host, p proto.StartUntilParams, sent func()) (*proto.ReplicaStatus, error) {
+	if sent == nil {
+		sent = func() {}
+	}
+	defer sent()
 	db, err := openAdmin(ctx, h)
 	if err != nil {
 		return nil, err
@@ -860,6 +950,7 @@ func StartUntil(ctx context.Context, h Host, p proto.StartUntilParams) (*proto.R
 	if _, err := db.ExecContext(ctx, "START REPLICA UNTIL SQL_AFTER_GTIDS = "+quoteString(p.GTIDSet)); err != nil {
 		return nil, fmt.Errorf("START REPLICA UNTIL: %w", err)
 	}
+	sent()
 
 	deadline := time.Now().Add(time.Duration(p.TimeoutSec) * time.Second)
 	for {

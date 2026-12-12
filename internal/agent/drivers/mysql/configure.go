@@ -56,6 +56,17 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		// An unassigned server with evidence of a former replica is not made
 		// master by the panel (spec 5.2): checked before anything is written.
 		if p.Role == roleMaster {
+			// The opener's side of the load rule (load_rule.go): from the
+			// re-read of the role and the evidence until the role is
+			// claimed, no load rule runs.
+			unlock, err := d.lockLoadOpen(ctx)
+			if err != nil {
+				return nil, err
+			}
+			defer unlock()
+			if err := d.allow("mysql.configure", p); err != nil {
+				return nil, err
+			}
 			if err := d.refuseFormerReplica(ctx, h); err != nil {
 				return nil, err
 			}
@@ -118,6 +129,19 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		h, err := d.host()
 		if err != nil {
 			return nil, err
+		}
+		// The opener's side of the load rule (load_rule.go): from the
+		// re-read of the role and the evidence until OpenWrites is done,
+		// no load rule runs on this server.
+		if !p.On {
+			unlock, err := d.lockLoadOpen(ctx)
+			if err != nil {
+				return nil, err
+			}
+			defer unlock()
+			if err := d.allow("mysql.setReadOnly", p); err != nil {
+				return nil, err
+			}
 		}
 		// A pinned master is meant to be writable while replicas read it
 		// ("Buka kunci master"); elsewhere refuseOnSource stays.

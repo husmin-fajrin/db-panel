@@ -70,11 +70,33 @@ func (d *Driver) registerSnapshotJob(reg *commands.Registry, cmd, method string,
 		if d.Jobs == nil {
 			return nil, errors.New("agent tidak bisa menjalankan pekerjaan latar")
 		}
+		// The load rule (load_rule.go): this server is locked read-only
+		// here, in the command, so that a refusal answers the panel; the
+		// scope of muatBukaMu then passes to the job, which ends it after
+		// the source pin is claimed, or when it ends.
+		unlock, err := d.lockLoadOpen(ctx)
+		if err != nil {
+			return nil, err
+		}
+		started := false
+		defer func() {
+			if !started {
+				unlock()
+			}
+		}()
+		if err := d.allow(cmd, p); err != nil {
+			return nil, err
+		}
+		lr, err := d.lockBeforeLoad(ctx, h, cmd)
+		if err != nil {
+			return nil, err
+		}
 		source := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
 		// The approval strict mode let this copy through under: only that
 		// one ends with it (M-2).
 		approval := d.approvalID()
 		id, err := d.Jobs.Start(cmd, func(j *jobs.Job) (any, error) {
+			defer unlock()
 			// A copy that does not succeed (failed, canceled or panicked)
 			// ends root's approval of the rebuild before the job is
 			// reported done (R-203), unless root approved another since.
@@ -144,12 +166,15 @@ func (d *Driver) registerSnapshotJob(reg *commands.Registry, cmd, method string,
 					return nil, fmt.Errorf("data sudah disalin dari %s, tetapi pin sumber gagal: %w", source, err)
 				}
 			}
+			unlock()
 			succeeded = true
+			res.Warning = lr.Warning
 			return res, nil
 		})
 		if err != nil {
 			return nil, err
 		}
+		started = true
 		if d.Logger != nil {
 			d.Logger.Info("mysql snapshot started", "method", method, "job", id, "source", source, "user", p.User,
 				"databases", p.Databases)

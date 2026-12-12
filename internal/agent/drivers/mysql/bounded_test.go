@@ -704,6 +704,7 @@ var siteWaits = map[string]string{
 	"bounded.go:CLILockWrites":                "waitLockWrites",
 	"bounded.go:CLIOpenWrites":                "waitOpenWrites",
 	"bounded.go:lockWritesOn":                 "wait",
+	"load_rule.go:lockBeforeLoad":             "waitLockWrites",
 	"bounded.go:boundedExec":                  "wait",
 	"readonly.go:OpenWrites":                  "wait",
 	"readonly.go:LockWrites":                  "wait",

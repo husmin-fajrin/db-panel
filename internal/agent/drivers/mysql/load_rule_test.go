@@ -18,6 +18,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
@@ -127,11 +128,14 @@ func (f *ldFake) flags() (ro, sro bool, stRO, stSRO string) {
 
 type ldHost struct {
 	mysql.Host
+	f   *ldFake
 	db  *sql.DB
 	dir string
 }
 
-func (h *ldHost) Open(context.Context) (*sql.DB, error) { return h.db, nil }
+// Open is a pool of its own each time, as the real host's is: the callers
+// close what they open.
+func (h *ldHost) Open(context.Context) (*sql.DB, error) { return sql.OpenDB(ldConnector{h.f}), nil }
 func (h *ldHost) Layout() mysql.Layout                  { return mysql.Layout{IncludeDir: h.dir} }
 
 // setOptions writes the option lines MySQL reads at its start.
@@ -150,7 +154,7 @@ func (f *ldFake) host(t *testing.T) *ldHost {
 	t.Helper()
 	db := sql.OpenDB(ldConnector{f})
 	t.Cleanup(func() { db.Close() })
-	return &ldHost{db: db, dir: t.TempDir()}
+	return &ldHost{f: f, db: db, dir: t.TempDir()}
 }
 
 type ldConnector struct{ f *ldFake }
@@ -278,12 +282,16 @@ type ldRig struct {
 	dir  string
 	lift string
 	role string
+	ev   *jobEvents
 }
 
 // newLdRig is a driver on a pin directory of role (unassigned: none) over
 // f, with a job runner and its own lift lock file.
 func newLdRig(t *testing.T, role string, f *ldFake) *ldRig {
 	t.Helper()
+	// A statement that fails without an answer of MySQL is confirmed
+	// by the bounded helper; keep that short here.
+	t.Cleanup(mysql.SetKillConfirm(10*time.Millisecond, 100*time.Millisecond))
 	h := f.host(t)
 	h.setOptions(t)
 	src := ""
@@ -299,20 +307,32 @@ func newLdRig(t *testing.T, role string, f *ldFake) *ldRig {
 		approveRebuild(t, dir, ldSrc)
 	}
 	reg := commands.NewRegistry()
-	runner := jobs.NewRunner(&jobEvents{done: make(chan proto.JobDone, 8)}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ev := &jobEvents{done: make(chan proto.JobDone, 8)}
+	runner := jobs.NewRunner(ev, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	runner.Register(reg)
 	lift := filepath.Join(t.TempDir(), "lift.lock")
 	d := &mysql.Driver{Host: h, PinDir: dir, Jobs: runner, LiftLock: lift,
 		SeenPath: filepath.Join(t.TempDir(), "replicas-seen"), SalvageDir: filepath.Join(t.TempDir(), "salvage")}
 	d.Register(reg)
-	return &ldRig{t: t, f: f, h: h, d: d, reg: reg, dir: dir, lift: lift, role: role}
+	return &ldRig{t: t, f: f, h: h, d: d, reg: reg, dir: dir, lift: lift, role: role, ev: ev}
 }
 
 func (r *ldRig) dispatch(cmd string, params any) proto.Response {
 	r.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30e9)
 	defer cancel()
-	return r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(r.t, params)})
+	resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(r.t, params)})
+	if resp.OK && (cmd == "mysql.dumpFrom" || cmd == "mysql.cloneFrom") {
+		// The job runs on after the command answered: let it end before
+		// the directories it works in are removed.
+		r.t.Cleanup(func() {
+			select {
+			case <-r.ev.done:
+			case <-time.After(30 * time.Second):
+			}
+		})
+	}
+	return resp
 }
 
 // loadCommands are the five commands of the load rule, with parameters
@@ -496,6 +516,7 @@ func assertNothingElse(t *testing.T, f *ldFake) {
 	for _, q := range f.logged() {
 		switch {
 		case strings.HasPrefix(q, "SET PERSIST"), strings.HasPrefix(q, "SET SESSION lock_wait_timeout"),
+			strings.HasPrefix(q, "KILL "), // the bounded helper's end of a statement that failed
 			strings.HasPrefix(q, "SELECT"), strings.HasPrefix(q, "SHOW REPLICA STATUS"):
 		default:
 			t.Errorf("a refused command sent %q", q)
@@ -656,10 +677,10 @@ func TestLoadRuleHeldStartReplicaStoredOnly(t *testing.T) {
 func TestChannelCommandsListedOrNeedChannel(t *testing.T) {
 	listed := map[string]string{
 		// the five, or helpers only they (and the commands below) call
-		"replication.go:sourceStatement": "five: configureReplication; repoint needs a channel",
-		"replication.go:StartReplica":    "five: startReplica",
-		"replication.go:StartUntil":      "five: startUntil",
-		"hold_release.go:releaseHold":    "five: startReplica on a held server",
+		"replication.go:sourceStatement":  "five: configureReplication; repoint needs a channel",
+		"replication.go:startReplicaSent": "five: startReplica (StartReplica calls it)",
+		"replication.go:startUntilSent":   "five: startUntil (StartUntil calls it)",
+		"hold_release.go:releaseHold":     "five: startReplica on a held server",
 		// need a channel that exists
 		"replication.go:SetReplicationFilter": "needs a channel (errNotReplica)",
 		"repoint.go:repoint":                  "needs a channel and the replica role",
