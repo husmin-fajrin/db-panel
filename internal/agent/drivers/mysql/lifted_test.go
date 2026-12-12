@@ -628,6 +628,55 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 		}
 	})
 
+	t.Run("agent: answered after the first failed round also after an escalation (Mn-4, I1)", func(t *testing.T) {
+		shortRounds(t)
+		maxPutBackRounds = 4 // a caller kept waiting fails the test, not hangs it
+		f := newLiftFake(true, true)
+		env, _ := liftEnvFake(t, f, placeQuarantine)
+		env.background = true
+		idle := &fakeSess{id: 703, writer: true, blocks: true, command: "Sleep", user: "root", host: "localhost"}
+		err := liftedWrite(ctx, env, liftLoad, func(context.Context, *sql.Conn) error {
+			// An applier waits for the backup lock (escalation: the holder
+			// is killed); an idle LOCK TABLES holder then keeps the
+			// put-back waiting, and no KILL ends it.
+			f.add(&fakeSess{id: 701, writer: true, waitsBackup: true, name: "thread/sql/replica_sql", user: "system user", info: "CREATE TABLE z"})
+			f.add(&fakeSess{id: 702, holdsBackup: true, user: "backup", host: "10.0.0.9", info: "LOCK INSTANCE FOR BACKUP"})
+			f.add(idle)
+			return nil
+		})
+		var pe *putBackPendingError
+		if !errors.As(err, &pe) || !strings.HasPrefix(err.Error(), "PERINGATAN") {
+			t.Fatalf("err = %v, want P425a", err)
+		}
+		if f.count("KILL 702") != 1 {
+			t.Fatalf("holder not killed once: %q", f.stmts())
+		}
+		if n := f.count("SET GLOBAL super_read_only = ON"); n > 2 {
+			t.Errorf("the caller waited through %d put-back rounds, want the answer after the round that followed the escalation", n)
+		}
+		if _, free, _ := env.gate.tryGuard(); free {
+			t.Fatal("lift lock released while not 1 1: the rounds did not go on in the background")
+		}
+		f.mu.Lock()
+		delete(f.sessions, 703) // UNLOCK TABLES
+		f.mu.Unlock()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			release, free, _ := env.gate.tryGuard()
+			release()
+			if free {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("lift lock still held after the blocker went")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if !f.sro {
+			t.Fatal("not put back")
+		}
+	})
+
 	t.Run("errors joined (S6)", func(t *testing.T) {
 		shortRounds(t)
 		maxPutBackRounds = 1

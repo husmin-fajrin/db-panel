@@ -516,7 +516,9 @@ func (g *liftGate) putBack(ctx context.Context, env liftEnv, kind liftKind, stmt
 		if maxPutBackRounds > 0 && round >= maxPutBackRounds {
 			return &putBackPendingError{text: text, cause: res.stmtErr}, false
 		}
-		if round == 1 && env.background && !again {
+		// The first round that failed without asking for another (an
+		// escalation's round is followed at once) answers the caller.
+		if env.background && !again {
 			g.putting = true
 			go g.continuePutBack(env, kind, stmts)
 			return &putBackPendingError{text: text, cause: res.stmtErr}, true
