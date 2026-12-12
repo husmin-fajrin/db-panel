@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -42,8 +43,8 @@ const (
 	textCauseClaimedLock = "kunci promote yang diklaim kandidat dengan server_uuid %s dilepas root"
 )
 
-// openNeedsRootMax is the length OpenNeedsRoot is cut to (spec 5.5).
-const openNeedsRootMax = 300
+// openNeedsRootMax is the most OpenNeedsRoot is long (spec 5.5, R222).
+const openNeedsRootMax = 600
 
 // evidenceRefusal is the refusal the agent gives to making a server master
 // or opening it for writes when ev is evidence of a former replica: P392
@@ -112,14 +113,25 @@ func cutUTF8(s string, n int) string {
 }
 
 // openNeedsRoot is what mysql.status tells the panel: the text the agent
-// would print for ev (cut to 300 bytes) and its kind; "" and "" without
-// evidence.
+// would print for ev and its kind; "" and "" without evidence. A text over
+// 600 bytes is shortened in its cause only (cut on a UTF-8 boundary and
+// marked with an ellipsis), never in its exit sentence (R222).
 func openNeedsRoot(ev ReplicaEvidence) (text, kind string) {
 	ref := evidenceRefusal(ev)
 	if ref == nil {
 		return "", ""
 	}
-	return cutUTF8(ref.Error(), openNeedsRootMax), evidenceKindName(ev.Kind)
+	text = ref.Error()
+	if cause := evidenceCause(ev); len(text) > openNeedsRootMax && cause != "" {
+		if at := strings.Index(text, cause); at >= 0 {
+			room := openNeedsRootMax - (len(text) - len(cause)) - len("…")
+			if room < 0 {
+				room = 0
+			}
+			text = text[:at] + cutUTF8(cause, room) + "…" + text[at+len(cause):]
+		}
+	}
+	return text, evidenceKindName(ev.Kind)
 }
 
 // unassigned reports whether the role pin is unassigned. Pins that cannot
@@ -187,4 +199,77 @@ func (d *Driver) openNeedsRootOf(ctx context.Context, db *sql.DB) (string, strin
 		return "", ""
 	}
 	return openNeedsRoot(readEvidence(ctx, db, d.pins))
+}
+
+// claimEvidenceError is claimRole's refusal for evidence of a former
+// replica; it is a *commands.ParamError with P392's (or P393's) text and
+// carries the evidence for the handler's P429.
+type claimEvidenceError struct {
+	*commands.ParamError
+	ev ReplicaEvidence
+}
+
+func (e *claimEvidenceError) Unwrap() error { return e.ParamError }
+
+// The texts of P429 (spec section 9): configure{master} wrote the config,
+// then claimRole refused; the second %s is the read-only state read now.
+const (
+	textClaimRefused = "MySQL sudah dikonfigurasi sebagai master, tetapi peran tidak dipin karena server ini ternyata bekas replika (%s); MySQL di server ini %s. " +
+		"Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+	textStateWritable             = "bisa ditulis sekarang (read_only=%s, super_read_only=%s)"
+	textStateWritableAfterRestart = "baca-saja sekarang, tetapi akan bisa ditulis sesudah MySQL dinyalakan ulang (%s)"
+	textStateReadOnly             = "baca-saja, juga sesudah MySQL dinyalakan ulang"
+	textStateUnknown              = "tidak bisa dipastikan (%v)"
+)
+
+// claimRefused is P429 for ev, with the read-only state read now.
+func (d *Driver) claimRefused(ctx context.Context, h Host, ev ReplicaEvidence) error {
+	state := d.readOnlyStateNow(ctx, h)
+	d.log("refused: evidence of a former replica appeared while the config was written", "kind", evidenceKindName(ev.Kind), "cause", evidenceCause(ev))
+	return &commands.ParamError{Msg: fmt.Sprintf(textClaimRefused, evidenceCause(ev), state)}
+}
+
+func flagWord(v int64) string {
+	if v != 0 {
+		return "ON"
+	}
+	return "OFF"
+}
+
+// readOnlyStateNow says, from MySQL, whether the server takes writes now and
+// whether it would after a restart (stored values and option files).
+func (d *Driver) readOnlyStateNow(ctx context.Context, h Host) string {
+	db, err := openAdmin(ctx, h)
+	if err != nil {
+		return fmt.Sprintf(textStateUnknown, err)
+	}
+	defer db.Close()
+	var ro, sro int64
+	if err := db.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro); err != nil {
+		return fmt.Sprintf(textStateUnknown, err)
+	}
+	if ro == 0 || sro == 0 {
+		return fmt.Sprintf(textStateWritable, flagWord(ro), flagWord(sro))
+	}
+	persisted, err := readPersistedFlags(ctx, db)
+	if err != nil {
+		return fmt.Sprintf(textStateUnknown, err)
+	}
+	files := d.optionFileFlags(ctx, h, d.now())
+	if len(files) == 0 {
+		files = []flagValues{{}}
+	}
+	for _, of := range files {
+		if !restartReadOnly(persisted, of) {
+			shown := func(v string) string {
+				if v == "" {
+					return "tidak ada"
+				}
+				return v
+			}
+			return fmt.Sprintf(textStateWritableAfterRestart, fmt.Sprintf("nilai tersimpan read_only=%s, super_read_only=%s",
+				shown(persisted.ReadOnly), shown(persisted.SuperReadOnly)))
+		}
+	}
+	return textStateReadOnly
 }

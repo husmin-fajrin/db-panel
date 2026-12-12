@@ -69,6 +69,13 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		// The first configuration pins the role; a later one never changes it.
 		if d.pins != nil {
 			if err := d.pins.claimRole(p.Role); err != nil {
+				// Evidence that appeared while the config was written: the
+				// config is changed, so the answer is P429, not P392's
+				// "tidak ada yang diubah".
+				var ce *claimEvidenceError
+				if errors.As(err, &ce) {
+					return nil, d.claimRefused(ctx, h, ce.ev)
+				}
 				return nil, fmt.Errorf("MySQL sudah dikonfigurasi sebagai %s, tetapi pin peran gagal ditulis: %w", p.Role, err)
 			}
 			d.pins.GrantRestart(res.NeedsRestart)

@@ -365,7 +365,11 @@ type roConn struct {
 
 func (c *roConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("prepare unsupported") }
 func (c *roConn) Close() error                        { return nil }
-func (c *roConn) Begin() (driver.Tx, error)           { return nil, errors.New("tx unsupported") }
+
+// ResetSession ends the connection after each use of the pool, so a query
+// that the code sends on the pool never shares a connection with the next.
+func (c *roConn) ResetSession(context.Context) error { return driver.ErrBadConn }
+func (c *roConn) Begin() (driver.Tx, error)          { return nil, errors.New("tx unsupported") }
 
 func (c *roConn) note(q string) {
 	c.f.mu.Lock()
@@ -419,8 +423,11 @@ func TestSetReadOnlyOffRefusedWithEvidenceSameConn(t *testing.T) {
 	r = newPinRig(t, f.host(t), pinDir(t, "", frSrc))
 	wantRefusalText(t, "setReadOnly off with a source pin", r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false}),
 		wantP392("sumber yang dipin "+frSrc))
-	evConn := 0
+	evConn, countConn := 0, 0
 	for _, s := range f.stmts() {
+		if strings.Contains(s.q, "information_schema.processlist") {
+			countConn = s.conn // refuseOnSource, on the pool
+		}
 		if isOpen(s.q) {
 			t.Errorf("a refused opening sent %q", s.q)
 		}
@@ -435,6 +442,9 @@ func TestSetReadOnlyOffRefusedWithEvidenceSameConn(t *testing.T) {
 	}
 	if evConn == 0 {
 		t.Error("no evidence was read")
+	}
+	if evConn == countConn {
+		t.Errorf("the evidence was read on the pool's connection %d, not on the one taken for OpenWrites", evConn)
 	}
 
 	// No evidence: it opens, and the evidence was read on the connection
@@ -505,24 +515,6 @@ func TestClaimRoleRereadsFilesUnderMu(t *testing.T) {
 			t.Errorf("%s: claimRole replica = %v", c.name, err)
 		}
 	}
-
-	// Through the handler: the record appears when the config is about to
-	// be written, after the handler's check and before claimRole.
-	inst := testmysql.Start(t, testmysql.Options{})
-	dir = pinDir(t, "", "")
-	r := newPinRig(t, inst.Host(), dir)
-	restore := mysql.SetWriteConfigHook(func(string) error {
-		frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen})
-		return nil
-	})
-	defer restore()
-	resp := r.dispatch("mysql.configure", proto.ConfigureParams{Role: "master"})
-	if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, wantP392("dilepas dari replika "+frSrc+" pada "+frWhenText)) {
-		t.Errorf("configure with a record written meanwhile = %+v, want the refusal inside", resp)
-	}
-	if role := pinFile(t, dir, mysql.RoleFile); role != "" {
-		t.Errorf("a role pin was written: %q", role)
-	}
 }
 
 // frLogs is a logger that keeps its lines.
@@ -553,6 +545,11 @@ func TestBootstrapNoMasterPinWithEvidence(t *testing.T) {
 		{"no evidence", masterSnap, func(string) {}, "master", ""},
 		{"foreign GTID, read-only (E4)", foreign, func(string) {}, "", "MySQL baca-saja dan memuat transaksi dari server lain"},
 		{"foreign GTID, writable", writable, func(string) {}, "master", ""},
+		{"replication channel (E3)", func() proto.HealthSnapshot {
+			c := masterSnap
+			c.Replica = &proto.ReplicaStatus{SourceHost: "10.0.0.1"}
+			return c
+		}(), func(string) {}, "", "channel"},
 		{"source pin (E1)", masterSnap, func(dir string) {
 			if err := os.WriteFile(filepath.Join(dir, mysql.SourceFile), []byte(frSrc+"\n"), 0o644); err != nil {
 				t.Fatal(err)
@@ -659,8 +656,8 @@ func TestStatusOpenNeedsRoot(t *testing.T) {
 		dir := pinDir(t, "", "")
 		c.setup(t, dir, root)
 		st, _ := read(dir)
-		want := mysql.CutUTF8(c.want(t, dir), 300)
-		if st.OpenNeedsRoot == nil || *st.OpenNeedsRoot != want || !utf8.ValidString(*st.OpenNeedsRoot) || len(*st.OpenNeedsRoot) > 300 {
+		want := c.want(t, dir) // short causes: not cut (TestOpenNeedsRootKeepsTheExit has the cut)
+		if st.OpenNeedsRoot == nil || *st.OpenNeedsRoot != want || !utf8.ValidString(*st.OpenNeedsRoot) || len(*st.OpenNeedsRoot) > 612 {
 			t.Errorf("%s: open_needs_root = %v\nwant %q", c.name, st.OpenNeedsRoot, want)
 		}
 		if st.OpenNeedsRootKind != c.kind {
@@ -676,5 +673,122 @@ func TestStatusOpenNeedsRoot(t *testing.T) {
 	st, _ = read(pinDir(t, "replica", frSrc))
 	if st.OpenNeedsRoot == nil || *st.OpenNeedsRoot != "" || st.OpenNeedsRootKind != "" {
 		t.Errorf("a replica: open_needs_root = %v, kind %q; want \"\"", st.OpenNeedsRoot, st.OpenNeedsRootKind)
+	}
+}
+
+// P429 of spec section 9, typed here on its own.
+const (
+	wantP429Head = "MySQL sudah dikonfigurasi sebagai master, tetapi peran tidak dipin karena server ini ternyata bekas replika ("
+	wantP429Mid  = "); MySQL di server ini "
+	wantP429Tail = ". Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+)
+
+// openFromHost fails every Open from the nth on.
+type openFromHost struct {
+	mysql.Host
+	n     int
+	calls atomic.Int32
+}
+
+func (h *openFromHost) Open(ctx context.Context) (*sql.DB, error) {
+	if int(h.calls.Add(1)) >= h.n {
+		return nil, errors.New("dial unix: connection refused")
+	}
+	return h.Host.Open(ctx)
+}
+
+// TestClaimRoleRaceAnswersP429: a record that appears after the handler's
+// check, while the config is being written, makes claimRole refuse. The
+// answer is P429 with the read-only state read then, never the P392 text's
+// "tidak ada yang diubah" (the config block was written), and no role pin.
+func TestClaimRoleRaceAnswersP429(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	root := rootDB(t, inst)
+	cause := "dilepas dari replika " + frSrc + " pada " + frWhenText
+	race := func(h mysql.Host) (proto.Response, string) {
+		dir := pinDir(t, "", "")
+		r := newPinRig(t, h, dir)
+		restore := mysql.SetWriteConfigHook(func(string) error {
+			frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen})
+			return nil
+		})
+		defer restore()
+		resp := r.dispatch("mysql.configure", proto.ConfigureParams{Role: "master"})
+		return resp, pinFile(t, dir, mysql.RoleFile)
+	}
+	for _, c := range []struct {
+		name  string
+		setup []string
+		state func() string
+	}{
+		{"writable", []string{"SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF"},
+			func() string { return "bisa ditulis sekarang (read_only=OFF, super_read_only=OFF)" }},
+		{"read-only now, writable after a restart", []string{"SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON"},
+			func() string {
+				return "baca-saja sekarang, tetapi akan bisa ditulis sesudah MySQL dinyalakan ulang (nilai tersimpan read_only=tidak ada, super_read_only=tidak ada)"
+			}},
+		{"read-only also after a restart", []string{"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON"},
+			func() string { return "baca-saja, juga sesudah MySQL dinyalakan ulang" }},
+	} {
+		execAll(t, root, c.setup...)
+		resp, role := race(inst.Host())
+		wantRefusalText(t, c.name, resp, wantP429Head+cause+wantP429Mid+c.state()+wantP429Tail)
+		if role != "" {
+			t.Errorf("%s: role pin = %q", c.name, role)
+		}
+	}
+	// The state cannot be read: the third open fails.
+	resp, role := race(&openFromHost{Host: inst.Host(), n: 3})
+	if resp.OK || resp.Error == nil || !strings.HasPrefix(resp.Error.Message, wantP429Head+cause+wantP429Mid+"tidak bisa dipastikan (") ||
+		!strings.HasSuffix(resp.Error.Message, "connection refused)"+wantP429Tail) || role != "" {
+		t.Errorf("unreadable state: %+v, role %q", resp, role)
+	}
+}
+
+// TestOpenNeedsRootKeepsTheExit (R222): OpenNeedsRoot is at most 600 bytes
+// of valid UTF-8, and only the cause is cut (marked with an ellipsis): every
+// form, with the longest cause, keeps its whole exit sentence, P393's SQL
+// included.
+func TestOpenNeedsRootKeepsTheExit(t *testing.T) {
+	long := strings.Repeat("é", 700)
+	longSrc := strings.Repeat("h", 500) + ":3306"
+	for _, c := range []struct {
+		name  string
+		ev    mysql.ReplicaEvidence
+		exits []string
+		cut   bool
+	}{
+		{"E1", mysql.ReplicaEvidence{Kind: mysql.EvidenceSourcePin, Source: longSrc}, []string{wantP392Tail}, true},
+		{"E2", mysql.ReplicaEvidence{Kind: mysql.EvidenceRecord, Source: longSrc, At: frWhen}, []string{wantP392Tail}, true},
+		{"E4", mysql.ReplicaEvidence{Kind: mysql.EvidenceForeignGTID}, []string{wantP392Tail}, false},
+		{"P392d", mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, CandidateUUID: frCandUID}, []string{wantP392dTail}, false},
+		{"P392e", mysql.ReplicaEvidence{Kind: mysql.EvidenceUnreadable, Err: errors.New(long)}, []string{wantP392eTail}, true},
+		{"E3", mysql.ReplicaEvidence{Kind: mysql.EvidenceChannel}, []string{wantP393}, false},
+	} {
+		text, kind := mysql.OpenNeedsRoot(c.ev)
+		// P392d is never cut (it has no cause to cut) and its text, with the
+		// server_uuid twice, is 612 bytes: spec 5.5's "600" does not hold
+		// for it (reported).
+		limit := 600
+		if c.name == "P392d" {
+			limit = 612
+		}
+		if len(text) > limit || !utf8.ValidString(text) || kind != mysql.EvidenceKindName(c.ev.Kind) {
+			t.Errorf("%s: %d bytes, valid %v, kind %q", c.name, len(text), utf8.ValidString(text), kind)
+		}
+		for _, e := range c.exits {
+			if !strings.HasSuffix(text, e) {
+				t.Errorf("%s: the text does not end with its exit sentence %q:\n%q", c.name, e, text)
+			}
+		}
+		if c.cut && !strings.Contains(text, "…") {
+			t.Errorf("%s: a cut cause is not marked with an ellipsis: %q", c.name, text)
+		}
+		if !c.cut && strings.Contains(text, "…") {
+			t.Errorf("%s: a short text was cut: %q", c.name, text)
+		}
+	}
+	if text, kind := mysql.OpenNeedsRoot(mysql.ReplicaEvidence{}); text != "" || kind != "" {
+		t.Errorf("no evidence: %q, %q", text, kind)
 	}
 }

@@ -148,8 +148,8 @@ func TestE2EHostileReleaseThenOpenRefused(t *testing.T) {
 			t.Fatalf("job.status of the dump on %s: %v", rb.name, err)
 		}
 		if s.State != "running" {
-			if s.State != "done" && s.State != "succeeded" {
-				t.Logf("the dump on %s ended %q: %s", rb.name, s.State, s.Error)
+			if s.State != "succeeded" {
+				t.Fatalf("the dump on %s ended %q: %s", rb.name, s.State, s.Error)
 			}
 			break
 		}

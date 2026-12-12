@@ -1408,6 +1408,7 @@ var (
 	EvidenceCause    = evidenceCause
 	EvidenceKindName = evidenceKindName
 	CutUTF8          = cutUTF8
+	OpenNeedsRoot    = openNeedsRoot
 )
 
 // SetLogger gives the pins the logger the driver would give them.

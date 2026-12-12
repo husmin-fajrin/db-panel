@@ -293,19 +293,19 @@ func sourceRefusal(pinned, asked, cmd string) error {
 type Pins struct {
 	dir    string
 	logger *slog.Logger
-	// bootstrapRefused is the cause Bootstrap last logged for not pinning
-	// master, so that each reading does not log it again.
-	bootstrapRefused string
 
-	mu        sync.Mutex
-	loaded    bool // the fields below match roleStamp and srcStamp
-	roleStamp fileStamp
-	srcStamp  fileStamp
-	role      string // master, replica, quarantined or unassigned
-	srcHost   string
-	srcPort   int
-	hasSrc    bool
-	err       error // why the files could not be read; nil when loaded
+	mu sync.Mutex
+	// bootstrapRefused is the cause Bootstrap last logged for not pinning
+	// master, so that each reading does not log it again (guarded by mu).
+	bootstrapRefused string
+	loaded           bool // the fields below match roleStamp and srcStamp
+	roleStamp        fileStamp
+	srcStamp         fileStamp
+	role             string // master, replica, quarantined or unassigned
+	srcHost          string
+	srcPort          int
+	hasSrc           bool
+	err              error // why the files could not be read; nil when loaded
 	// settled is set once this process has seen or written a role file:
 	// from then on Bootstrap never writes one.
 	settled bool
@@ -807,6 +807,10 @@ func (p *Pins) Bootstrap(hint string, snap proto.HealthSnapshot) error {
 			return nil
 		}
 		role = roleMaster
+	case hint == roleMaster && snap.LogBin:
+		// A replication channel: never pinned master; the cause is logged.
+		p.logBootstrapRefused(ReplicaEvidence{Kind: EvidenceChannel})
+		return nil
 	default:
 		return nil
 	}
@@ -847,8 +851,8 @@ func (p *Pins) claimRole(role string) error {
 	// that a concurrent releaseRole or resetReplica wrote since the
 	// handler's check is seen here (spec 5.2).
 	if role == roleMaster {
-		if ref := evidenceRefusal(p.evidenceFilesLocked()); ref != nil {
-			return ref
+		if ev := p.evidenceFilesLocked(); ev.Has() {
+			return &claimEvidenceError{ev: ev, ParamError: evidenceRefusal(ev)}
 		}
 	}
 	defer p.forget()
