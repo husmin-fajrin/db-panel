@@ -1244,14 +1244,18 @@ func TestDropDatabaseStillRunningIsUnknown(t *testing.T) {
 	setVar(t, &cliStatementWait, time.Second)
 	setVar(t, &cliRelockWait, 1)
 	setVar(t, &cliWindowCap, 2*time.Second)
+	// The put-back rounds end in P426 before the waiting DROP's own
+	// lock_wait_timeout (60 s) would end it.
+	t.Cleanup(mysql.SetCLIPutBackFor(6 * time.Second))
 	r.makeDB("berjalan", 1)
 	release := r.holdRead("berjalan.t1")
 	code, out, errOut := r.run(strings.NewReader("berjalan\n"), "berjalan")
 	release()
-	// The running line exactly, then the lock's state (here the relock
-	// failed: the waiting DROP blocks it).
+	// The running line exactly, then the lock's state (here the put-back
+	// did not land: the waiting DROP blocks it; P426).
 	first, rest, _ := strings.Cut(errOut, "\n")
-	if code == 0 || first != fmt.Sprintf(dropRunning, "berjalan") || !strings.HasPrefix(rest, "Kunci baca-saja server ini tidak bisa dipasang lagi (") {
+	if code == 0 || first != fmt.Sprintf(dropRunning, "berjalan") ||
+		!strings.HasPrefix(rest, "kunci baca-saja penuh di MySQL server ini belum terpasang lagi sesudah 60 detik") {
 		t.Errorf("drop-database = %d\nstderr %q\nstdout %q", code, errOut, out)
 	}
 	for _, bad := range []string{"Tidak bisa dipastikan", "tidak bisa dihapus", "Jalankan perintah ini lagi", "Database berjalan sudah dihapus"} {

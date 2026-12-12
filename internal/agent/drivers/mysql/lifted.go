@@ -283,6 +283,15 @@ var liftedHook func(kind liftKind)
 // round's put-back is sent.
 var escalatedHook func()
 
+// SetCLIPutBackFor sets how long the CLI's put-back rounds go on before
+// P426 and returns what undoes it. It is for tests of other packages (the
+// root CLI's); nothing sets it in the agent or the CLI.
+func SetCLIPutBackFor(d time.Duration) (restore func()) {
+	old := cliPutBackForV
+	cliPutBackForV = d
+	return func() { cliPutBackForV = old }
+}
+
 // SetLiftedHook sets the function called right after a lift landed, with
 // the lift's kind, and returns what undoes it. It is for tests, including
 // those of other packages that drive a real agent in process (the panel's
@@ -390,7 +399,9 @@ func (g *liftGate) beginEnv(ctx context.Context, env liftEnv, kind liftKind) (h 
 				g.superOn = false
 			}
 		}
-		lift := fmt.Errorf("SET GLOBAL super_read_only = OFF: %w", lerr)
+		// The server's own answer, as the lift has always reported it
+		// (the CLI's texts quote it in their brackets).
+		lift := lerr
 		if owned {
 			conn.Close()
 		}
