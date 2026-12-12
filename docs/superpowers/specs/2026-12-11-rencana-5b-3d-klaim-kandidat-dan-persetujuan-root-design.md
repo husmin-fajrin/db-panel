@@ -1,7 +1,7 @@
 # Rencana 5b-3 bagian D: Klaim Kandidat di Master Lama dan Langkah Root untuk Bekas Replika (AG2-1, AG2-2)
 
 - Tanggal: 2026-12-11
-- Status: rancangan **revisi 10** (pertanyaan pemilik dijawab, pertanyaan
+- Status: rancangan **revisi 11** (pertanyaan pemilik dijawab, pertanyaan
   penyusun rencana diselesaikan), sesudah pemeriksaan keamanan dan
   pembangun dan pemeriksaan ulang (peta perubahan di bagian 18). Belum ada
   kode yang ditulis.
@@ -843,7 +843,12 @@ jalan pembukaan menolak dengan **P418a**: panel, `unlockPromote`, CLI
 `unlock-master` dengan `--ya`, dan saran S3. Jalan keluarnya hanya
 `unlock-master` tanpa `--ya`: `nobody` lebih dulu, lalu P413 dan P417 bila
 gagal, dengan syarat P417. Pembacaan agent memakai tanda dan berkas
-kunci, bukan bendera. Karantina tetap tidak diperiksa.
+kunci, bukan bendera. Pendeteksinya membaca tanda dan berkas kunci di
+bawah flock berkas kunci (Mn-e pemeriksaan ulang 7), seperti penjaga tanda
+tertinggal (Task 10, F11): `lockForPromote` menulis `-u` sebelum berkas
+kunci dan memegang flock sepanjang itu, jadi kunci yang sedang dipasang
+tidak pernah terbaca sebagai tanda tertinggal. Karantina tetap tidak
+diperiksa.
 
 Selama tanda masih `-u`: sewa tetap
 dipegang sampai `nobody` tertulis ("Urutan pembukaan" butir 5), walau
@@ -1173,14 +1178,50 @@ setiap pernyataan yang bisa mengantre kunci metadata MySQL: GRANT dan
 REVOKE tanda, `LockWrites`, pemasangan kembali `super_read_only`, dan
 `OpenWrites`.
 
+**Satu jalan untuk pembangun (pemeriksaan ulang 7).** Aturan S dibangun
+sebagai dua pembantu saja. Setiap jalan memakainya; tidak ada jalan yang
+mengirim pernyataan ini sendiri. Namanya usulan.
+
+- `boundedExec(conn, admin, q, wait)` untuk setiap pernyataan di atas, juga
+  yang tanpa pengangkatan (`LockWrites`, `OpenWrites`, GRANT di M yang
+  bisa ditulis):
+  1. `SET SESSION lock_wait_timeout = wait` (S1);
+  2. pernyataan dikirim dengan konteks lebih panjang dari `wait` + 5
+     detik;
+  3. bila klien menyerah: `KILL QUERY` lalu dipastikan berhenti lewat
+     sesi `admin` yang sudah terbuka (S2);
+  4. bendera dan tanda dibaca ulang, dan hasilnya mengikuti keadaan
+     sebenarnya (S2, S6).
+- `liftedWrite(kind, stmts)` untuk setiap pengangkatan `super_read_only`
+  (tanda, muat, clone, database yang dihapus, akun lokal), dengan urutan
+  tetap:
+  1. sesi admin dibuka; kunci pengangkatan dipegang;
+  2. kedua bendera dibaca. Bukan ON/ON: tidak ada pemasangan kembali, dan
+     langkah 6 sampai 7 dilewati (seperti hari ini);
+  3. untuk tanda: kunci backup terlihat berarti tidak mengangkat; ditolak
+     dengan pemegangnya (S4);
+  4. pengangkatan dikirim lewat `boundedExec` (2 detik);
+  5. pernyataan pekerjaan itu dikirim lewat `boundedExec` (tanda: 2
+     detik);
+  6. **pemasangan kembali lebih dulu, lalu penunggu di depannya
+     diputus** (S5), dibatasi 5 detik;
+  7. bendera diverifikasi. Belum `1 1`: P425, atau P425a ditambah eskalasi (P427)
+     di server yang kandidatnya sudah master (S5). Kunci pengangkatan tetap
+     dipegang, dan langkah 6 sampai 7 diulang;
+  8. galat digabung ke hasil (S6).
+
+Satu test per pembantu, dengan sambungan palsu, mencakup setiap cabang.
+Test mysqld sungguhan U-D9h mencakup urutannya. Pasal S1 sampai S6 di
+bawah merinci langkah-langkahnya.
+
 - **S1. Batas di server.** Sesinya memasang `SET SESSION
   lock_wait_timeout` sebelum pernyataan:
   - GRANT dan REVOKE tanda: 10 detik (sudah ada di `markPromote`);
-  - pemasangan kembali pada `liftHold.conn`: 10 detik. **Belum ada hari
-    ini**: sekarang hanya dibatasi `restoreTimeout` 30 detik di sisi
+  - pemasangan kembali pada `liftHold.conn`: 5 detik per putaran (S5).
+    **Belum ada hari ini**: sekarang hanya dibatasi `restoreTimeout` 30 detik di sisi
     klien;
-  - pemasangan kembali di cabang gagal `liftGate.begin`: 10 detik (juga
-    belum ada);
+  - pemasangan kembali di cabang gagal `liftGate.begin`: 5 detik, dengan
+    urutan S5 (juga belum ada);
   - `LockWrites` di `ensureLocked`: 2 detik (6.3; **belum ada hari ini**:
     kolam sambungannya memakai bawaan satu tahun);
   - `LockWrites` di setiap jalan lain: `lockForPromote` (10 detik; **belum
@@ -1260,60 +1301,88 @@ REVOKE tanda, `LockWrites`, pemasangan kembali `super_read_only`, dan
   gagal diperiksa sebelum mengangkat"). Bila `performance_schema` tidak
   bisa dibaca, jalannya lanjut dengan S1 dan S2 saja: jalan keluar tidak
   boleh bergantung padanya.
-- **S5. Penunggu diputus sebelum pemasangan kembali.** Pernyataan yang
-  mengantre di belakang kunci backup selagi `super_read_only` diangkat
-  sudah lolos pemeriksaan baca-saja. Dibiarkan, ia akan berjalan di
-  master yang terkunci (U-D9f) dan menahan pemasangan kembali. Karena itu,
-  di setiap pengangkatan yang harus dipasang kembali, **sebelum**
-  pemasangan kembali dikirim, jalannya lewat sesi admin S2:
-  1. membaca `performance_schema.metadata_locks` dan mengirim
-     `KILL QUERY` untuk setiap sesi lain yang **sedang menunggu**
-     (`OBJECT_TYPE = 'BACKUP LOCK'`, `LOCK_STATUS = 'PENDING'`; juga yang
-     `GLOBAL` atau `COMMIT` `PENDING`);
-  2. memastikan sesi itu tidak lagi menunggu;
-  3. lalu mengirim pemasangan kembali (S1).
+- **S5. Pemasangan kembali lebih dulu, lalu penunggu di depannya diputus;
+  dibatasi, terlihat, dan dieskalasi di karantina.** Pernyataan yang
+  mengantre di belakang kunci backup bisa berjalan di master yang terkunci
+  lewat jendela pengangkatan (U-D9f) atau mendarat kemudian (U-D9g). Ia
+  juga menahan pemasangan kembali, karena memegang `GLOBAL` IX sambil
+  menunggu. UD9g menunjukkan bahwa pernyataan akun berhak bisa mengantre
+  walau kedua bendera ON. Apakah akun tanpa SUPER, termasuk `dbpanel_repl`,
+  juga bisa (U-D17 b dan c) belum diukur. Aturan ini **tidak bertumpu
+  padanya**: ia dianggap bisa, juga oleh pemegang kunci backup yang
+  mengirim penunggu terus-menerus.
 
-  Bila pemasangan kembali tetap gagal (penunggu baru masuk di sela),
-  langkah 1 sampai 3 diulang seketika sampai kedua bendera ON.
+  Urutan, di setiap pengangkatan yang harus dipasang kembali:
+  1. **Pemasangan kembali dikirim lebih dulu**: `SET GLOBAL
+     super_read_only = ON` pada sambungannya sendiri, `lock_wait_timeout =
+     5`, tanpa ditunggu. Permintaan `GLOBAL` S yang menunggu membuat
+     permintaan IX yang datang sesudahnya mengantre **di belakangnya**
+     (aturan antrean MDL yang sama dengan FTWRL; diukur di U-D9h (v)),
+     jadi penunggu baru tidak bisa menyalip.
+  2. Selama pemasangan kembali belum kembali, setiap 100 ms, lewat sesi
+     admin S2: `KILL QUERY` untuk setiap sesi yang memegang `GLOBAL` IX
+     atau `COMMIT` dan sedang menunggu (`LOCK_STATUS = 'PENDING'`). Dari
+     `performance_schema.metadata_locks` digabung dengan `threads`. **Tidak
+     diputus** (Mn-a pemeriksaan ulang 7):
+     - sambungan agent sendiri (sewa, tanda buka-kunci, klaim, penjaga,
+       pemasangan kembali);
+     - utas `TYPE = 'BACKGROUND'` dan utas kanal replikasi (applier,
+       worker, receiver);
+     - sesi yang memegang kunci backup (`GRANTED`), juga pernyataan
+       berikutnya dari alat cadangan di sesi itu.
 
-  Mengapa memutus itu benar, entah penunggunya masuk sebelum atau selama
-  jendela:
-  - yang menunggu kunci backup hanya DDL, pernyataan akun, dan tulisan
-    sejenis;
-  - server itu kedua benderanya ON sebelum diangkat, karena hanya
-    pengangkatan seperti itu yang dipasang kembali.
+     Pernyataan root (misalnya FTWRL atau `SET GLOBAL`) yang menunggu
+     **ikut diputus**; root mendapat galat 1317.
+  3. Pemasangan kembali kembali (berhasil, atau 1205 sesudah 5 detik).
+     Jumlah yang diputus terbatas: hanya yang sudah memegang IX sebelum
+     langkah 1, karena yang datang sesudahnya menunggu di belakang.
+  4. Bendera dibaca ulang. `1 1`: selesai.
 
-  Jadi penunggu mana pun adalah tulisan yang tidak boleh diterima server
-  baca-saja. Ia hanya punya dua nasib: ditolak saat akhirnya berjalan,
-  atau mendarat lewat jendela pengangkatan (U-D9f, U-D9g). Memutusnya hanya
-  mengganti galat yang diterima kliennya. Pengangkatan yang tidak perlu
-  dipasang kembali (server yang sebelumnya tidak ON/ON) tidak memutus
-  apa pun.
+  Akibat bagi yang diputus:
+  - pernyataan yang menunggu kunci backup atau `GLOBAL` belum berjalan;
+    akibatnya hanya galat 1317 bagi kliennya;
+  - yang menunggu `COMMIT` sudah menulis barisnya. Transaksi InnoDB
+    dibatalkan, tetapi baris tabel non-transaksional (MyISAM) **tetap
+    tertulis**; baris itu masuk jendela pengangkatan (R-D11, Mn-b).
 
-  Pernyataan yang diputus belum berjalan; satu-satunya akibatnya adalah
-  galat 1317 bagi kliennya. Pemegang kunci backup sendiri tidak diputus:
-  kunci backup saja tidak menahan pemasangan kembali (U-D9a), jadi
-  cadangan yang sah tetap berjalan. Akun yang terus mengantrekan pernyataan
-  lebih cepat dari pemutusan butuh hak SUPER atau setara, dan akun seperti
-  itu bisa menurunkan `super_read_only` sendiri, jadi ia setara root dan di
-  luar model rencana ini, seperti root MySQL di server itu.
+  **Belum `1 1` sesudah 5 detik** (penahan yang dikecualikan, misalnya
+  applier yang menunggu kunci backup di akhir bangun ulang, atau sesi
+  admin yang putus):
+  - Status dan log memuat **P425** saat itu juga, atau **P425a** di
+    server yang dikarantina. Tidak ada keadaan ON/OFF yang tidak
+    terlihat.
+  - **Server yang kandidatnya sudah master** (karantina, akhir bangun
+    ulang). Dua master lebih buruk dari cadangan yang terputus. Karena itu
+    agent mengeskalasi: ia memutus sambungan pemegang kunci backup (`KILL
+    <id>`, sambungannya, bukan pernyataannya), mencatat **P427**, lalu
+    mengulang langkah 1 sampai 4 seketika. Tanpa kunci backup, penunggu
+    yang dikecualikan selesai dan pemasangan kembali tidak tertahan
+    (U-D9a). Eskalasi diulang setiap putaran selama bendera belum `1 1`.
+    Operator melihat P427: cadangan yang sedang berjalan gagal dan harus
+    diulang.
+  - **Server lain** (master yang dikunci untuk promote, `unlock-master`,
+    muat di replika): tidak ada eskalasi, karena kandidat menolak bendera
+    ON/OFF dan tulisan yang sempat masuk ditolak P306. Langkah 1 sampai 4
+    diulang setiap 5 detik (setiap putaran dibatasi) sampai `1 1`, dengan
+    P425 terlihat.
+  - Penjaga kunci promote (`ensureLocked`) dan penjaga karantina juga
+    memasang ulang di setiap putarannya. Pernyataannya sama, dan
+    sambungan agent tidak saling memutus (langkah 2).
+  - **CLI**: setiap putaran dibatasi 5 detik, paling lama 60 detik
+    (eskalasi seperti agent bila servernya dikarantina), lalu **P426** dan
+    keluar 1. Di `unlock-master` butir 3 berkas kunci masih ada, jadi
+    penjaga agent meneruskannya. Tanpa `--ya`, P426 diikuti P417 seperti
+    P413. Di jalan CLI lain tanpa penjaga, P426 menyebut pernyataan SQL
+    yang dijalankan root.
 
-  Bila pemutusan pun tidak bisa dikirim (sesi admin S2 putus; GRANT milik
-  jalan itu sendiri sudah dipastikan berhenti atau berakhir pada batas
-  S1):
-  - **Agent:** kunci pengangkatan tetap dipegang, jadi tidak ada
-    pengangkatan lain yang mulai. Pemutusan dan pemasangan kembali diulang
-    setiap detik pada sambungan baru (S1, S2) sampai kedua bendera ON.
-    Selama itu log dan status memuat **P425**, atau **P425a** di server
-    yang dikarantina, dan panel menampilkannya di halaman server seperti
-    P418. Penjaga kunci promote (`ensureLocked`) dan penjaga
-    karantina juga memasang ulang di setiap putarannya. Pernyataannya
-    sama, jadi siapa yang lebih dulu tidak penting.
-  - **CLI:** mengulang (pemutusan lalu pemasangan kembali) selama 60
-    detik, lalu mencetak **P426** dan keluar 1. Di `unlock-master` butir 3, berkas kunci masih ada, jadi penjaga
-    agent meneruskan pemasangan ulang. Tanpa `--ya`, P426 diikuti P417
-    seperti P413. Di jalan CLI lain tanpa penjaga, P426 menyebut
-    pernyataan SQL yang dijalankan root sesudah penghalangnya selesai.
+  **Karantina dan akhir bangun ulang, sebisa mungkin tanpa pengangkatan.**
+  Selagi kunci backup terlihat, `nobody` di server itu **menunggu** (S4;
+  penjaga mencoba lagi). Ia tidak dilewati: tanpa `nobody`, tanda `-u` dan
+  kedua bendera ON di server itu tampak seperti kunci yang bisa diterima
+  server lain yang diberi nomor yang sama oleh panel yang dibobol, dan itu
+  tidak dicoba ditutup dengan cara lain. Menunggu lebih aman daripada
+  mengangkat. Eskalasi di atas hanya untuk kunci backup yang diambil di
+  sela S4 dan GRANT.
 
 - **S6. Kegagalan pemasangan kembali sampai ke pemanggil.** Galat
   pemasangan kembali (dan galat `KILL` atau pembacaan ulang S2) digabung
@@ -1348,7 +1417,7 @@ REVOKE tanda, `LockWrites`, pemasangan kembali `super_read_only`, dan
    terlambat hanya sesudah GRANT-nya berhasil. Tetap.
 3. "Kegagalan yang dilaporkan tidak mengubah apa pun" (P413 "tidak
    dibuka", P416 "tidak dikunci", P423). Benar dengan S2 dan S4. Di tempat
-   kalimat itu bisa salah (S5), teksnya P426 atau P425.
+   kalimat itu bisa salah (S5), teksnya P426, P425 atau P425a.
 4. `-u` hanya ada selama kunci yang sah atau sebagai tanda tertinggal
    yang dibersihkan (6.4, m4): S2 menutup `-u` yang terlambat; m4 menjadi
    cadangan untuk S3.
@@ -1364,19 +1433,18 @@ REVOKE tanda, `LockWrites`, pemasangan kembali `super_read_only`, dan
    dua master bagi akun berhak SUPER atau CONNECTION_ADMIN (sering akun
    aplikasi yang tersambung sebagai root). Ditutup dengan mekanisme:
    - tidak ada pengangkatan selagi kunci backup terlihat (S4);
-   - GRANT di bawah pengangkatan karantina dibatasi 2 detik (S1);
-   - penahan pemasangan kembali diputus seketika (S5).
-
-   - penunggu diputus sebelum pemasangan kembali (S5), jadi DDL atau GRANT
-     yang mengantre, kapan pun dikirim, tidak pernah berjalan sesudahnya
-     (U-D9f, U-D9g).
+   - pengangkatan dan GRANT dibatasi 2 detik (S1);
+   - pemasangan kembali dikirim lebih dulu, lalu penunggu di depannya
+     diputus (S5), jadi pernyataan yang mengantre, kapan pun dikirim,
+     tidak berjalan sesudahnya;
+   - belum `1 1` sesudah 5 detik: P425a dan eskalasi ke pemegang kunci
+     backup (P427).
 
    Jendela yang tersisa adalah jendela pengangkatan 5b-3c itu sendiri:
-   biasanya beberapa milidetik, dan paling lama sekitar 2 detik bila kunci
-   backup diambil di sela S4 dan GRANT. Hari ini jendela itu sekitar 40
-   detik dan lebih, ditambah DDL yang berjalan sesudahnya. Ia bisa lebih
-   panjang hanya bila sesi admin pun tidak bisa memutus. Sisa:
-   **R-D11**.
+   biasanya beberapa milidetik. Bila kunci backup diambil di sela S4 dan
+   GRANT, paling lama sekitar 2 + 5 + 5 detik sampai eskalasi selesai.
+   Hari ini jendela itu sekitar 40 detik atau lebih, dengan DDL yang
+   berjalan sesudahnya. Sisa: **R-D11**.
 9. Tanda `-u` di M yang baca-saja tanpa berkas kunci (pernyataan
    `LockWrites` yang terlambat dari `lockForPromote` yang gagal, S3)
    dibersihkan apa pun benderanya, dan tidak ada jalan yang membuka M
@@ -1569,6 +1637,9 @@ panel): ". Nomor kunci tidak pernah ditampilkan. Id baru mulai dari P392
   `tanda kunci promote di MySQL server ini tidak bisa diganti (%v), jadi server ini tidak dibuka: kandidat yang membaca tanda lama masih bisa membuka tulis. Perbaiki sebabnya, lalu jalankan perintah ini lagi. Bila sebabnya tidak bisa diperbaiki (misalnya sambungan lain terus memegang kunci backup), jalankan perintah ini tanpa --ya: ia menawarkan jalan terakhir "buka paksa" dengan syaratnya`
   Ditambah, bila `performance_schema` menunjukkan kunci backup (6.10 S4):
   `Yang menahan: kunci backup dipegang sambungan id %s (%s); kunci baca-saja server ini tidak diturunkan. Tunggu sampai sambungan itu selesai (misalnya cadangan) lalu jalankan perintah ini lagi, atau putuskan sambungan itu (KILL %s; sebagai root MySQL di server ini).`, ditambahkan di akhir teks.
+  Bila sebabnya batas waktu (1205) dan tidak ada pemegang kunci backup yang
+  terlihat (Mn-c pemeriksaan ulang 7), kalimat "Perbaiki sebabnya, lalu
+  jalankan perintah ini lagi." diganti `Sambungan lain sedang memakai tabel akun MySQL; jalankan perintah ini lagi. Bila ini berulang, lihat sambungan yang lama berjalan (SHOW PROCESSLIST; sebagai root MySQL di server ini).`
   Tanpa `--ya`, P413 langsung diikuti P417.
   Ditambah, bila sebabnya hak `dbp-` yang aneh pada `dbpanel_repl`: `Hapus hak itu sebagai root MySQL: REVOKE ALL ON \`%s\`.* FROM 'dbpanel_repl'@'%%';`. Akun `dbpanel_repl` yang tidak ada bukan kegagalan (6.4 butir 3).
 - **P414**, CLI `unlock-master`, tanda klaim dipegang sesudah `nobody`
@@ -1599,6 +1670,10 @@ panel): ". Nomor kunci tidak pernah ditampilkan. Id baru mulai dari P392
   dipegang sambungan id %s (%s)` bila ada.
 - **P418**, agent, tanda `-u` tertinggal sesudah M terbuka (m4):
   `tanda kunci promote lama masih ada di MySQL server ini (%v); agent mencoba menggantinya setiap 30 detik. Selama itu server ini tidak dikunci lagi (mengunci dari panel dan sudo dbpanel agent lock-master ditolak). Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent)`
+- Di keadaan "tanda `-u` tanpa berkas kunci" (6.4), P404 dan P417
+  mengambil server_uuid kandidat dari nama tanda (`dbp-<uuid>-…-u`), bukan
+  dari berkas kunci yang tidak ada (Mn-d pemeriksaan ulang 7). Bagian
+  "alamat dari panel" diganti `tidak ada (berkas kunci tidak ada)`.
 - **P418a**, agent dan CLI, setiap jalan pembukaan (panel
   `setReadOnly{off}`, `unlockPromote`, CLI `unlock-master` dengan `--ya`)
   di M yang baca-saja dengan tanda `-u` tanpa berkas kunci bernomor itu
@@ -1611,19 +1686,23 @@ panel): ". Nomor kunci tidak pernah ditampilkan. Id baru mulai dari P392
   `kunci promote dibuka lalu dipasang lagi: berkas kunci di server ini tidak bisa diubah atau dihapus (%v), jadi pembukaan tidak bisa dicatat dengan aman. Master ini terkunci seperti sebelumnya. Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu ulangi langkah ini`
 - **P425**, agent (log, status, halaman server), pemasangan kembali
   `super_read_only` sesudah pengangkatan masih gagal (6.10 S5):
-  `kunci baca-saja penuh di MySQL server ini belum terpasang lagi: read_only ON tetapi super_read_only OFF, jadi akun MySQL dengan hak SUPER atau CONNECTION_ADMIN masih bisa menulis. Yang menahan: %s. Agent mencoba memutus penahan itu dan memasangnya lagi setiap detik. Untuk mempercepat: tunggu cadangan selesai, atau putuskan sambungan yang disebut (KILL <id>; sebagai root MySQL di server ini)`
+  `kunci baca-saja penuh di MySQL server ini belum terpasang lagi: read_only ON tetapi super_read_only OFF, jadi akun MySQL dengan hak SUPER atau CONNECTION_ADMIN masih bisa menulis. Yang menahan: %s. Agent terus memutus penahan itu dan memasangnya lagi. Untuk mempercepat: tunggu cadangan selesai, atau putuskan sambungan yang disebut (KILL <id>; sebagai root MySQL di server ini)`
   `%s` memuat satu atau dua bagian: `pernyataan sambungan id %s (%s) yang
   menunggu kunci backup` dan/atau `kunci backup dipegang sambungan id %s
-  (%s)`; bila tidak terbaca: `tidak terbaca (%v)`. P425 hanya tampil bila
-  pemutusan S5 pun gagal.
+  (%s)`; bila tidak terbaca: `tidak terbaca (%v)`. P425 tampil begitu
+  bendera belum `1 1` sesudah satu putaran S5 (5 detik).
 - **P425a**, bentuk P425 di server yang dikarantina (I1 pemeriksaan
   ulang 6):
-  `PERINGATAN: server ini dikarantina karena server lain sudah menjadi master, tetapi kunci baca-saja penuhnya belum terpasang lagi: read_only ON dan super_read_only OFF. Akun MySQL dengan hak SUPER atau CONNECTION_ADMIN (termasuk aplikasi yang tersambung sebagai root) masih bisa menulis di sini, dan tulisan itu bercabang dari master baru dan tidak bisa disatukan lagi. Yang menahan: %s. Agent mencoba memutus penahan itu dan memasangnya lagi setiap detik. Sekarang juga: hentikan aplikasi yang masih tersambung ke server ini, atau jalankan sebagai root MySQL di server ini SET GLOBAL super_read_only = ON; begitu penahan itu selesai`
+  `PERINGATAN: server ini dikarantina karena server lain sudah menjadi master, tetapi kunci baca-saja penuhnya belum terpasang lagi: read_only ON dan super_read_only OFF. Akun MySQL dengan hak SUPER atau CONNECTION_ADMIN (termasuk aplikasi yang tersambung sebagai root) masih bisa menulis di sini, dan tulisan itu bercabang dari master baru dan tidak bisa disatukan lagi. Yang menahan: %s. Agent terus memutus penahan itu dan memasangnya lagi. Sekarang juga: hentikan aplikasi yang masih tersambung ke server ini, atau jalankan sebagai root MySQL di server ini SET GLOBAL super_read_only = ON; begitu penahan itu selesai`
 - **P426**, CLI, sama sesudah 60 detik (6.10 S5); keluar 1:
   `kunci baca-saja penuh di MySQL server ini belum terpasang lagi sesudah 60 detik: read_only ON tetapi super_read_only OFF, jadi akun MySQL dengan hak SUPER atau CONNECTION_ADMIN masih bisa menulis, dan server ini tidak dibuka untuk akun lain. Yang menahan: %s. %s`
   `%s` pertama seperti P425. `%s` kedua selalu memuat kalimat SQL
   (Mn4 pemeriksaan ulang 6): `Putuskan sambungan yang disebut (KILL <id>; sebagai root MySQL di server ini), lalu jalankan SET GLOBAL super_read_only = ON;` Bila berkas kunci promote masih ada, didahului `Bila agent server ini berjalan, ia juga memasangnya lagi sendiri. ` Di `unlock-master` tanpa
   `--ya`, P426 diikuti P417.
+- **P427**, agent (log, status, halaman server), eskalasi di server yang
+  kandidatnya sudah master (6.10 S5):
+  `agent memutus sambungan id %s (%s) yang memegang kunci backup MySQL di server ini, karena server ini %s dan kunci baca-saja penuhnya tertahan selama itu dipegang (akun dengan hak SUPER bisa menulis di sini sementara server lain sudah master). Cadangan yang sedang berjalan lewat sambungan itu gagal; ulangi cadangan itu. Agar ini tidak terulang, jangan menjalankan cadangan di server ini selagi ia dikarantina atau dibangun ulang`
+  `%s` ketiga: `dikarantina` atau `sedang dibangun ulang`.
 - **P419**, agent, catatan bekas replika (E2) tidak bisa ditulis, sehingga
   `releaseRole` atau `resetReplica` ditolak (5.1):
   `catatan bekas replika tidak bisa ditulis di server ini (%v), jadi perintah ini ditolak dan tidak ada yang diubah: replikasi dan peran server ini tetap seperti sebelumnya. Perbaiki sebabnya (lihat log agent), lalu ulangi langkah ini dari panel`
@@ -1654,7 +1733,7 @@ P408 bersandar pada **Pasang ulang agent** yang memperbarui berkas program
 agent. Itu belum diperiksa; test D16 membuktikannya. Bila ternyata tidak,
 P408b dipakai sebagai ganti P408.
 
-README "Memperbaiki baris merah" dan Panduan mendapat P392 sampai P426
+README "Memperbaiki baris merah" dan Panduan mendapat P392 sampai P427
 (tanpa P406) dengan jalan keluarnya, seperti C10.
 
 ## 10. Bagian C: temuan kecil
@@ -1769,29 +1848,33 @@ README "Memperbaiki baris merah" dan Panduan mendapat P392 sampai P426
   tersambung sebagai root) bisa menulis di M:
   - DML langsung berjalan (tidak tertahan kunci backup);
   - DDL langsung berjalan bila tidak ada kunci backup. Bila ada, ia
-    mengantre lalu diputus (S5) dan tidak pernah berjalan. Pernyataan yang
-    sudah mengantre sebelum pengangkatan (U-D9g) diputus dengan cara yang
-    sama.
+    mengantre lalu diputus (S5) dan tidak pernah berjalan;
+  - baris tabel non-transaksional (MyISAM) dari pernyataan yang diputus
+    saat menunggu `COMMIT` tetap tertulis.
 
-  Panjang jendelanya: biasanya beberapa milidetik (satu GRANT dan satu
-  pemasangan kembali). Paling lama sekitar 2 detik ditambah satu putaran
-  pemutusan bila kunci backup diambil tepat di sela pemeriksaan S4 dan
-  GRANT. Lebih lama hanya bila sesi admin agent pun tidak bisa memutus;
-  itu terlihat sebagai P425, P425a atau P426 dan dipasang ulang sendiri.
+  Panjang jendelanya:
+  - biasanya beberapa milidetik (satu GRANT dan satu pemasangan kembali);
+  - bila kunci backup diambil tepat di sela pemeriksaan S4 dan GRANT:
+    paling lama sekitar 2 detik (GRANT) ditambah 5 detik (pemasangan
+    kembali dan pemutusan);
+  - lebih lama hanya bila ada penahan yang tidak boleh diputus (applier,
+    sesi agent) atau sesi admin putus. Itu selalu terlihat (P425, P425a,
+    P426). Di server yang kandidatnya sudah master, ia dieskalasi dengan
+    memutus pemegang kunci backup (P427, sekitar 5 detik lagi).
 
   Akibatnya:
   - di master yang dikunci untuk promote atau dibuka lewat `unlock-master`,
     kandidat menolak bendera ON/OFF, dan tulisan yang sempat masuk ditolak
     pemeriksaan set GTID kandidat (P306);
-  - di server yang dikarantina, kandidatnya sudah master, jadi tulisan
-    seperti itu **bercabang** dan tidak terlihat oleh dbpanel.
+  - di server yang dikarantina atau di akhir bangun ulang, kandidatnya
+    sudah master, jadi tulisan seperti itu **bercabang**. Lewat jendela
+    di atas, ia bisa berlangsung paling lama sekitar 12 detik.
 
   Ini jendela 5b-3c yang sudah ada (pengangkatan untuk tanda). Hari ini ia
-  sekitar 40 detik atau lebih dengan DDL yang berjalan sesudahnya
-  (U-D9f, U-D9g). Menutupnya sama sekali berarti tidak pernah mengangkat di
-  karantina; R3 5b-3c memilih menulis `nobody`. Pernyataan `dbpanel_repl`
-  yang bisa mengantre belum diukur (U-D17); bila ada, ia diputus S5 seperti
-  yang lain.
+  sekitar 40 detik atau lebih, dengan DDL yang berjalan sesudahnya
+  (U-D9f, U-D9g). Menutupnya sama sekali berarti tidak menulis `nobody`
+  di karantina, dan itu membuka jalan lain (6.10 S5, akhir). Tidak ada
+  kalimat di sini yang bergantung pada U-D17 (b, c).
 - R1, R2, R5 sampai R7 5b-3c tetap. R5 5b-3c (pengangkatan di cabang
   langka) tidak diperlebar. R3 (karantina tanpa `nobody`) tidak berubah:
   karantina berarti M baca-saja selamanya.
@@ -1885,7 +1968,24 @@ bergantung pada hasilnya; pengukuran hanya memastikan teks dan test benar.
   - DDL aplikasi tidak pernah berjalan (kliennya mendapat 1317);
   - sesudah `UNLOCK INSTANCE` dan jeda 3 detik, tidak ada tanda baru dan
     tidak ada database baru;
-  - pemegang kunci backup tidak diputus.
+  - pemegang kunci backup tidak diputus, kecuali pada eskalasi
+    karantina.
+
+  Juga harus lulus sebelum Task 10 (pemeriksaan ulang 7):
+  - **(i) penunggu yang terus diganti**: satu loop mengirim DDL setiap 10
+    ms dari akun tanpa SUPER, dan dari `dbpanel_repl` bila bisa. Jalannya
+    tetap kembali dalam batas dengan `1 1`, atau menampilkan P425/P425a
+    dalam 5 detik, dan di karantina mencapai `1 1` lewat eskalasi (P427);
+  - **(ii) applier** yang menunggu kunci backup di pengangkatan akhir
+    bangun ulang tidak diputus; replikasi tetap berjalan;
+  - **(iii) `LockWrites` `lockForPromote`** di belakang pernyataan yang
+    mengantre: kembali dalam 10 detik, dipastikan berhenti, tidak mendarat
+    kemudian;
+  - **(iv) U-D17 (b, c)** diukur dan dicatat (tidak diandalkan: tidak ada
+    aturan yang bergantung padanya);
+  - **(v) urutan pemasangan-kembali-lebih-dulu**: permintaan IX yang
+    datang sesudah pemasangan kembali yang menunggu mengantre di
+    belakangnya.
 
   Subtest `UD9f_RealPathWithQueuedAppDDL` dan
   `UD9g_RealPathWithAbandonedGrant` hari ini sengaja menegaskan perilaku
@@ -2002,13 +2102,16 @@ bergantung pada hasilnya; pengukuran hanya memastikan teks dan test benar.
   sebelum PROCESSLIST menunjukkan utas itu berhenti; `KILL` bila 15 detik
   lewat; S3 dicatat. S4: baris `BACKUP LOCK` yang dipegang berarti tidak
   ada `SET GLOBAL super_read_only = OFF` yang terkirim; `performance_schema`
-  tak terbaca berarti lanjut. S5: sebelum pemasangan kembali, `KILL QUERY`
-  untuk setiap baris `PENDING` sesi lain (tidak untuk pemegang `GRANTED`
-  kunci backup), dipastikan, lalu pemasangan kembali; gagal: diulang
-  seketika; pengangkatan yang tidak dipasang kembali tidak memutus apa pun; bila sesi admin putus, diulang
-  setiap detik, kunci pengangkatan tetap dipegang, status memuat P425 (P425a
-  di server yang dikarantina); CLI mencetak P426 sesudah 60 detik, selalu
-  dengan kalimat SQL. Sesudah S2 memastikan utas berhenti, teks dipilih
+  tak terbaca berarti lanjut. S5: pemasangan kembali dikirim lebih dulu,
+  lalu `KILL QUERY` setiap 100 ms untuk penunggu yang memegang IX, kecuali
+  sambungan agent, utas latar dan replikasi, dan sesi pemegang kunci
+  backup; belum `1 1` dalam 5 detik: P425/P425a seketika, eskalasi P427
+  hanya di karantina dan akhir bangun ulang; pengangkatan yang tidak
+  dipasang kembali tidak memutus apa pun; satu test per pembantu
+  (`boundedExec`, `liftedWrite`) mencakup setiap cabang; kunci
+  pengangkatan tetap dipegang selama belum `1 1`; CLI mencetak P426 sesudah 60 detik, selalu
+  dengan kalimat SQL. P413 tanpa pemegang kunci backup dan dengan 1205
+  memakai kalimat "coba lagi" (Mn-c). Sesudah S2 memastikan utas berhenti, teks dipilih
   dari bendera dan tanda yang dibaca ulang (`nobody` yang ternyata
   tertulis: bukan P413). S1: GRANT dan pengangkatan karantina 2 detik;
   `LockWrites` `lockForPromote` 10 detik.
@@ -2042,7 +2145,7 @@ bergantung pada hasilnya; pengukuran hanya memastikan teks dan test benar.
 - AG2-6: kematian di setiap titik pemasangan, lalu agent menyala: pasangan
   lama utuh atau baru utuh. PC2-1: setiap kegagalan sesudah token sah
   meninggalkan token belum terpakai (sebelum transaksi) atau baris audit.
-- Setiap teks P392 sampai P426 (tanpa P406), termasuk P408b, kata demi kata, termasuk P392d,
+- Setiap teks P392 sampai P427 (tanpa P406), termasuk P408b, kata demi kata, termasuk P392d,
   P392e, P407b, dan P411 hanya bila salam dijawab; setiap teks pembacaan
   terakhir tidak menjanjikan pembukaan oleh panel.
 - Setiap perintah terdaftar ke master yang dipin dan dikonfigurasi: tidak
@@ -2388,6 +2491,21 @@ sebagai catatan keputusan.
 | S6 | 6.10 S6 | Cacat yang dipastikan: `err` dibayangi di `markPromoteOpt` (`:354`/`:360`) dan `clearOrphanMarkerRows` (`:479`/`:485`); galat pemasangan kembali hilang. Diperbaiki di kedua tempat, dengan `TestMarkPromotePutBackErrorReturned`, `TestClearOrphanMarkerRowsPutBackErrorReturned`, `TestUnlockMasterPutBackFailsP426`. | Task 9 (dua tempat), Task 11 (P426 di CLI) |
 | Koreksi ukur | 6.10, S5, 11 (R-D11), 12 (U-D17 c) | "Hanya pernyataan selama jendela yang mengantre" tidak terbukti (GRANT U-D9g dikirim saat ON/ON). Aturan tidak bertumpu padanya: S5 memutus penunggu kapan pun masuk; U-D17 (c) mengukurnya. | Task 9 (S5), Task 1 (U-D17) |
 | UD9f/UD9g | 12 (U-D9h), 13 | Subtest karakterisasi dibalik ke perilaku yang sudah diperbaiki. | Task 9 |
+
+**Pemeriksaan ulang 7 (revisi 11):**
+
+| Id | Ditutup di | Inti perubahan | Tugas rencana |
+|---|---|---|---|
+| I-1 | 6.10 S5, klaim 8; 11 (R-D11); 9 (P425, P425a, P427) | Pemasangan kembali dikirim lebih dulu, lalu penunggu di depannya diputus; dibatasi 5 detik; P425/P425a seketika bila belum `1 1`; di karantina dan akhir bangun ulang, agent memutus pemegang kunci backup (P427). Karantina menunggu (tidak mengangkat) selagi kunci backup terlihat. Premis "butuh SUPER" dihapus; tidak ada aturan yang bergantung pada U-D17 (b, c). | Task 9 (`liftedWrite`, S5), Task 10 (P425/P425a/P427 di status), Task 13 (halaman server), Task 18 (Panduan: cadangan di server karantina) |
+| Gerbang | 12 (U-D9h i–v) | Empat kasus dari laporan, ditambah urutan pemasangan-kembali-lebih-dulu, menjadi syarat mulai Task 10, 11, 13 sampai 15. | Task 9 (langkah mysqld), Task 1 (U-D17) |
+| Satu jalan | 6.10 "Satu jalan untuk pembangun" | Aturan S dibangun sebagai dua pembantu (`boundedExec`, `liftedWrite`); setiap jalan memakainya; satu test per pembantu. | Task 9 |
+| Mn-a | 6.10 S5 langkah 2 | Sambungan agent, utas latar dan replikasi, dan sesi pemegang kunci backup tidak diputus; kalimat "hanya galat 1317" dan "cadangan tetap berjalan" dibetulkan. | Task 9 |
+| Mn-b | 6.10 S5, R-D11 | Baris MyISAM dari penunggu `COMMIT` tetap tertulis; dihitung di R-D11. | Task 9 |
+| Mn-c | 9 (P413) | 1205 tanpa pemegang kunci backup: "coba lagi", bukan "perbaiki sebabnya". | Task 11 |
+| Mn-d | 9 | P404 dan P417 mengambil server_uuid dari nama tanda bila berkas kunci tidak ada. | Task 11 |
+| Mn-e | 6.4 | Pendeteksi tanda `-u` tanpa berkas kunci membaca di bawah flock. | Task 10 |
+| Mn-f | 6.10 klaim 8 | Butir ganda dibuang. | (spek) |
+| Mn-g | 12 (U-D9h) | Lihat "Gerbang". | Task 9 |
 | R219 | 12 (U-D9h) | Task 10, 11, 13, 14, 15 baru dimulai sesudah U-D9h lulus pada jalan yang sudah diperbaiki: 12 detik (4 di karantina), ON/ON, tidak ada DDL yang berjalan, tidak ada tanda yang mendarat. | Task 9 (langkah mysqld sungguhan), dinilai pengendali sebelum Task 10 |
 
 Aturan berhenti U-D9 di rencana diganti syarat mulai R219 (12, U-D9h): jalan
@@ -2440,6 +2558,6 @@ luar rencana ini:
 - Batas yang tidak bisa dipertahankan: R-D1, R-D2, R-D3, R-D8, R-D9,
   R-D10, R-D11 (bagian 11).
 
-Id teks yang dipakai rencana ini: P392 sampai P426 (P406 dikosongkan;
+Id teks yang dipakai rencana ini: P392 sampai P427 (P406 dikosongkan;
 bentuk P392a sampai P392e, P398a sampai P398f, P407b, P408b, P418a, P425a, P416a sampai
-P416c). **Id teks bebas berikutnya: P427.**
+P416c). **Id teks bebas berikutnya: P428.**
