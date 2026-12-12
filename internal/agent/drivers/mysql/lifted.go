@@ -279,6 +279,10 @@ func liftedWriteHold(ctx context.Context, env liftEnv, kind liftKind, work func(
 // work: what a session arriving in the lift window does.
 var liftedHook func(kind liftKind)
 
+// escalatedHook, when set (tests), runs after a P427 kill, before the next
+// round's put-back is sent.
+var escalatedHook func()
+
 // SetLiftedHook sets the function called right after a lift landed, with
 // the lift's kind, and returns what undoes it. It is for tests, including
 // those of other packages that drive a real agent in process (the panel's
@@ -631,6 +635,9 @@ func (g *liftGate) putBackRound(ctx context.Context, env liftEnv, stmts []string
 			env.log("error", "%s", t)
 			if env.escalated != nil {
 				env.escalated(t)
+			}
+			if escalatedHook != nil {
+				escalatedHook()
 			}
 			return res, true
 		}

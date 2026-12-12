@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -313,6 +314,7 @@ func ud9hGate(t *testing.T) {
 	})
 
 	t.Run("UD9h_i_HolderRetakes", ud9HolderRetakes)
+	t.Run("UD9h_i_HolderRetakesOnce", ud9HolderRetakesOnce)
 	t.Run("UD9h_ii_ApplierNotKilled", ud9ApplierNotKilled)
 	t.Run("UD9h_v_PutBackFirstQueuesIX", ud9PutBackFirst)
 	t.Run("UD9h_vi_LongWriterRolledBack", ud9LongWriter)
@@ -400,27 +402,114 @@ func ud9ReplacedWaiters(t *testing.T, p ud9Path) {
 	}
 }
 
-// ud9HolderRetakes (i, variant): on the quarantine path, a waiter that the
-// exclusion list spares (a session tagged as the agent's) waits for the
-// backup lock, so the put-back cannot land: the escalation (P427) kills the
-// holder; the holder retakes the lock at once, twice; the escalation
-// repeats until 1 1.
-func ud9HolderRetakes(t *testing.T) {
+// ud9KillCheck: every P427 in lines is preceded, since the previous one,
+// by a P425/P425a naming a waiter on the backup lock; each kills a
+// different session; every KILL statement in the history went to one of
+// those sessions (nothing else was killed). It returns the holders killed.
+func ud9KillCheck(t *testing.T, db *sql.DB, lines []string) []uint64 {
+	t.Helper()
+	re := regexp.MustCompile(`agent memutus sambungan id (\d+) `)
+	var killed []uint64
+	waiter := false
+	seen := map[uint64]bool{}
+	for _, l := range lines {
+		if strings.Contains(l, "belum terpasang lagi") && strings.Contains(l, "menunggu kunci backup") {
+			waiter = true
+		}
+		m := re.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		id, _ := strconv.ParseUint(m[1], 10, 64)
+		if !waiter {
+			t.Errorf("P427 killing %d not preceded by a waiter on the backup lock", id)
+		}
+		if seen[id] {
+			t.Errorf("P427 killed session %d twice", id)
+		}
+		seen[id] = true
+		killed = append(killed, id)
+		waiter = false
+	}
+	rows, err := db.Query(`SELECT SQL_TEXT FROM performance_schema.events_statements_history_long
+		WHERE SQL_TEXT LIKE 'KILL %'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	kre := regexp.MustCompile(`^KILL (?:QUERY |CONNECTION )?(\d+)$`)
+	var kills []string
+	for rows.Next() {
+		var q string
+		rows.Scan(&q)
+		kills = append(kills, q)
+		m := kre.FindStringSubmatch(strings.TrimSpace(q))
+		if m == nil {
+			t.Errorf("unexpected KILL statement %q", q)
+			continue
+		}
+		id, _ := strconv.ParseUint(m[1], 10, 64)
+		if !seen[id] {
+			t.Errorf("%q: a session other than the killed backup holders was killed", q)
+		}
+	}
+	t.Logf("P427 killed %v; KILL statements in the history: %q", killed, kills)
+	return killed
+}
+
+// ud9History turns on the statement history so ud9KillCheck can read the
+// KILLs sent.
+func ud9History(t *testing.T, db *sql.DB) {
+	t.Helper()
+	execAll(t, db, "UPDATE performance_schema.setup_consumers SET ENABLED = 'YES' WHERE NAME = 'events_statements_history_long'",
+		"TRUNCATE TABLE performance_schema.events_statements_history_long")
+}
+
+// syncLog is a log the driver writes from several goroutines.
+type syncLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *syncLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *syncLog) lines() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Split(l.b.String(), "\n")
+}
+
+// ud9HolderRetakesOnce (i, variant, recorded; R230): on the quarantine
+// path, a waiter that the exclusion list spares (a session tagged as the
+// agent's) waits for the backup lock, so the put-back cannot land: the
+// escalation (P427) kills the holder and the holder retakes the lock at
+// once. Measured: the retaken lock comes after the waiter it let through,
+// and the waiters that follow queue behind the put-back (v), so one P427
+// is enough. Asserted: at least one P427, each preceded by a waiter on the
+// backup lock and killing a different holder, nothing else killed, 1 1
+// within 12 s.
+func ud9HolderRetakesOnce(t *testing.T) {
 	ctx := innerDeadline(t, 4*time.Minute)
 	qr, _ := quarantinedWithLockMarker(t)
 	r := &cmRig{inst: qr.inst, admin: qr.db}
 	execAll(t, r.admin, "SET GLOBAL super_read_only = OFF", "CREATE DATABASE retake", "SET GLOBAL super_read_only = ON")
+	ud9History(t, r.admin)
+	log := &syncLog{}
+	qr.d.Logger = slog.New(slog.NewTextHandler(log, nil))
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	var retakes atomic.Int32
-	var holders sync.Map
 	var once sync.Once
+	var lifted atomic.Int64
 	tagged := rootDB(t, r.inst)
-	ddl := make(chan string, 1000)
 	defer mysql.SetLiftedHook(func(kind string) {
 		once.Do(func() {
+			lifted.Store(time.Now().UnixNano())
 			b := r.holdBackup(t)
-			holders.Store(b.id, true)
 			t.Logf("lift %q landed: holder %d", kind, b.id)
 			wg.Add(2)
 			go func() { // the spared waiters, one after another
@@ -431,8 +520,7 @@ func ud9HolderRetakes(t *testing.T) {
 						return
 					default:
 					}
-					_, err := tagged.ExecContext(context.Background(), fmt.Sprintf("CREATE TABLE retake.t%d (v INT)", i))
-					ddl <- fmt.Sprintf("t%d:%s", i, cmErrno(err))
+					tagged.ExecContext(context.Background(), fmt.Sprintf("CREATE TABLE retake.t%d (v INT)", i))
 					time.Sleep(10 * time.Millisecond)
 				}
 			}()
@@ -454,9 +542,7 @@ func ud9HolderRetakes(t *testing.T) {
 						return
 					}
 					cur = &cmBackup{conn: conn, id: id}
-					holders.Store(id, true)
-					n := retakes.Add(1)
-					t.Logf("holder retook the lock as session %d (retake %d)", id, n)
+					t.Logf("holder retook the lock as session %d (retake %d)", id, retakes.Add(1))
 				}
 			}()
 			time.Sleep(300 * time.Millisecond)
@@ -464,26 +550,162 @@ func ud9HolderRetakes(t *testing.T) {
 		})
 	})()
 	d, err := cmTimed(func() error { return qr.d.GuardTick(ctx, time.Now()) })
-	t.Logf("guard round: %v: %v", d.Round(time.Millisecond), err)
 	reached := pollLift(ctx, func() bool { return cmFlagsStr(t, r.admin) == cmOnOn })
+	at := time.Since(time.Unix(0, lifted.Load()))
+	t.Logf("guard round: %v: %v; 1 1 %v after the lift", d.Round(time.Millisecond), err, at.Round(time.Millisecond))
 	close(stop)
 	wg.Wait()
-	close(ddl)
-	var outs []string
-	for s := range ddl {
-		outs = append(outs, s)
+	if !reached || at > 12*time.Second {
+		t.Fatalf("1 1 reached %v, %v after the lift; want within 12 s", reached, at)
 	}
-	_, esc := qr.d.LiftStatus()
-	t.Logf("retakes %d; last escalation %q; spared DDLs %d, last %v; flags %s; threads %s",
-		retakes.Load(), esc, len(outs), outs[max(0, len(outs)-3):], cmFlagsStr(t, r.admin), cmProc(t, r.admin))
+	killed := ud9KillCheck(t, r.admin, log.lines())
+	t.Logf("retakes %d; replication of the spared waiters: %s", retakes.Load(), cmProc(t, r.admin))
+	if len(killed) < 1 || retakes.Load() < 1 {
+		t.Errorf("P427 %d, retakes %d; want at least one of each", len(killed), retakes.Load())
+	}
+}
+
+// ud9HolderRetakes (i, variant; R230): the escalation repeats every round
+// while its condition stands, also when the holder retakes the lock. At a
+// rebuild end, the source sends a DDL every 10 ms over replication (the
+// applier, excluded from the kill set, is the waiter that remains); the
+// holder retakes the backup lock right after each kill (twice); a test
+// hook delays the next round's put-back by 200 ms after a kill, so the
+// applier's next DDL holds the global lock and waits on the retaken backup
+// lock again. Asserted: at least 2 P427, each preceded by a waiter on the
+// backup lock and killing a different holder, nothing else killed,
+// replication running, 1 1 within 12 s plus 5 s per extra round.
+func ud9HolderRetakes(t *testing.T) {
+	ctx := innerDeadline(t, 4*time.Minute)
+	master := testmysql.Start(t, testmysql.Options{})
+	mdb := rootDB(t, master)
+	execAll(t, mdb, "CREATE USER 'salin'@'%' IDENTIFIED BY 'Salin-pw-1'", "GRANT REPLICATION SLAVE ON *.* TO 'salin'@'%'",
+		"CREATE DATABASE rep")
+	r := cmStart(t)
+	execAll(t, r.admin,
+		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=%d, SOURCE_USER='salin', "+
+			"SOURCE_PASSWORD='Salin-pw-1', SOURCE_SSL=1, SOURCE_AUTO_POSITION=1", master.Port),
+		"START REPLICA")
+	if !pollLift(ctx, func() bool { return cmSchemaExists(t, r.admin, "rep") }) {
+		t.Fatal("replication did not start")
+	}
+	execAll(t, r.admin, "SET GLOBAL super_read_only = ON")
+	ud9History(t, r.admin)
+	defer mysql.SetRebuildNobodyBounds(500*time.Millisecond, 2*time.Second)()
+	defer mysql.SetPutBackRounds(8)() // a safety bound: a product that stops escalating ends here
+	defer mysql.SetEscalatedHook(func() { time.Sleep(200 * time.Millisecond) })()
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var retakes atomic.Int32
+	var once sync.Once
+	var lifted atomic.Int64
+	var holders []*cmBackup
+	var hmu sync.Mutex
+	defer func() {
+		close(stop)
+		wg.Wait()
+		hmu.Lock()
+		for _, h := range holders {
+			h.conn.Close()
+		}
+		hmu.Unlock()
+	}()
+	defer mysql.SetLiftedHook(func(kind string) {
+		once.Do(func() {
+			lifted.Store(time.Now().UnixNano())
+			b := r.holdBackup(t)
+			hmu.Lock()
+			holders = append(holders, b)
+			hmu.Unlock()
+			wg.Add(2)
+			go func() { // the source's DDL every 10 ms
+				defer wg.Done()
+				for i := 0; ; i++ {
+					select {
+					case <-stop:
+						return
+					case <-time.After(10 * time.Millisecond):
+					}
+					mdb.Exec(fmt.Sprintf("CREATE TABLE rep.t%d (v INT)", i))
+				}
+			}()
+			go func() { // the holder retakes the lock right after each kill
+				defer wg.Done()
+				cur := b
+				for retakes.Load() < 2 {
+					select {
+					case <-stop:
+						return
+					case <-time.After(2 * time.Millisecond):
+					}
+					if cmAlive(r.admin, cur.id) {
+						continue
+					}
+					conn, err := r.repl(t).Conn(context.Background())
+					if err != nil {
+						t.Logf("retake: %v", err)
+						return
+					}
+					id := cmConnID(t, conn)
+					if _, err := conn.ExecContext(context.Background(), "LOCK INSTANCE FOR BACKUP"); err != nil {
+						t.Logf("retake: %s", cmErrno(err))
+						return
+					}
+					cur = &cmBackup{conn: conn, id: id}
+					hmu.Lock()
+					holders = append(holders, cur)
+					hmu.Unlock()
+					t.Logf("holder retook the lock as session %d (retake %d)", id, retakes.Add(1))
+				}
+			}()
+			pollLift(ctx, func() bool { return strings.Contains(cmProc(t, r.admin), "Waiting for backup lock") })
+			t.Logf("lift %q landed: holder %d; %s; locks %s", kind, b.id, cmProc(t, r.admin), cmMDL(t, r.admin))
+		})
+	})()
+	g := mysql.NewLiftGate(lockPath(t))
+	log := &liftLog{}
+	done := make(chan error, 1)
+	go func() { done <- mysql.MarkNobodyAtRebuildEnd(ctx, r.admin, g, log.logf) }()
+	defer func() {
+		select {
+		case err := <-done:
+			t.Logf("rebuild end returned: %v", err)
+		case <-time.After(90 * time.Second):
+			t.Error("rebuild end still running 90 s after the test")
+		}
+	}()
+	reached := pollLift(innerDeadline(t, 60*time.Second), func() bool {
+		return lifted.Load() != 0 && cmFlagsStr(t, r.admin) == cmOnOn
+	})
+	at := time.Since(time.Unix(0, lifted.Load()))
+	var lines []string
+	for _, l := range log.all() {
+		lines = append(lines, l)
+		t.Logf("log: %.300s", l)
+	}
 	if !reached {
-		t.Fatalf("not back at 1 1: %s; locks %s", cmFlagsStr(t, r.admin), cmMDL(t, r.admin))
+		t.Fatalf("not back at 1 1 within 60 s of the lift: flags %s; retakes %d; threads %s; locks %s",
+			cmFlagsStr(t, r.admin), retakes.Load(), cmProc(t, r.admin), cmMDL(t, r.admin))
 	}
-	if retakes.Load() < 2 {
-		t.Errorf("the holder retook the lock %d times, want 2: the escalation did not repeat", retakes.Load())
+	killed := ud9KillCheck(t, r.admin, lines)
+	bound := 12*time.Second + time.Duration(max(0, len(killed)))*5*time.Second
+	t.Logf("1 1 %v after the lift (bound %v); P427 %d; retakes %d", at.Round(time.Millisecond), bound, len(killed), retakes.Load())
+	if len(killed) < 2 {
+		t.Errorf("P427 %d times, want at least 2", len(killed))
 	}
-	if !strings.Contains(esc, "sambungan id") {
-		t.Errorf("escalation status = %q, want P427", esc)
+	if at > bound {
+		t.Errorf("1 1 after %v, want within %v", at, bound)
+	}
+	var rx, ap string
+	var aerr int
+	if err := r.admin.QueryRow(`SELECT c.SERVICE_STATE, a.SERVICE_STATE, IFNULL((SELECT MAX(LAST_ERROR_NUMBER) FROM performance_schema.replication_applier_status_by_worker), 0)
+		FROM performance_schema.replication_connection_status c JOIN performance_schema.replication_applier_status a USING (CHANNEL_NAME)`).
+		Scan(&rx, &ap, &aerr); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("replication: receiver %s, applier %s, worker error %d", rx, ap, aerr)
+	if rx != "ON" || ap != "ON" || aerr != 0 {
+		t.Errorf("replication after the escalations: receiver %s applier %s error %d, want running", rx, ap, aerr)
 	}
 }
 

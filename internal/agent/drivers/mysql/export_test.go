@@ -1516,6 +1516,14 @@ func SetPutBackRounds(n int) (restore func()) {
 // LiftStatus is the Driver's PutBackPending and LiftEscalated.
 func (d *Driver) LiftStatus() (pending, escalated string) { return d.liftStatus() }
 
+// SetEscalatedHook sets the function run after a P427 kill, before the
+// next round's put-back.
+func SetEscalatedHook(f func()) (restore func()) {
+	old := escalatedHook
+	escalatedHook = f
+	return func() { escalatedHook = old }
+}
+
 // MarkNobodyAtRebuildEnd is markNobodyAtRebuildEnd.
 func MarkNobodyAtRebuildEnd(ctx context.Context, db *sql.DB, g *LiftGate, logf func(level, format string, args ...any)) error {
 	return markNobodyAtRebuildEnd(ctx, db, g, logf)
