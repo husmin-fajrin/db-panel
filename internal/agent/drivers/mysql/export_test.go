@@ -879,7 +879,7 @@ func SetAccountGrantsReadHook(f func()) (restore func()) {
 // sent on its connection.
 func SetOpenExec(f func(ctx context.Context, c *sql.Conn, q string) error) (restore func()) {
 	old := openExec
-	openExec = f
+	openExec = func(ctx context.Context, c *sql.Conn, _ *adminSession, q string) error { return f(ctx, c, q) }
 	return func() { openExec = old }
 }
 
@@ -1412,3 +1412,82 @@ var (
 
 // SetLogger gives the pins the logger the driver would give them.
 func (p *Pins) SetLogger(l *slog.Logger) { p.logger = l }
+
+// Rule S, statement half (bounded.go).
+
+// AdminSession is the session that ends another session's statement.
+type AdminSession = adminSession
+
+var (
+	BoundedExec         = boundedExec
+	OpenCLIAdminSession = openCLIAdminSession
+	HolderAccount       = holderAccount
+	SetReadOnlyWith     = setReadOnlyWith
+)
+
+// NewAdminSession is an admin session on conn; reopen may be nil.
+func NewAdminSession(conn *sql.Conn, reopen func(ctx context.Context) (*sql.Conn, error)) *AdminSession {
+	return newAdminSession(conn, reopen)
+}
+
+// Waits are the bounds of rule S1 by name.
+func Waits() map[string]time.Duration {
+	return map[string]time.Duration{
+		"marker": waitMarker, "markerLifted": waitMarkerLifted, "lift": waitLift, "putBack": waitPutBack,
+		"relock": waitRelock, "lockWrites": waitLockWrites, "holdCandidate": waitHoldCandidate,
+		"openWrites": waitOpenWrites, "clientMargin": clientMargin,
+	}
+}
+
+// KillConfirmDefaults are killConfirmEvery and killConfirmFor.
+func KillConfirmDefaults() (every, forD time.Duration) { return killConfirmEvery, killConfirmFor }
+
+// SetKillConfirm replaces killConfirmEvery and killConfirmFor.
+func SetKillConfirm(every, forD time.Duration) (restore func()) {
+	oe, of := killConfirmEvery, killConfirmFor
+	killConfirmEvery, killConfirmFor = every, forD
+	return func() { killConfirmEvery, killConfirmFor = oe, of }
+}
+
+// SetBoundedLog replaces the line S3 logs.
+func SetBoundedLog(f func(msg string, args ...any)) (restore func()) {
+	old := boundedLog
+	boundedLog = f
+	return func() { boundedLog = old }
+}
+
+// HoldLockWait is holdLockWait in seconds.
+func HoldLockWait() int { return holdLockWait }
+
+// EnsureLocked is ensureLocked; the caller holds promoteMu as the guard does.
+func (d *Driver) EnsureLocked(ctx context.Context, db *sql.DB) (gone bool, err error) {
+	return d.ensureLocked(ctx, db)
+}
+
+// LockWritesOn is lockWritesOn.
+func (d *Driver) LockWritesOn(ctx context.Context, db *sql.DB, wait time.Duration) (bool, error) {
+	return d.lockWritesOn(ctx, db, wait)
+}
+
+// KillSession is killSession.
+func (d *Driver) KillSession(ctx context.Context) (*AdminSession, error) { return d.killSession(ctx) }
+
+// EnsureLockedUnderMu is ensureLocked inside the hold of promoteMu that
+// GuardTick keeps around it.
+func (d *Driver) EnsureLockedUnderMu(ctx context.Context, db *sql.DB) (gone bool, err error) {
+	d.promoteMu.Lock()
+	defer d.promoteMu.Unlock()
+	return d.ensureLocked(ctx, db)
+}
+
+// TryLockPromoteMu reports whether promoteMu is free.
+func (d *Driver) TryLockPromoteMu() bool {
+	if d.promoteMu.TryLock() {
+		d.promoteMu.Unlock()
+		return true
+	}
+	return false
+}
+
+// Exec sends q on the admin session.
+func (a *AdminSession) Exec(ctx context.Context, q string) error { return a.exec(ctx, q) }

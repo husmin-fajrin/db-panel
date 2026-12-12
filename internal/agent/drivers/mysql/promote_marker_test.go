@@ -270,6 +270,10 @@ func (c *fakeConn) QueryContext(_ context.Context, q string, _ []driver.NamedVal
 		return 0
 	}
 	switch {
+	case q == "SELECT CONNECTION_ID()":
+		return &fakeRows{cols: []string{"id"}, rows: [][]driver.Value{{int64(100)}}}, nil
+	case strings.HasPrefix(q, "SELECT COMMAND FROM information_schema.PROCESSLIST"):
+		return &fakeRows{cols: []string{"c"}}, nil // the thread is gone
 	case strings.HasPrefix(q, "SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only"):
 		return &fakeRows{cols: []string{"a", "b"}, rows: [][]driver.Value{{b(f.ro), b(f.sro)}}}, nil
 	case strings.HasPrefix(q, "SELECT @@GLOBAL.super_read_only"):

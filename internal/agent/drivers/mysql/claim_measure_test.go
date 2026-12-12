@@ -384,7 +384,7 @@ func TestClaimMeasurements(t *testing.T) {
 
 	t.Run("UD1_NamedLocksUnderSuperReadOnly", func(t *testing.T) {
 		r := cmStart(t)
-		if locked, err := mysql.LockWrites(ctx, r.admin); !locked || err != nil {
+		if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
 			t.Fatalf("LockWrites = %v, %v", locked, err)
 		}
 		if ro, sro := cmFlags(t, r.admin); !ro || !sro {
@@ -430,7 +430,7 @@ func TestClaimMeasurements(t *testing.T) {
 
 	t.Run("UD2_OnlyHolderOrSessionEndReleases", func(t *testing.T) {
 		r := cmStart(t)
-		if locked, err := mysql.LockWrites(ctx, r.admin); !locked || err != nil {
+		if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
 			t.Fatalf("LockWrites = %v, %v", locked, err)
 		}
 		replDB := r.repl(t)
@@ -1027,7 +1027,7 @@ func TestClaimMeasurements(t *testing.T) {
 	t.Run("UD9a_PutBackBehindBackupLockOnly", func(t *testing.T) {
 		// No GRANT at all: lift, then put back, with the backup lock held.
 		r := cmStart(t)
-		if locked, err := mysql.LockWrites(ctx, r.admin); !locked || err != nil {
+		if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
 			t.Fatalf("LockWrites = %v, %v", locked, err)
 		}
 		b := r.holdBackup(t)
@@ -1069,7 +1069,7 @@ func TestClaimMeasurements(t *testing.T) {
 		// "dbp-nobody" through a real liftGate (its session sets
 		// lock_wait_timeout = 10; the put-back is bounded by restoreTimeout).
 		r := cmStart(t)
-		if locked, err := mysql.LockWrites(ctx, r.admin); !locked || err != nil {
+		if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
 			t.Fatalf("LockWrites = %v, %v", locked, err)
 		}
 		b := r.holdBackup(t)
@@ -1106,7 +1106,7 @@ func TestClaimMeasurements(t *testing.T) {
 		// A GRANT without lock_wait_timeout is abandoned by its client after
 		// 3 s; then the put-back runs with lock_wait_timeout = 5.
 		r := cmStart(t)
-		if locked, err := mysql.LockWrites(ctx, r.admin); !locked || err != nil {
+		if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
 			t.Fatalf("LockWrites = %v, %v", locked, err)
 		}
 		b := r.holdBackup(t)
@@ -1155,12 +1155,12 @@ func TestClaimMeasurements(t *testing.T) {
 
 	t.Run("UD9d_OpenWritesUnderBackupLock", func(t *testing.T) {
 		r := cmStart(t)
-		if locked, err := mysql.LockWrites(ctx, r.admin); !locked || err != nil {
+		if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
 			t.Fatalf("LockWrites = %v, %v", locked, err)
 		}
 		b := r.holdBackup(t)
 		octx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		d, err := cmTimed(func() error { return mysql.OpenWrites(octx, r.admin) })
+		d, err := cmTimed(func() error { return mysql.CLIOpenWrites(octx, r.admin) })
 		cancel()
 		t.Logf("OpenWrites (SET PERSIST super_read_only=OFF, read_only=OFF) with the backup lock held: %v, %s; flags %s", d.Round(time.Millisecond), cmErrno(err), cmFlagsStr(t, r.admin))
 		b.release(t)
@@ -1240,7 +1240,7 @@ func TestClaimMeasurements(t *testing.T) {
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			r := cmStart(t)
-			if locked, err := mysql.LockWrites(ctx, r.admin); !locked || err != nil {
+			if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
 				t.Fatalf("LockWrites = %v, %v", locked, err)
 			}
 			b := r.holdBackup(t)
@@ -1334,7 +1334,7 @@ func TestClaimMeasurements(t *testing.T) {
 		// with lock_wait_timeout = 2 (spec 14 item 1), then, as the U-D10
 		// fallback, with the default timeout and KILL QUERY after 2 s.
 		r := cmStart(t)
-		if locked, err := mysql.LockWrites(ctx, r.admin); !locked || err != nil {
+		if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
 			t.Fatalf("LockWrites = %v, %v", locked, err)
 		}
 		lift, _ := cmPin(t, rootDBOne(t, r))
@@ -1404,6 +1404,159 @@ func TestClaimMeasurements(t *testing.T) {
 		}
 	})
 
+	// U-D17 (spec 12), recorded only; no rule of the design depends on it
+	// (R-D11 wording only). Each outcome is logged with its errno and the
+	// thread's state 1.5 s after the statement was sent.
+	t.Run("UD17a_LiftBehindQueuedGrant", func(t *testing.T) {
+		// Both flags ON, backup lock held, a GRANT abandoned by its client
+		// and still queued; then SET GLOBAL super_read_only = OFF from a
+		// root session with the default lock_wait_timeout (the client gives
+		// up after 4 s). Does the lift wait?
+		r := cmStart(t)
+		if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
+			t.Fatalf("LockWrites = %v, %v", locked, err)
+		}
+		b := r.holdBackup(t)
+		g, gid := cmPin(t, rootDBOne(t, r))
+		gctx, cancel := context.WithTimeout(ctx, time.Second)
+		g.ExecContext(gctx, "SET SESSION sql_log_bin=0")
+		_, gerr := g.ExecContext(gctx, "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_repl@'%'")
+		cancel()
+		t.Logf("GRANT (session %d) abandoned after 1 s: %s; threads: %s", gid, cmErrno(gerr), cmProc(t, r.admin))
+		lift, lid := cmPin(t, rootDBOne(t, r))
+		cmProbe(t, r.admin, lift, lid, "SET GLOBAL super_read_only = OFF behind the queued GRANT", "SET GLOBAL super_read_only = OFF", 4*time.Second)
+		t.Logf("flags after the lift attempt: %s; threads: %s", cmFlagsStr(t, r.admin), cmProc(t, r.admin))
+		b.release(t)
+		settle := cmSettle(t, r.admin, 20*time.Second)
+		t.Logf("after UNLOCK INSTANCE and %v of settling: flags %s; grants %q; threads: %s", settle.Round(time.Millisecond), cmFlagsStr(t, r.admin), cmGrants(t, r.admin), cmProc(t, r.admin))
+	})
+
+	t.Run("UD17b_ReplStatementsWithBackupLock", func(t *testing.T) {
+		// Both flags ON, the backup lock held by another session (root); as
+		// dbpanel_repl, every statement the account can send (those the
+		// agent and the candidate use, and those a hostile holder of its
+		// password could add). Does any of them wait, rather than be refused
+		// at once by read_only or a missing privilege?
+		r := cmStart(t)
+		if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
+			t.Fatalf("LockWrites = %v, %v", locked, err)
+		}
+		holder, hid := cmPin(t, rootDBOne(t, r))
+		if _, err := holder.ExecContext(ctx, "LOCK INSTANCE FOR BACKUP"); err != nil {
+			t.Fatalf("LOCK INSTANCE FOR BACKUP: %s", cmErrno(err))
+		}
+		t.Logf("backup lock held by session %d (root); flags %s", hid, cmFlagsStr(t, r.admin))
+		pw := "'" + strings.ReplaceAll(strings.ReplaceAll(replPassword, `\`, `\\`), "'", "''") + "'"
+		stmts := []string{
+			"SELECT @@global.read_only, @@global.super_read_only, @@global.gtid_executed",
+			"SHOW REPLICA STATUS",
+			"SHOW GRANTS",
+			"SELECT GET_LOCK('dbp-ud17-sign', 0)",
+			"SELECT IS_FREE_LOCK('dbp-ud17-sign')",
+			"SET SESSION lock_wait_timeout = 3",
+			"SET PASSWORD = " + pw,
+			"ALTER USER CURRENT_USER() IDENTIFIED BY " + pw,
+			"ALTER USER CURRENT_USER() ATTRIBUTE '{\"ud17\": 1}'",
+			"GRANT SELECT ON `dbp-ud17`.* TO dbpanel_repl@'%'",
+			"REVOKE SELECT ON `dbp-ud17`.* FROM dbpanel_repl@'%'",
+			"CREATE DATABASE ud17b",
+			"CREATE TEMPORARY TABLE test.ud17t (a INT)",
+			"CREATE USER ud17u@'%'",
+			"DROP USER IF EXISTS ud17u@'%'",
+			"FLUSH PRIVILEGES",
+			"FLUSH TABLES",
+			"FLUSH BINARY LOGS",
+			"LOCK TABLES mysql.user READ",
+			"SET GLOBAL read_only = OFF",
+			"SET GLOBAL super_read_only = ON",
+			"SET PERSIST read_only = ON",
+			"RESET PERSIST IF EXISTS read_only",
+			"PURGE BINARY LOGS TO 'binlog.999999'",
+			"RESET BINARY LOGS AND GTIDS",
+			"CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1'",
+			"STOP REPLICA",
+			"START REPLICA",
+			"RESET REPLICA ALL",
+			"ANALYZE TABLE mysql.user",
+			"INSERT INTO mysql.user (Host, User) VALUES ('x', 'ud17')",
+			"ALTER INSTANCE ROTATE INNODB MASTER KEY",
+			"LOCK INSTANCE FOR BACKUP",
+			"UNLOCK INSTANCE",
+			"DO SLEEP(0)",
+			"KILL QUERY 1",
+		}
+		for _, q := range stmts {
+			c, id := cmPin(t, r.repl(t))
+			cmProbe(t, r.admin, c, id, "dbpanel_repl", q, 3*time.Second)
+			c.Close()
+		}
+		if _, err := holder.ExecContext(ctx, "UNLOCK INSTANCE"); err != nil {
+			t.Errorf("UNLOCK INSTANCE: %s", cmErrno(err))
+		}
+		settle := cmSettle(t, r.admin, 20*time.Second)
+		t.Logf("after UNLOCK INSTANCE and %v of settling: flags %s; grants %q; threads: %s", settle.Round(time.Millisecond), cmFlagsStr(t, r.admin), cmGrants(t, r.admin), cmProc(t, r.admin))
+	})
+
+	t.Run("UD17c_PrivilegedDDLAndGrantWithFlagsOn", func(t *testing.T) {
+		// Both flags ON, the backup lock held by dbpanel_repl; as root: does a
+		// DDL or a GRANT queue (U-D9g says a GRANT does)? Then, in a second
+		// part, statements abandoned by their clients stay queued while the
+		// backup lock is released and the flags stay ON: refused with 1290,
+		// or do they run?
+		r := cmStart(t)
+		if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
+			t.Fatalf("LockWrites = %v, %v", locked, err)
+		}
+		b := r.holdBackup(t)
+		for _, q := range []string{
+			"CREATE DATABASE ud17c",
+			"GRANT SELECT ON `dbp-ud17`.* TO dbpanel_repl@'%'",
+			"CREATE USER ud17u@'%'",
+			"ALTER USER dbpanel_repl@'%' ATTRIBUTE '{\"ud17\": 1}'",
+			"CREATE TABLE mysql.ud17x (a INT)",
+			"SET GLOBAL max_connections = 500",
+			"SET PERSIST max_connections = 500",
+			"FLUSH TABLES",
+			"UPDATE mysql.user SET max_questions = 0 WHERE User = 'ud17'",
+		} {
+			c, id := cmPin(t, rootDBOne(t, r))
+			cmProbe(t, r.admin, c, id, "root", q, 3*time.Second)
+			c.Close()
+		}
+		// Part two: leave a DDL and a GRANT queued, release, flags stay ON.
+		type queued struct {
+			q    string
+			done chan error
+		}
+		var qs []queued
+		for _, q := range []string{"CREATE DATABASE ud17c2", "GRANT SELECT ON `dbp-ud17c`.* TO dbpanel_repl@'%'"} {
+			c, _ := cmPin(t, rootDBOne(t, r))
+			e := queued{q: q, done: make(chan error, 1)}
+			go func() {
+				_, err := c.ExecContext(ctx, q)
+				e.done <- err
+			}()
+			qs = append(qs, e)
+		}
+		time.Sleep(2 * time.Second)
+		t.Logf("queued while the backup lock is held: %s; flags %s", cmProc(t, r.admin), cmFlagsStr(t, r.admin))
+		b.release(t)
+		for _, e := range qs {
+			select {
+			case err := <-e.done:
+				t.Logf("after UNLOCK INSTANCE, flags still %s: %s ended with %s", cmFlagsStr(t, r.admin), e.q, cmErrno(err))
+			case <-time.After(15 * time.Second):
+				t.Logf("after UNLOCK INSTANCE: %s did not end within 15 s; threads: %s", e.q, cmProc(t, r.admin))
+			}
+		}
+		var nDB int
+		if err := r.admin.QueryRow("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'ud17c%'").Scan(&nDB); err != nil {
+			t.Logf("databases ud17c*: %v", err)
+		} else {
+			t.Logf("databases ud17c* that exist afterwards: %d; grants %q; flags %s", nDB, cmGrants(t, r.admin), cmFlagsStr(t, r.admin))
+		}
+	})
+
 	t.Run("UD11_ResetReplicaAllClearsRow", func(t *testing.T) {
 		r := cmStart(t)
 		execAll(t, r.admin, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=1, SOURCE_USER='x', SOURCE_PASSWORD='y', SOURCE_AUTO_POSITION=1")
@@ -1436,7 +1589,7 @@ func TestClaimMeasurements(t *testing.T) {
 
 	t.Run("UD14_PinnedConnNoReconnect", func(t *testing.T) {
 		r := cmStart(t)
-		if locked, err := mysql.LockWrites(ctx, r.admin); !locked || err != nil {
+		if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
 			t.Fatalf("LockWrites = %v, %v", locked, err)
 		}
 		pool := rootDBOne(t, r)
@@ -1479,7 +1632,7 @@ func TestClaimMeasurements(t *testing.T) {
 		if !load {
 			t.Fatal("persisted_globals_load is OFF")
 		}
-		if locked, err := mysql.LockWrites(ctx, r.admin); !locked || err != nil {
+		if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
 			t.Fatalf("LockWrites = %v, %v", locked, err)
 		}
 		ro, sro := cmFlags(t, r.admin)
@@ -1600,6 +1753,56 @@ func cmProc(t *testing.T, db *sql.DB) string {
 		return "none"
 	}
 	return strings.Join(out, " ")
+}
+
+// cmThreadState is the thread id's row of the process list as one text:
+// "gone" when there is none.
+func cmThreadState(t *testing.T, db *sql.DB, id uint64) string {
+	t.Helper()
+	var cmd, state, info string
+	var tm uint64
+	err := db.QueryRow("SELECT COMMAND, TIME, IFNULL(STATE, ''), LEFT(IFNULL(INFO, ''), 50) FROM information_schema.PROCESSLIST WHERE ID = ?", id).Scan(&cmd, &tm, &state, &info)
+	if err == sql.ErrNoRows {
+		return "gone"
+	}
+	if err != nil {
+		return "unreadable: " + err.Error()
+	}
+	return fmt.Sprintf("%s %ds %q %q", cmd, tm, state, info)
+}
+
+// cmProbe sends stmt on conn (session id) and gives up after limit; it logs
+// the outcome (errno or none, how long it took) and the thread's state 1.5 s
+// after the send. A statement still waiting when the client gives up gets a
+// KILL QUERY from admin so that it does not stay queued for the next probe.
+func cmProbe(t *testing.T, admin *sql.DB, conn *sql.Conn, id uint64, who, stmt string, limit time.Duration) {
+	t.Helper()
+	pctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	type res struct {
+		err error
+		d   time.Duration
+	}
+	out := make(chan res, 1)
+	go func() {
+		d, err := cmTimed(func() error { _, err := conn.ExecContext(pctx, stmt); return err })
+		out <- res{err, d}
+	}()
+	time.Sleep(1500 * time.Millisecond)
+	state := cmThreadState(t, admin, id)
+	r := <-out
+	verdict := "ended"
+	if pctx.Err() != nil {
+		verdict = "WAITED until the client gave up"
+	}
+	killed := ""
+	if pctx.Err() != nil {
+		_, kerr := admin.Exec(fmt.Sprintf("KILL QUERY %d", id))
+		killed = fmt.Sprintf("; KILL QUERY: %s", cmErrno(kerr))
+		time.Sleep(200 * time.Millisecond)
+		killed += "; thread afterwards: " + cmThreadState(t, admin, id)
+	}
+	t.Logf("%s: %q: %s after %v: %s; thread at 1.5 s: %s%s", who, stmt, verdict, r.d.Round(10*time.Millisecond), cmErrno(r.err), state, killed)
 }
 
 // cmSettle waits until no other session is running a statement, or max.

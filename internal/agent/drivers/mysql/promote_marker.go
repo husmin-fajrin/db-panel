@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -361,6 +362,23 @@ func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, l
 			}
 		}()
 	}
+	// Without a lift (M is writable) the GRANT and the REVOKE can queue
+	// behind a MySQL lock: they go through boundedExec (spec 6.10, S1/S2),
+	// ended through an admin session opened before the first of them. Under
+	// a lift they stay as they are (Task 3c's liftedWrite).
+	lifted := sro
+	var admin *adminSession
+	if !lifted {
+		admin = dbAdminOrNil(ctx, db)
+		defer admin.Close()
+	}
+	send := func(q, host, schema string, present bool) error {
+		if lifted {
+			_, err := conn.ExecContext(ctx, q)
+			return err
+		}
+		return boundedExec(ctx, conn, admin, q, waitMarker, markerSettle(db, host, schema, present))
+	}
 	hosts, err := accountHosts(ctx, conn, replUserName)
 	if err != nil {
 		return fmt.Errorf("baca baris akun %s: %w", replUserName, err)
@@ -373,7 +391,7 @@ func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, l
 	// GRANT of a name already present changes nothing.
 	for _, h := range hosts {
 		q := "GRANT SELECT ON " + quoteIdent(name) + ".* TO " + replAccount(h)
-		if _, err := conn.ExecContext(ctx, q); err != nil {
+		if err := send(q, h, name, true); err != nil {
 			return fmt.Errorf("tulis tanda kunci untuk %s@%s: %w", replUserName, h, err)
 		}
 	}
@@ -390,7 +408,7 @@ func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, l
 				return fmt.Errorf("hak %s@%s yang memuat dbp- tidak bisa dicabut otomatis: %q", replUserName, h, strings.TrimPrefix(old, oddMarkerPrefix))
 			}
 			q := "REVOKE ALL PRIVILEGES ON " + quoteIdent(old) + ".* FROM " + replAccount(h)
-			if _, err := conn.ExecContext(ctx, q); err != nil {
+			if err := send(q, h, old, false); err != nil {
 				return fmt.Errorf("cabut tanda kunci lama untuk %s@%s: %w", replUserName, h, err)
 			}
 		}
@@ -406,6 +424,28 @@ func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, l
 		}
 	}
 	return nil
+}
+
+// markerSettle reads, on a session of its own, whether the dbp- grant of
+// schema is now on host's row of the replication account (present) or gone:
+// what a GRANT or REVOKE that was ended just before it landed left. done is
+// true when the grants read as the statement wants.
+func markerSettle(db *sql.DB, host, schema string, present bool) func(ctx context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		c, err := db.Conn(ctx)
+		if err != nil {
+			return false, fmt.Errorf("buka sambungan MySQL: %w", err)
+		}
+		defer discardConn(c)
+		if err := setReadQuoting(ctx, c); err != nil {
+			return false, err
+		}
+		lines, err := hostGrants(ctx, c, host)
+		if err != nil {
+			return false, err
+		}
+		return slices.Contains(markerSchemas(lines), schema) == present, nil
+	}
 }
 
 // markerPreflight reads, without writing, what markPromote needs before it

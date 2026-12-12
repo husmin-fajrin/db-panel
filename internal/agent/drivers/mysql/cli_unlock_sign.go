@@ -16,7 +16,10 @@ import (
 
 // CLIUnlockSign is signPromoteUnlock held by root's unlock-master on this
 // server, on a MySQL session of its own.
-type CLIUnlockSign struct{ s *signConn }
+type CLIUnlockSign struct {
+	s     *signConn
+	admin *adminSession // second session, opened with the sign; nil when it could not be
+}
 
 // TakeCLIUnlockSign takes signPromoteUnlock on h without waiting. When
 // another session holds it, held is true and holder is that session's
@@ -31,18 +34,19 @@ func TakeCLIUnlockSign(ctx context.Context, h Host) (sign *CLIUnlockSign, holder
 	if err != nil {
 		return nil, "", false, err
 	}
-	return &CLIUnlockSign{s: s}, "", false, nil
+	return &CLIUnlockSign{s: s, admin: hostAdminOrNil(ctx, h)}, "", false, nil
 }
 
 // OpenWrites is OpenWrites on the session that holds the sign: both flags
 // stored OFF while the sign is held.
 func (c *CLIUnlockSign) OpenWrites(ctx context.Context) error {
-	return OpenWrites(ctx, flagExec(c.s.Conn()))
+	return OpenWrites(ctx, c.s.Conn(), c.admin, waitOpenWrites)
 }
 
 // Close gives the sign up and ends its session; a nil sign is a no-op.
 func (c *CLIUnlockSign) Close() {
 	if c != nil {
+		c.admin.Close()
 		c.s.Close()
 	}
 }

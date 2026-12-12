@@ -1179,7 +1179,7 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		// A marker step that ran long never takes the time the lock needs.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cliDBTimeout)
 		defer cancel()
-		locked, err := mysql.LockWrites(ctx, db)
+		locked, err := mysql.CLILockWrites(ctx, db)
 		if locked {
 			warnErr = err
 		} else if err != nil {
@@ -1448,7 +1448,7 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 	var clearErr, flagsErr, markErr error
 	var ro, sro bool
 	err := cliDB(dir, func(ctx context.Context, db *sql.DB) error {
-		open := func() error { return mysql.OpenWrites(ctx, db) }
+		open := func() error { return mysql.CLIOpenWrites(ctx, db) }
 		if sign != nil {
 			open = func() error { return sign.OpenWrites(ctx) }
 		}

@@ -781,18 +781,19 @@ func setReadOnlyWith(ctx context.Context, h Host, on, checkSource bool, beforeLo
 				return "", err
 			}
 		}
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer discardConn(conn)
 		if beforeOpen != nil {
-			conn, err := db.Conn(ctx)
-			if err != nil {
-				return "", err
-			}
-			defer conn.Close()
 			if err := beforeOpen(ctx, conn); err != nil {
 				return "", err
 			}
-			return "", OpenWrites(ctx, conn)
 		}
-		return "", OpenWrites(ctx, db)
+		admin := dbAdminOrNil(ctx, db)
+		defer admin.Close()
+		return "", OpenWrites(ctx, conn, admin, waitOpenWrites)
 	}
 	// A failure of beforeLock (the hold's skip_replica_start) is a warning
 	// in the OK answer, given after the lock statements ran (R181).
@@ -800,9 +801,18 @@ func setReadOnlyWith(ctx context.Context, h Host, on, checkSource bool, beforeLo
 	if beforeLock != nil {
 		holdErr = beforeLock(ctx, db)
 	}
-	for _, q := range []string{"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON"} {
-		if _, err := db.ExecContext(ctx, q); err != nil {
-			return "", fmt.Errorf("%s: %w", q, err)
+	// Each statement can queue behind a MySQL lock: both go through
+	// boundedExec (spec 6.10), read_only first as before.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer discardConn(conn)
+	admin := dbAdminOrNil(ctx, db)
+	defer admin.Close()
+	for _, s := range []struct{ q, name string }{{"SET PERSIST read_only = ON", "read_only"}, {"SET PERSIST super_read_only = ON", "super_read_only"}} {
+		if err := boundedExec(ctx, conn, admin, s.q, waitLockWrites, flagSettle(admin, s.name, true)); err != nil {
+			return "", fmt.Errorf("%s: %w", s.q, err)
 		}
 	}
 	if holdErr != nil {

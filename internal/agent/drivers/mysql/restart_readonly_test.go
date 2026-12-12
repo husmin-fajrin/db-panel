@@ -314,7 +314,7 @@ func wantRestartReadOnly(t *testing.T, d *mysql.Driver, want bool, when string) 
 func openWrites(t *testing.T, inst *testmysql.Instance) {
 	t.Helper()
 	withDB(t, inst, func(db *sql.DB) {
-		if err := mysql.OpenWrites(context.Background(), db); err != nil {
+		if err := mysql.CLIOpenWrites(context.Background(), db); err != nil {
 			t.Fatal(err)
 		}
 	})

@@ -473,7 +473,7 @@ func TestUnprovedOldMasterOnlyTransactionsLoggedNotRefused(t *testing.T) {
 	r := newUnprovedRig(t, proto.PromotePlanned, true)
 	execAll(t, r.rdb, "STOP REPLICA")
 	execAll(t, r.mdb, "INSERT INTO toko.t VALUES (7001)")
-	if _, err := mysql.LockWrites(context.Background(), r.mdb); err != nil {
+	if _, err := mysql.CLILockWrites(context.Background(), r.mdb); err != nil {
 		t.Fatal(err)
 	}
 	r.wantFinished(r.run(r.params(proto.PromotePlanned)), proto.PromotePlanned)
@@ -496,7 +496,7 @@ func TestUnprovedOldMasterOnlyTransactionsLoggedNotRefused(t *testing.T) {
 func TestUnprovedRetrievedRowNotCalledOldOnly(t *testing.T) {
 	r := newUnprovedRig(t, proto.PromotePlanned, true)
 	r.receivedNotApplied(1)
-	if _, err := mysql.LockWrites(context.Background(), r.mdb); err != nil {
+	if _, err := mysql.CLILockWrites(context.Background(), r.mdb); err != nil {
 		t.Fatal(err)
 	}
 	res := r.wantFinished(r.run(r.params(proto.PromotePlanned)), proto.PromotePlanned)

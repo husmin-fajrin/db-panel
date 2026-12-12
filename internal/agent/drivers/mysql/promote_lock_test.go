@@ -1921,7 +1921,7 @@ func TestEnsureLockedRereadsLockFile(t *testing.T) {
 			}
 			once.Do(func() {
 				// What unlock-master does: open MySQL, then remove the file.
-				if err := mysql.OpenWrites(context.Background(), r.db); err != nil {
+				if err := mysql.CLIOpenWrites(context.Background(), r.db); err != nil {
 					t.Error(err)
 				}
 				if err := r.d.Pins().ClearLock(); err != nil {
@@ -1956,13 +1956,13 @@ func TestEnsureLockedRereadsLockFile(t *testing.T) {
 			once.Do(func() {
 				// unlock-master, then lock-master, while the guard read the
 				// candidate and the replicas.
-				if err := mysql.OpenWrites(context.Background(), r.db); err != nil {
+				if err := mysql.CLIOpenWrites(context.Background(), r.db); err != nil {
 					t.Error(err)
 				}
 				if err := r.d.Pins().ClearLock(); err != nil {
 					t.Error(err)
 				}
-				if _, err := mysql.LockWrites(context.Background(), r.db); err != nil {
+				if _, err := mysql.CLILockWrites(context.Background(), r.db); err != nil {
 					t.Error(err)
 				}
 				if _, written, err := r.d.Pins().WriteLockIfNone(cli); err != nil || !written {

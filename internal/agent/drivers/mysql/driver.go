@@ -76,6 +76,12 @@ type Driver struct {
 
 	pins *Pins // nil without PinDir; set by Register
 
+	// adminSess is the guard's admin session for ending a statement that
+	// queued on a MySQL lock (killSession, bounded.go), opened for adminHost.
+	adminMu   sync.Mutex
+	adminSess *adminSession
+	adminHost Host
+
 	// approvalMu: one EnsureRebuildRequest at a time in this process
 	// (strict.go); also guards approvalLogged, the approval whose first
 	// use is logged already (Source+"|"+Approved in RFC3339Nano). Never

@@ -69,10 +69,16 @@ const errUnknownThread = 1094
 // changes on every restart (server_uuid does not).
 const instanceBootQuery = "SELECT UNIX_TIMESTAMP() - CAST(VARIABLE_VALUE AS SIGNED) FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime'"
 
-// openExec sends one write-opening statement on c; tests replace it.
-var openExec = func(ctx context.Context, c *sql.Conn, q string) error {
-	_, err := c.ExecContext(ctx, q)
-	return err
+// openExec sends one write-opening statement on c through boundedExec
+// (rule S: lock_wait_timeout waitOpenWrites on c first, KILL QUERY through
+// admin when the client gives up, and the flag read again); tests replace it.
+// The statement that landed just before the KILL counts as done.
+var openExec = func(ctx context.Context, c *sql.Conn, admin *adminSession, q string) error {
+	name := "read_only"
+	if q == openSuperOnlyStmt {
+		name = "super_read_only"
+	}
+	return boundedExec(ctx, c, admin, q, waitOpenWrites, flagSettle(admin, name, false))
 }
 
 // openSettleHook, when set, is called at the start of every settling try;
@@ -138,7 +144,8 @@ func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, 
 	ctx := context.WithoutCancel(j.Context())
 	defer func() { s.Close() }()
 	jobDB := func(context.Context) (*sql.DB, func(), error) { return db, func() {}, nil }
-	err := openExec(ctx, s.Conn(), openReadOnlyStmt)
+	admin := d.adminOrNil(ctx)
+	err := openExec(ctx, s.Conn(), admin, openReadOnlyStmt)
 	unknown := !knownOutcome(err)
 	if err != nil && !unknown {
 		writable, rerr := answeredWritable(ctx, db)
@@ -189,7 +196,7 @@ func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, 
 		}
 		s, m = next, nm
 	}
-	return openSuper(ctx, j, db, s, m)
+	return openSuper(ctx, j, db, s, m, admin)
 }
 
 // markOpened puts the "opened" mark on the promote record on file, and on
@@ -210,11 +217,11 @@ func (d *Driver) markOpened(j *jobs.Job, m *Promoting) {
 // marker m), read_only being off already. Writes are open either way; only
 // an unknown outcome, or flags that cannot be read after an error packet,
 // is settled before the error is returned (run promote again to resume).
-func openSuper(ctx context.Context, j *jobs.Job, db *sql.DB, s *signConn, m Promoting) error {
+func openSuper(ctx context.Context, j *jobs.Job, db *sql.DB, s *signConn, m Promoting, admin *adminSession) error {
 	// The sign is given up here, once read_only is off and the statement's
 	// outcome is known or settled, and not before.
 	defer s.Close()
-	err := openExec(ctx, s.Conn(), openSuperOnlyStmt)
+	err := openExec(ctx, s.Conn(), admin, openSuperOnlyStmt)
 	if err == nil {
 		return nil
 	}
@@ -253,7 +260,7 @@ func (d *Driver) finishWriteOpening(j *jobs.Job, h Host, db *sql.DB, m Promoting
 		s.Close()
 		return fmt.Errorf("%s: %w; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan", openSuperOnlyStmt, err)
 	}
-	return openSuper(ctx, j, db, s, nm)
+	return openSuper(ctx, j, db, s, nm, d.adminOrNil(ctx))
 }
 
 // openReadFlags reads read_only and super_read_only on db; tests replace

@@ -3198,7 +3198,7 @@ func TestUnlockMasterNoC7WhenGuardRelocks(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer db.Close()
-		if _, err := mysql.LockWrites(context.Background(), db); err != nil {
+		if _, err := mysql.CLILockWrites(context.Background(), db); err != nil {
 			t.Error(err)
 		}
 	}

@@ -2,7 +2,9 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"time"
 )
 
 // The one pair of statements every path that opens or locks a master
@@ -36,10 +38,20 @@ const (
 // (the connection was lost after the statement took effect): the caller
 // reports the error and keeps its promote lock file, so the guard locks
 // the server again on its next round.
-func OpenWrites(ctx context.Context, db execer) error {
-	for _, q := range []string{openSuperStmt, openROStmt} {
-		if _, err := db.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("buka kunci master (%s): %w", q, err)
+//
+// Each statement goes through boundedExec (spec 6.10, rule S): conn is the
+// session it runs on (never a pool: lock_wait_timeout is a session
+// variable), admin the session that ends it when its client gives up, wait
+// its bound on the server. An OpenWrites whose statement landed just before
+// the KILL counts as done.
+func OpenWrites(ctx context.Context, conn *sql.Conn, admin *adminSession, wait time.Duration) error {
+	ex := flagExec(conn)
+	for _, s := range []struct {
+		q    string
+		name string
+	}{{openSuperStmt, "super_read_only"}, {openROStmt, "read_only"}} {
+		if err := boundedExecOn(ctx, ex, conn, admin, s.q, wait, flagSettle(admin, s.name, false)); err != nil {
+			return fmt.Errorf("buka kunci master (%s): %w", s.q, err)
 		}
 	}
 	return nil
@@ -58,11 +70,17 @@ func OpenWrites(ctx context.Context, db execer) error {
 // a server again within a round (ensureLocked); it does not send the
 // second statement again while both flags read ON. The caller logs the
 // error and reports locked.
-func LockWrites(ctx context.Context, db execer) (locked bool, err error) {
-	if _, err := db.ExecContext(ctx, lockSuperStmt); err != nil {
+//
+// Each statement goes through boundedExec (spec 6.10, rule S): conn is the
+// session it runs on (never a pool), admin the session that ends it when its
+// client gives up, wait its bound on the server. A statement that landed
+// just before the KILL counts as done.
+func LockWrites(ctx context.Context, conn *sql.Conn, admin *adminSession, wait time.Duration) (locked bool, err error) {
+	ex := flagExec(conn)
+	if err := boundedExecOn(ctx, ex, conn, admin, lockSuperStmt, wait, flagSettle(admin, "super_read_only", true)); err != nil {
 		return false, fmt.Errorf("kunci master (%s): %w", lockSuperStmt, err)
 	}
-	if _, err := db.ExecContext(ctx, lockROStmt); err != nil {
+	if err := boundedExecOn(ctx, ex, conn, admin, lockROStmt, wait, flagSettle(admin, "read_only", true)); err != nil {
 		return true, fmt.Errorf("master sudah dikunci (super_read_only ON, juga sesudah restart), tetapi %s gagal: %w", lockROStmt, err)
 	}
 	return true, nil

@@ -63,7 +63,7 @@ const textHoldStopWaits = "replikasi server ini belum berhenti: perintah berhent
 // year by default), a deadline on STOP REPLICA (which ignores it: its wait
 // is rpl_stop_replica_timeout, a global of a year). It is well inside the
 // two minutes the panel waits for the answer; tests shorten it.
-var holdLockWait = 20
+var holdLockWait = int(waitHoldCandidate / time.Second)
 
 // holdRefusal is P154 with cause.
 func holdRefusal(cause string) error {
@@ -193,7 +193,7 @@ func (d *Driver) holdCandidate(ctx context.Context, h Host) (proto.HoldCandidate
 	// Always sent, also when both flags read ON: running ON/ON says nothing
 	// of what is stored (a first try may have failed after its first
 	// statement), and a restart must never bring the candidate up writable.
-	if _, err := LockWrites(ctx, ex); err != nil {
+	if _, err := LockWrites(ctx, conn, d.adminOrNil(ctx), time.Duration(holdLockWait)*time.Second); err != nil {
 		if lockWaitTimedOut(err) {
 			return res, holdRefusal(fmt.Sprintf(textHoldLockHeld, holdLockWait))
 		}

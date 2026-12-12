@@ -1,0 +1,519 @@
+package mysql
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	drv "github.com/go-sql-driver/mysql"
+)
+
+// Rule S, the statement half (spec 6.10): every statement that can queue
+// behind a MySQL lock (a backup lock, a queued GRANT, the global read lock)
+// is sent through boundedExec, which gives it a bound on the server (S1),
+// never abandons it when its client gives up (S2) and says what it could
+// not confirm (S3). No path sends LockWrites, OpenWrites or a marker
+// GRANT/REVOKE outside a lift itself.
+
+// The bounds of rule S1, in seconds on the server (lock_wait_timeout).
+const (
+	waitMarker        = 10 * time.Second // GRANT/REVOKE of a marker without a lift
+	waitMarkerLifted  = 2 * time.Second  // under any lift (used by Task 3c)
+	waitLift          = 10 * time.Second // SET GLOBAL super_read_only = OFF (Task 3c); 2 s in quarantine and at rebuild end
+	waitPutBack       = 5 * time.Second  // one put-back round (Task 3c)
+	waitRelock        = 2 * time.Second  // ensureLocked
+	waitLockWrites    = 10 * time.Second
+	waitHoldCandidate = 20 * time.Second
+	waitOpenWrites    = 10 * time.Second
+	clientMargin      = 5 * time.Second // client context = wait + clientMargin
+)
+
+// killConfirmEvery is how often KILL QUERY and the process list read are
+// repeated, killConfirmFor for how long, before KILL of the connection
+// itself (S2). Tests shorten them.
+var killConfirmEvery, killConfirmFor = time.Second, 15 * time.Second
+
+// boundedLog writes the one line S3 asks for; tests replace it.
+var boundedLog = func(msg string, args ...any) { slog.Warn(msg, args...) }
+
+// errNoAdminSession: no session was available to end a statement with.
+var errNoAdminSession = errors.New("no admin session to end the statement with")
+
+// adminSession is a MySQL session of its own that ends other sessions'
+// statements (KILL QUERY, KILL) and reads the process list and the flags
+// for them. It is opened before the statement it may have to end and kept
+// open until the path ends (S2 step 1, Mn6): a spare CONNECTION_ADMIN slot
+// above max_connections may be gone by the time it is needed. It is never
+// the statement's own connection.
+//
+// The agent has one, owned by the Driver (killSession), reopened when it
+// is lost. The CLI opens one next to its work session (openCLIAdminSession).
+type adminSession struct {
+	mu     sync.Mutex
+	conn   *sql.Conn
+	db     *sql.DB // closed with the session when it is owned (CLI, agent)
+	reopen func(ctx context.Context) (*sql.Conn, error)
+}
+
+// newAdminSession is an admin session on conn (tests; reopen may be nil).
+func newAdminSession(conn *sql.Conn, reopen func(ctx context.Context) (*sql.Conn, error)) *adminSession {
+	return &adminSession{conn: conn, reopen: reopen}
+}
+
+// adminOpenTimeout bounds the opening of an admin session.
+const adminOpenTimeout = 5 * time.Second
+
+// openCLIAdminSession opens a second session of db next to the CLI's work
+// session. db must allow a second connection.
+func openCLIAdminSession(ctx context.Context, db *sql.DB) (*adminSession, error) {
+	octx, cancel := context.WithTimeout(ctx, adminOpenTimeout)
+	defer cancel()
+	conn, err := db.Conn(octx)
+	if err != nil {
+		return nil, fmt.Errorf("buka sesi admin MySQL: %w", err)
+	}
+	return &adminSession{conn: conn, reopen: func(ctx context.Context) (*sql.Conn, error) { return db.Conn(ctx) }}, nil
+}
+
+// Close ends the session (and its pool when the session owns it).
+func (a *adminSession) Close() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.conn != nil {
+		a.conn.Close()
+		a.conn = nil
+	}
+	if a.db != nil {
+		a.db.Close()
+		a.db = nil
+	}
+}
+
+// run calls f on the session's connection. A connection that is lost (an
+// error that is not an answer of the server) is replaced once, when the
+// session can reopen, and f is called again.
+func (a *adminSession) run(ctx context.Context, f func(*sql.Conn) error) error {
+	if a == nil {
+		return errNoAdminSession
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for attempt := 0; ; attempt++ {
+		if a.conn == nil {
+			if a.reopen == nil {
+				return errNoAdminSession
+			}
+			rctx, cancel := context.WithTimeout(ctx, adminOpenTimeout)
+			c, err := a.reopen(rctx)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("sesi admin tidak bisa dibuka lagi: %w", err)
+			}
+			a.conn = c
+		}
+		err := f(a.conn)
+		if err == nil || answered(err) || attempt > 0 || ctx.Err() != nil {
+			return err
+		}
+		// Lost: drop it and try a fresh one once.
+		a.conn.Close()
+		a.conn = nil
+	}
+}
+
+// exec sends q on the session.
+func (a *adminSession) exec(ctx context.Context, q string) error {
+	return a.run(ctx, func(c *sql.Conn) error { _, err := c.ExecContext(ctx, q); return err })
+}
+
+// queryRow runs a one-row query on the session.
+func (a *adminSession) queryRow(ctx context.Context, q string, args []any, dest ...any) error {
+	return a.run(ctx, func(c *sql.Conn) error { return c.QueryRowContext(ctx, q, args...).Scan(dest...) })
+}
+
+// answered reports whether err is an answer of the server (an error packet).
+func answered(err error) bool {
+	_, ok := errors.AsType[*drv.MySQLError](err)
+	return ok
+}
+
+// killSession is the admin session the Driver keeps for rule S2 (the
+// guard's session): opened on first use and reopened when it is lost. The
+// session is another connection than any statement's.
+func (d *Driver) killSession(ctx context.Context) (*adminSession, error) {
+	h, err := d.host()
+	if err != nil {
+		return nil, err
+	}
+	d.adminMu.Lock()
+	defer d.adminMu.Unlock()
+	if a := d.adminSess; a != nil && d.adminHost == h {
+		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := a.run(pctx, func(c *sql.Conn) error { return c.PingContext(pctx) })
+		cancel()
+		if err == nil {
+			return a, nil
+		}
+	}
+	d.adminSess.Close()
+	d.adminSess, d.adminHost = nil, nil
+	octx, cancel := context.WithTimeout(ctx, adminOpenTimeout)
+	defer cancel()
+	db, err := h.Open(octx)
+	if err != nil {
+		return nil, fmt.Errorf("buka sesi admin MySQL: %w", err)
+	}
+	conn, err := db.Conn(octx)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("buka sesi admin MySQL: %w", err)
+	}
+	a := &adminSession{conn: conn, db: db, reopen: func(ctx context.Context) (*sql.Conn, error) { return db.Conn(ctx) }}
+	d.adminSess, d.adminHost = a, h
+	return a, nil
+}
+
+// adminOrNil is killSession for a path that goes on without one: a
+// session that cannot be opened is logged, and the statement keeps its
+// bound on the server (S1) but cannot be ended from here (S3).
+func (d *Driver) adminOrNil(ctx context.Context) *adminSession {
+	a, err := d.killSession(ctx)
+	if err != nil {
+		d.warn("admin session for ending a statement not opened; the statement is bounded on the server only", "err", err)
+		return nil
+	}
+	return a
+}
+
+// stoppedError is the error of a statement whose client gave up: its text
+// is the cause's, followed by the failure of the re-read when there was one
+// (S6); only the cause is in its chain, so a failed re-read never makes the
+// outcome look like an answer of the server. Unconfirmed is true when the
+// statement could not be confirmed stopped (S3).
+type stoppedError struct {
+	err         error
+	reread      error
+	unconfirmed bool
+}
+
+func (e *stoppedError) Error() string {
+	if e.reread != nil {
+		return e.err.Error() + "; " + e.reread.Error()
+	}
+	return e.err.Error()
+}
+func (e *stoppedError) Unwrap() error { return e.err }
+
+// threadStopped reads the process list for id: stopped is true when the
+// thread is gone or idle (Sleep).
+func (a *adminSession) threadStopped(ctx context.Context, id uint64) (stopped bool, err error) {
+	var cmd string
+	err = a.queryRow(ctx, "SELECT COMMAND FROM information_schema.PROCESSLIST WHERE ID = ?", []any{id}, &cmd)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return strings.EqualFold(cmd, "Sleep"), nil
+}
+
+// killed sends kill (KILL QUERY <id> or KILL <id>): a thread MySQL does not
+// have any more (1094) is what it is after.
+func (a *adminSession) killed(ctx context.Context, kill string) error {
+	err := a.exec(ctx, kill)
+	if me, ok := errors.AsType[*drv.MySQLError](err); ok && me.Number == errUnknownThread {
+		return nil
+	}
+	return err
+}
+
+// stop ends the statement of connection id and confirms it (S2): KILL
+// QUERY and the process list read, repeated every killConfirmEvery for at
+// most killConfirmFor; then KILL of the connection and its absence. The
+// last failure is returned with confirmed false.
+func (a *adminSession) stop(ctx context.Context, id uint64) (confirmed bool, err error) {
+	if a == nil {
+		return false, errNoAdminSession
+	}
+	idText := strconv.FormatUint(id, 10)
+	deadline := time.Now().Add(killConfirmFor)
+	for {
+		kerr := a.killed(ctx, "KILL QUERY "+idText)
+		stopped, cerr := a.threadStopped(ctx, id)
+		if cerr == nil && stopped {
+			return true, nil
+		}
+		if kerr != nil {
+			err = kerr
+		}
+		if cerr != nil {
+			err = cerr
+		}
+		if kerr != nil && cerr != nil && !answered(kerr) && !answered(cerr) {
+			// The session is lost for both: nothing more can be done with it.
+			break
+		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+		select {
+		case <-time.After(killConfirmEvery):
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+	if kerr := a.killed(ctx, "KILL "+idText); kerr != nil {
+		err = kerr
+	}
+	step := max(killConfirmEvery/10, time.Millisecond)
+	end := time.Now().Add(killConfirmEvery)
+	for {
+		cerr := a.threadGone(ctx, id)
+		if cerr == nil {
+			return true, nil
+		}
+		err = cerr
+		if !time.Now().Before(end) {
+			return false, err
+		}
+		select {
+		case <-time.After(step):
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+}
+
+// threadGone is nil when the process list has no row for id.
+func (a *adminSession) threadGone(ctx context.Context, id uint64) error {
+	var cmd string
+	err := a.queryRow(ctx, "SELECT COMMAND FROM information_schema.PROCESSLIST WHERE ID = ?", []any{id}, &cmd)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("connection %d is still in the process list after KILL (%s)", id, cmd)
+}
+
+// boundedExec sends q on conn with a bound on the server and never
+// abandons it (spec 6.10, S1 to S3):
+//
+//  1. SET SESSION lock_wait_timeout = wait on conn, and CONNECTION_ID()
+//     read, both before the statement;
+//  2. the statement with a client context of wait + clientMargin, so the
+//     server ends it first;
+//  3. when the client gives up (the context ends, the connection is lost;
+//     not when the server answers, an error packet ends the statement):
+//     KILL QUERY on admin, confirmed through the process list (gone or
+//     Sleep) every killConfirmEvery for at most killConfirmFor, then KILL
+//     of the connection and its absence (S2). Still unconfirmed: the
+//     failure as it was, and one log line (S3);
+//  4. settle re-reads the real state; done counts the statement as having
+//     succeeded (S2, Mn2).
+//
+// It returns only after all of this, so a caller that releases a flock,
+// promoteMu or the lift lock does so only once the statement is confirmed
+// stopped. The error of a statement whose client gave up keeps the text
+// of its cause. settle may be nil. admin may be nil: the statement then
+// has its bound on the server only (S3).
+func boundedExec(ctx context.Context, conn *sql.Conn, admin *adminSession, q string, wait time.Duration,
+	settle func(ctx context.Context) (done bool, err error)) error {
+	return boundedExecOn(ctx, conn, conn, admin, q, wait, settle)
+}
+
+// boundedExecOn is boundedExec sending the statement itself through ex (the
+// lock and unlock paths' flagExec seam); conn is the session it runs on.
+func boundedExecOn(ctx context.Context, ex execer, conn *sql.Conn, admin *adminSession, q string, wait time.Duration,
+	settle func(ctx context.Context) (done bool, err error)) error {
+	secs := int((wait + time.Second - 1) / time.Second)
+	if _, err := conn.ExecContext(ctx, "SET SESSION lock_wait_timeout = "+strconv.Itoa(secs)); err != nil {
+		return fmt.Errorf("SET SESSION lock_wait_timeout: %w", err)
+	}
+	var id uint64
+	if err := conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id); err != nil {
+		return fmt.Errorf("baca CONNECTION_ID(): %w", err)
+	}
+	sctx, cancel := context.WithTimeout(ctx, wait+clientMargin)
+	_, err := ex.ExecContext(sctx, q)
+	cancel()
+	if err == nil || answered(err) {
+		// An answer: the statement has ended.
+		return err
+	}
+
+	// The client gave up. The statement may still be queued on the server:
+	// it is ended and confirmed before anything is reported or released.
+	kctx, kcancel := context.WithTimeout(context.WithoutCancel(ctx), killConfirmFor+killConfirmEvery+3*adminOpenTimeout+time.Minute)
+	defer kcancel()
+	confirmed, kerr := admin.stop(kctx, id)
+	var serr error
+	if settle != nil {
+		sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), adminOpenTimeout+10*time.Second)
+		var done bool
+		done, serr = settle(sctx)
+		scancel()
+		if serr == nil && done {
+			// It landed just before the KILL (or by itself): it counts.
+			if !confirmed {
+				boundedLog("statement counted as done though its thread was not confirmed stopped", "statement", q, "connection", id, "kill_error", kerr)
+			}
+			return nil
+		}
+	}
+	if !confirmed {
+		boundedLog("statement not confirmed stopped; it ends on the server at its lock_wait_timeout", "statement", q, "connection", id,
+			"wait_seconds", secs, "kill_error", kerr, "reread_error", serr)
+	}
+	if errors.Is(serr, errNoAdminSession) {
+		serr = nil
+	}
+	return &stoppedError{err: err, reread: serr, unconfirmed: !confirmed}
+}
+
+// flagSettle reads, on the admin session, whether the flag name (read_only
+// or super_read_only) is now at on at runtime and in the persisted set: the
+// state a SET PERSIST of it leaves.
+func flagSettle(admin *adminSession, name string, on bool) func(ctx context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		var runtime int
+		var persisted string
+		q := "SELECT @@global." + name + ", IFNULL((SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME = '" +
+			name + "'), '')"
+		if err := admin.queryRow(ctx, q, nil, &runtime, &persisted); err != nil {
+			return false, fmt.Errorf("baca %s: %w", name, err)
+		}
+		want := "OFF"
+		if on {
+			want = "ON"
+		}
+		return (runtime == 1) == on && strings.EqualFold(persisted, want), nil
+	}
+}
+
+// holderAccount is "user@host" of connection id, from the process list (the
+// host without its port); sql.ErrNoRows when the connection is gone.
+func holderAccount(ctx context.Context, q rowQuerier, id uint64) (string, error) {
+	var user, host string
+	if err := q.QueryRowContext(ctx, "SELECT USER, HOST FROM information_schema.PROCESSLIST WHERE ID = ?", id).Scan(&user, &host); err != nil {
+		return "", err
+	}
+	if i := strings.LastIndexByte(host, ':'); i > 0 {
+		if _, err := strconv.Atoi(host[i+1:]); err == nil {
+			host = host[:i]
+		}
+	}
+	return user + "@" + host, nil
+}
+
+// BackupLockHolder is the session that holds the MySQL backup lock
+// (LOCK INSTANCE FOR BACKUP), from performance_schema.metadata_locks
+// (OBJECT_TYPE = 'BACKUP LOCK', LOCK_STATUS = 'GRANTED') joined to
+// threads.PROCESSLIST_ID; ok is false when none holds it. An error means
+// it could not be read (performance_schema off, no privilege, a lost
+// connection): callers go on with the S1 and S2 bounds only (S4: the exit
+// may never depend on this). With the holder found and its account not
+// readable, id and ok are set and err says why.
+func BackupLockHolder(ctx context.Context, q rowQuerier) (id uint64, account string, ok bool, err error) {
+	err = q.QueryRowContext(ctx, `SELECT t.PROCESSLIST_ID FROM performance_schema.metadata_locks l
+		JOIN performance_schema.threads t ON t.THREAD_ID = l.OWNER_THREAD_ID
+		WHERE l.OBJECT_TYPE = 'BACKUP LOCK' AND l.LOCK_STATUS = 'GRANTED' AND t.PROCESSLIST_ID IS NOT NULL
+		ORDER BY t.PROCESSLIST_ID LIMIT 1`).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", false, nil
+	}
+	if err != nil {
+		return 0, "", false, fmt.Errorf("baca pemegang kunci backup: %w", err)
+	}
+	account, err = holderAccount(ctx, q, id)
+	if err != nil {
+		return id, "", true, fmt.Errorf("baca akun pemegang kunci backup: %w", err)
+	}
+	return id, account, true, nil
+}
+
+// CLILockWrites is LockWrites for the CLI (spec 6.10: the CLI opens a second
+// session next to its work session): on a session of db of its own, ended by
+// a second session of db when its client gives up, with the 10 s bound.
+func CLILockWrites(ctx context.Context, db *sql.DB) (locked bool, err error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return false, fmt.Errorf("buka sambungan MySQL: %w", err)
+	}
+	defer discardConn(conn)
+	admin := dbAdminOrNil(ctx, db)
+	defer admin.Close()
+	return LockWrites(ctx, conn, admin, waitLockWrites)
+}
+
+// CLIOpenWrites is OpenWrites for the CLI on a session of db, with the same
+// second session and the 10 s bound.
+func CLIOpenWrites(ctx context.Context, db *sql.DB) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("buka sambungan MySQL: %w", err)
+	}
+	defer discardConn(conn)
+	admin := dbAdminOrNil(ctx, db)
+	defer admin.Close()
+	return OpenWrites(ctx, conn, admin, waitOpenWrites)
+}
+
+// dbAdminOrNil is openCLIAdminSession for a path that has a pool and goes on
+// without a session when it cannot open one (S3): a failure is logged.
+func dbAdminOrNil(ctx context.Context, db *sql.DB) *adminSession {
+	if st := db.Stats(); st.MaxOpenConnections > 0 && st.InUse >= st.MaxOpenConnections {
+		boundedLog("admin session for ending a statement not opened: the pool has no connection to spare; the statement is bounded on the server only")
+		return nil
+	}
+	a, err := openCLIAdminSession(ctx, db)
+	if err != nil {
+		boundedLog("admin session for ending a statement not opened; the statement is bounded on the server only", "err", err)
+		return nil
+	}
+	return a
+}
+
+// lockWritesOn is LockWrites on a session of db of its own (discarded
+// afterwards, so no session variable returns to the pool), ended through the
+// guard's admin session when its client gives up.
+func (d *Driver) lockWritesOn(ctx context.Context, db *sql.DB, wait time.Duration) (locked bool, err error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return false, fmt.Errorf("buka sambungan MySQL: %w", err)
+	}
+	defer discardConn(conn)
+	return LockWrites(ctx, conn, d.adminOrNil(ctx), wait)
+}
+
+// hostAdminOrNil opens an admin session on a pool of its own from h, for a
+// holder that has no pool (the CLI's unlock sign). A failure is logged and
+// the path goes on without one (S3).
+func hostAdminOrNil(ctx context.Context, h Host) *adminSession {
+	octx, cancel := context.WithTimeout(ctx, adminOpenTimeout)
+	defer cancel()
+	db, err := h.Open(octx)
+	if err != nil {
+		boundedLog("admin session for ending a statement not opened; the statement is bounded on the server only", "err", err)
+		return nil
+	}
+	a, err := openCLIAdminSession(octx, db)
+	if err != nil {
+		db.Close()
+		boundedLog("admin session for ending a statement not opened; the statement is bounded on the server only", "err", err)
+		return nil
+	}
+	a.db = db
+	return a
+}

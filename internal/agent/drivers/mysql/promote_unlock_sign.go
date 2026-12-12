@@ -69,7 +69,7 @@ func (d *Driver) openMasterWrites(ctx context.Context, h Host) error {
 	// opening half way.
 	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
 	defer cancel()
-	return OpenWrites(uctx, flagExec(s.Conn()))
+	return OpenWrites(uctx, s.Conn(), d.adminOrNil(uctx), waitOpenWrites)
 }
 
 // textCandidateOpening is P132 (design D3): the candidate's (or a listed
@@ -260,7 +260,7 @@ func (d *Driver) openAndRemove(ctx context.Context, s *signConn, l PromoteLock) 
 	defer cancel()
 	// Both flags stored OFF, on the session that holds the sign; on an
 	// error the lock file stays and the next round locks again.
-	if err := OpenWrites(uctx, flagExec(s.Conn())); err != nil {
+	if err := OpenWrites(uctx, s.Conn(), d.adminOrNil(uctx), waitOpenWrites); err != nil {
 		return false, err
 	}
 	guardRaceHook("open-window")

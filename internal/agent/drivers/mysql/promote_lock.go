@@ -360,7 +360,7 @@ func (d *Driver) takeLock(ctx context.Context, db *sql.DB, p proto.LockForPromot
 	d.guard.reset(&p.Candidate)
 	// PERSIST, both flags: a MySQL restart never opens writes, not even
 	// for a moment, whatever the option file says.
-	locked, err := LockWrites(ctx, flagExec(db))
+	locked, err := d.lockWritesOn(ctx, db, waitLockWrites)
 	if !locked {
 		return res, d.firstLockFailed(ctx, db, err)
 	}
@@ -1118,7 +1118,7 @@ func (d *Driver) ensureLocked(ctx context.Context, db *sql.DB) (gone bool, err e
 	if d.guard.up {
 		d.warnLimited("promote lock present but read_only or super_read_only was off; locking again", "read_only", ro, "super_read_only", sro)
 	}
-	locked, err := LockWrites(ctx, flagExec(db))
+	locked, err := d.lockWritesOn(ctx, db, waitRelock)
 	if !locked {
 		return false, fmt.Errorf("pasang lagi kunci promosi: %w", err)
 	}

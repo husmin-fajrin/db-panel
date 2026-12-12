@@ -136,7 +136,7 @@ func TestResumeUnprovedMeasurements(t *testing.T) {
 	}
 	t.Run("a: old master locked by the promote lock", func(t *testing.T) {
 		r := newUnprovedRig(t, proto.PromotePlanned, true)
-		if _, err := mysql.LockWrites(context.Background(), r.mdb); err != nil {
+		if _, err := mysql.CLILockWrites(context.Background(), r.mdb); err != nil {
 			t.Fatal(err)
 		}
 		d := r.run(r.params(proto.PromotePlanned))
@@ -176,7 +176,7 @@ func TestResumeUnprovedMeasurements(t *testing.T) {
 	})
 	t.Run("e: old master locked, candidate's channel removed", func(t *testing.T) {
 		r := newUnprovedRig(t, proto.PromotePlanned, true)
-		if _, err := mysql.LockWrites(context.Background(), r.mdb); err != nil {
+		if _, err := mysql.CLILockWrites(context.Background(), r.mdb); err != nil {
 			t.Fatal(err)
 		}
 		r.removeChannel()
@@ -207,7 +207,7 @@ func TestResumeUnprovedMeasurements(t *testing.T) {
 		// ran lock-master (both flags ON, lock file "cli").
 		execAll(t, r.rdb, "STOP REPLICA")
 		execAll(t, r.mdb, "INSERT INTO toko.t VALUES (7001)")
-		if _, err := mysql.LockWrites(context.Background(), r.mdb); err != nil {
+		if _, err := mysql.CLILockWrites(context.Background(), r.mdb); err != nil {
 			t.Fatal(err)
 		}
 		if _, written, err := m.d.Pins().WriteLockIfNone(mysql.PromoteLock{Candidate: mysql.CLILockCandidate,
@@ -559,7 +559,7 @@ func TestResumeUnprovedRelayFailureSkipsRestore(t *testing.T) {
 	enableGeneralLog(t, r.rdb)
 	r.receivedNotApplied(2)
 	execAll(t, r.rdb, "INSERT INTO toko.t VALUES (1), (2)")
-	if _, err := mysql.LockWrites(context.Background(), r.mdb); err != nil {
+	if _, err := mysql.CLILockWrites(context.Background(), r.mdb); err != nil {
 		t.Fatal(err)
 	}
 	before := pinFile(t, r.dir, mysql.PromotingFile)
