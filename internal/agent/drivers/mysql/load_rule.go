@@ -238,6 +238,8 @@ func (d *Driver) lockBeforeLoad(ctx context.Context, h Host, cmd string) (loadLo
 		}
 		return res, refuse(textLoadCauseNotRO, state, ro, exit)
 	}
+	d.log("mysql server locked read-only before a load", "cmd", cmd, "read_only_before", before.ro,
+		"super_read_only_before", before.sro, "stored_only", res.StoredOnly)
 	if res.StoredOnly {
 		res.Warning = textLoadStoredLocked(cmd)
 	} else {

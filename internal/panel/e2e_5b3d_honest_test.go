@@ -8,17 +8,41 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
+	healthmon "github.com/husmin-fajrin/db-panel/internal/panel/monitor"
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/panel/web"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // Honest flows under the load rule (spec 5.2a, R223): the panel's own
 // flows find their target locked already, so the agent sends no lock, adds
 // no step and refuses nothing. Each flow's agent command sequence must
-// equal the one recorded at the commit before the rule (golden below).
+// equal the one recorded at the commit before the rule (goldenCommands),
+// and the agent's log must hold no refusal of the rule and, unless the
+// flow is one the table says gets it, no line that the rule locked a
+// server (the agent logs one for each lock it sends; P431 is that lock's
+// warning, which the panel ignores until Task 5).
 
-// agentCommands are the commands the agent called name received in logs
-// since offset, with polling and monitoring left out and repeats of one
-// command in a row collapsed.
+const (
+	logRuleLocked = `msg="mysql server locked read-only before a load"`
+	logRuleStored = `stored_only=true`
+)
+
+// stateChanging are the commands that change a server or its replication;
+// the others (polling, monitoring, reads) come on timers and are left out
+// of the lists.
+var stateChanging = map[string]bool{
+	"mysql.configure": true, "mysql.restart": true, "mysql.setReadOnly": true, "mysql.resetReplica": true,
+	"mysql.cloneFrom": true, "mysql.dumpFrom": true, "mysql.dropDatabases": true, "mysql.configureReplication": true,
+	"mysql.startReplica": true, "mysql.startUntil": true, "mysql.stopReplica": true, "mysql.setReplicationFilter": true,
+	"mysql.promote": true, "mysql.repoint": true, "mysql.quarantine": true, "mysql.lockForPromote": true,
+	"mysql.releaseRole": true, "mysql.tlsRequest": true, "mysql.tlsInstall": true, "mysql.createReplUser": true,
+	"mysql.createDumpUser": true, "mysql.dropReplUser": true,
+}
+
+// agentCommands are the state-changing commands the agent called name
+// received in logs since offset, repeats of one command in a row collapsed.
 func agentCommands(logs string, offset int, name string) []string {
 	var out []string
 	for _, line := range strings.Split(logs[offset:], "\n") {
@@ -30,9 +54,7 @@ func agentCommands(logs string, offset int, name string) []string {
 			continue
 		}
 		cmd := strings.Fields(line[i+4:])[0]
-		switch {
-		case cmd == "job.status", cmd == "job.logs", cmd == "job.cancel", strings.HasPrefix(cmd, "monitor."),
-			strings.HasPrefix(cmd, "probe."), cmd == "mysql.status", cmd == "mysql.health", cmd == "mysql.waitSynced":
+		if !stateChanging[cmd] {
 			continue
 		}
 		if len(out) > 0 && out[len(out)-1] == cmd {
@@ -43,39 +65,89 @@ func agentCommands(logs string, offset int, name string) []string {
 	return out
 }
 
-// goldenCommands are the sequences recorded at 7cc4b58.
-var goldenCommands = map[string][]string{
-	"resync":         {"mysql.inventory", "probe", "mysql.preflight", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.resetReplica", "mysql.tlsTrust", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.tlsTrust", "mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica"},
-	"create replica": {"probe", "mysql.preflight", "mysql.inventory", "probe", "mysql.preflight", "mysql.inventory", "mysql.preflight", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.tlsTrust", "mysql.dropDatabases", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.tlsTrust", "mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica"},
+// ruleLocks counts the lines of the agent name that say the rule locked it.
+func ruleLocks(logs string, offset int, name string) (locks, storedOnly int) {
+	for _, line := range strings.Split(logs[offset:], "\n") {
+		if strings.Contains(line, logRuleLocked) && strings.Contains(line, "agent="+name) {
+			locks++
+			if strings.Contains(line, logRuleStored) {
+				storedOnly++
+			}
+		}
+	}
+	return
 }
 
-func (e *e2ePromoteTopology) wantGolden(t *testing.T, flow string, offset int, n *e2eNode) {
+// goldenCommands are the sequences recorded at 7cc4b58; a flow with no
+// entry is only logged.
+var goldenCommands = map[string][]string{
+	"apps-only routine/replika-a":      {"mysql.stopReplica", "mysql.startReplica", "mysql.setReplicationFilter", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.resetReplica", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"create at setup/replika-a":        {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"create at setup/replika-b":        {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"create fresh/replika-c":           {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"create fresh/master-e2e":          {},
+	"create released/replika-b":        {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.dropDatabases", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"emergency promote/replika-a":      {"mysql.promote"},
+	"emergency promote/replika-b":      {"mysql.repoint"},
+	"resync/replika-a":                 {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.resetReplica", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"resync/master-e2e":                {},
+	"normal replica routine/replika-b": {"mysql.setReplicationFilter", "mysql.stopReplica", "mysql.startReplica"},
+	"planned promote/replika-a":        {"mysql.promote"},
+	"planned promote/replika-b":        {"mysql.repoint"},
+	"planned promote/master-e2e":       {"mysql.lockForPromote", "mysql.quarantine"},
+	"quarantine rebuild/master-e2e":    {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.dropDatabases", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+}
+
+// wantFlow checks the agent of node n for the flow since offset: the
+// command list against its golden, no P430, and the number of locks the
+// rule sent (wantLocks, 0 for an honest flow).
+func (e *e2ePromoteTopology) wantFlow(t *testing.T, flow string, offset int, n *e2eNode, wantLocks int) {
 	t.Helper()
 	logs := e.logs.String()
 	got := agentCommands(logs, offset, n.name)
-	t.Logf("GOLDEN %s: %q", flow, got)
-	if want, ok := goldenCommands[flow]; ok && !slices.Equal(got, want) {
-		t.Errorf("%s: agent commands\n%q\nwant (recorded before the rule)\n%q", flow, got, want)
+	t.Logf("GOLDEN %s/%s: %q", flow, n.name, got)
+	key := flow + "/" + n.name
+	if want, ok := goldenCommands[key]; ok && !slices.Equal(got, want) {
+		t.Errorf("%s: agent commands of %s\n%q\nwant (recorded before the rule)\n%q", flow, n.name, got, want)
 	}
-	for _, bad := range []string{"tidak bisa dipastikan baca-saja", "dikunci baca-saja penuh sebelum", "nilai baca-saja yang tersimpan di server ini dikunci"} {
-		if strings.Contains(logs[offset:], bad) {
-			t.Errorf("%s: the log holds %q (P430/P431) in an honest flow", flow, bad)
-		}
+	if strings.Contains(logs[offset:], "tidak bisa dipastikan baca-saja") {
+		t.Errorf("%s: the log holds P430 in an honest flow", flow)
+	}
+	if locks, _ := ruleLocks(logs, offset, n.name); locks != wantLocks {
+		t.Errorf("%s: the rule locked %s %d times, want %d", flow, n.name, locks, wantLocks)
 	}
 }
 
-// TestE2EHonestFlowsNoNewRefusal: resync of a replica, and a create of a
-// replica on a released server, each as the panel does them.
-func TestE2EHonestFlowsNoNewRefusal(t *testing.T) {
+// wantLockedBoth: both flags ON now and stored ON/ON.
+func wantLockedBoth(t *testing.T, e *e2ePromoteTopology, n *e2eNode, what string) {
+	t.Helper()
+	if ro, sro := flagsOf(t, n.db); ro != "1" && ro != "ON" || sro != "1" && sro != "ON" {
+		t.Errorf("%s: %s has read_only=%s super_read_only=%s, want both ON", what, n.name, ro, sro)
+	}
+	if v := storedFlags(t, n.db); v["read_only"] != "ON" || v["super_read_only"] != "ON" {
+		t.Errorf("%s: %s stored = %v, want ON/ON", what, n.name, v)
+	}
+}
+
+// TestE2ECreateReplicaUnaffected: "Buat replika" onto a fresh server, onto
+// the servers the topology made (clone or dump, as the panel picks), and
+// onto a released server: no lock by the rule, no P430, the same commands.
+func TestE2ECreateReplicaUnaffected(t *testing.T) {
+	skipWithoutE2E(t)
 	e := startE2EPromoteTopology(t)
-
-	t.Run("resync", func(t *testing.T) {
+	// The topology's own two creates, from the start of the log.
+	for _, n := range []*e2eNode{e.ra, e.rb} {
+		e.wantFlow(t, "create at setup", 0, n, 0)
+	}
+	t.Run("fresh server", func(t *testing.T) {
+		c := e.fresh(t, "replika-c", testmysql.Options{})
 		off := len(e.logs.String())
-		resyncThroughUI(t, e.p, e.ui, e.ra.srv(), e.ra.name)
-		e.wantGolden(t, "resync", off, e.ra)
+		e.createReplica(t, e.master, c, false, false)
+		e.wantFlow(t, "create fresh", off, c, 0)
+		e.wantFlow(t, "create fresh", off, e.master, 0)
+		wantLockedBoth(t, e, c, "after the create")
 	})
-
-	t.Run("create replica on a released server", func(t *testing.T) {
+	t.Run("released server", func(t *testing.T) {
 		rb := e.rb
 		if status, body := e.ui.post("/replicas/"+strconv.FormatInt(rb.srv(), 10)+"/detach", url.Values{"confirm_name": {rb.name},
 			"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
@@ -83,6 +155,120 @@ func TestE2EHonestFlowsNoNewRefusal(t *testing.T) {
 		}
 		off := len(e.logs.String())
 		e.createReplica(t, e.master, rb, false, false)
-		e.wantGolden(t, "create replica", off, rb)
+		e.wantFlow(t, "create released", off, rb, 0)
+		wantLockedBoth(t, e, rb, "after the create")
 	})
+}
+
+// TestE2EAppsOnlyReplicaRoutineWork: a replica whose super_read_only is
+// OFF (apps-only: ordinary accounts cannot write, SUPER can) does its
+// routine work through the panel with no P430; the first command that
+// loads it locks it, once (P431), and it ends ON/ON, stored ON/ON.
+func TestE2EAppsOnlyReplicaRoutineWork(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	ra := e.ra
+	execSQL(t, ra.db, "SET GLOBAL super_read_only = OFF")
+	if _, sro := flagsOf(t, ra.db); sro != "0" && sro != "OFF" {
+		t.Fatalf("setup: super_read_only = %s", sro)
+	}
+	off := len(e.logs.String())
+	// Mulai replikasi: the first load; it locks and says so.
+	if got := e.callAgent(t, ra, "mysql.stopReplica", nil); got != "" {
+		t.Fatalf("stopReplica: %s", got)
+	}
+	var rs proto.ReplicaStatus
+	if got := e.callAgentResult(t, ra, "mysql.startReplica", nil, &rs); got != "" {
+		t.Fatalf("Mulai replikasi on an apps-only replica refused: %s", got)
+	}
+	if !strings.Contains(rs.Warning, "dikunci baca-saja penuh sebelum mysql.startReplica") {
+		t.Errorf("Mulai replikasi warning = %q, want P431", rs.Warning)
+	}
+	wantLockedBoth(t, e, ra, "after Mulai replikasi")
+	// The routine work after it: filter change, resync (TLS change and
+	// database copy included): no P430 and no second lock.
+	if got := e.callAgent(t, ra, "mysql.setReplicationFilter", proto.ReplicationFilterParams{Databases: []string{"a"}}); got != "" {
+		t.Fatalf("filter change: %s", got)
+	}
+	resyncThroughUI(t, e.p, e.ui, ra.srv(), ra.name)
+	e.wantFlow(t, "apps-only routine", off, ra, 1)
+	wantLockedBoth(t, e, ra, "at the end")
+}
+
+// TestE2EHonestFlowsNoNewRefusal: the panel's flows on a normal replica,
+// a planned promote, and the rebuild of the old master (with the stored
+// values left OFF by root: the flow's own relock repairs them, the rule
+// sends nothing).
+func TestE2EHonestFlowsNoNewRefusal(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+
+	t.Run("resync", func(t *testing.T) {
+		off := len(e.logs.String())
+		resyncThroughUI(t, e.p, e.ui, e.ra.srv(), e.ra.name)
+		e.wantFlow(t, "resync", off, e.ra, 0)
+		e.wantFlow(t, "resync", off, e.master, 0)
+		wantLockedBoth(t, e, e.ra, "after the resync")
+	})
+	t.Run("normal replica filter and Mulai replikasi", func(t *testing.T) {
+		off := len(e.logs.String())
+		rb := e.rb
+		for _, step := range []struct {
+			cmd    string
+			params any
+		}{
+			{"mysql.setReplicationFilter", proto.ReplicationFilterParams{Databases: []string{"a"}}},
+			{"mysql.stopReplica", nil},
+			{"mysql.startReplica", nil},
+		} {
+			if got := e.callAgent(t, rb, step.cmd, step.params); got != "" {
+				t.Fatalf("%s on a normal replica refused: %s", step.cmd, got)
+			}
+		}
+		e.wantFlow(t, "normal replica routine", off, rb, 0)
+		wantLockedBoth(t, e, rb, "after the routine work")
+	})
+	t.Run("planned promote with the candidate's startUntil", func(t *testing.T) {
+		off := len(e.logs.String())
+		e.promotePlannedTo(t, e.ra)
+		for _, n := range []*e2eNode{e.ra, e.rb, e.master} {
+			e.wantFlow(t, "planned promote", off, n, 0)
+		}
+	})
+	t.Run("quarantine rebuild, stored values OFF", func(t *testing.T) {
+		old, nm := e.master, e.ra
+		// Root leaves the stored values OFF while both flags stay ON. The
+		// rebuild's own relock (mysql.setReadOnly before the load) stores
+		// both ON, so the load finds it locked: no lock by the rule.
+		execSQL(t, old.db, "SET PERSIST_ONLY read_only = OFF", "SET PERSIST_ONLY super_read_only = OFF")
+		off := len(e.logs.String())
+		e.rebuildOldMaster(t, nm, old, 7, false)
+		e.wantFlow(t, "quarantine rebuild", off, old, 0)
+		wantLockedBoth(t, e, old, "after the rebuild")
+	})
+}
+
+// TestE2EHonestFlowsEmergencyPromote: an emergency promote (the old
+// master's MySQL down) with the candidate's startUntil sends no lock.
+func TestE2EHonestFlowsEmergencyPromote(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	m, ra, rb := e.master, e.ra, e.rb
+	e.waitReplicasSeen(t)
+	off := len(e.logs.String())
+	killMySQL(t, m.inst)
+	waitForWithin(t, e2eWait, "the master's report of MySQL down", func() bool {
+		v, ok := e.p.Monitor.View(m.srv())
+		return ok && v.Snap != nil && !v.Snap.MySQLOK
+	})
+	for _, n := range []*e2eNode{ra, rb} {
+		waitStatus(t, e.p, n.srv(), healthmon.StatusDisconnected)
+	}
+	id, _ := e.startPromote(t, ra, proto.PromoteEmergency, url.Values{"confirm_name": {m.name}})
+	if job := waitJob(t, e.p, id, e2ePromoteTimeout, nil); job.Status != store.JobSucceeded {
+		t.Fatalf("emergency promote ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, id))
+	}
+	for _, n := range []*e2eNode{ra, rb} {
+		e.wantFlow(t, "emergency promote", off, n, 0)
+	}
 }
