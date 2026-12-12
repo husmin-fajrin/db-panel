@@ -221,12 +221,12 @@ func TestGateRowsPerAction(t *testing.T) {
 		GateResync:         replica,
 		GateAddDatabases:   replica,
 		GateRemoveWithDrop: {"agent_version", "account"},
-		GatePrepareMaster:  {"agent_version", "account"},
+		GatePrepareMaster:  {"agent_version", "account", "former_replica"},
 	}
 	labels := map[string]string{"agent_version": "Versi agent", "master_pin": "Pin master", "clock": "Jam (clock)",
 		"tls": "Pemeriksaan sertifikat TLS", "disk": "Ruang disk", "account": "Akun panel", "perf_schema": "performance_schema",
 		"backup": "Cadangan (backup)", "approval": "Persetujuan di server", "master_port": "Port MySQL master",
-		"audit_forward": "Log audit", "panel_key": "Cadangan panel.key"}
+		"audit_forward": "Log audit", "panel_key": "Cadangan panel.key", "former_replica": "Bekas replika"}
 	for _, a := range allGateActions {
 		res := g.gate(g.input(a))
 		var keys []string

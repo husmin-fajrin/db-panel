@@ -46,6 +46,14 @@ type HealthSnapshot struct {
 	SourcePin string `json:"source_pin,omitempty"`
 	PinError  string `json:"pin_error,omitempty"`
 
+	// OpenNeedsRoot and OpenNeedsRootKind are MySQLStatus's (spec 5.5),
+	// carried by the periodic report too, so that the panel's gate reads
+	// them without a call: nil from an agent before this field or while
+	// MySQL does not answer, "" when there is no evidence of a former
+	// replica.
+	OpenNeedsRoot     *string `json:"open_needs_root,omitempty"`
+	OpenNeedsRootKind string  `json:"open_needs_root_kind,omitempty"`
+
 	// StartLock is the start lock as the agent last checked it, set while
 	// the role pin is quarantined or the agent's init_file line is still
 	// in the MySQL config; nil otherwise, and from an older agent.

@@ -56,6 +56,7 @@ const (
 	guideTemplatePath = "../../../web/templates/panduan.html"
 	readmePath        = "../../../README.md"
 	gateSourcePath    = "../orchestrator/gate.go"
+	gateFormerPath    = "../orchestrator/gate_former_replica.go"
 	alertsSourcePath  = "../monitor/alerts.go"
 )
 
@@ -366,14 +367,16 @@ func goConsts(t *testing.T, path string) (map[string]string, []string) {
 // nothing more is found.
 func gateRowTexts(t *testing.T, consts map[string]string) map[string]string {
 	t.Helper()
-	f, err := parser.ParseFile(token.NewFileSet(), gateSourcePath, nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
 	funcs := map[string]*ast.FuncDecl{}
-	for _, d := range f.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
-			funcs[fd.Name.Name] = fd
+	for _, path := range []string{gateSourcePath, gateFormerPath} {
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
+				funcs[fd.Name.Name] = fd
+			}
 		}
 	}
 	callee := func(c *ast.CallExpr) string {
@@ -503,14 +506,14 @@ func textFragments(format string) []string {
 // sub-section per precondition row, titled with the row's label
 // (TestGuideCoversAllGateTexts checks the texts it quotes).
 func TestGuideRedRowsMatchGate(t *testing.T) {
-	gate, order := goConsts(t, gateSourcePath)
+	gate, order := gateConsts(t)
 	var labels []string
 	for _, name := range order {
 		if strings.HasPrefix(name, "label") {
 			labels = append(labels, gate[name])
 		}
 	}
-	if len(labels) != 12 {
+	if len(labels) != 13 {
 		t.Fatalf("gate.go: %d labels; the parse missed some", len(labels))
 	}
 	page, readme := redRowsGuide(t)
@@ -529,6 +532,22 @@ func TestGuideRedRowsMatchGate(t *testing.T) {
 	if strings.Join(readmeH4, "|") != strings.Join(labels, "|") {
 		t.Errorf("README sub-sections = %q, want the rows' labels %q", readmeH4, labels)
 	}
+}
+
+// gateConsts is the string constants of the gate's two files, gate.go's
+// first (the order the rows' labels are listed in).
+func gateConsts(t *testing.T) (map[string]string, []string) {
+	t.Helper()
+	vals, order := goConsts(t, gateSourcePath)
+	more, moreOrder := goConsts(t, gateFormerPath)
+	for _, name := range moreOrder {
+		if _, dup := vals[name]; dup {
+			t.Fatalf("%s is declared in both gate files", name)
+		}
+		vals[name] = more[name]
+		order = append(order, name)
+	}
+	return vals, order
 }
 
 // redRowsGuide is "Memperbaiki baris merah" on the guide page and in the
@@ -560,10 +579,10 @@ var gateConstsNotRows = map[string]bool{"textG0": true}
 // combine, markRow, red) or fmt.Sprintf, and against every constant named
 // text…, so a constant it misses fails here rather than going unquoted.
 func TestGuideCoversAllGateTexts(t *testing.T) {
-	gate, order := goConsts(t, gateSourcePath)
+	gate, order := gateConsts(t)
 	texts := gateRowTexts(t, gate)
 	for _, name := range []string{"textG1f", "textG2s", "textG6f", "textG10af", "textG10bf", "textG12a", "textG13f",
-		"textG8uf", "textG5c", "textG11w", "textG10s"} {
+		"textG8uf", "textG5c", "textG11w", "textG10s", "textP395", "textP396"} {
 		if _, ok := texts[name]; !ok {
 			t.Errorf("gateRowTexts misses %s", name)
 		}

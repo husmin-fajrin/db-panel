@@ -298,7 +298,7 @@ var gateRows = map[GateAction][]string{
 	GateResync:         {keyAgentVersion, keyMasterPin, keyDisk, keyAccount, keyPerfSchema},
 	GateAddDatabases:   {keyAgentVersion, keyMasterPin, keyDisk, keyAccount, keyPerfSchema},
 	GateRemoveWithDrop: {keyAgentVersion, keyAccount},
-	GatePrepareMaster:  {keyAgentVersion, keyAccount},
+	GatePrepareMaster:  {keyAgentVersion, keyAccount, keyFormerReplica},
 }
 
 // gateServer is one judged server: its row, the Monitor's view of it,
@@ -360,16 +360,17 @@ func (r *Runner) Gate(in GateInput) (GateResult, error) {
 		c.topo = &topo
 	}
 	rules := map[string]func() (GateRow, error){
-		keyAgentVersion: c.agentVersionRow,
-		keyMasterPin:    c.masterPinRow,
-		keyClock:        c.clockRow,
-		keyTLS:          c.tlsRow,
-		keyDisk:         c.diskRow,
-		keyAccount:      c.accountRow,
-		keyPerfSchema:   c.perfSchemaRow,
-		keyBackup:       c.backupRow,
-		keyApproval:     c.approvalRow,
-		keyMasterPort:   c.masterPortRow,
+		keyAgentVersion:  c.agentVersionRow,
+		keyMasterPin:     c.masterPinRow,
+		keyClock:         c.clockRow,
+		keyTLS:           c.tlsRow,
+		keyDisk:          c.diskRow,
+		keyAccount:       c.accountRow,
+		keyFormerReplica: c.formerReplicaRow,
+		keyPerfSchema:    c.perfSchemaRow,
+		keyBackup:        c.backupRow,
+		keyApproval:      c.approvalRow,
+		keyMasterPort:    c.masterPortRow,
 		keyAuditForward: func() (GateRow, error) {
 			return c.markRow(keyAuditForward, labelAuditForward, store.SettingAuditForwardedAt, textG12a, textG12f)
 		},

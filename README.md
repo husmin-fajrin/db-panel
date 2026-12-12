@@ -6076,6 +6076,49 @@ Tertulis (kuning): "panel.key belum ditandai sudah dicadangkan."
 Perbaikan: "Cadangkan panel.key (README, "Cadangkan kunci panel"), lalu
 tandai di Pengaturan."
 
+#### Bekas replika
+
+Berlaku untuk **Siapkan master**. Baris ini merah selama agent di server itu
+melaporkan bukti bahwa datanya salinan master lain; panel tidak menjadikan
+server seperti itu master tanpa persetujuan root di server itu.
+
+Tertulis: "Server ini bekas replika (<sebab>). Datanya salinan master lain,
+jadi agent tidak menjadikannya master tanpa persetujuan root di server itu.
+Bila master lama itu masih dipakai aplikasi, jangan jadikan server ini
+master. Bila memang akan menjadi master: jalankan di server itu sudo dbpanel
+agent set-role master, lalu mulai lagi Siapkan master." Sebabnya di sini
+selalu "sumber yang dipin <alamat master lama>".
+
+Di belakangnya bisa tertulis: "Master lama <server> masih tercatat di panel
+sebagai master yang tersambung. Selama master itu dipakai aplikasi,
+menjadikan server ini master membuat dua server menerima tulisan."
+
+Perbaikan:
+
+1. Pastikan master lama itu tidak lagi dipakai aplikasi mana pun. Bila masih
+   dipakai, berhenti: jangan jadikan server ini master. Dua server yang
+   sama-sama ditulis aplikasi menyimpan data yang berbeda, dan panel tidak
+   bisa menyatukannya lagi.
+2. Bila server ini memang akan menjadi master: masuk ke server itu (cocokkan
+   `hostname` dengan **Hostname** di halaman servernya di panel), lalu
+   jalankan:
+
+   ```sh
+   sudo dbpanel agent set-role master
+   ```
+
+   Baca kalimat yang dicetak perintah itu, lalu ketik `ya` bila Anda setuju.
+3. Muat ulang halaman, lalu mulai lagi **Siapkan master**.
+
+Bila baris ini tertulis "Pesan dari agent <server> (bukan dari panel): …"
+dan bukan kalimat di atas, itu kata agent apa adanya: replikasi masih
+dikonfigurasi di server itu, atau agent tidak bisa memastikan server itu
+bukan bekas replika, atau kunci promote server itu pernah diklaim kandidat.
+Kalimat itu menyebut jalan keluarnya sendiri; ikuti yang tertulis di sana.
+Baris ini merah untuk setiap jenis bukti dan baru hilang sesudah
+`set-role master` di server itu (atau sesudah agent melaporkan bahwa buktinya
+tidak ada).
+
 ### Replika yang tersambung di luar alur panel
 
 Kapan dipakai: sesudah promote darurat ke replika yang belum pernah

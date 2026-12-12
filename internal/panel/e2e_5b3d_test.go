@@ -580,3 +580,55 @@ func TestE2EHostileReleaseThenRestartReadOnly(t *testing.T) {
 	e.wantNoReleaseLock(t, "Lepas replika of a panel-made replica", off)
 	wantLockedBoth(t, e, rb, "after Lepas replika")
 }
+
+// replicaChannelCount is the number of replication channels n's MySQL
+// reports.
+func replicaChannelCount(t *testing.T, n *e2eNode) int {
+	t.Helper()
+	rows, err := n.db.Query("SHOW REPLICA STATUS")
+	if err != nil {
+		t.Fatalf("SHOW REPLICA STATUS on %s: %v", n.name, err)
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("SHOW REPLICA STATUS on %s: %v", n.name, err)
+	}
+	return count
+}
+
+// TestE2EDetachUnassignedCompletes (spec 13, D16; builder question 8): a
+// replica whose agent role is unassigned (root released the pins) but whose
+// channel still runs. Lepas replika with Lepas dan hentikan replikasi
+// finishes: the channel is gone, the former-replica record is on disk, the
+// server stays read-only and the panel's replica row is gone. This is the
+// proof the P393 panel sentence needs.
+func TestE2EDetachUnassignedCompletes(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	ra := e.ra
+	runCLI(t, ra, 0, "set-role", "unassigned", "--ya")
+	if got := agentFile(t, ra, mysql.RoleFile); got == "replica" {
+		t.Fatalf("setup: %s still has the replica role pin", ra.name)
+	}
+	if n := replicaChannelCount(t, ra); n != 1 {
+		t.Fatalf("setup: %s has %d replication channels, want 1", ra.name, n)
+	}
+	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(ra.srv(), 10)+"/detach", url.Values{"confirm_name": {ra.name},
+		"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", ra.srv())}}); status != http.StatusSeeOther {
+		t.Fatalf("Lepas replika of %s = %d:\n%s", ra.name, status, pageText(body))
+	}
+	if n := replicaChannelCount(t, ra); n != 0 {
+		t.Errorf("after Lepas replika %s still has %d replication channels", ra.name, n)
+	}
+	if got := agentFile(t, ra, mysql.FormerReplicaFile); got == "" {
+		t.Errorf("after Lepas replika %s has no former-replica record on disk", ra.name)
+	}
+	if _, err := e.p.Store.GetReplicaByServer(ra.srv()); err == nil {
+		t.Errorf("after Lepas replika %s still has a replica row", ra.name)
+	}
+	wantLockedBoth(t, e, ra, "after Lepas replika of an unassigned server")
+}

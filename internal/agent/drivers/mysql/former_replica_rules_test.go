@@ -20,6 +20,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/probe"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -833,5 +834,57 @@ func TestOpenNeedsRootKeepsTheExit(t *testing.T) {
 	}
 	if text, kind := mysql.OpenNeedsRoot(mysql.ReplicaEvidence{}); text != "" || kind != "" {
 		t.Errorf("no evidence: %q, %q", text, kind)
+	}
+}
+
+// TestSnapshotOpenNeedsRoot (plan 5b-3d Task 5): the periodic report carries
+// the evidence mysql.status does (the panel's gate reads it without a
+// call): "" without evidence, the same text and kind for each evidence kind,
+// "" on a replica, and nothing (nil) while MySQL does not answer.
+func TestSnapshotOpenNeedsRoot(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	root := rootDB(t, inst)
+	frRootQuerier = root
+	t.Cleanup(func() { frRootQuerier = nil })
+
+	read := func(dir string) proto.HealthSnapshot {
+		t.Helper()
+		d, _ := healthDriver(inst)
+		d.PinDir = dir
+		d.Register(commands.NewRegistry())
+		s := d.Snapshot(context.Background())
+		if !s.MySQLOK {
+			t.Fatalf("snapshot: MySQLOK false (%s)", s.MySQLError)
+		}
+		return s
+	}
+
+	s := read(pinDir(t, "", ""))
+	if s.OpenNeedsRoot == nil || *s.OpenNeedsRoot != "" || s.OpenNeedsRootKind != "" {
+		t.Errorf("without evidence: open_needs_root = %v, kind %q; want \"\"", s.OpenNeedsRoot, s.OpenNeedsRootKind)
+	}
+	for _, c := range frEvidenceCases() {
+		dir := pinDir(t, "", "")
+		c.setup(t, dir, root)
+		s := read(dir)
+		want := c.want(t, dir)
+		if s.OpenNeedsRoot == nil || *s.OpenNeedsRoot != want || s.OpenNeedsRootKind != c.kind {
+			t.Errorf("%s: report says %v kind %q\nwant %q kind %q", c.name, s.OpenNeedsRoot, s.OpenNeedsRootKind, want, c.kind)
+		}
+		if len(c.clean) > 0 {
+			frRun(t, c.clean, root)
+		}
+	}
+	s = read(pinDir(t, "replica", frSrc))
+	if s.OpenNeedsRoot == nil || *s.OpenNeedsRoot != "" || s.OpenNeedsRootKind != "" {
+		t.Errorf("a replica: open_needs_root = %v, kind %q; want \"\"", s.OpenNeedsRoot, s.OpenNeedsRootKind)
+	}
+
+	// MySQL not answering: nothing to say, which the panel reads as an agent
+	// that cannot tell (its gate then judges by the source pin alone).
+	d := &mysql.Driver{PinDir: pinDir(t, "", ""), Sys: probe.RealSystem()}
+	d.Register(commands.NewRegistry())
+	if s := d.Snapshot(context.Background()); s.MySQLOK || s.OpenNeedsRoot != nil {
+		t.Errorf("without MySQL: MySQLOK=%v open_needs_root=%v, want false and nil", s.MySQLOK, s.OpenNeedsRoot)
 	}
 }

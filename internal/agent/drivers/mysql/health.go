@@ -105,6 +105,10 @@ func (d *Driver) mysqlHealth(ctx context.Context, h Host) (proto.HealthSnapshot,
 		var s proto.HealthSnapshot
 		if s, err = readHealth(ctx, db); err == nil {
 			s.MySQLOK = true
+			// The evidence mysql.status reports (spec 5.5), for the panel's
+			// gate, which reads the report and calls no agent.
+			text, kind := d.openNeedsRootOf(ctx, db)
+			s.OpenNeedsRoot, s.OpenNeedsRootKind = &text, kind
 			if s.ReadOnly || s.SuperReadOnly {
 				return s, nil
 			}
