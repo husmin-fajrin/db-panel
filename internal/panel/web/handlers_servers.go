@@ -633,6 +633,12 @@ func (a *app) listServers(w http.ResponseWriter, r *http.Request) {
 	}
 	p := serversPage{Page: a.page(r)}
 	p.Notice = notices[r.URL.Query().Get("pesan")]
+	// The agent's warning of the delete that brought the operator here.
+	if r.URL.Query().Get("pesan") == "dihapus" {
+		if id, err := strconv.ParseInt(r.URL.Query().Get("server"), 10, 64); err == nil {
+			p.NoticeWarn = a.Orchestrator.TakeControlWarning(id)
+		}
+	}
 	now := a.Now()
 	for _, s := range servers {
 		row := serverRow{Server: s, Online: s.Paired && a.Hub.IsOnline(s.ID), Local: a.isLocal(s)}
@@ -1072,7 +1078,7 @@ func (a *app) deleteServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.Logger.Info("server deleted", "id", srv.ID, "name", srv.Name, "unquarantined", unquarantined, "by", auth.UsernameFrom(r.Context()))
-	http.Redirect(w, r, "/servers?pesan=dihapus", http.StatusSeeOther)
+	http.Redirect(w, r, "/servers?pesan=dihapus&server="+strconv.FormatInt(srv.ID, 10), http.StatusSeeOther)
 }
 
 // serverFromPath loads the server named by {id}, answering 404 (or 500) and

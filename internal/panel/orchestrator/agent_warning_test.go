@@ -251,3 +251,39 @@ func TestControlWarningsShown(t *testing.T) {
 		t.Errorf("a refused control left a warning: %q", got)
 	}
 }
+
+// TestDeleteServerKeepsReleaseWarning (R240): the warning of releaseRole
+// before a delete is kept, labelled, for the page the delete returns to; the
+// server itself is gone.
+func TestDeleteServerKeepsReleaseWarning(t *testing.T) {
+	e := newEnv(t)
+	fa := e.agent("spare", "10.0.0.9:7000")
+	warning := p431For("releaseRole")
+	fa.reply("mysql.releaseRole", proto.WarningResult{Warning: warning})
+	if err := e.r.DeleteServer(context.Background(), fa.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.GetServer(fa.id); err == nil {
+		t.Fatal("the server is still there")
+	}
+	if got, want := e.r.TakeControlWarning(fa.id), warnLabelled("spare", warning); got != want {
+		t.Errorf("warning after Hapus server = %q, want %q", got, want)
+	}
+	if got := e.r.TakeControlWarning(fa.id); got != "" {
+		t.Errorf("shown twice: %q", got)
+	}
+}
+
+// TestControlWarningCensorsQuotes (R242): the kept warning goes through the
+// same censor as the job log.
+func TestControlWarningCensorsQuotes(t *testing.T) {
+	e := newEnv(t)
+	fa := e.agent("spare", "10.0.0.9:7000")
+	fa.reply("mysql.releaseRole", proto.WarningResult{Warning: "gagal karena 'rahasia-123' tidak sah"})
+	if err := e.r.DeleteServer(context.Background(), fa.id); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.r.TakeControlWarning(fa.id); strings.Contains(got, "rahasia-123") || !strings.Contains(got, "bukan dari panel") {
+		t.Errorf("warning = %q, want the quoted literal censored and the label kept", got)
+	}
+}

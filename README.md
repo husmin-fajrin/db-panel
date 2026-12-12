@@ -6262,7 +6262,10 @@ panel tidak bisa menyatukannya lagi.
    ```
 
 4. Lalu buka kuncinya. Perintah ini menjawab bahwa MySQL server ini bisa
-   ditulis lagi dan tetap begitu sesudah MySQL di-restart.
+   ditulis lagi dan tetap begitu sesudah MySQL di-restart. Di bekas replika
+   yang baru diberi peran master perintah ini tidak bertanya apa-apa; bila
+   ia bertanya (misalnya karena masih ada kunci promosi lama), baca
+   pertanyaannya dulu dan jangan menjawab `ya` bila Anda tidak yakin.
 
    ```sh
    sudo dbpanel agent unlock-master

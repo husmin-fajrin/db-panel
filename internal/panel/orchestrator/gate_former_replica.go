@@ -57,12 +57,15 @@ func (c *gateCtx) formerReplicaRow() (GateRow, error) {
 	if snap == nil {
 		return row, nil
 	}
+	// The pin is the agent's data and goes into the panel's own sentence only
+	// when it is an address (R242); free text takes the agent-text branch.
+	pinOK := validSourcePin(snap.SourcePin)
 	switch {
-	case snap.OpenNeedsRoot == nil && snap.SourcePin == "":
+	case snap.OpenNeedsRoot == nil && !pinOK:
 		return row, nil
 	case snap.OpenNeedsRoot != nil && *snap.OpenNeedsRoot == "":
 		return row, nil
-	case snap.OpenNeedsRoot == nil || snap.OpenNeedsRootKind == "replica" && snap.SourcePin != "":
+	case snap.OpenNeedsRoot == nil || snap.OpenNeedsRootKind == "replica" && pinOK:
 		cause := fmt.Sprintf(formerCauseSourcePin, agentPart(snap.SourcePin, maxShownValue))
 		row.Status = GateRed
 		row.Detail = fmt.Sprintf(textP395, cause)
@@ -78,6 +81,24 @@ func (c *gateCtx) formerReplicaRow() (GateRow, error) {
 		row.Detail = AgentQuoteN(m.srv.Name, *snap.OpenNeedsRoot, maxOpenNeedsRootShown)
 	}
 	return row, nil
+}
+
+// validSourcePin: pin is host:port with a host of address characters only
+// and a port of 1 to 65535.
+func validSourcePin(pin string) bool {
+	host, port, err := net.SplitHostPort(pin)
+	if err != nil || host == "" || len(host) > 253 {
+		return false
+	}
+	for _, c := range host {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '-', c == '_', c == ':':
+		default:
+			return false
+		}
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
 }
 
 // connectedMasterAt is the name of the master of the topology whose source

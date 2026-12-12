@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/panel/redact"
 )
 
 // The agent's OK answers of eight commands may carry a warning (P431: the
@@ -117,7 +119,8 @@ func (r *Runner) noteControlWarning(serverID int64, warning string) {
 	if warning == "" {
 		return
 	}
-	text := AgentQuoteN(r.nameOf(serverID), warning, maxLogLine)
+	// Censored like the job log is: quoted literals of MySQL texts go.
+	text := redact.Quotes(AgentQuoteN(r.nameOf(serverID), warning, maxLogLine))
 	r.log.Warn("agent warned after a control", "server_id", serverID)
 	c := &r.ctlWarn
 	c.mu.Lock()

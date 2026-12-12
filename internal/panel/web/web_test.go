@@ -660,13 +660,13 @@ func TestDeleteServer(t *testing.T) {
 	form := withToken(t, e, url.Values{"confirm_name": {"db-hapus"}}, web.ActDeleteServer, "server", 1)
 	rec := e.do("POST", "/servers/1/delete", form, c)
 	wantCode(t, rec, http.StatusSeeOther)
-	if loc := rec.Header().Get("Location"); loc != "/servers?pesan=dihapus" {
+	if loc := rec.Header().Get("Location"); loc != "/servers?pesan=dihapus&server=1" {
 		t.Errorf("Location = %q", loc)
 	}
 	if _, err := e.st.GetServer(srv.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("GetServer after delete: %v", err)
 	}
-	wantBody(t, e.do("GET", "/servers?pesan=dihapus", nil, c), "sudo systemctl disable --now dbpanel-agent")
+	wantBody(t, e.do("GET", "/servers?pesan=dihapus&server=1", nil, c), "sudo systemctl disable --now dbpanel-agent")
 	rec = e.do("POST", "/servers/1/delete", url.Values{"confirm_name": {"db-hapus"}}, c)
 	wantCode(t, rec, http.StatusNotFound)
 	wantBody(t, rec, "Server tidak ditemukan")

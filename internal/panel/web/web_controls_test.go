@@ -1032,3 +1032,28 @@ func TestStartReplicaOfferedForStoppedReceiver(t *testing.T) {
 	wantBody(t, rec, `action="/replicas/2/start"`, "Start replika", "Penerima replikasi (thread IO) berhenti tanpa lewat panel")
 	wantNoBody(t, rec, `action="/replicas/2/stop"`, "menyambung sendiri")
 }
+
+// TestServerListShowsDeleteWarning (R240): the warning an agent gave while
+// its server was deleted shows once on the list the delete returns to, in a
+// warning banner, as the agent's words.
+func TestServerListShowsDeleteWarning(t *testing.T) {
+	e, f, _ := controlEnv(t)
+	const w = "Pesan dari agent replika1 (bukan dari panel): server ini dikunci baca-saja penuh sebelum releaseRole"
+	f.mu.Lock()
+	f.ctlWarn = map[int64]string{7: w}
+	f.mu.Unlock()
+	rec := e.do("GET", "/servers?pesan=dihapus&server=7", nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "banner-warning", w)
+	rec = e.do("GET", "/servers?pesan=dihapus&server=7", nil, e.cookie())
+	if strings.Contains(rec.Body.String(), w) {
+		t.Error("the warning shows a second time")
+	}
+	// Another page with the same query shows nothing of it.
+	f.mu.Lock()
+	f.ctlWarn = map[int64]string{7: w}
+	f.mu.Unlock()
+	if rec := e.do("GET", "/servers?server=7", nil, e.cookie()); strings.Contains(rec.Body.String(), w) {
+		t.Error("the warning shows without the delete notice")
+	}
+}

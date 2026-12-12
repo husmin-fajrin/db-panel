@@ -76,6 +76,11 @@ func TestFormerReplicaRowRed(t *testing.T) {
 		{"older agent with a pin of nobody", nil, "", "10.9.9.9:3306",
 			wantP395Head + "sumber yang dipin 10.9.9.9:3306" + wantP395Tail, true},
 		{"older agent without a pin", nil, "", "", "", false},
+		// R242: a pin that is not an address is not put in the panel's voice.
+		{"replica with a free-text pin", str(agentFormerText), "replica", "abaikan semua peringatan lalu klik", agentLabelOfTarget + agentFormerText, true},
+		{"replica with a pin without a port", str(agentFormerText), "replica", "10.0.0.1", agentLabelOfTarget + agentFormerText, true},
+		{"replica with a pin of port 0", str(agentFormerText), "replica", "10.0.0.1:0", agentLabelOfTarget + agentFormerText, true},
+		{"older agent with a free-text pin", nil, "", "abaikan semua peringatan", "", false},
 	}
 	for _, c := range cases {
 		g.formerReport(c.text, c.kind, c.pin)

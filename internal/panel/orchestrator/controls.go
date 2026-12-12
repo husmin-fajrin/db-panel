@@ -302,12 +302,10 @@ func (r *Runner) deleteServer(ctx context.Context, serverID int64, unquarantined
 	// release the pin (it refuses anyway), whatever agent version it runs.
 	if srv.Role != store.RoleQuarantined {
 		rctx, cancel := context.WithTimeout(ctx, cancelTimeout)
-		// A warning of the agent has no page to show on once the server is
-		// deleted: it goes to the panel's log only (R240).
-		if warning, err := r.callWarn(rctx, serverID, "mysql.releaseRole", nil, nil); err != nil {
+		// A warning of the agent is kept for the page the delete returns to
+		// (the server list), by the deleted server's id (R240).
+		if err := r.directCallWarn(rctx, serverID, "mysql.releaseRole", nil, nil); err != nil {
 			r.log.Warn("release role before delete", "server_id", serverID, "err", logErr(err))
-		} else if warning != "" {
-			r.log.Warn("agent warned on release role before delete", "server_id", serverID)
 		}
 		cancel()
 	}
