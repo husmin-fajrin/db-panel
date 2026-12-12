@@ -399,9 +399,12 @@ func (g *liftGate) beginEnv(ctx context.Context, env liftEnv, kind liftKind) (h 
 				g.superOn = false
 			}
 		}
-		// The server's own answer, as the lift has always reported it
-		// (the CLI's texts quote it in their brackets).
+		// The agent's lift has always named the statement; the root CLI's
+		// texts quote the server's own answer in their brackets.
 		lift := lerr
+		if !env.cli {
+			lift = fmt.Errorf("SET GLOBAL super_read_only = OFF: %w", lerr)
+		}
 		if owned {
 			conn.Close()
 		}
@@ -412,7 +415,8 @@ func (g *liftGate) beginEnv(ctx context.Context, env liftEnv, kind liftKind) (h 
 	}
 	g.holders++
 	if first && g.superOn {
-		env.log("info", "read_only lifted (%s)", kind)
+		// The line every lift has logged (the panel's tests read it).
+		env.log("info", "read_only lifted for the load")
 	}
 	if liftedHook != nil {
 		liftedHook(kind)
