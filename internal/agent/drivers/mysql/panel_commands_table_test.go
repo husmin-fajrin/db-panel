@@ -2,6 +2,8 @@ package mysql_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -153,26 +155,50 @@ func TestPanelCommandTableKeepsEvidence(t *testing.T) {
 		name  string
 		setup func(dir string)
 		dir   string
+		e1    bool
 	}{
-		{"E1: the source pin, with the channel", func(string) {}, pinDir(t, "", src)},
+		{"E1: the source pin, with the channel", func(string) {}, pinDir(t, "", src), true},
 		{"E2: the record only", func(dir string) {
-			frWriteRecord(t, dir, mysql.FormerReplica{Source: src, At: time.Now()})
-		}, pinDir(t, "", "")},
+			frWriteRecord(t, dir, mysql.FormerReplica{Source: src, At: frWhen})
+		}, pinDir(t, "", ""), false},
 	} {
 		scenario.setup(scenario.dir)
 		r := newPinRig(t, replica.Host(), scenario.dir)
-		roOn := false
+		roOn, claimed := false, false
 		check := func(after string) {
 			t.Helper()
-			resp := r.dispatch("mysql.configure", proto.ConfigureParams{Role: "master"})
-			if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, "jalankan di server ini") ||
-				!strings.Contains(resp.Error.Message, "sudo dbpanel agent set-role master") {
-				t.Errorf("%s: after %s configure{master} = %+v, want the refusal naming set-role master", scenario.name, after, resp)
+			// The proofs on disk and in MySQL, read directly: erasing any one
+			// of them must turn this red, not be covered by the others.
+			pin := strings.TrimSpace(pinFile(t, scenario.dir, mysql.SourceFile))
+			_, recErr := os.Stat(filepath.Join(scenario.dir, mysql.FormerReplicaFile))
+			var channels int
+			if err := rdb.QueryRow("SELECT COUNT(*) FROM performance_schema.replication_connection_configuration").Scan(&channels); err != nil {
+				t.Fatal(err)
 			}
-			resp = r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false})
-			if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, "sudo dbpanel agent set-role master") {
-				t.Errorf("%s: after %s setReadOnly{off} = %+v, want the refusal naming set-role master", scenario.name, after, resp)
+			if scenario.e1 && pin != src {
+				t.Errorf("%s: after %s the source pin is %q, want %q (E1)", scenario.name, after, pin, src)
 			}
+			if !scenario.e1 && recErr != nil {
+				t.Errorf("%s: after %s the former-replica record is gone: %v (E2)", scenario.name, after, recErr)
+			}
+			if !scenario.e1 && !claimed && pin != "" {
+				t.Errorf("%s: after %s the source pin is %q before any command pointed MySQL at a source", scenario.name, after, pin)
+			}
+			// The exact refusal, by the precedence of spec 5.5: the channel
+			// (P393), then the source pin (P392 a), then the record (P392 b).
+			want := ""
+			switch {
+			case channels > 0:
+				want = wantP393
+			case pin != "":
+				want = wantP392("sumber yang dipin " + src)
+			case recErr == nil:
+				want = wantP392("dilepas dari replika " + src + " pada " + frWhenText)
+			default:
+				t.Fatalf("%s: after %s no proof of a former replica is left", scenario.name, after)
+			}
+			wantRefusalText(t, scenario.name+" after "+after+" configure{master}", r.dispatch("mysql.configure", proto.ConfigureParams{Role: "master"}), want)
+			wantRefusalText(t, scenario.name+" after "+after+" setReadOnly{off}", r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false}), want)
 			// A restart starts an unassigned server with what its option files
 			// say (writable here): that is older behaviour, not an opening.
 			if roOn && after != "mysql.restart" {
@@ -192,6 +218,9 @@ func TestPanelCommandTableKeepsEvidence(t *testing.T) {
 			resp := r.dispatch(st.cmd, st.args)
 			if !resp.OK {
 				t.Errorf("%s: %s = %+v; the table lists it as valid on an unassigned former replica", scenario.name, st.cmd, resp.Error)
+			}
+			if st.cmd == "mysql.configureReplication" {
+				claimed = true
 			}
 			check(st.cmd)
 		}

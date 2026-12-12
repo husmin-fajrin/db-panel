@@ -44,7 +44,7 @@ const (
 )
 
 // openNeedsRootMax is the most OpenNeedsRoot is long (spec 5.5, R222).
-const openNeedsRootMax = 600
+const openNeedsRootMax = 650
 
 // evidenceRefusal is the refusal the agent gives to making a server master
 // or opening it for writes when ev is evidence of a former replica: P392
@@ -211,22 +211,47 @@ type claimEvidenceError struct {
 
 func (e *claimEvidenceError) Unwrap() error { return e.ParamError }
 
-// The texts of P429 (spec section 9): configure{master} wrote the config,
-// then claimRole refused; the second %s is the read-only state read now.
+// The texts of P429 (spec section 9, revision 16): configure{master} wrote
+// the config, then claimRole refused. %s1 and %s3 follow the kind of
+// evidence claimRole read again (only E1, E2 and their files), %s2 is the
+// read-only state read now.
 const (
-	textClaimRefused = "MySQL sudah dikonfigurasi sebagai master, tetapi peran tidak dipin karena server ini ternyata bekas replika (%s); MySQL di server ini %s. " +
+	textClaimRefused = "MySQL sudah dikonfigurasi sebagai master, tetapi peran tidak dipin karena %s; MySQL di server ini %s. %s"
+
+	textClaimReplica1 = "server ini ternyata bekas replika (%s)"
+	textClaimReplica3 = "Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+
+	textClaimClaimed1 = "server ini bekas master yang kunci promotenya diklaim kandidat dengan server_uuid %s lalu dilepas root, jadi kandidat itu mungkin sudah menjadi master"
+	textClaimClaimed3 = "Jangan jadikan server ini master bila server dengan server_uuid %s bisa ditulis. " +
+		"Bila server ini memang akan menjadi master lagi, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+
+	textClaimUnreadable1 = "agent tidak bisa memastikan server ini bukan bekas replika (%v)"
+	textClaimUnreadable3 = "Bila ini hanya gangguan sesaat, ulangi langkah ini dari panel. " +
 		"Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+
 	textStateWritable             = "bisa ditulis sekarang (read_only=%s, super_read_only=%s)"
 	textStateWritableAfterRestart = "baca-saja sekarang, tetapi akan bisa ditulis sesudah MySQL dinyalakan ulang (%s)"
 	textStateReadOnly             = "baca-saja, juga sesudah MySQL dinyalakan ulang"
 	textStateUnknown              = "tidak bisa dipastikan (%v)"
+	// The sources of form 2 (R225).
+	textSourceStored   = "nilai tersimpan read_only=%s, super_read_only=%s; konfigurasi MySQL read_only=%s, super_read_only=%s"
+	textSourceNoStored = "persisted_globals_load OFF; konfigurasi MySQL read_only=%s, super_read_only=%s"
 )
 
 // claimRefused is P429 for ev, with the read-only state read now.
 func (d *Driver) claimRefused(ctx context.Context, h Host, ev ReplicaEvidence) error {
 	state := d.readOnlyStateNow(ctx, h)
 	d.log("refused: evidence of a former replica appeared while the config was written", "kind", evidenceKindName(ev.Kind), "cause", evidenceCause(ev))
-	return &commands.ParamError{Msg: fmt.Sprintf(textClaimRefused, evidenceCause(ev), state)}
+	var first, third string
+	switch ev.Kind {
+	case EvidenceClaimedLock:
+		first, third = fmt.Sprintf(textClaimClaimed1, ev.CandidateUUID), fmt.Sprintf(textClaimClaimed3, ev.CandidateUUID)
+	case EvidenceUnreadable:
+		first, third = fmt.Sprintf(textClaimUnreadable1, evidenceCause(ev)), textClaimUnreadable3
+	default:
+		first, third = fmt.Sprintf(textClaimReplica1, evidenceCause(ev)), textClaimReplica3
+	}
+	return &commands.ParamError{Msg: fmt.Sprintf(textClaimRefused, first, state, third)}
 }
 
 func flagWord(v int64) string {
@@ -237,7 +262,9 @@ func flagWord(v int64) string {
 }
 
 // readOnlyStateNow says, from MySQL, whether the server takes writes now and
-// whether it would after a restart (stored values and option files).
+// whether it would after a restart: the stored values (only while
+// persisted_globals_load is ON, in the order they were stored) over the
+// option files, as restartReadOnly judges them.
 func (d *Driver) readOnlyStateNow(ctx context.Context, h Host) string {
 	db, err := openAdmin(ctx, h)
 	if err != nil {
@@ -251,25 +278,36 @@ func (d *Driver) readOnlyStateNow(ctx context.Context, h Host) string {
 	if ro == 0 || sro == 0 {
 		return fmt.Sprintf(textStateWritable, flagWord(ro), flagWord(sro))
 	}
-	persisted, err := readPersistedFlags(ctx, db)
-	if err != nil {
+	var globalsLoad int64
+	if err := db.QueryRowContext(ctx, "SELECT @@global.persisted_globals_load").Scan(&globalsLoad); err != nil {
 		return fmt.Sprintf(textStateUnknown, err)
+	}
+	var persisted flagValues
+	if globalsLoad != 0 {
+		if persisted, err = readPersistedFlags(ctx, db); err != nil {
+			return fmt.Sprintf(textStateUnknown, err)
+		}
+		storedOrder(ctx, db, &persisted)
 	}
 	files := d.optionFileFlags(ctx, h, d.now())
 	if len(files) == 0 {
 		files = []flagValues{{}}
 	}
-	for _, of := range files {
-		if !restartReadOnly(persisted, of) {
-			shown := func(v string) string {
-				if v == "" {
-					return "tidak ada"
-				}
-				return v
-			}
-			return fmt.Sprintf(textStateWritableAfterRestart, fmt.Sprintf("nilai tersimpan read_only=%s, super_read_only=%s",
-				shown(persisted.ReadOnly), shown(persisted.SuperReadOnly)))
+	shown := func(v string) string {
+		if v == "" {
+			return "tidak ada"
 		}
+		return v
+	}
+	for _, of := range files {
+		if restartReadOnly(persisted, of) {
+			continue
+		}
+		if globalsLoad == 0 {
+			return fmt.Sprintf(textStateWritableAfterRestart, fmt.Sprintf(textSourceNoStored, shown(of.ReadOnly), shown(of.SuperReadOnly)))
+		}
+		return fmt.Sprintf(textStateWritableAfterRestart, fmt.Sprintf(textSourceStored,
+			shown(persisted.ReadOnly), shown(persisted.SuperReadOnly), shown(of.ReadOnly), shown(of.SuperReadOnly)))
 	}
 	return textStateReadOnly
 }

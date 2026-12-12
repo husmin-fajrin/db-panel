@@ -657,7 +657,7 @@ func TestStatusOpenNeedsRoot(t *testing.T) {
 		c.setup(t, dir, root)
 		st, _ := read(dir)
 		want := c.want(t, dir) // short causes: not cut (TestOpenNeedsRootKeepsTheExit has the cut)
-		if st.OpenNeedsRoot == nil || *st.OpenNeedsRoot != want || !utf8.ValidString(*st.OpenNeedsRoot) || len(*st.OpenNeedsRoot) > 612 {
+		if st.OpenNeedsRoot == nil || *st.OpenNeedsRoot != want || !utf8.ValidString(*st.OpenNeedsRoot) || len(*st.OpenNeedsRoot) > 650 {
 			t.Errorf("%s: open_needs_root = %v\nwant %q", c.name, st.OpenNeedsRoot, want)
 		}
 		if st.OpenNeedsRootKind != c.kind {
@@ -676,11 +676,15 @@ func TestStatusOpenNeedsRoot(t *testing.T) {
 	}
 }
 
-// P429 of spec section 9, typed here on its own.
+// P429 of spec section 9 (revision 16), typed here on its own.
 const (
-	wantP429Head = "MySQL sudah dikonfigurasi sebagai master, tetapi peran tidak dipin karena server ini ternyata bekas replika ("
-	wantP429Mid  = "); MySQL di server ini "
-	wantP429Tail = ". Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+	wantP429Head   = "MySQL sudah dikonfigurasi sebagai master, tetapi peran tidak dipin karena "
+	wantP429Mid    = "; MySQL di server ini "
+	wantP429Exit   = "Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+	wantP429Exit3d = "Jangan jadikan server ini master bila server dengan server_uuid " + frCandUID + " bisa ditulis. " +
+		"Bila server ini memang akan menjadi master lagi, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+	wantP429Exit3e = "Bila ini hanya gangguan sesaat, ulangi langkah ini dari panel. " + wantP429Exit
+	wantNone       = "tidak ada"
 )
 
 // openFromHost fails every Open from the nth on.
@@ -697,50 +701,96 @@ func (h *openFromHost) Open(ctx context.Context) (*sql.DB, error) {
 	return h.Host.Open(ctx)
 }
 
-// TestClaimRoleRaceAnswersP429: a record that appears after the handler's
+// TestClaimRoleRaceAnswersP429: evidence that appears after the handler's
 // check, while the config is being written, makes claimRole refuse. The
-// answer is P429 with the read-only state read then, never the P392 text's
-// "tidak ada yang diubah" (the config block was written), and no role pin.
+// answer is P429 in the form of the evidence's kind, with the read-only
+// state read then (stored values only while persisted_globals_load is ON,
+// in the order they were stored), never P392's "tidak ada yang diubah", and
+// no role pin.
 func TestClaimRoleRaceAnswersP429(t *testing.T) {
-	inst := testmysql.Start(t, testmysql.Options{})
-	root := rootDB(t, inst)
-	cause := "dilepas dari replika " + frSrc + " pada " + frWhenText
-	race := func(h mysql.Host) (proto.Response, string) {
+	race := func(h mysql.Host, write func(dir string)) (proto.Response, string) {
 		dir := pinDir(t, "", "")
 		r := newPinRig(t, h, dir)
 		restore := mysql.SetWriteConfigHook(func(string) error {
-			frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen})
+			write(dir)
 			return nil
 		})
 		defer restore()
 		resp := r.dispatch("mysql.configure", proto.ConfigureParams{Role: "master"})
 		return resp, pinFile(t, dir, mysql.RoleFile)
 	}
+	record := func(dir string) { frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen}) }
+	cause := "dilepas dari replika " + frSrc + " pada " + frWhenText
+	replica1 := "server ini ternyata bekas replika (" + cause + ")"
+	none := wantNone
+	sources := func(sr, ssr, cr, csr string) string {
+		return "baca-saja sekarang, tetapi akan bisa ditulis sesudah MySQL dinyalakan ulang (nilai tersimpan read_only=" + sr +
+			", super_read_only=" + ssr + "; konfigurasi MySQL read_only=" + cr + ", super_read_only=" + csr + ")"
+	}
+
+	inst := testmysql.Start(t, testmysql.Options{})
+	root := rootDB(t, inst)
 	for _, c := range []struct {
 		name  string
 		setup []string
-		state func() string
+		state string
 	}{
 		{"writable", []string{"SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF"},
-			func() string { return "bisa ditulis sekarang (read_only=OFF, super_read_only=OFF)" }},
+			"bisa ditulis sekarang (read_only=OFF, super_read_only=OFF)"},
 		{"read-only now, writable after a restart", []string{"SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON"},
-			func() string {
-				return "baca-saja sekarang, tetapi akan bisa ditulis sesudah MySQL dinyalakan ulang (nilai tersimpan read_only=tidak ada, super_read_only=tidak ada)"
-			}},
+			sources(none, none, none, none)},
 		{"read-only also after a restart", []string{"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON"},
-			func() string { return "baca-saja, juga sesudah MySQL dinyalakan ulang" }},
+			"baca-saja, juga sesudah MySQL dinyalakan ulang"},
+		// Stored read_only=OFF over super_read_only=ON: stored super first,
+		// MySQL starts OFF/OFF; stored read_only first, ON/ON.
+		{"stored super first", []string{"SET PERSIST_ONLY super_read_only = ON", "SET PERSIST_ONLY read_only = OFF"},
+			sources("OFF", "ON", none, none)},
+		{"stored read_only first", []string{"SET PERSIST_ONLY read_only = OFF", "SET PERSIST_ONLY super_read_only = ON"},
+			"baca-saja, juga sesudah MySQL dinyalakan ulang"},
 	} {
 		execAll(t, root, c.setup...)
-		resp, role := race(inst.Host())
-		wantRefusalText(t, c.name, resp, wantP429Head+cause+wantP429Mid+c.state()+wantP429Tail)
+		resp, role := race(inst.Host(), record)
+		wantRefusalText(t, c.name, resp, wantP429Head+replica1+wantP429Mid+c.state+". "+wantP429Exit)
 		if role != "" {
 			t.Errorf("%s: role pin = %q", c.name, role)
 		}
 	}
+
+	// persisted_globals_load OFF: stored values are not read at start.
+	off := testmysql.Start(t, testmysql.Options{ExtraArgs: []string{"--persisted-globals-load=OFF"}})
+	execAll(t, rootDB(t, off), "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+	resp, role := race(off.Host(), record)
+	wantRefusalText(t, "persisted_globals_load OFF", resp, wantP429Head+replica1+wantP429Mid+
+		"baca-saja sekarang, tetapi akan bisa ditulis sesudah MySQL dinyalakan ulang (persisted_globals_load OFF; konfigurasi MySQL read_only=tidak ada, super_read_only=tidak ada). "+wantP429Exit)
+	if role != "" {
+		t.Errorf("persisted_globals_load OFF: role pin = %q", role)
+	}
+
+	// The other kinds of evidence read again, each with its own form.
+	state := "baca-saja, juga sesudah MySQL dinyalakan ulang"
+	execAll(t, root, "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+	resp, role = race(inst.Host(), func(dir string) {
+		frWriteRecord(t, dir, mysql.FormerReplica{At: frWhen, CandidateUUID: frCandUID})
+	})
+	wantRefusalText(t, "claimed", resp, wantP429Head+"server ini bekas master yang kunci promotenya diklaim kandidat dengan server_uuid "+frCandUID+
+		" lalu dilepas root, jadi kandidat itu mungkin sudah menjadi master"+wantP429Mid+state+". "+wantP429Exit3d)
+	if role != "" {
+		t.Errorf("claimed: role pin = %q", role)
+	}
+	resp, role = race(inst.Host(), func(dir string) {
+		if err := os.WriteFile(filepath.Join(dir, mysql.FormerReplicaFile), []byte("{not json\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if resp.OK || resp.Error == nil || !strings.HasPrefix(resp.Error.Message, wantP429Head+"agent tidak bisa memastikan server ini bukan bekas replika (") ||
+		!strings.HasSuffix(resp.Error.Message, ")"+wantP429Mid+state+". "+wantP429Exit3e) || role != "" {
+		t.Errorf("unreadable: %+v, role %q", resp, role)
+	}
+
 	// The state cannot be read: the third open fails.
-	resp, role := race(&openFromHost{Host: inst.Host(), n: 3})
-	if resp.OK || resp.Error == nil || !strings.HasPrefix(resp.Error.Message, wantP429Head+cause+wantP429Mid+"tidak bisa dipastikan (") ||
-		!strings.HasSuffix(resp.Error.Message, "connection refused)"+wantP429Tail) || role != "" {
+	resp, role = race(&openFromHost{Host: inst.Host(), n: 3}, record)
+	if resp.OK || resp.Error == nil || !strings.HasPrefix(resp.Error.Message, wantP429Head+replica1+wantP429Mid+"tidak bisa dipastikan (") ||
+		!strings.HasSuffix(resp.Error.Message, "connection refused). "+wantP429Exit) || role != "" {
 		t.Errorf("unreadable state: %+v, role %q", resp, role)
 	}
 }
@@ -766,14 +816,7 @@ func TestOpenNeedsRootKeepsTheExit(t *testing.T) {
 		{"E3", mysql.ReplicaEvidence{Kind: mysql.EvidenceChannel}, []string{wantP393}, false},
 	} {
 		text, kind := mysql.OpenNeedsRoot(c.ev)
-		// P392d is never cut (it has no cause to cut) and its text, with the
-		// server_uuid twice, is 612 bytes: spec 5.5's "600" does not hold
-		// for it (reported).
-		limit := 600
-		if c.name == "P392d" {
-			limit = 612
-		}
-		if len(text) > limit || !utf8.ValidString(text) || kind != mysql.EvidenceKindName(c.ev.Kind) {
+		if len(text) > 650 || !utf8.ValidString(text) || kind != mysql.EvidenceKindName(c.ev.Kind) {
 			t.Errorf("%s: %d bytes, valid %v, kind %q", c.name, len(text), utf8.ValidString(text), kind)
 		}
 		for _, e := range c.exits {
