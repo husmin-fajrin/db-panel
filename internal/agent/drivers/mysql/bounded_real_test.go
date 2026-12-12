@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
