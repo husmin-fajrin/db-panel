@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,8 +18,11 @@ import (
 
 	gomysql "github.com/go-sql-driver/mysql"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
+	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/panel/web"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -631,4 +635,127 @@ func TestE2EDetachUnassignedCompletes(t *testing.T) {
 		t.Errorf("after Lepas replika %s still has a replica row", ra.name)
 	}
 	wantLockedBoth(t, e, ra, "after Lepas replika of an unassigned server")
+}
+
+// runCLIAnswering is runCLI with stdin as what root types (the answer "ya"
+// to the sentence the command prints, P394).
+func runCLIAnswering(t *testing.T, n *e2eNode, want int, stdin string, args ...string) string {
+	t.Helper()
+	var out, errOut strings.Builder
+	seams, _ := nodeCLISeamsWithMySQL(n)
+	rc := agent.RunCLIWith(append(args, "--dir", n.agent.dir), strings.NewReader(stdin), &out, &errOut, seams)
+	if rc != want {
+		t.Fatalf("dbpanel agent %s on %s exited %d, want %d\nstdout:\n%s\nstderr:\n%s", args[0], n.name, rc, want, out.String(), errOut.String())
+	}
+	return out.String() + errOut.String()
+}
+
+// prepareMasterGate is the gate of Siapkan master on n.
+func prepareMasterGate(t *testing.T, e *e2ePromoteTopology, n *e2eNode) orchestrator.GateResult {
+	t.Helper()
+	res, err := e.p.Orchestrator.Gate(orchestrator.GateInput{Action: orchestrator.GatePrepareMaster, MasterID: n.srv()})
+	if err != nil {
+		t.Fatalf("gate of Siapkan master on %s: %v", n.name, err)
+	}
+	return res
+}
+
+// formerRow is the "Bekas replika" row of a gate result.
+func formerRow(t *testing.T, res orchestrator.GateResult) orchestrator.GateRow {
+	t.Helper()
+	for _, r := range res.Rows {
+		if r.Key == "former_replica" {
+			return r
+		}
+	}
+	t.Fatalf("the gate has no former_replica row: %+v", res.Rows)
+	return orchestrator.GateRow{}
+}
+
+// TestE2EDetachThenPrepareMasterNeedsRoot (plan 5b-3d task 5, step 4): a
+// replica set free with "Lepas dan hentikan replikasi" cannot be made a
+// master from the panel: the gate of Siapkan master shows the red row
+// "Bekas replika" (P395, and P396 while its old master is connected) and the
+// press is refused. Root runs sudo dbpanel agent set-role master and answers
+// ya (P394); the row goes green, Siapkan master finishes, the server is
+// still locked, and sudo dbpanel agent unlock-master opens it: the trial
+// run of the two commands of the guide (P397b).
+func TestE2EDetachThenPrepareMasterNeedsRoot(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	ra := e.ra
+	runCLI(t, ra, 0, "set-role", "unassigned", "--ya")
+	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(ra.srv(), 10)+"/detach", url.Values{"confirm_name": {ra.name},
+		"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", ra.srv())}}); status != http.StatusSeeOther {
+		t.Fatalf("Lepas replika of %s = %d:\n%s", ra.name, status, pageText(body))
+	}
+	wantLockedBoth(t, e, ra, "after Lepas replika")
+	time.Sleep(sentBoxFresh)
+	takeHealthReports(t, e.p, ra.srv(), 1)
+
+	row := formerRow(t, prepareMasterGate(t, e, ra))
+	t.Logf("gate row after Lepas replika: status=%v label=%q detail=%q", row.Status, row.Label, row.Detail)
+	if row.Status != orchestrator.GateRed || row.Label != "Bekas replika" ||
+		!strings.Contains(row.Detail, "sudo dbpanel agent set-role master") {
+		t.Fatalf("the Bekas replika row = %+v, want red with root's command", row)
+	}
+	if status, _ := e.ui.post(serverPath(ra.srv())+"/prepare-master",
+		url.Values{"confirm_token": {e.ui.confirmToken(web.ActPrepareMaster, "server", ra.srv())}}); status == http.StatusSeeOther {
+		t.Fatalf("Siapkan master on %s was started although the row is red", ra.name)
+	}
+	wantLockedBoth(t, e, ra, "after the refused Siapkan master")
+
+	out := runCLIAnswering(t, ra, 0, "ya\n", "set-role", "master")
+	t.Logf("trial: sudo dbpanel agent set-role master (typed ya):\n%s", strings.TrimSpace(out))
+	if got := agentFile(t, ra, mysql.RoleFile); got != "master" {
+		t.Fatalf("after set-role master the role pin is %q", got)
+	}
+	if ro, sro := flagsOf(t, ra.db); ro != "1" && ro != "ON" || sro != "1" && sro != "ON" {
+		t.Errorf("after set-role master %s has read_only=%s super_read_only=%s, want both still ON", ra.name, ro, sro)
+	}
+	time.Sleep(sentBoxFresh)
+	takeHealthReports(t, e.p, ra.srv(), 1)
+	if row := formerRow(t, prepareMasterGate(t, e, ra)); row.Status == orchestrator.GateRed {
+		t.Fatalf("the Bekas replika row is still red after set-role master: %+v", row)
+	}
+
+	// The accounts of the old master came with the copy; the new master makes
+	// its own replication account (the job says so when one is there), and the
+	// copy's lock is lifted for that as root would, then put back.
+	execSQL(t, ra.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "DROP USER IF EXISTS 'dbpanel_repl'@'%'")
+	prepareID := e.ui.prepareMaster(ra.srv())
+	job := waitJob(t, e.p, prepareID, e2ePrepareTimeout, func(j store.Job) bool {
+		e.ui.approveJob(j)
+		return true
+	})
+	if job.Status != store.JobSucceeded {
+		t.Fatalf("Siapkan master on %s ended %s: %s\n%s", ra.name, job.Status, job.Error, jobLogText(t, e.p, prepareID))
+	}
+	execSQL(t, ra.db, "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
+	wantLockedBoth(t, e, ra, "after Siapkan master")
+
+	out = runCLI(t, ra, 0, "unlock-master", "--ya")
+	t.Logf("trial: sudo dbpanel agent unlock-master after Siapkan master:\n%s", strings.TrimSpace(out))
+	// The old master was never stopped here, so it takes writes too: the
+	// state the P395 warning is about. Only the other replica stays locked.
+	if got := e.writableServers(t); !slices.Equal(got, []string{e.master.name, ra.name}) {
+		t.Fatalf("writable servers after unlock-master = %q, want %q and %q", got, e.master.name, ra.name)
+	}
+
+	// The guide's own order (P397b), with no Siapkan master in between, on the
+	// other replica: set-role master (ya), then unlock-master.
+	rb := e.rb
+	runCLI(t, rb, 0, "set-role", "unassigned", "--ya")
+	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(rb.srv(), 10)+"/detach", url.Values{"confirm_name": {rb.name},
+		"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
+		t.Fatalf("Lepas replika of %s = %d:\n%s", rb.name, status, pageText(body))
+	}
+	out = runCLIAnswering(t, rb, 0, "ya\n", "set-role", "master")
+	t.Logf("trial (guide order): sudo dbpanel agent set-role master (typed ya) on %s:\n%s", rb.name, strings.TrimSpace(out))
+	wantLockedBoth(t, e, rb, "after set-role master, before unlock-master")
+	out = runCLI(t, rb, 0, "unlock-master", "--ya")
+	t.Logf("trial (guide order): sudo dbpanel agent unlock-master on %s:\n%s", rb.name, strings.TrimSpace(out))
+	if got := e.writableServers(t); !slices.Equal(got, []string{e.master.name, ra.name, rb.name}) {
+		t.Fatalf("writable servers after the guide's two commands = %q, want %q, %q and %q", got, e.master.name, ra.name, rb.name)
+	}
 }
