@@ -2,6 +2,7 @@ package mysql_test
 
 import (
 	"database/sql"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -43,7 +44,8 @@ func newRealLd(t *testing.T, role, source string, opts testmysql.Options) *realL
 	r := &realLd{t: t, inst: inst, db: rootDB(t, inst), dir: pinDir(t, role, source)}
 	r.ev = &jobEvents{done: make(chan proto.JobDone, 4)}
 	runner := jobs.NewRunner(r.ev, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	r.d = &mysql.Driver{Host: inst.Host(), PinDir: r.dir, Jobs: runner, LiftLock: filepath.Join(t.TempDir(), "lift.lock"),
+	creds := &memCreds{p: proto.ConnectParams{User: "root"}}
+	r.d = &mysql.Driver{Host: inst.HostWith(creds), Creds: creds, PinDir: r.dir, Jobs: runner, LiftLock: filepath.Join(t.TempDir(), "lift.lock"),
 		SeenPath: filepath.Join(t.TempDir(), "replicas-seen"), SalvageDir: filepath.Join(t.TempDir(), "salvage")}
 	r.reg = commands.NewRegistry()
 	r.d.Register(r.reg)
@@ -87,13 +89,15 @@ func (r *realLd) wantLocked(what string) {
 }
 
 // waitJob waits for the one job the command started.
-func (r *realLd) waitJob() {
+func (r *realLd) waitJob() proto.JobDone {
 	r.t.Helper()
 	select {
-	case <-r.ev.done:
+	case done := <-r.ev.done:
+		return done
 	case <-time.After(2 * time.Minute):
 		r.t.Fatal("the job did not end")
 	}
+	return proto.JobDone{}
 }
 
 // channel makes a default channel to the dead source, as an earlier
@@ -355,6 +359,95 @@ func TestLoadRuleOrdersReal(t *testing.T) {
 			t.Fatalf("configureReplication after the release = %+v", resp.Error)
 		}
 		r.wantLocked("after the release and the load")
+	})
+
+	// A load, then a restart of mysqld: the server comes back read-only
+	// for every account (the stored values), also for the apps-only
+	// server that was writable before the load.
+	for _, c := range realLoads()[:3] {
+		t.Run("open then "+c.name+" then restart", func(t *testing.T) {
+			r := newRealLd(t, "replica", deadSrc, testmysql.Options{})
+			r.channel()
+			r.open()
+			r.dispatch(c.cmd, c.params)
+			r.wantLocked("after " + c.name)
+			r.inst.Restart(t)
+			r.wantLocked("after the restart")
+		})
+	}
+
+	// persisted_globals_load OFF and no read_only in the configuration:
+	// the server cannot be made to start read-only; the load is refused
+	// with the cause, and nothing is loaded.
+	t.Run("persisted_globals_load OFF then a load", func(t *testing.T) {
+		r := newRealLd(t, "replica", deadSrc, testmysql.Options{ExtraArgs: []string{"--persisted-globals-load=OFF"}})
+		r.channel()
+		r.open()
+		resp := r.dispatch("mysql.startReplica", nil)
+		if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, wantCauseNotReadOnly) {
+			t.Fatalf("startReplica = %+v, want P430 with the persisted_globals_load cause", resp)
+		}
+		if ro, sro, _ := r.state(); !ro || !sro {
+			t.Errorf("flags after the refusal = %v/%v, want ON/ON now", ro, sro)
+		}
+	})
+
+	// dropDatabases ran (its own lift) and put the server back; the
+	// stored values are still OFF: the load locks them, with P431's
+	// second form.
+	t.Run("dropDatabases then a load", func(t *testing.T) {
+		r := newRealLd(t, "", "", testmysql.Options{})
+		execAll(t, r.db, "CREATE DATABASE x", "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
+		if resp := r.dispatch("mysql.dropDatabases", proto.DropDatabasesParams{Databases: []string{"x"}}); !resp.OK {
+			t.Fatalf("dropDatabases = %+v", resp.Error)
+		}
+		var n int
+		if err := r.db.QueryRow("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = 'x'").Scan(&n); err != nil || n != 0 {
+			t.Fatalf("database x after the drop: %d, %v", n, err)
+		}
+		resp := r.dispatch("mysql.configureReplication", realLoads()[0].params)
+		if !resp.OK {
+			t.Fatalf("configureReplication = %+v", resp.Error)
+		}
+		rs := decode[proto.ReplicaStatus](t, resp)
+		if want := fmt.Sprintf(wantP431Stored, "mysql.configureReplication"); rs.Warning != want {
+			t.Errorf("warning = %q, want %q", rs.Warning, want)
+		}
+		r.wantLocked("after the load")
+	})
+
+	// The dump's own lift during the load, and an open that arrives in
+	// it: the open waits for the job and is refused when it gets in; the
+	// server ends locked with the data loaded.
+	t.Run("dump lift during the load plus an open", func(t *testing.T) {
+		src := testmysql.Start(t, testmysql.Options{})
+		sdb := rootDB(t, src)
+		execAll(t, sdb, "CREATE DATABASE a", "CREATE TABLE a.t (id INT PRIMARY KEY)", "INSERT INTO a.t VALUES (1)")
+		sreg := commands.NewRegistry()
+		(&mysql.Driver{Host: src.Host(), Logger: slog.New(slog.DiscardHandler)}).Register(sreg)
+		const user, pw = "dbpanel_dump_0badc0de", "dump-Secret-1"
+		if resp := dispatchOn(t, sreg, "mysql.createDumpUser", proto.DumpUserParams{User: user, Password: pw, FromHost: "127.0.0.1"}); !resp.OK {
+			t.Fatalf("createDumpUser: %+v", resp.Error)
+		}
+		r := newRealLd(t, "", "", testmysql.Options{})
+		r.open()
+		resp := r.dispatch("mysql.dumpFrom", proto.SnapshotParams{Host: "127.0.0.1", Port: src.Port, User: user, Password: pw, Databases: []string{"a"}})
+		if !resp.OK {
+			t.Fatalf("dumpFrom = %+v", resp.Error)
+		}
+		// An open in the middle of the job (or right after it).
+		opener := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false})
+		if done := r.waitJob(); !done.OK {
+			t.Fatalf("the dump job failed: %s", done.Error)
+		}
+		if opener.OK {
+			t.Error("an open during a load was let through")
+		}
+		var n int
+		if err := r.db.QueryRow("SELECT COUNT(*) FROM a.t").Scan(&n); err != nil || n != 1 {
+			t.Errorf("rows loaded = %d, %v; want 1", n, err)
+		}
+		r.wantLocked("after the dump")
 	})
 }
 
