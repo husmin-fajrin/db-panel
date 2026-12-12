@@ -688,6 +688,7 @@ var siteWaits = map[string]string{
 	"cli_unlock_sign.go:OpenWrites":           "waitOpenWrites",
 	"promote_open.go:openExec":                "waitOpenWrites",
 	"promote_marker.go:markPromoteOpt":        "waitMarker waitMarkerLifted",
+	"promote_marker.go:deleteOrphanRows":      "wait",
 	"lifted.go:writeMarker":                   "wait",
 	"bounded.go:boundedDBExec":                "wait",
 	"clone.go:cloneFrom":                      "waitSetting",
@@ -794,7 +795,7 @@ func checkSiteWaits(t *testing.T) {
 	}
 	for _, key := range []string{"promote_lock.go:takeLock", "promote_lock.go:ensureLocked", "configure.go:setReadOnlyWith",
 		"hold_command.go:holdCandidate", "promote_unlock_sign.go:openMasterWrites", "promote_unlock_sign.go:openAndRemove",
-		"cli_unlock_sign.go:OpenWrites", "promote_open.go:openExec", "promote_marker.go:markPromoteOpt", "quarantine.go:quarantineExec", "../../cli.go:mainLockMaster",
+		"cli_unlock_sign.go:OpenWrites", "promote_open.go:openExec", "promote_marker.go:markPromoteOpt", "promote_marker.go:deleteOrphanRows", "quarantine.go:quarantineExec", "../../cli.go:mainLockMaster",
 		"../../cli.go:mainUnlockMaster"} {
 		if !seen[key] {
 			t.Errorf("site %s is gone or no longer calls the helper", key)
