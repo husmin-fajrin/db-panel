@@ -309,51 +309,6 @@ func TestLeaseLockNameShape(t *testing.T) {
 	}
 }
 
-// TestUMarkerRefusedUntilClaimRules: until the claim rules (Task 8) a -u
-// marker is refused exactly as an unreadable one is: P307, first and last
-// form, under both rules and from every reader of the marker. True only until
-// Task 8 replaces it.
-func TestUMarkerRefusedUntilClaimRules(t *testing.T) {
-	d, _ := rulesDriver(t)
-	u := mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: ruleSelfUUID, Nonce: testNonce, Boot: ruleBootAt, Lease: true}
-	st := markedState(u)
-	rec := mysql.Promoting{Nonce: testNonce}
-	for _, rule := range []struct {
-		name string
-		r    mysql.MarkerRule
-	}{{"first opening", mysql.RuleFirstOpening}, {"finishing", mysql.RuleFinishing}} {
-		for _, last := range []bool{false, true} {
-			want := fmt.Sprintf(wantMarkerUnreadFirst, ruleOldKey, "tanda rusak")
-			if last {
-				want = fmt.Sprintf(wantMarkerUnreadLast, ruleOldKey, "tanda rusak")
-			}
-			err := d.RuleCheck(rule.r, rec, st, ruleSelfUUID, ruleOldKey, last)
-			if err == nil || err.Error() != want {
-				t.Errorf("%s, last %v: %v; want %q", rule.name, last, err, want)
-			}
-		}
-	}
-	// The unreadable one it is read as: the same words for the same cause.
-	broken := markedState(mysql.PromoteMarker{})
-	broken.MarkerErr = errors.New("tanda rusak")
-	if err := d.RuleCheck(mysql.RuleFirstOpening, rec, broken, ruleSelfUUID, ruleOldKey, false); err == nil || err.Error() != fmt.Sprintf(wantMarkerUnreadFirst, ruleOldKey, "tanda rusak") {
-		t.Errorf("unreadable marker: %v", err)
-	}
-	// markerReadable refuses it too (the rekey and the finishing verdict read through it) ...
-	if m, err := st.MarkerReadable(); err == nil || err.Error() != "tanda rusak" {
-		t.Errorf("MarkerReadable = %+v, %v; want the broken-marker cause", m, err)
-	}
-	// ... and the claim code reads it through markerReadableAny.
-	if m, err := st.MarkerReadableAny(); err != nil || m != u {
-		t.Errorf("MarkerReadableAny = %+v, %v; want %+v", m, err, u)
-	}
-	// The two readings still have to agree.
-	st.MarkerC = mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: ruleSelfUUID, Nonce: testNonce, Boot: ruleBootAt}
-	if _, err := st.MarkerReadableAny(); err == nil {
-		t.Error("MarkerReadableAny accepted readings that differ in the lease form")
-	}
-}
-
 // TestPeerStateLeaseFields: readMarkedOn reads the lease right after the
 // first marker read, only when that marker is -u, before the flags.
 func TestPeerStateLeaseFields(t *testing.T) {

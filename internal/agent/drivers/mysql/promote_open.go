@@ -139,10 +139,22 @@ const (
 // error packet, is settled first (settleOpen): still read-only rolls
 // back, writable goes on with the second on a new connection the marker
 // names. Writes are open when it returns nil.
-func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, m Promoting, restore func(error) error) error {
+//
+// oc is the claim a planned opening over a -u marker holds on the old master
+// (promote_claim.go), nil for every other path. With one, the check right
+// before the opening statement runs first (a failure sends nothing and is
+// refused through restore), and the claim is released only after the
+// statements have returned, whatever their outcome.
+func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, m Promoting, restore func(error) error, oc *openingClaim) error {
 	// Past the point of no return a cancel does not stop anything.
 	ctx := context.WithoutCancel(j.Context())
 	defer func() { s.Close() }()
+	if oc != nil {
+		defer oc.release()
+		if err := oc.beforeOpen(j.Context()); err != nil {
+			return restore(err)
+		}
+	}
 	jobDB := func(context.Context) (*sql.DB, func(), error) { return db, func() {}, nil }
 	admin := d.adminOrNil(ctx)
 	err := openExec(ctx, s.Conn(), admin, openReadOnlyStmt)

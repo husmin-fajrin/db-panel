@@ -233,19 +233,31 @@ func (s *leaseSession) Close() {
 	})
 }
 
-// The causes of a claim session's refusals. The wording of the spec's P398
-// causes (6.2 item 8) is kept; errFlagsNotOn is P440.
+// The conditions the last check before the opening (spec 6.2 item 8) can
+// fail on. They are sentinels for the caller to tell apart; the operator text
+// of every one of them is P398f (promote_claim.go), which the spec words for
+// all three, so none of them carries wording of its own.
 var (
 	errClaimLost     = errors.New("klaim terlepas sebelum tulis dibuka")
 	errMarkerChanged = errors.New("tanda kunci berubah")
-	// errFlagsNotOn (P440, not in the spec): the third condition of the
-	// last check before the opening; a flag OFF is neither of the spec's two
-	// causes.
-	errFlagsNotOn = errors.New("bendera read-only master lama tidak lagi ON semuanya")
+	errFlagsNotOn    = errors.New("kedua bendera read-only master lama tidak lagi ON")
 	// errLeaseHeld ends WaitLeaseFree when the budget ran out with the lease
 	// still held (or unreadable: not free).
 	errLeaseHeld = errors.New("kunci sewa di master lama masih dipegang")
 )
+
+// claimReadError is a read on the claim session that failed: the session is
+// gone or the old master did not answer. It is never a changed marker or a
+// lost claim (P398b, not P398f): the caller cannot say what the old master
+// holds now, only that it cannot read it.
+type claimReadError struct{ err error }
+
+func (e *claimReadError) Error() string { return e.err.Error() }
+func (e *claimReadError) Unwrap() error { return e.err }
+
+// Is makes a dropped session still a lost claim to a caller that only asks
+// errors.Is(err, errClaimLost); the opening path asks errors.As first.
+func (e *claimReadError) Is(target error) bool { return target == errClaimLost }
 
 // claimHeldError: the claim is held by another session (P398d); Holder is the
 // connection id IS_USED_LOCK named, 0 when it could not be read.
@@ -371,6 +383,12 @@ func (c *claimSession) FinalRead(ctx context.Context, sign, lease string) (PeerS
 		same := leaseLockName(st.MarkerA.Nonce) == lease
 		st.LeaseRead = ferr == nil && st.LeaseRead && same
 		st.LeaseFree = ferr == nil && free && st.LeaseFree && same
+		if !same {
+			// The holder readMarkedOn named belongs to the other nonce's
+			// lease, not to the one asked about: it must never be reported
+			// as the holder of this one.
+			st.LeaseHolder = 0
+		}
 	default:
 		st.LeaseRead = ferr == nil
 		st.LeaseFree = ferr == nil && free
@@ -386,9 +404,10 @@ func (c *claimSession) FinalRead(ctx context.Context, sign, lease string) (PeerS
 // RecheckBeforeOpen is the last check, on the claim session, right before the
 // opening statement (the barrier N1, spec 6.2 item 8): the claim is still this
 // session's, the marker is still a -u marker for selfUUID with nonce, and both
-// flags are ON. The first that fails gives its cause (errClaimLost,
-// errMarkerChanged, errFlagsNotOn); a read that fails gives that failure. NULL
-// or an error on any read means "no".
+// flags are ON. The first that fails gives its sentinel (errClaimLost,
+// errMarkerChanged, errFlagsNotOn). A read that fails, or a session that is
+// gone, is a *claimReadError: it is not a changed marker. NULL for the claim's
+// owner is errClaimLost (nobody holds it).
 func (c *claimSession) RecheckBeforeOpen(ctx context.Context, nonce, selfUUID string) error {
 	uuid := markerUUID(selfUUID)
 	if !nonceRe.MatchString(nonce) || !uuidHexRe.MatchString(uuid) {
@@ -396,18 +415,22 @@ func (c *claimSession) RecheckBeforeOpen(ctx context.Context, nonce, selfUUID st
 	}
 	own, err := ownsLock(ctx, c.conn, claimLockName)
 	if err != nil {
-		return fmt.Errorf("%w: %s", errClaimLost, cutText(err.Error(), maxPeerErr))
+		return &claimReadError{fmt.Errorf("%s", cutText(err.Error(), maxPeerErr))}
 	}
 	if !own {
 		return errClaimLost
 	}
 	st, err := readMarkedOn(ctx, c.conn, "")
 	if err != nil {
-		return fmt.Errorf("%w: %s", errMarkerChanged, cutText(err.Error(), maxPeerErr))
+		return &claimReadError{fmt.Errorf("%s", cutText(err.Error(), maxPeerErr))}
 	}
 	m, err := st.markerReadableAny()
-	if err != nil {
-		return fmt.Errorf("%w: %s", errMarkerChanged, cutText(err.Error(), maxPeerErr))
+	switch {
+	case errors.Is(err, errMarkerDiffer):
+		// Two readings that disagree: the marker moved while it was read.
+		return errMarkerChanged
+	case err != nil:
+		return &claimReadError{fmt.Errorf("%s", cutText(err.Error(), maxPeerErr))}
 	}
 	if m.Kind != markerLock || !m.Lease || m.UUID != uuid || m.Nonce != nonce {
 		return errMarkerChanged

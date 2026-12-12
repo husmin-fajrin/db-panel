@@ -459,6 +459,18 @@ func (d *Driver) openNoChannel(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	if !ok {
 		return "", &commands.ParamError{Msg: fmt.Sprintf(textLockedNoChannelUnproved, key, state)}
 	}
+	// A -u marker: the claim of the opening rule (spec 6.2). The proof's read
+	// is the pre-claim check; nothing was changed on this server yet.
+	var oc *openingClaim
+	if claimNeeded(pass.st) {
+		if oc, _, err = d.claimForOpening(j, p, pass.st, rule, live); err != nil {
+			return "", err
+		}
+		defer oc.release()
+		if err := d.claimCapBeforeRecord(oc, rule); err != nil {
+			return "", err
+		}
+	}
 	// No channel, so no relay log: this server's set is what it is.
 	d.logOldOnly(j, db, p, pass.oldSet)
 	// No opening statement before MySQL keeps replication stopped across
@@ -484,7 +496,13 @@ func (d *Driver) openNoChannel(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	keep := func(cause error) error {
 		return fmt.Errorf("%w; tulis belum terbuka, tidak ada yang dikembalikan: jalankan promote lagi", cause)
 	}
-	return m.Mode, d.sendWriteOpening(j, h, db, s, m, keep)
+	// The check right after the record was written (step 8, first site).
+	if oc != nil {
+		if err := oc.recheck(ctx); err != nil {
+			return "", keep(err)
+		}
+	}
+	return m.Mode, d.sendWriteOpening(j, h, db, s, m, keep, oc)
 }
 
 // textNoChannel refuses a promote on a server with no replication channel.
@@ -725,9 +743,32 @@ func (d *Driver) openOwnWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 		return "", fmt.Errorf("%w; tulis belum dibuka, jalankan promote lagi", err)
 	}
 	defer s.Close()
-	nonce, err := d.ownWritesRecheck(ctx, db, p, key, pre)
+	nonce, last, err := d.ownWritesRecheck(ctx, db, p, key, pre)
 	if err != nil {
 		return "", err
+	}
+	// A -u marker: the claim of the opening rule (spec 6.2), whose failures
+	// leave this server as it was found: nothing was stopped yet.
+	var oc *openingClaim
+	if claimNeeded(last.st) {
+		var fst PeerState
+		if oc, fst, err = d.claimForOpening(j, p, last.st, last.rule, last.rec); err != nil {
+			return "", err
+		}
+		defer oc.release()
+		// The old master read once more on the claim session must still be
+		// something this server has all of (it holds more than the old
+		// master, never less).
+		own, behind, cerr := compareWithOld(ctx, db, fst.GTIDExecuted)
+		switch {
+		case cerr != nil:
+			return "", fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", cerr)
+		case behind != "":
+			return "", &commands.ParamError{Msg: textOwnBehind(key, own, behind)}
+		}
+		if err := d.claimCapBeforeRecord(oc, last.rule); err != nil {
+			return "", err
+		}
 	}
 	if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
 		return "", fmt.Errorf("STOP REPLICA: %w; tulis belum dibuka, jalankan promote lagi", err)
@@ -752,7 +793,13 @@ func (d *Driver) openOwnWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	keep := func(cause error) error {
 		return fmt.Errorf("%w; tulis belum terbuka, tidak ada yang dikembalikan (replikasi tetap berhenti): jalankan promote lagi", cause)
 	}
-	return m.Mode, d.sendWriteOpening(j, h, db, s, m, keep)
+	// The check right after the record was written (step 8, first site).
+	if oc != nil {
+		if err := oc.recheck(ctx); err != nil {
+			return "", keep(err)
+		}
+	}
+	return m.Mode, d.sendWriteOpening(j, h, db, s, m, keep, oc)
 }
 
 // ownWritesRecheck is openOwnWrites' last read of the old master, under
@@ -766,38 +813,38 @@ func (d *Driver) openOwnWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 // lockedVerdict's for the same states (the old master now readable no more,
 // or writable), and P131 for a sign held. It returns the key the promote
 // record is written with.
-func (d *Driver) ownWritesRecheck(ctx context.Context, db *sql.DB, p proto.PromoteParams, key string, pre *oldRead) (string, error) {
+func (d *Driver) ownWritesRecheck(ctx context.Context, db *sql.DB, p proto.PromoteParams, key string, pre *oldRead) (string, *lastRead, error) {
 	rule, rec, err := d.markerRuleFor(p)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	st := readPeerMarkedFn(ctx, p.OldSource, markedReadTimeout, signPromoteUnlock)
 	if st.SignHeld {
-		return "", &commands.ParamError{Msg: fmt.Sprintf(textUnlockSignSeen, key, holderText(st.SignHolder))}
+		return "", nil, &commands.ParamError{Msg: fmt.Sprintf(textUnlockSignSeen, key, holderText(st.SignHolder))}
 	}
 	if !st.Reachable {
-		return "", verifyOldRefusal(key, st)
+		return "", nil, verifyOldRefusal(key, st)
 	}
 	if !NoWrites(st.ReadOnly, st.SuperReadOnly) {
 		own, _, err := compareWithOld(ctx, db, st.GTIDExecuted)
 		if err != nil {
-			return "", fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)
+			return "", nil, fmt.Errorf("%w; promote ditolak dan tidak ada yang diubah", err)
 		}
 		if own == "" {
-			return "", verifyOldRefusal(key, st)
+			return "", nil, verifyOldRefusal(key, st)
 		}
-		return "", &commands.ParamError{Msg: divergedText(ownWritesHead(key, own, true), "Promote ditolak dan tidak ada yang diubah.")}
+		return "", nil, &commands.ParamError{Msg: divergedText(ownWritesHead(key, own, true), "Promote ditolak dan tidak ada yang diubah.")}
 	}
 	var first *promoteMarker
 	if pre != nil && pre.marked {
-		if m, err := pre.st.markerReadable(); err == nil {
+		if m, err := pre.st.markerReadableAny(); err == nil {
 			first = &m
 		}
 	}
 	if err := d.recheckMarker(ctx, db, rule, rec, st, key, first); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return recordNonce(rule, rec, st), nil
+	return recordNonce(rule, rec, st), &lastRead{st: st, rule: rule, rec: rec}, nil
 }
 
 // textPromoteAppsLocked refuses a promote run on read_only ON with
@@ -898,7 +945,15 @@ func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, 
 				key)
 			if pass != nil {
 				pass.oldSet = st.GTIDExecuted
-				if m, err := st.markerReadable(); err == nil {
+				pass.st = st
+				// The opening that gates on the marker (gate set) reads a -u
+				// marker too: it takes the claim. Rule 1a on a writable
+				// server keeps refusing it.
+				read := st.markerReadable
+				if gate != nil {
+					read = st.markerReadableAny
+				}
+				if m, err := read(); err == nil {
 					pass.marker = &m
 				}
 			}
@@ -943,6 +998,9 @@ func (d *Driver) oldMasterProof(j *jobs.Job, db *sql.DB, p proto.PromoteParams, 
 type unprovedPass struct {
 	oldSet string
 	marker *promoteMarker
+	// st is the marked read proof (i) passed on (the claim path of
+	// openNoChannel starts from it); zero when the proof was another one.
+	st PeerState
 }
 
 // markerGate is the rule oldMasterProof applies to the old master's marker
@@ -1396,9 +1454,27 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 	// The key of the lock marker the last read passed goes into the promote
 	// record ("" in an emergency, which reads no marker).
 	nonce := ""
+	var oc *openingClaim
 	if planned {
-		if nonce, err = d.recheckOldSource(j, db, p, lockBy, firstMarker); err != nil {
+		var last *lastRead
+		if nonce, last, err = d.recheckOldSource(j, db, p, lockBy, firstMarker); err != nil {
 			return 0, "", restore(err)
+		}
+		// A -u marker: the candidate claims the old master, waits for its
+		// lease, reads it once more on the claim session, and opens only
+		// after that (spec 6.2). Any other marker opens as it always did.
+		if claimNeeded(last.st) {
+			var fst PeerState
+			if oc, fst, err = d.claimForOpening(j, p, last.st, last.rule, last.rec); err != nil {
+				return 0, "", restore(err)
+			}
+			defer oc.release()
+			if err := caughtUp(ctx, db, key, fst.GTIDExecuted); err != nil {
+				return 0, "", restore(err)
+			}
+			if err := d.claimCapBeforeRecord(oc, last.rule); err != nil {
+				return 0, "", restore(err)
+			}
 		}
 	} else if perr := probePeer(ctx, p.OldSource.Host, p.OldSource.Port, peerTimeout); perr == nil {
 		// The old master came back while the relay log was applied: alive,
@@ -1416,6 +1492,12 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		return 0, "", restore(err)
 	}
 	wroteMarker = true
+	// The check right after the record was written (step 8, first site).
+	if oc != nil {
+		if err := oc.recheck(ctx); err != nil {
+			return 0, "", restore(err)
+		}
+	}
 	if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
 		return 0, "", restore(fmt.Errorf("STOP REPLICA: %w", err))
 	}
@@ -1426,10 +1508,20 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		return 0, "", restoreAs(errors.New(full), errors.New(head))
 	}
 	crashPoint("before-open")
-	// The point of no return: no rollback once read_only is off.
-	j.Logf("info", "membuka tulis di server ini (titik tanpa balik)")
-	opening = true
-	if err := d.sendWriteOpening(j, h, db, sc, m, restore); err != nil {
+	// The point of no return: no rollback once read_only is off. Under a
+	// claim it is reached only when the check right before the opening
+	// statement has passed (sendWriteOpening calls sent then); a failure of
+	// that check opens nothing.
+	atOpening := func() {
+		j.Logf("info", "membuka tulis di server ini (titik tanpa balik)")
+		opening = true
+	}
+	if oc != nil {
+		oc.sent = atOpening
+	} else {
+		atOpening()
+	}
+	if err := d.sendWriteOpening(j, h, db, sc, m, restore, oc); err != nil {
 		return 0, "", err
 	}
 	crashPoint("after-open")
@@ -1691,35 +1783,65 @@ func behindRefusal(key, missing string) error {
 // the old master. Arguments: the old master, the missing set.
 const textBehindRefusal = `replika ini belum menerapkan semua transaksi master lama %s (kurang: %s); tunggu replika menyusul lalu ulangi promote. Bila server ini ditahan, tekan "Start replika" di halaman replika server ini (bila halaman itu meminta menyelesaikan pekerjaan promote lebih dulu, ikuti petunjuknya), lalu ulangi promote`
 
+// lastRead is what the last read of the old master before writes open (step 3
+// of the opening rule) saw and passed: the read, and the rule and live record
+// it passed under. The claim path starts from it.
+type lastRead struct {
+	st   PeerState
+	rule markerRule
+	rec  Promoting
+}
+
+// marginRefusal is the refusal of a lock whose end is too close (lockBy, this
+// server's clock), nil when it is not.
+func (d *Driver) marginRefusal(p proto.PromoteParams, lockBy *time.Time) error {
+	if lockBy == nil || lockBy.Sub(d.now()) >= promoteLockMargin {
+		return nil
+	}
+	if d.Logger != nil {
+		d.Logger.Warn("promote refused: lock margin", "lock_deadline", p.LockDeadline, "lock_remaining_sec", p.LockRemainingSec,
+			"lock_ends_local", lockBy)
+	}
+	return &commands.ParamError{Msg: "tenggat kunci master hampir habis; ulangi promote"}
+}
+
 // recheckOldSource is step 4: the lock's end (lockBy, this server's
 // clock) is not too close and the old master is still read-only with
-// nothing this server lacks.
-func (d *Driver) recheckOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lockBy *time.Time, first *promoteMarker) (nonce string, err error) {
+// nothing this server lacks. The margin is the lock's own and counts only
+// while the old master can still open itself: under a -u marker (first is
+// one) it is applied when the lease is held at this read, and not when it is
+// free (C2: an old master without its lease never opens itself); under any
+// other marker it is applied first, as it always was.
+func (d *Driver) recheckOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lockBy *time.Time, first *promoteMarker) (nonce string, last *lastRead, err error) {
 	ctx := j.Context()
 	key := peerKey(p.OldSource)
-	if lockBy != nil && lockBy.Sub(d.now()) < promoteLockMargin {
-		if d.Logger != nil {
-			d.Logger.Warn("promote refused: lock margin", "lock_deadline", p.LockDeadline, "lock_remaining_sec", p.LockRemainingSec,
-				"lock_ends_local", lockBy)
+	leaseMarker := first != nil && first.Kind == markerLock && first.Lease
+	if !leaseMarker {
+		if err := d.marginRefusal(p, lockBy); err != nil {
+			return "", nil, err
 		}
-		return "", &commands.ParamError{Msg: "tenggat kunci master hampir habis; ulangi promote"}
 	}
 	// The last read before writes are opened, under the candidate's sign:
 	// the sign of the old master's own unlock is read first (ReadPeerSign).
 	// The rule is chosen by this server's state, as at the first read.
 	rule, rec, err := d.markerRuleFor(p)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	st := readPeerMarkedFn(ctx, p.OldSource, markedReadTimeout, signPromoteUnlock)
 	if err := recheckOldRefusal(key, st); err != nil {
-		return "", err
+		return "", nil, err
+	}
+	if leaseMarker && !st.LeaseFree {
+		if err := d.marginRefusal(p, lockBy); err != nil {
+			return "", nil, err
+		}
 	}
 	if err := d.recheckMarker(ctx, db, rule, rec, st, key, first); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	// The key of the lock this last read passed goes into the promote record.
-	return recordNonce(rule, rec, st), caughtUp(ctx, db, key, st.GTIDExecuted)
+	return recordNonce(rule, rec, st), &lastRead{st: st, rule: rule, rec: rec}, caughtUp(ctx, db, key, st.GTIDExecuted)
 }
 
 // recheckMarker is the last read's marker rule, whichever rule this server's
@@ -1727,7 +1849,7 @@ func (d *Driver) recheckOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams
 // marker the earlier read passed on (first) is P306; then the whole of the
 // rule again (the last read decides alone when no earlier marker was kept).
 func (d *Driver) recheckMarker(ctx context.Context, db *sql.DB, rule markerRule, rec Promoting, st PeerState, key string, first *promoteMarker) error {
-	last, err := st.markerReadable()
+	last, err := st.markerReadableAny()
 	if err != nil {
 		return markerUnread(key, err, true)
 	}

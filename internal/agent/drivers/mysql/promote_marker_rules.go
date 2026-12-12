@@ -196,7 +196,9 @@ func markerUnread(key string, why error, lastRead bool) error {
 // the start time in the marker the same start of MySQL as the one read now
 // (P321). lastRead selects P307's form for the last read before writes open.
 func (d *Driver) firstOpeningCheck(st PeerState, selfUUID, key string, lastRead bool) error {
-	m, err := st.markerReadable()
+	// The opening paths read a -u marker (the claim rules, promote_claim.go);
+	// every reader that is not an opening path keeps markerReadable.
+	m, err := st.markerReadableAny()
 	if err != nil {
 		return markerUnread(key, err, lastRead)
 	}
@@ -228,6 +230,12 @@ func (d *Driver) firstOpeningCheck(st PeerState, selfUUID, key string, lastRead 
 	if startLockInitFile(st.InitFile) && !sameBoot(m.Boot, st.BootEpoch) {
 		return refuse(pick(textBootChanged, textBootChangedLast), key)
 	}
+	// A new key is about to be used: the used-key list must still have room
+	// (AG2-4, before any claim). Only the -u form is a path to the claim; the
+	// 62-character form is checked as it was.
+	if m.Lease {
+		return d.capRefusal(st)
+	}
 	return nil
 }
 
@@ -240,7 +248,7 @@ func (d *Driver) firstOpeningCheck(st PeerState, selfUUID, key string, lastRead 
 // itself, and the old master under this server may have started with the
 // start lock.
 func finishingVerdict(st PeerState, selfUUID string, rec Promoting) (ok bool, m promoteMarker, err error) {
-	m, err = st.markerReadable()
+	m, err = st.markerReadableAny()
 	if err != nil {
 		return false, promoteMarker{}, err
 	}
@@ -266,7 +274,7 @@ func rekeyedBootChanged(rec Promoting, st PeerState, m promoteMarker) bool {
 // because of rekeyedBootChanged (the marker is the record's own lock), else
 // nil.
 func rekeyedStale(rec Promoting, st PeerState, selfUUID, key string, lastRead bool) error {
-	m, err := st.markerReadable()
+	m, err := st.markerReadableAny()
 	if err != nil || m.Kind != markerLock || m.UUID != markerUUID(selfUUID) || m.Nonce != rec.Nonce || !rekeyedBootChanged(rec, st, m) {
 		return nil
 	}
@@ -393,7 +401,7 @@ func (d *Driver) rekeyRecord(j *jobs.Job, db *sql.DB, st PeerState, selfUUID str
 	if rec.Nonce == "" {
 		return false, nil
 	}
-	m, err := st.markerReadable()
+	m, err := st.markerReadableAny()
 	if err != nil {
 		return false, markerUnread(key, err, false)
 	}

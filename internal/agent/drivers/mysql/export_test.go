@@ -1641,3 +1641,64 @@ const (
 
 // AddUsedNonce is addUsedNonce (the soft cap: to use a new nonce).
 func AddUsedNonce(p *Pins, nonce string) error { return p.addUsedNonce(nonce) }
+
+// The candidate's claim of a planned promote over a -u marker (promote_claim.go).
+
+type OpeningClaim = openingClaim
+
+// SetOpenClaim replaces how the candidate takes the claim on the old master
+// (openClaimFn): f returns a claim session over a scripted old master, or an
+// error such as a *ClaimHeldError.
+func SetOpenClaim(f func(ctx context.Context, old proto.PeerCred) (*ClaimSession, error)) (restore func()) {
+	old := openClaimFn
+	openClaimFn = f
+	return func() { openClaimFn = old }
+}
+
+// SetClaimTiming shortens the lease poll and the wait's budget.
+func SetClaimTiming(every, budget time.Duration) (restore func()) {
+	oe, ob := claimPollEvery, claimBudget
+	claimPollEvery, claimBudget = every, budget
+	return func() { claimPollEvery, claimBudget = oe, ob }
+}
+
+// ClaimForOpening is claimForOpening.
+func (d *Driver) ClaimForOpening(j *jobs.Job, p proto.PromoteParams, pre PeerState, rule MarkerRule, rec Promoting) (*OpeningClaim, PeerState, error) {
+	return d.claimForOpening(j, p, pre, rule, rec)
+}
+
+// AfterLeaseFree is the judgment of the last read on the claim session.
+func (d *Driver) AfterLeaseFree(oc *OpeningClaim, st PeerState, rule MarkerRule, rec Promoting) error {
+	return d.afterLeaseFree(oc, st, rule, rec)
+}
+
+// NewOpeningClaim is a claim over a claim session a test made, for the key of
+// marker m (a -u marker for this server).
+func NewOpeningClaim(cs *ClaimSession, oldKey string, m PromoteMarker) *OpeningClaim {
+	return &openingClaim{cs: cs, nonce: m.Nonce, self: m.UUID, lease: leaseLockName(m.Nonce), key: oldKey}
+}
+
+// ClaimCapBeforeRecord is claimCapBeforeRecord.
+func (d *Driver) ClaimCapBeforeRecord(oc *OpeningClaim, rule MarkerRule) error {
+	return d.claimCapBeforeRecord(oc, rule)
+}
+
+func (oc *openingClaim) Recheck(ctx context.Context) error { return oc.recheck(ctx) }
+func (oc *openingClaim) Release()                          { oc.release() }
+func (oc *openingClaim) SetSent(f func())                  { oc.sent = f }
+
+// TextClaimFailed is textClaimFailed.
+var TextClaimFailed = textClaimFailed
+
+// RecheckOldSource is recheckOldSource; it returns the key and whether the
+// last read passed a -u marker.
+func (d *Driver) RecheckOldSource(j *jobs.Job, db *sql.DB, p proto.PromoteParams, lockBy *time.Time, first *PromoteMarker) (string, bool, error) {
+	nonce, last, err := d.recheckOldSource(j, db, p, lockBy, first)
+	return nonce, last != nil && claimNeeded(last.st), err
+}
+
+// RealOpenClaim is the production claim opener, for a test that wants a real
+// session after SetOpenClaim replaced it.
+func RealOpenClaim(ctx context.Context, old proto.PeerCred) (*ClaimSession, error) {
+	return openClaim(ctx, old)
+}

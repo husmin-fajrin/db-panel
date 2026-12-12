@@ -37,6 +37,14 @@ type peerFake struct {
 	// of a dbp-sewa- name, and IS_USED_LOCK(?) = CONNECTION_ID(); nil = NULL.
 	freeOf, leaseHolder, ownsOf *int64
 	now                         int64
+	// gtid is the GTID set the flags statement answers ("" = the default).
+	gtid string
+	// flagsOff: the flags statement answers read_only and super_read_only OFF.
+	flagsOff bool
+	// hook, when set, sees every statement first, with the connection's
+	// answers held under the fake's lock; handled false falls through to the
+	// scripted answers. It must not call the fake's own methods.
+	hook func(q string, args []driver.NamedValue) (rows driver.Rows, err error, handled bool)
 }
 
 func newPeerFake(grants ...[]string) *peerFake {
@@ -85,6 +93,11 @@ func (c *peerFakeConn) QueryContext(_ context.Context, q string, args []driver.N
 	defer f.mu.Unlock()
 	f.stmts = append(f.stmts, q)
 	f.conns[c.id] = true
+	if f.hook != nil {
+		if rows, err, handled := f.hook(q, args); handled {
+			return rows, err
+		}
+	}
 	if f.failOn != "" && strings.HasPrefix(q, f.failOn) {
 		return nil, fmt.Errorf("fake: %s refused", q)
 	}
@@ -131,7 +144,14 @@ func (c *peerFakeConn) QueryContext(_ context.Context, q string, args []driver.N
 		if !f.initErr {
 			init = []byte(f.init)
 		}
-		return one(int64(1), int64(1), []byte("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1-5"), []byte("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), init)
+		gtid, flag := f.gtid, int64(1)
+		if gtid == "" {
+			gtid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1-5"
+		}
+		if f.flagsOff {
+			flag = 0
+		}
+		return one(flag, flag, []byte(gtid), []byte("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), init)
 	case q == "SELECT UNIX_TIMESTAMP()":
 		return one(f.now)
 	case strings.HasPrefix(q, "SHOW GLOBAL STATUS LIKE 'Uptime'"):
