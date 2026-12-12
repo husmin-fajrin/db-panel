@@ -202,6 +202,9 @@ func (c *ldConn) ExecContext(ctx context.Context, q string, _ []driver.NamedValu
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if strings.HasPrefix(q, "CHANGE REPLICATION SOURCE") {
+		f.channel = true
+	}
 	switch q {
 	case "SET PERSIST super_read_only = ON":
 		f.sro, f.ro, f.stSRO = true, true, "ON"

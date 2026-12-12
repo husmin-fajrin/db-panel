@@ -1606,3 +1606,19 @@ func SetTrailerBegins(f func()) (restore func()) {
 
 // WaitPutBack is a put-back round's bound (S1).
 const WaitPutBack = waitPutBack
+
+// SetLoadHook sets loadHook (the load rule's stages).
+func SetLoadHook(f func(stage string)) (restore func()) {
+	old := loadHook
+	loadHook = f
+	return func() { loadHook = old }
+}
+
+// BootsLocked is bootsLocked with the option files as one reading each.
+func BootsLocked(globalsLoad bool, storedRO, storedSRO string, files [][2]string) bool {
+	var fl []flagValues
+	for _, f := range files {
+		fl = append(fl, flagValues{ReadOnly: f[0], SuperReadOnly: f[1]})
+	}
+	return bootsLocked(globalsLoad, flagValues{ReadOnly: storedRO, SuperReadOnly: storedSRO}, fl)
+}
