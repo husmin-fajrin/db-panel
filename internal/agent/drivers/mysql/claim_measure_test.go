@@ -1595,8 +1595,9 @@ func rootDBOne(t *testing.T, r *cmRig) *sql.DB {
 
 // untaggedRootDB is a root pool on inst whose sessions do not carry the
 // agent's program_name (DSN tags every session the agent and root's CLI
-// open): an operator's or an application's sessions, which a put-back may
-// kill (S5).
+// open): an operator's or an application's sessions. The tag spares
+// nothing (S5 knows own sessions by the registry only); these pools only
+// keep the agent's connection list apart from them.
 func untaggedRootDB(t *testing.T, inst *testmysql.Instance) *sql.DB {
 	t.Helper()
 	cfg, err := gomysql.ParseDSN(inst.DSN())

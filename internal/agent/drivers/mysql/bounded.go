@@ -344,23 +344,50 @@ func boundedExec(ctx context.Context, conn *sql.Conn, admin *adminSession, q str
 // lock and unlock paths' flagExec seam); conn is the session it runs on.
 func boundedExecOn(ctx context.Context, ex execer, conn *sql.Conn, admin *adminSession, q string, wait time.Duration,
 	settle func(ctx context.Context) (done bool, err error)) error {
+	_, err := boundedExecKeep(ctx, ex, conn, admin, q, wait, settle, false)
+	return err
+}
+
+// boundedExecKeep is boundedExecOn; with keep, a statement that succeeded
+// leaves its session in the own-session registry until release is called
+// (the lift's own session, which the job's statements run on).
+func boundedExecKeep(ctx context.Context, ex execer, conn *sql.Conn, admin *adminSession, q string, wait time.Duration,
+	settle func(ctx context.Context) (done bool, err error), keep bool) (release func(), err error) {
 	secs := int((wait + time.Second - 1) / time.Second)
 	if _, err := conn.ExecContext(ctx, "SET SESSION lock_wait_timeout = "+strconv.Itoa(secs)); err != nil {
-		return fmt.Errorf("SET SESSION lock_wait_timeout: %w", err)
+		return nil, fmt.Errorf("SET SESSION lock_wait_timeout: %w", err)
 	}
 	var id uint64
-	if err := conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id); err != nil {
-		return fmt.Errorf("baca CONNECTION_ID(): %w", err)
+	var run serverRun
+	if err := conn.QueryRowContext(ctx, ownIDQuery).Scan(&id, &run.uuid, &run.boot); err != nil {
+		return nil, fmt.Errorf("baca CONNECTION_ID(): %w", err)
 	}
-	// The agent's own statement is never in a put-back's kill set (S5).
-	ownSessions.add(id)
-	defer ownSessions.remove(id)
+	// The agent's own statement is never in a put-back's kill set (S5): it
+	// is in the registry before it is sent.
+	ownSessions.add(id, run)
+	kept := false
+	defer func() {
+		if !kept {
+			ownSessions.remove(id, run)
+		}
+	}()
 	sctx, cancel := context.WithTimeout(ctx, wait+clientMargin)
-	_, err := ex.ExecContext(sctx, q)
+	_, err = ex.ExecContext(sctx, q)
 	cancel()
-	if err == nil || answered(err) {
+	keepIt := func() func() {
+		if !keep {
+			return nil
+		}
+		kept = true
+		var once sync.Once
+		return func() { once.Do(func() { ownSessions.remove(id, run) }) }
+	}
+	if err == nil {
+		return keepIt(), nil
+	}
+	if answered(err) {
 		// An answer: the statement has ended.
-		return err
+		return nil, err
 	}
 
 	// The client gave up. The statement may still be queued on the server:
@@ -379,10 +406,10 @@ func boundedExecOn(ctx context.Context, ex execer, conn *sql.Conn, admin *adminS
 			// but only once its thread is confirmed stopped; otherwise it
 			// is reported as a failure (S3) and the caller re-reads.
 			if confirmed {
-				return nil
+				return keepIt(), nil
 			}
 			boundedLog("statement read as done but its thread was not confirmed stopped; reported as failed", "statement", q, "connection", id, "kill_error", kerr)
-			return &stoppedError{err: err, unconfirmed: true}
+			return nil, &stoppedError{err: err, unconfirmed: true}
 		}
 	}
 	if !confirmed {
@@ -392,7 +419,7 @@ func boundedExecOn(ctx context.Context, ex execer, conn *sql.Conn, admin *adminS
 	if errors.Is(serr, errNoAdminSession) {
 		serr = nil
 	}
-	return &stoppedError{err: err, reread: serr, unconfirmed: !confirmed}
+	return nil, &stoppedError{err: err, reread: serr, unconfirmed: !confirmed}
 }
 
 // flagSettle reads, on the admin session, whether the flag name (read_only

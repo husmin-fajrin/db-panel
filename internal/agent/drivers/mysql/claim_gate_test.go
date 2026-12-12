@@ -484,8 +484,8 @@ func (l *syncLog) lines() []string {
 }
 
 // ud9HolderRetakesOnce (i, variant, recorded; R230): on the quarantine
-// path, a waiter that the exclusion list spares (a session tagged as the
-// agent's) waits for the backup lock, so the put-back cannot land: the
+// path, a waiter that the exclusion list spares (a session of another
+// agent or CLI process, in its own-session registry file) waits for the backup lock, so the put-back cannot land: the
 // escalation (P427) kills the holder and the holder retakes the lock at
 // once. Measured: the retaken lock comes after the waiter it let through,
 // and the waiters that follow queue behind the put-back (v), so one P427
@@ -505,7 +505,17 @@ func ud9HolderRetakesOnce(t *testing.T) {
 	var retakes atomic.Int32
 	var once sync.Once
 	var lifted atomic.Int64
-	tagged := rootDB(t, r.inst)
+	spared, err := untaggedRootDB(t, r.inst).Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spared.Close()
+	// The agent's or root CLI's session of another process.
+	unregister, err := mysql.RegisterAsOtherProcess(ctx, spared, qr.d.LiftLockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unregister()
 	defer mysql.SetLiftedHook(func(kind string) {
 		once.Do(func() {
 			lifted.Store(time.Now().UnixNano())
@@ -520,7 +530,8 @@ func ud9HolderRetakesOnce(t *testing.T) {
 						return
 					default:
 					}
-					tagged.ExecContext(context.Background(), fmt.Sprintf("CREATE TABLE retake.t%d (v INT)", i))
+					// ctx: a waiter left queued ends at the test's own bound.
+					spared.ExecContext(ctx, fmt.Sprintf("CREATE TABLE retake.t%d (v INT)", i))
 					time.Sleep(10 * time.Millisecond)
 				}
 			}()
@@ -792,8 +803,8 @@ func ud9ApplierNotKilled(t *testing.T) {
 }
 
 // ud9PutBackFirst (v): an IX request that arrives after the waiting
-// put-back queues behind it. A write the exclusion list spares (tagged)
-// holds the put-back up; a second spared write sent afterwards stays
+// put-back queues behind it. A write the exclusion list spares (in the
+// own-session registry) holds the put-back up; a second spared write sent afterwards stays
 // PENDING behind the put-back's GLOBAL S and, once the first ends, gets
 // super_read_only (1290) instead of overtaking.
 func ud9PutBackFirst(t *testing.T) {
@@ -804,8 +815,15 @@ func ud9PutBackFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, fid := cmPin(t, rootDB(t, inst))
-	second, sid := cmPin(t, rootDB(t, inst))
+	first, fid := cmPin(t, untaggedRootDB(t, inst))
+	second, sid := cmPin(t, untaggedRootDB(t, inst))
+	for _, c := range []*sql.Conn{first, second} {
+		unregister, err := mysql.RegisterOwnSession(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unregister()
+	}
 	fdone := make(chan error, 1)
 	go func() {
 		_, err := first.ExecContext(ctx, "INSERT INTO v.t SELECT SLEEP(4)")

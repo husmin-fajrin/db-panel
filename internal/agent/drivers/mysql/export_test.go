@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -638,6 +640,9 @@ var GroupConnections = groupConnections
 
 // AgentProgramName is the connection attribute value of the agent's sessions.
 const AgentProgramName = agentProgramName
+
+// OwnIDQuery is the session id and server run boundedExec reads.
+const OwnIDQuery = ownIDQuery
 
 // ReadConnections reads the connection list from db.
 var ReadConnections = readConnections
@@ -1545,3 +1550,35 @@ func SetLeaveOpen(f func(ctx context.Context, h Host) (*sql.DB, error)) (restore
 
 // LeaveLockQueued is leaveLockQueued.
 func (d *Driver) LeaveLockQueued(from string) bool { return d.leaveLockQueued(from) }
+
+// RegisterOwnSession puts c in this process's own-session registry, as
+// boundedExec does for the agent's statements; release takes it out.
+func RegisterOwnSession(ctx context.Context, c *sql.Conn) (release func(), err error) {
+	var id uint64
+	var run serverRun
+	if err := c.QueryRowContext(ctx, ownIDQuery).Scan(&id, &run.uuid, &run.boot); err != nil {
+		return nil, err
+	}
+	ownSessions.add(id, run)
+	return func() { ownSessions.remove(id, run) }, nil
+}
+
+// RegisterAsOtherProcess writes c into a registry file beside lockPath as
+// another process (root's CLI, or another agent) does; release removes the
+// file.
+func RegisterAsOtherProcess(ctx context.Context, c *sql.Conn, lockPath string) (release func(), err error) {
+	var id uint64
+	var run serverRun
+	if err := c.QueryRowContext(ctx, ownIDQuery).Scan(&id, &run.uuid, &run.boot); err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(lockPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	name := fmt.Sprintf("%s%d", ownSessionsPrefix, 999999000+id%1000)
+	if err := writeOwnFile(dir, name, fmt.Appendf(nil, "%d %s %d\n", id, run.uuid, run.boot)); err != nil {
+		return nil, err
+	}
+	return func() { writeOwnFile(dir, name, nil) }, nil
+}

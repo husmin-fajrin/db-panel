@@ -39,6 +39,9 @@ const (
 	stateWaitsBackup = "menunggu kunci backup"
 	stateRollingBack = "sedang dibatalkan"
 	stateHoldsBackup = "memegang kunci backup"
+	// stateIdleTableLock: a session between statements (Sleep) that holds
+	// the global intention lock, as LOCK TABLES ... WRITE leaves it.
+	stateIdleTableLock = "diam, memegang kunci tabel"
 )
 
 // P425's second %s (Mn-6), by blocker.

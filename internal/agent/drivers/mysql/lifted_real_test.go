@@ -1,20 +1,26 @@
 package mysql_test
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	gomysql "github.com/go-sql-driver/mysql"
+
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -324,67 +330,173 @@ func TestQuarantineNobodyWaitsOnBackupLock(t *testing.T) {
 }
 
 // TestPutBackSparesTheOtherProcessSessions (S5 exclusion, across
-// processes): a root session tagged as the agent's or root's CLI's
-// (program_name, as DSN tags them) running a write while a put-back waits
-// is not killed: the put-back waits for it. The same write from an
-// untagged session is killed (1317).
+// processes, R231): the own sessions of the agent and of root's CLI are
+// known by connection id through the registry beside the lift lock. A
+// write running in another process through the agent's bounded path, or
+// in root's CLI lift, is not killed while a put-back waits: the put-back
+// waits for it. A root session that carries the agent's program_name tag
+// itself is killed (KILL QUERY ends SLEEP: it returns 1), and so is a
+// session the registry names for an earlier run of the server.
 func TestPutBackSparesTheOtherProcessSessions(t *testing.T) {
-	ctx := innerDeadline(t, 3*time.Minute)
-	inst, db, g, _ := liftedServer(t, "1 1")
+	ctx := innerDeadline(t, 4*time.Minute)
+	inst, db, g, path := liftedServer(t, "1 1")
 	execAll(t, db, "SET GLOBAL super_read_only = OFF", "CREATE DATABASE IF NOT EXISTS xp", "CREATE TABLE IF NOT EXISTS xp.t (v INT)",
 		"SET GLOBAL super_read_only = ON")
-	open := func(tag bool) *sql.DB {
-		if tag {
-			return rootDB(t, inst) // DSN tags every session as the agent's
+	var uuid string
+	var boot int64
+	if err := db.QueryRowContext(ctx, `SELECT @@server_uuid, CAST(UNIX_TIMESTAMP() - (SELECT VARIABLE_VALUE FROM performance_schema.global_status
+		WHERE VARIABLE_NAME = 'Uptime') AS SIGNED)`).Scan(&uuid, &boot); err != nil {
+		t.Fatal(err)
+	}
+	const write = "INSERT INTO xp.t SELECT SLEEP(3)"
+	// sleeping waits until a session runs the write's SLEEP; its id.
+	sleeping := func() int64 {
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			var id int64
+			err := db.QueryRowContext(ctx, "SELECT ID FROM information_schema.PROCESSLIST WHERE INFO = ? AND STATE = 'User sleep'", write).Scan(&id)
+			if err == nil {
+				return id
+			}
 		}
-		return untaggedRootDB(t, inst)
+		t.Fatal("the write never reached its SLEEP")
+		return 0
 	}
 	for _, tc := range []struct {
-		name   string
-		tagged bool
-	}{{"tagged", true}, {"untagged", false}} {
-		writer := open(tc.tagged)
+		name  string
+		spare bool
+		// start runs the write; it answers what the write's own side saw.
+		start func(t *testing.T) (answer func() string)
+		// registry, when set, writes a registry file for the write's id.
+		registry func(id int64) string
+	}{
+		{name: "agent process", spare: true, start: func(t *testing.T) func() string { return ownSessionChild(t, "agent", inst, path, write) }},
+		{name: "root CLI process", spare: true, start: func(t *testing.T) func() string { return ownSessionChild(t, "cli", inst, path, write) }},
+		{name: "self-tagged root session", start: func(t *testing.T) func() string { return goWrite(ctx, rootDB(t, inst), write) }},
+		{name: "registered for this run", spare: true, start: func(t *testing.T) func() string { return goWrite(ctx, untaggedRootDB(t, inst), write) },
+			registry: func(id int64) string { return fmt.Sprintf("%d %s %d\n", id, uuid, boot) }},
+		{name: "registered for an earlier run", start: func(t *testing.T) func() string { return goWrite(ctx, untaggedRootDB(t, inst), write) },
+			registry: func(id int64) string { return fmt.Sprintf("%d %s %d\n", id, uuid, boot-3600) }},
+	} {
 		h, err := g.Begin(ctx, db, func(string, string, ...any) {})
 		if err != nil {
 			t.Fatal(err)
 		}
-		done := make(chan error, 1)
-		go func() {
-			_, err := writer.ExecContext(ctx, "INSERT INTO xp.t SELECT SLEEP(3)")
-			done <- err
-		}()
-		time.Sleep(500 * time.Millisecond)
+		answer := tc.start(t)
+		id := sleeping()
+		reg := filepath.Join(filepath.Dir(path), "own-sessions.999999990")
+		if tc.registry != nil {
+			if err := os.WriteFile(reg, []byte(tc.registry(id)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		start := time.Now()
 		eerr := h.End()
 		took := time.Since(start)
-		werr := <-done
+		got := answer()
+		os.Remove(reg)
 		var v int
 		if err := db.QueryRow("SELECT v FROM xp.t ORDER BY v DESC LIMIT 1").Scan(&v); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: %v (the write's side: %s)", tc.name, err, got)
 		}
 		execAll(t, db, "SET GLOBAL super_read_only = OFF", "DELETE FROM xp.t", "SET GLOBAL super_read_only = ON")
-		t.Logf("%s writer: put-back %v after %v; the writer's INSERT: %v", tc.name, eerr, took.Round(time.Millisecond), werr)
+		t.Logf("%s (session %d): put-back %v after %v; SLEEP returned %d; the write's side: %s", tc.name, id, eerr,
+			took.Round(time.Millisecond), v, got)
 		if eerr != nil {
 			t.Errorf("%s: put-back = %v", tc.name, eerr)
 		}
-		if got := flags(t, db); got != "1 1" {
-			t.Errorf("%s: flags = %s, want 1 1", tc.name, got)
+		if f := flags(t, db); f != "1 1" {
+			t.Errorf("%s: flags = %s, want 1 1", tc.name, f)
 		}
-		if tc.tagged {
-			if werr != nil {
-				t.Errorf("tagged: the other process's write was ended: %v", werr)
+		if tc.spare {
+			if v != 0 || took < time.Second {
+				t.Errorf("%s: SLEEP returned %d, put-back after %v; want it spared (0) and the put-back after it", tc.name, v, took)
 			}
-			if v != 0 {
-				t.Errorf("tagged: SLEEP returned %d, want 0 (not killed)", v)
-			}
-			if took < time.Second {
-				t.Errorf("tagged: put-back landed after %v, before the write it waits for ended", took)
-			}
-		} else {
-			// KILL QUERY ends SLEEP early (it returns 1).
-			if v != 1 || took > time.Second {
-				t.Errorf("untagged: SLEEP returned %d, put-back after %v; want it killed (1) and the put-back at once", v, took)
-			}
+		} else if v != 1 || took > time.Second {
+			t.Errorf("%s: SLEEP returned %d, put-back after %v; want it killed (1) and the put-back at once", tc.name, v, took)
 		}
 	}
+}
+
+// goWrite runs q on db in the background; answer waits for its error.
+func goWrite(ctx context.Context, db *sql.DB, q string) func() string {
+	done := make(chan error, 1)
+	go func() {
+		_, err := db.ExecContext(ctx, q)
+		done <- err
+	}()
+	return func() string { return fmt.Sprintf("%v", <-done) }
+}
+
+// ownSessionChild runs q in a process of its own (TestOwnSessionChild):
+// as the agent does (boundedExec) or as root's CLI does (LiftedCLI), on an
+// untagged session; answer waits for the child's last line.
+func ownSessionChild(t *testing.T, as string, inst *testmysql.Instance, lock, q string) func() string {
+	t.Helper()
+	cfg, err := gomysql.ParseDSN(inst.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnectionAttributes = ""
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOwnSessionChild$", "-test.v")
+	cmd.Env = append(os.Environ(), "DBP_OWN_CHILD="+as, "DBP_OWN_DSN="+cfg.FormatDSN(), "DBP_OWN_LOCK="+lock, "DBP_OWN_Q="+q)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan string, 1)
+	go func() {
+		last := ""
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			if strings.HasPrefix(sc.Text(), "DONE ") {
+				last = sc.Text()
+			}
+		}
+		cmd.Wait()
+		done <- last
+	}()
+	return func() string { return <-done }
+}
+
+// TestOwnSessionChild is the other process of
+// TestPutBackSparesTheOtherProcessSessions; it does nothing on its own.
+func TestOwnSessionChild(t *testing.T) {
+	as := os.Getenv("DBP_OWN_CHILD")
+	if as == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	db, err := sql.Open("mysql", os.Getenv("DBP_OWN_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	lock, q := os.Getenv("DBP_OWN_LOCK"), os.Getenv("DBP_OWN_Q")
+	switch as {
+	case "agent":
+		mysql.NewLiftGate(lock) // the driver's gate: its directory is the registry's
+		err = mysql.BoundedExec(ctx, c, nil, q, 20*time.Second, nil)
+	case "cli":
+		// The CLI tries the lift lock first (held here by the test's lift).
+		if release, lerr := mysql.AcquireLiftLock(lock); lerr == nil {
+			release()
+		}
+		err = mysql.LiftedCLI(ctx, db, c, func() bool { return false }, func(string, string, ...any) {},
+			func(ctx context.Context, c *sql.Conn) error {
+				_, err := c.ExecContext(ctx, q)
+				return err
+			})
+	}
+	fmt.Printf("DONE %v\n", err)
 }

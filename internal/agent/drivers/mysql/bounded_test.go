@@ -160,8 +160,8 @@ func (c *bConn) QueryContext(_ context.Context, q string, args []driver.NamedVal
 	}
 	f.log = append(f.log, "c"+strconv.FormatInt(c.id, 10)+" "+q)
 	switch {
-	case q == "SELECT CONNECTION_ID()":
-		return &fakeRows{cols: []string{"id"}, rows: [][]driver.Value{{c.id}}}, nil
+	case q == mysql.OwnIDQuery:
+		return &fakeRows{cols: []string{"id", "uuid", "boot"}, rows: [][]driver.Value{{c.id, "fake-uuid", int64(1000)}}}, nil
 	case strings.HasPrefix(q, "SELECT COMMAND FROM information_schema.PROCESSLIST"):
 		target := args[0].Value.(int64)
 		f.polls[target]++
@@ -280,7 +280,7 @@ func TestBoundedExecSetsLockWaitTimeoutFirst(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := r.f.of(r.stmt)
-			wantLog := []string{"SET SESSION lock_wait_timeout = " + want.n, "SELECT CONNECTION_ID()", bStmt}
+			wantLog := []string{"SET SESSION lock_wait_timeout = " + want.n, mysql.OwnIDQuery, bStmt}
 			if !slices.Equal(got, wantLog) {
 				t.Errorf("statement connection log = %q, want %q", got, wantLog)
 			}

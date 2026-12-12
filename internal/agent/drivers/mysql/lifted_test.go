@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -34,10 +35,11 @@ type fakeSess struct {
 	blocks                 bool // keeps a put-back waiting while it stands
 	killable               bool // KILL QUERY ends it (false: it rolls back, stays)
 	retakeAfterKill        int  // a backup holder that takes the lock again this often
-	program                string
-	trusted                bool // root, or the reading session's account
 	killedQuery, killedCon int
 }
+
+// fakeRun is the fake server's run (server_uuid, start second).
+var fakeRun = serverRun{uuid: "fake-uuid", boot: 1000}
 
 // liftFake is the server.
 type liftFake struct {
@@ -157,7 +159,7 @@ func (c *liftFakeConn) ExecContext(ctx context.Context, q string, _ []driver.Nam
 			s.killedQuery++
 			if s.killable {
 				delete(f.sessions, id)
-			} else {
+			} else if s.command != "Sleep" { // an idle session has no statement to end
 				s.command = "Killed"
 			}
 		} else {
@@ -231,8 +233,8 @@ func (c *liftFakeConn) QueryContext(_ context.Context, q string, args []driver.N
 	defer f.mu.Unlock()
 	f.record(c.id, q)
 	switch {
-	case q == "SELECT CONNECTION_ID()":
-		return one(int64(c.id)), nil
+	case q == ownIDQuery:
+		return one(int64(c.id), fakeRun.uuid, fakeRun.boot), nil
 	case q == "SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only":
 		return one(b2i(f.ro), b2i(f.sro)), nil
 	case q == "SELECT @@GLOBAL.super_read_only":
@@ -262,12 +264,8 @@ func (c *liftFakeConn) QueryContext(_ context.Context, q string, args []driver.N
 		r := &liftFakeRows{cols: make([]string, 13)}
 		for _, s := range f.sessions {
 			row := func(obj, lt, st string) {
-				trusted := int64(0)
-				if s.trusted {
-					trusted = 1
-				}
 				r.rows = append(r.rows, []driver.Value{int64(s.id), s.typ, s.name, obj, lt, st, s.user, s.host + ":4000", s.command, s.state, s.info,
-					s.program, trusted})
+					fakeRun.uuid, fakeRun.boot})
 			}
 			if s.writer {
 				st := "GRANTED"
@@ -404,6 +402,7 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 		maxPutBackRounds = 3 // a put-back that never lands fails the test, not hangs it
 		f := newLiftFake(true, true)
 		env, _ := liftEnvFake(t, f, placeOrdinary)
+		dir := filepath.Dir(env.gate.path)
 		err := liftedWrite(ctx, env, liftLoad, func(context.Context, *sql.Conn) error {
 			// Writers that came in through the window, and the excluded ones.
 			f.add(&fakeSess{id: 501, writer: true, blocks: true, killable: true, user: "root", host: "localhost", info: "ALTER TABLE x"})
@@ -411,13 +410,22 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 			f.add(&fakeSess{id: 503, writer: true, typ: "BACKGROUND", user: "", host: "", info: ""})
 			f.add(&fakeSess{id: 504, writer: true, name: "thread/sql/replica_sql", user: "system user", host: ""})
 			f.add(&fakeSess{id: 505, holdsBackup: true, user: "backup", host: "10.0.0.9", info: "LOCK INSTANCE FOR BACKUP"})
-			// The other process's own session (root's CLI, or the agent):
-			// tagged, under root or the reading account. An application
-			// that claims the tag under its own account is not spared.
-			f.add(&fakeSess{id: 506, writer: true, killable: true, user: "root", host: "localhost", info: "DROP DATABASE x",
-				program: "dbpanel-agent", trusted: true})
-			f.add(&fakeSess{id: 507, writer: true, killable: true, user: "app", host: "10.0.0.5", info: "insert into t",
-				program: "dbpanel-agent"})
+			// A session that sets the agent's program_name itself, under
+			// root or any account, is not spared: the mark decides nothing.
+			f.add(&fakeSess{id: 506, writer: true, killable: true, user: "root", host: "localhost", info: "DROP DATABASE x"})
+			f.add(&fakeSess{id: 507, writer: true, killable: true, user: "app", host: "10.0.0.5", info: "insert into t"})
+			// The other process's own sessions (root's CLI, or the agent)
+			// are its registry file's ids for this server run: 508 spared;
+			// 509 is named for an earlier run, 510 in a file others can
+			// read, 511 in a file named for a run of another server.
+			f.add(&fakeSess{id: 508, writer: true, killable: true, user: "root", host: "localhost", info: "DROP DATABASE y"})
+			f.add(&fakeSess{id: 509, writer: true, killable: true, user: "root", host: "localhost", info: "DROP DATABASE z"})
+			f.add(&fakeSess{id: 510, writer: true, killable: true, user: "root", host: "localhost", info: "DROP DATABASE w"})
+			f.add(&fakeSess{id: 511, writer: true, killable: true, user: "root", host: "localhost", info: "DROP DATABASE v"})
+			writeRegistry(t, dir, "own-sessions.999999901", 0o600, fmt.Sprintf("508 %s %d\n509 %s %d\n", fakeRun.uuid, fakeRun.boot+1,
+				fakeRun.uuid, fakeRun.boot-3600))
+			writeRegistry(t, dir, "own-sessions.999999902", 0o644, fmt.Sprintf("510 %s %d\n", fakeRun.uuid, fakeRun.boot))
+			writeRegistry(t, dir, "own-sessions.999999903", 0o600, fmt.Sprintf("511 other-uuid %d\n", fakeRun.boot))
 			return nil
 		})
 		if err != nil {
@@ -431,12 +439,12 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 		if gap := f.at[k].Sub(f.at[pb]); gap < 80*time.Millisecond {
 			t.Fatalf("first kill %v after the put-back, want about one 100 ms period", gap)
 		}
-		for _, id := range []string{"501", "502", "507"} {
+		for _, id := range []string{"501", "502", "506", "507", "509", "510", "511"} {
 			if f.count("KILL QUERY "+id) == 0 {
 				t.Errorf("writer %s not killed: %q", id, f.stmts())
 			}
 		}
-		for _, id := range []string{"503", "504", "505", "506"} {
+		for _, id := range []string{"503", "504", "505", "508"} {
 			if f.count("KILL QUERY "+id)+f.count("KILL "+id) != 0 {
 				t.Errorf("excluded session %s killed: %q", id, f.stmts())
 			}
@@ -475,6 +483,33 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 		}
 		if f.count("KILL 6") != 0 {
 			t.Fatal("escalation on an ordinary server")
+		}
+	})
+
+	t.Run("an idle session holding table locks: named as such in P425", func(t *testing.T) {
+		shortRounds(t)
+		maxPutBackRounds = 2
+		f := newLiftFake(true, true)
+		env, _ := liftEnvFake(t, f, placeOrdinary)
+		err := liftedWrite(ctx, env, liftLoad, func(context.Context, *sql.Conn) error {
+			// LOCK TABLES ... WRITE, then nothing: GLOBAL IX held between
+			// statements (Sleep), no statement text; KILL QUERY does not
+			// end it.
+			f.add(&fakeSess{id: 603, writer: true, blocks: true, command: "Sleep", user: "app", host: "10.0.0.5"})
+			return nil
+		})
+		var pe *putBackPendingError
+		if !errors.As(err, &pe) {
+			t.Fatalf("err = %v, want P425: %q", err, f.stmts())
+		}
+		if want := "sambungan id 603 (app@10.0.0.5), -, diam, memegang kunci tabel"; !strings.Contains(err.Error(), want) {
+			t.Errorf("P425 lacks %q:\n%s", want, err)
+		}
+		if !strings.Contains(err.Error(), actionWaited) {
+			t.Errorf("P425 lacks the waited sentence:\n%s", err)
+		}
+		if n := f.count("KILL 603"); n != 0 {
+			t.Errorf("the idle session's connection was killed %d times: %q", n, f.stmts())
 		}
 	})
 
@@ -717,5 +752,18 @@ func TestP426Sentences(t *testing.T) {
 	}
 	if !strings.Contains(with, textPutBackCLIAgent) || strings.Contains(without, textPutBackCLIAgent) {
 		t.Errorf("agent sentence: with a lock file %q, without %q", with, without)
+	}
+}
+
+// writeRegistry writes an own-session registry file as another process
+// would.
+func writeRegistry(t *testing.T, dir, name string, mode os.FileMode, data string) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(data), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, mode); err != nil {
+		t.Fatal(err)
 	}
 }

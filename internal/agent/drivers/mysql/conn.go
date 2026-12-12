@@ -25,7 +25,9 @@ const maxOpenConns = 4
 // session the agent opens, so the connection list can tell its own sessions
 // from a person using the same account. The mysql, mysqldump and mysqlbinlog
 // child processes are not tagged (the 8.0 clients have no attribute
-// option): their sessions count as sessions of the admin account.
+// option): their sessions count as sessions of the admin account. Any
+// client can set it: the put-back's kill set never reads it (own sessions
+// are known by the registry in own_sessions.go).
 const agentProgramName = "dbpanel-agent"
 
 // tagAgent marks the sessions opened with c as the agent's.

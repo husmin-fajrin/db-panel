@@ -110,6 +110,8 @@ func openLiftLock(path string, replace bool) (*os.File, error) {
 	if opened, err := root.Stat("."); err != nil || !os.SameFile(opened, dirInfo) {
 		return nil, fmt.Errorf("direktori kunci %s berubah selagi dibuka", dir)
 	}
+	// The own-session registry is kept beside the lift lock.
+	ownSessions.addDir(dir)
 
 	const flags = os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK | syscall.O_CLOEXEC
 	for range 3 {
@@ -262,7 +264,12 @@ type liftGate struct {
 	sends atomic.Int64
 }
 
-func newLiftGate(path string) *liftGate { return &liftGate{path: path} }
+func newLiftGate(path string) *liftGate {
+	if path != "" {
+		ownSessions.addDir(filepath.Dir(path))
+	}
+	return &liftGate{path: path}
+}
 
 // liftHold is one opener's lift; end or abandon ends it, once.
 type liftHold struct {
@@ -270,13 +277,15 @@ type liftHold struct {
 	ctx     context.Context
 	conn    *sql.Conn
 	ownConn bool // conn is the hold's own (closed at its end)
-	logf    func(level, format string, args ...any)
-	superOn bool
-	first   bool      // this hold's begin took the lock (first opener)
-	mark    *loadMark // cleared after the hold ends (liftReadOnly)
-	done    bool      // guarded by g.mu
-	env     liftEnv
-	kind    liftKind
+	// unregister takes conn out of the own-session registry (nil: not in it).
+	unregister func()
+	logf       func(level, format string, args ...any)
+	superOn    bool
+	first      bool      // this hold's begin took the lock (first opener)
+	mark       *loadMark // cleared after the hold ends (liftReadOnly)
+	done       bool      // guarded by g.mu
+	env        liftEnv
+	kind       liftKind
 }
 
 // begin lifts read-only for one opener (liftedWrite's steps 1 to 4, kind
@@ -404,6 +413,11 @@ func (h *liftHold) finish(restore bool) error {
 		return nil
 	}
 	h.done = true
+	if h.unregister != nil {
+		// After the put-back: a statement of the job still running on a
+		// session the caller keeps (the CLI's) stays its own meanwhile.
+		defer h.unregister()
+	}
 	if h.ownConn {
 		// The put-back runs on sessions of its own: the lift's goes back
 		// first (a pool of one connection has no other).

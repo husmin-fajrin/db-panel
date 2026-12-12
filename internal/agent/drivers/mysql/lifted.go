@@ -382,7 +382,10 @@ func (g *liftGate) beginEnv(ctx context.Context, env liftEnv, kind liftKind) (h 
 		}
 	}
 	g.sends.Add(1)
-	lerr := boundedExec(ctx, conn, env.admin, "SET GLOBAL super_read_only = OFF", liftWait(env.place), superSettle(env.admin, false))
+	// The lift's own session stays in the own-session registry while the
+	// hold lasts: the job's statements run on it (S5 step 2).
+	unregister, lerr := boundedExecKeep(ctx, conn, conn, env.admin, "SET GLOBAL super_read_only = OFF", liftWait(env.place),
+		superSettle(env.admin, false), true)
 	if lerr != nil {
 		var perr error
 		if first {
@@ -421,7 +424,8 @@ func (g *liftGate) beginEnv(ctx context.Context, env liftEnv, kind liftKind) (h 
 	if liftedHook != nil {
 		liftedHook(kind)
 	}
-	return &liftHold{g: g, ctx: ctx, conn: conn, ownConn: owned, logf: env.logf, superOn: g.superOn, first: first, env: env, kind: kind}, nil
+	return &liftHold{g: g, ctx: ctx, conn: conn, ownConn: owned, unregister: unregister, logf: env.logf, superOn: g.superOn, first: first,
+		env: env, kind: kind}, nil
 }
 
 // putBackStatements is the put-back of a lift; persistStatements the
@@ -779,20 +783,18 @@ type lockSession struct {
 	writer               bool // GLOBAL or COMMIT, INTENTION_EXCLUSIVE, GRANTED or PENDING
 	holdsBackup          bool // BACKUP LOCK granted, not as a DDL's intention
 	waitsBackup          bool // BACKUP LOCK pending, or its state says so
-	// tagged: the session's program_name connection attribute is the
-	// agent's (DSN tags every session the agent and root's CLI open), and
-	// its account is root or the account of the session that reads it; an
-	// application cannot claim the mark under its own account.
-	tagged bool
+	// own: the agent's or root CLI's own session, by its id in the
+	// registry (own_sessions.go) for this run of the server; self: this
+	// process's (never named as a blocker: its statements are the lift's
+	// own work and the put-back).
+	own, self bool
 }
 
 // lockSessionsQuery joins the metadata locks to their threads.
 const lockSessionsQuery = `SELECT t.PROCESSLIST_ID, IFNULL(t.TYPE, ''), IFNULL(t.NAME, ''), l.OBJECT_TYPE, l.LOCK_TYPE, l.LOCK_STATUS,
 	IFNULL(t.PROCESSLIST_USER, ''), IFNULL(t.PROCESSLIST_HOST, ''), IFNULL(t.PROCESSLIST_COMMAND, ''), IFNULL(t.PROCESSLIST_STATE, ''),
 	IFNULL(LEFT(t.PROCESSLIST_INFO, 64), ''),
-	IFNULL((SELECT a.ATTR_VALUE FROM performance_schema.session_connect_attrs a
-		WHERE a.PROCESSLIST_ID = t.PROCESSLIST_ID AND a.ATTR_NAME = 'program_name' LIMIT 1), ''),
-	IFNULL(t.PROCESSLIST_USER = 'root' OR t.PROCESSLIST_USER = SUBSTRING_INDEX(CURRENT_USER(), '@', 1), 0)
+	` + serverRunCols + `
 	FROM performance_schema.metadata_locks l JOIN performance_schema.threads t ON t.THREAD_ID = l.OWNER_THREAD_ID
 	WHERE l.OBJECT_TYPE IN ('GLOBAL', 'COMMIT', 'BACKUP LOCK') AND t.PROCESSLIST_ID IS NOT NULL`
 
@@ -807,15 +809,19 @@ func lockSessions(ctx context.Context, admin *adminSession) ([]*lockSession, err
 		}
 		defer rows.Close()
 		by := map[uint64]*lockSession{}
+		var own ownSet
 		for rows.Next() {
 			var s lockSession
-			var obj, ltype, status, program string
-			var trusted bool
+			var obj, ltype, status string
+			var run serverRun
 			if err := rows.Scan(&s.id, &s.typ, &s.name, &obj, &ltype, &status, &s.user, &s.host, &s.command, &s.state, &s.info,
-				&program, &trusted); err != nil {
+				&run.uuid, &run.boot); err != nil {
 				return err
 			}
-			s.tagged = program == agentProgramName && trusted
+			if own == nil {
+				own = ownSessions.snapshot()
+			}
+			s.own, s.self = own.has(s.id, run)
 			cur := by[s.id]
 			if cur == nil {
 				cur = &s
@@ -840,11 +846,11 @@ func lockSessions(ctx context.Context, admin *adminSession) ([]*lockSession, err
 }
 
 // excluded reports whether s is on the exclusion list of S5 step 2, exactly:
-// the agent's or CLI's own sessions (this process's, and the other's by
-// their tag), background threads, replication channel threads, and the
-// backup lock holder's session.
+// the agent's or CLI's own sessions (by connection id in the registry, this
+// process's and the other's), background threads, replication channel
+// threads, and the backup lock holder's session.
 func (s *lockSession) excluded() bool {
-	return ownSessions.has(s.id) || s.tagged || strings.EqualFold(s.typ, "BACKGROUND") || replicationThread(s.name) || s.holdsBackup
+	return s.own || strings.EqualFold(s.typ, "BACKGROUND") || replicationThread(s.name) || s.holdsBackup
 }
 
 // replicationThread reports whether a thread name is a replication
@@ -892,7 +898,7 @@ func readBlockers(ctx context.Context, admin *adminSession, killed map[uint64]bo
 	var out []blocker
 	waiting := false
 	for _, s := range ss {
-		if !s.writer || ownSessions.has(s.id) || s.holdsBackup {
+		if !s.writer || s.self || s.holdsBackup {
 			continue
 		}
 		// An idle session (Sleep) holds its lock between statements: KILL
@@ -905,6 +911,8 @@ func readBlockers(ctx context.Context, admin *adminSession, killed map[uint64]bo
 		case s.waitsBackup:
 			b.State = stateWaitsBackup
 			waiting = true
+		case idle:
+			b.State = stateIdleTableLock
 		}
 		out = append(out, b)
 	}
@@ -953,35 +961,6 @@ func printableWord(s string) string {
 		return "-"
 	}
 	return b.String()
-}
-
-// ownSessions are the connection ids of this process's own sessions while
-// they run a statement that can queue (boundedExec): never killed by S5.
-var ownSessions = &idSet{ids: map[uint64]int{}}
-
-type idSet struct {
-	mu  sync.Mutex
-	ids map[uint64]int
-}
-
-func (s *idSet) add(id uint64) {
-	s.mu.Lock()
-	s.ids[id]++
-	s.mu.Unlock()
-}
-
-func (s *idSet) remove(id uint64) {
-	s.mu.Lock()
-	if s.ids[id]--; s.ids[id] <= 0 {
-		delete(s.ids, id)
-	}
-	s.mu.Unlock()
-}
-
-func (s *idSet) has(id uint64) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.ids[id] > 0
 }
 
 // The pending put-back record (Mn-3), in the lift lock file.

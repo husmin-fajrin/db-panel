@@ -280,8 +280,8 @@ func (c *fakeConn) QueryContext(_ context.Context, q string, _ []driver.NamedVal
 		return 0
 	}
 	switch {
-	case q == "SELECT CONNECTION_ID()":
-		return &fakeRows{cols: []string{"id"}, rows: [][]driver.Value{{int64(100)}}}, nil
+	case q == mysql.OwnIDQuery:
+		return &fakeRows{cols: []string{"id", "uuid", "boot"}, rows: [][]driver.Value{{int64(100), "fake-uuid", int64(1000)}}}, nil
 	case strings.HasPrefix(q, "SELECT COUNT(*) FROM mysql."):
 		n := 0
 		if strings.HasPrefix(q, "SELECT COUNT(*) FROM mysql.db ") {
