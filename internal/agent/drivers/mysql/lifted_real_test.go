@@ -2,10 +2,12 @@ package mysql_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -162,5 +164,160 @@ func TestAgentCommandFailsWithP425AfterFirstRound(t *testing.T) {
 	}
 	if !pollLift(ctx, func() bool { p, _ := d.LiftStatus(); return p == "" }) {
 		t.Error("status not cleared after 1 1")
+	}
+}
+
+// TestStatusPutBackPending: mysql.status and the health snapshot carry P425
+// while a put-back is pending, and nothing once 1 1 is back.
+func TestStatusPutBackPending(t *testing.T) {
+	ctx := innerDeadline(t, 3*time.Minute)
+	inst, db, _, _ := liftedServer(t, "1 0")
+	execAll(t, db, "CREATE DATABASE IF NOT EXISTS st", "CREATE TABLE IF NOT EXISTS st.t (v INT)", "SET GLOBAL super_read_only = ON")
+	reg := commands.NewRegistry()
+	d := &mysql.Driver{Host: inst.Host(), PinDir: pinDir(t, "replica", "127.0.0.1:3306"), LiftLock: lockPath(t),
+		SeenPath: filepath.Join(t.TempDir(), "replicas-seen"), SalvageDir: filepath.Join(t.TempDir(), "salvage")}
+	d.Register(reg)
+	r := &pinRig{t: t, reg: reg, d: d}
+	holder, err := rootDB(t, inst).Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	defer mysql.SetLiftedHook(func(string) {
+		if _, err := holder.ExecContext(ctx, "LOCK TABLES st.t WRITE"); err != nil {
+			t.Errorf("LOCK TABLES in the lift window: %v", err)
+		}
+	})()
+	status := func() proto.MySQLStatus {
+		t.Helper()
+		resp := r.dispatch("mysql.status", nil)
+		if !resp.OK {
+			t.Fatalf("mysql.status = %+v", resp.Error)
+		}
+		var st proto.MySQLStatus
+		if err := json.Unmarshal(resp.Result, &st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	if st := status(); st.PutBackPending != "" || st.LiftEscalated != "" {
+		t.Fatalf("status before any lift = %q %q, want empty", st.PutBackPending, st.LiftEscalated)
+	}
+	r.dispatch("mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: "rahasia-st"})
+	st := status()
+	t.Logf("status while pending: %q", st.PutBackPending)
+	if !strings.Contains(st.PutBackPending, "belum terpasang lagi") || !strings.Contains(st.PutBackPending, "sambungan id") {
+		t.Errorf("PutBackPending = %q, want P425 naming the blocker", st.PutBackPending)
+	}
+	if snap := d.Snapshot(ctx); snap.PutBackPending != st.PutBackPending {
+		t.Errorf("snapshot PutBackPending = %q, want the status's", snap.PutBackPending)
+	}
+	if _, err := holder.ExecContext(ctx, "UNLOCK TABLES"); err != nil {
+		t.Fatal(err)
+	}
+	if !pollLift(ctx, func() bool { return flags(t, db) == "1 1" }) {
+		t.Fatal("not back at 1 1")
+	}
+	if !pollLift(ctx, func() bool { return status().PutBackPending == "" }) {
+		t.Error("PutBackPending not cleared at 1 1")
+	}
+}
+
+// TestRebuildEndWaitsBackupLockThenP428 (Mn-2, 10 min shortened by a seam):
+// at rebuild end, dbp-nobody waits while a backup lock is visible (S4: no
+// GRANT is sent behind it) and is retried; past the bound the job fails
+// with P428 naming the holder. Released in time, the marker is written.
+func TestRebuildEndWaitsBackupLockThenP428(t *testing.T) {
+	ctx := innerDeadline(t, 3*time.Minute)
+	r := cmStart(t)
+	execAll(t, r.admin, "SET GLOBAL super_read_only = ON")
+	defer mysql.SetRebuildNobodyBounds(300*time.Millisecond, 2*time.Second)()
+	markers := func() int {
+		var n int
+		if err := r.admin.QueryRow("SELECT COUNT(*) FROM mysql.db WHERE Db LIKE 'dbp-%'").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	g := mysql.NewLiftGate(lockPath(t))
+	log := &liftLog{}
+
+	b := r.holdBackup(t)
+	start := time.Now()
+	err := mysql.MarkNobodyAtRebuildEnd(ctx, r.admin, g, log.logf)
+	took := time.Since(start)
+	t.Logf("backup lock held throughout: %v after %v", err, took.Round(time.Millisecond))
+	want := "sambungan id " + strconv.FormatUint(b.id, 10)
+	if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "Ulangi dari tahap ini") {
+		t.Fatalf("err = %v, want P428 naming %s", err, want)
+	}
+	if took < 2*time.Second || took > 10*time.Second {
+		t.Errorf("gave up after %v, want the 2 s bound", took)
+	}
+	if n := markers(); n != 0 {
+		t.Errorf("%d marker rows written behind the backup lock", n)
+	}
+	if got := flags(t, r.admin); got != "1 1" {
+		t.Errorf("flags = %s, want 1 1 (nothing lifted)", got)
+	}
+	if procs := cmProc(t, r.admin); strings.Contains(procs, "GRANT") {
+		t.Errorf("a GRANT is queued behind the backup lock: %s", procs)
+	}
+
+	// Released within the bound: the next try writes the marker.
+	time.AfterFunc(700*time.Millisecond, func() { b.conn.ExecContext(context.Background(), "UNLOCK INSTANCE") })
+	if err := mysql.MarkNobodyAtRebuildEnd(ctx, r.admin, g, log.logf); err != nil {
+		t.Fatalf("with the backup lock released in time: %v", err)
+	}
+	if n := markers(); n == 0 {
+		t.Error("dbp-nobody not written after the backup lock went")
+	}
+	if got := flags(t, r.admin); got != "1 1" {
+		t.Errorf("flags after the marker = %s, want 1 1", got)
+	}
+}
+
+// TestQuarantineNobodyWaitsOnBackupLock: on a quarantined server whose
+// lock marker must become dbp-nobody, a visible backup lock makes the
+// guard wait (S4): no lift, no GRANT queued behind the lock, the round
+// only logs; the next round after the lock went writes dbp-nobody.
+func TestQuarantineNobodyWaitsOnBackupLock(t *testing.T) {
+	ctx := innerDeadline(t, 3*time.Minute)
+	r, ml := quarantinedWithLockMarker(t)
+	holder, err := r.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if _, err := holder.ExecContext(ctx, "LOCK INSTANCE FOR BACKUP"); err != nil {
+		t.Fatal(err)
+	}
+	before := ml.n()
+	start := time.Now()
+	err = r.d.GuardTick(ctx, time.Now())
+	took := time.Since(start)
+	t.Logf("guard round with the backup lock held: %v after %v; marker calls %+v", err, took.Round(time.Millisecond), ml.all()[before:])
+	if took > 5*time.Second {
+		t.Errorf("guard round took %v behind the backup lock", took)
+	}
+	if procs := cmProc(t, r.db); strings.Contains(procs, "GRANT") || strings.Contains(procs, "super_read_only") {
+		t.Errorf("a statement is queued behind the backup lock: %s", procs)
+	}
+	if sro, ro := readOnly(t, r.db); !sro || !ro {
+		t.Errorf("flags after the round: super_read_only=%v read_only=%v, want ON ON", sro, ro)
+	}
+	if m, err := mysql.ReadOwnMarker(ctx, r.db); err != nil || m.Kind == mysql.MarkerNobody {
+		t.Errorf("marker after the round = %v (%v), want the old one kept while the backup lock stands", m, err)
+	}
+	if _, err := holder.ExecContext(ctx, "UNLOCK INSTANCE"); err != nil {
+		t.Fatal(err)
+	}
+	// The next try comes after the guard's back-off.
+	if err := r.d.GuardTick(ctx, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	wantMarker(t, r.db, "after the backup lock went", int(mysql.MarkerNobody))
+	if sro, ro := readOnly(t, r.db); !sro || !ro {
+		t.Errorf("flags after nobody: super_read_only=%v read_only=%v, want ON ON", sro, ro)
 	}
 }

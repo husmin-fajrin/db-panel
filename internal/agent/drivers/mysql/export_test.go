@@ -1526,3 +1526,15 @@ func SetLiftedHook(f func(kind string)) (restore func()) {
 	}
 	return func() { liftedHook = old }
 }
+
+// MarkNobodyAtRebuildEnd is markNobodyAtRebuildEnd.
+func MarkNobodyAtRebuildEnd(ctx context.Context, db *sql.DB, g *LiftGate, logf func(level, format string, args ...any)) error {
+	return markNobodyAtRebuildEnd(ctx, db, g, logf)
+}
+
+// SetRebuildNobodyBounds shortens Mn-2's retry period and bound.
+func SetRebuildNobodyBounds(every, total time.Duration) (restore func()) {
+	oe, of := rebuildNobodyEveryV, rebuildNobodyForV
+	rebuildNobodyEveryV, rebuildNobodyForV = every, total
+	return func() { rebuildNobodyEveryV, rebuildNobodyForV = oe, of }
+}
