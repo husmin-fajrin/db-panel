@@ -151,11 +151,18 @@ func (d *Driver) markerRuleFor(p proto.PromoteParams) (markerRule, Promoting, er
 	return ruleFirstOpening, Promoting{}, nil
 }
 
+// legacyMarkerGloss is the gloss of a lock for this server in the 62-character
+// form. Until agents write the -u form every lock is the 62-character one, so
+// "versi lama" would be false and the gloss stays "kunci untuk server ini"
+// (R243). Task 15 flips it to "kunci versi lama untuk server ini" in this one
+// place, when -u starts being written.
+const legacyMarkerGloss = "kunci untuk server ini"
+
 // markerDescr is a marker as P304, P306, P307, P309 and P324 name it (P399).
 // A marker that names no server (dbp-nobody, or none at all) reads "tidak satu
 // server pun"; the nonce and the start time never appear. A lock for this
-// server reads "kunci untuk server ini" in the -u form and "kunci versi lama
-// untuk server ini" in the 62-character form.
+// server reads "kunci untuk server ini" in the -u form and legacyMarkerGloss
+// in the 62-character form.
 func markerDescr(m promoteMarker, selfUUID string) string {
 	switch {
 	case m.Kind != markerLock:
@@ -163,7 +170,7 @@ func markerDescr(m promoteMarker, selfUUID string) string {
 	case m.UUID == markerUUID(selfUUID) && m.Lease:
 		return "kunci untuk server ini"
 	case m.UUID == markerUUID(selfUUID):
-		return "kunci versi lama untuk server ini"
+		return legacyMarkerGloss
 	}
 	return "kunci untuk server lain (server_uuid " + m.UUID + ")"
 }

@@ -306,36 +306,43 @@ func openClaim(ctx context.Context, old proto.PeerCred) (*claimSession, error) {
 // be read as free are "not free"; a statement that fails ends the wait with
 // its error (the session is gone). lastHolder is the connection id
 // IS_USED_LOCK named at the last poll that found it held (0 when none did).
-// At the end of the budget the error is errLeaseHeld.
+// The budget bounds the whole wait, statements included; at its end the
+// error is errLeaseHeld.
 func (c *claimSession) WaitLeaseFree(ctx context.Context, lease string, every, budget time.Duration) (lastHolder uint64, err error) {
 	if !leaseNameRe.MatchString(lease) {
 		return 0, errBadLockName
 	}
-	timer := time.NewTimer(budget)
-	defer timer.Stop()
+	// The budget is a real bound: every statement runs under a context that
+	// ends with it, so a slow-answering old master cannot stretch the wait to
+	// the connection's own read timeout per statement.
+	bctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	out := func(err error) (uint64, error) {
+		if ctx.Err() == nil && bctx.Err() != nil {
+			return lastHolder, errLeaseHeld
+		}
+		return lastHolder, err
+	}
 	for {
-		free, err := lockFree(ctx, c.conn, lease)
+		free, err := lockFree(bctx, c.conn, lease)
 		if err != nil {
-			return lastHolder, err
+			return out(err)
 		}
 		if free {
 			return lastHolder, nil
 		}
-		id, held, err := lockHolder(ctx, c.conn, lease)
+		id, held, err := lockHolder(bctx, c.conn, lease)
 		if err != nil {
-			return lastHolder, err
+			return out(err)
 		}
 		if held {
 			lastHolder = id
 		}
 		wait := time.NewTimer(every)
 		select {
-		case <-ctx.Done():
+		case <-bctx.Done():
 			wait.Stop()
-			return lastHolder, ctx.Err()
-		case <-timer.C:
-			wait.Stop()
-			return lastHolder, errLeaseHeld
+			return out(bctx.Err())
 		case <-wait.C:
 		}
 	}

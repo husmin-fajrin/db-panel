@@ -96,16 +96,21 @@ func TestLegacyRegexRejectsU(t *testing.T) {
 	}
 }
 
-// TestMarkerDescrGlossP399: the glosses of P399.
+// TestMarkerDescrGlossP399: the glosses of P399. The 62-character form keeps
+// today's gloss until Task 15 flips mysql legacyMarkerGloss to "kunci versi
+// lama untuk server ini" (R243); the test pins today's words and the constant.
 func TestMarkerDescrGlossP399(t *testing.T) {
 	self := "01234567-89ab-cdef-0123-456789abcdef"
 	other := "fedcba9876543210fedcba9876543210"
+	if mysql.LegacyMarkerGloss != "kunci untuk server ini" {
+		t.Errorf("LegacyMarkerGloss = %q; until Task 15 it is today's gloss", mysql.LegacyMarkerGloss)
+	}
 	for _, c := range []struct {
 		m    mysql.PromoteMarker
 		want string
 	}{
 		{mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: testUUID, Nonce: testNonce, Boot: 1, Lease: true}, "kunci untuk server ini"},
-		{mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: testUUID, Nonce: testNonce, Boot: 1}, "kunci versi lama untuk server ini"},
+		{mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: testUUID, Nonce: testNonce, Boot: 1}, mysql.LegacyMarkerGloss},
 		{mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: other, Nonce: testNonce, Boot: 1, Lease: true}, "kunci untuk server lain (server_uuid " + other + ")"},
 		{mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: other, Nonce: testNonce, Boot: 1}, "kunci untuk server lain (server_uuid " + other + ")"},
 		{mysql.PromoteMarker{Kind: mysql.MarkerNobody}, "tidak satu server pun"},
@@ -124,6 +129,7 @@ type lkFake struct {
 	stmts  []string
 	args   [][]driver.Value
 	answer func(q string, args []driver.Value) ([]driver.Value, error)
+	delay  time.Duration // each statement takes this long unless its context ends first
 }
 
 type lkConnector struct{ f *lkFake }
@@ -136,7 +142,7 @@ type lkConn struct{ f *lkFake }
 func (c *lkConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unsupported") }
 func (c *lkConn) Close() error                        { return nil }
 func (c *lkConn) Begin() (driver.Tx, error)           { return nil, errors.New("unsupported") }
-func (c *lkConn) QueryContext(_ context.Context, q string, nv []driver.NamedValue) (driver.Rows, error) {
+func (c *lkConn) QueryContext(ctx context.Context, q string, nv []driver.NamedValue) (driver.Rows, error) {
 	args := make([]driver.Value, len(nv))
 	for i, a := range nv {
 		args[i] = a.Value
@@ -145,6 +151,13 @@ func (c *lkConn) QueryContext(_ context.Context, q string, nv []driver.NamedValu
 	c.f.stmts = append(c.f.stmts, q)
 	c.f.args = append(c.f.args, args)
 	c.f.mu.Unlock()
+	if c.f.delay > 0 {
+		select {
+		case <-time.After(c.f.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	row, err := c.f.answer(q, args)
 	if err != nil {
 		return nil, err
@@ -574,5 +587,29 @@ func TestRecheckBeforeOpenScripted(t *testing.T) {
 	}
 	if len(f.log()) != 0 {
 		t.Errorf("statements for a malformed input: %q", f.log())
+	}
+}
+
+// TestWaitLeaseFreeBudgetBoundsSlowStatements: an old master that answers each
+// statement slowly does not stretch the wait past its budget (R244).
+func TestWaitLeaseFreeBudgetBoundsSlowStatements(t *testing.T) {
+	lease := mysql.LeaseLockName(leaseNonce)
+	f := &lkFake{delay: 5 * time.Second, answer: func(string, []driver.Value) ([]driver.Value, error) {
+		return []driver.Value{int64(0)}, nil
+	}}
+	start := time.Now()
+	_, err := mysql.NewClaimOn(f.conn(t)).WaitLeaseFree(context.Background(), lease, 10*time.Millisecond, 300*time.Millisecond)
+	el := time.Since(start)
+	if !errors.Is(err, mysql.ErrLeaseHeld) {
+		t.Errorf("err = %v, want ErrLeaseHeld", err)
+	}
+	if el < 250*time.Millisecond || el > 2*time.Second {
+		t.Errorf("a 300ms budget took %v with 5s statements", el)
+	}
+	// The caller's own cancellation is still its own error, not "held".
+	cctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	if _, err := mysql.NewClaimOn(f.conn(t)).WaitLeaseFree(cctx, lease, 10*time.Millisecond, 10*time.Second); err == nil || errors.Is(err, mysql.ErrLeaseHeld) {
+		t.Errorf("cancelled caller: %v", err)
 	}
 }

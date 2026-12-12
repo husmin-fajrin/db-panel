@@ -74,7 +74,7 @@ const (
 // The agent's descriptions of a marker (markerDescr).
 const (
 	markerDescrNobody = "tidak satu server pun"
-	markerDescrSelf   = "kunci versi lama untuk server ini"
+	markerDescrSelf   = "kunci untuk server ini"
 )
 
 // markerDescrOther is the agent's description of a lock for the server with

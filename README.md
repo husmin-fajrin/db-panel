@@ -2688,8 +2688,8 @@ server ini, tetapi penerima replika server ini masih tersambung ke sana",
 dikunci untuk promote ini (tanda kuncinya menunjuk <tanda>)" (master lama
 terkunci, tetapi tanda kunci promote-nya bukan kunci promote yang dipegang
 catatan server ini: kuncinya sudah dibuka, master itu dikunci untuk server
-lain, atau dikunci lagi dengan kunci yang lebih baru; <tanda> adalah "tidak satu server pun", "kunci versi lama untuk server ini",
-"kunci untuk server ini" atau "kunci untuk server lain (server_uuid <kode>)"), atau "tidak menjawab dari
+lain, atau dikunci lagi dengan kunci yang lebih baru; <tanda> adalah "tidak satu server pun", "kunci untuk server ini"
+atau "kunci untuk server lain (server_uuid <kode>)"), atau "tidak menjawab dari
 server ini, dan server ini tidak punya kanal replikasi maupun catatan promote
 dari master itu". Baris log lain pada jalur ini: "server ini
 sudah bisa ditulis, tetapi super_read_only masih ON; pembukaan tulis

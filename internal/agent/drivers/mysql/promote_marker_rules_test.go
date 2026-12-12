@@ -323,16 +323,16 @@ func TestRecheckMarkerChangeP306(t *testing.T) {
 	}{
 		{"nobody", func(*promoteRig) mysql.PromoteMarker { return mysql.PromoteMarker{Kind: mysql.MarkerNobody} },
 			func(r *promoteRig) string {
-				return fmt.Sprintf(wantMarkerChanged, r.source, "kunci versi lama untuk server ini", "tidak satu server pun")
+				return fmt.Sprintf(wantMarkerChanged, r.source, "kunci untuk server ini", "tidak satu server pun")
 			}},
 		{"another server", func(*promoteRig) mysql.PromoteMarker { return ruleLock(ruleOtherUUID, "00000000000000f6", ruleBootAt) },
 			func(r *promoteRig) string {
-				return fmt.Sprintf(wantMarkerChanged, r.source, "kunci versi lama untuk server ini", "kunci untuk server lain (server_uuid "+ruleOtherUUID+")")
+				return fmt.Sprintf(wantMarkerChanged, r.source, "kunci untuk server ini", "kunci untuk server lain (server_uuid "+ruleOtherUUID+")")
 			}},
 		{"a new lock for this server", func(r *promoteRig) mysql.PromoteMarker {
 			return ruleLock(markerUUIDOf(r), "00000000000000a7", ruleBootAt)
 		}, func(r *promoteRig) string {
-			return fmt.Sprintf(wantMarkerChanged, r.source, "kunci versi lama untuk server ini", "kunci versi lama untuk server ini")
+			return fmt.Sprintf(wantMarkerChanged, r.source, "kunci untuk server ini", "kunci untuk server ini")
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

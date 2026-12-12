@@ -10,7 +10,10 @@ import (
 // Internals of the lease and claim primitives (promote_lease.go) and of the
 // -u marker form (promote_marker.go) that the external tests exercise.
 
-const ClaimLockName = claimLockName
+const (
+	ClaimLockName     = claimLockName
+	LegacyMarkerGloss = legacyMarkerGloss
+)
 
 var (
 	LockMarkerNameU = lockMarkerNameU
