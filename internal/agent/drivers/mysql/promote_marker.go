@@ -352,8 +352,10 @@ func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, l
 		if err := markerPreflight(ctx, conn); err != nil {
 			return err
 		}
-		h, err := g.begin(ctx, db, logf)
-		if err != nil {
+		// No new variable here (S6): the hold's end is joined into the
+		// named result.
+		var h *liftHold
+		if h, err = g.begin(ctx, db, logf); err != nil {
 			return err
 		}
 		defer func() {
@@ -516,8 +518,8 @@ func clearOrphanMarkerRows(ctx context.Context, db *sql.DB, g *liftGate, logf fu
 		return fmt.Errorf("baca super_read_only: %w", err)
 	}
 	if sro {
-		h, err := g.begin(ctx, db, logf)
-		if err != nil {
+		var h *liftHold // no new err here (S6)
+		if h, err = g.begin(ctx, db, logf); err != nil {
 			return err
 		}
 		defer func() {

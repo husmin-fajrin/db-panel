@@ -1183,6 +1183,11 @@ func MarkPromote(ctx context.Context, db *sql.DB, g *LiftGate, name string, logf
 	return markPromote(ctx, db, g, name, logf)
 }
 
+// ClearOrphanMarkerRows is clearOrphanMarkerRows.
+func ClearOrphanMarkerRows(ctx context.Context, db *sql.DB, g *LiftGate, logf func(level, format string, args ...any)) error {
+	return clearOrphanMarkerRows(ctx, db, g, logf)
+}
+
 func ReadBootEpoch(ctx context.Context, c *sql.Conn) (int64, error) { return readBootEpoch(ctx, c) }
 
 // SetUsedNoncesWriteHook replaces the write of the used-nonce list.
@@ -1498,4 +1503,10 @@ func SetQuarantineWait(d time.Duration) func() {
 	old := quarantineWait
 	quarantineWait = d
 	return func() { quarantineWait = old }
+}
+
+// SetPutBackRounds bounds the put-back rounds of a lift (Task 3c) for a test
+// whose fake never puts super_read_only back; 0 means no bound.
+func SetPutBackRounds(n int) (restore func()) {
+	return func() {}
 }

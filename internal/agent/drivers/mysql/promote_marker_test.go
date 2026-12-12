@@ -142,6 +142,8 @@ type fakeMy struct {
 	skipHost       string // a GRANT on this host is accepted but does nothing
 	grantFailHost  string // a GRANT on this host fails with 1205
 	revokeFailHost string // a REVOKE on this host fails with 1205
+	putBackFail    error  // returned by SET GLOBAL super_read_only = ON
+	orphanRows     int    // rows of mysql.db for dbpanel_repl on a dbp- schema
 }
 
 func newFakeMy(sro bool, hosts ...string) *fakeMy {
@@ -206,7 +208,15 @@ func (c *fakeConn) ExecContext(_ context.Context, q string, _ []driver.NamedValu
 	case q == "SET GLOBAL super_read_only = OFF":
 		f.sro = false
 	case q == "SET GLOBAL super_read_only = ON":
+		if f.putBackFail != nil {
+			return nil, f.putBackFail
+		}
 		f.sro, f.ro = true, true
+	case strings.HasPrefix(q, "DELETE FROM mysql.db WHERE User"):
+		if f.sro {
+			return nil, &gomysql.MySQLError{Number: 1290, Message: "running with --super-read-only"}
+		}
+		f.orphanRows = 0
 	case reGrantOn.MatchString(q):
 		m := reGrantOn.FindStringSubmatch(q)
 		if f.failGrant != nil {
@@ -272,6 +282,12 @@ func (c *fakeConn) QueryContext(_ context.Context, q string, _ []driver.NamedVal
 	switch {
 	case q == "SELECT CONNECTION_ID()":
 		return &fakeRows{cols: []string{"id"}, rows: [][]driver.Value{{int64(100)}}}, nil
+	case strings.HasPrefix(q, "SELECT COUNT(*) FROM mysql."):
+		n := 0
+		if strings.HasPrefix(q, "SELECT COUNT(*) FROM mysql.db ") {
+			n = f.orphanRows
+		}
+		return &fakeRows{cols: []string{"n"}, rows: [][]driver.Value{{int64(n)}}}, nil
 	case strings.HasPrefix(q, "SELECT COMMAND FROM information_schema.PROCESSLIST"):
 		return &fakeRows{cols: []string{"c"}}, nil // the thread is gone
 	case strings.HasPrefix(q, "SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only"):
