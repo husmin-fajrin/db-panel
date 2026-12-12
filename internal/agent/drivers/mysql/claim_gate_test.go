@@ -873,7 +873,7 @@ func ud9LongWriter(t *testing.T) {
 	replUserOn()
 	execAll(t, db, "CREATE DATABASE vi", "CREATE TABLE vi.t (id INT AUTO_INCREMENT PRIMARY KEY, v INT, pad CHAR(200))",
 		"INSERT INTO vi.t (v, pad) VALUES (0, REPEAT('x', 200))")
-	for i := 0; i < 21; i++ {
+	for i := 0; i < 22; i++ {
 		execAll(t, db, "INSERT INTO vi.t (v, pad) SELECT v, pad FROM vi.t")
 	}
 	execAll(t, db, "SET GLOBAL super_read_only = ON")
@@ -892,7 +892,10 @@ func ud9LongWriter(t *testing.T) {
 		wend.Store(time.Now().UnixNano())
 		wdone <- err
 	}()
-	time.Sleep(6 * time.Second)
+	// The rollback takes about as long as the UPDATE ran; it must outlast
+	// the first 5 s put-back round, with a margin of at least 2x, for P425
+	// to show. 14 s of work gives about 11 s of rollback here.
+	time.Sleep(14 * time.Second)
 	t.Logf("before the end: %s", cmProc(t, db))
 	start := time.Now()
 	eerr := h.End()
@@ -909,6 +912,10 @@ func ud9LongWriter(t *testing.T) {
 	t.Logf("P425: %.600s", p425)
 	if mysqlErrNumber(werr) != 1317 {
 		t.Errorf("UPDATE = %s, want 1317 (killed)", cmErrno(werr))
+	}
+	// The case is only meaningful when the rollback outlasts one 5 s round.
+	if rb := time.Unix(0, wend.Load()).Sub(start); rb < 5*time.Second {
+		t.Fatalf("setup too small: rollback took %v, it must outlast the first 5 s put-back round (the UPDATE may have finished or its table is too small)", rb.Round(time.Millisecond))
 	}
 	for _, want := range []string{"sambungan id " + strconv.FormatUint(wid, 10), "root@localhost", "UPDATE", "sedang dibatalkan"} {
 		if !strings.Contains(p425, want) {
