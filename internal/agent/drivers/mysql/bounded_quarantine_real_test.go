@@ -1,6 +1,9 @@
 package mysql_test
 
 import (
+	"context"
+	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -41,77 +44,196 @@ func queuedQuarantineRig(t *testing.T, path string) (*pinRig, *cmRig) {
 	return r, &cmRig{inst: inst, admin: db}
 }
 
-// quarantineBehindQueue is rule S (spec 6.10) on the quarantine's own lock
-// statements: M is writable, a backup lock is held and a GRANT abandoned by
-// its client is queued, so read_only OFF to ON waits behind them. The
-// quarantine must answer within the bound (10 s plus the confirmation),
-// say what is true (the server's 1205), leave no statement on the server,
-// and the panel's next request must quarantine once the queue is gone.
+// requestRun is a request sent in the background, with the time it took.
+type requestRun struct {
+	done chan struct{}
+	resp proto.Response
+	took time.Duration
+}
+
+func startQuarantine(r *pinRig) *requestRun {
+	q := &requestRun{done: make(chan struct{})}
+	start := time.Now()
+	go func() {
+		q.resp = r.dispatch("mysql.quarantine", quarantineParams)
+		q.took = time.Since(start)
+		close(q.done)
+	}()
+	return q
+}
+
+func (q *requestRun) finished() bool {
+	select {
+	case <-q.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// lockStatementGap polls the server until stop closes and returns the
+// longest stretch, after the quarantine's read_only statement was first
+// seen, in which none was on the server (the old master takes new writes
+// only then).
+func lockStatementGap(t *testing.T, db *sql.DB, stop <-chan struct{}) (gap, first time.Duration, seen bool) {
+	begin := time.Now()
+	var lastSeen time.Time
+	for {
+		select {
+		case <-stop:
+			return gap, first, seen
+		default:
+		}
+		if strings.Contains(cmProc(t, db), "SET PERSIST read_only = ON") {
+			if !seen {
+				first = time.Since(begin)
+			}
+			seen, lastSeen = true, time.Now()
+		} else if seen {
+			select {
+			case <-stop:
+				return gap, first, seen
+			default:
+			}
+			if g := time.Since(lastSeen); g > gap {
+				gap = g
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestQuarantineBehindQueueReissues (R228): a backup lock is held and a
+// GRANT abandoned by its client is queued, so read_only OFF to ON waits
+// behind them. The statement is bounded and ended by the agent (never
+// abandoned), the agent sends it again at once, and when the queue clears
+// the server is read-only without any retry by the panel. The old
+// master is never without a lock statement queued for more than the
+// re-issue gap.
 func quarantineBehindQueue(t *testing.T, path string) {
+	defer mysql.SetQuarantineWait(3 * time.Second)()
 	r, cm := queuedQuarantineRig(t, path)
 	if ro, sro := cmFlags(t, cm.admin); ro || sro {
 		t.Fatalf("setup: flags %v/%v, want a writable master", ro, sro)
 	}
 	b := cm.holdBackup(t)
 	abandonedGrant(t, cm, time.Second)
-	type answer struct {
-		resp proto.Response
-		took time.Duration
+	q := startQuarantine(r)
+	stop := make(chan struct{})
+	type gaps struct{ gap, first time.Duration }
+	gapc := make(chan gaps, 1)
+	go func() { g, f, _ := lockStatementGap(t, cm.admin, stop); gapc <- gaps{g, f} }()
+	hold := 9 * time.Second // three bounds of 3 s
+	if path == "self" {
+		// The marker of the old master is written first on this path
+		// (a writable master, nothing to lift) and waits behind the queue
+		// for its own 10 s; the lock statement follows.
+		hold = 16 * time.Second
 	}
-	done := make(chan answer, 1)
-	start := time.Now()
-	go func() {
-		resp := r.dispatch("mysql.quarantine", quarantineParams)
-		done <- answer{resp, time.Since(start)}
-	}()
-	var got answer
+	time.Sleep(hold)
+	if q.finished() {
+		t.Fatalf("mysql.quarantine (%s) answered while the lock was still queued: %+v", path, q.resp)
+	}
+	procWhile := cmProc(t, cm.admin)
+	if n := strings.Count(procWhile, "SET PERSIST"); n != 1 {
+		t.Errorf("%d lock statements on the server while it waits, want exactly one (never two, never none): %s", n, procWhile)
+	}
+	if r.d.TryLockPromoteMu() {
+		t.Error("promoteMu is free while the quarantine still waits: a guard round could run beside it")
+	}
+	b.release(t)
 	select {
-	case got = <-done:
-	case <-time.After(45 * time.Second):
-		t.Errorf("mysql.quarantine (%s) did not answer within 45 s: its lock statement waits without a bound", path)
-		t.Logf("threads while it waits: %s", cmProc(t, cm.admin))
-		b.release(t)
-		got = <-done
+	case <-q.done:
+	case <-time.After(60 * time.Second):
+		t.Fatalf("mysql.quarantine (%s) did not end after the queue went", path)
 	}
-	procAtReturn := cmProc(t, cm.admin)
-	t.Logf("mysql.quarantine (%s) behind a backup lock and a queued GRANT: %+v after %v; threads at return: %s",
-		path, got.resp.Error, got.took.Round(time.Millisecond), procAtReturn)
-	if got.resp.OK || got.resp.Error == nil {
-		t.Fatalf("mysql.quarantine = %+v, want a failure the panel can retry", got.resp)
+	close(stop)
+	g := <-gapc
+	gap := g.gap
+	t.Logf("mysql.quarantine (%s) behind a backup lock and a queued GRANT: ok=%v err=%+v after %v; flags %s; longest stretch without a lock statement: %v; first lock statement after %v",
+		path, q.resp.OK, q.resp.Error, q.took.Round(time.Millisecond), cmFlagsStr(t, cm.admin), gap.Round(time.Millisecond), g.first.Round(time.Millisecond))
+	if path == "re" && g.first > time.Second {
+		t.Errorf("the first lock statement came after %v, want at once", g.first)
 	}
-	if !strings.Contains(got.resp.Error.Message, "SET PERSIST read_only = ON") || !strings.Contains(got.resp.Error.Message, "1205") {
-		t.Errorf("answer = %q, want the first flag statement's own failure with the server's 1205", got.resp.Error.Message)
+	if !q.resp.OK {
+		t.Fatalf("mysql.quarantine = %+v, want it to quarantine once the queue went, with no retry by the panel", q.resp)
 	}
-	if got.resp.Error.Code == proto.CodeBadParams {
-		t.Errorf("answered bad_params after a lock statement was sent: %q", got.resp.Error.Message)
+	if ro, sro := cmFlags(t, cm.admin); !ro || !sro {
+		t.Errorf("flags %v/%v, want ON/ON", ro, sro)
 	}
-	if got.took < 9*time.Second || got.took > 30*time.Second {
-		t.Errorf("took %v, want the 10 s of the statement plus the confirmation", got.took)
-	}
-	for _, p := range strings.Split(procAtReturn, "] [") {
-		if strings.Contains(p, "SET PERSIST") {
-			t.Errorf("a quarantine statement is still on the server at return: %s", p)
-		}
+	if gap > 500*time.Millisecond {
+		t.Errorf("no lock statement on the server for %v, want the re-issue gap of a few round trips", gap)
 	}
 	if !r.d.TryLockPromoteMu() {
 		t.Error("promoteMu is still held after the request returned")
-	}
-	b.release(t)
-	cmSettle(t, cm.admin, 20*time.Second)
-	time.Sleep(3 * time.Second)
-	if ro, sro := cmFlags(t, cm.admin); ro || sro {
-		t.Errorf("flags %v/%v after the backup lock went, want OFF/OFF: a statement landed after the failure was reported", ro, sro)
-	}
-	// The panel's retry, with the queue gone.
-	resp := r.dispatch("mysql.quarantine", quarantineParams)
-	t.Logf("mysql.quarantine (%s) again, queue gone: ok=%v err=%+v flags %s", path, resp.OK, resp.Error, cmFlagsStr(t, cm.admin))
-	if !resp.OK {
-		t.Fatalf("the retry = %+v, want it to quarantine", resp)
-	}
-	if ro, sro := cmFlags(t, cm.admin); !ro || !sro {
-		t.Errorf("flags %v/%v after the retry, want ON/ON", ro, sro)
 	}
 }
 
 func TestQuarantineBoundedBehindQueueSelf(t *testing.T) { quarantineBehindQueue(t, "self") }
 func TestQuarantineBoundedBehindQueueRe(t *testing.T)   { quarantineBehindQueue(t, "re") }
+
+// TestQuarantineLongWriterBlocksNewWritesThenLocks (R228, N1): a statement
+// running 25 s (longer than any short bound) is on the old master when the
+// quarantine starts. A write sent while the lock waits is held or refused,
+// never accepted, and the quarantine ends read-only within the 100 s bound
+// without a retry.
+func TestQuarantineLongWriterBlocksNewWritesThenLocks(t *testing.T) {
+	r, cm := queuedQuarantineRig(t, "self")
+	execAll(t, cm.admin, "CREATE DATABASE qt", "CREATE TABLE qt.t (id INT PRIMARY KEY, v INT)", "INSERT INTO qt.t VALUES (1, 0)")
+	w, wid := cmPin(t, rootDBOne(t, cm))
+	wdone := make(chan error, 1)
+	go func() {
+		_, err := w.ExecContext(context.Background(), "UPDATE qt.t SET v = SLEEP(25) WHERE id = 1")
+		wdone <- err
+	}()
+	time.Sleep(2 * time.Second)
+	t.Logf("long writer %d running; threads: %s", wid, cmProc(t, cm.admin))
+	q := startQuarantine(r)
+	for i := 0; i < 50 && !strings.Contains(cmProc(t, cm.admin), "Waiting for global read lock"); i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	// A new write while the lock waits.
+	nw, nid := cmPin(t, rootDBOne(t, cm))
+	nctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	_, nerr := nw.ExecContext(nctx, "INSERT INTO qt.t VALUES (2, 0)")
+	cancel()
+	t.Logf("a new INSERT while the lock waits: %v; threads: %s", nerr, cmProc(t, cm.admin))
+	if nerr == nil {
+		t.Error("a new write was accepted while the quarantine's lock statement waited")
+	}
+	var early int
+	if err := cm.admin.QueryRow("SELECT COUNT(*) FROM qt.t WHERE id = 2").Scan(&early); err != nil || early != 0 {
+		t.Errorf("the new write is visible while the lock waits: %d rows, %v", early, err)
+	}
+	// The INSERT is queued behind the pending lock. The server runs a
+	// statement that began before the lock landed once the lock is gone, even
+	// with read_only ON (measured: it lands), so the test ends it.
+	execAll(t, cm.admin, fmt.Sprintf("KILL QUERY %d", nid))
+	if q.finished() {
+		t.Fatalf("the quarantine answered at once, the long writer did not hold it: %+v", q.resp)
+	}
+	select {
+	case <-q.done:
+	case <-time.After(100 * time.Second):
+		t.Fatal("the quarantine did not end within the 100 s bound")
+	}
+	t.Logf("mysql.quarantine behind a 25 s statement: ok=%v err=%+v after %v; flags %s", q.resp.OK, q.resp.Error, q.took.Round(time.Millisecond), cmFlagsStr(t, cm.admin))
+	if !q.resp.OK {
+		t.Fatalf("mysql.quarantine = %+v, want it to end read-only", q.resp)
+	}
+	if q.took < 20*time.Second {
+		t.Errorf("took %v: the lock cannot have waited for the 25 s statement", q.took)
+	}
+	if ro, sro := cmFlags(t, cm.admin); !ro || !sro {
+		t.Errorf("flags %v/%v, want ON/ON", ro, sro)
+	}
+	<-wdone
+	time.Sleep(time.Second)
+	var n int
+	if err := cm.admin.QueryRow("SELECT COUNT(*) FROM qt.t WHERE id = 2").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("the INSERT sent while the lock waited landed (%d rows)", n)
+	}
+}

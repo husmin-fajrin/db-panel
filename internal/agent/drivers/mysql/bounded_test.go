@@ -688,7 +688,7 @@ var siteWaits = map[string]string{
 	"cli_unlock_sign.go:OpenWrites":           "waitOpenWrites",
 	"promote_open.go:openExec":                "waitOpenWrites",
 	"promote_marker.go:markPromoteOpt":        "waitMarker",
-	"quarantine.go:persistReadOnlyBounded":    "waitLockWrites",
+	"quarantine.go:persistReadOnlyBounded":    "quarantineWait",
 	"bounded.go:CLILockWrites":                "waitLockWrites",
 	"bounded.go:CLIOpenWrites":                "waitOpenWrites",
 	"bounded.go:lockWritesOn":                 "wait",

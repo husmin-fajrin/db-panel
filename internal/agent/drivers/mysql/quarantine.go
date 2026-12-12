@@ -231,11 +231,28 @@ func (d *Driver) requarantine(ctx context.Context, h Host, nm proto.PeerCred, up
 	return withStartLock(res, d.lockStart(ctx, h)), nil
 }
 
+// waitQuarantine is the server-side bound of one quarantine lock statement
+// (R228): long, because while the statement waits the old master takes no
+// new write (it queues behind the pending lock), and a bound that gave up
+// would let writes resume next to the new master. The client context is
+// this plus the margin, inside the panel's 2 min call.
+const waitQuarantine = 100 * time.Second
+
+// quarantineWait is waitQuarantine as a variable: the tests shorten it.
+var quarantineWait = waitQuarantine
+
 // persistReadOnlyBounded is persistReadOnly for a server that may still be
-// writable (selfQuarantine, requarantine): both statements can queue behind
-// a MySQL lock, so each goes through boundedExec (spec 6.10, S1-S3) on a
-// session of db of its own, read_only first. A failure leaves the pin
-// unwritten and the guard or the panel retries; nothing is left queued.
+// writable (selfQuarantine, requarantine). Each statement can queue behind a
+// MySQL lock, so it goes through boundedExec (spec 6.10, S1-S3) on a session
+// of db of its own, read_only first: nothing is ever abandoned. When a
+// statement's bound ends without the lock (1205, or the client's give-up
+// after the kill and re-read), it is sent again at once, with no pause: the
+// gap in which no lock statement is queued is the kill-free round trips of
+// the next SET SESSION, SELECT CONNECTION_ID() and statement (milliseconds).
+// It goes on until both flags are ON, the request ends, or an error that is
+// not a lock wait comes back. promoteMu is held by the caller all that
+// time, so the guard skips its rounds; the lock statement it would send
+// is already queued.
 func (d *Driver) persistReadOnlyBounded(ctx context.Context, db *sql.DB) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -244,11 +261,32 @@ func (d *Driver) persistReadOnlyBounded(ctx context.Context, db *sql.DB) error {
 	defer discardConn(conn)
 	admin := d.adminOrNil(ctx)
 	for _, s := range []struct{ q, name string }{{"SET PERSIST read_only = ON", "read_only"}, {"SET PERSIST super_read_only = ON", "super_read_only"}} {
-		if err := boundedExec(ctx, conn, admin, s.q, waitLockWrites, flagSettle(admin, s.name, true)); err != nil {
-			return fmt.Errorf("karantina (%s): %w", s.q, err)
+		for attempt := 1; ; attempt++ {
+			start := time.Now()
+			err := boundedExec(ctx, conn, admin, s.q, quarantineWait, flagSettle(admin, s.name, true))
+			if err == nil {
+				break
+			}
+			// Only a statement that waited its whole bound is sent again:
+			// any other failure (a lost session, a refusal) is the answer.
+			if ctx.Err() != nil || !lockWaitEnded(err) || time.Since(start) < quarantineWait/2 {
+				return fmt.Errorf("karantina (%s): %w", s.q, err)
+			}
+			d.warn("quarantine lock statement did not get the lock within its bound; sent again", "statement", s.q, "attempt", attempt)
 		}
 	}
 	return nil
+}
+
+// lockWaitEnded reports whether err is a statement that waited out its
+// bound: the server's lock wait timeout, or the client giving up on the
+// deadline (after the statement was ended and confirmed).
+func lockWaitEnded(err error) bool {
+	var me *drv.MySQLError
+	if errors.As(err, &me) {
+		return me.Number == 1205
+	}
+	return errors.Is(err, context.DeadlineExceeded)
 }
 
 // persistReadOnly turns read_only and super_read_only on for good, on db

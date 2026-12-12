@@ -1492,3 +1492,10 @@ func (d *Driver) TryLockPromoteMu() bool {
 
 // Exec sends q on the admin session.
 func (a *AdminSession) Exec(ctx context.Context, q string) error { return a.exec(ctx, q) }
+
+// SetQuarantineWait sets the bound of one quarantine lock statement.
+func SetQuarantineWait(d time.Duration) func() {
+	old := quarantineWait
+	quarantineWait = d
+	return func() { quarantineWait = old }
+}
