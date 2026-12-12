@@ -270,8 +270,66 @@ func TestQuarantineLeavesOneLockStatementWhenRequestEnds(t *testing.T) {
 		resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.quarantine", Params: mustJSON(t, quarantineParams)})
 		return resp, time.Since(start)
 	}
+	// Point 3c: the left statement is queued before the request's own is
+	// ended, so no stretch without a lock statement on the server; the
+	// general log orders the two to the microsecond.
+	execAll(t, cm.admin, "SET GLOBAL log_output = 'TABLE'", "TRUNCATE TABLE mysql.general_log", "SET GLOBAL general_log = 'ON'")
+	stop := make(chan struct{})
+	gapc := make(chan time.Duration, 1)
+	go func() { g, _, _ := lockStatementGap(t, cm.admin, stop); gapc <- g }()
 	resp, took := request()
-	t.Logf("mysql.quarantine with a request context of 6 s: ok=%v err=%+v after %v; threads: %s", resp.OK, resp.Error, took.Round(time.Millisecond), cmProc(t, cm.admin))
+	time.Sleep(3 * time.Second) // the handler ends its statement after the answer
+	close(stop)
+	gap := <-gapc
+	t.Logf("mysql.quarantine with a request context of 6 s: ok=%v err=%+v after %v; longest stretch without a lock statement: %v; threads: %s",
+		resp.OK, resp.Error, took.Round(time.Millisecond), gap, cmProc(t, cm.admin))
+	if gap > 60*time.Millisecond {
+		t.Errorf("no lock statement on the server for %v as the request ended, want the left one queued before the request's own was ended", gap)
+	}
+	execAll(t, cm.admin, "SET GLOBAL general_log = 'OFF'")
+	type logged struct {
+		at     string
+		thread int64
+		arg    string
+	}
+	var sends, kills []logged
+	rows, err := cm.admin.Query(`SELECT DATE_FORMAT(event_time, '%Y-%m-%d %H:%i:%s.%f'), thread_id, CONVERT(argument USING utf8mb4)
+		FROM mysql.general_log WHERE command_type = 'Query'
+		AND (CONVERT(argument USING utf8mb4) = 'SET PERSIST read_only = ON' OR CONVERT(argument USING utf8mb4) LIKE 'KILL QUERY %')
+		ORDER BY event_time`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var l logged
+		if err := rows.Scan(&l.at, &l.thread, &l.arg); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(l.arg, "KILL") {
+			kills = append(kills, l)
+		} else {
+			sends = append(sends, l)
+		}
+	}
+	rows.Close()
+	t.Logf("read_only statements %+v; kills %+v", sends, kills)
+	if len(sends) >= 2 && len(kills) >= 1 {
+		own, left := sends[0], sends[len(sends)-1]
+		var killOwn *logged
+		for i := range kills {
+			if kills[i].arg == fmt.Sprintf("KILL QUERY %d", own.thread) {
+				killOwn = &kills[i]
+				break
+			}
+		}
+		if killOwn == nil {
+			t.Errorf("the request's own statement (connection %d) was not ended by KILL QUERY", own.thread)
+		} else if left.at > killOwn.at {
+			t.Errorf("the left statement was sent at %s, after the request's own was ended at %s", left.at, killOwn.at)
+		}
+	} else {
+		t.Errorf("general log: %d read_only statements, %d kills; want the request's, the left one and a kill", len(sends), len(kills))
+	}
 	if resp.OK || resp.Error == nil {
 		t.Fatalf("mysql.quarantine = %+v, want the failure of a request that ended", resp)
 	}

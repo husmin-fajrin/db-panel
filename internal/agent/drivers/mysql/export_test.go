@@ -1538,3 +1538,13 @@ func SetRebuildNobodyBounds(every, total time.Duration) (restore func()) {
 	rebuildNobodyEveryV, rebuildNobodyForV = every, total
 	return func() { rebuildNobodyEveryV, rebuildNobodyForV = oe, of }
 }
+
+// SetLeaveOpen replaces the pool opener of the left-queued statement.
+func SetLeaveOpen(f func(ctx context.Context, h Host) (*sql.DB, error)) (restore func()) {
+	old := leaveOpen
+	leaveOpen = f
+	return func() { leaveOpen = old }
+}
+
+// LeaveLockQueued is leaveLockQueued.
+func (d *Driver) LeaveLockQueued(from string) bool { return d.leaveLockQueued(from) }

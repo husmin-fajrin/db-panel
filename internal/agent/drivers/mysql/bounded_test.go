@@ -698,7 +698,7 @@ var siteWaits = map[string]string{
 	"bounded.go:relockWritesOn":               "wait",
 	"bounded.go:relockS5":                     "wait",
 	"quarantine.go:guardQuarantined":          "guardLockWaitTimeout",
-	"quarantine.go:persistReadOnlyBounded":    "quarantineWait",
+	"quarantine.go:quarantineExec":            "quarantineWait",
 	"bounded.go:CLILockWrites":                "waitLockWrites",
 	"bounded.go:CLIOpenWrites":                "waitOpenWrites",
 	"bounded.go:lockWritesOn":                 "wait",
@@ -794,7 +794,7 @@ func checkSiteWaits(t *testing.T) {
 	}
 	for _, key := range []string{"promote_lock.go:takeLock", "promote_lock.go:ensureLocked", "configure.go:setReadOnlyWith",
 		"hold_command.go:holdCandidate", "promote_unlock_sign.go:openMasterWrites", "promote_unlock_sign.go:openAndRemove",
-		"cli_unlock_sign.go:OpenWrites", "promote_open.go:openExec", "promote_marker.go:markPromoteOpt", "quarantine.go:persistReadOnlyBounded", "../../cli.go:mainLockMaster",
+		"cli_unlock_sign.go:OpenWrites", "promote_open.go:openExec", "promote_marker.go:markPromoteOpt", "quarantine.go:quarantineExec", "../../cli.go:mainLockMaster",
 		"../../cli.go:mainUnlockMaster"} {
 		if !seen[key] {
 			t.Errorf("site %s is gone or no longer calls the helper", key)
@@ -1012,5 +1012,29 @@ func TestBoundedExecWithoutAdminSession(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestLeaveLockQueuedCannotOpenItsSession (point 3c): when the left-queued
+// statement's session cannot be opened, nothing is left (false, logged),
+// and the slot is free again: the next request that ends tries anew.
+func TestLeaveLockQueuedCannotOpenItsSession(t *testing.T) {
+	f := newBFake()
+	d := &mysql.Driver{Host: &bHost{db: f.db(t)}}
+	opened := 0
+	defer mysql.SetLeaveOpen(func(context.Context, mysql.Host) (*sql.DB, error) {
+		opened++
+		return nil, errors.New("no session (test)")
+	})()
+	for i := range 2 {
+		if d.LeaveLockQueued("SET PERSIST read_only = ON") {
+			t.Fatalf("try %d: left queued with no session", i+1)
+		}
+	}
+	if opened != 2 {
+		t.Errorf("opened %d times, want 2: the slot is not freed after a failed open", opened)
+	}
+	if strings.Contains(strings.Join(f.logged(), "\n"), "SET PERSIST") {
+		t.Errorf("a statement was sent: %q", f.logged())
 	}
 }

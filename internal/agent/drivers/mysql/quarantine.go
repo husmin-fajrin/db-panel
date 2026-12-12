@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"slices"
 	"strings"
 	"time"
 
@@ -263,20 +264,13 @@ func (d *Driver) persistReadOnlyBounded(ctx context.Context, db *sql.DB) error {
 	for _, s := range []struct{ q, name string }{{lockROStmt, "read_only"}, {lockSuperStmt, "super_read_only"}} {
 		for attempt := 1; ; attempt++ {
 			start := time.Now()
-			err := boundedExec(ctx, conn, admin, s.q, quarantineWait, flagSettle(admin, s.name, true))
+			err := d.quarantineExec(ctx, conn, admin, s.q, s.name)
 			if err == nil {
 				break
 			}
 			// Only a statement that waited its whole bound is sent again:
 			// any other failure (a lost session, a refusal) is the answer.
 			if ctx.Err() != nil {
-				var se *stoppedError
-				if errors.As(err, &se) {
-					// The request ended while the statement waited and
-					// boundedExec ended it: the write freeze would end with
-					// it. One lock statement is left queued instead.
-					d.leaveLockQueued(s.q)
-				}
 				return fmt.Errorf("karantina (%s): %w", s.q, err)
 			}
 			if !lockWaitEnded(err) || time.Since(start) < quarantineWait/2 {
@@ -286,6 +280,30 @@ func (d *Driver) persistReadOnlyBounded(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// quarantineExec is one bounded quarantine flag statement on conn. When the
+// request ends while it waits (point 3c), the lock statement is first left
+// queued on a session of its own (leaveLockQueued), and only then is the
+// request's own statement ended: the old master is never without a lock
+// statement queued in between.
+func (d *Driver) quarantineExec(ctx context.Context, conn *sql.Conn, admin *adminSession, q, name string) error {
+	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	stop, watched := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(watched)
+		select {
+		case <-ctx.Done():
+			d.leaveLockQueued(q)
+			cancel()
+		case <-stop:
+		}
+	}()
+	err := boundedExec(sctx, conn, admin, q, quarantineWait, flagSettle(admin, name, true))
+	close(stop)
+	<-watched
+	return err
 }
 
 // leaveLockQueued is the one deliberate exception to "a statement is
@@ -298,12 +316,16 @@ func (d *Driver) persistReadOnlyBounded(ctx context.Context, db *sql.DB) error {
 // landed or failed. It only turns a flag ON, so a late landing is the safe
 // direction (S3). At most one such session exists per agent (leftQueued):
 // further requests that end the same way leave nothing more, so repeated
-// requests cannot pile statements up; an agent restart ends it.
-func (d *Driver) leaveLockQueued(from string) {
+// requests cannot pile statements up; an agent restart ends it. It returns
+// once the statement is seen on the server (or after leftSeenFor), so that
+// the caller ends its own statement only after; false when nothing was left.
+// The session is listed in leftConn while it waits, so that a deliberate
+// opening ends it first (point 3d).
+func (d *Driver) leaveLockQueued(from string) bool {
 	d.leftMu.Lock()
 	if d.leftQueued {
 		d.leftMu.Unlock()
-		return
+		return true
 	}
 	d.leftQueued = true
 	d.leftMu.Unlock()
@@ -317,25 +339,42 @@ func (d *Driver) leaveLockQueued(from string) {
 	if err != nil {
 		d.leftDone()
 		d.warn("quarantine lock statement not left queued", "err", err)
-		return
+		return false
 	}
+	octx, cancel := context.WithTimeout(context.Background(), 2*adminOpenTimeout)
+	db, err := leaveOpen(octx, h)
+	cancel()
+	if err != nil {
+		d.leftDone()
+		d.warn("quarantine lock statement not left queued", "err", err)
+		return false
+	}
+	octx, cancel = context.WithTimeout(context.Background(), 2*adminOpenTimeout)
+	conn, err := db.Conn(octx)
+	var id uint64
+	if err == nil {
+		err = conn.QueryRowContext(octx, "SELECT CONNECTION_ID()").Scan(&id)
+		if err != nil {
+			conn.Close()
+		}
+	}
+	cancel()
+	if err != nil {
+		db.Close()
+		d.leftDone()
+		d.warn("quarantine lock statement not left queued", "err", err)
+		return false
+	}
+	d.leftMu.Lock()
+	d.leftConn = id
+	d.leftMu.Unlock()
+	d.warn("the request ended while the quarantine waited for its lock; the lock statement is left queued", "statement", from, "connection", id)
+	ended := make(chan struct{})
 	go func() {
 		defer d.leftDone()
-		octx, cancel := context.WithTimeout(context.Background(), 2*adminOpenTimeout)
-		db, err := openAdmin(octx, h)
-		cancel()
-		if err != nil {
-			d.warn("quarantine lock statement not left queued", "err", err)
-			return
-		}
+		defer close(ended)
 		defer db.Close()
-		conn, err := db.Conn(context.Background())
-		if err != nil {
-			d.warn("quarantine lock statement not left queued", "err", err)
-			return
-		}
 		defer discardConn(conn)
-		d.warn("the request ended while the quarantine waited for its lock; the lock statement is left queued", "statement", from)
 		for _, q := range rest {
 			if _, err := conn.ExecContext(context.Background(), q); err != nil {
 				d.warn("the quarantine lock statement left queued ended with an error", "statement", q, "err", err)
@@ -343,11 +382,36 @@ func (d *Driver) leaveLockQueued(from string) {
 			}
 		}
 	}()
+	// Seen on the server (waiting), or already ended.
+	deadline := time.Now().Add(leftSeenFor)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ended:
+			return true
+		default:
+		}
+		var info sql.NullString
+		qctx, qcancel := context.WithTimeout(context.Background(), time.Second)
+		err := db.QueryRowContext(qctx, "SELECT INFO FROM information_schema.PROCESSLIST WHERE ID = ?", id).Scan(&info)
+		qcancel()
+		if err == nil && slices.Contains(rest, info.String) {
+			return true
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	d.warn("the quarantine lock statement left queued was not seen on the server in time", "connection", id)
+	return true
 }
+
+// leaveOpen opens the left-queued statement's pool (a test seam).
+var leaveOpen = openAdmin
+
+// leftSeenFor bounds the wait for the left-queued statement to show.
+const leftSeenFor = 2 * time.Second
 
 func (d *Driver) leftDone() {
 	d.leftMu.Lock()
-	d.leftQueued = false
+	d.leftQueued, d.leftConn = false, 0
 	d.leftMu.Unlock()
 }
 
