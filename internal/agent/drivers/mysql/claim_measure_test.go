@@ -1066,8 +1066,7 @@ func TestClaimMeasurements(t *testing.T) {
 
 	t.Run("UD9b_RealMarkPromotePath", func(t *testing.T) {
 		// The product's own path of root's unlock-master: MarkPromote with
-		// "dbp-nobody" through a real liftGate (its session sets
-		// lock_wait_timeout = 10; the put-back is bounded by restoreTimeout).
+		// "dbp-nobody" through a real liftGate, the backup lock held before.
 		r := cmStart(t)
 		if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
 			t.Fatalf("LockWrites = %v, %v", locked, err)
@@ -1088,11 +1087,11 @@ func TestClaimMeasurements(t *testing.T) {
 		t.Logf("after settling: grants of dbpanel_repl: %q", cmGrants(t, r.admin))
 		time.Sleep(3 * time.Second)
 		t.Logf("3 s later: flags %s; grants %q", cmFlagsStr(t, r.admin), cmGrants(t, r.admin))
-		// The product's path under a held backup lock: the GRANT gives up at
-		// its own lock_wait_timeout (10 s, 1205), the put-back lands at once,
-		// no marker is written and nothing is left queued.
-		if mysqlErrNumber(err) != 1205 || d < 9*time.Second || d >= 12*time.Second {
-			t.Errorf("MarkPromote under a backup lock: %v, %s; measured on 2026-12-12: about 10 s and errno 1205", d, cmErrno(err))
+		// S4: with a backup lock visible nothing is lifted; the path returns
+		// at once with P434 naming the holder, and nothing is left queued.
+		holder := "sambungan id " + strconv.FormatUint(b.id, 10)
+		if err == nil || !strings.Contains(err.Error(), holder) || d > 2*time.Second {
+			t.Errorf("MarkPromote under a backup lock: %v, %v; want P434 naming %s at once", d, err, holder)
 		}
 		if got := cmFlagsStr(t, r.admin); got != "read_only=true super_read_only=true" {
 			t.Errorf("flags after MarkPromote = %s, want ON/ON", got)
@@ -1200,100 +1199,9 @@ func TestClaimMeasurements(t *testing.T) {
 		}
 	})
 
-	// U-D9'f: the real path of root's unlock-master (MarkPromote("dbp-nobody")
-	// through a real liftGate, put-back on liftHold.conn exactly as shipped)
-	// while the backup lock is held AND another statement waits behind it.
-	// A characterisation of today's code.
-	for _, v := range []struct {
-		name       string
-		wantDB     int // appx exists afterwards
-		wantMarker int // dbp- grants afterwards
-		queue      func(t *testing.T, r *cmRig) (join func())
-	}{
-		{"UD9f_RealPathWithQueuedAppDDL", 1, 0, func(t *testing.T, r *cmRig) func() {
-			// An application session (SUPER) sends a DDL with the default
-			// lock_wait_timeout 2 s into the path, while the lift has
-			// super_read_only OFF and the GRANT waits for the backup lock. (Sent
-			// before the path, the DDL is refused at once with 1290: nothing
-			// queues while super_read_only is ON.)
-			app, _ := cmPin(t, rootDBOne(t, r))
-			done := make(chan error, 1)
-			go func() {
-				time.Sleep(2 * time.Second)
-				_, err := app.ExecContext(context.Background(), "CREATE DATABASE appx")
-				done <- err
-			}()
-			return func() {
-				err := <-done
-				t.Logf("the application DDL ended with %s", cmErrno(err))
-			}
-		}},
-		{"UD9g_RealPathWithAbandonedGrant", 0, 1, func(t *testing.T, r *cmRig) func() {
-			// A GRANT whose client gave up after 1 s.
-			g, _ := cmPin(t, rootDBOne(t, r))
-			gctx, cancel := context.WithTimeout(ctx, time.Second)
-			g.ExecContext(gctx, "SET SESSION sql_log_bin=0")
-			g.ExecContext(gctx, "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_repl@'%'")
-			cancel()
-			return func() {}
-		}},
-	} {
-		t.Run(v.name, func(t *testing.T) {
-			r := cmStart(t)
-			if locked, err := mysql.CLILockWrites(ctx, r.admin); !locked || err != nil {
-				t.Fatalf("LockWrites = %v, %v", locked, err)
-			}
-			b := r.holdBackup(t)
-			join := v.queue(t, r)
-			time.Sleep(500 * time.Millisecond)
-			t.Logf("queued before the path: %s", cmProc(t, r.admin))
-			gate := mysql.NewLiftGate(filepath.Join(t.TempDir(), "lift", "lift.lock"))
-			start := time.Now()
-			logf := func(level, format string, args ...any) {
-				t.Logf("liftGate %s at +%v: "+format, append([]any{level, time.Since(start).Round(100 * time.Millisecond)}, args...)...)
-			}
-			pctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-			d, err := cmTimed(func() error { return mysql.MarkPromote(pctx, r.admin, gate, mysql.NobodyMarker, logf) })
-			cancel()
-			t.Logf("MarkPromote(%q): total %v: %s", mysql.NobodyMarker, d.Round(100*time.Millisecond), cmErrno(err))
-			t.Logf("full error: %v", err)
-			flagsDuring := cmFlagsStr(t, r.admin)
-			t.Logf("immediately after the path returned: flags %s; grants %q; threads: %s", flagsDuring, cmGrants(t, r.admin), cmProc(t, r.admin))
-			b.release(t)
-			join()
-			settle := cmSettle(t, r.admin, 20*time.Second)
-			flagsAfter := cmFlagsStr(t, r.admin)
-			grantsAfter := cmGrants(t, r.admin)
-			t.Logf("after UNLOCK INSTANCE and %v of settling: flags %s; grants %q; threads: %s", settle.Round(time.Millisecond), flagsAfter, grantsAfter, cmProc(t, r.admin))
-			time.Sleep(3 * time.Second)
-			t.Logf("3 s later: flags %s; grants %q", cmFlagsStr(t, r.admin), cmGrants(t, r.admin))
-			// Today's code, a second statement queued behind the backup lock:
-			// the GRANT ends at 10 s (1205), the put-back on liftHold.conn has
-			// no lock_wait_timeout and gives up only at restoreTimeout (30 s),
-			// so the path takes about 40 s, returns with super_read_only OFF
-			// (the put-back stays queued), and only the GRANT's error reaches
-			// the caller. The brief's 12 s criterion fails for this run.
-			if mysqlErrNumber(err) != 1205 || d < 35*time.Second || d > 50*time.Second {
-				t.Errorf("MarkPromote with a statement queued: %v, %s; measured on 2026-12-12: about 40 s and errno 1205", d, cmErrno(err))
-			}
-			if strings.Contains(fmt.Sprint(err), "super_read_only = ON") {
-				t.Errorf("the put-back failure reached the caller: %v; measured: it is only logged", err)
-			}
-			if flagsDuring != "read_only=true super_read_only=false" {
-				t.Errorf("flags when the path returned = %s, measured read_only ON, super_read_only OFF", flagsDuring)
-			}
-			if flagsAfter != "read_only=true super_read_only=true" {
-				t.Errorf("flags after the lock went = %s, measured ON/ON (the queued put-back landed)", flagsAfter)
-			}
-			if len(grantsAfter) != v.wantMarker {
-				t.Errorf("grants after the lock went = %q, want %d", grantsAfter, v.wantMarker)
-			}
-			var nDB int
-			if err := r.admin.QueryRow("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'appx'").Scan(&nDB); err != nil || nDB != v.wantDB {
-				t.Errorf("database appx exists = %d (%v), want %d", nDB, err, v.wantDB)
-			}
-		})
-	}
+	// U-D9h (spec 12, R220): UD9f and UD9g flipped to the fixed path, and
+	// the gate cases; claim_gate_test.go.
+	ud9hGate(t)
 
 	t.Run("UD10_SuperReadOnlyWithOpenTxn", func(t *testing.T) {
 		r := cmStart(t)
