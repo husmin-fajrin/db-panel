@@ -1,0 +1,245 @@
+package mysql_test
+
+import (
+	"context"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+const (
+	noEvidenceTouched = "tidak ada: tidak menghapus E1, E2, E3 atau E4 dan tidak mengubah pin atau catatan"
+	needsOtherRole    = "tidak ada: ditolak di peran unassigned oleh tabel peran; " + noEvidenceTouched
+)
+
+// panelCommandRow is a command's row of the table of spec 5.4: the evidence
+// it removes and what is left. send is the parameters the test sends it on
+// a former replica that is unassigned (valid there); ok false means the
+// command is not valid there and is not sent.
+type panelCommandRow struct {
+	row  string
+	send bool
+	args any
+}
+
+// panelCommandTable has one row for every mysql.* command an agent
+// registers (spec 5.4). A command registered without a row fails
+// TestPanelCommandTableKeepsEvidence.
+var panelCommandTable = map[string]panelCommandRow{
+	// The rows of spec 5.4.
+	"mysql.stopReplica":          {row: "evidence removed: none; left: E3", send: true},
+	"mysql.resetReplica":         {row: "evidence removed: E3; left: E2 written before the reset", send: true},
+	"mysql.releaseRole":          {row: "evidence removed: the replica role; left: E1 (source pin stays), E2", send: true},
+	"mysql.dropDatabases":        {row: "evidence removed: none, GTID untouched; left: all", send: true, args: proto.DropDatabasesParams{Databases: []string{"toko"}}},
+	"mysql.dumpFrom":             {row: "evidence removed: E3 and E4 (RESET BINARY LOGS AND GTIDS); left: E1 claimed by the load, E2 (sent by TestE2EHostileReleaseThenOpenRefused)"},
+	"mysql.cloneFrom":            {row: "evidence removed: E4 replaced by the donor's, the channel (U-D8); left: E1 claimed by the load, E2"},
+	"mysql.configureReplication": {row: "evidence removed: none (adds E3); left: E1 claimed"},
+	"mysql.install":              {row: "evidence removed: MySQL's data on a reinstall; left: E1, E2 in the pin directory (refused on a configured server)"},
+	"mysql.promote":              {row: "evidence removed: E3, only on a replica with the old master's sign, ending in PromoteToMaster; left: nothing here (refused on unassigned)"},
+	"mysql.configure":            {row: "evidence removed: none; configure{replica} makes it a replica that cannot be opened (sent by TestConfigureMasterRefusedWithEvidence)"},
+
+	// Every other command: outside the table because it touches no evidence.
+	"mysql.status":               {row: noEvidenceTouched + " (read)", send: true},
+	"mysql.inventory":            {row: noEvidenceTouched + " (read; needs mysql.connect first)"},
+	"mysql.connections":          {row: noEvidenceTouched + " (read)", send: true},
+	"mysql.binlogTail":           {row: noEvidenceTouched + " (read)"},
+	"mysql.preflight":            {row: noEvidenceTouched + " (read)"},
+	"mysql.probeSource":          {row: noEvidenceTouched + " (reads the pinned source)"},
+	"mysql.waitSynced":           {row: noEvidenceTouched + " (reads GTIDs)"},
+	"mysql.connect":              {row: noEvidenceTouched + " (stores the admin account)"},
+	"mysql.createReplUser":       {row: noEvidenceTouched, send: true, args: proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"}},
+	"mysql.createDumpUser":       {row: noEvidenceTouched},
+	"mysql.dropUser":             {row: noEvidenceTouched},
+	"mysql.sweepDumpUsers":       {row: noEvidenceTouched, send: true, args: proto.SweepDumpUsersParams{OlderThanSec: 3600}},
+	"mysql.setReadOnly":          {row: "evidence removed: none; {on:true} only locks, {on:false} is the rule under test", send: true, args: proto.ReadOnlyParams{On: true}},
+	"mysql.setReplicationFilter": {row: noEvidenceTouched + " (refused without a replication channel)"},
+	"mysql.startReplica":         {row: noEvidenceTouched + " (E3 stays)"},
+	"mysql.startUntil":           {row: noEvidenceTouched + " (E3 stays)"},
+	"mysql.restart":              {row: noEvidenceTouched + " (restarts mysqld; the pin directory is outside it)"},
+	"mysql.tlsRequest":           {row: noEvidenceTouched},
+	"mysql.tlsInstall":           {row: noEvidenceTouched},
+	"mysql.tlsTrust":             {row: noEvidenceTouched},
+	"mysql.leftover":             {row: needsOtherRole},
+	"mysql.salvage":              {row: needsOtherRole},
+	"mysql.salvageList":          {row: noEvidenceTouched + " (reads the salvage directory)"},
+	"mysql.salvageRead":          {row: noEvidenceTouched + " (reads the salvage directory)"},
+	"mysql.salvageDelete":        {row: noEvidenceTouched + " (salvage files are outside MySQL)"},
+	"mysql.quarantine":           {row: needsOtherRole},
+	"mysql.recordReplicas":       {row: noEvidenceTouched + " (the replicas-seen file)"},
+	"mysql.rebuildApproval":      {row: noEvidenceTouched + " (a request file)"},
+	"mysql.endRebuildApproval":   {row: noEvidenceTouched + " (ends an approval)"},
+	"mysql.lockForPromote":       {row: needsOtherRole},
+	"mysql.unlockPromote":        {row: needsOtherRole},
+	"mysql.holdCandidate":        {row: needsOtherRole},
+	"mysql.repoint":              {row: needsOtherRole},
+}
+
+// TestPanelCommandTableKeepsEvidence: the table of spec 5.4 has a row for
+// every registered mysql.* command (a new command without a row fails
+// here), and on a real unassigned former replica (E1; E2) no command that
+// is valid there lets configure{master} or setReadOnly{off} through.
+func TestPanelCommandTableKeepsEvidence(t *testing.T) {
+	probe := newPinRig(t, nil, pinDir(t, "", ""))
+	registered := map[string]bool{}
+	for _, name := range probe.reg.Names() {
+		if !strings.HasPrefix(name, "mysql.") {
+			continue
+		}
+		registered[name] = true
+		if _, ok := panelCommandTable[name]; !ok {
+			t.Errorf("%s is registered without a row in the table of spec 5.4 (panelCommandTable)", name)
+		}
+	}
+	for name := range panelCommandTable {
+		if !registered[name] {
+			t.Errorf("panelCommandTable has a row for %s, which is not registered", name)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+
+	master, replica := sourceWithReplica(t)
+	rdb := rootDB(t, replica)
+	if _, err := rdb.Exec("CREATE DATABASE IF NOT EXISTS toko"); err != nil {
+		t.Fatal(err)
+	}
+	src := "127.0.0.1:" + strconv.Itoa(master.Port)
+	var sent []string
+	for name, row := range panelCommandTable {
+		if row.send {
+			sent = append(sent, name)
+		}
+	}
+	// A fixed order that ends with the commands that change the most:
+	// reads, then the replication ones, then the release.
+	order := map[string]int{"mysql.stopReplica": 20, "mysql.resetReplica": 30, "mysql.dropDatabases": 40, "mysql.setReadOnly": 50, "mysql.releaseRole": 60}
+	sort.Slice(sent, func(i, j int) bool {
+		if order[sent[i]] != order[sent[j]] {
+			return order[sent[i]] < order[sent[j]]
+		}
+		return sent[i] < sent[j]
+	})
+
+	for _, scenario := range []struct {
+		name  string
+		setup func(dir string)
+		dir   string
+	}{
+		{"E1: the source pin, with the channel", func(string) {}, pinDir(t, "", src)},
+		{"E2: the record only", func(dir string) {
+			frWriteRecord(t, dir, mysql.FormerReplica{Source: src, At: time.Now()})
+		}, pinDir(t, "", "")},
+	} {
+		scenario.setup(scenario.dir)
+		r := newPinRig(t, replica.Host(), scenario.dir)
+		check := func(after string) {
+			t.Helper()
+			resp := r.dispatch("mysql.configure", proto.ConfigureParams{Role: "master"})
+			if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, "jalankan di server ini") ||
+				!strings.Contains(resp.Error.Message, "sudo dbpanel agent set-role master") {
+				t.Errorf("%s: after %s configure{master} = %+v, want the refusal naming set-role master", scenario.name, after, resp)
+			}
+			resp = r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false})
+			if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, "sudo dbpanel agent set-role master") {
+				t.Errorf("%s: after %s setReadOnly{off} = %+v, want the refusal naming set-role master", scenario.name, after, resp)
+			}
+			if ro := variable(t, rdb, "super_read_only"); ro == "OFF" && after == "setReadOnly{off}" {
+				t.Errorf("%s: super_read_only is OFF after a refused opening", scenario.name)
+			}
+		}
+		check("nothing")
+		for _, name := range sent {
+			row := panelCommandTable[name]
+			resp := r.dispatch(name, row.args)
+			if !resp.OK {
+				t.Errorf("%s: %s = %+v; the table lists it as valid on an unassigned former replica", scenario.name, name, resp.Error)
+			}
+			check(name)
+		}
+		if role := pinFile(t, scenario.dir, mysql.RoleFile); role != "" && role != "unassigned" {
+			t.Errorf("%s: role pin = %q after the commands", scenario.name, role)
+		}
+		// The next scenario starts with a server that is writable and has no channel.
+		execAll(t, rdb, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+	}
+}
+
+// TestNoPanelCommandStopsPinnedMaster (spec 5.7): every registered command,
+// sent with plausible parameters to a pinned, configured master on a real
+// mysqld, leaves mysqld answering and running (its uptime never goes back).
+func TestNoPanelCommandStopsPinnedMaster(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	root := rootDB(t, inst)
+	probe := newPinRig(t, nil, pinDir(t, "", ""))
+
+	params := map[string]any{
+		"mysql.connect":              proto.ConnectParams{User: "root", Password: "rahasia"},
+		"mysql.preflight":            proto.PreflightParams{Role: "master"},
+		"mysql.waitSynced":           proto.WaitSyncedParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5", TimeoutSec: 1},
+		"mysql.leftover":             proto.LeftoverParams{NewMaster: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
+		"mysql.salvage":              proto.SalvageParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5"},
+		"mysql.salvageRead":          proto.SalvageReadParams{Name: "20261112T080000Z-1.sql"},
+		"mysql.salvageDelete":        proto.SalvageDeleteParams{Name: "20261112T080000Z-1.sql"},
+		"mysql.quarantine":           proto.QuarantineParams{NewMaster: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
+		"mysql.setReadOnly":          proto.ReadOnlyParams{On: true},
+		"mysql.dropDatabases":        proto.DropDatabasesParams{Databases: []string{"toko"}},
+		"mysql.dumpFrom":             validSnapshot,
+		"mysql.cloneFrom":            validSnapshot,
+		"mysql.configureReplication": validSource,
+		"mysql.setReplicationFilter": proto.ReplicationFilterParams{Databases: []string{"toko"}},
+		"mysql.startUntil":           proto.StartUntilParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5", TimeoutSec: 10},
+		"mysql.configure":            proto.ConfigureParams{Role: "master"},
+		"mysql.createReplUser":       proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"},
+		"mysql.createDumpUser":       proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia"},
+		"mysql.dropUser":             proto.DropUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2"},
+		"mysql.sweepDumpUsers":       proto.SweepDumpUsersParams{OlderThanSec: 3600},
+		"mysql.tlsInstall":           proto.TLSInstallParams{CertPEM: "x", CAPEM: "y", VerifyHost: "db1"},
+		"mysql.install":              proto.InstallParams{Series: "8.0"},
+		"mysql.lockForPromote":       proto.LockForPromoteParams{Candidate: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}, TimeoutSec: 60},
+		"mysql.unlockPromote":        proto.UnlockPromoteParams{Candidate: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
+		"mysql.repoint":              proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
+		"mysql.promote":              proto.PromoteParams{Mode: "planned", OldSource: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
+	}
+
+	uptime := func() int64 {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var name string
+		var v int64
+		if err := root.QueryRowContext(ctx, "SHOW GLOBAL STATUS LIKE 'Uptime'").Scan(&name, &v); err != nil {
+			t.Fatalf("mysqld does not answer: %v", err)
+		}
+		return v
+	}
+	last := uptime()
+	n := 0
+	for _, name := range probe.reg.Names() {
+		if !strings.HasPrefix(name, "mysql.") {
+			continue
+		}
+		n++
+		// A fresh master pin, as a configured master has it, for each
+		// command; MySQL is made writable again after each.
+		dir := pinDir(t, "master", "")
+		r := newPinRig(t, inst.Host(), dir)
+		resp := r.dispatch(name, params[name])
+		_ = resp // the answer is not the point: whatever it is, mysqld must be there
+		now := uptime()
+		if now < last {
+			t.Errorf("%s: uptime went from %d to %d s: mysqld was restarted", name, last, now)
+		}
+		last = now
+		execAll(t, root, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+	}
+	if n < 40 {
+		t.Errorf("only %d mysql.* commands were sent", n)
+	}
+}

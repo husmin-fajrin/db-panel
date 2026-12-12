@@ -293,6 +293,9 @@ func sourceRefusal(pinned, asked, cmd string) error {
 type Pins struct {
 	dir    string
 	logger *slog.Logger
+	// bootstrapRefused is the cause Bootstrap last logged for not pinning
+	// master, so that each reading does not log it again.
+	bootstrapRefused string
 
 	mu        sync.Mutex
 	loaded    bool // the fields below match roleStamp and srcStamp
@@ -796,6 +799,13 @@ func (p *Pins) Bootstrap(hint string, snap proto.HealthSnapshot) error {
 	// Replicas often log too (log_replica_updates): a server with a
 	// replication source is never pinned master, whatever the hint says.
 	case hint == roleMaster && snap.LogBin && snap.Replica == nil:
+		// A server with evidence of a former replica is not pinned master
+		// (spec 5.2): it stays unassigned until root's set-role master. The
+		// read is under the hold that would write the pin.
+		if ev := evidenceFromSnapshotLocked(snap, p); ev.Has() {
+			p.logBootstrapRefused(ev)
+			return nil
+		}
 		role = roleMaster
 	default:
 		return nil
@@ -832,6 +842,14 @@ func (p *Pins) claimRole(role string) error {
 	case p.role == roleUnassigned:
 	default:
 		return roleRefusal(p.role, "mysql.configure", proto.ConfigureParams{Role: role})
+	}
+	// The files are read again under mu, as the pin is written: a record
+	// that a concurrent releaseRole or resetReplica wrote since the
+	// handler's check is seen here (spec 5.2).
+	if role == roleMaster {
+		if ref := evidenceRefusal(p.evidenceFilesLocked()); ref != nil {
+			return ref
+		}
 	}
 	defer p.forget()
 	if err := p.writeRole(role); err != nil {

@@ -191,6 +191,9 @@ func (e *e2ePromoteTopology) makeNewMaster(t *testing.T, nm *e2eNode) {
 		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", nm.srv())}}); status != http.StatusSeeOther {
 		t.Fatalf("Lepas replika of %s = %d:\n%s", nm.name, status, pageText(body))
 	}
+	// A former replica is not made master by the panel alone (plan 5b-3d,
+	// spec 5.6): root says so on the server first.
+	runCLI(t, nm, 0, "set-role", "master", "--ya")
 	// The accounts of the old master came with the copy; the new master makes
 	// its own replication account, and is open for writes (its replica
 	// settings kept it locked).

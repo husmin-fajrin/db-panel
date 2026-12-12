@@ -53,6 +53,13 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		if err != nil {
 			return nil, err
 		}
+		// An unassigned server with evidence of a former replica is not made
+		// master by the panel (spec 5.2): checked before anything is written.
+		if p.Role == roleMaster {
+			if err := d.refuseFormerReplica(ctx, h); err != nil {
+				return nil, err
+			}
+		}
 		// A pinned master keeps its server_id (SEC-51a): the panel never
 		// asks for one, and another would only confuse the replicas.
 		res, err := configure(ctx, h, p, d.pins.RoleIs(roleMaster), d.liftGate(), d.configureMayLift)
@@ -126,7 +133,13 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 			}
 			return nil, nil
 		}
-		warning, err := setReadOnlyWith(ctx, h, p.On, checkSource, beforeLock)
+		// Opening an unassigned server reads the evidence of a former replica
+		// on the connection that then sends OpenWrites (spec 5.2).
+		var beforeOpen func(context.Context, *sql.Conn) error
+		if !p.On && d.unassigned() {
+			beforeOpen = d.refuseFormerReplicaOn
+		}
+		warning, err := setReadOnlyWith(ctx, h, p.On, checkSource, beforeLock, beforeOpen)
 		if err != nil {
 			return nil, err
 		}
@@ -747,13 +760,16 @@ func SetReadOnly(ctx context.Context, h Host, on bool) error {
 
 // setReadOnly is SetReadOnly; checkSource false skips refuseOnSource.
 func setReadOnly(ctx context.Context, h Host, on, checkSource bool) error {
-	_, err := setReadOnlyWith(ctx, h, on, checkSource, nil)
+	_, err := setReadOnlyWith(ctx, h, on, checkSource, nil, nil)
 	return err
 }
 
 // setReadOnlyWith is setReadOnly; beforeLock, when set, runs on the same
-// connection pool before the lock statements of on.
-func setReadOnlyWith(ctx context.Context, h Host, on, checkSource bool, beforeLock func(context.Context, *sql.DB) error) (warning string, err error) {
+// connection pool before the lock statements of on; beforeOpen, when set,
+// runs on the one connection that then runs OpenWrites (off), and its error
+// ends the call before OpenWrites sends anything.
+func setReadOnlyWith(ctx context.Context, h Host, on, checkSource bool, beforeLock func(context.Context, *sql.DB) error,
+	beforeOpen func(context.Context, *sql.Conn) error) (warning string, err error) {
 	db, err := openAdmin(ctx, h)
 	if err != nil {
 		return "", err
@@ -764,6 +780,17 @@ func setReadOnlyWith(ctx context.Context, h Host, on, checkSource bool, beforeLo
 			if err := refuseOnSource(ctx, db); err != nil {
 				return "", err
 			}
+		}
+		if beforeOpen != nil {
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				return "", err
+			}
+			defer conn.Close()
+			if err := beforeOpen(ctx, conn); err != nil {
+				return "", err
+			}
+			return "", OpenWrites(ctx, conn)
 		}
 		return "", OpenWrites(ctx, db)
 	}

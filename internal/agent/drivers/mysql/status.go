@@ -47,6 +47,8 @@ func (d *Driver) registerStatus(reg *commands.Registry) {
 		st.HeldSince = d.heldSince()
 		st.PromoteLockStanding = lockStanding
 		st.PromoteOldSource, st.OpenProved = d.promoteProof()
+		text, kind := d.openNeedsRootOf(ctx, db)
+		st.OpenNeedsRoot, st.OpenNeedsRootKind = &text, kind
 		return st, nil
 	})
 }

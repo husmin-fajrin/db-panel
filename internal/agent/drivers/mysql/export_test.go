@@ -1401,3 +1401,14 @@ func (p *Pins) WithLock(f func()) {
 	defer p.mu.Unlock()
 	f()
 }
+
+// The former-replica rules (former_replica_rules.go).
+var (
+	EvidenceRefusal  = evidenceRefusal
+	EvidenceCause    = evidenceCause
+	EvidenceKindName = evidenceKindName
+	CutUTF8          = cutUTF8
+)
+
+// SetLogger gives the pins the logger the driver would give them.
+func (p *Pins) SetLogger(l *slog.Logger) { p.logger = l }

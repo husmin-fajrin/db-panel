@@ -69,6 +69,14 @@ type MySQLStatus struct {
 	// PromoteOldSource: host:port of the old master in the promoting marker
 	// on file; "" when there is none or it cannot be read.
 	PromoteOldSource string `json:"promote_old_source,omitempty"`
+	// OpenNeedsRoot: why this server may not be made a master or opened for
+	// writes without root (spec 5.5): nil from an agent before this field;
+	// "" when there is no evidence of a former replica; else the text the
+	// agent itself would print, cut to 300 bytes.
+	OpenNeedsRoot *string `json:"open_needs_root,omitempty"`
+	// OpenNeedsRootKind: "replica", "channel", "claimed" or "unreadable"
+	// ("" when OpenNeedsRoot is "").
+	OpenNeedsRootKind string `json:"open_needs_root_kind,omitempty"`
 	// OpenProved: whether this agent can prove the promotion from
 	// PromoteOldSource opened this server (Promoting.Opened, or a marker
 	// younger than an hour; also true once this server is pinned master by
