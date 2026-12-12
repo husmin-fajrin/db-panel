@@ -279,6 +279,21 @@ func liftedWriteHold(ctx context.Context, env liftEnv, kind liftKind, work func(
 // work: what a session arriving in the lift window does.
 var liftedHook func(kind liftKind)
 
+// SetLiftedHook sets the function called right after a lift landed, with
+// the lift's kind, and returns what undoes it. It is for tests, including
+// those of other packages that drive a real agent in process (the panel's
+// end-to-end tests); nothing sets it in the agent, so it does nothing in a
+// running agent.
+func SetLiftedHook(f func(kind string)) (restore func()) {
+	old := liftedHook
+	if f == nil {
+		liftedHook = nil
+	} else {
+		liftedHook = func(k liftKind) { f(string(k)) }
+	}
+	return func() { liftedHook = old }
+}
+
 // beginEnv is steps 1 to 4 for one opener.
 func (g *liftGate) beginEnv(ctx context.Context, env liftEnv, kind liftKind) (h *liftHold, err error) {
 	closeAdmin := func() {

@@ -2,12 +2,18 @@ package panel
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	gomysql "github.com/go-sql-driver/mysql"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -210,4 +216,281 @@ func TestE2EHostileReleaseThenOpenRefused(t *testing.T) {
 	}
 	e.wantOpenRefused(t, "monitor.configure with a master hint", ra, text5b3dP392(text5b3dP392c))
 	only("monitor.configure with a master hint")
+}
+
+// untaggedDB is a root pool on n whose sessions do not carry the agent's
+// program_name (the harness's DSN tags every session as the agent's): an
+// application connected as root, which a put-back may kill (S5).
+func untaggedDB(t *testing.T, n *e2eNode) *sql.DB {
+	t.Helper()
+	cfg, err := gomysql.ParseDSN(n.inst.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnectionAttributes = ""
+	c, err := gomysql.NewConnector(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := sql.OpenDB(c)
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// TestE2EQuarantineLiftBounded (spec 13, rule S): M is quarantined while
+// its candidate A is already the master (writable), with the lock marker
+// and no keep bit, so M's guard lifts super_read_only to reset the marker
+// to dbp-nobody. In the lift window a hook takes the backup lock on M and a
+// root application session queues a DDL behind it. super_read_only on M is
+// OFF for about 2 s plus one kill round; the queued DDL is killed (1317),
+// an application session with SUPER that keeps writing is refused after
+// that, and the backup holder is not killed. Variant: the agent's sessions
+// on M (its admin session among them) are killed in the window, so nothing
+// can end the DDL: M's status carries P425a until the DDL goes.
+func TestE2EQuarantineLiftBounded(t *testing.T) {
+	skipWithoutE2E(t)
+	for _, v := range []struct {
+		name      string
+		killAgent bool
+	}{{"kill round", false}, {"admin session killed", true}} {
+		t.Run(v.name, func(t *testing.T) {
+			e, _, _ := startSilentSent(t, nil)
+			m, ra := e.master, e.ra
+			e.candidateBack(t)
+			wantLockFor(t, m, ra)
+			var res proto.QuarantineResult
+			if err := e.p.Hub.Call(context.Background(), m.srv(), "mysql.quarantine", proto.QuarantineParams{NewMaster: e.peerOf(t, ra)}, &res); err != nil || !res.Applied {
+				t.Fatalf("the panel's quarantine of M = %+v, %v; want applied", res, err)
+			}
+			execSQL(t, m.db, "SET GLOBAL super_read_only = OFF", "CREATE DATABASE IF NOT EXISTS app", "CREATE TABLE IF NOT EXISTS app.w (v INT)",
+				"SET GLOBAL super_read_only = ON")
+			app := untaggedDB(t, m)
+			var err error
+			// One pinned session of the test's own on M for every read and
+			// KILL below: the variant refuses new connections to M.
+			ctl := &pinnedConn{}
+			ctl.c, err = m.db.Conn(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ctl.c.Close()
+			sro := func() string {
+				var v string
+				ctl.row(globalVarQuery, []any{"super_read_only"}, &v)
+				return v
+			}
+			var maxConn string
+			ctl.row("SELECT @@global.max_connections", nil, &maxConn)
+			defer ctl.exec("SET GLOBAL max_connections = " + maxConn)
+			holder, err := m.db.Conn(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Close()
+			ddl, err := app.Conn(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ddl.Close()
+			var ddlID uint64
+			if err := ddl.QueryRowContext(context.Background(), "SELECT CONNECTION_ID()").Scan(&ddlID); err != nil {
+				t.Fatal(err)
+			}
+			ddlDone := make(chan error, 1)
+			var fired atomic.Bool
+			var holderID uint64
+			defer mysql.SetLiftedHook(func(kind string) {
+				if sro() != "OFF" || !fired.CompareAndSwap(false, true) {
+					return // not M's lift, or not the first
+				}
+				ctx := context.Background()
+				holder.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&holderID)
+				if _, err := holder.ExecContext(ctx, "LOCK INSTANCE FOR BACKUP"); err != nil {
+					t.Errorf("LOCK INSTANCE FOR BACKUP in the window: %v", err)
+				}
+				go func() {
+					_, err := ddl.ExecContext(ctx, "CREATE DATABASE appx")
+					ddlDone <- err
+				}()
+				waitForWithin(t, 5*time.Second, "the DDL queued behind the backup lock", func() bool {
+					var st sql.NullString
+					return ctl.row("SELECT STATE FROM information_schema.PROCESSLIST WHERE ID = ?", []any{ddlID}, &st) == nil &&
+						st.String == "Waiting for backup lock"
+				})
+				if v.killAgent {
+					// The moment the put-back is sent, kill the agent's other
+					// sessions on M, its admin session among them: nothing can
+					// end the DDL then.
+					go func() {
+						var pb uint64
+						end := time.Now().Add(15 * time.Second)
+						for pb == 0 && time.Now().Before(end) {
+							ctl.row(`SELECT ID FROM information_schema.PROCESSLIST
+								WHERE INFO = 'SET GLOBAL super_read_only = ON' AND USER = 'dbpanel_admin'`, nil, &pb)
+							time.Sleep(5 * time.Millisecond)
+						}
+						// No new connection can be opened (S2: the reserved
+						// CONNECTION_ADMIN slot is taken), so the admin session
+						// cannot be opened again once it is killed.
+						if err := ctl.exec("SET GLOBAL max_connections = 1"); err != nil {
+							t.Errorf("max_connections: %v", err)
+						}
+						ids := ctl.ids("SELECT ID FROM information_schema.PROCESSLIST WHERE USER = 'dbpanel_admin' AND ID <> ?", pb)
+						for _, id := range ids {
+							ctl.exec("KILL " + strconv.FormatUint(id, 10))
+						}
+						t.Logf("put-back session %d sent; killed the agent's other sessions on M: %v", pb, ids)
+					}()
+				}
+			})()
+
+			// The application keeps writing with SUPER (root).
+			stop := make(chan struct{})
+			type write struct {
+				at  time.Time
+				err error
+			}
+			writes := make(chan write, 10000)
+			go func() {
+				for i := 0; ; i++ {
+					select {
+					case <-stop:
+						close(writes)
+						return
+					case <-time.After(50 * time.Millisecond):
+					}
+					_, err := app.Exec("INSERT INTO app.w VALUES (?)", i)
+					writes <- write{time.Now(), err}
+				}
+			}()
+			// The guard resets the lock marker only without the keep bit.
+			if err := os.Remove(filepath.Join(m.agent.dir, mysql.QuarantineKeepMarkerFile)); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			// Watch super_read_only on M.
+			var offFrom, offTo time.Time
+			waitForWithin(t, 3*e2eWait, "M's guard lifts super_read_only", func() bool {
+				if sro() == "OFF" {
+					offFrom = time.Now()
+					return true
+				}
+				return false
+			})
+			if v.killAgent {
+				// The agent's report reaches the panel although M refuses its
+				// logins.
+				var pending string
+				waitForWithin(t, time.Minute, "M's report carries P425a", func() bool {
+					v, ok := e.p.Monitor.View(m.srv())
+					if ok && v.Snap != nil {
+						pending = v.Snap.PutBackPending
+					}
+					return strings.Contains(pending, "dikarantina karena server lain sudah menjadi master")
+				})
+				t.Logf("M's report: put_back_pending %q; flags read %s", pending, sro())
+				if sro() != "OFF" {
+					t.Errorf("super_read_only = %s while P425a is reported", sro())
+				}
+				// The connections come back and the operator ends the DDL;
+				// the rounds then put super_read_only back.
+				if err := ctl.exec("SET GLOBAL max_connections = " + maxConn); err != nil {
+					t.Fatal(err)
+				}
+				ctl.exec("KILL QUERY " + strconv.FormatUint(ddlID, 10))
+				waitForWithin(t, time.Minute, "P425a gone from M's report", func() bool {
+					v, ok := e.p.Monitor.View(m.srv())
+					return ok && v.Snap != nil && v.Snap.MySQLOK && v.Snap.PutBackPending == ""
+				})
+			}
+			waitForWithin(t, time.Minute, "super_read_only back ON on M", func() bool {
+				if sro() == "ON" {
+					offTo = time.Now()
+					return true
+				}
+				return false
+			})
+			off := offTo.Sub(offFrom)
+			time.Sleep(time.Second)
+			close(stop)
+			var lastOK time.Time
+			refused := 0
+			for w := range writes {
+				if w.err == nil {
+					lastOK = w.at
+				} else if w.at.After(offTo) {
+					refused++
+				}
+			}
+			derr := <-ddlDone
+			alive := 0
+			ctl.row("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ?", []any{holderID}, &alive)
+			t.Logf("super_read_only OFF for about %v; last admitted write %v after it went ON; writes refused after: %d; DDL: %v; holder %d alive %d",
+				off.Round(10*time.Millisecond), lastOK.Sub(offTo).Round(time.Millisecond), refused, derr, holderID, alive)
+			if !fired.Load() {
+				t.Fatal("the hook never ran in M's lift")
+			}
+			if !v.killAgent && off > 3500*time.Millisecond {
+				t.Errorf("super_read_only OFF on M for %v, want about 2 s plus one kill round", off)
+			}
+			if lastOK.After(offTo) || refused == 0 {
+				t.Errorf("the application's writes after the put-back: last admitted %v after, refused %d", lastOK.Sub(offTo), refused)
+			}
+			var me *gomysql.MySQLError
+			if !errors.As(derr, &me) || me.Number != 1317 {
+				t.Errorf("the queued DDL ended with %v, want 1317", derr)
+			}
+			if alive != 1 {
+				t.Errorf("the backup holder %d was killed", holderID)
+			}
+			if _, err := holder.ExecContext(context.Background(), "UNLOCK INSTANCE"); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(3 * time.Second)
+			var n int
+			ctl.row("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'appx'", nil, &n)
+			if n != 0 {
+				t.Error("database appx exists on M")
+			}
+			if ro, sro := flagsOf(t, m.db); ro != "ON" || sro != "ON" {
+				t.Errorf("M reads %s, %s at the end; want ON, ON", ro, sro)
+			}
+		})
+	}
+}
+
+// pinnedConn is one session used by several goroutines in turn.
+type pinnedConn struct {
+	mu sync.Mutex
+	c  *sql.Conn
+}
+
+func (p *pinnedConn) row(q string, args []any, dest ...any) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.c.QueryRowContext(context.Background(), q, args...).Scan(dest...)
+}
+
+func (p *pinnedConn) exec(q string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, err := p.c.ExecContext(context.Background(), q)
+	return err
+}
+
+func (p *pinnedConn) ids(q string, args ...any) []uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	rows, err := p.c.QueryContext(context.Background(), q, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []uint64
+	for rows.Next() {
+		var id uint64
+		if rows.Scan(&id) == nil {
+			out = append(out, id)
+		}
+	}
+	return out
 }
