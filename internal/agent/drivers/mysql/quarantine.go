@@ -260,26 +260,35 @@ func (d *Driver) persistReadOnlyBounded(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("karantina: %w", err)
 	}
 	defer discardConn(conn)
-	admin := d.adminOrNil(ctx)
-	for _, s := range []struct{ q, name string }{{lockROStmt, "read_only"}, {lockSuperStmt, "super_read_only"}} {
-		for attempt := 1; ; attempt++ {
-			start := time.Now()
-			err := d.quarantineExec(ctx, conn, admin, s.q, s.name)
-			if err == nil {
-				break
+	// The flag statements follow the S5 order: while they wait, every
+	// writer outside the exclusion list is sent KILL QUERY every killEvery,
+	// so a long write ends instead of holding the lock up (R229 item b).
+	// The bound, the re-sending and the left-queued statement are as before.
+	env := d.liftEnv(ctx, d.drvPlace(ctx))
+	admin := env.admin
+	return withWriterKills(ctx, env, &killedSet{ids: map[uint64]bool{}}, func() error {
+		for _, s := range []struct{ q, name string }{{lockROStmt, "read_only"}, {lockSuperStmt, "super_read_only"}} {
+			for attempt := 1; ; attempt++ {
+				start := time.Now()
+				err := d.quarantineExec(ctx, conn, admin, s.q, s.name)
+				if err == nil {
+					break
+				}
+				// Only a statement that waited its whole bound is sent
+				// again: any other failure (a lost session, a refusal) is
+				// the answer.
+				if ctx.Err() != nil {
+					return fmt.Errorf("karantina (%s): %w", s.q, err)
+				}
+				if !lockWaitEnded(err) || time.Since(start) < quarantineWait/2 {
+					return fmt.Errorf("karantina (%s): %w", s.q, err)
+				}
+				d.warn("quarantine lock statement did not get the lock within its bound; sent again", "statement", s.q, "attempt", attempt)
 			}
-			// Only a statement that waited its whole bound is sent again:
-			// any other failure (a lost session, a refusal) is the answer.
-			if ctx.Err() != nil {
-				return fmt.Errorf("karantina (%s): %w", s.q, err)
-			}
-			if !lockWaitEnded(err) || time.Since(start) < quarantineWait/2 {
-				return fmt.Errorf("karantina (%s): %w", s.q, err)
-			}
-			d.warn("quarantine lock statement did not get the lock within its bound; sent again", "statement", s.q, "attempt", attempt)
 		}
-	}
-	return nil
+		d.sawOnOn()
+		return nil
+	})
 }
 
 // quarantineExec is one bounded quarantine flag statement on conn. When the

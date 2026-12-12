@@ -118,6 +118,12 @@ func quarantineBehindQueue(t *testing.T, path string) {
 		t.Fatalf("setup: flags %v/%v, want a writable master", ro, sro)
 	}
 	execAll(t, cm.admin, "CREATE DATABASE IF NOT EXISTS probe", "CREATE TABLE IF NOT EXISTS probe.t (v INT)")
+	// The queue: an idle table write lock holder, which the S5 kills do not
+	// end (the queued GRANT ahead is a writer the kills end, M8), behind the
+	// backup lock.
+	execAll(t, cm.admin, "CREATE TABLE IF NOT EXISTS probe.u (v INT)")
+	letGo := make(chan time.Time)
+	_, held := idleLockHolder(t, cm, "probe.u", letGo)
 	b := cm.holdBackup(t)
 	abandonedGrant(t, cm, time.Second)
 	q := startQuarantine(r)
@@ -151,6 +157,8 @@ func quarantineBehindQueue(t *testing.T, path string) {
 		t.Error("promoteMu is free while the quarantine still waits: a guard round could run beside it")
 	}
 	b.release(t)
+	close(letGo)
+	<-held
 	select {
 	case <-q.done:
 	case <-time.After(60 * time.Second):
@@ -183,20 +191,24 @@ func TestQuarantineBoundedBehindQueueRe(t *testing.T)   { quarantineBehindQueue(
 
 // TestQuarantineLongWriterBlocksNewWritesThenLocks (R228, N1): a statement
 // running 25 s (longer than any short bound) is on the old master when the
-// quarantine starts. A write sent while the lock waits is held or refused,
-// never accepted, and the quarantine ends read-only within the 100 s bound
-// without a retry.
+// quarantine starts, and an idle session holds a table write lock for 25 s.
+// The statement is ended by the S5 kills (M8); the idle holder, which KILL
+// QUERY does not end, holds the lock statement up. A write sent while the
+// lock waits is held or refused, never accepted, and the quarantine ends
+// read-only within the 100 s bound without a retry.
 func TestQuarantineLongWriterBlocksNewWritesThenLocks(t *testing.T) {
 	r, cm := queuedQuarantineRig(t, "self")
-	execAll(t, cm.admin, "CREATE DATABASE qt", "CREATE TABLE qt.t (id INT PRIMARY KEY, v INT)", "INSERT INTO qt.t VALUES (1, 0)")
+	execAll(t, cm.admin, "CREATE DATABASE qt", "CREATE TABLE qt.t (id INT PRIMARY KEY, v INT)", "INSERT INTO qt.t VALUES (1, 0)",
+		"CREATE TABLE qt.u (v INT)")
 	w, wid := cmPin(t, rootDBOne(t, cm))
 	wdone := make(chan error, 1)
 	go func() {
 		_, err := w.ExecContext(context.Background(), "UPDATE qt.t SET v = SLEEP(25) WHERE id = 1")
 		wdone <- err
 	}()
+	hid, hdone := idleLockHolder(t, cm, "qt.u", time.After(25*time.Second))
 	time.Sleep(2 * time.Second)
-	t.Logf("long writer %d running; threads: %s", wid, cmProc(t, cm.admin))
+	t.Logf("long writer %d running, idle lock holder %d; threads: %s", wid, hid, cmProc(t, cm.admin))
 	q := startQuarantine(r)
 	for i := 0; i < 50 && !strings.Contains(cmProc(t, cm.admin), "Waiting for global read lock"); i++ {
 		time.Sleep(100 * time.Millisecond)
@@ -231,12 +243,15 @@ func TestQuarantineLongWriterBlocksNewWritesThenLocks(t *testing.T) {
 		t.Fatalf("mysql.quarantine = %+v, want it to end read-only", q.resp)
 	}
 	if q.took < 20*time.Second {
-		t.Errorf("took %v: the lock cannot have waited for the 25 s statement", q.took)
+		t.Errorf("took %v: the lock cannot have waited for the 25 s idle holder", q.took)
 	}
 	if ro, sro := cmFlags(t, cm.admin); !ro || !sro {
 		t.Errorf("flags %v/%v, want ON/ON", ro, sro)
 	}
-	<-wdone
+	if werr := <-wdone; mysqlErrNumber(werr) != 1317 {
+		t.Errorf("the long writer = %s, want 1317: a writer ahead of the lock statement is killed (S5)", cmErrno(werr))
+	}
+	<-hdone
 	time.Sleep(time.Second)
 	var n int
 	if err := cm.admin.QueryRow("SELECT COUNT(*) FROM qt.t WHERE id = 2").Scan(&n); err != nil {
@@ -248,20 +263,17 @@ func TestQuarantineLongWriterBlocksNewWritesThenLocks(t *testing.T) {
 }
 
 // TestQuarantineLeavesOneLockStatementWhenRequestEnds (N2): a blocker
-// outlives the request context. The quarantine returns its error, but one
+// outlives the request context (an idle table lock holder, which the S5
+// kills do not end). The quarantine returns its error, but one
 // SET PERSIST read_only = ON stays queued on the server, so new writes stay
 // blocked, and when the blocker ends the server is read-only without a new
 // request. Repeated requests do not pile statements up.
 func TestQuarantineLeavesOneLockStatementWhenRequestEnds(t *testing.T) {
 	r, cm := queuedQuarantineRig(t, "re")
 	execAll(t, cm.admin, "CREATE DATABASE qt", "CREATE TABLE qt.t (id INT PRIMARY KEY, v INT)", "INSERT INTO qt.t VALUES (1, 0)")
-	w, wid := cmPin(t, rootDBOne(t, cm))
-	wdone := make(chan error, 1)
+	execAll(t, cm.admin, "CREATE TABLE qt.u (v INT)")
 	wstart := time.Now()
-	go func() {
-		_, err := w.ExecContext(context.Background(), "UPDATE qt.t SET v = SLEEP(40) WHERE id = 1")
-		wdone <- err
-	}()
+	wid, wdone := idleLockHolder(t, cm, "qt.u", time.After(40*time.Second))
 	time.Sleep(2 * time.Second)
 	t.Logf("blocker %d running; threads: %s", wid, cmProc(t, cm.admin))
 	request := func() (proto.Response, time.Duration) {
@@ -377,12 +389,8 @@ func TestQuarantineLeavesOneLockStatementWhenRequestEnds(t *testing.T) {
 func TestOpenWritesEndsLeftLockStatement(t *testing.T) {
 	r, cm := queuedQuarantineRig(t, "re")
 	execAll(t, cm.admin, "CREATE DATABASE qd", "CREATE TABLE qd.t (id INT PRIMARY KEY, v INT)", "INSERT INTO qd.t VALUES (1, 0)")
-	w, _ := cmPin(t, rootDBOne(t, cm))
-	wdone := make(chan error, 1)
-	go func() {
-		_, err := w.ExecContext(context.Background(), "UPDATE qd.t SET v = SLEEP(15) WHERE id = 1")
-		wdone <- err
-	}()
+	execAll(t, cm.admin, "CREATE TABLE qd.u (v INT)")
+	_, wdone := idleLockHolder(t, cm, "qd.u", time.After(15*time.Second))
 	time.Sleep(time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.quarantine", Params: mustJSON(t, quarantineParams)})
@@ -412,12 +420,8 @@ func TestOpenWritesEndsLeftLockStatement(t *testing.T) {
 func TestOpenWritesEndsOnlyTheRecordedLeftStatement(t *testing.T) {
 	r, cm := queuedQuarantineRig(t, "re")
 	execAll(t, cm.admin, "CREATE DATABASE qd", "CREATE TABLE qd.t (id INT PRIMARY KEY, v INT)", "INSERT INTO qd.t VALUES (1, 0)")
-	w, _ := cmPin(t, rootDBOne(t, cm))
-	wdone := make(chan error, 1)
-	go func() {
-		_, err := w.ExecContext(context.Background(), "UPDATE qd.t SET v = SLEEP(12) WHERE id = 1")
-		wdone <- err
-	}()
+	execAll(t, cm.admin, "CREATE TABLE qd.u (v INT)")
+	_, wdone := idleLockHolder(t, cm, "qd.u", time.After(12*time.Second))
 	time.Sleep(time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.quarantine", Params: mustJSON(t, quarantineParams)})
@@ -449,4 +453,71 @@ func TestOpenWritesEndsOnlyTheRecordedLeftStatement(t *testing.T) {
 	if err := <-ddone; err != nil {
 		t.Errorf("the decoy's statement was ended: %v", err)
 	}
+}
+
+// TestQuarantineRoundsInS5Order (M8): on both paths the quarantine's flag
+// statements run in the S5 order: the statement first, and every 100 ms
+// the writers ahead of it (holding or waiting for the global intention
+// lock) are killed. A 25 s root UPDATE that holds the lock statement up is
+// ended (1317) and the server is read-only within seconds, both flags ON.
+func TestQuarantineRoundsInS5Order(t *testing.T) {
+	for _, path := range []string{"self", "re"} {
+		t.Run(path, func(t *testing.T) {
+			r, cm := queuedQuarantineRig(t, path)
+			execAll(t, cm.admin, "CREATE DATABASE qs", "CREATE TABLE qs.t (id INT PRIMARY KEY, v INT)", "INSERT INTO qs.t VALUES (1, 0)")
+			w, wid := cmPin(t, rootDBOne(t, cm))
+			wdone := make(chan error, 1)
+			go func() {
+				_, err := w.ExecContext(context.Background(), "UPDATE qs.t SET v = SLEEP(25) WHERE id = 1")
+				wdone <- err
+			}()
+			time.Sleep(time.Second)
+			q := startQuarantine(r)
+			select {
+			case <-q.done:
+			case <-time.After(60 * time.Second):
+				t.Fatal("the quarantine did not end")
+			}
+			werr := <-wdone
+			t.Logf("%s: mysql.quarantine ok=%v err=%+v after %v; the writer %d: %s; flags %s", path, q.resp.OK, q.resp.Error,
+				q.took.Round(time.Millisecond), wid, cmErrno(werr), cmFlagsStr(t, cm.admin))
+			if !q.resp.OK {
+				t.Fatalf("mysql.quarantine = %+v", q.resp)
+			}
+			if q.took > 10*time.Second {
+				t.Errorf("took %v: the writer ahead of the lock statement was waited for, not killed (S5)", q.took)
+			}
+			if mysqlErrNumber(werr) != 1317 {
+				t.Errorf("the writer = %s, want 1317", cmErrno(werr))
+			}
+			if ro, sro := cmFlags(t, cm.admin); !ro || !sro {
+				t.Errorf("flags %v/%v, want ON/ON", ro, sro)
+			}
+		})
+	}
+}
+
+// idleLockHolder is a root session (not the agent's) that takes LOCK TABLES
+// table WRITE and stays idle (Sleep) holding it: a holder of the
+// global intention lock that KILL QUERY does not end, so the quarantine's
+// lock statement waits for it even with the S5 kills running (M8). The
+// returned channel is closed once it has let go. It lets go when release
+// delivers or is closed.
+func idleLockHolder(t *testing.T, cm *cmRig, table string, release <-chan time.Time) (uint64, <-chan struct{}) {
+	t.Helper()
+	c, id := cmPin(t, rootDBOne(t, cm))
+	if _, err := c.ExecContext(context.Background(), "LOCK TABLES "+table+" WRITE"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-release
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := c.ExecContext(ctx, "UNLOCK TABLES"); err != nil {
+			t.Logf("idle lock holder %d: UNLOCK TABLES: %v", id, err)
+		}
+	}()
+	return id, done
 }
