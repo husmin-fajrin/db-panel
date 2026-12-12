@@ -55,6 +55,16 @@ type PeerState struct {
 	InitFile         string
 	BootEpoch        int64
 	MarkerErr        error
+
+	// Set by readMarkedOn only when MarkerA is a -u marker: the lease lock
+	// dbp-sewa-<MarkerA.Nonce>, read right after the first marker read and
+	// before the flags, on the same connection. LeaseRead: both statements
+	// answered; LeaseFree: IS_FREE_LOCK answered 1 (NULL, an error or no
+	// answer is never free); LeaseHolder: the connection id IS_USED_LOCK
+	// named, 0 when none.
+	LeaseRead   bool
+	LeaseFree   bool
+	LeaseHolder uint64
 }
 
 // readPeer and probePeer are ReadPeer and ProbePeer; tests replace them.
@@ -264,6 +274,19 @@ func readMarkedOn(ctx context.Context, pc *sql.Conn, sign string) (PeerState, er
 			st.MarkerUser = ""
 		}
 	}
+	if st.MarkerErr == nil && st.MarkerA.Kind == markerLock && st.MarkerA.Lease {
+		// The lease is read after the first marker and before the flags:
+		// a lease read free is older than every flag read below. An
+		// answer that is NULL or an error is "not free" (U-D16).
+		lease := leaseLockName(st.MarkerA.Nonce)
+		free, ferr := lockFree(ctx, pc, lease)
+		holder, held, herr := lockHolder(ctx, pc, lease)
+		st.LeaseRead = ferr == nil && herr == nil
+		st.LeaseFree = ferr == nil && free && herr == nil && !held
+		if held {
+			st.LeaseHolder = holder
+		}
+	}
 	var initFile sql.NullString
 	if err := pc.QueryRowContext(ctx, `SELECT @@global.super_read_only, @@global.read_only,
 		@@global.gtid_executed, @@global.server_uuid, @@global.init_file`).Scan(
@@ -330,7 +353,21 @@ func readConnMarker(ctx context.Context, pc *sql.Conn) (string, promoteMarker, e
 // than dbpanel_repl, or two readings (a) and (c) that differ. An absent
 // marker is a marker (Kind markerAbsent) and no error; nothing unreadable
 // ever comes back as that.
+//
+// A -u marker (the lease form) is refused as a broken one, which is how an
+// agent without the lease rules reads it (spec 6.1, 6.6): nothing writes it
+// yet and every rule of the candidate reads through here. The claim rules
+// (Task 8) read through markerReadableAny.
 func (st PeerState) markerReadable() (promoteMarker, error) {
+	m, err := st.markerReadableAny()
+	if err == nil && m.Lease {
+		return promoteMarker{}, errMarkerBroken
+	}
+	return m, err
+}
+
+// markerReadableAny is markerReadable that accepts the -u form.
+func (st PeerState) markerReadableAny() (promoteMarker, error) {
 	switch {
 	case !st.Reachable:
 		return promoteMarker{}, errors.New(cutText(st.Err, maxPeerErr))

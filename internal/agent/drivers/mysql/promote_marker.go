@@ -25,6 +25,9 @@ import (
 //	dbp-<uuid>-<nonce>-<boot>       a lock for the candidate with server_uuid
 //	                                <uuid> (32 lowercase hex), nonce (16) and
 //	                                the MySQL start time (8 hex digits)
+//	dbp-<uuid>-<nonce>-<boot>-u     the same, written by a lease-rule agent
+//	                                (64 characters, MySQL's limit): the lease
+//	                                rule applies (spec 6.1)
 //	dbp-nobody                      locked for nobody
 
 type markerKind int
@@ -41,6 +44,9 @@ type promoteMarker struct {
 	UUID  string // 32 lowercase hex, markerLock only
 	Nonce string // 16 lowercase hex, markerLock only
 	Boot  int64  // Unix seconds, markerLock only
+	// Lease is the "-u" form: the lease rule applies (spec 6.1). The 62
+	// character form is a lock without it.
+	Lease bool
 }
 
 const (
@@ -50,11 +56,24 @@ const (
 	markerBudget = time.Minute
 )
 
+// lockMarkerRe is the 62-character form, the only one a 5b-3c agent knows; it
+// never matches the -u form.
 var lockMarkerRe = regexp.MustCompile(`^dbp-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{8})$`)
+
+// lockMarkerURe is the -u form: lockMarkerRe's shape and the suffix -u,
+// nothing else.
+var lockMarkerURe = regexp.MustCompile(`^dbp-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{8})-u$`)
 
 // lockMarkerName is the schema name of a lock marker: 62 characters.
 func lockMarkerName(uuid, nonce string, boot int64) string {
 	return fmt.Sprintf("%s%s-%s-%08x", markerPrefix, uuid, nonce, boot)
+}
+
+// lockMarkerNameU is the schema name of a lock marker with the lease rule:
+// the 62-character form and -u, 64 characters (U-D3 measured: MySQL takes
+// 64, so the start time keeps its 8 digits).
+func lockMarkerNameU(uuid, nonce string, boot int64) string {
+	return lockMarkerName(uuid, nonce, boot) + "-u"
 }
 
 // newLockNonce is a random nonce: 16 lowercase hex digits.
@@ -167,7 +186,13 @@ func parseMarkerName(name string) (promoteMarker, error) {
 	if name == nobodyMarkerName {
 		return promoteMarker{Kind: markerNobody}, nil
 	}
+	lease := false
 	m := lockMarkerRe.FindStringSubmatch(name)
+	if m == nil {
+		if m = lockMarkerURe.FindStringSubmatch(name); m != nil {
+			lease = true
+		}
+	}
 	if m == nil {
 		return promoteMarker{}, fmt.Errorf("tanda kunci promote %q tidak cocok dengan bentuk mana pun", name)
 	}
@@ -175,7 +200,7 @@ func parseMarkerName(name string) (promoteMarker, error) {
 	if err != nil {
 		return promoteMarker{}, fmt.Errorf("waktu mulai pada tanda kunci %q: %w", name, err)
 	}
-	return promoteMarker{Kind: markerLock, UUID: m[1], Nonce: m[2], Boot: boot}, nil
+	return promoteMarker{Kind: markerLock, UUID: m[1], Nonce: m[2], Boot: boot, Lease: lease}, nil
 }
 
 // queryRower is the one-method part of *sql.DB and *sql.Conn the readers use.

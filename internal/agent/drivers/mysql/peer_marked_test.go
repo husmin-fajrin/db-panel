@@ -33,7 +33,10 @@ type peerFake struct {
 	failOn  string // a statement prefix that fails
 	failLen int    // extra bytes in the failure text (a squatting server's long error)
 	signOf  *int64 // IS_USED_LOCK answer, nil = NULL
-	now     int64
+	// The lease lock (dbp-sewa-<nonce>) and the claim: IS_FREE_LOCK, IS_USED_LOCK
+	// of a dbp-sewa- name, and IS_USED_LOCK(?) = CONNECTION_ID(); nil = NULL.
+	freeOf, leaseHolder, ownsOf *int64
+	now                         int64
 }
 
 func newPeerFake(grants ...[]string) *peerFake {
@@ -92,7 +95,19 @@ func (c *peerFakeConn) QueryContext(_ context.Context, q string, args []driver.N
 		}
 		return &fakeRows{cols: cols, rows: [][]driver.Value{vals}}, nil
 	}
+	val := func(p *int64) driver.Value {
+		if p == nil {
+			return nil
+		}
+		return *p
+	}
 	switch {
+	case q == "SELECT IS_USED_LOCK(?) = CONNECTION_ID()":
+		return one(val(f.ownsOf))
+	case strings.HasPrefix(q, "SELECT IS_FREE_LOCK"):
+		return one(val(f.freeOf))
+	case strings.HasPrefix(q, "SELECT IS_USED_LOCK") && len(args) == 1 && strings.HasPrefix(fmt.Sprint(args[0].Value), "dbp-sewa-"):
+		return one(val(f.leaseHolder))
 	case strings.HasPrefix(q, "SELECT IS_USED_LOCK"):
 		if f.signOf == nil {
 			return one(nil)

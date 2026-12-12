@@ -151,15 +151,19 @@ func (d *Driver) markerRuleFor(p proto.PromoteParams) (markerRule, Promoting, er
 	return ruleFirstOpening, Promoting{}, nil
 }
 
-// markerDescr is a marker as P304 and P306 name it. A marker that names no
-// server (dbp-nobody, or none at all) reads "tidak satu server pun"; the
-// nonce and the start time never appear.
+// markerDescr is a marker as P304, P306, P307, P309 and P324 name it (P399).
+// A marker that names no server (dbp-nobody, or none at all) reads "tidak satu
+// server pun"; the nonce and the start time never appear. A lock for this
+// server reads "kunci untuk server ini" in the -u form and "kunci versi lama
+// untuk server ini" in the 62-character form.
 func markerDescr(m promoteMarker, selfUUID string) string {
 	switch {
 	case m.Kind != markerLock:
 		return "tidak satu server pun"
-	case m.UUID == markerUUID(selfUUID):
+	case m.UUID == markerUUID(selfUUID) && m.Lease:
 		return "kunci untuk server ini"
+	case m.UUID == markerUUID(selfUUID):
+		return "kunci versi lama untuk server ini"
 	}
 	return "kunci untuk server lain (server_uuid " + m.UUID + ")"
 }
