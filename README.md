@@ -6251,32 +6251,48 @@ panel tidak bisa menyatukannya lagi.
    hostname
    ```
 
-3. Masuk ke MySQL sebagai root MySQL (misalnya lewat `sudo mysql`, atau
-   `mysql -u root -p` bila root MySQL memakai kata sandi). Periksa bahwa
-   MySQL-nya masih terkunci. Jawabannya `1 1`: kedua angka harus 1.
+3. Di server itu, jalankan perintah ini. Agent mencetak satu kalimat
+   tentang server ini (bahwa ia bekas replika, dan bahwa dua server yang
+   sama-sama ditulis aplikasi menyimpan data yang berbeda); baca kalimat
+   itu, lalu ketik `ya` bila diminta. Perintah ini baru mencatat peran
+   master; MySQL-nya masih terkunci.
 
-   ```sql
-   SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only;
+   ```sh
+   sudo dbpanel agent set-role master
    ```
 
-4. Buka kuncinya, di MySQL yang sama:
+4. Lalu buka kuncinya. Perintah ini menjawab bahwa MySQL server ini bisa
+   ditulis lagi dan tetap begitu sesudah MySQL di-restart.
 
-   ```sql
-   SET PERSIST super_read_only=OFF;
-   SET PERSIST read_only=OFF;
+   ```sh
+   sudo dbpanel agent unlock-master
    ```
 
-   `SET PERSIST` (bukan `SET GLOBAL`) membuat perubahan itu bertahan saat
-   MySQL di-restart: dbpanel mengunci dengan `SET PERSIST` dan baris
-   `read_only`/`super_read_only` di blok my.cnf-nya, dan nilai yang
-   di-PERSIST menang atas my.cnf.
-5. Periksa lagi. Jawabannya kini harus `0 0`.
+5. Baru sesudah itu arahkan aplikasinya ke server ini.
 
-   ```sql
-   SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only;
-   ```
+Agent versi 0.2.0 atau yang lebih lama belum punya langkah `set-role master`
+untuk bekas replika. Di server seperti itu, buka kuncinya lewat MySQL
+(setelah langkah 1 dan 2 di atas): masuk ke MySQL sebagai root MySQL
+(misalnya lewat `sudo mysql`, atau `mysql -u root -p` bila root MySQL
+memakai kata sandi), lalu periksa bahwa MySQL-nya masih terkunci. Jawabannya
+`1 1`: kedua angka harus 1.
 
-6. Baru sesudah itu arahkan aplikasinya ke server ini.
+```sql
+SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only;
+```
+
+Buka kuncinya, di MySQL yang sama:
+
+```sql
+SET PERSIST super_read_only=OFF;
+SET PERSIST read_only=OFF;
+```
+
+`SET PERSIST` (bukan `SET GLOBAL`) membuat perubahan itu bertahan saat MySQL
+di-restart: dbpanel mengunci dengan `SET PERSIST` dan baris
+`read_only`/`super_read_only` di blok my.cnf-nya, dan nilai yang di-PERSIST
+menang atas my.cnf. Periksa lagi dengan perintah `SELECT` tadi; jawabannya
+kini harus `0 0`. Baru sesudah itu arahkan aplikasinya ke server ini.
 
 Bila salah satu pemeriksaan di atas tidak cocok, atau sebuah langkah gagal:
 jangan arahkan aplikasi ke server ini, dan panggil admin MySQL.
