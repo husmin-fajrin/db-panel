@@ -93,8 +93,8 @@ resort is built. Binding sections: 2, 3, 5, 6, 7, 8, 9, 10, 12, 13; section
   `mysql.cloneFrom`, `mysql.startReplica` and `mysql.startUntil` first make
   MySQL read-only for every account, now and after a restart, through
   `boundedExec`, under `muatBukaMu`. They refuse (P430) only when the agent
-  cannot do that. Lock order: `promoteMu` → `muatBukaMu` → lift lock →
-  `Pins.mu`. Any later task that adds a command sending `CHANGE REPLICATION
+  cannot do that. Lock order (R235): `muatBukaMu` → `promoteMu` → lift lock →
+  `Pins.mu`; `muatBukaMu` is never taken while holding `promoteMu`. Any later task that adds a command sending `CHANGE REPLICATION
   SOURCE` or `START REPLICA` either goes through this rule or refuses
   without a channel; Task 3d's `TestChannelCommandsListedOrNeedChannel`
   enforces it. R223: "O1 is closed now, not deferred; the rule adds no step to honest flows".
@@ -1199,7 +1199,7 @@ report.
   // Applies on role replica or quarantined, or unassigned with 5.1 evidence (E3 included, unreadable counts).
   // unassigned without evidence: unchanged, nothing sent.
   // resetReplica, releaseRole: "now" and "after restart" judged. restart: "after restart" only.
-  // Taken under muatBukaMu (lock order of 5.2a), held until E2 and the pin are written; for restart, until step 4.
+  // Taken under muatBukaMu FIRST, before promoteMu (lock order R235: muatBukaMu → promoteMu → lift lock → Pins.mu), held until E2 and the pin are written; for restart, until step 4.
   func (d *Driver) lockBeforeRelease(ctx context.Context, h Host, cmd string) (loadLockResult, error) // refusal → P432 before E2, before any replication statement, before the pin is released, before MySQL stops
   func textReleaseRefused(cmd, roleWords, cause, notDone, state, roleSentence string) string // P432; roleWords: berperan replika | dikarantina | bekas replika | mungkin bekas replika (…); notDone by command
   func textRestartedWritable(ro, sro bool, relockedAfter time.Duration, relockErr error) string // P433, both forms (OK with warning; error)

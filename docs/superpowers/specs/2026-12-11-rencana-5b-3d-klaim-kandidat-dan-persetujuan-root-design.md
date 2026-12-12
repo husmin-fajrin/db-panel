@@ -348,9 +348,12 @@ bisa ditulis. Lima perintah lain di bawah catatan promote sudah ditolak
 - oleh `setReadOnly{off}` dan `configure{master}`, dari pembacaan ulang
   peran dan bukti sampai `OpenWrites` atau `claimRole` selesai.
 
-Urutan kunci: `promoteMu` (bila ada) → `muatBukaMu` → kunci pengangkatan
-→ `Pins.mu`. `muatBukaMu` tidak pernah diambil sambil memegang kunci
-pengangkatan atau `Pins.mu`. Kelima handler tidak memegang `promoteMu`.
+Urutan kunci (diubah oleh putusan R235 sesudah tinjauan Task 3d, karena
+kode yang sudah ada mengambil `promoteMu` di dalam jalur yang memegang
+`muatBukaMu`: `releaseHold`, `settleLoadedMarker`, `configureMayLift`,
+`openUnderSign`): `muatBukaMu` → `promoteMu` → kunci pengangkatan →
+`Pins.mu`. `muatBukaMu` tidak pernah diambil sambil memegang `promoteMu`,
+kunci pengangkatan atau `Pins.mu`.
 Akibatnya:
 - bila pembukaan lebih dulu, perintah muat mengunci server lagi dan lanjut
   pada server baca-saja;
