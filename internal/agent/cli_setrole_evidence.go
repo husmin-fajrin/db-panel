@@ -44,6 +44,10 @@ const (
 	// P394's parentheses for a replication channel, which has none of its
 	// own in P392.
 	setRoleCauseChannel = "replikasi masih dikonfigurasi di server ini"
+	// setRoleCauseOpen is P439 (not in the spec): the cause inside the
+	// unreadable form of P394 when MySQL cannot be opened (stopped, no
+	// answer in time, a refused login). %v is the error.
+	setRoleCauseOpen = "MySQL tidak bisa dibuka: %w"
 )
 
 // setRoleGreetingWait bounds the greeting probe of the source pin.
@@ -93,12 +97,13 @@ func evidenceNamesSourcePin(k mysql.EvidenceKind) bool {
 }
 
 // cliSetRoleEvidence reads what set-role master asks about on this server:
-// the evidence of a former replica (MySQL first, then the files; a MySQL that
-// is not installed, not running or does not answer in setRoleMySQLWait has
-// none to give, so the files alone count), whether MySQL follows (as
-// cliMySQLFollowsHost) and the host error P314 is about. Evidence is read
-// first and the follow check only runs when MySQL answered, so a hung MySQL
-// holds the command up for setRoleMySQLWait once.
+// the evidence of a former replica (MySQL first, then the files), whether
+// MySQL follows and the host error P314 is about. A MySQL that resolved but
+// is stopped, does not answer in setRoleMySQLWait, answers with an error or
+// goes silent mid-read is unreadable evidence (P392e: unreadable is never
+// none), so the command asks. Only a server with no MySQL installed
+// (mysql.ErrNoMysqld) is judged by the files alone. The wait is one
+// setRoleMySQLWait for the whole read.
 func cliSetRoleEvidence(dir string, p *mysql.Pins) (ev mysql.ReplicaEvidence, follows bool, hostErr error) {
 	h, err := cliMySQLHost(dir)
 	if err != nil {
@@ -111,23 +116,13 @@ func cliSetRoleEvidence(dir string, p *mysql.Pins) (ev mysql.ReplicaEvidence, fo
 	defer cancel()
 	db, err := h.Open(ctx)
 	if err != nil {
-		if mysql.ServerAnswered(err) {
-			// A refused login or statement: what MySQL holds cannot be
-			// read, so it counts as evidence (P392e) and it may follow.
-			return withSourcePin(mysql.ReplicaEvidence{Kind: mysql.EvidenceUnreadable, Err: fmt.Errorf("MySQL tidak bisa dibuka: %w", err)}, p), true, nil
-		}
-		// MySQL is not running or did not answer in time: the files alone.
-		return withSourcePin(mysql.ReadFileEvidence(p), p), false, nil
+		// P439: the cause of the unreadable evidence.
+		return withSourcePin(mysql.ReplicaEvidence{Kind: mysql.EvidenceUnreadable, Err: fmt.Errorf(setRoleCauseOpen, err)}, p), mysql.ServerAnswered(err), nil
 	}
 	defer db.Close()
 	ev = mysql.ReadReplicaEvidenceDB(ctx, db, p)
-	if mysqlSilent(ev) {
-		// MySQL stopped answering mid-read; unless the files cannot be read
-		// either, there is nothing but the files to go by.
-		if files := mysql.ReadFileEvidence(p); files.Kind != mysql.EvidenceUnreadable {
-			ev = files
-		}
-		return withSourcePin(ev, p), false, nil
+	if ev.Kind == mysql.EvidenceUnreadable {
+		return withSourcePin(ev, p), true, nil
 	}
 	f, err := mysql.FollowsOrLocked(ctx, db)
 	if err != nil {
@@ -158,12 +153,4 @@ func cliSetRoleGreeted(ev mysql.ReplicaEvidence) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), setRoleGreetingWait+time.Second)
 	defer cancel()
 	return probeSourceGreeting(ctx, host, port) == nil
-}
-
-// mysqlSilent reports whether ev is unreadable because MySQL went past the
-// bound mid-read, as against a MySQL that answered with an error or a value
-// that cannot be judged: those count as evidence (P392e).
-func mysqlSilent(ev mysql.ReplicaEvidence) bool {
-	return ev.Kind == mysql.EvidenceUnreadable && ev.Err != nil && !mysql.ServerAnswered(ev.Err) &&
-		errors.Is(ev.Err, context.DeadlineExceeded)
 }

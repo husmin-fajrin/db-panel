@@ -2389,7 +2389,11 @@ func TestSetRoleUnassignedToMaster(t *testing.T) {
 	// A MySQL that would raise the question, stopped: no question.
 	exec("CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_repl'")
 	inst.Stop(t)
-	doesNotAsk("MySQL stopped")
+	// A stopped MySQL is unreadable evidence: asked (unreadable form).
+	dir := roleDir(t, "unassigned")
+	if code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir); code != 1 || !strings.Contains(out, "\nAgent tidak bisa memastikan server ini bukan bekas replika (MySQL tidak bisa dibuka: ") || pinnedRole(t, dir) != "unassigned" {
+		t.Errorf("MySQL stopped: code %d, stdout %q, stderr %q; want 1 and the unreadable question", code, out, errOut)
+	}
 }
 
 // TestSetRoleQuarantinedPrintsC6: a successful set-role quarantined
@@ -2983,7 +2987,8 @@ func setRoleToMasterTimed(t *testing.T, h mysql.Host, input string) (code int, o
 // TestSetRoleHungMySQLCutAtFiveSeconds (R-187 "MySQL yang mati tidak
 // menahan perintah"): from unassigned to master, a MySQL that hangs while
 // set-role connects (TCP connect, greeting) or queries holds the command
-// about setRoleMySQLWait (5 s) and raises no question. Each stage is also
+// about setRoleMySQLWait (5 s) and then asks with the unreadable form of
+// P394 (unreadable is never none). Each stage is also
 // cut by a 1 s context alone, which no other limit of the DSN (connect
 // timeout 5 s, read timeout 10 min) would do: the driver honours the
 // context while dialling, during the handshake and during a query.
@@ -3017,12 +3022,13 @@ func TestSetRoleHungMySQLCutAtFiveSeconds(t *testing.T) {
 				t.Errorf("1 s context: err %v after %v; want a non-server error within about 1 s", err, took)
 			}
 			code, out, errOut, role, took := setRoleToMasterTimed(t, h, "tidak\n")
-			if code != 0 || strings.Contains(out, askText) || role != "master" {
-				t.Errorf("code %d, stdout %q, stderr %q, role %q; want 0, no question, master", code, out, errOut, role)
+			// A MySQL that does not answer is unreadable evidence: asked.
+			if code != 1 || !strings.Contains(out, "\nAgent tidak bisa memastikan server ini bukan bekas replika (") || !strings.HasSuffix(out, askText+cancelledText+"\n") || role != "unassigned" {
+				t.Errorf("code %d, stdout %q, stderr %q, role %q; want 1, the unreadable question, unassigned", code, out, errOut, role)
 			}
 			t.Logf("set-role took %v", took)
-			if took < 4500*time.Millisecond || took > hungUpperBound {
-				t.Errorf("set-role took %v; want 5 s for the question and the marker step's own limits", took)
+			if took < 4500*time.Millisecond || took > 5500*time.Millisecond {
+				t.Errorf("set-role took %v; want the 5 s bound", took)
 			}
 		})
 	}
@@ -3032,8 +3038,8 @@ func TestSetRoleHungMySQLCutAtFiveSeconds(t *testing.T) {
 // within setRoleMySQLWait. An error packet is an answer: too many
 // connections (1040) or shutting down (1053) at the greeting, also 4 s
 // late, and a query refused with 1317 (interrupted) 4 s late: set-role
-// asks with C5. A greeting 6 s late is no answer: no question, after
-// about 5 s.
+// asks with P394 (unreadable form). A greeting 6 s late is no answer, which
+// is unreadable evidence too: the same question, after about 5 s.
 func TestSetRoleFiveSecondEdges(t *testing.T) {
 	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return noMysqldHost(t.TempDir()), nil })
 	for _, c := range []struct {
@@ -3045,7 +3051,7 @@ func TestSetRoleFiveSecondEdges(t *testing.T) {
 		{"1053 at the greeting", fakeMySQL{greetErr: 1053}, true},
 		{"1040 at the greeting after 4 s", fakeMySQL{greetErr: 1040, greetDelay: 4 * time.Second}, true},
 		{"1317 to the query after 4 s", fakeMySQL{queryErr: 1317, queryDelay: 4 * time.Second}, true},
-		{"greeting after 6 s", fakeMySQL{greetErr: 1040, greetDelay: 6 * time.Second}, false},
+		{"greeting after 6 s", fakeMySQL{greetErr: 1040, greetDelay: 6 * time.Second}, true},
 	} {
 		t.Run(c.what, func(t *testing.T) {
 			h := socketHost(startFakeMySQL(t, c.f).Socket)
@@ -3982,10 +3988,11 @@ func TestSetRoleMasterNoMysqldAsksNothing(t *testing.T) {
 	}
 }
 
-// TestSetRoleMasterMySQLNotRunningAsksNothing (C14-M3): MySQL installed but
-// not running (a host whose socket answers nothing) follows nothing, so
-// unassigned to master neither asks nor prints P314. No mysqld is started.
-func TestSetRoleMasterMySQLNotRunningAsksNothing(t *testing.T) {
+// TestSetRoleMasterMySQLNotRunningAsksUnreadable (C14-M3, changed by the
+// fix of review I-1): MySQL installed but not running (a host whose socket
+// answers nothing) is unreadable evidence, so unassigned to master asks with
+// the unreadable form of P394 and no P314; --ya skips. No mysqld is started.
+func TestSetRoleMasterMySQLNotRunningAsksUnreadable(t *testing.T) {
 	tmp := t.TempDir()
 	// A socket path of its own, so that no real mysqld on this machine
 	// answers in its place.
@@ -3996,8 +4003,17 @@ func TestSetRoleMasterMySQLNotRunningAsksNothing(t *testing.T) {
 	cliMySQLHost = func(string) (mysql.Host, error) { return h, nil }
 	t.Cleanup(func() { cliMySQLHost = old })
 	dir := roleDir(t, "unassigned")
-	code, out, errOut := runSetRole("", "set-role", "master", "--dir", dir)
-	if code != 0 || pinnedRole(t, dir) != "master" || strings.Contains(out, "tidak bisa diperiksa") || strings.Contains(out, askText) {
-		t.Errorf("code %d, stdout %q, stderr %q, role %q; want 0, master, no P314, no question", code, out, errOut, pinnedRole(t, dir))
+	start := time.Now()
+	code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+	if code != 1 || pinnedRole(t, dir) != "unassigned" || strings.Contains(out, "tidak bisa diperiksa") ||
+		!strings.Contains(out, "\nAgent tidak bisa memastikan server ini bukan bekas replika (MySQL tidak bisa dibuka: ") || !strings.HasSuffix(out, askText+cancelledText+"\n") {
+		t.Errorf("code %d, stdout %q, stderr %q, role %q; want 1, the unreadable question, unassigned", code, out, errOut, pinnedRole(t, dir))
+	}
+	if d := time.Since(start); d > 6*time.Second {
+		t.Errorf("set-role took %v", d)
+	}
+	code, out, errOut = runSetRole("", "set-role", "master", "--dir", dir, "--ya")
+	if code != 0 || pinnedRole(t, dir) != "master" || strings.Contains(out, askText) {
+		t.Errorf("--ya: code %d, stdout %q, stderr %q, role %q; want 0, master, no question", code, out, errOut, pinnedRole(t, dir))
 	}
 }
