@@ -80,7 +80,11 @@ type Driver struct {
 	// queued on a MySQL lock (killSession, bounded.go), opened for adminHost.
 	adminMu   sync.Mutex
 	adminSess *adminSession
-	adminHost Host
+	// leftMu guards leftQueued: a quarantine lock statement left queued on
+	// purpose when its request ended (leaveLockQueued).
+	leftMu     sync.Mutex
+	leftQueued bool
+	adminHost  Host
 
 	// approvalMu: one EnsureRebuildRequest at a time in this process
 	// (strict.go); also guards approvalLogged, the approval whose first

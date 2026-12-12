@@ -237,3 +237,67 @@ func TestQuarantineLongWriterBlocksNewWritesThenLocks(t *testing.T) {
 		t.Errorf("the INSERT sent while the lock waited landed (%d rows)", n)
 	}
 }
+
+// TestQuarantineLeavesOneLockStatementWhenRequestEnds (N2): a blocker
+// outlives the request context. The quarantine returns its error, but one
+// SET PERSIST read_only = ON stays queued on the server, so new writes stay
+// blocked, and when the blocker ends the server is read-only without a new
+// request. Repeated requests do not pile statements up.
+func TestQuarantineLeavesOneLockStatementWhenRequestEnds(t *testing.T) {
+	r, cm := queuedQuarantineRig(t, "re")
+	execAll(t, cm.admin, "CREATE DATABASE qt", "CREATE TABLE qt.t (id INT PRIMARY KEY, v INT)", "INSERT INTO qt.t VALUES (1, 0)")
+	w, wid := cmPin(t, rootDBOne(t, cm))
+	wdone := make(chan error, 1)
+	wstart := time.Now()
+	go func() {
+		_, err := w.ExecContext(context.Background(), "UPDATE qt.t SET v = SLEEP(40) WHERE id = 1")
+		wdone <- err
+	}()
+	time.Sleep(2 * time.Second)
+	t.Logf("blocker %d running; threads: %s", wid, cmProc(t, cm.admin))
+	request := func() (proto.Response, time.Duration) {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		start := time.Now()
+		resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.quarantine", Params: mustJSON(t, quarantineParams)})
+		return resp, time.Since(start)
+	}
+	resp, took := request()
+	t.Logf("mysql.quarantine with a request context of 6 s: ok=%v err=%+v after %v; threads: %s", resp.OK, resp.Error, took.Round(time.Millisecond), cmProc(t, cm.admin))
+	if resp.OK || resp.Error == nil {
+		t.Fatalf("mysql.quarantine = %+v, want the failure of a request that ended", resp)
+	}
+	time.Sleep(500 * time.Millisecond)
+	count := func() int { return strings.Count(cmProc(t, cm.admin), "SET PERSIST read_only = ON") }
+	if n := count(); n != 1 {
+		t.Errorf("%d read_only statements on the server after the request ended, want exactly one left queued: %s", n, cmProc(t, cm.admin))
+	}
+	nw, nid := cmPin(t, rootDBOne(t, cm))
+	nctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_, nerr := nw.ExecContext(nctx, "INSERT INTO qt.t VALUES (2, 0)")
+	cancel()
+	t.Logf("a new INSERT after the request ended: %v", nerr)
+	if nerr == nil {
+		t.Error("a new write was accepted after the request ended: the write freeze was released")
+	}
+	execAll(t, cm.admin, fmt.Sprintf("KILL QUERY %d", nid))
+	// Another request that ends the same way adds nothing.
+	request()
+	time.Sleep(500 * time.Millisecond)
+	if n := count(); n != 1 {
+		t.Errorf("%d read_only statements after a second request, want still one: %s", n, cmProc(t, cm.admin))
+	}
+	<-wdone
+	t.Logf("blocker ended after %v", time.Since(wstart).Round(time.Second))
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if ro, sro := cmFlags(t, cm.admin); ro && sro {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if ro, sro := cmFlags(t, cm.admin); !ro || !sro {
+		t.Errorf("flags %v/%v after the blocker ended with no new request, want ON/ON", ro, sro)
+	}
+	t.Logf("after the blocker: flags %s; threads %s", cmFlagsStr(t, cm.admin), cmProc(t, cm.admin))
+}

@@ -269,7 +269,17 @@ func (d *Driver) persistReadOnlyBounded(ctx context.Context, db *sql.DB) error {
 			}
 			// Only a statement that waited its whole bound is sent again:
 			// any other failure (a lost session, a refusal) is the answer.
-			if ctx.Err() != nil || !lockWaitEnded(err) || time.Since(start) < quarantineWait/2 {
+			if ctx.Err() != nil {
+				var se *stoppedError
+				if errors.As(err, &se) {
+					// The request ended while the statement waited and
+					// boundedExec ended it: the write freeze would end with
+					// it. One lock statement is left queued instead.
+					d.leaveLockQueued(s.q)
+				}
+				return fmt.Errorf("karantina (%s): %w", s.q, err)
+			}
+			if !lockWaitEnded(err) || time.Since(start) < quarantineWait/2 {
 				return fmt.Errorf("karantina (%s): %w", s.q, err)
 			}
 			d.warn("quarantine lock statement did not get the lock within its bound; sent again", "statement", s.q, "attempt", attempt)
@@ -277,6 +287,72 @@ func (d *Driver) persistReadOnlyBounded(ctx context.Context, db *sql.DB) error {
 	}
 	return nil
 }
+
+// leaveLockQueued is the one deliberate exception to "a statement is
+// confirmed gone before it is reported" (spec 6.10, S2), local to the
+// quarantine's flag statements: a queued SET PERSIST read_only = ON is what
+// keeps new writes of a busy old master blocked (they queue behind it), so
+// when the request ends it is not left killed. A session of its own, with
+// the server's default lock_wait_timeout, sends first (the statement the
+// request ended on) and then the flags after it, and goes when they have
+// landed or failed. It only turns a flag ON, so a late landing is the safe
+// direction (S3). At most one such session exists per agent (leftQueued):
+// further requests that end the same way leave nothing more, so repeated
+// requests cannot pile statements up; an agent restart ends it.
+func (d *Driver) leaveLockQueued(from string) {
+	d.leftMu.Lock()
+	if d.leftQueued {
+		d.leftMu.Unlock()
+		return
+	}
+	d.leftQueued = true
+	d.leftMu.Unlock()
+	var rest []string
+	for i, q := range quarantineStatements {
+		if q == from {
+			rest = quarantineStatements[i:]
+		}
+	}
+	h, err := d.host()
+	if err != nil {
+		d.leftDone()
+		d.warn("quarantine lock statement not left queued", "err", err)
+		return
+	}
+	go func() {
+		defer d.leftDone()
+		octx, cancel := context.WithTimeout(context.Background(), 2*adminOpenTimeout)
+		db, err := openAdmin(octx, h)
+		cancel()
+		if err != nil {
+			d.warn("quarantine lock statement not left queued", "err", err)
+			return
+		}
+		defer db.Close()
+		conn, err := db.Conn(context.Background())
+		if err != nil {
+			d.warn("quarantine lock statement not left queued", "err", err)
+			return
+		}
+		defer discardConn(conn)
+		d.warn("the request ended while the quarantine waited for its lock; the lock statement is left queued", "statement", from)
+		for _, q := range rest {
+			if _, err := conn.ExecContext(context.Background(), q); err != nil {
+				d.warn("the quarantine lock statement left queued ended with an error", "statement", q, "err", err)
+				return
+			}
+		}
+	}()
+}
+
+func (d *Driver) leftDone() {
+	d.leftMu.Lock()
+	d.leftQueued = false
+	d.leftMu.Unlock()
+}
+
+// quarantineStatements are the flag statements of a quarantine, in order.
+var quarantineStatements = []string{"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON"}
 
 // lockWaitEnded reports whether err is a statement that waited out its
 // bound: the server's lock wait timeout, or the client giving up on the
