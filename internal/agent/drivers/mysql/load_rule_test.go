@@ -43,6 +43,9 @@ const (
 
 	wantRoleReplica    = "Baca-saja adalah keadaan yang benar untuk peran server ini."
 	wantRoleUnassigned = "Bila server ini memang melayani aplikasi dan bukan tujuan muat, buka lagi dari panel."
+	// wantRoleFormerReplica is spec 9's P432 sentence for unassigned: used
+	// where the server holds evidence of a former replica (R238).
+	wantRoleFormerReplica = "Baca-saja adalah keadaan yang benar untuk bekas replika; bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master."
 
 	wantCauseLock           = "penguncian gagal: %v"
 	wantExitLock            = "Ulangi langkah ini dari panel. Bila ini berulang, kunci server ini sebagai root MySQL di server ini: SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;"
@@ -442,8 +445,11 @@ func p430(cmd, cause, state, rest string) string {
 // role and the exit paired with the cause, and nothing else sent.
 func TestLoadRuleP430EveryFormStateTrue(t *testing.T) {
 	boom := errors.New("kunci gagal")
-	roleSentence := func(role string) string {
+	roleSentence := func(role, cmd string) string {
 		if role == "unassigned" {
+			if channelFor(cmd) { // a channel is evidence E3: the open is refused
+				return wantRoleFormerReplica
+			}
 			return wantRoleUnassigned
 		}
 		return wantRoleReplica
@@ -475,7 +481,7 @@ func TestLoadRuleP430EveryFormStateTrue(t *testing.T) {
 				r = newLdRig(t, role, f)
 				got = refusal(t, r.dispatch(c.cmd, c.params))
 				if !strings.Contains(got, "(penguncian gagal: ") ||
-					!strings.Contains(got, fmt.Sprintf(wantStateNow, "ON", "ON")+" "+roleSentence(role)+" "+wantExitLock) {
+					!strings.Contains(got, fmt.Sprintf(wantStateNow, "ON", "ON")+" "+roleSentence(role, c.cmd)+" "+wantExitLock) {
 					t.Errorf("lock failed after super_read_only landed:\n%s", got)
 				}
 				assertNothingElse(t, f)
@@ -490,7 +496,7 @@ func TestLoadRuleP430EveryFormStateTrue(t *testing.T) {
 				if role == "unassigned" {
 					exit = wantExitNotROUnassigned
 				}
-				want := p430(c.cmd, wantCauseNotReadOnly, fmt.Sprintf(wantStateRestart, "ON", "ON"), roleSentence(role)+" "+exit)
+				want := p430(c.cmd, wantCauseNotReadOnly, fmt.Sprintf(wantStateRestart, "ON", "ON"), roleSentence(role, c.cmd)+" "+exit)
 				if got := refusal(t, r.dispatch(c.cmd, c.params)); got != want {
 					t.Errorf("not read-only after a restart:\n%s\nwant\n%s", got, want)
 				}

@@ -14,7 +14,7 @@ import (
 
 const (
 	wantCauseSuperMissing = "persisted_globals_load OFF dan konfigurasi MySQL menyalakan read_only tetapi tidak super_read_only, jadi akun MySQL dengan hak SUPER bisa menulis di server ini sesudah MySQL dinyalakan ulang"
-	wantExitSuperMissing  = "Tambahkan super_read_only=ON ke konfigurasi MySQL atau hapus persisted_globals_load=OFF dari konfigurasi MySQL, lalu restart MySQL dan tekan Ulangi"
+	wantExitSuperMissing  = "Tambahkan super_read_only=ON ke konfigurasi MySQL atau hapus persisted_globals_load=OFF dari konfigurasi MySQL, lalu restart MySQL dan ulangi langkah ini"
 )
 
 // TestLoadRuleCauseReadOnlyWithoutSuper (R236 a, P436): persisted_globals_load
@@ -32,6 +32,9 @@ func TestLoadRuleCauseReadOnlyWithoutSuper(t *testing.T) {
 				roleSentence := wantRoleReplica
 				if role == "unassigned" {
 					roleSentence = wantRoleUnassigned
+					if channelFor(c.cmd) {
+						roleSentence = wantRoleFormerReplica
+					}
 				}
 				want := p430(c.cmd, wantCauseSuperMissing, fmt.Sprintf(wantStateRestart, "ON", "ON"), roleSentence+" "+wantExitSuperMissing)
 				if got := refusal(t, r.dispatch(c.cmd, c.params)); got != want {
@@ -90,5 +93,36 @@ func TestLoadRuleHeldStartReplicaReadErrorRefuses(t *testing.T) {
 	}
 	if len(f.persists()) != 0 {
 		t.Errorf("statements sent: %q", f.persists())
+	}
+}
+
+// TestLoadRuleExitsNameNoButton (N-1): the three synchronous commands show
+// their refusal where there is no Ulangi button, so no exit of P430 or
+// P436 may name one; "ulangi langkah ini" is the wording.
+func TestLoadRuleExitsNameNoButton(t *testing.T) {
+	for _, exit := range []string{wantExitLock, wantExitNotROUnassigned, wantExitNotROReplica, wantExitUnread, wantExitOther, wantExitSuperMissing} {
+		if strings.Contains(exit, "tekan Ulangi") || strings.Contains(exit, "Ulangi dari tahap") {
+			t.Errorf("exit names a button: %s", exit)
+		}
+	}
+}
+
+// TestLoadRuleRoleSentenceWithEvidence (R238): on unassigned, with
+// evidence of a former replica (here a channel, E3) the role sentence is
+// P432's, naming set-role master; without evidence it is P430's.
+func TestLoadRuleRoleSentenceWithEvidence(t *testing.T) {
+	for _, withChannel := range []bool{true, false} {
+		f := newLdFake(false, false, "", "")
+		f.channel = withChannel
+		f.globalsLoad = false
+		r := newLdRig(t, "unassigned", f)
+		got := refusal(t, r.dispatch("mysql.configureReplication", loadCommands[0].params))
+		want, other := wantRoleUnassigned, wantRoleFormerReplica
+		if withChannel {
+			want, other = other, want
+		}
+		if !strings.Contains(got, want) || strings.Contains(got, other) {
+			t.Errorf("channel %v: got\n%s\nwant the sentence %q only", withChannel, got, want)
+		}
 	}
 }

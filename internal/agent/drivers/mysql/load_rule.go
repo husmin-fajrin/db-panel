@@ -172,7 +172,14 @@ func (d *Driver) lockBeforeLoad(ctx context.Context, h Host, cmd string) (loadLo
 	}
 	role := d.pins.Role()
 	refuse := func(cause, state string, withRole bool, exit string) error {
-		return &commands.ParamError{Msg: textLoadRefused(cmd, cause, state, loadRoleSentence(role, withRole), exit)}
+		sentence := loadRoleSentence(role, withRole)
+		// An unassigned server with evidence of a former replica cannot be
+		// opened from the panel (the open is refused): the sentence that
+		// says so would be false (R238).
+		if withRole && (role == roleUnassigned || role == "") && evidenceRefusal(ReadReplicaEvidence(ctx, h, d.pins)) != nil {
+			sentence = textLoadRoleFormerReplica
+		}
+		return &commands.ParamError{Msg: textLoadRefused(cmd, cause, state, sentence, exit)}
 	}
 	unreadable := func(err error) error {
 		return refuse(fmt.Sprintf(textLoadCauseUnread, err), fmt.Sprintf(textLoadStateUnread, err), false, textLoadExitUnread)
@@ -281,7 +288,7 @@ const (
 // files turn read_only ON without super_read_only.
 const (
 	textLoadCauseSuperMissing = "persisted_globals_load OFF dan konfigurasi MySQL menyalakan read_only tetapi tidak super_read_only, jadi akun MySQL dengan hak SUPER bisa menulis di server ini sesudah MySQL dinyalakan ulang"
-	textLoadExitSuperMissing  = "Tambahkan super_read_only=ON ke konfigurasi MySQL atau hapus persisted_globals_load=OFF dari konfigurasi MySQL, lalu restart MySQL dan tekan Ulangi"
+	textLoadExitSuperMissing  = "Tambahkan super_read_only=ON ke konfigurasi MySQL atau hapus persisted_globals_load=OFF dari konfigurasi MySQL, lalu restart MySQL dan ulangi langkah ini"
 )
 
 // The texts of spec section 9, P430 and P431.
@@ -291,8 +298,9 @@ const (
 	textLoadStateOpen    = "MySQL di server ini tetap bisa ditulis (read_only=%s, super_read_only=%s)."
 	textLoadStateUnread  = "Keadaan baca-saja MySQL di server ini tidak bisa dibaca (%v)."
 
-	textLoadRoleReplica    = "Baca-saja adalah keadaan yang benar untuk peran server ini."
-	textLoadRoleUnassigned = "Bila server ini memang melayani aplikasi dan bukan tujuan muat, buka lagi dari panel."
+	textLoadRoleReplica       = "Baca-saja adalah keadaan yang benar untuk peran server ini."
+	textLoadRoleFormerReplica = "Baca-saja adalah keadaan yang benar untuk bekas replika; bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master."
+	textLoadRoleUnassigned    = "Bila server ini memang melayani aplikasi dan bukan tujuan muat, buka lagi dari panel."
 
 	textLoadCauseLock   = "penguncian gagal: %v"
 	textLoadCauseNotRO  = "persisted_globals_load OFF dan konfigurasi MySQL tidak menyalakan read_only, jadi server ini akan bisa ditulis sesudah MySQL dinyalakan ulang"
