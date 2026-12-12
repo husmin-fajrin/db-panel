@@ -314,14 +314,24 @@ func createAccount(ctx context.Context, h Host, a account, grants, what string, 
 		if _, err := conn.ExecContext(ctx, "SET SESSION sql_log_bin = 0"); err != nil {
 			return fmt.Errorf("SET sql_log_bin: %w", err)
 		}
-		hold, lerr := liftReadOnly(ctx, m.local, db, nil, m.gate)
+		hold, lerr := liftReadOnly(ctx, m.local, db, nil, m.gate, liftAccount)
 		if lerr != nil {
 			return lerr
 		}
 		defer func() {
-			// A replica left writable is a failure, whatever came before.
-			if rerr := hold.end(); rerr != nil && err == nil {
+			// A replica left writable is a failure, whatever came before;
+			// a put-back still pending answers with its own text (P425,
+			// P425a: Mn-4), joined to the account's error (S6).
+			rerr := hold.end()
+			var pending *putBackPendingError
+			switch {
+			case rerr == nil:
+			case errors.As(rerr, &pending):
+				err = errors.Join(err, rerr)
+			case err == nil:
 				err = fmt.Errorf("akun %s dibuat, tetapi read_only server ini gagal dipasang kembali (%v); jalankan: SET GLOBAL super_read_only = ON", what, rerr)
+			default:
+				err = errors.Join(err, rerr)
 			}
 		}()
 	}

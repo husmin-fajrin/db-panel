@@ -1508,5 +1508,7 @@ func SetQuarantineWait(d time.Duration) func() {
 // SetPutBackRounds bounds the put-back rounds of a lift (Task 3c) for a test
 // whose fake never puts super_read_only back; 0 means no bound.
 func SetPutBackRounds(n int) (restore func()) {
-	return func() {}
+	old := maxPutBackRounds
+	maxPutBackRounds = n
+	return func() { maxPutBackRounds = old }
 }

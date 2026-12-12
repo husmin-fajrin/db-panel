@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 )
 
 // LockMasterMarker is the marker step of root's lock-master, on the server
@@ -25,7 +26,7 @@ import (
 func LockMasterMarker(ctx context.Context, db *sql.DB, pins *Pins, liftLock string) (cur PromoteLock, stands bool, readErr, err error) {
 	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget+markerStartTimeBudget)
 	defer cancel()
-	return markNobodyIfUnlockedFlock(mctx, db, pins, newLiftGate(liftLock), func(string, string, ...any) {}, false, true)
+	return markNobodyIfUnlockedFlock(mctx, db, pins, cliGate(liftLock, pins), cliLogf, false, true)
 }
 
 // UnlockMasterMarker is the marker step of root's unlock-master on a master,
@@ -55,13 +56,32 @@ func UnlockMasterMarker(ctx context.Context, db *sql.DB, pins *Pins, liftLock st
 func LockMasterWriteLock(ctx context.Context, db *sql.DB, pins *Pins, liftLock string, l PromoteLock) (cur PromoteLock, written bool, markErr, err error) {
 	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget+markerStartTimeBudget)
 	defer cancel()
-	g := newLiftGate(liftLock)
-	logf := func(string, string, ...any) {}
+	g := cliGate(liftLock, pins)
+	logf := cliLogf
 	cur, written, err = pins.WriteLockIfNoneMarked(l, func(*PromoteLock) (func(), error) {
 		markErr = ensureNobodyCLI(mctx, db, g, logf, false)
 		return nil, nil
 	})
 	return cur, written, markErr, err
+}
+
+// cliGate is the lift gate of root's CLI on liftLock: P426 says the agent
+// puts read-only back too while a promote lock file of pins stands.
+func cliGate(liftLock string, pins *Pins) *liftGate {
+	g := newLiftGate(liftLock)
+	g.cliStands = func() bool {
+		_, stands, err := pins.ReadLock()
+		return stands || err != nil
+	}
+	return g
+}
+
+// cliLogf logs a lift's errors of root's CLI (S6: a put-back that did not
+// land is logged on root's paths too).
+func cliLogf(level, format string, args ...any) {
+	if level == "error" {
+		slog.Error(fmt.Sprintf(format, args...))
+	}
 }
 
 // ensureNobodyCLI reads the marker and writes dbp-nobody unless it is that,

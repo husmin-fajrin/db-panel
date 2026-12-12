@@ -365,20 +365,6 @@ func lockWaitEnded(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded)
 }
 
-// persistReadOnly turns read_only and super_read_only on for good, on db
-// (a pool, or one connection whose session settings bound the statements).
-// Unbounded beyond that session setting: the callers not yet routed through
-// persistReadOnlyBounded are guardQuarantined, releaseForPromote and the
-// end of a clone.
-func persistReadOnly(ctx context.Context, db execer) error {
-	for _, q := range []string{"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON"} {
-		if _, err := db.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("karantina (%s): %w", q, err)
-		}
-	}
-	return nil
-}
-
 // localServerUUID is this server's @@global.server_uuid.
 func localServerUUID(ctx context.Context, h Host) (string, error) {
 	db, err := openAdmin(ctx, h)
@@ -559,7 +545,10 @@ func (d *Driver) guardQuarantined(ctx context.Context, h Host, now time.Time) er
 		d.relock(h, now, proto.QuarantineWhileRunning)
 		return nil
 	}
-	err = persistReadOnly(ctx, conn)
+	// The guard's put-back in the S5 order (spec 6.10), bounded on the
+	// server by the round's lock_wait_timeout and ended if its client gives
+	// up (S2).
+	err = d.relockS5(ctx, conn, persistStatements, time.Duration(guardLockWaitTimeout)*time.Second)
 	release()
 	if err != nil {
 		if off {

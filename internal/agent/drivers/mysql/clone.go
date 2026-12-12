@@ -49,10 +49,13 @@ func CloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams) (proto.SnapshotResul
 // cloneFrom is CloneFrom with the rebuild mark of the load (nil: none) and
 // the driver's lift gate. After the data phase the restart puts the lock
 // back; the lift is abandoned then and the mark cleared with it.
-func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *liftGate) (proto.SnapshotResult, error) {
+func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *liftGate) (res proto.SnapshotResult, err error) {
 	ctx := j.Context()
+	if mark != nil {
+		ctx = withLiftPlace(ctx, placeRebuildEnd)
+	}
 	start := time.Now()
-	res := proto.SnapshotResult{Method: methodClone}
+	res = proto.SnapshotResult{Method: methodClone}
 	db, err := openAdmin(ctx, h)
 	if err != nil {
 		return res, err
@@ -89,7 +92,7 @@ func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *l
 	// (and, for a rebuild, read-only persisted again). Until then the lift
 	// stays counted: nothing puts super_read_only back under a running
 	// CLONE, which would fail it with 1290 after it began dropping data.
-	hold, err := liftReadOnly(ctx, j.Logf, db, mark, g)
+	hold, err := liftReadOnly(ctx, j.Logf, db, mark, g, liftClone)
 	if err != nil {
 		return res, err
 	}
@@ -98,8 +101,8 @@ func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *l
 	defer func() {
 		if dataReplaced {
 			hold.abandon()
-		} else {
-			hold.end()
+		} else if eerr := hold.end(); eerr != nil {
+			err = errors.Join(err, eerr) // S6, Mn-4
 		}
 	}()
 
@@ -183,9 +186,19 @@ func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *l
 		// The copy brought the donor's marker: dbp-nobody replaces it while
 		// the rebuild's lift still holds (before the flags are persisted,
 		// so that no lift of the marker's own is left to put back).
-		markNobodyAtRebuildEnd(vctx, after, g, j.Logf)
-		if err := persistReadOnly(vctx, after); err != nil {
-			return res, fmt.Errorf("CLONE selesai, tetapi read-only tidak bisa dipasang lagi: %w", err)
+		merr := markNobodyAtRebuildEnd(vctx, after, g, j.Logf)
+		// The put-back of the rebuild's lift, in the S5 order (put-back
+		// first, the waiters killed, P425a and the escalation P427).
+		env := g.envFor(withLiftPlace(vctx, placeRebuildEnd), after, j.Logf).withAdmin(vctx)
+		perr := putBackS5(vctx, env, persistStatements)
+		if env.closeAdmin {
+			env.admin.Close()
+		}
+		if perr != nil {
+			return res, errors.Join(fmt.Errorf("CLONE selesai, tetapi read-only tidak bisa dipasang lagi: %w", perr), merr)
+		}
+		if merr != nil {
+			return res, merr // P428: read-only is back, the marker waits
 		}
 		j.Logf("info", "read_only and super_read_only persisted again after the clone restart")
 	}

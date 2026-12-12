@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -115,12 +116,11 @@ func dropLocalDatabases(ctx context.Context, h Host, databases []string, logf fu
 	if err := rows.Err(); err != nil {
 		return res, fmt.Errorf("baca daftar database: %w", err)
 	}
-	hold, err := liftReadOnly(ctx, logf, db, nil, g)
-	if err != nil {
-		return res, err
-	}
-	defer hold.end()
-	if err := dropDatabases(ctx, db, databases); err != nil {
+	// The drop under liftedWrite (spec 6.10): the put-back's failure is the
+	// command's answer (S6, Mn-4).
+	if err := liftedWrite(ctx, g.envFor(ctx, db, logf), liftDropDB, func(ctx context.Context, _ *sql.Conn) error {
+		return dropDatabases(ctx, db, databases)
+	}); err != nil {
 		return res, err
 	}
 	for _, name := range databases {

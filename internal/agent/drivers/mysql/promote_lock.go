@@ -1118,7 +1118,9 @@ func (d *Driver) ensureLocked(ctx context.Context, db *sql.DB) (gone bool, err e
 	if d.guard.up {
 		d.warnLimited("promote lock present but read_only or super_read_only was off; locking again", "read_only", ro, "super_read_only", sro)
 	}
-	locked, err := d.lockWritesOn(ctx, db, waitRelock)
+	// The guard's put-back follows the S5 order (spec 6.10): the lock
+	// statement first, the waiters ahead of it killed every 100 ms.
+	locked, err := d.relockWritesOn(ctx, db, waitRelock)
 	if !locked {
 		return false, fmt.Errorf("pasang lagi kunci promosi: %w", err)
 	}

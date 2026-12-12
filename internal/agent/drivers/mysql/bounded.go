@@ -351,6 +351,9 @@ func boundedExecOn(ctx context.Context, ex execer, conn *sql.Conn, admin *adminS
 	if err := conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id); err != nil {
 		return fmt.Errorf("baca CONNECTION_ID(): %w", err)
 	}
+	// The agent's own statement is never in a put-back's kill set (S5).
+	ownSessions.add(id)
+	defer ownSessions.remove(id)
 	sctx, cancel := context.WithTimeout(ctx, wait+clientMargin)
 	_, err := ex.ExecContext(sctx, q)
 	cancel()
@@ -504,6 +507,40 @@ func (d *Driver) lockWritesOn(ctx context.Context, db *sql.DB, wait time.Duratio
 	}
 	defer discardConn(conn)
 	return LockWrites(ctx, conn, d.adminOrNil(ctx), wait)
+}
+
+// relockWritesOn is lockWritesOn for a guard's put-back (ensureLocked): in
+// the S5 order, the waiters ahead of the lock statement killed every 100 ms
+// while it waits (spec 6.10 S5: "Penjaga ... juga memasang ulang di setiap
+// putarannya"). The agent's own sessions are never killed.
+func (d *Driver) relockWritesOn(ctx context.Context, db *sql.DB, wait time.Duration) (locked bool, err error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return false, fmt.Errorf("buka sambungan MySQL: %w", err)
+	}
+	defer discardConn(conn)
+	env := d.liftEnv(ctx, d.drvPlace(ctx))
+	withWriterKills(ctx, env, &killedSet{ids: map[uint64]bool{}}, func() error {
+		locked, err = LockWrites(ctx, conn, env.admin, wait)
+		return nil
+	})
+	return locked, err
+}
+
+// relockS5 sends stmts on conn, each through boundedExec with wait, in the
+// S5 order (the quarantine guard's put-back): the waiters ahead of it are
+// killed every 100 ms while it waits.
+func (d *Driver) relockS5(ctx context.Context, conn *sql.Conn, stmts []string, wait time.Duration) error {
+	env := d.liftEnv(ctx, d.drvPlace(ctx))
+	return withWriterKills(ctx, env, &killedSet{ids: map[uint64]bool{}}, func() error {
+		for _, q := range stmts {
+			name := strings.TrimSuffix(strings.TrimPrefix(q, "SET PERSIST "), " = ON")
+			if err := boundedExec(ctx, conn, env.admin, q, wait, flagSettle(env.admin, name, true)); err != nil {
+				return fmt.Errorf("karantina (%s): %w", q, err)
+			}
+		}
+		return nil
+	})
 }
 
 // hostAdminOrNil opens an admin session on a pool of its own from h, for a

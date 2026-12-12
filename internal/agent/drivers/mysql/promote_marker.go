@@ -352,34 +352,35 @@ func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, l
 		if err := markerPreflight(ctx, conn); err != nil {
 			return err
 		}
-		// No new variable here (S6): the hold's end is joined into the
-		// named result.
-		var h *liftHold
-		if h, err = g.begin(ctx, db, logf); err != nil {
-			return err
-		}
-		defer func() {
-			if eerr := h.end(); eerr != nil {
-				err = errors.Join(err, eerr)
-			}
-		}()
+		// The lift goes through liftedWrite (spec 6.10 steps 1-8): no lift
+		// under a visible backup lock (S4), the GRANT and REVOKE bounded at
+		// 2 s, the put-back first and the waiters killed (S5), its failure
+		// in the result (S6).
+		env := g.envFor(ctx, db, logf)
+		return liftedWrite(ctx, env, liftMarker, func(ctx context.Context, _ *sql.Conn) error {
+			return writeMarker(ctx, conn, db, env.admin, name, waitMarkerLifted)
+		})
 	}
 	// Without a lift (M is writable) the GRANT and the REVOKE can queue
 	// behind a MySQL lock: they go through boundedExec (spec 6.10, S1/S2),
-	// ended through an admin session opened before the first of them. Under
-	// a lift they stay as they are (Task 3c's liftedWrite).
-	lifted := sro
-	var admin *adminSession
-	if !lifted {
-		admin = dbAdminOrNil(ctx, db)
-		defer admin.Close()
+	// ended through an admin session opened before the first of them.
+	// Under a lift another job holds (a rebuild's load), the bound is the
+	// lifted one: 2 s (S1).
+	admin := dbAdminOrNil(ctx, db)
+	defer admin.Close()
+	wait := waitMarker
+	if g.lifting() {
+		wait = waitMarkerLifted
 	}
+	return writeMarker(ctx, conn, db, admin, name, wait)
+}
+
+// writeMarker writes the marker name on every dbpanel_repl host row of
+// conn's server, each GRANT and REVOKE through boundedExec with wait, and
+// reads them back.
+func writeMarker(ctx context.Context, conn *sql.Conn, db *sql.DB, admin *adminSession, name string, wait time.Duration) error {
 	send := func(q, host, schema string, present bool) error {
-		if lifted {
-			_, err := conn.ExecContext(ctx, q)
-			return err
-		}
-		return boundedExec(ctx, conn, admin, q, waitMarker, markerSettle(db, host, schema, present))
+		return boundedExec(ctx, conn, admin, q, wait, markerSettle(db, host, schema, present))
 	}
 	hosts, err := accountHosts(ctx, conn, replUserName)
 	if err != nil {
@@ -518,16 +519,18 @@ func clearOrphanMarkerRows(ctx context.Context, db *sql.DB, g *liftGate, logf fu
 		return fmt.Errorf("baca super_read_only: %w", err)
 	}
 	if sro {
-		var h *liftHold // no new err here (S6)
-		if h, err = g.begin(ctx, db, logf); err != nil {
-			return err
-		}
-		defer func() {
-			if eerr := h.end(); eerr != nil {
-				err = errors.Join(err, eerr)
-			}
-		}()
+		// The lift and its put-back through liftedWrite (spec 6.10); its
+		// result is the named err (S6).
+		return liftedWrite(ctx, g.envFor(ctx, db, logf), liftMarker, func(ctx context.Context, _ *sql.Conn) error {
+			return deleteOrphanRows(ctx, conn)
+		})
 	}
+	return deleteOrphanRows(ctx, conn)
+}
+
+// deleteOrphanRows removes the orphan marker rows on conn and reads them
+// again: a count that is not zero is an error.
+func deleteOrphanRows(ctx context.Context, conn *sql.Conn) error {
 	for _, t := range markerPrivTables {
 		if _, err := conn.ExecContext(ctx, "DELETE FROM mysql."+t+" WHERE User = ? AND Db LIKE 'dbp-%'", replUserName); err != nil {
 			return fmt.Errorf("hapus hak %s untuk skema dbp- di mysql.%s: %w", replUserName, t, err)

@@ -225,6 +225,11 @@ type Driver struct {
 	// driver, made by Register (or on first use).
 	liftOnce sync.Once
 	lift     *liftGate
+	// The lifts' status lines (lifted.go): P425/P425a while a put-back is
+	// pending, the last P427.
+	liftStatusMu   sync.Mutex
+	putBackPending string
+	liftEscalated  string
 
 	// promoteReqs counts the mysql.promote requests read and not ended
 	// (promote_pending.go).
@@ -260,6 +265,9 @@ func (d *Driver) Register(reg *commands.Registry) {
 	// an attempt that ended with the last agent process (rebuild_used.go).
 	d.dropUsedApprovalAtStart()
 	d.liftGate()
+	// Before anything can lift: a put-back an earlier run left pending
+	// (Mn-3) is finished first.
+	d.resumePutBackAtStart(context.Background())
 	d.settleLeftOpenAtStart()
 	// A locked replica holding a promote record is held from the start
 	// (hold.go, rule 4), without failing when MySQL does not answer.
@@ -303,7 +311,10 @@ func (d *Driver) liftLockPath() string {
 
 // liftGate is the driver's one lift gate.
 func (d *Driver) liftGate() *liftGate {
-	d.liftOnce.Do(func() { d.lift = newLiftGate(d.liftLockPath()) })
+	d.liftOnce.Do(func() {
+		d.lift = newLiftGate(d.liftLockPath())
+		d.lift.hooks = &liftHooks{d: d}
+	})
 	return d.lift
 }
 

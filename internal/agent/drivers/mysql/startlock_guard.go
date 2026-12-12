@@ -541,7 +541,11 @@ func (d *Driver) releaseForPromote(ctx context.Context, h Host) error {
 	if err != nil {
 		return err
 	}
-	err = persistReadOnly(ctx, db)
+	// A put-back of the start lock: the S5 order (spec 6.10), each round
+	// bounded at 5 s, the statements confirmed stopped (S2).
+	env := d.liftEnv(ctx, d.drvPlace(ctx))
+	env.db = db
+	err = putBackS5(ctx, env, persistStatements)
 	db.Close()
 	if err != nil {
 		return err

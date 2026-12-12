@@ -260,7 +260,7 @@ func ResetMarkerBeforeRoleChange(ctx context.Context, h Host, pins *Pins, liftLo
 	if _, noAccount := rerr.(errNoReplAccount); noAccount || (rerr == nil && m.Kind == markerNobody) {
 		return nil
 	}
-	err = markNobodyUnderFlock(ctx, db, pins, newLiftGate(liftLock), func(string, string, ...any) {})
+	err = markNobodyUnderFlock(ctx, db, pins, cliGate(liftLock, pins), cliLogf)
 	if _, gone := err.(errNoReplAccount); gone {
 		return nil
 	}

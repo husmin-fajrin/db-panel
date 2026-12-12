@@ -296,9 +296,17 @@ var (
 )
 
 // relockError is a window whose flags could not be put back.
-type relockError struct{ err error }
+type relockError struct {
+	err  error
+	text string // P426 when the put-back rounds ran out
+}
 
-func (e *relockError) Error() string { return fmt.Sprintf(textNotRelocked, e.err) }
+func (e *relockError) Error() string {
+	if e.text != "" {
+		return e.text
+	}
+	return fmt.Sprintf(textNotRelocked, e.err)
+}
 func (e *relockError) Unwrap() error { return e.err }
 
 // Bounds of the window; tests shorten them.
@@ -425,42 +433,63 @@ func runLifted(ctx context.Context, s *rootSession, dir, lockPath string, rechec
 		return errInterrupted // nothing lifted yet
 	}
 
-	// 4. The window, watched; do's context is the watcher's to cancel.
+	// 4 to 6. The window, watched, under liftedWrite (spec 6.10): the lift
+	// bounded, then do, then the put-back first with the waiters killed
+	// (S5), at most 60 s with the escalation of a quarantined server, then
+	// P426 (logged here too: S6). do's context is the watcher's to cancel.
 	dctx, cancelDo := context.WithCancel(ctx)
 	defer cancelDo()
-	returned, fired := make(chan struct{}), make(chan windowEnd, 1)
-	go watchWindow(s.DB, s.out, id, sigs, cancelDo, returned, fired)
 	ran := false
 	var p doPanic
-	_, err = c.ExecContext(dctx, "SET GLOBAL super_read_only = OFF")
-	if err == nil {
-		ran = true
-		p, err = callDo(dctx, c, do)
+	var end windowEnd
+	stands := func() bool {
+		pins, err := mysql.LoadPins(dir)
+		if err != nil {
+			return true // unreadable: the agent sentence is not ruled out
+		}
+		_, locked, err := pins.ReadLock()
+		return locked || err != nil
 	}
-	if p.panicked {
-		// Logged before step 5: a second panic there would otherwise hide
-		// this one, and the trace of the re-thrown panic shows this
-		// function, not the line in do that failed.
-		slog.Error("lifted command panicked; putting read-only back", "panic", p.value, "stack", string(p.stack))
+	logf := func(level, format string, args ...any) {
+		if level == "error" {
+			slog.Error(fmt.Sprintf(format, args...))
+		}
 	}
-	liftedAfterDo()
-	close(returned)
-	end := <-fired
+	err = mysql.LiftedCLI(ctx, s.DB, c, stands, logf, func(_ context.Context, c *sql.Conn) error {
+		returned, fired := make(chan struct{}), make(chan windowEnd, 1)
+		go watchWindow(s.DB, s.out, id, sigs, cancelDo, returned, fired)
+		// The bounded lift set its own lock_wait_timeout on c: do's
+		// statements get the command's again.
+		q := fmt.Sprintf("SET SESSION lock_wait_timeout = %d", cliLockWaitTimeout)
+		var derr error
+		if _, derr = c.ExecContext(dctx, q); derr == nil {
+			ran = true
+			p, derr = callDo(dctx, c, do)
+		}
+		if p.panicked {
+			// Logged before the put-back: a second panic there would
+			// otherwise hide this one, and the trace of the re-thrown panic
+			// shows this function, not the line in do that failed.
+			slog.Error("lifted command panicked; putting read-only back", "panic", p.value, "stack", string(p.stack))
+		}
+		liftedAfterDo()
+		close(returned)
+		end = <-fired
+		return derr
+	})
 	why := end.why
-
-	// 5. Always put back what step 2 read (on), whatever happened, a
-	// panic of do's included.
-	putBack(ctx, s, c)
-
-	// 6. The final check; locked again here when it is still not 1 1.
-	rerr := finalCheck(ctx, s, c)
+	var rerr error
+	if text, pending := mysql.IsPutBackPending(err); pending {
+		rerr = &relockError{err: err, text: text}
+		slog.Error("read-only not put back after a lifted command", "err", text)
+		err = stripPutBack(err)
+	}
 	if p.panicked {
 		// The panic goes on unchanged; a failed put-back is said first,
 		// on the command's output and in the log, so it is not lost
 		// behind the panic's trace.
 		if rerr != nil {
 			fmt.Fprintln(s.out, rerr.Error())
-			slog.Error("read-only could not be put back after the lifted command panicked", "err", rerr, "panic", p.value)
 		}
 		panic(p.value)
 	}
@@ -474,6 +503,21 @@ func runLifted(ctx context.Context, s *rootSession, dir, lockPath string, rechec
 		return fmt.Errorf("%w: %w", errLockWait, err)
 	}
 	return err
+}
+
+// stripPutBack is err without its put-back part (do's own error, or nil).
+func stripPutBack(err error) error {
+	j, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return nil
+	}
+	var rest []error
+	for _, e := range j.Unwrap() {
+		if _, pending := mysql.IsPutBackPending(e); !pending {
+			rest = append(rest, e)
+		}
+	}
+	return errors.Join(rest...)
 }
 
 // doPanic is a panic callDo caught: panicked, the value it had, and the
@@ -587,12 +631,7 @@ func watchWindow(db *sql.DB, out io.Writer, id int64, sigs <-chan os.Signal, can
 		}
 		time.Sleep(killRepeat)
 	}
-	<-returned // step 5 waits for do in any case; it returned on the cancel
-	if conn != nil {
-		rctx, rcancel := context.WithTimeout(context.Background(), relockTimeout)
-		conn.ExecContext(rctx, "SET GLOBAL super_read_only = ON") // the final check reads the outcome
-		rcancel()
-	}
+	<-returned // the put-back waits for do in any case; it returned on the cancel
 	fired <- end
 }
 
@@ -605,53 +644,6 @@ func threadEnded(ctx context.Context, conn *sql.Conn, id int64) (bool, error) {
 		return true, nil
 	}
 	return err == nil && command == "Sleep", err
-}
-
-// putBack sends SET GLOBAL super_read_only = ON on c, or on a connection of
-// its own when c fails, bounded by relockTimeout whatever ctx.
-func putBack(ctx context.Context, s *rootSession, c *sql.Conn) error {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), relockTimeout)
-	defer cancel()
-	const q = "SET GLOBAL super_read_only = ON"
-	if _, err := c.ExecContext(rctx, q); err == nil {
-		return nil
-	}
-	conn, err := s.DB.Conn(rctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(rctx, fmt.Sprintf("SET SESSION lock_wait_timeout = %d", cliRelockWait)); err != nil {
-		return err
-	}
-	_, err = conn.ExecContext(rctx, q)
-	return err
-}
-
-// finalCheck reads both flags; when they are not 1 1 it puts
-// super_read_only back once more (which turns read_only on too) and says
-// so on s.out, or returns a *relockError when they stay off.
-func finalCheck(ctx context.Context, s *rootSession, c *sql.Conn) error {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), relockTimeout)
-	defer cancel()
-	ro, sro, err := readFlags(rctx, c)
-	if err != nil {
-		ro, sro, err = readFlagsFresh(rctx, s.DB)
-	}
-	if err == nil && mysql.NoWrites(ro, sro) {
-		return nil
-	}
-	if perr := putBack(rctx, s, c); perr != nil {
-		return &relockError{perr}
-	}
-	if ro, sro, err = readFlagsFresh(rctx, s.DB); err != nil {
-		return &relockError{err}
-	}
-	if !mysql.NoWrites(ro, sro) {
-		return &relockError{fmt.Errorf("read_only=%v, super_read_only=%v", ro, sro)}
-	}
-	fmt.Fprintln(s.out, textRelockedAgain)
-	return nil
 }
 
 // readFlags reads @@global.read_only and @@global.super_read_only on c.

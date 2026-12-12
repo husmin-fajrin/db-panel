@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -738,45 +737,17 @@ func TestLiftRestoreOnKeptConnection(t *testing.T) {
 }
 
 func TestLiftReleasesLockWhenRestoreFails(t *testing.T) {
-	inst, db, g, _ := liftedServer(t, "1 1")
+	inst, _, g, _ := liftedServer(t, "1 1")
 	gdb := rootDB(t, inst)
-	gdb.SetMaxOpenConns(1) // the gate's kept connection is the pool's only one
-	ctl, err := db.Conn(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ctl.Close()
-	ids := func() map[int64]bool {
-		rows, err := ctl.QueryContext(context.Background(), "SELECT ID FROM information_schema.processlist WHERE ID <> CONNECTION_ID()")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		out := map[int64]bool{}
-		for rows.Next() {
-			var id int64
-			rows.Scan(&id)
-			out[id] = true
-		}
-		return out
-	}
-	before := ids()
+	gdb.SetMaxOpenConns(1) // the lift's session is the pool's only one
+	defer mysql.SetPutBackRounds(1)()
 	log := &liftLog{}
 	h := begin(t, g, gdb, log)
-	var kept []int64
-	for id := range ids() {
-		if !before[id] {
-			kept = append(kept, id)
-		}
-	}
-	if len(kept) != 1 {
-		t.Fatalf("new connections after begin = %v, want the kept one", kept)
-	}
-	if _, err := ctl.ExecContext(context.Background(), "KILL "+strconv.FormatInt(kept[0], 10)); err != nil {
-		t.Fatal(err)
-	}
+	// The put-back runs on sessions of the pool of its own (Task 3c): a
+	// closed pool has none, so the put-back fails.
+	gdb.Close()
 	if err := h.End(); err == nil {
-		t.Error("end over a killed connection = nil, want an error")
+		t.Error("end with no session for the put-back = nil, want an error")
 	}
 	if errs := log.level("error"); len(errs) != 1 {
 		t.Errorf("error lines = %q, want one", errs)

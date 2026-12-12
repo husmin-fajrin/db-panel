@@ -69,10 +69,15 @@ func DumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams
 
 // dumpFrom is DumpFrom with the rebuild mark of the load (nil: none) and
 // the driver's lift gate.
-func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams, mark *loadMark, g *liftGate) (proto.SnapshotResult, error) {
+func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams, mark *loadMark, g *liftGate) (res proto.SnapshotResult, err error) {
 	ctx := j.Context()
+	if mark != nil {
+		// A rebuild of a quarantined server: its candidate is master (2 s
+		// lift, P425a, escalation P427).
+		ctx = withLiftPlace(ctx, placeRebuildEnd)
+	}
 	start := time.Now()
-	res := proto.SnapshotResult{Method: methodDump}
+	res = proto.SnapshotResult{Method: methodDump}
 	local, err := storedAccount(creds)
 	if err != nil {
 		return res, err
@@ -158,11 +163,16 @@ func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams
 			return res, fmt.Errorf("STOP REPLICA: %w", err)
 		}
 	}
-	hold, err := liftReadOnly(ctx, j.Logf, db, mark, g)
+	hold, err := liftReadOnly(ctx, j.Logf, db, mark, g, liftLoad)
 	if err != nil {
 		return res, err
 	}
-	defer hold.end()
+	defer func() {
+		// The put-back's failure is the job's (S6, Mn-4).
+		if eerr := hold.end(); eerr != nil {
+			err = errors.Join(err, eerr)
+		}
+	}()
 	if gtidMode == "ON" {
 		if err := resetBinaryLogs(ctx, db); err != nil {
 			return res, err
@@ -204,7 +214,9 @@ func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams
 		}
 	}
 	if mark != nil && !replaced {
-		markNobodyAtRebuildEnd(ctx, db, g, j.Logf)
+		if err := markNobodyAtRebuildEnd(ctx, db, g, j.Logf); err != nil {
+			return res, err // P428; the deferred end puts read-only back
+		}
 	} else if mark != nil {
 		j.Logf("warn", "promote lock marker not written at the end of the rebuild: the stored login is refused; "+
 			"the guard and the end of the quarantine (settleRebuilt) reset it once the account works again")
@@ -576,7 +588,7 @@ var loadBegan = func() {}
 // non-nil mark (a rebuild load from the pinned source on a quarantined
 // server) is set before the lift, so the quarantine guard defers from the
 // start, and cleared once the hold has ended.
-func liftReadOnly(ctx context.Context, logf func(level, format string, args ...any), db *sql.DB, mark *loadMark, g *liftGate) (*liftHold, error) {
+func liftReadOnly(ctx context.Context, logf func(level, format string, args ...any), db *sql.DB, mark *loadMark, g *liftGate, kind liftKind) (*liftHold, error) {
 	mark.set()
 	// Before anything local changes: the copy replaces the data and the
 	// accounts, marker included, so the keep bit vouches for nothing from
@@ -589,7 +601,8 @@ func liftReadOnly(ctx context.Context, logf func(level, format string, args ...a
 			return nil, fmt.Errorf(textLoadKeepBitKept, err)
 		}
 	}
-	hold, err := g.begin(ctx, db, logf)
+	// liftedWrite's steps 1 to 4 (lifted.go); the hold's end is 6 to 8.
+	hold, err := g.beginKind(ctx, db, logf, kind)
 	if err != nil {
 		mark.clear()
 		return nil, err
@@ -606,17 +619,50 @@ func liftReadOnly(ctx context.Context, logf func(level, format string, args ...a
 // or this server's own lock marker may have been kept by its quarantine
 // (spec 5.3 item 5). It never lifts on its own: markPromote joins the
 // rebuild's lift through g, and the rebuild's own end puts super_read_only
-// back. A failure (the stored login refused after a full copy, no
-// replication account) is only logged; the rebuilt server is a replica
-// after settleRebuilt and the marker matters only to a later promote of it.
-func markNobodyAtRebuildEnd(ctx context.Context, db *sql.DB, g *liftGate, logf func(level, format string, args ...any)) {
-	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markerBudget)
-	defer cancel()
-	if err := markPromoteFn(mctx, db, g, nobodyMarkerName, logf, false); err != nil {
-		logf("warn", "promote lock marker dbp-nobody not written at the end of the rebuild: %v", err)
-		return
+// back.
+//
+// While a backup lock is visible it waits (S4, Mn-2): tried again every
+// rebuildNobodyEvery, for at most rebuildNobodyFor; then the job fails with
+// P428 (the data is copied; "Ulangi dari tahap ini" finishes it). Any other
+// failure (the stored login refused after a full copy, no replication
+// account) is only logged; the rebuilt server is a replica after
+// settleRebuilt and the marker matters only to a later promote of it.
+func markNobodyAtRebuildEnd(ctx context.Context, db *sql.DB, g *liftGate, logf func(level, format string, args ...any)) error {
+	ctx = withLiftPlace(ctx, placeRebuildEnd)
+	deadline := time.Now().Add(rebuildNobodyForV)
+	for {
+		mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markerBudget)
+		err := markNobodyRebuildOnce(mctx, db, g, logf)
+		cancel()
+		var held *backupHeldError
+		if !errors.As(err, &held) {
+			if err != nil {
+				logf("warn", "promote lock marker dbp-nobody not written at the end of the rebuild: %v", err)
+				return nil
+			}
+			logf("info", "promote lock marker set to dbp-nobody at the end of the rebuild")
+			return nil
+		}
+		id := strconv.FormatUint(held.ID, 10)
+		if !time.Now().Before(deadline) {
+			logf("error", "promote lock marker dbp-nobody not written at the end of the rebuild: the backup lock stayed held by connection %s (%s)", id, held.Account)
+			return errors.New(textRebuildBackupLock(id, held.Account))
+		}
+		logf("warn", "promote lock marker dbp-nobody waits at the end of the rebuild: connection %s (%s) holds the backup lock; trying again in %v", id, held.Account, rebuildNobodyEveryV)
+		if !sleepCtx(ctx, rebuildNobodyEveryV) {
+			return fmt.Errorf("%s: %w", textRebuildBackupLock(id, held.Account), ctx.Err())
+		}
 	}
-	logf("info", "promote lock marker set to dbp-nobody at the end of the rebuild")
+}
+
+// markNobodyRebuildOnce is one attempt: a visible backup lock is S4's
+// refusal whether or not super_read_only is lifted already (the load's lift
+// may have it off: the GRANT would still wait behind the lock).
+func markNobodyRebuildOnce(ctx context.Context, db *sql.DB, g *liftGate, logf func(level, format string, args ...any)) error {
+	if id, account, held, _ := BackupLockHolder(ctx, db); held {
+		return &backupHeldError{ID: id, Account: account}
+	}
+	return markPromoteFn(ctx, db, g, nobodyMarkerName, logf, false)
 }
 
 // errLoadAccountWeak is T10: a load account with neither CONNECTION_ADMIN

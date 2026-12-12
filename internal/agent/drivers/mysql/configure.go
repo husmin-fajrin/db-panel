@@ -596,7 +596,7 @@ func waitAnonymousDone(ctx context.Context, db *sql.DB) error {
 // and put back. mayLift, when not nil, is asked first: an error refuses
 // the lift (nothing is sent), and release runs once read-only is back.
 func installClonePlugin(ctx context.Context, db *sql.DB, logf func(level, format string, args ...any), g *liftGate,
-	mayLift func() (release func(), err error)) (bool, error) {
+	mayLift func() (release func(), err error)) (installed bool, err error) {
 	status, err := clonePluginStatus(ctx, db)
 	if err != nil || status == "ACTIVE" {
 		return false, err
@@ -608,12 +608,16 @@ func installClonePlugin(ctx context.Context, db *sql.DB, logf func(level, format
 		}
 		defer release()
 	}
-	hold, err := liftReadOnly(ctx, logf, db, nil, g)
+	hold, err := liftReadOnly(ctx, logf, db, nil, g, liftConfigure)
 	if err != nil {
 		return false, err
 	}
-	defer hold.end()
-	installed := true
+	defer func() {
+		if eerr := hold.end(); eerr != nil {
+			err = errors.Join(err, eerr) // S6, Mn-4
+		}
+	}()
+	installed = true
 	if _, err := db.ExecContext(ctx, "INSTALL PLUGIN clone SONAME 'mysql_clone.so'"); err != nil {
 		var me *drv.MySQLError
 		if !errors.As(err, &me) || me.Number != errUDFExists {

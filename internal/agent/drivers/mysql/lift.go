@@ -247,6 +247,16 @@ type liftGate struct {
 	holders int
 	lock    *os.File // the gate's flock while holders > 0
 	superOn bool     // both flags ON (NoWrites) as the first opener read them
+	// putting: a put-back's rounds go on in the background (Mn-4, Mn-3),
+	// the lock held; no lift begins meanwhile. pendingText is the last
+	// round's P425/P425a ("" once back).
+	putting     bool
+	pendingText string
+	// hooks connect a Driver's gate to its Driver (nil: the CLI's gate).
+	hooks *liftHooks
+	// cliStands (the CLI's gate) reports whether a promote lock file
+	// stands: P426's agent sentence.
+	cliStands func() bool
 
 	// sends counts the SET GLOBAL super_read_only = OFF this gate sent.
 	sends atomic.Int64
@@ -259,75 +269,28 @@ type liftHold struct {
 	g       *liftGate
 	ctx     context.Context
 	conn    *sql.Conn
+	ownConn bool // conn is the hold's own (closed at its end)
 	logf    func(level, format string, args ...any)
 	superOn bool
 	first   bool      // this hold's begin took the lock (first opener)
 	mark    *loadMark // cleared after the hold ends (liftReadOnly)
 	done    bool      // guarded by g.mu
+	env     liftEnv
+	kind    liftKind
 }
 
-// begin lifts read-only for one opener: it keeps a connection of db (its
-// session wait_timeout raised), takes the file lock as the first opener
-// (waiting up to liftLockWait, else ErrLiftHeldByCommand) and records
-// whether both flags were ON (M-1: read_only OFF with super_read_only ON,
-// which only a start produces, lets every account write, so there is
-// nothing to put back: SET GLOBAL super_read_only = ON would turn
-// read_only ON too), then sends SET GLOBAL super_read_only = OFF, the only
-// statement a lift sends. Nothing has changed when it fails: a first
-// opener whose OFF failed (perhaps after it was applied) sends SET GLOBAL
-// super_read_only = ON when both were on.
+// begin lifts read-only for one opener (liftedWrite's steps 1 to 4, kind
+// load): the environment is the Driver's when g is a Driver's gate, else
+// the CLI's (envFor). Nothing has changed when it fails: a first opener
+// whose OFF failed (perhaps after it was applied) puts back what it read, in
+// the S5 order.
 func (g *liftGate) begin(ctx context.Context, db *sql.DB, logf func(level, format string, args ...any)) (*liftHold, error) {
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("buka sambungan MySQL: %w", err)
-	}
-	if _, err := conn.ExecContext(ctx, "SET SESSION wait_timeout = "+strconv.Itoa(liftSessionWaitTimeout)); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("SET SESSION wait_timeout: %w", err)
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	first := g.holders == 0
-	if first {
-		f, err := g.acquire(ctx)
-		if err != nil {
-			conn.Close()
-			return nil, err
-		}
-		var ro, sro bool
-		if err := conn.QueryRowContext(ctx, "SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only").Scan(&ro, &sro); err != nil {
-			f.Close()
-			conn.Close()
-			return nil, fmt.Errorf("baca read_only/super_read_only: %w", err)
-		}
-		g.lock, g.superOn = f, NoWrites(ro, sro)
-	}
-	// Sent by every opener: the first one's may have been put back since.
-	g.sends.Add(1)
-	if _, err := conn.ExecContext(ctx, "SET GLOBAL super_read_only = OFF"); err != nil {
-		if first {
-			// The OFF may have been applied before it failed (a cancel
-			// landing on it): put back what the first opener read, under
-			// the lock, as liftHold.restore would; only = ON is sent.
-			if g.superOn {
-				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
-				const q = "SET GLOBAL super_read_only = ON"
-				if _, rerr := conn.ExecContext(rctx, q); rerr != nil {
-					logf("error", "%s after a failed lift failed: %v", q, rerr)
-				}
-				cancel()
-			}
-			g.lock.Close()
-			g.lock, g.superOn = nil, false
-		}
-		conn.Close()
-		return nil, fmt.Errorf("SET GLOBAL super_read_only = OFF: %w", err)
-	}
-	g.holders++
-	if first && g.superOn {
-		logf("info", "read_only lifted for the load")
-	}
-	return &liftHold{g: g, ctx: ctx, conn: conn, logf: logf, superOn: g.superOn, first: first}, nil
+	return g.beginKind(ctx, db, logf, liftLoad)
+}
+
+// beginKind is begin for a lift of kind.
+func (g *liftGate) beginKind(ctx context.Context, db *sql.DB, logf func(level, format string, args ...any), kind liftKind) (*liftHold, error) {
+	return g.beginEnv(ctx, g.envFor(ctx, db, logf), kind)
 }
 
 // acquire opens the lock file (replacing one that fails the checks) and
@@ -378,7 +341,7 @@ func (g *liftGate) tryGuard() (release func(), free bool, openErr error) {
 		return none, false, nil
 	}
 	defer g.mu.Unlock()
-	if g.holders > 0 {
+	if g.holders > 0 || g.putting {
 		return none, false, nil
 	}
 	f, err := openGuardLock(g.path, true)
@@ -414,12 +377,11 @@ func (h *liftHold) superWasOn() bool { return h.superOn }
 // the first still lifts it, and the last holder's end restores it.
 func (h *liftHold) loadTrailer(full bool) string { return loadTrailer(full, h.superWasOn() && h.first) }
 
-// end ends the hold. The last opener reads both flags on its kept
-// connection and, only when they are not both on and both were, sends SET
-// GLOBAL super_read_only = ON, bounded by restoreTimeout whatever the job's
-// context; a failure is logged as the agent's own and returned, and the
-// file lock is released all the same (the guard locks the server again).
-// Ending again, or after abandon, does nothing.
+// end ends the hold (liftedWrite's steps 6 to 8 for the last opener): when
+// both flags were on, the put-back rounds of S5 run until 1 1; the agent's
+// are answered after the first failed round with P425/P425a and go on in
+// the background holding the lock (Mn-4). Ending again, or after abandon,
+// does nothing.
 func (h *liftHold) end() error {
 	err := h.finish(true)
 	h.mark.clear()
@@ -442,40 +404,33 @@ func (h *liftHold) finish(restore bool) error {
 		return nil
 	}
 	h.done = true
-	defer h.conn.Close()
+	if h.ownConn {
+		// The put-back runs on sessions of its own: the lift's goes back
+		// first (a pool of one connection has no other).
+		h.conn.Close()
+	}
 	g.holders--
 	if g.holders > 0 {
+		if h.env.closeAdmin {
+			h.env.admin.Close()
+		}
 		return nil
 	}
 	var err error
+	continuing := false
 	if restore && g.superOn {
-		err = h.restore()
+		env := h.env
+		env.skipWhenOn = true
+		err, continuing = g.putBack(h.ctx, env, h.kind, putBackStatements)
+	} else {
+		g.clearPutBackPendingLogged(h.env)
 	}
-	g.lock.Close() // drops the flock
-	g.lock, g.superOn = nil, false
+	if !continuing {
+		g.closeLock() // drops the flock
+		g.superOn = false
+		if h.env.closeAdmin {
+			h.env.admin.Close()
+		}
+	}
 	return err
-}
-
-// restore puts super_read_only back on h's kept connection (which turns
-// read_only on too) unless both flags are on already (a full dump's load
-// puts it back in its own stream, after which no agent session may set
-// it: X7). It runs only for a lift of a server read-only for every
-// account, so whatever the two read now, the answer is both ON.
-func (h *liftHold) restore() error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(h.ctx), restoreTimeout)
-	defer cancel()
-	var ro, sro bool
-	if err := h.conn.QueryRowContext(ctx, "SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only").Scan(&ro, &sro); err != nil {
-		h.logf("error", "reading read_only and super_read_only to put read-only back failed: %v", err)
-		return fmt.Errorf("baca read_only/super_read_only: %w", err)
-	}
-	if NoWrites(ro, sro) {
-		return nil
-	}
-	const q = "SET GLOBAL super_read_only = ON"
-	if _, err := h.conn.ExecContext(ctx, q); err != nil {
-		h.logf("error", "%s failed: %v", q, err)
-		return fmt.Errorf("%s: %w", q, err)
-	}
-	return nil
 }
