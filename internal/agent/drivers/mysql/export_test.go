@@ -1512,3 +1512,17 @@ func SetPutBackRounds(n int) (restore func()) {
 	maxPutBackRounds = n
 	return func() { maxPutBackRounds = old }
 }
+
+// LiftStatus is the Driver's PutBackPending and LiftEscalated.
+func (d *Driver) LiftStatus() (pending, escalated string) { return d.liftStatus() }
+
+// SetLiftedHook sets the hook that runs right after a lift landed.
+func SetLiftedHook(f func(kind string)) (restore func()) {
+	old := liftedHook
+	if f == nil {
+		liftedHook = nil
+	} else {
+		liftedHook = func(k liftKind) { f(string(k)) }
+	}
+	return func() { liftedHook = old }
+}

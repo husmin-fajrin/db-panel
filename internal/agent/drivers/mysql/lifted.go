@@ -116,6 +116,9 @@ type liftEnv struct {
 	adminLazy bool
 	// skipWhenOn: a lift's end sends no put-back to a server already at 1 1.
 	skipWhenOn bool
+	// openDB (the agent's): a pool of its own for each background round,
+	// since the caller's db is closed once the caller is answered (Mn-4).
+	openDB func(ctx context.Context) (*sql.DB, error)
 }
 
 // withAdmin opens the lazy admin session of e.
@@ -168,6 +171,15 @@ func (d *Driver) liftEnv(ctx context.Context, place liftPlace) liftEnv {
 		report:     d.setPutBackPending,
 		escalated:  d.setLiftEscalated,
 		background: true,
+		openDB: func(ctx context.Context) (*sql.DB, error) {
+			h, err := d.host()
+			if err != nil {
+				return nil, err
+			}
+			octx, cancel := context.WithTimeout(ctx, 2*adminOpenTimeout)
+			defer cancel()
+			return openAdmin(octx, h)
+		},
 	}
 }
 
@@ -256,6 +268,10 @@ func liftedWriteHold(ctx context.Context, env liftEnv, kind liftKind, work func(
 	}()
 	return work(ctx, h)
 }
+
+// liftedHook, when set (tests), runs right after a lift landed, before the
+// work: what a session arriving in the lift window does.
+var liftedHook func(kind liftKind)
 
 // beginEnv is steps 1 to 4 for one opener.
 func (g *liftGate) beginEnv(ctx context.Context, env liftEnv, kind liftKind) (h *liftHold, err error) {
@@ -361,6 +377,9 @@ func (g *liftGate) beginEnv(ctx context.Context, env liftEnv, kind liftKind) (h 
 	g.holders++
 	if first && g.superOn {
 		env.log("info", "read_only lifted (%s)", kind)
+	}
+	if liftedHook != nil {
+		liftedHook(kind)
 	}
 	return &liftHold{g: g, ctx: ctx, conn: conn, ownConn: owned, logf: env.logf, superOn: g.superOn, first: first, env: env, kind: kind}, nil
 }
@@ -481,7 +500,21 @@ func (g *liftGate) continuePutBack(env liftEnv, kind liftKind, stmts []string) {
 		}
 	}()
 	for {
-		res, again := g.putBackRound(ctx, env, stmts)
+		renv := env
+		var db *sql.DB
+		if env.openDB != nil {
+			var err error
+			if db, err = env.openDB(ctx); err != nil {
+				env.log("warn", "no MySQL session for a background put-back round: %v", err)
+				sleepCtx(ctx, putBackRoundEvery)
+				continue
+			}
+			renv.db = db
+		}
+		res, again := g.putBackRound(ctx, renv, stmts)
+		if db != nil {
+			db.Close()
+		}
 		g.mu.Lock()
 		g.pendingText = res.text
 		g.mu.Unlock()
@@ -807,9 +840,12 @@ func readBlockers(ctx context.Context, admin *adminSession, killed map[uint64]bo
 		if !s.writer || ownSessions.has(s.id) || s.holdsBackup {
 			continue
 		}
-		b := blocker{ID: s.id, Account: accountOf(s.user, s.host), Verb: firstWord(s.info), State: stateRunning, killable: !s.excluded()}
+		// An idle session (Sleep) holds its lock between statements: KILL
+		// QUERY does not end it, so it is neither killable nor rolling back.
+		idle := strings.EqualFold(s.command, "Sleep")
+		b := blocker{ID: s.id, Account: accountOf(s.user, s.host), Verb: firstWord(s.info), State: stateRunning, killable: !s.excluded() && !idle}
 		switch {
-		case killed[s.id] || strings.EqualFold(s.command, "Killed"):
+		case (killed[s.id] && !idle) || strings.EqualFold(s.command, "Killed"):
 			b.State = stateRollingBack
 		case s.waitsBackup:
 			b.State = stateWaitsBackup
@@ -1036,6 +1072,7 @@ func (d *Driver) resumePutBack(g *liftGate, kind liftKind) {
 		}
 		env := d.liftEnv(ctx, d.drvPlace(ctx))
 		env.db = db
+		env.openDB = nil
 		res, again := g.putBackRound(ctx, env, putBackStatements)
 		db.Close()
 		g.mu.Lock()
