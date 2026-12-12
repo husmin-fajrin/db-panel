@@ -283,14 +283,29 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err != nil {
 			return nil, err
 		}
+		// The release rule (release_rule.go, spec 5.2b): the stored
+		// read-only values first, then E2, then the reset.
+		unlock, err := d.lockLoadOpen(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		if err := d.allow("mysql.resetReplica", nil); err != nil {
+			return nil, err
+		}
+		lr, err := d.lockBeforeRelease(ctx, h, "mysql.resetReplica")
+		if err != nil {
+			return nil, err
+		}
 		if err := d.recordFormerReplicaBeforeReset(ctx, h); err != nil {
 			return nil, err
 		}
+		unlock()
 		if err := ResetReplica(ctx, h); err != nil {
 			return nil, err
 		}
 		d.log("mysql replica reset")
-		return nil, nil
+		return warningResult(lr.Warning), nil
 	})
 
 	reg.Register("mysql.releaseRole", func(ctx context.Context, _ json.RawMessage) (any, error) {
@@ -300,13 +315,31 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err := d.allow("mysql.releaseRole", nil); err != nil {
 			return nil, err
 		}
+		// The release rule (release_rule.go, spec 5.2b) runs first, under
+		// muatBukaMu, whatever the role pin says: an unassigned server
+		// with evidence is covered too. A host that is not there only
+		// matters to a pinned server, as before.
+		h, hostErr := d.host()
+		var lr loadLockResult
+		if hostErr == nil {
+			unlock, err := d.lockLoadOpen(ctx)
+			if err != nil {
+				return nil, err
+			}
+			defer unlock()
+			if err := d.allow("mysql.releaseRole", nil); err != nil {
+				return nil, err
+			}
+			if lr, err = d.lockBeforeRelease(ctx, h, "mysql.releaseRole"); err != nil {
+				return nil, err
+			}
+		}
 		pinned, err := d.pins.pinned()
 		if err != nil || !pinned {
-			return nil, err
+			return warningResult(lr.Warning), err
 		}
-		h, err := d.host()
-		if err != nil {
-			return nil, err
+		if hostErr != nil {
+			return nil, hostErr
 		}
 		if err := refuseReplicating(ctx, h); err != nil {
 			return nil, err
@@ -330,7 +363,7 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		} else {
 			d.log("pinned role released")
 		}
-		return nil, nil
+		return warningResult(lr.Warning), nil
 	})
 
 	reg.Register("mysql.waitSynced", func(ctx context.Context, params json.RawMessage) (any, error) {

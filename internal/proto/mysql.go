@@ -262,6 +262,17 @@ type ReadOnlyResult struct {
 // RestartResult is the answer to mysql.restart.
 type RestartResult struct {
 	TookMs int64 `json:"took_ms"`
+	// Warning is set when the agent locked this server read-only itself
+	// before the restart (P431, spec 5.2b) or after it came up writable
+	// (P433); an agent without the rule never sets it.
+	Warning string `json:"warning,omitempty"`
+}
+
+// WarningResult is the answer of mysql.resetReplica and mysql.releaseRole
+// when the agent locked this server read-only itself first (P431, spec
+// 5.2b). Without a warning the answer is empty, as before.
+type WarningResult struct {
+	Warning string `json:"warning,omitempty"`
 }
 
 // SnapshotParams are the parameters of mysql.cloneFrom and mysql.dumpFrom:

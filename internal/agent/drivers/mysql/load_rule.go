@@ -47,6 +47,9 @@ type loadLockResult struct {
 	StoredOnly bool
 	// Warning is P431, "" when nothing changed.
 	Warning string
+	// Applies: the server is one the release rule (5.2b) covers; only
+	// lockBeforeRelease sets it.
+	Applies bool
 }
 
 // lockLoadOpen takes muatBukaMu, giving up when ctx ends. The caller
@@ -159,30 +162,29 @@ func (d *Driver) readLoadFlags(ctx context.Context, h Host, db *sql.DB) (loadFla
 	return f, nil
 }
 
-// lockBeforeLoad is steps 1 to 4 of the load rule for cmd, called with
-// muatBukaMu held and the role checked. It sends nothing when the server
-// is read-only now and after a restart; otherwise it locks it (through
-// the bounded LockWrites, never under another lift) and judges the result
-// by a second reading. A nil error means the server is locked now and
-// after a restart; the result says whether the agent changed it.
-func (d *Driver) lockBeforeLoad(ctx context.Context, h Host, cmd string) (loadLockResult, error) {
+// loadRefusal is why the rule could not make a server read-only, before a
+// command words it: P430 (lockBeforeLoad) and P432 (lockBeforeRelease)
+// share the causes, the state sentences and the exits.
+type loadRefusal struct {
+	cause, state string
+	// readOnly: state says the server is read-only now, so a role
+	// sentence follows it.
+	readOnly bool
+	exit     string
+}
+
+// lockCore is steps 1 and 2 of the load rule (5.2a) and the second reading
+// of step 3, called with muatBukaMu held and the role checked. It sends
+// nothing when the server is read-only now and after a restart (restartOnly:
+// when it starts read-only, whatever it is now: MySQL is about to be
+// stopped); otherwise it locks it (through the bounded LockWrites, never
+// under another lift) and judges the result by a second reading. A nil
+// refusal means the server is locked as asked; the result says whether the
+// agent changed it.
+func (d *Driver) lockCore(ctx context.Context, h Host, cmd, role string, restartOnly bool) (loadLockResult, *loadRefusal) {
 	var res loadLockResult
-	if d.pins == nil {
-		return res, nil
-	}
-	role := d.pins.Role()
-	refuse := func(cause, state string, withRole bool, exit string) error {
-		sentence := loadRoleSentence(role, withRole)
-		// An unassigned server with evidence of a former replica cannot be
-		// opened from the panel (the open is refused): the sentence that
-		// says so would be false (R238).
-		if withRole && (role == roleUnassigned || role == "") && evidenceRefusal(ReadReplicaEvidence(ctx, h, d.pins)) != nil {
-			sentence = textLoadRoleFormerReplica
-		}
-		return &commands.ParamError{Msg: textLoadRefused(cmd, cause, state, sentence, exit)}
-	}
-	unreadable := func(err error) error {
-		return refuse(fmt.Sprintf(textLoadCauseUnread, err), fmt.Sprintf(textLoadStateUnread, err), false, textLoadExitUnread)
+	unreadable := func(err error) *loadRefusal {
+		return &loadRefusal{cause: fmt.Sprintf(textLoadCauseUnread, err), state: fmt.Sprintf(textLoadStateUnread, err), exit: textLoadExitUnread}
 	}
 	db, err := openAdmin(ctx, h)
 	if err != nil {
@@ -194,7 +196,7 @@ func (d *Driver) lockBeforeLoad(ctx context.Context, h Host, cmd string) (loadLo
 	if err != nil {
 		return res, unreadable(err)
 	}
-	if before.lockedNow() && before.boots {
+	if before.boots && (restartOnly || before.lockedNow()) {
 		loadHook("locked")
 		return res, nil
 	}
@@ -216,7 +218,7 @@ func (d *Driver) lockBeforeLoad(ctx context.Context, h Host, cmd string) (loadLo
 	defer release()
 	if !free {
 		state, ro := stateOf(before)
-		return res, refuse(textLoadCauseOther, state, ro, textLoadExitOther)
+		return res, &loadRefusal{cause: textLoadCauseOther, state: state, readOnly: ro, exit: textLoadExitOther}
 	}
 	_, lockErr := d.lockWritesOn(ctx, db, waitLockWrites)
 	after, err := d.readLoadFlags(ctx, h, db)
@@ -231,22 +233,20 @@ func (d *Driver) lockBeforeLoad(ctx context.Context, h Host, cmd string) (loadLo
 		}
 		switch {
 		case lockErr != nil:
-			return res, refuse(fmt.Sprintf(textLoadCauseLock, lockErr), state, ro, textLoadExitLock)
+			return res, &loadRefusal{cause: fmt.Sprintf(textLoadCauseLock, lockErr), state: state, readOnly: ro, exit: textLoadExitLock}
 		case after.filesErr != nil:
 			// The option files cannot be read: what a restart does is not
 			// known, which is the unread form.
 			return res, unreadable(after.filesErr)
 		case !after.globalsLoad && readOnlyOnly(after.files):
-			return res, refuse(textLoadCauseSuperMissing, state, ro, textLoadExitSuperMissing)
+			return res, &loadRefusal{cause: textLoadCauseSuperMissing, state: state, readOnly: ro, exit: textLoadExitSuperMissing}
 		}
 		exit := textLoadExitNotROReplica
 		if role == roleUnassigned || role == "" {
 			exit = textLoadExitNotROUnassigned
 		}
-		return res, refuse(textLoadCauseNotRO, state, ro, exit)
+		return res, &loadRefusal{cause: textLoadCauseNotRO, state: state, readOnly: ro, exit: exit}
 	}
-	d.log("mysql server locked read-only before a load", "cmd", cmd, "read_only_before", before.ro,
-		"super_read_only_before", before.sro, "stored_only", res.StoredOnly)
 	if res.StoredOnly {
 		res.Warning = textLoadStoredLocked(cmd)
 	} else {
@@ -254,6 +254,35 @@ func (d *Driver) lockBeforeLoad(ctx context.Context, h Host, cmd string) (loadLo
 	}
 	loadHook("locked")
 	return res, nil
+}
+
+// lockBeforeLoad is steps 1 to 4 of the load rule for cmd, called with
+// muatBukaMu held and the role checked. It sends nothing when the server
+// is read-only now and after a restart; otherwise it locks it and judges
+// the result by a second reading. A nil error means the server is locked
+// now and after a restart; the result says whether the agent changed it.
+// A refusal is P430.
+func (d *Driver) lockBeforeLoad(ctx context.Context, h Host, cmd string) (loadLockResult, error) {
+	if d.pins == nil {
+		return loadLockResult{}, nil
+	}
+	role := d.pins.Role()
+	res, ref := d.lockCore(ctx, h, cmd, role, false)
+	if ref == nil {
+		if res.Changed {
+			d.log("mysql server locked read-only before a load", "cmd", cmd, "read_only_before", res.FlagsBefore[0],
+				"super_read_only_before", res.FlagsBefore[1], "stored_only", res.StoredOnly)
+		}
+		return res, nil
+	}
+	sentence := loadRoleSentence(role, ref.readOnly)
+	// An unassigned server with evidence of a former replica cannot be
+	// opened from the panel (the open is refused): the sentence that
+	// says so would be false (R238).
+	if ref.readOnly && (role == roleUnassigned || role == "") && evidenceRefusal(ReadReplicaEvidence(ctx, h, d.pins)) != nil {
+		sentence = textLoadRoleFormerReplica
+	}
+	return res, &commands.ParamError{Msg: textLoadRefused(cmd, ref.cause, ref.state, sentence, ref.exit)}
 }
 
 // readOnlyOnly: some option file turns read_only ON and none of the files

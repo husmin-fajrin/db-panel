@@ -795,7 +795,7 @@ func TestClaimRoleRaceAnswersP429(t *testing.T) {
 	}
 }
 
-// TestOpenNeedsRootKeepsTheExit (R222): OpenNeedsRoot is at most 600 bytes
+// TestOpenNeedsRootKeepsTheExit (R222, R226): OpenNeedsRoot is at most 650 bytes
 // of valid UTF-8, and only the cause is cut (marked with an ellipsis): every
 // form, with the longest cause, keeps its whole exit sentence, P393's SQL
 // included.

@@ -2,6 +2,7 @@ package mysql_test
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -199,9 +200,10 @@ func TestPanelCommandTableKeepsEvidence(t *testing.T) {
 			}
 			wantRefusalText(t, scenario.name+" after "+after+" configure{master}", r.dispatch("mysql.configure", proto.ConfigureParams{Role: "master"}), want)
 			wantRefusalText(t, scenario.name+" after "+after+" setReadOnly{off}", r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false}), want)
-			// A restart starts an unassigned server with what its option files
-			// say (writable here): that is older behaviour, not an opening.
-			if roOn && after != "mysql.restart" {
+			// After the rule of spec 5.2b every step, the restart included,
+			// leaves both flags ON (the restart's check came first, or the
+			// stored values did).
+			if roOn {
 				if ro, sro := variable(t, rdb, "read_only"), variable(t, rdb, "super_read_only"); ro != "ON" || sro != "ON" {
 					t.Errorf("%s: after %s read_only=%s super_read_only=%s, want both ON", scenario.name, after, ro, sro)
 				}
@@ -229,6 +231,81 @@ func TestPanelCommandTableKeepsEvidence(t *testing.T) {
 		}
 		// The next scenario starts with a server that is writable and has no channel.
 		execAll(t, rdb, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+	}
+}
+
+// storedReadOnly reads the stored (SET PERSIST) values of the two flags,
+// "" when one is not stored.
+func storedReadOnly(t *testing.T, db *sql.DB) (ro, sro string) {
+	t.Helper()
+	rows, err := db.Query("SELECT VARIABLE_NAME, VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME IN ('read_only', 'super_read_only')")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n, v string
+		if err := rows.Scan(&n, &v); err != nil {
+			t.Fatal(err)
+		}
+		if n == "read_only" {
+			ro = v
+		} else {
+			sro = v
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return ro, sro
+}
+
+// TestPanelCommandTableKeepsEvidenceHandLocked (spec 5.2b, R225): a
+// replica locked with SET GLOBAL only (made by hand, or locked by root) is
+// sent stopReplica, resetReplica, releaseRole and restart in that order.
+// The rule stores ON/ON before the reset, so the server starts read-only.
+func TestPanelCommandTableKeepsEvidenceHandLocked(t *testing.T) {
+	for _, sc := range []struct {
+		name string
+		role string
+	}{
+		{"unassigned with the channel (E3)", ""},
+		{"pinned replica", "replica"},
+	} {
+		t.Run(sc.name, func(t *testing.T) {
+			master, replica := sourceWithReplica(t)
+			rdb := rootDB(t, replica)
+			src := "127.0.0.1:" + strconv.Itoa(master.Port)
+			pinSrc := ""
+			if sc.role == "replica" {
+				pinSrc = src
+			}
+			dir := pinDir(t, sc.role, pinSrc)
+			r := newPinRig(t, replica.Host(), dir)
+			execAll(t, rdb, "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
+			if ro, sro := storedReadOnly(t, rdb); ro != "" || sro != "" {
+				t.Fatalf("the setup stored read_only=%q super_read_only=%q; the case needs SET GLOBAL only", ro, sro)
+			}
+			for _, cmd := range []string{"mysql.stopReplica", "mysql.resetReplica", "mysql.releaseRole"} {
+				if resp := r.dispatch(cmd, nil); !resp.OK {
+					t.Fatalf("%s = %+v", cmd, resp.Error)
+				}
+			}
+			if ro, sro := storedReadOnly(t, rdb); ro != "ON" || sro != "ON" {
+				t.Errorf("after releaseRole the stored values are read_only=%q super_read_only=%q, want ON and ON", ro, sro)
+			}
+			if resp := r.dispatch("mysql.restart", nil); !resp.OK {
+				t.Fatalf("mysql.restart = %+v", resp.Error)
+			}
+			db := rootDB(t, replica)
+			if ro, sro := variable(t, db, "read_only"), variable(t, db, "super_read_only"); ro != "ON" || sro != "ON" {
+				t.Errorf("after the restart read_only=%s super_read_only=%s, want both ON", ro, sro)
+			}
+			resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false})
+			if resp.OK || resp.Error == nil || !strings.HasPrefix(resp.Error.Message, wantP392Head) || !strings.HasSuffix(resp.Error.Message, wantP392Tail) {
+				t.Errorf("setReadOnly{off} after the restart = %+v, want P392", resp)
+			}
+		})
 	}
 }
 

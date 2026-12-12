@@ -134,6 +134,8 @@ type ldHost struct {
 	f   *ldFake
 	db  *sql.DB
 	dir string
+	// onRestart sets the fake's flags as MySQL starts again (release_rule_test.go).
+	onRestart func()
 }
 
 // Open is a pool of its own each time, as the real host's is: the callers
@@ -261,6 +263,15 @@ func (c *ldConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue
 		}
 		_ = name
 		return &frRows{cols: []string{"r", "p"}, rows: [][]driver.Value{{b(rt), []byte(st)}}}, nil
+	case strings.HasPrefix(q, "SHOW GLOBAL VARIABLES WHERE Variable_name IN ("):
+		var rows [][]driver.Value
+		if strings.Contains(q, "'read_only'") {
+			rows = append(rows, []driver.Value{"read_only", onOffText(f.ro)})
+		}
+		if strings.Contains(q, "'super_read_only'") {
+			rows = append(rows, []driver.Value{"super_read_only", onOffText(f.sro)})
+		}
+		return &frRows{cols: []string{"n", "v"}, rows: rows}, nil
 	case q == "SHOW REPLICA STATUS":
 		if !f.channel {
 			return &frRows{cols: []string{"Replica_IO_Running"}}, nil

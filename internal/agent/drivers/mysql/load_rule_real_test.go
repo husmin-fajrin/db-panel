@@ -323,7 +323,6 @@ func TestLoadRuleOrdersReal(t *testing.T) {
 			params any
 		}{
 			{"mysql.setReplicationFilter", proto.ReplicationFilterParams{Databases: []string{"toko"}}},
-			{"mysql.resetReplica", nil},
 			{"mysql.repoint", proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}}},
 		} {
 			resp := r.dispatch(c.cmd, c.params)
@@ -333,6 +332,14 @@ func TestLoadRuleOrdersReal(t *testing.T) {
 		}
 		if ro, sro, _ := r.state(); ro || sro {
 			t.Errorf("flags = %v/%v: a command that needs a channel locked the server", ro, sro)
+		}
+		// mysql.resetReplica is not a load, but spec 5.2b (R225) has it
+		// store read-only first on a replica, channel or not.
+		if resp := r.dispatch("mysql.resetReplica", nil); !resp.OK {
+			t.Errorf("resetReplica on a replica without a channel = %+v", resp.Error)
+		}
+		if ro, sro, _ := r.state(); !ro || !sro {
+			t.Errorf("flags = %v/%v after resetReplica on a replica, want ON/ON (spec 5.2b)", ro, sro)
 		}
 	})
 

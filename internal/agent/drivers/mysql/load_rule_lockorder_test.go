@@ -105,7 +105,7 @@ func TestLockOrderMuatBukaThenPromote(t *testing.T) {
 
 // TestNoPathReachesLockLoadOpenUnderPromoteMu: no function of the agent
 // that touches promoteMu (other than the command handlers' own closures,
-// which take muatBukaMu first) reaches lockLoadOpen or lockBeforeLoad, by
+// which take muatBukaMu first) reaches lockLoadOpen, lockBeforeLoad or lockBeforeRelease, by
 // name through any chain of calls: repoint, the promote paths, the guard.
 func TestNoPathReachesLockLoadOpenUnderPromoteMu(t *testing.T) {
 	fset := token.NewFileSet()
@@ -160,7 +160,7 @@ func TestNoPathReachesLockLoadOpenUnderPromoteMu(t *testing.T) {
 			}
 			seen[fn] = true
 			for callee := range calls[fn] {
-				if callee == "lockLoadOpen" || callee == "lockBeforeLoad" {
+				if callee == "lockLoadOpen" || callee == "lockBeforeLoad" || callee == "lockBeforeRelease" {
 					t.Errorf("%s reaches %s: %s", root, callee, strings.Join(append(path, fn), " -> "))
 				}
 				if _, ok := calls[callee]; ok {

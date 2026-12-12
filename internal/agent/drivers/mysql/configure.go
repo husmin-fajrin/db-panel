@@ -108,10 +108,30 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		if err != nil {
 			return nil, err
 		}
-		res, err := Restart(ctx, h)
+		// The release rule (release_rule.go, spec 5.2b): muatBukaMu from
+		// here until the flags are read again after the start.
+		unlock, err := d.lockLoadOpen(ctx)
 		if err != nil {
 			return nil, err
 		}
+		defer unlock()
+		// AllowRestart is not asked again: it uses up the one restart a
+		// pinned master is granted. The rule reads the role itself.
+		lr, err := d.lockBeforeRelease(ctx, h, "mysql.restart")
+		if err != nil {
+			return nil, err
+		}
+		var afterReady func(context.Context, time.Time) (string, error)
+		if lr.Applies {
+			afterReady = func(ctx context.Context, readyAt time.Time) (string, error) {
+				return d.relockAfterRestart(ctx, h, readyAt)
+			}
+		}
+		res, err := restartWith(ctx, h, afterReady)
+		if err != nil {
+			return nil, err
+		}
+		res.Warning = joinWarnings(lr.Warning, res.Warning)
 		if d.Logger != nil {
 			d.Logger.Info("mysql restarted", "took_ms", res.TookMs)
 		}
@@ -676,6 +696,29 @@ func clonePluginStatus(ctx context.Context, db *sql.DB) (string, error) {
 // connections, and fails when a value the managed block sets is not in
 // effect (a persisted value or a later option file overrides it).
 func Restart(ctx context.Context, h Host) (proto.RestartResult, error) {
+	return restartWith(ctx, h, nil)
+}
+
+// joinWarnings joins the warnings that are not empty.
+func joinWarnings(ws ...string) string {
+	out := ""
+	for _, w := range ws {
+		switch {
+		case w == "":
+		case out == "":
+			out = w
+		default:
+			out += ". " + w
+		}
+	}
+	return out
+}
+
+// restartWith is Restart; afterReady, when not nil, runs once MySQL is
+// ready, before the managed options are compared, with the time it became
+// ready (the release rule's step 4). Its warning goes to the result; its
+// error is the answer.
+func restartWith(ctx context.Context, h Host, afterReady func(ctx context.Context, readyAt time.Time) (string, error)) (proto.RestartResult, error) {
 	want, err := managedOptions(h.Layout())
 	if err != nil {
 		return proto.RestartResult{}, err
@@ -690,7 +733,15 @@ func Restart(ctx context.Context, h Host) (proto.RestartResult, error) {
 	if err := h.Service().WaitReady(ctx, restartReadyTimeout); err != nil {
 		return proto.RestartResult{}, err
 	}
-	res := proto.RestartResult{TookMs: time.Since(start).Milliseconds()}
+	readyAt := time.Now()
+	res := proto.RestartResult{TookMs: readyAt.Sub(start).Milliseconds()}
+	if afterReady != nil {
+		warning, err := afterReady(ctx, readyAt)
+		if err != nil {
+			return res, err
+		}
+		res.Warning = warning
+	}
 	if len(want) == 0 {
 		return res, nil
 	}
