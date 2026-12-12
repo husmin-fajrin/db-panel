@@ -1508,7 +1508,7 @@ func (d *Driver) selfQuarantine(ctx context.Context, newSource, addr string, kee
 		d.quarantineMarkNobody(ctx, db, "before the flags")
 		markLast = false
 	}
-	if err := persistReadOnly(ctx, db); err != nil {
+	if err := d.persistReadOnlyBounded(ctx, db); err != nil {
 		return lock, err
 	}
 	if err := d.setQuarantined(newSource, addr); err != nil {

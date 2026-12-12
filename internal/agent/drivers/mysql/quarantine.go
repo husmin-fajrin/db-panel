@@ -219,7 +219,7 @@ func (d *Driver) requarantine(ctx context.Context, h Host, nm proto.PeerCred, up
 		db, err := openAdmin(ctx, h)
 		if err == nil {
 			defer db.Close()
-			err = persistReadOnly(ctx, db)
+			err = d.persistReadOnlyBounded(ctx, db)
 		}
 		if err != nil {
 			d.lockStart(ctx, h)
@@ -231,8 +231,31 @@ func (d *Driver) requarantine(ctx context.Context, h Host, nm proto.PeerCred, up
 	return withStartLock(res, d.lockStart(ctx, h)), nil
 }
 
+// persistReadOnlyBounded is persistReadOnly for a server that may still be
+// writable (selfQuarantine, requarantine): both statements can queue behind
+// a MySQL lock, so each goes through boundedExec (spec 6.10, S1-S3) on a
+// session of db of its own, read_only first. A failure leaves the pin
+// unwritten and the guard or the panel retries; nothing is left queued.
+func (d *Driver) persistReadOnlyBounded(ctx context.Context, db *sql.DB) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("karantina: %w", err)
+	}
+	defer discardConn(conn)
+	admin := d.adminOrNil(ctx)
+	for _, s := range []struct{ q, name string }{{"SET PERSIST read_only = ON", "read_only"}, {"SET PERSIST super_read_only = ON", "super_read_only"}} {
+		if err := boundedExec(ctx, conn, admin, s.q, waitLockWrites, flagSettle(admin, s.name, true)); err != nil {
+			return fmt.Errorf("karantina (%s): %w", s.q, err)
+		}
+	}
+	return nil
+}
+
 // persistReadOnly turns read_only and super_read_only on for good, on db
 // (a pool, or one connection whose session settings bound the statements).
+// Unbounded beyond that session setting: the callers not yet routed through
+// persistReadOnlyBounded are guardQuarantined, releaseForPromote and the
+// end of a clone.
 func persistReadOnly(ctx context.Context, db execer) error {
 	for _, q := range []string{"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON"} {
 		if _, err := db.ExecContext(ctx, q); err != nil {

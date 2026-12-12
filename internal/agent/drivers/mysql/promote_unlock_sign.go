@@ -67,9 +67,12 @@ func (d *Driver) openMasterWrites(ctx context.Context, h Host) error {
 	}
 	// On its own context, as openAndRemove: a cancel never stops the
 	// opening half way.
-	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
+	// The admin session is opened first, and the client context is longer
+	// than the server's bound of both statements plus the margin (S1).
+	admin := d.adminOrNil(ctx)
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout+openWritesClientBound)
 	defer cancel()
-	return OpenWrites(uctx, s.Conn(), d.adminOrNil(uctx), waitOpenWrites)
+	return OpenWrites(uctx, s.Conn(), admin, waitOpenWrites)
 }
 
 // textCandidateOpening is P132 (design D3): the candidate's (or a listed
@@ -256,11 +259,12 @@ func (d *Driver) openAndRemove(ctx context.Context, s *signConn, l PromoteLock) 
 	}
 	// On its own context: what the reads left of the caller's never cuts
 	// the opening short, and a cancel never stops it half way.
-	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
+	admin := d.adminOrNil(ctx)
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout+openWritesClientBound)
 	defer cancel()
 	// Both flags stored OFF, on the session that holds the sign; on an
 	// error the lock file stays and the next round locks again.
-	if err := OpenWrites(uctx, s.Conn(), d.adminOrNil(uctx), waitOpenWrites); err != nil {
+	if err := OpenWrites(uctx, s.Conn(), admin, waitOpenWrites); err != nil {
 		return false, err
 	}
 	guardRaceHook("open-window")

@@ -561,20 +561,31 @@ func TestBoundedSitesUseBoundedExec(t *testing.T) {
 	ctx := context.Background()
 	wantSession := func(t *testing.T, f *bfake, secs string, stmts ...string) {
 		t.Helper()
+		// Lines keep their connection prefix ("c1 ..."): the SET SESSION must
+		// stand on the statement's own connection. That every queueable
+		// statement of the agent goes through a helper is the source scan's
+		// job (TestBoundedSitesUseBoundedExec's static half), and the
+		// completeness over raw statements is Task 3c's test.
 		var lines []string
 		for _, l := range f.logged() {
 			if strings.HasPrefix(l, "c") {
-				_, s, _ := strings.Cut(l, " ")
-				lines = append(lines, s)
+				lines = append(lines, l)
 			}
 		}
 		for _, stmt := range stmts {
-			i := slices.Index(lines, stmt)
+			i := -1
+			conn := ""
+			for k, l := range lines {
+				if c, s2, _ := strings.Cut(l, " "); s2 == stmt {
+					i, conn = k, c
+					break
+				}
+			}
 			if i < 1 {
 				t.Errorf("%q not sent (or first): %q", stmt, lines)
 				continue
 			}
-			j := slices.Index(lines[:i], "SET SESSION lock_wait_timeout = "+secs)
+			j := slices.Index(lines[:i], conn+" SET SESSION lock_wait_timeout = "+secs)
 			if j < 0 {
 				t.Errorf("%q has no SET SESSION lock_wait_timeout = %s before it: %q", stmt, secs, lines[:i])
 			}
@@ -677,6 +688,7 @@ var siteWaits = map[string]string{
 	"cli_unlock_sign.go:OpenWrites":           "waitOpenWrites",
 	"promote_open.go:openExec":                "waitOpenWrites",
 	"promote_marker.go:markPromoteOpt":        "waitMarker",
+	"quarantine.go:persistReadOnlyBounded":    "waitLockWrites",
 	"bounded.go:CLILockWrites":                "waitLockWrites",
 	"bounded.go:CLIOpenWrites":                "waitOpenWrites",
 	"bounded.go:lockWritesOn":                 "wait",
@@ -771,7 +783,7 @@ func checkSiteWaits(t *testing.T) {
 	}
 	for _, key := range []string{"promote_lock.go:takeLock", "promote_lock.go:ensureLocked", "configure.go:setReadOnlyWith",
 		"hold_command.go:holdCandidate", "promote_unlock_sign.go:openMasterWrites", "promote_unlock_sign.go:openAndRemove",
-		"cli_unlock_sign.go:OpenWrites", "promote_open.go:openExec", "promote_marker.go:markPromoteOpt", "../../cli.go:mainLockMaster",
+		"cli_unlock_sign.go:OpenWrites", "promote_open.go:openExec", "promote_marker.go:markPromoteOpt", "quarantine.go:persistReadOnlyBounded", "../../cli.go:mainLockMaster",
 		"../../cli.go:mainUnlockMaster"} {
 		if !seen[key] {
 			t.Errorf("site %s is gone or no longer calls the helper", key)
@@ -940,4 +952,51 @@ func TestBackupLockHolderReadsPerformanceSchema(t *testing.T) {
 			t.Errorf("= %q, %v", got, err)
 		}
 	})
+}
+
+// TestBoundedExecWithoutAdminSession: with no admin session (S3) a statement
+// whose client gave up is reported as failed with one log line, nothing is
+// killed, and a re-read that says "done" is not enough to report success
+// while the thread is unconfirmed (it fails too).
+func TestBoundedExecWithoutAdminSession(t *testing.T) {
+	fastKill(t)
+	for _, c := range []struct {
+		name   string
+		settle func(context.Context) (bool, error)
+	}{
+		{"no settle", nil},
+		{"settle reads done", func(context.Context) (bool, error) { return true, nil }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var lines []string
+			t.Cleanup(mysql.SetBoundedLog(func(msg string, args ...any) { lines = append(lines, msg) }))
+			f := newBFake()
+			r := newBoundedRig(t, f)
+			started := make(chan int64, 1)
+			f.exec = f.blockStatement(started)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- mysql.BoundedExec(ctx, r.conn, nil, bStmt, 2*time.Second, c.settle) }()
+			<-started
+			cancel()
+			var err error
+			select {
+			case err = <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatal("boundedExec did not return")
+			}
+			if err == nil || !errors.Is(err, context.Canceled) {
+				t.Errorf("error = %v, want the failure as it was", err)
+			}
+			if len(lines) != 1 {
+				t.Errorf("log lines = %q, want exactly one", lines)
+			}
+			for _, l := range f.logged() {
+				if strings.Contains(l, "KILL") {
+					t.Errorf("a KILL was sent without an admin session: %q", l)
+				}
+			}
+		})
+	}
 }

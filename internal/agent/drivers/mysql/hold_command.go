@@ -170,8 +170,9 @@ func (d *Driver) holdCandidate(ctx context.Context, h Host) (proto.HoldCandidate
 	conn := s.Conn()
 	ex := flagExec(conn)
 	// Every statement below waits for a lock another session holds at most
-	// holdLockWait seconds, on the server: the session is never ended from
-	// here, and the other session is left alone.
+	// holdLockWait seconds, on the server: the other session is left alone;
+	// LockWrites may end this session's own statement through the admin
+	// session when its client gives up (spec 6.10, S2).
 	if _, err := conn.ExecContext(ctx, "SET SESSION lock_wait_timeout = "+strconv.Itoa(holdLockWait)); err != nil {
 		return res, fmt.Errorf("SET SESSION lock_wait_timeout: %w", err)
 	}

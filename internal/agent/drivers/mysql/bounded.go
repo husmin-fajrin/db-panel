@@ -66,6 +66,12 @@ func newAdminSession(conn *sql.Conn, reopen func(ctx context.Context) (*sql.Conn
 	return &adminSession{conn: conn, reopen: reopen}
 }
 
+// openWritesClientBound is what a client context that opens a server (two
+// statements of waitOpenWrites on the server, each with the client margin)
+// needs beyond the time it already allows (S1: the client's bound is longer
+// than the server's by the margin).
+const openWritesClientBound = 2 * (waitOpenWrites + clientMargin)
+
 // adminOpenTimeout bounds the opening of an admin session.
 const adminOpenTimeout = 5 * time.Second
 
@@ -365,11 +371,14 @@ func boundedExecOn(ctx context.Context, ex execer, conn *sql.Conn, admin *adminS
 		done, serr = settle(sctx)
 		scancel()
 		if serr == nil && done {
-			// It landed just before the KILL (or by itself): it counts.
-			if !confirmed {
-				boundedLog("statement counted as done though its thread was not confirmed stopped", "statement", q, "connection", id, "kill_error", kerr)
+			// It landed just before the KILL (or by itself): it counts,
+			// but only once its thread is confirmed stopped; otherwise it
+			// is reported as a failure (S3) and the caller re-reads.
+			if confirmed {
+				return nil
 			}
-			return nil
+			boundedLog("statement read as done but its thread was not confirmed stopped; reported as failed", "statement", q, "connection", id, "kill_error", kerr)
+			return &stoppedError{err: err, unconfirmed: true}
 		}
 	}
 	if !confirmed {
