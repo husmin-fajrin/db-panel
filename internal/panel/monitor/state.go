@@ -292,10 +292,39 @@ func ServerUUIDForm(s string) (string, bool) {
 // they quote row data, which the panel neither stores (server_health,
 // status_events, alerts) nor sends. The replica status is copied, not
 // changed in place.
+// The agent's forms of OpenNeedsRoot that carry a free cause (P392, P392e):
+// the fixed words before the cause and the start of the fixed words after
+// it.
+var evidenceForms = []struct{ head, tail string }{
+	{"server ini bekas replika (", "): datanya salinan master lain"},
+	{"agent tidak bisa memastikan server ini bukan bekas replika (", "), jadi panel tidak boleh"},
+}
+
+// censorEvidence censors the quoted literals of an agent's evidence text
+// (a MySQL error text may quote row data) in its cause only: the fixed words
+// around the cause, the exit sentence above all, stay whole whatever quotes
+// the cause holds, a stray one or one the agent's cut ended inside of. A text
+// whose cause cannot be found is censored as a whole, which still keeps its
+// exit sentence (redact.Quotes).
+func censorEvidence(text string) string {
+	for _, f := range evidenceForms {
+		if !strings.HasPrefix(text, f.head) {
+			continue
+		}
+		rest := text[len(f.head):]
+		end := strings.Index(rest, f.tail)
+		if end < 0 {
+			break
+		}
+		return f.head + redact.Quotes(rest[:end]) + rest[end:]
+	}
+	return redact.Quotes(text)
+}
+
 func redactSnapshot(snap proto.HealthSnapshot) proto.HealthSnapshot {
 	snap.MySQLError = redact.Quotes(snap.MySQLError)
 	if snap.OpenNeedsRoot != nil {
-		text := redact.Quotes(*snap.OpenNeedsRoot)
+		text := censorEvidence(*snap.OpenNeedsRoot)
 		snap.OpenNeedsRoot = &text
 	}
 	if snap.Replica != nil {

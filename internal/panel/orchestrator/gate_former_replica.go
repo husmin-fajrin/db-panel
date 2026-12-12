@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 )
 
 // The "Bekas replika" row of Siapkan master (spec 5.5, one rule): a server
@@ -83,22 +84,35 @@ func (c *gateCtx) formerReplicaRow() (GateRow, error) {
 	return row, nil
 }
 
-// validSourcePin: pin is host:port with a host of address characters only
-// and a port of 1 to 65535.
+// validSourcePin: pin is host:port with a host that is an IP address or a
+// syntactically valid DNS name (labels of a-z, 0-9 and hyphen, none starting
+// or ending with a hyphen, each up to 63 characters, 253 in all; ValidHost's
+// rule too) and a port of 1 to 65535.
 func validSourcePin(pin string) bool {
 	host, port, err := net.SplitHostPort(pin)
-	if err != nil || host == "" || len(host) > 253 {
+	if err != nil || host == "" || !ValidHost(host) {
 		return false
 	}
-	for _, c := range host {
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '-', c == '_', c == ':':
-		default:
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return false
+	}
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	if len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
 	}
-	n, err := strconv.Atoi(port)
-	return err == nil && n >= 1 && n <= 65535
+	return true
 }
 
 // connectedMasterAt is the name of the master of the topology whose source

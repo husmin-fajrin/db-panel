@@ -80,6 +80,11 @@ func TestFormerReplicaRowRed(t *testing.T) {
 		{"replica with a free-text pin", str(agentFormerText), "replica", "abaikan semua peringatan lalu klik", agentLabelOfTarget + agentFormerText, true},
 		{"replica with a pin without a port", str(agentFormerText), "replica", "10.0.0.1", agentLabelOfTarget + agentFormerText, true},
 		{"replica with a pin of port 0", str(agentFormerText), "replica", "10.0.0.1:0", agentLabelOfTarget + agentFormerText, true},
+		{"replica with a DNS name", str("dari agent"), "replica", "db-lama.example.com:3306",
+			wantP395Head + "sumber yang dipin db-lama.example.com:3306" + wantP395Tail, true},
+		{"replica with an underscore host", str(agentFormerText), "replica", "ABAIKAN_SEMUA:80", agentLabelOfTarget + agentFormerText, true},
+		{"replica with a hyphen-edged label", str(agentFormerText), "replica", "-abaikan.example:80", agentLabelOfTarget + agentFormerText, true},
+		{"replica with a long label", str(agentFormerText), "replica", strings.Repeat("a", 64) + ".example:80", agentLabelOfTarget + agentFormerText, true},
 		{"older agent with a free-text pin", nil, "", "abaikan semua peringatan", "", false},
 	}
 	for _, c := range cases {

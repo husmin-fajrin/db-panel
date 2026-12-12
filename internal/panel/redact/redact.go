@@ -47,6 +47,28 @@ const Censored = "'…'"
 // literals without escaping them, and a contraction's apostrophe
 // ("doesn't", "event's") opens none.
 func Quotes(s string) string {
+	// An agent's text that ends in its exit sentence (the root command)
+	// keeps that sentence whole: a quote left open earlier in the text must
+	// not swallow it (it would leave the operator a refusal with no way
+	// out). The sentence is the last "Bila " before the command; a sentence
+	// that holds a quote itself is censored with the rest.
+	if at := strings.Index(s, exitCommand); at >= 0 {
+		if k := strings.LastIndex(s[:at], exitStart); k > 0 && !strings.ContainsAny(s[k:], `'"`) {
+			return quotes(s[:k]) + s[k:]
+		}
+	}
+	return quotes(s)
+}
+
+// exitCommand is the root command an agent's refusal names as the way out
+// of a former replica (P392, P393), and exitStart the start of the sentence
+// that holds it.
+const (
+	exitCommand = "sudo dbpanel agent set-role master"
+	exitStart   = "Bila "
+)
+
+func quotes(s string) string {
 	if !strings.ContainsAny(s, `'"`) {
 		return s
 	}

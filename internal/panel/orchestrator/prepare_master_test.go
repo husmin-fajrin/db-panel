@@ -583,3 +583,30 @@ func TestPrepareMasterP393PanelSentence(t *testing.T) {
 		}
 	}
 }
+
+// TestPrepareMasterRefusalKeepsExitSentence (N1): the agent's refusal with a
+// quote left open in its cause (P392e's MySQL error text) is censored in the
+// job's error and log without losing its exit sentence.
+func TestPrepareMasterRefusalKeepsExitSentence(t *testing.T) {
+	e := newEnv(t)
+	e.readyMaster("db-lama")
+	fa := e.agent("db-baru", "10.0.0.5")
+	if err := e.st.SetInventory(store.Inventory{ServerID: fa.id, Connected: true, Version: "8.4.3", Series: "8.4",
+		Databases: masterDBs, UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	scriptPrepare(fa)
+	const exit = "Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+	fa.fail("mysql.configure", "agent tidak bisa memastikan server ini bukan bekas replika (Access denied for 'rahasia-9), jadi panel tidak boleh menjadikannya master. "+exit)
+	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _ := e.waitJob(id, store.JobFailed)
+	if !strings.Contains(j.Error, exit) || strings.Contains(j.Error, "rahasia-9") {
+		t.Errorf("job error:\n%s", j.Error)
+	}
+	if log := e.jobLog(id); strings.Contains(log, "rahasia-9") {
+		t.Errorf("job log shows the value:\n%s", log)
+	}
+}
