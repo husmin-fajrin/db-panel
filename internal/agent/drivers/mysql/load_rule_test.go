@@ -768,3 +768,76 @@ func functionsSending(t *testing.T, statements ...string) map[string]bool {
 	}
 	return out
 }
+
+// TestEveryRegisteredCommandLoadsOnlyThroughTheRule (review I-4): every
+// registered command is sent to a writable non-master server whose fake
+// MySQL logs every statement. A command that sends CHANGE REPLICATION
+// SOURCE or START REPLICA must be one of the five, and the rule's lock
+// statements must come before it; or it must be classified below as one
+// that needs a channel (which a load makes only through the five).
+// A new command that reaches StartReplica or ConfigureReplication without
+// the rule fails here, whatever the literals in its body.
+func TestEveryRegisteredCommandLoadsOnlyThroughTheRule(t *testing.T) {
+	five := map[string]bool{}
+	for _, c := range loadCommands {
+		five[c.cmd] = true
+	}
+	needsChannel := map[string]string{
+		"mysql.setReplicationFilter": "needs a channel (errNotReplica)",
+		"mysql.repoint":              "needs a channel and the replica role",
+		"mysql.promote":              "replica role only, not a load",
+		"mysql.lockForPromote":       "promote lock, not a load",
+	}
+	probe := newLdRig(t, "unassigned", newLdFake(false, false, "OFF", "OFF"))
+	names := probe.reg.Names()
+	if len(names) < 20 {
+		t.Fatalf("only %d commands registered", len(names))
+	}
+	paramsOf := func(cmd string) any {
+		for _, c := range loadCommands {
+			if c.cmd == cmd {
+				return c.params
+			}
+		}
+		return map[string]any{}
+	}
+	for _, role := range []string{"unassigned", "replica"} {
+		for _, cmd := range names {
+			if strings.HasPrefix(cmd, "job.") || strings.HasPrefix(cmd, "probe") || strings.HasPrefix(cmd, "monitor.") ||
+				cmd == "mysql.restart" || cmd == "mysql.waitSynced" {
+				continue // no statements of a load; restart needs a real host
+			}
+			t.Run(role+"/"+cmd, func(t *testing.T) {
+				f := newLdFake(false, false, "OFF", "OFF")
+				f.channel = true
+				r := newLdRig(t, role, f)
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(t, paramsOf(cmd))})
+				if resp.OK && (cmd == "mysql.dumpFrom" || cmd == "mysql.cloneFrom") {
+					select {
+					case <-r.ev.done:
+					case <-time.After(20 * time.Second):
+					}
+				}
+				log := f.logged()
+				lock := firstOf(log, "SET PERSIST super_read_only = ON")
+				for _, own := range []string{"CHANGE REPLICATION SOURCE", "START REPLICA"} {
+					i := firstOf(log, own)
+					if i < 0 {
+						continue
+					}
+					switch {
+					case five[cmd]:
+						if lock < 0 || lock > i {
+							t.Errorf("%s sent %s before the rule's lock: %q", cmd, own, log)
+						}
+					case needsChannel[cmd] != "":
+					default:
+						t.Errorf("%s sent %s and is neither one of the five nor classified as needing a channel", cmd, own)
+					}
+				}
+			})
+		}
+	}
+}

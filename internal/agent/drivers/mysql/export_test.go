@@ -1622,3 +1622,14 @@ func BootsLocked(globalsLoad bool, storedRO, storedSRO string, files [][2]string
 	}
 	return bootsLocked(globalsLoad, flagValues{ReadOnly: storedRO, SuperReadOnly: storedSRO}, fl)
 }
+
+// LockPromote takes promoteMu (a test stands in for a promote path).
+func (d *Driver) LockPromote() (unlock func()) {
+	d.promoteMu.Lock()
+	return d.promoteMu.Unlock
+}
+
+// LockLoadOpen is lockLoadOpen.
+func (d *Driver) LockLoadOpen(ctx context.Context) (unlock func(), err error) {
+	return d.lockLoadOpen(ctx)
+}
