@@ -84,7 +84,8 @@ type Driver struct {
 	// purpose when its request ended (leaveLockQueued).
 	leftMu     sync.Mutex
 	leftQueued bool
-	leftConn   uint64 // the left-queued statement's connection while it waits
+	leftConn   uint64    // the left-queued statement's connection while it waits
+	leftRun    serverRun // its server's run (the leftLocks registry entry)
 	adminHost  Host
 
 	// approvalMu: one EnsureRebuildRequest at a time in this process

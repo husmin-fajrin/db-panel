@@ -55,16 +55,29 @@ type ownEntry struct {
 	run serverRun
 }
 
-// ownRegistry is this process's own sessions, and the directories its file
-// is kept in.
+// ownRegistry is a set of this process's sessions, kept in a file named
+// prefix<pid> in every directory it knows.
 type ownRegistry struct {
-	mu   sync.Mutex
-	ids  map[ownEntry]int
-	dirs []string
+	prefix string
+	mu     sync.Mutex
+	ids    map[ownEntry]int
+	dirs   []string
 }
 
-// ownSessions is the process's registry.
-var ownSessions = &ownRegistry{ids: map[ownEntry]int{}}
+// ownSessions is the process's registry of its own sessions (S5 step 2).
+var ownSessions = &ownRegistry{prefix: ownSessionsPrefix, ids: map[ownEntry]int{}}
+
+// leftLocks is the process's registry of the quarantine lock statement it
+// left queued (leaveLockQueued): an opening, in any process, ends that
+// statement by its recorded connection id (endLeftLockStatements).
+var leftLocks = &ownRegistry{prefix: "left-lock.", ids: map[ownEntry]int{}}
+
+// addRegistryDir makes dir (a lift lock's directory) one that both
+// registries are kept in and read from.
+func addRegistryDir(dir string) {
+	ownSessions.addDir(dir)
+	leftLocks.addDir(dir)
+}
 
 // addDir makes dir (a lift lock's directory) one the registry is kept in
 // and read from.
@@ -114,7 +127,7 @@ func (r *ownRegistry) writeLocked() {
 	for e := range r.ids {
 		fmt.Fprintf(&b, "%d %s %d\n", e.id, e.run.uuid, e.run.boot)
 	}
-	name := ownSessionsPrefix + strconv.Itoa(os.Getpid())
+	name := r.prefix + strconv.Itoa(os.Getpid())
 	for _, dir := range r.dirs {
 		if err := writeOwnFile(dir, name, b.Bytes()); err != nil {
 			slog.Warn("own session registry not written; the sessions are spared by this process only", "dir", dir, "err", err)
@@ -207,12 +220,12 @@ func (r *ownRegistry) snapshot() ownSet {
 	dirs := append([]string(nil), r.dirs...)
 	r.mu.Unlock()
 	for _, dir := range dirs {
-		readOwnDir(dir, out)
+		readOwnDir(dir, r.prefix, out)
 	}
 	return out
 }
 
-func readOwnDir(dir string, out ownSet) {
+func readOwnDir(dir, prefix string, out ownSet) {
 	fi, err := ownDirOK(dir)
 	if err != nil {
 		return
@@ -234,9 +247,9 @@ func readOwnDir(dir string, out ownSet) {
 	if err != nil {
 		return
 	}
-	mine := ownSessionsPrefix + strconv.Itoa(os.Getpid())
+	mine := prefix + strconv.Itoa(os.Getpid())
 	for _, name := range names {
-		if !strings.HasPrefix(name, ownSessionsPrefix) || strings.HasSuffix(name, ".tmp") || name == mine {
+		if !strings.HasPrefix(name, prefix) || strings.HasSuffix(name, ".tmp") || name == mine {
 			continue
 		}
 		f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)

@@ -111,7 +111,7 @@ func openLiftLock(path string, replace bool) (*os.File, error) {
 		return nil, fmt.Errorf("direktori kunci %s berubah selagi dibuka", dir)
 	}
 	// The own-session registry is kept beside the lift lock.
-	ownSessions.addDir(dir)
+	addRegistryDir(dir)
 
 	const flags = os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK | syscall.O_CLOEXEC
 	for range 3 {
@@ -266,7 +266,7 @@ type liftGate struct {
 
 func newLiftGate(path string) *liftGate {
 	if path != "" {
-		ownSessions.addDir(filepath.Dir(path))
+		addRegistryDir(filepath.Dir(path))
 	}
 	return &liftGate{path: path}
 }

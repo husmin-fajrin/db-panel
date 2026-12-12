@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -401,5 +402,51 @@ func TestOpenWritesEndsLeftLockStatement(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	if ro, sro := cmFlags(t, cm.admin); ro || sro {
 		t.Errorf("flags %v/%v after the queue went: the left lock statement landed after the opening", ro, sro)
+	}
+}
+
+// TestOpenWritesEndsOnlyTheRecordedLeftStatement (M6, R231): OpenWrites
+// ends the left-queued quarantine statement by its recorded connection id,
+// not by the client-settable program_name. A root session that tags itself
+// as the agent's and queues the same statement text is not ended.
+func TestOpenWritesEndsOnlyTheRecordedLeftStatement(t *testing.T) {
+	r, cm := queuedQuarantineRig(t, "re")
+	execAll(t, cm.admin, "CREATE DATABASE qd", "CREATE TABLE qd.t (id INT PRIMARY KEY, v INT)", "INSERT INTO qd.t VALUES (1, 0)")
+	w, _ := cmPin(t, rootDBOne(t, cm))
+	wdone := make(chan error, 1)
+	go func() {
+		_, err := w.ExecContext(context.Background(), "UPDATE qd.t SET v = SLEEP(12) WHERE id = 1")
+		wdone <- err
+	}()
+	time.Sleep(time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.quarantine", Params: mustJSON(t, quarantineParams)})
+	cancel()
+	time.Sleep(2 * time.Second)
+	// The decoy: tagged by its DSN like the agent's sessions, same text.
+	decoy, did := cmPin(t, rootDB(t, cm.inst))
+	ddone := make(chan error, 1)
+	go func() {
+		_, err := decoy.ExecContext(context.Background(), "SET PERSIST read_only = ON")
+		ddone <- err
+	}()
+	time.Sleep(time.Second)
+	t.Logf("quarantine request ended: ok=%v; decoy %d; threads: %s", resp.OK, did, cmProc(t, cm.admin))
+	if n := strings.Count(cmProc(t, cm.admin), "SET PERSIST read_only = ON"); n != 2 {
+		t.Fatalf("%d read_only statements queued, want the left one and the decoy: %s", n, cmProc(t, cm.admin))
+	}
+	octx, ocancel := context.WithTimeout(context.Background(), time.Minute)
+	defer ocancel()
+	if err := mysql.CLIOpenWrites(octx, rootDB(t, cm.inst)); err != nil {
+		t.Fatalf("OpenWrites: %v", err)
+	}
+	proc := cmProc(t, cm.admin)
+	t.Logf("after OpenWrites: threads %s", proc)
+	if n := strings.Count(proc, "SET PERSIST read_only = ON"); n != 1 || !strings.Contains(proc, "["+strconv.FormatUint(did, 10)+" ") {
+		t.Errorf("after OpenWrites %d read_only statements, want only the decoy %d: %s", n, did, proc)
+	}
+	<-wdone
+	if err := <-ddone; err != nil {
+		t.Errorf("the decoy's statement was ended: %v", err)
 	}
 }

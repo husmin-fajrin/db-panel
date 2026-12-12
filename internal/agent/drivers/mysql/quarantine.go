@@ -352,8 +352,9 @@ func (d *Driver) leaveLockQueued(from string) bool {
 	octx, cancel = context.WithTimeout(context.Background(), 2*adminOpenTimeout)
 	conn, err := db.Conn(octx)
 	var id uint64
+	var run serverRun
 	if err == nil {
-		err = conn.QueryRowContext(octx, "SELECT CONNECTION_ID()").Scan(&id)
+		err = conn.QueryRowContext(octx, ownIDQuery).Scan(&id, &run.uuid, &run.boot)
 		if err != nil {
 			conn.Close()
 		}
@@ -365,8 +366,11 @@ func (d *Driver) leaveLockQueued(from string) bool {
 		d.warn("quarantine lock statement not left queued", "err", err)
 		return false
 	}
+	// Recorded by connection id (and server run) before it is sent: an
+	// opening in this process or the CLI ends exactly this statement.
+	leftLocks.add(id, run)
 	d.leftMu.Lock()
-	d.leftConn = id
+	d.leftConn, d.leftRun = id, run
 	d.leftMu.Unlock()
 	d.warn("the request ended while the quarantine waited for its lock; the lock statement is left queued", "statement", from, "connection", id)
 	ended := make(chan struct{})
@@ -411,7 +415,10 @@ const leftSeenFor = 2 * time.Second
 
 func (d *Driver) leftDone() {
 	d.leftMu.Lock()
-	d.leftQueued, d.leftConn = false, 0
+	if d.leftConn != 0 {
+		leftLocks.remove(d.leftConn, d.leftRun)
+	}
+	d.leftQueued, d.leftConn, d.leftRun = false, 0, serverRun{}
 	d.leftMu.Unlock()
 }
 
