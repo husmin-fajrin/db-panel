@@ -677,6 +677,36 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 		}
 	})
 
+	t.Run("a pending record left by a failed start resume is honoured by the next lift (M1)", func(t *testing.T) {
+		shortRounds(t)
+		maxPutBackRounds = 3
+		// The agent stopped mid put-back: read_only ON, super_read_only
+		// OFF, the record in the lift lock file; its start resume did not
+		// run (the lock was busy then).
+		f := newLiftFake(true, false)
+		env, _ := liftEnvFake(t, f, placeOrdinary)
+		env.background = false
+		g := env.gate
+		lf, err := g.acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.lock = lf
+		if err := g.setPutBackPending(liftLoad, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		g.closeLock()
+		if err := liftedWrite(ctx, env, liftMarker, nothing); err != nil {
+			t.Fatalf("lift = %v", err)
+		}
+		if !f.sro {
+			t.Errorf("super_read_only left OFF: the record was erased without the put-back it stood for: %q", f.stmts())
+		}
+		if rec, err := readPutBackPending(g.path); err != nil || rec != nil {
+			t.Errorf("record after the put-back = %+v, %v", rec, err)
+		}
+	})
+
 	t.Run("errors joined (S6)", func(t *testing.T) {
 		shortRounds(t)
 		maxPutBackRounds = 1

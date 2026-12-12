@@ -355,6 +355,16 @@ func (g *liftGate) beginEnv(ctx context.Context, env liftEnv, kind liftKind) (h 
 			return fail(fmt.Errorf("baca read_only/super_read_only: %w", err))
 		}
 		g.superOn = NoWrites(ro, sro)
+		if !g.superOn && env.gate != nil && ro && !sro {
+			// M1: a put-back recorded in the lift lock file (Mn-3) that
+			// the start resume did not do: this lift is the one to do it,
+			// rather than erase the record at its end.
+			if rec, rerr := readPutBackPending(g.path); rerr != nil || rec != nil {
+				env.log("warn", "a put-back of super_read_only recorded in the lift lock file was never done (%+v, %v); this lift puts it back at its end",
+					rec, rerr)
+				g.superOn = true
+			}
+		}
 	}
 	release := func() {
 		if first {
