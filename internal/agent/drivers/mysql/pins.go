@@ -695,8 +695,14 @@ func (p *Pins) PromoteToMaster() error {
 			return err
 		}
 	}
-	// A promoted candidate is the master: "was a replica" ends with it.
-	return p.removeFormerReplicaLocked()
+	// A promoted candidate is the master: "was a replica" ends with it. The
+	// role is written; a record left on a master is inert (only unassigned
+	// servers count evidence) and the next set-role master removes it, so a
+	// failure here is logged, not reported as a failed promote.
+	if err := p.removeFormerReplicaLocked(); err != nil && p.logger != nil {
+		p.logger.Warn("former-replica record not removed after the promote", "error", err.Error())
+	}
+	return nil
 }
 
 // SourceDial is the pinned source as the agent itself reads it: the host

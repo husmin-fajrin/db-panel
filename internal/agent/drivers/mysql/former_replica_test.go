@@ -569,15 +569,69 @@ func TestEvidenceFromSnapshotMatchesRead(t *testing.T) {
 		if fx.channel {
 			snap.Replica = &proto.ReplicaStatus{}
 		}
-		viaSnap := mysql.EvidenceFromSnapshot(snap, p)
+		var viaSnap mysql.ReplicaEvidence
+		p.WithLock(func() { viaSnap = mysql.EvidenceFromSnapshotLocked(snap, p) })
 		if viaRead.Kind != viaSnap.Kind || viaRead.Source != viaSnap.Source || !viaRead.At.Equal(viaSnap.At) ||
 			viaRead.CandidateUUID != viaSnap.CandidateUUID || (viaRead.Err == nil) != (viaSnap.Err == nil) {
 			t.Errorf("%s: readEvidence = %+v, evidenceFromSnapshot = %+v", fx.name, viaRead, viaSnap)
 		}
-		// evidenceFromMySQL alone agrees on E3 and E4.
+		// evidenceFromMySQL alone gives the MySQL kinds the reader gives
+		// when no file outranks them.
 		in := mysql.MySQLEvidenceInput{HasChannel: fx.channel, ReadOnly: fx.readOnly, GTIDExecuted: fx.gtid, ServerUUID: fx.uuid}
-		if direct, _ := mysql.EvidenceFromMySQL(in); direct.Kind != mysql.EvidenceNone && direct.Kind != viaRead.Kind && viaRead.Kind > direct.Kind {
-			t.Errorf("%s: evidenceFromMySQL = %+v is outranked by %+v", fx.name, direct, viaRead)
+		direct, _ := mysql.EvidenceFromMySQL(in)
+		if (fx.src == "" && fx.record == nil) && direct.Kind != viaRead.Kind {
+			t.Errorf("%s: evidenceFromMySQL = %+v, readEvidence = %+v", fx.name, direct, viaRead)
 		}
+	}
+}
+
+// TestEvidenceFromSnapshotLockedUnderMu: Bootstrap holds mu from its top to
+// the pin's write, so the evidence is read under that hold: the call does
+// not lock again, and a source pin claimed meanwhile (dumpFrom) waits for
+// the hold to end instead of slipping in between the read and the write.
+func TestEvidenceFromSnapshotLockedUnderMu(t *testing.T) {
+	p, _ := frPins(t, "", "")
+	snap := proto.HealthSnapshot{MySQLOK: true, ServerUUID: frSelf}
+	var ev mysql.ReplicaEvidence
+	claimed := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.WithLock(func() {
+			go func() { claimed <- p.ClaimSource("10.0.0.9", 3306) }()
+			ev = mysql.EvidenceFromSnapshotLocked(snap, p)
+			select {
+			case <-claimed:
+				t.Error("a source claim got in while mu was held")
+			case <-time.After(200 * time.Millisecond):
+			}
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("evidenceFromSnapshotLocked deadlocks under mu")
+	}
+	if ev.Has() {
+		t.Errorf("evidence = %+v, want none before the claim", ev)
+	}
+	if err := <-claimed; err != nil {
+		t.Fatal(err)
+	}
+	if got := p.EvidenceFiles(); got.Kind != mysql.EvidenceSourcePin {
+		t.Errorf("after the claim: %+v", got)
+	}
+}
+
+// TestEvidenceFromSnapshotMySQLDown: a snapshot with MySQL not answering is
+// unreadable evidence, never none.
+func TestEvidenceFromSnapshotMySQLDown(t *testing.T) {
+	p, _ := frPins(t, "", "")
+	var ev mysql.ReplicaEvidence
+	p.WithLock(func() {
+		ev = mysql.EvidenceFromSnapshotLocked(proto.HealthSnapshot{MySQLOK: false, MySQLError: "down"}, p)
+	})
+	if ev.Kind != mysql.EvidenceUnreadable || ev.Err == nil {
+		t.Errorf("evidence = %+v", ev)
 	}
 }

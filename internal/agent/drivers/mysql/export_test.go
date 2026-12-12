@@ -1365,10 +1365,10 @@ type (
 )
 
 var (
-	ReadEvidence         = readEvidence
-	EvidenceFromMySQL    = evidenceFromMySQL
-	EvidenceFromSnapshot = evidenceFromSnapshot
-	ForeignGTID          = foreignGTID
+	ReadEvidence               = readEvidence
+	EvidenceFromMySQL          = evidenceFromMySQL
+	EvidenceFromSnapshotLocked = evidenceFromSnapshotLocked
+	ForeignGTID                = foreignGTID
 )
 
 const TextFormerReplicaNotWritten = textFormerReplicaNotWritten
@@ -1393,4 +1393,11 @@ func SetWriteFormerReplicaFile(f func(path string, v any) error) (restore func()
 	old := writeFormerReplicaFile
 	writeFormerReplicaFile = f
 	return func() { writeFormerReplicaFile = old }
+}
+
+// WithLock runs f while holding mu, as Bootstrap does.
+func (p *Pins) WithLock(f func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	f()
 }

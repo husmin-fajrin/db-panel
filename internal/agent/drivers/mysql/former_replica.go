@@ -3,7 +3,6 @@ package mysql
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -196,17 +195,26 @@ func evidenceFromMySQL(in mysqlEvidenceInput) (ReplicaEvidence, error) {
 	return ReplicaEvidence{}, nil
 }
 
-// evidenceFromSnapshot is Bootstrap's entry: the MySQL evidence from the
-// health snapshot's fields through evidenceFromMySQL, then the files. It
-// takes Pins.mu itself: the caller must not hold it.
-func evidenceFromSnapshot(s proto.HealthSnapshot, p *Pins) ReplicaEvidence {
+// evidenceFromSnapshotLocked is Bootstrap's entry: the MySQL evidence from
+// the health snapshot's fields through evidenceFromMySQL, then the files.
+// The caller holds mu, the same hold that then writes the role pin, so no
+// source pin can be claimed between the read and the write. A snapshot of a
+// MySQL that did not answer is EvidenceUnreadable.
+func evidenceFromSnapshotLocked(s proto.HealthSnapshot, p *Pins) ReplicaEvidence {
+	if !s.MySQLOK {
+		return unreadableEvidence(fmt.Errorf("MySQL tidak menjawab: %s", s.MySQLError))
+	}
 	ev, _ := evidenceFromMySQL(mysqlEvidenceInput{HasChannel: s.Replica != nil, ReadOnly: s.ReadOnly,
 		GTIDExecuted: s.GTIDExecuted, ServerUUID: s.ServerUUID})
-	return evidenceWithFiles(ev, p)
+	if ev.Kind == EvidenceChannel || ev.Kind == EvidenceUnreadable {
+		return ev
+	}
+	return firstEvidence(ev, p.evidenceFilesLocked())
 }
 
-// evidenceWithFiles adds the files' evidence to ev, the MySQL evidence. An
-// E3 or an unreadable MySQL read is final: the files are not read.
+// evidenceWithFiles adds the files' evidence to ev, the MySQL evidence, for
+// readEvidence (which holds no lock). An E3 or an unreadable MySQL read is
+// final: the files are not read.
 func evidenceWithFiles(ev ReplicaEvidence, p *Pins) ReplicaEvidence {
 	if ev.Kind == EvidenceChannel || ev.Kind == EvidenceUnreadable {
 		return ev
@@ -239,7 +247,8 @@ func (p *Pins) evidenceFilesLocked() ReplicaEvidence {
 }
 
 // evidenceQuerier is a rowQuerier that can also read a result of any
-// width (SHOW REPLICA STATUS): a *sql.DB or a *sql.Conn.
+// width (SHOW REPLICA STATUS): a *sql.DB, a *sql.Conn or a *sql.Tx. A
+// rowQuerier alone cannot read SHOW REPLICA STATUS.
 type evidenceQuerier interface {
 	rowQuerier
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
@@ -257,11 +266,8 @@ const (
 // first (E3 SHOW REPLICA STATUS; then read_only, gtid_executed and
 // server_uuid for E4), then the files (E1, E2). A read that fails is
 // EvidenceUnreadable, unless E3 was found before it.
-func readEvidence(ctx context.Context, q rowQuerier, p *Pins) ReplicaEvidence {
-	eq, ok := q.(evidenceQuerier)
-	if !ok {
-		return unreadableEvidence(errors.New("baca status replika: penanya tidak bisa membaca baris"))
-	}
+func readEvidence(ctx context.Context, q evidenceQuerier, p *Pins) ReplicaEvidence {
+	eq := q
 	var in mysqlEvidenceInput
 	rows, err := eq.QueryContext(ctx, evidenceChannelSQL)
 	if err != nil {
@@ -314,8 +320,8 @@ func (d *Driver) writeFormerReplica(source string) error {
 // recordFormerReplicaBeforeReset is mysql.resetReplica's part of E2: on a
 // role other than master and with a replication channel at the time of
 // the read, the record is written before the reset. Without a channel
-// nothing is written. A channel that cannot be read is not a reason to
-// refuse: ResetReplica reads it again and reports its own failure.
+// nothing is written. A channel that cannot be read refuses with the
+// read's own error, as ResetReplica would.
 func (d *Driver) recordFormerReplicaBeforeReset(ctx context.Context, h Host) error {
 	if d.pins == nil || d.pins.Role() == roleMaster {
 		return nil
