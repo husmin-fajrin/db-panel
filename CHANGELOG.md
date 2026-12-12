@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.111 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.110 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -136,6 +136,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.108 | gelombang akhir 4 | README dan halaman Panduan disamakan dengan semua perubahan gelombang akhir (pemasangan, lock-master/unlock-master/set-role, penolakan promote, status dan alarm replika) |
 | 0.2.109 | perbaikan audit 2 | Agent: jalur berkas CA dari panel dibatasi, peran dibaca ulang tepat sebelum master dibuka untuk tulis, setiap set-role master menulis tanda pengaman; README menjelaskan apa yang dilewati --ya |
 | 0.2.111 | 5b-3d tugas 2 | Agent: server yang pernah menjadi replika kini dicatat (catatan bekas replika) sebelum jejak replikasinya dihapus; belum ada penolakan baru |
+| 0.2.110 | 5b-3d tugas 1 | Pengukuran di MySQL 8.0.46 untuk kunci bernama, kunci sewa dan klaim; menemukan kelemahan jalur tanda pengaman saat kunci cadangan dipegang (diperbaiki di tugas berikutnya) |
 
 ## 0.2.0 dan sebelumnya
 
