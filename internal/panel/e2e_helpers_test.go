@@ -674,6 +674,9 @@ func (ag *e2eAgent) start(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(ag.logs, &slog.HandlerOptions{Level: slog.LevelDebug})).With("agent", ag.name)
 	sys := probe.RealSystem()
 	reg := commands.NewRegistry()
+	// Every command the agent receives is logged (the honest-flow tests
+	// read the sequence from it).
+	reg.SetLogger(logger)
 	// The panel's own version, as an up-to-date agent reports it: the
 	// promotion refuses agents of another version (agentOutdated).
 	probe.Register(reg, sys, version.Version)
