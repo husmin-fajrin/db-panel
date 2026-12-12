@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.130 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.131 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -141,6 +141,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.128 | 5b-3d tugas 3b | Agent: perintah ke MySQL yang bisa tertahan antrean kini dibatasi waktunya dan dibatalkan dengan bersih; penguncian master lama saat karantina tidak pernah menyerah dan tetap menahan tulisan baru sampai kunci terpasang |
 | 0.2.129 | 5b-3d tugas 3c | Agent: setiap pembukaan kunci tulis sementara kini lewat satu jalur berbatas waktu yang memasang kunci kembali lebih dulu, memutus perintah yang menghalangi, dan menampilkan peringatan bila kunci belum terpasang; tidak membuka kunci selama backup berjalan |
 | 0.2.130 | 5b-3d tugas 3d | Agent: server yang bukan master kini dikunci baca-saja oleh agent sendiri sebelum dimuat atau disambungkan ke sumber, sehingga urutan buka-lalu-muat tidak lagi menghasilkan salinan master yang bisa ditulis; alur panel yang biasa tidak mendapat langkah atau penolakan baru |
+| 0.2.131 | 5b-3d tugas 3e | Agent: bekas replika tetap baca-saja setelah dilepas, di-reset, atau MySQL dinyalakan ulang; agent menyimpan kunci baca-saja lebih dulu atau menolak sebelum ada yang berubah, dan mengunci lagi bila MySQL menyala dalam keadaan bisa ditulis |
 
 ## 0.2.0 dan sebelumnya
 
