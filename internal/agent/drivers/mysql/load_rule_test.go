@@ -775,14 +775,56 @@ func functionsSending(t *testing.T, statements ...string) map[string]bool {
 	return out
 }
 
-// TestEveryRegisteredCommandLoadsOnlyThroughTheRule (review I-4): every
-// registered command is sent to a writable non-master server whose fake
-// MySQL logs every statement. A command that sends CHANGE REPLICATION
-// SOURCE or START REPLICA must be one of the five, and the rule's lock
-// statements must come before it; or it must be classified below as one
-// that needs a channel (which a load makes only through the five).
-// A new command that reaches StartReplica or ConfigureReplication without
-// the rule fails here, whatever the literals in its body.
+// registryParams gives every registered command parameters that pass its own
+// validation, so that the command reaches what it sends. A registered
+// command with no entry fails TestEveryRegisteredCommandLoadsOnlyThroughTheRule:
+// whoever adds a command adds its row, and a command with required
+// parameters cannot be skipped by being refused for them.
+func registryParams() map[string]any {
+	m := map[string]any{
+		"job.cancel": nil, "job.log": nil, "job.status": nil,
+		"mysql.binlogTail": nil, "mysql.connections": nil, "mysql.holdCandidate": nil, "mysql.inventory": nil,
+		"mysql.probeSource": nil, "mysql.rebuildApproval": nil, "mysql.recordReplicas": nil, "mysql.releaseRole": nil,
+		"mysql.resetReplica": nil, "mysql.restart": nil, "mysql.salvageList": nil, "mysql.status": nil,
+		"mysql.stopReplica": nil, "mysql.tlsRequest": nil,
+		"mysql.configure":            proto.ConfigureParams{Role: "replica"},
+		"mysql.connect":              proto.ConnectParams{User: "root"},
+		"mysql.createDumpUser":       proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia"},
+		"mysql.createReplUser":       proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"},
+		"mysql.dropDatabases":        proto.DropDatabasesParams{Databases: []string{"x"}},
+		"mysql.dropUser":             proto.DropUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2"},
+		"mysql.endRebuildApproval":   proto.EndRebuildApprovalParams{},
+		"mysql.install":              proto.InstallParams{},
+		"mysql.leftover":             proto.LeftoverParams{},
+		"mysql.lockForPromote":       proto.LockForPromoteParams{},
+		"mysql.preflight":            proto.PreflightParams{},
+		"mysql.promote":              proto.PromoteParams{Mode: proto.PromotePlanned},
+		"mysql.quarantine":           proto.QuarantineParams{},
+		"mysql.repoint":              proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
+		"mysql.salvage":              proto.SalvageParams{},
+		"mysql.salvageDelete":        proto.SalvageDeleteParams{},
+		"mysql.salvageRead":          proto.SalvageReadParams{},
+		"mysql.setReadOnly":          proto.ReadOnlyParams{On: false},
+		"mysql.setReplicationFilter": proto.ReplicationFilterParams{Databases: []string{"toko"}},
+		"mysql.sweepDumpUsers":       proto.SweepDumpUsersParams{OlderThanSec: 3600},
+		"mysql.tlsInstall":           proto.TLSInstallParams{},
+		"mysql.tlsTrust":             proto.TLSTrustParams{},
+		"mysql.unlockPromote":        proto.UnlockPromoteParams{},
+		"mysql.waitSynced":           proto.WaitSyncedParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5", TimeoutSec: 1},
+	}
+	for _, c := range loadCommands {
+		m[c.cmd] = c.params
+	}
+	return m
+}
+
+// TestEveryRegisteredCommandLoadsOnlyThroughTheRule (review I-4, N-2):
+// every registered command is sent, with parameters that pass its
+// validation, to a writable non-master server whose fake MySQL logs every
+// statement. A command that sends CHANGE REPLICATION SOURCE or START
+// REPLICA must be one of the five, with the rule's lock before it, or be
+// classified below as one that needs a channel. A registered command with
+// no row in registryParams fails.
 func TestEveryRegisteredCommandLoadsOnlyThroughTheRule(t *testing.T) {
 	five := map[string]bool{}
 	for _, c := range loadCommands {
@@ -794,23 +836,30 @@ func TestEveryRegisteredCommandLoadsOnlyThroughTheRule(t *testing.T) {
 		"mysql.promote":              "replica role only, not a load",
 		"mysql.lockForPromote":       "promote lock, not a load",
 	}
+	table := registryParams()
 	probe := newLdRig(t, "unassigned", newLdFake(false, false, "OFF", "OFF"))
 	names := probe.reg.Names()
 	if len(names) < 20 {
 		t.Fatalf("only %d commands registered", len(names))
 	}
-	paramsOf := func(cmd string) any {
-		for _, c := range loadCommands {
-			if c.cmd == cmd {
-				return c.params
-			}
+	registered := map[string]bool{}
+	for _, cmd := range names {
+		registered[cmd] = true
+		if _, ok := table[cmd]; !ok {
+			t.Errorf("%s is registered without parameters in registryParams: add its row", cmd)
 		}
-		return map[string]any{}
+	}
+	for cmd := range table {
+		if !registered[cmd] {
+			t.Errorf("registryParams has a row for %s, which is not registered", cmd)
+		}
+	}
+	if t.Failed() {
+		return
 	}
 	for _, role := range []string{"unassigned", "replica"} {
 		for _, cmd := range names {
-			if strings.HasPrefix(cmd, "job.") || strings.HasPrefix(cmd, "probe") || strings.HasPrefix(cmd, "monitor.") ||
-				cmd == "mysql.restart" || cmd == "mysql.waitSynced" {
+			if strings.HasPrefix(cmd, "job.") || cmd == "mysql.restart" || cmd == "mysql.waitSynced" {
 				continue // no statements of a load; restart needs a real host
 			}
 			t.Run(role+"/"+cmd, func(t *testing.T) {
@@ -819,7 +868,7 @@ func TestEveryRegisteredCommandLoadsOnlyThroughTheRule(t *testing.T) {
 				r := newLdRig(t, role, f)
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(t, paramsOf(cmd))})
+				resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(t, table[cmd])})
 				if resp.OK && (cmd == "mysql.dumpFrom" || cmd == "mysql.cloneFrom") {
 					select {
 					case <-r.ev.done:
@@ -844,6 +893,83 @@ func TestEveryRegisteredCommandLoadsOnlyThroughTheRule(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// TestLoadFunctionsCalledOnlyFromClassifiedPaths (N-2): the functions that
+// send a load's statements without the rule (StartReplica, StartUntil,
+// ConfigureReplication and the helpers under them, releaseHold) are called
+// only from the paths below, in every package of the repository. A new
+// caller fails here until it is classified.
+func TestLoadFunctionsCalledOnlyFromClassifiedPaths(t *testing.T) {
+	targets := map[string]bool{"StartReplica": true, "StartUntil": true, "ConfigureReplication": true,
+		"startReplicaSent": true, "startUntilSent": true, "releaseHold": true}
+	allowed := map[string]string{
+		"internal/agent/drivers/mysql/replication.go:registerReplication": "the handlers of configureReplication, startReplica (also held), startUntil: they run the rule",
+		"internal/agent/drivers/mysql/replication.go:StartReplica":        "the exported wrapper of startReplicaSent",
+		"internal/agent/drivers/mysql/replication.go:StartUntil":          "the exported wrapper of startUntilSent",
+		"internal/agent/drivers/mysql/repoint.go:repoint":                 "needs a channel and the replica role; runs under promoteMu, outside the rule",
+	}
+	root := "../../../.."
+	fset := token.NewFileSet()
+	seen := map[string]bool{}
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == ".superpowers" || d.Name() == "node_modules" || d.Name() == "graphify-out") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		af, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		for _, decl := range af.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Body == nil {
+				continue
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				name := ""
+				inPkg := strings.HasPrefix(filepath.ToSlash(rel), "internal/agent/drivers/mysql/")
+				switch f := call.Fun.(type) {
+				case *ast.Ident:
+					name = f.Name
+				case *ast.SelectorExpr:
+					// Elsewhere, only a call through the driver's package
+					// name counts (the panel has methods of the same names).
+					if x, ok := f.X.(*ast.Ident); inPkg || ok && x.Name == "mysql" {
+						name = f.Sel.Name
+					}
+				}
+				if !targets[name] || !inPkg && name == "" {
+					return true
+				}
+				key := rel + ":" + fd.Name.Name
+				seen[key] = true
+				if _, ok := allowed[key]; !ok {
+					t.Errorf("%s calls %s and is not classified: it must run the load rule first, or need a channel", key, name)
+				}
+				return true
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key := range allowed {
+		if !seen[key] {
+			t.Errorf("%s is classified but no longer calls them: update the list", key)
 		}
 	}
 }

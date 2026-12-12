@@ -1,12 +1,14 @@
 package panel
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	healthmon "github.com/husmin-fajrin/db-panel/internal/panel/monitor"
@@ -81,21 +83,22 @@ func ruleLocks(logs string, offset int, name string) (locks, storedOnly int) {
 // goldenCommands are the sequences recorded at 7cc4b58; a flow with no
 // entry is only logged.
 var goldenCommands = map[string][]string{
-	"apps-only routine/replika-a":      {"mysql.stopReplica", "mysql.startReplica", "mysql.setReplicationFilter", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.resetReplica", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
-	"create at setup/replika-a":        {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
-	"create at setup/replika-b":        {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
-	"create fresh/replika-c":           {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
-	"create fresh/master-e2e":          {},
-	"create released/replika-b":        {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.dropDatabases", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
-	"emergency promote/replika-a":      {"mysql.promote"},
-	"emergency promote/replika-b":      {"mysql.repoint"},
-	"resync/replika-a":                 {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.resetReplica", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
-	"resync/master-e2e":                {},
-	"normal replica routine/replika-b": {"mysql.setReplicationFilter", "mysql.stopReplica", "mysql.startReplica"},
-	"planned promote/replika-a":        {"mysql.promote"},
-	"planned promote/replika-b":        {"mysql.repoint"},
-	"planned promote/master-e2e":       {"mysql.lockForPromote", "mysql.quarantine"},
-	"quarantine rebuild/master-e2e":    {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.dropDatabases", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"apps-only routine/replika-a":          {"mysql.stopReplica", "mysql.startReplica", "mysql.setReplicationFilter", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.resetReplica", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"create at setup/replika-a":            {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"create at setup/replika-b":            {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"create fresh/replika-c":               {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"create fresh/master-e2e":              {},
+	"create released/replika-b":            {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.dropDatabases", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"resync/replika-a":                     {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.resetReplica", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"resync/master-e2e":                    {},
+	"normal replica routine/replika-b":     {"mysql.setReplicationFilter", "mysql.stopReplica", "mysql.startReplica"},
+	"planned promote/replika-a":            {"mysql.promote"},
+	"planned promote/replika-b":            {"mysql.repoint"},
+	"planned promote/master-e2e":           {"mysql.lockForPromote", "mysql.quarantine"},
+	"database change startUntil/replika-b": {"mysql.startUntil", "mysql.startReplica"},
+	"emergency promote/replika-a":          {"mysql.promote"},
+	"emergency promote/replika-b":          {"mysql.repoint"},
+	"quarantine rebuild/master-e2e":        {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.dropDatabases", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
 }
 
 // wantFlow checks the agent of node n for the flow since offset: the
@@ -228,7 +231,31 @@ func TestE2EHonestFlowsNoNewRefusal(t *testing.T) {
 		e.wantFlow(t, "normal replica routine", off, rb, 0)
 		wantLockedBoth(t, e, rb, "after the routine work")
 	})
-	t.Run("planned promote with the candidate's startUntil", func(t *testing.T) {
+	t.Run("database change: startUntil on a normal replica", func(t *testing.T) {
+		// The database change catches the replica up to the master's GTID
+		// set with mysql.startUntil (change_databases.go): on a replica
+		// locked as the panel left it, the rule sends nothing.
+		off := len(e.logs.String())
+		rb := e.rb
+		var gtid string
+		if err := e.master.db.QueryRow("SELECT @@GLOBAL.gtid_executed").Scan(&gtid); err != nil {
+			t.Fatal(err)
+		}
+		gtid = strings.ReplaceAll(gtid, "\n", "")
+		var rs proto.ReplicaStatus
+		if got := e.callAgentResult(t, rb, "mysql.startUntil", proto.StartUntilParams{GTIDSet: gtid, TimeoutSec: 60}, &rs); got != "" {
+			t.Fatalf("startUntil on a normal replica refused: %s", got)
+		}
+		if rs.Warning != "" {
+			t.Errorf("startUntil answered with a warning on a locked replica: %s", rs.Warning)
+		}
+		if got := e.callAgent(t, rb, "mysql.startReplica", nil); got != "" {
+			t.Fatalf("startReplica after startUntil: %s", got)
+		}
+		e.wantFlow(t, "database change startUntil", off, rb, 0)
+		wantLockedBoth(t, e, rb, "after startUntil")
+	})
+	t.Run("planned promote", func(t *testing.T) {
 		off := len(e.logs.String())
 		e.promotePlannedTo(t, e.ra)
 		for _, n := range []*e2eNode{e.ra, e.rb, e.master} {
@@ -249,11 +276,38 @@ func TestE2EHonestFlowsNoNewRefusal(t *testing.T) {
 }
 
 // TestE2EHonestFlowsEmergencyPromote: an emergency promote (the old
-// master's MySQL down) with the candidate's startUntil sends no lock.
+// master's MySQL down) of a candidate with a backlog of two transactions,
+// which mysql.promote applies itself (the panel sends no mysql.startUntil
+// in a promote; that command is the database change's): no lock by the
+// rule, no P430.
 func TestE2EHonestFlowsEmergencyPromote(t *testing.T) {
 	skipWithoutE2E(t)
 	e := startE2EPromoteTopology(t)
 	m, ra, rb := e.master, e.ra, e.rb
+	// Two transactions reach the candidate's relay log and a READ lock on
+	// a.t holds its applier back: the promote must apply them first.
+	execSQL(t, ra.db, "STOP REPLICA SQL_THREAD")
+	execSQL(t, m.db, "INSERT INTO a.t VALUES (2, 'relay-1')", "INSERT INTO a.t VALUES (3, 'relay-2')")
+	var masterGTID string
+	if err := m.db.QueryRow("SELECT @@GLOBAL.gtid_executed").Scan(&masterGTID); err != nil {
+		t.Fatal(err)
+	}
+	waitForWithin(t, e2eWait, "the candidate to receive the two transactions", func() bool {
+		var ok int
+		err := ra.db.QueryRow("SELECT GTID_SUBSET(GTID_SUBTRACT(?, @@GLOBAL.gtid_executed), RECEIVED_TRANSACTION_SET) "+
+			"FROM performance_schema.replication_connection_status", masterGTID).Scan(&ok)
+		return err == nil && ok == 1
+	})
+	waitRow(t, rb.db, "a", 3, "relay-2")
+	lock, err := ra.db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := lock.ExecContext(context.Background(), "LOCK TABLES a.t READ"); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, ra.db, "START REPLICA SQL_THREAD")
 	e.waitReplicasSeen(t)
 	off := len(e.logs.String())
 	killMySQL(t, m.inst)
@@ -265,6 +319,14 @@ func TestE2EHonestFlowsEmergencyPromote(t *testing.T) {
 		waitStatus(t, e.p, n.srv(), healthmon.StatusDisconnected)
 	}
 	id, _ := e.startPromote(t, ra, proto.PromoteEmergency, url.Values{"confirm_name": {m.name}})
+	// The promote waits for the held transactions; the lock goes, and it
+	// applies them itself inside mysql.promote.
+	waitForWithin(t, 2*time.Minute, "the promote to apply the relay log", func() bool {
+		return strings.Contains(jobLogText(t, e.p, id), "menerapkan 2 transaksi relay log yang tersisa")
+	})
+	if _, err := lock.ExecContext(context.Background(), "UNLOCK TABLES"); err != nil {
+		t.Fatal(err)
+	}
 	if job := waitJob(t, e.p, id, e2ePromoteTimeout, nil); job.Status != store.JobSucceeded {
 		t.Fatalf("emergency promote ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, id))
 	}
