@@ -194,6 +194,8 @@ type Runner struct {
 	// gateFault, when set (tests), makes Gate fail with its error for in
 	// (a gate that cannot judge, as on a store failure).
 	gateFault func(in GateInput) error
+	// ctlWarn is the agent's warnings of the controls that run no job.
+	ctlWarn controlWarnings
 
 	base context.Context // parent of every job context; ended by Close
 	stop context.CancelFunc
@@ -1915,14 +1917,14 @@ func (r *Runner) cancelJob(lj *liveJob, j store.Job, rows []store.JobStep) {
 		// is reset first, since the agent refuses releaseRole while it is
 		// configured. All best effort.
 		if jr.connect >= 0 && j.CurrentStep >= jr.connect {
-			if err := r.d.Hub.Call(ctx, j.ServerID, "mysql.resetReplica", nil, nil); err != nil {
+			if err := jr.hubCall(ctx, j.ServerID, "mysql.resetReplica", nil, nil); err != nil {
 				r.log.Warn("reset replication on cancel", "job", j.ID, "server_id", j.ServerID, "err", logErr(err))
 			}
 		}
 		if oldMaster {
 			break
 		}
-		if err := r.d.Hub.Call(ctx, j.ServerID, "mysql.releaseRole", nil, nil); err != nil {
+		if err := jr.hubCall(ctx, j.ServerID, "mysql.releaseRole", nil, nil); err != nil {
 			r.log.Warn("release role on cancel", "job", j.ID, "server_id", j.ServerID, "err", logErr(err))
 		}
 	case j.Kind == KindResyncReplica:
@@ -2720,7 +2722,10 @@ func (jr *jobRun) call(ctx context.Context, serverID int64, cmd string, params, 
 func (jr *jobRun) callWithin(ctx context.Context, d time.Duration, serverID int64, cmd string, params, result any) error {
 	cctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
-	err := jr.r.d.Hub.Call(cctx, serverID, cmd, params, result)
+	warning, err := jr.r.callWarn(cctx, serverID, cmd, params, result)
+	if err == nil {
+		jr.logAgentWarning(serverID, warning)
+	}
 	jr.lastRefused = err != nil && promoteStartRefused(err)
 	jr.lastNotSent = err != nil && hub.NotSent(err)
 	if errors.Is(err, &proto.Error{Code: proto.CodeNeedsLocalApproval}) && cmd != "mysql.releaseRole" {

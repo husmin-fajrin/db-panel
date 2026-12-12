@@ -724,7 +724,7 @@ func (jr *jobRun) revertUnverified(ctx context.Context, serverID int64, topo sto
 	if err := jr.r.d.Hub.Call(rctx, serverID, "mysql.stopReplica", nil, nil); err != nil {
 		jr.r.log.Warn("stop replica before reverting the redirect", "job", jr.job.ID, "server_id", serverID, "err", logErr(err))
 	}
-	err := jr.r.d.Hub.Call(rctx, serverID, "mysql.configureReplication", proto.ReplicationSourceParams{
+	err := jr.hubCall(rctx, serverID, "mysql.configureReplication", proto.ReplicationSourceParams{
 		Host: topo.SourceHost, Port: topo.SourcePort, User: topo.ReplUser, Password: password, SSL: true,
 		Databases: databases,
 	}, nil)
@@ -766,7 +766,7 @@ func (jr *jobRun) restartReplica(ctx context.Context, serverID int64) {
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelTimeout)
 	defer cancel()
 	var rs proto.ReplicaStatus
-	if err := jr.r.d.Hub.Call(sctx, serverID, "mysql.startReplica", jr.r.startReplicaParams(sctx, serverID), &rs); err != nil {
+	if err := jr.hubCall(sctx, serverID, "mysql.startReplica", jr.r.startReplicaParams(sctx, serverID), &rs); err != nil {
 		jr.r.log.Warn("start replica after unfinished redirect", "job", jr.job.ID, "server_id", serverID, "err", logErr(err))
 		return
 	}

@@ -30,6 +30,10 @@ type Page struct {
 	// the banner shows it as a link to its page (K13); "" for none.
 	FlashJob string
 	Notice   string // success message shown above the page content
+	// NoticeWarn is the warning an agent gave when a control that runs no
+	// job (Start replika, Lepas replika) finished, labelled as the agent's
+	// words; shown once, on the page the control returns to.
+	NoticeWarn string
 	// AlertCount is the number of open alerts, on the sidebar's Peringatan
 	// link.
 	AlertCount int

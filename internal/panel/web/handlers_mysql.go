@@ -36,6 +36,10 @@ type Orchestrator interface {
 	StartTightenTLS(ctx context.Context, masterServerID int64) (string, error)
 	// Direct controls: refused while the server has an unfinished job.
 	StopReplica(ctx context.Context, serverID int64) error
+	// TakeControlWarning is the warning an agent gave to the last control of
+	// serverID that runs no job (Start replika, Lepas replika), labelled as
+	// the agent's words, once; "" when there is none.
+	TakeControlWarning(serverID int64) string
 	// StartReplica reports whether the agent released a hold (P140).
 	StartReplica(ctx context.Context, serverID int64) (released bool, err error)
 	// HeldView is what the replica page shows of the agent's hold.
@@ -1375,6 +1379,7 @@ func (a *app) replicaDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	p := replicaPage{Page: a.page(r), Server: srv, Replica: rep}
 	p.Notice = notices[r.URL.Query().Get("pesan")]
+	p.NoticeWarn = a.Orchestrator.TakeControlWarning(srv.ID)
 	// After Resync ulang read the replica's databases (prepareResync), the
 	// page opens its dialog on them. A GET itself changes nothing.
 	p.OpenResync = r.URL.Query().Get("buka") == "resync"

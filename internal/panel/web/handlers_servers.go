@@ -800,6 +800,7 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 	p := serverDetailPage{Page: a.page(r), Server: srv, Local: a.isLocal(srv), Connect: v.Form,
 		RepairConfirm: fmt.Sprintf(msgRepairConfirm, srv.Name)}
 	p.Flash, p.FlashJob, p.Notice = v.Flash, v.FlashJob, v.Notice
+	p.NoticeWarn = a.Orchestrator.TakeControlWarning(srv.ID)
 	now := a.Now()
 	tok, found, err := a.Store.ActivePairToken(srv.ID, now)
 	// The panel host's agent pairs with the token the panel wrote for it;

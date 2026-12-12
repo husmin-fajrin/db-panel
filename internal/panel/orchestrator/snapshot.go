@@ -80,6 +80,14 @@ func (jr *jobRun) earlierAgentJob(ctx context.Context, serverID int64, cmd strin
 // then stays until its dump ends. A clone reads with the replication
 // account (BACKUP_ADMIN).
 func (jr *jobRun) copySnapshot(ctx context.Context, cmd string, p proto.SnapshotParams, reattach bool, res *proto.SnapshotResult) error {
+	err := jr.copySnapshotRun(ctx, cmd, p, reattach, res)
+	if err == nil {
+		jr.logAgentWarning(jr.target(), res.Warning)
+	}
+	return err
+}
+
+func (jr *jobRun) copySnapshotRun(ctx context.Context, cmd string, p proto.SnapshotParams, reattach bool, res *proto.SnapshotResult) error {
 	if cmd != "mysql.dumpFrom" {
 		if err := jr.markCopySent(); err != nil {
 			return err

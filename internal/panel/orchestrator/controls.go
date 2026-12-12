@@ -66,9 +66,11 @@ func (r *Runner) StartReplica(ctx context.Context, serverID int64) (released boo
 		}
 	}
 	var rs proto.ReplicaStatus
-	if err := r.d.Hub.Call(sctx, serverID, "mysql.startReplica", params, &rs); err != nil {
+	warning, err := r.callWarn(sctx, serverID, "mysql.startReplica", params, &rs)
+	if err != nil {
 		return false, err
 	}
+	r.noteControlWarning(serverID, warning)
 	if err := r.d.Store.SetReplicaPaused(serverID, false); err != nil {
 		return false, err
 	}
@@ -196,10 +198,10 @@ func (r *Runner) DetachReplica(ctx context.Context, serverID int64, stop bool) e
 		if err := r.directCall(ctx, serverID, "mysql.stopReplica", nil); err != nil {
 			return fmt.Errorf("hentikan replikasi: %w", err)
 		}
-		if err := r.directCall(ctx, serverID, "mysql.resetReplica", nil); err != nil {
+		if err := r.directCallWarn(ctx, serverID, "mysql.resetReplica", nil, nil); err != nil {
 			return fmt.Errorf("hapus pengaturan replikasi: %w", err)
 		}
-		if err := r.directCall(ctx, serverID, "mysql.releaseRole", nil); err != nil {
+		if err := r.directCallWarn(ctx, serverID, "mysql.releaseRole", nil, nil); err != nil {
 			r.log.Warn("release role on detach", "server_id", serverID, "err", logErr(err))
 		}
 	}
@@ -300,8 +302,12 @@ func (r *Runner) deleteServer(ctx context.Context, serverID int64, unquarantined
 	// release the pin (it refuses anyway), whatever agent version it runs.
 	if srv.Role != store.RoleQuarantined {
 		rctx, cancel := context.WithTimeout(ctx, cancelTimeout)
-		if err := r.d.Hub.Call(rctx, serverID, "mysql.releaseRole", nil, nil); err != nil {
+		// A warning of the agent has no page to show on once the server is
+		// deleted: it goes to the panel's log only (R240).
+		if warning, err := r.callWarn(rctx, serverID, "mysql.releaseRole", nil, nil); err != nil {
 			r.log.Warn("release role before delete", "server_id", serverID, "err", logErr(err))
+		} else if warning != "" {
+			r.log.Warn("agent warned on release role before delete", "server_id", serverID)
 		}
 		cancel()
 	}

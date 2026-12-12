@@ -44,7 +44,9 @@ type fakeOrch struct {
 	calls []string
 	// delay is how long every call takes, as an agent that is slow to
 	// answer (writedeadline_test.go).
-	delay    time.Duration
+	delay time.Duration
+	// ctlWarn is what TakeControlWarning answers per server.
+	ctlWarn  map[int64]string
 	connects []proto.ConnectParams
 	replicas []orchestrator.CreateReplicaParams
 
@@ -305,6 +307,15 @@ func (f *fakeOrch) Relock(_ context.Context, id int64) error {
 func (f *fakeOrch) UnlockMaster(_ context.Context, id int64) error {
 	f.record(fmt.Sprintf("unlock-master %d", id))
 	return f.err
+}
+
+// TakeControlWarning gives the warning set in ctlWarn, once.
+func (f *fakeOrch) TakeControlWarning(id int64) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w := f.ctlWarn[id]
+	delete(f.ctlWarn, id)
+	return w
 }
 func (f *fakeOrch) DetachReplica(_ context.Context, id int64, stop bool) error {
 	f.record(fmt.Sprintf("detach %d stop=%t", id, stop))

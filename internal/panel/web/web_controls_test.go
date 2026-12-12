@@ -399,6 +399,24 @@ func TestReplicaDetailDetachTextP397a(t *testing.T) {
 	}
 }
 
+// TestReplicaDetailShowsControlWarning: the warning an agent gave when a
+// control without a job finished shows once on the replica's page, in a
+// warning banner, as the agent's words.
+func TestReplicaDetailShowsControlWarning(t *testing.T) {
+	e, f, _ := controlEnv(t)
+	const w = "Pesan dari agent replika1 (bukan dari panel): server ini dikunci baca-saja penuh sebelum startReplica"
+	f.mu.Lock()
+	f.ctlWarn = map[int64]string{2: w}
+	f.mu.Unlock()
+	rec := e.do("GET", "/replicas/2?pesan=dijalankan", nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "banner-warning", w)
+	rec = e.do("GET", "/replicas/2?pesan=dijalankan", nil, e.cookie())
+	if strings.Contains(rec.Body.String(), w) {
+		t.Error("the warning shows a second time")
+	}
+}
+
 func TestDetachModes(t *testing.T) {
 	e, f, _ := controlEnv(t)
 	c := e.cookie()
