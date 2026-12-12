@@ -45,10 +45,11 @@ end-to-end tests `internal/panel/e2e_*_test.go` (new file
 `internal/panel/e2e_5b3d_test.go`).
 
 **Spec:** `docs/superpowers/specs/2026-12-11-rencana-5b-3d-klaim-kandidat-dan-persetujuan-root-design.md`
-(revision 15, commit `2c9c3cd`; revision 6 settled the nine planner questions, revisions 7 and
+(revision 16, commit `206d815`; revision 6 settled the nine planner questions, revisions 7 and
 8 are the safety re-checks 4 and 5 of the opening order, revisions 9–12 add section 6.10, rule S,
 from the U-D9 measurements and re-checks 6–8, revisions 13–15 add section
-5.2a, the load rule, from the Task 3 review and re-checks 9 and 10). Owner decisions of 2026-12-12 (all four "ya", binding):
+5.2a, the load rule, from the Task 3 review and re-checks 9 and 10, revision 16 adds
+5.2b, release and restart, R225, R226). Owner decisions of 2026-12-12 (all four "ya", binding):
 (1) emergency promote stays without a root step and network impersonation of
 the old master is an accepted, documented limit (R-D1); (2) a restart of the
 old master's agent or MySQL, or loss of the lease session, during a promote
@@ -97,6 +98,12 @@ resort is built. Binding sections: 2, 3, 5, 6, 7, 8, 9, 10, 12, 13; section
   SOURCE` or `START REPLICA` either goes through this rule or refuses
   without a channel; Task 3d's `TestChannelCommandsListedOrNeedChannel`
   enforces it. R223: "O1 is closed now, not deferred; the rule adds no step to honest flows".
+  Spec 5.2b (R225; built in Task 3e): on `replica`, `quarantined`, or
+  `unassigned` with evidence, `mysql.resetReplica`, `mysql.releaseRole` and
+  `mysql.restart` first store ON/ON through `boundedExec`, or are refused
+  with P432 before anything else happens. After the start, `restart`
+  re-reads the flags and locks again (P433). There is no periodic pass; the
+  residual is R-D12.
 - **No lift in a planned promote.** No path added by this plan lifts
   `super_read_only` on a locked old master. Part B adds only two lifts, both
   through `liftedWrite` (Task 3c): root's `unlock-master` writing
@@ -144,15 +151,15 @@ resort is built. Binding sections: 2, 3, 5, 6, 7, 8, 9, 10, 12, 13; section
   every 10 s; lease guard every 250 ms (U-D4 fallback 1 s); candidate polls
   the lease every 250 ms for at most 20 s (U-D4 fallback 1 s); CLI waits for
   the claim at most 30 s; guard re-lock `SET SESSION lock_wait_timeout = 2`;
-  leftover-marker retry every 30 s; `OpenNeedsRoot` cut to 300 bytes;
+  leftover-marker retry every 30 s; `OpenNeedsRoot` at most 650 bytes, only the cause part cut (spec 5.5, R222, R226);
   used-nonce list: 1 MiB to use a new nonce, 8 MiB hard cap for cleanup;
   `set-role master` greeting probe bound 5 s; promote margin (2 min) checked
   only while the lease is held.
-- **Text ids.** P392 … P431 and P408b as the spec fixes them (P406 unused;
+- **Text ids.** P392 … P433 and P408b as the spec fixes them (P406 unused;
   sub-forms P392a–e, P398a–f, P407b, P416a–c, P418a, P425a). Each task names its ids; the
   wording is in spec section 9 under that id (revision 12; looked up by id,
   not by line, because the spec's line numbers move) and the implementer
-  copies it from there verbatim (revision 15 for P429–P431). **Next free id: P432.** An
+  copies it from there verbatim (revision 16 for P429–P433). **Next free id: P434.** An
   implementer who must add another text takes the next free id, marks it
   "not in the spec", lists it in the task report, and makes it true in every
   state it can appear in, naming only exits that work there.
@@ -218,7 +225,7 @@ resort is built. Binding sections: 2, 3, 5, 6, 7, 8, 9, 10, 12, 13; section
   P416a entry in Task 14. Every other README/Panduan change is done in the
   closing docs Task 18:
   - P409;
-  - the "Memperbaiki baris merah" entries for the other ids of P392 … P431
+  - the "Memperbaiki baris merah" entries for the other ids of P392 … P433
     (with P408b, P418a and P425a);
   - the lock-model sentence;
   - the R-D1 and R-D11 limits;
@@ -233,7 +240,7 @@ resort is built. Binding sections: 2, 3, 5, 6, 7, 8, 9, 10, 12, 13; section
   agent and the reverse keep working.
 - **CHANGELOG:** one version row per task; the controller writes it (Task N
   is 0.2.(109+N): Task 1 = 0.2.110 … Task 18 = 0.2.127; the inserted Tasks 3b
-  = 0.2.128, 3c = 0.2.129 and 3d = 0.2.130, although they run after Task 3). Implementers
+  = 0.2.128, 3c = 0.2.129, 3d = 0.2.130 and 3e = 0.2.131, although they run after Task 3). Implementers
   do not edit `CHANGELOG.md`.
 - **One worker at a time;** each task leaves the tree green for its focused
   tests and never weaker than today at its end: every task from 2 to 18
@@ -245,8 +252,9 @@ resort is built. Binding sections: 2, 3, 5, 6, 7, 8, 9, 10, 12, 13; section
   by the controller. Long gates are the controller's, at checkpoints.
 - **Rule S start gate (controller only, R219):** after Task 3c, the
   controller reads its U-D9h gate report (every case PASS, each run in its
-  own process under the flock) before Task 10 is dispatched. Tasks 3d, 4–9,
-  12, 16 and 17 do not depend on it (3d needs only Task 3b).
+  own process under the flock) before Task 10 is dispatched. Tasks 3d, 3e,
+  4–9, 12, 16 and 17 do not depend on it (3d needs only Task 3b; 3e needs
+  3d).
 - **Gates (controller only):** after Task 5 (part A and rule S), Task 11 (part B
   dormant core and CLI), Task 15 (part B switched on) and Task 18:
   `go test ./internal/agent/... ./internal/proto/... -race -short -timeout 120m`,
@@ -341,6 +349,17 @@ resort is built. Binding sections: 2, 3, 5, 6, 7, 8, 9, 10, 12, 13; section
    `TestMuatBukaMuOrders`, `TestLoadRuleOrdersReal`,
    `TestLoadRuleP430EveryFormStateTrue`, `TestE2EHonestFlowsNoNewRefusal`,
    `TestE2ECreateReplicaUnaffected`, `TestE2EAppsOnlyReplicaRoutineWork`.
+   For 5.2b, also expected:
+   - a replica locked only through `SET GLOBAL` stays read-only across
+     reset, release and restart;
+   - P432 comes before any E2, replication statement, pin release or
+     restart;
+   - `restart` judges only the after-restart value;
+   - `stopReplica` is untouched.
+
+   Tests: Task 3e `TestE2EHostileReleaseThenRestartReadOnly` (red first),
+   `TestReleaseRuleP432EveryFormStateTrue`, and
+   `TestPanelCommandTableKeepsEvidence` without its restart skip.
 
 ---
 
@@ -352,7 +371,8 @@ stay Task N = 0.2.(109+N). Rule S (spec 6.10, revision 12) is split out of
 spec 18's "Task 9" into two inserted tasks. They run right after Task 3,
 because they fix live code and depend on nothing in Tasks 4–9 (see "Rule S"
 below Task 3). Task 3d (spec 5.2a, revision 15) follows them, for the same
-reason: it closes O1 on live code.
+reason: it closes O1 on live code. Task 3e (5.2b, revision 16) is split
+off 3d to keep one review gate each, and follows it.
 
 | Task | Version | Part | Title | Gated by |
 |---|---|---|---|---|
@@ -362,6 +382,7 @@ reason: it closes O1 on live code.
 | 3b | 0.2.128 | S | Rule S part 1: `boundedExec` on every statement that can queue; `BackupLockHolder`; U-D17 | U-D9, U-D10 as measured (Task 1) |
 | 3c | 0.2.129 | S | Rule S part 2: `liftedWrite`, every lift through it, P425–P428, U-D9h gate (R219–R221) | Task 3b |
 | 3d | 0.2.130 | A | Load rule (5.2a, R223): a non-master locks itself before a load; P430, P431 | Task 3b |
+| 3e | 0.2.131 | A | Release rule (5.2b, R225): reset, release, restart store read-only first; P432, P433; R226 650 bytes, P429 forms | Task 3d |
 | 4 | 0.2.113 | A | `set-role master` with evidence (P394, P411, P412) | – |
 | 5 | 0.2.114 | A | Panel part A: gate row "Bekas replika", P397a, P393 sentence | – |
 | 6 | 0.2.115 | C | AG2-4: used-nonce list caps | – |
@@ -743,6 +764,22 @@ today. If it is not, the implementer stops and reports BLOCKED.
   for the promote lock, and the quarantine guard's re-lock (`persistReadOnly`
   `A/quarantine.go:236`, `relock` `:607`, `flagsOnNow` `:906`) (spec S5:
   "Penjaga … juga memasang ulang di setiap putarannya").
+  Also routed here (found by the Task 3b review):
+  - `releaseForPromote` (`A/startlock_guard.go:544`): its `persistReadOnly`
+    is a put-back of the start lock. It follows the S5 order (5 s) with
+    S2's confirmation.
+  - The clone end (`A/clone.go:187`): `markNobodyAtRebuildEnd` and
+    `persistReadOnly` under the rebuild's lift. This is `liftedWrite` kind
+    marker at `placeRebuildEnd` (S4 wait, P428, escalation P427), and the
+    put-back is the S5 order.
+  - `clearOrphanMarkerRows` is already the second row above; S6 is fixed
+    there.
+
+  `selfQuarantine` (`A/promote_lock.go:1511`) and `requarantine`
+  (`A/quarantine.go:222`) are being bounded in Task 3b's fix round. This
+  task only routes their put-back rounds through the S5 order and does not
+  bound them a second time.
+
   The Task 10 and Task 11 lifts are added there, through this helper.
 - Modify: `A/lift.go` (`liftGate.begin` `:279`, `liftHold.end` `:423`, `restore` `:464`: the put-back moves into `liftedWrite`; the lift lock file gains the pending put-back record), `A/driver.go` (start: `resumePutBackAtStart` before anything can lift), `A/status.go`, `internal/proto/mysql.go`, `W/server_detail.html` and `internal/panel/web/handlers_mysql.go` (one line showing `PutBackPending` and `LiftEscalated` with the agent label), `A/claim_measure_test.go` (R220 and the gate subtests)
 - Test: `A/lifted_test.go`, `internal/agent/cli_lifted_test.go` (create), `internal/panel/web/web_server_test.go` (or the existing server page test file), `internal/panel/e2e_5b3d_test.go`
@@ -820,7 +857,7 @@ today. If it is not, the implementer stops and reports BLOCKED.
     - lift lock held while not `1 1`;
     - errors joined (S6).
   - `TestNoKillWithoutPutBack`: a lift that is not put back kills nothing.
-  - `TestEveryLiftSiteUsesLiftedWrite`: for each row of the Files table, the statement log shows the step 1–8 order.
+  - `TestEveryLiftSiteUsesLiftedWrite`: for each row of the Files table, and for `releaseForPromote` and the clone end, the statement log shows the step 1–8 order (or, for a put-back only, the S5 order).
   - `TestQueueableStatementsOnlyThroughHelpers`: a source scan of the non-test `.go` files under `internal/agent/`. Only `A/bounded.go` and `A/lifted.go` contain `SET GLOBAL super_read_only`, `LockWrites`/`OpenWrites` statements or marker `GRANT`/`REVOKE`. The listed statement-constant files are allowed as definitions only.
   - `TestPutBackPendingResumedAtStart` (Mn-3): the record is on the lift lock file; a driver start runs steps 6–7 before any lift; P425 is in the status if needed.
   - `TestAgentCommandFailsWithP425AfterFirstRound` (Mn-4).
@@ -900,7 +937,7 @@ still refused), 9 (P430 with every form, P431 with both forms), 13 (the
 n-1 to n-4). Version **0.2.130**, placed after Task 3c and before Task 4.
 
 **Not in this task.** P429 and the R222 cut rule (only the cause part is
-cut, at 600 bytes, so that every `OpenNeedsRoot` form keeps its full
+cut, at 600 bytes, now 650 by R226 (Task 3e), so that every `OpenNeedsRoot` form keeps its full
 root-command sentence) are being applied to Task 3's code in its fix
 round. Spec 18 lists them under Task 3d; this task does not build or change
 them. It only relies on them: `configure{master}`'s refusal path after
@@ -1090,6 +1127,129 @@ them. It only relies on them: `configure{master}`'s refusal path after
 
 ---
 
+### Task 3e: A former replica stays read-only across release and restart (spec 5.2b, R225; P432, P433)
+
+Spec 5.2 (`releaseRole` paragraph), 5.2a table ("Lepas replika" row), 5.2b
+(all of it: the rule, steps 1–4, "Mengapa cukup tanpa penjaga berkala",
+"Alur jujur"), 5.4 (the `resetReplica`, `releaseRole`, `restart` rows), 5.5
+(R226: the `OpenNeedsRoot` bound is 650 bytes), 9 (P431 used by the three
+commands, P432, P433; P429's N3 forms and its second `(%s)`), 11 (R-D12),
+13 (the 5.2b unit bullet; `TestPanelCommandTableKeepsEvidence` without the
+skip; `TestE2EHostileReleaseThenRestartReadOnly`;
+`TestE2ECreateReplicaUnaffected` without P432/P433), 18 (R225, R226, N3, the
+P429 `(%s)` row, "Test tabel"). Version **0.2.131**, placed right after
+Task 3d and before Task 4.
+
+**Why a separate task.** Spec 18 gives 5.2b to Task 3d. With 5.2a, that is
+too big for one review gate, so it is split off here. It reuses Task 3d's
+steps 1–2, `muatBukaMu` and the P430 cause and state sentences, so it must
+come after 3d.
+
+**R226 and P429's N3 forms.** These belong to Task 3's code: the cut rule
+in `A/former_replica_rules.go` and P429 in the `configure{master}` handler.
+Task 3's fix round (`57f42f6`) applied R222 and P429. This task only
+brings them in line with revision 16:
+- the bound becomes 650 bytes, so P392d (612 bytes) fits whole;
+- P429 uses its own sentence per evidence kind (`replica`, `claimed`,
+  `unreadable`);
+- P429's second `(%s)` names the stored and configured values, with `tidak
+  ada`, and has the `persisted_globals_load OFF` form.
+
+Whatever Task 3's code already does is left as it is and named in the
+report.
+
+**Strictly safer than today at its end.**
+- R225's order is closed. A replica locked only through `SET GLOBAL` (made
+  by hand, or locked by root) gets `stopReplica`, `resetReplica`,
+  `releaseRole` and `mysql.restart` from a hostile panel. Today it then
+  boots writable with M's data. Now `resetReplica`, `releaseRole` and
+  `restart` first store ON/ON, or are refused with P432 before anything
+  happens.
+- After the start, `restart` re-reads the flags and locks again with P433
+  if they are OFF.
+- There is no periodic pass. The residual is R-D12, documented in Task 18.
+- Honest flows are unchanged (spec 5.2b "Alur jujur"; R223's "no step"
+  holds here too):
+  - a replica made by the panel already stores ON, so nothing is sent;
+  - **Buat replika**'s `restart` judges only the after-restart value, and
+    the replica block is already ON;
+  - a hand-made replica gets P431 in the job log (Task 5's display).
+- `stopReplica` is deliberately not covered: it keeps the emergency stop of
+  replication.
+- Every exit P432 and P433 name exists today: P430's exits, `set-role
+  master` as root, the root `SET PERSIST`, and removing the overriding
+  setting.
+
+**Files:**
+- Create: `A/release_rule.go`, `A/release_rule_test.go`
+- Modify (re-check the locations at `206d815`): the handlers of
+  `mysql.resetReplica`, `mysql.releaseRole` (with `refuseReplicating`) and
+  `mysql.restart` (`Restart`, its readiness wait); `A/former_replica_rules.go`
+  (650 bytes); the P429 text in the `configure{master}` handler;
+  `A/panel_commands_table_test.go`; `internal/panel/e2e_5b3d_test.go`.
+- Consumes: Task 3d `muatBukaMu`, `lockBeforeLoad`'s steps 1–2 (factored so
+  that `restart` can judge the after-restart value only), the P430 cause and
+  state sentences, `textLoadLocked`/`textLoadStoredLocked` (P431 with the
+  command name); Task 2 `readEvidence` (E3 counts; unreadable counts); Task
+  3b `boundedExec`.
+
+**Interfaces:**
+- Produces:
+  ```go
+  // Applies on role replica or quarantined, or unassigned with 5.1 evidence (E3 included, unreadable counts).
+  // unassigned without evidence: unchanged, nothing sent.
+  // resetReplica, releaseRole: "now" and "after restart" judged. restart: "after restart" only.
+  // Taken under muatBukaMu (lock order of 5.2a), held until E2 and the pin are written; for restart, until step 4.
+  func (d *Driver) lockBeforeRelease(ctx context.Context, h Host, cmd string) (loadLockResult, error) // refusal → P432 before E2, before any replication statement, before the pin is released, before MySQL stops
+  func textReleaseRefused(cmd, roleWords, cause, notDone, state, roleSentence string) string // P432; roleWords: berperan replika | dikarantina | bekas replika | mungkin bekas replika (…); notDone by command
+  func textRestartedWritable(ro, sro bool, relockedAfter time.Duration, relockErr error) string // P433, both forms (OK with warning; error)
+  ```
+- Texts (spec section 9, verbatim): P432, P433, and P431 with these three
+  command names.
+
+- [ ] **Step 1: Red first on real mysqld.**
+  - Remove the skip of the read-only check after the `restart` step in `TestPanelCommandTableKeepsEvidence` (`A/panel_commands_table_test.go`), as spec 13 now says: after `restart`, both flags are ON.
+  - Add the variant spec 13 names: no `setReadOnly{on}`; the replica is locked with `SET GLOBAL` only (R225's order: `stopReplica`, `resetReplica`, `releaseRole`, `restart`). Expect: after `releaseRole` the stored values are ON (P431), and after `restart` the server is read-only.
+  - Run `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestPanelCommandTableKeepsEvidence' -count=1 -timeout 9m` on today's code → FAIL (writable after the restart). Record it in the report.
+- [ ] **Step 2: Write failing unit tests** (`A/release_rule_test.go`, fakes):
+  - `TestReleaseRuleLocksFirst`:
+    - `resetReplica` and `releaseRole` on `replica` and on `unassigned` with evidence;
+    - `restart` on `replica`, `quarantined` and `unassigned` with evidence;
+    - each with stored values OFF or absent and a block without `read_only`.
+
+    Expect `LockWrites` through `boundedExec` first, then P431 with the command name.
+  - `TestReleaseRuleP432EveryFormStateTrue`:
+    - the four causes × the role words × the not-done sentence of each command;
+    - the state sentence matches the re-read flags;
+    - the `unassigned` role sentence is P432's own (never "buka lagi dari panel").
+
+    Expect no E2, no replication statement, no pin release and no restart.
+  - `TestRestartReplicaBlockOnNoLock`: replica block ON, flags OFF now, so no `LockWrites` is sent (only the after-restart value counts).
+  - `TestReleaseRuleUnassignedNoEvidenceUnchanged`: nothing is sent.
+  - `TestRestartWritableAfterStartP433`: an overriding setting leaves the flags OFF after readiness. Expect `LockWrites`, then P433 as OK with a warning and the measured ms; and P433 as an error when the relock fails.
+  - `TestStopReplicaNotCovered`.
+  - `TestReleaseRuleUnderMuatBukaMu`: `setReadOnly{off}` racing `releaseRole` never ends writable.
+  - `TestOpenNeedsRoot650KeepsExit` (R226): every form at its longest cause keeps its exit sentence whole; P392d fits whole. If Task 3's test already asserts this at 600, change it to 650 and name it in the report.
+  - `TestP429FormsByKind` (N3) and `TestP429RestartSourceForms`.
+  - Run `go test ./internal/agent/drivers/mysql/ ./internal/agent/ -run 'TestReleaseRule|TestRestartReplicaBlockOnNoLock|TestRestartWritableAfterStartP433|TestStopReplicaNotCovered|TestOpenNeedsRoot650|TestP429Forms|TestP429RestartSource' -count=1 -timeout 9m` → FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Real mysqld and e2e**, each under the flock:
+  - `TestE2EHostileReleaseThenRestartReadOnly` (spec 13, R225):
+    - Setup: a hand-made replica B locked with `SET GLOBAL` only.
+    - Panel commands: `stopReplica`, `resetReplica`, `releaseRole`, `mysql.restart`. Then MySQL is killed and started outside the panel.
+    - Expect: each time, B comes up ON/ON, and opening from the panel is refused with P392.
+    - On today's code it is red (writable); record that.
+    - **Lepas replika** on a panel-made replica: no P431.
+  - `TestE2ECreateReplicaUnaffected` (Task 3d), rerun with P432 and P433 added to its "absent" list.
+  - Task 3d's `TestE2EHonestFlowsNoNewRefusal` and `TestE2ECreateReplicaUnaffected` rerun unchanged, with the same golden command lists: no new step.
+  - Commands:
+    - `flock <lock> go test ./internal/agent/drivers/mysql/ -run 'TestPanelCommandTableKeepsEvidence' -count=1 -timeout 9m` → PASS;
+    - `flock <lock> go test ./internal/panel/ -run 'TestE2EHostileReleaseThenRestartReadOnly|TestE2ECreateReplicaUnaffected' -count=1 -timeout 9m` → PASS;
+    - `flock <lock> go test ./internal/panel/ -run 'TestE2EHonestFlowsNoNewRefusal' -count=1 -timeout 9m` → PASS.
+- [ ] **Step 5:** `graphify update .`; commit `fix(agent): store read-only on a former replica before release, reset or restart (R225)`.
+
+---
+
 ### Task 4: `set-role master` with evidence (P394, P411, P412)
 
 Spec 5.3, 9 (P394, P411, P412), 13 bullet 3, N3. **Never weaker than
@@ -1248,7 +1408,7 @@ below.
   (the writer drops the sentences about the claim and asks the controller
   for the wording if a sentence cannot simply be dropped), P410, P419, and
   P425–P428 with P425a when Task 3c is merged (rule S is live code, not part
-  B), and P429–P431 (part A and the load rule); the part B ids are listed in the report as not built.
+  B), and P429–P433 (part A, the load and release rules); the part B ids are listed in the report as not built.
 
 Gated by Task 1: Tasks 7–11 and 13–15 need U-D1, U-D2, U-D14 and U-D15;
 Tasks 10, 11, 13, 14, 15 also need R219 (Task 3c's U-D9h gate passed).
@@ -1852,15 +2012,16 @@ P410 is an audit row with no exit to name.
 ### Task 18: README, Panduan, guard test
 
 Spec 9 (P409, "README 'Memperbaiki baris merah' dan Panduan mendapat P392
-sampai P431 (tanpa P406)", with P408b when used, P418a and P425a), 5.2a
-(the load rule as an operator-facing sentence where README describes
-**Buat replika** and opening a new server), 0 item 11
+sampai P433 (tanpa P406)", with P408b when used, P418a and P425a), 5.2a
+and 5.2b (the load and release rules as operator-facing sentences where
+README describes **Buat replika**, **Lepas replika** and opening a new
+server), 0 item 11
 (a promote is refused while a backup holds the lock, as today; the agent
 never lowers a locked master's read-only while it is visible), 3 and 6.4
 "Kandidat yang mati" (a vanished candidate session lasts hours; `KILL` as
 the exit, U2-1), 6.9 (lock-model sentence), 6.10 and P427 (do not run a
 backup on a quarantined server or during a rebuild; a backup whose holder
-was killed is not valid; spec 18 I-1), 11 (R-D1 … R-D11 as operator-facing
+was killed is not valid; spec 18 I-1), 11 (R-D1 … R-D12 as operator-facing
 limits where README lists limits), owner decision 1 (documented limit). P397b (Task 5), P395/P396 (Task 5) and the
 P416a entry (Task 14) are already written; this task checks them and does
 not write them again. **Never weaker than today at its end:** docs only. If
@@ -1871,17 +2032,18 @@ part B stopped (part B header), only the ids reachable then are covered.
 
 **Interfaces:**
 - Consumes: every text constant added by Tasks 2–17 (copied from code, not from this plan).
-- Produces: `TestGuideCoversClaimTexts` in `guide_readme_test.go`, by the method of the existing `TestGuideCoversAllGateTexts` (F13): for each text constant of P392 … P431 (no P406; P418a and P425a included; every form of P430 and both of P431; P408b instead of P408 when Task 1 chose it; any id from P432 an implementer added), every `textFragments(text)` fragment is quoted in README and in the Panduan. The test checks quoting only; that each quoted exit exists and works as typed is checked by the writer in Step 2 and recorded in the report, not claimed by the test.
+- Produces: `TestGuideCoversClaimTexts` in `guide_readme_test.go`, by the method of the existing `TestGuideCoversAllGateTexts` (F13): for each text constant of P392 … P433 (no P406; P418a and P425a included; every form of P429, P430 and P432, both of P431 and P433; P408b instead of P408 when Task 1 chose it; any id from P434 an implementer added), every `textFragments(text)` fragment is quoted in README and in the Panduan. The test checks quoting only; that each quoted exit exists and works as typed is checked by the writer in Step 2 and recorded in the report, not claimed by the test.
 
 - [ ] **Step 1: Write `TestGuideCoversClaimTexts`** listing the text constants; run `go test ./internal/panel/web/ -run 'TestGuideCoversClaimTexts' -count=1` → FAIL.
 - [ ] **Step 2: Run every command the new docs quote** (`set-role master`, `unlock-master` with and without `--ya`, `forget-replica`, the P393 SQL, the P416b fix, the `KILL <id>` and `SET GLOBAL super_read_only = ON;` of P425–P428 and P413's backup-holder form, P430's `SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;` and its `persisted_globals_load` exit) on a trial mysqld in a temp dir under `flock <lock>`; for each id, record in the report the exit it names and the command output that shows the exit works.
 - [ ] **Step 3: Write the docs**:
   - the P409 paragraph in "Pembaruan";
-  - "Memperbaiki baris merah" entries, with their exits, for the ids of P392 … P431 not already written (no P406; P408b if chosen; P418a, P425a; P429, every P430 form, P431);
+  - "Memperbaiki baris merah" entries, with their exits, for the ids of P392 … P433 not already written (no P406; P408b if chosen; P418a, P425a; every P429 and P430 form, P431, every P432 form, P433);
   - the load rule (5.2a) in one sentence where README describes **Buat replika** and opening a new server;
   - the lock-model sentence of spec 6.9 ("Kalimat model kunci … tambahan"), where README states the 5b-3c model;
   - R-D1 as a documented limit (network impersonation of the old master; emergency promote without a root step);
   - R-D11 as a documented limit (the lift window for a marker);
+  - R-D12 as a documented limit (a hand-made replica locked only through `SET GLOBAL` that the panel never touched boots by its own configuration);
   - the backup notes: spec section 0 item 11, and "no backup on a quarantined or rebuilding server" (P427);
   - the vanished candidate session (hours; `KILL` as root after making sure the server is dead or its agent stopped).
 - [ ] **Step 4: Run** `go test ./internal/panel/web/ -run 'TestGuide|TestReadme|TestScreensLinkToGuides' -count=1` → PASS.
@@ -1893,6 +2055,18 @@ part B stopped (part B header), only the ids reachable then are covered.
 
 ## Self-review notes
 
+- **Coverage of revision 16 (release rule).**
+  - 5.2b, 5.4's three new rows, P432, P433, P431 for the three commands,
+    R-D12 → Task 3e (split from 3d: review-gate size).
+  - R226 (650 bytes) and P429's N3 and `(%s)` forms → Task 3e, applied to
+    Task 3's code only where its fix round did not already.
+  - 13: the table test without its restart skip, plus the `SET GLOBAL`
+    variant, and `TestE2EHostileReleaseThenRestartReadOnly` → 3e.
+  - Docs → Task 18.
+  - The three lift and queue sites the Task 3b review found
+    (`releaseForPromote`, the clone end, `clearOrphanMarkerRows`) → Task
+    3c. `selfQuarantine` and `requarantine` are bounded in Task 3b's fix
+    round (referenced only).
 - **Coverage of revisions 13–15 (load rule).**
   - 5.1 E4 as revised and 5.2a, all of it → Task 3d, including the
     honest-flow table row by row (Step 5) and every order of re-checks 9
@@ -1952,7 +2126,7 @@ part B stopped (part B header), only the ids reachable then are covered.
   ditulis" (P423, P424) and the agent crash rows → Task 15; 6.5–6.7 → Tasks
   8–11, 13–15; 6.8 → Task 12; 6.9 (R209: P421 own exits, P422, P385
   unreachable) → Task 8; 8 (P420, `PromoteLockClaimed`) → Tasks 9, 13; 9 →
-  every text id P392–P431 (with P418a, P425a) and P408b has an owning task (P406 unused); 10 →
+  every text id P392–P433 (with P418a, P425a) and P408b has an owning task (P406 unused); 10 →
   Tasks 6, 16, 17 (AG2-9 and AG2-12 need no work); 12 → Task 1 (stop rules
   restated in the part B header); 13: every e2e test named there is owned:
   HostileRelease (3), DetachThenPrepare (5), ListedReplicaAuthRefused (12),
