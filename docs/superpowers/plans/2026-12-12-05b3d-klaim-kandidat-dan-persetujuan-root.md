@@ -1309,6 +1309,19 @@ master`, **Siapkan master** again) work since Task 3.
   the agent label, for every flow that sends those five commands. No new
   step, no new refusal. Test: `TestJobLogShowsP431` (each of the five
   commands, through a fake agent answer; an empty warning writes nothing).
+- **P431 and P433 from the release rule (Task 3e review I-1, ruling R240).**
+  Since Task 3e, the agent's OK answers to `mysql.resetReplica`,
+  `mysql.releaseRole` and `mysql.restart` also carry a `warning` (P431 with
+  the command name; P433's OK form after a restart that came up writable).
+  Today the panel drops them: the restart answer is ignored in
+  `P/create_replica.go` and the other two are called with no result. The
+  panel writes these warnings to the job log (or, for a control with no
+  job, shows them where that control shows its result) with the agent
+  label, in every flow that sends those three commands. No new step, no new
+  refusal. `TestJobLogShowsP431` covers all eight commands, and
+  `TestJobLogShowsP433` the restart's OK-with-warning form. Without this an
+  overriding setting stays unseen and the next start outside the panel
+  brings a former replica up writable.
 
 - [ ] **Step 1: Write `TestE2EDetachUnassignedCompletes`** (exit check for P393's panel sentence): a replica whose agent role is `unassigned` with a live channel; **Lepas replika** with **Lepas dan hentikan replikasi** finishes (job done, channel gone, E2 on disk). Run `flock <lock> go test ./internal/panel/ -run 'TestE2EDetachUnassignedCompletes' -count=1 -timeout 9m`. PASS → build the P393 sentence in Step 3; FAIL → do not build it, keep the test as `t.Skip` with the recorded reason, report.
 - [ ] **Step 2: Write failing tests**: `TestFormerReplicaRowRed` (each of the four kinds is red; `replica` with pin → P395 (+ P396 only for a connected master); `replica` without pin → agent text verbatim with the agent label; older agent with pin → P395, without pin → no row; unknown kind → red with the agent text), `TestFormerReplicaRowNeverP395ForUnreadable` (also `channel` and `claimed` with a pin reported: agent text, never P395), `TestReplicaDetailDetachTextP397a`, `TestJobLogShowsP431`, and either `TestPrepareMasterP393PanelSentence` (written only if Step 1 passed: the sentence only while the server is a replica in the panel) or, if Step 1 skipped, `TestPrepareMasterNoP393PanelSentence` (the P393 refusal is shown as the agent text alone, without the sentence) (F13). Run `go test ./internal/panel/orchestrator/ ./internal/panel/web/ -run 'TestFormerReplicaRow|TestReplicaDetailDetach|TestPrepareMaster(No)?P393|TestJobLogShowsP431' -count=1` → FAIL.
