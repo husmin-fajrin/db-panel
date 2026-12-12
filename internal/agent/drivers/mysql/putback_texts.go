@@ -63,10 +63,17 @@ const (
 // %s: id, user@host, id.
 const textRebuildBackupLockFmt = `bangun ulang belum selesai: tanda kunci promote di server ini belum bisa diganti karena sambungan id %s (%s) memegang kunci backup MySQL selama 10 menit. Data sudah tersalin; server ini tetap baca-saja. Tunggu sampai sambungan itu selesai (misalnya cadangan) atau putuskan (KILL %s; sebagai root MySQL di server ini), lalu tekan "Ulangi dari tahap ini"`
 
-// textMarkerBackupHeldFmt (P434, not in the spec) is the cause S4 gives when
-// a marker is not written because a backup lock is visible: nothing was
-// lifted and nothing written. %s: id, user@host.
-const textMarkerBackupHeldFmt = `kunci backup MySQL di server ini dipegang sambungan id %s (%s), jadi super_read_only tidak diturunkan dan tanda kunci promote tidak ditulis`
+// textMarkerBackupHeldFmt (P434, not in the spec; its cause sentence is
+// the one spec 9 gives P413 for S4) is the cause a marker write gives when
+// it is not sent because a backup lock is visible: this write lifted
+// nothing and wrote nothing. It names no exit: each caller's own text
+// carries the exit that exists where it shows. The second form is for a
+// lift already open by other work (super_read_only is off then, though not
+// for this write). %s: id, user@host.
+const (
+	textMarkerBackupHeldFmt       = `tanda kunci promote tidak ditulis: kunci backup dipegang sambungan id %s (%s); kunci baca-saja server ini tidak diturunkan`
+	textMarkerBackupHeldLiftedFmt = `tanda kunci promote tidak ditulis: kunci backup dipegang sambungan id %s (%s)`
+)
 
 // textNoBlockerSeen (not in the spec; P425's "tidak terbaca (%v)" cause) is a
 // round that did not land while no blocker was visible.

@@ -34,6 +34,8 @@ type fakeSess struct {
 	blocks                 bool // keeps a put-back waiting while it stands
 	killable               bool // KILL QUERY ends it (false: it rolls back, stays)
 	retakeAfterKill        int  // a backup holder that takes the lock again this often
+	program                string
+	trusted                bool // root, or the reading session's account
 	killedQuery, killedCon int
 }
 
@@ -257,10 +259,15 @@ func (c *liftFakeConn) QueryContext(_ context.Context, q string, args []driver.N
 		if f.pfsErr != nil {
 			return nil, f.pfsErr
 		}
-		r := &liftFakeRows{cols: make([]string, 11)}
+		r := &liftFakeRows{cols: make([]string, 13)}
 		for _, s := range f.sessions {
 			row := func(obj, lt, st string) {
-				r.rows = append(r.rows, []driver.Value{int64(s.id), s.typ, s.name, obj, lt, st, s.user, s.host + ":4000", s.command, s.state, s.info})
+				trusted := int64(0)
+				if s.trusted {
+					trusted = 1
+				}
+				r.rows = append(r.rows, []driver.Value{int64(s.id), s.typ, s.name, obj, lt, st, s.user, s.host + ":4000", s.command, s.state, s.info,
+					s.program, trusted})
 			}
 			if s.writer {
 				st := "GRANTED"
@@ -404,6 +411,13 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 			f.add(&fakeSess{id: 503, writer: true, typ: "BACKGROUND", user: "", host: "", info: ""})
 			f.add(&fakeSess{id: 504, writer: true, name: "thread/sql/replica_sql", user: "system user", host: ""})
 			f.add(&fakeSess{id: 505, holdsBackup: true, user: "backup", host: "10.0.0.9", info: "LOCK INSTANCE FOR BACKUP"})
+			// The other process's own session (root's CLI, or the agent):
+			// tagged, under root or the reading account. An application
+			// that claims the tag under its own account is not spared.
+			f.add(&fakeSess{id: 506, writer: true, killable: true, user: "root", host: "localhost", info: "DROP DATABASE x",
+				program: "dbpanel-agent", trusted: true})
+			f.add(&fakeSess{id: 507, writer: true, killable: true, user: "app", host: "10.0.0.5", info: "insert into t",
+				program: "dbpanel-agent"})
 			return nil
 		})
 		if err != nil {
@@ -417,12 +431,12 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 		if gap := f.at[k].Sub(f.at[pb]); gap < 80*time.Millisecond {
 			t.Fatalf("first kill %v after the put-back, want about one 100 ms period", gap)
 		}
-		for _, id := range []string{"501", "502"} {
+		for _, id := range []string{"501", "502", "507"} {
 			if f.count("KILL QUERY "+id) == 0 {
 				t.Errorf("writer %s not killed: %q", id, f.stmts())
 			}
 		}
-		for _, id := range []string{"503", "504", "505"} {
+		for _, id := range []string{"503", "504", "505", "506"} {
 			if f.count("KILL QUERY "+id)+f.count("KILL "+id) != 0 {
 				t.Errorf("excluded session %s killed: %q", id, f.stmts())
 			}

@@ -660,7 +660,7 @@ func markNobodyAtRebuildEnd(ctx context.Context, db *sql.DB, g *liftGate, logf f
 // may have it off: the GRANT would still wait behind the lock).
 func markNobodyRebuildOnce(ctx context.Context, db *sql.DB, g *liftGate, logf func(level, format string, args ...any)) error {
 	if id, account, held, _ := BackupLockHolder(ctx, db); held {
-		return &backupHeldError{ID: id, Account: account}
+		return &backupHeldError{ID: id, Account: account, liftOpen: g != nil && g.lifting()}
 	}
 	return markPromoteFn(ctx, db, g, nobodyMarkerName, logf, false)
 }

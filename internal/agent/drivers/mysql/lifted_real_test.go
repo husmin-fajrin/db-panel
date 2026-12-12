@@ -2,6 +2,7 @@ package mysql_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -319,5 +320,71 @@ func TestQuarantineNobodyWaitsOnBackupLock(t *testing.T) {
 	wantMarker(t, r.db, "after the backup lock went", int(mysql.MarkerNobody))
 	if sro, ro := readOnly(t, r.db); !sro || !ro {
 		t.Errorf("flags after nobody: super_read_only=%v read_only=%v, want ON ON", sro, ro)
+	}
+}
+
+// TestPutBackSparesTheOtherProcessSessions (S5 exclusion, across
+// processes): a root session tagged as the agent's or root's CLI's
+// (program_name, as DSN tags them) running a write while a put-back waits
+// is not killed: the put-back waits for it. The same write from an
+// untagged session is killed (1317).
+func TestPutBackSparesTheOtherProcessSessions(t *testing.T) {
+	ctx := innerDeadline(t, 3*time.Minute)
+	inst, db, g, _ := liftedServer(t, "1 1")
+	execAll(t, db, "SET GLOBAL super_read_only = OFF", "CREATE DATABASE IF NOT EXISTS xp", "CREATE TABLE IF NOT EXISTS xp.t (v INT)",
+		"SET GLOBAL super_read_only = ON")
+	open := func(tag bool) *sql.DB {
+		if tag {
+			return rootDB(t, inst) // DSN tags every session as the agent's
+		}
+		return untaggedRootDB(t, inst)
+	}
+	for _, tc := range []struct {
+		name   string
+		tagged bool
+	}{{"tagged", true}, {"untagged", false}} {
+		writer := open(tc.tagged)
+		h, err := g.Begin(ctx, db, func(string, string, ...any) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := writer.ExecContext(ctx, "INSERT INTO xp.t SELECT SLEEP(3)")
+			done <- err
+		}()
+		time.Sleep(500 * time.Millisecond)
+		start := time.Now()
+		eerr := h.End()
+		took := time.Since(start)
+		werr := <-done
+		var v int
+		if err := db.QueryRow("SELECT v FROM xp.t ORDER BY v DESC LIMIT 1").Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		execAll(t, db, "SET GLOBAL super_read_only = OFF", "DELETE FROM xp.t", "SET GLOBAL super_read_only = ON")
+		t.Logf("%s writer: put-back %v after %v; the writer's INSERT: %v", tc.name, eerr, took.Round(time.Millisecond), werr)
+		if eerr != nil {
+			t.Errorf("%s: put-back = %v", tc.name, eerr)
+		}
+		if got := flags(t, db); got != "1 1" {
+			t.Errorf("%s: flags = %s, want 1 1", tc.name, got)
+		}
+		if tc.tagged {
+			if werr != nil {
+				t.Errorf("tagged: the other process's write was ended: %v", werr)
+			}
+			if v != 0 {
+				t.Errorf("tagged: SLEEP returned %d, want 0 (not killed)", v)
+			}
+			if took < time.Second {
+				t.Errorf("tagged: put-back landed after %v, before the write it waits for ended", took)
+			}
+		} else {
+			// KILL QUERY ends SLEEP early (it returns 1).
+			if v != 1 || took > time.Second {
+				t.Errorf("untagged: SLEEP returned %d, put-back after %v; want it killed (1) and the put-back at once", v, took)
+			}
+		}
 	}
 }

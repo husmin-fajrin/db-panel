@@ -227,9 +227,15 @@ func (g *liftGate) envFor(ctx context.Context, db *sql.DB, logf func(level, form
 type backupHeldError struct {
 	ID      uint64
 	Account string
+	// liftOpen: other work holds a lift (super_read_only is off, not by
+	// this write).
+	liftOpen bool
 }
 
 func (e *backupHeldError) Error() string {
+	if e.liftOpen {
+		return fmt.Sprintf(textMarkerBackupHeldLiftedFmt, strconv.FormatUint(e.ID, 10), e.Account)
+	}
 	return fmt.Sprintf(textMarkerBackupHeldFmt, strconv.FormatUint(e.ID, 10), e.Account)
 }
 
@@ -334,7 +340,7 @@ func (g *liftGate) beginEnv(ctx context.Context, env liftEnv, kind liftKind) (h 
 		id, account, held, herr := BackupLockHolder(ctx, conn)
 		if held {
 			release()
-			return fail(&backupHeldError{ID: id, Account: account})
+			return fail(&backupHeldError{ID: id, Account: account, liftOpen: !first && g.superOn})
 		}
 		if herr != nil {
 			env.log("warn", "backup lock holder not readable before a lift for a marker; going on with the statement bounds only: %v", herr)
@@ -736,12 +742,20 @@ type lockSession struct {
 	writer               bool // GLOBAL or COMMIT, INTENTION_EXCLUSIVE, GRANTED or PENDING
 	holdsBackup          bool // BACKUP LOCK granted, not as a DDL's intention
 	waitsBackup          bool // BACKUP LOCK pending, or its state says so
+	// tagged: the session's program_name connection attribute is the
+	// agent's (DSN tags every session the agent and root's CLI open), and
+	// its account is root or the account of the session that reads it; an
+	// application cannot claim the mark under its own account.
+	tagged bool
 }
 
 // lockSessionsQuery joins the metadata locks to their threads.
 const lockSessionsQuery = `SELECT t.PROCESSLIST_ID, IFNULL(t.TYPE, ''), IFNULL(t.NAME, ''), l.OBJECT_TYPE, l.LOCK_TYPE, l.LOCK_STATUS,
 	IFNULL(t.PROCESSLIST_USER, ''), IFNULL(t.PROCESSLIST_HOST, ''), IFNULL(t.PROCESSLIST_COMMAND, ''), IFNULL(t.PROCESSLIST_STATE, ''),
-	IFNULL(LEFT(t.PROCESSLIST_INFO, 64), '')
+	IFNULL(LEFT(t.PROCESSLIST_INFO, 64), ''),
+	IFNULL((SELECT a.ATTR_VALUE FROM performance_schema.session_connect_attrs a
+		WHERE a.PROCESSLIST_ID = t.PROCESSLIST_ID AND a.ATTR_NAME = 'program_name' LIMIT 1), ''),
+	IFNULL(t.PROCESSLIST_USER = 'root' OR t.PROCESSLIST_USER = SUBSTRING_INDEX(CURRENT_USER(), '@', 1), 0)
 	FROM performance_schema.metadata_locks l JOIN performance_schema.threads t ON t.THREAD_ID = l.OWNER_THREAD_ID
 	WHERE l.OBJECT_TYPE IN ('GLOBAL', 'COMMIT', 'BACKUP LOCK') AND t.PROCESSLIST_ID IS NOT NULL`
 
@@ -758,10 +772,13 @@ func lockSessions(ctx context.Context, admin *adminSession) ([]*lockSession, err
 		by := map[uint64]*lockSession{}
 		for rows.Next() {
 			var s lockSession
-			var obj, ltype, status string
-			if err := rows.Scan(&s.id, &s.typ, &s.name, &obj, &ltype, &status, &s.user, &s.host, &s.command, &s.state, &s.info); err != nil {
+			var obj, ltype, status, program string
+			var trusted bool
+			if err := rows.Scan(&s.id, &s.typ, &s.name, &obj, &ltype, &status, &s.user, &s.host, &s.command, &s.state, &s.info,
+				&program, &trusted); err != nil {
 				return err
 			}
+			s.tagged = program == agentProgramName && trusted
 			cur := by[s.id]
 			if cur == nil {
 				cur = &s
@@ -786,10 +803,11 @@ func lockSessions(ctx context.Context, admin *adminSession) ([]*lockSession, err
 }
 
 // excluded reports whether s is on the exclusion list of S5 step 2, exactly:
-// the agent's or CLI's own sessions, background threads, replication
-// channel threads, and the backup lock holder's session.
+// the agent's or CLI's own sessions (this process's, and the other's by
+// their tag), background threads, replication channel threads, and the
+// backup lock holder's session.
 func (s *lockSession) excluded() bool {
-	return ownSessions.has(s.id) || strings.EqualFold(s.typ, "BACKGROUND") || replicationThread(s.name) || s.holdsBackup
+	return ownSessions.has(s.id) || s.tagged || strings.EqualFold(s.typ, "BACKGROUND") || replicationThread(s.name) || s.holdsBackup
 }
 
 // replicationThread reports whether a thread name is a replication

@@ -1682,10 +1682,25 @@ func TestClaimMeasurements(t *testing.T) {
 // socket), so that a closed or killed session is not the shared pool's.
 func rootDBOne(t *testing.T, r *cmRig) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("mysql", r.inst.DSN())
+	return untaggedRootDB(t, r.inst)
+}
+
+// untaggedRootDB is a root pool on inst whose sessions do not carry the
+// agent's program_name (DSN tags every session the agent and root's CLI
+// open): an operator's or an application's sessions, which a put-back may
+// kill (S5).
+func untaggedRootDB(t *testing.T, inst *testmysql.Instance) *sql.DB {
+	t.Helper()
+	cfg, err := gomysql.ParseDSN(inst.DSN())
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.ConnectionAttributes = ""
+	c, err := gomysql.NewConnector(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := sql.OpenDB(c)
 	t.Cleanup(func() { db.Close() })
 	return db
 }

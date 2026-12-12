@@ -920,7 +920,10 @@ func TestBackupLockHolderReadsPerformanceSchema(t *testing.T) {
 			t.Errorf("= %d, %q, %v, %v; want 42, dbpanel_repl@10.0.0.7, true, nil", id, account, ok, err)
 		}
 		qs := strings.Join(f.logged(), "\n")
-		for _, part := range []string{"performance_schema.metadata_locks", "OBJECT_TYPE = 'BACKUP LOCK'", "LOCK_STATUS = 'GRANTED'", "PROCESSLIST_ID"} {
+		for _, part := range []string{"performance_schema.metadata_locks", "OBJECT_TYPE = 'BACKUP LOCK'", "LOCK_STATUS = 'GRANTED'", "PROCESSLIST_ID",
+			// A DDL takes the backup lock in IX: it is not a holder (as in
+			// the put-back's blocker query).
+			"LOCK_TYPE <> 'INTENTION_EXCLUSIVE'"} {
 			if !strings.Contains(qs, part) {
 				t.Errorf("the query does not mention %q:\n%s", part, qs)
 			}

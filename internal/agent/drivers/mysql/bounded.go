@@ -432,7 +432,8 @@ func holderAccount(ctx context.Context, q rowQuerier, id uint64) (string, error)
 
 // BackupLockHolder is the session that holds the MySQL backup lock
 // (LOCK INSTANCE FOR BACKUP), from performance_schema.metadata_locks
-// (OBJECT_TYPE = 'BACKUP LOCK', LOCK_STATUS = 'GRANTED') joined to
+// (OBJECT_TYPE = 'BACKUP LOCK', LOCK_STATUS = 'GRANTED', not the
+// INTENTION_EXCLUSIVE a DDL takes, as the put-back's blocker query) joined to
 // threads.PROCESSLIST_ID; ok is false when none holds it. An error means
 // it could not be read (performance_schema off, no privilege, a lost
 // connection): callers go on with the S1 and S2 bounds only (S4: the exit
@@ -441,7 +442,8 @@ func holderAccount(ctx context.Context, q rowQuerier, id uint64) (string, error)
 func BackupLockHolder(ctx context.Context, q rowQuerier) (id uint64, account string, ok bool, err error) {
 	err = q.QueryRowContext(ctx, `SELECT t.PROCESSLIST_ID FROM performance_schema.metadata_locks l
 		JOIN performance_schema.threads t ON t.THREAD_ID = l.OWNER_THREAD_ID
-		WHERE l.OBJECT_TYPE = 'BACKUP LOCK' AND l.LOCK_STATUS = 'GRANTED' AND t.PROCESSLIST_ID IS NOT NULL
+		WHERE l.OBJECT_TYPE = 'BACKUP LOCK' AND l.LOCK_STATUS = 'GRANTED' AND l.LOCK_TYPE <> 'INTENTION_EXCLUSIVE'
+		AND t.PROCESSLIST_ID IS NOT NULL
 		ORDER BY t.PROCESSLIST_ID LIMIT 1`).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, "", false, nil
