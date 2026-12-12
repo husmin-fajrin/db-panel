@@ -46,7 +46,7 @@ func (d *Driver) registerStatus(reg *commands.Registry) {
 		st.PromoteRequest = &pending
 		st.HeldSince = d.heldSince()
 		st.PromoteLockStanding = lockStanding
-		st.PutBackPending, st.LiftEscalated = d.liftStatus()
+		st.PutBackPending, st.LiftEscalated = d.liftStatusAt(true, st.ReadOnly, st.SuperReadOnly)
 		st.PromoteOldSource, st.OpenProved = d.promoteProof()
 		text, kind := d.openNeedsRootOf(ctx, db)
 		st.OpenNeedsRoot, st.OpenNeedsRootKind = &text, kind

@@ -65,7 +65,7 @@ func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 	s.StartResult = d.StartResult(d.now())
 	s.RestartReadOnly = d.restartReadOnlyNow(ctx, h, s, persisted)
 	s.HeldSince = d.heldSince()
-	s.PutBackPending, s.LiftEscalated = d.liftStatus()
+	s.PutBackPending, s.LiftEscalated = d.liftStatusAt(s.MySQLOK, s.ReadOnly, s.SuperReadOnly)
 	if d.Sys != nil {
 		datadir := ""
 		if h != nil {

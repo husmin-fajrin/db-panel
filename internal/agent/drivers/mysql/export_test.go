@@ -1582,3 +1582,7 @@ func RegisterAsOtherProcess(ctx context.Context, c *sql.Conn, lockPath string) (
 	}
 	return func() { writeOwnFile(dir, name, nil) }, nil
 }
+
+// SetPutBackPendingText sets the Driver's P425/P425a status line, as a
+// failed put-back round does.
+func (d *Driver) SetPutBackPendingText(text string) { d.setPutBackPending(text) }

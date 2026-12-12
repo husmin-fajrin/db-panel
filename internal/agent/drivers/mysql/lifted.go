@@ -1140,6 +1140,20 @@ func (d *Driver) setLiftEscalated(text string) {
 	d.liftStatusMu.Unlock()
 }
 
+// sawOnOn is a reading of both flags ON, by any path (the health
+// snapshot, the status, the guard's put-back, ensureLocked): a P425/P425a
+// from a put-back that failed earlier is no longer true and is cleared.
+func (d *Driver) sawOnOn() { d.setPutBackPending("") }
+
+// liftStatusAt is liftStatus for a reading of the flags (ok: they were
+// read): both ON clears the put-back line first.
+func (d *Driver) liftStatusAt(ok, ro, sro bool) (pending, escalated string) {
+	if ok && NoWrites(ro, sro) {
+		d.sawOnOn()
+	}
+	return d.liftStatus()
+}
+
 // liftStatus is the status lines of the lifts.
 func (d *Driver) liftStatus() (pending, escalated string) {
 	d.liftStatusMu.Lock()

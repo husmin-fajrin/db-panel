@@ -554,6 +554,9 @@ func (d *Driver) relockWritesOn(ctx context.Context, db *sql.DB, wait time.Durat
 		locked, err = LockWrites(ctx, conn, env.admin, wait)
 		return nil
 	})
+	if err == nil {
+		d.sawOnOn()
+	}
 	return locked, err
 }
 
@@ -569,6 +572,7 @@ func (d *Driver) relockS5(ctx context.Context, conn *sql.Conn, stmts []string, w
 				return fmt.Errorf("karantina (%s): %w", q, err)
 			}
 		}
+		d.sawOnOn()
 		return nil
 	})
 }
