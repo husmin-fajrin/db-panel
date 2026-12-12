@@ -210,22 +210,23 @@ func TestLiftCountsHolders(t *testing.T) {
 }
 
 // TestSecondHoldDumpDoesNotWriteSuperOn (A-M8): of two stacked lifts,
-// only the first opener's full dump puts super_read_only back in its load
-// stream; a second holder's full dump does not, since the first still
-// lifts it, and the last holder's end restores it.
+// only the first opener's full dump is ended by the agent (put-back, then
+// flush; N1); a second holder's full dump keeps the flush in its stream
+// and puts nothing back, since the first still lifts it, and the last
+// holder's end restores it. No trailer carries the flag statement.
 func TestSecondHoldDumpDoesNotWriteSuperOn(t *testing.T) {
 	_, db, g, _ := liftedServer(t, "1 1")
 	h1 := begin(t, g, db, nil)
 	h2 := begin(t, g, db, nil)
 	const on = "SET GLOBAL super_read_only = ON"
-	if got := h1.LoadTrailer(true); !strings.Contains(got, on) {
-		t.Errorf("first holder's full trailer = %q, want %q in it", got, on)
+	if got := h1.LoadTrailer(true); got != "" || !h1.FinishesLoad(true) {
+		t.Errorf("first holder's full trailer = %q, finishes %v; want none, the agent finishing it", got, h1.FinishesLoad(true))
 	}
-	if got := h2.LoadTrailer(true); strings.Contains(got, on) {
-		t.Errorf("second holder's full trailer = %q, want no %q", got, on)
+	if got := h2.LoadTrailer(true); strings.Contains(got, on) || !strings.Contains(got, "FLUSH PRIVILEGES") || h2.FinishesLoad(true) {
+		t.Errorf("second holder's full trailer = %q, finishes %v; want the flush only", got, h2.FinishesLoad(true))
 	}
-	if got := h2.LoadTrailer(false); got != "" {
-		t.Errorf("second holder's named trailer = %q, want none", got)
+	if got := h2.LoadTrailer(false); got != "" || h1.FinishesLoad(false) {
+		t.Errorf("named trailer = %q; want none, nothing finished by the agent", got)
 	}
 	if err := h2.End(); err != nil {
 		t.Fatalf("second end: %v", err)
@@ -762,9 +763,9 @@ func TestLiftReleasesLockWhenRestoreFails(t *testing.T) {
 }
 
 func TestLoadTrailer(t *testing.T) {
-	if mysql.WaitPutBack != 5*time.Second {
-		t.Fatalf("the trailer's lock_wait_timeout 5 is not the put-back round's bound %v", mysql.WaitPutBack)
-	}
+	// When the lift found both flags on, the stream carries neither the
+	// put-back nor the flush: the agent puts back in the S5 order and then
+	// flushes (dumpFrom, N1).
 	for _, c := range []struct {
 		full, on bool
 		want     string
@@ -772,8 +773,7 @@ func TestLoadTrailer(t *testing.T) {
 		{false, false, ""},
 		{false, true, ""},
 		{true, false, "\nFLUSH PRIVILEGES;\n"},
-		{true, true, "\nSELECT 'dbpanel-load-body-done';\nSET SESSION lock_wait_timeout = 5;\nSET GLOBAL super_read_only = ON;" +
-			"\nSELECT 'dbpanel-load-put-back-done';\nFLUSH PRIVILEGES;\n"},
+		{true, true, ""},
 	} {
 		if got := mysql.LoadTrailer(c.full, c.on); got != c.want {
 			t.Errorf("loadTrailer(%v, %v) = %q, want %q", c.full, c.on, got, c.want)

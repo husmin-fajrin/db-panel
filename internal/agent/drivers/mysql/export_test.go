@@ -750,6 +750,10 @@ func (h *liftHold) SuperWasOn() bool { return h.superWasOn() }
 // LoadTrailer is what a full or named dump under h appends to its load.
 func (h *liftHold) LoadTrailer(full bool) string { return h.loadTrailer(full) }
 
+// FinishesLoad reports whether the agent puts back and flushes after a
+// load under h.
+func (h *liftHold) FinishesLoad(full bool) bool { return h.finishesLoad(full) }
+
 // LiftGate is the driver's gate.
 func (d *Driver) LiftGate() *LiftGate { return d.liftGate() }
 

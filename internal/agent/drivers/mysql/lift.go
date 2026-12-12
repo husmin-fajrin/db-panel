@@ -381,10 +381,15 @@ func errLiftLockUnopenable(path string, cause error) error {
 // opener of the lift read them.
 func (h *liftHold) superWasOn() bool { return h.superOn }
 
-// loadTrailer is loadTrailer for a load under h: only the first opener's
-// full load puts super_read_only back in its stream; under a later hold
-// the first still lifts it, and the last holder's end restores it.
-func (h *liftHold) loadTrailer(full bool) string { return loadTrailer(full, h.superWasOn() && h.first) }
+// loadTrailer is loadTrailer for a load under h.
+func (h *liftHold) loadTrailer(full bool) string { return loadTrailer(full, h.finishesLoad(full)) }
+
+// finishesLoad reports whether the agent ends a load under h itself: only
+// the first opener's full load, when both flags were on, puts
+// super_read_only back (putBackNow) and then flushes privileges; under a
+// later hold the first still lifts it, and the last holder's end restores
+// it.
+func (h *liftHold) finishesLoad(full bool) bool { return full && h.superWasOn() && h.first }
 
 // putBackNow is end without clearing the load mark: the put-back of steps
 // 6 to 8 now, for a job that goes on without its lift (a rebuild's end).

@@ -281,3 +281,185 @@ func TestCloneRebuildEndWaitsWithoutLift(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 }
+
+// TestFullLoadPutBackDDLReleasedInFirstAttempt (N1): at the end of a full
+// rebuild load a root DDL holds the global intention lock while it waits
+// for a backup lock, and the backup lock goes a second after the
+// put-back of super_read_only began to wait. The put-back runs in the S5
+// order from its first statement: the DDL is killed (1317) and never runs
+// on the quarantined server, and the flags end ON/ON.
+func TestFullLoadPutBackDDLReleasedInFirstAttempt(t *testing.T) {
+	ctx := innerDeadline(t, 4*time.Minute)
+	r := newRebuildRig(t, false)
+	defer mysql.SetRebuildNobodyBounds(300*time.Millisecond, 30*time.Second)()
+	app := untaggedRootDB(t, r.target)
+	backup, err := app.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backup.Close()
+	ddl, err := app.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ddl.Close()
+	reader := rootDB(t, r.target)
+	ddlErr := make(chan error, 1)
+	var once sync.Once
+	release := func(why string) {
+		once.Do(func() {
+			t.Logf("backup lock released: %s", why)
+			backup.ExecContext(context.WithoutCancel(ctx), "UNLOCK INSTANCE")
+		})
+	}
+	defer release("test end")
+	defer mysql.SetTrailerBegins(func() {
+		// The dump is complete: wait until the load's body has gone in.
+		quiet := 0
+		for quiet < 5 && ctx.Err() == nil {
+			var n int
+			reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST
+				WHERE ID <> CONNECTION_ID() AND COMMAND = 'Query' AND USER <> 'event_scheduler'`).Scan(&n)
+			if n == 0 {
+				quiet++
+			} else {
+				quiet = 0
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if _, err := backup.ExecContext(ctx, "LOCK INSTANCE FOR BACKUP"); err != nil {
+			t.Errorf("LOCK INSTANCE FOR BACKUP: %v", err)
+			return
+		}
+		go func() {
+			_, err := ddl.ExecContext(ctx, "CREATE TABLE toko.app_ddl2 (v INT)")
+			ddlErr <- err
+		}()
+		go func() {
+			// The backup lock goes a second after a put-back of
+			// super_read_only is seen waiting (within the first attempt's
+			// 5 s bound); a watchdog ends it otherwise.
+			deadline := time.Now().Add(40 * time.Second)
+			for time.Now().Before(deadline) && ctx.Err() == nil {
+				var n int
+				reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST
+					WHERE INFO LIKE 'SET GLOBAL super_read_only%'`).Scan(&n)
+				if n > 0 {
+					time.Sleep(time.Second)
+					release("a second after the put-back began to wait")
+					return
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			release("watchdog")
+		}()
+	})()
+	start := time.Now()
+	done := r.rig.run(t, "mysql.dumpFrom", dumpParams(r.master))
+	took := time.Since(start)
+	var derr error
+	select {
+	case derr = <-ddlErr:
+	case <-time.After(60 * time.Second):
+		t.Fatal("the DDL never ended")
+	}
+	t.Logf("job after %v: ok=%v %s; the DDL: %s", took.Round(time.Millisecond), done.OK, done.Error, cmErrno(derr))
+	var n int
+	if err := reader.QueryRow("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'toko' AND TABLE_NAME = 'app_ddl2'").Scan(&n); err != nil || n != 0 {
+		t.Errorf("the DDL ran on the quarantined server (%d, %v): the put-back's first attempt ran without the kills", n, err)
+	}
+	if derr == nil {
+		t.Error("the queued DDL succeeded")
+	}
+	if sro, ro := readOnly(t, reader); !sro || !ro {
+		t.Errorf("flags at the end super_read_only=%v read_only=%v", sro, ro)
+	}
+	if !done.OK && !strings.Contains(done.Error, "belum terpasang lagi") {
+		t.Errorf("job failed without P425/P425a: %s", done.Error)
+	}
+}
+
+// TestFullLoadFlushBounded (N2): after a full rebuild load the agent's
+// put-back has to kill a DDL queued behind a backup lock, and then an open
+// transaction that wrote to a grant table holds the FLUSH PRIVILEGES that
+// ends the load. The flush is bounded: the job ends within its bound
+// instead of waiting as long as the transaction stays open.
+func TestFullLoadFlushBounded(t *testing.T) {
+	ctx := innerDeadline(t, 4*time.Minute)
+	r := newRebuildRig(t, false)
+	defer mysql.SetRebuildNobodyBounds(300*time.Millisecond, 30*time.Second)()
+	app := untaggedRootDB(t, r.target)
+	conn := func() *sql.Conn {
+		c, err := app.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	backup, ddl, txn := conn(), conn(), conn()
+	reader := rootDB(t, r.target)
+	var once sync.Once
+	releaseBackup := func() { once.Do(func() { backup.ExecContext(context.WithoutCancel(ctx), "UNLOCK INSTANCE") }) }
+	defer releaseBackup()
+	var txOnce sync.Once
+	endTxn := func(why string) {
+		txOnce.Do(func() {
+			t.Logf("grant table transaction ended: %s", why)
+			txn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		})
+	}
+	defer endTxn("test end")
+	ddlErr := make(chan error, 1)
+	defer mysql.SetTrailerBegins(func() {
+		quiet := 0
+		for quiet < 5 && ctx.Err() == nil {
+			var n int
+			reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST
+				WHERE ID <> CONNECTION_ID() AND COMMAND = 'Query' AND USER <> 'event_scheduler'`).Scan(&n)
+			if n == 0 {
+				quiet++
+			} else {
+				quiet = 0
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		for _, q := range []string{"SET SESSION sql_log_bin = 0", "BEGIN", "UPDATE mysql.db SET Db = Db WHERE 1 = 0"} {
+			if _, err := txn.ExecContext(ctx, q); err != nil {
+				t.Errorf("%s: %v", q, err)
+			}
+		}
+		if _, err := backup.ExecContext(ctx, "LOCK INSTANCE FOR BACKUP"); err != nil {
+			t.Errorf("LOCK INSTANCE FOR BACKUP: %v", err)
+			return
+		}
+		go func() {
+			_, err := ddl.ExecContext(ctx, "CREATE TABLE toko.app_ddl3 (v INT)")
+			ddlErr <- err
+			releaseBackup()
+		}()
+		go func() {
+			// Ends the transaction after 60 s, so that an unbounded flush
+			// ends with the test.
+			time.Sleep(60 * time.Second)
+			endTxn("watchdog after 60 s")
+		}()
+	})()
+	start := time.Now()
+	done := r.rig.run(t, "mysql.dumpFrom", dumpParams(r.master))
+	took := time.Since(start)
+	endTxn("the job ended")
+	t.Logf("job after %v: ok=%v %s; locks now %s", took.Round(time.Millisecond), done.OK, done.Error, cmMDL(t, reader))
+	select {
+	case derr := <-ddlErr:
+		t.Logf("the DDL: %s", cmErrno(derr))
+	case <-time.After(30 * time.Second):
+		t.Error("the DDL never ended")
+	}
+	if took > 40*time.Second {
+		t.Errorf("job took %v: the FLUSH PRIVILEGES behind the grant table transaction was not bounded", took)
+	}
+	if sro, ro := readOnly(t, reader); !sro || !ro {
+		t.Errorf("flags at the end super_read_only=%v read_only=%v", sro, ro)
+	}
+}

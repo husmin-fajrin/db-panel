@@ -692,6 +692,7 @@ var siteWaits = map[string]string{
 	"lifted.go:writeMarker":                   "wait",
 	"bounded.go:boundedDBExec":                "wait",
 	"clone.go:cloneFrom":                      "waitSetting",
+	"dump.go:dumpFrom":                        "waitSetting",
 	"configure.go:configure":                  "waitSetting",
 	"replica_start.go:replicaStartDB":         "waitSetting",
 	"lifted.go:beginEnv":                      "liftWait",

@@ -37,11 +37,9 @@ func TestQueueableStatementsOnlyThroughHelpers(t *testing.T) {
 		"drivers/mysql/startlock.go":    true, // the init_file content of the start lock
 	}
 	operatorSQL := map[string]bool{"drivers/mysql/preflight.go:lockedGrantSession": true}
-	// The full load's put-back goes in the load stream (X7: no agent
-	// session may set the flag after the master's accounts are loaded),
-	// bounded in that stream; when it does not land the agent's S5 rounds
-	// take over (dumpFrom). Allowed only with its bound.
-	streams := map[string]bool{"drivers/mysql/dump.go:loadTrailer": true}
+	// No SQL stream carries a flag statement: the full load's put-back is
+	// the agent's, in the S5 order, before its FLUSH PRIVILEGES (N1).
+	streams := map[string]bool{}
 	root := "../.."
 	fset := token.NewFileSet()
 	found := 0
