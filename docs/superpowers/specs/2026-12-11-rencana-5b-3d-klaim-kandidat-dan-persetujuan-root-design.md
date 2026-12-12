@@ -1,7 +1,7 @@
 # Rencana 5b-3 bagian D: Klaim Kandidat di Master Lama dan Langkah Root untuk Bekas Replika (AG2-1, AG2-2)
 
 - Tanggal: 2026-12-11
-- Status: rancangan **revisi 7** (pertanyaan pemilik dijawab, pertanyaan
+- Status: rancangan **revisi 8** (pertanyaan pemilik dijawab, pertanyaan
   penyusun rencana diselesaikan), sesudah pemeriksaan keamanan dan
   pembangun dan pemeriksaan ulang (peta perubahan di bagian 18). Belum ada
   kode yang ditulis.
@@ -436,7 +436,9 @@ membuka dirinya sendiri ditulis saat M sudah bisa ditulis.
   - `ClaimRule` = 1, ditulis oleh setiap `lockForPromote` versi ini. Berkas
     kunci kandidat tanpa bidang ini (agent lama) diperlakukan sebagai
     **diklaim** untuk pembukaan (gagal aman).
-  - `LeaseConn` (id sambungan sesi sewa; untuk teks dan CLI).
+  - `LeaseConn` (id sambungan sesi sewa) dan `LeaseStart` (waktu mulai
+    MySQL saat sewa diambil, `NOW() - Uptime`); hanya untuk teks dan CLI,
+    tidak pernah untuk keputusan agent (6.4, "Sewa hilang").
   - `OpenedAt` (waktu), ditulis setiap jalan pembukaan di bawah flock
     **sebelum** `OpenWrites`, dan `OpenDone` (waktu), ditulis **sesudah**
     `OpenWrites` berhasil (6.4, "Urutan pembukaan"). Hanya `OpenDone`
@@ -650,6 +652,23 @@ sebelum pembacaan calon; jawaban pertanyaan pembangun 2), dengan urutan:
 
 Pekerjaan panel baru dilaporkan berhasil sesudah butir 5.
 
+**Bila berkas kunci tidak bisa ditulis** (disk penuh, sistem berkas
+baca-saja; Mn-a pemeriksaan ulang 5):
+
+- `OpenedAt` gagal: pembukaan berhenti **sebelum** `OpenWrites`; tidak ada
+  yang berubah, M tetap terkunci, teks **P423**, keluar 1 (CLI) atau
+  pekerjaan gagal (panel). Jalan keluarnya: kosongkan disk, lalu ulangi
+  perintah atau tombol yang sama.
+- `OpenDone` gagal sesudah `OpenWrites` berhasil (agent atau CLI masih
+  hidup): jalan berlanjut ke butir 4 (`nobody`) dan butir 5 (hapus berkas;
+  menghapus berkas tetap bisa di disk penuh). Tanpa berkas, tidak ada yang
+  bisa dipasang ulang, dan pembukaan selesai seperti biasa.
+- `OpenDone` **dan** penghapusan berkas sama-sama gagal: jalan itu sendiri
+  mengunci M lagi (`LockWrites`, arah yang aman), tidak melaporkan
+  berhasil, dan mencetak **P424**. Sewa yang masih dipegang agent tetap
+  dipegang, jadi keadaannya kembali seperti sebelum pembukaan. Jalan
+  keluarnya: kosongkan disk, lalu ulangi.
+
 **Yang dilakukan penjaga dan `ensureLocked` dengan berkas yang masih
 berdiri:**
 
@@ -662,9 +681,14 @@ berdiri:**
   `read_only` OFF dipasang ulang, dan cabang karantina tetap berjalan bila
   calon kunci terbaca bisa ditulis. Ini arah yang aman, juga bila M dibuka
   di luar agent (root atau akun SUPER dengan SQL) sesudah kandidat membuka.
-- `Claimed` ditulis hanya bila sewa benar-benar hilang:
-  `IS_USED_LOCK('dbp-sewa-<nomor>')` bukan `LeaseConn` milik sesi sewa
-  agent ini (NULL dan galat dihitung "hilang"). Bila agent masih memegang
+- `Claimed` ditulis hanya bila sewa benar-benar hilang. **Sewa hilang**
+  dinilai agent dari sesi sewanya yang hidup, tidak pernah dari id yang
+  tersimpan (Mn-b pemeriksaan ulang 5): sewa dipegang hanya bila agent ini
+  punya sesi sewa yang dipin dan masih hidup, dan pada sesi itu
+  `IS_USED_LOCK('dbp-sewa-<nomor>') = CONNECTION_ID()`. NULL, galat, sesi
+  yang tidak ada (agent baru menyala), atau ping yang gagal berarti
+  "hilang". MySQL memakai ulang id sambungan sesudah menyala ulang, jadi
+  `LeaseConn` di berkas tidak pernah dipakai untuk keputusan ini. Bila agent masih memegang
   sewa (misalnya CLI yang mati di tengah), kunci kembali ke keadaan "belum
   diklaim" dengan teks 5b-3c yang ada, dan tombol panel tetap bekerja
   (Mn1).
@@ -704,8 +728,14 @@ CLI adalah proses lain dan tidak memegang sesi sewa, jadi ia tidak pernah
 bergantung padanya.
 
 1. Tanda buka-kunci (R213, P386 bila dipegang), lalu flock, lalu keadaan
-   dibaca: diklaim bila (a), `Claimed`, klaim dipegang, atau
-   `IS_USED_LOCK('dbp-sewa-<nomor>')` bukan `LeaseConn`. Bila diklaim: CLI
+   dibaca: diklaim bila (a), `Claimed`, klaim dipegang, atau sewa tidak
+   terbukti masih dipegang agent. CLI tidak punya sesi sewa, jadi ia
+   menilai dari luar: sewa dianggap hilang bila
+   `IS_USED_LOCK('dbp-sewa-<nomor>')` bukan `LeaseConn`, **atau** waktu
+   mulai MySQL sekarang (`NOW() - Uptime`) berbeda dari `LeaseStart` lebih
+   dari beberapa detik (id sambungan dipakai ulang sesudah MySQL menyala
+   ulang), atau bacaannya NULL atau galat. Ragu berarti "diklaim", jadi
+   P404 dicetak. Bila diklaim: CLI
    menulis `Claimed` bila belum, melepas flock, mencetak **P404** di depan
    pertanyaan yang ada untuk peran itu (C9 di master, P174/P177 di peran
    lain), dan bertanya. Bila tidak: pertanyaan yang ada seperti hari ini.
@@ -1225,6 +1255,11 @@ panel): ". Nomor kunci tidak pernah ditampilkan. Id baru mulai dari P392
   dipegang sambungan id %s (%s)` bila ada.
 - **P418**, agent, tanda `-u` tertinggal sesudah M terbuka (m4):
   `tanda kunci promote lama masih ada di MySQL server ini (%v); agent mencoba menggantinya setiap 30 detik. Selama itu server ini tidak dikunci lagi (mengunci dari panel dan sudo dbpanel agent lock-master ditolak). Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent)`
+- **P423**, agent dan CLI, `OpenedAt` tidak bisa ditulis (6.4):
+  `kunci promote tidak dibuka: berkas kunci di server ini tidak bisa ditulis (%v), jadi tidak ada yang diubah dan master ini tetap terkunci. Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu ulangi langkah ini`
+- **P424**, agent dan CLI, `OpenDone` dan penghapusan berkas kunci sama-sama
+  gagal sesudah `OpenWrites` (6.4):
+  `kunci promote dibuka lalu dipasang lagi: berkas kunci di server ini tidak bisa diubah atau dihapus (%v), jadi pembukaan tidak bisa dicatat dengan aman. Master ini terkunci seperti sebelumnya. Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu ulangi langkah ini`
 - **P419**, agent, catatan bekas replika (E2) tidak bisa ditulis, sehingga
   `releaseRole` atau `resetReplica` ditolak (5.1):
   `catatan bekas replika tidak bisa ditulis di server ini (%v), jadi perintah ini ditolak dan tidak ada yang diubah: replikasi dan peran server ini tetap seperti sebelumnya. Perbaiki sebabnya (lihat log agent), lalu ulangi langkah ini dari panel`
@@ -1255,7 +1290,7 @@ P408 bersandar pada **Pasang ulang agent** yang memperbarui berkas program
 agent. Itu belum diperiksa; test D16 membuktikannya. Bila ternyata tidak,
 P408b dipakai sebagai ganti P408.
 
-README "Memperbaiki baris merah" dan Panduan mendapat P392 sampai P422
+README "Memperbaiki baris merah" dan Panduan mendapat P392 sampai P424
 (tanpa P406) dengan jalan keluarnya, seperti C10.
 
 ## 10. Bagian C: temuan kecil
@@ -1534,7 +1569,7 @@ bergantung pada hasilnya; pengukuran hanya memastikan teks dan test benar.
 - AG2-6: kematian di setiap titik pemasangan, lalu agent menyala: pasangan
   lama utuh atau baru utuh. PC2-1: setiap kegagalan sesudah token sah
   meninggalkan token belum terpakai (sebelum transaksi) atau baris audit.
-- Setiap teks P392 sampai P422 (tanpa P406), termasuk P408b, kata demi kata, termasuk P392d,
+- Setiap teks P392 sampai P424 (tanpa P406), termasuk P408b, kata demi kata, termasuk P392d,
   P392e, P407b, dan P411 hanya bila salam dijawab; setiap teks pembacaan
   terakhir tidak menjanjikan pembukaan oleh panel.
 - Setiap perintah terdaftar ke master yang dipin dan dikonfigurasi: tidak
@@ -1801,6 +1836,13 @@ sebagai catatan keputusan.
 | Mn4 | P421, 6.9 | Kalimat jalan keluar sendiri: bangun ulang atau `unlock-master`; "jangan buka dengan tangan" dipertahankan. |
 | Mn5 | 6.4 tabel | Baris sesi sewa diputus dengan agent hidup, dan baris jalan CLI. |
 
+**Pemeriksaan ulang 5:**
+
+| Id | Ditutup di | Inti perubahan |
+|---|---|---|
+| Mn-a | 6.4 "Bila berkas kunci tidak bisa ditulis", P423, P424 | `OpenedAt` gagal: berhenti sebelum `OpenWrites`. `OpenDone` gagal: lanjut menghapus berkas; bila itu pun gagal, jalan itu mengunci lagi sendiri. |
+| Mn-b | 6.1, 6.4 | Agent menilai sewa dari sesi hidupnya sendiri; CLI memakai `LeaseConn` bersama `LeaseStart`, dan ragu berarti "diklaim". |
+
 Temuan kecil revisi 2: M1 (6.6), M2 (P398), M3 (P393), M4 (5.3, P412), M5
 (6.4, P413), M6 (5.7, R-D1, Q1), M7 sampai M9 (tidak berlaku lagi:
 pengawas dan pengangkatannya dihapus), M10 (6.8, P405, Q3), M11 (6.5), M12
@@ -1847,6 +1889,6 @@ luar rencana ini:
 - Batas yang tidak bisa dipertahankan: R-D1, R-D2, R-D3, R-D8, R-D9,
   R-D10 (bagian 11).
 
-Id teks yang dipakai rencana ini: P392 sampai P422 (P406 dikosongkan;
+Id teks yang dipakai rencana ini: P392 sampai P424 (P406 dikosongkan;
 bentuk P392a sampai P392e, P398a sampai P398f, P407b, P408b, P416a sampai
-P416c). **Id teks bebas berikutnya: P423.**
+P416c). **Id teks bebas berikutnya: P425.**
