@@ -77,7 +77,12 @@ func setRoleEvidenceText(ev mysql.ReplicaEvidence, answered bool) string {
 	case mysql.EvidenceChannel:
 		text = fmt.Sprintf(setRoleEvidenceP394, setRoleCauseChannel) + " " + setRoleEvidenceP412
 	default:
-		text = fmt.Sprintf(setRoleEvidenceP394, mysql.EvidenceCause(ev))
+		cause := mysql.EvidenceCause(ev)
+		if ev.Err != nil {
+			// File evidence found beside a MySQL that could not be read.
+			cause += "; " + ev.Err.Error()
+		}
+		text = fmt.Sprintf(setRoleEvidenceP394, cause)
 	}
 	if answered && ev.Source != "" && evidenceNamesSourcePin(ev.Kind) {
 		text = fmt.Sprintf(setRoleEvidenceP411, ev.Source) + "\n" + text
@@ -117,18 +122,37 @@ func cliSetRoleEvidence(dir string, p *mysql.Pins) (ev mysql.ReplicaEvidence, fo
 	db, err := h.Open(ctx)
 	if err != nil {
 		// P439: the cause of the unreadable evidence.
-		return withSourcePin(mysql.ReplicaEvidence{Kind: mysql.EvidenceUnreadable, Err: fmt.Errorf(setRoleCauseOpen, err)}, p), mysql.ServerAnswered(err), nil
+		unread := mysql.ReplicaEvidence{Kind: mysql.EvidenceUnreadable, Err: fmt.Errorf(setRoleCauseOpen, err)}
+		return withSourcePin(withFileEvidence(unread, p), p), mysql.ServerAnswered(err), nil
 	}
 	defer db.Close()
 	ev = mysql.ReadReplicaEvidenceDB(ctx, db, p)
 	if ev.Kind == mysql.EvidenceUnreadable {
-		return withSourcePin(ev, p), true, nil
+		return withSourcePin(withFileEvidence(ev, p), p), true, nil
 	}
 	f, err := mysql.FollowsOrLocked(ctx, db)
 	if err != nil {
 		f = mysql.ServerAnswered(err)
 	}
 	return withSourcePin(ev, p), f, nil
+}
+
+// withFileEvidence is unread, evidence that MySQL could not be read, joined
+// with what the files hold, which is never dropped: a claimed lock (P392d) is
+// returned as it is; a source pin, a record or foreign GTIDs are returned
+// with Err set to the cause of the unreadable read, which the text adds to
+// its parentheses; without file evidence, or when the files cannot be read
+// either, the unreadable evidence stays.
+func withFileEvidence(unread mysql.ReplicaEvidence, p *mysql.Pins) mysql.ReplicaEvidence {
+	files := mysql.ReadFileEvidence(p)
+	switch files.Kind {
+	case mysql.EvidenceClaimedLock:
+		return files
+	case mysql.EvidenceSourcePin, mysql.EvidenceRecord:
+		files.Err = unread.Err
+		return files
+	}
+	return unread
 }
 
 // withSourcePin fills ev.Source with the pinned source for the kinds that do

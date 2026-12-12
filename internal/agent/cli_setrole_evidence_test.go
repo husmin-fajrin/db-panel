@@ -15,6 +15,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/agent/config"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/probe"
 )
 
 // The texts as the spec fixes them (section 9), written out here so that a
@@ -320,4 +321,60 @@ func TestSetRoleMasterP412WithChannel(t *testing.T) {
 	if code, _, errOut := runSetRole("ya\n", "set-role", "master", "--dir", dir); code != 0 || pinnedRole(t, dir) != "master" {
 		t.Errorf("ya: code %d, stderr %q, role %q; want 0, master", code, errOut, pinnedRole(t, dir))
 	}
+}
+
+// downMySQLHost is a MySQL that is installed but not running.
+func stubMySQLDown(t *testing.T) {
+	t.Helper()
+	tmp := t.TempDir()
+	cnf := filepath.Join(tmp, "my.cnf")
+	h := mysql.NewHost(mysql.Layout{ConfigFile: cnf, ConfigFiles: []string{cnf}, Socket: filepath.Join(tmp, "mysql.sock")}, nil, nil, probe.RealSystem(), nil)
+	stubLayoutHost(t, func(config.Config) (mysql.Host, error) { return h, nil })
+	old := cliMySQLHost
+	cliMySQLHost = func(string) (mysql.Host, error) { return h, nil }
+	t.Cleanup(func() { cliMySQLHost = old })
+}
+
+// TestSetRoleMasterMySQLDownKeepsFileEvidence (re-review N-1): with MySQL
+// down the files are still read. A claimed lock keeps the P392d form; a
+// source pin is named (P411 when it greets) with MySQL's cause added; no
+// file evidence gives the unreadable form.
+func TestSetRoleMasterMySQLDownKeepsFileEvidence(t *testing.T) {
+	stubMySQLDown(t)
+	const cause = "MySQL tidak bisa dibuka: "
+	t.Run("claimed lock", func(t *testing.T) {
+		calls := stubProbe(t, true)
+		dir := roleDir(t, "unassigned")
+		writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt, CandidateUUID: testCandidate})
+		code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+		if want := askedScreen(t, "unassigned", fmt.Sprintf(testP394d, testCandidate)); code != 1 || out != want || *calls != 0 {
+			t.Errorf("code %d, stdout %q, stderr %q, probes %d; want 1 and the P392d form %q", code, out, errOut, *calls, want)
+		}
+	})
+	t.Run("source pin greeted", func(t *testing.T) {
+		stubProbe(t, true)
+		dir := roleDir(t, "replica")
+		code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+		if code != 1 || !strings.Contains(out, fmt.Sprintf(testP411, "10.0.0.1:3306")+"\n") ||
+			!strings.Contains(out, "Server ini bekas replika (sumber yang dipin 10.0.0.1:3306; "+cause) || !strings.HasSuffix(out, askText+cancelledText+"\n") {
+			t.Errorf("code %d, stdout %q, stderr %q; want P411, the pin named and MySQL's cause", code, out, errOut)
+		}
+	})
+	t.Run("record without a pin names no master", func(t *testing.T) {
+		calls := stubProbe(t, true)
+		dir := roleDir(t, "unassigned")
+		writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt})
+		_, out, _ := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+		if !strings.Contains(out, "Server ini bekas replika (dilepas dari replika 10.9.9.9:3306 pada 2026-12-01T10:00:00Z; "+cause) || strings.Contains(out, "masih menjawab") || *calls != 0 {
+			t.Errorf("stdout %q, probes %d; want the record named with MySQL's cause and no P411", out, *calls)
+		}
+	})
+	t.Run("no files", func(t *testing.T) {
+		stubProbe(t, true)
+		dir := roleDir(t, "unassigned")
+		_, out, _ := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+		if !strings.Contains(out, "\nAgent tidak bisa memastikan server ini bukan bekas replika ("+cause) {
+			t.Errorf("stdout %q; want the unreadable form", out)
+		}
+	})
 }
