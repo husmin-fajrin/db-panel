@@ -1506,9 +1506,18 @@ func (d *Driver) selfQuarantine(ctx context.Context, newSource, addr string, kee
 	markLast := !keepMarker
 	if !keepMarker && !flagsLocked(ctx, db) {
 		// Not read-only for every account: nothing to lift, so the marker
-		// goes first and the flags after it.
-		d.quarantineMarkNobody(ctx, db, "before the flags")
-		markLast = false
+		// goes first and the flags after it; unless a backup lock is
+		// visible, behind which the marker would wait its whole bound
+		// while new writes go on: the flags' lock statement is then queued
+		// at once and the marker comes after the pin (S4 there; the guard
+		// writes it once the backup lock is gone).
+		if id, account, held, _ := BackupLockHolder(ctx, db); held {
+			d.warn("backup lock held during the quarantine: the flags are locked first, the promote lock marker after them",
+				"holder", id, "account", account)
+		} else {
+			d.quarantineMarkNobody(ctx, db, "before the flags")
+			markLast = false
+		}
 	}
 	if err := d.persistReadOnlyBounded(ctx, db); err != nil {
 		return lock, err

@@ -116,6 +116,7 @@ func quarantineBehindQueue(t *testing.T, path string) {
 	if ro, sro := cmFlags(t, cm.admin); ro || sro {
 		t.Fatalf("setup: flags %v/%v, want a writable master", ro, sro)
 	}
+	execAll(t, cm.admin, "CREATE DATABASE IF NOT EXISTS probe", "CREATE TABLE IF NOT EXISTS probe.t (v INT)")
 	b := cm.holdBackup(t)
 	abandonedGrant(t, cm, time.Second)
 	q := startQuarantine(r)
@@ -123,14 +124,21 @@ func quarantineBehindQueue(t *testing.T, path string) {
 	type gaps struct{ gap, first time.Duration }
 	gapc := make(chan gaps, 1)
 	go func() { g, f, _ := lockStatementGap(t, cm.admin, stop); gapc <- gaps{g, f} }()
-	hold := 9 * time.Second // three bounds of 3 s
-	if path == "self" {
-		// The marker of the old master is written first on this path
-		// (a writable master, nothing to lift) and waits behind the queue
-		// for its own 10 s; the lock statement follows.
-		hold = 16 * time.Second
+	// Point 3a: on the self path too the lock statement is queued at once
+	// (the marker, which would wait behind the backup lock for its own
+	// 10 s, comes after the flags then): a new write from an application
+	// blocks within about a second.
+	time.Sleep(1500 * time.Millisecond)
+	app := untaggedRootDB(t, cm.inst)
+	pctx, pcancel := context.WithTimeout(context.Background(), time.Second)
+	_, perr := app.ExecContext(pctx, "INSERT INTO probe.t VALUES (1)") // DML: the backup lock alone does not hold it
+	pcancel()
+	t.Logf("a new write 1.5 s after the request: %v", perr)
+	if perr == nil {
+		t.Error("a new write went through 1.5 s after the quarantine was asked for: the lock statement was not queued")
 	}
-	time.Sleep(hold)
+	hold := 9 * time.Second // three bounds of 3 s
+	time.Sleep(hold - 2500*time.Millisecond)
 	if q.finished() {
 		t.Fatalf("mysql.quarantine (%s) answered while the lock was still queued: %+v", path, q.resp)
 	}
@@ -152,7 +160,7 @@ func quarantineBehindQueue(t *testing.T, path string) {
 	gap := g.gap
 	t.Logf("mysql.quarantine (%s) behind a backup lock and a queued GRANT: ok=%v err=%+v after %v; flags %s; longest stretch without a lock statement: %v; first lock statement after %v",
 		path, q.resp.OK, q.resp.Error, q.took.Round(time.Millisecond), cmFlagsStr(t, cm.admin), gap.Round(time.Millisecond), g.first.Round(time.Millisecond))
-	if path == "re" && g.first > time.Second {
+	if g.first > time.Second {
 		t.Errorf("the first lock statement came after %v, want at once", g.first)
 	}
 	if !q.resp.OK {
