@@ -690,3 +690,18 @@ func TestP425ActionSentenceByBlocker(t *testing.T) {
 		t.Fatalf("P426 without = %q", c)
 	}
 }
+
+// TestP426Sentences: the SQL sentence of P426 is always there; the agent
+// sentence only while a promote lock file stands.
+func TestP426Sentences(t *testing.T) {
+	bs := []blocker{{ID: 7, Account: "app@10.0.0.5", Verb: "UPDATE", State: stateRunning, killable: true}}
+	with, without := textPutBackCLI(bs, true), textPutBackCLI(bs, false)
+	for _, s := range []string{with, without} {
+		if !strings.Contains(s, textPutBackCLISQL) || !strings.Contains(s, "sambungan id 7 (app@10.0.0.5), UPDATE, berjalan") {
+			t.Errorf("P426 lacks the SQL sentence or the blocker: %s", s)
+		}
+	}
+	if !strings.Contains(with, textPutBackCLIAgent) || strings.Contains(without, textPutBackCLIAgent) {
+		t.Errorf("agent sentence: with a lock file %q, without %q", with, without)
+	}
+}

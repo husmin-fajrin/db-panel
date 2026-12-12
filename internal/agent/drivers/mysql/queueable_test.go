@@ -83,3 +83,92 @@ func TestQueueableStatementsOnlyThroughHelpers(t *testing.T) {
 		t.Fatal("no statement found: the scan reads nothing")
 	}
 }
+
+// liftSites is spec 6.10's Files table: each lift site and the helper it
+// must call (liftedWrite, or liftReadOnly/beginKind, whose hold ends in the
+// S5 put-back), and the guards' put-backs (S5 order).
+var liftSites = map[string][]string{
+	"drivers/mysql/promote_marker.go:markPromoteOpt":        {"liftedWrite"},
+	"drivers/mysql/promote_marker.go:clearOrphanMarkerRows": {"liftedWrite"},
+	"drivers/mysql/dump.go:dumpFrom":                        {"liftReadOnly"},
+	"drivers/mysql/clone.go:cloneFrom":                      {"liftReadOnly", "putBackS5", "markNobodyAtRebuildEnd"},
+	"drivers/mysql/databases.go:dropLocalDatabases":         {"liftedWrite"},
+	"drivers/mysql/users.go:createAccount":                  {"liftReadOnly"},
+	"drivers/mysql/configure.go:installClonePlugin":         {"liftReadOnly"},
+	"drivers/mysql/startlock_guard.go:releaseForPromote":    {"putBackS5"},
+	"drivers/mysql/quarantine.go:guardQuarantined":          {"relockS5"},
+	"drivers/mysql/promote_lock.go:ensureLocked":            {"relockWritesOn"},
+	"drivers/mysql/dump.go:liftReadOnly":                    {"beginKind"},
+	"drivers/mysql/lift.go:beginKind":                       {"beginEnv"},
+	"drivers/mysql/lift.go:finish":                          {"putBack"},
+	"drivers/mysql/lifted.go:liftedWriteHold":               {"beginEnv"},
+	"drivers/mysql/lifted.go:putBackS5":                     {"putBackRound"},
+	"drivers/mysql/lifted.go:LiftedCLI":                     {"liftedWrite"},
+	"cli_rootsql.go:runLifted":                              {"LiftedCLI"},
+	"drivers/mysql/dump.go:markNobodyRebuildOnce":           {"BackupLockHolder", "markPromoteFn"},
+	"drivers/mysql/quarantine.go:guardQuarantineMarker":     {"markNobodyQuarantined"},
+	"drivers/mysql/promote_lock.go:markNobodyUnderFlock":    {"markPromoteFn"},
+}
+
+// TestEveryLiftSiteUsesLiftedWrite: every lift site of the Files table,
+// releaseForPromote and the clone end call the helper (the helper's own
+// step order is TestLiftedWriteEveryBranch's; the statements only it may
+// send are TestQueueableStatementsOnlyThroughHelpers').
+func TestEveryLiftSiteUsesLiftedWrite(t *testing.T) {
+	root := "../.."
+	fset := token.NewFileSet()
+	calls := map[string]map[string]bool{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		af, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		for _, decl := range af.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Body == nil {
+				continue
+			}
+			key := rel + ":" + fd.Name.Name
+			set := map[string]bool{}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if c, ok := n.(*ast.CallExpr); ok {
+					switch f := c.Fun.(type) {
+					case *ast.Ident:
+						set[f.Name] = true
+					case *ast.SelectorExpr:
+						set[f.Sel.Name] = true
+					}
+				}
+				return true
+			})
+			calls[key] = set
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for site, want := range liftSites {
+		if want == nil {
+			continue
+		}
+		got, ok := calls[site]
+		if !ok {
+			t.Errorf("lift site %s is gone: update the table", site)
+			continue
+		}
+		for _, w := range want {
+			if !got[w] {
+				t.Errorf("%s does not call %s", site, w)
+			}
+		}
+	}
+}
