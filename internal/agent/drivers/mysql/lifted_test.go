@@ -394,6 +394,7 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 
 	t.Run("put-back first, then KILL QUERY every 100 ms; exclusions spared", func(t *testing.T) {
 		shortRounds(t)
+		maxPutBackRounds = 3 // a put-back that never lands fails the test, not hangs it
 		f := newLiftFake(true, true)
 		env, _ := liftEnvFake(t, f, placeOrdinary)
 		err := liftedWrite(ctx, env, liftLoad, func(context.Context, *sql.Conn) error {
@@ -526,7 +527,9 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 		env, _ := liftEnvFake(t, f, placeQuarantine)
 		env.background = false
 		liftedWrite(ctx, env, liftLoad, func(context.Context, *sql.Conn) error {
-			f.add(&fakeSess{id: 801, writer: true, blocks: true, user: "root", host: "localhost", info: "UPDATE big"})
+			// It waited on the backup lock, and is rolling back once killed:
+			// rolling back is what it is now.
+			f.add(&fakeSess{id: 801, writer: true, blocks: true, waitsBackup: true, user: "root", host: "localhost", info: "UPDATE big"})
 			f.add(&fakeSess{id: 802, holdsBackup: true, user: "backup", host: "10.0.0.9"})
 			return nil
 		})
@@ -537,6 +540,7 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 
 	t.Run("agent: answered after the first failed round, rounds go on holding the lock", func(t *testing.T) {
 		shortRounds(t)
+		maxPutBackRounds = 3 // a caller kept waiting fails the test, not hangs it
 		f := newLiftFake(true, true)
 		env, reports := liftEnvFake(t, f, placeQuarantine)
 		env.background = true
@@ -620,7 +624,7 @@ func TestNoKillWithoutPutBack(t *testing.T) {
 		f := newLiftFake(tc.ro, tc.sro)
 		env, _ := liftEnvFake(t, f, placeQuarantine)
 		err := liftedWrite(ctx, env, liftLoad, func(context.Context, *sql.Conn) error {
-			f.add(&fakeSess{id: 1100, writer: true, user: "root", host: "localhost", info: "UPDATE t", killable: true})
+			f.add(&fakeSess{id: 1100, writer: true, blocks: true, user: "root", host: "localhost", info: "UPDATE t", killable: true})
 			if tc.relock {
 				f.mu.Lock()
 				f.sro, f.ro = true, true
@@ -633,6 +637,9 @@ func TestNoKillWithoutPutBack(t *testing.T) {
 		}
 		if n := f.count("KILL"); n != 0 && !tc.relock {
 			t.Fatalf("%s: %d kills: %q", tc.name, n, f.stmts())
+		}
+		if !tc.relock && (f.ro != tc.ro || f.sro != tc.sro) {
+			t.Fatalf("%s: flags %v %v after the lift, want them as they were: %q", tc.name, f.ro, f.sro, f.stmts())
 		}
 	}
 }
