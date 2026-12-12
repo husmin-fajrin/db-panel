@@ -28,6 +28,9 @@ const (
 	openROStmt    = "SET PERSIST read_only = OFF"
 	lockSuperStmt = "SET PERSIST super_read_only = ON"
 	lockROStmt    = "SET PERSIST read_only = ON"
+	// lockROGlobalStmt is the quarantine guard's repair of read_only while
+	// a legitimate lift of super_read_only is open.
+	lockROGlobalStmt = "SET GLOBAL read_only = ON"
 )
 
 // OpenWrites: SET PERSIST super_read_only = OFF, then SET PERSIST

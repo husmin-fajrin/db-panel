@@ -374,60 +374,6 @@ func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, l
 	return writeMarker(ctx, conn, db, admin, name, waitMarker)
 }
 
-// writeMarker writes the marker name on every dbpanel_repl host row of
-// conn's server, each GRANT and REVOKE through boundedExec with wait, and
-// reads them back.
-func writeMarker(ctx context.Context, conn *sql.Conn, db *sql.DB, admin *adminSession, name string, wait time.Duration) error {
-	send := func(q, host, schema string, present bool) error {
-		return boundedExec(ctx, conn, admin, q, wait, markerSettle(db, host, schema, present))
-	}
-	hosts, err := accountHosts(ctx, conn, replUserName)
-	if err != nil {
-		return fmt.Errorf("baca baris akun %s: %w", replUserName, err)
-	}
-	if len(hosts) == 0 {
-		return errNoReplAccount{}
-	}
-	// GRANT first, REVOKE after: a failure between the two leaves two
-	// markers (unreadable, refused), never none (which reads as absent).
-	// GRANT of a name already present changes nothing.
-	for _, h := range hosts {
-		q := "GRANT SELECT ON " + quoteIdent(name) + ".* TO " + replAccount(h)
-		if err := send(q, h, name, true); err != nil {
-			return fmt.Errorf("tulis tanda kunci untuk %s@%s: %w", replUserName, h, err)
-		}
-	}
-	for _, h := range hosts {
-		lines, err := hostGrants(ctx, conn, h)
-		if err != nil {
-			return err
-		}
-		for _, old := range markerSchemas(lines) {
-			if old == name {
-				continue
-			}
-			if strings.HasPrefix(old, oddMarkerPrefix) {
-				return fmt.Errorf("hak %s@%s yang memuat dbp- tidak bisa dicabut otomatis: %q", replUserName, h, strings.TrimPrefix(old, oddMarkerPrefix))
-			}
-			q := "REVOKE ALL PRIVILEGES ON " + quoteIdent(old) + ".* FROM " + replAccount(h)
-			if err := send(q, h, old, false); err != nil {
-				return fmt.Errorf("cabut tanda kunci lama untuk %s@%s: %w", replUserName, h, err)
-			}
-		}
-	}
-	for _, h := range hosts {
-		lines, err := hostGrants(ctx, conn, h)
-		if err != nil {
-			return err
-		}
-		names := markerSchemas(lines)
-		if len(names) != 1 || names[0] != name {
-			return fmt.Errorf("tanda kunci pada %s@%s tidak sama dengan yang ditulis (terbaca %q)", replUserName, h, names)
-		}
-	}
-	return nil
-}
-
 // markerSettle reads, on a session of its own, whether the dbp- grant of
 // schema is now on host's row of the replication account (present) or gone:
 // what a GRANT or REVOKE that was ended just before it landed left. done is

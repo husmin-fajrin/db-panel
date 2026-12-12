@@ -153,8 +153,7 @@ var replicaStartDB = replicaStartMySQL{
 		return n > 0, err
 	},
 	exec: func(ctx context.Context, db *sql.DB, q string) error {
-		_, err := db.ExecContext(ctx, q)
-		return err
+		return boundedDBExec(ctx, db, q, waitSetting)
 	},
 	globalsLoad: func(ctx context.Context, db *sql.DB) (bool, error) {
 		var on bool

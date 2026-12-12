@@ -73,13 +73,13 @@ func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *l
 	}
 	// The host is validated (no quote, no colon) and the port an integer.
 	donor := p.Host + ":" + strconv.Itoa(p.Port)
-	if _, err := db.ExecContext(ctx, "SET GLOBAL clone_valid_donor_list = "+quoteString(donor)); err != nil {
+	if err := boundedDBExec(ctx, db, "SET GLOBAL clone_valid_donor_list = "+quoteString(donor), waitSetting); err != nil {
 		return res, fmt.Errorf("atur clone_valid_donor_list: %w", err)
 	}
 	// clone_ssl_ca is set on every clone, so a CA left by an earlier
 	// verified attempt does not apply to an unverified one. The path is
 	// validated (validateVerify) and absolute.
-	if _, err := db.ExecContext(ctx, "SET GLOBAL clone_ssl_ca = "+quoteString(cloneCA(p))); err != nil {
+	if err := boundedDBExec(ctx, db, "SET GLOBAL clone_ssl_ca = "+quoteString(cloneCA(p)), waitSetting); err != nil {
 		return res, fmt.Errorf("atur clone_ssl_ca: %w", err)
 	}
 

@@ -260,7 +260,7 @@ func (d *Driver) persistReadOnlyBounded(ctx context.Context, db *sql.DB) error {
 	}
 	defer discardConn(conn)
 	admin := d.adminOrNil(ctx)
-	for _, s := range []struct{ q, name string }{{"SET PERSIST read_only = ON", "read_only"}, {"SET PERSIST super_read_only = ON", "super_read_only"}} {
+	for _, s := range []struct{ q, name string }{{lockROStmt, "read_only"}, {lockSuperStmt, "super_read_only"}} {
 		for attempt := 1; ; attempt++ {
 			start := time.Now()
 			err := boundedExec(ctx, conn, admin, s.q, quarantineWait, flagSettle(admin, s.name, true))
@@ -352,7 +352,7 @@ func (d *Driver) leftDone() {
 }
 
 // quarantineStatements are the flag statements of a quarantine, in order.
-var quarantineStatements = []string{"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON"}
+var quarantineStatements = []string{lockROStmt, lockSuperStmt}
 
 // lockWaitEnded reports whether err is a statement that waited out its
 // bound: the server's lock wait timeout, or the client giving up on the
@@ -538,7 +538,11 @@ func (d *Driver) guardQuarantined(ctx context.Context, h Host, now time.Time) er
 			return nil
 		}
 		d.noteWritableAfterLoad()
-		if _, err := conn.ExecContext(ctx, "SET GLOBAL read_only = ON"); err != nil {
+		// Bounded (rule S): it can queue behind a MySQL lock. No writer is
+		// killed: the lift it repairs is a legitimate one.
+		admin := d.adminOrNil(ctx)
+		if err := boundedExec(ctx, conn, admin, lockROGlobalStmt, time.Duration(guardLockWaitTimeout)*time.Second,
+			flagSettle(admin, "read_only", true)); err != nil {
 			return fmt.Errorf("pasang lagi read_only selagi baca-saja dibuka: %w", err)
 		}
 		d.warn("quarantined server: read_only was off during a lift of read-only; put back on")

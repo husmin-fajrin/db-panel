@@ -215,7 +215,7 @@ func configure(ctx context.Context, h Host, p proto.ConfigureParams, keepServerI
 
 	// Values are constants and integers, never text from the request.
 	persist := func(name, value string) error {
-		if _, err := db.ExecContext(ctx, "SET PERSIST "+name+" = "+value); err != nil {
+		if err := boundedDBExec(ctx, db, "SET PERSIST "+name+" = "+value, waitSetting); err != nil {
 			return fmt.Errorf("SET PERSIST %s = %s: %w", name, value, err)
 		}
 		res.Applied = append(res.Applied, name+"="+value)
@@ -821,7 +821,7 @@ func setReadOnlyWith(ctx context.Context, h Host, on, checkSource bool, beforeLo
 	defer discardConn(conn)
 	admin := dbAdminOrNil(ctx, db)
 	defer admin.Close()
-	for _, s := range []struct{ q, name string }{{"SET PERSIST read_only = ON", "read_only"}, {"SET PERSIST super_read_only = ON", "super_read_only"}} {
+	for _, s := range []struct{ q, name string }{{lockROStmt, "read_only"}, {lockSuperStmt, "super_read_only"}} {
 		if err := boundedExec(ctx, conn, admin, s.q, waitLockWrites, flagSettle(admin, s.name, true)); err != nil {
 			return "", fmt.Errorf("%s: %w", s.q, err)
 		}

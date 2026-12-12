@@ -688,7 +688,11 @@ var siteWaits = map[string]string{
 	"cli_unlock_sign.go:OpenWrites":           "waitOpenWrites",
 	"promote_open.go:openExec":                "waitOpenWrites",
 	"promote_marker.go:markPromoteOpt":        "waitMarker waitMarkerLifted",
-	"promote_marker.go:writeMarker":           "wait",
+	"lifted.go:writeMarker":                   "wait",
+	"bounded.go:boundedDBExec":                "wait",
+	"clone.go:cloneFrom":                      "waitSetting",
+	"configure.go:configure":                  "waitSetting",
+	"replica_start.go:replicaStartDB":         "waitSetting",
 	"lifted.go:beginEnv":                      "liftWait",
 	"lifted.go:putBackSend":                   "waitPutBackV",
 	"bounded.go:relockWritesOn":               "wait",
@@ -717,7 +721,7 @@ func checkSiteWaits(t *testing.T) {
 	fset := token.NewFileSet()
 	names := map[string]bool{"LockWrites": true, "OpenWrites": true, "boundedExec": true, "boundedExecOn": true,
 		"lockWritesOn": true, "CLILockWrites": true, "CLIOpenWrites": true,
-		"relockWritesOn": true, "relockS5": true, "writeMarker": true}
+		"relockWritesOn": true, "relockS5": true, "writeMarker": true, "boundedDBExec": true}
 	seen := map[string]bool{}
 	for _, file := range files {
 		if strings.HasSuffix(file, "_test.go") {

@@ -31,7 +31,8 @@ const (
 	waitLockWrites    = 10 * time.Second
 	waitHoldCandidate = 20 * time.Second
 	waitOpenWrites    = 10 * time.Second
-	clientMargin      = 5 * time.Second // client context = wait + clientMargin
+	waitSetting       = 10 * time.Second // SET GLOBAL clone_*, SET PERSIST_ONLY, configure's SET PERSIST (Task 3c)
+	clientMargin      = 5 * time.Second  // client context = wait + clientMargin
 )
 
 // killConfirmEvery is how often KILL QUERY and the process list read are
@@ -562,4 +563,19 @@ func hostAdminOrNil(ctx context.Context, h Host) *adminSession {
 	}
 	a.db = db
 	return a
+}
+
+// boundedDBExec is boundedExec of q on a session of db of its own
+// (discarded afterwards), ended through an admin session of db when its
+// client gives up: for settings that can queue behind a MySQL lock (SET
+// GLOBAL clone_*, SET PERSIST_ONLY, configure's SET PERSIST).
+func boundedDBExec(ctx context.Context, db *sql.DB, q string, wait time.Duration) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("buka sambungan MySQL: %w", err)
+	}
+	defer discardConn(conn)
+	admin := dbAdminOrNil(ctx, db)
+	defer admin.Close()
+	return boundedExec(ctx, conn, admin, q, wait, nil)
 }
