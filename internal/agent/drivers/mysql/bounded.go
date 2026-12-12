@@ -581,3 +581,45 @@ func boundedDBExec(ctx context.Context, db *sql.DB, q string, wait time.Duration
 	defer admin.Close()
 	return boundedExec(ctx, conn, admin, q, wait, nil)
 }
+
+// leftLockQuery finds the quarantine lock statements the agent left queued
+// (leaveLockQueued): sessions tagged as the agent's whose statement is one
+// of the quarantine's flag statements, other than conn's own.
+const leftLockQuery = `SELECT t.PROCESSLIST_ID FROM performance_schema.threads t
+	JOIN performance_schema.session_connect_attrs a ON a.PROCESSLIST_ID = t.PROCESSLIST_ID
+	AND a.ATTR_NAME = 'program_name' AND a.ATTR_VALUE = ?
+	WHERE t.PROCESSLIST_INFO IN (?, ?) AND t.PROCESSLIST_ID <> CONNECTION_ID()`
+
+// endLeftLockStatements ends, before a deliberate opening, every quarantine
+// lock statement left queued, through admin (KILL QUERY, confirmed gone; on
+// conn when there is no admin session). What it cannot read or end is
+// logged: the opening goes on, and a statement that lands after it is the
+// safe direction (S3) the guard or the operator sees.
+func endLeftLockStatements(ctx context.Context, conn *sql.Conn, admin *adminSession) {
+	rows, err := conn.QueryContext(ctx, leftLockQuery, agentProgramName, lockROStmt, lockSuperStmt)
+	if err != nil {
+		boundedLog("left quarantine lock statements not readable before an opening", "err", err)
+		return
+	}
+	var ids []uint64
+	for rows.Next() {
+		var id uint64
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		var kerr error
+		if admin != nil {
+			var confirmed bool
+			confirmed, kerr = admin.stop(ctx, id)
+			if kerr == nil && !confirmed {
+				kerr = errors.New("not confirmed stopped")
+			}
+		} else {
+			_, kerr = conn.ExecContext(ctx, "KILL QUERY "+strconv.FormatUint(id, 10))
+		}
+		boundedLog("quarantine lock statement left queued ended before an opening", "connection", id, "err", kerr)
+	}
+}

@@ -48,6 +48,10 @@ const (
 // its bound on the server. An OpenWrites whose statement landed just before
 // the KILL counts as done.
 func OpenWrites(ctx context.Context, conn *sql.Conn, admin *adminSession, wait time.Duration) error {
+	// A quarantine lock statement left queued (leaveLockQueued) would land
+	// after this deliberate opening and lock the server again: it is ended
+	// first (point 3d).
+	endLeftLockStatements(ctx, conn, admin)
 	ex := flagExec(conn)
 	for _, s := range []struct {
 		q    string

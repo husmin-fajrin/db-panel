@@ -367,3 +367,39 @@ func TestQuarantineLeavesOneLockStatementWhenRequestEnds(t *testing.T) {
 	}
 	t.Logf("after the blocker: flags %s; threads %s", cmFlagsStr(t, cm.admin), cmProc(t, cm.admin))
 }
+
+// TestOpenWritesEndsLeftLockStatement (point 3d): a quarantine lock
+// statement left queued when its request ended would land after a later
+// deliberate opening (unlock-master, setReadOnly{off}, set-role master) and
+// lock the server again; OpenWrites ends it first, so the server stays
+// open once the queue goes.
+func TestOpenWritesEndsLeftLockStatement(t *testing.T) {
+	r, cm := queuedQuarantineRig(t, "re")
+	execAll(t, cm.admin, "CREATE DATABASE qd", "CREATE TABLE qd.t (id INT PRIMARY KEY, v INT)", "INSERT INTO qd.t VALUES (1, 0)")
+	w, _ := cmPin(t, rootDBOne(t, cm))
+	wdone := make(chan error, 1)
+	go func() {
+		_, err := w.ExecContext(context.Background(), "UPDATE qd.t SET v = SLEEP(15) WHERE id = 1")
+		wdone <- err
+	}()
+	time.Sleep(time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.quarantine", Params: mustJSON(t, quarantineParams)})
+	cancel()
+	time.Sleep(2 * time.Second)
+	t.Logf("quarantine request ended: ok=%v; threads: %s", resp.OK, cmProc(t, cm.admin))
+	if n := strings.Count(cmProc(t, cm.admin), "SET PERSIST read_only = ON"); n != 1 {
+		t.Fatalf("%d read_only statements left queued, want one: %s", n, cmProc(t, cm.admin))
+	}
+	octx, ocancel := context.WithTimeout(context.Background(), time.Minute)
+	defer ocancel()
+	if err := mysql.CLIOpenWrites(octx, rootDB(t, cm.inst)); err != nil {
+		t.Fatalf("OpenWrites: %v", err)
+	}
+	t.Logf("after OpenWrites: threads %s", cmProc(t, cm.admin))
+	<-wdone
+	time.Sleep(3 * time.Second)
+	if ro, sro := cmFlags(t, cm.admin); ro || sro {
+		t.Errorf("flags %v/%v after the queue went: the left lock statement landed after the opening", ro, sro)
+	}
+}
