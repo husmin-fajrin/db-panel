@@ -538,6 +538,13 @@ func assertNothingElse(t *testing.T, f *ldFake) {
 		case strings.HasPrefix(q, "SET PERSIST"), strings.HasPrefix(q, "SET SESSION lock_wait_timeout"),
 			strings.HasPrefix(q, "KILL "), // the bounded helper's end of a statement that failed
 			strings.HasPrefix(q, "SELECT"), strings.HasPrefix(q, "SHOW REPLICA STATUS"):
+		// The leftover-marker read that dumpFrom and cloneFrom make first
+		// (spec 6.4 I2, "nobody first"): two session settings that only
+		// shape how this connection prints, and SHOW GRANTS of the
+		// replication account. Nothing is written by it unless the marker
+		// is a leftover -u one, which a fake with no such grant never shows.
+		case q == "SET SESSION sql_quote_show_create=ON", q == "SET SESSION sql_mode=''",
+			strings.HasPrefix(q, "SHOW GRANTS FOR "):
 		default:
 			t.Errorf("a refused command sent %q", q)
 		}
