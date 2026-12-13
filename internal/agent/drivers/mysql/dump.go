@@ -201,7 +201,11 @@ func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams
 		if perr := hold.putBackNow(); perr != nil {
 			return res, perr // P425/P425a; the rounds go on (Mn-4)
 		}
-		if ferr := boundedDBExec(ctx, db, "FLUSH PRIVILEGES", waitSetting); ferr != nil {
+		// NO_WRITE_TO_BINLOG: the flush is this server's own statement, not
+		// part of the master's data. A plain FLUSH PRIVILEGES is written to
+		// the binary log with this server's own GTID, a transaction the
+		// master lacks (the load stream's flush ran with sql_log_bin=0).
+		if ferr := boundedDBExec(ctx, db, "FLUSH NO_WRITE_TO_BINLOG PRIVILEGES", waitSetting); ferr != nil {
 			return res, fmt.Errorf("memuat dump selesai dan read-only terpasang lagi, tetapi FLUSH PRIVILEGES gagal: %w", ferr)
 		}
 	}
