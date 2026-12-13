@@ -40,6 +40,19 @@ const textLeftoverRefusesOpenFmt = "server ini tidak dibuka: tanda kunci promote
 // file, because the lock file's flock was busy or a read failed. %v is why.
 const textFlockBusyForMarker = "server ini tidak dikunci dan tidak dijadikan replika karena tanda kunci promote di MySQL-nya atau berkas kunci promote belum bisa diperiksa (%v). Ulangi beberapa saat lagi; bila ini bertahan, lihat log agent"
 
+// textOpenUnchecked is P450 (not in the spec): an opening path could not
+// check the promote lock marker or lock file on a master that reads
+// read-only (or whose flags it could not read), and opened nothing. %v is why.
+const textOpenUncheckedFmt = "master ini tidak dibuka: tanda kunci promote atau berkas kunci promote di server ini belum bisa diperiksa (%v), jadi tidak ada yang dibuka. Ulangi beberapa saat lagi; bila ini bertahan, lihat log agent"
+
+// textMarkerLeftNoRetryFmt is P451 (not in the spec): P418 for a server
+// whose role has no guard round that retries, so the exit is the command.
+const textMarkerLeftNoRetryFmt = "tanda kunci promote lama masih ada di MySQL server ini (%v), jadi server ini tidak dikunci atau dijadikan replika. Di server dengan peran ini tidak ada yang menggantinya sendiri: ulangi perintah ini untuk mencoba menggantinya lagi. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent)"
+
+func textOpenUnchecked(err error) string { return fmt.Sprintf(textOpenUncheckedFmt, err) }
+
+func textMarkerLeftNoRetry(err error) string { return fmt.Sprintf(textMarkerLeftNoRetryFmt, err) }
+
 // errMarkerNotTried is the cause P418a shows before any round of the guard
 // has tried to replace the marker.
 var errMarkerNotTried = errors.New("belum diganti")
@@ -119,6 +132,39 @@ func (d *Driver) guardLeftoverMarker(ctx context.Context, h Host, now time.Time)
 	if now.Before(next) {
 		return
 	}
+	// A context of its own: a cancelled round never leaves a lift half done.
+	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markerBudget+markerStartTimeBudget)
+	defer cancel()
+	// Without the flock first: an honest marker (absent, nobody, the
+	// 62-character form) never makes this guard hold it, so root's
+	// lock-master and unlock-master never wait on a slow read here (R251).
+	octx, ocancel := context.WithTimeout(mctx, markerStartTimeBudget)
+	db, err := openAdmin(octx, h)
+	ocancel()
+	if err != nil {
+		// MySQL is down: the next round tries again.
+		return
+	}
+	defer db.Close()
+	rctx, rcancel := context.WithTimeout(mctx, markerStartTimeBudget)
+	m, err := readOwnMarkerFn(rctx, db)
+	rcancel()
+	if _, none := err.(errNoReplAccount); none {
+		err = nil
+		m = promoteMarker{}
+	}
+	if err != nil {
+		d.setMarkerLeftNext(now)
+		d.warnLimited("leftover marker: marker cannot be read", "err", err)
+		return
+	}
+	if m.Kind != markerLock || !m.Lease {
+		d.setMarkerLeftNext(now)
+		d.setMarkerLeft("")
+		return
+	}
+	// A -u marker: the decision is made under the flock (Mn-e, F11), tried
+	// and never waited for; a busy round does not count.
 	unlock, ok, err := d.pins.tryFlockLock()
 	if err != nil {
 		d.warnLimited("leftover marker: lock file flock cannot be tried", "err", err)
@@ -128,19 +174,8 @@ func (d *Driver) guardLeftoverMarker(ctx context.Context, h Host, now time.Time)
 		return
 	}
 	defer unlock()
-	// A context of its own: a cancelled round never leaves a lift half done.
-	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markerBudget+markerStartTimeBudget)
-	defer cancel()
-	db, err := openAdmin(mctx, h)
-	if err != nil {
-		// MySQL is down: the next round tries again.
-		return
-	}
-	defer db.Close()
 	left, ro, err := d.leftoverMarker(mctx, db)
-	d.markerLeftMu.Lock()
-	d.markerLeftNext = now.Add(leftoverMarkerEvery)
-	d.markerLeftMu.Unlock()
+	d.setMarkerLeftNext(now)
 	if err != nil {
 		d.warnLimited("leftover marker: marker or lock file cannot be read", "err", err)
 		return
@@ -178,6 +213,12 @@ func (d *Driver) writeNobodyForLeftover(ctx context.Context, db *sql.DB) error {
 		d.dropLease()
 	}
 	return nil
+}
+
+func (d *Driver) setMarkerLeftNext(now time.Time) {
+	d.markerLeftMu.Lock()
+	d.markerLeftNext = now.Add(leftoverMarkerEvery)
+	d.markerLeftMu.Unlock()
 }
 
 func (d *Driver) setMarkerLeft(cause string) {
@@ -218,13 +259,33 @@ func (d *Driver) leftoverCauseErr() error {
 // the lock file's flock. Whatever cannot be read leaves the path as it was
 // (it acts only on a -u marker).
 func (d *Driver) refuseLeftoverOpen(ctx context.Context, h Host) error {
+	unchecked := func(err error) error {
+		return &commands.ParamError{Msg: textOpenUnchecked(err)}
+	}
 	db, err := openAdmin(ctx, h)
 	if err != nil {
-		return nil
+		// Neither the marker nor the flags can be read: closed (I-2).
+		return unchecked(err)
 	}
 	defer db.Close()
 	left, ro, err := d.leftoverMarker(ctx, db)
-	if err != nil || !left || !ro {
+	if err != nil {
+		// Closed when M reads read-only or its flags cannot be read; a
+		// writable M is opened as it always was.
+		var fro, fsro bool
+		fctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
+		ferr := db.QueryRowContext(fctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&fro, &fsro)
+		cancel()
+		if ferr != nil || fro || fsro {
+			return unchecked(err)
+		}
+		return nil
+	}
+	if !left {
+		d.setMarkerLeft("")
+		return nil
+	}
+	if !ro {
 		return nil
 	}
 	return &commands.ParamError{Msg: textLeftoverRefusesOpen(d.leftoverCauseErr())}
@@ -273,7 +334,14 @@ func (d *Driver) nobodyBeforeLock(ctx context.Context, db *sql.DB) error {
 	rctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
 	m, err := readOwnMarkerFn(rctx, db)
 	cancel()
-	if err != nil || m.Kind != markerLock || !m.Lease {
+	if err == nil && (m.Kind != markerLock || !m.Lease) {
+		d.setMarkerLeft("")
+		return nil
+	}
+	if err != nil {
+		if _, none := err.(errNoReplAccount); none {
+			d.setMarkerLeft("")
+		}
 		return nil
 	}
 	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget+markerStartTimeBudget)
@@ -288,9 +356,15 @@ func (d *Driver) nobodyBeforeLock(ctx context.Context, db *sql.DB) error {
 		return &commands.ParamError{Msg: fmt.Sprintf(textFlockBusyForMarker, err)}
 	}
 	if !left {
+		d.setMarkerLeft("")
 		return nil
 	}
 	if err := d.writeNobodyForLeftover(mctx, db); err != nil {
+		if d.pins.Role() != roleMaster {
+			// No guard round retries on this role, and no status line is
+			// kept for it: the exit is the command (P451, R253).
+			return &commands.ParamError{Msg: textMarkerLeftNoRetry(err)}
+		}
 		d.setMarkerLeft(err.Error())
 		return &commands.ParamError{Msg: textMarkerLeft(err)}
 	}

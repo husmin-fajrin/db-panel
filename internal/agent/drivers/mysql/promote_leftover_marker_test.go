@@ -25,6 +25,8 @@ const (
 
 	// P418 and P418a, copied from spec section 9; %v is the cause.
 	wantP418  = "tanda kunci promote lama masih ada di MySQL server ini (%v); agent mencoba menggantinya setiap 30 detik. Selama itu server ini tidak dikunci lagi (mengunci dari panel dan sudo dbpanel agent lock-master ditolak). Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent)"
+	wantP451  = "tanda kunci promote lama masih ada di MySQL server ini (%v), jadi server ini tidak dikunci atau dijadikan replika. Di server dengan peran ini tidak ada yang menggantinya sendiri: ulangi perintah ini untuk mencoba menggantinya lagi. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent)"
+	wantP450  = "master ini tidak dibuka: tanda kunci promote atau berkas kunci promote di server ini belum bisa diperiksa (%v), jadi tidak ada yang dibuka. Ulangi beberapa saat lagi; bila ini bertahan, lihat log agent"
 	wantP418a = "server ini tidak dibuka: tanda kunci promote lama masih ada di MySQL server ini (%v), dan selama tanda itu ada, kandidat promote lama bisa menerima server ini sebagai master yang terkunci. Agent mencoba menggantinya setiap 30 detik. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent), atau jalankan di server ini sudo dbpanel agent unlock-master tanpa --ya: ia menawarkan jalan terakhir \"buka paksa\" dengan syaratnya"
 )
 
@@ -433,7 +435,9 @@ func TestLockPathsWriteNobodyFirst(t *testing.T) {
 	rig := newPinRig(t, h, dir)
 	s := newLeftSeam(t, leftoverU())
 	s.fail = -1
-	want := fmt.Sprintf(wantP418, s.failWith)
+	// The server is pinned replica: no guard round retries there, so the
+	// text is P451 and no status line is kept (fix round 1, I-3).
+	want := fmt.Sprintf(wantP451, s.failWith)
 	snap := proto.SnapshotParams{Host: "127.0.0.1", Port: 3306, User: "dump", Password: "pw"}
 	for _, tc := range []struct {
 		name, cmd string
@@ -447,13 +451,16 @@ func TestLockPathsWriteNobodyFirst(t *testing.T) {
 		before := len(s.writes())
 		resp := rig.dispatch(tc.cmd, tc.params)
 		if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, want) {
-			t.Errorf("%s = %+v; want a refusal holding P418 with the cause", tc.name, resp)
+			t.Errorf("%s = %+v; want a refusal holding P451 with the cause", tc.name, resp)
 		}
 		if got := s.writes()[before:]; len(got) != 1 || got[0] != mysql.NobodyMarker {
 			t.Errorf("%s: writes = %q, want one dbp-nobody first", tc.name, got)
 		}
 	}
 	wantNoFlagWrite(t, f)
+	if got := rig.d.LeftoverStatus(true, true); got != "" {
+		t.Errorf("status after a refusal on a replica = %q, want none", got)
+	}
 	// With nobody written (the cause gone), the same call goes on and the
 	// first thing it does is not a refusal of this rule.
 	s.mu.Lock()

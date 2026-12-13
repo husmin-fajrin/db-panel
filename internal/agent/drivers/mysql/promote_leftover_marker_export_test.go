@@ -15,6 +15,8 @@ const LeftoverMarkerEvery = leftoverMarkerEvery
 var (
 	TextMarkerLeft          = textMarkerLeft
 	TextLeftoverRefusesOpen = textLeftoverRefusesOpen
+	TextOpenUnchecked       = textOpenUnchecked
+	TextMarkerLeftNoRetry   = textMarkerLeftNoRetry
 )
 
 func (d *Driver) GuardLeftoverMarker(ctx context.Context, h Host, now time.Time) {
@@ -59,3 +61,6 @@ func SetBackupHolderRead(f func(ctx context.Context, q rowQuerier) (id uint64, a
 
 // RowQuerier is the reader S4's holder read takes.
 type RowQuerier = rowQuerier
+
+// SetMarkerLeft sets the cause the status and the opening refusals quote.
+func (d *Driver) SetMarkerLeft(cause string) { d.setMarkerLeft(cause) }

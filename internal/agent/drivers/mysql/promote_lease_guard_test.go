@@ -35,6 +35,8 @@ type lgFake struct {
 	ownsErr  error
 	ownsNull bool
 	ro, sro  bool
+	// flagsErr fails the read of both flags.
+	flagsErr error
 	// onRelease runs (without the lock) when a RELEASE_LOCK arrives.
 	onRelease func()
 }
@@ -183,6 +185,9 @@ func (c *lgConn) QueryContext(_ context.Context, q string, args []driver.NamedVa
 		return &fakeRows{cols: []string{"u", "h"}, rows: [][]driver.Value{{a[0], a[1]}}}, nil
 	case q == "SELECT @@global.read_only, @@global.super_read_only":
 		defer f.mu.Unlock()
+		if f.flagsErr != nil {
+			return nil, f.flagsErr
+		}
 		b := func(v bool) int64 {
 			if v {
 				return 1
