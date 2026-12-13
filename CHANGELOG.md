@@ -148,6 +148,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.116 | 5b-3d tugas 7 | Agent: bahan dasar klaim kandidat dan kunci sewa master lama (bentuk tanda kunci baru, sesi sewa, sesi klaim); belum dipakai, perilaku dan teks tidak berubah |
 | 0.2.117 | 8 | Kandidat mengklaim master lama sebelum membuka tulisan: klaim, tunggu kunci sewa bebas, baca terakhir, periksa ulang dua kali, baru buka; pesan setelah kunci sewa bebas tidak lagi menjanjikan pembukaan dari panel |
 | 0.2.118 | 9 | Sisi master lama (belum aktif): kolom klaim di berkas kunci, penjaga kunci sewa, dan aturan urutan pembukaan; master yang sudah terbuka tidak pernah dikunci ulang atau dicatat terkunci |
+| 0.2.119 | 10 | Tanda kunci promote yang tertinggal tanpa berkas kunci dibersihkan otomatis tiap 30 detik; selama tanda itu ada master tidak dibuka; tanda yang tidak terbaca tidak pernah dianggap tidak ada, dan pesannya menyebut perintah root sebagai jalan keluar |
 
 ## 0.2.0 dan sebelumnya
 
