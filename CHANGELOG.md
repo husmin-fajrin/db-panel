@@ -150,6 +150,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.118 | 9 | Sisi master lama (belum aktif): kolom klaim di berkas kunci, penjaga kunci sewa, dan aturan urutan pembukaan; master yang sudah terbuka tidak pernah dikunci ulang atau dicatat terkunci |
 | 0.2.119 | 10 | Tanda kunci promote yang tertinggal tanpa berkas kunci dibersihkan otomatis tiap 30 detik; selama tanda itu ada master tidak dibuka; tanda yang tidak terbaca tidak pernah dianggap tidak ada, dan pesannya menyebut perintah root sebagai jalan keluar |
 | 0.2.120 | 11 | Perintah root unlock-master di master: tanda kunci diganti dulu, klaim kandidat harus bebas, baru dibuka; jalan terakhir dengan mengetik buka paksa; di server bukan master hanya berkas kunci yang dihapus dan MySQL tidak disentuh |
+| 0.2.121 | 12 | Promote ditolak sejak awal bila replika terdaftar menjawab tetapi menolak login (AG2-5); replika dikenali lewat alamat yang dihubungi, bukan nama; pesan terpisah bila replika itu masih tersambung |
 
 ## 0.2.0 dan sebelumnya
 
