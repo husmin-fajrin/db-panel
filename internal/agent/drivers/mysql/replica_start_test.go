@@ -464,12 +464,18 @@ type lazyHost struct {
 	mysql.Host
 	opened *atomic.Int32
 	down   bool
+	// scripted answers Open from the embedded Host (an ldHost): MySQL reads
+	// answer as that scripted server does instead of failing.
+	scripted bool
 }
 
-func (h lazyHost) Open(context.Context) (*sql.DB, error) {
+func (h lazyHost) Open(ctx context.Context) (*sql.DB, error) {
 	h.opened.Add(1)
 	if h.down {
 		return nil, errors.New("MySQL down (test)")
+	}
+	if h.scripted {
+		return h.Host.Open(ctx)
 	}
 	return sql.Open("mysql", "u@unix(/nonexistent/mysql.sock)/")
 }

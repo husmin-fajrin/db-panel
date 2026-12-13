@@ -179,6 +179,7 @@ func TestHeldRefusesEveryReplicationStart(t *testing.T) {
 // unreadable promote record P108 as today.
 func TestStartReplicaOnHeldGoesToProofNotP107(t *testing.T) {
 	r := newHoldRig(t, "replica")
+	r.lockedMySQL()
 	r.start()
 	r.marker()
 	r.writeHold()
@@ -374,6 +375,7 @@ func TestHeldExitNamedByTextsWorks(t *testing.T) {
 	}
 	t.Run("no promote record", func(t *testing.T) {
 		r := newHoldRig(t, "replica")
+		r.lockedMySQL()
 		r.start()
 		r.writeHold()
 		for cmd, params := range loads {
@@ -388,6 +390,7 @@ func TestHeldExitNamedByTextsWorks(t *testing.T) {
 	})
 	t.Run("promote record", func(t *testing.T) {
 		r := newHoldRig(t, "replica")
+		r.lockedMySQL()
 		r.start()
 		r.marker()
 		r.writeHold()

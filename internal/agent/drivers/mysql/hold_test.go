@@ -236,6 +236,18 @@ func newHoldRig(t *testing.T, role string) *holdRig {
 	return &holdRig{t: t, dir: dir, p: mustPins(t, dir), fake: fake, h: lazyHost{opened: &atomic.Int32{}}, logs: &syncBuffer{}}
 }
 
+// lockedMySQL makes the host answer the agent's own reads of the read-only
+// flags as a held replica does: ON/ON, stored ON/ON. The load rule (spec
+// 5.2a) reads them before a held mysql.startReplica reaches the proof, so a
+// test that wants the proof to answer needs a MySQL that can be read. The
+// proof's own reads still go to the ReplicaStartFake.
+func (r *holdRig) lockedMySQL() {
+	r.t.Helper()
+	lh := newLdFake(true, true, "ON", "ON").host(r.t)
+	lh.setOptions(r.t)
+	r.h.Host, r.h.scripted = lh, true
+}
+
 // start runs Register: the hold the agent finds when it starts.
 func (r *holdRig) start() {
 	r.t.Helper()
