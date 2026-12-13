@@ -661,6 +661,15 @@ type copyRig struct {
 
 func newCopyRig(t *testing.T, h mysql.Host, copy func(j *jobs.Job) (proto.SnapshotResult, error)) *copyRig {
 	t.Helper()
+	if h == nil {
+		// The load rule (spec 5.2a) reads the read-only flags before a copy
+		// starts: a quarantined server answers locked, ON/ON as stored too,
+		// so the rule sends nothing and these tests keep what they prove
+		// about the approval.
+		lh := newLdFake(true, true, "ON", "ON").host(t)
+		lh.setOptions(t)
+		h = lh
+	}
 	dir := pinDir(t, "quarantined", strictSource)
 	ev := &jobEvents{done: make(chan proto.JobDone, 4)}
 	runner := jobs.NewRunner(ev, slog.New(slog.DiscardHandler))
