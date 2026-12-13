@@ -730,6 +730,9 @@ func (p *Pins) WriteLockIfNoneMarked(l PromoteLock, mark func(*PromoteLock) (und
 
 // writeLockFile writes l to the lock file; the caller holds LockFlockFile.
 func (p *Pins) writeLockFile(l PromoteLock) error {
+	if err := lockWriteHook(!l.OpenedAt.IsZero(), !l.OpenDone.IsZero()); err != nil {
+		return err
+	}
 	var at []lockPeerJSON
 	for _, k := range slices.Sorted(maps.Keys(l.ReadableAt)) {
 		at = append(at, lockPeerJSON{Key: k, Addr: l.ReadableAt[k]})
@@ -869,6 +872,9 @@ func (p *Pins) ClearLock() error {
 // removeLockFile removes the promote lock file; the caller holds
 // LockFlockFile. None is not an error.
 func (p *Pins) removeLockFile() error {
+	if err := lockRemoveHook(); err != nil {
+		return err
+	}
 	if err := os.Remove(p.path(LockFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("hapus %s: %w", p.path(LockFile), err)
 	}

@@ -774,7 +774,10 @@ func candidateLock() mysql.PromoteLock {
 func TestUnlockMasterAsksUnderCandidateLock(t *testing.T) {
 	f := newUnlockFixture(t)
 	l := candidateLock()
-	question := fmt.Sprintf(unlockC9, l.Candidate, l.Deadline.Local().Format(time.RFC3339))
+	// candidateLock() is a lock of an older agent: P404 comes before the question.
+	setVar(t, &cliSeenPath, filepath.Join(t.TempDir(), "replicas-seen"))
+	question := wantP404Text("tidak diketahui", wantP404OldAgent, l.Candidate, "tidak ada") + "\n" +
+		fmt.Sprintf(unlockC9, l.Candidate, l.Deadline.Local().Format(time.RFC3339))
 
 	for _, input := range []string{"y\n", "tidak\n", "\n", "", "ya tentu\n"} {
 		dir, _ := f.server("master", l)
@@ -3308,8 +3311,10 @@ func pinnedWithLock(t *testing.T, role string, l mysql.PromoteLock) (string, *my
 // question is refused and keeps the file; --ya removes it without asking,
 // saying P176, then P175.
 func TestUnlockMasterOnNonMasterRemovesCandidateLockOnly(t *testing.T) {
-	noMySQL(t)
-	l := candidateLock()
+	// The strict path reads MySQL (nobody first, the claim): a fake session
+	// that finds the lock unclaimed, so the questions are P174 and P175 alone.
+	useFakeSession(t)
+	l := claimRuleLock()
 	deadline := l.Deadline.Local().Format(time.RFC3339)
 	for _, role := range []string{"replica", "quarantined", "unassigned"} {
 		question := fmt.Sprintf(unlockP174, role, l.Candidate, deadline)

@@ -1230,7 +1230,7 @@ func writeMarker(ctx context.Context, conn *sql.Conn, db *sql.DB, admin *adminSe
 				continue
 			}
 			if strings.HasPrefix(old, oddMarkerPrefix) {
-				return fmt.Errorf("hak %s@%s yang memuat dbp- tidak bisa dicabut otomatis: %q", replUserName, h, strings.TrimPrefix(old, oddMarkerPrefix))
+				return &oddGrantError{host: h, line: strings.TrimPrefix(old, oddMarkerPrefix)}
 			}
 			q := "REVOKE ALL PRIVILEGES ON " + quoteIdent(old) + ".* FROM " + replAccount(h)
 			if err := send(q, h, old, false); err != nil {

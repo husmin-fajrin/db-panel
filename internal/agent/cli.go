@@ -1328,7 +1328,7 @@ func parseUnlockMasterArgs(args []string, stderr io.Writer) (dir string, yes, ok
 // or quarantined server is never made writable by it. On a server pinned
 // replica, quarantined or unassigned that holds a candidate's lock left
 // from when it was a master, it only removes that lock file, after asking
-// (unlockStaleCandidateLock, R113); so it does with a lock-master lock on a
+// (unlockCandidateLock, R113); so it does with a lock-master lock on a
 // server pinned replica or quarantined (unlockCLILockElsewhere, M1).
 //
 // Under a promote lock with a candidate it asks first (C9; --ya skips the
@@ -1357,11 +1357,21 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 	role, perr := p.RoleErr()
 	l, locked, lerr := p.ReadLock()
 	cliLocked := perr == nil && role == "unassigned" && lerr == nil && locked && l.Candidate == mysql.CLILockCandidate
-	if perr == nil && role != "master" && lerr == nil && locked && l.Candidate != mysql.CLILockCandidate {
-		return unlockStaleCandidateLock(p, role, l, yes, in, stdout, stderr)
+	if perr == nil && lerr == nil && locked && l.Candidate != mysql.CLILockCandidate {
+		// A candidate's lock, whatever the role (spec 6.4): its claim is read
+		// first, dbp-nobody goes first and the claim must be free
+		// (unlockCandidateLock, cli_unlock_claimed.go).
+		return unlockCandidateLock(p, role, l, yes, rd, stdout, stderr)
 	}
 	if perr == nil && (role == "replica" || role == "quarantined") && lerr == nil && locked && l.Candidate == mysql.CLILockCandidate {
 		return unlockCLILockElsewhere(p, role, l, yes, in, stdout, stderr)
+	}
+	if perr == nil && role == "master" && lerr == nil && !locked {
+		// No lock file: a marker of the -u form, or one that cannot be read,
+		// is replaced before anything opens (spec 6.4 item 3, task 10 carry).
+		if code, handled := unlockNoLockFile(p, yes, rd, stdout, stderr); handled {
+			return code
+		}
 	}
 	if role != "master" && !cliLocked {
 		switch {
@@ -1395,35 +1405,6 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 				return 1
 			}
 			if _, _, err := p.ReadLock(); err == nil {
-				fmt.Fprintln(stderr, unlockMasterLockChanged)
-				return 1
-			}
-		}
-	} else if locked && l.Candidate != mysql.CLILockCandidate {
-		if yes {
-			// Say what this bypasses (SA-11): the guard's reads of the
-			// candidate and of the replicas the lock lists.
-			fmt.Fprintf(stderr, "Perhatian: kunci promosi untuk kandidat %s (tenggat %s) dibuka tanpa memeriksa kandidat itu", l.Candidate,
-				l.Deadline.Local().Format(time.RFC3339))
-			if len(l.Readable) > 0 {
-				fmt.Fprintf(stderr, " atau replika %s", strings.Join(l.Readable, ", "))
-			}
-			fmt.Fprintln(stderr, "; bila salah satunya sudah menjadi master, kini ada dua master yang bisa ditulis.")
-		} else {
-			fmt.Fprintf(stdout, unlockMasterAsk, l.Candidate, l.Deadline.Local().Format(time.RFC3339))
-			line, _ := rd.ReadString('\n')
-			if strings.TrimSpace(line) != "ya" {
-				fmt.Fprintln(stdout, unlockMasterCancelled)
-				return 1
-			}
-			// The panel may have removed, replaced or re-armed the lock,
-			// or changed the role, while root read the question: nothing
-			// opens on what was shown unless it is still what is on disk.
-			if now, err := p.RoleErr(); err != nil || now != role {
-				fmt.Fprintln(stderr, setRoleChanged)
-				return 1
-			}
-			if now, ok, err := p.ReadLock(); err != nil || !ok || now.Candidate != l.Candidate || !now.Deadline.Equal(l.Deadline) {
 				fmt.Fprintln(stderr, unlockMasterLockChanged)
 				return 1
 			}
@@ -1568,46 +1549,6 @@ func unlockLockSame(p *mysql.Pins, l mysql.PromoteLock, locked bool, lerr error)
 		return true
 	}
 	return now.Candidate == l.Candidate && now.Deadline.Equal(l.Deadline)
-}
-
-// unlockStaleCandidateLock is unlock-master on a server pinned role
-// (replica, quarantined or unassigned) holding l, a candidate's promote
-// lock left from when it was a master (R113): it asks P174 (--ya skips the
-// question and says P176 once the lock is gone), reads the role and the
-// lock again as under C9, and removes the lock file under its flock only
-// while it is still l. No MySQL connection is opened: the server stays as
-// its role and the guard keep it.
-func unlockStaleCandidateLock(p *mysql.Pins, role string, l mysql.PromoteLock, yes bool, in io.Reader, stdout, stderr io.Writer) int {
-	deadline := l.Deadline.Local().Format(time.RFC3339)
-	if !yes {
-		fmt.Fprintf(stdout, unlockStaleLockAsk, role, l.Candidate, deadline)
-		line, _ := bufio.NewReader(in).ReadString('\n')
-		if strings.TrimSpace(line) != "ya" {
-			fmt.Fprintln(stdout, unlockMasterCancelled)
-			return 1
-		}
-		// Nothing is removed on what was shown unless the role is the same.
-		if now, err := p.RoleErr(); err != nil || now != role {
-			fmt.Fprintln(stderr, setRoleChanged)
-			return 1
-		}
-	}
-	// The lock is read again under its flock and removed only while it is
-	// still the one shown (or, with --ya, read): another is a changed lock.
-	removed, err := p.ClearCandidateLockOf(l)
-	if err != nil {
-		fmt.Fprintf(stderr, unlockStaleLockFailed+"\n", err)
-		return 1
-	}
-	if !removed {
-		fmt.Fprintln(stderr, unlockMasterLockChanged)
-		return 1
-	}
-	if yes {
-		fmt.Fprintf(stderr, unlockStaleLockYa+"\n", l.Candidate, deadline, role)
-	}
-	fmt.Fprintln(stdout, unlockStaleLockDone)
-	return 0
 }
 
 // unlockCLILockElsewhere is unlock-master on a server pinned role (replica

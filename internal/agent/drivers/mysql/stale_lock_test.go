@@ -246,8 +246,10 @@ func TestQuarantineLockRemovalFailureEndsAtP177(t *testing.T) {
 	seams := agent.CLISeams{LayoutHost: func(config.Config) (mysql.Host, error) { return r.inst.Host(), nil }}
 	code := agent.RunCLIWith([]string{"unlock-master", "--dir", r.dir}, strings.NewReader("ya\n"), &stdout, &stderr, seams)
 	want := fmt.Sprintf(p174, "quarantined", l.Candidate, l.Deadline.Local().Format(time.RFC3339)) + p175 + "\n"
-	if code != 0 || stdout.String() != want || stderr.String() != "" {
-		t.Fatalf("unlock-master = %d, stdout %q, stderr %q; want 0, P174 then P175", code, stdout.String(), stderr.String())
+	// A lock of an older agent is claimed by doubt: P404 comes first (5b-3d).
+	if code != 0 || !strings.HasPrefix(stdout.String(), "Kandidat promote dengan server_uuid tidak diketahui mungkin sudah membuka tulis (kunci dipasang agent versi lama).") ||
+		!strings.HasSuffix(stdout.String(), "\n"+want) || stderr.String() != "" {
+		t.Fatalf("unlock-master = %d, stdout %q, stderr %q; want 0, P404, P174 then P175", code, stdout.String(), stderr.String())
 	}
 	if got := pinFile(t, r.dir, mysql.LockFile); got != "" {
 		t.Errorf("lock file after unlock-master = %q, want gone", got)
@@ -319,7 +321,7 @@ func TestOldMasterRelockedAfterRoleRoundTrip(t *testing.T) {
 			code := agent.RunCLIWith([]string{"unlock-master", "--dir", r.dir}, strings.NewReader("tidak\n"), &stdout, &stderr,
 				agent.CLISeams{LayoutHost: func(config.Config) (mysql.Host, error) { return r.inst.Host(), nil }})
 			c9 := fmt.Sprintf("Server ini dikunci untuk promote kandidat %s (tenggat %s).", l.Candidate, l.Deadline.Local().Format(time.RFC3339))
-			if code != 1 || !strings.HasPrefix(stdout.String(), c9) || !strings.HasSuffix(stdout.String(), "Dibatalkan; kunci tidak dibuka.\n") {
+			if code != 1 || !strings.Contains(stdout.String(), c9) || !strings.HasSuffix(stdout.String(), "Dibatalkan; kunci tidak dibuka.\n") {
 				t.Errorf("unlock-master = %d, stdout %q, stderr %q; want C9 for %s, then cancelled", code, stdout.String(), stderr.String(), l.Candidate)
 			}
 			r.wantLocked("after the cancelled unlock-master")

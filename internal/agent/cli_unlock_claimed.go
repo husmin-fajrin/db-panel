@@ -1,0 +1,1047 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+)
+
+// Root's unlock-master on a candidate's promote lock, in any role (spec 6.4,
+// "CLI unlock-master dengan kunci kandidat", items 1 to 6). The CLI is another
+// process and holds no lease session, so it judges the lease from outside
+// (mysql.ReadClaimState) and takes the lock file's flock itself.
+//
+//  1. The unlock sign (R213), then the flock, then the state is read. A
+//     claimed lock gets Claimed in its file, the flock is let go, P404 is
+//     printed and the question asked: never a question under the flock.
+//  2. After "ya": the sign, the flock again and held to the end of item 5, the
+//     lock read again (changed: the existing text, exit 1).
+//  3. dbp-nobody first (P413 on failure, P426 where the put-back did not land).
+//  4. The claim must be free within 30 s (P414).
+//  5. The opening order of spec 6.4 on a master, or the lock file removed on
+//     another role (a claimed lock first writes E2: P392d, P419).
+//  6. Without --ya, a failure of 3 or 4 is followed by P417 and the last
+//     resort, typed "buka paksa": the flock again, the lock read again, the
+//     claim fence (the claim free is taken on the opening connection, held
+//     by the same connection P417 showed is accepted, any other stops), then
+//     item 5 without nobody.
+//
+// The MySQL side is behind unlockSession so that the order can be shown
+// without a server (cli_unlock_claimed_test.go); realUnlockSession is the
+// one on a real pool.
+
+const forceOpenAnswer = "buka paksa"
+
+// unlockSessionFor bounds one phase of the command that talks to MySQL: the
+// claim wait alone takes up to 30 s.
+var unlockSessionFor = 5 * time.Minute
+
+// unlockClaimWait is how long item 4 waits for the claim.
+var unlockClaimWait = 30 * time.Second
+
+// crashCode is what the command returns when a test's crash hook stopped it
+// at a point of the opening order (what a killed process would leave behind).
+const crashCode = 137
+
+// unlockStepHook runs at the points of the opening order ("after-nobody",
+// "after-claim", "after-openedat", "after-openwrites", "after-opendone",
+// "after-remove"); true makes the command stop there as a crash would.
+// Nothing sets it in the agent.
+var unlockStepHook = func(point string) bool { return false }
+
+// SetUnlockCrashHook sets unlockStepHook and returns what undoes it. It is for
+// tests of other packages that cut root's unlock-master at a point of the
+// opening order and then run the agent's guard.
+func SetUnlockCrashHook(f func(point string) bool) (restore func()) {
+	old := unlockStepHook
+	unlockStepHook = f
+	return func() { unlockStepHook = old }
+}
+
+// holderInfo is one MySQL session named in a text.
+type holderInfo struct {
+	ID      uint64
+	Account string
+}
+
+// nobodyFailure is why dbp-nobody could not be written (item 3).
+type nobodyFailure struct {
+	Cause error
+	// PutBack is P426's text when the put-back did not land.
+	PutBack string
+	// Timeout is a lock wait timeout (1205).
+	Timeout bool
+	// Backup is the backup lock's holder when one is in view.
+	Backup *holderInfo
+	// OddSchema is the schema of a dbp- grant the marker step cannot revoke
+	// (database level); OddObject is the object when it is not that.
+	OddSchema, OddObject string
+}
+
+// markerState is what the CLI read of the marker of a master with no lock
+// file.
+type markerState struct {
+	Leftover bool   // a -u marker stands
+	UUID     string // its candidate's server_uuid
+	Err      error  // the marker could not be read
+}
+
+// unlockClaim is the claim held by the CLI's opening connection.
+type unlockClaim interface{ Release() }
+
+// unlockSession is what the flow needs of MySQL.
+type unlockSession interface {
+	// ClaimState reads l's state from outside (doubt means claimed).
+	ClaimState(ctx context.Context, l mysql.PromoteLock) (mysql.ClaimState, error)
+	// NobodyFirst writes dbp-nobody (the backup lock read first); nil is
+	// written, or no account to hold one.
+	NobodyFirst(ctx context.Context) *nobodyFailure
+	// NobodyWritten reads the marker again: dbp-nobody, or no account.
+	NobodyWritten(ctx context.Context) (bool, error)
+	ClaimHolder(ctx context.Context) (h holderInfo, held bool, err error)
+	BackupHolder(ctx context.Context) (h holderInfo, held bool, err error)
+	// WaitClaimFree waits for the claim; not free names who still holds it.
+	WaitClaimFree(ctx context.Context, wait time.Duration) (h holderInfo, free bool, err error)
+	// TakeClaim is GET_LOCK(claim, 0) on the opening connection.
+	TakeClaim(ctx context.Context) (c unlockClaim, taken bool, err error)
+	// OpenWrites opens on the opening connection (the claim's, when held).
+	OpenWrites(ctx context.Context, c unlockClaim) error
+	LockWrites(ctx context.Context) error
+	Flags(ctx context.Context) (ro, sro bool, err error)
+	Marker(ctx context.Context) markerState
+	// MarkerStep is the marker step after an opening (unlockMarkerStep).
+	MarkerStep(ctx context.Context) error
+	Close()
+}
+
+// openUnlockSession opens the MySQL of the agent in p's directory; sign, when
+// held, is the opening connection. Tests replace it.
+var openUnlockSession = func(p *mysql.Pins, sign *mysql.CLIUnlockSign) (unlockSession, error) {
+	h, err := cliMySQLHost(p.Dir())
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cliDBTimeout)
+	defer cancel()
+	db, err := h.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return newRealUnlockSession(db, p, sign), nil
+}
+
+// ---- the real session ----
+
+type realUnlockSession struct {
+	db   *sql.DB
+	p    *mysql.Pins
+	sign *mysql.CLIUnlockSign
+}
+
+func newRealUnlockSession(db *sql.DB, p *mysql.Pins, sign *mysql.CLIUnlockSign) *realUnlockSession {
+	return &realUnlockSession{db: db, p: p, sign: sign}
+}
+
+func (s *realUnlockSession) ClaimState(ctx context.Context, l mysql.PromoteLock) (mysql.ClaimState, error) {
+	return mysql.ReadClaimState(ctx, s.db, s.p, l)
+}
+
+func (s *realUnlockSession) NobodyFirst(ctx context.Context) *nobodyFailure {
+	err := mysql.NobodyFirstCLI(ctx, s.db, s.p, cliLiftLock)
+	if err == nil {
+		return nil
+	}
+	nf := &nobodyFailure{Cause: err}
+	if text, ok := mysql.IsPutBackPending(err); ok {
+		nf.PutBack = text
+	}
+	if id, acct, ok := mysql.BackupHeldBy(err); ok {
+		nf.Backup = &holderInfo{ID: id, Account: acct}
+		nf.Cause = errors.New("kunci backup MySQL sedang dipegang")
+	}
+	nf.Timeout = mysql.IsLockWaitTimeout(err)
+	if obj, ok := mysql.OddGrantObject(err); ok {
+		if name, ok := strings.CutPrefix(obj, "`"); ok {
+			if name, ok = strings.CutSuffix(name, "`.*"); ok && !strings.ContainsAny(name, "`") {
+				nf.OddSchema = name
+			}
+		}
+		if nf.OddSchema == "" {
+			nf.OddObject = obj
+		}
+	}
+	// A holder in view after the failure belongs in the text (P413).
+	if nf.Backup == nil && nf.PutBack == "" {
+		bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if id, acct, ok, _ := mysql.BackupLockHolder(bctx, s.db); ok {
+			if acct == "" {
+				acct = "tidak terbaca"
+			}
+			nf.Backup = &holderInfo{ID: id, Account: acct}
+		}
+		cancel()
+	}
+	return nf
+}
+
+func (s *realUnlockSession) NobodyWritten(ctx context.Context) (bool, error) {
+	return mysql.NobodyIsWritten(ctx, s.db)
+}
+
+func (s *realUnlockSession) ClaimHolder(ctx context.Context) (holderInfo, bool, error) {
+	id, acct, held, err := mysql.ClaimHolderCLI(ctx, s.db)
+	return holderInfo{ID: id, Account: acct}, held, err
+}
+
+func (s *realUnlockSession) BackupHolder(ctx context.Context) (holderInfo, bool, error) {
+	id, acct, ok, err := mysql.BackupLockHolder(ctx, s.db)
+	if ok && acct == "" {
+		acct = "tidak terbaca"
+	}
+	return holderInfo{ID: id, Account: acct}, ok, err
+}
+
+func (s *realUnlockSession) WaitClaimFree(ctx context.Context, wait time.Duration) (holderInfo, bool, error) {
+	id, acct, free, err := mysql.WaitClaimFree(ctx, s.db, wait)
+	return holderInfo{ID: id, Account: acct}, free, err
+}
+
+// realClaim is the claim of the real session; own is the connection it was
+// taken on when the session opened it for the purpose.
+type realClaim struct {
+	c   *mysql.CLIClaim
+	own *sql.Conn
+}
+
+func (c *realClaim) Release() {
+	c.c.Release()
+	if c.own != nil {
+		c.own.Close()
+		c.own = nil
+	}
+}
+
+func (s *realUnlockSession) TakeClaim(ctx context.Context) (unlockClaim, bool, error) {
+	var own *sql.Conn
+	var conn *sql.Conn
+	if s.sign != nil {
+		conn = s.sign.Conn()
+	} else {
+		var err error
+		if own, err = s.db.Conn(ctx); err != nil {
+			return nil, false, fmt.Errorf("buka sambungan MySQL: %w", err)
+		}
+		conn = own
+	}
+	c, err := mysql.TakeClaimCLI(ctx, conn)
+	if err != nil {
+		if own != nil {
+			own.Close()
+		}
+		if errors.Is(err, mysql.ErrClaimHeld) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return &realClaim{c: c, own: own}, true, nil
+}
+
+func (s *realUnlockSession) OpenWrites(ctx context.Context, c unlockClaim) error {
+	if s.sign != nil {
+		return s.sign.OpenWrites(ctx)
+	}
+	if rc, ok := c.(*realClaim); ok && rc != nil {
+		return rc.c.OpenWrites(ctx, s.db)
+	}
+	return mysql.CLIOpenWrites(ctx, s.db)
+}
+
+func (s *realUnlockSession) LockWrites(ctx context.Context) error {
+	_, err := mysql.CLILockWrites(ctx, s.db)
+	return err
+}
+
+func (s *realUnlockSession) Flags(ctx context.Context) (ro, sro bool, err error) {
+	err = s.db.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro)
+	return ro, sro, err
+}
+
+func (s *realUnlockSession) Marker(ctx context.Context) markerState {
+	m, err := mysql.ReadMarkerCLI(ctx, s.db)
+	if err != nil {
+		return markerState{Err: err}
+	}
+	return markerState{Leftover: m.Leftover, UUID: m.UUID}
+}
+
+func (s *realUnlockSession) MarkerStep(ctx context.Context) error {
+	return unlockMarkerStep(ctx, s.db, s.p, cliLiftLock)
+}
+
+func (s *realUnlockSession) Close() { s.db.Close() }
+
+// ---- texts that are not in the spec ----
+
+const (
+	// textP452 is P452 (not in the spec): the claim is not free and its
+	// holder could not be read (%v is why), the case P414 cannot name.
+	textP452 = "server ini tidak dibuka: tanda klaim promote di MySQL server ini tidak bisa dipastikan bebas (%v). " +
+		"Tanda kunci sudah diganti, jadi kandidat yang masih berjalan akan batal dalam beberapa detik; jalankan perintah ini lagi. " +
+		"Bila ini bertahan, jalankan perintah ini tanpa --ya: ia menawarkan jalan terakhir \"buka paksa\" dengan syaratnya"
+	// textP452Forced is P452 where dbp-nobody was not written (the last
+	// resort's claim fence): no word of a marker that was replaced.
+	textP452Forced = "server ini tidak dibuka: tanda klaim promote di MySQL server ini tidak bisa dipastikan bebas atau milik sambungan yang tertulis di atas (%v). " +
+		"Jalankan perintah ini lagi tanpa --ya, sesudah memastikan langkah P417"
+	// textP453Sentence is the sentence of P414 that says the marker was
+	// replaced; P453 (not in the spec) is P414 without it, for the claim
+	// fence of the last resort when dbp-nobody was not written.
+	textP453Sentence = "Tanda kunci sudah diganti, jadi kandidat yang masih berjalan akan batal dalam beberapa detik; jalankan perintah ini lagi. "
+	// textP454 is P454 (not in the spec): the question of a master with no
+	// lock file whose MySQL still holds a lock marker of the -u form.
+	textP454 = "Server ini tidak punya berkas kunci promote, tetapi MySQL-nya masih memuat tanda kunci promote lama. Perintah ini mengganti tanda itu lebih dulu, " +
+		"lalu membuka MySQL server ini untuk ditulis tanpa memeriksa kandidat atau replika mana pun; bila salah satunya sudah menjadi master, " +
+		"Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
+	// textP455 is P455 (not in the spec): printed after a forced opening
+	// whose dbp-nobody was not written.
+	textP455 = "Perhatian: server ini dibuka dengan buka paksa tanpa mengganti tanda kunci promote. Bila tanda kunci lama masih ada di MySQL-nya, " +
+		"agent server ini (bila berjalan) mencoba menggantinya setiap 30 detik dan mencatat peringatan P418 di log dan status; " +
+		"selama itu server ini tidak bisa dikunci lagi."
+	// textP456 is P456 (not in the spec): OpenDone and the removal of the
+	// lock file both failed after the opening and MySQL could not be locked
+	// again either (the first %v the file's error, the second the lock's).
+	textP456 = "kunci promote dibuka, tetapi berkas kunci di server ini tidak bisa diubah atau dihapus (%v) dan MySQL gagal dikunci lagi (%v): " +
+		"server ini bisa ditulis. Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu jalankan lagi: sudo dbpanel agent unlock-master"
+	// textP457 is P457 (not in the spec): P413's last sentence for a dbp-
+	// grant that is not on the whole schema; the object is as the grant has it.
+	textP457 = "Hapus hak itu sebagai root MySQL: REVOKE ALL ON %s FROM 'dbpanel_repl'@'%%';"
+	// the fragments of P417's first %s that are not in the spec's two forms:
+	// the claim could not be read, the put-back did not land.
+	textP417ClaimUnread = "tanda klaim tidak bisa dibaca (%v)"
+	textP417PutBack     = "kunci baca-saja penuh belum terpasang lagi sesudah 60 detik"
+	// textNoUUID stands where a text names the candidate's server_uuid and
+	// none is known.
+	textNoUUID = "tidak diketahui"
+)
+
+// ---- the command ----
+
+// unlockCandidateLock is unlock-master on a server that holds the candidate's
+// lock l, whatever its role.
+func unlockCandidateLock(p *mysql.Pins, role string, l mysql.PromoteLock, yes bool, rd *bufio.Reader, stdout, stderr io.Writer) int {
+	u := &unlockRun{p: p, dir: p.Dir(), role: role, yes: yes, rd: rd, stdout: stdout, stderr: stderr, l: l}
+	return u.run()
+}
+
+// unlockRun is one run of the command.
+type unlockRun struct {
+	p              *mysql.Pins
+	dir, role      string
+	yes            bool
+	rd             *bufio.Reader
+	stdout, stderr io.Writer
+	l              mysql.PromoteLock
+
+	// noFile: a master with no lock file and a marker the command replaces
+	// first (a -u marker, or one that cannot be read).
+	noFile bool
+	marker markerState // noFile: the marker as it was read before the question
+	cs     mysql.ClaimState
+	uuid   string
+	panel  string
+	seen   string
+}
+
+func (u *unlockRun) master() bool { return u.role == "master" }
+
+// uuidText is the candidate's server_uuid for a text.
+func (u *unlockRun) uuidText() string {
+	if u.uuid == "" {
+		return textNoUUID
+	}
+	return u.uuid
+}
+
+func (u *unlockRun) run() int {
+	if !u.noFile {
+		u.uuid, u.panel = u.l.CandidateUUID, u.l.Candidate
+		code, ok := u.readState()
+		if !ok {
+			return code
+		}
+	}
+	return u.ask()
+}
+
+// sameLock is whether cur is still the lock l.
+func sameLock(cur, l mysql.PromoteLock) bool {
+	return cur.Candidate == l.Candidate && cur.Deadline.Equal(l.Deadline) && cur.Nonce == l.Nonce
+}
+
+// readState is item 1: under the flock, the lock read again, the state read,
+// Claimed written when claimed; the flock is let go before anything is
+// printed.
+func (u *unlockRun) readState() (code int, ok bool) {
+	hold, unhold := holdSignals()
+	hold()
+	defer unhold()
+	unlock, err := u.p.LockFlockCLI()
+	if err != nil {
+		fmt.Fprintf(u.stderr, unlockStaleLockFailed+"\n", err)
+		return 1, false
+	}
+	defer unlock()
+	cur, found, err := u.p.ReadLock()
+	if err != nil || !found || !sameLock(cur, u.l) {
+		fmt.Fprintln(u.stderr, unlockMasterLockChanged)
+		return 1, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cliDBTimeout)
+	defer cancel()
+	sess, err := openUnlockSession(u.p, nil)
+	if err != nil {
+		slog.Warn("unlock-master: MySQL not reached to read the claim state; read as claimed", "err", err)
+		u.cs = mysql.DoubtClaimState(cur)
+	} else {
+		defer sess.Close()
+		cs, serr := sess.ClaimState(ctx, cur)
+		if serr != nil {
+			slog.Warn("unlock-master: claim state read as claimed", "err", serr)
+		}
+		u.cs = cs
+	}
+	u.setSeen()
+	if u.cs.Claimed {
+		if err := u.p.MarkClaimedCLI(cur, u.cs); err != nil {
+			slog.Warn("unlock-master: Claimed not written", "err", err)
+		}
+	}
+	return 0, true
+}
+
+// setSeen is the text of the hosts this agent recorded.
+func (u *unlockRun) setSeen() {
+	hosts, err := mysql.SeenHosts(cliSeenPath)
+	switch {
+	case err != nil:
+		u.seen = fmt.Sprintf("tidak bisa dibaca (%v)", err)
+	case len(hosts) == 0:
+		u.seen = "tidak ada"
+	default:
+		u.seen = strings.Join(hosts, ", ")
+	}
+}
+
+// printP404 prints P404 for the state read: with the question on stdout, or
+// on stderr with --ya.
+func (u *unlockRun) printP404() {
+	if !u.cs.Claimed {
+		return
+	}
+	panel := u.panel
+	if u.noFile {
+		panel = "tidak ada (berkas kunci tidak ada)"
+	}
+	w := u.stdout
+	if u.yes {
+		w = u.stderr
+	}
+	fmt.Fprintf(w, textP404+"\n", u.uuidText(), u.cs.Cause, panel, u.seen, u.uuidText())
+}
+
+// ask prints P404, asks the question that exists for the role (C9 on a
+// master, P174 elsewhere; --ya says what it bypasses), checks that nothing
+// changed while root read it and runs the opening.
+func (u *unlockRun) ask() int {
+	u.printP404()
+	deadline := u.l.Deadline.Local().Format(time.RFC3339)
+	switch {
+	case u.noFile && u.yes:
+		// no question: P418a was said before, or the marker is unreadable
+	case u.noFile && u.marker.Err != nil:
+		// no question: the marker is replaced first, and failing that P417
+	case u.noFile:
+		fmt.Fprint(u.stdout, textP454)
+	case u.yes && u.master():
+		// What this bypasses (SA-11) is said once it has been bypassed: see
+		// openMaster.
+	case u.yes:
+		// P176 is said once the lock is gone.
+	case u.master():
+		fmt.Fprintf(u.stdout, unlockMasterAsk, u.l.Candidate, deadline)
+	default:
+		fmt.Fprintf(u.stdout, unlockStaleLockAsk, u.role, u.l.Candidate, deadline)
+	}
+	if !u.yes && !(u.noFile && u.marker.Err != nil) {
+		line, _ := u.rd.ReadString('\n')
+		if strings.TrimSpace(line) != "ya" {
+			fmt.Fprintln(u.stdout, unlockMasterCancelled)
+			return 1
+		}
+	}
+	// The panel may have removed, replaced or re-armed the lock, or changed
+	// the role, while root read the question: nothing opens on what was shown
+	// unless it is still what is on disk (checked again under the flock).
+	if now, err := u.p.RoleErr(); err != nil || now != u.role {
+		fmt.Fprintln(u.stderr, setRoleChanged)
+		return 1
+	}
+	if !u.noFile {
+		if now, ok, err := u.p.ReadLock(); err != nil || !ok || !sameLock(now, u.l) {
+			fmt.Fprintln(u.stderr, unlockMasterLockChanged)
+			return 1
+		}
+	}
+	code, fail := u.strict()
+	if fail == nil {
+		return code
+	}
+	u.say(fail)
+	if u.yes {
+		return 1
+	}
+	return u.offerForce(fail)
+}
+
+// ---- entering a phase: sign, flock, re-read, session ----
+
+// openCtx is a phase that holds the sign (on a master), the flock and a MySQL
+// session.
+type openCtx struct {
+	sign       *mysql.CLIUnlockSign
+	signHolder string
+	unlock     func()
+	sess       unlockSession
+	ctx        context.Context
+	cur        mysql.PromoteLock
+	cs         mysql.ClaimState
+	cancel     context.CancelFunc
+	unhold     func()
+}
+
+// releaseFlock lets the flock go (once).
+func (o *openCtx) releaseFlock() {
+	if o.unlock != nil {
+		o.unlock()
+		o.unlock = nil
+	}
+}
+
+func (o *openCtx) release() {
+	o.sess.Close()
+	o.releaseFlock()
+	o.sign.Close()
+	o.cancel()
+	o.unhold()
+}
+
+// enter is the start of items 2 and 6: the unlock sign (R213, on a master;
+// P386 or P387 when another session holds it), the flock, the role and the
+// lock read again (changed: the existing text), the session, and the state
+// read again (a lock that became claimed was not shown to root with P404).
+// A nil result carries the exit code.
+func (u *unlockRun) enter() (*openCtx, int) {
+	o := &openCtx{}
+	hold, unhold := holdSignals()
+	hold()
+	o.unhold = unhold
+	o.ctx, o.cancel = context.WithTimeout(context.Background(), unlockSessionFor)
+	fail := func(code int) (*openCtx, int) {
+		o.release0()
+		return nil, code
+	}
+	if u.master() {
+		sign, holder, ok := cliUnlockSign(u.dir, u.yes, u.rd, u.stdout, u.stderr)
+		if !ok {
+			return fail(1)
+		}
+		o.sign, o.signHolder = sign, holder
+	}
+	unlock, err := u.p.LockFlockCLI()
+	if err != nil {
+		fmt.Fprintf(u.stderr, unlockStaleLockFailed+"\n", err)
+		return fail(1)
+	}
+	o.unlock = unlock
+	if now, err := u.p.RoleErr(); err != nil || now != u.role {
+		fmt.Fprintln(u.stderr, setRoleChanged)
+		return fail(1)
+	}
+	cur, found, err := u.p.ReadLock()
+	switch {
+	case u.noFile && (err != nil || found):
+		fmt.Fprintln(u.stderr, unlockMasterLockChanged)
+		return fail(1)
+	case !u.noFile && (err != nil || !found || !sameLock(cur, u.l)):
+		fmt.Fprintln(u.stderr, unlockMasterLockChanged)
+		return fail(1)
+	}
+	o.cur = cur
+	sess, err := openUnlockSession(u.p, o.sign)
+	if err != nil {
+		fmt.Fprintf(u.stderr, "gagal membuka kunci MySQL: %v\n", err)
+		return fail(1)
+	}
+	o.sess = sess
+	if u.noFile {
+		if ms := sess.Marker(o.ctx); ms.Leftover != u.marker.Leftover || (ms.Err != nil) != (u.marker.Err != nil) {
+			fmt.Fprintln(u.stderr, unlockMasterLockChanged)
+			return fail(1)
+		}
+		return o, 0
+	}
+	cs, serr := sess.ClaimState(o.ctx, cur)
+	if serr != nil {
+		slog.Warn("unlock-master: claim state read as claimed", "err", serr)
+	}
+	if cs.Claimed != u.cs.Claimed {
+		fmt.Fprintln(u.stderr, unlockMasterLockChanged)
+		return fail(1)
+	}
+	if cs.Claimed {
+		if err := u.p.MarkClaimedCLI(cur, cs); err != nil {
+			slog.Warn("unlock-master: Claimed not written", "err", err)
+		}
+	}
+	o.cs = cs
+	return o, 0
+}
+
+// release0 is release for an enter that did not get as far.
+func (o *openCtx) release0() {
+	if o.sess != nil {
+		o.sess.Close()
+	}
+	o.releaseFlock()
+	o.sign.Close()
+	o.cancel()
+	o.unhold()
+}
+
+// ---- items 3 to 5 ----
+
+// strictFail is why item 3 or 4 did not go through.
+type strictFail struct {
+	nobody *nobodyFailure // item 3
+	// item 4: the claim is not free
+	holder   holderInfo
+	holderOK bool // holder was read
+	claimErr error
+}
+
+// strict is items 2 to 5 under one hold of the flock: nobody, the claim, the
+// opening. A failure of 3 or 4 comes back as fail, with nothing opened.
+func (u *unlockRun) strict() (code int, fail *strictFail) {
+	o, code := u.enter()
+	if o == nil {
+		return code, nil
+	}
+	defer o.release()
+	nf := o.sess.NobodyFirst(o.ctx)
+	if nf != nil {
+		// S2: once the statement is stopped the text follows the marker as it
+		// reads then: a nobody that landed is not a failure.
+		if ok, err := o.sess.NobodyWritten(o.ctx); err == nil && ok {
+			slog.Info("unlock-master: dbp-nobody landed although the write reported an error", "err", nf.Cause)
+			nf = nil
+		}
+	}
+	if nf != nil {
+		return 1, &strictFail{nobody: nf}
+	}
+	if unlockStepHook("after-nobody") {
+		return crashCode, nil
+	}
+	h, free, err := o.sess.WaitClaimFree(o.ctx, unlockClaimWait)
+	if !free {
+		return 1, &strictFail{holder: h, holderOK: h.ID != 0, claimErr: err}
+	}
+	if unlockStepHook("after-claim") {
+		return crashCode, nil
+	}
+	return u.finish(o, nil, true), nil
+}
+
+// finish is item 5.
+func (u *unlockRun) finish(o *openCtx, claim unlockClaim, nobodyWritten bool) int {
+	if u.master() {
+		return u.openMaster(o, claim, nobodyWritten)
+	}
+	return u.removeOnly(o)
+}
+
+// removeOnly is item 5 on another role: the lock file is removed under the
+// flock; a claimed lock first writes E2 (P392d), and a write that fails keeps
+// the file (P419).
+func (u *unlockRun) removeOnly(o *openCtx) int {
+	if o.cs.Claimed {
+		if err := u.p.WriteFormerReplica(mysql.FormerReplica{At: time.Now(), CandidateUUID: u.l.CandidateUUID}); err != nil {
+			fmt.Fprintln(u.stderr, mysql.FormerReplicaNotWrittenText(err))
+			return 1
+		}
+	}
+	removed, err := u.p.RemoveLockFileCLI(o.cur)
+	if err != nil {
+		fmt.Fprintf(u.stderr, unlockStaleLockFailed+"\n", err)
+		return 1
+	}
+	if !removed {
+		fmt.Fprintln(u.stderr, unlockMasterLockChanged)
+		return 1
+	}
+	if unlockStepHook("after-remove") {
+		return crashCode
+	}
+	if u.yes {
+		fmt.Fprintf(u.stderr, unlockStaleLockYa+"\n", u.l.Candidate, u.l.Deadline.Local().Format(time.RFC3339), u.role)
+	}
+	fmt.Fprintln(u.stdout, unlockStaleLockDone)
+	return 0
+}
+
+// openMaster is item 5 on a master, in the order of spec 6.4: OpenedAt, the
+// claim held when the last resort took it, OpenWrites, OpenDone, the lock
+// file removed whatever OpenDone did. A lock with no nonce (an older agent's)
+// has nothing to key OpenedAt and OpenDone on and goes without them.
+func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool) int {
+	release := func() {
+		if claim != nil {
+			claim.Release()
+			claim = nil
+		}
+	}
+	defer release()
+	mark := !u.noFile && u.l.Nonce != ""
+	if mark {
+		if err := u.p.SetOpenedAtCLI(o.cur, time.Now()); err != nil {
+			fmt.Fprintf(u.stderr, textP423+"\n", err)
+			return 1
+		}
+		if unlockStepHook("after-openedat") {
+			return crashCode
+		}
+	}
+	bypass := u.bypassText()
+	openErr := o.sess.OpenWrites(o.ctx, claim)
+	release()
+	if openErr != nil {
+		// S2: the text follows the flags as they read now. An OpenWrites that
+		// in fact opened follows the OpenDone rule.
+		if ro, sro, ferr := o.sess.Flags(o.ctx); ferr == nil && !ro && !sro {
+			slog.Info("unlock-master: OpenWrites reported an error but MySQL is open", "err", openErr)
+			openErr = nil
+		}
+	}
+	if openErr != nil {
+		if mark {
+			if err := u.p.ClearOpenedAtCLI(o.cur); err != nil {
+				slog.Warn("unlock-master: OpenedAt not cleared", "err", err)
+			}
+		}
+		fmt.Fprintf(u.stderr, "gagal membuka kunci MySQL: %v\n", openErr)
+		return 1
+	}
+	if unlockStepHook("after-openwrites") {
+		return crashCode
+	}
+	if bypass != "" {
+		fmt.Fprintln(u.stderr, bypass)
+	}
+	unlockAfterOpen()
+	var doneErr error
+	if mark {
+		doneErr = u.p.SetOpenDoneCLI(o.cur, time.Now())
+	}
+	if unlockStepHook("after-opendone") {
+		return crashCode
+	}
+	if !u.noFile {
+		_, rmErr := u.p.RemoveLockFileCLI(o.cur)
+		if rmErr != nil {
+			if doneErr != nil {
+				// Nothing records that this path opened M and nothing can be
+				// relocked from a file: this path locks it again itself.
+				if lerr := o.sess.LockWrites(o.ctx); lerr != nil {
+					fmt.Fprintf(u.stderr, textP456+"\n", errors.Join(doneErr, rmErr), lerr)
+					return 1
+				}
+				fmt.Fprintf(u.stderr, textP424+"\n", errors.Join(doneErr, rmErr))
+				return 1
+			}
+			fmt.Fprintf(u.stderr, "MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %v\n", rmErr)
+			return 1
+		}
+		if unlockStepHook("after-remove") {
+			return crashCode
+		}
+	}
+	o.releaseFlock()
+	// The marker step only after the flock is let go (it takes it itself),
+	// and the flags last, so that what is said about them is the final state.
+	var markErr error
+	if nobodyWritten {
+		markErr = o.sess.MarkerStep(o.ctx)
+	}
+	fctx, fcancel := context.WithTimeout(context.WithoutCancel(o.ctx), cliDBTimeout)
+	defer fcancel()
+	ro, sro, ferr := o.sess.Flags(fctx)
+	if u.yes && o.signHolder != "" {
+		fmt.Fprintf(u.stderr, unlockMasterSignBypassed+"\n", o.signHolder)
+	}
+	switch {
+	case ferr != nil:
+		fmt.Fprintf(u.stderr, unlockMasterFlagsUnread+"\n", ferr)
+		return 1
+	case ro || sro:
+		fmt.Fprintf(u.stderr, unlockMasterRelocked+"\n", onOff(ro), onOff(sro))
+		return 1
+	}
+	fmt.Fprintln(u.stdout, unlockMasterDone)
+	if markErr != nil {
+		fmt.Fprintf(u.stderr, unlockMasterMarkerWarn+"\n", cliLiftCause(markErr))
+	}
+	return 0
+}
+
+// ---- the texts of a failure ----
+
+// say prints the text of a failed item 3 or 4 on stderr and logs it (S6).
+func (u *unlockRun) say(f *strictFail) {
+	text := u.failText(f)
+	slog.Error("unlock-master: the server was not opened", "text", text)
+	fmt.Fprintln(u.stderr, text)
+}
+
+// failText is P426, P413 or P414 (P452 where the claim's holder is unknown).
+func (u *unlockRun) failText(f *strictFail) string {
+	if nf := f.nobody; nf != nil {
+		return textNobodyFailure(nf)
+	}
+	return u.claimText(f.holder, f.holderOK, f.claimErr, true)
+}
+
+// textNobodyFailure is P426 (the put-back did not land) or P413 with its
+// forms.
+func textNobodyFailure(nf *nobodyFailure) string {
+	if nf.PutBack != "" {
+		return nf.PutBack
+	}
+	text := fmt.Sprintf(textP413, nf.Cause)
+	if nf.Timeout && nf.Backup == nil {
+		text = strings.Replace(text, "Perbaiki sebabnya, lalu jalankan perintah ini lagi.", textP413Timeout, 1)
+	}
+	if nf.Backup != nil {
+		id := fmt.Sprint(nf.Backup.ID)
+		text += " " + fmt.Sprintf(textP413Backup, id, nf.Backup.Account, id)
+	}
+	switch {
+	case nf.OddSchema != "":
+		text += " " + fmt.Sprintf(textP413Odd, nf.OddSchema)
+	case nf.OddObject != "":
+		text += " " + fmt.Sprintf(textP457, nf.OddObject)
+	}
+	return text
+}
+
+// claimText is P414 for the holder h of the claim (host and uuid named),
+// P452 when it is not known. nobodyWritten says whether the marker was
+// replaced: P414 says so, and without it the sentence goes (P453).
+func (u *unlockRun) claimText(h holderInfo, known bool, err error, nobodyWritten bool) string {
+	if !known {
+		if nobodyWritten {
+			return fmt.Sprintf(textP452, err)
+		}
+		return fmt.Sprintf(textP452Forced, err)
+	}
+	id := fmt.Sprint(h.ID)
+	host := h.Account
+	if i := strings.LastIndexByte(host, '@'); i >= 0 {
+		host = host[i+1:]
+	}
+	format := textP414
+	if !nobodyWritten {
+		format = strings.Replace(format, textP453Sentence, "", 1)
+	}
+	return fmt.Sprintf(format, id, h.Account, id, host, u.uuidText())
+}
+
+// ---- item 6: the last resort ----
+
+// shownClaim is the holder of the claim as P417 showed it.
+type shownClaim struct {
+	h    holderInfo
+	held bool
+}
+
+// offerForce prints P417 and, only on the exact answer, runs the last resort.
+func (u *unlockRun) offerForce(f *strictFail) int {
+	shown, lines := u.describeHolders(f)
+	fmt.Fprintf(u.stdout, textP417, lines, u.uuidText(), u.uuidText())
+	line, _ := u.rd.ReadString('\n')
+	if strings.TrimRight(line, "\r\n") != forceOpenAnswer {
+		fmt.Fprintln(u.stdout)
+		fmt.Fprintln(u.stdout, unlockMasterCancelled)
+		return 1
+	}
+	return u.forced(shown, f.nobody == nil)
+}
+
+// describeHolders reads, outside any flock, who holds the claim and (when
+// dbp-nobody failed) the backup lock, for P417's first %s.
+func (u *unlockRun) describeHolders(f *strictFail) (shownClaim, string) {
+	var shown shownClaim
+	var parts []string
+	ctx, cancel := context.WithTimeout(context.Background(), cliDBTimeout)
+	defer cancel()
+	sess, err := openUnlockSession(u.p, nil)
+	var claimErr error
+	var backup *holderInfo
+	if err != nil {
+		claimErr = err
+	} else {
+		defer sess.Close()
+		h, held, cerr := sess.ClaimHolder(ctx)
+		switch {
+		case cerr != nil:
+			claimErr = cerr
+		case held:
+			shown = shownClaim{h, true}
+		}
+		if f.nobody != nil && f.nobody.PutBack == "" {
+			if b, ok, _ := sess.BackupHolder(ctx); ok {
+				backup = &b
+			}
+		}
+	}
+	if f.nobody != nil && f.nobody.Backup != nil {
+		backup = f.nobody.Backup
+	}
+	if claimErr != nil {
+		parts = append(parts, fmt.Sprintf(textP417ClaimUnread, claimErr))
+	} else if shown.held {
+		parts = append(parts, fmt.Sprintf(textP417Claim, fmt.Sprint(shown.h.ID), shown.h.Account))
+	}
+	if nf := f.nobody; nf != nil {
+		cause := fmt.Sprint(nf.Cause)
+		if nf.PutBack != "" {
+			cause = textP417PutBack
+		}
+		part := fmt.Sprintf("tanda kunci tidak bisa diganti (%v)", cause)
+		if backup != nil {
+			part += fmt.Sprintf("; kunci backup dipegang sambungan id %s (%s)", fmt.Sprint(backup.ID), backup.Account)
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "tidak ada yang terbaca")
+	}
+	return shown, strings.Join(parts, "\n")
+}
+
+// forced is item 6 after the typed answer: the flock again, the lock read
+// again, the claim fence, then item 5 without nobody.
+func (u *unlockRun) forced(shown shownClaim, nobodyWritten bool) int {
+	o, code := u.enter()
+	if o == nil {
+		return code
+	}
+	defer o.release()
+	claim, taken, err := o.sess.TakeClaim(o.ctx)
+	if err == nil && !taken {
+		// Held by someone: it must be the connection P417 showed, no other.
+		h, held, herr := o.sess.ClaimHolder(o.ctx)
+		switch {
+		case herr != nil:
+			err = herr
+		case !held:
+			// Let go between the two statements: one more try, never a wait.
+			if claim, taken, err = o.sess.TakeClaim(o.ctx); err == nil && !taken {
+				err = errors.New("tanda klaim berpindah tangan selama diperiksa")
+			}
+		case !shown.held || h != shown.h:
+			text := u.claimText(h, true, nil, nobodyWritten)
+			slog.Error("unlock-master: the last resort stopped at the claim fence", "text", text)
+			fmt.Fprintln(u.stderr, text)
+			return 1
+		}
+	}
+	if err != nil {
+		text := u.claimText(holderInfo{}, false, err, nobodyWritten)
+		slog.Error("unlock-master: the last resort stopped at the claim fence", "text", text)
+		fmt.Fprintln(u.stderr, text)
+		return 1
+	}
+	slog.Warn("unlock-master: buka paksa", "candidate_uuid", u.uuid, "claim_holder", shown.h.Account, "claim_held", shown.held, "nobody_written", nobodyWritten)
+	code = u.finish(o, claim, nobodyWritten)
+	if claim != nil {
+		claim.Release()
+	}
+	if code == 0 {
+		holder := "tidak ada"
+		if shown.held {
+			holder = fmt.Sprintf("%d (%s)", shown.h.ID, shown.h.Account)
+		}
+		if err := u.p.AppendPromoteForced(time.Now(), holder, nobodyWritten); err != nil {
+			slog.Warn("unlock-master: promote-forced not written", "err", err)
+		}
+		if u.master() && !nobodyWritten {
+			fmt.Fprintln(u.stderr, textP455)
+		}
+	}
+	return code
+}
+
+// unlockNoLockFile is unlock-master on a master with no lock file whose marker
+// is not an honest one: a leftover -u marker (P404, a question of its own,
+// then the strict order) or one that cannot be read (the strict order, no
+// question). handled false leaves the command to its old flow (the marker
+// reads as none, nobody or a 62-char one, or MySQL cannot be reached).
+func unlockNoLockFile(p *mysql.Pins, yes bool, rd *bufio.Reader, stdout, stderr io.Writer) (code int, handled bool) {
+	sess, err := openUnlockSession(p, nil)
+	if err != nil {
+		return 0, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cliDBTimeout)
+	ms := sess.Marker(ctx)
+	cancel()
+	sess.Close()
+	if !ms.Leftover && ms.Err == nil {
+		return 0, false
+	}
+	if ms.Leftover && yes {
+		fmt.Fprintln(stderr, mysql.LeftoverRefusesOpenText())
+		return 1, true
+	}
+	u := &unlockRun{p: p, dir: p.Dir(), role: "master", yes: yes, rd: rd, stdout: stdout, stderr: stderr,
+		noFile: true, marker: ms, uuid: ms.UUID}
+	if ms.Leftover {
+		u.cs = mysql.ClaimState{Claimed: true, Cause: causeLeaseLostText}
+		u.setSeen()
+	}
+	return u.ask(), true
+}
+
+// causeLeaseLostText is P404's cause for a leftover marker: the candidate's
+// lease session is gone.
+const causeLeaseLostText = "sesi sewa terputus"
+
+// bypassText is what --ya on a master bypasses (SA-11): the guard's reads of
+// the candidate and of the replicas the lock lists. It is said only once the
+// opening has been done.
+func (u *unlockRun) bypassText() string {
+	if !u.yes || u.noFile {
+		return ""
+	}
+	t := fmt.Sprintf("Perhatian: kunci promosi untuk kandidat %s (tenggat %s) dibuka tanpa memeriksa kandidat itu", u.l.Candidate, u.l.Deadline.Local().Format(time.RFC3339))
+	if len(u.l.Readable) > 0 {
+		t += " atau replika " + strings.Join(u.l.Readable, ", ")
+	}
+	return t + "; bila salah satunya sudah menjadi master, kini ada dua master yang bisa ditulis."
+}

@@ -455,25 +455,27 @@ func TestUnlockMasterWritesNobodyP316(t *testing.T) {
 		}
 		r.wantMarker(t, "dbp-nobody")
 	})
-	t.Run("marker that cannot be replaced: P316 after the done message, result unchanged", func(t *testing.T) {
+	t.Run("marker that cannot be replaced: nothing opens, only the typed last resort does", func(t *testing.T) {
+		// Before spec 6.4 (5b-3d) this was P316 after the done message; now the
+		// marker is replaced first, and when it cannot be, nothing opens (P413).
 		r := newMarkerRig(t, markerRigOpts{marker: rigLockMarker, oddGrant: true, role: "master", flagsOn: true})
 		r.candidateLock(t)
 		code, out, errOut := runRoot("", "unlock-master", "--ya", "--dir", r.dir)
-		if code != 0 || out != unlockC7+"\n" {
-			t.Fatalf("unlock-master = %d, %q, %q; want 0 and C7", code, out, errOut)
+		if code != 1 || strings.Contains(out, unlockC7) || !strings.Contains(errOut, "tidak bisa dicabut otomatis") || !strings.Contains(errOut, "jadi server ini tidak dibuka") {
+			t.Fatalf("unlock-master --ya = %d, %q, %q; want 1 and P413", code, out, errOut)
 		}
-		i := strings.Index(errOut, "Perhatian: tanda kunci promote")
-		if i < 0 {
-			t.Fatalf("stderr %q lacks P316", errOut)
+		r.wantFlags(t, true, true)
+		if _, ok, err := r.p.ReadLock(); !ok || err != nil {
+			t.Errorf("lock after the refusal: %v, %v; want it kept", ok, err)
 		}
-		line := strings.TrimSuffix(errOut[i:], "\n")
-		cause := between(line, "dikosongkan (", "); server ini")
-		if line != fmt.Sprintf(wantP316, cause) || !strings.Contains(cause, "tidak bisa dicabut otomatis") {
-			t.Errorf("P316 line = %q (cause %q)", line, cause)
+		// Without --ya, root is asked, shown P413 and P417, and types it.
+		code, out, errOut = runRoot("ya\nbuka paksa\n", "unlock-master", "--dir", r.dir)
+		if code != 0 || !strings.HasSuffix(out, unlockC7+"\n") || !strings.Contains(out, "JALAN TERAKHIR: buka paksa.") {
+			t.Fatalf("unlock-master, buka paksa = %d, %q, %q; want 0 and C7 last", code, out, errOut)
 		}
 		r.wantFlags(t, false, false)
 		if _, ok, err := r.p.ReadLock(); ok || err != nil {
-			t.Errorf("lock after unlock-master: %v, %v; want it removed all the same", ok, err)
+			t.Errorf("lock after the last resort: %v, %v; want it removed", ok, err)
 		}
 	})
 	t.Run("no replication account: no warning", func(t *testing.T) {
@@ -485,14 +487,15 @@ func TestUnlockMasterWritesNobodyP316(t *testing.T) {
 		r.wantFlags(t, false, false)
 	})
 	t.Run("a failed unlock says nothing of the marker", func(t *testing.T) {
-		r := newMarkerRig(t, markerRigOpts{marker: rigLockMarker, oddGrant: true, role: "master", flagsOn: true})
+		r := newMarkerRig(t, markerRigOpts{marker: rigLockMarker, role: "master", flagsOn: true})
+		r.candidateLock(t)
 		// The guard locked the server again between the open and the removal.
 		setVar(t, &unlockAfterOpen, func() {
 			if _, err := r.db.Exec("SET GLOBAL read_only = ON"); err != nil {
 				t.Error(err)
 			}
 		})
-		code, out, errOut := runRoot("", "unlock-master", "--dir", r.dir)
+		code, out, errOut := runRoot("", "unlock-master", "--ya", "--dir", r.dir)
 		if code != 1 || out != "" || strings.Contains(errOut, "tanda kunci promote") {
 			t.Errorf("unlock-master = %d, %q, %q; want 1, no done message and no P316", code, out, errOut)
 		}

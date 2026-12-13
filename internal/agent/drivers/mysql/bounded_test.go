@@ -708,12 +708,18 @@ var siteWaits = map[string]string{
 	// R223 (spec 5.2a): the server locks itself, 10 s through LockWrites and boundedExecOn.
 	"load_rule.go:lockCore": "waitLockWrites",
 	// R225 (spec 5.2b): a former replica stores ON/ON before a restart, same bounded statement.
-	"release_rule.go:relockAfterRestart": "waitLockWrites",
-	"bounded.go:boundedExec":             "wait",
-	"readonly.go:OpenWrites":             "wait",
-	"readonly.go:LockWrites":             "wait",
-	"../../cli.go:mainLockMaster":        "CLILockWrites",
-	"../../cli.go:mainUnlockMaster":      "CLIOpenWrites",
+	"release_rule.go:relockAfterRestart":     "waitLockWrites",
+	"bounded.go:boundedExec":                 "wait",
+	"readonly.go:OpenWrites":                 "wait",
+	"readonly.go:LockWrites":                 "wait",
+	"../../cli.go:mainLockMaster":            "CLILockWrites",
+	"../../cli.go:mainUnlockMaster":          "CLIOpenWrites",
+	"../../cli_unlock_claimed.go:OpenWrites": "CLIOpenWrites",
+	"../../cli_unlock_claimed.go:LockWrites": "CLILockWrites",
+	// the opening itself goes through the session's methods of those names
+	"../../cli_unlock_claimed.go:openMaster": "ctx",
+	// 5b-3d (spec 6.4 CLI): the opening on the connection that holds the claim.
+	"cli_claim.go:OpenWrites": "waitOpenWrites",
 }
 
 // checkSiteWaits parses the agent's non-test sources: every call of
@@ -725,6 +731,8 @@ func checkSiteWaits(t *testing.T) {
 	files, _ := filepath.Glob("*.go")
 	cli, _ := filepath.Glob("../../cli.go")
 	files = append(files, cli...)
+	cliOpen, _ := filepath.Glob("../../cli_unlock_claimed.go")
+	files = append(files, cliOpen...)
 	fset := token.NewFileSet()
 	names := map[string]bool{"LockWrites": true, "OpenWrites": true, "boundedExec": true, "boundedExecOn": true,
 		"lockWritesOn": true, "CLILockWrites": true, "CLIOpenWrites": true,
@@ -783,7 +791,7 @@ func checkSiteWaits(t *testing.T) {
 					src.WriteString(types(a, fset) + " ")
 				}
 				text := src.String()
-				if strings.HasSuffix(file, "cli.go") {
+				if strings.HasSuffix(file, "cli.go") || strings.HasSuffix(file, "cli_unlock_claimed.go") {
 					return true
 				}
 				ok = false
@@ -801,8 +809,8 @@ func checkSiteWaits(t *testing.T) {
 	}
 	for _, key := range []string{"promote_lock.go:takeLock", "promote_lock.go:ensureLocked", "configure.go:setReadOnlyWith",
 		"hold_command.go:holdCandidate", "promote_unlock_sign.go:openMasterWrites", "promote_unlock_sign.go:openAndRemove",
-		"cli_unlock_sign.go:OpenWrites", "promote_open.go:openExec", "promote_marker.go:markPromoteOpt", "promote_marker.go:deleteOrphanRows", "quarantine.go:quarantineExec", "../../cli.go:mainLockMaster",
-		"../../cli.go:mainUnlockMaster"} {
+		"cli_unlock_sign.go:OpenWrites", "promote_open.go:openExec", "promote_marker.go:markPromoteOpt", "promote_marker.go:deleteOrphanRows", "quarantine.go:quarantineExec", "../../cli.go:mainLockMaster", "../../cli.go:mainUnlockMaster",
+		"../../cli_unlock_claimed.go:OpenWrites", "cli_claim.go:OpenWrites"} {
 		if !seen[key] {
 			t.Errorf("site %s is gone or no longer calls the helper", key)
 		}
