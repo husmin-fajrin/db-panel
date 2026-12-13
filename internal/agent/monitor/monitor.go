@@ -70,6 +70,10 @@ type PromoteGuard interface {
 // (mysql.Driver.RunEvents); Run runs it beside its loops and waits for it.
 type EventSender interface{ RunEvents(ctx context.Context) }
 
+// LeaseGuard is a Source that runs the old master's lease guard
+// (mysql.Driver.RunLeaseGuard); Run runs it beside its loops and waits for it.
+type LeaseGuard interface{ RunLeaseGuard(ctx context.Context) }
+
 // Emitter sends an event to the panel; an error (proto.ErrOffline while
 // there is no connection) means the event was not delivered.
 type Emitter interface {
@@ -399,6 +403,13 @@ func (m *Monitor) Run(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			s.RunEvents(ctx)
+		}()
+	}
+	if g, ok := m.src.(LeaseGuard); ok {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			g.RunLeaseGuard(ctx)
 		}()
 	}
 	for {

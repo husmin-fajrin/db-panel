@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -131,6 +132,27 @@ type PromoteLock struct {
 	// "" and 0 in an older agent's lock and in a lock-master lock.
 	Nonce string
 	Boot  int64
+
+	// ClaimRule is 1 in a lock lockForPromote wrote under the lease and
+	// claim rules (spec 6.1); 0 in an older agent's lock, which the opening
+	// paths treat as claimed. LeaseConn and LeaseStart name the lease
+	// session (its connection id and MySQL's start time when it was taken):
+	// for texts and the CLI only, never an agent decision (an id is reused
+	// after a restart).
+	ClaimRule  int
+	LeaseConn  uint64
+	LeaseStart time.Time
+	// OpenedAt is written under the flock before OpenWrites and means only
+	// "the opening started"; OpenDone, written after OpenWrites succeeded, is
+	// the one field that changes the guard's behaviour (spec 6.4).
+	OpenedAt time.Time
+	OpenDone time.Time
+	// Claimed means the lease is no longer held (ClaimCause says why, ClaimHolder
+	// who held the claim, for texts only).
+	Claimed     bool
+	ClaimedAt   time.Time
+	ClaimCause  string
+	ClaimHolder string
 }
 
 // lockAddr is the address the candidate of l is read at: Addr, else the
@@ -162,6 +184,16 @@ type lockJSON struct {
 	// Nonce and Boot are PromoteLock.Nonce and Boot; an older agent skips them.
 	Nonce string `json:"nonce,omitempty"`
 	Boot  int64  `json:"boot,omitempty"`
+	// The claim fields (PromoteLock); an older agent skips them.
+	ClaimRule   int    `json:"claim_rule,omitempty"`
+	LeaseConn   uint64 `json:"lease_conn,omitempty"`
+	LeaseStart  string `json:"lease_start,omitempty"`
+	OpenedAt    string `json:"opened_at,omitempty"`
+	OpenDone    string `json:"open_done,omitempty"`
+	Claimed     bool   `json:"claimed,omitempty"`
+	ClaimedAt   string `json:"claimed_at,omitempty"`
+	ClaimCause  string `json:"claim_cause,omitempty"`
+	ClaimHolder string `json:"claim_holder,omitempty"`
 }
 
 // lockPeerJSON is one Readable entry (Key, host:port) and the address it
@@ -599,6 +631,37 @@ func (p *Pins) flockLock() (unlock func(), err error) {
 	return flockFile(context.Background(), p.path(LockFlockFile), lockFlockWait, "kunci berkas kunci promosi")
 }
 
+// tryFlockLock takes LockFlockFile without waiting: ok is false when another
+// holder has it (the lease guard skips its round). The lease guard never
+// waits for the flock.
+func (p *Pins) tryFlockLock() (unlock func(), ok bool, err error) {
+	path := p.path(LockFlockFile)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, false, fmt.Errorf("kunci berkas kunci promosi %s: %w", path, err)
+	}
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		switch {
+		case err == nil:
+			return func() { f.Close() }, true, nil
+		case errors.Is(err, syscall.EINTR):
+			continue
+		case errors.Is(err, syscall.EWOULDBLOCK):
+			f.Close()
+			return nil, false, nil
+		}
+		f.Close()
+		return nil, false, fmt.Errorf("kunci berkas kunci promosi %s: %w", path, err)
+	}
+}
+
+// LockFlockCLI is flockLock for the CLI, which is another process: it takes
+// LockFlockFile and returns the function that releases it. The CLI holds it
+// from its step 2 of unlock-master through the opening (spec 6.4), and the
+// lease guard skips its rounds meanwhile.
+func (p *Pins) LockFlockCLI() (unlock func(), err error) { return p.flockLock() }
+
 // WriteLock writes the promote lock, replacing any, under LockFlockFile;
 // when the flock cannot be had nothing is written.
 func (p *Pins) WriteLock(l PromoteLock) error {
@@ -672,7 +735,34 @@ func (p *Pins) writeLockFile(l PromoteLock) error {
 		at = append(at, lockPeerJSON{Key: k, Addr: l.ReadableAt[k]})
 	}
 	return writeJSON(p.path(LockFile), lockJSON{Candidate: l.Candidate, Addr: l.Addr, Deadline: l.Deadline.UTC().Format(time.RFC3339),
-		Readable: l.Readable, ReadableAt: at, CandidateUUID: l.CandidateUUID, Nonce: l.Nonce, Boot: l.Boot})
+		Readable: l.Readable, ReadableAt: at, CandidateUUID: l.CandidateUUID, Nonce: l.Nonce, Boot: l.Boot,
+		ClaimRule: l.ClaimRule, LeaseConn: l.LeaseConn, LeaseStart: formatLockTime(l.LeaseStart),
+		OpenedAt: formatLockTime(l.OpenedAt), OpenDone: formatLockTime(l.OpenDone), Claimed: l.Claimed,
+		ClaimedAt: formatLockTime(l.ClaimedAt), ClaimCause: l.ClaimCause, ClaimHolder: cutText(l.ClaimHolder, maxClaimHolder)})
+}
+
+// maxClaimHolder bounds ClaimHolder in the lock file: it is for texts only.
+const maxClaimHolder = 200
+
+// formatLockTime is t as the lock file keeps it; "" for the zero time.
+func formatLockTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// parseLockTime reads what formatLockTime wrote.
+func parseLockTime(s string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	return time.Parse(time.RFC3339, s)
+}
+
+// validClaimCause reports whether c is "" or one of the three causes.
+func validClaimCause(c string) bool {
+	return c == "" || c == claimCauseClaimed || c == claimCauseLeaseLost || c == claimCauseRestart
 }
 
 // ReadLock reads the promote lock; ok is false when there is none. A lock
@@ -695,14 +785,28 @@ func (p *Pins) ReadLock() (PromoteLock, bool, error) {
 		}
 		at[e.Key] = e.Addr
 	}
+	var leaseStart, openedAt, openDone, claimedAt time.Time
+	for _, f := range []struct {
+		s   string
+		dst *time.Time
+	}{{v.LeaseStart, &leaseStart}, {v.OpenedAt, &openedAt}, {v.OpenDone, &openDone}, {v.ClaimedAt, &claimedAt}} {
+		if t, terr := parseLockTime(f.s); terr != nil {
+			err = terr
+		} else {
+			*f.dst = t
+		}
+	}
 	if err != nil || v.Candidate == "" || (v.Addr != "" && net.ParseIP(v.Addr) == nil) ||
-		(v.Nonce != "" && !validNonce(v.Nonce)) || v.Boot < 0 {
+		(v.Nonce != "" && !validNonce(v.Nonce)) || v.Boot < 0 ||
+		v.ClaimRule < 0 || v.ClaimRule > 1 || !validClaimCause(v.ClaimCause) || len(v.ClaimHolder) > 4*maxClaimHolder {
 		return PromoteLock{}, false, fmt.Errorf("%s tidak valid; master tetap dikunci. Periksa berkas itu: "+
 			"sudo dbpanel agent unlock-master menghapusnya dan membuka MySQL tanpa memeriksa kandidat atau replika mana pun, "+
 			"jadi pastikan dulu tidak ada replika yang sudah menjadi master", p.path(LockFile))
 	}
 	return PromoteLock{Candidate: v.Candidate, Addr: v.Addr, Deadline: d, Readable: v.Readable, ReadableAt: at,
-		CandidateUUID: v.CandidateUUID, Nonce: v.Nonce, Boot: v.Boot}, true, nil
+		CandidateUUID: v.CandidateUUID, Nonce: v.Nonce, Boot: v.Boot,
+		ClaimRule: v.ClaimRule, LeaseConn: v.LeaseConn, LeaseStart: leaseStart, OpenedAt: openedAt, OpenDone: openDone,
+		Claimed: v.Claimed, ClaimedAt: claimedAt, ClaimCause: v.ClaimCause, ClaimHolder: v.ClaimHolder}, true, nil
 }
 
 // afterForgetRead runs in ForgetLockHost between reading the lock and

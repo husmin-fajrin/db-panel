@@ -229,6 +229,19 @@ type Driver struct {
 	// (salvage.go: recordLeftover).
 	leftoverMu sync.Mutex
 
+	// The lease of a planned promote this agent holds as the old master
+	// (promote_lease_guard.go). leaseMu is a leaf: it guards only these
+	// fields and is never held across SQL, the flock or another lock.
+	leaseMu     sync.Mutex
+	lease       *leaseSession
+	leaseKept   string    // the nonce of a lease kept after its file is gone, until nobody is written
+	leasePingAt time.Time // when the lease session was last pinged
+	leaseLost   bool      // a ping of the lease session failed
+	// leaseDB is the lease guard's pool for reading the claim, for leaseDBHost.
+	leaseDBMu   sync.Mutex
+	leaseDB     *sql.DB
+	leaseDBHost Host
+
 	// lift counts this agent's lifts of read-only (lift.go); one gate per
 	// driver, made by Register (or on first use).
 	liftOnce sync.Once
@@ -277,6 +290,11 @@ func (d *Driver) Register(reg *commands.Registry) {
 	// (Mn-3) is finished first.
 	d.resumePutBackAtStart(context.Background())
 	d.settleLeftOpenAtStart()
+	// A lock file under the claim rule left by an agent that ended is
+	// Claimed before the monitor's first guard round can act on it.
+	if err := d.settleLeaseAtStart(); err != nil {
+		d.warn("promote lock file not settled at start; the guard settles it at its first round", "err", err)
+	}
 	// A locked replica holding a promote record is held from the start
 	// (hold.go, rule 4), without failing when MySQL does not answer.
 	d.holdAtStart()

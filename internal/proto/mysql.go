@@ -87,6 +87,16 @@ type MySQLStatus struct {
 	// same call. nil: not reported (0.2.0), or the file cannot be read; the
 	// panel counts nil as standing.
 	PromoteLockStanding *bool `json:"promote_lock_standing,omitempty"`
+	// PromoteLockClaimed: whether the lock file under the claim rule says the
+	// master no longer holds its lease (a candidate claimed it, the lease
+	// session was lost, or the agent restarted). nil: no candidate lock with
+	// ClaimRule, or not reported (an older agent).
+	PromoteLockClaimed *bool `json:"promote_lock_claimed,omitempty"`
+	// PromoteLockClaimedWhy is set with PromoteLockClaimed true: how and when
+	// it happened, the second %s of the agent's P400 ("diklaim sambungan <id>
+	// <akun> pada <waktu>", "sesi sewa terputus pada <waktu>" or "agent
+	// menyala ulang pada <waktu>").
+	PromoteLockClaimedWhy string `json:"promote_lock_claimed_why,omitempty"`
 	// PutBackPending is P425 or P425a while super_read_only is not back
 	// after a lift; "" once it is, and from an agent before this field.
 	PutBackPending string `json:"put_back_pending,omitempty"`

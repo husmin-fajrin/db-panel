@@ -28,7 +28,7 @@ func (d *Driver) registerStatus(reg *commands.Registry) {
 		// reported as gone beside flags read before it was cleared. The
 		// read takes neither promoteMu nor the lock's flock (the writers
 		// replace the file whole), so a guard round never delays it.
-		lockStanding := d.lockStanding()
+		lockStanding, claimed, claimedWhy := d.lockState()
 		statusAfterLockRead()
 		h, err := d.host()
 		if err != nil {
@@ -46,6 +46,7 @@ func (d *Driver) registerStatus(reg *commands.Registry) {
 		st.PromoteRequest = &pending
 		st.HeldSince = d.heldSince()
 		st.PromoteLockStanding = lockStanding
+		st.PromoteLockClaimed, st.PromoteLockClaimedWhy = claimed, claimedWhy
 		st.PutBackPending, st.LiftEscalated = d.liftStatusAt(true, st.ReadOnly, st.SuperReadOnly)
 		st.PromoteOldSource, st.OpenProved = d.promoteProof()
 		text, kind := d.openNeedsRootOf(ctx, db)
@@ -54,18 +55,23 @@ func (d *Driver) registerStatus(reg *commands.Registry) {
 	})
 }
 
-// lockStanding reports whether a promote lock file stands: nil when it
-// cannot be read (the panel counts that as standing) or there are no pins.
-func (d *Driver) lockStanding() *bool {
+// lockState reports, from one read of the promote lock file, whether it
+// stands (nil when it cannot be read, which the panel counts as standing, or
+// there are no pins), and, for a lock under the claim rule, whether it is
+// Claimed with P400's why (claimedOf; nil and "" otherwise).
+func (d *Driver) lockState() (standing, claimed *bool, claimedWhy string) {
 	if d.pins == nil {
-		return nil
+		return nil, nil, ""
 	}
-	_, ok, err := d.pins.ReadLock()
+	l, ok, err := d.pins.ReadLock()
 	if err != nil {
 		d.warnLimited("promote lock file cannot be read; promote_lock_standing not reported", "file", d.pins.path(LockFile), "err", err)
-		return nil
+		return nil, nil, ""
 	}
-	return &ok
+	if ok {
+		claimed, claimedWhy = claimedOf(l)
+	}
+	return &ok, claimed, claimedWhy
 }
 
 // promoteProof is the old master in the promote record on file and whether

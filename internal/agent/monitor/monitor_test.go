@@ -951,6 +951,31 @@ func TestMonitorRunsPromoteGuardEveryRound(t *testing.T) {
 	}
 }
 
+// leaseSource is a fakeSource that also runs the old master's lease guard
+// (LeaseGuard): it signals its start and returns when its context ends.
+type leaseSource struct {
+	*fakeSource
+	started chan struct{}
+}
+
+func (s *leaseSource) RunLeaseGuard(ctx context.Context) {
+	close(s.started)
+	<-ctx.Done()
+}
+
+// TestMonitorRunsLeaseGuard: a Source that is a LeaseGuard has it run beside
+// the loops from the start, and Run waits for it (the rig's cleanup fails if
+// Run does not return once the guard does).
+func TestMonitorRunsLeaseGuard(t *testing.T) {
+	src := &leaseSource{fakeSource: &fakeSource{snap: base()}, started: make(chan struct{})}
+	startRig(t, src.fakeSource, src, nil)
+	select {
+	case <-src.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lease guard was not started")
+	}
+}
+
 // salvageSource is a fakeSource that also sweeps salvage files
 // (SalvageSweeper), recording the time of each call.
 type salvageSource struct {

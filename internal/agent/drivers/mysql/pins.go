@@ -1274,7 +1274,7 @@ func writePin(path, value string) error {
 		f.Close()
 		return fail(err)
 	}
-	if err := f.Sync(); err != nil {
+	if err := syncFileFn(f); err != nil {
 		f.Close()
 		return fail(err)
 	}
@@ -1285,11 +1285,18 @@ func writePin(path, value string) error {
 		return fail(err)
 	}
 	// The rename survives a crash only once the directory is synced.
-	if err := syncDir(filepath.Dir(path)); err != nil {
+	if err := syncDirFn(filepath.Dir(path)); err != nil {
 		return fail(err)
 	}
 	return nil
 }
+
+// syncFileFn and syncDirFn are the two fsyncs of writePin; tests replace
+// them to see that a lock file write reaches the disk (OpenedAt, OpenDone).
+var (
+	syncFileFn = func(f *os.File) error { return f.Sync() }
+	syncDirFn  = syncDir
+)
 
 // syncDir fsyncs dir, so a rename or removal in it is on disk.
 func syncDir(dir string) error {

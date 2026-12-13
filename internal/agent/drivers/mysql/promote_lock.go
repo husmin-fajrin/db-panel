@@ -1090,6 +1090,12 @@ var guardRaceHook = func(stage string) {}
 // is locked for like the round's (lock-master locks MySQL before it
 // writes its file; mysql.lockForPromote waits for promoteMu).
 func (d *Driver) ensureLocked(ctx context.Context, db *sql.DB) (gone bool, err error) {
+	// A lock file that stands with an opening on it (OpenDone: M was opened
+	// by this path, never locked again) or under the claim rule is settled
+	// before anything reads the flags (spec 6.4; promote_opening.go).
+	if handled, gone, err := d.settleStanding(ctx, db); handled {
+		return gone, err
+	}
 	var ro, sro bool
 	if d.guard.up {
 		if err := db.QueryRowContext(ctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro); err != nil {
@@ -1106,13 +1112,30 @@ func (d *Driver) ensureLocked(ctx context.Context, db *sql.DB) (gone bool, err e
 	// the flags after the removal sees that lock (never C7 over a
 	// read-only master). A flock that cannot be had keeps the lock as
 	// before: the file is read and MySQL locked without it.
+	flocked := false
 	if unlock, ferr := d.pins.flockLock(); ferr == nil {
 		defer unlock()
+		flocked = true
 	} else {
 		d.warnLimited("promote lock file flock not taken; locking without it", "err", ferr)
 	}
-	if _, locked, err := d.pins.ReadLock(); err == nil && !locked {
+	if cur, locked, err := d.pins.ReadLock(); err == nil && !locked {
 		return true, nil
+	} else if err == nil && standingRelevant(cur) {
+		// Written since the settling above (an opening that began meanwhile).
+		if !cur.OpenDone.IsZero() && !flocked {
+			return false, errors.New("berkas kunci promosi menyatakan M sudah dibuka; tidak dikunci lagi tanpa flock")
+		}
+		if flocked {
+			if finished, serr := d.settleOpening(ctx, db, cur); finished {
+				if serr != nil {
+					d.warnLimited("promote lock opening finished with an error", "err", serr)
+				}
+				return true, nil
+			} else if !cur.OpenDone.IsZero() {
+				return false, serr
+			}
+		}
 	}
 	guardRaceHook("before-lock")
 	if d.guard.up {
