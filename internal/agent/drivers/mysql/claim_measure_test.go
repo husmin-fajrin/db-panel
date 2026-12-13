@@ -594,9 +594,14 @@ func TestClaimMeasurements(t *testing.T) {
 				t.Errorf("%s: %d lines mention dbp-, want 1", when, n)
 			}
 			mk, perr := mysql.ParseMarkerGrants(lines)
-			t.Logf("%s: 5b-3c parser (lockMarkerRe): marker %+v, error %v", when, mk, perr)
-			if perr == nil {
-				t.Errorf("%s: the 5b-3c parser accepted the 64-character name as %+v", when, mk)
+			t.Logf("%s: the marker parser: marker %+v, error %v", when, mk, perr)
+			// The 5b-3c parser refused this name; since Task 7 (57499a1) the
+			// parser reads the -u lease form of spec 6.1, so the 64-character
+			// name must read back as exactly the marker it was built from.
+			want := mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: "0123456789abcdef0123456789abcdef",
+				Nonce: "fedcba9876543210", Boot: 0x0a1b2c3d, Lease: true}
+			if perr != nil || mk != want {
+				t.Errorf("%s: the parser read the 64-character name as %+v, error %v; want %+v", when, mk, perr, want)
 			}
 		}
 		check("before restart")
