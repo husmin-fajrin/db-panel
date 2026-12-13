@@ -269,8 +269,14 @@ resort is built. Binding sections: 2, 3, 5, 6, 7, 8, 9, 10, 12, 13; section
 1. **Lease guard starved by flock contention.** The guard's bounded re-lock
    (`lock_wait_timeout = 2`), an opening path or the CLI holds the lock
    file's flock for a while each round while a candidate holds the claim.
-   Expected: the lease is released (and `Claimed` written) well inside the
-   candidate's 20 s, every time; a busy flock only skips one 250 ms round.
+   Expected (R249): against the agent's own repeating holders (a guard round
+   holding the flock up to 2 s every 5 s, the standing-file settle each
+   round) the lease is released (and `Claimed` written) within one free gap
+   plus one 250 ms round, inside the candidate's 20 s; a busy flock only
+   skips a round and never blocks the guard. Against a holder that leaves no
+   gap (the CLI's 30 s wait) nothing is released while the flock is held,
+   `Claimed` and the release happen on the first round after it is let go,
+   and the candidate's 20 s expiry is the safe P398 cancel (spec 6.3).
    Test: Task 9 `TestLeaseReleasedWithin20sUnderFlockContention`.
 2. **First guard round after an agent restart runs before the start
    settle.** Expected: no opening path (guard deadline, `mysql.unlockPromote`)
