@@ -387,6 +387,9 @@ func (c *roConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue
 	c.note(q)
 	one := func(v driver.Value) driver.Rows { return &frRows{cols: []string{"v"}, rows: [][]driver.Value{{v}}} }
 	switch q {
+	case mysql.OwnIDQuery:
+		// The lifted write's session id and server run (63ec3f2).
+		return &frRows{cols: []string{"id", "uuid", "boot"}, rows: [][]driver.Value{{int64(c.id), "fake-uuid", int64(1000)}}}, nil
 	case "SHOW REPLICA STATUS":
 		if c.f.channel {
 			return &frRows{cols: []string{"Replica_IO_State", "Source_Host", "Source_Port"}, rows: [][]driver.Value{{"", "10.0.0.1", int64(3306)}}}, nil
