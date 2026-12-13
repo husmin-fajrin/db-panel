@@ -2,11 +2,14 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -208,5 +211,141 @@ func TestUndoRefusedWhileClaimedFinishesByUlangi(t *testing.T) {
 	g.c.params("mysql.promote", &pp)
 	if pp.LockDeadline != nil || pp.LockRemainingSec != nil {
 		t.Errorf("mysql.promote carries a lock deadline: %+v", pp)
+	}
+}
+
+// TestSentPromoteResumesWithoutOldMaster (R262): a promote that was sent is
+// not a relock and sends no lock time, so neither Ulangi nor Teruskan reads
+// the old master's claim: both go on as today with the old master
+// unreachable.
+func TestSentPromoteResumesWithoutOldMaster(t *testing.T) {
+	t.Run("Ulangi", func(t *testing.T) {
+		g := newPromoteRig(t)
+		e := g.e
+		id, _, release := g.sentUnanswered(t, false)
+		close(release)
+		e.waitFor("agent job ended", func() bool {
+			s, ok := g.c.jobs.Status(g.c.lastJob())
+			return ok && s.State != "running"
+		})
+		candStatus(g.c, false, new(false))
+		g.c.job("mysql.promote", func(*jobs.Job, json.RawMessage) (any, error) {
+			return proto.PromoteResult{GTIDExecuted: masterGTID, ServerUUID: targetUUID, Resumed: true, Mode: proto.PromotePlanned}, nil
+		})
+		redEverything(t, g)
+		g.m.detach()
+		before := g.m.count("mysql.status")
+		if err := e.r.Retry(id, JobAck{}); err != nil {
+			t.Fatalf("Retry with the old master unreachable: %v", err)
+		}
+		e.waitFor("job past the point", func() bool { return e.storedState(id).PastPoint })
+		if n := g.m.count("mysql.status") - before; n != 0 {
+			t.Errorf("the old master's status was read %d times by a sent promote's Ulangi", n)
+		}
+	})
+	t.Run("Teruskan", func(t *testing.T) {
+		c := newContinueRig(t)
+		e := c.e
+		c.c.job("mysql.promote", func(j *jobs.Job, raw json.RawMessage) (any, error) {
+			return proto.PromoteResult{GTIDExecuted: ownCandidateGTID, ServerUUID: targetUUID, Mode: proto.PromotePlanned}, nil
+		})
+		// The claim is readable and claimed: it must not change the send.
+		// (Teruskan itself needs the old master connected, as today; what
+		// matters is that the claim does not change what it sends.)
+		c.m.reply("mysql.status", lockedStatus(boolp(true), "x"))
+		if err := c.cont(1); err != nil {
+			t.Fatalf("ContinueUnsent: %v", err)
+		}
+		e.waitJob(c.id, store.JobSucceeded)
+		var pp proto.PromoteParams
+		c.c.params("mysql.promote", &pp)
+		if pp.LockRemainingSec == nil || *pp.LockRemainingSec != 0 {
+			t.Errorf("Teruskan sent LockRemainingSec %v, want 0 as today", pp.LockRemainingSec)
+		}
+	})
+}
+
+// TestClaimedRetryNotStale (R263): T12 (a confirmation older than 24 h) is
+// not applied to a job whose lock the old master reports claimed; with the
+// lock not claimed, T12 is as today. An unreadable claim is not claimed.
+func TestClaimedRetryNotStale(t *testing.T) {
+	old := time.Now().Add(-25 * time.Hour)
+	t.Run("claimed", func(t *testing.T) {
+		g, id := plantClaimedJob(t)
+		g.e.setState(id, func(st *jobState) { st.ConfirmedAt = old })
+		if why := g.e.r.RetryRefused(id); why != "" {
+			t.Fatalf("RetryRefused of a claimed, old confirmation = %q, want none", why)
+		}
+		if err := g.e.r.Retry(id, JobAck{Confirmed: true}); err != nil {
+			t.Fatalf("Retry of a claimed lock confirmed 25 h ago: %v", err)
+		}
+		g.e.waitJob(id, store.JobSucceeded)
+	})
+	t.Run("not claimed", func(t *testing.T) {
+		g, id := plantClaimedJob(t)
+		g.e.setState(id, func(st *jobState) { st.ConfirmedAt = old })
+		g.m.reply("mysql.status", lockedStatus(boolp(false), ""))
+		// Both flags OFF past the deadline: the record is gone, T12 is what
+		// stops Ulangi.
+		g.h.set(g.m.id, healthyView(monitor.StatusHealthy, masterGTID, nil))
+		err := g.e.r.Retry(id, JobAck{Confirmed: true})
+		if !errors.Is(err, ErrPromoteRetryStale) {
+			t.Fatalf("Retry, not claimed, confirmed 25 h ago = %v, want T12", err)
+		}
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		g, id := plantClaimedJob(t)
+		g.e.setState(id, func(st *jobState) { st.ConfirmedAt = old })
+		g.m.fail("mysql.status", "tidak terbaca")
+		if err := g.e.r.Retry(id, JobAck{Confirmed: true}); err == nil {
+			t.Fatal("Retry with the claim unreadable and a stale confirmation succeeded")
+		}
+		if n := g.c.count("mysql.promote"); n != 0 {
+			t.Errorf("mysql.promote sent %d times", n)
+		}
+	})
+}
+
+// TestCancelAfterClaimShowsP403AndRetry (I4): a Cancel whose lift the old
+// master's agent answers with P400 while it reports the lock claimed ends
+// the job failed, not canceled (a canceled job offers no Ulangi), and its
+// Ulangi finishes the promote without a relock or a lock time.
+func TestCancelAfterClaimShowsP403AndRetry(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	open := gatedCatchUp(g)
+	t.Cleanup(open)
+	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+	if err != nil {
+		t.Fatalf("StartPromote: %v", err)
+	}
+	e.waitFor("catch-up", func() bool { return g.c.count("mysql.waitSynced") >= 1 })
+	// The agent answers the lift with P400 and reports the lock claimed.
+	g.m.fail("mysql.unlockPromote", "kunci promote diklaim")
+	g.m.reply("mysql.status", lockedStatus(boolp(true), "sesi sewa terputus"))
+	if err := e.r.Cancel(id); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	open()
+	j, _ := e.waitJob(id, store.JobFailed)
+	e.waitIdle(id)
+	if j.Status != store.JobFailed {
+		t.Fatalf("job = %s, want failed", j.Status)
+	}
+	g.h.set(g.m.id, lockedMasterView())
+	if why := e.r.RetryRefused(id); why != "" {
+		t.Fatalf("RetryRefused after a claimed cancel = %q, want none", why)
+	}
+	if err := e.r.Retry(id, JobAck{Confirmed: true}); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	e.waitJob(id, store.JobSucceeded)
+	if n := g.m.count("mysql.lockForPromote"); n != 1 {
+		t.Errorf("the master was asked to lock %d times, want only the first", n)
+	}
+	var pp proto.PromoteParams
+	g.c.params("mysql.promote", &pp)
+	if pp.LockDeadline != nil || pp.LockRemainingSec != nil {
+		t.Errorf("mysql.promote carries a lock time: %v %v", pp.LockDeadline, pp.LockRemainingSec)
 	}
 }

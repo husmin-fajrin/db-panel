@@ -797,12 +797,13 @@ func (jr *jobRun) promoteNewMaster(ctx context.Context, _ bool) (outcome, error)
 	// promote" finish it at any time. A state that cannot be read sends
 	// nothing.
 	//
-	// A run that took the lock itself (deadline ahead, nothing sent) sends
-	// as it always did and reads nothing more. Every other attempt (an
-	// Ulangi over a lock a failed run left, the deadline past, mysql.promote
-	// sent before, "Teruskan promote") reads the old master first.
+	// Only a path that would otherwise lock again or send a lock deadline
+	// asks the old master (R262): a promote already sent (PromoteSent) or
+	// continued ("Teruskan promote") resumes from the candidate's record as
+	// it always did and does not depend on the old master being reachable;
+	// a run that took the lock itself, deadline ahead, sends as it always did.
 	claimed := false
-	if mode == proto.PromotePlanned && !(jr.lockedThisRun && jr.locked() && !jr.st.PromoteSent && !jr.st.ContinueStanding) {
+	if mode == proto.PromotePlanned && !jr.st.PromoteSent && !jr.st.ContinueStanding && !(jr.lockedThisRun && jr.locked()) {
 		var known bool
 		if claimed, known = jr.oldMasterClaimed(ctx); !known {
 			return outcome{}, jr.claimErr
@@ -2043,6 +2044,9 @@ func (r *Runner) RetryRefused(jobID string) string {
 		// A claimed lock cannot be lifted by "Buka kunci promote": Ulangi
 		// finishes it (spec 6.2); a state that cannot be read keeps T12b.
 		if cs := r.OldMasterClaim(r.base, master); cs.Known && cs.Claimed {
+			// T12 is not applied to a claimed lock either (R263): the
+			// confirmation's age guards consent to a lock the panel would
+			// set again, and a claimed lock sets none.
 			return ""
 		}
 		return (&PromoteLockStandsError{Master: r.nameOf(master)}).Error()
@@ -2166,7 +2170,7 @@ func (r *Runner) confirmPlannedRetry(j store.Job, st jobState, pv plannedView, a
 		return ErrJobNeedsConfirm
 	}
 	now := r.now()
-	if plannedConfirmStale(j, st, now) {
+	if !pv.claimed && plannedConfirmStale(j, st, now) {
 		return ErrPromoteRetryStale
 	}
 	if err := r.launchRefused(j.ID); err != nil {

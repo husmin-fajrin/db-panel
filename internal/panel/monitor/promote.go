@@ -347,7 +347,11 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 	// lock expired: the generic kept notice opens (SP-9).
 	keptAnyway := func() {
 		if ev.Type == proto.EventLockExpired {
-			m.notice(serverID, KindMasterLockExpired, lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept}))
+			msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept})
+			if v, ok := m.View(serverID); ok {
+				msg = claimedNotice(msg, m.serverName(serverID), v.Snap)
+			}
+			m.notice(serverID, KindMasterLockExpired, msg)
 		}
 	}
 	if len(ev.Payload) > maxPromoteEventPayload {
@@ -387,6 +391,9 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 			m.closeAlert(serverID, KindMasterLockKept, lockKeptNoHostsReason)
 		}
 		kind, msg = KindMasterLockExpired, lockExpiredMessage(le)
+		if v, ok := m.View(serverID); ok {
+			msg = claimedNotice(msg, m.serverName(serverID), v.Snap)
+		}
 	}
 	m.notice(serverID, kind, msg)
 	return true
@@ -405,6 +412,35 @@ func lockExpiredMessage(le proto.LockExpiredEvent) string {
 	}
 	return lockKeptPrefix + cand + " belum bisa dipastikan; aplikasi belum bisa menulis. Periksa job promote di " +
 		"halaman Pekerjaan. " + textLockKeptUnlock
+}
+
+// maxClaimWhy bounds the agent's claim cause as P420 shows it.
+const maxClaimWhy = 200
+
+// TextLockKeptClaimed is P420, the "master terkunci" warning while the
+// master's report says its promote lock is claimed (spec 6.2, 8, 9). It
+// replaces the lock-kept advice (T16, which names "Buka kunci promote") and
+// master_locked's advice for that state. why is P400's second %s as the
+// agent built it, cut to one line; no candidate address is named (Mn3).
+func TextLockKeptClaimed(master, why string) string {
+	return fmt.Sprintf(`Master %s tetap dikunci dan aplikasi belum bisa menulis: kunci sewa promote-nya sudah dilepas (%s), `+
+		`jadi kandidat promote mungkin sudah membuka tulis dan master ini tidak lagi membuka dirinya sendiri. Untuk menuntaskan `+
+		`promote: tekan "Ulangi dari tahap ini" di pekerjaan promote itu; bila kandidat menolak, pakai jalan pembatalan. `+
+		`Untuk membatalkan promote: di master ini jalankan sudo dbpanel agent unlock-master; perintah itu menyebut server `+
+		`mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu. `+
+		`Jangan Resync kandidat selama master masih terkunci.`, master, agentText(why, maxClaimWhy))
+}
+
+// claimedNotice is msg, a lock-kept notice, with its advice (T16) replaced
+// by P420 when snap says the lock is claimed; msg as it is otherwise.
+func claimedNotice(msg, master string, snap *proto.HealthSnapshot) string {
+	if snap == nil || !snap.PromoteLockClaimed || !strings.HasSuffix(msg, textLockKeptUnlock) {
+		return msg
+	}
+	if master == "" {
+		master = "ini"
+	}
+	return strings.TrimSuffix(msg, textLockKeptUnlock) + TextLockKeptClaimed(master, snap.PromoteLockClaimedWhy)
 }
 
 // textLockKeptUnlock is T16, the end of the notice of a lock the guard
@@ -817,4 +853,25 @@ func (m *Monitor) leftoverCheckedAfter(a store.Alert) bool {
 		return false
 	}
 	return check.CheckedAt.After(a.OpenedAt)
+}
+
+// refreshClaimedNotices rewrites the open lock-kept notices of serverID, when
+// its report says the lock is claimed, with P420 in place of T16: an alert
+// stored before the claim appeared names a button the pages no longer offer.
+// The caller holds mu.
+func (m *Monitor) refreshClaimedNotices(serverID int64, v View, open func(kind string) (store.Alert, bool)) {
+	if v.Snap == nil || !v.Snap.PromoteLockClaimed {
+		return
+	}
+	for _, kind := range []string{KindMasterLockKept, KindMasterLockExpired} {
+		a, ok := open(kind)
+		if !ok {
+			continue
+		}
+		if msg := claimedNotice(a.Message, m.serverName(serverID), v.Snap); msg != a.Message {
+			if err := m.st.SetAlertMessage(a.ID, msg); err != nil {
+				m.log.Warn("update alert message", "server_id", serverID, "kind", kind, "err", err)
+			}
+		}
+	}
 }

@@ -1055,11 +1055,12 @@ func TestJobPageClaimedShowsP403NoUnlockButton(t *testing.T) {
 	wantNoBody(t, rec, "data-claimed-box")
 }
 
-// TestCancelAfterClaimShowsP403AndRetry (Review Focus 4): a promote canceled
-// after the claim, whose undo the agent refused with P400 and which reports
-// the lock claimed, shows P403 with "Ulangi dari tahap ini" offered, never
-// "Buka kunci promote".
-func TestCancelAfterClaimShowsP403AndRetry(t *testing.T) {
+// TestJobPageOfClaimedCancelShowsP403AndRetry: the page of a promote that a
+// Cancel ended failed after the claim (the orchestrator's
+// TestCancelAfterClaimShowsP403AndRetry runs that Cancel), whose master
+// reports the lock claimed, shows P403 with "Ulangi dari tahap ini" offered,
+// never "Buka kunci promote".
+func TestJobPageOfClaimedCancelShowsP403AndRetry(t *testing.T) {
 	e, f, _ := controlEnv(t)
 	c := e.cookie()
 	claimedPlannedJob(t, e, f)
@@ -1209,4 +1210,32 @@ func TestUnlockRefusedP418aShownWithAgentLabel(t *testing.T) {
 			t.Errorf("the refusal page lacks %q (refusal %q)", want, refusal)
 		}
 	}
+}
+
+// TestJobPageClaimFromHealthReport (R261): a live health report that carries
+// the claim shows P403 on the job page without a live status read; a report
+// that does not carry it falls back to the one live read, as before.
+func TestJobPageClaimFromHealthReport(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	c := e.cookie()
+	claimedPlannedJob(t, e, f)
+	// The live read says nothing (unreadable); the report says claimed.
+	f.mu.Lock()
+	f.claims = nil
+	f.mu.Unlock()
+	mon.mu.Lock()
+	mon.views = map[int64]monitor.View{1: {Snap: &proto.HealthSnapshot{MySQLOK: true, PromoteLockClaimed: true,
+		PromoteLockClaimedWhy: "sesi sewa terputus"}, ReceivedAt: time.Now()}}
+	mon.mu.Unlock()
+	rec := e.do("GET", "/jobs/"+claimedJob, nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "data-claimed-box", ">Ulangi dari tahap ini<")
+	wantNoBody(t, rec, "data-unlock-lock", ">Buka kunci promote<")
+	// A report without the field and no live read: the page is as it was.
+	mon.mu.Lock()
+	mon.views = map[int64]monitor.View{1: {Snap: &proto.HealthSnapshot{MySQLOK: true}, ReceivedAt: time.Now()}}
+	mon.mu.Unlock()
+	rec = e.do("GET", "/jobs/"+claimedJob, nil, c)
+	wantBody(t, rec, "data-unlock-lock")
+	wantNoBody(t, rec, "data-claimed-box")
 }

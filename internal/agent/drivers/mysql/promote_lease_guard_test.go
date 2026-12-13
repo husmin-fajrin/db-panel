@@ -975,3 +975,32 @@ func TestLeaseReallyGoneAfterMySQLRestart(t *testing.T) {
 		t.Error("leaseReallyGone is not gone and decided after MySQL restarted")
 	}
 }
+
+// TestSnapshotPromoteLockClaimed (R261): the health report carries the claim
+// from the same source as mysql.status, only while it is claimed; no lock,
+// an unclaimed lock and a lock without ClaimRule report neither field.
+func TestSnapshotPromoteLockClaimed(t *testing.T) {
+	r := newLGRig(t, nil)
+	ctx := context.Background()
+	check := func(name string, wantClaimed bool) {
+		t.Helper()
+		s := r.d.Snapshot(ctx)
+		c, why := r.d.LockClaimed()
+		wantWhy := ""
+		if wantClaimed {
+			wantWhy = why
+		}
+		if s.PromoteLockClaimed != wantClaimed || s.PromoteLockClaimedWhy != wantWhy || (wantClaimed && why == "") {
+			t.Errorf("%s: snapshot claimed %v %q; status %v %q; want claimed %v", name, s.PromoteLockClaimed, s.PromoteLockClaimedWhy, c, why, wantClaimed)
+		}
+	}
+	check("no lock", false)
+	r.writeLock(lgLock(leaseNonce, func(l *mysql.PromoteLock) { l.ClaimRule = 0 }))
+	check("no claim rule", false)
+	r.writeLock(lgLock(leaseNonce, nil))
+	check("unclaimed", false)
+	r.writeLock(lgLock(leaseNonce, func(l *mysql.PromoteLock) {
+		l.Claimed, l.ClaimedAt, l.ClaimCause = true, lgNow, mysql.ClaimCauseLeaseLost
+	}))
+	check("claimed", true)
+}

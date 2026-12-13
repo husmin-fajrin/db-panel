@@ -66,6 +66,10 @@ func (d *Driver) Snapshot(ctx context.Context) proto.HealthSnapshot {
 	s.RestartReadOnly = d.restartReadOnlyNow(ctx, h, s, persisted)
 	s.HeldSince = d.heldSince()
 	s.PutBackPending, s.LiftEscalated = d.liftStatusAt(s.MySQLOK, s.ReadOnly, s.SuperReadOnly)
+	// The claim, from the same lock file read the status gives it from.
+	if _, claimed, why := d.lockState(); claimed != nil && *claimed {
+		s.PromoteLockClaimed, s.PromoteLockClaimedWhy = true, why
+	}
 	if d.Sys != nil {
 		datadir := ""
 		if h != nil {

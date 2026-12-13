@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -93,17 +94,9 @@ func textClaimedBox(master string) string {
 		`untuk pemeriksaan itu.`, master)
 }
 
-// textLockKeptClaimed is P420, the "master terkunci" warning on the old
-// master's page while its lock is claimed. why is P400's second %s as the
-// agent built it. It names no candidate address (Mn3).
-func textLockKeptClaimed(master, why string) string {
-	return fmt.Sprintf(`Master %s tetap dikunci dan aplikasi belum bisa menulis: kunci sewa promote-nya sudah dilepas (%s), `+
-		`jadi kandidat promote mungkin sudah membuka tulis dan master ini tidak lagi membuka dirinya sendiri. Untuk menuntaskan `+
-		`promote: tekan "Ulangi dari tahap ini" di pekerjaan promote itu; bila kandidat menolak, pakai jalan pembatalan. `+
-		`Untuk membatalkan promote: di master ini jalankan sudo dbpanel agent unlock-master; perintah itu menyebut server `+
-		`mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu. `+
-		`Jangan Resync kandidat selama master masih terkunci.`, master, why)
-}
+// textLockKeptClaimed is P420 (monitor.TextLockKeptClaimed), the "master
+// terkunci" warning on the old master's page while its lock is claimed.
+func textLockKeptClaimed(master, why string) string { return monitor.TextLockKeptClaimed(master, why) }
 
 // ClaimedBoxText is P403 for the pages.
 func ClaimedBoxText(master string) string { return textClaimedBox(master) }

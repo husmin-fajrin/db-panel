@@ -49,6 +49,7 @@ func changed(prev, cur proto.HealthSnapshot, lagThreshold time.Duration, diskWar
 		boolPtrChanged(prev.PerfSchema, cur.PerfSchema),
 		backupChanged(prev.Backup, cur.Backup),
 		prev.HeldSince != cur.HeldSince,
+		prev.PromoteLockClaimed != cur.PromoteLockClaimed,
 		stringPtrChanged(prev.OpenNeedsRoot, cur.OpenNeedsRoot),
 		prev.OpenNeedsRootKind != cur.OpenNeedsRootKind:
 		return true

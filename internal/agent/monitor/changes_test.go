@@ -251,3 +251,23 @@ func TestOpenNeedsRootChangeReported(t *testing.T) {
 		}
 	}
 }
+
+// TestPromoteLockClaimedChangeReported: a lock turning claimed (or free
+// again) is reported at once; the same claim twice is not a change.
+func TestPromoteLockClaimedChangeReported(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		from, to bool
+		want     bool
+	}{
+		{"claimed", false, true, true},
+		{"released", true, false, true},
+		{"same", true, true, false},
+	} {
+		prev, cur := base(), base()
+		prev.PromoteLockClaimed, cur.PromoteLockClaimed = c.from, c.to
+		if got := changed(prev, cur, time.Minute, 85, 95, 80); got != c.want {
+			t.Errorf("%s: changed = %v; want %v", c.name, got, c.want)
+		}
+	}
+}

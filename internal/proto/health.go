@@ -88,6 +88,13 @@ type HealthSnapshot struct {
 	// when none, and from an agent before these fields.
 	PutBackPending string `json:"put_back_pending,omitempty"`
 	LiftEscalated  string `json:"lift_escalated,omitempty"`
+
+	// PromoteLockClaimed and PromoteLockClaimedWhy are MySQLStatus's, as the
+	// same lock file read gives them: true only for a lock under the claim
+	// rule whose lease is gone; false (omitted) when not claimed, and from
+	// an agent before these fields.
+	PromoteLockClaimed    bool   `json:"promote_lock_claimed,omitempty"`
+	PromoteLockClaimedWhy string `json:"promote_lock_claimed_why,omitempty"`
 }
 
 // BackupState is what the agent read of the backup folder: the age and

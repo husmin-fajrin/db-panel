@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -428,13 +429,13 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 		}
 	}
 	if job.Kind == orchestrator.KindPromotePlanned && (job.Status == store.JobFailed || job.Status == store.JobPartial) &&
-		params.MasterServerID != 0 {
+		params.MasterServerID != 0 && p.CanRetry {
 		// A lock record of this job stands: ask the old master whether it
 		// reports the lock claimed (one bounded live read). A state that
 		// cannot be read leaves the page as it was.
 		if recs, err := a.Orchestrator.LockRecords(params.MasterServerID); err == nil &&
 			slices.ContainsFunc(recs, func(rec orchestrator.LockRecord) bool { return rec.JobID == job.ID }) {
-			if cs := a.Orchestrator.OldMasterClaim(r.Context(), params.MasterServerID); cs.Known && cs.Claimed {
+			if a.lockClaimed(r.Context(), params.MasterServerID) {
 				p.ClaimedBox = orchestrator.ClaimedBoxText(a.serverName(params.MasterServerID))
 			}
 		}
@@ -1245,4 +1246,15 @@ func (a *app) continuePromote(w http.ResponseWriter, r *http.Request) {
 	}
 	a.Logger.Info("planned promote continued with the lock standing", "job", job.ID, "by", auth.UsernameFrom(r.Context()))
 	http.Redirect(w, r, jobURL(job.ID), http.StatusSeeOther)
+}
+
+// lockClaimed reports whether the old master's promote lock is claimed: from
+// its live health report when it carries the claim (no read), else from one
+// live read of its status. Unreadable is false: the page then stays as it was.
+func (a *app) lockClaimed(ctx context.Context, serverID int64) bool {
+	if v, ok := a.Monitor.View(serverID); ok && v.Snap != nil && v.Snap.MySQLOK && v.Snap.PromoteLockClaimed && a.liveReport(serverID, v) {
+		return true
+	}
+	cs := a.Orchestrator.OldMasterClaim(ctx, serverID)
+	return cs.Known && cs.Claimed
 }
