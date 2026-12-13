@@ -103,6 +103,11 @@ type MySQLStatus struct {
 	// LiftEscalated is the last P427 (a backup lock holder killed while a
 	// put-back waited); "" when none.
 	LiftEscalated string `json:"lift_escalated,omitempty"`
+	// PromoteMarkerLeft is P418 while a promote lock marker of the -u form
+	// stands with no lock file of its nonce on a writable master, and P418a
+	// while it stands on a read-only one; "" when none stands, and from an
+	// agent before this field.
+	PromoteMarkerLeft string `json:"promote_marker_left,omitempty"`
 }
 
 // ReplicaStatus is the default channel's row of SHOW REPLICA STATUS.

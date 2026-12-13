@@ -124,6 +124,13 @@ func (c *lgConn) QueryContext(_ context.Context, q string, args []driver.NamedVa
 	case q == mysql.OwnIDQuery:
 		f.mu.Unlock()
 		return &fakeRows{cols: []string{"id", "uuid", "boot"}, rows: [][]driver.Value{{c.id, "fake-uuid", int64(1000)}}}, nil
+	case strings.HasPrefix(q, "SELECT GET_LOCK('") && strings.HasSuffix(q, "', 0)"):
+		// A sign taken by its literal name (takeSign): always free here.
+		f.mu.Unlock()
+		return one(int64(1))
+	case q == "SELECT CONNECTION_ID()":
+		f.mu.Unlock()
+		return one(c.id)
 	case q == "SELECT 1":
 		f.mu.Unlock()
 		return one(int64(1))

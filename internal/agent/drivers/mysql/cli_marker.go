@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 )
@@ -39,6 +40,10 @@ func UnlockMasterMarker(ctx context.Context, db *sql.DB, pins *Pins, liftLock st
 	if readErr != nil {
 		return fmt.Errorf("berkas kunci promosi tidak terbaca, dbp-nobody tidak ditulis: %w", readErr)
 	}
+	// P418 speaks of refusing to lock: here nothing is refused, the cause is.
+	if left, ok := errors.AsType[*MarkerLeftError](err); ok {
+		return left.Cause
+	}
 	return err
 }
 
@@ -60,6 +65,11 @@ func LockMasterWriteLock(ctx context.Context, db *sql.DB, pins *Pins, liftLock s
 	logf := cliLogf
 	cur, written, err = pins.WriteLockIfNoneMarked(l, func(*PromoteLock) (func(), error) {
 		markErr = ensureNobodyCLI(mctx, db, g, logf, false)
+		// The lock is written all the same here, so P418's "no lock" would
+		// be false: the cause is the warning.
+		if left, ok := errors.AsType[*MarkerLeftError](markErr); ok {
+			markErr = left.Cause
+		}
 		return nil, nil
 	})
 	return cur, written, markErr, err
@@ -98,8 +108,53 @@ func ensureNobodyCLI(ctx context.Context, db *sql.DB, g *liftGate, logf func(lev
 	if _, none := err.(errNoReplAccount); none || (err == nil && m.Kind == markerNobody) {
 		return nil
 	}
-	return markNobodyCLI(ctx, db, g, logf, noLift)
+	werr := markNobodyCLI(ctx, db, g, logf, noLift)
+	if werr != nil && err == nil && m.Kind == markerLock && m.Lease {
+		// A -u marker that cannot be replaced: lock-master does not lock
+		// over it (P418).
+		return &MarkerLeftError{Cause: werr}
+	}
+	return werr
 }
 
 // readOwnMarkerFn is readOwnMarker; tests replace it.
 var readOwnMarkerFn = readOwnMarker
+
+// MarkerLeftError is a failure to replace a leftover -u marker where a path
+// must do so before it locks: its text is P418 (textMarkerLeft) and Cause is
+// why dbp-nobody was not written.
+type MarkerLeftError struct{ Cause error }
+
+func (e *MarkerLeftError) Error() string { return textMarkerLeft(e.Cause) }
+func (e *MarkerLeftError) Unwrap() error { return e.Cause }
+
+// WriteNobodyFirst writes dbp-nobody on the server db is connected to, for a
+// root command that must clear the marker before it acts (lock-master's
+// leftover rule, unlock-master, Tasks 11 and 14): through the same helper as
+// every marker write, so a lift goes through liftedWrite with S4 first (a
+// visible backup lock means no lift and an error naming the holder) and a
+// write on a writable M goes through boundedExec. A server with no
+// dbpanel_repl account has no marker: done. The caller holds the lock file's
+// flock; pins and liftLock make the CLI's lift gate.
+func WriteNobodyFirst(ctx context.Context, db *sql.DB, pins *Pins, liftLock string) error {
+	return writeNobodyFirst(ctx, db, cliGate(liftLock, pins), cliLogf, false)
+}
+
+// writeNobodyFirst is WriteNobodyFirst through gate g; with noLift a marker
+// that needs a lift is not written (errMarkerNoLift).
+func writeNobodyFirst(ctx context.Context, db *sql.DB, g *liftGate, logf func(level, format string, args ...any), noLift bool) error {
+	err := markPromoteFn(ctx, db, g, nobodyMarkerName, logf, noLift)
+	if _, none := err.(errNoReplAccount); none {
+		return nil
+	}
+	return err
+}
+
+// NobodyBeforeLockCLI is WriteNobodyFirst for lock-master: a failure is a
+// *MarkerLeftError (P418), and the command does not lock.
+func NobodyBeforeLockCLI(ctx context.Context, db *sql.DB, pins *Pins, liftLock string) error {
+	if err := WriteNobodyFirst(ctx, db, pins, liftLock); err != nil {
+		return &MarkerLeftError{Cause: err}
+	}
+	return nil
+}

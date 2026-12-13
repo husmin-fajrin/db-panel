@@ -768,6 +768,10 @@ func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred, ap
 	case err != nil:
 		return &commands.ParamError{Msg: fmt.Sprintf("kunci promosi tidak bisa dibaca: %v", err)}
 	case !locked:
+		// No lock file: a -u marker left over on a read-only M is P418a.
+		if err := d.refuseLeftoverOpenFlocked(ctx, h); err != nil {
+			return err
+		}
 		return &commands.ParamError{Msg: "server ini tidak dikunci untuk promosi"}
 	case l.Candidate == CLILockCandidate:
 		return &commands.ParamError{Msg: "kunci ini dipasang dengan dbpanel agent lock-master; hanya bisa dibuka di server ini dengan: sudo dbpanel agent unlock-master"}
@@ -1018,6 +1022,10 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 	// A load that began and whose marker was not seen to be settled
 	// (load_marker.go).
 	d.guardLoadMarker(ctx, h, now)
+	// A -u marker left with no lock file of its nonce (promote_leftover_marker.go).
+	if d.pins.Role() == roleMaster {
+		d.guardLeftoverMarker(ctx, h, now)
+	}
 	l, locked, err := d.pins.ReadLock()
 	if err != nil {
 		// A lock file that cannot be read keeps a pinned master locked,

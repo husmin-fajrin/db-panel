@@ -67,6 +67,10 @@ func (d *Driver) registerSnapshotJob(reg *commands.Registry, cmd, method string,
 		if err != nil {
 			return nil, err
 		}
+		// A -u marker left over is replaced first, or the copy is refused (P418).
+		if err := d.nobodyFirst(ctx, h); err != nil {
+			return nil, err
+		}
 		if d.Jobs == nil {
 			return nil, errors.New("agent tidak bisa menjalankan pekerjaan latar")
 		}

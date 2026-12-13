@@ -65,6 +65,10 @@ func (d *Driver) openMasterWrites(ctx context.Context, h Host) error {
 	if locked {
 		return lockRefusal(l)
 	}
+	// A -u marker left over on a read-only M: no opening (P418a).
+	if err := d.refuseLeftoverOpen(ctx, h); err != nil {
+		return err
+	}
 	// On its own context, as openAndRemove: a cancel never stops the
 	// opening half way.
 	// The admin session is opened first, and the client context is longer

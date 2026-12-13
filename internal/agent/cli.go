@@ -1160,6 +1160,7 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		warnErr, markErr, readErr error
 		standing                  mysql.PromoteLock
 		stands                    bool
+		markLeft                  *mysql.MarkerLeftError
 	)
 	var (
 		l       mysql.PromoteLock
@@ -1169,6 +1170,12 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 	err := cliDB(dir, func(ctx context.Context, db *sql.DB) error {
 		standing, stands, readErr, markErr = mysql.LockMasterMarker(ctx, db, p, cliLiftLock)
 		if stands || readErr != nil {
+			return nil
+		}
+		// A -u marker left over that cannot be replaced: nothing is locked
+		// (P418; the agent keeps trying every 30 s).
+		if left, ok := errors.AsType[*mysql.MarkerLeftError](markErr); ok {
+			markLeft = left
 			return nil
 		}
 		// A marker step that ran long never takes the time the lock needs.
@@ -1204,6 +1211,10 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 	}
 	if stands {
 		lockMasterRefuse(stderr, standing)
+		return 1
+	}
+	if markLeft != nil {
+		fmt.Fprintln(stderr, markLeft.Error())
 		return 1
 	}
 	if warnErr != nil {

@@ -307,6 +307,9 @@ func SetLiftedHook(f func(kind string)) (restore func()) {
 	return func() { liftedHook = old }
 }
 
+// backupHolderRead is S4's read of the backup lock holder; tests replace it.
+var backupHolderRead = BackupLockHolder
+
 // beginEnv is steps 1 to 4 for one opener.
 func (g *liftGate) beginEnv(ctx context.Context, env liftEnv, kind liftKind) (h *liftHold, err error) {
 	closeAdmin := func() {
@@ -375,7 +378,7 @@ func (g *liftGate) beginEnv(ctx context.Context, env liftEnv, kind liftKind) (h 
 	// S4: a marker write that a visible backup lock would make wait is
 	// never lifted for. An unreadable performance_schema goes on (S1, S2).
 	if kind == liftMarker {
-		id, account, held, herr := BackupLockHolder(ctx, conn)
+		id, account, held, herr := backupHolderRead(ctx, conn)
 		if held {
 			release()
 			return fail(&backupHeldError{ID: id, Account: account, liftOpen: !first && g.superOn})

@@ -71,6 +71,12 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 				return nil, err
 			}
 		}
+		// A -u marker left over is replaced first, or this is refused (P418).
+		if p.Role == roleReplica {
+			if err := d.nobodyFirst(ctx, h); err != nil {
+				return nil, err
+			}
+		}
 		// A pinned master keeps its server_id (SEC-51a): the panel never
 		// asks for one, and another would only confuse the replicas.
 		res, err := configure(ctx, h, p, d.pins.RoleIs(roleMaster), d.liftGate(), d.configureMayLift)
@@ -160,6 +166,12 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 			}
 			defer unlock()
 			if err := d.allow("mysql.setReadOnly", p); err != nil {
+				return nil, err
+			}
+		}
+		// Locking over a -u marker left over: nobody first, or P418.
+		if p.On {
+			if err := d.nobodyFirst(ctx, h); err != nil {
 				return nil, err
 			}
 		}

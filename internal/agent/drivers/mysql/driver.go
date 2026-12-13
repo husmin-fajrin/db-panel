@@ -252,6 +252,13 @@ type Driver struct {
 	putBackPending string
 	liftEscalated  string
 
+	// The leftover -u marker rule (promote_leftover_marker.go): the cause of
+	// the last failed write of dbp-nobody for it ("" when none stands), and
+	// the time before which the guard does not look again.
+	markerLeftMu    sync.Mutex
+	markerLeftCause string
+	markerLeftNext  time.Time
+
 	// promoteReqs counts the mysql.promote requests read and not ended
 	// (promote_pending.go).
 	promoteReqs atomic.Int64
