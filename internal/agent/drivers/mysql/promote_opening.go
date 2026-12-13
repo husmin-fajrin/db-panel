@@ -186,7 +186,12 @@ func (d *Driver) settleNotOpened(ctx context.Context, l PromoteLock, clearOpened
 			d.warnLimited("promote lock: OpenedAt not cleared", "err", err)
 		}
 	}
-	if l.ClaimRule != 1 || l.Claimed || !d.leaseReallyGone(ctx, l) {
+	if l.ClaimRule != 1 || l.Claimed || !l.OpenDone.IsZero() {
+		return
+	}
+	// Not decided (the caller's context ended) writes nothing: the next
+	// round decides.
+	if gone, decided := d.leaseReallyGone(ctx, l); !gone || !decided {
 		return
 	}
 	cause := claimCauseLeaseLost

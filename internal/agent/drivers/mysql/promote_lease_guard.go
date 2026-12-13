@@ -89,7 +89,9 @@ func (d *Driver) lockClaimed() (*bool, string) {
 }
 
 func claimedOf(l PromoteLock) (*bool, string) {
-	if l.ClaimRule != 1 {
+	// A file with OpenDone was opened by this path: M is writable, and "no
+	// longer holds the lease" would say it stays locked.
+	if l.ClaimRule != 1 || !l.OpenDone.IsZero() {
 		return nil, ""
 	}
 	claimed := l.Claimed
@@ -181,20 +183,29 @@ func (d *Driver) leaseLostNow() bool {
 // only from the live lease session of this process (spec 6.4, "Sewa hilang"):
 // a session that exists, answers a ping, and on which IS_USED_LOCK(lease) is
 // its own CONNECTION_ID() holds it. No session, a failed ping, NULL or an
-// error is gone. l.LeaseConn is never read: MySQL reuses connection ids after
-// a restart.
-func (d *Driver) leaseReallyGone(ctx context.Context, l PromoteLock) bool {
+// error is gone, unless the caller's own context ended (decided false: nothing
+// is written on that answer). l.LeaseConn is never read: MySQL reuses
+// connection ids after a restart.
+func (d *Driver) leaseReallyGone(ctx context.Context, l PromoteLock) (gone, decided bool) {
 	s := d.leaseFor(l.Nonce)
 	if s == nil || d.leaseLostNow() {
-		return true
+		return true, true
+	}
+	if ctx.Err() != nil {
+		return false, false
 	}
 	pctx, cancel := context.WithTimeout(ctx, leaseTickBudget)
 	defer cancel()
+	// A caller whose context ended learns nothing from a failed statement:
+	// "not decided", and the next round decides.
 	if err := s.Ping(pctx); err != nil {
-		return true
+		return true, ctx.Err() == nil
 	}
 	own, err := s.Holds(pctx)
-	return err != nil || !own
+	if err != nil {
+		return true, ctx.Err() == nil
+	}
+	return !own, true
 }
 
 // ---- the guard ----
@@ -247,6 +258,11 @@ func (d *Driver) leaseTick(ctx context.Context) error {
 	if l0.ClaimRule != 1 {
 		return nil
 	}
+	if !l0.OpenDone.IsZero() {
+		// Opened by this path: only finishOpening ends this state. Never
+		// Claimed, never P400, and the lease goes with nobody, not here.
+		return nil
+	}
 	if l0.Claimed {
 		// The claim is on record already: the lease has no reason to stay.
 		if kept, ok := d.leaseKeptForNobody(); !ok || kept != nonce {
@@ -295,8 +311,11 @@ func (d *Driver) leaseTick(ctx context.Context) error {
 	if changed {
 		d.warn(textP400(l.CandidateUUID, claimWhy(l)))
 	}
-	// The file is written: only now is the lease released.
-	d.dropLeaseOf(s)
+	// The file is written: only now is the lease released (never one kept
+	// until nobody is written).
+	if kept, ok := d.leaseKeptForNobody(); !ok || kept != nonce {
+		d.dropLeaseOf(s)
+	}
 	return nil
 }
 
@@ -309,7 +328,7 @@ func (d *Driver) markUnderFlock(unlock func(), nonce, cause, holder string) (l P
 	defer unlock()
 	leaseTickHook("flocked")
 	l, ok, err := d.pins.ReadLock()
-	if err != nil || !ok || l.Nonce != nonce || l.ClaimRule != 1 {
+	if err != nil || !ok || l.Nonce != nonce || l.ClaimRule != 1 || !l.OpenDone.IsZero() {
 		return PromoteLock{}, false, false, err
 	}
 	if l.Claimed {
@@ -427,7 +446,11 @@ func (d *Driver) settleLeaseAtStart() error {
 	if err != nil || !ok {
 		return err
 	}
-	if !(l.ClaimRule == 1 && !l.Claimed) && !(!l.OpenedAt.IsZero() && l.OpenDone.IsZero()) {
+	if !l.OpenDone.IsZero() {
+		// Opened by this path: M is writable, the guard finishes the file.
+		return nil
+	}
+	if !(l.ClaimRule == 1 && !l.Claimed) && l.OpenedAt.IsZero() {
 		return nil
 	}
 	unlock, err := d.pins.flockLock()
@@ -439,6 +462,6 @@ func (d *Driver) settleLeaseAtStart() error {
 	if err != nil || !ok {
 		return err
 	}
-	d.settleNotOpened(context.Background(), l, l.OpenDone.IsZero())
+	d.settleNotOpened(context.Background(), l, true)
 	return nil
 }

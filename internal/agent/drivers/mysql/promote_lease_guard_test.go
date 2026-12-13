@@ -706,51 +706,197 @@ func TestStatusPromoteLockClaimed(t *testing.T) {
 	}
 }
 
-// TestLeaseReleasedWithin20sUnderFlockContention (Review Focus 1): another
-// writer takes the flock in short holds with 10 ms gaps for 2 s; with the
-// claim held the lease is released and Claimed written well inside the
-// candidate's 20 s, every time. A busy flock skips one round only.
+// TestLeaseReleasedWithin20sUnderFlockContention (Review Focus 1, as amended
+// by R249). The guard only tries the flock and skips a busy round, so the
+// release is bounded by the holders' free gaps, not by 10 ms gaps. The model
+// is the real holders, with time shrunk 20 times (the guard round is 12.5 ms
+// instead of 250 ms, a 2 s hold is 100 ms, a 5 s period is 250 ms):
+//
+//	(a) agent-shaped: ensureLocked holds the flock 2 s every 5 s (here 100 ms
+//	    every 250 ms), repeated, plus a short hold each round like
+//	    settleStanding (here 5 ms every 25 ms). With the claim held, Claimed is
+//	    written and the lease released within one free gap plus one round
+//	    (150 ms + 12.5 ms, plus scheduling slack), in each of 10 runs.
+//	(b) CLI-shaped: the flock is held without any gap. While it is held
+//	    nothing is released and no Claimed is written, every round returns
+//	    fast (never blocks), and the first round after the flock is let go
+//	    writes Claimed and releases.
 func TestLeaseReleasedWithin20sUnderFlockContention(t *testing.T) {
-	for run := range 10 {
-		func() {
-			r := newLGRig(t, func() time.Time { return time.Now().UTC().Truncate(time.Second) })
-			r.takeLease(leaseNonce)
-			r.writeLock(lgLock(leaseNonce, nil))
-			r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
-			ctx, cancel := context.WithCancel(context.Background())
-			var wg sync.WaitGroup
-			wg.Go(func() {
-				end := time.Now().Add(2 * time.Second)
-				for time.Now().Before(end) {
-					unlock, err := r.d.Pins().LockFlockCLI()
-					if err != nil {
-						continue
+	runs := 10
+	if testing.Short() {
+		runs = 3
+	}
+	t.Run("agent-shaped holders", func(t *testing.T) {
+		defer mysql.SetLeaseGuardEvery(12500 * time.Microsecond)()
+		for run := range runs {
+			func() {
+				r := newLGRig(t, func() time.Time { return time.Now().UTC().Truncate(time.Second) })
+				r.takeLease(leaseNonce)
+				r.writeLock(lgLock(leaseNonce, nil))
+				ctx, cancel := context.WithCancel(context.Background())
+				var wg sync.WaitGroup
+				hold := func(every, d time.Duration) {
+					for ctx.Err() == nil {
+						if unlock, err := r.d.Pins().LockFlockCLI(); err == nil {
+							time.Sleep(d)
+							unlock()
+						}
+						time.Sleep(every - d)
 					}
-					time.Sleep(40 * time.Millisecond)
-					unlock()
-					time.Sleep(10 * time.Millisecond)
 				}
-			})
-			wg.Go(func() { r.d.RunLeaseGuard(ctx) })
+				wg.Go(func() { hold(250*time.Millisecond, 100*time.Millisecond) })
+				wg.Go(func() { hold(25*time.Millisecond, 5*time.Millisecond) })
+				wg.Go(func() { r.d.RunLeaseGuard(ctx) })
+				time.Sleep(time.Duration(run*23) * time.Millisecond) // another phase each run
+				r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
+				start := time.Now()
+				limit := 163*time.Millisecond + 250*time.Millisecond // gap + round, with slack
+				for {
+					l, _ := r.lock()
+					if l.Claimed && r.d.LeaseFor(leaseNonce) == nil {
+						break
+					}
+					if time.Since(start) > time.Second {
+						cancel()
+						wg.Wait()
+						t.Fatalf("run %d: not claimed and released after %v", run, time.Since(start))
+					}
+					time.Sleep(2 * time.Millisecond)
+				}
+				if el := time.Since(start); el > limit {
+					t.Errorf("run %d: released after %v, want within one free gap plus one round (%v)", run, el, limit)
+				}
+				cancel()
+				wg.Wait()
+			}()
+		}
+	})
+	t.Run("no gap (CLI-shaped)", func(t *testing.T) {
+		r := newLGRig(t, nil)
+		r.takeLease(leaseNonce)
+		r.writeLock(lgLock(leaseNonce, nil))
+		r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
+		unlock, err := r.d.Pins().LockFlockCLI()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 30 {
 			start := time.Now()
-			for {
-				l, _ := r.lock()
-				if l.Claimed && r.d.LeaseFor(leaseNonce) == nil {
-					break
-				}
-				if time.Since(start) > 20*time.Second {
-					cancel()
-					wg.Wait()
-					t.Fatalf("run %d: not claimed and released after 20 s", run)
-				}
-				time.Sleep(10 * time.Millisecond)
+			if err := r.d.LeaseTick(context.Background()); err != nil {
+				t.Fatal(err)
 			}
-			cancel()
-			wg.Wait()
-			if el := time.Since(start); el > 20*time.Second {
-				t.Errorf("run %d: %v", run, el)
+			if d := time.Since(start); d > 50*time.Millisecond {
+				t.Fatalf("a round with the flock held took %v: it must never block", d)
 			}
-		}()
+			if l, _ := r.lock(); l.Claimed {
+				t.Fatal("Claimed written while the flock was held")
+			}
+			if r.d.LeaseFor(leaseNonce) == nil || r.f.sent("SELECT RELEASE_LOCK(") != 0 {
+				t.Fatal("the lease was released while the flock was held")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		unlock()
+		r.tick()
+		l, _ := r.lock()
+		wantClaimed(t, l, mysql.ClaimCauseClaimed, "77 dbpanel_repl@10.0.0.5")
+		if r.d.LeaseFor(leaseNonce) != nil {
+			t.Error("the first round after the flock was let go did not release")
+		}
+	})
+}
+
+// A standing file with OpenDone means M was opened by this path and is
+// writable: the guard never writes Claimed there (P400 would say M stays
+// locked), and never releases a lease kept until nobody is written.
+func TestLeaseTickOpenDoneKeepsLease(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lost bool
+	}{{"claim held", false}, {"ping failed", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newLGRig(t, nil)
+			s := r.takeLease(leaseNonce)
+			r.writeLock(lgLock(leaseNonce, func(l *mysql.PromoteLock) {
+				l.OpenedAt, l.OpenDone = lgNow.Add(-time.Minute), lgNow.Add(-30*time.Second)
+			}))
+			r.d.KeepLeaseUntilNobody(leaseNonce)
+			if tc.lost {
+				r.f.mu.Lock()
+				r.f.lost[int64(s.ConnID)] = true
+				r.f.mu.Unlock()
+			} else {
+				r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
+			}
+			r.tick()
+			r.tick()
+			if l, _ := r.lock(); l.Claimed {
+				t.Errorf("Claimed written on a file with OpenDone: %+v", l)
+			}
+			if r.d.LeaseFor(leaseNonce) == nil || r.f.sent("SELECT RELEASE_LOCK(") != 0 {
+				t.Error("the lease kept until nobody was released")
+			}
+			if strings.Contains(r.logs.String(), "master ini tidak lagi memegang") {
+				t.Error("P400 logged on an opened master")
+			}
+			if c, _ := r.d.LockClaimed(); c != nil && *c {
+				t.Error("status reports claimed on a file with OpenDone")
+			}
+		})
+	}
+}
+
+func TestSettleLeaseAtStartOpenDoneNotClaimed(t *testing.T) {
+	r := newLGRig(t, nil)
+	r.writeLock(lgLock(leaseNonce, func(l *mysql.PromoteLock) {
+		l.OpenedAt, l.OpenDone = lgNow.Add(-time.Minute), lgNow.Add(-30*time.Second)
+	}))
+	if err := r.d.SettleLeaseAtStart(); err != nil {
+		t.Fatal(err)
+	}
+	l, _ := r.lock()
+	if l.Claimed || l.OpenedAt.IsZero() || l.OpenDone.IsZero() {
+		t.Errorf("lock after the start settle = %+v; want it untouched", l)
+	}
+	if strings.Contains(r.logs.String(), "master ini tidak lagi memegang") {
+		t.Error("P400 logged on an opened master")
+	}
+}
+
+// A caller's context that ended decides nothing: no Claimed on a live lease.
+func TestLeaseReallyGoneCancelledContextNotDecided(t *testing.T) {
+	r := newLGRig(t, nil)
+	r.takeLease(leaseNonce)
+	l := lgLock(leaseNonce, nil)
+	r.writeLock(l)
+	db, err := r.h.Open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if gone, decided := r.d.LeaseReallyGone(ctx, l); gone || decided {
+		t.Errorf("cancelled context: gone %v decided %v, want neither", gone, decided)
+	}
+	if _, err := r.d.SettleOpeningFlocked(ctx, db, l); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.lock(); got.Claimed {
+		t.Error("Claimed written on a live lease because the context ended")
+	}
+	// A live context with a dead session is gone and decided.
+	r.f.mu.Lock()
+	r.f.lost[1] = true
+	r.f.mu.Unlock()
+	if gone, decided := r.d.LeaseReallyGone(context.Background(), l); !gone || !decided {
+		t.Errorf("dead session: gone %v decided %v, want both", gone, decided)
+	}
+	if _, err := r.d.SettleOpeningFlocked(context.Background(), db, l); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.lock(); !got.Claimed {
+		t.Error("a dead session was not marked Claimed")
 	}
 }
 
@@ -791,7 +937,7 @@ func TestLeaseReallyGoneAfterMySQLRestart(t *testing.T) {
 	d.SetLease(s)
 	defer d.DropLease()
 	l := mysql.PromoteLock{Nonce: leaseNonce, ClaimRule: 1, LeaseConn: s.ConnID}
-	if d.LeaseReallyGone(ctx, l) {
+	if gone, _ := d.LeaseReallyGone(ctx, l); gone {
 		t.Fatal("leaseReallyGone is true for a live lease session")
 	}
 	inst.Restart(t)
@@ -813,7 +959,7 @@ func TestLeaseReallyGoneAfterMySQLRestart(t *testing.T) {
 		defer reused.Close()
 		t.Logf("a new connection carries the lease session's old id %d", s.ConnID)
 	}
-	if !d.LeaseReallyGone(ctx, l) {
-		t.Error("leaseReallyGone is false after MySQL restarted")
+	if gone, decided := d.LeaseReallyGone(ctx, l); !gone || !decided {
+		t.Error("leaseReallyGone is not gone and decided after MySQL restarted")
 	}
 }

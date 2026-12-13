@@ -97,7 +97,7 @@ func (d *Driver) LeaseTick(ctx context.Context) error { return d.leaseTick(ctx) 
 func (d *Driver) SettleLeaseAtStart() error           { return d.settleLeaseAtStart() }
 func (d *Driver) ArmGuardUp(up bool)                  { d.guard.up = up }
 func (d *Driver) LockClaimed() (*bool, string)        { return d.lockClaimed() }
-func (d *Driver) LeaseReallyGone(ctx context.Context, l PromoteLock) bool {
+func (d *Driver) LeaseReallyGone(ctx context.Context, l PromoteLock) (gone, decided bool) {
 	return d.leaseReallyGone(ctx, l)
 }
 func (d *Driver) FinishOpening(ctx context.Context, db *sql.DB, l PromoteLock) error {
