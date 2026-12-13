@@ -659,17 +659,19 @@ type copyRig struct {
 	events *jobEvents
 }
 
+// lockedCopyHost stands in for a quarantined server whose MySQL answers the
+// read-only read the load rule makes before a copy starts (spec 5.2a): ON/ON,
+// stored ON/ON, so the rule sends nothing. Only the copy tests that start a
+// copy pass it; a nil host stays "MySQL cannot be connected".
+func lockedCopyHost(t *testing.T) mysql.Host {
+	t.Helper()
+	lh := newLdFake(true, true, "ON", "ON").host(t)
+	lh.setOptions(t)
+	return lh
+}
+
 func newCopyRig(t *testing.T, h mysql.Host, copy func(j *jobs.Job) (proto.SnapshotResult, error)) *copyRig {
 	t.Helper()
-	if h == nil {
-		// The load rule (spec 5.2a) reads the read-only flags before a copy
-		// starts: a quarantined server answers locked, ON/ON as stored too,
-		// so the rule sends nothing and these tests keep what they prove
-		// about the approval.
-		lh := newLdFake(true, true, "ON", "ON").host(t)
-		lh.setOptions(t)
-		h = lh
-	}
 	dir := pinDir(t, "quarantined", strictSource)
 	ev := &jobEvents{done: make(chan proto.JobDone, 4)}
 	runner := jobs.NewRunner(ev, slog.New(slog.DiscardHandler))
@@ -754,7 +756,7 @@ func TestApprovalEndsWhenCopyFailsOrIsCancelled(t *testing.T) {
 		{"clone canceled", "mysql.cloneFrom", blockingCopy, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := newCopyRig(t, nil, c.copy)
+			r := newCopyRig(t, lockedCopyHost(t), c.copy)
 			id := r.start(c.cmd)
 			if c.cancel {
 				if resp := r.dispatch("job.cancel", proto.JobIDParams{JobID: id}); !resp.OK {
@@ -794,7 +796,7 @@ func TestApprovalEndsWhenDropDatabasesFails(t *testing.T) {
 // approval for the rest of its rebuild (configure, connect, settle).
 func TestApprovalKeptWhenCopySucceeds(t *testing.T) {
 	for _, cmd := range []string{"mysql.dumpFrom", "mysql.cloneFrom"} {
-		r := newCopyRig(t, nil, func(*jobs.Job) (proto.SnapshotResult, error) {
+		r := newCopyRig(t, lockedCopyHost(t), func(*jobs.Job) (proto.SnapshotResult, error) {
 			return proto.SnapshotResult{Bytes: 10}, nil
 		})
 		r.start(cmd)
@@ -937,7 +939,7 @@ func TestEndRebuildApprovalOutsideQuarantine(t *testing.T) {
 // mysql.dropUser to the new master): each is answered without
 // needs_local_approval once the agent has ended the approval.
 func TestCleanupAfterFailedCopyNotRefused(t *testing.T) {
-	r := newCopyRig(t, nil, blockingCopy)
+	r := newCopyRig(t, lockedCopyHost(t), blockingCopy)
 	id := r.start("mysql.dumpFrom")
 	for _, c := range []pinCase{
 		{"job.cancel", proto.JobIDParams{JobID: id}},

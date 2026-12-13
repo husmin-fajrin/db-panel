@@ -1450,7 +1450,7 @@ func approvalOnFile(t *testing.T, dir, what string, want bool) {
 func TestDeferredEndChecksApprovalID(t *testing.T) {
 	for _, cmd := range []string{"mysql.dumpFrom", "mysql.cloneFrom"} {
 		t.Run(cmd, func(t *testing.T) {
-			r := newCopyRig(t, nil, blockingCopy)
+			r := newCopyRig(t, lockedCopyHost(t), blockingCopy)
 			id := r.start(cmd)
 			if resp := r.dispatch("mysql.endRebuildApproval", nil); !resp.OK {
 				t.Fatalf("mysql.endRebuildApproval = %+v", resp.Error)

@@ -363,7 +363,7 @@ func TestRebuildApprovalAnswersID(t *testing.T) {
 func TestCopyEndingDoesNotDropNewerApproval(t *testing.T) {
 	for _, cmd := range []string{"mysql.dumpFrom", "mysql.cloneFrom"} {
 		t.Run(cmd, func(t *testing.T) {
-			r := newCopyRig(t, nil, blockingCopy)
+			r := newCopyRig(t, lockedCopyHost(t), blockingCopy)
 			a := approvalOn(t, r.dir)
 			id := r.start(cmd)
 			if got := usedMark(t, r.dir); got != approvalIDOf(a) {
@@ -412,7 +412,7 @@ func TestCopyJobDoesNotRecheckApprovalMidRun(t *testing.T) {
 	for _, cmd := range []string{"mysql.dumpFrom", "mysql.cloneFrom"} {
 		t.Run(cmd, func(t *testing.T) {
 			started, proceed := make(chan struct{}), make(chan struct{})
-			r := newCopyRig(t, nil, func(*jobs.Job) (proto.SnapshotResult, error) {
+			r := newCopyRig(t, lockedCopyHost(t), func(*jobs.Job) (proto.SnapshotResult, error) {
 				close(started)
 				<-proceed
 				return proto.SnapshotResult{Bytes: 10}, nil
