@@ -38,9 +38,11 @@ package mysql_test
 //	     server without TLS "TLS requested but server does not support TLS";
 //	     closed port "connect: connection refused"; SYN dropped (full accept
 //	     queue) "dial tcp ...: i/o timeout" after the whole timeout;
-//	     non-MySQL bytes and a blackhole both "invalid connection" (told
-//	     apart only by whether a greeting was seen, which ReadPeer does not
-//	     report).
+//	     non-MySQL bytes "invalid connection", a blackhole "invalid
+//	     connection" or "context deadline exceeded" (the driver's read
+//	     deadline and the context's are the same instant; told apart from
+//	     non-MySQL bytes only by whether a greeting was seen, which ReadPeer
+//	     does not report).
 //	UD6  mysql.configure{replica} writes read_only and super_read_only only
 //	     in the option file block; performance_schema.persisted_variables
 //	     stays empty; both read ON after the restart.
@@ -728,8 +730,16 @@ func TestClaimMeasurements(t *testing.T) {
 		cred := proto.PeerCred{Host: "127.0.0.1", Port: r.inst.Port, User: "peer", Password: replPassword}
 
 		// run reads the peer and asserts the measured class: the errno ("none"
-		// for an error without one), a text the error holds, and what the
-		// server's first bytes were.
+		// for an error without one), a text the error holds (alternatives
+		// separated by "|": any one), and what the server's first bytes were.
+		containsAny := func(s, alternatives string) bool {
+			for _, a := range strings.Split(alternatives, "|") {
+				if strings.Contains(s, a) {
+					return true
+				}
+			}
+			return false
+		}
 		run := func(name string, c proto.PeerCred, seen func() string, timeout time.Duration, wantErrno, wantText, wantSeen string) {
 			start := time.Now()
 			st := mysql.ReadPeer(ctx, c, timeout)
@@ -743,7 +753,7 @@ func TestClaimMeasurements(t *testing.T) {
 				if !st.Reachable || st.Err != "" {
 					t.Errorf("%s: not read: %+v", name, st)
 				}
-			} else if st.Reachable || errno != wantErrno || !strings.Contains(st.Err, wantText) {
+			} else if st.Reachable || errno != wantErrno || !containsAny(st.Err, wantText) {
 				t.Errorf("%s: Reachable=%v errno=%s Err=%q; measured errno %s and %q", name, st.Reachable, errno, st.Err, wantErrno, wantText)
 			}
 			if !strings.HasPrefix(got, wantSeen) {
@@ -844,7 +854,13 @@ func TestClaimMeasurements(t *testing.T) {
 
 		hole := listenOnce(t, func(conn net.Conn) { time.Sleep(6 * time.Second) })
 		hc, hseen := via(net.JoinHostPort("127.0.0.1", strconv.Itoa(hole)))
-		run("blackhole (accepts, says nothing), 2 s timeout", hc, hseen, 2*time.Second, "none", "invalid connection", "no bytes")
+		// ReadPeer gives the driver's read deadline and the context deadline
+		// the same timeout, so a peer that says nothing ends by whichever
+		// fires first: the driver's "invalid connection" (about five reads in
+		// six) or the context's "context deadline exceeded". Both are the
+		// same class: not reachable, no errno, no bytes seen.
+		run("blackhole (accepts, says nothing), 2 s timeout", hc, hseen, 2*time.Second, "none",
+			"invalid connection|context deadline exceeded", "no bytes")
 
 		// A server without TLS (as someone stripping it would look).
 		noTLS := cmStart(t, "tls-version=", "admin-tls-version=")
