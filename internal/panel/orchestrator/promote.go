@@ -146,6 +146,10 @@ type PromoteParams struct {
 	// candidate's eligibility, the rules "memuat transaksi di luar master"
 	// and "ditahan atau berhenti" (Candidate.ContinueReason).
 	ContinueJobID string
+	// ClaimedJobID is set only by Ulangi of a planned promote job not sent
+	// whose lock record stands while the old master reports the lock
+	// claimed (spec 6.2): that record is the job's own and passes T12b.
+	ClaimedJobID string
 }
 
 // ErrOldMasterAck: an emergency promote without the tick that the old
@@ -621,6 +625,17 @@ func (jr *jobRun) promoteAccount(ctx context.Context, _ bool) (outcome, error) {
 // The deadline the agent answers is cut to lockDeadlineCap (SEC-290); the
 // cut value is stored and sent to the candidate.
 func (jr *jobRun) promoteLock(ctx context.Context, _ bool) (outcome, error) {
+	if jr.job.Kind == KindPromotePlanned && jr.st.LockTried {
+		// A lock this job asked for may stand and may be claimed (spec 6.2):
+		// it is never locked over; unreadable is never "not claimed".
+		claimed, known := jr.oldMasterClaimed(ctx)
+		if !known {
+			return outcome{}, jr.claimErr
+		}
+		if claimed {
+			return skipped(""), nil
+		}
+	}
 	cred, err := jr.candidateCred(ctx, jr.master())
 	if err != nil {
 		return outcome{}, err
@@ -665,6 +680,7 @@ func (jr *jobRun) promoteLock(ctx context.Context, _ bool) (outcome, error) {
 	jr.r.updatePromotion(jr.st.PromotionID, func(p *store.Promotion) {
 		p.LockAt, p.LastMasterGTID = &lockedAt, jr.st.LastMasterGTID
 	})
+	jr.lockedThisRun = true
 	jr.logf("warn", "Master dikunci pukul %s (sampai %s): aplikasi tidak bisa menulis sampai master baru dibuka.",
 		lockedAt.Local().Format("15:04:05"), deadline.Local().Format("15:04:05"))
 	return done("dikunci pukul %s", lockedAt.Local().Format("15:04:05")), nil
@@ -702,21 +718,38 @@ func (jr *jobRun) locked() bool {
 
 // relock takes the master's promote lock again when a failure lifted it
 // (a retry of "Replika mengejar" or "Jadikan master baru").
-func (jr *jobRun) relock(ctx context.Context) error {
+//
+// A lock the old master reports claimed (spec 6.2, C2) is never locked over:
+// claimed is true then and nothing is sent; a claim state that cannot be
+// read fails the step (unreadable is never "not claimed").
+func (jr *jobRun) relock(ctx context.Context) (claimed bool, err error) {
 	if jr.job.Kind != KindPromotePlanned || jr.locked() {
-		return nil
+		return false, nil
+	}
+	claimed, known := jr.oldMasterClaimed(ctx)
+	if !known {
+		return false, jr.claimErr
+	}
+	if claimed {
+		return true, nil
 	}
 	jr.logf("info", "Kunci master sudah dibuka oleh percobaan sebelumnya; master dikunci lagi.")
-	_, err := jr.promoteLock(ctx, false)
-	return err
+	_, err = jr.promoteLock(ctx, false)
+	return false, err
 }
 
 // promoteCatchUp waits until the candidate executed the locked master's
 // set: mysql.waitSynced in short windows (the existing catch-up command,
 // ruling R2), bounded by promoteCatchUp, logging the progress.
 func (jr *jobRun) promoteCatchUp(ctx context.Context, _ bool) (outcome, error) {
-	if err := jr.relock(ctx); err != nil {
+	claimed, err := jr.relock(ctx)
+	if err != nil {
 		return outcome{}, err
+	}
+	if claimed {
+		// The lock was claimed: the candidate reads the master itself before
+		// it opens, and the panel waits for nothing.
+		return skipped(""), nil
 	}
 	if jr.st.LastMasterGTID == "" {
 		return outcome{}, errors.New("gtid_executed master saat dikunci tidak diketahui")
@@ -758,6 +791,23 @@ func (jr *jobRun) promoteNewMaster(ctx context.Context, _ bool) (outcome, error)
 	if jr.job.Kind == KindPromoteEmergency {
 		mode = proto.PromoteEmergency
 	}
+	// A lock the old master reports claimed is never locked again and
+	// carries no deadline to the candidate (spec 6.2, C2): the candidate
+	// that reads the lease free needs none, so Ulangi and "Teruskan
+	// promote" finish it at any time. A state that cannot be read sends
+	// nothing.
+	//
+	// A run that took the lock itself (deadline ahead, nothing sent) sends
+	// as it always did and reads nothing more. Every other attempt (an
+	// Ulangi over a lock a failed run left, the deadline past, mysql.promote
+	// sent before, "Teruskan promote") reads the old master first.
+	claimed := false
+	if mode == proto.PromotePlanned && !(jr.lockedThisRun && jr.locked() && !jr.st.PromoteSent && !jr.st.ContinueStanding) {
+		var known bool
+		if claimed, known = jr.oldMasterClaimed(ctx); !known {
+			return outcome{}, jr.claimErr
+		}
+	}
 	if _, err := jr.candidatePort(ctx); err != nil {
 		return outcome{}, err
 	}
@@ -782,18 +832,20 @@ func (jr *jobRun) promoteNewMaster(ctx context.Context, _ bool) (outcome, error)
 		// stands, past its deadline or not: no relock and no catch-up (the
 		// candidate holds everything the master holds, and its agent
 		// proves that itself). The lock's time left does not matter to it.
-		if !jr.locked() && !jr.st.PromoteSent && !jr.st.ContinueStanding {
+		if !claimed && !jr.locked() && !jr.st.PromoteSent && !jr.st.ContinueStanding {
 			if _, err := jr.promoteCatchUp(ctx, false); err != nil {
 				return outcome{}, err
 			}
 		}
 		// The deadline is the master's clock; the seconds left, counted
 		// here now, are what the candidate measures its margin with on
-		// its own clock (SEC-73).
-		params.LockDeadline = jr.st.LockDeadline
-		if d := jr.st.LockDeadline; d != nil {
-			left := max(int(d.Sub(jr.r.now())/time.Second), 0)
-			params.LockRemainingSec = &left
+		// its own clock (SEC-73). A claimed lock sends none.
+		if !claimed {
+			params.LockDeadline = jr.st.LockDeadline
+			if d := jr.st.LockDeadline; d != nil {
+				left := max(int(d.Sub(jr.r.now())/time.Second), 0)
+				params.LockRemainingSec = &left
+			}
 		}
 	}
 	if prom, err := jr.r.d.Store.GetPromotion(jr.st.PromotionID); err == nil {
@@ -1207,13 +1259,19 @@ func (jr *jobRun) promoteUndo(ctx context.Context) {
 		r.log.Warn("unlock promote", "job", jr.job.ID, "err", logErr(err))
 		box := false
 		if hub.SentByAgent(err) {
-			// The master's agent refused: the lock stands. The panel reads
-			// both sets here and records what it learns, so that the
-			// refusals of a load or a new promote know the job's page state
-			// without a page read (an unknown state is forgotten).
-			var known bool
-			box, known = r.readBoxState(ctx, jr.master(), jr.candidate())
-			r.noteBoxState(jr.job.ID, box, known)
+			if cs := r.OldMasterClaim(ctx, jr.master()); cs.Known && cs.Claimed {
+				// A claimed lock (P400): the job page shows P403 with Ulangi,
+				// not the decision box, which opens the master.
+				jr.undoClaimed = true
+			} else {
+				// The master's agent refused: the lock stands. The panel reads
+				// both sets here and records what it learns, so that the
+				// refusals of a load or a new promote know the job's page state
+				// without a page read (an unknown state is forgotten).
+				var known bool
+				box, known = r.readBoxState(ctx, jr.master(), jr.candidate())
+				r.noteBoxState(jr.job.ID, box, known)
+			}
 		}
 		if box {
 			// The panel's own reads show the candidate holding
@@ -1982,6 +2040,11 @@ func (r *Runner) RetryRefused(jobID string) string {
 		return ""
 	}
 	if stands {
+		// A claimed lock cannot be lifted by "Buka kunci promote": Ulangi
+		// finishes it (spec 6.2); a state that cannot be read keeps T12b.
+		if cs := r.OldMasterClaim(r.base, master); cs.Known && cs.Claimed {
+			return ""
+		}
 		return (&PromoteLockStandsError{Master: r.nameOf(master)}).Error()
 	}
 	if st, planned := plannedNotSent(j); planned && plannedConfirmStale(j, st, r.now()) {
@@ -2027,6 +2090,10 @@ type plannedView struct {
 	view PromoteView
 	ok   bool
 	err  error
+	// claimed: the job's lock record stands and the old master reports the
+	// lock claimed (lockClaimed), so its Ulangi passes the record's
+	// refusals and sends without a relock.
+	claimed bool
 }
 
 // plannedRetryView reads, before startMu, a fresh PromoteView of the
@@ -2034,7 +2101,7 @@ type plannedView struct {
 // with promoteRefusals (spec 5.2 row 1). It reads nothing for any other
 // job, nor while T12b or an unlock in flight refuses the Retry anyway
 // (both are checked again under startMu): ok is false then.
-func (r *Runner) plannedRetryView(jobID string) (PromoteView, bool, error) {
+func (r *Runner) plannedRetryView(jobID string, claimed bool) (PromoteView, bool, error) {
 	j, _, err := r.d.Store.GetJob(jobID)
 	if err != nil || (j.Status != store.JobFailed && j.Status != store.JobPartial) {
 		return PromoteView{}, false, nil
@@ -2043,7 +2110,7 @@ func (r *Runner) plannedRetryView(jobID string) (PromoteView, bool, error) {
 	if !planned {
 		return PromoteView{}, false, nil
 	}
-	if _, stands, err := r.plannedLockStands(j, r.LockRecords); err != nil || stands {
+	if _, stands, err := r.plannedLockStands(j, r.LockRecords); err != nil || (stands && !claimed) {
 		return PromoteView{}, false, nil
 	}
 	if err := r.refuseUnlockInFlightNow(st.MasterServerID); err != nil {
@@ -2082,6 +2149,9 @@ func (r *Runner) confirmPlannedRetry(j store.Job, st jobState, pv plannedView, a
 	p := PromoteParams{MasterServerID: st.MasterServerID, CandidateServerID: st.CandidateServerID, Mode: proto.PromotePlanned,
 		AcceptPartial: st.PartialCandidate, AcceptUnreachable: st.AcceptUnreachable, AcceptBranched: st.AcceptBranched,
 		BackupAck: ack.BackupAck}
+	if pv.claimed {
+		p.ClaimedJobID = j.ID
+	}
 	if _, _, err := r.promoteRefusals(p, pv.view, topo, st.PromotionID); err != nil {
 		return err
 	}

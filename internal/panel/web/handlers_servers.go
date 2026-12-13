@@ -190,6 +190,9 @@ type serverDetailPage struct {
 	// LiftLines are the agent's PutBackPending (P425, P425a) and
 	// LiftEscalated (P427), as its words (agentLine); empty when none.
 	LiftLines []string
+	// MarkerLine is the agent's PromoteMarkerLeft (P418, or P418a) with its
+	// label; "" when none stands.
+	MarkerLine string
 	// LockedGrants: the server's last report says read_only and
 	// super_read_only are both ON, the one state where MySQL refuses root's
 	// plain GRANT (error 1290); the page then shows the locked session
@@ -877,6 +880,12 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 			p.Pins = newPinFacts(srv.Name, v.Snap)
 			p.StartLock = newStartLockFacts(srv.Name, v.Snap)
 			p.LiftLines = liftLines(srv.Name, v.Snap)
+			if srv.Role == store.RoleMaster && v.Snap != nil && v.Snap.MySQLOK && a.Hub.IsOnline(srv.ID) {
+				// The leftover lock marker (P418, or P418a while it refuses
+				// every opening) is in the agent's status, not in its health
+				// report: one bounded live read of this master.
+				p.MarkerLine = agentLine(srv.Name, a.Orchestrator.OldMasterClaim(r.Context(), srv.ID).MarkerLeft)
+			}
 			if v.Snap != nil && v.Snap.ReadOnly && v.Snap.SuperReadOnly && len(p.Grants.Statements) > 0 && !p.Grants.Unquotable {
 				p.LockedGrants = grants.LockedSession(p.Grants.Statements)
 			} else if v.Snap != nil && v.Snap.RolePin == store.RoleReplica && len(p.Grants.Statements) > 0 && !p.Grants.Unquotable {

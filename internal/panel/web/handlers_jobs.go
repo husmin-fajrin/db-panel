@@ -152,6 +152,10 @@ type jobPage struct {
 	// under UnlockText (T9).
 	UnlockLock bool
 	UnlockText string
+	// ClaimedBox is P403 while the old master reports its promote lock
+	// claimed (spec 6.2): it replaces "Buka kunci promote" and the decision
+	// box, and "Ulangi dari tahap ini" finishes the promote.
+	ClaimedBox string
 	// Unsent: the decision box (Task D11) replaces T12b and "Buka kunci
 	// promote" while Orchestrator.UnsentDecision shows it; nil otherwise.
 	Unsent *unsentView
@@ -423,7 +427,19 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 			a.Logger.Info("sent box not read", "job", job.ID, "err", logErr(err))
 		}
 	}
-	if job.Kind == orchestrator.KindPromotePlanned && a.Orchestrator.UnlockLockOffered(job.ID) {
+	if job.Kind == orchestrator.KindPromotePlanned && (job.Status == store.JobFailed || job.Status == store.JobPartial) &&
+		params.MasterServerID != 0 {
+		// A lock record of this job stands: ask the old master whether it
+		// reports the lock claimed (one bounded live read). A state that
+		// cannot be read leaves the page as it was.
+		if recs, err := a.Orchestrator.LockRecords(params.MasterServerID); err == nil &&
+			slices.ContainsFunc(recs, func(rec orchestrator.LockRecord) bool { return rec.JobID == job.ID }) {
+			if cs := a.Orchestrator.OldMasterClaim(r.Context(), params.MasterServerID); cs.Known && cs.Claimed {
+				p.ClaimedBox = orchestrator.ClaimedBoxText(a.serverName(params.MasterServerID))
+			}
+		}
+	}
+	if job.Kind == orchestrator.KindPromotePlanned && p.ClaimedBox == "" && a.Orchestrator.UnlockLockOffered(job.ID) {
 		// The box needs both servers read live (10 s each); a failed read
 		// leaves the page as it was without it.
 		if box, err := a.Orchestrator.UnsentDecision(r.Context(), job.ID); err == nil && box.Show {

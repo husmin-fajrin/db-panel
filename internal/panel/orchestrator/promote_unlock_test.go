@@ -397,7 +397,8 @@ func TestRetryPlannedRefusedWhileLockStands(t *testing.T) {
 	if !errors.Is(err, ErrPromoteLockStands) || err.Error() != wantT12b {
 		t.Fatalf("Retry = %v, want T12b", err)
 	}
-	g.wantNoCommands(t, marks)
+	// Only the read of the old master's claim state (spec 6.2) goes out.
+	onlyCmds(t, marks, "mysql.status")
 	after := e.storedState(id)
 	if after.LockTriedAt == nil || !after.LockTriedAt.Equal(*st.LockTriedAt) || !after.LockDeadline.Equal(*st.LockDeadline) {
 		t.Fatalf("lock times moved: %+v -> %+v", st, after)
@@ -427,7 +428,7 @@ func TestRetrySentJobIgnoresLockRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.r.startMu.Lock()
-	err = e.r.refusePlannedRetryWhileLockStands(j)
+	err = e.r.refusePlannedRetryWhileLockStands(j, false)
 	e.r.startMu.Unlock()
 	if err != nil {
 		t.Fatalf("sent job refused for its record: %v", err)
@@ -587,7 +588,7 @@ func TestUnlockInFlightRefusesRetry(t *testing.T) {
 			if err := e.r.Retry(id, JobAck{}); err == nil || err.Error() != wantP11 {
 				t.Fatalf("Retry during the unlock = %v, want P11", err)
 			}
-			g.wantNoCommands(t, marks)
+			onlyCmds(t, marks, "mysql.status") // the read of the claim state only
 			if j, _, _ := e.st.GetJob(id); j.Status != store.JobFailed {
 				t.Fatalf("job = %s, want failed", j.Status)
 			}

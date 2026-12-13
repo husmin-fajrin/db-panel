@@ -1309,7 +1309,11 @@ func (r *Runner) retry(jobID string, ack JobAck, chosen *sentChoice) error {
 		return err
 	}
 	// Agent reads, before startMu; judged under it.
-	view, viewed, viewErr := r.plannedRetryView(jobID)
+	claimed := false
+	if cj, _, err := r.d.Store.GetJob(jobID); err == nil {
+		claimed = r.lockClaimed(r.base, cj, r.LockRecords)
+	}
+	view, viewed, viewErr := r.plannedRetryView(jobID, claimed)
 	sent, err := r.sentRetryVerdict(jobID)
 	if err != nil {
 		return err
@@ -1375,7 +1379,7 @@ func (r *Runner) retry(jobID string, ack JobAck, chosen *sentChoice) error {
 		// Before anything is sent (the checks above only read the
 		// store): a relock would move the window of a lock that may
 		// still stand.
-		if err := r.refusePlannedRetryWhileLockStands(j); err != nil {
+		if err := r.refusePlannedRetryWhileLockStands(j, claimed); err != nil {
 			return err
 		}
 		// The settle may have stored LockUnlocked on this very job: what
@@ -1385,7 +1389,7 @@ func (r *Runner) retry(jobID string, ack JobAck, chosen *sentChoice) error {
 		}
 		from := j.CurrentStep
 		if st, planned := plannedNotSent(j); planned {
-			if err := r.confirmPlannedRetry(j, st, plannedView{view, viewed, viewErr}, ack); err != nil {
+			if err := r.confirmPlannedRetry(j, st, plannedView{view, viewed, viewErr, claimed}, ack); err != nil {
 				return err
 			}
 			from = plannedRetryFrom(j.CurrentStep, steps)
@@ -1951,7 +1955,13 @@ func (r *Runner) cancelJob(lj *liveJob, j store.Job, rows []store.JobStep) {
 	jr.setStep(store.StepFailed, msg)
 	// The end line before the state, as run ends a job.
 	jr.logf("warn", "Pekerjaan dibatalkan.")
-	if jr.setJob(store.JobCanceled, msg) {
+	end := store.JobCanceled
+	if jr.undoClaimed {
+		// The lock was claimed and stands: the job page shows P403 and
+		// Ulangi, which a canceled job does not offer.
+		end = store.JobFailed
+	}
+	if jr.setJob(end, msg) {
 		r.jobEnded(j.ServerID, j.ID)
 	}
 }
@@ -2279,6 +2289,13 @@ type jobRun struct {
 	// timeout or a lost connection), so the agent refused before doing
 	// anything (promoteStartRefused).
 	lastRefused bool
+	// lockedThisRun: this run's promoteLock took the master's lock.
+	lockedThisRun bool
+	// claimErr: the failure of the last oldMasterClaimed read.
+	claimErr error
+	// undoClaimed: promoteUndo met a refusal while the old master reads its
+	// lock claimed, so the lock stands and Ulangi finishes it.
+	undoClaimed bool
 	// lastNotSent: the last call never left the panel (the agent had no
 	// live connection), so the agent did nothing.
 	lastNotSent bool

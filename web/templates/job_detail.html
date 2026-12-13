@@ -131,6 +131,11 @@
           {{end}}
         </div>
         {{end}}{{end}}
+        {{with .ClaimedBox}}
+        <div class="flex w-full flex-col items-start gap-2" data-claimed-box>
+          <p class="text-sm">{{.}}</p>
+        </div>
+        {{end}}
         {{if .UnlockLock}}
         <div class="flex w-full flex-col items-start gap-2" data-unlock-lock>
           <p class="text-sm">{{.UnlockText}}</p>

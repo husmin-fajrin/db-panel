@@ -126,6 +126,8 @@ type fakeOrch struct {
 	unlockErr     error
 	// lockRecords answers LockRecords.
 	lockRecords []orchestrator.LockRecord
+	// claims answers OldMasterClaim per server (absent: not readable).
+	claims map[int64]orchestrator.ClaimState
 	// "Buka master": unsentBox answers UnsentDecision per job (absent:
 	// no box), boxState UnsentBoxState; openOut and openErr what OpenMaster
 	// answers.
@@ -629,6 +631,12 @@ func (f *fakeOrch) UnlockLockJob(int64) (string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.unlockJob, f.unlockSent, nil
+}
+
+func (f *fakeOrch) OldMasterClaim(_ context.Context, id int64) orchestrator.ClaimState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.claims[id]
 }
 
 func (f *fakeOrch) LockRecords(int64) ([]orchestrator.LockRecord, error) {

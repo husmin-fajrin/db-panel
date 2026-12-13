@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -275,10 +276,11 @@ func (r *Runner) promoteRefusals(p PromoteParams, view PromoteView, topo store.T
 		if err := r.refuseWhileLockMayStand(p.MasterServerID, verbEmergency); err != nil {
 			return Candidate{}, "", err
 		}
-	case p.ContinueJobID != "":
-		// "Teruskan promote" passes T12b for the record of its own job
-		// only: every other record of the master still refuses.
-		if err := r.refuseOtherLockRecords(p.MasterServerID, p.ContinueJobID); err != nil {
+	case p.ContinueJobID != "" || p.ClaimedJobID != "":
+		// "Teruskan promote", and Ulangi of a job whose lock the old master
+		// reports claimed, pass T12b for the record of their own job only:
+		// every other record of the master still refuses.
+		if err := r.refuseOtherLockRecords(p.MasterServerID, cmp.Or(p.ContinueJobID, p.ClaimedJobID)); err != nil {
 			return Candidate{}, "", err
 		}
 	default:

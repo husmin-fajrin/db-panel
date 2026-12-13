@@ -110,6 +110,11 @@ type Orchestrator interface {
 	// mysql.promote was sent (P142).
 	OldMasterOpened(jobID string) (bool, error)
 	UnlockLockJob(masterID int64) (jobID string, sent bool, err error)
+	// OldMasterClaim reads the server's promote lock claim state live (its
+	// mysql.status, bounded; spec 6.2): a lock the master reports claimed
+	// cannot be lifted from the panel, and the pages show P403 and P420
+	// instead of "Buka kunci promote". Known is false when it cannot be read.
+	OldMasterClaim(ctx context.Context, serverID int64) orchestrator.ClaimState
 	// LockRecords are the standing lock records of the master's planned
 	// promotes, newest first; it writes nothing (K10). The promote screen
 	// shows T12c from them before anything is typed.
@@ -596,6 +601,15 @@ type masterPage struct {
 	// (Orchestrator.UnlockLockJob); "" for none, or when that job sent
 	// mysql.promote.
 	UnlockLockJob string
+	// Claimed: while Locked, the old master reports its promote lock
+	// claimed (OldMasterClaim): ClaimedBox is P403, ClaimedWarn P420 (the
+	// "master terkunci" warning), ClaimedJob the planned promote job whose
+	// Ulangi finishes it ("" for none). "Buka kunci promote" is not offered.
+	ClaimedBox, ClaimedWarn, ClaimedJob string
+	// MarkerLine is the agent's P418a, with its label, while a leftover
+	// lock marker makes every opening path refuse: no "Buka kunci master"
+	// is offered then.
+	MarkerLine string
 	// SentLockJob and SentLockText: while Locked, the planned promote job
 	// whose lock record stands and whose mysql.promote was sent (spec 5.2
 	// row 5): no "Buka kunci promote", but T14 with its tail T14t and a
@@ -817,6 +831,16 @@ func (a *app) oldMasterOpenedText(jobID string) string {
 	return fmt.Sprintf(msgOldMasterOpened, a.serverName(master), cand, cand)
 }
 
+// retryableJob reports whether jobID is a failed or partial job: the one
+// whose "Ulangi dari tahap ini" P403 and P420 name.
+func (a *app) retryableJob(jobID string) bool {
+	if jobID == "" {
+		return false
+	}
+	j, _, err := a.Store.GetJob(jobID)
+	return err == nil && (j.Status == store.JobFailed || j.Status == store.JobPartial)
+}
+
 // liveReport reports whether v, the monitor's view of serverID, holds a
 // live report (monitor.Live: the agent online now, the report neither
 // from its backlog nor restored at the panel's start, and no older than
@@ -841,12 +865,27 @@ func (a *app) renderMaster(w http.ResponseWriter, r *http.Request, status int, p
 		p.RestartReadOnly = msgRestartReadOnly
 	}
 	if p.Locked {
-		if id, sent, err := a.Orchestrator.UnlockLockJob(srv.ID); err != nil {
+		// One live read of the master's claim state (spec 6.2): a lock the
+		// master reports claimed cannot be lifted by the panel, a leftover
+		// marker refuses every opening path. A state that cannot be read
+		// changes nothing on the page.
+		claim := a.Orchestrator.OldMasterClaim(r.Context(), srv.ID)
+		jobID, sent, err := a.Orchestrator.UnlockLockJob(srv.ID)
+		switch {
+		case err != nil:
 			a.Logger.Warn("promote lock job", "master", srv.ID, "err", logErr(err))
-		} else if !sent {
-			p.UnlockLockJob = id
-		} else if id != "" {
-			p.SentLockJob, p.SentLockText = id, a.sentLockText(id, srv.Name)
+		case claim.Known && claim.Claimed && a.retryableJob(jobID):
+			p.ClaimedBox = orchestrator.ClaimedBoxText(srv.Name)
+			p.ClaimedWarn = orchestrator.LockKeptClaimedText(srv.Name, claim.Why)
+			p.ClaimedJob = jobID
+		case !sent:
+			p.UnlockLockJob = jobID
+		case jobID != "":
+			p.SentLockJob, p.SentLockText = jobID, a.sentLockText(jobID, srv.Name)
+		}
+		if claim.Known && claim.MarkerRefusesOpen {
+			p.MarkerLine = agentLine(srv.Name, claim.MarkerLeft)
+			p.UnlockLockJob = ""
 		}
 	}
 	if prom, err := a.Store.PromotionByOldMaster(srv.ID); err == nil && prom.JobID != "" {

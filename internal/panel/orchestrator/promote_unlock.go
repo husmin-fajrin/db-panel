@@ -916,9 +916,13 @@ func (r *Runner) UnlockLockJob(masterID int64) (jobID string, sent bool, err err
 // (T12b), before anything is sent: "Buka kunci promote" lifts the lock
 // first. A job that was sent or passed the point of no return is never
 // refused for its record. Callers hold startMu (settleLockRecords).
-func (r *Runner) refusePlannedRetryWhileLockStands(j store.Job) error {
+//
+// claimed (read before startMu, lockClaimed) lifts it: a lock the old master
+// reports claimed cannot be lifted from the panel, and Ulangi finishes it
+// without a relock (spec 6.2).
+func (r *Runner) refusePlannedRetryWhileLockStands(j store.Job, claimed bool) error {
 	master, stands, err := r.plannedLockStands(j, r.settleLockRecords)
-	if err != nil || !stands {
+	if err != nil || !stands || claimed {
 		return err
 	}
 	return &PromoteLockStandsError{Master: r.nameOf(master)}

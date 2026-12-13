@@ -991,3 +991,222 @@ func TestRebuildApproveAsksBackupTickBeforeDestruction(t *testing.T) {
 		t.Fatalf("ack = %+v", ack)
 	}
 }
+
+// The texts of a claimed promote lock, spelled out (spec 9, P403, P420).
+const (
+	wantP403Master = `Master lama db-master tetap terkunci dan aman (tidak bisa ditulis). Kunci sewa promote-nya sudah dilepas ` +
+		`(diklaim, sambungan pemegangnya terputus, atau agent atau MySQL di sana menyala ulang), jadi panel tidak bisa membuka ` +
+		`kunci itu lagi. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di halaman pekerjaan ini; bila kandidat ` +
+		`menolak, pakai jalan pembatalan. Untuk membatalkan promote: di master lama jalankan sudo dbpanel agent unlock-master; ` +
+		`perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel ` +
+		`untuk pemeriksaan itu.`
+	wantP420Master = `Master db-master tetap dikunci dan aplikasi belum bisa menulis: kunci sewa promote-nya sudah dilepas ` +
+		`(diklaim sambungan 41 pada 10:00:00), jadi kandidat promote mungkin sudah membuka tulis dan master ini tidak lagi ` +
+		`membuka dirinya sendiri. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di pekerjaan promote itu; bila ` +
+		`kandidat menolak, pakai jalan pembatalan. Untuk membatalkan promote: di master ini jalankan sudo dbpanel agent ` +
+		`unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat ` +
+		`kandidat dari panel untuk pemeriksaan itu. Jangan Resync kandidat selama master masih terkunci.`
+	claimedJob = "5555555555555555555555555555555e"
+)
+
+// claimedPlannedJob plants a failed planned promote of the master (server 1)
+// whose lock record stands, with the old master reporting the lock claimed.
+func claimedPlannedJob(t *testing.T, e *env, f *fakeOrch) {
+	t.Helper()
+	storeJob(t, e.st, claimedJob, orchestrator.KindPromotePlanned, 1,
+		`{"master_server_id":1,"candidate_server_id":2,"promotion_id":1,"lock_tried":true}`,
+		store.JobFailed, "Buat akun replikasi di kandidat", "Kunci master", "Replika mengejar")
+	f.mu.Lock()
+	f.confirms = map[string]bool{claimedJob: true}
+	f.unlockOffered = map[string]bool{claimedJob: true}
+	f.unlockJob = claimedJob
+	f.lockRecords = []orchestrator.LockRecord{{JobID: claimedJob}}
+	f.claims = map[int64]orchestrator.ClaimState{1: {Known: true, Claimed: true, Why: "diklaim sambungan 41 pada 10:00:00"}}
+	f.mu.Unlock()
+}
+
+// TestJobPageClaimedShowsP403NoUnlockButton (spec 8): while the old master
+// reports its lock claimed the job page shows P403 in place of "Buka kunci
+// promote", and "Ulangi dari tahap ini" stays.
+func TestJobPageClaimedShowsP403NoUnlockButton(t *testing.T) {
+	e, f, _ := controlEnv(t)
+	c := e.cookie()
+	claimedPlannedJob(t, e, f)
+	rec := e.do("GET", "/jobs/"+claimedJob, nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "data-claimed-box", template.HTMLEscapeString(wantP403Master), ">Ulangi dari tahap ini<")
+	wantNoBody(t, rec, "data-unlock-lock", ">Buka kunci promote<", `/unlock-lock"`, "halaman replika")
+
+	// The field nil (an agent without the claim rule): as today, the button.
+	f.mu.Lock()
+	f.claims = map[int64]orchestrator.ClaimState{1: {Known: true}}
+	f.mu.Unlock()
+	rec = e.do("GET", "/jobs/"+claimedJob, nil, c)
+	wantBody(t, rec, "data-unlock-lock", ">Buka kunci promote<")
+	wantNoBody(t, rec, "data-claimed-box")
+
+	// A claim state that cannot be read is never "not claimed" for the
+	// panel's own words, but changes nothing on the page either.
+	f.mu.Lock()
+	f.claims = nil
+	f.mu.Unlock()
+	rec = e.do("GET", "/jobs/"+claimedJob, nil, c)
+	wantBody(t, rec, "data-unlock-lock")
+	wantNoBody(t, rec, "data-claimed-box")
+}
+
+// TestCancelAfterClaimShowsP403AndRetry (Review Focus 4): a promote canceled
+// after the claim, whose undo the agent refused with P400 and which reports
+// the lock claimed, shows P403 with "Ulangi dari tahap ini" offered, never
+// "Buka kunci promote".
+func TestCancelAfterClaimShowsP403AndRetry(t *testing.T) {
+	e, f, _ := controlEnv(t)
+	c := e.cookie()
+	claimedPlannedJob(t, e, f)
+	rec := e.do("GET", "/jobs/"+claimedJob, nil, c)
+	wantBody(t, rec, "data-claimed-box", `action="/jobs/`+claimedJob+`/retry"`, ">Ulangi dari tahap ini<")
+	wantNoBody(t, rec, ">Buka kunci promote<", "data-unlock-lock")
+	// The retry itself is the ordinary one: it reaches the orchestrator.
+	f.mu.Lock()
+	f.confirms = nil
+	f.mu.Unlock()
+	rec = e.do("POST", "/jobs/"+claimedJob+"/retry", noForm, c)
+	if rec.Code >= 500 {
+		t.Fatalf("retry = %d", rec.Code)
+	}
+	wantCalls(t, f, "retry "+claimedJob)
+}
+
+// TestMasterPageClaimedShowsP403: the old master's page shows P403 in place of
+// "Buka kunci promote", linked to the job whose Ulangi finishes the promote.
+func TestMasterPageClaimedShowsP403(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	c := e.cookie()
+	claimedPlannedJob(t, e, f)
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusLocked}})
+	rec := e.do("GET", "/masters/1", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "data-claimed-box", template.HTMLEscapeString(wantP403Master), `href="/jobs/`+claimedJob+`"`)
+	wantNoBody(t, rec, `action="/jobs/`+claimedJob+`/unlock-lock"`, ">Buka kunci promote<", "data-promote-sent")
+
+	// Not reported claimed: the button, as today.
+	f.mu.Lock()
+	f.claims = map[int64]orchestrator.ClaimState{1: {Known: true}}
+	f.mu.Unlock()
+	rec = e.do("GET", "/masters/1", nil, c)
+	wantBody(t, rec, `action="/jobs/`+claimedJob+`/unlock-lock"`, ">Buka kunci promote<")
+	wantNoBody(t, rec, "data-claimed-box", "data-lock-claimed-warn")
+}
+
+// TestLockKeptNoticeClaimedP420: the "master terkunci" warning of the old
+// master's page is P420 while its lock is claimed, with the master and the
+// agent's why, and it carries neither the lock-kept advice of the notice
+// (T16, which names "Buka kunci promote") nor an address of the candidate.
+func TestLockKeptNoticeClaimedP420(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	c := e.cookie()
+	claimedPlannedJob(t, e, f)
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusLocked}})
+	rec := e.do("GET", "/masters/1", nil, c)
+	wantBody(t, rec, "data-lock-claimed-warn", template.HTMLEscapeString(wantP420Master))
+	wantNoBody(t, rec, `Bila promote tidak dilanjutkan, tekan "Buka kunci promote"`, "halaman replika")
+	if warn := between(rec.Body.String(), "data-lock-claimed-warn", "</div>"); strings.Contains(warn, "10.0.0.") ||
+		strings.Contains(warn, ":3306") {
+		t.Errorf("P420 names an address: %q", warn)
+	}
+
+	// A hostile why is one bounded line of the agent's, escaped.
+	f.mu.Lock()
+	f.claims = map[int64]orchestrator.ClaimState{1: {Known: true, Claimed: true, Why: "<b>diklaim</b>"}}
+	f.mu.Unlock()
+	rec = e.do("GET", "/masters/1", nil, c)
+	wantBody(t, rec, "(&lt;b&gt;diklaim&lt;/b&gt;)")
+	wantNoBody(t, rec, "<b>diklaim</b>")
+}
+
+// TestP403NamesNoReplicaPage (C3): the page's P403 names no "halaman
+// replika" and no candidate address, on the job page and the master page.
+func TestP403NamesNoReplicaPage(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	c := e.cookie()
+	claimedPlannedJob(t, e, f)
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusLocked}})
+	for _, path := range []string{"/jobs/" + claimedJob, "/masters/1"} {
+		rec := e.do("GET", path, nil, c)
+		box := between(rec.Body.String(), "data-claimed-box", "</div>")
+		if box == "" || strings.Contains(box, "halaman replika") || strings.Contains(box, "/replicas/") {
+			t.Errorf("%s: the P403 box = %q", path, box)
+		}
+	}
+}
+
+// p418, p418a are the agent's words for the leftover marker (spec 9).
+const (
+	p418  = "tanda kunci promote lama masih ada di MySQL server ini (gagal); agent mencoba menggantinya setiap 30 detik. Selama itu server ini tidak dikunci lagi"
+	p418a = "server ini tidak dibuka: tanda kunci promote lama masih ada di MySQL server ini (gagal), dan selama tanda itu ada, kandidat promote lama bisa menerima server ini sebagai master yang terkunci"
+)
+
+// TestServerPageShowsP418: P418 of the agent's status is on the master's
+// server page with the agent's label.
+func TestServerPageShowsP418(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	c := e.cookie()
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: time.Now(),
+		Status: monitor.Status{Code: monitor.StatusHealthy}, Snap: &proto.HealthSnapshot{MySQLOK: true}})
+	f.mu.Lock()
+	f.claims = map[int64]orchestrator.ClaimState{1: {Known: true, MarkerLeft: p418}}
+	f.mu.Unlock()
+	rec := e.do("GET", "/servers/1", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "data-marker-left", "Pesan dari agent db-master (bukan dari panel): "+p418)
+
+	f.mu.Lock()
+	f.claims = map[int64]orchestrator.ClaimState{1: {Known: true}}
+	f.mu.Unlock()
+	rec = e.do("GET", "/servers/1", nil, c)
+	wantNoBody(t, rec, "data-marker-left")
+}
+
+// TestServerPageShowsP418a: P418a is on the page with the agent's label, the
+// put-back line of the same server stays beside it, and the old master's
+// page offers no "Buka kunci master" and no "Buka kunci promote" while it
+// stands.
+func TestServerPageShowsP418a(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	c := e.cookie()
+	claimedPlannedJob(t, e, f)
+	f.mu.Lock()
+	f.claims = map[int64]orchestrator.ClaimState{1: {Known: true, MarkerLeft: p418a, MarkerRefusesOpen: true}}
+	f.mu.Unlock()
+	const p425 = "kunci baca-saja penuh di MySQL server ini belum terpasang lagi"
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: time.Now(),
+		Status: monitor.Status{Code: monitor.StatusLocked},
+		Snap:   &proto.HealthSnapshot{MySQLOK: true, ReadOnly: true, SuperReadOnly: true, PutBackPending: p425}})
+	rec := e.do("GET", "/servers/1", nil, c)
+	wantBody(t, rec, "data-marker-left", "Pesan dari agent db-master (bukan dari panel): "+p418a, "data-lift-line", p425)
+
+	rec = e.do("GET", "/masters/1", nil, c)
+	wantBody(t, rec, "data-marker-left", p418a)
+	wantNoBody(t, rec, `data-open-modal="modal-unlock"`, ">Buka kunci promote<", `/unlock-lock"`)
+}
+
+// TestUnlockRefusedP418aShownWithAgentLabel: "Buka kunci promote" refused by
+// the agent with P418a is shown on the job page with the agent's label, in
+// the agent's words.
+func TestUnlockRefusedP418aShownWithAgentLabel(t *testing.T) {
+	e, f, _ := controlEnv(t)
+	c := e.cookie()
+	failedPlannedPromote(t, e, f)
+	refusal := "Agent master db-master tidak membuka kunci. " + orchestrator.AgentQuoteN("db-master", p418a, 1200) + ". "
+	f.mu.Lock()
+	f.unlockErr = &orchestrator.UnlockLockError{Code: orchestrator.UnlockRefused, Master: "db-master", Candidate: "db-replika",
+		AgentText: orchestrator.AgentQuoteN("db-master", p418a, 1200)}
+	f.mu.Unlock()
+	rec := e.do("POST", "/jobs/"+plannedRetryJob+"/unlock-lock", noForm, c)
+	body := rec.Body.String()
+	for _, want := range []string{"Pesan dari agent db-master (bukan dari panel): ", "tanda kunci promote lama masih ada di MySQL server ini"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the refusal page lacks %q (refusal %q)", want, refusal)
+		}
+	}
+}
