@@ -196,6 +196,13 @@ func (d *Driver) lockCore(ctx context.Context, h Host, cmd, role string, restart
 	if err != nil {
 		return res, unreadable(err)
 	}
+	// A quarantined server read writable here was writable since the copy
+	// its settle relies on: the lock below (or MySQL's restart) does not
+	// undo what that let in, so the settle must keep the quarantine (T7).
+	// Both flags ON notes nothing.
+	if role == roleQuarantined && !before.lockedNow() {
+		d.noteWritableAfterLoad()
+	}
 	if before.boots && (restartOnly || before.lockedNow()) {
 		loadHook("locked")
 		return res, nil

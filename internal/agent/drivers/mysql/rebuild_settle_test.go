@@ -530,3 +530,22 @@ func TestEarlyFailedLoadKeepsRecordAndWritableFlag(t *testing.T) {
 	r.reapproveAfterFailedCopy()
 	r.wantSettleRefused("after the refused load", mysql.ErrWritableSinceLoad.Error())
 }
+
+// TestSettleRefusedWhenAnotherLockPathRelockedIt: a flag off after the copy,
+// then a command that locks the server again (startReplica, resetReplica)
+// before the settle: the settle reads ON/ON, and still answers T7 because
+// the lock path recorded the window (same hole as TestSettleRefusedWhenFlagsOffNow).
+func TestSettleRefusedWhenAnotherLockPathRelockedIt(t *testing.T) {
+	for _, cmd := range []string{"mysql.startReplica", "mysql.resetReplica"} {
+		t.Run(cmd, func(t *testing.T) {
+			r := newSettleRig(t)
+			r.dump("toko")
+			execAll(t, rootDB(t, r.target), "SET GLOBAL super_read_only = OFF")
+			r.dispatch(cmd, nil)
+			if sro, ro := readOnly(t, rootDB(t, r.target)); !sro || !ro {
+				t.Fatalf("the command left super_read_only=%v read_only=%v, want it locked", sro, ro)
+			}
+			r.wantSettleRefused("after "+cmd, mysql.ErrWritableSinceLoad.Error())
+		})
+	}
+}

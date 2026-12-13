@@ -175,6 +175,11 @@ func (d *Driver) relockAfterRestart(ctx context.Context, h Host, readyAt time.Ti
 	if f.lockedNow() {
 		return "", nil
 	}
+	// Writable after a restart on a quarantined server: writable since the
+	// copy, and the relock below is too quick for the guard to see (T7).
+	if d.pins != nil && d.pins.Role() == roleQuarantined {
+		d.noteWritableAfterLoad()
+	}
 	var lockErr error
 	release, free, openErr := d.liftGate().tryGuard()
 	defer release()
