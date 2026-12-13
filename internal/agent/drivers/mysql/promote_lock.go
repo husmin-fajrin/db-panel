@@ -277,7 +277,7 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 			len(targets), maxLockReads, d.seenPath(), d.seenPortsPath())}
 	}
 	rctx, cancel := context.WithTimeout(ctx, lockReadBudget)
-	readable, readableAt, refused := readReachableAt(rctx, targets)
+	readable, readableAt, refused := readReachableAt(rctx, targets, net.JoinHostPort(addr, strconv.Itoa(p.Candidate.Port)))
 	rerr := rctx.Err()
 	cancel()
 	if err := ctx.Err(); err != nil {
@@ -290,17 +290,14 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 			"Replika yang terdaftar ada di %s dan %s; hapus yang sudah tidak dipakai dengan: sudo dbpanel agent forget-replica <host>",
 			lockReadBudget, d.seenPath(), d.seenPortsPath())}
 	}
-	// The candidate was read at addr above; its own name in the list, read
-	// at the same address, is not another replica (its certificate may not
-	// carry that name: dropped as today).
-	refused = slices.DeleteFunc(refused, func(r refusedReplica) bool {
-		return r.Addr == net.JoinHostPort(addr, strconv.Itoa(p.Candidate.Port))
-	})
 	if len(refused) > 0 {
 		// AG2-5 (P405): a listed replica answered and refused the read, so
 		// the agent cannot tell it from a replica opened by a promote.
 		// Refused here, before the lock file, the marker and LockWrites:
 		// nothing written, nothing sent, the master stays writable.
+		if connectedRefused(ctx, refused[0], seenHosts, seenPorts) {
+			return res, &commands.ParamError{Msg: textListedReplicaConnected(refused[0].Host, refused[0].Cause)}
+		}
 		return res, &commands.ParamError{Msg: textListedReplicaRefused(refused[0].Host, refused[0].Cause)}
 	}
 	// The panel reads a bad_params (or unknown_command) answer to
@@ -476,7 +473,7 @@ func (d *Driver) recordedPorts(also []int) ([]int, time.Time) {
 
 // readableAtLock is readReachableAt of lockReadTargets.
 func readableAtLock(ctx context.Context, cred proto.PeerCred, candAddr string, candPort int, hosts []string, ports []int) ([]string, map[string]string) {
-	list, at, _ := readReachableAt(ctx, lockReadTargets(cred, candAddr, candPort, hosts, ports))
+	list, at, _ := readReachableAt(ctx, lockReadTargets(cred, candAddr, candPort, hosts, ports), net.JoinHostPort(candAddr, strconv.Itoa(candPort)))
 	return list, at
 }
 
@@ -486,7 +483,7 @@ func readableAtLock(ctx context.Context, cred proto.PeerCred, candAddr string, c
 // cred read at one address at least; at maps each of them to the address
 // that answered, the first in the resolver's order when more did (R-202).
 // A host that does not resolve is not read.
-func readReachableAt(ctx context.Context, creds []proto.PeerCred) (list []string, at map[string]string, refused []refusedReplica) {
+func readReachableAt(ctx context.Context, creds []proto.PeerCred, candDial string) (list []string, at map[string]string, refused []refusedReplica) {
 	addrs := lockAddrs(ctx, creds)
 	var dial []proto.PeerCred
 	var of []int // of[j]: the index in creds of dial[j]
@@ -513,7 +510,12 @@ func readReachableAt(ctx context.Context, creds []proto.PeerCred) (list []string
 	// connection showed) that was read at its address is read: the entry
 	// whose name fails the TLS name check at that same address and port is
 	// dropped as today, not refused.
+	// The candidate was read at candDial: its own name in the list, read at
+	// that address, is not another replica.
 	readAt := map[string]bool{}
+	if candDial != "" {
+		readAt[candDial] = true
+	}
 	for j, st := range sts {
 		if st.Reachable {
 			readAt[net.JoinHostPort(dial[j].Host, strconv.Itoa(dial[j].Port))] = true
@@ -527,7 +529,7 @@ func readReachableAt(ctx context.Context, creds []proto.PeerCred) (list []string
 			continue
 		}
 		seen[key] = true
-		refused = append(refused, refusedReplica{Host: creds[of[j]].Host, Cause: st.Cause,
+		refused = append(refused, refusedReplica{Host: creds[of[j]].Host, Cause: key + ", " + st.Cause,
 			Addr: net.JoinHostPort(dial[j].Host, strconv.Itoa(dial[j].Port))})
 	}
 	return list, at, refused
@@ -548,6 +550,50 @@ func textListedReplicaRefused(host, cause string) string {
 		"master ini tidak dikunci dan tetap bisa ditulis, promote dibatalkan. Bila server itu masih dipakai dan Anda tahu mengapa login dbpanel_repl ke sana "+
 		"ditolak (sandi atau TLS), perbaiki, lalu tekan Promote lagi. Bila server itu tidak lagi dipakai: jalankan di server ini "+
 		"sudo dbpanel agent forget-replica %s, lalu tekan Promote lagi", host, cause, host)
+}
+
+// textListedReplicaConnected is P459 (not P405): the refused replica still
+// reads this master's binary log, so forget-replica alone cannot help (the
+// agent lists it again at every lock).
+func textListedReplicaConnected(host, cause string) string {
+	return fmt.Sprintf("replika %s masih tersambung ke master ini dan membaca binary log-nya, tetapi menolak dibaca agent (%s), jadi agent tidak bisa memastikan "+
+		"replika itu tidak dibuka saat promote; master ini tidak dikunci dan tetap bisa ditulis, promote dibatalkan. forget-replica tidak menolong selama "+
+		"replika itu tersambung, karena agent mencatatnya lagi. Bila server itu masih dipakai: perbaiki login dbpanel_repl ke sana (sandi, atau sertifikat TLS "+
+		"yang berlaku untuk alamatnya), lalu tekan Promote lagi. Bila tidak lagi dipakai: hentikan dulu replikasinya (Lepas replika di panel, atau sebagai "+
+		"root MySQL di server itu: STOP REPLICA; RESET REPLICA ALL;), lalu jalankan di server ini sudo dbpanel agent forget-replica %s, lalu tekan Promote lagi",
+		host, cause, host)
+}
+
+// connectedRefused reports whether the refused replica r has a Binlog Dump
+// thread on this master now: its host is one of the processlist's hosts
+// (seen, as read at this lock), or one of them is, or resolves to, the
+// address that was dialled, and its port is one a connected replica
+// reported (ports; when none could be read, the host alone decides).
+func connectedRefused(ctx context.Context, r refusedReplica, seen []string, ports []int) bool {
+	dialIP := ""
+	if h, p, err := net.SplitHostPort(r.Addr); err == nil {
+		dialIP = h
+		if n, err := strconv.Atoi(p); err == nil && len(ports) > 0 && !slices.Contains(ports, n) {
+			return false
+		}
+	}
+	for _, h := range seen {
+		if strings.EqualFold(h, r.Host) || (dialIP != "" && strings.EqualFold(h, dialIP)) {
+			return true
+		}
+		if dialIP == "" || net.ParseIP(h) != nil {
+			continue
+		}
+		lctx, cancel := context.WithTimeout(ctx, peerTimeout)
+		ips, _ := lookupIP(lctx, h)
+		cancel()
+		for _, ip := range ips {
+			if ip != nil && ip.String() == dialIP {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // lockAddrs resolves every host of creds once, at most maxPeerReads at a

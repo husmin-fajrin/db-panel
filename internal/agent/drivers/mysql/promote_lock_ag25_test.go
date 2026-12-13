@@ -157,7 +157,8 @@ func TestAnsweredFromRealPeers(t *testing.T) {
 			c.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
 			time.Sleep(200 * time.Millisecond)
 		}), false},
-		{"greeting, then a TLS handshake that never ends", fakeServer(t, func(c net.Conn) { c.Write(fakeGreeting()); <-silent }), false},
+		{"greeting, then a TLS handshake that never ends (it answered: a MySQL greeting came)", fakeServer(t, func(c net.Conn) { c.Write(fakeGreeting()); <-silent }), true},
+		{"binary peer, first payload byte below 10 (not MySQL)", fakeServer(t, func(c net.Conn) { c.Write([]byte{1, 0, 0, 0, 5}); time.Sleep(200 * time.Millisecond) }), false},
 		{"greeting, then a broken TLS handshake", fakeServer(t, func(c net.Conn) {
 			c.Write(fakeGreeting())
 			io.CopyN(io.Discard, c, 4)
@@ -254,7 +255,7 @@ func TestLockForPromoteRefusedReplicaP405(t *testing.T) {
 	if resp.Error.Code != proto.CodeBadParams {
 		t.Errorf("code = %q, want %q (the panel reads it as refused before the lock)", resp.Error.Code, proto.CodeBadParams)
 	}
-	cause := fmt.Sprintf("port %d, galat MySQL 1045", w.c.Port)
+	cause := fmt.Sprintf("127.0.0.1:%d, galat MySQL 1045", w.c.Port)
 	want := p405Head + "127.0.0.1" + p405Mid1 + cause + p405Mid2 + "127.0.0.1" + p405Tail
 	if !strings.Contains(resp.Error.Message, want) {
 		t.Errorf("message = %q\nwant it to hold %q", resp.Error.Message, want)
@@ -330,7 +331,7 @@ func TestP405HostTypedAsStored(t *testing.T) {
 	for _, host := range []string{"10.9.9.7", "fd00::7", "2001:db8:0:0:0:0:0:1", "::1"} {
 		t.Run(host, func(t *testing.T) {
 			t.Cleanup(mysql.SetReadPeer(func(_ context.Context, c proto.PeerCred, _ time.Duration) mysql.PeerState {
-				return mysql.PeerState{Answered: true, Cause: fmt.Sprintf("port %d, galat MySQL 1045", c.Port), Err: "refused"}
+				return mysql.PeerState{Answered: true, Cause: "galat MySQL 1045", Err: "refused"}
 			}))
 			seen := filepath.Join(t.TempDir(), "replicas-seen")
 			if err := mysql.RecordReplicasSeen(seen, []string{host}, time.Now()); err != nil {
@@ -395,7 +396,7 @@ func TestRefusedNotWhenSameServerReadable(t *testing.T) {
 	}, nil))
 	t.Cleanup(mysql.SetReadPeer(func(_ context.Context, c proto.PeerCred, _ time.Duration) mysql.PeerState {
 		if c.ServerName != "" || c.Host == "10.9.9.8" {
-			return mysql.PeerState{Answered: true, Cause: "port 3306, x509", Err: "x509"}
+			return mysql.PeerState{Answered: true, Cause: "sertifikat TLS ditolak", Err: "x509"}
 		}
 		return mysql.PeerState{Reachable: true, SuperReadOnly: true}
 	}))
@@ -407,5 +408,67 @@ func TestRefusedNotWhenSameServerReadable(t *testing.T) {
 	list, refused = mysql.ReadRefusedAtLock(context.Background(), cand, "10.0.0.2", 3306, []string{"10.9.9.7", "db-r2.example"}, nil)
 	if len(refused) != 1 || refused[0].Host != "db-r2.example" {
 		t.Errorf("list = %v, refused = %+v; want db-r2.example refused", list, refused)
+	}
+}
+
+// p459 is P459 (R260), copied from the ruling: three fields.
+const p459 = "replika %s masih tersambung ke master ini dan membaca binary log-nya, tetapi menolak dibaca agent (%s), jadi agent tidak bisa memastikan replika itu tidak dibuka saat promote; master ini tidak dikunci dan tetap bisa ditulis, promote dibatalkan. forget-replica tidak menolong selama replika itu tersambung, karena agent mencatatnya lagi. Bila server itu masih dipakai: perbaiki login dbpanel_repl ke sana (sandi, atau sertifikat TLS yang berlaku untuk alamatnya), lalu tekan Promote lagi. Bila tidak lagi dipakai: hentikan dulu replikasinya (Lepas replika di panel, atau sebagai root MySQL di server itu: STOP REPLICA; RESET REPLICA ALL;), lalu jalankan di server ini sudo dbpanel agent forget-replica %s, lalu tekan Promote lagi"
+
+// TestLockForPromoteRefusedConnectedP459 (I1): the refused replica still
+// reads this master's binary log: P459, not P405 (forget-replica alone
+// would be undone at the next lock). Once it is not connected, P405.
+func TestLockForPromoteRefusedConnectedP459(t *testing.T) {
+	w := newP405World(t)
+	follow(t, w.master, w.c)
+	mdb := rootDB(t, w.master)
+	deadline := time.Now().Add(time.Minute)
+	for count(t, mdb, "SELECT COUNT(*) FROM information_schema.processlist WHERE COMMAND IN ('Binlog Dump GTID', 'Binlog Dump')") < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("second replica never connected")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	// c has no dbpanel_repl of its own (not logged): it answers at its port
+	// and refuses the login, while it replicates from this master.
+	synced(t, w.master, w.c)
+	cdb := rootDB(t, w.c)
+	conn, err := cdb.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "SET SESSION sql_log_bin = 0",
+		"DROP USER IF EXISTS 'dbpanel_repl'@''", "DROP USER IF EXISTS 'dbpanel_repl'@'%'", "DROP USER IF EXISTS 'dbpanel_repl'@'127.0.0.1'", "DROP USER IF EXISTS 'dbpanel_repl'@'localhost'",
+		"SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON"} {
+		if _, err := conn.ExecContext(context.Background(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	conn.Close()
+	resp := w.r.dispatch("mysql.lockForPromote", w.params)
+	if resp.OK || resp.Error == nil {
+		t.Fatalf("lockForPromote = %+v, want a refusal", resp)
+	}
+	cause := fmt.Sprintf("127.0.0.1:%d, galat MySQL 1045", w.c.Port)
+	if want := fmt.Sprintf(p459, "127.0.0.1", cause, "127.0.0.1"); !strings.Contains(resp.Error.Message, want) {
+		t.Errorf("message = %q\nwant it to hold P459 %q", resp.Error.Message, want)
+	}
+	if w.lockFileStands() {
+		t.Error("a lock file stands after P459")
+	}
+	if sro, ro := w.readOnlyNow(); sro || ro {
+		t.Errorf("read-only after P459: %v %v", sro, ro)
+	}
+	// Not connected any more: P405, verbatim.
+	execAll(t, cdb, "STOP REPLICA")
+	for count(t, mdb, "SELECT COUNT(*) FROM information_schema.processlist WHERE COMMAND IN ('Binlog Dump GTID', 'Binlog Dump')") > 1 {
+		if time.Now().After(deadline.Add(2 * time.Minute)) {
+			t.Fatal("the dump thread of c never ended")
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	resp = w.r.dispatch("mysql.lockForPromote", w.params)
+	want := p405Head + "127.0.0.1" + p405Mid1 + cause + p405Mid2 + "127.0.0.1" + p405Tail
+	if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, want) {
+		t.Errorf("after STOP REPLICA: %+v, want P405 %q", resp, want)
 	}
 }

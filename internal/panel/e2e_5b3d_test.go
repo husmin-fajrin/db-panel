@@ -801,12 +801,13 @@ func TestE2EDetachThenPrepareMasterNeedsRoot(t *testing.T) {
 	}
 }
 
-// TestE2EListedReplicaAuthRefusedNoLock (AG2-5, P405): a replica in the old
-// master's replica list answers and refuses the replication login (its
-// dbpanel_repl has another password), so the planned promote is refused
+// TestE2EListedReplicaAuthRefusedNoLock (AG2-5, P459): a replica that still
+// replicates from the old master answers and refuses the replication login
+// (its dbpanel_repl has another password), so the planned promote is refused
 // before the master is locked: the master stays writable and has no lock
-// file. Root's exit as the text prints it ("forget-replica <host>", with the
-// server no longer in use) lets the promote finish.
+// file. The text printed is P459 (the replica is connected). Root then does
+// what it says for a server no longer used: stops the replication, then
+// "forget-replica <host as printed>"; the promote finishes.
 func TestE2EListedReplicaAuthRefusedNoLock(t *testing.T) {
 	skipWithoutE2E(t)
 	e := startE2EPromoteTopology(t)
@@ -835,29 +836,30 @@ func TestE2EListedReplicaAuthRefusedNoLock(t *testing.T) {
 		t.Fatalf("promote job ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, id))
 	}
 	log := jobLogText(t, p, id)
-	re := regexp.MustCompile(`replika (\S+) menjawab di port MySQL tetapi menolak dibaca \((port \d+, galat MySQL \d+)\).*sudo dbpanel agent forget-replica (\S+), lalu tekan Promote lagi`)
+	re := regexp.MustCompile(`replika (\S+) masih tersambung ke master ini dan membaca binary log-nya, tetapi menolak dibaca agent \(([^)]*)\).*sudo dbpanel agent forget-replica (\S+), lalu tekan Promote lagi`)
 	mt := re.FindStringSubmatch(log)
 	if mt == nil {
-		t.Fatalf("the job log has no P405:\n%s", log)
+		t.Fatalf("the job log has no P459:\n%s", log)
 	}
 	host := mt[3]
-	if mt[1] != host || !strings.Contains(mt[2], "port "+strconv.Itoa(rb.inst.Port)+",") {
-		t.Errorf("P405 names host %q / %q and cause %q; want one host and rb's port %d", mt[1], host, mt[2], rb.inst.Port)
+	if mt[1] != host || !strings.Contains(mt[2], ":"+strconv.Itoa(rb.inst.Port)+",") {
+		t.Errorf("P459 names host %q / %q and cause %q; want one host and rb's port %d", mt[1], host, mt[2], rb.inst.Port)
 	}
 	for _, v := range []string{"super_read_only", "read_only"} {
 		if got := globalVar(t, m.db, v); got != "OFF" {
-			t.Errorf("%s on the master after P405 = %s, want OFF", v, got)
+			t.Errorf("%s on the master after the refusal = %s, want OFF", v, got)
 		}
 	}
 	if _, err := os.Lstat(filepath.Join(m.agent.dir, mysql.LockFile)); err == nil {
-		t.Error("a lock file stands on the master after P405")
+		t.Error("a lock file stands on the master after the refusal")
 	}
 	execSQL(t, m.db, "INSERT INTO a.t VALUES (4, 'masih-bisa-ditulis')")
 
-	// Root's exit: rb is no longer used. It is stopped (a replica that still
-	// reads the master is listed again at once), then forgotten as the text
-	// types it; every test server shares one host, so its port goes too.
-	execSQL(t, rb.db, "STOP REPLICA")
+	// What P459 says for a server no longer used: stop its replication
+	// first (as root MySQL on that server), then forget-replica with the
+	// host as printed. The master's dump thread for rb ends on its own a
+	// moment later.
+	execSQL(t, rb.db, "STOP REPLICA", "RESET REPLICA ALL")
 	waitForWithin(t, 2*time.Minute, "rb's dump thread to end", func() bool {
 		var n int
 		return m.db.QueryRow("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE COMMAND IN ('Binlog Dump GTID', 'Binlog Dump')").
@@ -868,11 +870,48 @@ func TestE2EListedReplicaAuthRefusedNoLock(t *testing.T) {
 	if rc := agent.RunCLIWith([]string{"forget-replica", host, "--dir", m.agent.dir}, strings.NewReader(""), &out, &errOut, seams); rc != 0 {
 		t.Fatalf("forget-replica %s exited %d\n%s\n%s", host, rc, out.String(), errOut.String())
 	}
-	runCLI(t, m, 0, "forget-replica-port", strconv.Itoa(rb.inst.Port))
 
+	// Every test server shares host 127.0.0.1, and the replica-port list
+	// keeps rb's port: the host forgotten is listed again at once (ra is
+	// connected from it), so rb is read at that port again and P405 names
+	// host:port. On a network with distinct hosts that read finds nothing
+	// listening at the forgotten host's port on the other hosts and drops it.
 	id, _ = e.startPromote(t, ra, proto.PromotePlanned, nil)
-	if job := waitJob(t, p, id, e2ePromoteTimeout, nil); job.Kind != orchestrator.KindPromotePlanned || job.Status != store.JobSucceeded {
+	job = waitJob(t, p, id, e2ePromoteTimeout, nil)
+	if job.Status != store.JobFailed {
 		t.Fatalf("promote job after forget-replica %s ended %s: %s\n%s", host, job.Status, job.Error, jobLogText(t, p, id))
 	}
+	rePort := regexp.MustCompile(`menolak dibaca \(\S+:(\d+), galat MySQL \d+\).*sudo dbpanel agent forget-replica \S+, lalu tekan Promote lagi`)
+	pm := rePort.FindStringSubmatch(jobLogText(t, p, id))
+	if pm == nil || pm[1] != strconv.Itoa(rb.inst.Port) {
+		t.Fatalf("after forget-replica the refusal is not P405 for rb's port %d:\n%s", rb.inst.Port, jobLogText(t, p, id))
+	}
+	// P405's cause names host:port, so the port exit is usable.
+	runCLI(t, m, 0, "forget-replica-port", pm[1])
+
+	id, _ = e.startPromote(t, ra, proto.PromotePlanned, nil)
+	// The master is locked, the candidate promoted, the old master
+	// quarantined. rb was released by root's SQL, which the panel does not
+	// know: its repoint cannot be done, so the job ends partial there (not
+	// with "Lepas replika" in the panel, which P459 offers as the first way).
+	var last store.Job
+	waitForWithin(t, e2ePromoteTimeout, "the promote job to end", func() bool {
+		var err error
+		if last, _, err = p.Store.GetJob(id); err != nil {
+			t.Fatal(err)
+		}
+		return last.Status == store.JobSucceeded || last.Status == store.JobPartial || last.Status == store.JobFailed
+	})
+	if last.Status == store.JobFailed || last.Kind != orchestrator.KindPromotePlanned {
+		t.Fatalf("promote job after forget-replica-port %s ended %s: %s\n%s", pm[1], last.Status, last.Error, jobLogText(t, p, id))
+	}
+	if last.Status == store.JobPartial && !strings.Contains(jobLogText(t, p, id), "Replika "+rb.name+" tidak bisa diarahkan ulang") {
+		t.Fatalf("promote job is partial for another reason:\n%s", jobLogText(t, p, id))
+	}
 	e.wantQuarantined(t, m)
+	for _, v := range []string{"super_read_only", "read_only"} {
+		if got := globalVar(t, ra.db, v); got != "OFF" {
+			t.Errorf("%s on the new master = %s, want OFF", v, got)
+		}
+	}
 }

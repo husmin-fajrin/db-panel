@@ -2,6 +2,8 @@ package mysql
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -591,6 +594,7 @@ var (
 	ReadableAtLock = readableAtLock
 	AnsweredError  = answeredError
 	ReadListed     = readListed
+	ReadListedSign = readListedSign
 )
 
 // MaxPeerReads bounds the replica reads made at once.
@@ -1710,17 +1714,20 @@ func RealOpenClaim(ctx context.Context, old proto.PeerCred) (*ClaimSession, erro
 func TextOwnBehind(key, own, behind string) string { return textOwnBehind(key, own, behind) }
 
 // RefusedReplica is a refusedReplica.
-type RefusedReplica struct{ Host, Cause string }
+type RefusedReplica struct{ Host, Cause, Addr string }
 
 // ReadRefusedAtLock is readReachableAt of lockReadTargets, with the
 // replicas that answered and refused.
 func ReadRefusedAtLock(ctx context.Context, cred proto.PeerCred, candAddr string, candPort int, hosts []string, ports []int) (list []string, refused []RefusedReplica) {
-	list, _, r := readReachableAt(ctx, lockReadTargets(cred, candAddr, candPort, hosts, ports))
+	list, _, r := readReachableAt(ctx, lockReadTargets(cred, candAddr, candPort, hosts, ports), net.JoinHostPort(candAddr, strconv.Itoa(candPort)))
 	for _, x := range r {
-		refused = append(refused, RefusedReplica{x.Host, x.Cause})
+		refused = append(refused, RefusedReplica{x.Host, x.Cause, x.Addr})
 	}
 	return list, refused
 }
+
+// TextListedReplicaConnected is P459.
+var TextListedReplicaConnected = textListedReplicaConnected
 
 // TextListedReplicaRefused is P405.
 var TextListedReplicaRefused = textListedReplicaRefused
@@ -1729,4 +1736,11 @@ var TextListedReplicaRefused = textListedReplicaRefused
 func ReadSeenHosts(path string) ([]string, error) {
 	m, err := readSeen(path)
 	return slices.Sorted(maps.Keys(m)), err
+}
+
+// PeerIdentityCheck is the certificate rule of every peer read, for a
+// connection dialled at remote.
+func PeerIdentityCheck(pool *x509.CertPool, remote net.IP) func(tls.ConnectionState) error {
+	w := &peerWire{remote: remote}
+	return peerIdentity(pool, w)
 }

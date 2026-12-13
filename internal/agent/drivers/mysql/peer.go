@@ -99,8 +99,9 @@ func ReadPeer(ctx context.Context, c proto.PeerCred, timeout time.Duration) Peer
 func readPeerWith(ctx context.Context, c proto.PeerCred, timeout time.Duration, sign string) PeerState {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	fail := func(err error) PeerState { return peerFail(c, err) }
-	pc, db, err := openPeerConn(ctx, c, timeout)
+	wire := &peerWire{}
+	fail := func(err error) PeerState { return peerFail(c, err, wire) }
+	pc, db, err := openPeerConnWire(ctx, c, timeout, wire)
 	if err != nil {
 		return fail(err)
 	}
@@ -145,6 +146,12 @@ func readPeerWith(ctx context.Context, c proto.PeerCred, timeout time.Duration, 
 // returns the one connection every statement of a peer read runs on, and the
 // pool that holds it; the caller closes both. ctx bounds the login.
 func openPeerConn(ctx context.Context, c proto.PeerCred, timeout time.Duration) (*sql.Conn, *sql.DB, error) {
+	return openPeerConnWire(ctx, c, timeout, &peerWire{})
+}
+
+// openPeerConnWire is openPeerConn that notes in wire what the connection
+// showed (the address dialled, the server's first packet).
+func openPeerConnWire(ctx context.Context, c proto.PeerCred, timeout time.Duration, wire *peerWire) (*sql.Conn, *sql.DB, error) {
 	cfg := drv.NewConfig()
 	cfg.User, cfg.Passwd = c.User, c.Password
 	cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
@@ -156,7 +163,8 @@ func openPeerConn(ctx context.Context, c proto.PeerCred, timeout time.Duration) 
 		if err != nil {
 			return nil, err
 		}
-		return &limitedConn{Conn: conn, left: maxPeerAnswer}, nil
+		wire.setRemote(conn.RemoteAddr())
+		return &limitedConn{Conn: conn, left: maxPeerAnswer, wire: wire}, nil
 	}
 	tagAgent(cfg)
 	if c.Verify {
@@ -169,11 +177,12 @@ func openPeerConn(ctx context.Context, c proto.PeerCred, timeout time.Duration) 
 		if !pool.AppendCertsFromPEM(pem) {
 			return nil, nil, errors.New("berkas CA tidak berisi sertifikat")
 		}
-		name := c.Host
-		if c.ServerName != "" {
-			name = c.ServerName
-		}
-		cfg.TLS = &tls.Config{RootCAs: pool, ServerName: name, MinVersion: tls.VersionTLS12}
+		// The peer is identified by the address dialled, not by the name it
+		// is listed under (peerIdentity). InsecureSkipVerify only switches
+		// off the library's name-bound check; VerifyConnection does the
+		// whole verification, and its error fails the handshake.
+		cfg.TLS = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12,
+			InsecureSkipVerify: true, VerifyConnection: peerIdentity(pool, wire)}
 	} else {
 		cfg.TLSConfig = "skip-verify"
 	}
@@ -404,6 +413,7 @@ const (
 type limitedConn struct {
 	net.Conn
 	left int
+	wire *peerWire
 }
 
 func (c *limitedConn) Read(p []byte) (int, error) {
@@ -414,6 +424,9 @@ func (c *limitedConn) Read(p []byte) (int, error) {
 		p = p[:c.left]
 	}
 	n, err := c.Conn.Read(p)
+	if c.wire != nil {
+		c.wire.note(p[:n])
+	}
 	c.left -= n
 	return n, err
 }
@@ -563,22 +576,40 @@ func answeredError(err error) bool {
 }
 
 // peerFail is the state of a peer read that failed with err at c: Err for
-// the logs, and, when the server answered, Answered and the cause P405 shows
-// (the port and the error number or the cut error text; never the account,
-// its host or a password, which an error packet's text can carry).
-func peerFail(c proto.PeerCred, err error) PeerState {
+// the logs, and, when the server answered, Answered and the cause P405 shows.
+// A peer that sent a MySQL greeting (or error packet) has answered, whatever
+// failed after it (login, TLS, a timeout, a lost connection, a read); one
+// whose first packet is something else is not MySQL; with no packet seen the
+// error decides (answeredError, the U-D5 table). The cause (without the
+// host:port, which the caller adds) is the error number for an error packet,
+// a fixed phrase for a certificate or TLS failure (what a peer's certificate
+// says is never printed), else the cut error text of the driver or the
+// network: never an account, a host or a password.
+func peerFail(c proto.PeerCred, err error, wire *peerWire) PeerState {
 	// The driver's error carries the server's own text: bounded, as
 	// it goes to the logs and into the kept event (SA-10).
 	st := PeerState{Err: cutText(fmt.Sprintf("%s: %v", net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), err), maxPeerErr)}
-	if !answeredError(err) {
+	var me *drv.MySQLError
+	asMySQL := errors.As(err, &me)
+	switch {
+	case asMySQL:
+	case wire != nil && wire.notMySQL():
+		return st
+	case wire != nil && wire.greeted():
+	case !answeredError(err):
 		return st
 	}
 	st.Answered = true
-	var me *drv.MySQLError
-	if errors.As(err, &me) {
-		st.Cause = fmt.Sprintf("port %d, galat MySQL %d", c.Port, me.Number)
-	} else {
-		st.Cause = fmt.Sprintf("port %d, %s", c.Port, cutText(err.Error(), maxPeerCause))
+	cert, tlsFail := isCertError(err)
+	switch {
+	case asMySQL:
+		st.Cause = fmt.Sprintf("galat MySQL %d", me.Number)
+	case cert:
+		st.Cause = "sertifikat TLS ditolak: bukan dari CA panel, atau tidak berlaku untuk alamat server itu"
+	case tlsFail:
+		st.Cause = "TLS gagal"
+	default:
+		st.Cause = cutText(err.Error(), maxPeerCause)
 	}
 	return st
 }
