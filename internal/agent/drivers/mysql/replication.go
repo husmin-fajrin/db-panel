@@ -97,6 +97,13 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err != nil {
 			return nil, err
 		}
+		// A server the rule found writable (a flag OFF now, not only a stored
+		// value) was writable since the copy that a quarantine settle
+		// would rely on: the rule locks it, but the lock does not undo
+		// what it let in, so the settle keeps the quarantine (T7).
+		if lr.Changed && !lr.StoredOnly {
+			d.noteWritableAfterLoad()
+		}
 		// The first source this server follows is pinned, before the
 		// channel exists: a load that dies in the middle leaves the
 		// evidence, never a channel without it.
