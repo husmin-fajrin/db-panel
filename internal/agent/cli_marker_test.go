@@ -390,6 +390,30 @@ func TestLockMasterMarkerErrorP317(t *testing.T) {
 			// The text names unlock-master only where it opens or removes
 			// this lock.
 			opens := strings.Contains(errOut, "sudo dbpanel agent unlock-master")
+			if tc.role == "master" || tc.role == "unassigned" {
+				// R258: unlock-master replaces this marker before it opens,
+				// and the marker cannot be replaced here (the grant is not
+				// revocable by the agent), so nothing opens (P413) until
+				// root types the last resort, "buka paksa" (P417). The text
+				// still names an exit that works as typed: the command, and
+				// the last resort it offers.
+				if !opens {
+					t.Fatalf("stderr %q does not name unlock-master", errOut)
+				}
+				code, uout, uerr := runRoot("\n", "unlock-master", "--dir", r.dir)
+				if code != 1 || !strings.Contains(uerr, "jadi server ini tidak dibuka") || !strings.Contains(uout, "JALAN TERAKHIR: buka paksa.") {
+					t.Fatalf("unlock-master = %d, %q, %q; want 1, P413 and P417", code, uout, uerr)
+				}
+				r.wantFlags(t, true, true)
+				if _, ok, err := r.p.ReadLock(); err != nil || !ok {
+					t.Errorf("lock after the refusal: %v, %v; want it kept", ok, err)
+				}
+				code, uout, uerr = runRoot("buka paksa\n", "unlock-master", "--dir", r.dir)
+				if code != 0 {
+					t.Errorf("text names unlock-master, but unlock-master with the last resort = %d, %q, %q", code, uout, uerr)
+				}
+				return
+			}
 			code, _, uerr := runRoot("ya\n", "unlock-master", "--dir", r.dir)
 			if opens != (code == 0) {
 				t.Errorf("text names unlock-master = %v, but unlock-master = %d, %q", opens, code, uerr)
