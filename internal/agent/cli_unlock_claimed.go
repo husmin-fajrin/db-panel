@@ -321,6 +321,7 @@ const (
 		"server ini bisa ditulis. Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu jalankan lagi: sudo dbpanel agent unlock-master"
 	// textP457 is P457 (not in the spec): P413's last sentence for a dbp-
 	// grant that is not on the whole schema; the object is as the grant has it.
+	textP458 = "MySQL server ini tidak bisa dihubungi (%v), jadi tanda kunci promote di sana tidak bisa dibaca dan tidak ada yang dibuka. Nyalakan atau perbaiki MySQL, lalu jalankan lagi: sudo dbpanel agent unlock-master"
 	textP457 = "Hapus hak itu sebagai root MySQL: REVOKE ALL ON %s FROM 'dbpanel_repl'@'%%';"
 	// the fragments of P417's first %s that are not in the spec's two forms:
 	// the claim could not be read, the put-back did not land.
@@ -453,7 +454,20 @@ func (u *unlockRun) printP404() {
 	if u.yes {
 		w = u.stderr
 	}
-	fmt.Fprintf(w, textP404+"\n", u.uuidText(), u.cs.Cause, panel, u.seen, u.uuidText())
+	fmt.Fprintf(w, p404Text(u.master())+"\n", u.uuidText(), u.cs.Cause, panel, u.seen, u.uuidText())
+}
+
+// textP404NonMaster is the last sentence of P404 on a role that is not master
+// (R256), in place of the master's.
+const textP404NonMaster = "Sesudah ya, perintah ini hanya menghapus berkas kunci; MySQL server ini tetap baca-saja dan tanda kunci di MySQL tidak diubah. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu."
+
+// p404Text is P404's format for the role.
+func p404Text(master bool) string {
+	if master {
+		return textP404
+	}
+	i := strings.Index(textP404, "Sesudah ya, perintah ini mengganti")
+	return textP404[:i] + textP404NonMaster
 }
 
 // ask prints P404, asks the question that exists for the role (C9 on a
@@ -499,6 +513,10 @@ func (u *unlockRun) ask() int {
 			return 1
 		}
 	}
+	if !u.master() {
+		// R256: nothing is sent to MySQL on another role.
+		return u.removeNonMaster()
+	}
 	code, fail := u.strict()
 	if fail == nil {
 		return code
@@ -535,7 +553,9 @@ func (o *openCtx) releaseFlock() {
 }
 
 func (o *openCtx) release() {
-	o.sess.Close()
+	if o.sess != nil {
+		o.sess.Close()
+	}
 	o.releaseFlock()
 	o.sign.Close()
 	o.cancel()
@@ -584,6 +604,30 @@ func (u *unlockRun) enter() (*openCtx, int) {
 		return fail(1)
 	}
 	o.cur = cur
+	if !u.master() {
+		// Another role (R256): the state is read again with reads only; MySQL
+		// not reached reads as claimed (doubt), and nothing else is sent.
+		cs := mysql.DoubtClaimState(cur)
+		if sess, serr := openUnlockSession(u.p, nil); serr == nil {
+			var rerr error
+			cs, rerr = sess.ClaimState(o.ctx, cur)
+			if rerr != nil {
+				slog.Warn("unlock-master: claim state read as claimed", "err", rerr)
+			}
+			sess.Close()
+		}
+		if cs.Claimed != u.cs.Claimed {
+			fmt.Fprintln(u.stderr, unlockMasterLockChanged)
+			return fail(1)
+		}
+		if cs.Claimed {
+			if err := u.p.MarkClaimedCLI(cur, cs); err != nil {
+				slog.Warn("unlock-master: Claimed not written", "err", err)
+			}
+		}
+		o.cs = cs
+		return o, 0
+	}
 	sess, err := openUnlockSession(u.p, o.sign)
 	if err != nil {
 		fmt.Fprintf(u.stderr, "gagal membuka kunci MySQL: %v\n", err)
@@ -645,9 +689,11 @@ func (u *unlockRun) strict() (code int, fail *strictFail) {
 	}
 	defer o.release()
 	nf := o.sess.NobodyFirst(o.ctx)
-	if nf != nil {
+	if nf != nil && nf.PutBack == "" {
 		// S2: once the statement is stopped the text follows the marker as it
-		// reads then: a nobody that landed is not a failure.
+		// reads then: a nobody that landed is not a failure. A put-back that
+		// is still pending is never one that landed: it is P426 whatever the
+		// marker reads (the marker is written before the put-back).
 		if ok, err := o.sess.NobodyWritten(o.ctx); err == nil && ok {
 			slog.Info("unlock-master: dbp-nobody landed although the write reported an error", "err", nf.Cause)
 			nf = nil
@@ -671,9 +717,18 @@ func (u *unlockRun) strict() (code int, fail *strictFail) {
 
 // finish is item 5.
 func (u *unlockRun) finish(o *openCtx, claim unlockClaim, nobodyWritten bool) int {
-	if u.master() {
-		return u.openMaster(o, claim, nobodyWritten)
+	return u.openMaster(o, claim, nobodyWritten)
+}
+
+// removeNonMaster is item 5 on another role (R256): the flock again, the state
+// read again, E2 when the lock is claimed or in doubt, the lock file removed.
+// Nothing is sent to MySQL that changes it, and MySQL may be down.
+func (u *unlockRun) removeNonMaster() int {
+	o, code := u.enter()
+	if o == nil {
+		return code
 	}
+	defer o.release()
 	return u.removeOnly(o)
 }
 
@@ -1006,7 +1061,10 @@ func (u *unlockRun) forced(shown shownClaim, nobodyWritten bool) int {
 func unlockNoLockFile(p *mysql.Pins, yes bool, rd *bufio.Reader, stdout, stderr io.Writer) (code int, handled bool) {
 	sess, err := openUnlockSession(p, nil)
 	if err != nil {
-		return 0, false
+		// Evidence that cannot be read counts as present (R257): nothing opens
+		// on the old open-first flow.
+		fmt.Fprintf(stderr, textP458+"\n", err)
+		return 1, true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cliDBTimeout)
 	ms := sess.Marker(ctx)

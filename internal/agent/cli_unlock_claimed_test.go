@@ -314,6 +314,14 @@ func wantP404Text(uuid, cause, panel, seen string) string {
 	return fmt.Sprintf(wantP404, uuid, cause, panel, seen, uuid)
 }
 
+// wantP404NonMasterText is P404 as it reads on a role that is not master
+// (R256): its last sentence differs.
+func wantP404NonMasterText(uuid, cause, panel, seen string) string {
+	t := wantP404Text(uuid, cause, panel, seen)
+	i := strings.Index(t, "Sesudah ya, perintah ini mengganti")
+	return t[:i] + "Sesudah ya, perintah ini hanya menghapus berkas kunci; MySQL server ini tetap baca-saja dan tanda kunci di MySQL tidak diubah. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu."
+}
+
 func askC9(l mysql.PromoteLock) string {
 	return fmt.Sprintf(unlockC9, l.Candidate, l.Deadline.Local().Format(time.RFC3339))
 }
@@ -917,32 +925,46 @@ func TestForceOpenRecordsPromoteForced(t *testing.T) {
 
 // ---- other roles ----
 
-// TestUnlockNonMasterClaimedWritesE2 (I4, spec 13): on unassigned, replica
-// and quarantined a claimed lock prints P404; after "ya" E2 is written with
-// the candidate's server_uuid and the lock file removed.
+// TestUnlockNonMasterClaimedWritesE2 (I4, spec 13, R256): on unassigned,
+// replica and quarantined, with MySQL up and with MySQL down, a claimed (or
+// in-doubt) lock gets P404 in its non-master form, P174, "ya", E2 with the
+// candidate's server_uuid, the file removed, P175, exit 0, and nothing sent to
+// MySQL that changes it (no nobody, no claim wait, no lift). The panel's
+// setReadOnly{off} afterwards is in drivers/mysql/cli_claim_test.go.
 func TestUnlockNonMasterClaimedWritesE2(t *testing.T) {
 	for _, role := range []string{"unassigned", "replica", "quarantined"} {
-		t.Run(role, func(t *testing.T) {
-			l := claimRuleLock()
-			r := newUnlockRig(t, role, l)
-			r.claimed(wantP404LeaseLost)
-			code, out, errOut := r.run("ya\n")
-			q := fmt.Sprintf(unlockP174, role, l.Candidate, l.Deadline.Local().Format(time.RFC3339))
-			want := wantP404Text(testCandUUID, wantP404LeaseLost, l.Candidate, "tidak ada") + "\n" + q + unlockP175 + "\n"
-			if code != 0 || out != want || errOut != "" {
-				t.Errorf("code %d, stdout %q, stderr %q; want 0 and %q", code, out, errOut, want)
-			}
-			fr, ok, err := r.p.ReadFormerReplica()
-			if err != nil || !ok || fr.CandidateUUID != testCandUUID {
-				t.Errorf("E2 = %+v, %v, %v; want one with the candidate's server_uuid", fr, ok, err)
-			}
-			if _, ok := r.lock(); ok {
-				t.Errorf("the lock file stands")
-			}
-			if r.fs.opened {
-				t.Errorf("MySQL was opened on a %s", role)
-			}
-		})
+		for _, down := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/mysql down=%v", role, down), func(t *testing.T) {
+				l := claimRuleLock()
+				r := newUnlockRig(t, role, l)
+				r.claimed(wantP404LeaseLost)
+				cause := wantP404LeaseLost
+				if down {
+					setVar(t, &openUnlockSession, func(*mysql.Pins, *mysql.CLIUnlockSign) (unlockSession, error) {
+						return nil, errors.New("mysql down (test)")
+					})
+					cause = "sesi sewa terputus"
+				}
+				code, out, errOut := r.run("ya\n")
+				q := fmt.Sprintf(unlockP174, role, l.Candidate, l.Deadline.Local().Format(time.RFC3339))
+				want := wantP404NonMasterText(testCandUUID, cause, l.Candidate, "tidak ada") + "\n" + q + unlockP175 + "\n"
+				if code != 0 || out != want || errOut != "" {
+					t.Errorf("code %d, stdout %q, stderr %q; want 0 and %q", code, out, errOut, want)
+				}
+				fr, ok, err := r.p.ReadFormerReplica()
+				if err != nil || !ok || fr.CandidateUUID != testCandUUID {
+					t.Errorf("E2 = %+v, %v, %v; want one with the candidate's server_uuid", fr, ok, err)
+				}
+				if _, ok := r.lock(); ok {
+					t.Errorf("the lock file stands")
+				}
+				for _, call := range []string{"NobodyFirst", "WaitClaimFree", "TakeClaim", "OpenWrites", "LockWrites", "MarkerStep", "NobodyWritten"} {
+					if r.fs.called(call) {
+						t.Errorf("%s was sent on a %s", call, role)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -1000,7 +1022,9 @@ func TestUnlockMasterPutBackFailsP426(t *testing.T) {
 		t.Run(fmt.Sprintf("ya=%v", yes), func(t *testing.T) {
 			logs.Reset()
 			r := newUnlockRig(t, "master", claimRuleLock())
+			// spec S6: the marker is written, then the put-back fails
 			r.fs.nobody = &nobodyFailure{Cause: errors.New("x"), PutBack: p426}
+			r.fs.nobodyAfter = true
 			args := []string{}
 			input := "ya\n\n"
 			if yes {
@@ -1009,6 +1033,9 @@ func TestUnlockMasterPutBackFailsP426(t *testing.T) {
 			code, out, errOut := r.run(input, args...)
 			if code != 1 || !strings.Contains(errOut, p426) || strings.Contains(errOut, "tidak bisa diganti") || strings.Contains(out+errOut, unlockC7) {
 				t.Errorf("code %d, stdout %q, stderr %q; want 1, P426 and neither P413 nor success", code, out, errOut)
+			}
+			if r.fs.opened || r.fs.called("OpenWrites") {
+				t.Errorf("a pending put-back was followed by an opening")
 			}
 			if yes && strings.Contains(out, "JALAN TERAKHIR") {
 				t.Errorf("--ya offered the last resort")
@@ -1333,3 +1360,22 @@ func TestUnlockLeftoverMarkerNobodyFirst(t *testing.T) {
 var _ = func(r io.Reader) *bufio.Reader { return bufio.NewReader(r) }
 
 var _ = unlockCandidateLock
+
+// TestUnlockNoLockFileMySQLUnreachableStops (R257): a master with no lock file
+// whose marker cannot be read because MySQL cannot be reached is not opened
+// by any flow: exit 1, P458, no last resort, with and without --ya.
+func TestUnlockNoLockFileMySQLUnreachableStops(t *testing.T) {
+	for _, args := range [][]string{nil, {"--ya"}} {
+		r := newUnlockRig(t, "master", mysql.PromoteLock{})
+		setVar(t, &openUnlockSession, func(*mysql.Pins, *mysql.CLIUnlockSign) (unlockSession, error) {
+			return nil, errors.New("too many connections (test)")
+		})
+		opened := false
+		setVar(t, &unlockAfterOpen, func() { opened = true })
+		code, out, errOut := r.run("ya\nbuka paksa\n", args...)
+		want := fmt.Sprintf(textP458+"\n", errors.New("too many connections (test)"))
+		if code != 1 || out != "" || errOut != want || opened {
+			t.Errorf("%v: code %d, stdout %q, stderr %q, opened %v; want 1 and %q", args, code, out, errOut, opened, want)
+		}
+	}
+}

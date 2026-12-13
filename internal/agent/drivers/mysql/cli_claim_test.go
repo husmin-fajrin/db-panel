@@ -3,6 +3,7 @@ package mysql_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/agent"
 	"github.com/husmin-fajrin/db-panel/internal/agent/config"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // Real-mysqld tests of root's unlock-master on a candidate's lock under the
@@ -27,7 +29,8 @@ const cliClaimCandidateUUID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 // lease and claim rules, with its lease session held by the rig's driver.
 type cliClaimRig struct {
 	*lockRig
-	lease *mysql.LeaseSession
+	lease    *mysql.LeaseSession
+	lockBoot int64
 }
 
 func newCLIClaimRig(t *testing.T) *cliClaimRig {
@@ -56,7 +59,7 @@ func newCLIClaimRig(t *testing.T) *cliClaimRig {
 	if err := r.d.Pins().WriteLock(l); err != nil {
 		t.Fatal(err)
 	}
-	return &cliClaimRig{lockRig: r, lease: s}
+	return &cliClaimRig{lockRig: r, lease: s, lockBoot: boot}
 }
 
 // unlock runs "unlock-master --ya" against the rig's server.
@@ -254,9 +257,12 @@ func TestUnlockCLICrashAfterOpenDone(t *testing.T) {
 	}
 }
 
-// TestUnlockClaimReleasedLetsCLIContinue (F4): a session holds the claim, the
-// CLI waits for it under the flock; the guard skips meanwhile (it cannot take
-// the flock); the session lets go within the 30 s and the CLI opens.
+// TestUnlockClaimReleasedLetsCLIContinue (F4): a session takes the claim
+// after the CLI's state read, so the CLI waits for it under the flock; the
+// lease guard's round meanwhile cannot take the flock and writes nothing (the
+// lock stays unclaimed and the lease is not released); the session lets go
+// within the 30 s and the CLI opens. Afterwards, with the claim held again on a
+// lock that stands, the lease guard marks Claimed on its next round.
 func TestUnlockClaimReleasedLetsCLIContinue(t *testing.T) {
 	r := newCLIClaimRig(t)
 	ctx := context.Background()
@@ -272,7 +278,15 @@ func TestUnlockClaimReleasedLetsCLIContinue(t *testing.T) {
 			t.Fatalf("GET_LOCK = %d, %v", got, err)
 		}
 	}
-	take()
+	waiting := make(chan struct{})
+	t.Cleanup(agent.SetUnlockCrashHook(func(p string) bool {
+		if p == "after-nobody" {
+			// the CLI has read the state and written nobody: now the claim is taken
+			take()
+			close(waiting)
+		}
+		return false
+	}))
 	type result struct {
 		code        int
 		out, errOut string
@@ -283,6 +297,11 @@ func TestUnlockClaimReleasedLetsCLIContinue(t *testing.T) {
 		done <- result{code, out, errOut}
 	}()
 	select {
+	case <-waiting:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the CLI did not reach the claim wait")
+	}
+	select {
 	case res := <-done:
 		t.Fatalf("unlock-master ended while the claim was held: %+v", res)
 	case <-time.After(1500 * time.Millisecond):
@@ -290,12 +309,16 @@ func TestUnlockClaimReleasedLetsCLIContinue(t *testing.T) {
 	if f := r.flags(t); f != "sro=true ro=true" {
 		t.Errorf("flags while the CLI waits: %s", f)
 	}
-	// The flock is the CLI's while it waits: the guard's round is skipped and
-	// writes nothing to the file.
-	before, _ := r.lockNow(t)
-	r.tick(-time.Hour)
-	if after, ok := r.lockNow(t); !ok || after.Claimed != before.Claimed || !after.OpenedAt.IsZero() {
-		t.Errorf("the guard changed the lock while the CLI held the flock: %+v", after)
+	// The flock is the CLI's while it waits: the lease guard sees the claim
+	// held but cannot take the flock, so it writes nothing and keeps the lease.
+	if err := r.d.LeaseTick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if l, ok := r.lockNow(t); !ok || l.Claimed {
+		t.Errorf("the lease guard wrote Claimed while the CLI held the flock: %+v, %v", l, ok)
+	}
+	if r.d.LeaseFor(cliClaimNonce) == nil {
+		t.Errorf("the lease was released while the CLI held the flock")
 	}
 	if _, err := conn.ExecContext(ctx, "DO RELEASE_LOCK(?)", mysql.ClaimLockName); err != nil {
 		t.Fatal(err)
@@ -313,5 +336,73 @@ func TestUnlockClaimReleasedLetsCLIContinue(t *testing.T) {
 	}
 	if _, ok := r.lockNow(t); ok {
 		t.Errorf("the lock file stands after the opening")
+	}
+	// A lock that stands again with the claim held again: the lease guard's
+	// next round marks it Claimed.
+	l := mysql.PromoteLock{Candidate: guardCandidateKey, Addr: "10.9.9.9", Deadline: r.deadline, CandidateUUID: cliClaimCandidateUUID,
+		Nonce: cliClaimNonce, Boot: r.lockBoot, ClaimRule: 1, LeaseConn: uint64(r.lease.ConnID), LeaseStart: time.Unix(r.lockBoot, 0).UTC()}
+	if err := r.d.Pins().WriteLock(l); err != nil {
+		t.Fatal(err)
+	}
+	take()
+	if err := r.d.LeaseTick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if l, ok := r.lockNow(t); !ok || !l.Claimed {
+		t.Errorf("lock after the lease guard's round with the claim held = %+v, %v; want Claimed", l, ok)
+	}
+}
+
+// TestUnlockNonMasterClaimedWritesE2 (I4, spec 13, R256): on unassigned,
+// replica and quarantined, "ya" on a claimed (here: in doubt, MySQL down)
+// lock writes E2 with the candidate's server_uuid and removes the file, sends
+// nothing to MySQL; then setReadOnly{off} from the panel is refused: on
+// unassigned with P392d's own form, on replica and quarantined by the role
+// refusal that answers first.
+func TestUnlockNonMasterClaimedWritesE2(t *testing.T) {
+	for _, role := range []string{"unassigned", "replica", "quarantined"} {
+		t.Run(role, func(t *testing.T) {
+			f := &roFake{}
+			dir := pinDir(t, map[bool]string{true: "", false: role}[role == "unassigned"], "")
+			if err := config.Save(dir, config.Config{PanelAddr: "127.0.0.1:1", ServerID: 1, MySQLSocket: "/nonexistent/mysql.sock"}); err != nil {
+				t.Fatal(err)
+			}
+			r := newPinRig(t, f.host(t), dir)
+			l := mysql.PromoteLock{Candidate: "10.0.0.2:3306", Addr: "10.0.0.2", Deadline: time.Now().Add(time.Hour).UTC().Truncate(time.Second),
+				CandidateUUID: frCandUID, Nonce: cliClaimNonce, Boot: 1700000000, ClaimRule: 1, LeaseConn: 42, LeaseStart: time.Unix(1700000000, 0).UTC()}
+			if err := mustPins(t, dir).WriteLock(l); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			// MySQL down: the layout cannot give a host.
+			seams := agent.CLISeams{
+				LayoutHost: func(config.Config) (mysql.Host, error) { return nil, errors.New("mysql down (test)") },
+				Syslog:     func(string) error { return nil },
+			}
+			code := agent.RunCLIWith([]string{"unlock-master", "--dir", dir}, strings.NewReader("ya\n"), &stdout, &stderr, seams)
+			if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "Sesudah ya, perintah ini hanya menghapus berkas kunci; MySQL server ini tetap baca-saja") ||
+				!strings.HasSuffix(stdout.String(), "Kunci promote lama dihapus. MySQL server ini tidak diubah.\n") {
+				t.Fatalf("unlock-master = %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+			}
+			for _, s := range f.stmts() {
+				t.Errorf("a statement reached MySQL: %q", s.q)
+			}
+			fr, ok, err := mustPins(t, dir).ReadFormerReplica()
+			if err != nil || !ok || fr.CandidateUUID != frCandUID {
+				t.Fatalf("E2 = %+v, %v, %v", fr, ok, err)
+			}
+			if _, ok, _ := mustPins(t, dir).ReadLock(); ok {
+				t.Errorf("the lock file stands")
+			}
+			resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false})
+			if role == "unassigned" {
+				wantRefusalText(t, "setReadOnly off after E2", resp, wantP392d(frCandUID))
+			} else {
+				wantRefused(t, "setReadOnly off after E2 on "+role, resp)
+				if resp.Error != nil && strings.Contains(resp.Error.Message, "bekas master yang kunci promotenya") {
+					t.Errorf("the role refusal must answer first, got P392d: %q", resp.Error.Message)
+				}
+			}
+		})
 	}
 }
