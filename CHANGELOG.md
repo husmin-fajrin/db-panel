@@ -151,6 +151,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.119 | 10 | Tanda kunci promote yang tertinggal tanpa berkas kunci dibersihkan otomatis tiap 30 detik; selama tanda itu ada master tidak dibuka; tanda yang tidak terbaca tidak pernah dianggap tidak ada, dan pesannya menyebut perintah root sebagai jalan keluar |
 | 0.2.120 | 11 | Perintah root unlock-master di master: tanda kunci diganti dulu, klaim kandidat harus bebas, baru dibuka; jalan terakhir dengan mengetik buka paksa; di server bukan master hanya berkas kunci yang dihapus dan MySQL tidak disentuh |
 | 0.2.121 | 12 | Promote ditolak sejak awal bila replika terdaftar menjawab tetapi menolak login (AG2-5); replika dikenali lewat alamat yang dihubungi, bukan nama; pesan terpisah bila replika itu masih tersambung |
+| 0.2.122 | 13 | Panel mengenali kunci promote yang diklaim: Ulangi tanpa mengunci ulang dan tanpa batas waktu, kotak P403 menggantikan tombol Buka kunci promote, peringatan P420, P418/P418a di halaman server; klaim ikut laporan kesehatan; promote yang sudah terkirim tetap bisa diteruskan saat master lama mati; selama promote berjalan saran P179 tetap berlaku. Belum aktif sampai pekerjaan 15. |
 
 ## 0.2.0 dan sebelumnya
 
