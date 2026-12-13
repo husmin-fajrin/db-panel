@@ -239,16 +239,17 @@ var alertRules = []alertRule{
 			// The detail may end with its own full stop (P13).
 			advice := masterLockedAdvice
 			switch pl := ctx.promoteLocked; {
+			case pl.ActiveJob != "":
+				advice = fmt.Sprintf(masterLockedByRunningPromote, pl.ActiveJob)
 			case v.Snap != nil && v.Snap.PromoteLockClaimed:
-				// A claimed lock cannot be lifted by "Buka kunci promote":
+				// After the running-promote case (P179: its own run decides, no
+				// Ulangi, unlock-master forbidden). A claimed lock cannot be lifted by "Buka kunci promote":
 				// P420 names the exits that exist (spec 6.2, 9).
 				name := "ini"
 				if ctx.server != nil {
 					name = ctx.server.Name
 				}
 				return true, strings.TrimSuffix(redact.Quotes(v.Status.Detail), ".") + ". " + TextLockKeptClaimed(name, v.Snap.PromoteLockClaimedWhy)
-			case pl.ActiveJob != "":
-				advice = fmt.Sprintf(masterLockedByRunningPromote, pl.ActiveJob)
 			case pl.Held:
 				advice = masterLockedByPromote
 			case pl.SentJob != "" && pl.Superseded:
@@ -862,7 +863,7 @@ func (m *Monitor) evaluate(now time.Time) []alertUpdate {
 			continue // nothing judged yet
 		}
 		ctx := m.ruleCtx(id, s, v, now)
-		m.refreshClaimedNotices(id, v, func(kind string) (store.Alert, bool) {
+		m.refreshClaimedNotices(id, v, m.promoteLocked != nil && m.promoteLocked(id).ActiveJob != "", func(kind string) (store.Alert, bool) {
 			a, ok := byKey[key{kind, id}]
 			return a, ok
 		})

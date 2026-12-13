@@ -348,9 +348,7 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 	keptAnyway := func() {
 		if ev.Type == proto.EventLockExpired {
 			msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept})
-			if v, ok := m.View(serverID); ok {
-				msg = claimedNotice(msg, m.serverName(serverID), v.Snap)
-			}
+			msg = claimedNotice(msg, m.serverName(serverID), m.claimedSnap(serverID))
 			m.notice(serverID, KindMasterLockExpired, msg)
 		}
 	}
@@ -391,9 +389,7 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 			m.closeAlert(serverID, KindMasterLockKept, lockKeptNoHostsReason)
 		}
 		kind, msg = KindMasterLockExpired, lockExpiredMessage(le)
-		if v, ok := m.View(serverID); ok {
-			msg = claimedNotice(msg, m.serverName(serverID), v.Snap)
-		}
+		msg = claimedNotice(msg, m.serverName(serverID), m.claimedSnap(serverID))
 	}
 	m.notice(serverID, kind, msg)
 	return true
@@ -859,8 +855,8 @@ func (m *Monitor) leftoverCheckedAfter(a store.Alert) bool {
 // its report says the lock is claimed, with P420 in place of T16: an alert
 // stored before the claim appeared names a button the pages no longer offer.
 // The caller holds mu.
-func (m *Monitor) refreshClaimedNotices(serverID int64, v View, open func(kind string) (store.Alert, bool)) {
-	if v.Snap == nil || !v.Snap.PromoteLockClaimed {
+func (m *Monitor) refreshClaimedNotices(serverID int64, v View, running bool, open func(kind string) (store.Alert, bool)) {
+	if running || v.Snap == nil || !v.Snap.PromoteLockClaimed {
 		return
 	}
 	for _, kind := range []string{KindMasterLockKept, KindMasterLockExpired} {
@@ -874,4 +870,22 @@ func (m *Monitor) refreshClaimedNotices(serverID int64, v View, open func(kind s
 			}
 		}
 	}
+}
+
+// claimedSnap is serverID's latest report for claimedNotice, nil (so no
+// P420) while a promote job on its lock is queued, running or waiting: its
+// own run decides about the lock and P420's exits (Ulangi, unlock-master)
+// are not there (P179). Called without mu.
+func (m *Monitor) claimedSnap(serverID int64) *proto.HealthSnapshot {
+	v, ok := m.View(serverID)
+	if !ok {
+		return nil
+	}
+	m.mu.Lock()
+	f := m.promoteLocked
+	m.mu.Unlock()
+	if f != nil && f(serverID).ActiveJob != "" {
+		return nil
+	}
+	return v.Snap
 }

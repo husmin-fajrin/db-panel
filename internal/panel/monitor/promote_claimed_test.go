@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -74,5 +75,48 @@ func TestClaimedMasterLockedAdviceSaysP420(t *testing.T) {
 	step(func(s *proto.HealthSnapshot) { s.PromoteLockClaimed, s.PromoteLockClaimedWhy = false, "" })
 	if a := r.openAlert(mID, KindMasterLocked); a.Message != before.Message {
 		t.Fatalf("master_locked after the claim = %q, want %q", a.Message, before.Message)
+	}
+}
+
+// TestClaimedWhilePromoteRunsKeepsP179 (N1): a normal running promote has its
+// lock claimed as an ordinary step; while its job is active the advice stays
+// P179 (no Ulangi, unlock-master forbidden) and no notice carries P420. When
+// the job ends with the claim standing, the advice becomes P420.
+func TestClaimedWhilePromoteRunsKeepsP179(t *testing.T) {
+	r := newRig(t)
+	mID, _ := r.master("db-master")
+	const job = "0123456789abcdef0123456789abcdef"
+	active := job
+	r.m.SetPromoteLocked(func(int64) PromoteLock { return PromoteLock{ActiveJob: active} })
+	ma := r.agent(mID, true, masterSnap(srcUUID+":1-100")).attach()
+	step := func(f func(s *proto.HealthSnapshot)) {
+		r.clk.Add(10 * time.Second)
+		ma.setSnap(f)
+		ma.send()
+	}
+	step(func(s *proto.HealthSnapshot) { s.ReadOnly, s.SuperReadOnly = true, true })
+	p179 := fmt.Sprintf(masterLockedByRunningPromote, job)
+	if a := r.openAlert(mID, KindMasterLocked); !strings.HasSuffix(a.Message, p179) {
+		t.Fatalf("master_locked = %q, want P179", a.Message)
+	}
+	r.m.HandleEvent(mID, proto.Event{Type: proto.EventLockExpired, Payload: []byte(`{"action":"kept","candidate":"10.0.0.2:3306"}`)})
+	step(func(s *proto.HealthSnapshot) { s.PromoteLockClaimed, s.PromoteLockClaimedWhy = true, claimWhy })
+	if a := r.openAlert(mID, KindMasterLocked); !strings.HasSuffix(a.Message, p179) {
+		t.Fatalf("master_locked while the job runs and the lock is claimed = %q, want P179", a.Message)
+	}
+	if a := r.openAlert(mID, KindMasterLockExpired); strings.Contains(a.Message, TextLockKeptClaimed("db-master", claimWhy)) {
+		t.Fatalf("lock notice carries P420 while the job runs: %q", a.Message)
+	}
+	// A notice written while the job runs and the lock is claimed: no P420.
+	r.m.HandleEvent(mID, proto.Event{Type: proto.EventLockExpired, Payload: []byte(`{"action":"kept","candidate":"10.0.0.9:3306"}`)})
+	if a := r.openAlert(mID, KindMasterLockExpired); strings.Contains(a.Message, TextLockKeptClaimed("db-master", claimWhy)) {
+		t.Fatalf("new notice carries P420 while the job runs: %q", a.Message)
+	}
+	// The job ends failed, the claim stands.
+	active = ""
+	step(func(s *proto.HealthSnapshot) {})
+	a := r.openAlert(mID, KindMasterLocked)
+	if !strings.Contains(a.Message, TextLockKeptClaimed("db-master", claimWhy)) || strings.Contains(a.Message, p179) {
+		t.Fatalf("master_locked after the job ended = %q, want P420", a.Message)
 	}
 }
