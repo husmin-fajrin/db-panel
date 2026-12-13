@@ -147,6 +147,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.115 | 5b-3d tugas 6 | Agent: daftar kode sekali-pakai punya dua batas (1 MiB untuk memakai kode baru, 8 MiB untuk membaca dan membersihkan) sehingga pembersihan catatan promote tidak bisa dimacetkan; daftar tidak pernah dipangkas |
 | 0.2.116 | 5b-3d tugas 7 | Agent: bahan dasar klaim kandidat dan kunci sewa master lama (bentuk tanda kunci baru, sesi sewa, sesi klaim); belum dipakai, perilaku dan teks tidak berubah |
 | 0.2.117 | 8 | Kandidat mengklaim master lama sebelum membuka tulisan: klaim, tunggu kunci sewa bebas, baca terakhir, periksa ulang dua kali, baru buka; pesan setelah kunci sewa bebas tidak lagi menjanjikan pembukaan dari panel |
+| 0.2.118 | 9 | Sisi master lama (belum aktif): kolom klaim di berkas kunci, penjaga kunci sewa, dan aturan urutan pembukaan; master yang sudah terbuka tidak pernah dikunci ulang atau dicatat terkunci |
 
 ## 0.2.0 dan sebelumnya
 
