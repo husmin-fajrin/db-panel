@@ -43,11 +43,11 @@ const textFlockBusyForMarker = "server ini tidak dikunci dan tidak dijadikan rep
 // textOpenUnchecked is P450 (not in the spec): an opening path could not
 // check the promote lock marker or lock file on a master that reads
 // read-only (or whose flags it could not read), and opened nothing. %v is why.
-const textOpenUncheckedFmt = "master ini tidak dibuka: tanda kunci promote atau berkas kunci promote di server ini belum bisa diperiksa (%v), jadi tidak ada yang dibuka. Ulangi beberapa saat lagi; bila ini bertahan, lihat log agent"
+const textOpenUncheckedFmt = "master ini tidak dibuka: tanda kunci promote atau berkas kunci promote di server ini belum bisa diperiksa (%v), jadi tidak ada yang dibuka. Ulangi beberapa saat lagi; bila ini bertahan, lihat log agent atau jalankan di server ini sudo dbpanel agent unlock-master"
 
 // textMarkerLeftNoRetryFmt is P451 (not in the spec): P418 for a server
 // whose role has no guard round that retries, so the exit is the command.
-const textMarkerLeftNoRetryFmt = "tanda kunci promote lama masih ada di MySQL server ini (%v), jadi server ini tidak dikunci atau dijadikan replika. Di server dengan peran ini tidak ada yang menggantinya sendiri: ulangi perintah ini untuk mencoba menggantinya lagi. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent)"
+const textMarkerLeftNoRetryFmt = "tanda kunci promote lama masih ada di MySQL server ini (%v), jadi server ini tidak dikunci atau dijadikan replika. Ulangi perintah ini untuk mencoba menggantinya lagi. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent)"
 
 func textOpenUnchecked(err error) string { return fmt.Sprintf(textOpenUncheckedFmt, err) }
 

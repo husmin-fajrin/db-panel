@@ -105,7 +105,7 @@ func TestOpenFailsClosedWhenUnreadableOnReadOnlyMaster(t *testing.T) {
 			h := tc.setup(r, s)
 			err := r.d.RefuseLeftoverOpen(ctx, h)
 			if err == nil || !strings.HasPrefix(err.Error(), "master ini tidak dibuka: tanda kunci promote atau berkas kunci promote di server ini belum bisa diperiksa (") ||
-				!strings.Contains(err.Error(), tc.cause) || !strings.HasSuffix(err.Error(), "), jadi tidak ada yang dibuka. Ulangi beberapa saat lagi; bila ini bertahan, lihat log agent") {
+				!strings.Contains(err.Error(), tc.cause) || !strings.HasSuffix(err.Error(), "), jadi tidak ada yang dibuka. Ulangi beberapa saat lagi; bila ini bertahan, lihat log agent atau jalankan di server ini sudo dbpanel agent unlock-master") {
 				t.Fatalf("RefuseLeftoverOpen = %v, want P450 with the cause", err)
 			}
 			if got := mysql.TextOpenUnchecked(errors.New("x")); got != fmt.Sprintf(wantP450, errors.New("x")) {
@@ -232,5 +232,43 @@ func TestStatusHandlerPromoteMarkerLeft(t *testing.T) {
 	rig.d.SetMarkerLeft("")
 	if st := status(); st.PromoteMarkerLeft != "" {
 		t.Errorf("cleared: %q", st.PromoteMarkerLeft)
+	}
+}
+
+// TestP451OnEveryRoleButMaster: replica, unassigned and quarantined get the
+// same P451, with no status line kept.
+func TestP451OnEveryRoleButMaster(t *testing.T) {
+	for _, role := range []string{"replica", "unassigned", "quarantined"} {
+		t.Run(role, func(t *testing.T) {
+			r := newLGRig(t, nil)
+			switch role {
+			case "replica":
+				if err := os.WriteFile(filepath.Join(r.dir, mysql.RoleFile), []byte("replica\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "unassigned":
+				if err := os.Remove(filepath.Join(r.dir, mysql.RoleFile)); err != nil {
+					t.Fatal(err)
+				}
+			case "quarantined":
+				if err := r.d.Pins().SetQuarantinedAt("10.0.0.7:3306", ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := newLeftSeam(t, leftoverU())
+			s.fail = -1
+			db, err := r.h.Open(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			err = r.d.NobodyBeforeLock(context.Background(), db)
+			if err == nil || err.Error() != fmt.Sprintf(wantP451, s.failWith) {
+				t.Errorf("NobodyBeforeLock = %v, want P451", err)
+			}
+			if got := r.d.LeftoverStatus(true, true); got != "" {
+				t.Errorf("status = %q, want none", got)
+			}
+		})
 	}
 }
