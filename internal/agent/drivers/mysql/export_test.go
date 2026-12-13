@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -587,6 +589,7 @@ var (
 // The promote lock's replica reads (R-033).
 var (
 	ReadableAtLock = readableAtLock
+	AnsweredError  = answeredError
 	ReadListed     = readListed
 )
 
@@ -1705,3 +1708,25 @@ func RealOpenClaim(ctx context.Context, old proto.PeerCred) (*ClaimSession, erro
 
 // TextOwnBehind is textOwnBehind.
 func TextOwnBehind(key, own, behind string) string { return textOwnBehind(key, own, behind) }
+
+// RefusedReplica is a refusedReplica.
+type RefusedReplica struct{ Host, Cause string }
+
+// ReadRefusedAtLock is readReachableAt of lockReadTargets, with the
+// replicas that answered and refused.
+func ReadRefusedAtLock(ctx context.Context, cred proto.PeerCred, candAddr string, candPort int, hosts []string, ports []int) (list []string, refused []RefusedReplica) {
+	list, _, r := readReachableAt(ctx, lockReadTargets(cred, candAddr, candPort, hosts, ports))
+	for _, x := range r {
+		refused = append(refused, RefusedReplica{x.Host, x.Cause})
+	}
+	return list, refused
+}
+
+// TextListedReplicaRefused is P405.
+var TextListedReplicaRefused = textListedReplicaRefused
+
+// ReadSeenHosts is the hosts the replicas-seen file at path holds.
+func ReadSeenHosts(path string) ([]string, error) {
+	m, err := readSeen(path)
+	return slices.Sorted(maps.Keys(m)), err
+}

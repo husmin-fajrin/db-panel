@@ -1080,6 +1080,9 @@ func nodeCLISeams(n *e2eNode) (agent.CLISeams, *cliSeamCalls) {
 	return agent.CLISeams{
 		LayoutHost: func(config.Config) (mysql.Host, error) { calls.layout++; return n.inst.Host(), nil },
 		Syslog:     func(line string) error { calls.syslog = append(calls.syslog, line); return nil },
+		// The node's own replica lists, as its agent keeps them.
+		SeenPath:      filepath.Join(n.agent.dir, "replicas-seen"),
+		SeenPortsPath: filepath.Join(n.agent.dir, "replica-ports-seen"),
 	}, calls
 }
 

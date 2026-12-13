@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -35,6 +37,13 @@ type PeerState struct {
 	GTIDExecuted            string
 	ServerUUID              string
 	Err                     string
+	// Answered: a MySQL greeting or a MySQL error packet came back (spec
+	// 12, U-D5): the server is there and refused the login, the TLS or a
+	// read. A refused connection, a timeout or a peer that is not MySQL is
+	// not; an error that cannot be classified counts as answered. Cause
+	// says why, in words for the operator and never with a credential.
+	Answered bool
+	Cause    string
 	// OtherServer: not Reachable because the server that answered is not
 	// the one the promote lock recorded (candidateAtLock); Err says so.
 	OtherServer bool
@@ -90,11 +99,7 @@ func ReadPeer(ctx context.Context, c proto.PeerCred, timeout time.Duration) Peer
 func readPeerWith(ctx context.Context, c proto.PeerCred, timeout time.Duration, sign string) PeerState {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	fail := func(err error) PeerState {
-		// The driver's error carries the server's own text: bounded, as
-		// it goes to the logs and into the kept event (SA-10).
-		return PeerState{Err: cutText(fmt.Sprintf("%s: %v", net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), err), maxPeerErr)}
-	}
+	fail := func(err error) PeerState { return peerFail(c, err) }
 	pc, db, err := openPeerConn(ctx, c, timeout)
 	if err != nil {
 		return fail(err)
@@ -516,3 +521,67 @@ func gtidHasUUID(set, uuid string) bool {
 	}
 	return false
 }
+
+// answeredError reports whether err, from a peer read, is an answer from a
+// MySQL server (spec 12, U-D5). An error packet is one (1045, 1044, 2061 and
+// the rest), and so is a TLS failure after the greeting. A refused or
+// unreachable connection, a name that does not resolve, a timeout (also in
+// the middle of a TLS handshake), a connection that closes before a greeting
+// and a peer that does not speak MySQL are not. An error that none of these
+// names counts as an answer: a planned promote then refuses (P405), the
+// master stays writable, and nothing is lost.
+func answeredError(err error) bool {
+	if err == nil {
+		return true
+	}
+	var me *drv.MySQLError
+	if errors.As(err, &me) {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return false
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return false
+	}
+	var oe *net.OpError
+	if errors.As(err, &oe) && oe.Op == "dial" {
+		return false
+	}
+	for _, no := range []error{syscall.ECONNREFUSED, syscall.EHOSTUNREACH, syscall.ENETUNREACH,
+		drv.ErrInvalidConn, driver.ErrBadConn, drv.ErrMalformPkt, drv.ErrOldProtocol} {
+		if errors.Is(err, no) {
+			return false
+		}
+	}
+	return true
+}
+
+// peerFail is the state of a peer read that failed with err at c: Err for
+// the logs, and, when the server answered, Answered and the cause P405 shows
+// (the port and the error number or the cut error text; never the account,
+// its host or a password, which an error packet's text can carry).
+func peerFail(c proto.PeerCred, err error) PeerState {
+	// The driver's error carries the server's own text: bounded, as
+	// it goes to the logs and into the kept event (SA-10).
+	st := PeerState{Err: cutText(fmt.Sprintf("%s: %v", net.JoinHostPort(c.Host, strconv.Itoa(c.Port)), err), maxPeerErr)}
+	if !answeredError(err) {
+		return st
+	}
+	st.Answered = true
+	var me *drv.MySQLError
+	if errors.As(err, &me) {
+		st.Cause = fmt.Sprintf("port %d, galat MySQL %d", c.Port, me.Number)
+	} else {
+		st.Cause = fmt.Sprintf("port %d, %s", c.Port, cutText(err.Error(), maxPeerCause))
+	}
+	return st
+}
+
+// maxPeerCause bounds the error text a P405 cause carries.
+const maxPeerCause = 160

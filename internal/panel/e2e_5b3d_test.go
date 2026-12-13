@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -798,4 +799,80 @@ func TestE2EDetachThenPrepareMasterNeedsRoot(t *testing.T) {
 	if got := e.writableServers(t); !slices.Equal(got, []string{e.master.name, ra.name, rb.name}) {
 		t.Fatalf("writable servers after the guide's two commands = %q, want %q, %q and %q", got, e.master.name, ra.name, rb.name)
 	}
+}
+
+// TestE2EListedReplicaAuthRefusedNoLock (AG2-5, P405): a replica in the old
+// master's replica list answers and refuses the replication login (its
+// dbpanel_repl has another password), so the planned promote is refused
+// before the master is locked: the master stays writable and has no lock
+// file. Root's exit as the text prints it ("forget-replica <host>", with the
+// server no longer in use) lets the promote finish.
+func TestE2EListedReplicaAuthRefusedNoLock(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	p, m, ra, rb := e.p, e.master, e.ra, e.rb
+	e.waitReplicasSeen(t)
+
+	// rb's own dbpanel_repl gets another password (not logged, so nothing
+	// reaches the other servers): rb answers at its port and refuses the
+	// login of the account the lock reads it with.
+	ctx := context.Background()
+	conn, err := rb.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "SET SESSION sql_log_bin = 0",
+		"ALTER USER 'dbpanel_repl'@'%' IDENTIFIED BY 'Another-pw-5b3d'", "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON"} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	conn.Close()
+
+	id, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	job := waitJob(t, p, id, e2ePromoteTimeout, nil)
+	if job.Status != store.JobFailed {
+		t.Fatalf("promote job ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, id))
+	}
+	log := jobLogText(t, p, id)
+	re := regexp.MustCompile(`replika (\S+) menjawab di port MySQL tetapi menolak dibaca \((port \d+, galat MySQL \d+)\).*sudo dbpanel agent forget-replica (\S+), lalu tekan Promote lagi`)
+	mt := re.FindStringSubmatch(log)
+	if mt == nil {
+		t.Fatalf("the job log has no P405:\n%s", log)
+	}
+	host := mt[3]
+	if mt[1] != host || !strings.Contains(mt[2], "port "+strconv.Itoa(rb.inst.Port)+",") {
+		t.Errorf("P405 names host %q / %q and cause %q; want one host and rb's port %d", mt[1], host, mt[2], rb.inst.Port)
+	}
+	for _, v := range []string{"super_read_only", "read_only"} {
+		if got := globalVar(t, m.db, v); got != "OFF" {
+			t.Errorf("%s on the master after P405 = %s, want OFF", v, got)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(m.agent.dir, mysql.LockFile)); err == nil {
+		t.Error("a lock file stands on the master after P405")
+	}
+	execSQL(t, m.db, "INSERT INTO a.t VALUES (4, 'masih-bisa-ditulis')")
+
+	// Root's exit: rb is no longer used. It is stopped (a replica that still
+	// reads the master is listed again at once), then forgotten as the text
+	// types it; every test server shares one host, so its port goes too.
+	execSQL(t, rb.db, "STOP REPLICA")
+	waitForWithin(t, 2*time.Minute, "rb's dump thread to end", func() bool {
+		var n int
+		return m.db.QueryRow("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE COMMAND IN ('Binlog Dump GTID', 'Binlog Dump')").
+			Scan(&n) == nil && n == 1
+	})
+	var out, errOut strings.Builder
+	seams, _ := nodeCLISeams(m)
+	if rc := agent.RunCLIWith([]string{"forget-replica", host, "--dir", m.agent.dir}, strings.NewReader(""), &out, &errOut, seams); rc != 0 {
+		t.Fatalf("forget-replica %s exited %d\n%s\n%s", host, rc, out.String(), errOut.String())
+	}
+	runCLI(t, m, 0, "forget-replica-port", strconv.Itoa(rb.inst.Port))
+
+	id, _ = e.startPromote(t, ra, proto.PromotePlanned, nil)
+	if job := waitJob(t, p, id, e2ePromoteTimeout, nil); job.Kind != orchestrator.KindPromotePlanned || job.Status != store.JobSucceeded {
+		t.Fatalf("promote job after forget-replica %s ended %s: %s\n%s", host, job.Status, job.Error, jobLogText(t, p, id))
+	}
+	e.wantQuarantined(t, m)
 }

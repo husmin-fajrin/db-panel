@@ -277,7 +277,7 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 			len(targets), maxLockReads, d.seenPath(), d.seenPortsPath())}
 	}
 	rctx, cancel := context.WithTimeout(ctx, lockReadBudget)
-	readable, readableAt := readReachableAt(rctx, targets)
+	readable, readableAt, refused := readReachableAt(rctx, targets)
 	rerr := rctx.Err()
 	cancel()
 	if err := ctx.Err(); err != nil {
@@ -289,6 +289,19 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 		return res, &commands.ParamError{Msg: fmt.Sprintf("replika lain belum selesai dibaca dalam %s; master tidak dikunci. "+
 			"Replika yang terdaftar ada di %s dan %s; hapus yang sudah tidak dipakai dengan: sudo dbpanel agent forget-replica <host>",
 			lockReadBudget, d.seenPath(), d.seenPortsPath())}
+	}
+	// The candidate was read at addr above; its own name in the list, read
+	// at the same address, is not another replica (its certificate may not
+	// carry that name: dropped as today).
+	refused = slices.DeleteFunc(refused, func(r refusedReplica) bool {
+		return r.Addr == net.JoinHostPort(addr, strconv.Itoa(p.Candidate.Port))
+	})
+	if len(refused) > 0 {
+		// AG2-5 (P405): a listed replica answered and refused the read, so
+		// the agent cannot tell it from a replica opened by a promote.
+		// Refused here, before the lock file, the marker and LockWrites:
+		// nothing written, nothing sent, the master stays writable.
+		return res, &commands.ParamError{Msg: textListedReplicaRefused(refused[0].Host, refused[0].Cause)}
 	}
 	// The panel reads a bad_params (or unknown_command) answer to
 	// mysql.lockForPromote as "refused before the lock was written"
@@ -463,7 +476,8 @@ func (d *Driver) recordedPorts(also []int) ([]int, time.Time) {
 
 // readableAtLock is readReachableAt of lockReadTargets.
 func readableAtLock(ctx context.Context, cred proto.PeerCred, candAddr string, candPort int, hosts []string, ports []int) ([]string, map[string]string) {
-	return readReachableAt(ctx, lockReadTargets(cred, candAddr, candPort, hosts, ports))
+	list, at, _ := readReachableAt(ctx, lockReadTargets(cred, candAddr, candPort, hosts, ports))
+	return list, at
 }
 
 // readReachableAt resolves the host of every cred once (lockAddrs) and
@@ -472,7 +486,7 @@ func readableAtLock(ctx context.Context, cred proto.PeerCred, candAddr string, c
 // cred read at one address at least; at maps each of them to the address
 // that answered, the first in the resolver's order when more did (R-202).
 // A host that does not resolve is not read.
-func readReachableAt(ctx context.Context, creds []proto.PeerCred) (list []string, at map[string]string) {
+func readReachableAt(ctx context.Context, creds []proto.PeerCred) (list []string, at map[string]string, refused []refusedReplica) {
 	addrs := lockAddrs(ctx, creds)
 	var dial []proto.PeerCred
 	var of []int // of[j]: the index in creds of dial[j]
@@ -482,7 +496,8 @@ func readReachableAt(ctx context.Context, creds []proto.PeerCred) (list []string
 		}
 	}
 	at = map[string]string{}
-	for j, st := range readPeers(ctx, dial) {
+	sts := readPeers(ctx, dial)
+	for j, st := range sts {
 		key := peerKey(creds[of[j]])
 		if _, done := at[key]; st.Reachable && !done {
 			at[key] = dial[j].Host
@@ -490,7 +505,49 @@ func readReachableAt(ctx context.Context, creds []proto.PeerCred) (list []string
 		}
 	}
 	slices.Sort(list)
-	return list, at
+	// A replica that answered as MySQL and was not readable at any of its
+	// addresses is refused, not dropped (AG2-5); one that did not answer is
+	// dropped as before. Host is the one the list stores (creds), not the
+	// address that was dialled.
+	// A server recorded under two names (an address and the name its
+	// connection showed) that was read at its address is read: the entry
+	// whose name fails the TLS name check at that same address and port is
+	// dropped as today, not refused.
+	readAt := map[string]bool{}
+	for j, st := range sts {
+		if st.Reachable {
+			readAt[net.JoinHostPort(dial[j].Host, strconv.Itoa(dial[j].Port))] = true
+		}
+	}
+	seen := map[string]bool{}
+	for j, st := range sts {
+		key := peerKey(creds[of[j]])
+		if _, readable := at[key]; readable || seen[key] || st.Reachable || !st.Answered ||
+			readAt[net.JoinHostPort(dial[j].Host, strconv.Itoa(dial[j].Port))] {
+			continue
+		}
+		seen[key] = true
+		refused = append(refused, refusedReplica{Host: creds[of[j]].Host, Cause: st.Cause,
+			Addr: net.JoinHostPort(dial[j].Host, strconv.Itoa(dial[j].Port))})
+	}
+	return list, at, refused
+}
+
+// refusedReplica is a listed replica that answered as MySQL and refused
+// the read (AG2-5). Host is as stored in the agent's replica list.
+type refusedReplica struct {
+	Host  string
+	Cause string
+	// Addr is the address:port that was dialled (not stored anywhere).
+	Addr string
+}
+
+// textListedReplicaRefused is P405.
+func textListedReplicaRefused(host, cause string) string {
+	return fmt.Sprintf("replika %s menjawab di port MySQL tetapi menolak dibaca (%s), jadi agent tidak bisa memastikan replika itu tidak dibuka saat promote; "+
+		"master ini tidak dikunci dan tetap bisa ditulis, promote dibatalkan. Bila server itu masih dipakai dan Anda tahu mengapa login dbpanel_repl ke sana "+
+		"ditolak (sandi atau TLS), perbaiki, lalu tekan Promote lagi. Bila server itu tidak lagi dipakai: jalankan di server ini "+
+		"sudo dbpanel agent forget-replica %s, lalu tekan Promote lagi", host, cause, host)
 }
 
 // lockAddrs resolves every host of creds once, at most maxPeerReads at a

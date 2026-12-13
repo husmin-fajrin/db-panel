@@ -4023,3 +4023,26 @@ func TestSetRoleMasterMySQLNotRunningAsksUnreadable(t *testing.T) {
 		t.Errorf("--ya: code %d, stdout %q, stderr %q, role %q; want 0, master, no question", code, out, errOut, pinnedRole(t, dir))
 	}
 }
+
+// TestForgetReplicaTakesP405Host (AG2-5): P405 tells root to type
+// "forget-replica <host>" with the host as the agent's list stores it; the
+// CLI takes that string as typed, an IPv6 address included.
+func TestForgetReplicaTakesP405Host(t *testing.T) {
+	for _, host := range []string{"10.9.9.7", "db-r2.example.net", "fd00::7", "::1"} {
+		dir := t.TempDir()
+		seen := filepath.Join(t.TempDir(), "replicas-seen")
+		oldSeen := cliSeenPath
+		cliSeenPath = seen
+		t.Cleanup(func() { cliSeenPath = oldSeen })
+		if err := mysql.RecordReplicasSeen(seen, []string{host}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := Main([]string{"forget-replica", host, "--dir", dir}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "replika "+host+" dihapus") {
+			t.Errorf("forget-replica %q = %d, %q, %q", host, code, stdout.String(), stderr.String())
+		}
+		if ok, err := mysql.ReplicaSeen(seen, host); ok || err != nil {
+			t.Errorf("%q still seen: %v, %v", host, ok, err)
+		}
+	}
+}

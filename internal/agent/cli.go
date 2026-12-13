@@ -145,6 +145,10 @@ type CLISeams struct {
 	// MySQLHost is the agent's MySQL in a --dir, for the commands that open
 	// a connection to it (lock-master, unlock-master). Nil: the machine's.
 	MySQLHost func(dir string) (mysql.Host, error)
+	// SeenPath and SeenPortsPath are the replicas-seen and replica-ports
+	// files forget-replica and forget-replica-port edit. Empty: the
+	// machine's.
+	SeenPath, SeenPortsPath string
 }
 
 // RunCLIWith is RunCLI with seams in place of the machine's MySQL layout
@@ -160,6 +164,16 @@ func RunCLIWith(args []string, in io.Reader, stdout, stderr io.Writer, seams CLI
 		old := cliMySQLHost
 		cliMySQLHost = seams.MySQLHost
 		defer func() { cliMySQLHost = old }()
+	}
+	if seams.SeenPath != "" {
+		old := cliSeenPath
+		cliSeenPath = seams.SeenPath
+		defer func() { cliSeenPath = old }()
+	}
+	if seams.SeenPortsPath != "" {
+		old := cliSeenPortsPath
+		cliSeenPortsPath = seams.SeenPortsPath
+		defer func() { cliSeenPortsPath = old }()
 	}
 	if len(args) > 0 {
 		switch args[0] {
