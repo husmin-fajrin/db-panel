@@ -3252,7 +3252,8 @@ func TestUnlockMasterP83OnlyAfterOpen(t *testing.T) {
 	cliMySQLHost = func(string) (mysql.Host, error) { return nil, errors.New("tidak ada MySQL (test)") }
 	t.Cleanup(func() { cliMySQLHost = old })
 	code, out, errOut := runCLI("unlock-master", "--ya", "--dir", dir)
-	if code != 1 || out != "" || strings.Contains(errOut, "MySQL dibuka untuk ditulis") || !strings.Contains(errOut, "gagal membuka kunci MySQL") {
+	if code != 1 || out != "" || strings.Contains(errOut, "MySQL dibuka untuk ditulis") || !strings.Contains(errOut, "tanda kunci promote di sana tidak bisa dibaca dan tidak ada yang dibuka") {
+		// R258: MySQL not reached for the marker is P458, before anything opens.
 		t.Errorf("unlock-master --ya with the open failing = %d, stdout %q, stderr %q; want 1, the failure only, no P83", code, out, errOut)
 	}
 }

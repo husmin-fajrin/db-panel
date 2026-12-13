@@ -353,6 +353,10 @@ type unlockRun struct {
 	// noFile: a master with no lock file and a marker the command replaces
 	// first (a -u marker, or one that cannot be read).
 	noFile bool
+	// kind, with noFile: "" no lock file, "unreadable" a lock file that cannot
+	// be read (P82/P83), "cli" a lock-master lock; lerr is the read's error.
+	kind   string
+	lerr   error
 	marker markerState // noFile: the marker as it was read before the question
 	cs     mysql.ClaimState
 	uuid   string
@@ -360,7 +364,7 @@ type unlockRun struct {
 	seen   string
 }
 
-func (u *unlockRun) master() bool { return u.role == "master" }
+func (u *unlockRun) master() bool { return u.role == "master" || u.kind == "cli" }
 
 // uuidText is the candidate's server_uuid for a text.
 func (u *unlockRun) uuidText() string {
@@ -449,6 +453,9 @@ func (u *unlockRun) printP404() {
 	panel := u.panel
 	if u.noFile {
 		panel = "tidak ada (berkas kunci tidak ada)"
+		if u.kind == "unreadable" {
+			panel = "tidak ada (berkas kunci tidak bisa dibaca)"
+		}
 	}
 	w := u.stdout
 	if u.yes {
@@ -477,6 +484,8 @@ func (u *unlockRun) ask() int {
 	u.printP404()
 	deadline := u.l.Deadline.Local().Format(time.RFC3339)
 	switch {
+	case u.kind != "":
+		// P82 is asked by the caller; a lock-master lock has no question
 	case u.noFile && u.yes:
 		// no question: P418a was said before, or the marker is unreadable
 	case u.noFile && u.marker.Err != nil:
@@ -596,7 +605,13 @@ func (u *unlockRun) enter() (*openCtx, int) {
 	}
 	cur, found, err := u.p.ReadLock()
 	switch {
-	case u.noFile && (err != nil || found):
+	case u.kind == "unreadable" && err == nil:
+		fmt.Fprintln(u.stderr, unlockMasterLockChanged)
+		return fail(1)
+	case u.kind == "cli" && (err != nil || !found || cur.Candidate != mysql.CLILockCandidate || !cur.Deadline.Equal(u.l.Deadline)):
+		fmt.Fprintln(u.stderr, unlockMasterLockChanged)
+		return fail(1)
+	case u.kind == "" && u.noFile && (err != nil || found):
 		fmt.Fprintln(u.stderr, unlockMasterLockChanged)
 		return fail(1)
 	case !u.noFile && (err != nil || !found || !sameLock(cur, u.l)):
@@ -838,6 +853,13 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 		}
 	}
 	o.releaseFlock()
+	if u.kind != "" {
+		// The lock file as today: removed after the opening, outside the flock.
+		if err := u.p.ClearLock(); err != nil {
+			fmt.Fprintf(u.stderr, "MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %v\n", err)
+			return 1
+		}
+	}
 	// The marker step only after the flock is let go (it takes it itself),
 	// and the flags last, so that what is said about them is the final state.
 	var markErr error
@@ -847,6 +869,21 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 	fctx, fcancel := context.WithTimeout(context.WithoutCancel(o.ctx), cliDBTimeout)
 	defer fcancel()
 	ro, sro, ferr := o.sess.Flags(fctx)
+	if u.kind == "unreadable" && u.yes {
+		// P83 says MySQL was opened: printed only once it was.
+		fmt.Fprintf(u.stderr, unlockMasterUnreadableYa+"\n", u.lerr)
+	}
+	if u.role != "master" {
+		// An unassigned server held by lock-master: its flags are not read.
+		if u.yes && o.signHolder != "" {
+			fmt.Fprintf(u.stderr, unlockMasterSignBypassed+"\n", o.signHolder)
+		}
+		fmt.Fprintln(u.stdout, unlockMasterDone)
+		if markErr != nil {
+			fmt.Fprintf(u.stderr, unlockMasterMarkerWarn+"\n", cliLiftCause(markErr))
+		}
+		return 0
+	}
 	if u.yes && o.signHolder != "" {
 		fmt.Fprintf(u.stderr, unlockMasterSignBypassed+"\n", o.signHolder)
 	}
@@ -1053,12 +1090,24 @@ func (u *unlockRun) forced(shown shownClaim, nobodyWritten bool) int {
 	return code
 }
 
-// unlockNoLockFile is unlock-master on a master with no lock file whose marker
-// is not an honest one: a leftover -u marker (P404, a question of its own,
-// then the strict order) or one that cannot be read (the strict order, no
-// question). handled false leaves the command to its old flow (the marker
-// reads as none, nobody or a 62-char one, or MySQL cannot be reached).
+// unlockNoLockFile is unlockMarkerGuard for a master with no lock file.
 func unlockNoLockFile(p *mysql.Pins, yes bool, rd *bufio.Reader, stdout, stderr io.Writer) (code int, handled bool) {
+	return unlockMarkerGuard(p, "master", "", mysql.PromoteLock{}, nil, yes, rd, stdout, stderr)
+}
+
+// unlockMarkerGuard is the check before every opening that has no candidate
+// lock to take its order from (R257, R258): the marker is read first. Absent,
+// dbp-nobody or the 62-character form: handled false, the old flow runs as it
+// did (the only extra statements are this read's). A -u marker or one that
+// cannot be read: the strict order (dbp-nobody, claim, opening) with its
+// P413/P417 and last resort; MySQL not reached: P458, nothing opens.
+//
+// kind is "" (no lock file: a leftover -u marker is refused with --ya, P418a,
+// and otherwise asked P454), "unreadable" (the lock file cannot be read: P82
+// is asked as before, after P404 when the marker names a candidate) or "cli"
+// (a lock-master lock: no question, as before, and no P404 since root is not
+// asked anything it would answer).
+func unlockMarkerGuard(p *mysql.Pins, role, kind string, l mysql.PromoteLock, lerr error, yes bool, rd *bufio.Reader, stdout, stderr io.Writer) (code int, handled bool) {
 	sess, err := openUnlockSession(p, nil)
 	if err != nil {
 		// Evidence that cannot be read counts as present (R257): nothing opens
@@ -1073,17 +1122,45 @@ func unlockNoLockFile(p *mysql.Pins, yes bool, rd *bufio.Reader, stdout, stderr 
 	if !ms.Leftover && ms.Err == nil {
 		return 0, false
 	}
-	if ms.Leftover && yes {
+	if kind == "" && ms.Leftover && yes {
 		fmt.Fprintln(stderr, mysql.LeftoverRefusesOpenText())
 		return 1, true
 	}
-	u := &unlockRun{p: p, dir: p.Dir(), role: "master", yes: yes, rd: rd, stdout: stdout, stderr: stderr,
-		noFile: true, marker: ms, uuid: ms.UUID}
-	if ms.Leftover {
+	u := &unlockRun{p: p, dir: p.Dir(), role: role, yes: yes, rd: rd, stdout: stdout, stderr: stderr,
+		noFile: true, kind: kind, lerr: lerr, l: l, marker: ms, uuid: ms.UUID}
+	if ms.Leftover && kind != "cli" {
 		u.cs = mysql.ClaimState{Claimed: true, Cause: causeLeaseLostText}
 		u.setSeen()
 	}
-	return u.ask(), true
+	if kind == "" {
+		return u.ask(), true
+	}
+	u.printP404()
+	if kind == "unreadable" && !yes {
+		fmt.Fprintf(stdout, unlockMasterUnreadableAsk, lerr)
+		line, _ := rd.ReadString('\n')
+		if strings.TrimSpace(line) != "ya" {
+			fmt.Fprintln(stdout, unlockMasterCancelled)
+			return 1, true
+		}
+		if now, err := p.RoleErr(); err != nil || now != role {
+			fmt.Fprintln(stderr, setRoleChanged)
+			return 1, true
+		}
+		if _, _, err := p.ReadLock(); err == nil {
+			fmt.Fprintln(stderr, unlockMasterLockChanged)
+			return 1, true
+		}
+	}
+	code, fail := u.strict()
+	if fail == nil {
+		return code, true
+	}
+	u.say(fail)
+	if u.yes {
+		return 1, true
+	}
+	return u.offerForce(fail), true
 }
 
 // causeLeaseLostText is P404's cause for a leftover marker: the candidate's

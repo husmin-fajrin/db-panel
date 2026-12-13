@@ -1386,6 +1386,18 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		}
 		return 1
 	}
+	if perr == nil && (role == "master" || cliLocked) && (lerr != nil || (locked && l.Candidate == mysql.CLILockCandidate)) {
+		// No candidate lock to take the order from (R258): the marker is read
+		// first; a -u or unreadable one is replaced by dbp-nobody before any
+		// opening, and MySQL not reached stops (P458).
+		kind := "cli"
+		if lerr != nil {
+			kind = "unreadable"
+		}
+		if code, handled := unlockMarkerGuard(p, role, kind, l, lerr, yes, rd, stdout, stderr); handled {
+			return code
+		}
+	}
 	if lerr != nil {
 		// A lock file that cannot be read may hold a candidate's lock (M-3):
 		// asked as under one, with the read's error in place of the

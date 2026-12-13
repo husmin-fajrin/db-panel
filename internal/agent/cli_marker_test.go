@@ -582,13 +582,19 @@ func TestUnlockMasterOnUnassignedCLILockWritesNobody(t *testing.T) {
 		r.wantMarker(t, "dbp-nobody")
 		r.wantFlags(t, false, false)
 	})
-	t.Run("marker that cannot be replaced: P316, same result", func(t *testing.T) {
+	t.Run("marker that cannot be replaced: nothing opens, only the typed last resort does", func(t *testing.T) {
+		// R258: before, this opened and said P316 afterwards; the -u marker is
+		// now replaced first, and when it cannot be, nothing opens (P413).
 		r := newMarkerRig(t, markerRigOpts{marker: rigLockMarker, oddGrant: true, role: "unassigned", flagsOn: true})
 		cliLock(t, r)
-		code, out, errOut := runRoot("", "unlock-master", "--dir", r.dir)
-		cause := between(errOut, "dikosongkan (", "); server ini")
-		if code != 0 || out != unlockC7+"\n" || errOut != fmt.Sprintf(wantP316, cause)+"\n" {
-			t.Errorf("unlock-master = %d, %q, %q", code, out, errOut)
+		code, out, errOut := runRoot("\n", "unlock-master", "--dir", r.dir)
+		if code != 1 || strings.Contains(out, unlockC7) || !strings.Contains(errOut, "jadi server ini tidak dibuka") || !strings.Contains(out, "JALAN TERAKHIR: buka paksa.") {
+			t.Fatalf("unlock-master = %d, %q, %q; want 1, P413 and P417", code, out, errOut)
+		}
+		r.wantFlags(t, true, true)
+		code, out, errOut = runRoot("buka paksa\n", "unlock-master", "--dir", r.dir)
+		if code != 0 || !strings.HasSuffix(out, unlockC7+"\n") {
+			t.Fatalf("unlock-master, buka paksa = %d, %q, %q", code, out, errOut)
 		}
 		r.wantFlags(t, false, false)
 	})

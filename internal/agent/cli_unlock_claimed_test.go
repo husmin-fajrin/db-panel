@@ -1379,3 +1379,134 @@ func TestUnlockNoLockFileMySQLUnreachableStops(t *testing.T) {
 		}
 	}
 }
+
+// ---- R258: unreadable lock file and lock-master lock on a master ----
+
+// markerPathRig is a master (or unassigned) rig holding an unreadable lock
+// file ("unreadable") or a lock-master lock ("cli").
+func markerPathRig(t *testing.T, role, kind string) *unlockRig {
+	t.Helper()
+	var r *unlockRig
+	switch kind {
+	case "unreadable":
+		r = newUnlockRig(t, role, mysql.PromoteLock{})
+		if err := os.WriteFile(filepath.Join(r.dir, mysql.LockFile), []byte("{broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		r = newUnlockRig(t, role, mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: time.Now().Add(time.Hour).UTC().Truncate(time.Second)})
+	}
+	return r
+}
+
+// TestUnlockOpenFirstPathsStrictOrder (R258): with a -u marker an unreadable
+// lock file or a lock-master lock is opened in the strict order: nobody, the
+// claim, the opening; the lock file goes after it as before.
+func TestUnlockOpenFirstPathsStrictOrder(t *testing.T) {
+	for _, c := range []struct{ role, kind string }{{"master", "unreadable"}, {"master", "cli"}, {"unassigned", "cli"}} {
+		for _, yes := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/%s/ya=%v", c.role, c.kind, yes), func(t *testing.T) {
+				r := markerPathRig(t, c.role, c.kind)
+				r.fs.marker = markerState{Leftover: true, UUID: testCandUUID}
+				input, args := "ya\n", []string(nil)
+				if yes {
+					input, args = "", []string{"--ya"}
+				}
+				code, out, errOut := r.run(input, args...)
+				if code != 0 {
+					t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
+				}
+				i, j, k := r.fs.index("NobodyFirst"), r.fs.index("WaitClaimFree"), r.fs.index("OpenWrites")
+				if i < 0 || j < i || k < j {
+					t.Errorf("calls %q: want NobodyFirst, WaitClaimFree, OpenWrites", r.fs.calls)
+				}
+				if _, err := os.Stat(filepath.Join(r.dir, mysql.LockFile)); err == nil {
+					t.Errorf("the lock file stands")
+				}
+				if c.kind == "unreadable" {
+					p404 := wantP404Text(testCandUUID, wantP404LeaseLost, "tidak ada (berkas kunci tidak bisa dibaca)", "tidak ada")
+					if !strings.Contains(out+errOut, p404) {
+						t.Errorf("P404 missing: %q %q", out, errOut)
+					}
+					if !yes && !strings.Contains(out, "Kunci promosi di server ini tidak bisa dibaca") {
+						t.Errorf("P82 is not asked: %q", out)
+					}
+				} else if strings.Contains(out+errOut, "Kandidat promote dengan server_uuid") {
+					t.Errorf("P404 printed under a lock-master lock: %q %q", out, errOut)
+				}
+			})
+		}
+	}
+}
+
+// TestUnlockOpenFirstPathsNobodyFailsOpensNothing (R258): nobody failing is
+// P413 (+P417 without --ya), nothing opened and the lock file kept; a claim
+// held is P414.
+func TestUnlockOpenFirstPathsNobodyFailsOpensNothing(t *testing.T) {
+	for _, kind := range []string{"unreadable", "cli"} {
+		t.Run(kind+"/nobody fails", func(t *testing.T) {
+			r := markerPathRig(t, "master", kind)
+			r.fs.marker = markerState{Err: errors.New("two markers")}
+			r.fs.nobody = &nobodyFailure{Cause: errors.New("lift lock busy")}
+			input := "ya\n\n"
+			if kind == "cli" {
+				input = "\n"
+			}
+			code, out, errOut := r.run(input)
+			if code != 1 || !strings.Contains(errOut, "tidak bisa diganti (lift lock busy)") || !strings.Contains(out, "JALAN TERAKHIR: buka paksa.") || r.fs.opened {
+				t.Errorf("code %d, stdout %q, stderr %q, opened %v", code, out, errOut, r.fs.opened)
+			}
+			if _, err := os.Stat(filepath.Join(r.dir, mysql.LockFile)); err != nil {
+				t.Errorf("the lock file was removed: %v", err)
+			}
+			code, out, errOut = r.run("", "--ya")
+			if code != 1 || strings.Contains(out, "JALAN TERAKHIR") || r.fs.opened {
+				t.Errorf("--ya: code %d, stdout %q, stderr %q, opened %v", code, out, errOut, r.fs.opened)
+			}
+		})
+		t.Run(kind+"/claim held", func(t *testing.T) {
+			r := markerPathRig(t, "master", kind)
+			r.fs.marker = markerState{Err: errors.New("two markers")}
+			r.fs.waitBusy, r.fs.waitHolder = true, holderInfo{ID: 55, Account: "app@10.0.0.9"}
+			code, out, errOut := r.run("ya\n", "--ya")
+			if code != 1 || !strings.Contains(errOut, "dipegang sambungan id 55 dari app@10.0.0.9") || r.fs.opened {
+				t.Errorf("code %d, stdout %q, stderr %q, opened %v", code, out, errOut, r.fs.opened)
+			}
+		})
+	}
+}
+
+// TestUnlockOpenFirstPathsHonestMarkerAsToday (R258): a marker that reads
+// absent, nobody or 62 characters leaves the old flow alone: handled false,
+// only the marker read is sent.
+func TestUnlockOpenFirstPathsHonestMarkerAsToday(t *testing.T) {
+	for _, kind := range []string{"unreadable", "cli"} {
+		r := markerPathRig(t, "master", kind)
+		var out, errOut bytes.Buffer
+		l, _, lerr := r.p.ReadLock()
+		_, handled := unlockMarkerGuard(r.p, "master", kind, l, lerr, false, bufio.NewReader(strings.NewReader("")), &out, &errOut)
+		if handled || out.Len() != 0 || errOut.Len() != 0 {
+			t.Errorf("%s: handled %v, stdout %q, stderr %q", kind, handled, out.String(), errOut.String())
+		}
+		for _, call := range r.fs.calls {
+			if call != "Marker" {
+				t.Errorf("%s: %s sent on an honest marker", kind, call)
+			}
+		}
+	}
+}
+
+// TestUnlockOpenFirstPathsMySQLUnreachableP458 (R258): the marker cannot be
+// read because MySQL cannot be reached: P458, nothing opened.
+func TestUnlockOpenFirstPathsMySQLUnreachableP458(t *testing.T) {
+	for _, c := range []struct{ role, kind string }{{"master", "unreadable"}, {"master", "cli"}, {"unassigned", "cli"}} {
+		r := markerPathRig(t, c.role, c.kind)
+		setVar(t, &openUnlockSession, func(*mysql.Pins, *mysql.CLIUnlockSign) (unlockSession, error) {
+			return nil, errors.New("down (test)")
+		})
+		code, out, errOut := r.run("ya\n", "--ya")
+		if code != 1 || out != "" || errOut != fmt.Sprintf(textP458+"\n", errors.New("down (test)")) {
+			t.Errorf("%s/%s: code %d, stdout %q, stderr %q", c.role, c.kind, code, out, errOut)
+		}
+	}
+}
