@@ -212,7 +212,8 @@ func ud9QuarantinePath() ud9Path {
 	}
 }
 
-func (p ud9Path) check(t *testing.T, second ud9Second, inWindow bool, wantErrno uint16) {
+// check returns the error the path itself returned.
+func (p ud9Path) check(t *testing.T, second ud9Second, inWindow bool, wantErrno uint16) (pathErr error) {
 	ctx := innerDeadline(t, 3*time.Minute)
 	r := p.rig(t)
 	markersBefore := p.markers(t, r)
@@ -268,6 +269,7 @@ func (p ud9Path) check(t *testing.T, second ud9Second, inWindow bool, wantErrno 
 	if got := cmFlagsStr(t, r.admin); got != cmOnOn {
 		t.Errorf("flags after the lock went = %s, want ON/ON", got)
 	}
+	return err
 }
 
 func ud9hGate(t *testing.T) {
