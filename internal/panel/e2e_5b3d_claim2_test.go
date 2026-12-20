@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -553,4 +554,65 @@ func TestE2EForcedUnlockAgainstReconnectingHolder(t *testing.T) {
 	}
 	waitForWithin(t, 2*time.Minute, "dbp-nobody on M", func() bool { return markerOf(t, m.db) == "dbp-nobody" })
 	waitForWithin(t, 30*time.Second, "P418 to clear", func() bool { return mysqlStatusOf(t, e, m).PromoteMarkerLeft == "" })
+}
+
+// TestE2EUnlockMasterRaceWithCandidate (spec 6.4, the race with a candidate):
+// the candidate holds the claim and is stopped between its last two checks
+// before the opening statement (its stage "before-open"). unlock-master with ya
+// writes dbp-nobody, waits for the claim and refuses with P414 (exit 1) while
+// the candidate holds it; nothing opens. The candidate, released, reads the
+// marker changed and cancels before any write opened on A (P398f). Run again,
+// the command opens M. Never are both writable. (Only the hook point between the
+// candidate's last two checks is covered here: the candidate has no seam
+// between step 6 and the record write that a test of this package can reach.)
+func TestE2EUnlockMasterRaceWithCandidate(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	m, ra := e.master, e.ra
+	e.waitReplicasSeen(t)
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	h := installStageHook(t, "before-open", func() {
+		close(reached)
+		<-release
+	})
+	h.armed.Store(true)
+	id, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	select {
+	case <-reached:
+	case <-time.After(2 * time.Minute):
+		close(release)
+		t.Fatalf("the candidate never reached its last checks\n%s", jobLogText(t, e.p, id))
+	}
+	only := func(when string, want ...string) {
+		t.Helper()
+		if got := e.writableServers(t); !slices.Equal(got, want) {
+			t.Fatalf("writable servers %s = %q, want %q", when, got, want)
+		}
+	}
+	only("while the candidate holds the claim")
+	out := runCLI(t, m, 1, "unlock-master", "--ya")
+	if !strings.Contains(out, "server ini tidak dibuka: tanda klaim promote di MySQL server ini dipegang sambungan id") {
+		close(release)
+		t.Fatalf("unlock-master against a claim held printed no P414:\n%s", out)
+	}
+	only("after the refused unlock-master")
+	if got := markerOf(t, m.db); got != "dbp-nobody" {
+		t.Errorf("marker on M after the refused unlock-master = %q, want dbp-nobody (written first, P414 says so)", got)
+	}
+	// The candidate goes on: its last check reads the marker changed and cancels.
+	close(release)
+	job := waitEnded(t, e.p, id)
+	h.armed.Store(false)
+	if job.Status != store.JobFailed {
+		t.Fatalf("the candidate after the marker changed ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, id))
+	}
+	only("after the candidate cancelled")
+	if ro, sro := flagsOf(t, ra.db); ro != "ON" || sro != "ON" {
+		t.Errorf("A reads %s, %s after it cancelled; want ON, ON", ro, sro)
+	}
+	// Run again, with the claim free, the command opens M.
+	runCLI(t, m, 0, "unlock-master", "--ya")
+	wantMasterOpen(t, m.name, m.db)
+	only("after unlock-master opened M", m.name)
 }
