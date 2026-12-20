@@ -90,8 +90,12 @@ type promoteGuard struct {
 	nextRead time.Time
 	// keptAt is when a kept lock was last reported; zero when never.
 	// keptHosts are the unreadable hosts that report carried (sorted).
+	// keptClaim is the claim state of the lock that report was made for
+	// (Claimed, ClaimRule): a change of it sends the new reason at once.
 	keptAt    time.Time
 	keptHosts []string
+	keptClaim string
+	claimNow  string
 	// up is whether MySQL answered the guard's last tick.
 	up bool
 	// refusedAt is when a refusal of the claim gate (or of the opening order)
@@ -1418,6 +1422,7 @@ func (d *Driver) ensureLocked(ctx context.Context, db *sql.DB) (gone bool, err e
 // candidate is read at the lock's recorded address (lockAddr) only. The
 // caller holds promoteMu.
 func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, now time.Time) error {
+	d.guard.claimNow = claimState(l)
 	g := &d.guard
 	key := l.Candidate
 	if g.cred == nil || !strings.EqualFold(peerKey(*g.cred), key) {
@@ -1603,6 +1608,7 @@ func (d *Driver) guardUnderSignCheck(ctx context.Context, db *sql.DB, l PromoteL
 // answered: opened (nil), or the lock left for a reason, which is
 // reported the way every other kept lock is.
 func (d *Driver) guardOpenResult(ctx context.Context, db *sql.DB, l PromoteLock, now time.Time, err error) error {
+	d.guard.claimNow = claimState(l)
 	g := &d.guard
 	key := l.Candidate
 	restart := func() { g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck) }
@@ -1743,12 +1749,17 @@ func (d *Driver) keepLock(now time.Time, key, reason string, hosts ...string) {
 	g := &d.guard
 	hosts = slices.Clone(hosts)
 	slices.Sort(hosts)
-	if !g.keptAt.IsZero() && now.Sub(g.keptAt) < keptEvery && slices.Equal(hosts, g.keptHosts) {
+	if !g.keptAt.IsZero() && now.Sub(g.keptAt) < keptEvery && slices.Equal(hosts, g.keptHosts) && g.keptClaim == g.claimNow {
 		return
 	}
 	d.warn("promote lock expired but kept", "candidate", key, "reason", reason, "hosts", hosts)
 	d.enqueue(proto.EventLockExpired, proto.LockExpiredEvent{Action: "kept", Candidate: key, Reason: reason, Hosts: hosts})
-	g.keptAt, g.keptHosts = now, hosts
+	g.keptAt, g.keptHosts, g.keptClaim = now, hosts, g.claimNow
+}
+
+// claimState is the part of a lock a kept reason depends on besides its hosts.
+func claimState(l PromoteLock) string {
+	return fmt.Sprintf("%v/%d", l.Claimed, l.ClaimRule)
 }
 
 // selfQuarantine makes this server read-only for good (PERSIST, both

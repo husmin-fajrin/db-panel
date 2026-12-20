@@ -95,6 +95,8 @@ func newOGRigRole(t *testing.T, role, source string) *ogRig {
 			return one(lgUUID + ":1-9")
 		case q == "SELECT GTID_SUBTRACT(?, @@global.gtid_executed)":
 			return one("")
+		case strings.HasPrefix(q, "SHOW GRANTS FOR "):
+			return &fakeRows{cols: []string{"g"}, rows: [][]driver.Value{{usageLine}}}, true
 		case strings.HasPrefix(q, "SELECT host FROM mysql.user"):
 			return &fakeRows{cols: []string{"host"}, rows: [][]driver.Value{{"%"}}}, true
 		}
@@ -786,12 +788,20 @@ func openDoneLock(l *mysql.PromoteLock) {
 // wantAlreadyOpenedFinished checks what the paths do with an OpenDone file: no
 // opening statement, no Claimed, no new OpenedAt, nobody written without a lift
 // and the file removed.
-func (r *ogRig) wantAlreadyOpenedFinished(resp proto.Response) {
+func (r *ogRig) wantAlreadyOpenedFinished(resp proto.Response, ordinaryOpen bool) {
 	r.t.Helper()
 	if !resp.OK {
 		r.t.Fatalf("answer = %+v, want done: the file says M is opened", resp)
 	}
-	r.wantNothingOpened("OpenDone file")
+	if ordinaryOpen {
+		// setReadOnly{off}: the request goes on to the ordinary opening it
+		// asked for (m-2), once, after the file is gone.
+		if n, _ := r.opened(); n != 2 {
+			r.t.Errorf("%d opening statements, want the ordinary opening's 2: %q", n, r.f.stmts())
+		}
+	} else {
+		r.wantNothingOpened("OpenDone file")
+	}
 	if got := r.fileState(); got != "none" {
 		r.t.Errorf("lock file = %s, want removed", got)
 	}
@@ -823,7 +833,7 @@ func TestOpenDoneFileNoLeaseNeverMeetsGate(t *testing.T) {
 			} else {
 				resp = r.setRO()
 			}
-			r.wantAlreadyOpenedFinished(resp)
+			r.wantAlreadyOpenedFinished(resp, path == "setReadOnly")
 		})
 	}
 }
@@ -859,6 +869,27 @@ func TestOpenDoneFileLeaseHeldNoSecondOpening(t *testing.T) {
 				t.Errorf("lock = %+v, want OpenedAt/OpenDone as they were and not Claimed", cur)
 			}
 		})
+	}
+}
+
+// TestOpenDoneFileReadOnlyByHandSetReadOnlyOpens (m-2): the agent died after
+// OpenDone and root turned read_only ON by hand; one press of "Buka kunci
+// master" finishes the file and then opens M as the operator asked, never an
+// OK that leaves M read-only.
+func TestOpenDoneFileReadOnlyByHandSetReadOnlyOpens(t *testing.T) {
+	r := newOGRig(t)
+	r.lockFor(openDoneLock)
+	r.d.DropLease()
+	r.f.ro, r.f.sro = true, true
+	resp := r.setRO()
+	if !resp.OK {
+		t.Fatalf("answer = %+v, want done", resp)
+	}
+	if got := r.fileState(); got != "none" {
+		t.Errorf("lock file = %s, want removed", got)
+	}
+	if n, _ := r.opened(); n != 2 {
+		t.Errorf("%d opening statements, want 2 (both flags) in the same request: %q", n, r.f.stmts())
 	}
 }
 
@@ -945,6 +976,51 @@ func TestGuardKeptReasonsNeverPromiseSelfOpeningWhenGateRefuses(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestKeptReasonChangesWhenLockBecomesClaimed (m-1): the candidate reads
+// apps-locked past the deadline and the reason carries the self-opening tail;
+// the lock then becomes Claimed. The next round, inside the hour of the
+// dedupe, sends the new reason with P400 at once.
+func TestKeptReasonChangesWhenLockBecomesClaimed(t *testing.T) {
+	appsLocked := mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: false, ServerUUID: lgUUID, GTIDExecuted: lgUUID + ":1-9"}
+	r := newOGRig(t)
+	ev := &eventLog{}
+	r.d.Events = ev
+	ev.flush = r.d.FlushEvents
+	l := r.lockFor(nil)
+	r.cand = appsLocked
+	tick := func(i int) {
+		t.Helper()
+		if err := r.d.GuardTick(context.Background(), lgNow.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatalf("GuardTick: %v", err)
+		}
+	}
+	tick(0)
+	tick(1)
+	l.Claimed, l.ClaimedAt, l.ClaimCause, l.ClaimHolder = true, lgNow, "diklaim", "9 dbpanel_repl@10.9.9.9"
+	r.writeLock(l)
+	tick(2)
+	tick(3)
+	var reasons []string
+	for _, e := range ev.all() {
+		var p proto.LockExpiredEvent
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Action == "kept" {
+			reasons = append(reasons, p.Reason)
+		}
+	}
+	if len(reasons) != 2 {
+		t.Fatalf("%d kept events, want 2 (before and after the claim): %q", len(reasons), reasons)
+	}
+	if !strings.Contains(reasons[0], "membuka kuncinya sendiri") {
+		t.Errorf("first reason lacks the self-opening tail: %s", reasons[0])
+	}
+	if want := fmt.Sprintf(wantP400Fmt, lgUUID, "diklaim sambungan 9 dbpanel_repl@10.9.9.9 pada "+ogAt); !strings.HasSuffix(reasons[1], "; "+want) {
+		t.Errorf("reason after the claim does not end with P400:\n%s", reasons[1])
 	}
 }
 

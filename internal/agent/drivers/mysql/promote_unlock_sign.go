@@ -66,7 +66,12 @@ func (d *Driver) openMasterWrites(ctx context.Context, h Host) error {
 	if locked {
 		// A lock for a candidate is judged first (P401, P400, P402); the lock
 		// refusal is what is left (spec 6.4, path 3).
-		return d.offRefusalUnderLock(ctx, h, l, lockRefusal(l))
+		if err := d.offRefusalUnderLock(ctx, h, l, lockRefusal(l)); err != nil || l.OpenDone.IsZero() {
+			return err
+		}
+		// A file with OpenDone was finished and is gone (m-2): M may still be
+		// read-only (root turned it on by hand after the crash), so the
+		// request goes on to the ordinary opening it asked for.
 	}
 	// A -u marker left over on a read-only M: no opening (P418a).
 	if err := d.refuseLeftoverOpen(ctx, h); err != nil {

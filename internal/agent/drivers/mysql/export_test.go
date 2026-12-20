@@ -1339,12 +1339,11 @@ func SetDefaultMarker(serverUUID string) (nonce string, restore func()) {
 	// only under the tag legacy62test (promote_legacy62_on.go); without the tag
 	// a rig that meets P408 on it skips (SkipIfLegacyRefused).
 	oldLegacy := setLegacyFirstOpening(true)
-	defaultMarkerServed.Store(false)
+	defaultMarkerServed.Store(true)
 	fakeMarker.uuid, fakeMarker.nonce = serverUUID, n
 	readPeerMarkedFn = func(ctx context.Context, c proto.PeerCred, timeout time.Duration, sign string) PeerState {
 		st := readPeerMarked(ctx, c, timeout, sign)
 		if st.Reachable && st.MarkerErr == nil && st.MarkerA.Kind == markerAbsent && st.MarkerC.Kind == markerAbsent {
-			defaultMarkerServed.Store(true)
 			st.MarkerA = promoteMarker{Kind: markerLock, UUID: markerUUID(serverUUID), Nonce: n}
 			st.MarkerC = st.MarkerA
 		}
@@ -1777,3 +1776,7 @@ func SetReadLeaseStart(f func(ctx context.Context, c *sql.Conn) (time.Time, erro
 	readLeaseStartFn = f
 	return func() { readLeaseStartFn = old }
 }
+
+// NoteClaimPath says the rig's old master serves real -u markers from here on
+// (newClaimPath): a P408 is then a failure, not a legacy rig.
+func NoteClaimPath() { defaultMarkerServed.Store(false) }

@@ -728,6 +728,7 @@ type claimPath struct {
 func newClaimPath(t *testing.T, r *promoteRig, nonce string) *claimPath {
 	t.Helper()
 	c := &claimPath{t: t, r: r, seq: &seqLog{}}
+	mysql.NoteClaimPath()
 	c.nonce.Store(nonce)
 	c.preFree.Store(true)
 	f := newPeerFake([]string{usageLine, lockLine(uName(c.marker()))})

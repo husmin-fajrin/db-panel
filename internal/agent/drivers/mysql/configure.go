@@ -158,7 +158,14 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 			if err != nil {
 				return nil, allowErr
 			}
-			return nil, d.offRefusalFlocked(ctx, h, allowErr)
+			if err := d.offRefusalFlocked(ctx, h, allowErr); err != nil {
+				return nil, err
+			}
+			// A nil answer means a file with OpenDone was finished and is
+			// gone (m-2): M may still read-only (root turned it on by hand
+			// after the crash), so the same request goes on to the ordinary
+			// opening the operator asked for.
+			allowErr = d.allow("mysql.setReadOnly", p)
 		}
 		if allowErr != nil {
 			return nil, allowErr
