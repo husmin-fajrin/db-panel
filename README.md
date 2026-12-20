@@ -5794,6 +5794,17 @@ yang perintahnya sudah dikirim ke kandidat) tidak menilai lagi daftar itu.
 "Langkah sisanya" berarti langkah yang belum dijalankan pekerjaan itu.
 Promote darurat tidak pernah ditolak oleh sebuah baris.
 
+Promote terencana juga bisa ditolak oleh agent master sebelum apa pun
+dikunci. Kalimatnya diawali "master ini tidak dikunci dan tetap bisa ditulis;
+promote dibatalkan: tanda klaim promote di MySQL server ini dipegang
+sambungan id <id> (<akun>), padahal belum ada promote yang berjalan." Master
+itu tidak dikunci dan tetap bisa ditulis. Putuskan sambungan yang disebut
+(KILL <id>; sebagai root MySQL di master itu), lalu tekan Promote lagi.
+Bila sambungan itu terus muncul lagi, ada dua jalan yang bertahan, dan
+keduanya bisa dikerjakan selagi master tidak terkunci: blokir host sambungan
+itu di firewall server master, atau ganti sandi akun `dbpanel_repl` lalu
+arahkan ulang setiap replika dengan sandi baru.
+
 Baris yang belum diketahui berwarna kuning: "<baris> belum diketahui: agent
 <server> sedang tidak tersambung." (perbaikannya: "Pastikan agent di server
 itu berjalan dan tersambung ke panel, lalu muat ulang halaman ini."), atau

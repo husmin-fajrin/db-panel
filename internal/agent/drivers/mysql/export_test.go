@@ -1744,3 +1744,11 @@ func PeerIdentityCheck(pool *x509.CertPool, remote net.IP) func(tls.ConnectionSt
 	w := &peerWire{remote: remote}
 	return peerIdentity(pool, w)
 }
+
+// SetNewLockNonce replaces the nonce lockForPromote takes for its lease and
+// marker; f's nonce must be 16 lowercase hex digits.
+func SetNewLockNonce(f func() (string, error)) (restore func()) {
+	old := newLockNonce
+	newLockNonce = f
+	return func() { newLockNonce = old }
+}

@@ -915,3 +915,221 @@ func TestE2EListedReplicaAuthRefusedNoLock(t *testing.T) {
 		}
 	}
 }
+
+// The refusals and the lease of the planned promote's lock (plan 5b-3d
+// Task 14, spec section 9: P416 and its P416a and P416c), copied character
+// for character from the agent's code.
+const (
+	text5b3dP416Head  = `master ini tidak dikunci dan tetap bisa ditulis; promote dibatalkan: `
+	text5b3dP416aHead = `tanda klaim promote di MySQL server ini dipegang sambungan id `
+	text5b3dP416aTail = `, padahal belum ada promote yang berjalan. Biasanya itu bukan sambungan dbpanel; bisa juga agent kandidat dari promote lama yang macet. Putuskan sambungan itu (KILL %s; sebagai root MySQL di server ini), lalu tekan Promote lagi. Bila sambungan itu terus muncul lagi, lihat README "Memperbaiki baris merah"`
+	text5b3dP416cHead = `tanda kunci promote di MySQL server ini tidak bisa ditulis (kunci backup MySQL sedang dipegang); kunci backup dipegang sambungan id `
+	text5b3dP416cTail = `. Perbaiki sebabnya, lalu tekan Promote lagi`
+)
+
+// masterLeaseCount is the lease locks (dbp-sewa-*) held on n's MySQL.
+func masterLeaseCount(t *testing.T, n *e2eNode) int {
+	t.Helper()
+	var c int
+	if err := n.db.QueryRow("SELECT COUNT(*) FROM performance_schema.metadata_locks WHERE OBJECT_TYPE = 'USER LEVEL LOCK' AND OBJECT_NAME LIKE 'dbp-sewa-%'").Scan(&c); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// masterMarkerRows is the dbp- privilege rows on n's MySQL.
+func masterMarkerRows(t *testing.T, n *e2eNode) int {
+	t.Helper()
+	var c int
+	if err := n.db.QueryRow("SELECT COUNT(*) FROM mysql.db WHERE Db LIKE 'dbp-%'").Scan(&c); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// wantMasterUntouched fails unless the refused lock left the master as it
+// was: writable, no lock file, no lease, the marker rows as before.
+func wantMasterUntouched(t *testing.T, m *e2eNode, markers int, nobodyOK bool) {
+	t.Helper()
+	for _, v := range []string{"super_read_only", "read_only"} {
+		if got := globalVar(t, m.db, v); got != "OFF" {
+			t.Errorf("%s on the master = %s, want OFF", v, got)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(m.agent.dir, mysql.LockFile)); err == nil {
+		t.Error("a lock file stands on the master")
+	}
+	if n := masterLeaseCount(t, m); n != 0 {
+		t.Errorf("%d lease locks held on the master, want none", n)
+	}
+	n := masterMarkerRows(t, m)
+	if nobodyOK && n == markers+1 {
+		// The marker put back to dbp-nobody by the undo of the lock.
+		var name string
+		if err := m.db.QueryRow("SELECT Db FROM mysql.db WHERE Db LIKE 'dbp-%'").Scan(&name); err != nil || name != "dbp-nobody" {
+			t.Errorf("the one marker row = %q, %v; want dbp-nobody", name, err)
+		}
+	} else if n != markers {
+		t.Errorf("marker rows on the master = %d, want %d (unchanged)", n, markers)
+	}
+	execSQL(t, m.db, "INSERT INTO a.t VALUES (4, 'masih-bisa-ditulis')")
+}
+
+// processAccount is user@host (no port) of connection id on n's MySQL, as
+// the agent names a holder.
+func processAccount(t *testing.T, n *e2eNode, id uint64) string {
+	t.Helper()
+	var user, host string
+	if err := n.db.QueryRow("SELECT USER, HOST FROM information_schema.PROCESSLIST WHERE ID = ?", id).Scan(&user, &host); err != nil {
+		t.Fatal(err)
+	}
+	if i := strings.LastIndexByte(host, ':'); i > 0 {
+		if _, err := strconv.Atoi(host[i+1:]); err == nil {
+			host = host[:i]
+		}
+	}
+	return user + "@" + host
+}
+
+// TestE2ELockRefusedWhileClaimHeld (spec 6.3, 6.7, m9): a session holds the
+// claim name on the master before the promote (an application login stands
+// in for the replication account's: the agent reads the name, not the
+// account): the planned promote is refused with P416a, the master is
+// writable, has no lock file and no lease; once the session is killed, as
+// the text says, the promote finishes.
+func TestE2ELockRefusedWhileClaimHeld(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	p, m, ra, rb := e.p, e.master, e.ra, e.rb
+	e.waitReplicasSeen(t)
+	markers := masterMarkerRows(t, m)
+
+	holder, err := untaggedDB(t, m).Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close() })
+	var got, id uint64
+	if err := holder.QueryRowContext(context.Background(), "SELECT GET_LOCK('dbpanel_promote_claim', 0), CONNECTION_ID()").Scan(&got, &id); err != nil || got != 1 {
+		t.Fatalf("GET_LOCK = %d, %v", got, err)
+	}
+
+	jid, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	job := waitJob(t, p, jid, e2ePromoteTimeout, nil)
+	if job.Status != store.JobFailed {
+		t.Fatalf("promote job ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, jid))
+	}
+	ids := strconv.FormatUint(id, 10)
+	want := text5b3dP416Head + text5b3dP416aHead + ids + " (" + processAccount(t, m, id) + ")" + strings.Replace(text5b3dP416aTail, "%s", ids, 1)
+	// The panel's job log hides what stands between double quotes
+	// (redact.Quotes), so the quoted section name at the end shows as '…':
+	// compare up to it.
+	want = want[:strings.Index(want, "lihat README ")+len("lihat README ")]
+	if log := jobLogText(t, p, jid); !strings.Contains(log, want) {
+		t.Fatalf("the job log has no P416a for session %s:\n%s\nwant it to hold\n%s", ids, log, want)
+	}
+	wantMasterUntouched(t, m, markers, false)
+
+	// The exit P416a names: KILL the session, then Promote again.
+	execSQL(t, m.db, "KILL "+ids)
+	waitForWithin(t, 30*time.Second, "the claim holder to go", func() bool {
+		var n int
+		return m.db.QueryRow("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ?", id).Scan(&n) == nil && n == 0
+	})
+	jid, _ = e.startPromote(t, ra, proto.PromotePlanned, nil)
+	job = waitJob(t, p, jid, e2ePromoteTimeout, nil)
+	if job.Status != store.JobSucceeded {
+		t.Fatalf("promote job after the KILL ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, jid))
+	}
+	e.wantPromoted(t, ra, m, rb, 3)
+	e.wantQuarantined(t, m)
+}
+
+// TestE2ELockFailureReleasesLease (spec 6.3, m6): the lock file cannot be
+// written after the lease was taken and the marker written (a failure the
+// test makes by the lock file's write seam): the master has no lock file,
+// the marker is back to dbp-nobody, the lease is free, and the master is
+// writable.
+func TestE2ELockFailureReleasesLease(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	p, m, ra := e.p, e.master, e.ra
+	e.waitReplicasSeen(t)
+	markers := masterMarkerRows(t, m)
+
+	var failed atomic.Int32
+	restore := mysql.SetLockFileHooks(func(openedAt, openDone bool) error {
+		if !openedAt && !openDone {
+			failed.Add(1)
+			return errors.New("berkas kunci tidak bisa ditulis (disuntik test)")
+		}
+		return nil
+	}, nil)
+	jid, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	job := waitJob(t, p, jid, e2ePromoteTimeout, nil)
+	restore()
+	if job.Status != store.JobFailed {
+		t.Fatalf("promote job ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, jid))
+	}
+	if failed.Load() == 0 {
+		t.Fatalf("the lock file was never written:\n%s", jobLogText(t, p, jid))
+	}
+	wantMasterUntouched(t, m, markers, true)
+}
+
+// TestE2EPromoteRefusedDuringBackupLock (spec 6.7, 6.10 S4, section 13): a
+// session holds the MySQL backup lock before the promote (as a backup tool
+// does): the planned promote is refused with P416c naming the holder's
+// session, before anything is written: the master is writable, has no lock
+// file, no lease and no new marker, and no marker lands after the backup
+// lock is released.
+func TestE2EPromoteRefusedDuringBackupLock(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	p, m, ra := e.p, e.master, e.ra
+	e.waitReplicasSeen(t)
+	markers := masterMarkerRows(t, m)
+
+	holder, err := untaggedDB(t, m).Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close() })
+	var id uint64
+	if err := holder.QueryRowContext(context.Background(), "SELECT CONNECTION_ID()").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.ExecContext(context.Background(), "LOCK INSTANCE FOR BACKUP"); err != nil {
+		t.Fatal(err)
+	}
+
+	jid, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	job := waitJob(t, p, jid, e2ePromoteTimeout, nil)
+	if job.Status != store.JobFailed {
+		t.Fatalf("promote job ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, jid))
+	}
+	want := text5b3dP416Head + text5b3dP416cHead + strconv.FormatUint(id, 10) + " (" + processAccount(t, m, id) + ")" + text5b3dP416cTail
+	log := jobLogText(t, p, jid)
+	if !strings.Contains(log, want) {
+		t.Fatalf("the job log has no P416c for session %d:\n%s\nwant it to hold\n%s", id, log, want)
+	}
+	if strings.Contains(want, " lama") {
+		t.Error("P416c holds the word lama")
+	}
+	wantMasterUntouched(t, m, markers, false)
+
+	// Released: nothing that was queued lands afterwards.
+	if _, err := holder.ExecContext(context.Background(), "UNLOCK INSTANCE"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * time.Second)
+	if n := masterMarkerRows(t, m); n != markers {
+		t.Errorf("marker rows after the backup lock went = %d, want %d: a marker landed", n, markers)
+	}
+	if got := globalVar(t, m.db, "super_read_only"); got != "OFF" {
+		t.Errorf("super_read_only after the backup lock went = %s, want OFF", got)
+	}
+	if n := masterLeaseCount(t, m); n != 0 {
+		t.Errorf("%d lease locks held after the backup lock went", n)
+	}
+}

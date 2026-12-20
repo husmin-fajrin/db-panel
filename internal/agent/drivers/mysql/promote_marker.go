@@ -77,7 +77,8 @@ func lockMarkerNameU(uuid, nonce string, boot int64) string {
 }
 
 // newLockNonce is a random nonce: 16 lowercase hex digits.
-func newLockNonce() (string, error) {
+// A var so that a test can take a nonce beforehand.
+var newLockNonce = func() (string, error) {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		return "", fmt.Errorf("buat nonce: %w", err)
