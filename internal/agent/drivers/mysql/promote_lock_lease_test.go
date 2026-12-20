@@ -546,3 +546,21 @@ func TestLockForPromoteBackupLockP416cNoLock(t *testing.T) {
 	wantNothingLocked(t, m, mdb, markers)
 	wantLockTaken(t, "after the backup lock went", m, mdb)
 }
+
+// TestLockLeaseStartUnreadableClosesLease (review I1): the lease was taken
+// and the start time on its session cannot be read: P415, and the lease
+// session is closed before the refusal, so no lease stays held; nothing
+// else changed and M is writable. The exit (Promote again) works.
+func TestLockLeaseStartUnreadableClosesLease(t *testing.T) {
+	m := leaseMaster(t)
+	mdb := rootDB(t, m.master)
+	markers := markerCount(t, mdb)
+	restore := mysql.SetReadLeaseStart(func(context.Context, *sql.Conn) (time.Time, error) {
+		return time.Time{}, errors.New("Uptime tidak terbaca dalam test")
+	})
+	resp := m.lockResp()
+	restore()
+	wantRefusal(t, "lock with an unreadable start time", resp, fmt.Sprintf(wantP415, "Uptime tidak terbaca dalam test"))
+	wantNothingLocked(t, m, mdb, markers)
+	wantLockTaken(t, "Promote again", m, mdb)
+}

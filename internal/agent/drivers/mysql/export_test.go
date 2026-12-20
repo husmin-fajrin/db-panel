@@ -1752,3 +1752,10 @@ func SetNewLockNonce(f func() (string, error)) (restore func()) {
 	newLockNonce = f
 	return func() { newLockNonce = old }
 }
+
+// SetReadLeaseStart replaces the read of MySQL's start time on the lease session.
+func SetReadLeaseStart(f func(ctx context.Context, c *sql.Conn) (time.Time, error)) (restore func()) {
+	old := readLeaseStartFn
+	readLeaseStartFn = f
+	return func() { readLeaseStartFn = old }
+}

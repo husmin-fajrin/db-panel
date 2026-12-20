@@ -443,9 +443,12 @@ func (d *Driver) markWithLease(ctx context.Context, h Host, db *sql.DB, key, can
 		return notTaken(cutText(err.Error(), maxPeerErr))
 	}
 	sctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
-	start, err := readLeaseStart(sctx, s.Conn())
+	start, err := readLeaseStartFn(sctx, s.Conn())
 	cancel()
 	if err != nil {
+		// The lease session is open and holds the lease: it goes before
+		// the refusal, or it would hold dbp-sewa-<nonce> until a restart.
+		s.Close()
 		d.warn("promote lock lease start time not read; no lock taken", "candidate", key, "err", err)
 		return notTaken(cutText(err.Error(), maxPeerErr))
 	}
@@ -460,6 +463,9 @@ func (d *Driver) markWithLease(ctx context.Context, h Host, db *sql.DB, key, can
 		s.Close()
 	}, s, nil
 }
+
+// readLeaseStartFn is readLeaseStart; tests replace it.
+var readLeaseStartFn = readLeaseStart
 
 // readLeaseStart is MySQL's start time (now minus Uptime) read on the lease
 // session, the value the CLI compares with (readBootEpoch of the same

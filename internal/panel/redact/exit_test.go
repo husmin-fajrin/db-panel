@@ -37,3 +37,37 @@ func TestQuotesKeepsExitSentence(t *testing.T) {
 		t.Errorf("plain text changed: %q", got)
 	}
 }
+
+// TestP416aSectionNameKept (ruling R264): the fixed last sentence of P416a
+// keeps the quoted README section name; nothing else that is quoted becomes
+// visible, and a look-alike with another quoted string is censored.
+func TestP416aSectionNameKept(t *testing.T) {
+	const p416a = `Pesan dari agent db1 (bukan dari panel): master ini tidak dikunci dan tetap bisa ditulis; promote dibatalkan: tanda klaim promote di MySQL server ini dipegang sambungan id 37 (root@localhost), padahal belum ada promote yang berjalan. Putuskan sambungan itu (KILL 37; sebagai root MySQL di server ini), lalu tekan Promote lagi. Bila sambungan itu terus muncul lagi, lihat README "Memperbaiki baris merah"`
+	if got := Quotes(p416a); got != p416a {
+		t.Errorf("P416a changed:\n%s", got)
+	}
+	if got := Quotes(Quotes(p416a)); got != p416a {
+		t.Errorf("not a fixed point:\n%s", got)
+	}
+	// A value an agent fills in before the sentence stays censored, also a
+	// quote left open there.
+	withValue := strings.Replace(p416a, "(root@localhost)", `('Budi' "Rahasia`, 1)
+	got := Quotes(withValue)
+	if strings.Contains(got, "Budi") || strings.Contains(got, "Rahasia") {
+		t.Errorf("a value before the sentence is visible: %s", got)
+	}
+	if !strings.HasSuffix(got, exitReadme) {
+		t.Errorf("the sentence is not whole after a censored value: %s", got)
+	}
+	// Look-alikes: another quoted string, or text after the sentence.
+	for _, s := range []string{
+		strings.Replace(p416a, "Memperbaiki baris merah", "Data Pasien Budi", 1),
+		p416a + ` "Data Pasien Budi"`,
+		strings.Replace(p416a, "lihat README", "lihat berkas", 1) + `, 'Budi'`,
+	} {
+		got := Quotes(s)
+		if strings.Contains(got, "Budi") || strings.Contains(got, "Memperbaiki baris merah") {
+			t.Errorf("look-alike shows quoted text: %s", got)
+		}
+	}
+}

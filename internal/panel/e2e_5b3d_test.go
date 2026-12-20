@@ -1021,10 +1021,6 @@ func TestE2ELockRefusedWhileClaimHeld(t *testing.T) {
 	}
 	ids := strconv.FormatUint(id, 10)
 	want := text5b3dP416Head + text5b3dP416aHead + ids + " (" + processAccount(t, m, id) + ")" + strings.Replace(text5b3dP416aTail, "%s", ids, 1)
-	// The panel's job log hides what stands between double quotes
-	// (redact.Quotes), so the quoted section name at the end shows as '…':
-	// compare up to it.
-	want = want[:strings.Index(want, "lihat README ")+len("lihat README ")]
 	if log := jobLogText(t, p, jid); !strings.Contains(log, want) {
 		t.Fatalf("the job log has no P416a for session %s:\n%s\nwant it to hold\n%s", ids, log, want)
 	}

@@ -47,6 +47,13 @@ const Censored = "'…'"
 // literals without escaping them, and a contraction's apostrophe
 // ("doesn't", "event's") opens none.
 func Quotes(s string) string {
+	// P416a ends in a fixed sentence that quotes a README section name. A
+	// text that ends in exactly that literal keeps it whole; everything
+	// before it is censored as any text. Only this fixed literal is kept:
+	// it has no part an agent fills in.
+	if strings.HasSuffix(s, exitReadme) {
+		return quotes(s[:len(s)-len(exitReadme)]) + exitReadme
+	}
 	// An agent's text that ends in its exit sentence (the root command)
 	// keeps that sentence whole: a quote left open earlier in the text must
 	// not swallow it (it would leave the operator a refusal with no way
@@ -67,6 +74,10 @@ const (
 	exitCommand = "sudo dbpanel agent set-role master"
 	exitStart   = "Bila "
 )
+
+// exitReadme is the fixed last sentence of P416a (spec 9), whose quoted
+// section name the operator needs to find the lasting fixes.
+const exitReadme = `Bila sambungan itu terus muncul lagi, lihat README "Memperbaiki baris merah"`
 
 func quotes(s string) string {
 	if !strings.ContainsAny(s, `'"`) {
