@@ -39,6 +39,16 @@ type lgFake struct {
 	flagsErr error
 	// onRelease runs (without the lock) when a RELEASE_LOCK arrives.
 	onRelease func()
+	// extra answers a query the cases below do not know (the opening paths'
+	// reads); ok false leaves it unknown. It runs without the lock.
+	extra func(c int64, q string, args []driver.NamedValue) (rows driver.Rows, ok bool)
+	// execHook runs (without the lock) for every statement sent with Exec; a
+	// non-nil error fails it.
+	execHook func(c int64, q string) error
+	// queryHook runs (without the lock) before every query is answered.
+	queryHook func(c int64, q string)
+	// holderErr fails SELECT IS_USED_LOCK(?) (the claim cannot be read).
+	holderErr error
 }
 
 func newLGFake() *lgFake {
@@ -99,16 +109,29 @@ func (c *lgConn) ResetSession(context.Context) error  { return nil }
 func (c *lgConn) ExecContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Result, error) {
 	f := c.f
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.lost[c.id] {
+		f.mu.Unlock()
 		return nil, driver.ErrBadConn
 	}
 	f.log = append(f.log, fmt.Sprintf("c%d %s", c.id, q))
+	hook := f.execHook
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(c.id, q); err != nil {
+			return nil, err
+		}
+	}
 	return driver.RowsAffected(0), nil
 }
 
 func (c *lgConn) QueryContext(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
 	f := c.f
+	f.mu.Lock()
+	hook := f.queryHook
+	f.mu.Unlock()
+	if hook != nil {
+		hook(c.id, q)
+	}
 	f.mu.Lock()
 	if f.lost[c.id] {
 		f.mu.Unlock()
@@ -155,6 +178,9 @@ func (c *lgConn) QueryContext(_ context.Context, q string, args []driver.NamedVa
 		return one(int64(1))
 	case q == "SELECT IS_USED_LOCK(?)":
 		defer f.mu.Unlock()
+		if f.holderErr != nil {
+			return nil, f.holderErr
+		}
 		if h, held := f.holders[name]; held {
 			return one(h)
 		}
@@ -196,7 +222,13 @@ func (c *lgConn) QueryContext(_ context.Context, q string, args []driver.NamedVa
 		}
 		return &fakeRows{cols: []string{"ro", "sro"}, rows: [][]driver.Value{{b(f.ro), b(f.sro)}}}, nil
 	}
+	extra := f.extra
 	f.mu.Unlock()
+	if extra != nil {
+		if rows, ok := extra(c.id, q, args); ok {
+			return rows, nil
+		}
+	}
 	return nil, fmt.Errorf("lgFake: unexpected query %q", q)
 }
 

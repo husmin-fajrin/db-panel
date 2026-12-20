@@ -42,6 +42,10 @@ const (
 	// P319: the nonce was already used by this server. Argument: the old
 	// master.
 	text5b3cP319 = `tanda kunci promote di master lama %s menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu, yang sudah selesai atau dibatalkan; promote ditolak dan tidak ada yang diubah di server ini. Promote baru ke server ini membutuhkan kunci baru: jalankan promote terencana lagi dari halaman masternya. Bila master lama itu sudah dikarantina, server ini tidak dipromote darinya`
+	// text5b3cP443 is P319 as the candidate words it once the old master's lease
+	// reads free (a master that finished a promote has released it, R246): the
+	// exit of P422 replaces the new promote from the master's page.
+	text5b3cP443 = `tanda kunci promote di master lama %s menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu, yang sudah selesai atau dibatalkan; promote dibatalkan. Master lama sudah melepas kunci sewanya dan tetap terkunci; panel tidak bisa membuka kuncinya. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" bila kandidat menerimanya. Untuk membatalkan promote: jalankan di master lama sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu`
 	// P369: P319 at the last read before writes open (owner ruling). Argument:
 	// the old master.
 	text5b3cP369 = `tanda kunci promote di master lama %s menyebut kunci yang sudah dipakai server ini untuk promote yang lebih dulu, yang sudah selesai atau dibatalkan; promote dibatalkan. Promote baru ke server ini membutuhkan kunci baru: jalankan promote terencana lagi dari halaman masternya. Bila master lama itu sudah dikarantina, server ini tidak dipromote darinya`
@@ -158,12 +162,13 @@ func uuidOf(t *testing.T, db *sql.DB) string {
 }
 
 // wantLockFor fails unless the marker on n is a lock for cand (its uuid, a
-// 16-digit nonce and an 8-digit start time) and returns it.
+// 16-digit nonce, an 8-digit start time and the suffix -u of the lease rule:
+// 64 characters, which is all a master of this version writes) and returns it.
 func wantLockFor(t *testing.T, n, cand *e2eNode) string {
 	t.Helper()
 	got := markerOf(t, n.db)
-	if !regexp.MustCompile("^dbp-" + uuidOf(t, cand.db) + "-[0-9a-f]{16}-[0-9a-f]{8}$").MatchString(got) {
-		t.Fatalf("the marker on %s is %q, want a lock for %s (dbp-%s-<nonce>-<boot>)", n.name, got, cand.name, uuidOf(t, cand.db))
+	if !regexp.MustCompile("^dbp-" + uuidOf(t, cand.db) + "-[0-9a-f]{16}-[0-9a-f]{8}-u$").MatchString(got) {
+		t.Fatalf("the marker on %s is %q, want a lock for %s (dbp-%s-<nonce>-<boot>-u)", n.name, got, cand.name, uuidOf(t, cand.db))
 	}
 	return got
 }
@@ -409,7 +414,9 @@ func (e *e2ePromoteTopology) replicaOfAgain(t *testing.T, n, src *e2eNode) {
 // to the quarantined old master M again (A unassigned, then a replica of M).
 // M's marker is still the lock for A whose number A used; A holds no promote
 // record. A planned mysql.promote with M as the old master is refused with
-// P319 and nothing changes.
+// P319 and nothing changes. M released its lease when A claimed it, so the
+// refusal reads the lease free and is worded with the exit of P422 (P443,
+// R246).
 func TestE2EMarkerS1(t *testing.T) {
 	skipWithoutE2E(t)
 	e := startE2EPromoteTopology(t)
@@ -427,9 +434,9 @@ func TestE2EMarkerS1(t *testing.T) {
 	}
 
 	state, errText := e.directPromote(t, ra, m, proto.PromotePlanned)
-	want := fmt.Sprintf(text5b3cP319, m.addr())
+	want := fmt.Sprintf(text5b3cP443, m.addr())
 	if state != "failed" || errText != want {
-		t.Fatalf("planned promote of A under its used lock: state %q, error:\n%s\nwant failed with P319:\n%s", state, errText, want)
+		t.Fatalf("planned promote of A under its used lock: state %q, error:\n%s\nwant failed with P319 (lease free form):\n%s", state, errText, want)
 	}
 	if ro, sro := flagsOf(t, ra.db); ro != "ON" || sro != "ON" {
 		t.Fatalf("A reads %s, %s after the refused promote; want ON, ON", ro, sro)
@@ -780,8 +787,10 @@ func TestE2EMarkerRerunAfterFailedOpening(t *testing.T) {
 // crashedPromoteHeld runs the panel's planned promote of A with the stage
 // hook that panics at "before-open": A's agent wrote its promote record (the
 // key of the panel's lock), stopped replication and never opened. The panel
-// finds A read-only with a record (P186), fails the job and opens M (marker
-// dbp-nobody, M writable); A's agent holds A. It returns the failed job.
+// finds A read-only with a record (P186) and fails the job. A had claimed M
+// first, so M released its lease and the panel can no longer open it (P403);
+// root opens M with unlock-master --ya (marker dbp-nobody, M writable); A's
+// agent holds A. It returns the failed job.
 func crashedPromoteHeld(t *testing.T, e *e2ePromoteTopology, h *stageHook) store.Job {
 	t.Helper()
 	m, ra := e.master, e.ra
@@ -805,11 +814,19 @@ func crashedPromoteHeld(t *testing.T, e *e2ePromoteTopology, h *stageHook) store
 	if _, rec, _ := pins.ReadPromoting(); !rec {
 		t.Fatalf("%s has no promote record after the crashed promote", ra.name)
 	}
-	// The panel opened the master: writable, no lock for anyone.
+	// The master is claimed, so it stays locked and the panel cannot open it;
+	// root opens it: writable, no lock for anyone.
+	runCLI(t, m, 0, "unlock-master", "--ya")
 	wantMasterOpen(t, m.name, m.db)
 	if got := markerOf(t, m.db); got != "dbp-nobody" {
-		t.Fatalf("the marker on %s after the panel unlocked it = %q, want dbp-nobody", m.name, got)
+		t.Fatalf("the marker on %s after root unlocked it = %q, want dbp-nobody", m.name, got)
 	}
+	// The panel's lock record of the failed job stands until it is told the
+	// master is open: "Buka kunci promote" now finds it not locked (T10b) and
+	// stores it opened, as after its own unlock.
+	e.ui.postRedirect("/jobs/"+id+"/unlock-lock", nil)
+	// The panel's view of M is its last report: wait for one that shows M open.
+	waitStatus(t, e.p, m.srv(), healthmon.StatusHealthy)
 	// Ulangi of the failed job is refused with P135: the candidate is held.
 	status, body := e.pressUlangi(t, job)
 	if text := pageText(body); status != http.StatusConflict || !strings.Contains(text, "Ditahan sesudah promote batal: tekan \"Start replika\" di halaman replikanya dulu") {
@@ -1135,7 +1152,8 @@ func TestE2EMarkerReusedMasterNoRestart(t *testing.T) {
 	// by the panel's quarantine (B was read writable).
 	lock := wantLockFor(t, m, rb)
 	var bootHex string
-	if parts := strings.Split(lock, "-"); len(parts) == 4 {
+	// dbp-<uuid>-<nonce>-<boot>-u
+	if parts := strings.Split(lock, "-"); len(parts) == 5 && parts[4] == "u" {
 		bootHex = parts[3]
 	}
 	var markBoot int64

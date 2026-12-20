@@ -118,7 +118,7 @@ func (s *signReads) reads() []string {
 func listedRig(t *testing.T) *lockRig {
 	t.Helper()
 	r := newLockRig(t, guardCandidateKey)
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{listedKey}}); err != nil {
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{listedKey}}); err != nil {
 		t.Fatal(err)
 	}
 	r.d.ArmGuard(guardCandidate)
@@ -181,10 +181,16 @@ func TestGuardTakesUnlockSignThenReadsCandidate(t *testing.T) {
 	if !(lock >= 0 && super > lock && ro > super && rel > ro) {
 		t.Fatalf("order on the master: GET_LOCK at %d, super_read_only at %d, read_only at %d, RELEASE_LOCK at %d", lock, super, ro, rel)
 	}
-	for _, i := range []int{super, ro, rel} {
-		if sts[i].Thread != sts[lock].Thread {
-			t.Errorf("%q ran on thread %d, the sign's session is %d", sts[i].Text, sts[i].Thread, sts[lock].Thread)
+	// The opening statements run on the lease session, the sign's release on
+	// the session that holds the sign (spec 6.4: OpenWrites on the lease
+	// session only).
+	for _, i := range []int{super, ro} {
+		if sts[i].Thread != r.leaseConn {
+			t.Errorf("%q ran on thread %d, the lease's session is %d", sts[i].Text, sts[i].Thread, r.leaseConn)
 		}
+	}
+	if sts[rel].Thread != sts[lock].Thread {
+		t.Errorf("%q ran on thread %d, the sign's session is %d", sts[rel].Text, sts[rel].Thread, sts[lock].Thread)
 	}
 }
 
@@ -306,10 +312,11 @@ func TestListedReplicaWithSignCountsUnread(t *testing.T) {
 	})
 }
 
-// TestOpenStatementsOnUnlockSignConn: both opening statements of the
-// guard and of mysql.unlockPromote run on the session that holds the
-// master's unlock sign, and on no other.
-func TestOpenStatementsOnUnlockSignConn(t *testing.T) {
+// TestOpenStatementsOnLeaseConn (was TestOpenStatementsOnUnlockSignConn): both
+// opening statements of the guard and of mysql.unlockPromote run on the lease
+// session, which the opening order of spec 6.4 names, and on no other (the sign
+// is held by a session of its own).
+func TestOpenStatementsOnLeaseConn(t *testing.T) {
 	open := map[string]func(r *lockRig){
 		"guard": func(r *lockRig) {
 			r.tick(0)
@@ -337,8 +344,8 @@ func TestOpenStatementsOnUnlockSignConn(t *testing.T) {
 			for _, st := range sts {
 				if st.Text == "SET PERSIST super_read_only = OFF" || st.Text == "SET PERSIST read_only = OFF" {
 					n++
-					if st.Thread != sts[lock].Thread {
-						t.Errorf("%q ran on thread %d, not on the sign's session %d", st.Text, st.Thread, sts[lock].Thread)
+					if st.Thread != r.leaseConn {
+						t.Errorf("%q ran on thread %d, not on the lease's session %d (the sign's is %d)", st.Text, st.Thread, r.leaseConn, sts[lock].Thread)
 					}
 				}
 			}
@@ -434,7 +441,7 @@ func TestCandidateUUIDRecordedAndChecked(t *testing.T) {
 	)
 	lockWith := func(r *lockRig, uuid string) {
 		t.Helper()
-		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, CandidateUUID: uuid}); err != nil {
+		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline, CandidateUUID: uuid}); err != nil {
 			t.Fatal(err)
 		}
 		r.d.ArmGuard(guardCandidate)
@@ -558,12 +565,21 @@ func TestMasterDiesHoldingSignKeepsLock(t *testing.T) {
 	if sro, ro := readOnly(t, r.db); !sro || !ro {
 		t.Fatalf("after the restart: super_read_only=%v read_only=%v, want both ON", sro, ro)
 	}
-	// Next rounds: the guard locks again if it must, reads the candidate
-	// again and opens.
+	// Next rounds: the guard locks again if it must. The lease died with the
+	// restart of MySQL (the opening ran on the lease session), so this master
+	// no longer opens itself for this lock (spec 6.3, "Harga yang jujur"): the
+	// lock is Claimed and stays, the way out being "Ulangi dari tahap ini" or
+	// unlock-master (P400).
 	r.tick(2 * time.Minute)
 	r.tick(3 * time.Minute)
 	r.tick(4 * time.Minute)
-	wantOpen(t, r, "after the master came back")
+	if sro, ro := readOnly(t, r.db); !sro || !ro {
+		t.Errorf("after the master came back: super_read_only=%v read_only=%v, want both ON", sro, ro)
+	}
+	l, ok, err := r.d.Pins().ReadLock()
+	if err != nil || !ok || !l.Claimed || l.ClaimCause != "sesi sewa putus" || !l.OpenDone.IsZero() {
+		t.Errorf("lock after the master came back = %+v (found %v, %v); want it standing, Claimed (sesi sewa putus), not opened", l, ok, err)
+	}
 }
 
 // stopBeforeExec runs stop before the first statement that opens writes.
@@ -615,7 +631,7 @@ func TestMasterSignRealMysqld(t *testing.T) {
 	execAll(t, cdb, "RESET MASTER")
 	r.asReplica(cinst)
 	execAll(t, cdb, "SET GLOBAL super_read_only = ON")
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: key, Addr: "127.0.0.1", Deadline: r.deadline}); err != nil {
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: key, Addr: "127.0.0.1", Deadline: r.deadline}); err != nil {
 		t.Fatal(err)
 	}
 	r.d.ArmGuard(cand)
@@ -640,7 +656,7 @@ func markedRig(t *testing.T) *lockRig {
 	t.Helper()
 	r := newLockRig(t, guardCandidateKey)
 	replUserOnRig(t, r)
-	name := mysql.LockMarkerName(strings.ReplaceAll(r.uuid, "-", ""), testNonce, time.Now().Unix())
+	name := mysql.LockMarkerNameU(strings.ReplaceAll(r.uuid, "-", ""), rigNonce, time.Now().Unix())
 	if err := mysql.MarkPromote(context.Background(), r.db, mysql.NewLiftGate(lockPath(t)), name, func(string, string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
@@ -648,10 +664,11 @@ func markedRig(t *testing.T) *lockRig {
 	return r
 }
 
-// TestOpenUnderSignWritesNobody: after OpenWrites and the lock file's
-// removal, still under the unlock sign, the opening writes dbp-nobody; an
-// error from it is logged and the opening stands; a lock file written in
-// between keeps the lock marker.
+// TestOpenUnderSignWritesNobody: after OpenWrites and OpenDone, still under
+// the unlock sign and the lock file's flock, the opening writes dbp-nobody
+// (step 4 of the opening order, before the lock file goes); an error from it is
+// logged and the opening stands; a server with no replication account has no
+// marker to write.
 func TestOpenUnderSignWritesNobody(t *testing.T) {
 	t.Run("after the open", func(t *testing.T) {
 		r := markedRig(t)
@@ -678,8 +695,8 @@ func TestOpenUnderSignWritesNobody(t *testing.T) {
 		if !atHook.ran {
 			t.Fatal("the opening never reached the nobody write")
 		}
-		if atHook.lockFile != "" || atHook.sro || atHook.ro {
-			t.Errorf("before nobody: lock file %q, super_read_only=%v read_only=%v; want it opened and removed first", atHook.lockFile, atHook.sro, atHook.ro)
+		if !strings.Contains(atHook.lockFile, "open_done") || atHook.sro || atHook.ro {
+			t.Errorf("before nobody: lock file %q, super_read_only=%v read_only=%v; want it opened and the file carrying OpenDone", atHook.lockFile, atHook.sro, atHook.ro)
 		}
 		if atHook.err != nil || atHook.marker.Kind != mysql.MarkerLock {
 			t.Errorf("before nobody: marker %+v, %v; want the lock marker still", atHook.marker, atHook.err)
@@ -693,11 +710,12 @@ func TestOpenUnderSignWritesNobody(t *testing.T) {
 		if sro, ro := readOnly(t, r.db); sro || ro {
 			t.Errorf("flags after the opening: super_read_only=%v read_only=%v; want both OFF", sro, ro)
 		}
+		if got := pinFile(t, r.dir, mysql.LockFile); got != "" {
+			t.Errorf("lock file after the opening = %q, want removed", got)
+		}
 	})
-	t.Run("error is logged and the opening stands", func(t *testing.T) {
-		r := newLockRig(t, guardCandidateKey) // no replication account: the marker cannot be written
-		var logs syncBuffer
-		r.d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	t.Run("no replication account: nothing to write, the opening stands", func(t *testing.T) {
+		r := newLockRig(t, guardCandidateKey) // no replication account: no marker exists
 		r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
 		r.tick(0)
 		r.tick(time.Minute)
@@ -707,8 +725,8 @@ func TestOpenUnderSignWritesNobody(t *testing.T) {
 		if got := pinFile(t, r.dir, mysql.LockFile); got != "" {
 			t.Errorf("lock file = %q, want removed", got)
 		}
-		if !strings.Contains(logs.String(), "dbp-nobody") {
-			t.Errorf("log = %q; want a line about the nobody marker", logs.String())
+		if n, kept := r.d.LeaseKeptForNobody(); kept {
+			t.Errorf("lease kept for nobody (%q) on a server with no marker", n)
 		}
 	})
 	t.Run("never lifts super_read_only", func(t *testing.T) {
@@ -731,21 +749,11 @@ func TestOpenUnderSignWritesNobody(t *testing.T) {
 		if !strings.Contains(logs.String(), "dbp-nobody") {
 			t.Errorf("log = %q; want the skipped write logged", logs.String())
 		}
-	})
-	t.Run("a new lock file means no write", func(t *testing.T) {
-		r := markedRig(t)
-		cli := mysql.PromoteLock{Candidate: mysql.CLILockCandidate, Deadline: r.deadline.Add(24 * time.Hour)}
-		t.Cleanup(mysql.SetGuardRaceHook(func(stage string) {
-			if stage == "before-nobody" {
-				if err := r.d.Pins().WriteLock(cli); err != nil {
-					t.Error(err)
-				}
-			}
-		}))
-		r.tick(0)
-		r.tick(time.Minute)
-		if mk, err := ownMarker(t, r.db); err != nil || mk.Kind != mysql.MarkerLock {
-			t.Errorf("marker = %+v, %v; want the lock marker kept under the new lock file", mk, err)
+		if n, kept := r.d.LeaseKeptForNobody(); !kept || n != rigNonce {
+			t.Errorf("lease kept for nobody = %q, %v; want %s (the marker is still -u)", n, kept, rigNonce)
+		}
+		if got := pinFile(t, r.dir, mysql.LockFile); got != "" {
+			t.Errorf("lock file = %q, want removed whatever nobody did", got)
 		}
 	})
 }
@@ -929,7 +937,7 @@ func TestSetReadOnlyOffLockAppearedRefuses(t *testing.T) {
 	dl := time.Now().Add(time.Hour)
 	restore := mysql.SetGuardRaceHook(func(stage string) {
 		if stage == "setro-before-flock" {
-			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: dl}); err != nil {
+			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: dl}); err != nil {
 				t.Error(err)
 			}
 		}

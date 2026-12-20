@@ -32,7 +32,9 @@ const wantLockedNoChannel = `server ini terkunci (read_only=ON, super_read_only=
 const wantMarkerOtherKey = `tanda kunci promote di master lama %s menunjuk kunci untuk server ini, tetapi bukan kunci yang dipakai catatan promote server ini, dan catatan itu tidak dipindahkan ke kunci ini; promote tidak dilanjutkan. Bila server ini ditahan, tekan "Start replika" di halaman replika server ini (bila halaman itu meminta menyelesaikan pekerjaan promote lebih dulu, ikuti petunjuknya), lalu jalankan promote terencana lagi`
 
 const (
-	descrSelf   = "kunci untuk server ini"
+	// descrSelf is the gloss of the 62-character marker lockForMe makes: an
+	// older agent's (R243).
+	descrSelf   = "kunci versi lama untuk server ini"
 	descrNobody = "tidak satu server pun"
 	descrOther  = "kunci untuk server lain (server_uuid " + ruleOtherUUID + ")"
 

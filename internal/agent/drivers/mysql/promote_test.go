@@ -274,10 +274,24 @@ func TestPromotePinRules(t *testing.T) {
 // lockForPromote, the replica promotes itself: writable, no replication,
 // pinned master, the promotion recorded and the replication account
 // (missing on the replica) created locally.
+// startLeaseGuard runs d's lease guard until the test ends, as the monitor runs
+// it on a master: it sees the claim of a candidate and releases the lease the
+// candidate waits for (spec 6.3). A test that locks a master for a real
+// candidate with lockForPromote needs it.
+func startLeaseGuard(t *testing.T, d *mysql.Driver) {
+	t.Helper()
+	t.Cleanup(mysql.SetLeaseGuardEvery(50 * time.Millisecond))
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { d.RunLeaseGuard(ctx); close(done) }()
+	t.Cleanup(func() { stop(); <-done })
+}
+
 func TestPromotePlannedHappyPath(t *testing.T) {
 	r := newPromoteRig(t)
 	waitBinlogDump(t, r.mdb)
 	mr := newPinRig(t, r.master.Host(), pinDir(t, "master", ""))
+	startLeaseGuard(t, mr.d)
 	lock := decode[proto.LockForPromoteResult](t, mr.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{
 		Candidate: proto.PeerCred{Host: "127.0.0.1", Port: r.replica.Port, User: "dbpanel_repl", Password: replPassword}, TimeoutSec: 600}))
 	dropLocalReplUser(t, r.rdb)

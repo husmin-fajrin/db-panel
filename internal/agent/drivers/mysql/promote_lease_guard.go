@@ -49,9 +49,16 @@ var leaseTickHook = func(stage string) {}
 // (claimWhy).
 const textP400Fmt = "master ini tidak lagi memegang kunci sewa promote untuk kandidat dengan server_uuid %s (%s), " +
 	"jadi kandidat itu mungkin sudah membuka tulis. Master ini tetap terkunci (tidak bisa ditulis) dan tidak lagi membuka dirinya sendiri. " +
-	`Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote itu; ini juga berlaku sesudah batas waktu kunci lewat, ` +
-	"selama kandidat menerimanya. Bila kandidat menolak, atau untuk membatalkan promote: jalankan di server ini sudo dbpanel agent unlock-master; " +
-	"perintah itu menyebut server mana yang harus Anda periksa sendiri dan bertanya dulu"
+	textP400Exit
+
+// textP400Exit is P400's exit sentences, from "Untuk menuntaskan ...": P402's
+// held form ends with all of them, and its unreadable form with the last one
+// (textP400Cancel).
+const textP400Exit = `Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote itu; ini juga berlaku sesudah batas waktu kunci lewat, ` +
+	"selama kandidat menerimanya. Bila kandidat menolak, atau untuk membatalkan promote: " + textP400Cancel
+
+// textP400Cancel is P400's cancelling sentence, from "jalankan di server ini ...".
+const textP400Cancel = "jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus Anda periksa sendiri dan bertanya dulu"
 
 func textP400(uuid, why string) string { return fmt.Sprintf(textP400Fmt, uuid, why) }
 

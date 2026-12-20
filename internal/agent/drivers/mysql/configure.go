@@ -149,8 +149,19 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
 		}
-		if err := d.allow("mysql.setReadOnly", p); err != nil {
-			return nil, err
+		allowErr := d.allow("mysql.setReadOnly", p)
+		if pe, ok := errors.AsType[*pinError](allowErr); ok && pe.lockStands && !p.On {
+			// A promote lock stands on this master: the lock is judged under
+			// the lock file's flock (P400, P401, P402), and otherwise the
+			// refusal is the one Allow gave (spec 6.4, path 3).
+			h, err := d.host()
+			if err != nil {
+				return nil, allowErr
+			}
+			return nil, d.offRefusalFlocked(ctx, h, allowErr)
+		}
+		if allowErr != nil {
+			return nil, allowErr
 		}
 		h, err := d.host()
 		if err != nil {
@@ -167,6 +178,14 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 			defer unlock()
 			if err := d.allow("mysql.setReadOnly", p); err != nil {
 				return nil, err
+			}
+			// A candidate lock that stands on a server that is not pinned
+			// master (path 5: set-role unassigned from a locked master) keeps
+			// it read-only: P401, P400, P402 or the lock refusal.
+			if d.pins != nil && d.pins.Role() != roleMaster {
+				if err := d.offRefusalNonMaster(ctx, h); err != nil {
+					return nil, err
+				}
 			}
 		}
 		// Locking over a -u marker left over: nobody first, or P418.

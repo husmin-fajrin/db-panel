@@ -153,6 +153,8 @@ type lockRig struct {
 	peer     *fakePeer
 	deadline time.Time
 	uuid     string
+	// leaseConn is the connection id of the lease session the rig took last.
+	leaseConn uint64
 }
 
 func newLockRig(t *testing.T, candidate string) *lockRig {
@@ -172,9 +174,14 @@ func newLockRig(t *testing.T, candidate string) *lockRig {
 		execAll(t, r.db, fmt.Sprintf("INSERT INTO lockrig.t VALUES (%d)", i))
 	}
 	execAll(t, r.db, "SET PERSIST super_read_only = ON")
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: candidate, Deadline: r.deadline}); err != nil {
+	// The lock is the one lockForPromote of this version writes: ClaimRule 1
+	// and the lease session this agent holds for its nonce (spec 6.1, 6.3), so
+	// that the opening paths judge it as they judge a real one (claimGate).
+	// Tests that stand for an older agent's lock write their own.
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: candidate, Deadline: r.deadline, Nonce: rigNonce, ClaimRule: 1}); err != nil {
 		t.Fatal(err)
 	}
+	r.takeRigLease()
 	if candidate == guardCandidateKey {
 		r.d.ArmGuard(guardCandidate)
 	}
@@ -182,6 +189,25 @@ func newLockRig(t *testing.T, candidate string) *lockRig {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// rigNonce is the nonce of the lock newLockRig writes.
+const rigNonce = "0123456789abcdef"
+
+// takeRigLease gives the rig's driver the lease session for rigNonce, as
+// lockForPromote does, and drops it when the test ends.
+func (r *lockRig) takeRigLease() {
+	r.t.Helper()
+	if r.d.LeaseFor(rigNonce) != nil {
+		return // a case that opened nothing left the lease held
+	}
+	s, err := mysql.OpenLease(context.Background(), r.inst.Host(), rigNonce)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.d.SetLease(s)
+	r.leaseConn = s.ConnID
+	r.t.Cleanup(r.d.DropLease)
 }
 
 // asReplica gives inst, a real candidate standing for a replica of the
@@ -746,7 +772,7 @@ func TestGuardChecksListedReplicasBeforeUnlock(t *testing.T) {
 	cand.Port = other.Port
 	want := "127.0.0.1:" + strconv.Itoa(other.Port)
 	r := newLockRig(t, key)
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: key, Deadline: r.deadline, Readable: []string{want}}); err != nil {
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: key, Deadline: r.deadline, Readable: []string{want}}); err != nil {
 		t.Fatal(err)
 	}
 	r.d.ArmGuard(cand)
@@ -792,7 +818,7 @@ func TestGuardChecksListedReplicasBeforeUnlock(t *testing.T) {
 	// Lock again; the other replica now holds this server's transactions
 	// and takes writes: quarantined under it, never opened.
 	execAll(t, r.db, "SET PERSIST super_read_only = ON")
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: key, Deadline: r.deadline, Readable: []string{want}}); err != nil {
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: key, Deadline: r.deadline, Readable: []string{want}}); err != nil {
 		t.Fatal(err)
 	}
 	r.d.ArmGuard(cand)
@@ -1009,7 +1035,7 @@ func TestLockKeptWhileListedReplicaDownThenOpens(t *testing.T) {
 	keyC := "127.0.0.1:" + strconv.Itoa(c.Port)
 	r := newLockRig(t, keyB)
 	r.asReplica(b)
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: keyB, Deadline: r.deadline, Readable: []string{keyC}}); err != nil {
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: keyB, Deadline: r.deadline, Readable: []string{keyC}}); err != nil {
 		t.Fatal(err)
 	}
 	r.d.ArmGuard(proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_repl", Password: replPassword})
@@ -1055,7 +1081,7 @@ func TestLockKeptWhileListedReplicaDownThenOpens(t *testing.T) {
 func TestKeptHostsReportedAtOnceAfterAnotherKeepReason(t *testing.T) {
 	r := newLockRig(t, guardCandidateKey)
 	const a, b = "10.9.9.7:3306", "10.9.9.8:3306"
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{a, b}}); err != nil {
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{a, b}}); err != nil {
 		t.Fatal(err)
 	}
 	r.d.ArmGuard(guardCandidate)
@@ -1113,7 +1139,7 @@ func TestPartialReplicaUnreadableAtLockDoesNotHoldLock(t *testing.T) {
 	if len(list) != 0 {
 		t.Fatalf("readable at lock = %v, want none (the partial replica cannot be read)", list)
 	}
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: keyB, Deadline: r.deadline, Readable: list}); err != nil {
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: keyB, Deadline: r.deadline, Readable: list}); err != nil {
 		t.Fatal(err)
 	}
 	r.d.ArmGuard(cand)
@@ -1285,7 +1311,7 @@ func TestListedReplicaReadAtRecordedAddress(t *testing.T) {
 	if strings.Join(list, ",") != key || at[key] != "10.0.0.5" {
 		t.Fatalf("readable at lock = %v at %v, want %s at 10.0.0.5", list, at, key)
 	}
-	lock := mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: list, ReadableAt: at}
+	lock := mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline, Readable: list, ReadableAt: at}
 	if err := r.d.Pins().WriteLock(lock); err != nil {
 		t.Fatal(err)
 	}
@@ -1328,6 +1354,9 @@ func TestListedReplicaReadAtRecordedAddress(t *testing.T) {
 	if err := r.d.Pins().WriteLock(lock); err != nil {
 		t.Fatal(err)
 	}
+	// The opening above released the lease with its lock: the second lock has
+	// a lease of its own, as lockForPromote would take.
+	r.takeRigLease()
 	if resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate}); !resp.OK {
 		t.Fatalf("unlockPromote = %+v", resp)
 	}
@@ -1349,7 +1378,7 @@ func TestListedReplicaReadAtRecordedAddress(t *testing.T) {
 func TestOldLockFileReadByName(t *testing.T) {
 	r := newLockRig(t, guardCandidateKey)
 	const key = "db-c.example:3306"
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{key}}); err != nil {
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{key}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := pinFile(t, r.dir, mysql.LockFile); strings.Contains(got, "readable_at") {
@@ -1385,7 +1414,7 @@ func TestGuardKeepsLockWhenRecordedAddressSilent(t *testing.T) {
 	dns.set(map[string][]string{"db-c.example": {"10.6.6.6"}})
 	t.Cleanup(mysql.SetResolver(dns.ip, dns.addr))
 	const key = "db-c.example:3306"
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{key},
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{key},
 		ReadableAt: map[string]string{key: "10.0.0.5"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1451,7 +1480,7 @@ func TestPromoteLockReadsListedReplicaByAddress(t *testing.T) {
 	if !slices.Contains(list, keyC) || at[keyC] != "127.0.0.1" {
 		t.Fatalf("readable at lock = %v at %v, want %s at 127.0.0.1", list, at, keyC)
 	}
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: keyB, Deadline: r.deadline, Readable: list, ReadableAt: at}); err != nil {
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: keyB, Deadline: r.deadline, Readable: list, ReadableAt: at}); err != nil {
 		t.Fatal(err)
 	}
 	dns.set(nil) // the name resolves nowhere now
@@ -1549,7 +1578,7 @@ func TestPromoteLockReadsListedReplicaByAddress(t *testing.T) {
 func TestUnlockUsesOwnContext(t *testing.T) {
 	r := newLockRig(t, guardCandidateKey)
 	const other = "10.9.9.8:3306"
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{other}}); err != nil {
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{other}}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1664,7 +1693,7 @@ func (s *syncBuffer) String() string {
 func TestUnlockPromoteReadsListedReplicas(t *testing.T) {
 	r := newLockRig(t, guardCandidateKey)
 	const a = "10.9.9.7:3306"
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{a}}); err != nil {
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{a}}); err != nil {
 		t.Fatal(err)
 	}
 	unlock := func() proto.Response {
@@ -1799,7 +1828,7 @@ func TestLockPathsPersistBothOn(t *testing.T) {
 			inst := testmysql.Start(t, testmysql.Options{})
 			execOn(t, inst, "SET PERSIST super_read_only = OFF", "SET PERSIST read_only = OFF")
 			r := newPinRig(t, inst.Host(), pinDir(t, "master", ""))
-			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: time.Now().Add(time.Hour)}); err != nil {
+			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: time.Now().Add(time.Hour)}); err != nil {
 				t.Fatal(err)
 			}
 			if err := r.d.GuardTick(context.Background(), time.Now()); err != nil {
@@ -2252,7 +2281,7 @@ func TestSelfQuarantineUsesRecordedAddress(t *testing.T) {
 	for _, path := range []string{"guard", "unlock"} {
 		t.Run(path, func(t *testing.T) {
 			r := newLockRig(t, guardCandidateKey)
-			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline,
+			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline,
 				Readable: []string{name}, ReadableAt: map[string]string{name: at}}); err != nil {
 				t.Fatal(err)
 			}
@@ -2483,9 +2512,10 @@ func TestGuardOpenKeepsLockWrittenInItsWindow(t *testing.T) {
 func (r *lockRig) relock() {
 	r.t.Helper()
 	execAll(r.t, r.db, "SET PERSIST super_read_only = ON")
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline}); err != nil {
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline}); err != nil {
 		r.t.Fatal(err)
 	}
+	r.takeRigLease()
 	r.d.ArmGuard(guardCandidate)
 }
 
@@ -2681,7 +2711,7 @@ func TestLockWritesMarkerBeforeLockFile(t *testing.T) {
 		if l.Nonce == "" || len(l.Nonce) != 16 || l.Boot <= 0 {
 			t.Fatalf("%s: lock file nonce %q boot %d; want a 16 digit nonce and a start time", what, l.Nonce, l.Boot)
 		}
-		want := mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: uuid32, Nonce: l.Nonce, Boot: l.Boot}
+		want := mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: uuid32, Nonce: l.Nonce, Boot: l.Boot, Lease: true}
 		if atWrite.err != nil || atWrite.marker != want {
 			t.Errorf("%s: marker when the lock file was about to be written = %+v, %v; want %+v", what, atWrite.marker, atWrite.err, want)
 		}

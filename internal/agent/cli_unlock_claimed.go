@@ -1128,7 +1128,12 @@ func unlockMarkerGuard(p *mysql.Pins, role, kind string, l mysql.PromoteLock, le
 	}
 	u := &unlockRun{p: p, dir: p.Dir(), role: role, yes: yes, rd: rd, stdout: stdout, stderr: stderr,
 		noFile: true, kind: kind, lerr: lerr, l: l, marker: ms, uuid: ms.UUID}
-	if ms.Leftover && kind != "cli" {
+	// A leftover -u marker with no lock file: the candidate's lease session is
+	// gone, which is what P404 says. With a lock file that cannot be read it is
+	// not known (the agent may still hold the lease), and the spec gives no
+	// cause for it: nothing false is printed, and P82 is asked first as it was
+	// (spec 9, P404's causes).
+	if ms.Leftover && kind == "" {
 		u.cs = mysql.ClaimState{Claimed: true, Cause: causeLeaseLostText}
 		u.setSeen()
 	}

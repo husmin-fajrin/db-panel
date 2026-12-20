@@ -94,6 +94,9 @@ type promoteGuard struct {
 	keptHosts []string
 	// up is whether MySQL answered the guard's last tick.
 	up bool
+	// refusedAt is when a refusal of the claim gate (or of the opening order)
+	// was last logged; zero when never.
+	refusedAt time.Time
 }
 
 // reset starts the guard over for a lock whose candidate's account is
@@ -340,11 +343,12 @@ func (e *lockStandsError) Error() string { return e.pe.Error() }
 // (WriteLockIfNoneMarked), in this order: the preflight (claim free,
 // persisted_globals_load ON, no backup lock visible, a leftover -u marker
 // replaced), the nonce, the lease session with the lease taken (P415 when it
-// cannot be), the 62-character marker, then the lock file that keeps the
-// nonce, the start time and the lease's connection id (no ClaimRule yet: no
-// candidate claims and the lease guard ignores the file). A refusal before
-// the marker (P416, P415) or a marker that cannot be written refuses the lock
-// with nothing written and nothing locked, the lease closed.
+// cannot be), the -u marker (64 characters, spec 6.1), then the lock file that
+// keeps the nonce, the start time, the lease's connection id and ClaimRule 1
+// (every lock this version writes is under the lease and the claim rule). A
+// refusal before the marker (P416, P415) or a marker that cannot be written
+// refuses the lock with nothing written and nothing locked, the lease closed
+// (kept only while dbp-nobody could not be written back over a -u marker).
 //
 // The file is written only when no lock stands (WriteLockIfNoneMarked, M-5): a
 // lock-master lock written during lockForPromote's reads is never
@@ -362,23 +366,25 @@ func (d *Driver) takeLock(ctx context.Context, h Host, db *sql.DB, p proto.LockF
 	res.LockedAt = d.now().UTC().Truncate(time.Second)
 	res.Deadline = res.LockedAt.Add(time.Duration(p.TimeoutSec) * time.Second)
 	var lease *leaseSession
+	nonce := ""
 	cur, written, err := writeLock(d.pins, PromoteLock{Candidate: key, Addr: addr, Deadline: res.Deadline, Readable: readable, ReadableAt: readableAt,
 		CandidateUUID: candUUID}, func(l *PromoteLock) (func(), error) {
 		undo, s, err := d.markWithLease(ctx, h, db, key, candUUID, l)
-		lease = s
+		lease, nonce = s, l.Nonce
 		return undo, err
 	})
 	if refused, ok := errors.AsType[*lockStandsError](err); ok {
 		// P310, P415 or P416: nothing is written and nothing is sent (see
-		// markWithLease); the lease, if one was taken, goes last.
+		// markWithLease); the lease, if one was taken, goes last, and only
+		// once the marker is back (closeLeaseAfterFailedLock).
 		if lease != nil {
-			lease.Close()
+			d.closeLeaseAfterFailedLock(lease)
 		}
 		return res, refused
 	}
 	if err != nil {
 		if lease != nil {
-			lease.Close()
+			d.closeLeaseAfterFailedLock(lease)
 		}
 		return res, fmt.Errorf("kunci promosi gagal ditulis, master tidak dikunci: %w", err)
 	}
@@ -393,11 +399,18 @@ func (d *Driver) takeLock(ctx context.Context, h Host, db *sql.DB, p proto.LockF
 	// for a moment, whatever the option file says.
 	locked, err := d.lockWritesOn(ctx, db, waitLockWrites)
 	if !locked {
-		cleared, ferr := d.firstLockFailed(ctx, db, err)
+		cleared, nobodyFailed, ferr := d.firstLockFailed(ctx, db, err)
 		if cleared {
-			// The lock file is gone and the marker is back: the lease goes
-			// last (m6).
-			d.dropLease()
+			// The lock file is gone and the marker is back as far as it could
+			// be: the lease goes last (m6). A -u marker that dbp-nobody could
+			// not replace keeps the lease held until it is written (the
+			// leftover-marker rule, spec 6.4); the lease guard then releases
+			// it.
+			if nobodyFailed && nonce != "" {
+				d.keepLeaseUntilNobody(nonce)
+			} else {
+				d.dropLease()
+			}
 		}
 		return res, ferr
 	}
@@ -417,7 +430,7 @@ func (d *Driver) takeLock(ctx context.Context, h Host, db *sql.DB, p proto.LockF
 // markWithLease is the mark step of takeLock, run inside the lock file's
 // flock once it is known that no lock stands: the preflight, a new nonce,
 // the lease session (the lease dbp-sewa-<nonce> taken with GET_LOCK, 0), the
-// start time read on it, then the 62-character lock marker (writeLockMarker),
+// start time read on it, then the -u lock marker (writeLockMarker),
 // and it fills l.LeaseConn and l.LeaseStart. Every refusal is a
 // lockStandsError (bad_params) before anything is written or locked. The
 // lease s is returned whenever one was taken and not yet handed over, also
@@ -452,16 +465,34 @@ func (d *Driver) markWithLease(ctx context.Context, h Host, db *sql.DB, key, can
 		d.warn("promote lock lease start time not read; no lock taken", "candidate", key, "err", err)
 		return notTaken(cutText(err.Error(), maxPeerErr))
 	}
-	inner, err := d.writeLockMarker(ctx, db, key, candUUID, nonce, l)
+	inner, err := d.writeLockMarker(ctx, db, key, candUUID, nonce, l, s)
 	if err != nil {
 		// writeLockMarker repaired the marker already; the lease goes last.
 		return nil, s, err
 	}
-	l.LeaseConn, l.LeaseStart = s.ConnID, start
+	// ClaimRule 1: every lock this version writes is under the lease and the
+	// claim rule (spec 6.1); a lock file without it is an older agent's and is
+	// never opened by this master by itself (P401).
+	l.ClaimRule, l.LeaseConn, l.LeaseStart = 1, s.ConnID, start
 	return func() {
 		inner()
-		s.Close()
+		d.closeLeaseAfterFailedLock(s)
 	}, s, nil
+}
+
+// closeLeaseAfterFailedLock ends the lease session s of a lock that did not
+// stand (m6), after its marker repair: closed at once, unless the repair could
+// not write dbp-nobody back (nobodyPending) while the -u marker may stand; the
+// lease then stays held until nobody is written (keepLeaseUntilNobody, which
+// the leftover-marker guard finishes), as for any -u marker without a lock
+// file.
+func (d *Driver) closeLeaseAfterFailedLock(s *leaseSession) {
+	if s.nobodyPending.Load() {
+		d.setLease(s)
+		d.keepLeaseUntilNobody(strings.TrimPrefix(s.Name, leasePrefix))
+		return
+	}
+	s.Close()
 }
 
 // readLeaseStartFn is readLeaseStart; tests replace it.
@@ -493,8 +524,10 @@ const firstLockReadTimeout = 10 * time.Second
 // error that is not a refusal: the panel keeps its lock record, and with
 // it "Buka kunci promote". cleared is true when the lock file is gone (and
 // the marker returned as far as it could be): the caller then closes the
-// lease; a lock file that stays keeps the lease.
-func (d *Driver) firstLockFailed(ctx context.Context, db *sql.DB, err error) (cleared bool, rerr error) {
+// lease, unless nobodyFailed (dbp-nobody could not replace the -u marker: the
+// lease is kept until it is written, spec 6.4); a lock file that stays keeps
+// the lease.
+func (d *Driver) firstLockFailed(ctx context.Context, db *sql.DB, err error) (cleared, nobodyFailed bool, rerr error) {
 	if knownOutcome(err) {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firstLockReadTimeout)
 		var ro, sro bool
@@ -502,7 +535,7 @@ func (d *Driver) firstLockFailed(ctx context.Context, db *sql.DB, err error) (cl
 		cancel()
 		if rerr == nil && !ro && !sro {
 			if cerr := d.pins.ClearLock(); cerr != nil {
-				return false, fmt.Errorf("%w; berkas kunci promosi juga gagal dihapus (%v), hapus dengan: sudo dbpanel agent unlock-master", err, cerr)
+				return false, false, fmt.Errorf("%w; berkas kunci promosi juga gagal dihapus (%v), hapus dengan: sudo dbpanel agent unlock-master", err, cerr)
 			}
 			d.guard.reset(nil)
 			// Nothing was locked and no lock file stands: the lock marker
@@ -510,12 +543,13 @@ func (d *Driver) firstLockFailed(ctx context.Context, db *sql.DB, err error) (cl
 			// Best effort; the answer is the statement's own error.
 			if merr := d.markNobodyIfUnlocked(context.WithoutCancel(ctx), db); merr != nil {
 				d.warn("promote lock marker not returned to dbp-nobody after a lock that was not taken", "err", merr)
+				nobodyFailed = true
 			}
-			return true, err
+			return true, nobodyFailed, err
 		}
 	}
 	d.warn("first promote lock statement failed and the master may be locked; lock file kept", "err", err)
-	return false, fmt.Errorf("%w; master mungkin sudah dikunci, jadi kunci promosi dibiarkan berdiri", err)
+	return false, false, fmt.Errorf("%w; master mungkin sudah dikunci, jadi kunci promosi dibiarkan berdiri", err)
 }
 
 // notRefusal is err with no ParamError left in its chain (its text
@@ -1044,6 +1078,10 @@ func (d *Driver) unlockOpenRefusal(ctx context.Context, l PromoteLock, key strin
 	if kr, ok := errors.AsType[*keepReason](err); ok {
 		return &commands.ParamError{Msg: kr.Reason}
 	}
+	// The claim gate's P400, P401, P402, and the opening order's P423, P424.
+	if or, ok := errors.AsType[*openRefusal](err); ok {
+		return &commands.ParamError{Msg: or.Msg}
+	}
 	if errors.Is(err, errLockChanged) {
 		return &commands.ParamError{Msg: textLockChanged}
 	}
@@ -1562,6 +1600,19 @@ func (d *Driver) guardOpenResult(ctx context.Context, db *sql.DB, l PromoteLock,
 		// left to the next round.
 		return nil
 	}
+	if or, ok := errors.AsType[*openRefusal](err); ok {
+		// The claim gate refused (P400, P401, P402) or the lock file could not
+		// be written (P423, P424): the master stays locked and the next read
+		// is a lockRecheck away, which reads the candidate first and
+		// quarantines this server when it reads writable (guardExpired). The
+		// text goes to the log, once an hour (a claimed lock stays refused).
+		restart()
+		if g.refusedAt.IsZero() || now.Sub(g.refusedAt) >= keptEvery {
+			g.refusedAt = now
+			d.warn(or.Msg)
+		}
+		return nil
+	}
 	if kr, ok := errors.AsType[*keepReason](err); ok {
 		restart()
 		d.keepLock(now, key, kr.Reason, kr.Hosts...)
@@ -1891,7 +1942,7 @@ const markerStartTimeBudget = 10 * time.Second
 // and the marker only adds a condition. The next lock or opening replaces
 // the marker (markPromote revokes every other dbp- grant it reads). The pool
 // db allows several connections (openAdmin: four), as markPromote needs two.
-func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID, nonce string, l *PromoteLock) (undo func(), err error) {
+func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID, nonce string, l *PromoteLock, lease *leaseSession) (undo func(), err error) {
 	refuse := func(err error) (func(), error) {
 		d.warn("promote lock marker not written; no lock taken", "candidate", key, "err", err)
 		return nil, &lockStandsError{pe: &commands.ParamError{Msg: fmt.Sprintf(textLockMarkerFailed, key, cutText(err.Error(), maxPeerErr))}}
@@ -1908,8 +1959,17 @@ func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID,
 	if err != nil {
 		return refuse(err)
 	}
-	name := lockMarkerName(strings.ReplaceAll(candUUID, "-", ""), nonce, boot)
-	repair := func() { d.repairMarker(ctx, db) }
+	// The lease rule applies from this version on: the marker is the -u form
+	// (64 characters, spec 6.1); an agent of this version never writes the
+	// 62-character one.
+	name := lockMarkerNameU(strings.ReplaceAll(candUUID, "-", ""), nonce, boot)
+	repair := func() {
+		if err := d.repairMarker(ctx, db); err != nil && lease != nil {
+			// The -u marker may stand with no lock file behind it: the lease
+			// is kept until dbp-nobody is written (closeLeaseAfterFailedLock).
+			lease.nobodyPending.Store(true)
+		}
+	}
 	if err := markPromoteFn(ctx, db, d.liftGate(), name, d.markLogf, false); err != nil {
 		// The GRANT may have been applied before the error: a lock marker
 		// would then stand with no lock file (spec 5.3, one rule). Still
@@ -1927,12 +1987,14 @@ func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID,
 // file). The caller holds the lock file's flock when it must be one hold with
 // the marker's write. Best effort on a context of its own: a failure is
 // logged and never changes the answer of the lock.
-func (d *Driver) repairMarker(ctx context.Context, db *sql.DB) {
+func (d *Driver) repairMarker(ctx context.Context, db *sql.DB) error {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markerBudget+markerStartTimeBudget)
 	defer cancel()
-	if err := markPromoteFn(rctx, db, d.liftGate(), nobodyMarkerName, d.markLogf, false); err != nil {
+	err := markPromoteFn(rctx, db, d.liftGate(), nobodyMarkerName, d.markLogf, false)
+	if err != nil {
 		d.warn("promote lock marker not returned to dbp-nobody after a lock that was not taken", "err", err)
 	}
+	return err
 }
 
 // markPromoteFn is markPromoteOpt; tests replace it.

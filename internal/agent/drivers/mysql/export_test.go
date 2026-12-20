@@ -1334,7 +1334,10 @@ func SetDefaultMarker(serverUUID string) (nonce string, restore func()) {
 	if err != nil {
 		panic(err)
 	}
-	old, oldFn := fakeMarker, readPeerMarkedFn
+	old, oldFn, oldLegacy := fakeMarker, readPeerMarkedFn, legacyFirstOpeningForTests
+	// The default marker is the 62-character form (see
+	// legacyFirstOpeningForTests).
+	legacyFirstOpeningForTests = true
 	fakeMarker.uuid, fakeMarker.nonce = serverUUID, n
 	readPeerMarkedFn = func(ctx context.Context, c proto.PeerCred, timeout time.Duration, sign string) PeerState {
 		st := readPeerMarked(ctx, c, timeout, sign)
@@ -1344,7 +1347,15 @@ func SetDefaultMarker(serverUUID string) (nonce string, restore func()) {
 		}
 		return st
 	}
-	return n, func() { fakeMarker, readPeerMarkedFn = old, oldFn }
+	return n, func() { fakeMarker, readPeerMarkedFn, legacyFirstOpeningForTests = old, oldFn, oldLegacy }
+}
+
+// SetLegacyFirstOpening says whether the first opening takes a 62-character
+// marker (production: never); it returns the function that restores it.
+func SetLegacyFirstOpening(on bool) (restore func()) {
+	old := legacyFirstOpeningForTests
+	legacyFirstOpeningForTests = on
+	return func() { legacyFirstOpeningForTests = old }
 }
 
 // FinishingCheck is finishingCheck.

@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
@@ -63,7 +64,9 @@ func (d *Driver) openMasterWrites(ctx context.Context, h Host) error {
 		return &commands.ParamError{Msg: fmt.Sprintf("kunci promosi tidak bisa dibaca, perintah mysql.setReadOnly ditolak: %v", err)}
 	}
 	if locked {
-		return lockRefusal(l)
+		// A lock for a candidate is judged first (P401, P400, P402); the lock
+		// refusal is what is left (spec 6.4, path 3).
+		return d.offRefusalUnderLock(ctx, h, l, lockRefusal(l))
 	}
 	// A -u marker left over on a read-only M: no opening (P418a).
 	if err := d.refuseLeftoverOpen(ctx, h); err != nil {
@@ -171,21 +174,22 @@ func (e *listedKept) Error() string { return "replika dalam daftar belum siap; k
 var errLockChanged = errors.New(textLockChanged)
 
 // openUnderSign opens the master's promote lock l the one way the guard
-// and mysql.unlockPromote do: it takes the unlock sign (never waiting),
-// reads the candidate (its open sign first) and the listed replicas under
-// it, sends both opening statements on the sign's own session, removes
-// the lock file, and only then gives the sign up.
+// and mysql.unlockPromote do: it takes the unlock sign (never waiting), and
+// then, under the lock file's flock (openAndRemove), judges the lock (the claim
+// gate), reads the candidate (its open sign first) and the listed replicas,
+// and opens by the opening order of spec 6.4 on the lease session. The sign is
+// given up last: the lock file is gone (or kept for good) before.
 //
 // check decides on the candidate's read, the guard's and the unlock's
 // rules differing: a non-nil error from it leaves the lock. kept is true
 // whenever the lock was deliberately left (the sign not available, the
 // candidate's or a replica's sign held, check, the listed replicas, a
-// lock file that changed); err then says why (keepReason, candidatePromoted,
-// quarantineNeeded, listedKept, errLockChanged, or check's own error).
-// kept is false with an error when something failed (a statement, the
-// lock file): the lock file stays unless both statements are known done.
-// A failure past the first statement leaves the lock file, and the guard
-// locks again on its next round.
+// lock file that changed, the claim gate); err then says why (keepReason,
+// candidatePromoted, quarantineNeeded, listedKept, errLockChanged,
+// *openRefusal, or check's own error). kept is false with an error when
+// something failed (a statement, the lock file): the lock file stays unless
+// the opening is known done. A failure past the first statement leaves the
+// lock file, and the guard locks again on its next round.
 func (d *Driver) openUnderSign(ctx context.Context, h Host, l PromoteLock, cred proto.PeerCred,
 	check func(st PeerState) error) (kept bool, err error) {
 	addr := lockAddr(l)
@@ -201,53 +205,36 @@ func (d *Driver) openUnderSign(ctx context.Context, h Host, l PromoteLock, cred 
 	}
 	// Released last: the lock file is gone (or kept for good) before.
 	defer s.Close()
-
-	at := dialAt(cred, addr)
-	st := candidateAtLock(l, readPeerSign(ctx, at, peerTimeout, signPromoteOpen))
-	if st.Reachable && st.SignHeld {
-		return true, &keepReason{Reason: textCandidateOpening("kandidat", l.Candidate, peerKey(at), st.SignHolder)}
-	}
-	if err := check(st); err != nil {
-		return true, err
-	}
-
-	var uuid string
-	if err := s.Conn().QueryRowContext(ctx, "SELECT @@global.server_uuid").Scan(&uuid); err != nil {
-		return false, fmt.Errorf("baca server_uuid: %w", err)
-	}
-	ownTx, err := masterOwnTxRead(ctx, s.Conn(), uuid)
+	db, err := openAdmin(ctx, h)
 	if err != nil {
 		return false, err
 	}
-	unreadable, writable, appsLocked, noOwn, held := readListedSign(ctx, cred, l.Readable, l.ReadableAt, uuid, ownTx, signPromoteOpen)
-	switch {
-	case writable != "":
-		return true, &quarantineNeeded{NewSource: writable}
-	case held != nil || len(unreadable) > 0 || len(appsLocked) > 0 || len(noOwn) > 0:
-		return true, &listedKept{Unreadable: unreadable, AppsLocked: appsLocked, NoOwn: noOwn, Held: held}
-	}
-
-	kept, err = d.openAndRemove(ctx, s, l)
-	if kept || err != nil {
-		return kept, err
-	}
-	// Opened and the lock file gone, the sign still held (released by the
-	// deferred Close): dbp-nobody, unless a lock file was written since.
-	// A failure only costs the marker: the lock marker of the lock just
-	// opened stays, and what refuses a candidate beside this writable master
-	// is its own check that the old master reads locked, not the marker.
-	// The opening stands.
-	guardRaceHook("before-nobody")
-	d.markNobodyAfterOpen(ctx, h)
-	return false, nil
+	defer db.Close()
+	return d.openAndRemove(ctx, db, s, l, cred, addr, check)
 }
 
-// openAndRemove is the critical section of openUnderSign: the re-read, the
-// opening and the removal of the lock file l under the lock file's flock
-// (released on return), on the session s that holds the sign.
-func (d *Driver) openAndRemove(ctx context.Context, s *signConn, l PromoteLock) (kept bool, err error) {
-	// The re-read, the opening and the removal are one critical section
-	// under the lock file's flock (Task 20a M2): no other writer's lock
+// openAndRemove is the critical section of openUnderSign, all of it under one
+// hold of the lock file's flock (released on return) and on the session s that
+// holds the sign (spec 6.4, planner question 2):
+//
+//  1. the lock file is read again (it must still be the lock l);
+//  2. the claim gate, rules (a) to (c) (claimGate);
+//  3. rule (d): the candidate's read and its open sign, the listed replicas'
+//     reads (the sign's own session, as before);
+//  4. the claim gate again, right before the opening: a claim taken while the
+//     reads ran is caught here, inside the flock that holds OpenWrites
+//     (spec 15, mistake 5);
+//  5. the opening order: OpenedAt, the ownership check of the lease and
+//     OpenWrites on the lease session only, OpenDone, dbp-nobody, the lock file
+//     removed whatever nobody did, the lease released only once nobody is
+//     written (finishOpening).
+//
+// A lock file that cannot be written is P423 (OpenedAt: nothing changed) or
+// P424 (OpenDone and the removal: the master is locked again).
+func (d *Driver) openAndRemove(ctx context.Context, db *sql.DB, s *signConn, l PromoteLock, cred proto.PeerCred, addr string,
+	check func(st PeerState) error) (kept bool, err error) {
+	// The re-read, the reads, the opening and the removal are one critical
+	// section under the lock file's flock (Task 20a M2): no other writer's lock
 	// written in between is removed.
 	unflock, err := d.pins.flockLock()
 	if err != nil {
@@ -261,38 +248,131 @@ func (d *Driver) openAndRemove(ctx context.Context, s *signConn, l PromoteLock) 
 	if !ok || cur.Candidate != l.Candidate || !cur.Deadline.Equal(l.Deadline) {
 		return true, errLockChanged
 	}
-	// On its own context: what the reads left of the caller's never cuts
-	// the opening short, and a cancel never stops it half way.
-	admin := d.adminOrNil(ctx)
-	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout+openWritesClientBound)
-	defer cancel()
-	// Both flags stored OFF, on the session that holds the sign; on an
-	// error the lock file stays and the next round locks again.
-	if err := OpenWrites(uctx, s.Conn(), admin, waitOpenWrites); err != nil {
+	if err := d.claimGate(ctx, db, cur); err != nil {
+		return d.gateOutcome(err)
+	}
+
+	at := dialAt(cred, addr)
+	st := candidateAtLock(cur, readPeerSign(ctx, at, peerTimeout, signPromoteOpen))
+	if st.Reachable && st.SignHeld {
+		return true, &keepReason{Reason: textCandidateOpening("kandidat", cur.Candidate, peerKey(at), st.SignHolder)}
+	}
+	if err := check(st); err != nil {
+		return true, err
+	}
+	var uuid string
+	if err := s.Conn().QueryRowContext(ctx, "SELECT @@global.server_uuid").Scan(&uuid); err != nil {
+		return false, fmt.Errorf("baca server_uuid: %w", err)
+	}
+	ownTx, err := masterOwnTxRead(ctx, s.Conn(), uuid)
+	if err != nil {
 		return false, err
 	}
+	unreadable, writable, appsLocked, noOwn, held := readListedSign(ctx, cred, cur.Readable, cur.ReadableAt, uuid, ownTx, signPromoteOpen)
+	switch {
+	case writable != "":
+		return true, &quarantineNeeded{NewSource: writable}
+	case held != nil || len(unreadable) > 0 || len(appsLocked) > 0 || len(noOwn) > 0:
+		return true, &listedKept{Unreadable: unreadable, AppsLocked: appsLocked, NoOwn: noOwn, Held: held}
+	}
+
+	// The claim may have been taken while the reads ran, and the lock may have
+	// been Claimed by the lease guard (it never waits for the flock, so it could
+	// not): judged again, with the flock still held.
+	if err := d.claimGate(ctx, db, cur); err != nil {
+		return d.gateOutcome(err)
+	}
+	return d.openByOrder(ctx, db, cur)
+}
+
+// gateOutcome turns claimGate's error into openAndRemove's answer: a refusal
+// leaves the lock (kept); an error that is no refusal is a failure to decide.
+func (d *Driver) gateOutcome(err error) (kept bool, rerr error) {
+	if _, ok := errors.AsType[*openRefusal](err); ok {
+		return true, err
+	}
+	return false, err
+}
+
+// openByOrder is the opening order of spec 6.4, steps 1 to 6, on the lock cur
+// the claim gate has just passed. The caller holds the flock.
+func (d *Driver) openByOrder(ctx context.Context, db *sql.DB, cur PromoteLock) (kept bool, err error) {
+	lease := d.leaseFor(cur.Nonce)
+	if lease == nil {
+		// The gate said the lease is held, so a session exists; if it is gone
+		// now, it is gone: Claimed, P400.
+		l2 := d.markClaimedGate(cur, claimCauseRestart, "")
+		return true, &openRefusal{Msg: textLeaseGone(l2.CandidateUUID, claimWhy(l2)), Gate: true}
+	}
+	openCrashHook("before1")
+	// Step 1: OpenedAt. Nothing has changed if it cannot be written.
+	if err := d.pins.setOpenedAtLocked(cur.Nonce, d.now()); err != nil {
+		return true, &openRefusal{Msg: textOpenedAtUnwritable(err)}
+	}
+	openCrashHook("after1")
+	// On its own context: what the reads left of the caller's never cuts the
+	// opening short, and a cancel never stops it half way.
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout+openWritesClientBound)
+	defer cancel()
+	// Step 2: the lease session must still hold the lease (U-D14: a statement on
+	// a session that was dropped and made again would hold nothing); NULL, an
+	// error or 0 opens nothing.
+	owns, oerr := ownsLock(uctx, lease.Conn(), lease.Name)
+	if oerr != nil || !owns {
+		if cerr := d.pins.clearOpenedAtLocked(cur.Nonce); cerr != nil {
+			d.warnLimited("promote lock: OpenedAt not cleared", "err", cerr)
+		}
+		l2 := d.markClaimedGate(cur, claimCauseLeaseLost, "")
+		return true, &openRefusal{Msg: textLeaseGone(l2.CandidateUUID, claimWhy(l2)), Gate: true}
+	}
+	admin := d.adminOrNil(ctx)
+	// Both flags stored OFF, on the lease session and on it only; on an error
+	// the lock file stays (without OpenDone: not opened by this path) and the
+	// next round locks again.
+	if err := OpenWrites(uctx, lease.Conn(), admin, waitOpenWrites); err != nil {
+		if cerr := d.pins.clearOpenedAtLocked(cur.Nonce); cerr != nil {
+			d.warnLimited("promote lock: OpenedAt not cleared", "err", cerr)
+		}
+		return false, err
+	}
+	openCrashHook("after2")
 	guardRaceHook("open-window")
-	if err := d.pins.removeLockFile(); err != nil {
-		return false, fmt.Errorf("MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %w", err)
+	// Step 3: OpenDone, the only proof that this path opened M.
+	doneErr := d.pins.setOpenDoneLocked(cur.Nonce, d.now())
+	if doneErr != nil {
+		d.warn("promote lock: OpenDone not written; the opening goes on to nobody and the removal", "err", doneErr)
+	}
+	openCrashHook("after3")
+	// Steps 4 to 6, on a context of their own: the reads may have used the
+	// caller's up, and the file must go whatever nobody did.
+	fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget)
+	defer fcancel()
+	guardRaceHook("before-nobody")
+	removed, ferr := d.finishOpeningSteps(fctx, db, cur)
+	if !removed {
+		if doneErr != nil {
+			// Neither the proof nor the removal: this path locks M again (the
+			// safe direction), reports no success and says why.
+			return false, d.relockAfterOpenDoneFailed(fctx, db, errors.Join(doneErr, ferr))
+		}
+		return false, fmt.Errorf("MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %w", ferr)
 	}
 	guardRaceHook("opened")
 	return false, nil
 }
 
-// markNobodyAfterOpen is markNobodyIfUnlocked after an opening, on a pool of
-// its own and a context of its own (a cancelled caller never skips it); its
-// error is only logged.
-func (d *Driver) markNobodyAfterOpen(ctx context.Context, h Host) {
-	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget)
-	defer cancel()
-	db, err := openAdmin(mctx, h)
-	if err == nil {
-		defer db.Close()
-		// No lift (spec 5.3 item 2): a server that is read-only again here
-		// is left alone and the skip is logged.
-		err = d.markNobodyIfUnlockedOpt(mctx, db, true)
+// relockAfterOpenDoneFailed is P424's path: M was opened but neither OpenDone
+// nor the removal of the lock file could be written, so nothing could ever
+// relock M from the file: LockWrites runs here, bounded as ensureLocked's. The
+// lease this agent holds stays held. P424 says the master is locked, and is
+// returned only when it is.
+func (d *Driver) relockAfterOpenDoneFailed(ctx context.Context, db *sql.DB, cause error) error {
+	locked, err := d.relockWritesOn(ctx, db, waitRelock)
+	if !locked {
+		return fmt.Errorf("kunci master gagal dipasang lagi sesudah dibuka, dan berkas kunci tidak bisa diubah atau dihapus (%v): %w", cause, err)
 	}
 	if err != nil {
-		d.warn("promote lock marker dbp-nobody not written after the opening", "err", err)
+		d.warnLimited("promote lock put back, but read_only not persisted", "err", err)
 	}
+	return &openRefusal{Msg: textOpenDoneUnwritable(cause)}
 }

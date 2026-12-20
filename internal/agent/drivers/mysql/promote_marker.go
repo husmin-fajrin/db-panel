@@ -341,7 +341,10 @@ var errMarkerNoLift = errors.New("super_read_only menyala dan pengangkatan tidak
 // markPromoteOpt is markPromote; with noLift it never lifts super_read_only:
 // when it reads ON, nothing is written and errMarkerNoLift is returned.
 func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, logf func(level, format string, args ...any), noLift bool) (err error) {
-	if name != nobodyMarkerName && !lockMarkerRe.MatchString(name) {
+	// The lock side writes the -u form (spec 6.1); the 62-character form is
+	// still a name this writer accepts (a test of the mixed-version case, and
+	// the shape every marker of an older agent has).
+	if name != nobodyMarkerName && !lockMarkerRe.MatchString(name) && !lockMarkerURe.MatchString(name) {
 		return fmt.Errorf("nama tanda kunci %q tidak sah", name)
 	}
 	ctx, cancel := context.WithTimeout(ctx, markerBudget)

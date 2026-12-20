@@ -167,6 +167,10 @@ func replicaLike(role string) bool { return role == roleReplica || role == roleQ
 type pinError struct {
 	pe   *commands.ParamError
 	kind error
+	// lockStands is set by lockRefusal: the refusal is a promote lock that
+	// stands; mysql.setReadOnly{off} then judges the lock under the flock
+	// (the claim gate, spec 6.4) before it answers.
+	lockStands bool
 }
 
 func (e *pinError) Error() string   { return e.pe.Msg }
@@ -277,7 +281,7 @@ func lockRefusal(l PromoteLock) error {
 	if l.Candidate == CLILockCandidate {
 		exit = "Untuk membuka kunci jalankan di server ini: sudo dbpanel agent unlock-master"
 	}
-	return &pinError{kind: ErrRolePinned, pe: &commands.ParamError{Msg: head + exit}}
+	return &pinError{kind: ErrRolePinned, lockStands: true, pe: &commands.ParamError{Msg: head + exit}}
 }
 
 func sourceRefusal(pinned, asked, cmd string) error {

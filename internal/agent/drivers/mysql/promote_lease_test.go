@@ -96,14 +96,14 @@ func TestLegacyRegexRejectsU(t *testing.T) {
 	}
 }
 
-// TestMarkerDescrGlossP399: the glosses of P399. The 62-character form keeps
-// today's gloss until Task 15 flips mysql legacyMarkerGloss to "kunci versi
-// lama untuk server ini" (R243); the test pins today's words and the constant.
+// TestMarkerDescrGlossP399: the glosses of P399. The 62-character form is an
+// older agent's marker, now that this version writes -u only: "kunci versi
+// lama untuk server ini" (R243, flipped by Task 15).
 func TestMarkerDescrGlossP399(t *testing.T) {
 	self := "01234567-89ab-cdef-0123-456789abcdef"
 	other := "fedcba9876543210fedcba9876543210"
-	if mysql.LegacyMarkerGloss != "kunci untuk server ini" {
-		t.Errorf("LegacyMarkerGloss = %q; until Task 15 it is today's gloss", mysql.LegacyMarkerGloss)
+	if mysql.LegacyMarkerGloss != "kunci versi lama untuk server ini" {
+		t.Errorf("LegacyMarkerGloss = %q, want the gloss of an older agent's marker", mysql.LegacyMarkerGloss)
 	}
 	for _, c := range []struct {
 		m    mysql.PromoteMarker

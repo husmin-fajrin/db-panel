@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -150,6 +151,11 @@ type leaseSession struct {
 	conn *sql.Conn
 	run  serverRun
 	once sync.Once
+	// nobodyPending is set by a lock that failed after its -u marker may have
+	// landed while dbp-nobody could not be written back: the lease then stays
+	// held until nobody is written (spec 6.4, "tanda tertinggal"), see
+	// Driver.closeLeaseAfterFailedLock.
+	nobodyPending atomic.Bool
 }
 
 // openLease opens the lease session on h's MySQL and takes the lease

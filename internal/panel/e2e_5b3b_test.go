@@ -1414,7 +1414,16 @@ func TestE2ELockedCandidateWithoutChannelHasAnExit(t *testing.T) {
 			t.Fatalf("Ulangi = %d, want 409 with P186 %q:\n%s", status, want, text)
 		}
 		t.Logf("step 2: pressed Ulangi, saw P186; job page now offers %q", offeredButtons(e.ui.get("/jobs/"+job.ID)))
+		// The candidate had claimed the master, so the master released its lease
+		// and the panel cannot lift the lock any more (P403): root opens it.
+		runCLI(t, m, 0, "unlock-master", "--ya")
 		wantMasterOpen(t, m.name, m.db)
+		// The panel still holds the job's lock record: its page says to press
+		// "Buka kunci promote" (the agent answers that the master is not locked
+		// and the record is stored opened); the report of M then shows it open.
+		t.Logf("step 2b: after root's unlock-master the job page offers %q", offeredButtons(e.ui.get("/jobs/"+job.ID)))
+		e.ui.postRedirect("/jobs/"+job.ID+"/unlock-lock", nil)
+		waitStatus(t, e.p, m.srv(), healthmon.StatusHealthy)
 		if ro, sro := flagsOf(t, ra.db); ro != "ON" || sro != "ON" {
 			t.Fatalf("candidate reads %s, %s; want ON, ON", ro, sro)
 		}

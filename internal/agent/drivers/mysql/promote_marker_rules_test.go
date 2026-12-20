@@ -74,6 +74,11 @@ func ruleLock(uuid, nonce string, boot int64) mysql.PromoteMarker {
 
 func rulesDriver(t *testing.T) (*mysql.Driver, string) {
 	t.Helper()
+	// The rule tables are about the nonce, the start time and the other
+	// conditions, with the 62-character marker (ruleLock) as the valid one: the
+	// refusal of that form (P408) is tested with this switched off
+	// (TestCandidateRefuses62FirstOpeningP408).
+	t.Cleanup(mysql.SetLegacyFirstOpening(true))
 	dir := pinDir(t, "replica", ruleOldKey)
 	return newPinRig(t, nil, dir).d, dir
 }
@@ -323,16 +328,16 @@ func TestRecheckMarkerChangeP306(t *testing.T) {
 	}{
 		{"nobody", func(*promoteRig) mysql.PromoteMarker { return mysql.PromoteMarker{Kind: mysql.MarkerNobody} },
 			func(r *promoteRig) string {
-				return fmt.Sprintf(wantMarkerChanged, r.source, "kunci untuk server ini", "tidak satu server pun")
+				return fmt.Sprintf(wantMarkerChanged, r.source, "kunci versi lama untuk server ini", "tidak satu server pun")
 			}},
 		{"another server", func(*promoteRig) mysql.PromoteMarker { return ruleLock(ruleOtherUUID, "00000000000000f6", ruleBootAt) },
 			func(r *promoteRig) string {
-				return fmt.Sprintf(wantMarkerChanged, r.source, "kunci untuk server ini", "kunci untuk server lain (server_uuid "+ruleOtherUUID+")")
+				return fmt.Sprintf(wantMarkerChanged, r.source, "kunci versi lama untuk server ini", "kunci untuk server lain (server_uuid "+ruleOtherUUID+")")
 			}},
 		{"a new lock for this server", func(r *promoteRig) mysql.PromoteMarker {
 			return ruleLock(markerUUIDOf(r), "00000000000000a7", ruleBootAt)
 		}, func(r *promoteRig) string {
-			return fmt.Sprintf(wantMarkerChanged, r.source, "kunci untuk server ini", "kunci untuk server ini")
+			return fmt.Sprintf(wantMarkerChanged, r.source, "kunci versi lama untuk server ini", "kunci versi lama untuk server ini")
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

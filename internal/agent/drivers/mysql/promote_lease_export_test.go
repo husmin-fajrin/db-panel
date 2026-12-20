@@ -169,3 +169,19 @@ func SetMarkPromoteOpt(f func(ctx context.Context, db *sql.DB, name string, noLi
 	}
 	return func() { markPromoteFn = old }
 }
+
+// SetOpenCrashHook replaces openCrashHook (the points of the opening order:
+// "before1", "after1", "mid2", "after2", "after3", "after5") until restore.
+func SetOpenCrashHook(f func(point string)) (restore func()) {
+	old := openCrashHook
+	openCrashHook = f
+	return func() { openCrashHook = old }
+}
+
+// MarkerLeftCause is the cause of the leftover-marker rule's last failed write
+// ("" when none): what P418 and P418a show.
+func (d *Driver) MarkerLeftCause() string {
+	d.markerLeftMu.Lock()
+	defer d.markerLeftMu.Unlock()
+	return d.markerLeftCause
+}

@@ -245,7 +245,7 @@ func TestGuardOpensAfterAppsLockedCandidateIsLockedAgain(t *testing.T) {
 	t.Run("listed replica", func(t *testing.T) {
 		r := newLockRig(t, guardCandidateKey)
 		const a = "10.9.9.7:3306"
-		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{a}}); err != nil {
+		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{a}}); err != nil {
 			t.Fatal(err)
 		}
 		r.d.ArmGuard(guardCandidate)
@@ -319,7 +319,7 @@ func TestUnlockRefusalsSayWhenMasterOpensItself(t *testing.T) {
 	t.Run("listed replica", func(t *testing.T) {
 		r := newLockRig(t, guardCandidateKey)
 		const a = "10.9.9.7:3306"
-		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{a}}); err != nil {
+		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{a}}); err != nil {
 			t.Fatal(err)
 		}
 		r.peer.set(mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})

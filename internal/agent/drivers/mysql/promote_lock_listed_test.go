@@ -52,7 +52,7 @@ func (r *lockRig) listedRig(st mysql.PeerState) {
 	if strings.Contains(gtidExecuted(r.t, r.db), thirdServerSet) && !strings.Contains(gtidExecuted(r.t, r.db), r.uuid) {
 		candSet = thirdServerSet
 	}
-	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{listedWritableKey}}); err != nil {
+	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline, Readable: []string{listedWritableKey}}); err != nil {
 		r.t.Fatal(err)
 	}
 	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: candSet})

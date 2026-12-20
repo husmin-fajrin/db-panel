@@ -1011,28 +1011,6 @@ func TestRekeyContinuesWithClaim(t *testing.T) {
 	}
 }
 
-// Test62CharFirstOpeningUnchanged: a 62-character marker opens as before, with
-// no claim and no lease read. True until Task 15 replaces it.
-func Test62CharFirstOpeningUnchanged(t *testing.T) {
-	r := newPromoteRig(t)
-	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
-	var claims atomic.Int32
-	t.Cleanup(mysql.SetOpenClaim(func(context.Context, proto.PeerCred) (*mysql.ClaimSession, error) {
-		claims.Add(1)
-		return nil, errors.New("a claim was taken on a 62-character marker")
-	}))
-	// The default marker of the rig is the 62-character form; the margin
-	// applies as it always did.
-	p := r.params(proto.PromotePlanned)
-	sec := 30
-	p.LockRemainingSec = &sec
-	r.wantFailed(r.run(p), "tenggat kunci master hampir habis; ulangi promote")
-	r.wantPromoted(promoteResult(t, r.run(r.params(proto.PromotePlanned))), proto.PromotePlanned)
-	if claims.Load() != 0 {
-		t.Errorf("%d claims taken", claims.Load())
-	}
-}
-
 // TestLeaseFreeSkipsMarginCheck (C2): with the lease free the lock's end does
 // not matter (it may be nil or past); with the lease held and under two minutes
 // left the run is refused before any claim.

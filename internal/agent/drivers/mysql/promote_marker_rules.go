@@ -35,6 +35,21 @@ const (
 // P304: the old master's marker names another server. Arguments: the old master (host:port), the marker as markerDescr gives it.
 const textMarkerOther = `tanda kunci promote di master lama %s menunjuk %s, bukan server ini: master itu dikunci untuk promote ke server lain. Promote ditolak dan tidak ada yang diubah di server ini. Jangan buka kunci master lama itu dengan tangan karena penolakan ini: promote ke server lain itu mungkin sedang berjalan. Langkah berikutnya ada di halaman pekerjaan promote ini di panel`
 
+// P408: the old master's marker is the 62-character form, written by an agent
+// that does not know the lease and the claim. The first opening is refused on
+// it (spec 6.2 item 1, 6.6); a live record of the same nonce still finishes
+// (finishingVerdict). Task 1's reinstall check (D16) passed, so this is P408,
+// not P408b. Argument: the old master.
+const textMarkerOldForm = `master lama %s memakai tanda kunci promote versi lama: agent di master itu belum diperbarui ke versi dengan klaim kandidat. Promote terencana ke server ini ditolak dan tidak ada yang diubah di server ini. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya). Bila sesudah itu master lama tetap terkunci, jalankan di master lama sudo dbpanel agent unlock-master (perintah itu bertanya dulu). Lalu jalankan promote terencana lagi`
+
+// legacyFirstOpeningForTests lets the first opening take a 62-character marker.
+// It is false in production and set only by test files, through
+// SetDefaultMarker: the candidate tests that run on the fake old masters'
+// default marker (the 62-character form) are about what a candidate does after
+// its marker rule, not about the rule. The rule itself is tested with the seam
+// off (TestCandidateRefuses62FirstOpeningP408).
+var legacyFirstOpeningForTests = false
+
 // P384 (was P305, review W5 m-1): the old master is locked but holds no
 // marker. The cause is said as the usual one (an older agent, or a lock set
 // before the agent was updated), not the only one: a marker can also be
@@ -162,11 +177,9 @@ func (d *Driver) markerRuleFor(p proto.PromoteParams) (markerRule, Promoting, er
 }
 
 // legacyMarkerGloss is the gloss of a lock for this server in the 62-character
-// form. Until agents write the -u form every lock is the 62-character one, so
-// "versi lama" would be false and the gloss stays "kunci untuk server ini"
-// (R243). Task 15 flips it to "kunci versi lama untuk server ini" in this one
-// place, when -u starts being written.
-const legacyMarkerGloss = "kunci untuk server ini"
+// form (P399). Agents of this version write the -u form only, so a 62-character
+// marker is an older agent's and "versi lama" is true (R243).
+const legacyMarkerGloss = "kunci versi lama untuk server ini"
 
 // markerDescr is a marker as P304, P306, P307, P309 and P324 name it (P399).
 // A marker that names no server (dbp-nobody, or none at all) reads "tidak satu
@@ -230,6 +243,12 @@ func (d *Driver) firstOpeningCheck(st PeerState, selfUUID, key string, lastRead 
 	if m.UUID != markerUUID(selfUUID) {
 		return refuse(textMarkerOther, key, markerDescr(m, selfUUID))
 	}
+	// The first opening takes only the -u form (spec 6.2, 6.6): a 62-character
+	// marker is an older agent's lock, which cannot promise that no candidate
+	// was ever given leave to open.
+	if !m.Lease && !legacyFirstOpeningForTests {
+		return refuse(textMarkerOldForm, key)
+	}
 	// A -u marker whose lease read free (R246): the old master is claimed,
 	// which the panel can never open, so no text here promises a panel
 	// opening or a new promote from its page.
@@ -254,12 +273,8 @@ func (d *Driver) firstOpeningCheck(st PeerState, selfUUID, key string, lastRead 
 		return refuse(pick(textBootChanged, textBootChangedLast), key)
 	}
 	// A new key is about to be used: the used-key list must still have room
-	// (AG2-4, before any claim). Only the -u form is a path to the claim; the
-	// 62-character form is checked as it was.
-	if m.Lease {
-		return d.capRefusal(st, lastRead, free)
-	}
-	return nil
+	// (AG2-4, before any claim).
+	return d.capRefusal(st, lastRead, free)
 }
 
 // leaseReadFree: m is a -u marker and st's read saw its lease free

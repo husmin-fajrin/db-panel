@@ -142,6 +142,9 @@ func (d *Driver) finishOpeningSteps(ctx context.Context, db *sql.DB, l PromoteLo
 	}
 	rerr := d.pins.removeLockFile()
 	removed = rerr == nil
+	if removed {
+		openCrashHook("after5")
+	}
 	s := d.leaseFor(l.Nonce)
 	switch {
 	case s == nil:

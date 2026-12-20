@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,9 +182,8 @@ func leftoverUMarker(t *testing.T, m *lockedMaster, mdb *sql.DB) {
 			t.Fatal(err)
 		}
 	})
-	// The agent's own writer refuses the -u form (it writes the 62-character
-	// one until the switch-on task), so the leftover is granted by hand, as
-	// an agent of the next step would have left it.
+	// The leftover is granted by hand, as an opened master whose dbp-nobody
+	// failed would have left it (the agent writes the same form).
 	name := mysql.LockMarkerNameU(strings.Repeat("ab", 16), "0a1b2c3d4e5f6071", boot)
 	ctx := context.Background()
 	conn, err := mdb.Conn(ctx)
@@ -218,16 +218,16 @@ func TestLockForPromotePreflightLeftoverUReplaced(t *testing.T) {
 		return m.r.d.RealMarkPromote(ctx, db, name)
 	}))
 	wantLockTaken(t, "lock over a leftover -u marker", m, mdb)
-	if len(names) < 2 || names[0] != mysql.NobodyMarker || len(names[1]) != 62 {
-		t.Errorf("marker writes = %q; want dbp-nobody first, then the 62-character lock marker", names)
+	if len(names) < 2 || names[0] != mysql.NobodyMarker || len(names[1]) != 64 || !strings.HasSuffix(names[1], "-u") {
+		t.Errorf("marker writes = %q; want dbp-nobody first, then the 64-character -u lock marker", names)
 	}
 	l, ok, err := m.r.d.Pins().ReadLock()
 	if err != nil || !ok {
 		t.Fatalf("ReadLock = %v, %v", ok, err)
 	}
 	mk, err := ownMarker(t, mdb)
-	if err != nil || mk.Kind != mysql.MarkerLock || mk.Lease || mk.Nonce != l.Nonce {
-		t.Errorf("marker after the lock = %+v, %v; want the lock's own 62-character marker", mk, err)
+	if err != nil || mk.Kind != mysql.MarkerLock || !mk.Lease || mk.Nonce != l.Nonce {
+		t.Errorf("marker after the lock = %+v, %v; want the lock's own -u marker", mk, err)
 	}
 	if n := markerCount(t, mdb); n != 1 {
 		t.Errorf("marker rows = %d, want 1", n)
@@ -405,6 +405,14 @@ func TestLeaseBeforeMarkerAndLockWrites(t *testing.T) {
 	if l.LeaseConn != log[lease].id || l.LeaseConn == 0 {
 		t.Errorf("LeaseConn = %d, the lease's session is %d", l.LeaseConn, log[lease].id)
 	}
+	// The lock file carries ClaimRule 1 when the lock statement leaves, and the
+	// marker granted before it is the -u form.
+	if l.ClaimRule != 1 {
+		t.Errorf("ClaimRule = %d at LockWrites, want 1", l.ClaimRule)
+	}
+	if !strings.Contains(log[grant].text, "-u`") {
+		t.Errorf("marker GRANT = %q, want the -u form", log[grant].text)
+	}
 	var boot int64
 	withDB(t, m.master, func(db *sql.DB) {
 		c, err := db.Conn(context.Background())
@@ -476,10 +484,68 @@ func TestLockFailureClosesLeaseLast(t *testing.T) {
 	}
 }
 
-// TestLockFileStillWithoutClaimRule: the lock this task takes is still the
-// old shape: the 62-character marker, a lock file with LeaseConn and no
-// ClaimRule, so the lease guard ignores it and the lease stays held, idle.
-func TestLockFileStillWithoutClaimRule(t *testing.T) {
+// TestLockFailureNobodyFailsKeepsLeaseUntilNobody (Task 14 carry, m6 with the
+// -u marker): LockWrites fails with both flags OFF, the lock file is removed,
+// but dbp-nobody cannot be written back over the -u marker: the lease stays
+// held (kept for nobody) instead of being closed, a round of the leftover-marker
+// guard writes nobody once it can, and only then is the lease released.
+func TestLockFailureNobodyFailsKeepsLeaseUntilNobody(t *testing.T) {
+	m := leaseMaster(t)
+	mdb := rootDB(t, m.master)
+	var failNobody atomic.Bool
+	failNobody.Store(true)
+	t.Cleanup(mysql.SetMarkPromote(func(ctx context.Context, db *sql.DB, name string) error {
+		if name == mysql.NobodyMarker && failNobody.Load() {
+			return errors.New("kunci backup dipegang dalam test")
+		}
+		return m.r.d.RealMarkPromote(ctx, db, name)
+	}))
+	t.Cleanup(mysql.SetFlagExec(func(e mysql.Execer) mysql.Execer {
+		return failExec{Execer: e, fail: "SET PERSIST super_read_only = ON", err: &gomysql.MySQLError{Number: 1205, Message: "Lock wait timeout exceeded"}}
+	}))
+	resp := m.lockResp()
+	if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, "Lock wait timeout exceeded") {
+		t.Fatalf("lock with a failing LockWrites = %+v", resp)
+	}
+	if got := pinFile(t, m.dir, mysql.LockFile); got != "" {
+		t.Errorf("lock file = %q, want none", got)
+	}
+	if mk, err := ownMarker(t, mdb); err != nil || mk.Kind != mysql.MarkerLock || !mk.Lease {
+		t.Errorf("marker = %+v, %v; want the -u marker still (nobody failed)", mk, err)
+	}
+	if n := leaseCount(t, mdb); n != 1 {
+		t.Fatalf("%d leases held after nobody failed, want the one lease kept", n)
+	}
+	if n, ok := m.r.d.LeaseKeptForNobody(); !ok || n == "" {
+		t.Errorf("lease kept for nobody = %q, %v; want it kept", n, ok)
+	}
+	// Nobody can be written now: the leftover-marker guard writes it, then
+	// releases the lease.
+	failNobody.Store(false)
+	t.Cleanup(mysql.SetFlagExec(func(e mysql.Execer) mysql.Execer { return e }))
+	deadline := time.Now().Add(2 * time.Minute)
+	for tick := time.Now().Add(time.Minute); time.Now().Before(deadline); tick = tick.Add(time.Minute) {
+		if err := m.r.d.GuardTick(context.Background(), tick); err != nil {
+			t.Logf("GuardTick: %v", err)
+		}
+		if leaseCount(t, mdb) == 0 {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	if n := leaseCount(t, mdb); n != 0 {
+		t.Errorf("%d leases held after nobody was written, want none", n)
+	}
+	if mk, err := ownMarker(t, mdb); err != nil || mk.Kind != mysql.MarkerNobody {
+		t.Errorf("marker = %+v, %v; want dbp-nobody", mk, err)
+	}
+}
+
+// TestLockWritesUMarkerAndClaimRule: the lock this version takes is under the
+// lease and the claim rule: the -u marker (64 characters), a lock file with
+// ClaimRule 1, the lease's connection id and start time, not Claimed; the
+// lease guard changes nothing while no claim is held and the lease stays held.
+func TestLockWritesUMarkerAndClaimRule(t *testing.T) {
 	m := leaseMaster(t)
 	mdb := rootDB(t, m.master)
 	wantLockTaken(t, "lock", m, mdb)
@@ -488,22 +554,28 @@ func TestLockFileStillWithoutClaimRule(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &keys); err != nil {
 		t.Fatal(err)
 	}
-	if v, ok := keys["claim_rule"]; ok {
-		t.Errorf("claim_rule = %s in the lock file, want no such field", v)
+	if v := string(keys["claim_rule"]); v != "1" {
+		t.Errorf("claim_rule = %q in the lock file, want 1: %s", v, raw)
 	}
 	for _, k := range []string{"lease_conn", "lease_start", "nonce", "boot"} {
 		if _, ok := keys[k]; !ok {
 			t.Errorf("lock file has no %q: %s", k, raw)
 		}
 	}
+	if _, ok := keys["claimed"]; ok {
+		t.Errorf("a new lock is already Claimed: %s", raw)
+	}
 	var n, length int
-	if err := mdb.QueryRow("SELECT COUNT(*), IFNULL(MAX(CHAR_LENGTH(Db)), 0) FROM mysql.db WHERE Db LIKE 'dbp-%'").Scan(&n, &length); err != nil || n != 1 || length != 62 {
-		t.Errorf("marker rows = %d, length %d, %v; want one of 62 characters", n, length, err)
+	if err := mdb.QueryRow("SELECT COUNT(*), IFNULL(MAX(CHAR_LENGTH(Db)), 0) FROM mysql.db WHERE Db LIKE 'dbp-%'").Scan(&n, &length); err != nil || n != 1 || length != 64 {
+		t.Errorf("marker rows = %d, length %d, %v; want one of 64 characters", n, length, err)
 	}
-	if claimed, _ := m.r.d.LockClaimed(); claimed != nil {
-		t.Errorf("LockClaimed = %v, want nil (no ClaimRule)", *claimed)
+	if mk, err := ownMarker(t, mdb); err != nil || mk.Kind != mysql.MarkerLock || !mk.Lease {
+		t.Errorf("marker = %+v, %v; want a -u lock marker", mk, err)
 	}
-	// The lease guard ignores the file: a round changes nothing.
+	if claimed, _ := m.r.d.LockClaimed(); claimed == nil || *claimed {
+		t.Errorf("LockClaimed = %v, want false (ClaimRule 1, not claimed)", claimed)
+	}
+	// With no claim held a lease guard round changes nothing.
 	before := pinFile(t, m.dir, mysql.LockFile)
 	if err := m.r.d.LeaseTick(context.Background()); err != nil {
 		t.Fatal(err)
@@ -512,7 +584,7 @@ func TestLockFileStillWithoutClaimRule(t *testing.T) {
 		t.Errorf("a lease guard round changed the lock file:\n%s\n%s", before, after)
 	}
 	if c := leaseCount(t, mdb); c != 1 {
-		t.Errorf("leases held = %d, want the one idle lease", c)
+		t.Errorf("leases held = %d, want the one lease", c)
 	}
 }
 

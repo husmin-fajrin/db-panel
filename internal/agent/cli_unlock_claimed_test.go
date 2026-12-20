@@ -1424,9 +1424,11 @@ func TestUnlockOpenFirstPathsStrictOrder(t *testing.T) {
 					t.Errorf("the lock file stands")
 				}
 				if c.kind == "unreadable" {
-					p404 := wantP404Text(testCandUUID, wantP404LeaseLost, "tidak ada (berkas kunci tidak bisa dibaca)", "tidak ada")
-					if !strings.Contains(out+errOut, p404) {
-						t.Errorf("P404 missing: %q %q", out, errOut)
+					// The cause "sesi sewa terputus" is not known true with a lock
+					// file that cannot be read (the agent may hold the lease), and
+					// the spec has no doubt cause: no P404, P82 is asked first.
+					if strings.Contains(out+errOut, "Kandidat promote dengan server_uuid") {
+						t.Errorf("P404 printed over an unreadable lock file: %q %q", out, errOut)
 					}
 					if !yes && !strings.Contains(out, "Kunci promosi di server ini tidak bisa dibaca") {
 						t.Errorf("P82 is not asked: %q", out)

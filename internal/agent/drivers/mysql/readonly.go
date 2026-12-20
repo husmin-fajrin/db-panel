@@ -53,10 +53,13 @@ func OpenWrites(ctx context.Context, conn *sql.Conn, admin *adminSession, wait t
 	// first (point 3d).
 	endLeftLockStatements(ctx, conn, admin)
 	ex := flagExec(conn)
-	for _, s := range []struct {
+	for i, s := range []struct {
 		q    string
 		name string
 	}{{openSuperStmt, "super_read_only"}, {openROStmt, "read_only"}} {
+		if i == 1 {
+			openCrashHook("mid2")
+		}
 		if err := boundedExecOn(ctx, ex, conn, admin, s.q, wait, flagSettle(admin, s.name, false)); err != nil {
 			return fmt.Errorf("buka kunci master (%s): %w", s.q, err)
 		}

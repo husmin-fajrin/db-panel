@@ -276,6 +276,7 @@ func promotedMaster(t *testing.T, followBack bool) *promoteRig {
 	logged(t, r.replica, "replica: SetReadOnly(true)")
 	waitBinlogDump(t, r.mdb)
 	mr := newPinRig(t, r.master.Host(), pinDir(t, "master", ""))
+	startLeaseGuard(t, mr.d)
 	lock := decode[proto.LockForPromoteResult](t, mr.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{
 		Candidate: proto.PeerCred{Host: "127.0.0.1", Port: r.replica.Port, User: "dbpanel_repl", Password: replPassword}, TimeoutSec: 600}))
 	p := r.params(proto.PromotePlanned)
@@ -394,10 +395,13 @@ func TestReadOnlyAcrossRestart(t *testing.T) {
 			logged(t, inst, "agent lock-master")
 			return restarted(t, inst)
 		}},
+		// The lock stands across a restart of MySQL only as a lock: the lease
+		// died with it, so this master no longer opens itself for it (spec 6.3,
+		// "Harga yang jujur"; TestOpenPathLeaseConnDroppedNoOpen). The opening
+		// is measured with the lease alive, then the restart.
 		{name: "jenis1-buka/unlockPromote", want: bothOff, run: func(t *testing.T) flagState {
 			m := newLockedMaster(t)
 			m.lock(t)
-			restarted(t, m.master)
 			m.unlock(t)
 			return restarted(t, m.master)
 		}},
@@ -413,10 +417,14 @@ func TestReadOnlyAcrossRestart(t *testing.T) {
 		{name: "jenis2-kunci", want: bothOn, run: func(t *testing.T) flagState {
 			return lockPromoted(t, promotedMaster(t, true))
 		}},
+		// As jenis1-buka: opened with the lease alive (a restart of MySQL while
+		// locked ends the lease and the master then opens only by root's
+		// unlock-master, or by the candidate), then restarted.
 		{name: "jenis2-buka", want: bothOff,
 			run: func(t *testing.T) flagState {
 				r := promotedMaster(t, true)
-				lockPromoted(t, r)
+				decode[proto.LockForPromoteResult](t, r.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{Candidate: oldMasterCred(r), TimeoutSec: 600}))
+				logged(t, r.replica, "mysql.lockForPromote")
 				if resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: oldMasterCred(r)}); !resp.OK {
 					t.Fatalf("mysql.unlockPromote = %+v", resp.Error)
 				}
