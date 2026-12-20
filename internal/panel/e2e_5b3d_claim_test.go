@@ -422,44 +422,29 @@ func TestE2EAbortAfterClaimHasExits(t *testing.T) {
 		}
 		exit(t, e, id, job)
 	}
-	// Ulangi after a failure at the last check: the failed attempt's restore
-	// spent the lock's key (its record was cleared), so the candidate refuses
-	// the same lock again with P443 (the first-opening rule's P319 worded for a
-	// lease that reads free); nothing changes and no text of it promises the
-	// panel's opening of M or a new promote from the master's page (R246). The
-	// exit that works there is root's unlock-master.
-	t.Run("Ulangi shows P443 and no promise of a panel opening", func(t *testing.T) {
+	// Ulangi after a failure at the last check (R266): the failed attempt sent no
+	// opening statement, so its restore cleared the promote record but left the
+	// lock's key off the used list, and the same lock (claimed, the lease free)
+	// is accepted again: the promote finishes. A takes over and M stays locked.
+	t.Run("Ulangi finishes the promote", func(t *testing.T) {
 		run(t, func(t *testing.T, e *e2ePromoteTopology, id string, job store.Job) {
 			if status, body := e.pressUlangi(t, job); status != http.StatusSeeOther {
 				t.Fatalf("Ulangi dari tahap ini = %d:\n%s", status, pageText(body))
 			}
 			job = waitJob(t, e.p, id, e2ePromoteTimeout, nil)
-			if job.Status != store.JobFailed {
+			if job.Status != store.JobSucceeded {
 				t.Fatalf("Ulangi after the failure ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, id))
 			}
-			log := jobLogText(t, e.p, id)
-			if want := fmt.Sprintf(text5b3cP443, e.master.addr()); !strings.Contains(log, want) {
-				t.Errorf("the job log after Ulangi has no P443:\n%s\nwant it to hold\n%s", log, want)
-			}
-			for _, bad := range []string{"dari halaman masternya", "panel membuka kuncinya", "tekan \"Buka kunci promote\" ", "jalankan promote terencana lagi"} {
-				if strings.Contains(job.Error, bad) {
-					t.Errorf("the refusal after Ulangi promises %q:\n%s", bad, job.Error)
-				}
-			}
+			e.wantOneWritable(t, e.ra.name)
 			for _, v := range []string{"super_read_only", "read_only"} {
 				if got := globalVar(t, e.master.db, v); got != "ON" {
-					t.Errorf("%s on M after Ulangi = %s, want ON", v, got)
+					t.Errorf("%s on M after A took over = %s, want ON", v, got)
 				}
 			}
-			if ro, sro := flagsOf(t, e.ra.db); ro != "ON" || sro != "ON" {
-				t.Errorf("A reads %s, %s after the refused Ulangi; want ON, ON", ro, sro)
-			}
-			// The exit the texts name works.
-			runCLI(t, e.master, 0, "unlock-master", "--ya")
-			wantMasterOpen(t, e.master.name, e.master.db)
-			e.wantOneWritable(t, e.master.name)
 		})
 	})
+	// The exit of a failure that Ulangi cannot undo: root's unlock-master. It is
+	// also the way out when Ulangi is not wanted.
 	t.Run("unlock-master opens M, A stays a replica", func(t *testing.T) {
 		run(t, func(t *testing.T, e *e2ePromoteTopology, id string, job store.Job) {
 			out := runCLI(t, e.master, 0, "unlock-master", "--ya")

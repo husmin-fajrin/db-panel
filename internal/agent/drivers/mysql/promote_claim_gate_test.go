@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -772,5 +773,257 @@ func TestNoOpenBeforeStartSettle(t *testing.T) {
 	want := fmt.Sprintf(wantP400Fmt, lgUUID, "agent menyala ulang pada "+ogAt)
 	if !strings.Contains(logs.String(), strings.ReplaceAll(want, `"`, `\"`)) {
 		t.Errorf("log does not hold P400 for the restart:\n%s", logs.String())
+	}
+}
+
+// ---- a lock file with OpenDone never meets the gate (fix round 1, I-1) ----
+
+// openDoneLock marks the lock as opened by this path: OpenedAt and OpenDone.
+func openDoneLock(l *mysql.PromoteLock) {
+	l.OpenedAt, l.OpenDone = lgNow.Add(-time.Minute), lgNow.Add(-time.Minute)
+}
+
+// wantAlreadyOpenedFinished checks what the paths do with an OpenDone file: no
+// opening statement, no Claimed, no new OpenedAt, nobody written without a lift
+// and the file removed.
+func (r *ogRig) wantAlreadyOpenedFinished(resp proto.Response) {
+	r.t.Helper()
+	if !resp.OK {
+		r.t.Fatalf("answer = %+v, want done: the file says M is opened", resp)
+	}
+	r.wantNothingOpened("OpenDone file")
+	if got := r.fileState(); got != "none" {
+		r.t.Errorf("lock file = %s, want removed", got)
+	}
+	wantSteps(r.t, r.events(), "marker dbp-nobody noLift=true file=file+OpenedAt+OpenDone")
+	for _, e := range r.events() {
+		if strings.Contains(e, "Claimed") {
+			r.t.Errorf("Claimed was written on an opened master: %s", e)
+		}
+	}
+	if r.leaseHeld() {
+		r.t.Error("the lease is still held after the opening was finished")
+	}
+}
+
+// TestOpenDoneFileNoLeaseNeverMeetsGate: the agent restarted after OpenDone (no
+// lease): unlockPromote and setReadOnly{off} finish steps 4 to 6 only. Without
+// the fix both answered P400 "tetap terkunci" with the flags OFF and wrote
+// Claimed.
+func TestOpenDoneFileNoLeaseNeverMeetsGate(t *testing.T) {
+	for _, path := range []string{"unlockPromote", "setReadOnly"} {
+		t.Run(path, func(t *testing.T) {
+			r := newOGRig(t)
+			r.lockFor(openDoneLock)
+			r.d.DropLease()
+			r.f.ro, r.f.sro = false, false
+			var resp proto.Response
+			if path == "unlockPromote" {
+				resp = r.unlock()
+			} else {
+				resp = r.setRO()
+			}
+			r.wantAlreadyOpenedFinished(resp)
+		})
+	}
+}
+
+// TestOpenDoneFileLeaseHeldNoSecondOpening: the lease is held and the removal
+// fails: pressing the button again sends no OpenWrites, writes no new OpenedAt
+// (P423 would say "nothing changed" of a writable master) and says the file
+// could not be removed.
+func TestOpenDoneFileLeaseHeldNoSecondOpening(t *testing.T) {
+	for _, path := range []string{"unlockPromote", "setReadOnly"} {
+		t.Run(path, func(t *testing.T) {
+			r := newOGRig(t)
+			l := r.lockFor(openDoneLock)
+			r.f.ro, r.f.sro = false, false
+			// A write of the lock file would fail like a full disk: a new
+			// OpenedAt would answer P423.
+			t.Cleanup(mysql.SetLockFileHooks(func(openedAt, _ bool) error { return errors.New("disk penuh dalam test") },
+				func() error { return errors.New("sistem berkas baca-saja dalam test") }))
+			var resp proto.Response
+			if path == "unlockPromote" {
+				resp = r.unlock()
+			} else {
+				resp = r.setRO()
+			}
+			got := errText(resp)
+			if resp.OK || !strings.Contains(got, "kunci promosi gagal dihapus") || strings.Contains(got, "tidak ada yang diubah") ||
+				strings.Contains(got, "tetap terkunci") {
+				t.Errorf("answer = %+v, want the removal failure and no P423/P400", resp)
+			}
+			r.wantNothingOpened("OpenDone file, lease held")
+			cur, ok := r.lock()
+			if !ok || !cur.OpenedAt.Equal(l.OpenedAt) || !cur.OpenDone.Equal(l.OpenDone) || cur.Claimed {
+				t.Errorf("lock = %+v, want OpenedAt/OpenDone as they were and not Claimed", cur)
+			}
+		})
+	}
+}
+
+// ---- the deadline guard promises no self-opening it will not do (I-2) ----
+
+// guardKeptReasons ticks the guard of a lock that the gate always refuses
+// (mut: Claimed, or no ClaimRule) over several rounds with the candidate read as
+// cand and one listed replica read as listed, and returns the reasons of the
+// kept events.
+func guardKeptReasons(t *testing.T, mut func(*mysql.PromoteLock), cand, listed mysql.PeerState) []string {
+	t.Helper()
+	r := newOGRig(t)
+	ev := &eventLog{}
+	r.d.Events = ev
+	ev.flush = r.d.FlushEvents
+	r.lockFor(func(l *mysql.PromoteLock) {
+		l.Readable = []string{"10.9.9.7:3306"}
+		mut(l)
+	})
+	r.cand = cand
+	t.Cleanup(mysql.SetReadPeer(func(_ context.Context, c proto.PeerCred, _ time.Duration) mysql.PeerState {
+		if c.Host == "10.9.9.7" {
+			return listed
+		}
+		return r.cand
+	}))
+	for i := range 4 {
+		if err := r.d.GuardTick(context.Background(), lgNow.Add(time.Duration(i)*2*time.Minute)); err != nil {
+			t.Fatalf("GuardTick: %v", err)
+		}
+	}
+	r.wantNothingOpened("deadline guard")
+	var reasons []string
+	for _, e := range ev.all() {
+		var p proto.LockExpiredEvent
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Action == "kept" {
+			reasons = append(reasons, p.Reason)
+		}
+	}
+	return reasons
+}
+
+// TestGuardKeptReasonsNeverPromiseSelfOpeningWhenGateRefuses: a promote failed
+// after the claim (Claimed), or the lock is of the old agent (no ClaimRule): the
+// deadline is past and the candidate or a listed replica is locked for
+// applications only. The kept reasons end with P400 / P401, never with
+// "membuka kuncinya sendiri".
+func TestGuardKeptReasonsNeverPromiseSelfOpeningWhenGateRefuses(t *testing.T) {
+	appsLocked := mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: false, ServerUUID: lgUUID, GTIDExecuted: lgUUID + ":1-9"}
+	roOnly := mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, ServerUUID: lgUUID, GTIDExecuted: lgUUID + ":1-3"}
+	claimed := func(l *mysql.PromoteLock) {
+		l.Claimed, l.ClaimedAt, l.ClaimCause, l.ClaimHolder = true, lgNow, "diklaim", "9 dbpanel_repl@10.9.9.9"
+	}
+	cases := []struct {
+		name         string
+		mut          func(*mysql.PromoteLock)
+		cand, listed mysql.PeerState
+		tail         string
+	}{
+		{"claimed, candidate locked for apps only", claimed, appsLocked, roOnly,
+			fmt.Sprintf(wantP400Fmt, lgUUID, "diklaim sambungan 9 dbpanel_repl@10.9.9.9 pada "+ogAt)},
+		{"claimed, listed replica locked for apps only", claimed, roOnly, appsLocked,
+			fmt.Sprintf(wantP400Fmt, lgUUID, "diklaim sambungan 9 dbpanel_repl@10.9.9.9 pada "+ogAt)},
+		{"old agent lock, candidate locked for apps only", func(l *mysql.PromoteLock) { l.ClaimRule = 0 }, appsLocked, roOnly,
+			fmt.Sprintf(wantP401Fmt, guardCandidateKey)},
+		{"old agent lock, listed replica locked for apps only", func(l *mysql.PromoteLock) { l.ClaimRule = 0 }, roOnly, appsLocked,
+			fmt.Sprintf(wantP401Fmt, guardCandidateKey)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			reasons := guardKeptReasons(t, c.mut, c.cand, c.listed)
+			if len(reasons) == 0 {
+				t.Fatal("no kept event")
+			}
+			for _, rs := range reasons {
+				if strings.Contains(rs, "membuka kuncinya sendiri") || strings.Contains(rs, "sesudah itu master ini") {
+					t.Errorf("reason promises a self-opening the gate will refuse:\n%s", rs)
+				}
+				if !strings.HasSuffix(rs, "; "+c.tail) {
+					t.Errorf("reason does not end with the gate's text:\n%s\nwant suffix: %s", rs, c.tail)
+				}
+			}
+		})
+	}
+}
+
+// ---- P460 (R267): the guard locks M again for an OpenedAt file ----
+
+// TestGuardLocksOpenedAtFileWhenFileWritesFail: P460's promise "ia mengunci master
+// ini lagi dalam beberapa detik" is true: a file with OpenedAt and no OpenDone,
+// M writable, and every write of the lock file failing (full disk): the next
+// guard round locks M all the same, with the lease held and with it gone.
+func TestGuardLocksOpenedAtFileWhenFileWritesFail(t *testing.T) {
+	for _, withLease := range []bool{true, false} {
+		name := "lease held"
+		if !withLease {
+			name = "agent restarted, no lease"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newOGRig(t)
+			r.lockFor(func(l *mysql.PromoteLock) { l.OpenedAt = lgNow.Add(-time.Minute) })
+			if !withLease {
+				r.d.DropLease()
+			}
+			r.f.ro, r.f.sro = false, false
+			t.Cleanup(mysql.SetLockFileHooks(func(_, _ bool) error { return errors.New("disk penuh dalam test") }, nil))
+			// Before the deadline: only the lock itself is put back.
+			if err := r.d.GuardTick(context.Background(), lgNow.Add(-2*time.Hour)); err != nil {
+				t.Fatalf("GuardTick: %v", err)
+			}
+			locked := 0
+			for _, l := range r.f.stmts() {
+				if strings.HasSuffix(l, "SET PERSIST super_read_only = ON") || strings.HasSuffix(l, "SET PERSIST read_only = ON") {
+					locked++
+				}
+			}
+			if locked != 2 {
+				t.Errorf("%d lock statements, want 2: %q", locked, r.f.stmts())
+			}
+			r.wantNothingOpened("guard round")
+		})
+	}
+}
+
+// wantP460Head and wantP460Mid are P460 (R267) around its two causes, verbatim.
+const (
+	wantP460Head = `kunci promote dibuka, tetapi berkas kunci di server ini tidak bisa diubah atau dihapus (`
+	wantP460Mid  = `) dan master ini tidak bisa dikunci lagi (`
+	wantP460Tail = `): master ini sekarang bisa ditulis, dan pembukaan ini tidak tercatat. Selama agent di server ini berjalan, ia mengunci master ini lagi dalam beberapa detik. Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu ulangi langkah ini. Bila master ini masih bisa ditulis sesudah satu menit, kunci sebagai root MySQL di server ini: SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;`
+)
+
+// TestOpenDoneRemoveAndRelockFailP460: OpenDone, the removal and the path's own
+// LockWrites all fail: the answer is P460 (M is writable, the guard locks it
+// again), never P424 ("terkunci seperti sebelumnya").
+func TestOpenDoneRemoveAndRelockFailP460(t *testing.T) {
+	r := newOGRig(t)
+	r.lockFor(nil)
+	t.Cleanup(mysql.SetLockFileHooks(func(_, openDone bool) error {
+		if openDone {
+			return errors.New("disk penuh dalam test")
+		}
+		return nil
+	}, func() error { return errors.New("sistem berkas baca-saja dalam test") }))
+	r.f.mu.Lock()
+	r.f.execHook = func(_ int64, q string) error {
+		if q == "SET PERSIST super_read_only = ON" || q == "SET PERSIST read_only = ON" {
+			return errors.New("MySQL menolak dalam test")
+		}
+		return nil
+	}
+	r.f.mu.Unlock()
+	resp := r.unlock()
+	got := errText(resp)
+	if resp.OK || !strings.HasPrefix(got, wantP460Head) || !strings.HasSuffix(got, wantP460Tail) ||
+		!strings.Contains(got, wantP460Mid) || !strings.Contains(got, "disk penuh dalam test") ||
+		!strings.Contains(got, "MySQL menolak dalam test") {
+		t.Errorf("answer = %+v, want P460 with both causes", resp)
+	}
+	if strings.Contains(got, "terkunci seperti sebelumnya") {
+		t.Error("the answer says M is locked")
+	}
+	if !r.leaseHeld() {
+		t.Error("the lease was released")
 	}
 }

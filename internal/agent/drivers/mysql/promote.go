@@ -1387,6 +1387,8 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 	running := rs.IORunning == "Yes" || rs.IORunning == "Connecting" || rs.SQLRunning == "Yes"
 	trusted := pre != nil || (running && !earlier && !heldBefore && merr == nil)
 	opening, wroteMarker := false, false
+	// oc is the claim on the old master, set once the run has taken it.
+	var oc *openingClaim
 
 	// From here replication is changed: a failure removes the marker and
 	// starts replication again. heldCause is what the job log gives as the
@@ -1434,7 +1436,11 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		cleared := true
 		// clearHeld also drops a hold kept only in memory (review M1): the
 		// guard would write it back and stop the replication started below.
-		if err := d.clearHeld("promote"); err != nil {
+		// R266: an attempt that claimed the old master (oc) and sent no
+		// opening statement leaves its key unspent, so that Ulangi finishes;
+		// an opening statement that was sent, or whose outcome is unknown
+		// (opening), spends it as it always did.
+		if err := d.clearHeldKey("promote", oc == nil || opening); err != nil {
 			j.Logf("error", "%v", err)
 			cause = fmt.Errorf("%w; catatan promote juga gagal dihapus (%v)", cause, err)
 			cleared = false
@@ -1470,7 +1476,6 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 	// The key of the lock marker the last read passed goes into the promote
 	// record ("" in an emergency, which reads no marker).
 	nonce := ""
-	var oc *openingClaim
 	if planned {
 		var last *lastRead
 		if nonce, last, err = d.recheckOldSource(j, db, p, lockBy, firstMarker); err != nil {

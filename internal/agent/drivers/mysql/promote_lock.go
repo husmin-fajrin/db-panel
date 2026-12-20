@@ -1160,7 +1160,25 @@ const (
 		"di server ini dengan: %s"
 	textListedWritableGuardTail  = "; sesudah itu master ini membuka kuncinya sendiri pada pemeriksaan berikutnya (tiap menit)"
 	textListedWritableUnlockTail = `; sesudah itu tekan "Buka kunci promote" lagi`
+	// textListedAppsGuardTail ends the guard's reason for listed replicas locked
+	// for applications only.
+	textListedAppsGuardTail = "; sesudah itu master ini membuka kuncinya sendiri pada pemeriksaan berikutnya (tiap menit)"
 )
+
+// guardTail is the tail of a kept lock's reason that says what the master does
+// next: selfOpening when the claim gate would let it open itself, and otherwise
+// the gate's own text (P401 for a lock of an older agent, P400 for a Claimed
+// lock), because every round of the guard ends in that refusal and no sentence
+// may promise an opening that will not happen.
+func guardTail(l PromoteLock, selfOpening string) string {
+	switch {
+	case l.ClaimRule != 1:
+		return "; " + textOldAgentLock(l.Candidate)
+	case l.Claimed:
+		return "; " + textLeaseGone(l.CandidateUUID, claimWhy(l))
+	}
+	return selfOpening
+}
 
 // listedWritableNoOwnText fills textListedWritableNoOwn: hosts (host:port, as
 // read; at most n named) are listed replicas read writable while this server
@@ -1454,7 +1472,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		// Neither promoted nor proved a replica: the master is not opened
 		// on it; the grace starts over once it reads read-only.
 		g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck)
-		d.keepLock(now, key, candidateAppsLockedText(key, peerKey(dialAt(*g.cred, addr)))+keptAppsLockedTail)
+		d.keepLock(now, key, candidateAppsLockedText(key, peerKey(dialAt(*g.cred, addr)))+guardTail(l, keptAppsLockedTail))
 	case guardGraceStart:
 		// Read-only: still a replica. Read again after the grace.
 		g.graceAt, g.nextRead = now, now.Add(lockGrace)
@@ -1492,7 +1510,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 			g.nextRead = now.Add(lockRecheck)
 			d.warnLimited("promote lock expired but a listed replica is writable and this server holds no transactions of its own; lock kept",
 				"candidate", key, "hosts", noOwn)
-			d.keepLock(now, key, listedWritableNoOwnText(noOwn, maxReasonHosts, "dipertahankan")+textListedWritableGuardTail)
+			d.keepLock(now, key, listedWritableNoOwnText(noOwn, maxReasonHosts, "dipertahankan")+guardTail(l, textListedWritableGuardTail))
 			return nil
 		case len(appsLocked) > 0:
 			// The candidate read read-only at both reads: the grace stays,
@@ -1503,8 +1521,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 			g.nextRead = now.Add(lockRecheck)
 			d.warnLimited("promote lock expired but a listed replica is locked for applications only; lock kept",
 				"candidate", key, "hosts", appsLocked)
-			d.keepLock(now, key, listedAppsLockedText(appsLocked, maxReasonHosts)+
-				"; sesudah itu master ini membuka kuncinya sendiri pada pemeriksaan berikutnya (tiap menit)")
+			d.keepLock(now, key, listedAppsLockedText(appsLocked, maxReasonHosts)+guardTail(l, textListedAppsGuardTail))
 			return nil
 		}
 		// Every listed replica read read-only (or writable without this
@@ -1641,15 +1658,14 @@ func (d *Driver) guardOpenResult(ctx context.Context, db *sql.DB, l PromoteLock,
 			g.nextRead = now.Add(lockRecheck)
 			d.warnLimited("promote lock expired but a listed replica is writable and this server holds no transactions of its own; lock kept",
 				"candidate", key, "hosts", lk.NoOwn)
-			d.keepLock(now, key, listedWritableNoOwnText(lk.NoOwn, maxReasonHosts, "dipertahankan")+textListedWritableGuardTail)
+			d.keepLock(now, key, listedWritableNoOwnText(lk.NoOwn, maxReasonHosts, "dipertahankan")+guardTail(l, textListedWritableGuardTail))
 		default:
 			// The candidate read read-only at the reads: the grace stays,
 			// as at the reads before.
 			g.nextRead = now.Add(lockRecheck)
 			d.warnLimited("promote lock expired but a listed replica is locked for applications only; lock kept",
 				"candidate", key, "hosts", lk.AppsLocked)
-			d.keepLock(now, key, listedAppsLockedText(lk.AppsLocked, maxReasonHosts)+
-				"; sesudah itu master ini membuka kuncinya sendiri pada pemeriksaan berikutnya (tiap menit)")
+			d.keepLock(now, key, listedAppsLockedText(lk.AppsLocked, maxReasonHosts)+guardTail(l, textListedAppsGuardTail))
 		}
 		return nil
 	}

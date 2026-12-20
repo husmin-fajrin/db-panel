@@ -1266,6 +1266,29 @@ func TestUnlockCLIOpenDoneAndRemoveFailP424(t *testing.T) {
 	}
 }
 
+// TestUnlockCLIOpenDoneRemoveAndRelockFailP460: OpenDone, the removal and the
+// command's own LockWrites all fail: P460 (R267), exit 1, with both causes.
+func TestUnlockCLIOpenDoneRemoveAndRelockFailP460(t *testing.T) {
+	l := claimRuleLock()
+	r := newUnlockRig(t, "master", l)
+	r.fs.lockErr = errors.New("MySQL menolak (test)")
+	restore := mysql.SetLockFileHooks(func(openedAt, openDone bool) error {
+		if openDone {
+			return errors.New("disk penuh (test)")
+		}
+		return nil
+	}, func() error { return errors.New("sistem berkas baca-saja (test)") })
+	defer restore()
+	code, out, errOut := r.run("ya\n")
+	want := "kunci promote dibuka, tetapi berkas kunci di server ini tidak bisa diubah atau dihapus (disk penuh (test)\nsistem berkas baca-saja (test)) dan master ini tidak bisa dikunci lagi (MySQL menolak (test)): " +
+		"master ini sekarang bisa ditulis, dan pembukaan ini tidak tercatat. Selama agent di server ini berjalan, ia mengunci master ini lagi dalam beberapa detik. " +
+		"Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu ulangi langkah ini. " +
+		"Bila master ini masih bisa ditulis sesudah satu menit, kunci sebagai root MySQL di server ini: SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;\n"
+	if code != 1 || out != askC9(l) || errOut != want {
+		t.Errorf("code %d, stdout %q, stderr %q\nwant 1 and %q", code, out, errOut, want)
+	}
+}
+
 // ---- no lock file (Mn-d, I2) ----
 
 // TestUnlockYaRefusesP418a (I2): a leftover -u marker with no lock file:
@@ -1412,6 +1435,10 @@ func TestUnlockOpenFirstPathsStrictOrder(t *testing.T) {
 				if yes {
 					input, args = "", []string{"--ya"}
 				}
+				var lerr error
+				if c.kind == "unreadable" {
+					lerr = r.lockErr(t)
+				}
 				code, out, errOut := r.run(input, args...)
 				if code != 0 {
 					t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
@@ -1424,17 +1451,84 @@ func TestUnlockOpenFirstPathsStrictOrder(t *testing.T) {
 					t.Errorf("the lock file stands")
 				}
 				if c.kind == "unreadable" {
-					// The cause "sesi sewa terputus" is not known true with a lock
-					// file that cannot be read (the agent may hold the lease), and
-					// the spec has no doubt cause: no P404, P82 is asked first.
-					if strings.Contains(out+errOut, "Kandidat promote dengan server_uuid") {
-						t.Errorf("P404 printed over an unreadable lock file: %q %q", out, errOut)
+					// P404 first, with the doubt as its cause (R268), then P82.
+					w := out
+					if yes {
+						w = errOut
+					}
+					cause := fmt.Sprintf(wantP404Unreadable, lerr)
+					if !strings.Contains(w, "Kandidat promote dengan server_uuid "+testCandUUID+" mungkin sudah membuka tulis ("+cause+")") {
+						t.Errorf("P404 with the unreadable cause is not printed: %q %q", out, errOut)
+					}
+					if strings.Contains(out+errOut, causeLeaseLostText) {
+						t.Errorf("the lease-lost cause was printed over an unreadable lock file: %q %q", out, errOut)
+					}
+					if !yes && strings.Index(out, "Kandidat promote") > strings.Index(out, "Kunci promosi di server ini tidak bisa dibaca") {
+						t.Errorf("P82 comes before P404: %q", out)
 					}
 					if !yes && !strings.Contains(out, "Kunci promosi di server ini tidak bisa dibaca") {
 						t.Errorf("P82 is not asked: %q", out)
 					}
 				} else if strings.Contains(out+errOut, "Kandidat promote dengan server_uuid") {
 					t.Errorf("P404 printed under a lock-master lock: %q %q", out, errOut)
+				}
+			})
+		}
+	}
+}
+
+// lockErr is why the rig's lock file cannot be read.
+func (r *unlockRig) lockErr(t *testing.T) error {
+	t.Helper()
+	_, _, err := r.p.ReadLock()
+	if err == nil {
+		t.Fatal("the lock file reads")
+	}
+	return err
+}
+
+// TestUnlockUnreadableLockP404P461 (R268): an unreadable lock file prints P404 with
+// the doubt as its cause when the marker names a candidate (the -u form or the
+// 62-character form), P461 when it names none (no marker, or one that cannot be
+// read), then asks P82 (or goes on with --ya); the 62-character form keeps the
+// old flow after that.
+func TestUnlockUnreadableLockP404P461(t *testing.T) {
+	cases := []struct {
+		name   string
+		marker markerState
+		p404   bool
+	}{
+		{"-u marker", markerState{Leftover: true, UUID: testCandUUID}, true},
+		{"62-character marker", markerState{UUID: testCandUUID}, true},
+		{"no marker", markerState{}, false},
+		{"marker unreadable", markerState{Err: errors.New("dua tanda")}, false},
+	}
+	for _, c := range cases {
+		for _, yes := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/ya=%v", c.name, yes), func(t *testing.T) {
+				r := markerPathRig(t, "master", "unreadable")
+				r.fs.marker = c.marker
+				input, args := "tidak\n", []string(nil)
+				if yes {
+					input, args = "", []string{"--ya"}
+				}
+				lerr := r.lockErr(t)
+				_, out, errOut := r.run(input, args...)
+				w := out
+				if yes {
+					w = errOut
+				}
+				p404 := "Kandidat promote dengan server_uuid " + testCandUUID + " mungkin sudah membuka tulis (" + fmt.Sprintf(wantP404Unreadable, lerr) + ")"
+				p461 := fmt.Sprintf(wantP461, lerr)
+				if c.p404 {
+					if !strings.Contains(w, p404) || strings.Contains(out+errOut, p461) {
+						t.Errorf("want P404 with the unreadable cause and no P461: %q %q", out, errOut)
+					}
+				} else if !strings.Contains(w, p461) || strings.Contains(out+errOut, "Kandidat promote dengan server_uuid") {
+					t.Errorf("want P461 and no P404: %q %q", out, errOut)
+				}
+				if !yes && !strings.Contains(out, "Kunci promosi di server ini tidak bisa dibaca") {
+					t.Errorf("P82 is not asked after it: %q", out)
 				}
 			})
 		}
@@ -1487,8 +1581,14 @@ func TestUnlockOpenFirstPathsHonestMarkerAsToday(t *testing.T) {
 		var out, errOut bytes.Buffer
 		l, _, lerr := r.p.ReadLock()
 		_, handled := unlockMarkerGuard(r.p, "master", kind, l, lerr, false, bufio.NewReader(strings.NewReader("")), &out, &errOut)
-		if handled || out.Len() != 0 || errOut.Len() != 0 {
-			t.Errorf("%s: handled %v, stdout %q, stderr %q", kind, handled, out.String(), errOut.String())
+		// An unreadable lock file prints P461 first (R268: the marker names no
+		// candidate); the old flow (P82) follows it.
+		wantOut := ""
+		if kind == "unreadable" {
+			wantOut = fmt.Sprintf(wantP461, lerr) + "\n"
+		}
+		if handled || out.String() != wantOut || errOut.Len() != 0 {
+			t.Errorf("%s: handled %v, stdout %q, stderr %q; want stdout %q", kind, handled, out.String(), errOut.String(), wantOut)
 		}
 		for _, call := range r.fs.calls {
 			if call != "Marker" {

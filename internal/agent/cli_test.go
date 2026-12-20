@@ -2664,8 +2664,10 @@ func TestUnlockMasterAsksWhenLockFileUnreadable(t *testing.T) {
 	for _, input := range []string{"", "\n", "tidak\n", "y\n"} {
 		dir, _, cause := broken()
 		code, out, errOut := runSetRole(input, "unlock-master", "--dir", dir)
-		if want := fmt.Sprintf(unlockUnreadableP82, cause) + unlockCancelledP3 + "\n"; code != 1 || out != want || errOut != "" {
-			t.Errorf("answer %q: code %d, stdout %q, stderr %q; want 1, P82 then P3", input, code, out, errOut)
+		// The marker names no candidate (this server has no dbpanel_repl): P461
+		// first (R268), then the question.
+		if want := fmt.Sprintf(wantP461, cause) + "\n" + fmt.Sprintf(unlockUnreadableP82, cause) + unlockCancelledP3 + "\n"; code != 1 || out != want || errOut != "" {
+			t.Errorf("answer %q: code %d, stdout %q, stderr %q; want 1, P461, P82 then P3", input, code, out, errOut)
 		}
 		if ro, sro := f.flags(); ro != "1" || sro != "1" {
 			t.Errorf("answer %q: read_only %s, super_read_only %s; want 1, 1", input, ro, sro)
@@ -2677,8 +2679,8 @@ func TestUnlockMasterAsksWhenLockFileUnreadable(t *testing.T) {
 
 	dir, p, cause := broken()
 	code, out, errOut := runSetRole("ya\n", "unlock-master", "--dir", dir)
-	if want := fmt.Sprintf(unlockUnreadableP82, cause) + unlockC7 + "\n"; code != 0 || out != want || errOut != "" {
-		t.Errorf("ya: code %d, stdout %q, stderr %q; want 0, P82 then C7", code, out, errOut)
+	if want := fmt.Sprintf(wantP461, cause) + "\n" + fmt.Sprintf(unlockUnreadableP82, cause) + unlockC7 + "\n"; code != 0 || out != want || errOut != "" {
+		t.Errorf("ya: code %d, stdout %q, stderr %q; want 0, P461, P82 then C7", code, out, errOut)
 	}
 	if ro, sro := f.flags(); ro != "0" || sro != "0" {
 		t.Errorf("ya: read_only %s, super_read_only %s; want 0, 0", ro, sro)
@@ -2689,8 +2691,8 @@ func TestUnlockMasterAsksWhenLockFileUnreadable(t *testing.T) {
 
 	dir, p, cause = broken()
 	code, out, errOut = runSetRole("", "unlock-master", "--ya", "--dir", dir)
-	if want := fmt.Sprintf(unlockUnreadableYaP83, cause) + "\n"; code != 0 || out != unlockC7+"\n" || errOut != want {
-		t.Errorf("--ya: code %d, stdout %q, stderr %q; want 0, C7, and P83 on stderr", code, out, errOut)
+	if want := fmt.Sprintf(wantP461, cause) + "\n" + fmt.Sprintf(unlockUnreadableYaP83, cause) + "\n"; code != 0 || out != unlockC7+"\n" || errOut != want {
+		t.Errorf("--ya: code %d, stdout %q, stderr %q; want 0, C7, and P461 and P83 on stderr", code, out, errOut)
 	}
 	if ro, sro := f.flags(); ro != "0" || sro != "0" {
 		t.Errorf("--ya: read_only %s, super_read_only %s; want 0, 0", ro, sro)

@@ -248,6 +248,13 @@ func (d *Driver) openAndRemove(ctx context.Context, db *sql.DB, s *signConn, l P
 	if !ok || cur.Candidate != l.Candidate || !cur.Deadline.Equal(l.Deadline) {
 		return true, errLockChanged
 	}
+	// A file with OpenDone says M was opened by this path (spec 6.4, the
+	// standing-file rule): steps 4 to 6 only. Never the gate (it would call a
+	// writable master locked and write Claimed), never a new OpenedAt, never
+	// OpenWrites.
+	if !cur.OpenDone.IsZero() {
+		return d.finishAlreadyOpened(ctx, db, cur)
+	}
 	if err := d.claimGate(ctx, db, cur); err != nil {
 		return d.gateOutcome(err)
 	}
@@ -283,6 +290,20 @@ func (d *Driver) openAndRemove(ctx context.Context, db *sql.DB, s *signConn, l P
 		return d.gateOutcome(err)
 	}
 	return d.openByOrder(ctx, db, cur)
+}
+
+// finishAlreadyOpened is steps 4 to 6 of the opening order for a lock file that
+// carries OpenDone, on a context of its own (what the caller's reads left never
+// cuts the removal short). The caller holds the flock. A nil error means the
+// file is gone.
+func (d *Driver) finishAlreadyOpened(ctx context.Context, db *sql.DB, cur PromoteLock) (kept bool, err error) {
+	fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget)
+	defer fcancel()
+	removed, ferr := d.finishOpeningSteps(fctx, db, cur)
+	if !removed {
+		return false, fmt.Errorf("MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %w", ferr)
+	}
+	return false, nil
 }
 
 // gateOutcome turns claimGate's error into openAndRemove's answer: a refusal
@@ -365,11 +386,12 @@ func (d *Driver) openByOrder(ctx context.Context, db *sql.DB, cur PromoteLock) (
 // nor the removal of the lock file could be written, so nothing could ever
 // relock M from the file: LockWrites runs here, bounded as ensureLocked's. The
 // lease this agent holds stays held. P424 says the master is locked, and is
-// returned only when it is.
+// returned only when it is; when the path's own LockWrites fails too, the answer
+// is P460, which says M is writable and that the guard locks it again.
 func (d *Driver) relockAfterOpenDoneFailed(ctx context.Context, db *sql.DB, cause error) error {
 	locked, err := d.relockWritesOn(ctx, db, waitRelock)
 	if !locked {
-		return fmt.Errorf("kunci master gagal dipasang lagi sesudah dibuka, dan berkas kunci tidak bisa diubah atau dihapus (%v): %w", cause, err)
+		return &openRefusal{Msg: fmt.Sprintf(textP460, cause, err)}
 	}
 	if err != nil {
 		d.warnLimited("promote lock put back, but read_only not persisted", "err", err)

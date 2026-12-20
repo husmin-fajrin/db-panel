@@ -358,7 +358,8 @@ func SeenHosts(path string) ([]string, error) {
 type MarkerInfo struct {
 	// Leftover is a -u marker (the lease form), whose lock file the caller
 	// knows is not there. UUID is the candidate's server_uuid from its name,
-	// with hyphens, as the lock file keeps it.
+	// with hyphens, as the lock file keeps it; it is set for the 62-character
+	// lock marker too, which is no leftover.
 	Leftover bool
 	UUID     string
 }
@@ -374,14 +375,16 @@ func ReadMarkerCLI(ctx context.Context, db *sql.DB) (MarkerInfo, error) {
 	if err != nil {
 		return MarkerInfo{}, err
 	}
-	if m.Kind != markerLock || !m.Lease {
+	if m.Kind != markerLock {
 		return MarkerInfo{}, nil
 	}
 	u := m.UUID
 	if len(u) == 32 {
 		u = u[:8] + "-" + u[8:12] + "-" + u[12:16] + "-" + u[16:20] + "-" + u[20:]
 	}
-	return MarkerInfo{Leftover: true, UUID: u}, nil
+	// The 62-character form names its candidate too, but is no leftover: the
+	// old flow handles it (UUID is for P404 over a lock file that cannot be read).
+	return MarkerInfo{Leftover: m.Lease, UUID: u}, nil
 }
 
 // NobodyIsWritten reads the marker again after a write that failed: true when

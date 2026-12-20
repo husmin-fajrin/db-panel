@@ -195,12 +195,25 @@ func (p *Pins) ClearHoldAndPromoting() error {
 }
 
 // clearHoldAndPromotingLocked is ClearHoldAndPromoting; the caller holds recMu.
-func (p *Pins) clearHoldAndPromotingLocked() error {
+func (p *Pins) clearHoldAndPromotingLocked() error { return p.clearHoldAndPromotingSpend(true) }
+
+// ClearHoldAndPromotingKeepKey is ClearHoldAndPromoting that leaves the record's
+// key off the used-nonce list (R266: a restore after a claim, with no opening
+// statement sent, keeps the key so that Ulangi can finish).
+func (p *Pins) ClearHoldAndPromotingKeepKey() error {
+	p.recMu.Lock()
+	defer p.recMu.Unlock()
+	return p.clearHoldAndPromotingSpend(false)
+}
+
+// clearHoldAndPromotingSpend is the body of both; spend says whether a nonce in
+// the record goes to the used list first. The caller holds recMu.
+func (p *Pins) clearHoldAndPromotingSpend(spend bool) error {
 	m, ok, err := p.ReadPromoting()
 	if err != nil {
 		return &errPromoteRecordUnreadable{cause: err}
 	}
-	if ok && m.Nonce != "" {
+	if spend && ok && m.Nonce != "" {
 		if err := p.addUsedNonceUpTo(m.Nonce, maxUsedNoncesHard); err != nil {
 			return err
 		}

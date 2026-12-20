@@ -262,8 +262,17 @@ var holdReleaseHook = func(stage string) {}
 // a promote record that cannot be read ends the call with P184, a used-nonce
 // list that cannot be read with P327. Both are true here: the server is a
 // held replica, the step stops before changing more and can be repeated.
-func (d *Driver) clearHeld(what string) error {
-	if err := d.pins.ClearHoldAndPromoting(); err != nil {
+func (d *Driver) clearHeld(what string) error { return d.clearHeldKey(what, true) }
+
+// clearHeldKey is clearHeld; spendKey false leaves the promote record's key off
+// the used-nonce list (only restore, in an attempt that claimed the old master
+// and sent no opening statement).
+func (d *Driver) clearHeldKey(what string, spendKey bool) error {
+	clear := d.pins.ClearHoldAndPromoting
+	if !spendKey {
+		clear = d.pins.ClearHoldAndPromotingKeepKey
+	}
+	if err := clear(); err != nil {
 		var unread *errPromoteRecordUnreadable
 		if errors.As(err, &unread) {
 			return &commands.ParamError{Msg: fmt.Sprintf(textPromotingUnread, unread.cause, what, d.pins.path(PromotingFile))}

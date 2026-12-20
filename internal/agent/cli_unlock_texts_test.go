@@ -18,5 +18,8 @@ const (
 	wantP417Claim     = "tanda klaim dipegang sambungan id %s (%s)"
 	wantP417Nobody    = "tanda kunci tidak bisa diganti (%v); kunci backup dipegang sambungan id %s (%s)"
 	wantP423          = "kunci promote tidak dibuka: berkas kunci di server ini tidak bisa ditulis (%v), jadi tidak ada yang diubah dan master ini tetap terkunci. Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu ulangi langkah ini"
-	wantP424          = "kunci promote dibuka lalu dipasang lagi: berkas kunci di server ini tidak bisa diubah atau dihapus (%v), jadi pembukaan tidak bisa dicatat dengan aman. Master ini terkunci seperti sebelumnya. Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu ulangi langkah ini"
+	// P404's cause for a lock file that cannot be read (R268), and P461.
+	wantP404Unreadable = "berkas kunci promote tidak bisa dibaca (%v), jadi tidak diketahui apakah kunci ini sudah diklaim kandidat"
+	wantP461           = "Berkas kunci promote di server ini tidak bisa dibaca (%v), jadi agent tidak tahu kandidat mana yang mungkin sudah membuka tulis. Jangan buka server ini bila ada replika lamanya yang sekarang bisa ditulis: Anda akan punya dua master yang menerima tulisan. Masuklah sendiri ke setiap replika lama, hentikan agentnya (sudo systemctl stop dbpanel-agent), lalu jalankan SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; Jangan buka server ini bila salah satunya menjawab 0."
+	wantP424           = "kunci promote dibuka lalu dipasang lagi: berkas kunci di server ini tidak bisa diubah atau dihapus (%v), jadi pembukaan tidak bisa dicatat dengan aman. Master ini terkunci seperti sebelumnya. Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu ulangi langkah ini"
 )

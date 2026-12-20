@@ -42,6 +42,16 @@ const textP423 = "kunci promote tidak dibuka: berkas kunci di server ini tidak b
 const textP424 = "kunci promote dibuka lalu dipasang lagi: berkas kunci di server ini tidak bisa diubah atau dihapus (%v), jadi pembukaan tidak bisa dicatat dengan aman. " +
 	"Master ini terkunci seperti sebelumnya. Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu ulangi langkah ini"
 
+// textP460 is P460 (spec ruling R267): OpenDone and the removal both failed
+// after OpenWrites and this path's own LockWrites failed too. Arguments: the
+// file error, the lock error. The promise of its second sentence is the guard's:
+// every round locks a master whose lock file has OpenedAt and no OpenDone, also
+// when no write to the file succeeds.
+const textP460 = "kunci promote dibuka, tetapi berkas kunci di server ini tidak bisa diubah atau dihapus (%v) dan master ini tidak bisa dikunci lagi (%v): " +
+	"master ini sekarang bisa ditulis, dan pembukaan ini tidak tercatat. Selama agent di server ini berjalan, ia mengunci master ini lagi dalam beberapa detik. " +
+	"Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu ulangi langkah ini. " +
+	"Bila master ini masih bisa ditulis sesudah satu menit, kunci sebagai root MySQL di server ini: SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;"
+
 // textLeaseGone is P400 for the candidate with server_uuid candUUID; why is
 // claimWhy's text of the claimed lock: "diklaim sambungan %s pada %s", "sesi
 // sewa terputus pada %s" or "agent menyala ulang pada %s".
@@ -189,9 +199,18 @@ func (d *Driver) offRefusalUnderLock(ctx context.Context, h Host, l PromoteLock,
 	}
 	db, err := openAdmin(ctx, h)
 	if err != nil {
+		if !l.OpenDone.IsZero() {
+			return fmt.Errorf("MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %w", err)
+		}
 		return orig
 	}
 	defer db.Close()
+	// OpenDone: M is already opened; the path only finishes (steps 4 to 6), and
+	// the gate never sees the file.
+	if !l.OpenDone.IsZero() {
+		_, ferr := d.finishAlreadyOpened(ctx, db, l)
+		return ferr
+	}
 	if or, ok := errors.AsType[*openRefusal](d.claimGate(ctx, db, l)); ok {
 		return &commands.ParamError{Msg: or.Msg}
 	}

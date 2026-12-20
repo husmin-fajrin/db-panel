@@ -314,11 +314,13 @@ const (
 	textP455 = "Perhatian: server ini dibuka dengan buka paksa tanpa mengganti tanda kunci promote. Bila tanda kunci lama masih ada di MySQL-nya, " +
 		"agent server ini (bila berjalan) mencoba menggantinya setiap 30 detik dan mencatat peringatan P418 di log dan status; " +
 		"selama itu server ini tidak bisa dikunci lagi."
-	// textP456 is P456 (not in the spec): OpenDone and the removal of the
+	// textP460 is P460 (spec ruling R267): OpenDone and the removal of the
 	// lock file both failed after the opening and MySQL could not be locked
 	// again either (the first %v the file's error, the second the lock's).
-	textP456 = "kunci promote dibuka, tetapi berkas kunci di server ini tidak bisa diubah atau dihapus (%v) dan MySQL gagal dikunci lagi (%v): " +
-		"server ini bisa ditulis. Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu jalankan lagi: sudo dbpanel agent unlock-master"
+	textP460 = "kunci promote dibuka, tetapi berkas kunci di server ini tidak bisa diubah atau dihapus (%v) dan master ini tidak bisa dikunci lagi (%v): " +
+		"master ini sekarang bisa ditulis, dan pembukaan ini tidak tercatat. Selama agent di server ini berjalan, ia mengunci master ini lagi dalam beberapa detik. " +
+		"Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu ulangi langkah ini. " +
+		"Bila master ini masih bisa ditulis sesudah satu menit, kunci sebagai root MySQL di server ini: SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;"
 	// textP457 is P457 (not in the spec): P413's last sentence for a dbp-
 	// grant that is not on the whole schema; the object is as the grant has it.
 	textP458 = "MySQL server ini tidak bisa dihubungi (%v), jadi tanda kunci promote di sana tidak bisa dibaca dan tidak ada yang dibuka. Nyalakan atau perbaiki MySQL, lalu jalankan lagi: sudo dbpanel agent unlock-master"
@@ -839,7 +841,7 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 				// Nothing records that this path opened M and nothing can be
 				// relocked from a file: this path locks it again itself.
 				if lerr := o.sess.LockWrites(o.ctx); lerr != nil {
-					fmt.Fprintf(u.stderr, textP456+"\n", errors.Join(doneErr, rmErr), lerr)
+					fmt.Fprintf(u.stderr, textP460+"\n", errors.Join(doneErr, rmErr), lerr)
 					return 1
 				}
 				fmt.Fprintf(u.stderr, textP424+"\n", errors.Join(doneErr, rmErr))
@@ -1119,6 +1121,13 @@ func unlockMarkerGuard(p *mysql.Pins, role, kind string, l mysql.PromoteLock, le
 	ms := sess.Marker(ctx)
 	cancel()
 	sess.Close()
+	if kind == "unreadable" {
+		// A lock file that cannot be read may hold a claimed lock: P404 with
+		// the doubt as its cause, the candidate's server_uuid from the marker
+		// (the -u or the 62-character form); a marker that names none gets P461.
+		// P82 is asked after it (R268).
+		printUnreadableLock(p, role, ms, lerr, yes, stdout, stderr)
+	}
 	if !ms.Leftover && ms.Err == nil {
 		return 0, false
 	}
@@ -1130,9 +1139,8 @@ func unlockMarkerGuard(p *mysql.Pins, role, kind string, l mysql.PromoteLock, le
 		noFile: true, kind: kind, lerr: lerr, l: l, marker: ms, uuid: ms.UUID}
 	// A leftover -u marker with no lock file: the candidate's lease session is
 	// gone, which is what P404 says. With a lock file that cannot be read it is
-	// not known (the agent may still hold the lease), and the spec gives no
-	// cause for it: nothing false is printed, and P82 is asked first as it was
-	// (spec 9, P404's causes).
+	// not known (the agent may still hold the lease): printUnreadableLock said
+	// so before, with the cause of R268.
 	if ms.Leftover && kind == "" {
 		u.cs = mysql.ClaimState{Claimed: true, Cause: causeLeaseLostText}
 		u.setSeen()
@@ -1140,7 +1148,6 @@ func unlockMarkerGuard(p *mysql.Pins, role, kind string, l mysql.PromoteLock, le
 	if kind == "" {
 		return u.ask(), true
 	}
-	u.printP404()
 	if kind == "unreadable" && !yes {
 		fmt.Fprintf(stdout, unlockMasterUnreadableAsk, lerr)
 		line, _ := rd.ReadString('\n')
@@ -1166,6 +1173,26 @@ func unlockMarkerGuard(p *mysql.Pins, role, kind string, l mysql.PromoteLock, le
 		return 1, true
 	}
 	return u.offerForce(fail), true
+}
+
+// printUnreadableLock prints, for a lock file that cannot be read (lerr), P404
+// with the cause of R268 when the marker names a candidate (ms.UUID: the -u or
+// the 62-character form), else P461: on stdout with the question, on stderr with
+// --ya. A marker that cannot be read, or none, names no candidate.
+func printUnreadableLock(p *mysql.Pins, role string, ms markerState, lerr error, yes bool, stdout, stderr io.Writer) {
+	w := stdout
+	if yes {
+		w = stderr
+	}
+	if ms.Err != nil || ms.UUID == "" {
+		fmt.Fprintf(w, textP461+"\n", lerr)
+		return
+	}
+	u := &unlockRun{p: p, dir: p.Dir(), role: role, yes: yes, stdout: stdout, stderr: stderr,
+		noFile: true, kind: "unreadable", lerr: lerr, uuid: ms.UUID,
+		cs: mysql.ClaimState{Claimed: true, Cause: fmt.Sprintf(textP404Unreadable, lerr)}}
+	u.setSeen()
+	u.printP404()
 }
 
 // causeLeaseLostText is P404's cause for a leftover marker: the candidate's
