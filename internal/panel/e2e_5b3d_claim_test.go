@@ -405,9 +405,10 @@ func TestE2EAbortAfterClaimHasExits(t *testing.T) {
 		// No text of the failed promote promises the panel's opening of M.
 		log := jobLogText(t, e.p, id)
 		page := e.ui.get("/jobs/" + id)
-		for _, bad := range []string{"dari halaman masternya", "panel membuka kuncinya", "tekan \"Buka kunci promote\" "} {
-			if strings.Contains(job.Error, bad) || strings.Contains(log, bad) {
-				t.Errorf("the failed promote's texts promise %q:\nerror: %s\nlog:\n%s", bad, job.Error, log)
+		// R246: nor does the screen the operator presses Ulangi on.
+		for _, bad := range []string{"dari halaman masternya", "panel membuka kuncinya", "tekan \"Buka kunci promote\" ", "membuka kuncinya sendiri"} {
+			if strings.Contains(job.Error, bad) || strings.Contains(log, bad) || strings.Contains(textOf(page), bad) {
+				t.Errorf("the failed promote's texts or its Ulangi screen promise %q:\nerror: %s\nlog:\n%s\nscreen: %s", bad, job.Error, log, textOf(page))
 			}
 		}
 		got := offeredButtons(page)
