@@ -25,6 +25,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/monitor"
+	"github.com/husmin-fajrin/db-panel/internal/panel/ca"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -1414,8 +1415,9 @@ func TestGuardKeepsLockWhenRecordedAddressSilent(t *testing.T) {
 // over two running instances, the candidate b and a replica c listed by a
 // name mapped to c's address at lock time. Later the name resolves
 // nowhere; the guard reads c at the recorded address and opens the master.
-// With certificate verification the name stays what is verified: a
-// certificate for c's address only does not make the name readable.
+// With certificate verification the dialled address is what is verified
+// (R259): a certificate for c's address makes the listed name readable, a
+// certificate for another address or from another CA does not.
 func TestPromoteLockReadsListedReplicaByAddress(t *testing.T) {
 	b := testmysql.Start(t, testmysql.Options{})
 	c := testmysql.Start(t, testmysql.Options{})
@@ -1481,9 +1483,12 @@ func TestPromoteLockReadsListedReplicaByAddress(t *testing.T) {
 		t.Error("c was not read by the guard")
 	}
 
-	// Certificate verification: c serves a certificate for 127.0.0.1
-	// only. Read at 127.0.0.1 under the name, it is not readable (the name
-	// is verified, not the address); under its address it is.
+	// Certificate verification (R259): a listed replica is identified by
+	// the address that was dialled, not by the name it is listed under.
+	// c serves a certificate for 127.0.0.1 only, and is read at 127.0.0.1:
+	// readable under its name too, because the dialled address is in the
+	// certificate. A certificate for another address, and one from another
+	// CA for the right address, are refused.
 	m := testMySQLCA(t)
 	installCert(t, c, m)
 	caPath := filepath.Join(t.TempDir(), "ca.crt")
@@ -1497,18 +1502,44 @@ func TestPromoteLockReadsListedReplicaByAddress(t *testing.T) {
 	errs = nil
 	mu.Unlock()
 	list, at = mysql.ReadableAtLock(context.Background(), vcand, "127.0.0.1", b.Port, []string{name}, []int{c.Port})
-	if slices.Contains(list, keyC) {
-		t.Errorf("verified read of %s at 127.0.0.1 with a certificate for 127.0.0.1 only: listed (%v at %v)", keyC, list, at)
+	if !slices.Contains(list, keyC) || at[keyC] != "127.0.0.1" {
+		t.Errorf("verified read of %s at 127.0.0.1 with a certificate for 127.0.0.1: listed %v at %v, want it listed at 127.0.0.1", keyC, list, at)
 	}
 	mu.Lock()
-	if len(errs) != 1 || !strings.Contains(errs[0], "127.0.0.1:"+strconv.Itoa(c.Port)) || !strings.Contains(errs[0], name) ||
-		!strings.Contains(errs[0], "certificate") {
-		t.Errorf("errors reading c under its name = %q, want one certificate error for %s at 127.0.0.1", errs, name)
+	if len(errs) != 0 {
+		t.Errorf("errors reading c with a certificate for the dialled address = %q, want none", errs)
 	}
 	mu.Unlock()
 	list, _ = mysql.ReadableAtLock(context.Background(), vcand, "127.0.0.1", b.Port, []string{"127.0.0.1"}, []int{c.Port})
 	if want := "127.0.0.1:" + strconv.Itoa(c.Port); !slices.Contains(list, want) {
 		t.Errorf("verified read of %s = %v, want it listed", want, list)
+	}
+
+	refused := []struct {
+		what string
+		ca   *ca.MySQLCA // the CA that signs c's certificate
+		host string      // the only address the certificate names
+		why  string      // what the error says
+	}{
+		{"a panel certificate for another address only", m, "10.9.9.9", "tidak berlaku untuk alamat"},
+		{"a certificate for the dialled address from another CA", testMySQLCA(t), "127.0.0.1", "unknown authority"},
+	}
+	for _, rc := range refused {
+		certPEM, _, _ := requestCert(t, c, rc.ca, rc.host)
+		decode[proto.TLSInstallResult](t, dispatch(t, c.Host(), "mysql.tlsInstall",
+			proto.TLSInstallParams{CertPEM: string(certPEM), CAPEM: string(rc.ca.CAPEM()), VerifyHost: rc.host}))
+		mu.Lock()
+		errs = nil
+		mu.Unlock()
+		list, at = mysql.ReadableAtLock(context.Background(), vcand, "127.0.0.1", b.Port, []string{name}, []int{c.Port})
+		if slices.Contains(list, keyC) {
+			t.Errorf("verified read of %s with %s: listed (%v at %v), want refused", keyC, rc.what, list, at)
+		}
+		mu.Lock()
+		if len(errs) != 1 || !strings.Contains(errs[0], "127.0.0.1:"+strconv.Itoa(c.Port)) || !strings.Contains(errs[0], rc.why) {
+			t.Errorf("errors reading c with %s = %q, want one error at 127.0.0.1 saying %q", rc.what, errs, rc.why)
+		}
+		mu.Unlock()
 	}
 }
 
