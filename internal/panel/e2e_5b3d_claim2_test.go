@@ -557,22 +557,28 @@ func TestE2EForcedUnlockAgainstReconnectingHolder(t *testing.T) {
 }
 
 // TestE2EUnlockMasterRaceWithCandidate (spec 6.4, the race with a candidate):
-// the candidate holds the claim and is stopped between its last two checks
-// before the opening statement (its stage "before-open"). unlock-master with ya
-// writes dbp-nobody, waits for the claim and refuses with P414 (exit 1) while
-// the candidate holds it; nothing opens. The candidate, released, reads the
-// marker changed and cancels before any write opened on A (P398f). Run again,
-// the command opens M. Never are both writable. (Only the hook point between the
-// candidate's last two checks is covered here: the candidate has no seam
-// between step 6 and the record write that a test of this package can reach.)
+// the candidate holds the claim and is stopped at one of two points: between
+// step 6 and the write of the promote record (stage "before-record"), or
+// between its last two checks before the opening statement (stage
+// "before-open"). unlock-master with ya writes dbp-nobody, waits for the claim
+// and refuses with P414 (exit 1) while the candidate holds it; nothing opens.
+// The candidate, released, reads the marker changed and cancels before any
+// write opened on A (P398f). Run again, the command opens M. Never are both
+// writable.
 func TestE2EUnlockMasterRaceWithCandidate(t *testing.T) {
 	skipWithoutE2E(t)
+	for _, stage := range []string{"before-record", "before-open"} {
+		t.Run(stage, func(t *testing.T) { unlockMasterRaceAt(t, stage) })
+	}
+}
+
+func unlockMasterRaceAt(t *testing.T, stage string) {
 	e := startE2EPromoteTopology(t)
 	m, ra := e.master, e.ra
 	e.waitReplicasSeen(t)
 	reached := make(chan struct{})
 	release := make(chan struct{})
-	h := installStageHook(t, "before-open", func() {
+	h := installStageHook(t, stage, func() {
 		close(reached)
 		<-release
 	})
@@ -582,7 +588,7 @@ func TestE2EUnlockMasterRaceWithCandidate(t *testing.T) {
 	case <-reached:
 	case <-time.After(2 * time.Minute):
 		close(release)
-		t.Fatalf("the candidate never reached its last checks\n%s", jobLogText(t, e.p, id))
+		t.Fatalf("the candidate never reached stage %s\n%s", stage, jobLogText(t, e.p, id))
 	}
 	only := func(when string, want ...string) {
 		t.Helper()
@@ -600,7 +606,7 @@ func TestE2EUnlockMasterRaceWithCandidate(t *testing.T) {
 	if got := markerOf(t, m.db); got != "dbp-nobody" {
 		t.Errorf("marker on M after the refused unlock-master = %q, want dbp-nobody (written first, P414 says so)", got)
 	}
-	// The candidate goes on: its last check reads the marker changed and cancels.
+	// The candidate goes on: its next check reads the marker changed and cancels.
 	close(release)
 	job := waitEnded(t, e.p, id)
 	h.armed.Store(false)

@@ -1252,9 +1252,11 @@ func (d *Driver) markerKeyFor(ctx context.Context, db *sql.DB, p proto.PromotePa
 	return pass.marker.Nonce
 }
 
-// promoteCrash, when set, is called at the stages "before-open" (marker
-// written, replication stopped), "before-opened-mark" (the opening
-// statement was answered, the "opened" mark not yet written), "after-open"
+// promoteCrash, when set, is called at the stages "before-record" (planned
+// promote: the last read of the old master and, under a claim, the checks of
+// steps 6 and 7 are done, the promote record not yet written),
+// "before-open" (marker written, replication stopped), "before-opened-mark"
+// (the opening statement was answered, the "opened" mark not yet written), "after-open"
 // (writes open) and "before-finish" (writes open, before finishPromote);
 // tests make it panic to stand for a crash there.
 var promoteCrash func(stage string)
@@ -1506,6 +1508,7 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		// found is logged (P90).
 		return 0, "", restoreAs(oldMasterAlive(key), errors.New(oldMasterAliveHead(key)))
 	}
+	crashPoint("before-record")
 	// The marker names the session the write-opening statements go on, the
 	// one that holds the sign (promote_open.go).
 	m, err := d.writeOpeningMarker(ctx, sc, Promoting{Mode: p.Mode, OldSource: key, At: d.now(), Nonce: nonce})
