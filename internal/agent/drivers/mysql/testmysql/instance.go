@@ -55,6 +55,10 @@ type Options struct {
 	// they override it) and before the dbpanel block (which overrides them
 	// on the next restart), not passed on the command line.
 	ExtraArgs []string
+	// ServerUUID, when set, is written to the fresh datadir's auto.cnf
+	// before the first normal start, so the instance has this server_uuid
+	// (a lookalike of another server, for tests of a fake peer).
+	ServerUUID string
 }
 
 // Instance is a running mysqld with its own directory, port and socket.
@@ -148,6 +152,12 @@ func Start(t testing.TB, o Options) *Instance {
 		t.Fatalf("testmysql: initialize: %v\n%s\n%s", err, out, log)
 	}
 
+	if o.ServerUUID != "" {
+		if err := i.writeAutoCnf(o.ServerUUID); err != nil {
+			t.Fatalf("testmysql: %v", err)
+		}
+	}
+
 	// The port is chosen only now that --initialize (which can take most
 	// of startTimeout) is done, so it is free for as short a time as can be.
 	hold := func(release func()) { held = append(held, release) }
@@ -165,6 +175,24 @@ func Start(t testing.TB, o Options) *Instance {
 	}
 	return i
 }
+
+// writeAutoCnf replaces the server_uuid --initialize generated in the
+// datadir's auto.cnf with uuid (the form mysqld writes: 36 characters).
+func (i *Instance) writeAutoCnf(uuid string) error {
+	if !uuidForm.MatchString(uuid) {
+		return fmt.Errorf("server uuid %q is not a UUID", uuid)
+	}
+	path := filepath.Join(i.DataDir, "auto.cnf")
+	if err := os.WriteFile(path, []byte("[auto]\nserver-uuid="+uuid+"\n"), 0o640); err != nil {
+		return err
+	}
+	if i.uid >= 0 {
+		return os.Chown(path, i.uid, i.gid)
+	}
+	return nil
+}
+
+var uuidForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // writeConfig writes the instance's my.cnf for port.
 func (i *Instance) writeConfig(port int, runAs, files string, extra []string) error {

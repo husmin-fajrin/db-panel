@@ -595,3 +595,18 @@ func TestPortSkipsUnusableLockFiles(t *testing.T) {
 		t.Errorf("the planted symlink: %v, %v", fi, err)
 	}
 }
+
+// TestStartServerUUID: Options.ServerUUID gives a fresh instance that
+// server_uuid from its first start on.
+func TestStartServerUUID(t *testing.T) {
+	const uuid = "0b7c5a3e-9f21-4d6a-8c41-5e2f7a90b1d3"
+	inst := testmysql.Start(t, testmysql.Options{ServerUUID: uuid})
+	db, err := inst.Host().Open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got := variable(t, db, "server_uuid"); got != uuid {
+		t.Fatalf("server_uuid = %s, want %s", got, uuid)
+	}
+}
