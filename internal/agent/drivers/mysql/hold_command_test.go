@@ -628,6 +628,11 @@ func latePromote(t *testing.T, own bool) {
 	}
 	select {
 	case <-ev.held:
+	case d := <-ev.done:
+		// Without the tag legacy62test the job is refused (P408) on the rig's
+		// 62-character marker before its first log line.
+		mysql.SkipIfLegacyRefused(t, d.Error)
+		t.Fatalf("the promote job ended before its first log line: %q", d.Error)
 	case <-time.After(time.Minute):
 		t.Fatal("the promote job never reached its first log line")
 	}
@@ -640,6 +645,7 @@ func latePromote(t *testing.T, own bool) {
 	var done proto.JobDone
 	select {
 	case done = <-ev.done:
+		mysql.SkipIfLegacyRefused(t, done.Error)
 	case <-time.After(5 * time.Minute):
 		t.Fatal("the promote job did not end")
 	}

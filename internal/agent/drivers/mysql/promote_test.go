@@ -103,6 +103,7 @@ func (r *promoteRig) run(p proto.PromoteParams) proto.JobDone {
 	}
 	select {
 	case d := <-r.ev.done:
+		mysql.SkipIfLegacyRefused(r.t, d.Error)
 		return d
 	case <-time.After(10 * time.Minute):
 		r.t.Fatal("promote did not finish")
@@ -112,6 +113,9 @@ func (r *promoteRig) run(p proto.PromoteParams) proto.JobDone {
 
 func promoteResult(t *testing.T, d proto.JobDone) proto.PromoteResult {
 	t.Helper()
+	if !d.OK {
+		mysql.SkipIfLegacyRefused(t, d.Error)
+	}
 	if !d.OK {
 		t.Fatalf("promote failed: %s", d.Error)
 	}
@@ -755,6 +759,7 @@ func TestPromoteStallRuleWaitsForBusyWorker(t *testing.T) {
 	var d proto.JobDone
 	select {
 	case d = <-r.ev.done:
+		mysql.SkipIfLegacyRefused(t, d.Error)
 	case <-time.After(5 * time.Minute):
 		t.Fatal("promote did not finish")
 	}

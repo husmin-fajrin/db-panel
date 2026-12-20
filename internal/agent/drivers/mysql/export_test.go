@@ -1334,28 +1334,35 @@ func SetDefaultMarker(serverUUID string) (nonce string, restore func()) {
 	if err != nil {
 		panic(err)
 	}
-	old, oldFn, oldLegacy := fakeMarker, readPeerMarkedFn, legacyFirstOpeningForTests
-	// The default marker is the 62-character form (see
-	// legacyFirstOpeningForTests).
-	legacyFirstOpeningForTests = true
+	old, oldFn := fakeMarker, readPeerMarkedFn
+	// The default marker is the 62-character form: the first opening takes it
+	// only under the tag legacy62test (promote_legacy62_on.go); without the tag
+	// a rig that meets P408 on it skips (SkipIfLegacyRefused).
+	oldLegacy := setLegacyFirstOpening(true)
+	defaultMarkerServed.Store(false)
 	fakeMarker.uuid, fakeMarker.nonce = serverUUID, n
 	readPeerMarkedFn = func(ctx context.Context, c proto.PeerCred, timeout time.Duration, sign string) PeerState {
 		st := readPeerMarked(ctx, c, timeout, sign)
 		if st.Reachable && st.MarkerErr == nil && st.MarkerA.Kind == markerAbsent && st.MarkerC.Kind == markerAbsent {
+			defaultMarkerServed.Store(true)
 			st.MarkerA = promoteMarker{Kind: markerLock, UUID: markerUUID(serverUUID), Nonce: n}
 			st.MarkerC = st.MarkerA
 		}
 		return st
 	}
-	return n, func() { fakeMarker, readPeerMarkedFn, legacyFirstOpeningForTests = old, oldFn, oldLegacy }
+	return n, func() {
+		fakeMarker, readPeerMarkedFn = old, oldFn
+		setLegacyFirstOpening(oldLegacy)
+		defaultMarkerServed.Store(false)
+	}
 }
 
 // SetLegacyFirstOpening says whether the first opening takes a 62-character
-// marker (production: never); it returns the function that restores it.
+// marker (production: never; without the tag legacy62test it changes nothing
+// and the switch stays off); it returns the function that restores it.
 func SetLegacyFirstOpening(on bool) (restore func()) {
-	old := legacyFirstOpeningForTests
-	legacyFirstOpeningForTests = on
-	return func() { legacyFirstOpeningForTests = old }
+	old := setLegacyFirstOpening(on)
+	return func() { setLegacyFirstOpening(old) }
 }
 
 // FinishingCheck is finishingCheck.

@@ -42,13 +42,13 @@ const textMarkerOther = `tanda kunci promote di master lama %s menunjuk %s, buka
 // not P408b. Argument: the old master.
 const textMarkerOldForm = `master lama %s memakai tanda kunci promote versi lama: agent di master itu belum diperbarui ke versi dengan klaim kandidat. Promote terencana ke server ini ditolak dan tidak ada yang diubah di server ini. Perbarui agent di master lama itu (Pasang ulang agent di halaman servernya). Bila sesudah itu master lama tetap terkunci, jalankan di master lama sudo dbpanel agent unlock-master (perintah itu bertanya dulu). Lalu jalankan promote terencana lagi`
 
-// legacyFirstOpeningForTests lets the first opening take a 62-character marker.
-// It is false in production and set only by test files, through
-// SetDefaultMarker: the candidate tests that run on the fake old masters'
-// default marker (the 62-character form) are about what a candidate does after
-// its marker rule, not about the rule. The rule itself is tested with the seam
-// off (TestCandidateRefuses62FirstOpeningP408).
-var legacyFirstOpeningForTests = false
+// legacyFirstOpening (promote_legacy62_off.go, promote_legacy62_on.go) says
+// whether the first opening takes a 62-character marker. In every production
+// build it is the constant false: an assignment to it does not compile. Only
+// under the build tag legacy62test is it a variable, which the candidate tests
+// that still run on the fake old masters' 62-character default marker set (see
+// export_legacy62_on_test.go); the rule itself is tested without the tag
+// (TestCandidateRefuses62FirstOpeningP408).
 
 // P384 (was P305, review W5 m-1): the old master is locked but holds no
 // marker. The cause is said as the usual one (an older agent, or a lock set
@@ -246,7 +246,7 @@ func (d *Driver) firstOpeningCheck(st PeerState, selfUUID, key string, lastRead 
 	// The first opening takes only the -u form (spec 6.2, 6.6): a 62-character
 	// marker is an older agent's lock, which cannot promise that no candidate
 	// was ever given leave to open.
-	if !m.Lease && !legacyFirstOpeningForTests {
+	if !m.Lease && !legacyFirstOpening {
 		return refuse(textMarkerOldForm, key)
 	}
 	// A -u marker whose lease read free (R246): the old master is claimed,

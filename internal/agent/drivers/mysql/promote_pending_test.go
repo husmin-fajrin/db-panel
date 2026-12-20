@@ -158,6 +158,7 @@ func (r *pendingRig) jobDone() proto.JobDone {
 	r.t.Helper()
 	select {
 	case d := <-r.ev.done:
+		mysql.SkipIfLegacyRefused(r.t, d.Error)
 		return d
 	case <-time.After(time.Minute):
 		r.t.Fatal("job did not end")
@@ -416,6 +417,7 @@ func TestPromoteRequestPendingEndsAfterMySQLRestartMeasured(t *testing.T) {
 	var done proto.JobDone
 	select {
 	case done = <-r.ev.done:
+		mysql.SkipIfLegacyRefused(t, done.Error)
 	case <-time.After(5 * time.Minute):
 		t.Fatalf("STOP: the promote job had not ended 5 minutes after MySQL was restarted (pending=%v)", r.d.PromoteRequestPending())
 	}

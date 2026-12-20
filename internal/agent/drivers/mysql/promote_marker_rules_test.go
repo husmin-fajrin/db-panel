@@ -74,13 +74,20 @@ func ruleLock(uuid, nonce string, boot int64) mysql.PromoteMarker {
 
 func rulesDriver(t *testing.T) (*mysql.Driver, string) {
 	t.Helper()
-	// The rule tables are about the nonce, the start time and the other
-	// conditions, with the 62-character marker (ruleLock) as the valid one: the
-	// refusal of that form (P408) is tested with this switched off
-	// (TestCandidateRefuses62FirstOpeningP408).
-	t.Cleanup(mysql.SetLegacyFirstOpening(true))
 	dir := pinDir(t, "replica", ruleOldKey)
 	return newPinRig(t, nil, dir).d, dir
+}
+
+// rulesDriverLegacy is rulesDriver for the rule tables that are about the
+// nonce, the start time and the other conditions with the 62-character marker
+// (ruleLock) as the valid one. They run only under the tag legacy62test; the
+// refusal of that form (P408) is tested without it
+// (TestCandidateRefuses62FirstOpeningP408).
+func rulesDriverLegacy(t *testing.T) (*mysql.Driver, string) {
+	t.Helper()
+	mysql.NeedLegacy62(t)
+	t.Cleanup(mysql.SetLegacyFirstOpening(true))
+	return rulesDriver(t)
 }
 
 // TestFirstOpeningCheckTable: every marker form against every nonce state,
@@ -90,11 +97,11 @@ func TestFirstOpeningCheckTable(t *testing.T) {
 		fresh = "00000000000000a1"
 		spent = "00000000000000b2"
 	)
-	d, dir := rulesDriver(t)
+	d, dir := rulesDriverLegacy(t)
 	if err := os.WriteFile(filepath.Join(dir, mysql.UsedNoncesFile), []byte(spent+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	broken, brokenDir := rulesDriver(t)
+	broken, brokenDir := rulesDriverLegacy(t)
 	if err := os.WriteFile(filepath.Join(brokenDir, mysql.UsedNoncesFile), []byte("bukan-nomor\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +188,7 @@ func TestFirstOpeningCheckTable(t *testing.T) {
 // lock is the same start of MySQL within two seconds, never three; a master
 // without it never has its start time looked at.
 func TestFirstOpeningStartTimeTolerance(t *testing.T) {
-	d, _ := rulesDriver(t)
+	d, _ := rulesDriverLegacy(t)
 	mine := ruleLock(ruleSelfUUID, "00000000000000c3", ruleBootAt)
 	for delta := int64(-5); delta <= 5; delta++ {
 		st := markedState(mine)

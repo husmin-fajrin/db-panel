@@ -83,6 +83,7 @@ func (r *promoteRig) waitJob() proto.JobDone {
 	r.t.Helper()
 	select {
 	case d := <-r.ev.done:
+		mysql.SkipIfLegacyRefused(r.t, d.Error)
 		return d
 	case <-time.After(5 * time.Minute):
 		r.t.Fatal("promote did not finish")
@@ -131,6 +132,24 @@ func recv[T any](t *testing.T, c <-chan T, what string) T {
 	return zero
 }
 
+// recvJob is recv that also watches the job (its done channel): without the tag legacy62test
+// a job refused with P408 (the rig's 62-character marker) ends before the event
+// the test waits for, and the test skips.
+func recvJob[T any](t *testing.T, done <-chan proto.JobDone, c <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-c:
+		return v
+	case d := <-done:
+		mysql.SkipIfLegacyRefused(t, d.Error)
+		t.Fatalf("the job ended before %s: %+v", what, d)
+	case <-time.After(time.Minute):
+		t.Fatalf("%s did not happen", what)
+	}
+	var zero T
+	return zero
+}
+
 // mysqldPID is the pid of inst's mysqld.
 func mysqldPID(t *testing.T, inst *testmysql.Instance) int {
 	t.Helper()
@@ -159,9 +178,9 @@ func TestOpenWritesUnknownOutcomeKeepsRequestPending(t *testing.T) {
 	tries, release := holdSettle(t)
 
 	r.startJob(r.params(proto.PromotePlanned))
-	id := recv(t, ids, "the first write-opening statement")
-	recv(t, tries, "a settling try")
-	recv(t, tries, "a second settling try")
+	id := recvJob(t, r.ev.done, ids, "the first write-opening statement")
+	recvJob(t, r.ev.done, tries, "a settling try")
+	recvJob(t, r.ev.done, tries, "a second settling try")
 
 	select {
 	case d := <-r.ev.done:
@@ -203,7 +222,7 @@ func TestOpenWritesUnknownOutcomeSettledReadOnlyRollsBack(t *testing.T) {
 	standIn(t, ids)
 
 	r.startJob(r.params(proto.PromotePlanned))
-	id := recv(t, ids, "the first write-opening statement")
+	id := recvJob(t, r.ev.done, ids, "the first write-opening statement")
 	d := r.waitJob()
 	r.wantFailed(d, "tetap baca-saja")
 	if inProcessList(t, r.rdb, id) {
@@ -254,11 +273,11 @@ func TestOpenWritesUnknownOutcomeSettledWritableContinues(t *testing.T) {
 	tries, release := holdSettle(t)
 
 	r.startJob(r.params(proto.PromotePlanned))
-	if err := recv(t, sent, "the first write-opening statement"); err == nil {
+	if err := recvJob(t, r.ev.done, sent, "the first write-opening statement"); err == nil {
 		t.Fatal("the statement was answered by a stopped mysqld")
 	}
-	recv(t, tries, "a settling try")
-	recv(t, tries, "a second settling try")
+	recvJob(t, r.ev.done, tries, "a settling try")
+	recvJob(t, r.ev.done, tries, "a second settling try")
 	select {
 	case d := <-r.ev.done:
 		t.Fatalf("the job ended while mysqld was stopped: %+v", d)
@@ -383,7 +402,7 @@ func TestPendingAfterRestartWithOpenMarker(t *testing.T) {
 		if !r.d.PromoteRequestPending() {
 			t.Fatal("PromoteRequestPending false right after the driver started over the marker")
 		}
-		recv(t, tries, "a settling try")
+		recvJob(t, r.ev.done, tries, "a settling try")
 		r.want("connection alive, not settled", true)
 		release()
 		waitSettled(t, r)
@@ -536,7 +555,7 @@ func TestOpenWritesErrorPacketButWritableContinues(t *testing.T) {
 		return nil
 	}))
 	res := promoteResult(t, r.run(r.params(proto.PromotePlanned)))
-	recv(t, answered, "the first write-opening statement")
+	recvJob(t, r.ev.done, answered, "the first write-opening statement")
 	if r.ev.logged("replikasi dijalankan kembali") || r.ev.logged("promote dibatalkan") {
 		t.Error("rolled back although writes were open")
 	}
@@ -581,7 +600,7 @@ func TestOpenWritesErrorPacketFlagsUnreadableSettles(t *testing.T) {
 	}))
 	tries, release := holdSettle(t)
 	r.startJob(r.params(proto.PromotePlanned))
-	recv(t, tries, "a settling try")
+	recvJob(t, r.ev.done, tries, "a settling try")
 	select {
 	case d := <-r.ev.done:
 		t.Fatalf("the job ended before the statement was settled: %+v", d)

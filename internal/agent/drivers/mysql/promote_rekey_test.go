@@ -80,6 +80,9 @@ func (e *rekeyEnv) call(st mysql.PeerState, rec mysql.Promoting) (rekeyed bool, 
 	case <-time.After(time.Minute):
 		e.t.Fatal("job did not finish")
 	}
+	if err != nil {
+		mysql.SkipIfLegacyRefused(e.t, err.Error())
+	}
 	return rekeyed, err, ev
 }
 

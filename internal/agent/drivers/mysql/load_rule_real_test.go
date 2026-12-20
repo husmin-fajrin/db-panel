@@ -93,6 +93,7 @@ func (r *realLd) waitJob() proto.JobDone {
 	r.t.Helper()
 	select {
 	case done := <-r.ev.done:
+		mysql.SkipIfLegacyRefused(r.t, done.Error)
 		return done
 	case <-time.After(2 * time.Minute):
 		r.t.Fatal("the job did not end")

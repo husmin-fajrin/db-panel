@@ -1,6 +1,6 @@
 VERSION ?= dev
 
-.PHONY: build release test test-e2e screens
+.PHONY: build release test test-driver-legacy62 test-e2e screens
 
 build:
 	CGO_ENABLED=0 go build -ldflags "-X github.com/husmin-fajrin/db-panel/internal/version.Version=$(VERSION)" -o dist/dbpanel ./cmd/dbpanel
@@ -21,6 +21,13 @@ test:
 	pkgs=$$(go list ./... | grep -vx '$(DRIVER_PKG)') && go test -timeout 120m $$pkgs
 	bash scripts/test_driver.sh -timeout 120m
 	bash scripts/install_test.sh
+
+# The candidate rigs that still run on the fake old masters' 62-character
+# marker run only with the build tag legacy62test (the first opening refuses
+# that form in every other build, P408): the same driver gate, with the tag.
+test-driver-legacy62:
+	go vet -tags legacy62test ./internal/agent/drivers/mysql
+	bash scripts/test_driver.sh -tags legacy62test -timeout 120m
 
 # End-to-end: a real panel, two agents and two mysqld instances (needs mysqld).
 test-e2e:

@@ -796,6 +796,7 @@ func TestFoundHoldNotAcrossPromote(t *testing.T) {
 		}
 		select {
 		case d := <-r.ev.done:
+			mysql.SkipIfLegacyRefused(t, d.Error)
 			if d.OK || !strings.Contains(d.Error, "tenggat kunci master hampir habis") {
 				t.Errorf("the crossing promote = ok %v, %q; want the lock margin refusal", d.OK, d.Error)
 			}

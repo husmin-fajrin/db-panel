@@ -160,6 +160,7 @@ func TestPromoteRerunOnAppsLockedCandidateRefusesUntouched(t *testing.T) {
 	var d proto.JobDone
 	select {
 	case d = <-r.ev.done:
+		mysql.SkipIfLegacyRefused(t, d.Error)
 	case <-time.After(5 * time.Minute):
 		t.Fatal("promote did not finish")
 	}

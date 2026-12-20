@@ -610,10 +610,14 @@ func TestCapFullBeforeClaim(t *testing.T) {
 	if err := e2.d.FirstOpeningCheck(held, ruleSelfUUID, ruleOldKey, false); err != nil {
 		t.Errorf("list with room: %v", err)
 	}
-	old := markedState(mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: ruleSelfUUID, Nonce: claimNonce, Boot: ruleBootAt})
-	fillUsedList(t, e2.dir)
-	if err := e2.d.FirstOpeningCheck(old, ruleSelfUUID, ruleOldKey, false); err != nil {
-		t.Errorf("62-character marker with a full list: %v (it is checked as today: not at all)", err)
+	// Only with the tag legacy62test: without it the first opening refuses the
+	// 62-character form (P408) before the list is looked at.
+	if mysql.Legacy62Enabled() {
+		old := markedState(mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: ruleSelfUUID, Nonce: claimNonce, Boot: ruleBootAt})
+		fillUsedList(t, e2.dir)
+		if err := e2.d.FirstOpeningCheck(old, ruleSelfUUID, ruleOldKey, false); err != nil {
+			t.Errorf("62-character marker with a full list: %v (it is checked as today: not at all)", err)
+		}
 	}
 	// The list grows between the pre-claim read and the record: P407b before the record is written.
 	e3 := newClaimEnv(t, m)
@@ -644,7 +648,7 @@ func TestCapFullBeforeClaim(t *testing.T) {
 // record's key passes (it was refused as an unreadable one until the claim
 // rules); every reader outside the opening paths still refuses it.
 func TestFinishingRuleUViaClaim(t *testing.T) {
-	d, _ := rulesDriver(t)
+	d, _ := rulesDriverLegacy(t)
 	u := claimU(claimNonce)
 	st := markedState(u)
 	rec := mysql.Promoting{Nonce: claimNonce}
@@ -1280,7 +1284,7 @@ func TestLeaseFreeTextsAtSteps1And3(t *testing.T) {
 	bootU := claimU("00000000000000a1")
 	legacy := ruleLock(ruleSelfUUID, spent, ruleBootAt)
 	newDriver := func(content string) (*mysql.Driver, string) {
-		d, dir := rulesDriver(t)
+		d, dir := rulesDriverLegacy(t)
 		if content != "" {
 			writeRaw(t, dir, mysql.UsedNoncesFile, content)
 		}
