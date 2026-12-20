@@ -52,7 +52,18 @@ type liftFake struct {
 	pfsErr    error // the lock tables cannot be read
 	offFails  error // SET GLOBAL super_read_only = OFF fails
 	putBackOK bool  // the put-back lands whatever blocks (none blocking)
+
+	// parkAfter: once this many put-back statements were sent, the next
+	// one waits on park (up to liftFakeParkMax) before it is recorded or
+	// answered. A test that counts the rounds a caller waited through uses
+	// it to hold the background rounds still while it counts.
+	parkAfter int
+	park      chan struct{}
+	onSent    int
 }
+
+// liftFakeParkMax is the longest a parked statement waits.
+const liftFakeParkMax = 10 * time.Second
 
 func newLiftFake(ro, sro bool) *liftFake {
 	return &liftFake{ro: ro, sro: sro, nextID: 10, sessions: map[uint64]*fakeSess{}}
@@ -121,6 +132,20 @@ var reKill = regexp.MustCompile(`^KILL (QUERY )?(\d+)$`)
 func (c *liftFakeConn) ExecContext(ctx context.Context, q string, _ []driver.NamedValue) (driver.Result, error) {
 	f := c.f
 	f.mu.Lock()
+	if q == "SET GLOBAL super_read_only = ON" {
+		if f.park != nil && f.onSent >= f.parkAfter {
+			park := f.park
+			f.mu.Unlock()
+			select {
+			case <-park:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(liftFakeParkMax):
+			}
+			f.mu.Lock()
+		}
+		f.onSent++
+	}
 	f.record(c.id, q)
 	switch {
 	case reLWT.MatchString(q):
@@ -632,6 +657,16 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 		shortRounds(t)
 		maxPutBackRounds = 4 // a caller kept waiting fails the test, not hangs it
 		f := newLiftFake(true, true)
+		// The round that followed the escalation is the second put-back;
+		// the background rounds start the moment the caller is answered
+		// and, with no pause between rounds, would be counted on a slow
+		// machine. A third put-back statement is held back, unrecorded,
+		// until the count is made; a caller that waits through it is
+		// counted after liftFakeParkMax.
+		f.parkAfter, f.park = 2, make(chan struct{})
+		var unpark sync.Once
+		release := func() { unpark.Do(func() { close(f.park) }) }
+		t.Cleanup(release)
 		env, _ := liftEnvFake(t, f, placeQuarantine)
 		env.background = true
 		idle := &fakeSess{id: 703, writer: true, blocks: true, command: "Sleep", user: "root", host: "localhost"}
@@ -651,9 +686,10 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 		if f.count("KILL 702") != 1 {
 			t.Fatalf("holder not killed once: %q", f.stmts())
 		}
-		if n := f.count("SET GLOBAL super_read_only = ON"); n > 2 {
-			t.Errorf("the caller waited through %d put-back rounds, want the answer after the round that followed the escalation", n)
+		if n := f.count("SET GLOBAL super_read_only = ON"); n != 2 {
+			t.Errorf("the caller waited through %d put-back rounds, want the answer after the round that followed the escalation (2)", n)
 		}
+		release() // the background rounds go on
 		if _, free, _ := env.gate.tryGuard(); free {
 			t.Fatal("lift lock released while not 1 1: the rounds did not go on in the background")
 		}
