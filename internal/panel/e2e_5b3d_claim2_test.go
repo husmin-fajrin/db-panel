@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -154,10 +155,16 @@ func TestE2EUlangiAfterCapFull(t *testing.T) {
 }
 
 const (
+	// The end of P418, after its cause.
+	text5b3dP418Tail = "); agent mencoba menggantinya setiap 30 detik. Selama itu server ini tidak dikunci lagi (mengunci dari panel dan sudo dbpanel agent lock-master ditolak). " +
+		"Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent)"
 	// The tail of P407b and of P407 that tell them apart.
 	textP407bTail = "tulis tidak dibuka di server ini. Master lama sudah diklaim dan tetap terkunci"
 	textP407Tail  = "promote baru ke server ini ditolak"
 )
+
+// p416aClaimHeld is P416a, whichever connection holds the claim.
+var p416aClaimHeld = regexp.MustCompile(`^master ini tidak dikunci dan tetap bisa ditulis; promote dibatalkan: tanda klaim promote di MySQL server ini dipegang sambungan id \d+ \([^)]*\), padahal belum ada promote yang berjalan\. .*Memperbaiki baris merah"$`)
 
 // replDB opens a pool as the replication account (dbpanel_repl) of n, the way
 // the master's agent logs in to a peer.
@@ -530,9 +537,30 @@ func TestE2EForcedUnlockAgainstReconnectingHolder(t *testing.T) {
 	waitForWithin(t, 3*time.Minute, "P418 in the status of M", func() bool {
 		return strings.HasPrefix(mysqlStatusOf(t, e, m).PromoteMarkerLeft, text5b3dP418Head)
 	})
-	// During P418 M cannot be locked again.
-	if refusal := e.callAgent(t, m, "mysql.setReadOnly", proto.ReadOnlyParams{On: true}); refusal == "" {
-		t.Error("mysql.setReadOnly{on} on M was accepted while P418 stands")
+	// During P418 M cannot be locked again, by any path. The panel's
+	// mysql.setReadOnly{on} is refused by the master's role (the agent never
+	// locks a pinned master that way); root's lock-master is refused with P418
+	// (its fixed words around the cause: the marker write that waits behind the
+	// backup lock ends with 1205); a promote's mysql.lockForPromote is refused
+	// before it writes anything (P416a: the claim is held).
+	const wantSetReadOnly = "server ini dipin sebagai master; perintah mysql.setReadOnly{on} ditolak karena hanya untuk server yang bukan master. " +
+		"Jangan ubah peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini."
+	if got := e.callAgent(t, m, "mysql.setReadOnly", proto.ReadOnlyParams{On: true}); got != wantSetReadOnly {
+		t.Errorf("mysql.setReadOnly{on} during P418 answered %q, want %q", got, wantSetReadOnly)
+	}
+	lockMaster := strings.TrimSpace(runCLI(t, m, 1, "lock-master"))
+	if !strings.HasPrefix(lockMaster, text5b3dP418Head+"tulis tanda kunci untuk dbpanel_repl@%: Error 1205 (HY000)") || !strings.HasSuffix(lockMaster, text5b3dP418Tail) {
+		t.Errorf("lock-master during P418 answered %q\nwant P418 (%q, cause 1205, %q)", lockMaster, text5b3dP418Head, text5b3dP418Tail)
+	}
+	lockRefusal := e.callAgent(t, m, "mysql.lockForPromote", proto.LockForPromoteParams{Candidate: e.peerOf(t, ra), TimeoutSec: 1800})
+	if !p416aClaimHeld.MatchString(lockRefusal) {
+		t.Errorf("mysql.lockForPromote during P418 answered %q\nwant P416a (the claim is held)", lockRefusal)
+	}
+	if ro, sro := flagsOf(t, m.db); ro != "OFF" || sro != "OFF" {
+		t.Errorf("M reads %s, %s after the refused lock attempts; want OFF, OFF (still open)", ro, sro)
+	}
+	if got := markerOf(t, m.db); !strings.HasSuffix(got, "-u") {
+		t.Errorf("marker on M after the refused lock attempts = %q, want the -u marker still", got)
 	}
 	e.wantOneWritable(t, m.name, ra)
 
