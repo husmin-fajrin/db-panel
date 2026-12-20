@@ -51,7 +51,7 @@ func Quotes(s string) string {
 	// text that ends in exactly that literal keeps it whole; everything
 	// before it is censored as any text. Only this fixed literal is kept:
 	// it has no part an agent fills in.
-	if strings.HasSuffix(s, exitReadme) {
+	if strings.HasSuffix(s, exitReadme) && !strings.ContainsAny(s, "\r\n") {
 		return quotes(s[:len(s)-len(exitReadme)]) + exitReadme
 	}
 	// An agent's text that ends in its exit sentence (the root command)

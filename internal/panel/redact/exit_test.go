@@ -70,4 +70,26 @@ func TestP416aSectionNameKept(t *testing.T) {
 			t.Errorf("look-alike shows quoted text: %s", got)
 		}
 	}
+	// A line break anywhere: no exception, the text is censored exactly as
+	// it was before it (the sentence is censored with the rest).
+	lead := "Pesan dari agent db1 (bukan dari panel): "
+	for _, pre := range []string{
+		"id 37 (\"SECRET1\nSECRET2), padahal. ",
+		lead + "id 37 (\"SECRET1\nSECRET2), padahal. ",
+		"id 37 (\"SECRET\\\nSECRET2), padahal. ",
+	} {
+		in := pre + exitReadme
+		got := Quotes(in)
+		if want := quotes(in); got != want {
+			t.Errorf("multi-line text differs from the plain redaction:\n%q\nwant\n%q", got, want)
+		}
+		if strings.Contains(got, "SECRET") {
+			t.Errorf("a value shows: %q", got)
+		}
+	}
+	// Glued: a prefix literal ending right before "Bila ", no space.
+	glued := `id 37 ('Budi')` + exitReadme
+	if got := Quotes(glued); strings.Contains(got, "Budi") || !strings.HasSuffix(got, exitReadme) {
+		t.Errorf("glued case: %q", got)
+	}
 }
