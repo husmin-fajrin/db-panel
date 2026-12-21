@@ -857,3 +857,290 @@ func TestReadmeQuotesCodeTexts(t *testing.T) {
 		}
 	}
 }
+
+// claimTextSource is the text constants and text builders of one Go package
+// that carry operator texts P392 up to the highest id in the code (no P406;
+// P410 is an audit row, not a red row). A const is named; a builder is a
+// function whose string literals of three words or more are its text.
+type claimTextSource struct {
+	dir    string   // the package, relative to this test
+	consts []string // string constants (identifiers resolved inside the package)
+	funcs  []string // functions that build a text (every literal is a part of it)
+}
+
+const (
+	claimAgentDir = "../../agent"
+	claimMySQLDir = "../../agent/drivers/mysql"
+	claimOrchDir  = "../orchestrator"
+	claimMonDir   = "../monitor"
+)
+
+// claimTextSources lists, by where they live, the text of every id of
+// P392 … P476 that reaches an operator and is not a gate row (those are in
+// TestGuideCoversAllGateTexts). The ids each entry carries are in its
+// comment; an id that has a text in the code and is missing here goes
+// unquoted, so a new text constant is added here with its entry in
+// README and in the guide.
+var claimTextSources = []claimTextSource{
+	{dir: claimMySQLDir, consts: []string{
+		// P392, P392a to P392e, P393, P419: refusals of a former replica.
+		"textEvidenceRefusal", "textEvidenceClaimed", "textEvidenceUnreadable", "textEvidenceChannel",
+		"textCauseSourcePin", "textCauseRecord", "textCauseForeignGTID", "textCauseClaimedLock", "textFormerReplicaNotWritten",
+		// P429: the claim refused after the configuration was written, with its forms.
+		"textClaimRefused", "textClaimReplica1", "textClaimReplica3", "textClaimClaimed1", "textClaimClaimed3",
+		"textClaimUnreadable1", "textClaimUnreadable3", "textStateWritable", "textStateWritableAfterRestart",
+		"textStateReadOnly", "textStateUnknown", "textSourceStored", "textSourceNoStored",
+		// P430, P435, P436: the load rule; P431: its warnings.
+		"textLoadStateRestart", "textLoadStateNow", "textLoadStateOpen", "textLoadStateUnread",
+		"textLoadRoleReplica", "textLoadRoleFormerReplica", "textLoadRoleUnassigned",
+		"textLoadCauseLock", "textLoadCauseNotRO", "textLoadCauseUnread", "textLoadCauseOther",
+		"textLoadExitLock", "textLoadExitNotROUnassigned", "textLoadExitNotROReplica", "textLoadExitUnread", "textLoadExitOther",
+		"textLoadCauseSuperMissing", "textLoadExitSuperMissing", "textSourcePinFailedBefore", "textSourcePinLocked",
+		"textLoadLockedWhyReplica", "textLoadLockedWhyNote", "textLoadLockedWhyArmed", "textLoadLockedWhyArmedUnread",
+		"textLoadLockedWhyLockFile", "textLoadLockedWhyU", "textLoadLockedWhyMarker",
+		// P432 (words, what is not done), P433, P437: the release rule.
+		"textReleaseWordsReplica", "textReleaseWordsQuarantined", "textReleaseWordsFormer", "textReleaseWordsMaybe",
+		"textReleaseWordsNoted", "textReleaseWordsNotedFormer", "textReleaseWordsArmedUnread", "textReleaseWordsArmedUnreadFormer",
+		"textReleaseWordsLockFile", "textReleaseWordsU", "textReleaseWordsArmed", "textReleaseWordsArmedFormer",
+		"textReleaseNotDoneRestart", "textReleaseNotDoneReset", "textReleaseNotDoneRelease", "textRestartUnread",
+		// P471, P472, P475, P476: the note and the armed record.
+		"textP471Fmt", "textP472Fmt", "textP475Fmt", "textP476Fmt", "textArmedUnreadUUIDFmt",
+		// P398 with P398a to P398f, P399, P441, P442, P407, P407b, P421, P422, P443 to P448.
+		"textClaimFailedFmt", "causeLockGone", "causeSessionLost", "causeLeaseHeld", "causeClaimHeld", "causeClaimNotTaken",
+		"causeClaimGone", "causeLeaseHeldUnknown", "causeClaimHeldUnknown", "causeLeaseHeldAtLastRead", "legacyMarkerGloss",
+		"textBootChangedAfterLease", "textUsedListFull", "textUsedListFullClaimed", "textBehindOnlyAfterLease",
+		"textExitAfterLease", "textNonceUsedAfterLease", "textUsedListUnreadAfterLease",
+		"textRekeyRecordWriteFailedFree", "textRekeyRecordChangedFree", "textMarkerOtherKeyFree", "textMarkerOldForm",
+		// P400 to P402, P423, P424, P460: the old master that refuses to open itself.
+		"textP400Fmt", "textP400Exit", "textP400Cancel", "textP401", "textP402Held", "textP402Unread", "textP402NoRepl",
+		"textP423", "textP424", "textP460",
+		// P415, P416, P416a to P416c: a planned promote refused before the lock.
+		"textLeaseNotTakenFmt", "textLockRefusedHead", "textLockClaimHeldFmt", "textLockPersistedOff",
+		"textLockMarkerUnwritableFmt", "textLockBackupSuffixFmt", "textLockBackupCause",
+		// P418, P418a, P449, P450, P451: a leftover marker.
+		"textMarkerLeftFmt", "textLeftoverRefusesOpenFmt", "textFlockBusyForMarker", "textOpenUncheckedFmt", "textMarkerLeftNoRetryFmt",
+		// P462, P465, P466: the leftover candidate note.
+		"textLeftoverNoteFmt", "textLeftoverNoteLockFmt", "textLeftoverNoteNonMasterFmt",
+		// P425, P425a, P426, P427, P428, P434: the put-back of super_read_only.
+		"textPutBackPendingFmt", "textPutBackPendingQuarantineFmt", "textPutBackCLIFmt", "textPutBackCLIAgent", "textPutBackCLISQL",
+		"textBlockerFmt", "textBlockersFail", "stateRunning", "stateWaitsBackup", "stateRollingBack", "stateHoldsBackup",
+		"stateIdleTableLock", "actionKilled", "actionWaited", "actionAdminLost", "textBackupHolderKilledFmt",
+		"textEscalationQuarantine", "textEscalationRebuildEnd", "textRebuildBackupLockFmt", "textNoBlockerSeen",
+		"textMarkerBackupHeldFmt", "textMarkerBackupHeldLiftedFmt",
+	}, funcs: []string{
+		"textLoadRefused", "textLoadLocked", "textLoadStoredLocked", // P430, P431
+		"textReleaseRefused", "textRestartedWritable", // P432, P433
+		"textListedReplicaRefused", "textListedReplicaConnected", // P405, P459
+		"claimWhy", "markerDescr", // the causes of P400, the glosses of P399
+	}},
+	{dir: claimAgentDir, consts: []string{
+		// P394, P411, P412, P438, P439: root's set-role master.
+		"setRoleEvidenceP394", "setRoleEvidenceP394Unreadable", "setRoleEvidenceP394Claimed", "setRoleEvidenceTail",
+		"setRoleEvidenceP411", "setRoleEvidenceP412", "setRoleCauseChannel", "setRoleCauseOpen",
+		// P404, P461, P413, P414, P417, P452 to P458, P463, P464, P467 to P470, P473, P474: root's unlock-master.
+		"textP404", "textP404Claimed", "textP404ClaimHeld", "textP404LeaseLost", "textP404Restart", "textP404OldAgent",
+		"textP404Unreadable", "textP404NonMaster", "textP461", "textP413", "textP413Backup", "textP413Timeout", "textP413Odd",
+		"textP414", "textP417", "textP417Claim", "textP417Nobody", "textP417ClaimUnread", "textP417PutBack",
+		"textP452", "textP452Forced", "textP453Sentence", "textP454", "textP455", "textP457", "textP458", "textP463", "textP464",
+		"textNoteKeptRelocked", "textP467", "textP468", "textP473", "textP474", "textPinnedAs", "textPinnedNone", "textP469", "textP470",
+	}},
+	{dir: claimOrchDir, consts: []string{"textP393Panel"}, funcs: []string{"textClaimedBox"}},
+	{dir: claimMonDir, funcs: []string{"TextLockKeptClaimed"}},
+}
+
+// claimTextConsts is the string constants of the Go files in dir (not their
+// tests), identifiers resolved by repeating until nothing more is known.
+func claimTextConsts(t *testing.T, dir string) (map[string]string, map[string]*ast.FuncDecl) {
+	t.Helper()
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, dir, func(fi os.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vals := map[string]string{}
+	funcs := map[string]*ast.FuncDecl{}
+	var eval func(ast.Expr) (string, bool)
+	eval = func(x ast.Expr) (string, bool) {
+		switch x := x.(type) {
+		case *ast.BasicLit:
+			if x.Kind != token.STRING {
+				return "", false
+			}
+			s, err := strconv.Unquote(x.Value)
+			return s, err == nil
+		case *ast.BinaryExpr:
+			a, ok1 := eval(x.X)
+			b, ok2 := eval(x.Y)
+			return a + b, ok1 && ok2 && x.Op == token.ADD
+		case *ast.ParenExpr:
+			return eval(x.X)
+		case *ast.Ident:
+			v, ok := vals[x.Name]
+			return v, ok
+		}
+		return "", false
+	}
+	for _, pkg := range pkgs {
+		if strings.HasSuffix(pkg.Name, "_test") {
+			continue
+		}
+		for _, f := range pkg.Files {
+			for _, d := range f.Decls {
+				if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil && fd.Recv == nil {
+					funcs[fd.Name.Name] = fd
+				}
+			}
+		}
+		for range 6 {
+			for _, f := range pkg.Files {
+				for _, d := range f.Decls {
+					gd, ok := d.(*ast.GenDecl)
+					if !ok || (gd.Tok != token.CONST && gd.Tok != token.VAR) {
+						continue
+					}
+					for _, spec := range gd.Specs {
+						vs := spec.(*ast.ValueSpec)
+						for i, name := range vs.Names {
+							if i < len(vs.Values) {
+								if s, ok := eval(vs.Values[i]); ok {
+									vals[name.Name] = s
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return vals, funcs
+}
+
+// claimFuncTexts is the string literals of fd's body of three words or more
+// (a concatenation counts as one literal).
+func claimFuncTexts(fd *ast.FuncDecl) []string {
+	var out []string
+	var lit func(ast.Expr) (string, bool)
+	lit = func(x ast.Expr) (string, bool) {
+		switch x := x.(type) {
+		case *ast.BasicLit:
+			if x.Kind != token.STRING {
+				return "", false
+			}
+			s, err := strconv.Unquote(x.Value)
+			return s, err == nil
+		case *ast.BinaryExpr:
+			a, ok1 := lit(x.X)
+			b, ok2 := lit(x.Y)
+			return a + b, ok1 && ok2 && x.Op == token.ADD
+		}
+		return "", false
+	}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		if e, ok := n.(ast.Expr); ok {
+			if s, ok := lit(e); ok {
+				if len(strings.Fields(s)) >= 3 {
+					out = append(out, s)
+				}
+				return false
+			}
+		}
+		return true
+	})
+	return out
+}
+
+var claimPlaceholderRe = regexp.MustCompile(`%\[\d\][sdvw]|%[sdvw]`)
+
+// TestGuideCoversClaimTexts: "Memperbaiki baris merah" on the guide page and
+// in the README quotes every literal part (what is left when the %s, %d, %v
+// and %w places are cut out) of every text in claimTextSources, as
+// TestGuideCoversAllGateTexts does for the gate rows. Code marks (backticks)
+// are left out on both sides: the README drops them from the page's text.
+// The test checks quoting only. That each exit a quoted text names exists
+// and works as typed is checked by the writer on a real server and written
+// in the task report, not claimed here.
+func TestGuideCoversClaimTexts(t *testing.T) {
+	page, readme := redRowsGuide(t)
+	strip := strings.NewReplacer("`", "", "**", "")
+	pageText := spacesRe.ReplaceAllString(strip.Replace(plainText(page.body)), " ")
+	readmeText := spacesRe.ReplaceAllString(strip.Replace(readme.body), " ")
+	checked := 0
+	check := func(where, name, text string) {
+		for _, p := range claimPlaceholderRe.Split(strings.ReplaceAll(text, "%%", "%"), -1) {
+			frag := strings.TrimSpace(spacesRe.ReplaceAllString(strip.Replace(p), " "))
+			// A piece of fewer than two words (a lone ")" or "." between two
+			// places) would match anywhere.
+			if len(strings.Fields(frag)) < 2 {
+				continue
+			}
+			checked++
+			if !strings.Contains(pageText, frag) {
+				t.Errorf("page does not quote %s of %s: lacks %q", name, where, frag)
+			}
+			if !strings.Contains(readmeText, frag) {
+				t.Errorf("README does not quote %s of %s: lacks %q", name, where, frag)
+			}
+		}
+	}
+	for _, src := range claimTextSources {
+		vals, funcs := claimTextConsts(t, src.dir)
+		for _, name := range src.consts {
+			text, ok := vals[name]
+			if !ok {
+				t.Errorf("%s: no string constant %s", src.dir, name)
+				continue
+			}
+			check(src.dir, name, text)
+		}
+		for _, name := range src.funcs {
+			fd, ok := funcs[name]
+			if !ok {
+				t.Errorf("%s: no function %s", src.dir, name)
+				continue
+			}
+			texts := claimFuncTexts(fd)
+			if len(texts) == 0 {
+				t.Errorf("%s: function %s has no text literal", src.dir, name)
+			}
+			for _, text := range texts {
+				check(src.dir, name+"()", text)
+			}
+		}
+	}
+	if checked < 300 {
+		t.Errorf("only %d text parts were checked; the lists above lost some", checked)
+	}
+
+	// Texts that belong to no red row are quoted in the README where the
+	// feature is described (Lepas replika, the audit log), not in the guide.
+	whole := spacesRe.ReplaceAllString(strip.Replace(readFile(t, readmePath)), " ")
+	for _, src := range []struct {
+		dir, fn string
+		isFunc  bool
+	}{
+		{claimOrchDir, "textDetachNoReplAccountConnected", true},
+		{claimOrchDir, "textDetachNoReplAccountStopped", true},
+		{"../agentapi", "textPairFailedAt", false},
+	} {
+		vals, funcs := claimTextConsts(t, src.dir)
+		var texts []string
+		if src.isFunc {
+			fd, ok := funcs[src.fn]
+			if !ok {
+				t.Errorf("%s: no function %s", src.dir, src.fn)
+				continue
+			}
+			texts = claimFuncTexts(fd)
+		} else {
+			texts = []string{vals[src.fn]}
+		}
+		for _, text := range texts {
+			for _, p := range claimPlaceholderRe.Split(strings.ReplaceAll(text, "%%", "%"), -1) {
+				frag := strings.TrimSpace(spacesRe.ReplaceAllString(strip.Replace(p), " "))
+				if len(strings.Fields(frag)) >= 2 && !strings.Contains(whole, frag) {
+					t.Errorf("README does not quote %s of %s: lacks %q", src.fn, src.dir, frag)
+				}
+			}
+		}
+	}
+}
