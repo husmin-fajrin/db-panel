@@ -549,9 +549,13 @@ func TestOpenMasterLeavingRealMysqld(t *testing.T) {
 	}
 	lock := func() {
 		execAll(t, r.db, "SET PERSIST super_read_only = ON")
-		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: key, Addr: "127.0.0.1", Deadline: r.deadline}); err != nil {
+		// The lock of this version (ClaimRule 1 and the rig's lease), not an
+		// older agent's, which the opening refuses on its own (P401).
+		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: key, Addr: "127.0.0.1", Deadline: r.deadline,
+			Nonce: rigNonce, ClaimRule: 1}); err != nil {
 			t.Fatal(err)
 		}
+		r.takeRigLease()
 		r.d.ArmGuard(cand)
 	}
 	lock()
