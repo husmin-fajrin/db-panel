@@ -44,6 +44,19 @@ func SetSyncFileErr(fail func(path string) error) (restore func()) {
 	return func() { syncFileFn = old }
 }
 
+// SetSyncDirErr makes the fsync of a directory after a rename or removal
+// fail with fail(dir) when that is not nil.
+func SetSyncDirErr(fail func(dir string) error) (restore func()) {
+	old := syncDirFn
+	syncDirFn = func(dir string) error {
+		if err := fail(dir); err != nil {
+			return err
+		}
+		return old(dir)
+	}
+	return func() { syncDirFn = old }
+}
+
 // ConvertArmedFlocked is convertArmed for an agent path (the lock helper of
 // the driver) under the lock file's flock, with the marker read on db.
 func (d *Driver) ConvertArmedFlocked(ctx context.Context, db *sql.DB, exemptYoung bool) error {

@@ -326,6 +326,13 @@ const (
 	textP464 = "MySQL server ini sudah bisa ditulis, tetapi catatan kandidat promote di server ini tidak bisa dihapus (%v). " +
 		"Perbaiki sebabnya lalu jalankan perintah ini lagi; selama catatan itu ada, server ini tidak bisa dibuka dari panel bila dikunci lagi. " +
 		"Selama catatan berdiri, promote terencana dan lock-master juga ditolak."
+	// textP479 is P479 (not in the spec; ruling R292, review I-1): P464 where
+	// no note stands, so what could not be removed is the armed entries root
+	// was shown (a young entry exempt after ya on a writable master, then an
+	// agent directory that cannot be written); %v is why.
+	textP479 = "MySQL server ini sudah bisa ditulis, tetapi tanda kandidat promote di daftar tanda kunci promote server ini tidak bisa dihapus (%v). " +
+		"Perbaiki sebabnya lalu jalankan perintah ini lagi; selama tanda itu ada, server ini tidak bisa dibuka dari panel bila dikunci lagi. " +
+		"Selama tanda itu ada, promote terencana dan lock-master juga ditolak."
 	// textP455 is P455 (not in the spec): printed after a forced opening
 	// whose dbp-nobody was not written.
 	textP455 = "Perhatian: server ini dibuka dengan buka paksa tanpa mengganti tanda kunci promote. Bila tanda kunci lama masih ada di MySQL-nya, " +
@@ -349,6 +356,9 @@ const (
 	// textNoteKeptRelocked is why the note was kept when the flags read ON
 	// again inside the opening's flock (P464's %v).
 	textNoteKeptRelocked = "MySQL terbaca baca-saja lagi sebelum catatan dihapus (read_only %s, super_read_only %s)"
+	// textArmedKeptRelocked is P479's cause (not in the spec) for flags read
+	// read-only again where no note stands: the armed entries were kept.
+	textArmedKeptRelocked = "MySQL terbaca baca-saja lagi sebelum tanda itu dihapus (read_only %s, super_read_only %s)"
 	// textNoUUID stands where a text names the candidate's server_uuid and
 	// none is known.
 	textNoUUID = "tidak diketahui"
@@ -959,6 +969,9 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 		lockNonce = o.cur.Nonce
 	}
 	var noteErr error
+	// noteLeft: a note stands after the removals (read under this hold);
+	// without one, what root is told stayed is the armed entries (P479).
+	noteLeft := true
 	if u.note {
 		hctx, hcancel := context.WithTimeout(context.WithoutCancel(o.ctx), cliDBTimeout)
 		hro, hsro, herr := o.sess.Flags(hctx)
@@ -974,6 +987,12 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 				noteErr = errors.Join(noteErr, err)
 			}
 			lockNonce = ""
+		}
+		if noteErr != nil {
+			_, noteLeft = u.p.ReadLeftoverNote()
+			if !noteLeft && (hro || hsro) && herr == nil {
+				noteErr = fmt.Errorf(textArmedKeptRelocked, onOff(hro), onOff(hsro))
+			}
 		}
 	}
 	if lockNonce != "" {
@@ -1030,7 +1049,11 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 	// The note went inside the flock above, after the opening succeeded and
 	// the flags read open (R278); what kept it is said now.
 	if u.note && noteErr != nil {
-		fmt.Fprintf(u.stderr, textP464+"\n", noteErr)
+		if noteLeft {
+			fmt.Fprintf(u.stderr, textP464+"\n", noteErr)
+		} else {
+			fmt.Fprintf(u.stderr, textP479+"\n", noteErr)
+		}
 		return 1
 	}
 	fmt.Fprintln(u.stdout, unlockMasterDone)
