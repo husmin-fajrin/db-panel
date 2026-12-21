@@ -93,6 +93,11 @@ func newPinRig(t *testing.T, h mysql.Host, dir string) *pinRig {
 		d.Host = h
 	}
 	d.Register(reg)
+	// A failed lock may leave its lease held by the driver (the marker could
+	// not be put back); the lease session sits in the process-wide registry
+	// of own sessions, which the next test's lift lock directory would then
+	// be written into. The lease goes with the rig.
+	t.Cleanup(d.DropLease)
 	return &pinRig{t: t, reg: reg, d: d}
 }
 
