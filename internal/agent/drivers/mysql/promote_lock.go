@@ -228,6 +228,12 @@ func (d *Driver) requireMaster(cmd string) error {
 func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForPromoteParams) (proto.LockForPromoteResult, error) {
 	var res proto.LockForPromoteResult
 	key := peerKey(p.Candidate)
+	// Under a note (R278) no new lock is taken: a lock file would stand
+	// beside the note, and its opening would not name the candidate that may
+	// have opened.
+	if err := d.refuseUnderNote(); err != nil {
+		return res, err
+	}
 	if l, locked, err := d.pins.ReadLock(); err != nil {
 		// P58 (not in the spec): MySQL may be locked already (a lock-master lock whose file
 		// broke since); what is certain is that no new lock is taken.
@@ -997,6 +1003,11 @@ func (d *Driver) now() time.Time {
 // open sign and every listed replica are checked as without it.
 func (d *Driver) unlockPromote(ctx context.Context, h Host, c proto.PeerCred, approved *string) error {
 	key := peerKey(c)
+	// A note of a candidate that may have opened (R278) is P462 before any
+	// other answer, with a lock file or without.
+	if err := d.refuseUnderNote(); err != nil {
+		return err
+	}
 	l, locked, err := d.pins.ReadLock()
 	switch {
 	case err != nil:

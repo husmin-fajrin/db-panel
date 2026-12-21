@@ -201,6 +201,11 @@ func (d *Driver) guardLeftoverMarker(ctx context.Context, h Host, now time.Time)
 // and releases a lease kept for it (spec 6.4, step 6). The caller holds the
 // lock file's flock.
 func (d *Driver) writeNobodyForLeftover(ctx context.Context, db *sql.DB) error {
+	// The note first (R278): durable before dbp-nobody can land, and a note
+	// that cannot be written stops the write.
+	if err := d.noteLeftoverCandidate(ctx, db); err != nil {
+		return err
+	}
 	err := markPromoteFn(ctx, db, d.liftGate(), nobodyMarkerName, d.markLogf, false)
 	if _, none := err.(errNoReplAccount); none {
 		err = nil
@@ -259,6 +264,11 @@ func (d *Driver) leftoverCauseErr() error {
 // the lock file's flock. Whatever cannot be read leaves the path as it was
 // (it acts only on a -u marker).
 func (d *Driver) refuseLeftoverOpen(ctx context.Context, h Host) error {
+	// The note of a candidate that may have opened (P462) comes first, with
+	// the marker still standing or already replaced.
+	if err := d.refuseUnderNote(); err != nil {
+		return err
+	}
 	unchecked := func(err error) error {
 		return &commands.ParamError{Msg: textOpenUnchecked(err)}
 	}

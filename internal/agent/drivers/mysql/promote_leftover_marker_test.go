@@ -381,35 +381,37 @@ func TestLeaseKeptUntilNobody(t *testing.T) {
 
 func TestOpenPathsRefuseP418aWhileLeftoverU(t *testing.T) {
 	ctx := context.Background()
-	r := newLGRig(t, nil)
-	r.f.ro, r.f.sro = true, true
-	s := newLeftSeam(t, leftoverU())
-	s.fail = -1
 	c := proto.PeerCred{Host: "10.0.0.7", Port: 3306}
 	for _, tc := range []struct {
 		name string
-		run  func() error
+		run  func(r *lgRig) error
 	}{
-		{"setReadOnly{off}", func() error { return r.d.OpenMasterWrites(ctx, r.h) }},
-		{"unlockPromote", func() error { return r.d.UnlockPromote(ctx, r.h, c) }},
+		{"setReadOnly{off}", func(r *lgRig) error { return r.d.OpenMasterWrites(ctx, r.h) }},
+		{"unlockPromote", func(r *lgRig) error { return r.d.UnlockPromote(ctx, r.h, c) }},
 	} {
+		r := newLGRig(t, nil)
+		r.f.ro, r.f.sro = true, true
+		s := newLeftSeam(t, leftoverU())
+		s.fail = -1
 		// Before the guard has tried: the cause says it has not.
-		err := tc.run()
+		err := tc.run(r)
 		if err == nil || !strings.HasPrefix(err.Error(), "server ini tidak dibuka: tanda kunci promote lama masih ada di MySQL server ini (") {
 			t.Fatalf("%s before a guard round = %v, want P418a", tc.name, err)
 		}
-		// After a failed try: the text with that cause, verbatim.
-		_ = r.d.GuardTick(ctx, lgNow.Add(time.Hour*time.Duration(len(tc.name))))
-		err = tc.run()
-		if err == nil || err.Error() != fmt.Sprintf(wantP418a, s.failWith) {
-			t.Errorf("%s = %v, want P418a verbatim with the cause", tc.name, err)
+		// A guard round that cannot write nobody for a read-only M notes the
+		// candidate first (R278): from then on P462 answers, whatever the
+		// state of the marker (promote_leftover_note_test.go).
+		_ = r.d.GuardTick(ctx, lgNow.Add(time.Hour))
+		err = tc.run(r)
+		if err == nil || !strings.HasPrefix(err.Error(), "master ini terkunci dengan tanda kunci promote untuk kandidat dengan server_uuid ") {
+			t.Errorf("%s with a note standing = %v, want P462", tc.name, err)
 		}
+		wantNoFlagWrite(t, r.f)
 	}
-	wantNoFlagWrite(t, r.f)
-	// The marker replaced: the refusal is gone.
-	s.mu.Lock()
-	s.marker = mysql.PromoteMarker{Kind: mysql.MarkerNobody}
-	s.mu.Unlock()
+	// The marker replaced (and no note): the refusal is gone.
+	r := newLGRig(t, nil)
+	r.f.ro, r.f.sro = true, true
+	newLeftSeam(t, mysql.PromoteMarker{Kind: mysql.MarkerNobody})
 	if err := r.d.RefuseLeftoverOpen(ctx, r.h); err != nil {
 		t.Errorf("RefuseLeftoverOpen with nobody = %v", err)
 	}

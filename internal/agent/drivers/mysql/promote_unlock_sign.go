@@ -59,6 +59,11 @@ func (d *Driver) openMasterWrites(ctx context.Context, h Host) error {
 	if role != roleMaster {
 		return roleRefusal(role, "mysql.setReadOnly", proto.ReadOnlyParams{On: false})
 	}
+	// A note of a candidate that may have opened (R278): P462, whatever else
+	// stands. Read under the flock the guard writes it under.
+	if err := d.refuseUnderNote(); err != nil {
+		return err
+	}
 	l, locked, err := d.pins.ReadLock()
 	if err != nil {
 		return &commands.ParamError{Msg: fmt.Sprintf("kunci promosi tidak bisa dibaca, perintah mysql.setReadOnly ditolak: %v", err)}
@@ -259,6 +264,11 @@ func (d *Driver) openAndRemove(ctx context.Context, db *sql.DB, s *signConn, l P
 	// OpenWrites.
 	if !cur.OpenDone.IsZero() {
 		return d.finishAlreadyOpened(ctx, db, cur)
+	}
+	// A note of a candidate that may have opened (R278): this server stays
+	// locked, under the guard as under the panel's button.
+	if err := d.refuseUnderNote(); err != nil {
+		return true, &keepReason{Reason: err.Error()}
 	}
 	if err := d.claimGate(ctx, db, cur); err != nil {
 		return d.gateOutcome(err)

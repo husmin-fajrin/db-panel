@@ -273,6 +273,7 @@ type lgRig struct {
 	d    *mysql.Driver
 	dir  string
 	logs *syncBuf
+	reg  *commands.Registry
 }
 
 // newLGRig registers a driver on a pin directory of a master, then gives it
@@ -287,11 +288,12 @@ func newLGRig(t *testing.T, clock func() time.Time) *lgRig {
 	d := &mysql.Driver{PinDir: dir, SeenPath: filepath.Join(t.TempDir(), "replicas-seen"),
 		SalvageDir: filepath.Join(t.TempDir(), "salvage"), Now: clock,
 		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
-	d.Register(commands.NewRegistry())
+	reg := commands.NewRegistry()
+	d.Register(reg)
 	f := newLGFake()
 	h := &lgHost{f: f}
 	d.SetHost(h)
-	r := &lgRig{t: t, f: f, h: h, d: d, dir: dir, logs: logs}
+	r := &lgRig{t: t, f: f, h: h, d: d, dir: dir, logs: logs, reg: reg}
 	t.Cleanup(d.DropLease)
 	return r
 }

@@ -149,6 +149,12 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
 		}
+		// A note of a candidate that may have opened (R278): no opening, P462.
+		if !p.On {
+			if err := d.refuseUnderNote(); err != nil {
+				return nil, err
+			}
+		}
 		allowErr := d.allow("mysql.setReadOnly", p)
 		if pe, ok := errors.AsType[*pinError](allowErr); ok && pe.lockStands && !p.On {
 			// A promote lock stands on this master: the lock is judged under
