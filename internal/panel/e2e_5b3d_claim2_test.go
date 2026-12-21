@@ -580,7 +580,7 @@ func TestE2EForcedUnlockAgainstReconnectingHolder(t *testing.T) {
 	if _, err := backup.ExecContext(ctx, "UNLOCK INSTANCE"); err != nil {
 		t.Fatal(err)
 	}
-	waitForWithin(t, 2*time.Minute, "dbp-nobody on M", func() bool { return markerOf(t, m.db) == "dbp-nobody" })
+	waitForMarker(t, m.db, 2*time.Minute, "dbp-nobody")
 	waitForWithin(t, 30*time.Second, "P418 to clear", func() bool { return mysqlStatusOf(t, e, m).PromoteMarkerLeft == "" })
 }
 

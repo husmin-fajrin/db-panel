@@ -91,8 +91,31 @@ var markerNameRe = regexp.MustCompile("`?(dbp-[0-9a-zA-Z-]+)`?")
 
 // markerOf is the promote lock marker on db's MySQL as dbpanel_repl's own
 // grants show it: "" when no dbp- grant stands, else the reserved schema
-// name. Every account row of dbpanel_repl must show the same one.
+// name. Every account row of dbpanel_repl must show the same one. Two
+// markers, or different ones on different rows, fail the test at once: use
+// it where the marker is at rest. While the agent may be replacing a marker
+// use waitForMarker, which tolerates the replacement's transient.
 func markerOf(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	name, clash := readMarker(t, db)
+	if clash != "" {
+		t.Fatal(clash)
+	}
+	return name
+}
+
+// markerClashWindow is how long waitForMarker lets two dbp- grants (or
+// different markers on different rows) stand. The agent replaces a marker
+// with a GRANT of the new name on every row, then a REVOKE of the old one
+// (writeMarker, never one transaction, so two grants are a real state for
+// the length of one statement), each bounded at 10 s by lock_wait_timeout;
+// a clash older than this is a replacement that did not finish.
+const markerClashWindow = 20 * time.Second
+
+// readMarker is markerOf without the failure on a clash: clash is not empty
+// when a row shows two dbp- grants or the rows show different markers (name
+// is then ""). A failed query still fails the test.
+func readMarker(t *testing.T, db *sql.DB) (name, clash string) {
 	t.Helper()
 	rows, err := db.Query("SELECT user, host FROM mysql.user WHERE user = 'dbpanel_repl'")
 	if err != nil {
@@ -128,13 +151,16 @@ func markerOf(t *testing.T, db *sql.DB) string {
 			}
 			if m := markerNameRe.FindStringSubmatch(line); m != nil {
 				if found != "" {
-					t.Fatalf("two dbp- grants on %s@%s", a.user, a.host)
+					clash = fmt.Sprintf("two dbp- grants on %s@%s", a.user, a.host)
 				}
 				found = m[1]
 			}
 		}
 		g.Close()
 		seen[found] = true
+	}
+	if clash != "" {
+		return "", clash
 	}
 	var names []string
 	for n := range seen {
@@ -143,12 +169,40 @@ func markerOf(t *testing.T, db *sql.DB) string {
 	sort.Strings(names)
 	switch len(names) {
 	case 0:
-		return ""
+		return "", ""
 	case 1:
-		return names[0]
+		return names[0], ""
 	}
-	t.Fatalf("the accounts of dbpanel_repl show different markers: %q", names)
-	return ""
+	return "", fmt.Sprintf("the accounts of dbpanel_repl show different markers: %q", names)
+}
+
+// waitForMarker waits until the marker on db's MySQL reads want. A clash (two
+// dbp- grants, or different markers on different rows) is the transient of a
+// replacement in progress and is tolerated for markerClashWindow in a row;
+// one that stands longer fails the test, and so does a marker that never
+// reads want within timeout. At the end the marker is read strictly once more.
+func waitForMarker(t *testing.T, db *sql.DB, timeout time.Duration, want string) {
+	t.Helper()
+	var clashSince time.Time
+	var clash string
+	waitForWithin(t, timeout, "marker "+want+" on M", func() bool {
+		name, c := readMarker(t, db)
+		if c != "" {
+			if clashSince.IsZero() {
+				clashSince = time.Now()
+			}
+			clash = c
+			if time.Since(clashSince) > markerClashWindow {
+				t.Fatalf("%s for more than %s while waiting for %q: the old marker was not revoked", clash, markerClashWindow, want)
+			}
+			return false
+		}
+		clashSince = time.Time{}
+		return name == want
+	})
+	if got := markerOf(t, db); got != want {
+		t.Fatalf("marker reads %q after it read %q", got, want)
+	}
 }
 
 // uuidOf is db's server_uuid without hyphens, as the marker names it.
@@ -363,7 +417,7 @@ func TestE2EMarkerVariant2(t *testing.T) {
 	// Root quarantines M by hand, which writes dbp-nobody: B is refused as
 	// "locked for nobody" (P324).
 	runCLI(t, m, 0, "set-role", "quarantined", "--ya")
-	waitForWithin(t, e2eWait, "dbp-nobody on M", func() bool { return markerOf(t, m.db) == "dbp-nobody" })
+	waitForMarker(t, m.db, e2eWait, "dbp-nobody")
 	want = fmt.Sprintf(text5b3cP324, m.addr())
 	state, errText = e.directPromote(t, rb, m, proto.PromotePlanned)
 	if state != "failed" || errText != want {
@@ -501,7 +555,7 @@ func TestE2EMarkerS2(t *testing.T) {
 	// Root also names the source the quarantined server follows (the replica
 	// that will take over), as the panel's own quarantine later requires.
 	runCLI(t, m, 0, "set-source", rb.addr())
-	waitForWithin(t, e2eWait, "dbp-nobody on M", func() bool { return markerOf(t, m.db) == "dbp-nobody" })
+	waitForMarker(t, m.db, e2eWait, "dbp-nobody")
 
 	state, errText := e.directPromote(t, ra, m, proto.PromotePlanned)
 	if want := fmt.Sprintf(text5b3cP324, m.addr()); state != "failed" || errText != want {
@@ -571,7 +625,7 @@ func TestE2EMarkerS5(t *testing.T) {
 	m, ra := e.master, e.ra
 	wantLockFor(t, m, ra)
 	runCLI(t, m, 0, "set-role", "quarantined", "--ya")
-	waitForWithin(t, e2eWait, "dbp-nobody on M", func() bool { return markerOf(t, m.db) == "dbp-nobody" })
+	waitForMarker(t, m.db, e2eWait, "dbp-nobody")
 	m.agent.stop(t)
 
 	state, errText := e.directPromote(t, ra, m, proto.PromotePlanned)

@@ -162,7 +162,7 @@ func TestE2ELateLockWritesWithLeftoverMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	released := time.Now()
-	waitForWithin(t, 2*time.Minute, "dbp-nobody on M", func() bool { return markerOf(t, m.db) == "dbp-nobody" })
+	waitForMarker(t, m.db, 2*time.Minute, "dbp-nobody")
 	took := time.Since(released)
 	t.Logf("dbp-nobody landed %s after the backup lock was released", took.Round(time.Second))
 	if took > 45*time.Second {
@@ -303,7 +303,7 @@ func TestE2ELeftoverMarkerCandidateOpenedMasterStaysLocked(t *testing.T) {
 	if _, err := holder.ExecContext(context.Background(), "UNLOCK INSTANCE"); err != nil {
 		t.Fatal(err)
 	}
-	waitForWithin(t, 2*time.Minute, "dbp-nobody on M", func() bool { return markerOf(t, m.db) == "dbp-nobody" })
+	waitForMarker(t, m.db, 2*time.Minute, "dbp-nobody")
 	waitForWithin(t, 30*time.Second, "P418 to clear", func() bool { return mysqlStatusOf(t, e, m).PromoteMarkerLeft == "" })
 	wantMLocked("after dbp-nobody landed")
 	e.wantNoteOpenRefusals(t, aUUID, "after dbp-nobody landed")

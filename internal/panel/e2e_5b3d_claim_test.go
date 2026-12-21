@@ -220,7 +220,7 @@ func TestE2EOpenKeepsLeaseUntilNobody(t *testing.T) {
 	if _, err := holder.ExecContext(context.Background(), "UNLOCK INSTANCE"); err != nil {
 		t.Fatal(err)
 	}
-	waitForWithin(t, 2*time.Minute, "dbp-nobody on M", func() bool { return markerOf(t, m.db) == "dbp-nobody" })
+	waitForMarker(t, m.db, 2*time.Minute, "dbp-nobody")
 	waitForWithin(t, 30*time.Second, "the lease to be released after nobody", func() bool { return leaseHolder(t, m, nonce) == 0 })
 	waitForWithin(t, 30*time.Second, "P418 to clear", func() bool { return mysqlStatusOf(t, e, m).PromoteMarkerLeft == "" })
 }
