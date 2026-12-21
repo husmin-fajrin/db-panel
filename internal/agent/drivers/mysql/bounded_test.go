@@ -722,6 +722,13 @@ var siteWaits = map[string]string{
 	"../../cli_unlock_claimed.go:openMaster": "ctx",
 	// 5b-3d (spec 6.4 CLI): the opening on the connection that holds the claim.
 	"cli_claim.go:OpenWrites": "waitOpenWrites",
+	// Ruling R284: Rule A-boot's lock (the guard's leftover round, the
+	// observation round; root's CLI through CLILockWrites, which passes
+	// waitLockWrites itself) and Rule K's lock, all 10 s.
+	"promote_leftover_marker.go:writeNobodyForLeftover": "waitLockWrites",
+	"promote_leftover_note.go:nobodyForLeftover":        "ctx",
+	"promote_armed.go:observeArmed":                     "waitLockWrites",
+	"promote_armed.go:ruleK":                            "waitLockWrites",
 }
 
 // checkSiteWaits parses the agent's non-test sources: every call of

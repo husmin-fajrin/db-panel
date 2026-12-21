@@ -258,6 +258,12 @@ type Driver struct {
 	markerLeftMu    sync.Mutex
 	markerLeftCause string
 	markerLeftNext  time.Time
+	// The armed record's observation round and Rule K (promote_armed.go):
+	// when the next round is due, the last note write of an entry that
+	// failed (nil: none), and Rule K's last failure (nil: none).
+	armedNext    time.Time
+	armedNoteErr error
+	ruleKErr     error
 
 	// promoteReqs counts the mysql.promote requests read and not ended
 	// (promote_pending.go).

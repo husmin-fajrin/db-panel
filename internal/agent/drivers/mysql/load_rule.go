@@ -50,6 +50,9 @@ type loadLockResult struct {
 	// Applies: the server is one the release rule (5.2b) covers; only
 	// lockBeforeRelease sets it.
 	Applies bool
+	// Refresh are the armed nonces whose armedAt mysql.restart rewrites
+	// after a restart Rule R did not cover (ruling R284 1.5).
+	Refresh []string
 }
 
 // lockLoadOpen takes muatBukaMu, giving up when ctx ends. The caller
@@ -171,6 +174,8 @@ type loadRefusal struct {
 	// sentence follows it.
 	readOnly bool
 	exit     string
+	// unread: the cause is textLoadCauseUnread (P472 may replace exit).
+	unread bool
 }
 
 // lockCore is steps 1 and 2 of the load rule (5.2a) and the second reading
@@ -181,10 +186,10 @@ type loadRefusal struct {
 // under another lift) and judges the result by a second reading. A nil
 // refusal means the server is locked as asked; the result says whether the
 // agent changed it.
-func (d *Driver) lockCore(ctx context.Context, h Host, cmd, role string, restartOnly bool) (loadLockResult, *loadRefusal) {
+func (d *Driver) lockCore(ctx context.Context, h Host, cmd, role string, restartOnly bool, why string) (loadLockResult, *loadRefusal) {
 	var res loadLockResult
 	unreadable := func(err error) *loadRefusal {
-		return &loadRefusal{cause: fmt.Sprintf(textLoadCauseUnread, err), state: fmt.Sprintf(textLoadStateUnread, err), exit: textLoadExitUnread}
+		return &loadRefusal{cause: fmt.Sprintf(textLoadCauseUnread, err), state: fmt.Sprintf(textLoadStateUnread, err), exit: textLoadExitUnread, unread: true}
 	}
 	db, err := openAdmin(ctx, h)
 	if err != nil {
@@ -257,9 +262,8 @@ func (d *Driver) lockCore(ctx context.Context, h Host, cmd, role string, restart
 	if res.StoredOnly {
 		res.Warning = textLoadStoredLocked(cmd)
 	} else {
-		// A master reaches this rule only through the note or its leftover
-		// marker (release rule for mysql.restart).
-		res.Warning = textLoadLocked(cmd, before.ro, before.sro, !before.boots, role == roleMaster)
+		// The clause follows the cause (ruling R284 section 5).
+		res.Warning = textLoadLocked(cmd, before.ro, before.sro, !before.boots, why)
 	}
 	loadHook("locked")
 	return res, nil
@@ -276,7 +280,7 @@ func (d *Driver) lockBeforeLoad(ctx context.Context, h Host, cmd string) (loadLo
 		return loadLockResult{}, nil
 	}
 	role := d.pins.Role()
-	res, ref := d.lockCore(ctx, h, cmd, role, false)
+	res, ref := d.lockCore(ctx, h, cmd, role, false, textLoadLockedWhyReplica)
 	if ref == nil {
 		if res.Changed {
 			d.log("mysql server locked read-only before a load", "cmd", cmd, "read_only_before", res.FlagsBefore[0],
@@ -375,22 +379,15 @@ func textLoadRefused(cmd, cause, state, roleSentence, exit string) string {
 		"dimuat atau direplikasi ke sini (%s). Data tidak dimuat. %s %s", cmd, cause, state, rest)
 }
 
-// The last clause of P431's first form: on a replica, and on a master locked
-// first because of the note or its leftover marker (R282, N-4).
-const (
-	textLoadLockedWhyReplica = "seperti seharusnya di replika"
-	textLoadLockedWhyMaster  = "karena server ini memegang catatan atau tanda kunci kandidat promote"
-)
+// The last clause of P431's first form on a replica; the clauses of the
+// other causes are in restart_rule.go (ruling R284 section 5).
+const textLoadLockedWhyReplica = "seperti seharusnya di replika"
 
-// textLoadLocked is P431's first form; master gives its master variant.
-func textLoadLocked(cmd string, roBefore, sroBefore, storedToo, master bool) string {
+// textLoadLocked is P431's first form with its last clause why.
+func textLoadLocked(cmd string, roBefore, sroBefore, storedToo bool, why string) string {
 	tail := ""
 	if storedToo {
 		tail = "; juga sesudah MySQL dinyalakan ulang"
-	}
-	why := textLoadLockedWhyReplica
-	if master {
-		why = textLoadLockedWhyMaster
 	}
 	return fmt.Sprintf("server ini dikunci baca-saja penuh sebelum %s (sebelumnya read_only=%s, super_read_only=%s%s). "+
 		"Akun MySQL dengan hak SUPER tidak lagi bisa menulis di server ini, %s",

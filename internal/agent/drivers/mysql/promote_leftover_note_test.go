@@ -57,6 +57,7 @@ func TestNoteWrittenWhenReadOnlyNotWhenWritable(t *testing.T) {
 			r := newLGRig(t, nil)
 			r.f.ro, r.f.sro = tc.ro, tc.sro
 			s := newLeftSeam(t, leftoverU())
+			armLeftover(t, r.dir)
 			if err := r.d.GuardTick(ctx, lgNow); err != nil {
 				t.Fatal(err)
 			}

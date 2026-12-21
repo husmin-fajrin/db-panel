@@ -128,9 +128,17 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 			return nil, err
 		}
 		var afterReady func(context.Context, time.Time) (string, error)
-		if lr.Applies {
+		switch {
+		case lr.Applies:
 			afterReady = func(ctx context.Context, readyAt time.Time) (string, error) {
 				return d.relockAfterRestart(ctx, h, readyAt)
+			}
+		case len(lr.Refresh) > 0:
+			// Rule R did not cover a writable master with armed entries:
+			// their armedAt follows this start (ruling R284 1.5).
+			afterReady = func(ctx context.Context, _ time.Time) (string, error) {
+				d.refreshArmedAfterRestart(ctx, h, lr.Refresh)
+				return "", nil
 			}
 		}
 		res, err := restartWith(ctx, h, afterReady)

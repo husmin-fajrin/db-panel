@@ -316,12 +316,6 @@ type Pins struct {
 	// restartGranted is set by a mysql.configure that needed a restart and
 	// used up by the mysql.restart it allows on a pinned master.
 	restartGranted bool
-	// pendingNote are server_uuids nobodyForLeftover had to note after
-	// dbp-nobody landed but could not (ruling R282, N-7): the guard retries
-	// them every round for as long as this process lives (guarded by mu).
-	pendingNote []string
-	// pendingNoteErr is why pendingNote was last not written.
-	pendingNoteErr error
 	// usedStuckIDs and usedStuckBefore (zero: none) name the approvals the
 	// drop at start could not remove although they may be used
 	// (rebuild_used.go); no approval they name holds in this process.
@@ -686,6 +680,18 @@ func (p *Pins) SetQuarantinedAt(newSource, addr string) error {
 	return p.writeRole(roleQuarantined)
 }
 
+// anyExists reports whether any of the pin files names is there (anything
+// but "does not exist" counts as there): the flock is taken under Pins.mu
+// only when there is something to remove under it.
+func (p *Pins) anyExists(names ...string) bool {
+	for _, n := range names {
+		if _, err := os.Lstat(p.path(n)); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
 // PromoteToMaster pins this server as master and removes its source pin:
 // the candidate at the end of a promotion.
 func (p *Pins) PromoteToMaster() error {
@@ -696,9 +702,17 @@ func (p *Pins) PromoteToMaster() error {
 	// A candidate's promote lock left from when this server was a master
 	// (I-1) would lock it again on the guard's next round: it goes before
 	// the role, so that an end in between never leaves a pinned master
-	// under it. A lock-master lock is root's own and stays.
-	if _, err := p.ClearCandidateLock(); err != nil {
-		return err
+	// under it. A lock-master lock is root's own and stays. The armed entry
+	// of the lock removed goes in the same flock hold, no other (A7).
+	if p.anyExists(LockFile) {
+		if _, err := p.clearCandidateLockThen(func(nonce string) error {
+			if nonce == "" {
+				return nil
+			}
+			return p.disarmLocked(nonce)
+		}); err != nil {
+			return err
+		}
 	}
 	if err := p.writeRole(roleMaster); err != nil {
 		return err
@@ -913,9 +927,12 @@ func (p *Pins) settleRebuilt(host string, port int) (bool, error) {
 	// master (R113): the data it guarded is gone. It too goes before the
 	// role, so that an end in between leaves a quarantined server without
 	// it, never a replica with it; a lock-master lock and a file that
-	// cannot be read stay (ClearCandidateLock).
-	if _, err := p.ClearCandidateLock(); err != nil {
-		return false, err
+	// cannot be read stay (ClearCandidateLock). The armed record goes whole
+	// in the same flock hold (A6, ruling R284): the data it guarded is gone.
+	if p.anyExists(LockFile, ArmedMarkerFile) {
+		if _, err := p.clearCandidateLockThen(func(string) error { return p.clearArmedAllLocked() }); err != nil {
+			return false, err
+		}
 	}
 	if err := p.writeRole(roleReplica); err != nil {
 		return false, err

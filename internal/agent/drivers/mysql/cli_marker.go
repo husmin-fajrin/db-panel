@@ -83,7 +83,7 @@ func LockMasterWriteLock(ctx context.Context, db *sql.DB, pins *Pins, liftLock s
 		if err := noteStands(); err != nil {
 			return nil, err
 		}
-		markErr = nobodyForLeftover(mctx, db, pins, func() error { return ensureNobodyCLI(mctx, db, g, logf, false) }, nil)
+		markErr = nobodyForLeftover(mctx, db, pins, func() error { return ensureNobodyCLI(mctx, db, g, logf, false) }, nil, nil)
 		if err := noteStands(); err != nil {
 			markErr = nil
 			return nil, err

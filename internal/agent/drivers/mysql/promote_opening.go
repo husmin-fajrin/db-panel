@@ -140,6 +140,14 @@ func (d *Driver) finishOpeningSteps(ctx context.Context, db *sql.DB, l PromoteLo
 		// written as it can be (spec 6.4, m2).
 		merr = nil
 	}
+	if merr == nil && l.Nonce != "" {
+		// A1 (ruling R284): nobody replaced the -u marker of lock N, under
+		// the flock, before the lock file goes. A failed nobody keeps
+		// armed(N).
+		if derr := d.pins.disarm(l.Nonce); derr != nil {
+			d.warn("promote armed entry not removed after the opening wrote dbp-nobody", "err", derr)
+		}
+	}
 	rerr := d.pins.removeLockFile()
 	removed = rerr == nil
 	if removed {

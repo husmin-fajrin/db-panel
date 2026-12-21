@@ -83,15 +83,21 @@ func LeftoverNoteLockPromote(key string) string { return "promote ke " + key }
 type LeftoverNote struct {
 	UUIDs []string
 	Err   error
+	// ArmedErr is set by root's unlock-master when the armed record cannot be
+	// read (ruling R284 3.5): it stands in the list as P476's phrase.
+	ArmedErr error
 }
 
 // UUIDText is the noted server_uuids for a text, joined with ", ": an
 // unreadable note adds "catatan tidak bisa dibaca (...)" in place of what it
-// cannot name.
+// cannot name, and an unreadable armed record P476's phrase.
 func (n LeftoverNote) UUIDText() string {
 	parts := append([]string(nil), n.UUIDs...)
 	if n.Err != nil {
 		parts = append(parts, fmt.Sprintf(textNoteUnreadFmt, n.Err))
+	}
+	if n.ArmedErr != nil {
+		parts = append(parts, fmt.Sprintf(textArmedUnreadUUIDFmt, n.ArmedErr))
 	}
 	if len(parts) == 0 {
 		return textNoteUnknownUUID
@@ -342,14 +348,20 @@ func (e *noteWriteError) Unwrap() error { return e.err }
 //     again);
 //   - read-only: every such server_uuid is added to the note, durably,
 //     before dbp-nobody; a note that cannot be written stops dbp-nobody;
-//   - writable: dbp-nobody, then the flags read again under the same flock:
-//     read-only, or not readable, adds the server_uuid(s) to the note then;
-//     a note that cannot be written then is the error, MySQL stays as it is,
-//     and the server_uuid(s) are kept in pins for the guard to note every
-//     round (N-7).
+//   - writable, but MySQL started after armedAt(K) + 5 s, or armed(K)
+//     missing or unreadable, or MySQL's start time unreadable (Rule A-boot,
+//     ruling R284): the note first, then M is locked (lock), then
+//     dbp-nobody; a note or a lock that fails stops what follows;
+//   - writable otherwise: dbp-nobody, then the flags read again under the
+//     same flock: still writable removes armed(K) (A4); read-only, or not
+//     readable, adds the server_uuid(s) to the note then; a note that cannot
+//     be written then is the error, MySQL stays as it is, and armed(K) stays
+//     on disk for the guard's observation round (ruling R284 1.6).
 //
-// A lock file that cannot be read is an error and nothing is written.
-func nobodyForLeftover(ctx context.Context, db *sql.DB, pins *Pins, write func() error, warn func(msg string, args ...any)) error {
+// Every note that is durable removes the armed entries of its markers (A3).
+// lock is the bounded LockWrites of the caller; nil is CLILockWrites (root's
+// CLI). A lock file that cannot be read is an error and nothing is written.
+func nobodyForLeftover(ctx context.Context, db *sql.DB, pins *Pins, write func() error, lock func(context.Context) error, warn func(msg string, args ...any)) error {
 	if pins == nil {
 		return write()
 	}
@@ -387,7 +399,7 @@ func nobodyForLeftover(ctx context.Context, db *sql.DB, pins *Pins, write func()
 	if err != nil {
 		return fmt.Errorf("berkas kunci promosi tidak terbaca, dbp-nobody tidak ditulis: %w", err)
 	}
-	var uuids []string
+	var uuids, nonces []string
 	for _, lm := range leases {
 		// The marker of a lock that stands is not left over.
 		if locked && l.Nonce == lm.Nonce {
@@ -396,18 +408,23 @@ func nobodyForLeftover(ctx context.Context, db *sql.DB, pins *Pins, write func()
 		if !slices.Contains(uuids, lm.UUID) {
 			uuids = append(uuids, lm.UUID)
 		}
+		nonces = append(nonces, lm.Nonce)
 	}
 	if len(uuids) == 0 {
 		return write()
 	}
 	note := func(when string) error {
 		for _, u := range uuids {
-			if err := pins.appendLeftoverNote(u); err != nil {
+			if err := pins.noteDurable(u); err != nil {
 				return noteWriteErr(pins, u, err)
 			}
 			if warn != nil {
 				warn("leftover promote lock marker on a read-only master: candidate noted", "candidate_uuid", u, "when", when)
 			}
+		}
+		// A3: every candidate of these markers is noted durably.
+		if err := pins.disarm(nonces...); err != nil && warn != nil {
+			warn("armed promote lock marker entries not removed after the note", "err", err)
 		}
 		return nil
 	}
@@ -415,88 +432,66 @@ func nobodyForLeftover(ctx context.Context, db *sql.DB, pins *Pins, write func()
 	if err != nil {
 		return &errFlagsBeforeNobody{err: err}
 	}
-	if ro {
+	aboot := false
+	if !ro {
+		aboot = bootAfterArming(ctx, db, pins, nonces)
+	}
+	if ro || aboot {
 		// Note first (N-7): a note with no marker change is the safe side.
 		if err := note("before dbp-nobody"); err != nil {
 			return err
 		}
 	}
+	if aboot {
+		// Rule A-boot: MySQL may have started writable beside a candidate
+		// that opened while it was read-only: locked before dbp-nobody.
+		if lock == nil {
+			lock = func(ctx context.Context) error { _, err := CLILockWrites(ctx, db); return err }
+		}
+		if err := lock(ctx); err != nil {
+			return fmt.Errorf("master dinyalakan sesudah tanda kunci promote dipasang, dan gagal dikunci baca-saja: %w", err)
+		}
+		if warn != nil {
+			warn("leftover promote lock marker on a master started after the marker was armed: candidate noted and master locked")
+		}
+	}
 	if err := write(); err != nil {
 		return err
 	}
-	if ro {
+	if ro || aboot {
 		return nil
 	}
 	// Writable when read: read again now that dbp-nobody landed (M-4).
 	if ro2, err := readFlagsRO(ctx, db); err != nil || ro2 {
-		if err := note("after dbp-nobody"); err != nil {
-			// dbp-nobody stands now: the candidate is kept in this process
-			// and noted by the guard's next rounds (N-7).
-			pins.addPendingNote(uuids, err)
-			return err
-		}
+		// A note that fails leaves armed(K) on disk: the guard's
+		// observation round notes it (ruling R284 1.6).
+		return note("after dbp-nobody")
+	}
+	// A4: writable before and after dbp-nobody, not started since arming.
+	if err := pins.disarm(nonces...); err != nil && warn != nil {
+		warn("armed promote lock marker entries not removed after dbp-nobody", "err", err)
 	}
 	return nil
 }
 
-// addPendingNote keeps uuids for retryPendingNote, with why they were not
-// written.
-func (p *Pins) addPendingNote(uuids []string, err error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, u := range uuids {
-		if !slices.Contains(p.pendingNote, u) {
-			p.pendingNote = append(p.pendingNote, u)
+// bootAfterArming is Rule A-boot's test (ruling R284 1.4) for the leftover
+// markers of nonces on a master that reads writable: true when an armed entry
+// is missing, the record cannot be read, MySQL's start time cannot be read,
+// or MySQL started after armedAt + armedBootSlack of any of them.
+func bootAfterArming(ctx context.Context, db *sql.DB, pins *Pins, nonces []string) bool {
+	a := pins.ReadArmed()
+	if a.Err != nil {
+		return true
+	}
+	boot, err := readBootDBFn(ctx, db)
+	if err != nil {
+		return true
+	}
+	for _, n := range nonces {
+		e, ok := a.entry(n)
+		if !ok || bootAfterArmed(boot, e) {
+			return true
 		}
 	}
-	p.pendingNoteErr = err
-}
-
-// PendingNote are the server_uuids kept for the note and not yet written.
-func (p *Pins) PendingNote() []string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return slices.Clone(p.pendingNote)
-}
-
-// pendingNoteCause is the status cause while server_uuids are kept for the
-// note: every one of them, the agent directory and why the last write
-// failed; "" when none is kept.
-func (p *Pins) pendingNoteCause() string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if len(p.pendingNote) == 0 {
-		return ""
-	}
-	var why error = errors.New(textNoteUnknownUUID)
-	if p.pendingNoteErr != nil {
-		why = errors.Unwrap(p.pendingNoteErr)
-		if why == nil {
-			why = p.pendingNoteErr
-		}
-	}
-	return noteWriteErr(p, strings.Join(p.pendingNote, ", "), why).Error()
-}
-
-// retryPendingNote adds every kept server_uuid to the note (N-7); each one
-// written is dropped from the list. The caller holds the lock file's flock.
-// The error is the first that could not be written, with its server_uuid and
-// the agent directory.
-func (p *Pins) retryPendingNote() error {
-	var firstErr error
-	for _, u := range p.PendingNote() {
-		if err := p.appendLeftoverNote(u); err != nil {
-			if firstErr == nil {
-				firstErr = noteWriteErr(p, u, err)
-			}
-			continue
-		}
-		p.mu.Lock()
-		p.pendingNote = slices.DeleteFunc(p.pendingNote, func(s string) bool { return s == u })
-		p.mu.Unlock()
-	}
-	p.mu.Lock()
-	p.pendingNoteErr = firstErr
-	p.mu.Unlock()
-	return firstErr
+	return false
 }

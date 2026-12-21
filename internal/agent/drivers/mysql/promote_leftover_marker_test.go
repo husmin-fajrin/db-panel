@@ -144,6 +144,7 @@ func TestLateUOnWritableMasterCleaned(t *testing.T) {
 	r := newLGRig(t, nil)
 	r.f.ro, r.f.sro = false, false
 	s := newLeftSeam(t, leftoverU())
+	armLeftover(t, r.dir)
 	s.fail = 1
 	ctx := context.Background()
 	_ = r.d.GuardTick(ctx, lgNow)

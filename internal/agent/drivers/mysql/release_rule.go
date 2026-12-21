@@ -34,10 +34,6 @@ const (
 	// textReleaseWordsNoted is P432's second %s for a pinned master that
 	// holds the note of a candidate that may have opened (R280).
 	textReleaseWordsNoted = "master yang memegang catatan bahwa kandidat promote mungkin sudah membuka tulis"
-	// textReleaseWordsLeftover is P432's second %s for a pinned master whose
-	// own marker is a leftover -u marker, or cannot be read, while it reads
-	// read-only (R282, N-2).
-	textReleaseWordsLeftover = "master yang memegang catatan atau tanda kunci kandidat promote"
 )
 
 // What the command does not do, P432's fourth %s.
@@ -90,71 +86,39 @@ const textRestartUnread = "MySQL sudah dinyalakan ulang, tetapi keadaan baca-saj
 // releaseScopeFor says whether the release rule covers this server for cmd
 // and how P432 names it. It reads the evidence of a former replica only on an
 // unassigned server. A role that cannot be read counts as unreadable
-// evidence.
-//
-// For cmd mysql.restart a pinned master that holds the note of a candidate that may have opened (R280) is covered
-// too, so that a persisted OFF from an earlier opening never brings M back
-// writable beside that candidate; so is one whose own marker would make an
-// opening refuse (leftoverBeforeRestart, R282 N-2), before the note is
-// written or when it cannot be.
-func (d *Driver) releaseScopeFor(ctx context.Context, h Host, cmd string) (role, words string, applies bool) {
+// evidence. For mysql.restart it is Rule R (ruling R284 section 2,
+// restartScope): the note, the armed record and, on a master, D-SQL or the
+// tripwire cover too.
+func (d *Driver) releaseScopeFor(ctx context.Context, h Host, cmd string) releaseScope {
 	if d.pins == nil {
-		return "", "", false
+		return releaseScope{}
+	}
+	if cmd == "mysql.restart" {
+		return d.restartScope(ctx, h)
 	}
 	role, err := d.pins.roleErr()
-	if err == nil && role == roleMaster && cmd == "mysql.restart" {
-		if _, noted := d.pins.ReadLeftoverNote(); noted {
-			return role, textReleaseWordsNoted, true
-		}
-		if d.leftoverBeforeRestart(ctx, h) {
-			return role, textReleaseWordsLeftover, true
-		}
-	}
+	sc := releaseScope{role: role, applies: true, cause: restartCauseRole, why: textLoadLockedWhyReplica}
 	switch {
 	case err != nil:
-		return roleUnassigned, textReleaseWordsMaybe, true
+		sc.role, sc.words = roleUnassigned, textReleaseWordsMaybe
 	case role == roleReplica:
-		return role, textReleaseWordsReplica, true
+		sc.words = textReleaseWordsReplica
 	case role == roleQuarantined:
-		return role, textReleaseWordsQuarantined, true
+		sc.words = textReleaseWordsQuarantined
 	case role == roleUnassigned || role == "":
 		ev := ReadReplicaEvidence(ctx, h, d.pins)
 		switch {
 		case evidenceRefusal(ev) == nil:
-			return role, "", false
+			return releaseScope{role: role}
 		case ev.Kind == EvidenceUnreadable:
-			return role, textReleaseWordsMaybe, true
+			sc.words = textReleaseWordsMaybe
+		default:
+			sc.words = textReleaseWordsFormer
 		}
-		return role, textReleaseWordsFormer, true
+	default:
+		return releaseScope{role: role}
 	}
-	return role, "", false
-}
-
-// leftoverBeforeRestart reports whether a pinned master's own marker, read
-// as refuseLeftoverOpen reads it, makes a restart lock first (R282, N-2): a
-// -u marker with no lock file of its nonce, a marker or lock file that cannot
-// be read, on a master that reads read-only or whose flags cannot be read. A
-// writable master is open already and a restart does not change that; a
-// MySQL that cannot be reached has no marker to read and is started as it
-// always was. It takes the lock file's flock without waiting (lock order
-// muatBukaMu -> flock) and reads without it when the flock is busy: a lock
-// being placed reads as a leftover only once that lock has made M read-only,
-// and then storing ON/ON is what the lock does anyway.
-func (d *Driver) leftoverBeforeRestart(ctx context.Context, h Host) bool {
-	db, err := openAdmin(ctx, h)
-	if err != nil {
-		return false
-	}
-	defer db.Close()
-	if unlock, ok, ferr := d.pins.tryFlockLock(); ferr == nil && ok {
-		defer unlock()
-	}
-	left, ro, err := d.leftoverMarker(ctx, db)
-	if err == nil {
-		return left && ro
-	}
-	fro, ferr := readFlagsRO(ctx, db)
-	return ferr != nil || fro
+	return sc
 }
 
 // lockBeforeRelease is the release rule for cmd (mysql.resetReplica,
@@ -166,11 +130,12 @@ func (d *Driver) leftoverBeforeRestart(ctx context.Context, h Host) bool {
 // and before MySQL stops. On a server the rule does not cover (a master;
 // unassigned without evidence) nothing is read or sent.
 func (d *Driver) lockBeforeRelease(ctx context.Context, h Host, cmd string) (loadLockResult, error) {
-	role, words, applies := d.releaseScopeFor(ctx, h, cmd)
-	if !applies {
-		return loadLockResult{}, nil
+	sc := d.releaseScopeFor(ctx, h, cmd)
+	role, words := sc.role, sc.words
+	if !sc.applies {
+		return loadLockResult{Refresh: sc.refresh}, nil
 	}
-	res, ref := d.lockCore(ctx, h, cmd, role, cmd == "mysql.restart")
+	res, ref := d.lockCore(ctx, h, cmd, role, cmd == "mysql.restart", sc.why)
 	res.Applies = true
 	if ref == nil {
 		if res.Changed {
@@ -183,11 +148,16 @@ func (d *Driver) lockBeforeRelease(ctx context.Context, h Host, cmd string) (loa
 	// quarantined server; P432's own for an unassigned server, whose open
 	// is refused by the evidence (R238).
 	sentence := ""
-	if ref.readOnly && role != roleMaster {
+	if ref.readOnly && role != roleMaster && sc.cause == restartCauseRole {
 		sentence = textLoadRoleReplica
 		if role == roleUnassigned || role == "" {
 			sentence = textLoadRoleFormerReplica
 		}
+	}
+	if ref.unread && sc.candidate {
+		// P472: the server is covered because of a candidate that may have
+		// opened; starting MySQL by hand must wait for that check.
+		ref.exit = textP472(sc.uuids)
 	}
 	rest := ref.exit
 	if sentence != "" {

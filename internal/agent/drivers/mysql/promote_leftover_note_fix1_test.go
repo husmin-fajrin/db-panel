@@ -190,6 +190,7 @@ func TestNoteFlagsUnreadableBeforeNobodyWritesNothing(t *testing.T) {
 	r := newLGRig(t, nil)
 	r.f.ro, r.f.sro = false, false
 	s := newLeftSeam(t, leftoverU())
+	armLeftover(t, r.dir)
 	// The guard's own read of the flags (leftoverMarker) works; every later
 	// one fails.
 	reads := 0

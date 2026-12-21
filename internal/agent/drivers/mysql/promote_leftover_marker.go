@@ -140,7 +140,7 @@ func (d *Driver) guardLeftoverMarker(ctx context.Context, h Host, now time.Time)
 		return
 	}
 	// A context of its own: a cancelled round never leaves a lift half done.
-	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markerBudget+markerStartTimeBudget)
+	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markerBudget+markerStartTimeBudget+waitLockWrites+clientMargin)
 	defer cancel()
 	// Without the flock first: an honest marker (absent, nobody, the
 	// 62-character form) never makes this guard hold it, so root's
@@ -213,6 +213,9 @@ func (d *Driver) writeNobodyForLeftover(ctx context.Context, db *sql.DB) error {
 	// read-only only then; flags that cannot be read write neither.
 	err := nobodyForLeftover(ctx, db, d.pins, func() error {
 		return markPromoteFn(ctx, db, d.liftGate(), nobodyMarkerName, d.markLogf, false)
+	}, func(ctx context.Context) error {
+		_, err := d.lockWritesOn(ctx, db, waitLockWrites)
+		return err
 	}, d.warn)
 	if _, none := err.(errNoReplAccount); none {
 		err = nil
@@ -225,27 +228,6 @@ func (d *Driver) writeNobodyForLeftover(ctx context.Context, db *sql.DB) error {
 		d.dropLease()
 	}
 	return nil
-}
-
-// guardPendingNote is the guard's retry of the note (R282, N-7): every round
-// while server_uuids are kept for it, under the lock file's flock, tried and
-// never waited for. A round that cannot take the flock does nothing.
-func (d *Driver) guardPendingNote() {
-	if d.pins == nil || len(d.pins.PendingNote()) == 0 {
-		return
-	}
-	unlock, ok, err := d.pins.tryFlockLock()
-	if err != nil || !ok {
-		return
-	}
-	defer unlock()
-	if err := d.pins.retryPendingNote(); err != nil {
-		d.warnLimited("leftover promote lock marker replaced, but its candidate is not noted yet", "err", err)
-		return
-	}
-	// The failure the status quoted was this note's: dbp-nobody stands since.
-	d.setMarkerLeft("")
-	d.warn("leftover promote lock marker's candidate noted on a later round")
 }
 
 func (d *Driver) setMarkerLeftNext(now time.Time) {
@@ -262,18 +244,11 @@ func (d *Driver) setMarkerLeft(cause string) {
 
 // leftoverStatus is the status line of the rule: P418 while the marker
 // stands on a writable M, P418a while it stands on a read-only one; "" when
-// the guard has no failed write to report. While a candidate is kept for the
-// note because the note could not be written (R282, N-7), the cause names
-// it, the agent directory and why.
+// the guard has no failed write to report.
 func (d *Driver) leftoverStatus(ro, sro bool) string {
 	d.markerLeftMu.Lock()
 	cause := d.markerLeftCause
 	d.markerLeftMu.Unlock()
-	if d.pins != nil {
-		if pc := d.pins.pendingNoteCause(); pc != "" {
-			cause = pc
-		}
-	}
 	if cause == "" {
 		return ""
 	}

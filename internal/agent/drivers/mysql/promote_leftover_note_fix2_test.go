@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -250,87 +249,36 @@ func TestNoteMarkerShapeNotesEveryU(t *testing.T) {
 	}
 }
 
-// N-7: writable when read, read-only once dbp-nobody landed, and the note
-// cannot be written then: MySQL is left as it is, the error and the status
-// name the candidate and the agent directory, and the next guard round
-// writes the note.
-func TestNoteWriteFailsAfterNobodyRetried(t *testing.T) {
-	r := newLGRig(t, nil)
-	r.f.ro, r.f.sro = false, false
-	s := newLeftSeam(t, leftoverU())
-	restore := mysql.SetMarkPromoteOpt(func(_ context.Context, _ *sql.DB, name string, _ bool) error {
-		if name == mysql.NobodyMarker {
-			s.mu.Lock()
-			s.calls = append(s.calls, name)
-			s.marker = mysql.PromoteMarker{Kind: mysql.MarkerNobody}
-			s.mu.Unlock()
-			r.f.mu.Lock()
-			r.f.ro, r.f.sro = true, true
-			r.f.mu.Unlock()
-		}
-		return nil
-	})
-	defer restore()
-	// The note cannot be written: a directory stands in its place.
-	if err := os.Mkdir(noteFile(r), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	_ = r.d.GuardTick(context.Background(), lgNow)
-	if got := s.writes(); len(got) != 1 {
-		t.Fatalf("writes %q, want dbp-nobody once", got)
-	}
-	if got := r.d.Pins().PendingNote(); strings.Join(got, ",") != leftoverUUID {
-		t.Errorf("pending = %q, want the candidate kept", got)
-	}
-	st := r.d.LeftoverStatus(true, true)
-	if !strings.Contains(st, leftoverUUID) || !strings.Contains(st, r.dir) {
-		t.Errorf("status %q does not name the candidate and the agent directory", st)
-	}
-	// The next round, with the note writable again.
-	if err := os.Remove(noteFile(r)); err != nil {
-		t.Fatal(err)
-	}
-	_ = r.d.GuardTick(context.Background(), lgNow.Add(time.Second))
-	wantNoteUUIDs(t, r.dir, leftoverUUID)
-	if got := r.d.Pins().PendingNote(); len(got) != 0 {
-		t.Errorf("pending = %q after the note was written", got)
-	}
-	if got := s.writes(); len(got) != 1 {
-		t.Errorf("writes %q, want no new marker write", got)
-	}
-	if st := r.d.LeftoverStatus(true, true); strings.Contains(st, leftoverUUID) {
-		t.Errorf("status %q still names the candidate once noted", st)
-	}
-}
-
-// wantP431Master is P431's first form on a master locked first because of
-// the note or the leftover marker (R282, N-4).
-func wantP431Master(cmd, ro, sro string, storedToo bool) string {
-	tail := ""
-	if storedToo {
-		tail = "; juga sesudah MySQL dinyalakan ulang"
-	}
-	return fmt.Sprintf("server ini dikunci baca-saja penuh sebelum %s (sebelumnya read_only=%s, super_read_only=%s%s). "+
-		"Akun MySQL dengan hak SUPER tidak lagi bisa menulis di server ini, karena server ini memegang catatan atau tanda kunci kandidat promote", cmd, ro, sro, tail)
-}
-
 // N-2: the restart rule on a pinned master keys on the marker itself, as
 // the opening paths do: a leftover -u marker with no lock file of its nonce,
 // or a marker that cannot be read, on a master that reads read-only (or whose
 // flags cannot be read) is locked ON/ON, stored, before the restart, or
 // refused (P432). The honest states are untouched.
+//
+// Ruling R284 (Rule R): the -u is armed as Invariant A requires, except in
+// the "leftover -u, not armed" form, which is the tripwire's case; a marker
+// that cannot be read covers only with the armed entry beside it (D-SQL).
 func TestRestartMasterLeftoverMarkerLocksFirst(t *testing.T) {
-	for _, form := range []string{"leftover -u", "marker unreadable"} {
-		seam := func(t *testing.T) {
+	words := map[string]string{
+		"leftover -u, not armed": wantWordsU,
+		"leftover -u, armed":     wantWordsU,
+		"marker unreadable":      wantWordsArmedMaster,
+	}
+	for _, form := range []string{"leftover -u, not armed", "leftover -u, armed", "marker unreadable"} {
+		seam := func(t *testing.T, dir string) {
 			s := newLeftSeam(t, leftoverU())
 			if form == "marker unreadable" {
 				s.readErr = errors.New("read timeout (test)")
+			}
+			if form != "leftover -u, not armed" {
+				putArmed(t, dir, armLine(leftoverNonce, leftoverUUID, armedAtT))
+				bootIs(t, armBootSec)
 			}
 		}
 		t.Run(form+": stored ON/ON before the restart", func(t *testing.T) {
 			f := newLdFake(true, true, "OFF", "OFF")
 			r := newLdRig(t, "master", f)
-			seam(t)
+			seam(t, r.dir)
 			r.d.Pins().GrantRestart(true)
 			resp := r.dispatch("mysql.restart", nil)
 			if !resp.OK {
@@ -349,10 +297,10 @@ func TestRestartMasterLeftoverMarkerLocksFirst(t *testing.T) {
 			f := newLdFake(true, true, "OFF", "OFF")
 			f.failStmt["SET PERSIST super_read_only = ON"] = fmt.Errorf("kunci gagal")
 			r := newLdRig(t, "master", f)
-			seam(t)
+			seam(t, r.dir)
 			r.d.Pins().GrantRestart(true)
 			resp := r.dispatch("mysql.restart", nil)
-			if resp.OK || !strings.HasPrefix(resp.Error.Message, "perintah mysql.restart ditolak: server ini master yang memegang catatan atau tanda kunci kandidat promote") {
+			if resp.OK || !strings.HasPrefix(resp.Error.Message, fmt.Sprintf(wantP432RestartPrefixFormat, words[form])) {
 				t.Errorf("restart = %+v, want P432", resp.Error)
 			}
 			if firstOf(f.logged(), restartMarker) >= 0 {
@@ -393,7 +341,8 @@ func TestRestartMasterLeftoverMarkerLocksFirst(t *testing.T) {
 }
 
 // N-4: a writable master locked before a restart because of the note says
-// why in P431's master form, never "seperti seharusnya di replika".
+// why in P431's master form, never "seperti seharusnya di replika"; the
+// clause follows the cause (ruling R284 section 5).
 func TestRestartMasterUnderNoteP431MasterForm(t *testing.T) {
 	f := newLdFake(false, false, "OFF", "OFF")
 	r := newLdRig(t, "master", f)
@@ -404,7 +353,7 @@ func TestRestartMasterUnderNoteP431MasterForm(t *testing.T) {
 	if !resp.OK {
 		t.Fatalf("restart = %+v", resp.Error)
 	}
-	if got, want := decode[proto.RestartResult](t, resp).Warning, wantP431Master("mysql.restart", "OFF", "OFF", true); !strings.HasPrefix(got, want) {
+	if got, want := decode[proto.RestartResult](t, resp).Warning, wantP431Why("mysql.restart", "OFF", "OFF", true, wantWhyNote); !strings.HasPrefix(got, want) {
 		t.Errorf("warning = %q, want it to start with %q", got, want)
 	}
 }

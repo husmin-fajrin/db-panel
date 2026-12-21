@@ -1,0 +1,78 @@
+package mysql
+
+import (
+	"context"
+	"database/sql"
+	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/proto"
+)
+
+// Internals of the armed record (promote_armed.go, ruling R284).
+
+const (
+	ArmedClearAge  = armedClearAge
+	ArmedBootSlack = armedBootSlack
+)
+
+// SetReadBootDB replaces how MySQL's start time is read on a pool.
+func SetReadBootDB(f func(ctx context.Context, db *sql.DB) (int64, error)) (restore func()) {
+	old := readBootDBFn
+	readBootDBFn = f
+	return func() { readBootDBFn = old }
+}
+
+// SetEvidenceBetweenReads runs f between the armed record's read and the
+// note's in ReadCandidateEvidence.
+func SetEvidenceBetweenReads(f func()) (restore func()) {
+	old := evidenceBetweenReads
+	evidenceBetweenReads = f
+	return func() { evidenceBetweenReads = old }
+}
+
+// ArmEntry arms e under the lock file's flock, as writeLockMarker does.
+func (p *Pins) ArmEntry(e ArmedEntry) error {
+	unlock, err := p.flockLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return p.arm(e)
+}
+
+// TakeLockForTest is takeLock for cand (server_uuid candUUID) at its host,
+// with no other replica.
+func (d *Driver) TakeLockForTest(ctx context.Context, db *sql.DB, cand proto.PeerCred, candUUID string) (proto.LockForPromoteResult, error) {
+	h, err := d.host()
+	if err != nil {
+		return proto.LockForPromoteResult{}, err
+	}
+	return d.takeLock(ctx, h, db, proto.LockForPromoteParams{Candidate: cand, TimeoutSec: 600}, peerKey(cand), cand.Host, candUUID, nil, nil)
+}
+
+// FinishOpeningFlocked is finishOpeningSteps for lock l under the flock.
+func (d *Driver) FinishOpeningFlocked(ctx context.Context, db *sql.DB, l PromoteLock) (removed bool, err error) {
+	unlock, err := d.pins.flockLock()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	return d.finishOpeningSteps(ctx, db, l)
+}
+
+// GuardArmedRound is the guard's observation round of the armed record and
+// Rule K at now.
+func (d *Driver) GuardArmedRound(ctx context.Context, now time.Time) {
+	h, err := d.host()
+	if err != nil {
+		return
+	}
+	d.guardArmedRound(ctx, h, now)
+}
+
+// NewUnconfirmedStop is the error of a statement whose stop could not be
+// confirmed (S3).
+func NewUnconfirmedStop(err error) error { return &stoppedError{err: err, unconfirmed: true} }
+
+// NewConfirmedStop is the error of a statement stopped for certain (S2).
+func NewConfirmedStop(err error) error { return &stoppedError{err: err} }

@@ -896,19 +896,33 @@ func (p *Pins) ClearCandidateLock() (cleared bool, err error) {
 	if _, err := os.Lstat(p.path(LockFile)); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
+	return p.clearCandidateLockThen(nil)
+}
+
+// clearCandidateLockThen is ClearCandidateLock under one flock hold that
+// also runs after (when not nil) with the removed lock's nonce ("" when no
+// lock went): the armed record's clears of PromoteToMaster (A7) and
+// settleRebuilt (A6, ruling R284), which the caller runs with Pins.mu held.
+func (p *Pins) clearCandidateLockThen(after func(removedNonce string) error) (cleared bool, err error) {
 	unlock, err := p.flockLock()
 	if err != nil {
 		return false, err
 	}
 	defer unlock()
-	l, ok, err := p.ReadLock()
-	if err != nil || !ok || l.Candidate == CLILockCandidate {
-		return false, nil
+	nonce := ""
+	l, ok, rerr := p.ReadLock()
+	if rerr == nil && ok && l.Candidate != CLILockCandidate {
+		if err := os.Remove(p.path(LockFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("hapus %s: %w", p.path(LockFile), err)
+		}
+		cleared, nonce = true, l.Nonce
 	}
-	if err := os.Remove(p.path(LockFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, fmt.Errorf("hapus %s: %w", p.path(LockFile), err)
+	if after != nil {
+		if err := after(nonce); err != nil {
+			return cleared, err
+		}
 	}
-	return true, nil
+	return cleared, nil
 }
 
 // ClearCandidateLockOf removes the promote lock when it is still l, a

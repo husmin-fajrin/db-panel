@@ -409,7 +409,7 @@ func (d *Driver) takeLock(ctx context.Context, h Host, db *sql.DB, p proto.LockF
 	// for a moment, whatever the option file says.
 	locked, err := d.lockWritesOn(ctx, db, waitLockWrites)
 	if !locked {
-		cleared, nobodyFailed, ferr := d.firstLockFailed(ctx, db, err)
+		cleared, nobodyFailed, ferr := d.firstLockFailed(ctx, db, nonce, err)
 		if cleared {
 			// The lock file is gone and the marker is back as far as it could
 			// be: the lease goes last (m6). A -u marker that dbp-nobody could
@@ -537,7 +537,7 @@ const firstLockReadTimeout = 10 * time.Second
 // lease, unless nobodyFailed (dbp-nobody could not replace the -u marker: the
 // lease is kept until it is written, spec 6.4); a lock file that stays keeps
 // the lease.
-func (d *Driver) firstLockFailed(ctx context.Context, db *sql.DB, err error) (cleared, nobodyFailed bool, rerr error) {
+func (d *Driver) firstLockFailed(ctx context.Context, db *sql.DB, nonce string, err error) (cleared, nobodyFailed bool, rerr error) {
 	if knownOutcome(err) {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firstLockReadTimeout)
 		var ro, sro bool
@@ -551,7 +551,7 @@ func (d *Driver) firstLockFailed(ctx context.Context, db *sql.DB, err error) (cl
 			// Nothing was locked and no lock file stands: the lock marker
 			// written with it goes back to nobody (spec 5.3, one rule).
 			// Best effort; the answer is the statement's own error.
-			if merr := d.markNobodyIfUnlocked(context.WithoutCancel(ctx), db); merr != nil {
+			if merr := d.nobodyAfterFirstLock(context.WithoutCancel(ctx), db, nonce); merr != nil {
 				d.warn("promote lock marker not returned to dbp-nobody after a lock that was not taken", "err", merr)
 				nobodyFailed = true
 			}
@@ -560,6 +560,35 @@ func (d *Driver) firstLockFailed(ctx context.Context, db *sql.DB, err error) (cl
 	}
 	d.warn("first promote lock statement failed and the master may be locked; lock file kept", "err", err)
 	return false, false, fmt.Errorf("%w; master mungkin sudah dikunci, jadi kunci promosi dibiarkan berdiri", err)
+}
+
+// nobodyAfterFirstLock is markNobodyIfUnlocked for firstLockFailed, whose
+// lock N was removed while lease N is held: in the same flock hold as
+// dbp-nobody, once it is written, armed(N) is removed (ruling R284 A2; the
+// -u GRANT of lock N succeeded, as its lock file was written after it). A
+// lock file that stands keeps the marker and the entry.
+func (d *Driver) nobodyAfterFirstLock(ctx context.Context, db *sql.DB, nonce string) error {
+	unflock, err := d.pins.flockLock()
+	if err != nil {
+		return err
+	}
+	defer unflock()
+	_, stands, rerr := d.pins.ReadLock()
+	if rerr != nil {
+		return fmt.Errorf("berkas kunci promosi tidak terbaca, dbp-nobody tidak ditulis: %w", rerr)
+	}
+	if stands {
+		return nil
+	}
+	if err := markPromoteFn(ctx, db, d.liftGate(), nobodyMarkerName, d.markLogf, false); err != nil {
+		return err
+	}
+	if nonce != "" {
+		if derr := d.pins.disarm(nonce); derr != nil {
+			d.warn("promote armed entry not removed after the lock marker was returned to dbp-nobody", "err", derr)
+		}
+	}
+	return nil
 }
 
 // notRefusal is err with no ParamError left in its chain (its text
@@ -1266,9 +1295,9 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 	defer d.promoteMu.Unlock()
 	// The quarantine notice is queued last, on every path.
 	defer d.sendRoundEvents()
-	// A candidate kept for the note that could not be written (R282, N-7),
-	// on every role, for as long as this process lives.
-	d.guardPendingNote()
+	// The armed record's observation round and Rule K (ruling R284
+	// section 4), on every role.
+	d.guardArmedRound(ctx, h, now)
 	// skip_replica_start follows the promote record on every pin and
 	// every path of the round: on a quarantined server after
 	// guardQuarantined, on a master after the lock (D0c rules 4, 5).
@@ -1927,7 +1956,7 @@ func markNobodyUnderFlockMode(ctx context.Context, db *sql.DB, pins *Pins, g *li
 	defer unflock()
 	write := func() error { return markPromoteFn(mctx, db, g, nobodyMarkerName, logf, false) }
 	if noted {
-		err = nobodyForLeftover(mctx, db, pins, write, nil)
+		err = nobodyForLeftover(mctx, db, pins, write, nil, nil)
 	} else {
 		err = write()
 	}
@@ -2019,12 +2048,27 @@ func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID,
 	// The lease rule applies from this version on: the marker is the -u form
 	// (64 characters, spec 6.1); an agent of this version never writes the
 	// 62-character one.
-	name := lockMarkerNameU(strings.ReplaceAll(candUUID, "-", ""), nonce, boot)
-	repair := func() {
-		if err := d.repairMarker(ctx, db); err != nil && lease != nil {
+	uuid32 := strings.ReplaceAll(candUUID, "-", "")
+	name := lockMarkerNameU(uuid32, nonce, boot)
+	// Invariant A (ruling R284 1.2): armed(N) is on disk, read back, before
+	// the -u GRANT is sent, in this flock hold. A failed arm sends nothing.
+	if err := d.pins.arm(ArmedEntry{Nonce: nonce, UUID: uuid32, At: d.now()}); err != nil {
+		return refuse(err)
+	}
+	repair := func(grantErr error) {
+		err := d.repairMarker(ctx, db)
+		if err != nil && lease != nil {
 			// The -u marker may stand with no lock file behind it: the lease
 			// is kept until dbp-nobody is written (closeLeaseAfterFailedLock).
 			lease.nobodyPending.Store(true)
+		}
+		// A2: dbp-nobody is written while lease N is held and the -u
+		// statement ended for certain (an answer or a confirmed stop); an
+		// unconfirmed stop (S3) may still land, so armed(N) stays.
+		if err == nil && markerStatementsEnded(grantErr) {
+			if derr := d.pins.disarm(nonce); derr != nil {
+				d.warn("promote armed entry not removed after the lock marker was returned to dbp-nobody", "err", derr)
+			}
 		}
 	}
 	if err := markPromoteFn(ctx, db, d.liftGate(), name, d.markLogf, false); err != nil {
@@ -2032,11 +2076,22 @@ func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID,
 		// would then stand with no lock file (spec 5.3, one rule). Still
 		// inside the flock, put it back to nobody; the refusal is the same
 		// whether or not that works.
-		repair()
+		repair(err)
 		return refuse(err)
 	}
 	l.Nonce, l.Boot = nonce, boot
-	return repair, nil
+	return func() { repair(nil) }, nil
+}
+
+// markerStatementsEnded reports whether the -u statements that ended with err
+// cannot land later (ruling R284 A2): no error, an answer of the server, or a
+// stop confirmed (S2). Any other error, an unconfirmed stop (S3) among them,
+// keeps armed(N).
+func markerStatementsEnded(err error) bool {
+	if se, ok := errors.AsType[*stoppedError](err); ok {
+		return !se.unconfirmed
+	}
+	return knownOutcome(err)
 }
 
 // repairMarker returns the marker to dbp-nobody after a lock whose lock file
@@ -2163,7 +2218,7 @@ func markNobodyIfUnlockedFlock(ctx context.Context, db *sql.DB, pins *Pins, g *l
 	if mode == nobodyPlain {
 		return PromoteLock{}, false, nil, write()
 	}
-	err = nobodyForLeftover(ctx, db, pins, write, nil)
+	err = nobodyForLeftover(ctx, db, pins, write, nil, nil)
 	if mode == nobodyForLockMaster {
 		if nerr := noteStands(); nerr != nil {
 			return PromoteLock{}, false, nil, nerr
