@@ -1030,6 +1030,14 @@ func (d *Driver) settleRebuilt(ctx context.Context, host string, port int) error
 		}
 		return errWritableSinceLoad
 	}
+	// A named exception to the binding lock order (ruling R286): here the
+	// lift lock is held before the lock file's flock (then Pins.mu), where
+	// the order puts the flock first. It predates that order and stays:
+	// promoteMu, held here, keeps every other flock holder in this agent out,
+	// and against root's CLI (flock, then the lift lock) the worst case is a
+	// mutual wait of at most lockFlockWait (10 s), after which this call fails
+	// closed: the server stays quarantined and read-only, and "Ulangi dari
+	// tahap ini" retries the rebuild end.
 	settled, err := d.pins.settleRebuilt(host, port)
 	if err != nil {
 		var kept *PromoteRecordKeptError
