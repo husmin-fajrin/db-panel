@@ -2764,9 +2764,11 @@ func TestLockWritesMarkerBeforeLockFile(t *testing.T) {
 
 	m.lock(t)
 	first := check("first lock")
-	if err := m.r.d.Pins().ClearLock(); err != nil {
-		t.Fatal(err)
-	}
+	// The first lock ends as the product ends it (a bare ClearLock leaves
+	// its -u marker and armed entry behind, which the second lock refuses
+	// under the note, ruling R284): unlockPromote writes dbp-nobody, removes
+	// the lock file and clears the armed entry.
+	m.unlock(t)
 	atWrite.ran = 0
 	m.lock(t)
 	if atWrite.ran != 1 {
