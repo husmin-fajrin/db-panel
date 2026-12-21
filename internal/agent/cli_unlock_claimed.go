@@ -119,6 +119,9 @@ type unlockSession interface {
 	Marker(ctx context.Context) markerState
 	// MarkerStep is the marker step after an opening (unlockMarkerStep).
 	MarkerStep(ctx context.Context) error
+	// Pool is the pool the conversion of the armed record after "ya" reads
+	// the marker, the flags and MySQL's start time on (ruling R292).
+	Pool() *sql.DB
 	Close()
 }
 
@@ -286,6 +289,8 @@ func (s *realUnlockSession) MarkerStep(ctx context.Context) error {
 	return unlockMarkerStep(ctx, s.db, s.p, cliLiftLock)
 }
 
+func (s *realUnlockSession) Pool() *sql.DB { return s.db }
+
 func (s *realUnlockSession) Close() { s.db.Close() }
 
 // ---- texts that are not in the spec ----
@@ -363,7 +368,7 @@ func unlockCandidateLock(p *mysql.Pins, role string, l mysql.PromoteLock, yes bo
 	u := &unlockRun{p: p, dir: p.Dir(), role: role, yes: yes, rd: rd, stdout: stdout, stderr: stderr, l: l}
 	if n, noted := p.ReadLeftoverNoteArmed(); noted {
 		if role == "master" && yes {
-			fmt.Fprintln(stderr, mysql.LeftoverNoteText(n))
+			fmt.Fprintln(stderr, noteYaRefusal(n, true))
 			return 1
 		}
 		u.besideNote, u.noteShown = true, n
@@ -434,9 +439,10 @@ func sameLock(cur, l mysql.PromoteLock) bool {
 	return cur.Candidate == l.Candidate && cur.Deadline.Equal(l.Deadline) && cur.Nonce == l.Nonce
 }
 
-// readState is item 1: under the flock, the lock read again, the state read,
-// Claimed written when claimed; the flock is let go before anything is
-// printed.
+// readState is item 1: under the flock, the lock read again and the state
+// read; the flock is let go before anything is printed. Nothing is written
+// before the question (ruling R292): Claimed is written after "ya", by enter,
+// when the state read again there is still claimed.
 func (u *unlockRun) readState() (code int, ok bool) {
 	hold, unhold := holdSignals()
 	hold()
@@ -467,11 +473,6 @@ func (u *unlockRun) readState() (code int, ok bool) {
 		u.cs = cs
 	}
 	u.setSeen()
-	if u.cs.Claimed {
-		if err := u.p.MarkClaimedCLI(cur, u.cs); err != nil {
-			slog.Warn("unlock-master: Claimed not written", "err", err)
-		}
-	}
 	return 0, true
 }
 
@@ -642,10 +643,31 @@ func (o *openCtx) release() {
 
 // enter is the start of items 2 and 6: the unlock sign (R213, on a master;
 // P386 or P387 when another session holds it), the flock, the role and the
-// lock read again (changed: the existing text), the session, and the state
-// read again (a lock that became claimed was not shown to root with P404).
-// A nil result carries the exit code.
+// lock read again (changed: the existing text), the session, the state read
+// again (a lock that became claimed was not shown to root with P404), and
+// then, under that flock, the armed record converted into the note (ruling
+// R292: after "ya", before dbp-nobody; on a master on the session's pool, so
+// that the young-entry exemption applies). A nil result carries the exit
+// code.
 func (u *unlockRun) enter() (*openCtx, int) {
+	o, code := u.enterState()
+	if o == nil {
+		return nil, code
+	}
+	var db *sql.DB
+	if o.sess != nil {
+		db = o.sess.Pool()
+	}
+	if !unlockConvertAfterYa(o.ctx, u.p, db, u.role, u.stderr) {
+		o.release()
+		return nil, 1
+	}
+	return o, 0
+}
+
+// enterState is enter up to the state read again, under the sign and the
+// flock.
+func (u *unlockRun) enterState() (*openCtx, int) {
 	o := &openCtx{}
 	hold, unhold := holdSignals()
 	hold()
@@ -1257,7 +1279,7 @@ func unlockMarkerGuard(p *mysql.Pins, role, kind string, l mysql.PromoteLock, le
 		// --ya follows the leftover-marker path (P418a): it refuses, and
 		// nothing opens, whatever the lock file (R280 M-2). The question is
 		// the exit.
-		fmt.Fprintln(stderr, mysql.LeftoverNoteText(note))
+		fmt.Fprintln(stderr, noteYaRefusal(note, true))
 		return 1, true
 	}
 	if kind == "" && ms.Leftover && yes {

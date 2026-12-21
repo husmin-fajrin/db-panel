@@ -277,16 +277,28 @@ func TestArmedFullRefusesLock(t *testing.T) {
 	if got := len(armedNonces(t, r.dir)); got != 100 {
 		t.Errorf("armed entries = %d, want the 100 kept", got)
 	}
-	// The exit the text names, root's unlock-master, ends by removing the
-	// entries of the server_uuid it showed (Pins.ClearArmedShown, A8; the
-	// agent-side test TestUnlockMasterClearsFullArmedList drives the command
-	// itself) and its note. The same lock then goes through.
-	p, _ := mysql.LoadPins(r.dir)
-	if err := p.ClearArmedShown(mysql.LeftoverNote{UUIDs: []string{armUUID}}, ""); err != nil {
-		t.Fatal(err)
+	// The exit the text names, as it says (ruling R292 point 6): root's
+	// unlock-master names the server and asks; another answer changes
+	// nothing, and the same lock is refused again.
+	armedBefore := fileBytes(t, r.dir, mysql.ArmedMarkerFile)
+	code, out, errOut := runUnlockCLI(t, r.dir, r.h, "tidak\n")
+	if code != 1 || !strings.Contains(out, strings.ReplaceAll(armUUID, "-", "")) || !strings.Contains(out, "Ketik ya untuk") {
+		t.Fatalf("unlock-master = %d, stdout %q, stderr %q; want 1 after naming the server_uuid and asking", code, out, errOut)
 	}
-	if got := len(armedNonces(t, r.dir)); got != 0 {
-		t.Fatalf("armed entries after the exit = %d, want none", got)
+	if fileBytes(t, r.dir, mysql.ArmedMarkerFile) != armedBefore || fileBytes(t, r.dir, mysql.LeftoverNoteFile) != "absent" {
+		t.Fatalf("a declined unlock-master changed the list or wrote the note")
+	}
+	if _, err := r.d.TakeLockForTest(context.Background(), db, armCand, lgUUID); err == nil || !strings.Contains(err.Error(), "sudah penuh (100)") {
+		t.Fatalf("lock after the decline = %v, want refused as full", err)
+	}
+	// Only after ya does it empty the list (and leave no note); the same
+	// lock then goes through.
+	code, out, errOut = runUnlockCLI(t, r.dir, r.h, "ya\n")
+	if code != 0 {
+		t.Fatalf("unlock-master ya = %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if got := len(armedNonces(t, r.dir)); got != 0 || fileBytes(t, r.dir, mysql.LeftoverNoteFile) != "absent" {
+		t.Fatalf("after ya: armed entries %d, note %q; want none, none", got, fileBytes(t, r.dir, mysql.LeftoverNoteFile))
 	}
 	if _, err := r.d.TakeLockForTest(context.Background(), db, armCand, lgUUID); err != nil {
 		t.Errorf("lock after the list was cleared = %v", err)

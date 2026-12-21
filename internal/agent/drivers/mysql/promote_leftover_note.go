@@ -86,6 +86,10 @@ type LeftoverNote struct {
 	// ArmedErr is set by root's unlock-master when the armed record cannot be
 	// read (ruling R284 3.5): it stands in the list as P476's phrase.
 	ArmedErr error
+	// ArmedOnly are the server_uuids in UUIDs that root's unlock-master read
+	// from the armed record and that the note does not hold (ruling R292):
+	// its texts that say the server holds the note then take their armed form.
+	ArmedOnly []string
 }
 
 // UUIDText is the noted server_uuids for a text, joined with ", ": an
@@ -138,17 +142,33 @@ func (p *Pins) ReadLeftoverNote() (n LeftoverNote, stands bool) {
 	return p.readLeftoverNoteLocked()
 }
 
-// ReadLeftoverNoteArmed is ReadLeftoverNote for root's unlock-master after
-// its conversion (ruling R284 3.5): an armed record that cannot be read
-// stands too, as ArmedErr (P476's phrase in the list). Both are read in one
-// hold of Pins.mu.
+// ReadLeftoverNoteArmed is ReadLeftoverNote for root's unlock-master, which
+// reads before its question and writes nothing then (ruling R292): what the
+// note holds, and the server_uuid of every armed entry with no lock file of
+// its nonce, which its conversion after "ya" would note (in UUIDs after the
+// note's own, and in ArmedOnly when the note does not hold it). An armed
+// record that cannot be read stands too, as ArmedErr (P476's phrase in the
+// list, ruling R284 3.5). Both files are read in one hold of Pins.mu, the
+// armed record first (ruling R284, rule R step 1): an entry the agent moves
+// to the note meanwhile is seen in one or the other.
 func (p *Pins) ReadLeftoverNoteArmed() (n LeftoverNote, stands bool) {
+	l, locked, lerr := p.ReadLock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	a, exists := p.readArmedLocked()
 	n, stands = p.readLeftoverNoteLocked()
-	if a, exists := p.readArmedLocked(); exists && a.Err != nil {
+	switch {
+	case exists && a.Err != nil:
 		n.ArmedErr = a.Err
 		stands = true
+	default:
+		for _, e := range openArmed(a, l, locked, lerr) {
+			stands = true
+			if !slices.Contains(n.UUIDs, e.UUID) {
+				n.UUIDs = append(n.UUIDs, e.UUID)
+				n.ArmedOnly = append(n.ArmedOnly, e.UUID)
+			}
+		}
 	}
 	return n, stands
 }

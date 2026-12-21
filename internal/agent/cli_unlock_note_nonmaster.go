@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -59,7 +60,7 @@ const (
 func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mysql.PromoteLock, locked bool, lerr error,
 	yes bool, rd *bufio.Reader, stdout, stderr io.Writer) int {
 	if yes {
-		fmt.Fprintln(stderr, mysql.LeftoverNoteNonMasterText(n))
+		fmt.Fprintln(stderr, noteYaRefusal(n, false))
 		return 1
 	}
 	candidate := lerr == nil && locked && l.Candidate != mysql.CLILockCandidate
@@ -83,9 +84,9 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 	if u.seen == "" {
 		u.setSeen()
 	}
-	last := textP467
+	last := p467For(n)
 	if lockToo {
-		last = textP473
+		last = p473For(n)
 	}
 	i := strings.Index(textP404, "Sesudah ya, perintah ini mengganti")
 	nt := n.UUIDText()
@@ -102,7 +103,7 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 		}
 		return true
 	}
-	if !ask(noteQuestion(role, nt, lockToo)) {
+	if !ask(noteQuestionFor(n, role, lockToo)) {
 		return 1
 	}
 	switch {
@@ -123,7 +124,8 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 	switch {
 	case candidate:
 		// The lock file goes under the flock as on any other role (item 5),
-		// and the note in the same hold.
+		// and the note in the same hold; enter converts the armed record
+		// first (ruling R292).
 		o, code := u.enter()
 		if o == nil {
 			return code
@@ -134,6 +136,18 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 		}
 		return clearNoteNonMaster(p, n, stdout, stderr)
 	case cliElsewhere:
+		// The armed record is converted before anything goes (ruling R292),
+		// in a hold of its own: ClearCLILockOf takes the flock itself.
+		unlock, err := p.LockFlockCLI()
+		if err != nil {
+			fmt.Fprintf(stderr, textArmedFlockFailed+"\n", err)
+			return 1
+		}
+		ok := unlockConvertAfterYa(context.Background(), p, nil, role, stderr)
+		unlock()
+		if !ok {
+			return 1
+		}
 		removed, err := p.ClearCLILockOf(l)
 		if err != nil {
 			fmt.Fprintf(stderr, unlockCLILockFailed+"\n", err)
@@ -151,6 +165,11 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 		return 1
 	}
 	defer unlock()
+	if !cliElsewhere && !unlockConvertAfterYa(context.Background(), p, nil, role, stderr) {
+		// Only the note goes: the armed record is converted in the same hold
+		// first (ruling R292).
+		return 1
+	}
 	return clearNoteNonMaster(p, n, stdout, stderr)
 }
 
@@ -163,6 +182,12 @@ func noteQuestion(role, nt string, lockToo bool) string {
 	if lockToo {
 		q = textP474
 	}
+	return noteQuestionText(q, role, nt)
+}
+
+// noteQuestionText is the question q (P468 or P474, in either form) for the
+// pinned role and the noted server_uuid(s) nt.
+func noteQuestionText(q, role, nt string) string {
 	if role == "" {
 		return fmt.Sprintf(strings.Replace(q, textPinnedAs, textPinnedNone, 1), nt)
 	}

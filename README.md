@@ -6765,7 +6765,18 @@ sudah membuka tulis tanpa berkas kunci di server ini, jadi master ini tidak diku
 lain: dua server bisa menjadi master. Bila server dengan server_uuid itu bisa ditulis, server itu
 kini master: jangan promote server lain dari master ini. Bila Anda sudah memastikan server itu tidak
 bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master (perintah itu menyebut server
-mana yang harus diperiksa dan bertanya dulu), lalu ulangi langkah ini".
+mana yang harus diperiksa dan bertanya dulu), lalu ulangi langkah ini". Bila server_uuid itu baru ada di daftar tanda kunci promote (belum di catatan), di master:
+"master ini menyimpan tanda bahwa kandidat promote dengan server_uuid `<server_uuid>` mungkin sudah
+membuka tulis, tanpa berkas kunci di server ini; panel tidak boleh membuka master ini. Bila server
+dengan server_uuid `<server_uuid>` bisa ditulis, server itu kini master: jangan buka server ini. Bila
+Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent
+unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu" dan di
+server yang bukan master: "server ini menyimpan tanda bahwa kandidat dengan server_uuid
+`<server_uuid>` mungkin sudah membuka tulis saat server ini masih master, jadi panel tidak boleh
+membukanya. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan buka
+server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo
+dbpanel agent unlock-master (perintah itu menyebut server mana yang harus diperiksa, bertanya dulu,
+dan hanya menghapus tanda ini), lalu ulangi langkah ini".
 
 </details>
 
@@ -7342,6 +7353,16 @@ Hasilnya: "Catatan kandidat promote dihapus. MySQL server ini tidak diubah." ata
 promote di server ini tidak bisa dihapus (`<galat>`). Perbaiki sebabnya lalu jalankan perintah ini
 lagi.". Catatan yang sudah dihapus tidak menghalangi membuka server itu dari panel menurut aturan
 biasa.
+Bila server_uuid itu baru ada di daftar tanda kunci promote (belum di catatan), pertanyaan dan
+teks di atas memakai "menyimpan tanda bahwa kandidat" di tempat "memegang catatan bahwa kandidat",
+"menghapus tanda itu" di tempat "menghapus catatan itu", "Sesudah tanda itu dihapus" di tempat
+"Sesudah catatan dihapus", "Ketik ya untuk menghapus tanda itu," di tempat "Ketik ya untuk
+menghapus catatan,", dan "hanya menghapus tanda ini" di tempat "hanya menghapus catatan ini".
+Sesudah ya, bila catatannya tidak bisa ditulis di master yang MySQL-nya tidak terbaca utuh:
+"perintah ini berhenti sebelum membuka apa pun: catatan kandidat promote dengan server_uuid
+`<server_uuid>` tidak bisa ditulis (`<galat>`). Perintah ini tidak mengubah MySQL server ini.
+Perbaiki direktori agent `<direktori agent>` (ruang disk, pemilik root, izin tulis), lalu jalankan
+lagi di server ini: sudo dbpanel agent unlock-master"
 
 </details>
 

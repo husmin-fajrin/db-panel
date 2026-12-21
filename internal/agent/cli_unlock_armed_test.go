@@ -11,9 +11,10 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 )
 
-// root's unlock-master over the armed record (ruling R284 3.5, A8): the
-// entries with no lock file become the note before anything else, under the
-// flock; a note write that fails is P471; an unreadable record stands in the
+// root's unlock-master over the armed record (ruling R284 3.5, A8, with
+// R292): the entries with no lock file are named before the question and
+// become the note only after ya, under the flock; a note write that fails is
+// P471 or P477 (cli_unlock_ask_first_test.go); an unreadable record stands in the
 // list as P476's phrase and is removed after success. Fake MySQL session, no
 // mysqld.
 
@@ -72,10 +73,13 @@ func wantP471CLI(t *testing.T, errOut, uuid, dir string) {
 	}
 }
 
-// TestUnlockMasterConvertsArmedFirst: an entry with no lock file becomes the
-// note before anything else, and the note paths follow (P463 on a master,
-// P468 elsewhere); after ya both are gone.
-func TestUnlockMasterConvertsArmedFirst(t *testing.T) {
+// TestUnlockMasterConvertsArmedAfterYa (was TestUnlockMasterConvertsArmedFirst;
+// ruling R292): an entry with no lock file is named before the question, in
+// the texts' armed form, and becomes the note only after ya (P463 on a
+// master, P468 elsewhere); after ya both are gone. A cancelled question
+// leaves the entry as it was and writes no note. The note write that fails
+// is in TestUnlockArmedNoteFailsAfterYa.
+func TestUnlockMasterConvertsArmedAfterYa(t *testing.T) {
 	t.Run("master", func(t *testing.T) {
 		r := newUnlockRig(t, "master", mysql.PromoteLock{})
 		putArmedCLI(t, r.dir, armedLineCLI(armedTestNonce, noteTestUUID))
@@ -88,11 +92,11 @@ func TestUnlockMasterConvertsArmedFirst(t *testing.T) {
 			t.Errorf("opened %v, note %v, armed %v; want opened, both gone", r.fs.opened, noteStands(t, r), armedExists(t, r.dir))
 		}
 	})
-	t.Run("master, cancelled: the note stays, the entry is gone", func(t *testing.T) {
+	t.Run("master, cancelled: no note, the entry stays", func(t *testing.T) {
 		r := newUnlockRig(t, "master", mysql.PromoteLock{})
 		putArmedCLI(t, r.dir, armedLineCLI(armedTestNonce, noteTestUUID))
 		code, _, _ := r.run("tidak\n")
-		if code != 1 || r.fs.opened || !noteStands(t, r) || armedExists(t, r.dir) {
+		if code != 1 || r.fs.opened || noteStands(t, r) || !armedExists(t, r.dir) {
 			t.Errorf("code %d, opened %v, note %v, armed %v", code, r.fs.opened, noteStands(t, r), armedExists(t, r.dir))
 		}
 	})
@@ -100,7 +104,8 @@ func TestUnlockMasterConvertsArmedFirst(t *testing.T) {
 		r := newUnlockRig(t, "replica", mysql.PromoteLock{})
 		putArmedCLI(t, r.dir, armedLineCLI(armedTestNonce, noteTestUUID))
 		code, out, errOut := r.run("ya\n")
-		want := p404NoteOnly(noteTestUUID, "tidak ada (berkas kunci tidak ada)", false) + "\n" + fmt.Sprintf(wantP468, "replica", noteTestUUID) + wantP469 + "\n"
+		want := p404NoteOnly(noteTestUUID, "tidak ada (berkas kunci tidak ada)", false)
+		want = want[:strings.Index(want, "Sesudah ya, perintah ini")] + wantP467Armed + "\n" + fmt.Sprintf(wantP468Armed, "replica", noteTestUUID) + wantP469 + "\n"
 		if code != 0 || out != want || errOut != "" {
 			t.Fatalf("code %d, stdout %q, stderr %q; want %q", code, out, errOut, want)
 		}
@@ -108,42 +113,6 @@ func TestUnlockMasterConvertsArmedFirst(t *testing.T) {
 			t.Errorf("note %v, armed %v, calls %q", noteStands(t, r), armedExists(t, r.dir), r.fs.calls)
 		}
 	})
-}
-
-// TestUnlockMasterArmedNoteFailsP471: the conversion cannot write the note:
-// P471, nothing opened, the entry stays.
-func TestUnlockMasterArmedNoteFailsP471(t *testing.T) {
-	r := newUnlockRig(t, "master", mysql.PromoteLock{})
-	putArmedCLI(t, r.dir, armedLineCLI(armedTestNonce, noteTestUUID))
-	blockNoteCLI(t, r.dir)
-	code, out, errOut := r.run("ya\n")
-	if code != 1 || out != "" {
-		t.Errorf("code %d, stdout %q; want 1, nothing asked", code, out)
-	}
-	wantP471CLI(t, errOut, noteTestUUID, r.dir)
-	if r.fs.opened || len(r.fs.calls) != 0 || !armedExists(t, r.dir) {
-		t.Errorf("opened %v, calls %q, armed %v; want nothing reached, entry kept", r.fs.opened, r.fs.calls, armedExists(t, r.dir))
-	}
-}
-
-// TestCLINoteFailKeepsArmed: the same on a role that is not master, and with
-// --ya.
-func TestCLINoteFailKeepsArmed(t *testing.T) {
-	for _, args := range [][]string{nil, {"--ya"}} {
-		t.Run(fmt.Sprint(args), func(t *testing.T) {
-			r := newUnlockRig(t, "replica", mysql.PromoteLock{})
-			putArmedCLI(t, r.dir, armedLineCLI(armedTestNonce, noteTestUUID))
-			blockNoteCLI(t, r.dir)
-			code, out, errOut := r.run("ya\n", args...)
-			if code != 1 || out != "" {
-				t.Errorf("code %d, stdout %q", code, out)
-			}
-			wantP471CLI(t, errOut, noteTestUUID, r.dir)
-			if !armedExists(t, r.dir) {
-				t.Error("the armed entry was removed although its note was not written")
-			}
-		})
-	}
 }
 
 // TestUnlockMasterArmedUnreadable: a record that cannot be read stands in the
@@ -185,57 +154,33 @@ func TestUnlockMasterArmedUnreadable(t *testing.T) {
 }
 
 // TestUnlockMasterClearsFullArmedList: the exit P310 names for a full list
-// (ruling R290): with 100 entries, unlock-master asks, and after ya the list
-// and the note are gone, so the next lock can arm again.
+// (rulings R290 and R292): with 100 entries of 100 candidates, unlock-master
+// names every server_uuid and asks; any other answer changes nothing, and
+// after ya the list and the note are gone, so the next lock can arm again.
 func TestUnlockMasterClearsFullArmedList(t *testing.T) {
 	r := newUnlockRig(t, "master", mysql.PromoteLock{})
-	var lines []string
+	var lines, uuids []string
 	for i := range 100 {
-		lines = append(lines, armedLineCLI(fmt.Sprintf("%016x", 0x1000+i), noteTestUUID))
+		u := fmt.Sprintf("%032x", 0xa000+i)
+		uuids = append(uuids, u)
+		lines = append(lines, armedLineCLI(fmt.Sprintf("%016x", 0x1000+i), u))
 	}
 	putArmedCLI(t, r.dir, lines...)
+	before := dirSnapshot(t, r.dir)
+	code, out, _ := r.run("tidak\n")
+	if code != 1 || !strings.Contains(out, fmt.Sprintf(wantP463, strings.Join(uuids, ", "))) {
+		t.Errorf("code %d, stdout %q; want 1 and P463 naming all 100 server_uuids", code, out)
+	}
+	if after := dirSnapshot(t, r.dir); after != before {
+		t.Errorf("a declined question changed the agent directory:\nbefore %s\nafter  %s", before, after)
+	}
 	code, out, errOut := r.run("ya\n")
-	if code != 0 || errOut != "" || !strings.Contains(out, noteTestUUID) {
-		t.Fatalf("code %d, stdout %q, stderr %q; want 0 and the server_uuid shown", code, out, errOut)
+	if code != 0 || errOut != "" || !strings.Contains(out, uuids[99]) {
+		t.Fatalf("code %d, stdout %q, stderr %q; want 0 and the server_uuids shown", code, out, errOut)
 	}
 	if armedExists(t, r.dir) || noteStands(t, r) {
 		t.Errorf("armed %v, note %v; want both gone", armedExists(t, r.dir), noteStands(t, r))
 	}
-}
-
-// TestUnlockMasterYaRefusedUnderArmed: --ya is refused under ArmedOpen as
-// under a note: P462 on a master, P466 elsewhere; nothing opened.
-func TestUnlockMasterYaRefusedUnderArmed(t *testing.T) {
-	t.Run("master", func(t *testing.T) {
-		r := newUnlockRig(t, "master", mysql.PromoteLock{})
-		putArmedCLI(t, r.dir, armedLineCLI(armedTestNonce, noteTestUUID))
-		code, out, errOut := r.run("", "--ya")
-		if code != 1 || out != "" || errOut != fmt.Sprintf(wantP462, noteTestUUID, noteTestUUID)+"\n" {
-			t.Errorf("code %d, stdout %q, stderr %q; want P462", code, out, errOut)
-		}
-		if r.fs.opened || r.fs.called("NobodyFirst") {
-			t.Errorf("--ya went on: %q", r.fs.calls)
-		}
-	})
-	t.Run("master, unreadable record", func(t *testing.T) {
-		r := newUnlockRig(t, "master", mysql.PromoteLock{})
-		putArmedCLI(t, r.dir, "bukan baris")
-		code, _, errOut := r.run("", "--ya")
-		if code != 1 || !strings.HasPrefix(errOut, "master ini terkunci dengan tanda kunci promote untuk kandidat dengan server_uuid "+wantArmedUnreadPhrase) || r.fs.opened {
-			t.Errorf("code %d, stderr %q, opened %v; want P462 with P476's phrase", code, errOut, r.fs.opened)
-		}
-		if !armedExists(t, r.dir) {
-			t.Error("the unreadable record was removed on a refusal")
-		}
-	})
-	t.Run("replica", func(t *testing.T) {
-		r := newUnlockRig(t, "replica", mysql.PromoteLock{})
-		putArmedCLI(t, r.dir, armedLineCLI(armedTestNonce, noteTestUUID))
-		code, _, errOut := r.run("", "--ya")
-		if code != 1 || errOut != fmt.Sprintf(wantP466, noteTestUUID)+"\n" {
-			t.Errorf("code %d, stderr %q; want P466", code, errOut)
-		}
-	})
 }
 
 // TestUnlockMasterDisarmsRemovedLock: the entry of the lock unlock-master

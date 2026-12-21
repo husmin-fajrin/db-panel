@@ -434,6 +434,11 @@ type ArmedNoteError struct {
 	UUIDs []string
 	Dir   string
 	Err   error
+	// Read: the conversion read this server's marker, flags and MySQL start
+	// time whole, so an entry it tried to note was not one an agent path on
+	// a master exempts (young) or clears (A5): M read read-only or started
+	// since the arming (ruling R292 point 4).
+	Read bool
 }
 
 func (e *ArmedNoteError) Error() string { return TextP471(e.UUIDs, e.Dir, e.Err) }
@@ -468,6 +473,11 @@ type armedConv struct {
 	// lockWritesOn, as the observation round); nil is CLILockWrites (root's
 	// CLI).
 	lock func(context.Context, *sql.DB) error
+	// noBootLock: Rule A-boot's lock is not sent (root's unlock-master after
+	// "ya", ruling R292, which opens the server next and whose note keeps it
+	// locked through Rule K when it stops before that). The marker, the flags
+	// and the start time are still read.
+	noBootLock bool
 }
 
 // convertArmed turns every entry with no lock file of its nonce into the note
@@ -565,7 +575,7 @@ func convertArmed(ctx context.Context, pins *Pins, c armedConv) error {
 		if c.warn != nil {
 			c.warn("promote lock marker armed with no lock file: candidate noted", "candidate_uuid", e.UUID, "nonce", e.Nonce)
 		}
-		if c.db != nil && ferr == nil && !fro && (berr != nil || bootAfterArmed(boot, e)) {
+		if c.db != nil && !c.noBootLock && ferr == nil && !fro && (berr != nil || bootAfterArmed(boot, e)) {
 			// Rule A-boot (ruling R285 m-c): MySQL started after the arming
 			// (or its start time cannot be read) and reads writable, beside a
 			// candidate that may have opened: locked now, in this step, as the
@@ -591,7 +601,8 @@ func convertArmed(ctx context.Context, pins *Pins, c armedConv) error {
 		}
 	}
 	if len(failed) > 0 {
-		return &ArmedNoteError{UUIDs: failed, Dir: pins.dir, Err: firstErr}
+		return &ArmedNoteError{UUIDs: failed, Dir: pins.dir, Err: firstErr,
+			Read: c.db != nil && markerRead && ferr == nil && berr == nil}
 	}
 	return clearErr
 }
@@ -681,11 +692,14 @@ func armedRefusal(err error) error {
 	return &commands.ParamError{Msg: err.Error()}
 }
 
-// ConvertArmedCLI is the conversion for root's CLI (unlock-master: no MySQL
-// read; lock-master: db and the young exemption), under the flock the
-// caller holds.
-func ConvertArmedCLI(ctx context.Context, pins *Pins, db *sql.DB, exemptYoung bool) error {
-	return convertArmed(ctx, pins, armedConv{db: db, exemptYoung: exemptYoung, now: time.Now()})
+// ConvertArmedUnlockCLI is the conversion of root's unlock-master, after
+// "ya" and under the flock the caller holds (ruling R292). db is this
+// server's MySQL when the command reads it (a master, or a server held by
+// lock-master): the marker, the flags and the start time are read there and
+// the young-entry exemption applies as for lock-master (point 4); nil reads
+// nothing and exempts nothing. Rule A-boot's lock is never sent here.
+func ConvertArmedUnlockCLI(ctx context.Context, pins *Pins, db *sql.DB) error {
+	return convertArmed(ctx, pins, armedConv{db: db, exemptYoung: db != nil, now: time.Now(), noBootLock: true})
 }
 
 // ---- the guard's observation round and Rule K (ruling R284 section 4) ----

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -84,6 +85,9 @@ type fakeSession struct {
 
 	marker markerState
 	closed int
+	// pool is what Pool answers: the pool the conversion of the armed record
+	// reads MySQL on after "ya" (nil: none, as with MySQL not read).
+	pool *sql.DB
 }
 
 func (f *fakeSession) rec(call string) {
@@ -208,6 +212,8 @@ func (f *fakeSession) MarkerStep(context.Context) error {
 }
 
 func (f *fakeSession) Close() { f.closed++ }
+
+func (f *fakeSession) Pool() *sql.DB { return f.pool }
 
 // oldAgentP404 is P404 and its newline as a lock of an older agent (no claim
 // rule) shows it to root, with no replica seen; it points the seen file at an
@@ -421,8 +427,22 @@ func TestUnlockLeaseStartMismatchClaimed(t *testing.T) {
 		if code != 1 || out != want || errOut != "" {
 			t.Errorf("code %d, stdout %q, stderr %q; want 1 and %q", code, out, errOut, want)
 		}
+		// Ruling R292: nothing is written before the question, so a declined
+		// question leaves the lock file as it was, without Claimed.
+		if got, ok := r.lock(); !ok || got.Claimed {
+			t.Errorf("lock after a declined question = %+v; want it as it was, without Claimed", got)
+		}
+	})
+	t.Run("Claimed is written after ya", func(t *testing.T) {
+		r := newUnlockRig(t, "master", l)
+		setVar(t, &openUnlockSession, func(*mysql.Pins, *mysql.CLIUnlockSign) (unlockSession, error) {
+			sr, sess := newStateRig(t, l)
+			sr.up = 100
+			return sess, nil
+		})
+		r.run("ya\n")
 		if got, ok := r.lock(); !ok || !got.Claimed || got.ClaimCause != "agent menyala ulang" {
-			t.Errorf("lock after the state read = %+v; want Claimed with the restart cause", got)
+			t.Errorf("lock after ya = %+v; want Claimed with the restart cause", got)
 		}
 	})
 }
