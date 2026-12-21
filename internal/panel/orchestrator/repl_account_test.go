@@ -95,25 +95,105 @@ func TestDetachSelectiveMakesReplAccountFirst(t *testing.T) {
 	}
 }
 
+// replicaAddress is the address the master's agent stores for the replica.
+func replicaAddress(t *testing.T, e *env, id int64) string {
+	t.Helper()
+	srv, err := e.st.GetServer(id)
+	if err != nil || srv.Address == "" {
+		t.Fatalf("server %d address %q: %v", id, srv.Address, err)
+	}
+	return srv.Address
+}
+
+// The warning is true in both modes: after a stop the master's agent can be
+// told to forget the replica (its real address in the command); a replica
+// that stays connected is listed again at every lock, so there forget-replica
+// alone is not offered.
 func TestDetachReplAccountFailureWarns(t *testing.T) {
+	for _, stop := range []bool{true, false} {
+		e := newEnv(t)
+		m, topo := e.readyMaster("db-master")
+		r := e.followingReplica(topo, "a")
+		r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", ReadOnly: true, SuperReadOnly: true})
+		r.reply("mysql.resetReplica", nil)
+		r.reply("mysql.releaseRole", nil)
+		r.fail("mysql.createReplUser", "tidak bisa")
+		m.detach()
+		if err := e.r.DetachReplica(context.Background(), r.id, stop); err != nil {
+			t.Fatalf("stop=%v: DetachReplica: %v", stop, err)
+		}
+		if _, err := e.st.GetReplicaByServer(r.id); err == nil {
+			t.Fatalf("stop=%v: the row stands after the detach", stop)
+		}
+		w := e.r.TakeControlWarning(r.id)
+		addr := replicaAddress(t, e, r.id)
+		if !strings.Contains(w, "dbpanel_repl") || strings.Contains(w, "Pesan dari agent") || strings.Contains(w, "<") {
+			t.Fatalf("stop=%v: warning = %q", stop, w)
+		}
+		if stop {
+			if w != textDetachNoReplAccountStopped(addr) || !strings.Contains(w, "sudo dbpanel agent forget-replica "+addr) {
+				t.Fatalf("stop: warning = %q", w)
+			}
+		} else {
+			if w != textDetachNoReplAccountConnected(addr) || strings.Contains(w, "sampai root menjalankan forget-replica") ||
+				!strings.Contains(w, "STOP REPLICA; RESET REPLICA ALL;") {
+				t.Fatalf("keep: warning = %q", w)
+			}
+		}
+		if e.r.TakeControlWarning(r.id) != "" {
+			t.Fatalf("stop=%v: the warning is shown twice", stop)
+		}
+	}
+}
+
+// The first status read failing (agent online, MySQL down) cannot have lifted
+// anything: the detach goes on with the warning, in both modes. The later
+// steps of stop mode are as before.
+func TestDetachReplAccountStatusFailureGoesOn(t *testing.T) {
+	for _, stop := range []bool{true, false} {
+		e := newEnv(t)
+		m, topo := e.readyMaster("db-master")
+		r := e.followingReplica(topo, "a")
+		r.fail("mysql.status", "MySQL tidak menjawab")
+		r.reply("mysql.resetReplica", nil)
+		r.reply("mysql.releaseRole", nil)
+		m.detach()
+		if err := e.r.DetachReplica(context.Background(), r.id, stop); err != nil {
+			t.Fatalf("stop=%v: DetachReplica: %v", stop, err)
+		}
+		if _, err := e.st.GetReplicaByServer(r.id); err == nil {
+			t.Fatalf("stop=%v: the row stands after the detach", stop)
+		}
+		want := []string{"mysql.status"}
+		if stop {
+			want = append(want, "mysql.stopReplica", "mysql.resetReplica", "mysql.releaseRole")
+		}
+		wantCmds(t, "replica", r.cmds(0), want)
+		w := e.r.TakeControlWarning(r.id)
+		if !strings.Contains(w, "dbpanel_repl") || strings.Contains(w, "<") {
+			t.Fatalf("stop=%v: warning = %q", stop, w)
+		}
+	}
+}
+
+// The warning is kept only once the detach has succeeded: a later step that
+// refuses leaves the replica registered and no warning behind.
+func TestDetachReplAccountWarningNotKeptWhenDetachFails(t *testing.T) {
 	e := newEnv(t)
 	m, topo := e.readyMaster("db-master")
 	r := e.followingReplica(topo, "a")
 	r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", ReadOnly: true, SuperReadOnly: true})
 	r.fail("mysql.createReplUser", "tidak bisa")
+	r.fail("mysql.resetReplica", "RESET REPLICA gagal")
 	m.detach()
-	if err := e.r.DetachReplica(context.Background(), r.id, false); err != nil {
-		t.Fatalf("DetachReplica: %v", err)
+	if err := e.r.DetachReplica(context.Background(), r.id, true); err == nil {
+		t.Fatal("DetachReplica succeeded with a failing reset")
 	}
-	if _, err := e.st.GetReplicaByServer(r.id); err == nil {
-		t.Fatal("the row stands after the detach")
+	if _, err := e.st.GetReplicaByServer(r.id); err != nil {
+		t.Fatalf("the row went: %v", err)
 	}
-	w := e.r.TakeControlWarning(r.id)
-	if !strings.Contains(w, "forget-replica") || !strings.Contains(w, "dbpanel_repl") || strings.Contains(w, "Pesan dari agent") {
-		t.Fatalf("warning = %q", w)
-	}
-	if e.r.TakeControlWarning(r.id) != "" {
-		t.Fatal("the warning is shown twice")
+	if w := e.r.TakeControlWarning(r.id); w != "" {
+		t.Fatalf("warning kept for a detach that failed: %q", w)
 	}
 }
 
@@ -128,7 +208,7 @@ func TestDetachReplAccountAgentAwayWarns(t *testing.T) {
 	if err := e.r.DetachReplica(context.Background(), r.id, false); err != nil {
 		t.Fatalf("DetachReplica: %v", err)
 	}
-	if w := e.r.TakeControlWarning(r.id); !strings.Contains(w, "forget-replica") {
+	if w := e.r.TakeControlWarning(r.id); !strings.Contains(w, "dbpanel_repl") {
 		t.Fatalf("warning = %q", w)
 	}
 }

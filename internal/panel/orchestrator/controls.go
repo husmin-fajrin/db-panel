@@ -199,7 +199,8 @@ func (r *Runner) DetachReplica(ctx context.Context, serverID int64, stop bool) e
 	// The account first, in both modes, while the agent still pins the server
 	// replica and replication is as the operator left it: a failure that
 	// leaves the server writable ends the detach before anything changes.
-	if err := r.detachReplAccount(ctx, serverID); err != nil {
+	warning, err := r.detachReplAccount(ctx, serverID, stop)
+	if err != nil {
 		return err
 	}
 	if stop {
@@ -230,46 +231,80 @@ func (r *Runner) DetachReplica(ctx context.Context, serverID int64, stop bool) e
 		return err
 	}
 	r.log.Info("replica detached", "server_id", serverID, "stopped", stop)
+	if warning != "" {
+		r.notePanelControlWarning(serverID, warning)
+	}
 	// A failed job of the replica leaves no open job_failed behind.
 	r.jobEnded(serverID, "")
 	return nil
 }
 
-// textDetachNoReplAccount is shown on the page the detach returns to when
-// the replication account could not be made on a selective replica.
-const textDetachNoReplAccount = "Akun replikasi dbpanel_repl tidak bisa dibuat di replika ini. Promote terencana berikutnya bisa ditolak " +
-	"sampai root menjalankan forget-replica di master (sudo dbpanel agent forget-replica <alamat replika>)."
+// textDetachNoReplAccountStopped is shown on the page the detach returns to
+// when the replication account could not be made on a selective replica and
+// replication was stopped: the master's agent can be told to forget it.
+// host is the address the master's agent stores for the replica.
+func textDetachNoReplAccountStopped(host string) string {
+	return "Akun replikasi dbpanel_repl tidak bisa dibuat di replika ini. Promote terencana berikutnya bisa ditolak " +
+		"sampai root menjalankan forget-replica di master (sudo dbpanel agent forget-replica " + host + ")."
+}
+
+// textDetachNoReplAccountConnected is the same when the replica stays
+// connected to the master: forget-replica alone does not help there (the
+// agent lists the replica again at every lock), the exits are those of P459.
+func textDetachNoReplAccountConnected(host string) string {
+	return "Akun replikasi dbpanel_repl tidak bisa dibuat di replika ini. Bila replika ini masih tersambung ke master, " +
+		"promote terencana berikutnya bisa ditolak, dan forget-replica tidak menolong selama replika itu tersambung, " +
+		"karena agent mencatatnya lagi. Bila server ini masih dipakai: perbaiki login dbpanel_repl ke sana. " +
+		"Bila tidak lagi dipakai: hentikan dulu replikasinya (sebagai root MySQL di server ini: STOP REPLICA; RESET REPLICA ALL;), " +
+		"lalu jalankan di master sudo dbpanel agent forget-replica " + host + "."
+}
 
 // detachReplAccount makes the replication account on a selective replica
 // that is being detached, while its agent still pins it replica: once the
 // role is released MySQL on the unassigned read-only server refuses the
 // account, and the master still lists the server, so its agent would be
 // refused at the next planned promote. An ordinary failure does not stop the
-// detach: it is kept as a warning for the page it returns to. A failure that
-// may have left the server writable (read in the server's state, never in the
-// agent's words; unreadable counts as writable) is returned, with the agent's
+// detach: its warning is returned, for the caller to keep once the detach has
+// succeeded. A failed first status read is ordinary (nothing could have been
+// lifted). A failure of the account step itself that may have left the server
+// writable (read in the server's state, never in the agent's words; unreadable
+// counts as writable) is returned, with the agent's
 // text, and the detach does not go on.
-func (r *Runner) detachReplAccount(ctx context.Context, serverID int64) error {
+func (r *Runner) detachReplAccount(ctx context.Context, serverID int64, stop bool) (warning string, err error) {
 	rep, err := r.d.Store.GetReplicaByServer(serverID)
 	if err != nil || len(rep.Databases) == 0 {
-		return nil
+		return "", nil
 	}
 	topo, password, err := r.replAccountOf(rep.TopologyID)
 	if err == nil {
 		_, err = ensureReplAccount(ctx, r.directCallInto, serverID, topo.ReplUser, password, nil)
 	}
 	if err == nil {
-		return nil
+		return "", nil
 	}
 	r.log.Warn("replication account on detach", "server_id", serverID, "err", logErr(err))
-	if !hub.NotSent(err) && r.maybeWritable(ctx, serverID) {
+	// Only a failure of the account step itself can have left the server
+	// writable; a failed first status read lifted nothing.
+	if !accountNotTried(err) && !hub.NotSent(err) && r.maybeWritable(ctx, serverID) {
 		if _, ok := fromAgent(err); ok {
-			return agentError(err, r.nameOf)
+			return "", agentError(err, r.nameOf)
 		}
-		return err
+		return "", err
 	}
-	r.notePanelControlWarning(serverID, textDetachNoReplAccount)
-	return nil
+	return r.noReplAccountText(serverID, stop), nil
+}
+
+// noReplAccountText is the warning for a replica whose account could not be
+// made, true for the mode of the detach.
+func (r *Runner) noReplAccountText(serverID int64, stop bool) string {
+	host := fmt.Sprintf("#%d", serverID)
+	if srv, err := r.d.Store.GetServer(serverID); err == nil {
+		host = r.sourceHost(srv)
+	}
+	if stop {
+		return textDetachNoReplAccountStopped(host)
+	}
+	return textDetachNoReplAccountConnected(host)
 }
 
 // maybeWritable reports whether serverID may take writes from every account
