@@ -228,6 +228,13 @@ func mainRun(args []string, stderr io.Writer) int {
 		fs.Usage()
 		return 2
 	}
+	// A pairing a crash cut short is finished or discarded before anything
+	// reads the configuration. If the staging cannot be read or removed the
+	// set may be mixed: do not start on it.
+	if _, err := config.SettleStaged(*dir); err != nil {
+		fmt.Fprintf(stderr, "gagal membaca konfigurasi: %v\n", err)
+		return 1
+	}
 	// The panel host: install.sh left the panel's token for its own server.
 	if needsLocalPair(*dir) {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -391,19 +391,14 @@ func Pair(ctx context.Context, panelURL, token, dir string, client *http.Client,
 	if old, err := config.Load(dir); err == nil {
 		cfg.MySQLRootPassword = old.MySQLRootPassword
 	}
-	for _, f := range []struct {
-		path string
-		data []byte
-	}{
-		{cfg.KeyFile, keyPEM},
-		{cfg.CertFile, []byte(pr.CertPEM)},
-		{cfg.CAFile, []byte(pr.CAPEM)},
-	} {
-		if err := config.WriteFile(dir, filepath.Base(f.path), f.data); err != nil {
-			return config.Config{}, spent(err)
-		}
+	// Every pairing file is written whole or not at all: a crash never
+	// leaves a new key beside an old certificate (AG2-6).
+	files := map[string][]byte{
+		filepath.Base(cfg.KeyFile):  keyPEM,
+		filepath.Base(cfg.CertFile): []byte(pr.CertPEM),
+		filepath.Base(cfg.CAFile):   []byte(pr.CAPEM),
 	}
-	if err := config.Save(dir, cfg); err != nil {
+	if err := config.WriteStaged(dir, files, cfg); err != nil {
 		return config.Config{}, spent(err)
 	}
 	return cfg, nil

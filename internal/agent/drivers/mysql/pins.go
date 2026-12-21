@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
+	"github.com/husmin-fajrin/db-panel/internal/agent/trustfile"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -431,14 +432,8 @@ func readTrustedFile(path string, max int) (content string, ok bool, err error) 
 	if err != nil {
 		return "", false, fmt.Errorf("baca %s: %w", path, err)
 	}
-	if !fi.Mode().IsRegular() {
-		return "", false, fmt.Errorf("%s harus berkas biasa (bukan symlink atau direktori)", path)
-	}
-	if fi.Mode().Perm()&0o022 != 0 {
-		return "", false, fmt.Errorf("%s bisa ditulis grup atau pengguna lain (mode %04o); jalankan: chmod 0644 %s", path, fi.Mode().Perm(), path)
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Uid != 0 && int(st.Uid) != os.Geteuid() {
-		return "", false, fmt.Errorf("%s harus milik root; jalankan: chown root:root %s", path, path)
+	if err := trustfile.Check(path, fi); err != nil {
+		return "", false, err
 	}
 	f, err := os.Open(path)
 	if err != nil {
