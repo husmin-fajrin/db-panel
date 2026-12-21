@@ -37,13 +37,18 @@ func newCLIClaimRig(t *testing.T) *cliClaimRig {
 	t.Helper()
 	r := newLockRig(t, guardCandidateKey)
 	cliAgentDir(t, r.dir, r.inst)
-	ctx := context.Background()
-	s, err := mysql.OpenLease(ctx, r.inst.Host(), cliClaimNonce)
-	if err != nil {
-		t.Fatal(err)
+	// newLockRig already holds the lease of its nonce, which is this lock's
+	// (cliClaimNonce == rigNonce): that session is the lock's lease. A
+	// second GET_LOCK of the same name from another session would fail.
+	s := r.d.LeaseFor(cliClaimNonce)
+	if s == nil {
+		var err error
+		if s, err = mysql.OpenLease(context.Background(), r.inst.Host(), cliClaimNonce); err != nil {
+			t.Fatal(err)
+		}
+		r.d.SetLease(s)
+		t.Cleanup(r.d.DropLease)
 	}
-	r.d.SetLease(s)
-	t.Cleanup(r.d.DropLease)
 	var up int64
 	var name string
 	if err := r.db.QueryRow("SHOW GLOBAL STATUS LIKE 'Uptime'").Scan(&name, &up); err != nil {
