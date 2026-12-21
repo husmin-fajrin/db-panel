@@ -552,7 +552,7 @@ func TestJobLogsP140WhenHoldReleased(t *testing.T) {
 func TestDetachRefusedByAgentOnHeldShownWhole(t *testing.T) {
 	e := newEnv(t)
 	_, topo := e.readyMaster("db-master")
-	r := e.followingReplica(topo, "a")
+	r := e.followingReplica(topo)
 	const p183 = `server ini menyimpan catatan promote yang belum selesai (master lama 10.0.0.1:3306, sejak 2026-12-03T09:30:00Z) ` +
 		`dan penahanan replikasinya: perintah mysql.resetReplica ditolak. Untuk menyelesaikan promote itu, ikuti petunjuk pada ` +
 		`pekerjaan promote tersebut di halaman Pekerjaan ("Ulangi dari tahap ini"). Bila tulisan di server ini memang hendak dibuang ` +
@@ -577,11 +577,12 @@ func TestDetachRefusedByAgentOnHeldShownWhole(t *testing.T) {
 }
 
 // TestDetachWithoutStopSendsNothing: without the stop option nothing is sent
-// to the agent and the row is deleted, as today.
+// to the agent of a full replica and the row is deleted, as today (a
+// selective one gets the replication account first).
 func TestDetachWithoutStopSendsNothing(t *testing.T) {
 	e := newEnv(t)
 	_, topo := e.readyMaster("db-master")
-	r := e.followingReplica(topo, "a")
+	r := e.followingReplica(topo)
 	mark := r.mark()
 	if err := e.r.DetachReplica(context.Background(), r.id, false); err != nil {
 		t.Fatalf("DetachReplica: %v", err)

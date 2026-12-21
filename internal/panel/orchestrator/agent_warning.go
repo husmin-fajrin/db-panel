@@ -122,6 +122,16 @@ func (r *Runner) noteControlWarning(serverID int64, warning string) {
 	// Censored like the job log is: quoted literals of MySQL texts go.
 	text := redact.Quotes(AgentQuoteN(r.nameOf(serverID), warning, maxLogLine))
 	r.log.Warn("agent warned after a control", "server_id", serverID)
+	r.keepControlWarning(serverID, text)
+}
+
+// notePanelControlWarning keeps a sentence of the panel's own (no agent
+// label) for the page of serverID that its control returns to.
+func (r *Runner) notePanelControlWarning(serverID int64, text string) {
+	r.keepControlWarning(serverID, text)
+}
+
+func (r *Runner) keepControlWarning(serverID int64, text string) {
 	c := &r.ctlWarn
 	c.mu.Lock()
 	defer c.mu.Unlock()

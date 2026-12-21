@@ -88,20 +88,27 @@ func TestE2ESelectiveReplicaHasReplAccount(t *testing.T) {
 	e.wantPlannedPromote(t)
 }
 
-// (b) Detaching it from the panel (stop and release) leaves the account on
-// it, and the master still lists it: the planned promote right away is not
-// refused.
+// (b) A selective replica without the account (made before the fix) that is
+// detached from the panel gets it from the detach, while the agent still pins
+// it replica; the master still lists the server, and the planned promote right
+// away is not refused. Both modes: with the stop the role is released after,
+// without it the server keeps replicating.
 func TestE2ESelectiveReplicaDetachedThenPromote(t *testing.T) {
-	skipWithoutE2E(t)
-	e := e2eSelective(t)
-	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(e.rb.srv(), 10)+"/detach", url.Values{"confirm_name": {e.rb.name},
-		"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", e.rb.srv())}}); status != http.StatusSeeOther {
-		t.Fatalf("Lepas replika of %s = %d:\n%s", e.rb.name, status, pageText(body))
+	for _, mode := range []string{"stop", "keep"} {
+		t.Run(mode, func(t *testing.T) {
+			skipWithoutE2E(t)
+			e := e2eSelective(t)
+			dropReplAccount(t, e.rb)
+			if status, body := e.ui.post("/replicas/"+strconv.FormatInt(e.rb.srv(), 10)+"/detach", url.Values{"confirm_name": {e.rb.name},
+				"mode": {mode}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", e.rb.srv())}}); status != http.StatusSeeOther {
+				t.Fatalf("Lepas replika of %s = %d:\n%s", e.rb.name, status, pageText(body))
+			}
+			if replAccountRows(t, e.rb) != 1 {
+				t.Fatalf("detached selective replica has %d dbpanel_repl rows, want 1", replAccountRows(t, e.rb))
+			}
+			e.wantPlannedPromote(t)
+		})
 	}
-	if replAccountRows(t, e.rb) != 1 {
-		t.Fatalf("detached selective replica has %d dbpanel_repl rows, want 1", replAccountRows(t, e.rb))
-	}
-	e.wantPlannedPromote(t)
 }
 
 // (c) A selective replica made before the fix lacks the account: the

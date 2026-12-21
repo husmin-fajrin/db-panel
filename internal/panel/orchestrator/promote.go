@@ -624,25 +624,35 @@ func (jr *jobRun) candidateAccount(ctx context.Context) (outcome, error) {
 }
 
 // otherReplicaAccounts makes the account on every selective replica of the
-// master except the candidate, before the lock. A replica whose agent is
-// away is skipped: the master's agent cannot log in to what does not answer
-// either, and the consideration screen already lists it as unreachable. Any
-// other failure ends the step, so nothing is locked; the error names the
+// master except the candidate, before the lock. A replica the user already
+// accepted as unreachable (agent away, MySQL down, probe failed) is skipped
+// with a line in the job log, and so is one whose agent goes away before it
+// is asked: the master's agent cannot log in to what does not answer either.
+// Any other failure ends the step, so nothing is locked; the error names the
 // replica.
 func (jr *jobRun) otherReplicaAccounts(ctx context.Context) error {
 	reps, _, _, err := jr.r.promoteReplicas(jr.job.TopologyID)
 	if err != nil {
 		return err
 	}
+	var user, password string
 	for _, rep := range reps {
 		if len(rep.Databases) == 0 || rep.ServerID == jr.candidate() {
 			continue
 		}
-		topo, password, err := jr.replAccount()
-		if err != nil {
-			return err
+		name := jr.serverName(rep.ServerID)
+		if slices.Contains(jr.st.AcceptUnreachable, rep.ServerID) {
+			jr.logf("warn", "Akun replikasi tidak diperiksa di replika %s: replika itu sudah Anda terima sebagai tidak terjangkau.", name)
+			continue
 		}
-		existed, err := ensureReplAccount(ctx, jr.call, rep.ServerID, topo.ReplUser, password, nil)
+		if user == "" {
+			topo, pw, err := jr.replAccount()
+			if err != nil {
+				return err
+			}
+			user, password = topo.ReplUser, pw
+		}
+		existed, err := ensureReplAccount(ctx, jr.call, rep.ServerID, user, password, nil)
 		switch {
 		case err == nil && existed:
 			jr.r.log.Warn("replication account already on a selective replica; kept as it is (SEC-42)",
@@ -652,11 +662,12 @@ func (jr *jobRun) otherReplicaAccounts(ctx context.Context) error {
 		case jr.lastNotSent:
 			jr.r.log.Warn("selective replica away; its replication account not checked", "job", jr.job.ID,
 				"server_id", rep.ServerID, "err", logErr(err))
+			jr.logf("warn", "Akun replikasi tidak diperiksa di replika %s: agent-nya terputus.", name)
 		default:
 			if _, named := errors.AsType[agentTextError](err); named {
 				return err
 			}
-			return fmt.Errorf("replika %s: %w", jr.serverName(rep.ServerID), err)
+			return fmt.Errorf("replika %s: %w", name, err)
 		}
 	}
 	return nil

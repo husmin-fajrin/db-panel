@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -195,6 +196,12 @@ func (r *Runner) DetachReplica(ctx context.Context, serverID int64, stop bool) e
 	if err := r.detachable(serverID, hold); err != nil {
 		return err
 	}
+	// The account first, in both modes, while the agent still pins the server
+	// replica and replication is as the operator left it: a failure that
+	// leaves the server writable ends the detach before anything changes.
+	if err := r.detachReplAccount(ctx, serverID); err != nil {
+		return err
+	}
 	if stop {
 		if err := r.directCall(ctx, serverID, "mysql.stopReplica", nil); err != nil {
 			return fmt.Errorf("hentikan replikasi: %w", err)
@@ -202,7 +209,6 @@ func (r *Runner) DetachReplica(ctx context.Context, serverID int64, stop bool) e
 		if err := r.directCallWarn(ctx, serverID, "mysql.resetReplica", nil, nil); err != nil {
 			return fmt.Errorf("hapus pengaturan replikasi: %w", err)
 		}
-		r.detachReplAccount(ctx, serverID)
 		if err := r.directCallWarn(ctx, serverID, "mysql.releaseRole", nil, nil); err != nil {
 			r.log.Warn("release role on detach", "server_id", serverID, "err", logErr(err))
 		}
@@ -229,24 +235,52 @@ func (r *Runner) DetachReplica(ctx context.Context, serverID int64, stop bool) e
 	return nil
 }
 
+// textDetachNoReplAccount is shown on the page the detach returns to when
+// the replication account could not be made on a selective replica.
+const textDetachNoReplAccount = "Akun replikasi dbpanel_repl tidak bisa dibuat di replika ini. Promote terencana berikutnya bisa ditolak " +
+	"sampai root menjalankan forget-replica di master (sudo dbpanel agent forget-replica <alamat replika>)."
+
 // detachReplAccount makes the replication account on a selective replica
-// that is being detached, while its agent still pins it as replica: once the
+// that is being detached, while its agent still pins it replica: once the
 // role is released MySQL on the unassigned read-only server refuses the
 // account, and the master still lists the server, so its agent would be
-// refused at the next planned promote. Best effort: a server that cannot be
-// reached or refuses does not stop the detach.
-func (r *Runner) detachReplAccount(ctx context.Context, serverID int64) {
+// refused at the next planned promote. An ordinary failure does not stop the
+// detach: it is kept as a warning for the page it returns to. A failure that
+// may have left the server writable (read in the server's state, never in the
+// agent's words; unreadable counts as writable) is returned, with the agent's
+// text, and the detach does not go on.
+func (r *Runner) detachReplAccount(ctx context.Context, serverID int64) error {
 	rep, err := r.d.Store.GetReplicaByServer(serverID)
 	if err != nil || len(rep.Databases) == 0 {
-		return
+		return nil
 	}
 	topo, password, err := r.replAccountOf(rep.TopologyID)
 	if err == nil {
 		_, err = ensureReplAccount(ctx, r.directCallInto, serverID, topo.ReplUser, password, nil)
 	}
-	if err != nil {
-		r.log.Warn("replication account on detach", "server_id", serverID, "err", logErr(err))
+	if err == nil {
+		return nil
 	}
+	r.log.Warn("replication account on detach", "server_id", serverID, "err", logErr(err))
+	if !hub.NotSent(err) && r.maybeWritable(ctx, serverID) {
+		if _, ok := fromAgent(err); ok {
+			return agentError(err, r.nameOf)
+		}
+		return err
+	}
+	r.notePanelControlWarning(serverID, textDetachNoReplAccount)
+	return nil
+}
+
+// maybeWritable reports whether serverID may take writes from every account
+// now: its flags cannot be read, super_read_only is off, or the agent reports
+// a put-back that has not landed.
+func (r *Runner) maybeWritable(ctx context.Context, serverID int64) bool {
+	var st proto.MySQLStatus
+	if err := r.directCallInto(ctx, serverID, "mysql.status", nil, &st); err != nil {
+		return true
+	}
+	return !st.SuperReadOnly || st.PutBackPending != ""
 }
 
 func (r *Runner) detachable(serverID int64, hold promoteHold) error {
