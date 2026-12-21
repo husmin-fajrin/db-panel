@@ -2198,6 +2198,11 @@ func markNobodyIfUnlockedFlock(ctx context.Context, db *sql.DB, pins *Pins, g *l
 		return nil
 	}
 	if mode == nobodyForLockMaster {
+		// Ruling R284 3.2: every ArmedOpen entry is converted into the note
+		// first (P471, P476), then the note refuses (P465).
+		if err := convertArmed(ctx, pins, armedConv{db: db, exemptYoung: true, now: time.Now()}); err != nil {
+			return PromoteLock{}, false, nil, err
+		}
 		if err := noteStands(); err != nil {
 			return PromoteLock{}, false, nil, err
 		}

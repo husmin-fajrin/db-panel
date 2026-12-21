@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 )
 
 // LockMasterMarker is the marker step of root's lock-master, on the server
@@ -78,8 +79,13 @@ func LockMasterWriteLock(ctx context.Context, db *sql.DB, pins *Pins, liftLock s
 		return nil
 	}
 	cur, written, err = pins.WriteLockIfNoneMarked(l, func(*PromoteLock) (func(), error) {
-		// The note of a candidate that may have opened (R280), read under
-		// this flock: no lock file beside it, before or after the marker.
+		// The armed entries with no lock file become the note (ruling R284
+		// 3.2: P471, P476), then the note of a candidate that may have opened
+		// (R280), read under this flock: no lock file beside it, before or
+		// after the marker.
+		if err := convertArmed(mctx, pins, armedConv{db: db, exemptYoung: true, now: time.Now()}); err != nil {
+			return nil, err
+		}
 		if err := noteStands(); err != nil {
 			return nil, err
 		}

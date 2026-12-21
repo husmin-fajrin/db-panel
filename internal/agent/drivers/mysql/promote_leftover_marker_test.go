@@ -134,8 +134,12 @@ func TestLeftoverUReadOnlyNoLockFileCleaned(t *testing.T) {
 	if got := s.writes(); len(got) != 2 || s.kind() != int(mysql.MarkerNobody) {
 		t.Errorf("writes after 30 s = %q, marker kind %d; want the retry to have written nobody", got, s.kind())
 	}
-	if got := r.leftoverStatus(); got != "" {
-		t.Errorf("status after nobody = %q, want none", got)
+	// P418a goes with the -u. The note the first round wrote on this
+	// read-only master stays (ruling R284: only unlock-master or a rebuild
+	// removes it), so Rule K's line may follow; this fake cannot answer its
+	// persisted reads.
+	if got, p418a := r.leftoverStatus(), wantP418a[:strings.Index(wantP418a, "%")]; strings.Contains(got, p418a) {
+		t.Errorf("status after nobody = %q, want no P418a", got)
 	}
 	wantNoFlagWrite(t, r.f)
 }

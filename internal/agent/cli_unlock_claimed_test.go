@@ -632,6 +632,7 @@ func TestUnlockOrderNobodyClaimOpen(t *testing.T) {
 		"[after-openwrites] opened=true done=false file=true",
 		"[after-opendone] opened=true done=true file=true",
 		"[after-remove] opened=false done=false file=false",
+		"[after-flock] opened=false done=false file=false",
 	}
 	var got []string
 	for _, s := range log {
@@ -686,7 +687,8 @@ func TestUnlockFlockHeldFromRereadToOpen(t *testing.T) {
 		}
 	}
 	setVar(t, &unlockStepHook, func(point string) bool {
-		if point != "after-remove" {
+		// after-flock is past the flock's release (ruling R284 section 4).
+		if point != "after-remove" && point != "after-flock" {
 			record("[" + point + "]")
 		}
 		return false

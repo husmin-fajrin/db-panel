@@ -22,6 +22,16 @@ const (
 	// textP468 is P468 (ruling R282), the question: the pinned role and the
 	// noted server_uuid(s).
 	textP468 = "Server ini dipin sebagai %s dan memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis saat server ini masih master. Perintah ini hanya menghapus catatan itu dan tidak membuka MySQL server ini; bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan jadikan server ini master lagi. Ketik ya untuk menghapus catatan, atau apa saja untuk membatalkan: "
+	// textP473 is P473 (ruling R284): P404's last part where the note and a
+	// lock file both go; it replaces textP404NonMaster + " " + textP467.
+	textP473 = "Sesudah ya pada setiap pertanyaan berikut, perintah ini hanya menghapus catatan itu dan berkas kunci promote; MySQL server ini tetap baca-saja dan tidak dibuka, dan tanda kunci di MySQL-nya tidak diubah. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu."
+	// textP474 is P474 (ruling R284), the question in place of P468 when a
+	// lock file goes too: the pinned role and the noted server_uuid(s).
+	textP474 = "Server ini dipin sebagai %s dan memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis saat server ini masih master. Sesudah ya di sini dan di pertanyaan berikutnya, perintah ini menghapus catatan itu dan berkas kunci promote server ini; MySQL server ini tidak dibuka. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan jadikan server ini master lagi. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
+	// textPinnedAs and textPinnedNone are the role part of P468 and P474;
+	// the second is the empty-role form (ruling R284, m-4).
+	textPinnedAs   = "dipin sebagai %s"
+	textPinnedNone = "tidak dipin ke peran apa pun"
 	// textP469 is P469 (ruling R282): the note was removed.
 	textP469 = "Catatan kandidat promote dihapus. MySQL server ini tidak diubah."
 	// textP470 is P470 (ruling R282): the note could not be removed; %v is
@@ -75,7 +85,7 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 	}
 	last := textP467
 	if lockToo {
-		last = textP404NonMaster + " " + textP467
+		last = textP473
 	}
 	i := strings.Index(textP404, "Sesudah ya, perintah ini mengganti")
 	nt := n.UUIDText()
@@ -92,7 +102,7 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 		}
 		return true
 	}
-	if !ask(fmt.Sprintf(textP468, role, nt)) {
+	if !ask(noteQuestion(role, nt, lockToo)) {
 		return 1
 	}
 	switch {
@@ -144,10 +154,31 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 	return clearNoteNonMaster(p, n, stdout, stderr)
 }
 
+// noteQuestion is the question on a server pinned role that holds the note
+// nt.
+// nt: P468, or P474 when a lock file goes too; an empty role takes the
+// empty-role form.
+func noteQuestion(role, nt string, lockToo bool) string {
+	q := textP468
+	if lockToo {
+		q = textP474
+	}
+	if role == "" {
+		return fmt.Sprintf(strings.Replace(q, textPinnedAs, textPinnedNone, 1), nt)
+	}
+	return fmt.Sprintf(q, role, nt)
+}
+
 // clearNoteNonMaster removes what root was shown of the note (the caller
 // holds the lock file's flock): P469, or P470 with why.
 func clearNoteNonMaster(p *mysql.Pins, shown mysql.LeftoverNote, stdout, stderr io.Writer) int {
 	if err := p.ClearLeftoverNote(shown); err != nil {
+		fmt.Fprintf(stderr, textP470+"\n", err)
+		return 1
+	}
+	// A8: the armed entries root was shown (and an unreadable record, when
+	// that was shown) go with the note.
+	if err := p.ClearArmedShown(shown, ""); err != nil {
 		fmt.Fprintf(stderr, textP470+"\n", err)
 		return 1
 	}

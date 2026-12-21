@@ -138,6 +138,21 @@ func (p *Pins) ReadLeftoverNote() (n LeftoverNote, stands bool) {
 	return p.readLeftoverNoteLocked()
 }
 
+// ReadLeftoverNoteArmed is ReadLeftoverNote for root's unlock-master after
+// its conversion (ruling R284 3.5): an armed record that cannot be read
+// stands too, as ArmedErr (P476's phrase in the list). Both are read in one
+// hold of Pins.mu.
+func (p *Pins) ReadLeftoverNoteArmed() (n LeftoverNote, stands bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n, stands = p.readLeftoverNoteLocked()
+	if a, exists := p.readArmedLocked(); exists && a.Err != nil {
+		n.ArmedErr = a.Err
+		stands = true
+	}
+	return n, stands
+}
+
 // readLeftoverNoteLocked is ReadLeftoverNote with Pins.mu held. Every line
 // must be a server_uuid: a line that is not one makes the note unreadable
 // (Err) while the lines that are stay in UUIDs.

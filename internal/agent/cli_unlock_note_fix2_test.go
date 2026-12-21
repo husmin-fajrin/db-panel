@@ -28,14 +28,14 @@ const (
 )
 
 // p404NoteOnly is P404 for the noted server_uuid(s) on a server that is not
-// master: P467 in place of the last sentence (only the note goes), or after
-// the non-master one (a lock file goes too). panel is what P404 says of the
+// master: P467 in place of the last sentence (only the note goes), or P473
+// (a lock file goes too, ruling R284 m-2). panel is what P404 says of the
 // panel's address.
 func p404NoteOnly(uuids, panel string, lockToo bool) string {
 	t := wantP404Text(uuids, wantP404LeaseLost, panel, "tidak ada")
 	i := strings.Index(t, "Sesudah ya, perintah ini mengganti")
 	if lockToo {
-		return wantP404NonMasterText(uuids, wantP404LeaseLost, panel, "tidak ada") + " " + wantP467
+		return t[:i] + wantP473
 	}
 	return t[:i] + wantP467
 }
@@ -146,7 +146,7 @@ func TestUnlockCandidateLockBesideNoteNonMaster(t *testing.T) {
 		r := newUnlockRig(t, "replica", l)
 		putNote(t, r, noteTestUUID+"\n")
 		code, out, errOut := r.run("ya\nya\n")
-		want := p404NoteOnly(noteTestUUID, "tidak ada", true) + "\n" + fmt.Sprintf(wantP468, "replica", noteTestUUID) +
+		want := p404NoteOnly(noteTestUUID, "tidak ada", true) + "\n" + fmt.Sprintf(wantP474, "replica", noteTestUUID) +
 			fmt.Sprintf(unlockStaleLockAsk, "replica", l.Candidate, l.Deadline.Local().Format(time.RFC3339)) +
 			unlockStaleLockDone + "\n" + wantP469 + "\n"
 		if code != 0 || out != want || errOut != "" {
@@ -181,7 +181,7 @@ func TestUnlockNoteReplicaCLILock(t *testing.T) {
 	r := markerPathRig(t, "replica", "cli")
 	putNote(t, r, noteTestUUID+"\n")
 	code, out, errOut := r.run("ya\nya\n")
-	want := p404NoteOnly(noteTestUUID, "tidak ada", true) + "\n" + fmt.Sprintf(wantP468, "replica", noteTestUUID) +
+	want := p404NoteOnly(noteTestUUID, "tidak ada", true) + "\n" + fmt.Sprintf(wantP474, "replica", noteTestUUID) +
 		fmt.Sprintf(unlockCLILockAsk, "replica") + unlockCLILockDone + "\n" + wantP469 + "\n"
 	if code != 0 || out != want || errOut != "" {
 		t.Fatalf("code %d, stdout %q, stderr %q; want 0 and %q", code, out, errOut, want)

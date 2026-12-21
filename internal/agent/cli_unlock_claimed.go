@@ -341,6 +341,9 @@ const (
 	// the claim could not be read, the put-back did not land.
 	textP417ClaimUnread = "tanda klaim tidak bisa dibaca (%v)"
 	textP417PutBack     = "kunci baca-saja penuh belum terpasang lagi sesudah 60 detik"
+	// textNoteKeptRelocked is why the note was kept when the flags read ON
+	// again inside the opening's flock (P464's %v).
+	textNoteKeptRelocked = "MySQL terbaca baca-saja lagi sebelum catatan dihapus (read_only %s, super_read_only %s)"
 	// textNoUUID stands where a text names the candidate's server_uuid and
 	// none is known.
 	textNoUUID = "tidak diketahui"
@@ -358,7 +361,7 @@ const (
 // here (unlockNoteNonMaster, R282 I-2).
 func unlockCandidateLock(p *mysql.Pins, role string, l mysql.PromoteLock, yes bool, rd *bufio.Reader, stdout, stderr io.Writer) int {
 	u := &unlockRun{p: p, dir: p.Dir(), role: role, yes: yes, rd: rd, stdout: stdout, stderr: stderr, l: l}
-	if n, noted := p.ReadLeftoverNote(); noted {
+	if n, noted := p.ReadLeftoverNoteArmed(); noted {
 		if role == "master" && yes {
 			fmt.Fprintln(stderr, mysql.LeftoverNoteText(n))
 			return 1
@@ -832,6 +835,10 @@ func (u *unlockRun) removeOnly(o *openCtx) int {
 		fmt.Fprintln(u.stderr, unlockMasterLockChanged)
 		return 1
 	}
+	// A8: the entry of the lock removed here goes with it.
+	if err := u.p.DisarmCLI(o.cur.Nonce); err != nil {
+		slog.Warn("unlock-master: the armed entry of the removed lock not removed", "nonce", o.cur.Nonce, "err", err)
+	}
 	if unlockStepHook("after-remove") {
 		return crashCode
 	}
@@ -918,7 +925,44 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 			return crashCode
 		}
 	}
+	// The note goes inside this hold of the flock, which covered OpenWrites
+	// (ruling R284 section 4: Rule K reads the note under the flock it
+	// tried, so it never relocks a server opened here), and only once the
+	// flags read open: a failed opening keeps it. With it go the armed
+	// entries root was shown (A8). The entry of the lock removed here goes
+	// when dbp-nobody was written (A8); without it the leftover path keeps
+	// watching the -u.
+	lockNonce := ""
+	if nobodyWritten && !u.noFile {
+		lockNonce = o.cur.Nonce
+	}
+	var noteErr error
+	if u.note {
+		hctx, hcancel := context.WithTimeout(context.WithoutCancel(o.ctx), cliDBTimeout)
+		hro, hsro, herr := o.sess.Flags(hctx)
+		hcancel()
+		switch {
+		case herr != nil:
+			noteErr = herr
+		case hro || hsro:
+			noteErr = fmt.Errorf(textNoteKeptRelocked, onOff(hro), onOff(hsro))
+		default:
+			noteErr = u.p.ClearLeftoverNote(u.noteShown)
+			if err := u.p.ClearArmedShown(u.noteShown, lockNonce); err != nil {
+				noteErr = errors.Join(noteErr, err)
+			}
+			lockNonce = ""
+		}
+	}
+	if lockNonce != "" {
+		if err := u.p.DisarmCLI(lockNonce); err != nil {
+			slog.Warn("unlock-master: the armed entry of the removed lock not removed", "nonce", lockNonce, "err", err)
+		}
+	}
 	o.releaseFlock()
+	if unlockStepHook("after-flock") {
+		return crashCode
+	}
 	if u.kind != "" {
 		// The lock file as today: removed after the opening, outside the flock.
 		if err := u.p.ClearLock(); err != nil {
@@ -961,13 +1005,11 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 		fmt.Fprintf(u.stderr, unlockMasterRelocked+"\n", onOff(ro), onOff(sro))
 		return 1
 	}
-	// The note goes only now, after the opening succeeded and the flags read
-	// open (R278): a failed opening keeps it.
-	if u.note {
-		if err := u.p.ClearLeftoverNote(u.noteShown); err != nil {
-			fmt.Fprintf(u.stderr, textP464+"\n", err)
-			return 1
-		}
+	// The note went inside the flock above, after the opening succeeded and
+	// the flags read open (R278); what kept it is said now.
+	if u.note && noteErr != nil {
+		fmt.Fprintf(u.stderr, textP464+"\n", noteErr)
+		return 1
 	}
 	fmt.Fprintln(u.stdout, unlockMasterDone)
 	if markErr != nil {
@@ -1196,7 +1238,7 @@ func unlockMarkerGuard(p *mysql.Pins, role, kind string, l mysql.PromoteLock, le
 	// The agent's note of a candidate that may have opened (R278, R280):
 	// stands when it exists or cannot be read, and then names the server(s)
 	// to check (or why it cannot be read).
-	note, noted := p.ReadLeftoverNote()
+	note, noted := p.ReadLeftoverNoteArmed()
 	if kind == "unreadable" {
 		// A lock file that cannot be read may hold a claimed lock: P404 with
 		// the doubt as its cause, the candidate's server_uuid from the marker

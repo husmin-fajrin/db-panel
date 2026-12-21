@@ -1183,6 +1183,7 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		stands                    bool
 		markLeft                  *mysql.MarkerLeftError
 		noted                     *mysql.LeftoverNoteStands
+		armedErr                  error
 	)
 	var (
 		l       mysql.PromoteLock
@@ -1198,6 +1199,13 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		// written by it): nothing is locked (P465).
 		if n, ok := errors.AsType[*mysql.LeftoverNoteStands](markErr); ok {
 			noted = n
+			return nil
+		}
+		// An armed entry whose note could not be written (P471), or an armed
+		// record that cannot be read (P476): nothing is locked (ruling R284
+		// 3.2).
+		if cliArmedRefusal(markErr) {
+			armedErr = markErr
 			return nil
 		}
 		// A -u marker left over that cannot be replaced: nothing is locked
@@ -1245,6 +1253,10 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, noted.Error())
 		return 1
 	}
+	if armedErr != nil {
+		fmt.Fprintln(stderr, armedErr.Error())
+		return 1
+	}
 	if markLeft != nil {
 		fmt.Fprintln(stderr, markLeft.Error())
 		return 1
@@ -1256,6 +1268,12 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		// A note written between the two holds: MySQL is read-only, and no
 		// lock file is written beside the note (P465).
 		fmt.Fprintln(stderr, n.Error())
+		return 1
+	}
+	if cliArmedRefusal(wErr) {
+		// P471 or P476 in the second hold: MySQL is read-only, and no lock
+		// file is written.
+		fmt.Fprintln(stderr, wErr.Error())
 		return 1
 	}
 	if wErr != nil {
@@ -1388,6 +1406,14 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		return 2
 	}
 	p, _ := mysql.LoadPins(dir)
+	// Before anything else, under the flock: every armed entry with no lock
+	// file becomes the note (ruling R284 3.5), so that the note paths below
+	// and their texts are true. A note that cannot be written is P471; an
+	// armed record that cannot be read goes on as an unreadable note does
+	// (ReadLeftoverNoteArmed).
+	if code, ok := unlockConvertArmed(p, stderr); !ok {
+		return code
+	}
 	// One reader for every question: a second bufio.Reader on in would
 	// lose what the first one buffered.
 	rd := bufio.NewReader(in)
@@ -1400,7 +1426,7 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		// not master (R282, I-2): the exit P466 names. Only the note goes
 		// (and a lock file as the non-master rules remove it); MySQL is not
 		// reached.
-		if n, noted := p.ReadLeftoverNote(); noted {
+		if n, noted := p.ReadLeftoverNoteArmed(); noted {
 			return unlockNoteNonMaster(p, role, n, l, locked, lerr, yes, rd, stdout, stderr)
 		}
 	}
@@ -1558,6 +1584,40 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, unlockMasterMarkerWarn+"\n", cliLiftCause(markErr))
 	}
 	return 0
+}
+
+// unlockConvertArmed is unlock-master's conversion of the armed record into
+// the note, under the lock file's flock, with no MySQL read: P471 (exit 1)
+// when a note write failed; an unreadable record is left for the note paths.
+func unlockConvertArmed(p *mysql.Pins, stderr io.Writer) (code int, ok bool) {
+	if p == nil {
+		return 0, true
+	}
+	if a := p.ReadArmed(); a.Err == nil && len(a.Entries) == 0 {
+		// No record: no flock is taken (an honest flow's unlock-master is
+		// as it was).
+		return 0, true
+	}
+	unlock, err := p.LockFlockCLI()
+	if err != nil {
+		fmt.Fprintf(stderr, "berkas kunci promosi tidak bisa dikunci untuk membaca daftar tanda kunci promote: %v\n", err)
+		return 1, false
+	}
+	defer unlock()
+	err = mysql.ConvertArmedCLI(context.Background(), p, nil, false)
+	if _, unread := errors.AsType[*mysql.ArmedUnreadError](err); err == nil || unread {
+		return 0, true
+	}
+	fmt.Fprintln(stderr, err.Error())
+	return 1, false
+}
+
+// cliArmedRefusal is whether err is the armed record's refusal: P471 (a note
+// that could not be written) or P476 (a record that cannot be read).
+func cliArmedRefusal(err error) bool {
+	_, noteErr := errors.AsType[*mysql.ArmedNoteError](err)
+	_, unread := errors.AsType[*mysql.ArmedUnreadError](err)
+	return noteErr || unread
 }
 
 // takeCLIUnlockSign is mysql.TakeCLIUnlockSign; tests replace it.
