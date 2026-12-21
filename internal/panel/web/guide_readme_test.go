@@ -904,7 +904,7 @@ var claimTextSources = []claimTextSource{
 		"textReleaseWordsLockFile", "textReleaseWordsU", "textReleaseWordsArmed", "textReleaseWordsArmedFormer",
 		"textReleaseNotDoneRestart", "textReleaseNotDoneReset", "textReleaseNotDoneRelease", "textRestartUnread",
 		// P471, P472, P475, P476: the note and the armed record.
-		"textP471Fmt", "textP472Fmt", "textP475Fmt", "textP476Fmt", "textArmedUnreadUUIDFmt",
+		"textP471Fmt", "textP472Fmt", "textP472QuarantinedFmt", "textP475Fmt", "textP476Fmt", "textArmedUnreadUUIDFmt",
 		// P398 with P398a to P398f, P399, P441, P442, P407, P407b, P421, P422, P443 to P448.
 		"textClaimFailedFmt", "causeLockGone", "causeSessionLost", "causeLeaseHeld", "causeClaimHeld", "causeClaimNotTaken",
 		"causeClaimGone", "causeLeaseHeldUnknown", "causeClaimHeldUnknown", "causeLeaseHeldAtLastRead", "legacyMarkerGloss",
@@ -946,6 +946,49 @@ var claimTextSources = []claimTextSource{
 	}},
 	{dir: claimOrchDir, consts: []string{"textP393Panel"}, funcs: []string{"textClaimedBox"}},
 	{dir: claimMonDir, funcs: []string{"TextLockKeptClaimed"}},
+}
+
+// TestP472NamedExitsExist: the exits P472 names exist where they are named
+// (ruling R289). The panel form names the card's button, the form's fields
+// and its submit button, all in the server page's template, and the guide
+// section that tells how to make the account; the quarantined form names
+// the root command the agent's CLI dispatches and that README and the guide
+// say works only on a quarantined server.
+func TestP472NamedExitsExist(t *testing.T) {
+	vals, _ := claimTextConsts(t, claimMySQLDir)
+	panel, quar := vals["textP472Fmt"], vals["textP472QuarantinedFmt"]
+	if panel == "" || quar == "" {
+		t.Fatal("textP472Fmt or textP472QuarantinedFmt is missing")
+	}
+	if strings.Contains(panel, "reset-admin") {
+		t.Error("the form for every role but quarantined names reset-admin, which refuses there")
+	}
+	tmpl := readFile(t, "../../../web/templates/server_detail.html")
+	for _, name := range []string{"Hubungkan ulang", "Pengguna MySQL", "Kata sandi", "Hubungkan MySQL"} {
+		if !strings.Contains(panel, name) {
+			t.Errorf("the panel form does not name %q", name)
+		}
+		if !strings.Contains(tmpl, name) {
+			t.Errorf("server page has no %q, which P472 names", name)
+		}
+	}
+	for _, name := range []string{"panel_admin", "Memperbaiki baris merah"} {
+		if !strings.Contains(panel, name) {
+			t.Errorf("the panel form does not name %q", name)
+		}
+		if !strings.Contains(readFile(t, guideTemplatePath), name) || !strings.Contains(readFile(t, readmePath), name) {
+			t.Errorf("README or the guide lacks %q, which P472 names", name)
+		}
+	}
+	cli := readFile(t, "../../agent/cli.go")
+	if !strings.Contains(quar, "sudo dbpanel agent reset-admin") || !strings.Contains(cli, `case "reset-admin":`) {
+		t.Error("the quarantined form does not name a command the CLI dispatches")
+	}
+	for _, where := range []string{guideTemplatePath, readmePath} {
+		if !strings.Contains(readFile(t, where), "hanya bekerja di server yang dikarantina") {
+			t.Errorf("%s does not say that reset-admin works only on a quarantined server", where)
+		}
+	}
 }
 
 // claimTextConsts is the string constants of the Go files in dir (not their

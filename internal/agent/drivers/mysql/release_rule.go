@@ -157,7 +157,7 @@ func (d *Driver) lockBeforeRelease(ctx context.Context, h Host, cmd string) (loa
 	if ref.unread && sc.candidate {
 		// P472: the server is covered because of a candidate that may have
 		// opened; starting MySQL by hand must wait for that check.
-		ref.exit = textP472(sc.uuids)
+		ref.exit = textP472(sc.uuids, sc.role)
 	}
 	rest := ref.exit
 	if sentence != "" {

@@ -130,6 +130,41 @@ func TestConnectFullAccountOnQuarantinedServer(t *testing.T) {
 	}
 }
 
+// TestConnectRepairsBrokenAccountOnEveryRoleReal: the exit P472 names on
+// every role but quarantined (ruling R289), the panel's Hubungkan MySQL, does
+// what it says. On a master, a replica and an unassigned server whose stored
+// account no longer logs in (inventory fails), mysql.connect with an admin
+// account that works is accepted whatever the role, stores it, and inventory
+// then answers through it.
+func TestConnectRepairsBrokenAccountOnEveryRoleReal(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	execAll(t, rootDB(t, inst),
+		"CREATE USER 'panel_admin'@'127.0.0.1' IDENTIFIED BY 'Panel-123-x'",
+		"GRANT ALL PRIVILEGES ON *.* TO 'panel_admin'@'127.0.0.1' WITH GRANT OPTION")
+	good := proto.ConnectParams{User: "panel_admin", Password: "Panel-123-x", Host: "127.0.0.1", Port: inst.Port}
+	for _, c := range []struct{ role, source string }{
+		{"master", ""}, {"replica", "10.0.0.1:3306"}, {"", ""},
+	} {
+		t.Run("role "+c.role, func(t *testing.T) {
+			creds := &memCreds{p: proto.ConnectParams{User: "panel_admin", Password: "Lama-salah", Host: "127.0.0.1", Port: inst.Port}}
+			r := newPinRig(t, inst.HostWith(creds), pinDir(t, c.role, c.source))
+			r.d.Creds = creds
+			wantRefused(t, "inventory with the broken stored account", r.dispatch("mysql.inventory", nil))
+			res := decode[proto.ConnectResult](t, r.dispatch("mysql.connect", good))
+			if creds.p.Password != "Panel-123-x" {
+				t.Errorf("stored account = %+v, want the new one", creds.p)
+			}
+			if res.Account != "panel_admin@127.0.0.1" {
+				t.Errorf("connect account = %q", res.Account)
+			}
+			inv := decode[proto.ConnectResult](t, r.dispatch("mysql.inventory", nil))
+			if inv.Account != "panel_admin@127.0.0.1" {
+				t.Errorf("inventory account = %q, want panel_admin@127.0.0.1", inv.Account)
+			}
+		})
+	}
+}
+
 // fixedResolver answers every name from names; any other is not found.
 func fixedResolver(names map[string][]string) (restore func()) {
 	return mysql.SetResolver(func(_ context.Context, host string) ([]net.IP, error) {

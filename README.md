@@ -6364,16 +6364,29 @@ dan menyalakan ulang MySQL-nya dari panel hanya sesudah menguncinya baca-saja. P
 itu bertanya dulu)." Bila server_uuid tidak bisa dibaca dari daftar, tertulis "tidak diketahui
 (daftar tanda kunci promote tidak bisa dibaca: <galat>)". Jalan keluarnya ada di dalam tiap teks.
 Nyalakan ulang MySQL dari panel yang ditolak oleh aturan di atas pada server seperti ini memakai
-jalan keluar: "Jangan nyalakan MySQL server ini dengan tangan sebelum memastikan bahwa setiap server
+jalan keluar yang sesuai dengan peran server. Di server yang bukan karantina (master, replika, atau
+tanpa peran): "Jangan nyalakan MySQL server ini dengan tangan sebelum memastikan bahwa setiap server
 dengan server_uuid <server_uuid> mati atau tidak bisa ditulis (SELECT @@GLOBAL.server_uuid,
 @@GLOBAL.read_only, @@GLOBAL.super_read_only; di server itu menjawab 1 1): tanpa agent, MySQL server
 ini bisa menyala bisa ditulis di samping server itu. Bila MySQL server ini berjalan tetapi agent
-tidak bisa masuk, perbaiki sebab yang disebut (misalnya terlalu banyak sambungan), atau jalankan di
-server ini sudo dbpanel agent reset-admin, lalu ulangi langkah ini. Bila MySQL server ini mati,
-nyalakan sesudah pemeriksaan itu, lalu ulangi langkah ini." Perintah
-`sudo dbpanel agent reset-admin` hanya bekerja di server yang dikarantina (quarantined); di server
-yang berperan master atau tanpa peran ia menolak dan tidak mengubah apa pun. Di sana perbaiki sebab
-yang disebut.
+tidak bisa masuk, perbaiki sebab yang disebut (misalnya terlalu banyak sambungan), atau di panel:
+buka halaman server ini, buka Hubungkan ulang di kartu MySQL (bila tidak ada tombol itu, formulir
+Hubungkan MySQL sudah terbuka), isi Pengguna MySQL dan Kata sandi dengan akun admin MySQL yang bisa
+masuk (misalnya panel_admin; cara membuatnya ada di Panduan, bagian Memperbaiki baris merah), lalu
+tekan Hubungkan MySQL, lalu ulangi langkah ini. Bila MySQL server ini mati, nyalakan sesudah
+pemeriksaan itu, lalu ulangi langkah ini." Di server yang dikarantina (quarantined): "Jangan
+nyalakan MySQL server ini dengan tangan sebelum memastikan bahwa setiap server dengan server_uuid
+<server_uuid> mati atau tidak bisa ditulis (SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only,
+@@GLOBAL.super_read_only; di server itu menjawab 1 1): tanpa agent, MySQL server ini bisa menyala
+bisa ditulis di samping server itu. Bila MySQL server ini berjalan tetapi agent tidak bisa masuk,
+perbaiki sebab yang disebut (misalnya terlalu banyak sambungan), atau jalankan di server ini sudo
+dbpanel agent reset-admin, lalu ulangi langkah ini. Bila MySQL server ini mati, nyalakan sesudah
+pemeriksaan itu, lalu ulangi langkah ini." Perintah `sudo dbpanel agent reset-admin` hanya bekerja
+di server yang dikarantina (quarantined); di server yang berperan master, replika atau tanpa peran
+ia menolak dan tidak mengubah apa pun, jadi di sana agent menyebut **Hubungkan MySQL** di panel,
+yang menyimpan akun admin MySQL yang bisa masuk pada peran apa pun. Peran dibaca dari berkas peran
+agent sendiri, bukan dari MySQL; berkas yang tidak bisa dibaca dihitung bukan karantina. Langkah
+membuat akun `panel_admin` ada di "Memperbaiki baris merah", bagian Akun panel.
 
 **Pertanyaan `sudo dbpanel agent unlock-master` di terminal.** Perintah ini membuka master
 (menurunkan kunci baca-saja) dan menghapus kunci promote, sesudah bertanya bila kunci promote itu

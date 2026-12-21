@@ -35,7 +35,8 @@ const (
 	wantWhyLockFile             = "karena server ini sedang dikunci untuk promote"
 	wantWhyU                    = "karena server ini memegang tanda kunci kandidat promote tanpa berkas kunci"
 	wantWhyMarker               = "karena tanda kunci promote server ini tidak bisa dibaca"
-	wantP472Format              = "Jangan nyalakan MySQL server ini dengan tangan sebelum memastikan bahwa setiap server dengan server_uuid %s mati atau tidak bisa ditulis (SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; di server itu menjawab 1 1): tanpa agent, MySQL server ini bisa menyala bisa ditulis di samping server itu. Bila MySQL server ini berjalan tetapi agent tidak bisa masuk, perbaiki sebab yang disebut (misalnya terlalu banyak sambungan), atau jalankan di server ini sudo dbpanel agent reset-admin, lalu ulangi langkah ini. Bila MySQL server ini mati, nyalakan sesudah pemeriksaan itu, lalu ulangi langkah ini."
+	wantP472Format              = "Jangan nyalakan MySQL server ini dengan tangan sebelum memastikan bahwa setiap server dengan server_uuid %s mati atau tidak bisa ditulis (SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; di server itu menjawab 1 1): tanpa agent, MySQL server ini bisa menyala bisa ditulis di samping server itu. Bila MySQL server ini berjalan tetapi agent tidak bisa masuk, perbaiki sebab yang disebut (misalnya terlalu banyak sambungan), atau di panel: buka halaman server ini, buka Hubungkan ulang di kartu MySQL (bila tidak ada tombol itu, formulir Hubungkan MySQL sudah terbuka), isi Pengguna MySQL dan Kata sandi dengan akun admin MySQL yang bisa masuk (misalnya panel_admin; cara membuatnya ada di Panduan, bagian Memperbaiki baris merah), lalu tekan Hubungkan MySQL, lalu ulangi langkah ini. Bila MySQL server ini mati, nyalakan sesudah pemeriksaan itu, lalu ulangi langkah ini."
+	wantP472FormatQuarantined   = "Jangan nyalakan MySQL server ini dengan tangan sebelum memastikan bahwa setiap server dengan server_uuid %s mati atau tidak bisa ditulis (SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; di server itu menjawab 1 1): tanpa agent, MySQL server ini bisa menyala bisa ditulis di samping server itu. Bila MySQL server ini berjalan tetapi agent tidak bisa masuk, perbaiki sebab yang disebut (misalnya terlalu banyak sambungan), atau jalankan di server ini sudo dbpanel agent reset-admin, lalu ulangi langkah ini. Bila MySQL server ini mati, nyalakan sesudah pemeriksaan itu, lalu ulangi langkah ini."
 	wantP432RestartPrefixFormat = "perintah mysql.restart ditolak: server ini %s, "
 )
 
@@ -117,6 +118,61 @@ func TestRestartMasterArmedLoginFailsP432(t *testing.T) {
 	}
 	if rrRestarted(f) {
 		t.Error("MySQL was restarted")
+	}
+}
+
+// P472 names the exit that exists on the server's role (ruling R289): on a
+// quarantined server the root command reset-admin, which refuses on every
+// other role; on any other role, or when the pinned role cannot be read, the
+// panel's Hubungkan MySQL, which stores a working account on every role.
+func TestP472ExitPerRole(t *testing.T) {
+	for _, c := range []struct {
+		name, role string
+		want       string
+	}{
+		{"master", "master", wantP472Format},
+		{"unassigned", "unassigned", wantP472Format},
+		{"replica", "replica", wantP472Format},
+		{"quarantined", "quarantined", wantP472FormatQuarantined},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newLdFake(true, true, "OFF", "OFF")
+			r := rrRig(t, c.role, f)
+			putNoteLd(t, r.dir, armUUID)
+			r.d.Host = &downHost{ldHost: r.h, err: &mysql.LoginError{Err: errors.New("Error 1040: Too many connections")}}
+			resp := r.dispatch("mysql.restart", nil)
+			if resp.OK {
+				t.Fatal("restart answered OK")
+			}
+			msg := resp.Error.Message
+			if want := fmt.Sprintf(c.want, armUUID); !strings.HasSuffix(msg, want) {
+				t.Errorf("restart = %q\nwant it to end with %q", msg, want)
+			}
+			if c.want == wantP472Format && strings.Contains(msg, "reset-admin") {
+				t.Errorf("restart = %q names reset-admin, which refuses on this role", msg)
+			}
+			if rrRestarted(f) {
+				t.Error("MySQL was restarted")
+			}
+		})
+	}
+}
+
+// The role P472 is built for is the agent's own pinned role: only the exact
+// role "quarantined" gets reset-admin; an empty, unknown or unreadable role
+// (restartScope reports it as unassigned) gets the panel form, never a
+// command that may refuse.
+func TestP472BuilderRoleForms(t *testing.T) {
+	for role, want := range map[string]string{
+		"quarantined": wantP472FormatQuarantined, "master": wantP472Format, "replica": wantP472Format,
+		"unassigned": wantP472Format, "": wantP472Format, "Quarantined": wantP472Format, "bogus": wantP472Format,
+	} {
+		if got, want := mysql.TextP472([]string{armUUID}, role), fmt.Sprintf(want, armUUID); got != want {
+			t.Errorf("role %q: P472 = %q, want %q", role, got, want)
+		}
+	}
+	if got := mysql.TextP472(nil, "master"); !strings.Contains(got, "server_uuid tidak diketahui mati") {
+		t.Errorf("no uuid known: %q", got)
 	}
 }
 

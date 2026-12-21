@@ -351,10 +351,25 @@ func openArmed(a Armed, l PromoteLock, locked bool, lerr error) []ArmedEntry {
 // write failed.
 const textP471Fmt = "server ini menyimpan tanda bahwa kandidat promote dengan server_uuid %s mungkin sudah membuka tulis saat server ini masih master, tetapi catatannya tidak bisa ditulis di direktori agent %s (%v). Sampai catatan itu tertulis, agent tidak membuka server ini, tidak mengunci server ini untuk promote atau lock-master, dan menyalakan ulang MySQL-nya dari panel hanya sesudah menguncinya baca-saja; agent mencoba menulis catatan itu lagi setiap 30 detik. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan buka server ini. Perbaiki direktori itu (ruang disk, pemilik root, izin tulis); sesudah catatan tertulis, jalan keluarnya sudo dbpanel agent unlock-master di server ini (perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu)."
 
-// textP472Fmt is P472, the exit of P432 on a server covered by the note, an
-// armed entry or a lock file whose read-only state could not be read: the
-// server_uuid(s), or "tidak diketahui".
-const textP472Fmt = "Jangan nyalakan MySQL server ini dengan tangan sebelum memastikan bahwa setiap server dengan server_uuid %s mati atau tidak bisa ditulis (SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; di server itu menjawab 1 1): tanpa agent, MySQL server ini bisa menyala bisa ditulis di samping server itu. Bila MySQL server ini berjalan tetapi agent tidak bisa masuk, perbaiki sebab yang disebut (misalnya terlalu banyak sambungan), atau jalankan di server ini sudo dbpanel agent reset-admin, lalu ulangi langkah ini. Bila MySQL server ini mati, nyalakan sesudah pemeriksaan itu, lalu ulangi langkah ini."
+// P472 is the exit of P432 on a server covered by the note, an armed entry
+// or a lock file whose read-only state could not be read: the server_uuid(s),
+// or "tidak diketahui". Its last clause for "MySQL runs but the agent cannot
+// log in" names the exit that exists on the server's role (ruling R289):
+// root's reset-admin works only on a quarantined server; on every other
+// role the panel's Hubungkan MySQL stores a working account.
+const (
+	textP472Head = "Jangan nyalakan MySQL server ini dengan tangan sebelum memastikan bahwa setiap server dengan server_uuid %s mati atau tidak bisa ditulis (SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; di server itu menjawab 1 1): tanpa agent, MySQL server ini bisa menyala bisa ditulis di samping server itu. Bila MySQL server ini berjalan tetapi agent tidak bisa masuk, perbaiki sebab yang disebut (misalnya terlalu banyak sambungan), atau "
+	textP472Tail = ", lalu ulangi langkah ini. Bila MySQL server ini mati, nyalakan sesudah pemeriksaan itu, lalu ulangi langkah ini."
+
+	textP472ExitPanel       = "di panel: buka halaman server ini, buka Hubungkan ulang di kartu MySQL (bila tidak ada tombol itu, formulir Hubungkan MySQL sudah terbuka), isi Pengguna MySQL dan Kata sandi dengan akun admin MySQL yang bisa masuk (misalnya panel_admin; cara membuatnya ada di Panduan, bagian Memperbaiki baris merah), lalu tekan Hubungkan MySQL"
+	textP472ExitQuarantined = "jalankan di server ini sudo dbpanel agent reset-admin"
+
+	// textP472Fmt is P472 on every role but quarantined; the role is the
+	// agent's own pinned role, and one that cannot be read is not quarantined.
+	textP472Fmt = textP472Head + textP472ExitPanel + textP472Tail
+	// textP472QuarantinedFmt is P472 on a quarantined server.
+	textP472QuarantinedFmt = textP472Head + textP472ExitQuarantined + textP472Tail
+)
 
 // textP475Fmt is P475: the noted server_uuid(s), why Rule K cannot keep the
 // server read-only.
@@ -375,11 +390,15 @@ func TextP471(uuids []string, dir string, why error) string {
 // TextP476 is P476 for the record at path and its read error.
 func TextP476(path string, err error) string { return fmt.Sprintf(textP476Fmt, path, err) }
 
-// textP472 is P472 for uuids ("tidak diketahui" when none is known).
-func textP472(uuids []string) string {
+// textP472 is P472 for uuids ("tidak diketahui" when none is known) and the
+// pinned role of the server.
+func textP472(uuids []string, role string) string {
 	u := textNoteUnknownUUID
 	if len(uuids) > 0 {
 		u = strings.Join(uuids, ", ")
+	}
+	if role == roleQuarantined {
+		return fmt.Sprintf(textP472QuarantinedFmt, u)
 	}
 	return fmt.Sprintf(textP472Fmt, u)
 }

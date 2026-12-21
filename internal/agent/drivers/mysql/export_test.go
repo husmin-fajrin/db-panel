@@ -1788,3 +1788,6 @@ func SetReadLeaseStart(f func(ctx context.Context, c *sql.Conn) (time.Time, erro
 // NoteClaimPath says the rig's old master serves real -u markers from here on
 // (newClaimPath): a P408 is then a failure, not a legacy rig.
 func NoteClaimPath() { defaultMarkerServed.Store(false) }
+
+// TextP472 is textP472 for the tests.
+var TextP472 = textP472
