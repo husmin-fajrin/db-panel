@@ -610,14 +610,21 @@ func TestCapFullBeforeClaim(t *testing.T) {
 	if err := e2.d.FirstOpeningCheck(held, ruleSelfUUID, ruleOldKey, false); err != nil {
 		t.Errorf("list with room: %v", err)
 	}
-	// Only with the tag legacy62test: without it the first opening refuses the
-	// 62-character form (P408) before the list is looked at.
+	// Only with the tag legacy62test and its switch on (as the other legacy
+	// tests turn it on): without it the first opening refuses the 62-character
+	// form (P408) before the list is looked at. With it, the 62-character form
+	// is a first opening like the -u form and uses a new key, so a full list is
+	// P407 for it too.
 	if mysql.Legacy62Enabled() {
-		old := markedState(mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: ruleSelfUUID, Nonce: claimNonce, Boot: ruleBootAt})
-		fillUsedList(t, e2.dir)
-		if err := e2.d.FirstOpeningCheck(old, ruleSelfUUID, ruleOldKey, false); err != nil {
-			t.Errorf("62-character marker with a full list: %v (it is checked as today: not at all)", err)
-		}
+		func() {
+			defer mysql.SetLegacyFirstOpening(true)()
+			old := markedState(mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: ruleSelfUUID, Nonce: claimNonce, Boot: ruleBootAt})
+			fillUsedList(t, e2.dir)
+			want := fmt.Sprintf(wantUsedListFull, filepath.Join(e2.dir, mysql.UsedNoncesFile))
+			if err := e2.d.FirstOpeningCheck(old, ruleSelfUUID, ruleOldKey, false); err == nil || err.Error() != want {
+				t.Errorf("62-character marker with a full list: %v; want P407", err)
+			}
+		}()
 	}
 	// The list grows between the pre-claim read and the record: P407b before the record is written.
 	e3 := newClaimEnv(t, m)
