@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	drv "github.com/go-sql-driver/mysql"
 )
 
 // The promote lock marker (spec 5.1): the old master records, as a GRANT
@@ -399,7 +401,16 @@ var errMarkerNoLift = errors.New("super_read_only menyala dan pengangkatan tidak
 
 // markPromoteOpt is markPromote; with noLift it never lifts super_read_only:
 // when it reads ON, nothing is written and errMarkerNoLift is returned.
+//
+// An error that proves no GRANT of name took effect (markerTrace.unwritten)
+// is returned as a *markerUnwrittenError around it (ruling R288, A9).
 func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, logf func(level, format string, args ...any), noLift bool) (err error) {
+	tr := &markerTrace{}
+	defer func() {
+		if tr.unwritten(err) {
+			err = &markerUnwrittenError{err: err}
+		}
+	}()
 	// The lock side writes the -u form (spec 6.1); the 62-character form is
 	// still a name this writer accepts (a test of the mixed-version case, and
 	// the shape every marker of an older agent has).
@@ -446,7 +457,7 @@ func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, l
 		// in the result (S6).
 		env := g.envFor(ctx, db, logf)
 		return liftedWrite(ctx, env, liftMarker, func(ctx context.Context, _ *sql.Conn) error {
-			return writeMarker(ctx, conn, db, env.admin, name, waitMarkerLifted)
+			return writeMarker(ctx, conn, db, env.admin, name, waitMarkerLifted, tr)
 		})
 	}
 	// Without a lift (M is writable) the GRANT and the REVOKE can queue
@@ -457,9 +468,99 @@ func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, l
 	admin := dbAdminOrNil(ctx, db)
 	defer admin.Close()
 	if g.lifting() {
-		return writeMarker(ctx, conn, db, admin, name, waitMarkerLifted)
+		return writeMarker(ctx, conn, db, admin, name, waitMarkerLifted, tr)
 	}
-	return writeMarker(ctx, conn, db, admin, name, waitMarker)
+	return writeMarker(ctx, conn, db, admin, name, waitMarker, tr)
+}
+
+// markerTrace records, for one markPromoteOpt call, the GRANTs of the new
+// marker's name that writeMarker sent and how the last of them ended (ruling
+// R288, A9). writeMarker stops at the first GRANT that fails, so grantErr is
+// the only failed one.
+type markerTrace struct {
+	// grants counts the GRANTs of name that returned (succeeded or failed).
+	grants int
+	// grantErr is the error of the last of them; nil when it succeeded.
+	grantErr error
+}
+
+// grantEnded records a GRANT of name that returned err. tr may be nil.
+func (tr *markerTrace) grantEnded(err error) {
+	if tr == nil {
+		return
+	}
+	tr.grants++
+	tr.grantErr = err
+}
+
+// unwritten reports whether the write that ended with err is proven to have
+// set no grant of its name (ruling R288, A9):
+//   - no GRANT of name returned, and err is an answer of the server and
+//     nothing else (serverAnswerOnly): the statement that ended the write was
+//     one before the first GRANT, which was then never sent;
+//   - or exactly one GRANT of name returned, it failed, and its error is an
+//     answer of the server and nothing else: that GRANT was refused by the
+//     server and no earlier one (on another row) took effect.
+//
+// Anything else (a GRANT that succeeded on some row, a statement the client
+// gave up on, a lost connection, a cancelled context, an error of any other
+// kind) is not proven.
+func (tr *markerTrace) unwritten(err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case tr.grants == 0:
+		return serverAnswerOnly(err)
+	case tr.grants == 1 && tr.grantErr != nil:
+		return serverAnswerOnly(tr.grantErr)
+	}
+	return false
+}
+
+// serverAnswerOnly reports whether err is, along its whole chain, an error
+// packet of the MySQL server (the driver's *MySQLError, which it builds only
+// from such a packet): every error it wraps or joins leads to one, and none
+// is a stopped statement (a client that gave up, S2/S3), a context's end, a
+// lost connection or an error of any other kind. Anything it cannot classify
+// is not an answer.
+func serverAnswerOnly(err error) bool {
+	switch e := err.(type) {
+	case nil:
+		return false
+	case *drv.MySQLError:
+		return true
+	case *stoppedError:
+		return false
+	case interface{ Unwrap() []error }:
+		errs := e.Unwrap()
+		if len(errs) == 0 {
+			return false
+		}
+		for _, x := range errs {
+			if !serverAnswerOnly(x) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		return serverAnswerOnly(e.Unwrap())
+	}
+	return false
+}
+
+// markerUnwrittenError is the error of a marker write proven to have set no
+// grant of its name (markerTrace.unwritten). Its text and its chain are the
+// cause's.
+type markerUnwrittenError struct{ err error }
+
+func (e *markerUnwrittenError) Error() string { return e.err.Error() }
+func (e *markerUnwrittenError) Unwrap() error { return e.err }
+
+// markerProvenUnwritten reports whether err, the error of a markPromoteOpt
+// call, proves that call set no grant of its name.
+func markerProvenUnwritten(err error) bool {
+	_, ok := errors.AsType[*markerUnwrittenError](err)
+	return ok
 }
 
 // markerSettle reads, on a session of its own, whether the dbp- grant of

@@ -99,5 +99,12 @@ func (d *Driver) GuardArmedRound(ctx context.Context, now time.Time) {
 // confirmed (S3).
 func NewUnconfirmedStop(err error) error { return &stoppedError{err: err, unconfirmed: true} }
 
+// MarkPromoteReal is the product's marker writer (markPromoteOpt) on db with
+// the driver's lift gate: a seam installed by a test calls it to send the
+// real statements to its scripted MySQL.
+func (d *Driver) MarkPromoteReal(ctx context.Context, db *sql.DB, name string, noLift bool) error {
+	return markPromoteOpt(ctx, db, d.liftGate(), name, d.markLogf, noLift)
+}
+
 // NewConfirmedStop is the error of a statement stopped for certain (S2).
 func NewConfirmedStop(err error) error { return &stoppedError{err: err} }

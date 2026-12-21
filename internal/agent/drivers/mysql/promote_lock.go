@@ -2075,12 +2075,21 @@ func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID,
 			// is kept until dbp-nobody is written (closeLeaseAfterFailedLock).
 			lease.nobodyPending.Store(true)
 		}
-		// A2: dbp-nobody is written while lease N is held and the -u
-		// statement ended for certain (an answer or a confirmed stop); an
-		// unconfirmed stop (S3) may still land, so armed(N) stays.
-		if err == nil && markerStatementsEnded(grantErr) {
+		switch {
+		case err == nil && markerStatementsEnded(grantErr):
+			// A2: dbp-nobody is written while lease N is held and the -u
+			// statement ended for certain (an answer or a confirmed stop); an
+			// unconfirmed stop (S3) may still land, so armed(N) stays.
 			if derr := d.pins.disarm(nonce); derr != nil {
 				d.warn("promote armed entry not removed after the lock marker was returned to dbp-nobody", "err", derr)
+			}
+		case markerProvenUnwritten(grantErr):
+			// A9 (ruling R288): the server answered the -u write with an
+			// error before any -u GRANT took effect, and nothing of it ended
+			// on the client's side: no -u(N) was set, whatever dbp-nobody's
+			// write did.
+			if derr := d.pins.disarm(nonce); derr != nil {
+				d.warn("promote armed entry not removed after the server refused the lock marker", "err", derr)
 			}
 		}
 	}

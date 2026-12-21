@@ -1,0 +1,79 @@
+package mysql
+
+import (
+	"context"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"testing"
+
+	drv "github.com/go-sql-driver/mysql"
+)
+
+// Ruling R288, A9: what counts as an answer of the server, and when a marker
+// write is proven to have set no grant of its name.
+
+func TestServerAnswerOnly(t *testing.T) {
+	answer := &drv.MySQLError{Number: 1227, Message: "Access denied"}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"an error packet", answer, true},
+		{"an error packet wrapped", fmt.Errorf("SET SESSION sql_log_bin=0: %w", answer), true},
+		{"two error packets joined", errors.Join(answer, fmt.Errorf("put-back: %w", answer)), true},
+		{"an error packet joined with a lost connection", errors.Join(answer, driver.ErrBadConn), false},
+		{"an empty join", errors.Join(), false},
+		{"a stopped statement whose cause is an error packet", &stoppedError{err: answer}, false},
+		{"a stopped statement wrapped", fmt.Errorf("tulis: %w", &stoppedError{err: context.DeadlineExceeded}), false},
+		{"a context's end", fmt.Errorf("x: %w", context.Canceled), false},
+		{"a lost connection", drv.ErrInvalidConn, false},
+		{"bad connection", driver.ErrBadConn, false},
+		{"text only", fmt.Errorf("SET SESSION sql_log_bin=0: %v", answer), false},
+		{"no account", errNoReplAccount{}, false},
+	}
+	for _, c := range cases {
+		if got := serverAnswerOnly(c.err); got != c.want {
+			t.Errorf("%s: serverAnswerOnly = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestMarkerTraceUnwritten(t *testing.T) {
+	answer := fmt.Errorf("tulis tanda kunci: %w", &drv.MySQLError{Number: 1205, Message: "Lock wait timeout exceeded"})
+	lost := fmt.Errorf("tulis tanda kunci: %w", driver.ErrBadConn)
+	trace := func(ends ...error) *markerTrace {
+		tr := &markerTrace{}
+		for _, e := range ends {
+			tr.grantEnded(e)
+		}
+		return tr
+	}
+	cases := []struct {
+		name string
+		tr   *markerTrace
+		err  error
+		want bool
+	}{
+		{"no error", trace(), nil, false},
+		{"answered before any GRANT", trace(), answer, true},
+		{"lost before any GRANT", trace(), lost, false},
+		{"the first GRANT answered", trace(answer), answer, true},
+		{"the first GRANT lost", trace(lost), lost, false},
+		{"the first GRANT stopped", trace(&stoppedError{err: context.DeadlineExceeded}), answer, false},
+		{"the first GRANT succeeded, the second answered", trace(nil, answer), answer, false},
+		{"the GRANT succeeded, a later statement answered", trace(nil), answer, false},
+	}
+	for _, c := range cases {
+		if got := c.tr.unwritten(c.err); got != c.want {
+			t.Errorf("%s: unwritten = %v, want %v", c.name, got, c.want)
+		}
+	}
+	var nilTrace *markerTrace
+	nilTrace.grantEnded(answer) // a nil trace records nothing and does not panic
+	if !markerProvenUnwritten(fmt.Errorf("x: %w", &markerUnwrittenError{err: answer})) || markerProvenUnwritten(answer) {
+		t.Error("markerProvenUnwritten does not follow the wrapper")
+	}
+}

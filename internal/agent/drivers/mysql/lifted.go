@@ -1199,8 +1199,9 @@ func IsPutBackPending(err error) (text string, ok bool) {
 
 // writeMarker writes the marker name on every dbpanel_repl host row of
 // conn's server, each GRANT and REVOKE through boundedExec with wait, and
-// reads them back.
-func writeMarker(ctx context.Context, conn *sql.Conn, db *sql.DB, admin *adminSession, name string, wait time.Duration) error {
+// reads them back. tr, when not nil, records the GRANTs of name begun and how
+// the last of them ended (ruling R288, A9).
+func writeMarker(ctx context.Context, conn *sql.Conn, db *sql.DB, admin *adminSession, name string, wait time.Duration, tr *markerTrace) error {
 	send := func(q, host, schema string, present bool) error {
 		return boundedExec(ctx, conn, admin, q, wait, markerSettle(db, host, schema, present))
 	}
@@ -1216,7 +1217,9 @@ func writeMarker(ctx context.Context, conn *sql.Conn, db *sql.DB, admin *adminSe
 	// GRANT of a name already present changes nothing.
 	for _, h := range hosts {
 		q := "GRANT SELECT ON " + quoteIdent(name) + ".* TO " + replAccount(h)
-		if err := send(q, h, name, true); err != nil {
+		err := send(q, h, name, true)
+		tr.grantEnded(err)
+		if err != nil {
 			return fmt.Errorf("tulis tanda kunci untuk %s@%s: %w", replUserName, h, err)
 		}
 	}
