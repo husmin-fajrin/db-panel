@@ -405,6 +405,11 @@ func TestPromoteRequestPendingEndsAfterMySQLRestartMeasured(t *testing.T) {
 	}
 	select {
 	case <-blocked:
+	case d := <-r.ev.done:
+		// Untagged, the rig's fake old master has the 62-character marker
+		// and the promote is refused (P408) before its opening statement.
+		mysql.SkipIfLegacyRefused(t, d.Error)
+		t.Fatalf("the promote job ended before its opening statement: ok=%v error=%q", d.OK, d.Error)
 	case <-time.After(2 * time.Minute):
 		t.Fatal("the promote job never reached its opening statement")
 	}
