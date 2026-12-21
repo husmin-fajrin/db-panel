@@ -135,7 +135,7 @@ func TestResyncHappyPathOneConfirmation(t *testing.T) {
 		t.Fatalf("configure params = %+v", conf)
 	}
 	wantCmds(t, "replica", r.cmds(0), []string{"probe", "mysql.preflight", "mysql.configure", "mysql.setReadOnly",
-		"mysql.status", "mysql.resetReplica", "mysql.dropDatabases", "mysql.dumpFrom",
+		"mysql.status", "mysql.createReplUser", "mysql.status", "mysql.resetReplica", "mysql.dropDatabases", "mysql.dumpFrom",
 		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.configureReplication", "mysql.startReplica",
 		"mysql.startReplica", "mysql.waitSynced"})
 	var dr proto.DropDatabasesParams

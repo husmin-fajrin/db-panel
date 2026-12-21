@@ -174,6 +174,10 @@ func TestCreateReplicaVerifiesWhenMasterHasCert(t *testing.T) {
 				snapshot = "mysql.cloneFrom"
 			}
 			want := []string{"probe", "mysql.preflight", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status"}
+			if len(tc.dbs) > 0 {
+				// A selective replica gets the replication account right after its lock.
+				want = append(want, "mysql.createReplUser", "mysql.status")
+			}
 			if tc.verified {
 				want = append(want, "mysql.tlsTrust")
 			}

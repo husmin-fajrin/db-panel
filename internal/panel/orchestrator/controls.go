@@ -179,7 +179,8 @@ func (r *Runner) directCallInto(ctx context.Context, serverID int64, cmd string,
 // DetachReplica stops managing the replica on serverID: its replica row
 // goes and its role becomes unassigned. With stop, replication on it is
 // stopped and its configuration removed first (an error there keeps the
-// replica registered), then its agent releases the pinned replica role
+// replica registered), a selective replica is given the replication account
+// (detachReplAccount, best effort), then its agent releases the pinned replica role
 // (best effort). Nothing is sent to the master, which may be offline; the
 // replication account there stays (it is shared by the topology's
 // replicas). super_read_only stays on. An old master whose quarantine has
@@ -201,6 +202,7 @@ func (r *Runner) DetachReplica(ctx context.Context, serverID int64, stop bool) e
 		if err := r.directCallWarn(ctx, serverID, "mysql.resetReplica", nil, nil); err != nil {
 			return fmt.Errorf("hapus pengaturan replikasi: %w", err)
 		}
+		r.detachReplAccount(ctx, serverID)
 		if err := r.directCallWarn(ctx, serverID, "mysql.releaseRole", nil, nil); err != nil {
 			r.log.Warn("release role on detach", "server_id", serverID, "err", logErr(err))
 		}
@@ -225,6 +227,26 @@ func (r *Runner) DetachReplica(ctx context.Context, serverID int64, stop bool) e
 	// A failed job of the replica leaves no open job_failed behind.
 	r.jobEnded(serverID, "")
 	return nil
+}
+
+// detachReplAccount makes the replication account on a selective replica
+// that is being detached, while its agent still pins it as replica: once the
+// role is released MySQL on the unassigned read-only server refuses the
+// account, and the master still lists the server, so its agent would be
+// refused at the next planned promote. Best effort: a server that cannot be
+// reached or refuses does not stop the detach.
+func (r *Runner) detachReplAccount(ctx context.Context, serverID int64) {
+	rep, err := r.d.Store.GetReplicaByServer(serverID)
+	if err != nil || len(rep.Databases) == 0 {
+		return
+	}
+	topo, password, err := r.replAccountOf(rep.TopologyID)
+	if err == nil {
+		_, err = ensureReplAccount(ctx, r.directCallInto, serverID, topo.ReplUser, password, nil)
+	}
+	if err != nil {
+		r.log.Warn("replication account on detach", "server_id", serverID, "err", logErr(err))
+	}
 }
 
 func (r *Runner) detachable(serverID int64, hold promoteHold) error {

@@ -685,6 +685,7 @@ func scriptReplicaTarget(fa *fakeAgent, name, method string) {
 	})
 	fa.reply("mysql.restart", proto.RestartResult{TookMs: 5})
 	fa.reply("mysql.setReadOnly", nil)
+	fa.reply("mysql.createReplUser", nil)
 	snapshot := func(m string) func(j *jobs.Job, _ json.RawMessage) (any, error) {
 		return func(j *jobs.Job, _ json.RawMessage) (any, error) {
 			j.Logf("info", "%s dari master dimulai", m)

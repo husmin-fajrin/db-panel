@@ -850,6 +850,9 @@ type e2ePromoteTopology struct {
 	// uses them.
 	opts      Options
 	stopPanel func()
+	// onlyDBs, by server name, are the databases a replica form posts instead
+	// of every database it offers (a selective replica).
+	onlyDBs map[string][]string
 }
 
 // startE2EPromoteTopology starts three mysqld instances (the baseline
@@ -865,17 +868,28 @@ func startE2EPromoteTopology(t *testing.T) *e2ePromoteTopology {
 // applied to the panel's options before it starts.
 func startE2EPromoteTopologyWith(t *testing.T, tune func(*Options)) *e2ePromoteTopology {
 	t.Helper()
+	return startE2EPromoteTopologyOnly(t, tune, nil)
+}
+
+// startE2EPromoteTopologyOnly is startE2EPromoteTopologyWith where the master
+// also has the database b and every replica named in only is created with
+// just the databases listed for it (a selective replica).
+func startE2EPromoteTopologyOnly(t *testing.T, tune func(*Options), only map[string][]string) *e2ePromoteTopology {
+	t.Helper()
 	start := time.Now()
 	// The instances first, so their cleanup (stop mysqld) runs last.
 	insts := []*testmysql.Instance{testmysql.Start(t, testmysql.Options{}), testmysql.Start(t, testmysql.Options{}),
 		testmysql.Start(t, testmysql.Options{})}
-	e := &e2ePromoteTopology{logs: &syncBuffer{}}
+	e := &e2ePromoteTopology{logs: &syncBuffer{}, onlyDBs: only}
 	nodes := []**e2eNode{&e.master, &e.ra, &e.rb}
 	for i, name := range []string{"master-e2e", "replika-a", "replika-b"} {
 		*nodes[i] = &e2eNode{name: name, inst: insts[i], db: openInstance(t, insts[i])}
 	}
 	execSQL(t, e.master.db,
 		"CREATE DATABASE a", "CREATE TABLE a.t (id INT PRIMARY KEY, v VARCHAR(64))", "INSERT INTO a.t VALUES (1, 'awal')")
+	if only != nil {
+		execSQL(t, e.master.db, "CREATE DATABASE b", "CREATE TABLE b.t (id INT PRIMARY KEY)")
+	}
 
 	o := testOptions(t)
 	o.Logger = slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -1053,6 +1067,9 @@ func (e *e2ePromoteTopology) replicaForm(t *testing.T, master, target *e2eNode, 
 	}
 	if len(dbs) == 0 {
 		t.Fatalf("replica form %s offers no database:\n%s", formPath, form)
+	}
+	if only, ok := e.onlyDBs[target.name]; ok {
+		dbs = only
 	}
 	vals := url.Values{"target": {strconv.FormatInt(target.srv(), 10)}, "databases": dbs, "confirm_wipe": {"1"}}
 	if rebuild {

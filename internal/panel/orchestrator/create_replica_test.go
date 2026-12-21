@@ -202,7 +202,7 @@ func TestCreateReplicaSubsetUsesDumpWithFilter(t *testing.T) {
 	// confirmed preflight.
 	wantCmds(t, "replica", r.cmds(0), []string{"probe", "mysql.preflight", "mysql.inventory",
 		"probe", "mysql.preflight", "mysql.inventory", "mysql.preflight",
-		"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.dropDatabases", "mysql.dumpFrom",
+		"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.createReplUser", "mysql.status", "mysql.dropDatabases", "mysql.dumpFrom",
 		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.configureReplication", "mysql.startReplica",
 		"mysql.startReplica", "mysql.waitSynced"})
 	var drop proto.DropDatabasesParams
@@ -829,7 +829,7 @@ func TestNewAttemptResetsStaleReplication(t *testing.T) {
 	}
 	e.waitJob(second, store.JobSucceeded)
 	wantCmds(t, "replica, second attempt", r.cmds(mark), []string{"probe", "mysql.preflight",
-		"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.resetReplica", "mysql.dumpFrom",
+		"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.createReplUser", "mysql.status", "mysql.resetReplica", "mysql.dumpFrom",
 		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.configureReplication", "mysql.startReplica",
 		"mysql.startReplica", "mysql.waitSynced"})
 	var snap proto.SnapshotParams

@@ -582,35 +582,84 @@ func (jr *jobRun) candidateCred(ctx context.Context, from int64) (proto.PeerCred
 	return jr.r.peerCred(ctx, from, jr.candidate(), host, port, topo.ReplUser, password)
 }
 
-// promoteAccount: a candidate that replicates only some databases may lack
+// promoteAccount: a replica that replicates only some databases may lack
 // the replication account (it lives in the mysql schema the filter leaves
-// out); the master's agent logs in to it with that account, so it is
-// made there first. A full replica got it from the master.
+// out); the master's agent logs in to every listed replica with that
+// account before it locks, and one that answers but refuses the login
+// stops the promote. So it is made, before anything is locked, on the
+// candidate when it is partial, and on every other selective replica of
+// the master (one made before replicas got the account at creation). A
+// full replica got it from the master.
 func (jr *jobRun) promoteAccount(ctx context.Context, _ bool) (outcome, error) {
-	if !jr.st.PartialCandidate {
-		return skipped("kandidat mengikuti semua database; akun replikasi sudah tersalin dari master"), nil
+	out := skipped("kandidat mengikuti semua database; akun replikasi sudah tersalin dari master")
+	if jr.st.PartialCandidate {
+		var err error
+		if out, err = jr.candidateAccount(ctx); err != nil {
+			return outcome{}, err
+		}
 	}
-	var cs proto.MySQLStatus
-	if err := jr.call(ctx, jr.candidate(), "mysql.status", nil, &cs); err != nil {
+	if err := jr.otherReplicaAccounts(ctx); err != nil {
 		return outcome{}, err
 	}
-	jr.setCandidatePort(cs.Port)
+	return out, nil
+}
+
+func (jr *jobRun) candidateAccount(ctx context.Context) (outcome, error) {
 	topo, password, err := jr.replAccount()
 	if err != nil {
 		return outcome{}, err
 	}
-	err = jr.call(ctx, jr.candidate(), "mysql.createReplUser",
-		proto.ReplUserParams{User: topo.ReplUser, Password: password, FromHost: "%", RequireSSL: cs.TLSAvailable}, nil)
+	existed, err := ensureReplAccount(ctx, jr.call, jr.candidate(), topo.ReplUser, password,
+		func(cs proto.MySQLStatus) { jr.setCandidatePort(cs.Port) })
 	switch {
-	case err == nil:
-		jr.logf("info", "Akun replikasi %s dibuat di kandidat %s.", topo.ReplUser, jr.serverName(jr.candidate()))
-		return done("akun %s dibuat", topo.ReplUser), nil
-	case strings.Contains(err.Error(), accountExistsOnPinnedMaster):
+	case err != nil:
+		return outcome{}, err
+	case existed:
 		// The agent never alters an existing account (SEC-42).
 		jr.logf("warn", "Akun replikasi %s sudah ada di kandidat dan tidak diubah agent; promote memakai akun itu apa adanya.", topo.ReplUser)
 		return done("akun %s sudah ada", topo.ReplUser), nil
 	}
-	return outcome{}, err
+	jr.logf("info", "Akun replikasi %s dibuat di kandidat %s.", topo.ReplUser, jr.serverName(jr.candidate()))
+	return done("akun %s dibuat", topo.ReplUser), nil
+}
+
+// otherReplicaAccounts makes the account on every selective replica of the
+// master except the candidate, before the lock. A replica whose agent is
+// away is skipped: the master's agent cannot log in to what does not answer
+// either, and the consideration screen already lists it as unreachable. Any
+// other failure ends the step, so nothing is locked; the error names the
+// replica.
+func (jr *jobRun) otherReplicaAccounts(ctx context.Context) error {
+	reps, _, _, err := jr.r.promoteReplicas(jr.job.TopologyID)
+	if err != nil {
+		return err
+	}
+	for _, rep := range reps {
+		if len(rep.Databases) == 0 || rep.ServerID == jr.candidate() {
+			continue
+		}
+		topo, password, err := jr.replAccount()
+		if err != nil {
+			return err
+		}
+		existed, err := ensureReplAccount(ctx, jr.call, rep.ServerID, topo.ReplUser, password, nil)
+		switch {
+		case err == nil && existed:
+			jr.r.log.Warn("replication account already on a selective replica; kept as it is (SEC-42)",
+				"job", jr.job.ID, "server_id", rep.ServerID)
+		case err == nil:
+			jr.r.log.Info("replication account made on a selective replica", "job", jr.job.ID, "server_id", rep.ServerID)
+		case jr.lastNotSent:
+			jr.r.log.Warn("selective replica away; its replication account not checked", "job", jr.job.ID,
+				"server_id", rep.ServerID, "err", logErr(err))
+		default:
+			if _, named := errors.AsType[agentTextError](err); named {
+				return err
+			}
+			return fmt.Errorf("replika %s: %w", jr.serverName(rep.ServerID), err)
+		}
+	}
+	return nil
 }
 
 // promoteLock locks the master for the promotion (ruling R2: 1800 s).

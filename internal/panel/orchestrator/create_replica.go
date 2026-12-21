@@ -722,6 +722,9 @@ func (jr *jobRun) replicaPrepare(ctx context.Context, _ bool) (outcome, error) {
 		return outcome{}, err
 	}
 	jr.logf("info", "Server tujuan sekarang hanya-baca (super_read_only).")
+	if err := jr.replicaAccount(ctx); err != nil {
+		return outcome{}, err
+	}
 	// A first snapshot starts from no replication state. A source left by
 	// an earlier attempt would make the dump keep the target's old GTID
 	// history (COMMENTED mode), and auto-positioning would then replay
@@ -961,15 +964,44 @@ func loginRefused(err error) bool {
 
 // replAccount is the topology and its replication password.
 func (jr *jobRun) replAccount() (store.Topology, string, error) {
-	topo, err := jr.r.d.Store.GetTopology(jr.job.TopologyID)
+	return jr.r.replAccountOf(jr.job.TopologyID)
+}
+
+func (r *Runner) replAccountOf(topologyID int64) (store.Topology, string, error) {
+	topo, err := r.d.Store.GetTopology(topologyID)
 	if err != nil {
 		return topo, "", err
 	}
-	plain, err := jr.r.d.Secrets.Open(topo.ReplPasswordEnc)
+	plain, err := r.d.Secrets.Open(topo.ReplPasswordEnc)
 	if err != nil {
 		return topo, "", fmt.Errorf("buka password replikasi tersimpan: %w", err)
 	}
 	return topo, string(plain), nil
+}
+
+// replicaAccount gives a replica that copies only some databases the
+// replication account, while its server is pinned replica and read-only (a
+// full replica gets it from the master with the mysql schema). Without it
+// the master's agent could not log in to this replica, and every planned
+// promote of the master would be refused. An account that is already there
+// is used as it is (SEC-42).
+func (jr *jobRun) replicaAccount(ctx context.Context) error {
+	if len(jr.st.Databases) == 0 {
+		return nil
+	}
+	topo, password, err := jr.replAccount()
+	if err != nil {
+		return err
+	}
+	existed, err := ensureReplAccount(ctx, jr.call, jr.target(), topo.ReplUser, password, nil)
+	if err != nil {
+		return err
+	}
+	if existed {
+		jr.r.log.Warn("replication account already on the new selective replica; kept as it is (SEC-42)",
+			"job", jr.job.ID, "server_id", jr.target())
+	}
+	return nil
 }
 
 // replicaCert gives the target its own certificate (and the CA file). A

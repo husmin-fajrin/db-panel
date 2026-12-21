@@ -691,7 +691,7 @@ func textListedReplicaConnected(host, cause string) string {
 		"replika itu tidak dibuka saat promote; master ini tidak dikunci dan tetap bisa ditulis, promote dibatalkan. forget-replica tidak menolong selama "+
 		"replika itu tersambung, karena agent mencatatnya lagi. Bila server itu masih dipakai: perbaiki login dbpanel_repl ke sana (sandi, atau sertifikat TLS "+
 		"yang berlaku untuk alamatnya), lalu tekan Promote lagi. Bila tidak lagi dipakai: hentikan dulu replikasinya (Lepas replika di panel, atau sebagai "+
-		"root MySQL di server itu: STOP REPLICA; RESET REPLICA ALL;), lalu jalankan di server ini sudo dbpanel agent forget-replica %s, lalu tekan Promote lagi",
+		"root MySQL di server itu: STOP REPLICA; RESET REPLICA ALL;), lalu jalankan di server ini sudo dbpanel agent forget-replica %s, lalu tekan Promote lagi. Bila replika itu baru dilepas dari panel, tunggu satu menit lalu tekan Promote lagi.",
 		host, cause, host)
 }
 

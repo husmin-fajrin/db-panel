@@ -157,7 +157,8 @@ func TestDetachAndStopCallsReleaseRole(t *testing.T) {
 	if err := e.r.DetachReplica(ctx, r.id, true); err != nil {
 		t.Fatalf("DetachReplica: %v", err)
 	}
-	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.stopReplica", "mysql.resetReplica", "mysql.releaseRole"})
+	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.stopReplica", "mysql.resetReplica", "mysql.status", "mysql.createReplUser",
+		"mysql.releaseRole"})
 	wantCmds(t, "master", m.cmds(0), nil)
 	if _, err := e.st.GetReplicaByServer(r.id); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("replica row after detach: %v", err)
