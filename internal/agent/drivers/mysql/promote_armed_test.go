@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -378,6 +379,39 @@ func TestArmedClearedByFirstLockFailed(t *testing.T) {
 		t.Fatal("lock file kept")
 	}
 	wantArmed(t, r.dir)
+}
+
+// A2 needs lease N still held when nobody is confirmed: a lease that reads
+// as lost by then keeps armed(N), although nobody is written.
+func TestArmedKeptByFirstLockFailedLeaseLost(t *testing.T) {
+	r := newLGRig(t, nil)
+	armRig(t, r)
+	newLeftSeam(t, mysql.PromoteMarker{Kind: mysql.MarkerNobody})
+	s := newGrantSeam(t)
+	r.f.execHook = func(_ int64, q string) error {
+		if q == "SET PERSIST super_read_only = ON" {
+			r.f.mu.Lock()
+			r.f.ownsNull = true
+			r.f.mu.Unlock()
+			return &gomysql.MySQLError{Number: 1205, Message: "Lock wait timeout exceeded"}
+		}
+		return nil
+	}
+	db, _ := r.h.Open(context.Background())
+	defer db.Close()
+	if _, err := r.d.TakeLockForTest(context.Background(), db, armCand, lgUUID); err == nil {
+		t.Fatal("lock taken")
+	}
+	if _, ok := r.lock(); ok {
+		t.Fatal("lock file kept")
+	}
+	s.mu.Lock()
+	calls := slices.Clone(s.calls)
+	s.mu.Unlock()
+	if len(calls) == 0 || calls[len(calls)-1] != mysql.NobodyMarker {
+		t.Errorf("marker writes = %q, want dbp-nobody last", calls)
+	}
+	wantArmed(t, r.dir, leaseNonce)
 }
 
 // A3: the guard notes the candidate of a leftover -u(K) on a read-only

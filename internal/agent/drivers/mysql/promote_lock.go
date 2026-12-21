@@ -584,6 +584,19 @@ func (d *Driver) nobodyAfterFirstLock(ctx context.Context, db *sql.DB, nonce str
 		return err
 	}
 	if nonce != "" {
+		// A2: only while this process still holds lease N. A lease that
+		// reads as lost (or cannot be read) keeps armed(N); the guard's
+		// observation round judges it later (A5 or the note).
+		held := false
+		if s := d.leaseFor(nonce); s != nil {
+			hctx, hcancel := context.WithTimeout(ctx, markerStartTimeBudget)
+			held, _ = s.Holds(hctx)
+			hcancel()
+		}
+		if !held {
+			d.warn("promote armed entry kept after dbp-nobody: the lease is no longer held", "nonce", nonce)
+			return nil
+		}
 		if derr := d.pins.disarm(nonce); derr != nil {
 			d.warn("promote armed entry not removed after the lock marker was returned to dbp-nobody", "err", derr)
 		}
