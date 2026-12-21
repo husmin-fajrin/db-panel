@@ -1148,6 +1148,12 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	p, _ := mysql.LoadPins(dir) // the lock does not depend on the role or source pins
+	// A note of a candidate that may have opened (R278): no new lock beside
+	// it; unlock-master is the only exit.
+	if uuid, stands := p.LeftoverNote(); stands {
+		fmt.Fprintln(stderr, mysql.LeftoverNoteText(uuid))
+		return 1
+	}
 	// An early read, outside the flock, so that a lock that stands is refused
 	// with no MySQL connection; the read that counts is the one under the
 	// flock below.

@@ -309,6 +309,17 @@ const (
 	textP454 = "Server ini tidak punya berkas kunci promote, tetapi MySQL-nya masih memuat tanda kunci promote lama. Perintah ini mengganti tanda itu lebih dulu, " +
 		"lalu membuka MySQL server ini untuk ditulis tanpa memeriksa kandidat atau replika mana pun; bila salah satunya sudah menjadi master, " +
 		"Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
+	// textP463 is P463 (not in the ruling R278): the question of a master with
+	// no lock file while the agent's note of a candidate that may have opened
+	// stands (the marker may still be -u or already replaced). %s is that
+	// candidate's server_uuid.
+	textP463 = "Server ini tidak punya berkas kunci promote, tetapi agent mencatat bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis. Perintah ini mengganti tanda kunci promote di MySQL-nya bila masih ada, " +
+		"lalu membuka MySQL server ini untuk ditulis tanpa memeriksa kandidat atau replika mana pun; bila server itu sudah menjadi master, " +
+		"Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
+	// textP464 is P464 (not in the ruling R278): the server was opened but
+	// the note could not be removed; %v is why.
+	textP464 = "MySQL server ini sudah bisa ditulis, tetapi catatan kandidat promote di server ini tidak bisa dihapus (%v). " +
+		"Perbaiki sebabnya lalu jalankan perintah ini lagi; selama catatan itu ada, server ini tidak bisa dibuka dari panel bila dikunci lagi"
 	// textP455 is P455 (not in the spec): printed after a forced opening
 	// whose dbp-nobody was not written.
 	textP455 = "Perhatian: server ini dibuka dengan buka paksa tanpa mengganti tanda kunci promote. Bila tanda kunci lama masih ada di MySQL-nya, " +
@@ -364,6 +375,10 @@ type unlockRun struct {
 	uuid   string
 	panel  string
 	seen   string
+
+	// note: the agent's note of a candidate that may have opened stands (R278);
+	// it is asked about with P463 and removed once the opening succeeded.
+	note bool
 }
 
 func (u *unlockRun) master() bool { return u.role == "master" || u.kind == "cli" }
@@ -490,6 +505,8 @@ func (u *unlockRun) ask() int {
 		// P82 is asked by the caller; a lock-master lock has no question
 	case u.noFile && u.yes:
 		// no question: P418a was said before, or the marker is unreadable
+	case u.noFile && u.note:
+		fmt.Fprintf(u.stdout, textP463, u.uuidText())
 	case u.noFile && u.marker.Err != nil:
 		// no question: the marker is replaced first, and failing that P417
 	case u.noFile:
@@ -504,7 +521,7 @@ func (u *unlockRun) ask() int {
 	default:
 		fmt.Fprintf(u.stdout, unlockStaleLockAsk, u.role, u.l.Candidate, deadline)
 	}
-	if !u.yes && !(u.noFile && u.marker.Err != nil) {
+	if !u.yes && (u.note || !(u.noFile && u.marker.Err != nil)) {
 		line, _ := u.rd.ReadString('\n')
 		if strings.TrimSpace(line) != "ya" {
 			fmt.Fprintln(u.stdout, unlockMasterCancelled)
@@ -897,6 +914,14 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 		fmt.Fprintf(u.stderr, unlockMasterRelocked+"\n", onOff(ro), onOff(sro))
 		return 1
 	}
+	// The note goes only now, after the opening succeeded and the flags read
+	// open (R278): a failed opening keeps it.
+	if u.note {
+		if err := u.p.ClearLeftoverNote(); err != nil {
+			fmt.Fprintf(u.stderr, textP464+"\n", err)
+			return 1
+		}
+	}
 	fmt.Fprintln(u.stdout, unlockMasterDone)
 	if markErr != nil {
 		fmt.Fprintf(u.stderr, unlockMasterMarkerWarn+"\n", cliLiftCause(markErr))
@@ -1121,27 +1146,44 @@ func unlockMarkerGuard(p *mysql.Pins, role, kind string, l mysql.PromoteLock, le
 	ms := sess.Marker(ctx)
 	cancel()
 	sess.Close()
+	// The agent's note of a candidate that may have opened (R278): stands
+	// when it exists or cannot be read, and then names the server to check.
+	noteUUID, noted := p.LeftoverNote()
 	if kind == "unreadable" {
 		// A lock file that cannot be read may hold a claimed lock: P404 with
 		// the doubt as its cause, the candidate's server_uuid from the marker
-		// (the -u or the 62-character form); a marker that names none gets P461.
-		// P82 is asked after it (R268).
-		printUnreadableLock(p, role, ms, lerr, yes, stdout, stderr)
+		// (the -u or the 62-character form) or, failing that, from the note;
+		// a marker that names none gets P461. P82 is asked after it (R268).
+		shown := ms
+		if noted && noteUUID != "" && shown.UUID == "" {
+			shown.UUID, shown.Err = noteUUID, nil
+		}
+		printUnreadableLock(p, role, shown, lerr, yes, stdout, stderr)
 	}
-	if !ms.Leftover && ms.Err == nil {
+	if !ms.Leftover && ms.Err == nil && !(noted && kind != "cli") {
 		return 0, false
+	}
+	if kind == "" && noted && yes {
+		// --ya follows the leftover-marker path (P418a): it refuses, and
+		// nothing opens. The question is the exit.
+		fmt.Fprintln(stderr, mysql.LeftoverNoteText(noteUUID))
+		return 1, true
 	}
 	if kind == "" && ms.Leftover && yes {
 		fmt.Fprintln(stderr, mysql.LeftoverRefusesOpenText())
 		return 1, true
 	}
 	u := &unlockRun{p: p, dir: p.Dir(), role: role, yes: yes, rd: rd, stdout: stdout, stderr: stderr,
-		noFile: true, kind: kind, lerr: lerr, l: l, marker: ms, uuid: ms.UUID}
-	// A leftover -u marker with no lock file: the candidate's lease session is
-	// gone, which is what P404 says. With a lock file that cannot be read it is
-	// not known (the agent may still hold the lease): printUnreadableLock said
-	// so before, with the cause of R268.
-	if ms.Leftover && kind == "" {
+		noFile: true, kind: kind, lerr: lerr, l: l, marker: ms, uuid: ms.UUID,
+		note: noted && kind != "cli"}
+	if u.note && noteUUID != "" {
+		u.uuid = noteUUID
+	}
+	// A leftover -u marker with no lock file, or the note of one: the
+	// candidate's lease session is gone, which is what P404 says. With a lock
+	// file that cannot be read it is not known (the agent may still hold the
+	// lease): printUnreadableLock said so before, with the cause of R268.
+	if (ms.Leftover || u.note) && kind == "" {
 		u.cs = mysql.ClaimState{Claimed: true, Cause: causeLeaseLostText}
 		u.setSeen()
 	}
