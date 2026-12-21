@@ -299,7 +299,7 @@ const (
 	// textP452Forced is P452 where dbp-nobody was not written (the last
 	// resort's claim fence): no word of a marker that was replaced.
 	textP452Forced = "server ini tidak dibuka: tanda klaim promote di MySQL server ini tidak bisa dipastikan bebas atau milik sambungan yang tertulis di atas (%v). " +
-		"Jalankan perintah ini lagi tanpa --ya, sesudah memastikan langkah P417"
+		"Jalankan perintah ini lagi tanpa --ya, sesudah memastikan langkah 1 sampai 3 dari teks JALAN TERAKHIR di atas"
 	// textP453Sentence is the sentence of P414 that says the marker was
 	// replaced; P453 (not in the spec) is P414 without it, for the claim
 	// fence of the last resort when dbp-nobody was not written.
@@ -324,7 +324,7 @@ const (
 	// textP455 is P455 (not in the spec): printed after a forced opening
 	// whose dbp-nobody was not written.
 	textP455 = "Perhatian: server ini dibuka dengan buka paksa tanpa mengganti tanda kunci promote. Bila tanda kunci lama masih ada di MySQL-nya, " +
-		"agent server ini (bila berjalan) mencoba menggantinya setiap 30 detik dan mencatat peringatan P418 di log dan status; " +
+		"agent server ini (bila berjalan) mencoba menggantinya setiap 30 detik dan mencatat peringatan \"tanda kunci promote lama masih ada di MySQL server ini\" di log dan status; " +
 		"selama itu server ini tidak bisa dikunci lagi."
 	// textP460 is P460 (spec ruling R267): OpenDone and the removal of the
 	// lock file both failed after the opening and MySQL could not be locked

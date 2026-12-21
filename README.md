@@ -6459,7 +6459,7 @@ diganti, jadi kandidat yang masih berjalan akan batal dalam beberapa detik; jala
 lagi. Bila ini bertahan, jalankan perintah ini tanpa --ya: ia menawarkan jalan terakhir "buka paksa"
 dengan syaratnya" Sesudah buka paksa: "server ini tidak dibuka: tanda klaim promote di MySQL server
 ini tidak bisa dipastikan bebas atau milik sambungan yang tertulis di atas (<galat>). Jalankan
-perintah ini lagi tanpa --ya, sesudah memastikan langkah P417" Kalimat tanda kunci diganti di atas,
+perintah ini lagi tanpa --ya, sesudah memastikan langkah 1 sampai 3 dari teks JALAN TERAKHIR di atas" Kalimat tanda kunci diganti di atas,
 bila ditampilkan sendiri: "Tanda kunci sudah diganti, jadi kandidat yang masih berjalan akan batal
 dalam beberapa detik; jalankan perintah ini lagi." Tanda klaim tidak bisa dibaca: "tanda klaim tidak
 bisa dibaca (<galat>)". MySQL tidak bisa dihubungi: "MySQL server ini tidak bisa dihubungi
@@ -6484,7 +6484,7 @@ sambungan> (<akun>)"; "tanda kunci tidak bisa diganti (<galat>); kunci backup di
 <id sambungan> (<akun>)"; "kunci baca-saja penuh belum terpasang lagi sesudah 60 detik". Sesudah
 dibuka dengan jalan ini: "Perhatian: server ini dibuka dengan buka paksa tanpa mengganti tanda kunci
 promote. Bila tanda kunci lama masih ada di MySQL-nya, agent server ini (bila berjalan) mencoba
-menggantinya setiap 30 detik dan mencatat peringatan P418 di log dan status; selama itu server ini
+menggantinya setiap 30 detik dan mencatat peringatan "tanda kunci promote lama masih ada di MySQL server ini" di log dan status; selama itu server ini
 tidak bisa dikunci lagi."
 
 Server tanpa berkas kunci tetapi MySQL-nya masih memuat tanda kunci lama: "Server ini tidak punya
