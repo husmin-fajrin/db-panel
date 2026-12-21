@@ -1148,10 +1148,11 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	p, _ := mysql.LoadPins(dir) // the lock does not depend on the role or source pins
-	// A note of a candidate that may have opened (R278): no new lock beside
-	// it; unlock-master is the only exit.
-	if uuid, stands := p.LeftoverNote(); stands {
-		fmt.Fprintln(stderr, mysql.LeftoverNoteText(uuid))
+	// A note of a candidate that may have opened (R278, R280): no new lock
+	// beside it (P465); unlock-master is the exit. Read again under the flock
+	// in both holds below (a guard round may write it in between).
+	if n, stands := p.ReadLeftoverNote(); stands {
+		fmt.Fprintln(stderr, mysql.LeftoverNoteLockText(mysql.LeftoverNoteLockMaster, n))
 		return 1
 	}
 	// An early read, outside the flock, so that a lock that stands is refused
@@ -1181,6 +1182,7 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		standing                  mysql.PromoteLock
 		stands                    bool
 		markLeft                  *mysql.MarkerLeftError
+		noted                     *mysql.LeftoverNoteStands
 	)
 	var (
 		l       mysql.PromoteLock
@@ -1190,6 +1192,12 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 	err := cliDB(dir, func(ctx context.Context, db *sql.DB) error {
 		standing, stands, readErr, markErr = mysql.LockMasterMarker(ctx, db, p, cliLiftLock)
 		if stands || readErr != nil {
+			return nil
+		}
+		// The note, read under the flock (before the marker step, or
+		// written by it): nothing is locked (P465).
+		if n, ok := errors.AsType[*mysql.LeftoverNoteStands](markErr); ok {
+			noted = n
 			return nil
 		}
 		// A -u marker left over that cannot be replaced: nothing is locked
@@ -1233,12 +1241,22 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 		lockMasterRefuse(stderr, standing)
 		return 1
 	}
+	if noted != nil {
+		fmt.Fprintln(stderr, noted.Error())
+		return 1
+	}
 	if markLeft != nil {
 		fmt.Fprintln(stderr, markLeft.Error())
 		return 1
 	}
 	if warnErr != nil {
 		fmt.Fprintf(stderr, "Perhatian: %v\n", warnErr)
+	}
+	if n, ok := errors.AsType[*mysql.LeftoverNoteStands](wErr); ok {
+		// A note written between the two holds: MySQL is read-only, and no
+		// lock file is written beside the note (P465).
+		fmt.Fprintln(stderr, n.Error())
+		return 1
 	}
 	if wErr != nil {
 		fmt.Fprintf(stderr, "MySQL sudah read-only, tetapi kunci promosi gagal ditulis: %v\n", wErr)
