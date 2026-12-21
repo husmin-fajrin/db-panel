@@ -288,12 +288,20 @@ var GTIDHasUUID = gtidHasUUID
 func SetWriteLock(f func(*Pins, PromoteLock) error) (restore func()) {
 	old := writeLock
 	writeLock = func(p *Pins, l PromoteLock, mark func(*PromoteLock) (func(), error)) (PromoteLock, bool, error) {
+		var undo func()
 		if mark != nil {
-			if _, err := mark(&l); err != nil {
+			var err error
+			if undo, err = mark(&l); err != nil {
 				return PromoteLock{}, false, err
 			}
 		}
 		if err := f(p, l); err != nil {
+			// As WriteLockIfNoneMarked does when the lock file cannot be
+			// written: the marker goes back to dbp-nobody and armed(N) goes
+			// with it (ruling R284 A2).
+			if undo != nil {
+				undo()
+			}
 			return PromoteLock{}, false, err
 		}
 		return l, true, nil
