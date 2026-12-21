@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,30 @@ import (
 // file, with the marker still standing and after dbp-nobody replaced it.
 func text5b3dP462(uuid string) string {
 	return fmt.Sprintf("master ini terkunci dengan tanda kunci promote untuk kandidat dengan server_uuid %s, tetapi tanpa berkas kunci di server ini, jadi kandidat itu mungkin sudah membuka tulis; panel tidak boleh membuka master ini. Bila server dengan server_uuid %s bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu", uuid, uuid)
+}
+
+// text5b3dP465 is P465 (R280) for what ("promote ke <server>" or
+// "lock-master") and the noted server_uuid(s), as the ruling gives it.
+func text5b3dP465(what, uuids string) string {
+	return fmt.Sprintf("%s ditolak: server ini masih memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis tanpa berkas kunci di server ini, jadi master ini tidak dikunci untuk kandidat lain: dua server bisa menjadi master. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan promote server lain dari master ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master (perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu), lalu ulangi langkah ini", what, uuids)
+}
+
+// text5b3dP466 is P466 (R280) for the noted server_uuid(s), as the ruling
+// gives it: the opening of a server that is not pinned master under a note.
+func text5b3dP466(uuids string) string {
+	return fmt.Sprintf("server ini memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis saat server ini masih master, jadi panel tidak boleh membukanya. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master (perintah itu menyebut server mana yang harus diperiksa, bertanya dulu, dan hanya menghapus catatan ini), lalu ulangi langkah ini", uuids)
+}
+
+// noteOn reads the leftover-candidate note in inst's agent dir: its uuids
+// joined with ", ", and whether it stands. An unreadable note stands with
+// its UUIDText.
+func noteOn(t *testing.T, inst *e2eNode) (string, bool) {
+	t.Helper()
+	n, stands := mustPins(t, inst.agent.dir).ReadLeftoverNote()
+	if n.Err != nil {
+		return n.UUIDText(), stands
+	}
+	return strings.Join(n.UUIDs, ", "), stands
 }
 
 // text5b3dP404Head is the head of P404 for the candidate with server_uuid.
@@ -126,7 +151,7 @@ func TestE2ELateLockWritesWithLeftoverMarker(t *testing.T) {
 	marker, holder := e.leftoverMarkerState(t)
 	aUUID := uuidOf(t, ra.db)
 	e.wantLeftoverStays(t, marker, "while the marker is left over")
-	if uuid, stands := mustPins(t, m.agent.dir).LeftoverNote(); !stands || uuid != aUUID {
+	if uuid, stands := noteOn(t, m); !stands || uuid != aUUID {
 		t.Fatalf("note on M = %q (stands %v), want A's server_uuid %q", uuid, stands, aUUID)
 	}
 	e.wantNoteOpenRefusals(t, aUUID, "while the marker is left over")
@@ -266,7 +291,7 @@ func TestE2ELeftoverMarkerCandidateOpenedMasterStaysLocked(t *testing.T) {
 		t.Fatalf("marker on M after the candidate opened = %q, want the -u marker %q", got, marker)
 	}
 	// The note names A before dbp-nobody can land.
-	if uuid, stands := mustPins(t, m.agent.dir).LeftoverNote(); !stands || uuid != aUUID {
+	if uuid, stands := noteOn(t, m); !stands || uuid != aUUID {
 		t.Fatalf("note on M = %q (stands %v), want A's server_uuid %q", uuid, stands, aUUID)
 	}
 	e.wantNoteOpenRefusals(t, aUUID, "with the marker still standing")
@@ -292,10 +317,49 @@ func TestE2ELeftoverMarkerCandidateOpenedMasterStaysLocked(t *testing.T) {
 		t.Fatalf("unlock-master printed no P404 with A's server_uuid %s:\n%s", aUUID, out)
 	}
 	wantMLocked("after unlock-master was cancelled")
-	if uuid, stands := mustPins(t, m.agent.dir).LeftoverNote(); !stands || uuid != aUUID {
+	if uuid, stands := noteOn(t, m); !stands || uuid != aUUID {
 		t.Errorf("note on M after the cancelled unlock-master = %q (stands %v), want it kept", uuid, stands)
 	}
 	sampler.finish(t)
+
+	// R280: root answers ya once A is checked. The rig first makes A
+	// read-only (root SQL), so the test never builds two writable servers;
+	// M opens, and the note is gone only then.
+	t.Run("ya after A is read-only", func(t *testing.T) {
+		execSQL(t, ra.db, "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
+		if got := e.writableServers(t); len(got) != 0 {
+			t.Fatalf("writable servers after A was made read-only = %q, want none", got)
+		}
+		if uuid, stands := noteOn(t, m); !stands || uuid != aUUID {
+			t.Fatalf("note on M before ya = %q (stands %v), want %q", uuid, stands, aUUID)
+		}
+		both := startBothWritableSampler(m.db, ra.db)
+		defer func() {
+			select {
+			case <-both.done:
+			default:
+				both.finish(t)
+			}
+		}()
+		out := runCLIAnswering(t, m, 0, "ya\n", "unlock-master")
+		t.Logf("unlock-master answered ya:\n%s", strings.TrimSpace(out))
+		if !strings.Contains(out, text5b3dP404Head(aUUID)) {
+			t.Errorf("unlock-master printed no P404 with A's server_uuid %s", aUUID)
+		}
+		if want := "agent mencatat bahwa kandidat dengan server_uuid " + aUUID + " mungkin sudah membuka tulis"; !strings.Contains(out, want) {
+			t.Errorf("unlock-master asked no P463 naming A")
+		}
+		if got := e.writableServers(t); !slices.Equal(got, []string{m.name}) {
+			t.Fatalf("writable servers after ya = %q, want only %s", got, m.name)
+		}
+		if uuid, stands := noteOn(t, m); stands {
+			t.Errorf("note on M after the opening = %q, want it removed", uuid)
+		}
+		// The opening takes well under the sampler's 20 samples; it goes on
+		// sampling the opened M beside the read-only A for a while.
+		time.Sleep(3 * time.Second)
+		both.finish(t)
+	})
 }
 
 // flagsText is "read_only/super_read_only" of db for a log line.
