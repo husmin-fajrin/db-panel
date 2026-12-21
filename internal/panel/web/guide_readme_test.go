@@ -1095,11 +1095,11 @@ func claimFuncTexts(fd *ast.FuncDecl) []string {
 	return out
 }
 
-var claimPlaceholderRe = regexp.MustCompile(`%\[\d\][sdvw]|%[sdvw]`)
+var claimPlaceholderRe = regexp.MustCompile(`%\[\d\][sdvwq]|%[sdvwq]`)
 
 // TestGuideCoversClaimTexts: "Memperbaiki baris merah" on the guide page and
-// in the README quotes every literal part (what is left when the %s, %d, %v
-// and %w places are cut out; every non-empty part, as in the gate test) of
+// in the README quotes every literal part (what is left when the %s, %d, %v,
+// %w and %q places are cut out; every non-empty part, as in the gate test) of
 // every operator text of this plan: the ones claimDiscover finds in the code
 // by their ids (P392 up to P499, and P310), and the few claimTextSources
 // names. Code marks and bold marks are left out on both sides. The test

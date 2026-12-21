@@ -95,6 +95,12 @@ const (
 
 	textArmedUnwritableExit = ". Perbaiki direktori agent: ruang disk, pemilik root, izin tulis, lalu ulangi langkah ini; bila daftar itu sendiri rusak, jalankan di server ini sudo dbpanel agent unlock-master, yang menyebut server mana yang harus diperiksa dan bertanya dulu"
 	textArmedFullExit       = "; jalankan di server ini sudo dbpanel agent unlock-master, yang menyebut server mana yang harus diperiksa, bertanya dulu, lalu mengosongkan daftar itu; sesudah itu ulangi langkah ini"
+
+	// textArmedBadUUID is P478 (not in the spec): P310's cause for a
+	// candidate whose server_uuid, without dashes, is not in the form the
+	// armed record keeps (ruling R292 point 5). It has no exit: neither the
+	// agent directory nor unlock-master changes the candidate's server_uuid.
+	textArmedBadUUID = "server_uuid kandidat itu (%q tanpa tanda hubung) bukan 32 angka heksadesimal huruf kecil, jadi kandidat itu tidak bisa dicatat di daftar tanda kunci promote"
 )
 
 // armedError is an arm failure: its message is the cause; exit is what the
@@ -207,7 +213,10 @@ func (p *Pins) ReadCandidateEvidence() (a Armed, armedExists bool, n LeftoverNot
 // record and a read-back that does not show e are errors. The caller holds
 // the flock.
 func (p *Pins) arm(e ArmedEntry) error {
-	if !validNonce(e.Nonce) || !noteUUIDRe.MatchString(e.UUID) {
+	if !noteUUIDRe.MatchString(e.UUID) {
+		return &armedError{msg: fmt.Sprintf(textArmedBadUUID, e.UUID)}
+	}
+	if !validNonce(e.Nonce) {
 		return armedUnwritable(fmt.Errorf("nonce %q atau server_uuid %q tidak valid", e.Nonce, e.UUID))
 	}
 	p.mu.Lock()

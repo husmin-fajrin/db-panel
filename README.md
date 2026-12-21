@@ -6430,8 +6430,12 @@ agent unlock-master, yang menyebut server mana yang harus diperiksa dan bertanya
 dikunci". Atau: "tanda kunci promote untuk kandidat `<host:port>` tidak bisa dipasang di MySQL
 server ini (daftar tanda kunci promote sudah penuh (100); jalankan di server ini sudo dbpanel agent
 unlock-master, yang menyebut server mana yang harus diperiksa, bertanya dulu, lalu mengosongkan
-daftar itu; sesudah itu ulangi langkah ini); master tidak dikunci". Jalan keluar ada di dalam tiap
-teks; perintah `sudo dbpanel agent unlock-master` bertanya dulu dan hanya sesudah ya mengosongkan
+daftar itu; sesudah itu ulangi langkah ini); master tidak dikunci". Atau: "tanda kunci promote
+untuk kandidat `<host:port>` tidak bisa dipasang di MySQL server ini (server_uuid kandidat itu
+("`<server_uuid>`" tanpa tanda hubung) bukan 32 angka heksadesimal huruf kecil, jadi kandidat itu
+tidak bisa dicatat di daftar tanda kunci promote); master tidak dikunci". Jalan keluar ada di dalam
+tiap teks, kecuali yang terakhir: di sana direktori agent dan `sudo dbpanel agent unlock-master`
+tidak menolong; perintah `sudo dbpanel agent unlock-master` bertanya dulu dan hanya sesudah ya mengosongkan
 daftar itu.
 
 </details>

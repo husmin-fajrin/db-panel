@@ -293,6 +293,42 @@ func TestArmedFullRefusesLock(t *testing.T) {
 	}
 }
 
+// TestArmedMalformedCandidateUUIDCause (ruling R292 point 5): a candidate
+// whose server_uuid, without dashes, is not 32 lowercase hexadecimal digits
+// cannot be armed; P310 then says so in its own cause and names no exit (the
+// directory and unlock-master repair nothing here). The lock is refused as
+// before: no -u GRANT, no lock file, no armed entry, the lease let go.
+func TestArmedMalformedCandidateUUIDCause(t *testing.T) {
+	r := newLGRig(t, nil)
+	armRig(t, r)
+	newLeftSeam(t, mysql.PromoteMarker{Kind: mysql.MarkerNobody})
+	s := newGrantSeam(t)
+	db, _ := r.h.Open(context.Background())
+	defer db.Close()
+	bad := strings.ToUpper(lgUUID)
+	_, err := r.d.TakeLockForTest(context.Background(), db, armCand, bad)
+	want := wantP310(fmt.Sprintf(wantArmedBadUUID, strings.ReplaceAll(bad, "-", "")))
+	if err == nil || err.Error() != want {
+		t.Errorf("lock = %v, want %q", err, want)
+	}
+	if s.uGrants() != 0 || r.f.sent("SET PERSIST") != 0 {
+		t.Errorf("-u grants %d, lock statements %d; want none", s.uGrants(), r.f.sent("SET PERSIST"))
+	}
+	if _, ok := r.lock(); ok {
+		t.Error("a lock file was written")
+	}
+	if a := r.d.Pins().ReadArmed(); a.Err != nil || len(a.Entries) != 0 {
+		t.Errorf("armed record = %+v, want readable and empty", a)
+	}
+	if leaseHeld(r.f) {
+		t.Error("the lease is still held")
+	}
+}
+
+// wantArmedBadUUID is P478 (not in the spec), P310's cause for a candidate
+// server_uuid not in the expected form.
+const wantArmedBadUUID = "server_uuid kandidat itu (%q tanpa tanda hubung) bukan 32 angka heksadesimal huruf kecil, jadi kandidat itu tidak bisa dicatat di daftar tanda kunci promote"
+
 // ---- clearing ----
 
 // A1: the agent's opening of lock K removes armed(K) once its nobody is
