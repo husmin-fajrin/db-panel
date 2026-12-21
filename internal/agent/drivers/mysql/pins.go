@@ -681,8 +681,8 @@ func (p *Pins) SetQuarantinedAt(newSource, addr string) error {
 }
 
 // anyExists reports whether any of the pin files names is there (anything
-// but "does not exist" counts as there): the flock is taken under Pins.mu
-// only when there is something to remove under it.
+// but "does not exist" counts as there): the flock is taken only when there
+// is something to remove under it.
 func (p *Pins) anyExists(names ...string) bool {
 	for _, n := range names {
 		if _, err := os.Lstat(p.path(n)); !errors.Is(err, os.ErrNotExist) {
@@ -692,44 +692,75 @@ func (p *Pins) anyExists(names ...string) bool {
 	return false
 }
 
+// flockThenMu runs f with Pins.mu held and, when any of the pin files names
+// is there, the lock file's flock taken first: the BINDING LOCK ORDER puts
+// the flock before Pins.mu (ruling R285 m-e). A file that appears between the
+// look and Pins.mu sends it round again, this time with the flock. flocked
+// says whether f runs under the flock.
+func (p *Pins) flockThenMu(names []string, f func(flocked bool) error) error {
+	for {
+		flocked := p.anyExists(names...)
+		again, err := func() (bool, error) {
+			if flocked {
+				unflock, err := p.flockLock()
+				if err != nil {
+					return false, err
+				}
+				defer unflock()
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if !flocked && p.anyExists(names...) {
+				return true, nil
+			}
+			return false, f(flocked)
+		}()
+		if !again {
+			return err
+		}
+	}
+}
+
 // PromoteToMaster pins this server as master and removes its source pin:
 // the candidate at the end of a promotion.
 func (p *Pins) PromoteToMaster() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	defer p.forget()
-	p.settled = true
-	// A candidate's promote lock left from when this server was a master
-	// (I-1) would lock it again on the guard's next round: it goes before
-	// the role, so that an end in between never leaves a pinned master
-	// under it. A lock-master lock is root's own and stays. The armed entry
-	// of the lock removed goes in the same flock hold, no other (A7).
-	if p.anyExists(LockFile) {
-		if _, err := p.clearCandidateLockThen(func(nonce string) error {
-			if nonce == "" {
-				return nil
+	return p.flockThenMu([]string{LockFile}, func(flocked bool) error {
+		defer p.forget()
+		p.settled = true
+		// A candidate's promote lock left from when this server was a
+		// master (I-1) would lock it again on the guard's next round: it
+		// goes before the role, so that an end in between never leaves a
+		// pinned master under it. A lock-master lock is root's own and
+		// stays. The armed entry of the lock removed goes in the same flock
+		// hold, no other (A7).
+		if flocked {
+			if _, err := p.clearCandidateLockFlocked(func(nonce string) error {
+				if nonce == "" {
+					return nil
+				}
+				return p.disarmLocked(nonce)
+			}); err != nil {
+				return err
 			}
-			return p.disarmLocked(nonce)
-		}); err != nil {
+		}
+		if err := p.writeRole(roleMaster); err != nil {
 			return err
 		}
-	}
-	if err := p.writeRole(roleMaster); err != nil {
-		return err
-	}
-	for _, name := range []string{SourceFile, SourceAddrFile} {
-		if err := removeFile(p.path(name)); err != nil {
-			return err
+		for _, name := range []string{SourceFile, SourceAddrFile} {
+			if err := removeFile(p.path(name)); err != nil {
+				return err
+			}
 		}
-	}
-	// A promoted candidate is the master: "was a replica" ends with it. The
-	// role is written; a record left on a master is inert (only unassigned
-	// servers count evidence) and the next set-role master removes it, so a
-	// failure here is logged, not reported as a failed promote.
-	if err := p.removeFormerReplicaLocked(); err != nil && p.logger != nil {
-		p.logger.Warn("former-replica record not removed after the promote", "error", err.Error())
-	}
-	return nil
+		// A promoted candidate is the master: "was a replica" ends with it.
+		// The role is written; a record left on a master is inert (only
+		// unassigned servers count evidence) and the next set-role master
+		// removes it, so a failure here is logged, not reported as a failed
+		// promote.
+		if err := p.removeFormerReplicaLocked(); err != nil && p.logger != nil {
+			p.logger.Warn("former-replica record not removed after the promote", "error", err.Error())
+		}
+		return nil
+	})
 }
 
 // SourceDial is the pinned source as the agent itself reads it: the host
@@ -900,48 +931,54 @@ func (p *Pins) claimRole(role string) error {
 // pin and its verified address (SourceAddrFile) stay: the replica follows
 // the same new master and the agent's own reads of it (repoint, promote)
 // keep dialing that address.
-func (p *Pins) settleRebuilt(host string, port int) (bool, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if err := p.reload(); err != nil {
+func (p *Pins) settleRebuilt(host string, port int) (settled bool, err error) {
+	err = p.flockThenMu([]string{LockFile, ArmedMarkerFile}, func(flocked bool) error {
+		if err := p.reload(); err != nil {
+			return err
+		}
+		if p.role != roleQuarantined || !p.hasSrc || !p.sameSource(host, port) {
+			return nil
+		}
+		defer p.forget()
+		p.settled = true
+		// The rebuild replaced this server's data under root's approval: a
+		// promoting marker left from a promotion of it that never finished
+		// is over (R111), and so is its hold record. Both go before the
+		// role: a replica never keeps them.
+		if err := p.ClearHoldAndPromoting(); err != nil {
+			var unread *errPromoteRecordUnreadable
+			if errors.As(err, &unread) {
+				// P334: nothing is removed and the role stays quarantined.
+				return &PromoteRecordKeptError{Msg: fmt.Sprintf(textPromoteRecordUnreadSettle, p.path(PromotingFile), causeText(unread.cause, p.path(PromotingFile)))}
+			}
+			return usedNoncesText(err)
+		}
+		// So is a candidate's promote lock left from when this server was a
+		// master (R113): the data it guarded is gone. It too goes before
+		// the role, so that an end in between leaves a quarantined server
+		// without it, never a replica with it; a lock-master lock and a
+		// file that cannot be read stay (ClearCandidateLock). The armed
+		// record goes whole in the same flock hold (A6, ruling R284): the
+		// data it guarded is gone.
+		if flocked {
+			if _, err := p.clearCandidateLockFlocked(func(string) error { return p.clearArmedAllLocked() }); err != nil {
+				return err
+			}
+		}
+		if err := p.writeRole(roleReplica); err != nil {
+			return err
+		}
+		if p.logger != nil {
+			p.logger.Info("role pinned", "role", roleReplica, "file", p.path(RoleFile), "was", roleQuarantined,
+				"source", net.JoinHostPort(host, strconv.Itoa(port)))
+		}
+		settled = true
+		return nil
+	})
+	if err != nil {
 		return false, err
 	}
-	if p.role != roleQuarantined || !p.hasSrc || !p.sameSource(host, port) {
-		return false, nil
-	}
-	defer p.forget()
-	p.settled = true
-	// The rebuild replaced this server's data under root's approval: a
-	// promoting marker left from a promotion of it that never finished
-	// is over (R111), and so is its hold record. Both go before the role:
-	// a replica never keeps them.
-	if err := p.ClearHoldAndPromoting(); err != nil {
-		var unread *errPromoteRecordUnreadable
-		if errors.As(err, &unread) {
-			// P334: nothing is removed and the role stays quarantined.
-			return false, &PromoteRecordKeptError{Msg: fmt.Sprintf(textPromoteRecordUnreadSettle, p.path(PromotingFile), causeText(unread.cause, p.path(PromotingFile)))}
-		}
-		return false, usedNoncesText(err)
-	}
-	// So is a candidate's promote lock left from when this server was a
-	// master (R113): the data it guarded is gone. It too goes before the
-	// role, so that an end in between leaves a quarantined server without
-	// it, never a replica with it; a lock-master lock and a file that
-	// cannot be read stay (ClearCandidateLock). The armed record goes whole
-	// in the same flock hold (A6, ruling R284): the data it guarded is gone.
-	if p.anyExists(LockFile, ArmedMarkerFile) {
-		if _, err := p.clearCandidateLockThen(func(string) error { return p.clearArmedAllLocked() }); err != nil {
-			return false, err
-		}
-	}
-	if err := p.writeRole(roleReplica); err != nil {
-		return false, err
-	}
-	if p.logger != nil {
-		p.logger.Info("role pinned", "role", roleReplica, "file", p.path(RoleFile), "was", roleQuarantined,
-			"source", net.JoinHostPort(host, strconv.Itoa(port)))
-	}
-	return true, nil
+	return settled, nil
 }
 
 // quarantinedUnder reports whether the role pin is quarantined and

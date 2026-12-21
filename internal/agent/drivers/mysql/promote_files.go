@@ -901,14 +901,20 @@ func (p *Pins) ClearCandidateLock() (cleared bool, err error) {
 
 // clearCandidateLockThen is ClearCandidateLock under one flock hold that
 // also runs after (when not nil) with the removed lock's nonce ("" when no
-// lock went): the armed record's clears of PromoteToMaster (A7) and
-// settleRebuilt (A6, ruling R284), which the caller runs with Pins.mu held.
+// lock went).
 func (p *Pins) clearCandidateLockThen(after func(removedNonce string) error) (cleared bool, err error) {
 	unlock, err := p.flockLock()
 	if err != nil {
 		return false, err
 	}
 	defer unlock()
+	return p.clearCandidateLockFlocked(after)
+}
+
+// clearCandidateLockFlocked is clearCandidateLockThen for a caller that
+// holds the flock (and then Pins.mu: the armed record's clears of
+// PromoteToMaster, A7, and settleRebuilt, A6, ruling R284), in that order.
+func (p *Pins) clearCandidateLockFlocked(after func(removedNonce string) error) (cleared bool, err error) {
 	nonce := ""
 	l, ok, rerr := p.ReadLock()
 	if rerr == nil && ok && l.Candidate != CLILockCandidate {
