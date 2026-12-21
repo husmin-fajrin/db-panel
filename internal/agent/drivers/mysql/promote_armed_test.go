@@ -203,16 +203,26 @@ func TestArmedWriteFailsRefusesLock(t *testing.T) {
 	armRig(t, r)
 	newLeftSeam(t, mysql.PromoteMarker{Kind: mysql.MarkerNobody})
 	s := newGrantSeam(t)
-	// The record cannot be written: a directory stands in its place.
-	if err := os.Mkdir(armedFile(r.dir), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	// The record cannot be written (a full disk, a read-only filesystem):
+	// the fsync of its temporary file fails, so it is never renamed into
+	// place, while the record itself (absent) still reads.
+	diskFull := errors.New("no space left on device")
+	tmpPrefix := "." + mysql.ArmedMarkerFile + ".tmp-"
+	t.Cleanup(mysql.SetSyncFileErr(func(path string) error {
+		if strings.HasPrefix(filepath.Base(path), tmpPrefix) {
+			return diskFull
+		}
+		return nil
+	}))
 	db, _ := r.h.Open(context.Background())
 	defer db.Close()
 	_, err := r.d.TakeLockForTest(context.Background(), db, armCand, lgUUID)
-	const head = "tanda kunci promote untuk kandidat " + fix1Key + " tidak bisa dipasang di MySQL server ini (daftar tanda kunci promote tidak bisa ditulis: "
-	if err == nil || !strings.HasPrefix(err.Error(), head) || !strings.HasSuffix(err.Error(), "); master tidak dikunci") {
-		t.Errorf("lock = %v, want P310 with the armed cause", err)
+	want := wantP310("daftar tanda kunci promote tidak bisa ditulis: tulis " + armedFile(r.dir) + ": " + diskFull.Error())
+	if err == nil || err.Error() != want {
+		t.Errorf("lock = %v, want %q", err, want)
+	}
+	if a := r.d.Pins().ReadArmed(); a.Err != nil || len(a.Entries) != 0 {
+		t.Errorf("armed record = %+v, want readable and empty", a)
 	}
 	if s.uGrants() != 0 {
 		t.Errorf("-u grants = %d, want none", s.uGrants())
@@ -481,17 +491,30 @@ func TestArmedUnreadableCountsPresent(t *testing.T) {
 	if string(before) != string(after) {
 		t.Errorf("record rewritten: %q -> %q", before, after)
 	}
-	// And a lock is refused before its marker (P310).
+	// And a lock is refused before its marker: P476 (ruling R284 3.2, the
+	// lock preflight answers for a record that cannot be read).
 	armRig(t, r)
 	newLeftSeam(t, mysql.PromoteMarker{Kind: mysql.MarkerNobody})
 	s := newGrantSeam(t)
 	db, _ := r.h.Open(context.Background())
 	defer db.Close()
-	if _, err := r.d.TakeLockForTest(context.Background(), db, armCand, lgUUID); err == nil || !strings.Contains(err.Error(), "daftar tanda kunci promote tidak bisa ditulis: ") {
-		t.Errorf("lock = %v, want P310 with the armed cause", err)
+	ra := r.d.Pins().ReadArmed()
+	want := mysql.TextP476(armedFile(r.dir), ra.Err)
+	if _, err := r.d.TakeLockForTest(context.Background(), db, armCand, lgUUID); err == nil || err.Error() != want {
+		t.Errorf("lock = %v, want P476 %q", err, want)
 	}
 	if s.uGrants() != 0 {
 		t.Error("a -u GRANT was sent")
+	}
+	if _, ok := r.lock(); ok {
+		t.Error("a lock file was written")
+	}
+	if leaseHeld(r.f) {
+		t.Error("the lease is still held")
+	}
+	after, _ = os.ReadFile(armedFile(r.dir))
+	if string(before) != string(after) {
+		t.Errorf("record rewritten by the lock: %q -> %q", before, after)
 	}
 }
 

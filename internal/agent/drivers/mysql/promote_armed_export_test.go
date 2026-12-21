@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"os"
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -28,6 +29,19 @@ func SetEvidenceBetweenReads(f func()) (restore func()) {
 	old := evidenceBetweenReads
 	evidenceBetweenReads = f
 	return func() { evidenceBetweenReads = old }
+}
+
+// SetSyncFileErr makes writePin's fsync of a temporary file fail with
+// fail(path) when that is not nil; the file is then never renamed into place.
+func SetSyncFileErr(fail func(path string) error) (restore func()) {
+	old := syncFileFn
+	syncFileFn = func(f *os.File) error {
+		if err := fail(f.Name()); err != nil {
+			return err
+		}
+		return old(f)
+	}
+	return func() { syncFileFn = old }
 }
 
 // ArmEntry arms e under the lock file's flock, as writeLockMarker does.
