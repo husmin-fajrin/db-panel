@@ -310,12 +310,16 @@ func TestLockPreflightUnderNote(t *testing.T) {
 		r := newLGRig(t, nil)
 		preflightReads(t, r)
 		newLeftSeam(t, leftoverU())
+		// The -u was armed before its GRANT (Invariant A, ruling R284 §7),
+		// and MySQL was not started since: A4, not Rule A-boot.
+		armLeftover(t, r.dir)
 		db, _ := r.h.Open(ctx)
 		defer db.Close()
 		if err := r.d.LockPreflight(ctx, db, fix1Key); err != nil {
 			t.Errorf("preflight = %v, want nil", err)
 		}
 		wantNoteUUIDs(t, r.dir)
+		wantArmed(t, r.dir)
 	})
 	t.Run("lockForPromote's first check", func(t *testing.T) {
 		r := newLGRig(t, nil)
