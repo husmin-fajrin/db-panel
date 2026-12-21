@@ -36,12 +36,13 @@ func (x s3LockExec) ExecContext(ctx context.Context, q string, args ...any) (sql
 	return x.Execer.ExecContext(ctx, q, args...)
 }
 
-// TestLateLockWritesLandsAfterS3KillReal (spec 6.10 S3, 6.4 "Tanda -u tanpa
-// berkas kunci", I2; real mysqld): lockForPromote on a writable master with a
-// waiter queued ahead of its LockWrites behind a backup lock, the driver's
-// admin session gone, and the client giving up. The command is refused. When
-// the blocker finishes the late LockWrites lands: M reads 1 1, the marker is
-// the -u marker and no lock file stands.
+// TestLateLockWritesLandsAfterS3KillReal (spec 6.10 S3, R277; real mysqld):
+// lockForPromote on a writable master with a waiter queued ahead of its
+// LockWrites behind a backup lock, the driver's admin session gone, and the
+// client giving up. The answer is the internal error "master mungkin sudah
+// dikunci, jadi kunci promosi dibiarkan berdiri" and the lock file stands.
+// When the blocker finishes the late LockWrites lands under that lock: M
+// reads 1 1, the marker is the -u marker, the lock file is there.
 func TestLateLockWritesLandsAfterS3KillReal(t *testing.T) {
 	m := newLockedMaster(t)
 	cm := &cmRig{inst: m.master, admin: rootDB(t, m.master)}
@@ -108,16 +109,16 @@ func TestLateLockWritesLandsAfterS3KillReal(t *testing.T) {
 	if lerr != nil {
 		t.Fatalf("lock file: %v", lerr)
 	}
-	// The brief (spec 13, I2): the command is refused with P416 and no lock
-	// file stands, so that the guard and every opening path meet a -u marker
-	// without a lock file (P418a). What the product does: an unconfirmed
-	// first lock statement is not a refusal, the lock file is kept ("master
-	// mungkin sudah dikunci", promote_lock.go firstLockFailed), so the late
-	// LockWrites lands under a standing lock.
-	refused := strings.HasPrefix(resp.Error.Message, "master ini tidak dikunci dan tetap bisa ditulis; promote dibatalkan: ")
-	if refused && !standing {
-		return
+	// R277: an unconfirmed first lock statement is not a refusal. The answer
+	// is the internal error that says the master may be locked already, the
+	// lock file is kept (promote_lock.go firstLockFailed), and the late
+	// LockWrites lands under that standing lock, so no "-u marker without a
+	// lock file" comes of this path.
+	const wantTail = "master mungkin sudah dikunci, jadi kunci promosi dibiarkan berdiri"
+	if resp.Error.Code != "internal" || !strings.HasSuffix(resp.Error.Message, wantTail) {
+		t.Errorf("answer = code %q, %q; want code internal and a text ending %q", resp.Error.Code, resp.Error.Message, wantTail)
 	}
-	t.Skipf("FINDING: the S3 case does not reach the state of spec 13 (I2): refused with P416 = %v (code %s, %q), lock file standing = %v (%+v)",
-		refused, resp.Error.Code, resp.Error.Message, standing, lock)
+	if !standing {
+		t.Errorf("no lock file stands after the late LockWrites; want the lock file kept (%+v)", lock)
+	}
 }
