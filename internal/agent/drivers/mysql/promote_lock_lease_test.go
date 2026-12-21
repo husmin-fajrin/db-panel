@@ -183,7 +183,12 @@ func leftoverUMarker(t *testing.T, m *lockedMaster, mdb *sql.DB) {
 		}
 	})
 	// The leftover is granted by hand, as an opened master whose dbp-nobody
-	// failed would have left it (the agent writes the same form).
+	// failed would have left it (the agent writes the same form), armed
+	// first as the agent arms it (ruling R284 invariant A).
+	pins, _ := mysql.LoadPins(m.dir)
+	if err := pins.ArmEntry(mysql.ArmedEntry{Nonce: "0a1b2c3d4e5f6071", UUID: strings.Repeat("ab", 16), At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
 	name := mysql.LockMarkerNameU(strings.Repeat("ab", 16), "0a1b2c3d4e5f6071", boot)
 	ctx := context.Background()
 	conn, err := mdb.Conn(ctx)

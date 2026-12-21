@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 )
@@ -50,6 +51,9 @@ func TestLockPathsWriteNobodyFirstCLILockMaster(t *testing.T) {
 	})
 	t.Run("nobody written: the lock is taken as before", func(t *testing.T) {
 		r := newMarkerRig(t, markerRigOpts{marker: rigLeftoverU, role: "master"})
+		// The agent arms the -u marker's nonce before its GRANT (ruling R284
+		// invariant A): armed now, MySQL not started since.
+		putArmedCLI(t, r.dir, fmt.Sprintf("0123456789abcdef 99999999888877776666555555555555 %d", time.Now().Unix()))
 		code, out, errOut := runMain("lock-master", "--dir", r.dir)
 		if code != 0 || !strings.Contains(out, "dikunci (super_read_only") || errOut != "" {
 			t.Fatalf("lock-master = %d, %q, %q; want 0", code, out, errOut)

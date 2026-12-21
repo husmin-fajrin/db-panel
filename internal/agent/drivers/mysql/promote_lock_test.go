@@ -926,6 +926,18 @@ func TestLockForPromoteRecordsCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	execAll(t, mdb, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
+	// Each rig is the same server's agent: the armed record of the lock
+	// before goes with it (ruling R284 invariant A), else its -u reads as
+	// armed by no one and is noted.
+	copyArmed := func(from, to string) {
+		t.Helper()
+		if b, err := os.ReadFile(filepath.Join(from, mysql.ArmedMarkerFile)); err == nil {
+			if err := os.WriteFile(filepath.Join(to, mysql.ArmedMarkerFile), b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	copyArmed(dir, dir2)
 	decode[proto.LockForPromoteResult](t, r2.dispatch("mysql.lockForPromote", p))
 	if ok, err := mysql.ReplicaSeen(r2.d.SeenPath, host); !ok || err != nil {
 		t.Errorf("ReplicaSeen(%q) after the lock = %v, %v; want true", host, ok, err)
@@ -945,6 +957,7 @@ func TestLockForPromoteRecordsCandidate(t *testing.T) {
 	// The command's context ends while the other replicas are read: the
 	// lock is refused and no lock file is left.
 	dir4 := pinDir(t, "master", "")
+	copyArmed(dir2, dir4)
 	r4 := newPinRig(t, master.Host(), dir4)
 	r4.d.SeenPath = filepath.Join(seenDir, "replicas-seen")
 	cctx, ccancel := context.WithCancel(context.Background())
@@ -968,6 +981,12 @@ func TestLockForPromoteRecordsCandidate(t *testing.T) {
 	// before the replicas are recorded: the address it was matched at is
 	// recorded all the same.
 	dir3 := pinDir(t, "master", "")
+	// The lock before ended as an opening ends it: dbp-nobody replaces its
+	// -u, so no armed entry goes with this rig.
+	if err := r2.d.RealMarkPromote(context.Background(), mdb, "dbp-nobody"); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, mdb, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF")
 	r3 := newPinRig(t, master.Host(), dir3)
 	r3.d.SeenPath = filepath.Join(t.TempDir(), "replicas-seen")
 	rdb := rootDB(t, replica)
