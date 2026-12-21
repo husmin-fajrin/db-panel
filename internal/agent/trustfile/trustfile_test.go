@@ -95,3 +95,28 @@ func mustWrite(t *testing.T, p string, mode os.FileMode) {
 		t.Fatal(err)
 	}
 }
+
+func TestTrustfileCheckDir(t *testing.T) {
+	dir := t.TempDir()
+	d := filepath.Join(dir, "d")
+	if err := os.Mkdir(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Lstat(d)
+	if err := trustfile.CheckDir(d, fi); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(d, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ = os.Lstat(d)
+	if err := trustfile.CheckDir(d, fi); err == nil {
+		t.Fatal("group-writable directory trusted")
+	}
+	f := filepath.Join(dir, "f")
+	mustWrite(t, f, 0o600)
+	fi, _ = os.Lstat(f)
+	if err := trustfile.CheckDir(f, fi); err == nil {
+		t.Fatal("file trusted as directory")
+	}
+}

@@ -60,10 +60,12 @@ func WriteStaged(dir string, files map[string][]byte, cfg Config) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("buat direktori %s: %w", dir, err)
 	}
-	sd := filepath.Join(dir, stagingDirName)
-	if err := removeStaging(sd); err != nil {
-		return fmt.Errorf("tulis %s: %w", FileName, err)
+	// An earlier staging is finished or discarded first, never overwritten:
+	// a committed one (DONE) must not be lost half-moved.
+	if _, err := SettleStaged(dir); err != nil {
+		return err
 	}
+	sd := filepath.Join(dir, stagingDirName)
 	if err := os.Mkdir(sd, 0o700); err != nil {
 		return fmt.Errorf("tulis %s: %w", FileName, err)
 	}
@@ -185,7 +187,7 @@ func SettleStaged(dir string) (settled bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("baca %s: %w", sd, err)
 	}
-	if !fi.IsDir() {
+	if err := trustfile.CheckDir(sd, fi); err != nil {
 		return false, discard(sd)
 	}
 	entries, err := os.ReadDir(sd)
@@ -230,7 +232,24 @@ func SettleStaged(dir string) (settled bool, err error) {
 	return true, nil
 }
 
+// discard removes the staging directory. DONE goes first and the directory
+// is fsynced, so a crash part-way can never leave DONE with a subset of the
+// files for the next settle to finish.
 func discard(sd string) error {
+	if err := hook("discard:done"); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(sd); err == nil && fi.IsDir() {
+		if err := os.Remove(filepath.Join(sd, stagingDoneName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("hapus %s: %w", sd, err)
+		}
+		if err := syncDir(sd); err != nil {
+			return fmt.Errorf("hapus %s: %w", sd, err)
+		}
+	}
+	if err := hook("discard:rest"); err != nil {
+		return err
+	}
 	if err := removeStaging(sd); err != nil {
 		return err
 	}

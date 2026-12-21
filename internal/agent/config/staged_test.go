@@ -218,6 +218,26 @@ func TestSettleStagedUntrustedDiscarded(t *testing.T) {
 			}
 			t.Cleanup(func() { trustfile.OwnerUID = old })
 		},
+		"staging dir group writable": func(t *testing.T, sd string) {
+			if err := os.Chmod(sd, 0o770); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"staging dir other writable": func(t *testing.T, sd string) {
+			if err := os.Chmod(sd, 0o707); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"staging dir foreign owner": func(t *testing.T, sd string) {
+			old := trustfile.OwnerUID
+			trustfile.OwnerUID = func(fi os.FileInfo) (int, bool) {
+				if fi.Name() == stagingDirName {
+					return os.Geteuid() + 4242, true
+				}
+				return old(fi)
+			}
+			t.Cleanup(func() { trustfile.OwnerUID = old })
+		},
 		"unknown entry": func(t *testing.T, sd string) {
 			if err := os.WriteFile(filepath.Join(sd, "leftover-candidate"), []byte("x"), 0o600); err != nil {
 				t.Fatal(err)
@@ -387,5 +407,105 @@ func TestWriteStagedRejectsBadNames(t *testing.T) {
 		if err == nil {
 			t.Errorf("name %q accepted", n)
 		}
+	}
+}
+
+// TestWriteStagedSettlesCommittedStagingFirst: pairing A crashes inside its
+// renames (after DONE); pairing B then fails before its own DONE. The set
+// ends whole, as A's, never mixed.
+func TestWriteStagedSettlesCommittedStagingFirst(t *testing.T) {
+	dir := t.TempDir()
+	oldSet(t, dir)
+	stageHook = func(p string) error {
+		if p == "rename:ca.crt" {
+			return errCrash
+		}
+		return nil
+	}
+	defer func() { stageHook = nil }()
+	if err := WriteStaged(dir, newFiles(), newCfg); !errors.Is(err, errCrash) {
+		t.Fatalf("A: %v", err)
+	}
+	stageHook = func(p string) error {
+		if p == "write:agent.crt" {
+			return errCrash
+		}
+		return nil
+	}
+	other := map[string][]byte{"agent.key": []byte("b-key"), "agent.crt": []byte("b-crt"), "ca.crt": []byte("b-ca")}
+	if err := WriteStaged(dir, other, Config{PanelAddr: "b:3", ServerID: 3}); !errors.Is(err, errCrash) {
+		t.Fatalf("B: %v", err)
+	}
+	stageHook = nil
+	if _, err := SettleStaged(dir); err != nil {
+		t.Fatal(err)
+	}
+	if g := generation(t, dir); g != "new" {
+		t.Fatalf("generation %s: %v", g, setOf(t, dir))
+	}
+}
+
+// TestWriteStagedSettleErrorWritesNothing: when the earlier staging cannot be
+// settled, WriteStaged fails with that error and writes nothing.
+func TestWriteStagedSettleErrorWritesNothing(t *testing.T) {
+	dir := t.TempDir()
+	oldSet(t, dir)
+	sd := stage(t, dir)
+	os.WriteFile(filepath.Join(sd, "junk"), []byte("x"), 0o600) // forces a discard
+	stageHook = func(p string) error {
+		if strings.HasPrefix(p, "discard:") {
+			return errCrash
+		}
+		return nil
+	}
+	defer func() { stageHook = nil }()
+	if err := WriteStaged(dir, newFiles(), newCfg); !errors.Is(err, errCrash) {
+		t.Fatalf("WriteStaged = %v", err)
+	}
+	if g := generation(t, dir); g != "old" {
+		t.Fatal(g)
+	}
+}
+
+// TestSettleStagedDiscardCrashNeverLeavesDoneWithSubset: a crash at any point
+// inside a discard leaves either the whole staging or no DONE.
+func TestSettleStagedDiscardCrashNeverLeavesDoneWithSubset(t *testing.T) {
+	for _, point := range []string{"discard:done", "discard:rest"} {
+		t.Run(point, func(t *testing.T) {
+			dir := t.TempDir()
+			oldSet(t, dir)
+			sd := stage(t, dir)
+			if err := os.Chmod(filepath.Join(sd, "ca.crt"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			stageHook = func(p string) error {
+				if p == point {
+					return errCrash
+				}
+				return nil
+			}
+			_, err := SettleStaged(dir)
+			stageHook = nil
+			if !errors.Is(err, errCrash) {
+				t.Fatalf("SettleStaged = %v", err)
+			}
+			es, _ := os.ReadDir(sd)
+			hasDone := false
+			for _, e := range es {
+				hasDone = hasDone || e.Name() == stagingDoneName
+			}
+			if hasDone && len(es) != 5 {
+				t.Fatalf("DONE with a subset of %d entries", len(es))
+			}
+			if g := generation(t, dir); g != "old" {
+				t.Fatal(g)
+			}
+			if settled, err := SettleStaged(dir); err != nil || settled {
+				t.Fatalf("second settle %v %v", settled, err)
+			}
+			if g := generation(t, dir); g != "old" {
+				t.Fatal(g)
+			}
+		})
 	}
 }
