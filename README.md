@@ -5869,7 +5869,7 @@ baris bertanda "Belum terpenuhi" (merah; tombolnya mati, kecuali baris
 **Cadangan (backup)** untuk folder di bawah direktori sistem) atau "Perlu
 perhatian" (kuning).
 
-1. Cari sub-bagian di bawah yang judulnya sama dengan nama baris itu.
+1. Cari sub-bagian di bawah yang judulnya sama dengan nama baris itu: [Versi agent](#versi-agent), [Pin master](#pin-master), [Jam (clock)](#jam-clock), [Pemeriksaan sertifikat TLS](#pemeriksaan-sertifikat-tls), [Ruang disk](#ruang-disk), [Akun panel](#akun-panel), [performance_schema](#performance_schema), [Cadangan (backup)](#cadangan-backup), [Persetujuan di server](#persetujuan-di-server), [Port MySQL master](#port-mysql-master), [Log audit](#log-audit), [Cadangan panel.key](#cadangan-panelkey), [Bekas replika](#bekas-replika).
 2. Kerjakan perbaikannya.
 3. Muat ulang layar tindakan. Baris itu harus bertanda "Terpenuhi".
 
@@ -5901,9 +5901,11 @@ muncul di log pekerjaan, di halaman server, atau di terminal server saat root me
 `sudo dbpanel agent …`. Cari judul yang mirip dengan tulisan di layar (Ctrl+F membantu). Tiap judul
 berisi, berurutan: **Yang harus dilakukan**, **Artinya**, dan teks lengkap dari layar yang dilipat
 (klik **Teks lengkap di layar**; bagian dalam `<…>` diganti nilai sebenarnya). Perintah
-`sudo dbpanel agent …` dan SQL root dijalankan di server yang disebut, bukan di panel. Kata yang
-belum dikenal ada di [Istilah](#istilah). Untuk baris **Prasyarat** sendiri, pakai sub-bagian yang
-judulnya sama dengan nama baris, sesudah daftar pesan ini (mulai dari "Versi agent").
+`sudo dbpanel agent …` dan SQL root dijalankan di server yang disebut di langkahnya, bukan di
+panel. Di langkah-langkah, **server ini** ialah server yang menampilkan pesan itu, dan **server
+kandidat** ialah server dengan server_uuid yang disebut pesan. Kata yang belum dikenal ada di
+[Istilah](#istilah). Untuk baris **Prasyarat** sendiri, pakai sub-bagian yang judulnya sama dengan
+nama baris, sesudah daftar pesan ini (mulai dari [Versi agent](#versi-agent)).
 
 **Daftar pesan**
 
@@ -5922,7 +5924,7 @@ judulnya sama dengan nama baris, sesudah daftar pesan ini (mulai dari "Versi age
   - [MySQL sudah dinyalakan ulang, tetapi keadaan baca-sajanya tidak bisa dibaca](#mysql-sudah-dinyalakan-ulang-tetapi-keadaan-baca-sajanya-tidak-bisa-dibaca)
 - [Saat promote terencana ditolak atau dibatalkan](#saat-promote-terencana-ditolak-atau-dibatalkan)
   - [Kunci sewa promote tidak bisa diambil di MySQL server ini](#kunci-sewa-promote-tidak-bisa-diambil-di-mysql-server-ini)
-  - [Tanda klaim promote dipegang sambungan id … padahal belum ada promote](#tanda-klaim-promote-dipegang-sambungan-id--padahal-belum-ada-promote)
+  - [Promote ditolak: tanda klaim promote dipegang sambungan id …, padahal belum ada promote](#promote-ditolak-tanda-klaim-promote-dipegang-sambungan-id--padahal-belum-ada-promote)
   - [persisted_globals_load di MySQL server ini OFF](#persisted_globals_load-di-mysql-server-ini-off)
   - [Tanda kunci promote di MySQL server ini tidak bisa ditulis](#tanda-kunci-promote-di-mysql-server-ini-tidak-bisa-ditulis)
   - [Replika menjawab di port MySQL tetapi menolak dibaca](#replika-menjawab-di-port-mysql-tetapi-menolak-dibaca)
@@ -5934,7 +5936,7 @@ judulnya sama dengan nama baris, sesudah daftar pesan ini (mulai dari "Versi age
 - [Master tetap terkunci](#master-tetap-terkunci)
   - [Master ini tidak lagi memegang kunci sewa promote](#master-ini-tidak-lagi-memegang-kunci-sewa-promote)
   - [Kunci promote dipasang agent versi lama](#kunci-promote-dipasang-agent-versi-lama)
-  - [Tanda klaim promote dipegang sambungan id …: kandidat sedang membuka tulis](#tanda-klaim-promote-dipegang-sambungan-id--kandidat-sedang-membuka-tulis)
+  - [Master terkunci: tanda klaim promote dipegang sambungan id …, kandidat sedang membuka tulis](#master-terkunci-tanda-klaim-promote-dipegang-sambungan-id--kandidat-sedang-membuka-tulis)
   - [Master lama tetap terkunci dan aman](#master-lama-tetap-terkunci-dan-aman)
   - [Kunci promote tidak dibuka: berkas kunci tidak bisa ditulis](#kunci-promote-tidak-dibuka-berkas-kunci-tidak-bisa-ditulis)
   - [Catatan kandidat promote yang tertinggal](#catatan-kandidat-promote-yang-tertinggal)
@@ -5974,7 +5976,7 @@ judulnya sama dengan nama baris, sesudah daftar pesan ini (mulai dari "Versi age
 1. Bila master lama masih dipakai aplikasi: jangan jadikan server ini master. Dua server yang sama-sama ditulis menyimpan data yang berbeda.
 2. Bila server ini memang akan menjadi master (master lama tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri): jalankan di server ini `sudo dbpanel agent set-role master`, lalu ulangi langkah itu dari panel.
 
-**Artinya.** Datanya salinan master lain, jadi agent tidak menjadikannya master dan tidak membukanya untuk ditulis sampai root di server itu setuju. Persetujuannya satu perintah, `set-role master`: ia menyebut akibatnya, lalu bertanya; hanya jawaban `ya` yang melanjutkan, jawaban lain membatalkan.
+**Artinya.** Datanya salinan master lain, jadi agent tidak menjadikannya master dan tidak membukanya untuk ditulis sampai root di server ini setuju. Persetujuannya satu perintah, `set-role master`: ia menyebut akibatnya, lalu bertanya; hanya jawaban `ya` yang melanjutkan, jawaban lain membatalkan.
 
 <details>
 <summary>Teks lengkap di layar</summary>
@@ -6001,9 +6003,9 @@ bawah, sebabnya bisa juga: "kunci promote yang diklaim kandidat dengan server_uu
 
 **Yang harus dilakukan**
 
-1. Periksa dulu apakah server dengan server_uuid yang disebut bisa ditulis ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)).
-2. Bila server itu bisa ditulis: jangan jadikan server ini master; Anda akan punya dua master.
-3. Bila server itu tidak bisa ditulis dan server ini memang akan menjadi master lagi: jalankan di server ini `sudo dbpanel agent set-role master` (perintah itu menyebut pemeriksaannya), lalu ulangi langkah itu dari panel.
+1. Periksa dulu apakah server kandidat (server dengan server_uuid yang disebut) bisa ditulis ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)).
+2. Bila server kandidat bisa ditulis: jangan jadikan server ini master; Anda akan punya dua master.
+3. Bila server kandidat tidak bisa ditulis dan server ini memang akan menjadi master lagi: jalankan di server ini `sudo dbpanel agent set-role master` (perintah itu menyebut pemeriksaannya), lalu ulangi langkah itu dari panel.
 
 **Artinya.** Server ini dulu master yang kunci promotenya diklaim sebuah kandidat, lalu root melepas kunci itu. Kandidat itu mungkin sudah menjadi master.
 
@@ -6088,8 +6090,8 @@ menghapus pengaturan replikasi ditolak.
 
 **Yang harus dilakukan**
 
-1. Kerjakan jalan keluar di akhir teks itu. Untuk bekas replika dan bekas master yang kuncinya diklaim kandidat: periksa dulu seperti di teks itu, lalu jalankan di server ini `sudo dbpanel agent set-role master` dan ulangi langkah itu dari panel.
-2. Bila yang tertulis "agent tidak bisa memastikan server ini bukan bekas replika" dan itu hanya gangguan sesaat: ulangi langkah itu dari panel.
+1. Kerjakan jalan keluar di akhir teks itu. Untuk bekas replika dan bekas master yang kuncinya diklaim kandidat: periksa dulu seperti di teks itu (untuk bekas master: [Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)), lalu jalankan di server ini `sudo dbpanel agent set-role master` dan ulangi langkah itu dari panel.
+2. Bila yang tertulis "agent tidak bisa memastikan server ini bukan bekas replika" dan itu hanya gangguan sesaat: ulangi langkah itu dari panel. Bila server ini memang akan menjadi master: jalankan di server ini `sudo dbpanel agent set-role master`, lalu ulangi langkah itu dari panel.
 
 **Artinya.** Konfigurasi master sudah ditulis, tetapi sesudah itu agent menemukan bukti bekas replika (atau tidak bisa membacanya), jadi peran master tidak dipin. Teks menyebut juga keadaan MySQL saat itu (bisa ditulis atau baca-saja).
 
@@ -6143,10 +6145,10 @@ yang disebut, lalu ulangi langkah itu dari panel.
 
 1. Kerjakan jalan keluar di akhir teks itu, lalu ulangi langkah itu dari panel.
 2. Bila sebabnya "penguncian gagal" dan ini berulang: kunci server ini sebagai root MySQL di server ini: `SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;`
-3. Bila sebabnya "persisted_globals_load OFF": hapus `persisted_globals_load=OFF` dari konfigurasi MySQL di server itu, restart MySQL, lalu ulangi langkah itu.
+3. Bila sebabnya "persisted_globals_load OFF": hapus `persisted_globals_load=OFF` dari konfigurasi MySQL di server ini, restart MySQL, lalu ulangi langkah itu.
 4. Bila sebabnya "pekerjaan atau perintah lain sedang membuka kunci baca-saja": tunggu sampai pekerjaan atau perintah itu selesai, lalu ulangi.
 
-**Artinya.** Tidak ada data yang dimuat. Sebelum agent memuat data dari server lain, memulai replikasi, atau mengubah cara MySQL menyala di server yang berperan replika, dikarantina atau bekas replika, ia memastikan MySQL baca-saja penuh sekarang dan sesudah dinyalakan ulang. Agent mengunci sendiri bila perlu; ia menolak hanya bila tidak bisa memastikannya. Panel tidak punya tombol untuk menyalakan ulang MySQL.
+**Artinya.** Tidak ada data yang dimuat. Sebelum agent memuat data dari server lain, memulai replikasi, atau mengubah cara MySQL menyala di server yang berperan replika, dikarantina atau bekas replika, ia memastikan MySQL baca-saja penuh sekarang dan sesudah dinyalakan ulang. Agent mengunci sendiri bila perlu; ia menolak hanya bila tidak bisa memastikannya. Panel tidak punya tombol untuk menyalakan ulang MySQL kapan saja: ia menyalakan ulang hanya di Siapkan master (persetujuan **Restart MySQL di master sekarang**) dan di Buat replika, tepat sesudah konfigurasi diterapkan.
 
 <details>
 <summary>Teks lengkap di layar</summary>
@@ -6157,8 +6159,9 @@ yang disebut, lalu ulangi langkah itu dari panel.
 berperan replika, dikarantina, atau bekas replika mengubah cara MySQL menyala (`mysql.resetReplica`,
 `mysql.releaseRole`, `mysql.restart`), agent memastikan MySQL baca-saja penuh sekarang dan sesudah
 dinyalakan ulang. Agent mengunci sendiri bila perlu; ia menolak hanya bila tidak bisa memastikannya.
-Panel tidak punya tombol untuk menyalakan ulang MySQL; `mysql.restart` hanya dikirim panel tepat
-sesudah konfigurasi diterapkan.
+Panel tidak punya tombol untuk menyalakan ulang MySQL kapan saja; `mysql.restart` hanya dikirim
+panel tepat sesudah konfigurasi diterapkan, oleh Siapkan master (persetujuan **Restart MySQL di
+master sekarang**) dan oleh Buat replika.
 
 Muat atau replikasi ditolak. Tertulis: "perintah `<nama perintah>` ditolak: server ini tidak bisa
 dipastikan baca-saja sebelum data dari server lain dimuat atau direplikasi ke sini (`<sebab>`). Data
@@ -6194,7 +6197,7 @@ pekerjaan atau perintah itu selesai, lalu ulangi langkah ini".
 
 ###### Server ini dikunci baca-saja penuh sebelum perintah (peringatan)
 
-**Yang harus dilakukan:** Tidak ada yang diperbaiki: ini peringatan pada perintah yang berhasil.
+**Yang harus dilakukan:** Perintahnya berhasil; peringatan ini sendiri tidak perlu diperbaiki. Bila alasan di ujungnya "karena server ini memegang catatan bahwa kandidat promote mungkin sudah membuka tulis": lihat [Catatan kandidat promote yang tertinggal](#catatan-kandidat-promote-yang-tertinggal). Bila alasannya "karena daftar tanda kunci promote di direktori agent tidak bisa dibaca": lihat [Daftar tanda kunci promote tidak bisa dibaca](#daftar-tanda-kunci-promote-tidak-bisa-dibaca).
 
 **Artinya.** Sebelum menjalankan perintah itu, agent mengunci server baca-saja penuh, juga bagi akun MySQL dengan hak SUPER. Alasannya tertulis di ujung peringatan.
 
@@ -6203,8 +6206,7 @@ pekerjaan atau perintah itu selesai, lalu ulangi langkah ini".
 
 Peringatan pada jawaban yang berhasil. Bila agent harus mengunci server lebih dulu, jawaban
 perintahnya membawa peringatan: "server ini dikunci baca-saja penuh sebelum `<nama perintah>`
-(sebelumnya read_only=`<read_only sebelumnya>`, super_read_only=`<super_read_only
-sebelumnya>``<tambahan>`). Akun MySQL dengan hak SUPER tidak lagi bisa menulis di server ini,
+(sebelumnya read_only=`<read_only sebelumnya>`, super_read_only=`<super_read_only sebelumnya><tambahan>`). Akun MySQL dengan hak SUPER tidak lagi bisa menulis di server ini,
 `<alasan>`" dengan tambahan "; juga sesudah MySQL dinyalakan ulang" bila nilai yang tersimpan ikut
 diubah. Bila hanya nilai tersimpan yang diubah (kedua bendera sudah ON): "nilai baca-saja yang
 tersimpan di server ini dikunci ON sebelum `<nama perintah>`, jadi server ini juga baca-saja sesudah
@@ -6252,7 +6254,7 @@ ada yang diubah; kerjakan jalan keluar yang tertulis, lalu ulangi langkah itu da
 **Yang harus dilakukan**
 
 1. Hapus pengaturan MySQL yang menimpanya (misalnya `read_only=OFF` di baris perintah mysqld atau di berkas konfigurasi yang dibaca sesudahnya), supaya server ini menyala baca-saja.
-2. Bila teksnya memuat "Penguncian ulang gagal": kunci server ini lebih dulu sebagai root MySQL di server itu: `SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;` lalu hapus pengaturan itu.
+2. Bila teksnya memuat "Penguncian ulang gagal": kunci server ini lebih dulu sebagai root MySQL di server ini: `SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;` lalu hapus pengaturan itu.
 
 **Artinya.** Nilai baca-saja sudah disimpan, tetapi ada pengaturan MySQL yang menimpanya sesudah MySQL dinyalakan ulang.
 
@@ -6273,9 +6275,9 @@ ulang gagal, kunci server itu dulu dengan SQL yang tertulis.
 
 ###### MySQL sudah dinyalakan ulang, tetapi keadaan baca-sajanya tidak bisa dibaca
 
-**Yang harus dilakukan:** Kunci server itu sebagai root MySQL di server itu: `SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;`
+**Yang harus dilakukan:** Kunci server ini sebagai root MySQL di server ini: `SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;`
 
-**Artinya.** MySQL sudah menyala, tetapi agent tidak bisa membaca apakah server itu baca-saja, jadi tidak bisa memastikannya.
+**Artinya.** MySQL sudah menyala, tetapi agent tidak bisa membaca apakah server ini baca-saja, jadi tidak bisa memastikannya.
 
 <details>
 <summary>Teks lengkap di layar</summary>
@@ -6307,11 +6309,13 @@ dikunci dan tetap bisa ditulis, promote dibatalkan. Tekan Promote lagi"
 
 </details>
 
-###### Tanda klaim promote dipegang sambungan id … padahal belum ada promote
+###### Promote ditolak: tanda klaim promote dipegang sambungan id …, padahal belum ada promote
+
+Dikenali dari "padahal belum ada promote yang berjalan". Master tetap bisa ditulis dan promote dibatalkan.
 
 **Yang harus dilakukan**
 
-1. Putuskan sambungan yang disebut: `KILL <id>;` sebagai root MySQL di master itu. Lalu tekan **Promote** lagi.
+1. Putuskan sambungan yang disebut: `KILL <id>;` sebagai root MySQL di server ini. Lalu tekan **Promote** lagi.
 2. Bila sambungan itu terus muncul lagi: blokir host sambungan itu di firewall server master, atau ganti sandi akun `dbpanel_repl` lalu arahkan ulang setiap replika dengan sandi baru. Keduanya bisa dikerjakan selagi master tidak terkunci.
 
 **Artinya.** Sebuah sambungan memegang tanda klaim di MySQL master padahal tidak ada promote yang berjalan. Biasanya itu bukan sambungan dbpanel; bisa juga agent kandidat dari promote lama yang macet. Master tetap bisa ditulis.
@@ -6334,7 +6338,7 @@ master tidak terkunci: blokir host sambungan itu di firewall server master, atau
 
 ###### persisted_globals_load di MySQL server ini OFF
 
-**Yang harus dilakukan:** Hapus `persisted_globals_load=OFF` dari konfigurasi MySQL di master itu, restart MySQL (bukan sewaktu cadangan berjalan di sana), lalu tekan **Promote** lagi.
+**Yang harus dilakukan:** Hapus `persisted_globals_load=OFF` dari konfigurasi MySQL di server ini, restart MySQL (bukan sewaktu cadangan berjalan di server ini), lalu tekan **Promote** lagi.
 
 **Artinya.** Dengan pengaturan itu kunci baca-saja tidak bertahan bila MySQL menyala ulang. Master tetap bisa ditulis dan promote dibatalkan.
 
@@ -6353,7 +6357,7 @@ cadangan berjalan di sana), lalu tekan **Promote** lagi.
 
 **Yang harus dilakukan**
 
-1. Bila teks menyebut kunci backup: tunggu sampai sambungan yang memegangnya selesai (biasanya cadangan), atau putuskan dengan `KILL <id>;` sebagai root MySQL di master itu. Cadangan yang diputus tidak sah.
+1. Bila teks menyebut kunci backup: tunggu sampai sambungan yang memegangnya selesai (biasanya cadangan), atau putuskan dengan `KILL <id>;` sebagai root MySQL di server ini. Cadangan yang diputus tidak sah.
 2. Bila tidak: perbaiki sebab yang disebut. Lalu tekan **Promote** lagi.
 
 **Artinya.** Agent tidak bisa menulis tanda kunci promote di MySQL master, jadi master tidak dikunci dan tetap bisa ditulis.
@@ -6374,9 +6378,9 @@ tidak sah. Lalu tekan **Promote** lagi.
 
 **Yang harus dilakukan**
 
-1. Bila server itu masih dipakai: perbaiki login `dbpanel_repl` ke sana (sandi, atau sertifikat TLS yang berlaku untuk alamatnya), lalu tekan **Promote** lagi.
-2. Bila server itu tidak lagi dipakai: jalankan di master `sudo dbpanel agent forget-replica <host replika>` (host persis seperti yang tertulis di teks), lalu tekan **Promote** lagi.
-3. Bila teksnya "masih tersambung ke master ini dan membaca binary log-nya": `forget-replica` saja tidak menolong. Hentikan dulu replikasinya (**Lepas replika** di panel, atau `STOP REPLICA; RESET REPLICA ALL;` sebagai root MySQL di server itu), lalu jalankan `forget-replica` di master, lalu tekan **Promote** lagi. Bila replika itu baru dilepas dari panel, tunggu satu menit.
+1. Bila replika itu masih dipakai: perbaiki login `dbpanel_repl` ke sana (sandi, atau sertifikat TLS yang berlaku untuk alamatnya), lalu tekan **Promote** lagi.
+2. Bila replika itu tidak lagi dipakai dan teksnya bukan "masih tersambung ke master ini": jalankan di server ini `sudo dbpanel agent forget-replica <host replika>` (host persis seperti yang tertulis di teks), lalu tekan **Promote** lagi.
+3. Bila teksnya "masih tersambung ke master ini dan membaca binary log-nya" dan replika itu tidak lagi dipakai: `forget-replica` saja tidak menolong. Hentikan dulu replikasinya (**Lepas replika** di panel, atau `STOP REPLICA; RESET REPLICA ALL;` sebagai root MySQL di replika itu), lalu jalankan `forget-replica` di server ini, lalu tekan **Promote** lagi. Bila replika itu baru dilepas dari panel, tunggu satu menit.
 
 **Artinya.** Agent master tidak bisa memastikan replika itu tidak dibuka saat promote, jadi master tidak dikunci dan promote dibatalkan. Hanya replika yang tidak menjawab sama sekali yang dilewati.
 
@@ -6408,7 +6412,7 @@ itu tidak lagi dipakai.
 
 **Yang harus dilakukan**
 
-1. Bila daftar tanda kunci promote tidak bisa ditulis: perbaiki direktori agent (ruang disk, pemilik root, izin tulis), lalu ulangi langkah itu. Bila daftar itu sendiri rusak: jalankan di server ini `sudo dbpanel agent unlock-master`.
+1. Bila daftar tanda kunci promote tidak bisa ditulis: perbaiki direktori agent (ruang disk, pemilik root, izin tulis), lalu ulangi langkah itu. Bila daftar itu sendiri rusak: jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 2. Bila daftar sudah penuh (100): jalankan di server ini `sudo dbpanel agent unlock-master`; ia bertanya dulu, lalu mengosongkan daftar. Sesudah itu ulangi langkah itu ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
 **Artinya.** Agent tidak bisa mencatat kandidat di daftar tanda kunci promote, jadi master tidak dikunci dan tetap bisa ditulis.
@@ -6434,7 +6438,7 @@ daftar itu.
 
 **Yang harus dilakukan**
 
-1. Putuskan sambungan yang disebut (`KILL <id>;` sebagai root MySQL di master lama) hanya bila sambungan itu kandidat lama yang servernya sudah dipastikan mati atau agentnya dihentikan.
+1. Putuskan sambungan yang disebut (`KILL <id>;` sebagai root MySQL di master lama) hanya bila sambungan itu kandidat lama yang servernya sudah dipastikan mati atau agentnya dihentikan ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)).
 2. Tanpa id sambungan, atau bila master lama tetap terkunci: jalankan di master lama `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
 **Artinya.** Promote dibatalkan sebelum tulis dibuka di kandidat. Kalimat utamanya tidak menyebut siapa yang gagal; sebabnya tertulis di dalam kurung.
@@ -6468,7 +6472,7 @@ master lama tetap terkunci, jalankan di master lama `sudo dbpanel agent unlock-m
 **Yang harus dilakukan**
 
 1. Sebelum klaim: jalankan promote terencana ke replika lain dari halaman masternya.
-2. Sesudah klaim (master lama sudah diklaim dan tetap terkunci): untuk membatalkan promote, jalankan di master lama `sudo dbpanel agent unlock-master`.
+2. Sesudah klaim (master lama sudah diklaim dan tetap terkunci): untuk membatalkan promote, jalankan di master lama `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
 **Artinya.** Server kandidat tidak bisa memakai kunci promote baru karena daftar kunci yang sudah dipakai penuh. Tulis tidak dibuka di server itu.
 
@@ -6490,7 +6494,7 @@ unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertan
 **Yang harus dilakukan**
 
 1. Perbarui agent di master lama itu: **Pasang ulang agent** di halaman servernya.
-2. Bila sesudah itu master lama tetap terkunci: jalankan di master lama `sudo dbpanel agent unlock-master` (perintah itu bertanya dulu).
+2. Bila sesudah itu master lama tetap terkunci: jalankan di master lama `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 3. Lalu jalankan promote terencana lagi.
 
 **Artinya.** Agent di master lama belum diperbarui ke versi dengan klaim kandidat. Promote ditolak dan tidak ada yang diubah di server kandidat.
@@ -6511,9 +6515,9 @@ promote terencana lagi"
 
 **Yang harus dilakukan**
 
-1. Bila kandidat menerimanya: tekan **Ulangi dari tahap ini** di halaman pekerjaan promote untuk menuntaskan promote.
-2. Untuk membatalkan promote: jalankan di master lama `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
-3. Bila teksnya "menyala ulang dengan kunci start karantina": **Ulangi dari tahap ini** tidak bisa menuntaskannya dan kunci master lama jangan dibuka dengan tangan karena pembatalan ini. Bila master lama itu dikarantina: bangun ulang dari halaman servernya, lalu jalankan promote terencana baru. Bila master itu memang masih master: jalankan di master lama `sudo dbpanel agent unlock-master`.
+1. Bila teksnya "menyala ulang dengan kunci start karantina": **Ulangi dari tahap ini** tidak bisa menuntaskan promote, dan kunci master lama jangan dibuka dengan tangan karena pembatalan ini. Bila master lama itu dikarantina: bangun ulang dari halaman servernya, lalu jalankan promote terencana baru. Bila master itu memang masih master: jalankan di master lama `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
+2. Bila teksnya bukan itu, untuk menuntaskan promote: tekan **Ulangi dari tahap ini** di halaman pekerjaan promote, bila kandidat menerimanya.
+3. Bila teksnya bukan itu, untuk membatalkan promote: jalankan di master lama `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
 **Artinya.** Master lama sudah diklaim dan tetap terkunci; panel tidak bisa membuka kuncinya. Teks yang berbeda-beda di bawah ini (kekurangan transaksi, daftar kunci tidak terbaca, dan seterusnya) berakhir dengan jalan keluar yang sama.
 
@@ -6590,7 +6594,7 @@ sendiri dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemer
 **Yang harus dilakukan**
 
 1. Untuk menuntaskan promote: tekan **Ulangi dari tahap ini** di halaman pekerjaan promote itu (juga sesudah batas waktu kunci lewat, selama kandidat menerimanya).
-2. Bila kandidat menolak, atau untuk membatalkan promote: jalankan di master itu `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
+2. Bila kandidat menolak, atau untuk membatalkan promote: jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
 **Artinya.** Kunci sewa promote sudah terlepas, jadi kandidat mungkin sudah membuka tulis. Master tetap terkunci (tidak bisa ditulis) dan tidak lagi membuka dirinya sendiri.
 
@@ -6612,7 +6616,7 @@ pada `<waktu>`". Bila pemegangnya tidak diketahui, id sambungan tertulis "yang t
 
 ###### Kunci promote dipasang agent versi lama
 
-**Yang harus dilakukan:** Jalankan di master itu `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
+**Yang harus dilakukan:** Jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
 **Artinya.** Master tidak bisa memastikan kandidat belum diberi izin membuka tulis, jadi tetap terkunci dan tidak membuka dirinya sendiri.
 
@@ -6627,15 +6631,17 @@ agent versi lama.
 
 </details>
 
-###### Tanda klaim promote dipegang sambungan id …: kandidat sedang membuka tulis
+###### Master terkunci: tanda klaim promote dipegang sambungan id …, kandidat sedang membuka tulis
+
+Dikenali dari "kandidat promote sedang membuka tulis, atau sambungan lain memakai nama itu" (bentuk pertama) atau dari "tanda klaim promote di MySQL server ini tidak bisa dibaca" (bentuk kedua). Master terkunci pada keduanya.
 
 **Yang harus dilakukan**
 
-1. Untuk menuntaskan promote: tekan **Ulangi dari tahap ini** di halaman pekerjaan promote itu.
-2. Bila kandidat menolak, atau untuk membatalkan promote: jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
-3. Bentuk "tanda klaim promote … tidak bisa dibaca": bila ini berulang, jalankan `sudo dbpanel agent unlock-master`.
+1. Bentuk pertama, untuk menuntaskan promote: tekan **Ulangi dari tahap ini** di halaman pekerjaan promote itu.
+2. Bentuk pertama, bila kandidat menolak, atau untuk membatalkan promote: jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
+3. Bentuk kedua, bila ini berulang: jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
-**Artinya.** Kandidat promote sedang membuka tulis, atau sambungan lain memakai nama itu. Master melepas kunci sewanya, tetap terkunci, dan tidak membuka dirinya sendiri lagi.
+**Artinya.** Bentuk pertama: kandidat promote sedang membuka tulis, atau sambungan lain memakai nama itu; master melepas kunci sewanya, tetap terkunci, dan tidak membuka dirinya sendiri lagi. Bentuk kedua: tanda klaim tidak bisa dibaca; master tetap terkunci dan tidak dibuka kali ini.
 
 <details>
 <summary>Teks lengkap di layar</summary>
@@ -6690,8 +6696,8 @@ Sebab di dalam kurung sama dengan sebab di atas.
 
 **Yang harus dilakukan**
 
-1. Kosongkan disk atau perbaiki sistem berkas `/etc/dbpanel` di master itu, lalu ulangi langkah itu.
-2. Bila teksnya "master ini sekarang bisa ditulis" dan master masih bisa ditulis sesudah satu menit: kunci sebagai root MySQL di server itu: `SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;`
+1. Kosongkan disk atau perbaiki sistem berkas `/etc/dbpanel` di server ini, lalu ulangi langkah itu.
+2. Bila teksnya "master ini sekarang bisa ditulis" dan master masih bisa ditulis sesudah satu menit: kunci sebagai root MySQL di server ini: `SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;`
 
 **Artinya.** Berkas kunci tidak bisa ditulis atau diubah, jadi master tidak dibuka dengan aman. Dua teks pertama: master terkunci seperti sebelumnya. Teks ketiga: kunci juga tidak bisa dipasang lagi, jadi master sekarang bisa ditulis; selama agent berjalan ia mengunci lagi dalam beberapa detik.
 
@@ -6719,10 +6725,11 @@ masih bisa ditulis sesudah satu menit, kunci sebagai root MySQL di server ini: S
 
 **Yang harus dilakukan**
 
-1. Periksa dulu seperti di teks itu ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)). Bila server dengan server_uuid yang disebut bisa ditulis, server itu kini master: jangan buka server ini dan jangan promote server lain dari master ini.
-2. Bila Anda sudah memastikan server itu tidak bisa ditulis: jalankan di server itu `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)), juga bila server itu bukan master, lalu ulangi langkah yang ditolak.
+1. Periksa dulu apakah server kandidat (server dengan server_uuid yang disebut) bisa ditulis ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)). Bila bisa, server kandidat itu kini master: jangan buka server ini dan jangan promote server lain dari master ini.
+2. Bila Anda sudah memastikan server kandidat tidak bisa ditulis: jalankan `sudo dbpanel agent unlock-master` di server yang menampilkan pesan ini (yang memegang catatan), bukan di server kandidat ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)). Jalankan juga bila server ini bukan master.
+3. Lalu, bila teksnya meminta "ulangi langkah ini", ulangi langkah yang ditolak.
 
-**Artinya.** Agent mencatat bahwa sebuah kandidat promote mungkin sudah membuka tulis saat server ini masih master. Catatan itu berdiri sampai root menghapusnya. Selama catatan berdiri: panel tidak membuka server itu, mengunci untuk promote dan `lock-master` ditolak, dan MySQL dinyalakan ulang dari panel hanya sesudah agent mengunci server baca-saja.
+**Artinya.** Agent mencatat bahwa sebuah kandidat promote mungkin sudah membuka tulis saat server ini masih master. Catatan itu berdiri sampai root menghapusnya. Selama catatan berdiri: panel tidak membuka server ini, mengunci untuk promote dan `lock-master` ditolak, dan MySQL dinyalakan ulang dari panel hanya sesudah agent mengunci server baca-saja.
 
 <details>
 <summary>Teks lengkap di layar</summary>
@@ -6760,8 +6767,8 @@ mana yang harus diperiksa dan bertanya dulu), lalu ulangi langkah ini".
 
 **Yang harus dilakukan**
 
-1. Bila server dengan server_uuid yang disebut bisa ditulis, server itu kini master: jangan buka server ini.
-2. Perbaiki direktori agent (ruang disk, pemilik root, izin tulis); agent mencoba menulis catatan itu lagi setiap 30 detik. Sesudah catatan tertulis, jalan keluarnya `sudo dbpanel agent unlock-master` di server ini ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
+1. Periksa dulu apakah server kandidat (server dengan server_uuid yang disebut) bisa ditulis ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)). Bila bisa, server kandidat itu kini master: jangan buka server ini.
+2. Perbaiki direktori agent (ruang disk, pemilik root, izin tulis); agent mencoba menulis catatan itu lagi setiap 30 detik. Sesudah catatan tertulis, jalan keluarnya: jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
 **Artinya.** Agent tahu bahwa kandidat mungkin sudah membuka tulis, tetapi belum bisa mencatatnya. Sampai tertulis, agent tidak membuka server ini, tidak mengunci server ini untuk promote atau `lock-master`, dan menyalakan ulang MySQL-nya dari panel hanya sesudah menguncinya baca-saja.
 
@@ -6785,10 +6792,10 @@ dulu)."
 
 **Yang harus dilakukan**
 
-1. Bila server dengan server_uuid yang disebut bisa ditulis, server itu kini master: kunci server ini sebagai root MySQL di server ini: `SET PERSIST super_read_only = ON; SET PERSIST read_only = ON;`
-2. Bila Anda sudah memastikan server itu tidak bisa ditulis: jalankan di server ini `sudo dbpanel agent unlock-master`.
+1. Periksa dulu apakah server kandidat (server dengan server_uuid yang disebut) bisa ditulis ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)). Bila bisa, server kandidat itu kini master: kunci server ini sebagai root MySQL di server ini: `SET PERSIST super_read_only = ON; SET PERSIST read_only = ON;`
+2. Bila Anda sudah memastikan server kandidat tidak bisa ditulis: jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
-**Artinya.** Agent mencoba lagi setiap 30 detik.
+**Artinya.** Server ini memegang catatan bahwa kandidat mungkin sudah membuka tulis, dan agent belum bisa memastikan MySQL-nya baca-saja; ia mencoba lagi setiap 30 detik.
 
 <details>
 <summary>Teks lengkap di layar</summary>
@@ -6804,7 +6811,7 @@ ditulis, jalankan di server ini sudo dbpanel agent unlock-master."
 
 ###### Daftar tanda kunci promote tidak bisa dibaca
 
-**Yang harus dilakukan:** Perbaiki berkas itu (pemilik root, izin baca), atau jalankan di server ini `sudo dbpanel agent unlock-master` (perintah itu bertanya dulu).
+**Yang harus dilakukan:** Perbaiki berkas itu (pemilik root, izin baca), atau jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master); ia bertanya dulu).
 
 **Artinya.** Agent tidak tahu apakah ada kandidat promote yang mungkin sudah membuka tulis saat server ini master. Sampai daftar bisa dibaca, agent tidak membuka server ini, tidak mengunci server ini untuk promote atau `lock-master`, dan menyalakan ulang MySQL-nya dari panel hanya sesudah menguncinya baca-saja.
 
@@ -6826,8 +6833,8 @@ tiap teks.
 
 **Yang harus dilakukan**
 
-1. Periksa dulu bahwa setiap server dengan server_uuid yang disebut mati atau tidak bisa ditulis ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)).
-2. Bila MySQL server ini berjalan tetapi agent tidak bisa masuk: perbaiki sebab yang disebut (misalnya terlalu banyak sambungan), atau buat agent masuk dengan akun admin MySQL lain ([Membuat akun admin MySQL untuk panel](#membuat-akun-admin-mysql-untuk-panel)). Lalu ulangi langkah itu.
+1. Periksa dulu bahwa setiap server kandidat (setiap server dengan server_uuid yang disebut) mati atau tidak bisa ditulis ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)).
+2. Bila MySQL server ini berjalan tetapi agent tidak bisa masuk: perbaiki sebab yang disebut (misalnya terlalu banyak sambungan), atau buat agent masuk dengan akun admin MySQL lain ([Membuat akun admin MySQL untuk panel](#membuat-akun-admin-mysql-untuk-panel)); bila teksnya menyebut `reset-admin` (server dikarantina), jalankan sebagai gantinya di server ini `sudo dbpanel agent reset-admin`. Lalu ulangi langkah itu.
 3. Bila MySQL server ini mati: nyalakan sesudah pemeriksaan itu, lalu ulangi langkah itu.
 
 **Artinya.** Panel meminta MySQL dinyalakan ulang, tetapi server ini masih memegang catatan, tanda kunci atau berkas kunci promote dan agent tidak bisa mengunci server baca-saja lebih dulu. Tanpa agent, MySQL server ini bisa menyala bisa ditulis di samping server kandidat.
@@ -6866,11 +6873,12 @@ membuat akun `panel_admin` ada di "Memperbaiki baris merah", bagian Akun panel.
 
 **Yang harus dilakukan**
 
-1. Tunggu: agent mencoba mengganti tanda itu setiap 30 detik. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak `dbpanel_repl` (lihat log agent).
-2. Bila teks "server ini tidak dibuka" muncul dan bertahan: jalankan di server ini `sudo dbpanel agent unlock-master` tanpa `--ya`; ia menawarkan jalan terakhir "buka paksa" dengan syaratnya ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
-3. Bila tanda atau berkas kunci belum bisa diperiksa: ulangi beberapa saat lagi; bila bertahan, lihat log agent atau jalankan `sudo dbpanel agent unlock-master`.
+1. Bila teksnya memuat "agent mencoba menggantinya setiap 30 detik": tunggu. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak `dbpanel_repl` (lihat log agent).
+2. Bila teksnya memuat "Ulangi perintah ini untuk mencoba menggantinya lagi" (agent tidak mencoba sendiri): ulangi perintah yang ditolak itu. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak `dbpanel_repl` (lihat log agent).
+3. Bila teks "server ini tidak dibuka" bertahan: jalankan di server ini `sudo dbpanel agent unlock-master` tanpa `--ya`; ia menawarkan jalan terakhir "buka paksa" dengan syaratnya ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
+4. Bila teksnya "belum bisa diperiksa": ulangi perintah itu beberapa saat lagi; bila bertahan, lihat log agent. Hanya bila teksnya "master ini tidak dibuka": boleh juga jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
-**Artinya.** Sesudah master dibuka, kadang tanda kunci lama masih ada di MySQL-nya dan belum bisa diganti. Sampai tanda itu diganti, server itu tidak dikunci lagi dan kandidat promote lama masih bisa menerimanya sebagai master yang terkunci.
+**Artinya.** Sesudah master dibuka, kadang tanda kunci lama masih ada di MySQL-nya dan belum bisa diganti. Sampai tanda itu diganti, server ini tidak dikunci lagi dan kandidat promote lama masih bisa menerimanya sebagai master yang terkunci.
 
 <details>
 <summary>Teks lengkap di layar</summary>
@@ -6904,7 +6912,7 @@ bertahan, lihat log agent atau jalankan di server ini sudo dbpanel agent unlock-
 
 ###### Kunci baca-saja penuh di MySQL server ini belum terpasang lagi
 
-**Yang harus dilakukan:** Hentikan pekerjaan yang disebut sebagai penahan, atau putuskan sambungannya: `KILL <id>;` sebagai root MySQL di server itu. Agent memasang kuncinya begitu penahan lepas.
+**Yang harus dilakukan:** Hentikan pekerjaan yang disebut sebagai penahan, atau putuskan sambungannya: `KILL <id>;` sebagai root MySQL di server ini. Agent memasang kuncinya begitu penahan lepas.
 
 **Artinya.** Agent menurunkan kunci baca-saja penuh sebentar (untuk menulis tanda kunci promote atau mengkarantina server) dan sesudah 5 detik belum bisa memasangnya lagi: `read_only` sudah ON tetapi `super_read_only` belum, karena ada sambungan yang menahan penguncian. Selama itu akun dengan hak SUPER (juga aplikasi yang tersambung sebagai root) masih bisa menulis.
 
@@ -6936,7 +6944,7 @@ penahan lepas.
 **Yang harus dilakukan**
 
 1. Sekarang juga: hentikan aplikasi yang masih tersambung ke server ini.
-2. Begitu penahan selesai: jalankan `SET GLOBAL super_read_only = ON;` sebagai root MySQL di server itu.
+2. Begitu penahan selesai: jalankan `SET GLOBAL super_read_only = ON;` sebagai root MySQL di server ini.
 
 **Artinya.** Server ini dikarantina karena server lain sudah menjadi master, tetapi akun dengan hak SUPER masih bisa menulis di sini. Tulisan itu bercabang dari master baru dan tidak bisa disatukan lagi.
 
@@ -7048,8 +7056,8 @@ lain, dan jalan keluarnya ada di teks itu.
 
 **Yang harus dilakukan**
 
-1. Baca teksnya. Jawab `ya` hanya sesudah memeriksa yang diminta teks itu; jawaban lain membatalkan dan peran tidak diubah.
-2. Sesudah `ya`, bila server itu memang akan dipakai aplikasi: buka dengan `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
+1. Baca teksnya. Jawab `ya` hanya sesudah memeriksa yang diminta teks itu (untuk bekas master yang kuncinya diklaim kandidat: [Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)); jawaban lain membatalkan dan peran tidak diubah.
+2. Sesudah `ya`, bila server ini memang akan dipakai aplikasi: buka dengan `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
 **Artinya.** Perintah `sudo dbpanel agent set-role master` menyebut akibatnya sebelum menjadikan server ini master, lalu bertanya. Ia tidak menghentikan replikasi.
 
@@ -7096,9 +7104,9 @@ dipakai aplikasi, buka dengan `sudo dbpanel agent unlock-master`.
 
 1. Periksa dulu ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)).
 2. Jawab `ya` hanya bila terbukti aman; jawaban lain membatalkan.
-3. Sesudah `ya` perintah mengganti tanda kunci lebih dulu dan menunggu tanda klaim bebas; bila salah satu tidak bisa, ia berhenti, atau (tanpa `--ya`) menawarkan jalan terakhir dengan pertanyaannya sendiri.
+3. Sesudah `ya`, di master: perintah mengganti tanda kunci lebih dulu dan menunggu tanda klaim bebas; bila salah satu tidak bisa, ia berhenti, atau (tanpa `--ya`) menawarkan jalan terakhir dengan pertanyaannya sendiri. Di server yang bukan master: ia hanya menghapus berkas kunci (atau catatan kandidat bila ada); MySQL server ini tetap baca-saja dan tidak dibuka.
 
-**Artinya.** Bila server kandidat sudah bisa ditulis dan server ini dibuka juga, Anda punya dua master yang menerima tulisan.
+**Artinya.** Bila server kandidat sudah bisa ditulis dan server ini (master) dibuka juga, Anda punya dua master yang menerima tulisan. Di server yang bukan master perintah ini tidak membuka MySQL.
 
 <details>
 <summary>Teks lengkap di layar</summary>
@@ -7192,12 +7200,15 @@ MySQL di server ini; lalu jalankan `unlock-master` lagi.
 
 ###### Server ini tidak dibuka: tanda klaim promote dipegang sambungan id …
 
+Dikenali dari "server ini tidak dibuka: tanda klaim promote di MySQL server ini dipegang sambungan id" pada perintah `sudo dbpanel agent unlock-master`.
+
 **Yang harus dilakukan**
 
-1. Jalankan perintah itu lagi: kandidat yang masih berjalan batal dalam beberapa detik karena tanda kunci sudah diganti.
-2. Bila tanda tetap dipegang: putuskan sambungan itu (`KILL <id>;` sebagai root MySQL di server ini) hanya bila host yang disebut bukan server dengan server_uuid yang disebut, atau bila agent di server itu sudah dihentikan atau server itu dipastikan mati; lalu jalankan perintah lagi.
-3. Bila sambungan itu muncul lagi atau tanda klaim tidak bisa dipastikan bebas: jalankan perintah tanpa `--ya`; ia menawarkan jalan terakhir "buka paksa".
+1. Bila teksnya memuat "Tanda kunci sudah diganti": jalankan perintah itu lagi; kandidat yang masih berjalan batal dalam beberapa detik karena tanda kunci sudah diganti.
+2. Bila tanda tetap dipegang: putuskan sambungan itu (`KILL <id>;` sebagai root MySQL di server ini) hanya bila host yang disebut bukan server kandidat (server dengan server_uuid yang disebut), atau bila agent di server kandidat sudah dihentikan (`sudo systemctl stop dbpanel-agent`) atau server kandidat dipastikan mati; lalu jalankan perintah lagi.
+3. Bila sambungan itu muncul lagi atau tanda klaim tetap tidak bisa dipastikan bebas: jalankan perintah tanpa `--ya`; ia menawarkan jalan terakhir "buka paksa" ([JALAN TERAKHIR](#jalan-terakhir-buka-paksa)).
 4. Bila "MySQL server ini tidak bisa dihubungi": nyalakan atau perbaiki MySQL, lalu jalankan perintah itu lagi.
+5. Bila teksnya "tidak bisa dipastikan bebas atau milik sambungan yang tertulis di atas" (sesudah buka paksa): jalankan perintah itu lagi tanpa `--ya`, sesudah memastikan langkah 1 sampai 3 di [JALAN TERAKHIR](#jalan-terakhir-buka-paksa).
 
 **Artinya.** Itu bisa kandidat yang sedang membuka tulis.
 
@@ -7232,8 +7243,8 @@ dbpanel agent unlock-master".
 
 **Yang harus dilakukan**: Hanya bila tidak ada jalan lain. Sebelum mengetik apa pun:
 
-1. Di SETIAP server yang mungkin membawa server_uuid yang disebut: hentikan agentnya (`sudo systemctl stop dbpanel-agent`), atau pastikan server itu mati.
-2. Di setiap server itu yang masih menyala: jalankan `SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only;` dan pastikan yang ber-server_uuid itu menjawab 1 1.
+1. Di SETIAP server kandidat (server yang mungkin membawa server_uuid yang disebut): hentikan agentnya (`sudo systemctl stop dbpanel-agent`), atau pastikan server itu mati.
+2. Di setiap server kandidat itu yang masih menyala: jalankan `SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only;` dan pastikan yang ber-server_uuid itu menjawab 1 1.
 3. Baru sesudah itu ketik `buka paksa`. Tekan Enter untuk berhenti.
 
 **Artinya.** Server dibuka tanpa mengganti tanda kunci promote dan tanpa menunggu tanda klaim bebas. Bila langkah 1 dilewati, kandidat yang masih berjalan bisa membuka tulis bersamaan dengan server ini dan datanya bercabang. Sesudah dibuka, agent terus mencoba mengganti tanda kunci lama setiap 30 detik; selama itu server ini tidak bisa dikunci lagi.
@@ -7299,10 +7310,10 @@ dikunci lagi. Selama catatan berdiri, promote terencana dan lock-master juga dit
 
 **Yang harus dilakukan**
 
-1. Periksa dulu ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)). Bila server dengan server_uuid itu bisa ditulis, jangan jadikan server ini master lagi.
+1. Periksa dulu apakah server kandidat (server dengan server_uuid yang disebut) bisa ditulis ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)). Bila bisa, jangan jadikan server ini master lagi.
 2. Ketik `ya` hanya untuk menghapus catatan; jawaban lain membatalkan.
 
-**Artinya.** Di server yang bukan master dan memegang catatan kandidat, perintah ini hanya menghapus catatan itu (dan berkas kunci promote bila ikut berdiri); MySQL server ini tidak dibuka. Catatan yang sudah dihapus tidak menghalangi membuka server itu dari panel menurut aturan biasa.
+**Artinya.** Di server yang bukan master dan memegang catatan kandidat, perintah ini hanya menghapus catatan itu (dan berkas kunci promote bila ikut berdiri); MySQL server ini tidak dibuka. Catatan yang sudah dihapus tidak menghalangi membuka server ini dari panel menurut aturan biasa.
 
 <details>
 <summary>Teks lengkap di layar</summary>
@@ -7341,7 +7352,7 @@ biasa.
 
 ###### Perintah sudo dbpanel agent unlock-master
 
-**Yang harus dilakukan**: Jalankan di server yang disebut, bukan di panel:
+**Yang harus dilakukan**: Jalankan di server yang disebut di langkah yang mengirim Anda ke sini (server yang menampilkan pesan, atau master lama), bukan di panel dan bukan di server kandidat:
 
 1. Jalankan `sudo dbpanel agent unlock-master`. Ia mencetak server mana yang harus Anda periksa sendiri, lalu bertanya.
 2. Periksa dulu ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)). Ketik `ya` hanya bila pemeriksaan membuktikan aman; jawaban lain membatalkan dan tidak ada yang diubah.
@@ -7362,7 +7373,7 @@ diperbaiki.
 
 ###### Membuat akun admin MySQL untuk panel
 
-**Yang harus dilakukan**: Dipakai bila agent tidak bisa masuk ke MySQL di server itu:
+**Yang harus dilakukan**: Dipakai bila agent tidak bisa masuk ke MySQL di server itu. Bila server itu dikarantina dan teksnya menyebut `reset-admin`: jalankan di server itu `sudo dbpanel agent reset-admin`, lalu ulangi langkah yang ditolak. Bila tidak:
 
 1. Di panel: buka halaman server itu.
 2. Di kartu MySQL buka **Hubungkan ulang** (bila tidak ada tombol itu, formulir **Hubungkan MySQL** sudah terbuka).
@@ -7377,13 +7388,17 @@ diperbaiki.
 - **read_only dan super_read_only**: dua pengaturan MySQL yang menolak tulisan. Dengan `read_only` saja, akun dengan hak SUPER (juga aplikasi yang tersambung sebagai root) masih bisa menulis; dengan `super_read_only` juga, tidak ada akun yang bisa menulis. **Baca-saja penuh** berarti keduanya ON; di pemeriksaan "1 1" artinya keduanya ON.
 - **SET PERSIST**: perintah MySQL yang mengubah pengaturan dan menyimpannya supaya tetap berlaku sesudah MySQL dinyalakan ulang (tidak bila `persisted_globals_load` OFF).
 - **GTID**: nomor yang diberikan MySQL pada tiap transaksi; dipakai untuk membandingkan isi dua server.
-- **Tanda kunci promote (tanda kunci)**: catatan yang dipasang agent di dalam MySQL master saat master dikunci untuk promote; menyebut server mana yang boleh menggantikannya.
+- **Tanda kunci promote (tanda kunci)**: catatan yang dipasang agent di dalam MySQL master saat master dikunci untuk promote; menyebut kandidat mana yang boleh membuka tulis sebagai master baru.
+- **Daftar tanda kunci promote**: berkas di direktori agent master yang mencatat tanda kunci yang dipasang untuk kandidat (paling banyak 100). Dari daftar ini agent tahu apakah ada kandidat yang mungkin sudah membuka tulis.
+- **Daftar kunci promote yang sudah dipakai**: berkas di direktori agent server kandidat yang mencatat kunci promote yang sudah dipakai. Tanpa daftar itu agent tidak bisa memastikan sebuah kunci belum pernah dipakai; bila penuh, promote baru ke server itu ditolak.
+- **Catatan kandidat**: catatan di direktori agent sebuah server bahwa kandidat promote mungkin sudah membuka tulis saat server itu masih master. Catatan berdiri sampai root menghapusnya dengan `sudo dbpanel agent unlock-master`; selama berdiri, server itu tidak dibuka dari panel.
 - **Kunci sewa**: kunci di MySQL master yang dipegang agent master selama promote berjalan. Selama ia memegangnya, master boleh membuka dirinya sendiri; sesudah terlepas, tidak lagi.
 - **Klaim (tanda klaim)**: tanda yang ditinggalkan kandidat di master lama sesaat sebelum membuka tulis.
 - **Kunci backup**: kunci MySQL yang dipegang alat cadangan atau clone selama menyalin (bisa juga sesi lain).
 - **Dipin**: peran atau sumber yang dicatat agent di server itu sendiri, misalnya "dipin sebagai master".
 - **Karantina**: keadaan server yang tidak boleh ditulis karena server lain sudah menjadi master; MySQL-nya baca-saja.
 - **Kandidat**: replika yang dipilih menjadi master baru saat promote.
+- **Server ini dan server kandidat**: di langkah-langkah, "server ini" ialah server yang menampilkan pesan itu; "server kandidat" ialah server dengan server_uuid yang disebut pesan.
 - **Bekas replika**: server yang pernah mengikuti master lain; datanya salinan master itu.
 - **Root**: akun administrator di server (perintah `sudo`); "root MySQL" berarti akun `root` di MySQL server itu.
 
