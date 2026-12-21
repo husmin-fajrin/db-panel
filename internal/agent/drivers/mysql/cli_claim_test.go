@@ -121,7 +121,9 @@ func TestUnlockMasterOpenedAtBeforeOpenWrites(t *testing.T) {
 		return nil
 	}))
 	t.Cleanup(agent.SetUnlockCrashHook(func(p string) bool {
-		if p == "after-nobody" || p == "after-claim" {
+		// after-flock is past the flock's release (ruling R284 section 4),
+		// not a step of the opening's order.
+		if p == "after-nobody" || p == "after-claim" || p == "after-flock" {
 			return false
 		}
 		add(fmt.Sprintf("[%s] %s", p, r.flags(t)))
