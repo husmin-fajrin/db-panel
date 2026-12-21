@@ -67,18 +67,7 @@ func TestLocalPairTokenLoopbackOnly(t *testing.T) {
 	if rec := pair(localToken, "192.0.2.50:4321"); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("local token from 192.0.2.50 with a failing peek: %d %s", rec.Code, rec.Body)
 	}
-	// A peek that misses the token (it reads as invalid, as in a race)
-	// leaves the refusal to the check after it is used.
-	agentapi.SetPeekPairTokenErr(store.ErrTokenInvalid)
-	_, raced := e.newToken(t, local.ID)
-	rec := pair(raced, "192.0.2.51:4321")
 	restore()
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "hanya berlaku dari host panel") {
-		t.Fatalf("local token after a missed peek: %d %s", rec.Code, rec.Body)
-	}
-	if srv, _ := e.st.GetServer(local.ID); srv.Paired {
-		t.Fatal("local server paired from another host after a missed peek")
-	}
 	_, localToken = e.newToken(t, local.ID)
 	for _, from := range []string{"192.0.2.50:4321", "[2001:db8::5]:4321", "10.0.0.1:1"} {
 		rec := pair(localToken, from)
@@ -103,14 +92,14 @@ func TestLocalPairTokenLoopbackOnly(t *testing.T) {
 			n++
 		}
 	}
-	if n != 4 {
-		t.Fatalf("%d refusal audit entries, want 4 (3 + the missed peek): %+v", n, entries)
+	if n != 3 {
+		t.Fatalf("%d refusal audit entries, want 3: %+v", n, entries)
 	}
 	// SEC-77: each refusal has its journald copy, with the stored ts
 	// and the row's hash.
 	copies := regexp.MustCompile(`msg=audit stored=true id=\d+ ts=\S+Z hash=[0-9a-f]{64} username=agent .*action=agent_pair .*outcome=".*loopback`)
-	if got := len(copies.FindAllString(e.logs.String(), -1)); got != 4 {
-		t.Fatalf("%d journald copies of the refusals, want 4:\n%s", got, e.logs.String())
+	if got := len(copies.FindAllString(e.logs.String(), -1)); got != 3 {
+		t.Fatalf("%d journald copies of the refusals, want 3:\n%s", got, e.logs.String())
 	}
 
 	// From loopback it pairs, at the panel's public host.

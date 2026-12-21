@@ -158,7 +158,7 @@ func TestLegacyLocalServerNeedsPairing(t *testing.T) {
 	if token == old {
 		t.Fatal("the token was not renewed at the start")
 	}
-	if _, err := p.Store.ConsumePairToken(old, time.Now()); err != store.ErrTokenInvalid {
+	if _, err := p.Store.PeekPairToken(old, time.Now()); err != store.ErrTokenInvalid {
 		t.Fatalf("old token still valid: %v", err)
 	}
 }

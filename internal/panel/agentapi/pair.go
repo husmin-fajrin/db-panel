@@ -6,6 +6,7 @@ package agentapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/ca"
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
+	"github.com/husmin-fajrin/db-panel/internal/panel/redact"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -94,9 +96,9 @@ func (d Deps) logger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
 }
 
-// PairHandler serves POST /agent/pair: it consumes the one-time token, signs
-// the agent's CSR and marks the server paired with the new certificate's
-// serial and the caller's IP (the public host for the panel host's own
+// PairHandler serves POST /agent/pair: it peeks the one-time token, signs
+// the agent's CSR, then spends the token and marks the server paired with
+// the new certificate's serial and the caller's IP in one transaction (the public host for the panel host's own
 // server).
 func PairHandler(d Deps) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -146,65 +148,62 @@ func PairHandler(d Deps) http.Handler {
 			d.auditPairRefused(serverID, ip, hostname, outcomeLocalNotLoopback)
 			writeError(w, http.StatusForbidden, msgLocalNotLoopback)
 		}
-		if remoteLocal {
-			pt, err := peekPairToken(d.Store, req.Token, d.now())
-			switch {
-			case err == nil && pt.ServerID == d.LocalServerID:
-				refuseLocal(pt.ServerID)
-				return
-			case err != nil && !errors.Is(err, store.ErrTokenInvalid):
-				// Not knowing whose token it is must not let it through.
-				log.Error("pairing: peek token", "err", err)
-				writeError(w, http.StatusInternalServerError, "kesalahan internal")
-				return
-			}
-		}
-
-		pt, err := d.Store.ConsumePairToken(req.Token, d.now())
-		if err == nil && remoteLocal && pt.ServerID == d.LocalServerID {
-			// The peek missed it (a race): refused all the same, though
-			// the token is used up now.
-			refuseLocal(pt.ServerID)
-			return
-		}
+		// Peek the token without spending it: it is spent only together
+		// with the recorded certificate (PC2-1), so every failure before
+		// that leaves it usable for a retry.
+		pt, err := peekPairToken(d.Store, req.Token, d.now())
 		if errors.Is(err, store.ErrTokenInvalid) {
 			log.Warn("pairing rejected: invalid token", "remote", ip, "hostname", hostname)
 			writeError(w, http.StatusForbidden, "token ditolak")
 			return
 		}
 		if err != nil {
-			log.Error("pairing: consume token", "err", err)
+			// Not knowing whose token it is must not let it through.
+			log.Error("pairing: peek token", "err", err)
 			writeError(w, http.StatusInternalServerError, "kesalahan internal")
 			return
 		}
-		certPEM, serial, err := d.CA.IssueAgentCert([]byte(req.CSRPEM), pt.ServerID)
+		if remoteLocal && pt.ServerID == d.LocalServerID {
+			refuseLocal(pt.ServerID)
+			return
+		}
+		// From here the token is valid: every failure is audited (P410)
+		// and answered as it was before, with the stage it happened in.
+		fail := func(stage string, cause error, status int, msg string) {
+			log.Error("pairing failed", "server_id", pt.ServerID, "stage", stage, "err", cause)
+			d.auditPairFailed(pt.ServerID, ip, hostname, stage, req.Token, cause)
+			writeError(w, status, msg)
+		}
+		certPEM, serial, err := issueAgentCert(d.CA, []byte(req.CSRPEM), pt.ServerID)
 		if err != nil {
-			log.Error("pairing: issue agent certificate", "server_id", pt.ServerID, "err", err)
-			writeError(w, http.StatusInternalServerError, "kesalahan internal")
+			fail(stageIssue, err, http.StatusInternalServerError, "kesalahan internal")
 			return
 		}
 		address := ip
 		if d.LocalServerID != 0 && pt.ServerID == d.LocalServerID && d.PublicHost != "" {
 			address = d.PublicHost
 		}
-		// Whether this pairing replaces an agent, read before MarkPaired.
-		before, err := d.Store.GetServer(pt.ServerID)
+		// Whether this pairing replaces an agent, read before the pairing
+		// is recorded.
+		before, err := pairGetServer(d.Store, pt.ServerID)
 		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusForbidden, "token ditolak")
+			fail(stageReadServer, err, http.StatusForbidden, "token ditolak")
 			return
 		}
 		if err != nil {
-			log.Error("pairing: get server", "server_id", pt.ServerID, "err", err)
-			writeError(w, http.StatusInternalServerError, "kesalahan internal")
+			fail(stageReadServer, err, http.StatusInternalServerError, "kesalahan internal")
 			return
 		}
-		if err := d.Store.MarkPaired(pt.ServerID, serial, address); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				writeError(w, http.StatusForbidden, "token ditolak")
-				return
+		// One transaction spends the token and records the certificate. A
+		// request that lost the race for the token gets 0 rows: its
+		// certificate is signed but never recorded nor returned.
+		if _, err := pairRecord(d.Store, req.Token, d.now(), pt.ServerID, serial, address); err != nil {
+			switch {
+			case errors.Is(err, store.ErrTokenInvalid), errors.Is(err, store.ErrNotFound):
+				fail(stageRecord, err, http.StatusForbidden, "token ditolak")
+			default:
+				fail(stageRecord, err, http.StatusInternalServerError, "kesalahan internal")
 			}
-			log.Error("pairing: mark paired", "server_id", pt.ServerID, "err", err)
-			writeError(w, http.StatusInternalServerError, "kesalahan internal")
 			return
 		}
 		// The old certificate is refused from now on, but a connection made
@@ -230,6 +229,32 @@ func PairHandler(d Deps) http.Handler {
 	})
 }
 
+// Stages of a pairing that failed after its token was found valid, as the
+// P410 audit row names them.
+const (
+	stageIssue      = "penerbitan sertifikat"
+	stageReadServer = "pembacaan server"
+	stageRecord     = "pencatatan"
+)
+
+// textPairFailedAt is P410: the outcome of an audit row, never shown to the
+// agent that paired.
+const textPairFailedAt = "pemasangan agent gagal di tahap %s: %s"
+
+// maxCauseRunes bounds the cause in a P410 row.
+const maxCauseRunes = 200
+
+// Seams the tests replace to fail one step or to hold two requests apart.
+var (
+	issueAgentCert = func(c *ca.CA, csrPEM []byte, serverID int64) ([]byte, string, error) {
+		return c.IssueAgentCert(csrPEM, serverID)
+	}
+	pairGetServer = func(st *store.Store, id int64) (store.Server, error) { return st.GetServer(id) }
+	pairRecord    = func(st *store.Store, token string, now time.Time, serverID int64, serial, address string) (store.PairToken, error) {
+		return st.ConsumePairTokenAndMarkPaired(token, now, serverID, serial, address)
+	}
+)
+
 const (
 	msgLocalNotLoopback     = "token ditolak: token server panel hanya berlaku dari host panel itu sendiri (127.0.0.1 atau ::1)"
 	outcomeLocalNotLoopback = "ditolak: token server panel dipakai bukan dari alamat loopback"
@@ -254,6 +279,23 @@ const outcomePaired = "ok"
 // already bounded (boundHostname).
 func (d Deps) auditPairRefused(serverID int64, ip, hostname, outcome string) {
 	d.auditPair(serverID, ip, map[string]any{"hostname": hostname}, outcome)
+}
+
+// auditPairFailed writes P410 for a pairing that failed at stage after its
+// token was valid. The cause is one bounded line: the token's text, if it
+// is in there, and every quoted literal are cut out first, so neither the
+// token nor key material can reach the row.
+func (d Deps) auditPairFailed(serverID int64, ip, hostname, stage, token string, cause error) {
+	text := cause.Error()
+	if token != "" {
+		text = strings.ReplaceAll(text, token, "…")
+	}
+	if strings.Contains(text, "PRIVATE KEY") || strings.Contains(text, "-----") {
+		text = "(disembunyikan)" // key material must never be written down
+	}
+	text = boundText(redact.Quotes(text), maxCauseRunes)
+	d.auditPair(serverID, ip, map[string]any{"hostname": hostname, "stage": stage, "cause": text},
+		fmt.Sprintf(textPairFailedAt, stage, text))
 }
 
 // auditPaired writes a successful pairing to the audit log (spec 5.1):

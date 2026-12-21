@@ -70,7 +70,7 @@ const (
 
 // Texts of a pairing that failed after the panel answered 200
 // (PairSpentError, M3). By then a genuine panel has spent the token
-// (ConsumePairToken) and paired the server (MarkPaired), cutting an agent
+// and paired the server in one transaction, cutting an agent
 // paired before: running the same command again is refused, and a paired
 // server's page has no "Buat token baru" unless a re-pairing token is active.
 const (

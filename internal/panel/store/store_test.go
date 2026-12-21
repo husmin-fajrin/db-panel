@@ -182,14 +182,14 @@ func TestPairTokenLifecycle(t *testing.T) {
 		t.Fatalf("peek must not consume: %v", err)
 	}
 
-	got, err := s.ConsumePairToken(tok.Token, now)
+	got, err := consumePairToken(s, tok.Token, now)
 	if err != nil {
 		t.Fatalf("consume: %v", err)
 	}
 	if got.ServerID != srv.ID || got.UsedAt == nil || !got.UsedAt.Equal(now.Truncate(time.Second)) {
 		t.Fatalf("consumed: %+v", got)
 	}
-	if _, err := s.ConsumePairToken(tok.Token, now); !errors.Is(err, ErrTokenInvalid) {
+	if _, err := consumePairToken(s, tok.Token, now); !errors.Is(err, ErrTokenInvalid) {
 		t.Fatalf("second consume: %v", err)
 	}
 	if _, err := s.PeekPairToken(tok.Token, now); !errors.Is(err, ErrTokenInvalid) {
@@ -198,7 +198,7 @@ func TestPairTokenLifecycle(t *testing.T) {
 	if _, ok, _ := s.ActivePairToken(srv.ID, now); ok {
 		t.Fatal("no active token expected after consume")
 	}
-	if _, err := s.ConsumePairToken("NOPE0-NOPE0-NOPE0", now); !errors.Is(err, ErrTokenInvalid) {
+	if _, err := consumePairToken(s, "NOPE0-NOPE0-NOPE0", now); !errors.Is(err, ErrTokenInvalid) {
 		t.Fatalf("unknown token: %v", err)
 	}
 }
@@ -213,7 +213,7 @@ func TestPairTokenExpires(t *testing.T) {
 	if _, err := s.PeekPairToken(tok.Token, after); !errors.Is(err, ErrTokenInvalid) {
 		t.Fatalf("peek expired: %v", err)
 	}
-	if _, err := s.ConsumePairToken(tok.Token, after); !errors.Is(err, ErrTokenInvalid) {
+	if _, err := consumePairToken(s, tok.Token, after); !errors.Is(err, ErrTokenInvalid) {
 		t.Fatalf("consume expired: %v", err)
 	}
 	if _, ok, _ := s.ActivePairToken(srv.ID, after); ok {
@@ -233,10 +233,10 @@ func TestCreatePairTokenReplacesOld(t *testing.T) {
 	if old.Token == fresh.Token {
 		t.Fatal("tokens must differ")
 	}
-	if _, err := s.ConsumePairToken(old.Token, now); !errors.Is(err, ErrTokenInvalid) {
+	if _, err := consumePairToken(s, old.Token, now); !errors.Is(err, ErrTokenInvalid) {
 		t.Fatalf("old token still valid: %v", err)
 	}
-	if _, err := s.ConsumePairToken(fresh.Token, now); err != nil {
+	if _, err := consumePairToken(s, fresh.Token, now); err != nil {
 		t.Fatalf("fresh token: %v", err)
 	}
 }
@@ -247,7 +247,7 @@ func TestMarkPairedDeletesUnusedTokens(t *testing.T) {
 	other, _ := s.CreateServer("db2")
 	now := time.Date(2026, 10, 30, 10, 0, 0, 0, time.UTC)
 	used, _ := s.CreatePairToken(srv.ID, now, time.Hour)
-	if _, err := s.ConsumePairToken(used.Token, now); err != nil {
+	if _, err := consumePairToken(s, used.Token, now); err != nil {
 		t.Fatal(err)
 	}
 	pending, _ := s.CreatePairToken(srv.ID, now, time.Hour)
@@ -427,7 +427,7 @@ func TestPairTokenStoredAsHash(t *testing.T) {
 	if pt, err := s.PeekPairToken(tok.Token, now); err != nil || pt.Token != tok.Token || pt.ServerID != srv.ID {
 		t.Fatalf("peek after reopen = %+v %v", pt, err)
 	}
-	if _, err := s.ConsumePairToken(tok.Token, now); err != nil {
+	if _, err := consumePairToken(s, tok.Token, now); err != nil {
 		t.Fatalf("consume after reopen: %v", err)
 	}
 }

@@ -219,26 +219,58 @@ func (s *Store) PeekPairToken(token string, now time.Time) (PairToken, error) {
 	return pt, nil
 }
 
-// ConsumePairToken atomically marks the token used. It returns
-// ErrTokenInvalid if the token is unknown, already used or expired.
-func (s *Store) ConsumePairToken(token string, now time.Time) (PairToken, error) {
-	res, err := s.db.Exec(`UPDATE pair_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`,
-		formatTime(now), hashToken(token), formatTime(now))
+// ErrTokenUsed is returned by ConsumePairTokenAndMarkPaired when the token
+// was not spendable any more at that moment (a concurrent pairing spent it
+// first, or it expired meanwhile). It is an ErrTokenInvalid.
+var ErrTokenUsed = fmt.Errorf("%w: sudah dipakai", ErrTokenInvalid)
+
+// ConsumePairTokenAndMarkPaired spends the token and records the pairing
+// (certificate serial and address on the server, its unused tokens deleted)
+// in one transaction: the token is never spent without the certificate being
+// recorded, nor the reverse. The UPDATE spends the token only while it is
+// unused, unexpired and the server's own; zero rows changed rolls back and
+// returns ErrTokenUsed, so of two requests with one token only one records
+// its certificate. A server that does not exist returns ErrNotFound with the
+// token left unused.
+func (s *Store) ConsumePairTokenAndMarkPaired(token string, now time.Time, serverID int64, certSerial, address string) (PairToken, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return PairToken{}, fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE pair_tokens SET used_at = ? WHERE token_hash = ? AND server_id = ? AND used_at IS NULL AND expires_at > ?`,
+		formatTime(now), hashToken(token), serverID, formatTime(now))
 	if err != nil {
 		return PairToken{}, fmt.Errorf("consume token: %w", err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
+	if n, err := res.RowsAffected(); err != nil {
 		return PairToken{}, fmt.Errorf("consume token: %w", err)
+	} else if n != 1 {
+		return PairToken{}, ErrTokenUsed
 	}
-	if n == 0 {
-		return PairToken{}, ErrTokenInvalid
+	pt, _, err := scanToken(tx.QueryRow(`SELECT `+tokenColumns+` FROM pair_tokens WHERE token_hash = ?`, hashToken(token)))
+	if err != nil {
+		return PairToken{}, fmt.Errorf("read consumed token: %w", err)
 	}
-	pt, err := s.getToken(token)
-	if err == nil {
-		s.forget(pt.ServerID)
+	pt.Token = token
+	res, err = tx.Exec(`UPDATE servers SET paired = 1, cert_serial = ?, address = ? WHERE id = ?`,
+		certSerial, address, serverID)
+	if err != nil {
+		return PairToken{}, fmt.Errorf("mark paired: %w", err)
 	}
-	return pt, err
+	if n, err := res.RowsAffected(); err != nil {
+		return PairToken{}, fmt.Errorf("mark paired: %w", err)
+	} else if n == 0 {
+		return PairToken{}, ErrNotFound
+	}
+	if _, err := tx.Exec(`DELETE FROM pair_tokens WHERE server_id = ? AND used_at IS NULL`, serverID); err != nil {
+		return PairToken{}, fmt.Errorf("delete unused tokens: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return PairToken{}, fmt.Errorf("commit: %w", err)
+	}
+	s.forget(serverID)
+	return pt, nil
 }
 
 // ActivePairToken returns the newest unused, unexpired token for a server.
