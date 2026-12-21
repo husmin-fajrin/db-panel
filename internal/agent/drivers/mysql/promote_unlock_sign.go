@@ -59,8 +59,10 @@ func (d *Driver) openMasterWrites(ctx context.Context, h Host) error {
 	if role != roleMaster {
 		return roleRefusal(role, "mysql.setReadOnly", proto.ReadOnlyParams{On: false})
 	}
-	// An armed entry with no lock file is noted first (ruling R284 3.1).
-	if err := d.refuseArmed(ctx, h, true, false); err != nil {
+	// An armed entry with no lock file is noted first (ruling R284 3.1); a
+	// young one on a writable master not started since, with no -u of its
+	// nonce, is left for the guard (ruling R286).
+	if err := d.refuseArmed(ctx, h, true, true); err != nil {
 		return err
 	}
 	// A note of a candidate that may have opened (R278): P462, whatever else
@@ -270,12 +272,16 @@ func (d *Driver) openAndRemove(ctx context.Context, db *sql.DB, s *signConn, l P
 		return d.finishAlreadyOpened(ctx, db, cur)
 	}
 	// An armed entry of another nonce with no lock file is noted first
-	// (ruling R284 3.1); this lock's own entry stands beside its file.
+	// (ruling R284 3.1); this lock's own entry stands beside its file. A
+	// young one on a writable master not started since, with no -u of its
+	// nonce, is left for the guard (ruling R286): this path removes only this
+	// lock's own entry, file and -u, and the unlock sign it holds keeps every
+	// candidate's opening out until it is done.
 	h, herr := d.host()
 	if herr != nil {
 		h = nil
 	}
-	if err := d.refuseArmed(ctx, h, true, false); err != nil {
+	if err := d.refuseArmed(ctx, h, true, true); err != nil {
 		return true, &keepReason{Reason: err.Error()}
 	}
 	// A note of a candidate that may have opened (R278): this server stays

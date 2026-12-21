@@ -277,8 +277,10 @@ func (d *Driver) leftoverCauseErr() error {
 // the lock file's flock. Whatever cannot be read leaves the path as it was
 // (it acts only on a -u marker).
 func (d *Driver) refuseLeftoverOpen(ctx context.Context, h Host) error {
-	// An armed entry with no lock file is noted first (ruling R284 3.1).
-	if err := d.refuseArmed(ctx, h, true, false); err != nil {
+	// An armed entry with no lock file is noted first (ruling R284 3.1); a
+	// young one on a writable master not started since, with no -u of its
+	// nonce, is left for the guard (ruling R286).
+	if err := d.refuseArmed(ctx, h, true, true); err != nil {
 		return err
 	}
 	// The note of a candidate that may have opened (P462) comes first, with

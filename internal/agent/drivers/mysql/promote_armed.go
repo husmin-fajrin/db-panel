@@ -413,7 +413,10 @@ type armedConv struct {
 	db *sql.DB
 	// exemptYoung: an entry younger than armedClearAge on an M that reads
 	// writable, not restarted since, with no -u of its nonce, is left for the
-	// guard (a new lock's preflight and root's lock-master).
+	// guard (a new lock's preflight, root's lock-master and, by ruling R286,
+	// every agent opening path). Each of those conditions must be read; a read
+	// that fails is never exempt. Without db nothing is read and nothing is
+	// exempt.
 	exemptYoung bool
 	now         time.Time
 	warn        func(msg string, args ...any)
@@ -484,7 +487,10 @@ func convertArmed(ctx context.Context, pins *Pins, c armedConv) error {
 		if c.exemptYoung && young && writableNotRestarted {
 			// A failed lock's unconfirmed stop, younger than its whole bound:
 			// left for the guard. A late -u landing beside a new lock's marker
-			// reads as two markers, which every candidate refuses.
+			// reads as two markers, which every candidate refuses. An opening
+			// path (ruling R286) goes on as with no entry: the entry stays on
+			// disk and keeps covering a late -u (Invariant A), with the guard's
+			// observation, Rule A-boot and the restart rule as the backstop.
 			continue
 		}
 		if !young && writableNotRestarted {
@@ -617,7 +623,7 @@ func (d *Driver) refuseArmedOpen(ctx context.Context, h Host) error {
 	}
 	defer unflock()
 	role, rerr := d.pins.roleErr()
-	if err := d.refuseArmed(ctx, h, rerr != nil || role == roleMaster, false); err != nil {
+	if err := d.refuseArmed(ctx, h, rerr != nil || role == roleMaster, true); err != nil {
 		return err
 	}
 	return d.refuseUnderNote()
