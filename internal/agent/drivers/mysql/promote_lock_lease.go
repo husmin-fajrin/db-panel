@@ -66,7 +66,8 @@ func textLeaseNotTaken(cause string) string {
 //   - no note of a candidate that may have opened stands (R280, C-1), read
 //     first and again after the leftover step (which may write one): P465
 //     for "promote ke <key>". A marker read as -u whose lock file or flags
-//     cannot be read is refused too (P416c): it is never written over
+//     cannot be read is refused too (P416c), as is a marker that cannot be
+//     read on a master that is not read writable: it is never written over
 //     without the note.
 //
 // It writes nothing but that replacement (and its note) and returns nil
@@ -140,14 +141,19 @@ func (d *Driver) lockPreflight(ctx context.Context, db *sql.DB, key string) *com
 
 	// A leftover -u marker (spec 6.4): replaced before the new marker, as
 	// every other path that makes M read-only does. A marker that cannot be
-	// read is left to the marker write that follows, which reads it itself
-	// and refuses (P310) when it cannot.
+	// read goes on to the marker write that follows (which reads it itself
+	// and refuses, P310, when it cannot) only on a master that reads
+	// writable: on a read-only one, or one whose flags cannot be read, it may
+	// hide a -u marker the new one would replace without the note (R282, N-1).
 	left, _, err := d.leftoverMarker(rctx, db)
 	if err != nil {
 		if _, unread := errors.AsType[*errMarkerUnread](err); !unread {
 			// A -u marker was read, and its lock file or the flags were not:
 			// the new marker would replace it without the note.
 			return unwritable(err, "")
+		}
+		if ro, ferr := readFlagsRO(rctx, db); ferr != nil || ro {
+			return unwritable(errMarkerUnreadNoted(err, ferr), "")
 		}
 		d.warn("promote lock preflight: marker not read for a leftover -u marker", "err", err)
 	}

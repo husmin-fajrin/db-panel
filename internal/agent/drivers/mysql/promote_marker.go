@@ -168,6 +168,65 @@ func markerSchemas(lines []string) []string {
 	return out
 }
 
+// markerGrantNames names the dbp- schema of every grant in lines that
+// markerSchemas returns, the odd ones included: a table or routine grant in a
+// dbp- schema names that schema. whole is false when some grant's dbp- schema
+// cannot be named (an unquoted form), so that nothing can be said about it.
+// A grant on a table whose own name starts with dbp- in another schema is
+// no marker (a candidate reads markers as schemas) and names nothing.
+func markerGrantNames(lines []string) (names []string, whole bool) {
+	whole = true
+	for _, s := range markerSchemas(lines) {
+		line, odd := strings.CutPrefix(s, oddMarkerPrefix)
+		if !odd {
+			names = append(names, s)
+			continue
+		}
+		m := markerObjectRe.FindStringSubmatch(line)
+		if m == nil {
+			whole = false
+			continue
+		}
+		name, _, ok := unquoteIdent(m[1])
+		switch {
+		case !ok:
+			whole = false
+		case strings.HasPrefix(name, markerPrefix):
+			names = append(names, name)
+		}
+	}
+	return names, whole
+}
+
+// errMarkerShape is readOwnMarker's error when the dbpanel_repl rows were
+// read whole but do not make one marker (ruling R282, N-1): two dbp- grants in
+// one row, a dbp- name that matches no form, rows that differ, or privilege
+// rows left with no account. names are the dbp- schemas every grant found
+// names, in the order read; whole is false when some grant's schema could not
+// be named, so that it cannot be said that no -u grant stands. Its text is the
+// read's own.
+type errMarkerShape struct {
+	err   error
+	names []string
+	whole bool
+}
+
+func (e *errMarkerShape) Error() string { return e.err.Error() }
+func (e *errMarkerShape) Unwrap() error { return e.err }
+
+// leaseMarkers are the -u lock markers among the names, each once.
+func (e *errMarkerShape) leaseMarkers() []promoteMarker {
+	var out []promoteMarker
+	for _, n := range e.names {
+		m, err := parseMarkerName(n)
+		if err != nil || m.Kind != markerLock || !m.Lease || slices.Contains(out, m) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 // parseMarkerGrants reads the marker out of the grant lines of one account
 // row. An error means two dbp- grants, or a dbp- name that matches no form:
 // never "absent".
@@ -547,25 +606,70 @@ func readOwnMarker(ctx context.Context, db *sql.DB) (promoteMarker, error) {
 			return promoteMarker{}, err
 		}
 		if n > 0 {
-			return promoteMarker{}, &errOrphanMarker{rows: n}
+			oerr := &errOrphanMarker{rows: n}
+			names, err := orphanMarkerNames(ctx, conn)
+			if err != nil {
+				// The rows stand but cannot be named: never a shape.
+				return promoteMarker{}, fmt.Errorf("%v; %w", oerr, err)
+			}
+			return promoteMarker{}, &errMarkerShape{err: oerr, names: names, whole: true}
 		}
 		return promoteMarker{}, errNoReplAccount{}
 	}
+	// Every row is read before a shape is judged, so that a shape error
+	// names every dbp- grant there is (N-1); a row that cannot be read is
+	// a read error, never a shape.
 	var first promoteMarker
+	var shapeErr error
+	var names []string
+	whole := true
 	for i, h := range hosts {
 		lines, err := hostGrants(ctx, conn, h)
 		if err != nil {
 			return promoteMarker{}, err
 		}
+		rowNames, rowWhole := markerGrantNames(lines)
+		names, whole = append(names, rowNames...), whole && rowWhole
 		m, err := parseMarkerGrants(lines)
-		if err != nil {
-			return promoteMarker{}, fmt.Errorf("%s@%s: %w", replUserName, h, err)
-		}
-		if i == 0 {
+		switch {
+		case shapeErr != nil:
+		case err != nil:
+			shapeErr = fmt.Errorf("%s@%s: %w", replUserName, h, err)
+		case i == 0:
 			first = m
-		} else if m != first {
-			return promoteMarker{}, fmt.Errorf("tanda kunci berbeda antara baris akun %s (%s dan %s)", replUserName, hosts[0], h)
+		case m != first:
+			shapeErr = fmt.Errorf("tanda kunci berbeda antara baris akun %s (%s dan %s)", replUserName, hosts[0], h)
 		}
 	}
+	if shapeErr != nil {
+		return promoteMarker{}, &errMarkerShape{err: shapeErr, names: names, whole: whole}
+	}
 	return first, nil
+}
+
+// orphanMarkerNames are the dbp- schema names of the grant-table rows of
+// dbpanel_repl (errOrphanMarker), every table read; a table that cannot be
+// read is an error.
+func orphanMarkerNames(ctx context.Context, conn *sql.Conn) ([]string, error) {
+	var out []string
+	for _, t := range markerPrivTables {
+		rows, err := conn.QueryContext(ctx, "SELECT Db FROM mysql."+t+" WHERE User = ? AND Db LIKE 'dbp-%'", replUserName)
+		if err != nil {
+			return nil, fmt.Errorf("baca mysql.%s: %w", t, err)
+		}
+		for rows.Next() {
+			var db string
+			if err := rows.Scan(&db); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("baca mysql.%s: %w", t, err)
+			}
+			out = append(out, db)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, fmt.Errorf("baca mysql.%s: %w", t, err)
+		}
+	}
+	return out, nil
 }

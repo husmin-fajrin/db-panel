@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -290,24 +291,64 @@ func readFlagsRO(ctx context.Context, db *sql.DB) (bool, error) {
 	return ro || sro, nil
 }
 
+// errMarkerUnreadNoted is nobodyForLeftover's error when the marker cannot be
+// read on a server that is not known to be writable (ruling R282, N-1):
+// nothing was written, and the next round or press tries again.
+func errMarkerUnreadNoted(err, ferr error) error {
+	if ferr != nil {
+		return fmt.Errorf("tanda kunci promote tidak terbaca untuk dicatat: %w (%v)", err, &errFlagsBeforeNobody{err: ferr})
+	}
+	return fmt.Errorf("tanda kunci promote tidak terbaca untuk dicatat: %w", err)
+}
+
+// noteWriteErr is a note that cannot be written (ruling R280, M-5): it names
+// the server_uuid and the agent directory.
+func noteWriteErr(pins *Pins, uuid string, err error) error {
+	return &noteWriteError{uuid: uuid, dir: pins.dir, err: err}
+}
+
+// noteWriteError is a note write that failed: the server_uuid(s), the agent
+// directory and why.
+type noteWriteError struct {
+	uuid, dir string
+	err       error
+}
+
+func (e *noteWriteError) Error() string {
+	return fmt.Sprintf("catatan kandidat dengan server_uuid %s di direktori agent %s tidak bisa ditulis (%v); periksa direktori itu", e.uuid, e.dir, e.err)
+}
+func (e *noteWriteError) Unwrap() error { return e.err }
+
 // nobodyForLeftover is the one way dbp-nobody (write) replaces a marker that
-// may be a leftover -u marker on a pinned master (rulings R278, R280): every
-// writer that can replace one goes through it, and the caller holds the lock
-// file's flock. On a server not pinned master (pins that cannot be read
-// count as master), or when this server's marker is not a -u marker, or a
-// lock file stands with its nonce, it only writes. Otherwise:
+// may be a leftover -u marker on a pinned master (rulings R278, R280, R282):
+// every writer that can replace one goes through it, and the caller holds the
+// lock file's flock. On a server not pinned master (pins that cannot be read
+// count as master) it only writes. Otherwise the marker is read:
+//
+//   - no account, a marker that is not a -u marker, or the -u marker of a
+//     lock file that stands with its nonce: it only writes;
+//   - a marker that cannot be read (a failed read, or rows whose dbp- grants
+//     cannot all be named): the flags are read; read-only or unreadable
+//     writes nothing and is an error (the next round or press tries again),
+//     writable writes;
+//   - rows read whole that do not make one marker (two markers, rows that
+//     differ, rows with no account): every -u marker among them is a
+//     leftover as a readable one is (N-1).
+//
+// For the leftover -u marker(s):
 //
 //   - the flags are read first: when they cannot be, neither the note nor
 //     dbp-nobody is written and the error says why (the next round tries
 //     again);
-//   - read-only: the marker's server_uuid is added to the note, durably,
+//   - read-only: every such server_uuid is added to the note, durably,
 //     before dbp-nobody; a note that cannot be written stops dbp-nobody;
 //   - writable: dbp-nobody, then the flags read again under the same flock:
-//     read-only, or not readable, adds the server_uuid to the note then.
+//     read-only, or not readable, adds the server_uuid(s) to the note then;
+//     a note that cannot be written then is the error, MySQL stays as it is,
+//     and the server_uuid(s) are kept in pins for the guard to note every
+//     round (N-7).
 //
-// A lock file that cannot be read is an error and nothing is written. A
-// marker that cannot be read names no server_uuid to note: the write goes
-// ahead (the writer reads and replaces what it finds, or fails itself).
+// A lock file that cannot be read is an error and nothing is written.
 func nobodyForLeftover(ctx context.Context, db *sql.DB, pins *Pins, write func() error, warn func(msg string, args ...any)) error {
 	if pins == nil {
 		return write()
@@ -321,28 +362,52 @@ func nobodyForLeftover(ctx context.Context, db *sql.DB, pins *Pins, write func()
 	if _, none := err.(errNoReplAccount); none {
 		return write()
 	}
-	if err != nil {
-		// No server_uuid can be read to note: the writer reads the marker
-		// itself and replaces what it finds, or fails, as before R278.
+	var leases []promoteMarker
+	shape, isShape := errors.AsType[*errMarkerShape](err)
+	switch {
+	case err == nil:
+		if m.Kind == markerLock && m.Lease {
+			leases = []promoteMarker{m}
+		}
+	case isShape && shape.whole:
+		leases = shape.leaseMarkers()
+	default:
+		// Nothing can be said about a -u grant: never replaced without the
+		// note on a server not known to be writable.
+		ro, ferr := readFlagsRO(ctx, db)
+		if ferr != nil || ro {
+			return errMarkerUnreadNoted(err, ferr)
+		}
 		return write()
 	}
-	if m.Kind != markerLock || !m.Lease {
+	if len(leases) == 0 {
 		return write()
 	}
 	l, locked, err := pins.ReadLock()
 	if err != nil {
 		return fmt.Errorf("berkas kunci promosi tidak terbaca, dbp-nobody tidak ditulis: %w", err)
 	}
-	if locked && l.Nonce == m.Nonce {
+	var uuids []string
+	for _, lm := range leases {
 		// The marker of a lock that stands is not left over.
+		if locked && l.Nonce == lm.Nonce {
+			continue
+		}
+		if !slices.Contains(uuids, lm.UUID) {
+			uuids = append(uuids, lm.UUID)
+		}
+	}
+	if len(uuids) == 0 {
 		return write()
 	}
 	note := func(when string) error {
-		if err := pins.appendLeftoverNote(m.UUID); err != nil {
-			return fmt.Errorf("catatan kandidat di direktori agent %s tidak bisa ditulis (%v); periksa direktori itu", pins.dir, err)
-		}
-		if warn != nil {
-			warn("leftover promote lock marker on a read-only master: candidate noted", "candidate_uuid", m.UUID, "when", when)
+		for _, u := range uuids {
+			if err := pins.appendLeftoverNote(u); err != nil {
+				return noteWriteErr(pins, u, err)
+			}
+			if warn != nil {
+				warn("leftover promote lock marker on a read-only master: candidate noted", "candidate_uuid", u, "when", when)
+			}
 		}
 		return nil
 	}
@@ -351,6 +416,7 @@ func nobodyForLeftover(ctx context.Context, db *sql.DB, pins *Pins, write func()
 		return &errFlagsBeforeNobody{err: err}
 	}
 	if ro {
+		// Note first (N-7): a note with no marker change is the safe side.
 		if err := note("before dbp-nobody"); err != nil {
 			return err
 		}
@@ -363,7 +429,74 @@ func nobodyForLeftover(ctx context.Context, db *sql.DB, pins *Pins, write func()
 	}
 	// Writable when read: read again now that dbp-nobody landed (M-4).
 	if ro2, err := readFlagsRO(ctx, db); err != nil || ro2 {
-		return note("after dbp-nobody")
+		if err := note("after dbp-nobody"); err != nil {
+			// dbp-nobody stands now: the candidate is kept in this process
+			// and noted by the guard's next rounds (N-7).
+			pins.addPendingNote(uuids, err)
+			return err
+		}
 	}
 	return nil
+}
+
+// addPendingNote keeps uuids for retryPendingNote, with why they were not
+// written.
+func (p *Pins) addPendingNote(uuids []string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, u := range uuids {
+		if !slices.Contains(p.pendingNote, u) {
+			p.pendingNote = append(p.pendingNote, u)
+		}
+	}
+	p.pendingNoteErr = err
+}
+
+// PendingNote are the server_uuids kept for the note and not yet written.
+func (p *Pins) PendingNote() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.pendingNote)
+}
+
+// pendingNoteCause is the status cause while server_uuids are kept for the
+// note: every one of them, the agent directory and why the last write
+// failed; "" when none is kept.
+func (p *Pins) pendingNoteCause() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.pendingNote) == 0 {
+		return ""
+	}
+	var why error = errors.New(textNoteUnknownUUID)
+	if p.pendingNoteErr != nil {
+		why = errors.Unwrap(p.pendingNoteErr)
+		if why == nil {
+			why = p.pendingNoteErr
+		}
+	}
+	return noteWriteErr(p, strings.Join(p.pendingNote, ", "), why).Error()
+}
+
+// retryPendingNote adds every kept server_uuid to the note (N-7); each one
+// written is dropped from the list. The caller holds the lock file's flock.
+// The error is the first that could not be written, with its server_uuid and
+// the agent directory.
+func (p *Pins) retryPendingNote() error {
+	var firstErr error
+	for _, u := range p.PendingNote() {
+		if err := p.appendLeftoverNote(u); err != nil {
+			if firstErr == nil {
+				firstErr = noteWriteErr(p, u, err)
+			}
+			continue
+		}
+		p.mu.Lock()
+		p.pendingNote = slices.DeleteFunc(p.pendingNote, func(s string) bool { return s == u })
+		p.mu.Unlock()
+	}
+	p.mu.Lock()
+	p.pendingNoteErr = firstErr
+	p.mu.Unlock()
+	return firstErr
 }

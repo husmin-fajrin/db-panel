@@ -1266,6 +1266,9 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 	defer d.promoteMu.Unlock()
 	// The quarantine notice is queued last, on every path.
 	defer d.sendRoundEvents()
+	// A candidate kept for the note that could not be written (R282, N-7),
+	// on every role, for as long as this process lives.
+	d.guardPendingNote()
 	// skip_replica_start follows the promote record on every pin and
 	// every path of the round: on a quarantined server after
 	// guardQuarantined, on a master after the lock (D0c rules 4, 5).

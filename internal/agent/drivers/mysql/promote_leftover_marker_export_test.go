@@ -78,3 +78,10 @@ func (d *Driver) LockPreflight(ctx context.Context, db *sql.DB, key string) erro
 	}
 	return nil
 }
+
+// NewMarkerShape is readOwnMarker's error for rows read whole that do not
+// make one marker (errMarkerShape): names are the dbp- schemas, whole false
+// when some grant's schema could not be named.
+func NewMarkerShape(cause error, names []string, whole bool) error {
+	return &errMarkerShape{err: cause, names: names, whole: whole}
+}
