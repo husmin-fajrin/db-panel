@@ -1395,6 +1395,15 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 	role, perr := p.RoleErr()
 	l, locked, lerr := p.ReadLock()
 	cliLocked := perr == nil && role == "unassigned" && lerr == nil && locked && l.Candidate == mysql.CLILockCandidate
+	if perr == nil && role != "master" {
+		// The note of a candidate that may have opened, on a server that is
+		// not master (R282, I-2): the exit P466 names. Only the note goes
+		// (and a lock file as the non-master rules remove it); MySQL is not
+		// reached.
+		if n, noted := p.ReadLeftoverNote(); noted {
+			return unlockNoteNonMaster(p, role, n, l, locked, lerr, yes, rd, stdout, stderr)
+		}
+	}
 	if perr == nil && lerr == nil && locked && l.Candidate != mysql.CLILockCandidate {
 		// A candidate's lock, whatever the role (spec 6.4): its claim is read
 		// first, dbp-nobody goes first and the claim must be free

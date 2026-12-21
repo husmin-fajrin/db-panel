@@ -111,22 +111,6 @@ func TestUnlockCandidateLockBesideNote(t *testing.T) {
 	})
 }
 
-// On a role that is not master a candidate's lock beside the note: P404 for
-// the noted candidate in the non-master form, the lock's question; ya removes
-// only the lock file (as both texts say) and the note stays.
-func TestUnlockCandidateLockBesideNoteNonMaster(t *testing.T) {
-	l := claimRuleLock()
-	r := newUnlockRig(t, "replica", l)
-	putNote(t, r, noteTestUUID+"\n")
-	code, out, errOut := r.run("ya\n")
-	if code != 0 || !strings.HasPrefix(out, p404Beside(noteTestUUID, false)+"\n") || errOut != "" {
-		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
-	}
-	if _, ok := r.lock(); ok || r.fs.opened || !noteStands(t, r) {
-		t.Errorf("lock %v, opened %v, note %v; want the lock file gone, nothing opened, the note kept", ok, r.fs.opened, noteStands(t, r))
-	}
-}
-
 // A lock-master lock beside the note: P404 for the noted candidate and the
 // question before anything opens; ya opens and clears the note; --ya is
 // refused.

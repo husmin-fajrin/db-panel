@@ -354,8 +354,8 @@ const (
 // The note of a candidate that may have opened (R280) beside the lock: P404
 // names the noted candidate(s) too, before the lock's own question. On a
 // master the question is required (--ya is refused with P462) and the note
-// goes once the opening succeeded; on another role only the lock file goes,
-// as P404 and P174 say there, and the note stays.
+// goes once the opening succeeded. Another role holding the note never comes
+// here (unlockNoteNonMaster, R282 I-2).
 func unlockCandidateLock(p *mysql.Pins, role string, l mysql.PromoteLock, yes bool, rd *bufio.Reader, stdout, stderr io.Writer) int {
 	u := &unlockRun{p: p, dir: p.Dir(), role: role, yes: yes, rd: rd, stdout: stdout, stderr: stderr, l: l}
 	if n, noted := p.ReadLeftoverNote(); noted {
@@ -1210,12 +1210,6 @@ func unlockMarkerGuard(p *mysql.Pins, role, kind string, l mysql.PromoteLock, le
 	}
 	if !ms.Leftover && ms.Err == nil && !noted {
 		return 0, false
-	}
-	if noted && role != "master" {
-		// An unassigned server held by lock-master with the note (root's own
-		// chain): it is not opened (P466).
-		fmt.Fprintln(stderr, mysql.LeftoverNoteNonMasterText(note))
-		return 1, true
 	}
 	if noted && yes {
 		// --ya follows the leftover-marker path (P418a): it refuses, and
