@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -209,4 +210,97 @@ func TestConvertArmedWritableNotRestartedClearsA5(t *testing.T) {
 		}
 		wantArmed(t, r.dir, leftoverNonce)
 	})
+}
+
+// ---- m-j: pins the mutation run showed missing ----
+
+// observeArmed's own Rule A-boot lock: on a noted, restarted, writable master
+// the lock statement comes between the durable note and the removal of the
+// entry, inside observeArmed; Rule K, later in the same round, would lock only
+// after the entry is gone.
+func TestObserveArmedRestartedLocksBeforeDisarm(t *testing.T) {
+	armedAt := lgNow.Add(-time.Hour)
+	r, _ := armedGuardRig(t, "master", newLdFake(false, false, "OFF", "OFF"), armedAt.Add(30*time.Minute).Unix())
+	armedOld(t, r.dir)
+	var mu sync.Mutex
+	var at []string
+	r.f.onExec = func(q string) {
+		if q != "SET PERSIST super_read_only = ON" {
+			return
+		}
+		p, err := mysql.LoadPins(r.dir)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		a := p.ReadArmed()
+		_, noted := readNote(t, r.dir)
+		mu.Lock()
+		at = append(at, fmt.Sprintf("armed=%d note=%v", len(a.Entries), noted))
+		mu.Unlock()
+	}
+	r.round(lgNow)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(at) == 0 || at[0] != "armed=1 note=true" {
+		t.Errorf("state at the lock statements = %q, want the first with the note written and the entry still armed", at)
+	}
+	wantNoteUUIDs(t, r.dir, armUUID)
+	wantArmed(t, r.dir)
+}
+
+// Rule A-boot's "armed entry missing" branch: a -u(K) with no lock file on a
+// master that reads writable and was not started since any arming, but with
+// no armed(K) (Invariant A broken, e.g. after root's removal of the entry):
+// counted as read-only: the note, then LockWrites, then nobody.
+func TestBootArmedEntryMissingNotesAndLocks(t *testing.T) {
+	r := newLGRig(t, nil)
+	r.f.ro, r.f.sro = false, false
+	// The record is readable and holds another, young entry only.
+	putArmed(t, r.dir, armLine(lgOtherNonce, lgUUID32(), lgNow.Add(-10*time.Second)))
+	bootIs(t, armBootSec)
+	t.Cleanup(mysql.SetKillConfirm(10*time.Millisecond, 100*time.Millisecond))
+	s := newLeftSeam(t, leftoverU())
+	rec := recordLock(t, r.f, r.dir)
+	_ = r.d.GuardTick(context.Background(), lgNow)
+	if got := rec.got(); got != "lock(note=true)" {
+		t.Errorf("locks = %q, want one, after the note", got)
+	}
+	if got := s.writes(); len(got) != 1 || got[0] != mysql.NobodyMarker {
+		t.Errorf("marker writes = %q, want dbp-nobody once", got)
+	}
+	wantNoteUUIDs(t, r.dir, leftoverUUID)
+	wantArmed(t, r.dir, lgOtherNonce)
+}
+
+// noteDurable reads the note back: a write that does not show the
+// candidate's server_uuid afterwards is a failed note (P471), and the armed
+// entry stays.
+func TestNoteDurableReadBackRequired(t *testing.T) {
+	r := newOGRig(t)
+	markerReads(t)
+	armedOld(t, r.dir)
+	note := filepath.Join(r.dir, mysql.LeftoverNoteFile)
+	// Right after each rename in the pin directory, a note that names the
+	// candidate is replaced by one that does not (a write lost on the way).
+	t.Cleanup(mysql.SetSyncHooks(func(string) {}, func(dir string) {
+		if dir != r.dir {
+			return
+		}
+		if b, err := os.ReadFile(note); err == nil && strings.Contains(string(b), armUUID) {
+			if err := os.WriteFile(note, []byte(noteUUID2+"\n"), 0o644); err != nil {
+				t.Error(err)
+			}
+		}
+	}))
+	resp := r.setRO()
+	if resp.OK {
+		t.Fatal("setReadOnly{off} answered OK")
+	}
+	wantP471(t, "setReadOnly", resp.Error.Message, armUUID, r.dir)
+	if !strings.Contains(resp.Error.Message, "server_uuid "+armUUID+" tidak terbaca kembali di catatan") {
+		t.Errorf("setReadOnly = %q, want the read-back as the cause", resp.Error.Message)
+	}
+	r.wantNothingOpened("setReadOnly")
+	wantArmed(t, r.dir, leftoverNonce)
 }
