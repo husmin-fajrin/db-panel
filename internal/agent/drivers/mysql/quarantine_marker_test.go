@@ -679,8 +679,10 @@ func TestQuarantineOtherCallersWriteNobody(t *testing.T) {
 		r := newLockRig(t, guardCandidateKey)
 		replUserOnRig(t, r)
 		writeLockMarker(t, r.d, r.db, keepCandUUID)
+		// The lock of this version (ClaimRule 1 and the rig's lease), not an
+		// older agent's, which the opening paths refuse on their own (P401).
 		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: guardCandidateKey, Deadline: r.deadline,
-			CandidateUUID: keepCandUUID, Readable: []string{listed}}); err != nil {
+			CandidateUUID: keepCandUUID, Readable: []string{listed}, Nonce: rigNonce, ClaimRule: 1}); err != nil {
 			t.Fatal(err)
 		}
 		r.d.ArmGuard(guardCandidate)
