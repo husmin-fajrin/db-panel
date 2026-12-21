@@ -904,7 +904,7 @@ var claimTextSources = []claimTextSource{
 		"textReleaseWordsLockFile", "textReleaseWordsU", "textReleaseWordsArmed", "textReleaseWordsArmedFormer",
 		"textReleaseNotDoneRestart", "textReleaseNotDoneReset", "textReleaseNotDoneRelease", "textRestartUnread",
 		// P471, P472, P475, P476: the note and the armed record.
-		"textP471Fmt", "textP472Fmt", "textP472QuarantinedFmt", "textP475Fmt", "textP476Fmt", "textArmedUnreadUUIDFmt",
+		"textArmedUnwritable", "textArmedFull", "textArmedUnwritableExit", "textArmedFullExit", "textP471Fmt", "textP472Fmt", "textP472QuarantinedFmt", "textP475Fmt", "textP476Fmt", "textArmedUnreadUUIDFmt",
 		// P398 with P398a to P398f, P399, P441, P442, P407, P407b, P421, P422, P443 to P448.
 		"textClaimFailedFmt", "causeLockGone", "causeSessionLost", "causeLeaseHeld", "causeClaimHeld", "causeClaimNotTaken",
 		"causeClaimGone", "causeLeaseHeldUnknown", "causeClaimHeldUnknown", "causeLeaseHeldAtLastRead", "legacyMarkerGloss",

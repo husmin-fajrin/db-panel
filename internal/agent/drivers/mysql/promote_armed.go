@@ -86,14 +86,30 @@ func (a Armed) entry(nonce string) (ArmedEntry, bool) {
 }
 
 // textArmedUnwritable and textArmedFull are P310's causes for a lock whose
-// entry could not be armed (ruling R284).
+// entry could not be armed (ruling R284). Each is followed by its exit
+// (ruling R290): the exit is added after the cause is cut to its bound, so a
+// long error never cuts the exit away.
 const (
 	textArmedUnwritable = "daftar tanda kunci promote tidak bisa ditulis: %v"
 	textArmedFull       = "daftar tanda kunci promote sudah penuh (100)"
+
+	textArmedUnwritableExit = ". Perbaiki direktori agent: ruang disk, pemilik root, izin tulis, lalu ulangi langkah ini; bila daftar itu sendiri rusak, jalankan di server ini sudo dbpanel agent unlock-master, yang menyebut server mana yang harus diperiksa dan bertanya dulu"
+	textArmedFullExit       = "; jalankan di server ini sudo dbpanel agent unlock-master, yang menyebut server mana yang harus diperiksa, bertanya dulu, lalu mengosongkan daftar itu; sesudah itu ulangi langkah ini"
 )
 
+// armedError is an arm failure: its message is the cause; exit is what the
+// operator does about it, appended by P310 after the cause is cut.
+type armedError struct{ msg, exit string }
+
+func (e *armedError) Error() string { return e.msg }
+
+// armedUnwritable is the arm failure for why.
+func armedUnwritable(why error) error {
+	return &armedError{msg: fmt.Sprintf(textArmedUnwritable, why), exit: textArmedUnwritableExit}
+}
+
 // errArmedFull is Arm's error when the record holds maxArmedEntries.
-var errArmedFull = errors.New(textArmedFull)
+var errArmedFull error = &armedError{msg: textArmedFull, exit: textArmedFullExit}
 
 // evidenceBetweenReads runs in ReadCandidateEvidence between the read of the
 // armed record and the read of the note; tests replace it.
@@ -192,13 +208,13 @@ func (p *Pins) ReadCandidateEvidence() (a Armed, armedExists bool, n LeftoverNot
 // the flock.
 func (p *Pins) arm(e ArmedEntry) error {
 	if !validNonce(e.Nonce) || !noteUUIDRe.MatchString(e.UUID) {
-		return fmt.Errorf(textArmedUnwritable, fmt.Errorf("nonce %q atau server_uuid %q tidak valid", e.Nonce, e.UUID))
+		return armedUnwritable(fmt.Errorf("nonce %q atau server_uuid %q tidak valid", e.Nonce, e.UUID))
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	cur, _ := p.readArmedLocked()
 	if cur.Err != nil {
-		return fmt.Errorf(textArmedUnwritable, cur.Err)
+		return armedUnwritable(cur.Err)
 	}
 	entries := slices.DeleteFunc(slices.Clone(cur.Entries), func(o ArmedEntry) bool { return o.Nonce == e.Nonce })
 	if len(entries) >= maxArmedEntries {
@@ -206,7 +222,7 @@ func (p *Pins) arm(e ArmedEntry) error {
 	}
 	e.At = time.Unix(e.At.Unix(), 0).UTC()
 	if err := p.writeArmedLocked(append(entries, e)); err != nil {
-		return fmt.Errorf(textArmedUnwritable, err)
+		return armedUnwritable(err)
 	}
 	back, _ := p.readArmedLocked()
 	if got, ok := back.entry(e.Nonce); back.Err != nil || !ok || got != e {
@@ -214,7 +230,7 @@ func (p *Pins) arm(e ArmedEntry) error {
 		if why == nil {
 			why = errors.New("baris yang ditulis tidak terbaca kembali")
 		}
-		return fmt.Errorf(textArmedUnwritable, why)
+		return armedUnwritable(why)
 	}
 	return nil
 }

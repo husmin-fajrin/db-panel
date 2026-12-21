@@ -6341,6 +6341,18 @@ server lain dari master ini. Bila Anda sudah memastikan server itu tidak bisa di
 server ini sudo dbpanel agent unlock-master (perintah itu menyebut server mana yang harus diperiksa
 dan bertanya dulu), lalu ulangi langkah ini".
 
+Mengunci master untuk promote ditolak karena tanda kunci kandidat tidak bisa dicatat: "tanda kunci
+promote untuk kandidat <host:port> tidak bisa dipasang di MySQL server ini (daftar tanda kunci
+promote tidak bisa ditulis: <galat>. Perbaiki direktori agent: ruang disk, pemilik root, izin tulis,
+lalu ulangi langkah ini; bila daftar itu sendiri rusak, jalankan di server ini sudo dbpanel agent
+unlock-master, yang menyebut server mana yang harus diperiksa dan bertanya dulu); master tidak
+dikunci". Atau: "tanda kunci promote untuk kandidat <host:port> tidak bisa dipasang di MySQL server
+ini (daftar tanda kunci promote sudah penuh (100); jalankan di server ini sudo dbpanel agent
+unlock-master, yang menyebut server mana yang harus diperiksa, bertanya dulu, lalu mengosongkan
+daftar itu; sesudah itu ulangi langkah ini); master tidak dikunci". Jalan keluar ada di dalam tiap
+teks; perintah `sudo dbpanel agent unlock-master` bertanya dulu dan hanya sesudah ya mengosongkan
+daftar itu.
+
 Catatan atau daftar tanda kunci tidak bisa ditulis atau dibaca. Tertulis: "server ini menyimpan
 tanda bahwa kandidat promote dengan server_uuid <server_uuid> mungkin sudah membuka tulis saat
 server ini masih master, tetapi catatannya tidak bisa ditulis di direktori agent <direktori agent>

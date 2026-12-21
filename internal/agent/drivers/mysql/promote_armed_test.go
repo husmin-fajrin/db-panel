@@ -194,6 +194,12 @@ func TestArmedWrittenBeforeLockGrant(t *testing.T) {
 	}
 }
 
+// The exits the two armed causes of P310 name (ruling R290).
+const (
+	wantArmedUnwritableExit = ". Perbaiki direktori agent: ruang disk, pemilik root, izin tulis, lalu ulangi langkah ini; bila daftar itu sendiri rusak, jalankan di server ini sudo dbpanel agent unlock-master, yang menyebut server mana yang harus diperiksa dan bertanya dulu"
+	wantArmedFullExit       = "; jalankan di server ini sudo dbpanel agent unlock-master, yang menyebut server mana yang harus diperiksa, bertanya dulu, lalu mengosongkan daftar itu; sesudah itu ulangi langkah ini"
+)
+
 // wantP310 is P310 with cause.
 func wantP310(cause string) string {
 	return "tanda kunci promote untuk kandidat " + fix1Key + " tidak bisa dipasang di MySQL server ini (" + cause + "); master tidak dikunci"
@@ -209,16 +215,17 @@ func TestArmedWriteFailsRefusesLock(t *testing.T) {
 	// place, while the record itself (absent) still reads.
 	diskFull := errors.New("no space left on device")
 	tmpPrefix := "." + mysql.ArmedMarkerFile + ".tmp-"
-	t.Cleanup(mysql.SetSyncFileErr(func(path string) error {
+	restoreSync := mysql.SetSyncFileErr(func(path string) error {
 		if strings.HasPrefix(filepath.Base(path), tmpPrefix) {
 			return diskFull
 		}
 		return nil
-	}))
+	})
+	t.Cleanup(restoreSync)
 	db, _ := r.h.Open(context.Background())
 	defer db.Close()
 	_, err := r.d.TakeLockForTest(context.Background(), db, armCand, lgUUID)
-	want := wantP310("daftar tanda kunci promote tidak bisa ditulis: tulis " + armedFile(r.dir) + ": " + diskFull.Error())
+	want := wantP310("daftar tanda kunci promote tidak bisa ditulis: tulis " + armedFile(r.dir) + ": " + diskFull.Error() + wantArmedUnwritableExit)
 	if err == nil || err.Error() != want {
 		t.Errorf("lock = %v, want %q", err, want)
 	}
@@ -237,6 +244,12 @@ func TestArmedWriteFailsRefusesLock(t *testing.T) {
 	if r.f.sent("SET PERSIST") != 0 {
 		t.Error("a lock statement was sent")
 	}
+	// The exit the text names, "Perbaiki direktori agent": once the
+	// directory can be written the same lock goes through.
+	restoreSync()
+	if _, err := r.d.TakeLockForTest(context.Background(), db, armCand, lgUUID); err != nil {
+		t.Errorf("lock after the directory was fixed = %v", err)
+	}
 }
 
 func TestArmedFullRefusesLock(t *testing.T) {
@@ -252,7 +265,7 @@ func TestArmedFullRefusesLock(t *testing.T) {
 	db, _ := r.h.Open(context.Background())
 	defer db.Close()
 	_, err := r.d.TakeLockForTest(context.Background(), db, armCand, lgUUID)
-	if err == nil || err.Error() != wantP310("daftar tanda kunci promote sudah penuh (100)") {
+	if err == nil || err.Error() != wantP310("daftar tanda kunci promote sudah penuh (100)"+wantArmedFullExit) {
 		t.Errorf("lock = %v, want P310 with the full cause", err)
 	}
 	if s.uGrants() != 0 {
@@ -263,6 +276,20 @@ func TestArmedFullRefusesLock(t *testing.T) {
 	}
 	if got := len(armedNonces(t, r.dir)); got != 100 {
 		t.Errorf("armed entries = %d, want the 100 kept", got)
+	}
+	// The exit the text names, root's unlock-master, ends by removing the
+	// entries of the server_uuid it showed (Pins.ClearArmedShown, A8; the
+	// agent-side test TestUnlockMasterClearsFullArmedList drives the command
+	// itself) and its note. The same lock then goes through.
+	p, _ := mysql.LoadPins(r.dir)
+	if err := p.ClearArmedShown(mysql.LeftoverNote{UUIDs: []string{armUUID}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(armedNonces(t, r.dir)); got != 0 {
+		t.Fatalf("armed entries after the exit = %d, want none", got)
+	}
+	if _, err := r.d.TakeLockForTest(context.Background(), db, armCand, lgUUID); err != nil {
+		t.Errorf("lock after the list was cleared = %v", err)
 	}
 }
 

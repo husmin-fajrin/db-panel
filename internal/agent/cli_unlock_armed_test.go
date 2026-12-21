@@ -184,6 +184,25 @@ func TestUnlockMasterArmedUnreadable(t *testing.T) {
 	})
 }
 
+// TestUnlockMasterClearsFullArmedList: the exit P310 names for a full list
+// (ruling R290): with 100 entries, unlock-master asks, and after ya the list
+// and the note are gone, so the next lock can arm again.
+func TestUnlockMasterClearsFullArmedList(t *testing.T) {
+	r := newUnlockRig(t, "master", mysql.PromoteLock{})
+	var lines []string
+	for i := range 100 {
+		lines = append(lines, armedLineCLI(fmt.Sprintf("%016x", 0x1000+i), noteTestUUID))
+	}
+	putArmedCLI(t, r.dir, lines...)
+	code, out, errOut := r.run("ya\n")
+	if code != 0 || errOut != "" || !strings.Contains(out, noteTestUUID) {
+		t.Fatalf("code %d, stdout %q, stderr %q; want 0 and the server_uuid shown", code, out, errOut)
+	}
+	if armedExists(t, r.dir) || noteStands(t, r) {
+		t.Errorf("armed %v, note %v; want both gone", armedExists(t, r.dir), noteStands(t, r))
+	}
+}
+
 // TestUnlockMasterYaRefusedUnderArmed: --ya is refused under ArmedOpen as
 // under a note: P462 on a master, P466 elsewhere; nothing opened.
 func TestUnlockMasterYaRefusedUnderArmed(t *testing.T) {

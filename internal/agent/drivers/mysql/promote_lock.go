@@ -2044,7 +2044,11 @@ const markerStartTimeBudget = 10 * time.Second
 func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID, nonce string, l *PromoteLock, lease *leaseSession) (undo func(), err error) {
 	refuse := func(err error) (func(), error) {
 		d.warn("promote lock marker not written; no lock taken", "candidate", key, "err", err)
-		return nil, &lockStandsError{pe: &commands.ParamError{Msg: fmt.Sprintf(textLockMarkerFailed, key, cutText(err.Error(), maxPeerErr))}}
+		cause := cutText(err.Error(), maxPeerErr)
+		if ae, ok := errors.AsType[*armedError](err); ok {
+			cause += ae.exit // after the cut: the exit is never cut away
+		}
+		return nil, &lockStandsError{pe: &commands.ParamError{Msg: fmt.Sprintf(textLockMarkerFailed, key, cause)}}
 	}
 	bctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
 	conn, err := db.Conn(bctx)
