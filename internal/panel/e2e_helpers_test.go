@@ -651,6 +651,13 @@ func pairE2EAgent(t *testing.T, p *Panel, name string, inst *testmysql.Instance,
 		if ag.stopFn != nil {
 			ag.stopFn()
 		}
+		// Ruling R284: an honest flow leaves no armed entry and no note;
+		// what is left is logged for the run's report.
+		for _, f := range []string{mysql.ArmedMarkerFile, mysql.LeftoverNoteFile} {
+			if b, err := os.ReadFile(filepath.Join(dir, f)); err == nil {
+				t.Logf("agent %s: %s left at the end: %q", name, f, b)
+			}
+		}
 	})
 	return ag
 }
