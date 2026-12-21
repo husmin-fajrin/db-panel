@@ -212,7 +212,11 @@ func (c *cspTour) send(name string, cmd any) tourRound {
 // stored, then locked; replika-a's link recorded unverified; after a
 // planned promote with the cutover pending; the old master's rebuild form
 // approved by root, the rebuild waiting for Setujui, then failed at its
-// copy. A securitypolicyviolation, a console error, a script error or an
+// copy. Early in the tour, a promote of replika-b
+// that went silent shows its box (Batalkan promote, Teruskan promote) and is
+// canceled; the planned promote is canceled with a transaction of the
+// candidate's own, shows its box (Buka master, Teruskan promote) and is
+// continued. A securitypolicyviolation, a console error, a script error or an
 // unexpected error answer on any page fails it, as does a page without
 // the CSP header or under another one. On each page it opens every
 // dialog and every password confirmation dialog once: each dialog and
@@ -232,7 +236,15 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 	}
 	patterns := routerPatterns(t)
 	tmplDialogs, tmplActions := templateDialogs(t)
-	e := startE2EPromoteTopology(t)
+	// The stage hook of the "sent box" stage below: armed there, it kills
+	// replika-b's mysqld the moment a promote opens its writes.
+	var e *e2ePromoteTopology
+	hook := installStageHook(t, "after-open", func() {
+		if err := killMySQLNow(e.rb.inst); err != nil {
+			t.Errorf("kill the candidate's mysqld: %v", err)
+		}
+	})
+	e = startE2EPromoteTopology(t)
 	p, ui, m, ra, rb := e.p, e.ui, e.master, e.ra, e.rb
 	start := time.Now()
 
@@ -325,6 +337,46 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 		entry("GET /sertifikat", "/sertifikat"),
 	}})
 	c.send("login", map[string]any{"login": true})
+
+	// Stage "sent box" (Batalkan promote, Teruskan promote): a planned
+	// promote of replika-b opens it, its mysqld dies, the job ends partial;
+	// root opens the old master, replika-b's mysqld comes back writable and
+	// Ulangi shows the box (as TestE2ESilentContinuationStopsAndAsks). The
+	// tour sees the box, then Batalkan promote ends it and Start replika
+	// brings replika-b back as a replica of the master.
+	e.waitReplicasSeen(t)
+	hook.armed.Store(true)
+	sentID, _ := e.startPromote(t, rb, proto.PromotePlanned, nil)
+	sentJob := waitEnded(t, p, sentID)
+	hook.armed.Store(false)
+	if !hook.fired.Load() || sentJob.Status != store.JobPartial {
+		t.Fatalf("promote ended %s: %s (hook fired %v)\n%s", sentJob.Status, sentJob.Error, hook.fired.Load(), jobLogText(t, p, sentID))
+	}
+	runCLI(t, m, 0, "unlock-master", "--ya")
+	execSQL(t, m.db, "INSERT INTO a.t VALUES (20, 'tulis-master')")
+	restartMySQL(t, rb.inst)
+	waitForWithin(t, e2eWait, "the candidate reads writable", func() bool {
+		var ro string
+		return rb.db.QueryRow(globalVarQuery, "read_only").Scan(&ro) == nil && ro == "OFF"
+	})
+	time.Sleep(sentBoxFresh)
+	if status, body := ui.post("/jobs/"+sentID+"/retry", url.Values{"backup_ack": {"1"},
+		"confirm_token": {ui.confirmToken(web.ActJobRetry+":"+sentID, "job", sentJob.ServerID)}}); status != http.StatusConflict {
+		t.Fatalf("Ulangi with both servers writable = %d, want 409 and the box:\n%s", status, pageText(body))
+	}
+	if got := offeredButtons(ui.get("/jobs/" + sentID)); !slices.Contains(got, "Batalkan promote") || !slices.Contains(got, "Teruskan promote") {
+		t.Fatalf("the box offers %q, want Batalkan promote and Teruskan promote", got)
+	}
+	c.send("sent box", map[string]any{"tour": jobPages(sentID)})
+	if status, body := e.postCancelSent(t, sentJob, sentID); status != http.StatusSeeOther {
+		t.Fatalf("Batalkan promote = %d:\n%s", status, pageText(body))
+	}
+	waitStatus(t, p, rb.srv(), healthmon.StatusHeld)
+	rbStartPath := "/replicas/" + strconv.FormatInt(rb.srv(), 10)
+	if loc := ui.postRedirect(rbStartPath+"/start", nil); loc != rbStartPath+"?pesan=tahan-dilepas" {
+		t.Fatalf("Start replika of %s redirected to %q", rb.name, loc)
+	}
+	waitStatus(t, p, rb.srv(), healthmon.StatusSynced)
 
 	// A fourth server, connected and nothing yet (Siapkan sebagai master).
 	cad := &e2eNode{name: "cadangan", inst: testmysql.Start(t, testmysql.Options{})}
@@ -427,8 +479,15 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 
 	// Round "promoted": after a planned promote to replika-a, its cutover
 	// pending (Sudah saya alihkan), the old master quarantined.
-	e.waitReplicasSeen(t)
-	promoteID, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	// The promote takes the road of TestE2EContinuePromoteWithCandidateWrites:
+	// it is canceled while the candidate holds a transaction of its own, the
+	// job page shows the box (Buka master, Teruskan promote: the tour opens
+	// both), and Teruskan promote finishes it.
+	promoteJob, promoteID := reachUnsentBox(t, e)
+	c.send("unsent box", map[string]any{"tour": jobPages(promoteID)})
+	if loc := continuePromote(t, e, promoteJob, promoteID); !strings.HasPrefix(loc, "/jobs/"+promoteID) {
+		t.Fatalf("continue-promote redirected to %q", loc)
+	}
 	if job := waitJob(t, p, promoteID, e2ePromoteTimeout, nil); job.Status != store.JobSucceeded {
 		t.Fatalf("promote ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, promoteID))
 	}
