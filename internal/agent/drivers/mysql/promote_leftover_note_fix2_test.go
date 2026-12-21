@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // Fix round 2 of the leftover-candidate note (ruling R282): a marker that
@@ -298,5 +300,111 @@ func TestNoteWriteFailsAfterNobodyRetried(t *testing.T) {
 	}
 	if st := r.d.LeftoverStatus(true, true); strings.Contains(st, leftoverUUID) {
 		t.Errorf("status %q still names the candidate once noted", st)
+	}
+}
+
+// wantP431Master is P431's first form on a master locked first because of
+// the note or the leftover marker (R282, N-4).
+func wantP431Master(cmd, ro, sro string, storedToo bool) string {
+	tail := ""
+	if storedToo {
+		tail = "; juga sesudah MySQL dinyalakan ulang"
+	}
+	return fmt.Sprintf("server ini dikunci baca-saja penuh sebelum %s (sebelumnya read_only=%s, super_read_only=%s%s). "+
+		"Akun MySQL dengan hak SUPER tidak lagi bisa menulis di server ini, karena server ini memegang catatan atau tanda kunci kandidat promote", cmd, ro, sro, tail)
+}
+
+// N-2: the restart rule on a pinned master keys on the marker itself, as
+// the opening paths do: a leftover -u marker with no lock file of its nonce,
+// or a marker that cannot be read, on a master that reads read-only (or whose
+// flags cannot be read) is locked ON/ON, stored, before the restart, or
+// refused (P432). The honest states are untouched.
+func TestRestartMasterLeftoverMarkerLocksFirst(t *testing.T) {
+	for _, form := range []string{"leftover -u", "marker unreadable"} {
+		seam := func(t *testing.T) {
+			s := newLeftSeam(t, leftoverU())
+			if form == "marker unreadable" {
+				s.readErr = errors.New("read timeout (test)")
+			}
+		}
+		t.Run(form+": stored ON/ON before the restart", func(t *testing.T) {
+			f := newLdFake(true, true, "OFF", "OFF")
+			r := newLdRig(t, "master", f)
+			seam(t)
+			r.d.Pins().GrantRestart(true)
+			resp := r.dispatch("mysql.restart", nil)
+			if !resp.OK {
+				t.Fatalf("restart = %+v", resp.Error)
+			}
+			log := f.logged()
+			lock, rs := firstOf(log, "SET PERSIST super_read_only = ON"), firstOf(log, restartMarker)
+			if lock < 0 || rs < 0 || lock > rs {
+				t.Errorf("the lock does not come before the restart: %q", log)
+			}
+			if ro, sro, stRO, stSRO := f.flags(); !ro || !sro || stRO != "ON" || stSRO != "ON" {
+				t.Errorf("flags = %v/%v stored %q/%q, want ON/ON stored ON/ON", ro, sro, stRO, stSRO)
+			}
+		})
+		t.Run(form+": cannot be locked, P432 and no restart", func(t *testing.T) {
+			f := newLdFake(true, true, "OFF", "OFF")
+			f.failStmt["SET PERSIST super_read_only = ON"] = fmt.Errorf("kunci gagal")
+			r := newLdRig(t, "master", f)
+			seam(t)
+			r.d.Pins().GrantRestart(true)
+			resp := r.dispatch("mysql.restart", nil)
+			if resp.OK || !strings.HasPrefix(resp.Error.Message, "perintah mysql.restart ditolak: server ini master yang memegang catatan atau tanda kunci kandidat promote") {
+				t.Errorf("restart = %+v, want P432", resp.Error)
+			}
+			if firstOf(f.logged(), restartMarker) >= 0 {
+				t.Error("MySQL was restarted")
+			}
+		})
+	}
+	honest := []struct {
+		name string
+		set  func(t *testing.T, r *ldRig)
+		f    func() *ldFake
+	}{
+		{"marker dbp-nobody", func(t *testing.T, r *ldRig) { newLeftSeam(t, mysql.PromoteMarker{Kind: mysql.MarkerNobody}) },
+			func() *ldFake { return newLdFake(true, true, "OFF", "OFF") }},
+		{"the standing lock's own -u", func(t *testing.T, r *ldRig) {
+			newLeftSeam(t, leftoverU())
+			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Candidate: fix1Key, Nonce: leftoverNonce, Deadline: time.Now().Add(time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+		}, func() *ldFake { return newLdFake(true, true, "OFF", "OFF") }},
+		{"leftover -u on a writable master", func(t *testing.T, r *ldRig) { newLeftSeam(t, leftoverU()) },
+			func() *ldFake { return newLdFake(false, false, "OFF", "OFF") }},
+	}
+	for _, h := range honest {
+		t.Run("untouched: "+h.name, func(t *testing.T) {
+			f := h.f()
+			r := newLdRig(t, "master", f)
+			h.set(t, r)
+			r.d.Pins().GrantRestart(true)
+			if resp := r.dispatch("mysql.restart", nil); !resp.OK {
+				t.Fatalf("restart = %+v", resp.Error)
+			}
+			if len(f.persists()) != 0 {
+				t.Errorf("an honest master was locked: %q", f.persists())
+			}
+		})
+	}
+}
+
+// N-4: a writable master locked before a restart because of the note says
+// why in P431's master form, never "seperti seharusnya di replika".
+func TestRestartMasterUnderNoteP431MasterForm(t *testing.T) {
+	f := newLdFake(false, false, "OFF", "OFF")
+	r := newLdRig(t, "master", f)
+	newLeftSeam(t, mysql.PromoteMarker{Kind: mysql.MarkerNobody})
+	putRawNote(t, r.dir, leftoverUUID+"\n")
+	r.d.Pins().GrantRestart(true)
+	resp := r.dispatch("mysql.restart", nil)
+	if !resp.OK {
+		t.Fatalf("restart = %+v", resp.Error)
+	}
+	if got, want := decode[proto.RestartResult](t, resp).Warning, wantP431Master("mysql.restart", "OFF", "OFF", true); !strings.HasPrefix(got, want) {
+		t.Errorf("warning = %q, want it to start with %q", got, want)
 	}
 }

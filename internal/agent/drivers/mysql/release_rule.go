@@ -34,6 +34,10 @@ const (
 	// textReleaseWordsNoted is P432's second %s for a pinned master that
 	// holds the note of a candidate that may have opened (R280).
 	textReleaseWordsNoted = "master yang memegang catatan bahwa kandidat promote mungkin sudah membuka tulis"
+	// textReleaseWordsLeftover is P432's second %s for a pinned master whose
+	// own marker is a leftover -u marker, or cannot be read, while it reads
+	// read-only (R282, N-2).
+	textReleaseWordsLeftover = "master yang memegang catatan atau tanda kunci kandidat promote"
 )
 
 // What the command does not do, P432's fourth %s.
@@ -90,7 +94,9 @@ const textRestartUnread = "MySQL sudah dinyalakan ulang, tetapi keadaan baca-saj
 //
 // For cmd mysql.restart a pinned master that holds the note of a candidate that may have opened (R280) is covered
 // too, so that a persisted OFF from an earlier opening never brings M back
-// writable beside that candidate.
+// writable beside that candidate; so is one whose own marker would make an
+// opening refuse (leftoverBeforeRestart, R282 N-2), before the note is
+// written or when it cannot be.
 func (d *Driver) releaseScopeFor(ctx context.Context, h Host, cmd string) (role, words string, applies bool) {
 	if d.pins == nil {
 		return "", "", false
@@ -99,6 +105,9 @@ func (d *Driver) releaseScopeFor(ctx context.Context, h Host, cmd string) (role,
 	if err == nil && role == roleMaster && cmd == "mysql.restart" {
 		if _, noted := d.pins.ReadLeftoverNote(); noted {
 			return role, textReleaseWordsNoted, true
+		}
+		if d.leftoverBeforeRestart(ctx, h) {
+			return role, textReleaseWordsLeftover, true
 		}
 	}
 	switch {
@@ -119,6 +128,33 @@ func (d *Driver) releaseScopeFor(ctx context.Context, h Host, cmd string) (role,
 		return role, textReleaseWordsFormer, true
 	}
 	return role, "", false
+}
+
+// leftoverBeforeRestart reports whether a pinned master's own marker, read
+// as refuseLeftoverOpen reads it, makes a restart lock first (R282, N-2): a
+// -u marker with no lock file of its nonce, a marker or lock file that cannot
+// be read, on a master that reads read-only or whose flags cannot be read. A
+// writable master is open already and a restart does not change that; a
+// MySQL that cannot be reached has no marker to read and is started as it
+// always was. It takes the lock file's flock without waiting (lock order
+// muatBukaMu -> flock) and reads without it when the flock is busy: a lock
+// being placed reads as a leftover only once that lock has made M read-only,
+// and then storing ON/ON is what the lock does anyway.
+func (d *Driver) leftoverBeforeRestart(ctx context.Context, h Host) bool {
+	db, err := openAdmin(ctx, h)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	if unlock, ok, ferr := d.pins.tryFlockLock(); ferr == nil && ok {
+		defer unlock()
+	}
+	left, ro, err := d.leftoverMarker(ctx, db)
+	if err == nil {
+		return left && ro
+	}
+	fro, ferr := readFlagsRO(ctx, db)
+	return ferr != nil || fro
 }
 
 // lockBeforeRelease is the release rule for cmd (mysql.resetReplica,

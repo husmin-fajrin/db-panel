@@ -257,7 +257,9 @@ func (d *Driver) lockCore(ctx context.Context, h Host, cmd, role string, restart
 	if res.StoredOnly {
 		res.Warning = textLoadStoredLocked(cmd)
 	} else {
-		res.Warning = textLoadLocked(cmd, before.ro, before.sro, !before.boots)
+		// A master reaches this rule only through the note or its leftover
+		// marker (release rule for mysql.restart).
+		res.Warning = textLoadLocked(cmd, before.ro, before.sro, !before.boots, role == roleMaster)
 	}
 	loadHook("locked")
 	return res, nil
@@ -373,15 +375,26 @@ func textLoadRefused(cmd, cause, state, roleSentence, exit string) string {
 		"dimuat atau direplikasi ke sini (%s). Data tidak dimuat. %s %s", cmd, cause, state, rest)
 }
 
-// textLoadLocked is P431's first form.
-func textLoadLocked(cmd string, roBefore, sroBefore, storedToo bool) string {
+// The last clause of P431's first form: on a replica, and on a master locked
+// first because of the note or its leftover marker (R282, N-4).
+const (
+	textLoadLockedWhyReplica = "seperti seharusnya di replika"
+	textLoadLockedWhyMaster  = "karena server ini memegang catatan atau tanda kunci kandidat promote"
+)
+
+// textLoadLocked is P431's first form; master gives its master variant.
+func textLoadLocked(cmd string, roBefore, sroBefore, storedToo, master bool) string {
 	tail := ""
 	if storedToo {
 		tail = "; juga sesudah MySQL dinyalakan ulang"
 	}
+	why := textLoadLockedWhyReplica
+	if master {
+		why = textLoadLockedWhyMaster
+	}
 	return fmt.Sprintf("server ini dikunci baca-saja penuh sebelum %s (sebelumnya read_only=%s, super_read_only=%s%s). "+
-		"Akun MySQL dengan hak SUPER tidak lagi bisa menulis di server ini, seperti seharusnya di replika",
-		cmd, flagWord(flagInt(roBefore)), flagWord(flagInt(sroBefore)), tail)
+		"Akun MySQL dengan hak SUPER tidak lagi bisa menulis di server ini, %s",
+		cmd, flagWord(flagInt(roBefore)), flagWord(flagInt(sroBefore)), tail, why)
 }
 
 // textLoadStoredLocked is P431's second form.
