@@ -17,10 +17,12 @@ const wantP418 = "tanda kunci promote lama masih ada di MySQL server ini (%s); a
 const rigLeftoverU = rigLockMarker + "-u"
 
 // TestLockPathsWriteNobodyFirstCLILockMaster: lock-master over a leftover -u
-// marker writes dbp-nobody before it locks and refuses with P418, locking
-// nothing, when it cannot; with the marker replaced it locks as before.
+// marker on a read-only master notes its candidate before dbp-nobody (R280
+// I-1); when dbp-nobody cannot be written it refuses with P465 for that note,
+// locking nothing; with the marker replaced on a writable master it locks as
+// before.
 func TestLockPathsWriteNobodyFirstCLILockMaster(t *testing.T) {
-	t.Run("nobody cannot be written: P418, nothing locked", func(t *testing.T) {
+	t.Run("nobody cannot be written: P465, nothing locked", func(t *testing.T) {
 		r := newMarkerRig(t, markerRigOpts{marker: rigLeftoverU, role: "master", flagsOn: true})
 		// The lift nobody needs cannot be had: its lock file is in a
 		// directory that is a file.
@@ -33,12 +35,12 @@ func TestLockPathsWriteNobodyFirstCLILockMaster(t *testing.T) {
 		if code != 1 || out != "" {
 			t.Fatalf("lock-master = %d, %q, %q; want 1 and no output", code, out, errOut)
 		}
-		cause := between(errOut, "tanda kunci promote lama masih ada di MySQL server ini (", "); agent mencoba")
-		if want := fmt.Sprintf(wantP418, cause) + "\n"; errOut != want {
+		const uuid = "99999999888877776666555555555555"
+		if want := fmt.Sprintf(wantP465, "lock-master", uuid) + "\n"; errOut != want {
 			t.Errorf("stderr = %q; want %q", errOut, want)
 		}
-		if cause == "" {
-			t.Errorf("P418 names no cause: %q", errOut)
+		if n, stands := r.p.ReadLeftoverNote(); !stands || strings.Join(n.UUIDs, ",") != uuid {
+			t.Errorf("note = %+v (stands %v), want %s", n, stands, uuid)
 		}
 		if _, ok, err := r.p.ReadLock(); ok || err != nil {
 			t.Errorf("a lock file stands after the refusal: %v, %v", ok, err)

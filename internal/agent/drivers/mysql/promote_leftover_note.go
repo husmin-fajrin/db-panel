@@ -305,8 +305,9 @@ func readFlagsRO(ctx context.Context, db *sql.DB) (bool, error) {
 //   - writable: dbp-nobody, then the flags read again under the same flock:
 //     read-only, or not readable, adds the server_uuid to the note then.
 //
-// A marker or lock file that cannot be read is an error and nothing is
-// written.
+// A lock file that cannot be read is an error and nothing is written. A
+// marker that cannot be read names no server_uuid to note: the write goes
+// ahead (the writer reads and replaces what it finds, or fails itself).
 func nobodyForLeftover(ctx context.Context, db *sql.DB, pins *Pins, write func() error, warn func(msg string, args ...any)) error {
 	if pins == nil {
 		return write()
@@ -321,7 +322,9 @@ func nobodyForLeftover(ctx context.Context, db *sql.DB, pins *Pins, write func()
 		return write()
 	}
 	if err != nil {
-		return fmt.Errorf("tanda kunci promote tidak terbaca untuk dicatat: %w", err)
+		// No server_uuid can be read to note: the writer reads the marker
+		// itself and replaces what it finds, or fails, as before R278.
+		return write()
 	}
 	if m.Kind != markerLock || !m.Lease {
 		return write()
