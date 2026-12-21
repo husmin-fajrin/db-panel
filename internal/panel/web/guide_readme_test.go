@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -272,7 +273,9 @@ var (
 	inlineTagRe  = regexp.MustCompile(`</?(a|strong|code)\b[^>]*>`)
 	listMarkRe   = regexp.MustCompile(`(?m)^[ \t]*(\d+\.|-)[ \t]`)
 	fenceRe      = regexp.MustCompile("(?m)^[ \t]*```[a-z]*[ \t]*$")
-	subHeadingRe = regexp.MustCompile(`(?m)^#### `)
+	subHeadingRe = regexp.MustCompile(`(?m)^#{4,6} `)
+	mdLinkRe     = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+	detailsRe    = regexp.MustCompile(`</?(details|summary)\b[^>]*>`)
 	actionRe     = regexp.MustCompile(`\{\{.*?\}\}`)
 )
 
@@ -285,9 +288,11 @@ func pageProse(body string) string {
 }
 
 // readmeProse is the text of a guide in the README: list markers, fences,
-// sub-heading marks, bold and code marks dropped, white space folded.
+// sub-heading marks, link targets, <details> tags, bold and code marks
+// dropped, white space folded.
 func readmeProse(body string) string {
 	s := fenceRe.ReplaceAllString(body, " ")
+	s = detailsRe.ReplaceAllString(mdLinkRe.ReplaceAllString(s, "$1"), " ")
 	s = listMarkRe.ReplaceAllString(s, " ")
 	s = subHeadingRe.ReplaceAllString(s, " ")
 	s = strings.NewReplacer("**", "", "`", "").Replace(s)
@@ -875,12 +880,10 @@ const (
 	claimMonDir   = "../monitor"
 )
 
-// claimTextSources lists, by where they live, the text of every id of
-// P392 … P476 that reaches an operator and is not a gate row (those are in
-// TestGuideCoversAllGateTexts). The ids each entry carries are in its
-// comment; an id that has a text in the code and is missing here goes
-// unquoted, so a new text constant is added here with its entry in
-// README and in the guide.
+// claimTextSources lists, by where they live, texts that the discovery below
+// cannot find by an id in their name or comment: builders and constants that
+// carry no id. Everything that does carry one is found by claimDiscover, so
+// a new text with its id is checked without being added here.
 var claimTextSources = []claimTextSource{
 	{dir: claimMySQLDir, consts: []string{
 		// P392, P392a to P392e, P393, P419: refusals of a former replica.
@@ -1096,12 +1099,13 @@ var claimPlaceholderRe = regexp.MustCompile(`%\[\d\][sdvw]|%[sdvw]`)
 
 // TestGuideCoversClaimTexts: "Memperbaiki baris merah" on the guide page and
 // in the README quotes every literal part (what is left when the %s, %d, %v
-// and %w places are cut out) of every text in claimTextSources, as
-// TestGuideCoversAllGateTexts does for the gate rows. Code marks (backticks)
-// are left out on both sides: the README drops them from the page's text.
-// The test checks quoting only. That each exit a quoted text names exists
-// and works as typed is checked by the writer on a real server and written
-// in the task report, not claimed here.
+// and %w places are cut out; every non-empty part, as in the gate test) of
+// every operator text of this plan: the ones claimDiscover finds in the code
+// by their ids (P392 up to P499, and P310), and the few claimTextSources
+// names. Code marks and bold marks are left out on both sides. The test
+// checks quoting only; that each exit a quoted text names exists and works
+// as typed is checked by the writer on a real server and written in the
+// task report, not claimed here.
 func TestGuideCoversClaimTexts(t *testing.T) {
 	page, readme := redRowsGuide(t)
 	strip := strings.NewReplacer("`", "", "**", "")
@@ -1111,9 +1115,8 @@ func TestGuideCoversClaimTexts(t *testing.T) {
 	check := func(where, name, text string) {
 		for _, p := range claimPlaceholderRe.Split(strings.ReplaceAll(text, "%%", "%"), -1) {
 			frag := strings.TrimSpace(spacesRe.ReplaceAllString(strip.Replace(p), " "))
-			// A piece of fewer than two words (a lone ")" or "." between two
-			// places) would match anywhere.
-			if len(strings.Fields(frag)) < 2 {
+			// As in the gate test: every non-empty piece must be quoted.
+			if frag == "" {
 				continue
 			}
 			checked++
@@ -1150,8 +1153,49 @@ func TestGuideCoversClaimTexts(t *testing.T) {
 			}
 		}
 	}
-	if checked < 300 {
-		t.Errorf("only %d text parts were checked; the lists above lost some", checked)
+
+	// The discovery: every string constant and text builder that carries one
+	// of the ids in its name or comment, found the way the gate test finds
+	// its texts (by what the code says it is, not by a typed name), must be
+	// quoted too, or be named in claimNotRedRow with the reason.
+	found := 0
+	for _, dir := range claimScanDirs {
+		vals, funcs := claimTextConsts(t, dir)
+		consts, builders := claimDiscover(t, dir)
+		for _, name := range consts {
+			text, ok := vals[name]
+			if !ok {
+				continue
+			}
+			found++
+			if _, skip := claimNotRedRow[dir+":"+name]; skip {
+				continue
+			}
+			check(dir, name, text)
+		}
+		for _, name := range builders {
+			fd, ok := funcs[name]
+			if !ok {
+				continue
+			}
+			found++
+			if _, skip := claimNotRedRow[dir+":"+name]; skip {
+				continue
+			}
+			for _, text := range claimFuncTexts(fd) {
+				check(dir, name+"()", text)
+			}
+		}
+	}
+	if found == 0 || checked == 0 {
+		t.Errorf("the discovery found %d texts and %d parts were checked; it lost its way", found, checked)
+	}
+	for key := range claimNotRedRow {
+		dir, name, _ := strings.Cut(key, ":")
+		consts, builders := claimDiscover(t, dir)
+		if !slices.Contains(consts, name) && !slices.Contains(builders, name) {
+			t.Errorf("claimNotRedRow names %s, which the discovery no longer finds; remove it", key)
+		}
 	}
 
 	// Texts that belong to no red row are quoted in the README where the
@@ -1180,10 +1224,94 @@ func TestGuideCoversClaimTexts(t *testing.T) {
 		for _, text := range texts {
 			for _, p := range claimPlaceholderRe.Split(strings.ReplaceAll(text, "%%", "%"), -1) {
 				frag := strings.TrimSpace(spacesRe.ReplaceAllString(strip.Replace(p), " "))
-				if len(strings.Fields(frag)) >= 2 && !strings.Contains(whole, frag) {
+				if frag != "" && !strings.Contains(whole, frag) {
 					t.Errorf("README does not quote %s of %s: lacks %q", src.fn, src.dir, frag)
 				}
 			}
 		}
 	}
+}
+
+// claimScanDirs are the packages whose operator texts carry plan ids.
+var claimScanDirs = []string{claimAgentDir, claimMySQLDir, claimOrchDir, claimMonDir}
+
+// claimIDRe is an id of the operator texts of this plan, P392 up to P499,
+// and P310, whose causes this plan added.
+var claimIDRe = regexp.MustCompile(`\bP(310|39[2-9]|4[0-9]{2})[a-z]?\b`)
+
+// claimNameIDRe is the id inside a constant's name (textP404Claimed).
+var claimNameIDRe = regexp.MustCompile(`P(310|39[2-9]|4[0-9]{2})`)
+
+// claimNotRedRow are discovered texts that are not red-row or terminal
+// texts, by "dir:name", with why: a log line, a text that reaches no
+// operator, or a text quoted where its feature is described (README only).
+var claimNotRedRow = map[string]string{
+	"../../agent/drivers/mysql:claimCauseLeaseLost":    "a stored cause code; the screen shows it as claimWhy's \"sesi sewa terputus pada <waktu>\"",
+	"../orchestrator:textDetachNoReplAccountConnected": "README only (Lepas replika); checked against the whole README below",
+	"../orchestrator:keyFormerReplica":                 "a gate row key, not a text",
+}
+
+// claimDiscover is the names of the string constants of dir (not its tests)
+// whose name, own comment or declaration group's comment carries a plan id,
+// and of its functions that return a string and whose doc comment carries
+// one. That is how a text of this plan is declared (every text names its id),
+// so a new one is found without being typed into a list.
+func claimDiscover(t *testing.T, dir string) (consts, builders []string) {
+	t.Helper()
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, dir, func(fi os.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, pkg := range pkgs {
+		if strings.HasSuffix(pkg.Name, "_test") {
+			continue
+		}
+		for _, f := range pkg.Files {
+			for _, d := range f.Decls {
+				switch d := d.(type) {
+				case *ast.GenDecl:
+					if d.Tok != token.CONST && d.Tok != token.VAR {
+						continue
+					}
+					for _, spec := range d.Specs {
+						vs := spec.(*ast.ValueSpec)
+						var doc string
+						for _, g := range []*ast.CommentGroup{d.Doc, vs.Doc, vs.Comment} {
+							if g != nil {
+								doc += g.Text()
+							}
+						}
+						for _, n := range vs.Names {
+							if (claimIDRe.MatchString(doc) || claimNameIDRe.MatchString(n.Name)) && !seen[n.Name] {
+								seen[n.Name] = true
+								consts = append(consts, n.Name)
+								// The constants its value is built from are part of the text.
+								for _, v := range vs.Values {
+									ast.Inspect(v, func(x ast.Node) bool {
+										if id, ok := x.(*ast.Ident); ok && !seen[id.Name] && strings.HasPrefix(id.Name, "text") {
+											seen[id.Name] = true
+											consts = append(consts, id.Name)
+										}
+										return true
+									})
+								}
+							}
+						}
+					}
+				case *ast.FuncDecl:
+					if d.Recv != nil || d.Doc == nil || !claimIDRe.MatchString(d.Doc.Text()) {
+						continue
+					}
+					if r := d.Type.Results; r != nil && len(r.List) >= 1 {
+						if id, ok := r.List[0].Type.(*ast.Ident); ok && id.Name == "string" {
+							builders = append(builders, d.Name.Name)
+						}
+					}
+				}
+			}
+		}
+	}
+	return consts, builders
 }
