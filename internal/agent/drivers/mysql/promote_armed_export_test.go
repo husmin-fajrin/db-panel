@@ -44,6 +44,17 @@ func SetSyncFileErr(fail func(path string) error) (restore func()) {
 	return func() { syncFileFn = old }
 }
 
+// ConvertArmedFlocked is convertArmed for an agent path (the lock helper of
+// the driver) under the lock file's flock, with the marker read on db.
+func (d *Driver) ConvertArmedFlocked(ctx context.Context, db *sql.DB, exemptYoung bool) error {
+	unlock, err := d.pins.flockLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return convertArmed(ctx, d.pins, d.armedConvFor(db, exemptYoung))
+}
+
 // ArmEntry arms e under the lock file's flock, as writeLockMarker does.
 func (p *Pins) ArmEntry(e ArmedEntry) error {
 	unlock, err := p.flockLock()

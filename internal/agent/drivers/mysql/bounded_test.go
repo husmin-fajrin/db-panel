@@ -729,6 +729,11 @@ var siteWaits = map[string]string{
 	"promote_leftover_note.go:nobodyForLeftover":        "ctx",
 	"promote_armed.go:observeArmed":                     "waitLockWrites",
 	"promote_armed.go:ruleK":                            "waitLockWrites",
+	// Ruling R285 m-c: Rule A-boot's lock in the conversion of an opening or
+	// lock path (the driver's lockWritesOn; root's CLI through CLILockWrites,
+	// which passes waitLockWrites itself), 10 s.
+	"promote_armed.go:armedConvFor": "waitLockWrites",
+	"promote_armed.go:convertArmed": "ctx",
 }
 
 // checkSiteWaits parses the agent's non-test sources: every call of

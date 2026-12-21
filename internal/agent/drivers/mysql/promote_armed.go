@@ -417,6 +417,10 @@ type armedConv struct {
 	exemptYoung bool
 	now         time.Time
 	warn        func(msg string, args ...any)
+	// lock is Rule A-boot's bounded LockWrites on db (the driver's
+	// lockWritesOn, as the observation round); nil is CLILockWrites (root's
+	// CLI).
+	lock func(context.Context, *sql.DB) error
 }
 
 // convertArmed turns every entry with no lock file of its nonce into the note
@@ -465,23 +469,38 @@ func convertArmed(ctx context.Context, pins *Pins, c armedConv) error {
 				uNonces = append(uNonces, lm.Nonce)
 			}
 		}
-		if c.exemptYoung {
-			fro, ferr = readFlagsRO(ctx, c.db)
-			boot, berr = readBootDBFn(ctx, c.db)
-		}
+		fro, ferr = readFlagsRO(ctx, c.db)
+		boot, berr = readBootDBFn(ctx, c.db)
 	}
 	var failed []string
-	var firstErr error
+	var firstErr, clearErr error
 	for _, e := range open {
 		if markerRead && slices.Contains(uNonces, e.Nonce) {
 			// The -u of this entry stands: the leftover path (P418a).
 			continue
 		}
-		if c.exemptYoung && markerRead && c.now.Sub(e.At) < armedClearAge && ferr == nil && !fro && berr == nil &&
-			!time.Unix(boot, 0).After(e.At.Add(armedBootSlack)) {
+		writableNotRestarted := markerRead && ferr == nil && !fro && berr == nil && !bootAfterArmed(boot, e)
+		young := c.now.Sub(e.At) < armedClearAge
+		if c.exemptYoung && young && writableNotRestarted {
 			// A failed lock's unconfirmed stop, younger than its whole bound:
 			// left for the guard. A late -u landing beside a new lock's marker
 			// reads as two markers, which every candidate refuses.
+			continue
+		}
+		if !young && writableNotRestarted {
+			// A5 (ruling R285 m-d): old enough, no -u of its nonce, M writable
+			// and not started since the arming: no candidate can have opened.
+			// Cleared, never noted; a clear that cannot be written is the
+			// write error, and the entry stays.
+			if err := pins.disarm(e.Nonce); err != nil {
+				if clearErr == nil {
+					clearErr = fmt.Errorf(textArmedUnwritable, err)
+				}
+				continue
+			}
+			if c.warn != nil {
+				c.warn("armed promote lock marker entry removed: the master stayed writable", "nonce", e.Nonce)
+			}
 			continue
 		}
 		if err := pins.noteDurable(e.UUID); err != nil {
@@ -496,6 +515,26 @@ func convertArmed(ctx context.Context, pins *Pins, c armedConv) error {
 		if c.warn != nil {
 			c.warn("promote lock marker armed with no lock file: candidate noted", "candidate_uuid", e.UUID, "nonce", e.Nonce)
 		}
+		if c.db != nil && ferr == nil && !fro && (berr != nil || bootAfterArmed(boot, e)) {
+			// Rule A-boot (ruling R285 m-c): MySQL started after the arming
+			// (or its start time cannot be read) and reads writable, beside a
+			// candidate that may have opened: locked now, in this step, as the
+			// observation round does; Rule K retries a failure.
+			lock := c.lock
+			if lock == nil {
+				lock = func(ctx context.Context, db *sql.DB) error { _, err := CLILockWrites(ctx, db); return err }
+			}
+			if err := lock(ctx, c.db); err != nil {
+				if c.warn != nil {
+					c.warn("master restarted after a promote lock marker was armed: not locked", "err", err)
+				}
+			} else {
+				fro = true
+				if c.warn != nil {
+					c.warn("master restarted after a promote lock marker was armed: candidate noted and master locked", "nonce", e.Nonce)
+				}
+			}
+		}
 		// A3: the note is durable, the entry goes.
 		if err := pins.disarm(e.Nonce); err != nil && c.warn != nil {
 			c.warn("armed promote lock marker entry not removed after the note", "nonce", e.Nonce, "err", err)
@@ -504,7 +543,7 @@ func convertArmed(ctx context.Context, pins *Pins, c armedConv) error {
 	if len(failed) > 0 {
 		return &ArmedNoteError{UUIDs: failed, Dir: pins.dir, Err: firstErr}
 	}
-	return nil
+	return clearErr
 }
 
 // readBootDBFn is MySQL's start time (UNIX_TIMESTAMP() - Uptime) read on a
@@ -537,14 +576,24 @@ func (d *Driver) refuseArmed(ctx context.Context, h Host, master, exemptYoung bo
 	if a := d.pins.ReadArmed(); a.Err == nil && len(a.Entries) == 0 {
 		return nil
 	}
-	c := armedConv{exemptYoung: exemptYoung, now: d.now(), warn: d.warn}
+	var db *sql.DB
 	if master && h != nil {
-		if db, err := openAdmin(ctx, h); err == nil {
-			defer db.Close()
-			c.db = db
+		if odb, err := openAdmin(ctx, h); err == nil {
+			defer odb.Close()
+			db = odb
 		}
 	}
-	return armedRefusal(convertArmed(ctx, d.pins, c))
+	return armedRefusal(convertArmed(ctx, d.pins, d.armedConvFor(db, exemptYoung)))
+}
+
+// armedConvFor is the conversion of an agent path: the marker read on db
+// (nil: none), the driver's clock and log.
+func (d *Driver) armedConvFor(db *sql.DB, exemptYoung bool) armedConv {
+	return armedConv{db: db, exemptYoung: exemptYoung, now: d.now(), warn: d.warn,
+		lock: func(ctx context.Context, db *sql.DB) error {
+			_, err := d.lockWritesOn(ctx, db, waitLockWrites)
+			return err
+		}}
 }
 
 // refuseArmedOpen is the conversion and the note's refusal for a handler that
