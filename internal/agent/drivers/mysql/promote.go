@@ -96,6 +96,12 @@ func (d *Driver) registerPromoteJob(reg *commands.Registry) {
 		if d.Jobs == nil {
 			return nil, errors.New("agent tidak bisa menjalankan pekerjaan latar")
 		}
+		// The candidate side (ruling R284 3.4): a note, or an armed entry
+		// with no lock file, refuses before anything is sent: P466 after a
+		// durable note, P471 or P476 otherwise. The marker is not read.
+		if err := d.refuseArmedOpen(ctx, nil); err != nil {
+			return nil, err
+		}
 		old := peerKey(p.OldSource)
 		// Already promoted by this promotion: answered from its record.
 		if pr, ok, err := d.promotedSince(p); err != nil {

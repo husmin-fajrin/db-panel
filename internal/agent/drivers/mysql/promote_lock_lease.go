@@ -73,6 +73,12 @@ func textLeaseNotTaken(cause string) string {
 // It writes nothing but that replacement (and its note) and returns nil
 // when the lock may go on. The caller holds the lock file's flock.
 func (d *Driver) lockPreflight(ctx context.Context, db *sql.DB, key string) *commands.ParamError {
+	// Every armed entry with no lock file is noted first, a failed lock's
+	// young entry on a writable master excepted (ruling R284 3.2); the note
+	// then refuses (P465).
+	if err := convertArmed(ctx, d.pins, armedConv{db: db, exemptYoung: true, now: d.now(), warn: d.warn}); err != nil {
+		return &commands.ParamError{Msg: err.Error()}
+	}
 	if pe := d.refuseLockUnderNote(LeftoverNoteLockPromote(key)); pe != nil {
 		return pe
 	}

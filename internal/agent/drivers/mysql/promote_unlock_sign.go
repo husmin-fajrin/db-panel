@@ -59,6 +59,10 @@ func (d *Driver) openMasterWrites(ctx context.Context, h Host) error {
 	if role != roleMaster {
 		return roleRefusal(role, "mysql.setReadOnly", proto.ReadOnlyParams{On: false})
 	}
+	// An armed entry with no lock file is noted first (ruling R284 3.1).
+	if err := d.refuseArmed(ctx, h, true, false); err != nil {
+		return err
+	}
 	// A note of a candidate that may have opened (R278): P462, whatever else
 	// stands. Read under the flock the guard writes it under.
 	if err := d.refuseUnderNote(); err != nil {
@@ -264,6 +268,15 @@ func (d *Driver) openAndRemove(ctx context.Context, db *sql.DB, s *signConn, l P
 	// OpenWrites.
 	if !cur.OpenDone.IsZero() {
 		return d.finishAlreadyOpened(ctx, db, cur)
+	}
+	// An armed entry of another nonce with no lock file is noted first
+	// (ruling R284 3.1); this lock's own entry stands beside its file.
+	h, herr := d.host()
+	if herr != nil {
+		h = nil
+	}
+	if err := d.refuseArmed(ctx, h, true, false); err != nil {
+		return true, &keepReason{Reason: err.Error()}
 	}
 	// A note of a candidate that may have opened (R278): this server stays
 	// locked, under the guard as under the panel's button.

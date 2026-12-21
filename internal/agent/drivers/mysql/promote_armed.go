@@ -547,6 +547,33 @@ func (d *Driver) refuseArmed(ctx context.Context, h Host, master, exemptYoung bo
 	return armedRefusal(convertArmed(ctx, d.pins, c))
 }
 
+// refuseArmedOpen is the conversion and the note's refusal for a handler that
+// holds no lock yet (mysql.setReadOnly{off} at its top, mysql.promote on the
+// candidate): when an armed record or a note is on disk it takes the lock
+// file's flock (never under muatBukaMu or promoteMu), converts every entry
+// with no lock file (a pinned master's marker is read through h, when not
+// nil), and answers P471, P476, then P462 or P466. Nothing on disk: nil, no
+// flock.
+func (d *Driver) refuseArmedOpen(ctx context.Context, h Host) error {
+	if d.pins == nil {
+		return nil
+	}
+	a, armedExists, _, noted := d.pins.ReadCandidateEvidence()
+	if !noted && (!armedExists || (a.Err == nil && len(a.Entries) == 0)) {
+		return nil
+	}
+	unflock, err := d.pins.flockLock()
+	if err != nil {
+		return &commands.ParamError{Msg: fmt.Sprintf("berkas kunci promosi tidak bisa dikunci untuk membaca daftar tanda kunci promote: %v", err)}
+	}
+	defer unflock()
+	role, rerr := d.pins.roleErr()
+	if err := d.refuseArmed(ctx, h, rerr != nil || role == roleMaster, false); err != nil {
+		return err
+	}
+	return d.refuseUnderNote()
+}
+
 // armedRefusal is err as a refusal (bad_params): P471 and P476 as they are.
 func armedRefusal(err error) error {
 	if err == nil {

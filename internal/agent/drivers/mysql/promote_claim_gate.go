@@ -245,6 +245,14 @@ func (d *Driver) offRefusalNonMaster(ctx context.Context, h Host) error {
 		return err
 	}
 	defer unflock()
+	// An armed entry with no lock file is noted first, the marker not read
+	// (ruling R284 3.1); a note is P466.
+	if err := d.refuseArmed(ctx, h, false, false); err != nil {
+		return err
+	}
+	if err := d.refuseUnderNote(); err != nil {
+		return err
+	}
 	l, locked, err := d.pins.ReadLock()
 	if err != nil {
 		return &commands.ParamError{Msg: fmt.Sprintf("kunci promosi tidak bisa dibaca, perintah mysql.setReadOnly ditolak: %v", err)}

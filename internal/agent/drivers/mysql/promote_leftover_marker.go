@@ -249,13 +249,16 @@ func (d *Driver) leftoverStatus(ro, sro bool) string {
 	d.markerLeftMu.Lock()
 	cause := d.markerLeftCause
 	d.markerLeftMu.Unlock()
-	if cause == "" {
-		return ""
+	line := ""
+	switch {
+	case cause == "":
+	case ro || sro:
+		line = textLeftoverRefusesOpen(errors.New(cause))
+	default:
+		line = textMarkerLeft(errors.New(cause))
 	}
-	if ro || sro {
-		return textLeftoverRefusesOpen(errors.New(cause))
-	}
-	return textMarkerLeft(errors.New(cause))
+	// P471, P476 and P475, read from the state now (ruling R284 3.6).
+	return joinWarnings(append([]string{line}, d.armedStatus()...)...)
 }
 
 // leftoverCauseErr is the cause the opening refusals quote: the guard's last
@@ -274,6 +277,10 @@ func (d *Driver) leftoverCauseErr() error {
 // the lock file's flock. Whatever cannot be read leaves the path as it was
 // (it acts only on a -u marker).
 func (d *Driver) refuseLeftoverOpen(ctx context.Context, h Host) error {
+	// An armed entry with no lock file is noted first (ruling R284 3.1).
+	if err := d.refuseArmed(ctx, h, true, false); err != nil {
+		return err
+	}
 	// The note of a candidate that may have opened (P462) comes first, with
 	// the marker still standing or already replaced.
 	if err := d.refuseUnderNote(); err != nil {

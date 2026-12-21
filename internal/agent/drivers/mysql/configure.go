@@ -158,9 +158,12 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
 		}
 		// A note of a candidate that may have opened (R278, R280): no
-		// opening, P462 on a master and P466 elsewhere, on every role.
+		// opening, P462 on a master and P466 elsewhere, on every role. An
+		// armed entry with no lock file is noted first (ruling R284 3.1):
+		// P471 or P476 when it cannot be.
 		if !p.On {
-			if err := d.refuseUnderNote(); err != nil {
+			h, _ := d.host()
+			if err := d.refuseArmedOpen(ctx, h); err != nil {
 				return nil, err
 			}
 		}
