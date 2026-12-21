@@ -478,7 +478,16 @@ func TestSettleStagedDiscardCrashNeverLeavesDoneWithSubset(t *testing.T) {
 			if err := os.Chmod(filepath.Join(sd, "ca.crt"), 0o666); err != nil {
 				t.Fatal(err)
 			}
+			doneAtRest := ""
 			stageHook = func(p string) error {
+				if p == "discard:rest" {
+					// DONE must be gone before anything else is removed.
+					if _, err := os.Lstat(filepath.Join(sd, stagingDoneName)); err == nil {
+						doneAtRest = "DONE still present"
+					} else if es, _ := os.ReadDir(sd); len(es) != 4 {
+						doneAtRest = fmt.Sprintf("%d entries left, want the 4 files", len(es))
+					}
+				}
 				if p == point {
 					return errCrash
 				}
@@ -486,6 +495,9 @@ func TestSettleStagedDiscardCrashNeverLeavesDoneWithSubset(t *testing.T) {
 			}
 			_, err := SettleStaged(dir)
 			stageHook = nil
+			if point == "discard:rest" && doneAtRest != "" {
+				t.Errorf("at discard:rest: %s", doneAtRest)
+			}
 			if !errors.Is(err, errCrash) {
 				t.Fatalf("SettleStaged = %v", err)
 			}
