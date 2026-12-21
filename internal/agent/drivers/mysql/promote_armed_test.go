@@ -197,7 +197,7 @@ func TestArmedWrittenBeforeLockGrant(t *testing.T) {
 // The exits the two armed causes of P310 name (ruling R290).
 const (
 	wantArmedUnwritableExit = ". Perbaiki direktori agent: ruang disk, pemilik root, izin tulis, lalu ulangi langkah ini; bila daftar itu sendiri rusak, jalankan di server ini sudo dbpanel agent unlock-master, yang menyebut server mana yang harus diperiksa dan bertanya dulu"
-	wantArmedFullExit       = "; jalankan di server ini sudo dbpanel agent unlock-master, yang menyebut server mana yang harus diperiksa, bertanya dulu, lalu mengosongkan daftar itu; sesudah itu ulangi langkah ini"
+	wantArmedFullExit       = "; jalankan di server ini sudo dbpanel agent unlock-master, yang menyebut server mana yang harus diperiksa lalu bertanya dulu, dan hanya sesudah ya mengosongkan daftar itu (jawaban lain tidak mengubah apa pun); sesudah itu ulangi langkah ini"
 )
 
 // wantP310 is P310 with cause.

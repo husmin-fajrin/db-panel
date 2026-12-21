@@ -94,7 +94,7 @@ const (
 	textArmedFull       = "daftar tanda kunci promote sudah penuh (100)"
 
 	textArmedUnwritableExit = ". Perbaiki direktori agent: ruang disk, pemilik root, izin tulis, lalu ulangi langkah ini; bila daftar itu sendiri rusak, jalankan di server ini sudo dbpanel agent unlock-master, yang menyebut server mana yang harus diperiksa dan bertanya dulu"
-	textArmedFullExit       = "; jalankan di server ini sudo dbpanel agent unlock-master, yang menyebut server mana yang harus diperiksa, bertanya dulu, lalu mengosongkan daftar itu; sesudah itu ulangi langkah ini"
+	textArmedFullExit       = "; jalankan di server ini sudo dbpanel agent unlock-master, yang menyebut server mana yang harus diperiksa lalu bertanya dulu, dan hanya sesudah ya mengosongkan daftar itu (jawaban lain tidak mengubah apa pun); sesudah itu ulangi langkah ini"
 
 	// textArmedBadUUID is P478 (not in the spec): P310's cause for a
 	// candidate whose server_uuid, without dashes, is not in the form the
