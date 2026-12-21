@@ -91,7 +91,7 @@ func (d *Driver) leftoverMarker(ctx context.Context, db *sql.DB) (left, readOnly
 		return false, false, nil
 	}
 	if err != nil {
-		return false, false, err
+		return false, false, &errMarkerUnread{err: err}
 	}
 	if m.Kind != markerLock || !m.Lease {
 		return false, false, nil
@@ -111,6 +111,13 @@ func (d *Driver) leftoverMarker(ctx context.Context, db *sql.DB) (left, readOnly
 	}
 	return true, ro || sro, nil
 }
+
+// errMarkerUnread is leftoverMarker's error when the marker itself cannot be
+// read (any other error comes after a -u marker was read).
+type errMarkerUnread struct{ err error }
+
+func (e *errMarkerUnread) Error() string { return e.err.Error() }
+func (e *errMarkerUnread) Unwrap() error { return e.err }
 
 // guardLeftoverMarker is the guard's part of the rule, run from GuardTick
 // under promoteMu on a pinned master, at most every leftoverMarkerEvery. It
@@ -201,12 +208,12 @@ func (d *Driver) guardLeftoverMarker(ctx context.Context, h Host, now time.Time)
 // and releases a lease kept for it (spec 6.4, step 6). The caller holds the
 // lock file's flock.
 func (d *Driver) writeNobodyForLeftover(ctx context.Context, db *sql.DB) error {
-	// The note first (R278): durable before dbp-nobody can land, and a note
-	// that cannot be written stops the write.
-	if err := d.noteLeftoverCandidate(ctx, db); err != nil {
-		return err
-	}
-	err := markPromoteFn(ctx, db, d.liftGate(), nobodyMarkerName, d.markLogf, false)
+	// Through the one helper that writes the note (R278, R280): durable
+	// before dbp-nobody can land on a read-only M, after it when M reads
+	// read-only only then; flags that cannot be read write neither.
+	err := nobodyForLeftover(ctx, db, d.pins, func() error {
+		return markPromoteFn(ctx, db, d.liftGate(), nobodyMarkerName, d.markLogf, false)
+	}, d.warn)
 	if _, none := err.(errNoReplAccount); none {
 		err = nil
 	}

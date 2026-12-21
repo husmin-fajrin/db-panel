@@ -1054,6 +1054,13 @@ func (d *Driver) settleRebuilt(ctx context.Context, host string, port int) error
 	d.pendingHold.Store(nil)
 	d.log("quarantine ended: rebuilt as a replica of its pinned source", "source", source)
 	d.clearStartResult()
+	// The note of a candidate that may have opened while this server was
+	// master (R280 I-2): the data now comes from the new master, and the
+	// Claimed lock files went with the role write. A note that cannot be
+	// removed is logged and still stands (P466 names the exit).
+	if err := d.pins.removeLeftoverNote(); err != nil && d.Logger != nil {
+		d.Logger.Error("leftover-candidate note not removed after the rebuild", "err", err)
+	}
 	// The approval was for this rebuild; the quarantine ends whether or
 	// not its files go (a replica never asks for them).
 	if err := d.pins.ClearRebuild(); err != nil && d.Logger != nil {

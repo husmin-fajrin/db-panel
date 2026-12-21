@@ -124,7 +124,9 @@ func (d *Driver) checkLoadMarker(ctx context.Context, db *sql.DB, gen string) er
 	if !noAccount && !settled {
 		var err error
 		if master {
-			err = d.markNobodyIfUnlocked(ctx, db)
+			// A leftover -u marker on a read-only master writes the note
+			// first (R280 I-1).
+			err = d.markNobodyIfUnlockedNoted(ctx, db)
 		} else {
 			err = d.markNobodyQuarantined(ctx, db)
 		}
@@ -260,7 +262,7 @@ func ResetMarkerBeforeRoleChange(ctx context.Context, h Host, pins *Pins, liftLo
 	if _, noAccount := rerr.(errNoReplAccount); noAccount || (rerr == nil && m.Kind == markerNobody) {
 		return nil
 	}
-	err = markNobodyUnderFlock(ctx, db, pins, cliGate(liftLock, pins), cliLogf)
+	err = markNobodyUnderFlockNoted(ctx, db, pins, cliGate(liftLock, pins), cliLogf)
 	if _, gone := err.(errNoReplAccount); gone {
 		return nil
 	}

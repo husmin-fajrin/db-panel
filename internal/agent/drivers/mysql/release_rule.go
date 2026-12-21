@@ -31,6 +31,9 @@ const (
 	textReleaseWordsQuarantined = "dikarantina"
 	textReleaseWordsFormer      = "bekas replika"
 	textReleaseWordsMaybe       = "mungkin bekas replika (buktinya tidak bisa dibaca)"
+	// textReleaseWordsNoted is P432's second %s for a pinned master that
+	// holds the note of a candidate that may have opened (R280).
+	textReleaseWordsNoted = "master yang memegang catatan bahwa kandidat promote mungkin sudah membuka tulis"
 )
 
 // What the command does not do, P432's fourth %s.
@@ -80,15 +83,24 @@ func textRestartedWritable(ro, sro bool, relockedAfter time.Duration, relockErr 
 const textRestartUnread = "MySQL sudah dinyalakan ulang, tetapi keadaan baca-saja-nya tidak bisa dibaca (%v), jadi agent tidak bisa memastikan server ini baca-saja. " +
 	"Kunci server ini sebagai root MySQL di server ini: SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;"
 
-// releaseScope says whether the release rule covers this server and how
-// P432 names it. It reads the evidence of a former replica only on an
+// releaseScopeFor says whether the release rule covers this server for cmd
+// and how P432 names it. It reads the evidence of a former replica only on an
 // unassigned server. A role that cannot be read counts as unreadable
 // evidence.
-func (d *Driver) releaseScope(ctx context.Context, h Host) (role, words string, applies bool) {
+//
+// For cmd mysql.restart a pinned master that holds the note of a candidate that may have opened (R280) is covered
+// too, so that a persisted OFF from an earlier opening never brings M back
+// writable beside that candidate.
+func (d *Driver) releaseScopeFor(ctx context.Context, h Host, cmd string) (role, words string, applies bool) {
 	if d.pins == nil {
 		return "", "", false
 	}
 	role, err := d.pins.roleErr()
+	if err == nil && role == roleMaster && cmd == "mysql.restart" {
+		if _, noted := d.pins.ReadLeftoverNote(); noted {
+			return role, textReleaseWordsNoted, true
+		}
+	}
 	switch {
 	case err != nil:
 		return roleUnassigned, textReleaseWordsMaybe, true
@@ -118,7 +130,7 @@ func (d *Driver) releaseScope(ctx context.Context, h Host) (role, words string, 
 // and before MySQL stops. On a server the rule does not cover (a master;
 // unassigned without evidence) nothing is read or sent.
 func (d *Driver) lockBeforeRelease(ctx context.Context, h Host, cmd string) (loadLockResult, error) {
-	role, words, applies := d.releaseScope(ctx, h)
+	role, words, applies := d.releaseScopeFor(ctx, h, cmd)
 	if !applies {
 		return loadLockResult{}, nil
 	}
@@ -135,7 +147,7 @@ func (d *Driver) lockBeforeRelease(ctx context.Context, h Host, cmd string) (loa
 	// quarantined server; P432's own for an unassigned server, whose open
 	// is refused by the evidence (R238).
 	sentence := ""
-	if ref.readOnly {
+	if ref.readOnly && role != roleMaster {
 		sentence = textLoadRoleReplica
 		if role == roleUnassigned || role == "" {
 			sentence = textLoadRoleFormerReplica

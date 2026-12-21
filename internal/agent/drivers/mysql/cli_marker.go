@@ -24,19 +24,27 @@ import (
 // dbp- schema are removed first; rows that cannot be, are an error).
 // It runs on a context of its own, so that an interrupt never leaves a lift
 // half done.
+//
+// Under the same flock it reads the note of a candidate that may have opened
+// (R280): one that stands, before the marker step or after it (a leftover -u
+// marker on a read-only master writes it, through nobodyForLeftover), is err
+// *LeftoverNoteStands (P465), and the caller locks nothing.
 func LockMasterMarker(ctx context.Context, db *sql.DB, pins *Pins, liftLock string) (cur PromoteLock, stands bool, readErr, err error) {
 	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget+markerStartTimeBudget)
 	defer cancel()
-	return markNobodyIfUnlockedFlock(mctx, db, pins, cliGate(liftLock, pins), cliLogf, false, true)
+	return markNobodyIfUnlockedFlock(mctx, db, pins, cliGate(liftLock, pins), cliLogf, false, true, nobodyForLockMaster)
 }
 
 // UnlockMasterMarker is the marker step of root's unlock-master on a master,
 // run after the writes were opened and the lock file removed: under the lock
 // file's flock, dbp-nobody, only when no lock file stands then (a lock that
-// appeared meanwhile keeps its marker), as LockMasterMarker. Its error, and
-// an unreadable lock file, never change what unlock-master did.
+// appeared meanwhile keeps its marker). M is writable and root answered the
+// question, so no note is written (R280). Its error, and an unreadable lock
+// file, never change what unlock-master did.
 func UnlockMasterMarker(ctx context.Context, db *sql.DB, pins *Pins, liftLock string) error {
-	_, _, readErr, err := LockMasterMarker(ctx, db, pins, liftLock)
+	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget+markerStartTimeBudget)
+	defer cancel()
+	_, _, readErr, err := markNobodyIfUnlockedFlock(mctx, db, pins, cliGate(liftLock, pins), cliLogf, false, true, nobodyPlain)
 	if readErr != nil {
 		return fmt.Errorf("berkas kunci promosi tidak terbaca, dbp-nobody tidak ditulis: %w", readErr)
 	}
@@ -63,8 +71,23 @@ func LockMasterWriteLock(ctx context.Context, db *sql.DB, pins *Pins, liftLock s
 	defer cancel()
 	g := cliGate(liftLock, pins)
 	logf := cliLogf
+	noteStands := func() error {
+		if n, stands := pins.ReadLeftoverNote(); stands {
+			return &LeftoverNoteStands{What: LeftoverNoteLockMaster, Note: n}
+		}
+		return nil
+	}
 	cur, written, err = pins.WriteLockIfNoneMarked(l, func(*PromoteLock) (func(), error) {
-		markErr = ensureNobodyCLI(mctx, db, g, logf, false)
+		// The note of a candidate that may have opened (R280), read under
+		// this flock: no lock file beside it, before or after the marker.
+		if err := noteStands(); err != nil {
+			return nil, err
+		}
+		markErr = nobodyForLeftover(mctx, db, pins, func() error { return ensureNobodyCLI(mctx, db, g, logf, false) }, nil)
+		if err := noteStands(); err != nil {
+			markErr = nil
+			return nil, err
+		}
 		// The lock is written all the same here, so P418's "no lock" would
 		// be false: the cause is the warning.
 		if left, ok := errors.AsType[*MarkerLeftError](markErr); ok {

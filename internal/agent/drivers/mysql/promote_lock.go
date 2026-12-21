@@ -228,11 +228,11 @@ func (d *Driver) requireMaster(cmd string) error {
 func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForPromoteParams) (proto.LockForPromoteResult, error) {
 	var res proto.LockForPromoteResult
 	key := peerKey(p.Candidate)
-	// Under a note (R278) no new lock is taken: a lock file would stand
-	// beside the note, and its opening would not name the candidate that may
-	// have opened.
-	if err := d.refuseUnderNote(); err != nil {
-		return res, err
+	// Under a note (R278, R280) no new lock is taken: a second candidate
+	// could open beside the one that may have opened (P465). Read again under
+	// the flock by the preflight.
+	if pe := d.refuseLockUnderNote(LeftoverNoteLockPromote(key)); pe != nil {
+		return res, pe
 	}
 	if l, locked, err := d.pins.ReadLock(); err != nil {
 		// P58 (not in the spec): MySQL may be locked already (a lock-master lock whose file
@@ -448,7 +448,7 @@ func (d *Driver) takeLock(ctx context.Context, h Host, db *sql.DB, p proto.LockF
 // lock file stands (m6); undo does the same when the lock file cannot be
 // written.
 func (d *Driver) markWithLease(ctx context.Context, h Host, db *sql.DB, key, candUUID string, l *PromoteLock) (undo func(), s *leaseSession, err error) {
-	if pe := d.lockPreflight(ctx, db); pe != nil {
+	if pe := d.lockPreflight(ctx, db, key); pe != nil {
 		return nil, nil, &lockStandsError{pe: pe}
 	}
 	notTaken := func(cause string) (func(), *leaseSession, error) {
@@ -1904,6 +1904,17 @@ func (d *Driver) markNobodyQuarantined(ctx context.Context, db *sql.DB) error {
 // without one (errOrphanMarker) and returns nil if there were some; with
 // none it returns errNoReplAccount as markPromote does.
 func markNobodyUnderFlock(ctx context.Context, db *sql.DB, pins *Pins, g *liftGate, logf func(level, format string, args ...any)) error {
+	return markNobodyUnderFlockMode(ctx, db, pins, g, logf, false)
+}
+
+// markNobodyUnderFlockNoted is markNobodyUnderFlock for root's set-role
+// (ResetMarkerBeforeRoleChange): on a pinned master a leftover -u marker
+// goes through nobodyForLeftover, which writes the note first (R280 I-1).
+func markNobodyUnderFlockNoted(ctx context.Context, db *sql.DB, pins *Pins, g *liftGate, logf func(level, format string, args ...any)) error {
+	return markNobodyUnderFlockMode(ctx, db, pins, g, logf, true)
+}
+
+func markNobodyUnderFlockMode(ctx context.Context, db *sql.DB, pins *Pins, g *liftGate, logf func(level, format string, args ...any), noted bool) error {
 	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockFlockWait+markerBudget)
 	defer cancel()
 	unflock, err := pins.flockLock()
@@ -1911,7 +1922,12 @@ func markNobodyUnderFlock(ctx context.Context, db *sql.DB, pins *Pins, g *liftGa
 		return err
 	}
 	defer unflock()
-	err = markPromoteFn(mctx, db, g, nobodyMarkerName, logf, false)
+	write := func() error { return markPromoteFn(mctx, db, g, nobodyMarkerName, logf, false) }
+	if noted {
+		err = nobodyForLeftover(mctx, db, pins, write, nil)
+	} else {
+		err = write()
+	}
 	if _, noAccount := err.(errNoReplAccount); noAccount {
 		return clearOrphanMarkerRows(mctx, db, g, logf)
 	}
@@ -2068,12 +2084,36 @@ func (d *Driver) markNobodyIfUnlocked(ctx context.Context, db *sql.DB) error {
 // markNobodyIfUnlockedOpt is markNobodyIfUnlocked; with noLift it never
 // lifts super_read_only (the write fails with errMarkerNoLift when it is ON).
 func (d *Driver) markNobodyIfUnlockedOpt(ctx context.Context, db *sql.DB, noLift bool) error {
-	_, _, readErr, err := markNobodyIfUnlockedFlock(ctx, db, d.pins, d.liftGate(), d.markLogf, noLift, false)
+	_, _, readErr, err := markNobodyIfUnlockedFlock(ctx, db, d.pins, d.liftGate(), d.markLogf, noLift, false, nobodyPlain)
 	if readErr != nil {
 		return fmt.Errorf("berkas kunci promosi tidak terbaca, dbp-nobody tidak ditulis: %w", readErr)
 	}
 	return err
 }
+
+// markNobodyIfUnlockedNoted is markNobodyIfUnlocked for a path that may meet
+// a leftover -u marker on a read-only master (the load-marker step, R280
+// I-1): the write goes through nobodyForLeftover, which writes the note.
+func (d *Driver) markNobodyIfUnlockedNoted(ctx context.Context, db *sql.DB) error {
+	_, _, readErr, err := markNobodyIfUnlockedFlock(ctx, db, d.pins, d.liftGate(), d.markLogf, false, false, nobodyNoted)
+	if readErr != nil {
+		return fmt.Errorf("berkas kunci promosi tidak terbaca, dbp-nobody tidak ditulis: %w", readErr)
+	}
+	return err
+}
+
+// The modes of markNobodyIfUnlockedFlock.
+const (
+	// nobodyPlain writes dbp-nobody as it is: the paths whose marker is the
+	// lock's own, or that open M (no note, R280).
+	nobodyPlain = iota
+	// nobodyNoted writes through nobodyForLeftover (the note first).
+	nobodyNoted
+	// nobodyForLockMaster is nobodyNoted for root's lock-master: a note that
+	// stands, read under the flock before and after the write, is the
+	// refusal (*LeftoverNoteStands, P465) and nothing is written before it.
+	nobodyForLockMaster
+)
 
 // markNobodyIfUnlockedFlock is the body of markNobodyIfUnlockedOpt for a
 // caller that has no Driver (root's lock-master and unlock-master): under
@@ -2087,12 +2127,23 @@ func (d *Driver) markNobodyIfUnlockedOpt(ctx context.Context, db *sql.DB, noLift
 // there are none err is nil; rows that cannot be read or removed stay an
 // error, never "none".
 func markNobodyIfUnlockedFlock(ctx context.Context, db *sql.DB, pins *Pins, g *liftGate, logf func(level, format string, args ...any),
-	noLift, cli bool) (cur PromoteLock, stands bool, readErr, err error) {
+	noLift, cli bool, mode int) (cur PromoteLock, stands bool, readErr, err error) {
 	unflock, err := pins.flockLock()
 	if err != nil {
 		return PromoteLock{}, false, nil, err
 	}
 	defer unflock()
+	noteStands := func() error {
+		if n, stands := pins.ReadLeftoverNote(); stands {
+			return &LeftoverNoteStands{What: LeftoverNoteLockMaster, Note: n}
+		}
+		return nil
+	}
+	if mode == nobodyForLockMaster {
+		if err := noteStands(); err != nil {
+			return PromoteLock{}, false, nil, err
+		}
+	}
 	cur, stands, rerr := pins.ReadLock()
 	if rerr != nil {
 		return PromoteLock{}, false, rerr, nil
@@ -2100,10 +2151,22 @@ func markNobodyIfUnlockedFlock(ctx context.Context, db *sql.DB, pins *Pins, g *l
 	if stands {
 		return cur, true, nil, nil
 	}
-	if cli {
-		return PromoteLock{}, false, nil, ensureNobodyCLI(ctx, db, g, logf, noLift)
+	write := func() error {
+		if cli {
+			return ensureNobodyCLI(ctx, db, g, logf, noLift)
+		}
+		return markPromoteFn(ctx, db, g, nobodyMarkerName, logf, noLift)
 	}
-	return PromoteLock{}, false, nil, markPromoteFn(ctx, db, g, nobodyMarkerName, logf, noLift)
+	if mode == nobodyPlain {
+		return PromoteLock{}, false, nil, write()
+	}
+	err = nobodyForLeftover(ctx, db, pins, write, nil)
+	if mode == nobodyForLockMaster {
+		if nerr := noteStands(); nerr != nil {
+			return PromoteLock{}, false, nil, nerr
+		}
+	}
+	return PromoteLock{}, false, nil, err
 }
 
 // markNobodyCLI writes dbp-nobody for root's CLI (the caller holds the lock

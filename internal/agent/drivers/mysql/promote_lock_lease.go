@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -61,11 +62,19 @@ func textLeaseNotTaken(cause string) string {
 //     performance_schema that cannot be read goes on with the bounds only;
 //   - a leftover -u marker (no lock file of its nonce) is replaced with
 //     dbp-nobody as the other lock paths do (Task 10): a failure is P416c,
-//     with the backup lock holder when one is visible.
+//     with the backup lock holder when one is visible;
+//   - no note of a candidate that may have opened stands (R280, C-1), read
+//     first and again after the leftover step (which may write one): P465
+//     for "promote ke <key>". A marker read as -u whose lock file or flags
+//     cannot be read is refused too (P416c): it is never written over
+//     without the note.
 //
-// It writes nothing but that replacement and returns nil when the lock may
-// go on. The caller holds the lock file's flock.
-func (d *Driver) lockPreflight(ctx context.Context, db *sql.DB) *commands.ParamError {
+// It writes nothing but that replacement (and its note) and returns nil
+// when the lock may go on. The caller holds the lock file's flock.
+func (d *Driver) lockPreflight(ctx context.Context, db *sql.DB, key string) *commands.ParamError {
+	if pe := d.refuseLockUnderNote(LeftoverNoteLockPromote(key)); pe != nil {
+		return pe
+	}
 	refuse := func(msg string) *commands.ParamError {
 		return &commands.ParamError{Msg: textLockRefusedHead + msg}
 	}
@@ -135,16 +144,29 @@ func (d *Driver) lockPreflight(ctx context.Context, db *sql.DB) *commands.ParamE
 	// and refuses (P310) when it cannot.
 	left, _, err := d.leftoverMarker(rctx, db)
 	if err != nil {
-		d.warn("promote lock preflight: marker or lock file not read for a leftover -u marker", "err", err)
-		return nil
+		if _, unread := errors.AsType[*errMarkerUnread](err); !unread {
+			// A -u marker was read, and its lock file or the flags were not:
+			// the new marker would replace it without the note.
+			return unwritable(err, "")
+		}
+		d.warn("promote lock preflight: marker not read for a leftover -u marker", "err", err)
 	}
 	if left {
 		wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), markerBudget+markerStartTimeBudget)
 		defer wcancel()
 		if err := d.writeNobodyForLeftover(wctx, db); err != nil {
+			if pe := d.refuseLockUnderNote(LeftoverNoteLockPromote(key)); pe != nil {
+				return pe
+			}
 			return unwritable(err, backupSuffix(wctx))
 		}
 		d.warn("leftover promote lock marker replaced by dbp-nobody before a new lock")
+	}
+	// The leftover step may have written the note, and a note written by the
+	// guard since lockForPromote's first check is read here, under the flock
+	// it is written under.
+	if pe := d.refuseLockUnderNote(LeftoverNoteLockPromote(key)); pe != nil {
+		return pe
 	}
 	return nil
 }

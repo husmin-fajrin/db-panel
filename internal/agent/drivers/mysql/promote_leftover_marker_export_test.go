@@ -64,3 +64,17 @@ type RowQuerier = rowQuerier
 
 // SetMarkerLeft sets the cause the status and the opening refusals quote.
 func (d *Driver) SetMarkerLeft(cause string) { d.setMarkerLeft(cause) }
+
+// LockPreflight is lockForPromote's preflight for the candidate key, on db,
+// under the lock file's flock as markWithLease runs it.
+func (d *Driver) LockPreflight(ctx context.Context, db *sql.DB, key string) error {
+	unlock, err := d.pins.flockLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if pe := d.lockPreflight(ctx, db, key); pe != nil {
+		return pe
+	}
+	return nil
+}

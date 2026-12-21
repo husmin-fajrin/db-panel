@@ -24,15 +24,21 @@ const wantP462 = "master ini terkunci dengan tanda kunci promote untuk kandidat 
 func p462(uuid string) string { return fmt.Sprintf(wantP462, uuid, uuid) }
 
 func TestP462IsVerbatim(t *testing.T) {
-	if got := mysql.LeftoverNoteText(leftoverUUID); got != p462(leftoverUUID) {
+	if got := mysql.LeftoverNoteText(mysql.LeftoverNote{UUIDs: []string{leftoverUUID}}); got != p462(leftoverUUID) {
 		t.Errorf("P462 = %q", got)
 	}
 }
 
+// noteOf is the noted server_uuids joined ("" when the note cannot be read
+// whole) and whether a note stands.
 func noteOf(t *testing.T, r *lgRig) (string, bool) {
 	t.Helper()
 	p, _ := mysql.LoadPins(r.dir)
-	return p.LeftoverNote()
+	n, stands := p.ReadLeftoverNote()
+	if n.Err != nil {
+		return "", stands
+	}
+	return strings.Join(n.UUIDs, ", "), stands
 }
 
 func TestNoteWrittenWhenReadOnlyNotWhenWritable(t *testing.T) {
@@ -115,8 +121,8 @@ func TestNoteSurvivesRestartAndNobody(t *testing.T) {
 	_ = r.d.GuardTick(ctx, lgNow)
 	// A new agent process on the same directory.
 	p, _ := mysql.LoadPins(r.dir)
-	if uuid, stands := p.LeftoverNote(); !stands || uuid != leftoverUUID {
-		t.Errorf("after a restart the note = %q, stands %v", uuid, stands)
+	if n, stands := p.ReadLeftoverNote(); !stands || len(n.UUIDs) != 1 || n.UUIDs[0] != leftoverUUID {
+		t.Errorf("after a restart the note = %+v, stands %v", n, stands)
 	}
 	// Later rounds with the marker gone leave it alone.
 	_ = r.d.GuardTick(ctx, lgNow.Add(time.Hour))
@@ -138,7 +144,7 @@ func TestUnreadableNoteCountsAsPresent(t *testing.T) {
 		mk(path)
 		uuid, stands := noteOf(t, r)
 		if !stands || uuid != "" {
-			t.Errorf("%s: note = %q, stands %v; want present with no uuid", name, uuid, stands)
+			t.Errorf("%s: note = %q, stands %v; want present and unreadable", name, uuid, stands)
 		}
 		err := r.d.OpenMasterWrites(context.Background(), r.h)
 		if err == nil || !strings.HasPrefix(err.Error(), "master ini terkunci dengan tanda kunci promote untuk kandidat dengan server_uuid ") {
@@ -170,7 +176,7 @@ func TestOpenPathsRefuseP462(t *testing.T) {
 			}
 			return fmt.Errorf("%s", resp.Error.Message)
 		}},
-		{"lockForPromote", func() error {
+		{"lockForPromote (P465)", func() error {
 			resp := dispatchOn(t, r.reg, "mysql.lockForPromote", proto.LockForPromoteParams{Candidate: proto.PeerCred{Host: "10.0.0.7", Port: 3306, User: "dbpanel_repl", Password: "x"}, TimeoutSec: 60})
 			if resp.OK {
 				return nil
@@ -181,8 +187,12 @@ func TestOpenPathsRefuseP462(t *testing.T) {
 	_ = r.d.GuardTick(ctx, lgNow) // the note is written, nobody fails
 	for _, when := range []string{"marker standing", "after nobody"} {
 		for _, tc := range paths {
-			if err := tc.run(); err == nil || err.Error() != p462(leftoverUUID) {
-				t.Errorf("%s, %s = %v, want P462 verbatim", tc.name, when, err)
+			want := p462(leftoverUUID)
+			if strings.HasPrefix(tc.name, "lockForPromote") {
+				want = p465("promote ke 10.0.0.7:3306", leftoverUUID)
+			}
+			if err := tc.run(); err == nil || err.Error() != want {
+				t.Errorf("%s, %s = %v, want %q", tc.name, when, err, want)
 			}
 		}
 		s.mu.Lock()
@@ -206,13 +216,14 @@ func TestClearLeftoverNote(t *testing.T) {
 	newLeftSeam(t, leftoverU())
 	_ = r.d.GuardTick(ctx, lgNow)
 	p, _ := mysql.LoadPins(r.dir)
-	if err := p.ClearLeftoverNote(); err != nil {
+	shown, _ := p.ReadLeftoverNote()
+	if err := p.ClearLeftoverNote(shown); err != nil {
 		t.Fatal(err)
 	}
-	if _, stands := p.LeftoverNote(); stands {
+	if _, stands := p.ReadLeftoverNote(); stands {
 		t.Error("the note stands after ClearLeftoverNote")
 	}
-	if err := p.ClearLeftoverNote(); err != nil {
+	if err := p.ClearLeftoverNote(shown); err != nil {
 		t.Errorf("clearing no note = %v", err)
 	}
 }

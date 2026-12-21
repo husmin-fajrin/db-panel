@@ -149,7 +149,8 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
 		}
-		// A note of a candidate that may have opened (R278): no opening, P462.
+		// A note of a candidate that may have opened (R278, R280): no
+		// opening, P462 on a master and P466 elsewhere, on every role.
 		if !p.On {
 			if err := d.refuseUnderNote(); err != nil {
 				return nil, err
@@ -190,6 +191,11 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 			}
 			defer unlock()
 			if err := d.allow("mysql.setReadOnly", p); err != nil {
+				return nil, err
+			}
+			// Read again with the role (a master reads it again under the
+			// flock in openMasterWrites).
+			if err := d.refuseUnderNote(); err != nil {
 				return nil, err
 			}
 			// A candidate lock that stands on a server that is not pinned

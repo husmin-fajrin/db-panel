@@ -5,142 +5,362 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 )
 
-// The note of a leftover -u marker (ruling R278).
+// The note of a leftover -u marker (rulings R278, R280).
 //
 // A -u marker with no lock file, found on a read-only M, may be the trace of
 // a candidate that opened writes: an honest panel always sends
 // lockForPromote first, but a faked one can promote the candidate named by a
-// marker M kept (or root SQL left). The guard replaces such a marker with
-// dbp-nobody, and without more nothing would remember that the candidate may
-// be the master by then: "Buka kunci master" would open M beside it.
+// marker M kept (or root SQL left). dbp-nobody replaces such a marker, and
+// without more nothing would remember that the candidate may be the master
+// by then: "Buka kunci master" would open M beside it, and a new promote lock
+// would let a second candidate open beside it.
 //
-// So before dbp-nobody is written for such a marker on a read-only M, the
-// agent records the marker's server_uuid in LeftoverNoteFile (synced, in the
-// pin directory). While the note stands every path that can make M writable
-// refuses with P462, also after dbp-nobody landed. The only exit is root's
-// unlock-master on its no-lock-file path (P404 with that server_uuid, then
-// the question), which removes the note after the opening succeeded.
+// So before dbp-nobody is written for such a marker on a read-only M (and
+// after it, when M reads read-only only then), the agent adds the marker's
+// server_uuid to LeftoverNoteFile (synced, in the pin directory). The note is
+// a list, one server_uuid per line, only ever added to: a second candidate
+// never replaces the first. While it stands every path that can make M
+// writable refuses (P462 on a master, P466 elsewhere) and no new promote
+// lock is taken (P465). Only root's unlock-master (after naming the servers
+// and asking) and the end of a rebuild remove it.
 //
-// An unreadable note counts as present. The note is read and written under
-// Pins.mu; the guard writes it under the lock file's flock.
+// A note that cannot be read whole counts as present, and its readable
+// entries are kept: it is never added to or rewritten then. The note is read
+// and written under Pins.mu; its writers hold the lock file's flock.
 
 // LeftoverNoteFile is the note's name in the pin directory.
 const LeftoverNoteFile = "leftover-candidate"
 
-// noteUUIDRe is what the note holds: the marker's server_uuid, 32 hex.
+// maxLeftoverNoteBytes and maxLeftoverNoteUUIDs bound the note: a file
+// larger than that cannot be read, and no server_uuid is added past it.
+const (
+	maxLeftoverNoteBytes = 4096
+	maxLeftoverNoteUUIDs = 100
+)
+
+// noteUUIDRe is one entry: a marker's server_uuid, 32 hex.
 var noteUUIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// textNoteUnknownUUID stands where P462 names the server_uuid and the note
-// cannot be read.
+// textNoteUnknownUUID stands where a text names the noted server_uuid and
+// the note names none.
 const textNoteUnknownUUID = "tidak diketahui"
 
+// textNoteUnreadFmt (ruling R280, M-3) stands in the list of noted
+// server_uuids where the note cannot be read; %v is why, with the fix the
+// read names (chmod, chown) when there is one.
+const textNoteUnreadFmt = "catatan tidak bisa dibaca (%v)"
+
 // textLeftoverNoteFmt is P462 (ruling R278); both %s are the noted
-// server_uuid.
+// server_uuid(s).
 const textLeftoverNoteFmt = "master ini terkunci dengan tanda kunci promote untuk kandidat dengan server_uuid %s, tetapi tanpa berkas kunci di server ini, jadi kandidat itu mungkin sudah membuka tulis; panel tidak boleh membuka master ini. Bila server dengan server_uuid %s bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu"
 
-// LeftoverNoteText is P462 for the noted server_uuid ("" when the note
-// cannot be read).
-func LeftoverNoteText(uuid string) string {
-	if uuid == "" {
-		uuid = textNoteUnknownUUID
-	}
-	return fmt.Sprintf(textLeftoverNoteFmt, uuid, uuid)
+// textLeftoverNoteLockFmt is P465 (ruling R280): the first %s is what was
+// refused ("promote ke <server>" or "lock-master"), the second the noted
+// server_uuid(s).
+const textLeftoverNoteLockFmt = `%s ditolak: server ini masih memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis tanpa berkas kunci di server ini, jadi master ini tidak dikunci untuk kandidat lain: dua server bisa menjadi master. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan promote server lain dari master ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master (perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu), lalu ulangi langkah ini`
+
+// textLeftoverNoteNonMasterFmt is P466 (ruling R280): the opening of a
+// server that is not pinned master while the note stands; %s is the noted
+// server_uuid(s).
+const textLeftoverNoteNonMasterFmt = `server ini memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis saat server ini masih master, jadi panel tidak boleh membukanya. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master (perintah itu menyebut server mana yang harus diperiksa, bertanya dulu, dan hanya menghapus catatan ini), lalu ulangi langkah ini`
+
+// LeftoverNoteLockMaster is P465's first %s for root's lock-master.
+const LeftoverNoteLockMaster = "lock-master"
+
+// LeftoverNoteLockPromote is P465's first %s for a promote lock for the
+// candidate key (host:port).
+func LeftoverNoteLockPromote(key string) string { return "promote ke " + key }
+
+// LeftoverNote is what the note holds: the server_uuids read, in the order
+// they were added, and Err when the file (or a part of it) cannot be read.
+type LeftoverNote struct {
+	UUIDs []string
+	Err   error
 }
 
-// LeftoverNote reads the note: stands is true when it exists or cannot be
-// read (never "none" for evidence that cannot be read), uuid is the noted
-// server_uuid, "" when it cannot be read.
-func (p *Pins) LeftoverNote() (uuid string, stands bool) {
+// UUIDText is the noted server_uuids for a text, joined with ", ": an
+// unreadable note adds "catatan tidak bisa dibaca (...)" in place of what it
+// cannot name.
+func (n LeftoverNote) UUIDText() string {
+	parts := append([]string(nil), n.UUIDs...)
+	if n.Err != nil {
+		parts = append(parts, fmt.Sprintf(textNoteUnreadFmt, n.Err))
+	}
+	if len(parts) == 0 {
+		return textNoteUnknownUUID
+	}
+	return strings.Join(parts, ", ")
+}
+
+// LeftoverNoteText is P462 for the note n.
+func LeftoverNoteText(n LeftoverNote) string {
+	u := n.UUIDText()
+	return fmt.Sprintf(textLeftoverNoteFmt, u, u)
+}
+
+// LeftoverNoteLockText is P465 for what (LeftoverNoteLockMaster or
+// LeftoverNoteLockPromote) under the note n.
+func LeftoverNoteLockText(what string, n LeftoverNote) string {
+	return fmt.Sprintf(textLeftoverNoteLockFmt, what, n.UUIDText())
+}
+
+// LeftoverNoteNonMasterText is P466 for the note n.
+func LeftoverNoteNonMasterText(n LeftoverNote) string {
+	return fmt.Sprintf(textLeftoverNoteNonMasterFmt, n.UUIDText())
+}
+
+// LeftoverNoteStands is a lock refused because the note stands (P465).
+type LeftoverNoteStands struct {
+	What string
+	Note LeftoverNote
+}
+
+func (e *LeftoverNoteStands) Error() string { return LeftoverNoteLockText(e.What, e.Note) }
+
+// ReadLeftoverNote reads the note: stands is true when it exists or cannot
+// be read (never "none" for evidence that cannot be read).
+func (p *Pins) ReadLeftoverNote() (n LeftoverNote, stands bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	content, ok, err := readTrustedFile(p.path(LeftoverNoteFile), 64)
-	if err != nil {
-		return "", true
-	}
-	if !ok {
-		return "", false
-	}
-	if !noteUUIDRe.MatchString(content) {
-		return "", true
-	}
-	return content, true
+	return p.readLeftoverNoteLocked()
 }
 
-// writeLeftoverNote writes the note (atomic and synced, with the directory)
-// unless it already names uuid.
-func (p *Pins) writeLeftoverNote(uuid string) error {
+// readLeftoverNoteLocked is ReadLeftoverNote with Pins.mu held. Every line
+// must be a server_uuid: a line that is not one makes the note unreadable
+// (Err) while the lines that are stay in UUIDs.
+func (p *Pins) readLeftoverNoteLocked() (n LeftoverNote, stands bool) {
+	path := p.path(LeftoverNoteFile)
+	content, ok, err := readTrustedFile(path, maxLeftoverNoteBytes)
+	if err != nil {
+		return LeftoverNote{Err: err}, true
+	}
+	if !ok {
+		return LeftoverNote{}, false
+	}
+	if content == "" {
+		return LeftoverNote{Err: fmt.Errorf("%s kosong", path)}, true
+	}
+	var bad []string
+	for line := range strings.SplitSeq(content, "\n") {
+		line = strings.TrimSpace(line)
+		if !noteUUIDRe.MatchString(line) {
+			bad = append(bad, line)
+			continue
+		}
+		if !slices.Contains(n.UUIDs, line) {
+			n.UUIDs = append(n.UUIDs, line)
+		}
+	}
+	if len(bad) > 0 {
+		n.Err = fmt.Errorf("%s memuat %d baris yang bukan server_uuid (yang pertama: %q)", path, len(bad), cutText(bad[0], 40))
+	}
+	return n, true
+}
+
+// appendLeftoverNote adds uuid to the note (atomic: a new file, synced,
+// renamed, the directory synced), keeping every server_uuid it holds. A note
+// that cannot be read whole is never rewritten: that is an error, as is a
+// note that is full.
+func (p *Pins) appendLeftoverNote(uuid string) error {
 	if !noteUUIDRe.MatchString(uuid) {
 		return fmt.Errorf("server_uuid %q tidak valid untuk catatan kandidat", uuid)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if cur, ok, err := readTrustedFile(p.path(LeftoverNoteFile), 64); err == nil && ok && cur == uuid {
+	cur, stands := p.readLeftoverNoteLocked()
+	if stands && cur.Err != nil {
+		return fmt.Errorf("catatan yang ada tidak bisa dibaca (%v), jadi server_uuid %s tidak ditambahkan", cur.Err, uuid)
+	}
+	if slices.Contains(cur.UUIDs, uuid) {
 		return nil
 	}
+	if len(cur.UUIDs) >= maxLeftoverNoteUUIDs {
+		return fmt.Errorf("catatan sudah memuat %d server_uuid, jadi server_uuid %s tidak ditambahkan", len(cur.UUIDs), uuid)
+	}
 	// A directory or anything else in the way is not replaced by rename.
-	return writePin(p.path(LeftoverNoteFile), uuid)
+	return writePin(p.path(LeftoverNoteFile), strings.Join(append(cur.UUIDs, uuid), "\n"))
 }
 
-// ClearLeftoverNote removes the note; none is not an error. Only root's
-// unlock-master calls it, after the opening succeeded.
-func (p *Pins) ClearLeftoverNote() error {
+// ClearLeftoverNote removes from the note what root was shown (shown, as it
+// was read before the question) once the opening succeeded: the file goes
+// when nothing else is left in it; a server_uuid added since stays (the
+// file is rewritten with it, and the error says so). A note that cannot be
+// read now is removed only when root was told it could not be read. No note
+// is not an error.
+func (p *Pins) ClearLeftoverNote(shown LeftoverNote) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	cur, stands := p.readLeftoverNoteLocked()
+	if !stands {
+		return nil
+	}
+	if cur.Err != nil && shown.Err == nil {
+		return fmt.Errorf("catatan berubah sesudah pertanyaan tadi dan kini tidak bisa dibaca (%v)", cur.Err)
+	}
+	var left []string
+	if cur.Err == nil {
+		for _, u := range cur.UUIDs {
+			if !slices.Contains(shown.UUIDs, u) {
+				left = append(left, u)
+			}
+		}
+	}
+	if len(left) > 0 {
+		if err := writePin(p.path(LeftoverNoteFile), strings.Join(left, "\n")); err != nil {
+			return err
+		}
+		return fmt.Errorf("kandidat dengan server_uuid %s dicatat sesudah pertanyaan tadi dan tetap di catatan", strings.Join(left, ", "))
+	}
+	return p.removeLeftoverNoteLocked()
+}
+
+// removeLeftoverNote removes the note whatever it holds: the end of a
+// rebuild (the data now comes from the new master). No note is not an error.
+func (p *Pins) removeLeftoverNote() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.removeLeftoverNoteLocked()
+}
+
+func (p *Pins) removeLeftoverNoteLocked() error {
 	if err := removeFile(p.path(LeftoverNoteFile)); err != nil {
 		return err
 	}
 	return syncDirFn(p.dir)
 }
 
-// refuseUnderNote is P462 for a path that can make M writable: nil when no
+// refuseUnderNote is the refusal of a path that can make this server
+// writable: P462 on a pinned master, P466 on any other role; nil when no
 // note stands. It never reads MySQL.
 func (d *Driver) refuseUnderNote() error {
 	if d.pins == nil {
 		return nil
 	}
-	uuid, stands := d.pins.LeftoverNote()
+	n, stands := d.pins.ReadLeftoverNote()
 	if !stands {
 		return nil
 	}
-	return &commands.ParamError{Msg: LeftoverNoteText(uuid)}
+	if role, err := d.pins.roleErr(); err == nil && role != roleMaster {
+		return &commands.ParamError{Msg: LeftoverNoteNonMasterText(n)}
+	}
+	return &commands.ParamError{Msg: LeftoverNoteText(n)}
 }
 
-// noteLeftoverCandidate runs before dbp-nobody replaces a leftover -u marker
-// (the caller holds the lock file's flock): on a pinned master that reads
-// read-only, or whose flags cannot be read, the marker's server_uuid is
-// recorded first. A writable M gets no note, and neither does a server that
-// is not pinned master (no path of it opens a locked master). An error means
-// dbp-nobody must not be written.
-func (d *Driver) noteLeftoverCandidate(ctx context.Context, db *sql.DB) error {
-	if d.pins == nil || d.pins.Role() != roleMaster {
+// refuseLockUnderNote is P465 for a new promote lock for what; nil when no
+// note stands. It never reads MySQL.
+func (d *Driver) refuseLockUnderNote(what string) *commands.ParamError {
+	if d.pins == nil {
 		return nil
+	}
+	return noteLockRefusal(d.pins, what)
+}
+
+// noteLockRefusal is P465 for pins' note, nil when none stands.
+func noteLockRefusal(pins *Pins, what string) *commands.ParamError {
+	n, stands := pins.ReadLeftoverNote()
+	if !stands {
+		return nil
+	}
+	return &commands.ParamError{Msg: LeftoverNoteLockText(what, n)}
+}
+
+// errFlagsBeforeNobody wraps a flags read that failed before dbp-nobody: the
+// marker stays as it is and the next round tries again (ruling R280, I-3).
+type errFlagsBeforeNobody struct{ err error }
+
+func (e *errFlagsBeforeNobody) Error() string {
+	return fmt.Sprintf("baca read_only/super_read_only sebelum dbp-nobody: %v", e.err)
+}
+func (e *errFlagsBeforeNobody) Unwrap() error { return e.err }
+
+// readFlagsRO reads whether M is read-only (either flag), bounded.
+func readFlagsRO(ctx context.Context, db *sql.DB) (bool, error) {
+	var ro, sro bool
+	fctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
+	defer cancel()
+	if err := db.QueryRowContext(fctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro); err != nil {
+		return false, err
+	}
+	return ro || sro, nil
+}
+
+// nobodyForLeftover is the one way dbp-nobody (write) replaces a marker that
+// may be a leftover -u marker on a pinned master (rulings R278, R280): every
+// writer that can replace one goes through it, and the caller holds the lock
+// file's flock. On a server not pinned master (pins that cannot be read
+// count as master), or when this server's marker is not a -u marker, or a
+// lock file stands with its nonce, it only writes. Otherwise:
+//
+//   - the flags are read first: when they cannot be, neither the note nor
+//     dbp-nobody is written and the error says why (the next round tries
+//     again);
+//   - read-only: the marker's server_uuid is added to the note, durably,
+//     before dbp-nobody; a note that cannot be written stops dbp-nobody;
+//   - writable: dbp-nobody, then the flags read again under the same flock:
+//     read-only, or not readable, adds the server_uuid to the note then.
+//
+// A marker or lock file that cannot be read is an error and nothing is
+// written.
+func nobodyForLeftover(ctx context.Context, db *sql.DB, pins *Pins, write func() error, warn func(msg string, args ...any)) error {
+	if pins == nil {
+		return write()
+	}
+	if role, err := pins.roleErr(); err == nil && role != roleMaster {
+		return write()
 	}
 	rctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
 	m, err := readOwnMarkerFn(rctx, db)
 	cancel()
 	if _, none := err.(errNoReplAccount); none {
-		return nil
+		return write()
 	}
 	if err != nil {
 		return fmt.Errorf("tanda kunci promote tidak terbaca untuk dicatat: %w", err)
 	}
 	if m.Kind != markerLock || !m.Lease {
+		return write()
+	}
+	l, locked, err := pins.ReadLock()
+	if err != nil {
+		return fmt.Errorf("berkas kunci promosi tidak terbaca, dbp-nobody tidak ditulis: %w", err)
+	}
+	if locked && l.Nonce == m.Nonce {
+		// The marker of a lock that stands is not left over.
+		return write()
+	}
+	note := func(when string) error {
+		if err := pins.appendLeftoverNote(m.UUID); err != nil {
+			return fmt.Errorf("catatan kandidat di direktori agent %s tidak bisa ditulis (%v); periksa direktori itu", pins.dir, err)
+		}
+		if warn != nil {
+			warn("leftover promote lock marker on a read-only master: candidate noted", "candidate_uuid", m.UUID, "when", when)
+		}
 		return nil
 	}
-	var ro, sro bool
-	fctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
-	defer cancel()
-	if err := db.QueryRowContext(fctx, "SELECT @@global.read_only, @@global.super_read_only").Scan(&ro, &sro); err == nil && !ro && !sro {
+	ro, err := readFlagsRO(ctx, db)
+	if err != nil {
+		return &errFlagsBeforeNobody{err: err}
+	}
+	if ro {
+		if err := note("before dbp-nobody"); err != nil {
+			return err
+		}
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	if ro {
 		return nil
 	}
-	// Read-only, or the flags cannot be read (counts as read-only).
-	if err := d.pins.writeLeftoverNote(m.UUID); err != nil {
-		return fmt.Errorf("catatan kandidat tidak bisa ditulis: %w", err)
+	// Writable when read: read again now that dbp-nobody landed (M-4).
+	if ro2, err := readFlagsRO(ctx, db); err != nil || ro2 {
+		return note("after dbp-nobody")
 	}
-	d.warn("leftover promote lock marker on a read-only master: candidate noted", "candidate_uuid", m.UUID)
 	return nil
 }
