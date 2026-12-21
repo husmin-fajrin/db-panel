@@ -336,6 +336,33 @@ func TestLockRequiresConnectedCandidate(t *testing.T) {
 	if sro, _ := readOnly(t, mdb); sro || pinFile(t, dir, mysql.LockFile) != "" {
 		t.Errorf("failed lock file write left super_read_only=%v, lock file %q", sro, pinFile(t, dir, mysql.LockFile))
 	}
+	// An account without SYSTEM_VARIABLES_ADMIN cannot write the lock
+	// marker (its session sets are refused): P310 before the lock file,
+	// the master not locked. The server refused the marker write before
+	// any -u GRANT, so nothing of the attempt stands (ruling R288, A9): no
+	// -u, no armed entry, no note, no lock file. The lock, lock refusal
+	// and unlock below then run as for an operator who fixed the account.
+	execAll(t, mdb, "CREATE USER 'adm'@'localhost' IDENTIFIED BY 'Adm-pw-1'", "GRANT PROCESS ON *.* TO 'adm'@'localhost'")
+	weak := newPinRig(t, master.HostWith(&memCreds{p: proto.ConnectParams{User: "adm", Password: "Adm-pw-1"}}), dir)
+	resp = weak.dispatch("mysql.lockForPromote", p)
+	if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams ||
+		!strings.HasPrefix(resp.Error.Message, "tanda kunci promote untuk kandidat "+key+" tidak bisa dipasang di MySQL server ini (") ||
+		!strings.HasSuffix(resp.Error.Message, "); master tidak dikunci") {
+		t.Errorf("lock with an account that cannot write the marker = %+v", resp)
+	}
+	if sro, _ := readOnly(t, mdb); sro || pinFile(t, dir, mysql.LockFile) != "" {
+		t.Errorf("refused marker left super_read_only=%v, lock file %q", sro, pinFile(t, dir, mysql.LockFile))
+	}
+	if mk, err := ownMarker(t, mdb); err != nil || mk.Kind != mysql.MarkerNobody {
+		t.Errorf("marker after the refused lock = %+v, %v; want dbp-nobody (no -u)", mk, err)
+	}
+	if a := r.d.Pins().ReadArmed(); a.Err != nil || len(a.Entries) != 0 {
+		t.Errorf("armed record after the refused lock = %+v, want empty", a)
+	}
+	if n, stands := readNote(t, dir); stands {
+		t.Errorf("note after the refused lock = %+v, want none", n)
+	}
+
 	var uuid string
 	if err := mdb.QueryRow("SELECT @@global.server_uuid").Scan(&uuid); err != nil {
 		t.Fatal(err)
@@ -381,24 +408,6 @@ func TestLockRequiresConnectedCandidate(t *testing.T) {
 		t.Errorf("lock file after unlock = %q", got)
 	}
 
-	// Last: the refused lock cannot put dbp-nobody back with this account,
-	// so its armed entry stays on disk (Invariant A, ruling R284). An
-	// opening path then converts it into the note once the master reads
-	// locked, which a lock taken after this block would run into.
-	// An account without SYSTEM_VARIABLES_ADMIN cannot write the lock
-	// marker (its session sets are refused): P310 before the lock file,
-	// the master not locked.
-	execAll(t, mdb, "CREATE USER 'adm'@'localhost' IDENTIFIED BY 'Adm-pw-1'", "GRANT PROCESS ON *.* TO 'adm'@'localhost'")
-	weak := newPinRig(t, master.HostWith(&memCreds{p: proto.ConnectParams{User: "adm", Password: "Adm-pw-1"}}), dir)
-	resp = weak.dispatch("mysql.lockForPromote", p)
-	if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams ||
-		!strings.HasPrefix(resp.Error.Message, "tanda kunci promote untuk kandidat "+key+" tidak bisa dipasang di MySQL server ini (") ||
-		!strings.HasSuffix(resp.Error.Message, "); master tidak dikunci") {
-		t.Errorf("lock with an account that cannot write the marker = %+v", resp)
-	}
-	if sro, _ := readOnly(t, mdb); sro || pinFile(t, dir, mysql.LockFile) != "" {
-		t.Errorf("refused marker left super_read_only=%v, lock file %q", sro, pinFile(t, dir, mysql.LockFile))
-	}
 }
 
 // TestGuardQuarantinesWhenCandidateIsMaster: nothing happens before the
