@@ -136,6 +136,38 @@ func TestUnlockNoteUnassignedCLILock(t *testing.T) {
 	}
 }
 
+// An unassigned server held by lock-master with an armed entry and no note,
+// or with an armed record that cannot be read: like the note, it takes the
+// note-only exit before the lock-master path, so openMaster's early return
+// for a role that is not master never runs with a note or an armed entry to
+// remove (a lock-master lock stands, so no new entry can be armed after
+// that first read). MySQL is not reached and the open text never prints.
+func TestUnlockArmedUnassignedCLILockNeverOpens(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		line string
+	}{
+		{"armed entry", armedLineCLI(armedTestNonce, noteTestUUID)},
+		{"armed record unreadable", "bukan baris"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := markerPathRig(t, "unassigned", "cli")
+			putArmedCLI(t, r.dir, c.line)
+			_, out, errOut := r.run("ya\n")
+			if strings.Contains(out+errOut, unlockMasterDone) || r.fs.opened || len(r.fs.calls) != 0 {
+				t.Errorf("stdout %q, stderr %q, opened %v, calls %q; want the note-only exit, MySQL not reached",
+					out, errOut, r.fs.opened, r.fs.calls)
+			}
+			if !strings.Contains(out, "Server ini dipin sebagai unassigned dan ") {
+				t.Errorf("stdout %q; want the note-only question", out)
+			}
+			if l, ok := r.lock(); !ok || l.Candidate != mysql.CLILockCandidate {
+				t.Errorf("lock = %+v, %v; want the lock-master lock kept", l, ok)
+			}
+		})
+	}
+}
+
 // A candidate's lock beside the note on a role that is not master (replaces
 // fix round 1's TestUnlockCandidateLockBesideNoteNonMaster, where the note
 // stayed): P404 for the noted candidate with both last sentences, P468, the
