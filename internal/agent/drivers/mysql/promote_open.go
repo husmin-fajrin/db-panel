@@ -159,7 +159,7 @@ func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, 
 	admin := d.adminOrNil(ctx)
 	// A lift's put-back that still waits would land after the opening and
 	// make this server read-only again.
-	endQueuedPutBacks(ctx, s.Conn(), admin)
+	endPutBacksOf(ctx, db, admin)
 	err := openExec(ctx, s.Conn(), admin, openReadOnlyStmt)
 	unknown := !knownOutcome(err)
 	if err != nil && !unknown {
@@ -221,12 +221,23 @@ func (d *Driver) openSuperLast(ctx context.Context, j *jobs.Job, db *sql.DB, s *
 	if err := openSuper(ctx, j, db, s, m, admin); err != nil {
 		return err
 	}
-	if conn, err := db.Conn(ctx); err == nil {
-		endQueuedPutBacks(ctx, conn, admin)
-		conn.Close()
-	}
+	endPutBacksOf(ctx, db, admin)
 	ClearPutBackRecord(d.liftLockPath())
 	return nil
+}
+
+// endPutBacksOf is endQueuedPutBacks on a session of db of its own, bounded:
+// the opening's session holds the intent sign and is not risked for it.
+func endPutBacksOf(ctx context.Context, db *sql.DB, admin *adminSession) {
+	ctx, cancel := context.WithTimeout(ctx, 4*adminOpenTimeout)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		boundedLog("queued put-back of super_read_only: not readable at an opening", "err", err)
+		return
+	}
+	defer conn.Close()
+	endQueuedPutBacks(ctx, conn, admin)
 }
 
 // markOpened puts the "opened" mark on the promote record on file, and on
@@ -291,7 +302,7 @@ func (d *Driver) finishWriteOpening(j *jobs.Job, h Host, db *sql.DB, m Promoting
 		return fmt.Errorf("%s: %w; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan", openSuperOnlyStmt, err)
 	}
 	admin := d.adminOrNil(ctx)
-	endQueuedPutBacks(ctx, s.Conn(), admin)
+	endPutBacksOf(ctx, db, admin)
 	return d.openSuperLast(ctx, j, db, s, nm, admin)
 }
 
