@@ -2065,7 +2065,9 @@ func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID,
 	// The lease rule applies from this version on: the marker is the -u form
 	// (64 characters, spec 6.1); an agent of this version never writes the
 	// 62-character one.
-	uuid32 := strings.ReplaceAll(candUUID, "-", "")
+	// markerUUID also folds case: MySQL may report a server_uuid in
+	// capitals, and the candidate compares the lower-case form.
+	uuid32 := markerUUID(candUUID)
 	name := lockMarkerNameU(uuid32, nonce, boot)
 	// Invariant A (ruling R284 1.2): armed(N) is on disk, read back, before
 	// the -u GRANT is sent, in this flock hold. A failed arm sends nothing.

@@ -317,7 +317,7 @@ func TestArmedMalformedCandidateUUIDCause(t *testing.T) {
 	s := newGrantSeam(t)
 	db, _ := r.h.Open(context.Background())
 	defer db.Close()
-	bad := strings.ToUpper(lgUUID)
+	bad := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeeg" // "g" is no hexadecimal digit
 	_, err := r.d.TakeLockForTest(context.Background(), db, armCand, bad)
 	want := wantP310(fmt.Sprintf(wantArmedBadUUID, strings.ReplaceAll(bad, "-", "")))
 	if err == nil || err.Error() != want {
@@ -334,6 +334,35 @@ func TestArmedMalformedCandidateUUIDCause(t *testing.T) {
 	}
 	if leaseHeld(r.f) {
 		t.Error("the lease is still held")
+	}
+}
+
+// TestArmedUppercaseCandidateUUIDLocks (review m-3 of ruling R292): a
+// candidate whose server_uuid MySQL reports in capitals is the same server
+// as in lower case (the candidate side compares with markerUUID and
+// EqualFold): the lock goes through, and its armed entry and its -u marker
+// carry the lower-case form.
+func TestArmedUppercaseCandidateUUIDLocks(t *testing.T) {
+	r := newLGRig(t, nil)
+	armRig(t, r)
+	newLeftSeam(t, mysql.PromoteMarker{Kind: mysql.MarkerNobody})
+	s := newGrantSeam(t)
+	var uName string
+	s.onU = func(name string) error {
+		uName = name
+		return nil
+	}
+	db, _ := r.h.Open(context.Background())
+	defer db.Close()
+	if _, err := r.d.TakeLockForTest(context.Background(), db, armCand, strings.ToUpper(lgUUID)); err != nil {
+		t.Fatalf("lock = %v, want it taken", err)
+	}
+	a := r.d.Pins().ReadArmed()
+	if len(a.Entries) != 1 || a.Entries[0].UUID != armUUID {
+		t.Errorf("armed = %+v, want one entry for %s", a, armUUID)
+	}
+	if !strings.Contains(uName, armUUID) {
+		t.Errorf("-u marker %q, want it to carry %s", uName, armUUID)
 	}
 }
 
