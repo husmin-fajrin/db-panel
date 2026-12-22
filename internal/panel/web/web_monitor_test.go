@@ -687,8 +687,15 @@ func TestStatusLabelMengejar(t *testing.T) {
 }
 
 // No template tells the operator to promote a replica by hand: the panel's
-// promote is the only way it offers to make a replica the master.
+// promote is the only way it offers to make a replica the master. The guide
+// page alone may name RESET REPLICA ALL: there it is a step root takes on a
+// server that stops being a replica (before set-role master, once the old
+// master is no longer used, or before forget-replica) or a quote of what the
+// agent prints, never a promote offered by a screen. Each mention there must
+// follow STOP REPLICA directly, and their number is fixed.
 func TestNoTemplatePromotesByHand(t *testing.T) {
+	const resetSQL = "RESET REPLICA ALL"
+	const guideResets = 5 // raise only with a reviewed guide change
 	files, err := filepath.Glob("../../../web/templates/*.html")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("templates: %v %v", files, err)
@@ -698,7 +705,16 @@ func TestNoTemplatePromotesByHand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, s := range []string{"RESET REPLICA ALL", "master secara manual", "panel belum bisa"} {
+		forbidden := []string{"master secara manual", "panel belum bisa"}
+		if filepath.Base(f) == "panduan.html" {
+			all, stopped := strings.Count(string(b), resetSQL), strings.Count(string(b), "STOP REPLICA; "+resetSQL)
+			if all != guideResets || stopped != all {
+				t.Errorf("%s contains %q %d times, %d of them right after STOP REPLICA; want %d of each", f, resetSQL, all, stopped, guideResets)
+			}
+		} else {
+			forbidden = append(forbidden, resetSQL)
+		}
+		for _, s := range forbidden {
 			if strings.Contains(string(b), s) {
 				t.Errorf("%s contains %q", f, s)
 			}
