@@ -414,11 +414,14 @@ type unlockRun struct {
 	// noFile: a master with no lock file and a marker the command replaces
 	// first (a -u marker, or one that cannot be read).
 	noFile bool
+	// claimShown: P417 was printed for a claim that is not free, so a lock not
+	// claimed at the question may read claimed at the last resort.
+	claimShown bool
 	// kind, with noFile: "" no lock file, "unreadable" a lock file that cannot
 	// be read (P82/P83), "cli" a lock-master lock; lerr is the read's error.
 	kind   string
 	lerr   error
-	marker markerState // noFile: the marker as it was read before the question
+	marker markerState // noFile: the marker as root was shown it, or as strict left it
 	cs     mysql.ClaimState
 	uuid   string
 	panel  string
@@ -782,7 +785,8 @@ func (u *unlockRun) enterState() (*openCtx, int) {
 	}
 	o.sess = sess
 	if u.noFile {
-		if ms := sess.Marker(o.ctx); ms.Leftover != u.marker.Leftover || (ms.Err != nil) != (u.marker.Err != nil) {
+		if ms := sess.Marker(o.ctx); ms.Leftover != u.marker.Leftover || (ms.Err != nil) != (u.marker.Err != nil) ||
+			(ms.Leftover && ms.UUID != u.marker.UUID) {
 			fmt.Fprintln(u.stderr, unlockMasterLockChanged)
 			return fail(1)
 		}
@@ -792,7 +796,9 @@ func (u *unlockRun) enterState() (*openCtx, int) {
 	if serr != nil {
 		slog.Warn("unlock-master: claim state read as claimed", "err", serr)
 	}
-	if cs.Claimed != u.cs.Claimed {
+	// A lock whose claim P417 has just shown reads claimed now; the claim
+	// fence of the last resort checks the holder.
+	if cs.Claimed != u.cs.Claimed && !(cs.Claimed && u.claimShown) {
 		fmt.Fprintln(u.stderr, unlockMasterLockChanged)
 		return fail(1)
 	}
@@ -847,8 +853,17 @@ func (u *unlockRun) strict() (code int, fail *strictFail) {
 		}
 	}
 	if nf != nil {
+		// What the write did change (a marker replaced on some host rows, or
+		// one that can be read now) is this command's own: the last resort
+		// compares with it, not with the marker before.
+		if ms := o.sess.Marker(o.ctx); ms.Err == nil {
+			u.marker = ms
+		}
 		return 1, &strictFail{nobody: nf}
 	}
+	// The marker is dbp-nobody by this command's own write: that is no change
+	// for the last resort to refuse on, a -u marker written since still is.
+	u.marker = markerState{}
 	if unlockStepHook("after-nobody") {
 		return crashCode, nil
 	}
@@ -1199,6 +1214,7 @@ func (u *unlockRun) offerForce(f *strictFail) int {
 		fmt.Fprintln(u.stdout, unlockMasterCancelled)
 		return 1
 	}
+	u.claimShown = f.nobody == nil || shown.held
 	return u.forced(shown, f.nobody == nil)
 }
 

@@ -1664,3 +1664,107 @@ func TestForceOpenClearsPutBackRecord(t *testing.T) {
 		t.Errorf("lift lock file = %q (%v), want the record removed", data, err)
 	}
 }
+
+// The last resort works on the run that offers it: dbp-nobody written by this
+// very run is no change of the lock, and a lock whose claim P417 showed may
+// read claimed by then. A change somebody else made still refuses.
+func TestForceOpenAfterOwnNobody(t *testing.T) {
+	holder := holderInfo{ID: 55, Account: "dbpanel_repl@10.0.0.9"}
+	const other = "11111111-2222-3333-4444-555555555555"
+	hold := func(r *unlockRig) {
+		r.fs.waitBusy, r.fs.waitHolder = true, holder
+		r.fs.claimHeld, r.fs.claimHolder = true, holder
+	}
+	// nobodyAs: the marker reads m once NobodyFirst ran.
+	nobodyAs := func(r *unlockRig, m markerState) {
+		r.fs.probe = func(call string) {
+			if call == "NobodyFirst" {
+				r.fs.marker = m
+			}
+		}
+	}
+	for _, c := range []struct {
+		name     string
+		rig      func(t *testing.T) *unlockRig
+		input    string
+		wantOpen bool
+	}{
+		{"-u, no lock file", func(t *testing.T) *unlockRig {
+			r := newUnlockRig(t, "master", mysql.PromoteLock{})
+			r.fs.marker = markerState{Leftover: true, UUID: testCandUUID}
+			nobodyAs(r, markerState{})
+			return r
+		}, "ya\nbuka paksa\n", true},
+		{"unreadable marker, no lock file", func(t *testing.T) *unlockRig {
+			r := newUnlockRig(t, "master", mysql.PromoteLock{})
+			r.fs.marker = markerState{Err: errors.New("two markers")}
+			nobodyAs(r, markerState{})
+			return r
+		}, "buka paksa\n", true},
+		{"-u, unreadable lock file", func(t *testing.T) *unlockRig {
+			r := markerPathRig(t, "master", "unreadable")
+			r.fs.marker = markerState{Leftover: true, UUID: testCandUUID}
+			nobodyAs(r, markerState{})
+			return r
+		}, "ya\nbuka paksa\n", true},
+		{"unreadable marker readable after a failed write", func(t *testing.T) *unlockRig {
+			r := newUnlockRig(t, "master", mysql.PromoteLock{})
+			r.fs.marker = markerState{Err: errors.New("two markers")}
+			r.fs.nobody = &nobodyFailure{Cause: errors.New("lift lock busy")}
+			nobodyAs(r, markerState{Leftover: true, UUID: testCandUUID})
+			return r
+		}, "buka paksa\n", true},
+		{"lock file, claimed only after the question", func(t *testing.T) *unlockRig {
+			r := newUnlockRig(t, "master", claimRuleLock())
+			r.fs.probe = func(call string) {
+				if call == "WaitClaimFree" {
+					r.fs.state = mysql.ClaimState{Claimed: true, Cause: "klaim dipegang"}
+				}
+			}
+			return r
+		}, "ya\nbuka paksa\n", true},
+		{"another -u written since", func(t *testing.T) *unlockRig {
+			r := newUnlockRig(t, "master", mysql.PromoteLock{})
+			r.fs.marker = markerState{Leftover: true, UUID: testCandUUID}
+			r.fs.probe = func(call string) {
+				switch call {
+				case "NobodyFirst":
+					r.fs.marker = markerState{}
+				case "BackupHolder", "ClaimHolder": // while P417 is put together
+					r.fs.marker = markerState{Leftover: true, UUID: other}
+				}
+			}
+			return r
+		}, "ya\nbuka paksa\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := c.rig(t)
+			hold(r)
+			r.fs.claimTaken = true
+			code, out, errOut := r.run(c.input)
+			if !strings.Contains(out, "JALAN TERAKHIR: buka paksa.") {
+				t.Fatalf("P417 not offered: %q %q", out, errOut)
+			}
+			if r.fs.opened != c.wantOpen || (code == 0) != c.wantOpen {
+				t.Errorf("code %d, opened %v, want opened %v\n%s", code, r.fs.opened, c.wantOpen, errOut)
+			}
+			if refused := strings.Contains(errOut, unlockMasterLockChanged); refused == c.wantOpen {
+				t.Errorf("refused as changed: %v\n%s", refused, errOut)
+			}
+		})
+	}
+	// A -u marker of another candidate between the question and the answer.
+	r := newUnlockRig(t, "master", mysql.PromoteLock{})
+	r.fs.marker = markerState{Leftover: true, UUID: testCandUUID}
+	n := 0
+	r.fs.probe = func(call string) {
+		if call == "Marker" {
+			if n++; n == 2 {
+				r.fs.marker.UUID = other
+			}
+		}
+	}
+	if code, _, errOut := r.run("ya\n"); code != 1 || r.fs.opened || !strings.Contains(errOut, unlockMasterLockChanged) {
+		t.Errorf("another candidate's -u: code %d, opened %v, %q; want refused as changed", code, r.fs.opened, errOut)
+	}
+}
