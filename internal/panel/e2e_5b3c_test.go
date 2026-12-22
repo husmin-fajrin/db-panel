@@ -107,9 +107,12 @@ func markerOf(t *testing.T, db *sql.DB) string {
 // markerClashWindow is how long waitForMarker lets two dbp- grants (or
 // different markers on different rows) stand. The agent replaces a marker
 // with a GRANT of the new name on every row, then a REVOKE of the old one
-// (writeMarker, never one transaction, so two grants are a real state for
-// the length of one statement), each bounded at 10 s by lock_wait_timeout;
-// a clash older than this is a replacement that did not finish.
+// (writeMarker, never one transaction, so two grants are a real state from
+// the first GRANT to the last REVOKE). With one dbpanel_repl host row, which
+// every e2e topology has, that is one REVOKE bounded at 10 s by
+// lock_wait_timeout, so 20 s is twice the bound; with N rows it can reach
+// (2N-1) statements, capped only by the writer's one-minute budget. A clash
+// older than this is a replacement that did not finish.
 const markerClashWindow = 20 * time.Second
 
 // readMarker is markerOf without the failure on a clash: clash is not empty
@@ -176,33 +179,52 @@ func readMarker(t *testing.T, db *sql.DB) (name, clash string) {
 	return "", fmt.Sprintf("the accounts of dbpanel_repl show different markers: %q", names)
 }
 
-// waitForMarker waits until the marker on db's MySQL reads want. A clash (two
-// dbp- grants, or different markers on different rows) is the transient of a
-// replacement in progress and is tolerated for markerClashWindow in a row;
-// one that stands longer fails the test, and so does a marker that never
-// reads want within timeout. At the end the marker is read strictly once more.
+// waitForMarker waits until the marker on db's MySQL reads want; see
+// waitForMarkerWhere.
 func waitForMarker(t *testing.T, db *sql.DB, timeout time.Duration, want string) {
 	t.Helper()
+	waitForMarkerWhere(t, db, timeout, "marker "+want, func(name string) bool { return name == want })
+}
+
+// waitForMarkerWhere waits until the marker on db's MySQL satisfies ok. A
+// clash (two dbp- grants, or different markers on different rows) is the
+// transient of a replacement in progress and is tolerated for
+// markerClashWindow in a row; one that stands longer fails the test. So does
+// a marker that does not satisfy ok within timeout; when a clash stands at
+// that moment the message names it. When ok holds the marker is read once
+// more, strictly, and must satisfy ok again; that marker is returned.
+func waitForMarkerWhere(t *testing.T, db *sql.DB, timeout time.Duration, what string, ok func(string) bool) string {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
 	var clashSince time.Time
-	var clash string
-	waitForWithin(t, timeout, "marker "+want+" on M", func() bool {
-		name, c := readMarker(t, db)
-		if c != "" {
+	for {
+		name, clash := readMarker(t, db)
+		if clash != "" {
 			if clashSince.IsZero() {
 				clashSince = time.Now()
 			}
-			clash = c
 			if time.Since(clashSince) > markerClashWindow {
-				t.Fatalf("%s for more than %s while waiting for %q: the old marker was not revoked", clash, markerClashWindow, want)
+				t.Fatalf("%s for more than %s while waiting for %s: the old marker was not revoked", clash, markerClashWindow, what)
 			}
-			return false
+		} else {
+			clashSince = time.Time{}
+			if ok(name) {
+				break
+			}
 		}
-		clashSince = time.Time{}
-		return name == want
-	})
-	if got := markerOf(t, db); got != want {
-		t.Fatalf("marker reads %q after it read %q", got, want)
+		if time.Now().After(deadline) {
+			if clash != "" {
+				t.Fatalf("timed out waiting for %s: %s stands", what, clash)
+			}
+			t.Fatalf("timed out waiting for %s (marker reads %q)", what, name)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
+	got := markerOf(t, db)
+	if !ok(got) {
+		t.Fatalf("marker reads %q after it satisfied %s", got, what)
+	}
+	return got
 }
 
 // uuidOf is db's server_uuid without hyphens, as the marker names it.
@@ -765,8 +787,9 @@ func TestE2EMarkerOldMasterWithoutMarker(t *testing.T) {
 	if status, body := e.pressUlangi(t, job); status != http.StatusSeeOther {
 		t.Fatalf("Ulangi dari tahap ini = %d:\n%s", status, pageText(body))
 	}
-	waitForWithin(t, e2eWait, "a new lock for A on M", func() bool {
-		return strings.HasPrefix(markerOf(t, m.db), "dbp-"+uuidOf(t, ra.db)+"-")
+	aPrefix := "dbp-" + uuidOf(t, ra.db) + "-"
+	waitForMarkerWhere(t, m.db, e2eWait, "a new lock for A on M", func(name string) bool {
+		return strings.HasPrefix(name, aPrefix)
 	})
 	job = waitJob(t, e.p, id, e2ePromoteTimeout, nil)
 	if job.Status != store.JobSucceeded {
