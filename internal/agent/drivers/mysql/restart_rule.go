@@ -207,6 +207,11 @@ func readUMarkers(ctx context.Context, db *sql.DB) (us []promoteMarker, whole bo
 	rctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
 	m, err := readOwnMarkerFn(rctx, db)
 	cancel()
+	return uMarkersOf(m, err)
+}
+
+// uMarkersOf is readUMarkers for a marker read as m and err.
+func uMarkersOf(m promoteMarker, err error) (us []promoteMarker, whole bool) {
 	if _, none := err.(errNoReplAccount); none {
 		return nil, true
 	}

@@ -7293,14 +7293,22 @@ ini, dan Anda akan punya dua master yang datanya bercabang. Saat membuka, perint
 tanda klaim sendiri, dan berhenti bila tanda itu kini dipegang sambungan lain dari yang tertulis di
 atas. Sesudah dibuka: agent server ini terus mencoba mengganti tanda kunci lama setiap 30 detik
 sampai berhasil; selama itu server ini tidak bisa dikunci lagi, dan kandidat yang agentnya menyala
-lagi menolak membuka karena server ini bisa ditulis. Ketik buka paksa untuk melanjutkan, atau tekan
+lagi menolak membuka karena server ini bisa ditulis. Bila MySQL server ini menyala ulang sebelum
+tanda itu diganti, agent bisa menguncinya baca-saja lagi; bila itu terjadi, jalankan perintah ini
+lagi. Ketik buka paksa untuk melanjutkan, atau tekan
 Enter untuk berhenti:" Yang menahan, satu atau dua baris: "tanda klaim dipegang sambungan id
 `<id sambungan>` (`<akun>`)"; "tanda kunci tidak bisa diganti (`<galat>`); kunci backup dipegang
 sambungan id `<id sambungan>` (`<akun>`)"; "kunci baca-saja penuh belum terpasang lagi sesudah 60
 detik". Sesudah dibuka dengan jalan ini: "Perhatian: server ini dibuka dengan buka paksa tanpa
 mengganti tanda kunci promote. Bila tanda kunci lama masih ada di MySQL-nya, agent server ini (bila
 berjalan) mencoba menggantinya setiap 30 detik dan mencatat peringatan "tanda kunci promote lama
-masih ada di MySQL server ini" di log dan status; selama itu server ini tidak bisa dikunci lagi."
+masih ada di MySQL server ini" di log dan status; selama itu server ini tidak bisa dikunci lagi.
+Bila MySQL server ini menyala ulang sebelum tanda itu diganti, agent bisa menguncinya baca-saja
+lagi; bila itu terjadi, jalankan perintah ini lagi." Bila pembukaan itu tidak bisa dicatat: "MySQL
+server ini sudah bisa ditulis, tetapi pembukaan paksa ini tidak bisa dicatat di daftar tanda kunci
+promote di direktori agent `<direktori agent>` (`<galat>`), jadi agent bisa mengunci server ini
+baca-saja lagi dalam sekitar 30 detik. Perbaiki sebabnya, lalu jalankan lagi di server ini: sudo
+dbpanel agent unlock-master"
 
 </details>
 

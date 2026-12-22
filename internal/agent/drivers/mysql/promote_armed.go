@@ -37,6 +37,13 @@ import (
 //	A7 PromoteToMaster's ClearCandidateLock (the removed lock's nonce);
 //	A8 root's unlock-master after "ya" and its success.
 //
+// Root's forced opening ("buka paksa" with dbp-nobody not written) is the one
+// path that leaves the -u marker standing on a master it opened: it writes
+// the entry of every -u that stands again, dated now, before the note goes
+// (RecordForcedOpening). The guard then reads a master writable and not
+// started since, tries dbp-nobody and clears the entry by A4 or A5; a later
+// start of MySQL is Rule A-boot's again.
+//
 // The file is read and written under Pins.mu with readTrustedFile and
 // writePin; its writers hold the lock file's flock. A file that cannot be
 // read, or that holds a line that does not parse, is never rewritten (only
@@ -355,6 +362,79 @@ func (p *Pins) DisarmCLI(nonce string) error {
 		return nil
 	}
 	return p.disarm(nonce)
+}
+
+// RecordForcedOpening is root's unlock-master right after it opened this
+// master by the last resort, dbp-nobody not written (db is this server): in
+// one write, the entry of every -u marker that stands is armed again as of
+// now, so that Rule A-boot does not read the opened master as one started
+// beside a candidate, and the other entries root was shown (shown.UUIDs) go
+// as in A8. The entry of the removed lock l (the zero lock: none) is kept and
+// dated now whether or not its -u is read. A marker that cannot be read whole
+// removes nothing: every entry is dated now, l's is added, and the read's
+// error is returned, since a -u may stand that no entry covers. The caller
+// holds the flock, has the "buka paksa" answer and calls this before it
+// removes the note, which it keeps on an error.
+func RecordForcedOpening(ctx context.Context, pins *Pins, db *sql.DB, shown LeftoverNote, l PromoteLock) error {
+	rctx, cancel := context.WithTimeout(ctx, markerStartTimeBudget)
+	m, merr := readOwnMarkerFn(rctx, db)
+	cancel()
+	us, whole := uMarkersOf(m, merr)
+	at := time.Unix(time.Now().Unix(), 0).UTC()
+	standing := make([]ArmedEntry, 0, len(us)+1)
+	for _, u := range us {
+		standing = append(standing, ArmedEntry{Nonce: u.Nonce, UUID: u.UUID, At: at})
+	}
+	if err := pins.armForced(standing, whole, shown, l, at); err != nil {
+		return err
+	}
+	if !whole {
+		return fmt.Errorf("tanda kunci promote tidak terbaca: %w", merr)
+	}
+	return nil
+}
+
+// armForced is RecordForcedOpening's one write of the record, read back.
+func (p *Pins) armForced(standing []ArmedEntry, whole bool, shown LeftoverNote, l PromoteLock, at time.Time) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cur, _ := p.readArmedLocked()
+	if cur.Err != nil && shown.ArmedErr == nil {
+		return fmt.Errorf("daftar tanda kunci promote tidak bisa dibaca: %w", cur.Err)
+	}
+	out := standing
+	add := func(e ArmedEntry) {
+		if _, dup := (Armed{Entries: out}).entry(e.Nonce); !dup {
+			out = append(out, e)
+		}
+	}
+	if !whole {
+		if u := markerUUID(l.CandidateUUID); validNonce(l.Nonce) && noteUUIDRe.MatchString(u) {
+			add(ArmedEntry{Nonce: l.Nonce, UUID: u, At: at})
+		}
+	}
+	if cur.Err == nil {
+		for _, e := range cur.Entries {
+			switch {
+			case !whole || (l.Nonce != "" && e.Nonce == l.Nonce):
+				e.At = at
+				add(e)
+			case !slices.Contains(shown.UUIDs, e.UUID):
+				add(e)
+			}
+		}
+	}
+	if len(out) > maxArmedEntries {
+		return errArmedFull
+	}
+	if err := p.writeArmedLocked(out); err != nil {
+		return err
+	}
+	back, _ := p.readArmedLocked()
+	if back.Err != nil || !slices.Equal(back.Entries, out) {
+		return errors.Join(errors.New("daftar yang ditulis tidak terbaca kembali"), back.Err)
+	}
+	return nil
 }
 
 // openArmed are a's entries that no lock file of their nonce stands beside

@@ -85,6 +85,10 @@ type fakeSession struct {
 
 	marker markerState
 	closed int
+
+	forcedErr   error // RecordForced's answer, and what it was given
+	forcedShown mysql.LeftoverNote
+	forcedLock  mysql.PromoteLock
 	// pool is what Pool answers: the pool the conversion of the armed record
 	// reads MySQL on after "ya" (nil: none, as with MySQL not read).
 	pool *sql.DB
@@ -204,6 +208,12 @@ func (f *fakeSession) Flags(context.Context) (bool, bool, error) {
 func (f *fakeSession) Marker(context.Context) markerState {
 	f.rec("Marker")
 	return f.marker
+}
+
+func (f *fakeSession) RecordForced(_ context.Context, shown mysql.LeftoverNote, l mysql.PromoteLock) error {
+	f.rec("RecordForced")
+	f.forcedShown, f.forcedLock = shown, l
+	return f.forcedErr
 }
 
 func (f *fakeSession) MarkerStep(context.Context) error {

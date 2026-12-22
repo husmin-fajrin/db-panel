@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -117,6 +118,9 @@ type unlockSession interface {
 	LockWrites(ctx context.Context) error
 	Flags(ctx context.Context) (ro, sro bool, err error)
 	Marker(ctx context.Context) markerState
+	// RecordForced keeps the armed entries of the -u markers that stand after
+	// an opening without dbp-nobody (mysql.RecordForcedOpening).
+	RecordForced(ctx context.Context, shown mysql.LeftoverNote, l mysql.PromoteLock) error
 	// MarkerStep is the marker step after an opening (unlockMarkerStep).
 	MarkerStep(ctx context.Context) error
 	// Pool is the pool the conversion of the armed record after "ya" reads
@@ -285,6 +289,10 @@ func (s *realUnlockSession) Marker(ctx context.Context) markerState {
 	return markerState{Leftover: m.Leftover, UUID: m.UUID}
 }
 
+func (s *realUnlockSession) RecordForced(ctx context.Context, shown mysql.LeftoverNote, l mysql.PromoteLock) error {
+	return mysql.RecordForcedOpening(ctx, s.p, s.db, shown, l)
+}
+
 func (s *realUnlockSession) MarkerStep(ctx context.Context) error {
 	return unlockMarkerStep(ctx, s.db, s.p, cliLiftLock)
 }
@@ -337,7 +345,14 @@ const (
 	// whose dbp-nobody was not written.
 	textP455 = "Perhatian: server ini dibuka dengan buka paksa tanpa mengganti tanda kunci promote. Bila tanda kunci lama masih ada di MySQL-nya, " +
 		"agent server ini (bila berjalan) mencoba menggantinya setiap 30 detik dan mencatat peringatan \"tanda kunci promote lama masih ada di MySQL server ini\" di log dan status; " +
-		"selama itu server ini tidak bisa dikunci lagi."
+		"selama itu server ini tidak bisa dikunci lagi. " +
+		"Bila MySQL server ini menyala ulang sebelum tanda itu diganti, agent bisa menguncinya baca-saja lagi; bila itu terjadi, jalankan perintah ini lagi."
+	// textP480 is P480 (not in the spec): a forced opening whose armed entries
+	// could not be written again, so the guard may take the -u marker for one
+	// beside a MySQL started since; the agent directory, why.
+	textP480 = "MySQL server ini sudah bisa ditulis, tetapi pembukaan paksa ini tidak bisa dicatat di daftar tanda kunci promote di direktori agent %s (%v), " +
+		"jadi agent bisa mengunci server ini baca-saja lagi dalam sekitar 30 detik. " +
+		"Perbaiki sebabnya, lalu jalankan lagi di server ini: sudo dbpanel agent unlock-master"
 	// textP460 is P460 (spec ruling R267): OpenDone and the removal of the
 	// lock file both failed after the opening and MySQL could not be locked
 	// again either (the first %v the file's error, the second the lock's).
@@ -414,6 +429,12 @@ type unlockRun struct {
 	// noteShown held, R280).
 	note      bool
 	noteShown mysql.LeftoverNote
+	// leftUUID, with noFile: the server_uuid (32 hex) of the -u marker root was
+	// shown; a note of it that the agent writes later goes with the opening.
+	leftUUID string
+	// unrecorded: a forced opening whose armed entries could not be written
+	// (P480).
+	unrecorded bool
 	// besideNote: a lock file stands beside the note; P404 for the noted
 	// candidate(s) is printed before the lock's own (R280).
 	besideNote bool
@@ -431,6 +452,16 @@ func (u *unlockRun) uuidText() string {
 		return textNoUUID
 	}
 	return u.uuid
+}
+
+// shownNote is what root was shown of the candidates that may have opened:
+// noteShown, and the server_uuid of a -u marker with no lock file.
+func (u *unlockRun) shownNote() mysql.LeftoverNote {
+	n := u.noteShown
+	if u.leftUUID != "" && !slices.Contains(n.UUIDs, u.leftUUID) {
+		n.UUIDs = append(slices.Clone(n.UUIDs), u.leftUUID)
+	}
+	return n
 }
 
 func (u *unlockRun) run() int {
@@ -930,6 +961,21 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 		fmt.Fprintln(u.stderr, bypass)
 	}
 	unlockAfterOpen()
+	shown := u.shownNote()
+	// Without dbp-nobody the -u marker stands on a master now open: its armed
+	// entry is written again as of now, before OpenDone and before the note
+	// and the lock file go, or the guard would take the marker for one beside
+	// a MySQL started since and lock the server again (Rule A-boot).
+	// (No guard looks for a -u on another role, and there an entry would
+	// become the note.)
+	forced := !nobodyWritten && u.role == "master"
+	var forcedErr error
+	if forced {
+		fctx, fcancel := context.WithTimeout(context.WithoutCancel(o.ctx), cliDBTimeout)
+		forcedErr = o.sess.RecordForced(fctx, shown, o.cur)
+		fcancel()
+		u.unrecorded = forcedErr != nil
+	}
 	var doneErr error
 	if mark {
 		doneErr = u.p.SetOpenDoneCLI(o.cur, time.Now())
@@ -962,8 +1008,8 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 	// tried, so it never relocks a server opened here), and only once the
 	// flags read open: a failed opening keeps it. With it go the armed
 	// entries root was shown (A8). The entry of the lock removed here goes
-	// when dbp-nobody was written (A8); without it the leftover path keeps
-	// watching the -u.
+	// when dbp-nobody was written (A8). Without it the entries were settled
+	// above (RecordForced), and the note stays when that failed.
 	lockNonce := ""
 	if nobodyWritten && !u.noFile {
 		lockNonce = o.cur.Nonce
@@ -972,7 +1018,7 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 	// noteLeft: a note stands after the removals (read under this hold);
 	// without one, what root is told stayed is the armed entries (P479).
 	noteLeft := true
-	if u.note {
+	if (u.note || u.leftUUID != "") && forcedErr == nil {
 		hctx, hcancel := context.WithTimeout(context.WithoutCancel(o.ctx), cliDBTimeout)
 		hro, hsro, herr := o.sess.Flags(hctx)
 		hcancel()
@@ -982,9 +1028,11 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 		case hro || hsro:
 			noteErr = fmt.Errorf(textNoteKeptRelocked, onOff(hro), onOff(hsro))
 		default:
-			noteErr = u.p.ClearLeftoverNote(u.noteShown)
-			if err := u.p.ClearArmedShown(u.noteShown, lockNonce); err != nil {
-				noteErr = errors.Join(noteErr, err)
+			noteErr = u.p.ClearLeftoverNote(shown)
+			if !forced {
+				if err := u.p.ClearArmedShown(shown, lockNonce); err != nil {
+					noteErr = errors.Join(noteErr, err)
+				}
 			}
 			lockNonce = ""
 		}
@@ -1048,7 +1096,12 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 	}
 	// The note went inside the flock above, after the opening succeeded and
 	// the flags read open (R278); what kept it is said now.
-	if u.note && noteErr != nil {
+	if forcedErr != nil {
+		slog.Error("unlock-master: forced opening not recorded in the armed entries", "err", forcedErr)
+		fmt.Fprintf(u.stderr, textP480+"\n", u.dir, forcedErr)
+		return 1
+	}
+	if noteErr != nil {
 		if noteLeft {
 			fmt.Fprintf(u.stderr, textP464+"\n", noteErr)
 		} else {
@@ -1236,7 +1289,7 @@ func (u *unlockRun) forced(shown shownClaim, nobodyWritten bool) int {
 	if claim != nil {
 		claim.Release()
 	}
-	if code == 0 {
+	if code == 0 || u.unrecorded {
 		holder := "tidak ada"
 		if shown.held {
 			holder = fmt.Sprintf("%d (%s)", shown.h.ID, shown.h.Account)
@@ -1244,7 +1297,7 @@ func (u *unlockRun) forced(shown shownClaim, nobodyWritten bool) int {
 		if err := u.p.AppendPromoteForced(time.Now(), holder, nobodyWritten); err != nil {
 			slog.Warn("unlock-master: promote-forced not written", "err", err)
 		}
-		if u.master() && !nobodyWritten {
+		if u.master() && !nobodyWritten && code == 0 {
 			fmt.Fprintln(u.stderr, textP455)
 		}
 	}
@@ -1312,6 +1365,9 @@ func unlockMarkerGuard(p *mysql.Pins, role, kind string, l mysql.PromoteLock, le
 	u := &unlockRun{p: p, dir: p.Dir(), role: role, yes: yes, rd: rd, stdout: stdout, stderr: stderr,
 		noFile: true, kind: kind, lerr: lerr, l: l, marker: ms, uuid: ms.UUID,
 		note: noted, noteShown: note}
+	if ms.Leftover {
+		u.leftUUID = strings.ToLower(strings.ReplaceAll(ms.UUID, "-", ""))
+	}
 	// A leftover -u marker with no lock file, or the note of one: the
 	// candidate's lease session is gone, which is what P404 says. With a lock
 	// file that cannot be read it is not known (the agent may still hold the
