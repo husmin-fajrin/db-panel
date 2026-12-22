@@ -289,6 +289,9 @@ func (d *Driver) afterLeaseFree(oc *openingClaim, st PeerState, rule markerRule,
 	}
 	// The lease was read free first, then the marker and the flags: a lease
 	// that reads held now was taken again by someone else since the wait.
+	if !st.LeaseRead {
+		return markerUnread(key, errors.New(causeLeaseHeldUnknown), true)
+	}
 	if !st.LeaseFree {
 		return markerUnread(key, errors.New(causeLeaseHeldAtLastRead), true)
 	}

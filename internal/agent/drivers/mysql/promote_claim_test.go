@@ -459,6 +459,8 @@ func TestAfterLeaseFreeTextsNoPanelUnlockPromise(t *testing.T) {
 	cells := []cell{
 		{"lease read held at the last read", mysql.RuleFirstOpening, nil, st(func(s *mysql.PeerState) { s.LeaseFree = false }),
 			fmt.Sprintf(wantMarkerUnreadLast, ruleOldKey, wantCauseLeaseHeldAtLastRead), ""},
+		{"lease not read at the last read", mysql.RuleFirstOpening, nil, st(func(s *mysql.PeerState) { s.LeaseRead, s.LeaseFree = false, false }),
+			fmt.Sprintf(wantMarkerUnreadLast, ruleOldKey, wantCauseLeaseHeldUnknown), ""},
 		{"marker unreadable", mysql.RuleFirstOpening, nil, st(func(s *mysql.PeerState) { s.MarkerErr = errors.New("SHOW GRANTS: ditolak") }),
 			fmt.Sprintf(wantMarkerUnreadLast, ruleOldKey, "SHOW GRANTS: ditolak"), ""},
 		{"unlock sign held", mysql.RuleFirstOpening, nil, st(func(s *mysql.PeerState) { s.SignHeld, s.SignHolder = true, 12 }),
