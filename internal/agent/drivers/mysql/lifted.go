@@ -119,6 +119,34 @@ type liftEnv struct {
 	// openDB (the agent's): a pool of its own for each background round,
 	// since the caller's db is closed once the caller is answered (Mn-4).
 	openDB func(ctx context.Context) (*sql.DB, error)
+	// openedSince judges a server whose read_only reads OFF at a put-back
+	// round (see openedJudge); nil: such a server is made read-only again.
+	openedSince openedJudge
+}
+
+// openedJudge judges a server found with read_only OFF when a lift's
+// put-back is due. A lift never turns read_only OFF, so somebody opened the
+// server since. stop is true unless the server is quarantined: nothing is
+// sent, and where the server must be read-only (a promote lock, a note) the
+// guard locks it itself. clear is true when nothing asks for a read-only
+// server any more, so the put-back record goes too. An error: the role
+// cannot be read; nothing is sent, the record stays, and it is asked again.
+type openedJudge func() (stop, clear bool, err error)
+
+// openedJudgeOf is the openedJudge on the pin files p.
+func openedJudgeOf(p *Pins) openedJudge {
+	return func() (stop, clear bool, err error) {
+		role, err := p.roleErr()
+		if err != nil {
+			return false, false, err
+		}
+		if role == roleQuarantined {
+			return false, false, nil
+		}
+		_, locked, lerr := p.ReadLock()
+		_, armed, _, noted := p.ReadCandidateEvidence()
+		return true, lerr == nil && !locked && !armed && !noted, nil
+	}
 }
 
 // withAdmin opens the lazy admin session of e.
@@ -163,14 +191,19 @@ func ctxPlace(ctx context.Context) (liftPlace, bool) {
 // liftEnv is the Driver's environment for a lift at place: its admin
 // session, its status lines, the rounds in the background (Mn-4).
 func (d *Driver) liftEnv(ctx context.Context, place liftPlace) liftEnv {
+	var judge openedJudge
+	if d.pins != nil && place != placeRebuildEnd {
+		judge = openedJudgeOf(d.pins)
+	}
 	return liftEnv{
-		gate:       d.liftGate(),
-		admin:      d.adminOrNil(ctx),
-		place:      place,
-		logf:       d.markLogf,
-		report:     d.setPutBackPending,
-		escalated:  d.setLiftEscalated,
-		background: true,
+		openedSince: judge,
+		gate:        d.liftGate(),
+		admin:       d.adminOrNil(ctx),
+		place:       place,
+		logf:        d.markLogf,
+		report:      d.setPutBackPending,
+		escalated:   d.setLiftEscalated,
+		background:  true,
 		openDB: func(ctx context.Context) (*sql.DB, error) {
 			h, err := d.host()
 			if err != nil {
@@ -204,7 +237,7 @@ func cliLiftEnv(ctx context.Context, g *liftGate, db *sql.DB, logf func(level, f
 		place = p
 	}
 	return liftEnv{gate: g, db: db, adminLazy: true, closeAdmin: true, place: place, logf: logf, cli: true,
-		lockFileStands: g.cliStands}
+		lockFileStands: g.cliStands, openedSince: g.cliOpened}
 }
 
 // envFor is the environment of a lift through g on db: the Driver's when g
@@ -515,7 +548,7 @@ func (g *liftGate) putBack(ctx context.Context, env liftEnv, kind liftKind, stmt
 	for round := 1; ; round++ {
 		res, again := g.putBackRound(ctx, env, stmts)
 		if res.ok {
-			g.clearPutBackPendingLogged(env)
+			g.endPutBackRecord(env, res)
 			g.pendingText = ""
 			env.reportPending("")
 			return nil, false
@@ -578,9 +611,11 @@ func (g *liftGate) continuePutBack(env liftEnv, kind liftKind, stmts []string) {
 		g.pendingText = res.text
 		g.mu.Unlock()
 		if res.ok {
-			g.clearPutBackPendingLogged(env)
+			g.endPutBackRecord(env, res)
 			env.reportPending("")
-			env.log("info", "super_read_only put back after a lift (%s)", kind)
+			if !res.opened {
+				env.log("info", "super_read_only put back after a lift (%s)", kind)
+			}
 			return
 		}
 		if !again {
@@ -606,7 +641,9 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 
 // roundResult is one put-back round's outcome.
 type roundResult struct {
-	ok           bool
+	ok           bool // back at 1 1, or opened
+	opened       bool // read_only was turned OFF meanwhile: no put-back is due
+	clearRecord  bool // with opened: the put-back record goes too
 	started      time.Time
 	text         string // P425 or P425a when not ok
 	blockersPart string // P425's first %s
@@ -618,24 +655,48 @@ type roundResult struct {
 // the flags read; not 1 1: P425/P425a logged and reported, and where the
 // candidate is already master and a blocker waits for a backup lock, its
 // holder's connection killed (P427): again is true, the next round at once.
+// A server whose read_only reads OFF was opened since the lift: nothing is
+// sent to it (openedSince), before the statement and when it did not land.
 // The caller holds the lift lock.
 func (g *liftGate) putBackRound(ctx context.Context, env liftEnv, stmts []string) (res roundResult, again bool) {
 	res.started = time.Now()
 	ctx = context.WithoutCancel(ctx)
 	killed := &killedSet{ids: map[uint64]bool{}}
-	if env.skipWhenOn && slices.Equal(stmts, putBackStatements) {
-		// A lift's end sends nothing on a server already back at 1 1.
-		if ro, sro, ferr := readFlagsAdmin(ctx, env); ferr == nil && NoWrites(ro, sro) {
+	liftEnd := slices.Equal(stmts, putBackStatements)
+	judged := liftEnd && env.openedSince != nil
+	var stmtErr error
+	if liftEnd && (env.skipWhenOn || judged) {
+		ro, sro, ferr := readFlagsAdmin(ctx, env)
+		switch {
+		case ferr == nil && env.skipWhenOn && NoWrites(ro, sro):
+			// A lift's end sends nothing on a server already back at 1 1.
 			res.ok = true
 			return res, false
+		case ferr == nil && judged && AppsWrite(ro):
+			stop, jerr := res.judgeOpened(env)
+			if stop {
+				return res, false
+			}
+			stmtErr = jerr
+		case ferr != nil && judged:
+			// Unknown is not read-only: nothing is sent this round.
+			stmtErr = fmt.Errorf("baca read_only: %w", ferr)
 		}
 	}
-	stmtErr := putBackSend(ctx, env, stmts, killed)
+	if stmtErr == nil {
+		stmtErr = putBackSend(ctx, env, stmts, killed)
+	}
 	res.stmtErr = stmtErr
 	ro, sro, ferr := readFlagsAdmin(ctx, env)
 	if ferr == nil && NoWrites(ro, sro) {
 		res.ok = true
 		return res, false
+	}
+	if ferr == nil && judged && AppsWrite(ro) {
+		// Opened while the statement waited (the opening ended it).
+		if stop, _ := res.judgeOpened(env); stop {
+			return res, false
+		}
 	}
 	bs, berr := readBlockers(ctx, env.admin, killed.snapshot())
 	adminLost := env.admin == nil || (berr != nil && !answered(berr))
@@ -677,6 +738,53 @@ func (g *liftGate) putBackRound(ctx context.Context, env liftEnv, stmts []string
 		}
 	}
 	return res, false
+}
+
+// judgeOpened asks env's openedSince about a server read with read_only
+// OFF; stop: the round ends the put-back, and res says so.
+func (res *roundResult) judgeOpened(env liftEnv) (stop bool, err error) {
+	stop, clearRecord, err := env.openedSince()
+	if err != nil {
+		return false, fmt.Errorf("baca peran server: %w", err)
+	}
+	if stop {
+		res.ok, res.opened, res.clearRecord, res.stmtErr = true, true, clearRecord, nil
+		env.log("warn", "read_only is OFF: the server was opened after the lift; super_read_only is not put back (put-back record removed: %t)", clearRecord)
+	}
+	return stop, err
+}
+
+// endPutBackRecord removes the put-back record after the round res ended the
+// put-back; it stays on an opened server something still asks to be
+// read-only (or that could not be read), for the next start to judge.
+func (g *liftGate) endPutBackRecord(env liftEnv, res roundResult) {
+	if !res.opened || res.clearRecord {
+		g.clearPutBackPendingLogged(env)
+	}
+}
+
+// ClearPutBackRecord removes the put-back record of the lift lock file at
+// path after a deliberate opening: the put-back it stands for is not due any
+// more. It never waits: while a lift or a put-back holds the lock, that
+// one's next round sees read_only OFF and ends itself. A failure is logged;
+// the start resume judges the record again.
+func ClearPutBackRecord(path string) {
+	if rec, err := readPutBackPending(path); rec == nil && err == nil {
+		return
+	}
+	f, err := openLiftLock(path, false)
+	if err != nil {
+		boundedLog("put-back record not removed after an opening", "err", err)
+		return
+	}
+	defer f.Close()
+	if held, err := tryFlock(f); err != nil || held {
+		boundedLog("put-back record not removed after an opening: the lift lock is not free", "err", err)
+		return
+	}
+	if err := (&liftGate{path: path, lock: f}).clearPutBackPending(); err != nil {
+		boundedLog("put-back record not removed after an opening", "err", err)
+	}
 }
 
 // putBackSend sends the put-back statements on a session of their own,
@@ -1068,7 +1176,8 @@ func readPutBackPending(path string) (*pendingPutBack, error) {
 // record runs the rounds (steps 6 and 7, and "belum 1 1") before any lift:
 // the gate is marked putting until 1 1, so every lift waits for it (refused
 // with P425 meanwhile). It returns once the rounds are started; they go on
-// in the background until MySQL answers and the flags are back.
+// in the background until MySQL answers and the flags are back, or read_only
+// reads OFF: the server was opened since, and nothing is sent (openedSince).
 func (d *Driver) resumePutBackAtStart(ctx context.Context) error {
 	g := d.liftGate()
 	rec, err := readPutBackPending(g.path)
@@ -1128,9 +1237,11 @@ func (d *Driver) resumePutBack(g *liftGate, kind liftKind) {
 		g.pendingText = res.text
 		g.mu.Unlock()
 		if res.ok {
-			g.clearPutBackPendingLogged(env)
+			g.endPutBackRecord(env, res)
 			d.setPutBackPending("")
-			d.warn("pending put-back of super_read_only done after the start", "kind", kind)
+			if !res.opened {
+				d.warn("pending put-back of super_read_only done after the start", "kind", kind)
+			}
 			return
 		}
 		if !again {

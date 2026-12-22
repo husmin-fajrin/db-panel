@@ -1644,3 +1644,23 @@ func TestUnlockOpenFirstPathsMySQLUnreachableP458(t *testing.T) {
 		}
 	}
 }
+
+// A forced opening removes the put-back record an earlier lift left in the
+// lift lock file: the next agent start would lock the opened master again.
+func TestForceOpenClearsPutBackRecord(t *testing.T) {
+	r := forcedRig(t)
+	lift := filepath.Join(t.TempDir(), "lift.lock")
+	if err := os.Chmod(filepath.Dir(lift), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lift, []byte(`{"put_back_pending":{"kind":"marker","at":"2026-12-12T10:00:00Z"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setVar(t, &cliLiftLock, lift)
+	if code, out, errOut := r.run("ya\nbuka paksa\n"); code != 0 {
+		t.Fatalf("code %d\n%s\n%s", code, out, errOut)
+	}
+	if data, err := os.ReadFile(lift); err != nil || len(data) != 0 {
+		t.Errorf("lift lock file = %q (%v), want the record removed", data, err)
+	}
+}

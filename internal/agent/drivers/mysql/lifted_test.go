@@ -58,15 +58,18 @@ type liftFake struct {
 	// answered. A test that counts the rounds a caller waited through uses
 	// it to hold the background rounds still while it counts.
 	parkAfter int
-	park      chan struct{}
-	onSent    int
+	// waiting are the connections whose put-back waits; a KILL QUERY of one
+	// marks it ended (true).
+	waiting map[uint64]bool
+	park    chan struct{}
+	onSent  int
 }
 
 // liftFakeParkMax is the longest a parked statement waits.
 const liftFakeParkMax = 10 * time.Second
 
 func newLiftFake(ro, sro bool) *liftFake {
-	return &liftFake{ro: ro, sro: sro, nextID: 10, sessions: map[uint64]*fakeSess{}}
+	return &liftFake{ro: ro, sro: sro, nextID: 10, sessions: map[uint64]*fakeSess{}, waiting: map[uint64]bool{}}
 }
 
 func (f *liftFake) add(s *fakeSess) {
@@ -156,9 +159,19 @@ func (c *liftFakeConn) ExecContext(ctx context.Context, q string, _ []driver.Nam
 			return nil, f.offFails
 		}
 		f.sro = false
+	case q == openSuperStmt:
+		f.sro = false
+	case q == openROStmt:
+		f.ro, f.sro = false, false
 	case q == "SET GLOBAL super_read_only = ON":
 		deadline := time.Now().Add(time.Duration(c.lwt) * liftFakeSecond)
+		f.waiting[c.id] = false
+		defer func() { f.mu.Lock(); delete(f.waiting, c.id); f.mu.Unlock() }()
 		for !f.putBackOK && f.blocked() {
+			if f.waiting[c.id] {
+				f.mu.Unlock()
+				return nil, &gomysql.MySQLError{Number: 1317, Message: "Query execution was interrupted"}
+			}
 			if time.Now().After(deadline) {
 				f.mu.Unlock()
 				return nil, &gomysql.MySQLError{Number: 1205, Message: "Lock wait timeout exceeded"}
@@ -176,6 +189,10 @@ func (c *liftFakeConn) ExecContext(ctx context.Context, q string, _ []driver.Nam
 		m := reKill.FindStringSubmatch(q)
 		id, _ := strconv.ParseUint(m[2], 10, 64)
 		s := f.sessions[id]
+		if _, ok := f.waiting[id]; ok {
+			f.waiting[id] = true
+			break
+		}
 		if s == nil {
 			f.mu.Unlock()
 			return nil, &gomysql.MySQLError{Number: 1094, Message: "Unknown thread id"}
@@ -264,6 +281,15 @@ func (c *liftFakeConn) QueryContext(_ context.Context, q string, args []driver.N
 		return one(b2i(f.ro), b2i(f.sro)), nil
 	case q == "SELECT @@GLOBAL.super_read_only":
 		return one(b2i(f.sro)), nil
+	case q == "SELECT @@GLOBAL.read_only":
+		return one(b2i(f.ro)), nil
+	case q == "SELECT "+serverRunCols:
+		return one(fakeRun.uuid, fakeRun.boot), nil
+	case strings.HasPrefix(q, "SELECT INFO FROM information_schema.PROCESSLIST"):
+		if _, ok := f.waiting[uint64(args[0].Value.(int64))]; ok {
+			return one(putBackStatements[0]), nil
+		}
+		return &liftFakeRows{cols: []string{"i"}}, nil
 	case strings.HasPrefix(q, "SELECT COMMAND FROM information_schema.PROCESSLIST"):
 		return &liftFakeRows{cols: []string{"c"}}, nil
 	case strings.Contains(q, "OBJECT_TYPE = 'BACKUP LOCK' AND l.LOCK_STATUS = 'GRANTED'"):

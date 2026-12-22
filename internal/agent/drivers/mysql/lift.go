@@ -259,6 +259,8 @@ type liftGate struct {
 	// cliStands (the CLI's gate) reports whether a promote lock file
 	// stands: P426's agent sentence.
 	cliStands func() bool
+	// cliOpened (the CLI's gate) is its lifts' openedSince.
+	cliOpened openedJudge
 
 	// sends counts the SET GLOBAL super_read_only = OFF this gate sent.
 	sends atomic.Int64

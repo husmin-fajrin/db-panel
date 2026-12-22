@@ -961,6 +961,9 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 		fmt.Fprintln(u.stderr, bypass)
 	}
 	unlockAfterOpen()
+	// A put-back an earlier lift left recorded is not due on a server opened
+	// here: the next agent start would lock it again.
+	mysql.ClearPutBackRecord(cliLiftLock)
 	shown := u.shownNote()
 	// Without dbp-nobody the -u marker stands on a master now open: its armed
 	// entry is written again as of now, before OpenDone and before the note

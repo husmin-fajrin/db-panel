@@ -255,6 +255,9 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		if err != nil {
 			return nil, err
 		}
+		if !p.On {
+			ClearPutBackRecord(d.liftLockPath())
+		}
 		if warning != "" {
 			if d.Logger != nil {
 				d.Logger.Warn("mysql read-only set on; the hold is not fully set", "warning", warning)

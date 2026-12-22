@@ -157,6 +157,9 @@ func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, 
 	}
 	jobDB := func(context.Context) (*sql.DB, func(), error) { return db, func() {}, nil }
 	admin := d.adminOrNil(ctx)
+	// A lift's put-back that still waits would land after the opening and
+	// make this server read-only again.
+	endQueuedPutBacks(ctx, s.Conn(), admin)
 	err := openExec(ctx, s.Conn(), admin, openReadOnlyStmt)
 	unknown := !knownOutcome(err)
 	if err != nil && !unknown {
@@ -208,7 +211,22 @@ func (d *Driver) sendWriteOpening(j *jobs.Job, h Host, db *sql.DB, s *signConn, 
 		}
 		s, m = next, nm
 	}
-	return openSuper(ctx, j, db, s, m, admin)
+	return d.openSuperLast(ctx, j, db, s, m, admin)
+}
+
+// openSuperLast is openSuper, the last statement of a promotion's opening;
+// once it landed, a lift's put-back sent meanwhile is ended and its record
+// removed.
+func (d *Driver) openSuperLast(ctx context.Context, j *jobs.Job, db *sql.DB, s *signConn, m Promoting, admin *adminSession) error {
+	if err := openSuper(ctx, j, db, s, m, admin); err != nil {
+		return err
+	}
+	if conn, err := db.Conn(ctx); err == nil {
+		endQueuedPutBacks(ctx, conn, admin)
+		conn.Close()
+	}
+	ClearPutBackRecord(d.liftLockPath())
+	return nil
 }
 
 // markOpened puts the "opened" mark on the promote record on file, and on
@@ -272,7 +290,9 @@ func (d *Driver) finishWriteOpening(j *jobs.Job, h Host, db *sql.DB, m Promoting
 		s.Close()
 		return fmt.Errorf("%s: %w; tulis sudah terbuka, jalankan promote lagi untuk melanjutkan", openSuperOnlyStmt, err)
 	}
-	return openSuper(ctx, j, db, s, nm, d.adminOrNil(ctx))
+	admin := d.adminOrNil(ctx)
+	endQueuedPutBacks(ctx, s.Conn(), admin)
+	return d.openSuperLast(ctx, j, db, s, nm, admin)
 }
 
 // openReadFlags reads read_only and super_read_only on db; tests replace

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -624,29 +625,45 @@ func boundedDBExec(ctx context.Context, db *sql.DB, q string, wait time.Duration
 // on, and a statement that lands after it is the safe direction (S3) the
 // guard or the operator sees.
 func endLeftLockStatements(ctx context.Context, conn *sql.Conn, admin *adminSession) {
+	endRegistered(ctx, conn, admin, leftLocks, "quarantine lock statement left queued", lockROStmt, lockSuperStmt)
+}
+
+// endQueuedPutBacks ends, around a deliberate opening, a lift's put-back of
+// super_read_only that still waits on the server: it would land after the
+// opening and lock the server again. It is found in the own-session registry
+// (this process's and the other's), as endLeftLockStatements finds its own.
+// ended is true when one was found running.
+func endQueuedPutBacks(ctx context.Context, conn *sql.Conn, admin *adminSession) (ended bool) {
+	return endRegistered(ctx, conn, admin, ownSessions, "queued put-back of super_read_only", putBackStatements...)
+}
+
+// endRegistered ends the sessions of reg that run one of stmts on this run
+// of the server; found is true when there was one.
+func endRegistered(ctx context.Context, conn *sql.Conn, admin *adminSession, reg *ownRegistry, what string, stmts ...string) (found bool) {
 	addRegistryDir(filepath.Dir(DefaultLiftLock)) // a CLI that took no lift lock yet
-	left := leftLocks.snapshot()
-	if len(left) == 0 {
-		return
+	entries := reg.snapshot()
+	if len(entries) == 0 {
+		return false
 	}
 	var run serverRun
 	if err := conn.QueryRowContext(ctx, "SELECT "+serverRunCols).Scan(&run.uuid, &run.boot); err != nil {
-		boundedLog("left quarantine lock statements not readable before an opening", "err", err)
-		return
+		boundedLog(what+": not readable at an opening", "err", err)
+		return false
 	}
-	for e := range left {
+	for e := range entries {
 		if !e.run.same(run) {
 			continue
 		}
 		var info sql.NullString
 		err := conn.QueryRowContext(ctx, "SELECT INFO FROM information_schema.PROCESSLIST WHERE ID = ?", e.id).Scan(&info)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && info.String != lockROStmt && info.String != lockSuperStmt) {
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !slices.Contains(stmts, info.String)) {
 			continue // gone, or between its statements
 		}
 		if err != nil {
-			boundedLog("left quarantine lock statement not readable before an opening", "connection", e.id, "err", err)
+			boundedLog(what+": not readable at an opening", "connection", e.id, "err", err)
 			continue
 		}
+		found = true
 		var kerr error
 		if admin != nil {
 			var confirmed bool
@@ -657,6 +674,7 @@ func endLeftLockStatements(ctx context.Context, conn *sql.Conn, admin *adminSess
 		} else {
 			_, kerr = conn.ExecContext(ctx, "KILL QUERY "+strconv.FormatUint(e.id, 10))
 		}
-		boundedLog("quarantine lock statement left queued ended before an opening", "connection", e.id, "err", kerr)
+		boundedLog(what+": ended at an opening", "connection", e.id, "err", kerr)
 	}
+	return found
 }

@@ -95,7 +95,11 @@ func (d *Driver) openMasterWrites(ctx context.Context, h Host) error {
 	admin := d.adminOrNil(ctx)
 	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout+openWritesClientBound)
 	defer cancel()
-	return OpenWrites(uctx, s.Conn(), admin, waitOpenWrites)
+	if err := OpenWrites(uctx, s.Conn(), admin, waitOpenWrites); err != nil {
+		return err
+	}
+	ClearPutBackRecord(d.liftLockPath())
+	return nil
 }
 
 // textCandidateOpening is P132 (design D3): the candidate's (or a listed
@@ -412,6 +416,7 @@ func (d *Driver) openByOrder(ctx context.Context, db *sql.DB, cur PromoteLock) (
 		}
 		return false, fmt.Errorf("MySQL sudah bisa ditulis, tetapi kunci promosi gagal dihapus: %w", ferr)
 	}
+	ClearPutBackRecord(d.liftLockPath())
 	guardRaceHook("opened")
 	return false, nil
 }

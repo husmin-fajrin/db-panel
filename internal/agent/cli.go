@@ -1532,6 +1532,7 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 			return err
 		}
 		unlockAfterOpen()
+		mysql.ClearPutBackRecord(cliLiftLock)
 		if clearErr = p.ClearLock(); clearErr != nil || (role != "master" && !cliLocked) {
 			return nil
 		}

@@ -712,7 +712,7 @@ var siteWaits = map[string]string{
 	// R225 (spec 5.2b): a former replica stores ON/ON before a restart, same bounded statement.
 	"release_rule.go:relockAfterRestart":     "waitLockWrites",
 	"bounded.go:boundedExec":                 "wait",
-	"readonly.go:OpenWrites":                 "wait",
+	"readonly.go:openFlags":                  "wait", // OpenWrites' two statements
 	"readonly.go:LockWrites":                 "wait",
 	"../../cli.go:mainLockMaster":            "CLILockWrites",
 	"../../cli.go:mainUnlockMaster":          "CLIOpenWrites",

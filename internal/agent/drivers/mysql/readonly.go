@@ -52,6 +52,26 @@ func OpenWrites(ctx context.Context, conn *sql.Conn, admin *adminSession, wait t
 	// after this deliberate opening and lock the server again: it is ended
 	// first (point 3d).
 	endLeftLockStatements(ctx, conn, admin)
+	// So would a lift's put-back that still waits; one that was sent between
+	// this and the last statement is ended after it.
+	endQueuedPutBacks(ctx, conn, admin)
+	if err := openFlags(ctx, conn, admin, wait); err != nil {
+		return err
+	}
+	if endQueuedPutBacks(ctx, conn, admin) {
+		var ro bool
+		if err := conn.QueryRowContext(ctx, "SELECT @@GLOBAL.read_only").Scan(&ro); err != nil {
+			return fmt.Errorf("baca read_only: %w", err)
+		}
+		if ro { // it landed just before it was ended
+			return openFlags(ctx, conn, admin, wait)
+		}
+	}
+	return nil
+}
+
+// openFlags sends the two statements of OpenWrites.
+func openFlags(ctx context.Context, conn *sql.Conn, admin *adminSession, wait time.Duration) error {
 	ex := flagExec(conn)
 	for i, s := range []struct {
 		q    string

@@ -108,6 +108,7 @@ func LockMasterWriteLock(ctx context.Context, db *sql.DB, pins *Pins, liftLock s
 // puts read-only back too while a promote lock file of pins stands.
 func cliGate(liftLock string, pins *Pins) *liftGate {
 	g := newLiftGate(liftLock)
+	g.cliOpened = openedJudgeOf(pins)
 	g.cliStands = func() bool {
 		_, stands, err := pins.ReadLock()
 		return stands || err != nil
