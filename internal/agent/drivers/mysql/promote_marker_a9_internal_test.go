@@ -59,7 +59,9 @@ func TestMarkerTraceUnwritten(t *testing.T) {
 	}{
 		{"no error", trace(), nil, false},
 		{"answered before any GRANT", trace(), answer, true},
-		{"lost before any GRANT", trace(), lost, false},
+		{"lost before any GRANT", trace(), lost, true},
+		{"the first GRANT interrupted (1317)", trace(&drv.MySQLError{Number: 1317}), answer, false},
+		{"the first GRANT ended by a shutdown (1053)", trace(fmt.Errorf("x: %w", &drv.MySQLError{Number: 1053})), answer, false},
 		{"the first GRANT answered", trace(answer), answer, true},
 		{"the first GRANT lost", trace(lost), lost, false},
 		{"the first GRANT stopped", trace(&stoppedError{err: context.DeadlineExceeded}), answer, false},

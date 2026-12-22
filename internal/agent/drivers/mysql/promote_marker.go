@@ -495,9 +495,8 @@ func (tr *markerTrace) grantEnded(err error) {
 
 // unwritten reports whether the write that ended with err is proven to have
 // set no grant of its name (ruling R288, A9):
-//   - no GRANT of name returned, and err is an answer of the server and
-//     nothing else (serverAnswerOnly): the statement that ended the write was
-//     one before the first GRANT, which was then never sent;
+//   - no GRANT of name returned: writeMarker records every one it sends, so
+//     none was sent, whatever kind of error ended the write;
 //   - or exactly one GRANT of name returned, it failed, and its error is an
 //     answer of the server and nothing else: that GRANT was refused by the
 //     server and no earlier one (on another row) took effect.
@@ -510,7 +509,7 @@ func (tr *markerTrace) unwritten(err error) bool {
 	case err == nil:
 		return false
 	case tr.grants == 0:
-		return serverAnswerOnly(err)
+		return true
 	case tr.grants == 1 && tr.grantErr != nil:
 		return serverAnswerOnly(tr.grantErr)
 	}
@@ -522,13 +521,14 @@ func (tr *markerTrace) unwritten(err error) bool {
 // from such a packet): every error it wraps or joins leads to one, and none
 // is a stopped statement (a client that gave up, S2/S3), a context's end, a
 // lost connection or an error of any other kind. Anything it cannot classify
-// is not an answer.
+// is not an answer. Neither are 1317 (query interrupted) and 1053 (server
+// shutting down): they end a statement wherever it is, perhaps after its work.
 func serverAnswerOnly(err error) bool {
 	switch e := err.(type) {
 	case nil:
 		return false
 	case *drv.MySQLError:
-		return true
+		return e.Number != 1317 && e.Number != 1053
 	case *stoppedError:
 		return false
 	case interface{ Unwrap() []error }:

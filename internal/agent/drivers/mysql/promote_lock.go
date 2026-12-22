@@ -2090,10 +2090,9 @@ func (d *Driver) writeLockMarker(ctx context.Context, db *sql.DB, key, candUUID,
 				d.warn("promote armed entry not removed after the lock marker was returned to dbp-nobody", "err", derr)
 			}
 		case markerProvenUnwritten(grantErr):
-			// A9 (ruling R288): the server answered the -u write with an
-			// error before any -u GRANT took effect, and nothing of it ended
-			// on the client's side: no -u(N) was set, whatever dbp-nobody's
-			// write did.
+			// A9 (ruling R288): no -u GRANT was sent, or the server refused
+			// the only one: no -u(N) was set, whatever dbp-nobody's write
+			// did.
 			if derr := d.pins.disarm(nonce); derr != nil {
 				d.warn("promote armed entry not removed after the server refused the lock marker", "err", derr)
 			}

@@ -247,6 +247,13 @@ func TestArmedClearedWhenServerRefusedLockMarker(t *testing.T) {
 			}
 			return nil
 		}, 1},
+		// No -u GRANT was sent, so none can stand, however the write ended.
+		{"a session set's connection was lost", func(q string) error {
+			if q == a9SessionSet {
+				return driver.ErrBadConn
+			}
+			return nil
+		}, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -263,8 +270,8 @@ func TestArmedClearedWhenServerRefusedLockMarker(t *testing.T) {
 }
 
 // TestArmedKeptWhenLockMarkerNotProvenUnset: the same refused lock and failed
-// repair, but the -u write did not end with an answer of the server before
-// any -u GRANT took effect: armed(N) stays (R284-0, fail closed).
+// repair, but a -u GRANT was sent and did not end with an answer of the server before
+// any took effect: armed(N) stays (R284-0, fail closed).
 func TestArmedKeptWhenLockMarkerNotProvenUnset(t *testing.T) {
 	uGrant := func(q string) bool {
 		return strings.HasPrefix(q, "GRANT SELECT ON `dbp-") && strings.HasSuffix(strings.SplitN(q, "`", 3)[1], "-u")
@@ -295,12 +302,6 @@ func TestArmedKeptWhenLockMarkerNotProvenUnset(t *testing.T) {
 			}
 			return nil
 		}, 1},
-		{"a session set's connection was lost", nil, func(q string) error {
-			if q == a9SessionSet {
-				return driver.ErrBadConn
-			}
-			return nil
-		}, 0},
 		// The -u GRANT took effect on the first row; the second row's is
 		// answered with an error.
 		{"the -u GRANT succeeded on another row", []string{"%", "10.%"}, func(q string) error {
