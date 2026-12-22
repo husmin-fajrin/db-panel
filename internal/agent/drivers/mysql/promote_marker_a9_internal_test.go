@@ -79,3 +79,13 @@ func TestMarkerTraceUnwritten(t *testing.T) {
 		t.Error("markerProvenUnwritten does not follow the wrapper")
 	}
 }
+
+// A candidate named in capitals by the lock file is one with the lower-case
+// server_uuid of the note and the armed record.
+func TestEvidenceUUIDsFoldsCase(t *testing.T) {
+	const u = "3e11fa4771ca11e19e33c80aa9429562"
+	got := evidenceUUIDs(LeftoverNote{UUIDs: []string{u}}, Armed{}, "3E11FA47-71CA-11E1-9E33-C80AA9429562")
+	if len(got) != 1 || got[0] != u {
+		t.Errorf("evidenceUUIDs = %q, want %q once", got, u)
+	}
+}

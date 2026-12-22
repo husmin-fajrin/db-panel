@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -101,7 +100,7 @@ func evidenceUUIDs(n LeftoverNote, a Armed, extra ...string) []string {
 		add(e.UUID)
 	}
 	for _, u := range extra {
-		add(strings.ReplaceAll(u, "-", ""))
+		add(markerUUID(u)) // lower case, as the files hold them
 	}
 	return out
 }
