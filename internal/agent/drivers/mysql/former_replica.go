@@ -44,7 +44,10 @@ type formerReplicaJSON struct {
 // it.
 var writeFormerReplicaFile = writeJSON
 
-// WriteFormerReplica writes the record, replacing any. An error means
+// WriteFormerReplica writes the record, replacing any. Without a
+// CandidateUUID it keeps the one on file (P392d: the candidate that claimed a
+// removed lock; only root's set-role master ends that evidence), and an old
+// record that cannot be read is refused rather than replaced. An error means
 // nothing was recorded.
 func (p *Pins) WriteFormerReplica(fr FormerReplica) error {
 	p.mu.Lock()
@@ -56,6 +59,13 @@ func (p *Pins) WriteFormerReplica(fr FormerReplica) error {
 	}
 	if fr.CandidateUUID != "" && !gtidUUIDRe.MatchString(fr.CandidateUUID) {
 		return fmt.Errorf("uuid kandidat tidak valid: %q", fr.CandidateUUID)
+	}
+	if fr.CandidateUUID == "" {
+		old, _, err := p.readFormerReplicaLocked()
+		if err != nil {
+			return err
+		}
+		fr.CandidateUUID = old.CandidateUUID
 	}
 	return writeFormerReplicaFile(p.path(FormerReplicaFile), formerReplicaJSON{
 		Source: fr.Source, At: fr.At.UTC().Format(time.RFC3339), CandidateUUID: strings.ToLower(fr.CandidateUUID)})
