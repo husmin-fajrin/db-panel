@@ -149,6 +149,16 @@ func TestUnlockDeclineChangesNothing(t *testing.T) {
 			lines: []string{armedLineAt(armedNonce2, armedUUID2, old)}, input: "ya\ntidak\n"},
 		{name: "unassigned, armed", role: "",
 			lines: []string{armedLineAt(armedTestNonce, noteTestUUID, old)}, input: "tidak\n"},
+		// A lock-master lock (review m-4 of ruling R292): on a master, and on a
+		// replica or quarantined server (cliElsewhere), at either question.
+		{name: "master, lock-master lock, armed", role: "master", lock: cliLock(),
+			lines: []string{armedLineAt(armedTestNonce, noteTestUUID, young)}, input: "tidak\n"},
+		{name: "replica, lock-master lock, armed, first question declined", role: "replica", lock: cliLock(),
+			lines: []string{armedLineAt(armedTestNonce, noteTestUUID, old)}, input: "tidak\n"},
+		{name: "replica, lock-master lock, armed, second question declined", role: "replica", lock: cliLock(),
+			lines: []string{armedLineAt(armedTestNonce, noteTestUUID, old)}, input: "ya\ntidak\n"},
+		{name: "quarantined, lock-master lock, armed beside the note", role: "quarantined", lock: cliLock(), note: armedUUID3 + "\n",
+			lines: []string{armedLineAt(armedTestNonce, noteTestUUID, young)}, input: "ya\ntidak\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newUnlockRig(t, c.role, c.lock)
