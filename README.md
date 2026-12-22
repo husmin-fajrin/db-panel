@@ -7322,6 +7322,12 @@ tetapi catatan kandidat promote di server ini tidak bisa dihapus (`<galat>`). Pe
 jalankan perintah ini lagi; selama catatan itu ada, server ini tidak bisa dibuka dari panel bila
 dikunci lagi. Selama catatan berdiri, promote terencana dan lock-master juga ditolak." dengan sebab
 "MySQL terbaca baca-saja lagi sebelum catatan dihapus (read_only `<read_only>`, super_read_only
+`<super_read_only>`)". Bila tidak ada catatan dan yang tidak bisa dihapus adalah tanda di daftar
+tanda kunci promote: "MySQL server ini sudah bisa ditulis, tetapi tanda kandidat promote di daftar
+tanda kunci promote server ini tidak bisa dihapus (`<galat>`). Perbaiki sebabnya lalu jalankan
+perintah ini lagi; selama tanda itu ada, server ini tidak bisa dibuka dari panel bila dikunci lagi.
+Selama tanda itu ada, promote terencana dan lock-master juga ditolak." dengan sebab "MySQL terbaca
+baca-saja lagi sebelum tanda itu dihapus (read_only `<read_only>`, super_read_only
 `<super_read_only>`)".
 
 </details>
