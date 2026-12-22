@@ -1768,3 +1768,27 @@ func TestForceOpenAfterOwnNobody(t *testing.T) {
 		t.Errorf("another candidate's -u: code %d, opened %v, %q; want refused as changed", code, r.fs.opened, errOut)
 	}
 }
+
+// A flock that cannot be taken is no failed removal: P481 names what to look
+// at, with and without a lock file, and nothing is opened.
+func TestUnlockFlockNotTakenP481(t *testing.T) {
+	for _, l := range []mysql.PromoteLock{claimRuleLock(), {}} {
+		r := newUnlockRig(t, "master", l)
+		if l.Candidate == "" {
+			r.fs.marker = markerState{Leftover: true, UUID: testCandUUID}
+		}
+		path := filepath.Join(r.dir, mysql.LockFlockFile)
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil { // cannot be opened for writing
+			t.Fatal(err)
+		}
+		code, out, errOut := r.run("ya\n")
+		if code != 1 || r.fs.opened || r.fs.called("NobodyFirst") ||
+			!strings.HasPrefix(errOut, "berkas kunci promote di server ini tidak bisa diambil untuk dipakai (") ||
+			!strings.Contains(errOut, "sistem berkas direktori agent "+r.dir) || strings.Contains(errOut, "gagal dihapus") {
+			t.Errorf("code %d, opened %v, stdout %q, stderr %q; want P481", code, r.fs.opened, out, errOut)
+		}
+	}
+}

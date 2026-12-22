@@ -353,6 +353,12 @@ const (
 	textP480 = "MySQL server ini sudah bisa ditulis, tetapi pembukaan paksa ini tidak bisa dicatat di daftar tanda kunci promote di direktori agent %s (%v), " +
 		"jadi agent bisa mengunci server ini baca-saja lagi dalam sekitar 30 detik. " +
 		"Perbaiki sebabnya, lalu jalankan lagi di server ini: sudo dbpanel agent unlock-master"
+	// textP481 is P481 (not in the spec): the flock of the promote lock file
+	// could not be taken (held too long, or its file cannot be opened); why,
+	// the agent directory.
+	textP481 = "berkas kunci promote di server ini tidak bisa diambil untuk dipakai (%v), jadi perintah ini berhenti tanpa membuka MySQL server ini dan tanpa menghapus berkas kunci. " +
+		"Agent mungkin sedang memakainya: tunggu dua menit, lalu jalankan lagi di server ini: sudo dbpanel agent unlock-master. " +
+		"Bila pesan ini tetap muncul, periksa sistem berkas direktori agent %s (terpasang hanya-baca atau disk penuh), perbaiki, lalu jalankan perintah itu lagi"
 	// textP460 is P460 (spec ruling R267): OpenDone and the removal of the
 	// lock file both failed after the opening and MySQL could not be locked
 	// again either (the first %v the file's error, the second the lock's).
@@ -493,7 +499,7 @@ func (u *unlockRun) readState() (code int, ok bool) {
 	defer unhold()
 	unlock, err := u.p.LockFlockCLI()
 	if err != nil {
-		fmt.Fprintf(u.stderr, unlockStaleLockFailed+"\n", err)
+		fmt.Fprintf(u.stderr, textP481+"\n", err, u.dir)
 		return 1, false
 	}
 	defer unlock()
@@ -730,7 +736,7 @@ func (u *unlockRun) enterState() (*openCtx, int) {
 	}
 	unlock, err := u.p.LockFlockCLI()
 	if err != nil {
-		fmt.Fprintf(u.stderr, unlockStaleLockFailed+"\n", err)
+		fmt.Fprintf(u.stderr, textP481+"\n", err, u.dir)
 		return fail(1)
 	}
 	o.unlock = unlock

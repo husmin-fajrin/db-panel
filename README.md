@@ -7263,7 +7263,12 @@ diganti, jadi kandidat yang masih berjalan akan batal dalam beberapa detik; jala
 lagi." Tanda klaim tidak bisa dibaca: "tanda klaim tidak bisa dibaca (`<galat>`)". MySQL tidak bisa
 dihubungi: "MySQL server ini tidak bisa dihubungi (`<galat>`), jadi tanda kunci promote di sana
 tidak bisa dibaca dan tidak ada yang dibuka. Nyalakan atau perbaiki MySQL, lalu jalankan lagi: sudo
-dbpanel agent unlock-master".
+dbpanel agent unlock-master". Berkas kunci sedang dipakai atau tidak bisa dibuka: "berkas kunci
+promote di server ini tidak bisa diambil untuk dipakai (`<galat>`), jadi perintah ini berhenti tanpa
+membuka MySQL server ini dan tanpa menghapus berkas kunci. Agent mungkin sedang memakainya: tunggu
+dua menit, lalu jalankan lagi di server ini: sudo dbpanel agent unlock-master. Bila pesan ini tetap
+muncul, periksa sistem berkas direktori agent `<direktori agent>` (terpasang hanya-baca atau disk
+penuh), perbaiki, lalu jalankan perintah itu lagi".
 
 </details>
 

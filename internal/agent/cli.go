@@ -1733,8 +1733,7 @@ const (
 	unlockStaleLockYa = "Perhatian: kunci promote untuk kandidat %s (tenggat %s) dihapus dari server yang dipin %s tanpa " +
 		"memeriksa kandidat itu; MySQL server ini tidak diubah."
 	// P194 (not in the spec)
-	// unlockStaleLockFailed: the lock file could not be removed (its flock
-	// not had, or the removal failed): the cause.
+	// unlockStaleLockFailed: the lock file could not be removed: the cause.
 	unlockStaleLockFailed = "Kunci promote lama gagal dihapus (%v); MySQL server ini tidak diubah. Jalankan lagi: sudo dbpanel agent unlock-master"
 )
 
