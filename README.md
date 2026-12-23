@@ -8435,7 +8435,12 @@ berurutan:
   `https://localhost:<port>`. Penolakan dicatat di log panel. Satu jawaban paling lama 2 menit ditulis (`WriteTimeout`); halaman yang
   menunggu agent, unduhan agent, dan aliran pembaruan halaman (`/events`)
   mendapat waktu sendiri. Aliran `/events` memeriksa sesi tiap 20 detik
-  (tanpa memperpanjang sesi) dan berhenti begitu sesi berakhir.
+  (tanpa memperpanjang sesi) dan berhenti begitu sesi berakhir. Port agent
+  (8443) punya batas sendiri, hanya untuk sambungan yang belum terbukti
+  dari agent terpasang: 16 dari satu alamat dan 256 seluruhnya. Alamat yang
+  sudah dikenal punya agent mendapat 64 dan tidak dihitung dalam 256, jadi
+  sambungan asing yang memenuhi batas itu tidak menghalangi agent dari alamat itu.
+  Agent yang sudah tersambung tidak dihitung, berapa pun jumlah servernya.
 - **Batas permintaan agent.** `/agent/pair`, `/agent/install` dan
   `/agent/bin/*` menerima paling banyak 30 permintaan per menit dari satu
   alamat, ketiganya dihitung bersama. Kelebihannya dijawab 429 "Terlalu

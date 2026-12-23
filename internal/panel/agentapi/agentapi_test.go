@@ -134,7 +134,7 @@ func newEnv(t *testing.T, mods ...func(*agentapi.Deps)) *testEnv {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
-	go func() { served <- agentapi.ServeAgents(ctx, ln, tlsCfg, counted) }()
+	go func() { served <- agentapi.ServeAgents(ctx, ln, tlsCfg, counted, nil) }()
 	e.stopPanel = sync.OnceValue(func() error {
 		cancel()
 		return <-served

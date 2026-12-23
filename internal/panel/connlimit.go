@@ -34,12 +34,29 @@ const (
 // newConnLimiter is limitListener logging its refusals to log (nil: not
 // logged) on the clock now.
 func newConnLimiter(l net.Listener, perAddr, total int, log *slog.Logger, now func() time.Time) *connLimiter {
-	return &connLimiter{Listener: l, perAddr: perAddr, total: total, log: log, now: now,
+	return &connLimiter{Listener: l, name: "UI", perAddr: perAddr, total: total, log: log, now: now,
 		byAddr: map[string]int{}, refusals: map[string]*refusalLog{}}
+}
+
+// newAgentConnLimiter limits the agents' mTLS listener. A connection counts
+// only until its agent is authenticated (authenticated), so the limits bound
+// connections that have proved nothing and never the number of servers.
+// Addresses an agent is known at (known, and every one authenticated since)
+// may hold perKnown such connections and stay outside the total, so strangers
+// who fill it do not keep a paired agent out.
+func newAgentConnLimiter(l net.Listener, perAddr, perKnown, total int, known []string, log *slog.Logger, now func() time.Time) *connLimiter {
+	cl := newConnLimiter(l, perAddr, total, log, now)
+	cl.name, cl.perKnown = "agent", perKnown
+	cl.known, cl.open = map[string]bool{}, map[string]*limitedConn{}
+	for _, k := range known {
+		cl.known[k] = true
+	}
+	return cl
 }
 
 type connLimiter struct {
 	net.Listener
+	name           string // of the listener, in the log line
 	perAddr, total int
 	log            *slog.Logger
 	now            func() time.Time
@@ -48,6 +65,11 @@ type connLimiter struct {
 	n        int // connections counted in the total (not loopback)
 	byAddr   map[string]int
 	refusals map[string]*refusalLog // per reason
+
+	// Of newAgentConnLimiter only (open is nil otherwise).
+	perKnown int
+	known    map[string]bool         // address keys of paired agents
+	open     map[string]*limitedConn // by remote address: not authenticated yet
 }
 
 // refusalLog throttles the log lines of one refusal reason.
@@ -62,34 +84,56 @@ func (l *connLimiter) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		key, loopback := addrKey(c.RemoteAddr()), isLoopback(c.RemoteAddr())
-		if !l.acquire(key, loopback) {
+		lc := &limitedConn{Conn: c, l: l, key: addrKey(c.RemoteAddr()), outside: isLoopback(c.RemoteAddr())}
+		if !l.acquire(lc) {
 			c.Close()
 			continue
 		}
-		return &limitedConn{Conn: c, l: l, key: key, loopback: loopback}, nil
+		return lc, nil
 	}
 }
 
-func (l *connLimiter) acquire(key string, loopback bool) bool {
+func (l *connLimiter) acquire(c *limitedConn) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	perAddr := l.perAddr
+	if l.known[c.key] {
+		perAddr, c.outside = l.perKnown, true
+	}
 	reason, limit := "", 0
 	switch {
-	case l.byAddr[key] >= l.perAddr:
-		reason, limit = refusedPerAddr, l.perAddr
-	case !loopback && l.n >= l.total:
+	case l.byAddr[c.key] >= perAddr:
+		reason, limit = refusedPerAddr, perAddr
+	case !c.outside && l.n >= l.total:
 		reason, limit = refusedTotal, l.total
 	}
 	if reason != "" {
-		l.refused(reason, key, limit)
+		l.refused(reason, c.key, limit)
 		return false
 	}
-	if !loopback {
+	if !c.outside {
 		l.n++
 	}
-	l.byAddr[key]++
+	l.byAddr[c.key]++
+	if l.open != nil {
+		l.open[c.RemoteAddr().String()] = c
+	}
 	return true
+}
+
+// authenticated says a paired agent proved itself on the connection from
+// remote (a request's RemoteAddr): its slot comes back now, and its address
+// is known from here on.
+func (l *connLimiter) authenticated(remote string) {
+	l.mu.Lock()
+	c := l.open[remote]
+	if c != nil {
+		l.known[c.key] = true
+	}
+	l.mu.Unlock()
+	if c != nil {
+		c.free()
+	}
 }
 
 // refused logs a refusal at most once per reason per refusalLogEvery,
@@ -109,19 +153,23 @@ func (l *connLimiter) refused(reason, key string, limit int) {
 	if !r.logged.IsZero() && now.Sub(r.logged) < refusalLogEvery {
 		return
 	}
-	l.log.Warn("UI connections refused: connection limit reached", "reason", reason, "addr", key,
+	l.log.Warn(l.name+" connections refused: connection limit reached", "reason", reason, "addr", key,
 		"refused", r.count, "limit", limit)
 	r.logged, r.count = now, 0
 }
 
-func (l *connLimiter) release(key string, loopback bool) {
+func (l *connLimiter) release(c *limitedConn) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !loopback {
+	if !c.outside {
 		l.n--
 	}
-	if l.byAddr[key]--; l.byAddr[key] <= 0 {
-		delete(l.byAddr, key)
+	if l.byAddr[c.key]--; l.byAddr[c.key] <= 0 {
+		delete(l.byAddr, c.key)
+	}
+	// The client may already have a new connection from the same port.
+	if remote := c.RemoteAddr().String(); l.open[remote] == c {
+		delete(l.open, remote)
 	}
 }
 
@@ -164,16 +212,19 @@ func isLoopback(a net.Addr) bool {
 	return ok && ta.IP.IsLoopback()
 }
 
-// limitedConn gives its slot back on its first Close.
+// limitedConn gives its slot back once: on its first Close, or earlier when
+// its agent is authenticated.
 type limitedConn struct {
 	net.Conn
-	l        *connLimiter
-	key      string
-	loopback bool
-	once     sync.Once
+	l       *connLimiter
+	key     string
+	outside bool // not counted in the total
+	once    sync.Once
 }
 
+func (c *limitedConn) free() { c.once.Do(func() { c.l.release(c) }) }
+
 func (c *limitedConn) Close() error {
-	c.once.Do(func() { c.l.release(c.key, c.loopback) })
+	c.free()
 	return c.Conn.Close()
 }

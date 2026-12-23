@@ -39,6 +39,10 @@ func WSHandler(d Deps) http.Handler {
 			return
 		}
 
+		if d.OnAuthenticated != nil {
+			d.OnAuthenticated(r.RemoteAddr)
+		}
+
 		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{})
 		if err != nil {
 			log.Warn("agent websocket upgrade failed", "server_id", serverID, "err", err)

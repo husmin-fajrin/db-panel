@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"sync"
@@ -25,12 +26,12 @@ var readTimeout = 30 * time.Second
 
 // ListenAndServeAgents serves h over TLS on addr until ctx is done, then
 // shuts down within 5 s. It returns nil after a clean shutdown.
-func ListenAndServeAgents(ctx context.Context, addr string, tlsCfg *tls.Config, h http.Handler) error {
+func ListenAndServeAgents(ctx context.Context, addr string, tlsCfg *tls.Config, h http.Handler, errLog *log.Logger) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	return ServeAgents(ctx, ln, tlsCfg, h)
+	return ServeAgents(ctx, ln, tlsCfg, h, errLog)
 }
 
 // ServeAgents is ListenAndServeAgents on an existing listener, which it
@@ -38,8 +39,9 @@ func ListenAndServeAgents(ctx context.Context, addr string, tlsCfg *tls.Config, 
 // (which http.Server.Shutdown does not track) end when ctx is done; it waits
 // (up to 5 s) for every handler, including those, to return before it does.
 // If serving fails before ctx is done, the handlers are cancelled and waited
-// for the same way before the error is returned.
-func ServeAgents(ctx context.Context, ln net.Listener, tlsCfg *tls.Config, h http.Handler) error {
+// for the same way before the error is returned. errLog is the server's
+// ErrorLog; nil is the standard logger.
+func ServeAgents(ctx context.Context, ln net.Listener, tlsCfg *tls.Config, h http.Handler, errLog *log.Logger) error {
 	hctx, cancelHandlers := context.WithCancel(ctx)
 	defer cancelHandlers()
 	var t handlerTracker
@@ -49,6 +51,7 @@ func ServeAgents(ctx context.Context, ln net.Listener, tlsCfg *tls.Config, h htt
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       readTimeout,
 		IdleTimeout:       idleTimeout,
+		ErrorLog:          errLog,
 		BaseContext:       func(net.Listener) context.Context { return hctx },
 		// Agents speak HTTP/1.1 (WebSocket) only; a non-nil empty map turns
 		// off the server's automatic HTTP/2 over TLS.

@@ -35,6 +35,12 @@ const (
 	// at once per client address (IPv6: per /64) and in all.
 	maxConnsPerAddr = 64
 	maxConnsTotal   = 512
+	// The same on the agents' mTLS listener, for connections whose agent is
+	// not authenticated yet; maxAgentConnsKnown is per address of a paired
+	// agent, which may be a NAT with many servers behind it.
+	maxAgentConnsPerAddr = 16
+	maxAgentConnsKnown   = 64
+	maxAgentConnsTotal   = 256
 )
 
 // Run serves the UI and the agent listener and keeps server info fresh
@@ -82,7 +88,12 @@ func (p *Panel) Run(ctx context.Context) error {
 	}
 	deps := p.agentDeps()
 	wg.Go(func() { fail(p.serveUI(ctx, uiLn, deps)) })
-	wg.Go(func() { fail(agentapi.ServeAgents(ctx, agentLn, tlsCfg, agentHandler(deps))) })
+	agentLimit := newAgentConnLimiter(agentLn, p.agentConnsPerAddr, maxAgentConnsKnown, maxAgentConnsTotal, p.agentAddrKeys(), p.log, p.now)
+	agentDeps := deps
+	agentDeps.OnAuthenticated = agentLimit.authenticated
+	wg.Go(func() {
+		fail(agentapi.ServeAgents(ctx, agentLimit, tlsCfg, agentHandler(agentDeps), serverErrorLog(p.log, "agent server")))
+	})
 	p.log.Info("panel listening", "ui", p.UIAddr(), "agents", p.AgentListenAddr(), "public_url", p.PublicURL())
 
 	wg.Go(func() { p.probeLoop(ctx) })
@@ -99,6 +110,23 @@ func (p *Panel) Run(ctx context.Context) error {
 	wg.Wait()
 	p.stopBackground()
 	return errors.Join(errs...)
+}
+
+// agentAddrKeys are the address keys of the paired servers whose stored
+// address is an IP; the others are learned when their agent connects.
+func (p *Panel) agentAddrKeys() []string {
+	servers, err := p.Store.ListServers()
+	if err != nil {
+		p.log.Warn("agent addresses not read; learning them as agents connect", "err", err)
+		return nil
+	}
+	var keys []string
+	for _, s := range servers {
+		if ip := net.ParseIP(s.Address); s.Paired && ip != nil {
+			keys = append(keys, addrKey(&net.TCPAddr{IP: ip}))
+		}
+	}
+	return keys
 }
 
 // agentDeps are the dependencies of the agent endpoints on both listeners.
@@ -130,7 +158,7 @@ func (p *Panel) agentDeps() agentapi.Deps {
 // all are served; loopback connections are not counted in the 512, so an
 // SSH tunnel to the panel host always gets in (limitListener; refusals
 // are logged at most once a minute per reason; the agents' mTLS listener
-// has no such limit). The timeouts bound each step of a connection: 5 s
+// has its own, newAgentConnLimiter). The timeouts bound each step of a connection: 5 s
 // for its first byte (peekTimeout), 10 s for the TLS handshake and the
 // request header, 30 s for the body, 2 min for the response
 // (WriteTimeout, moved by the routes that wait on agents and per write by
@@ -155,7 +183,7 @@ func (p *Panel) serveUI(ctx context.Context, ln net.Listener, deps agentapi.Deps
 		IdleTimeout:       peekTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		BaseContext:       base,
-		ErrorLog:          serverErrorLog(p.log),
+		ErrorLog:          serverErrorLog(p.log, "UI server"),
 	}
 	served := make(chan error, 2)
 	go func() { served <- srv.Serve(tls.NewListener(split.tls, p.certs.tlsConfig())) }()
@@ -207,7 +235,7 @@ func (p *Panel) uiServer(h http.Handler, base func(net.Listener) context.Context
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		BaseContext:       base,
-		ErrorLog:          serverErrorLog(p.log),
+		ErrorLog:          serverErrorLog(p.log, "UI server"),
 	}
 }
 

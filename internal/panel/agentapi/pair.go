@@ -77,6 +77,9 @@ type Deps struct {
 	PublicHost    string
 	// OnPaired, if set, is called with the server id after each pairing.
 	OnPaired func(serverID int64)
+	// OnAuthenticated, if set, is called with a request's RemoteAddr once its
+	// certificate proved to be the current one of a paired server.
+	OnAuthenticated func(remoteAddr string)
 	// OnAttach, if set, is called with each connection right after it is
 	// attached to the hub (used by tests to reach the connection).
 	OnAttach func(serverID int64, c *hub.WSConn)

@@ -925,14 +925,17 @@ func httpHelperHandler(ui http.Handler, allowHost func(string) bool) http.Handle
 	})
 }
 
-// serverErrorLog is the UI servers' ErrorLog: failed TLS handshakes are
+// serverErrorLog is the ErrorLog of the servers named name: failed TLS handshakes are
 // routine (every browser that has not installed the certificate yet) and
 // logged at debug level; anything else is a warning.
-func serverErrorLog(l *slog.Logger) *log.Logger {
-	return log.New(serverLogWriter{l}, "", 0)
+func serverErrorLog(l *slog.Logger, name string) *log.Logger {
+	return log.New(serverLogWriter{l, name}, "", 0)
 }
 
-type serverLogWriter struct{ l *slog.Logger }
+type serverLogWriter struct {
+	l    *slog.Logger
+	name string
+}
 
 func (w serverLogWriter) Write(b []byte) (int, error) {
 	msg := strings.TrimSpace(string(b))
@@ -940,6 +943,6 @@ func (w serverLogWriter) Write(b []byte) (int, error) {
 	if strings.Contains(msg, "TLS handshake error") {
 		level = slog.LevelDebug
 	}
-	w.l.Log(context.Background(), level, "UI server", "msg", msg)
+	w.l.Log(context.Background(), level, w.name, "msg", msg)
 	return len(b), nil
 }

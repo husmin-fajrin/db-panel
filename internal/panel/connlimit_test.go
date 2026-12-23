@@ -2,8 +2,10 @@ package panel
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +14,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/husmin-fajrin/db-panel/internal/agent"
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
+	"github.com/husmin-fajrin/db-panel/internal/agent/probe"
 )
 
 // fakeLn hands out queued fake connections; Accept fails with
@@ -477,4 +483,149 @@ func TestConnLimitConcurrent(t *testing.T) {
 		return cl.n == 0 && len(cl.byAddr) == 0
 	})
 	served.Wait()
+}
+
+// TestAgentConnLimit: on the agents' listener a connection holds a slot only
+// until its agent is authenticated; strangers over a limit are refused, and
+// who fills the total keeps no paired agent out.
+func TestAgentConnLimit(t *testing.T) {
+	fl := &fakeLn{}
+	l := newAgentConnLimiter(fl, 2, 3, 4, []string{"10.0.0.9"}, nil, time.Now)
+
+	// Many servers behind one address: each authenticated one frees its slot.
+	for i := range 40 {
+		addr := fmt.Sprintf("10.0.0.1:%d", 1000+i)
+		c := fl.push(addr)[0]
+		if acceptAll(t, l); c.closed() {
+			t.Fatalf("agent %d behind one address was refused", i+1)
+		}
+		l.authenticated(addr)
+	}
+	if l.n != 0 || len(l.byAddr) != 0 || len(l.open) != 0 {
+		t.Fatalf("after authentication: total %d, byAddr %v, open %d; want none counted", l.n, l.byAddr, len(l.open))
+	}
+
+	// Strangers fill the total; one address holds at most two.
+	var strangers []string
+	for i := range 3 {
+		strangers = append(strangers, repeatAddr(fmt.Sprintf("192.0.2.%d:1000", i+1), 3)...)
+	}
+	cs := fl.push(strangers...)
+	for i := range cs {
+		cs[i].remote.(*net.TCPAddr).Port += i
+	}
+	acceptAll(t, l)
+	want := []bool{false, false, true, false, false, true, true, true, true}
+	for i, c := range cs {
+		if c.closed() != want[i] {
+			t.Errorf("stranger %s (#%d): closed = %v, want %v", c.remote, i+1, c.closed(), want[i])
+		}
+	}
+	// A stored address and one learned above still get in, up to their limit.
+	for _, ip := range []string{"10.0.0.9", "10.0.0.1"} {
+		cs := fl.push(ip+":2000", ip+":2001", ip+":2002", ip+":2003")
+		acceptAll(t, l)
+		for i, c := range cs {
+			if c.closed() != (i == 3) {
+				t.Errorf("paired address %s #%d: closed = %v", ip, i+1, c.closed())
+			}
+		}
+	}
+	if l.n != 4 {
+		t.Errorf("total = %d, want the 4 strangers", l.n)
+	}
+}
+
+// TestAgentConnLimitUnknownRemote: a report for a connection that is gone, or
+// never was, frees nothing.
+func TestAgentConnLimitUnknownRemote(t *testing.T) {
+	fl := &fakeLn{}
+	l := newAgentConnLimiter(fl, 2, 3, 4, nil, nil, time.Now)
+	fl.push("192.0.2.1:1000")
+	got := acceptAll(t, l)
+	l.authenticated("192.0.2.1:9999")
+	if l.n != 1 || len(l.known) != 0 {
+		t.Fatalf("total %d, known %v; want 1 and none", l.n, l.known)
+	}
+	got[0].Close()
+	l.authenticated("192.0.2.1:1000")
+	if l.n != 0 || len(l.known) != 0 {
+		t.Fatalf("after the close: total %d, known %v; want 0 and none", l.n, l.known)
+	}
+}
+
+// TestAgentListenerLimitsConnections: the running panel refuses the
+// connection over the limit on the agents' port and serves the ones under it.
+func TestAgentListenerLimitsConnections(t *testing.T) {
+	t.Parallel()
+	p := newPanel(t, testOptions(t))
+	p.agentConnsPerAddr = 2
+	startPanel(t, p)
+	dial := func() net.Conn {
+		c, err := net.Dial("tcp", p.AgentListenAddr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	closed := func(c net.Conn) bool {
+		c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		_, err := c.Read(make([]byte, 1))
+		var ne net.Error
+		return !(errors.As(err, &ne) && ne.Timeout())
+	}
+	a, b, over := dial(), dial(), dial()
+	if closed(a) || closed(b) {
+		t.Fatal("a connection under the limit was closed")
+	}
+	if !closed(over) {
+		t.Fatal("the connection over the limit was not closed")
+	}
+}
+
+// TestAgentLimitLetsPairedAgentsIn: with one unproved connection allowed per
+// address, three paired agents behind the same address are all connected at
+// once, beside a stranger that holds its connection open.
+func TestAgentLimitLetsPairedAgentsIn(t *testing.T) {
+	t.Parallel()
+	p := newPanel(t, testOptions(t))
+	p.agentConnsPerAddr = 1
+	startPanel(t, p)
+	ctx, cancel := context.WithCancel(context.Background())
+	var agents sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		agents.Wait()
+	})
+	for i := range 3 {
+		srv, err := p.Store.CreateServer(fmt.Sprintf("remote-%d", i+1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok, err := p.Store.CreatePairToken(srv.ID, time.Now(), time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := agent.Pair(ctx, p.PublicURL(), tok.Token, t.TempDir(), nil, agent.PairOptions{WebPin: p.certInfo().Pin})
+		if err != nil {
+			t.Fatalf("Pair: %v", err)
+		}
+		reg := commands.NewRegistry()
+		probe.Register(reg, probe.RealSystem(), "remote-test")
+		agents.Go(func() { agent.New(cfg, reg, slog.New(slog.DiscardHandler)).Run(ctx) })
+		waitFor(t, srv.Name+" to connect", func() bool { return p.Hub.IsOnline(srv.ID) })
+		if i == 0 {
+			c, err := net.Dial("tcp", p.AgentListenAddr())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { c.Close() })
+		}
+	}
+	for _, id := range []int64{2, 3, 4} {
+		if !p.Hub.IsOnline(id) {
+			t.Errorf("agent %d is not connected any more", id)
+		}
+	}
 }
