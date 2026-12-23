@@ -155,8 +155,8 @@ type jobPage struct {
 	UnlockText string
 	// ClaimedBox is P403 while the old master reports its promote lock
 	// claimed (spec 6.2) and the page offers "Ulangi dari tahap ini", else
-	// P485: it replaces "Buka kunci promote" and the decision
-	// box.
+	// P485: it replaces "Buka kunci promote" and "Buka master"; "Teruskan
+	// promote" of the decision box stays.
 	ClaimedBox string
 	// Unsent: the decision box (Task D11) replaces T12b and "Buka kunci
 	// promote" while Orchestrator.UnsentDecision shows it; nil otherwise.
@@ -431,9 +431,18 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 	}
 	if job.Kind == orchestrator.KindPromotePlanned && params.MasterServerID != 0 && a.claimedJobStands(r.Context(), job, params.MasterServerID) {
 		// "Buka kunci promote" and "Buka master" would be refused: neither is
-		// offered. Ulangi finishes the promote; without it, only root's command opens the master.
+		// offered. Ulangi, or "Teruskan promote" of the decision box, finishes
+		// the promote; with neither, only root's command opens the master.
 		master := a.serverName(params.MasterServerID)
 		p.ClaimedBox = orchestrator.ClaimedRootOnlyText(master)
+		if a.Orchestrator.UnlockLockOffered(job.ID) {
+			if box, err := a.Orchestrator.UnsentDecision(r.Context(), job.ID); err == nil && box.Show {
+				p.Unsent = &unsentView{UnsentBox: box, ServerID: job.ServerID, Claimed: true}
+				// Ulangi is refused while the candidate holds transactions of
+				// its own.
+				p.CanRetry, p.RetryRefused = false, ""
+			}
+		}
 		if p.CanRetry {
 			p.ClaimedBox = orchestrator.ClaimedBoxText(master)
 		}
@@ -1023,6 +1032,8 @@ func jobURL(id string) string { return "/jobs/" + id }
 type unsentView struct {
 	orchestrator.UnsentBox
 	ServerID int64
+	// Claimed: the lock is claimed, so "Buka master" is not offered.
+	Claimed bool
 }
 
 // isSentInvalid reports whether err is P199 (decideSent could not decide).

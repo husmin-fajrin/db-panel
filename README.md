@@ -6685,7 +6685,7 @@ ini, jadi tidak ada kandidat yang bisa mengklaim".
 
 **Yang harus dilakukan**
 
-1. Untuk menuntaskan promote: buka halaman pekerjaan promote dan tekan **Ulangi dari tahap ini**. Bila tombol itu tidak tampil, atau kandidat menolak, pakai jalan pembatalan.
+1. Untuk menuntaskan promote: buka halaman pekerjaan promote dan tekan **Ulangi dari tahap ini** atau **Teruskan promote**, mana yang tampil di sana. Bila keduanya tidak tampil, atau kandidat menolak, pakai jalan pembatalan.
 2. Untuk membatalkan promote: di master lama jalankan `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)). Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu.
 3. Jangan **Resync** kandidat selama master masih terkunci.
 
@@ -6725,6 +6725,16 @@ promote mungkin sudah membuka tulis dan master ini tidak lagi membuka dirinya se
 master ini: di server master itu jalankan sudo dbpanel agent unlock-master; perintah itu menyebut
 server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk
 pemeriksaan itu. Jangan Resync kandidat selama master masih terkunci."
+
+Bila kandidat memuat transaksinya sendiri, "Ulangi dari tahap ini" tidak tampil dan di atas kotak
+itu tertulis salah satu dari: "Kandidat `<kandidat>` memuat `<jumlah>` transaksi yang tidak ada di
+master dan sudah memuat semua isi master: "Teruskan promote" menuntaskan promote ini tanpa
+meninggalkan data."; "Kandidat `<kandidat>` memuat `<jumlah>` transaksi yang tidak ada di master,
+dan master memuat transaksi yang belum ada di kandidat, jadi panel tidak bisa menuntaskan promote
+ini. Membuka master meninggalkan transaksi kandidat itu: hubungi administrator MySQL sebelum
+memilih."; atau "Kandidat `<kandidat>` memuat `<jumlah>` transaksi yang tidak ada di master, dan
+agent `<server>` terlalu lama untuk "Teruskan promote". Perbarui agent itu lalu buka pekerjaan ini
+lagi."
 
 Log pekerjaan promote yang gagal atau dibatalkan dalam keadaan ini tertulis: "Kunci master tidak
 bisa dibuka (`<sebab>`). Kunci sewa promote-nya sudah dilepas, jadi master tetap terkunci, juga

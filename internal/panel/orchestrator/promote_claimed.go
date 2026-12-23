@@ -118,6 +118,34 @@ const textClaimedRootOnly = `Master %s tetap terkunci dan aman (tidak bisa ditul
 	`perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel ` +
 	`untuk pemeriksaan itu.`
 
+// The decision box while the lock is claimed: "Buka master" would be refused,
+// so only "Teruskan promote" is offered. P485 follows each of them.
+const (
+	// textBoxClaimedContinue is P487: the candidate, the count of its own
+	// transactions.
+	textBoxClaimedContinue = `Kandidat %s memuat %d transaksi yang tidak ada di master dan sudah memuat semua isi master: ` +
+		`"Teruskan promote" menuntaskan promote ini tanpa meninggalkan data.`
+	// textBoxClaimedBehind is P488: the candidate, the count.
+	textBoxClaimedBehind = `Kandidat %s memuat %d transaksi yang tidak ada di master, dan master memuat transaksi yang belum ` +
+		`ada di kandidat, jadi panel tidak bisa menuntaskan promote ini. Membuka master meninggalkan transaksi kandidat itu: ` +
+		`hubungi administrator MySQL sebelum memilih.`
+	// textBoxClaimedOldAgent is P489: the candidate, the count, the server
+	// whose agent is too old.
+	textBoxClaimedOldAgent = `Kandidat %s memuat %d transaksi yang tidak ada di master, dan agent %s terlalu lama untuk ` +
+		`"Teruskan promote". Perbarui agent itu lalu buka pekerjaan ini lagi.`
+)
+
+// ClaimedText is the box's sentence while the lock is claimed (P487 to P489).
+func (b UnsentBox) ClaimedText() string {
+	switch {
+	case !b.CandidateHasAll:
+		return fmt.Sprintf(textBoxClaimedBehind, b.Candidate, b.OwnCount)
+	case b.OldAgent != "":
+		return fmt.Sprintf(textBoxClaimedOldAgent, b.Candidate, b.OwnCount, b.OldAgent)
+	}
+	return fmt.Sprintf(textBoxClaimedContinue, b.Candidate, b.OwnCount)
+}
+
 // textLockKeptClaimed is P420 (monitor.TextLockKeptClaimed), the "master
 // terkunci" warning on the old master's page while its lock is claimed.
 func textLockKeptClaimed(master, why string) string { return monitor.TextLockKeptClaimed(master, why) }

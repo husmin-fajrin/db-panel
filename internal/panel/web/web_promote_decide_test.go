@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
@@ -271,3 +272,52 @@ func TestPromoteScreenT12cPointerInBoxState(t *testing.T) {
 }
 
 var _ = web.ActJobOpenMaster
+
+// TestJobPageClaimedKeepsTeruskanPromote: with the lock claimed the decision
+// box still offers "Teruskan promote", which finishes a claimed promote, also
+// of a canceled job; "Buka master", "Buka kunci promote" and Ulangi, which
+// would all be refused, are not there.
+func TestJobPageClaimedKeepsTeruskanPromote(t *testing.T) {
+	const (
+		wantP487 = `Kandidat db-replika memuat 3 transaksi yang tidak ada di master dan sudah memuat semua isi master: "Teruskan promote" menuntaskan promote ini tanpa meninggalkan data.`
+		wantP488 = `Kandidat db-replika memuat 3 transaksi yang tidak ada di master, dan master memuat transaksi yang belum ada di kandidat, jadi panel tidak bisa menuntaskan promote ini. Membuka master meninggalkan transaksi kandidat itu: hubungi administrator MySQL sebelum memilih.`
+		wantP489 = `Kandidat db-replika memuat 3 transaksi yang tidak ada di master, dan agent db-master terlalu lama untuk "Teruskan promote". Perbarui agent itu lalu buka pekerjaan ini lagi.`
+	)
+	claim := func(f *fakeOrch) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.retryRefused = nil // Ulangi of a claimed lock passes T12b
+		f.lockRecords = []orchestrator.LockRecord{{JobID: plannedJob}}
+		f.claims = map[int64]orchestrator.ClaimState{1: {Known: true, Claimed: true, Why: "sesi sewa terputus"}}
+	}
+	refused := []string{"/open-master", "/unlock-lock", ">Buka kunci promote<", ">Ulangi dari tahap ini<", esc(wantP149Lead)}
+	continueForm := `action="/jobs/` + plannedJob + `/continue-promote"`
+
+	e, f, c := boxEnv(t, theBox(true))
+	claim(f)
+	rec := e.do("GET", "/jobs/"+plannedJob, nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, esc(wantP487), continueForm, `<input type="hidden" name="own_count" value="3">`, "data-claimed-box", esc(wantP485))
+	wantNoBody(t, rec, refused...)
+
+	// Canceled: the same, "Teruskan promote" reopens the job.
+	if err := e.st.ReopenJob(plannedJob, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.UpdateJob(plannedJob, store.JobCanceled, 0, "dibatalkan", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rec = e.do("GET", "/jobs/"+plannedJob, nil, c)
+	wantBody(t, rec, esc(wantP487), continueForm, esc(wantP485))
+	wantNoBody(t, rec, refused...)
+
+	old := theBox(true)
+	old.OldAgent = "db-master"
+	for want, box := range map[string]orchestrator.UnsentBox{wantP488: theBox(false), wantP489: old} {
+		e, f, c := boxEnv(t, box)
+		claim(f)
+		rec := e.do("GET", "/jobs/"+plannedJob, nil, c)
+		wantBody(t, rec, esc(want), esc(wantP485))
+		wantNoBody(t, rec, append(refused, continueForm)...)
+	}
+}

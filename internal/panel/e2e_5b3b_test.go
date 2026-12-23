@@ -714,6 +714,36 @@ func TestE2EContinuePromoteWithCandidateWrites(t *testing.T) {
 		}
 	})
 
+	t.Run("claimed", func(t *testing.T) {
+		e := startE2EPromoteTopology(t)
+		m, ra := e.master, e.ra
+		job, id := reachUnsentBox(t, e)
+		// The session that holds the lease dies: the lock file reads
+		// claimed, so the panel can no longer open the master.
+		execSQL(t, m.db, fmt.Sprintf("KILL %d", leaseHolder(t, m, claimedLockOf(t, m).Nonce)))
+		waitForWithin(t, e2eWait, "the master reports its lock claimed", func() bool {
+			v, ok := e.p.Monitor.View(m.srv())
+			return ok && v.Snap != nil && v.Snap.PromoteLockClaimed
+		})
+		page := e.ui.get("/jobs/" + id)
+		text := pageText(page)
+		if want := `"Teruskan promote" menuntaskan promote ini tanpa meninggalkan data.`; !strings.Contains(text, want) {
+			t.Fatalf("job page lacks %q:\n%s", want, text)
+		}
+		for _, refused := range []string{"/open-master", "/unlock-lock", `/retry"`} {
+			if strings.Contains(page, `action="/jobs/`+id+refused) {
+				t.Fatalf("job page offers %s while the lock is claimed:\n%s", refused, text)
+			}
+		}
+		continuePromote(t, e, job, id)
+		done := waitJob(t, e.p, id, e2ePromoteTimeout, nil)
+		if done.Status != store.JobSucceeded {
+			t.Fatalf("continued promote ended %s: %s\n%s", done.Status, done.Error, jobLogText(t, e.p, id))
+		}
+		e.wantPromoted(t, ra, m, e.rb, 2)
+		e.wantQuarantined(t, m)
+	})
+
 	t.Run("held after P153", func(t *testing.T) {
 		e := startE2EPromoteTopology(t)
 		m, ra := e.master, e.ra
