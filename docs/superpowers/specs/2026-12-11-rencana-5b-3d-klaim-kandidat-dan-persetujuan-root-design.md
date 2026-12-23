@@ -3115,3 +3115,85 @@ luar rencana ini:
 Id teks yang dipakai rencana ini: P392 sampai P433 (P406 dikosongkan;
 bentuk P392a sampai P392e, P398a sampai P398f, P407b, P408b, P418a, P425a, P416a sampai
 P416c). **Id teks bebas berikutnya: P434.**
+
+## 21. Catatan pelaksanaan
+
+Ditambahkan 2026-12-23. Bagian 1 sampai 20 tidak ditulis ulang. Bila berbeda, keputusan di bawah dan kode yang berlaku.
+
+### 21.1 Keputusan selama pembangunan
+
+| No | Keputusan | Alasan |
+|---|---|---|
+| R241 | Sesudah "Lepas replika" yang biasa, baris gerbang menampilkan teks agent; P395/P396 hanya bila pin sumber masih dilaporkan. | 5.5 adalah aturannya; 5.6/8/13 yang tidak konsisten. |
+| R246 | Teks dari pembacaan `-u` yang melihat sewa bebas memakai P421 (bukan P370) dan jalan keluar P422, bukan jalan yang menjanjikan pembukaan panel. | Setiap cara sewa berakhir bebas meninggalkan M dalam keadaan diklaim, yang tidak bisa dibuka panel. |
+| R253 | Tidak ada pengangkatan oleh penjaga di peran bukan master; teksnya (P451) tanpa janji coba ulang otomatis. | Pengangkatan di replika menambah risiko yang tidak diminta spesifikasi. |
+| R256 | Tulis `nobody` dulu, tunggu klaim, dan "buka paksa" hanya di peran master. Di peran lain `unlock-master` hanya menghapus berkas kunci dan tidak mengirim apa pun ke MySQL. | Pengangkatan di non-master tidak melindungi apa pun dan menambah risiko. |
+| R260 | Replika yang menolak login tetapi masih mengambil binlog memakai P459, bukan P405. Sisa: MySQL lain di port tercatat menolak promote. | Replika yang masih tersambung tidak boleh diperlakukan seperti yang terputus. |
+| R266 | Sewa bebas dan pernyataan pembuka belum pernah dikirim: catatan promote dibersihkan tetapi nonce tidak dibuang, sehingga Ulangi bisa menuntaskan. | Ulangi harus bisa menuntaskan; pembukaan tetap menuntut seluruh aturan kandidat. |
+| R267 | Bila OpenDone gagal ditulis, berkas tidak bisa dihapus, dan kunci ulang gagal, teksnya P460. | Operator harus tahu master bisa ditulis dan pembukaan tidak tercatat. |
+| R268 | Berkas kunci tidak terbaca: P404 dengan sebab itu lalu P82; tanpa server_uuid di tanda, P461. | Kalimatnya harus benar dan tetap menyuruh memeriksa kandidat. |
+| R269 | Saklar "pembukaan pertama cara lama" menjadi konstanta `false` di biner produksi; bisa diubah hanya dengan tag test `legacy62test`. | Variabel yang bisa diubah di produk root tidak dapat diterima. |
+| R272 | Karantina sesudah promote terencana mempertahankan tanda (bit simpan, tanpa `nobody`, tanpa pengangkatan). Spec 13 yang salah. | Produknya benar. |
+| R273 | Tidak ada setter baru yang diekspor di kode agent root; beberapa skenario diuji di tingkat driver dengan mysqld sungguhan. | Kait test tidak boleh memperluas permukaan produk. |
+| R275 | Wajib diuji: teks penolakan lock-master dan kunci panel selama P418. Sambung ulang pemegang klaim diuji di tingkat CLI. | Kasus lain sudah tercakup test lain. |
+| R276 | Replika selektif yang dibuat panel mendapat akun `dbpanel_repl` (saat dibuat, sebelum mengunci untuk promote, dan saat dilepas). | Tanpa itu setiap promote terencana ditolak di alur jujur. |
+| R277 | Berkas kunci dipertahankan bila hasil LockWrites tidak diketahui; LockWrites yang mendarat terlambat bukan sumber "-u tanpa berkas kunci". | Produknya benar; spec 6.4, 6.10, klaim 9, 13 perlu dibaca dengan ini. |
+| R278 | Penjaga yang menemukan `-u` tanpa berkas kunci di master baca-saja mencatat server_uuid kandidat (`leftover-candidate`) sebelum menulis `nobody`; semua jalan pembukaan menolak (P462), satu-satunya jalan keluar `unlock-master`. | Dua penulis bisa dicapai lewat panel yang dibobol atau SQL root. |
+| R279 | Lepas replika membuat akun replikasi di kedua mode selagi server masih dipin replika; kegagalan pengangkatan menggagalkan pelepasan, kegagalan akun biasa menjadi peringatan. | Kegagalan tersembunyi muncul kemudian sebagai penolakan yang tidak jelas. |
+| R280 | Di bawah catatan, setiap kunci baru ditolak (P465); catatan adalah daftar yang hanya bertambah; dihapus hanya oleh akhir bangun ulang atau `unlock-master` root. | Menutup lubang: kunci baru berdiri di samping catatan. |
+| R281 | Lepas replika: MySQL mati tidak menghalangi pelepasan; peringatan mode berhenti menyebut alamat replika, mode tetap menyebut jalan keluar P459. | Peringatan harus benar dan bisa dikerjakan. |
+| R282 | Tanda tak terbaca tidak pernah dianggap tidak ada; restart sebelum catatan ada ikut ditangani; non-master punya jalan keluar `unlock-master` (P467 sampai P470). | "Tak terbaca tidak pernah berarti tidak ada"; jalan keluar yang disebut harus ada. |
+| R283 | Aturan sesudah restart dirancang ulang secara struktural oleh perancang terpisah. | Lubang yang sama terbuka lagi dalam tiga putaran. |
+| R284 | Gagal tertutup untuk setiap perintah yang bisa membuat MySQL menyala bisa ditulis; berkas tahan lama `promote-marker-armed` ditulis sebelum GRANT `-u`; aturan A-boot. | Bukti harus ada sebelum tanda dipasang. Biaya yang diterima: gangguan ganda bisa menyisakan kunci sampai `unlock-master`. |
+| R285 | Perbaikan putaran 4: kunci A-boot saat konversi, penghapusan entri di master yang bisa ditulis dan tidak direstart, flock sebelum Pins.mu. | Kemungkinan jendela dua master pada keadaan gangguan, teks salah, urutan kunci. |
+| R286 | Entri yang masih muda (di bawah 60 detik) dikecualikan dari konversi di semua jalan; gagal tertutup bila keadaan tak terbaca. | Menghilangkan teks salah dan penguncian yang tidak perlu. |
+| R287 | Putaran perbaikan R278 dihentikan pada putaran 5; dua sisa teks diparkir untuk gelombang akhir. | Batas putaran; yang tersisa teks salah pada keadaan sangat jarang. |
+| R288 | Entri bersenjata dihapus bila semua pernyataan tanda dijawab galat oleh server dan tidak ada yang berhasil (A9). Disempurnakan kemudian: tanpa GRANT terkirim juga bukti; 1317 dan 1053 bukan bukti. | Alur jujur tidak boleh butuh root. |
+| R289 | P472 menyebut `reset-admin` hanya di server yang dikarantina; peran lain disuruh "Hubungkan ulang" / "Hubungkan MySQL". | Jalan keluar yang disebut harus bekerja. |
+| R290 | Id rencana dihapus dari teks operator; teks daftar penuh atau tak bisa ditulis menyebut jalan keluar; panduan disusun ulang satu judul per pesan. | Panel tidak boleh membingungkan operator. |
+| R291 | Pemindahan rig test lama ke tanda `-u` digabung ke gelombang akhir; sampai itu gerbang berjalan di kedua mode tag. | Perubahan hanya test, tidak mengubah perilaku. |
+| R292 | `unlock-master` tidak menulis apa pun sebelum pertanyaannya; konversi sesudah "ya". | Pertanyaan yang dijawab tidak tidak boleh mengunci master produksi. |
+| R293 | Halaman panduan dikecualikan dari larangan "RESET REPLICA ALL", dengan syarat didahului "STOP REPLICA" dan jumlahnya dipatok. | Tiga tempat itu jalan keluar root yang dirancang dan bersyarat. |
+| R294 | Tidak ada gerbang titik periksa per task; satu gerbang penuh bersama tinjauan akhir dan satu sesudah perbaikan. | Gelombang perbaikan mengubah kode lagi. |
+| R295 | Gelombang perbaikan dikerjakan berurutan per sisi (akhirnya empat bagian: perilaku agent, teks agent, panel, keamanan). | Daftar temuan terlalu besar untuk satu pekerja. |
+| R296 | Teks baru atau yang dibetulkan ditulis pelaksana perbaikan dengan aturan kebenaran, id mulai P480, menunggu persetujuan kata dari pemilik. | Penulisan butuh kode di tangan. |
+| R297 | Sisa gerbang pada `80b9c00` tidak dijalankan; gerbang penuh berjalan sekali di head hasil perbaikan. | Perbaikan mengubah agent, driver, dan panel. |
+| R298 | MySQL yang menyala ulang di luar panel sesudah pembukaan paksa boleh dikunci lagi; P417/P455 menyebut jalan keluarnya. | Aturan boot tidak bisa membedakannya dari promote setengah jalan; mengunci adalah arah aman. |
+| R299 | Pemasangan kembali dengan `read_only` OFF selagi kunci, catatan, atau entri berdiri tidak mengirim apa pun dan menyimpan rekamannya. | Mengunci di sana membatalkan R298/pembukaan paksa dan berbalapan dengan pembukaan. |
+| R300 | Regresi yang mencapai dua master tidak diparkir; diperbaiki satu pekerja dan diperiksa pada diff itu saja. | Risiko dua master yang diketahui tidak boleh dikirim. |
+| R301 | Peringatan master mati yang tertekan dan nama master yang hilang diperbaiki di putaran kedua; sesudahnya temuan bukan regresi diparkir. | Keduanya menyangkut hasil yang tidak boleh terjadi. |
+| R302 | Teks "salinan master lain" untuk master lama tanpa penanda diparkir sebagai batas yang diketahui. | Bukan regresi; penolakan tetap berlaku; tidak ada jalan ke dua master. |
+
+### 21.2 Teks yang berbeda dari spesifikasi
+
+Teks yang dikirim berbeda kata-katanya dari spesifikasi untuk **P404, P414, P417, P461, P394d, dan P397a**. **Kode adalah acuannya**; bagian 9 masih mengutip kata-kata lama. Perubahan kata ini menunggu persetujuan pemilik.
+
+### 21.3 Id teks sesudah spesifikasi
+
+Bagian 20 berhenti di P433. P418a sudah dikenal di spesifikasi. Teks sesudah itu, dikelompokkan (kata-katanya ada di kode):
+
+| Id | Untuk apa |
+|---|---|
+| P434 | Penulisan tanda dilewati karena kunci backup dipegang. |
+| P435, P436, P437 | Aturan muat dan restart bekas replika: pin sumber gagal, berkas opsi hanya `read_only`, flag tak terbaca sesudah restart. |
+| P438, P439 | Sebab pada pertanyaan `set-role master` (kanal replikasi ada, MySQL tak terbuka). |
+| P441 sampai P448 | Klaim kandidat dan bentuk teks saat sewa sudah bebas (P440 dihapus). |
+| P449 sampai P451 | Penjaga atas tanda yang tertinggal, di master dan bukan master. |
+| P452 sampai P458 | Perintah root `unlock-master`. |
+| P459 | Replika menolak login tetapi masih tersambung. |
+| P460, P461 | Pembukaan yang tidak tercatat; berkas kunci tak terbaca. |
+| P462 sampai P477 | Catatan dan entri kandidat yang mungkin sudah membuka tulis, sesudah restart, dan `unlock-master` atasnya. |
+| P478, P479 | server_uuid kandidat cacat; entri tidak bisa dihapus. |
+| P480, P481 | Pembukaan paksa yang tidak tercatat; berkas kunci tidak bisa diambil. |
+| P482 | Catatan masih berdiri saat perintah berakhir. |
+| P483 sampai P490 | Panel: tindakan atas kunci yang diklaim dan Lepas replika. |
+| P491 sampai P495 | Port atau soket MySQL dijawab program lain; nama hak yang tidak biasa. |
+| P496 sampai P508 | Master yang terakhir diikuti disebut; keadaan "Agent tidak masuk ke MySQL"; `unlock-master` lewat soket. |
+| P509 sampai P513 | Port bergantian menolak dan diam; sumber yang dipin tidak bisa dicatat. |
+| P514 sampai P522 | Membedakan bekas master dari bekas replika. |
+
+Ada juga beberapa kalimat baru tanpa nomor (misalnya peringatan Lepas replika dan dialog kata sandi).
+
+### 21.4 Batas yang diketahui: R302
+
+Master lama tanpa penanda (dikarantina atau dilepas oleh versi lama, atau diubah dengan perintah CLI root) masih bisa disebut "bekas replika … datanya salinan master lain" walaupun ia memegang data sendiri. Penolakan dan jalan keluarnya tetap benar. Memperbaikinya, yaitu menyebut "salinan" hanya bila sudah terbukti pernah mengikuti, adalah **butir pertama Rencana 5c**.
