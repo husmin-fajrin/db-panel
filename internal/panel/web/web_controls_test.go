@@ -379,7 +379,7 @@ func TestResyncRequiresEveryReplicaOnlyTicked(t *testing.T) {
 
 // TestReplicaDetailDetachTextP397a (spec 9, P397a): the option Lepas dan
 // hentikan replikasi says that making the server a master, or opening it for
-// writes, takes one root command at that server, and sends the operator to
+// writes, takes root at that server (opening it takes two commands), and sends the operator to
 // the guide; the older sentence is gone.
 func TestReplicaDetailDetachTextP397a(t *testing.T) {
 	e, _, _ := controlEnv(t)
@@ -387,7 +387,7 @@ func TestReplicaDetailDetachTextP397a(t *testing.T) {
 	wantCode(t, rec, http.StatusOK)
 	choice := between(rec.Body.String(), `name="mode" value="stop"`, "</label>")
 	const p397a = "Replikasi dihentikan dan pengaturannya dihapus. MySQL di server ini tetap terkunci baca-saja. " +
-		"Menjadikannya master, atau membukanya untuk ditulis, butuh satu perintah root di server itu; caranya, dan kapan " +
+		"Membukanya untuk ditulis, atau menjadikannya master, hanya bisa dengan perintah root di server itu; caranya, dan kapan " +
 		"aman, ada di Panduan: \"" + `<a class="link" href="/panduan#bekas-replika-mandiri">Memakai bekas replika sebagai server mandiri</a>` + "\"."
 	if !strings.Contains(choice, p397a) {
 		t.Errorf("the detach choice lacks P397a:\n%s", choice)

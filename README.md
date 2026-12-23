@@ -1974,9 +1974,9 @@ tidak memintanya lagi." Lihat "Keamanan".
     menghentikannya sendiri.
   - **Lepas dan hentikan replikasi:** replikasi dihentikan dan
     pengaturannya dihapus, dan agent melepas peran `replica`. MySQL tetap
-    terkunci baca-saja, juga setelah di-restart. Menjadikannya master, atau
-    membukanya untuk ditulis, butuh satu perintah root di server itu;
-    caranya, dan kapan aman, ada di panduan "Memakai bekas replika sebagai
+    terkunci baca-saja, juga setelah di-restart. Membukanya untuk
+    ditulis, atau menjadikannya master, hanya bisa dengan perintah root di
+    server itu; caranya, dan kapan aman, ada di panduan "Memakai bekas replika sebagai
     server mandiri" (bagian "Panduan" di bawah).
 
   Selagi master "Diduga tumbang", dialog **Lepas replika** menampilkan
@@ -1993,17 +1993,26 @@ tidak memintanya lagi." Lihat "Keamanan".
   bisa dibuat di sana, pelepasan biasanya tetap selesai, tetapi panel menulis
   salah satu dari dua teks. Bila kegagalan itu mungkin membiarkan server bisa
   ditulis (atau keadaannya tidak bisa dibaca), pelepasan berhenti dan panel
-  menampilkan teks dari agent. Bila replikasi dihentikan: "Akun replikasi dbpanel_repl
+  menulis "Replika <nama> belum dilepas: akun replikasi dbpanel_repl gagal
+  dibuat di sana, dan server itu mungkin bisa ditulis sekarang. Pastikan MySQL
+  di server itu menjawab, jalankan di sana sebagai root MySQL: SET GLOBAL
+  super_read_only = ON; lalu tekan Lepas replika lagi.", diikuti teks dari
+  agent. Bila replikasi dihentikan: "Akun replikasi dbpanel_repl
   tidak bisa dibuat di replika ini. Promote terencana berikutnya bisa ditolak
   sampai root menjalankan forget-replica di master (sudo dbpanel agent
-  forget-replica <alamat>)." Bila replika tetap tersambung ke master: "Akun
+  forget-replica <alamat>). Jalankan paling cepat satu menit sesudah pelepasan
+  ini." Bila replika tetap tersambung ke master: "Akun
   replikasi dbpanel_repl tidak bisa dibuat di replika ini. Bila replika ini
   masih tersambung ke master, promote terencana berikutnya bisa ditolak, dan
   forget-replica tidak menolong selama replika itu tersambung, karena agent
   mencatatnya lagi. Bila server ini masih dipakai: perbaiki login dbpanel_repl
   ke sana. Bila tidak lagi dipakai: hentikan dulu replikasinya (sebagai root
-  MySQL di server ini: STOP REPLICA; RESET REPLICA ALL;), lalu jalankan di
-  master sudo dbpanel agent forget-replica <alamat>."
+  MySQL di server ini: STOP REPLICA; RESET REPLICA ALL;), tunggu satu menit,
+  lalu jalankan di master sudo dbpanel agent forget-replica <alamat>." Kedua
+  teks ditutup dengan "Bila perintah itu menjawab bahwa alamatnya tidak ada di
+  daftar replika, pakai alamat replika ini yang tertulis di pesan penolakan
+  promote.": daftar di master memuat alamat yang dilihat MySQL-nya, yang bisa
+  berbeda dari alamat di panel (nama, atau alamat lain lewat NAT).
 - **Hapus server** (halaman server): ketik nama server. Panel menolak
   menghapus master yang masih punya replika ("lepas atau hapus semua
   replikanya dulu") dan replika yang belum dilepas. Setelah dihapus,
@@ -7042,6 +7051,11 @@ aplikasi yang masih tersambung ke server ini, atau jalankan sebagai root MySQL d
 GLOBAL super_read_only = ON; begitu penahan itu selesai" Hentikan aplikasi yang masih tersambung ke
 server itu, atau jalankan `SET GLOBAL super_read_only = ON;` sebagai root MySQL di server itu begitu
 penahan selesai.
+
+Saat Lepas replika pada replika sebagian: "Replika `<nama>` belum dilepas: akun replikasi
+dbpanel_repl gagal dibuat di sana, dan server itu mungkin bisa ditulis sekarang. Pastikan MySQL di
+server itu menjawab, jalankan di sana sebagai root MySQL: SET GLOBAL super_read_only = ON; lalu
+tekan Lepas replika lagi." Teks dari agent menyusul di belakangnya.
 
 </details>
 

@@ -131,14 +131,18 @@ func TestDetachReplAccountFailureWarns(t *testing.T) {
 			t.Fatalf("stop=%v: warning = %q", stop, w)
 		}
 		if stop {
-			if w != textDetachNoReplAccountStopped(addr) || !strings.Contains(w, "sudo dbpanel agent forget-replica "+addr) {
+			if w != textDetachNoReplAccountStopped(addr) || !strings.Contains(w, "satu menit sesudah pelepasan ini") || !strings.Contains(w, "sudo dbpanel agent forget-replica "+addr) {
 				t.Fatalf("stop: warning = %q", w)
 			}
 		} else {
-			if w != textDetachNoReplAccountConnected(addr) || strings.Contains(w, "sampai root menjalankan forget-replica") ||
+			if w != textDetachNoReplAccountConnected(addr) || !strings.Contains(w, "tunggu satu menit, lalu jalankan di master") || strings.Contains(w, "sampai root menjalankan forget-replica") ||
 				!strings.Contains(w, "STOP REPLICA; RESET REPLICA ALL;") {
 				t.Fatalf("keep: warning = %q", w)
 			}
+		}
+		// The address is the panel's; the master's list may hold another.
+		if !strings.Contains(w, "pakai alamat replika ini yang tertulis di pesan penolakan promote") {
+			t.Fatalf("stop=%v: no way on when the address is not in the master's list: %q", stop, w)
 		}
 		if e.r.TakeControlWarning(r.id) != "" {
 			t.Fatalf("stop=%v: the warning is shown twice", stop)
@@ -228,6 +232,11 @@ func TestDetachReplAccountPutBackFailureFailsDetach(t *testing.T) {
 		err := e.r.DetachReplica(context.Background(), r.id, stop)
 		if err == nil || !strings.Contains(err.Error(), "SET GLOBAL super_read_only = ON") || !strings.Contains(err.Error(), "Pesan dari agent") {
 			t.Fatalf("stop=%v: DetachReplica = %v, want the agent's labelled text", stop, err)
+		}
+		// The panel names the server and the way on, before the agent's words.
+		if want := textDetachMaybeWritable(e.r.nameOf(r.id)); !strings.HasPrefix(err.Error(), want) ||
+			!strings.Contains(want, "tekan Lepas replika lagi") {
+			t.Fatalf("stop=%v: DetachReplica = %v, want it to start with %q", stop, err, want)
 		}
 		if _, err := e.st.GetReplicaByServer(r.id); err != nil {
 			t.Fatalf("stop=%v: the row went: %v", stop, err)

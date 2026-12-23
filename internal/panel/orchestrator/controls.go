@@ -245,7 +245,23 @@ func (r *Runner) DetachReplica(ctx context.Context, serverID int64, stop bool) e
 // host is the address the master's agent stores for the replica.
 func textDetachNoReplAccountStopped(host string) string {
 	return "Akun replikasi dbpanel_repl tidak bisa dibuat di replika ini. Promote terencana berikutnya bisa ditolak " +
-		"sampai root menjalankan forget-replica di master (sudo dbpanel agent forget-replica " + host + ")."
+		"sampai root menjalankan forget-replica di master (sudo dbpanel agent forget-replica " + host + "). " +
+		"Jalankan paling cepat satu menit sesudah pelepasan ini. " + textForgetOtherAddress
+}
+
+// textForgetOtherAddress follows a forget-replica command: the panel fills in
+// the address it knows, but the master's list holds the one MySQL saw (a
+// name, or another address behind NAT), which only the refusal shows.
+const textForgetOtherAddress = "Bila perintah itu menjawab bahwa alamatnya tidak ada di daftar replika, " +
+	"pakai alamat replika ini yang tertulis di pesan penolakan promote."
+
+// textDetachMaybeWritable (P490) opens the refusal of a detach whose account
+// step failed and may have left the replica name writable; the failure's own
+// text follows.
+func textDetachMaybeWritable(name string) string {
+	return fmt.Sprintf("Replika %s belum dilepas: akun replikasi dbpanel_repl gagal dibuat di sana, dan server itu mungkin bisa ditulis sekarang. "+
+		"Pastikan MySQL di server itu menjawab, jalankan di sana sebagai root MySQL: SET GLOBAL super_read_only = ON; "+
+		"lalu tekan Lepas replika lagi. ", name)
 }
 
 // textDetachNoReplAccountConnected is the same when the replica stays
@@ -256,7 +272,7 @@ func textDetachNoReplAccountConnected(host string) string {
 		"promote terencana berikutnya bisa ditolak, dan forget-replica tidak menolong selama replika itu tersambung, " +
 		"karena agent mencatatnya lagi. Bila server ini masih dipakai: perbaiki login dbpanel_repl ke sana. " +
 		"Bila tidak lagi dipakai: hentikan dulu replikasinya (sebagai root MySQL di server ini: STOP REPLICA; RESET REPLICA ALL;), " +
-		"lalu jalankan di master sudo dbpanel agent forget-replica " + host + "."
+		"tunggu satu menit, lalu jalankan di master sudo dbpanel agent forget-replica " + host + ". " + textForgetOtherAddress
 }
 
 // detachReplAccount makes the replication account on a selective replica
@@ -268,8 +284,8 @@ func textDetachNoReplAccountConnected(host string) string {
 // succeeded. A failed first status read is ordinary (nothing could have been
 // lifted). A failure of the account step itself that may have left the server
 // writable (read in the server's state, never in the agent's words; unreadable
-// counts as writable) is returned, with the agent's
-// text, and the detach does not go on.
+// counts as writable) is returned, with the way on (P490)
+// before the agent's text, and the detach does not go on.
 func (r *Runner) detachReplAccount(ctx context.Context, serverID int64, stop bool) (warning string, err error) {
 	rep, err := r.d.Store.GetReplicaByServer(serverID)
 	if err != nil || len(rep.Databases) == 0 {
@@ -287,9 +303,9 @@ func (r *Runner) detachReplAccount(ctx context.Context, serverID int64, stop boo
 	// writable; a failed first status read lifted nothing.
 	if !accountNotTried(err) && !hub.NotSent(err) && r.maybeWritable(ctx, serverID) {
 		if _, ok := fromAgent(err); ok {
-			return "", agentError(err, r.nameOf)
+			err = agentError(err, r.nameOf)
 		}
-		return "", err
+		return "", fmt.Errorf("%s%w", textDetachMaybeWritable(r.nameOf(serverID)), err)
 	}
 	return r.noReplAccountText(serverID, stop), nil
 }
