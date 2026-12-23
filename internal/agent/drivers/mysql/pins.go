@@ -554,6 +554,12 @@ func (p *Pins) SetRole(role string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	defer p.forget()
+	// The master this server follows goes on record before its pin does.
+	if role == roleUnassigned {
+		if err := p.recordSourceLocked(""); err != nil {
+			return err
+		}
+	}
 	// A rebuild approval (and its request) never outlives root's decision
 	// on the role; the role is not written while one is left.
 	if err := p.ClearRebuild(); err != nil {
@@ -572,16 +578,18 @@ func (p *Pins) SetRole(role string) error {
 	if role == roleUnassigned {
 		return p.removePins()
 	}
-	if role == roleMaster {
-		if err := removeFile(p.path(SourceFile)); err != nil {
-			return err
-		}
-		if err := removeFile(p.path(SourceAddrFile)); err != nil {
-			return err
-		}
-	}
 	if err := p.writeRole(role); err != nil {
 		return err
+	}
+	// The source pin after the role: an end in between leaves a master with
+	// a source pin (harmless, see SetQuarantinedAt), never a replica whose
+	// master is forgotten.
+	if role == roleMaster {
+		for _, name := range []string{SourceFile, SourceAddrFile} {
+			if err := removeFile(p.path(name)); err != nil {
+				return &RoleWrittenError{Err: err}
+			}
+		}
 	}
 	// Root's set-role master ends "this server was a replica" (E2): the
 	// record goes after the role, so that an end in between leaves a master
@@ -613,8 +621,16 @@ func (p *Pins) SetRole(role string) error {
 	return nil
 }
 
-// SetSource writes the source pin, whatever is pinned now (the local CLI).
-func (p *Pins) SetSource(host string, port int) error {
+// SetSourceCLI is SetSource for root's set-source: it refuses when the
+// source pinned before cannot be recorded.
+func (p *Pins) SetSourceCLI(host string, port int) error { return p.setSource(host, port, true) }
+
+// SetSource writes the source pin, whatever is pinned now: mysql.repoint's.
+// The source pinned before goes on record first (it was read-only or did not
+// answer, which may not last).
+func (p *Pins) SetSource(host string, port int) error { return p.setSource(host, port, false) }
+
+func (p *Pins) setSource(host string, port int, strict bool) error {
 	src := net.JoinHostPort(host, strconv.Itoa(port))
 	if _, _, err := ParseSource(src); err != nil {
 		return err
@@ -622,11 +638,25 @@ func (p *Pins) SetSource(host string, port int) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	defer p.forget()
+	if err := p.recordReplacedLocked(src, strict); err != nil {
+		return err
+	}
 	// The verified address belonged to the old source.
 	if err := removeFile(p.path(SourceAddrFile)); err != nil {
 		return err
 	}
 	return writePin(p.path(SourceFile), src)
+}
+
+// recordReplacedLocked is recordSourceLocked for a pin that next replaces.
+// Unless strict, a record that cannot be read does not stop the panel's
+// quarantine or repoint: it stays, and unreadable counts as evidence. The
+// caller holds mu.
+func (p *Pins) recordReplacedLocked(next string, strict bool) error {
+	if _, _, err := p.readFormerReplicaLocked(); err != nil && !strict {
+		return nil
+	}
+	return p.recordSourceLocked(next)
 }
 
 // SetQuarantined pins this server as quarantined following newSource
@@ -659,6 +689,10 @@ func (p *Pins) SetQuarantinedAt(newSource, addr string) error {
 		}
 	}
 	p.settled = true
+	// Another source pinned until now goes on record.
+	if err := p.recordReplacedLocked(net.JoinHostPort(host, strconv.Itoa(port)), false); err != nil {
+		return err
+	}
 	if addr == "" || strings.EqualFold(addr, host) {
 		err = removeFile(p.path(SourceAddrFile))
 	} else {

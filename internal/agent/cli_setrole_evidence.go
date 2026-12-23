@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
@@ -38,6 +39,11 @@ const (
 	setRoleEvidenceP496 = "Server ini juga tercatat sebagai replika %[1]s. " +
 		"Bila server itu masih dipakai aplikasi, Anda juga akan punya dua server yang menerima tulisan. " +
 		"Jangan lanjutkan sebelum memastikan %[1]s tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri."
+	// setRoleEvidenceP512 is P512, the same for a source pin that could not
+	// be read when it was removed or replaced.
+	setRoleEvidenceP512 = "Server ini juga pernah dipin mengikuti server lain yang alamatnya tidak terbaca. " +
+		"Bila server itu masih dipakai aplikasi, Anda juga akan punya dua server yang menerima tulisan. " +
+		"Jangan lanjutkan sebelum memastikan semua master yang pernah diikuti server ini tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri."
 	// setRoleEvidenceP411 is P411, printed before P394 when the source pin
 	// answered the greeting; %s is the pinned address.
 	setRoleEvidenceP411 = "Perhatian: master lama %s masih menjawab di port MySQL saat ini diperiksa. Pastikan aplikasi tidak lagi menulis ke sana sebelum menjawab ya."
@@ -97,6 +103,48 @@ func setRoleEvidenceText(ev mysql.ReplicaEvidence, answered bool) string {
 		text = fmt.Sprintf(setRoleEvidenceP411, ev.Source) + "\n" + text
 	}
 	return text
+}
+
+// setRoleRecordText is what the former-replica record holds that ev's text
+// does not say (P496, P512, P394's claimed form): every master this server
+// followed is named before root makes it one. The zero ev is a server that is
+// quarantined, or whose pins cannot be read, whose text names only the pin.
+func setRoleRecordText(p *mysql.Pins, ev mysql.ReplicaEvidence) string {
+	fr, ok, err := p.ReadFormerReplica()
+	if err != nil {
+		if ev.Kind == mysql.EvidenceUnreadable {
+			return "" // said already
+		}
+		return fmt.Sprintf(setRoleEvidenceP394Unreadable, err)
+	}
+	if !ok {
+		return ""
+	}
+	said := ev.Source
+	switch ev.Kind {
+	case mysql.EvidenceNone:
+		if host, port, has := p.Source(); has {
+			said = net.JoinHostPort(host, strconv.Itoa(port))
+		}
+	case mysql.EvidenceChannel, mysql.EvidenceForeignGTID, mysql.EvidenceUnreadable:
+		said = "" // their text names no address
+	}
+	var parts, names []string
+	if fr.CandidateUUID != "" && ev.Kind != mysql.EvidenceClaimedLock {
+		parts = append(parts, fmt.Sprintf(setRoleEvidenceP394Claimed, fr.CandidateUUID))
+	}
+	for _, src := range append(fr.Older, fr.Source) {
+		if src != "" && !strings.EqualFold(src, said) {
+			names = append(names, src)
+		}
+	}
+	if len(names) > 0 {
+		parts = append(parts, fmt.Sprintf(setRoleEvidenceP496, strings.Join(names, " dan ")))
+	}
+	if fr.SourceUnknown {
+		parts = append(parts, setRoleEvidenceP512)
+	}
+	return strings.Join(parts, " ")
 }
 
 // evidenceNamesSourcePin reports whether ev.Source of this kind is probed: the

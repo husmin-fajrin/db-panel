@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,19 +34,44 @@ type FormerReplica struct {
 	// CandidateUUID is set only when unlock-master removed a claimed lock
 	// (P392d).
 	CandidateUUID string
+	// Older are the masters this server followed before Source, by their
+	// pins: set-role master names them too (SourceUnknown: one more, whose
+	// pin could not be read). WriteFormerReplica keeps them; nothing but
+	// the removal of the record ends them.
+	Older         []string
+	SourceUnknown bool
+}
+
+// maxOlderSources bounds Older (the record has a size limit); one more
+// drops the oldest and sets SourceUnknown.
+const maxOlderSources = 20
+
+// addOlder adds src to fr.Older unless it is there, or is fr.Source.
+func (fr *FormerReplica) addOlder(src string) {
+	same := func(s string) bool { return strings.EqualFold(s, src) }
+	if src == "" || same(fr.Source) || slices.ContainsFunc(fr.Older, same) {
+		return
+	}
+	fr.Older = append(slices.Clone(fr.Older), src)
+	if n := len(fr.Older) - maxOlderSources; n > 0 {
+		fr.Older, fr.SourceUnknown = fr.Older[n:], true
+	}
 }
 
 type formerReplicaJSON struct {
-	Source        string `json:"source,omitempty"`
-	At            string `json:"at"`
-	CandidateUUID string `json:"candidate_uuid,omitempty"`
+	Source        string   `json:"source,omitempty"`
+	At            string   `json:"at"`
+	CandidateUUID string   `json:"candidate_uuid,omitempty"`
+	Older         []string `json:"older,omitempty"`
+	SourceUnknown bool     `json:"source_unknown,omitempty"`
 }
 
 // writeFormerReplicaFile writes the record (synced, atomically); tests wrap
 // it.
 var writeFormerReplicaFile = writeJSON
 
-// WriteFormerReplica writes the record, replacing any. Without a
+// WriteFormerReplica writes the record. The masters on file stay: without a
+// Source the one on file is kept, and another one moves to Older. Without a
 // CandidateUUID it keeps the one on file (P392d: the candidate that claimed a
 // removed lock; only root's set-role master ends that evidence; the master
 // followed since is named beside it, evidenceFilesLocked), and an old
@@ -54,6 +80,11 @@ var writeFormerReplicaFile = writeJSON
 func (p *Pins) WriteFormerReplica(fr FormerReplica) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.writeFormerReplicaLocked(fr)
+}
+
+// writeFormerReplicaLocked is WriteFormerReplica; the caller holds mu.
+func (p *Pins) writeFormerReplicaLocked(fr FormerReplica) error {
 	if fr.Source != "" {
 		if _, _, err := ParseSource(fr.Source); err != nil {
 			return err
@@ -62,15 +93,60 @@ func (p *Pins) WriteFormerReplica(fr FormerReplica) error {
 	if fr.CandidateUUID != "" && !gtidUUIDRe.MatchString(fr.CandidateUUID) {
 		return fmt.Errorf("uuid kandidat tidak valid: %q", fr.CandidateUUID)
 	}
+	old, _, err := p.readFormerReplicaLocked()
+	if err != nil {
+		return err
+	}
 	if fr.CandidateUUID == "" {
-		old, _, err := p.readFormerReplicaLocked()
-		if err != nil {
-			return err
-		}
 		fr.CandidateUUID = old.CandidateUUID
 	}
+	if fr.Source == "" {
+		fr.Source = old.Source
+	}
+	added := fr.Older
+	fr.Older, fr.SourceUnknown = nil, fr.SourceUnknown || old.SourceUnknown
+	for _, src := range slices.Concat(old.Older, []string{old.Source}, added) {
+		fr.addOlder(src)
+	}
 	return writeFormerReplicaFile(p.path(FormerReplicaFile), formerReplicaJSON{
-		Source: fr.Source, At: fr.At.UTC().Format(time.RFC3339), CandidateUUID: strings.ToLower(fr.CandidateUUID)})
+		Source: fr.Source, At: fr.At.UTC().Format(time.RFC3339), CandidateUUID: strings.ToLower(fr.CandidateUUID),
+		Older: fr.Older, SourceUnknown: fr.SourceUnknown})
+}
+
+// textSourceNotRecorded is P513: the pinned source, the record's file, why.
+const textSourceNotRecorded = "sumber yang dipin sekarang (%[1]s) tidak bisa dicatat ke %[2]s (%[3]v), jadi pin server ini tidak diubah. " +
+	"Perbaiki sebabnya, lalu jalankan perintah ini lagi. Bila isi berkas itu rusak: salin dulu alamat dan server_uuid yang masih terbaca di dalamnya " +
+	"(server itu tidak boleh masih dipakai aplikasi bila server ini kelak dijadikan master), jalankan sudo mv %[2]s %[2]s.rusak, lalu ulangi perintah ini"
+
+// recordSourceLocked puts the pinned source on record before the pin is
+// removed (next "") or replaced by next, so that set-role master still names
+// it. It reads the pin itself, whatever the other files hold: a pin that
+// cannot be read is recorded as unknown, never taken for none. An error means
+// that the pin must stay. The caller holds mu.
+func (p *Pins) recordSourceLocked(next string) error {
+	src, has, err := readPinFile(p.path(SourceFile))
+	if err == nil && !has {
+		return nil
+	}
+	fr := FormerReplica{At: time.Now()}
+	if err == nil {
+		_, _, err = ParseSource(src)
+	}
+	shown := src
+	switch {
+	case err != nil:
+		shown, fr.SourceUnknown = "alamatnya tidak terbaca", true
+	case next == "":
+		fr.Source = src
+	case strings.EqualFold(src, next):
+		return nil
+	default:
+		fr.Older = []string{src}
+	}
+	if err := p.writeFormerReplicaLocked(fr); err != nil {
+		return fmt.Errorf(textSourceNotRecorded, shown, p.path(FormerReplicaFile), err)
+	}
+	return nil
 }
 
 // ReadFormerReplica reads the record; ok is false when there is none. A
@@ -100,7 +176,13 @@ func (p *Pins) readFormerReplicaLocked() (FormerReplica, bool, error) {
 	if v.CandidateUUID != "" && !gtidUUIDRe.MatchString(v.CandidateUUID) {
 		return FormerReplica{}, false, fmt.Errorf("%s tidak valid: uuid kandidat %q", p.path(FormerReplicaFile), v.CandidateUUID)
 	}
-	return FormerReplica{Source: v.Source, At: at, CandidateUUID: strings.ToLower(v.CandidateUUID)}, true, nil
+	for _, src := range v.Older {
+		if _, _, err := ParseSource(src); err != nil {
+			return FormerReplica{}, false, fmt.Errorf("%s tidak valid: %v", p.path(FormerReplicaFile), err)
+		}
+	}
+	return FormerReplica{Source: v.Source, At: at, CandidateUUID: strings.ToLower(v.CandidateUUID),
+		Older: v.Older, SourceUnknown: v.SourceUnknown}, true, nil
 }
 
 // removeFormerReplicaLocked removes the record (and syncs the directory);

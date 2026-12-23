@@ -2092,7 +2092,7 @@ func TestSetRoleMasterOutcomes(t *testing.T) {
 // nextUnassignedText (C12) is what leaving a quarantine for unassigned
 // says comes next, and that the agent no longer keeps MySQL read-only.
 const nextUnassignedText = "Langkah berikutnya: bila server ini sudah dihapus dari panel, tambahkan lagi lewat Tambah server, " +
-	"lalu jalankan Siapkan master atau Buat replika. Perhatian: server ini tidak lagi dikarantina; agent tidak lagi menjaga " +
+	"lalu jalankan Buat replika, atau (bila server ini memang akan menjadi master) sudo dbpanel agent set-role master di server ini lalu Siapkan master. Perhatian: server ini tidak lagi dikarantina; agent tidak lagi menjaga " +
 	"MySQL-nya tetap baca-saja (read-only)."
 
 // TestSetRoleUnreadablePinsUnassignedSaysNext: leaving pins that cannot be

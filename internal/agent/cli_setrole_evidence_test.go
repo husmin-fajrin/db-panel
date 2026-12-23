@@ -401,3 +401,86 @@ func TestSetRoleMasterMySQLDownKeepsFileEvidence(t *testing.T) {
 		}
 	})
 }
+
+// setRoleSteps runs the commands one after the other, each answered "ya",
+// and answers what the last one, "set-role master" answered "tidak", asks.
+func setRoleSteps(t *testing.T, dir string, steps ...[]string) string {
+	t.Helper()
+	for _, args := range steps {
+		if code, out, errOut := runSetRole("ya\n", append(args, "--dir", dir)...); code != 0 {
+			t.Fatalf("%v: code %d, stdout %q, stderr %q", args, code, out, errOut)
+		}
+	}
+	_, out, _ := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+	return out
+}
+
+// Whatever command root ran in between, the masters this server followed are
+// named before it becomes a master: the source pin leaves only after its
+// address is on record.
+func TestSetRoleMasterNamesEveryDroppedSource(t *testing.T) {
+	const d, e, g = "10.0.0.4:3306", "10.0.0.5:3306", "10.0.0.6:3306"
+	unassigned := []string{"set-role", "unassigned"}
+	for _, tc := range []struct {
+		name, role string
+		claimed    bool
+		steps      [][]string
+		want       []string
+	}{
+		// M, claimed by C, rebuilt as its replica, follows D.
+		{"claimed, unassigned", "replica", true, [][]string{unassigned}, []string{testCandidate, d}},
+		{"unassigned", "replica", false, [][]string{unassigned}, []string{d}},
+		{"quarantined, unassigned", "quarantined", true, [][]string{unassigned}, []string{testCandidate, d}},
+		{"set-source", "replica", false, [][]string{{"set-source", e}}, []string{d, e}},
+		{"set-source twice, unassigned", "replica", true, [][]string{{"set-source", e}, {"set-source", g}, unassigned},
+			[]string{testCandidate, d, e, g}},
+		{"unassigned, another source, unassigned", "replica", false,
+			[][]string{{"set-source", e}, unassigned, {"set-role", "replica"}, {"set-source", g}}, []string{d, g}},
+		{"back to quarantined", "replica", true, [][]string{{"set-source", e}, {"set-role", "quarantined"}},
+			[]string{testCandidate, d, e}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubNoMysqldInstalled(t)
+			calls := stubProbe(t, true)
+			dir := roleDir(t, tc.role)
+			if tc.claimed {
+				writeRecord(t, dir, mysql.FormerReplica{At: recordAt, CandidateUUID: testCandidate})
+			}
+			writePinFiles(t, dir, map[string]string{mysql.SourceFile: d + "\n"})
+			out := setRoleSteps(t, dir, tc.steps...)
+			for _, w := range tc.want {
+				if !strings.Contains(out, w) {
+					t.Errorf("set-role master does not name %s: %q", w, out)
+				}
+			}
+			if tc.claimed && strings.HasSuffix(tc.name, "unassigned") && *calls == 0 {
+				t.Error("no recorded master was probed (P411)")
+			}
+		})
+	}
+}
+
+// A source pin that cannot be read is not no source: the record says that an
+// unknown master was followed. A record that cannot be written keeps the pins.
+func TestSetRoleUnassignedNeverLosesTheSource(t *testing.T) {
+	stubNoMysqldInstalled(t)
+	stubProbe(t, false)
+	dir := roleDir(t, "replica")
+	writePinFiles(t, dir, map[string]string{mysql.SourceFile: "bukan alamat\n"})
+	if out := setRoleSteps(t, dir, []string{"set-role", "unassigned"}); !strings.Contains(out, "alamatnya tidak terbaca") {
+		t.Errorf("an unreadable source pin left no trace: %q", out)
+	}
+
+	dir = roleDir(t, "replica")
+	const d = "10.0.0.4:3306"
+	writePinFiles(t, dir, map[string]string{mysql.SourceFile: d + "\n", mysql.FormerReplicaFile: "{rusak"})
+	for _, args := range [][]string{{"set-role", "unassigned"}, {"set-source", "10.0.0.5:3306"}} {
+		code, _, errOut := runSetRole("ya\n", append(args, "--dir", dir)...)
+		if code != 1 || !strings.Contains(errOut, d) || !strings.Contains(errOut, "sudo mv ") {
+			t.Errorf("%v beside an unreadable record: code %d, stderr %q; want refused with the address and the exit", args, code, errOut)
+		}
+		if b, _ := os.ReadFile(filepath.Join(dir, mysql.SourceFile)); strings.TrimSpace(string(b)) != d {
+			t.Errorf("%v: source pin = %q, want it kept", args, b)
+		}
+	}
+}

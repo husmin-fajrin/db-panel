@@ -2301,7 +2301,8 @@ dan minta administrator MySQL memindahkan replikanya (panel tidak punya langkah
 untuk itu); bila bukan dan tidak seharusnya terdaftar, **Hapus server** di
 halaman server itu (server itu keluar dari panel, panel meminta agent-nya
 melepas pin perannya, dan MySQL-nya tidak diubah), atau bila Anda root di sana
-`sudo dbpanel agent set-role unassigned`, yang hanya melepas pin. Kedua jalan
+`sudo dbpanel agent set-role unassigned`, yang melepas pin (sumbernya
+dicatat dulu, supaya `set-role master` kelak menyebutnya). Kedua jalan
 itu tidak mengunci MySQL: server itu tetap bisa ditulis dan server tanpa pin
 boleh disiapkan ulang oleh panel (sesudah Hapus server: bila didaftarkan lagi),
 termasuk membuang semua datanya, jadi jangan pakai keduanya di master yang
@@ -5133,11 +5134,13 @@ agent set-role master bila server ini akan menjadi master lagi."
 Untuk memakainya lagi, pilih salah satu di server itu:
 
 - **Disiapkan ulang lewat panel:** `sudo dbpanel agent set-role
-  unassigned`, lalu ketik `ya`. Peran dan pin sumbernya dihapus. Agent
-  yang berjalan melepas kunci start setelah MySQL menyala dengan baca-saja
+  unassigned`, lalu ketik `ya`. Peran dan pin sumbernya dihapus; alamat sumbernya dicatat dulu, supaya
+   `set-role master` kelak menyebutnya. Agent yang berjalan melepas kunci start setelah MySQL menyala dengan baca-saja
   tersimpan. Perintah menulis langkah berikutnya: "Langkah berikutnya: bila
   server ini sudah dihapus dari panel, tambahkan lagi lewat Tambah server,
-  lalu jalankan Siapkan master atau Buat replika. Perhatian: server ini
+  lalu jalankan Buat replika, atau (bila server
+  ini memang akan menjadi master) sudo dbpanel agent set-role master di
+  server ini lalu Siapkan master. Perhatian: server ini
   tidak lagi dikarantina; agent tidak lagi menjaga MySQL-nya tetap
   baca-saja (read-only)." (juga bila berkas pin tidak bisa dibaca). Baca-saja
   yang tersimpan tetap sampai seseorang mematikannya.
@@ -5873,11 +5876,13 @@ Pilih salah satu, lalu kerjakan di server itu.
    sudo dbpanel agent set-role unassigned
    ```
 
-   Peran dan pin sumbernya dihapus. Agent yang berjalan melepas kunci start
+   Peran dan pin sumbernya dihapus; alamat sumbernya dicatat dulu, supaya
+   `set-role master` kelak menyebutnya. Agent yang berjalan melepas kunci start
    setelah MySQL menyala dengan baca-saja tersimpan. Perintah menulis
    langkah berikutnya: "Langkah berikutnya: bila server ini sudah dihapus
-   dari panel, tambahkan lagi lewat Tambah server, lalu jalankan Siapkan
-   master atau Buat replika. Perhatian: server ini tidak lagi dikarantina;
+   dari panel, tambahkan lagi lewat Tambah server, lalu jalankan Buat replika, atau (bila server
+  ini memang akan menjadi master) sudo dbpanel agent set-role master di
+  server ini lalu Siapkan master. Perhatian: server ini tidak lagi dikarantina;
    agent tidak lagi menjaga MySQL-nya tetap baca-saja (read-only)." (juga
    bila berkas pin tidak bisa dibaca). Baca-saja yang tersimpan tetap
    sampai seseorang mematikannya.
@@ -7344,7 +7349,7 @@ memutuskan tidak membukanya, nyalakan lagi agent yang Anda hentikan (sudo system
 dbpanel-agent).". Bila server ini juga pernah menjadi replika, ditambah: "Server ini juga tercatat
 sebagai replika `<alamat sumber>`. Bila server itu masih dipakai aplikasi, Anda juga akan punya dua
 server yang menerima tulisan. Jangan lanjutkan sebelum memastikan `<alamat sumber>` tidak lagi
-dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri.". Bila sumber yang dipin masih menjawab di port MySQL, dicetak lebih dulu:
+dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri.". Master lain yang pernah diikuti server ini (sumber yang dipin sebelum `set-role unassigned`, `set-source` atau karantina) disebut dengan kalimat yang sama, dipisah kata "dan". Bila pin sumber yang dilepas tidak terbaca, ditambah: "Server ini juga pernah dipin mengikuti server lain yang alamatnya tidak terbaca. Bila server itu masih dipakai aplikasi, Anda juga akan punya dua server yang menerima tulisan. Jangan lanjutkan sebelum memastikan semua master yang pernah diikuti server ini tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri." `set-role unassigned` dan `set-source` mencatat sumber lama sebelum melepasnya; bila tidak bisa, perintah berhenti: "sumber yang dipin sekarang (`<alamat sumber>`) tidak bisa dicatat ke `<berkas>` (`<galat>`), jadi pin server ini tidak diubah. Perbaiki sebabnya, lalu jalankan perintah ini lagi. Bila isi berkas itu rusak: salin dulu alamat dan server_uuid yang masih terbaca di dalamnya (server itu tidak boleh masih dipakai aplikasi bila server ini kelak dijadikan master), jalankan sudo mv `<berkas>` `<berkas>`.rusak, lalu ulangi perintah ini". Bila sumber yang dipin masih menjawab di port MySQL, dicetak lebih dulu:
 "Perhatian: master lama `<alamat sumber>` masih menjawab di port MySQL saat ini diperiksa. Pastikan
 aplikasi tidak lagi menulis ke sana sebelum menjawab ya.". Jawab `ya` hanya sesudah memeriksa yang
 diminta teks itu. Sesudah `ya`, bila server itu memang akan dipakai aplikasi, buka dengan `sudo

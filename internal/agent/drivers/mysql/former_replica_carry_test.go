@@ -16,6 +16,7 @@ import (
 func TestFormerReplicaKeepsClaimedCandidate(t *testing.T) {
 	p, dir := frPins(t, "unassigned", "")
 	at := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	last := ""
 	for _, fr := range []mysql.FormerReplica{
 		{At: at, CandidateUUID: frCandUID},
 		{Source: "10.0.0.2:3306", At: at.Add(time.Hour)},
@@ -24,8 +25,11 @@ func TestFormerReplicaKeepsClaimedCandidate(t *testing.T) {
 		if err := p.WriteFormerReplica(fr); err != nil {
 			t.Fatal(err)
 		}
+		if fr.Source != "" {
+			last = fr.Source // a record without a source keeps the one on file
+		}
 		got, ok, err := p.ReadFormerReplica()
-		if err != nil || !ok || got.CandidateUUID != frCandUID || got.Source != fr.Source || !got.At.Equal(fr.At) {
+		if err != nil || !ok || got.CandidateUUID != frCandUID || got.Source != last || !got.At.Equal(fr.At) {
 			t.Errorf("after %+v: record %+v, %v, %v; want it with uuid %s", fr, got, ok, err, frCandUID)
 		}
 	}
@@ -44,6 +48,42 @@ func TestFormerReplicaKeepsClaimedCandidate(t *testing.T) {
 	}
 	if err := p.WriteFormerReplica(mysql.FormerReplica{At: at}); err == nil {
 		t.Error("an unreadable record was replaced")
+	}
+	if data, _ := os.ReadFile(path); string(data) != "{rusak" {
+		t.Errorf("record = %q, want it untouched", data)
+	}
+}
+
+// The panel's own replacements of the source pin (repoint, quarantine) keep
+// the one replaced on record, and go on beside a record that is unreadable.
+func TestReplacedSourceGoesOnRecord(t *testing.T) {
+	const a, b, c = "10.0.0.2:3306", "10.0.0.3:3306", "10.0.0.4:3306"
+	p, dir := frPins(t, "replica", a)
+	if err := p.SetSource("10.0.0.3", 3306); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetQuarantined(c); err != nil {
+		t.Fatal(err)
+	}
+	fr, ok, err := p.ReadFormerReplica()
+	if err != nil || !ok || strings.Join(fr.Older, " ") != a+" "+b {
+		t.Errorf("record = %+v, %v, %v; want older %s and %s", fr, ok, err, a, b)
+	}
+	// 30 more: bounded, and the ones dropped are not taken for none.
+	for i := range 30 {
+		if err := p.SetSource("10.0.1.1", 4000+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fr, _, err := p.ReadFormerReplica(); err != nil || len(fr.Older) != 20 || !fr.SourceUnknown {
+		t.Errorf("after 30 more: %d older, unknown %v, %v", len(fr.Older), fr.SourceUnknown, err)
+	}
+	path := filepath.Join(dir, mysql.FormerReplicaFile)
+	if err := os.WriteFile(path, []byte("{rusak"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetQuarantined(a); err != nil {
+		t.Errorf("quarantine beside an unreadable record: %v", err)
 	}
 	if data, _ := os.ReadFile(path); string(data) != "{rusak" {
 		t.Errorf("record = %q, want it untouched", data)

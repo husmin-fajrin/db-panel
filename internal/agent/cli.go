@@ -402,7 +402,7 @@ const (
 	// could not be written first. Argument: why.
 	setRoleMarkerNoRecord = "Peran tidak diubah: catatan pemeriksaan tanda kunci promote tidak bisa ditulis di direktori agent (%v). Perbaiki sebabnya, lalu jalankan lagi perintah ini"
 	setRoleNextMaster     = "Langkah berikutnya: bila MySQL di server ini masih baca-saja (read-only) dan server ini memang akan dipakai aplikasi sebagai master, pastikan master lain tidak lagi dipakai, lalu buka dengan: sudo dbpanel agent unlock-master"
-	setRoleNextUnassigned = "Langkah berikutnya: bila server ini sudah dihapus dari panel, tambahkan lagi lewat Tambah server, lalu jalankan Siapkan master atau Buat replika. Perhatian: server ini tidak lagi dikarantina; agent tidak lagi menjaga MySQL-nya tetap baca-saja (read-only)."
+	setRoleNextUnassigned = "Langkah berikutnya: bila server ini sudah dihapus dari panel, tambahkan lagi lewat Tambah server, lalu jalankan Buat replika, atau (bila server ini memang akan menjadi master) sudo dbpanel agent set-role master di server ini lalu Siapkan master. Perhatian: server ini tidak lagi dikarantina; agent tidak lagi menjaga MySQL-nya tetap baca-saja (read-only)."
 )
 
 // Texts of the set-role question before a change that can stop a master or
@@ -567,6 +567,9 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 		switch role {
 		case "master":
 			fmt.Fprint(stdout, setRoleGiveUpMaster)
+			if text := setRoleRecordText(p, mysql.ReplicaEvidence{}); text != "" {
+				fmt.Fprint(stdout, "\n"+text+"\n")
+			}
 		case "unassigned":
 			fmt.Fprint(stdout, setRoleGiveUpUnassigned)
 		case "replica":
@@ -608,6 +611,9 @@ func mainSetRole(args []string, in io.Reader, stdout, stderr io.Writer, layout f
 			// Evidence of a former replica (spec 5.3): always asked, with
 			// P394 in place of C5, also when MySQL follows nothing now.
 			consequence, ask = setRoleEvidenceText(ev, cliSetRoleGreeted(ev)), true
+			if text := setRoleRecordText(p, ev); text != "" {
+				consequence += " " + text
+			}
 		}
 		if ask {
 			if !askSetRole(in, stdout, head, consequence) {
@@ -964,7 +970,7 @@ func mainSetSource(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	if err := loadPinsForCLI(dir, stderr).SetSource(host, port); err != nil {
+	if err := loadPinsForCLI(dir, stderr).SetSourceCLI(host, port); err != nil {
 		fmt.Fprintf(stderr, "gagal mengubah sumber: %v\n", err)
 		return 1
 	}
