@@ -367,8 +367,8 @@ func TestArmedUppercaseCandidateUUIDLocks(t *testing.T) {
 }
 
 // wantArmedBadUUID is P478 (not in the spec), P310's cause for a candidate
-// server_uuid not in the expected form.
-const wantArmedBadUUID = "server_uuid kandidat itu (%q tanpa tanda hubung) bukan 32 angka heksadesimal huruf kecil, jadi kandidat itu tidak bisa dicatat di daftar tanda kunci promote"
+// server_uuid not in the expected form, with its exit.
+const wantArmedBadUUID = "server_uuid kandidat itu (%q tanpa tanda hubung) bukan 32 angka heksadesimal huruf kecil, jadi kandidat itu tidak bisa dicatat di daftar tanda kunci promote; pilih replika lain sebagai master baru, atau periksa server_uuid di MySQL server kandidat itu (SELECT @@GLOBAL.server_uuid;) dan ulangi langkah ini hanya bila bentuknya sudah benar"
 
 // ---- clearing ----
 

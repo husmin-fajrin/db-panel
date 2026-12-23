@@ -33,19 +33,20 @@ const (
 
 	// The armed forms of the texts (ruling R292 point 3): only the clause
 	// that said the server holds the note changes.
-	wantP467Armed = "Sesudah ya, perintah ini hanya menghapus tanda itu; MySQL server ini tetap baca-saja dan tidak dibuka. Sesudah tanda itu dihapus, server ini bisa dibuka dari panel menurut aturan yang biasa."
+	wantP467Armed = "Sesudah ya, perintah ini hanya menghapus tanda itu; MySQL server ini tidak dibuka dan tidak diubah. Sesudah tanda itu dihapus, server ini bisa dibuka dari panel menurut aturan yang biasa. Sesudah perintah ini selesai, nyalakan lagi agent yang Anda hentikan (sudo systemctl start dbpanel-agent)."
 	wantP468Armed = "Server ini dipin sebagai %s dan menyimpan tanda bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis saat server ini masih master. Perintah ini hanya menghapus tanda itu dan tidak membuka MySQL server ini; bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan jadikan server ini master lagi. Ketik ya untuk menghapus tanda itu, atau apa saja untuk membatalkan: "
-	wantP473Armed = "Sesudah ya pada setiap pertanyaan berikut, perintah ini hanya menghapus tanda itu dan berkas kunci promote; MySQL server ini tetap baca-saja dan tidak dibuka, dan tanda kunci di MySQL-nya tidak diubah. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu."
+	wantP473Armed = "Sesudah ya pada setiap pertanyaan berikut, perintah ini hanya menghapus tanda itu dan berkas kunci promote; MySQL server ini tidak dibuka dan tidak diubah, termasuk tanda kunci di dalamnya. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu. Sesudah perintah ini selesai, nyalakan lagi agent yang Anda hentikan (sudo systemctl start dbpanel-agent)."
+	wantP469Armed = "Tanda kandidat promote dihapus. MySQL server ini tidak diubah."
 	wantP474Armed = "Server ini dipin sebagai %s dan menyimpan tanda bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis saat server ini masih master. Sesudah ya di sini dan di pertanyaan berikutnya, perintah ini menghapus tanda itu dan berkas kunci promote server ini; MySQL server ini tidak dibuka. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan jadikan server ini master lagi. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
 	wantP466Armed = "server ini menyimpan tanda bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis saat server ini masih master, jadi panel tidak boleh membukanya. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master (perintah itu menyebut server mana yang harus diperiksa, bertanya dulu, dan hanya menghapus tanda ini), lalu ulangi langkah ini"
-	wantP462Armed = "master ini menyimpan tanda bahwa kandidat promote dengan server_uuid %s mungkin sudah membuka tulis, tanpa berkas kunci di server ini; panel tidak boleh membuka master ini. Bila server dengan server_uuid %s bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu"
+	wantP462Armed = "master ini menyimpan tanda bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis, jadi panel tidak boleh membuka master ini. Bila server dengan server_uuid %s bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu"
 
 	// wantP477Start is P477 (ruling R292 point 4, not in the spec) up to the
 	// note's error: a note that could not be written after "ya" on a master
 	// whose MySQL the command could not read whole.
 	wantP477Start = "perintah ini berhenti sebelum membuka apa pun: catatan kandidat promote dengan server_uuid %s tidak bisa ditulis ("
 	// wantP477End is P477 after the note's error.
-	wantP477End = "). Perintah ini tidak mengubah MySQL server ini. Perbaiki direktori agent %s (ruang disk, pemilik root, izin tulis), lalu jalankan lagi di server ini: sudo dbpanel agent unlock-master\n"
+	wantP477End = "). Perbaiki direktori agent %s (ruang disk, pemilik root, izin tulis), lalu jalankan lagi di server ini: sudo dbpanel agent unlock-master\n"
 )
 
 // dirSnapshot is every entry of dir: its path, mode and (for a file) bytes.
@@ -279,7 +280,7 @@ func TestUnlockArmedFormTexts(t *testing.T) {
 		want := p404NoteOnly(noteTestUUID, "tidak ada", false)
 		want = want[:strings.Index(want, "Sesudah ya, perintah ini")] + wantP473Armed + "\n" + fmt.Sprintf(wantP474Armed, "replica", noteTestUUID) +
 			fmt.Sprintf(unlockStaleLockAsk, "replica", l.Candidate, l.Deadline.Local().Format(time.RFC3339)) +
-			unlockStaleLockDone + "\n" + wantP469 + "\n"
+			unlockStaleLockDone + "\n" + wantP469Armed + "\n"
 		if code != 0 || out != want || errOut != "" {
 			t.Fatalf("code %d, stdout %q, stderr %q; want %q", code, out, errOut, want)
 		}
@@ -320,7 +321,7 @@ func TestUnlockArmedFormClausesInBase(t *testing.T) {
 		"P473": {textP473, [][2]string{{textNoteGoes, textArmedGoes}}},
 		"P474": {textP474, [][2]string{{textNoteHolds, textArmedHolds}, {textNoteGoes, textArmedGoes}}},
 		"P466": {mysql.LeftoverNoteNonMasterText(n), [][2]string{{textNoteHolds, textArmedHolds}, {textNoteGoesThis, textArmedGoesThis}}},
-		"P462": {mysql.LeftoverNoteText(n), [][2]string{{textP462Locked, textP462Armed}, {textP462Why, textP462ArmedWhy}}},
+		"P462": {mysql.LeftoverNoteText(n), [][2]string{{textNoteHolds, textArmedHolds}}},
 	} {
 		for _, p := range c.pairs {
 			if strings.Count(c.base, p[0]) != 1 {
@@ -356,7 +357,7 @@ func TestUnlockYaRefusedUnderArmedChangesNothing(t *testing.T) {
 			switch {
 			case c.want != "" && errOut != c.want+"\n":
 				t.Errorf("stderr %q; want %q", errOut, c.want+"\n")
-			case c.want == "" && !strings.HasPrefix(errOut, "master ini terkunci dengan tanda kunci promote untuk kandidat dengan server_uuid "+wantArmedUnreadPhrase):
+			case c.want == "" && !strings.HasPrefix(errOut, "master ini menyimpan tanda bahwa kandidat dengan server_uuid "+wantArmedUnreadPhrase):
 				t.Errorf("stderr %q; want P462 with P476's phrase", errOut)
 			}
 			if after := dirSnapshot(t, r.dir); after != before {
@@ -398,6 +399,13 @@ func TestUnlockArmedNoteFailsAfterYa(t *testing.T) {
 			code, out, errOut := r.run("ya\n")
 			if code != 1 || !strings.Contains(out, "Ketik ya untuk") {
 				t.Errorf("code %d, stdout %q; want 1 after the question", code, out)
+			}
+			// What blocks the note here is a note that cannot be read: it stands,
+			// and P482 says so after the refusal.
+			if i := strings.Index(errOut, "Di server ini tersimpan catatan"); i < 0 || strings.Count(errOut[i:], "\n") != 1 {
+				t.Errorf("stderr %q; want P482 last", errOut)
+			} else {
+				errOut = errOut[:i]
 			}
 			if c.p471 {
 				wantP471CLI(t, errOut, noteTestUUID, r.dir)

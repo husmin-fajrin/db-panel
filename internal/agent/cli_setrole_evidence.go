@@ -31,7 +31,8 @@ const (
 		"Bila server dengan server_uuid %[1]s bisa ditulis, Anda akan punya dua master dan datanya bercabang tanpa bisa disatukan lagi. " +
 		"Sebelum itu, masuklah sendiri ke setiap server yang mungkin menjadi kandidat, hentikan agent di sana (sudo systemctl stop dbpanel-agent), " +
 		"lalu jalankan SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; " +
-		"Jangan lanjutkan bila ada server dengan server_uuid %[1]s yang menjawab 0 di salah satu angka, atau yang tidak bisa Anda periksa dan tidak bisa Anda pastikan mati."
+		"Jangan lanjutkan bila ada server dengan server_uuid %[1]s yang menjawab 0 di salah satu angka, atau yang tidak bisa Anda periksa dan tidak bisa Anda pastikan mati. " +
+		"Sesudah server ini dibuka atau Anda memutuskan tidak membukanya, nyalakan lagi agent yang Anda hentikan (sudo systemctl start dbpanel-agent)."
 	// setRoleEvidenceP411 is P411, printed before P394 when the source pin
 	// answered the greeting; %s is the pinned address.
 	setRoleEvidenceP411 = "Perhatian: master lama %s masih menjawab di port MySQL saat ini diperiksa. Pastikan aplikasi tidak lagi menulis ke sana sebelum menjawab ya."

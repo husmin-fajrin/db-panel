@@ -22,7 +22,7 @@ import (
 // armed record holds, the server does not hold the note yet, so each clause
 // that says it does is replaced, and only that clause.
 const (
-	// P466, P468 and P474: what the server holds.
+	// P462, P466, P468 and P474: what the server holds.
 	textNoteHolds  = "memegang catatan bahwa kandidat"
 	textArmedHolds = "menyimpan tanda bahwa kandidat"
 	// P467, P468, P473 and P474: what goes after ya.
@@ -37,11 +37,9 @@ const (
 	// P466: what the command it names removes.
 	textNoteGoesThis  = "hanya menghapus catatan ini"
 	textArmedGoesThis = "hanya menghapus tanda ini"
-	// P462 (--ya on a master): its first clause, around the server_uuid(s).
-	textP462Locked   = "master ini terkunci dengan tanda kunci promote untuk kandidat dengan server_uuid "
-	textP462Armed    = "master ini menyimpan tanda bahwa kandidat promote dengan server_uuid "
-	textP462Why      = ", tetapi tanpa berkas kunci di server ini, jadi kandidat itu mungkin sudah membuka tulis;"
-	textP462ArmedWhy = " mungkin sudah membuka tulis, tanpa berkas kunci di server ini;"
+	// P469 and P470: what was, or could not be, removed.
+	textNoteSubject  = "Catatan kandidat promote"
+	textArmedSubject = "Tanda kandidat promote"
 )
 
 // textP477 is P477 (ruling R292 point 4, not in the spec): unlock-master
@@ -49,17 +47,17 @@ const (
 // master whose MySQL it could not read whole (where P471's clauses about the
 // agent are not known to hold): the cause (textP477Note, or the armed
 // record's write error), the agent directory.
-const textP477 = "perintah ini berhenti sebelum membuka apa pun: %v. Perintah ini tidak mengubah MySQL server ini. Perbaiki direktori agent %s (ruang disk, pemilik root, izin tulis), lalu jalankan lagi di server ini: sudo dbpanel agent unlock-master"
+const textP477 = "perintah ini berhenti sebelum membuka apa pun: %v. Perbaiki direktori agent %s (ruang disk, pemilik root, izin tulis), lalu jalankan lagi di server ini: sudo dbpanel agent unlock-master"
 
 // textP477Note is P477's cause for a note that could not be written: the
 // server_uuid(s), why.
 const textP477Note = "catatan kandidat promote dengan server_uuid %s tidak bisa ditulis (%v)"
 
 // armedForm is s with each pair (old, new) of the armed forms replaced once,
-// when root is shown a server_uuid that only the armed record holds; s as it
-// is otherwise.
+// when root is shown a server_uuid that only the armed record holds, or that
+// the record cannot be read; s as it is otherwise.
 func armedForm(n mysql.LeftoverNote, s string, pairs ...string) string {
-	if len(n.ArmedOnly) == 0 {
+	if len(n.ArmedOnly) == 0 && n.ArmedErr == nil {
 		return s
 	}
 	for i := 0; i+1 < len(pairs); i += 2 {
@@ -93,7 +91,7 @@ func noteQuestionFor(n mysql.LeftoverNote, role string, lockToo bool) string {
 // read it): P462 on a master, P466 elsewhere, each in its armed form.
 func noteYaRefusal(n mysql.LeftoverNote, master bool) string {
 	if master {
-		return armedForm(n, mysql.LeftoverNoteText(n), textP462Locked, textP462Armed, textP462Why, textP462ArmedWhy)
+		return armedForm(n, mysql.LeftoverNoteText(n), textNoteHolds, textArmedHolds)
 	}
 	return armedForm(n, mysql.LeftoverNoteNonMasterText(n), textNoteHolds, textArmedHolds, textNoteGoesThis, textArmedGoesThis)
 }

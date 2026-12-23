@@ -19,7 +19,7 @@ import (
 // read-only now and at its next start. Fake MySQL (ldFake), no mysqld.
 
 // wantP475Fmt is P475 as the ruling gives it: the noted server_uuid(s), why.
-const wantP475Fmt = "server ini memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis, tetapi agent tidak bisa memastikan MySQL server ini baca-saja sekarang dan sesudah dinyalakan ulang (%v); agent mencoba lagi setiap 30 detik. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: kunci server ini sebagai root MySQL di server ini: SET PERSIST super_read_only = ON; SET PERSIST read_only = ON; Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master."
+const wantP475Fmt = "server ini memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis, tetapi agent tidak bisa memastikan MySQL server ini baca-saja sekarang dan sesudah dinyalakan ulang (%v); agent mencoba lagi setiap 30 detik. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: kunci server ini sebagai root MySQL di server ini: SET PERSIST super_read_only = ON; SET PERSIST read_only = ON; Perintah itu mengunci MySQL sekarang; perbaiki juga sebab di atas, karena tanpa itu MySQL bisa menyala lagi dalam keadaan bisa ditulis. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master."
 
 // armedGuardRig is an ldRig of role whose marker reads nobody and whose MySQL
 // started at boot (unix seconds).

@@ -335,7 +335,7 @@ func wantP404Text(uuid, cause, panel, seen string) string {
 func wantP404NonMasterText(uuid, cause, panel, seen string) string {
 	t := wantP404Text(uuid, cause, panel, seen)
 	i := strings.Index(t, "Sesudah ya, perintah ini mengganti")
-	return t[:i] + "Sesudah ya, perintah ini hanya menghapus berkas kunci; MySQL server ini tetap baca-saja dan tanda kunci di MySQL tidak diubah. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu."
+	return t[:i] + "Sesudah ya, perintah ini hanya menghapus berkas kunci; MySQL server ini tidak dibuka dan tidak diubah, termasuk tanda kunci di dalamnya. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu. Sesudah perintah ini selesai, nyalakan lagi agent yang Anda hentikan (sudo systemctl start dbpanel-agent)."
 }
 
 func askC9(l mysql.PromoteLock) string {

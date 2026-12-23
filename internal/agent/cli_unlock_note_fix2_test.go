@@ -20,7 +20,7 @@ import (
 // MySQL is never reached.
 
 const (
-	wantP467 = "Sesudah ya, perintah ini hanya menghapus catatan itu; MySQL server ini tetap baca-saja dan tidak dibuka. Sesudah catatan dihapus, server ini bisa dibuka dari panel menurut aturan yang biasa."
+	wantP467 = "Sesudah ya, perintah ini hanya menghapus catatan itu; MySQL server ini tidak dibuka dan tidak diubah. Sesudah catatan dihapus, server ini bisa dibuka dari panel menurut aturan yang biasa. Sesudah perintah ini selesai, nyalakan lagi agent yang Anda hentikan (sudo systemctl start dbpanel-agent)."
 	wantP468 = "Server ini dipin sebagai %s dan memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis saat server ini masih master. Perintah ini hanya menghapus catatan itu dan tidak membuka MySQL server ini; bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan jadikan server ini master lagi. Ketik ya untuk menghapus catatan, atau apa saja untuk membatalkan: "
 	wantP469 = "Catatan kandidat promote dihapus. MySQL server ini tidak diubah."
 	wantP470 = "Catatan kandidat promote di server ini tidak bisa dihapus (%v). Perbaiki sebabnya lalu jalankan perintah ini lagi."

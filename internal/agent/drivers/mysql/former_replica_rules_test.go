@@ -78,6 +78,8 @@ func TestEvidenceRefusalTexts(t *testing.T) {
 			"sumber yang dipin " + frSrc, "replica"},
 		{"E2", mysql.ReplicaEvidence{Kind: mysql.EvidenceRecord, Source: frSrc, At: frWhen},
 			wantP392("dilepas dari replika " + frSrc + " pada " + frWhenText), "dilepas dari replika " + frSrc + " pada " + frWhenText, "replica"},
+		{"E2 without a source", mysql.ReplicaEvidence{Kind: mysql.EvidenceRecord, At: frWhen},
+			wantP392("dilepas dari replika pada " + frWhenText), "dilepas dari replika pada " + frWhenText, "replica"},
 		{"E4", mysql.ReplicaEvidence{Kind: mysql.EvidenceForeignGTID}, wantP392("MySQL baca-saja dan memuat transaksi dari server lain"),
 			"MySQL baca-saja dan memuat transaksi dari server lain", "replica"},
 		{"P392d", mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, CandidateUUID: frCandUID}, wantP392d(frCandUID),
@@ -624,7 +626,7 @@ func TestBootstrapNoMasterPinWithEvidence(t *testing.T) {
 
 // TestStatusOpenNeedsRoot: mysql.status always says whether the server
 // needs root before it may be opened (spec 5.5): "" and no kind without
-// evidence, else the refusal text the agent would print, cut to 300 bytes,
+// evidence, else the refusal text the agent would print, cut to 650 bytes,
 // with its kind.
 func TestStatusOpenNeedsRoot(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})

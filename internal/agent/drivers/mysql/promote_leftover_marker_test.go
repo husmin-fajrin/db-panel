@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -408,7 +407,7 @@ func TestOpenPathsRefuseP418aWhileLeftoverU(t *testing.T) {
 		// state of the marker (promote_leftover_note_test.go).
 		_ = r.d.GuardTick(ctx, lgNow.Add(time.Hour))
 		err = tc.run(r)
-		if err == nil || !strings.HasPrefix(err.Error(), "master ini terkunci dengan tanda kunci promote untuk kandidat dengan server_uuid ") {
+		if err == nil || !strings.HasPrefix(err.Error(), "master ini memegang catatan bahwa kandidat dengan server_uuid ") {
 			t.Errorf("%s with a note standing = %v, want P462", tc.name, err)
 		}
 		wantNoFlagWrite(t, r.f)
@@ -559,53 +558,6 @@ func TestStatusPromoteMarkerLeft(t *testing.T) {
 	b, _ = json.Marshal(proto.MySQLStatus{PromoteMarkerLeft: "x"})
 	if !strings.Contains(string(b), `"promote_marker_left":"x"`) {
 		t.Errorf("status marshals as %s", b)
-	}
-}
-
-func TestNobodyBeforeLockCLIUsesWriteNobodyFirst(t *testing.T) {
-	ctx := context.Background()
-	r := newLGRig(t, nil)
-	db, err := r.h.Open(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	lift := filepath.Join(t.TempDir(), "lift.lock")
-	var a, b []string
-	rec := func(into *[]string, err error) func() {
-		return mysql.SetMarkPromoteOpt(func(_ context.Context, _ *sql.DB, name string, noLift bool) error {
-			*into = append(*into, fmt.Sprintf("%s noLift=%v", name, noLift))
-			return err
-		})
-	}
-	cause := errors.New("backup lock held by connection 55")
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{{"ok", nil}, {"fails", cause}, {"no account", mysql.ErrNoReplAccountValue()}} {
-		a, b = nil, nil
-		restore := rec(&a, tc.err)
-		werr := mysql.WriteNobodyFirst(ctx, db, r.d.Pins(), lift)
-		restore()
-		restore = rec(&b, tc.err)
-		cerr := mysql.NobodyBeforeLockCLI(ctx, db, r.d.Pins(), lift)
-		restore()
-		if fmt.Sprint(a) != fmt.Sprint(b) || len(a) != 1 || a[0] != "dbp-nobody noLift=false" {
-			t.Errorf("%s: statements %q vs %q", tc.name, a, b)
-		}
-		switch tc.name {
-		case "fails":
-			if werr == nil || !errors.Is(werr, cause) {
-				t.Errorf("WriteNobodyFirst = %v, want the cause", werr)
-			}
-			if cerr == nil || cerr.Error() != fmt.Sprintf(wantP418, cause) || !errors.Is(cerr, cause) {
-				t.Errorf("NobodyBeforeLockCLI = %v, want P418 with the cause", cerr)
-			}
-		default:
-			if werr != nil || cerr != nil {
-				t.Errorf("%s: errors %v, %v; want none", tc.name, werr, cerr)
-			}
-		}
 	}
 }
 

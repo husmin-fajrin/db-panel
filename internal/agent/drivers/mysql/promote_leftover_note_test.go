@@ -19,7 +19,7 @@ import (
 // and while it stands every opening path refuses with P462.
 
 // wantP462 is P462 as the ruling gives it; both %s are the noted server_uuid.
-const wantP462 = "master ini terkunci dengan tanda kunci promote untuk kandidat dengan server_uuid %s, tetapi tanpa berkas kunci di server ini, jadi kandidat itu mungkin sudah membuka tulis; panel tidak boleh membuka master ini. Bila server dengan server_uuid %s bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu"
+const wantP462 = "master ini memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis, jadi panel tidak boleh membuka master ini. Bila server dengan server_uuid %s bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu"
 
 func p462(uuid string) string { return fmt.Sprintf(wantP462, uuid, uuid) }
 
@@ -148,7 +148,7 @@ func TestUnreadableNoteCountsAsPresent(t *testing.T) {
 			t.Errorf("%s: note = %q, stands %v; want present and unreadable", name, uuid, stands)
 		}
 		err := r.d.OpenMasterWrites(context.Background(), r.h)
-		if err == nil || !strings.HasPrefix(err.Error(), "master ini terkunci dengan tanda kunci promote untuk kandidat dengan server_uuid ") {
+		if err == nil || !strings.HasPrefix(err.Error(), "master ini memegang catatan bahwa kandidat dengan server_uuid ") {
 			t.Errorf("%s: OpenMasterWrites = %v, want P462", name, err)
 		}
 	}

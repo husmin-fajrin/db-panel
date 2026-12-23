@@ -65,3 +65,32 @@ func TestLockPathsWriteNobodyFirstCLILockMaster(t *testing.T) {
 		}
 	})
 }
+
+// TestLockMasterNoteBetweenHoldsSaysReadOnly: a note (P465) or an armed
+// record that cannot be read (P476) found only in lock-master's second hold
+// refuses the lock file, and says that MySQL is read-only by now.
+func TestLockMasterNoteBetweenHoldsSaysReadOnly(t *testing.T) {
+	const head = "MySQL sudah read-only, tetapi kunci promosi gagal ditulis: "
+	r := newMarkerRig(t, markerRigOpts{marker: "dbp-nobody", role: "master"})
+	setVar(t, &lockMasterBetweenHolds, func() {
+		if err := os.WriteFile(filepath.Join(r.dir, mysql.LeftoverNoteFile), []byte(noteTestUUID+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	code, out, errOut := runMain("lock-master", "--dir", r.dir)
+	if want := head + fmt.Sprintf(wantP465, "lock-master", noteTestUUID) + "\n"; code != 1 || out != "" || errOut != want {
+		t.Fatalf("lock-master = %d, %q, %q; want 1 and %q", code, out, errOut, want)
+	}
+	r.wantFlags(t, true, true)
+	if _, ok, err := r.p.ReadLock(); ok || err != nil {
+		t.Errorf("lock file %v, %v; want none", ok, err)
+	}
+	if err := os.Remove(filepath.Join(r.dir, mysql.LeftoverNoteFile)); err != nil {
+		t.Fatal(err)
+	}
+	setVar(t, &lockMasterBetweenHolds, func() { putArmedCLI(t, r.dir, "bukan baris") })
+	code, _, errOut = runMain("lock-master", "--dir", r.dir)
+	if code != 1 || !strings.HasPrefix(errOut, head+"daftar tanda kunci promote di ") {
+		t.Errorf("lock-master = %d, %q; want 1 and P476 after %q", code, errOut, head)
+	}
+}

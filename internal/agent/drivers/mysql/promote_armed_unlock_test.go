@@ -91,7 +91,7 @@ func TestUnlockDeclineThenGuardKeepsMasterWritable(t *testing.T) {
 const wantP479Start = "MySQL server ini sudah bisa ditulis, tetapi tanda kandidat promote di daftar tanda kunci promote server ini tidak bisa dihapus ("
 
 // wantP479End is P479 after its why.
-const wantP479End = "). Perbaiki sebabnya lalu jalankan perintah ini lagi; selama tanda itu ada, server ini tidak bisa dibuka dari panel bila dikunci lagi. Selama tanda itu ada, promote terencana dan lock-master juga ditolak.\n"
+const wantP479End = "). Perbaiki sebabnya lalu jalankan perintah ini lagi. Bila MySQL server ini dikunci lagi atau menyala ulang selama tanda itu ada, agent menganggap kandidat itu mungkin sudah membuka tulis: ia menjaga MySQL server ini baca-saja, dan server ini tidak bisa dibuka dari panel.\n"
 
 // TestUnlockArmedRemovalBlockedNamesTheMark (ruling R292 point 4, review
 // I-1): on a writable master not started since, a young entry is exempt

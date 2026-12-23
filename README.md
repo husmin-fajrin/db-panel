@@ -3105,7 +3105,9 @@ terminal server, bukan di panel:
   tidak bisa dikosongkan (<sebab>); kunci ini tetap dipasang. Selama kunci ini
   berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka
   tulis sebagai master baru. Buka kunci ini dengan sudo dbpanel agent
-  unlock-master bila tidak lagi diperlukan." Di server yang dipin replika
+  unlock-master bila tidak lagi diperlukan; bila tanda itu saat itu masih
+  tidak bisa diganti, perintah itu belum membuka server ini dan menawarkan
+  jalan terakhir "buka paksa" dengan syaratnya." Di server yang dipin replika
   atau dikarantina, unlock-master hanya menghapus berkas kunci, jadi kalimat
   terakhirnya diganti: "Perhatian: tanda kunci promote di MySQL server ini
   tidak bisa dikosongkan (<sebab>); kunci ini tetap dipasang. Selama kunci ini
@@ -5993,10 +5995,11 @@ masih dipakai aplikasi, jangan jadikan server ini master: dua server yang sama-s
 menyimpan data yang berbeda. Bila server ini memang akan menjadi master, jalankan di server ini:
 sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel" Sebab di dalam kurung salah
 satu dari: "sumber yang dipin `<alamat sumber>`" (server ini dipin mengikuti sumber itu); "dilepas
-dari replika `<sumber>` pada `<waktu>`" (panel pernah melepasnya dari replika); atau "MySQL
-baca-saja dan memuat transaksi dari server lain". Di teks "konfigurasi master sudah ditulis" di
-bawah, sebabnya bisa juga: "kunci promote yang diklaim kandidat dengan server_uuid
-`<server_uuid kandidat>` dilepas root".
+dari replika `<sumber>` pada `<waktu>`" (panel pernah melepasnya dari replika; bila sumbernya tidak
+tercatat, tertulis "dilepas dari replika pada `<waktu>`"); atau "MySQL baca-saja dan memuat
+transaksi dari server lain". Di teks "konfigurasi master sudah ditulis" di bawah, sebabnya bisa
+juga: "kunci promote yang diklaim kandidat dengan server_uuid `<server_uuid kandidat>` dilepas
+root".
 
 </details>
 
@@ -6434,10 +6437,12 @@ unlock-master, yang menyebut server mana yang harus diperiksa lalu bertanya dulu
 ya mengosongkan daftar itu (jawaban lain tidak mengubah apa pun); sesudah itu ulangi langkah ini);
 master tidak dikunci". Atau: "tanda kunci promote untuk kandidat `<host:port>` tidak bisa dipasang
 di MySQL server ini (server_uuid kandidat itu ("`<server_uuid>`" tanpa tanda hubung) bukan 32 angka
-heksadesimal huruf kecil, jadi kandidat itu tidak bisa dicatat di daftar tanda kunci promote);
-master tidak dikunci". Jalan keluar ada di dalam tiap teks, kecuali yang terakhir: di sana direktori
-agent dan `sudo dbpanel agent unlock-master` tidak menolong; perintah `sudo dbpanel agent
-unlock-master` bertanya dulu dan hanya sesudah ya mengosongkan daftar itu.
+heksadesimal huruf kecil, jadi kandidat itu tidak bisa dicatat di daftar tanda kunci promote; pilih
+replika lain sebagai master baru, atau periksa server_uuid di MySQL server kandidat itu (SELECT
+@@GLOBAL.server_uuid;) dan ulangi langkah ini hanya bila bentuknya sudah benar); master tidak
+dikunci". Jalan keluar ada di dalam tiap teks; pada yang terakhir, direktori agent dan `sudo dbpanel
+agent unlock-master` tidak menolong. Perintah `sudo dbpanel agent unlock-master` bertanya dulu dan
+hanya sesudah ya mengosongkan daftar itu.
 
 </details>
 
@@ -6749,36 +6754,34 @@ baca-saja. Jalan keluarnya satu: `sudo dbpanel agent unlock-master` di server it
 itu bukan master; ia menyebut server mana yang harus Anda periksa, bertanya dulu, dan pada server
 yang bukan master hanya menghapus catatan.
 
-Tertulis (pembukaan master): "master ini terkunci dengan tanda kunci promote untuk kandidat dengan
-server_uuid `<server_uuid>`, tetapi tanpa berkas kunci di server ini, jadi kandidat itu mungkin
-sudah membuka tulis; panel tidak boleh membuka master ini. Bila server dengan server_uuid
-`<server_uuid>` bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah
-memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master;
-perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu" Pada server yang bukan
-master: "server ini memegang catatan bahwa kandidat dengan server_uuid `<server_uuid>` mungkin sudah
-membuka tulis saat server ini masih master, jadi panel tidak boleh membukanya. Bila server dengan
-server_uuid itu bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah
-memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master
-(perintah itu menyebut server mana yang harus diperiksa, bertanya dulu, dan hanya menghapus catatan
-ini), lalu ulangi langkah ini" Mengunci untuk promote atau `lock-master` ditolak: "`<perintah>`
-ditolak: server ini masih memegang catatan bahwa kandidat dengan server_uuid `<server_uuid>` mungkin
-sudah membuka tulis tanpa berkas kunci di server ini, jadi master ini tidak dikunci untuk kandidat
-lain: dua server bisa menjadi master. Bila server dengan server_uuid itu bisa ditulis, server itu
-kini master: jangan promote server lain dari master ini. Bila Anda sudah memastikan server itu tidak
-bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master (perintah itu menyebut server
-mana yang harus diperiksa dan bertanya dulu), lalu ulangi langkah ini". Dari `unlock-master --ya`, bila server_uuid itu baru ada di daftar tanda kunci promote (belum di
-catatan), di master:
-"master ini menyimpan tanda bahwa kandidat promote dengan server_uuid `<server_uuid>` mungkin sudah
-membuka tulis, tanpa berkas kunci di server ini; panel tidak boleh membuka master ini. Bila server
-dengan server_uuid `<server_uuid>` bisa ditulis, server itu kini master: jangan buka server ini. Bila
+Tertulis (pembukaan master): "master ini memegang catatan bahwa kandidat dengan server_uuid
+`<server_uuid>` mungkin sudah membuka tulis, jadi panel tidak boleh membuka master ini. Bila server
+dengan server_uuid `<server_uuid>` bisa ditulis, server itu kini master: jangan buka server ini.
+Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent
+unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu" Pada server
+yang bukan master: "server ini memegang catatan bahwa kandidat dengan server_uuid `<server_uuid>`
+mungkin sudah membuka tulis saat server ini masih master, jadi panel tidak boleh membukanya. Bila
+server dengan server_uuid itu bisa ditulis, server itu kini master: jangan buka server ini. Bila
 Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent
-unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu" dan di
-server yang bukan master: "server ini menyimpan tanda bahwa kandidat dengan server_uuid
-`<server_uuid>` mungkin sudah membuka tulis saat server ini masih master, jadi panel tidak boleh
-membukanya. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan buka
-server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo
-dbpanel agent unlock-master (perintah itu menyebut server mana yang harus diperiksa, bertanya dulu,
-dan hanya menghapus tanda ini), lalu ulangi langkah ini".
+unlock-master (perintah itu menyebut server mana yang harus diperiksa, bertanya dulu, dan hanya
+menghapus catatan ini), lalu ulangi langkah ini" Mengunci untuk promote atau `lock-master` ditolak:
+"`<perintah>` ditolak: server ini masih memegang catatan bahwa kandidat dengan server_uuid
+`<server_uuid>` mungkin sudah membuka tulis, jadi master ini tidak dikunci untuk kandidat lain: dua
+server bisa menjadi master. Bila server dengan server_uuid itu bisa ditulis, server itu kini master:
+jangan promote server lain dari master ini. Bila Anda sudah memastikan server itu tidak bisa
+ditulis, jalankan di server ini sudo dbpanel agent unlock-master (perintah itu menyebut server mana
+yang harus diperiksa dan bertanya dulu), lalu ulangi langkah ini". Dari `unlock-master --ya`, bila
+server_uuid itu baru ada di daftar tanda kunci promote (belum di catatan), di master: "master ini
+menyimpan tanda bahwa kandidat dengan server_uuid `<server_uuid>` mungkin sudah membuka tulis, jadi
+panel tidak boleh membuka master ini. Bila server dengan server_uuid `<server_uuid>` bisa ditulis,
+server itu kini master: jangan buka server ini. Bila Anda sudah memastikan server itu tidak bisa
+ditulis, jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana
+yang harus diperiksa dan bertanya dulu" dan di server yang bukan master: "server ini menyimpan tanda
+bahwa kandidat dengan server_uuid `<server_uuid>` mungkin sudah membuka tulis saat server ini masih
+master, jadi panel tidak boleh membukanya. Bila server dengan server_uuid itu bisa ditulis, server
+itu kini master: jangan buka server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis,
+jalankan di server ini sudo dbpanel agent unlock-master (perintah itu menyebut server mana yang
+harus diperiksa, bertanya dulu, dan hanya menghapus tanda ini), lalu ulangi langkah ini".
 
 </details>
 
@@ -6790,7 +6793,7 @@ dan hanya menghapus tanda ini), lalu ulangi langkah ini".
 2. Perbaiki direktori agent yang disebut (ruang disk, pemilik root, izin tulis).
 3. Bila server kandidat tidak bisa ditulis: jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)), juga bila perintah itu yang tadi menampilkan teks ini.
 
-**Artinya.** Agent tahu bahwa kandidat mungkin sudah membuka tulis, tetapi belum bisa mencatatnya. Sampai tertulis, agent tidak membuka server ini, tidak mengunci server ini untuk promote atau `lock-master`, dan menyalakan ulang MySQL-nya dari panel hanya sesudah menguncinya baca-saja. Bila teksnya "perintah ini berhenti sebelum membuka apa pun", `unlock-master` tidak membuka dan tidak mengubah MySQL server ini.
+**Artinya.** Agent tahu bahwa kandidat mungkin sudah membuka tulis, tetapi belum bisa mencatatnya. Sampai tertulis, agent tidak membuka server ini, tidak mengunci server ini untuk promote atau `lock-master`, dan menyalakan ulang MySQL-nya dari panel hanya sesudah menguncinya baca-saja. Bila teksnya "perintah ini berhenti sebelum membuka apa pun", `unlock-master` tidak membuka MySQL server ini.
 
 <details>
 <summary>Teks lengkap di layar</summary>
@@ -6830,8 +6833,10 @@ Atau: "server ini memegang catatan bahwa kandidat dengan server_uuid `<server_uu
 membuka tulis, tetapi agent tidak bisa memastikan MySQL server ini baca-saja sekarang dan sesudah
 dinyalakan ulang (`<galat>`); agent mencoba lagi setiap 30 detik. Bila server dengan server_uuid itu
 bisa ditulis, server itu kini master: kunci server ini sebagai root MySQL di server ini: SET PERSIST
-super_read_only = ON; SET PERSIST read_only = ON; Bila Anda sudah memastikan server itu tidak bisa
-ditulis, jalankan di server ini sudo dbpanel agent unlock-master."
+super_read_only = ON; SET PERSIST read_only = ON; Perintah itu mengunci MySQL sekarang; perbaiki
+juga sebab di atas, karena tanpa itu MySQL bisa menyala lagi dalam keadaan bisa ditulis. Bila Anda
+sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent
+unlock-master."
 
 </details>
 
@@ -7116,11 +7121,13 @@ datanya bercabang tanpa bisa disatukan lagi. Sebelum itu, masuklah sendiri ke se
 mungkin menjadi kandidat, hentikan agent di sana (sudo systemctl stop dbpanel-agent), lalu jalankan
 SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; Jangan lanjutkan bila ada
 server dengan server_uuid `<server_uuid kandidat>` yang menjawab 0 di salah satu angka, atau yang
-tidak bisa Anda periksa dan tidak bisa Anda pastikan mati.". Bila sumber yang dipin masih menjawab
-di port MySQL, dicetak lebih dulu: "Perhatian: master lama `<alamat sumber>` masih menjawab di port
-MySQL saat ini diperiksa. Pastikan aplikasi tidak lagi menulis ke sana sebelum menjawab ya.". Jawab
-`ya` hanya sesudah memeriksa yang diminta teks itu. Sesudah `ya`, bila server itu memang akan
-dipakai aplikasi, buka dengan `sudo dbpanel agent unlock-master`.
+tidak bisa Anda periksa dan tidak bisa Anda pastikan mati. Sesudah server ini dibuka atau Anda
+memutuskan tidak membukanya, nyalakan lagi agent yang Anda hentikan (sudo systemctl start
+dbpanel-agent).". Bila sumber yang dipin masih menjawab di port MySQL, dicetak lebih dulu:
+"Perhatian: master lama `<alamat sumber>` masih menjawab di port MySQL saat ini diperiksa. Pastikan
+aplikasi tidak lagi menulis ke sana sebelum menjawab ya.". Jawab `ya` hanya sesudah memeriksa yang
+diminta teks itu. Sesudah `ya`, bila server itu memang akan dipakai aplikasi, buka dengan `sudo
+dbpanel agent unlock-master`.
 
 </details>
 
@@ -7150,22 +7157,26 @@ belum membuktikan apa pun. Server yang tidak bisa Anda masuki: jawab ya hanya bi
 memastikan (lewat konsol atau penyedia mesinnya) bahwa server itu mati atau agentnya berhenti.
 Sesudah ya, perintah ini mengganti tanda kunci lebih dulu dan menunggu tanda klaim bebas; bila salah
 satu tidak bisa, ia berhenti, atau (tanpa --ya) menawarkan jalan terakhir dengan pertanyaannya
-sendiri." Sebab di dalam kurung salah satu dari "diklaim sambungan `<id sambungan>` pada `<waktu>`";
-"klaim dipegang sambungan id `<id sambungan>` dari `<asal sambungan>`"; "sesi sewa terputus"; "agent
-menyala ulang"; "kunci dipasang agent versi lama"; "berkas kunci promote tidak bisa dibaca
-(`<galat>`), jadi tidak diketahui apakah kunci ini sudah diklaim kandidat". Daftar replika yang
-kosong tertulis `tidak ada`. Di server yang bukan master, kalimat terakhir diganti: "Sesudah ya,
-perintah ini hanya menghapus berkas kunci; MySQL server ini tetap baca-saja dan tanda kunci di MySQL
-tidak diubah. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu." Sesudahnya, di
-server yang bukan master: "Sesudah ya, perintah ini hanya menghapus catatan itu; MySQL server ini
-tetap baca-saja dan tidak dibuka. Sesudah catatan dihapus, server ini bisa dibuka dari panel menurut
-aturan yang biasa." Bila catatan kandidat ikut berdiri: "Sesudah ya pada setiap pertanyaan berikut,
-perintah ini hanya menghapus catatan itu dan berkas kunci promote; MySQL server ini tetap baca-saja
-dan tidak dibuka, dan tanda kunci di MySQL-nya tidak diubah. Membuka server ini kelak tetap menuntut
-tanda itu diganti lebih dulu.". Bila daftar replika itu tidak bisa dibaca, tertulis
-`tidak bisa dibaca (<galat>)`. Bila berkas kunci promote tidak ada atau tidak bisa dibaca, alamat
-dari panel tertulis `tidak ada (berkas kunci tidak ada)` atau
-`tidak ada (berkas kunci tidak bisa dibaca)`.
+sendiri. Sesudah server ini dibuka atau Anda memutuskan tidak membukanya, nyalakan lagi agent yang
+Anda hentikan (sudo systemctl start dbpanel-agent)." Sebab di dalam kurung salah satu dari "diklaim
+sambungan `<id sambungan>` pada `<waktu>`"; "klaim dipegang sambungan id `<id sambungan>` dari
+`<asal sambungan>`"; "sesi sewa terputus"; "agent menyala ulang"; "kunci dipasang agent versi lama";
+"berkas kunci promote tidak bisa dibaca (`<galat>`), jadi tidak diketahui apakah kunci ini sudah
+diklaim kandidat". Daftar replika yang kosong tertulis `tidak ada`. Di server yang bukan master,
+kalimat terakhir diganti: "Sesudah ya, perintah ini hanya menghapus berkas kunci; MySQL server ini
+tidak dibuka dan tidak diubah, termasuk tanda kunci di dalamnya. Membuka server ini kelak tetap
+menuntut tanda itu diganti lebih dulu. Sesudah perintah ini selesai, nyalakan lagi agent yang Anda
+hentikan (sudo systemctl start dbpanel-agent)." Sesudahnya, di server yang bukan master: "Sesudah
+ya, perintah ini hanya menghapus catatan itu; MySQL server ini tidak dibuka dan tidak diubah.
+Sesudah catatan dihapus, server ini bisa dibuka dari panel menurut aturan yang biasa. Sesudah
+perintah ini selesai, nyalakan lagi agent yang Anda hentikan (sudo systemctl start dbpanel-agent)."
+Bila catatan kandidat ikut berdiri: "Sesudah ya pada setiap pertanyaan berikut, perintah ini hanya
+menghapus catatan itu dan berkas kunci promote; MySQL server ini tidak dibuka dan tidak diubah,
+termasuk tanda kunci di dalamnya. Membuka server ini kelak tetap menuntut tanda itu diganti lebih
+dulu. Sesudah perintah ini selesai, nyalakan lagi agent yang Anda hentikan (sudo systemctl start
+dbpanel-agent).". Bila daftar replika itu tidak bisa dibaca, tertulis `tidak bisa dibaca (<galat>)`.
+Bila berkas kunci promote tidak ada atau tidak bisa dibaca, alamat dari panel tertulis `tidak ada
+(berkas kunci tidak ada)` atau `tidak ada (berkas kunci tidak bisa dibaca)`.
 
 </details>
 
@@ -7188,7 +7199,9 @@ promote di server ini tidak bisa dibaca (`<galat>`), jadi agent tidak tahu kandi
 mungkin sudah membuka tulis. Jangan buka server ini bila ada replika lamanya yang sekarang bisa
 ditulis: Anda akan punya dua master yang menerima tulisan. Masuklah sendiri ke setiap replika lama,
 hentikan agentnya (sudo systemctl stop dbpanel-agent), lalu jalankan SELECT @@GLOBAL.server_uuid,
-@@GLOBAL.read_only, @@GLOBAL.super_read_only; Jangan buka server ini bila salah satunya menjawab 0."
+@@GLOBAL.read_only, @@GLOBAL.super_read_only; Jangan buka server ini bila salah satunya menjawab 0.
+Sesudah server ini dibuka atau Anda memutuskan tidak membukanya, nyalakan lagi agent yang Anda
+hentikan (sudo systemctl start dbpanel-agent)."
 
 </details>
 
@@ -7251,24 +7264,26 @@ dalam beberapa detik; jalankan perintah ini lagi. Bila tanda tetap dipegang: put
 dengan server_uuid `<server_uuid>`, atau bila agent di server itu sudah dihentikan (sudo systemctl
 stop dbpanel-agent) atau server itu dipastikan mati; lalu jalankan perintah ini lagi. Bila sambungan
 itu muncul lagi sesudah diputus, jalankan perintah ini tanpa --ya: ia menawarkan jalan terakhir
-"buka paksa" dengan syaratnya" Bila tanda klaim tidak bisa dipastikan bebas: "server ini tidak
-dibuka: tanda klaim promote di MySQL server ini tidak bisa dipastikan bebas (`<galat>`). Tanda kunci
-sudah diganti, jadi kandidat yang masih berjalan akan batal dalam beberapa detik; jalankan perintah
-ini lagi. Bila ini bertahan, jalankan perintah ini tanpa --ya: ia menawarkan jalan terakhir "buka
-paksa" dengan syaratnya" Sesudah buka paksa: "server ini tidak dibuka: tanda klaim promote di MySQL
-server ini tidak bisa dipastikan bebas atau milik sambungan yang tertulis di atas (`<galat>`).
-Jalankan perintah ini lagi tanpa --ya, sesudah memastikan langkah 1 sampai 3 dari teks JALAN
-TERAKHIR di atas" Kalimat tanda kunci diganti di atas, bila ditampilkan sendiri: "Tanda kunci sudah
-diganti, jadi kandidat yang masih berjalan akan batal dalam beberapa detik; jalankan perintah ini
-lagi." Tanda klaim tidak bisa dibaca: "tanda klaim tidak bisa dibaca (`<galat>`)". MySQL tidak bisa
-dihubungi: "MySQL server ini tidak bisa dihubungi (`<galat>`), jadi tanda kunci promote di sana
-tidak bisa dibaca dan tidak ada yang dibuka. Nyalakan atau perbaiki MySQL, lalu jalankan lagi: sudo
-dbpanel agent unlock-master". Berkas kunci sedang dipakai atau tidak bisa dibuka: "berkas kunci
-promote di server ini tidak bisa diambil untuk dipakai (`<galat>`), jadi perintah ini berhenti tanpa
-membuka MySQL server ini dan tanpa menghapus berkas kunci. Agent mungkin sedang memakainya: tunggu
-dua menit, lalu jalankan lagi di server ini: sudo dbpanel agent unlock-master. Bila pesan ini tetap
-muncul, periksa sistem berkas direktori agent `<direktori agent>` (terpasang hanya-baca atau disk
-penuh), perbaiki, lalu jalankan perintah itu lagi".
+"buka paksa" dengan syaratnya. Sesudah server ini dibuka atau Anda memutuskan tidak membukanya,
+nyalakan lagi agent yang Anda hentikan (sudo systemctl start dbpanel-agent)" Bila tanda klaim tidak
+bisa dipastikan bebas: "server ini tidak dibuka: tanda klaim promote di MySQL server ini tidak bisa
+dipastikan bebas (`<galat>`). Tanda kunci sudah diganti, jadi kandidat yang masih berjalan akan
+batal dalam beberapa detik; jalankan perintah ini lagi. Bila ini bertahan, jalankan perintah ini
+tanpa --ya: ia menawarkan jalan terakhir "buka paksa" dengan syaratnya" Sesudah buka paksa: "server
+ini tidak dibuka: tanda klaim promote di MySQL server ini tidak bisa dipastikan bebas atau milik
+sambungan yang tertulis di atas (`<galat>`). Jalankan perintah ini lagi tanpa --ya, sesudah
+memastikan langkah 1 sampai 3 dari teks JALAN TERAKHIR di atas" Kalimat tanda kunci diganti di atas,
+bila ditampilkan sendiri: "Tanda kunci sudah diganti, jadi kandidat yang masih berjalan akan batal
+dalam beberapa detik; jalankan perintah ini lagi." Tanda klaim tidak bisa dibaca: "tanda klaim tidak
+bisa dibaca (`<galat>`)". MySQL tidak bisa dihubungi: "MySQL server ini tidak bisa dihubungi
+(`<galat>`), jadi tanda kunci promote di sana tidak bisa dibaca dan tidak ada yang dibuka. Nyalakan
+atau perbaiki MySQL, lalu jalankan lagi: sudo dbpanel agent unlock-master". Berkas kunci sedang
+dipakai atau tidak bisa dibuka: "berkas kunci promote di server ini tidak bisa diambil untuk dipakai
+(`<galat>`), jadi perintah ini berhenti tanpa membuka MySQL server ini dan tanpa menghapus berkas
+kunci. Agent mungkin sedang memakainya: tunggu dua menit, lalu jalankan lagi di server ini: sudo
+dbpanel agent unlock-master. Bila pesan ini tetap muncul, periksa sistem berkas direktori agent
+`<direktori agent>` (terpasang hanya-baca atau disk penuh), perbaiki, lalu jalankan perintah itu
+lagi".
 
 </details>
 
@@ -7300,9 +7315,10 @@ atas. Sesudah dibuka: agent server ini terus mencoba mengganti tanda kunci lama 
 sampai berhasil; selama itu server ini tidak bisa dikunci lagi, dan kandidat yang agentnya menyala
 lagi menolak membuka karena server ini bisa ditulis. Bila MySQL server ini menyala ulang sebelum
 tanda itu diganti, agent bisa menguncinya baca-saja lagi; bila itu terjadi, jalankan perintah ini
-lagi. Ketik buka paksa untuk melanjutkan, atau tekan
-Enter untuk berhenti:" Yang menahan, satu atau dua baris: "tanda klaim dipegang sambungan id
-`<id sambungan>` (`<akun>`)"; "tanda kunci tidak bisa diganti (`<galat>`); kunci backup dipegang
+lagi. Sesudah server ini dibuka atau Anda memutuskan tidak membukanya, nyalakan lagi agent yang Anda
+hentikan (sudo systemctl start dbpanel-agent). Ketik buka paksa untuk melanjutkan, atau tekan Enter
+untuk berhenti:" Yang menahan, satu atau dua baris: "tanda klaim dipegang sambungan id `<id
+sambungan>` (`<akun>`)"; "tanda kunci tidak bisa diganti (`<galat>`); kunci backup dipegang
 sambungan id `<id sambungan>` (`<akun>`)"; "kunci baca-saja penuh belum terpasang lagi sesudah 60
 detik". Sesudah dibuka dengan jalan ini: "Perhatian: server ini dibuka dengan buka paksa tanpa
 mengganti tanda kunci promote. Bila tanda kunci lama masih ada di MySQL-nya, agent server ini (bila
@@ -7322,9 +7338,9 @@ dbpanel agent unlock-master"
 **Yang harus dilakukan**
 
 1. Periksa dulu ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)); ketik `ya` hanya bila aman, jawaban lain tidak mengubah apa pun.
-2. Bila catatan atau tanda kandidat tidak bisa dihapus sesudah server dibuka: perbaiki sebabnya lalu jalankan perintah itu lagi.
+2. Bila perintah berhenti sesudah `ya`, atau catatan atau tanda kandidat tidak bisa dihapus sesudah server dibuka: perbaiki sebabnya lalu jalankan perintah itu lagi.
 
-**Artinya.** Perintah mengganti tanda kunci promote di MySQL lebih dulu, lalu membuka MySQL server ini untuk ditulis tanpa memeriksa kandidat atau replika mana pun. Selama catatan atau tanda kandidat tidak bisa dihapus, promote terencana dan `lock-master` juga ditolak, dan server tidak bisa dibuka dari panel bila dikunci lagi.
+**Artinya.** Perintah mengganti tanda kunci promote di MySQL lebih dulu, lalu membuka MySQL server ini untuk ditulis tanpa memeriksa kandidat atau replika mana pun. Bila perintah berhenti sesudah `ya` sebelum selesai, catatan kandidat bisa tertinggal: selama catatan itu ada, agent mengunci server ini baca-saja dalam sekitar 30 detik, juga bila sekarang bisa ditulis; panel tidak bisa membukanya, dan promote terencana dan `lock-master` ditolak. Bila yang tertinggal hanya tanda kandidat, hal yang sama terjadi begitu MySQL server ini dikunci lagi atau menyala ulang.
 
 <details>
 <summary>Teks lengkap di layar</summary>
@@ -7334,23 +7350,32 @@ berkas kunci promote, tetapi MySQL-nya masih memuat tanda kunci promote lama. Pe
 tanda itu lebih dulu, lalu membuka MySQL server ini untuk ditulis tanpa memeriksa kandidat atau
 replika mana pun; bila salah satunya sudah menjadi master, Anda akan punya dua master yang bisa
 ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan:" Bila agent mencatat kandidat
-yang mungkin sudah membuka tulis: "Server ini tidak punya berkas kunci promote, tetapi agent
-mencatat bahwa kandidat dengan server_uuid `<server_uuid>` mungkin sudah membuka tulis. Perintah ini
-mengganti tanda kunci promote di MySQL-nya bila masih ada, lalu membuka MySQL server ini untuk
-ditulis tanpa memeriksa kandidat atau replika mana pun; bila server itu sudah menjadi master, Anda
-akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk
+yang mungkin sudah membuka tulis: "Agent server ini mencatat bahwa kandidat dengan server_uuid
+`<server_uuid>` mungkin sudah membuka tulis. Perintah ini mengganti tanda kunci promote di MySQL-nya
+bila masih ada, lalu membuka MySQL server ini untuk ditulis tanpa memeriksa kandidat atau replika
+mana pun; bila server itu sudah menjadi master, Anda akan punya dua master yang bisa ditulis. Bila
+perintah ini berhenti sesudah ya sebelum selesai, catatan itu bisa tetap ada; selama catatan itu
+ada, agent (bila berjalan) mengunci MySQL server ini baca-saja, juga bila sekarang bisa ditulis, dan
+jalan keluarnya menjalankan perintah ini lagi. Ketik ya untuk melanjutkan, atau apa saja untuk
 membatalkan:" Sesudah dibuka, catatan tidak bisa dihapus: "MySQL server ini sudah bisa ditulis,
-tetapi catatan kandidat promote di server ini tidak bisa dihapus (`<galat>`). Perbaiki sebabnya lalu
-jalankan perintah ini lagi; selama catatan itu ada, server ini tidak bisa dibuka dari panel bila
-dikunci lagi. Selama catatan berdiri, promote terencana dan lock-master juga ditolak." dengan sebab
-"MySQL terbaca baca-saja lagi sebelum catatan dihapus (read_only `<read_only>`, super_read_only
-`<super_read_only>`)". Bila tidak ada catatan dan yang tidak bisa dihapus adalah tanda di daftar
-tanda kunci promote: "MySQL server ini sudah bisa ditulis, tetapi tanda kandidat promote di daftar
-tanda kunci promote server ini tidak bisa dihapus (`<galat>`). Perbaiki sebabnya lalu jalankan
-perintah ini lagi; selama tanda itu ada, server ini tidak bisa dibuka dari panel bila dikunci lagi.
-Selama tanda itu ada, promote terencana dan lock-master juga ditolak." dengan sebab "MySQL terbaca
-baca-saja lagi sebelum tanda itu dihapus (read_only `<read_only>`, super_read_only
-`<super_read_only>`)".
+tetapi catatan kandidat promote di server ini tidak bisa dihapus (`<galat>`). Selama catatan itu
+ada, agent server ini (bila berjalan) mengunci MySQL server ini baca-saja lagi dalam sekitar 30
+detik, server ini tidak bisa dibuka dari panel, dan promote terencana dan lock-master ditolak.
+Perbaiki sebabnya lalu jalankan perintah ini lagi." dengan sebab "MySQL terbaca baca-saja lagi
+sebelum catatan dihapus (read_only `<read_only>`, super_read_only `<super_read_only>`)". Bila
+perintah berhenti sesudah ya dan catatan itu ada: "Di server ini tersimpan catatan bahwa kandidat
+promote dengan server_uuid `<server_uuid>` mungkin sudah membuka tulis. Selama catatan itu ada,
+agent server ini (bila berjalan) menjaga MySQL server ini baca-saja: bila sekarang bisa ditulis,
+agent menguncinya dalam sekitar 30 detik; panel tidak bisa membukanya. Bila server dengan
+server_uuid itu bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah
+memastikan server itu tidak bisa ditulis, jalankan lagi di server ini: sudo dbpanel agent
+unlock-master". Bila tidak ada catatan dan yang tidak bisa dihapus adalah tanda di daftar tanda
+kunci promote: "MySQL server ini sudah bisa ditulis, tetapi tanda kandidat promote di daftar tanda
+kunci promote server ini tidak bisa dihapus (`<galat>`). Perbaiki sebabnya lalu jalankan perintah
+ini lagi. Bila MySQL server ini dikunci lagi atau menyala ulang selama tanda itu ada, agent
+menganggap kandidat itu mungkin sudah membuka tulis: ia menjaga MySQL server ini baca-saja, dan
+server ini tidak bisa dibuka dari panel." dengan sebab "MySQL terbaca baca-saja lagi sebelum tanda
+itu dihapus (read_only `<read_only>`, super_read_only `<super_read_only>`)".
 
 </details>
 
@@ -7380,12 +7405,12 @@ jangan jadikan server ini master lagi. Ketik ya untuk melanjutkan, atau apa saja
 Hasilnya: "Catatan kandidat promote dihapus. MySQL server ini tidak diubah." atau "Catatan kandidat
 promote di server ini tidak bisa dihapus (`<galat>`). Perbaiki sebabnya lalu jalankan perintah ini
 lagi.". Catatan yang sudah dihapus tidak menghalangi membuka server itu dari panel menurut aturan
-biasa.
-Bila server_uuid itu baru ada di daftar tanda kunci promote (belum di catatan), pertanyaan dan
-teks di atas memakai "menyimpan tanda bahwa kandidat" di tempat "memegang catatan bahwa kandidat",
-"menghapus tanda itu" di tempat "menghapus catatan itu", "Sesudah tanda itu dihapus" di tempat
-"Sesudah catatan dihapus", "Ketik ya untuk menghapus tanda itu," di tempat "Ketik ya untuk
-menghapus catatan,", dan "hanya menghapus tanda ini" di tempat "hanya menghapus catatan ini".
+biasa. Bila server_uuid itu baru ada di daftar tanda kunci promote (belum di catatan), pertanyaan
+dan teks di atas memakai "menyimpan tanda bahwa kandidat" di tempat "memegang catatan bahwa
+kandidat", "menghapus tanda itu" di tempat "menghapus catatan itu", "Sesudah tanda itu dihapus" di
+tempat "Sesudah catatan dihapus", "Ketik ya untuk menghapus tanda itu," di tempat "Ketik ya untuk
+menghapus catatan,", "Tanda kandidat promote" di tempat "Catatan kandidat promote", dan "hanya
+menghapus tanda ini" di tempat "hanya menghapus catatan ini".
 
 </details>
 

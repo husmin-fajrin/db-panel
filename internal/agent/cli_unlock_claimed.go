@@ -323,24 +323,37 @@ const (
 		"lalu membuka MySQL server ini untuk ditulis tanpa memeriksa kandidat atau replika mana pun; bila salah satunya sudah menjadi master, " +
 		"Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
 	// textP463 is P463 (not in the ruling R278): the question of a master with
-	// no lock file while the agent's note of a candidate that may have opened
-	// stands (the marker may still be -u or already replaced). %s is that
-	// candidate's server_uuid.
-	textP463 = "Server ini tidak punya berkas kunci promote, tetapi agent mencatat bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis. Perintah ini mengganti tanda kunci promote di MySQL-nya bila masih ada, " +
+	// no candidate's lock file while the agent's note of a candidate that may
+	// have opened stands, or its armed entry (the marker may still be -u or
+	// already replaced; a lock-master lock may stand). %s is that candidate's
+	// server_uuid.
+	textP463 = "Agent server ini mencatat bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis. Perintah ini mengganti tanda kunci promote di MySQL-nya bila masih ada, " +
 		"lalu membuka MySQL server ini untuk ditulis tanpa memeriksa kandidat atau replika mana pun; bila server itu sudah menjadi master, " +
-		"Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
+		"Anda akan punya dua master yang bisa ditulis. Bila perintah ini berhenti sesudah ya sebelum selesai, catatan itu bisa tetap ada; " +
+		"selama catatan itu ada, agent (bila berjalan) mengunci MySQL server ini baca-saja, juga bila sekarang bisa ditulis, dan jalan keluarnya menjalankan perintah ini lagi. " +
+		"Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
 	// textP464 is P464 (not in the ruling R278): the server was opened but
 	// the note could not be removed; %v is why.
 	textP464 = "MySQL server ini sudah bisa ditulis, tetapi catatan kandidat promote di server ini tidak bisa dihapus (%v). " +
-		"Perbaiki sebabnya lalu jalankan perintah ini lagi; selama catatan itu ada, server ini tidak bisa dibuka dari panel bila dikunci lagi. " +
-		"Selama catatan berdiri, promote terencana dan lock-master juga ditolak."
+		"Selama catatan itu ada, agent server ini (bila berjalan) mengunci MySQL server ini baca-saja lagi dalam sekitar 30 detik, " +
+		"server ini tidak bisa dibuka dari panel, dan promote terencana dan lock-master ditolak. " +
+		"Perbaiki sebabnya lalu jalankan perintah ini lagi."
 	// textP479 is P479 (not in the spec; ruling R292, review I-1): P464 where
 	// no note stands, so what could not be removed is the armed entries root
 	// was shown (a young entry exempt after ya on a writable master, then an
 	// agent directory that cannot be written); %v is why.
 	textP479 = "MySQL server ini sudah bisa ditulis, tetapi tanda kandidat promote di daftar tanda kunci promote server ini tidak bisa dihapus (%v). " +
-		"Perbaiki sebabnya lalu jalankan perintah ini lagi; selama tanda itu ada, server ini tidak bisa dibuka dari panel bila dikunci lagi. " +
-		"Selama tanda itu ada, promote terencana dan lock-master juga ditolak."
+		"Perbaiki sebabnya lalu jalankan perintah ini lagi. " +
+		"Bila MySQL server ini dikunci lagi atau menyala ulang selama tanda itu ada, agent menganggap kandidat itu mungkin sudah membuka tulis: " +
+		"ia menjaga MySQL server ini baca-saja, dan server ini tidak bisa dibuka dari panel."
+	// textP482 is P482 (not in the spec): unlock-master ended after "ya" while
+	// the note stands (its conversion of the armed record may just have written
+	// it), so Rule K keeps the server read-only, also one that is writable now.
+	// %s is the noted server_uuid(s).
+	textP482 = "Di server ini tersimpan catatan bahwa kandidat promote dengan server_uuid %s mungkin sudah membuka tulis. " +
+		"Selama catatan itu ada, agent server ini (bila berjalan) menjaga MySQL server ini baca-saja: bila sekarang bisa ditulis, agent menguncinya dalam sekitar 30 detik; panel tidak bisa membukanya. " +
+		"Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan buka server ini. " +
+		"Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan lagi di server ini: sudo dbpanel agent unlock-master"
 	// textP455 is P455 (not in the spec): printed after a forced opening
 	// whose dbp-nobody was not written.
 	textP455 = "Perhatian: server ini dibuka dengan buka paksa tanpa mengganti tanda kunci promote. Bila tanda kunci lama masih ada di MySQL-nya, " +
@@ -444,6 +457,8 @@ type unlockRun struct {
 	// unrecorded: a forced opening whose armed entries could not be written
 	// (P480).
 	unrecorded bool
+	// noteSaid: P464 or P480 was printed, which name what P482 does.
+	noteSaid bool
 	// besideNote: a lock file stands beside the note; P404 for the noted
 	// candidate(s) is printed before the lock's own (R280).
 	besideNote bool
@@ -455,7 +470,9 @@ func (u *unlockRun) master() bool { return u.role == "master" || u.kind == "cli"
 // candidate, the noted server_uuid(s) when the note stands.
 func (u *unlockRun) uuidText() string {
 	if u.note && u.noFile {
-		return u.noteShown.UUIDText()
+		// The -u marker's server_uuid too: the note may not hold it, or not be
+		// readable.
+		return u.shownNote().UUIDText()
 	}
 	if u.uuid == "" {
 		return textNoUUID
@@ -578,7 +595,11 @@ func (u *unlockRun) printNoteP404() {
 
 // textP404NonMaster is the last sentence of P404 on a role that is not master
 // (R256), in place of the master's.
-const textP404NonMaster = "Sesudah ya, perintah ini hanya menghapus berkas kunci; MySQL server ini tetap baca-saja dan tanda kunci di MySQL tidak diubah. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu."
+const textP404NonMaster = "Sesudah ya, perintah ini hanya menghapus berkas kunci; MySQL server ini tidak dibuka dan tidak diubah, termasuk tanda kunci di dalamnya. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu. " + textStartAgain
+
+// textStartAgain ends P404 on a role that is not master, P467 and P473: P404
+// told root to stop the agents of the servers it checks.
+const textStartAgain = "Sesudah perintah ini selesai, nyalakan lagi agent yang Anda hentikan (sudo systemctl start dbpanel-agent)."
 
 // p404Text is P404's format for the role.
 func p404Text(master bool) string {
@@ -648,9 +669,11 @@ func (u *unlockRun) ask() int {
 	}
 	code, fail := u.strict()
 	if fail == nil {
+		u.sayNoteLeft(code)
 		return code
 	}
 	u.say(fail)
+	u.sayNoteLeft(1)
 	if u.yes {
 		return 1
 	}
@@ -1042,6 +1065,8 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 	// noteLeft: a note stands after the removals (read under this hold);
 	// without one, what root is told stayed is the armed entries (P479).
 	noteLeft := true
+	// removalTried: noteErr is a removal's own, not a flags read before it.
+	removalTried := false
 	if (u.note || u.leftUUID != "") && forcedErr == nil {
 		hctx, hcancel := context.WithTimeout(context.WithoutCancel(o.ctx), cliDBTimeout)
 		hro, hsro, herr := o.sess.Flags(hctx)
@@ -1052,6 +1077,7 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 		case hro || hsro:
 			noteErr = fmt.Errorf(textNoteKeptRelocked, onOff(hro), onOff(hsro))
 		default:
+			removalTried = true
 			noteErr = u.p.ClearLeftoverNote(shown)
 			if !forced {
 				if err := u.p.ClearArmedShown(shown, lockNonce); err != nil {
@@ -1071,6 +1097,13 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 		if err := u.p.DisarmCLI(lockNonce); err != nil {
 			slog.Warn("unlock-master: the armed entry of the removed lock not removed", "nonce", lockNonce, "err", err)
 		}
+	}
+	if noteErr != nil && !removalTried && !noteLeft && (forced || !u.armedShownStands(shown)) {
+		// Nothing was removed because the flags did not read open, and nothing
+		// root was shown stands (a forced opening keeps the entries of the -u
+		// markers on purpose, RecordForced): there is nothing to report, and
+		// the flags read below say how the server is.
+		noteErr = nil
 	}
 	o.releaseFlock()
 	if unlockStepHook("after-flock") {
@@ -1123,11 +1156,13 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 	if forcedErr != nil {
 		slog.Error("unlock-master: forced opening not recorded in the armed entries", "err", forcedErr)
 		fmt.Fprintf(u.stderr, textP480+"\n", u.dir, forcedErr)
+		u.noteSaid = true
 		return 1
 	}
 	if noteErr != nil {
 		if noteLeft {
 			fmt.Fprintf(u.stderr, textP464+"\n", noteErr)
+			u.noteSaid = true
 		} else {
 			fmt.Fprintf(u.stderr, textP479+"\n", noteErr)
 		}
@@ -1138,6 +1173,13 @@ func (u *unlockRun) openMaster(o *openCtx, claim unlockClaim, nobodyWritten bool
 		fmt.Fprintf(u.stderr, unlockMasterMarkerWarn+"\n", cliLiftCause(markErr))
 	}
 	return 0
+}
+
+// armedShownStands is whether the armed record still holds an entry root was
+// shown; one that cannot be read may.
+func (u *unlockRun) armedShownStands(shown mysql.LeftoverNote) bool {
+	a := u.p.ReadArmed()
+	return a.Err != nil || slices.ContainsFunc(a.Entries, func(e mysql.ArmedEntry) bool { return slices.Contains(shown.UUIDs, e.UUID) })
 }
 
 // ---- the texts of a failure ----
@@ -1221,7 +1263,21 @@ func (u *unlockRun) offerForce(f *strictFail) int {
 		return 1
 	}
 	u.claimShown = f.nobody == nil || shown.held
-	return u.forced(shown, f.nobody == nil)
+	code := u.forced(shown, f.nobody == nil)
+	u.sayNoteLeft(code)
+	return code
+}
+
+// sayNoteLeft is P482 where the command ended after "ya" and a note stands
+// now, whatever text ended it: root answered a question that did not say so,
+// or P417 is asked next. P464 and P480 say it themselves (noteSaid).
+func (u *unlockRun) sayNoteLeft(code int) {
+	if code == crashCode || u.noteSaid {
+		return
+	}
+	if n, stands := u.p.ReadLeftoverNote(); stands {
+		fmt.Fprintf(u.stderr, textP482+"\n", n.UUIDText())
+	}
 }
 
 // describeHolders reads, outside any flock, who holds the claim and (when
@@ -1365,11 +1421,16 @@ func unlockMarkerGuard(p *mysql.Pins, role, kind string, l mysql.PromoteLock, le
 	if kind == "unreadable" {
 		// A lock file that cannot be read may hold a claimed lock: P404 with
 		// the doubt as its cause, the candidate's server_uuid from the marker
-		// (the -u or the 62-character form) or, failing that, from the note;
-		// a marker that names none gets P461. P82 is asked after it (R268).
+		// (the -u or the 62-character form) and those of the note; where
+		// neither names one, P461. P82 is asked after it (R268).
 		shown := ms
-		if noted && shown.UUID == "" {
-			shown.UUID, shown.Err = note.UUIDText(), nil
+		if noted {
+			// Every server_uuid there is to check: the marker's and the note's.
+			n := note
+			if u := strings.ToLower(strings.ReplaceAll(ms.UUID, "-", "")); u != "" && !slices.Contains(n.UUIDs, u) {
+				n.UUIDs = append(slices.Clone(n.UUIDs), u)
+			}
+			shown.UUID, shown.Err = n.UUIDText(), nil
 		}
 		printUnreadableLock(p, role, shown, lerr, yes, stdout, stderr)
 	}
@@ -1422,9 +1483,11 @@ func unlockMarkerGuard(p *mysql.Pins, role, kind string, l mysql.PromoteLock, le
 	}
 	code, fail := u.strict()
 	if fail == nil {
+		u.sayNoteLeft(code)
 		return code, true
 	}
 	u.say(fail)
+	u.sayNoteLeft(1)
 	if u.yes {
 		return 1, true
 	}

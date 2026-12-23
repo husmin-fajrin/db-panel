@@ -21,13 +21,13 @@ import (
 // candidate of a leftover -u marker found on a read-only master with no lock
 // file, with the marker still standing and after dbp-nobody replaced it.
 func text5b3dP462(uuid string) string {
-	return fmt.Sprintf("master ini terkunci dengan tanda kunci promote untuk kandidat dengan server_uuid %s, tetapi tanpa berkas kunci di server ini, jadi kandidat itu mungkin sudah membuka tulis; panel tidak boleh membuka master ini. Bila server dengan server_uuid %s bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu", uuid, uuid)
+	return fmt.Sprintf("master ini memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis, jadi panel tidak boleh membuka master ini. Bila server dengan server_uuid %s bisa ditulis, server itu kini master: jangan buka server ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu", uuid, uuid)
 }
 
 // text5b3dP465 is P465 (R280) for what ("promote ke <server>" or
 // "lock-master") and the noted server_uuid(s), as the ruling gives it.
 func text5b3dP465(what, uuids string) string {
-	return fmt.Sprintf("%s ditolak: server ini masih memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis tanpa berkas kunci di server ini, jadi master ini tidak dikunci untuk kandidat lain: dua server bisa menjadi master. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan promote server lain dari master ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master (perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu), lalu ulangi langkah ini", what, uuids)
+	return fmt.Sprintf("%s ditolak: server ini masih memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis, jadi master ini tidak dikunci untuk kandidat lain: dua server bisa menjadi master. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan promote server lain dari master ini. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master (perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu), lalu ulangi langkah ini", what, uuids)
 }
 
 // text5b3dP466 is P466 (R280) for the noted server_uuid(s), as the ruling
@@ -346,7 +346,7 @@ func TestE2ELeftoverMarkerCandidateOpenedMasterStaysLocked(t *testing.T) {
 		if !strings.Contains(out, text5b3dP404Head(aUUID)) {
 			t.Errorf("unlock-master printed no P404 with A's server_uuid %s", aUUID)
 		}
-		if want := "agent mencatat bahwa kandidat dengan server_uuid " + aUUID + " mungkin sudah membuka tulis"; !strings.Contains(out, want) {
+		if want := "Agent server ini mencatat bahwa kandidat dengan server_uuid " + aUUID + " mungkin sudah membuka tulis"; !strings.Contains(out, want) {
 			t.Errorf("unlock-master asked no P463 naming A")
 		}
 		if got := e.writableServers(t); !slices.Equal(got, []string{m.name}) {

@@ -26,7 +26,7 @@ const (
 	// wantArmedUnreadPhrase is P476's phrase in a uuid list, before its why.
 	wantArmedUnreadPhrase = "tidak diketahui (daftar tanda kunci promote tidak bisa dibaca: "
 	// wantP473 and wantP474 are the texts of ruling R284 section 5.
-	wantP473 = "Sesudah ya pada setiap pertanyaan berikut, perintah ini hanya menghapus catatan itu dan berkas kunci promote; MySQL server ini tetap baca-saja dan tidak dibuka, dan tanda kunci di MySQL-nya tidak diubah. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu."
+	wantP473 = "Sesudah ya pada setiap pertanyaan berikut, perintah ini hanya menghapus catatan itu dan berkas kunci promote; MySQL server ini tidak dibuka dan tidak diubah, termasuk tanda kunci di dalamnya. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu. Sesudah perintah ini selesai, nyalakan lagi agent yang Anda hentikan (sudo systemctl start dbpanel-agent)."
 	wantP474 = "Server ini dipin sebagai %s dan memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis saat server ini masih master. Sesudah ya di sini dan di pertanyaan berikutnya, perintah ini menghapus catatan itu dan berkas kunci promote server ini; MySQL server ini tidak dibuka. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan jadikan server ini master lagi. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
 )
 
@@ -105,7 +105,7 @@ func TestUnlockMasterConvertsArmedAfterYa(t *testing.T) {
 		putArmedCLI(t, r.dir, armedLineCLI(armedTestNonce, noteTestUUID))
 		code, out, errOut := r.run("ya\n")
 		want := p404NoteOnly(noteTestUUID, "tidak ada (berkas kunci tidak ada)", false)
-		want = want[:strings.Index(want, "Sesudah ya, perintah ini")] + wantP467Armed + "\n" + fmt.Sprintf(wantP468Armed, "replica", noteTestUUID) + wantP469 + "\n"
+		want = want[:strings.Index(want, "Sesudah ya, perintah ini")] + wantP467Armed + "\n" + fmt.Sprintf(wantP468Armed, "replica", noteTestUUID) + wantP469Armed + "\n"
 		if code != 0 || out != want || errOut != "" {
 			t.Fatalf("code %d, stdout %q, stderr %q; want %q", code, out, errOut, want)
 		}
@@ -125,7 +125,7 @@ func TestUnlockMasterArmedUnreadable(t *testing.T) {
 		if code != 0 || errOut != "" || !r.fs.opened {
 			t.Fatalf("code %d, stdout %q, stderr %q, opened %v", code, out, errOut, r.fs.opened)
 		}
-		i := strings.Index(out, "Server ini tidak punya berkas kunci promote, tetapi agent mencatat bahwa kandidat dengan server_uuid "+wantArmedUnreadPhrase)
+		i := strings.Index(out, "Agent server ini mencatat bahwa kandidat dengan server_uuid "+wantArmedUnreadPhrase)
 		if i < 0 {
 			t.Errorf("stdout %q; want P463 with P476's phrase", out)
 		}
@@ -144,7 +144,7 @@ func TestUnlockMasterArmedUnreadable(t *testing.T) {
 		r := newUnlockRig(t, "replica", mysql.PromoteLock{})
 		putArmedCLI(t, r.dir, "bukan baris")
 		code, out, errOut := r.run("ya\n")
-		if code != 0 || errOut != "" || !strings.Contains(out, "Server ini dipin sebagai replica dan memegang catatan bahwa kandidat dengan server_uuid "+wantArmedUnreadPhrase) {
+		if code != 0 || errOut != "" || !strings.Contains(out, "Server ini dipin sebagai replica dan menyimpan tanda bahwa kandidat dengan server_uuid "+wantArmedUnreadPhrase) {
 			t.Fatalf("code %d, stdout %q, stderr %q; want P468 with P476's phrase", code, out, errOut)
 		}
 		if armedExists(t, r.dir) || len(r.fs.calls) != 0 {

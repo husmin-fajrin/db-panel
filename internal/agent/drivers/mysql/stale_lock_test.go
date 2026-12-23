@@ -249,7 +249,7 @@ func TestQuarantineLockRemovalFailureEndsAtP177(t *testing.T) {
 	// A lock of an older agent is claimed by doubt: P404 in its non-master form
 	// comes first (5b-3d, R256).
 	if code != 0 || !strings.HasPrefix(stdout.String(), "Kandidat promote dengan server_uuid tidak diketahui mungkin sudah membuka tulis (kunci dipasang agent versi lama).") ||
-		!strings.Contains(stdout.String(), "Sesudah ya, perintah ini hanya menghapus berkas kunci; MySQL server ini tetap baca-saja") ||
+		!strings.Contains(stdout.String(), "Sesudah ya, perintah ini hanya menghapus berkas kunci; MySQL server ini tidak dibuka dan tidak diubah") ||
 		!strings.HasSuffix(stdout.String(), "\n"+want) || stderr.String() != "" {
 		t.Fatalf("unlock-master = %d, stdout %q, stderr %q; want 0, P404, P174 then P175", code, stdout.String(), stderr.String())
 	}

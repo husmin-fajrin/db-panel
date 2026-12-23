@@ -22,7 +22,7 @@ import (
 // character, so a change to the code's text fails the test.
 const (
 	wantP316 = "Perhatian: tanda kunci promote di MySQL server ini tidak bisa dikosongkan (%s); server ini tetap bisa ditulis. Tanda itu diganti saat server ini dikunci lagi."
-	wantP317 = "Perhatian: tanda kunci promote di MySQL server ini tidak bisa dikosongkan (%s); kunci ini tetap dipasang. Selama kunci ini berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka tulis sebagai master baru. Buka kunci ini dengan sudo dbpanel agent unlock-master bila tidak lagi diperlukan."
+	wantP317 = "Perhatian: tanda kunci promote di MySQL server ini tidak bisa dikosongkan (%s); kunci ini tetap dipasang. Selama kunci ini berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka tulis sebagai master baru. Buka kunci ini dengan sudo dbpanel agent unlock-master bila tidak lagi diperlukan; bila tanda itu saat itu masih tidak bisa diganti, perintah itu belum membuka server ini dan menawarkan jalan terakhir \"buka paksa\" dengan syaratnya."
 	wantP345 = "Perhatian: tanda kunci promote di MySQL server ini tidak bisa dikosongkan (%s); kunci ini tetap dipasang. Selama kunci ini berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka tulis sebagai master baru."
 )
 

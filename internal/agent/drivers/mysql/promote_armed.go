@@ -105,9 +105,11 @@ const (
 
 	// textArmedBadUUID is P478 (not in the spec): P310's cause for a
 	// candidate whose server_uuid, without dashes, is not in the form the
-	// armed record keeps (ruling R292 point 5). It has no exit: neither the
-	// agent directory nor unlock-master changes the candidate's server_uuid.
-	textArmedBadUUID = "server_uuid kandidat itu (%q tanpa tanda hubung) bukan 32 angka heksadesimal huruf kecil, jadi kandidat itu tidak bisa dicatat di daftar tanda kunci promote"
+	// armed record keeps (ruling R292 point 5). Neither the agent directory nor
+	// unlock-master changes the candidate's server_uuid: its exit is another
+	// candidate, or that server_uuid itself.
+	textArmedBadUUID     = "server_uuid kandidat itu (%q tanpa tanda hubung) bukan 32 angka heksadesimal huruf kecil, jadi kandidat itu tidak bisa dicatat di daftar tanda kunci promote"
+	textArmedBadUUIDExit = "; pilih replika lain sebagai master baru, atau periksa server_uuid di MySQL server kandidat itu (SELECT @@GLOBAL.server_uuid;) dan ulangi langkah ini hanya bila bentuknya sudah benar"
 )
 
 // armedError is an arm failure: its message is the cause; exit is what the
@@ -221,7 +223,7 @@ func (p *Pins) ReadCandidateEvidence() (a Armed, armedExists bool, n LeftoverNot
 // the flock.
 func (p *Pins) arm(e ArmedEntry) error {
 	if !noteUUIDRe.MatchString(e.UUID) {
-		return &armedError{msg: fmt.Sprintf(textArmedBadUUID, e.UUID)}
+		return &armedError{msg: fmt.Sprintf(textArmedBadUUID, e.UUID), exit: textArmedBadUUIDExit}
 	}
 	if !validNonce(e.Nonce) {
 		return armedUnwritable(fmt.Errorf("nonce %q atau server_uuid %q tidak valid", e.Nonce, e.UUID))
@@ -478,7 +480,7 @@ const (
 
 // textP475Fmt is P475: the noted server_uuid(s), why Rule K cannot keep the
 // server read-only.
-const textP475Fmt = "server ini memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis, tetapi agent tidak bisa memastikan MySQL server ini baca-saja sekarang dan sesudah dinyalakan ulang (%v); agent mencoba lagi setiap 30 detik. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: kunci server ini sebagai root MySQL di server ini: SET PERSIST super_read_only = ON; SET PERSIST read_only = ON; Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master."
+const textP475Fmt = "server ini memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis, tetapi agent tidak bisa memastikan MySQL server ini baca-saja sekarang dan sesudah dinyalakan ulang (%v); agent mencoba lagi setiap 30 detik. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: kunci server ini sebagai root MySQL di server ini: SET PERSIST super_read_only = ON; SET PERSIST read_only = ON; Perintah itu mengunci MySQL sekarang; perbaiki juga sebab di atas, karena tanpa itu MySQL bisa menyala lagi dalam keadaan bisa ditulis. Bila Anda sudah memastikan server itu tidak bisa ditulis, jalankan di server ini sudo dbpanel agent unlock-master."
 
 // textP476Fmt is P476: the armed record's path, the read error.
 const textP476Fmt = "daftar tanda kunci promote di %s tidak bisa dibaca (%v), jadi agent tidak tahu apakah ada kandidat promote yang mungkin sudah membuka tulis saat server ini master. Sampai daftar itu bisa dibaca, agent tidak membuka server ini, tidak mengunci server ini untuk promote atau lock-master, dan menyalakan ulang MySQL-nya dari panel hanya sesudah menguncinya baca-saja. Perbaiki berkas itu (pemilik root, izin baca), atau jalankan di server ini sudo dbpanel agent unlock-master (perintah itu bertanya dulu)."

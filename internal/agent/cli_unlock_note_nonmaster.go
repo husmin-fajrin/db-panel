@@ -19,13 +19,13 @@ const (
 	// textP467 is P467 (ruling R282): P404's last sentence on a server that
 	// is not master and holds the note; it replaces textP404NonMaster where
 	// only the note goes, and follows it where a lock file goes too.
-	textP467 = "Sesudah ya, perintah ini hanya menghapus catatan itu; MySQL server ini tetap baca-saja dan tidak dibuka. Sesudah catatan dihapus, server ini bisa dibuka dari panel menurut aturan yang biasa."
+	textP467 = "Sesudah ya, perintah ini hanya menghapus catatan itu; MySQL server ini tidak dibuka dan tidak diubah. Sesudah catatan dihapus, server ini bisa dibuka dari panel menurut aturan yang biasa. " + textStartAgain
 	// textP468 is P468 (ruling R282), the question: the pinned role and the
 	// noted server_uuid(s).
 	textP468 = "Server ini dipin sebagai %s dan memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis saat server ini masih master. Perintah ini hanya menghapus catatan itu dan tidak membuka MySQL server ini; bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan jadikan server ini master lagi. Ketik ya untuk menghapus catatan, atau apa saja untuk membatalkan: "
 	// textP473 is P473 (ruling R284): P404's last part where the note and a
 	// lock file both go; it replaces textP404NonMaster + " " + textP467.
-	textP473 = "Sesudah ya pada setiap pertanyaan berikut, perintah ini hanya menghapus catatan itu dan berkas kunci promote; MySQL server ini tetap baca-saja dan tidak dibuka, dan tanda kunci di MySQL-nya tidak diubah. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu."
+	textP473 = "Sesudah ya pada setiap pertanyaan berikut, perintah ini hanya menghapus catatan itu dan berkas kunci promote; MySQL server ini tidak dibuka dan tidak diubah, termasuk tanda kunci di dalamnya. Membuka server ini kelak tetap menuntut tanda itu diganti lebih dulu. " + textStartAgain
 	// textP474 is P474 (ruling R284), the question in place of P468 when a
 	// lock file goes too: the pinned role and the noted server_uuid(s).
 	textP474 = "Server ini dipin sebagai %s dan memegang catatan bahwa kandidat dengan server_uuid %s mungkin sudah membuka tulis saat server ini masih master. Sesudah ya di sini dan di pertanyaan berikutnya, perintah ini menghapus catatan itu dan berkas kunci promote server ini; MySQL server ini tidak dibuka. Bila server dengan server_uuid itu bisa ditulis, server itu kini master: jangan jadikan server ini master lagi. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
@@ -58,7 +58,7 @@ const (
 // waits, and only what root was shown: a server_uuid added since stays
 // (P470 names it).
 func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mysql.PromoteLock, locked bool, lerr error,
-	yes bool, rd *bufio.Reader, stdout, stderr io.Writer) int {
+	yes bool, rd *bufio.Reader, stdout, stderr io.Writer) (code int) {
 	if yes {
 		fmt.Fprintln(stderr, noteYaRefusal(n, false))
 		return 1
@@ -116,9 +116,24 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 			return 1
 		}
 	}
-	// Nothing is removed on what was shown unless the role is the same.
-	if now, err := p.RoleErr(); err != nil || now != role {
-		fmt.Fprintln(stderr, setRoleChanged)
+	// After ya the armed record may have become the note: a stop from here on
+	// says what the note that stands does (P482).
+	defer func() {
+		if code != 0 {
+			u.sayNoteLeft(code)
+		}
+	}()
+	// Nothing is removed on what was shown unless the role is the same; it is
+	// read again under the flock before anything goes.
+	roleSame := func() bool {
+		now, err := p.RoleErr()
+		if err != nil || now != role {
+			fmt.Fprintln(stderr, setRoleChanged)
+			return false
+		}
+		return true
+	}
+	if !roleSame() {
 		return 1
 	}
 	switch {
@@ -143,7 +158,7 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 			fmt.Fprintf(stderr, textArmedFlockFailed+"\n", err)
 			return 1
 		}
-		ok := unlockConvertAfterYa(context.Background(), p, nil, role, stderr)
+		ok := roleSame() && unlockConvertAfterYa(context.Background(), p, nil, role, stderr)
 		unlock()
 		if !ok {
 			return 1
@@ -161,10 +176,13 @@ func unlockNoteNonMaster(p *mysql.Pins, role string, n mysql.LeftoverNote, l mys
 	}
 	unlock, err := p.LockFlockCLI()
 	if err != nil {
-		fmt.Fprintf(stderr, textP470+"\n", err)
+		fmt.Fprintf(stderr, armedForm(n, textP470, textNoteSubject, textArmedSubject)+"\n", err)
 		return 1
 	}
 	defer unlock()
+	if !roleSame() {
+		return 1
+	}
 	if !cliElsewhere && !unlockConvertAfterYa(context.Background(), p, nil, role, stderr) {
 		// Only the note goes: the armed record is converted in the same hold
 		// first (ruling R292).
@@ -197,16 +215,17 @@ func noteQuestionText(q, role, nt string) string {
 // clearNoteNonMaster removes what root was shown of the note (the caller
 // holds the lock file's flock): P469, or P470 with why.
 func clearNoteNonMaster(p *mysql.Pins, shown mysql.LeftoverNote, stdout, stderr io.Writer) int {
+	failed := armedForm(shown, textP470, textNoteSubject, textArmedSubject)
 	if err := p.ClearLeftoverNote(shown); err != nil {
-		fmt.Fprintf(stderr, textP470+"\n", err)
+		fmt.Fprintf(stderr, failed+"\n", err)
 		return 1
 	}
 	// A8: the armed entries root was shown (and an unreadable record, when
 	// that was shown) go with the note.
 	if err := p.ClearArmedShown(shown, ""); err != nil {
-		fmt.Fprintf(stderr, textP470+"\n", err)
+		fmt.Fprintf(stderr, failed+"\n", err)
 		return 1
 	}
-	fmt.Fprintln(stdout, textP469)
+	fmt.Fprintln(stdout, armedForm(shown, textP469, textNoteSubject, textArmedSubject))
 	return 0
 }

@@ -387,7 +387,7 @@ func TestUnlockNonMasterClaimedWritesE2(t *testing.T) {
 				Syslog:     func(string) error { return nil },
 			}
 			code := agent.RunCLIWith([]string{"unlock-master", "--dir", dir}, strings.NewReader("ya\n"), &stdout, &stderr, seams)
-			if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "Sesudah ya, perintah ini hanya menghapus berkas kunci; MySQL server ini tetap baca-saja") ||
+			if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "Sesudah ya, perintah ini hanya menghapus berkas kunci; MySQL server ini tidak dibuka dan tidak diubah") ||
 				!strings.HasSuffix(stdout.String(), "Kunci promote lama dihapus. MySQL server ini tidak diubah.\n") {
 				t.Fatalf("unlock-master = %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 			}

@@ -37,10 +37,13 @@ const (
 
 // The causes of P392: P392a, P392b, P392c and P392d's own.
 const (
-	textCauseSourcePin   = "sumber yang dipin %s"
-	textCauseRecord      = "dilepas dari replika %s pada %s"
-	textCauseForeignGTID = "MySQL baca-saja dan memuat transaksi dari server lain"
-	textCauseClaimedLock = "kunci promote yang diklaim kandidat dengan server_uuid %s dilepas root"
+	textCauseSourcePin = "sumber yang dipin %s"
+	textCauseRecord    = "dilepas dari replika %s pada %s"
+	// textCauseRecordNoSource is textCauseRecord for a record that names no
+	// source.
+	textCauseRecordNoSource = "dilepas dari replika pada %s"
+	textCauseForeignGTID    = "MySQL baca-saja dan memuat transaksi dari server lain"
+	textCauseClaimedLock    = "kunci promote yang diklaim kandidat dengan server_uuid %s dilepas root"
 )
 
 // openNeedsRootMax is the most OpenNeedsRoot is long (spec 5.5, R222).
@@ -70,6 +73,9 @@ func evidenceCause(ev ReplicaEvidence) string {
 	case EvidenceSourcePin:
 		return fmt.Sprintf(textCauseSourcePin, ev.Source)
 	case EvidenceRecord:
+		if ev.Source == "" {
+			return fmt.Sprintf(textCauseRecordNoSource, ev.At.UTC().Format(time.RFC3339))
+		}
 		return fmt.Sprintf(textCauseRecord, ev.Source, ev.At.UTC().Format(time.RFC3339))
 	case EvidenceForeignGTID:
 		return textCauseForeignGTID
@@ -114,7 +120,7 @@ func cutUTF8(s string, n int) string {
 
 // openNeedsRoot is what mysql.status tells the panel: the text the agent
 // would print for ev and its kind; "" and "" without evidence. A text over
-// 600 bytes is shortened in its cause only (cut on a UTF-8 boundary and
+// openNeedsRootMax bytes is shortened in its cause only (cut on a UTF-8 boundary and
 // marked with an ellipsis), never in its exit sentence (R222).
 func openNeedsRoot(ev ReplicaEvidence) (text, kind string) {
 	ref := evidenceRefusal(ev)

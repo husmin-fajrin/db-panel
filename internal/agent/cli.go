@@ -1271,19 +1271,10 @@ func mainLockMaster(args []string, stdout, stderr io.Writer) int {
 	if warnErr != nil {
 		fmt.Fprintf(stderr, "Perhatian: %v\n", warnErr)
 	}
-	if n, ok := errors.AsType[*mysql.LeftoverNoteStands](wErr); ok {
-		// A note written between the two holds: MySQL is read-only, and no
-		// lock file is written beside the note (P465).
-		fmt.Fprintln(stderr, n.Error())
-		return 1
-	}
-	if cliArmedRefusal(wErr) {
-		// P471 or P476 in the second hold: MySQL is read-only, and no lock
-		// file is written.
-		fmt.Fprintln(stderr, wErr.Error())
-		return 1
-	}
 	if wErr != nil {
+		// Also a note or an armed entry that appeared between the two holds
+		// (P465, P471, P476): MySQL is read-only by now, which the refusal
+		// itself does not say, and no lock file is written.
 		fmt.Fprintf(stderr, "MySQL sudah read-only, tetapi kunci promosi gagal ditulis: %v\n", wErr)
 		return 1
 	}
@@ -1350,7 +1341,8 @@ const (
 	// opens that lock.
 	lockMasterMarkerWarn = "Perhatian: tanda kunci promote di MySQL server ini tidak bisa dikosongkan (%v); kunci ini tetap dipasang. " +
 		"Selama kunci ini berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka tulis sebagai master baru. " +
-		"Buka kunci ini dengan sudo dbpanel agent unlock-master bila tidak lagi diperlukan."
+		"Buka kunci ini dengan sudo dbpanel agent unlock-master bila tidak lagi diperlukan; bila tanda itu saat itu masih tidak bisa diganti, " +
+		"perintah itu belum membuka server ini dan menawarkan jalan terakhir \"buka paksa\" dengan syaratnya."
 	// lockMasterMarkerWarnNoExit is P345 (not in the spec): P317 for a
 	// server whose pins cannot be read, where unlock-master refuses to open
 	// or remove the lock, so its last sentence, which names that command, is
