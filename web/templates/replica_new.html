@@ -121,7 +121,7 @@
       {{with .Rebuild}}
       <button type="submit" class="btn btn-error"{{if or (not $.Targets) .CutoverPending (not .ApprovalOK) (and $.Gate $.Gate.Off)}} disabled{{end}} data-gate-button data-confirm-action="rebuild_old_master" data-confirm-kind="server" data-confirm-id="{{.Server.ID}}" data-confirm-name="{{.Server.Name}}" data-confirm-danger="1" data-confirm-text="{{.ConfirmText}}">Bangun ulang sebagai replika</button>
       {{else}}
-      <button type="submit" class="btn btn-primary" data-gate-button{{if or (not .Targets) .RebuildBad}} data-always-off disabled{{else if and $tg $tg.Off}} disabled{{end}}>Buat replika</button>
+      <button type="submit" class="btn btn-primary" data-gate-button{{if or (not .Targets) .RebuildBad}} data-always-off disabled{{else if and $tg $tg.Off}} disabled{{end}} data-confirm-action="create_replica" data-confirm-kind="master" data-confirm-id="{{.Master.ID}}" data-confirm-danger="1" data-confirm-text="Buat replika dari master {{.Master.Name}}: semua database lama di server tujuan dibuang dan diganti salinan dari master ini.">Buat replika</button>
       {{end}}
     </div>
     {{if .Rebuild}}{{if and .Gate .Gate.RedNote}}{{template "gate-off-note" true}}{{end}}

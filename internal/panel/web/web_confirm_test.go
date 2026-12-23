@@ -461,6 +461,81 @@ func TestRemoveDatabasesNeedsToken(t *testing.T) {
 	wantCalls(t, f, "remove-databases 2 gudang drop=true")
 }
 
+// TestCreateReplicaAndAddDatabasesNeedPassword (owner decision, S2-1):
+// "Buat replika" and "Tambah database" start nothing without a token issued
+// for the admin's panel password: not from a hand-made request without one,
+// not after a wrong password, not with the token of another action or target,
+// and not inside the password window. A right password starts them once.
+func TestCreateReplicaAndAddDatabasesNeedPassword(t *testing.T) {
+	createForm := url.Values{"target": {"3"}, "databases": {"toko"}, "force_dump": {"1"}, "confirm_wipe": {"1"}}
+	addForm := url.Values{"databases": {"arsip"}}
+	for _, tc := range []struct {
+		name, path, page, action, kind string
+		id                             int64
+		form                           url.Values
+		env                            func(t *testing.T) (*env, *fakeOrch)
+		keeps, call                    string
+	}{
+		{"create", "/masters/1/replicas", "/masters/1/replicas/new", "create_replica", "master", 1, createForm,
+			func(t *testing.T) (*env, *fakeOrch) {
+				e, f, _ := controlEnv(t)
+				e.pairedOnline(t, "db-calon")
+				return e, f
+			}, `name="force_dump" value="1" checked`, "create-replica 1->3"},
+		{"add", "/replicas/2/databases/add", "/replicas/2/databases", "add_databases", "replica", 2, addForm,
+			func(t *testing.T) (*env, *fakeOrch) {
+				e, f, _ := newMySQLEnv(t)
+				e.subsetReplica(t, []string{"gudang", "toko"}, archiveDatabases...)
+				return e, f
+			}, `action="/replicas/2/databases/add"`, "add-databases 2 arsip"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, f := tc.env(t)
+			c := e.cookie()
+			rec := e.do("GET", tc.page, nil, c)
+			wantBody(t, rec, `data-confirm-action="`+tc.action+`"`, `data-confirm-kind="`+tc.kind+`"`, fmt.Sprintf(`data-confirm-id="%d"`, tc.id))
+
+			refused := func(what string, form url.Values) {
+				t.Helper()
+				rec := e.do("POST", tc.path, form, c)
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("%s: %d, want 403", what, rec.Code)
+				}
+				wantBody(t, rec, msgConfirmInvalid, tc.keeps)
+				if calls := f.callList(); len(calls) != 0 {
+					t.Fatalf("%s: started %q", what, calls)
+				}
+			}
+			refused("no token", tc.form)
+			// The password window does not spare it.
+			wantCode(t, e.do("POST", "/confirm", confirmForm(tc.action, tc.kind, tc.id, testPassword), c), http.StatusOK)
+			wantCode(t, e.do("POST", "/confirm", confirmForm(tc.action, tc.kind, tc.id, ""), c), http.StatusUnauthorized)
+			// A wrong password gives no token.
+			rec = e.do("POST", "/confirm", confirmForm(tc.action, tc.kind, tc.id, "salah"), c)
+			wantCode(t, rec, http.StatusUnauthorized)
+			wantBody(t, rec, "Kata sandi salah.")
+			forged := url.Values{"confirm_token": {"salah"}}
+			for k, v := range tc.form {
+				forged[k] = v
+			}
+			refused("forged token", forged)
+			refused("token of another action", withToken(t, e, tc.form, web.ActResync, "replica", 2))
+			refused("token of another target", withToken(t, e, tc.form, tc.action, tc.kind, tc.id+1))
+
+			form := withToken(t, e, tc.form, tc.action, tc.kind, tc.id)
+			wantCode(t, e.do("POST", tc.path, form, c), http.StatusSeeOther)
+			calls := f.callList()
+			if len(calls) != 1 || !strings.HasPrefix(calls[0], tc.call) {
+				t.Fatalf("calls = %q, want one %q", calls, tc.call)
+			}
+			wantCode(t, e.do("POST", tc.path, form, c), http.StatusForbidden) // the same token
+			if n := len(f.callList()); n != 1 {
+				t.Fatalf("a used token started again: %d calls", n)
+			}
+		})
+	}
+}
+
 func TestConfirmModalOnEveryPage(t *testing.T) {
 	e, _, mon := controlEnv(t)
 	c := e.cookie()

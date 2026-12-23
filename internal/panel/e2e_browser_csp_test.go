@@ -403,7 +403,7 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 		t.Fatalf("Segarkan of %s redirected to %q", m.name, loc)
 	}
 	takeHealthReports(t, p, m.srv(), 1)
-	createID := ui.postJob(fmt.Sprintf("/masters/%d/replicas", m.srv()), url.Values{
+	createID := ui.createReplica(m.srv(), url.Values{
 		"target": {id(cad.srv())}, "databases": {"a", "b"}, "confirm_wipe": {"1"}})
 	if job := waitJob(t, p, createID, e2eCreateTimeout, nil); job.Status != store.JobSucceeded {
 		t.Fatalf("create_replica of %s ended %s: %s\n%s", cad.name, job.Status, job.Error, jobLogText(t, p, createID))

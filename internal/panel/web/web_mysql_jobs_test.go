@@ -906,7 +906,7 @@ func TestCreateReplicaPostsSelectedDatabases(t *testing.T) {
 	wantBody(t, e.do("GET", "/masters/1/replicas/new", nil, c), `name="databases" value="toko-online" checked`)
 
 	post := func(form url.Values) *httptest.ResponseRecorder {
-		return e.do("POST", "/masters/1/replicas", form, c)
+		return e.do("POST", "/masters/1/replicas", withToken(t, e, form, web.ActCreateReplica, "master", 1), c)
 	}
 	ok := url.Values{"target": {"2"}, "databases": {"toko", "toko-online"}, "force_dump": {"1"}, "confirm_wipe": {"1"}}
 
@@ -1199,12 +1199,13 @@ func TestReplicaDatabasesPageListsAndPosts(t *testing.T) {
 		t.Errorf("remove form offers the wrong databases:\n%s", removeForm)
 	}
 
-	// Removing databases needs a confirmation token.
+	// Both need a confirmation token.
 	post := func(path string, form url.Values) *httptest.ResponseRecorder {
+		action := web.ActAddDatabases
 		if strings.HasSuffix(path, "/remove") {
-			form = withToken(t, e, form, web.ActRemoveDatabases, "replica", 2)
+			action = web.ActRemoveDatabases
 		}
-		return e.do("POST", path, form, c)
+		return e.do("POST", path, withToken(t, e, form, action, "replica", 2), c)
 	}
 	bad := []struct {
 		path string
@@ -1299,7 +1300,8 @@ func TestReplicaDatabasesPageWithoutMasterInventory(t *testing.T) {
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, msg, `action="/replicas/2/databases/remove"`)
 	wantNoBody(t, rec, "Master belum punya database pengguna", "Semua database master sudah diikuti")
-	rec = e.do("POST", "/replicas/2/databases/add", url.Values{"databases": {"arsip"}}, c)
+	rec = e.do("POST", "/replicas/2/databases/add",
+		withToken(t, e, url.Values{"databases": {"arsip"}}, web.ActAddDatabases, "replica", 2), c)
 	wantCode(t, rec, http.StatusBadRequest)
 	wantBody(t, rec, msg)
 	wantCalls(t, f)

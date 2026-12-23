@@ -22,10 +22,16 @@ import (
 // Confirmation actions (spec 5.7): each destructive post needs a token
 // issued by POST /confirm for its action and target.
 const (
-	ActResync             = "resync"
-	ActDetach             = "detach"
-	ActDeleteServer       = "delete_server"
-	ActRemoveDatabases    = "remove_databases"
+	ActResync          = "resync"
+	ActDetach          = "detach"
+	ActDeleteServer    = "delete_server"
+	ActRemoveDatabases = "remove_databases"
+	// ActCreateReplica starts "Buat replika" from the master the token is
+	// bound to (the target server is chosen in the form); ActAddDatabases
+	// "Tambah database" on a replica. Both load data over what a server
+	// holds, so an unattended session alone must not start them.
+	ActCreateReplica      = "create_replica"
+	ActAddDatabases       = "add_databases"
 	ActUnlockMaster       = "unlock_master"
 	ActPrepareMasterAgain = "prepare_master_again"
 	ActMySQLTLS           = "mysql_tls"
@@ -98,7 +104,7 @@ func jobConfirmAction(act, jobID string) string { return act + ":" + jobID }
 var jobActions = []string{ActJobRetry, ActJobApprove, ActJobOpenMaster, ActJobContinue, ActJobCancelPromote}
 
 // confirmActions are the actions POST /confirm issues tokens for.
-var confirmActions = []string{ActResync, ActDetach, ActDeleteServer, ActRemoveDatabases, ActUnlockMaster,
+var confirmActions = []string{ActResync, ActDetach, ActDeleteServer, ActRemoveDatabases, ActCreateReplica, ActAddDatabases, ActUnlockMaster,
 	ActPrepareMasterAgain, ActMySQLTLS, ActTightenTLS, ActPromote, ActCertUpload, ActCertRevert, ActCertNames,
 	ActRebuildOldMaster, ActSalvageDownload, ActSalvageDelete, ActRepairToken, ActMasterSource, ActPrepareMaster,
 	ActConnectMySQL, ActStopReplica, ActTelegram}
@@ -367,7 +373,7 @@ func (a *app) confirmRefused(w http.ResponseWriter, r *http.Request, action, tar
 		return
 	}
 	switch {
-	case action == ActRemoveDatabases:
+	case action == ActRemoveDatabases || action == ActAddDatabases:
 		rep, err := a.Store.GetReplicaByServer(srv.ID)
 		if err != nil {
 			http.Error(w, msgConfirmInvalid, http.StatusForbidden)

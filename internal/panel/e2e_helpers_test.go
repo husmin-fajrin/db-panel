@@ -160,7 +160,7 @@ func startE2ETopologyWith(t *testing.T, beforeRun func(*Panel)) *e2eTopology {
 	// A report taken after Siapkan master carries the master's role pin,
 	// which the gate of Buat replika reads ("Periksa sekarang").
 	takeHealthReports(t, e.p, e.masterSrv, 1)
-	createID := e.ui.postJob(fmt.Sprintf("/masters/%d/replicas", e.masterSrv), url.Values{
+	createID := e.ui.createReplica(e.masterSrv, url.Values{
 		"target":       {strconv.FormatInt(e.replicaSrv, 10)},
 		"databases":    {"a"},
 		"confirm_wipe": {"1"},
@@ -1086,6 +1086,8 @@ func (e *e2ePromoteTopology) replicaForm(t *testing.T, master, target *e2eNode, 
 		// No backup folder is set: the user ticks that the new master is
 		// backed up.
 		vals.Set("backup_ack", "1")
+	} else {
+		vals.Set("confirm_token", e.ui.confirmToken(web.ActCreateReplica, "master", master.srv()))
 	}
 	return form, vals
 }

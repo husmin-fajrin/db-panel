@@ -1175,9 +1175,9 @@ func (a *app) newReplicaForm(w http.ResponseWriter, r *http.Request) {
 	a.renderReplicaNew(w, status, p)
 }
 
-// createReplica starts "Buat replika"; with rebuild=1 it rebuilds the
-// quarantined old master posted as target, behind a confirmation token
-// and its typed name, and never while the cutover is pending.
+// createReplica starts "Buat replika", behind a confirmation token; with rebuild=1 it rebuilds the
+// quarantined old master posted as target, behind a token of its own and
+// its typed name, and never while the cutover is pending.
 func (a *app) createReplica(w http.ResponseWriter, r *http.Request) {
 	master, _, ok := a.masterFromPath(w, r)
 	if !ok {
@@ -1225,6 +1225,18 @@ func (a *app) createReplica(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if rebuild && !a.requireConfirm(w, r, ActRebuildOldMaster, auditServer, target) {
+		return
+	}
+	if !rebuild && !a.consumeConfirmOr(w, r, r.PostFormValue("confirm_token"), ActCreateReplica, auditMaster, master.ID, false, func() {
+		// The form as it was sent, so nothing has to be chosen again.
+		p, err := a.replicaForm(r, master, checked, 0)
+		if err != nil {
+			a.internalError(w, "replica form", err)
+			return
+		}
+		p.Target, p.ForceDump, p.Flash = target, r.PostFormValue("force_dump") != "", msgConfirmInvalid
+		a.renderReplicaNew(w, http.StatusForbidden, p)
+	}) {
 		return
 	}
 	p, err := a.replicaForm(r, master, checked, rebuildID)
@@ -1671,7 +1683,8 @@ func (a *app) replicaDatabases(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) addReplicaDatabases(w http.ResponseWriter, r *http.Request) {
-	if !a.databasesGate(w, r, "add_databases", false) {
+	srv, _, ok := a.subsetReplicaFromPath(w, r)
+	if !ok || !a.databasesGate(w, r, "add_databases", false) || !a.requireConfirm(w, r, ActAddDatabases, auditReplica, srv.ID) {
 		return
 	}
 	a.changeReplicaDatabases(w, r, "add_databases", nil, func(p replicaDatabasesPage, selected []string) (string, gateRefusal) {

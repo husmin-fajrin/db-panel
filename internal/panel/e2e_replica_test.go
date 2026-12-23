@@ -154,7 +154,7 @@ func TestE2ECreateReplica(t *testing.T) {
 		}
 	}
 	createStart := time.Now()
-	createID := ui.postJob(fmt.Sprintf("/masters/%d/replicas", masterSrv), url.Values{
+	createID := ui.createReplica(masterSrv, url.Values{
 		"target":       {strconv.FormatInt(replicaSrv, 10)},
 		"databases":    {"a"},
 		"confirm_wipe": {"1"},
@@ -214,7 +214,7 @@ func TestE2ECreateReplica(t *testing.T) {
 
 	// Tambah database b.
 	addStart := time.Now()
-	addID := ui.postJob(fmt.Sprintf("/replicas/%d/databases/add", replicaSrv), url.Values{"databases": {"b"}})
+	addID := ui.addDatabases(replicaSrv, "b")
 	job = waitJob(t, p, addID, e2eAddTimeout, nil)
 	if job.Status != store.JobSucceeded {
 		t.Fatalf("add_databases ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, addID))
@@ -239,7 +239,7 @@ func TestE2ECreateReplica(t *testing.T) {
 		t.Fatalf("connect MySQL on the clone target redirected to %q", loc)
 	}
 	cloneStart := time.Now()
-	cloneID := ui.postJob(fmt.Sprintf("/masters/%d/replicas", masterSrv), url.Values{
+	cloneID := ui.createReplica(masterSrv, url.Values{
 		"target":       {strconv.FormatInt(cloneSrv, 10)},
 		"databases":    {"a", "b"},
 		"confirm_wipe": {"1"},
@@ -465,6 +465,26 @@ func (u *uiClient) postJob(path string, form url.Values) string {
 		u.t.Fatalf("job page %s does not show the job", loc)
 	}
 	return id
+}
+
+// confirmed is form with the password dialog's token for action.
+func (u *uiClient) confirmed(form url.Values, action, kind string, id int64) url.Values {
+	u.t.Helper()
+	form.Set("confirm_token", u.confirmToken(action, kind, id))
+	return form
+}
+
+// createReplica posts "Buat replika" of master with the panel password.
+func (u *uiClient) createReplica(master int64, form url.Values) string {
+	u.t.Helper()
+	return u.postJob(fmt.Sprintf("/masters/%d/replicas", master), u.confirmed(form, web.ActCreateReplica, "master", master))
+}
+
+// addDatabases posts "Tambah database" of replica with the panel password.
+func (u *uiClient) addDatabases(replica int64, dbs ...string) string {
+	u.t.Helper()
+	return u.postJob(fmt.Sprintf("/replicas/%d/databases/add", replica),
+		u.confirmed(url.Values{"databases": dbs}, web.ActAddDatabases, "replica", replica))
 }
 
 func serverPath(id int64) string { return "/servers/" + strconv.FormatInt(id, 10) }
@@ -1441,7 +1461,7 @@ func TestE2EAddDatabaseExistingOnReplica(t *testing.T) {
 
 	// The master's inventory learns rekap, then Tambah database.
 	e.ui.postRedirect(serverPath(e.masterSrv)+"/mysql/refresh", nil)
-	addID := e.ui.postJob(fmt.Sprintf("/replicas/%d/databases/add", e.replicaSrv), url.Values{"databases": {"rekap"}})
+	addID := e.ui.addDatabases(e.replicaSrv, "rekap")
 	const text = "Database rekap sudah ada di replika ini. Panel tidak bisa memastikan isinya sama dengan master. " +
 		"Isinya di replika akan dibuang permanen, lalu diganti salinan dari master."
 	waited := false

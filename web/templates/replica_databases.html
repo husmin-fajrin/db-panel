@@ -63,7 +63,7 @@
     </div>
     {{template "gate-list" .AddGate}}
     <div class="card-actions justify-end">
-      <button type="submit" class="btn btn-primary"{{if and .AddGate .AddGate.Off}} disabled{{end}} data-gate-button>Tambah database</button>
+      <button type="submit" class="btn btn-primary"{{if and .AddGate .AddGate.Off}} disabled{{end}} data-gate-button data-confirm-action="add_databases" data-confirm-kind="replica" data-confirm-id="{{.Server.ID}}" data-confirm-danger="1" data-confirm-text="Tambah database yang dipilih ke replika {{.Server.Name}}. Database bernama sama yang sudah ada di replika dibuang lebih dulu.">Tambah database</button>
     </div>
     {{if and .AddGate .AddGate.RedNote}}{{template "gate-off-note" true}}{{end}}
     {{else if .NoInventory}}

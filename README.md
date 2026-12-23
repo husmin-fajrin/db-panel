@@ -572,6 +572,11 @@ dan masa simpan binary log yang sudah ada dipertahankan.
 
 ### Buat replika
 
+- **Kata sandi panel:** tombol **Buat replika** di form dan tombol **Tambah
+  database** di halaman database replika meminta kata sandi panel Anda
+  setiap kali, sama seperti **Bangun ulang sebagai replika**. Tanpa kata
+  sandi yang benar, panel menjawab "Konfirmasi tidak berlaku; ulangi
+  konfirmasi." dan tidak ada pekerjaan yang dimulai.
 - **Dikunci dulu sebelum diisi:** sebelum memuat data dari server lain ke
   server tujuan atau memulai replikasi di sana, agent mengunci server tujuan
   sendiri lebih dulu, juga bila server itu masih tanpa peran. Server baru yang
@@ -1899,7 +1904,8 @@ hanya tersedia bila server itu tidak sedang menjalankan pekerjaan, dan
 dicatat di **Audit**.
 
 Tombol yang merusak atau sulit dibatalkan (Resync ulang, Lepas replika,
-Hapus server, Lepas database, Buka kunci master, Siapkan sebagai master
+Hapus server, Buat replika, Tambah database, Lepas database, Buka kunci
+master, Siapkan sebagai master
 untuk server yang sudah menjadi master, Pasang sertifikat MySQL, dan
 Wajibkan pemeriksaan sertifikat TLS; juga unggah sertifikat HTTPS, Kembali ke
 sertifikat panel, dan Nama dan alamat tambahan di Pengaturan) meminta kata
@@ -8802,8 +8808,9 @@ berurutan:
   lagi: token pasang ulang agent, alamat master untuk replika, persetujuan
   restart MySQL master, Siapkan sebagai master pertama, Hubungkan MySQL yang
   mengganti akun, Stop replika, dan perubahan pemberitahuan Telegram.
-  Tindakan yang menghapus data atau mengganti master, termasuk Ulangi
-  promote terencana, tetap meminta setiap kali. Jangan tinggalkan browser
+  Tindakan yang menghapus data atau mengganti master, termasuk Buat
+  replika, Tambah database, dan Ulangi promote terencana, tetap meminta
+  setiap kali: sesi yang ditinggal terbuka tidak cukup untuk memulainya. Jangan tinggalkan browser
   yang sedang login: dalam 10 menit itu orang lain bisa melakukan tindakan
   ringan tadi.
 - **Dua aturan yang tetap berlaku pada promote darurat.** Replika yang

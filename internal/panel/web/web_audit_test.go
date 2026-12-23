@@ -116,6 +116,7 @@ func TestEveryPostWritesAudit(t *testing.T) {
 	// The destructive posts carry a confirmation token; its confirm_issued
 	// entries are left out of the count.
 	needsToken := map[string]string{
+		"/replicas/2/databases/add":    web.ActAddDatabases,
 		"/replicas/2/databases/remove": web.ActRemoveDatabases,
 		"/replicas/2/resync":           web.ActResync,
 		"/replicas/2/detach":           web.ActDetach,
@@ -133,6 +134,9 @@ func TestEveryPostWritesAudit(t *testing.T) {
 		form := rt.form
 		if action, ok := needsToken[rt.path]; ok {
 			form = withToken(t, e, form, action, rt.targetKind, rt.targetID)
+		} else if rt.path == "/masters/1/replicas" {
+			// Its token is the master's; the audit entry is the replica's.
+			form = withToken(t, e, form, web.ActCreateReplica, "master", 1)
 		}
 		if action, ok := needsLightToken[rt.path]; ok {
 			light := url.Values{}

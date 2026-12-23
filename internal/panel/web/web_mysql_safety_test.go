@@ -188,7 +188,8 @@ func TestReplicaFormRefusesUnconnectedTarget(t *testing.T) {
 	}
 	rec := e.do("GET", "/masters/1/replicas/new", nil, c)
 	wantBody(t, rec, `<option value="2" disabled>db-calon`, "MySQL belum dihubungkan", `href="/servers/2"`, "klik Hubungkan MySQL")
-	rec = e.do("POST", "/masters/1/replicas", url.Values{"target": {"2"}, "databases": {"toko"}, "confirm_wipe": {"1"}}, c)
+	rec = e.do("POST", "/masters/1/replicas", withToken(t, e, url.Values{"target": {"2"}, "databases": {"toko"}, "confirm_wipe": {"1"}},
+		web.ActCreateReplica, "master", 1), c)
 	wantCode(t, rec, http.StatusBadRequest)
 	wantBody(t, rec, "belum dihubungkan")
 	if calls := f.callList(); len(calls) != 0 {
