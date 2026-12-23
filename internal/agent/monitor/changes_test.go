@@ -271,3 +271,29 @@ func TestPromoteLockClaimedChangeReported(t *testing.T) {
 		}
 	}
 }
+
+// TestLiftStatusChangeReported: the lift status lines are reported at once
+// when one appears or goes; the put-back line's blockers alone are not a
+// change, another escalation is.
+func TestLiftStatusChangeReported(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		pendF, pendT    string
+		escalF, escalTo string
+		want            bool
+	}{
+		{"pending appears", "", "a", "", "", true},
+		{"pending goes", "a", "", "", "", true},
+		{"pending, other blockers", "a", "b", "", "", false},
+		{"escalated appears", "", "", "", "a", true},
+		{"escalated again", "", "", "a", "b", true},
+		{"same", "a", "a", "b", "b", false},
+	} {
+		prev, cur := base(), base()
+		prev.PutBackPending, cur.PutBackPending = c.pendF, c.pendT
+		prev.LiftEscalated, cur.LiftEscalated = c.escalF, c.escalTo
+		if got := changed(prev, cur, time.Minute, 85, 95, 80); got != c.want {
+			t.Errorf("%s: changed = %v; want %v", c.name, got, c.want)
+		}
+	}
+}

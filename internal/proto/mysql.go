@@ -72,7 +72,7 @@ type MySQLStatus struct {
 	// OpenNeedsRoot: why this server may not be made a master or opened for
 	// writes without root (spec 5.5): nil from an agent before this field;
 	// "" when there is no evidence of a former replica; else the text the
-	// agent itself would print, cut to 300 bytes.
+	// agent itself would print, cut to 650 bytes.
 	OpenNeedsRoot *string `json:"open_needs_root,omitempty"`
 	// OpenNeedsRootKind: "replica", "channel", "claimed" or "unreadable"
 	// ("" when OpenNeedsRoot is "").

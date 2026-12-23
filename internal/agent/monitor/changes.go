@@ -25,7 +25,9 @@ const (
 // (startResultChanged), performance_schema (by value, not pointer) and
 // the backup folder's state (backupChanged) and the hold of a replica
 // after a promote that did not finish (HeldSince: appeared, went or
-// began anew). The agent's clock
+// began anew), and the lift status lines (PutBackPending appeared or
+// went; its blockers move on every reading; LiftEscalated by its text).
+// The agent's clock
 // (ClockUnixMS) moves on every reading and is not a change. An empty prev
 // is always a change.
 func changed(prev, cur proto.HealthSnapshot, lagThreshold time.Duration, diskWarn, diskCrit, connPct int) bool {
@@ -49,6 +51,8 @@ func changed(prev, cur proto.HealthSnapshot, lagThreshold time.Duration, diskWar
 		boolPtrChanged(prev.PerfSchema, cur.PerfSchema),
 		backupChanged(prev.Backup, cur.Backup),
 		prev.HeldSince != cur.HeldSince,
+		(prev.PutBackPending == "") != (cur.PutBackPending == ""),
+		prev.LiftEscalated != cur.LiftEscalated,
 		prev.PromoteLockClaimed != cur.PromoteLockClaimed,
 		stringPtrChanged(prev.OpenNeedsRoot, cur.OpenNeedsRoot),
 		prev.OpenNeedsRootKind != cur.OpenNeedsRootKind:
