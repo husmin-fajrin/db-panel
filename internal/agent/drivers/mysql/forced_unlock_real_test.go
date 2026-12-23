@@ -57,7 +57,12 @@ func holdBackupLock(t *testing.T, r *realLd) (unlock func()) {
 func TestBackupLockLetsFlagsPersistBlocksGrantReal(t *testing.T) {
 	r := newRealLd(t, "master", "", testmysql.Options{})
 	replUser(t, r.inst)
-	execAll(t, r.db, "GRANT SELECT ON `dbp-x`.* TO 'dbpanel_repl'@'%'")
+	var host string
+	if err := r.db.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl' LIMIT 1").Scan(&host); err != nil {
+		t.Fatal(err)
+	}
+	account := "'dbpanel_repl'@'" + host + "'"
+	execAll(t, r.db, "GRANT SELECT ON `dbp-x`.* TO "+account)
 	unlock := holdBackupLock(t, r)
 	conn, err := r.db.Conn(context.Background())
 	if err != nil {
@@ -79,13 +84,13 @@ func TestBackupLockLetsFlagsPersistBlocksGrantReal(t *testing.T) {
 			t.Errorf("%s = %v, want it to go through", q, err)
 		}
 	}
-	for _, q := range []string{"GRANT SELECT ON `dbp-nobody`.* TO 'dbpanel_repl'@'%'", "REVOKE ALL PRIVILEGES ON `dbp-x`.* FROM 'dbpanel_repl'@'%'"} {
+	for _, q := range []string{"GRANT SELECT ON `dbp-nobody`.* TO " + account, "REVOKE ALL PRIVILEGES ON `dbp-x`.* FROM " + account} {
 		if me, ok := errors.AsType[*gomysql.MySQLError](send(q)); !ok || me.Number != 1205 {
 			t.Errorf("%s did not end with 1205", q)
 		}
 	}
 	unlock()
-	if err := send("GRANT SELECT ON `dbp-nobody`.* TO 'dbpanel_repl'@'%'"); err != nil {
+	if err := send("GRANT SELECT ON `dbp-nobody`.* TO " + account); err != nil {
 		t.Errorf("GRANT after the release: %v", err)
 	}
 }
