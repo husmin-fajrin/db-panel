@@ -6685,7 +6685,7 @@ ini, jadi tidak ada kandidat yang bisa mengklaim".
 
 **Yang harus dilakukan**
 
-1. Untuk menuntaskan promote: tekan **Ulangi dari tahap ini** di halaman pekerjaan promote; bila kandidat menolak, pakai jalan pembatalan.
+1. Untuk menuntaskan promote: buka halaman pekerjaan promote dan tekan **Ulangi dari tahap ini**. Bila tombol itu tidak tampil, atau kandidat menolak, pakai jalan pembatalan.
 2. Untuk membatalkan promote: di master lama jalankan `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)). Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu.
 3. Jangan **Resync** kandidat selama master masih terkunci.
 
@@ -6694,21 +6694,37 @@ ini, jadi tidak ada kandidat yang bisa mengklaim".
 <details>
 <summary>Teks lengkap di layar</summary>
 
-Kotak di halaman pekerjaan promote dan di halaman master lama tertulis: "Master lama `<master lama>`
-tetap terkunci dan aman (tidak bisa ditulis). Kunci sewa promote-nya sudah dilepas (diklaim,
-sambungan pemegangnya terputus, atau agent atau MySQL di sana menyala ulang), jadi panel tidak bisa
-membuka kunci itu lagi. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di halaman
-pekerjaan ini; bila kandidat menolak, pakai jalan pembatalan. Untuk membatalkan promote: di master
-lama jalankan sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus
-diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu."
-Peringatan master terkunci di halaman master lama tertulis: "Master `<master>` tetap dikunci dan
-aplikasi belum bisa menulis: kunci sewa promote-nya sudah dilepas (`<sebab>`), jadi kandidat promote
-mungkin sudah membuka tulis dan master ini tidak lagi membuka dirinya sendiri. Untuk menuntaskan
-promote: tekan "Ulangi dari tahap ini" di pekerjaan promote itu; bila kandidat menolak, pakai jalan
+Kotak di halaman pekerjaan promote tertulis: "Master lama `<master lama>` tetap terkunci dan aman
+(tidak bisa ditulis). Kunci sewa promote-nya sudah dilepas (diklaim, sambungan pemegangnya terputus,
+atau agent atau MySQL di sana menyala ulang), jadi panel tidak bisa membuka kunci itu lagi. Untuk
+menuntaskan promote: tekan "Ulangi dari tahap ini" di halaman pekerjaan ini; bila kandidat menolak,
+pakai jalan pembatalan. Untuk membatalkan promote: di master lama jalankan sudo dbpanel agent
+unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan
+memakai alamat kandidat dari panel untuk pemeriksaan itu." Di halaman master lama, bagian tengahnya
+tertulis: "Untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di
+sana; bila kandidat menolak, pakai jalan pembatalan."
+
+Peringatan master terkunci tertulis: "Master `<master>` tetap dikunci dan aplikasi belum bisa
+menulis: kunci sewa promote-nya sudah dilepas (`<sebab>`), jadi kandidat promote mungkin sudah
+membuka tulis dan master ini tidak lagi membuka dirinya sendiri. Untuk menuntaskan promote: buka
+pekerjaan promote itu dan pakai tindakan yang tersedia di sana; bila kandidat menolak, pakai jalan
 pembatalan. Untuk membatalkan promote: di master ini jalankan sudo dbpanel agent unlock-master;
 perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat
-kandidat dari panel untuk pemeriksaan itu. Jangan Resync kandidat selama master masih terkunci.".
+kandidat dari panel untuk pemeriksaan itu. Jangan Resync kandidat selama master masih terkunci."
 Sebab di dalam kurung sama dengan sebab di atas.
+
+Bila pekerjaan promote itu dibatalkan, sudah digantikan promote yang lebih baru, atau tidak dikenal
+panel, "Ulangi dari tahap ini" tidak ada dan kotaknya tertulis: "Master `<master>` tetap terkunci
+dan aman (tidak bisa ditulis). Kunci sewa promote-nya sudah dilepas (diklaim, sambungan pemegangnya
+terputus, atau agent atau MySQL di sana menyala ulang), jadi panel tidak bisa membuka kunci itu
+lagi. Untuk membuka master ini: di server master itu jalankan sudo dbpanel agent unlock-master;
+perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat
+kandidat dari panel untuk pemeriksaan itu." Peringatannya tertulis: "Master `<master>` tetap dikunci
+dan aplikasi belum bisa menulis: kunci sewa promote-nya sudah dilepas (`<sebab>`), jadi kandidat
+promote mungkin sudah membuka tulis dan master ini tidak lagi membuka dirinya sendiri. Untuk membuka
+master ini: di server master itu jalankan sudo dbpanel agent unlock-master; perintah itu menyebut
+server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk
+pemeriksaan itu. Jangan Resync kandidat selama master masih terkunci."
 
 Log pekerjaan promote yang gagal atau dibatalkan dalam keadaan ini tertulis: "Kunci master tidak
 bisa dibuka (`<sebab>`). Kunci sewa promote-nya sudah dilepas, jadi master tetap terkunci, juga

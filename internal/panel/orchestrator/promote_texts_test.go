@@ -234,15 +234,25 @@ func TestPromoteLockHeldFollowsButton(t *testing.T) {
 	})
 	t.Run("standing", func(t *testing.T) {
 		g := newPromoteRig(t)
-		g.plantStanding(time.Now().Add(-time.Minute))
+		id, _ := g.plantStanding(time.Now().Add(-time.Minute))
+		if got := g.e.r.PromoteLock(g.m.id); got != (monitor.PromoteLock{Held: true, Retry: true}) {
+			t.Fatalf("standing record: %+v, want held with Ulangi", got)
+		}
+		// A canceled job's page has no Ulangi (P486 while claimed).
+		if err := g.e.st.ReopenJob(id, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.e.st.UpdateJob(id, store.JobCanceled, 1, "dibatalkan", time.Now()); err != nil {
+			t.Fatal(err)
+		}
 		if got := g.e.r.PromoteLock(g.m.id); got != (monitor.PromoteLock{Held: true}) {
-			t.Fatalf("standing record: %+v, want held", got)
+			t.Fatalf("canceled job's record: %+v, want held without Ulangi", got)
 		}
 	})
 	t.Run("sent", func(t *testing.T) {
 		g := newPromoteRig(t)
 		id := g.plantSent()
-		if got := g.e.r.PromoteLock(g.m.id); got != (monitor.PromoteLock{SentJob: id}) {
+		if got := g.e.r.PromoteLock(g.m.id); got != (monitor.PromoteLock{SentJob: id, Retry: true}) {
 			t.Fatalf("sent job's record: %+v, want SentJob %s", got, id)
 		}
 		if err := g.e.st.RemoveReplica(g.c.id); err != nil {

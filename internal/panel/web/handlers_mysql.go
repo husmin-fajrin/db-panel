@@ -602,9 +602,11 @@ type masterPage struct {
 	// mysql.promote.
 	UnlockLockJob string
 	// Claimed: while Locked, the old master reports its promote lock
-	// claimed (OldMasterClaim): ClaimedBox is P403, ClaimedWarn P420 (the
-	// "master terkunci" warning), ClaimedJob the planned promote job whose
-	// Ulangi finishes it ("" for none). "Buka kunci promote" is not offered.
+	// claimed (OldMasterClaim): neither unlock button is offered. ClaimedBox
+	// is P403 and ClaimedWarn P420 (the "master terkunci" warning) while the
+	// job ClaimedJob offers Ulangi, else P485 and P486; both are empty while
+	// a promote runs. ClaimedJob is "" when the panel knows no such job.
+	Claimed                             bool
 	ClaimedBox, ClaimedWarn, ClaimedJob string
 	// MarkerLine is the agent's P418a, with its label, while a leftover
 	// lock marker makes every opening path refuse: no "Buka kunci master"
@@ -838,7 +840,7 @@ func (a *app) retryableJob(jobID string) bool {
 		return false
 	}
 	j, _, err := a.Store.GetJob(jobID)
-	return err == nil && (j.Status == store.JobFailed || j.Status == store.JobPartial)
+	return err == nil && (j.Status == store.JobFailed || j.Status == store.JobPartial) && a.Orchestrator.Superseded(jobID) == ""
 }
 
 // liveReport reports whether v, the monitor's view of serverID, holds a
@@ -874,10 +876,19 @@ func (a *app) renderMaster(w http.ResponseWriter, r *http.Request, status int, p
 		switch {
 		case err != nil:
 			a.Logger.Warn("promote lock job", "master", srv.ID, "err", logErr(err))
-		case claim.Known && claim.Claimed && a.retryableJob(jobID):
-			p.ClaimedBox = orchestrator.ClaimedBoxText(srv.Name)
-			p.ClaimedWarn = orchestrator.LockKeptClaimedText(srv.Name, claim.Why)
-			p.ClaimedJob = jobID
+		case claim.Known && claim.Claimed:
+			// Neither unlock button works; what to do depends on the job.
+			p.Claimed, p.ClaimedJob = true, jobID
+			switch {
+			case a.promoteActive(srv.ID):
+				// Its own run decides about the lock (P179).
+			case a.retryableJob(jobID):
+				p.ClaimedBox = orchestrator.ClaimedBoxMasterText(srv.Name)
+				p.ClaimedWarn = orchestrator.LockKeptClaimedText(srv.Name, claim.Why)
+			default:
+				p.ClaimedBox = orchestrator.ClaimedRootOnlyText(srv.Name)
+				p.ClaimedWarn = orchestrator.LockKeptRootOnlyText(srv.Name, claim.Why)
+			}
 		case !sent:
 			p.UnlockLockJob = jobID
 		case jobID != "":

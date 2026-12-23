@@ -147,7 +147,7 @@ func TestPromoteRetryNilClaimAsToday(t *testing.T) {
 // words, and neither names the candidate's address nor a replica page (C3,
 // Mn3).
 func TestP403P420VerbatimAndNoCandidateAddress(t *testing.T) {
-	p403 := textClaimedBox("db-master")
+	p403 := textClaimedBox("db-master", true)
 	for _, want := range []string{
 		`Master lama db-master tetap terkunci dan aman (tidak bisa ditulis). Kunci sewa promote-nya sudah dilepas (diklaim, sambungan pemegangnya terputus, atau agent atau MySQL di sana menyala ulang), jadi panel tidak bisa membuka kunci itu lagi.`,
 		`Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di halaman pekerjaan ini; bila kandidat menolak, pakai jalan pembatalan.`,

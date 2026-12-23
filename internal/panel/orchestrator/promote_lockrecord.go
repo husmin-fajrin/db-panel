@@ -182,7 +182,8 @@ func (r *Runner) LockRecords(masterID int64) ([]LockRecord, error) {
 // lock (D0b, P4). Otherwise Held when that job did not send mysql.promote
 // ("Buka kunci promote", P53); else SentJob names it ("Ulangi dari tahap
 // ini" and root's command with its condition, P117), and Superseded says
-// its Ulangi is hidden and refused (root's command alone, P118).
+// its Ulangi is hidden and refused (root's command alone, P118). Retry says
+// whether the job offers Ulangi while the lock is claimed (P420, else P486).
 //
 // The Monitor asks it holding its own lock, so it reads no view: no
 // record is judged gone by the master's live report. The Monitor asks
@@ -207,15 +208,17 @@ func (r *Runner) PromoteLock(masterID int64) monitor.PromoteLock {
 			// says to wait for it, never to unlock meanwhile (P179).
 			return monitor.PromoteLock{ActiveJob: j.ID}
 		}
-		if !c.rec.Sent {
-			return monitor.PromoteLock{Held: true}
-		}
 		reason, err := r.supersededBy(j)
 		if err != nil {
 			r.log.Warn("superseded check", "job", j.ID, "err", err)
-			return monitor.PromoteLock{}
+			return monitor.PromoteLock{Held: !c.rec.Sent}
 		}
-		return monitor.PromoteLock{SentJob: j.ID, Superseded: reason != ""}
+		// What the job page offers while the lock is claimed.
+		retry := reason == "" && (j.Status == store.JobFailed || j.Status == store.JobPartial)
+		if !c.rec.Sent {
+			return monitor.PromoteLock{Held: true, Retry: retry}
+		}
+		return monitor.PromoteLock{SentJob: j.ID, Superseded: reason != "", Retry: retry}
 	}
 	return monitor.PromoteLock{}
 }

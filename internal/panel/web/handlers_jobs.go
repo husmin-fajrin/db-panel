@@ -154,8 +154,9 @@ type jobPage struct {
 	UnlockLock bool
 	UnlockText string
 	// ClaimedBox is P403 while the old master reports its promote lock
-	// claimed (spec 6.2): it replaces "Buka kunci promote" and the decision
-	// box, and "Ulangi dari tahap ini" finishes the promote.
+	// claimed (spec 6.2) and the page offers "Ulangi dari tahap ini", else
+	// P485: it replaces "Buka kunci promote" and the decision
+	// box.
 	ClaimedBox string
 	// Unsent: the decision box (Task D11) replaces T12b and "Buka kunci
 	// promote" while Orchestrator.UnsentDecision shows it; nil otherwise.
@@ -428,16 +429,13 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 			a.Logger.Info("sent box not read", "job", job.ID, "err", logErr(err))
 		}
 	}
-	if job.Kind == orchestrator.KindPromotePlanned && (job.Status == store.JobFailed || job.Status == store.JobPartial) &&
-		params.MasterServerID != 0 && p.CanRetry {
-		// A lock record of this job stands: ask the old master whether it
-		// reports the lock claimed (one bounded live read). A state that
-		// cannot be read leaves the page as it was.
-		if recs, err := a.Orchestrator.LockRecords(params.MasterServerID); err == nil &&
-			slices.ContainsFunc(recs, func(rec orchestrator.LockRecord) bool { return rec.JobID == job.ID }) {
-			if a.lockClaimed(r.Context(), params.MasterServerID) {
-				p.ClaimedBox = orchestrator.ClaimedBoxText(a.serverName(params.MasterServerID))
-			}
+	if job.Kind == orchestrator.KindPromotePlanned && params.MasterServerID != 0 && a.claimedJobStands(r.Context(), job, params.MasterServerID) {
+		// "Buka kunci promote" and "Buka master" would be refused: neither is
+		// offered. Ulangi finishes the promote; without it, only root's command opens the master.
+		master := a.serverName(params.MasterServerID)
+		p.ClaimedBox = orchestrator.ClaimedRootOnlyText(master)
+		if p.CanRetry {
+			p.ClaimedBox = orchestrator.ClaimedBoxText(master)
 		}
 	}
 	if job.Kind == orchestrator.KindPromotePlanned && p.ClaimedBox == "" && a.Orchestrator.UnlockLockOffered(job.ID) {
@@ -1246,6 +1244,41 @@ func (a *app) continuePromote(w http.ResponseWriter, r *http.Request) {
 	}
 	a.Logger.Info("planned promote continued with the lock standing", "job", job.ID, "by", auth.UsernameFrom(r.Context()))
 	http.Redirect(w, r, jobURL(job.ID), http.StatusSeeOther)
+}
+
+// claimedJobStands reports whether the lock record of job, a planned promote
+// that ended without succeeding, stands while its old master reports the lock
+// claimed (at most one bounded live read, and none for any other job). False
+// when either cannot be read, and while another promote works on that lock.
+func (a *app) claimedJobStands(ctx context.Context, job store.Job, master int64) bool {
+	switch job.Status {
+	case store.JobFailed, store.JobPartial, store.JobCanceled:
+	default:
+		return false
+	}
+	recs, err := a.Orchestrator.LockRecords(master)
+	return err == nil && slices.ContainsFunc(recs, func(rec orchestrator.LockRecord) bool { return rec.JobID == job.ID }) &&
+		!a.promoteActive(master) && a.lockClaimed(ctx, master)
+}
+
+// promoteActive reports whether a promote job of master is queued, running or
+// waiting: its own run decides about the lock, so no page tells the operator
+// to run unlock-master meanwhile (P179). A store that cannot be read counts as
+// active.
+func (a *app) promoteActive(master int64) bool {
+	topo, err := a.Store.GetTopologyByMaster(master)
+	if errors.Is(err, store.ErrNotFound) {
+		return false
+	}
+	if err == nil {
+		var active bool
+		_, active, err = a.Store.ActiveJobForTopology(topo.ID, orchestrator.KindPromotePlanned, orchestrator.KindPromoteEmergency)
+		if err == nil {
+			return active
+		}
+	}
+	a.Logger.Warn("active promote check", "master", master, "err", logErr(err))
+	return true
 }
 
 // lockClaimed reports whether the old master's promote lock is claimed: from

@@ -18,6 +18,7 @@ const claimWhy = "sesi sewa terputus pada 10:00:00"
 func TestClaimedLockKeptNoticeSaysP420(t *testing.T) {
 	r := newRig(t)
 	mID, _ := r.master("db-master")
+	r.m.SetPromoteLocked(func(int64) PromoteLock { return PromoteLock{Held: true, Retry: true} })
 	ma := r.agent(mID, true, masterSnap(srcUUID+":1-100")).attach()
 	step := func(f func(s *proto.HealthSnapshot)) {
 		r.clk.Add(10 * time.Second)
@@ -58,6 +59,7 @@ func TestClaimedLockKeptNoticeSaysP420(t *testing.T) {
 func TestClaimedMasterLockedAdviceSaysP420(t *testing.T) {
 	r := newRig(t)
 	mID, _ := r.master("db-master")
+	r.m.SetPromoteLocked(func(int64) PromoteLock { return PromoteLock{Held: true, Retry: true} })
 	ma := r.agent(mID, true, masterSnap(srcUUID+":1-100")).attach()
 	step := func(f func(s *proto.HealthSnapshot)) {
 		r.clk.Add(10 * time.Second)
@@ -87,7 +89,7 @@ func TestClaimedWhilePromoteRunsKeepsP179(t *testing.T) {
 	mID, _ := r.master("db-master")
 	const job = "0123456789abcdef0123456789abcdef"
 	active := job
-	r.m.SetPromoteLocked(func(int64) PromoteLock { return PromoteLock{ActiveJob: active} })
+	r.m.SetPromoteLocked(func(int64) PromoteLock { return PromoteLock{ActiveJob: active, Retry: active == ""} })
 	ma := r.agent(mID, true, masterSnap(srcUUID+":1-100")).attach()
 	step := func(f func(s *proto.HealthSnapshot)) {
 		r.clk.Add(10 * time.Second)
@@ -119,4 +121,45 @@ func TestClaimedWhilePromoteRunsKeepsP179(t *testing.T) {
 	if !strings.Contains(a.Message, TextLockKeptClaimed("db-master", claimWhy)) || strings.Contains(a.Message, p179) {
 		t.Fatalf("master_locked after the job ended = %q, want P420", a.Message)
 	}
+}
+
+// TestClaimedLockWithoutUlangiSaysP486: while the promote job of a claimed
+// lock offers no "Ulangi dari tahap ini" (canceled, superseded, or no job at
+// all), the alerts name root's command alone; the text follows the job.
+func TestClaimedLockWithoutUlangiSaysP486(t *testing.T) {
+	r := newRig(t)
+	mID, _ := r.master("db-master")
+	lock := PromoteLock{Held: true}
+	r.m.SetPromoteLocked(func(int64) PromoteLock { return lock })
+	ma := r.agent(mID, true, masterSnap(srcUUID+":1-100")).attach()
+	step := func(f func(s *proto.HealthSnapshot)) {
+		r.clk.Add(10 * time.Second)
+		ma.setSnap(f)
+		ma.send()
+	}
+	step(func(s *proto.HealthSnapshot) { s.ReadOnly, s.SuperReadOnly = true, true })
+	r.m.HandleEvent(mID, keptEvent(t))
+	step(func(s *proto.HealthSnapshot) { s.PromoteLockClaimed, s.PromoteLockClaimedWhy = true, claimWhy })
+	want := TextLockKeptRootOnly("db-master", claimWhy)
+	check := func(when, want string) {
+		t.Helper()
+		for _, kind := range []string{KindMasterLocked, KindMasterLockExpired} {
+			if a := r.openAlert(mID, kind); !strings.HasSuffix(a.Message, want) || strings.Count(a.Message, "kunci sewa promote-nya") != 1 {
+				t.Errorf("%s, %s = %q, want it to end %q", when, kind, a.Message, want)
+			}
+		}
+	}
+	if strings.Contains(want, "Ulangi") || strings.Contains(want, "Buka kunci") {
+		t.Fatalf("P486 names a button: %q", want)
+	}
+	check("canceled", want)
+	lock = PromoteLock{SentJob: "0123456789abcdef0123456789abcdef", Superseded: true}
+	step(func(*proto.HealthSnapshot) {})
+	check("superseded", want)
+	lock = PromoteLock{Held: true, Retry: true}
+	step(func(*proto.HealthSnapshot) {})
+	check("Ulangi offered", TextLockKeptClaimed("db-master", claimWhy))
+	lock = PromoteLock{}
+	step(func(*proto.HealthSnapshot) {})
+	check("no job", want)
 }

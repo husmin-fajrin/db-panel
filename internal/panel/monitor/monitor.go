@@ -239,6 +239,10 @@ type PromoteLock struct {
 	// Superseded: that sent job is superseded, its Ulangi hidden and
 	// refused (P118).
 	Superseded bool
+	// Retry: that job offers "Ulangi dari tahap ini" while the lock is
+	// claimed (failed or partial, not superseded). Without it only root's
+	// command opens a claimed lock (P486).
+	Retry bool
 	// ActiveJob: the lock record's promote job is queued, running or
 	// waiting: its own run decides about the lock (P179); "" for none.
 	ActiveJob string

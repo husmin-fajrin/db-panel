@@ -93,22 +93,48 @@ func (r *Runner) lockMayBeClaimed(masterID int64) bool {
 }
 
 // textClaimedBox is P403, the box on the promote job page and the master
-// page while the old master reports its lock claimed.
-func textClaimedBox(master string) string {
+// page while the old master reports its lock claimed and the job offers
+// Ulangi. On the job's own page it names the button; elsewhere it names the
+// job, whose page may offer "Teruskan promote" instead.
+func textClaimedBox(master string, onJob bool) string {
+	finish := `buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana`
+	if onJob {
+		finish = `tekan "Ulangi dari tahap ini" di halaman pekerjaan ini`
+	}
 	return fmt.Sprintf(`Master lama %s tetap terkunci dan aman (tidak bisa ditulis). Kunci sewa promote-nya sudah dilepas `+
 		`(diklaim, sambungan pemegangnya terputus, atau agent atau MySQL di sana menyala ulang), jadi panel tidak bisa membuka `+
-		`kunci itu lagi. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di halaman pekerjaan ini; bila kandidat `+
+		`kunci itu lagi. Untuk menuntaskan promote: %s; bila kandidat `+
 		`menolak, pakai jalan pembatalan. Untuk membatalkan promote: di master lama jalankan sudo dbpanel agent unlock-master; `+
 		`perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel `+
-		`untuk pemeriksaan itu.`, master)
+		`untuk pemeriksaan itu.`, master, finish)
 }
+
+// textClaimedRootOnly is P485, P403 where no "Ulangi dari tahap ini" is
+// offered: the job was canceled or superseded, there is no job, or the
+// candidate's own transactions make the panel refuse Ulangi.
+const textClaimedRootOnly = `Master %s tetap terkunci dan aman (tidak bisa ditulis). Kunci sewa promote-nya sudah dilepas ` +
+	`(diklaim, sambungan pemegangnya terputus, atau agent atau MySQL di sana menyala ulang), jadi panel tidak bisa membuka ` +
+	`kunci itu lagi. Untuk membuka master ini: di server master itu jalankan sudo dbpanel agent unlock-master; ` +
+	`perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel ` +
+	`untuk pemeriksaan itu.`
 
 // textLockKeptClaimed is P420 (monitor.TextLockKeptClaimed), the "master
 // terkunci" warning on the old master's page while its lock is claimed.
 func textLockKeptClaimed(master, why string) string { return monitor.TextLockKeptClaimed(master, why) }
 
-// ClaimedBoxText is P403 for the pages.
-func ClaimedBoxText(master string) string { return textClaimedBox(master) }
+// ClaimedBoxText is P403 for the promote job's page.
+func ClaimedBoxText(master string) string { return textClaimedBox(master, true) }
+
+// ClaimedBoxMasterText is P403 for the master page.
+func ClaimedBoxMasterText(master string) string { return textClaimedBox(master, false) }
+
+// ClaimedRootOnlyText is P485 for the pages.
+func ClaimedRootOnlyText(master string) string { return fmt.Sprintf(textClaimedRootOnly, master) }
+
+// LockKeptRootOnlyText is P486 for the pages.
+func LockKeptRootOnlyText(master, why string) string {
+	return monitor.TextLockKeptRootOnly(master, why)
+}
 
 // LockKeptClaimedText is P420 for the pages.
 func LockKeptClaimedText(master, why string) string { return textLockKeptClaimed(master, why) }

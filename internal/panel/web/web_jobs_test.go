@@ -992,17 +992,24 @@ func TestRebuildApproveAsksBackupTickBeforeDestruction(t *testing.T) {
 	}
 }
 
-// The texts of a claimed promote lock, spelled out (spec 9, P403, P420).
+// The texts of a claimed promote lock, spelled out (spec 9, P403 as the
+// master page words it, P420).
 const (
-	wantP403Master = `Master lama db-master tetap terkunci dan aman (tidak bisa ditulis). Kunci sewa promote-nya sudah dilepas ` +
+	wantP403Job = `Master lama db-master tetap terkunci dan aman (tidak bisa ditulis). Kunci sewa promote-nya sudah dilepas ` +
 		`(diklaim, sambungan pemegangnya terputus, atau agent atau MySQL di sana menyala ulang), jadi panel tidak bisa membuka ` +
 		`kunci itu lagi. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di halaman pekerjaan ini; bila kandidat ` +
+		`menolak, pakai jalan pembatalan. Untuk membatalkan promote: di master lama jalankan sudo dbpanel agent ` +
+		`unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat ` +
+		`kandidat dari panel untuk pemeriksaan itu.`
+	wantP403Master = `Master lama db-master tetap terkunci dan aman (tidak bisa ditulis). Kunci sewa promote-nya sudah dilepas ` +
+		`(diklaim, sambungan pemegangnya terputus, atau agent atau MySQL di sana menyala ulang), jadi panel tidak bisa membuka ` +
+		`kunci itu lagi. Untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana; bila kandidat ` +
 		`menolak, pakai jalan pembatalan. Untuk membatalkan promote: di master lama jalankan sudo dbpanel agent unlock-master; ` +
 		`perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel ` +
 		`untuk pemeriksaan itu.`
 	wantP420Master = `Master db-master tetap dikunci dan aplikasi belum bisa menulis: kunci sewa promote-nya sudah dilepas ` +
 		`(diklaim sambungan 41 pada 10:00:00), jadi kandidat promote mungkin sudah membuka tulis dan master ini tidak lagi ` +
-		`membuka dirinya sendiri. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di pekerjaan promote itu; bila ` +
+		`membuka dirinya sendiri. Untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana; bila ` +
 		`kandidat menolak, pakai jalan pembatalan. Untuk membatalkan promote: di master ini jalankan sudo dbpanel agent ` +
 		`unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat ` +
 		`kandidat dari panel untuk pemeriksaan itu. Jangan Resync kandidat selama master masih terkunci.`
@@ -1034,7 +1041,8 @@ func TestJobPageClaimedShowsP403NoUnlockButton(t *testing.T) {
 	claimedPlannedJob(t, e, f)
 	rec := e.do("GET", "/jobs/"+claimedJob, nil, c)
 	wantCode(t, rec, http.StatusOK)
-	wantBody(t, rec, "data-claimed-box", template.HTMLEscapeString(wantP403Master), ">Ulangi dari tahap ini<")
+	wantBody(t, rec, "data-claimed-box",
+		template.HTMLEscapeString(wantP403Job), ">Ulangi dari tahap ini<")
 	wantNoBody(t, rec, "data-unlock-lock", ">Buka kunci promote<", `/unlock-lock"`, "halaman replika")
 
 	// The field nil (an agent without the claim rule): as today, the button.
@@ -1088,7 +1096,7 @@ func TestMasterPageClaimedShowsP403(t *testing.T) {
 	rec := e.do("GET", "/masters/1", nil, c)
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, "data-claimed-box", template.HTMLEscapeString(wantP403Master), `href="/jobs/`+claimedJob+`"`)
-	wantNoBody(t, rec, `action="/jobs/`+claimedJob+`/unlock-lock"`, ">Buka kunci promote<", "data-promote-sent")
+	wantNoBody(t, rec, `data-open-modal="modal-unlock"`, `action="/jobs/`+claimedJob+`/unlock-lock"`, ">Buka kunci promote<", "data-promote-sent")
 
 	// Not reported claimed: the button, as today.
 	f.mu.Lock()
@@ -1238,4 +1246,90 @@ func TestJobPageClaimFromHealthReport(t *testing.T) {
 	rec = e.do("GET", "/jobs/"+claimedJob, nil, c)
 	wantBody(t, rec, "data-unlock-lock")
 	wantNoBody(t, rec, "data-claimed-box")
+}
+
+// wantP485, wantP486: a claimed lock whose promote job offers no "Ulangi dari
+// tahap ini": root's command is the only exit named.
+const (
+	wantP485 = `Master db-master tetap terkunci dan aman (tidak bisa ditulis). Kunci sewa promote-nya sudah dilepas (diklaim, ` +
+		`sambungan pemegangnya terputus, atau agent atau MySQL di sana menyala ulang), jadi panel tidak bisa membuka kunci itu ` +
+		`lagi. Untuk membuka master ini: di server master itu jalankan sudo dbpanel agent unlock-master; perintah itu menyebut ` +
+		`server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu.`
+	wantP486 = `Master db-master tetap dikunci dan aplikasi belum bisa menulis: kunci sewa promote-nya sudah dilepas ` +
+		`(diklaim sambungan 41 pada 10:00:00), jadi kandidat promote mungkin sudah membuka tulis dan master ini tidak lagi ` +
+		`membuka dirinya sendiri. Untuk membuka master ini: di server master itu jalankan sudo dbpanel agent unlock-master; ` +
+		`perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel ` +
+		`untuk pemeriksaan itu. Jangan Resync kandidat selama master masih terkunci.`
+)
+
+// TestClaimedLockWithoutUlangiNamesOnlyRoot: a planned promote canceled while
+// the master's agent was away, whose lock is claimed when the agent is back,
+// has no "Ulangi dari tahap ini"; nor has a superseded one. Neither the job
+// page nor the master page names it, and neither offers a button the agent
+// refuses ("Buka kunci promote", "Buka kunci master").
+func TestClaimedLockWithoutUlangiNamesOnlyRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(e *env, f *fakeOrch)
+	}{
+		{"canceled", func(e *env, _ *fakeOrch) {
+			if err := e.st.ReopenJob(claimedJob, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.st.UpdateJob(claimedJob, store.JobCanceled, 1, "dibatalkan", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"superseded", func(_ *env, f *fakeOrch) {
+			f.superseded = map[string]string{claimedJob: "topologi ini sudah promote lagi"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, f, mon := controlEnv(t)
+			c := e.cookie()
+			claimedPlannedJob(t, e, f)
+			f.mu.Lock()
+			tc.set(e, f)
+			f.mu.Unlock()
+			refused := []string{">Buka kunci promote<", `/unlock-lock"`, "Ulangi dari tahap ini", "data-unlock-lock"}
+			rec := e.do("GET", "/jobs/"+claimedJob, nil, c)
+			wantCode(t, rec, http.StatusOK)
+			wantBody(t, rec, "data-claimed-box", esc(wantP485))
+			wantNoBody(t, rec, refused...)
+
+			mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusLocked}})
+			rec = e.do("GET", "/masters/1", nil, c)
+			wantCode(t, rec, http.StatusOK)
+			wantBody(t, rec, "data-claimed-box", esc(wantP485), "data-lock-claimed-warn", esc(wantP486), `href="/jobs/`+claimedJob+`"`)
+			wantNoBody(t, rec, append(refused, `data-open-modal="modal-unlock"`)...)
+		})
+	}
+}
+
+// TestMasterPageClaimedWithoutJob: a claimed lock of which the panel knows no
+// job names root's command and offers no button.
+func TestMasterPageClaimedWithoutJob(t *testing.T) {
+	e, f, mon := controlEnv(t)
+	c := e.cookie()
+	claimedPlannedJob(t, e, f)
+	f.mu.Lock()
+	f.unlockJob, f.lockRecords = "", nil
+	f.mu.Unlock()
+	mon.setView(monitor.View{ServerID: 1, Role: store.RoleMaster, Status: monitor.Status{Code: monitor.StatusLocked}})
+	rec := e.do("GET", "/masters/1", nil, c)
+	wantBody(t, rec, esc(wantP485), esc(wantP486))
+	wantNoBody(t, rec, "Ulangi dari tahap ini", `data-open-modal="modal-unlock"`, ">Buka kunci promote<")
+
+	// While a promote runs its lock is claimed as an ordinary step: nothing
+	// tells the operator to run unlock-master.
+	topo, err := e.st.GetTopologyByMaster(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.CreateJob(store.Job{ID: "5555555555555555555555555555555f", Kind: orchestrator.KindPromotePlanned, ServerID: 1,
+		TopologyID: topo.ID, ParamsJSON: `{"master_server_id":1}`, CreatedAt: time.Now()}, []string{"Kunci master"}); err != nil {
+		t.Fatal(err)
+	}
+	rec = e.do("GET", "/masters/1", nil, c)
+	wantNoBody(t, rec, "unlock-master", "data-claimed-box", "data-lock-claimed-warn")
 }

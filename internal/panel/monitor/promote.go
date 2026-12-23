@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -348,7 +349,7 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 	keptAnyway := func() {
 		if ev.Type == proto.EventLockExpired {
 			msg := lockExpiredMessage(proto.LockExpiredEvent{Action: lockExpiredKept})
-			msg = claimedNotice(msg, m.serverName(serverID), m.claimedSnap(serverID))
+			msg = m.claimedNoticeOf(serverID, msg)
 			m.notice(serverID, KindMasterLockExpired, msg)
 		}
 	}
@@ -389,7 +390,7 @@ func (m *Monitor) handlePromoteEvent(serverID int64, ev proto.Event) bool {
 			m.closeAlert(serverID, KindMasterLockKept, lockKeptNoHostsReason)
 		}
 		kind, msg = KindMasterLockExpired, lockExpiredMessage(le)
-		msg = claimedNotice(msg, m.serverName(serverID), m.claimedSnap(serverID))
+		msg = m.claimedNoticeOf(serverID, msg)
 	}
 	m.notice(serverID, kind, msg)
 	return true
@@ -421,22 +422,51 @@ const maxClaimWhy = 200
 func TextLockKeptClaimed(master, why string) string {
 	return fmt.Sprintf(`Master %s tetap dikunci dan aplikasi belum bisa menulis: kunci sewa promote-nya sudah dilepas (%s), `+
 		`jadi kandidat promote mungkin sudah membuka tulis dan master ini tidak lagi membuka dirinya sendiri. Untuk menuntaskan `+
-		`promote: tekan "Ulangi dari tahap ini" di pekerjaan promote itu; bila kandidat menolak, pakai jalan pembatalan. `+
+		`promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana; bila kandidat menolak, pakai jalan pembatalan. `+
 		`Untuk membatalkan promote: di master ini jalankan sudo dbpanel agent unlock-master; perintah itu menyebut server `+
 		`mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu. `+
 		`Jangan Resync kandidat selama master masih terkunci.`, master, agentText(why, maxClaimWhy))
 }
 
-// claimedNotice is msg, a lock-kept notice, with its advice (T16) replaced
-// by P420 when snap says the lock is claimed; msg as it is otherwise.
-func claimedNotice(msg, master string, snap *proto.HealthSnapshot) string {
-	if snap == nil || !snap.PromoteLockClaimed || !strings.HasSuffix(msg, textLockKeptUnlock) {
-		return msg
-	}
+// TextLockKeptRootOnly is P486: P420 while the promote job of the claimed
+// lock offers no "Ulangi dari tahap ini" (canceled, superseded, or no job):
+// root's command is the only exit.
+func TextLockKeptRootOnly(master, why string) string {
+	return fmt.Sprintf(`Master %s tetap dikunci dan aplikasi belum bisa menulis: kunci sewa promote-nya sudah dilepas (%s), `+
+		`jadi kandidat promote mungkin sudah membuka tulis dan master ini tidak lagi membuka dirinya sendiri. Untuk membuka `+
+		`master ini: di server master itu jalankan sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang `+
+		`harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu. Jangan Resync `+
+		`kandidat selama master masih terkunci.`, master, agentText(why, maxClaimWhy))
+}
+
+// textLockKeptFor is P420, or P486 when pl's job offers no Ulangi.
+func textLockKeptFor(pl PromoteLock, master, why string) string {
 	if master == "" {
 		master = "ini"
 	}
-	return strings.TrimSuffix(msg, textLockKeptUnlock) + TextLockKeptClaimed(master, snap.PromoteLockClaimedWhy)
+	if pl.Retry {
+		return TextLockKeptClaimed(master, why)
+	}
+	return TextLockKeptRootOnly(master, why)
+}
+
+// claimedAdviceRe matches the advice at the end of a lock-kept notice, in
+// each of its three forms.
+var claimedAdviceRe = regexp.MustCompile(`(?s)(?:` + regexp.QuoteMeta(textLockKeptUnlock) +
+	`|Master [A-Za-z0-9 ._-]{1,64} tetap dikunci dan aplikasi belum bisa menulis: kunci sewa promote-nya sudah dilepas \(.*)$`)
+
+// claimedNotice is msg, a lock-kept notice, with its advice (T16, or an
+// earlier P420 or P486) replaced by the one that fits pl when snap says the
+// lock is claimed; msg as it is otherwise.
+func claimedNotice(msg, master string, snap *proto.HealthSnapshot, pl PromoteLock) string {
+	if snap == nil || !snap.PromoteLockClaimed || pl.ActiveJob != "" {
+		return msg
+	}
+	loc := claimedAdviceRe.FindStringIndex(msg)
+	if loc == nil {
+		return msg
+	}
+	return msg[:loc[0]] + textLockKeptFor(pl, master, snap.PromoteLockClaimedWhy)
 }
 
 // textLockKeptUnlock is T16, the end of the notice of a lock the guard
@@ -852,19 +882,23 @@ func (m *Monitor) leftoverCheckedAfter(a store.Alert) bool {
 }
 
 // refreshClaimedNotices rewrites the open lock-kept notices of serverID, when
-// its report says the lock is claimed, with P420 in place of T16: an alert
-// stored before the claim appeared names a button the pages no longer offer.
-// The caller holds mu.
-func (m *Monitor) refreshClaimedNotices(serverID int64, v View, running bool, open func(kind string) (store.Alert, bool)) {
-	if running || v.Snap == nil || !v.Snap.PromoteLockClaimed {
+// its report says the lock is claimed, with the advice that fits its promote
+// job now: an alert stored before the claim appeared, or before that job was
+// canceled, names a button the pages no longer offer. The caller holds mu.
+func (m *Monitor) refreshClaimedNotices(serverID int64, v View, open func(kind string) (store.Alert, bool)) {
+	if v.Snap == nil || !v.Snap.PromoteLockClaimed {
 		return
+	}
+	var pl PromoteLock
+	if m.promoteLocked != nil {
+		pl = m.promoteLocked(serverID) // reads the store: only for a claimed lock
 	}
 	for _, kind := range []string{KindMasterLockKept, KindMasterLockExpired} {
 		a, ok := open(kind)
 		if !ok {
 			continue
 		}
-		if msg := claimedNotice(a.Message, m.serverName(serverID), v.Snap); msg != a.Message {
+		if msg := claimedNotice(a.Message, m.serverName(serverID), v.Snap, pl); msg != a.Message {
 			if err := m.st.SetAlertMessage(a.ID, msg); err != nil {
 				m.log.Warn("update alert message", "server_id", serverID, "kind", kind, "err", err)
 			}
@@ -872,20 +906,21 @@ func (m *Monitor) refreshClaimedNotices(serverID int64, v View, running bool, op
 	}
 }
 
-// claimedSnap is serverID's latest report for claimedNotice, nil (so no
-// P420) while a promote job on its lock is queued, running or waiting: its
-// own run decides about the lock and P420's exits (Ulangi, unlock-master)
-// are not there (P179). Called without mu.
-func (m *Monitor) claimedSnap(serverID int64) *proto.HealthSnapshot {
+// claimedNoticeOf is claimedNotice for serverID's latest report. While a
+// promote job on its lock is queued, running or waiting msg stays: its own
+// run decides about the lock and P420's exits (Ulangi, unlock-master) are not
+// there (P179). Called without mu.
+func (m *Monitor) claimedNoticeOf(serverID int64, msg string) string {
 	v, ok := m.View(serverID)
 	if !ok {
-		return nil
+		return msg
 	}
 	m.mu.Lock()
 	f := m.promoteLocked
 	m.mu.Unlock()
-	if f != nil && f(serverID).ActiveJob != "" {
-		return nil
+	var pl PromoteLock
+	if f != nil {
+		pl = f(serverID)
 	}
-	return v.Snap
+	return claimedNotice(msg, m.serverName(serverID), v.Snap, pl)
 }
