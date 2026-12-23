@@ -6044,8 +6044,9 @@ root".
 **Yang harus dilakukan**
 
 1. Periksa dulu apakah server kandidat (server dengan server_uuid yang disebut) bisa ditulis ([Memeriksa server kandidat](#memeriksa-apakah-server-kandidat-bisa-ditulis)).
-2. Bila server kandidat bisa ditulis: jangan jadikan server ini master; Anda akan punya dua master.
-3. Bila server kandidat tidak bisa ditulis dan server ini memang akan menjadi master lagi: jalankan di server ini `sudo dbpanel agent set-role master` (perintah itu menyebut pemeriksaannya), lalu ulangi langkah itu dari panel.
+2. Bila teksnya juga menyebut sebuah alamat sumber (server ini juga pernah menjadi replikanya): periksa server itu juga.
+3. Bila salah satunya bisa ditulis: jangan jadikan server ini master; Anda akan punya dua master.
+4. Bila tidak ada yang bisa ditulis dan server ini memang akan menjadi master lagi: jalankan di server ini `sudo dbpanel agent set-role master` (perintah itu menyebut pemeriksaannya), lalu ulangi langkah itu dari panel.
 
 **Artinya.** Server ini dulu master yang kunci promotenya diklaim sebuah kandidat, lalu root melepas kunci itu. Kandidat itu mungkin sudah menjadi master.
 
@@ -6061,6 +6062,14 @@ server ini: sudo dbpanel agent set-role master (perintah itu menyebut pemeriksaa
 langkah ini dari panel" Artinya: server ini dulu master yang kunci promotenya diklaim sebuah
 kandidat, lalu root melepas kunci itu. Periksa dulu apakah server dengan server_uuid itu bisa
 ditulis; perintah `set-role master` menyebut pemeriksaannya.
+
+Bila server ini juga pernah menjadi replika, tertulis: "server ini bekas master yang kunci
+promotenya diklaim kandidat dengan server_uuid `<server_uuid kandidat>` lalu dilepas root, dan juga
+tercatat sebagai replika `<alamat sumber>`; panel tidak boleh menjadikan server ini master atau
+membukanya untuk ditulis; tidak ada yang diubah. Jangan jadikan server ini master bila salah satu
+dari kedua server itu bisa ditulis: Anda akan punya dua master. Bila server ini memang akan menjadi
+master lagi, jalankan di server ini: sudo dbpanel agent set-role master (perintah itu menyebut
+pemeriksaannya), lalu ulangi langkah ini dari panel" Periksa kedua server itu.
 
 </details>
 
@@ -6148,7 +6157,10 @@ diklaim kandidat: "server ini bekas master yang kunci promotenya diklaim kandida
 `<server_uuid kandidat>` lalu dilepas root, jadi kandidat itu mungkin sudah menjadi master" lalu
 "Jangan jadikan server ini master bila server dengan server_uuid `<server_uuid kandidat>` bisa
 ditulis. Bila server ini memang akan menjadi master lagi, jalankan di server ini: sudo dbpanel agent
-set-role master, lalu ulangi langkah ini dari panel". Bukti tidak terbaca: "agent tidak bisa
+set-role master, lalu ulangi langkah ini dari panel"; bila server ini juga tercatat sebagai replika,
+"Jangan jadikan server ini master bila server dengan server_uuid `<server_uuid kandidat>` atau
+`<alamat sumber>` bisa ditulis. Bila server ini memang akan menjadi master lagi, jalankan di server
+ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel". Bukti tidak terbaca: "agent tidak bisa
 memastikan server ini bukan bekas replika (`<galat>`)" lalu "Bila ini hanya gangguan sesaat, ulangi
 langkah ini dari panel. Bila server ini memang akan menjadi master, jalankan di server ini: sudo
 dbpanel agent set-role master, lalu ulangi langkah ini dari panel". Keadaan MySQL saat itu salah
@@ -7259,7 +7271,10 @@ SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; Janga
 server dengan server_uuid `<server_uuid kandidat>` yang menjawab 0 di salah satu angka, atau yang
 tidak bisa Anda periksa dan tidak bisa Anda pastikan mati. Sesudah server ini dibuka atau Anda
 memutuskan tidak membukanya, nyalakan lagi agent yang Anda hentikan (sudo systemctl start
-dbpanel-agent).". Bila sumber yang dipin masih menjawab di port MySQL, dicetak lebih dulu:
+dbpanel-agent).". Bila server ini juga pernah menjadi replika, ditambah: "Server ini juga tercatat
+sebagai replika `<alamat sumber>`. Bila server itu masih dipakai aplikasi, Anda juga akan punya dua
+server yang menerima tulisan. Jangan lanjutkan sebelum memastikan `<alamat sumber>` tidak lagi
+dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri.". Bila sumber yang dipin masih menjawab di port MySQL, dicetak lebih dulu:
 "Perhatian: master lama `<alamat sumber>` masih menjawab di port MySQL saat ini diperiksa. Pastikan
 aplikasi tidak lagi menulis ke sana sebelum menjawab ya.". Jawab `ya` hanya sesudah memeriksa yang
 diminta teks itu. Sesudah `ya`, bila server itu memang akan dipakai aplikasi, buka dengan `sudo

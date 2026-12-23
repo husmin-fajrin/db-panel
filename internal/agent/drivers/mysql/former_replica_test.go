@@ -503,7 +503,7 @@ func TestEvidencePrecedence(t *testing.T) {
 	}
 	quiet := func() *frFake { return &frFake{readOnly: "1", gtid: frOther + ":1", uuid: frSelf} }
 	ev := mysql.ReadEvidence(ctx, quiet().db(t), p)
-	if ev.Kind != mysql.EvidenceClaimedLock || ev.CandidateUUID != frCandUID || ev.Source != "10.0.0.2:3306" || ev.At.IsZero() {
+	if ev.Kind != mysql.EvidenceClaimedLock || ev.CandidateUUID != frCandUID || ev.Source != "10.0.0.1:3306" || ev.At.IsZero() {
 		t.Errorf("E2 with candidate and E1: %+v", ev)
 	}
 

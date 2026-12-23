@@ -33,6 +33,11 @@ const (
 		"lalu jalankan SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; " +
 		"Jangan lanjutkan bila ada server dengan server_uuid %[1]s yang menjawab 0 di salah satu angka, atau yang tidak bisa Anda periksa dan tidak bisa Anda pastikan mati. " +
 		"Sesudah server ini dibuka atau Anda memutuskan tidak membukanya, nyalakan lagi agent yang Anda hentikan (sudo systemctl start dbpanel-agent)."
+	// setRoleEvidenceP496 is P496, added to the claimed form when this server
+	// was a replica of %[1]s as well (the source pin, else the record's).
+	setRoleEvidenceP496 = "Server ini juga tercatat sebagai replika %[1]s. " +
+		"Bila server itu masih dipakai aplikasi, Anda juga akan punya dua server yang menerima tulisan. " +
+		"Jangan lanjutkan sebelum memastikan %[1]s tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri."
 	// setRoleEvidenceP411 is P411, printed before P394 when the source pin
 	// answered the greeting; %s is the pinned address.
 	setRoleEvidenceP411 = "Perhatian: master lama %s masih menjawab di port MySQL saat ini diperiksa. Pastikan aplikasi tidak lagi menulis ke sana sebelum menjawab ya."
@@ -63,7 +68,7 @@ var probeSourceGreeting = func(ctx context.Context, host string, port int) error
 
 // setRoleEvidenceText is what set-role master asks in place of C5 when ev is
 // evidence of a former replica: [P411 +] P394 (or its unreadable first
-// sentence, or the P392d form) [+ P412]; "" without evidence. answered is
+// sentence, or the P392d form [+ P496]) [+ P412]; "" without evidence. answered is
 // whether the source pin (ev.Source, set for the kinds that have one)
 // answered the greeting; it only matters for the kinds that name a master.
 func setRoleEvidenceText(ev mysql.ReplicaEvidence, answered bool) string {
@@ -72,7 +77,10 @@ func setRoleEvidenceText(ev mysql.ReplicaEvidence, answered bool) string {
 	case mysql.EvidenceNone:
 		return ""
 	case mysql.EvidenceClaimedLock:
-		return fmt.Sprintf(setRoleEvidenceP394Claimed, ev.CandidateUUID)
+		text = fmt.Sprintf(setRoleEvidenceP394Claimed, ev.CandidateUUID)
+		if ev.Source != "" {
+			text += " " + fmt.Sprintf(setRoleEvidenceP496, ev.Source)
+		}
 	case mysql.EvidenceUnreadable:
 		text = fmt.Sprintf(setRoleEvidenceP394Unreadable, mysql.EvidenceCause(ev))
 	case mysql.EvidenceChannel:
@@ -91,12 +99,12 @@ func setRoleEvidenceText(ev mysql.ReplicaEvidence, answered bool) string {
 	return text
 }
 
-// evidenceNamesSourcePin reports whether ev.Source of this kind is the
-// pinned source (E1, or the pin beside an E3, E4 or unreadable evidence),
-// not an E2 record's.
+// evidenceNamesSourcePin reports whether ev.Source of this kind is probed: the
+// pinned source (E1, or the pin beside an E3, E4 or unreadable evidence) and
+// the server a claimed lock's P496 names, not a plain E2 record's.
 func evidenceNamesSourcePin(k mysql.EvidenceKind) bool {
 	switch k {
-	case mysql.EvidenceSourcePin, mysql.EvidenceChannel, mysql.EvidenceForeignGTID, mysql.EvidenceUnreadable:
+	case mysql.EvidenceSourcePin, mysql.EvidenceChannel, mysql.EvidenceForeignGTID, mysql.EvidenceUnreadable, mysql.EvidenceClaimedLock:
 		return true
 	}
 	return false

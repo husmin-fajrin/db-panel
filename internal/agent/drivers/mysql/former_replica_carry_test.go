@@ -83,7 +83,61 @@ func TestPanelKeepsClaimedCandidateReal(t *testing.T) {
 			t.Errorf("record after %s = %+v, %v, %v; want uuid %s", cmd, fr, ok, err, frCandUID)
 		}
 	}
-	if ev := mysql.ReadEvidence(t.Context(), r.db, p); ev.CandidateUUID != frCandUID && ev.Kind != mysql.EvidenceSourcePin {
+	if ev := mysql.ReadEvidence(t.Context(), r.db, p); ev.CandidateUUID != frCandUID || ev.Source != "10.0.0.2:3306" {
 		t.Errorf("evidence = %+v", ev)
+	}
+}
+
+// frClaimedThenFollowed is an old master whose lock candidate C had claimed,
+// then rebuilt as a replica of C, pointed at the next master D and detached:
+// the record still names C, and D is the server it followed last. With
+// keepPin false the source pin is gone (root's set-role unassigned), so only
+// the record knows D.
+func frClaimedThenFollowed(t *testing.T, keepPin bool) *mysql.Pins {
+	t.Helper()
+	const c, d = "10.0.0.3", "10.0.0.4"
+	p, _ := frPins(t, "unassigned", "")
+	steps := []func() error{
+		func() error {
+			return p.WriteFormerReplica(mysql.FormerReplica{At: frWhen, CandidateUUID: frCandUID})
+		},
+		func() error { return p.SetRole("replica") },
+		func() error { return p.SetSource(c, 3306) },
+		func() error { return p.SetSource(d, 3306) },
+		// What mysql.releaseRole does.
+		func() error { return p.WriteFormerReplica(mysql.FormerReplica{Source: d + ":3306", At: frWhen}) },
+		p.Release,
+	}
+	if !keepPin {
+		steps = append(steps, func() error { return p.SetRole("unassigned") })
+	}
+	for i, step := range steps {
+		if err := step(); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+	}
+	return p
+}
+
+// A claimed candidate that outlived a rebuild does not hide the master this
+// server followed last: the refusal names both.
+func TestClaimedEvidenceNamesLastSource(t *testing.T) {
+	for _, keepPin := range []bool{true, false} {
+		ev := mysql.ReadFileEvidence(frClaimedThenFollowed(t, keepPin))
+		if ev.Kind != mysql.EvidenceClaimedLock || ev.CandidateUUID != frCandUID || ev.Source != "10.0.0.4:3306" {
+			t.Errorf("pin kept %v: evidence = %+v, want the claimed candidate and source 10.0.0.4:3306", keepPin, ev)
+		}
+		text, kind := mysql.OpenNeedsRoot(ev)
+		if kind != "claimed" || !strings.Contains(text, frCandUID) || !strings.Contains(text, "10.0.0.4:3306") {
+			t.Errorf("pin kept %v: kind %q, refusal does not name both servers: %q", keepPin, kind, text)
+		}
+	}
+	// The pin is newer than the record's source.
+	p := frClaimedThenFollowed(t, true)
+	if err := p.SetSource("10.0.0.5", 3306); err != nil {
+		t.Fatal(err)
+	}
+	if ev := mysql.ReadFileEvidence(p); ev.Source != "10.0.0.5:3306" {
+		t.Errorf("source = %q, want the pin's", ev.Source)
 	}
 }

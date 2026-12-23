@@ -39,6 +39,10 @@ const (
 	wantP392dTail = " bisa ditulis: Anda akan punya dua master. Bila server ini memang akan menjadi master lagi, jalankan " +
 		"di server ini: sudo dbpanel agent set-role master (perintah itu menyebut pemeriksaannya), lalu ulangi langkah ini " +
 		"dari panel"
+	wantP497Tail = "; panel tidak boleh menjadikan server ini master atau membukanya untuk ditulis; tidak ada yang diubah. " +
+		"Jangan jadikan server ini master bila salah satu dari kedua server itu bisa ditulis: Anda akan punya dua master. " +
+		"Bila server ini memang akan menjadi master lagi, jalankan di server ini: sudo dbpanel agent set-role master " +
+		"(perintah itu menyebut pemeriksaannya), lalu ulangi langkah ini dari panel"
 	wantP392eHead = "agent tidak bisa memastikan server ini bukan bekas replika ("
 	wantP392eTail = "), jadi panel tidak boleh menjadikannya master atau membukanya untuk ditulis; tidak ada yang diubah. " +
 		"Bila ini hanya gangguan sesaat, ulangi langkah ini dari panel. Bila server ini memang akan menjadi master dan " +
@@ -83,6 +87,9 @@ func TestEvidenceRefusalTexts(t *testing.T) {
 		{"E4", mysql.ReplicaEvidence{Kind: mysql.EvidenceForeignGTID}, wantP392("MySQL baca-saja dan memuat transaksi dari server lain"),
 			"MySQL baca-saja dan memuat transaksi dari server lain", "replica"},
 		{"P392d", mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, CandidateUUID: frCandUID}, wantP392d(frCandUID),
+			"kunci promote yang diklaim kandidat dengan server_uuid " + frCandUID + " dilepas root", "claimed"},
+		{"P497", mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, CandidateUUID: frCandUID, Source: frSrc},
+			wantP392dHead + frCandUID + " lalu dilepas root, dan juga tercatat sebagai replika " + frSrc + wantP497Tail,
 			"kunci promote yang diklaim kandidat dengan server_uuid " + frCandUID + " dilepas root", "claimed"},
 		{"P392e", mysql.ReplicaEvidence{Kind: mysql.EvidenceUnreadable, Err: boom}, wantP392e(boom), boom.Error(), "unreadable"},
 		{"E3", mysql.ReplicaEvidence{Kind: mysql.EvidenceChannel}, wantP393, "", "channel"},
@@ -818,6 +825,8 @@ func TestOpenNeedsRootKeepsTheExit(t *testing.T) {
 		{"E2", mysql.ReplicaEvidence{Kind: mysql.EvidenceRecord, Source: longSrc, At: frWhen}, []string{wantP392Tail}, true},
 		{"E4", mysql.ReplicaEvidence{Kind: mysql.EvidenceForeignGTID}, []string{wantP392Tail}, false},
 		{"P392d", mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, CandidateUUID: frCandUID}, []string{wantP392dTail}, false},
+		{"P497", mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, CandidateUUID: frCandUID, Source: longSrc}, []string{wantP497Tail}, true},
+		{"P497 short", mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, CandidateUUID: frCandUID, Source: frSrc}, []string{wantP497Tail}, false},
 		{"P392e", mysql.ReplicaEvidence{Kind: mysql.EvidenceUnreadable, Err: errors.New(long)}, []string{wantP392eTail}, true},
 		{"E3", mysql.ReplicaEvidence{Kind: mysql.EvidenceChannel}, []string{wantP393}, false},
 	} {

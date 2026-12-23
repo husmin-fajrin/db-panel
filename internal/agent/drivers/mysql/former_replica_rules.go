@@ -25,6 +25,12 @@ const (
 		"panel tidak boleh menjadikan server ini master atau membukanya untuk ditulis; tidak ada yang diubah. " +
 		"Jangan jadikan server ini master bila server dengan server_uuid %[1]s bisa ditulis: Anda akan punya dua master. " +
 		"Bila server ini memang akan menjadi master lagi, jalankan di server ini: sudo dbpanel agent set-role master (perintah itu menyebut pemeriksaannya), lalu ulangi langkah ini dari panel"
+	// textEvidenceClaimedSource is P497, P392d for a server that was a
+	// replica of %[2]s as well; %[1]s is the candidate's server_uuid.
+	textEvidenceClaimedSource = "server ini bekas master yang kunci promotenya diklaim kandidat dengan server_uuid %[1]s lalu dilepas root, dan juga tercatat sebagai replika %[2]s; " +
+		"panel tidak boleh menjadikan server ini master atau membukanya untuk ditulis; tidak ada yang diubah. " +
+		"Jangan jadikan server ini master bila salah satu dari kedua server itu bisa ditulis: Anda akan punya dua master. " +
+		"Bila server ini memang akan menjadi master lagi, jalankan di server ini: sudo dbpanel agent set-role master (perintah itu menyebut pemeriksaannya), lalu ulangi langkah ini dari panel"
 	// textEvidenceUnreadable is P392e; %v is the error of the read.
 	textEvidenceUnreadable = "agent tidak bisa memastikan server ini bukan bekas replika (%v), jadi panel tidak boleh menjadikannya master atau membukanya untuk ditulis; tidak ada yang diubah. " +
 		"Bila ini hanya gangguan sesaat, ulangi langkah ini dari panel. " +
@@ -59,6 +65,9 @@ func evidenceRefusal(ev ReplicaEvidence) *commands.ParamError {
 	case EvidenceChannel:
 		return &commands.ParamError{Msg: textEvidenceChannel}
 	case EvidenceClaimedLock:
+		if ev.Source != "" {
+			return &commands.ParamError{Msg: fmt.Sprintf(textEvidenceClaimedSource, ev.CandidateUUID, ev.Source)}
+		}
 		return &commands.ParamError{Msg: fmt.Sprintf(textEvidenceClaimed, ev.CandidateUUID)}
 	case EvidenceUnreadable:
 		return &commands.ParamError{Msg: fmt.Sprintf(textEvidenceUnreadable, evidenceCause(ev))}
@@ -121,14 +130,19 @@ func cutUTF8(s string, n int) string {
 // openNeedsRoot is what mysql.status tells the panel: the text the agent
 // would print for ev and its kind; "" and "" without evidence. A text over
 // openNeedsRootMax bytes is shortened in its cause only (cut on a UTF-8 boundary and
-// marked with an ellipsis), never in its exit sentence (R222).
+// marked with an ellipsis), never in its exit sentence (R222); in P497 what
+// is cut is the source.
 func openNeedsRoot(ev ReplicaEvidence) (text, kind string) {
 	ref := evidenceRefusal(ev)
 	if ref == nil {
 		return "", ""
 	}
 	text = ref.Error()
-	if cause := evidenceCause(ev); len(text) > openNeedsRootMax && cause != "" {
+	cause := evidenceCause(ev)
+	if ev.Kind == EvidenceClaimedLock {
+		cause = ev.Source
+	}
+	if len(text) > openNeedsRootMax && cause != "" {
 		if at := strings.Index(text, cause); at >= 0 {
 			room := openNeedsRootMax - (len(text) - len(cause)) - len("…")
 			if room < 0 {
@@ -231,6 +245,11 @@ const (
 	textClaimClaimed3 = "Jangan jadikan server ini master bila server dengan server_uuid %s bisa ditulis. " +
 		"Bila server ini memang akan menjadi master lagi, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
 
+	// textClaimClaimed3Source is P498: textClaimClaimed3 for a server that
+	// was a replica of the second %s as well.
+	textClaimClaimed3Source = "Jangan jadikan server ini master bila server dengan server_uuid %s atau %s bisa ditulis. " +
+		"Bila server ini memang akan menjadi master lagi, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+
 	textClaimUnreadable1 = "agent tidak bisa memastikan server ini bukan bekas replika (%v)"
 	textClaimUnreadable3 = "Bila ini hanya gangguan sesaat, ulangi langkah ini dari panel. " +
 		"Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
@@ -252,6 +271,9 @@ func (d *Driver) claimRefused(ctx context.Context, h Host, ev ReplicaEvidence) e
 	switch ev.Kind {
 	case EvidenceClaimedLock:
 		first, third = fmt.Sprintf(textClaimClaimed1, ev.CandidateUUID), fmt.Sprintf(textClaimClaimed3, ev.CandidateUUID)
+		if ev.Source != "" {
+			third = fmt.Sprintf(textClaimClaimed3Source, ev.CandidateUUID, ev.Source)
+		}
 	case EvidenceUnreadable:
 		first, third = fmt.Sprintf(textClaimUnreadable1, evidenceCause(ev)), textClaimUnreadable3
 	default:

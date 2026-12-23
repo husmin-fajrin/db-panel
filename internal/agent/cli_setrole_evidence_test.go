@@ -24,6 +24,7 @@ const (
 	testP394 = "Server ini bekas replika (%s): datanya salinan master lain. Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Bila master lama itu masih dipakai aplikasi, Anda akan punya dua server yang menerima tulisan, dan datanya bercabang tanpa bisa disatukan lagi. Lanjutkan hanya bila master lama itu tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri. Perintah ini tidak menghentikan replikasi."
 	// testP394Unreadable is P394 with the first sentence of P392e.
 	testP394Unreadable = "Agent tidak bisa memastikan server ini bukan bekas replika (%v). Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Bila master lama itu masih dipakai aplikasi, Anda akan punya dua server yang menerima tulisan, dan datanya bercabang tanpa bisa disatukan lagi. Lanjutkan hanya bila master lama itu tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri. Perintah ini tidak menghentikan replikasi."
+	testP496           = "Server ini juga tercatat sebagai replika %[1]s. Bila server itu masih dipakai aplikasi, Anda juga akan punya dua server yang menerima tulisan. Jangan lanjutkan sebelum memastikan %[1]s tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri."
 	testP394d          = "Kunci promote server ini pernah diklaim kandidat dengan server_uuid %[1]s, lalu dilepas root; kandidat itu mungkin sudah menjadi master. Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Bila server dengan server_uuid %[1]s bisa ditulis, Anda akan punya dua master dan datanya bercabang tanpa bisa disatukan lagi. Sebelum itu, masuklah sendiri ke setiap server yang mungkin menjadi kandidat, hentikan agent di sana (sudo systemctl stop dbpanel-agent), lalu jalankan SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; Jangan lanjutkan bila ada server dengan server_uuid %[1]s yang menjawab 0 di salah satu angka, atau yang tidak bisa Anda periksa dan tidak bisa Anda pastikan mati. Sesudah server ini dibuka atau Anda memutuskan tidak membukanya, nyalakan lagi agent yang Anda hentikan (sudo systemctl start dbpanel-agent)."
 	testP411           = "Perhatian: master lama %s masih menjawab di port MySQL saat ini diperiksa. Pastikan aplikasi tidak lagi menulis ke sana sebelum menjawab ya."
 	testP412           = "Replikasi masih dikonfigurasi di server ini. Sesudah perintah ini panel boleh membuka server ini untuk ditulis walau replikasi masih dikonfigurasi; tulisan dari aplikasi dan dari master lama lalu bercampur. Hentikan dulu replikasinya (STOP REPLICA; RESET REPLICA ALL; sebagai root MySQL) kecuali Anda tahu mengapa tidak."
@@ -173,12 +174,12 @@ func TestSetRoleMasterP411OnlyWhenGreeted(t *testing.T) {
 
 // TestSetRoleMasterP392dForm (N3): a claimed lock released by root asks the
 // P392d form, which names the candidate's server_uuid and not "master
-// lama", and prints no P411.
+// lama"; without a source there is nothing to probe and no P411.
 func TestSetRoleMasterP392dForm(t *testing.T) {
 	stubNoMysqldInstalled(t)
 	calls := stubProbe(t, true)
 	dir := roleDir(t, "unassigned")
-	writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt, CandidateUUID: testCandidate})
+	writeRecord(t, dir, mysql.FormerReplica{At: recordAt, CandidateUUID: testCandidate})
 	code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
 	want := askedScreen(t, "unassigned", fmt.Sprintf(testP394d, testCandidate))
 	if code != 1 || out != want || *calls != 0 {
@@ -186,6 +187,24 @@ func TestSetRoleMasterP392dForm(t *testing.T) {
 	}
 	if strings.Contains(out, "Server ini bekas replika") || strings.Contains(out, "master lama itu") {
 		t.Errorf("the P392d form names a former master: %q", out)
+	}
+}
+
+// TestSetRoleMasterClaimedNamesLastSource: old master M, claimed by C, was
+// rebuilt as a replica of C, followed the next master D and was detached. The
+// question names C's server_uuid and D, and warns that D still answers.
+func TestSetRoleMasterClaimedNamesLastSource(t *testing.T) {
+	stubNoMysqldInstalled(t)
+	calls := stubProbe(t, true)
+	dir := roleDir(t, "unassigned")
+	writeRecord(t, dir, mysql.FormerReplica{At: recordAt, CandidateUUID: testCandidate})
+	const d = "10.0.0.4:3306"
+	writePinFiles(t, dir, map[string]string{mysql.SourceFile: d + "\n"})
+	writeRecord(t, dir, mysql.FormerReplica{Source: d, At: recordAt}) // mysql.releaseRole
+	code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+	want := askedScreen(t, "unassigned", fmt.Sprintf(testP411, d)+"\n"+fmt.Sprintf(testP394d, testCandidate)+" "+fmt.Sprintf(testP496, d))
+	if code != 1 || out != want || *calls != 1 {
+		t.Errorf("code %d, stdout %q, stderr %q, probes %d; want 1, stdout %q, 1 probe", code, out, errOut, *calls, want)
 	}
 }
 
@@ -286,10 +305,14 @@ func TestSetRoleMasterEvidenceText(t *testing.T) {
 	if got, want := setRoleEvidenceText(un, false), fmt.Sprintf(testP394Unreadable, "baca read_only: x"); got != want {
 		t.Errorf("unreadable = %q, want %q", got, want)
 	}
-	// A claimed lock names no master: no P411 whatever the probe said.
-	cl := mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, Source: "10.9.9.9:3306", CandidateUUID: testCandidate}
+	// A claimed lock without a source names no master: no P411.
+	cl := mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, CandidateUUID: testCandidate}
 	if got, want := setRoleEvidenceText(cl, true), fmt.Sprintf(testP394d, testCandidate); got != want {
 		t.Errorf("claimed = %q, want %q", got, want)
+	}
+	cl.Source = "10.9.9.9:3306"
+	if got, want := setRoleEvidenceText(cl, false), fmt.Sprintf(testP394d, testCandidate)+" "+fmt.Sprintf(testP496, cl.Source); got != want {
+		t.Errorf("claimed with a source = %q, want %q", got, want)
 	}
 }
 
@@ -347,7 +370,7 @@ func TestSetRoleMasterMySQLDownKeepsFileEvidence(t *testing.T) {
 		dir := roleDir(t, "unassigned")
 		writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt, CandidateUUID: testCandidate})
 		code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
-		if want := askedScreen(t, "unassigned", fmt.Sprintf(testP394d, testCandidate)); code != 1 || out != want || *calls != 0 {
+		if want := askedScreen(t, "unassigned", fmt.Sprintf(testP411, "10.9.9.9:3306")+"\n"+fmt.Sprintf(testP394d, testCandidate)+" "+fmt.Sprintf(testP496, "10.9.9.9:3306")); code != 1 || out != want || *calls != 1 {
 			t.Errorf("code %d, stdout %q, stderr %q, probes %d; want 1 and the P392d form %q", code, out, errOut, *calls, want)
 		}
 	})

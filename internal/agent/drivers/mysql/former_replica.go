@@ -46,7 +46,8 @@ var writeFormerReplicaFile = writeJSON
 
 // WriteFormerReplica writes the record, replacing any. Without a
 // CandidateUUID it keeps the one on file (P392d: the candidate that claimed a
-// removed lock; only root's set-role master ends that evidence), and an old
+// removed lock; only root's set-role master ends that evidence; the master
+// followed since is named beside it, evidenceFilesLocked), and an old
 // record that cannot be read is refused rather than replaced. An error means
 // nothing was recorded.
 func (p *Pins) WriteFormerReplica(fr FormerReplica) error {
@@ -131,7 +132,7 @@ const (
 // ReplicaEvidence is what readEvidence found.
 type ReplicaEvidence struct {
 	Kind          EvidenceKind
-	Source        string    // E1 pin or E2 source
+	Source        string    // E1 pin or E2 source; for P392d the pin, else the record's
 	At            time.Time // E2
 	CandidateUUID string    // P392d
 	Err           error     // EvidenceUnreadable
@@ -247,7 +248,14 @@ func (p *Pins) evidenceFilesLocked() ReplicaEvidence {
 	case recErr != nil:
 		return unreadableEvidence(recErr)
 	case hasRec && fr.CandidateUUID != "":
-		return ReplicaEvidence{Kind: EvidenceClaimedLock, Source: fr.Source, At: fr.At, CandidateUUID: fr.CandidateUUID}
+		// The uuid outlives a rebuild, after which this server may have
+		// followed another master: that one (the pin, else the record's
+		// source) is named beside the candidate, never hidden by it.
+		ev := ReplicaEvidence{Kind: EvidenceClaimedLock, Source: fr.Source, At: fr.At, CandidateUUID: fr.CandidateUUID}
+		if p.hasSrc {
+			ev.Source = net.JoinHostPort(p.srcHost, strconv.Itoa(p.srcPort))
+		}
+		return ev
 	case p.hasSrc:
 		return ReplicaEvidence{Kind: EvidenceSourcePin, Source: net.JoinHostPort(p.srcHost, strconv.Itoa(p.srcPort))}
 	case hasRec:
