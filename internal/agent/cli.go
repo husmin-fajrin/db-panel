@@ -1428,6 +1428,15 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 			return unlockNoteNonMaster(p, role, n, l, locked, lerr, yes, rd, stdout, stderr)
 		}
 	}
+	if perr == nil && (role == "master" || cliLocked) {
+		// The roles whose MySQL this command opens: it must get in, also while
+		// another program answers the stored address.
+		restore, ok := unlockReachMySQL(dir, yes, in, rd, stdout, stderr)
+		if !ok {
+			return 1
+		}
+		defer restore()
+	}
 	if perr == nil && lerr == nil && locked && l.Candidate != mysql.CLILockCandidate {
 		// A candidate's lock, whatever the role (spec 6.4): its claim is read
 		// first, dbp-nobody goes first and the claim must be free
