@@ -57,9 +57,50 @@ func claimOf(ms proto.MySQLStatus) ClaimState {
 	return cs
 }
 
-// OldMasterClaim reads serverID's claim state live (mysql.status, bounded);
-// Known is false when it cannot be read. It writes nothing.
+// claimRead is one page read of a server's claim state in flight; state is
+// set before done is closed.
+type claimRead struct {
+	done  chan struct{}
+	state ClaimState
+}
+
+// OldMasterClaim is readClaim for a page. Pages need no password, so one
+// server gets one such read at a time (S2-3): a call that meets one in flight
+// waits for its answer instead of making another. The read does not end with
+// the request that started it, so a page that is closed neither ends the
+// others' read nor lets a new one start beside the agent's handler; each
+// caller waits only as long as its own context lasts.
 func (r *Runner) OldMasterClaim(ctx context.Context, serverID int64) ClaimState {
+	r.flightMu.Lock()
+	cr := r.claimReads[serverID]
+	if cr == nil {
+		cr = &claimRead{done: make(chan struct{})}
+		if r.claimReads == nil {
+			r.claimReads = map[int64]*claimRead{}
+		}
+		r.claimReads[serverID] = cr
+		go func() {
+			state := r.readClaim(context.WithoutCancel(ctx), serverID)
+			r.flightMu.Lock()
+			cr.state = state
+			delete(r.claimReads, serverID)
+			r.flightMu.Unlock()
+			close(cr.done)
+		}()
+	}
+	r.flightMu.Unlock()
+	select {
+	case <-cr.done:
+		return cr.state
+	case <-ctx.Done():
+		return ClaimState{}
+	}
+}
+
+// readClaim reads serverID's claim state live (mysql.status, bounded);
+// Known is false when it cannot be read. It writes nothing. A decision about
+// the lock uses it, never a page's shared answer.
+func (r *Runner) readClaim(ctx context.Context, serverID int64) ClaimState {
 	cctx, cancel := context.WithTimeout(ctx, claimReadBound)
 	defer cancel()
 	var ms proto.MySQLStatus
@@ -176,6 +217,6 @@ func (r *Runner) lockClaimed(ctx context.Context, j store.Job, records func(int6
 	if err != nil || !stands {
 		return false
 	}
-	cs := r.OldMasterClaim(ctx, master)
+	cs := r.readClaim(ctx, master)
 	return cs.Known && cs.Claimed
 }

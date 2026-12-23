@@ -414,18 +414,35 @@ func lockExpiredMessage(le proto.LockExpiredEvent) string {
 // maxClaimWhy bounds the agent's claim cause as P420 shows it.
 const maxClaimWhy = 200
 
+// claimWhyRe is every reason the agent gives for a claimed lock: how the
+// lease went and when. The holder is a connection number, with its account
+// when the agent read it.
+var claimWhyRe = regexp.MustCompile(`^(?:diklaim sambungan (?:[0-9]{1,20}(?: [A-Za-z0-9_.$-]{1,32}@[A-Za-z0-9_.:%-]{1,255}| tidak terbaca)?|yang tidak dikenal)` +
+	`|sesi sewa terputus|agent menyala ulang|kunci sewa tidak lagi dipegang)` +
+	`(?: pada (?:(?:[0-9]{4}-[0-9]{2}-[0-9]{2} )?[0-9]{2}:[0-9]{2}:[0-9]{2}(?: UTC)?|waktu yang tidak tercatat))?$`)
+
+// shownClaimWhy is the agent's reason as the panel's own sentences show it.
+// They give root a command, so only the forms the agent writes stand in them;
+// any other text is not shown (S2-4).
+func shownClaimWhy(why string) string {
+	if why = agentText(why, maxClaimWhy); claimWhyRe.MatchString(why) {
+		return why
+	}
+	return "alasan tidak dikenal"
+}
+
 // TextLockKeptClaimed is P420, the "master terkunci" warning while the
 // master's report says its promote lock is claimed (spec 6.2, 8, 9). It
 // replaces the lock-kept advice (T16, which names "Buka kunci promote") and
-// master_locked's advice for that state. why is P400's second %s as the
-// agent built it, cut to one line; no candidate address is named (Mn3).
+// master_locked's advice for that state. why is P400's second %s, in
+// the agent's known forms only; no candidate address is named (Mn3).
 func TextLockKeptClaimed(master, why string) string {
 	return fmt.Sprintf(`Master %s tetap dikunci dan aplikasi belum bisa menulis: kunci sewa promote-nya sudah dilepas (%s), `+
 		`jadi kandidat promote mungkin sudah membuka tulis dan master ini tidak lagi membuka dirinya sendiri. Untuk menuntaskan `+
 		`promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana; bila kandidat menolak, pakai jalan pembatalan. `+
 		`Untuk membatalkan promote: di master ini jalankan sudo dbpanel agent unlock-master; perintah itu menyebut server `+
 		`mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu. `+
-		`Jangan Resync kandidat selama master masih terkunci.`, master, agentText(why, maxClaimWhy))
+		`Jangan Resync kandidat selama master masih terkunci.`, master, shownClaimWhy(why))
 }
 
 // TextLockKeptRootOnly is P486: P420 while the promote job of the claimed
@@ -436,7 +453,7 @@ func TextLockKeptRootOnly(master, why string) string {
 		`jadi kandidat promote mungkin sudah membuka tulis dan master ini tidak lagi membuka dirinya sendiri. Untuk membuka `+
 		`master ini: di server master itu jalankan sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang `+
 		`harus diperiksa dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu. Jangan Resync `+
-		`kandidat selama master masih terkunci.`, master, agentText(why, maxClaimWhy))
+		`kandidat selama master masih terkunci.`, master, shownClaimWhy(why))
 }
 
 // textLockKeptFor is P420, or P486 when pl's job offers no Ulangi.

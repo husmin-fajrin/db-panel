@@ -429,3 +429,64 @@ func TestClaimedLockTextsNameNoRefusedButton(t *testing.T) {
 		}
 	})
 }
+
+// TestOldMasterClaimSharesOneRead (S2-3): pages opened together make one
+// mysql.status between them and all get its answer; a caller that leaves does
+// not end it, and the job's own read is made on its own.
+func TestOldMasterClaimSharesOneRead(t *testing.T) {
+	g, id := plantClaimedJob(t)
+	e := g.e
+	claimed := true
+	g.m.mu.Lock()
+	g.m.abandonOnCancel = true // as a real connection
+	g.m.mu.Unlock()
+	release, asked := make(chan struct{}), make(chan struct{}, 32)
+	g.m.on("mysql.status", func(json.RawMessage) (any, error) {
+		asked <- struct{}{}
+		<-release
+		return lockedStatus(&claimed, "agent menyala ulang pada 10:00:00"), nil
+	})
+	before := g.m.count("mysql.status")
+	ctx, leave := context.WithCancel(context.Background())
+	first := make(chan ClaimState, 1)
+	go func() { first <- e.r.OldMasterClaim(ctx, g.m.id) }()
+	<-asked
+	leave()
+	if cs := <-first; cs.Known {
+		t.Fatalf("a caller that left got %+v", cs)
+	}
+	answers := make(chan ClaimState, 8)
+	for range 8 {
+		go func() { answers <- e.r.OldMasterClaim(context.Background(), g.m.id) }()
+	}
+	job := make(chan bool, 1)
+	go func() {
+		j, _, err := e.st.GetJob(id)
+		if err != nil {
+			t.Error(err)
+		}
+		jr := &jobRun{r: e.r, job: j, st: e.storedState(id)}
+		c, known := jr.oldMasterClaimed(context.Background())
+		job <- c && known
+	}()
+	<-asked // the job's own
+	time.Sleep(50 * time.Millisecond)
+	if n := g.m.count("mysql.status") - before; n != 2 {
+		t.Errorf("%d reads in flight, want one for the pages and the job's own", n)
+	}
+	close(release)
+	for range 8 {
+		if cs := <-answers; !cs.Known || !cs.Claimed {
+			t.Errorf("a waiting page got %+v", cs)
+		}
+	}
+	if !<-job {
+		t.Error("the job's own read gave no claim")
+	}
+	if cs := e.r.OldMasterClaim(context.Background(), g.m.id); !cs.Claimed {
+		t.Errorf("a read after the shared one = %+v", cs)
+	}
+	if n := g.m.count("mysql.status") - before; n != 3 {
+		t.Errorf("%d reads, want a new one after the shared one ended", n)
+	}
+}

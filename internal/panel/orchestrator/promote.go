@@ -1330,7 +1330,7 @@ func (jr *jobRun) promoteUndo(ctx context.Context) {
 		r.log.Warn("unlock promote", "job", jr.job.ID, "err", logErr(err))
 		box := false
 		if hub.SentByAgent(err) {
-			if cs := r.OldMasterClaim(ctx, jr.master()); cs.Known && cs.Claimed {
+			if cs := r.readClaim(ctx, jr.master()); cs.Known && cs.Claimed {
 				// A claimed lock (P400): the job page shows P403 with Ulangi,
 				// not the decision box, which opens the master.
 				jr.undoClaimed = true

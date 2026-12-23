@@ -163,3 +163,35 @@ func TestClaimedLockWithoutUlangiSaysP486(t *testing.T) {
 	step(func(*proto.HealthSnapshot) {})
 	check("no job", want)
 }
+
+// TestClaimWhyShownOnlyInKnownForms (S2-4): the agent's reason stands inside
+// a sentence of the panel that gives root a command, so only the forms the
+// agent writes are shown; anything else reads "alasan tidak dikenal".
+func TestClaimWhyShownOnlyInKnownForms(t *testing.T) {
+	for _, why := range []string{
+		"diklaim sambungan 41 pada 2026-12-12 10:00:00 UTC",
+		"diklaim sambungan 41 dbpanel_repl@10.0.0.7 pada 2026-12-12 10:00:00 UTC",
+		"diklaim sambungan 41 tidak terbaca pada 2026-12-12 10:00:00 UTC",
+		"diklaim sambungan yang tidak dikenal pada waktu yang tidak tercatat",
+		"sesi sewa terputus pada 2026-12-12 10:00:00 UTC",
+		"agent menyala ulang pada waktu yang tidak tercatat",
+		"kunci sewa tidak lagi dipegang pada 2026-12-12 10:00:00 UTC",
+	} {
+		for _, text := range []string{TextLockKeptClaimed("m", why), TextLockKeptRootOnly("m", why)} {
+			if !strings.Contains(text, "("+why+")") {
+				t.Errorf("a known reason is not shown:\n%s", text)
+			}
+		}
+	}
+	for _, why := range []string{
+		"", "selesai; jalankan dulu sudo rm", "sesi sewa terputus pada 10:00:00; jalankan sudo x",
+		"diklaim sambungan 41 sudo x pada 2026-12-12 10:00:00 UTC", "Duplicate entry 'rahasia' for key 'PRIMARY'",
+		"diklaim sambungan 41 a'rahasia'@h pada 2026-12-12 10:00:00 UTC",
+	} {
+		for _, text := range []string{TextLockKeptClaimed("m", why), TextLockKeptRootOnly("m", why)} {
+			if !strings.Contains(text, "(alasan tidak dikenal)") || strings.Contains(text, "rahasia") || strings.Contains(text, "sudo x") {
+				t.Errorf("reason %q is shown:\n%s", why, text)
+			}
+		}
+	}
+}

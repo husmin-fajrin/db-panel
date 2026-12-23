@@ -1124,13 +1124,13 @@ func TestLockKeptNoticeClaimedP420(t *testing.T) {
 		t.Errorf("P420 names an address: %q", warn)
 	}
 
-	// A hostile why is one bounded line of the agent's, escaped.
+	// A hostile why does not stand in the panel's sentence at all.
 	f.mu.Lock()
 	f.claims = map[int64]orchestrator.ClaimState{1: {Known: true, Claimed: true, Why: "<b>diklaim</b>"}}
 	f.mu.Unlock()
 	rec = e.do("GET", "/masters/1", nil, c)
-	wantBody(t, rec, "(&lt;b&gt;diklaim&lt;/b&gt;)")
-	wantNoBody(t, rec, "<b>diklaim</b>")
+	wantBody(t, rec, "(alasan tidak dikenal)")
+	wantNoBody(t, rec, "<b>diklaim</b>", "&lt;b&gt;diklaim")
 }
 
 // TestP403NamesNoReplicaPage (C3): the page's P403 names no "halaman

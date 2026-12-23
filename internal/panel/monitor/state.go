@@ -293,11 +293,14 @@ func ServerUUIDForm(s string) (string, bool) {
 // status_events, alerts) nor sends. The replica status is copied, not
 // changed in place.
 // The agent's forms of OpenNeedsRoot that carry a free cause (P392, P392e):
-// the fixed words before the cause and the start of the fixed words after
-// it.
+// the fixed words before the cause and all the fixed words after it.
 var evidenceForms = []struct{ head, tail string }{
-	{"server ini bekas replika (", "): datanya salinan master lain"},
-	{"agent tidak bisa memastikan server ini bukan bekas replika (", "), jadi panel tidak boleh"},
+	{"server ini bekas replika (", "): datanya salinan master lain, jadi panel tidak boleh menjadikannya master atau membukanya untuk ditulis; " +
+		"tidak ada yang diubah. Bila master lama itu masih dipakai aplikasi, jangan jadikan server ini master: dua server yang sama-sama ditulis menyimpan data yang berbeda. " +
+		"Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"},
+	{"agent tidak bisa memastikan server ini bukan bekas replika (", "), jadi panel tidak boleh menjadikannya master atau membukanya untuk ditulis; tidak ada yang diubah. " +
+		"Bila ini hanya gangguan sesaat, ulangi langkah ini dari panel. " +
+		"Bila server ini memang akan menjadi master dan tidak menerima replikasi dari master lain yang masih dipakai aplikasi, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"},
 }
 
 // censorEvidence censors the quoted literals of an agent's evidence text
@@ -312,11 +315,13 @@ func censorEvidence(text string) string {
 			continue
 		}
 		rest := text[len(f.head):]
-		end := strings.Index(rest, f.tail)
-		if end < 0 {
+		// Only at the very end: an early copy of the ending must not carry
+		// what follows it past the censor (S2-5).
+		cause, ok := strings.CutSuffix(rest, f.tail)
+		if !ok {
 			break
 		}
-		return f.head + redact.Quotes(rest[:end]) + rest[end:]
+		return f.head + redact.Quotes(cause) + f.tail
 	}
 	return redact.Quotes(text)
 }

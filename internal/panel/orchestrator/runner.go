@@ -248,6 +248,9 @@ type Runner struct {
 	// flight (flight), guarded by flightMu.
 	flightMu sync.Mutex
 	flights  map[string]struct{}
+	// claimReads holds, per server, the page read of its claim state in
+	// flight (OldMasterClaim), guarded by flightMu.
+	claimReads map[int64]*claimRead
 	// cancelChecked, when set (tests), runs in Cancel between its check of
 	// the stored job and the cancel it hands to the job's goroutine.
 	cancelChecked func(jobID string)
