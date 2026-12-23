@@ -216,6 +216,10 @@ func TestLoadRuleOrdersReal(t *testing.T) {
 		var load proto.Response
 		done := make(chan struct{})
 		stop := make(chan struct{})
+		defer close(stop)
+		// Lock first: a fresh server starts writable, and the poller must
+		// only ever see the open made by the opener below.
+		execAll(t, r.db, "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
 		go func() {
 			// The opener's OpenWrites is quick; poll the flags and start
 			// the load as soon as the server is open: the mutex is held
@@ -237,14 +241,12 @@ func TestLoadRuleOrdersReal(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 		}()
-		execAll(t, r.db, "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON")
 		if resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false}); !resp.OK {
 			t.Fatalf("open = %+v", resp.Error)
 		}
 		select {
 		case <-done:
 		case <-time.After(time.Minute):
-			close(stop)
 			t.Fatal("the load did not finish")
 		}
 		if !load.OK {
