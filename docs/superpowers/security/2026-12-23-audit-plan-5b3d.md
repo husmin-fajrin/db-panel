@@ -117,7 +117,7 @@ Gerbang test yang tercatat, menurut tahap dan commit. Sejak `1cb7fd2` hanya berk
 | panelrest | `1b98b07` | PASS |
 | e2e2b | `1b98b07` | PASS |
 | e2e3 | `1b98b07` | PASS |
-| legacy | `1b98b07` | **Belum selesai** (masih berjalan saat dokumen ini ditulis) |
+| legacy | `1b98b07` | PASS (tiga bagian, 1.427 test) |
 
 ## 8. Yang perlu diketahui pemilik
 
