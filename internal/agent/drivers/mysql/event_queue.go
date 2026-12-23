@@ -158,7 +158,9 @@ func (d *Driver) RunEvents(ctx context.Context) {
 	for {
 		var retry *time.Timer
 		var retryC <-chan time.Time
-		if !d.sendQueued() {
+		sent := false
+		d.guardPart("event sender", func() { sent = d.sendQueued() })
+		if !sent {
 			retry = time.NewTimer(eventRetry)
 			retryC = retry.C
 		}

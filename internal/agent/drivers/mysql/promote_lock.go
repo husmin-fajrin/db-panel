@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
+	"github.com/husmin-fajrin/db-panel/internal/agent/recovered"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -1306,11 +1307,15 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 		return nil
 	}
 	defer d.promoteMu.Unlock()
+	// What comes before the locking may panic on an answer of a broken
+	// server without keeping the round from locking.
+	broken := false
+	part := func(name string, fn func()) { broken = d.guardPart(name, fn) || broken }
 	// The quarantine notice is queued last, on every path.
 	defer d.sendRoundEvents()
 	// The armed record's observation round and Rule K (ruling R284
 	// section 4), on every role.
-	d.guardArmedRound(ctx, h, now)
+	part("armed record", func() { d.guardArmedRound(ctx, h, now) })
 	// skip_replica_start follows the promote record on every pin and
 	// every path of the round: on a quarantined server after
 	// guardQuarantined, on a master after the lock (D0c rules 4, 5).
@@ -1330,13 +1335,13 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 		d.guardStartLock(ctx, h, now)
 		return err
 	}
-	d.guardStartLock(ctx, h, now)
+	part("start lock", func() { d.guardStartLock(ctx, h, now) })
 	// A load that began and whose marker was not seen to be settled
 	// (load_marker.go).
-	d.guardLoadMarker(ctx, h, now)
+	part("load marker", func() { d.guardLoadMarker(ctx, h, now) })
 	// A -u marker left with no lock file of its nonce (promote_leftover_marker.go).
 	if d.pins.Role() == roleMaster {
-		d.guardLeftoverMarker(ctx, h, now)
+		part("leftover marker", func() { d.guardLeftoverMarker(ctx, h, now) })
 	}
 	l, locked, err := d.pins.ReadLock()
 	if err != nil {
@@ -1382,10 +1387,22 @@ func (d *Driver) GuardTick(ctx context.Context, now time.Time) error {
 		d.guard.reset(nil)
 		return nil
 	}
+	if broken {
+		// Locked; whether the lock may end is for a round that read all.
+		return nil
+	}
 	if l.Candidate == CLILockCandidate || now.Before(l.Deadline) || now.Before(d.guard.nextRead) {
 		return nil
 	}
 	return d.guardExpired(ctx, db, l, now)
+}
+
+// guardPart runs fn and reports whether it panicked: logged, and the guard
+// goes on.
+func (d *Driver) guardPart(name string, fn func()) (panicked bool) {
+	return recovered.Run(func(args ...any) {
+		d.warnLimited("part of the guard panicked; the agent goes on: "+name, args...)
+	}, fn)
 }
 
 // guardRaceHook runs at the guard's stages "lock-read", "before-lock"

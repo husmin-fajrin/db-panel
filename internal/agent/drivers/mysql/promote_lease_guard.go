@@ -235,9 +235,11 @@ func (d *Driver) leaseReallyGone(ctx context.Context, l PromoteLock) (gone, deci
 func (d *Driver) RunLeaseGuard(ctx context.Context) {
 	defer d.closeLeaseDB()
 	for {
-		if err := d.leaseTick(ctx); err != nil && ctx.Err() == nil {
-			d.warnLimited("lease guard round failed", "err", err)
-		}
+		d.guardPart("lease guard", func() {
+			if err := d.leaseTick(ctx); err != nil && ctx.Err() == nil {
+				d.warnLimited("lease guard round failed", "err", err)
+			}
+		})
 		t := time.NewTimer(leaseGuardEvery)
 		select {
 		case <-ctx.Done():

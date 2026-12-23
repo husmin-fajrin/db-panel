@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
+	"github.com/husmin-fajrin/db-panel/internal/agent/recovered"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -413,10 +414,10 @@ func (m *Monitor) Run(ctx context.Context) {
 		}()
 	}
 	for {
-		m.tick(ctx)
-		m.sweep(ctx)
-		m.sweepSalvage(ctx)
-		m.scanBackupFolder(ctx)
+		m.part("check", func() { m.tick(ctx) })
+		m.part("dump account sweep", func() { m.sweep(ctx) })
+		m.part("salvage sweep", func() { m.sweepSalvage(ctx) })
+		m.part("backup scan", func() { m.scanBackupFolder(ctx) })
 		if !m.pause(ctx) {
 			break
 		}
@@ -426,18 +427,30 @@ func (m *Monitor) Run(ctx context.Context) {
 
 // guardLoop runs the guards, then pauses GuardEvery after the round has
 // finished (never a ticker, so rounds cannot overlap). It touches none of
-// the check loop's state.
+// the check loop's state. A panic ends the part it happened in, never the
+// loop or the agent (part).
 func (m *Monitor) guardLoop(ctx context.Context) {
 	for {
-		m.guardDumpLocks(ctx)
-		m.guardPromote(ctx)
-		m.recordReplicas(ctx)
+		m.part("dump lock guard", func() { m.guardDumpLocks(ctx) })
+		m.part("promote lock guard", func() { m.guardPromote(ctx) })
+		m.part("replica record", func() { m.recordReplicas(ctx) })
 		select {
 		case <-ctx.Done():
 			return
 		case <-m.gafter(GuardEvery):
 		}
 	}
+}
+
+// part runs one part of a round. A panic in it (the MySQL driver does on an
+// answer it does not expect) is logged, at most once a minute per part, and
+// the round goes on; the next round runs the part again.
+func (m *Monitor) part(name string, fn func()) {
+	recovered.Run(func(args ...any) {
+		if m.warns.allow("panic\x00"+name, m.now()) {
+			m.logger.Error("part of the monitor's round panicked; the agent goes on", append([]any{"part", name}, args...)...)
+		}
+	}, fn)
 }
 
 // warnLimiter lets the same warning through at most once a minute.
