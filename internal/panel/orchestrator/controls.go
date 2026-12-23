@@ -292,7 +292,8 @@ func (r *Runner) detachReplAccount(ctx context.Context, serverID int64, stop boo
 		return "", nil
 	}
 	topo, password, err := r.replAccountOf(rep.TopologyID)
-	if err == nil {
+	asked := err == nil // the panel's own record failing asks the agent nothing
+	if asked {
 		_, err = ensureReplAccount(ctx, r.directCallInto, serverID, topo.ReplUser, password, nil)
 	}
 	if err == nil {
@@ -300,8 +301,9 @@ func (r *Runner) detachReplAccount(ctx context.Context, serverID int64, stop boo
 	}
 	r.log.Warn("replication account on detach", "server_id", serverID, "err", logErr(err))
 	// Only a failure of the account step itself can have left the server
-	// writable; a failed first status read lifted nothing.
-	if !accountNotTried(err) && !hub.NotSent(err) && r.maybeWritable(ctx, serverID) {
+	// writable; a stored account that cannot be read, or a failed first status read,
+	// lifted nothing.
+	if asked && !accountNotTried(err) && !hub.NotSent(err) && r.maybeWritable(ctx, serverID) {
 		if _, ok := fromAgent(err); ok {
 			err = agentError(err, r.nameOf)
 		}

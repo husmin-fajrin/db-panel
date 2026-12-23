@@ -2,12 +2,14 @@ package orchestrator
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
+	"github.com/husmin-fajrin/db-panel/internal/secrets"
 )
 
 // seqIndex is the place of the first "<agent> <cmd>" in e.seq, or -1.
@@ -369,5 +371,35 @@ func TestPromotePlannedAcceptedUnreachableSelectiveSkipped(t *testing.T) {
 	}
 	if log := e.jobLog(id); !strings.Contains(log, "rep-d") || !strings.Contains(log, "tidak terjangkau") {
 		t.Fatalf("job log does not name the skipped replica:\n%s", log)
+	}
+}
+
+// A stored password the panel cannot open stops the account step before the
+// agent is asked anything, so nothing can have been lifted: the detach goes
+// on with the warning, whatever the server's flags read.
+func TestDetachReplAccountPasswordUnreadableGoesOn(t *testing.T) {
+	e := newEnv(t)
+	m, topo := e.readyMaster("db-master")
+	r := e.followingReplica(topo, "a")
+	r.fail("mysql.status", "MySQL tidak menjawab")
+	m.detach()
+	box, err := secrets.LoadOrCreate(filepath.Join(t.TempDir(), "other.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.r.d.Secrets = box // another key: the stored password does not open
+	if err := e.r.DetachReplica(context.Background(), r.id, false); err != nil {
+		t.Fatalf("DetachReplica: %v", err)
+	}
+	wantCmds(t, "replica", r.cmds(0), nil)
+	if w := e.r.TakeControlWarning(r.id); !strings.Contains(w, "dbpanel_repl") {
+		t.Fatalf("warning = %q", w)
+	}
+}
+
+// The request's write deadline covers the account step's three calls too.
+func TestWaitDetachStopCoversAccountStep(t *testing.T) {
+	if want := 2*sentStatusRead + 6*callTimeout; WaitDetachStop != want {
+		t.Fatalf("WaitDetachStop = %v, want %v", WaitDetachStop, want)
 	}
 }
