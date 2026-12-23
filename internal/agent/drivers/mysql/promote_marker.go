@@ -403,14 +403,11 @@ var errMarkerNoLift = errors.New("super_read_only menyala dan pengangkatan tidak
 // when it reads ON, nothing is written and errMarkerNoLift is returned.
 //
 // An error that proves no GRANT of name took effect (markerTrace.unwritten)
-// is returned as a *markerUnwrittenError around it (ruling R288, A9).
+// is returned as a *markerUnwrittenError around it (ruling R288, A9), except
+// errNoReplAccount, which stays itself.
 func markPromoteOpt(ctx context.Context, db *sql.DB, g *liftGate, name string, logf func(level, format string, args ...any), noLift bool) (err error) {
 	tr := &markerTrace{}
-	defer func() {
-		if tr.unwritten(err) {
-			err = &markerUnwrittenError{err: err}
-		}
-	}()
+	defer func() { err = tr.proven(err) }()
 	// The lock side writes the -u form (spec 6.1); the 62-character form is
 	// still a name this writer accepts (a test of the mixed-version case, and
 	// the shape every marker of an older agent has).
@@ -548,6 +545,16 @@ func serverAnswerOnly(err error) bool {
 	return false
 }
 
+// proven is err, the write's error, as markPromoteOpt returns it. Its callers
+// compare errNoReplAccount itself, so that one is not wrapped
+// (markerProvenUnwritten knows it).
+func (tr *markerTrace) proven(err error) error {
+	if _, none := err.(errNoReplAccount); !none && tr.unwritten(err) {
+		return &markerUnwrittenError{err: err}
+	}
+	return err
+}
+
 // markerUnwrittenError is the error of a marker write proven to have set no
 // grant of its name (markerTrace.unwritten). Its text and its chain are the
 // cause's.
@@ -557,8 +564,12 @@ func (e *markerUnwrittenError) Error() string { return e.err.Error() }
 func (e *markerUnwrittenError) Unwrap() error { return e.err }
 
 // markerProvenUnwritten reports whether err, the error of a markPromoteOpt
-// call, proves that call set no grant of its name.
+// call, proves that call set no grant of its name: also that the server has
+// no account to grant it to.
 func markerProvenUnwritten(err error) bool {
+	if _, none := errors.AsType[errNoReplAccount](err); none {
+		return true
+	}
 	_, ok := errors.AsType[*markerUnwrittenError](err)
 	return ok
 }

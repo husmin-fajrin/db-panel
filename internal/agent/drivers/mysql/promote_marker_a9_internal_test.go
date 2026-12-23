@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -78,6 +79,32 @@ func TestMarkerTraceUnwritten(t *testing.T) {
 	if !markerProvenUnwritten(fmt.Errorf("x: %w", &markerUnwrittenError{err: answer})) || markerProvenUnwritten(answer) {
 		t.Error("markerProvenUnwritten does not follow the wrapper")
 	}
+}
+
+// A server with no dbpanel_repl account has no marker: every caller that
+// writes dbp-nobody compares the error itself, so it is never wrapped (a
+// wrapped one made lock-master warn of a marker that cannot exist, and
+// unlock-master refuse); it still proves that no GRANT was sent.
+func TestNoReplAccountStaysItself(t *testing.T) {
+	err := (&markerTrace{}).proven(errNoReplAccount{})
+	if _, ok := err.(errNoReplAccount); !ok {
+		t.Errorf("markPromoteOpt returns %T for a server without the account, want errNoReplAccount", err)
+	}
+	if !markerProvenUnwritten(err) || !markerProvenUnwritten(fmt.Errorf("x: %w", err)) {
+		t.Error("no account does not prove that no GRANT was sent")
+	}
+	if err := writeNobodyFirstWith(t, err); err != nil {
+		t.Errorf("writeNobodyFirst on a server without the account = %v, want nil", err)
+	}
+}
+
+func writeNobodyFirstWith(t *testing.T, err error) error {
+	old := markPromoteFn
+	t.Cleanup(func() { markPromoteFn = old })
+	markPromoteFn = func(context.Context, *sql.DB, *liftGate, string, func(string, string, ...any), bool) error {
+		return err
+	}
+	return writeNobodyFirst(context.Background(), nil, nil, nil, false)
 }
 
 // A candidate named in capitals by the lock file is one with the lower-case
