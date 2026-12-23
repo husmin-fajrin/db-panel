@@ -94,6 +94,13 @@ func TestPairTokenSpentOnceRecordsOneCertificate(t *testing.T) {
 	if !errors.Is(err, ErrTokenUsed) || !errors.Is(err, ErrTokenInvalid) {
 		t.Fatalf("second spend: %v, want ErrTokenUsed (an ErrTokenInvalid)", err)
 	}
+	// The same answer covers a token that expired meanwhile: its text, which
+	// the audit log keeps, claims neither cause alone.
+	late, _ := s.CreatePairToken(srv.ID, now, time.Minute)
+	_, expired := s.ConsumePairTokenAndMarkPaired(late.Token, now.Add(time.Hour), srv.ID, "late", "10.0.0.3")
+	if !errors.Is(expired, ErrTokenUsed) || expired.Error() != "token tidak valid atau kedaluwarsa: sudah dipakai atau kedaluwarsa saat pemasangan dicatat" {
+		t.Fatalf("spend of an expired token: %v", expired)
+	}
 	if after, _ := s.GetServer(srv.ID); after.CertSerial != "first" || after.Address != "10.0.0.1" {
 		t.Fatalf("server after a lost race = %+v", after)
 	}

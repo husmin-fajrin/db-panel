@@ -71,6 +71,12 @@ func TestPromoteRetryClaimedNoRelockNoDeadline(t *testing.T) {
 	if pp.LockDeadline != nil || pp.LockRemainingSec != nil {
 		t.Errorf("mysql.promote carries LockDeadline %v and LockRemainingSec %v, want neither", pp.LockDeadline, pp.LockRemainingSec)
 	}
+	// Each skipped step says why in the job log.
+	for _, line := range []string{textSkipLockClaimed, textSkipCatchUpClaimed} {
+		if log := e.jobLog(id); strings.Count(log, line) != 1 {
+			t.Errorf("the job log does not say %q once:\n%s", line, log)
+		}
+	}
 	if steps[1].Status != store.StepSkipped || steps[2].Status != store.StepSkipped {
 		t.Errorf("steps Kunci master and Replika mengejar are %s and %s, want skipped", steps[1].Status, steps[2].Status)
 	}

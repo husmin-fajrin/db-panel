@@ -222,7 +222,7 @@ func (s *Store) PeekPairToken(token string, now time.Time) (PairToken, error) {
 // ErrTokenUsed is returned by ConsumePairTokenAndMarkPaired when the token
 // was not spendable any more at that moment (a concurrent pairing spent it
 // first, or it expired meanwhile). It is an ErrTokenInvalid.
-var ErrTokenUsed = fmt.Errorf("%w: sudah dipakai", ErrTokenInvalid)
+var ErrTokenUsed = fmt.Errorf("%w: sudah dipakai atau kedaluwarsa saat pemasangan dicatat", ErrTokenInvalid)
 
 // ConsumePairTokenAndMarkPaired spends the token and records the pairing
 // (certificate serial and address on the server, its unused tokens deleted)

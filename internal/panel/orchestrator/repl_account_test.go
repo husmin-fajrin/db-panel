@@ -276,8 +276,14 @@ func TestPromotePlannedMakesReplAccountOnSelectiveReplicas(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.b.reply("mysql.createReplUser", nil)
-	e.waitJob(startPlanned(t, g), store.JobSucceeded)
+	id := startPlanned(t, g)
+	e.waitJob(id, store.JobSucceeded)
 	wantReplAccount(t, g.b)
+	// A step that sent a command is not shown as skipped.
+	if _, steps, err := e.st.GetJob(id); err != nil || steps[0].Status != store.StepDone ||
+		steps[0].Message != "akun replikasi tersedia di replika lain: rep-b" {
+		t.Fatalf("account step = %+v, %v", steps[0], err)
+	}
 	if g.c.count("mysql.createReplUser") != 0 || g.d.count("mysql.createReplUser") != 0 {
 		t.Fatal("a full replica got createReplUser")
 	}

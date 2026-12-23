@@ -60,7 +60,7 @@ const (
 
 // Step titles of the promotion jobs.
 const (
-	stepPromoteAccount    = "Buat akun replikasi di kandidat"
+	stepPromoteAccount    = "Buat akun replikasi di replika"
 	stepPromoteLock       = "Kunci master"
 	stepPromoteCatchUp    = "Replika mengejar"
 	stepPromoteNewMaster  = "Jadikan master baru"
@@ -608,10 +608,19 @@ func (jr *jobRun) promoteAccount(ctx context.Context, _ bool) (outcome, error) {
 			return outcome{}, err
 		}
 	}
-	if err := jr.otherReplicaAccounts(ctx); err != nil {
+	others, err := jr.otherReplicaAccounts(ctx)
+	if err != nil {
 		return outcome{}, err
 	}
-	return out, nil
+	if len(others) == 0 {
+		return out, nil
+	}
+	// Commands were sent, so the step is not "dilewati".
+	msg := "akun replikasi tersedia di replika lain: " + strings.Join(others, ", ")
+	if jr.st.PartialCandidate {
+		msg = out.message + "; " + msg
+	}
+	return outcome{store.StepDone, msg}, nil
 }
 
 func (jr *jobRun) candidateAccount(ctx context.Context) (outcome, error) {
@@ -639,11 +648,11 @@ func (jr *jobRun) candidateAccount(ctx context.Context) (outcome, error) {
 // with a line in the job log, and so is one whose agent goes away before it
 // is asked: the master's agent cannot log in to what does not answer either.
 // Any other failure ends the step, so nothing is locked; the error names the
-// replica.
-func (jr *jobRun) otherReplicaAccounts(ctx context.Context) error {
+// replica. It returns the names of the replicas that have the account now.
+func (jr *jobRun) otherReplicaAccounts(ctx context.Context) (have []string, err error) {
 	reps, _, _, err := jr.r.promoteReplicas(jr.job.TopologyID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var user, password string
 	for _, rep := range reps {
@@ -658,16 +667,18 @@ func (jr *jobRun) otherReplicaAccounts(ctx context.Context) error {
 		if user == "" {
 			topo, pw, err := jr.replAccount()
 			if err != nil {
-				return err
+				return nil, err
 			}
 			user, password = topo.ReplUser, pw
 		}
 		existed, err := ensureReplAccount(ctx, jr.call, rep.ServerID, user, password, nil)
 		switch {
 		case err == nil && existed:
+			have = append(have, name)
 			jr.r.log.Warn("replication account already on a selective replica; kept as it is (SEC-42)",
 				"job", jr.job.ID, "server_id", rep.ServerID)
 		case err == nil:
+			have = append(have, name)
 			jr.r.log.Info("replication account made on a selective replica", "job", jr.job.ID, "server_id", rep.ServerID)
 		case jr.lastNotSent:
 			jr.r.log.Warn("selective replica away; its replication account not checked", "job", jr.job.ID,
@@ -675,12 +686,12 @@ func (jr *jobRun) otherReplicaAccounts(ctx context.Context) error {
 			jr.logf("warn", "Akun replikasi tidak diperiksa di replika %s: agent-nya terputus.", name)
 		default:
 			if _, named := errors.AsType[agentTextError](err); named {
-				return err
+				return nil, err
 			}
-			return fmt.Errorf("replika %s: %w", name, err)
+			return nil, fmt.Errorf("replika %s: %w", name, err)
 		}
 	}
-	return nil
+	return have, nil
 }
 
 // promoteLock locks the master for the promotion (ruling R2: 1800 s).
@@ -703,6 +714,7 @@ func (jr *jobRun) promoteLock(ctx context.Context, _ bool) (outcome, error) {
 			return outcome{}, jr.claimErr
 		}
 		if claimed {
+			jr.logf("info", textSkipLockClaimed)
 			return skipped(""), nil
 		}
 	}
@@ -819,6 +831,7 @@ func (jr *jobRun) promoteCatchUp(ctx context.Context, _ bool) (outcome, error) {
 	if claimed {
 		// The lock was claimed: the candidate reads the master itself before
 		// it opens, and the panel waits for nothing.
+		jr.logf("info", textSkipCatchUpClaimed)
 		return skipped(""), nil
 	}
 	if jr.st.LastMasterGTID == "" {
@@ -2262,7 +2275,7 @@ func (r *Runner) confirmPlannedRetry(j store.Job, st jobState, pv plannedView, a
 // plannedRetryFrom is the step a Retry of a planned promote job not sent
 // runs from (K15): the earlier of its failed step and "Kunci master" (a
 // failure lifted the lock; the candidate catches up under a new one). A
-// job failed in "Buat akun replikasi di kandidat" starts there.
+// job failed in "Buat akun replikasi di replika" starts there.
 func plannedRetryFrom(failed int, steps []store.JobStep) int {
 	lock := slices.IndexFunc(steps, func(s store.JobStep) bool { return s.Name == stepPromoteLock })
 	if lock < 0 {

@@ -124,6 +124,15 @@ func (jr *jobRun) oldMasterClaimed(ctx context.Context) (claimed, known bool) {
 	return ms.PromoteLockClaimed != nil && *ms.PromoteLockClaimed, true
 }
 
+// What the job log says for the two steps that send nothing over a claimed
+// lock, which the page shows only as "dilewati".
+const (
+	textSkipLockClaimed = "Langkah Kunci master dilewati: kunci sewa promote di master sudah dilepas, jadi panel tidak mengunci " +
+		"master lagi dan master tetap terkunci."
+	textSkipCatchUpClaimed = "Langkah Replika mengejar dilewati: kunci sewa promote di master sudah dilepas, jadi kandidat sendiri " +
+		"yang memeriksa isi master sebelum membuka tulis."
+)
+
 // lockMayBeClaimed reports whether the promote lock of masterID may be
 // claimed, from the Monitor's view only (no agent call): its live report says
 // so, or there is no live report with MySQL up that says otherwise. A text may

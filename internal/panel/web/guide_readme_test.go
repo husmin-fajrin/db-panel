@@ -7,6 +7,7 @@ import (
 	"html"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -971,8 +972,16 @@ func TestP472NamedExitsExist(t *testing.T) {
 		if !strings.Contains(panel, name) {
 			t.Errorf("the panel form does not name %q", name)
 		}
-		if !strings.Contains(tmpl, name) {
-			t.Errorf("server page has no %q, which P472 names", name)
+	}
+	// Each name on the element that carries it, not anywhere in the page.
+	for name, re := range map[string]string{
+		"the button that opens the form": `<summary class="btn[^>]*>Hubungkan ulang</summary>`,
+		"the user field":                 `<span>Pengguna MySQL</span>\s*<input [^>]*name="user"`,
+		"the password field":             `<span>Kata sandi</span>\s*<input [^>]*name="password"`,
+		"the submit button":              `<button type="submit"(?:[^>{]|\{\{[^}]*\}\})*>Hubungkan MySQL</button>`,
+	} {
+		if !regexp.MustCompile(re).MatchString(tmpl) {
+			t.Errorf("server page lacks %s, which P472 names", name)
 		}
 	}
 	for _, name := range []string{"panel_admin", "Memperbaiki baris merah"} {
@@ -1314,4 +1323,42 @@ func claimDiscover(t *testing.T, dir string) (consts, builders []string) {
 		}
 	}
 	return consts, builders
+}
+
+// TestNoPlanIDInTemplates: no page text names a plan id (P417, P418, ...);
+// an operator cannot look one up. Comments are not shown, and a box
+// identifier compared in an action is a single word ("P143k"), not a text.
+func TestNoPlanIDInTemplates(t *testing.T) {
+	files, err := filepath.Glob("../../../web/templates/*.html")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("templates: %v, %v", files, err)
+	}
+	for _, f := range files {
+		if id := planIDShown(readFile(t, f)); id != "" {
+			t.Errorf("%s: page text names a plan id %q", filepath.Base(f), id)
+		}
+	}
+	for text, want := range map[string]string{
+		"<p>lihat P418a</p>": "P418a", `{{template "x" "lihat P418"}}`: "P418", `<p title="P417">`: "P417",
+		`{{/* P418 */}}<!-- P417 -->{{if eq .Box "P143k"}}x{{end}}`: "",
+	} {
+		if got := planIDShown(text); got != want {
+			t.Errorf("planIDShown(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+var (
+	tmplCommentRe = regexp.MustCompile(`(?s)\{\{-?\s*/\*.*?\*/\s*-?\}\}|<!--.*?-->`)
+	tmplBoxIDRe   = regexp.MustCompile(`"P[0-9]{3}[a-z]?"`)
+	tmplActionRe  = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
+	tmplPlanIDRe  = regexp.MustCompile(`\bP[0-9]{3}[a-z]?\b`)
+)
+
+// planIDShown is the first plan id in the shown text of a template, "" when
+// there is none.
+func planIDShown(tmpl string) string {
+	tmpl = tmplCommentRe.ReplaceAllString(tmpl, "")
+	tmpl = tmplActionRe.ReplaceAllStringFunc(tmpl, func(a string) string { return tmplBoxIDRe.ReplaceAllString(a, "") })
+	return tmplPlanIDRe.FindString(tmpl)
 }
