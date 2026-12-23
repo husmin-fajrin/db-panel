@@ -439,6 +439,15 @@ sebagai "Pesan MySQL" di halaman master (di "Detail teknis") atau replika;
 pada master lama yang dikarantina panel tidak menampilkannya. Perbaikannya: **Hubungkan MySQL**
 lagi dari panel dengan host kosong atau alamat server itu sendiri.
 
+Bila host akun tersimpan bukan kosong (misalnya `127.0.0.1` atau alamat
+server itu sendiri), agent tersambung lewat port. Sebelum mengirim apa pun,
+agent memastikan program yang menjawab di port itu milik akun MySQL (atau
+root), sebab selama MySQL mati program lain bisa memakai port yang sama dan
+meminta kata sandi. Tidak ada yang perlu disiapkan untuk pemeriksaan ini, juga
+sesudah MySQL dinyalakan ulang atau diperbarui. Bila agent menolak, lihat
+"MySQL tidak dihubungi: port itu dijawab program lain" di "Memperbaiki baris
+merah".
+
 Nama host yang tidak bisa dicari tetap ditolak, dengan "alamat MySQL
 <host> tidak bisa dicari (DNS): <sebab>. MySQL yang disambungkan harus
 berada di server ini (soket, 127.0.0.1, atau alamat server ini sendiri)."
@@ -6917,6 +6926,32 @@ berkas itu (pemilik root, izin baca), atau jalankan di server ini sudo dbpanel a
 (perintah itu bertanya dulu)." Bila server_uuid tidak bisa dibaca dari daftar, tertulis "tidak
 diketahui (daftar tanda kunci promote tidak bisa dibaca: `<galat>`)". Jalan keluarnya ada di dalam
 tiap teks.
+
+</details>
+
+###### MySQL tidak dihubungi: port itu dijawab program lain
+
+**Yang harus dilakukan**
+
+1. Di server itu jalankan `sudo ss -ltnp`. Cari baris dengan port MySQL (biasanya 3306); kolom terakhir menyebut programnya.
+2. Bila program itu bukan MySQL: hentikan program itu, lalu nyalakan MySQL server itu. Tanyakan kepada pemilik akun yang disebut mengapa program itu memakai port MySQL.
+3. Bila program itu perantara yang memang Anda pasang di depan MySQL: tekan **Hubungkan MySQL** di halaman server itu dengan host dikosongkan, supaya agent memakai soket MySQL.
+
+**Artinya.** Akun MySQL agent disimpan dengan alamat (misalnya `127.0.0.1`), bukan host kosong. Program lain bisa memakai port itu selama MySQL mati dan meminta kata sandi admin MySQL, jadi agent memeriksa pemilik port sebelum mengirim apa pun. Dengan host kosong pemeriksaan ini tidak diperlukan.
+
+<details>
+<summary>Teks lengkap di layar</summary>
+
+Bila pemilik port terbaca: "MySQL di `<alamat>` tidak dihubungi dan kata sandi akunnya tidak dikirim: port itu
+dijawab program milik akun sistem `<akun>`, bukan akun MySQL. Kemungkinan MySQL mati dan program
+lain memakai portnya. Lihat program itu di server ini dengan sudo ss -ltnp, hentikan program itu,
+lalu nyalakan MySQL. Bila program itu perantara yang memang Anda pasang, pakai Hubungkan MySQL di
+halaman server ini dengan host dikosongkan."
+
+Bila tidak: "MySQL di `<alamat>` tidak dihubungi dan kata sandi akunnya tidak dikirim: pemilik program yang
+menjawab port itu tidak bisa dipastikan (`<sebab>`). Ini bisa terjadi sesaat ketika MySQL mati atau
+menyala ulang: coba lagi. Bila terus begitu, pakai Hubungkan MySQL di halaman server ini dengan host
+dikosongkan."
 
 </details>
 

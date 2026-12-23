@@ -495,7 +495,7 @@ func secureRoot(ctx context.Context, j *jobs.Job, h Host, ins installer, creds C
 	if err := creds.Save(proto.ConnectParams{User: "root", Password: interim, Host: "localhost"}); err != nil {
 		return fmt.Errorf("simpan kredensial MySQL: %w", err)
 	}
-	db, err := openWith(ctx, l.Socket, proto.ConnectParams{User: "root", Password: interim})
+	db, err := openWith(ctx, l, proto.ConnectParams{User: "root", Password: interim})
 	if err != nil {
 		return errors.New(hide.Replace(loginFailure(err)) + " (root dengan password baru)")
 	}
@@ -542,7 +542,7 @@ func loadAuthSocket(ctx context.Context, db *sql.DB) error {
 // in over the socket without a password (auth_socket), whatever creds held
 // before.
 func createAdmin(ctx context.Context, socket string, creds CredentialStore) error {
-	db, err := openWith(ctx, socket, proto.ConnectParams{User: "root"})
+	db, err := openWith(ctx, Layout{Socket: socket}, proto.ConnectParams{User: "root"})
 	if err != nil {
 		return errors.New(loginFailure(err) + " (root lewat socket)")
 	}

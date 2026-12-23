@@ -1791,3 +1791,22 @@ func NoteClaimPath() { defaultMarkerServed.Store(false) }
 
 // TextP472 is textP472 for the tests.
 var TextP472 = textP472
+
+// RunLocalClient logs in to l's MySQL as p with the client program bin as
+// the load of a dump does (relayLocal, writeDefaultsFile) and runs query.
+func RunLocalClient(ctx context.Context, h Host, p proto.ConnectParams, bin, query string, out io.Writer) error {
+	var refused error
+	p, stop, err := relayLocal(h.Layout(), p, func(err error) { refused = err })
+	if err != nil {
+		return err
+	}
+	file, err := writeDefaultsFile(h, p, h.Layout().Socket, h.Layout().Port, clientTLS{})
+	if err != nil {
+		stop()
+		return err
+	}
+	defer os.Remove(file)
+	err = h.Exec(ctx, nil, out, bin, "--defaults-file="+file, "-N", "-B", "-e", query)
+	stop()
+	return errors.Join(err, refused)
+}

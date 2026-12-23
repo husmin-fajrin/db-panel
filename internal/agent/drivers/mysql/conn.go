@@ -34,11 +34,15 @@ const agentProgramName = "dbpanel-agent"
 func tagAgent(c *drv.Config) { c.ConnectionAttributes = "program_name:" + agentProgramName }
 
 // DSN builds the driver DSN for p; Port 0 with Host "" or "localhost" uses socket.
-func DSN(p proto.ConnectParams, socket string) string {
+// A DSN over TCP does not check who listens there: the agent's own logins go
+// through localConnector.
+func DSN(p proto.ConnectParams, socket string) string { return driverConfig(p, socket).FormatDSN() }
+
+func driverConfig(p proto.ConnectParams, socket string) *drv.Config {
 	c := drv.NewConfig()
 	c.User, c.Passwd = p.User, p.Password
 	switch {
-	case p.Port > 0 || (p.Host != "" && p.Host != "localhost"):
+	case overTCP(p):
 		host, port := p.Host, p.Port
 		if host == "" || host == "localhost" {
 			host = "127.0.0.1"
@@ -56,13 +60,13 @@ func DSN(p proto.ConnectParams, socket string) string {
 	c.WriteTimeout = 10 * time.Minute
 	c.InterpolateParams = false
 	tagAgent(c)
-	return c.FormatDSN()
+	return c
 }
 
 // OpenDB connects with the account in creds, or, when none is stored, as
-// root over socket with rootPassword (usually empty: auth_socket or an
+// root over l's socket with rootPassword (usually empty: auth_socket or an
 // insecure initialisation). The pool is pinged before it is returned.
-func OpenDB(ctx context.Context, creds CredentialStore, socket, rootPassword string, logger *slog.Logger) (*sql.DB, error) {
+func OpenDB(ctx context.Context, creds CredentialStore, l Layout, rootPassword string, logger *slog.Logger) (*sql.DB, error) {
 	var p proto.ConnectParams
 	stored := false
 	if creds != nil {
@@ -84,11 +88,11 @@ func OpenDB(ctx context.Context, creds CredentialStore, socket, rootPassword str
 		}
 		p.Host = dial
 	}
-	db, err := openWith(ctx, socket, p)
+	db, err := openWith(ctx, l, p)
 	if err != nil {
 		if !stored {
 			if logger != nil {
-				logger.Warn("mysql root login over socket failed", "socket", socket, "err", err)
+				logger.Warn("mysql root login over socket failed", "socket", l.Socket, "err", err)
 			}
 			return nil, notConnectedError{err}
 		}
@@ -136,13 +140,15 @@ func LoginRefused(err error) bool {
 	return errors.As(err, &me) && (me.Number == errAccessDenied || me.Number == errAccessDeniedNoPassword)
 }
 
-// openWith connects with p (over socket for a local account) and pings. The
-// error is the driver's own, so callers can read its *drv.MySQLError.
-func openWith(ctx context.Context, socket string, p proto.ConnectParams) (*sql.DB, error) {
-	db, err := sql.Open("mysql", DSN(p, socket))
+// openWith connects with p (localConnector) and pings. The error is the
+// driver's own, so callers can read its *drv.MySQLError, or the refusal of a
+// listener that is not MySQL's (checkListener).
+func openWith(ctx context.Context, l Layout, p proto.ConnectParams) (*sql.DB, error) {
+	conn, err := localConnector(l, p)
 	if err != nil {
 		return nil, err
 	}
+	db := sql.OpenDB(conn)
 	db.SetMaxOpenConns(maxOpenConns)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()

@@ -135,7 +135,7 @@ func (d *Driver) registerConnect(reg *commands.Registry) {
 		// Try the new account without touching the stored one.
 		dp := p
 		dp.Host = dial
-		db, err := openWith(ctx, h.Layout().Socket, dp)
+		db, err := openWith(ctx, h.Layout(), dp)
 		if err != nil {
 			return nil, &commands.ParamError{Msg: loginFailure(err)}
 		}
@@ -266,7 +266,7 @@ func LoginAs(ctx context.Context, h Host, p proto.ConnectParams) (string, error)
 	if p.Host, err = localMySQL(ctx, p.Host); err != nil {
 		return "", err
 	}
-	db, err := openWith(ctx, h.Layout().Socket, p)
+	db, err := openWith(ctx, h.Layout(), p)
 	if err != nil {
 		return "", &LoginError{Err: err}
 	}

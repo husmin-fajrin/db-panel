@@ -190,7 +190,7 @@ func openPeerConnWire(ctx context.Context, c proto.PeerCred, timeout time.Durati
 	if err != nil {
 		return nil, nil, err
 	}
-	db := sql.OpenDB(conn)
+	db := sql.OpenDB(safeConnector{conn})
 	db.SetMaxOpenConns(1)
 	// One connection for every statement: a sign read on one session and
 	// flags read on another would not be read in order.

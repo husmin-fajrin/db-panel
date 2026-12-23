@@ -75,7 +75,7 @@ func (h *host) Service() ServiceController { return h.svc }
 func (h *host) OSFamily() string           { return probe.OSFamily(h.sys) }
 
 func (h *host) Open(ctx context.Context) (*sql.DB, error) {
-	return OpenDB(ctx, h.creds, h.l.Socket, h.rootPassword, h.logger)
+	return OpenDB(ctx, h.creds, h.l, h.rootPassword, h.logger)
 }
 
 // ping is the readiness check for WaitReady (ReadyCheck).

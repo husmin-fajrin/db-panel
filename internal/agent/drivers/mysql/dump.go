@@ -120,6 +120,11 @@ func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams
 		return res, err
 	}
 	defer os.Remove(srcFile)
+	local, endRelay, err := relayLocal(l, local, func(err error) { j.Logf("error", "%v", err) })
+	if err != nil {
+		return res, err
+	}
+	defer endRelay()
 	localFile, err := writeDefaultsFile(h, local, l.Socket, l.Port, clientTLS{})
 	if err != nil {
 		return res, err
@@ -519,7 +524,7 @@ func clientDefaults(p proto.ConnectParams, socket string, port int) (string, err
 			return "", err
 		}
 	}
-	tcp := p.Port > 0 || (p.Host != "" && p.Host != "localhost")
+	tcp := overTCP(p)
 	if !tcp && socket != "" {
 		if err := line("socket", socket); err != nil {
 			return "", err
