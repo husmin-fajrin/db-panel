@@ -176,7 +176,7 @@ func TestSentTailOldMasterVariants(t *testing.T) {
 func TestUnlockFailedTextT17(t *testing.T) {
 	g := newPromoteRig(t)
 	id, _ := g.keptLock(t)
-	const t17 = `Kunci master tidak bisa dibuka (%s). Pada tenggat kunci agent master membukanya sendiri hanya bila ia bisa memastikan kandidat masih replika tanpa tulisan sendiri dan semua replika terbaca, dan agent master tidak di-restart sebelum tenggat itu; bila tidak, kunci dipertahankan. Tekan "Buka kunci promote" untuk mencoba lagi. Jangan Resync kandidat selama master masih terkunci.`
+	const t17 = `Kunci master tidak bisa dibuka (%s). Pada tenggat kunci agent master membukanya sendiri hanya bila ia bisa memastikan kandidat masih replika tanpa tulisan sendiri dan semua replika terbaca, dan agent master tidak di-restart sebelum tenggat itu; bila tidak, kunci dipertahankan. Tindakan yang tersedia ada di halaman pekerjaan ini. Jangan Resync kandidat selama master masih terkunci.`
 	want := fmt.Sprintf(t17, "Pesan dari agent db-master (bukan dari panel): "+keptRefusal)
 	if log := "\n" + g.e.jobLog(id); !strings.Contains(log, "\n"+want+"\n") {
 		t.Fatalf("job log lacks the line T17 %q:\n%s", want, log)

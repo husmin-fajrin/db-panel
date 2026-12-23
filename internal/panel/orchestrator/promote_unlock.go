@@ -125,21 +125,35 @@ const (
 	// textPlannedMasterLocked is T12d.
 	textPlannedMasterLocked = `Master %s masih terkunci. Buka kuncinya dulu dengan "Buka kunci master" di halaman master, ` +
 		`lalu mulai promote ini lagi.`
+	// textPlannedMasterClaimed is P484 (not in the spec): T12d while the
+	// master reports its lock claimed, which "Buka kunci master" cannot open:
+	// the master.
+	textPlannedMasterClaimed = `Master %s masih terkunci oleh kunci promote yang tidak bisa dibuka dari panel. ` + textRootUnlockIf
 	// textEmergencyLockStands is T15, the end of the emergency promotion's
-	// refusal while a lock may stand.
-	textEmergencyLockStands = `Sebelum itu, bila agent master tersambung, tekan "Buka kunci promote" pada pekerjaan promote ` +
-		`terencana itu: begitu agent menjawab, panel mencatat kunci terbuka dan promote darurat bisa langsung dijalankan.`
+	// refusal while a lock may stand; %s is the planned promote's job. It
+	// names no button: which one the job's page offers depends on the job
+	// and on whether the lock is claimed.
+	textEmergencyLockStands = `Sebelum itu, buka pekerjaan promote terencana %s: tindakan yang tersedia ada di sana. ` +
+		`Begitu panel mencatat kunci itu terbuka, promote darurat bisa langsung dijalankan.`
 	// textUnlockFailed is T17 (worded P98), the job log line when the
 	// panel could not lift the lock (also for a canceled promotion); %v is
 	// why. It names what the guard needs, not its whole list: an agent
 	// restarted after the lock was set holds no candidate account and
 	// keeps the lock past its deadline (guardExpired), and the guard keeps
 	// it too for a candidate it cannot judge (unreachable, writes of its
-	// own, a GTID set that says nothing).
+	// own, a GTID set that says nothing). It names no button: the line stays
+	// in the log, and the lock may be claimed later, when the page no longer
+	// offers "Buka kunci promote".
 	textUnlockFailed = `Kunci master tidak bisa dibuka (%v). Pada tenggat kunci agent master membukanya sendiri hanya ` +
 		`bila ia bisa memastikan kandidat masih replika tanpa tulisan sendiri dan semua replika terbaca, dan agent ` +
-		`master tidak di-restart sebelum tenggat itu; bila tidak, kunci dipertahankan. Tekan "Buka kunci promote" ` +
-		`untuk mencoba lagi. Jangan Resync kandidat selama master masih terkunci.`
+		`master tidak di-restart sebelum tenggat itu; bila tidak, kunci dipertahankan. ` + textActionsOnJobPage
+	// textUnlockFailedClaimed is P483 (not in the spec): T17 when the master
+	// reports the lock claimed, which neither the panel nor its agent opens
+	// any more; %v is why.
+	textUnlockFailedClaimed = `Kunci master tidak bisa dibuka (%v). Kunci sewa promote-nya sudah dilepas, jadi master tetap ` +
+		`terkunci, juga sesudah tenggat kunci. ` + textActionsOnJobPage
+	// textActionsOnJobPage ends T17 and P483.
+	textActionsOnJobPage = `Tindakan yang tersedia ada di halaman pekerjaan ini. Jangan Resync kandidat selama master masih terkunci.`
 )
 
 // notLockedForPromote is the agent's answer to mysql.unlockPromote when no
@@ -308,9 +322,9 @@ func (*PromoteLockStandsError) Is(target error) bool {
 // LockStandsError refuses a load (Code "load", T15b) or a new planned
 // promote while a planned promote's lock record may stand (Code
 // "planned", T12c), or while the master reads Terkunci without one (Code
-// "master_locked", T12d, no JobID).
+// "master_locked", T12d; "master_claimed", P484; no JobID).
 type LockStandsError struct {
-	Code   string // load | planned | master_locked
+	Code   string // load | planned | master_locked | master_claimed
 	Master string
 	What   string // load: "Resync ulang", "Buat replika", "Tambah database", "Lepas database"
 	JobID  string // the promote job whose lock record stands; "" for master_locked
@@ -324,8 +338,8 @@ type LockStandsError struct {
 	// with P166 instead.
 	Box bool
 	// BoxUnknown: that job, not sent, has a state nobody has read or noted
-	// (a restart, a failed read): the sentence ends with P256, which names
-	// no button.
+	// (a restart, a failed read), or its master is not known to be unclaimed
+	// (lockMayBeClaimed): the sentence ends with P256, which names no button.
 	BoxUnknown bool
 }
 
@@ -334,6 +348,8 @@ func (e *LockStandsError) Error() string {
 	switch {
 	case e.Code == "master_locked":
 		return fmt.Sprintf(textPlannedMasterLocked, e.Master)
+	case e.Code == "master_claimed":
+		return fmt.Sprintf(textPlannedMasterClaimed, e.Master)
 	case e.Code == "planned" && e.Superseded:
 		return fmt.Sprintf(textPlannedLockStandsSuperseded, e.Master, e.JobID, until)
 	case e.Code == "planned" && e.Sent:
@@ -362,6 +378,9 @@ func (e *LockStandsError) Error() string {
 // master: Sent and Superseded as rec's job reads now (supersededBy).
 func (r *Runner) lockStandsError(code string, masterID int64, what string, rec LockRecord) (*LockStandsError, error) {
 	box, known := r.unsentBoxState(rec.JobID)
+	if r.lockMayBeClaimed(masterID) {
+		box, known = false, false
+	}
 	e := &LockStandsError{Code: code, Master: r.nameOf(masterID), What: what, JobID: rec.JobID, Sent: rec.Sent,
 		Until: rec.Until, Box: !rec.Sent && box, BoxUnknown: !rec.Sent && !known}
 	if rec.Sent {

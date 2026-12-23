@@ -372,6 +372,11 @@ func claimKilledAtLastCheck(t *testing.T, m *e2eNode) *stageHook {
 	})
 }
 
+// containsFold is strings.Contains in any letter case.
+func containsFold(s, sub string) bool {
+	return strings.Contains(strings.ToLower(s), strings.ToLower(sub))
+}
+
 // TestE2EAbortAfterClaimHasExits (spec 6.4, R246, section 15 mistake 4): the
 // promote fails after the master's lease was freed (the claim is killed
 // between the candidate's last two checks). The master stays locked and safe;
@@ -406,8 +411,9 @@ func TestE2EAbortAfterClaimHasExits(t *testing.T) {
 		log := jobLogText(t, e.p, id)
 		page := e.ui.get("/jobs/" + id)
 		// R246: nor does the screen the operator presses Ulangi on.
-		for _, bad := range []string{"dari halaman masternya", "panel membuka kuncinya", "tekan \"Buka kunci promote\" ", "membuka kuncinya sendiri"} {
-			if strings.Contains(job.Error, bad) || strings.Contains(log, bad) || strings.Contains(textOf(page), bad) {
+		for _, bad := range []string{"dari halaman masternya", "panel membuka kuncinya", "tekan \"buka kunci promote\"", "membuka kuncinya sendiri"} {
+			// In any case: a sentence that starts with the word is the same promise.
+			if containsFold(job.Error, bad) || containsFold(log, bad) || containsFold(textOf(page), bad) {
 				t.Errorf("the failed promote's texts or its Ulangi screen promise %q:\nerror: %s\nlog:\n%s\nscreen: %s", bad, job.Error, log, textOf(page))
 			}
 		}

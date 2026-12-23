@@ -53,9 +53,8 @@ const (
 		"tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati."
 	// T13b: Ulangi of a planned promote the candidate proves changed
 	// nothing; %s is the candidate.
-	text5b3T13b = `Promote ini belum mengganti master: kandidat %s masih baca-saja. Pekerjaan ini digagalkan. Bila ` +
-		`master masih terkunci, tekan "Buka kunci promote". Sesudah itu: "Ulangi dari tahap ini" bila konfirmasi ` +
-		`terakhirnya belum lewat 24 jam, atau promote baru.`
+	text5b3T13b = `Promote ini belum mengganti master: kandidat %s masih baca-saja. Pekerjaan ini digagalkan. Muat ` +
+		`ulang halaman pekerjaan ini: langkah berikutnya, juga untuk membuka master bila masih terkunci, ada di sana.`
 	// P92: the job log line of a promote that failed with its candidate
 	// half-locked.
 	text5b3P92 = "Kandidat terbaca terkunci hanya untuk aplikasi (read_only ON, super_read_only OFF), jadi panel " +

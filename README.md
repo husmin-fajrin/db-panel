@@ -2449,7 +2449,13 @@ halaman master dan kalimat penolakan lain menunjuk ke pekerjaan itu dengan
   Tekan "Buka kunci promote" pada pekerjaan promote <pekerjaan> dulu, lalu
   mulai promote ini lagi." Master yang terbaca **Terkunci** tanpa promote
   seperti itu: "Master <server> masih terkunci. Buka kuncinya dulu dengan
-  "Buka kunci master" di halaman master, lalu mulai promote ini lagi."
+  "Buka kunci master" di halaman master, lalu mulai promote ini lagi." Bila
+  kunci sewanya sudah dilepas: "Master <server> masih terkunci oleh kunci
+  promote yang tidak bisa dibuka dari panel. Bila master masih terkunci, buka
+  di server master: sudo dbpanel agent unlock-master, hanya sesudah Anda
+  memastikan kandidat promote itu bukan master dan tidak akan menjadi master:
+  MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya
+  mati."
 - **Resync ulang**, **Buat replika**, **Tambah database**, dan **Lepas
   database** yang menghapus datanya di topologi itu, juga **Ulangi**
   pekerjaan-pekerjaan itu, ditolak: "Master <server> mungkin masih terkunci
@@ -2494,13 +2500,14 @@ halaman master dan kalimat penolakan lain menunjuk ke pekerjaan itu dengan
   penolakan tidak menyuruh menekan **Buka kunci promote**, tetapi berakhir
   "Buka pekerjaan promote <pekerjaan> dan pilih salah satu tindakan di sana
   dulu." Bila keadaan pekerjaan itu belum pernah terbaca atau dicatat
-  (misalnya sesudah panel dimulai ulang), akhirnya "Buka pekerjaan promote
+  (misalnya sesudah panel dimulai ulang), bila MySQL master tidak terbaca,
+  atau bila kunci sewa master sudah dilepas, akhirnya "Buka pekerjaan promote
   <pekerjaan>: tindakan yang tersedia ada di sana."
 - Promote darurat ditolak sampai tenggat kunci itu lewat ditambah tenggang
   60 detik penjaga kunci; pesannya menyebut jam mulai bisanya dan diakhiri
-  "Sebelum itu, bila agent master tersambung, tekan "Buka kunci promote"
-  pada pekerjaan promote terencana itu: begitu agent menjawab, panel
-  mencatat kunci terbuka dan promote darurat bisa langsung dijalankan."
+  "Sebelum itu, buka pekerjaan promote terencana <pekerjaan>: tindakan yang
+  tersedia ada di sana. Begitu panel mencatat kunci itu terbuka, promote
+  darurat bisa langsung dijalankan."
 
 **Memuat data ke kandidat promote yang belum tuntas.** Sesudah perintah
 promote dikirim, kandidat mungkin sudah menerima tulisan sendiri sebagai
@@ -2831,16 +2838,17 @@ Bila waktu selesainya tersimpan, waktunya sekitar 31 menit dari saat promote
 gagal. Kalimat penolakan menulis waktu yang tepat, dan itu yang diikuti.
 Kalimat penolakannya: "master <server> mungkin masih terkunci
 oleh promote terencana sebelumnya: kuncinya belum terbukti dibuka. Promote
-darurat baru bisa dijalankan mulai <dd-mm-yyyy hh:mm:ss, waktu setempat panel>, saat agent master
-sudah membuka kunci itu sendiri bila kandidat lama masih replika." Kalimat
-itu berakhir "Sebelum itu, bila agent master tersambung, tekan "Buka kunci
-promote" pada pekerjaan promote terencana itu: begitu agent menjawab, panel
-mencatat kunci terbuka dan promote darurat bisa langsung dijalankan." hanya
-bila MySQL master menjawab. **Ini batas**: bila MySQL master mati dalam
+darurat baru bisa dijalankan mulai <dd-mm-yyyy hh:mm:ss, waktu setempat panel>, sesudah
+tenggat kunci itu lewat." Kalimat itu berakhir "Sebelum itu, buka pekerjaan
+promote terencana <pekerjaan>: tindakan yang tersedia ada di sana. Begitu
+panel mencatat kunci itu terbuka, promote darurat bisa langsung dijalankan."
+hanya bila MySQL master menjawab dan pekerjaan itu belum digantikan. **Ini batas**: bila MySQL master mati dalam
 jendela itu, tidak ada server yang menerima tulisan sampai waktu yang
 disebut kalimat itu, dan **Buka kunci promote** tidak bisa membantu karena
 agent membukanya lewat MySQL itu. Yang bisa dilakukan operator: menyalakan
-lagi MySQL master lalu menekan **Buka kunci promote**; menunggu waktu yang
+lagi MySQL master lalu memakai tindakan yang ditawarkan halaman pekerjaan
+promote itu (sesudah MySQL menyala ulang, panel tidak bisa lagi membuka kunci
+itu; lihat "Master lama tetap terkunci dan aman"); menunggu waktu yang
 disebut; atau, di server kandidat yang memegang catatan promote dan sudah
 tidak punya kanal, jalan root di atas.
 
@@ -3194,9 +3202,9 @@ pekerjaan itu sampai:
    - kandidat masih baca-saja dan pekerjaan promote di agent kandidat
      terbukti sudah berakhir: pekerjaan digagalkan. Promote terencana: "Promote
      ini belum mengganti master: kandidat <server> masih baca-saja.
-     Pekerjaan ini digagalkan. Bila master masih terkunci, tekan "Buka kunci
-     promote". Sesudah itu: "Ulangi dari tahap ini" bila konfirmasi
-     terakhirnya belum lewat 24 jam, atau promote baru." Promote darurat:
+     Pekerjaan ini digagalkan. Muat ulang halaman pekerjaan ini: langkah
+     berikutnya, juga untuk membuka master bila masih terkunci, ada di
+     sana." Promote darurat:
      "Promote darurat ini belum membuka master baru: kandidat <server> masih
      baca-saja. Pekerjaan ini digagalkan; tidak ada yang berubah. Mulai
      promote darurat baru dari halaman master.";
@@ -6701,6 +6709,17 @@ pembatalan. Untuk membatalkan promote: di master ini jalankan sudo dbpanel agent
 perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu. Jangan memakai alamat
 kandidat dari panel untuk pemeriksaan itu. Jangan Resync kandidat selama master masih terkunci.".
 Sebab di dalam kurung sama dengan sebab di atas.
+
+Log pekerjaan promote yang gagal atau dibatalkan dalam keadaan ini tertulis: "Kunci master tidak
+bisa dibuka (`<sebab>`). Kunci sewa promote-nya sudah dilepas, jadi master tetap terkunci, juga
+sesudah tenggat kunci. Tindakan yang tersedia ada di halaman pekerjaan ini. Jangan Resync kandidat
+selama master masih terkunci."
+
+Promote terencana baru dari master yang kunci promote-nya tidak lagi punya catatan pekerjaan di
+panel ditolak dengan: "Master `<master>` masih terkunci oleh kunci promote yang tidak bisa dibuka
+dari panel. Bila master masih terkunci, buka di server master: sudo dbpanel agent unlock-master,
+hanya sesudah Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master:
+MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati."
 
 </details>
 

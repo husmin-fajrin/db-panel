@@ -32,8 +32,8 @@ const (
 	wantT11c    = `Agent master db-master tidak membuka kunci. %s. Kandidat cand terbaca bisa ditulis dan mungkin sudah menjadi master: jangan buka master ini. Periksa kandidat itu dulu. Bila ia memang bukan master, kunci lagi di halaman replikanya, lalu tekan tombol ini lagi.`
 	wantT11d    = `Agent master db-master tidak membuka kunci. %s. Server ini sudah dikarantina; tindakannya ada di kotak Master lama di halaman server.`
 	wantP2      = `Panel tidak bisa menyusun kredensial kandidat %s untuk membuka kunci (%s). Jangan Resync kandidat selama master masih terkunci. Bila Anda yakin kandidat tidak dipromosikan dan tidak ada replika lain yang sudah menjadi master, buka di server master: sudo dbpanel agent unlock-master`
-	wantT15     = `Sebelum itu, bila agent master tersambung, tekan "Buka kunci promote" pada pekerjaan promote terencana itu: begitu agent menjawab, panel mencatat kunci terbuka dan promote darurat bisa langsung dijalankan.`
-	wantT17     = `Kunci master tidak bisa dibuka (%s). Pada tenggat kunci agent master membukanya sendiri hanya bila ia bisa memastikan kandidat masih replika tanpa tulisan sendiri dan semua replika terbaca, dan agent master tidak di-restart sebelum tenggat itu; bila tidak, kunci dipertahankan. Tekan "Buka kunci promote" untuk mencoba lagi. Jangan Resync kandidat selama master masih terkunci.`
+	wantT15     = `Sebelum itu, buka pekerjaan promote terencana %s: tindakan yang tersedia ada di sana. Begitu panel mencatat kunci itu terbuka, promote darurat bisa langsung dijalankan.`
+	wantT17     = `Kunci master tidak bisa dibuka (%s). Pada tenggat kunci agent master membukanya sendiri hanya bila ia bisa memastikan kandidat masih replika tanpa tulisan sendiri dan semua replika terbaca, dan agent master tidak di-restart sebelum tenggat itu; bila tidak, kunci dipertahankan. Tindakan yang tersedia ada di halaman pekerjaan ini. Jangan Resync kandidat selama master masih terkunci.`
 	keptRefusal = "kandidat cand tidak bisa dibaca (i/o timeout); kunci tidak dibuka"
 )
 
@@ -483,9 +483,9 @@ func TestUndoLogLineT17(t *testing.T) {
 // window ends with T15.
 func TestEmergencyLockWindowTextT15(t *testing.T) {
 	g := newPromoteRig(t)
-	g.plantStanding(time.Now().Add(-time.Minute))
+	id, _ := g.plantStanding(time.Now().Add(-time.Minute))
 	err := g.e.r.refuseWhileLockMayStand(g.m.id, verbEmergency)
-	if err == nil || !strings.HasSuffix(err.Error(), ". "+wantT15) || strings.Contains(err.Error(), "Ulangi") {
+	if err == nil || !strings.HasSuffix(err.Error(), ". "+fmt.Sprintf(wantT15, id)) || strings.Contains(err.Error(), "Ulangi") {
 		t.Fatalf("emergency refusal = %v, want it to end with T15", err)
 	}
 }
@@ -501,7 +501,7 @@ func TestEmergencyLockWindowWithoutMySQLNamesOnlyTheTime(t *testing.T) {
 		Snap: &proto.HealthSnapshot{MySQLOK: false, MySQLError: "MySQL tidak menjawab"}})
 	err := g.e.r.refuseWhileLockMayStand(g.m.id, verbEmergency)
 	if err == nil || strings.Contains(err.Error(), "Buka kunci promote") || !strings.Contains(err.Error(), "baru bisa dijalankan mulai") ||
-		!strings.HasSuffix(err.Error(), "masih replika.") {
+		!strings.HasSuffix(err.Error(), "sesudah tenggat kunci itu lewat.") {
 		t.Fatalf("emergency refusal = %v, want the time only", err)
 	}
 }

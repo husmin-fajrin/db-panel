@@ -779,7 +779,10 @@ func TestLoadRefusedWithoutLiveMasterReport(t *testing.T) {
 			tc.set(g)
 			for _, s := range g.loadStarts() {
 				if s.what == "Resync ulang" {
-					wantLoadRefused(t, s, s.run(), id, tc.name)
+					// Whether the lock is claimed is not known: no button is named.
+					want := strings.Replace(wantT15b(s.what, id), `Tekan "Buka kunci promote" pada pekerjaan promote `+id+" dulu.",
+						fmt.Sprintf(wantP256, id), 1)
+					wantLoadRefusedText(t, s, s.run(), id, tc.name, want)
 				}
 			}
 		})

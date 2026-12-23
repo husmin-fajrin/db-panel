@@ -434,10 +434,11 @@ func TestResyncRefusedWhileLockMayStand(t *testing.T) {
 				if err == nil {
 					t.Fatalf("%s %s: accepted while the lock may stand", s.what, when)
 				}
-				// T15b, naming the planned promote job (K13).
+				// T15b, naming the planned promote job (K13); the master's agent
+				// is away, so it names no button (P256).
 				want := "Master db-master mungkin masih terkunci oleh promote terencana sebelumnya. " + s.what +
 					" tidak dijalankan selama itu: memuat data membuat replika bisa ditulis sebentar, dan penjaga kunci " +
-					`master bisa mengkarantina master. Tekan "Buka kunci promote" pada pekerjaan promote ` + planned + " dulu."
+					`master bisa mengkarantina master. ` + fmt.Sprintf(wantP256, planned)
 				if ls, ok := errors.AsType[*LockStandsError](err); !ok || err.Error() != want || ls.JobID != planned ||
 					ls.Code != "load" || ls.What != s.what {
 					t.Errorf("%s %s: refusal %q (%T), want %q", s.what, when, err, err, want)

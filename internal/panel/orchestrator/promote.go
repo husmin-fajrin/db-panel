@@ -344,24 +344,29 @@ func (r *Runner) refuseWhileLockMayStand(masterID int64, what string) error {
 		return err
 	}
 	now := r.now()
-	var until time.Time
+	var last LockRecord
 	for _, rec := range recs {
-		if now.Before(rec.Until) && rec.Until.After(until) {
-			until = rec.Until
+		if now.Before(rec.Until) && rec.Until.After(last.Until) {
+			last = rec
 		}
 	}
-	if until.IsZero() {
+	if last.Until.IsZero() {
 		return nil
 	}
-	at := until.Local().Format("02-01-2006 15:04:05")
+	at := last.Until.Local().Format("02-01-2006 15:04:05")
 	msg := fmt.Sprintf("master %s mungkin masih terkunci oleh promote terencana sebelumnya: kuncinya belum terbukti dibuka. "+
-		"%s baru bisa dijalankan mulai %s, saat agent master sudah membuka kunci itu sendiri bila kandidat lama "+
-		"masih replika.", r.nameOf(masterID), what, at)
-	// "Buka kunci promote" works only while the master's MySQL answers: the
-	// agent opens the lock through it. Without that answer (the panel's own
-	// live report) the text names only the time above.
+		"%s baru bisa dijalankan mulai %s, sesudah tenggat kunci itu lewat.", r.nameOf(masterID), what, at)
+	// The lock is opened through the master's MySQL: without its answer (the
+	// panel's own live report) the text names only the time above, and so it
+	// does for a superseded job, whose page offers nothing.
 	if v, live := r.liveView(masterID); live && v.Snap != nil && v.Snap.MySQLOK {
-		msg += " " + textEmergencyLockStands
+		ls, err := r.lockStandsError("load", masterID, what, last)
+		if err != nil {
+			return err
+		}
+		if !ls.Superseded {
+			msg += " " + fmt.Sprintf(textEmergencyLockStands, last.JobID)
+		}
 	}
 	return errors.New(msg)
 }
@@ -370,7 +375,8 @@ func (r *Runner) refuseWhileLockMayStand(masterID int64, what string) error {
 // masterID (S-2): while a lock record of an earlier one stands
 // (settleLockRecords; callers hold startMu) with T12c naming the newest
 // record's job, also one whose mysql.promote was sent; else while the
-// Monitor reads the master Terkunci with T12d. A second planned promote
+// Monitor reads the master Terkunci with T12d (P484 when its lock is
+// claimed). A second planned promote
 // on top of a standing lock can strand the first.
 func (r *Runner) refusePlannedWhileLockStands(masterID int64) error {
 	recs, err := r.settleLockRecords(masterID)
@@ -385,7 +391,11 @@ func (r *Runner) refusePlannedWhileLockStands(masterID int64) error {
 		return ls
 	}
 	if v, ok := r.view(masterID); ok && v.Status.Code == monitor.StatusLocked {
-		return &LockStandsError{Code: "master_locked", Master: r.nameOf(masterID)}
+		code := "master_locked"
+		if v.Snap != nil && v.Snap.PromoteLockClaimed {
+			code = "master_claimed"
+		}
+		return &LockStandsError{Code: code, Master: r.nameOf(masterID)}
 	}
 	return nil
 }
@@ -1341,7 +1351,11 @@ func (jr *jobRun) promoteUndo(ctx context.Context) {
 			jr.logf("error", textUndoOwn, r.nameOf(jr.candidate()))
 			return
 		}
-		jr.logf("error", textUnlockFailed, r.agentErrText(err))
+		text := textUnlockFailed
+		if jr.undoClaimed {
+			text = textUnlockFailedClaimed
+		}
+		jr.logf("error", text, r.agentErrText(err))
 		return
 	}
 	jr.st.LockDeadline, jr.st.LockTried, jr.st.LockUnlocked = nil, false, true

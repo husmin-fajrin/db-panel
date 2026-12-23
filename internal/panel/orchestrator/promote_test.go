@@ -1213,9 +1213,9 @@ func TestPromoteEmergencyRefusedWhileLockMayStand(t *testing.T) {
 			t.Errorf("refusal %q lacks %q", err, part)
 		}
 	}
-	// The master does not answer here: T15 would name a button that cannot
-	// work, so the text names only the time (task D17 fix round 1, M2).
-	if strings.Contains(err.Error(), "Buka kunci promote") || !strings.HasSuffix(err.Error(), "masih replika.") {
+	// The master does not answer here: the job page has nothing that can
+	// open the lock, so the text names only the time.
+	if strings.Contains(err.Error(), "Buka kunci promote") || !strings.HasSuffix(err.Error(), "sesudah tenggat kunci itu lewat.") {
 		t.Errorf("refusal %q names Buka kunci promote or does not end at the time", err)
 	}
 	if strings.Contains(err.Error(), "memuat data") {

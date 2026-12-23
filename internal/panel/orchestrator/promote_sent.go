@@ -338,10 +338,11 @@ const (
 	// textSentOverEmergency is T13.
 	textSentOverEmergency = "Promote darurat ini belum membuka master baru: kandidat %s masih baca-saja. Pekerjaan ini " +
 		"digagalkan; tidak ada yang berubah. Mulai promote darurat baru dari halaman master."
-	// textSentOverPlanned is T13b.
-	textSentOverPlanned = `Promote ini belum mengganti master: kandidat %s masih baca-saja. Pekerjaan ini digagalkan. Bila ` +
-		`master masih terkunci, tekan "Buka kunci promote". Sesudah itu: "Ulangi dari tahap ini" bila konfirmasi ` +
-		`terakhirnya belum lewat 24 jam, atau promote baru.`
+	// textSentOverPlanned is T13b. It is stored as the job's error, before
+	// the lock is asked to open and whatever becomes of it later, so it
+	// names no button: the page has the ones that work.
+	textSentOverPlanned = `Promote ini belum mengganti master: kandidat %s masih baca-saja. Pekerjaan ini digagalkan. Muat ` +
+		`ulang halaman pekerjaan ini: langkah berikutnya, juga untuk membuka master bila masih terkunci, ada di sana.`
 	// textSentOverPlannedBox is P172 (not in the design; ruling R114 item 3):
 	// the answer of a planned promote proven not to have changed the
 	// candidate while the decision box applies to it (the master stays
@@ -711,8 +712,8 @@ func (r *Runner) storeSentFailed(j store.Job, st jobState, text, level string) (
 // meanwhile). Only after it is the lock of a planned promotion lifted, by
 // promoteUndo after startMu, with the master marked in flight meanwhile
 // (P11 for its other actions); an unlock that fails leaves the lock
-// record standing, so "Buka kunci promote" is offered (row 2), as T13b
-// says.
+// record standing, and the job's page, which T13b names, offers what
+// works then.
 func (r *Runner) failSentOver(j store.Job, st jobState, cand string, master int64, box bool, reported sentReport) (store.Job, func(), error) {
 	e := &PromoteSentError{Code: PromoteSentOverEmergency, Candidate: cand}
 	if j.Kind == KindPromotePlanned {

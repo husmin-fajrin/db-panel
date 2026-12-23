@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"strings"
 	"testing"
@@ -348,4 +349,83 @@ func TestCancelAfterClaimShowsP403AndRetry(t *testing.T) {
 	if pp.LockDeadline != nil || pp.LockRemainingSec != nil {
 		t.Errorf("mysql.promote carries a lock time: %v %v", pp.LockDeadline, pp.LockRemainingSec)
 	}
+}
+
+// namesUnlockButton reports whether text names "Buka kunci promote" or "Buka
+// kunci master", in any case: the agent refuses both for a claimed lock.
+func namesUnlockButton(text string) bool {
+	l := strings.ToLower(text)
+	return strings.Contains(l, "buka kunci promote") || strings.Contains(l, "buka kunci master")
+}
+
+// claimedMasterView is lockedMasterView reporting the promote lock claimed.
+func claimedMasterView() monitor.View {
+	v := lockedMasterView()
+	v.Snap.PromoteLockClaimed, v.Snap.PromoteLockClaimedWhy = true, "sesi sewa terputus pada 2026-12-22 10:00:00 UTC"
+	return v
+}
+
+// TestClaimedLockTextsNameNoRefusedButton: no text written or shown while the
+// old master's lock is claimed sends the operator to a button the agent
+// refuses there (T17, T13b, T15, T12c, T15b, T12d).
+func TestClaimedLockTextsNameNoRefusedButton(t *testing.T) {
+	t.Run("job log of a failed promote", func(t *testing.T) {
+		g := newPromoteRig(t)
+		g.m.reply("mysql.status", lockedStatus(boolp(true), "x"))
+		id, _ := g.keptLock(t)
+		log := g.e.jobLog(id)
+		want := "Kunci master tidak bisa dibuka (Pesan dari agent db-master (bukan dari panel): " + keptRefusal + "). " +
+			"Kunci sewa promote-nya sudah dilepas, jadi master tetap terkunci, juga sesudah tenggat kunci. Tindakan yang tersedia " +
+			"ada di halaman pekerjaan ini. Jangan Resync kandidat selama master masih terkunci."
+		if namesUnlockButton(log) || !strings.Contains(log, want) {
+			t.Fatalf("job log = %s\nwant %s", log, want)
+		}
+	})
+	t.Run("Ulangi of a sent promote that changed nothing", func(t *testing.T) {
+		g := newPromoteRig(t)
+		id, sent, _ := g.sentUnanswered(t, false)
+		g.m.reply("mysql.status", lockedStatus(boolp(true), "x"))
+		g.h.set(g.m.id, claimedMasterView())
+		g.e.r.now = func() time.Time { return sent.Add(promoteUnansweredBound) }
+		err := g.e.r.Retry(id, JobAck{})
+		sentRefusal(t, err, PromoteSentOverPlanned, err.Error())
+		j, _, gerr := g.e.st.GetJob(id)
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		if namesUnlockButton(err.Error()) || namesUnlockButton(j.Error) {
+			t.Fatalf("Ulangi = %v\njob error %q", err, j.Error)
+		}
+	})
+	t.Run("refusals of an emergency, a load and a new planned promote", func(t *testing.T) {
+		g := newPromoteRig(t)
+		g.failedOwnPromote(t, masterGTID, keptRefusal)
+		id := g.jobForBox
+		if box, known := g.e.r.unsentBoxState(id); box || !known {
+			t.Fatalf("state = %v, %v; want known, not the box", box, known)
+		}
+		g.h.set(g.m.id, claimedMasterView())
+		emergency := g.e.r.refuseWhileLockMayStand(g.m.id, verbEmergency)
+		if emergency == nil || namesUnlockButton(emergency.Error()) || strings.Contains(emergency.Error(), "membuka kunci itu sendiri") ||
+			!strings.Contains(emergency.Error(), "Sebelum itu, buka pekerjaan promote terencana "+id+": tindakan yang tersedia ada di sana.") {
+			t.Errorf("emergency refusal = %v", emergency)
+		}
+		for _, boxed := range []bool{false, true} {
+			g.e.r.noteUnsentBox(id, boxed)
+			load, planned := g.lockStandsEndings(t)
+			for _, got := range []string{load, planned} {
+				if namesUnlockButton(got) || !strings.HasSuffix(got, fmt.Sprintf(wantP256, id)) {
+					t.Errorf("box %v: refusal = %s", boxed, got)
+				}
+			}
+		}
+	})
+	t.Run("a new planned promote with no lock record", func(t *testing.T) {
+		g := newPromoteRig(t)
+		g.h.set(g.m.id, claimedMasterView())
+		err := g.e.r.refusePlannedWhileLockStands(g.m.id)
+		if err == nil || namesUnlockButton(err.Error()) || !strings.Contains(err.Error(), "sudo dbpanel agent unlock-master") {
+			t.Errorf("planned refusal = %v", err)
+		}
+	})
 }

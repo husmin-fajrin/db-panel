@@ -83,6 +83,15 @@ func (jr *jobRun) oldMasterClaimed(ctx context.Context) (claimed, known bool) {
 	return ms.PromoteLockClaimed != nil && *ms.PromoteLockClaimed, true
 }
 
+// lockMayBeClaimed reports whether the promote lock of masterID may be
+// claimed, from the Monitor's view only (no agent call): its live report says
+// so, or there is no live report with MySQL up that says otherwise. A text may
+// name "Buka kunci promote" only while this is false.
+func (r *Runner) lockMayBeClaimed(masterID int64) bool {
+	v, live := r.liveView(masterID)
+	return !live || v.Snap == nil || !v.Snap.MySQLOK || v.Snap.PromoteLockClaimed
+}
+
 // textClaimedBox is P403, the box on the promote job page and the master
 // page while the old master reports its lock claimed.
 func textClaimedBox(master string) string {
