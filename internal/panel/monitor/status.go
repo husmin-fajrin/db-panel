@@ -123,6 +123,11 @@ const detailHeld = "Replikasi ditahan agent sesudah promote yang dibatalkan; jal
 const detailRefused = "Agent tidak masuk ke MySQL karena port MySQL yang tersimpan dijawab program yang bukan MySQL atau yang pemiliknya " +
 	"tidak bisa dipastikan. Panel jadi tidak tahu apakah MySQL server ini hidup atau mati."
 
+// detailDownAfterRefusal is P509: the detail of StatusDown when the port was
+// refused as well since the last login: how long the agent has not logged in,
+// and the replicas.
+const detailDownAfterRefusal = "Diduga tumbang (MySQL tidak menjawab): agent tidak bisa masuk ke MySQL %s; portnya sempat dijawab program lain, dan sekarang tidak menjawab%s"
+
 // downAgentOffline starts the detail of a master presumed down because its
 // agent is offline (the alternative is MySQL not answering).
 const downAgentOffline = "Diduga tumbang (agent offline)"
@@ -186,7 +191,12 @@ type MasterInput struct {
 	Snap         *proto.HealthSnapshot
 	// UnreachableSince is when MySQL stopped answering; zero when unknown
 	// (then the master is not yet presumed down).
-	UnreachableSince     time.Time
+	UnreachableSince time.Time
+	// Refused: the agent refused the port at least once since its last login,
+	// UnusableSince ago or later: the time without a login was not all
+	// silence.
+	Refused              bool
+	UnusableSince        time.Time
 	ReplicasDisconnected int // replicas of the topology whose IO thread is not Yes
 	Now                  time.Time
 }
@@ -356,6 +366,10 @@ func DeriveMaster(in MasterInput, th Thresholds) Status {
 	}
 	if in.Snap == nil || !in.Snap.MySQLOK {
 		if !in.UnreachableSince.IsZero() && in.Now.Sub(in.UnreachableSince) >= th.DownAfter {
+			if in.Refused {
+				return set(StatusDown, fmt.Sprintf(detailDownAfterRefusal,
+					formatDuration(in.Now.Sub(in.UnusableSince)), lost(in.ReplicasDisconnected)))
+			}
 			return set(StatusDown, fmt.Sprintf("Diduga tumbang (MySQL tidak menjawab): MySQL tidak menjawab %s%s",
 				formatDuration(in.Now.Sub(in.UnreachableSince)), lost(in.ReplicasDisconnected)))
 		}

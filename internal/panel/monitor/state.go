@@ -122,7 +122,9 @@ type serverState struct {
 	lockLost bool // last judged state of a replica's lock
 
 	// When a condition first appeared; zero while it is absent.
-	unreachableSince  time.Time
+	unreachableSince  time.Time // first silent report since the last login
+	unusableSince     time.Time // first report without a login since the last login, silent or refused
+	refusedAt         time.Time // last refused report since the last login
 	disconnectedSince time.Time
 	gapSince          time.Time
 	// Clocks of the alert rules, moved by evaluate.
@@ -246,18 +248,22 @@ func (m *Monitor) ingest(id int64, he proto.HealthEvent, at time.Time) ([]health
 	}
 	m.snapshotEvents(id, s, &snap, at, true)
 	if snap.MySQLOK {
-		s.unreachableSince = time.Time{}
+		s.unreachableSince, s.unusableSince, s.refusedAt = time.Time{}, time.Time{}, time.Time{}
 		if snap.Replica != nil && snap.Replica.IORunning != "Yes" {
 			s.disconnectedSince = firstTime(s.disconnectedSince, at)
 		} else {
 			s.disconnectedSince = time.Time{}
 		}
 	} else {
-		s.unreachableSince = firstTime(s.unreachableSince, at)
-	}
-	if refused(&snap) {
-		// Not known to be silent: this time counts for no presumed-down.
-		s.unreachableSince = time.Time{}
+		s.unusableSince = firstTime(s.unusableSince, at)
+		if refused(&snap) {
+			// Not known to be silent: it starts no presumed-down time, and
+			// ends none (only a login does), or a program that comes and
+			// goes on a dead master's port would keep it from ever counting.
+			s.refusedAt = at
+		} else {
+			s.unreachableSince = firstTime(s.unreachableSince, at)
+		}
 	}
 	if s.resolvedOK {
 		m.derive(id, s, at, true)
@@ -576,6 +582,7 @@ func (m *Monitor) derive(id int64, s *serverState, now time.Time, fromReport boo
 		st = DeriveMaster(MasterInput{
 			AgentOnline: online, OfflineSince: offlineSince, ReceivedAt: m.staleBase(s, now),
 			NeedsUpgrade: s.needsUpgrade, Snap: s.snap, UnreachableSince: s.unreachableSince,
+			UnusableSince: s.unusableSince, Refused: !s.refusedAt.IsZero(),
 			ReplicasDisconnected: m.replicasDisconnected(s.topoID, now), Now: now,
 		}, th)
 	case store.RoleReplica:

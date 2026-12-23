@@ -47,6 +47,104 @@ func TestRefusedExplanationNamesTheExit(t *testing.T) {
 	}
 }
 
+// flapRig is a rig of one master whose reports come every 10 s.
+func flapRig(t *testing.T) (r *rig, id int64, step func(kind byte)) {
+	r = newRig(t)
+	id, _ = r.master("db-master")
+	a := r.agent(id, true, masterSnap(srcUUID+":1-100")).attach()
+	a.send()
+	r.m.tick()
+	return r, id, func(kind byte) {
+		r.clk.Add(10 * time.Second)
+		a.setSnap(func(s *proto.HealthSnapshot) {
+			s.MySQLOK, s.MySQLRefused, s.MySQLError = kind == 'o', kind == 'r', ""
+			if kind == 'r' {
+				s.MySQLError = refusedWords
+			}
+		})
+		a.send()
+		r.m.tick()
+	}
+}
+
+// A master the agent cannot use raises an alert within the time a silent one
+// does, however its port alternates between silent (s) and refused (r), and no
+// refusal closes master_down.
+func TestUnusableMasterAlwaysAlerts(t *testing.T) {
+	for _, tc := range []struct{ name, cycle string }{
+		{"silent", "s"}, {"refused", "r"},
+		{"alternating every 20 s, silent first", "ssrr"}, {"alternating every 20 s, refused first", "rrss"},
+		{"alternating every report", "rs"}, {"mostly silent", "sssr"}, {"mostly refused", "rrrrrs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, id, step := flapRig(t)
+			anyOpen := func() bool { return r.isOpen(id, KindMasterDown) || r.isOpen(id, KindMySQLRefused) }
+			wasDown := false
+			for i := range 120 {
+				kind := tc.cycle[i%len(tc.cycle)]
+				step(kind)
+				// The first unusable report is i = 0: 30 s later is i = 3.
+				if i >= 3 && !anyOpen() {
+					t.Fatalf("report %d (%c), %d s unusable: no alert", i, kind, i*10)
+				}
+				down := r.isOpen(id, KindMasterDown)
+				if wasDown && !down {
+					t.Fatalf("report %d (%c) closed master_down", i, kind)
+				}
+				wasDown = down
+				for _, k := range []string{KindMasterDown, KindMySQLRefused} {
+					if !r.isOpen(id, k) {
+						continue
+					}
+					msg := r.openAlert(id, k).Message
+					if kind == 'r' && strings.Contains(msg, "MySQL tidak menjawab") {
+						t.Fatalf("report %d is a refusal and %s says %q", i, k, msg)
+					}
+					if kind == 's' && strings.Contains(msg, "sekarang dijawab") {
+						t.Fatalf("report %d is silent and %s says %q", i, k, msg)
+					}
+				}
+			}
+			for _, k := range []string{KindMasterDown, KindMySQLRefused} {
+				if n := r.count(id, k); n > 1 {
+					t.Errorf("%s opened %d times in one outage", k, n)
+				}
+			}
+			step('o')
+			if anyOpen() {
+				t.Error("an alert is open after the login works")
+			}
+		})
+	}
+}
+
+// Refused, then silent: never a moment without an alert, and master_down
+// follows. Silent, then refused: master_down stays, with a text that says
+// what is known.
+func TestRefusedThenDownAndBack(t *testing.T) {
+	r, id, step := flapRig(t)
+	for range 6 {
+		step('r')
+	}
+	r.openAlert(id, KindMySQLRefused)
+	for i := range 4 {
+		step('s')
+		if !r.isOpen(id, KindMySQLRefused) && !r.isOpen(id, KindMasterDown) {
+			t.Fatalf("no alert %d reports after the port went silent", i+1)
+		}
+	}
+	if a := r.openAlert(id, KindMasterDown); !strings.Contains(a.Message, "MySQL tidak menjawab") {
+		t.Errorf("master_down = %q", a.Message)
+	}
+	for range 30 {
+		step('r')
+	}
+	if a := r.openAlert(id, KindMasterDown); r.count(id, KindMasterDown) != 1 ||
+		strings.Contains(a.Message, "tidak menjawab") || !strings.Contains(a.Message, "Hubungkan MySQL") {
+		t.Errorf("master_down during a refusal = %q", a.Message)
+	}
+}
+
 // The refusal opens its own alert, closes the ones that say MySQL does not
 // answer without calling that a recovery, and starts the time a master is
 // silent anew.
@@ -108,14 +206,14 @@ func TestRefusedListenerAlerts(t *testing.T) {
 		}
 	}
 
-	// A program takes the dead MySQL's port: nothing claims MySQL is down
-	// any more, and nothing calls it recovered.
+	// A program takes the dead MySQL's port: the replica's alert no longer
+	// says that MySQL does not answer, and nothing calls it recovered; the
+	// master's stays.
 	hold(refused, 1)
-	for id, k := range map[int64]string{mID: KindMasterDown, rID: KindMySQLUnreachable} {
-		if as := r.alerts(id, k); r.isOpen(id, k) || as[0].CloseReason == "" {
-			t.Errorf("server %d: %s during a refusal = %+v, want closed with a reason", id, k, as)
-		}
+	if as := r.alerts(rID, KindMySQLUnreachable); r.isOpen(rID, KindMySQLUnreachable) || as[0].CloseReason == "" {
+		t.Errorf("mysql_unreachable during a refusal = %+v, want closed with a reason", as)
 	}
+	r.openAlert(mID, KindMasterDown)
 	hold(refused, 5)
 	hold(func(s *proto.HealthSnapshot) { s.MySQLOK, s.MySQLRefused, s.MySQLError = true, false, "" }, 1)
 	for _, id := range ids {

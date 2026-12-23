@@ -500,4 +500,5 @@ const textMasterRefused = "Promote belum bisa dijalankan: agent master %[1]s tid
 	"yang bukan MySQL atau yang pemiliknya tidak bisa dipastikan, jadi panel tidak tahu apakah MySQL master itu hidup. " +
 	"Di halaman server %[1]s, bagian MySQL, pakai Hubungkan MySQL: kosongkan Host dan Port; bila itu gagal, isi keduanya dengan alamat dan port " +
 	"mysqld (bukan port 33060) di sudo ss -ltnp; lalu buka halaman promote lagi. Bila mysqld tidak ada di daftar itu karena MySQL master mati, " +
-	"hentikan program yang menjawab portnya; begitu panel membaca MySQL tidak menjawab, halaman promote menawarkan promote darurat."
+	"hentikan program yang menjawab portnya; begitu panel membaca MySQL tidak menjawab, halaman promote menawarkan promote darurat. " +
+	"Bila program itu terus muncul lagi dan master ini tidak akan dipakai lagi, matikan server %[1]s: sesudah agent-nya offline, promote darurat ditawarkan."

@@ -97,6 +97,7 @@ func AllKinds() []string {
 // the configurable ones live in Settings.
 const (
 	unreachableAlertAfter = 30 * time.Second // a replica's MySQL not answering
+	refusedHold           = 2 * time.Minute  // mysql_refused stays open this long after the last refusal
 	connHighFor           = 5 * time.Minute  // connections at or over ConnPct
 	connCloseMargin       = 10               // connections_high closes under ConnPct − 10
 	diskCloseMargin       = 5                // disk alerts close under their threshold − 5
@@ -117,6 +118,8 @@ type ruleCtx struct {
 	// replaces disk_warn, so one condition is one alert.
 	diskCrit bool
 	// Condition clocks of the server; zero while the condition is absent.
+	unusableSince time.Time // serverState.unusableSince
+	refusedAt     time.Time // serverState.refusedAt
 	connHighSince time.Time // connections at or over ConnPct
 	syncedSince   time.Time // status Sinkron
 	outSince      time.Time // not following the master (Terputus, Berhenti, Dihentikan)
@@ -165,6 +168,9 @@ type alertRule struct {
 	// closeReason, when set, words why a closing is no recovery ("" for
 	// one).
 	closeReason func(v View, ctx ruleCtx) string
+	// refresh, when set, is the message of an open alert whose open does not
+	// hold now ("" keeps it).
+	refresh func(v View, ctx ruleCtx) string
 	// judgedWhile, when set, keeps the rule judged while the server is
 	// not (a replica being resynced), so its alert stays open through it.
 	judgedWhile func(v View, ctx ruleCtx) bool
@@ -282,10 +288,16 @@ var alertRules = []alertRule{
 			return true, "Master diduga tumbang: MySQL tidak menjawab."
 		},
 		close: func(v View, _ ruleCtx) bool {
-			// MySQL answers again (a locked master is not down).
-			return !isMaster(v) || v.Status.Code == StatusHealthy || v.Status.Code == StatusLocked || v.Status.Code == StatusRefused
+			// MySQL answers again (a locked master is not down). A refused
+			// port says nothing of MySQL and closes nothing.
+			return !isMaster(v) || v.Status.Code == StatusHealthy || v.Status.Code == StatusLocked
 		},
-		closeReason: refusedCloseReason,
+		refresh: func(v View, _ ruleCtx) string {
+			if v.Status.Code == StatusRefused {
+				return masterDownRefused + " Saran: " + refusedAdvice + "."
+			}
+			return ""
+		},
 	},
 	{
 		kind: KindMySQLUnreachable,
@@ -301,20 +313,48 @@ var alertRules = []alertRule{
 		closeReason: refusedCloseReason,
 	},
 	{
-		// In place of the two above while the agent does not log in: MySQL
-		// may be alive, so neither of them is said.
+		// The agent does not log in because it refused the port, now or since
+		// its last login. MySQL may be alive, so a refusal opens neither of
+		// the two above; the time counts from the last login, so that a port
+		// that alternates between refused and silent raises this within the
+		// time a silent one takes.
 		kind: KindMySQLRefused,
 		open: func(v View, ctx ruleCtx) (bool, string) {
-			if v.Status.Code != StatusRefused || ctx.now.Sub(v.Since) < unreachableAlertAfter {
+			after := unreachableAlertAfter
+			if isMaster(v) {
+				after = min(after, ctx.set.DownAfter)
+			}
+			if ctx.refusedAt.IsZero() || ctx.now.Sub(ctx.unusableSince) < after {
 				return false, ""
 			}
-			return true, detailRefused + " Saran: " + refusedAdvice + "."
+			switch v.Status.Code {
+			case StatusRefused:
+				return true, detailRefused + " Saran: " + refusedAdvice + "."
+			case StatusUnreachable:
+				if !isMaster(v) && ctx.now.Sub(ctx.refusedAt) >= refusedHold {
+					return false, "" // mysql_unreachable says it
+				}
+				return true, detailRefusedBefore + " Saran: " + refusedAdvice + "."
+			}
+			return false, ""
 		},
-		// Any other judgement of a report ends it; an absent agent does not.
-		close: func(v View, _ ruleCtx) bool {
+		refresh: func(v View, _ ruleCtx) string {
+			if v.Status.Code == StatusDown && !strings.HasPrefix(v.Status.Detail, downAgentOffline) {
+				return detailRefusedBefore + " Saran: " + refusedAdvice + "."
+			}
+			return ""
+		},
+		// A login ends it, and a port that stays silent for refusedHold once
+		// the alert about a silent MySQL is due; an absent agent does not.
+		close: func(v View, ctx ruleCtx) bool {
+			silent := ctx.now.Sub(ctx.refusedAt) >= refusedHold
 			switch v.Status.Code {
 			case StatusRefused, StatusAgentOffline, StatusAwaitingReport, StatusNeedsUpgrade:
 				return false
+			case StatusUnreachable:
+				return silent && !isMaster(v) // a master is presumed down first
+			case StatusDown:
+				return silent && !strings.HasPrefix(v.Status.Detail, downAgentOffline)
 			}
 			return true
 		},
@@ -716,12 +756,19 @@ func afterPromotion(code string) bool {
 	return code == StatusNeedsRepoint || code == StatusNeedsRebuild
 }
 
-// Why an alert about a silent MySQL closes when its agent refuses the port
+// Why the alert about a replica's silent MySQL closes when its agent refuses the port
 // (P501), and why the refusal's closes when nothing answers the port any more
 // (P502): neither is a recovery.
 const (
 	refusedReason     = "port MySQL sekarang dijawab program yang tidak dikenali agent sebagai MySQL, jadi keadaan MySQL tidak diketahui"
-	refusedGoneReason = "program di port MySQL itu sudah tidak menjawab; sekarang panel membaca MySQL tidak menjawab atau agent offline"
+	refusedGoneReason = "program di port MySQL itu sudah tidak menjawab; sekarang panel membaca MySQL tidak menjawab"
+	// masterDownRefused is P510: master_down while the port is refused.
+	masterDownRefused = "Master diduga tumbang: agent tidak bisa masuk ke MySQL master ini. Port MySQL-nya sekarang dijawab program yang tidak dikenali " +
+		"agent sebagai MySQL, jadi panel tidak tahu apakah MySQL master ini hidup atau mati."
+	// detailRefusedBefore is P511: mysql_refused while the port that was
+	// refused is silent.
+	detailRefusedBefore = "Agent tidak bisa masuk ke MySQL: port MySQL yang tersimpan tidak menjawab, dan sebelumnya dijawab program yang tidak dikenali " +
+		"agent sebagai MySQL. MySQL server ini mungkin mati."
 )
 
 func refusedCloseReason(v View, _ ruleCtx) string {
@@ -935,7 +982,12 @@ func (m *Monitor) evaluate(now time.Time) []alertUpdate {
 				ups = append(ups, alertUpdate{a.ID, r.kind, id, false})
 			case !judged:
 			case isOpen:
-				if ok, msg := r.open(v, ctx); ok && msg != a.Message {
+				ok, msg := r.open(v, ctx)
+				if !ok && r.refresh != nil {
+					msg = r.refresh(v, ctx)
+					ok = msg != ""
+				}
+				if ok && msg != a.Message {
 					if err := m.st.SetAlertMessage(a.ID, msg); err != nil {
 						m.log.Warn("update alert message", "server_id", id, "kind", r.kind, "err", err)
 					}
@@ -998,7 +1050,7 @@ func (m *Monitor) ruleCtx(id int64, s *serverState, v View, now time.Time) ruleC
 		s.outSince = time.Time{}
 	} // otherwise (agent offline, MySQL not answering) unknown: the clock runs on
 
-	ctx := ruleCtx{now: now, set: m.settings,
+	ctx := ruleCtx{now: now, set: m.settings, unusableSince: s.unusableSince, refusedAt: s.refusedAt,
 		connHighSince: s.connHighSince, syncedSince: s.syncedSince, outSince: s.outSince, repState: s.repState,
 		unpinnedReports: s.unpinnedReports, online: s.online, reportSize: s.reportSize}
 	if v.Role == store.RoleMaster && v.Status.Code == StatusLocked && m.promoteLocked != nil {

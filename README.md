@@ -1583,9 +1583,14 @@ panduan "Promote darurat".
 **Agent tidak masuk ke MySQL** (juga untuk master) bukan "Diduga tumbang":
 port MySQL yang tersimpan dijawab program yang bukan MySQL atau yang
 pemiliknya tidak bisa dipastikan, jadi panel tidak tahu apakah MySQL hidup.
-Setelah 30 detik peringatan Kritis dengan nama yang sama dibuka. Promote,
-terencana maupun darurat, ditolak sampai agent masuk ke MySQL, atau sampai
-panel membaca MySQL tidak menjawab atau agent offline. Langkahnya ada di
+Setelah 30 detik tanpa bisa masuk ke MySQL (pada master, lebih cepat bila
+**Batas diduga tumbang** diatur lebih kecil) peringatan Kritis dengan nama
+yang sama dibuka, juga bila port itu bergantian dijawab program lain dan
+tidak menjawab. Peringatan **Master diduga tumbang** yang sudah terbuka
+tidak ditutup oleh keadaan ini. Promote, terencana maupun darurat, ditolak
+sampai agent masuk ke MySQL, atau sampai panel membaca MySQL tidak menjawab
+atau agent offline; promote darurat lalu tetap ditolak agent replika selama
+alamat master itu masih dijawab. Langkahnya ada di
 "Port MySQL dijawab program lain".
 
 Halaman master dan replika juga menampilkan versi, uptime, koneksi, disk,
@@ -7029,8 +7034,9 @@ ini hidup atau mati."
 
 Peringatan yang tertutup karena keadaan ini: "port MySQL sekarang dijawab program yang tidak
 dikenali agent sebagai MySQL, jadi keadaan MySQL tidak diketahui". Peringatan **Agent tidak masuk ke
-MySQL** yang tertutup tanpa MySQL terbaca: "program di port MySQL itu sudah tidak menjawab; sekarang
-panel membaca MySQL tidak menjawab atau agent offline".
+MySQL** yang tertutup tanpa MySQL terbaca: "program di port MySQL itu sudah tidak menjawab; sekarang panel membaca MySQL tidak menjawab".
+
+Bila port itu bergantian dijawab program lain dan tidak menjawab, peringatannya tetap terbuka. Peringatan **Agent tidak masuk ke MySQL** lalu berbunyi: "Agent tidak bisa masuk ke MySQL: port MySQL yang tersimpan tidak menjawab, dan sebelumnya dijawab program yang tidak dikenali agent sebagai MySQL. MySQL server ini mungkin mati." Peringatan **Master diduga tumbang** yang sudah terbuka, selama port itu dijawab program lain: "Master diduga tumbang: agent tidak bisa masuk ke MySQL master ini. Port MySQL-nya sekarang dijawab program yang tidak dikenali agent sebagai MySQL, jadi panel tidak tahu apakah MySQL master ini hidup atau mati." Keterangan status Diduga tumbang: "Diduga tumbang (MySQL tidak menjawab): agent tidak bisa masuk ke MySQL `<lama>`; portnya sempat dijawab program lain, dan sekarang tidak menjawab".
 
 Halaman promote: "Promote belum bisa dijalankan: agent master `<master>` tidak masuk ke MySQL karena
 port MySQL yang tersimpan dijawab program yang bukan MySQL atau yang pemiliknya tidak bisa
@@ -7038,7 +7044,7 @@ dipastikan, jadi panel tidak tahu apakah MySQL master itu hidup. Di halaman serv
 bagian MySQL, pakai Hubungkan MySQL: kosongkan Host dan Port; bila itu gagal, isi keduanya dengan
 alamat dan port mysqld (bukan port 33060) di sudo ss -ltnp; lalu buka halaman promote lagi. Bila
 mysqld tidak ada di daftar itu karena MySQL master mati, hentikan program yang menjawab portnya;
-begitu panel membaca MySQL tidak menjawab, halaman promote menawarkan promote darurat."
+begitu panel membaca MySQL tidak menjawab, halaman promote menawarkan promote darurat. Bila program itu terus muncul lagi dan master ini tidak akan dipakai lagi, matikan server `<master>`: sesudah agent-nya offline, promote darurat ditawarkan."
 
 `sudo dbpanel agent unlock-master` yang masuk lewat soket: "Port MySQL yang tersimpan dijawab
 program yang bukan MySQL atau yang pemiliknya tidak bisa dipastikan, jadi perintah ini masuk ke
