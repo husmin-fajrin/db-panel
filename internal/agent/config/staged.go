@@ -93,7 +93,7 @@ func WriteStaged(dir string, files map[string][]byte, cfg Config) error {
 	if err := syncDir(sd); err != nil {
 		return fmt.Errorf("tulis %s: %w", FileName, err)
 	}
-	return moveStaged(dir, sd, all)
+	return moveStaged(dir, sd, all, false)
 }
 
 func stageFile(sd, name string, data []byte) error {
@@ -144,15 +144,16 @@ func writeSynced(path string, data []byte) error {
 }
 
 // moveStaged renames each of names (agent.yaml last in the list) from sd into
-// dir, fsyncs dir and removes sd. A name already gone from sd was moved by an
-// earlier, interrupted run.
-func moveStaged(dir, sd string, names []string) error {
+// dir, fsyncs dir and removes sd. resumed is a move an earlier, interrupted run
+// began: only then a name already gone from sd was moved by it; in a first
+// move a missing file is an error.
+func moveStaged(dir, sd string, names []string, resumed bool) error {
 	for _, n := range names {
 		if err := hook("rename:" + n); err != nil {
 			return err
 		}
 		if err := os.Rename(filepath.Join(sd, n), filepath.Join(dir, n)); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+			if resumed && errors.Is(err, os.ErrNotExist) {
 				continue
 			}
 			return fmt.Errorf("tulis %s: %w", n, err)
@@ -226,7 +227,7 @@ func SettleStaged(dir string) (settled bool, err error) {
 		i := sort.SearchStrings(names, FileName)
 		names = append(append(names[:i:i], names[i+1:]...), FileName)
 	}
-	if err := moveStaged(dir, sd, names); err != nil {
+	if err := moveStaged(dir, sd, names, true); err != nil {
 		return false, err
 	}
 	return true, nil
