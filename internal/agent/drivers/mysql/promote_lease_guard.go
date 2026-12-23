@@ -85,6 +85,35 @@ func claimWhy(l PromoteLock) string {
 	return fmt.Sprintf("kunci sewa tidak lagi dipegang pada %s", at)
 }
 
+// accountUnread stands for a claim holder's account that could not be read.
+const accountUnread = "tidak terbaca"
+
+// claimHolderText is a lock's ClaimHolder: the connection id of the claim's
+// holder and its account, the id alone when account is "".
+func claimHolderText(id uint64, account string) string {
+	s := strconv.FormatUint(id, 10)
+	if account != "" {
+		s += " " + account
+	}
+	return s
+}
+
+// ClaimWhyForms are claimWhy's texts for every cause, kind of holder and kind
+// of time. For the panel's test: the panel shows a claim's reason only in a
+// form it knows (its claimWhyRe), so a rewording here must reach it.
+func ClaimWhyForms() []string {
+	var out []string
+	for _, at := range []time.Time{{}, time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)} {
+		for _, cause := range []string{"", claimCauseLeaseLost, claimCauseRestart} {
+			out = append(out, claimWhy(PromoteLock{ClaimCause: cause, ClaimedAt: at}))
+		}
+		for _, holder := range []string{"", claimHolderText(41, ""), claimHolderText(41, accountUnread), claimHolderText(41, "dbpanel_repl@10.0.0.7")} {
+			out = append(out, claimWhy(PromoteLock{ClaimCause: claimCauseClaimed, ClaimHolder: holder, ClaimedAt: at}))
+		}
+	}
+	return out
+}
+
 // textClaimedAtUnknown stands where a text says when a lock was claimed and
 // its file does not say.
 const textClaimedAtUnknown = "waktu yang tidak tercatat"
@@ -310,10 +339,11 @@ func (d *Driver) leaseTick(ctx context.Context) error {
 		if !held {
 			return nil
 		}
-		cause, holder = claimCauseClaimed, strconv.FormatUint(id, 10)
-		if acct, err := holderAccount(tctx, db, id); err == nil {
-			holder += " " + acct
+		acct, err := holderAccount(tctx, db, id)
+		if err != nil {
+			acct = ""
 		}
+		cause, holder = claimCauseClaimed, claimHolderText(id, acct)
 	}
 	unlock, ok, err := d.pins.tryFlockLock()
 	if err != nil {

@@ -141,11 +141,11 @@ func (d *Driver) claimGate(ctx context.Context, db *sql.DB, l PromoteLock) error
 	if !held {
 		return nil
 	}
-	account := "tidak terbaca"
+	account := accountUnread
 	if a, aerr := holderAccount(ctx, db, id); aerr == nil {
 		account = a
 	}
-	d.markClaimedGate(l, claimCauseClaimed, strconv.FormatUint(id, 10)+" "+account)
+	d.markClaimedGate(l, claimCauseClaimed, claimHolderText(id, account))
 	// The file says Claimed (or could not be written, which the log tells): the
 	// lease goes now, so that this master never opens itself again.
 	if s := d.leaseFor(l.Nonce); s != nil {

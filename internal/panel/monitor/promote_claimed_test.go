@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -192,6 +193,21 @@ func TestClaimWhyShownOnlyInKnownForms(t *testing.T) {
 			if !strings.Contains(text, "(alasan tidak dikenal)") || strings.Contains(text, "rahasia") || strings.Contains(text, "sudo x") {
 				t.Errorf("reason %q is shown:\n%s", why, text)
 			}
+		}
+	}
+}
+
+// The panel shows every reason the agent of this source tree writes for a
+// claimed lock, word for word: a rewording on either side fails here, before
+// an operator reads "alasan tidak dikenal".
+func TestClaimWhyFormsOfTheAgentAreKnown(t *testing.T) {
+	forms := mysql.ClaimWhyForms()
+	if len(forms) != 14 {
+		t.Fatalf("%d forms, want 14: %q", len(forms), forms)
+	}
+	for _, why := range forms {
+		if got := shownClaimWhy(why); got != why {
+			t.Errorf("the agent writes %q, the panel shows %q", why, got)
 		}
 	}
 }
