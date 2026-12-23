@@ -204,7 +204,16 @@ func TestForcedUnlockThenPanelRestartKeepsOpenReal(t *testing.T) {
 		t.Errorf("warning = %q, want none", w)
 	}
 	r.db = rootDB(t, r.inst)
-	unlock2 := holdBackupLock(t, r)
+	// A root session holds it now: MySQL does not apply the stored
+	// BACKUP_ADMIN of this rig's account (host '') after a restart.
+	backup, err := r.db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backup.Close()
+	if _, err := backup.ExecContext(context.Background(), "LOCK INSTANCE FOR BACKUP"); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.d.GuardTick(context.Background(), time.Now().Add(mysql.LeftoverMarkerEvery+time.Second)); err != nil {
 		t.Logf("GuardTick: %v", err)
 	}
@@ -213,5 +222,4 @@ func TestForcedUnlockThenPanelRestartKeepsOpenReal(t *testing.T) {
 		t.Errorf("after the panel's restart and a guard round: flags %v %v persisted %v; want writable", ro, sro, stored)
 	}
 	wantNoteUUIDs(t, r.dir)
-	unlock2()
 }
