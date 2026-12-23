@@ -54,8 +54,12 @@ const textP400Fmt = "master ini tidak lagi memegang kunci sewa promote untuk kan
 // textP400Exit is P400's exit sentences, from "Untuk menuntaskan ...": P402's
 // held form ends with all of them, and its unreadable form with the last one
 // (textP400Cancel).
-const textP400Exit = `Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote itu; ini juga berlaku sesudah batas waktu kunci lewat, ` +
-	"selama kandidat menerimanya. Bila kandidat menolak, atau untuk membatalkan promote: " + textP400Cancel
+//
+// The agent does not know the job's state, and a job that was canceled or
+// superseded offers no "Ulangi dari tahap ini": the text names the job's page,
+// never the button, and the exit when that page offers nothing.
+const textP400Exit = "Untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana, juga sesudah batas waktu kunci lewat. " +
+	"Bila di sana tidak ada tindakan, bila kandidat menolak, atau untuk membatalkan promote: " + textP400Cancel
 
 // textP400Cancel is P400's cancelling sentence, from "jalankan di server ini ...".
 const textP400Cancel = "jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus Anda periksa sendiri dan bertanya dulu"

@@ -277,8 +277,9 @@ func unsourcedQuarantineText(cmd string) string {
 func lockRefusal(l PromoteLock) error {
 	head := fmt.Sprintf("server ini dikunci untuk promosi (kandidat %s, sampai %s); perintah mysql.setReadOnly{off} ditolak. ",
 		l.Candidate, l.Deadline.UTC().Format(time.RFC3339))
-	exit := `Buka pekerjaan promote ke kandidat itu di panel: tekan "Buka kunci promote" bila perintah promote belum ` +
-		`dikirim, atau "Ulangi dari tahap ini" bila sudah dikirim`
+	// The job may be canceled: only its page knows which action it offers.
+	exit := `Buka pekerjaan promote ke kandidat itu di panel dan pakai tindakan atau petunjuk yang tersedia di sana ` +
+		`("Buka kunci promote" bila tombol itu ada)`
 	if l.Candidate == CLILockCandidate {
 		exit = "Untuk membuka kunci jalankan di server ini: sudo dbpanel agent unlock-master"
 	}

@@ -92,7 +92,7 @@ const textBootChangedAfterLease = `MySQL master lama %s menyala ulang dengan kun
 // (this server has no channel) and no panel opening.
 const textBehindOnlyAfterLease = `server ini belum menerapkan semua transaksi master lama %s (kurang: %s); promote dibatalkan dan tidak ada yang diubah di server ini. ` + textExitAfterLease
 
-const textExitAfterLease = `Master lama sudah melepas kunci sewanya dan tetap terkunci; panel tidak bisa membuka kuncinya. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" bila kandidat menerimanya. Untuk membatalkan promote: jalankan di master lama sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu`
+const textExitAfterLease = `Master lama sudah melepas kunci sewanya dan tetap terkunci; panel tidak bisa membuka kuncinya. Untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana. Bila di sana tidak ada tindakan, bila kandidat menolak, atau untuk membatalkan promote: jalankan di master lama sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu`
 
 // P407: the used-key list is at its limit, checked before any claim while the
 // lease is still held. Argument: the list's file.

@@ -1351,7 +1351,7 @@ dipertahankan tetapi tidak lagi menyebut replika yang tidak terbaca, peringatan
 itu ditutup dengan alasan "laporan terbaru agent tidak menyebut replika yang
 tidak terbaca", dan pemberitahuan **Batas waktu kunci promote** (master tetap
 terkunci; jalan keluarnya "Buka kunci promote" bila perintah promote-nya belum dikirim ke
-kandidat, dan bila sudah dikirim "Ulangi dari tahap ini" di pekerjaannya,
+kandidat, dan bila sudah dikirim tindakan yang tersedia di pekerjaannya,
 lihat "Buka kunci promote") menggantikannya
 (pemberitahuan itu tertutup sendiri sesudah 24 jam, sedangkan master tetap
 terkunci selama kuncinya berdiri); laporan berikutnya yang menyebut replika yang tidak terbaca membuka
@@ -2940,7 +2940,9 @@ promote dijalankan.
   tidak ada yang diubah di server ini. Jangan buka kunci master lama itu
   dengan tangan karena penolakan ini. Bila master itu memang masih master,
   panel membuka kuncinya (atau tekan "Buka kunci promote" bila ditawarkan),
-  lalu "Ulangi dari tahap ini" memasang kunci baru". Bila halaman master itu
+  lalu jalankan promote itu lagi: dengan tindakan yang tersedia di halaman
+  pekerjaannya atau, bila di sana tidak ada, sebagai promote terencana baru
+  dari halaman masternya". Bila halaman master itu
   menunjukkan bahwa ia sudah dikarantina dan server lain sudah menjadi master,
   jangan buka master itu; transaksinya yang tertinggal bisa diambil lewat kotak
   "Master lama" di halaman servernya (lihat "Master lama"). Bila ia
@@ -2976,8 +2978,10 @@ promote dijalankan.
     itu kemungkinan sudah dikarantina. Promote terencana ke server ini
     dibatalkan. Jangan buka kunci master lama itu dengan tangan karena
     pembatalan ini. Bila master itu memang masih master, panel membuka
-    kuncinya (atau tekan "Buka kunci promote" bila ditawarkan), lalu "Ulangi
-    dari tahap ini" memasang kunci baru";
+    kuncinya (atau tekan "Buka kunci promote" bila ditawarkan), lalu jalankan
+    promote itu lagi: dengan tindakan yang tersedia di halaman pekerjaannya
+    atau, bila di sana tidak ada, sebagai promote terencana baru dari halaman
+    masternya";
   - daftar kunci terpakai rusak: "daftar kunci promote yang sudah dipakai
     server ini (<berkas>) tidak bisa dibaca (<sebab>); tanpa daftar itu agent
     tidak bisa memastikan kunci ini belum pernah dipakai. Promote dibatalkan.
@@ -6560,8 +6564,8 @@ promote terencana lagi"
 **Yang harus dilakukan**
 
 1. Bila teksnya "menyala ulang dengan kunci start karantina": **Ulangi dari tahap ini** tidak bisa menuntaskan promote, dan kunci master lama jangan dibuka dengan tangan karena pembatalan ini. Bila master lama itu dikarantina: bangun ulang dari halaman servernya, lalu jalankan promote terencana baru. Bila master itu memang masih master: jalankan di master lama `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
-2. Bila teksnya bukan itu, untuk menuntaskan promote: tekan **Ulangi dari tahap ini** di halaman pekerjaan promote, bila kandidat menerimanya.
-3. Bila teksnya bukan itu, untuk membatalkan promote: jalankan di master lama `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
+2. Bila teksnya bukan itu, untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana.
+3. Bila di sana tidak ada tindakan, bila kandidat menolak, atau untuk membatalkan promote: jalankan di master lama `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
 **Artinya.** Master lama sudah diklaim dan tetap terkunci; panel tidak bisa membuka kuncinya. Teks yang berbeda-beda di bawah ini (kekurangan transaksi, daftar kunci tidak terbaca, dan seterusnya) berakhir dengan jalan keluar yang sama.
 
@@ -6578,44 +6582,50 @@ lalu jalankan promote terencana baru. Bila master itu memang masih master: jalan
 sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan
 bertanya dulu" Teks pembacaan terakhir lain, yang semuanya berakhir dengan kalimat jalan keluar yang
 sama, yaitu "Master lama sudah melepas kunci sewanya dan tetap terkunci; panel tidak bisa membuka
-kuncinya. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" bila kandidat menerimanya. Untuk
-membatalkan promote: jalankan di master lama sudo dbpanel agent unlock-master; perintah itu menyebut
+kuncinya. Untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia
+di sana. Bila di sana tidak ada tindakan, bila kandidat menolak, atau untuk membatalkan promote:
+jalankan di master lama sudo dbpanel agent unlock-master; perintah itu menyebut
 server mana yang harus diperiksa dan bertanya dulu": "server ini belum menerapkan semua transaksi
 master lama `<master lama>` (kurang: `<transaksi yang kurang>`); promote dibatalkan dan tidak ada
 yang diubah di server ini. Master lama sudah melepas kunci sewanya dan tetap terkunci; panel tidak
-bisa membuka kuncinya. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" bila kandidat
-menerimanya. Untuk membatalkan promote: jalankan di master lama sudo dbpanel agent unlock-master;
+bisa membuka kuncinya. Untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan
+yang tersedia di sana. Bila di sana tidak ada tindakan, bila kandidat menolak, atau untuk
+membatalkan promote: jalankan di master lama sudo dbpanel agent unlock-master;
 perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu"; "tanda kunci promote di
 master lama `<master lama>` menyebut kunci yang sudah dipakai server ini untuk promote yang lebih
 dulu, yang sudah selesai atau dibatalkan; promote dibatalkan. Master lama sudah melepas kunci
-sewanya dan tetap terkunci; panel tidak bisa membuka kuncinya. Untuk menuntaskan promote: tekan
-"Ulangi dari tahap ini" bila kandidat menerimanya. Untuk membatalkan promote: jalankan di master
+sewanya dan tetap terkunci; panel tidak bisa membuka kuncinya. Untuk menuntaskan promote: buka
+pekerjaan promote itu dan pakai tindakan yang tersedia di sana. Bila di sana tidak ada tindakan,
+bila kandidat menolak, atau untuk membatalkan promote: jalankan di master
 lama sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan
 bertanya dulu"; "daftar kunci promote yang sudah dipakai server ini (`<berkas>`) tidak bisa dibaca
 (`<galat>`); tanpa daftar itu agent tidak bisa memastikan kunci ini belum pernah dipakai. Promote
 dibatalkan. Jangan hapus atau ganti berkas itu dengan salinan lama. Master lama sudah melepas kunci
-sewanya dan tetap terkunci; panel tidak bisa membuka kuncinya. Untuk menuntaskan promote: tekan
-"Ulangi dari tahap ini" bila kandidat menerimanya. Untuk membatalkan promote: jalankan di master
+sewanya dan tetap terkunci; panel tidak bisa membuka kuncinya. Untuk menuntaskan promote: buka
+pekerjaan promote itu dan pakai tindakan yang tersedia di sana. Bila di sana tidak ada tindakan,
+bila kandidat menolak, atau untuk membatalkan promote: jalankan di master
 lama sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan
 bertanya dulu"; "catatan promote server ini tidak bisa dipindahkan ke kunci promote yang baru
 (`<galat>`); catatan itu tetap memuat kunci lama, yang sudah dicatat terpakai, dan promote ditolak.
 Master lama sudah melepas kunci sewanya dan tetap terkunci; panel tidak bisa membuka kuncinya. Untuk
-menuntaskan promote: tekan "Ulangi dari tahap ini" bila kandidat menerimanya. Untuk membatalkan
-promote: jalankan di master lama sudo dbpanel agent unlock-master; perintah itu menyebut server mana
+menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana. Bila di
+sana tidak ada tindakan, bila kandidat menolak, atau untuk membatalkan promote: jalankan di master
+lama sudo dbpanel agent unlock-master; perintah itu menyebut server mana
 yang harus diperiksa dan bertanya dulu"; "catatan promote server ini berubah selagi dipindahkan ke
 kunci promote yang baru (dihapus atau diganti oleh yang lain), dan kunci lamanya sudah dicatat
 terpakai; tidak ada yang ditulis ke catatan itu dan promote ditolak. Master lama sudah melepas kunci
-sewanya dan tetap terkunci; panel tidak bisa membuka kuncinya. Untuk menuntaskan promote: tekan
-"Ulangi dari tahap ini" bila kandidat menerimanya. Untuk membatalkan promote: jalankan di master
+sewanya dan tetap terkunci; panel tidak bisa membuka kuncinya. Untuk menuntaskan promote: buka
+pekerjaan promote itu dan pakai tindakan yang tersedia di sana. Bila di sana tidak ada tindakan,
+bila kandidat menolak, atau untuk membatalkan promote: jalankan di master
 lama sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus diperiksa dan
 bertanya dulu"; "tanda kunci promote di master lama `<master lama>` menunjuk kunci untuk server ini,
 tetapi bukan kunci yang dipakai catatan promote server ini, dan catatan itu tidak dipindahkan ke
 kunci ini; promote tidak dilanjutkan. Master lama sudah melepas kunci sewanya dan tetap terkunci;
-panel tidak bisa membuka kuncinya. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" bila
-kandidat menerimanya. Untuk membatalkan promote: jalankan di master lama sudo dbpanel agent
-unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu". Tekan
-**Ulangi dari tahap ini** hanya bila kandidat menerimanya; teks yang menyebut kunci start karantina
-berkata sebaliknya, dan jalan keluarnya tertulis di dalamnya.
+panel tidak bisa membuka kuncinya. Untuk menuntaskan promote: buka pekerjaan promote itu dan pakai
+tindakan yang tersedia di sana. Bila di sana tidak ada tindakan, bila kandidat menolak, atau untuk
+membatalkan promote: jalankan di master lama sudo dbpanel agent
+unlock-master; perintah itu menyebut server mana yang harus diperiksa dan bertanya dulu". Teks
+yang menyebut kunci start karantina berkata sebaliknya, dan jalan keluarnya tertulis di dalamnya.
 
 Teks penolakan kandidat yang menyebut tanda kunci di master lama menamai tanda itu salah satu dari
 "kunci untuk server ini"; "kunci versi lama untuk server ini"; "kunci untuk server lain
@@ -6628,8 +6638,8 @@ Teks penolakan kandidat yang menyebut tanda kunci di master lama menamai tanda i
 **Master lama tetap terkunci karena kandidat mungkin sudah membuka tulis.** Master itu aman (tidak
 bisa ditulis). Agent membukanya sendiri hanya selama ia masih memegang kunci sewa promote; sesudah
 kunci itu terlepas (diklaim, sesi sewa terputus, atau agent atau MySQL menyala ulang) panel tidak
-bisa membuka kunci itu lagi. Ada dua jalan: menuntaskan promote dengan **Ulangi dari tahap ini** di
-halaman pekerjaan promote (bila kandidat menerimanya), atau membatalkannya dengan
+bisa membuka kunci itu lagi. Ada dua jalan: menuntaskan promote dengan tindakan yang tersedia di
+halaman pekerjaan promote (pekerjaan yang dibatalkan tidak menawarkannya), atau membatalkannya dengan
 `sudo dbpanel agent unlock-master` di master lama, yang menyebut server mana yang harus Anda periksa
 sendiri dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu.
 
@@ -6637,8 +6647,8 @@ sendiri dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemer
 
 **Yang harus dilakukan**
 
-1. Untuk menuntaskan promote: tekan **Ulangi dari tahap ini** di halaman pekerjaan promote itu (juga sesudah batas waktu kunci lewat, selama kandidat menerimanya).
-2. Bila kandidat menolak, atau untuk membatalkan promote: jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
+1. Untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana, juga sesudah batas waktu kunci lewat.
+2. Bila di sana tidak ada tindakan, bila kandidat menolak, atau untuk membatalkan promote: jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
 **Artinya.** Kunci sewa promote sudah terlepas, jadi kandidat mungkin sudah membuka tulis. Master tetap terkunci (tidak bisa ditulis) dan tidak lagi membuka dirinya sendiri.
 
@@ -6648,8 +6658,8 @@ sendiri dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemer
 Tertulis di log agent, status, dan halaman server: "master ini tidak lagi memegang kunci sewa
 promote untuk kandidat dengan server_uuid `<server_uuid kandidat>` (`<sebab>`), jadi kandidat itu
 mungkin sudah membuka tulis. Master ini tetap terkunci (tidak bisa ditulis) dan tidak lagi membuka
-dirinya sendiri. Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di halaman pekerjaan
-promote itu; ini juga berlaku sesudah batas waktu kunci lewat, selama kandidat menerimanya. Bila
+dirinya sendiri. Untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang
+tersedia di sana, juga sesudah batas waktu kunci lewat. Bila di sana tidak ada tindakan, bila
 kandidat menolak, atau untuk membatalkan promote: jalankan di server ini sudo dbpanel agent
 unlock-master; perintah itu menyebut server mana yang harus Anda periksa sendiri dan bertanya dulu"
 Sebab di dalam kurung salah satu dari "diklaim sambungan `<id sambungan>` pada `<waktu>`"; "sesi
@@ -6681,8 +6691,8 @@ Dikenali dari "kandidat promote sedang membuka tulis, atau sambungan lain memaka
 
 **Yang harus dilakukan**
 
-1. Bentuk pertama, untuk menuntaskan promote: tekan **Ulangi dari tahap ini** di halaman pekerjaan promote itu.
-2. Bentuk pertama, bila kandidat menolak, atau untuk membatalkan promote: jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
+1. Bentuk pertama, untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana.
+2. Bentuk pertama, bila di sana tidak ada tindakan, bila kandidat menolak, atau untuk membatalkan promote: jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 3. Bentuk kedua, bila ini berulang: jalankan di server ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
 **Artinya.** Bentuk pertama: kandidat promote sedang membuka tulis, atau sambungan lain memakai nama itu; master melepas kunci sewanya, tetap terkunci, dan tidak membuka dirinya sendiri lagi. Bentuk kedua: tanda klaim tidak bisa dibaca; master tetap terkunci dan tidak dibuka kali ini.
@@ -6693,10 +6703,10 @@ Dikenali dari "kandidat promote sedang membuka tulis, atau sambungan lain memaka
 Tertulis: "tanda klaim promote di MySQL server ini dipegang sambungan id `<id sambungan>`
 (`<akun>`): kandidat promote sedang membuka tulis, atau sambungan lain memakai nama itu. Master ini
 melepas kunci sewanya, tetap terkunci, dan tidak membuka dirinya sendiri lagi. Untuk menuntaskan
-promote: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote itu; ini juga berlaku sesudah
-batas waktu kunci lewat, selama kandidat menerimanya. Bila kandidat menolak, atau untuk membatalkan
-promote: jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana
-yang harus Anda periksa sendiri dan bertanya dulu" Bentuk lain, bila tanda klaim tidak bisa dibaca:
+promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana, juga sesudah batas
+waktu kunci lewat. Bila di sana tidak ada tindakan, bila kandidat menolak, atau untuk membatalkan
+promote: jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server
+mana yang harus Anda periksa sendiri dan bertanya dulu" Bentuk lain, bila tanda klaim tidak bisa dibaca:
 "tanda klaim promote di MySQL server ini tidak bisa dibaca (`<sebab>`); master ini tetap terkunci
 dan tidak dibuka kali ini. Bila ini berulang: jalankan di server ini sudo dbpanel agent
 unlock-master; perintah itu menyebut server mana yang harus Anda periksa sendiri dan bertanya dulu"

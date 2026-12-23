@@ -973,8 +973,8 @@ func TestMasterRefusesUnlockWhileLocked(t *testing.T) {
 	}
 	wantRefusalText(t, "setReadOnly off under a candidate's lock", r.dispatch("mysql.setReadOnly", off),
 		"server ini dikunci untuk promosi (kandidat srv-2, sampai "+deadline.Format(time.RFC3339)+"); perintah "+
-			`mysql.setReadOnly{off} ditolak. Buka pekerjaan promote ke kandidat itu di panel: tekan "Buka kunci promote" `+
-			`bila perintah promote belum dikirim, atau "Ulangi dari tahap ini" bila sudah dikirim`)
+			`mysql.setReadOnly{off} ditolak. Buka pekerjaan promote ke kandidat itu di panel dan pakai tindakan atau petunjuk `+
+			`yang tersedia di sana ("Buka kunci promote" bila tombol itu ada)`)
 	if err := p.Allow("mysql.setReadOnly", off); !errors.Is(err, mysql.ErrRolePinned) {
 		t.Errorf("Allow(setReadOnly off) while locked = %v, want ErrRolePinned", err)
 	}

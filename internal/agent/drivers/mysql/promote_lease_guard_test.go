@@ -744,8 +744,8 @@ func TestStatusPromoteLockClaimed(t *testing.T) {
 	l, _ := r.lock()
 	want := "master ini tidak lagi memegang kunci sewa promote untuk kandidat dengan server_uuid " + lgUUID + " (agent menyala ulang pada " + at +
 		"), jadi kandidat itu mungkin sudah membuka tulis. Master ini tetap terkunci (tidak bisa ditulis) dan tidak lagi membuka dirinya sendiri. " +
-		`Untuk menuntaskan promote: tekan "Ulangi dari tahap ini" di halaman pekerjaan promote itu; ini juga berlaku sesudah batas waktu kunci lewat, ` +
-		"selama kandidat menerimanya. Bila kandidat menolak, atau untuk membatalkan promote: jalankan di server ini sudo dbpanel agent unlock-master; " +
+		`Untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana, juga sesudah batas waktu kunci lewat. ` +
+		"Bila di sana tidak ada tindakan, bila kandidat menolak, atau untuk membatalkan promote: jalankan di server ini sudo dbpanel agent unlock-master; " +
 		"perintah itu menyebut server mana yang harus Anda periksa sendiri dan bertanya dulu"
 	if got := mysql.TextP400(lgUUID, mysql.ClaimWhy(l)); got != want {
 		t.Errorf("P400 =\n%s\nwant\n%s", got, want)
