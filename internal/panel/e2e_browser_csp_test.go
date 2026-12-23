@@ -394,8 +394,7 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 	// of a, b and c (Lepas database); replika-b stopped, unlocked
 	// (Start replika, Kunci kembali) and with a repair token out (Buat
 	// token baru); the master with read_only stored (Perbaiki pengaturan
-	// tersimpan); replika-a's link recorded unverified, as a panel before
-	// TLS verification left it (Wajibkan pemeriksaan sertifikat TLS).
+	// tersimpan).
 	execSQL(t, m.db, "CREATE DATABASE b", "CREATE TABLE b.t (id INT PRIMARY KEY)",
 		"CREATE DATABASE c", "CREATE TABLE c.t (id INT PRIMARY KEY)")
 	// Segarkan: the master's inventory lists them.
@@ -419,9 +418,6 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 	}
 	execSQL(t, rb.db, "SET GLOBAL super_read_only = OFF")
 	execSQL(t, m.db, "SET PERSIST_ONLY read_only = ON")
-	if err := p.Store.SetReplicaTLSVerified(ra.srv(), false); err != nil {
-		t.Fatal(err)
-	}
 	waitForWithin(t, e2eWait, rb.name+" shown unlocked and the master's stored read_only", func() bool {
 		vb, okb := p.Monitor.View(rb.srv())
 		vm, okm := p.Monitor.View(m.srv())
@@ -441,6 +437,30 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 	round1 = append(round1, entry("GET /replicas/{id}/databases", "/replicas/"+id(cad.srv())+"/databases"))
 	round1 = append(round1, jobPages(allJobs()...)...)
 	c.send("servers", map[string]any{"tour": round1})
+
+	// Round "unverified": replika-a's link without certificate
+	// verification, as a panel before TLS verification left it (Wajibkan
+	// pemeriksaan sertifikat TLS). A round of its own: while it lasts the
+	// gate refuses what the other rounds open (Resync ulang, Tambah
+	// database).
+	// The link itself, not only the panel's record of it: the record follows
+	// every live report (tls_verified), so a forced one is soon undone.
+	setVerify := func(on int) {
+		execSQL(t, ra.db, "STOP REPLICA",
+			fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_SSL_VERIFY_SERVER_CERT = %d", on), "START REPLICA")
+	}
+	verified := func() bool {
+		rep, err := p.Store.GetReplicaByServer(ra.srv())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep.TLSVerified
+	}
+	setVerify(0)
+	waitForWithin(t, e2eWait, ra.name+" unverified", func() bool { return !verified() })
+	c.send("unverified", map[string]any{"tour": []tourEntry{entry("GET /masters/{id}", "/masters/"+id(m.srv()))}})
+	setVerify(1)
+	waitForWithin(t, e2eWait, ra.name+" verified again", verified)
 
 	// Round "master locked" (Buka kunci master).
 	execSQL(t, m.db, "SET GLOBAL read_only = ON")
@@ -465,9 +485,6 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 	}
 	if loc := ui.postRedirect(rbPath+"/start", nil); loc != rbPath+"?pesan=dijalankan" {
 		t.Fatalf("start of %s redirected to %q", rb.name, loc)
-	}
-	if err := p.Store.SetReplicaTLSVerified(ra.srv(), true); err != nil {
-		t.Fatal(err)
 	}
 	cadPath := "/replicas/" + id(cad.srv())
 	if status, body := ui.post(cadPath+"/detach", url.Values{"confirm_name": {cad.name}, "mode": {"stop"},
