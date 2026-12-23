@@ -1,7 +1,9 @@
 package web_test
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -25,6 +27,21 @@ func TestBackgroundFetchesDoNotExtendTheSession(t *testing.T) {
 			}
 		})
 	}
+	// Nor does a reconnect of the event stream (S2-7).
+	t.Run("/events", func(t *testing.T) {
+		e, _, clock := windowEnv(t)
+		c := e.cookie()
+		clock.Add(50 * time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		req := httptest.NewRequest("GET", "/events", nil).WithContext(ctx)
+		req.AddCookie(c)
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		wantCode(t, rec, http.StatusOK)
+		clock.Add(20 * time.Minute)
+		wantCode(t, e.do("GET", "/", nil, c), http.StatusSeeOther)
+	})
 	// A navigation does extend it.
 	e, _, clock := windowEnv(t)
 	c := e.cookie()

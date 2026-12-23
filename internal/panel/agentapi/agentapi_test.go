@@ -486,6 +486,41 @@ func TestWSRejectsStaleCert(t *testing.T) {
 	}
 }
 
+// An agent whose certificate is replaced between the check of its serial and
+// its attaching does not stay connected (S2-8).
+func TestWSRechecksSerialAfterAttach(t *testing.T) {
+	var st *store.Store
+	var id int64
+	var replaced atomic.Bool
+	e := newEnv(t, func(d *agentapi.Deps) {
+		st = d.Store
+		d.OnAuthenticated = func(string) {
+			if replaced.CompareAndSwap(false, true) {
+				if err := st.MarkPaired(id, "00000000000000000000000000000abc", "192.0.2.9"); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	})
+	var token string
+	id, token = e.newToken(t, 0)
+	cfg := e.pair(t, token, t.TempDir())
+	startAgent(t, cfg, stubRegistry())
+	for deadline := time.Now().Add(wait); !replaced.Load(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the agent never reached the listener")
+		}
+	}
+	for deadline := time.Now().Add(wait); !strings.Contains(e.logs.String(), "replaced while it connected"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the agent with the replaced certificate stayed connected")
+		}
+	}
+	if e.hub.IsOnline(id) {
+		t.Error("the replaced agent is still online")
+	}
+}
+
 func TestAgentReconnects(t *testing.T) {
 	e := newEnv(t)
 	_, token := e.newToken(t, 0)

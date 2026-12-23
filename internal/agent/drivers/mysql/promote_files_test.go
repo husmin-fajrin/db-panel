@@ -945,3 +945,16 @@ func TestUsedNoncesNeverPruned(t *testing.T) {
 		t.Errorf("entries moved or lost: first %s, last old %s, new %s", got[0], got[n-1], got[n])
 	}
 }
+
+// A host with a direction mark or another format character is not recorded:
+// it would be shown to root as another host than it is.
+func TestReplicasSeenRefusesFormatCharacters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "replicas-seen")
+	now := time.Date(2026, 11, 6, 10, 0, 0, 0, time.UTC)
+	if err := mysql.RecordReplicasSeen(path, []string{"10.0.0.2", "db\u202e1.example", "db\u200b1.example"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "10.0.0.2 2026-11-06T10:00:00Z\n" {
+		t.Errorf("replicas-seen = %q, %v; want the plain host only", b, err)
+	}
+}

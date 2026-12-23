@@ -337,7 +337,8 @@ func newRouter(d Deps) (http.Handler, []string) {
 	handle("GET /sertifikat/dbpanel-panel.crt", http.HandlerFunc(a.certDownload))
 	handle("GET /audit", authed(a.auditLog))
 	handle("GET /panduan", authed(a.guidePage))
-	handle("GET /events", login(d.Events.forSessions(d.Sessions, a.writeTimeout())))
+	// Quiet: a page left open reconnects by itself (S2-7).
+	handle("GET /events", loginQuiet(d.Events.forSessions(d.Sessions, a.writeTimeout())))
 	return SecurityHeaders(mux), patterns
 }
 

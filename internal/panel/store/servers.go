@@ -177,6 +177,15 @@ func (s *Store) MarkUnpaired(id int64, address string) error {
 	return nil
 }
 
+// ResetLocalAgent is MarkUnpaired of the panel host's own server for the
+// command "panel reset-local-agent", with its audit row in the same
+// transaction.
+func (s *Store) ResetLocalAgent(id int64, address string, now time.Time) error {
+	return s.updateAudited(AuditEntry{TS: now, Username: AuditUserCLI, Action: "local_agent_reset_cli",
+		TargetKind: "server", TargetID: id, DetailJSON: "{}", Outcome: "ok"},
+		`UPDATE servers SET paired = 0, cert_serial = '', address = ? WHERE id = ?`, address, id)
+}
+
 // MarkPaired records a completed pairing and deletes the server's unused
 // pairing tokens, so none of them can later pair over this certificate.
 func (s *Store) MarkPaired(id int64, certSerial string, address string) error {

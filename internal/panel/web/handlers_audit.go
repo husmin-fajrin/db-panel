@@ -77,6 +77,8 @@ var auditActionLabels = map[string]string{
 	"confirm_failed":         "Konfirmasi kata sandi gagal",
 	"confirm_rejected":       "Konfirmasi ditolak",
 	"agent_pair":             "Pemasangan agent",
+	"password_reset_cli":     "Kata sandi panel diganti lewat perintah di server",
+	"local_agent_reset_cli":  "Agent server lokal dilepas lewat perintah di server",
 	"server_create":          "Tambah server",
 	"server_token":           "Perintah pemasangan dibuat",
 	"server_delete":          "Hapus server",

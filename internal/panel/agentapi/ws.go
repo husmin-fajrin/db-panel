@@ -53,6 +53,15 @@ func WSHandler(d Deps) http.Handler {
 			log.Warn("agent connection replaced an existing one (cloned server or stale connection?)",
 				"server_id", serverID, "remote", r.RemoteAddr)
 		}
+		// The certificate may have been replaced (or the server deleted) since
+		// the check above, before this connection could be ended with it.
+		if srv, err := d.Store.GetServer(serverID); err != nil || !srv.Paired || srv.CertSerial != serial {
+			log.Warn("agent disconnected: its certificate replaced while it connected, or not readable",
+				"server_id", serverID, "cert_serial", serial, "remote", r.RemoteAddr, "err", err)
+			d.Hub.Detach(serverID, conn)
+			conn.Close()
+			return
+		}
 		if d.OnAttach != nil {
 			d.OnAttach(serverID, conn)
 		}

@@ -767,7 +767,7 @@ func auditActionsInCode(t *testing.T) map[string]bool {
 	}
 	for _, want := range []string{"login", "logout", "login_failed", "promote", "cutover_confirmed", "salvage_download",
 		"salvage_delete", "leftover_check", "salvage", "replica_repoint", "agent_pair", "replica_stop", "job_approve",
-		"add_databases", "settings_update", "confirm_rejected", "inventory_auto"} {
+		"add_databases", "settings_update", "confirm_rejected", "inventory_auto", "password_reset_cli", "local_agent_reset_cli"} {
 		if !actions[want] {
 			t.Errorf("the source scan did not find the action %q: the patterns are stale", want)
 		}

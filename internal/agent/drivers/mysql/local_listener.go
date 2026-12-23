@@ -92,6 +92,31 @@ func checkListener(l Layout, c net.Conn) error {
 	return &listenerError{fmt.Sprintf(textForeignListener, addr, accountName(uid))}
 }
 
+// SocketOwner is the account that listens on l's unix socket, and whether it
+// is one checkListener trusts on a port: root or MySQL's.
+func SocketOwner(l Layout) (account string, trusted bool, err error) {
+	c, err := net.DialTimeout("unix", l.Socket, 5*time.Second)
+	if err != nil {
+		return "", false, err
+	}
+	defer c.Close()
+	raw, err := c.(*net.UnixConn).SyscallConn()
+	if err != nil {
+		return "", false, err
+	}
+	var cred *syscall.Ucred
+	var cerr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, cerr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+	}); err != nil {
+		return "", false, err
+	}
+	if cerr != nil {
+		return "", false, cerr
+	}
+	return accountName(cred.Uid), cred.Uid == 0 || slices.Contains(mysqlUIDs(l), cred.Uid), nil
+}
+
 // accountName is uid's account name, "uid N" when it has none.
 func accountName(uid uint32) string {
 	id := strconv.FormatUint(uint64(uid), 10)

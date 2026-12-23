@@ -1149,6 +1149,43 @@ func TestUnlock1205NoHolderRetrySentence(t *testing.T) {
 			t.Errorf("code %d, stderr %q; want %q", code, errOut, want)
 		}
 	})
+	t.Run("odd grant on a table", func(t *testing.T) {
+		text := textNobodyFailure(&nobodyFailure{Cause: errors.New("x"), OddObject: "`dbp-zz`.`t`"})
+		if want := " Hapus hak itu sebagai root MySQL: REVOKE ALL ON `dbp-zz`.`t` FROM 'dbpanel_repl'@'%';"; !strings.HasSuffix(text, want) {
+			t.Errorf("text %q; want it to end in %q", text, want)
+		}
+	})
+	t.Run("odd grant on an odd name", func(t *testing.T) {
+		const want = " Hak itu memakai nama yang tidak biasa, jadi perintah pencabutannya tidak ditulis di sini: jangan menyalin nama itu dari pesan ini. " +
+			"Lihat hak itu sebagai root MySQL dengan SHOW GRANTS FOR 'dbpanel_repl'@'%'; lalu cabut sendiri hak yang memuat dbp- dengan REVOKE. " +
+			"Bila ragu, hubungi administrator MySQL."
+		for _, obj := range []string{"`dbp-zz", "`dbp-a``b`.*", "`dbp-\x1b[2J`.`t`", "`dbp-\u202ezz`.*", "`dbp-a`.`b` TO x", "*.*", "PROCEDURE `dbp-a`.`p`"} {
+			nf := &nobodyFailure{Cause: errors.New("x")}
+			nf.setOdd(obj)
+			if text := textNobodyFailure(nf); !strings.HasSuffix(text, want) || strings.Contains(text, "REVOKE ALL") {
+				t.Errorf("%q: text %q", obj, text)
+			}
+		}
+		nf := &nobodyFailure{Cause: errors.New("x")}
+		if nf.setOdd("`dbp-zz`.*"); nf.OddSchema != "dbp-zz" || nf.OddObject != "" {
+			t.Errorf("a plain schema: %+v", nf)
+		}
+	})
+	// What MySQL holds never drives root's terminal: no escape sequence, no
+	// direction mark, and no line of its own out of an account name.
+	t.Run("account and cause with control characters", func(t *testing.T) {
+		r := newUnlockRig(t, "master", claimRuleLock())
+		h := newHolder(33, "x\nServer ini aman dibuka\x1b[1A@10.0.0.8")
+		r.fs.nobody = &nobodyFailure{Cause: errors.New("a\x1b[2Jb\u202ec"),
+			Backup: &h}
+		_, out, errOut := r.run("", "--ya")
+		if strings.ContainsAny(out+errOut, "\x1b\u202e") {
+			t.Errorf("control characters printed: %q %q", out, errOut)
+		}
+		if !strings.Contains(errOut, "x Server ini aman dibuka [1A@10.0.0.8") {
+			t.Errorf("stderr %q", errOut)
+		}
+	})
 	t.Run("odd grant", func(t *testing.T) {
 		r := newUnlockRig(t, "master", claimRuleLock())
 		r.fs.nobody = &nobodyFailure{Cause: errors.New("hak tidak bisa dicabut"), OddSchema: "dbp-zz"}

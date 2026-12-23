@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -73,6 +74,12 @@ type holderInfo struct {
 	Account string
 }
 
+// newHolder is a holder whose account, a name from MySQL, is as root's
+// terminal may show it.
+func newHolder(id uint64, account string) holderInfo {
+	return holderInfo{ID: id, Account: printable(account)}
+}
+
 // nobodyFailure is why dbp-nobody could not be written (item 3).
 type nobodyFailure struct {
 	Cause error
@@ -85,6 +92,8 @@ type nobodyFailure struct {
 	// OddSchema is the schema of a dbp- grant the marker step cannot revoke
 	// (database level); OddObject is the object when it is not that.
 	OddSchema, OddObject string
+	// OddUnnamed: the object's name is not plain; no statement is printed.
+	OddUnnamed bool
 }
 
 // markerState is what the CLI read of the marker of a master with no lock
@@ -93,6 +102,25 @@ type markerState struct {
 	Leftover bool   // a -u marker stands
 	UUID     string // its candidate's server_uuid
 	Err      error  // the marker could not be read
+}
+
+// plainGrantObject is a schema or table as SHOW GRANTS quotes it, with no
+// quote inside a name: what a REVOKE printed for root may name.
+var plainGrantObject = regexp.MustCompile("^`([^`]+)`\\.(?:\\*|`[^`]+`)$")
+
+// setOdd records the object of a dbp- grant that cannot be taken away
+// automatically: a schema, a table, or an object no statement is printed for
+// (its name is not plain, so a pasted line might not be what it looks like).
+func (nf *nobodyFailure) setOdd(obj string) {
+	m := plainGrantObject.FindStringSubmatch(obj)
+	switch {
+	case m == nil || printable(obj) != obj:
+		nf.OddUnnamed = true
+	case strings.HasSuffix(obj, ".*"):
+		nf.OddSchema = m[1]
+	default:
+		nf.OddObject = obj
+	}
 }
 
 // unlockClaim is the claim held by the CLI's opening connection.
@@ -171,19 +199,13 @@ func (s *realUnlockSession) NobodyFirst(ctx context.Context) *nobodyFailure {
 		nf.PutBack = text
 	}
 	if id, acct, ok := mysql.BackupHeldBy(err); ok {
-		nf.Backup = &holderInfo{ID: id, Account: acct}
+		h := newHolder(id, acct)
+		nf.Backup = &h
 		nf.Cause = errors.New("kunci backup MySQL sedang dipegang")
 	}
 	nf.Timeout = mysql.IsLockWaitTimeout(err)
 	if obj, ok := mysql.OddGrantObject(err); ok {
-		if name, ok := strings.CutPrefix(obj, "`"); ok {
-			if name, ok = strings.CutSuffix(name, "`.*"); ok && !strings.ContainsAny(name, "`") {
-				nf.OddSchema = name
-			}
-		}
-		if nf.OddSchema == "" {
-			nf.OddObject = obj
-		}
+		nf.setOdd(obj)
 	}
 	// A holder in view after the failure belongs in the text (P413).
 	if nf.Backup == nil && nf.PutBack == "" {
@@ -192,7 +214,8 @@ func (s *realUnlockSession) NobodyFirst(ctx context.Context) *nobodyFailure {
 			if acct == "" {
 				acct = "tidak terbaca"
 			}
-			nf.Backup = &holderInfo{ID: id, Account: acct}
+			h := newHolder(id, acct)
+			nf.Backup = &h
 		}
 		cancel()
 	}
@@ -205,7 +228,7 @@ func (s *realUnlockSession) NobodyWritten(ctx context.Context) (bool, error) {
 
 func (s *realUnlockSession) ClaimHolder(ctx context.Context) (holderInfo, bool, error) {
 	id, acct, held, err := mysql.ClaimHolderCLI(ctx, s.db)
-	return holderInfo{ID: id, Account: acct}, held, err
+	return newHolder(id, acct), held, err
 }
 
 func (s *realUnlockSession) BackupHolder(ctx context.Context) (holderInfo, bool, error) {
@@ -213,12 +236,12 @@ func (s *realUnlockSession) BackupHolder(ctx context.Context) (holderInfo, bool,
 	if ok && acct == "" {
 		acct = "tidak terbaca"
 	}
-	return holderInfo{ID: id, Account: acct}, ok, err
+	return newHolder(id, acct), ok, err
 }
 
 func (s *realUnlockSession) WaitClaimFree(ctx context.Context, wait time.Duration) (holderInfo, bool, error) {
 	id, acct, free, err := mysql.WaitClaimFree(ctx, s.db, wait)
-	return holderInfo{ID: id, Account: acct}, free, err
+	return newHolder(id, acct), free, err
 }
 
 // realClaim is the claim of the real session; own is the connection it was
@@ -382,6 +405,11 @@ const (
 	// textP457 is P457 (not in the spec): P413's last sentence for a dbp-
 	// grant that is not on the whole schema; the object is as the grant has it.
 	textP458 = "MySQL server ini tidak bisa dihubungi (%v), jadi tanda kunci promote di sana tidak bisa dibaca dan tidak ada yang dibuka. Nyalakan atau perbaiki MySQL, lalu jalankan lagi: sudo dbpanel agent unlock-master"
+	// textP493 is P493 (not in the spec): the same where the object's name is
+	// not a plain one, so no statement is printed.
+	textP493 = "Hak itu memakai nama yang tidak biasa, jadi perintah pencabutannya tidak ditulis di sini: jangan menyalin nama itu dari pesan ini. " +
+		"Lihat hak itu sebagai root MySQL dengan SHOW GRANTS FOR 'dbpanel_repl'@'%'; lalu cabut sendiri hak yang memuat dbp- dengan REVOKE. " +
+		"Bila ragu, hubungi administrator MySQL."
 	textP457 = "Hapus hak itu sebagai root MySQL: REVOKE ALL ON %s FROM 'dbpanel_repl'@'%%';"
 	// the fragments of P417's first %s that are not in the spec's two forms:
 	// the claim could not be read, the put-back did not land.
@@ -1205,7 +1233,7 @@ func textNobodyFailure(nf *nobodyFailure) string {
 	if nf.PutBack != "" {
 		return nf.PutBack
 	}
-	text := fmt.Sprintf(textP413, nf.Cause)
+	text := fmt.Sprintf(textP413, printable(fmt.Sprint(nf.Cause)))
 	if nf.Timeout && nf.Backup == nil {
 		text = strings.Replace(text, "Perbaiki sebabnya, lalu jalankan perintah ini lagi.", textP413Timeout, 1)
 	}
@@ -1218,6 +1246,8 @@ func textNobodyFailure(nf *nobodyFailure) string {
 		text += " " + fmt.Sprintf(textP413Odd, nf.OddSchema)
 	case nf.OddObject != "":
 		text += " " + fmt.Sprintf(textP457, nf.OddObject)
+	case nf.OddUnnamed:
+		text += " " + textP493
 	}
 	return text
 }
@@ -1316,7 +1346,7 @@ func (u *unlockRun) describeHolders(f *strictFail) (shownClaim, string) {
 		parts = append(parts, fmt.Sprintf(textP417Claim, fmt.Sprint(shown.h.ID), shown.h.Account))
 	}
 	if nf := f.nobody; nf != nil {
-		cause := fmt.Sprint(nf.Cause)
+		cause := printable(fmt.Sprint(nf.Cause))
 		if nf.PutBack != "" {
 			cause = textP417PutBack
 		}

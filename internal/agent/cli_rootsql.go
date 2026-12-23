@@ -33,6 +33,14 @@ import (
 
 // Texts of the root session (spec 5.8 C5, C5b) and of its failures.
 const (
+	// P494 (not in the spec): the socket, the account that answers it.
+	textSocketOwnerForeign = "Perhatian: soket MySQL %s dijawab program milik akun sistem %s, bukan akun MySQL. " +
+		"Program itu akan menerima kata sandi yang Anda ketik di bawah ini. Bila Anda tidak mengenal akun itu, tekan Ctrl+C dan " +
+		"lihat program itu dengan sudo ss -xlp."
+	// P495 (not in the spec): the socket, why the account cannot be read.
+	textSocketOwnerUnknown = "Perhatian: pemilik program yang menjawab soket MySQL %s tidak bisa dipastikan (%v). " +
+		"Program itu akan menerima kata sandi yang Anda ketik di bawah ini. Bila ragu, tekan Ctrl+C dan " +
+		"lihat program itu dengan sudo ss -xlp."
 	textRootPassword  = "Kata sandi root MySQL: "
 	textUserPassword  = "Kata sandi akun MySQL %s: "
 	textSocketFailed  = "MySQL di server ini tidak bisa dihubungi lewat socket %s (%v); tidak ada yang diubah."
@@ -210,6 +218,9 @@ func openRootSession(ctx context.Context, dir, user string, in *promptReader, st
 	s := &rootSession{User: user, socket: socket, mysqldPath: layout.MysqldPath, out: stdout}
 	err = s.open(ctx, "")
 	if mysql.LoginRefused(err) {
+		if w := socketOwnerWarning(layout); w != "" {
+			fmt.Fprintln(stdout, printable(w))
+		}
 		fmt.Fprint(stdout, prompt)
 		pw, rerr := in.secret()
 		fmt.Fprintln(stdout)
@@ -684,6 +695,41 @@ func printable(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// terminalWriter passes on what is written to it with every control and
+// format character except a newline replaced by a space, so that text from
+// MySQL inside a line cannot drive root's terminal. Each Write is a whole
+// text (fmt.Fprint*), so no character is split between two.
+type terminalWriter struct{ w io.Writer }
+
+func (t terminalWriter) Write(p []byte) (int, error) {
+	clean := strings.Map(func(r rune) rune {
+		if r != '\n' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
+			return ' '
+		}
+		return r
+	}, string(p))
+	if _, err := io.WriteString(t.w, clean); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// socketOwnerWarning is P494 or P495, what root reads before typing a MySQL
+// password, when the program that answers l's socket is not MySQL's (the
+// password goes over the socket in clear) or its account cannot be read; ""
+// when it is MySQL's or root's. It warns and refuses nothing: an odd install
+// must not lose the commands that need the password.
+func socketOwnerWarning(l mysql.Layout) string {
+	account, trusted, err := mysql.SocketOwner(l)
+	switch {
+	case err != nil:
+		return fmt.Sprintf(textSocketOwnerUnknown, l.Socket, err)
+	case !trusted:
+		return fmt.Sprintf(textSocketOwnerForeign, l.Socket, account)
+	}
+	return ""
 }
 
 // quoteIdent quotes a MySQL identifier: in backticks, a backtick doubled.

@@ -9,6 +9,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 	"github.com/husmin-fajrin/db-panel/internal/version"
 )
@@ -123,11 +124,11 @@ func (a *Agent) serve(ctx context.Context, ws *websocket.Conn) error {
 			// time and no goroutine; send's writeTimeout bounds the wait.
 			resp := busyResponse(req)
 			if err := s.send(proto.Envelope{Kind: proto.KindResponse, Response: &resp}); err != nil {
-				a.logger.Warn("cannot send busy answer", "cmd", req.Cmd, "id", req.ID, "err", err)
+				a.logger.Warn("cannot send busy answer", "cmd", commands.Cut(req.Cmd), "id", commands.Cut(req.ID), "err", err)
 			}
 			if now := time.Now(); now.Sub(lastBusyWarn) >= busyWarnEvery {
 				lastBusyWarn = now
-				a.logger.Warn("request refused: too many commands running", "cmd", req.Cmd, "id", req.ID, "max", maxRequests)
+				a.logger.Warn("request refused: too many commands running", "cmd", commands.Cut(req.Cmd), "id", commands.Cut(req.ID), "max", maxRequests)
 			}
 			continue
 		}
@@ -143,7 +144,7 @@ func (a *Agent) serve(ctx context.Context, ws *websocket.Conn) error {
 			defer func() { <-a.slots }()
 			resp := a.run(sctx, req)
 			if err := s.send(proto.Envelope{Kind: proto.KindResponse, Response: &resp}); err != nil && sctx.Err() == nil {
-				a.logger.Warn("cannot send response", "cmd", req.Cmd, "id", req.ID, "err", err)
+				a.logger.Warn("cannot send response", "cmd", commands.Cut(req.Cmd), "id", commands.Cut(req.ID), "err", err)
 			}
 		})
 	}

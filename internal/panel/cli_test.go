@@ -25,6 +25,32 @@ func TestMainRefusesRoot(t *testing.T) {
 	}
 }
 
+// wantCLIAudit fails unless the audit log holds one row of action on the
+// target, written by a root command, and its chain is intact.
+func wantCLIAudit(t *testing.T, st *store.Store, action, kind string, target int64) {
+	t.Helper()
+	rows, err := st.ListAudit(0, time.Time{}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, r := range rows {
+		if r.Action != action {
+			continue
+		}
+		n++
+		if r.Username != store.AuditUserCLI || r.TargetKind != kind || r.TargetID != target || r.Outcome != "ok" {
+			t.Errorf("audit row %+v", r)
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d audit rows %s, want 1", n, action)
+	}
+	if _, broken, err := st.VerifyAuditChain(); err != nil || broken != 0 {
+		t.Errorf("audit chain broken at %d, %v", broken, err)
+	}
+}
+
 // TestResetLocalAgent: "panel reset-local-agent" clears the local server's
 // pairing (same row and id), so the next start writes a new token for the
 // panel host's agent; it refuses root (panel.db must stay the panel
@@ -61,6 +87,7 @@ func TestResetLocalAgent(t *testing.T) {
 		t.Fatalf("local server after reset = %+v, want unpaired, address kept", srv)
 	}
 	readLocalPairToken(t, o) // the start wrote a new token
+	wantCLIAudit(t, p.Store, "local_agent_reset_cli", "server", id)
 
 	geteuid = func() int { return 0 }
 	stderr.Reset()

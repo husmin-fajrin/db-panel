@@ -1152,8 +1152,13 @@ func readSeen(path string) (map[string]time.Time, error) {
 	return seen, nil
 }
 
+// validSeenHost refuses what no host name holds: spaces, control characters
+// and format characters (direction marks), which would show root another host
+// than the one meant.
 func validSeenHost(h string) bool {
-	return h != "" && len(h) <= 255 && !strings.ContainsFunc(h, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
+	return h != "" && len(h) <= 255 && !strings.ContainsFunc(h, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	})
 }
 
 // seenPath is SeenPath, or SeenFile when it is empty.

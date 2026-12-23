@@ -173,7 +173,7 @@ func resetLocalAgent(dataDir string) (int64, error) {
 	if !srv.Paired && srv.CertSerial == "" {
 		return id, nil // nothing to release
 	}
-	return id, st.MarkUnpaired(id, srv.Address)
+	return id, st.ResetLocalAgent(id, srv.Address, time.Now())
 }
 
 // auditVerifyRootRefusal is the message of "audit-verify" run as root:
@@ -252,15 +252,19 @@ func resetPassword(dataDir, username string) (string, error) {
 		return "", err
 	}
 	defer st.Close()
+	u, err := st.GetUser(username)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", fmt.Errorf("pengguna %q tidak ditemukan", username)
+	}
+	if err != nil {
+		return "", err
+	}
 	pw := auth.RandomPassword()
 	hash, err := auth.HashPassword(pw)
 	if err != nil {
 		return "", err
 	}
-	if err := st.SetPasswordHash(username, hash); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return "", fmt.Errorf("pengguna %q tidak ditemukan", username)
-		}
+	if err := st.ResetPassword(u, hash, time.Now()); err != nil {
 		return "", err
 	}
 	// End every existing session; a running panel notices within seconds.

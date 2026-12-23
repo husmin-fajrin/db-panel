@@ -26,6 +26,11 @@ type AuditEntry struct {
 // agent's server when it connects.
 const AuditUserAgent = "agent"
 
+// AuditUserCLI is the username of the audit entries of commands run in a
+// shell on the panel host ("dbpanel panel reset-password"), which know no
+// panel user. The space keeps it apart from a user's name.
+const AuditUserCLI = "perintah server"
+
 // AddAudit appends e to the audit log and returns its id. The entry is
 // chained to the last one (SEC-45): reading the last hash and inserting
 // happen in one BEGIN IMMEDIATE transaction, so the write lock is held
@@ -49,6 +54,30 @@ type AuditRecord struct {
 // AddAuditRecord is AddAudit returning the stored row's id, ts text and
 // hash.
 func (s *Store) AddAuditRecord(e AuditEntry) (rec AuditRecord, err error) {
+	return s.addAuditWith(e, nil)
+}
+
+// updateAudited runs a one-row UPDATE and appends e in one transaction, so
+// that neither lands without the other; ErrNotFound when no row matches.
+func (s *Store) updateAudited(e AuditEntry, query string, args ...any) error {
+	_, err := s.addAuditWith(e, func(ctx context.Context, conn *sql.Conn) error {
+		res, err := conn.ExecContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+	return err
+}
+
+// addAuditWith is AddAuditRecord with change, when set, run first in its
+// transaction; an error of change rolls back and is returned.
+func (s *Store) addAuditWith(e AuditEntry, change func(context.Context, *sql.Conn) error) (rec AuditRecord, err error) {
 	ctx := context.Background()
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
@@ -70,6 +99,11 @@ func (s *Store) AddAuditRecord(e AuditEntry) (rec AuditRecord, err error) {
 			}
 		}
 	}()
+	if change != nil {
+		if err := change(ctx, conn); err != nil {
+			return AuditRecord{}, err
+		}
+	}
 	var prev string
 	err = conn.QueryRowContext(ctx, `SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1`).Scan(&prev)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

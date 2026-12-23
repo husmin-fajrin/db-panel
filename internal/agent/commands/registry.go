@@ -174,7 +174,7 @@ func (r *Registry) Dispatch(ctx context.Context, req proto.Request) (resp proto.
 		defer func() { logCommand(logger, req, resp, time.Since(start)) }()
 	}
 	if !ok {
-		return proto.ErrorResponse(req.ID, proto.CodeUnknownCommand, "perintah tidak dikenal: "+req.Cmd)
+		return proto.ErrorResponse(req.ID, proto.CodeUnknownCommand, "perintah tidak dikenal: "+Cut(req.Cmd))
 	}
 	if denied {
 		return proto.ErrorResponse(req.ID, proto.CodeBadParams, ErrDenied)
@@ -236,6 +236,19 @@ var pollCommands = map[string]bool{"job.status": true}
 // maxLoggedParams bounds the params text in one log line.
 const maxLoggedParams = 1024
 
+// maxWord bounds a command name or a request id in a log line or an answer.
+const maxWord = 64
+
+// Cut is s, a word of the panel's (a command name, a request id), no longer
+// than maxWord: a request of the message limit's size must not fill the
+// journal, which holds root's approval records.
+func Cut(s string) string {
+	if len(s) <= maxWord {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxWord], "") + "..."
+}
+
 // logCommand writes the line SetLogger promises.
 func logCommand(l *slog.Logger, req proto.Request, resp proto.Response, took time.Duration) {
 	outcome := "ok"
@@ -246,7 +259,7 @@ func logCommand(l *slog.Logger, req proto.Request, resp proto.Response, took tim
 	if pollCommands[req.Cmd] {
 		level = slog.LevelDebug
 	}
-	l.Log(context.Background(), level, "command", "cmd", req.Cmd, "params", RedactParams(req.Params),
+	l.Log(context.Background(), level, "command", "cmd", Cut(req.Cmd), "params", RedactParams(req.Params),
 		"outcome", outcome, "took_ms", took.Milliseconds())
 }
 

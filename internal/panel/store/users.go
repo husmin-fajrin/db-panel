@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // User is a panel login account.
@@ -52,6 +53,14 @@ func (s *Store) GetUser(username string) (User, error) {
 // SetPasswordHash replaces a user's password hash, or returns ErrNotFound.
 func (s *Store) SetPasswordHash(username, hash string) error {
 	return s.execOne(`UPDATE users SET password_hash = ? WHERE username = ?`, hash, username)
+}
+
+// ResetPassword is SetPasswordHash of user u for a root command, with its
+// audit row in the same transaction; the row holds no password.
+func (s *Store) ResetPassword(u User, hash string, now time.Time) error {
+	return s.updateAudited(AuditEntry{TS: now, Username: AuditUserCLI, Action: "password_reset_cli",
+		TargetKind: "user", TargetID: u.ID, DetailJSON: "{}", Outcome: "ok"},
+		`UPDATE users SET password_hash = ? WHERE id = ?`, hash, u.ID)
 }
 
 // CountUsers returns the number of users.

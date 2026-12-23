@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -285,4 +286,25 @@ func TestPromoteRequestTrackTwicePanics(t *testing.T) {
 		}
 	}()
 	r.Track("mysql.promote", func() {}, func(bool) {})
+}
+
+// A command name from the panel is cut before it is logged or answered: an
+// unknown name of a whole message must not fill the journal.
+func TestDispatchCutsLongCommandName(t *testing.T) {
+	var buf bytes.Buffer
+	r := NewRegistry()
+	r.SetLogger(slog.New(slog.NewTextHandler(&buf, nil)))
+	resp := r.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: strings.Repeat("\u00e9", 1<<19)})
+	if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeUnknownCommand {
+		t.Fatalf("resp = %+v", resp)
+	}
+	if n := len(resp.Error.Message); n > 200 {
+		t.Errorf("the answer is %d bytes", n)
+	}
+	if buf.Len() > 1000 {
+		t.Errorf("the log line is %d bytes", buf.Len())
+	}
+	if !strings.HasPrefix(resp.Error.Message, "perintah tidak dikenal: \u00e9") || !utf8.ValidString(resp.Error.Message) {
+		t.Errorf("message = %q", resp.Error.Message)
+	}
 }

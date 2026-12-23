@@ -6929,6 +6929,32 @@ tiap teks.
 
 </details>
 
+###### Soket MySQL dijawab program lain
+
+Muncul di terminal, tepat sebelum perintah `dbpanel agent` meminta kata sandi MySQL.
+
+**Yang harus dilakukan**
+
+1. Jangan ketik kata sandi. Tekan Ctrl+C.
+2. Jalankan `sudo ss -xlp` di server ini dan lihat program di soket yang disebut.
+3. Bila itu bukan MySQL: hentikan program itu, nyalakan MySQL, lalu jalankan perintah tadi lagi.
+4. Bila itu memang MySQL Anda, yang dijalankan dengan akun lain: jalankan perintah tadi lagi dan ketik kata sandinya.
+
+**Artinya.** Kata sandi dikirim apa adanya ke program yang menjawab soket itu. Perintahnya tetap bisa dilanjutkan; ini peringatan, bukan penolakan.
+
+<details>
+<summary>Teks lengkap di layar</summary>
+
+Bila pemilik soket terbaca: "Perhatian: soket MySQL `<soket>` dijawab program milik akun sistem
+`<akun>`, bukan akun MySQL. Program itu akan menerima kata sandi yang Anda ketik di bawah ini.
+Bila Anda tidak mengenal akun itu, tekan Ctrl+C dan lihat program itu dengan sudo ss -xlp."
+
+Bila tidak terbaca: "Perhatian: pemilik program yang menjawab soket MySQL `<soket>` tidak bisa
+dipastikan (`<sebab>`). Program itu akan menerima kata sandi yang Anda ketik di bawah ini. Bila
+ragu, tekan Ctrl+C dan lihat program itu dengan sudo ss -xlp."
+
+</details>
+
 ###### MySQL tidak dihubungi: port itu dijawab program lain
 
 **Yang harus dilakukan**
@@ -7334,7 +7360,10 @@ akun MySQL; jalankan perintah ini lagi. Bila ini berulang, lihat sambungan yang 
 PROCESSLIST; sebagai root MySQL di server ini)." Bila sebabnya hak yang aneh pada `dbpanel_repl` di
 sebuah database, ditambah: "Hapus hak itu sebagai root MySQL: REVOKE ALL ON `<database>`.* FROM
 'dbpanel_repl'@'%';"; bila hak itu pada objek di dalam database: "Hapus hak itu sebagai root MySQL:
-REVOKE ALL ON `<objek>` FROM 'dbpanel_repl'@'%';". Perintah SQL di teks itu dijalankan sebagai root
+REVOKE ALL ON `<objek>` FROM 'dbpanel_repl'@'%';"; bila nama di hak itu tidak biasa: "Hak itu memakai nama yang tidak biasa, jadi perintah pencabutannya tidak ditulis di sini: jangan
+menyalin nama itu dari pesan ini. Lihat hak itu sebagai root MySQL dengan SHOW GRANTS FOR
+'dbpanel_repl'@'%'; lalu cabut sendiri hak yang memuat dbp- dengan REVOKE. Bila ragu, hubungi
+administrator MySQL." Perintah SQL di teks itu dijalankan sebagai root
 MySQL di server ini; lalu jalankan `unlock-master` lagi.
 
 </details>
@@ -8156,7 +8185,9 @@ pekerjaan, serta semua tombol di "Kontrol replika". Setiap baris berisi
 waktu, pengguna, IP, tindakan, target, dan hasilnya (berhasil, atau alasan
 ditolak); sandi dan token tidak pernah dicatat. Pemasangan agent yang gagal
 sesudah tokennya terbukti sah dicatat juga, dengan hasil "pemasangan agent
-gagal di tahap <tahap>: <sebab>". Perubahan pengaturan
+gagal di tahap <tahap>: <sebab>". Perintah `reset-password` dan
+`reset-local-agent` di host panel dicatat dengan pengguna "perintah server"
+(tanpa kata sandinya; baris itu tidak disalin ke journal panel). Perubahan pengaturan
 dicatat dengan nilai lama dan barunya (untuk token bot hanya "diubah");
 chat id, alamat dasar panel dan folder cadangan dicatat utuh, lama dan
 baru. Isi rincian tiap baris
@@ -8671,9 +8702,17 @@ berurutan:
   melewati semua ini, termasuk berkas kunci penjaga; itu batas kepercayaan
   yang sama dengan agent sendiri. Kata sandi root MySQL yang diketik di
   ketiga perintah dikirim apa adanya ke apa pun yang mendengarkan di jalur
-  socket MySQL. "Melepas kunci start dengan tangan" tetap prosedur dengan
+  socket MySQL; bila yang mendengarkan bukan akun MySQL atau root, perintah
+  memperingatkan sebelum kata sandi diketik (lihat "Soket MySQL dijawab
+  program lain"). "Melepas kunci start dengan tangan" tetap prosedur dengan
   tangan. Daftar lengkap risiko yang tersisa ada di spesifikasi rencana
   5b-2a, bagian 8.
+- Bila kata sandi akun admin MySQL agent dicuri, mengganti kata sandinya
+  saja belum cukup: pencuri bisa sudah menulis tanda kunci promote palsu,
+  yang membuat agent mengunci master baca-saja dan bertahan sesudah kata
+  sandi diganti. Sesudah mengganti kata sandi, lihat di master
+  `SHOW GRANTS FOR 'dbpanel_repl'@'%';` dan, bila master terkunci tanpa
+  promote yang berjalan, jalankan `sudo dbpanel agent unlock-master`.
 - Salvage di master lama hanya mengambil transaksi yang ditemukan
   pemeriksaan data tertinggal terakhir, satu run sekaligus, dengan batas
   8 GiB untuk direktorinya, jadi panel yang disusupi tidak bisa mengambil

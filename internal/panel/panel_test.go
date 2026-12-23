@@ -609,6 +609,7 @@ func TestResetPassword(t *testing.T) {
 	if auth.CheckPassword(u.PasswordHash, initial) {
 		t.Fatal("initial password still works after reset")
 	}
+	wantCLIAudit(t, st, "password_reset_cli", "user", u.ID)
 	if _, err := os.Stat(filepath.Join(o.ConfigDir, "admin-initial-password")); !os.IsNotExist(err) {
 		t.Fatalf("admin-initial-password still exists after reset (stat err %v)", err)
 	}

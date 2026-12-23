@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -782,4 +783,48 @@ func TestMalformedWarningRateLimited(t *testing.T) {
 	if n := warned.Load(); n != 1 {
 		t.Fatalf("%d malformed-message warnings for 50 frames, want 1", n)
 	}
+}
+
+// The busy warning cuts the command name and the request id, both the
+// panel's words.
+func TestBusyWarningCutsPanelWords(t *testing.T) {
+	r := newSlotRig(t)
+	logs := new(syncLog)
+	r.a.logger = slog.New(slog.NewTextHandler(logs, nil))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c, _ := newFakePanel(t).connect(t, ctx, r.a)
+	defer close(c.ended)
+	r.fillSlots(t, c, "h")
+	id := strings.Repeat("i", 10_000)
+	c.send(id, strings.Repeat("c", 10_000), nil)
+	if resp, ok := c.responses(1)[id]; !ok || !isBusy(resp) {
+		t.Fatalf("busy answer = %+v, %v", resp, ok)
+	}
+	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(logs.String(), "too many commands"); {
+		if time.Now().After(deadline) {
+			t.Fatal("no busy warning")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := len(logs.String()); n > 2000 {
+		t.Errorf("the log is %d bytes", n)
+	}
+}
+
+type syncLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *syncLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *syncLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }

@@ -1404,6 +1404,8 @@ func mainUnlockMaster(args []string, in io.Reader, stdout, stderr io.Writer) int
 	if !ok {
 		return 2
 	}
+	// Its texts carry names and errors from MySQL.
+	stdout, stderr = terminalWriter{stdout}, terminalWriter{stderr}
 	p, _ := mysql.LoadPins(dir)
 	// Before its question the command only reads (ruling R292): every armed
 	// entry with no lock file is shown with the note (ReadLeftoverNoteArmed)
