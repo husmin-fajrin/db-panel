@@ -277,6 +277,7 @@ const (
 	msgRemoveAll         = "Lepas semua database tidak didukung; hapus replika ini bila tidak diperlukan lagi."
 
 	msgMySQLHostBad      = "Host MySQL tidak valid: isi alamat IP atau nama host saja (tanpa spasi, garis miring, atau @), atau kosongkan untuk socket lokal."
+	msgMySQLPortBad      = "Port MySQL harus angka antara 1 dan 65535, atau dikosongkan."
 	msgSourceHostBad     = "Alamat master tidak valid: isi alamat IP atau nama host saja."
 	msgSourcePortBad     = "Port MySQL master harus angka antara 1 dan 65535."
 	msgTargetUnconnected = "MySQL di server tujuan sudah terpasang tetapi belum dihubungkan. Buka halaman server itu dan jalankan Hubungkan MySQL dulu."
@@ -365,7 +366,8 @@ var notices = map[string]string{
 // The password is never part of it.
 type connectForm struct {
 	User, Host string
-	Open       bool // expand the form (it was just submitted)
+	Port       string // as typed; "" when not given
+	Open       bool   // expand the form (it was just submitted)
 }
 
 // serverView is what a server page shows besides the server itself.
@@ -419,11 +421,22 @@ func (a *app) connectMySQL(w http.ResponseWriter, r *http.Request) {
 	form := connectForm{
 		User: strings.TrimSpace(r.PostFormValue("user")),
 		Host: strings.TrimSpace(r.PostFormValue("host")),
+		Port: strings.TrimSpace(r.PostFormValue("port")),
 		Open: true,
 	}
 	password := r.PostFormValue("password")
 	// The password never goes into the audit log.
 	detail := map[string]any{"mysql_user": form.User, "host": form.Host}
+	port := 0 // none: the socket, or 3306 with a host
+	var portErr error
+	if form.Port != "" {
+		if port, portErr = strconv.Atoi(form.Port); portErr == nil && (port < 1 || port > 65535) {
+			portErr = strconv.ErrRange
+		}
+		if portErr == nil {
+			detail["port"] = port
+		}
+	}
 	fail := func(msg string) {
 		a.audit(r, "mysql_connect", auditServer, srv.ID, detail, msg)
 		a.renderServer(w, r, srv, serverView{Status: http.StatusBadRequest, Flash: msg, Form: form})
@@ -438,11 +451,15 @@ func (a *app) connectMySQL(w http.ResponseWriter, r *http.Request) {
 	case form.Host != "" && !orchestrator.ValidHost(form.Host):
 		fail(msgMySQLHostBad)
 		return
+	case portErr != nil:
+		fail(msgMySQLPortBad)
+		return
 	}
 	// The host goes as typed: empty makes the agent use the local socket,
 	// which also reaches root@localhost with auth_socket, a non-default
-	// port and a server without networking.
-	_, err = a.Orchestrator.Connect(r.Context(), srv.ID, proto.ConnectParams{User: form.User, Password: password, Host: form.Host})
+	// port and a server without networking. A port is for an account MySQL
+	// does not know at localhost, or a socket the agent cannot reach.
+	_, err = a.Orchestrator.Connect(r.Context(), srv.ID, proto.ConnectParams{User: form.User, Password: password, Host: form.Host, Port: port})
 	if err != nil {
 		a.Logger.Warn("mysql connect failed", "server", srv.ID, "err", logErr(err))
 		fail(a.shownError(err))
@@ -1458,7 +1475,12 @@ func shownSnap(server string, snap *proto.HealthSnapshot) *proto.HealthSnapshot 
 		return nil
 	}
 	s := *snap
-	s.MySQLError = agentLine(server, s.MySQLError)
+	if s.MySQLRefused && s.MySQLError != "" {
+		// The agent's refusal ends in its reasons: shown whole.
+		s.MySQLError = orchestrator.AgentQuoteN(server, s.MySQLError, maxAgentRefusal)
+	} else {
+		s.MySQLError = agentLine(server, s.MySQLError)
+	}
 	if s.Replica != nil {
 		r := *s.Replica
 		r.LastSQLError = agentLine(server, r.LastSQLError)

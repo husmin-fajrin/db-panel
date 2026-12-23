@@ -893,7 +893,7 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 			}
 			p.ReportsDropped = reportsDroppedText(v.ReportsDropped)
 			if p.Probe != nil && v.Snap != nil && v.Snap.MySQLError != mysqlNotConnected {
-				sl := serviceLineOf(p.Probe.MySQL.ServiceName, p.Probe.MySQL.ServiceActive, v.Snap.MySQLOK)
+				sl := serviceLineOf(p.Probe.MySQL.ServiceName, p.Probe.MySQL.ServiceActive, v.Snap.MySQLOK, v.Snap.MySQLRefused)
 				p.ServiceLine = &sl
 			}
 		}

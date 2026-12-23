@@ -25,6 +25,7 @@ var alertKindLabels = map[string]string{
 	monitor.KindMasterLocked:        "Master terkunci",
 	monitor.KindMasterDown:          "Master diduga tumbang",
 	monitor.KindMySQLUnreachable:    "MySQL tidak terjangkau",
+	monitor.KindMySQLRefused:        "Agent tidak masuk ke MySQL",
 	monitor.KindAgentOffline:        "Agent offline",
 	monitor.KindDiskWarn:            "Disk hampir penuh",
 	monitor.KindDiskCrit:            "Disk kritis",

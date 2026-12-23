@@ -1055,7 +1055,10 @@ func (a *app) serverName(serverID int64) string {
 // list of its file names is cut at maxAgentFiles.
 const (
 	maxAgentWords = 300
-	maxAgentFiles = 10
+	// maxAgentRefusal bounds the agent's refusal of the program on MySQL's
+	// port (P491, P492), which is far shorter.
+	maxAgentRefusal = 1000
+	maxAgentFiles   = 10
 )
 
 // startLateOpen reports whether master_start_late is open for the server:

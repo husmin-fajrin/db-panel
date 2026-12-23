@@ -144,9 +144,9 @@
         </tbody>
       </table>
       {{if and (not .MySQLOK) .MySQLError}}
-      <details class="mt-2">
+      <details class="mt-2"{{if .MySQLRefused}} open{{end}}>
         <summary class="cursor-pointer font-semibold">Detail teknis</summary>
-        <p class="mono mt-2 text-xs">Pesan MySQL: <code class="break-all">{{.MySQLError}}</code></p>
+        <p class="mono mt-2 text-xs">{{if .MySQLRefused}}Pesan agent{{else}}Pesan MySQL{{end}}: <code class="break-all">{{.MySQLError}}</code></p>
       </details>
       {{end}}
       {{else}}

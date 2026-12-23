@@ -75,6 +75,11 @@ const (
 	// the next periodic report taken (a command answer does not close it,
 	// Ruling R95).
 	KindReportTooLarge = "report_too_large"
+
+	// KindMySQLRefused: the agent does not log in to the program that
+	// answers MySQL's stored address (StatusRefused), so nothing says
+	// whether MySQL is up.
+	KindMySQLRefused = "mysql_refused"
 )
 
 // AllKinds returns every alert kind, in the order of spec 5.3.
@@ -85,7 +90,7 @@ func AllKinds() []string {
 		KindPromoteCutover, KindPromotePartial, KindReplicaNeedsRepoint, KindReplicaNeedsRebuild,
 		KindMasterQuarantined, KindMasterLockExpired, KindMasterUnpinned,
 		KindMasterStartUnguarded, KindMasterStartLate, KindMasterStartBypassed, KindMasterStartBlocked,
-		KindMasterLockKept, KindBackupStale, KindReportTooLarge}
+		KindMasterLockKept, KindBackupStale, KindReportTooLarge, KindMySQLRefused}
 }
 
 // Fixed delays and hysteresis of the rules (plan 3, Global Constraints);
@@ -278,8 +283,9 @@ var alertRules = []alertRule{
 		},
 		close: func(v View, _ ruleCtx) bool {
 			// MySQL answers again (a locked master is not down).
-			return !isMaster(v) || v.Status.Code == StatusHealthy || v.Status.Code == StatusLocked
+			return !isMaster(v) || v.Status.Code == StatusHealthy || v.Status.Code == StatusLocked || v.Status.Code == StatusRefused
 		},
+		closeReason: refusedCloseReason,
 	},
 	{
 		kind: KindMySQLUnreachable,
@@ -290,7 +296,33 @@ var alertRules = []alertRule{
 			return true, fmt.Sprintf("MySQL di replika tidak menjawab lebih dari %s.", formatDuration(unreachableAlertAfter))
 		},
 		close: func(v View, _ ruleCtx) bool {
-			return !isReplica(v) || lockJudged(v.Status.Code)
+			return !isReplica(v) || lockJudged(v.Status.Code) || v.Status.Code == StatusRefused
+		},
+		closeReason: refusedCloseReason,
+	},
+	{
+		// In place of the two above while the agent does not log in: MySQL
+		// may be alive, so neither of them is said.
+		kind: KindMySQLRefused,
+		open: func(v View, ctx ruleCtx) (bool, string) {
+			if v.Status.Code != StatusRefused || ctx.now.Sub(v.Since) < unreachableAlertAfter {
+				return false, ""
+			}
+			return true, detailRefused + " Saran: " + refusedAdvice + "."
+		},
+		// Any other judgement of a report ends it; an absent agent does not.
+		close: func(v View, _ ruleCtx) bool {
+			switch v.Status.Code {
+			case StatusRefused, StatusAgentOffline, StatusAwaitingReport, StatusNeedsUpgrade:
+				return false
+			}
+			return true
+		},
+		closeReason: func(v View, _ ruleCtx) string {
+			if v.Status.Code == StatusUnreachable || v.Status.Code == StatusDown {
+				return refusedGoneReason
+			}
+			return ""
 		},
 	},
 	{
@@ -682,6 +714,21 @@ func rebuildPending(state string) bool {
 // to be moved; what it does under the old master is not judged.
 func afterPromotion(code string) bool {
 	return code == StatusNeedsRepoint || code == StatusNeedsRebuild
+}
+
+// Why an alert about a silent MySQL closes when its agent refuses the port
+// (P501), and why the refusal's closes when nothing answers the port any more
+// (P502): neither is a recovery.
+const (
+	refusedReason     = "port MySQL sekarang dijawab program yang tidak dikenali agent sebagai MySQL, jadi keadaan MySQL tidak diketahui"
+	refusedGoneReason = "program di port MySQL itu sudah tidak menjawab; sekarang panel membaca MySQL tidak menjawab atau agent offline"
+)
+
+func refusedCloseReason(v View, _ ruleCtx) string {
+	if v.Status.Code == StatusRefused {
+		return refusedReason
+	}
+	return ""
 }
 
 // ruleApplies reports whether a judged server's rule of kind is judged:

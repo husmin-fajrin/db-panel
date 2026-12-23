@@ -23,6 +23,7 @@ import (
 
 	drv "github.com/go-sql-driver/mysql"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -44,19 +45,27 @@ import (
 
 // textForeignListener (P491) and textUnknownListener (P492) refuse a
 // connection before anything was sent. The first %s is the address, the
-// second the system account, or why the owner is not known.
+// second the system account, or why the owner is not known. The way out
+// stands first: some places that show an agent's words cut them.
 const (
-	textForeignListener = "MySQL di %s tidak dihubungi dan kata sandi akunnya tidak dikirim: port itu dijawab program milik " +
-		"akun sistem %s, bukan akun MySQL. Kemungkinan MySQL mati dan program lain memakai portnya. Lihat program itu di " +
-		"server ini dengan sudo ss -ltnp, hentikan program itu, lalu nyalakan MySQL. Bila program itu perantara yang memang " +
-		"Anda pasang, pakai Hubungkan MySQL di halaman server ini dengan host dikosongkan."
-	textUnknownListener = "MySQL di %s tidak dihubungi dan kata sandi akunnya tidak dikirim: pemilik program yang menjawab " +
-		"port itu tidak bisa dipastikan (%s). Ini bisa terjadi sesaat ketika MySQL mati atau menyala ulang: coba lagi. Bila " +
-		"terus begitu, pakai Hubungkan MySQL di halaman server ini dengan host dikosongkan."
+	textForeignListener = "Pakai Hubungkan MySQL di halaman server ini: kosongkan Host dan Port; bila itu gagal, isi keduanya dengan alamat dan port " +
+		"mysqld (bukan port 33060) di sudo ss -ltnp. Port MySQL %s dijawab program milik akun sistem %s, bukan MySQL. Bila mysqld tidak ada " +
+		"di daftar itu, mungkin MySQL mati: hentikan program itu, lalu nyalakan MySQL sesudah mengikuti peringatan di halaman server ini, " +
+		"bila ada. Agent tidak mengirim kata sandi akun MySQL ke program itu."
+	textUnknownListener = "Bila pesan ini tidak hilang sendiri, pakai Hubungkan MySQL di halaman server ini: kosongkan Host dan Port; bila itu gagal, " +
+		"isi keduanya dengan alamat dan port mysqld (bukan port 33060) di sudo ss -ltnp. Pemilik program yang menjawab port MySQL %s " +
+		"tidak bisa dipastikan (%s); ini bisa terjadi sesaat ketika MySQL mati atau menyala ulang. " +
+		"Agent tidak mengirim kata sandi akun MySQL ke program itu."
 )
 
 // errListenerRefused is wrapped by both refusals.
 var errListenerRefused = errors.New("listener refused")
+
+// listenerRefusedParam is the refusal as openAdmin answers it: a ParamError
+// that errors.Is still knows as errListenerRefused.
+type listenerRefusedParam struct{ *commands.ParamError }
+
+func (e listenerRefusedParam) Unwrap() []error { return []error{e.ParamError, errListenerRefused} }
 
 type listenerError struct{ text string }
 
@@ -100,21 +109,11 @@ func SocketOwner(l Layout) (account string, trusted bool, err error) {
 		return "", false, err
 	}
 	defer c.Close()
-	raw, err := c.(*net.UnixConn).SyscallConn()
+	uid, err := socketPeer(c)
 	if err != nil {
 		return "", false, err
 	}
-	var cred *syscall.Ucred
-	var cerr error
-	if err := raw.Control(func(fd uintptr) {
-		cred, cerr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
-	}); err != nil {
-		return "", false, err
-	}
-	if cerr != nil {
-		return "", false, cerr
-	}
-	return accountName(cred.Uid), cred.Uid == 0 || slices.Contains(mysqlUIDs(l), cred.Uid), nil
+	return accountName(uid), uid == 0 || slices.Contains(mysqlUIDs(l), uid), nil
 }
 
 // accountName is uid's account name, "uid N" when it has none.
@@ -393,6 +392,10 @@ func localConnector(l Layout, p proto.ConnectParams) (driver.Connector, error) {
 			return c, nil
 		}
 	}
+	return newSafeConnector(cfg)
+}
+
+func newSafeConnector(cfg *drv.Config) (driver.Connector, error) {
 	base, err := drv.NewConnector(cfg)
 	if err != nil {
 		return nil, err

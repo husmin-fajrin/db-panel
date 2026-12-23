@@ -385,6 +385,8 @@ func openAdmin(ctx context.Context, h Host) (*sql.DB, error) {
 	db, err := h.Open(ctx)
 	var le *LoginError
 	switch {
+	case errors.Is(err, errListenerRefused):
+		return nil, listenerRefusedParam{&commands.ParamError{Msg: loginFailure(err)}}
 	case errors.As(err, &le):
 		return nil, &commands.ParamError{Msg: loginFailure(le.Err)}
 	case errors.Is(err, ErrNotConnected):

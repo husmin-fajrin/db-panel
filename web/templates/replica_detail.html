@@ -109,7 +109,7 @@
         <tbody>
           <tr><th class="w-44">Kode status</th><td><code>{{or .Status.Code "-"}}</code></td></tr>
           {{with .Snap}}
-          {{with .MySQLError}}<tr><th>Pesan MySQL</th><td><code class="break-all">{{.}}</code></td></tr>{{end}}
+          {{if .MySQLError}}<tr><th>{{if .MySQLRefused}}Pesan agent{{else}}Pesan MySQL{{end}}</th><td><code class="break-all">{{.MySQLError}}</code></td></tr>{{end}}
           {{with .Replica}}
           <tr><th>Thread IO / SQL</th><td>{{or .IORunning "-"}} / {{or .SQLRunning "-"}}</td></tr>
           <tr><th>Sumber replikasi</th><td>{{.SourceHost}}:{{.SourcePort}}</td></tr>

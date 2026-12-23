@@ -202,7 +202,8 @@ func (v PromoteView) OtherReplicaRefusal() error {
 // the topology and the gate, for p against view; callers hold startMu.
 // Its order is StartPromote's own as it was: a cutover still pending, an
 // unlock of the master on its way (P11; StartPromote also asks before it
-// reads the agents), the mode, the emergency's tick that the master is
+// reads the agents), a master whose agent does not log in to its MySQL
+// (MasterRefusedError), the mode, the emergency's tick that the master is
 // dead (D5), a planned promote's old master not yet settled (T4), the
 // candidate a replica of this topology, branched replicas, another
 // replica writable or not readable (T24, T24b, T24c), an earlier
@@ -220,6 +221,9 @@ func (r *Runner) promoteRefusals(p PromoteParams, view PromoteView, topo store.T
 	}
 	if err := r.refuseUnlockInFlight(topo.MasterServerID); err != nil {
 		return Candidate{}, "", err
+	}
+	if view.MasterRefused {
+		return Candidate{}, "", &MasterRefusedError{Master: view.Master.Name}
 	}
 	mode = view.Mode
 	switch p.Mode {
@@ -483,3 +487,17 @@ func holdsSource(executed, uuid string) bool {
 	}
 	return false
 }
+
+// MasterRefusedError refuses every promotion while the master's agent does
+// not log in to its MySQL (monitor.StatusRefused): the master may be alive,
+// so no emergency, and its agent cannot lock it, so no planned promote.
+type MasterRefusedError struct{ Master string }
+
+func (e *MasterRefusedError) Error() string { return fmt.Sprintf(textMasterRefused, e.Master) }
+
+// textMasterRefused is P503; %[1]s is the master's name.
+const textMasterRefused = "Promote belum bisa dijalankan: agent master %[1]s tidak masuk ke MySQL karena port MySQL yang tersimpan dijawab program " +
+	"yang bukan MySQL atau yang pemiliknya tidak bisa dipastikan, jadi panel tidak tahu apakah MySQL master itu hidup. " +
+	"Di halaman server %[1]s, bagian MySQL, pakai Hubungkan MySQL: kosongkan Host dan Port; bila itu gagal, isi keduanya dengan alamat dan port " +
+	"mysqld (bukan port 33060) di sudo ss -ltnp; lalu buka halaman promote lagi. Bila mysqld tidak ada di daftar itu karena MySQL master mati, " +
+	"hentikan program yang menjawab portnya; begitu panel membaca MySQL tidak menjawab, halaman promote menawarkan promote darurat."

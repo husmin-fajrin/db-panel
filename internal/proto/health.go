@@ -7,6 +7,10 @@ package proto
 type HealthSnapshot struct {
 	MySQLOK    bool   `json:"mysql_ok"`
 	MySQLError string `json:"mysql_error,omitempty"`
+	// MySQLRefused: MySQLOK is false because the agent did not log in: the
+	// program on the stored address is not known to be MySQL. MySQL itself
+	// may be up. false from an agent before this field.
+	MySQLRefused bool `json:"mysql_refused,omitempty"`
 
 	Version           string `json:"version"`
 	ServerUUID        string `json:"server_uuid"`

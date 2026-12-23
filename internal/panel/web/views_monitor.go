@@ -311,8 +311,10 @@ type serviceLine struct{ Text, Tone string }
 // the health report's MySQLOK. Without an agent change the panel cannot
 // tell a missing unit from a stopped one, so a MySQL that answers is never
 // red: only a MySQL that does not answer is.
-func serviceLineOf(serviceName string, active bool, mysqlOK bool) serviceLine {
+func serviceLineOf(serviceName string, active bool, mysqlOK, refused bool) serviceLine {
 	switch {
+	case refused:
+		return serviceLine{Text: "Agent tidak masuk ke MySQL: port-nya dijawab program lain atau yang pemiliknya tidak pasti", Tone: "error"}
 	case !mysqlOK:
 		return serviceLine{Text: "MySQL tidak menjawab", Tone: "error"}
 	case active:

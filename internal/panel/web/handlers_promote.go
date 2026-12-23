@@ -313,6 +313,12 @@ func (a *app) startPromote(w http.ResponseWriter, r *http.Request) {
 		p.Flash = flash
 		a.render.renderStatus(w, status, "promote", p)
 	}
+	if mv, ok := a.Monitor.View(srv.ID); ok && mv.Status.Code == monitor.StatusRefused && a.Hub.IsOnline(srv.ID) {
+		msg := (&orchestrator.MasterRefusedError{Master: srv.Name}).Error()
+		a.Logger.Warn("promote refused", "master", srv.ID, "candidate", choice.Candidate, "err", "master agent not logged in to MySQL")
+		refuse(http.StatusBadRequest, msg, msg)
+		return
+	}
 	if msg := checkPromotePosted(a.Orchestrator.PromoteMode(srv.ID), choice); msg != "" {
 		a.Logger.Warn("promote refused", "master", srv.ID, "candidate", choice.Candidate, "err", msg)
 		refuse(http.StatusBadRequest, msg, msg)
@@ -409,6 +415,9 @@ func (a *app) skippedRed(master, candidate int64) []string {
 // the orchestrator's parameters, or why the choice is refused.
 func checkPromote(v orchestrator.PromoteView, choice promoteChoice) (orchestrator.PromoteParams, string) {
 	params := orchestrator.PromoteParams{MasterServerID: v.Master.ID, CandidateServerID: choice.Candidate, Mode: v.Mode}
+	if v.MasterRefused {
+		return params, (&orchestrator.MasterRefusedError{Master: v.Master.Name}).Error()
+	}
 	if msg := checkPromotePosted(v.Mode, choice); msg != "" {
 		return params, msg
 	}
@@ -658,6 +667,8 @@ func (a *app) newPromotePage(r *http.Request, srv store.Server, topo store.Topol
 		p.BlockedJob = prev.JobID
 	case err == nil && (prev.Status == "running" || prev.Status == "partial"):
 		p.Blocked, p.BlockedJob = msgPromoteUnfinished, prev.JobID
+	case v.MasterRefused:
+		p.Blocked = (&orchestrator.MasterRefusedError{Master: srv.Name}).Error()
 	case other != nil:
 		p.Blocked = other.Error() // T24, T24b, T24c
 	case !slices.ContainsFunc(p.Rows, func(row promoteRow) bool { return row.Selectable }):
@@ -752,7 +763,7 @@ func defaultCandidate(v orchestrator.PromoteView, rows []promoteRow) int64 {
 
 // positionText is the replica's position against the master (spec 5.2).
 func positionText(v orchestrator.PromoteView, c orchestrator.Candidate, lastReport string) string {
-	if !c.Eligible && c.Reason != "Mempunyai transaksi di luar master" {
+	if v.MasterRefused || (!c.Eligible && c.Reason != "Mempunyai transaksi di luar master") {
 		return "tidak diketahui"
 	}
 	switch {

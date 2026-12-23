@@ -126,7 +126,7 @@ func (d *Driver) mysqlHealth(ctx context.Context, h Host) (proto.HealthSnapshot,
 		}
 		d.dropMonitor()
 	}
-	return proto.HealthSnapshot{MySQLError: healthError(err)}, nil
+	return proto.HealthSnapshot{MySQLError: healthError(err), MySQLRefused: errors.Is(err, errListenerRefused)}, nil
 }
 
 // monitorDB returns the monitor's connection, opening it when there is none
@@ -155,7 +155,8 @@ func (d *Driver) dropMonitor() {
 }
 
 // healthError is MySQLError for err: the server's own error when it
-// answered (a refused login, a missing privilege), else that it did not
+// answered (a refused login, a missing privilege), the refusal of a listener
+// that is not known to be MySQL's (checkListener), else that it did not
 // answer.
 func healthError(err error) string {
 	var me *drv.MySQLError
@@ -165,6 +166,9 @@ func healthError(err error) string {
 	var le *LoginError
 	if errors.As(err, &le) {
 		err = le.Err
+	}
+	if errors.Is(err, errListenerRefused) {
+		return err.Error()
 	}
 	return "MySQL tidak menjawab: " + err.Error()
 }

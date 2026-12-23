@@ -36,6 +36,7 @@ func changed(prev, cur proto.HealthSnapshot, lagThreshold time.Duration, diskWar
 	}
 	switch {
 	case prev.MySQLOK != cur.MySQLOK,
+		prev.MySQLRefused != cur.MySQLRefused,
 		(prev.MySQLError == "") != (cur.MySQLError == ""),
 		prev.ReadOnly != cur.ReadOnly,
 		prev.SuperReadOnly != cur.SuperReadOnly,

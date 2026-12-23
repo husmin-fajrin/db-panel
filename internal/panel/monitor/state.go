@@ -255,6 +255,10 @@ func (m *Monitor) ingest(id int64, he proto.HealthEvent, at time.Time) ([]health
 	} else {
 		s.unreachableSince = firstTime(s.unreachableSince, at)
 	}
+	if refused(&snap) {
+		// Not known to be silent: this time counts for no presumed-down.
+		s.unreachableSince = time.Time{}
+	}
 	if s.resolvedOK {
 		m.derive(id, s, at, true)
 	}
@@ -481,7 +485,7 @@ const (
 // again and not reported yet) is judged as usual while a replica waits for
 // a fresh report.
 func heldThrough(code string) bool {
-	return code == StatusAgentOffline || code == StatusUnreachable || code == StatusNeedsUpgrade ||
+	return code == StatusAgentOffline || code == StatusUnreachable || code == StatusRefused || code == StatusNeedsUpgrade ||
 		code == StatusAwaitingReport
 }
 
@@ -689,7 +693,7 @@ func eventDetail(st Status) string {
 // code: the replica was ready, its agent current and MySQL answering.
 func lockJudged(code string) bool {
 	switch code {
-	case StatusNotReady, StatusAgentOffline, StatusNeedsUpgrade, StatusUnreachable, StatusAwaitingReport:
+	case StatusNotReady, StatusAgentOffline, StatusNeedsUpgrade, StatusUnreachable, StatusRefused, StatusAwaitingReport:
 		return false
 	}
 	return true

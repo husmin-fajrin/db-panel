@@ -61,10 +61,21 @@ var explanations = map[int]Explanation{
 	2013: expNoMaster, // connection lost (IO)
 }
 
+// refusedAdvice is the way out of StatusRefused, in its explanation and its
+// alert.
+const refusedAdvice = "Di halaman server ini, bagian MySQL, pakai Hubungkan MySQL: kosongkan Host dan Port; bila itu gagal, isi keduanya " +
+	"dengan alamat dan port mysqld (bukan port 33060) di sudo ss -ltnp. Bila mysqld tidak ada di daftar itu, mungkin MySQL mati: " +
+	"hentikan program yang menjawab port itu, dan ikuti petunjuk status sesudahnya"
+
 // statusExplanations read the statuses a promotion leaves behind (spec
 // 5.4, 5.6). Primary "repoint" is "Arahkan sekarang", "rebuild" the old
 // master's rebuild.
 var statusExplanations = map[string]Explanation{
+	StatusRefused: { // P500
+		Text: "Mungkin program lain memakai port MySQL yang tersimpan, misalnya perantara seperti ProxySQL atau HAProxy, " +
+			"atau program yang mengambil port itu saat MySQL mati.",
+		Advice: refusedAdvice,
+	},
 	StatusQuarantined: {
 		Text: "Server ini master lama dari sebuah promote. Panel mengunci MySQL-nya (hanya-baca) agar aplikasi yang " +
 			"belum dialihkan tidak menulis ke sana.",

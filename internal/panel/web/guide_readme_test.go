@@ -1110,7 +1110,7 @@ var claimPlaceholderRe = regexp.MustCompile(`%\[\d\][sdvwq]|%[sdvwq]`)
 // in the README quotes every literal part (what is left when the %s, %d, %v,
 // %w and %q places are cut out; every non-empty part, as in the gate test) of
 // every operator text of this plan: the ones claimDiscover finds in the code
-// by their ids (P392 up to P499, and P310), and the few claimTextSources
+// by their ids (P392 up to P599, and P310), and the few claimTextSources
 // names. Code marks and bold marks are left out on both sides. The test
 // checks quoting only; that each exit a quoted text names exists and works
 // as typed is checked by the writer on a real server and written in the
@@ -1244,12 +1244,12 @@ func TestGuideCoversClaimTexts(t *testing.T) {
 // claimScanDirs are the packages whose operator texts carry plan ids.
 var claimScanDirs = []string{claimAgentDir, claimMySQLDir, claimOrchDir, claimMonDir}
 
-// claimIDRe is an id of the operator texts of this plan, P392 up to P499,
+// claimIDRe is an id of the operator texts of this plan, P392 up to P599,
 // and P310, whose causes this plan added.
-var claimIDRe = regexp.MustCompile(`\bP(310|39[2-9]|4[0-9]{2})[a-z]?\b`)
+var claimIDRe = regexp.MustCompile(`\bP(310|39[2-9]|[45][0-9]{2})[a-z]?\b`)
 
 // claimNameIDRe is the id inside a constant's name (textP404Claimed).
-var claimNameIDRe = regexp.MustCompile(`P(310|39[2-9]|4[0-9]{2})`)
+var claimNameIDRe = regexp.MustCompile(`P(310|39[2-9]|[45][0-9]{2})`)
 
 // claimNotRedRow are discovered texts that are not red-row or terminal
 // texts, by "dir:name", with why: a log line, a text that reaches no

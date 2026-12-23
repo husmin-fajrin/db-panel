@@ -79,7 +79,7 @@ func TestStoredTCPAccountKeepsWorking(t *testing.T) {
 			db.Close()
 			t.Fatal("logged in to a stopped server")
 		}
-		if strings.Contains(err.Error(), "tidak dikirim") {
+		if strings.Contains(err.Error(), "Hubungkan MySQL") {
 			t.Errorf("a stopped server reads as a refused listener: %v", err)
 		}
 	})

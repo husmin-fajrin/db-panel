@@ -56,6 +56,7 @@ var auditDetailFields = []auditDetailField{
 	{"repair", "pasang ulang", sumFlag},
 	{"mysql_user", "pengguna MySQL", sumText},
 	{"host", "host", sumText},
+	{"port", "port", sumText},
 	{"hostname", "nama host", sumText},
 	// P410: the pairing failure row (stage, cause) of agent_pair.
 	{"stage", "tahap", sumText},

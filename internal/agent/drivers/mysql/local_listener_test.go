@@ -409,3 +409,48 @@ func TestPeerSocketUID(t *testing.T) {
 		ln.Close()
 	}
 }
+
+// The health report says the agent did not log in: neither that MySQL does
+// not answer, nor anything the panel reads as a dead master.
+func TestSnapshotOfRefusedListener(t *testing.T) {
+	f := startFakeServer(t, "rsa")
+	creds := &storedCreds{proto.ConnectParams{User: "u", Password: fakeTestPassword, Host: "127.0.0.1", Port: f.port()}}
+	h := NewHost(Layout{DataDir: "/", Socket: "/nonexistent/mysql.sock"}, nil, creds, nil, nil)
+	d := &Driver{Host: h, Creds: creds}
+	s := d.Snapshot(context.Background())
+	if s.MySQLOK || !s.MySQLRefused || strings.Contains(s.MySQLError, "tidak menjawab") || !strings.Contains(s.MySQLError, "Hubungkan MySQL") {
+		t.Errorf("refused listener: ok %v refused %v error %q", s.MySQLOK, s.MySQLRefused, s.MySQLError)
+	}
+	p, err := LoadPins(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev := evidenceFromSnapshotLocked(s, p); ev.Kind != EvidenceUnreadable || strings.Contains(ev.Err.Error(), "tidak menjawab") {
+		t.Errorf("evidence = %+v", ev)
+	}
+	if ev := ReadReplicaEvidence(context.Background(), h, p); ev.Kind != EvidenceUnreadable || strings.Contains(ev.Err.Error(), "tidak menjawab") {
+		t.Errorf("CLI evidence = %+v", ev)
+	}
+	// Nobody listens: MySQL does not answer, as before.
+	f.ln.Close()
+	if s := d.Snapshot(context.Background()); s.MySQLRefused || !strings.HasPrefix(s.MySQLError, "MySQL tidak menjawab: ") {
+		t.Errorf("closed port: refused %v error %q", s.MySQLRefused, s.MySQLError)
+	}
+}
+
+// Every place that shows a refusal cuts it at 300 characters after a label
+// at the most: the way out stands before that, for the longest addresses and
+// account names.
+func TestListenerRefusalNamesTheExitFirst(t *testing.T) {
+	addr := "[2001:db8:aaaa:bbbb:cccc:dddd:eeee:ffff]:33060"
+	for name, text := range map[string]string{
+		"P491": fmt.Sprintf(textForeignListener, addr, "proxysql-monitor"),
+		"P492": fmt.Sprintf(textUnknownListener, addr, errNoSocketEntry),
+	} {
+		for _, exit := range []string{"Hubungkan MySQL", "Host dan Port", "sudo ss -ltnp"} {
+			if i := strings.Index(text, exit); i < 0 || i+len(exit) > 240 || strings.Index(text, addr) < i {
+				t.Errorf("%s: %q ends at %d, want within 240: %s", name, exit, i+len(exit), text)
+			}
+		}
+	}
+}

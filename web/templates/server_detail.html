@@ -389,7 +389,11 @@
     <span>Host (opsional)</span>
     <input class="input input-sm w-full" type="text" name="host" value="{{.Connect.Host}}" placeholder="Host (opsional)" maxlength="255" autocomplete="off">
   </label>
-  <p class="help">Kosongkan untuk memakai socket lokal (disarankan).</p>
+  <label class="floating-label">
+    <span>Port (opsional)</span>
+    <input class="input input-sm w-full" type="text" inputmode="numeric" name="port" value="{{.Connect.Port}}" placeholder="Port (opsional)" maxlength="5" autocomplete="off">
+  </label>
+  <p class="help">Kosongkan untuk memakai socket lokal (disarankan). Bila login lewat socket gagal, isi alamat dan port MySQL itu sendiri, misalnya <code>127.0.0.1</code> dan <code>3307</code>; tanpa port, dipakai 3306.</p>
   <div><button type="submit" class="btn btn-primary btn-sm"{{if .Inventory.Connected}} data-confirm-action="connect_mysql" data-confirm-kind="server" data-confirm-id="{{.Server.ID}}" data-confirm-light="1" data-confirm-text="Ganti akun MySQL yang dipakai agent di {{.Server.Name}}? Penjaga dan promote server itu memakai akun yang baru."{{end}}>Hubungkan MySQL</button></div>
 </form>
 {{end}}

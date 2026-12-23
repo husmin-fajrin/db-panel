@@ -32,10 +32,16 @@ func TestServiceLineOf(t *testing.T) {
 		{"mysqld", true, false, "MySQL tidak menjawab", "error"},
 		{"mysqld", false, false, "MySQL tidak menjawab", "error"},
 	} {
-		got := web.ServiceLineOf(tc.name, tc.active, tc.mysqlOK)
+		got := web.ServiceLineOf(tc.name, tc.active, tc.mysqlOK, false)
 		if got.Text != tc.wantText || got.Tone != tc.wantTn {
 			t.Errorf("serviceLineOf(%q, %v, %v) = %+v, want {%q %q}", tc.name, tc.active, tc.mysqlOK, got, tc.wantText, tc.wantTn)
 		}
+	}
+}
+
+func TestServiceLineOfRefusedListener(t *testing.T) {
+	if got := web.ServiceLineOf("mysql", true, false, true); strings.Contains(got.Text, "tidak menjawab") || got.Tone != "error" {
+		t.Errorf("serviceLineOf of a refused listener = %+v", got)
 	}
 }
 
@@ -478,4 +484,30 @@ func TestNoRestartWarningFromOldAgent(t *testing.T) {
 	rec := e.do("GET", "/masters/1", nil, e.cookie())
 	wantCode(t, rec, http.StatusOK)
 	wantNoBody(t, rec, template.HTMLEscapeString(msgRestartReadOnlyT20), "modal-repair", "Perbaiki pengaturan tersimpan")
+}
+
+// The way out for an account MySQL does not know at localhost, or a socket
+// the agent cannot reach: MySQL's own address and port.
+func TestConnectMySQLWithPort(t *testing.T) {
+	e, f, _ := newMySQLEnv(t)
+	c := e.cookie()
+	e.pairedOnline(t, "db-utama")
+	post := func(host, port string) int {
+		return e.do("POST", "/servers/1/mysql/connect",
+			url.Values{"user": {"admin"}, "password": {"x"}, "host": {host}, "port": {port}}, c).Code
+	}
+	rec := e.do("GET", "/servers/1", nil, c)
+	wantBody(t, rec, `name="port"`)
+	for _, bad := range []string{"0", "65536", "-1", "abc"} {
+		if code := post("127.0.0.1", bad); code != http.StatusBadRequest {
+			t.Errorf("port %q: code %d", bad, code)
+		}
+	}
+	if len(f.connects) != 0 {
+		t.Fatalf("a bad port reached the agent: %+v", f.connects)
+	}
+	post("127.0.0.1", "3307")
+	if len(f.connects) != 1 || f.connects[0].Host != "127.0.0.1" || f.connects[0].Port != 3307 {
+		t.Errorf("connect params = %+v, want 127.0.0.1 port 3307", f.connects)
+	}
 }

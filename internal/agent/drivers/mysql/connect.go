@@ -389,6 +389,9 @@ func loginFailure(err error) string {
 	if errors.As(err, &me) {
 		return fmt.Sprintf("login MySQL gagal: %d %s", me.Number, me.Message)
 	}
+	if le, ok := errors.AsType[*listenerError](err); ok {
+		return le.Error() // its exit stands first, and nothing logged in
+	}
 	return "login MySQL gagal: " + err.Error()
 }
 

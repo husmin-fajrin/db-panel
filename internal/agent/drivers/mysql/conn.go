@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -106,7 +107,12 @@ func OpenDB(ctx context.Context, creds CredentialStore, l Layout, rootPassword s
 // answered).
 type LoginError struct{ Err error }
 
-func (e *LoginError) Error() string { return "login MySQL gagal: " + e.Err.Error() }
+func (e *LoginError) Error() string {
+	if errors.Is(e.Err, errListenerRefused) {
+		return e.Err.Error() // its exit stands first
+	}
+	return "login MySQL gagal: " + e.Err.Error()
+}
 func (e *LoginError) Unwrap() error { return e.Err }
 
 // notConnectedError is ErrNotConnected (its text, errors.Is) that keeps the
@@ -148,6 +154,19 @@ func openWith(ctx context.Context, l Layout, p proto.ConnectParams) (*sql.DB, er
 	if err != nil {
 		return nil, err
 	}
+	return openConnector(ctx, conn)
+}
+
+// openConfig is openWith for a configuration of the caller's own.
+func openConfig(ctx context.Context, cfg *drv.Config) (*sql.DB, error) {
+	conn, err := newSafeConnector(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return openConnector(ctx, conn)
+}
+
+func openConnector(ctx context.Context, conn driver.Connector) (*sql.DB, error) {
 	db := sql.OpenDB(conn)
 	db.SetMaxOpenConns(maxOpenConns)
 	if err := db.PingContext(ctx); err != nil {

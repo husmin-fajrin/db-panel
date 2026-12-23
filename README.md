@@ -439,14 +439,20 @@ sebagai "Pesan MySQL" di halaman master (di "Detail teknis") atau replika;
 pada master lama yang dikarantina panel tidak menampilkannya. Perbaikannya: **Hubungkan MySQL**
 lagi dari panel dengan host kosong atau alamat server itu sendiri.
 
+**Port** hanya diperlukan bila akun itu tidak berlaku untuk `localhost`, atau
+bila agent tidak bisa menjangkau soketnya (soket di `/tmp`: layanan agent
+memakai `/tmp` sendiri), dan MySQL tidak mendengarkan di port 3306. Isi Host
+dan Port dengan alamat dan port baris `mysqld` di `sudo ss -ltnp`, bukan port
+33060; Host `127.0.0.1` bila alamatnya tertulis `*`, `0.0.0.0` atau `[::]`.
+Tanpa port, dipakai 3306.
+
 Bila host akun tersimpan bukan kosong (misalnya `127.0.0.1` atau alamat
 server itu sendiri), agent tersambung lewat port. Sebelum mengirim apa pun,
 agent memastikan program yang menjawab di port itu milik akun MySQL (atau
 root), sebab selama MySQL mati program lain bisa memakai port yang sama dan
 meminta kata sandi. Tidak ada yang perlu disiapkan untuk pemeriksaan ini, juga
 sesudah MySQL dinyalakan ulang atau diperbarui. Bila agent menolak, lihat
-"MySQL tidak dihubungi: port itu dijawab program lain" di "Memperbaiki baris
-merah".
+"Port MySQL dijawab program lain" di "Memperbaiki baris merah".
 
 Nama host yang tidak bisa dicari tetap ditolak, dengan "alamat MySQL
 <host> tidak bisa dicari (DNS): <sebab>. MySQL yang disambungkan harus
@@ -1539,6 +1545,7 @@ Status replika, dalam kata sederhana:
 | Berhenti (di luar panel) | replikasi berhenti tanpa lewat panel, misalnya ada yang menjalankan `STOP REPLICA`. Juga bila hanya penerimanya (thread IO) yang berhenti tanpa error (keterangannya "Penerima replikasi (thread IO) berhenti tanpa lewat panel"): MySQL tidak menyalakan lagi penerima yang berhenti, jadi ini tidak sembuh sendiri. Statusnya baru begini sesudah satu menit (sebelumnya Terputus, lihat di atas); jalan keluarnya **Start replika** (lihat "Kontrol replika") |
 | Berhenti | replikasi berhenti karena error; panel menyebut nomor error, artinya, dan sarannya |
 | Tidak terjangkau | MySQL di replika tidak menjawab |
+| Agent tidak masuk ke MySQL | port MySQL yang tersimpan dijawab program yang bukan MySQL (misalnya perantara), atau yang pemiliknya tidak bisa dipastikan. MySQL-nya bisa saja hidup; jalan keluarnya di "Port MySQL dijawab program lain" |
 | Agent offline | agent tidak terhubung ke panel, atau laporannya terlambat |
 | Menunggu laporan pertama | agent baru tersambung lagi setelah offline; laporan lama tidak dinilai sampai laporan baru masuk (paling lama selama batas laporan terlambat, sesudah itu Agent offline lagi); peringatan agent offline baru ditutup oleh laporan itu, dan promote master dalam status ini dianggap darurat |
 | Agent perlu dimutakhirkan | agent versi lama yang belum bisa memantau (lihat "Pembaruan") |
@@ -1572,6 +1579,14 @@ dilakukan sekarang": periksa listrik, jaringan dan MySQL di server master,
 jangan me-restart replika, dan bila master tidak bisa dipulihkan, jalankan
 promote darurat dari kartu **Ganti master** (tombol **Promote…**) dengan
 panduan "Promote darurat".
+
+**Agent tidak masuk ke MySQL** (juga untuk master) bukan "Diduga tumbang":
+port MySQL yang tersimpan dijawab program yang bukan MySQL atau yang
+pemiliknya tidak bisa dipastikan, jadi panel tidak tahu apakah MySQL hidup.
+Setelah 30 detik peringatan Kritis dengan nama yang sama dibuka. Promote,
+terencana maupun darurat, ditolak sampai agent masuk ke MySQL, atau sampai
+panel membaca MySQL tidak menjawab atau agent offline. Langkahnya ada di
+"Port MySQL dijawab program lain".
 
 Halaman master dan replika juga menampilkan versi, uptime, koneksi, disk,
 RAM, beban, lag, umur binlog, dan garis waktu kejadian 7 hari (bisa diperluas ke
@@ -1889,8 +1904,8 @@ tidak dikirim ke Telegram, kecuali jenis yang tidak pernah dibungkam
 karena bisa berarti kehilangan data atau dua master: master diduga
 tumbang, disk kritis, kunci replika terlepas, promote selesai sebagian,
 batas waktu kunci promote, master lama dikarantina, master tidak dipin,
-kunci promote master dipertahankan, dan empat peringatan kunci start master
-lama. Jenis itu tetap mengirim pesan pertama dan pesan pulihnya; hanya
+kunci promote master dipertahankan, agent tidak masuk ke MySQL, dan empat
+peringatan kunci start master lama. Jenis itu tetap mengirim pesan pertama dan pesan pulihnya; hanya
 pengulangannya yang ditunda. Saat Jangan ganggu berakhir, peringatan yang
 masih terbuka dikirim satu kali, dan panel mengirim satu ringkasan: rentang
 waktunya, jumlah peringatan yang terbuka selama senyap, dan daftarnya
@@ -6977,29 +6992,78 @@ ragu, tekan Ctrl+C dan lihat program itu dengan sudo ss -xlp."
 
 </details>
 
-###### MySQL tidak dihubungi: port itu dijawab program lain
+###### Port MySQL dijawab program lain
+
+Tampil sebagai status "Agent tidak masuk ke MySQL", dan sebagai pesan perintah yang memerlukan MySQL. MySQL server itu bisa saja hidup.
 
 **Yang harus dilakukan**
 
-1. Di server itu jalankan `sudo ss -ltnp`. Cari baris dengan port MySQL (biasanya 3306); kolom terakhir menyebut programnya.
-2. Bila program itu bukan MySQL: hentikan program itu, lalu nyalakan MySQL server itu. Tanyakan kepada pemilik akun yang disebut mengapa program itu memakai port MySQL.
-3. Bila program itu perantara yang memang Anda pasang di depan MySQL: tekan **Hubungkan MySQL** di halaman server itu dengan host dikosongkan, supaya agent memakai soket MySQL.
+1. Di server itu jalankan `sudo ss -ltnp` dan cari baris `mysqld`. Abaikan port 33060 (protokol lain). Bila tidak ada baris `mysqld`, jalankan `sudo ss -xlp`: MySQL yang hanya memakai soket tampil di sana.
+2. Bila `mysqld` ada: di halaman server itu, kartu MySQL, buka **Hubungkan ulang**, isi akun admin MySQL, kosongkan **Host** dan **Port**, lalu tekan **Hubungkan MySQL**. Agent lalu memakai soket MySQL, dan program perantara di depan MySQL boleh tetap berjalan.
+3. Bila langkah 2 gagal karena akun itu tidak berlaku untuk `localhost`, atau karena soket MySQL ada di `/tmp` (layanan agent tidak melihat `/tmp` server): isi **Host** dan **Port** dengan alamat dan port baris `mysqld` tadi. Bila alamatnya tertulis `*`, `0.0.0.0` atau `[::]`, isi Host dengan `127.0.0.1`.
+4. Bila langkah 2 gagal dan MySQL tidak punya port sendiri: pindahkan `socket` ke luar `/tmp` di konfigurasi MySQL (misalnya `/run/mysqld/mysqld.sock`), atau pakai akun admin yang berlaku untuk `localhost`. Pada master yang terkunci, jangan nyalakan ulang MySQL sebelum mengikuti peringatan di halaman server itu.
+5. Bila `mysqld` tidak ada sama sekali, mungkin MySQL mati: hentikan program yang memakai portnya, lalu nyalakan MySQL sesudah mengikuti peringatan di halaman server itu, bila ada. Tanyakan kepada pemilik akun yang disebut mengapa program itu memakai port MySQL.
+6. Bila master terkunci dan harus dibuka sekarang: jalankan di server itu `sudo dbpanel agent unlock-master`. Perintah itu masuk ke MySQL lewat soket bila port yang tersimpan ditolak, dan bila perlu meminta kata sandi root MySQL.
 
-**Artinya.** Akun MySQL agent disimpan dengan alamat (misalnya `127.0.0.1`), bukan host kosong. Program lain bisa memakai port itu selama MySQL mati dan meminta kata sandi admin MySQL, jadi agent memeriksa pemilik port sebelum mengirim apa pun. Dengan host kosong pemeriksaan ini tidak diperlukan.
+**Artinya.** Akun MySQL agent disimpan dengan alamat (misalnya `127.0.0.1`), bukan host kosong. Program lain bisa memakai port itu selama MySQL mati dan meminta kata sandi admin MySQL, jadi agent memeriksa pemilik port sebelum mengirim apa pun. Panel tidak menganggap MySQL server itu mati, dan tidak menawarkan promote darurat karenanya.
 
 <details>
 <summary>Teks lengkap di layar</summary>
 
-Bila pemilik port terbaca: "MySQL di `<alamat>` tidak dihubungi dan kata sandi akunnya tidak dikirim: port itu
-dijawab program milik akun sistem `<akun>`, bukan akun MySQL. Kemungkinan MySQL mati dan program
-lain memakai portnya. Lihat program itu di server ini dengan sudo ss -ltnp, hentikan program itu,
-lalu nyalakan MySQL. Bila program itu perantara yang memang Anda pasang, pakai Hubungkan MySQL di
-halaman server ini dengan host dikosongkan."
+Bila pemilik port terbaca: "Pakai Hubungkan MySQL di halaman server ini: kosongkan Host dan Port;
+bila itu gagal, isi keduanya dengan alamat dan port mysqld (bukan port 33060) di sudo ss -ltnp. Port
+MySQL `<alamat>` dijawab program milik akun sistem `<akun>`, bukan MySQL. Bila mysqld tidak ada di
+daftar itu, mungkin MySQL mati: hentikan program itu, lalu nyalakan MySQL sesudah mengikuti
+peringatan di halaman server ini, bila ada. Agent tidak mengirim kata sandi akun MySQL ke program
+itu."
 
-Bila tidak: "MySQL di `<alamat>` tidak dihubungi dan kata sandi akunnya tidak dikirim: pemilik program yang
-menjawab port itu tidak bisa dipastikan (`<sebab>`). Ini bisa terjadi sesaat ketika MySQL mati atau
-menyala ulang: coba lagi. Bila terus begitu, pakai Hubungkan MySQL di halaman server ini dengan host
-dikosongkan."
+Bila tidak: "Bila pesan ini tidak hilang sendiri, pakai Hubungkan MySQL di halaman server ini:
+kosongkan Host dan Port; bila itu gagal, isi keduanya dengan alamat dan port mysqld (bukan port
+33060) di sudo ss -ltnp. Pemilik program yang menjawab port MySQL `<alamat>` tidak bisa dipastikan
+(`<sebab>`); ini bisa terjadi sesaat ketika MySQL mati atau menyala ulang. Agent tidak mengirim kata
+sandi akun MySQL ke program itu."
+
+Keterangan status: "Agent tidak masuk ke MySQL karena port MySQL yang tersimpan dijawab program yang
+bukan MySQL atau yang pemiliknya tidak bisa dipastikan. Panel jadi tidak tahu apakah MySQL server
+ini hidup atau mati."
+
+Peringatan yang tertutup karena keadaan ini: "port MySQL sekarang dijawab program yang tidak
+dikenali agent sebagai MySQL, jadi keadaan MySQL tidak diketahui". Peringatan **Agent tidak masuk ke
+MySQL** yang tertutup tanpa MySQL terbaca: "program di port MySQL itu sudah tidak menjawab; sekarang
+panel membaca MySQL tidak menjawab atau agent offline".
+
+Halaman promote: "Promote belum bisa dijalankan: agent master `<master>` tidak masuk ke MySQL karena
+port MySQL yang tersimpan dijawab program yang bukan MySQL atau yang pemiliknya tidak bisa
+dipastikan, jadi panel tidak tahu apakah MySQL master itu hidup. Di halaman server `<master>`,
+bagian MySQL, pakai Hubungkan MySQL: kosongkan Host dan Port; bila itu gagal, isi keduanya dengan
+alamat dan port mysqld (bukan port 33060) di sudo ss -ltnp; lalu buka halaman promote lagi. Bila
+mysqld tidak ada di daftar itu karena MySQL master mati, hentikan program yang menjawab portnya;
+begitu panel membaca MySQL tidak menjawab, halaman promote menawarkan promote darurat."
+
+`sudo dbpanel agent unlock-master` yang masuk lewat soket: "Port MySQL yang tersimpan dijawab
+program yang bukan MySQL atau yang pemiliknya tidak bisa dipastikan, jadi perintah ini masuk ke
+MySQL lewat soket `<soket>` sebagai `<akun>`. Bila di panel agent server ini tetap tidak masuk ke
+MySQL, pakai Hubungkan MySQL di halaman server ini: kosongkan Host dan Port; bila itu gagal, isi
+keduanya dengan alamat dan port mysqld (bukan port 33060) di sudo ss -ltnp."
+
+Dengan `--ya`, bila akun agent dan root ditolak: "Server ini belum dibuka: port MySQL yang tersimpan
+dijawab program yang bukan MySQL atau yang pemiliknya tidak bisa dipastikan, dan MySQL di soket
+`<soket>` menolak akun agent dan root tanpa kata sandi (`<galat>`). Jalankan perintah ini tanpa
+--ya: sudo dbpanel agent unlock-master, lalu ketik kata sandi root MySQL saat diminta." Bila kata
+sandi root salah: "Server ini belum dibuka: port MySQL yang tersimpan dijawab program yang bukan
+MySQL atau yang pemiliknya tidak bisa dipastikan, dan MySQL di soket `<soket>` menolak kata sandi
+root MySQL itu (`<galat>`). Siapkan kata sandi root MySQL yang benar, lalu jalankan lagi: sudo
+dbpanel agent unlock-master"
+
+Bila soket tidak menjawab: "Server ini belum dibuka: port MySQL yang tersimpan dijawab program yang
+bukan MySQL atau yang pemiliknya tidak bisa dipastikan, dan MySQL tidak bisa dihubungi lewat soket
+`<soket>` (`<galat>`). Pastikan MySQL menyala; bila MySQL tidak mau menyala karena portnya dipakai,
+hentikan dulu program yang memakainya (lihat dengan sudo ss -ltnp). Lalu jalankan lagi: sudo dbpanel
+agent unlock-master" Bila soket itu milik program lain: "Server ini belum dibuka: port MySQL yang
+tersimpan dijawab program yang bukan MySQL atau yang pemiliknya tidak bisa dipastikan, dan soket
+`<soket>` tidak bisa dipercaya sebagai soket MySQL (`<sebab>`), jadi tidak ada kata sandi yang
+dikirim. Lihat program itu dengan sudo ss -xlp, hentikan, nyalakan MySQL, lalu jalankan lagi: sudo
+dbpanel agent unlock-master"
 
 </details>
 
@@ -7799,7 +7863,7 @@ mana langkahnya dikerjakan:
 
 5. Di panel, buka halaman server itu. Di kartu MySQL, buka **Hubungkan
    ulang**. Isi **Pengguna MySQL** dengan `panel_admin` dan **Kata sandi**
-   dengan sandinya. Kosongkan **Host (opsional)**. Tekan **Hubungkan
+   dengan sandinya. Kosongkan **Host (opsional)** dan **Port (opsional)**. Tekan **Hubungkan
    MySQL**.
 6. Bila server itu master: kerjakan ini untuk setiap replikanya yang
    mengikuti semua database. Langkah ini tidak merugikan replika yang sudah

@@ -43,7 +43,7 @@
 
 <section class="card bg-base-100 mb-4" data-promote-mode>
   <div class="card-body gap-2 p-6">
-    <h2>Mode: {{if .Emergency}}Darurat (master tidak terjangkau){{else}}Terencana (master hidup){{end}}</h2>
+    <h2>Mode: {{if .View.MasterRefused}}Belum bisa ditentukan{{else if .Emergency}}Darurat (master tidak terjangkau){{else}}Terencana (master hidup){{end}}</h2>
     {{if .Emergency}}
     <p>Panel tidak bisa memakai MySQL master {{.Master.Name}}{{with .MasterStatus}} (status: {{.}}){{end}}, jadi hanya promote darurat yang tersedia: replika terpilih dijadikan master dengan transaksi yang sudah diterimanya. Anda tidak memilih mode; mode mengikuti keadaan master.</p>
     <p class="text-sm">Ragu master benar-benar tidak terjangkau? <a class="btn btn-sm" href="/masters/{{.Master.ID}}/promote">Periksa sekarang</a> membuka ulang halaman ini dan meminta laporan baru dari master dan tiap replika.</p>
@@ -56,6 +56,8 @@
     {{if .LostKnown}}
     <p class="text-sm">Panel membaca binlog terakhir di disk master: {{if .Lost}}ada {{.Lost}} transaksi yang belum sampai ke replika mana pun{{else}}semua transaksi di binlog master sudah sampai ke replika paling mutakhir{{end}}.</p>
     {{end}}
+    {{else if .View.MasterRefused}}
+    <p>Agent master tersambung, tetapi tidak masuk ke MySQL, jadi panel tidak tahu apakah MySQL master itu hidup. Mode mengikuti keadaan master dan baru bisa ditentukan sesudah agent bisa membacanya. <a class="btn btn-sm" href="/servers/{{.Master.ID}}">Buka halaman server</a></p>
     {{else}}
     {{if .LastReport}}<p class="text-sm" data-master-report>Laporan master: pukul <span class="mono">{{.LastReport}}</span> ({{.LastReportAgo}}).</p>{{end}}
     <p>Agent master tersambung dan MySQL master menjawab{{with .MasterStatus}} (status: {{.}}){{end}}, jadi promote berjalan terencana: panel mengunci master, menunggu replika terpilih menerapkan semua transaksi master, lalu menjadikannya master baru. Tidak ada transaksi yang hilang. Anda tidak memilih mode; mode mengikuti keadaan master.</p>

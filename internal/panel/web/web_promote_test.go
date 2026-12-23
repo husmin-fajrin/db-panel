@@ -1445,3 +1445,28 @@ func TestPromoteOwnUnknownWarnsButStaysSelectable(t *testing.T) {
 	rec = e.do("GET", "/masters/1/promote", nil, c)
 	wantNoBody(t, rec, "Transaksi di luar master: tidak diketahui")
 }
+
+// A master whose agent refused the program on MySQL's port may be alive: the
+// screen is neither the emergency's nor the planned one's, and a post is
+// refused with the same text, whatever mode it was made for.
+func TestPromotePageRefusedMaster(t *testing.T) {
+	e, f, _ := promoteEnv(t)
+	c := e.cookie()
+	v := plannedView()
+	v.MasterRefused = true
+	f.setView(v)
+	text := "Promote belum bisa dijalankan"
+	rec := e.do("GET", "/masters/1/promote", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "data-promote-blocked", text, "Hubungkan MySQL", "Mode: Belum bisa ditentukan")
+	wantNoBody(t, rec, "Darurat (master tidak terjangkau)", "Terencana (master hidup)", "sudah menerima semua transaksi master",
+		`data-confirm-action="promote"`)
+	for _, mode := range []string{"planned", "emergency"} {
+		rec = e.do("POST", "/masters/1/promote",
+			withToken(t, e, promoteForm("2", mode, "old_master_dead", "1", "confirm_name", "db-master"), web.ActPromote, "master", 1), c)
+		if rec.Code < 400 {
+			t.Errorf("%s: code %d", mode, rec.Code)
+		}
+		wantBody(t, rec, text)
+	}
+}

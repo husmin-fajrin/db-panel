@@ -17,6 +17,7 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/config"
 	"github.com/husmin-fajrin/db-panel/internal/agent/probe"
+	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // Managed block markers in the main option file.
@@ -66,6 +67,7 @@ type host struct {
 	svc          ServiceController
 	creds        CredentialStore
 	rootPassword string
+	socketLogin  *proto.ConnectParams // SocketHost: the login over the socket
 	sys          probe.System
 	logger       *slog.Logger
 }
@@ -75,6 +77,9 @@ func (h *host) Service() ServiceController { return h.svc }
 func (h *host) OSFamily() string           { return probe.OSFamily(h.sys) }
 
 func (h *host) Open(ctx context.Context) (*sql.DB, error) {
+	if h.socketLogin != nil {
+		return openSocket(ctx, h.l, *h.socketLogin)
+	}
 	return OpenDB(ctx, h.creds, h.l, h.rootPassword, h.logger)
 }
 

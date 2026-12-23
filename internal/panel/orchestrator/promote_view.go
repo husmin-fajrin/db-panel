@@ -97,9 +97,13 @@ type Candidate struct {
 type PromoteView struct {
 	// Mode is proto.PromotePlanned when the master's agent is online and
 	// its MySQL answers, proto.PromoteEmergency otherwise.
-	Mode         string
-	Master       store.Server
-	LastReportAt *time.Time // the master's last health report
+	Mode string
+	// MasterRefused: the master's agent did not log in to its MySQL
+	// (monitor.StatusRefused), so whether the master is up is not known.
+	// Mode is then planned, and a promotion is refused (ErrMasterRefused).
+	MasterRefused bool
+	Master        store.Server
+	LastReportAt  *time.Time // the master's last health report
 	// LastReportArrivedAt: when the panel received that report, by its
 	// own clock (LastReportAt is that less the age the agent states); nil
 	// when none arrived since the panel started.
@@ -203,7 +207,7 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 
 	mv, _ := r.view(masterServerID)
 	masterOnline := r.d.Hub.IsOnline(masterServerID)
-	v.Mode = promoteMode(mv, masterOnline)
+	v.Mode, v.MasterRefused = promoteMode(mv, masterOnline), masterRefused(mv, masterOnline)
 	if v.Mode == proto.PromoteEmergency {
 		if v.Outside, err = r.outsideMasters(r.topologyMasterUUIDs(masterServerID)...); err != nil {
 			return PromoteView{}, err
@@ -614,14 +618,24 @@ func (r *Runner) writePause(v PromoteView) string {
 // PromoteMode is the mode a promotion of master masterServerID has now,
 // from the panel's last report of it and its agent's connection (no agent
 // call): planned while its agent is connected and its MySQL answers,
-// emergency otherwise. PromoteView answers the same after asking for
+// emergency otherwise; a master whose agent does not log in to its MySQL is
+// never an emergency (masterRefused). PromoteView answers the same after asking for
 // fresh reports.
 func (r *Runner) PromoteMode(masterServerID int64) string {
 	mv, _ := r.view(masterServerID)
 	return promoteMode(mv, r.d.Hub.IsOnline(masterServerID))
 }
 
+// masterRefused reports whether the master's connected agent does not log in
+// to the program on MySQL's port: MySQL may be alive.
+func masterRefused(mv monitor.View, online bool) bool {
+	return online && mv.Status.Code == monitor.StatusRefused
+}
+
 func promoteMode(mv monitor.View, online bool) string {
+	if masterRefused(mv, online) {
+		return proto.PromotePlanned
+	}
 	if online && mv.Snap != nil && mv.Snap.MySQLOK {
 		switch mv.Status.Code {
 		// Menunggu laporan pertama: the last report predates a reconnect.

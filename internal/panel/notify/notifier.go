@@ -50,6 +50,7 @@ var (
 // loss or two writable masters.
 var unsnoozableKinds = map[string]bool{
 	monitor.KindMasterDown:           true,
+	monitor.KindMySQLRefused:         true, // it may hide a dead master
 	monitor.KindDiskCrit:             true,
 	monitor.KindReplicaUnlocked:      true,
 	monitor.KindPromotePartial:       true,

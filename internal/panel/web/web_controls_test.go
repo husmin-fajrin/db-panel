@@ -716,7 +716,7 @@ var snoozeKindLabels = []string{
 	"Batas waktu kunci promote", "Master lama dikarantina", "Master tidak dipin",
 	"Master lama belum terjamin terkunci saat menyala", "Master lama sempat bisa ditulis",
 	"Kunci start master lama tidak dipakai MySQL", "MySQL master lama gagal menyala karena kunci start",
-	"Kunci promote master dipertahankan",
+	"Kunci promote master dipertahankan", "Agent tidak masuk ke MySQL",
 }
 
 // TestSnoozeDialogListsKinds: the pages with a Jangan ganggu button carry

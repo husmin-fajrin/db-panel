@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -213,6 +214,9 @@ func evidenceFromMySQL(in mysqlEvidenceInput) (ReplicaEvidence, error) {
 // MySQL that did not answer is EvidenceUnreadable.
 func evidenceFromSnapshotLocked(s proto.HealthSnapshot, p *Pins) ReplicaEvidence {
 	if !s.MySQLOK {
+		if s.MySQLRefused {
+			return unreadableEvidence(errors.New(s.MySQLError))
+		}
 		return unreadableEvidence(fmt.Errorf("MySQL tidak menjawab: %s", s.MySQLError))
 	}
 	ev, _ := evidenceFromMySQL(mysqlEvidenceInput{HasChannel: s.Replica != nil, ReadOnly: s.ReadOnly,
@@ -319,6 +323,9 @@ func readEvidence(ctx context.Context, q evidenceQuerier, p *Pins) ReplicaEviden
 func ReadReplicaEvidence(ctx context.Context, h Host, p *Pins) ReplicaEvidence {
 	db, err := openAdmin(ctx, h)
 	if err != nil {
+		if errors.Is(err, errListenerRefused) {
+			return unreadableEvidence(err)
+		}
 		return unreadableEvidence(fmt.Errorf("MySQL tidak menjawab: %w", err))
 	}
 	defer db.Close()

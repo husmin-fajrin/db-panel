@@ -795,3 +795,31 @@ func TestNoUnlockSQLOutsideGuide(t *testing.T) {
 	}
 	t.Error("guide page has no bekas-replika-mandiri")
 }
+
+// A master whose agent refused the program on MySQL's port: the page says so
+// and shows the agent's words and the exit whole, no "MySQL tidak menjawab",
+// no guide to an emergency promote.
+func TestMasterPageRefusedListener(t *testing.T) {
+	e, mon, _ := monitorEnv(t)
+	c := e.cookie()
+	words := "Port MySQL 127.0.0.1:3306 dijawab program lain. " + strings.Repeat("rincian ", 45) + "UJUNG-KALIMAT"
+	v := monitor.View{ServerID: 1, Role: store.RoleMaster, ReceivedAt: monNow,
+		Status: monitor.Status{Code: monitor.StatusRefused, Severity: monitor.SevCrit, Detail: "rincian status"},
+		Snap:   &proto.HealthSnapshot{MySQLRefused: true, MySQLError: words}}
+	mon.setView(v)
+	rec := e.do("GET", "/masters/1", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, monitor.StatusRefused, "Hubungkan MySQL", "sudo ss -ltnp", "UJUNG-KALIMAT", "Pesan agent")
+	wantNoBody(t, rec, "MySQL tidak menjawab", "Yang bisa dilakukan sekarang", "Pesan MySQL")
+
+	rec = e.do("GET", "/servers/1/status-fragment", nil, c)
+	wantBody(t, rec, monitor.StatusRefused, "Hubungkan MySQL")
+	wantNoBody(t, rec, "tidak menjawab")
+
+	v.ServerID, v.Role = 2, store.RoleReplica
+	mon.setView(v)
+	rec = e.do("GET", "/replicas/2", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, monitor.StatusRefused, "UJUNG-KALIMAT", "Pesan agent")
+	wantNoBody(t, rec, "MySQL tidak menjawab")
+}

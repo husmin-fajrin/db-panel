@@ -17,7 +17,11 @@ const (
 	StatusAgentOffline = "Agent offline"
 	StatusNeedsUpgrade = "Agent perlu dimutakhirkan"
 	StatusUnreachable  = "Tidak terjangkau"
-	StatusStopped      = "Berhenti"
+	// StatusRefused: the agent did not log in to the program that answers
+	// MySQL's stored address (proto.HealthSnapshot.MySQLRefused). MySQL may
+	// be up or down: it is never read as either.
+	StatusRefused = "Agent tidak masuk ke MySQL"
+	StatusStopped = "Berhenti"
 	// StatusHeld: the agent holds this replica's replication after a
 	// promote that did not finish (design item 2, P134); it takes the place
 	// of Berhenti and Berhenti (di luar panel) while its report says so.
@@ -55,7 +59,7 @@ const (
 // here; DeriveReplica raises it to SevCrit after Thresholds.DisconnectAlert.
 func SeverityOf(code string) Severity {
 	switch code {
-	case StatusAgentOffline, StatusUnreachable, StatusStopped, StatusStoppedOutside, StatusHeld, StatusDown, StatusLocked,
+	case StatusAgentOffline, StatusUnreachable, StatusStopped, StatusStoppedOutside, StatusHeld, StatusDown, StatusLocked, StatusRefused,
 		StatusNeedsRebuild:
 		return SevCrit
 	case StatusPaused, StatusDisconnected, StatusLagging, StatusNeedsRepoint:
@@ -113,6 +117,11 @@ const (
 // detailHeld is the detail of StatusHeld (P231). The page's own sentence
 // (P134) says since when and the way out.
 const detailHeld = "Replikasi ditahan agent sesudah promote yang dibatalkan; jalan keluarnya ada di halaman replika di panel"
+
+// detailRefused (P499) is the detail of StatusRefused. It holds for both of
+// the agent's refusals (P491, P492) and claims nothing about MySQL.
+const detailRefused = "Agent tidak masuk ke MySQL karena port MySQL yang tersimpan dijawab program yang bukan MySQL atau yang pemiliknya " +
+	"tidak bisa dipastikan. Panel jadi tidak tahu apakah MySQL server ini hidup atau mati."
 
 // downAgentOffline starts the detail of a master presumed down because its
 // agent is offline (the alternative is MySQL not answering).
@@ -216,6 +225,9 @@ func DeriveReplica(in ReplicaInput, th Thresholds) Status {
 	}
 	if in.NeedsUpgrade {
 		return set(StatusNeedsUpgrade, "Versi agent perlu dimutakhirkan untuk pemantauan")
+	}
+	if refused(snap) {
+		return set(StatusRefused, detailRefused)
 	}
 	if !usable {
 		detail := "MySQL tidak menjawab"
@@ -339,6 +351,9 @@ func DeriveMaster(in MasterInput, th Thresholds) Status {
 	if in.NeedsUpgrade {
 		return set(StatusNeedsUpgrade, "Versi agent perlu dimutakhirkan untuk pemantauan")
 	}
+	if refused(in.Snap) {
+		return set(StatusRefused, detailRefused)
+	}
 	if in.Snap == nil || !in.Snap.MySQLOK {
 		if !in.UnreachableSince.IsZero() && in.Now.Sub(in.UnreachableSince) >= th.DownAfter {
 			return set(StatusDown, fmt.Sprintf("Diduga tumbang (MySQL tidak menjawab): MySQL tidak menjawab %s%s",
@@ -365,6 +380,12 @@ func DeriveMaster(in MasterInput, th Thresholds) Status {
 		return set(StatusLocked, "Master dikunci (read_only aktif, super_read_only mati): akun aplikasi tanpa hak SUPER tidak bisa menulis")
 	}
 	return set(StatusHealthy, "Master menjawab dan bisa ditulisi")
+}
+
+// refused reports whether snap says the agent did not log in to the program
+// on MySQL's address: whether MySQL answers is then not known.
+func refused(snap *proto.HealthSnapshot) bool {
+	return snap != nil && !snap.MySQLOK && snap.MySQLRefused
 }
 
 // NoWrites reports whether MySQL refuses writes from every account: both
