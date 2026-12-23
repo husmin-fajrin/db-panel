@@ -28,7 +28,17 @@ const (
 	testP394d          = "Kunci promote server ini pernah diklaim kandidat dengan server_uuid %[1]s, lalu dilepas root; kandidat itu mungkin sudah menjadi master. Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Bila server dengan server_uuid %[1]s bisa ditulis, Anda akan punya dua master dan datanya bercabang tanpa bisa disatukan lagi. Sebelum itu, masuklah sendiri ke setiap server yang mungkin menjadi kandidat, hentikan agent di sana (sudo systemctl stop dbpanel-agent), lalu jalankan SELECT @@GLOBAL.server_uuid, @@GLOBAL.read_only, @@GLOBAL.super_read_only; Jangan lanjutkan bila ada server dengan server_uuid %[1]s yang menjawab 0 di salah satu angka, atau yang tidak bisa Anda periksa dan tidak bisa Anda pastikan mati. Sesudah server ini dibuka atau Anda memutuskan tidak membukanya, nyalakan lagi agent yang Anda hentikan (sudo systemctl start dbpanel-agent)."
 	testP411           = "Perhatian: master lama %s masih menjawab di port MySQL saat ini diperiksa. Pastikan aplikasi tidak lagi menulis ke sana sebelum menjawab ya."
 	testP412           = "Replikasi masih dikonfigurasi di server ini. Sesudah perintah ini panel boleh membuka server ini untuk ditulis walau replikasi masih dikonfigurasi; tulisan dari aplikasi dan dari master lama lalu bercampur. Hentikan dulu replikasinya (STOP REPLICA; RESET REPLICA ALL; sebagai root MySQL) kecuali Anda tahu mengapa tidak."
-	testP438           = "replikasi masih dikonfigurasi di server ini"
+	// The forms for a record that does not say whether this server was a
+	// replica or an old master (P519, P521, P522).
+	testP519 = "Agent tidak bisa memastikan server ini bekas replika atau bekas master: catatannya (sumber %s) tidak menyebutnya. " +
+		"Bila bekas master, server ini dan master penggantinya mungkin masing-masing memuat data yang tidak ada di yang lain: jangan membuang data server ini, " +
+		"dan jangan membukanya untuk ditulis, sebelum data kedua server diperiksa. Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. " +
+		"Bila server lain itu masih dipakai aplikasi, Anda akan punya dua server yang menerima tulisan, dan datanya bercabang tanpa bisa disatukan lagi. " +
+		"Lanjutkan hanya bila server lain itu tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri. Perintah ini tidak menghentikan replikasi."
+	testP521 = "Server ini juga tercatat dengan sumber %[1]s. Bila server itu masih dipakai aplikasi, Anda juga akan punya dua server yang menerima tulisan. " +
+		"Jangan lanjutkan sebelum memastikan %[1]s tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri."
+	testP522 = "Perhatian: server %s masih menjawab di port MySQL saat ini diperiksa. Pastikan aplikasi tidak lagi menulis ke sana sebelum menjawab ya."
+	testP438 = "replikasi masih dikonfigurasi di server ini"
 
 	testCandidate = "11111111-2222-3333-4444-555555555555"
 )
@@ -106,8 +116,11 @@ func TestSetRoleMasterAsksP394WithEvidence(t *testing.T) {
 			writePinFiles(t, dir, map[string]string{mysql.SourceFile: "10.0.0.1:3306\n"})
 		}, fmt.Sprintf(testP394, "sumber yang dipin 10.0.0.1:3306")},
 		{"E2 record on unassigned", "unassigned", func(t *testing.T, dir string) {
-			writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt})
+			writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt, Origin: mysql.OriginReplica})
 		}, fmt.Sprintf(testP394, "dilepas dari replika 10.9.9.9:3306 pada 2026-12-01T10:00:00Z")},
+		{"E2 record without the mark on unassigned", "unassigned", func(t *testing.T, dir string) {
+			writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt})
+		}, fmt.Sprintf(testP519, "10.9.9.9:3306")},
 		{"unreadable record", "unassigned", func(t *testing.T, dir string) {
 			writePinFiles(t, dir, map[string]string{mysql.FormerReplicaFile: "bukan json\n"})
 		}, ""}, // text checked by prefix below
@@ -192,19 +205,33 @@ func TestSetRoleMasterP392dForm(t *testing.T) {
 
 // TestSetRoleMasterClaimedNamesLastSource: old master M, claimed by C, was
 // rebuilt as a replica of C, followed the next master D and was detached. The
-// question names C's server_uuid and D, and warns that D still answers.
+// question names C's server_uuid and D, and warns that D still answers. The
+// rebuild marked the record; one that an older agent rebuilt has no mark, so
+// D is named and probed all the same, but not called its former master.
 func TestSetRoleMasterClaimedNamesLastSource(t *testing.T) {
 	stubNoMysqldInstalled(t)
-	calls := stubProbe(t, true)
-	dir := roleDir(t, "unassigned")
-	writeRecord(t, dir, mysql.FormerReplica{At: recordAt, CandidateUUID: testCandidate})
 	const d = "10.0.0.4:3306"
-	writePinFiles(t, dir, map[string]string{mysql.SourceFile: d + "\n"})
-	writeRecord(t, dir, mysql.FormerReplica{Source: d, At: recordAt}) // mysql.releaseRole
-	code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
-	want := askedScreen(t, "unassigned", fmt.Sprintf(testP411, d)+"\n"+fmt.Sprintf(testP394d, testCandidate)+" "+fmt.Sprintf(testP496, d))
-	if code != 1 || out != want || *calls != 1 {
-		t.Errorf("code %d, stdout %q, stderr %q, probes %d; want 1, stdout %q, 1 probe", code, out, errOut, *calls, want)
+	for _, c := range []struct {
+		name     string
+		rebuilt  mysql.RecordOrigin
+		greeted  string
+		recorded string
+	}{
+		{"marked by the rebuild", mysql.OriginReplica, testP411, testP496},
+		{"no mark", mysql.OriginUnmarked, testP522, testP521},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			calls := stubProbe(t, true)
+			dir := roleDir(t, "unassigned")
+			writeRecord(t, dir, mysql.FormerReplica{At: recordAt, CandidateUUID: testCandidate, Origin: c.rebuilt})
+			writePinFiles(t, dir, map[string]string{mysql.SourceFile: d + "\n"})
+			writeRecord(t, dir, mysql.FormerReplica{Source: d, At: recordAt, Origin: mysql.OriginReplica}) // mysql.releaseRole
+			code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+			want := askedScreen(t, "unassigned", fmt.Sprintf(c.greeted, d)+"\n"+fmt.Sprintf(testP394d, testCandidate)+" "+fmt.Sprintf(c.recorded, d))
+			if code != 1 || out != want || *calls != 1 {
+				t.Errorf("code %d, stdout %q, stderr %q, probes %d; want 1, stdout %q, 1 probe", code, out, errOut, *calls, want)
+			}
+		})
 	}
 }
 
@@ -368,7 +395,7 @@ func TestSetRoleMasterMySQLDownKeepsFileEvidence(t *testing.T) {
 	t.Run("claimed lock", func(t *testing.T) {
 		calls := stubProbe(t, true)
 		dir := roleDir(t, "unassigned")
-		writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt, CandidateUUID: testCandidate})
+		writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt, CandidateUUID: testCandidate, Origin: mysql.OriginReplica})
 		code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
 		if want := askedScreen(t, "unassigned", fmt.Sprintf(testP411, "10.9.9.9:3306")+"\n"+fmt.Sprintf(testP394d, testCandidate)+" "+fmt.Sprintf(testP496, "10.9.9.9:3306")); code != 1 || out != want || *calls != 1 {
 			t.Errorf("code %d, stdout %q, stderr %q, probes %d; want 1 and the P392d form %q", code, out, errOut, *calls, want)
@@ -386,10 +413,20 @@ func TestSetRoleMasterMySQLDownKeepsFileEvidence(t *testing.T) {
 	t.Run("record without a pin names no master", func(t *testing.T) {
 		calls := stubProbe(t, true)
 		dir := roleDir(t, "unassigned")
-		writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt})
+		writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt, Origin: mysql.OriginReplica})
 		_, out, _ := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
 		if !strings.Contains(out, "Server ini bekas replika (dilepas dari replika 10.9.9.9:3306 pada 2026-12-01T10:00:00Z; "+cause) || strings.Contains(out, "masih menjawab") || *calls != 0 {
 			t.Errorf("stdout %q, probes %d; want the record named with MySQL's cause and no P411", out, *calls)
+		}
+	})
+	t.Run("record without the mark", func(t *testing.T) {
+		calls := stubProbe(t, true)
+		dir := roleDir(t, "unassigned")
+		writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt})
+		code, out, _ := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+		if code != 1 || !strings.Contains(out, fmt.Sprintf(testP519, "10.9.9.9:3306")+" MySQL di server ini tidak bisa diperiksa ("+cause) ||
+			!strings.HasSuffix(out, askText+cancelledText+"\n") || strings.Contains(out, "masih menjawab") || *calls != 0 {
+			t.Errorf("code %d, stdout %q, probes %d; want the source named, MySQL's cause and the question", code, out, *calls)
 		}
 	})
 	t.Run("no files", func(t *testing.T) {
