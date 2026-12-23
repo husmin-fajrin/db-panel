@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.131 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.132 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -153,6 +153,11 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.121 | 12 | Promote ditolak sejak awal bila replika terdaftar menjawab tetapi menolak login (AG2-5); replika dikenali lewat alamat yang dihubungi, bukan nama; pesan terpisah bila replika itu masih tersambung |
 | 0.2.122 | 13 | Panel mengenali kunci promote yang diklaim: Ulangi tanpa mengunci ulang dan tanpa batas waktu, kotak P403 menggantikan tombol Buka kunci promote, peringatan P420, P418/P418a di halaman server; klaim ikut laporan kesehatan; promote yang sudah terkirim tetap bisa diteruskan saat master lama mati; selama promote berjalan saran P179 tetap berlaku. Belum aktif sampai pekerjaan 15. |
 | 0.2.123 | 14 | Sebelum mengunci master untuk promote, agent memeriksa lebih dulu dan menolak tanpa mengunci (P416a–c: klaim sedang dipegang, pengaturan tersimpan mati, kunci backup dipegang) lalu mengambil sesi sewa sebelum tanda kunci (P415); gagal sesudahnya menutup sewa paling akhir. Panel menampilkan nama bagian README pada P416a tanpa membuka teks berkutip lain. Dua uji usang disesuaikan. |
+| 0.2.124 | 15 | Agent: tanda kunci promote kini berlaku di semua jalur yang membuka master sendiri; master yang kuncinya sudah diklaim kandidat tidak pernah dibuka otomatis, dan pembukaan lewat root tercatat |
+| 0.2.125 | 16 | Berkas pemasangan agent (sertifikat, kunci, konfigurasi) ditulis utuh atau tidak sama sekali, sehingga pemasangan yang terputus tidak meninggalkan berkas setengah jadi (AG2-6) |
+| 0.2.126 | 17 | Token pemasangan agent baru dianggap terpakai bersama terbitnya sertifikat, dan pemakaiannya masuk catatan audit (PC2-1, P410) |
+| 0.2.127 | 18 | README dan Panduan diperbarui untuk klaim kandidat, persetujuan root, dan unlock-master; tes penjaga memastikan teks yang dikutip dokumen sama dengan yang ditampilkan panel |
+| 0.2.132 | 5b-3d tinjauan akhir | Perbaikan dari tinjauan akhir dan audit keamanan: sebelum menulis lewat TCP agent memastikan pemilik port MySQL memang MySQL (bila bukan, tidak ada yang dikirim dan panel memberi peringatan); panel meminta kata sandi panel saat membuat replika baru dan menambah database; batas jumlah koneksi di port agent; pembukaan paksa oleh root bertahan; master lama dan bekas replika dibedakan dalam catatan; peringatan master mati tetap keluar walau port master ditempati program lain; unlock-master bisa lewat soket; banyak teks operator dibetulkan |
 
 ## 0.2.0 dan sebelumnya
 
