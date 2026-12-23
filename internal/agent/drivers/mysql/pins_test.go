@@ -1250,8 +1250,16 @@ func TestConfigureReplicationEndsQuarantine(t *testing.T) {
 	const noLoad = "sumber replikasi sudah diatur, tetapi server ini tetap dikarantina: agent tidak punya catatan salinan " +
 		"data dari bangun ulang ini (misalnya karena agent dimulai ulang di tengah jalan). Mulai lagi Bangun ulang sebagai " +
 		"replika dari panel; tombol \"Ulangi dari tahap ini\" pada pekerjaan ini tidak cukup, karena salinan data harus diulang."
-	if resp.OK || resp.Error == nil || resp.Error.Message != noLoad {
-		t.Fatalf("configureReplication without a load = %+v, want the error %q", resp, noLoad)
+	// The flags above were only SET GLOBAL: the load rule stored them ON
+	// before the command, and the failed command still says so (P431).
+	want := noLoad + " " + fmt.Sprintf(wantP431Stored, "mysql.configureReplication")
+	if resp.OK || resp.Error == nil || resp.Error.Message != want {
+		t.Fatalf("configureReplication without a load = %+v, want the error %q", resp, want)
+	}
+	for _, name := range []string{"read_only", "super_read_only"} {
+		if got := persisted(t, rootDB(t, inst), name); got != "ON" {
+			t.Errorf("persisted %s after configureReplication = %q, want ON as the answer says", name, got)
+		}
 	}
 	if role := pinFile(t, dir, mysql.RoleFile); role != "quarantined" {
 		t.Fatalf("role pin after configureReplication without a load = %q, want quarantined", role)

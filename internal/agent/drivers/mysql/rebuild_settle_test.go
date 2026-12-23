@@ -432,7 +432,13 @@ func TestSettleRefusedWhenFlagsOffNow(t *testing.T) {
 	r := newSettleRig(t)
 	r.dump("toko")
 	execAll(t, rootDB(t, r.target), "SET GLOBAL super_read_only = OFF")
-	r.wantSettleRefused("flags off at the settle", mysql.ErrWritableSinceLoad.Error())
+	// The load rule locks the server again before the command; the refused
+	// command still says so (P431), and the quarantine is kept all the same.
+	r.wantSettleRefused("flags off at the settle",
+		mysql.ErrWritableSinceLoad.Error()+" "+wantP431("mysql.configureReplication", "ON", "OFF", false))
+	if sro, ro := readOnly(t, rootDB(t, r.target)); !sro || !ro {
+		t.Errorf("super_read_only=%v read_only=%v after the refused settle, want both ON as the answer says", sro, ro)
+	}
 }
 
 // TestSettleWaitsForCLILift: while a dbpanel agent command holds the lift
