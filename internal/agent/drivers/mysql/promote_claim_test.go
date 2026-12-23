@@ -376,6 +376,10 @@ func TestRecheckFailsEachCondition(t *testing.T) {
 		{"claim NULL", func(f *peerFake) { f.ownsOf = nil }, fmt.Sprintf(wantClaimFailed, ruleOldKey, 20, wantCauseClaimGone)},
 		{"marker nobody", func(f *peerFake) { f.grants = [][]string{{usageLine, lockLine(mysql.NobodyMarker)}} }, fmt.Sprintf(wantClaimFailed, ruleOldKey, 20, wantCauseClaimGone)},
 		{"marker gone", func(f *peerFake) { f.grants = [][]string{{usageLine}} }, fmt.Sprintf(wantClaimFailed, ruleOldKey, 20, wantCauseClaimGone)},
+		{"marker no longer parses", func(f *peerFake) { f.grants = [][]string{{usageLine, lockLine("dbp-rusak")}} }, fmt.Sprintf(wantClaimFailed, ruleOldKey, 20, wantCauseClaimGone)},
+		{"two markers", func(f *peerFake) {
+			f.grants = [][]string{{usageLine, lockLine(uName(m)), lockLine(mysql.NobodyMarker)}}
+		}, fmt.Sprintf(wantClaimFailed, ruleOldKey, 20, wantCauseClaimGone)},
 		{"marker of another key", func(f *peerFake) {
 			f.grants = [][]string{{usageLine, lockLine(uName(claimU("0000000000000001")))}}
 		}, fmt.Sprintf(wantClaimFailed, ruleOldKey, 20, wantCauseClaimGone)},

@@ -65,7 +65,7 @@ func textP400(uuid, why string) string { return fmt.Sprintf(textP400Fmt, uuid, w
 // claimWhy is P400's second %s for a claimed lock l: how and when the lease
 // went.
 func claimWhy(l PromoteLock) string {
-	at := l.ClaimedAt.UTC().Format(claimTimeLayout)
+	at := claimedAtText(l)
 	switch l.ClaimCause {
 	case claimCauseClaimed:
 		holder := l.ClaimHolder
@@ -79,6 +79,18 @@ func claimWhy(l PromoteLock) string {
 		return fmt.Sprintf("agent menyala ulang pada %s", at)
 	}
 	return fmt.Sprintf("kunci sewa tidak lagi dipegang pada %s", at)
+}
+
+// textClaimedAtUnknown stands where a text says when a lock was claimed and
+// its file does not say.
+const textClaimedAtUnknown = "waktu yang tidak tercatat"
+
+// claimedAtText is when l was claimed, for a text.
+func claimedAtText(l PromoteLock) string {
+	if l.ClaimedAt.IsZero() {
+		return textClaimedAtUnknown
+	}
+	return l.ClaimedAt.UTC().Format(claimTimeLayout)
 }
 
 // lockClaimed is the status fields of the lock file: nil, "" when there is no
@@ -444,14 +456,16 @@ func (d *Driver) closeLeaseDB() {
 // cause "agent menyala ulang", before any guard round can open on it. An
 // OpenedAt without OpenDone is cleared (the opening did not finish). A flock
 // that cannot be had leaves the file as it is: the guard's own settling
-// (settleOpening) does the same at its first round.
+// (settleOpening) does the same at its first round. A lock file that cannot
+// be read is no error here: nothing settles it, and the guard's own rounds
+// say so and keep the master locked.
 func (d *Driver) settleLeaseAtStart() error {
 	if d.pins == nil {
 		return nil
 	}
 	l, ok, err := d.pins.ReadLock()
 	if err != nil || !ok {
-		return err
+		return nil
 	}
 	if !l.OpenDone.IsZero() {
 		// Opened by this path: M is writable, the guard finishes the file.
@@ -467,7 +481,7 @@ func (d *Driver) settleLeaseAtStart() error {
 	defer unlock()
 	l, ok, err = d.pins.ReadLock()
 	if err != nil || !ok {
-		return err
+		return nil
 	}
 	d.settleNotOpened(context.Background(), l, true)
 	return nil

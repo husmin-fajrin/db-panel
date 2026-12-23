@@ -435,6 +435,9 @@ func (c *claimSession) RecheckBeforeOpen(ctx context.Context, nonce, selfUUID st
 	case errors.Is(err, errMarkerDiffer):
 		// Two readings that disagree: the marker moved while it was read.
 		return errMarkerChanged
+	case errors.Is(err, errMarkerBroken), errors.Is(err, errMarkerMany):
+		// Read, and no longer a marker: the one read at the start changed.
+		return errMarkerChanged
 	case err != nil:
 		return &claimReadError{fmt.Errorf("%s", cutText(err.Error(), maxPeerErr))}
 	}

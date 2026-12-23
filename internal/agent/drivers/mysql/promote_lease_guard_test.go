@@ -1038,3 +1038,30 @@ func TestSnapshotPromoteLockClaimed(t *testing.T) {
 	}))
 	check("claimed", true)
 }
+
+// TestSettleLeaseAtStartUnreadableLockSilent: a lock file that cannot be read
+// is nothing this step settles, now or later; it is no error of its own.
+func TestSettleLeaseAtStartUnreadableLockSilent(t *testing.T) {
+	r := newLGRig(t, nil)
+	if err := os.WriteFile(filepath.Join(r.dir, mysql.LockFile), []byte("{rusak"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.SettleLeaseAtStart(); err != nil {
+		t.Errorf("SettleLeaseAtStart = %v, want nil", err)
+	}
+}
+
+// TestClaimWhyWithoutTime: a claimed lock whose file carries no time says so,
+// never the year 1.
+func TestClaimWhyWithoutTime(t *testing.T) {
+	for _, cause := range []string{"diklaim", "sesi sewa putus", "agent menyala ulang", ""} {
+		got := mysql.ClaimWhy(mysql.PromoteLock{Claimed: true, ClaimRule: 1, ClaimCause: cause})
+		if !strings.HasSuffix(got, " pada waktu yang tidak tercatat") || strings.Contains(got, "0001") {
+			t.Errorf("cause %q: %q", cause, got)
+		}
+	}
+	cs := mysql.DoubtClaimState(mysql.PromoteLock{Claimed: true, ClaimRule: 1, ClaimCause: "diklaim", ClaimHolder: "a@b"})
+	if cs.Cause != "diklaim sambungan a@b pada waktu yang tidak tercatat" {
+		t.Errorf("P404's cause = %q", cs.Cause)
+	}
+}

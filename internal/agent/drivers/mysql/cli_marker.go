@@ -179,12 +179,3 @@ func writeNobodyFirst(ctx context.Context, db *sql.DB, g *liftGate, logf func(le
 	}
 	return err
 }
-
-// NobodyBeforeLockCLI is WriteNobodyFirst for lock-master: a failure is a
-// *MarkerLeftError (P418), and the command does not lock.
-func NobodyBeforeLockCLI(ctx context.Context, db *sql.DB, pins *Pins, liftLock string) error {
-	if err := WriteNobodyFirst(ctx, db, pins, liftLock); err != nil {
-		return &MarkerLeftError{Cause: err}
-	}
-	return nil
-}

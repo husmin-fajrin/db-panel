@@ -152,7 +152,7 @@ func onRecordCause(l PromoteLock) string {
 		if holder == "" {
 			holder = "yang tidak dikenal"
 		}
-		return fmt.Sprintf(causeClaimedFmt, holder, l.ClaimedAt.UTC().Format(claimTimeLayout))
+		return fmt.Sprintf(causeClaimedFmt, holder, claimedAtText(l))
 	case claimCauseRestart:
 		return causeRestart
 	}

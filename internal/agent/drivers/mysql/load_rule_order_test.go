@@ -2,6 +2,7 @@ package mysql_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -280,4 +281,45 @@ func TestLoadRuleAgentRestartBeforeClaim(t *testing.T) {
 
 func ctxTimeout(d time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), d)
+}
+
+// TestLockWarningSurvivesLaterFailure: a command that locked this server
+// (P431) and failed after that says both; the warning's place in the result
+// is gone with the result.
+func TestLockWarningSurvivesLaterFailure(t *testing.T) {
+	t.Run("configureReplication", func(t *testing.T) {
+		f := newLdFake(false, false, "OFF", "OFF")
+		// The filter statement comes after the lock and the source.
+		var filter string
+		probe := newLdFake(false, false, "OFF", "OFF")
+		if resp := newLdRig(t, "unassigned", probe).dispatch("mysql.configureReplication", loadCommands[0].params); !resp.OK {
+			t.Fatalf("configureReplication = %+v", resp.Error)
+		}
+		for _, q := range probe.logged() {
+			if strings.HasPrefix(q, "CHANGE REPLICATION FILTER") {
+				filter = q
+			}
+		}
+		if filter == "" {
+			t.Fatalf("no filter statement in %q", probe.logged())
+		}
+		f.failStmt[filter] = errors.New("ditolak server")
+		r := newLdRig(t, "unassigned", f)
+		resp := r.dispatch("mysql.configureReplication", loadCommands[0].params)
+		want := wantP431("mysql.configureReplication", "OFF", "OFF", true)
+		if resp.OK || !strings.Contains(resp.Error.Message, "ditolak server") || !strings.HasSuffix(resp.Error.Message, ". "+want) {
+			t.Errorf("answer = %+v; want the failure, then %q", resp.Error, want)
+		}
+	})
+	t.Run("restart, a managed option not in effect", func(t *testing.T) {
+		f := newLdFake(false, false, "OFF", "OFF")
+		r := newLdRig(t, "replica", f)
+		r.h.setOptions(t, "read_only = OFF")
+		r.h.onRestart = func() {}
+		resp := r.dispatch("mysql.restart", nil)
+		if resp.OK || !strings.Contains(resp.Error.Message, "pengaturan dbpanel belum berlaku") ||
+			!strings.Contains(resp.Error.Message, "server ini dikunci baca-saja penuh sebelum mysql.restart") {
+			t.Errorf("answer = %+v; want the failure and P431", resp.Error)
+		}
+	})
 }

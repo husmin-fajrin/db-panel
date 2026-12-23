@@ -143,7 +143,7 @@ func (d *Driver) registerConfigure(reg *commands.Registry) {
 		}
 		res, err := restartWith(ctx, h, afterReady)
 		if err != nil {
-			return nil, err
+			return nil, errWithWarning(err, lr.Warning, res.Warning)
 		}
 		res.Warning = joinWarnings(lr.Warning, res.Warning)
 		if d.Logger != nil {
@@ -776,6 +776,21 @@ func joinWarnings(ws ...string) string {
 		}
 	}
 	return out
+}
+
+// errWithWarning is err with the warnings of what the command had already done
+// (P431, P433) after it: a failed command's answer carries no result, so the
+// lock they tell of would be told to nobody. An error whose own message is
+// the answer (ParamError) keeps its kind.
+func errWithWarning(err error, ws ...string) error {
+	w := joinWarnings(ws...)
+	if err == nil || w == "" {
+		return err
+	}
+	if pe, ok := errors.AsType[*commands.ParamError](err); ok {
+		return &commands.ParamError{Msg: joinWarnings(pe.Msg, w)}
+	}
+	return fmt.Errorf("%w. %s", err, w)
 }
 
 // restartWith is Restart; afterReady, when not nil, runs once MySQL is

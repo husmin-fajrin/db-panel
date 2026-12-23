@@ -206,7 +206,8 @@ func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams
 		// the binary log with this server's own GTID, a transaction the
 		// master lacks (the load stream's flush ran with sql_log_bin=0).
 		if ferr := boundedDBExec(ctx, db, "FLUSH NO_WRITE_TO_BINLOG PRIVILEGES", waitSetting); ferr != nil {
-			return res, fmt.Errorf("memuat dump selesai dan read-only terpasang lagi, tetapi FLUSH PRIVILEGES gagal: %w", ferr)
+			return res, fmt.Errorf("memuat dump selesai dan read-only terpasang lagi, tetapi FLUSH PRIVILEGES gagal: %w. "+
+				"Perbaiki sebabnya, lalu tekan \"Ulangi dari tahap ini\": dump dimuat ulang dari awal", ferr)
 		}
 	}
 	if err != nil {

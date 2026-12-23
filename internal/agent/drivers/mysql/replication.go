@@ -104,7 +104,7 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 			if err := d.pins.claimSource(p.Host, p.Port); err != nil {
 				var pe *commands.ParamError
 				if errors.As(err, &pe) {
-					return nil, err
+					return nil, errWithWarning(err, lr.Warning)
 				}
 				locked := ""
 				if lr.Changed {
@@ -116,16 +116,16 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		unlock()
 		rs, err := ConfigureReplication(ctx, h, p)
 		if err != nil {
-			return nil, err
+			return nil, errWithWarning(err, lr.Warning)
 		}
 		if d.pins != nil {
 			if err := d.settleRebuilt(ctx, p.Host, p.Port); err != nil {
-				return nil, err
+				return nil, errWithWarning(err, lr.Warning)
 			}
 			// After a load that replaced the accounts the marker could not
 			// be checked until now (load_marker.go).
 			if err := d.settleMarkerAfterConfigure(ctx); err != nil {
-				return nil, err
+				return nil, errWithWarning(err, lr.Warning)
 			}
 		}
 		if rs != nil {
