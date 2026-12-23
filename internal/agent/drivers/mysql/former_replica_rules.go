@@ -31,6 +31,25 @@ const (
 		"panel tidak boleh menjadikan server ini master atau membukanya untuk ditulis; tidak ada yang diubah. " +
 		"Jangan jadikan server ini master bila salah satu dari kedua server itu bisa ditulis: Anda akan punya dua master. " +
 		"Bila server ini memang akan menjadi master lagi, jalankan di server ini: sudo dbpanel agent set-role master (perintah itu menyebut pemeriksaannya), lalu ulangi langkah ini dari panel"
+	// textEvidenceOldMaster is P514, P392 for an old master that was
+	// quarantined and never rebuilt; %s is the server that became master.
+	textEvidenceOldMaster = "server ini bekas master; sesudah itu server %s menjadi master. " +
+		"Keduanya mungkin masing-masing memuat data yang tidak ada di yang lain, jadi panel tidak boleh menjadikan server ini master atau membukanya untuk ditulis; " +
+		"tidak ada yang diubah. Jangan membuang data salah satunya, dan jangan membuka server ini untuk ditulis, sebelum data keduanya diperiksa. " +
+		"Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+	// textEvidenceUnclear is P515, P392 for a record that does not say
+	// which of the two this server was; %s is its source.
+	textEvidenceUnclear = "agent tidak bisa memastikan server ini bekas replika atau bekas master: catatannya (sumber %s) tidak menyebutnya. " +
+		"Bila bekas master, server ini dan master penggantinya mungkin masing-masing memuat data yang tidak ada di yang lain. " +
+		"Panel tidak boleh menjadikan server ini master atau membukanya untuk ditulis; tidak ada yang diubah. " +
+		"Jangan membuang data server ini, dan jangan membukanya untuk ditulis, sebelum data kedua server diperiksa. " +
+		"Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+	// textEvidenceClaimedRecorded is P516, P497 when nothing says that this
+	// server was a replica of %[2]s.
+	textEvidenceClaimedRecorded = "server ini bekas master yang kunci promotenya diklaim kandidat dengan server_uuid %[1]s lalu dilepas root, dan juga tercatat dengan sumber %[2]s; " +
+		"panel tidak boleh menjadikan server ini master atau membukanya untuk ditulis; tidak ada yang diubah. " +
+		"Jangan jadikan server ini master bila salah satu dari kedua server itu bisa ditulis: Anda akan punya dua master. " +
+		"Bila server ini memang akan menjadi master lagi, jalankan di server ini: sudo dbpanel agent set-role master (perintah itu menyebut pemeriksaannya), lalu ulangi langkah ini dari panel"
 	// textEvidenceUnreadable is P392e; %v is the error of the read.
 	textEvidenceUnreadable = "agent tidak bisa memastikan server ini bukan bekas replika (%v), jadi panel tidak boleh menjadikannya master atau membukanya untuk ditulis; tidak ada yang diubah. " +
 		"Bila ini hanya gangguan sesaat, ulangi langkah ini dari panel. " +
@@ -52,6 +71,17 @@ const (
 	textCauseClaimedLock    = "kunci promote yang diklaim kandidat dengan server_uuid %s dilepas root"
 )
 
+// textSourceNone fills the source of a record that names none.
+const textSourceNone = "tidak tercatat"
+
+// SourceShown is ev's source for the texts that say "sumber %s".
+func (e ReplicaEvidence) SourceShown() string {
+	if e.Source == "" {
+		return textSourceNone
+	}
+	return e.Source
+}
+
 // openNeedsRootMax is the most OpenNeedsRoot is long (spec 5.5, R222).
 const openNeedsRootMax = 650
 
@@ -66,18 +96,37 @@ func evidenceRefusal(ev ReplicaEvidence) *commands.ParamError {
 		return &commands.ParamError{Msg: textEvidenceChannel}
 	case EvidenceClaimedLock:
 		if ev.Source != "" {
-			return &commands.ParamError{Msg: fmt.Sprintf(textEvidenceClaimedSource, ev.CandidateUUID, ev.Source)}
+			text := textEvidenceClaimedSource
+			if ev.Origin != "" {
+				text = textEvidenceClaimedRecorded
+			}
+			return &commands.ParamError{Msg: fmt.Sprintf(text, ev.CandidateUUID, ev.Source)}
 		}
 		return &commands.ParamError{Msg: fmt.Sprintf(textEvidenceClaimed, ev.CandidateUUID)}
 	case EvidenceUnreadable:
 		return &commands.ParamError{Msg: fmt.Sprintf(textEvidenceUnreadable, evidenceCause(ev))}
 	}
+	switch ev.Origin {
+	case OriginOldMaster:
+		return &commands.ParamError{Msg: fmt.Sprintf(textEvidenceOldMaster, ev.ReplacedBy)}
+	case OriginUnclear:
+		return &commands.ParamError{Msg: fmt.Sprintf(textEvidenceUnclear, ev.SourceShown())}
+	}
 	return &commands.ParamError{Msg: fmt.Sprintf(textEvidenceRefusal, evidenceCause(ev))}
 }
 
 // evidenceCause is the cause text of ev: P392a to P392d, the error of the
-// read for P392e, and "" for E3 (P393 has none).
+// read for P392e, and "" for E3 (P393 has none). For an old master and for an
+// unclear record it is the server their text names.
 func evidenceCause(ev ReplicaEvidence) string {
+	if ev.Kind == EvidenceSourcePin || ev.Kind == EvidenceRecord {
+		switch ev.Origin {
+		case OriginOldMaster:
+			return ev.ReplacedBy
+		case OriginUnclear:
+			return ev.SourceShown()
+		}
+	}
 	switch ev.Kind {
 	case EvidenceSourcePin:
 		return fmt.Sprintf(textCauseSourcePin, ev.Source)
@@ -116,6 +165,21 @@ func evidenceKindName(k EvidenceKind) string {
 	return ""
 }
 
+// evidenceKindOf is evidenceKindName, with a kind of its own for an old master
+// and for a record that cannot tell: the panel has its own sentence for
+// "replica" only, and shows the agent's text for every other kind.
+func evidenceKindOf(ev ReplicaEvidence) string {
+	if ev.Kind == EvidenceSourcePin || ev.Kind == EvidenceRecord {
+		switch ev.Origin {
+		case OriginOldMaster:
+			return "old_master"
+		case OriginUnclear:
+			return "unclear"
+		}
+	}
+	return evidenceKindName(ev.Kind)
+}
+
 // cutUTF8 is s cut to at most n bytes on a character boundary.
 func cutUTF8(s string, n int) string {
 	if len(s) <= n {
@@ -151,7 +215,7 @@ func openNeedsRoot(ev ReplicaEvidence) (text, kind string) {
 			text = text[:at] + cutUTF8(cause, room) + "…" + text[at+len(cause):]
 		}
 	}
-	return text, evidenceKindName(ev.Kind)
+	return text, evidenceKindOf(ev)
 }
 
 // unassigned reports whether the role pin is unassigned. Pins that cannot
@@ -185,7 +249,7 @@ func (d *Driver) evidenceRefused(ev ReplicaEvidence) error {
 	if ref == nil {
 		return nil
 	}
-	d.log("refused: this server may be a former replica", "kind", evidenceKindName(ev.Kind), "cause", evidenceCause(ev))
+	d.log("refused: this server may be a former replica", "kind", evidenceKindOf(ev), "cause", evidenceCause(ev))
 	return ref
 }
 
@@ -194,14 +258,14 @@ func (d *Driver) evidenceRefused(ev ReplicaEvidence) error {
 func (p *Pins) logBootstrapRefused(ev ReplicaEvidence) {
 	cause := evidenceCause(ev)
 	if cause == "" {
-		cause = evidenceKindName(ev.Kind)
+		cause = evidenceKindOf(ev)
 	}
 	if p.logger == nil || p.bootstrapRefused == cause {
 		return
 	}
 	p.bootstrapRefused = cause
 	p.logger.Warn("role not pinned master: this server may be a former replica; root's set-role master pins it",
-		"kind", evidenceKindName(ev.Kind), "cause", cause)
+		"kind", evidenceKindOf(ev), "cause", cause)
 }
 
 // openNeedsRootOf is mysql.status's OpenNeedsRoot and its kind: only an
@@ -250,6 +314,12 @@ const (
 	textClaimClaimed3Source = "Jangan jadikan server ini master bila server dengan server_uuid %s atau %s bisa ditulis. " +
 		"Bila server ini memang akan menjadi master lagi, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
 
+	// P517: P429 for an old master (P514's %s) and for an unclear record
+	// (P515's); both end alike.
+	textClaimOldMaster1 = "server ini ternyata bekas master; sesudah itu server %s menjadi master, dan keduanya mungkin masing-masing memuat data yang tidak ada di yang lain"
+	textClaimUnclear1   = "agent tidak bisa memastikan server ini bekas replika atau bekas master: catatannya (sumber %s) tidak menyebutnya"
+	textClaimOldMaster3 = "Jangan membuang data server ini, dan jangan memakainya untuk aplikasi, sebelum data kedua server diperiksa. " + textClaimReplica3
+
 	textClaimUnreadable1 = "agent tidak bisa memastikan server ini bukan bekas replika (%v)"
 	textClaimUnreadable3 = "Bila ini hanya gangguan sesaat, ulangi langkah ini dari panel. " +
 		"Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
@@ -266,7 +336,7 @@ const (
 // claimRefused is P429 for ev, with the read-only state read now.
 func (d *Driver) claimRefused(ctx context.Context, h Host, ev ReplicaEvidence) error {
 	state := d.readOnlyStateNow(ctx, h)
-	d.log("refused: evidence of a former replica appeared while the config was written", "kind", evidenceKindName(ev.Kind), "cause", evidenceCause(ev))
+	d.log("refused: evidence of a former replica appeared while the config was written", "kind", evidenceKindOf(ev), "cause", evidenceCause(ev))
 	var first, third string
 	switch ev.Kind {
 	case EvidenceClaimedLock:
@@ -277,7 +347,14 @@ func (d *Driver) claimRefused(ctx context.Context, h Host, ev ReplicaEvidence) e
 	case EvidenceUnreadable:
 		first, third = fmt.Sprintf(textClaimUnreadable1, evidenceCause(ev)), textClaimUnreadable3
 	default:
-		first, third = fmt.Sprintf(textClaimReplica1, evidenceCause(ev)), textClaimReplica3
+		switch ev.Origin {
+		case OriginOldMaster:
+			first, third = fmt.Sprintf(textClaimOldMaster1, ev.ReplacedBy), textClaimOldMaster3
+		case OriginUnclear:
+			first, third = fmt.Sprintf(textClaimUnclear1, ev.SourceShown()), textClaimOldMaster3
+		default:
+			first, third = fmt.Sprintf(textClaimReplica1, evidenceCause(ev)), textClaimReplica3
+		}
 	}
 	return &commands.ParamError{Msg: fmt.Sprintf(textClaimRefused, first, state, third)}
 }

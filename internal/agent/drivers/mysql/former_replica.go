@@ -40,7 +40,40 @@ type FormerReplica struct {
 	// the removal of the record ends them.
 	Older         []string
 	SourceUnknown bool
+	// Origin says what this server was when the source it is recorded with
+	// was pinned; ReplacedBy goes with OriginOldMaster.
+	Origin     RecordOrigin
+	ReplacedBy string
+	// channel: a replication channel was seen as the record is written.
+	channel bool
 }
+
+// RecordOrigin is what a former-replica record knows of this server's past.
+// It decides the words root and the panel read: only a replica's data is a
+// copy of another master.
+type RecordOrigin string
+
+const (
+	// OriginUnmarked: an agent before the mark wrote the record, whether for
+	// a replica or for an old master.
+	OriginUnmarked RecordOrigin = ""
+	OriginReplica  RecordOrigin = "replica"
+	// OriginOldMaster: this server was the master, was quarantined after
+	// ReplacedBy had become master, and followed no server since.
+	OriginOldMaster RecordOrigin = "old_master"
+	// OriginUnclear: root pinned a master or a quarantined server replica;
+	// nothing proves that it ever followed one.
+	OriginUnclear RecordOrigin = "unclear"
+)
+
+// namesNone reports whether fr names no other server at all.
+func (fr FormerReplica) namesNone() bool {
+	return fr.Source == "" && fr.CandidateUUID == "" && len(fr.Older) == 0 && !fr.SourceUnknown && fr.ReplacedBy == ""
+}
+
+// noteOnly: fr holds nothing but OriginUnclear, which is no evidence of
+// anything by itself.
+func (fr FormerReplica) noteOnly() bool { return fr.Origin == OriginUnclear && fr.namesNone() }
 
 // maxOlderSources bounds Older (the record has a size limit); one more
 // drops the oldest and sets SourceUnknown.
@@ -64,6 +97,8 @@ type formerReplicaJSON struct {
 	CandidateUUID string   `json:"candidate_uuid,omitempty"`
 	Older         []string `json:"older,omitempty"`
 	SourceUnknown bool     `json:"source_unknown,omitempty"`
+	Origin        string   `json:"origin,omitempty"`
+	ReplacedBy    string   `json:"replaced_by,omitempty"`
 }
 
 // writeFormerReplicaFile writes the record (synced, atomically); tests wrap
@@ -75,8 +110,11 @@ var writeFormerReplicaFile = writeJSON
 // CandidateUUID it keeps the one on file (P392d: the candidate that claimed a
 // removed lock; only root's set-role master ends that evidence; the master
 // followed since is named beside it, evidenceFilesLocked), and an old
-// record that cannot be read is refused rather than replaced. An error means
-// nothing was recorded.
+// record that cannot be read is refused rather than replaced. What the record
+// on file says of this server's past (Origin) stays too, an unmarked one
+// included: only a quarantine of a master, or a replication channel seen on
+// anything but a known old master, replaces it. An error means nothing was
+// recorded.
 func (p *Pins) WriteFormerReplica(fr FormerReplica) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -93,9 +131,15 @@ func (p *Pins) writeFormerReplicaLocked(fr FormerReplica) error {
 	if fr.CandidateUUID != "" && !gtidUUIDRe.MatchString(fr.CandidateUUID) {
 		return fmt.Errorf("uuid kandidat tidak valid: %q", fr.CandidateUUID)
 	}
-	old, _, err := p.readFormerReplicaLocked()
+	old, has, err := p.readFormerReplicaLocked()
 	if err != nil {
 		return err
+	}
+	switch {
+	case !has, fr.Origin == OriginOldMaster, fr.channel && old.Origin != OriginOldMaster:
+	case old.Origin == OriginUnmarked && fr.Origin == OriginUnclear:
+	default:
+		fr.Origin, fr.ReplacedBy = old.Origin, old.ReplacedBy
 	}
 	if fr.CandidateUUID == "" {
 		fr.CandidateUUID = old.CandidateUUID
@@ -108,9 +152,45 @@ func (p *Pins) writeFormerReplicaLocked(fr FormerReplica) error {
 	for _, src := range slices.Concat(old.Older, []string{old.Source}, added) {
 		fr.addOlder(src)
 	}
+	return p.putFormerReplicaLocked(fr)
+}
+
+// putFormerReplicaLocked writes fr as it is. The caller holds mu.
+func (p *Pins) putFormerReplicaLocked(fr FormerReplica) error {
 	return writeFormerReplicaFile(p.path(FormerReplicaFile), formerReplicaJSON{
 		Source: fr.Source, At: fr.At.UTC().Format(time.RFC3339), CandidateUUID: strings.ToLower(fr.CandidateUUID),
-		Older: fr.Older, SourceUnknown: fr.SourceUnknown})
+		Older: fr.Older, SourceUnknown: fr.SourceUnknown, Origin: string(fr.Origin), ReplacedBy: fr.ReplacedBy})
+}
+
+// noteFollows records that this server now follows its source: replication
+// was configured on it, so an old master's own data is replaced. Without a
+// record there is nothing to correct (the replica pin says it).
+func (p *Pins) noteFollows() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fr, has, err := p.readFormerReplicaLocked()
+	if err != nil || !has || fr.Origin == OriginReplica {
+		return err
+	}
+	fr.Origin, fr.ReplacedBy = OriginReplica, ""
+	if fr.namesNone() {
+		return p.removeFormerReplicaLocked()
+	}
+	return p.putFormerReplicaLocked(fr)
+}
+
+// noteReplicaUnprovenLocked is SetRole's: root pins replica a server that is
+// pinned master or quarantined, which copies nothing to it. An unreadable
+// record stays: it is evidence as it is. The caller holds mu.
+func (p *Pins) noteReplicaUnprovenLocked() error {
+	was, _, err := readPinFile(p.path(RoleFile))
+	if err != nil || was != roleMaster && was != roleQuarantined {
+		return nil
+	}
+	if fr, has, err := p.readFormerReplicaLocked(); err != nil || has && fr.Origin != OriginUnmarked {
+		return nil
+	}
+	return p.writeFormerReplicaLocked(FormerReplica{At: time.Now(), Origin: OriginUnclear})
 }
 
 // textSourceNotRecorded is P513: the pinned source, the record's file, why.
@@ -129,6 +209,9 @@ func (p *Pins) recordSourceLocked(next string) error {
 		return nil
 	}
 	fr := FormerReplica{At: time.Now()}
+	if role, _, rerr := readPinFile(p.path(RoleFile)); rerr == nil && role == roleReplica {
+		fr.Origin = OriginReplica
+	}
 	if err == nil {
 		_, _, err = ParseSource(src)
 	}
@@ -181,8 +264,24 @@ func (p *Pins) readFormerReplicaLocked() (FormerReplica, bool, error) {
 			return FormerReplica{}, false, fmt.Errorf("%s tidak valid: %v", p.path(FormerReplicaFile), err)
 		}
 	}
-	return FormerReplica{Source: v.Source, At: at, CandidateUUID: strings.ToLower(v.CandidateUUID),
-		Older: v.Older, SourceUnknown: v.SourceUnknown}, true, nil
+	fr := FormerReplica{Source: v.Source, At: at, CandidateUUID: strings.ToLower(v.CandidateUUID),
+		Older: v.Older, SourceUnknown: v.SourceUnknown}
+	switch origin := RecordOrigin(v.Origin); origin {
+	case OriginReplica, OriginUnclear:
+		fr.Origin = origin
+	case OriginOldMaster:
+		if _, _, err := ParseSource(v.ReplacedBy); err != nil {
+			return FormerReplica{}, false, fmt.Errorf("%s tidak valid: %v", p.path(FormerReplicaFile), err)
+		}
+		fr.Origin, fr.ReplacedBy = origin, v.ReplacedBy
+	case OriginUnmarked:
+		// A record that names no server at all was only ever written for a
+		// replica released without a source.
+		if fr.namesNone() {
+			fr.Origin = OriginReplica
+		}
+	}
+	return fr, true, nil
 }
 
 // removeFormerReplicaLocked removes the record (and syncs the directory);
@@ -219,6 +318,10 @@ type ReplicaEvidence struct {
 	At            time.Time // E2
 	CandidateUUID string    // P392d
 	Err           error     // EvidenceUnreadable
+	// Origin is OriginOldMaster (with ReplacedBy) or OriginUnclear when the
+	// record does not say that this server was a replica; else "".
+	Origin     RecordOrigin
+	ReplacedBy string
 }
 
 // Has reports whether any evidence is present, unreadable included.
@@ -341,13 +444,30 @@ func (p *Pins) evidenceFilesLocked() ReplicaEvidence {
 		if p.hasSrc {
 			ev.Source = net.JoinHostPort(p.srcHost, strconv.Itoa(p.srcPort))
 		}
-		return ev
+		return ev.withOrigin(fr)
 	case p.hasSrc:
-		return ReplicaEvidence{Kind: EvidenceSourcePin, Source: net.JoinHostPort(p.srcHost, strconv.Itoa(p.srcPort))}
-	case hasRec:
-		return ReplicaEvidence{Kind: EvidenceRecord, Source: fr.Source, At: fr.At}
+		ev := ReplicaEvidence{Kind: EvidenceSourcePin, Source: net.JoinHostPort(p.srcHost, strconv.Itoa(p.srcPort))}
+		if !hasRec || fr.Origin == OriginUnmarked && p.role == roleReplica {
+			return ev
+		}
+		return ev.withOrigin(fr)
+	case hasRec && !fr.noteOnly():
+		return ReplicaEvidence{Kind: EvidenceRecord, Source: fr.Source, At: fr.At}.withOrigin(fr)
 	}
 	return ReplicaEvidence{}
+}
+
+// withOrigin is ev with what fr says of this server's past; an unmarked
+// record cannot tell.
+func (e ReplicaEvidence) withOrigin(fr FormerReplica) ReplicaEvidence {
+	switch fr.Origin {
+	case OriginReplica:
+	case OriginOldMaster:
+		e.Origin, e.ReplacedBy = fr.Origin, fr.ReplacedBy
+	default:
+		e.Origin = OriginUnclear
+	}
+	return e
 }
 
 // evidenceQuerier is a rowQuerier that can also read a result of any
@@ -422,9 +542,11 @@ func ReadReplicaEvidenceDB(ctx context.Context, db *sql.DB, p *Pins) ReplicaEvid
 }
 
 // writeFormerReplica writes the record for mysql.releaseRole and
-// mysql.resetReplica; a failure is the refusal P419, with nothing changed.
-func (d *Driver) writeFormerReplica(source string) error {
-	if err := d.pins.WriteFormerReplica(FormerReplica{Source: source, At: time.Now()}); err != nil {
+// mysql.resetReplica, which saw a replication channel; a failure is the
+// refusal P419, with nothing changed.
+func (d *Driver) writeFormerReplica(source string, channel bool) error {
+	fr := FormerReplica{Source: source, At: time.Now(), Origin: OriginReplica, channel: channel}
+	if err := d.pins.WriteFormerReplica(fr); err != nil {
 		d.log("former-replica record not written", "error", err.Error())
 		return &commands.ParamError{Msg: fmt.Sprintf(textFormerReplicaNotWritten, err)}
 	}
@@ -459,7 +581,7 @@ func (d *Driver) recordFormerReplicaBeforeReset(ctx context.Context, h Host) err
 			source = s
 		}
 	}
-	return d.writeFormerReplica(source)
+	return d.writeFormerReplica(source, true)
 }
 
 func validSource(s string) bool {

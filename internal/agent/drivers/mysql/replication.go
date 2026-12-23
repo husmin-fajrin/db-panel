@@ -122,6 +122,9 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 			if err := d.settleRebuilt(ctx, p.Host, p.Port); err != nil {
 				return nil, errWithWarning(err, lr.Warning)
 			}
+			if err := d.pins.noteFollows(); err != nil {
+				d.log("former-replica record not updated after replication was configured", "error", err.Error())
+			}
 			// After a load that replaced the accounts the marker could not
 			// be checked until now (load_marker.go).
 			if err := d.settleMarkerAfterConfigure(ctx); err != nil {
@@ -351,7 +354,7 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 			if host != "" {
 				src = net.JoinHostPort(host, strconv.Itoa(port))
 			}
-			if err := d.writeFormerReplica(src); err != nil {
+			if err := d.writeFormerReplica(src, false); err != nil {
 				return nil, err
 			}
 		}

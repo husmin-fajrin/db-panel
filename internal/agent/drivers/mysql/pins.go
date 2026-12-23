@@ -555,8 +555,13 @@ func (p *Pins) SetRole(role string) error {
 	defer p.mu.Unlock()
 	defer p.forget()
 	// The master this server follows goes on record before its pin does.
-	if role == roleUnassigned {
+	switch role {
+	case roleUnassigned:
 		if err := p.recordSourceLocked(""); err != nil {
+			return err
+		}
+	case roleReplica:
+		if err := p.noteReplicaUnprovenLocked(); err != nil {
 			return err
 		}
 	}
@@ -683,15 +688,26 @@ func (p *Pins) SetQuarantinedAt(newSource, addr string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	defer p.forget()
-	if err := p.reload(); err != nil || p.role != roleQuarantined {
+	readErr := p.reload()
+	if readErr != nil || p.role != roleQuarantined {
 		if err := p.ClearRebuild(); err != nil {
 			return err
 		}
 	}
 	p.settled = true
+	src := net.JoinHostPort(host, strconv.Itoa(port))
 	// Another source pinned until now goes on record.
-	if err := p.recordReplacedLocked(net.JoinHostPort(host, strconv.Itoa(port)), false); err != nil {
+	if err := p.recordReplacedLocked(src, false); err != nil {
 		return err
+	}
+	// So does that this server was the master: its data is its own until it
+	// is rebuilt. Without the mark the texts say that it cannot be told, so
+	// a failure never stops the quarantine.
+	if readErr == nil && p.role == roleMaster {
+		fr := FormerReplica{At: time.Now(), Origin: OriginOldMaster, ReplacedBy: src}
+		if err := p.writeFormerReplicaLocked(fr); err != nil && p.logger != nil {
+			p.logger.Warn("not recorded that this quarantined server was the master", "error", err.Error())
+		}
 	}
 	if addr == "" || strings.EqualFold(addr, host) {
 		err = removeFile(p.path(SourceAddrFile))

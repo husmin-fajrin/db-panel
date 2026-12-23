@@ -74,7 +74,8 @@ type MySQLStatus struct {
 	// "" when there is no evidence of a former replica; else the text the
 	// agent itself would print, cut to 650 bytes.
 	OpenNeedsRoot *string `json:"open_needs_root,omitempty"`
-	// OpenNeedsRootKind: "replica", "channel", "claimed" or "unreadable"
+	// OpenNeedsRootKind: "replica", "channel", "claimed", "unreadable",
+	// "old_master" or "unclear" (a record that does not say which)
 	// ("" when OpenNeedsRoot is "").
 	OpenNeedsRootKind string `json:"open_needs_root_kind,omitempty"`
 	// OpenProved: whether this agent can prove the promotion from

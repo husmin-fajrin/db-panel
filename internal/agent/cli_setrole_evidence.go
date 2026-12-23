@@ -44,6 +44,35 @@ const (
 	setRoleEvidenceP512 = "Server ini juga pernah dipin mengikuti server lain yang alamatnya tidak terbaca. " +
 		"Bila server itu masih dipakai aplikasi, Anda juga akan punya dua server yang menerima tulisan. " +
 		"Jangan lanjutkan sebelum memastikan semua master yang pernah diikuti server ini tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri."
+	// setRoleEvidenceP518 is P518, P394 for an old master that was
+	// quarantined and never rebuilt; %[1]s is the server that became master.
+	setRoleEvidenceP518 = "Server ini bekas master; sesudah itu server %[1]s menjadi master. " +
+		"Keduanya mungkin masing-masing memuat data yang tidak ada di yang lain: jangan membuang data salah satunya, " +
+		"dan jangan membuka server ini untuk ditulis, sebelum data keduanya diperiksa. " +
+		"Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. " +
+		"Bila server %[1]s masih dipakai aplikasi, Anda akan punya dua server yang menerima tulisan, dan datanya bercabang tanpa bisa disatukan lagi. " +
+		"Lanjutkan hanya bila server %[1]s tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri. " +
+		"Perintah ini tidak menghentikan replikasi."
+	// setRoleEvidenceP519 is P519, P394 for a record that does not say
+	// whether this server was a replica or an old master; %s is its source.
+	setRoleEvidenceP519 = "Agent tidak bisa memastikan server ini bekas replika atau bekas master: catatannya (sumber %s) tidak menyebutnya. " +
+		"Bila bekas master, server ini dan master penggantinya mungkin masing-masing memuat data yang tidak ada di yang lain: jangan membuang data server ini, " +
+		"dan jangan membukanya untuk ditulis, sebelum data kedua server diperiksa. " +
+		"Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. " +
+		"Bila server lain itu masih dipakai aplikasi, Anda akan punya dua server yang menerima tulisan, dan datanya bercabang tanpa bisa disatukan lagi. " +
+		"Lanjutkan hanya bila server lain itu tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri. " +
+		"Perintah ini tidak menghentikan replikasi."
+	// setRoleEvidenceP520 is P520, added to P518 and P519 when MySQL could
+	// not be read beside the files; %v is the error.
+	setRoleEvidenceP520 = "MySQL di server ini tidak bisa diperiksa (%v)."
+	// setRoleEvidenceP521 is P521, P496 when nothing says that this server
+	// was a replica of %[1]s.
+	setRoleEvidenceP521 = "Server ini juga tercatat dengan sumber %[1]s. " +
+		"Bila server itu masih dipakai aplikasi, Anda juga akan punya dua server yang menerima tulisan. " +
+		"Jangan lanjutkan sebelum memastikan %[1]s tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri."
+	// setRoleEvidenceP522 is P522, P411 when nothing says that %s was this
+	// server's master.
+	setRoleEvidenceP522 = "Perhatian: server %s masih menjawab di port MySQL saat ini diperiksa. Pastikan aplikasi tidak lagi menulis ke sana sebelum menjawab ya."
 	// setRoleEvidenceP411 is P411, printed before P394 when the source pin
 	// answered the greeting; %s is the pinned address.
 	setRoleEvidenceP411 = "Perhatian: master lama %s masih menjawab di port MySQL saat ini diperiksa. Pastikan aplikasi tidak lagi menulis ke sana sebelum menjawab ya."
@@ -85,13 +114,24 @@ func setRoleEvidenceText(ev mysql.ReplicaEvidence, answered bool) string {
 	case mysql.EvidenceClaimedLock:
 		text = fmt.Sprintf(setRoleEvidenceP394Claimed, ev.CandidateUUID)
 		if ev.Source != "" {
-			text += " " + fmt.Sprintf(setRoleEvidenceP496, ev.Source)
+			text += " " + fmt.Sprintf(setRoleAlsoRecorded(ev.Origin == ""), ev.Source)
 		}
 	case mysql.EvidenceUnreadable:
 		text = fmt.Sprintf(setRoleEvidenceP394Unreadable, mysql.EvidenceCause(ev))
 	case mysql.EvidenceChannel:
 		text = fmt.Sprintf(setRoleEvidenceP394, setRoleCauseChannel) + " " + setRoleEvidenceP412
 	default:
+		if ev.Origin != "" {
+			if ev.Origin == mysql.OriginOldMaster {
+				text = fmt.Sprintf(setRoleEvidenceP518, ev.ReplacedBy)
+			} else {
+				text = fmt.Sprintf(setRoleEvidenceP519, ev.SourceShown())
+			}
+			if ev.Err != nil {
+				text += " " + fmt.Sprintf(setRoleEvidenceP520, ev.Err)
+			}
+			break
+		}
 		cause := mysql.EvidenceCause(ev)
 		if ev.Err != nil {
 			// File evidence found beside a MySQL that could not be read.
@@ -100,9 +140,21 @@ func setRoleEvidenceText(ev mysql.ReplicaEvidence, answered bool) string {
 		text = fmt.Sprintf(setRoleEvidenceP394, cause)
 	}
 	if answered && ev.Source != "" && evidenceNamesSourcePin(ev.Kind) {
-		text = fmt.Sprintf(setRoleEvidenceP411, ev.Source) + "\n" + text
+		p411 := setRoleEvidenceP411
+		if ev.Origin != "" {
+			p411 = setRoleEvidenceP522
+		}
+		text = fmt.Sprintf(p411, ev.Source) + "\n" + text
 	}
 	return text
+}
+
+// setRoleAlsoRecorded is P496 for a server that was a replica, else P521.
+func setRoleAlsoRecorded(replica bool) string {
+	if replica {
+		return setRoleEvidenceP496
+	}
+	return setRoleEvidenceP521
 }
 
 // setRoleRecordText is what the former-replica record holds that ev's text
@@ -129,17 +181,23 @@ func setRoleRecordText(p *mysql.Pins, ev mysql.ReplicaEvidence) string {
 	case mysql.EvidenceChannel, mysql.EvidenceForeignGTID, mysql.EvidenceUnreadable:
 		said = "" // their text names no address
 	}
+	more := append(fr.Older, fr.Source)
+	if ev.Origin == mysql.OriginOldMaster && (ev.Kind == mysql.EvidenceSourcePin || ev.Kind == mysql.EvidenceRecord) {
+		// P518 names the server that replaced this one, not a source that
+		// root pinned since.
+		said, more = ev.ReplacedBy, append(fr.Older, ev.Source)
+	}
 	var parts, names []string
 	if fr.CandidateUUID != "" && ev.Kind != mysql.EvidenceClaimedLock {
 		parts = append(parts, fmt.Sprintf(setRoleEvidenceP394Claimed, fr.CandidateUUID))
 	}
-	for _, src := range append(fr.Older, fr.Source) {
+	for _, src := range more {
 		if src != "" && !strings.EqualFold(src, said) {
 			names = append(names, src)
 		}
 	}
 	if len(names) > 0 {
-		parts = append(parts, fmt.Sprintf(setRoleEvidenceP496, strings.Join(names, " dan ")))
+		parts = append(parts, fmt.Sprintf(setRoleAlsoRecorded(fr.Origin == mysql.OriginReplica), strings.Join(names, " dan ")))
 	}
 	if fr.SourceUnknown {
 		parts = append(parts, setRoleEvidenceP512)

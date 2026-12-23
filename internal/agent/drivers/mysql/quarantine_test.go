@@ -700,6 +700,11 @@ func TestRebuildConfigureAndCloneKeepReadOnly(t *testing.T) {
 	d.Register(rig.reg)
 	r := &pinRig{t: t, reg: rig.reg, d: d}
 	approveRebuild(t, dir, "127.0.0.1:"+strconv.Itoa(master.Port))
+	// The quarantine recorded that this server was the master (P514).
+	if err := mustPins(t, dir).WriteFormerReplica(mysql.FormerReplica{At: time.Now(), Origin: mysql.OriginOldMaster,
+		ReplacedBy: "127.0.0.1:" + strconv.Itoa(master.Port)}); err != nil {
+		t.Fatal(err)
+	}
 	locked := func(when string) {
 		t.Helper()
 		if sro, ro := readOnly(t, rootDB(t, target)); !sro || !ro {
@@ -727,6 +732,9 @@ func TestRebuildConfigureAndCloneKeepReadOnly(t *testing.T) {
 	decode[proto.ReplicaStatus](t, r.dispatch("mysql.configureReplication", sourceParams(master)))
 	if role := pinFile(t, dir, mysql.RoleFile); role != "replica" {
 		t.Errorf("role pin after the clone and configureReplication = %q, want replica", role)
+	}
+	if fr, ok, err := mustPins(t, dir).ReadFormerReplica(); ok || err != nil {
+		t.Errorf("a rebuilt server is still recorded as an old master: %+v, %v", fr, err)
 	}
 }
 

@@ -160,7 +160,7 @@ func TestPanelCommandTableKeepsEvidence(t *testing.T) {
 	}{
 		{"E1: the source pin, with the channel", func(string) {}, pinDir(t, "", src), true},
 		{"E2: the record only", func(dir string) {
-			frWriteRecord(t, dir, mysql.FormerReplica{Source: src, At: frWhen})
+			frWriteRecord(t, dir, mysql.FormerReplica{Source: src, At: frWhen, Origin: mysql.OriginReplica})
 		}, pinDir(t, "", ""), false},
 	} {
 		scenario.setup(scenario.dir)

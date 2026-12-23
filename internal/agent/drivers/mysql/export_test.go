@@ -1452,6 +1452,7 @@ func (p *Pins) WithLock(f func()) {
 var (
 	EvidenceRefusal  = evidenceRefusal
 	EvidenceKindName = evidenceKindName
+	EvidenceKindOf   = evidenceKindOf
 	CutUTF8          = cutUTF8
 	OpenNeedsRoot    = openNeedsRoot
 )
@@ -1810,3 +1811,6 @@ func RunLocalClient(ctx context.Context, h Host, p proto.ConnectParams, bin, que
 	stop()
 	return errors.Join(err, refused)
 }
+
+// NoteFollows is noteFollows.
+func (p *Pins) NoteFollows() error { return p.noteFollows() }

@@ -176,7 +176,7 @@ func frEvidenceCases() []frEvidenceCase {
 			want: func(*testing.T, string) string { return wantP392("sumber yang dipin " + frSrc) }},
 		{name: "E2 record", kind: "replica",
 			setup: func(t *testing.T, dir string, _ *sql.DB) {
-				frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen})
+				frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen, Origin: mysql.OriginReplica})
 			},
 			want: func(*testing.T, string) string {
 				return wantP392("dilepas dari replika " + frSrc + " pada " + frWhenText)
@@ -311,7 +311,7 @@ func TestConfigureMasterWithoutEvidenceNeedsNoRoot(t *testing.T) {
 func TestPromotedCandidateNeedsNoRoot(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})
 	dir := pinDir(t, "replica", frSrc)
-	frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen})
+	frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen, Origin: mysql.OriginReplica})
 	if err := mustPins(t, dir).PromoteToMaster(); err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +503,9 @@ func TestClaimRoleRereadsFilesUnderMu(t *testing.T) {
 		setup func(dir string)
 		want  string
 	}{
-		{"E2", func(dir string) { frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen}) },
+		{"E2", func(dir string) {
+			frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen, Origin: mysql.OriginReplica})
+		},
 			wantP392("dilepas dari replika " + frSrc + " pada " + frWhenText)},
 		{"E1", func(dir string) {
 			if err := os.WriteFile(filepath.Join(dir, mysql.SourceFile), []byte(frSrc+"\n"), 0o644); err != nil {
@@ -569,7 +571,7 @@ func TestBootstrapNoMasterPinWithEvidence(t *testing.T) {
 			}
 		}, "", "sumber yang dipin " + frSrc},
 		{"record (E2)", masterSnap, func(dir string) {
-			frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen})
+			frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen, Origin: mysql.OriginReplica})
 		}, "", "dilepas dari replika " + frSrc},
 		{"unreadable record", masterSnap, func(dir string) {
 			if err := os.WriteFile(filepath.Join(dir, mysql.FormerReplicaFile), []byte("{not json\n"), 0o644); err != nil {
@@ -732,7 +734,9 @@ func TestClaimRoleRaceAnswersP429(t *testing.T) {
 		resp := r.dispatch("mysql.configure", proto.ConfigureParams{Role: "master"})
 		return resp, pinFile(t, dir, mysql.RoleFile)
 	}
-	record := func(dir string) { frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen}) }
+	record := func(dir string) {
+		frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen, Origin: mysql.OriginReplica})
+	}
 	cause := "dilepas dari replika " + frSrc + " pada " + frWhenText
 	replica1 := "server ini ternyata bekas replika (" + cause + ")"
 	none := wantNone
@@ -790,6 +794,15 @@ func TestClaimRoleRaceAnswersP429(t *testing.T) {
 	if role != "" {
 		t.Errorf("claimed: role pin = %q", role)
 	}
+	third := "Jangan membuang data server ini, dan jangan memakainya untuk aplikasi, sebelum data kedua server diperiksa. " + wantP429Exit
+	resp, _ = race(inst.Host(), func(dir string) {
+		frWriteRecord(t, dir, mysql.FormerReplica{At: frWhen, Source: frSrc, Origin: mysql.OriginOldMaster, ReplacedBy: frSrc})
+	})
+	wantRefusalText(t, "old master", resp, wantP429Head+"server ini ternyata bekas master; sesudah itu server "+frSrc+
+		" menjadi master, dan keduanya mungkin masing-masing memuat data yang tidak ada di yang lain"+wantP429Mid+state+". "+third)
+	resp, _ = race(inst.Host(), func(dir string) { frWriteRecord(t, dir, mysql.FormerReplica{At: frWhen, Source: frSrc}) })
+	wantRefusalText(t, "unmarked record", resp, wantP429Head+"agent tidak bisa memastikan server ini bekas replika atau bekas master: catatannya (sumber "+
+		frSrc+") tidak menyebutnya"+wantP429Mid+state+". "+third)
 	resp, role = race(inst.Host(), func(dir string) {
 		if err := os.WriteFile(filepath.Join(dir, mysql.FormerReplicaFile), []byte("{not json\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -824,6 +837,10 @@ func TestOpenNeedsRootKeepsTheExit(t *testing.T) {
 		{"E1", mysql.ReplicaEvidence{Kind: mysql.EvidenceSourcePin, Source: longSrc}, []string{wantP392Tail}, true},
 		{"E2", mysql.ReplicaEvidence{Kind: mysql.EvidenceRecord, Source: longSrc, At: frWhen}, []string{wantP392Tail}, true},
 		{"E4", mysql.ReplicaEvidence{Kind: mysql.EvidenceForeignGTID}, []string{wantP392Tail}, false},
+		{"P514", mysql.ReplicaEvidence{Kind: mysql.EvidenceRecord, Source: frSrc, Origin: mysql.OriginOldMaster, ReplacedBy: longSrc}, []string{foExit}, true},
+		{"P514 short", mysql.ReplicaEvidence{Kind: mysql.EvidenceRecord, Source: frSrc, Origin: mysql.OriginOldMaster, ReplacedBy: frSrc}, []string{foExit}, false},
+		{"P515", mysql.ReplicaEvidence{Kind: mysql.EvidenceSourcePin, Source: longSrc, Origin: mysql.OriginUnclear}, []string{foExit}, true},
+		{"P515 short", mysql.ReplicaEvidence{Kind: mysql.EvidenceRecord, Source: "server-pengganti.rs.example:3306", Origin: mysql.OriginUnclear}, []string{foExit}, false},
 		{"P392d", mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, CandidateUUID: frCandUID}, []string{wantP392dTail}, false},
 		{"P497", mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, CandidateUUID: frCandUID, Source: longSrc}, []string{wantP497Tail}, true},
 		{"P497 short", mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, CandidateUUID: frCandUID, Source: frSrc}, []string{wantP497Tail}, false},
@@ -831,7 +848,7 @@ func TestOpenNeedsRootKeepsTheExit(t *testing.T) {
 		{"E3", mysql.ReplicaEvidence{Kind: mysql.EvidenceChannel}, []string{wantP393}, false},
 	} {
 		text, kind := mysql.OpenNeedsRoot(c.ev)
-		if len(text) > 650 || !utf8.ValidString(text) || kind != mysql.EvidenceKindName(c.ev.Kind) {
+		if len(text) > 650 || !utf8.ValidString(text) || kind != mysql.EvidenceKindOf(c.ev) {
 			t.Errorf("%s: %d bytes, valid %v, kind %q", c.name, len(text), utf8.ValidString(text), kind)
 		}
 		for _, e := range c.exits {
