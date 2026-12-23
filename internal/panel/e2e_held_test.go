@@ -528,7 +528,13 @@ func TestE2EHeldNeedsRepointArahkanSekarang(t *testing.T) {
 					e.ra.agent.stop(t)
 					waitForWithin(t, e2eWait, "the new master's agent to be offline", func() bool { return !e.p.Hub.IsOnline(e.ra.srv()) })
 				}
-				waitStatus(t, e.p, n.srv(), healthmon.StatusHeld)
+				// The row is needs_repoint, so the status is the store's (the
+				// held status is only the one from before the row changed, gone
+				// with the next report). The hold is the agent's report of it.
+				waitForWithin(t, e2eWait, n.name+" reported held, its row needs_repoint", func() bool {
+					v, ok := e.p.Monitor.View(n.srv())
+					return ok && v.Status.Code == healthmon.StatusNeedsRepoint && v.Snap != nil && v.Snap.HeldSince > 0
+				})
 				wantExit := orchestrator.HeldExitStart
 				if down {
 					wantExit = orchestrator.HeldExitMasterDown
