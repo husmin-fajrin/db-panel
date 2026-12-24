@@ -2,6 +2,7 @@ package mysql_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -279,6 +280,29 @@ func TestProofKeepsServerlessEvidence(t *testing.T) {
 		frOK(t, prove(p), p.SetRole("unassigned"))
 		if ev := p.EvidenceFiles(); ev.Kind != mysql.EvidenceRecord || mysql.EvidenceRefusal(ev) == nil {
 			t.Errorf("%s: the refusal is gone: %+v (record on file: %v)", name, ev, frRecordExists(dir))
+		}
+	}
+}
+
+// A replica mark left on a server that was a master proves nothing about what
+// it holds now. The README's by-hand end of a quarantine (write role master,
+// remove the source pin) keeps the record, and whatever root's set-role does
+// next must not call that server's data a copy. It stays refused.
+func TestMarkLeftOnAMasterIsNoProof(t *testing.T) {
+	for name, record := range map[string]string{
+		"with a source":  `{"source":"` + foB + `","at":"2026-12-01T10:00:00Z","origin":"replica"}`,
+		"naming nothing": `{"at":"2026-12-01T10:00:00Z","origin":"replica"}`,
+	} {
+		for _, roles := range [][]string{{"unassigned"}, {"replica", "unassigned"}, {"quarantined", "unassigned"}} {
+			_, dir := frPins(t, "quarantined", foB)
+			frRawRecord(t, dir, record)
+			frOK(t, os.WriteFile(filepath.Join(dir, mysql.RoleFile), []byte("master\n"), 0o644),
+				os.Remove(filepath.Join(dir, mysql.SourceFile)))
+			p := mustPins(t, dir)
+			for _, role := range roles {
+				frOK(t, p.SetRole(role))
+			}
+			notCopy(t, fmt.Sprintf("%s, set-role %v", name, roles), p.EvidenceFiles())
 		}
 	}
 }

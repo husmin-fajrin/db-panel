@@ -554,6 +554,13 @@ func (p *Pins) SetRole(role string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	defer p.forget()
+	// set-role master removes the record below; every other role keeps it,
+	// without the mark a server that was a master cannot vouch for.
+	if role != roleMaster {
+		if err := p.distrustMarkOnMasterLocked(); err != nil {
+			return err
+		}
+	}
 	// The master this server follows goes on record before its pin does.
 	switch role {
 	case roleUnassigned:

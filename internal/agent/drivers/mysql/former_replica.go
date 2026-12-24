@@ -249,6 +249,26 @@ func (p *Pins) ChannelProves() bool {
 	return p.role == roleReplica
 }
 
+// distrustMarkOnMasterLocked is SetRole's: while the role on file is master,
+// a replica mark is left over (the role was written by hand, a removal failed,
+// or a health report raced set-role master) and this server may have taken
+// writes since. The record is kept as evidence, now doubtful. An unreadable
+// record stays as it is. The caller holds mu.
+func (p *Pins) distrustMarkOnMasterLocked() error {
+	was, _, err := readPinFile(p.path(RoleFile))
+	if err != nil || was != roleMaster {
+		return nil
+	}
+	fr, has, err := p.readFormerReplicaLocked()
+	if err != nil || !has || fr.Origin != OriginReplica {
+		return nil
+	}
+	fr.Origin = OriginUnclear
+	// Without a server name only Released keeps it from being a mere note.
+	fr.Released = fr.Released || fr.namesNone()
+	return p.putFormerReplicaLocked(fr)
+}
+
 // noteReplicaUnprovenLocked is SetRole's: root pins replica a server that is
 // pinned master or quarantined, which copies nothing to it. An unreadable
 // record stays: it is evidence as it is. The caller holds mu.
