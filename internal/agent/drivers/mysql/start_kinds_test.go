@@ -312,9 +312,20 @@ func TestStartStateSurvivesFailedWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	// MySQL restarts writable, without the lock line: a second late start,
-	// L2 (bypassed too), judged by the same agent.
+	// L2 (bypassed too), judged by the same agent. Neither may hang on how
+	// fast mysqld stops and starts. The restart is certain to be noticed
+	// only when a guard round finds MySQL down: the Uptime of a server this
+	// young can fit the previous run's, and the round would report a
+	// relock. And the start counts as bypassed only when the lock file is
+	// older than mysqld by more than the Uptime slack.
+	hourAgo := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(g.lock, hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
 	execAll(t, db, "SET PERSIST read_only = OFF", "SET PERSIST super_read_only = OFF")
-	dropLine(t, inst, g.lock)
+	inst.Stop(t)
+	g.tickAt(time.Now())      // finds MySQL down
+	dropLine(t, inst, g.lock) // after that round, which would write it again
 	inst.Restart(t)
 	skip := len(g.ev.all())
 	g.tickAt(time.Now())
