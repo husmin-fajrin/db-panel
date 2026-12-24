@@ -306,3 +306,37 @@ func TestMarkLeftOnAMasterIsNoProof(t *testing.T) {
 		}
 	}
 }
+
+// Root's set-role on a server pinned master or quarantined notes that the new
+// replica pin proves nothing. The note must not weaken what is on file: an
+// unmarked record is evidence even when it names no server, and stays so. A
+// server with no record, or with a mere note, gains no refusal.
+func TestSetRoleReplicaKeepsServerlessEvidence(t *testing.T) {
+	const at = `"at":"2026-12-01T10:00:00Z"`
+	for _, was := range []string{"master", "quarantined"} {
+		for name, c := range map[string]struct {
+			record   string // "" for none
+			evidence bool
+		}{
+			"unmarked record": {`{` + at + `}`, true},
+			"a mere note":     {`{` + at + `,"origin":"unclear"}`, false},
+			"no record":       {"", false},
+		} {
+			p, dir := frPins(t, was, "")
+			if c.record != "" {
+				frRawRecord(t, dir, c.record)
+			}
+			if got := mysql.EvidenceRefusal(p.EvidenceFiles()) != nil; got != c.evidence {
+				t.Fatalf("%s, %s: refused before = %v", was, name, got)
+			}
+			frOK(t, p.SetRole("replica"), p.SetRole("unassigned"))
+			ev := p.EvidenceFiles()
+			if got := mysql.EvidenceRefusal(ev) != nil; got != c.evidence {
+				t.Errorf("%s, %s: refused after = %v: %+v", was, name, got, ev)
+			}
+			if c.evidence {
+				notCopy(t, was+", "+name, ev)
+			}
+		}
+	}
+}

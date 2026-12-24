@@ -44,8 +44,9 @@ type FormerReplica struct {
 	// was pinned; ReplacedBy goes with OriginOldMaster.
 	Origin     RecordOrigin
 	ReplacedBy string
-	// Released: mysql.releaseRole or mysql.resetReplica wrote the record,
-	// which then counts as evidence even when it names no server.
+	// Released: the record counts as evidence even when it names no server:
+	// mysql.releaseRole or mysql.resetReplica wrote it, or it was evidence
+	// before its mark became doubtful.
 	Released bool
 	// channel: a replication channel was seen as the record is written.
 	channel bool
@@ -161,6 +162,11 @@ func (p *Pins) writeFormerReplicaLocked(fr FormerReplica) error {
 	fr.Older, fr.SourceUnknown = nil, fr.SourceUnknown || old.SourceUnknown
 	for _, src := range slices.Concat(old.Older, []string{old.Source}, added) {
 		fr.addOlder(src)
+	}
+	// Evidence stays evidence: a doubtful mark over an unmarked record that
+	// names no server would otherwise leave a mere note.
+	if has && !old.noteOnly() && fr.noteOnly() {
+		fr.Released = true
 	}
 	return p.putFormerReplicaLocked(fr)
 }
