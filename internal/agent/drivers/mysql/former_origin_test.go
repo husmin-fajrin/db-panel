@@ -262,3 +262,23 @@ func TestSnapshotRecordsProofOfFollowing(t *testing.T) {
 		}
 	}
 }
+
+// Writing the proof never removes evidence: a record that names no server and
+// was evidence before (an unmarked one) stays, so the refusal that stood
+// before root's set-role unassigned stands after it.
+func TestProofKeepsServerlessEvidence(t *testing.T) {
+	for name, prove := range map[string]func(p *mysql.Pins) error{
+		"channel seen": func(p *mysql.Pins) error { return p.NoteChannelObserved() },
+		"configured":   func(p *mysql.Pins) error { return p.NoteFollows() },
+	} {
+		p, dir := frPins(t, "replica", "")
+		frRawRecord(t, dir, `{"at":"2026-12-01T10:00:00Z"}`)
+		if mysql.EvidenceRefusal(p.EvidenceFiles()) == nil {
+			t.Fatalf("%s: no refusal before the proof", name)
+		}
+		frOK(t, prove(p), p.SetRole("unassigned"))
+		if ev := p.EvidenceFiles(); ev.Kind != mysql.EvidenceRecord || mysql.EvidenceRefusal(ev) == nil {
+			t.Errorf("%s: the refusal is gone: %+v (record on file: %v)", name, ev, frRecordExists(dir))
+		}
+	}
+}

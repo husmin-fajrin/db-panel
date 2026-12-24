@@ -187,8 +187,9 @@ func (p *Pins) noteFollows() error {
 
 // proveFollowsLocked writes the proof into fr (has: fr is the record on
 // file). Without a record one is written only beside a source pin, which is
-// evidence already: the proof never refuses anything by itself. The caller
-// holds mu.
+// evidence already: the proof never refuses anything by itself. Nor does it
+// remove evidence: a record that names no server goes only if it was a mere
+// note. The caller holds mu.
 func (p *Pins) proveFollowsLocked(fr FormerReplica, has bool) error {
 	src, hasSrc, err := readPinFile(p.path(SourceFile))
 	if err != nil || !hasSrc || !validSource(src) {
@@ -200,9 +201,10 @@ func (p *Pins) proveFollowsLocked(fr FormerReplica, has bool) error {
 		}
 		fr = FormerReplica{At: time.Now()}
 	}
+	note := has && fr.noteOnly()
 	fr.Origin, fr.ReplacedBy = OriginReplica, ""
 	if fr.namesNone() {
-		if src == "" {
+		if src == "" && note {
 			return p.removeFormerReplicaLocked()
 		}
 		fr.Source = src
