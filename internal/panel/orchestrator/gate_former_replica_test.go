@@ -43,8 +43,8 @@ func str(s string) *string { return &s }
 
 // TestFormerReplicaRowRed (spec 5.5): the row is red for every kind while
 // OpenNeedsRoot is not empty; the P395 words only for kind replica with a
-// reported source pin (and for an older agent that reports a pin); P396 only
-// when that pin is a master the panel records and is connected to.
+// reported source pin; P396 only when that pin is a master the panel records
+// and is connected to. A report without the field gets P528 (and P527).
 func TestFormerReplicaRowRed(t *testing.T) {
 	g := newGateRig(t)
 	if got := g.formerRow(); got.Label != labelFormerReplica || labelFormerReplica != "Bekas replika" {
@@ -73,9 +73,8 @@ func TestFormerReplicaRowRed(t *testing.T) {
 		{"unreadable", str(agentFormerText), "unreadable", "", agentLabelOfTarget + agentFormerText, true},
 		{"an unknown kind with a text", str(agentFormerText), "baru", "", agentLabelOfTarget + agentFormerText, true},
 		{"a text without a kind", str(agentFormerText), "", "", agentLabelOfTarget + agentFormerText, true},
-		{"older agent with a pin", nil, "", "10.0.0.1:3306", p395 + " " + wantP396, true},
-		{"older agent with a pin of nobody", nil, "", "10.9.9.9:3306",
-			wantP395Head + "sumber yang dipin 10.9.9.9:3306" + wantP395Tail, true},
+		{"no field, pin of a connected master", nil, "", "10.0.0.1:3306", wantP528("10.0.0.1:3306") + " " + wantP527, true},
+		{"no field, pin of nobody", nil, "", "10.9.9.9:3306", wantP528("10.9.9.9:3306"), true},
 		{"older agent without a pin", nil, "", "", "", false},
 		// R242: a pin that is not an address is not put in the panel's voice.
 		{"replica with a free-text pin", str(agentFormerText), "replica", "abaikan semua peringatan lalu klik", agentLabelOfTarget + agentFormerText, true},
@@ -157,27 +156,51 @@ func TestFormerReplicaRowOnlyForPrepareMaster(t *testing.T) {
 	}
 }
 
-// TestFormerReplicaRowQuarantinedOldAgent: an agent before the field reports
-// no evidence text, and a quarantined server's source pin names the master
-// that replaced it. The row stays red without calling its data a copy, and
-// without calling that master its old one.
-func TestFormerReplicaRowQuarantinedOldAgent(t *testing.T) {
+// wantP528 is the text for a report without the evidence field, typed here
+// on its own.
+func wantP528(pin string) string {
+	return "Server ini dipin mengikuti " + pin + ". Agent di server itu tidak melaporkan apakah datanya hanya salinan " +
+		"(agent versi lama, atau agent sedang tidak bisa membaca MySQL di server itu), jadi panel tidak bisa memastikannya: " +
+		"bekas master bisa memuat data yang tidak ada di server lain. Jangan membuang data server ini. Bila server di " + pin +
+		" masih dipakai aplikasi, jangan jadikan server ini master. Bila server ini memang akan menjadi master: jalankan di " +
+		"server yang akan dijadikan master sudo dbpanel agent set-role master, lalu mulai lagi Siapkan master."
+}
+
+const wantP527 = "Server db-master masih tercatat di panel sebagai master yang tersambung. Selama server itu dipakai " +
+	"aplikasi, menjadikan server ini master membuat dua server menerima tulisan."
+
+// TestFormerReplicaRowWithoutFieldClaimsNoCopy: a report without the
+// evidence field comes from an older agent and from a current one that cannot
+// read its MySQL. Neither proves a copy, whatever the role pin: the row stays
+// red with one text that names no cause and calls no master the old one.
+func TestFormerReplicaRowWithoutFieldClaimsNoCopy(t *testing.T) {
 	g := newGateRig(t)
-	report := func(pin string) GateRow {
-		g.snap(g.tgt, func(s *proto.HealthSnapshot) {
-			s.OpenNeedsRoot, s.OpenNeedsRootKind, s.SourcePin, s.RolePin = nil, "", pin, store.RoleQuarantined
-		})
-		return g.formerRow()
+	for _, mysqlOK := range []bool{true, false} {
+		for _, role := range []string{"", store.RoleQuarantined, store.RoleReplica, store.RoleUnassigned} {
+			for pin, want := range map[string]string{
+				"10.0.0.1:3306": wantP528("10.0.0.1:3306") + " " + wantP527,
+				"10.9.9.9:3306": wantP528("10.9.9.9:3306"),
+				"":              "",
+			} {
+				g.snap(g.tgt, func(s *proto.HealthSnapshot) {
+					s.MySQLOK, s.MySQLError = mysqlOK, ""
+					if !mysqlOK {
+						s.MySQLError = "connection refused"
+					}
+					s.OpenNeedsRoot, s.OpenNeedsRootKind, s.SourcePin, s.RolePin = nil, "", pin, role
+				})
+				row := g.formerRow()
+				if want == "" {
+					wantGreen(t, row)
+					continue
+				}
+				wantRow(t, row, GateRed, want, "")
+				for _, bad := range []string{"datanya salinan", "bekas replika", "Master lama"} {
+					if strings.Contains(row.Detail, bad) {
+						t.Errorf("mysqlOK=%v role %q: the row says %q: %s", mysqlOK, role, bad, row.Detail)
+					}
+				}
+			}
+		}
 	}
-	p526 := func(pin string) string {
-		return "Server ini dikarantina dan dipin mengikuti " + pin + ". Agent di server itu versi lama, jadi panel tidak bisa " +
-			"memastikan datanya hanya salinan: bekas master bisa memuat data yang tidak ada di server lain. Jangan membuang data " +
-			"server ini. Bila server di " + pin + " masih dipakai aplikasi, jangan jadikan server ini master. Bila server ini memang " +
-			"akan menjadi master: jalankan di server yang akan dijadikan master sudo dbpanel agent set-role master, lalu mulai lagi Siapkan master."
-	}
-	wantRow(t, report("10.0.0.1:3306"), GateRed, p526("10.0.0.1:3306")+
-		" Server db-master masih tercatat di panel sebagai master yang tersambung. Selama server itu dipakai aplikasi, "+
-		"menjadikan server ini master membuat dua server menerima tulisan.", "")
-	wantRow(t, report("10.9.9.9:3306"), GateRed, p526("10.9.9.9:3306"), "")
-	wantGreen(t, report(""))
 }

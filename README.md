@@ -8046,13 +8046,15 @@ Di belakangnya bisa tertulis: "Master lama <server> masih tercatat di panel
 sebagai master yang tersambung. Selama master itu dipakai aplikasi,
 menjadikan server ini master membuat dua server menerima tulisan."
 
-Bila agent di server itu versi lama dan server itu masih dikarantina, sumber yang dipin adalah
-master yang menggantikannya, dan panel tidak bisa memastikan datanya salinan. Tertulis: "Server ini
-dikarantina dan dipin mengikuti <alamat sumber>. Agent di server itu versi lama, jadi panel tidak
-bisa memastikan datanya hanya salinan: bekas master bisa memuat data yang tidak ada di server lain.
-Jangan membuang data server ini. Bila server di <alamat sumber> masih dipakai aplikasi, jangan
-jadikan server ini master. Bila server ini memang akan menjadi master: jalankan di server yang akan
-dijadikan master sudo dbpanel agent set-role master, lalu mulai lagi Siapkan master."
+Bila laporan agent tidak menyebut apakah server itu bekas replika (agent versi lama, atau agent
+sedang tidak bisa membaca MySQL di server itu), panel tidak bisa memastikan datanya salinan, apa pun
+peran server itu; sumber yang dipin bisa saja master yang menggantikannya. Tertulis: "Server ini
+dipin mengikuti <alamat sumber>. Agent di server itu tidak melaporkan apakah datanya hanya salinan
+(agent versi lama, atau agent sedang tidak bisa membaca MySQL di server itu), jadi panel tidak bisa
+memastikannya: bekas master bisa memuat data yang tidak ada di server lain. Jangan membuang data
+server ini. Bila server di <alamat sumber> masih dipakai aplikasi, jangan jadikan server ini master.
+Bila server ini memang akan menjadi master: jalankan di server yang akan dijadikan master sudo
+dbpanel agent set-role master, lalu mulai lagi Siapkan master."
 
 Di belakangnya bisa tertulis: "Server <server> masih tercatat di panel sebagai master yang
 tersambung. Selama server itu dipakai aplikasi, menjadikan server ini master membuat dua server
@@ -8060,8 +8062,8 @@ menerima tulisan."
 
 Perbaikan:
 
-1. Pastikan master lama itu tidak lagi dipakai aplikasi mana pun. Bila masih
-   dipakai, berhenti: jangan jadikan server ini master. Dua server yang
+1. Pastikan master lama itu (pada teks terakhir: server di alamat yang
+   disebut) tidak lagi dipakai aplikasi mana pun. Bila masih dipakai, berhenti: jangan jadikan server ini master. Dua server yang
    sama-sama ditulis aplikasi menyimpan data yang berbeda, dan panel tidak
    bisa menyatukannya lagi.
 2. Bila server ini memang akan menjadi master: masuk ke server itu (cocokkan

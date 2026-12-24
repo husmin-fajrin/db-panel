@@ -5,8 +5,6 @@ import (
 	"net"
 	"strconv"
 	"strings"
-
-	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 )
 
 // The "Bekas replika" row of Siapkan master (spec 5.5, one rule): a server
@@ -28,15 +26,17 @@ const (
 		"Siapkan master."
 	textP396 = "Master lama %s masih tercatat di panel sebagai master yang tersambung. Selama master itu dipakai aplikasi, " +
 		"menjadikan server ini master membuat dua server menerima tulisan."
-	// textP526 replaces P395 for a quarantined server of an older agent: the
-	// report proves no copy. Both %s are the source pin.
-	textP526 = "Server ini dikarantina dan dipin mengikuti %s. Agent di server itu versi lama, jadi panel tidak bisa " +
-		"memastikan datanya hanya salinan: bekas master bisa memuat data yang tidak ada di server lain. Jangan membuang data " +
-		"server ini. Bila server di %s masih dipakai aplikasi, jangan jadikan server ini master. Bila server ini memang " +
-		"akan menjadi master: jalankan di server yang akan dijadikan master sudo dbpanel agent set-role master, lalu mulai lagi " +
-		"Siapkan master."
-	// textP527 is P396 after P526: the pinned server replaced this one, so
-	// it is not called the old master.
+	// textP528 is the text for a report without the evidence field: an older
+	// agent, or a current one that cannot read its MySQL. The panel has no
+	// proof of a copy from it, so the text names no cause. Both %s are the
+	// source pin.
+	textP528 = "Server ini dipin mengikuti %s. Agent di server itu tidak melaporkan apakah datanya hanya salinan " +
+		"(agent versi lama, atau agent sedang tidak bisa membaca MySQL di server itu), jadi panel tidak bisa memastikannya: " +
+		"bekas master bisa memuat data yang tidak ada di server lain. Jangan membuang data server ini. Bila server di %s " +
+		"masih dipakai aplikasi, jangan jadikan server ini master. Bila server ini memang akan menjadi master: jalankan di " +
+		"server yang akan dijadikan master sudo dbpanel agent set-role master, lalu mulai lagi Siapkan master."
+	// textP527 is P396 after P528: the pinned server may be the one that
+	// replaced this one, so it is not called the old master.
 	textP527 = "Server %s masih tercatat di panel sebagai master yang tersambung. Selama server itu dipakai aplikasi, " +
 		"menjadikan server ini master membuat dua server menerima tulisan."
 )
@@ -52,17 +52,17 @@ const maxOpenNeedsRootShown = 700
 // formerReplicaRow judges the server of Siapkan master from its last report
 // (spec 5.5): red for every kind of evidence while OpenNeedsRoot is not
 // empty.
-//   - kind replica with a reported source pin, and an agent before the field
-//     (OpenNeedsRoot nil) that reports a pin: P395 with the pin as cause,
+//   - kind replica with a reported source pin: P395 with the pin as cause,
 //     and P396 when the pin is a master the panel records and is connected
 //     to;
 //   - any other kind (replica without a pin, channel, claimed, unreadable,
 //     and one the panel does not know): the agent's text as it is, with the
 //     agent label; never the words of P395, which the panel does not build
 //     from a text it cannot read the cause of;
-//     A quarantined server of an agent before the field gets P526 (and P527)
-//     instead: nothing reported proves that its data is a copy;
-//   - an agent before the field without a pin: no evidence the panel can
+//   - a report without the field (OpenNeedsRoot nil) that reports a pin:
+//     P528 (and P527), whatever the role pin: nothing reported proves that
+//     the data is a copy;
+//   - a report without the field and without a pin: no evidence the panel can
 //     see, green (R-D3; the agent still refuses at the server).
 //
 // A server without any report is not judged either: the agent refuses.
@@ -82,13 +82,12 @@ func (c *gateCtx) formerReplicaRow() (GateRow, error) {
 	case snap.OpenNeedsRoot != nil && *snap.OpenNeedsRoot == "":
 		return row, nil
 	case snap.OpenNeedsRoot == nil || snap.OpenNeedsRootKind == "replica" && pinOK:
-		cause := fmt.Sprintf(formerCauseSourcePin, agentPart(snap.SourcePin, maxShownValue))
+		pin := agentPart(snap.SourcePin, maxShownValue)
 		row.Status = GateRed
-		row.Detail = fmt.Sprintf(textP395, cause)
+		row.Detail = fmt.Sprintf(textP395, fmt.Sprintf(formerCauseSourcePin, pin))
 		also := textP396
-		if snap.OpenNeedsRoot == nil && snap.RolePin == store.RoleQuarantined {
-			pin := agentPart(snap.SourcePin, maxShownValue)
-			row.Detail = fmt.Sprintf(textP526, pin, pin)
+		if snap.OpenNeedsRoot == nil {
+			row.Detail = fmt.Sprintf(textP528, pin, pin)
 			also = textP527
 		}
 		old, err := c.connectedMasterAt(snap.SourcePin)
