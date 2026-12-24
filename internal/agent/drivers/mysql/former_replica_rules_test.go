@@ -60,6 +60,20 @@ func wantP392d(uuid string) string {
 }
 func wantP392e(err error) string { return wantP392eHead + err.Error() + wantP392eTail }
 
+// wantP515 is P515, a source pin (or a record) that proves no following;
+// wantP523 is foreign GTIDs alone (E4).
+func wantP515(src string) string {
+	return "agent tidak bisa memastikan server ini bekas replika atau bekas master: catatannya (sumber " + src + ") tidak menyebutnya. " +
+		"Bila bekas master, server ini dan master penggantinya mungkin masing-masing memuat data yang tidak ada di yang lain. " +
+		"Panel tidak boleh menjadikan server ini master atau membukanya untuk ditulis; tidak ada yang diubah. " +
+		"Jangan membuang data server ini, dan jangan membukanya untuk ditulis, sebelum data kedua server diperiksa. " + foExit
+}
+
+const wantP523 = "agent tidak bisa memastikan data server ini hanya salinan: MySQL baca-saja dan memuat transaksi dari server lain, " +
+	"tetapi bekas master pun bisa begitu, dan bekas master bisa memuat data yang tidak ada di server lain. " +
+	"Panel tidak boleh menjadikan server ini master atau membukanya untuk ditulis; tidak ada yang diubah. " +
+	"Jangan membuang data server ini, dan jangan membukanya untuk ditulis, sebelum datanya dibandingkan dengan data server lain itu. " + foExit
+
 var frWhen = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
 const (
@@ -84,7 +98,7 @@ func TestEvidenceRefusalTexts(t *testing.T) {
 			wantP392("dilepas dari replika " + frSrc + " pada " + frWhenText), "dilepas dari replika " + frSrc + " pada " + frWhenText, "replica"},
 		{"E2 without a source", mysql.ReplicaEvidence{Kind: mysql.EvidenceRecord, At: frWhen},
 			wantP392("dilepas dari replika pada " + frWhenText), "dilepas dari replika pada " + frWhenText, "replica"},
-		{"E4", mysql.ReplicaEvidence{Kind: mysql.EvidenceForeignGTID}, wantP392("MySQL baca-saja dan memuat transaksi dari server lain"),
+		{"E4", mysql.ReplicaEvidence{Kind: mysql.EvidenceForeignGTID}, wantP523,
 			"MySQL baca-saja dan memuat transaksi dari server lain", "replica"},
 		{"P392d", mysql.ReplicaEvidence{Kind: mysql.EvidenceClaimedLock, CandidateUUID: frCandUID}, wantP392d(frCandUID),
 			"kunci promote yang diklaim kandidat dengan server_uuid " + frCandUID + " dilepas root", "claimed"},
@@ -167,13 +181,13 @@ func frWriteRecord(t *testing.T, dir string, fr mysql.FormerReplica) {
 // order that leaves MySQL clean for the next (E4 last: it keeps read_only).
 func frEvidenceCases() []frEvidenceCase {
 	return []frEvidenceCase{
-		{name: "E1 source pin", kind: "replica",
+		{name: "E1 source pin", kind: "unclear",
 			setup: func(t *testing.T, dir string, _ *sql.DB) {
 				if err := os.WriteFile(filepath.Join(dir, mysql.SourceFile), []byte(frSrc+"\n"), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			},
-			want: func(*testing.T, string) string { return wantP392("sumber yang dipin " + frSrc) }},
+			want: func(*testing.T, string) string { return wantP515(frSrc) }},
 		{name: "E2 record", kind: "replica",
 			setup: func(t *testing.T, dir string, _ *sql.DB) {
 				frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen, Origin: mysql.OriginReplica})
@@ -205,7 +219,7 @@ func frEvidenceCases() []frEvidenceCase {
 			},
 			want:  func(*testing.T, string) string { return wantP393 },
 			clean: []string{"RESET REPLICA ALL"}},
-		{name: "E4 foreign GTID while read-only", kind: "replica",
+		{name: "E4 foreign GTID while read-only", kind: "unclear",
 			setup: func(t *testing.T, dir string, root *sql.DB) {
 				c, err := root.Conn(context.Background())
 				if err != nil {
@@ -219,9 +233,7 @@ func frEvidenceCases() []frEvidenceCase {
 					}
 				}
 			},
-			want: func(*testing.T, string) string {
-				return wantP392("MySQL baca-saja dan memuat transaksi dari server lain")
-			}},
+			want: func(*testing.T, string) string { return wantP523 }},
 	}
 }
 
@@ -435,7 +447,7 @@ func TestSetReadOnlyOffRefusedWithEvidenceSameConn(t *testing.T) {
 	f = &roFake{}
 	r = newPinRig(t, f.host(t), pinDir(t, "", frSrc))
 	wantRefusalText(t, "setReadOnly off with a source pin", r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false}),
-		wantP392("sumber yang dipin "+frSrc))
+		wantP515(frSrc))
 	evConn, countConn := 0, 0
 	for _, s := range f.stmts() {
 		if strings.Contains(s.q, "information_schema.processlist") {
@@ -511,7 +523,7 @@ func TestClaimRoleRereadsFilesUnderMu(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, mysql.SourceFile), []byte(frSrc+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-		}, wantP392("sumber yang dipin " + frSrc)},
+		}, wantP515(frSrc)},
 	} {
 		dir := pinDir(t, "", "")
 		p := mustPins(t, dir)
@@ -569,7 +581,7 @@ func TestBootstrapNoMasterPinWithEvidence(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, mysql.SourceFile), []byte(frSrc+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-		}, "", "sumber yang dipin " + frSrc},
+		}, "", "cause=" + frSrc},
 		{"record (E2)", masterSnap, func(dir string) {
 			frWriteRecord(t, dir, mysql.FormerReplica{Source: frSrc, At: frWhen, Origin: mysql.OriginReplica})
 		}, "", "dilepas dari replika " + frSrc},
@@ -836,7 +848,7 @@ func TestOpenNeedsRootKeepsTheExit(t *testing.T) {
 	}{
 		{"E1", mysql.ReplicaEvidence{Kind: mysql.EvidenceSourcePin, Source: longSrc}, []string{wantP392Tail}, true},
 		{"E2", mysql.ReplicaEvidence{Kind: mysql.EvidenceRecord, Source: longSrc, At: frWhen}, []string{wantP392Tail}, true},
-		{"E4", mysql.ReplicaEvidence{Kind: mysql.EvidenceForeignGTID}, []string{wantP392Tail}, false},
+		{"E4", mysql.ReplicaEvidence{Kind: mysql.EvidenceForeignGTID, Origin: mysql.OriginUnclear}, []string{foExit}, false},
 		{"P514", mysql.ReplicaEvidence{Kind: mysql.EvidenceRecord, Source: frSrc, Origin: mysql.OriginOldMaster, ReplacedBy: longSrc}, []string{foExit}, true},
 		{"P514 short", mysql.ReplicaEvidence{Kind: mysql.EvidenceRecord, Source: frSrc, Origin: mysql.OriginOldMaster, ReplacedBy: frSrc}, []string{foExit}, false},
 		{"P515", mysql.ReplicaEvidence{Kind: mysql.EvidenceSourcePin, Source: longSrc, Origin: mysql.OriginUnclear}, []string{foExit}, true},

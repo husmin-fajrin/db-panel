@@ -109,6 +109,11 @@ func (d *Driver) mysqlHealth(ctx context.Context, h Host) (proto.HealthSnapshot,
 		var s proto.HealthSnapshot
 		if s, err = readHealth(ctx, db); err == nil {
 			s.MySQLOK = true
+			if s.Replica != nil && d.pins != nil {
+				if err := d.pins.noteChannelObserved(); err != nil {
+					d.warnLimited("replication seen but not recorded in the former-replica record", "err", err)
+				}
+			}
 			// The evidence mysql.status reports (spec 5.5), for the panel's
 			// gate, which reads the report and calls no agent.
 			text, kind := d.openNeedsRootOf(ctx, db)

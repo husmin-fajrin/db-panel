@@ -37,6 +37,13 @@ const (
 		"Keduanya mungkin masing-masing memuat data yang tidak ada di yang lain, jadi panel tidak boleh menjadikan server ini master atau membukanya untuk ditulis; " +
 		"tidak ada yang diubah. Jangan membuang data salah satunya, dan jangan membuka server ini untuk ditulis, sebelum data keduanya diperiksa. " +
 		"Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+	// textEvidenceForeign is P523, P392 for foreign GTIDs without any pin or
+	// record (E4).
+	textEvidenceForeign = "agent tidak bisa memastikan data server ini hanya salinan: MySQL baca-saja dan memuat transaksi dari server lain, " +
+		"tetapi bekas master pun bisa begitu, dan bekas master bisa memuat data yang tidak ada di server lain. " +
+		"Panel tidak boleh menjadikan server ini master atau membukanya untuk ditulis; tidak ada yang diubah. " +
+		"Jangan membuang data server ini, dan jangan membukanya untuk ditulis, sebelum datanya dibandingkan dengan data server lain itu. " +
+		"Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
 	// textEvidenceUnclear is P515, P392 for a record that does not say
 	// which of the two this server was; %s is its source.
 	textEvidenceUnclear = "agent tidak bisa memastikan server ini bekas replika atau bekas master: catatannya (sumber %s) tidak menyebutnya. " +
@@ -105,6 +112,8 @@ func evidenceRefusal(ev ReplicaEvidence) *commands.ParamError {
 		return &commands.ParamError{Msg: fmt.Sprintf(textEvidenceClaimed, ev.CandidateUUID)}
 	case EvidenceUnreadable:
 		return &commands.ParamError{Msg: fmt.Sprintf(textEvidenceUnreadable, evidenceCause(ev))}
+	case EvidenceForeignGTID:
+		return &commands.ParamError{Msg: textEvidenceForeign}
 	}
 	switch ev.Origin {
 	case OriginOldMaster:
@@ -149,7 +158,7 @@ func evidenceCause(ev ReplicaEvidence) string {
 }
 
 // evidenceKindName is the kind the panel is told (spec 5.5): "replica" for
-// E1, E2 and E4, "channel" for E3, "claimed" for P392d, "unreadable" for
+// E1, E2 and E4 (evidenceKindOf narrows it), "channel" for E3, "claimed" for P392d, "unreadable" for
 // P392e, "" for none.
 func evidenceKindName(k EvidenceKind) string {
 	switch k {
@@ -166,9 +175,12 @@ func evidenceKindName(k EvidenceKind) string {
 }
 
 // evidenceKindOf is evidenceKindName, with a kind of its own for an old master
-// and for a record that cannot tell: the panel has its own sentence for
+// and for evidence that cannot tell (E4 among it): the panel has its own sentence for
 // "replica" only, and shows the agent's text for every other kind.
 func evidenceKindOf(ev ReplicaEvidence) string {
+	if ev.Kind == EvidenceForeignGTID {
+		return "unclear"
+	}
 	if ev.Kind == EvidenceSourcePin || ev.Kind == EvidenceRecord {
 		switch ev.Origin {
 		case OriginOldMaster:

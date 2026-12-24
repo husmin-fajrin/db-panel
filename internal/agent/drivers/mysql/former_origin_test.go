@@ -1,12 +1,15 @@
 package mysql_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 )
 
 const (
@@ -57,7 +60,7 @@ func TestRefusalSaysWhatTheServerWas(t *testing.T) {
 	refusal("old master, pinned again", p, foOldMaster, "old_master")
 
 	p, _ = frPins(t, "replica", foB)
-	must(p.SetRole("unassigned"))
+	must(p.NoteFollows(), p.SetRole("unassigned"))
 	refusal("replica", p, "server ini bekas replika (dilepas dari replika "+foB+" pada ", "replica")
 
 	// Rebuilt: replication toward the new master was configured.
@@ -75,9 +78,10 @@ func TestRefusalSaysWhatTheServerWas(t *testing.T) {
 	must(os.WriteFile(filepath.Join(dir, mysql.FormerReplicaFile), []byte(`{"source":"`+foB+`","at":"2026-12-01T10:00:00Z"}`+"\n"), 0o644))
 	refusal("old record", p, foUnclear, "unclear")
 
-	// A released replica of an agent before the mark that names no server.
+	// A record of an agent before the mark that names no server: a release
+	// after root's set-role replica wrote it too, so it cannot tell.
 	must(os.WriteFile(filepath.Join(dir, mysql.FormerReplicaFile), []byte(`{"at":"2026-12-01T10:00:00Z"}`+"\n"), 0o644))
-	if ev := p.EvidenceFiles(); ev.Kind != mysql.EvidenceRecord || ev.Origin != "" {
+	if ev := p.EvidenceFiles(); ev.Kind != mysql.EvidenceRecord || ev.Origin != mysql.OriginUnclear {
 		t.Errorf("record without any server: %+v", ev)
 	}
 	// Claimed: the source is named, never as this server's master.
@@ -86,5 +90,175 @@ func TestRefusalSaysWhatTheServerWas(t *testing.T) {
 	if text, kind := mysql.OpenNeedsRoot(p.EvidenceFiles()); kind != "claimed" || !strings.Contains(text, "juga tercatat dengan sumber "+foB) ||
 		strings.Contains(text, "replika") {
 		t.Errorf("claimed: %q, %q", kind, text)
+	}
+}
+
+// notCopy: there is evidence, it is refused as before, and neither the
+// refusal nor what the panel is told says that the data is a copy.
+func notCopy(t *testing.T, name string, ev mysql.ReplicaEvidence) {
+	t.Helper()
+	ref := mysql.EvidenceRefusal(ev)
+	if ref == nil {
+		t.Fatalf("%s: no refusal", name)
+	}
+	text, kind := mysql.OpenNeedsRoot(ev)
+	if kind != "unclear" || strings.Contains(ref.Error(), "salinan master lain") || strings.Contains(text, "salinan master lain") {
+		t.Errorf("%s: kind %q:\n%q", name, kind, ref.Error())
+	}
+}
+
+// isCopy: a proved former replica keeps the sentence.
+func isCopy(t *testing.T, name string, ev mysql.ReplicaEvidence) {
+	t.Helper()
+	ref := mysql.EvidenceRefusal(ev)
+	if ref == nil {
+		t.Fatalf("%s: no refusal", name)
+	}
+	if _, kind := mysql.OpenNeedsRoot(ev); kind != "replica" || !strings.Contains(ref.Error(), "datanya salinan master lain") {
+		t.Errorf("%s: kind %q:\n%q", name, kind, ref.Error())
+	}
+}
+
+func frOK(t *testing.T, errs ...error) {
+	t.Helper()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func frRawRecord(t *testing.T, dir, body string) {
+	t.Helper()
+	frOK(t, os.WriteFile(filepath.Join(dir, mysql.FormerReplicaFile), []byte(body+"\n"), 0o644))
+}
+
+// Nothing but proof that this server followed another one makes its data a
+// copy: not a replica role pin, not a source pin, not a release.
+func TestNoProofNoCopy(t *testing.T) {
+	const unmarked = `{"source":"` + foB + `","at":"2026-12-01T10:00:00Z"}`
+
+	// (a) An older agent: quarantine, then root's set-role replica: a replica
+	// pin and a source pin, no record.
+	p, _ := frPins(t, "replica", foB)
+	notCopy(t, "(a) pins only", p.EvidenceFiles())
+	frOK(t, p.SetRole("unassigned"))
+	notCopy(t, "(a) after set-role unassigned", p.EvidenceFiles())
+
+	// (b) An older agent's set-role unassigned removed the pins: only the
+	// foreign GTIDs of a read-only MySQL are left.
+	ev, err := mysql.EvidenceFromMySQL(mysql.MySQLEvidenceInput{ReadOnly: true, ServerUUID: frSelf, GTIDExecuted: frOther + ":1-5"})
+	frOK(t, err)
+	notCopy(t, "(b) foreign GTIDs only", ev)
+	if ref := mysql.EvidenceRefusal(ev); ref != nil && !strings.HasSuffix(ref.Error(), foExit) {
+		t.Errorf("(b) exit: %q", ref.Error())
+	}
+
+	// (c) An unmarked record beside a replica pin.
+	p, dir := frPins(t, "replica", foB)
+	frRawRecord(t, dir, unmarked)
+	notCopy(t, "(c) unmarked beside a replica pin", p.EvidenceFiles())
+
+	// An unmarked record that names no server: a release after set-role
+	// replica wrote that shape too.
+	p, dir = frPins(t, "", "")
+	frRawRecord(t, dir, `{"at":"2026-12-01T10:00:00Z"}`)
+	notCopy(t, "unmarked, no server", p.EvidenceFiles())
+
+	// A release of a replica nobody saw following, with and without a source
+	// pin: the evidence stays, without the claim.
+	for _, src := range []string{foB, ""} {
+		p, _ = frPins(t, "replica", src)
+		d := &mysql.Driver{}
+		d.SetPins(p)
+		frOK(t, d.ReleaseRecord(src, false))
+		frOK(t, p.SetRole("unassigned"))
+		notCopy(t, "released unproven, source "+src, p.EvidenceFiles())
+	}
+
+	// A channel on a server that is not pinned replica proves nothing.
+	p, _ = frPins(t, "quarantined", foB)
+	d := &mysql.Driver{}
+	d.SetPins(p)
+	frOK(t, d.ReleaseRecord(foB, true))
+	notCopy(t, "reset on a quarantined server", p.EvidenceFiles())
+}
+
+// A proved former replica keeps "datanya salinan master lain": replication
+// configured, or a channel seen on a server pinned replica.
+func TestProvedReplicaStillCopy(t *testing.T) {
+	const unmarked = `{"source":"` + foB + `","at":"2026-12-01T10:00:00Z"}`
+	d := func(p *mysql.Pins) *mysql.Driver {
+		d := &mysql.Driver{}
+		d.SetPins(p)
+		return d
+	}
+	for name, prove := range map[string]func(p *mysql.Pins) error{
+		"configured":      func(p *mysql.Pins) error { return p.NoteFollows() },
+		"channel seen":    func(p *mysql.Pins) error { return p.NoteChannelObserved() },
+		"reset a channel": func(p *mysql.Pins) error { return d(p).ReleaseRecord(foB, true) },
+	} {
+		p, _ := frPins(t, "replica", foB)
+		frOK(t, prove(p))
+		isCopy(t, name+", pinned", p.EvidenceFiles())
+		// The release without a channel and root's unassigned keep the proof.
+		frOK(t, d(p).ReleaseRecord(foB, false), p.SetRole("unassigned"))
+		isCopy(t, name+", released", p.EvidenceFiles())
+	}
+
+	// A real replica of an older agent, released by it: seen following again.
+	p, dir := frPins(t, "replica", foB)
+	frRawRecord(t, dir, unmarked)
+	frOK(t, p.NoteChannelObserved())
+	isCopy(t, "unmarked record, channel seen", p.EvidenceFiles())
+
+	// What this version recorded as doubtful is not undone by a channel.
+	p, _ = frPins(t, "master", "")
+	frOK(t, p.SetQuarantined(foB), p.SetRole("replica"), p.NoteChannelObserved(), d(p).ReleaseRecord(foB, true))
+	if ev := p.EvidenceFiles(); ev.Origin != mysql.OriginOldMaster {
+		t.Errorf("old master after a channel: %+v", ev)
+	}
+	p, _ = frPins(t, "quarantined", foB)
+	frOK(t, p.SetRole("replica"), p.NoteChannelObserved())
+	notCopy(t, "root pinned a quarantined server replica", p.EvidenceFiles())
+
+	// No proof is written where it would be new evidence or off a replica.
+	for _, c := range [][2]string{{"replica", ""}, {"master", ""}, {"quarantined", foB}, {"unassigned", foB}} {
+		p, dir = frPins(t, c[0], c[1])
+		frOK(t, p.NoteChannelObserved())
+		if frRecordExists(dir) {
+			t.Errorf("%v: a record was written", c)
+		}
+	}
+}
+
+// The health report is where the agent sees a channel: on a server pinned
+// replica it records the proof, so a replica of an older agent keeps its
+// sentence.
+func TestSnapshotRecordsProofOfFollowing(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	root := rootDB(t, inst)
+	snapshot := func(dir string) {
+		t.Helper()
+		d, _ := healthDriver(inst)
+		d.PinDir = dir
+		d.Register(commands.NewRegistry())
+		if s := d.Snapshot(context.Background()); !s.MySQLOK {
+			t.Fatalf("snapshot: %s", s.MySQLError)
+		}
+	}
+	dir := pinDir(t, "replica", foB)
+	snapshot(dir)
+	if frRecordExists(dir) {
+		t.Fatal("a record was written without a channel")
+	}
+	execAll(t, root, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.4', SOURCE_PORT=3306, SOURCE_USER='dbpanel_repl'")
+	for _, role := range []string{"quarantined", "replica"} {
+		dir = pinDir(t, role, foB)
+		snapshot(dir)
+		fr, ok := frRead(t, dir)
+		if proved := role == "replica"; ok != proved || proved && (fr.Origin != mysql.OriginReplica || fr.Source != foB) {
+			t.Errorf("%s: record = %+v, %v", role, fr, ok)
+		}
 	}
 }

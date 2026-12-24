@@ -733,8 +733,9 @@ func TestRebuildConfigureAndCloneKeepReadOnly(t *testing.T) {
 	if role := pinFile(t, dir, mysql.RoleFile); role != "replica" {
 		t.Errorf("role pin after the clone and configureReplication = %q, want replica", role)
 	}
-	if fr, ok, err := mustPins(t, dir).ReadFormerReplica(); ok || err != nil {
-		t.Errorf("a rebuilt server is still recorded as an old master: %+v, %v", fr, err)
+	// The old master's mark is gone; what stays is the proof that it follows.
+	if fr, ok, err := mustPins(t, dir).ReadFormerReplica(); !ok || err != nil || fr.Origin != mysql.OriginReplica || fr.ReplacedBy != "" {
+		t.Errorf("a rebuilt server's record: %+v, %v, %v", fr, ok, err)
 	}
 }
 

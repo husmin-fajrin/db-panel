@@ -6058,9 +6058,9 @@ menyimpan data yang berbeda. Bila server ini memang akan menjadi master, jalanka
 sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel" Sebab di dalam kurung salah
 satu dari: "sumber yang dipin `<alamat sumber>`" (server ini dipin mengikuti sumber itu); "dilepas
 dari replika `<sumber>` pada `<waktu>`" (panel pernah melepasnya dari replika; bila sumbernya tidak
-tercatat, tertulis "dilepas dari replika pada `<waktu>`"); atau "MySQL baca-saja dan memuat
-transaksi dari server lain". Di teks "konfigurasi master sudah ditulis" di bawah, sebabnya bisa
-juga: "kunci promote yang diklaim kandidat dengan server_uuid `<server_uuid kandidat>` dilepas
+tercatat, tertulis "dilepas dari replika pada `<waktu>`"). Teks ini, dan sebutan "datanya salinan",
+hanya muncul bila terbukti: agent menyiapkan replikasinya, atau melihat replikasi di server ini saat
+ia berperan replika. Di teks "konfigurasi master sudah ditulis" di bawah, sebabnya bisa juga: "kunci promote yang diklaim kandidat dengan server_uuid `<server_uuid kandidat>` dilepas
 root".
 
 </details>
@@ -6085,8 +6085,10 @@ data salah satunya, dan jangan membuka server ini untuk ditulis, sebelum data ke
 Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role
 master, lalu ulangi langkah ini dari panel"
 
-Bila catatan di server ini ditulis agent versi lama, atau root sendiri yang mengubah perannya,
-catatan itu tidak menyebut apakah server ini bekas replika atau bekas master. Tertulis: "agent tidak
+Bila catatan di server ini ditulis agent versi lama, root sendiri yang mengubah perannya, atau agent
+tidak pernah melihat bukti bahwa server ini mengikuti server lain (replikasi disiapkan, atau
+terlihat saat server berperan replika), agent tidak tahu apakah server ini bekas replika atau bekas
+master. Tertulis: "agent tidak
 bisa memastikan server ini bekas replika atau bekas master: catatannya (sumber `<alamat sumber>`)
 tidak menyebutnya. Bila bekas master, server ini dan master penggantinya mungkin masing-masing
 memuat data yang tidak ada di yang lain. Panel tidak boleh menjadikan server ini master atau
@@ -6095,6 +6097,15 @@ membukanya untuk ditulis, sebelum data kedua server diperiksa. Bila server ini m
 master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari
 panel" Bila catatan itu tidak memuat alamat, sumbernya tertulis "tidak tercatat". Perlakukan server
 ini seperti bekas master sampai Anda tahu pasti.
+
+Bila tidak ada catatan dan tidak ada sumber yang dipin, tetapi MySQL baca-saja dan memuat transaksi
+dari server lain, tertulis: "agent tidak bisa memastikan data server ini hanya salinan: MySQL
+baca-saja dan memuat transaksi dari server lain, tetapi bekas master pun bisa begitu, dan bekas
+master bisa memuat data yang tidak ada di server lain. Panel tidak boleh menjadikan server ini
+master atau membukanya untuk ditulis; tidak ada yang diubah. Jangan membuang data server ini, dan
+jangan membukanya untuk ditulis, sebelum datanya dibandingkan dengan data server lain itu. Bila
+server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master,
+lalu ulangi langkah ini dari panel"
 
 </details>
 
@@ -7369,7 +7380,7 @@ menghentikan replikasi."; bila MySQL tidak bisa dibuka, sebabnya memuat "MySQL t
 di server ini" dan ditambah: "Replikasi masih dikonfigurasi di server ini. Sesudah perintah ini
 panel boleh membuka server ini untuk ditulis walau replikasi masih dikonfigurasi; tulisan dari
 aplikasi dan dari master lama lalu bercampur. Hentikan dulu replikasinya (STOP REPLICA; RESET
-REPLICA ALL; sebagai root MySQL) kecuali Anda tahu mengapa tidak.". Bila kunci promote server ini
+REPLICA ALL; sebagai root MySQL) kecuali Anda tahu mengapa tidak.". Bila pengaturan replikasi masih ada tetapi tidak ada bukti bahwa datanya salinan, pertanyaannya (disusul kalimat tentang replikasi di atas): "Replikasi masih dikonfigurasi di server ini, tetapi agent tidak bisa memastikan datanya hanya salinan: replikasi bisa diatur juga di bekas master, yang bisa memuat data yang tidak ada di server lain. Jangan membuang data server ini, dan jangan membukanya untuk ditulis, sebelum datanya dibandingkan dengan data server lain itu. Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Bila server lain itu masih dipakai aplikasi, Anda akan punya dua server yang menerima tulisan, dan datanya bercabang tanpa bisa disatukan lagi. Lanjutkan hanya bila server lain itu tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri. Perintah ini tidak menghentikan replikasi.". Bila tidak ada catatan dan tidak ada sumber yang dipin, tetapi MySQL baca-saja dan memuat transaksi dari server lain, pertanyaannya: "Agent tidak bisa memastikan data server ini hanya salinan: MySQL baca-saja dan memuat transaksi dari server lain, tetapi bekas master pun bisa begitu, dan bekas master bisa memuat data yang tidak ada di server lain. Jangan membuang data server ini, dan jangan membukanya untuk ditulis, sebelum datanya dibandingkan dengan data server lain itu. Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Bila server lain itu masih dipakai aplikasi, Anda akan punya dua server yang menerima tulisan, dan datanya bercabang tanpa bisa disatukan lagi. Lanjutkan hanya bila server lain itu tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri. Perintah ini tidak menghentikan replikasi.". Bila kunci promote server ini
 pernah diklaim kandidat lalu dilepas root: "Kunci promote server ini pernah diklaim kandidat dengan
 server_uuid `<server_uuid kandidat>`, lalu dilepas root; kandidat itu mungkin sudah menjadi master.
 Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. Bila
@@ -8021,7 +8032,7 @@ tandai di Pengaturan."
 #### Bekas replika
 
 Berlaku untuk **Siapkan master**. Baris ini merah selama agent di server itu
-melaporkan bukti bahwa datanya salinan master lain; panel tidak menjadikan
+melaporkan bukti bahwa server itu mungkin bekas replika atau bekas master; panel tidak menjadikan
 server seperti itu master tanpa persetujuan root di server itu.
 
 Tertulis: "Server ini bekas replika (<sebab>). Datanya salinan master lain,

@@ -1975,6 +1975,7 @@ func TestSetRoleOnQuarantinedAsks(t *testing.T) {
 	t.Run("replica pin asks P394", func(t *testing.T) {
 		dir := t.TempDir()
 		writePinFiles(t, dir, map[string]string{mysql.RoleFile: "replica\n", mysql.SourceFile: "10.0.0.1:3306\n"})
+		proveReplica(t, dir, "10.0.0.1:3306")
 		code, out, errOut := runSetRole("", "set-role", "master", "--dir", dir)
 		if code != 1 || !strings.Contains(out, fmt.Sprintf(testP394, "sumber yang dipin 10.0.0.1:3306")) || strings.Contains(out, "dikarantina") || role(dir) != "replica" {
 			t.Errorf("code %d, out %q, err %q, role %q", code, out, errOut, role(dir))
@@ -2320,6 +2321,9 @@ func TestSetRoleScreen(t *testing.T) {
 		{"replica", "master", fmt.Sprintf(testP394, "sumber yang dipin 10.0.0.1:3306")},
 	} {
 		dir := roleDir(t, c.was)
+		if c.was == "replica" && c.role == "master" {
+			proveReplica(t, dir, "10.0.0.1:3306")
+		}
 		code, out, errOut := runSetRole("tidak\n", "set-role", c.role, "--dir", dir)
 		if want := setRoleScreen(t, c.was, c.role, c.consequence); code != 1 || out != want || errOut != "" {
 			t.Errorf("%s -> %s = %d, stdout %q, stderr %q; want 1 and stdout %q", c.was, c.role, code, out, errOut, want)
@@ -2378,7 +2382,7 @@ func TestSetRoleUnassignedToMaster(t *testing.T) {
 	doesNotAsk("plain master")
 
 	exec("CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_repl'")
-	asks("replication channel", fmt.Sprintf(testP394, testP438)+" "+testP412)
+	asks("replication channel", testP525+" "+testP412) // nothing proves a copy
 	exec("RESET REPLICA ALL")
 	doesNotAsk("channel removed")
 
@@ -3160,8 +3164,9 @@ func TestSetRoleFiltersReadFailsAsks(t *testing.T) {
 		t.Run(c.what, func(t *testing.T) {
 			h := socketHost(startFakeMySQL(t, c.f).Socket)
 			code, out, errOut, role, took := setRoleToMasterTimed(t, h, "tidak\n")
-			// The channel row was read before the failure: E3, P394 with P412.
-			if want := setRoleScreen(t, "unassigned", "master", fmt.Sprintf(testP394, testP438)+" "+testP412); code != 1 || out != want || role != "unassigned" {
+			// The channel row was read before the failure: E3 with P412; nothing
+			// on file proves a copy (P525).
+			if want := setRoleScreen(t, "unassigned", "master", testP525+" "+testP412); code != 1 || out != want || role != "unassigned" {
 				t.Errorf("code %d, stdout %q, stderr %q, role %q, after %v; want 1, stdout %q, unassigned", code, out, errOut, role, took, want)
 			}
 		})

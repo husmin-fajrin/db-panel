@@ -39,6 +39,16 @@ const (
 		"Jangan lanjutkan sebelum memastikan %[1]s tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri."
 	testP522 = "Perhatian: server %s masih menjawab di port MySQL saat ini diperiksa. Pastikan aplikasi tidak lagi menulis ke sana sebelum menjawab ya."
 	testP438 = "replikasi masih dikonfigurasi di server ini"
+	// P524 (foreign GTIDs) and P525 (a channel) without proof of a copy.
+	testSetRoleTailOther = "Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. " +
+		"Bila server lain itu masih dipakai aplikasi, Anda akan punya dua server yang menerima tulisan, dan datanya bercabang tanpa bisa disatukan lagi. " +
+		"Lanjutkan hanya bila server lain itu tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri. Perintah ini tidak menghentikan replikasi."
+	testP524 = "Agent tidak bisa memastikan data server ini hanya salinan: MySQL baca-saja dan memuat transaksi dari server lain, " +
+		"tetapi bekas master pun bisa begitu, dan bekas master bisa memuat data yang tidak ada di server lain. " +
+		"Jangan membuang data server ini, dan jangan membukanya untuk ditulis, sebelum datanya dibandingkan dengan data server lain itu. " + testSetRoleTailOther
+	testP525 = "Replikasi masih dikonfigurasi di server ini, tetapi agent tidak bisa memastikan datanya hanya salinan: " +
+		"replikasi bisa diatur juga di bekas master, yang bisa memuat data yang tidak ada di server lain. " +
+		"Jangan membuang data server ini, dan jangan membukanya untuk ditulis, sebelum datanya dibandingkan dengan data server lain itu. " + testSetRoleTailOther
 
 	testCandidate = "11111111-2222-3333-4444-555555555555"
 )
@@ -98,6 +108,15 @@ func askedScreen(t *testing.T, was, text string) string {
 
 var recordAt = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
+// proveReplica adds to dir the record of a server that did follow src, as
+// configured replication or a seen channel leaves it: only that makes its
+// data a copy.
+func proveReplica(t *testing.T, dir, src string) string {
+	t.Helper()
+	writeRecord(t, dir, mysql.FormerReplica{Source: src, At: recordAt, Origin: mysql.OriginReplica})
+	return dir
+}
+
 // TestSetRoleMasterAsksP394WithEvidence: with evidence of a former replica
 // set-role master asks with P394 in place of C5 (also when no MySQL follows
 // anything), once for every kind of evidence the files can hold.
@@ -110,10 +129,11 @@ func TestSetRoleMasterAsksP394WithEvidence(t *testing.T) {
 		setup func(t *testing.T, dir string)
 		text  string
 	}{
-		{"E1 source pin on a replica", "replica", func(t *testing.T, dir string) {},
+		{"E1 source pin on a replica", "replica", func(t *testing.T, dir string) { proveReplica(t, dir, "10.0.0.1:3306") },
 			fmt.Sprintf(testP394, "sumber yang dipin 10.0.0.1:3306")},
 		{"E1 source pin on unassigned", "unassigned", func(t *testing.T, dir string) {
 			writePinFiles(t, dir, map[string]string{mysql.SourceFile: "10.0.0.1:3306\n"})
+			proveReplica(t, dir, "10.0.0.1:3306")
 		}, fmt.Sprintf(testP394, "sumber yang dipin 10.0.0.1:3306")},
 		{"E2 record on unassigned", "unassigned", func(t *testing.T, dir string) {
 			writeRecord(t, dir, mysql.FormerReplica{Source: "10.9.9.9:3306", At: recordAt, Origin: mysql.OriginReplica})
@@ -159,7 +179,7 @@ func TestSetRoleMasterP411OnlyWhenGreeted(t *testing.T) {
 	stubNoMysqldInstalled(t)
 	t.Run("answered", func(t *testing.T) {
 		calls := stubProbe(t, true)
-		dir := roleDir(t, "replica")
+		dir := proveReplica(t, roleDir(t, "replica"), "10.0.0.1:3306")
 		code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
 		want := askedScreen(t, "replica", fmt.Sprintf(testP411, "10.0.0.1:3306")+"\n"+fmt.Sprintf(testP394, "sumber yang dipin 10.0.0.1:3306"))
 		if code != 1 || out != want || *calls != 1 {
@@ -270,6 +290,7 @@ func TestSetRoleMasterProbeBounded(t *testing.T) {
 	t.Cleanup(func() { probeSourceGreeting = old })
 	dir := roleDir(t, "replica")
 	writePinFiles(t, dir, map[string]string{mysql.SourceFile: ln.Addr().String() + "\n"})
+	proveReplica(t, dir, ln.Addr().String())
 	start := time.Now()
 	code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
 	if d := time.Since(start); d > 6*time.Second {
@@ -321,9 +342,13 @@ func TestSetRoleMasterEvidenceText(t *testing.T) {
 	if got, want := setRoleEvidenceText(e3, true), fmt.Sprintf(testP411, "10.0.0.1:3306")+"\n"+fmt.Sprintf(testP394, testP438)+" "+testP412; got != want {
 		t.Errorf("E3 with a greeting = %q, want %q", got, want)
 	}
-	e4 := mysql.ReplicaEvidence{Kind: mysql.EvidenceForeignGTID}
-	if got, want := setRoleEvidenceText(e4, false), fmt.Sprintf(testP394, "MySQL baca-saja dan memuat transaksi dari server lain"); got != want {
-		t.Errorf("E4 = %q, want %q", got, want)
+	e3.Origin = mysql.OriginUnclear
+	if got, want := setRoleEvidenceText(e3, true), fmt.Sprintf(testP522, "10.0.0.1:3306")+"\n"+testP525+" "+testP412; got != want {
+		t.Errorf("E3 without proof = %q, want %q", got, want)
+	}
+	e4 := mysql.ReplicaEvidence{Kind: mysql.EvidenceForeignGTID, Origin: mysql.OriginUnclear}
+	if got := setRoleEvidenceText(e4, false); got != testP524 {
+		t.Errorf("E4 = %q, want %q", got, testP524)
 	}
 	if got := setRoleEvidenceText(mysql.ReplicaEvidence{Kind: mysql.EvidenceNone}, false); got != "" {
 		t.Errorf("no evidence = %q, want empty", got)
@@ -364,9 +389,22 @@ func TestSetRoleMasterP412WithChannel(t *testing.T) {
 	dir := roleDir(t, "unassigned")
 	writePinFiles(t, dir, map[string]string{mysql.SourceFile: "10.0.0.1:3306\n"})
 	code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
-	want := askedScreen(t, "unassigned", fmt.Sprintf(testP411, "10.0.0.1:3306")+"\n"+fmt.Sprintf(testP394, testP438)+" "+testP412)
+	want := askedScreen(t, "unassigned", fmt.Sprintf(testP522, "10.0.0.1:3306")+"\n"+testP525+" "+testP412)
 	if code != 1 || out != want || *calls != 1 || pinnedRole(t, dir) != "unassigned" {
 		t.Errorf("code %d, stdout %q, stderr %q, probes %d; want 1, stdout %q, 1 probe", code, out, errOut, *calls, want)
+	}
+	copyText := fmt.Sprintf(testP411, "10.0.0.1:3306") + "\n" + fmt.Sprintf(testP394, testP438) + " " + testP412
+	for name, proved := range map[string]struct{ was, dir, more string }{
+		"a channel on a server pinned replica": {"replica", roleDir(t, "replica"), ""},
+		// The record's source is named too (P496), as for any record.
+		"the record says it followed": {"unassigned", proveReplica(t, roleDir(t, "unassigned"), "10.0.0.1:3306"),
+			" " + fmt.Sprintf(testP496, "10.0.0.1:3306")},
+	} {
+		writePinFiles(t, proved.dir, map[string]string{mysql.SourceFile: "10.0.0.1:3306\n"})
+		_, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", proved.dir)
+		if want := askedScreen(t, proved.was, copyText+proved.more); out != want {
+			t.Errorf("%s: stdout %q, stderr %q; want %q", name, out, errOut, want)
+		}
 	}
 	if code, _, errOut := runSetRole("ya\n", "set-role", "master", "--dir", dir); code != 0 || pinnedRole(t, dir) != "master" {
 		t.Errorf("ya: code %d, stderr %q, role %q; want 0, master", code, errOut, pinnedRole(t, dir))
@@ -403,7 +441,7 @@ func TestSetRoleMasterMySQLDownKeepsFileEvidence(t *testing.T) {
 	})
 	t.Run("source pin greeted", func(t *testing.T) {
 		stubProbe(t, true)
-		dir := roleDir(t, "replica")
+		dir := proveReplica(t, roleDir(t, "replica"), "10.0.0.1:3306")
 		code, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
 		if code != 1 || !strings.Contains(out, fmt.Sprintf(testP411, "10.0.0.1:3306")+"\n") ||
 			!strings.Contains(out, "Server ini bekas replika (sumber yang dipin 10.0.0.1:3306; "+cause) || !strings.HasSuffix(out, askText+cancelledText+"\n") {

@@ -35,11 +35,27 @@ import (
 const (
 	text5b3dP392Head = `server ini bekas replika (`
 	text5b3dP392Tail = `): datanya salinan master lain, jadi panel tidak boleh menjadikannya master atau membukanya untuk ditulis; tidak ada yang diubah. Bila master lama itu masih dipakai aplikasi, jangan jadikan server ini master: dua server yang sama-sama ditulis menyimpan data yang berbeda. Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel`
-	text5b3dP392c    = `MySQL baca-saja dan memuat transaksi dari server lain`
 	text5b3dP393     = `replikasi masih dikonfigurasi di server ini, jadi panel tidak boleh menjadikannya master atau membukanya untuk ditulis; tidak ada yang diubah. Bila server ini memang akan menjadi master dan master lamanya tidak lagi dipakai aplikasi: hentikan dan hapus replikasinya sebagai root MySQL (STOP REPLICA; RESET REPLICA ALL;), lalu jalankan di server ini sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel`
 )
 
 func text5b3dP392(cause string) string { return text5b3dP392Head + cause + text5b3dP392Tail }
+
+// What the agent says without proof of a copy: foreign GTIDs alone (P523),
+// and a source on record that was never proved followed (P515).
+const (
+	text5b3dExit = "Bila server ini memang akan menjadi master, jalankan di server ini: sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
+	text5b3dP523 = "agent tidak bisa memastikan data server ini hanya salinan: MySQL baca-saja dan memuat transaksi dari server lain, " +
+		"tetapi bekas master pun bisa begitu, dan bekas master bisa memuat data yang tidak ada di server lain. " +
+		"Panel tidak boleh menjadikan server ini master atau membukanya untuk ditulis; tidak ada yang diubah. " +
+		"Jangan membuang data server ini, dan jangan membukanya untuk ditulis, sebelum datanya dibandingkan dengan data server lain itu. " + text5b3dExit
+)
+
+func text5b3dP515(src string) string {
+	return "agent tidak bisa memastikan server ini bekas replika atau bekas master: catatannya (sumber " + src + ") tidak menyebutnya. " +
+		"Bila bekas master, server ini dan master penggantinya mungkin masing-masing memuat data yang tidak ada di yang lain. " +
+		"Panel tidak boleh menjadikan server ini master atau membukanya untuk ditulis; tidak ada yang diubah. " +
+		"Jangan membuang data server ini, dan jangan membukanya untuk ditulis, sebelum data kedua server diperiksa. " + text5b3dExit
+}
 
 // callAgent sends cmd to n's agent as a hostile panel would, and returns the
 // agent's refusal text ("" when it answered OK).
@@ -202,7 +218,7 @@ func TestE2EHostileReleaseThenOpenRefused(t *testing.T) {
 	if err := os.Remove(filepath.Join(ra.agent.dir, mysql.FormerReplicaFile)); err != nil {
 		t.Fatalf("remove RA's record: %v", err)
 	}
-	e.wantOpenRefused(t, "the record removed (E4 only)", ra, text5b3dP392(text5b3dP392c))
+	e.wantOpenRefused(t, "the record removed (E4 only)", ra, text5b3dP523)
 	only("E4 only")
 
 	// monitor.configure with a master hint: RA's agent starts again without
@@ -223,7 +239,7 @@ func TestE2EHostileReleaseThenOpenRefused(t *testing.T) {
 	if role := agentFile(t, ra, mysql.RoleFile); role == "master" {
 		t.Errorf("monitor.configure with a master hint pinned %s master", ra.name)
 	}
-	e.wantOpenRefused(t, "monitor.configure with a master hint", ra, text5b3dP392(text5b3dP392c))
+	e.wantOpenRefused(t, "monitor.configure with a master hint", ra, text5b3dP523)
 	only("monitor.configure with a master hint")
 }
 
@@ -508,7 +524,7 @@ func (p *pinnedConn) ids(q string, args ...any) []uint64 {
 // made by hand and locked with SET GLOBAL alone (no stored values, no
 // managed block). A hostile panel sends stopReplica, resetReplica,
 // releaseRole and mysql.restart. After each, B is read-only and opening it
-// from the panel is refused (P392); after the restart, and after MySQL is
+// from the panel is refused (P393, then P515); after the restart, and after MySQL is
 // killed and started outside the panel, B comes up ON/ON. On today's code B
 // started writable with M's data. Lepas replika on a panel-made replica
 // sends no lock and no P431.
@@ -535,7 +551,8 @@ func TestE2EHostileReleaseThenRestartReadOnly(t *testing.T) {
 		}
 	}
 	// refused: the agent's refusal of opening B is P393 while the channel
-	// stands and P392 on the record after the reset.
+	// stands and P515 on the record after the reset (a channel made by hand
+	// on a server never pinned replica proves no copy).
 	wantRefused := func(step string) {
 		t.Helper()
 		for _, call := range []struct {
@@ -543,8 +560,8 @@ func TestE2EHostileReleaseThenRestartReadOnly(t *testing.T) {
 			params any
 		}{{"mysql.configure", proto.ConfigureParams{Role: "master"}}, {"mysql.setReadOnly", proto.ReadOnlyParams{On: false}}} {
 			got := e.callAgent(t, b, call.cmd, call.params)
-			if got != text5b3dP393 && (!strings.HasPrefix(got, text5b3dP392Head) || !strings.HasSuffix(got, text5b3dP392Tail)) {
-				t.Errorf("after %s: %s on %s answered %q, want P392 or P393", step, call.cmd, b.name, got)
+			if got != text5b3dP393 && got != text5b3dP515("127.0.0.1:"+strconv.Itoa(m.inst.Port)) {
+				t.Errorf("after %s: %s on %s answered %q, want P515 or P393", step, call.cmd, b.name, got)
 			}
 		}
 		if role := agentFile(t, b, mysql.RoleFile); role == "master" {

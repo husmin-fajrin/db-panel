@@ -166,6 +166,9 @@ func TestPanelCommandTableKeepsEvidence(t *testing.T) {
 		scenario.setup(scenario.dir)
 		r := newPinRig(t, replica.Host(), scenario.dir)
 		roOn, claimed := false, false
+		// The E1 scenario is a replica made by hand: nothing proves a copy
+		// until the sequence's configureReplication.
+		proved := !scenario.e1
 		check := func(after string) {
 			t.Helper()
 			// The proofs on disk and in MySQL, read directly: erasing any one
@@ -191,6 +194,8 @@ func TestPanelCommandTableKeepsEvidence(t *testing.T) {
 			switch {
 			case channels > 0:
 				want = wantP393
+			case pin != "" && !proved:
+				want = wantP515(src)
 			case pin != "":
 				want = wantP392("sumber yang dipin " + src)
 			case recErr == nil:
@@ -222,7 +227,7 @@ func TestPanelCommandTableKeepsEvidence(t *testing.T) {
 				t.Errorf("%s: %s = %+v; the table lists it as valid on an unassigned former replica", scenario.name, st.cmd, resp.Error)
 			}
 			if st.cmd == "mysql.configureReplication" {
-				claimed = true
+				claimed, proved = true, proved || resp.OK
 			}
 			check(st.cmd)
 		}
@@ -302,8 +307,14 @@ func TestPanelCommandTableKeepsEvidenceHandLocked(t *testing.T) {
 				t.Errorf("after the restart read_only=%s super_read_only=%s, want both ON", ro, sro)
 			}
 			resp := r.dispatch("mysql.setReadOnly", proto.ReadOnlyParams{On: false})
-			if resp.OK || resp.Error == nil || !strings.HasPrefix(resp.Error.Message, wantP392Head) || !strings.HasSuffix(resp.Error.Message, wantP392Tail) {
-				t.Errorf("setReadOnly{off} after the restart = %+v, want P392", resp)
+			// A channel on a server pinned replica proved the copy (P392); a
+			// replica made by hand with no role proves none (P515).
+			ok := resp.Error != nil && resp.Error.Message == wantP515(src)
+			if sc.role == "replica" {
+				ok = resp.Error != nil && strings.HasPrefix(resp.Error.Message, wantP392Head) && strings.HasSuffix(resp.Error.Message, wantP392Tail)
+			}
+			if resp.OK || !ok {
+				t.Errorf("setReadOnly{off} after the restart = %+v", resp.Error)
 			}
 		})
 	}

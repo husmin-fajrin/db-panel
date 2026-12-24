@@ -291,14 +291,20 @@ func TestE2EOpenThenLoadLocksFirst(t *testing.T) {
 			if got := agentFile(t, f, mysql.SourceFile); got != src {
 				t.Errorf("source pin of %s after %s = %q, want %q", f.name, kind, got, src)
 			}
-			e.wantOpenRefusedWith(t, kind, f, func(got string) bool { return isP392(got) || got == text5b3dP393 })
+			// Only replication the agent configured proves that F holds a
+			// copy; a bare dump or clone leaves the unclear text.
+			evidence := func(got string) bool { return got == text5b3dP515(src) }
+			if kind == "mysql.configureReplication" {
+				evidence = isP392
+			}
+			e.wantOpenRefusedWith(t, kind, f, func(got string) bool { return evidence(got) || got == text5b3dP393 })
 			// What the finding does next: stop and reset the replication.
 			for _, step := range []string{"mysql.stopReplica", "mysql.resetReplica"} {
 				if got := e.callAgent(t, f, step, nil); got != "" {
 					t.Fatalf("%s on %s refused: %s", step, f.name, got)
 				}
 			}
-			e.wantOpenRefusedWith(t, kind+" and the reset", f, isP392)
+			e.wantOpenRefusedWith(t, kind+" and the reset", f, evidence)
 			wantLockedNowAndAfterRestart(t, kind+" and the reset", f)
 		})
 	}

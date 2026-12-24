@@ -44,6 +44,9 @@ type FormerReplica struct {
 	// was pinned; ReplacedBy goes with OriginOldMaster.
 	Origin     RecordOrigin
 	ReplacedBy string
+	// Released: mysql.releaseRole or mysql.resetReplica wrote the record,
+	// which then counts as evidence even when it names no server.
+	Released bool
 	// channel: a replication channel was seen as the record is written.
 	channel bool
 }
@@ -57,12 +60,15 @@ const (
 	// OriginUnmarked: an agent before the mark wrote the record, whether for
 	// a replica or for an old master.
 	OriginUnmarked RecordOrigin = ""
-	OriginReplica  RecordOrigin = "replica"
+	// OriginReplica is written on proof only: replication was configured on
+	// this server, or a channel was seen while it was pinned replica. Only
+	// then is its data called a copy.
+	OriginReplica RecordOrigin = "replica"
 	// OriginOldMaster: this server was the master, was quarantined after
 	// ReplacedBy had become master, and followed no server since.
 	OriginOldMaster RecordOrigin = "old_master"
-	// OriginUnclear: root pinned a master or a quarantined server replica;
-	// nothing proves that it ever followed one.
+	// OriginUnclear: nothing proves that this server ever followed another
+	// one, whatever its pins say.
 	OriginUnclear RecordOrigin = "unclear"
 )
 
@@ -73,7 +79,9 @@ func (fr FormerReplica) namesNone() bool {
 
 // noteOnly: fr holds nothing but OriginUnclear, which is no evidence of
 // anything by itself.
-func (fr FormerReplica) noteOnly() bool { return fr.Origin == OriginUnclear && fr.namesNone() }
+func (fr FormerReplica) noteOnly() bool {
+	return fr.Origin == OriginUnclear && !fr.Released && fr.namesNone()
+}
 
 // maxOlderSources bounds Older (the record has a size limit); one more
 // drops the oldest and sets SourceUnknown.
@@ -99,6 +107,7 @@ type formerReplicaJSON struct {
 	SourceUnknown bool     `json:"source_unknown,omitempty"`
 	Origin        string   `json:"origin,omitempty"`
 	ReplacedBy    string   `json:"replaced_by,omitempty"`
+	Released      bool     `json:"released,omitempty"`
 }
 
 // writeFormerReplicaFile writes the record (synced, atomically); tests wrap
@@ -112,8 +121,8 @@ var writeFormerReplicaFile = writeJSON
 // followed since is named beside it, evidenceFilesLocked), and an old
 // record that cannot be read is refused rather than replaced. What the record
 // on file says of this server's past (Origin) stays too, an unmarked one
-// included: only a quarantine of a master, or a replication channel seen on
-// anything but a known old master, replaces it. An error means nothing was
+// included: only a quarantine of a master, or a replication channel seen on a
+// server pinned replica (over an unmarked record), replaces it. An error means nothing was
 // recorded.
 func (p *Pins) WriteFormerReplica(fr FormerReplica) error {
 	p.mu.Lock()
@@ -136,11 +145,12 @@ func (p *Pins) writeFormerReplicaLocked(fr FormerReplica) error {
 		return err
 	}
 	switch {
-	case !has, fr.Origin == OriginOldMaster, fr.channel && old.Origin != OriginOldMaster:
-	case old.Origin == OriginUnmarked && fr.Origin == OriginUnclear:
+	case !has, fr.Origin == OriginOldMaster:
+	case old.Origin == OriginUnmarked && (fr.channel || fr.Origin == OriginUnclear):
 	default:
 		fr.Origin, fr.ReplacedBy = old.Origin, old.ReplacedBy
 	}
+	fr.Released = fr.Released || old.Released
 	if fr.CandidateUUID == "" {
 		fr.CandidateUUID = old.CandidateUUID
 	}
@@ -159,24 +169,82 @@ func (p *Pins) writeFormerReplicaLocked(fr FormerReplica) error {
 func (p *Pins) putFormerReplicaLocked(fr FormerReplica) error {
 	return writeFormerReplicaFile(p.path(FormerReplicaFile), formerReplicaJSON{
 		Source: fr.Source, At: fr.At.UTC().Format(time.RFC3339), CandidateUUID: strings.ToLower(fr.CandidateUUID),
-		Older: fr.Older, SourceUnknown: fr.SourceUnknown, Origin: string(fr.Origin), ReplacedBy: fr.ReplacedBy})
+		Older: fr.Older, SourceUnknown: fr.SourceUnknown, Origin: string(fr.Origin), ReplacedBy: fr.ReplacedBy, Released: fr.Released})
 }
 
 // noteFollows records that this server now follows its source: replication
-// was configured on it, so an old master's own data is replaced. Without a
-// record there is nothing to correct (the replica pin says it).
+// was configured on it, so an old master's own data is replaced. It is the
+// proof the record keeps (the replica pin alone is none).
 func (p *Pins) noteFollows() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	fr, has, err := p.readFormerReplicaLocked()
-	if err != nil || !has || fr.Origin == OriginReplica {
+	if err != nil || has && fr.Origin == OriginReplica {
 		return err
+	}
+	return p.proveFollowsLocked(fr, has)
+}
+
+// proveFollowsLocked writes the proof into fr (has: fr is the record on
+// file). Without a record one is written only beside a source pin, which is
+// evidence already: the proof never refuses anything by itself. The caller
+// holds mu.
+func (p *Pins) proveFollowsLocked(fr FormerReplica, has bool) error {
+	src, hasSrc, err := readPinFile(p.path(SourceFile))
+	if err != nil || !hasSrc || !validSource(src) {
+		src = ""
+	}
+	if !has {
+		if src == "" {
+			return nil
+		}
+		fr = FormerReplica{At: time.Now()}
 	}
 	fr.Origin, fr.ReplacedBy = OriginReplica, ""
 	if fr.namesNone() {
-		return p.removeFormerReplicaLocked()
+		if src == "" {
+			return p.removeFormerReplicaLocked()
+		}
+		fr.Source = src
 	}
 	return p.putFormerReplicaLocked(fr)
+}
+
+// noteChannelObserved is the health report's: a replication channel was seen.
+// On a server pinned replica it proves that the server follows one, which
+// covers replicas configured before the proof was recorded. It only settles a
+// record that says nothing (none, or an unmarked one): what this agent has
+// recorded as doubtful or as an old master stays.
+func (p *Pins) noteChannelObserved() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.reload(); err != nil || p.role != roleReplica {
+		return err
+	}
+	fr, has, err := p.readFormerReplicaLocked()
+	if err != nil || has && fr.Origin != OriginUnmarked {
+		return err
+	}
+	return p.proveFollowsLocked(fr, has)
+}
+
+// ChannelProves reports whether a replication channel seen now is proof that
+// this server's data is a copy: the record says so already, or the server is
+// pinned replica and nothing recorded says otherwise.
+func (p *Pins) ChannelProves() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.reload() != nil {
+		return false
+	}
+	fr, has, err := p.readFormerReplicaLocked()
+	switch {
+	case err != nil:
+		return false
+	case has && fr.Origin != OriginUnmarked:
+		return fr.Origin == OriginReplica
+	}
+	return p.role == roleReplica
 }
 
 // noteReplicaUnprovenLocked is SetRole's: root pins replica a server that is
@@ -208,10 +276,8 @@ func (p *Pins) recordSourceLocked(next string) error {
 	if err == nil && !has {
 		return nil
 	}
-	fr := FormerReplica{At: time.Now()}
-	if role, _, rerr := readPinFile(p.path(RoleFile)); rerr == nil && role == roleReplica {
-		fr.Origin = OriginReplica
-	}
+	// A pin, the replica role included, proves no following.
+	fr := FormerReplica{At: time.Now(), Origin: OriginUnclear}
 	if err == nil {
 		_, _, err = ParseSource(src)
 	}
@@ -265,7 +331,7 @@ func (p *Pins) readFormerReplicaLocked() (FormerReplica, bool, error) {
 		}
 	}
 	fr := FormerReplica{Source: v.Source, At: at, CandidateUUID: strings.ToLower(v.CandidateUUID),
-		Older: v.Older, SourceUnknown: v.SourceUnknown}
+		Older: v.Older, SourceUnknown: v.SourceUnknown, Released: v.Released}
 	switch origin := RecordOrigin(v.Origin); origin {
 	case OriginReplica, OriginUnclear:
 		fr.Origin = origin
@@ -274,12 +340,6 @@ func (p *Pins) readFormerReplicaLocked() (FormerReplica, bool, error) {
 			return FormerReplica{}, false, fmt.Errorf("%s tidak valid: %v", p.path(FormerReplicaFile), err)
 		}
 		fr.Origin, fr.ReplacedBy = origin, v.ReplacedBy
-	case OriginUnmarked:
-		// A record that names no server at all was only ever written for a
-		// replica released without a source.
-		if fr.namesNone() {
-			fr.Origin = OriginReplica
-		}
 	}
 	return fr, true, nil
 }
@@ -318,8 +378,9 @@ type ReplicaEvidence struct {
 	At            time.Time // E2
 	CandidateUUID string    // P392d
 	Err           error     // EvidenceUnreadable
-	// Origin is OriginOldMaster (with ReplacedBy) or OriginUnclear when the
-	// record does not say that this server was a replica; else "".
+	// Origin is OriginOldMaster (with ReplacedBy) or OriginUnclear when
+	// nothing proves that this server was a replica; "" otherwise (and for a
+	// claimed lock or unreadable evidence without a record).
 	Origin     RecordOrigin
 	ReplacedBy string
 }
@@ -387,7 +448,8 @@ func evidenceFromMySQL(in mysqlEvidenceInput) (ReplicaEvidence, error) {
 		return unreadableEvidence(err), err
 	}
 	if foreign {
-		return ReplicaEvidence{Kind: EvidenceForeignGTID}, nil
+		// Any server that once replicated holds them, an old master too.
+		return ReplicaEvidence{Kind: EvidenceForeignGTID, Origin: OriginUnclear}, nil
 	}
 	return ReplicaEvidence{}, nil
 }
@@ -447,7 +509,8 @@ func (p *Pins) evidenceFilesLocked() ReplicaEvidence {
 		return ev.withOrigin(fr)
 	case p.hasSrc:
 		ev := ReplicaEvidence{Kind: EvidenceSourcePin, Source: net.JoinHostPort(p.srcHost, strconv.Itoa(p.srcPort))}
-		if !hasRec || fr.Origin == OriginUnmarked && p.role == roleReplica {
+		if !hasRec {
+			ev.Origin = OriginUnclear
 			return ev
 		}
 		return ev.withOrigin(fr)
@@ -541,11 +604,16 @@ func ReadReplicaEvidenceDB(ctx context.Context, db *sql.DB, p *Pins) ReplicaEvid
 	return readEvidence(ctx, db, p)
 }
 
-// writeFormerReplica writes the record for mysql.releaseRole and
-// mysql.resetReplica, which saw a replication channel; a failure is the
-// refusal P419, with nothing changed.
+// writeFormerReplica writes the record for mysql.releaseRole (channel false)
+// and mysql.resetReplica, which saw a replication channel; a failure is the
+// refusal P419, with nothing changed. Only a channel on a server pinned
+// replica is proof; a release by itself keeps what the record says.
 func (d *Driver) writeFormerReplica(source string, channel bool) error {
-	fr := FormerReplica{Source: source, At: time.Now(), Origin: OriginReplica, channel: channel}
+	channel = channel && d.pins.Role() == roleReplica
+	fr := FormerReplica{Source: source, At: time.Now(), Origin: OriginUnclear, Released: true, channel: channel}
+	if channel {
+		fr.Origin = OriginReplica
+	}
 	if err := d.pins.WriteFormerReplica(fr); err != nil {
 		d.log("former-replica record not written", "error", err.Error())
 		return &commands.ParamError{Msg: fmt.Sprintf(textFormerReplicaNotWritten, err)}

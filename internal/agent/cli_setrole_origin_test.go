@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -72,6 +73,7 @@ func TestSetRoleMasterSaysWhatTheServerWas(t *testing.T) {
 	// A real replica keeps its sentence.
 	dir = roleDir(t, "replica")
 	writePinFiles(t, dir, map[string]string{mysql.SourceFile: originB + "\n"})
+	proveReplica(t, dir, originB)
 	check("replica", setRoleSteps(t, dir, unassigned), wantReplicaQuestion, "bekas master")
 
 	// Records of an agent before the mark, and a quarantine it began.
@@ -96,5 +98,32 @@ func TestSetRoleMasterSaysWhatTheServerWas(t *testing.T) {
 	dir = roleDir(t, "master")
 	if out := setRoleSteps(t, dir, []string{"set-role", "replica"}, unassigned); pinnedRole(t, dir) != "master" {
 		t.Errorf("a master released by root is asked about: %q", out)
+	}
+}
+
+// The states an agent before the upgrade, or root's own set-role and
+// set-source, leave on an old master: set-role master never calls its data a
+// copy, before or after root's set-role unassigned.
+func TestSetRoleMasterNoProofNoCopy(t *testing.T) {
+	stubNoMysqldInstalled(t)
+	stubProbe(t, true)
+	record := `{"source":"` + originB + `","at":"2026-12-01T10:00:00Z"}` + "\n"
+	p522 := fmt.Sprintf(testP522, originB) + "\n" + fmt.Sprintf(testP519, originB)
+	for name, files := range map[string]map[string]string{
+		// (a) Quarantined by an older agent, then set-role replica.
+		"pins only": {mysql.RoleFile: "replica\n", mysql.SourceFile: originB + "\n"},
+		// (c) The same, with an unmarked record beside them.
+		"unmarked record": {mysql.RoleFile: "replica\n", mysql.SourceFile: originB + "\n", mysql.FormerReplicaFile: record},
+	} {
+		dir := t.TempDir()
+		writePinFiles(t, dir, files)
+		_, out, errOut := runSetRole("tidak\n", "set-role", "master", "--dir", dir)
+		if want := askedScreen(t, "replica", p522); out != want {
+			t.Errorf("%s: stdout %q, stderr %q; want %q", name, out, errOut, want)
+		}
+		out = setRoleSteps(t, dir, []string{"set-role", "unassigned"})
+		if !strings.Contains(out, wantUnclearQuestion) || strings.Contains(out, notACopy) || strings.Contains(out, "master lama "+originB) {
+			t.Errorf("%s, after set-role unassigned: %q", name, out)
+		}
 	}
 }

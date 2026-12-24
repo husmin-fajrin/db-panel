@@ -1814,3 +1814,15 @@ func RunLocalClient(ctx context.Context, h Host, p proto.ConnectParams, bin, que
 
 // NoteFollows is noteFollows.
 func (p *Pins) NoteFollows() error { return p.noteFollows() }
+
+// NoteChannelObserved is noteChannelObserved.
+func (p *Pins) NoteChannelObserved() error { return p.noteChannelObserved() }
+
+// ReleaseRecord writes the record as mysql.releaseRole (channel false) and
+// mysql.resetReplica (channel true) do.
+func (d *Driver) ReleaseRecord(source string, channel bool) error {
+	return d.writeFormerReplica(source, channel)
+}
+
+// SetPins gives a bare Driver its pins.
+func (d *Driver) SetPins(p *Pins) { d.pins = p }

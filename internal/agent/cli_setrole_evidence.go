@@ -62,6 +62,21 @@ const (
 		"Bila server lain itu masih dipakai aplikasi, Anda akan punya dua server yang menerima tulisan, dan datanya bercabang tanpa bisa disatukan lagi. " +
 		"Lanjutkan hanya bila server lain itu tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri. " +
 		"Perintah ini tidak menghentikan replikasi."
+	// setRoleTailOtherServer ends P524 and P525, as P519 ends.
+	setRoleTailOtherServer = "Setelah perintah ini: server ini dipin sebagai master dan panel boleh membukanya untuk ditulis. " +
+		"Bila server lain itu masih dipakai aplikasi, Anda akan punya dua server yang menerima tulisan, dan datanya bercabang tanpa bisa disatukan lagi. " +
+		"Lanjutkan hanya bila server lain itu tidak lagi dipakai aplikasi, atau server ini sengaja dipisah sebagai server mandiri. " +
+		"Perintah ini tidak menghentikan replikasi."
+	// setRoleEvidenceP524 is P524, P394 for foreign GTIDs without any pin or
+	// record (E4).
+	setRoleEvidenceP524 = "Agent tidak bisa memastikan data server ini hanya salinan: MySQL baca-saja dan memuat transaksi dari server lain, " +
+		"tetapi bekas master pun bisa begitu, dan bekas master bisa memuat data yang tidak ada di server lain. " +
+		"Jangan membuang data server ini, dan jangan membukanya untuk ditulis, sebelum datanya dibandingkan dengan data server lain itu. " + setRoleTailOtherServer
+	// setRoleEvidenceP525 is P525, P394 for a replication channel that proves
+	// no copy; P412 follows it.
+	setRoleEvidenceP525 = "Replikasi masih dikonfigurasi di server ini, tetapi agent tidak bisa memastikan datanya hanya salinan: " +
+		"replikasi bisa diatur juga di bekas master, yang bisa memuat data yang tidak ada di server lain. " +
+		"Jangan membuang data server ini, dan jangan membukanya untuk ditulis, sebelum datanya dibandingkan dengan data server lain itu. " + setRoleTailOtherServer
 	// setRoleEvidenceP520 is P520, added to P518 and P519 when MySQL could
 	// not be read beside the files; %v is the error.
 	setRoleEvidenceP520 = "MySQL di server ini tidak bisa diperiksa (%v)."
@@ -119,7 +134,13 @@ func setRoleEvidenceText(ev mysql.ReplicaEvidence, answered bool) string {
 	case mysql.EvidenceUnreadable:
 		text = fmt.Sprintf(setRoleEvidenceP394Unreadable, mysql.EvidenceCause(ev))
 	case mysql.EvidenceChannel:
-		text = fmt.Sprintf(setRoleEvidenceP394, setRoleCauseChannel) + " " + setRoleEvidenceP412
+		text = fmt.Sprintf(setRoleEvidenceP394, setRoleCauseChannel)
+		if ev.Origin != "" {
+			text = setRoleEvidenceP525
+		}
+		text += " " + setRoleEvidenceP412
+	case mysql.EvidenceForeignGTID:
+		text = setRoleEvidenceP524
 	default:
 		if ev.Origin != "" {
 			if ev.Origin == mysql.OriginOldMaster {
@@ -244,6 +265,9 @@ func cliSetRoleEvidence(dir string, p *mysql.Pins) (ev mysql.ReplicaEvidence, fo
 	ev = mysql.ReadReplicaEvidenceDB(ctx, db, p)
 	if ev.Kind == mysql.EvidenceUnreadable {
 		return withSourcePin(withFileEvidence(ev, p), p), true, nil
+	}
+	if ev.Kind == mysql.EvidenceChannel && !p.ChannelProves() {
+		ev.Origin = mysql.OriginUnclear
 	}
 	f, err := mysql.FollowsOrLocked(ctx, db)
 	if err != nil {
