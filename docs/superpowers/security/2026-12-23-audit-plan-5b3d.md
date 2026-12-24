@@ -66,7 +66,7 @@ Ditemukan sesudah perbaikan, di luar penomoran SEC di atas.
 | server_uuid kandidat yang disimpan menutupi nama master yang terakhir diikuti, sehingga root hanya disuruh memeriksa server yang salah (jalan ke dua master). | Diperbaiki `70cc1a3`; jalan lain yang sama (`set-role unassigned`) diperbaiki `150f5a9`. |
 | Penolakan port MySQL terbaca "MySQL mati", jalan keluarnya terpotong, dan `unlock-master` ikut ditolak. | Diperbaiki `c236884`, `c8529d2`. |
 | Program yang bergantian menolak dan diam di port menekan semua peringatan master mati. | Diperbaiki `78a31cf`. |
-| Master lama yang tidak pernah jadi replika disebut "salinan master lain". | Diperbaiki `d0cd7bb` untuk master yang dikarantina versi ini. Sisa: R302, bagian 5. |
+| Master lama yang tidak pernah jadi replika disebut "salinan master lain". | Diperbaiki `d0cd7bb` untuk master yang dikarantina versi ini; sisanya (R302) diperbaiki `ca83579..d163146`, lihat bagian 5. |
 
 ## 5. Yang diketahui belum selesai
 
@@ -80,7 +80,7 @@ Ditemukan sesudah perbaikan, di luar penomoran SEC di atas.
 ### Batas yang diterima
 
 - **R298.** MySQL yang dinyalakan ulang di luar panel sementara pembukaan paksa masih berlaku (tanda kunci belum bisa diganti) bisa dikunci lagi oleh agent. P417 dan P455 mengatakannya. Jalan keluar: jalankan `sudo dbpanel agent unlock-master` lagi (R-206).
-- **R302.** Teks yang lebih lama masih menyebut master lama tanpa penanda sebagai "bekas replika … datanya salinan master lain" pada tiga keadaan yang semuanya lewat CLI root atau peningkatan versi: (1) `set-role replica` di master lama yang belum dibangun ulang dengan agent lama, lalu agent diperbarui; (2) `set-role unassigned` dengan agent 0.2.0 pada server yang pernah menjadi replika; (3) catatan tanpa penanda di samping pin replika dan sumber yang dipasang dengan tangan. Penolakan dan jalan keluarnya tetap benar; hanya teksnya yang salah. **Jangan membuang data master lama hanya karena teks ini.** Perbaikannya butir pertama Rencana 5c (R-207).
+- **R302 (sudah diperbaiki, `ca83579..d163146`).** Dulu teks menyebut master lama tanpa penanda sebagai "bekas replika … datanya salinan master lain". Sekarang agent dan panel menyebut data "salinan" hanya bila terbukti server itu pernah mengikuti server lain (replikasi dipasang oleh agent, atau saluran replikasi terlihat oleh agent pada server yang dipin replika). Tanpa bukti, teksnya mengatakan tidak bisa dipastikan dan melarang membuang data sebelum dibandingkan (P515, P519, P522, P523–P525, P527, P528). Laporan tanpa keterangan bukti (agent versi lama, atau MySQL di server itu tidak menjawab) mendapat satu teks netral. Yang ditolak dan yang diizinkan tidak berubah. Diperiksa dua kali pada diff-nya; pemeriksaan kedua tanpa temuan penting (R-207). Sisa kecil yang dicatat: kata peran "bekas replika" (tanpa kata "salinan") masih dipakai tanpa bukti di beberapa teks; replika asli yang tidak pernah terlihat oleh agent versi ini mendapat teks "tidak bisa dipastikan" (sisi aman); saluran replikasi yang dibuat root dengan tangan pada master lama yang dipin replika dihitung sebagai bukti; tanda "replika" yang tertinggal tetap menyebut "salinan" bila berkas peran tidak terbaca (server tetap ditolak).
 - **Pemasangan dengan perantara.** Bila MySQL dicapai lewat port yang tidak dimiliki MySQL (HAProxy, ProxySQL, MySQL Router dengan akun sendiri, atau container dengan port yang diteruskan) dan host tersimpan berupa alamat TCP, agent tidak masuk ke MySQL; tindakan yang mengubah MySQL, termasuk promote, ditolak. Dulu diterima. Jalan keluar: "Hubungkan MySQL" dengan Host dan Port dikosongkan, atau diisi alamat dan port mysqld sendiri (R-208).
 - **Server yang tidak bisa dibuka sesudah dua gangguan beruntun.** Pembukaan yang gagal mengganti tanda kunci, lalu MySQL mati sebelum dicoba lagi, meninggalkan master terkunci sampai root menjalankan `unlock-master` (R-216).
 - MySQL lain yang tidak terkait, di port replika yang tercatat pada host dalam daftar, membuat promote ditolak; jalan keluarnya `forget-replica-port` (R-215).
@@ -118,6 +118,20 @@ Gerbang test yang tercatat, menurut tahap dan commit. Sejak `1cb7fd2` hanya berk
 | e2e2b | `1b98b07` | PASS |
 | e2e3 | `1b98b07` | PASS |
 | legacy | `1b98b07` | PASS (tiga bagian, 1.427 test) |
+
+Sesudah perbaikan R302 (`ca83579..d163146`, kode agent dan panel berubah) semua tahap diulang. `e1639b0` hanya mengubah satu berkas test driver, sehingga tahap yang lulus di `d163146` tidak diulang.
+
+| Tahap | Commit | Hasil |
+|---|---|---|
+| agent | `d163146` | PASS |
+| driver | `d163146` | PASS (3 bagian) |
+| legacy | `d163146` | FAIL, `TestStartStateSurvivesFailedWrite` (andaian waktu di test, diperbaiki `e1639b0`) |
+| panelrest | `d163146` | PASS |
+| e2e1 | `d163146` | PASS |
+| e2e2a | `d163146` | PASS |
+| e2e2b | `d163146` | PASS |
+| e2e3 | `e1639b0` | PASS |
+| legacy | `e1639b0` | PASS (3 bagian) |
 
 ## 8. Yang perlu diketahui pemilik
 

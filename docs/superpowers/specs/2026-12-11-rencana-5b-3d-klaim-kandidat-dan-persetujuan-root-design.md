@@ -3163,6 +3163,9 @@ Ditambahkan 2026-12-23. Bagian 1 sampai 20 tidak ditulis ulang. Bila berbeda, ke
 | R300 | Regresi yang mencapai dua master tidak diparkir; diperbaiki satu pekerja dan diperiksa pada diff itu saja. | Risiko dua master yang diketahui tidak boleh dikirim. |
 | R301 | Peringatan master mati yang tertekan dan nama master yang hilang diperbaiki di putaran kedua; sesudahnya temuan bukan regresi diparkir. | Keduanya menyangkut hasil yang tidak boleh terjadi. |
 | R302 | Teks "salinan master lain" untuk master lama tanpa penanda diparkir sebagai batas yang diketahui. | Bukan regresi; penolakan tetap berlaku; tidak ada jalan ke dua master. |
+| R303 | Temuan tinjauan atas perbaikan R302 (teks panel untuk laporan tanpa keterangan bukti; pencatatan bukti yang bisa menghapus catatan; tanda `replica` yang tertinggal di master) diperbaiki sekaligus; temuan kecil ditunda. | Kata peran "bekas replika" tanpa bukti masih ada, tanpa klaim "salinan". |
+| R304 | Satu keadaan lagi tempat catatan bukti berubah menjadi catatan biasa diperbaiki segera. | Satu putaran kecil tambahan. |
+| R302 (lanjutan) | Atas keputusan pemilik, R302 diperbaiki sebelum tanda rilis; lihat 21.4. | Uji lengkap diulang. |
 
 ### 21.2 Teks yang berbeda dari spesifikasi
 
@@ -3194,6 +3197,14 @@ Bagian 20 berhenti di P433. P418a sudah dikenal di spesifikasi. Teks sesudah itu
 
 Ada juga beberapa kalimat baru tanpa nomor (misalnya peringatan Lepas replika dan dialog kata sandi).
 
-### 21.4 Batas yang diketahui: R302
+### 21.4 R302: sudah diperbaiki
 
-Master lama tanpa penanda (dikarantina atau dilepas oleh versi lama, atau diubah dengan perintah CLI root) masih bisa disebut "bekas replika … datanya salinan master lain" walaupun ia memegang data sendiri. Penolakan dan jalan keluarnya tetap benar. Memperbaikinya, yaitu menyebut "salinan" hanya bila sudah terbukti pernah mengikuti, adalah **butir pertama Rencana 5c**.
+Dulu master lama tanpa penanda (dikarantina atau dilepas oleh versi lama, atau diubah dengan perintah CLI root) bisa disebut "bekas replika … datanya salinan master lain" walaupun ia memegang data sendiri. Ini diperbaiki di cabang yang sama (`ca83579..d163146`, ruling R303 dan R304) atas keputusan pemilik, sebelum tanda rilis:
+
+- Data disebut "salinan" hanya bila terbukti server itu pernah mengikuti server lain: replikasi dipasang oleh agent, atau saluran replikasi terlihat oleh agent pada server yang dipin replika. Catatan bekas replika hanya diberi tanda `replica` atas bukti itu; selain itu tandanya `unclear`.
+- Tanpa bukti, teksnya mengatakan tidak bisa dipastikan dan melarang membuang data sebelum dibandingkan. Teks baru: P523, P524, P525, P527, P528 (P526 sempat ada lalu diganti P528). Nomor teks bebas berikutnya P529.
+- Laporan agent tanpa keterangan bukti (agent versi lama, atau MySQL di server itu tidak menjawab) mendapat satu teks netral, P528.
+- Mencatat bukti tidak pernah menghapus catatan yang sudah menjadi bukti, dan `set-role` pada server yang perannya master menurunkan tanda `replica` menjadi `unclear`.
+- Yang ditolak, yang diizinkan, langkah panel, dan urutan kunci tidak berubah.
+
+Sisa kecil yang ditunda: kata peran "bekas replika" tanpa bukti di beberapa teks (tanpa kata "salinan"); replika asli yang tidak pernah terlihat oleh agent versi ini mendapat teks "tidak bisa dipastikan"; saluran buatan tangan pada master lama yang dipin replika dihitung sebagai bukti.

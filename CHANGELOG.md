@@ -8,7 +8,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.132 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.133 | cabang kerja, belum diaudit sebagai satu kesatuan |
 
 ## Sesudah 0.2.0 (belum dirilis)
 
@@ -158,6 +158,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.126 | 17 | Token pemasangan agent baru dianggap terpakai bersama terbitnya sertifikat, dan pemakaiannya masuk catatan audit (PC2-1, P410) |
 | 0.2.127 | 18 | README dan Panduan diperbarui untuk klaim kandidat, persetujuan root, dan unlock-master; tes penjaga memastikan teks yang dikutip dokumen sama dengan yang ditampilkan panel |
 | 0.2.132 | 5b-3d tinjauan akhir | Perbaikan dari tinjauan akhir dan audit keamanan: sebelum menulis lewat TCP agent memastikan pemilik port MySQL memang MySQL (bila bukan, tidak ada yang dikirim dan panel memberi peringatan); panel meminta kata sandi panel saat membuat replika baru dan menambah database; batas jumlah koneksi di port agent; pembukaan paksa oleh root bertahan; master lama dan bekas replika dibedakan dalam catatan; peringatan master mati tetap keluar walau port master ditempati program lain; unlock-master bisa lewat soket; banyak teks operator dibetulkan |
+| 0.2.133 | 5b-3d perbaikan R302 | Agent dan panel: data sebuah server hanya disebut "salinan master lain" bila terbukti server itu pernah mengikuti server lain; tanpa bukti, teksnya mengatakan tidak bisa dipastikan dan melarang membuang data sebelum dibandingkan (master lama tidak lagi keliru disebut salinan); laporan dari agent versi lama atau saat MySQL tidak menjawab mendapat satu teks netral; catatan bukti tidak lagi bisa terhapus atau turun menjadi catatan biasa; yang ditolak dan diizinkan tidak berubah |
 
 ## 0.2.0 dan sebelumnya
 
