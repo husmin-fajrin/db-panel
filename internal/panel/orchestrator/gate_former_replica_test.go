@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -154,4 +155,29 @@ func TestFormerReplicaRowOnlyForPrepareMaster(t *testing.T) {
 			t.Errorf("%s: has the former-replica row = %v", a, has)
 		}
 	}
+}
+
+// TestFormerReplicaRowQuarantinedOldAgent: an agent before the field reports
+// no evidence text, and a quarantined server's source pin names the master
+// that replaced it. The row stays red without calling its data a copy, and
+// without calling that master its old one.
+func TestFormerReplicaRowQuarantinedOldAgent(t *testing.T) {
+	g := newGateRig(t)
+	report := func(pin string) GateRow {
+		g.snap(g.tgt, func(s *proto.HealthSnapshot) {
+			s.OpenNeedsRoot, s.OpenNeedsRootKind, s.SourcePin, s.RolePin = nil, "", pin, store.RoleQuarantined
+		})
+		return g.formerRow()
+	}
+	p526 := func(pin string) string {
+		return "Server ini dikarantina dan dipin mengikuti " + pin + ". Agent di server itu versi lama, jadi panel tidak bisa " +
+			"memastikan datanya hanya salinan: bekas master bisa memuat data yang tidak ada di server lain. Jangan membuang data " +
+			"server ini. Bila server di " + pin + " masih dipakai aplikasi, jangan jadikan server ini master. Bila server ini memang " +
+			"akan menjadi master: jalankan di server yang akan dijadikan master sudo dbpanel agent set-role master, lalu mulai lagi Siapkan master."
+	}
+	wantRow(t, report("10.0.0.1:3306"), GateRed, p526("10.0.0.1:3306")+
+		" Server db-master masih tercatat di panel sebagai master yang tersambung. Selama server itu dipakai aplikasi, "+
+		"menjadikan server ini master membuat dua server menerima tulisan.", "")
+	wantRow(t, report("10.9.9.9:3306"), GateRed, p526("10.9.9.9:3306"), "")
+	wantGreen(t, report(""))
 }

@@ -5,6 +5,8 @@ import (
 	"net"
 	"strconv"
 	"strings"
+
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 )
 
 // The "Bekas replika" row of Siapkan master (spec 5.5, one rule): a server
@@ -25,6 +27,17 @@ const (
 		"Bila memang akan menjadi master: jalankan di server itu sudo dbpanel agent set-role master, lalu mulai lagi " +
 		"Siapkan master."
 	textP396 = "Master lama %s masih tercatat di panel sebagai master yang tersambung. Selama master itu dipakai aplikasi, " +
+		"menjadikan server ini master membuat dua server menerima tulisan."
+	// textP526 replaces P395 for a quarantined server of an older agent: the
+	// report proves no copy. Both %s are the source pin.
+	textP526 = "Server ini dikarantina dan dipin mengikuti %s. Agent di server itu versi lama, jadi panel tidak bisa " +
+		"memastikan datanya hanya salinan: bekas master bisa memuat data yang tidak ada di server lain. Jangan membuang data " +
+		"server ini. Bila server di %s masih dipakai aplikasi, jangan jadikan server ini master. Bila server ini memang " +
+		"akan menjadi master: jalankan di server yang akan dijadikan master sudo dbpanel agent set-role master, lalu mulai lagi " +
+		"Siapkan master."
+	// textP527 is P396 after P526: the pinned server replaced this one, so
+	// it is not called the old master.
+	textP527 = "Server %s masih tercatat di panel sebagai master yang tersambung. Selama server itu dipakai aplikasi, " +
 		"menjadikan server ini master membuat dua server menerima tulisan."
 )
 
@@ -47,6 +60,8 @@ const maxOpenNeedsRootShown = 700
 //     and one the panel does not know): the agent's text as it is, with the
 //     agent label; never the words of P395, which the panel does not build
 //     from a text it cannot read the cause of;
+//     A quarantined server of an agent before the field gets P526 (and P527)
+//     instead: nothing reported proves that its data is a copy;
 //   - an agent before the field without a pin: no evidence the panel can
 //     see, green (R-D3; the agent still refuses at the server).
 //
@@ -70,12 +85,18 @@ func (c *gateCtx) formerReplicaRow() (GateRow, error) {
 		cause := fmt.Sprintf(formerCauseSourcePin, agentPart(snap.SourcePin, maxShownValue))
 		row.Status = GateRed
 		row.Detail = fmt.Sprintf(textP395, cause)
+		also := textP396
+		if snap.OpenNeedsRoot == nil && snap.RolePin == store.RoleQuarantined {
+			pin := agentPart(snap.SourcePin, maxShownValue)
+			row.Detail = fmt.Sprintf(textP526, pin, pin)
+			also = textP527
+		}
 		old, err := c.connectedMasterAt(snap.SourcePin)
 		if err != nil {
 			return GateRow{}, err
 		}
 		if old != "" {
-			row.Detail += " " + fmt.Sprintf(textP396, old)
+			row.Detail += " " + fmt.Sprintf(also, old)
 		}
 	default:
 		row.Status = GateRed
