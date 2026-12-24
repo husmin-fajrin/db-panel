@@ -8,9 +8,10 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | Versi | Status |
 |---|---|
 | 0.2.0 | **rilis** (cabang `main`) |
-| 0.2.1 sampai 0.2.133 | cabang kerja, belum diaudit sebagai satu kesatuan |
+| 0.2.133 | **rilis** (cabang `main`); memuat semua perubahan 0.2.1 sampai 0.2.133, diaudit dan diuji sebagai satu kesatuan |
+| 0.2.1 sampai 0.2.132 | penanda kemajuan; jangan dipasang sendiri-sendiri |
 
-## Sesudah 0.2.0 (belum dirilis)
+## 0.2.1 sampai 0.2.133 (dirilis sebagai 0.2.133)
 
 ### Bagian A (sisa audit 5b-2)
 
