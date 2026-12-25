@@ -13,8 +13,9 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
-// setAgentIP is Store.SetAgentIP; tests replace it to make it fail.
-var setAgentIP = (*store.Store).SetAgentIP
+// setAgentIP is Store.SetAgentIPPaired; tests replace it to make it fail
+// or to act just before it.
+var setAgentIP = (*store.Store).SetAgentIPPaired
 
 // WSHandler serves /agent/ws on the mTLS listener. The client certificate
 // must name a paired server and be the one most recently issued to it;
@@ -57,7 +58,7 @@ func WSHandler(d Deps) http.Handler {
 		// server coming online never reads the previous address. It is the
 		// socket's peer address: no forwarded header is read. A failure only
 		// costs the address; the agent stays connected.
-		if err := setAgentIP(d.Store, serverID, agentIP(r.RemoteAddr)); err != nil {
+		if err := setAgentIP(d.Store, serverID, serial, agentIP(r.RemoteAddr)); err != nil {
 			log.Error("record agent address", "server_id", serverID, "remote", r.RemoteAddr, "err", err)
 		}
 		conn := hub.NewWSConn(ws, func(ev proto.Event) { d.Hub.OnEvent(serverID, ev) })

@@ -844,6 +844,32 @@ func TestAgentIPStoredBeforeAttach(t *testing.T) {
 	}
 }
 
+// A connection whose certificate was replaced after it was checked (the
+// server was paired again meanwhile) does not overwrite the address.
+func TestAgentIPNotFromStaleCertificate(t *testing.T) {
+	e := newEnv(t)
+	id, token := e.newToken(t, 0)
+	cfg := e.pair(t, token, t.TempDir())
+	e.remoteAddr.Store("10.0.0.5:4711")
+	defer agentapi.BeforeSetAgentIP(func() {
+		if err := e.st.MarkPaired(id, "newer-serial", "10.0.0.9"); err != nil {
+			t.Error(err)
+		}
+		if err := e.st.SetAgentIP(id, "10.9.9.9"); err != nil {
+			t.Error(err)
+		}
+	})()
+	startAgent(t, cfg, stubRegistry())
+	e.waitLog(t, `msg="agent disconnected: its certificate replaced while it connected, or not readable"`)
+	srv, err := e.st.GetServer(id)
+	if err != nil || srv.AgentIP != "10.9.9.9" {
+		t.Fatalf("agent_ip = %q, %v; want the new pairing's 10.9.9.9", srv.AgentIP, err)
+	}
+	if out := e.logs.String(); strings.Contains(out, `msg="record agent address"`) {
+		t.Errorf("an unchanged row is not an error:\n%s", out)
+	}
+}
+
 // A store that cannot record the address is logged; the agent stays.
 func TestAgentIPStoreErrorKeepsConnection(t *testing.T) {
 	defer agentapi.SetAgentIPErr(errors.New("disk full"))()

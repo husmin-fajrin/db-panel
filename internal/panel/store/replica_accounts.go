@@ -261,6 +261,18 @@ func (s *Store) SetAgentIP(serverID int64, ip string) error {
 	return s.execOne(`UPDATE servers SET agent_ip = ? WHERE id = ?`, ip, serverID)
 }
 
+// SetAgentIPPaired is SetAgentIP for a connected agent, in one statement:
+// it writes only while the server is still paired with the certificate
+// certSerial, so a connection that a new pairing replaced changes nothing.
+// No row changed is not an error.
+func (s *Store) SetAgentIPPaired(serverID int64, certSerial, ip string) error {
+	if _, err := s.db.Exec(`UPDATE servers SET agent_ip = ? WHERE id = ? AND paired = 1 AND cert_serial = ?`,
+		ip, serverID, certSerial); err != nil {
+		return fmt.Errorf("set agent address: %w", err)
+	}
+	return nil
+}
+
 // SetServerAddress sets the address the server is reached at.
 func (s *Store) SetServerAddress(serverID int64, address string) error {
 	return s.execOne(`UPDATE servers SET address = ? WHERE id = ?`, address, serverID)

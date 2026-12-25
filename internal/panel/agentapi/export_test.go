@@ -57,6 +57,18 @@ func RealIssueAgentCert(c *ca.CA, csrPEM []byte, serverID int64) ([]byte, string
 // and returns a func restoring it. Not for parallel tests.
 func SetAgentIPErr(err error) (restore func()) {
 	old := setAgentIP
-	setAgentIP = func(*store.Store, int64, string) error { return err }
+	setAgentIP = func(*store.Store, int64, string, string) error { return err }
+	return func() { setAgentIP = old }
+}
+
+// BeforeSetAgentIP runs f just before the connected agent's address is
+// recorded, after its certificate was checked, and returns a func restoring
+// the write. Not for parallel tests.
+func BeforeSetAgentIP(f func()) (restore func()) {
+	old := setAgentIP
+	setAgentIP = func(st *store.Store, serverID int64, certSerial, ip string) error {
+		f()
+		return old(st, serverID, certSerial, ip)
+	}
 	return func() { setAgentIP = old }
 }
