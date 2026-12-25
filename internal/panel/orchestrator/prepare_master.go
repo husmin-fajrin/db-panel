@@ -155,13 +155,19 @@ func (jr *jobRun) masterCertError(cause error) error {
 
 // readyMaster reports whether the job's server already is a master ready
 // for replicas (Siapkan ulang): this job sets MasterReady only at its end.
+// The flag alone outlives a replaced master, so the topology's login must
+// have been made too.
 func (jr *jobRun) readyMaster() bool {
 	srv, err := jr.r.d.Store.GetServer(jr.job.ServerID)
 	if err != nil || srv.Role != store.RoleMaster {
 		return false
 	}
 	inv, err := jr.r.d.Store.GetInventory(jr.job.ServerID)
-	return err == nil && inv.MasterReady
+	if err != nil || !inv.MasterReady {
+		return false
+	}
+	topo, err := jr.r.d.Store.GetTopologyByMaster(jr.job.ServerID)
+	return err == nil && !topo.LoginUnconfirmed
 }
 
 // StartPrepareMaster starts the prepare_master job: check the server, make

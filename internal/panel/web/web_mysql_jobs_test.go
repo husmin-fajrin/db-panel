@@ -693,12 +693,13 @@ func (e *env) pairedOnline(t *testing.T, name string) store.Server {
 // makeMaster gives srv a topology and a ready inventory with dbs.
 func (e *env) makeMaster(t *testing.T, srv store.Server, dbs ...proto.DatabaseInfo) store.Topology {
 	t.Helper()
-	if err := e.st.SetInventory(store.Inventory{ServerID: srv.ID, Connected: true, Version: "8.0.39",
-		Series: "8.0", Databases: dbs, MasterReady: true, UpdatedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
 	topo, err := e.st.CreateTopology(srv.ID, "dbpanel_repl", nil, "10.0.0.1", 3306)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// After the topology, which clears MasterReady.
+	if err := e.st.SetInventory(store.Inventory{ServerID: srv.ID, Connected: true, Version: "8.0.39",
+		Series: "8.0", Databases: dbs, MasterReady: true, UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	return topo

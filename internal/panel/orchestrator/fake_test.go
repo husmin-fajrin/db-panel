@@ -652,21 +652,26 @@ func (e *env) connectedMaster(name string) *fakeAgent {
 }
 
 // readyMaster is a prepared master: inventory MasterReady and a topology
-// with a sealed replication password.
+// with a sealed replication password whose login was made.
 func (e *env) readyMaster(name string) (*fakeAgent, store.Topology) {
 	e.t.Helper()
 	fa := e.connectedMaster(name)
-	inv, _ := e.st.GetInventory(fa.id)
-	inv.MasterReady = true
-	if err := e.st.SetInventory(inv); err != nil {
-		e.t.Fatal(err)
-	}
 	enc, err := e.box.Seal([]byte(replPW))
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	topo, err := e.st.CreateTopology(fa.id, "dbpanel_repl", enc, "10.0.0.1", 3306)
 	if err != nil {
+		e.t.Fatal(err)
+	}
+	// After the topology, which clears MasterReady.
+	if err := e.st.SetLoginConfirmed(topo.ID); err != nil {
+		e.t.Fatal(err)
+	}
+	topo.LoginUnconfirmed = false
+	inv, _ := e.st.GetInventory(fa.id)
+	inv.MasterReady = true
+	if err := e.st.SetInventory(inv); err != nil {
 		e.t.Fatal(err)
 	}
 	return fa, topo

@@ -55,7 +55,7 @@ func TestMigrateSkipsApplied(t *testing.T) {
 }
 
 // TestMigrate0004Applies: the monitoring tables and columns exist (0004
-// to 0020) and the schema is at version 20.
+// to 0021) and the schema is at version 21.
 func TestMigrate0004Applies(t *testing.T) {
 	s := openTemp(t)
 	var v int
@@ -545,5 +545,27 @@ func TestMigrate0021ExistingTopologyConfirmed(t *testing.T) {
 	}
 	if got, err := s.GetTopology(topo.ID); err != nil || got.LoginUnconfirmed {
 		t.Fatalf("after SetLoginConfirmed = %v (%v)", got.LoginUnconfirmed, err)
+	}
+}
+
+// TestCreateTopologyClearsMasterReady: a new topology has no replication
+// account yet, so the ready flag a former master still carries goes with the
+// insert.
+func TestCreateTopologyClearsMasterReady(t *testing.T) {
+	s := openTemp(t)
+	srv, err := s.CreateServer("lama")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetInventory(Inventory{ServerID: srv.ID, Connected: true, Version: "8.4.3", MasterReady: true,
+		UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateTopology(srv.ID, "dbpanel_repl", []byte("x"), "10.0.0.1", 3306); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := s.GetInventory(srv.ID)
+	if err != nil || inv.MasterReady || !inv.Connected || inv.Version != "8.4.3" {
+		t.Fatalf("inventory = %+v (%v), want only MasterReady cleared", inv, err)
 	}
 }

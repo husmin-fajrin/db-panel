@@ -209,9 +209,10 @@ func isOldAgent(err error) bool {
 
 // installCertOrSkip is installCert for a step that may go on without a
 // certificate (a replica's own certificate when its master has none): an
-// agent too old for it skips the step with a warning in the job log; the topology then has no certificate on that server,
-// which the panel already handles ("Sambungan replikasi belum
-// diverifikasi", "Wajibkan pemeriksaan sertifikat TLS").
+// agent too old for it skips the step with a warning in the job log; the
+// topology then has no certificate on that server, which the panel already
+// handles ("Sambungan replikasi belum diverifikasi", "Wajibkan pemeriksaan
+// sertifikat TLS").
 func (jr *jobRun) installCertOrSkip(serverID int64, install func(ctx context.Context, approved bool) (outcome, error)) func(ctx context.Context, approved bool) (outcome, error) {
 	return func(ctx context.Context, approved bool) (outcome, error) {
 		out, err := install(ctx, approved)

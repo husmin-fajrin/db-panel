@@ -231,6 +231,76 @@ func TestPrepareMasterCertFailureOnReadyMaster(t *testing.T) {
 	}
 }
 
+// MasterReady is never cleared when a master is replaced, so a former master
+// still carries it: a certificate failure of its Siapkan master is P530, and
+// Buat replika stays refused.
+func TestPrepareMasterFormerMasterWithStaleReady(t *testing.T) {
+	const rolledBack = "pasang sertifikat MySQL gagal, sertifikat lama dipakai lagi: MySQL menolak"
+	want := wantP530("Pesan dari agent db-master (bukan dari panel): "+rolledBack,
+		"Data dan sertifikat lama tidak berubah.")
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	inv, err := e.st.GetInventory(fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv.MasterReady = true
+	if err := e.st.SetInventory(inv); err != nil {
+		t.Fatal(err)
+	}
+	scriptPrepare(fa)
+	fa.fail("mysql.tlsInstall", rolledBack)
+	// The first job makes the topology; the second finds it, its login
+	// still never made.
+	for _, job := range []string{"new topology", "topology from the failed job"} {
+		id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, _ := e.waitJob(id, store.JobFailed)
+		if j.Error != want {
+			t.Errorf("%s: error\n%q\nwant\n%q", job, j.Error, want)
+		}
+	}
+	if inv, err := e.st.GetInventory(fa.id); err != nil || inv.MasterReady {
+		t.Errorf("MasterReady = %v (%v), want false", inv.MasterReady, err)
+	}
+	r := e.replicaAgent("replica1", "dump")
+	_, err = e.r.StartCreateReplica(context.Background(), CreateReplicaParams{
+		MasterServerID: fa.id, TargetServerID: r.id, Databases: []string{"a"}, ConfirmWipe: true})
+	if err == nil || err.Error() != "master belum disiapkan; jalankan Siapkan master dulu" {
+		t.Errorf("Buat replika: %v", err)
+	}
+}
+
+// A ready flag beside a topology whose login was never made does not make a
+// ready master.
+func TestPrepareMasterUnconfirmedLoginIsNotReady(t *testing.T) {
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	scriptPrepare(fa)
+	fa.fail("mysql.tlsInstall", "MySQL menolak")
+	start := func() store.Job {
+		t.Helper()
+		id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, _ := e.waitJob(id, store.JobFailed)
+		return j
+	}
+	start()
+	inv, err := e.st.GetInventory(fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv.MasterReady = true
+	if err := e.st.SetInventory(inv); err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, start().Error, "jadi master belum siap dipakai untuk replikasi")
+}
+
 // The way out after the cause survives a cause that quotes: one cut inside a
 // quoted literal, and one MySQL's parse error censors to the end.
 func TestPrepareMasterQuotedCauseKeepsExit(t *testing.T) {

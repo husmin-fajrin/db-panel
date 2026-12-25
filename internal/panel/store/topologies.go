@@ -164,7 +164,9 @@ func serverRoleTx(tx *sql.Tx, id int64) (string, error) {
 }
 
 // CreateTopology makes the server a master with a new topology. It fails
-// when the server is a replica or already a master.
+// when the server is a replica or already a master. The server's inventory
+// loses MasterReady with the insert: the new topology has no replication
+// account yet, whatever an earlier one of this server had.
 func (s *Store) CreateTopology(masterServerID int64, replUser string, replPasswordEnc []byte, sourceHost string, sourcePort int) (Topology, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -200,6 +202,9 @@ func (s *Store) CreateTopology(masterServerID int64, replUser string, replPasswo
 	}
 	if _, err := tx.Exec(`UPDATE servers SET role = ? WHERE id = ?`, RoleMaster, masterServerID); err != nil {
 		return Topology{}, fmt.Errorf("set role: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE mysql_inventory SET master_ready = 0 WHERE server_id = ?`, masterServerID); err != nil {
+		return Topology{}, fmt.Errorf("clear master ready: %w", err)
 	}
 	t, err := scanTopology(tx.QueryRow(`SELECT `+topologyColumns+` FROM topologies WHERE id = ?`, id))
 	if err != nil {
