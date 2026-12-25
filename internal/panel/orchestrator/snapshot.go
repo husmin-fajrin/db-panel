@@ -57,6 +57,18 @@ const (
 // address only.
 const dumpUserPrefix = "dbpanel_dump_"
 
+// cloneUserPrefix names the temporary account a CLONE reads the master
+// with: dbpanel_klon_<8 hex>, with the dump account's life.
+const cloneUserPrefix = "dbpanel_klon_"
+
+// copyKind is the word for the temporary account user in a log line.
+func copyKind(user string) string {
+	if strings.HasPrefix(user, cloneUserPrefix) {
+		return "salin"
+	}
+	return "dump"
+}
+
 // earlierAgentJob reports whether an agent job of cmd that an earlier
 // attempt of this step started on serverID is still running or already
 // succeeded: runAgentJob then waits for it, or takes its result, instead of
@@ -74,28 +86,21 @@ func (jr *jobRun) earlierAgentJob(ctx context.Context, serverID int64, cmd strin
 }
 
 // copySnapshot runs cmd (mysql.cloneFrom or mysql.dumpFrom) on the target
-// with p, which names the master. A dump reads the master with a temporary
-// account created for it and dropped when the copy ends, on every path;
-// reattach is earlierAgentJob's answer, and the earlier attempt's account
-// then stays until its dump ends. A clone reads with the replication
-// account (BACKUP_ADMIN).
-func (jr *jobRun) copySnapshot(ctx context.Context, cmd string, p proto.SnapshotParams, reattach bool, res *proto.SnapshotResult) error {
-	err := jr.copySnapshotRun(ctx, cmd, p, reattach, res)
+// with p, which names the master. The copy reads the master with a
+// temporary account for host, created for it and dropped when the copy
+// ends, on every path; reattach is earlierAgentJob's answer, and the
+// earlier attempt's account then stays until its copy ends.
+func (jr *jobRun) copySnapshot(ctx context.Context, cmd string, p proto.SnapshotParams, host string, reattach bool, res *proto.SnapshotResult) error {
+	err := jr.copySnapshotRun(ctx, cmd, p, host, reattach, res)
 	if err == nil {
 		jr.logAgentWarning(jr.target(), res.Warning)
 	}
 	return err
 }
 
-func (jr *jobRun) copySnapshotRun(ctx context.Context, cmd string, p proto.SnapshotParams, reattach bool, res *proto.SnapshotResult) error {
-	if cmd != "mysql.dumpFrom" {
-		if err := jr.markCopySent(); err != nil {
-			return err
-		}
-		return jr.runAgentJob(ctx, jr.target(), cmd, p, res)
-	}
+func (jr *jobRun) copySnapshotRun(ctx context.Context, cmd string, p proto.SnapshotParams, host string, reattach bool, res *proto.SnapshotResult) error {
 	defer jr.dropDumpAccount(ctx)
-	// The dump account only logs in over TLS.
+	// The copy accounts only log in over TLS.
 	p.SSL = true
 	if reattach {
 		p.User = jr.st.DumpUser
@@ -104,25 +109,22 @@ func (jr *jobRun) copySnapshotRun(ctx context.Context, cmd string, p proto.Snaps
 		}
 		return jr.runAgentJob(ctx, jr.target(), cmd, p, res)
 	}
+	prefix, purpose := dumpUserPrefix, ""
+	if cmd == "mysql.cloneFrom" {
+		prefix, purpose = cloneUserPrefix, "clone"
+	}
+	kind := copyKind(prefix)
 	// One a cut-off attempt left behind.
 	if err := jr.dropDumpAccount(ctx); errors.Is(err, proto.ErrOffline) {
 		return fmt.Errorf("master %s tidak terhubung; hubungkan lagi agent-nya lalu Ulangi", jr.serverName(jr.master()))
 	} else if err != nil {
-		return errors.New("akun dump sementara dari percobaan sebelumnya belum bisa dihapus dari master")
-	}
-	srv, err := jr.r.d.Store.GetServer(jr.target())
-	if err != nil {
-		return err
-	}
-	host, err := dumpAccountHost(ctx, jr.r.sourceHost(srv))
-	if err != nil {
-		return err
+		return fmt.Errorf("akun %s sementara dari percobaan sebelumnya belum bisa dihapus dari master", kind)
 	}
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return err
 	}
-	user := dumpUserPrefix + hex.EncodeToString(b[:])
+	user := prefix + hex.EncodeToString(b[:])
 	password, err := newReplPassword()
 	if err != nil {
 		return err
@@ -134,10 +136,10 @@ func (jr *jobRun) copySnapshotRun(ctx context.Context, cmd string, p proto.Snaps
 	jr.save()
 	var created proto.DumpUserResult
 	if err := jr.call(ctx, jr.master(), "mysql.createDumpUser",
-		proto.DumpUserParams{User: user, Password: password, FromHost: host, RequireSSL: true}, &created); err != nil {
-		return fmt.Errorf("buat akun dump sementara di master: %w", err)
+		proto.DumpUserParams{User: user, Password: password, FromHost: host, RequireSSL: true, Purpose: purpose}, &created); err != nil {
+		return fmt.Errorf("buat akun %s sementara di master: %w", kind, err)
 	}
-	jr.logf("info", "Akun dump sementara %s@%s dibuat di master; dihapus lagi setelah salinan selesai.", user, host)
+	jr.logf("info", textCopyAccountMade, kind, user, host)
 	if created.Warning != "" {
 		jr.logDumpGrantWarning(created.Warning)
 	}
@@ -176,9 +178,8 @@ func (jr *jobRun) logDumpGrantWarning(warning string) {
 // lookupIP resolves a host name; tests replace it.
 var lookupIP = net.DefaultResolver.LookupIP
 
-// dumpAccountHost is the host part of a dump account for a replica at
-// host: one IP address, which a pinned master insists on (no name or
-// pattern). A name (the panel host's --public-host) is resolved to the
+// dumpAccountHost is the address of a server at host, as promote_sentbox.go
+// compares it: one IP address. A name (the panel host's --public-host) is resolved to the
 // address the panel sees for it, an IPv4 one first.
 func dumpAccountHost(ctx context.Context, host string) (string, error) {
 	if host == "" {
@@ -221,7 +222,7 @@ func (jr *jobRun) sweepDumpAccounts(ctx context.Context) {
 	}
 }
 
-// dropDumpAccount drops the temporary dump account the job holds on the
+// dropDumpAccount drops the temporary copy account the job holds on the
 // master, if any (best effort: a failure is logged, kept for the next
 // attempt or Cancel, and returned). It runs whatever ctx's state, with its
 // own bound.
@@ -238,18 +239,19 @@ func (jr *jobRun) dropDumpAccount(ctx context.Context) error {
 		if errors.Is(err, proto.ErrOffline) {
 			// Most likely the account was never created: the master was
 			// already unreachable for createDumpUser.
-			jr.logf("warn", "Master %s tidak terhubung, jadi akun dump sementara %s@%s (mungkin belum sempat dibuat) "+
-				"belum bisa dihapus. Dicoba lagi pada percobaan berikutnya; akun dump tertinggal yang lebih tua dari "+
-				"24 jam juga disapu saat replika berikutnya dari master ini disiapkan.", jr.serverName(jr.st.MasterServerID), user, host)
+			jr.logf("warn", "Master %s tidak terhubung, jadi akun %s sementara %s@%s (mungkin belum sempat dibuat) "+
+				"belum bisa dihapus. Dicoba lagi pada percobaan berikutnya; akun %s tertinggal yang lebih tua dari "+
+				"24 jam juga disapu saat replika berikutnya dari master ini disiapkan.", jr.serverName(jr.st.MasterServerID),
+				copyKind(user), user, host, copyKind(user))
 			return err
 		}
-		jr.logf("warn", "Akun dump sementara %s@%s belum bisa dihapus dari master: %v. Dicoba lagi pada percobaan "+
-			"berikutnya; bila pekerjaan ini ditinggalkan, hapus manual: DROP USER '%s'@'%s';", user, host, err, user, host)
+		jr.logf("warn", "Akun %s sementara %s@%s belum bisa dihapus dari master: %v. Dicoba lagi pada percobaan "+
+			"berikutnya; bila pekerjaan ini ditinggalkan, hapus manual: DROP USER '%s'@'%s';", copyKind(user), user, host, err, user, host)
 		return err
 	}
 	jr.st.DumpUser, jr.st.DumpHost = "", ""
 	jr.save()
-	jr.logf("info", "Akun dump sementara %s@%s dihapus dari master.", user, host)
+	jr.logf("info", "Akun %s sementara %s@%s dihapus dari master.", copyKind(user), user, host)
 	return nil
 }
 

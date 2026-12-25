@@ -478,8 +478,8 @@ func (r *Runner) quarantineReportedEnded(serverID int64) bool {
 }
 
 // copyStepIndex is the index of stepCopyName in a create_replica job's
-// steps; the certificate step was added after it, so every stored step
-// list has it there.
+// steps. A job stored by an earlier panel has it one lower and is never run
+// again; the copy flags still say what it destroyed.
 var copyStepIndex = slices.Index(createReplicaStepNames(), stepCopyName)
 
 // rebuildBeforeDestruction reports whether the failed rebuild attempt st

@@ -72,7 +72,7 @@ func TestRebuildRetryAsksBackupTickBeforeDestruction(t *testing.T) {
 	e.waitJob(id, store.JobSucceeded)
 
 	// The states that do not prove destruction, by the job state alone.
-	const copyStep = 4
+	const copyStep = 5
 	for _, c := range []struct {
 		name string
 		step int
@@ -144,7 +144,7 @@ func TestRebuildRetryNoTickAfterDestruction(t *testing.T) {
 	}
 	e.waitJob(id, store.JobSucceeded)
 
-	const copyStep = 4
+	const copyStep = 5
 	for _, c := range []struct {
 		name string
 		step int

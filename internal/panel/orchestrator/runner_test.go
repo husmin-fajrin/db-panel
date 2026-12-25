@@ -606,8 +606,8 @@ func TestRetryHalfClonedTargetWaitsForApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, steps := e.waitJob(id, store.JobWaiting)
-	if want := "database dari percobaan sebelumnya akan dihapus lalu disalin ulang dari master: a"; steps[4].Message != want {
-		t.Fatalf("waiting message = %q, want %q", steps[4].Message, want)
+	if want := "database dari percobaan sebelumnya akan dihapus lalu disalin ulang dari master: a"; steps[5].Message != want {
+		t.Fatalf("waiting message = %q, want %q", steps[5].Message, want)
 	}
 	e.waitIdle(id)
 	if err := e.r.Approve(id, JobAck{}); !errors.Is(err, ErrJobNeedsConfirm) {

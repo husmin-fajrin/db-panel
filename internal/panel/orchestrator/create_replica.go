@@ -59,9 +59,13 @@ var errRebuildCutoverPending = errors.New("tekan \"Sudah saya alihkan\" dulu: me
 	"saat memuat data, dan aplikasi yang belum dialihkan bisa menulis ke sini")
 
 func createReplicaStepNames() []string {
-	return []string{"Periksa master", "Periksa server tujuan", "Pasang MySQL", "Siapkan replika",
+	return []string{"Periksa master", "Periksa server tujuan", stepAccountName, "Pasang MySQL", "Siapkan replika",
 		stepCopyName, stepInstallCert, stepConnectName, "Verifikasi"}
 }
+
+// stepAccountName is the step that makes and proves the replica's account:
+// no command that changes the target comes before it.
+const stepAccountName = "Buat akun replikasi"
 
 // stepConnectName is the step after which the target may have
 // replication configured. Its index differs between create_replica and
@@ -350,14 +354,15 @@ func (jr *jobRun) createReplicaSteps() []step {
 	return []step{
 		{n[0], jr.replicaCheckMaster},
 		{n[1], jr.replicaCheckTarget},
-		{n[2], jr.replicaInstall},
-		{n[3], jr.replicaPrepare},
-		{n[4], jr.replicaSnapshot},
+		{n[2], jr.replicaAccountStep},
+		{n[3], jr.replicaInstall},
+		{n[4], jr.replicaPrepare},
+		{n[5], jr.replicaSnapshot},
 		// After the copy: CLONE replaces the target's data directory, and a
 		// copy that brought the master's accounts is reconnected first.
-		{n[5], jr.replicaCert},
-		{n[6], jr.replicaConnect},
-		{n[7], jr.replicaVerify},
+		{n[6], jr.replicaCert},
+		{n[7], jr.replicaConnect},
+		{n[8], jr.replicaVerify},
 	}
 }
 
@@ -413,21 +418,19 @@ func (jr *jobRun) replicaCheckMaster(ctx context.Context, _ bool) (outcome, erro
 	}
 	jr.st.MasterUUID, jr.st.MasterMySQLID, jr.st.MasterVersion, jr.st.MasterSeries = st.ServerUUID, st.ServerID, st.Version, series
 	jr.st.PeerDatabases, jr.st.DataBytes = names, bytes
-	jr.st.MasterTLS = st.TLSAvailable
-	if jr.st.TLSVerify, err = jr.r.masterHasCert(jr.master()); err != nil {
+	// The copy and replication always verify the master's certificate.
+	if ok, err := jr.r.masterHasCert(jr.master()); err != nil {
 		return outcome{}, err
+	} else if !ok {
+		name := jr.serverName(jr.master())
+		return outcome{}, stepError(fmt.Sprintf(textReplicaNoMasterCert, name, name))
 	}
-	if jr.st.TLSVerify {
-		if err := jr.checkMasterCertHost(topo.SourceHost); err != nil {
-			return outcome{}, err
-		}
+	if err := jr.checkMasterCertHost(topo.SourceHost); err != nil {
+		return outcome{}, err
 	}
 	lctn := st.LowerCaseTableNames
 	jr.st.MasterLCTN = &lctn
 	jr.save()
-	if !st.TLSAvailable && !jr.st.TLSVerify {
-		jr.logf("warn", "Master tidak menawarkan TLS: replikasi dan salinan data berjalan tanpa enkripsi.")
-	}
 	return done("master %s:%d siap (MySQL %s)", topo.SourceHost, topo.SourcePort, agentPart(st.Version, maxShownValue)), nil
 }
 
@@ -780,24 +783,33 @@ func (jr *jobRun) replicaSnapshot(ctx context.Context, approved bool) (outcome, 
 	if err != nil {
 		return outcome{}, err
 	}
-	p := proto.SnapshotParams{Host: topo.SourceHost, Port: topo.SourcePort, User: topo.ReplUser, Password: password,
-		EstimateBytes: jr.st.DataBytes, SSL: jr.st.MasterTLS}
+	cmd := jr.snapshotCmd()
+	// An earlier attempt's copy still running (a retry, or a panel
+	// restart) is waited for: nothing may be dropped under it.
+	reattach := jr.earlierAgentJob(ctx, jr.target(), cmd)
+	// The copy reads the master with a temporary account for the address
+	// the replica's own account was proven from, found before anything is
+	// dropped.
+	host := ""
+	if !reattach {
+		acc, err := jr.currentAccount(ctx)
+		if err != nil {
+			return outcome{}, jr.changedAccountError(ctx, err)
+		}
+		host = acc.Host
+	}
+	p := proto.SnapshotParams{Host: topo.SourceHost, Port: topo.SourcePort, EstimateBytes: jr.st.DataBytes, SSL: true}
 	if err := jr.verifySnapshot(ctx, &p); err != nil {
 		return outcome{}, err
 	}
-	cmd := "mysql.cloneFrom"
-	if jr.st.Method == "dump" {
-		cmd = "mysql.dumpFrom"
-		p.User, p.Password, p.Databases = "", "", jr.st.Databases
+	if cmd == "mysql.dumpFrom" {
+		p.Databases = jr.st.Databases
 		// A first copy of some databases: the replica filters the master's
 		// account statements out, so the agent makes the check login.
 		if len(p.Databases) > 0 {
 			p.CheckPassword = password
 		}
 	}
-	// An earlier attempt's copy still running (a retry, or a panel
-	// restart) is waited for: nothing may be dropped under it.
-	reattach := jr.earlierAgentJob(ctx, jr.target(), cmd)
 	if cmd == "mysql.dumpFrom" {
 		if len(jr.st.WipeList) > 0 && !reattach {
 			// Every confirmed leftover goes, also those not selected now.
@@ -823,7 +835,7 @@ func (jr *jobRun) replicaSnapshot(ctx context.Context, approved bool) (outcome, 
 	var res proto.SnapshotResult
 	sentBefore := jr.st.CopySent
 	jr.copyWatch = jr.st.RebuildOldMaster
-	err = jr.copySnapshot(ctx, cmd, p, reattach, &res)
+	err = jr.copySnapshot(ctx, cmd, p, host, reattach, &res)
 	jr.copyWatch = false
 	if err != nil {
 		// The agent refused the copy command itself: it does that before
@@ -1011,19 +1023,12 @@ func (jr *jobRun) replicaAccount(ctx context.Context) error {
 	return nil
 }
 
-// replicaCert gives the target its own certificate (and the CA file). A
-// copy that brought the master's accounts may have replaced the stored
-// admin account: the step then waits for the user to reconnect it, like
-// replicaConnect.
+// replicaCert gives the target its own certificate (and the CA file); the
+// job fails without it. A copy that brought the master's accounts may have
+// replaced the stored admin account: the step then waits for the user to
+// reconnect it, like replicaConnect.
 func (jr *jobRun) replicaCert(ctx context.Context, approved bool) (outcome, error) {
-	install := jr.installCert(jr.target())
-	if !jr.st.TLSVerify {
-		// The master has no certificate either: the replica may go on
-		// without one (an agent too old for it is skipped, see
-		// installCertOrSkip). With one, trustCA still needs the agent.
-		install = jr.installCertOrSkip(jr.target(), install)
-	}
-	out, err := install(ctx, approved)
+	out, err := jr.mustInstallCert(jr.target(), jr.replicaCertError)(ctx, approved)
 	if err != nil && loginRefused(err) {
 		jr.logf("warn", "Login ke MySQL replika ditolak: %v", err)
 		jr.st.WaitReason = WaitReconnect
@@ -1031,6 +1036,97 @@ func (jr *jobRun) replicaCert(ctx context.Context, approved bool) (outcome, erro
 		return wait(jr.reconnectMessage()), nil
 	}
 	return out, err
+}
+
+// replicaCertError words why the replica's certificate was not installed:
+// P531, followed by P532 for client-certificate accounts. A refused login
+// stays as it is (the step waits for the reconnect).
+func (jr *jobRun) replicaCertError(cause error) error {
+	if loginRefused(cause) {
+		return cause
+	}
+	format := textReplicaCertFailed
+	if te, ok := errors.AsType[agentTextError](cause); ok && strings.Contains(te.text, proto.PhraseClientCertAccounts) {
+		format += " " + textClientCert
+	}
+	name := jr.serverName(jr.target())
+	return stepError(fmt.Sprintf(format, name, fitCause(cause, format, name, "")))
+}
+
+// replicaAccountStep finds the address the master sees the target from,
+// makes the replica's own account for it and proves the login, before any
+// command changes the target.
+func (jr *jobRun) replicaAccountStep(ctx context.Context, _ bool) (outcome, error) {
+	acc, err := jr.currentAccount(ctx)
+	if err != nil {
+		return outcome{}, accountStepError(err)
+	}
+	return done(textAccountReady, acc.Name, acc.Host), nil
+}
+
+// currentAccount is the job's replica account while it is "membuat" or
+// "aktif", else a new one, proven from the target: a failed attempt drops
+// the account it was making.
+func (jr *jobRun) currentAccount(ctx context.Context) (store.ReplicaAccount, error) {
+	var none store.ReplicaAccount
+	topo, err := jr.r.d.Store.GetTopology(jr.job.TopologyID)
+	if err != nil {
+		return none, err
+	}
+	if jr.st.AccountID != 0 {
+		acc, err := jr.r.accountRow(store.ReplicaAccount{ID: jr.st.AccountID, TopologyID: topo.ID})
+		switch {
+		case err == nil && acc.State != store.AccountDrop:
+			return acc, nil
+		case err != nil && !errors.Is(err, store.ErrNotFound):
+			return none, err
+		}
+	}
+	view, err := jr.r.findSourceView(ctx, jr.call, topo, jr.target())
+	if err != nil {
+		return none, err
+	}
+	why := reasonCreate
+	switch {
+	case jr.st.Resync:
+		why = reasonResync
+	case jr.st.RebuildOldMaster:
+		why = reasonRebuild
+	}
+	acc, release, err := jr.r.makeReplicaAccount(ctx, jr.call, topo, jr.target(), view, why, actor{JobID: jr.job.ID}, jr.logf)
+	if err != nil {
+		// The account it was making is marked for dropping: drop it now.
+		if ctx.Err() == nil {
+			jr.r.payAccountDebts(ctx, topo.ID)
+		}
+		return none, err
+	}
+	jr.st.AccountID, jr.st.AccountIP = acc.ID, acc.Host
+	jr.save()
+	release()
+	return acc, nil
+}
+
+// accountStepError shows an account service text as written; a bare cause
+// keeps the step's title. It is for a step before which the job changed
+// nothing.
+func accountStepError(err error) error {
+	if ae, ok := errors.AsType[*accountError](err); ok && ae.Msg != ae.Short {
+		return stepError(ae.Msg)
+	}
+	return err
+}
+
+// changedAccountError is P572: an account or address failure once the job
+// has changed the target, so no text may say that nothing was changed.
+func (jr *jobRun) changedAccountError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	cause := errors.New(jr.r.accountCause(err).Short)
+	replica, master := jr.serverName(jr.target()), jr.serverName(jr.master())
+	return stepError(fmt.Sprintf(textAccountAfterChange, replica, master,
+		fitCause(cause, textAccountAfterChange, replica, master, "")))
 }
 
 func (jr *jobRun) replicaConnect(ctx context.Context, _ bool) (outcome, error) {
@@ -1044,28 +1140,38 @@ func (jr *jobRun) replicaConnect(ctx context.Context, _ bool) (outcome, error) {
 		}
 		return outcome{}, err
 	}
-	topo, password, err := jr.replAccount()
+	topo, err := jr.r.d.Store.GetTopology(jr.job.TopologyID)
 	if err != nil {
 		return outcome{}, err
 	}
-	// SOURCE_SSL=1 when the master offers TLS. When the master has the
-	// panel's certificate the replica also verifies it against the CA
-	// file and the master's address; otherwise the link is encrypted
-	// but not verified (a topology from before, until
-	// "Wajibkan pemeriksaan sertifikat TLS").
-	src := proto.ReplicationSourceParams{
-		Host: topo.SourceHost, Port: topo.SourcePort, User: topo.ReplUser, Password: password, SSL: jr.st.MasterTLS,
-		Databases: jr.st.Databases,
+	acc, err := jr.currentAccount(ctx)
+	if err == nil {
+		err = jr.r.ensureReplicaAccount(ctx, jr.call, topo, acc, jr.logf)
 	}
-	if jr.st.TLSVerify {
-		if src.SSLCA, err = jr.trustCA(ctx, jr.target()); err != nil {
-			return outcome{}, err
-		}
-		src.SSL, src.VerifyServerCert = true, true
+	if err != nil {
+		return outcome{}, jr.changedAccountError(ctx, err)
+	}
+	password, err := jr.r.accountPassword(acc)
+	if err != nil {
+		return outcome{}, jr.changedAccountError(ctx, err)
+	}
+	// The replica verifies the master's certificate against the CA file
+	// and the master's address.
+	src := proto.ReplicationSourceParams{
+		Host: topo.SourceHost, Port: topo.SourcePort, User: acc.Name, Password: password, Databases: jr.st.Databases,
+		SSL: true, VerifyServerCert: true,
+	}
+	if src.SSLCA, err = jr.trustCA(ctx, jr.target()); err != nil {
+		return outcome{}, err
 	}
 	// tls_verified describes the source configured now, and is set only
 	// once its receiver is seen connected with verification (SEC-63c).
 	if err := jr.r.d.Store.SetReplicaTLSVerified(jr.target(), false); err != nil {
+		return outcome{}, err
+	}
+	// Active before the command leaves: from here the replica may be using
+	// the account, so no failure may drop it.
+	if err := jr.r.d.Store.ActivateReplicaAccount(acc.ID, jr.r.now()); err != nil {
 		return outcome{}, err
 	}
 	var rs proto.ReplicaStatus
@@ -1089,31 +1195,65 @@ func (jr *jobRun) replicaConnect(ctx context.Context, _ bool) (outcome, error) {
 			jr.logf("info", "Karantina master lama berakhir: agent kini menyimpan peran replika.")
 		}
 	}
-	if !jr.st.TLSVerify {
-		jr.logf("warn", "%s. Jalankan Wajibkan pemeriksaan sertifikat TLS di halaman master.", msgUnverified)
-	}
-	rs, err = jr.startReplicaOn(ctx, jr.target())
+	rs, err = jr.startVerifiedReplica(ctx)
 	if err != nil {
 		return outcome{}, err
 	}
-	jr.logf("info", "Replikasi berjalan: IO %s, SQL %s.", rs.IORunning, rs.SQLRunning)
-	if jr.st.TLSVerify {
-		last, ok, err := jr.awaitVerifiedLink(ctx, jr.target(), &rs)
-		if err != nil {
-			return outcome{}, err
-		}
-		if ok {
-			if err := jr.r.d.Store.SetReplicaTLSVerified(jr.target(), true); err != nil {
-				return outcome{}, err
-			}
-			jr.logf("info", "Replikasi memverifikasi sertifikat master %s (thread IO tersambung).", topo.SourceHost)
-		} else {
-			jr.logf("warn", "Replikasi diatur memverifikasi sertifikat master %s, tetapi belum terbukti tersambung (%s); "+
-				"tanda terverifikasi belum diberikan. Jalankan Wajibkan pemeriksaan sertifikat TLS di halaman master setelah replika tersambung.",
-				topo.SourceHost, unverifiedText(jr.serverName(jr.target()), last))
-		}
-	}
+	jr.logf("info", "Replikasi diatur memverifikasi sertifikat master: IO %s, SQL %s.", rs.IORunning, rs.SQLRunning)
 	return done("IO %s, SQL %s", agentPart(rs.IORunning, 32), agentPart(rs.SQLRunning, 32)), nil
+}
+
+// tlsIOErrno is MySQL's receiver error of a refused TLS connection.
+const tlsIOErrno = 2026
+
+// startVerifiedReplica is startReplicaOn on the target. A receiver that
+// MySQL refused for TLS is not a failure here: its status is returned, and
+// Verifikasi judges it (P533).
+func (jr *jobRun) startVerifiedReplica(ctx context.Context) (proto.ReplicaStatus, error) {
+	rs, err := jr.startReplicaOn(ctx, jr.target())
+	if err == nil || ctx.Err() != nil {
+		return rs, err
+	}
+	var st proto.MySQLStatus
+	if serr := jr.call(ctx, jr.target(), "mysql.status", nil, &st); serr != nil || st.Replica == nil ||
+		st.Replica.LastIOErrno != tlsIOErrno || st.Replica.LastSQLErrno != 0 {
+		return rs, err
+	}
+	return *st.Replica, nil
+}
+
+// unprovenLink stops replication whose link was not proven verified and is
+// the failure that says so: P533, or P633 when the stop failed.
+func (jr *jobRun) unprovenLink(ctx context.Context, last *proto.ReplicaStatus) error {
+	replica, master := jr.serverName(jr.target()), jr.serverName(jr.master())
+	said := errors.New(unverifiedText(replica, last))
+	if err := jr.call(ctx, jr.target(), "mysql.stopReplica", nil, nil); err != nil {
+		why := truncate(redact.Quotes(err.Error()), maxShownValue)
+		return stepError(fmt.Sprintf(textLinkStillRuns, replica, master, why,
+			fitCause(said, textLinkStillRuns, replica, master, why, "", master), master))
+	}
+	return stepError(fmt.Sprintf(textLinkUnproven, replica, master,
+		fitCause(said, textLinkUnproven, replica, master, "", master), master))
+}
+
+// dropOldAccounts marks every other account of the target for dropping, once
+// the job's own is proven in use, and pays what is owed.
+func (jr *jobRun) dropOldAccounts(ctx context.Context) error {
+	if jr.st.AccountID == 0 {
+		return nil
+	}
+	acc, err := jr.r.accountRow(store.ReplicaAccount{ID: jr.st.AccountID, TopologyID: jr.job.TopologyID})
+	if errors.Is(err, store.ErrNotFound) || (err == nil && acc.State != store.AccountActive) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := jr.r.d.Store.MarkOtherAccountsDrop(jr.target(), acc.ID, jr.r.now()); err != nil {
+		return err
+	}
+	jr.r.payAccountDebts(ctx, jr.job.TopologyID)
+	return nil
 }
 
 // settle stores the end of the old master's quarantine: the job's state
@@ -1134,7 +1274,22 @@ func (jr *jobRun) settle() error {
 func (jr *jobRun) replicaVerify(ctx context.Context, _ bool) (outcome, error) {
 	// A failed verify stopped replication (stopReplicaAfter); a retry
 	// starts it again. START REPLICA on running threads changes nothing.
-	if _, err := jr.startReplicaOn(ctx, jr.target()); err != nil {
+	rs, err := jr.startVerifiedReplica(ctx)
+	if err != nil {
+		return outcome{}, err
+	}
+	last, ok, err := jr.awaitVerifiedLink(ctx, jr.target(), &rs)
+	if err != nil {
+		return outcome{}, err
+	}
+	if !ok {
+		return outcome{}, jr.unprovenLink(ctx, last)
+	}
+	if err := jr.r.d.Store.SetReplicaTLSVerified(jr.target(), true); err != nil {
+		return outcome{}, err
+	}
+	jr.logf("info", "Replikasi memverifikasi sertifikat master %s (thread IO tersambung).", jr.serverName(jr.master()))
+	if err := jr.dropOldAccounts(ctx); err != nil {
 		return outcome{}, err
 	}
 	if _, err := jr.waitCaughtUp(ctx); err != nil {

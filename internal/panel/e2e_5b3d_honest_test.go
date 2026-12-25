@@ -93,10 +93,10 @@ var goldenCommands = map[string][]string{
 	"create at setup/replika-a":            {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
 	"create at setup/replika-b":            {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
 	"create fresh/replika-c":               {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
-	"create fresh/master-e2e":              {},
+	"create fresh/master-e2e":              {"mysql.createDumpUser"}, // the CLONE's temporary account
 	"create released/replika-b":            {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.dropDatabases", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
 	"resync/replika-a":                     {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.resetReplica", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
-	"resync/master-e2e":                    {},
+	"resync/master-e2e":                    {"mysql.createDumpUser"},
 	"normal replica routine/replika-b":     {"mysql.setReplicationFilter", "mysql.stopReplica", "mysql.startReplica"},
 	"planned promote/replika-a":            {"mysql.promote"},
 	"planned promote/replika-b":            {"mysql.repoint"},

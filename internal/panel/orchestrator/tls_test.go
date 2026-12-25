@@ -157,21 +157,26 @@ func TestCreateReplicaVerifiesWhenMasterHasCert(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
-			m, _ := e.readyMaster("db-master")
-			r := e.replicaAgent("replica1", tc.method)
+			var m *fakeAgent
 			if tc.verified {
-				if err := e.st.SetServerTLS(store.ServerTLS{ServerID: m.id, CertSerial: "01", NotAfter: time.Now().AddDate(2, 0, 0),
-					InstalledAt: time.Now()}); err != nil {
-					t.Fatal(err)
-				}
+				m, _ = e.readyMaster("db-master")
+			} else {
+				m, _ = e.masterWithoutCert("db-master")
 			}
+			r := e.replicaAgent("replica1", tc.method)
 			id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{
 				MasterServerID: m.id, TargetServerID: r.id, Databases: tc.dbs, ConfirmWipe: true})
 			if err != nil {
 				t.Fatalf("StartCreateReplica: %v", err)
 			}
+			if !tc.verified {
+				// Without the master's certificate no replica is made at all.
+				e.failedIn(id, "Periksa master")
+				wantUntouched(t, r)
+				return
+			}
 			_, steps := e.waitJob(id, store.JobSucceeded)
-			if got, want := stepNames(steps), []string{"Periksa master", "Periksa server tujuan", "Pasang MySQL",
+			if got, want := stepNames(steps), []string{"Periksa master", "Periksa server tujuan", stepAccountName, "Pasang MySQL",
 				"Siapkan replika", "Salin data", "Pasang sertifikat MySQL", "Sambungkan replikasi", "Verifikasi"}; !slices.Equal(got, want) {
 				t.Fatalf("steps = %q, want %q", got, want)
 			}
@@ -179,7 +184,7 @@ func TestCreateReplicaVerifiesWhenMasterHasCert(t *testing.T) {
 			if tc.method == "clone" {
 				snapshot = "mysql.cloneFrom"
 			}
-			want := []string{"probe", "mysql.preflight", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status"}
+			want := []string{"probe", "mysql.preflight", "mysql.testSourceLogin", "mysql.testSourceLogin", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status"}
 			if len(tc.dbs) > 0 {
 				// A selective replica gets the replication account right after its lock.
 				want = append(want, "mysql.createReplUser", "mysql.status")
@@ -191,7 +196,7 @@ func TestCreateReplicaVerifiesWhenMasterHasCert(t *testing.T) {
 			if tc.method == "clone" {
 				want = append(want, "mysql.setReadOnly")
 			}
-			want = append(want, "mysql.tlsRequest", "mysql.tlsInstall", "mysql.status")
+			want = append(want, "mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin")
 			if tc.verified {
 				want = append(want, "mysql.tlsTrust")
 			}
@@ -503,28 +508,26 @@ func TestOldAgentTLS(t *testing.T) {
 	for _, verified := range []bool{false, true} {
 		t.Run(fmt.Sprintf("replica, master certificate %v", verified), func(t *testing.T) {
 			e := newEnv(t)
-			m, _ := e.readyMaster("db-master")
+			var m *fakeAgent
+			if verified {
+				m, _ = e.readyMaster("db-master")
+			} else {
+				m, _ = e.masterWithoutCert("db-master")
+			}
 			r := e.replicaAgent("replica1", "dump")
 			r.oldAgent("mysql.tlsRequest", "mysql.tlsInstall", "mysql.tlsTrust")
-			if verified {
-				if err := e.st.SetServerTLS(store.ServerTLS{ServerID: m.id, CertSerial: "01",
-					NotAfter: time.Now().AddDate(2, 0, 0), InstalledAt: time.Now()}); err != nil {
-					t.Fatal(err)
-				}
-			}
 			id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{
 				MasterServerID: m.id, TargetServerID: r.id, Databases: []string{"a"}, ConfirmWipe: true})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !verified {
-				_, steps := e.waitJob(id, store.JobSucceeded)
-				if steps[5].Status != store.StepSkipped {
-					t.Fatalf("certificate step = %+v, want skipped", steps[5])
+				// Without the master's certificate no replica is made at all.
+				j, _ := e.waitJob(id, store.JobFailed)
+				if !strings.HasPrefix(j.Error, "Master db-master belum punya sertifikat MySQL dari panel") {
+					t.Fatalf("job error = %q", j.Error)
 				}
-				if rep := e.replica(r.id); rep.TLSVerified {
-					t.Fatal("tls_verified without certificates")
-				}
+				wantUntouched(t, r)
 				return
 			}
 			j, _ := e.waitJob(id, store.JobFailed)
@@ -611,7 +614,7 @@ func TestResumeTightenRestartsReplica(t *testing.T) {
 			}
 			want := []string(nil)
 			if online {
-				want = []string{"mysql.startReplica"}
+				want = []string{"mysql.tlsTrust", "mysql.startReplica"}
 			}
 			wantCmds(t, "replica", r.cmds(mark), want)
 			j, _, err := e.st.GetJob(id)
@@ -669,7 +672,7 @@ func TestReplicaRefusesMasterAddressOutsideCert(t *testing.T) {
 // panel issued fails, and server_tls keeps nothing from it.
 func TestMySQLTLSRecordsOnlySentSerial(t *testing.T) {
 	e := newEnv(t)
-	m, _ := e.readyMaster("db-master")
+	m, _ := e.masterWithoutCert("db-master")
 	m.reply("mysql.tlsInstall", proto.TLSInstallResult{Serial: strings.Repeat("0f", 16), NotAfter: time.Now().AddDate(2, 0, 0),
 		Reloaded: true})
 	id, err := e.r.StartMySQLTLS(context.Background(), m.id)
@@ -691,7 +694,7 @@ func TestMySQLTLSRecordsOnlySentSerial(t *testing.T) {
 // the replica's receiver is seen connected (IO Yes) with
 // SOURCE_SSL_VERIFY_SERVER_CERT=1, not when the verified source was merely
 // configured: on Perketat (which waits for it, and fails otherwise), on
-// Buat replika (which carries on unverified with a warning) and on a
+// Buat replika (which stops replication and fails) and on a
 // promotion's repoint.
 func TestTLSVerifiedAfterIOThread(t *testing.T) {
 	status := func(io string, verify bool) proto.MySQLStatus {
@@ -789,10 +792,6 @@ func TestTLSVerifiedAfterIOThread(t *testing.T) {
 		e := newEnv(t)
 		e.r.verifyIOWait = 300 * time.Millisecond
 		m, _ := e.readyMaster("db-master")
-		if err := e.st.SetServerTLS(store.ServerTLS{ServerID: m.id, CertSerial: "01", NotAfter: time.Now().AddDate(2, 0, 0),
-			InstalledAt: time.Now()}); err != nil {
-			t.Fatal(err)
-		}
 		r := e.replicaAgent("replica1", "dump")
 		r.reply("mysql.startReplica", proto.ReplicaStatus{IORunning: "Connecting", SQLRunning: "Yes", SSLVerifyServerCert: true})
 		id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{MasterServerID: m.id, TargetServerID: r.id,
@@ -800,12 +799,12 @@ func TestTLSVerifiedAfterIOThread(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.waitJob(id, store.JobSucceeded)
+		j := e.failedIn(id, "Verifikasi")
 		if e.replica(r.id).TLSVerified {
 			t.Fatal("tls_verified set before the receiver connected")
 		}
-		if log := e.jobLog(id); !strings.Contains(log, "tanda terverifikasi belum diberikan") {
-			t.Fatalf("job log:\n%s", log)
+		if !strings.HasPrefix(j.Error, "Replikasi di replica1 dihentikan: ") {
+			t.Fatalf("job error = %q", j.Error)
 		}
 	})
 	t.Run("repoint", func(t *testing.T) {

@@ -62,12 +62,19 @@ func runCreate(t *testing.T, method string, script func(r *fakeAgent)) (string, 
 // label, once for every time the command was sent; an empty warning writes
 // nothing. No flow sends a command more or fewer for it.
 func TestJobLogShowsP431(t *testing.T) {
+	status := func(w string) any {
+		return proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true, Warning: w}
+	}
 	replicaWith := func(cmd string, answer func(warning string) any) func(string) func(*fakeAgent) {
 		return func(warning string) func(*fakeAgent) {
-			return func(r *fakeAgent) { r.reply(cmd, answer(warning)) }
+			return func(r *fakeAgent) {
+				r.reply(cmd, answer(warning))
+				if cmd == "mysql.configureReplication" {
+					r.reply("mysql.startReplica", status(""))
+				}
+			}
 		}
 	}
-	status := func(w string) any { return proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", Warning: w} }
 	cases := []struct {
 		cmd    string
 		method string
@@ -218,7 +225,7 @@ func TestControlWarningsShown(t *testing.T) {
 		t.Fatal(err)
 	}
 	startWarn, resetWarn, releaseWarn := p431For("startReplica"), p431For("resetReplica"), p431For("releaseRole")
-	r.reply("mysql.startReplica", proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", Warning: startWarn})
+	r.reply("mysql.startReplica", proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true, Warning: startWarn})
 	r.reply("mysql.resetReplica", proto.WarningResult{Warning: resetWarn})
 	r.reply("mysql.releaseRole", proto.WarningResult{Warning: releaseWarn})
 
@@ -242,7 +249,7 @@ func TestControlWarningsShown(t *testing.T) {
 		t.Errorf("after Lepas replika: %q, want %q", got, want)
 	}
 	// Without a warning nothing is kept.
-	r.reply("mysql.startReplica", proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes"})
+	r.reply("mysql.startReplica", proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true})
 	if _, err := e.r.StartReplica(context.Background(), r.id); err == nil {
 		// The server is no replica any more after the detach above.
 		t.Fatal("Start replika after Lepas replika succeeded")

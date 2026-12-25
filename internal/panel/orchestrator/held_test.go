@@ -279,7 +279,13 @@ func wantSource(t *testing.T, what string, fa *fakeAgent, want int, verify bool)
 func TestStartReplicaSendsMasterAccount(t *testing.T) {
 	for _, verify := range []bool{false, true} {
 		e := newEnv(t)
-		m, topo := e.readyMaster("db-master")
+		var m *fakeAgent
+		var topo store.Topology
+		if verify {
+			m, topo = e.readyMaster("db-master")
+		} else {
+			m, topo = e.masterWithoutCert("db-master")
+		}
 		r := e.followingReplica(topo, "a")
 		if verify {
 			if err := e.st.SetServerTLS(store.ServerTLS{ServerID: m.id, CertSerial: "01", NotAfter: time.Now().AddDate(1, 0, 0),
@@ -325,13 +331,13 @@ func TestStartReplicaReleasedFlashP140(t *testing.T) {
 	_, topo := e.readyMaster("db-master")
 	r := e.followingReplica(topo, "a")
 	r.on("mysql.startReplica", func(json.RawMessage) (any, error) {
-		return proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", HoldReleased: true}, nil
+		return proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true, HoldReleased: true}, nil
 	})
 	if released, err := e.r.StartReplica(context.Background(), r.id); err != nil || !released {
 		t.Fatalf("StartReplica = %v, %v; want released", released, err)
 	}
 	r.on("mysql.startReplica", func(json.RawMessage) (any, error) {
-		return proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes"}, nil
+		return proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true}, nil
 	})
 	if released, err := e.r.StartReplica(context.Background(), r.id); err != nil || released {
 		t.Fatalf("StartReplica = %v, %v; want not released", released, err)
@@ -362,24 +368,7 @@ func TestEveryStartReplicaSenderCarriesSource(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.waitJob(id, store.JobSucceeded)
-		wantSource(t, "Buat replika", r, 2, false)
-	})
-
-	t.Run("Buat replika with the master's certificate", func(t *testing.T) {
-		e := newEnv(t)
-		m, _ := e.readyMaster("db-master")
-		if err := e.st.SetServerTLS(store.ServerTLS{ServerID: m.id, CertSerial: "01", NotAfter: time.Now().AddDate(2, 0, 0),
-			InstalledAt: time.Now()}); err != nil {
-			t.Fatal(err)
-		}
-		r := e.replicaAgent("replica1", "dump")
-		id, err := e.r.StartCreateReplica(ctx, CreateReplicaParams{MasterServerID: m.id, TargetServerID: r.id, Databases: []string{"a"},
-			ConfirmWipe: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.waitJob(id, store.JobSucceeded)
-		wantSource(t, "Buat replika with TLS", r, 2, true)
+		wantSource(t, "Buat replika", r, 2, true)
 	})
 
 	t.Run("Resync ulang: replicaConnect and replicaVerify", func(t *testing.T) {
@@ -391,7 +380,7 @@ func TestEveryStartReplicaSenderCarriesSource(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.waitJob(id, store.JobSucceeded)
-		wantSource(t, "Resync ulang", r, 2, false)
+		wantSource(t, "Resync ulang", r, 2, true)
 	})
 
 	t.Run("Tambah database: setFilter", func(t *testing.T) {
@@ -408,7 +397,7 @@ func TestEveryStartReplicaSenderCarriesSource(t *testing.T) {
 		if n := len(startSources(t, r)); n < 1 {
 			t.Fatalf("startReplica sent %d times", n)
 		}
-		wantSource(t, "Tambah database", r, len(startSources(t, r)), false)
+		wantSource(t, "Tambah database", r, len(startSources(t, r)), true)
 	})
 
 	t.Run("Lepas database dengan hapus data: removeDrop", func(t *testing.T) {
@@ -421,7 +410,7 @@ func TestEveryStartReplicaSenderCarriesSource(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.waitJob(id, store.JobSucceeded)
-		wantSource(t, "Lepas database", r, len(startSources(t, r)), false)
+		wantSource(t, "Lepas database", r, len(startSources(t, r)), true)
 		if len(startSources(t, r)) < 2 {
 			t.Fatalf("startReplica sent %d times, want the filter's and the drop's", len(startSources(t, r)))
 		}
@@ -459,7 +448,7 @@ func TestEveryStartReplicaSenderCarriesSource(t *testing.T) {
 		if _, err := e.r.StartReplica(ctx, r.id); err != nil {
 			t.Fatal(err)
 		}
-		wantSource(t, "the button", r, 1, false)
+		wantSource(t, "the button", r, 1, true)
 	})
 }
 
@@ -512,7 +501,7 @@ func TestJobLogsP140WhenHoldReleased(t *testing.T) {
 		r := e.resyncReplica(topo, []proto.DatabaseInfo{{Name: "a", Bytes: 100}}, "a")
 		released := false
 		r.on("mysql.startReplica", func(json.RawMessage) (any, error) {
-			rs := proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", HoldReleased: !released}
+			rs := proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true, HoldReleased: !released}
 			released = true
 			return rs, nil
 		})

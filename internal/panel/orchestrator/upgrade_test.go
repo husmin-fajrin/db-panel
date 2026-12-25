@@ -11,9 +11,8 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 )
 
-// Jobs stored before the certificate step was added keep the step list
-// they were created with: they resume, retry, approve and cancel as
-// before.
+// Jobs stored by an earlier panel with another step list are not run; they
+// can still be canceled.
 
 var (
 	oldCreateReplicaSteps = []string{"Periksa master", "Periksa server tujuan", "Pasang MySQL", "Siapkan replika",
@@ -52,14 +51,16 @@ func (e *env) storeOldJob(id, kind string, serverID, topoID int64, steps []strin
 	}
 }
 
-func TestOldCreateReplicaJobResumesAndRetries(t *testing.T) {
+// A Buat replika stored without the account step is never run: Ulangi fails
+// it again, with nothing sent.
+func TestOldCreateReplicaJobResumesAndIsNotRun(t *testing.T) {
 	e := newEnv(t)
 	m, topo := e.readyMaster("db-master")
 	r := e.replicaAgent("replica1", "dump")
 	if _, err := e.st.AddReplica(topo.ID, r.id, []string{"a"}); err != nil {
 		t.Fatal(err)
 	}
-	st := jobState{MasterServerID: m.id, Databases: []string{"a"}, Method: "dump", MasterTLS: true}
+	st := jobState{MasterServerID: m.id, Databases: []string{"a"}, Method: "dump"}
 	// Cut off by the upgrade at the old "Sambungkan replikasi" (index 5).
 	e.storeOldJob("old-create", KindCreateReplica, r.id, topo.ID, oldCreateReplicaSteps, st, 5, store.JobRunning)
 
@@ -70,15 +71,11 @@ func TestOldCreateReplicaJobResumesAndRetries(t *testing.T) {
 	if err := e.r.Retry("old-create", JobAck{Confirmed: true}); err != nil {
 		t.Fatalf("Retry: %v", err)
 	}
-	_, steps := e.waitJob("old-create", store.JobSucceeded)
-	if len(steps) != 7 || steps[5].Status != store.StepDone || steps[6].Status != store.StepDone {
-		t.Fatalf("steps = %+v", steps)
-	}
-	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.configureReplication", "mysql.startReplica",
-		"mysql.startReplica", "mysql.waitSynced"})
-	if rep := e.replica(r.id); rep.State != store.ReplicaReady {
-		t.Fatalf("replica = %+v", rep)
-	}
+	e.waitFor("unrunnable", func() bool {
+		j, _, err := e.st.GetJob("old-create")
+		return err == nil && j.Status == store.JobFailed && strings.Contains(j.Error, "pekerjaan punya 7 tahap, diharapkan 9")
+	})
+	wantCmds(t, "replica", r.cmds(0), nil)
 }
 
 func TestOldCreateReplicaJobCancelAfterConnect(t *testing.T) {

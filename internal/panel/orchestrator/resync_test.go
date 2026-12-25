@@ -67,8 +67,8 @@ func (e *env) resyncReplica(topo store.Topology, onTarget []proto.DatabaseInfo, 
 }
 
 func resyncSteps() []string {
-	return []string{"Periksa master", "Periksa server tujuan", "Siapkan replika", "Salin data", "Pasang sertifikat MySQL",
-		"Sambungkan replikasi", "Verifikasi"}
+	return []string{"Periksa master", "Periksa server tujuan", stepAccountName, "Siapkan replika", "Salin data",
+		"Pasang sertifikat MySQL", "Sambungkan replikasi", "Verifikasi"}
 }
 
 func TestResyncHappyPathOneConfirmation(t *testing.T) {
@@ -110,7 +110,7 @@ func TestResyncHappyPathOneConfirmation(t *testing.T) {
 	if !slices.Equal(names, resyncSteps()) {
 		t.Fatalf("steps = %v", names)
 	}
-	want := slices.Repeat([]string{store.StepDone}, 7)
+	want := slices.Repeat([]string{store.StepDone}, 8)
 	if got := stepStatuses(steps); !slices.Equal(got, want) {
 		t.Fatalf("step statuses = %v (no step may wait)", got)
 	}
@@ -134,10 +134,12 @@ func TestResyncHappyPathOneConfirmation(t *testing.T) {
 	if conf.ServerID != 0 || conf.Role != "replica" {
 		t.Fatalf("configure params = %+v", conf)
 	}
-	wantCmds(t, "replica", r.cmds(0), []string{"probe", "mysql.preflight", "mysql.configure", "mysql.setReadOnly",
-		"mysql.status", "mysql.createReplUser", "mysql.status", "mysql.resetReplica", "mysql.dropDatabases", "mysql.dumpFrom",
-		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.configureReplication", "mysql.startReplica",
-		"mysql.startReplica", "mysql.waitSynced"})
+	wantCmds(t, "replica", r.cmds(0), []string{"probe", "mysql.preflight", "mysql.testSourceLogin",
+		"mysql.testSourceLogin", "mysql.configure", "mysql.setReadOnly",
+		"mysql.status", "mysql.createReplUser", "mysql.status", "mysql.resetReplica", "mysql.tlsTrust", "mysql.dropDatabases",
+		"mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica",
+		"mysql.waitSynced"})
 	var dr proto.DropDatabasesParams
 	r.params("mysql.dropDatabases", &dr)
 	if !slices.Equal(dr.Databases, []string{"a", "x"}) {
@@ -147,9 +149,12 @@ func TestResyncHappyPathOneConfirmation(t *testing.T) {
 	// before the target is configured and before the dump's own account.
 	// The fresh read of the master's databases comes right before the
 	// replica's preflight (enforceWipeOnly).
-	wantCmds(t, "master", m.cmds(0), []string{"mysql.status", "mysql.inventory", "mysql.sweepDumpUsers", "mysql.createDumpUser",
-		"mysql.dropUser", "mysql.status", "mysql.recordReplicas"})
-	wantCmds(t, "replica before the sweep", sweptAfter, []string{"probe", "mysql.preflight"})
+	wantCmds(t, "master", m.cmds(0), []string{"mysql.status", "mysql.inventory", "mysql.status", "mysql.ensureReplicaAccount",
+		"mysql.status", "mysql.sweepDumpUsers", "mysql.createDumpUser", "mysql.dropUser", "mysql.ensureReplicaAccount",
+		"mysql.status", "mysql.status", "mysql.recordReplicas"})
+	// (The account's login test comes between them.)
+	wantCmds(t, "replica before the sweep", sweptAfter, []string{"probe", "mysql.preflight", "mysql.testSourceLogin",
+		"mysql.testSourceLogin"})
 	var sw proto.SweepDumpUsersParams
 	m.params("mysql.sweepDumpUsers", &sw)
 	if sw.OlderThanSec != 86400 {
@@ -216,14 +221,16 @@ func TestResyncUsesCloneForAllDatabases(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, steps := e.waitJob(id, store.JobSucceeded)
-	if got := stepStatuses(steps); !slices.Equal(got, slices.Repeat([]string{store.StepDone}, 7)) {
+	if got := stepStatuses(steps); !slices.Equal(got, slices.Repeat([]string{store.StepDone}, 8)) {
 		t.Fatalf("step statuses = %v", got)
 	}
 	if r.count("mysql.cloneFrom") != 1 || r.count("mysql.dumpFrom") != 0 || r.count("mysql.dropDatabases") != 0 {
 		t.Fatalf("replica commands = %v", r.cmds(0))
 	}
 	// A CLONE resync sweeps leftover dump accounts too.
-	wantCmds(t, "master", m.cmds(0), []string{"mysql.status", "mysql.inventory", "mysql.sweepDumpUsers", "mysql.status", "mysql.recordReplicas"})
+	wantCmds(t, "master", m.cmds(0), []string{"mysql.status", "mysql.inventory", "mysql.status", "mysql.ensureReplicaAccount",
+		"mysql.status", "mysql.sweepDumpUsers", "mysql.createDumpUser", "mysql.dropUser", "mysql.ensureReplicaAccount",
+		"mysql.status", "mysql.status", "mysql.recordReplicas"})
 	var pre proto.PreflightParams
 	r.params("mysql.preflight", &pre)
 	if !pre.Resync || len(pre.Databases) != 0 || pre.ReclaimBytes != 300 {

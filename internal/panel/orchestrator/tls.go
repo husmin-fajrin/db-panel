@@ -44,7 +44,6 @@ const (
 	stepInstallCert = "Pasang sertifikat MySQL"
 
 	msgReplicaUnreachable = "replika tidak terjangkau; ulangi nanti"
-	msgUnverified         = "Sambungan replikasi belum diverifikasi: master belum punya sertifikat panel"
 )
 
 func mysqlTLSStepNames() []string {
@@ -205,23 +204,6 @@ func (jr *jobRun) tlsCall(ctx context.Context, serverID int64, cmd string, param
 func isOldAgent(err error) bool {
 	var oe oldAgentError
 	return errors.As(err, &oe)
-}
-
-// installCertOrSkip is installCert for a step that may go on without a
-// certificate (a replica's own certificate when its master has none): an
-// agent too old for it skips the step with a warning in the job log; the
-// topology then has no certificate on that server, which the panel already
-// handles ("Sambungan replikasi belum diverifikasi", "Wajibkan pemeriksaan
-// sertifikat TLS").
-func (jr *jobRun) installCertOrSkip(serverID int64, install func(ctx context.Context, approved bool) (outcome, error)) func(ctx context.Context, approved bool) (outcome, error) {
-	return func(ctx context.Context, approved bool) (outcome, error) {
-		out, err := install(ctx, approved)
-		if err != nil && isOldAgent(err) {
-			jr.logf("warn", "%s Sertifikat MySQL dilewati; replikasi ke server ini belum diverifikasi.", err.Error())
-			return skipped("agent versi lama; pasang ulang agent lalu jalankan Pasang sertifikat MySQL"), nil
-		}
-		return out, err
-	}
 }
 
 func (jr *jobRun) tlsRequest(ctx context.Context, serverID int64) (outcome, error) {
@@ -490,11 +472,8 @@ func (jr *jobRun) trustCA(ctx context.Context, serverID int64) (string, error) {
 }
 
 // verifySnapshot makes p, a copy from the master to the job's target,
-// verify the master's certificate when the job does (TLSVerify).
+// verify the master's certificate.
 func (jr *jobRun) verifySnapshot(ctx context.Context, p *proto.SnapshotParams) error {
-	if !jr.st.TLSVerify {
-		return nil
-	}
 	path, err := jr.trustCA(ctx, jr.target())
 	if err != nil {
 		return err

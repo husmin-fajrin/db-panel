@@ -280,7 +280,43 @@ func (jr *jobRun) removeDatabasesSteps() []step {
 	}
 }
 
+// requireMasterCert is P571 when the master has no certificate from the
+// panel; after the job dropped databases it is P572 instead.
+func (jr *jobRun) requireMasterCert(ctx context.Context) error {
+	ok, err := jr.r.masterHasCert(jr.master())
+	if err != nil || ok {
+		return err
+	}
+	if jr.st.AddDropped {
+		return jr.changedAccountError(ctx, errors.New(textNoCertCause))
+	}
+	master := jr.serverName(jr.master())
+	return stepError(fmt.Sprintf(textAddNoMasterCert, master, jr.serverName(jr.target()), master))
+}
+
+// dumpSource finds the address the master sees the replica from, for the
+// dump's temporary account.
+func (jr *jobRun) dumpSource(ctx context.Context, topo store.Topology) (string, error) {
+	view, err := jr.r.findSourceView(ctx, jr.call, topo, jr.target())
+	return view.IP, err
+}
+
 func (jr *jobRun) addCatchUp(ctx context.Context, approved bool) (outcome, error) {
+	// Refused before this job changes anything on the replica; the copy
+	// step checks both again.
+	if err := jr.requireMasterCert(ctx); err != nil {
+		return outcome{}, err
+	}
+	topo, err := jr.r.d.Store.GetTopology(jr.job.TopologyID)
+	if err != nil {
+		return outcome{}, err
+	}
+	if _, err := jr.dumpSource(ctx, topo); err != nil {
+		if jr.st.AddDropped {
+			return outcome{}, jr.changedAccountError(ctx, err)
+		}
+		return outcome{}, accountStepError(err)
+	}
 	// Added databases that already exist on the replica are dropped
 	// before the dump, and only once the user approved exactly that list
 	// (spec 5.6, R-058).
@@ -329,6 +365,16 @@ func (jr *jobRun) addDump(ctx context.Context, approved bool) (outcome, error) {
 		return outcome{}, err
 	}
 	reattach := jr.earlierAgentJob(ctx, jr.target(), "mysql.dumpFrom")
+	if err := jr.requireMasterCert(ctx); err != nil {
+		return outcome{}, err
+	}
+	// Replication is stopped by now: a failure here says so (P572).
+	host := ""
+	if !reattach {
+		if host, err = jr.dumpSource(ctx, topo); err != nil {
+			return outcome{}, jr.changedAccountError(ctx, err)
+		}
+	}
 	// A run that did not read the replica itself (a Retry or Approve from
 	// here, a restart) reads it again, whatever the first run found: a
 	// database of that name may exist by now (FR-5).
@@ -337,27 +383,19 @@ func (jr *jobRun) addDump(ctx context.Context, approved bool) (outcome, error) {
 			return out, err
 		}
 	}
-	var ms proto.MySQLStatus
-	if err := jr.call(ctx, jr.master(), "mysql.status", nil, &ms); err != nil {
-		return outcome{}, err
-	}
 	// DropExisting (refused by the agent) would put the dump in ON mode,
 	// which resets the replica's GTID history; what of the new databases
 	// existed was dropped above with mysql.dropDatabases. The account is a
 	// temporary one (copySnapshot).
 	p := proto.SnapshotParams{Host: topo.SourceHost, Port: topo.SourcePort, Databases: jr.st.Change,
-		EstimateBytes: jr.st.DataBytes, SSL: ms.TLSAvailable}
-	// The dump verifies the master's certificate when it has the panel's.
-	if jr.st.TLSVerify, err = jr.r.masterHasCert(jr.master()); err != nil {
-		return outcome{}, err
-	}
+		EstimateBytes: jr.st.DataBytes, SSL: true}
 	if err := jr.verifySnapshot(ctx, &p); err != nil {
 		return outcome{}, err
 	}
 	jr.logf("info", "Menyalin database %s dengan dump; master dikunci sesaat (FLUSH TABLES WITH READ LOCK) saat dump dimulai.",
 		strings.Join(jr.st.Change, ", "))
 	var res proto.SnapshotResult
-	if err := jr.copySnapshot(ctx, "mysql.dumpFrom", p, reattach, &res); err != nil {
+	if err := jr.copySnapshot(ctx, "mysql.dumpFrom", p, host, reattach, &res); err != nil {
 		return outcome{}, err
 	}
 	if res.GTIDExecuted == "" {
@@ -587,6 +625,10 @@ func (jr *jobRun) dropAddExisting(ctx context.Context, approved bool) (out outco
 	// mysql.dropDatabases drops without binary logging (sql_log_bin=0),
 	// so the replica's GTID history is not touched, and refuses while
 	// replication runs.
+	// Recorded before the drop is sent: a lost answer may still have
+	// dropped them.
+	jr.st.AddDropped = true
+	jr.save()
 	var dr proto.DropDatabasesResult
 	if err := jr.call(ctx, jr.target(), "mysql.dropDatabases", proto.DropDatabasesParams{Databases: jr.st.AddDrop}, &dr); err != nil {
 		return outcome{}, false, err

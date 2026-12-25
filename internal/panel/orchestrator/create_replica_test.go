@@ -23,16 +23,18 @@ import (
 // replicaCmds is what a target with MySQL receives for a full run.
 // A CLONE is followed by setReadOnly (the agent lifted the lock for it).
 func replicaCmds(snapshot string) []string {
-	cmds := []string{"probe", "mysql.preflight", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", snapshot}
+	cmds := []string{"probe", "mysql.preflight", "mysql.testSourceLogin", "mysql.testSourceLogin", "mysql.configure",
+		"mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.tlsTrust", snapshot}
 	if snapshot == "mysql.cloneFrom" {
 		cmds = append(cmds, "mysql.setReadOnly")
 	}
-	return append(cmds, "mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.configureReplication", "mysql.startReplica", "mysql.startReplica", "mysql.waitSynced")
+	return append(cmds, "mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced")
 }
 
 func allDone(install string) []string {
-	return []string{store.StepDone, store.StepDone, install, store.StepDone, store.StepDone, store.StepDone, store.StepDone,
-		store.StepDone}
+	return []string{store.StepDone, store.StepDone, store.StepDone, install, store.StepDone, store.StepDone, store.StepDone,
+		store.StepDone, store.StepDone}
 }
 
 func TestCreateReplicaHappyPathClone(t *testing.T) {
@@ -51,8 +53,8 @@ func TestCreateReplicaHappyPathClone(t *testing.T) {
 	}
 
 	j, steps := e.waitJob(id, store.JobWaiting)
-	if j.CurrentStep != 4 || steps[4].Message != "CLONE akan menghapus SEMUA database di replica1. Lanjutkan?" {
-		t.Fatalf("job %+v, snapshot step %+v", j, steps[4])
+	if j.CurrentStep != 5 || steps[5].Message != "CLONE akan menghapus SEMUA database di replica1. Lanjutkan?" {
+		t.Fatalf("job %+v, snapshot step %+v", j, steps[5])
 	}
 	time.Sleep(50 * time.Millisecond)
 	if n := r.count("mysql.cloneFrom"); n != 0 {
@@ -68,10 +70,14 @@ func TestCreateReplicaHappyPathClone(t *testing.T) {
 	// The approval of the CLONE starts a new run: the preflight runs again
 	// before CLONE replaces the target's data (spec 5.6).
 	want := replicaCmds("mysql.cloneFrom")
-	clone := slices.Index(want, "mysql.cloneFrom")
+	clone := slices.Index(want, "mysql.tlsTrust")
 	wantCmds(t, "replica", r.cmds(0), slices.Insert(want, clone, "mysql.preflight"))
 	// Siapkan replika sweeps leftover dump accounts also before a CLONE.
-	wantCmds(t, "master", m.cmds(0), []string{"mysql.status", "mysql.sweepDumpUsers", "mysql.status", "mysql.recordReplicas"})
+	// The account step makes the replica's account, the copy has its own
+	// temporary one, and "Sambungkan replikasi" proves the replica's again.
+	wantCmds(t, "master", m.cmds(0), []string{"mysql.status", "mysql.status", "mysql.ensureReplicaAccount", "mysql.status",
+		"mysql.sweepDumpUsers", "mysql.createDumpUser", "mysql.dropUser", "mysql.ensureReplicaAccount", "mysql.status",
+		"mysql.status", "mysql.recordReplicas"})
 
 	var pre proto.PreflightParams
 	r.params("mysql.preflight", &pre)
@@ -96,16 +102,16 @@ func TestCreateReplicaHappyPathClone(t *testing.T) {
 	}
 	var snap proto.SnapshotParams
 	r.params("mysql.cloneFrom", &snap)
-	// CLONE reads with the replication account (BACKUP_ADMIN), over TLS as
-	// the master offers it.
-	if snap.Host != "10.0.0.1" || snap.Port != 3306 || snap.User != "dbpanel_repl" || snap.Password != replPW ||
-		len(snap.Databases) != 0 || snap.EstimateBytes != 300 || !snap.SSL {
+	// CLONE reads with a temporary account of its own; replication logs in
+	// with the replica's account. Both verify the master.
+	if snap.Host != "10.0.0.1" || snap.Port != 3306 || !strings.HasPrefix(snap.User, cloneUserPrefix) ||
+		snap.Password == replPW || len(snap.Databases) != 0 || snap.EstimateBytes != 300 || !snap.SSL || !snap.VerifyIdentity {
 		t.Fatalf("cloneFrom params = %+v", snap)
 	}
 	var src proto.ReplicationSourceParams
 	r.params("mysql.configureReplication", &src)
-	if src.Host != "10.0.0.1" || src.Port != 3306 || src.User != "dbpanel_repl" || src.Password != replPW || !src.SSL ||
-		len(src.Databases) != 0 {
+	if src.Host != "10.0.0.1" || src.Port != 3306 || !strings.HasPrefix(src.User, fmt.Sprintf("dbpanel_r%d_", r.id)) ||
+		src.Password == replPW || !src.SSL || !src.VerifyServerCert || len(src.Databases) != 0 {
 		t.Fatalf("configureReplication params = %+v", src)
 	}
 	var ws proto.WaitSyncedParams
@@ -202,9 +208,9 @@ func TestCreateReplicaSubsetUsesDumpWithFilter(t *testing.T) {
 	// confirmed preflight.
 	wantCmds(t, "replica", r.cmds(0), []string{"probe", "mysql.preflight", "mysql.inventory",
 		"probe", "mysql.preflight", "mysql.inventory", "mysql.preflight",
-		"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.createReplUser", "mysql.status", "mysql.dropDatabases", "mysql.dumpFrom",
-		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.configureReplication", "mysql.startReplica",
-		"mysql.startReplica", "mysql.waitSynced"})
+		"mysql.testSourceLogin", "mysql.testSourceLogin", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.createReplUser", "mysql.status", "mysql.tlsTrust", "mysql.dropDatabases", "mysql.dumpFrom",
+		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 	var drop proto.DropDatabasesParams
 	r.params("mysql.dropDatabases", &drop)
 	if !slices.Equal(drop.Databases, []string{"a", "b"}) {
@@ -325,10 +331,10 @@ func TestCreateReplicaInstallsMySQLWhenMissing(t *testing.T) {
 	if got := stepStatuses(steps); !slices.Equal(got, allDone(store.StepDone)) {
 		t.Fatalf("steps = %v", got)
 	}
-	wantCmds(t, "replica", r.cmds(0), []string{"probe", "probe", "mysql.install", "mysql.inventory", "mysql.preflight",
-		"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.cloneFrom", "mysql.setReadOnly",
-		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.configureReplication", "mysql.startReplica",
-		"mysql.startReplica", "mysql.waitSynced"})
+	wantCmds(t, "replica", r.cmds(0), []string{"probe", "mysql.testSourceLogin", "mysql.testSourceLogin", "probe", "mysql.install", "mysql.inventory", "mysql.preflight",
+		"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.tlsTrust", "mysql.cloneFrom", "mysql.setReadOnly",
+		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 	var ins proto.InstallParams
 	r.params("mysql.install", &ins)
 	if ins.Series != "8.4" || ins.ExactVersion != "8.4.3" {
@@ -364,7 +370,7 @@ func TestFailsWhenAgentDropsDuringSnapshot(t *testing.T) {
 	e.waitFor("dumpFrom job", func() bool { return r.startedJobs() == 1 })
 	r.detach()
 	j, steps := e.waitJob(id, store.JobFailed)
-	if j.CurrentStep != 4 || steps[4].Status != store.StepFailed || !strings.Contains(j.Error, "agent replica1 terputus saat Salin data") {
+	if j.CurrentStep != 5 || steps[5].Status != store.StepFailed || !strings.Contains(j.Error, "agent replica1 terputus saat Salin data") {
 		t.Fatalf("job %+v steps %+v", j, steps)
 	}
 	if rep, _ := e.st.GetReplicaByServer(r.id); rep.State != store.ReplicaFailed || rep.LastError == "" {
@@ -392,8 +398,9 @@ func TestFailsWhenAgentDropsDuringSnapshot(t *testing.T) {
 	}
 	// The copy is not made yet: the retry runs the preflight again before
 	// the dump (FR-15).
-	wantCmds(t, "replica after retry", r.cmds(mark), []string{"mysql.preflight", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall",
-		"mysql.status", "mysql.configureReplication", "mysql.startReplica", "mysql.startReplica", "mysql.waitSynced"})
+	wantCmds(t, "replica after retry", r.cmds(mark), []string{"mysql.preflight", "mysql.testSourceLogin", "mysql.testSourceLogin", "mysql.tlsTrust", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall",
+		"mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 	// The same dump, each attempt with its own temporary account; the
 	// failed attempt's account was dropped when it failed.
 	dumps := r.allParams("mysql.dumpFrom")
@@ -518,7 +525,7 @@ func TestCancelSendsJobCancel(t *testing.T) {
 	agentJob := r.lastJob()
 	e.waitFor("progress published", func() bool {
 		_, steps, _ := e.st.GetJob(id)
-		return strings.Contains(steps[4].Message, "menyalin")
+		return strings.Contains(steps[5].Message, "menyalin")
 	})
 
 	if err := e.r.Cancel(id); err != nil {
@@ -651,9 +658,9 @@ func TestConnectWaitsWhenReplicaAdminReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, steps := e.waitJob(id, store.JobWaiting)
-	if j.CurrentStep != 5 || !strings.Contains(steps[5].Message, "membawa akun-akun MySQL dari master db-master") ||
+	if j.CurrentStep != 6 || !strings.Contains(steps[6].Message, "membawa akun-akun MySQL dari master db-master") ||
 		!strings.Contains(j.ParamsJSON, `"wait_reason":"reconnect"`) {
-		t.Fatalf("job %+v step %+v", j, steps[5])
+		t.Fatalf("job %+v step %+v", j, steps[6])
 	}
 	if n := r.count("mysql.configureReplication"); n != 0 {
 		t.Fatal("replication configured without a working admin account")
@@ -696,7 +703,7 @@ func TestRetryFromVerifyRestartsReplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ := e.waitJob(id, store.JobFailed)
-	if j.CurrentStep != 7 || !strings.Contains(j.Error, "1146") {
+	if j.CurrentStep != 8 || !strings.Contains(j.Error, "1146") {
 		t.Fatalf("job = %+v", j)
 	}
 	if n := r.count("mysql.stopReplica"); n != 1 {
@@ -707,7 +714,7 @@ func TestRetryFromVerifyRestartsReplication(t *testing.T) {
 	var started atomic.Bool
 	r.on("mysql.startReplica", func(json.RawMessage) (any, error) {
 		started.Store(true)
-		return proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes"}, nil
+		return proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true}, nil
 	})
 	r.on("mysql.waitSynced", func(json.RawMessage) (any, error) {
 		if !started.Load() {
@@ -720,7 +727,7 @@ func TestRetryFromVerifyRestartsReplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.waitJob(id, store.JobSucceeded)
-	wantCmds(t, "replica after retry", r.cmds(mark), []string{"mysql.startReplica", "mysql.waitSynced"})
+	wantCmds(t, "replica after retry", r.cmds(mark), []string{"mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 	wantCmds(t, "master after retry", m.cmds(mmark), []string{"mysql.status", "mysql.recordReplicas"})
 	if rep, _ := e.st.GetReplicaByServer(r.id); rep.State != store.ReplicaReady {
 		t.Fatalf("replica = %+v", rep)
@@ -823,14 +830,15 @@ func TestNewAttemptResetsStaleReplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if j, _ := e.waitJob(first, store.JobFailed); j.CurrentStep != 6 {
-		t.Fatalf("first attempt failed at step %d, want 6", j.CurrentStep)
+	if j, _ := e.waitJob(first, store.JobFailed); j.CurrentStep != 7 {
+		t.Fatalf("first attempt failed at step %d, want 7", j.CurrentStep)
 	}
 	if n := r.count("mysql.resetReplica"); n != 0 {
 		t.Fatalf("a target without a source got %d resetReplica", n)
 	}
 
 	r.reply("mysql.configureReplication", proto.ReplicaStatus{})
+	r.reply("mysql.startReplica", proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true})
 	mark := r.mark()
 	second, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{
 		MasterServerID: m.id, TargetServerID: r.id, Databases: []string{"b"}})
@@ -838,10 +846,9 @@ func TestNewAttemptResetsStaleReplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.waitJob(second, store.JobSucceeded)
-	wantCmds(t, "replica, second attempt", r.cmds(mark), []string{"probe", "mysql.preflight",
-		"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.createReplUser", "mysql.status", "mysql.resetReplica", "mysql.dumpFrom",
-		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.configureReplication", "mysql.startReplica",
-		"mysql.startReplica", "mysql.waitSynced"})
+	wantCmds(t, "replica, second attempt", r.cmds(mark), []string{"probe", "mysql.preflight", "mysql.testSourceLogin", "mysql.testSourceLogin", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.createReplUser", "mysql.status", "mysql.resetReplica", "mysql.tlsTrust", "mysql.dumpFrom",
+		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 	var snap proto.SnapshotParams
 	r.params("mysql.dumpFrom", &snap)
 	if snap.DropExisting || !slices.Equal(snap.Databases, []string{"b"}) {

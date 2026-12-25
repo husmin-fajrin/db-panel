@@ -2103,9 +2103,7 @@ type jobState struct {
 	AddExistingHash string   `json:"add_existing_hash,omitempty"`
 	AddDrop         []string `json:"add_drop,omitempty"`
 
-	// create_replica, learned: the master offers TLS (replication and the
-	// copy are encrypted) and its lower_case_table_names.
-	MasterTLS  bool `json:"master_tls,omitempty"`
+	// create_replica, learned: the master's lower_case_table_names.
 	MasterLCTN *int `json:"master_lctn,omitempty"`
 	// AdminReplaced: the copy is done but brought the master's accounts;
 	// the snapshot step waits for the user to reconnect the target's MySQL
@@ -2131,10 +2129,11 @@ type jobState struct {
 	// job that fails or is canceled while it is still "membuat" marks it
 	// for dropping.
 	AccountID int64 `json:"account_id,omitempty"`
-
-	// TLSVerify: the master has the panel's certificate (server_tls), so
-	// the copy and replication verify it (create_replica, resync_replica).
-	TLSVerify bool `json:"tls_verify,omitempty"`
+	// AccountIP: the address that account is for, which the copy accounts
+	// use too.
+	AccountIP string `json:"account_ip,omitempty"`
+	// add_databases: AddDropped once the drop of AddDrop was sent.
+	AddDropped bool `json:"add_dropped,omitempty"`
 	// The certificate being made: the agent's CSR, then the certificate
 	// the panel signed for it (public data; the key stays on the server).
 	TLSCSR  string `json:"tls_csr,omitempty"`
@@ -2379,30 +2378,12 @@ func (r *Runner) newRun(lj *liveJob, j store.Job, rows []store.JobStep) (*jobRun
 	default:
 		return nil, fmt.Errorf("jenis pekerjaan tidak dikenal: %q", j.Kind)
 	}
-	// Siapkan master never runs without its certificate step: a job stored
-	// without it fails below.
-	if j.Kind != KindPrepareMaster {
-		jr.steps = matchStoredSteps(jr.steps, rows)
-	}
+	// A job stored with another step list is never run: no step, such as
+	// the replica account's, is left out.
 	if len(jr.steps) != len(rows) {
 		return nil, fmt.Errorf("pekerjaan punya %d tahap, diharapkan %d", len(rows), len(jr.steps))
 	}
 	return jr, nil
-}
-
-// matchStoredSteps fits steps to a job stored before the certificate step
-// ("Pasang sertifikat MySQL") was added to Buat replika
-// and Resync ulang: when the stored steps lack it, the job keeps the step
-// list it was created with. Otherwise steps is returned as it is.
-func matchStoredSteps(steps []step, rows []store.JobStep) []step {
-	if len(steps) != len(rows)+1 || slices.ContainsFunc(rows, func(s store.JobStep) bool { return s.Name == stepInstallCert }) {
-		return steps
-	}
-	i := slices.IndexFunc(steps, func(s step) bool { return s.title == stepInstallCert })
-	if i < 0 {
-		return steps
-	}
-	return slices.Delete(slices.Clone(steps), i, i+1)
 }
 
 // run executes the steps from from on. approved applies to the first one.

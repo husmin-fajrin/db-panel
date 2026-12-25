@@ -33,7 +33,7 @@ func TestAgentDataCapped(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, steps := e.waitJob(id, store.JobFailed)
-	if j.CurrentStep != 4 || !strings.Contains(j.Error, "hasil pekerjaan agent terlalu besar") {
+	if j.CurrentStep != 5 || !strings.Contains(j.Error, "hasil pekerjaan agent terlalu besar") {
 		t.Fatalf("job = %+v", j)
 	}
 	lines, err := e.st.JobLog(id, 0, 0)

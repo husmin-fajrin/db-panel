@@ -18,7 +18,7 @@ import (
 
 func TestStopStartSetsPaused(t *testing.T) {
 	e := newEnv(t)
-	m, topo := e.readyMaster("db-master")
+	m, topo := e.masterWithoutCert("db-master")
 	r := e.followingReplica(topo, "a")
 	ctx := context.Background()
 

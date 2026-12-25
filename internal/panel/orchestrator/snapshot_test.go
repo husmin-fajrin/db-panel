@@ -51,13 +51,13 @@ func TestCloneAdminReplacedWaitsInSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, steps := e.waitJob(id, store.JobWaiting)
-	if j.CurrentStep != 4 || !strings.Contains(j.ParamsJSON, `"wait_reason":"reconnect"`) {
+	if j.CurrentStep != 5 || !strings.Contains(j.ParamsJSON, `"wait_reason":"reconnect"`) {
 		t.Fatalf("job = %+v", j)
 	}
 	for _, want := range []string{"akun-akun MySQL dari master db-master", "Buka halaman server replica1 dan klik Hubungkan MySQL",
 		"akun admin MySQL milik master db-master", "Data tidak disalin ulang"} {
-		if !strings.Contains(steps[4].Message, want) {
-			t.Errorf("waiting message lacks %q:\n%s", want, steps[4].Message)
+		if !strings.Contains(steps[5].Message, want) {
+			t.Errorf("waiting message lacks %q:\n%s", want, steps[5].Message)
 		}
 	}
 
@@ -66,7 +66,7 @@ func TestCloneAdminReplacedWaitsInSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.waitFor("re-check", func() bool { return r.count("mysql.status") >= 2 })
-	if j, _ := e.waitJob(id, store.JobWaiting); j.CurrentStep != 4 {
+	if j, _ := e.waitJob(id, store.JobWaiting); j.CurrentStep != 5 {
 		t.Fatalf("job = %+v", j)
 	}
 
@@ -81,8 +81,8 @@ func TestCloneAdminReplacedWaitsInSnapshot(t *testing.T) {
 	}
 	// Verify the copy, read-only again, the inventory, then step 5 on.
 	wantCmds(t, "replica after reconnect", r.cmds(mark), []string{"mysql.status", "mysql.setReadOnly", "mysql.inventory",
-		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.configureReplication", "mysql.startReplica",
-		"mysql.startReplica", "mysql.waitSynced"})
+		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 	if rep, _ := e.st.GetReplicaByServer(r.id); rep.State != store.ReplicaReady {
 		t.Fatalf("replica = %+v", rep)
 	}
@@ -107,7 +107,7 @@ func TestCloneAdminReplacedIncompleteFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ := e.waitJob(id, store.JobFailed)
-	if j.CurrentStep != 4 || !strings.Contains(j.Error, "CLONE tidak selesai") {
+	if j.CurrentStep != 5 || !strings.Contains(j.Error, "CLONE tidak selesai") {
 		t.Fatalf("job = %+v", j)
 	}
 	if r.count("mysql.configureReplication") != 0 {
@@ -146,7 +146,7 @@ func TestSnapshotRetryWaitsForEarlierDump(t *testing.T) {
 	}
 	e.waitFor("dump started", func() bool { return r.startedJobs() == 1 })
 	r.detach() // the agent's link drops; its dump goes on
-	if j, _ := e.waitJob(id, store.JobFailed); j.CurrentStep != 4 {
+	if j, _ := e.waitJob(id, store.JobFailed); j.CurrentStep != 5 {
 		t.Fatalf("job = %+v", j)
 	}
 	r.attach()
@@ -231,6 +231,9 @@ func TestDumpAccountHostIsAnIP(t *testing.T) {
 		}
 		return []net.IP{net.ParseIP("fd00::7"), net.ParseIP("10.9.8.7")}, nil
 	}
+	// The dump account is for the address the master proved, as is the
+	// replica's own.
+	scriptSourceLogin(r, "10.9.8.7", "10.9.8.7", 0)
 	id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{
 		MasterServerID: m.id, TargetServerID: r.id, Databases: []string{"a"}})
 	if err != nil {
@@ -263,7 +266,7 @@ func TestFailedCreateDumpUserDropsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if j, _ := e.waitJob(id, store.JobFailed); j.CurrentStep != 4 || !strings.Contains(j.Error, "akun dump sementara") {
+	if j, _ := e.waitJob(id, store.JobFailed); j.CurrentStep != 5 || !strings.Contains(j.Error, "akun dump sementara") {
 		t.Fatalf("job = %+v", j)
 	}
 	wantDumpAccountDropped(e, m, r, id)
@@ -407,7 +410,7 @@ func TestOfflineMasterLogWording(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ := e.waitJob(id, store.JobFailed)
-	if j.CurrentStep != 4 || m.count("mysql.createDumpUser") != 0 {
+	if j.CurrentStep != 5 || m.count("mysql.createDumpUser") != 0 {
 		t.Fatalf("job = %+v, createDumpUser %d", j, m.count("mysql.createDumpUser"))
 	}
 	log := e.jobLog(id)

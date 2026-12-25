@@ -648,12 +648,50 @@ func (e *env) connectedMaster(name string) *fakeAgent {
 	fa.reply("mysql.createDumpUser", nil)
 	fa.reply("mysql.dropUser", nil)
 	fa.reply("mysql.sweepDumpUsers", proto.SweepDumpUsersResult{})
+	scriptAccounts(fa)
 	return fa
 }
 
-// readyMaster is a prepared master: inventory MasterReady and a topology
-// with a sealed replication password whose login was made.
+// giveCert records the panel's MySQL certificate on serverID.
+func (e *env) giveCert(serverID int64) {
+	e.t.Helper()
+	if err := e.st.SetServerTLS(store.ServerTLS{ServerID: serverID, CertSerial: "01", NotAfter: time.Now().AddDate(2, 0, 0),
+		InstalledAt: time.Now()}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// scriptSourceLogin scripts fa's login test: the master sees seen, the
+// connection leaves from local, and a test account gets errno (0: it logs
+// in).
+func scriptSourceLogin(fa *fakeAgent, seen, local string, errno int) {
+	fa.on("mysql.testSourceLogin", func(raw json.RawMessage) (any, error) {
+		var p proto.TestSourceLoginParams
+		json.Unmarshal(raw, &p)
+		res := proto.TestSourceLoginResult{SeenHost: seen, LocalAddr: local, ServerUUID: masterUUID}
+		switch {
+		case p.TestUser == "":
+		case errno == 0:
+			res.TestOK = true
+		default:
+			res.TestErrno, res.TestError = errno, "Access denied"
+		}
+		return res, nil
+	})
+}
+
+// readyMaster is a prepared master: inventory MasterReady, the panel's
+// MySQL certificate and a topology with a sealed replication password whose
+// login was made.
 func (e *env) readyMaster(name string) (*fakeAgent, store.Topology) {
+	e.t.Helper()
+	fa, topo := e.masterWithoutCert(name)
+	e.giveCert(fa.id)
+	return fa, topo
+}
+
+// masterWithoutCert is readyMaster without the certificate record.
+func (e *env) masterWithoutCert(name string) (*fakeAgent, store.Topology) {
 	e.t.Helper()
 	fa := e.connectedMaster(name)
 	enc, err := e.box.Seal([]byte(replPW))
@@ -704,6 +742,7 @@ func scriptReplicaTarget(fa *fakeAgent, name, method string) {
 	fa.reply("mysql.restart", proto.RestartResult{TookMs: 5})
 	fa.reply("mysql.setReadOnly", nil)
 	fa.reply("mysql.createReplUser", nil)
+	scriptSourceLogin(fa, "10.0.0.2", "10.0.0.2", 0)
 	snapshot := func(m string) func(j *jobs.Job, _ json.RawMessage) (any, error) {
 		return func(j *jobs.Job, _ json.RawMessage) (any, error) {
 			j.Logf("info", "%s dari master dimulai", m)

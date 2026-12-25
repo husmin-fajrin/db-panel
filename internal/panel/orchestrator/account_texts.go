@@ -1,7 +1,8 @@
 package orchestrator
 
-// The operator texts of the per-replica accounts (accounts.go). Each is
-// quoted in README.md and in web/templates/panduan.html.
+// The operator texts of the per-replica accounts (accounts.go) and of the
+// jobs that use them. Each is quoted in README.md and in
+// web/templates/panduan.html.
 const (
 	// textAccountLogin is P534: the replica's name, the master's, the
 	// address the master sees and the one the replica connects from.
@@ -85,4 +86,41 @@ const (
 	// textMasterUnreadable is P609: the master's name.
 	textMasterUnreadable = "catatan server master %s tidak bisa dibaca panel, jadi akun di sana tidak disentuh. Bila ini " +
 		"tetap muncul, mulai ulang panel: sudo systemctl restart dbpanel-panel"
+
+	// textReplicaCertFailed is P531: the replica's name and the cause.
+	// P532 follows it for client-certificate accounts.
+	textReplicaCertFailed = "Sertifikat MySQL tidak bisa dipasang di replika %s. Replikasi belum disambungkan. Sebab: %s. " +
+		"Perbaiki sebabnya, lalu tekan Ulangi; data yang sudah tersalin tidak disalin ulang."
+	// textLinkUnproven is P533: the replica's name, the master's, what the
+	// replica reports and the master's name.
+	textLinkUnproven = "Replikasi di %s dihentikan: sambungan ke master %s belum terbukti memakai sertifikat yang benar " +
+		"dalam 1 menit. Pesan MySQL: %s. Pastikan jam kedua server benar, lalu buka halaman server %s dan jalankan Pasang " +
+		"sertifikat MySQL bila masa berlakunya habis atau alamatnya salah. Sesudah itu tekan Ulangi."
+	// textReplicaNoMasterCert is P559: the master's name, twice.
+	textReplicaNoMasterCert = "Master %s belum punya sertifikat MySQL dari panel, jadi replika tidak bisa dibuat. Belum ada " +
+		"data yang diubah. Buka halaman server %s, jalankan Pasang sertifikat MySQL, lalu tekan Ulangi."
+	// textAddNoMasterCert is P571: the master's name, the replica's and the
+	// master's.
+	textAddNoMasterCert = "Master %s belum punya sertifikat MySQL dari panel, jadi database tidak bisa ditambahkan ke " +
+		"replika %s. Belum ada data yang diubah. Buka halaman server %s, jalankan Pasang sertifikat MySQL, lalu tekan Ulangi."
+	// textAccountAfterChange is P572: the replica's name, the master's and
+	// the short cause.
+	textAccountAfterChange = "Pekerjaan di %s berhenti karena akun replikasi atau alamatnya belum bisa dipakai di master %s. " +
+		"Sebab: %s. Perbaiki sebabnya, lalu tekan Ulangi."
+	// textCopyAccountMade is P632, a job log line: "dump" or "salin" (the
+	// CLONE's account), the account's name and its host.
+	textCopyAccountMade = "Akun %s sementara %s@%s dibuat di master; dihapus lagi setelah salinan selesai."
+	// textLinkStillRuns is P633, P533 when replication could not be
+	// stopped: the replica's name, the master's, why the stop failed, what
+	// the replica reports and the master's name.
+	textLinkStillRuns = "Sambungan di %s ke master %s belum terbukti memakai sertifikat yang benar dalam 1 menit, dan " +
+		"perintah menghentikan replikasi gagal (%s), jadi replikasi mungkin masih berjalan. Pesan MySQL: %s. Pastikan jam " +
+		"kedua server benar, lalu buka halaman server %s dan jalankan Pasang sertifikat MySQL bila masa berlakunya habis " +
+		"atau alamatnya salah. Sesudah itu tekan Ulangi."
+	// textNoCertCause is P634, the cause of P572 when the certificate record
+	// is gone after databases were dropped.
+	textNoCertCause = "master belum punya sertifikat MySQL dari panel; jalankan Pasang sertifikat MySQL di halaman server master"
+	// textAccountReady is P635, the step message of "Buat akun replikasi":
+	// the account's name and host.
+	textAccountReady = "akun %s untuk alamat %s siap; uji masuk berhasil"
 )

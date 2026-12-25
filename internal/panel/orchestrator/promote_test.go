@@ -186,6 +186,7 @@ func newPromoteRig(t *testing.T) *promoteRig {
 	g.c.reply("mysql.waitSynced", proto.WaitSyncedResult{Synced: true, Executed: masterGTID,
 		Status: proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes"}})
 	g.c.reply("mysql.createReplUser", nil)
+	scriptAccounts(g.c)
 	// The swap step re-reads the new master's inventory.
 	g.c.reply("mysql.inventory", proto.ConnectResult{Status: proto.MySQLStatus{Version: "8.4.3", Series: "8.4"}, Databases: masterDBs})
 	g.c.job("mysql.promote", func(j *jobs.Job, raw json.RawMessage) (any, error) {

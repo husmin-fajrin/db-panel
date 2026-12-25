@@ -253,7 +253,7 @@ func TestE2ECreateReplica(t *testing.T) {
 	})
 	reconnected := false
 	job = waitJob(t, p, cloneID, e2eCreateTimeout, func(j store.Job) bool {
-		if !strings.Contains(j.ParamsJSON, `"wait_reason":"reconnect"`) || j.CurrentStep != 4 {
+		if !strings.Contains(j.ParamsJSON, `"wait_reason":"reconnect"`) || j.CurrentStep != 5 {
 			t.Fatalf("clone job waits at step %d (%s):\n%s", j.CurrentStep, j.ParamsJSON, jobLogText(t, p, cloneID))
 		}
 		// The job page links to the server page, where the user connects

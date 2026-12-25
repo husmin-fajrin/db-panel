@@ -51,8 +51,8 @@ func (e *env) replica(serverID int64) store.Replica {
 }
 
 func addDatabasesCmds() []string {
-	return []string{"mysql.inventory", "mysql.setReplicationFilter", "mysql.waitSynced", "mysql.stopReplica", "mysql.dumpFrom", "mysql.startUntil",
-		"mysql.setReplicationFilter", "mysql.startReplica", "mysql.waitSynced"}
+	return []string{"mysql.testSourceLogin", "mysql.inventory", "mysql.setReplicationFilter", "mysql.waitSynced", "mysql.stopReplica", "mysql.testSourceLogin", "mysql.tlsTrust", "mysql.dumpFrom", "mysql.startUntil",
+		"mysql.setReplicationFilter", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"}
 }
 
 func TestAddDatabasesSequence(t *testing.T) {
@@ -92,7 +92,7 @@ func TestAddDatabasesSequence(t *testing.T) {
 	}
 	// The sweep of leftover dump accounts first, catch-up, TLS for the
 	// dump, the dump account around the dump, verify.
-	wantCmds(t, "master", m.cmds(0), []string{"mysql.sweepDumpUsers", "mysql.status", "mysql.status", "mysql.createDumpUser",
+	wantCmds(t, "master", m.cmds(0), []string{"mysql.status", "mysql.sweepDumpUsers", "mysql.status", "mysql.status", "mysql.createDumpUser",
 		"mysql.dropUser", "mysql.status", "mysql.recordReplicas"})
 	wantCmds(t, "replica", r.cmds(0), addDatabasesCmds())
 
@@ -161,8 +161,8 @@ func TestAddDatabasesFailsIfReplicaLagging(t *testing.T) {
 	if j.CurrentStep != 0 || steps[0].Status != store.StepFailed || !strings.Contains(j.Error, lag) {
 		t.Fatalf("job = %+v, steps %+v", j, steps)
 	}
-	wantCmds(t, "master", m.cmds(0), []string{"mysql.sweepDumpUsers", "mysql.status"})
-	wantCmds(t, "replica", r.cmds(0), []string{"mysql.inventory", "mysql.setReplicationFilter", "mysql.waitSynced"})
+	wantCmds(t, "master", m.cmds(0), []string{"mysql.status", "mysql.sweepDumpUsers", "mysql.status"})
+	wantCmds(t, "replica", r.cmds(0), []string{"mysql.testSourceLogin", "mysql.inventory", "mysql.setReplicationFilter", "mysql.waitSynced"})
 	rep := e.replica(r.id)
 	if rep.State != store.ReplicaAttention || !strings.HasPrefix(rep.LastError, "gagal saat Menunggu replika menyusul: ") ||
 		!strings.Contains(rep.LastError, lag) || !slices.Equal(rep.Databases, []string{"a"}) {
@@ -203,7 +203,7 @@ func TestAddDatabasesRetryAfterReplayFailure(t *testing.T) {
 		t.Fatalf("Retry: %v", err)
 	}
 	e.waitJob(id, store.JobSucceeded)
-	wantCmds(t, "replica", r.cmds(rr), []string{"mysql.startUntil", "mysql.setReplicationFilter", "mysql.startReplica", "mysql.waitSynced"})
+	wantCmds(t, "replica", r.cmds(rr), []string{"mysql.startUntil", "mysql.setReplicationFilter", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 	wantCmds(t, "master", m.cmds(mr), []string{"mysql.status", "mysql.recordReplicas"})
 	var until proto.StartUntilParams
 	r.params("mysql.startUntil", &until)
@@ -217,7 +217,7 @@ func TestAddDatabasesRetryAfterReplayFailure(t *testing.T) {
 
 func TestRemoveDatabasesWithDrop(t *testing.T) {
 	e := newEnv(t)
-	m, topo := e.readyMaster("db-master")
+	m, topo := e.masterWithoutCert("db-master")
 	r := e.followingReplica(topo, "a", "b")
 
 	id, err := e.r.StartRemoveDatabases(context.Background(), r.id, []string{"b"}, true)
@@ -259,7 +259,7 @@ func TestRemoveDatabasesWithDrop(t *testing.T) {
 
 func TestRemoveDatabasesKeepsData(t *testing.T) {
 	e := newEnv(t)
-	m, topo := e.readyMaster("db-master")
+	m, topo := e.masterWithoutCert("db-master")
 	r := e.followingReplica(topo, "a", "b")
 
 	id, err := e.r.StartRemoveDatabases(context.Background(), r.id, []string{"a"}, false)
@@ -296,7 +296,7 @@ func TestRemoveDatabasesKeepsData(t *testing.T) {
 // A drop the agent refuses still starts replication again.
 func TestRemoveDatabasesDropFailureRestartsReplication(t *testing.T) {
 	e := newEnv(t)
-	_, topo := e.readyMaster("db-master")
+	_, topo := e.masterWithoutCert("db-master")
 	r := e.followingReplica(topo, "a", "b")
 	r.fail("mysql.dropDatabases", "replikasi masih berjalan")
 
@@ -576,7 +576,7 @@ func TestAddExistingWaitsBoundToHash(t *testing.T) {
 		t.Fatalf("state = %+v", st)
 	}
 	// Nothing but the fresh read reached the replica.
-	wantCmds(t, "replica", r.cmds(0), []string{"mysql.inventory"})
+	wantCmds(t, "replica", r.cmds(0), []string{"mysql.testSourceLogin", "mysql.inventory"})
 	if drops, err := e.r.DropsData(id); err != nil || !drops {
 		t.Fatalf("DropsData = %v, %v; want true", drops, err)
 	}
@@ -599,7 +599,7 @@ func TestAddExistingWaitsBoundToHash(t *testing.T) {
 		len(st.AddDrop) != 0 {
 		t.Fatalf("state = %+v", st)
 	}
-	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.inventory"})
+	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.testSourceLogin", "mysql.inventory"})
 	wantNoDrop(t, r, 0)
 }
 
@@ -651,9 +651,9 @@ func TestAddExistingDropsBeforeDump(t *testing.T) {
 		t.Fatalf("Approve: %v", err)
 	}
 	e.waitJob(id, store.JobSucceeded)
-	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.inventory", "mysql.setReplicationFilter", "mysql.waitSynced",
-		"mysql.stopReplica", "mysql.dropDatabases", "mysql.dumpFrom", "mysql.startUntil", "mysql.setReplicationFilter",
-		"mysql.startReplica", "mysql.waitSynced"})
+	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.testSourceLogin", "mysql.inventory", "mysql.setReplicationFilter",
+		"mysql.waitSynced", "mysql.stopReplica", "mysql.testSourceLogin", "mysql.dropDatabases", "mysql.tlsTrust", "mysql.dumpFrom",
+		"mysql.startUntil", "mysql.setReplicationFilter", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 	var drop proto.DropDatabasesParams
 	r.params("mysql.dropDatabases", &drop)
 	if !slices.Equal(drop.Databases, []string{"rekap"}) {
@@ -721,9 +721,9 @@ func TestAddExistingRetryRechecks(t *testing.T) {
 	if !slices.Equal(drop.Databases, []string{"rekap", "rekap2"}) {
 		t.Fatalf("dropDatabases = %+v", drop)
 	}
-	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.inventory", "mysql.inventory", "mysql.inventory",
-		"mysql.dropDatabases", "mysql.dumpFrom", "mysql.startUntil", "mysql.setReplicationFilter", "mysql.startReplica",
-		"mysql.waitSynced"})
+	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.testSourceLogin", "mysql.inventory", "mysql.testSourceLogin",
+		"mysql.inventory", "mysql.testSourceLogin", "mysql.inventory", "mysql.dropDatabases", "mysql.tlsTrust", "mysql.dumpFrom",
+		"mysql.startUntil", "mysql.setReplicationFilter", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 }
 
 // TestAddRetryAtDumpWaitsForDatabaseCreatedMeanwhile (FR-5): a job whose

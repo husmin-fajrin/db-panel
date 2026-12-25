@@ -134,7 +134,7 @@ func failedRebuildNoScript(t *testing.T, g *promoteRig) string {
 // clock (H-4).
 func TestCopyStateStoredJobs(t *testing.T) {
 	steps := createReplicaStepNames()
-	copyIdx := 4
+	copyIdx := 5
 	for _, tc := range []struct {
 		name   string
 		params string

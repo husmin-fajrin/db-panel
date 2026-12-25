@@ -32,7 +32,7 @@ type ResyncParams struct {
 
 // installStep is the index of "Pasang MySQL" in createReplicaStepNames,
 // which a resync does not have.
-const installStep = 2
+const installStep = 3
 
 func resyncStepNames() []string {
 	return slices.Delete(createReplicaStepNames(), installStep, installStep+1)

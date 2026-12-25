@@ -247,7 +247,6 @@ func (jr *jobRun) masterPreflight(ctx context.Context, _ bool) (outcome, error) 
 		return outcome{}, clientCertError(agentTextError{server: jr.serverName(jr.job.ServerID), text: res.ClientCertRefusal})
 	}
 	jr.st.MasterPort = res.Status.Port
-	jr.st.MasterTLS = res.Status.TLSAvailable
 	jr.save()
 	return done("MySQL %s; pemeriksaan terburuk: %s", agentPart(res.Status.Version, maxShownValue), agentPart(res.Worst, maxShownValue)), nil
 }
