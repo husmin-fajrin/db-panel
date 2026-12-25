@@ -1196,6 +1196,7 @@ func (a *app) repointReplica(w http.ResponseWriter, r *http.Request) {
 	}
 	err := a.Orchestrator.RepointNow(r.Context(), srv.ID)
 	outcome := auditOK
+	shown, isShown := errors.AsType[*orchestrator.RepointShown](err)
 	switch {
 	case errors.Is(err, orchestrator.ErrNeedsRebuild):
 		outcome = err.Error()
@@ -1216,6 +1217,15 @@ func (a *app) repointReplica(w http.ResponseWriter, r *http.Request) {
 		a.renderReplica(w, r, http.StatusOK, p)
 	default:
 		a.Logger.Warn("repoint refused", "server", srv.ID, "err", logErr(err))
+		// The row holds what this attempt recorded.
+		if fresh, rerr := a.Store.GetReplicaByServer(srv.ID); rerr == nil {
+			rep = fresh
+		}
+		// The panel's own message about this repoint is shown as it is;
+		// the audit row keeps the fixed outcome.
+		if isShown {
+			outcome = shown.Msg
+		}
 		a.replicaError(w, r, srv, rep, outcome)
 	}
 }

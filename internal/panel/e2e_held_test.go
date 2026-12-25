@@ -562,10 +562,11 @@ func TestE2EHeldNeedsRepointArahkanSekarang(t *testing.T) {
 					}
 					return
 				}
-				// The new master is gone: the agent refuses; the row, the hold
-				// and the promote record stay as they were.
+				// The new master is gone: the login test that comes before the
+				// repoint fails; the row, the hold and the promote record stay as
+				// they were.
 				if status != http.StatusBadRequest || rep.State != store.ReplicaNeedsRepoint || !isHeld || hasRecord != promoting ||
-					!strings.Contains(rep.LastError, "tidak bisa dibaca") {
+					!strings.Contains(rep.LastError, "akun replikasinya belum bisa dipakai") {
 					t.Errorf("exit MasterDown: HTTP %d, row %s (%q), hold %v, promote record %v; want a refusal that leaves everything",
 						status, rep.State, rep.LastError, isHeld, hasRecord)
 				}

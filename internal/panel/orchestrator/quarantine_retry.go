@@ -14,8 +14,10 @@ import (
 // The per-server lock and the pending-quarantine round (spec 5.3, R-185).
 //
 // Lock order: startMu, then one target lock (lockTarget), then promoMu or
-// invMu. A target lock is taken only around one mysql.quarantine or
-// mysql.repoint and the store writes that record it, never while startMu
+// invMu (and the topology's account lock, which holds no target lock). A
+// target lock is taken only around one mysql.quarantine, or one replica's
+// repoint with its account (repointReplica), and the store writes that record
+// it, never while startMu
 // is taken after it, never around a wait for an operator and never for a
 // job's whole life; a holder takes no second target lock. An agent that
 // does not answer therefore holds back only the commands to its own

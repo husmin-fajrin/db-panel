@@ -55,7 +55,7 @@ var agentCommands = []string{
 	"mysql.quarantine", "mysql.repoint", "mysql.recordReplicas",
 	"mysql.leftover", "mysql.salvage", "mysql.connections", "mysql.salvageList", "mysql.salvageRead", "mysql.salvageDelete",
 	"mysql.rebuildApproval", "mysql.endRebuildApproval",
-	"mysql.testSourceLogin", "mysql.ensureReplicaAccount", "mysql.dropReplicaAccount", "mysql.replicaAccounts",
+	"mysql.testSourceLogin", "mysql.setReplicationAccount", "mysql.ensureReplicaAccount", "mysql.dropReplicaAccount", "mysql.replicaAccounts",
 }
 
 type call struct {
@@ -86,7 +86,10 @@ type fakeAgent struct {
 	// ends at its context with the hub's own timeout.
 	silent   map[string]bool
 	attached bool
-	started  []string // agent job ids, oldest first
+	// statusUUID fills an empty server_uuid of a mysql.status answer: a
+	// real MySQL always reports one.
+	statusUUID string
+	started    []string // agent job ids, oldest first
 	// forgetJobs: that many job.status calls answer "job tidak dikenal"
 	// (as an agent that restarted), whatever the job's state.
 	forgetJobs atomic.Int32
@@ -111,7 +114,14 @@ func newFakeAgent(t *testing.T, e *env, id int64, name string) *fakeAgent {
 				t.Errorf("%s: unscripted command %s %s", name, cmd, params)
 				return nil, fmt.Errorf("tidak diskrip: %s", cmd)
 			}
-			return h(params)
+			res, err := h(params)
+			if st, ok := res.(proto.MySQLStatus); ok && st.ServerUUID == "" {
+				fa.mu.Lock()
+				st.ServerUUID = fa.statusUUID
+				fa.mu.Unlock()
+				res = st
+			}
+			return res, err
 		})
 	}
 	fa.reg.Register("job.status", func(ctx context.Context, params json.RawMessage) (any, error) {

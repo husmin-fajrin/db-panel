@@ -5401,6 +5401,11 @@ Replika lain diarahkan ke master baru di akhir promote. Replika yang tidak
 terjangkau saat itu berstatus **Perlu diarahkan ulang ke master baru; akan
 dilakukan saat tersambung** dan diarahkan otomatis saat agent-nya
 tersambung lagi; tombol **Arahkan sekarang** mencobanya saat itu juga.
+Setiap replika mendapat akunnya di master baru sebelum diarahkan; bila akun
+itu belum bisa dipakai, replika tetap **Perlu diarahkan ulang** dan master
+baru tetap berjalan. Bila alamat replika menurut master baru sudah berganti,
+panel membuat akun baru untuk alamat itu, mengganti alamat server di panel
+dan memasang ulang sertifikat MySQL replika itu.
 Replika yang punya transaksi yang tidak ada di master baru berstatus **Perlu
 dibangun ulang**: replikasinya tidak diubah, pin sumbernya dipindah ke
 master baru, dan **Resync ulang** dari master baru memperbaikinya (tidak
@@ -8063,6 +8068,16 @@ Bentuk pendek sebabnya, di dalam pesan lain:
 - "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Mulai lagi Bangun ulang sebagai replika di halaman server ini; bila panel tidak bisa masuk ke MySQL server ini, klik Hubungkan MySQL di halaman server itu dulu.". Bangun ulang yang masternya lama masih dikarantina.
 - "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Buka halaman database replika ini dan tambahkan lagi database yang belum tercantum.". Tambah database.
 - "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Buka halaman database replika ini dan ulangi Lepas database untuk database yang masih tercantum.". Lepas database.
+
+**Akun replika saat promote dan Arahkan sekarang.** Sesudah master berganti, panel memastikan akun setiap replika ada di master baru sebelum replika itu diarahkan ke sana.
+
+- "Replika <replika> belum mengikuti master baru <master>: akun replikasinya belum bisa dipakai (<sebab>). Master baru sudah berjalan. Buka halaman replika itu dan tekan Arahkan sekarang.". Replika berstatus Perlu diarahkan ulang; panel juga mencoba lagi saat agent-nya tersambung.
+- "agent di replika itu versi lama; klik Pasang ulang agent di halaman server itu". Sebab di dalam pesan di atas.
+- "Replika <replika> tidak bisa diarahkan ulang dan ditandai Gagal. <pesan agent>". Jalan keluarnya Resync ulang di halaman replika itu.
+- "Alamat <alamat> yang tercatat di panel untuk server <server> tidak diubah karena berupa nama atau berbeda dari alamat yang dilihat master. Pastikan alamat itu masih menuju server ini; bila tidak, klik Pasang ulang agent supaya panel membaca alamatnya lagi, lalu jalankan Pasang sertifikat MySQL di halaman server itu.". Baris log pekerjaan, atau pemberitahuan di halaman replika.
+- "Alamat server <server> di panel sudah diganti ke <alamat>, tetapi sertifikat MySQL-nya gagal dipasang dan alamat lama tidak bisa dikembalikan (<sebab>). Percobaan berikutnya memasang sertifikatnya lagi.". Baris log pekerjaan, atau pemberitahuan di halaman replika.
+- "Server <server> belum punya sertifikat MySQL dari panel, jadi panel tidak memberi login replikasi untuk menyambung ke sana tanpa pemeriksaan sertifikat. Buka halaman server <server> dan jalankan Pasang sertifikat MySQL.". Juga sebab karantina tertunda.
+- "Master menolak akun replikasi replika ini (error 1045), jadi ia tidak lagi menerima perubahan. Buka halaman replika ini dan tekan Perbaiki sambungan replikasi sebelum promote terencana.". Di layar promote; angkanya 1045 atau 1130, seperti yang dilaporkan MySQL. Promote terencana menolak replika itu; promote darurat hanya memperingatkan.
 
 **Sertifikat MySQL di Siapkan master.**
 Pekerjaan gagal dengan salah satu teks ini bila sertifikat MySQL panel tidak bisa dipasang atau dibuktikan.

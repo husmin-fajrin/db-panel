@@ -68,6 +68,8 @@ var auditDetailFields = []auditDetailField{
 	{"old_source_host", "host sumber lama", sumText},
 	{"old_source_port", "port sumber lama", sumText},
 	{"address", "alamat agent", sumText},
+	{"old_address", "alamat lama", sumText},
+	{"new_address", "alamat baru", sumText},
 	{"replaced", "mengganti agent lama", sumFlag},
 	{"agent_version", "versi agent", sumText},
 	{"arch", "arsitektur", sumText},

@@ -815,6 +815,9 @@ func TestTLSVerifiedAfterIOThread(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := e.followingReplica(topo, "a")
+		scriptSourceLogin(r, "10.0.0.2", "10.0.0.2", 0)
+		e.r.verifyIOWait = 50 * time.Millisecond
+		r.reply("mysql.status", proto.MySQLStatus{Replica: &proto.ReplicaStatus{IORunning: "Connecting", SQLRunning: "Yes"}})
 		for _, c := range []struct {
 			res  proto.RepointResult
 			want bool
@@ -824,7 +827,7 @@ func TestTLSVerifiedAfterIOThread(t *testing.T) {
 			{proto.RepointResult{IORunning: true, SSLVerifyServerCert: true}, true},
 		} {
 			r.reply("mysql.repoint", c.res)
-			e.r.repointReplica(context.Background(), topo, e.replica(r.id), 0)
+			e.r.repointReplica(context.Background(), e.r.directCallInto, topo, e.replica(r.id), 0, actor{})
 			if got := e.replica(r.id).TLSVerified; got != c.want {
 				t.Errorf("repoint answering %+v: tls_verified %v, want %v", c.res, got, c.want)
 			}

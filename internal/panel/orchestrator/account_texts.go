@@ -143,4 +143,29 @@ const (
 	// textOldJobRemove is P640, the same for Lepas database.
 	textOldJobRemove = "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Buka halaman database replika " +
 		"ini dan ulangi Lepas database untuk database yang masih tercantum."
+	// textRepointAccount is P552: the replica's name, the master's and the
+	// short cause.
+	textRepointAccount = "Replika %s belum mengikuti master baru %s: akun replikasinya belum bisa dipakai (%s). Master " +
+		"baru sudah berjalan. Buka halaman replika itu dan tekan Arahkan sekarang."
+	// textRepointFailedState is P644: the replica's name and the agent's words.
+	textRepointFailedState = "Replika %s tidak bisa diarahkan ulang dan ditandai Gagal. %s"
+	// textPeerNoCert is P642 (the server's name, twice): no login is handed out
+	// to reach a server whose certificate cannot be checked.
+	textPeerNoCert = "Server %s belum punya sertifikat MySQL dari panel, jadi panel tidak memberi login replikasi untuk " +
+		"menyambung ke sana tanpa pemeriksaan sertifikat. Buka halaman server %s dan jalankan Pasang sertifikat MySQL."
+	// textAddressKept is P557, a log line: the address the panel holds and
+	// the server's name.
+	textAddressKept = "Alamat %s yang tercatat di panel untuk server %s tidak diubah karena berupa nama atau berbeda dari " +
+		"alamat yang dilihat master. Pastikan alamat itu masih menuju server ini; bila tidak, klik Pasang ulang agent " +
+		"supaya panel membaca alamatnya lagi, lalu jalankan Pasang sertifikat MySQL di halaman server itu."
+	// textRepointOldAgent is P641, the short cause of P552 when the
+	// replica's agent does not know a command of the repoint.
+	textRepointOldAgent = "agent di replika itu versi lama; klik Pasang ulang agent di halaman server itu"
+	// textAddressNotRestored is P643, a log line: the server's name, the
+	// new address and why the old one was not put back.
+	textAddressNotRestored = "Alamat server %s di panel sudah diganti ke %s, tetapi sertifikat MySQL-nya gagal dipasang dan " +
+		"alamat lama tidak bisa dikembalikan (%s). Percobaan berikutnya memasang sertifikatnya lagi."
+	// textAccountRefused is P568: MySQL's error number.
+	textAccountRefused = "Master menolak akun replikasi replika ini (error %d), jadi ia tidak lagi menerima perubahan. " +
+		"Buka halaman replika ini dan tekan Perbaiki sambungan replikasi sebelum promote terencana."
 )

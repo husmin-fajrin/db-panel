@@ -309,7 +309,9 @@ func (r *Runner) promoteRefusals(p PromoteParams, view PromoteView, topo store.T
 		if cand.ContinueReason != "" {
 			return Candidate{}, "", fmt.Errorf("%s tidak bisa dipromosikan: %s", cand.Name, cand.ContinueReason)
 		}
-	} else if !cand.Eligible {
+	} else if !cand.Eligible && !(p.ClaimedJobID != "" && cand.LinkRefusal() == cand.Reason) {
+		// (A claimed lock stands already: a refused account never keeps the
+		// promote from being finished.)
 		return Candidate{}, "", fmt.Errorf("%s tidak bisa dipromosikan: %s", cand.Name, cand.Reason)
 	}
 	// SEC-62: on a planned promotion the master's agent takes part too.

@@ -51,7 +51,12 @@ type Candidate struct {
 	// passes ("ditahan atau berhenti" and "memuat transaksi di luar
 	// master"); "" when only those two (or nothing) refuse the candidate.
 	ContinueReason string
-	MostCurrent    bool // holds every transaction any other eligible replica holds
+	// LinkErrno: the master refuses the replica's account (1045, or 1130:
+	// no account for its address), so it receives nothing: a planned
+	// promote refuses it (Reason is P568), an emergency one warns. 0
+	// otherwise, also when any other rule refuses the candidate.
+	LinkErrno   int
+	MostCurrent bool // holds every transaction any other eligible replica holds
 	// Branched: the replicas are branched (PromoteView.Branched) and this
 	// one holds transactions no other eligible replica covers; choosing
 	// one of them needs PromoteParams.AcceptBranched.
@@ -408,6 +413,16 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 		}
 		c.Reason = reasonOf(false)
 		c.ContinueReason = reasonOf(true)
+		if c.Reason == "" {
+			if c.LinkErrno, err = r.refusedAccountErrno(topo, rep, c.Held); err != nil {
+				return PromoteView{}, err
+			}
+			// "Teruskan promote" (ContinueReason) is never held back by it:
+			// its lock is taken already.
+			if c.LinkErrno != 0 && v.Mode == proto.PromotePlanned {
+				c.Reason = c.LinkRefusal()
+			}
+		}
 		c.Eligible = c.Reason == ""
 		if c.Eligible {
 			sets[i] = held
@@ -465,6 +480,41 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 
 	v.WritePause = r.writePause(v)
 	return v, nil
+}
+
+// LinkRefusal is P568 for c; "" when its account is not refused.
+func (c Candidate) LinkRefusal() string {
+	if c.LinkErrno == 0 {
+		return ""
+	}
+	return fmt.Sprintf(textAccountRefused, c.LinkErrno)
+}
+
+// refusedAccountErrno is 1045 or 1130 when rep's live report shows its
+// master refusing its account: the receiver not connected with that error,
+// the replica ready or attention, not held, following topo's source, with no
+// unfinished job. 0 otherwise.
+func (r *Runner) refusedAccountErrno(topo store.Topology, rep store.Replica, held bool) (int, error) {
+	if held || !canChangeState(rep.State) {
+		return 0, nil
+	}
+	v, live := r.liveView(rep.ServerID)
+	if !live || v.Snap == nil || !v.Snap.MySQLOK || v.Snap.Replica == nil {
+		return 0, nil
+	}
+	rs := v.Snap.Replica
+	if (rs.LastIOErrno != 1045 && rs.LastIOErrno != 1130) || rs.IORunning == "Yes" ||
+		!strings.EqualFold(rs.SourceHost, topo.SourceHost) || rs.SourcePort != topo.SourcePort {
+		return 0, nil
+	}
+	if _, busy, err := r.d.Store.ActiveJobForServer(rep.ServerID); err != nil || busy {
+		return 0, err
+	}
+	return rs.LastIOErrno, nil
+}
+
+func canChangeState(state string) bool {
+	return state == store.ReplicaReady || state == store.ReplicaAttention
 }
 
 // promoteReplicas is the one decision of which replica rows of topology

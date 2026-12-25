@@ -25,10 +25,13 @@ const (
 	// callTimeout outside tests) and, on a refusal, reads the candidate.
 	WaitUnlockPromote = 2*callTimeout + unlockCandidateRead
 	// WaitRepoint: RepointNow may wait for the target lock, held by the
-	// reconnect's own repoint of the same replica (peerCred and
-	// mysql.repoint), then does the same itself and records the
-	// replicas on the master.
-	WaitRepoint = 2*(callTimeout+repointTimeout) + recordReplicasTimeout
+	// reconnect's own repoint of the same replica, then does the same
+	// itself and records the replicas on the master. One repoint is: the
+	// two login tests and the account's ensure, the three certificate
+	// commands of a changed address, peerCred, mysql.repoint and the wait
+	// for the verified link.
+	waitOneRepoint = 3*callTimeout + 3*callTimeout + callTimeout + repointTimeout + defaultVerifyIOWait
+	WaitRepoint    = 2*waitOneRepoint + recordReplicasTimeout
 	// WaitPromoteView: PromoteView's fresh reports (in parallel), the
 	// master's binary log tail, then the source probes (in parallel).
 	WaitPromoteView = viewCheckTimeout + binlogTailTime + probeTimeout

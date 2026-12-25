@@ -42,7 +42,11 @@ const (
 
 // actor is who the audit rows name: a panel user, or the job. User "" is
 // the job (or, with no JobID, the panel's debt payer).
-type actor struct{ User, JobID string }
+type actor struct {
+	User, JobID string
+	// logf, when set, receives the job log lines of the work (linkLogf).
+	logf func(level, format string, args ...any)
+}
 
 // sourceView is how a replica reaches its master: IP is the host its
 // account is made for, Local and Seen are what the agent and the master
@@ -59,6 +63,8 @@ type accountError struct {
 	// loginAnswer: P535, the answer about the login itself; after the
 	// account was made it is worded again (afterEnsure).
 	loginAnswer bool
+	// oldAgent: the server whose agent does not know the command; 0 none.
+	oldAgent int64
 }
 
 func (e *accountError) Error() string { return e.Msg }
@@ -202,7 +208,8 @@ func (r *Runner) oldAccountAgent(serverID int64, err error) *accountError {
 		r.d.Alerts.AgentNeedsUpgrade(serverID)
 	}
 	name := r.nameOf(serverID)
-	return &accountError{Msg: fmt.Sprintf(textAccountOldAgent, name), Short: fmt.Sprintf(textAccountOldAgentShort, name)}
+	return &accountError{Msg: fmt.Sprintf(textAccountOldAgent, name), Short: fmt.Sprintf(textAccountOldAgentShort, name),
+		oldAgent: serverID}
 }
 
 // accountCA is the panel's MySQL CA, which every login test sends; without

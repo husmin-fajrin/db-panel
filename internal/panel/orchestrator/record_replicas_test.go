@@ -146,6 +146,7 @@ func TestRecordReplicasCalledAfterVerify(t *testing.T) {
 			t.Fatal(err)
 		}
 		g.b.reply("mysql.repoint", proto.RepointResult{IORunning: false})
+		g.b.reply("mysql.status", proto.MySQLStatus{Replica: &proto.ReplicaStatus{IORunning: "Connecting", SQLRunning: "Yes"}})
 		if err := g.e.r.RepointNow(context.Background(), g.b.id); err != nil {
 			t.Fatal(err)
 		}

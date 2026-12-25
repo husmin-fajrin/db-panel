@@ -296,6 +296,15 @@ func TestStartReplicaSendsMasterAccount(t *testing.T) {
 		if _, err := e.r.StartReplica(context.Background(), r.id); err != nil {
 			t.Fatalf("StartReplica: %v", err)
 		}
+		if !verify {
+			// Without the master's certificate there is no login to send.
+			var p proto.StartReplicaParams
+			r.params("mysql.startReplica", &p)
+			if p.Source != nil {
+				t.Fatalf("Source without the master's certificate: %+v", p.Source)
+			}
+			continue
+		}
 		wantSource(t, "the button", r, 1, verify)
 	}
 }

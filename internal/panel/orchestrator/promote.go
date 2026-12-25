@@ -900,6 +900,14 @@ func (jr *jobRun) promoteNewMaster(ctx context.Context, _ bool) (outcome, error)
 		return outcome{}, err
 	}
 	old, err := jr.r.peerCred(ctx, jr.candidate(), jr.master(), jr.st.OldSourceHost, jr.st.OldSourcePort, topo.ReplUser, password)
+	if _, noCert := errors.AsType[*peerNoCertError](err); noCert {
+		// An old master that never got the panel's certificate, possibly
+		// dead by now, must not stop the promote. The login is still a
+		// verified one: the candidate's agent sends the password only to a
+		// server whose certificate the panel's CA issued, so this server
+		// reads as unreadable.
+		old, err = jr.r.verifiedCred(ctx, jr.candidate(), jr.st.OldSourceHost, jr.st.OldSourcePort, topo.ReplUser, password)
+	}
 	if err != nil {
 		return outcome{}, jr.promoteAgainErr(err)
 	}
@@ -1039,6 +1047,10 @@ func (jr *jobRun) promoteSwap(ctx context.Context, _ bool) (outcome, error) {
 	if err := jr.r.d.Store.SwapMaster(jr.job.TopologyID, jr.master(), jr.candidate(), host, port, "job:"+jr.job.ID, jr.r.now()); err != nil {
 		return outcome{}, err
 	}
+	// The new master is no replica any more: its own account goes.
+	if _, err := jr.r.d.Store.MarkOtherAccountsDrop(jr.candidate(), 0, jr.r.now()); err != nil {
+		return outcome{}, err
+	}
 	if err := jr.r.updateInventory(jr.candidate(), func(inv *store.Inventory) { inv.MasterReady = true }); err != nil {
 		return outcome{}, err
 	}
@@ -1069,6 +1081,7 @@ func (jr *jobRun) promoteRepoint(ctx context.Context, _ bool) (outcome, error) {
 	if err != nil {
 		return outcome{}, err
 	}
+	by := actor{JobID: jr.job.ID, logf: jr.logf}
 	// A quarantined old master with a row is no replica: not repointed.
 	reps, _, _, err := jr.r.promoteReplicas(topo.ID)
 	if err != nil {
@@ -1096,7 +1109,7 @@ func (jr *jobRun) promoteRepoint(ctx context.Context, _ bool) (outcome, error) {
 		}
 		jr.setStep(store.StepRunning, "mengarahkan "+name)
 		unlock := jr.r.lockTarget(rep.ServerID)
-		out := jr.r.repointReplica(ctx, topo, rep, jr.st.PromotionID)
+		out := jr.r.repointReplica(ctx, jr.call, topo, rep, jr.st.PromotionID, by)
 		unlock()
 		record = record || out.record
 		if ctx.Err() != nil {
@@ -1108,7 +1121,11 @@ func (jr *jobRun) promoteRepoint(ctx context.Context, _ bool) (outcome, error) {
 			jr.logf("warn", "Replika %s tidak terjangkau: ditandai Perlu diarahkan ulang dan diarahkan ke master baru saat tersambung lagi.", name)
 		case out.err != nil:
 			failed++
-			jr.logf("error", "Replika %s tidak bisa diarahkan ulang: %v", name, out.err)
+			if shown, ok := errors.AsType[*RepointShown](out.err); ok {
+				jr.logf("error", "%s", panelText(shown.Msg))
+			} else {
+				jr.logf("error", "Replika %s tidak bisa diarahkan ulang: %v", name, out.err)
+			}
 		case out.state == store.ReplicaNeedsRebuild:
 			rebuild++
 			jr.st.Repointed = append(jr.st.Repointed, rep.ServerID)
@@ -1129,6 +1146,10 @@ func (jr *jobRun) promoteRepoint(ctx context.Context, _ bool) (outcome, error) {
 		}
 		jr.save()
 	}
+	// What the new master still owes, also with no replica left to point at
+	// it: the candidate's own account and every other one marked "hapus"
+	// (a candidate that lagged may not have had the drop).
+	jr.r.payAccountDebts(ctx, topo.ID)
 	msg := fmt.Sprintf("%d diarahkan, %d menunggu tersambung, %d perlu dibangun ulang", ok, waiting, rebuild)
 	if failed > 0 {
 		jr.deferStep()
@@ -1440,22 +1461,38 @@ func (r *Runner) promoteSupersededBy(j store.Job) (string, error) {
 
 // ---- credentials ----
 
+// peerNoCertError is peerCred's refusal (P642): the target has no
+// certificate of the panel.
+type peerNoCertError struct{ msg string }
+
+func (e *peerNoCertError) Error() string { return e.msg }
+func (e *peerNoCertError) Unwrap() error { return stepError(e.msg) }
+
 // peerCred is how the agent of from logs in to the MySQL server to at
-// host:port with the replication account. When to has the panel's
-// certificate (server_tls, 4a) the login verifies it against the panel's
-// CA, stored on from (mysql.tlsTrust; PeerCred.SSLCA is a path there).
+// host:port with the replication account. The login always verifies to's
+// certificate (verifiedCred): without a certificate record (server_tls), or
+// when it cannot be read, there is no credential.
 func (r *Runner) peerCred(ctx context.Context, from, to int64, host string, port int, user, password string) (proto.PeerCred, error) {
-	c := proto.PeerCred{Host: host, Port: port, User: user, Password: password}
 	has, err := r.masterHasCert(to)
-	if err != nil || !has {
-		return c, err
+	if err != nil {
+		return proto.PeerCred{}, err
 	}
+	if !has {
+		name := r.nameOf(to)
+		return proto.PeerCred{}, &peerNoCertError{fmt.Sprintf(textPeerNoCert, name, name)}
+	}
+	return r.verifiedCred(ctx, from, host, port, user, password)
+}
+
+// verifiedCred is a login to the MySQL server at host:port that verifies its
+// certificate against the panel's CA, stored on from (mysql.tlsTrust;
+// PeerCred.SSLCA is a path there).
+func (r *Runner) verifiedCred(ctx context.Context, from int64, host string, port int, user, password string) (proto.PeerCred, error) {
 	path, err := r.trustCAOn(ctx, from)
 	if err != nil {
-		return c, err
+		return proto.PeerCred{}, err
 	}
-	c.SSLCA, c.Verify = path, true
-	return c, nil
+	return proto.PeerCred{Host: host, Port: port, User: user, Password: password, Verify: true, SSLCA: path}, nil
 }
 
 // trustCAOn stores the panel's MySQL CA on serverID and returns its path
@@ -1532,11 +1569,25 @@ type repointOutcome struct {
 	record bool
 }
 
+// phraseAlreadyPinned is in the agent's refusal of a mysql.repoint whose new
+// master its source pin already names (internal/agent/drivers/mysql,
+// repoint): an earlier repoint took effect, or moved the pin.
+const phraseAlreadyPinned = "adalah sumber yang sudah dipin"
+
+// RepointShown is a repoint failure whose text is the panel's own message to
+// the operator, shown as it is.
+type RepointShown struct{ Msg string }
+
+func (e *RepointShown) Error() string { return e.Msg }
+
 // repointReplica points rep at topo's (new) master and records its state
-// (ready, needs_rebuild, or needs_repoint) and the outcome on the
-// promotion promID (0: the topology's latest). Callers hold
+// (ready, needs_rebuild, needs_repoint or failed) and the outcome on the
+// promotion promID (0: the topology's latest). Its account is on that master
+// and proven, and "aktif", before any command that hands it to the replica
+// (prepareReplicaLink); call and by are the caller's. Callers hold
 // lockTarget(rep.ServerID).
-func (r *Runner) repointReplica(ctx context.Context, topo store.Topology, rep store.Replica, promID int64) repointOutcome {
+func (r *Runner) repointReplica(ctx context.Context, call agentCall, topo store.Topology, rep store.Replica, promID int64,
+	by actor) repointOutcome {
 	set := func(o repointOutcome, lastErr string) repointOutcome {
 		// lastErr and ioErr may carry the agent's (MySQL's) text: censored
 		// before replicas.last_error and the promotion's detail.
@@ -1553,34 +1604,70 @@ func (r *Runner) repointReplica(ctx context.Context, topo store.Topology, rep st
 		return o
 	}
 	const waitMsg = "Perlu diarahkan ulang ke master baru; dilakukan saat agent tersambung"
-	if !r.d.Hub.IsOnline(rep.ServerID) {
+	offline := func() repointOutcome {
 		return set(repointOutcome{state: store.ReplicaNeedsRepoint, offline: true}, waitMsg)
 	}
-	res, verify, err := func() (proto.RepointResult, bool, error) {
-		password, err := r.replPassword(topo)
-		if err != nil {
-			return proto.RepointResult{}, false, err
+	if !r.d.Hub.IsOnline(rep.ServerID) {
+		return offline()
+	}
+	// gone: err means the replica's agent is away, not that it refused.
+	gone := func(err error) bool {
+		return !r.d.Hub.IsOnline(rep.ServerID) || (errors.Is(err, proto.ErrOffline) && !hub.SentByAgent(err))
+	}
+	failed := func(err error) repointOutcome {
+		return set(repointOutcome{state: store.ReplicaNeedsRepoint, err: err},
+			truncate("Arahkan ulang gagal: "+r.agentErrText(err), maxLogLine))
+	}
+	// notUsable is P552 with the short cause.
+	notUsable := func(cause string) repointOutcome {
+		name, master := r.nameOf(rep.ServerID), r.nameOf(topo.MasterServerID)
+		msg := fmt.Sprintf(textRepointAccount, name, master,
+			fitCause(errors.New(cause), textRepointAccount, name, master, ""))
+		return set(repointOutcome{state: store.ReplicaNeedsRepoint, err: &RepointShown{msg}}, msg)
+	}
+	acc, err := r.prepareReplicaLink(ctx, call, topo, rep, reasonPromote, by)
+	if err != nil {
+		if gone(err) {
+			return offline()
 		}
-		cred, err := r.peerCred(ctx, rep.ServerID, topo.MasterServerID, topo.SourceHost, topo.SourcePort, topo.ReplUser, password)
-		if err != nil {
-			return proto.RepointResult{}, false, err
+		cause := r.accountCause(err)
+		if cause.oldAgent == rep.ServerID {
+			return notUsable(textRepointOldAgent)
 		}
-		p := proto.RepointParams{NewMaster: cred, Verify: cred.Verify, Databases: rep.Databases}
-		if cred.Verify {
-			p.CAPEM = string(r.d.MySQLCA.CAPEM())
+		return notUsable(cause.Short)
+	}
+	accPassword, err := r.accountPassword(acc)
+	if err != nil {
+		return failed(err)
+	}
+	password, err := r.replPassword(topo)
+	if err != nil {
+		return failed(err)
+	}
+	cred, err := r.peerCred(ctx, rep.ServerID, topo.MasterServerID, topo.SourceHost, topo.SourcePort, topo.ReplUser, password)
+	if err != nil {
+		if gone(err) {
+			return offline()
 		}
-		cctx, cancel := context.WithTimeout(ctx, repointTimeout)
-		defer cancel()
-		var res proto.RepointResult
-		err = r.promoteCmdErr(rep.ServerID, r.d.Hub.Call(cctx, rep.ServerID, "mysql.repoint", p, &res))
-		return res, cred.Verify, err
-	}()
+		return failed(err)
+	}
+	// tls_verified describes the source configured now, and is set only
+	// once its receiver is seen connected with verification (SEC-63c).
+	if err := r.d.Store.SetReplicaTLSVerified(rep.ServerID, false); err != nil {
+		return failed(err)
+	}
+	p := proto.RepointParams{NewMaster: cred, Verify: true, CAPEM: string(r.d.MySQLCA.CAPEM()), Databases: rep.Databases,
+		ReplUser: acc.Name, ReplPassword: accPassword}
+	var res proto.RepointResult
+	cctx, cancel := context.WithTimeout(ctx, repointTimeout)
+	err = r.d.Hub.Call(cctx, rep.ServerID, "mysql.repoint", p, &res)
+	cancel()
+	// The status the replica reports when the answer is of the account
+	// change; nil: the link is read from the replica.
+	var rs *proto.ReplicaStatus
+	ioError := ""
 	switch {
-	case errors.Is(err, proto.ErrOffline) && !hub.SentByAgent(err):
-		return set(repointOutcome{state: store.ReplicaNeedsRepoint, offline: true}, waitMsg)
-	case err != nil:
-		return set(repointOutcome{state: store.ReplicaNeedsRepoint, err: err}, truncate("Arahkan ulang gagal: "+r.agentErrText(err), maxLogLine))
-	case res.NeedsRebuild:
+	case err == nil && res.NeedsRebuild:
 		// The agent's errant set is shown only when it reads as a GTID set.
 		errant := shownGTID(res.Errant)
 		msg := "Perlu dibangun ulang: replika ini punya transaksi yang tidak ada di master baru"
@@ -1588,31 +1675,89 @@ func (r *Runner) repointReplica(ctx context.Context, topo store.Topology, rep st
 			msg += " (" + errant + ")"
 		}
 		return set(repointOutcome{state: store.ReplicaNeedsRebuild, errant: errant}, msg)
+	case err == nil:
+		ioError = res.IOError
+		if res.IORunning && res.SSLVerifyServerCert {
+			rs = &proto.ReplicaStatus{IORunning: "Yes", SSLVerifyServerCert: true}
+		}
+	case gone(err):
+		return offline()
+	case errors.Is(err, &proto.Error{Code: proto.CodeUnknownCommand}):
+		_ = r.promoteCmdErr(rep.ServerID, err) // marks the agent for an update
+		return notUsable(textRepointOldAgent)
+	case strings.Contains(err.Error(), phraseAlreadyPinned):
+		// The pin is this master already. When the replica follows it too,
+		// only its account is left to set (an earlier repoint whose answer
+		// was lost).
+		pinned := err
+		var st proto.MySQLStatus
+		if err := call(ctx, rep.ServerID, "mysql.status", nil, &st); err != nil {
+			if gone(err) {
+				return offline()
+			}
+			return failed(err)
+		}
+		if st.Replica == nil || !strings.EqualFold(st.Replica.SourceHost, topo.SourceHost) ||
+			st.Replica.SourcePort != topo.SourcePort {
+			return failed(pinned)
+		}
+		var after proto.ReplicaStatus
+		err := call(ctx, rep.ServerID, "mysql.setReplicationAccount",
+			proto.SetReplicationAccountParams{User: acc.Name, Password: accPassword, SSLCA: cred.SSLCA}, &after)
+		switch {
+		case err == nil:
+			rs = &after
+		case gone(err):
+			return offline()
+		case errors.Is(err, &proto.Error{Code: proto.CodeUnknownCommand}):
+			_ = r.promoteCmdErr(rep.ServerID, err)
+			return notUsable(textRepointOldAgent)
+		case strings.Contains(err.Error(), proto.PhraseNoChannel), strings.Contains(err.Error(), proto.PhraseOtherSource):
+			// Both name "Resync ulang", which needs_repoint does not offer.
+			words := r.causeText(err, accPassword, password)
+			msg := fmt.Sprintf(textRepointFailedState, r.nameOf(rep.ServerID), words)
+			return set(repointOutcome{state: store.ReplicaFailed, err: &RepointShown{msg}},
+				truncate("Arahkan ulang gagal: "+words, maxLogLine))
+		default:
+			return failed(errors.New(r.causeText(err, accPassword, password)))
+		}
+	default:
+		return failed(errors.New(r.causeText(err, accPassword, password)))
 	}
-	// SEC-63c: verified only when the agent saw the receiver connected
-	// with SOURCE_SSL_VERIFY_SERVER_CERT=1; a receiver still connecting
-	// stays unverified until "Wajibkan pemeriksaan sertifikat TLS".
-	if err := r.d.Store.SetReplicaTLSVerified(rep.ServerID, verify && res.IORunning && res.SSLVerifyServerCert); err != nil {
-		r.log.Warn("tls_verified after repoint", "server_id", rep.ServerID, "err", err)
-	}
-	// mysql.repoint started replication on the new master.
+	// Replication was started on the new master.
 	if rep.Paused {
 		if err := r.d.Store.SetReplicaPaused(rep.ServerID, false); err != nil {
 			r.log.Warn("clear paused after repoint", "server_id", rep.ServerID, "err", err)
 		}
 	}
+	last, verified, err := r.awaitVerifiedLink(ctx, call, rep.ServerID, rs)
+	if err != nil {
+		r.log.Warn("link after repoint not read", "server_id", rep.ServerID, "err", logErr(err))
+	}
 	o := repointOutcome{state: store.ReplicaReady}
-	if !res.IORunning {
+	if verified {
+		if err := r.d.Store.SetReplicaTLSVerified(rep.ServerID, true); err != nil {
+			r.log.Warn("tls_verified after repoint", "server_id", rep.ServerID, "err", err)
+		}
+		// The replica is seen logged in with acc: its other accounts go.
+		if _, err := r.d.Store.MarkOtherAccountsDrop(rep.ServerID, acc.ID, r.now()); err != nil {
+			r.log.Warn("old replica accounts not marked", "server_id", rep.ServerID, "err", err)
+		}
+		r.payAccountDebts(ctx, topo.ID)
+	} else {
 		o.ioErr = "penerima replikasi belum tersambung"
-		if res.IOError != "" {
+		if last != nil && last.LastIOError != "" {
+			ioError = last.LastIOError
+		}
+		if ioError != "" {
 			// The receiver's error is the agent's (MySQL's) words.
-			o.ioErr = truncate(redact.Quotes(r.agentWords(rep.ServerID, res.IOError, maxLogLine)), maxLogLine)
+			o.ioErr = truncate(redact.Quotes(r.agentWords(rep.ServerID, scrub(ioError, accPassword, password), maxLogLine)), maxLogLine)
 		}
 	}
 	out := set(o, "")
 	// The receiver is connected to the new master: the caller has it
 	// record the connection, outside the target lock.
-	out.record = res.IORunning
+	out.record = verified || res.IORunning
 	return out
 }
 
@@ -1659,7 +1804,7 @@ func (r *Runner) RepointNow(ctx context.Context, replicaServerID int64) error {
 		if rep.State != store.ReplicaNeedsRepoint {
 			return repointOutcome{state: rep.State}, nil
 		}
-		return r.repointReplica(ctx, topo, rep, 0), nil
+		return r.repointReplica(ctx, r.directCallInto, topo, rep, 0, actor{}), nil
 	}()
 	if err != nil {
 		return err
@@ -1861,9 +2006,11 @@ func (r *Runner) onOnline(serverID int64) {
 		if !ok {
 			return 0
 		}
-		ctx, cancel := context.WithTimeout(r.base, r.onlineSend)
+		// The login tests, the account and a certificate come before the
+		// repoint, and the wait for the link after it.
+		ctx, cancel := context.WithTimeout(r.base, r.onlineSend+r.verifyIOWait)
 		defer cancel()
-		out := r.repointReplica(ctx, topo, rep, 0)
+		out := r.repointReplica(ctx, r.directCallInto, topo, rep, 0, actor{})
 		r.log.Info("replica repointed on reconnect", "server_id", serverID, "state", out.state, "err", logErr(out.err))
 		if out.record {
 			return topo.MasterServerID

@@ -121,7 +121,10 @@ type promoteRow struct {
 	// OwnNote is P333 on an emergency candidate whose own transactions
 	// could not be counted (Candidate.OwnUnknown); "" otherwise.
 	OwnNote string
-	Checked bool
+	// LinkNote is P568 on an emergency candidate whose account the master
+	// refuses, a warning only; "" otherwise.
+	LinkNote string
+	Checked  bool
 	// AcceptPartial / AcceptUnreachable: the boxes as posted.
 	AcceptPartial     bool
 	AcceptUnreachable bool
@@ -595,6 +598,9 @@ func (a *app) newPromotePage(r *http.Request, srv store.Server, topo store.Topol
 		row.Position, row.Backlog = positionText(v, c, p.LastReport), backlogText(c)
 		if p.Emergency && c.OwnUnknown && c.Eligible {
 			row.OwnNote = textOwnUnknown
+		}
+		if p.Emergency {
+			row.LinkNote = c.LinkRefusal()
 		}
 		switch {
 		case c.Writable && c.WritableReadOnlyOffOnly:

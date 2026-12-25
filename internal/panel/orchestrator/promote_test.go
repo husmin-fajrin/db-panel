@@ -178,6 +178,12 @@ func newPromoteRig(t *testing.T) *promoteRig {
 		fa.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID,
 			SuperReadOnly: true, ReadOnly: true, TLSAvailable: true})
 		h.set(fa.id, replicaView(masterGTID, masterGTID))
+		// Its link to the candidate once that is the master: the login
+		// tests, and a verified receiver.
+		e.giveCert(fa.id)
+		scriptLink(fa, addr, targetUUID)
+		// Any of them may be the new master.
+		scriptAccounts(fa)
 		return fa
 	}
 	g.c = add("cand", "10.0.0.2")
@@ -185,8 +191,14 @@ func newPromoteRig(t *testing.T) *promoteRig {
 	g.d = add("rep-d", "10.0.0.4")
 	g.c.reply("mysql.waitSynced", proto.WaitSyncedResult{Synced: true, Executed: masterGTID,
 		Status: proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes"}})
+	g.c.statusUUID, g.b.statusUUID = targetUUID, targetUUID // either may be the new master
 	g.c.reply("mysql.createReplUser", nil)
 	scriptAccounts(g.c)
+	g.c.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306,
+		GTIDExecuted: masterGTID, SuperReadOnly: true, ReadOnly: true, TLSAvailable: true,
+		// A replica until it is promoted: repointed by a later promote.
+		Replica: &proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true}})
+	e.r.verifyIOWait = 200 * time.Millisecond
 	// The swap step re-reads the new master's inventory.
 	g.c.reply("mysql.inventory", proto.ConnectResult{Status: proto.MySQLStatus{Version: "8.4.3", Series: "8.4"}, Databases: masterDBs})
 	g.c.job("mysql.promote", func(j *jobs.Job, raw json.RawMessage) (any, error) {
@@ -273,8 +285,15 @@ func TestPromotePlannedStepsAndCommands(t *testing.T) {
 		}
 	}
 	e.seqMu.Unlock()
-	wantCmds(t, "all agents", seq, []string{"cand mysql.status", "db-master mysql.lockForPromote", "cand mysql.waitSynced",
-		"cand mysql.tlsTrust", "cand mysql.promote", "db-master mysql.quarantine", "cand mysql.inventory", "rep-b mysql.repoint", "cand mysql.recordReplicas"})
+	wantCmds(t, "all agents", seq, []string{"cand mysql.status", "db-master mysql.tlsTrust", "db-master mysql.lockForPromote",
+		"cand mysql.waitSynced", "cand mysql.tlsTrust", "cand mysql.promote", "db-master mysql.tlsTrust", "db-master mysql.quarantine",
+		"cand mysql.inventory",
+		// rep-b: its address as the new master sees it, its account there
+		// and the login with it, then the repoint and the verified link.
+		// (cand mysql.status: the fake Monitor keeps no server_uuid.)
+		"rep-b mysql.testSourceLogin", "cand mysql.status", "cand mysql.ensureReplicaAccount", "rep-b mysql.testSourceLogin",
+		"cand mysql.status",
+		"rep-b mysql.tlsTrust", "rep-b mysql.repoint", "rep-b mysql.status", "cand mysql.recordReplicas"})
 
 	var lock proto.LockForPromoteParams
 	g.m.params("mysql.lockForPromote", &lock)
@@ -304,7 +323,7 @@ func TestPromotePlannedStepsAndCommands(t *testing.T) {
 	}
 	var rp proto.RepointParams
 	g.b.params("mysql.repoint", &rp)
-	if rp.NewMaster.Host != "10.0.0.2" || rp.NewMaster.Port != 3306 || rp.Verify {
+	if rp.NewMaster.Host != "10.0.0.2" || rp.NewMaster.Port != 3306 || !rp.Verify || rp.CAPEM == "" || rp.NewMaster.User != replUser || rp.ReplUser == replUser || rp.ReplPassword == replPW {
 		t.Fatalf("repoint params = %+v", rp)
 	}
 
@@ -1385,6 +1404,8 @@ func TestPromoteAgentErrorsCensored(t *testing.T) {
 	g.m.fail("mysql.quarantine", "quarantine: "+quoted)
 	g.b.fail("mysql.repoint", "repoint: "+quoted)
 	g.d.reply("mysql.repoint", proto.RepointResult{IORunning: false, IOError: "receiver: Duplicate entry 'Budi' for key 'k'"})
+	g.d.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306, ServerUUID: targetUUID, GTIDExecuted: masterGTID,
+		ReadOnly: true, SuperReadOnly: true, Replica: &proto.ReplicaStatus{IORunning: "Connecting", SQLRunning: "Yes"}})
 	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
 	if err != nil {
 		t.Fatalf("StartPromote: %v", err)
@@ -2725,4 +2746,19 @@ func TestJobFailedKeptWhenJobFailsDuringEnd(t *testing.T) {
 	if got, want := g.endedBy(id), []string{fmt.Sprint(g.m.id)}; !slices.Equal(got, want) {
 		t.Fatalf("job_failed closed by the promote for servers %v, want only its own %v", got, want)
 	}
+}
+
+// scriptLink scripts fa, a replica at addr, so that a repoint of it succeeds:
+// the master uuid sees it at addr, its account logs in, and its receiver is
+// connected with verification.
+func scriptLink(fa *fakeAgent, addr, uuid string) {
+	fa.on("mysql.testSourceLogin", func(raw json.RawMessage) (any, error) {
+		var p proto.TestSourceLoginParams
+		json.Unmarshal(raw, &p)
+		return proto.TestSourceLoginResult{SeenHost: addr, LocalAddr: addr, ServerUUID: uuid, TestOK: p.TestUser != ""}, nil
+	})
+	fa.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID,
+		ServerUUID: uuid, SuperReadOnly: true, ReadOnly: true, TLSAvailable: true,
+		Replica: &proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true}})
+	fa.reply("mysql.setReplicationAccount", proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true})
 }

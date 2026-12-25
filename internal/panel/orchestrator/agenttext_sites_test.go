@@ -73,6 +73,8 @@ func TestPromoteAgentTextsLabelled(t *testing.T) {
 	g.m.fail("mysql.quarantine", hostileText)
 	g.b.fail("mysql.repoint", hostileText)
 	g.d.reply("mysql.repoint", proto.RepointResult{IORunning: false, IOError: hostileText})
+	g.d.reply("mysql.status", proto.MySQLStatus{ServerUUID: targetUUID, Port: 3306, GTIDExecuted: masterGTID, ReadOnly: true,
+		SuperReadOnly: true, Replica: &proto.ReplicaStatus{IORunning: "Connecting", SQLRunning: "Yes"}})
 	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
 	if err != nil {
 		t.Fatal(err)

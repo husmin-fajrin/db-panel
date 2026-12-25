@@ -315,17 +315,23 @@ func verifiedLink(rs *proto.ReplicaStatus) bool {
 // without verification, or an agent that does not report it, is false at
 // once: waiting does not change it. last is the status last seen.
 func (jr *jobRun) awaitVerifiedLink(ctx context.Context, serverID int64, rs *proto.ReplicaStatus) (last *proto.ReplicaStatus, ok bool, err error) {
+	return jr.r.awaitVerifiedLink(ctx, jr.call, serverID, rs)
+}
+
+// awaitVerifiedLink is jobRun.awaitVerifiedLink reading the replica's status
+// through call.
+func (r *Runner) awaitVerifiedLink(ctx context.Context, call agentCall, serverID int64, rs *proto.ReplicaStatus) (last *proto.ReplicaStatus, ok bool, err error) {
 	// The deadline is on the runner's clock; the pause between two
 	// polls is pollEvery (at most a second).
-	deadline := jr.r.now().Add(jr.r.verifyIOWait)
-	every := min(jr.r.pollEvery, time.Second)
+	deadline := r.now().Add(r.verifyIOWait)
+	every := min(r.pollEvery, time.Second)
 	for {
 		switch {
 		case verifiedLink(rs):
 			return rs, true, nil
 		case rs != nil && rs.IORunning == "Yes" && rs.LastIOErrno == 0, ioRefused(rs):
 			return rs, false, nil
-		case !jr.r.now().Before(deadline):
+		case !r.now().Before(deadline):
 			return rs, false, nil
 		}
 		pause := time.NewTimer(every)
@@ -336,7 +342,7 @@ func (jr *jobRun) awaitVerifiedLink(ctx context.Context, serverID int64, rs *pro
 		case <-pause.C:
 		}
 		var st proto.MySQLStatus
-		if err := jr.call(ctx, serverID, "mysql.status", nil, &st); err != nil {
+		if err := call(ctx, serverID, "mysql.status", nil, &st); err != nil {
 			return rs, false, err
 		}
 		rs = st.Replica

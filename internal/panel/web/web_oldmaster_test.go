@@ -471,6 +471,20 @@ func TestReplicaNeedsRepointButtons(t *testing.T) {
 		!strings.Contains(entries[0].Outcome, "rinciannya ada di log panel") {
 		t.Errorf("audit of a failed repoint = %+v", entries)
 	}
+
+	// The panel's own message about the repoint (P552, P644) is shown.
+	f.repointErr = &orchestrator.RepointShown{Msg: "Replika replica2 belum mengikuti master baru replica1: akun " +
+		"replikasinya belum bisa dipakai (sebab). Master baru sudah berjalan."}
+	rec = e.do("POST", "/replicas/3/repoint", noForm, c)
+	wantCode(t, rec, http.StatusBadRequest)
+	wantBody(t, rec, "Replika replica2 belum mengikuti master baru replica1: akun replikasinya belum bisa dipakai (sebab).")
+
+	// A replica the repoint marked failed offers Resync ulang.
+	if err := e.st.SetReplicaState(3, store.ReplicaFailed, "Arahkan ulang gagal"); err != nil {
+		t.Fatal(err)
+	}
+	rec = e.do("GET", "/replicas/3", nil, c)
+	wantBody(t, rec, `action="/replicas/3/resync/prepare"`, "Resync ulang")
 }
 
 // Deleting an old master after the cutover warns, in the modal and in the
