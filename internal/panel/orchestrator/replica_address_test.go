@@ -1071,11 +1071,11 @@ func TestRepointHeldReplicaWithoutItsChannel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := heldPinnedReplica(t, status)
 			err := g.e.r.RepointNow(context.Background(), g.b.id)
-			words := "Server ini ditahan sesudah promote yang dibatalkan dan tidak punya kanal replikasi ke master cand, jadi " +
-				"tidak bisa diarahkan ulang. Salin ulang isinya dengan Resync ulang di halaman replika ini, selagi " +
-				"master tersambung. Bila Resync ulang ditolak agent dengan pesan yang menyebut sudo dbpanel agent " +
-				"set-role quarantined, jalankan perintah itu di server ini, lalu tekan Resync ulang lagi dan setujui " +
-				"di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel."
+			words := "Server rep-b ditahan sesudah promote yang dibatalkan dan tidak punya kanal replikasi ke master cand, jadi " +
+				"tidak bisa diarahkan ulang. Salin ulang isinya dengan Resync ulang di halaman replika server itu, selagi " +
+				"master tersambung. Bila Resync ulang ditolak agent dengan pesan yang menyuruh menjalankan sudo dbpanel agent " +
+				"set-role quarantined, jalankan perintah itu di server rep-b, lalu tekan Resync ulang lagi dan setujui " +
+				"di server itu dengan perintah sudo dbpanel agent approve yang ditampilkan panel."
 			want := "Replika rep-b tidak bisa diarahkan ulang dan ditandai Gagal. " + words
 			if shown, ok := errors.AsType[*RepointShown](err); !ok || shown.Msg != want {
 				t.Fatalf("RepointNow = %v", err)

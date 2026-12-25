@@ -93,6 +93,9 @@ func (r *Runner) StartAddDatabases(ctx context.Context, replicaServerID int64, d
 	if err := r.refuseWhileLockMayStand(topo.MasterServerID, "Tambah database"); err != nil {
 		return "", err
 	}
+	if err := r.refuseAttachToReplaced(topo, "Tambah database"); err != nil {
+		return "", err
+	}
 	add, err := pickDatabases(databases)
 	if err != nil {
 		return "", err

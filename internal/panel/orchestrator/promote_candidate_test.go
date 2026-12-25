@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,18 +129,16 @@ func TestCandidateLoadRefusedWhilePromoteUnfinished(t *testing.T) {
 	_, err = e.r.StartRemoveDatabases(ctx, g.c.id, []string{"b"}, true)
 	wantCandidateLoad(t, e, "Lepas database past the point", err, wantP110(id, "Lepas database"), g.c, mark)
 
-	// Another replica of the topology: as before.
-	rid, err := e.r.StartResync(ctx, ResyncParams{ServerID: g.b.id})
-	if err != nil {
-		t.Fatalf("Resync ulang of another replica: %v", err)
-	}
-	e.waitIdle(rid)
-	aid, err := e.r.StartAddDatabases(ctx, g.b.id, []string{"b"})
-	if errors.Is(err, ErrCandidateLoad) {
-		t.Fatalf("Tambah database of another replica = %v", err)
-	}
-	if err == nil {
-		e.waitIdle(aid)
+	// Another replica of the topology is not held as the candidate is: what
+	// refuses it is the master being replaced (P651).
+	for what, err := range map[string]error{
+		"Resync ulang":    func() error { _, err := e.r.StartResync(ctx, ResyncParams{ServerID: g.b.id}); return err }(),
+		"Tambah database": func() error { _, err := e.r.StartAddDatabases(ctx, g.b.id, []string{"b"}); return err }(),
+	} {
+		if errors.Is(err, ErrCandidateLoad) || err == nil ||
+			!strings.HasPrefix(err.Error(), what+" tidak dijalankan: promote "+id+" belum selesai") {
+			t.Fatalf("%s of another replica = %v", what, err)
+		}
 	}
 }
 

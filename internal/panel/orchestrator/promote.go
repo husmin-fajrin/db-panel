@@ -308,7 +308,14 @@ func (r *Runner) refuseRetryWhileLockMayStand(j store.Job) error {
 	if err != nil {
 		return err
 	}
-	return r.refuseWhileLockMayStand(topo.MasterServerID, what)
+	if err := r.refuseWhileLockMayStand(topo.MasterServerID, what); err != nil {
+		return err
+	}
+	// Lepas database attaches nothing new: it restarts a channel as it is.
+	if j.Kind == KindRemoveDatabases {
+		return nil
+	}
+	return r.refuseAttachToReplaced(topo, what)
 }
 
 // refuseWhileLockMayStand refuses what (an emergency promotion of
@@ -1715,7 +1722,7 @@ func (r *Runner) repointReplica(ctx context.Context, call agentCall, topo store.
 		case r.heldOffChannel(ctx, call, topo, rep.ServerID):
 			// The hold refuses the account change before the channel is
 			// looked at, and needs_repoint offers no way to release it.
-			words := fmt.Sprintf(textRepointHeld, r.nameOf(topo.MasterServerID))
+			words := fmt.Sprintf(textRepointHeld, r.nameOf(rep.ServerID), r.nameOf(topo.MasterServerID))
 			msg := fmt.Sprintf(textRepointFailedState, r.nameOf(rep.ServerID), words)
 			return set(repointOutcome{state: store.ReplicaFailed, err: &RepointShown{msg}},
 				"Arahkan ulang gagal: "+words)
@@ -1776,25 +1783,51 @@ func (r *Runner) heldOffChannel(ctx context.Context, call agentCall, topo store.
 		(rs == nil || !strings.EqualFold(rs.SourceHost, topo.SourceHost) || rs.SourcePort != topo.SourcePort)
 }
 
-// repointWait is the guard of every repoint outside a promote's own steps:
-// while the latest promotion of topo is unfinished and topo still names
-// that promotion's old master, the master may be superseded, so nothing is
-// sent toward it for rep. It returns the text "Arahkan sekarang" shows, ""
-// when the repoint may go. A promote past its swap holds nothing back. A
-// record that cannot be read holds: unreadable is never none.
-func (r *Runner) repointWait(topo store.Topology, rep store.Replica) string {
+// masterBeingReplaced reads whether the master topo names may be the one its
+// latest promotion is replacing: that promotion is unfinished and topo still
+// names its old master, so the master may be superseded. A promote past its
+// swap holds nothing. A record that cannot be read answers promoteUnread:
+// unreadable is never none.
+func (r *Runner) masterBeingReplaced(topo store.Topology) (store.Promotion, promoteStand) {
 	prom, err := r.d.Store.LatestPromotion(topo.ID)
 	if errors.Is(err, store.ErrNotFound) {
-		return ""
+		return prom, promoteOver
 	}
 	if err != nil {
-		r.log.Warn("repoint held: promote record not read", "topology_id", topo.ID, "err", err)
+		r.log.Warn("promote record not read", "topology_id", topo.ID, "err", err)
+		return prom, promoteUnread
+	}
+	if prom.OldMasterServerID != topo.MasterServerID {
+		return prom, promoteOver
+	}
+	return prom, r.promoteStands(topo)
+}
+
+// repointWait is the guard of every repoint outside a promote's own steps:
+// while the master is being replaced (masterBeingReplaced) nothing is sent
+// toward it for rep. It returns the text "Arahkan sekarang" shows, "" when
+// the repoint may go.
+func (r *Runner) repointWait(topo store.Topology, rep store.Replica) string {
+	switch prom, st := r.masterBeingReplaced(topo); st {
+	case promoteUnread:
 		return fmt.Sprintf(textRepointPromoteUnread, r.nameOf(rep.ServerID))
+	case promoteOpen:
+		return fmt.Sprintf(textRepointSuperseding, r.nameOf(rep.ServerID), prom.JobID, r.nameOf(topo.MasterServerID))
 	}
-	if prom.OldMasterServerID != topo.MasterServerID || !r.promoteUnfinished(topo) {
-		return ""
+	return ""
+}
+
+// refuseAttachToReplaced refuses what, an operator's action that would attach
+// a replica of topo to its master, while that master is being replaced: the
+// replica would follow a superseded master and diverge.
+func (r *Runner) refuseAttachToReplaced(topo store.Topology, what string) error {
+	switch prom, st := r.masterBeingReplaced(topo); st {
+	case promoteUnread:
+		return fmt.Errorf(textAttachPromoteUnread, what)
+	case promoteOpen:
+		return fmt.Errorf(textAttachSuperseding, what, prom.JobID, r.nameOf(topo.MasterServerID))
 	}
-	return fmt.Sprintf(textRepointSuperseding, r.nameOf(rep.ServerID), prom.JobID, r.nameOf(topo.MasterServerID))
+	return nil
 }
 
 // ErrNeedsRebuild answers RepointNow for a replica that holds transactions
@@ -1845,6 +1878,13 @@ func (r *Runner) RepointNow(ctx context.Context, replicaServerID int64) error {
 		}
 		if rep.State != store.ReplicaNeedsRepoint {
 			return repointOutcome{state: rep.State}, nil
+		}
+		// A promote may have been sent while this waited for the lock.
+		if topo, err = r.d.Store.GetTopology(rep.TopologyID); err != nil {
+			return repointOutcome{}, err
+		}
+		if msg := r.repointWait(topo, rep); msg != "" {
+			return repointOutcome{}, &RepointShown{msg}
 		}
 		return r.repointReplica(ctx, r.directCallInto, topo, rep, 0, actor{}), nil
 	}()

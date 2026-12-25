@@ -144,19 +144,24 @@ const (
 	textOldJobRemove = "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Buka halaman database replika " +
 		"ini dan ulangi Lepas database untuk database yang masih tercantum."
 	// textMasterReadOnly is P645: the master's name, twice. MySQL refused
-	// to make an account there because it is read-only.
+	// to make an account there because it is read-only. It names no button
+	// of the promote job's page: which one that page offers depends on the
+	// job. Root's command keeps the condition of textRootUnlockIf.
 	textMasterReadOnly = "Akun untuk replika belum bisa dibuat di master %s: MySQL di sana sedang hanya-baca (dikunci, " +
 		"misalnya oleh promote terencana), jadi menolak perubahan akun. Belum ada data yang diubah. Buat dulu master itu bisa " +
-		"ditulis lagi: selesaikan atau batalkan promote yang belum selesai di halaman pekerjaannya; bila tidak ada, tekan " +
-		"tombol Buka kunci master di halaman master %s. Bila tombol itu menolak atau tidak ada, administrator server membukanya " +
-		"di server master dengan sudo dbpanel agent unlock-master, hanya sesudah memastikan tidak ada server lain yang sudah " +
-		"atau akan menjadi master. Sesudah itu tekan Ulangi; bila Ulangi ditolak, mulai lagi pekerjaannya."
+		"ditulis lagi: bila ada promote yang belum selesai, buka halaman pekerjaannya dan ikuti pilihan yang ditampilkan di " +
+		"sana; bila tidak ada, tekan tombol Buka kunci master di halaman master %s. Bila tombol itu menolak atau tidak ada, " +
+		"administrator server membukanya di server master dengan sudo dbpanel agent unlock-master, hanya sesudah memastikan " +
+		"tidak ada server lain yang sudah atau akan menjadi master: bila ada kandidat promote, MySQL-nya terbaca baca-saja " +
+		"di server kandidat itu sendiri, atau host-nya mati. Sesudah itu tekan Ulangi; bila Ulangi ditolak, mulai lagi " +
+		"pekerjaannya."
 	// textMasterReadOnlyShort is P646, the bare cause of P645: the
 	// master's name.
 	textMasterReadOnlyShort = "MySQL di master %s sedang hanya-baca sehingga akun tidak bisa dibuat di sana; buat dulu " +
 		"master itu bisa ditulis lewat halaman master itu atau halaman pekerjaan promote-nya; bila panel menolak, " +
-		"administrator server membukanya di server master dengan sudo dbpanel agent unlock-master, hanya bila tidak ada " +
-		"server lain yang sudah atau akan menjadi master"
+		"administrator server membukanya di server master dengan sudo dbpanel agent unlock-master, hanya sesudah memastikan " +
+		"tidak ada server lain yang sudah atau akan menjadi master (MySQL di kandidat promote terbaca baca-saja di " +
+		"servernya sendiri, atau host-nya mati)"
 	// textRepointAccount is P552: the replica's name, the master's and the
 	// short cause.
 	textRepointAccount = "Replika %s belum mengikuti master baru %s: akun replikasinya belum bisa dipakai (%s). Master " +
@@ -196,12 +201,26 @@ const (
 	textRepointPromoteUnread = "Replika %s belum diarahkan: panel tidak bisa membaca catatan promote topologi ini, " +
 		"jadi belum pasti master yang tercatat masih boleh diikuti; tidak ada yang dikirim. Tekan \"Arahkan sekarang\" " +
 		"lagi; bila tetap begitu, penyebabnya tercatat di log layanan panel dan perlu ditangani administrator panel."
-	// textRepointHeld is P650 (the master's name): a held replica whose pin
-	// is the new master already and whose own report shows no channel to it.
-	// No quotes: replicas.last_error censors what is quoted.
-	textRepointHeld = "Server ini ditahan sesudah promote yang dibatalkan dan tidak punya kanal replikasi ke master %s, " +
-		"jadi tidak bisa diarahkan ulang. Salin ulang isinya dengan Resync ulang di halaman replika ini, selagi " +
-		"master tersambung. Bila Resync ulang ditolak agent dengan pesan yang menyebut sudo dbpanel agent " +
-		"set-role quarantined, jalankan perintah itu di server ini, lalu tekan Resync ulang lagi dan setujui " +
-		"di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel."
+	// textRepointHeld is P650 (the replica's name, then the master's): a
+	// held replica whose pin is the new master already and whose own report
+	// shows no channel to it. It names the replica: it is also a line of the
+	// promote job's log, on another server's page. No quotes:
+	// replicas.last_error censors what is quoted.
+	textRepointHeld = "Server %[1]s ditahan sesudah promote yang dibatalkan dan tidak punya kanal replikasi ke master %[2]s, " +
+		"jadi tidak bisa diarahkan ulang. Salin ulang isinya dengan Resync ulang di halaman replika server itu, selagi " +
+		"master tersambung. Bila Resync ulang ditolak agent dengan pesan yang menyuruh menjalankan sudo dbpanel agent " +
+		"set-role quarantined, jalankan perintah itu di server %[1]s, lalu tekan Resync ulang lagi dan setujui " +
+		"di server itu dengan perintah sudo dbpanel agent approve yang ditampilkan panel."
+	// textAttachSuperseding is P651 (the action, the promote job's id, the
+	// master's name): Buat replika, Resync ulang, Tambah database or Start
+	// replika of a held replica while that promote may still replace the
+	// master.
+	textAttachSuperseding = "%s tidak dijalankan: promote %s belum selesai dan master topologi ini masih %s, master lama " +
+		"yang sedang digantikannya, jadi tidak ada replika yang boleh disambungkan ke master itu. Belum ada yang diubah. " +
+		"Selesaikan dulu promote itu di halaman pekerjaannya (\"Ulangi dari tahap ini\", lalu ikuti pilihan yang " +
+		"ditampilkan halaman itu), lalu coba lagi."
+	// textAttachPromoteUnread is P652 (the action).
+	textAttachPromoteUnread = "%s tidak dijalankan: panel tidak bisa membaca catatan promote topologi ini, jadi belum " +
+		"pasti master yang tercatat masih boleh diikuti. Belum ada yang diubah. Coba lagi; bila tetap begitu, penyebabnya " +
+		"tercatat di log layanan panel dan perlu ditangani administrator panel."
 )

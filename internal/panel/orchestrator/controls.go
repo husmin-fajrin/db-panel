@@ -46,6 +46,9 @@ func (r *Runner) StartReplica(ctx context.Context, serverID int64) (released boo
 	if err := r.controllableReplica(serverID); err != nil {
 		return false, err
 	}
+	if err := r.refuseHeldStartToReplaced(ctx, serverID); err != nil {
+		return false, err
+	}
 	// One live call per server (PC-2): the button needs no password.
 	release, err := r.flight("start:" + fmt.Sprint(serverID))
 	if err != nil {
@@ -77,6 +80,37 @@ func (r *Runner) StartReplica(ctx context.Context, serverID int64) (released boo
 	}
 	r.replicaChanged(serverID)
 	return rs.HoldReleased, nil
+}
+
+// refuseHeldStartToReplaced refuses Start replika on a held replica while the
+// master of its topology is being replaced: the agent would release the hold
+// on that master's proof. The status is asked only in that window, and a
+// replica whose hold cannot be read is refused as a held one.
+func (r *Runner) refuseHeldStartToReplaced(ctx context.Context, serverID int64) error {
+	var refusal error
+	if err := func() error {
+		r.startMu.Lock()
+		defer r.startMu.Unlock()
+		rep, err := r.d.Store.GetReplicaByServer(serverID)
+		if err != nil {
+			return err
+		}
+		topo, err := r.d.Store.GetTopology(rep.TopologyID)
+		if err != nil {
+			return err
+		}
+		refusal = r.refuseAttachToReplaced(topo, "Start replika")
+		return nil
+	}(); err != nil || refusal == nil {
+		return err
+	}
+	if hv, err := r.HeldView(serverID); err == nil && !hv.Held {
+		var st proto.MySQLStatus
+		if serr := r.directCallInto(ctx, serverID, "mysql.status", nil, &st); serr == nil && st.HeldSince == 0 {
+			return nil
+		}
+	}
+	return refusal
 }
 
 // Relock makes a ready replica read-only (super_read_only) again. The

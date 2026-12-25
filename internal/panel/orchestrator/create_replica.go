@@ -188,6 +188,9 @@ func (r *Runner) StartCreateReplica(ctx context.Context, p CreateReplicaParams) 
 	if err := r.refuseWhileLockMayStand(topo.MasterServerID, "Buat replika"); err != nil {
 		return "", err
 	}
+	if err := r.refuseAttachToReplaced(topo, "Buat replika"); err != nil {
+		return "", err
+	}
 	quarantined := target.Role == store.RoleQuarantined
 	if quarantined {
 		old, err := r.d.Store.GetTopologyByOldMaster(target.ID)

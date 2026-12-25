@@ -21,11 +21,12 @@ func wantReadOnlyStep(t *testing.T, got string) {
 	t.Helper()
 	const want = "Akun untuk replika belum bisa dibuat di master db-master: MySQL di sana sedang hanya-baca (dikunci, " +
 		"misalnya oleh promote terencana), jadi menolak perubahan akun. Belum ada data yang diubah. Buat dulu master itu " +
-		"bisa ditulis lagi: selesaikan atau batalkan promote yang belum selesai di halaman pekerjaannya; bila tidak ada, " +
-		"tekan tombol Buka kunci master di halaman master db-master. Bila tombol itu menolak atau tidak ada, administrator " +
-		"server membukanya di server master dengan sudo dbpanel agent unlock-master, hanya sesudah memastikan tidak ada " +
-		"server lain yang sudah atau akan menjadi master. Sesudah itu tekan Ulangi; bila Ulangi ditolak, mulai lagi " +
-		"pekerjaannya."
+		"bisa ditulis lagi: bila ada promote yang belum selesai, buka halaman pekerjaannya dan ikuti pilihan yang " +
+		"ditampilkan di sana; bila tidak ada, tekan tombol Buka kunci master di halaman master db-master. Bila tombol itu " +
+		"menolak atau tidak ada, administrator server membukanya di server master dengan sudo dbpanel agent unlock-master, " +
+		"hanya sesudah memastikan tidak ada server lain yang sudah atau akan menjadi master: bila ada kandidat promote, " +
+		"MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati. Sesudah itu tekan Ulangi; bila " +
+		"Ulangi ditolak, mulai lagi pekerjaannya."
 	if got != want {
 		t.Fatalf("error = %q", got)
 	}
@@ -36,8 +37,9 @@ func wantReadOnlyCause(t *testing.T, got string) {
 	const want = "Pekerjaan di replica1 berhenti karena akun replikasi atau alamatnya belum bisa dipakai di master " +
 		"db-master. Sebab: MySQL di master db-master sedang hanya-baca sehingga akun tidak bisa dibuat di sana; buat dulu " +
 		"master itu bisa ditulis lewat halaman master itu atau halaman pekerjaan promote-nya; bila panel menolak, " +
-		"administrator server membukanya di server master dengan sudo dbpanel agent unlock-master, hanya bila tidak ada " +
-		"server lain yang sudah atau akan menjadi master. Perbaiki sebabnya, lalu tekan Ulangi."
+		"administrator server membukanya di server master dengan sudo dbpanel agent unlock-master, hanya sesudah memastikan tidak " +
+		"ada server lain yang sudah atau akan menjadi master (MySQL di kandidat promote terbaca baca-saja di servernya " +
+		"sendiri, atau host-nya mati). Perbaiki sebabnya, lalu tekan Ulangi."
 	if got != want {
 		t.Fatalf("error = %q", got)
 	}

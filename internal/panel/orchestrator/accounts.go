@@ -801,50 +801,75 @@ func (r *Runner) payDebtsPass(ctx context.Context, topologyID int64) {
 	})
 }
 
-// promoteUnfinished reports whether a promote of topo is queued, running or
-// waiting, or stopped after mysql.promote was sent and can still be
-// finished (unfinishedPromote's notion). A store that cannot be read says
-// yes.
+// promoteStand is what the records say of a topology's latest promote.
+type promoteStand int
+
+const (
+	promoteOver   promoteStand = iota // none, or finished
+	promoteOpen                       // may still change who the master is
+	promoteUnread                     // a record cannot be read
+)
+
+// promoteUnfinished reports whether promoteStands of topo is not over:
+// unreadable is never none.
 func (r *Runner) promoteUnfinished(topo store.Topology) bool {
-	unread := func(err error) bool {
-		r.log.Warn("replica account debts held: promote state not read", "topology_id", topo.ID, "err", err)
-		return true
+	return r.promoteStands(topo) != promoteOver
+}
+
+// promoteStands reads whether a promote of topo is queued, running or
+// waiting, or stopped after mysql.promote was sent and can still be
+// finished (unfinishedPromote's notion). A store or stored params that
+// cannot be read answer promoteUnread, unless the promotion itself is
+// recorded done or failed (nothing sent, or finished).
+func (r *Runner) promoteStands(topo store.Topology) promoteStand {
+	unread := func(err error) promoteStand {
+		r.log.Warn("promote state not read; its master is left alone", "topology_id", topo.ID, "err", err)
+		return promoteUnread
 	}
 	// The job exists on the old master before its promotion names it.
 	if j, busy, err := r.d.Store.ActiveJobForServer(topo.MasterServerID); err != nil {
 		return unread(err)
 	} else if busy && isPromote(j.Kind) {
-		return true
+		return promoteOpen
 	}
 	prom, err := r.d.Store.LatestPromotion(topo.ID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && prom.JobID == "") {
-		return false
+		return promoteOver
 	}
 	if err != nil {
 		return unread(err)
 	}
 	j, _, err := r.d.Store.GetJob(prom.JobID)
 	if errors.Is(err, store.ErrNotFound) {
-		return false
+		return promoteOver
 	}
 	if err != nil {
 		return unread(err)
 	}
 	switch j.Status {
 	case store.JobSucceeded, store.JobCanceled:
-		return false
+		return promoteOver
 	case store.JobQueued, store.JobRunning, store.JobWaiting:
-		return true
+		return promoteOpen
 	}
 	var st jobState
-	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil || !(st.PromoteSent || st.PastPoint) {
-		return false
+	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil {
+		if prom.Status == promotionDone || prom.Status == promotionFailed {
+			return promoteOver
+		}
+		return unread(err)
+	}
+	if !(st.PromoteSent || st.PastPoint) {
+		return promoteOver
 	}
 	reason, err := r.supersededBy(j)
 	if err != nil {
 		return unread(err)
 	}
-	return reason == ""
+	if reason != "" {
+		return promoteOver
+	}
+	return promoteOpen
 }
 
 // payDebtsWhile is payAccountDebts, asking held (nil: never) before
