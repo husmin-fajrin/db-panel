@@ -1712,6 +1712,13 @@ func (r *Runner) repointReplica(ctx context.Context, call agentCall, topo store.
 			msg := fmt.Sprintf(textRepointFailedState, r.nameOf(rep.ServerID), words)
 			return set(repointOutcome{state: store.ReplicaFailed, err: &RepointShown{msg}},
 				truncate("Arahkan ulang gagal: "+words, maxLogLine))
+		case r.heldOffChannel(ctx, call, topo, rep.ServerID):
+			// The hold refuses the account change before the channel is
+			// looked at, and needs_repoint offers no way to release it.
+			words := fmt.Sprintf(textRepointHeld, r.nameOf(topo.MasterServerID))
+			msg := fmt.Sprintf(textRepointFailedState, r.nameOf(rep.ServerID), words)
+			return set(repointOutcome{state: store.ReplicaFailed, err: &RepointShown{msg}},
+				"Arahkan ulang gagal: "+words)
 		default:
 			return failed(errors.New(r.causeText(err, accPassword, password)))
 		}
@@ -1755,6 +1762,41 @@ func (r *Runner) repointReplica(ctx context.Context, call agentCall, topo store.
 	return out
 }
 
+// heldOffChannel reports that serverID's own status, read now, says it is
+// held and has no channel to topo's source. A status that cannot be read
+// says neither.
+func (r *Runner) heldOffChannel(ctx context.Context, call agentCall, topo store.Topology, serverID int64) bool {
+	var st proto.MySQLStatus
+	if err := call(ctx, serverID, "mysql.status", nil, &st); err != nil {
+		r.log.Warn("held replica not read", "server_id", serverID, "err", logErr(err))
+		return false
+	}
+	rs := st.Replica
+	return st.HeldSince != 0 &&
+		(rs == nil || !strings.EqualFold(rs.SourceHost, topo.SourceHost) || rs.SourcePort != topo.SourcePort)
+}
+
+// repointWait is the guard of every repoint outside a promote's own steps:
+// while the latest promotion of topo is unfinished and topo still names
+// that promotion's old master, the master may be superseded, so nothing is
+// sent toward it for rep. It returns the text "Arahkan sekarang" shows, ""
+// when the repoint may go. A promote past its swap holds nothing back. A
+// record that cannot be read holds: unreadable is never none.
+func (r *Runner) repointWait(topo store.Topology, rep store.Replica) string {
+	prom, err := r.d.Store.LatestPromotion(topo.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return ""
+	}
+	if err != nil {
+		r.log.Warn("repoint held: promote record not read", "topology_id", topo.ID, "err", err)
+		return fmt.Sprintf(textRepointPromoteUnread, r.nameOf(rep.ServerID))
+	}
+	if prom.OldMasterServerID != topo.MasterServerID || !r.promoteUnfinished(topo) {
+		return ""
+	}
+	return fmt.Sprintf(textRepointSuperseding, r.nameOf(rep.ServerID), prom.JobID, r.nameOf(topo.MasterServerID))
+}
+
 // ErrNeedsRebuild answers RepointNow for a replica that holds transactions
 // the new master lacks: it is now needs_rebuild.
 var ErrNeedsRebuild = errors.New("replika punya transaksi yang tidak ada di master baru; bangun ulang dengan Resync ulang")
@@ -1779,7 +1821,13 @@ func (r *Runner) RepointNow(ctx context.Context, replicaServerID int64) error {
 			return store.Topology{}, rep, err
 		}
 		topo, err := r.d.Store.GetTopology(rep.TopologyID)
-		return topo, rep, err
+		if err != nil {
+			return topo, rep, err
+		}
+		if msg := r.repointWait(topo, rep); msg != "" {
+			return topo, rep, &RepointShown{msg}
+		}
+		return topo, rep, nil
 	}()
 	if err != nil {
 		return err
@@ -2068,6 +2116,10 @@ func (r *Runner) pendingRepoint(serverID int64) (store.Topology, store.Replica, 
 		return store.Topology{}, store.Replica{}, false
 	}
 	if _, busy, err := r.d.Store.ActiveJobForTopology(topo.ID, KindPromotePlanned, KindPromoteEmergency); err != nil || busy {
+		return store.Topology{}, store.Replica{}, false
+	}
+	if r.repointWait(topo, rep) != "" {
+		r.log.Info("repoint waits for the unfinished promote", "server_id", serverID)
 		return store.Topology{}, store.Replica{}, false
 	}
 	return topo, rep, true

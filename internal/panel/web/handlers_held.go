@@ -76,7 +76,7 @@ const textHeldExitResync = "Jalan keluarnya: \"Resync ulang\", selagi master ter
 // repointing.
 const textHeldExitRepoint = "Master topologi ini sudah berganti. Jalan keluarnya: \"Arahkan sekarang\", selagi master baru " +
 	"tersambung. Agent membandingkan dulu isi server ini dengan master baru; bila berbeda, baris ini menjadi " +
-	"\"perlu dibangun ulang\" dan jalannya \"Resync ulang\"."
+	"\"perlu dibangun ulang\" atau \"gagal\" dan jalannya \"Resync ulang\"."
 
 // P241 (R146, measured end to end): needs_repoint on a held server without a
 // channel. The agent does not move the source pin by itself, so the exit is

@@ -859,3 +859,257 @@ func TestRepointOldAgent(t *testing.T) {
 		})
 	}
 }
+
+// repointTriggers are the three ways a waiting replica is repointed without
+// a promote step: the master's agent connects, the replica's own agent
+// connects, and "Arahkan sekarang".
+var repointTriggers = map[string]func(g *promoteRig) error{
+	"master connects":  func(g *promoteRig) error { g.e.r.retryRepointsOn(g.m.id); return nil },
+	"replica connects": func(g *promoteRig) error { g.e.r.onOnline(g.b.id); return nil },
+	"Arahkan sekarang": func(g *promoteRig) error { return g.e.r.RepointNow(context.Background(), g.b.id) },
+}
+
+// waitingDuringSentPromote leaves rep-b waiting for a repoint of an earlier
+// promote while an emergency promote to cand is sent and unanswered: the
+// topology still names the old master, and its agent is back.
+func waitingDuringSentPromote(t *testing.T) (*promoteRig, string) {
+	t.Helper()
+	g := newPromoteRig(t)
+	id, _, release := g.sentUnanswered(t, true)
+	close(release)
+	if err := g.e.st.SetReplicaState(g.b.id, store.ReplicaNeedsRepoint, "menunggu"); err != nil {
+		t.Fatal(err)
+	}
+	g.m.mu.Lock()
+	g.m.silent, g.m.statusUUID = nil, masterUUID
+	g.m.mu.Unlock()
+	g.m.attach()
+	g.h.set(g.m.id, replicaView(masterGTID, masterGTID))
+	scriptLink(g.b, "10.0.0.3", masterUUID)
+	return g, id
+}
+
+// linkCommands are what a repoint of rep-b toward db-master would send.
+func (g *promoteRig) linkCounts() [4]int {
+	return [4]int{g.m.count("mysql.ensureReplicaAccount"), g.m.count("mysql.testSourceLogin"),
+		g.b.count("mysql.testSourceLogin"), g.b.count("mysql.repoint")}
+}
+
+func TestNoRepointTowardAMasterBeingReplaced(t *testing.T) {
+	for name, trigger := range repointTriggers {
+		t.Run(name, func(t *testing.T) {
+			g, id := waitingDuringSentPromote(t)
+			before := g.linkCounts()
+			err := trigger(g)
+			if after := g.linkCounts(); after != before {
+				t.Errorf("commands (ensure, master login, replica login, repoint) %v -> %v", before, after)
+			}
+			if rep := g.e.replica(g.b.id); rep.State != store.ReplicaNeedsRepoint || rep.LastError != "menunggu" {
+				t.Errorf("replica = %s %q", rep.State, rep.LastError)
+			}
+			if name != "Arahkan sekarang" {
+				return
+			}
+			want := "Replika rep-b belum diarahkan: promote " + id + " belum selesai dan master topologi ini masih db-master, " +
+				"master lama yang sedang digantikannya, jadi tidak ada yang dikirim ke master itu maupun ke replika ini. " +
+				"Selesaikan dulu promote itu di halaman pekerjaannya (\"Ulangi dari tahap ini\", lalu ikuti pilihan yang " +
+				"ditampilkan halaman itu). Bila sesudahnya replika ini masih perlu diarahkan ulang, tekan \"Arahkan sekarang\" lagi."
+			if shown, ok := errors.AsType[*RepointShown](err); !ok || shown.Msg != want {
+				t.Errorf("RepointNow = %v", err)
+			}
+		})
+	}
+}
+
+// TestNoRepointWhenPromoteRecordUnread: a promotion record that cannot be
+// read is not "no promotion".
+func TestNoRepointWhenPromoteRecordUnread(t *testing.T) {
+	for name, trigger := range repointTriggers {
+		t.Run(name, func(t *testing.T) {
+			g := newPromoteRig(t)
+			g.promotedWithout(g.b)
+			g.b.attach()
+			db, err := sql.Open("sqlite", "file:"+g.e.dbPath+"?_pragma=busy_timeout(5000)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(`ALTER TABLE promotions RENAME TO promotions_gone`); err != nil {
+				t.Fatal(err)
+			}
+			before := g.b.count("mysql.repoint")
+			// The master of this topology is cand since the promote.
+			if name == "master connects" {
+				g.e.r.retryRepointsOn(g.c.id)
+			} else {
+				err = trigger(g)
+			}
+			if n := g.b.count("mysql.repoint"); n != before {
+				t.Errorf("repointed %d times", n-before)
+			}
+			if rep := g.e.replica(g.b.id); rep.State != store.ReplicaNeedsRepoint {
+				t.Errorf("replica = %s", rep.State)
+			}
+			if name != "Arahkan sekarang" {
+				return
+			}
+			want := "Replika rep-b belum diarahkan: panel tidak bisa membaca catatan promote topologi ini, jadi belum pasti " +
+				"master yang tercatat masih boleh diikuti; tidak ada yang dikirim. Tekan \"Arahkan sekarang\" lagi; bila " +
+				"tetap begitu, penyebabnya tercatat di log layanan panel dan perlu ditangani administrator panel."
+			if shown, ok := errors.AsType[*RepointShown](err); !ok || shown.Msg != want {
+				t.Errorf("RepointNow = %v", err)
+			}
+		})
+	}
+}
+
+// TestRepointRetriedAfterSwapOfUnfinishedPromote: a promote partial after the
+// swap holds no repoint back, by any trigger.
+func TestRepointRetriedAfterSwapOfUnfinishedPromote(t *testing.T) {
+	for name, trigger := range repointTriggers {
+		t.Run(name, func(t *testing.T) {
+			g := newPromoteRig(t)
+			e := g.e
+			g.b.fail("mysql.repoint", "gagal")
+			id, err := e.r.StartPromote(context.Background(), g.promoteParams())
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.waitJob(id, store.JobPartial)
+			e.waitIdle(id)
+			if !e.r.promoteUnfinished(g.topoNow()) {
+				t.Fatal("the promote reads finished")
+			}
+			g.b.reply("mysql.repoint", proto.RepointResult{IORunning: true, SSLVerifyServerCert: true})
+			if name == "master connects" {
+				e.r.retryRepointsOn(g.c.id)
+			} else if err := trigger(g); err != nil {
+				t.Fatal(err)
+			}
+			if rep := e.replica(g.b.id); rep.State != store.ReplicaReady {
+				t.Fatalf("replica = %s %q", rep.State, rep.LastError)
+			}
+		})
+	}
+}
+
+// TestRepointMasterAndReplicaConnectTogether: one repoint, one account.
+func TestRepointMasterAndReplicaConnectTogether(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	g.promotedWithout(g.b)
+	g.b.attach()
+	ensured, repointed := g.c.count("mysql.ensureReplicaAccount"), g.b.count("mysql.repoint")
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(2)
+		go func() { defer wg.Done(); e.r.retryRepointsOn(g.c.id) }()
+		go func() { defer wg.Done(); e.r.onOnline(g.b.id) }()
+	}
+	wg.Wait()
+	if rep := e.replica(g.b.id); rep.State != store.ReplicaReady {
+		t.Fatalf("replica = %s %q", rep.State, rep.LastError)
+	}
+	if n, m := g.b.count("mysql.repoint")-repointed, g.c.count("mysql.ensureReplicaAccount")-ensured; n != 1 || m != 1 {
+		t.Fatalf("repointed %d times, account ensured %d times", n, m)
+	}
+	if rows := g.accountRows(g.b); len(rows) != 1 {
+		t.Fatalf("accounts of rep-b = %+v", rows)
+	}
+}
+
+// heldPinnedReplica is rep-b waiting for its repoint, held by its agent,
+// with its source pin already the new master. status scripts what it reports
+// after it refused the account change: nil means it cannot be read.
+func heldPinnedReplica(t *testing.T, status func(topo store.Topology) *proto.MySQLStatus) *promoteRig {
+	t.Helper()
+	g := newPromoteRig(t)
+	g.promotedWithout(g.b)
+	g.b.attach()
+	topo := g.topoNow()
+	g.b.fail("mysql.repoint", "master baru 10.0.0.2:3306 adalah sumber yang sudah dipin; tidak ada yang diarahkan ulang")
+	refused := false
+	var mu sync.Mutex
+	g.b.on("mysql.setReplicationAccount", func(json.RawMessage) (any, error) {
+		mu.Lock()
+		refused = true
+		mu.Unlock()
+		return nil, &commands.ParamError{Msg: "replikasi server ini ditahan sesudah promote yang dibatalkan; perintah " +
+			"mysql.setReplicationAccount tidak dijalankan. Jalan keluarnya ada di halaman replika ini di panel"}
+	})
+	g.b.on("mysql.status", func(json.RawMessage) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		st := proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID, ServerUUID: targetUUID,
+			SuperReadOnly: true, ReadOnly: true, TLSAvailable: true, HeldSince: 1796000000,
+			Replica: &proto.ReplicaStatus{SourceHost: topo.SourceHost, SourcePort: topo.SourcePort}}
+		if !refused {
+			return st, nil
+		}
+		s := status(topo)
+		if s == nil {
+			return nil, &commands.ParamError{Msg: "MySQL mati"}
+		}
+		return *s, nil
+	})
+	return g
+}
+
+func TestRepointHeldReplicaWithoutItsChannel(t *testing.T) {
+	held := func(rs *proto.ReplicaStatus) func(store.Topology) *proto.MySQLStatus {
+		return func(store.Topology) *proto.MySQLStatus {
+			return &proto.MySQLStatus{HeldSince: 1796000000, Replica: rs}
+		}
+	}
+	for name, status := range map[string]func(store.Topology) *proto.MySQLStatus{
+		"no channel":     held(nil),
+		"another source": held(&proto.ReplicaStatus{SourceHost: "10.0.0.1", SourcePort: 3306}),
+		"another port": func(topo store.Topology) *proto.MySQLStatus {
+			return held(&proto.ReplicaStatus{SourceHost: topo.SourceHost, SourcePort: topo.SourcePort + 1})(topo)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := heldPinnedReplica(t, status)
+			err := g.e.r.RepointNow(context.Background(), g.b.id)
+			words := "Server ini ditahan sesudah promote yang dibatalkan dan tidak punya kanal replikasi ke master cand, jadi " +
+				"tidak bisa diarahkan ulang. Salin ulang isinya dengan Resync ulang di halaman replika ini, selagi " +
+				"master tersambung. Bila Resync ulang ditolak agent dengan pesan yang menyebut sudo dbpanel agent " +
+				"set-role quarantined, jalankan perintah itu di server ini, lalu tekan Resync ulang lagi dan setujui " +
+				"di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel."
+			want := "Replika rep-b tidak bisa diarahkan ulang dan ditandai Gagal. " + words
+			if shown, ok := errors.AsType[*RepointShown](err); !ok || shown.Msg != want {
+				t.Fatalf("RepointNow = %v", err)
+			}
+			if rep := g.e.replica(g.b.id); rep.State != store.ReplicaFailed || rep.LastError != "Arahkan ulang gagal: "+words {
+				t.Fatalf("replica = %s %q", rep.State, rep.LastError)
+			}
+		})
+	}
+	for name, status := range map[string]func(store.Topology) *proto.MySQLStatus{
+		"report unreadable": func(store.Topology) *proto.MySQLStatus { return nil },
+		"the right channel": func(topo store.Topology) *proto.MySQLStatus {
+			return held(&proto.ReplicaStatus{SourceHost: topo.SourceHost, SourcePort: topo.SourcePort})(topo)
+		},
+		"not held": func(store.Topology) *proto.MySQLStatus { return &proto.MySQLStatus{} },
+	} {
+		t.Run("stays: "+name, func(t *testing.T) {
+			g := heldPinnedReplica(t, status)
+			if err := g.e.r.RepointNow(context.Background(), g.b.id); err == nil {
+				t.Fatal("accepted")
+			}
+			rep := g.e.replica(g.b.id)
+			if rep.State != store.ReplicaNeedsRepoint || !strings.Contains(rep.LastError, "ditahan sesudah promote yang dibatalkan; perintah") {
+				t.Fatalf("replica = %s %q", rep.State, rep.LastError)
+			}
+		})
+	}
+}
+
+func (g *promoteRig) topoNow() store.Topology {
+	g.e.t.Helper()
+	topo, err := g.e.st.GetTopology(g.topo.ID)
+	if err != nil {
+		g.e.t.Fatal(err)
+	}
+	return topo
+}

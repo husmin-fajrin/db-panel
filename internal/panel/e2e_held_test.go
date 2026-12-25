@@ -574,3 +574,98 @@ func TestE2EHeldNeedsRepointArahkanSekarang(t *testing.T) {
 		}
 	}
 }
+
+// TestE2EHeldPinnedNewMasterResync (Task 12): a held replica whose source
+// pin is the new master already (a repoint whose "needs rebuild" answer was
+// lost) and whose channel still names the old master cannot be pointed again;
+// "Arahkan sekarang" records it failed, and "Resync ulang" copies it and
+// releases the hold. With a promote record the agent refuses the load and
+// names root's way, which the same text passes on.
+func TestE2EHeldPinnedNewMasterResync(t *testing.T) {
+	for _, promoting := range []bool{false, true} {
+		t.Run(fmt.Sprintf("promote record %v", promoting), func(t *testing.T) {
+			e := startE2EPromoteTopology(t)
+			e.promotedHeldNeedsRepoint(t, promoting)
+			n := e.rb
+			// A transaction of its own, then the pin moved as that repoint did.
+			execSQL(t, n.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF",
+				"CREATE DATABASE punya_sendiri", "SET GLOBAL super_read_only = ON")
+			n.agent.stop(t)
+			pins, err := mysql.LoadPins(n.agent.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := pins.SetSource(e.ra.host, e.ra.inst.Port); err != nil {
+				t.Fatal(err)
+			}
+			n.agent.start(t)
+			waitForWithin(t, e2eWait, n.name+" reported held", func() bool {
+				v, ok := e.p.Monitor.View(n.srv())
+				return ok && v.Snap != nil && v.Snap.HeldSince > 0
+			})
+
+			path := "/replicas/" + strconv.FormatInt(n.srv(), 10)
+			status, body := e.ui.post(path+"/repoint", url.Values{})
+			rep, err := e.p.Store.GetReplicaByServer(n.srv())
+			if err != nil || rep.State != store.ReplicaFailed || !strings.Contains(rep.LastError, "tidak punya kanal replikasi ke master") {
+				t.Fatalf("Arahkan sekarang = %d, replica %+v, %v:\n%s", status, rep, err, pageText(body))
+			}
+
+			// Resync ulang's gate reads the new master's report.
+			waitForWithin(t, e2eWait, e.ra.name+" reported pinned master", func() bool {
+				v, ok := e.p.Monitor.View(e.ra.srv())
+				return ok && v.Snap != nil && v.Snap.RolePin == store.RoleMaster
+			})
+			loc := e.ui.postRedirect(path+"/resync/prepare", nil)
+			var wipe []string
+			for _, m := range wipeListRe.FindAllStringSubmatch(e.ui.get(loc), -1) {
+				wipe = append(wipe, m[1])
+			}
+			start := func() string {
+				// The database only this replica has is acknowledged as lost.
+				return e.ui.postJob(path+"/resync", url.Values{"confirm_name": {n.name}, "wipe_list[]": wipe,
+					"wipe_only[]":   {"punya_sendiri"},
+					"confirm_token": {e.ui.confirmToken(web.ActResync, "replica", n.srv())}})
+			}
+			if !promoting {
+				// The job asks before it erases the settings naming the old master.
+				job := waitJob(t, e.p, start(), e2eCreateTimeout, func(j store.Job) bool { e.ui.approveJobAck(j, false, false); return true })
+				if job.Status != store.JobSucceeded {
+					t.Fatalf("resync ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, job.ID))
+				}
+			} else {
+				job := waitJob(t, e.p, start(), e2eCreateTimeout, func(j store.Job) bool { e.ui.approveJobAck(j, false, false); return true })
+				if log := jobLogText(t, e.p, job.ID); job.Status != store.JobFailed ||
+					!strings.Contains(job.Error+log, "sudo dbpanel agent set-role quarantined") {
+					t.Fatalf("resync with a promote record ended %s: %s\n%s", job.Status, job.Error, log)
+				}
+				var out, errOut strings.Builder
+				seams, _ := nodeCLISeams(n)
+				if rc := agent.RunCLIWith([]string{"set-role", "quarantined", "--ya", "--dir", n.agent.dir}, strings.NewReader(""),
+					&out, &errOut, seams); rc != 0 {
+					t.Fatalf("set-role quarantined exited %d\n%s%s", rc, out.String(), errOut.String())
+				}
+				job = waitJob(t, e.p, start(), e2eCreateTimeout, func(j store.Job) bool { e.ui.approveJobAck(j, false, false); return true })
+				log := jobLogText(t, e.p, job.ID)
+				for i := 0; job.Status == store.JobFailed && approveCodeOf(job.Error+log) != "" && i < 3; i++ {
+					approveOn(t, n, approveCodeOf(job.Error+log))
+					form := e.ui.retryForm(job.ID, n.srv(), false)
+					form.Set("wipe_only[]", "punya_sendiri")
+					if status, body := e.ui.post("/jobs/"+job.ID+"/retry", form); status != http.StatusSeeOther {
+						t.Fatalf("Ulangi = %d:\n%s", status, pageText(body))
+					}
+					job = waitJob(t, e.p, job.ID, e2eCreateTimeout, func(j store.Job) bool { e.ui.approveJobAck(j, false, false); return true })
+					log = jobLogText(t, e.p, job.ID)
+				}
+				if job.Status != store.JobSucceeded {
+					t.Fatalf("the way the agent names did not reach its end: %s: %s\n%s", job.Status, job.Error, log)
+				}
+			}
+			after, _ := mysql.LoadPins(n.agent.dir)
+			_, held, _ := after.ReadHold()
+			if rep, err := e.p.Store.GetReplicaByServer(n.srv()); err != nil || rep.State != store.ReplicaReady || held {
+				t.Fatalf("after Resync ulang: replica %+v, %v, held %v", rep, err, held)
+			}
+		})
+	}
+}

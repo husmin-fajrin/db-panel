@@ -185,4 +185,23 @@ const (
 	// textRepointMasterOffline is P647, the short cause of P552 when the new
 	// master's agent is not connected: the master's name.
 	textRepointMasterOffline = "agent di master %s tidak tersambung; panel mencobanya lagi saat agent itu tersambung"
+	// textRepointSuperseding is P648 (the replica's name, the promote job's
+	// id, the master's name): "Arahkan sekarang" while that promote may
+	// still replace the master the topology names.
+	textRepointSuperseding = "Replika %s belum diarahkan: promote %s belum selesai dan master topologi ini masih %s, " +
+		"master lama yang sedang digantikannya, jadi tidak ada yang dikirim ke master itu maupun ke replika ini. " +
+		"Selesaikan dulu promote itu di halaman pekerjaannya (\"Ulangi dari tahap ini\", lalu ikuti pilihan yang " +
+		"ditampilkan halaman itu). Bila sesudahnya replika ini masih perlu diarahkan ulang, tekan \"Arahkan sekarang\" lagi."
+	// textRepointPromoteUnread is P649 (the replica's name).
+	textRepointPromoteUnread = "Replika %s belum diarahkan: panel tidak bisa membaca catatan promote topologi ini, " +
+		"jadi belum pasti master yang tercatat masih boleh diikuti; tidak ada yang dikirim. Tekan \"Arahkan sekarang\" " +
+		"lagi; bila tetap begitu, penyebabnya tercatat di log layanan panel dan perlu ditangani administrator panel."
+	// textRepointHeld is P650 (the master's name): a held replica whose pin
+	// is the new master already and whose own report shows no channel to it.
+	// No quotes: replicas.last_error censors what is quoted.
+	textRepointHeld = "Server ini ditahan sesudah promote yang dibatalkan dan tidak punya kanal replikasi ke master %s, " +
+		"jadi tidak bisa diarahkan ulang. Salin ulang isinya dengan Resync ulang di halaman replika ini, selagi " +
+		"master tersambung. Bila Resync ulang ditolak agent dengan pesan yang menyebut sudo dbpanel agent " +
+		"set-role quarantined, jalankan perintah itu di server ini, lalu tekan Resync ulang lagi dan setujui " +
+		"di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel."
 )

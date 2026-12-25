@@ -27,7 +27,7 @@ const (
 		`itu menunjukkan server mana yang bisa dipromosikan.`
 	wantP235 = `Master topologi ini sudah berganti. Jalan keluarnya: "Arahkan sekarang", selagi master baru tersambung. ` +
 		`Agent membandingkan dulu isi server ini dengan master baru; bila berbeda, baris ini menjadi "perlu dibangun ulang" ` +
-		`dan jalannya "Resync ulang".`
+		`atau "gagal" dan jalannya "Resync ulang".`
 	wantP241 = `Master topologi ini sudah berganti dan server ini tidak punya kanal replikasi. Jalan keluarnya tiga langkah: ` +
 		`(1) "Lepas replika" di halaman ini; (2) di server ini jalankan sudo dbpanel agent set-source %s; (3) "Buat replika" ` +
 		`dari halaman master baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru.`
