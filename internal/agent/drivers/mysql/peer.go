@@ -152,6 +152,38 @@ func openPeerConn(ctx context.Context, c proto.PeerCred, timeout time.Duration) 
 // openPeerConnWire is openPeerConn that notes in wire what the connection
 // showed (the address dialled, the server's first packet).
 func openPeerConnWire(ctx context.Context, c proto.PeerCred, timeout time.Duration, wire *peerWire) (*sql.Conn, *sql.DB, error) {
+	return openPeerConnSecured(ctx, c, timeout, wire, func(cfg *drv.Config) error {
+		if !c.Verify {
+			cfg.TLSConfig = "skip-verify"
+			return nil
+		}
+		// The path is the panel's (AG2-3): never os.ReadFile on it.
+		pem, err := readCAFile(c.SSLCA)
+		if err != nil {
+			return err
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return errors.New("berkas CA tidak berisi sertifikat")
+		}
+		verifyPeerTLS(cfg, pool, wire)
+		return nil
+	})
+}
+
+// verifyPeerTLS makes cfg require TLS with a certificate of pool that
+// identifies the address dialled, as wire notes it.
+func verifyPeerTLS(cfg *drv.Config, pool *x509.CertPool, wire *peerWire) {
+	// The peer is identified by the address dialled, not by the name it
+	// is listed under (peerIdentity). InsecureSkipVerify only switches
+	// off the library's name-bound check; VerifyConnection does the
+	// whole verification, and its error fails the handshake.
+	cfg.TLS = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12,
+		InsecureSkipVerify: true, VerifyConnection: peerIdentity(pool, wire)}
+}
+
+// openPeerConnSecured is openPeerConnWire with the TLS rule set by secure.
+func openPeerConnSecured(ctx context.Context, c proto.PeerCred, timeout time.Duration, wire *peerWire, secure func(*drv.Config) error) (*sql.Conn, *sql.DB, error) {
 	cfg := drv.NewConfig()
 	cfg.User, cfg.Passwd = c.User, c.Password
 	cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
@@ -164,27 +196,12 @@ func openPeerConnWire(ctx context.Context, c proto.PeerCred, timeout time.Durati
 			return nil, err
 		}
 		wire.setRemote(conn.RemoteAddr())
+		wire.setLocal(conn.LocalAddr())
 		return &limitedConn{Conn: conn, left: maxPeerAnswer, wire: wire}, nil
 	}
 	tagAgent(cfg)
-	if c.Verify {
-		// The path is the panel's (AG2-3): never os.ReadFile on it.
-		pem, err := readCAFile(c.SSLCA)
-		if err != nil {
-			return nil, nil, err
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, nil, errors.New("berkas CA tidak berisi sertifikat")
-		}
-		// The peer is identified by the address dialled, not by the name it
-		// is listed under (peerIdentity). InsecureSkipVerify only switches
-		// off the library's name-bound check; VerifyConnection does the
-		// whole verification, and its error fails the handshake.
-		cfg.TLS = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12,
-			InsecureSkipVerify: true, VerifyConnection: peerIdentity(pool, wire)}
-	} else {
-		cfg.TLSConfig = "skip-verify"
+	if err := secure(cfg); err != nil {
+		return nil, nil, err
 	}
 	conn, err := drv.NewConnector(cfg)
 	if err != nil {
@@ -401,6 +418,10 @@ func (st PeerState) markerReadableAny() (promoteMarker, error) {
 func startLockInitFile(initFile string) bool {
 	return initFile != "" && filepath.Base(initFile) == StartLockFile
 }
+
+// textSourceVerifyRequired is P529: a command that carries credentials to
+// the replication source was not asked to verify its certificate.
+const textSourceVerifyRequired = "perintah %s ditolak: sertifikat MySQL server sumber wajib diperiksa, dan permintaan ini tidak memintanya; tidak ada yang diubah. Perbarui panel ke versi yang sama dengan agent ini, lalu ulangi"
 
 // maxPeerAnswer bounds what one ReadPeer reads from the peer (TLS
 // included); maxPeerErr bounds its error text.

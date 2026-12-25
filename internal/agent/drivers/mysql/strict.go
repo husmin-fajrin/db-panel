@@ -95,6 +95,8 @@ var strictCommands = map[string]strictClass{
 	// MySQL's own key and certificate.
 	"mysql.tlsRequest": strictProtected,
 	"mysql.tlsInstall": strictProtected,
+	// Takes credentials from this server to the source the panel names.
+	"mysql.testSourceLogin": strictProtected,
 
 	// The role table refuses these on a quarantined server.
 	"mysql.lockForPromote": strictRoleRefused,

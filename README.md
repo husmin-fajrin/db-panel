@@ -7985,6 +7985,13 @@ Jawaban agent di master tentang akun `dbpanel_dump_…` atau `dbpanel_klon_…`,
 - "akun <akun> sudah ada; agent tidak mengubah akun yang sudah ada (sandi dan
   haknya tetap)". Ulangi: panel membuat akun dengan nama baru.
 
+**Sertifikat server sumber.**
+Jawaban agent di replika sebelum mengirim akun ke server sumber, tampil sebagai pesan dari agent.
+
+- "perintah <perintah> ditolak: sertifikat MySQL server sumber wajib diperiksa,
+  dan permintaan ini tidak memintanya; tidak ada yang diubah. Perbarui panel ke
+  versi yang sama dengan agent ini, lalu ulangi". Perbarui panel, lalu ulangi.
+
 #### performance_schema
 
 Tertulis: "performance_schema mati di master <server>."

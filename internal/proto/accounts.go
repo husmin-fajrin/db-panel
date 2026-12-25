@@ -67,3 +67,26 @@ func UsableAccountIP(host string) (ip string, ok bool) {
 	}
 	return a.String(), true
 }
+
+// TestSourceLoginParams are the parameters of mysql.testSourceLogin: from
+// this server, log in to the replication source over TLS verified against
+// CAPEM (the CA itself, not a path on this server).
+type TestSourceLoginParams struct {
+	Source       PeerCred `json:"source"` // host, port, check login; SSLCA (a path) and Verify are not read
+	CAPEM        string   `json:"ca_pem"`
+	TestUser     string   `json:"test_user,omitempty"`
+	TestPassword string   `json:"test_password,omitempty"`
+}
+
+// TestSourceLoginResult is its answer.
+type TestSourceLoginResult struct {
+	LocalAddr string `json:"local_addr"` // this end of the connection, one IP
+	// SeenHost is the host part of USER() exactly as the source says it. It
+	// is not always an IP: a source that looks names up and finds one for
+	// this server says the name.
+	SeenHost   string `json:"seen_host"`
+	ServerUUID string `json:"server_uuid"`
+	TestOK     bool   `json:"test_ok"`
+	TestErrno  int    `json:"test_errno,omitempty"`
+	TestError  string `json:"test_error,omitempty"` // cut, never the password
+}

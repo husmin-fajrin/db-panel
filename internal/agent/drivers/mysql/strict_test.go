@@ -44,6 +44,7 @@ var protectedCases = []pinCase{
 	{"mysql.sweepDumpUsers", proto.SweepDumpUsersParams{OlderThanSec: 3600}},
 	{"mysql.tlsRequest", nil},
 	{"mysql.tlsInstall", proto.TLSInstallParams{CertPEM: "x", CAPEM: "y", VerifyHost: "db1"}},
+	{"mysql.testSourceLogin", proto.TestSourceLoginParams{Source: proto.PeerCred{Host: "127.0.0.1", Port: 1, User: "dbpanel_cek", Password: "rahasia"}, CAPEM: selfSignedCAPEM()}},
 }
 
 // TestQuarantinedStrictModeRefusesProtected: on a quarantined server

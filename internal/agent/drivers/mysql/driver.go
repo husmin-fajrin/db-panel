@@ -325,6 +325,7 @@ func (d *Driver) Register(reg *commands.Registry) {
 	d.registerConfigure(reg)
 	d.registerUsers(reg)
 	d.registerReplicaAccounts(reg)
+	d.registerSourceLogin(reg)
 	d.registerSnapshot(reg)
 	d.registerReplication(reg)
 	d.registerInstall(reg)

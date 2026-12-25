@@ -829,6 +829,7 @@ func registryParams() map[string]any {
 		"mysql.setReplicationFilter": proto.ReplicationFilterParams{Databases: []string{"toko"}},
 		"mysql.sweepDumpUsers":       proto.SweepDumpUsersParams{OlderThanSec: 3600},
 		"mysql.tlsInstall":           proto.TLSInstallParams{},
+		"mysql.testSourceLogin":      proto.TestSourceLoginParams{Source: proto.PeerCred{Host: "127.0.0.1", Port: 1, User: "dbpanel_cek", Password: "rahasia"}, CAPEM: selfSignedCAPEM()},
 		"mysql.tlsTrust":             proto.TLSTrustParams{},
 		"mysql.unlockPromote":        proto.UnlockPromoteParams{},
 		"mysql.waitSynced":           proto.WaitSyncedParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5", TimeoutSec: 1},
