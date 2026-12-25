@@ -1860,6 +1860,11 @@ func SessionsAfter(ctx context.Context, h Host, name string, between func()) (in
 	return len(ids), err
 }
 
+// CleanCopyAccounts is cleanCopyAccounts.
+func CleanCopyAccounts(ctx context.Context, db *sql.DB, checkPassword string) error {
+	return cleanCopyAccounts(ctx, db, checkPassword)
+}
+
 // HoldChannel takes the channel lock as a command that runs long does.
 func (d *Driver) HoldChannel() (release func()) {
 	d.channelMu.Lock()

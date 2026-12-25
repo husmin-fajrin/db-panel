@@ -225,6 +225,13 @@ func TestCreateReplicaSubsetUsesDumpWithFilter(t *testing.T) {
 	if !slices.Equal(snap.Databases, []string{"a"}) || snap.EstimateBytes != 100 || snap.DropExisting || !snap.SSL {
 		t.Fatalf("dumpFrom params = %+v", snap)
 	}
+	// A first copy of some databases: the agent makes the check login.
+	if snap.CheckPassword != replPW {
+		t.Fatalf("dumpFrom check_password = %q, want the topology's", snap.CheckPassword)
+	}
+	if log := e.jobLog(id); strings.Contains(log, replPW) {
+		t.Fatalf("job log holds the replication password:\n%s", log)
+	}
 	wantDumpAccount(t, m, snap, "10.0.0.2")
 	var src proto.ReplicationSourceParams
 	r.params("mysql.configureReplication", &src)
@@ -426,6 +433,9 @@ func TestForceDumpSkipsClone(t *testing.T) {
 	r.params("mysql.dumpFrom", &snap)
 	if len(snap.Databases) != 0 {
 		t.Fatalf("dump of all databases sent %v", snap.Databases)
+	}
+	if snap.CheckPassword != "" {
+		t.Fatalf("dump of all databases sent a check_password %q", snap.CheckPassword)
 	}
 	wantDumpAccount(t, m, snap, "10.0.0.2")
 	var conf proto.ConfigureParams

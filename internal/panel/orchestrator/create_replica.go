@@ -789,6 +789,11 @@ func (jr *jobRun) replicaSnapshot(ctx context.Context, approved bool) (outcome, 
 	if jr.st.Method == "dump" {
 		cmd = "mysql.dumpFrom"
 		p.User, p.Password, p.Databases = "", "", jr.st.Databases
+		// A first copy of some databases: the replica filters the master's
+		// account statements out, so the agent makes the check login.
+		if len(p.Databases) > 0 {
+			p.CheckPassword = password
+		}
 	}
 	// An earlier attempt's copy still running (a retry, or a panel
 	// restart) is waited for: nothing may be dropped under it.

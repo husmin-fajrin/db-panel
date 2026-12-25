@@ -128,7 +128,8 @@ func (e *e2ePromoteTopology) loadFrom(t *testing.T, n *e2eNode, kind string) (re
 		}
 		var started proto.StartedJob
 		if got := e.callAgentResult(t, n, kind, proto.SnapshotParams{Host: m.host, Port: m.inst.Port,
-			User: user, Password: e2eLoadDumpPass, Databases: []string{"a"}, SSL: true}, &started); got != "" {
+			User: user, Password: e2eLoadDumpPass, Databases: []string{"a"}, SSL: true,
+			CheckPassword: "cek-Sandi-e2e"}, &started); got != "" {
 			return got, ""
 		}
 		return "", e.jobWarning(t, n, started.JobID)

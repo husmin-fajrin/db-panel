@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -51,7 +52,9 @@ var errLoadEnded = errors.New("mysql load ended")
 // is refused), read-only is lifted until the load ends, and, in ON mode,
 // the binary logs and GTID history are reset so the dump's SET
 // @@GLOBAL.GTID_PURGED applies. A dump drops no database: DropExisting is
-// refused (validateSnapshot); the panel uses mysql.dropDatabases.
+// refused (validateSnapshot); the panel uses mysql.dropDatabases. A first
+// copy of named databases also removes the panel's service accounts here and
+// makes the check login with p.CheckPassword (cleanCopyAccounts).
 //
 // The real run takes a brief FLUSH TABLES WITH READ LOCK on the master
 // until its consistent snapshot opens (mysqldump does so to read the GTID
@@ -106,6 +109,12 @@ func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams
 		return res, err
 	}
 	gtidMode := dumpGTIDMode(executed, rs != nil, p)
+	// A first copy of some databases: the agent makes the check login
+	// itself (copy_cleanup.go), so it needs the password now.
+	firstPartial := gtidMode == "ON" && len(p.Databases) > 0
+	if firstPartial && p.CheckPassword == "" {
+		return res, &commands.ParamError{Msg: textDumpNeedsCheckPassword}
+	}
 	// Resetting the binary logs (ON mode) on a server replicas read from
 	// would break them.
 	if gtidMode == "ON" {
@@ -180,6 +189,12 @@ func dumpFrom(j *jobs.Job, h Host, creds CredentialStore, p proto.SnapshotParams
 	}()
 	if gtidMode == "ON" {
 		if err := resetBinaryLogs(ctx, db); err != nil {
+			return res, err
+		}
+	}
+	// Before the load, inside the lift: a failure here loads nothing.
+	if firstPartial {
+		if err := cleanCopyAccounts(ctx, db, p.CheckPassword); err != nil {
 			return res, err
 		}
 	}

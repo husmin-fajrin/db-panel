@@ -8027,6 +8027,16 @@ Jawaban agent di master tentang akun `dbpanel_dump_…` atau `dbpanel_klon_…`,
 - "akun <akun> sudah ada; agent tidak mengubah akun yang sudah ada (sandi dan
   haknya tetap)". Ulangi: panel membuat akun dengan nama baru.
 
+**Salinan pertama sebagian database.**
+Jawaban agent di replika saat menyalin, tampil sebagai pesan dari agent.
+
+- "perintah mysql.dumpFrom ditolak: salinan pertama sebagian database butuh
+  sandi login pemeriksaan (check_password); tidak ada yang diubah. Perbarui
+  panel ke versi yang sama dengan agent ini, lalu ulangi". Replika sebagian
+  tidak menerima akun dari master, jadi sebelum salinan pertamanya agent
+  membuang akun `dbpanel_r…` dan `dbpanel_klon_…` yang tertinggal di server itu
+  dan membuat ulang `dbpanel_repl` di sana. Perbarui panel, lalu ulangi.
+
 **Sertifikat server sumber.**
 Jawaban agent di replika sebelum mengirim akun ke server sumber, tampil sebagai pesan dari agent.
 

@@ -312,6 +312,10 @@ type SnapshotParams struct {
 	// mysql.cloneFrom).
 	SSLCA          string `json:"ssl_ca,omitempty"`
 	VerifyIdentity bool   `json:"verify_identity,omitempty"`
+	// CheckPassword is the password of the check login dbpanel_repl, sent for
+	// a first copy of some databases only (dump): the replica filters the
+	// master's account statements out, so the agent makes the login itself.
+	CheckPassword string `json:"check_password,omitempty"`
 }
 
 // SnapshotResult is the job.done result of mysql.cloneFrom and mysql.dumpFrom.

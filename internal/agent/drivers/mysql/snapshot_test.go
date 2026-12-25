@@ -217,9 +217,15 @@ func sqlLiteral(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(s) + "'"
 }
 
+// dumpParams is what the panel sends: named databases carry the password of
+// the check login.
 func dumpParams(master *testmysql.Instance, dbs ...string) proto.SnapshotParams {
-	return proto.SnapshotParams{Host: "127.0.0.1", Port: master.Port, User: "dumper", Password: dumpPassword,
+	p := proto.SnapshotParams{Host: "127.0.0.1", Port: master.Port, User: "dumper", Password: dumpPassword,
 		Databases: dbs, EstimateBytes: 1 << 20}
+	if len(dbs) > 0 {
+		p.CheckPassword = replPassword
+	}
+	return p
 }
 
 func cloneParams(master *testmysql.Instance) proto.SnapshotParams {

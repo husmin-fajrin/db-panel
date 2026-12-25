@@ -209,6 +209,8 @@ func validateSnapshot(p *proto.SnapshotParams, method string) error {
 		return bad("password user master wajib diisi")
 	case strings.ContainsFunc(p.Password, unicode.IsControl):
 		return bad("password user master tidak boleh berisi karakter kontrol")
+	case strings.ContainsFunc(p.CheckPassword, unicode.IsControl):
+		return bad("password user replikasi tidak boleh berisi karakter kontrol")
 	case method == methodClone && len(p.Databases) > 0:
 		return bad("CLONE menyalin seluruh server; untuk sebagian database pakai dump")
 	case method == methodDump && p.DropExisting:

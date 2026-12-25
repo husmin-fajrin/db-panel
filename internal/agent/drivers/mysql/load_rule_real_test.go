@@ -442,7 +442,7 @@ func TestLoadRuleOrdersReal(t *testing.T) {
 		r := newRealLd(t, "", "", testmysql.Options{})
 		r.open()
 		resp := r.dispatch("mysql.dumpFrom", proto.SnapshotParams{Host: testmysql.HostIP(t), Port: src.Port, User: user, Password: pw, Databases: []string{"a"},
-			SSL: true})
+			SSL: true, CheckPassword: replPassword})
 		if !resp.OK {
 			t.Fatalf("dumpFrom = %+v", resp.Error)
 		}

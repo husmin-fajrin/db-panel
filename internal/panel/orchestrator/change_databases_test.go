@@ -116,6 +116,10 @@ func TestAddDatabasesSequence(t *testing.T) {
 		t.Fatalf("dumpFrom params = %+v", snap)
 	}
 	wantDumpAccount(t, m, snap, "10.0.0.2")
+	// Adding a database changes no account.
+	if snap.CheckPassword != "" {
+		t.Fatalf("add databases sent a check_password %q", snap.CheckPassword)
+	}
 	var until proto.StartUntilParams
 	r.params("mysql.startUntil", &until)
 	if until.GTIDSet != dumpGTID || until.TimeoutSec < 1 {

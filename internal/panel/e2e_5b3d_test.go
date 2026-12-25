@@ -171,7 +171,8 @@ func TestE2EHostileReleaseThenOpenRefused(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), e2ePromoteTimeout)
 	defer cancel()
 	if err := e.p.Hub.Call(ctx, rb.srv(), "mysql.dumpFrom", proto.SnapshotParams{Host: m.host, Port: m.inst.Port,
-		User: dumpUser, Password: dumpPass, Databases: []string{"a"}, SSL: true}, &started); err != nil {
+		User: dumpUser, Password: dumpPass, Databases: []string{"a"}, SSL: true,
+		CheckPassword: "cek-Sandi-e2e"}, &started); err != nil {
 		t.Fatalf("dumpFrom on %s refused: %v", rb.name, err)
 	}
 	for {
