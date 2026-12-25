@@ -95,6 +95,8 @@ func (jr *jobRun) copySnapshotRun(ctx context.Context, cmd string, p proto.Snaps
 		return jr.runAgentJob(ctx, jr.target(), cmd, p, res)
 	}
 	defer jr.dropDumpAccount(ctx)
+	// The dump account only logs in over TLS.
+	p.SSL = true
 	if reattach {
 		p.User = jr.st.DumpUser
 		if err := jr.markCopySent(); err != nil {
@@ -132,7 +134,7 @@ func (jr *jobRun) copySnapshotRun(ctx context.Context, cmd string, p proto.Snaps
 	jr.save()
 	var created proto.DumpUserResult
 	if err := jr.call(ctx, jr.master(), "mysql.createDumpUser",
-		proto.DumpUserParams{User: user, Password: password, FromHost: host, RequireSSL: p.SSL}, &created); err != nil {
+		proto.DumpUserParams{User: user, Password: password, FromHost: host, RequireSSL: true}, &created); err != nil {
 		return fmt.Errorf("buat akun dump sementara di master: %w", err)
 	}
 	jr.logf("info", "Akun dump sementara %s@%s dibuat di master; dihapus lagi setelah salinan selesai.", user, host)

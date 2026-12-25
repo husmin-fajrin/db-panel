@@ -244,12 +244,12 @@ func TestMasterRefusesDestructiveCommands(t *testing.T) {
 func TestMasterRefusesAccountTakeover(t *testing.T) {
 	r := newPinRig(t, nil, pinDir(t, "master", ""))
 	for _, c := range []pinCase{
-		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_repl", FromHost: "10.0.0.2", Password: "rahasia"}},
-		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "%", Password: "rahasia"}},
-		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.%", Password: "rahasia"}},
-		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "replika.lan", Password: "rahasia"}},
-		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_x", FromHost: "10.0.0.2", Password: "rahasia"}},
-		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123ABCD", FromHost: "10.0.0.2", Password: "rahasia"}},
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_repl", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true}},
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "%", Password: "rahasia", RequireSSL: true}},
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.%", Password: "rahasia", RequireSSL: true}},
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "replika.lan", Password: "rahasia", RequireSSL: true}},
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_x", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true}},
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123ABCD", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true}},
 		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_x", Password: "rahasia"}},
 		// A more specific host row would shadow dbpanel_repl@'%' for the
 		// replicas it matches (1045 on reconnect) and hand out BACKUP_ADMIN.
@@ -262,8 +262,8 @@ func TestMasterRefusesAccountTakeover(t *testing.T) {
 	wantRefused(t, "restart without a pending configure", r.dispatch("mysql.restart", nil),
 		"server ini dipin sebagai master", "perintah mysql.restart ditolak", "tidak ada pengaturan yang menunggu restart")
 	for _, c := range []pinCase{
-		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia"}},
-		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "fd00::2", Password: "rahasia"}},
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true}},
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "fd00::2", Password: "rahasia", RequireSSL: true}},
 		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"}},
 		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: "rahasia"}},
 	} {
@@ -332,15 +332,26 @@ func TestPinnedMasterKeepsAccountsAndRestartsOnce(t *testing.T) {
 		t.Errorf("dbpanel_repl@'%%' after the refusal: count %d, err %v; want none", n, err)
 	}
 
-	dump := proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "127.0.0.1", Password: "dump-satu"}
+	dump := proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "dump-satu", RequireSSL: true}
 	if resp := r.dispatch("mysql.createDumpUser", dump); !resp.OK {
 		t.Fatalf("per-job createDumpUser on a pinned master = %+v", resp.Error)
 	}
+	// No login: the account is for another address, so its stored hash is
+	// compared (a BindHostIP server would need no restart below).
+	hash := func() string {
+		t.Helper()
+		var h string
+		if err := db.QueryRow("SELECT HEX(authentication_string) FROM mysql.user WHERE user = 'dbpanel_dump_0123abcd' AND host = '10.0.0.2'").Scan(&h); err != nil || h == "" {
+			t.Fatalf("read the dump account's password hash: %q, %v", h, err)
+		}
+		return h
+	}
+	stored := hash()
 	dump.Password = "dump-dua"
 	wantRefused(t, "createDumpUser for an existing account", r.dispatch("mysql.createDumpUser", dump),
 		"sudah ada di master yang dipin")
-	if err := sqlLogin(t, inst, "dbpanel_dump_0123abcd", "dump-satu"); err != nil {
-		t.Errorf("dump account's password changed: %v", err)
+	if got := hash(); got != stored {
+		t.Error("dump account's password changed")
 	}
 	db.Close() // before its connections die in the restart below
 
@@ -1457,7 +1468,7 @@ func TestMasterRefusalVariants(t *testing.T) {
 		{"mysql.configure", proto.ConfigureParams{Role: "replica"}, fmt.Sprintf(p56, "mysql.configure{replica}")},
 		{"mysql.setReadOnly", proto.ReadOnlyParams{On: true}, fmt.Sprintf(p56, "mysql.setReadOnly{on}")},
 		{"mysql.dropUser", proto.DropUserParams{User: "dbpanel_repl", FromHost: "%"}, fmt.Sprintf(p101, "mysql.dropUser")},
-		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "%", Password: "rahasia"},
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "%", Password: "rahasia", RequireSSL: true},
 			fmt.Sprintf(p101, "mysql.createDumpUser")},
 		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "10.0.0.5", Password: "rahasia"},
 			fmt.Sprintf(p101, "mysql.createReplUser")},

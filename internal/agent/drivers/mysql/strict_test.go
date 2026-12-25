@@ -39,7 +39,7 @@ var protectedCases = []pinCase{
 	{"mysql.configure", proto.ConfigureParams{Role: "replica"}},
 	{"mysql.restart", nil},
 	{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"}},
-	{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia"}},
+	{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true}},
 	{"mysql.dropUser", proto.DropUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2"}},
 	{"mysql.sweepDumpUsers", proto.SweepDumpUsersParams{OlderThanSec: 3600}},
 	{"mysql.tlsRequest", nil},

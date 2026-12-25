@@ -430,18 +430,19 @@ func TestLoadRuleOrdersReal(t *testing.T) {
 	// it: the open waits for the job and is refused when it gets in; the
 	// server ends locked with the data loaded.
 	t.Run("dump lift during the load plus an open", func(t *testing.T) {
-		src := testmysql.Start(t, testmysql.Options{})
+		src := testmysql.Start(t, testmysql.Options{BindHostIP: true})
 		sdb := rootDB(t, src)
 		execAll(t, sdb, "CREATE DATABASE a", "CREATE TABLE a.t (id INT PRIMARY KEY)", "INSERT INTO a.t VALUES (1)")
 		sreg := commands.NewRegistry()
 		(&mysql.Driver{Host: src.Host(), Logger: slog.New(slog.DiscardHandler)}).Register(sreg)
 		const user, pw = "dbpanel_dump_0badc0de", "dump-Secret-1"
-		if resp := dispatchOn(t, sreg, "mysql.createDumpUser", proto.DumpUserParams{User: user, Password: pw, FromHost: "127.0.0.1"}); !resp.OK {
+		if resp := dispatchOn(t, sreg, "mysql.createDumpUser", proto.DumpUserParams{User: user, Password: pw, FromHost: testmysql.HostIP(t), RequireSSL: true}); !resp.OK {
 			t.Fatalf("createDumpUser: %+v", resp.Error)
 		}
 		r := newRealLd(t, "", "", testmysql.Options{})
 		r.open()
-		resp := r.dispatch("mysql.dumpFrom", proto.SnapshotParams{Host: "127.0.0.1", Port: src.Port, User: user, Password: pw, Databases: []string{"a"}})
+		resp := r.dispatch("mysql.dumpFrom", proto.SnapshotParams{Host: testmysql.HostIP(t), Port: src.Port, User: user, Password: pw, Databases: []string{"a"},
+			SSL: true})
 		if !resp.OK {
 			t.Fatalf("dumpFrom = %+v", resp.Error)
 		}

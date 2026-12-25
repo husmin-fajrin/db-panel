@@ -122,12 +122,13 @@ func (e *e2ePromoteTopology) loadFrom(t *testing.T, n *e2eNode, kind string) (re
 	switch kind {
 	case "mysql.dumpFrom":
 		user := fmt.Sprintf("dbpanel_dump_%08x", e2eLoadDumpSeq.Add(1)+0x1000)
-		if got := e.callAgent(t, m, "mysql.createDumpUser", proto.DumpUserParams{User: user, Password: e2eLoadDumpPass, FromHost: m.host}); got != "" {
+		if got := e.callAgent(t, m, "mysql.createDumpUser", proto.DumpUserParams{User: user, Password: e2eLoadDumpPass, FromHost: m.host,
+			RequireSSL: true}); got != "" {
 			t.Fatalf("createDumpUser on %s refused: %s", m.name, got)
 		}
 		var started proto.StartedJob
 		if got := e.callAgentResult(t, n, kind, proto.SnapshotParams{Host: m.host, Port: m.inst.Port,
-			User: user, Password: e2eLoadDumpPass, Databases: []string{"a"}}, &started); got != "" {
+			User: user, Password: e2eLoadDumpPass, Databases: []string{"a"}, SSL: true}, &started); got != "" {
 			return got, ""
 		}
 		return "", e.jobWarning(t, n, started.JobID)

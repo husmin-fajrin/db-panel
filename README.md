@@ -731,7 +731,14 @@ tidak, pekerjaan gagal tanpa mencatat apa pun).
   penghapusan gagal, log pekerjaan menyebut perintah `DROP USER` yang perlu
   dijalankan; agent juga menyapu sendiri, tiap jam, akun dump yang berumur
   lebih dari 6 jam dan tidak sedang dipakai. Sandi akun dump kedaluwarsa 1 hari setelah dibuat
-  (`PASSWORD EXPIRE INTERVAL 1 DAY`).
+  (`PASSWORD EXPIRE INTERVAL 1 DAY`). Akun ini wajib TLS (`REQUIRE SSL`) dan
+  hanya untuk satu alamat IP replika yang bukan loopback, jadi master tanpa
+  TLS tidak bisa disalin dengan dump.
+- `dbpanel_klon_<8 heksa>@'<alamat IP replika>'`: akun sementara untuk satu
+  CLONE. Hak hanya `BACKUP_ADMIN` (donor CLONE), tanpa batas jumlah
+  sambungan. Aturannya sama dengan akun dump: wajib TLS, satu alamat IP
+  bukan loopback, sandi kedaluwarsa 1 hari, dan disapu agent sesudah 6 jam
+  bila tertinggal dan tidak sedang dipakai.
 - `dbpanel_r<nomor server>_<8 heksa>@'<alamat IP replika>'`: akun replikasi
   milik satu replika. Hak hanya `REPLICATION SLAVE`, wajib TLS
   (`REQUIRE SSL`), plugin `caching_sha2_password`. Agent hanya membuatnya di
@@ -855,10 +862,10 @@ replikasi, pengaturan dan restart MySQL), membuat akun replikasi
 `dbpanel_repl@'%'` (hanya bila belum ada baris `dbpanel_repl` di host mana
 pun; akun replikasi lain ditolak) dan akun dump (agent tidak menolaknya,
 tetapi MySQL yang baca-saja menolak membuatnya kecuali selama pemuatan
-bangun ulang), menghapus akun dump sementara
-(nama berawalan `dbpanel_dump_`), serta kunci dan sertifikat
+bangun ulang), menghapus akun dump dan akun salin sementara
+(nama berawalan `dbpanel_dump_` atau `dbpanel_klon_`), serta kunci dan sertifikat
 MySQL (`mysql.tlsRequest`, `mysql.tlsInstall`). Dua hal tetap ditolak
-walau ada persetujuan: menghapus akun selain akun dump sementara (seperti
+walau ada persetujuan: menghapus akun selain akun dump dan salin sementara (seperti
 di master; misalnya akun replikasi), dan memasang MySQL (`mysql.install`;
 master lama sudah punya MySQL). Penolakannya "server ini dipin sebagai quarantined; perintah
 <perintah> ditolak. Untuk mengubah peran jalankan di server ini: sudo
@@ -4003,8 +4010,8 @@ lama dan koneksi yang sudah ke master baru (per host asal, akun, dan
 database). Agent membaca semua thread klien dari `performance_schema`
 (atau dari `information_schema.PROCESSLIST` bila `performance_schema`
 mati), termasuk sesi yang sedang login. Yang tidak ditampilkan hanya:
-akun layanan buatan agent (`dbpanel_repl` dan akun dump
-`dbpanel_dump_<8 heksa>`), replika yang membaca binlog, thread MySQL
+akun layanan buatan agent (`dbpanel_repl`, akun per replika, akun dump
+`dbpanel_dump_<8 heksa>` dan akun salin `dbpanel_klon_<8 heksa>`), replika yang membaca binlog, thread MySQL
 sendiri (`system user`, `event_scheduler`, thread replikasi), dan sesi
 agent sendiri: sesi akun admin MySQL agent dari server itu sendiri (socket,
 `localhost`, `127.0.0.1`, `::1`) yang membawa atribut koneksi
@@ -7967,6 +7974,12 @@ Jawaban agent di master tentang akun `dbpanel_r…`. Semuanya tampil sebagai pes
   GRANT PROCESS ON *.* TO <akun admin>; lalu ulangi". Hanya di MySQL yang
   `performance_schema`-nya mati. Jalankan perintah itu, lalu ulangi.
 
+**Akun sementara untuk salinan.**
+Jawaban agent di master tentang akun `dbpanel_dump_…` atau `dbpanel_klon_…`, tampil sebagai pesan dari agent.
+
+- "akun sementara <akun> ditolak: harus wajib TLS (REQUIRE SSL)". Agent tidak
+  membuat akun salinan yang boleh login tanpa TLS; tidak ada yang diubah.
+
 #### performance_schema
 
 Tertulis: "performance_schema mati di master <server>."
@@ -8827,7 +8840,8 @@ berurutan:
   yang masih berjalan (database besar bisa lebih dari 6 jam), jadi
   sapuannya ditunda ke jam berikutnya ("akun dump masih dipakai, sapuan
   ditunda" di journal). Server yang punya sumber replikasi dilewati
-  (hapusan di master ikut tereplikasi).
+  (hapusan di master ikut tereplikasi). Akun salin `dbpanel_klon_*` disapu
+  dengan aturan yang sama ("akun salin masih dipakai, sapuan ditunda").
 - Repoint replika setelah promosi: agent replika hanya mau pindah ke master
   baru bila sumber yang dipin mati atau read-only, dan master baru memuat
   transaksi sumber itu. Panel yang disusupi bisa membuat sumber read-only

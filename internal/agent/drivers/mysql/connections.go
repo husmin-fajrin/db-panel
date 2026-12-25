@@ -213,9 +213,10 @@ func connKind(threadName string) string {
 }
 
 // serviceAccount reports whether user is an account the agent itself creates
-// for replication or a dump. These are the only accounts hidden by name.
+// for replication, a dump or a CLONE. These are the only accounts hidden by name.
 func serviceAccount(user string) bool {
-	return user == replUserName || dumpAccountRe.MatchString(user) || replicaAccountRe.MatchString(user)
+	return user == replUserName || dumpAccountRe.MatchString(user) || cloneAccountRe.MatchString(user) ||
+		replicaAccountRe.MatchString(user)
 }
 
 // localClientHost reports whether a client host (without port) is this

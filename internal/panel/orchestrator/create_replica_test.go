@@ -144,7 +144,7 @@ func wantDumpAccount(t *testing.T, m *fakeAgent, snap proto.SnapshotParams, repl
 	}
 	var cu proto.DumpUserParams
 	m.params("mysql.createDumpUser", &cu)
-	if cu.User != snap.User || cu.Password != snap.Password || cu.FromHost != replicaAddr || cu.RequireSSL != snap.SSL {
+	if cu.User != snap.User || cu.Password != snap.Password || cu.FromHost != replicaAddr || !cu.RequireSSL || !snap.SSL {
 		t.Fatalf("createDumpUser params = %+v, dump with %+v", cu, snap)
 	}
 	var du proto.DropUserParams
@@ -1137,4 +1137,24 @@ func TestRebuildOldMasterRoleCheckedBeforeRemove(t *testing.T) {
 	if srv, err := e.st.GetServer(g.m.id); err != nil || srv.Role != store.RoleReplica {
 		t.Fatalf("server after the refusal = %+v, %v; want its role kept", srv, err)
 	}
+}
+
+// The dump account only logs in over TLS: the panel asks for it, and dumps
+// with it, even when the master did not report TLS.
+func TestDumpAlwaysUsesTLS(t *testing.T) {
+	e := newEnv(t)
+	m, _ := e.readyMaster("db-master")
+	st := masterStatus()
+	st.TLSAvailable = false
+	m.reply("mysql.status", st)
+	r := e.replicaAgent("replica1", "clone")
+	id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{
+		MasterServerID: m.id, TargetServerID: r.id, ForceDump: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobSucceeded)
+	var snap proto.SnapshotParams
+	r.params("mysql.dumpFrom", &snap)
+	wantDumpAccount(t, m, snap, "10.0.0.2")
 }

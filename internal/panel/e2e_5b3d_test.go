@@ -163,14 +163,15 @@ func TestE2EHostileReleaseThenOpenRefused(t *testing.T) {
 	}
 	e.wantOpenRefused(t, "dropDatabases", rb, wantPinned)
 	const dumpUser, dumpPass = "dbpanel_dump_0123abcd", "rahasia-dump"
-	if got := e.callAgent(t, m, "mysql.createDumpUser", proto.DumpUserParams{User: dumpUser, Password: dumpPass, FromHost: m.host}); got != "" {
+	if got := e.callAgent(t, m, "mysql.createDumpUser", proto.DumpUserParams{User: dumpUser, Password: dumpPass, FromHost: m.host,
+		RequireSSL: true}); got != "" {
 		t.Fatalf("createDumpUser on %s refused: %s", m.name, got)
 	}
 	var started proto.StartedJob
 	ctx, cancel := context.WithTimeout(context.Background(), e2ePromoteTimeout)
 	defer cancel()
 	if err := e.p.Hub.Call(ctx, rb.srv(), "mysql.dumpFrom", proto.SnapshotParams{Host: m.host, Port: m.inst.Port,
-		User: dumpUser, Password: dumpPass, Databases: []string{"a"}}, &started); err != nil {
+		User: dumpUser, Password: dumpPass, Databases: []string{"a"}, SSL: true}, &started); err != nil {
 		t.Fatalf("dumpFrom on %s refused: %v", rb.name, err)
 	}
 	for {

@@ -224,14 +224,17 @@ type ReplUserParams struct {
 	RequireSSL bool   `json:"require_ssl"` // the account may only connect over TLS
 }
 
-// DumpUserParams are the parameters of mysql.createDumpUser: a temporary
-// account a replica dumps this master with. The name must start with
-// "dbpanel_"; FromHost is the replica's address.
+// DumpUserParams are the parameters of mysql.createDumpUser: the temporary
+// account a replica copies this master with. Purpose "" is a dump (name
+// dbpanel_dump_<8 hex>), "clone" the CLONE donor account
+// (dbpanel_klon_<8 hex>). RequireSSL must be true and FromHost the
+// replica's one non-loopback IP address.
 type DumpUserParams struct {
 	User       string `json:"user"`
 	Password   string `json:"password"`
 	FromHost   string `json:"from_host"`
 	RequireSSL bool   `json:"require_ssl"`
+	Purpose    string `json:"purpose,omitempty"`
 }
 
 // DumpUserResult is the answer to mysql.createDumpUser. Warning is set

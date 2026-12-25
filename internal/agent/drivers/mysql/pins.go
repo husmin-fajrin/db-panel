@@ -82,6 +82,10 @@ const (
 	// dumpUserPrefix starts the per-job dump accounts (mysql.createDumpUser),
 	// the only accounts a pinned master lets the panel drop.
 	dumpUserPrefix = managedUserPrefix + "dump_"
+	// cloneUserPrefix starts the per-job CLONE accounts
+	// (mysql.createDumpUser with purpose "clone"), dropped and swept like
+	// the dump accounts.
+	cloneUserPrefix = managedUserPrefix + "klon_"
 	// replUserName is the replication account, the only one
 	// mysql.createReplUser makes on a pinned master, replica or
 	// quarantined server.
@@ -104,12 +108,27 @@ var (
 // through mysql.createDumpUser.
 var dumpAccountRe = regexp.MustCompile(`^dbpanel_dump_[0-9a-f]{8}$`)
 
+// cloneAccountRe is the name of a per-job CLONE account.
+var cloneAccountRe = regexp.MustCompile(`^dbpanel_klon_[0-9a-f]{8}$`)
+
+// copyPurposeClone is DumpUserParams.Purpose of a CLONE account; "" is a
+// dump account.
+const copyPurposeClone = "clone"
+
+// copyAccountRe is the name a temporary account of purpose must have.
+func copyAccountRe(purpose string) *regexp.Regexp {
+	if purpose == copyPurposeClone {
+		return cloneAccountRe
+	}
+	return dumpAccountRe
+}
+
 // roleRefuses is the refusal table of spec 5.5: per pinned role, the
 // commands refused whatever their parameters, plus the parameter-dependent
 // rules in refusedByRole (configure's role, setReadOnly's direction, on a
-// master or quarantined server every dropUser but a per-job dump
+// master or quarantined server every dropUser but a per-job dump or CLONE
 // account's, on a master every
-// createDumpUser but a per-job dump account from one IP address, and on a
+// createDumpUser but such an account from one IP address, and on a
 // master, replica or quarantined server every createReplUser but the
 // replication account's, mysql.promote and mysql.repoint anywhere but on
 // a replica, which Allow also refuses without a source pin,
@@ -1228,15 +1247,17 @@ func refusedByRole(role, cmd string, params any) (bool, error) {
 		// The replication account (and any other) stays: dropping it would
 		// cut every replica off. A quarantined server, whose approval is for
 		// a rebuild, keeps them the same way.
-		return (role == roleMaster || role == roleQuarantined) && !strings.HasPrefix(u.User, dumpUserPrefix), nil
+		return (role == roleMaster || role == roleQuarantined) &&
+			!strings.HasPrefix(u.User, dumpUserPrefix) && !strings.HasPrefix(u.User, cloneUserPrefix), nil
 	case "mysql.createDumpUser":
 		u, ok := params.(proto.DumpUserParams)
 		if !ok {
 			return false, fmt.Errorf("pins: %s with %T", cmd, params)
 		}
-		// A dump account holds RELOAD: on a master only a per-job one, from
-		// one replica's address (no pattern such as % or _), is made.
-		return role == roleMaster && !(dumpAccountRe.MatchString(u.User) && literalIP(u.FromHost)), nil
+		// A dump account holds RELOAD: on a master only a per-job one (or a
+		// per-job CLONE one), from one replica's address (no pattern such as
+		// % or _), is made.
+		return role == roleMaster && !(copyAccountRe(u.Purpose).MatchString(u.User) && literalIP(u.FromHost)), nil
 	case "mysql.createReplUser":
 		u, ok := params.(proto.ReplUserParams)
 		if !ok {

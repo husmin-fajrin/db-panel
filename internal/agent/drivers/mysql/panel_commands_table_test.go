@@ -120,7 +120,7 @@ func TestPanelCommandTableKeepsEvidence(t *testing.T) {
 		cmd  string
 		args any
 	}
-	dump := proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia"}
+	dump := proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true}
 	// Reads and harmless writes first, then replication (stop, reset, point
 	// at the pinned source again, filter, start, stop, reset), then the
 	// changes of MySQL's own state; the restart is last.
@@ -349,7 +349,7 @@ func TestNoPanelCommandStopsPinnedMaster(t *testing.T) {
 		"mysql.startUntil":           proto.StartUntilParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5", TimeoutSec: 10},
 		"mysql.configure":            proto.ConfigureParams{Role: "master"},
 		"mysql.createReplUser":       proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"},
-		"mysql.createDumpUser":       proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia"},
+		"mysql.createDumpUser":       proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true},
 		"mysql.dropUser":             proto.DropUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2"},
 		"mysql.sweepDumpUsers":       proto.SweepDumpUsersParams{OlderThanSec: 3600},
 		"mysql.ensureReplicaAccount": proto.EnsureReplicaAccountParams{Name: "dbpanel_r12_4fa19c03", Host: "10.0.0.2", Password: "rahasia"},

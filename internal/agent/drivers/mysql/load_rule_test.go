@@ -808,7 +808,7 @@ func registryParams() map[string]any {
 		"mysql.stopReplica": nil, "mysql.tlsRequest": nil,
 		"mysql.configure":            proto.ConfigureParams{Role: "replica"},
 		"mysql.connect":              proto.ConnectParams{User: "root"},
-		"mysql.createDumpUser":       proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia"},
+		"mysql.createDumpUser":       proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true},
 		"mysql.createReplUser":       proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"},
 		"mysql.dropDatabases":        proto.DropDatabasesParams{Databases: []string{"x"}},
 		"mysql.ensureReplicaAccount": proto.EnsureReplicaAccountParams{Name: "dbpanel_r12_4fa19c03", Host: "10.0.0.2", Password: "rahasia"},

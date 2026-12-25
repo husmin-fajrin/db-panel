@@ -44,6 +44,8 @@ const (
 	// dumpGrantsReload is dumpGrants before FLUSH_TABLES existed: RELOAD,
 	// which also allows RESET MASTER and every other FLUSH statement.
 	dumpGrantsReload = "SELECT, RELOAD, LOCK TABLES, SHOW VIEW, TRIGGER, EVENT"
+	// cloneGrants is all a CLONE donor account needs (U-3).
+	cloneGrants = "BACKUP_ADMIN"
 	// flushTablesMinVersion is the first MySQL release with the
 	// FLUSH_TABLES dynamic privilege (added in 8.0.31 with
 	// FLUSH_OPTIMIZER_COSTS, FLUSH_STATUS and FLUSH_USER_RESOURCES).
@@ -113,28 +115,56 @@ func (d *Driver) registerUsers(reg *commands.Registry) {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
 		}
 		a := account{User: strings.TrimSpace(p.User), Host: strings.TrimSpace(p.FromHost), Password: p.Password, RequireSSL: p.RequireSSL,
-			MaxConns: dumpMaxConnections, ExpireDays: dumpPasswordExpireDays}
+			ExpireDays: dumpPasswordExpireDays}
+		// A CLONE donor opens up to 17 sessions (U-12), so only a dump
+		// account is capped.
+		what := "dump"
+		switch p.Purpose {
+		case "":
+			a.MaxConns = dumpMaxConnections
+		case copyPurposeClone:
+			what = "salin"
+		default:
+			return nil, &commands.ParamError{Msg: fmt.Sprintf("parameter purpose tidak dikenal: %q", p.Purpose)}
+		}
 		if a.Host == "" {
-			return nil, &commands.ParamError{Msg: "host user dump wajib diisi (alamat replika)"}
+			return nil, &commands.ParamError{Msg: "host user " + what + " wajib diisi (alamat replika)"}
 		}
-		if err := a.validate("dump"); err != nil {
+		if err := a.validate(what); err != nil {
 			return nil, err
 		}
-		if err := d.allow("mysql.createDumpUser", proto.DumpUserParams{User: a.User, FromHost: a.Host}); err != nil {
+		if err := d.allow("mysql.createDumpUser", proto.DumpUserParams{User: a.User, FromHost: a.Host, Purpose: p.Purpose}); err != nil {
 			return nil, err
 		}
+		// One rule for both purposes, on every role: the name fits the
+		// purpose (a pinned master has asked the whole name already), TLS
+		// is required, and the account is for one address.
+		if (p.Purpose == copyPurposeClone && !cloneAccountRe.MatchString(a.User)) ||
+			(p.Purpose == "" && strings.HasPrefix(a.User, cloneUserPrefix)) {
+			return nil, &commands.ParamError{Msg: fmt.Sprintf("nama user %s tidak valid: %q", what, a.User)}
+		}
+		if !a.RequireSSL {
+			return nil, &commands.ParamError{Msg: fmt.Sprintf(textCopyAccountNeedsTLS, a.User)}
+		}
+		ip, err := accountIP(a.Host)
+		if err != nil {
+			return nil, &commands.ParamError{Msg: err.Error()}
+		}
+		a.Host = ip
 		h, err := d.host()
 		if err != nil {
 			return nil, err
 		}
-		grants, warning, err := dumpGrantsHere(ctx, h)
-		if err != nil {
+		grants, warning := cloneGrants, ""
+		if p.Purpose == "" {
+			if grants, warning, err = dumpGrantsHere(ctx, h); err != nil {
+				return nil, err
+			}
+		}
+		if err := createAccount(ctx, h, a, grants, what, accountMode{keepExisting: d.pins.RoleIs(roleMaster)}); err != nil {
 			return nil, err
 		}
-		if err := createAccount(ctx, h, a, grants, "dump", accountMode{keepExisting: d.pins.RoleIs(roleMaster)}); err != nil {
-			return nil, err
-		}
-		d.log("mysql dump user created", "user", a.User, "from_host", a.Host, "require_ssl", a.RequireSSL)
+		d.log("mysql copy user created", "user", a.User, "from_host", a.Host, "purpose", cmp.Or(p.Purpose, "dump"))
 		if warning != "" && d.Logger != nil {
 			d.Logger.Warn("mysql dump user got RELOAD: the admin account cannot grant FLUSH_TABLES", "user", a.User, "warning", warning)
 		}
@@ -164,8 +194,8 @@ func (d *Driver) registerUsers(reg *commands.Registry) {
 		return nil, nil
 	})
 
-	// Not in the pins' refusal table: it only ever drops dbpanel_dump_*
-	// accounts, which a pinned master may drop (refusedByRole).
+	// Not in the pins' refusal table: it only ever drops dbpanel_dump_* and
+	// dbpanel_klon_* accounts, which a pinned master may drop (refusedByRole).
 	reg.Register("mysql.sweepDumpUsers", func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p proto.SweepDumpUsersParams
 		if err := json.Unmarshal(params, &p); err != nil {
@@ -185,6 +215,9 @@ func (d *Driver) registerUsers(reg *commands.Registry) {
 // minSweepAgeSec is the youngest dump account mysql.sweepDumpUsers may be
 // asked to drop: one a running job has just created is never swept.
 const minSweepAgeSec = 60
+
+// textCopyAccountNeedsTLS is P579.
+const textCopyAccountNeedsTLS = "akun sementara %q ditolak: harus wajib TLS (REQUIRE SSL)"
 
 // account is an account the agent creates.
 type account struct {
@@ -427,8 +460,9 @@ func dropAccount(ctx context.Context, db execer, user, host string) (string, err
 	return name, nil
 }
 
-// SweepDumpUsers drops the per-job dump accounts (dumpUserPrefix) whose
-// password was set more than olderThanSec seconds ago: what a job that died between
+// SweepDumpUsers drops the per-job dump and CLONE accounts (dumpUserPrefix,
+// cloneUserPrefix) whose password was set more than olderThanSec seconds
+// ago: what a job that died between
 // mysql.createDumpUser and mysql.dropUser left behind. No other account is
 // read or dropped. logf gets one line per dropped account.
 func SweepDumpUsers(ctx context.Context, h Host, olderThanSec int64, logf func(msg string, args ...any)) (proto.SweepDumpUsersResult, error) {
@@ -481,10 +515,10 @@ func sweepDumpUsers(ctx context.Context, h Host, olderThanSec int64, skipBusy bo
 		return res, fmt.Errorf("atur lock_wait_timeout: %w", err)
 	}
 	// _ is a LIKE wildcard: escaped, so only the literal prefix matches.
-	pattern := strings.ReplaceAll(dumpUserPrefix, "_", "!_") + "%"
+	pattern := func(prefix string) string { return strings.ReplaceAll(prefix, "_", "!_") + "%" }
 	rows, err := db.QueryContext(ctx, `SELECT user, host FROM mysql.user
-		WHERE user LIKE ? ESCAPE '!' AND password_last_changed < NOW() - INTERVAL ? SECOND
-		ORDER BY user, host`, pattern, olderThanSec)
+		WHERE (user LIKE ? ESCAPE '!' OR user LIKE ? ESCAPE '!') AND password_last_changed < NOW() - INTERVAL ? SECOND
+		ORDER BY user, host`, pattern(dumpUserPrefix), pattern(cloneUserPrefix), olderThanSec)
 	if err != nil {
 		return res, fmt.Errorf("baca user dump: %w", err)
 	}
@@ -505,8 +539,12 @@ func sweepDumpUsers(ctx context.Context, h Host, olderThanSec int64, skipBusy bo
 	for _, a := range found {
 		// Names the panel could not have created are left alone rather
 		// than quoted into SQL.
-		if !strings.HasPrefix(a.user, dumpUserPrefix) || validateAccountName(a.user, a.host, "user") != nil {
-			logf("mysql dump user skipped by sweep: unexpected name", "user", a.user, "from_host", a.host)
+		kind, busy := "dump", "akun dump masih dipakai, sapuan ditunda"
+		if strings.HasPrefix(a.user, cloneUserPrefix) {
+			kind, busy = "clone", "akun salin masih dipakai, sapuan ditunda"
+		}
+		if !strings.HasPrefix(a.user, dumpUserPrefix) && kind != "clone" || validateAccountName(a.user, a.host, "user") != nil {
+			logf("mysql "+kind+" user skipped by sweep: unexpected name", "user", a.user, "from_host", a.host)
 			continue
 		}
 		if skipBusy {
@@ -515,7 +553,7 @@ func sweepDumpUsers(ctx context.Context, h Host, olderThanSec int64, skipBusy bo
 				return res, err
 			}
 			if n > 0 {
-				logf("akun dump masih dipakai, sapuan ditunda", "user", a.user, "from_host", a.host, "sessions", n)
+				logf(busy, "user", a.user, "from_host", a.host, "sessions", n)
 				continue
 			}
 		}
@@ -523,7 +561,7 @@ func sweepDumpUsers(ctx context.Context, h Host, olderThanSec int64, skipBusy bo
 		if err != nil {
 			return res, err
 		}
-		logf("mysql stale dump user dropped", "user", a.user, "from_host", a.host)
+		logf("mysql stale "+kind+" user dropped", "user", a.user, "from_host", a.host)
 		res.Dropped = append(res.Dropped, name)
 	}
 	return res, nil

@@ -218,11 +218,12 @@ func showGrants(t *testing.T, db *sql.DB, user, host string) []string {
 	return out
 }
 
-// TestDumpUserLifecycle: mysql.createDumpUser makes a TLS-optional account
-// with only what mysqldump needs, mysql.dropUser removes it (twice is
+// TestDumpUserLifecycle: mysql.createDumpUser makes an account that requires
+// TLS, for one address, with only what mysqldump needs, mysql.dropUser removes it (twice is
 // harmless), and neither touches an account not named dbpanel_*.
 func TestDumpUserLifecycle(t *testing.T) {
-	inst := testmysql.Start(t, testmysql.Options{})
+	inst := testmysql.Start(t, testmysql.Options{BindHostIP: true})
+	host := testmysql.HostIP(t)
 	var logs bytes.Buffer
 	reg := commands.NewRegistry()
 	(&mysql.Driver{Host: inst.Host(), Logger: slog.New(slog.NewTextHandler(&logs, nil))}).Register(reg)
@@ -232,15 +233,24 @@ func TestDumpUserLifecycle(t *testing.T) {
 	}
 	root := rootDB(t, inst)
 	const user, pw = "dbpanel_dump_0a1b2c3d", `Dump'pw\"x`
-	if r := call("mysql.createDumpUser", proto.DumpUserParams{User: user, Password: pw, FromHost: "127.0.0.1"}); !r.OK {
+	if r := call("mysql.createDumpUser", proto.DumpUserParams{User: user, Password: pw, FromHost: host}); r.OK {
+		t.Fatal("createDumpUser without RequireSSL was accepted")
+	}
+	if r := call("mysql.createDumpUser", proto.DumpUserParams{User: user, Password: pw, FromHost: host, RequireSSL: true}); !r.OK {
 		t.Fatalf("createDumpUser: %+v", r.Error)
 	}
-	if err := loginTCP(t, inst, user, pw); err != nil {
+	if got := sslType(t, root, user, host); got != "ANY" {
+		t.Errorf("ssl_type = %q, want ANY", got)
+	}
+	if _, err := loginAt(t, inst, user, pw, true); err != nil {
 		t.Fatalf("login as the dump user: %v", err)
+	}
+	if _, err := loginAt(t, inst, user, pw, false); err == nil {
+		t.Error("login without TLS was let through")
 	}
 	// SEC-56: the password expires a day after it is set.
 	var create string
-	if err := root.QueryRow("SHOW CREATE USER '" + user + "'@'127.0.0.1'").Scan(&create); err != nil {
+	if err := root.QueryRow("SHOW CREATE USER '" + user + "'@'" + host + "'").Scan(&create); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"PASSWORD EXPIRE INTERVAL 1 DAY", "MAX_USER_CONNECTIONS 2"} {
@@ -248,7 +258,7 @@ func TestDumpUserLifecycle(t *testing.T) {
 			t.Errorf("SHOW CREATE USER lacks %q: %s", want, create)
 		}
 	}
-	grants := showGrants(t, root, user, "127.0.0.1")
+	grants := showGrants(t, root, user, host)
 	for _, priv := range []string{"SELECT", "FLUSH_TABLES", "LOCK TABLES", "SHOW VIEW", "TRIGGER", "EVENT"} {
 		if !grantsInclude(grants, priv) {
 			t.Errorf("dump grants lack %s: %q", priv, grants)
@@ -259,16 +269,9 @@ func TestDumpUserLifecycle(t *testing.T) {
 			t.Errorf("dump grants include %s: %q", priv, grants)
 		}
 	}
-	if r := call("mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_ssl", Password: pw, FromHost: "10.0.0.5",
-		RequireSSL: true}); !r.OK {
-		t.Fatalf("createDumpUser with RequireSSL: %+v", r.Error)
-	}
-	if got := sslType(t, root, "dbpanel_dump_ssl", "10.0.0.5"); got != "ANY" {
-		t.Errorf("ssl_type = %q, want ANY", got)
-	}
 
 	for i := 0; i < 2; i++ {
-		if r := call("mysql.dropUser", proto.DropUserParams{User: user, FromHost: "127.0.0.1"}); !r.OK {
+		if r := call("mysql.dropUser", proto.DropUserParams{User: user, FromHost: host}); !r.OK {
 			t.Fatalf("dropUser #%d: %+v", i+1, r.Error)
 		}
 	}
@@ -286,9 +289,9 @@ func TestDumpUserLifecycle(t *testing.T) {
 		{"mysql.dropUser", proto.DropUserParams{User: "simrs_app", FromHost: "%"}},
 		{"mysql.dropUser", proto.DropUserParams{User: "dbpanel_", FromHost: "%"}},
 		{"mysql.dropUser", proto.DropUserParams{User: "dbpanel_x", FromHost: "a'b"}},
-		{"mysql.createDumpUser", proto.DumpUserParams{User: "simrs_app", Password: "x", FromHost: "%"}},
-		{"mysql.createDumpUser", proto.DumpUserParams{User: "root", Password: "x", FromHost: "localhost"}},
-		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_x", Password: "x"}}, // no host
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "simrs_app", Password: "x", FromHost: "%", RequireSSL: true}},
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "root", Password: "x", FromHost: "localhost", RequireSSL: true}},
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_x", Password: "x", RequireSSL: true}}, // no host
 		{"mysql.createReplUser", proto.ReplUserParams{User: "simrs_app", Password: "x", FromHost: "%"}},
 	} {
 		if r := call(c.cmd, c.p); r.OK || r.Error.Code != proto.CodeBadParams {
@@ -333,7 +336,8 @@ func TestDumpGrantsByVersion(t *testing.T) {
 // it (FLUSH TABLES WITH READ LOCK included, --no-data here) still works,
 // and the account cannot reset the binary logs.
 func TestCreateDumpUserNoReloadOnSupportedSeries(t *testing.T) {
-	inst := testmysql.Start(t, testmysql.Options{})
+	inst := testmysql.Start(t, testmysql.Options{BindHostIP: true})
+	host := testmysql.HostIP(t)
 	reg := commands.NewRegistry()
 	(&mysql.Driver{Host: inst.Host(), Logger: slog.New(slog.DiscardHandler)}).Register(reg)
 	root := rootDB(t, inst)
@@ -347,20 +351,20 @@ func TestCreateDumpUserNoReloadOnSupportedSeries(t *testing.T) {
 	}
 	const user, pw = "dbpanel_dump_0badc0de", "dump-Secret-1"
 	r := reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.createDumpUser",
-		Params: mustJSON(t, proto.DumpUserParams{User: user, Password: pw, FromHost: "127.0.0.1"})})
+		Params: mustJSON(t, proto.DumpUserParams{User: user, Password: pw, FromHost: host, RequireSSL: true})})
 	if !r.OK {
 		t.Fatalf("createDumpUser: %+v", r.Error)
 	}
 	if string(r.Result) != "{}" {
 		t.Errorf("createDumpUser result = %s, want {} (no warning)", r.Result)
 	}
-	grants := showGrants(t, root, user, "127.0.0.1")
+	grants := showGrants(t, root, user, host)
 	if grantsInclude(grants, "RELOAD") || !grantsInclude(grants, "FLUSH_TABLES") {
 		t.Fatalf("MySQL %s dump grants = %q, want FLUSH_TABLES and no RELOAD", version, grants)
 	}
 
 	execAll(t, root, "CREATE DATABASE a", "CREATE TABLE a.t (id INT PRIMARY KEY)", "INSERT INTO a.t VALUES (1)")
-	content, err := mysql.ClientDefaults(proto.ConnectParams{User: user, Password: pw, Host: "127.0.0.1", Port: inst.Port}, "", 0)
+	content, err := mysql.ClientDefaults(proto.ConnectParams{User: user, Password: pw, Host: host, Port: inst.Port}, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,11 +384,10 @@ func TestCreateDumpUserNoReloadOnSupportedSeries(t *testing.T) {
 		t.Fatalf("mysqldump as the dump account on MySQL %s: %v", version, err)
 	}
 
-	db, err := sql.Open("mysql", mysql.DSN(proto.ConnectParams{User: user, Password: pw, Host: "127.0.0.1", Port: inst.Port}, ""))
+	db, err := loginAt(t, inst, user, pw, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
 	_, err = db.Exec(d.ResetBinaryLogs())
 	var me *drv.MySQLError
 	if !errors.As(err, &me) || me.Number != 1227 {
@@ -412,7 +415,7 @@ func TestCreateDumpUserAdminWithoutFlushTables(t *testing.T) {
 	create := func(user string) ([]string, proto.DumpUserResult) {
 		t.Helper()
 		r := reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.createDumpUser",
-			Params: mustJSON(t, proto.DumpUserParams{User: user, Password: "pw-2", FromHost: "127.0.0.1"})})
+			Params: mustJSON(t, proto.DumpUserParams{User: user, Password: "pw-2", FromHost: "10.0.0.2", RequireSSL: true})})
 		if !r.OK {
 			t.Fatalf("createDumpUser %s as adm: %+v", user, r.Error)
 		}
@@ -420,7 +423,7 @@ func TestCreateDumpUserAdminWithoutFlushTables(t *testing.T) {
 		if err := json.Unmarshal(r.Result, &res); err != nil {
 			t.Fatalf("createDumpUser result %s: %v", r.Result, err)
 		}
-		return showGrants(t, root, user, "127.0.0.1"), res
+		return showGrants(t, root, user, "10.0.0.2"), res
 	}
 	const remedy = "GRANT FLUSH_TABLES ON *.* TO 'adm'@'%' WITH GRANT OPTION"
 	g, res := create("dbpanel_dump_00000001")
@@ -601,14 +604,14 @@ var _ monitor.DumpLockGuard = (*mysql.Driver)(nil)
 // kills nothing: a stale account with a session open is left for later,
 // one without is dropped. Sessions of any other account are never killed.
 func TestDumpAccountCannotHoldGlobalLock(t *testing.T) {
-	inst := testmysql.Start(t, testmysql.Options{})
+	inst := testmysql.Start(t, testmysql.Options{BindHostIP: true})
 	root := rootDB(t, inst)
 	d := &mysql.Driver{Host: inst.Host(), Logger: slog.New(slog.DiscardHandler)}
 	reg := commands.NewRegistry()
 	d.Register(reg)
 	const user, pw = "dbpanel_dump_deadbeef", "Dump-pw-123"
 	if r := reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.createDumpUser",
-		Params: mustJSON(t, proto.DumpUserParams{User: user, Password: pw, FromHost: "127.0.0.1"})}); !r.OK {
+		Params: mustJSON(t, proto.DumpUserParams{User: user, Password: pw, FromHost: testmysql.HostIP(t), RequireSSL: true})}); !r.OK {
 		t.Fatalf("createDumpUser: %+v", r.Error)
 	}
 	if n := count(t, root, "SELECT max_user_connections FROM mysql.user WHERE user = '"+user+"'"); n != 2 {
@@ -616,13 +619,19 @@ func TestDumpAccountCannotHoldGlobalLock(t *testing.T) {
 	}
 	execAll(t, root, "CREATE USER 'simrs_app'@'127.0.0.1' IDENTIFIED BY 'App-pw-123'", "GRANT RELOAD ON *.* TO 'simrs_app'@'127.0.0.1'")
 	ctx := context.Background()
+	// The dump account logs in from the replica's address, over TLS.
 	hold := func(u, p string) *sql.Conn {
 		t.Helper()
-		db, err := sql.Open("mysql", mysql.DSN(proto.ConnectParams{User: u, Password: p, Host: "127.0.0.1", Port: inst.Port}, ""))
+		var db *sql.DB
+		var err error
+		if u == user {
+			db, err = loginAt(t, inst, u, p, true)
+		} else if db, err = sql.Open("mysql", mysql.DSN(proto.ConnectParams{User: u, Password: p, Host: "127.0.0.1", Port: inst.Port}, "")); err == nil {
+			t.Cleanup(func() { db.Close() })
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { db.Close() })
 		c, err := db.Conn(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -674,11 +683,10 @@ func TestDumpAccountCannotHoldGlobalLock(t *testing.T) {
 
 	// The sweep: a stale account (past the 6 h age) still in use is a
 	// long dump and is left alone; once its sessions end it is dropped.
-	sess, err := sql.Open("mysql", mysql.DSN(proto.ConnectParams{User: user, Password: pw, Host: "127.0.0.1", Port: inst.Port}, ""))
+	sess, err := loginAt(t, inst, user, pw, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sess.Close()
 	dump, err := sess.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
