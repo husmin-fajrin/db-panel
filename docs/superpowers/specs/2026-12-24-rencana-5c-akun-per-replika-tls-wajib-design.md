@@ -14,7 +14,10 @@
   mysqld yang dijalankan; yang belum diukur ditandai U-1 sampai U-14 (bagian 3.2).
 - Pilihan penyusun ditandai **[pilihan penyusun]** dengan alasannya.
 
-## Yang harus diputuskan pemilik
+## Keputusan pemilik atas tiga pertanyaan (2026-12-25)
+
+**Pemilik memilih pilihan A untuk T1, T2 dan T3.** Ketiganya mengikat. Pilihan B di bawah ini
+disimpan hanya sebagai catatan tentang apa yang ditimbang.
 
 ### T1. Satu login bersama tetap ada, tetapi tanpa hak apa pun
 
