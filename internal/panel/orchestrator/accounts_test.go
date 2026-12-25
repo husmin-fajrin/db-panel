@@ -244,7 +244,7 @@ func TestFindSourceViewAddress(t *testing.T) {
 		if err == nil {
 			t.Fatal("accepted an unchecked server")
 		}
-		wantContains(t, err.Error(), "server_uuid master belum diketahui panel")
+		wantContains(t, err.Error(), "server_uuid master itu belum diketahui panel", "MySQL tidak menjawab")
 	})
 	t.Run("agent refusal", func(t *testing.T) {
 		a := newAcctEnv(t)
@@ -413,6 +413,7 @@ func TestAccountBlockedByBackup(t *testing.T) {
 // treated as existing, and the next pass drops it.
 func TestAccountLostEnsureAnswer(t *testing.T) {
 	a := newAcctEnv(t)
+	clock := useClock(a.r)
 	a.m.mu.Lock()
 	a.m.dropReply = map[string]bool{"mysql.ensureReplicaAccount": true}
 	a.m.mu.Unlock()
@@ -428,6 +429,8 @@ func TestAccountLostEnsureAnswer(t *testing.T) {
 	a.pay()
 	var p proto.DropReplicaAccountParams
 	a.m.params("mysql.dropReplicaAccount", &p)
+	clock.advance(agentRequestLimit + accountSettleMargin)
+	clock.fire()
 	if p.Name != rows[0].Name || a.row(rows[0].ID).DroppedOn != a.m.id {
 		t.Errorf("drop %q, row %+v", p.Name, a.row(rows[0].ID))
 	}

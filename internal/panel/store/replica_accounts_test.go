@@ -560,3 +560,41 @@ func TestAccountOperationsStayInScope(t *testing.T) {
 		}
 	})
 }
+
+func TestAccountUnsettledUntil(t *testing.T) {
+	s := openTemp(t)
+	srv, err := s.CreateServer("m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	topo, err := s.CreateTopology(srv.ID, "dbpanel_repl", []byte("x"), "10.0.0.1", 3306)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.AddReplicaAccount(ReplicaAccount{TopologyID: topo.ID, ServerID: 9, ServerName: "r", Name: "n", Host: "10.0.0.2"})
+	if err != nil || !a.UnsettledUntil.IsZero() {
+		t.Fatalf("new row = %+v, %v", a, err)
+	}
+	until := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	read := func() ReplicaAccount {
+		t.Helper()
+		rows, err := s.ReplicaAccounts(topo.ID)
+		if err != nil || len(rows) != 1 {
+			t.Fatal(rows, err)
+		}
+		return rows[0]
+	}
+	if err := s.SetAccountUnsettled(a.ID, until); err != nil {
+		t.Fatal(err)
+	}
+	// Marking the account for dropping keeps it.
+	if err := s.MarkAccountDrop(a.ID, until); err != nil {
+		t.Fatal(err)
+	}
+	if got := read().UnsettledUntil; !got.Equal(until) {
+		t.Errorf("unsettled_until = %v", got)
+	}
+	if err := s.SetAccountUnsettled(a.ID, time.Time{}); err != nil || !read().UnsettledUntil.IsZero() {
+		t.Errorf("cleared = %v, %v", read().UnsettledUntil, err)
+	}
+}

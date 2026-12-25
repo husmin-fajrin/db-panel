@@ -7970,7 +7970,9 @@ Jawaban agent di master tentang akun `dbpanel_r…`. Semuanya tampil sebagai pes
 - "akun <akun> sudah ada di master dengan alamat, hak, atau aturan TLS yang
   berbeda; agent tidak mengubah akun yang sudah ada dan tidak ada yang diubah".
   Akun bernama sama sudah ada dalam bentuk lain, misalnya pembuatannya
-  terputus sebelum haknya diberikan. Akun itu dibiarkan.
+  terputus sebelum haknya diberikan. Agent membiarkan akun itu; bila
+  panel sedang membuat akun baru, akun lama itu ditandai untuk dihapus dan
+  panel memakai nama akun baru.
 - "MySQL menahan perubahan akun, biasanya karena cadangan sedang berjalan;
   akun <akun> belum selesai dibuat atau dihapus". Tunggu cadangan (atau
   sambungan yang memegang kunci) selesai, lalu ulangi.
@@ -7986,17 +7988,25 @@ Jawaban agent di master tentang akun `dbpanel_r…`. Semuanya tampil sebagai pes
 **Akun replika: pesan panel.**
 Pesan panel saat membuat, mencoba atau menghapus akun `dbpanel_r…` milik satu replika.
 
-- "Replika <replika> belum bisa masuk ke master <master> dengan akun barunya. Master melihat replika ini dari alamat <alamat menurut master>, sedangkan replika menyambung dari alamat <alamat sambungan>. Belum ada data yang dihapus. Bila ada NAT atau proxy di antara keduanya, pastikan replika selalu keluar dari satu alamat yang tetap, lalu tekan Ulangi.". Sesudahnya akun yang baru dibuat ditandai untuk dihapus.
-- "Server <server> tidak bisa menghubungi MySQL master <master> di <host:port>. Sebab: <sebab>. Belum ada yang diubah. Periksa jaringan dan firewall ke alamat itu, lalu tekan Ulangi.". Sebabnya bisa "server MySQL di alamat itu bukan master ini" (alamat itu menuju server MySQL lain) atau "server_uuid master belum diketahui panel" (tunggu agent master tersambung, lalu ulangi).
+- "Replika <replika> belum bisa masuk ke master <master> dengan akun barunya. Master melihat replika ini dari alamat <alamat menurut master>, sedangkan replika menyambung dari alamat <alamat sambungan>. Belum ada data yang dihapus. Bila ada NAT atau proxy di antara keduanya, pastikan replika selalu keluar dari satu alamat yang tetap, lalu tekan Ulangi.". Muncul bila master menolak akun dari alamat itu (kesalahan MySQL 1045 atau 1130). Akun yang baru dibuat ditandai untuk dihapus.
+- "Server <server> tidak bisa menghubungi MySQL master <master> di <host:port>. Sebab: <sebab>. Belum ada yang diubah. Periksa jaringan dan firewall ke alamat itu, lalu tekan Ulangi.". Muncul bila agent replika sendiri menjawab bahwa ia tidak bisa masuk ke alamat itu, sebelum akun apa pun dibuat. Sebabnya juga bisa "server MySQL di alamat itu bukan master ini" (alamat itu menuju server MySQL lain).
+- "Akun <akun> sudah dibuat di master <master>, tetapi uji masuk dari replika <replika> tidak selesai. Sebab: <sebab>. Belum ada data yang dihapus. Akun itu ditandai untuk dihapus dan panel menghapusnya sendiri. Periksa sebabnya, lalu tekan Ulangi.". Muncul bila akun sudah dibuat tetapi uji masuknya tidak berhasil.
+- "Akun <akun> ada di master <master>, tetapi uji masuk dari replika <replika> tidak selesai. Sebab: <sebab>. Belum ada data yang dihapus. Periksa sebabnya, lalu tekan Ulangi.". Sama, untuk akun yang sudah dipakai replika; akunnya tidak dihapus.
+- "Panel belum bisa memastikan bahwa server MySQL di <host:port> adalah master <master>, karena server_uuid master itu belum diketahui panel. Sebab: <sebab>. Pastikan agent di <master> tersambung dan MySQL di sana menjawab, lalu tekan Ulangi.". Sebabnya pesan dari agent master, atau "agent master tidak menyebut server_uuid yang wajar".
 - "Alamat IP replika <replika> menurut master tidak bisa dipastikan (master melihat: <alamat>; replika menyambung dari: <alamat>). Belum ada yang diubah. Pastikan replika menyambung ke master lewat alamat IP yang tetap dan bukan lewat 127.0.0.1, lalu tekan Ulangi.".
 - "Akun replikasi belum bisa dibuat di master <master>: MySQL menahan perubahan akun, biasanya karena cadangan sedang berjalan. Belum ada data yang dihapus. Tunggu cadangan selesai, lalu tekan Ulangi.".
 - "Agent di <server> versi lama dan belum mengenal akun per replika. Belum ada data yang diubah. Klik Pasang ulang agent di halaman server itu, jalankan perintahnya, lalu tekan Ulangi.".
 - "Sertifikat CA MySQL panel tidak bisa dibaca, jadi panel tidak menyambung ke master <master>. Belum ada yang diubah. Mulai ulang panel: sudo systemctl restart dbpanel-panel; lalu tekan Ulangi.".
 - "Uji masuk dengan akun baru gagal. <pesan dari agent>". Baris log pekerjaan: sebab yang dijawab master atau jaringan.
-- "Akun <akun> sudah ada di master dalam bentuk lain; panel memakai nama akun baru.". Baris log pekerjaan. Akun lama itu dihapus kemudian.
+- "Akun <akun> sudah ada di master dalam bentuk lain; panel memakai nama akun baru.". Baris log pekerjaan. Akun lama itu ditandai untuk dihapus.
 - "akun <akun> sudah ditandai untuk dihapus, jadi tidak dipasang". Akun itu sedang dalam antrean hapus, misalnya replikanya baru dilepas.
 - "Akun belum bisa dipasang di master: <sebab>". Catatan akun di panel saat akun belum bisa dipasang di master; panel mencoba lagi saat agent master tersambung dan sekali sehari.
 - "<jumlah> sambungan akun itu belum terputus". Akun sudah dihapus, tetapi masih ada sambungan yang memakainya; panel mencoba lagi.
+- "perintah membuat akun ini belum dijawab agent master dan mungkin masih berjalan; panel mengirim penghapusannya lagi sesudah batas waktu perintah itu lewat". Catatan akun dan log audit. Penghapusan baru dicatat selesai sesudah perintah pembuatan yang belum dijawab itu pasti sudah berakhir; tidak ada yang perlu dikerjakan.
+- "akun <akun> tidak ditandai untuk dihapus, jadi tidak dihapus". Panel tidak menghapus akun yang belum ditandai untuk dihapus.
+- "server master <master> dikarantina atau catatannya tidak terbaca, jadi akun di sana tidak disentuh". Akun di server yang dikarantina hanya disentuh lewat bangun ulang yang disetujui di server itu.
+- "hasil tidak diketahui: perintah membuat akun ini belum dijawab atau jawabannya gagal dicatat". Hasil di log audit pada baris "Akun replika dibuat". Akunnya mungkin ada di master; panel memperlakukannya seperti ada.
+- "agent tidak menyebut sebabnya (kode MySQL <nomor>)". Sebab di dalam pesan uji masuk.
 
 Bentuk pendek sebabnya, di dalam pesan lain:
 

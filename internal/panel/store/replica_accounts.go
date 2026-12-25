@@ -32,18 +32,22 @@ type ReplicaAccount struct {
 	EnsuredOn, DroppedOn int64
 	LastError, AgentIP   string
 	CreatedAt, ChangedAt time.Time
+	// UnsettledUntil: until then a command that creates the account, not
+	// answered, may still be running on a master; zero when none.
+	UnsettledUntil time.Time
 }
 
 const accountColumns = `a.id, a.topology_id, a.server_id, a.server_name, a.name, a.host, a.password_enc, a.state,
-	a.ensured_on, a.dropped_on, a.last_error, a.agent_ip, a.created_at, a.changed_at`
+	a.ensured_on, a.dropped_on, a.last_error, a.agent_ip, a.created_at, a.changed_at, a.unsettled_until`
 
 func scanAccount(r rowScanner) (ReplicaAccount, error) {
 	var (
 		a                ReplicaAccount
 		created, changed string
+		unsettled        string
 	)
 	if err := r.Scan(&a.ID, &a.TopologyID, &a.ServerID, &a.ServerName, &a.Name, &a.Host, &a.PasswordEnc, &a.State,
-		&a.EnsuredOn, &a.DroppedOn, &a.LastError, &a.AgentIP, &created, &changed); err != nil {
+		&a.EnsuredOn, &a.DroppedOn, &a.LastError, &a.AgentIP, &created, &changed, &unsettled); err != nil {
 		return ReplicaAccount{}, err
 	}
 	var err error
@@ -52,6 +56,11 @@ func scanAccount(r rowScanner) (ReplicaAccount, error) {
 	}
 	if a.ChangedAt, err = parseTime(changed); err != nil {
 		return ReplicaAccount{}, err
+	}
+	if unsettled != "" {
+		if a.UnsettledUntil, err = parseTime(unsettled); err != nil {
+			return ReplicaAccount{}, err
+		}
 	}
 	return a, nil
 }
@@ -175,6 +184,16 @@ func (s *Store) SetAccountDropped(id, masterID int64, at time.Time) error {
 // SetAccountError records why the last attempt on the account failed.
 func (s *Store) SetAccountError(id int64, msg string) error {
 	return s.execOne(`UPDATE replica_accounts SET last_error = ? WHERE id = ?`, msg, id)
+}
+
+// SetAccountUnsettled records until when an unanswered command that creates
+// the account may still be running; the zero time clears it.
+func (s *Store) SetAccountUnsettled(id int64, until time.Time) error {
+	v := ""
+	if !until.IsZero() {
+		v = formatTime(until)
+	}
+	return s.execOne(`UPDATE replica_accounts SET unsettled_until = ? WHERE id = ?`, v, id)
 }
 
 // ActiveReplicaAccount returns the server's newest active account, or

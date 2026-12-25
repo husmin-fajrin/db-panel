@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
@@ -53,10 +54,24 @@ type sourceView struct{ IP, Local, Seen string }
 type accountError struct {
 	Msg, Short string
 	err        error // the panel's own cause (offline, the store), or nil
+	// lost: the call to the agent timed out or found no agent.
+	lost bool
+	// loginAnswer: P535, the answer about the login itself; after the
+	// account was made it is worded again (afterEnsure).
+	loginAnswer bool
 }
 
 func (e *accountError) Error() string { return e.Msg }
 func (e *accountError) Unwrap() error { return e.err }
+
+const (
+	// agentRequestLimit is the agent's limit for one request
+	// (internal/agent/session.go, requestTimeout): a command the panel
+	// stopped waiting for may run that much longer.
+	agentRequestLimit = 10 * time.Minute
+	// accountSettleMargin covers the time the command takes to arrive.
+	accountSettleMargin = 2 * time.Minute
+)
 
 // errAccountDiffers marks the agent's refusal of an account that is there in
 // another shape (P537), read from its words before they are censored.
@@ -71,6 +86,10 @@ type accountsState struct {
 	// accountLocks: per topology, the lock of the ensure and drop sends
 	// (lockAccounts).
 	accountLocks map[int64]chan struct{}
+	// accountDue: per topology, when the next pass of a deferred drop is
+	// scheduled. accountAfter replaces the timer (tests).
+	accountDue   map[int64]time.Time
+	accountAfter func(d time.Duration, f func())
 }
 
 // lockAccounts takes the topology's account lock, or fails when ctx ends.
@@ -135,14 +154,37 @@ func shownAddr(s string, secrets ...string) string {
 	return s
 }
 
-// accountCause wraps err as an accountError that shows it as it is (an
-// agent's words labelled), without the passwords.
+// agentAnswered reports whether err is an agent's own answer, as the hub
+// hands it on or as a job's call labelled it.
+func agentAnswered(err error) bool {
+	_, ok := fromAgent(err)
+	_, labelled := errors.AsType[agentTextError](err)
+	return ok || labelled
+}
+
+// causeText is err as it is shown (an agent's words labelled), without the
+// passwords: they are taken out before anything is cut.
+func (r *Runner) causeText(err error, secrets ...string) string {
+	var s string
+	if te, ok := errors.AsType[agentTextError](err); ok {
+		s = AgentQuoteN(te.server, scrub(te.text, secrets...), maxLogLine)
+	} else if ae, ok := errors.AsType[*hub.AgentError](err); ok {
+		s = AgentQuoteN(r.nameOf(ae.Server), scrub(ae.Error(), secrets...), maxLogLine)
+	} else {
+		s = scrub(err.Error(), secrets...)
+	}
+	return truncate(redact.Quotes(s), maxLogLine)
+}
+
+// accountCause wraps err as an accountError that shows it as it is.
 func (r *Runner) accountCause(err error, secrets ...string) *accountError {
 	if ae, ok := errors.AsType[*accountError](err); ok {
 		return ae
 	}
-	msg := truncate(scrub(redact.Quotes(r.agentErrText(err)), secrets...), maxLogLine)
+	msg := r.causeText(err, secrets...)
 	out := &accountError{Msg: msg, Short: msg}
+	out.lost = !agentAnswered(err) && (errors.Is(err, &proto.Error{Code: proto.CodeTimeout}) ||
+		errors.Is(err, proto.ErrOffline) || errors.Is(err, context.DeadlineExceeded))
 	// Only errors that hold no agent's words are kept as the cause.
 	if hub.NotSent(err) || errors.Is(err, context.Canceled) {
 		out.err = err
@@ -177,24 +219,38 @@ func (r *Runner) accountCA(topo store.Topology) (string, error) {
 func (r *Runner) unreachable(topo store.Topology, serverID int64, cause string) *accountError {
 	cause = strings.TrimRight(cause, ". ")
 	return &accountError{Msg: fmt.Sprintf(textSourceUnreachable, r.nameOf(serverID), r.nameOf(topo.MasterServerID),
-		net.JoinHostPort(topo.SourceHost, strconv.Itoa(topo.SourcePort)), cause), Short: cause}
+		sourceAddrOf(topo), cause), Short: cause, loginAnswer: true}
+}
+
+func sourceAddrOf(topo store.Topology) string {
+	return net.JoinHostPort(topo.SourceHost, strconv.Itoa(topo.SourcePort))
+}
+
+// masterUnknown is P599: nothing to check the answering server against.
+func (r *Runner) masterUnknown(topo store.Topology, cause string) *accountError {
+	cause = strings.TrimRight(cause, ". ")
+	name := r.nameOf(topo.MasterServerID)
+	return &accountError{Msg: fmt.Sprintf(textMasterUnknown, sourceAddrOf(topo), name, cause, name), Short: cause}
 }
 
 // masterServerUUID is the master's server_uuid: the last one the panel
-// knows, else read from its agent now. A login test is never accepted
-// without it.
-func (r *Runner) masterServerUUID(ctx context.Context, call agentCall, masterID int64) string {
+// knows, else read from its agent now; else "" and why. A login test is
+// never accepted without it.
+func (r *Runner) masterServerUUID(ctx context.Context, call agentCall, masterID int64) (uuid, cause string) {
 	v, _ := r.view(masterID)
 	if u := keptServerUUID(v); u != "" {
-		return u
+		return u, ""
 	}
 	var st proto.MySQLStatus
 	if err := call(ctx, masterID, "mysql.status", nil, &st); err != nil {
-		r.log.Warn("master server_uuid not read", "server_id", masterID, "err", logErr(err))
-		return ""
+		cause = r.causeText(err)
+		r.log.Warn("master server_uuid not read", "server_id", masterID, "cause", cause)
+		return "", cause
 	}
-	u, _ := monitor.ServerUUIDForm(st.ServerUUID)
-	return u
+	if u, ok := monitor.ServerUUIDForm(st.ServerUUID); ok {
+		return u, ""
+	}
+	return "", textOddMasterUUID
 }
 
 // testLogin runs mysql.testSourceLogin on the replica serverID: the check
@@ -218,19 +274,20 @@ func (r *Runner) testLogin(ctx context.Context, call agentCall, topo store.Topol
 	if old := r.oldAccountAgent(serverID, err); old != nil {
 		return res, old
 	}
-	switch {
-	case err == nil:
-	case hub.NotSent(err):
-		return res, r.accountCause(err)
-	default:
-		return res, r.unreachable(topo, serverID, r.accountCause(err, check, password).Msg)
+	if err != nil {
+		// P535 is for the agent's answer about the login; an offline agent,
+		// a timeout and a refusal the panel words itself stay as they are.
+		if agentAnswered(err) && !errors.Is(err, &proto.Error{Code: proto.CodeNeedsLocalApproval}) {
+			return res, r.unreachable(topo, serverID, r.causeText(err, check, password))
+		}
+		return res, r.accountCause(err, check, password)
 	}
 	res.SeenHost = shownAddr(res.SeenHost, check, password)
 	res.LocalAddr = shownAddr(res.LocalAddr, check, password)
 	res.TestError = scrub(res.TestError, check, password)
-	want := r.masterServerUUID(ctx, call, topo.MasterServerID)
+	want, cause := r.masterServerUUID(ctx, call, topo.MasterServerID)
 	if want == "" {
-		return res, r.unreachable(topo, serverID, textMasterUnknown)
+		return res, r.masterUnknown(topo, cause)
 	}
 	if got, ok := monitor.ServerUUIDForm(res.ServerUUID); !ok || got != want {
 		return res, r.unreachable(topo, serverID, textNotTheMaster)
@@ -267,30 +324,111 @@ func (r *Runner) refused(topo store.Topology, serverID int64, seen, local string
 }
 
 // sendEnsure sends mysql.ensureReplicaAccount to topo's master and records
-// an answered one. Callers hold the topology's account lock. created is
-// false also when the account was there already.
-func (r *Runner) sendEnsure(ctx context.Context, call agentCall, topo store.Topology, acc store.ReplicaAccount, password string) (created bool, err error) {
+// an answered one. Callers hold the topology's account lock and pass the
+// row as it is stored. created is false also when the account was there
+// already; maybe: the account may exist although err is not nil.
+//
+// The answer is waited for although the job is canceled (callTimeout at
+// most): a drop must not overtake a command still on its way. Before the
+// send the row says until when one may be running, so a panel that stops
+// meanwhile knows it too; an answer takes that back.
+func (r *Runner) sendEnsure(ctx context.Context, call agentCall, topo store.Topology, acc store.ReplicaAccount,
+	password string) (created, maybe bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, false, r.accountCause(err) // canceled before the send
+	}
+	before := acc.UnsettledUntil
+	if err := r.d.Store.SetAccountUnsettled(acc.ID, r.now().Add(callTimeout+agentRequestLimit+accountSettleMargin)); err != nil {
+		return false, false, r.accountCause(err)
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callTimeout)
+	defer cancel()
+	// Close still ends the wait; what is stored stays.
+	defer context.AfterFunc(r.base, cancel)()
 	var res proto.EnsureReplicaAccountResult
-	err = call(ctx, topo.MasterServerID, "mysql.ensureReplicaAccount",
+	err = call(cctx, topo.MasterServerID, "mysql.ensureReplicaAccount",
 		proto.EnsureReplicaAccountParams{Name: acc.Name, Host: acc.Host, Password: password}, &res)
+	answered := err == nil || agentAnswered(err) || hub.NotSent(err)
+	until := before
+	if !answered {
+		until = r.now().Add(agentRequestLimit + accountSettleMargin)
+	}
+	if serr := r.d.Store.SetAccountUnsettled(acc.ID, until); serr != nil {
+		r.log.Warn("replica account's open command not recorded; the longer wait stays", "account", acc.Name, "err", serr)
+	}
 	if err != nil {
 		if old := r.oldAccountAgent(topo.MasterServerID, err); old != nil {
-			return false, old
+			return false, false, old
 		}
 		if strings.Contains(err.Error(), proto.PhraseAccountBlocked) {
-			return false, &accountError{Msg: fmt.Sprintf(textAccountHeld, r.nameOf(topo.MasterServerID)), Short: textAccountHeldShort}
+			return false, false, &accountError{Msg: fmt.Sprintf(textAccountHeld, r.nameOf(topo.MasterServerID)), Short: textAccountHeldShort}
 		}
 		check, _ := r.replPassword(topo)
 		cause := r.accountCause(err, password, check)
 		if strings.Contains(err.Error(), proto.PhraseAccountDiffers) {
 			cause.err = errAccountDiffers
 		}
-		return false, cause
+		return false, !answered, cause
 	}
 	if err := r.d.Store.SetAccountEnsured(acc.ID, topo.MasterServerID, r.now()); err != nil {
-		return false, r.accountCause(err)
+		return false, true, r.accountCause(err)
 	}
-	return res.Created, nil
+	return res.Created, false, nil
+}
+
+// ensureAndAudit is sendEnsure for an account that is kept, with the audit
+// row of an account it made or may have made.
+func (r *Runner) ensureAndAudit(ctx context.Context, call agentCall, topo store.Topology, acc store.ReplicaAccount, password string) error {
+	// One "unknown" row while a command stays open, not one per attempt.
+	open := r.now().Before(acc.UnsettledUntil)
+	created, maybe, err := r.sendEnsure(ctx, call, topo, acc, password)
+	switch {
+	case created:
+		r.auditAccount("replica_account_create", acc.ServerID, r.accountDetail(topo, acc), "ok", actor{})
+	case maybe && !open:
+		r.auditAccount("replica_account_create", acc.ServerID, r.accountDetail(topo, acc), textCreateUnknown, actor{})
+	}
+	return err
+}
+
+// untouchable is P606: the master is quarantined, or cannot be read.
+func (r *Runner) untouchable(masterID int64) *accountError {
+	msg := fmt.Sprintf(textMasterUntouchable, r.nameOf(masterID))
+	return &accountError{Msg: msg, Short: msg}
+}
+
+// afterEnsure words a failed login test of an account that is on the
+// master: P535 would say that nothing was changed.
+func (r *Runner) afterEnsure(text string, topo store.Topology, acc store.ReplicaAccount, serverID int64, cause string) *accountError {
+	cause = strings.TrimRight(cause, ". ")
+	return &accountError{Msg: fmt.Sprintf(text, acc.Name, r.nameOf(topo.MasterServerID), r.nameOf(serverID), cause), Short: cause}
+}
+
+// proveLogin logs in from the replica serverID with acc, which is on the
+// master. text is P601 or P602. Only MySQL's refusals of an account from an
+// address (1045, 1130) are P534.
+func (r *Runner) proveLogin(ctx context.Context, call agentCall, topo store.Topology, serverID int64, acc store.ReplicaAccount,
+	password, text string) (testError string, err error) {
+	res, err := r.testLogin(ctx, call, topo, serverID, acc.Name, password)
+	if err != nil {
+		if ae, ok := errors.AsType[*accountError](err); ok && ae.loginAnswer {
+			return "", r.afterEnsure(text, topo, acc, serverID, ae.Short)
+		}
+		return "", err
+	}
+	if res.TestOK {
+		return "", nil
+	}
+	cause := fmt.Sprintf(textNoLoginCause, res.TestErrno)
+	if res.TestError != "" {
+		cause = r.agentWords(serverID, res.TestError, maxLogLine)
+	}
+	r.log.Info("replica account login test failed", "account", acc.Name, "errno", res.TestErrno, "cause", cause)
+	switch res.TestErrno {
+	case 1045, 1130:
+		return res.TestError, r.refused(topo, serverID, res.SeenHost, res.LocalAddr)
+	}
+	return res.TestError, r.afterEnsure(text, topo, acc, serverID, cause)
 }
 
 // newAccountName is dbpanel_r<serverID>_ and 8 random hex digits.
@@ -314,6 +452,9 @@ func (r *Runner) makeReplicaAccount(ctx context.Context, call agentCall, topo st
 	if _, err := r.accountCA(topo); err != nil {
 		return acc, release, err
 	}
+	if !r.masterUsable(topo.MasterServerID) {
+		return acc, release, r.untouchable(topo.MasterServerID)
+	}
 	srv, err := r.d.Store.GetServer(serverID)
 	if err != nil {
 		return acc, release, r.accountCause(err)
@@ -331,10 +472,14 @@ func (r *Runner) makeReplicaAccount(ctx context.Context, call agentCall, topo st
 			}
 			return acc, release, err
 		}
-		res, err := r.testLogin(ctx, call, topo, serverID, acc.Name, password)
-		if err == nil && !res.TestOK {
-			logf("error", textLoginTestLog, r.agentWords(serverID, res.TestError, maxLogLine))
-			err = r.refused(topo, serverID, v.Seen, v.Local)
+		var testError string
+		if err = ctx.Err(); err != nil {
+			err = r.accountCause(err) // canceled while the ensure was answered
+		} else {
+			testError, err = r.proveLogin(ctx, call, topo, serverID, acc, password, textNewNotProven)
+		}
+		if testError != "" {
+			logf("error", textLoginTestLog, r.agentWords(serverID, testError, maxLogLine))
 		}
 		if err != nil {
 			r.abandonAccount(acc.ID)
@@ -370,14 +515,18 @@ func (r *Runner) makeOnce(ctx context.Context, call agentCall, topo store.Topolo
 		release()
 		return acc, none, r.accountCause(err)
 	}
-	if _, err := r.sendEnsure(ctx, call, topo, acc, password); err != nil {
+	_, maybe, err := r.sendEnsure(ctx, call, topo, acc, password)
+	d := r.accountDetail(topo, acc)
+	d["reason"] = string(why)
+	if err != nil {
 		// Unknown outcomes included: the account may exist.
+		if maybe {
+			r.auditAccount("replica_account_create", srv.ID, d, textCreateUnknown, by)
+		}
 		r.abandonAccount(acc.ID)
 		release()
 		return acc, none, err
 	}
-	d := r.accountDetail(topo, acc)
-	d["reason"] = string(why)
 	r.auditAccount("replica_account_create", srv.ID, d, "ok", by)
 	acc.EnsuredOn = topo.MasterServerID
 	return acc, release, nil
@@ -411,41 +560,34 @@ func (r *Runner) ensureReplicaAccount(ctx context.Context, call agentCall, topo 
 	if _, err := r.accountCA(topo); err != nil {
 		return err
 	}
-	password, err := func() (string, error) {
+	var password string
+	err := func() error {
 		unlock, err := r.lockAccounts(ctx, topo.ID)
 		if err != nil {
-			return "", r.accountCause(err)
+			return r.accountCause(err)
 		}
 		defer unlock()
+		if !r.masterUsable(topo.MasterServerID) {
+			return r.untouchable(topo.MasterServerID)
+		}
 		row, err := r.accountRow(acc)
 		if err != nil {
-			return "", r.accountCause(err)
+			return r.accountCause(err)
 		}
 		if row.State == store.AccountDrop {
 			msg := fmt.Sprintf(textAccountMarked, row.Name)
-			return "", &accountError{Msg: msg, Short: msg}
+			return &accountError{Msg: msg, Short: msg}
 		}
-		password, err := r.accountPassword(row)
-		if err != nil {
-			return "", r.accountCause(err)
+		if password, err = r.accountPassword(row); err != nil {
+			return r.accountCause(err)
 		}
-		created, err := r.sendEnsure(ctx, call, topo, row, password)
-		if created {
-			r.auditAccount("replica_account_create", row.ServerID, r.accountDetail(topo, row), "ok", actor{})
-		}
-		return password, err
+		return r.ensureAndAudit(ctx, call, topo, row, password)
 	}()
 	if err != nil {
 		return err
 	}
-	res, err := r.testLogin(ctx, call, topo, acc.ServerID, acc.Name, password)
-	if err != nil {
-		return err
-	}
-	if !res.TestOK {
-		return r.refused(topo, acc.ServerID, res.SeenHost, res.LocalAddr)
-	}
-	return nil
+	_, err = r.proveLogin(ctx, call, topo, acc.ServerID, acc, password, textNotProven)
+	return err
 }
 
 func (r *Runner) accountPassword(acc store.ReplicaAccount) (string, error) {
@@ -478,6 +620,53 @@ func (r *Runner) masterUsable(serverID int64) bool {
 	return srv.Role != store.RoleQuarantined
 }
 
+// scheduleAccountPass has the topology's debts paid at at, unless a pass is
+// already due before then (which schedules the next one itself).
+func (r *Runner) scheduleAccountPass(topologyID int64, at time.Time) {
+	r.accountsMu.Lock()
+	defer r.accountsMu.Unlock()
+	if due, ok := r.accountDue[topologyID]; ok && !due.After(at) {
+		return
+	}
+	if r.accountDue == nil {
+		r.accountDue = map[int64]time.Time{}
+	}
+	r.accountDue[topologyID] = at
+	after := r.accountAfter
+	if after == nil {
+		after = r.afterOrClose
+	}
+	after(at.Sub(r.now()), func() {
+		r.accountsMu.Lock()
+		if r.accountDue[topologyID].Equal(at) {
+			delete(r.accountDue, topologyID)
+		}
+		r.accountsMu.Unlock()
+		r.payAccountDebts(r.base, topologyID)
+	})
+}
+
+// afterOrClose runs f after d on a goroutine Close waits for, unless the
+// Runner closes first.
+func (r *Runner) afterOrClose(d time.Duration, f func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-r.base.Done():
+		case <-t.C:
+			f()
+		}
+	}()
+}
+
 // dropLocked is dropReplicaAccount under the topology's account lock.
 func (r *Runner) dropLocked(ctx context.Context, topo store.Topology, acc store.ReplicaAccount) (bool, error) {
 	row, err := r.accountRow(acc)
@@ -485,10 +674,8 @@ func (r *Runner) dropLocked(ctx context.Context, topo store.Topology, acc store.
 		return false, r.accountCause(err)
 	}
 	if row.State != store.AccountDrop {
-		return false, r.accountCause(errors.New("account is not marked for dropping"))
-	}
-	if !r.masterUsable(topo.MasterServerID) {
-		return false, r.accountCause(errors.New("master is quarantined or unreadable"))
+		msg := fmt.Sprintf(textAccountNotMarked, row.Name)
+		return false, &accountError{Msg: msg, Short: msg}
 	}
 	// An ensure's error left on the row is not a delayed drop.
 	delayed := row.LastError
@@ -496,19 +683,29 @@ func (r *Runner) dropLocked(ctx context.Context, topo store.Topology, acc store.
 		delayed = ""
 	}
 	var res proto.DropReplicaAccountResult
-	err = r.directCallInto(ctx, topo.MasterServerID, "mysql.dropReplicaAccount", proto.DropReplicaAccountParams{Name: row.Name}, &res)
 	var cause *accountError
-	switch {
-	case err != nil:
+	sent := r.now()
+	if !r.masterUsable(topo.MasterServerID) {
+		cause = r.untouchable(topo.MasterServerID)
+	} else if err = r.directCallInto(ctx, topo.MasterServerID, "mysql.dropReplicaAccount",
+		proto.DropReplicaAccountParams{Name: row.Name}, &res); err != nil {
+		if ctx.Err() != nil {
+			return false, r.accountCause(ctx.Err()) // the panel stops: nothing to record
+		}
 		if cause = r.oldAccountAgent(topo.MasterServerID, err); cause == nil {
 			// The drop sends no password; the topology's is kept out of
 			// whatever the agent says.
 			check, _ := r.replPassword(topo)
 			cause = r.accountCause(err, check)
 		}
-	case res.Remaining != 0:
+	} else if res.Remaining != 0 {
 		msg := fmt.Sprintf(textSessionsRemain, res.Remaining)
 		cause = &accountError{Msg: msg, Short: msg}
+	} else if sent.Before(row.UnsettledUntil) {
+		// An unanswered ensure may still create the account after this
+		// drop: it is sent again when that can no longer be.
+		cause = &accountError{Msg: textDropUnsettled, Short: textDropUnsettled}
+		r.scheduleAccountPass(topo.ID, row.UnsettledUntil)
 	}
 	if cause == nil {
 		if err := r.d.Store.SetAccountDropped(row.ID, topo.MasterServerID, r.now()); err != nil {
@@ -567,11 +764,10 @@ func (r *Runner) payAccountDebts(ctx context.Context, topologyID int64) {
 		}
 		password, err := r.accountPassword(acc)
 		if err == nil {
-			var created bool
-			created, err = r.sendEnsure(ctx, r.directCallInto, topo, acc, password)
-			if created {
-				r.auditAccount("replica_account_create", acc.ServerID, r.accountDetail(topo, acc), "ok", actor{})
-			}
+			err = r.ensureAndAudit(ctx, r.directCallInto, topo, acc, password)
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		if err != nil {
 			cause := r.accountCause(err, password)
@@ -579,13 +775,21 @@ func (r *Runner) payAccountDebts(ctx context.Context, topologyID int64) {
 			if err := r.d.Store.SetAccountError(acc.ID, textEnsureFailed+cause.Short); err != nil {
 				r.log.Warn("replica account error not stored", "account", acc.Name, "err", err)
 			}
+			// An agent that does not answer would hold the lock for every
+			// account in turn.
+			if cause.lost {
+				return
+			}
 		}
 	}
 	for _, acc := range drop {
 		if ctx.Err() != nil {
 			return
 		}
-		r.dropLocked(ctx, topo, acc)
+		_, err := r.dropLocked(ctx, topo, acc)
+		if ae, ok := errors.AsType[*accountError](err); ok && ae.lost {
+			return
+		}
 	}
 }
 

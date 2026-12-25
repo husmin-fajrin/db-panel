@@ -50,6 +50,31 @@ const (
 	textAccountHeldShort = "MySQL di master menahan perubahan akun, biasanya karena cadangan sedang berjalan"
 	// textAccountOldAgentShort is P598, the bare cause of P556.
 	textAccountOldAgentShort = "agent di %s versi lama dan belum mengenal akun per replika; klik Pasang ulang agent di halaman server itu"
-	// textMasterUnknown is P599, a cause of P535.
-	textMasterUnknown = "server_uuid master belum diketahui panel"
+	// textMasterUnknown is P599: the source's host:port, the master's name,
+	// the cause and the master's name.
+	textMasterUnknown = "Panel belum bisa memastikan bahwa server MySQL di %s adalah master %s, karena server_uuid master itu " +
+		"belum diketahui panel. Sebab: %s. Pastikan agent di %s tersambung dan MySQL di sana menjawab, lalu tekan Ulangi."
+	// textDropUnsettled is P600, why a drop that was answered stays owed.
+	textDropUnsettled = "perintah membuat akun ini belum dijawab agent master dan mungkin masih berjalan; panel mengirim " +
+		"penghapusannya lagi sesudah batas waktu perintah itu lewat"
+	// textNewNotProven is P601: the account's name, the master's, the
+	// replica's and the cause.
+	textNewNotProven = "Akun %s sudah dibuat di master %s, tetapi uji masuk dari replika %s tidak selesai. Sebab: %s. Belum " +
+		"ada data yang dihapus. Akun itu ditandai untuk dihapus dan panel menghapusnya sendiri. Periksa sebabnya, lalu tekan " +
+		"Ulangi."
+	// textNotProven is P602, the same for an account that stays.
+	textNotProven = "Akun %s ada di master %s, tetapi uji masuk dari replika %s tidak selesai. Sebab: %s. Belum ada data yang " +
+		"dihapus. Periksa sebabnya, lalu tekan Ulangi."
+	// textOddMasterUUID is P603, a cause of P599.
+	textOddMasterUUID = "agent master tidak menyebut server_uuid yang wajar"
+	// textNoLoginCause is P604, a cause of P601 and P602: MySQL's error
+	// number.
+	textNoLoginCause = "agent tidak menyebut sebabnya (kode MySQL %d)"
+	// textAccountNotMarked is P605: the account's name.
+	textAccountNotMarked = "akun %s tidak ditandai untuk dihapus, jadi tidak dihapus"
+	// textMasterUntouchable is P606: the master's name.
+	textMasterUntouchable = "server master %s dikarantina atau catatannya tidak terbaca, jadi akun di sana tidak disentuh"
+	// textCreateUnknown is P607, the outcome of the audit row of an account
+	// that may exist.
+	textCreateUnknown = "hasil tidak diketahui: perintah membuat akun ini belum dijawab atau jawabannya gagal dicatat"
 )

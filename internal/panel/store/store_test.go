@@ -49,8 +49,8 @@ func TestOpenRunsMigrationsIdempotently(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 19 {
-		t.Fatalf("schema_migrations rows = %d, want 19", n)
+	if n != 20 {
+		t.Fatalf("schema_migrations rows = %d, want 20", n)
 	}
 	list, err := s.ListServers()
 	if err != nil || len(list) != 1 {
