@@ -52,3 +52,11 @@ func SetPairRecord(f func(st *store.Store, token string, now time.Time, serverID
 func RealIssueAgentCert(c *ca.CA, csrPEM []byte, serverID int64) ([]byte, string, error) {
 	return c.IssueAgentCert(csrPEM, serverID)
 }
+
+// SetAgentIPErr makes recording a connected agent's address fail with err
+// and returns a func restoring it. Not for parallel tests.
+func SetAgentIPErr(err error) (restore func()) {
+	old := setAgentIP
+	setAgentIP = func(*store.Store, int64, string) error { return err }
+	return func() { setAgentIP = old }
+}

@@ -375,6 +375,17 @@ func (s *Store) RemoveReplica(serverID int64) error {
 		return fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback()
+	if err := removeReplicaTx(tx, serverID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+// removeReplicaTx is RemoveReplica inside tx.
+func removeReplicaTx(tx *sql.Tx, serverID int64) error {
 	res, err := tx.Exec(`DELETE FROM replicas WHERE server_id = ?`, serverID)
 	if err != nil {
 		return fmt.Errorf("delete replica: %w", err)
@@ -387,9 +398,6 @@ func (s *Store) RemoveReplica(serverID int64) error {
 	if _, err := tx.Exec(`UPDATE servers SET role = ? WHERE id = ? AND role != ?`,
 		RoleUnassigned, serverID, RoleQuarantined); err != nil {
 		return fmt.Errorf("set role: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit: %w", err)
 	}
 	return nil
 }

@@ -49,20 +49,20 @@ func TestMigrateSkipsApplied(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 18 {
-		t.Fatalf("schema_migrations rows = %d, want 18", n)
+	if n != 19 {
+		t.Fatalf("schema_migrations rows = %d, want 19", n)
 	}
 }
 
 // TestMigrate0004Applies: the monitoring tables and columns exist (0004
-// to 0018) and the schema is at version 18.
+// to 0019) and the schema is at version 19.
 func TestMigrate0004Applies(t *testing.T) {
 	s := openTemp(t)
 	var v int
-	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 18 {
-		t.Fatalf("schema version = %d, %v; want 18", v, err)
+	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 19 {
+		t.Fatalf("schema version = %d, %v; want 19", v, err)
 	}
-	for _, table := range []string{"server_health", "status_events", "alerts", "audit_log", "confirmations", "server_tls", "health_samples", "start_marks", "alert_opens"} {
+	for _, table := range []string{"server_health", "status_events", "alerts", "audit_log", "confirmations", "server_tls", "health_samples", "start_marks", "alert_opens", "replica_accounts"} {
 		var n int
 		if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&n); err != nil || n != 1 {
 			t.Errorf("table %s missing (n=%d, err=%v)", table, n, err)
@@ -154,7 +154,7 @@ func TestMigrate0009BackfillsEmptyAndLarge(t *testing.T) {
 			t.Logf("migration 0009 over %d rows: %v", n, time.Since(start))
 			defer s.Close()
 			var v int
-			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 18 {
+			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 19 {
 				t.Fatalf("schema version = %d, %v", v, err)
 			}
 			lastOK, brokenAt, err := s.VerifyAuditChain()
@@ -458,6 +458,50 @@ func TestMigration0018AddsHealthServerUUID(t *testing.T) {
 		h, err := s.GetHealth(1)
 		if err != nil || h.SnapshotJSON != `{"a":1}` || h.ServerUUID != "" {
 			t.Fatalf("GetHealth = %+v, %v", h, err)
+		}
+		s.Close()
+	}
+}
+
+// TestMigration0019: 0019 adds replica_accounts, servers.agent_ip and
+// servers.release_debt to a schema-18 database whose server and topology
+// keep their values; the migration runs once.
+func TestMigration0019(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel.db")
+	db := openAtVersion(t, path, 18)
+	if _, err := db.Exec(`INSERT INTO servers (name, address, role, created_at) VALUES ('db1', '10.0.0.1', 'master', '2026-10-30T10:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO topologies (master_server_id, repl_user, repl_password_enc, source_host, source_port, created_at)
+		VALUES (1, 'dbpanel_repl', x'0102', '10.0.0.1', 3306, '2026-10-30T10:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	for range 2 {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 19`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("version 19 rows = %d, %v", n, err)
+		}
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'replica_accounts'`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("replica_accounts: n=%d, err=%v", n, err)
+		}
+		for _, column := range []string{"agent_ip", "release_debt"} {
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('servers') WHERE name = ?`, column).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("servers.%s: n=%d, err=%v", column, n, err)
+			}
+		}
+		srv, err := s.GetServer(1)
+		if err != nil || srv.Name != "db1" || srv.Address != "10.0.0.1" || srv.Role != RoleMaster || srv.AgentIP != "" || srv.ReleaseDebt != "" {
+			t.Fatalf("old server after 0019 = %+v, %v", srv, err)
+		}
+		topo, err := s.GetTopology(1)
+		if err != nil || topo.MasterServerID != 1 || topo.ReplUser != "dbpanel_repl" || string(topo.ReplPasswordEnc) != "\x01\x02" || topo.SourcePort != 3306 {
+			t.Fatalf("old topology after 0019 = %+v, %v", topo, err)
 		}
 		s.Close()
 	}

@@ -80,6 +80,9 @@ type testEnv struct {
 	attached  chan *hub.WSConn
 	wsHits    atomic.Int64 // requests reaching the agent listener's handler
 	logs      *syncBuffer  // the panel side's log output
+	// remoteAddr, when set, replaces the agent listener requests'
+	// RemoteAddr: connections from addresses a test cannot dial from.
+	remoteAddr atomic.Value
 	// stopPanel cancels the agent listener and returns ServeAgents' result;
 	// later calls return the same result.
 	stopPanel func() error
@@ -130,6 +133,9 @@ func newEnv(t *testing.T, mods ...func(*agentapi.Deps)) *testEnv {
 	ws := agentapi.WSHandler(deps)
 	counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.wsHits.Add(1)
+		if addr, _ := e.remoteAddr.Load().(string); addr != "" {
+			r.RemoteAddr = addr
+		}
 		ws.ServeHTTP(w, r)
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -772,5 +778,63 @@ func TestAgentConnectionOutlivesReadTimeout(t *testing.T) {
 	var res stubProbe
 	if err := e.hub.Call(ctx, id, "probe", nil, &res); err != nil || res.Hostname != "stub-host" {
 		t.Fatalf("call after the read timeout: %+v %v", res, err)
+	}
+}
+
+func TestAgentIPRecorded(t *testing.T) {
+	for _, c := range []struct{ name, remote, want string }{
+		{"address", "10.0.0.5:4711", "10.0.0.5"},
+		{"loopback", "", ""}, // the test's real connection, from 127.0.0.1
+		{"IPv6 loopback", "[::1]:4711", ""},
+		{"mapped loopback", "[::ffff:127.0.0.1]:4711", ""},
+		{"mapped", "[::ffff:10.0.0.5]:4711", "10.0.0.5"},
+		{"IPv6", "[2001:DB8::0:5]:4711", "2001:db8::5"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			id, token := e.newToken(t, 0)
+			cfg := e.pair(t, token, t.TempDir())
+			if err := e.st.SetAgentIP(id, "10.9.9.9"); err != nil {
+				t.Fatal(err)
+			}
+			e.remoteAddr.Store(c.remote)
+			startAgent(t, cfg, stubRegistry())
+			e.waitLog(t, `msg="agent connected"`)
+			srv, err := e.st.GetServer(id)
+			if err != nil || srv.AgentIP != c.want {
+				t.Fatalf("agent_ip = %q, %v; want %q", srv.AgentIP, err, c.want)
+			}
+		})
+	}
+}
+
+// A store that cannot record the address is logged; the agent stays.
+func TestAgentIPStoreErrorKeepsConnection(t *testing.T) {
+	defer agentapi.SetAgentIPErr(errors.New("disk full"))()
+	e := newEnv(t)
+	id, token := e.newToken(t, 0)
+	cfg := e.pair(t, token, t.TempDir())
+	startAgent(t, cfg, stubRegistry())
+	e.waitLog(t, `msg="agent connected"`)
+	if out := e.logs.String(); !strings.Contains(out, `level=ERROR msg="record agent address"`) || !strings.Contains(out, "disk full") {
+		t.Fatalf("store error not logged:\n%s", out)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	var res stubProbe
+	if err := e.hub.Call(ctx, id, "probe", nil, &res); err != nil || res.Hostname != "stub-host" {
+		t.Fatalf("call after the store error: %+v %v", res, err)
+	}
+}
+
+// waitLog waits for the panel to log a line containing sub.
+func (e *testEnv) waitLog(t *testing.T, sub string) {
+	t.Helper()
+	deadline := time.Now().Add(wait)
+	for !strings.Contains(e.logs.String(), sub) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s not logged:\n%s", sub, e.logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

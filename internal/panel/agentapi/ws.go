@@ -3,13 +3,18 @@ package agentapi
 import (
 	"fmt"
 	"net/http"
+	"net/netip"
 
 	"github.com/coder/websocket"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/ca"
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
+
+// setAgentIP is Store.SetAgentIP; tests replace it to make it fail.
+var setAgentIP = (*store.Store).SetAgentIP
 
 // WSHandler serves /agent/ws on the mTLS listener. The client certificate
 // must name a paired server and be the one most recently issued to it;
@@ -65,6 +70,11 @@ func WSHandler(d Deps) http.Handler {
 		if d.OnAttach != nil {
 			d.OnAttach(serverID, conn)
 		}
+		// The socket's peer address: no forwarded header is read. A failure
+		// only costs the address; the agent stays connected.
+		if err := setAgentIP(d.Store, serverID, agentIP(r.RemoteAddr)); err != nil {
+			log.Error("record agent address", "server_id", serverID, "remote", r.RemoteAddr, "err", err)
+		}
 		log.Info("agent connected", "server_id", serverID, "remote", r.RemoteAddr)
 
 		select {
@@ -77,4 +87,19 @@ func WSHandler(d Deps) http.Handler {
 		}
 		log.Info("agent disconnected", "server_id", serverID)
 	})
+}
+
+// agentIP is the address recorded for an agent connected from remoteAddr:
+// the IP in canonical form, or "" for loopback (the panel host's own
+// agent) and for anything that is not an address and port.
+func agentIP(remoteAddr string) string {
+	ap, err := netip.ParseAddrPort(remoteAddr)
+	if err != nil {
+		return ""
+	}
+	ip := ap.Addr().Unmap()
+	if ip.IsLoopback() {
+		return ""
+	}
+	return ip.String()
 }

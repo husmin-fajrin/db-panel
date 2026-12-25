@@ -49,10 +49,16 @@ type Server struct {
 	// the folder, and a backup report under another generation is about
 	// an earlier setting.
 	BackupGen int64
+	// AgentIP is the address the agent last connected from; "" when
+	// unknown or the panel host itself.
+	AgentIP string
+	// ReleaseDebt is the source (host:port) a replica released while
+	// unreachable may still follow; "" when nothing is owed.
+	ReleaseDebt string
 }
 
 const serverColumns = `id, name, address, role, paired, cert_serial, probe_json, agent_version, last_seen_at, snooze_until, snooze_from, created_at,
-	backup_dir, backup_max_age_hours, backup_gen`
+	backup_dir, backup_max_age_hours, backup_gen, agent_ip, release_debt`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -66,7 +72,8 @@ func scanServer(r rowScanner) (Server, error) {
 		created  string
 	)
 	if err := r.Scan(&srv.ID, &srv.Name, &srv.Address, &srv.Role, &paired, &srv.CertSerial,
-		&srv.ProbeJSON, &srv.AgentVersion, &lastSeen, &snooze, &from, &created, &srv.BackupDir, &srv.BackupMaxAgeHours, &srv.BackupGen); err != nil {
+		&srv.ProbeJSON, &srv.AgentVersion, &lastSeen, &snooze, &from, &created, &srv.BackupDir, &srv.BackupMaxAgeHours, &srv.BackupGen,
+		&srv.AgentIP, &srv.ReleaseDebt); err != nil {
 		return Server{}, err
 	}
 	srv.Paired = paired != 0
