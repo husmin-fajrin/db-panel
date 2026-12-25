@@ -53,6 +53,13 @@ func WSHandler(d Deps) http.Handler {
 			log.Warn("agent websocket upgrade failed", "server_id", serverID, "err", err)
 			return
 		}
+		// Stored before the connection is attached, so work started by the
+		// server coming online never reads the previous address. It is the
+		// socket's peer address: no forwarded header is read. A failure only
+		// costs the address; the agent stays connected.
+		if err := setAgentIP(d.Store, serverID, agentIP(r.RemoteAddr)); err != nil {
+			log.Error("record agent address", "server_id", serverID, "remote", r.RemoteAddr, "err", err)
+		}
 		conn := hub.NewWSConn(ws, func(ev proto.Event) { d.Hub.OnEvent(serverID, ev) })
 		if d.Hub.Attach(serverID, conn) {
 			log.Warn("agent connection replaced an existing one (cloned server or stale connection?)",
@@ -70,11 +77,6 @@ func WSHandler(d Deps) http.Handler {
 		if d.OnAttach != nil {
 			d.OnAttach(serverID, conn)
 		}
-		// The socket's peer address: no forwarded header is read. A failure
-		// only costs the address; the agent stays connected.
-		if err := setAgentIP(d.Store, serverID, agentIP(r.RemoteAddr)); err != nil {
-			log.Error("record agent address", "server_id", serverID, "remote", r.RemoteAddr, "err", err)
-		}
 		log.Info("agent connected", "server_id", serverID, "remote", r.RemoteAddr)
 
 		select {
@@ -91,14 +93,15 @@ func WSHandler(d Deps) http.Handler {
 
 // agentIP is the address recorded for an agent connected from remoteAddr:
 // the IP in canonical form, or "" for loopback (the panel host's own
-// agent) and for anything that is not an address and port.
+// agent), for an address with a zone (link-local: not usable as an account
+// host) and for anything that is not an address and port.
 func agentIP(remoteAddr string) string {
 	ap, err := netip.ParseAddrPort(remoteAddr)
 	if err != nil {
 		return ""
 	}
 	ip := ap.Addr().Unmap()
-	if ip.IsLoopback() {
+	if ip.IsLoopback() || ip.Zone() != "" {
 		return ""
 	}
 	return ip.String()

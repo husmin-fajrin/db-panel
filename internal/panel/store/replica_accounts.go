@@ -112,8 +112,10 @@ func (s *Store) ActivateReplicaAccount(id int64, at time.Time) error {
 }
 
 // markDrop is the SET clause that moves rows to AccountDrop and forgets
-// their passwords; its arguments are formatTime(at) and AccountDrop.
-const markDrop = `changed_at = CASE WHEN state = 'hapus' THEN changed_at ELSE ? END, state = ?, password_enc = NULL`
+// their passwords; its arguments are formatTime(at) and AccountDrop. A row
+// entering the state also forgets any earlier drop, so the drop is owed.
+const markDrop = `changed_at = CASE WHEN state = 'hapus' THEN changed_at ELSE ? END,
+	dropped_on = CASE WHEN state = 'hapus' THEN dropped_on ELSE 0 END, state = ?, password_enc = NULL`
 
 // MarkAccountDrop marks the account for dropping, whatever its state, and
 // forgets its password.
@@ -151,10 +153,16 @@ func (s *Store) MarkOtherAccountsDrop(serverID, keepID int64, at time.Time) (int
 }
 
 // SetAccountEnsured records that the master server masterID has the
-// account, and forgets the error of earlier attempts.
+// account, and forgets the error of earlier attempts. On an account marked
+// for dropping that masterID was recorded clean of (the ensure landed after
+// the drop), that record is withdrawn instead, so the drop is owed again,
+// and the error is kept.
 func (s *Store) SetAccountEnsured(id, masterID int64, at time.Time) error {
-	return s.execOne(`UPDATE replica_accounts SET ensured_on = ?, last_error = '', changed_at = ? WHERE id = ?`,
-		masterID, formatTime(at), id)
+	return s.execOne(`UPDATE replica_accounts SET
+		dropped_on = CASE WHEN state = ? AND dropped_on = ? THEN 0 ELSE dropped_on END,
+		last_error = CASE WHEN state = ? AND dropped_on = ? THEN last_error ELSE '' END,
+		ensured_on = ?, changed_at = ? WHERE id = ?`,
+		AccountDrop, masterID, AccountDrop, masterID, masterID, formatTime(at), id)
 }
 
 // SetAccountDropped records that the master server masterID is clean of

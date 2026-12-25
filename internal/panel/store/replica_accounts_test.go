@@ -391,3 +391,172 @@ func TestAccountNameUnique(t *testing.T) {
 		t.Fatalf("accounts = %v, %v", ids(list), err)
 	}
 }
+
+// An ensure that lands after the drop was paid brings the debt back.
+func TestLateEnsureRevivesDropDebt(t *testing.T) {
+	r := newAccountRig(t)
+	a := r.add(t, "dbpanel_r2_a")
+	m := r.master.ID
+	for _, err := range []error{
+		r.s.MarkAccountDrop(a.ID, accountAt),
+		r.s.SetAccountDropped(a.ID, m, accountAt),
+		r.s.SetAccountError(a.ID, "belum bisa"),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An ensure on another server says nothing about this master's drop.
+	if err := r.s.SetAccountEnsured(a.ID, m+100, accountAt); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.get(t, a.ID); got.DroppedOn != m {
+		t.Fatalf("after an ensure elsewhere = %+v", got)
+	}
+	if err := r.s.SetAccountError(a.ID, "belum bisa"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.SetAccountEnsured(a.ID, m, accountAt); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.get(t, a.ID); got.State != AccountDrop || got.EnsuredOn != m || got.DroppedOn != 0 || got.LastError != "belum bisa" {
+		t.Fatalf("after the late ensure = %+v", got)
+	}
+	_, drop, err := r.s.AccountDebts(r.topo.ID)
+	if err != nil || !reflect.DeepEqual(ids(drop), []int64{a.ID}) {
+		t.Fatalf("drop debts = %v, %v", ids(drop), err)
+	}
+}
+
+// A drop recorded before a row was marked for dropping hides no debt.
+func TestMarkDropForgetsEarlierDrop(t *testing.T) {
+	for name, mark := range map[string]func(accountRig, int64) error{
+		"mark": func(r accountRig, id int64) error { return r.s.MarkAccountDrop(id, accountAt) },
+		"creating": func(r accountRig, id int64) error {
+			_, err := r.s.DropCreatingAccount(id, accountAt)
+			return err
+		},
+		"others": func(r accountRig, _ int64) error {
+			_, err := r.s.MarkOtherAccountsDrop(r.replica.ID, 0, accountAt)
+			return err
+		},
+		"detach": func(r accountRig, _ int64) error { return r.s.DetachReplicaRow(r.replica.ID, "", accountAt) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newAccountRig(t)
+			a := r.add(t, "dbpanel_r2_a")
+			if err := r.s.SetAccountDropped(a.ID, r.master.ID, accountAt); err != nil {
+				t.Fatal(err)
+			}
+			if err := mark(r, a.ID); err != nil {
+				t.Fatal(err)
+			}
+			_, drop, err := r.s.AccountDebts(r.topo.ID)
+			if err != nil || !reflect.DeepEqual(ids(drop), []int64{a.ID}) || drop[0].DroppedOn != 0 {
+				t.Fatalf("drop debts = %+v, %v", drop, err)
+			}
+			// Marking a row already marked keeps the drop paid since.
+			if err := r.s.SetAccountDropped(a.ID, r.master.ID, accountAt); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.s.MarkAccountDrop(a.ID, accountAt); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.get(t, a.ID); got.DroppedOn != r.master.ID {
+				t.Fatalf("second mark = %+v", got)
+			}
+		})
+	}
+}
+
+// Account operations stay on their own server and topology.
+func TestAccountOperationsStayInScope(t *testing.T) {
+	// scope is a rig with an active account for its replica, then one for
+	// a second replica of the same topology and one in a second topology,
+	// both newer.
+	scope := func(t *testing.T) (r accountRig, own ReplicaAccount, others []ReplicaAccount, otherTopo int64) {
+		t.Helper()
+		r = newAccountRig(t)
+		server := func(name string) Server {
+			srv, err := r.s.CreateServer(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return srv
+		}
+		replica2, master2, replica3 := server("replica2"), server("master2"), server("replica3")
+		topo2, err := r.s.CreateTopology(master2.ID, "dbpanel_cek", nil, "10.0.1.1", 3306)
+		if err != nil {
+			t.Fatal(err)
+		}
+		active := func(topologyID int64, srv Server, name string) ReplicaAccount {
+			a, err := r.s.AddReplicaAccount(ReplicaAccount{TopologyID: topologyID, ServerID: srv.ID, ServerName: srv.Name,
+				Name: name, Host: "10.0.0.5", PasswordEnc: []byte("sealed-" + name), CreatedAt: accountAt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.s.ActivateReplicaAccount(a.ID, accountAt); err != nil {
+				t.Fatal(err)
+			}
+			return a
+		}
+		for _, c := range []struct {
+			topo int64
+			srv  Server
+		}{{r.topo.ID, replica2}, {topo2.ID, replica3}} {
+			if _, err := r.s.AddReplica(c.topo, c.srv.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		own = active(r.topo.ID, r.replica, "own")
+		others = []ReplicaAccount{active(r.topo.ID, replica2, "other-server"), active(topo2.ID, replica3, "other-topology")}
+		return r, own, others, topo2.ID
+	}
+	untouched := func(t *testing.T, r accountRig, others []ReplicaAccount) {
+		t.Helper()
+		for _, a := range others {
+			got, err := r.s.ActiveReplicaAccount(a.ServerID)
+			if err != nil || got.ID != a.ID || string(got.PasswordEnc) != "sealed-"+a.Name {
+				t.Errorf("account %s = %+v, %v; want active with its password", a.Name, got, err)
+			}
+		}
+	}
+
+	t.Run("detach", func(t *testing.T) {
+		r, _, others, _ := scope(t)
+		if err := r.s.DetachReplicaRow(r.replica.ID, "", accountAt); err != nil {
+			t.Fatal(err)
+		}
+		untouched(t, r, others)
+	})
+	t.Run("mark others", func(t *testing.T) {
+		r, own, others, _ := scope(t)
+		n, err := r.s.MarkOtherAccountsDrop(r.replica.ID, own.ID, accountAt)
+		if err != nil || n != 0 {
+			t.Errorf("MarkOtherAccountsDrop = %d, %v; want 0", n, err)
+		}
+		untouched(t, r, others)
+	})
+	t.Run("active", func(t *testing.T) {
+		r, own, _, _ := scope(t)
+		if got, err := r.s.ActiveReplicaAccount(r.replica.ID); err != nil || got.ID != own.ID {
+			t.Errorf("active = %+v, %v; want %d", got, err, own.ID)
+		}
+	})
+	t.Run("debts", func(t *testing.T) {
+		r, own, others, _ := scope(t)
+		ensure, drop, err := r.s.AccountDebts(r.topo.ID)
+		if err != nil || !reflect.DeepEqual(ids(ensure), []int64{own.ID, others[0].ID}) || len(drop) != 0 {
+			t.Errorf("debts = %v, %v, %v", ids(ensure), ids(drop), err)
+		}
+	})
+	t.Run("list", func(t *testing.T) {
+		r, own, others, topo2 := scope(t)
+		for topo, want := range map[int64][]int64{r.topo.ID: {own.ID, others[0].ID}, topo2: {others[1].ID}} {
+			list, err := r.s.ReplicaAccounts(topo)
+			if err != nil || !reflect.DeepEqual(ids(list), want) {
+				t.Errorf("topology %d = %v, %v; want %v", topo, ids(list), err, want)
+			}
+		}
+	})
+}

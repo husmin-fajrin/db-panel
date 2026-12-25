@@ -50,6 +50,7 @@ type fakeListener struct {
 	events  chan serverEvent
 	// offlineDelay, set before any agent connects, slows OnOffline down.
 	offlineDelay time.Duration
+	onOnline     func(int64) // set before the agent starts
 }
 
 func newFakeListener() *fakeListener {
@@ -60,7 +61,12 @@ func newFakeListener() *fakeListener {
 	}
 }
 
-func (l *fakeListener) OnOnline(id int64) { l.online <- id }
+func (l *fakeListener) OnOnline(id int64) {
+	if l.onOnline != nil {
+		l.onOnline(id)
+	}
+	l.online <- id
+}
 func (l *fakeListener) OnOffline(id int64) {
 	time.Sleep(l.offlineDelay)
 	l.offline <- id
@@ -789,6 +795,7 @@ func TestAgentIPRecorded(t *testing.T) {
 		{"mapped loopback", "[::ffff:127.0.0.1]:4711", ""},
 		{"mapped", "[::ffff:10.0.0.5]:4711", "10.0.0.5"},
 		{"IPv6", "[2001:DB8::0:5]:4711", "2001:db8::5"},
+		{"zone", "[fe80::1%eth0]:4711", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -805,6 +812,35 @@ func TestAgentIPRecorded(t *testing.T) {
 				t.Fatalf("agent_ip = %q, %v; want %q", srv.AgentIP, err, c.want)
 			}
 		})
+	}
+}
+
+// The address is stored before the connection is attached and usable, so
+// work started by the server coming online never reads the previous one.
+func TestAgentIPStoredBeforeAttach(t *testing.T) {
+	e := newEnv(t)
+	id, token := e.newToken(t, 0)
+	cfg := e.pair(t, token, t.TempDir())
+	if err := e.st.SetAgentIP(id, "10.9.9.9"); err != nil {
+		t.Fatal(err)
+	}
+	e.remoteAddr.Store("10.0.0.5:4711")
+	seen := make(chan string, 1)
+	e.l.onOnline = func(int64) {
+		srv, err := e.st.GetServer(id)
+		if err != nil {
+			t.Error(err)
+		}
+		seen <- srv.AgentIP
+	}
+	startAgent(t, cfg, stubRegistry())
+	select {
+	case got := <-seen:
+		if got != "10.0.0.5" {
+			t.Fatalf("agent_ip when the server came online = %q, want 10.0.0.5", got)
+		}
+	case <-time.After(wait):
+		t.Fatal("the server never came online")
 	}
 }
 
