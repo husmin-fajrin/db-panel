@@ -236,14 +236,14 @@ func (r *Runner) masterUnknown(topo store.Topology, cause string) *accountError 
 // masterServerUUID is the master's server_uuid: the last one the panel
 // knows, else read from its agent now; else "" and why. A login test is
 // never accepted without it.
-func (r *Runner) masterServerUUID(ctx context.Context, call agentCall, masterID int64) (uuid, cause string) {
+func (r *Runner) masterServerUUID(ctx context.Context, call agentCall, masterID int64, secrets ...string) (uuid, cause string) {
 	v, _ := r.view(masterID)
 	if u := keptServerUUID(v); u != "" {
 		return u, ""
 	}
 	var st proto.MySQLStatus
 	if err := call(ctx, masterID, "mysql.status", nil, &st); err != nil {
-		cause = r.causeText(err)
+		cause = r.causeText(err, secrets...)
 		r.log.Warn("master server_uuid not read", "server_id", masterID, "cause", cause)
 		return "", cause
 	}
@@ -285,7 +285,7 @@ func (r *Runner) testLogin(ctx context.Context, call agentCall, topo store.Topol
 	res.SeenHost = shownAddr(res.SeenHost, check, password)
 	res.LocalAddr = shownAddr(res.LocalAddr, check, password)
 	res.TestError = scrub(res.TestError, check, password)
-	want, cause := r.masterServerUUID(ctx, call, topo.MasterServerID)
+	want, cause := r.masterServerUUID(ctx, call, topo.MasterServerID, check, password)
 	if want == "" {
 		return res, r.masterUnknown(topo, cause)
 	}
@@ -323,17 +323,25 @@ func (r *Runner) refused(topo store.Topology, serverID int64, seen, local string
 		Short: fmt.Sprintf(textAccountLoginShort, seen, local)}
 }
 
+// notSent reports whether the call behind err never left the panel, as the
+// hub says it or as a job's call hands it on.
+func notSent(err error) bool {
+	_, step := errors.AsType[unsentStepError](err)
+	return step || hub.NotSent(err)
+}
+
 // sendEnsure sends mysql.ensureReplicaAccount to topo's master and records
 // an answered one. Callers hold the topology's account lock and pass the
 // row as it is stored. created is false also when the account was there
 // already; maybe: the account may exist although err is not nil.
 //
 // The answer is waited for although the job is canceled (callTimeout at
-// most): a drop must not overtake a command still on its way. Before the
+// most): a drop must not overtake a command still on its way; logf, when
+// not nil, then says so (P608). Before the
 // send the row says until when one may be running, so a panel that stops
 // meanwhile knows it too; an answer takes that back.
 func (r *Runner) sendEnsure(ctx context.Context, call agentCall, topo store.Topology, acc store.ReplicaAccount,
-	password string) (created, maybe bool, err error) {
+	password string, logf func(level, format string, args ...any)) (created, maybe bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return false, false, r.accountCause(err) // canceled before the send
 	}
@@ -345,10 +353,21 @@ func (r *Runner) sendEnsure(ctx context.Context, call agentCall, topo store.Topo
 	defer cancel()
 	// Close still ends the wait; what is stored stays.
 	defer context.AfterFunc(r.base, cancel)()
+	said := make(chan struct{})
+	quiet := context.AfterFunc(ctx, func() {
+		defer close(said)
+		// A panel that stops ends the wait as well.
+		if logf != nil && r.base.Err() == nil {
+			logf("warn", textCancelWaiting, r.nameOf(topo.MasterServerID), acc.Name, int(callTimeout/time.Minute))
+		}
+	})
 	var res proto.EnsureReplicaAccountResult
 	err = call(cctx, topo.MasterServerID, "mysql.ensureReplicaAccount",
 		proto.EnsureReplicaAccountParams{Name: acc.Name, Host: acc.Host, Password: password}, &res)
-	answered := err == nil || agentAnswered(err) || hub.NotSent(err)
+	if !quiet() {
+		<-said // the line is written before the caller goes on
+	}
+	answered := err == nil || agentAnswered(err) || notSent(err)
 	until := before
 	if !answered {
 		until = r.now().Add(agentRequestLimit + accountSettleMargin)
@@ -378,10 +397,11 @@ func (r *Runner) sendEnsure(ctx context.Context, call agentCall, topo store.Topo
 
 // ensureAndAudit is sendEnsure for an account that is kept, with the audit
 // row of an account it made or may have made.
-func (r *Runner) ensureAndAudit(ctx context.Context, call agentCall, topo store.Topology, acc store.ReplicaAccount, password string) error {
+func (r *Runner) ensureAndAudit(ctx context.Context, call agentCall, topo store.Topology, acc store.ReplicaAccount, password string,
+	logf func(level, format string, args ...any)) error {
 	// One "unknown" row while a command stays open, not one per attempt.
 	open := r.now().Before(acc.UnsettledUntil)
-	created, maybe, err := r.sendEnsure(ctx, call, topo, acc, password)
+	created, maybe, err := r.sendEnsure(ctx, call, topo, acc, password, logf)
 	switch {
 	case created:
 		r.auditAccount("replica_account_create", acc.ServerID, r.accountDetail(topo, acc), "ok", actor{})
@@ -389,12 +409,6 @@ func (r *Runner) ensureAndAudit(ctx context.Context, call agentCall, topo store.
 		r.auditAccount("replica_account_create", acc.ServerID, r.accountDetail(topo, acc), textCreateUnknown, actor{})
 	}
 	return err
-}
-
-// untouchable is P606: the master is quarantined, or cannot be read.
-func (r *Runner) untouchable(masterID int64) *accountError {
-	msg := fmt.Sprintf(textMasterUntouchable, r.nameOf(masterID))
-	return &accountError{Msg: msg, Short: msg}
 }
 
 // afterEnsure words a failed login test of an account that is on the
@@ -452,8 +466,8 @@ func (r *Runner) makeReplicaAccount(ctx context.Context, call agentCall, topo st
 	if _, err := r.accountCA(topo); err != nil {
 		return acc, release, err
 	}
-	if !r.masterUsable(topo.MasterServerID) {
-		return acc, release, r.untouchable(topo.MasterServerID)
+	if blocked := r.masterBlocked(topo.MasterServerID); blocked != nil {
+		return acc, release, blocked
 	}
 	srv, err := r.d.Store.GetServer(serverID)
 	if err != nil {
@@ -464,7 +478,7 @@ func (r *Runner) makeReplicaAccount(ctx context.Context, call agentCall, topo st
 		if err != nil {
 			return acc, release, r.accountCause(err)
 		}
-		acc, release, err = r.makeOnce(ctx, call, topo, srv, v, why, by, password)
+		acc, release, err = r.makeOnce(ctx, call, topo, srv, v, why, by, password, logf)
 		if err != nil {
 			if attempt == 1 && errors.Is(err, errAccountDiffers) {
 				logf("warn", textAccountRenamed, acc.Name)
@@ -493,7 +507,7 @@ func (r *Runner) makeReplicaAccount(ctx context.Context, call agentCall, topo st
 // makeOnce is one name: the row, then the account on the master. On an
 // error the row is "hapus" and release is a no-op.
 func (r *Runner) makeOnce(ctx context.Context, call agentCall, topo store.Topology, srv store.Server, v sourceView,
-	why accountReason, by actor, password string) (acc store.ReplicaAccount, release func(), err error) {
+	why accountReason, by actor, password string, logf func(level, format string, args ...any)) (acc store.ReplicaAccount, release func(), err error) {
 	none := func() {}
 	name, err := newAccountName(srv.ID)
 	if err != nil {
@@ -515,7 +529,7 @@ func (r *Runner) makeOnce(ctx context.Context, call agentCall, topo store.Topolo
 		release()
 		return acc, none, r.accountCause(err)
 	}
-	_, maybe, err := r.sendEnsure(ctx, call, topo, acc, password)
+	_, maybe, err := r.sendEnsure(ctx, call, topo, acc, password, logf)
 	d := r.accountDetail(topo, acc)
 	d["reason"] = string(why)
 	if err != nil {
@@ -555,8 +569,10 @@ func (r *Runner) accountRow(acc store.ReplicaAccount) (store.ReplicaAccount, err
 }
 
 // ensureReplicaAccount makes sure acc exists on topo's current master and
-// logs in from its replica. It never changes the row's state.
-func (r *Runner) ensureReplicaAccount(ctx context.Context, call agentCall, topo store.Topology, acc store.ReplicaAccount) error {
+// logs in from its replica. It never changes the row's state. logf, when not
+// nil, receives the job log lines.
+func (r *Runner) ensureReplicaAccount(ctx context.Context, call agentCall, topo store.Topology, acc store.ReplicaAccount,
+	logf func(level, format string, args ...any)) error {
 	if _, err := r.accountCA(topo); err != nil {
 		return err
 	}
@@ -567,8 +583,8 @@ func (r *Runner) ensureReplicaAccount(ctx context.Context, call agentCall, topo 
 			return r.accountCause(err)
 		}
 		defer unlock()
-		if !r.masterUsable(topo.MasterServerID) {
-			return r.untouchable(topo.MasterServerID)
+		if blocked := r.masterBlocked(topo.MasterServerID); blocked != nil {
+			return blocked
 		}
 		row, err := r.accountRow(acc)
 		if err != nil {
@@ -581,7 +597,7 @@ func (r *Runner) ensureReplicaAccount(ctx context.Context, call agentCall, topo 
 		if password, err = r.accountPassword(row); err != nil {
 			return r.accountCause(err)
 		}
-		return r.ensureAndAudit(ctx, call, topo, row, password)
+		return r.ensureAndAudit(ctx, call, topo, row, password, logf)
 	}()
 	if err != nil {
 		return err
@@ -609,15 +625,21 @@ func (r *Runner) dropReplicaAccount(ctx context.Context, topo store.Topology, ac
 	return r.dropLocked(ctx, topo, acc)
 }
 
-// masterUsable reports whether accounts on the server may be touched: not
-// quarantined, and readable.
-func (r *Runner) masterUsable(serverID int64) bool {
+// masterBlocked is nil when accounts on the server may be touched, else why
+// not: it is quarantined (P606) or its record cannot be read (P609).
+func (r *Runner) masterBlocked(serverID int64) *accountError {
 	srv, err := r.d.Store.GetServer(serverID)
-	if err != nil {
+	var msg string
+	switch name := r.nameOf(serverID); {
+	case err != nil:
 		r.log.Warn("replica accounts left: the master cannot be read", "server_id", serverID, "err", err)
-		return false
+		msg = fmt.Sprintf(textMasterUnreadable, name)
+	case srv.Role == store.RoleQuarantined:
+		msg = fmt.Sprintf(textMasterQuarantined, name, name)
+	default:
+		return nil
 	}
-	return srv.Role != store.RoleQuarantined
+	return &accountError{Msg: msg, Short: msg}
 }
 
 // scheduleAccountPass has the topology's debts paid at at, unless a pass is
@@ -685,8 +707,8 @@ func (r *Runner) dropLocked(ctx context.Context, topo store.Topology, acc store.
 	var res proto.DropReplicaAccountResult
 	var cause *accountError
 	sent := r.now()
-	if !r.masterUsable(topo.MasterServerID) {
-		cause = r.untouchable(topo.MasterServerID)
+	if blocked := r.masterBlocked(topo.MasterServerID); blocked != nil {
+		cause = blocked
 	} else if err = r.directCallInto(ctx, topo.MasterServerID, "mysql.dropReplicaAccount",
 		proto.DropReplicaAccountParams{Name: row.Name}, &res); err != nil {
 		if ctx.Err() != nil {
@@ -749,7 +771,7 @@ func (r *Runner) payAccountDebts(ctx context.Context, topologyID int64) {
 		}
 		return
 	}
-	if !r.d.Hub.IsOnline(topo.MasterServerID) || !r.masterUsable(topo.MasterServerID) {
+	if !r.d.Hub.IsOnline(topo.MasterServerID) || r.masterBlocked(topo.MasterServerID) != nil {
 		return
 	}
 	r.dropOrphanAccounts(topologyID)
@@ -764,7 +786,7 @@ func (r *Runner) payAccountDebts(ctx context.Context, topologyID int64) {
 		}
 		password, err := r.accountPassword(acc)
 		if err == nil {
-			err = r.ensureAndAudit(ctx, r.directCallInto, topo, acc, password)
+			err = r.ensureAndAudit(ctx, r.directCallInto, topo, acc, password, nil)
 		}
 		if ctx.Err() != nil {
 			return
@@ -778,6 +800,7 @@ func (r *Runner) payAccountDebts(ctx context.Context, topologyID int64) {
 			// An agent that does not answer would hold the lock for every
 			// account in turn.
 			if cause.lost {
+				r.rescheduleWaitingDrops(topo.ID)
 				return
 			}
 		}
@@ -788,6 +811,24 @@ func (r *Runner) payAccountDebts(ctx context.Context, topologyID int64) {
 		}
 		_, err := r.dropLocked(ctx, topo, acc)
 		if ae, ok := errors.AsType[*accountError](err); ok && ae.lost {
+			r.rescheduleWaitingDrops(topo.ID)
+			return
+		}
+	}
+}
+
+// rescheduleWaitingDrops gives a new timer to the drops that wait for an
+// ensure's window, after a pass stopped before it reached them: the timer
+// that started the pass is spent.
+func (r *Runner) rescheduleWaitingDrops(topologyID int64) {
+	_, drop, err := r.d.Store.AccountDebts(topologyID)
+	if err != nil {
+		r.log.Warn("replica account debts not read", "topology_id", topologyID, "err", err)
+		return
+	}
+	for _, acc := range drop {
+		if acc.LastError == textDropUnsettled {
+			r.scheduleAccountPass(topologyID, r.now().Add(agentRequestLimit+accountSettleMargin))
 			return
 		}
 	}

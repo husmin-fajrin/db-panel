@@ -8004,7 +8004,9 @@ Pesan panel saat membuat, mencoba atau menghapus akun `dbpanel_r…` milik satu 
 - "<jumlah> sambungan akun itu belum terputus". Akun sudah dihapus, tetapi masih ada sambungan yang memakainya; panel mencoba lagi.
 - "perintah membuat akun ini belum dijawab agent master dan mungkin masih berjalan; panel mengirim penghapusannya lagi sesudah batas waktu perintah itu lewat". Catatan akun dan log audit. Penghapusan baru dicatat selesai sesudah perintah pembuatan yang belum dijawab itu pasti sudah berakhir; tidak ada yang perlu dikerjakan.
 - "akun <akun> tidak ditandai untuk dihapus, jadi tidak dihapus". Panel tidak menghapus akun yang belum ditandai untuk dihapus.
-- "server master <master> dikarantina atau catatannya tidak terbaca, jadi akun di sana tidak disentuh". Akun di server yang dikarantina hanya disentuh lewat bangun ulang yang disetujui di server itu.
+- "server master <master> dikarantina, jadi akun di sana tidak disentuh; tindakan untuk server itu ada di halaman server <master>". Akun di server yang dikarantina hanya disentuh lewat bangun ulang yang disetujui di server itu.
+- "catatan server master <master> tidak bisa dibaca panel, jadi akun di sana tidak disentuh. Bila ini tetap muncul, mulai ulang panel: sudo systemctl restart dbpanel-panel".
+- "Pekerjaan dibatalkan, tetapi panel masih menunggu jawaban agent master <master> tentang akun <akun>. Tunggu paling lama <menit> menit.". Baris log pekerjaan. Perintah membuat akun itu sudah dikirim, jadi panel menunggu jawabannya sebelum pekerjaan berhenti.
 - "hasil tidak diketahui: perintah membuat akun ini belum dijawab atau jawabannya gagal dicatat". Hasil di log audit pada baris "Akun replika dibuat". Akunnya mungkin ada di master; panel memperlakukannya seperti ada.
 - "agent tidak menyebut sebabnya (kode MySQL <nomor>)". Sebab di dalam pesan uji masuk.
 

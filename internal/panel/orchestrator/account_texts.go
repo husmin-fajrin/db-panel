@@ -72,9 +72,17 @@ const (
 	textNoLoginCause = "agent tidak menyebut sebabnya (kode MySQL %d)"
 	// textAccountNotMarked is P605: the account's name.
 	textAccountNotMarked = "akun %s tidak ditandai untuk dihapus, jadi tidak dihapus"
-	// textMasterUntouchable is P606: the master's name.
-	textMasterUntouchable = "server master %s dikarantina atau catatannya tidak terbaca, jadi akun di sana tidak disentuh"
+	// textMasterQuarantined is P606: the master's name, twice.
+	textMasterQuarantined = "server master %s dikarantina, jadi akun di sana tidak disentuh; tindakan untuk server itu ada " +
+		"di halaman server %s"
 	// textCreateUnknown is P607, the outcome of the audit row of an account
 	// that may exist.
 	textCreateUnknown = "hasil tidak diketahui: perintah membuat akun ini belum dijawab atau jawabannya gagal dicatat"
+	// textCancelWaiting is P608, a job log line: the master's name, the
+	// account's and the minutes at most.
+	textCancelWaiting = "Pekerjaan dibatalkan, tetapi panel masih menunggu jawaban agent master %s tentang akun %s. " +
+		"Tunggu paling lama %d menit."
+	// textMasterUnreadable is P609: the master's name.
+	textMasterUnreadable = "catatan server master %s tidak bisa dibaca panel, jadi akun di sana tidak disentuh. Bila ini " +
+		"tetap muncul, mulai ulang panel: sudo systemctl restart dbpanel-panel"
 )

@@ -693,7 +693,9 @@ func TestFailedOrCanceledJobDropsItsAccount(t *testing.T) {
 func TestAccountEnsure(t *testing.T) {
 	a := newAcctEnv(t)
 	acc := a.made(true)
-	ensure := func() error { return a.r.ensureReplicaAccount(context.Background(), a.r.directCallInto, a.topo, acc) }
+	ensure := func() error {
+		return a.r.ensureReplicaAccount(context.Background(), a.r.directCallInto, a.topo, acc, nil)
+	}
 	if err := ensure(); err != nil {
 		t.Fatal(err)
 	}
@@ -755,14 +757,14 @@ func TestAccountAudit(t *testing.T) {
 	echo := func() string { return "gagal: " + strings.Join(secrets, " ") }
 	a.login(a.rep, proto.TestSourceLoginResult{SeenHost: password, LocalAddr: "10.0.0.2", ServerUUID: masterUUID,
 		TestErrno: 1045, TestError: echo()})
-	err = a.r.ensureReplicaAccount(context.Background(), a.r.directCallInto, a.topo, acc)
+	err = a.r.ensureReplicaAccount(context.Background(), a.r.directCallInto, a.topo, acc, nil)
 	a.logf("error", "%s", fmt.Sprint(err))
 	// This call sends the topology's password only.
 	a.rep.fail("mysql.testSourceLogin", "gagal: "+replPW)
 	_, err = a.view()
 	a.logf("error", "%s", fmt.Sprint(err))
 	a.m.fail("mysql.ensureReplicaAccount", echo())
-	err = a.r.ensureReplicaAccount(context.Background(), a.r.directCallInto, a.topo, acc)
+	err = a.r.ensureReplicaAccount(context.Background(), a.r.directCallInto, a.topo, acc, nil)
 	a.logf("error", "%s", fmt.Sprint(err))
 	if err := a.st.SetAccountEnsured(acc.ID, 0, time.Now()); err != nil {
 		t.Fatal(err)

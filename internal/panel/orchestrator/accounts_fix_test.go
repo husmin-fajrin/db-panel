@@ -211,12 +211,12 @@ func TestAccountAnsweredEnsureKeepsEarlierWindow(t *testing.T) {
 		t.Fatal("an answered ensure left a window")
 	}
 	call, _ := a.lostEnsure()
-	a.r.ensureReplicaAccount(context.Background(), call, a.topo, acc)
+	a.r.ensureReplicaAccount(context.Background(), call, a.topo, acc, nil)
 	lost := a.row(acc.ID).UnsettledUntil
 	if lost.IsZero() {
 		t.Fatal("no window after a lost answer")
 	}
-	if err := a.r.ensureReplicaAccount(context.Background(), a.r.directCallInto, a.topo, acc); err != nil {
+	if err := a.r.ensureReplicaAccount(context.Background(), a.r.directCallInto, a.topo, acc, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := a.row(acc.ID).UnsettledUntil; !got.Equal(lost) {
@@ -282,7 +282,7 @@ func TestAccountSecondLoginTestFails(t *testing.T) {
 				if how == "make" {
 					_, err = a.makeWith(a.r.directCallInto)
 				} else {
-					err = a.r.ensureReplicaAccount(context.Background(), a.r.directCallInto, a.topo, acc)
+					err = a.r.ensureReplicaAccount(context.Background(), a.r.directCallInto, a.topo, acc, nil)
 				}
 				ae, ok := errors.AsType[*accountError](err)
 				if !ok {
@@ -383,7 +383,7 @@ func TestAccountQuarantinedMaster(t *testing.T) {
 	if a.row(gone.ID).LastError != cause.Error() || len(a.audits("replica_account_drop_delayed")) != 1 {
 		t.Errorf("row %+v", a.row(gone.ID))
 	}
-	err := a.r.ensureReplicaAccount(context.Background(), a.r.directCallInto, a.topo, acc)
+	err := a.r.ensureReplicaAccount(context.Background(), a.r.directCallInto, a.topo, acc, nil)
 	wantContains(t, fmt.Sprint(err), "dikarantina")
 	if _, err := a.makeWith(a.r.directCallInto); err == nil || len(a.rows()) != 2 {
 		t.Errorf("make on a quarantined master: %v, %d rows", err, len(a.rows()))
@@ -440,18 +440,129 @@ func TestAccountCanceledDropNotRecorded(t *testing.T) {
 }
 
 // A password lying across the cut of an agent's text leaves no part behind.
+// The full copies before it shrink when scrubbed, so a part left by cutting
+// first would come into view.
 func TestAccountScrubBeforeCut(t *testing.T) {
 	a := newAcctEnv(t)
-	acc := a.made(true)
-	for pad := maxLogLine - 40; pad < maxLogLine; pad++ {
-		a.m.fail("mysql.ensureReplicaAccount", strings.Repeat("x", pad)+" "+replPW)
-		for _, call := range []agentCall{a.r.directCallInto, a.jobCallFor(fmt.Sprint(pad))} {
-			err := a.r.ensureReplicaAccount(context.Background(), call, a.topo, acc)
-			if strings.Contains(fmt.Sprint(err), replPW[:6]) {
-				t.Fatalf("pad %d: part of the password in %q", pad, err)
-			}
+	copies := strings.Repeat(replPW+",", 3) // no spaces: the agent text cut counts none
+	text := copies + strings.Repeat("x", maxLogLine-len(copies)-22) + replPW
+	for name, err := range map[string]error{"plain": errors.New(text), "labelled": agentTextError{server: "master", text: text}} {
+		if got := a.r.causeText(err, replPW); strings.Contains(got, replPW[:6]) {
+			t.Errorf("%s: part of the password in %q", name, got)
 		}
 	}
+}
+
+// An ensure that never left the panel opens no window and leaves no
+// "unknown outcome".
+func TestAccountUnsentEnsureOpensNoWindow(t *testing.T) {
+	a := newAcctEnv(t)
+	useClock(a.r)
+	call := a.jobCall()
+	a.m.detach()
+	row, err := a.makeWith(call)
+	if err == nil || !row.UnsettledUntil.IsZero() {
+		t.Errorf("err %v row %+v", err, row)
+	}
+	if got := a.audits("replica_account_create"); len(got) != 0 {
+		t.Errorf("audit rows %+v", got)
+	}
+}
+
+// P599's cause is an agent's words too: the topology password is taken out.
+func TestAccountMasterUnknownScrubbed(t *testing.T) {
+	a := newAcctEnv(t)
+	a.setUUID(a.m.id, "")
+	a.m.fail("mysql.status", "gagal dengan sandi "+replPW)
+	_, err := a.view()
+	wantContains(t, fmt.Sprint(err), "belum diketahui panel", "gagal dengan sandi ***")
+	if strings.Contains(err.Error(), replPW) {
+		t.Errorf("password in %q", err)
+	}
+}
+
+// A scheduled pass that stops on a lost ensure leaves the drop waiting for
+// its window a new timer.
+func TestAccountLostPassReschedules(t *testing.T) {
+	a := newAcctEnv(t)
+	clock := useClock(a.r)
+	masterAccounts(a.m)
+	other := a.made(true)
+	call, _ := a.lostEnsure()
+	row, err := a.makeWith(call)
+	if err == nil {
+		t.Fatal("lost ensure answered")
+	}
+	a.pay() // answered inside the window: delayed, one timer
+	if n := len(clock.scheduled()); n != 1 || a.row(row.ID).DroppedOn != 0 {
+		t.Fatalf("%d timers, row %+v", n, a.row(row.ID))
+	}
+	if err := a.st.SetAccountEnsured(other.ID, 0, clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	a.m.mu.Lock()
+	a.m.dropReply = map[string]bool{"mysql.ensureReplicaAccount": true}
+	a.m.mu.Unlock()
+	clock.advance(agentRequestLimit + accountSettleMargin + time.Minute)
+	clock.fire()
+	if waits := clock.scheduled(); len(waits) != 2 || waits[1] <= 0 {
+		t.Fatalf("no new timer: %v", waits)
+	}
+	a.m.mu.Lock()
+	a.m.dropReply = nil
+	a.m.mu.Unlock()
+	clock.advance(agentRequestLimit + accountSettleMargin)
+	clock.fire()
+	if got := a.row(row.ID); got.DroppedOn != a.m.id {
+		t.Errorf("not dropped by the new timer: %+v", got)
+	}
+}
+
+// A canceled job that waits for the answer about an account says so (P608).
+func TestAccountCancelDuringEnsureSaysWaiting(t *testing.T) {
+	a := newAcctEnv(t)
+	useClock(a.r)
+	masterAccounts(a.m)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	call := func(cctx context.Context, id int64, cmd string, params, result any) error {
+		if cmd == "mysql.ensureReplicaAccount" {
+			cancel()
+		}
+		return a.r.directCallInto(cctx, id, cmd, params, result)
+	}
+	a.made(true)
+	for _, l := range a.logged() {
+		if strings.Contains(l, "masih menunggu jawaban") {
+			t.Errorf("said without a cancel: %q", l)
+		}
+	}
+	_, release, _ := a.r.makeReplicaAccount(ctx, call, a.topo, a.rep.id, okView, reasonCreate, actor{JobID: "j"}, a.logf)
+	release()
+	name := a.rows()[1].Name
+	wantContains(t, strings.Join(a.logged(), "\n"), "Pekerjaan dibatalkan, tetapi panel masih menunggu jawaban agent master master tentang akun "+name)
+}
+
+// A quarantined master and one whose record cannot be read each name their
+// own exit (P606, P609).
+func TestAccountUntouchableExits(t *testing.T) {
+	a := newAcctEnv(t)
+	gone := a.made(true)
+	if err := a.st.MarkAccountDrop(gone.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	topo := a.topo
+	topo.MasterServerID = 999
+	_, cause := a.r.dropReplicaAccount(context.Background(), topo, a.row(gone.ID))
+	wantContains(t, fmt.Sprint(cause), "catatan server master", "tidak bisa dibaca panel", "sudo systemctl restart dbpanel-panel")
+	if strings.Contains(fmt.Sprint(cause), "dikarantina") {
+		t.Errorf("unreadable: %v", cause)
+	}
+	if err := a.st.SetServerRole(a.m.id, store.RoleQuarantined); err != nil {
+		t.Fatal(err)
+	}
+	_, cause = a.r.dropReplicaAccount(context.Background(), a.topo, a.row(gone.ID))
+	wantContains(t, fmt.Sprint(cause), "server master master dikarantina", "di halaman server master")
 }
 
 func (a *acctEnv) jobCallFor(id string) agentCall {

@@ -2260,6 +2260,10 @@ type stepError string
 
 func (e stepError) Error() string { return string(e) }
 
+// unsentStepError is the step error of a call that never left the panel
+// (jr.lastNotSent), for a caller that has only the error (sendEnsure).
+type unsentStepError struct{ stepError }
+
 // catchUpError is a verify that ran out of time while replication itself
 // works: the job fails, but replication keeps running (stopping it would
 // only make the replica fall further behind).
@@ -2776,7 +2780,11 @@ func (jr *jobRun) callWithin(ctx context.Context, d time.Duration, serverID int6
 		return agentError(err, jr.serverName)
 	}
 	if errors.Is(err, proto.ErrOffline) {
-		return stepError(fmt.Sprintf("agent %s terputus saat %s", jr.serverName(serverID), jr.steps[jr.idx].title))
+		e := stepError(fmt.Sprintf("agent %s terputus saat %s", jr.serverName(serverID), jr.steps[jr.idx].title))
+		if jr.lastNotSent {
+			return unsentStepError{e}
+		}
+		return e
 	}
 	return err
 }
