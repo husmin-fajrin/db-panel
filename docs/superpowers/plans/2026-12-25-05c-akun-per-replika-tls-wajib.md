@@ -151,6 +151,8 @@ Tests only; no product code. The accounts of this plan are refused for loopback 
 
 ### Task 3: Agent — create, drop and list replica accounts on the master
 
+> **Measured (U-5, ruling R313):** a replica whose account was dropped is refused with errno 1045 only when another account on the source still matches its address (in the product: `dbpanel_cek`@'%'); with no matching account the errno is 1130. `TestDropReplicaAccountEndsBinlogDump` keeps a `'%'` account on the source and expects 1045, and has a second case without it that expects 1130. `Remaining` is counted from `performance_schema.threads` as well as the process list (U-13: the process list hides a killed session before its thread ends).
+
 **Files:** Create: `A/replica_account.go`, `A/replica_account_test.go`, `A/replica_account_real_test.go`, `internal/proto/accounts.go`. Modify: `A/driver.go` (register), `A/strict.go`, `A/pins.go` (`refusedByRole`, `masterRefusal`, P101), `A/connections.go` (`serviceAccount` also hides `replicaAccountRe`), the table test files `A/panel_commands_table_test.go`, `A/load_rule_test.go`, `A/pins_test.go`, `A/connections_test.go`; README "Akun yang dibuat panel di master" (P537, P565).
 
 **Interfaces:**
@@ -511,6 +513,8 @@ type accountError struct{ Msg, Short string } // Error() returns Msg
 
 ### Task 12: Panel — promote and repoint with per-replica accounts
 
+> **Measured (U-5, ruling R313):** wherever this task says errno 1045, errno 1130 counts the same (the source has no account matching the replica's address). `TestReplicaWith1045IsNotAHealthyCandidate` gets a table case for 1130, and P568 prints the errno that was reported instead of a fixed 1045.
+
 **Files:** Create: `P/replica_address.go`, `P/replica_address_test.go`. Modify: `H/handlers_audit.go` (label), `P/promote.go`, `P/promote_view.go`, `P/quarantine_retry.go`, `P/held.go`, `P/request_waits.go`, `H/router.go` (wait table), `W/promote.html`, `P/account_texts.go`, tests `P/promote_test.go`, `P/repoint` tests, `P/promote_view_test.go`; README and Panduan promote sections (P552, P557, P568).
 
 **Interfaces:**
@@ -580,6 +584,8 @@ func (r *Runner) OnHealth(serverID int64, h proto.HealthSnapshot)         // sta
 - [ ] Step: `grep -rn '"mode": {"\(keep\|stop\)"}' internal/panel --include=*_test.go` finds only the P569 test. `go test -short ./internal/panel/... -count=1`; new tests with `-race`; then every end-to-end test whose function you edited, by name with `real ./internal/panel/ …`; PASS. Commit `feat(panel): detaching a replica removes its account, also when servers are dead`.
 
 ### Task 14: Panel — the button Perbaiki sambungan replikasi
+
+> **Measured (U-5, ruling R313):** in the condition table and the advice, errno 1130 is handled exactly like errno 1045; add the 1130 rows to the table test.
 
 **Files:** Create: `P/repair_link.go`, `P/repair_link_test.go`. Modify: `P/runner.go` (kind, steps, Ulangi), `P/account_texts.go`, `H/router.go`, `H/handlers_controls.go`, `H/handlers_mysql.go` (`replicaPage`), `H/handlers_jobs.go`, `H/handlers_audit.go`, `W/replica_detail.html`, `internal/panel/monitor/explain.go` (advice for 1045), web tests; README "Kontrol replika"; Panduan new section "Alamat replika berubah" (`id="alamat-replika-berubah"`: symptom, button, what happens).
 
