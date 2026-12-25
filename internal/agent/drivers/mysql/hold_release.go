@@ -37,6 +37,8 @@ import (
 var heldStarters = map[string]bool{
 	"mysql.setReplicationFilter": true,
 	"mysql.startUntil":           true,
+	// STOP … START REPLICA IO_THREAD around the account's change.
+	"mysql.setReplicationAccount": true,
 }
 
 // P136 (design D7): the proof found transactions of this server's own:

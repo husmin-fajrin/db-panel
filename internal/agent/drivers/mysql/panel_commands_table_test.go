@@ -84,6 +84,8 @@ var panelCommandTable = map[string]panelCommandRow{
 	"mysql.unlockPromote":        {row: needsOtherRole},
 	"mysql.holdCandidate":        {row: needsOtherRole},
 	"mysql.repoint":              {row: needsOtherRole},
+	// Refused on unassigned by the role table.
+	"mysql.setReplicationAccount": {row: needsOtherRole},
 }
 
 // TestPanelCommandTableKeepsEvidence: the table of spec 5.4 has a row for
@@ -362,6 +364,8 @@ func TestNoPanelCommandStopsPinnedMaster(t *testing.T) {
 		"mysql.unlockPromote":        proto.UnlockPromoteParams{Candidate: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
 		"mysql.repoint":              proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
 		"mysql.promote":              proto.PromoteParams{Mode: "planned", OldSource: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
+		// Refused by the role before the CA file is looked at.
+		"mysql.setReplicationAccount": accountParams("/var/lib/mysql/dbpanel-tls/mysql-ca.crt"),
 	}
 
 	uptime := func() int64 {

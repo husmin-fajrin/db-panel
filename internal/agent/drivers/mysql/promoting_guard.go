@@ -41,8 +41,10 @@ var promotingGuarded = map[string]bool{
 	"mysql.startReplica":         true,
 	"mysql.startUntil":           true,
 	"mysql.setReplicationFilter": true,
-	"mysql.restart":              true,
-	"mysql.releaseRole":          true,
+	// It starts the receiver again.
+	"mysql.setReplicationAccount": true,
+	"mysql.restart":               true,
+	"mysql.releaseRole":           true,
 }
 
 // textPromotingHeld (P182, not in the spec; replaces P107) refuses cmd

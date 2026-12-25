@@ -161,6 +161,8 @@ var roleRefuses = map[string]map[string]bool{
 		"mysql.lockForPromote": true,
 		"mysql.promote":        true,
 		"mysql.repoint":        true,
+		// The channel's account is changed on a replica only.
+		"mysql.setReplicationAccount": true,
 		// Only a finished rebuild or root on the host ends a quarantine.
 		"mysql.releaseRole":   true,
 		"mysql.unlockPromote": true,
@@ -1138,9 +1140,10 @@ func (p *Pins) Allow(cmd string, params any) error {
 		cmd == "mysql.leftover" || cmd == "mysql.salvage") {
 		return unsourcedQuarantineRefusal(cmd)
 	}
-	// A replica is promoted, or pointed at the promoted replica of its
-	// source, only from the source it is pinned to follow.
-	if (cmd == "mysql.promote" || cmd == "mysql.repoint") && !p.hasSrc {
+	// A replica is promoted, pointed at the promoted replica of its source,
+	// or given another account for its channel, only under the source it is
+	// pinned to follow.
+	if (cmd == "mysql.promote" || cmd == "mysql.repoint" || cmd == "mysql.setReplicationAccount") && !p.hasSrc {
 		return &pinError{kind: ErrSourcePinned, pe: &commands.ParamError{Msg: fmt.Sprintf(
 			"server ini dipin sebagai replica tanpa sumber yang dipin; perintah %s ditolak. Pin sumbernya dulu di server ini: sudo dbpanel agent set-source <host:port>",
 			cmd)}}
@@ -1210,9 +1213,9 @@ func refusedByRole(role, cmd string, params any) (bool, error) {
 		// The replicas' accounts live on the master; full replicas get them
 		// through replication.
 		return role != roleMaster, nil
-	case "mysql.promote", "mysql.repoint":
-		// Only a replica is promoted or pointed at a new master (a
-		// quarantined one is refused above).
+	case "mysql.promote", "mysql.repoint", "mysql.setReplicationAccount":
+		// Only a replica is promoted, pointed at a new master or given
+		// another account (a quarantined one is refused above).
 		return role != roleReplica, nil
 	case "mysql.leftover", "mysql.salvage":
 		// What the old master holds that its new master lacks is read

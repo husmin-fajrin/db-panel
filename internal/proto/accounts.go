@@ -49,7 +49,19 @@ type ReplicaAccountsResult struct {
 const (
 	PhraseAccountDiffers = "sudah ada di master dengan alamat, hak, atau aturan TLS yang berbeda" // P537
 	PhraseAccountBlocked = "MySQL menahan perubahan akun"                                         // P565
+	PhraseNoChannel      = "tidak ada pengaturan replikasi di server ini"                         // P558
+	PhraseOtherSource    = "bukan sumber yang dipin"                                              // P566
 )
+
+// SetReplicationAccountParams are the parameters of
+// mysql.setReplicationAccount, run on a replica: the channel's new account and
+// the CA file (a path on this server) its source's certificate is verified
+// against. The source and the filter stay. The answer is a ReplicaStatus.
+type SetReplicationAccountParams struct {
+	User     string `json:"user"`
+	Password string `json:"password"`
+	SSLCA    string `json:"ssl_ca"`
+}
 
 // UsableAccountIP is the one address rule of a replica account, for the
 // panel and the agent: host is one literal IP address, returned unmapped and

@@ -292,6 +292,7 @@ func TestPromotingGuardRefusesSetReplicationFilter(t *testing.T) {
 var replicationStarters = []string{
 	"mysql.promote",
 	"mysql.repoint",
+	"mysql.setReplicationAccount",
 	"mysql.setReplicationFilter",
 	"mysql.startReplica",
 	"mysql.startUntil",

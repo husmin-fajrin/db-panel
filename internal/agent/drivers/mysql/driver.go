@@ -335,6 +335,7 @@ func (d *Driver) Register(reg *commands.Registry) {
 	d.registerPromoteJob(reg)
 	d.registerQuarantine(reg)
 	d.registerRepoint(reg)
+	d.registerReplicationAccount(reg)
 	d.registerBinlog(reg)
 	d.registerConnections(reg)
 	d.registerLeftover(reg)

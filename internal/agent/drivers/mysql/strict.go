@@ -102,9 +102,11 @@ var strictCommands = map[string]strictClass{
 	"mysql.lockForPromote": strictRoleRefused,
 	"mysql.promote":        strictRoleRefused,
 	"mysql.repoint":        strictRoleRefused,
-	"mysql.unlockPromote":  strictRoleRefused,
-	"mysql.holdCandidate":  strictRoleRefused,
-	"mysql.releaseRole":    strictRoleRefused,
+	// Changes the channel of a replica only.
+	"mysql.setReplicationAccount": strictRoleRefused,
+	"mysql.unlockPromote":         strictRoleRefused,
+	"mysql.holdCandidate":         strictRoleRefused,
+	"mysql.releaseRole":           strictRoleRefused,
 }
 
 // StrictClassNames is strictCommands by name: "allowed", "protected" or

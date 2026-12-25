@@ -1460,6 +1460,7 @@ func TestMasterRefusalVariants(t *testing.T) {
 		{"mysql.releaseRole", nil, fmt.Sprintf(p56, "mysql.releaseRole")},
 		{"mysql.promote", nil, fmt.Sprintf(p56, "mysql.promote")},
 		{"mysql.repoint", nil, fmt.Sprintf(p56, "mysql.repoint")},
+		{"mysql.setReplicationAccount", nil, fmt.Sprintf(p56, "mysql.setReplicationAccount")},
 		{"mysql.leftover", nil, fmt.Sprintf(p56, "mysql.leftover")},
 		{"mysql.salvage", nil, fmt.Sprintf(p56, "mysql.salvage")},
 		{"mysql.salvageList", nil, fmt.Sprintf(p56, "mysql.salvageList")},

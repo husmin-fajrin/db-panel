@@ -222,6 +222,8 @@ func TestHeldPromoteRecordRefusesLoadsWithP183(t *testing.T) {
 		"mysql.startUntil":           startCmds[1].params,
 		"mysql.setReplicationFilter": startCmds[2].params,
 		"mysql.releaseRole":          nil,
+
+		"mysql.setReplicationAccount": accountParams("/var/lib/mysql/dbpanel-tls/mysql-ca.crt"),
 	} {
 		want := fmt.Sprintf(p183, "10.0.0.7:3306", holdMarkerAt.Add(time.Hour).Format(time.RFC3339), cmd)
 		if err := r.d.Pins().Allow(cmd, params); err == nil || err.Error() != want {

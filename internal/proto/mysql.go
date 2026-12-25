@@ -623,6 +623,8 @@ type StartLockState struct {
 // RepointParams are the parameters of mysql.repoint, run on a replica of
 // a master that was replaced: the new master (a promoted replica of the
 // pinned source; its account is also used to read the pinned source),
+// the account the channel connects with when it is not that one (ReplUser,
+// ReplPassword: the replica's own),
 // whether the replication channel verifies its certificate, the CA to
 // store for that when this server has none (CAPEM), and the databases to
 // replicate (none = every database).
@@ -631,6 +633,10 @@ type RepointParams struct {
 	Verify    bool     `json:"verify"`
 	CAPEM     string   `json:"ca_pem,omitempty"`
 	Databases []string `json:"databases,omitempty"`
+	// ReplUser and ReplPassword are the replica's own account for the
+	// channel; empty: NewMaster's account.
+	ReplUser     string `json:"repl_user,omitempty"`
+	ReplPassword string `json:"repl_password,omitempty"`
 }
 
 // RepointResult is the answer to mysql.repoint. NeedsRebuild: this

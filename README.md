@@ -7974,6 +7974,28 @@ Jawaban agent di master tentang akun `dbpanel_r…`. Semuanya tampil sebagai pes
   GRANT PROCESS ON *.* TO <akun admin>; lalu ulangi". Hanya di MySQL yang
   `performance_schema`-nya mati. Jalankan perintah itu, lalu ulangi.
 
+**Mengganti akun di replika.**
+Jawaban agent di replika saat akun sambungan replikasinya diganti, tampil sebagai pesan dari agent.
+
+- "tidak ada pengaturan replikasi di server ini, jadi akunnya tidak bisa
+  diganti; tidak ada yang diubah. Dari panel, jalankan Resync ulang".
+- "replikasi di server ini mengikuti <sumber>, bukan sumber yang dipin (<sumber
+  yang dipin>); akunnya tidak diganti dan tidak ada yang diubah. Dari panel,
+  jalankan Resync ulang".
+- "akun <akun> bukan akun replikasi per replika". Nama akun yang dikirim tidak
+  berbentuk dbpanel_r<nomor server>_<8 heksa>; tidak ada yang diubah. Perbarui
+  panel ke versi yang sama dengan agent ini, lalu ulangi.
+- "thread SQL replikasi di server ini berhenti, sedangkan relay log masih berisi
+  transaksi yang belum diterapkan; mengganti akun sekarang akan membuang
+  transaksi itu, jadi akunnya tidak diganti. Dari panel, tekan "Start replika"
+  supaya transaksi itu diterapkan, lalu ulangi; bila replikasi berhenti karena
+  error, jalankan Resync ulang". Transaksi itu mungkin sudah tidak ada lagi di
+  binary log master.
+- "akun replikasi sudah diganti, tetapi thread IO replikasi gagal dijalankan
+  kembali (START REPLICA IO_THREAD: <sebab>)".
+- "thread IO replikasi juga gagal dijalankan kembali (START REPLICA IO_THREAD:
+  <sebab>)". Tertulis di belakang sebab penggantian akunnya gagal.
+
 **Akun sementara untuk salinan.**
 Jawaban agent di master tentang akun `dbpanel_dump_…` atau `dbpanel_klon_…`, tampil sebagai pesan dari agent.
 

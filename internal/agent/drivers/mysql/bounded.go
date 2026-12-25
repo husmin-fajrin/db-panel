@@ -45,11 +45,14 @@ var killConfirmEvery, killConfirmFor = time.Second, 15 * time.Second
 // boundedLog writes the one line S3 asks for; tests replace it.
 var boundedLog = func(msg string, args ...any) { slog.Warn(msg, args...) }
 
-// loggedStmt is q as a log line may hold it: from IDENTIFIED on, where an
-// account statement carries its password, it is cut.
+// loggedStmt is q as a log line may hold it: from where a statement carries
+// its password (IDENTIFIED of an account statement, SOURCE_PASSWORD of CHANGE
+// REPLICATION SOURCE) on, it is cut.
 func loggedStmt(q string) string {
-	if i := strings.Index(q, " IDENTIFIED "); i >= 0 {
-		return q[:i] + " IDENTIFIED ..."
+	for _, from := range []string{" IDENTIFIED ", " SOURCE_PASSWORD "} {
+		if i := strings.Index(q, from); i >= 0 {
+			return q[:i] + from + "..."
+		}
 	}
 	return q
 }

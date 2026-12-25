@@ -41,8 +41,9 @@ import (
 //     answered.
 //  4. Otherwise the CA file is written when Verify needs it and it is
 //     absent; the channel is pointed at the new master (SSL, verified
-//     when Verify); a failure up to here starts replication on the old
-//     channel again. START REPLICA; the source pin moves; the receiver is
+//     when Verify), logging in as ReplUser when given (the peers are
+//     always read with the new master's account); a failure up to here
+//     starts replication on the old channel again. START REPLICA; the source pin moves; the receiver is
 //     watched for up to repointIOWait. A connection error MySQL retries
 //     (network, refused login while the new master warms up) is reported
 //     in IOError with IORunning false; any other receiver error is
@@ -87,6 +88,9 @@ func (d *Driver) registerRepoint(reg *commands.Registry) {
 				return nil, err
 			}
 			caPEM = ca.pem
+		}
+		if p.ReplUser != "" && !replicaAccountRe.MatchString(p.ReplUser) {
+			return nil, &commands.ParamError{Msg: fmt.Sprintf(textNotReplicaAccount, p.ReplUser)}
 		}
 		if err := validateFilter(p.Databases); err != nil {
 			return nil, err
@@ -135,6 +139,11 @@ func (d *Driver) repoint(ctx context.Context, h Host, p proto.RepointParams, caP
 	// The channel's settings, checked before anything is changed.
 	src := proto.ReplicationSourceParams{Host: nm.Host, Port: nm.Port, User: nm.User, Password: nm.Password,
 		SSL: true, VerifyServerCert: p.Verify, Databases: p.Databases}
+	// The channel logs in as the replica's own account; the peers are read
+	// with the new master's.
+	if p.ReplUser != "" {
+		src.User, src.Password = p.ReplUser, p.ReplPassword
+	}
 	caPath := filepath.Join(TLSDir(h.Layout()), tlsCAFile)
 	writeCA := false
 	if p.Verify {

@@ -1,6 +1,7 @@
 package mysql_test
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -81,6 +82,9 @@ type ldFake struct {
 	stRO, stSRO string
 	globalsLoad bool
 	channel     bool
+	// The channel's threads and fetched set as SHOW REPLICA STATUS says
+	// them; "" for the threads is "Yes".
+	ioRunning, sqlRunning, retrieved string
 	// readErr fails the read of the flags; failStmt fails a statement by
 	// its text; hang queues one until its client gives up.
 	readErr  error
@@ -134,6 +138,8 @@ type ldHost struct {
 	f   *ldFake
 	db  *sql.DB
 	dir string
+	// dataDir, when set, holds the agent's TLS directory (ldCA).
+	dataDir string
 	// onRestart sets the fake's flags as MySQL starts again (release_rule_test.go).
 	onRestart func()
 }
@@ -141,7 +147,7 @@ type ldHost struct {
 // Open is a pool of its own each time, as the real host's is: the callers
 // close what they open.
 func (h *ldHost) Open(context.Context) (*sql.DB, error) { return sql.OpenDB(ldConnector{h.f}), nil }
-func (h *ldHost) Layout() mysql.Layout                  { return mysql.Layout{IncludeDir: h.dir} }
+func (h *ldHost) Layout() mysql.Layout                  { return mysql.Layout{IncludeDir: h.dir, DataDir: h.dataDir} }
 
 // setOptions writes the option lines MySQL reads at its start.
 func (h *ldHost) setOptions(t *testing.T, lines ...string) {
@@ -276,8 +282,8 @@ func (c *ldConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue
 		if !f.channel {
 			return &frRows{cols: []string{"Replica_IO_Running"}}, nil
 		}
-		return &frRows{cols: []string{"Replica_IO_Running", "Replica_SQL_Running", "Source_Host", "Source_Port"},
-			rows: [][]driver.Value{{"Yes", "Yes", "10.0.0.1", int64(3306)}}}, nil
+		return &frRows{cols: []string{"Replica_IO_Running", "Replica_SQL_Running", "Source_Host", "Source_Port", "Retrieved_Gtid_Set"},
+			rows: [][]driver.Value{{cmp.Or(f.ioRunning, "Yes"), cmp.Or(f.sqlRunning, "Yes"), "10.0.0.1", int64(3306), f.retrieved}}}, nil
 	case strings.HasPrefix(q, "SELECT HOST, PORT FROM performance_schema.replication_connection_configuration"):
 		return &frRows{cols: []string{"h", "p"}, rows: [][]driver.Value{{"10.0.0.1", int64(3306)}}}, nil
 	case strings.HasPrefix(q, "SELECT FILTER_RULE FROM performance_schema.replication_applier_filters"):
@@ -709,8 +715,9 @@ func TestChannelCommandsListedOrNeedChannel(t *testing.T) {
 		"replication.go:startUntilSent":   "five: startUntil (StartUntil calls it)",
 		"hold_release.go:releaseHold":     "five: startReplica on a held server",
 		// need a channel that exists
-		"replication.go:SetReplicationFilter": "needs a channel (errNotReplica)",
-		"repoint.go:repoint":                  "needs a channel and the replica role",
+		"replication.go:SetReplicationFilter":             "needs a channel (errNotReplica)",
+		"repoint.go:repoint":                              "needs a channel and the replica role",
+		"replication_account.go:changeReplicationAccount": "needs a channel and the replica role",
 		// the promotion's own steps on a replica being promoted
 		"promote.go:signHeldAfterRelay": "mysql.promote: replica role only, not a load",
 		"promote.go:openWrites":         "mysql.promote: replica role only, not a load",
@@ -729,6 +736,7 @@ func TestChannelCommandsListedOrNeedChannel(t *testing.T) {
 	}
 
 	// The commands that need a channel refuse without one, sending neither.
+	accountCA := newLdRig(t, "replica", newLdFake(true, true, "ON", "ON"))
 	for _, c := range []struct {
 		cmd    string
 		params any
@@ -736,10 +744,18 @@ func TestChannelCommandsListedOrNeedChannel(t *testing.T) {
 		{"mysql.setReplicationFilter", proto.ReplicationFilterParams{Databases: []string{"toko"}}},
 		{"mysql.resetReplica", nil},
 		{"mysql.repoint", proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}}},
+		{"mysql.setReplicationAccount", accountParams(ldCA(t, accountCA))},
 	} {
 		f := newLdFake(true, true, "ON", "ON")
 		r := newLdRig(t, "replica", f)
-		r.dispatch(c.cmd, c.params)
+		if c.cmd == "mysql.setReplicationAccount" {
+			r.h.dataDir = accountCA.h.dataDir
+		}
+		resp := r.dispatch(c.cmd, c.params)
+		if c.cmd == "mysql.setReplicationAccount" {
+			// The refusal is the missing channel's, not an earlier one.
+			wantRefused(t, c.cmd+" without a channel", resp, proto.PhraseNoChannel)
+		}
 		for _, q := range f.logged() {
 			if strings.HasPrefix(q, "CHANGE REPLICATION SOURCE") || strings.HasPrefix(q, "START REPLICA") {
 				t.Errorf("%s on a server without a channel sent %q", c.cmd, q)
@@ -822,17 +838,20 @@ func registryParams() map[string]any {
 		"mysql.promote":              proto.PromoteParams{Mode: proto.PromotePlanned},
 		"mysql.quarantine":           proto.QuarantineParams{},
 		"mysql.repoint":              proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
-		"mysql.salvage":              proto.SalvageParams{},
-		"mysql.salvageDelete":        proto.SalvageDeleteParams{},
-		"mysql.salvageRead":          proto.SalvageReadParams{},
-		"mysql.setReadOnly":          proto.ReadOnlyParams{On: false},
-		"mysql.setReplicationFilter": proto.ReplicationFilterParams{Databases: []string{"toko"}},
-		"mysql.sweepDumpUsers":       proto.SweepDumpUsersParams{OlderThanSec: 3600},
-		"mysql.tlsInstall":           proto.TLSInstallParams{},
-		"mysql.testSourceLogin":      proto.TestSourceLoginParams{Source: proto.PeerCred{Host: "127.0.0.1", Port: 1, User: "dbpanel_cek", Password: "rahasia"}, CAPEM: selfSignedCAPEM()},
-		"mysql.tlsTrust":             proto.TLSTrustParams{},
-		"mysql.unlockPromote":        proto.UnlockPromoteParams{},
-		"mysql.waitSynced":           proto.WaitSyncedParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5", TimeoutSec: 1},
+		// SSLCA is a file of the server's own directory: the rigs that send
+		// this row replace it (ldCA).
+		"mysql.setReplicationAccount": accountParams("/var/lib/mysql/dbpanel-tls/mysql-ca.crt"),
+		"mysql.salvage":               proto.SalvageParams{},
+		"mysql.salvageDelete":         proto.SalvageDeleteParams{},
+		"mysql.salvageRead":           proto.SalvageReadParams{},
+		"mysql.setReadOnly":           proto.ReadOnlyParams{On: false},
+		"mysql.setReplicationFilter":  proto.ReplicationFilterParams{Databases: []string{"toko"}},
+		"mysql.sweepDumpUsers":        proto.SweepDumpUsersParams{OlderThanSec: 3600},
+		"mysql.tlsInstall":            proto.TLSInstallParams{},
+		"mysql.testSourceLogin":       proto.TestSourceLoginParams{Source: proto.PeerCred{Host: "127.0.0.1", Port: 1, User: "dbpanel_cek", Password: "rahasia"}, CAPEM: selfSignedCAPEM()},
+		"mysql.tlsTrust":              proto.TLSTrustParams{},
+		"mysql.unlockPromote":         proto.UnlockPromoteParams{},
+		"mysql.waitSynced":            proto.WaitSyncedParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5", TimeoutSec: 1},
 	}
 	for _, c := range loadCommands {
 		m[c.cmd] = c.params
@@ -853,10 +872,11 @@ func TestEveryRegisteredCommandLoadsOnlyThroughTheRule(t *testing.T) {
 		five[c.cmd] = true
 	}
 	needsChannel := map[string]string{
-		"mysql.setReplicationFilter": "needs a channel (errNotReplica)",
-		"mysql.repoint":              "needs a channel and the replica role",
-		"mysql.promote":              "replica role only, not a load",
-		"mysql.lockForPromote":       "promote lock, not a load",
+		"mysql.setReplicationFilter":  "needs a channel (errNotReplica)",
+		"mysql.repoint":               "needs a channel and the replica role",
+		"mysql.setReplicationAccount": "needs a channel and the replica role",
+		"mysql.promote":               "replica role only, not a load",
+		"mysql.lockForPromote":        "promote lock, not a load",
 	}
 	table := registryParams()
 	probe := newLdRig(t, "unassigned", newLdFake(false, false, "OFF", "OFF"))
@@ -888,9 +908,13 @@ func TestEveryRegisteredCommandLoadsOnlyThroughTheRule(t *testing.T) {
 				f := newLdFake(false, false, "OFF", "OFF")
 				f.channel = true
 				r := newLdRig(t, role, f)
+				params := table[cmd]
+				if cmd == "mysql.setReplicationAccount" {
+					params = accountParams(ldCA(t, r))
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(t, table[cmd])})
+				resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(t, params)})
 				if resp.OK && (cmd == "mysql.dumpFrom" || cmd == "mysql.cloneFrom") {
 					select {
 					case <-r.ev.done:
