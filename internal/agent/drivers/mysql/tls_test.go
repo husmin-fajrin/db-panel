@@ -346,7 +346,7 @@ func TestTLSInstallRefusesClientCertAccounts(t *testing.T) {
 	certPEM, _, _ := requestCert(t, inst, m, "127.0.0.1")
 	r := dispatch(t, inst.Host(), "mysql.tlsInstall",
 		proto.TLSInstallParams{CertPEM: string(certPEM), CAPEM: string(m.CAPEM()), VerifyHost: "127.0.0.1"})
-	if r.OK || !strings.Contains(r.Error.Message, "akun 'aplikasi'@'%' memakai sertifikat klien") {
+	if r.OK || !strings.Contains(r.Error.Message, "akun aplikasi@% memakai sertifikat klien") {
 		t.Fatalf("install with a REQUIRE X509 account = %+v", r)
 	}
 	if got := variable(t, db, "ssl_ca"); got != before {
@@ -494,4 +494,100 @@ func TestTLSInstallRefusesSerialMismatch(t *testing.T) {
 	if _, err := mysql.MatchServedCert(nil, sent); err == nil {
 		t.Fatal("no certificate served was accepted")
 	}
+}
+
+// snapshotTLS is every file of the TLS directory (name, content, mtime) and
+// MySQL's three TLS variables.
+func snapshotTLS(t *testing.T, inst *testmysql.Instance, db *sql.DB) string {
+	t.Helper()
+	dir := mysql.TLSDir(inst.Layout())
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, e := range entries {
+		fi, err := e.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&b, "%s %v %v %x\n", e.Name(), fi.Mode(), fi.ModTime().UnixNano(), readFile(t, filepath.Join(dir, e.Name())))
+	}
+	for _, v := range []string{"ssl_ca", "ssl_cert", "ssl_key"} {
+		fmt.Fprintf(&b, "%s=%s\n", v, variable(t, db, v))
+	}
+	return b.String()
+}
+
+// TestTLSInstallCheckOnly: check_only writes nothing and answers the serial
+// MySQL serves, proved against the installed files; anything else in place
+// is an error.
+func TestTLSInstallCheckOnly(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	db := rootDB(t, inst)
+	m := testMySQLCA(t)
+	check := func() proto.Response {
+		return dispatch(t, inst.Host(), "mysql.tlsInstall", proto.TLSInstallParams{CheckOnly: true, VerifyHost: "127.0.0.1"})
+	}
+	if r := check(); r.OK {
+		t.Fatal("check_only with no certificate installed answered OK")
+	}
+	if exists(mysql.TLSDir(inst.Layout())) {
+		t.Fatal("check_only created the TLS directory")
+	}
+	installed := installCert(t, inst, m)
+	inst.Restart(t)
+	db = rootDB(t, inst)
+	before := snapshotTLS(t, inst, db)
+	got := decode[proto.TLSInstallResult](t, check())
+	if got.Serial != installed.Serial || !got.NotAfter.Equal(installed.NotAfter) {
+		t.Errorf("check = %+v, want serial %s", got, installed.Serial)
+	}
+	if after := snapshotTLS(t, inst, db); after != before {
+		t.Errorf("check_only changed something:\n%s\nwas\n%s", after, before)
+	}
+
+	dir := mysql.TLSDir(inst.Layout())
+	wantRefused := func(what string) {
+		t.Helper()
+		before := snapshotTLS(t, inst, db)
+		if r := check(); r.OK {
+			t.Errorf("%s: check_only answered %s", what, r.Result)
+		}
+		if after := snapshotTLS(t, inst, db); after != before {
+			t.Errorf("%s: check_only changed something", what)
+		}
+	}
+	// Another certificate in the installed file than MySQL serves.
+	cert, key := readFile(t, filepath.Join(dir, "server.crt")), readFile(t, filepath.Join(dir, "server.key"))
+	if err := os.WriteFile(filepath.Join(dir, "server.crt"), otherKeyCert(t, m), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused("another server.crt")
+	// Another key in place.
+	if err := os.WriteFile(filepath.Join(dir, "server.crt"), cert, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.key"), []byte("bukan kunci"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused("another server.key")
+	if err := os.WriteFile(filepath.Join(dir, "server.key"), key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// MySQL's settings point elsewhere (the same certificate).
+	other := filepath.Join(inst.DataDir, "salinan.crt")
+	if err := os.WriteFile(other, cert, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(inst.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	if err := os.Chown(other, int(st.Uid), int(st.Gid)); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, db, "SET GLOBAL ssl_cert = '"+other+"'")
+	wantRefused("ssl_cert elsewhere")
 }

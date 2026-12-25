@@ -2100,8 +2100,11 @@ type jobState struct {
 
 	// create_replica, learned: the master offers TLS (replication and the
 	// copy are encrypted) and its lower_case_table_names.
-	MasterTLS  bool `json:"master_tls,omitempty"`
-	MasterLCTN *int `json:"master_lctn,omitempty"`
+	MasterTLS bool `json:"master_tls,omitempty"`
+	// TopologyMade: this job created the topology, so its replication
+	// password is new (Siapkan master).
+	TopologyMade bool `json:"topology_made,omitempty"`
+	MasterLCTN   *int `json:"master_lctn,omitempty"`
 	// AdminReplaced: the copy is done but brought the master's accounts;
 	// the snapshot step waits for the user to reconnect the target's MySQL
 	// and then verifies the copy instead of copying again.
@@ -2371,7 +2374,11 @@ func (r *Runner) newRun(lj *liveJob, j store.Job, rows []store.JobStep) (*jobRun
 	default:
 		return nil, fmt.Errorf("jenis pekerjaan tidak dikenal: %q", j.Kind)
 	}
-	jr.steps = matchStoredSteps(jr.steps, rows)
+	// Siapkan master never runs without its certificate step: a job stored
+	// without it fails below.
+	if j.Kind != KindPrepareMaster {
+		jr.steps = matchStoredSteps(jr.steps, rows)
+	}
 	if len(jr.steps) != len(rows) {
 		return nil, fmt.Errorf("pekerjaan punya %d tahap, diharapkan %d", len(rows), len(jr.steps))
 	}
@@ -2379,7 +2386,7 @@ func (r *Runner) newRun(lj *liveJob, j store.Job, rows []store.JobStep) (*jobRun
 }
 
 // matchStoredSteps fits steps to a job stored before the certificate step
-// ("Pasang sertifikat MySQL") was added to Siapkan master, Buat replika
+// ("Pasang sertifikat MySQL") was added to Buat replika
 // and Resync ulang: when the stored steps lack it, the job keeps the step
 // list it was created with. Otherwise steps is returned as it is.
 func matchStoredSteps(steps []step, rows []store.JobStep) []step {

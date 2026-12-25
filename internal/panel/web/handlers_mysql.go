@@ -326,7 +326,7 @@ var notices = map[string]string{
 	"sumber": "Alamat MySQL master untuk replika disimpan. Alamat ini diperiksa saat membuat replika berikutnya (replika harus bisa menjangkaunya). " +
 		"Replika yang sudah ada perlu diarahkan ke alamat ini di servernya sendiri: lihat perintahnya di bawah.",
 	"sumber-sertifikat": "Alamat MySQL master untuk replika disimpan, tetapi sertifikat MySQL master belum memuat alamat ini: " +
-		"klik Perbarui sertifikat MySQL di halaman server master sebelum membuat replika atau Resync ulang. " +
+		"klik Pasang sertifikat MySQL di halaman server master sebelum membuat replika atau Resync ulang. " +
 		"Replika yang sudah ada perlu diarahkan ke alamat ini di servernya sendiri: lihat perintahnya di bawah.",
 	"dihentikan": "Replikasi dihentikan. Lag membesar sampai Anda menjalankannya lagi dengan Start replika.",
 	"dijalankan": "Replikasi dijalankan lagi. Status terbaru tampil setelah laporan berikutnya dari agent.",

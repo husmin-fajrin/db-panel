@@ -57,9 +57,82 @@ func prepareMasterStepNames() []string {
 // master: with a topology of its own it would be a second writable master.
 var ErrPrepareQuarantined = errors.New("server ini master lama yang dikarantina; bangun ulang sebagai replika atau hapus")
 
+// The operator texts of a certificate that stops Siapkan master. Each is
+// quoted in README.md and in web/templates/panduan.html.
+const (
+	// textMasterCertFailed is P530: the master's name, the cause and one of
+	// textCertUnchanged and textCertNotBack.
+	textMasterCertFailed = "Sertifikat MySQL tidak bisa dipasang di master %s, jadi master belum siap dipakai untuk replikasi. " +
+		"Sebab: %s. %s Perbaiki sebabnya, lalu tekan Ulangi."
+	// textCertUnchanged is P530's third sentence.
+	textCertUnchanged = "Data dan sertifikat lama tidak berubah."
+	// textCertNotBack is P530's third sentence when the rollback failed too.
+	textCertNotBack = "Sertifikat lama juga tidak berhasil dimuat kembali; periksa TLS MySQL di server itu."
+	// textClientCert is P532, after the agent's words naming the accounts.
+	textClientCert = "Panel wajib memasang sertifikat MySQL di server ini, dan itu akan memutus akun tersebut. Ubah dulu " +
+		"akun itu supaya tidak memakai sertifikat klien (sebagai root MySQL: ALTER USER … REQUIRE SSL;) sesudah aplikasinya " +
+		"siap, lalu tekan Ulangi. Bila akun itu harus tetap memakai sertifikat klien, server ini tidak bisa dipakai sebagai " +
+		"master atau replika di panel."
+	// textMasterCertUnproven is P610, the check in Verifikasi: the master's
+	// name and the cause.
+	textMasterCertUnproven = "Sertifikat MySQL di master %s sudah dipasang, tetapi sesudah MySQL menyala sertifikat itu " +
+		"belum terbukti disajikan. Sebab: %s. Akun replikasi tidak disentuh. Perbaiki sebabnya, lalu " +
+		"tekan Ulangi; bila tetap sama, mulai lagi Siapkan master di halaman server itu supaya sertifikatnya dipasang ulang."
+	// textMasterCertUnsure is P611, an install whose outcome is not known:
+	// the master's name and the cause.
+	textMasterCertUnsure = "Hasil pemasangan sertifikat MySQL di master %s tidak diketahui, jadi belum pasti " +
+		"sertifikat mana yang dipakai MySQL. Sebab: %s. Perbaiki sebabnya, lalu tekan Ulangi; sertifikatnya dipasang lagi."
+	// textServedOtherSerial is P612, a cause of P610: the serial served and
+	// the one installed.
+	textServedOtherSerial = "MySQL menyajikan sertifikat bernomor seri %s, bukan %s yang dicatat panel saat dipasang"
+	// textMasterCertNotRecorded is P613, a job stored by an earlier panel
+	// whose certificate step was skipped: the master's name.
+	textMasterCertNotRecorded = "Sertifikat MySQL panel belum tercatat terpasang di master %s, jadi akun replikasi tidak " +
+		"dibuat. Mulai lagi Siapkan master di halaman server itu."
+)
+
+// fitCause is err's text, cut so that the whole of format with it fits a
+// step's message (stepErrText cuts at maxLogLine): the sentences after the
+// cause, which name the way out, are never lost. args are format's other
+// fills, with "" where the cause goes.
+func fitCause(err error, format string, args ...any) string {
+	room := maxLogLine - len(fmt.Sprintf(format, args...))
+	return strings.TrimRight(truncate(err.Error(), room), ". ")
+}
+
+// clientCertError is the agent's words naming the client-certificate
+// accounts, then P532.
+func clientCertError(agent error) error {
+	return stepError(fitCause(agent, ". %s", textClientCert) + ". " + textClientCert)
+}
+
+// masterCertError words why the certificate of Siapkan master was not
+// installed: P532 for client-certificate accounts, P611 when the outcome is
+// not known, else P530.
+func (jr *jobRun) masterCertError(cause error) error {
+	name := jr.serverName(jr.job.ServerID)
+	said := ""
+	if te, ok := errors.AsType[agentTextError](cause); ok {
+		said = te.text
+	}
+	if strings.Contains(said, proto.PhraseClientCertAccounts) {
+		return clientCertError(cause)
+	}
+	if _, ok := errors.AsType[certUnsureError](cause); ok {
+		return stepError(fmt.Sprintf(textMasterCertUnsure, name, fitCause(cause, textMasterCertUnsure, name, "")))
+	}
+	third := textCertUnchanged
+	if strings.Contains(said, proto.PhraseOldCertNotBack) {
+		third = textCertNotBack
+	}
+	return stepError(fmt.Sprintf(textMasterCertFailed, name, fitCause(cause, textMasterCertFailed, name, "", third), third))
+}
+
 // StartPrepareMaster starts the prepare_master job: check the server, make
-// it a master (binary log, GTID, clone plugin, replication account), give
-// its MySQL the panel's certificate (no restart needed) and verify. It refuses a server whose MySQL is not connected or whose admin
+// it a master (binary log, GTID, clone plugin), give its MySQL the panel's
+// certificate (no restart needed; the job fails without it), restart when
+// needed, and verify: the certificate seen served, then the replication
+// account. It refuses a server whose MySQL is not connected or whose admin
 // account lacks grants.
 func (r *Runner) StartPrepareMaster(ctx context.Context, serverID int64) (string, error) {
 	r.startMu.Lock()
@@ -100,7 +173,7 @@ func (jr *jobRun) prepareMasterSteps() []step {
 	return []step{
 		{names[0], jr.masterPreflight},
 		{names[1], jr.masterConfigure},
-		{names[2], jr.installCertOrSkip(jr.job.ServerID, jr.installCert(jr.job.ServerID))},
+		{names[2], jr.mustInstallCert(jr.job.ServerID, jr.masterCertError)},
 		{names[3], jr.masterRestart},
 		{names[4], jr.masterVerify},
 	}
@@ -118,6 +191,10 @@ func (jr *jobRun) masterPreflight(ctx context.Context, _ bool) (outcome, error) 
 	jr.logChecks(res.Checks)
 	if res.Worst == proto.CheckFail {
 		return outcome{}, agentTextError{server: jr.serverName(jr.job.ServerID), text: failedChecks(res.Checks, proto.CheckFail)}
+	}
+	if res.ClientCertRefusal != "" {
+		// Before anything is changed; the install would refuse (step 3).
+		return outcome{}, clientCertError(agentTextError{server: jr.serverName(jr.job.ServerID), text: res.ClientCertRefusal})
 	}
 	jr.st.MasterPort = res.Status.Port
 	jr.st.MasterTLS = res.Status.TLSAvailable
@@ -145,35 +222,13 @@ func (jr *jobRun) masterConfigure(ctx context.Context, _ bool) (outcome, error) 
 	if res.ConfigPath != "" {
 		jr.logf("info", "Pengaturan ditulis ke %s (server_id %d).", res.ConfigPath, res.ServerID)
 	}
-	password, created, err := jr.ensureTopology()
+	// Here, not with the login: the certificate must hold the topology's
+	// source address.
+	_, created, err := jr.ensureTopology()
 	if err != nil {
 		return outcome{}, err
 	}
-	// "%": the replicas' addresses are not known yet when the master is
-	// prepared. The account is guarded by its 24-character random password
-	// and holds only REPLICATION SLAVE and BACKUP_ADMIN (dumps read with a
-	// temporary account per dump); it requires TLS when the master has it.
-	if err := jr.call(ctx, jr.job.ServerID, "mysql.createReplUser",
-		proto.ReplUserParams{User: replUser, Password: password, FromHost: "%", RequireSSL: jr.st.MasterTLS}, nil); err != nil {
-		if !strings.Contains(err.Error(), accountExistsOnPinnedMaster) {
-			return outcome{}, err
-		}
-		// A pinned master never changes an existing account (SEC-42).
-		if created {
-			// The password is new, the account older: replicas could not
-			// log in with what the panel stores.
-			return outcome{}, fmt.Errorf("akun replikasi %s sudah ada di master ini dari persiapan sebelumnya, dan master yang "+
-				"dipin tidak mengizinkan panel mengganti sandinya. Bila tidak ada replika lain yang memakainya, hapus akun itu di "+
-				"server ini (%s) lalu klik Ulangi. %v", replUser, dropReplUserHint(err.Error()), err)
-		}
-		// Prepared before with the topology's password: it stays.
-		jr.logf("info", "User replikasi %s sudah ada di master; sandinya tidak diubah.", replUser)
-	}
-	if jr.st.MasterTLS {
-		jr.logf("info", "User replikasi %s siap (hanya lewat koneksi TLS).", replUser)
-	} else {
-		jr.logf("warn", "User replikasi %s siap; master tidak menawarkan TLS, jadi replikasi berjalan tanpa enkripsi.", replUser)
-	}
+	jr.st.TopologyMade = jr.st.TopologyMade || created
 	jr.st.NeedsRestart, jr.st.RestartReasons = res.NeedsRestart, res.RestartReasons
 	jr.save()
 	if res.NeedsRestart {
@@ -229,6 +284,59 @@ func dropReplUserHint(refusal string) string {
 // accountExistsOnPinnedMaster is the words of the agent's refusal to
 // change an existing account on a pinned master.
 const accountExistsOnPinnedMaster = "sudah ada di master yang dipin"
+
+// masterLogin makes the replication account, last in Siapkan master: no new
+// login on a master whose certificate is not proven.
+func (jr *jobRun) masterLogin(ctx context.Context) error {
+	password, _, err := jr.ensureTopology()
+	if err != nil {
+		return err
+	}
+	// "%": the replicas' addresses are not known yet when the master is
+	// prepared. The account is guarded by its 24-character random password
+	// and holds only REPLICATION SLAVE and BACKUP_ADMIN (dumps read with a
+	// temporary account per dump); it requires TLS.
+	if err := jr.call(ctx, jr.job.ServerID, "mysql.createReplUser",
+		proto.ReplUserParams{User: replUser, Password: password, FromHost: "%", RequireSSL: true}, nil); err != nil {
+		if !strings.Contains(err.Error(), accountExistsOnPinnedMaster) {
+			return err
+		}
+		// A pinned master never changes an existing account (SEC-42).
+		if jr.st.TopologyMade {
+			// The password is new, the account older: replicas could not
+			// log in with what the panel stores.
+			return fmt.Errorf("akun replikasi %s sudah ada di master ini dari persiapan sebelumnya, dan master yang "+
+				"dipin tidak mengizinkan panel mengganti sandinya. Bila tidak ada replika lain yang memakainya, hapus akun itu di "+
+				"server ini (%s) lalu klik Ulangi. %v", replUser, dropReplUserHint(err.Error()), err)
+		}
+		// Prepared before with the topology's password: it stays.
+		jr.logf("info", "User replikasi %s sudah ada di master; sandinya tidak diubah.", replUser)
+	}
+	jr.logf("info", "User replikasi %s siap (hanya lewat koneksi TLS).", replUser)
+	return nil
+}
+
+// checkServedCert has the agent prove that MySQL still serves the installed
+// certificate (check_only), and that it is the one server_tls records.
+func (jr *jobRun) checkServedCert(ctx context.Context, serverID int64) error {
+	rec, err := jr.r.d.Store.GetServerTLS(serverID)
+	if err != nil {
+		return fmt.Errorf("baca catatan sertifikat MySQL: %w", err)
+	}
+	srv, err := jr.r.d.Store.GetServer(serverID)
+	if err != nil {
+		return err
+	}
+	var res proto.TLSInstallResult
+	if err := jr.tlsCall(ctx, serverID, "mysql.tlsInstall",
+		proto.TLSInstallParams{CheckOnly: true, VerifyHost: srv.Address}, &res); err != nil {
+		return err
+	}
+	if res.Serial != rec.CertSerial {
+		return fmt.Errorf(textServedOtherSerial, agentPart(res.Serial, 64), rec.CertSerial)
+	}
+	return nil
+}
 
 // ensureTopology returns the replication password of the master's topology,
 // creating the topology with a new sealed password when it has none
@@ -388,6 +496,18 @@ func (jr *jobRun) masterVerify(ctx context.Context, _ bool) (outcome, error) {
 	}
 	srv, err := r.d.Store.GetServer(jr.job.ServerID)
 	if err != nil {
+		return outcome{}, err
+	}
+	if err := jr.checkServedCert(ctx, srv.ID); errors.Is(err, store.ErrNotFound) {
+		return outcome{}, stepError(fmt.Sprintf(textMasterCertNotRecorded, srv.Name))
+	} else if err != nil {
+		if ctx.Err() != nil {
+			return outcome{}, err
+		}
+		return outcome{}, stepError(fmt.Sprintf(textMasterCertUnproven, srv.Name,
+			fitCause(err, textMasterCertUnproven, srv.Name, "")))
+	}
+	if err := jr.masterLogin(ctx); err != nil {
 		return outcome{}, err
 	}
 	topo, err := r.d.Store.GetTopologyByMaster(srv.ID)

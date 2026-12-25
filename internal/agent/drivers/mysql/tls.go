@@ -84,7 +84,13 @@ func (d *Driver) registerTLS(reg *commands.Registry) {
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
 		}
-		in, err := validateTLSInstall(&p)
+		var in tlsInstall
+		var err error
+		if p.CheckOnly {
+			in.verifyHost, err = validateVerifyHost(p.VerifyHost)
+		} else {
+			in, err = validateTLSInstall(&p)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -97,6 +103,9 @@ func (d *Driver) registerTLS(reg *commands.Registry) {
 		}
 		d.tlsMu.Lock()
 		defer d.tlsMu.Unlock()
+		if p.CheckOnly {
+			return checkInstalledTLS(ctx, h, d.Creds, in.verifyHost)
+		}
 		res, err := installTLS(ctx, h, d.Creds, in)
 		if err != nil {
 			if d.Logger != nil {
@@ -226,12 +235,17 @@ func validateTLSInstall(p *proto.TLSInstallParams) (tlsInstall, error) {
 	if err := in.cert.cert.CheckSignatureFrom(in.ca.cert); err != nil {
 		return in, &commands.ParamError{Msg: "sertifikat MySQL tidak ditandatangani CA yang dikirim: " + err.Error()}
 	}
-	p.VerifyHost = strings.TrimSpace(p.VerifyHost)
-	if !sourceHostRe.MatchString(p.VerifyHost) || (strings.Contains(p.VerifyHost, ":") && net.ParseIP(p.VerifyHost) == nil) {
-		return in, &commands.ParamError{Msg: fmt.Sprintf("host verifikasi tidak valid: %q", p.VerifyHost)}
+	in.verifyHost, err = validateVerifyHost(p.VerifyHost)
+	return in, err
+}
+
+// validateVerifyHost is the name a served certificate is checked against.
+func validateVerifyHost(host string) (string, error) {
+	host = strings.TrimSpace(host)
+	if !sourceHostRe.MatchString(host) || (strings.Contains(host, ":") && net.ParseIP(host) == nil) {
+		return "", &commands.ParamError{Msg: fmt.Sprintf("host verifikasi tidak valid: %q", host)}
 	}
-	in.verifyHost = p.VerifyHost
-	return in, nil
+	return host, nil
 }
 
 // tlsOwner is the uid and gid of the data directory, which the TLS files
@@ -494,6 +508,80 @@ func (r *rotation) undo() error {
 	return first
 }
 
+// installedVars are ssl_ca, ssl_cert and ssl_key pointing at the files of
+// TLSDir(l).
+func installedVars(l Layout) tlsVars {
+	at := func(name string) sql.NullString {
+		return sql.NullString{String: filepath.Join(TLSDir(l), name), Valid: true}
+	}
+	return tlsVars{ca: at(tlsCAFile), cert: at(tlsCertFile), key: at(tlsKeyFile)}
+}
+
+// checkInstalledTLS is mysql.tlsInstall with check_only: it writes nothing
+// and changes no variable. MySQL's ssl_ca, ssl_cert and ssl_key must point at
+// the installed files, the installed key must be the installed certificate's,
+// and a new connection must be served that certificate, verified against the
+// installed CA for verifyHost. Anything else is an error.
+func checkInstalledTLS(ctx context.Context, h Host, creds CredentialStore, verifyHost string) (proto.TLSInstallResult, error) {
+	var res proto.TLSInstallResult
+	l := h.Layout()
+	if l.DataDir == "" {
+		return res, errors.New("direktori data MySQL tidak diketahui")
+	}
+	// Opened without openTLSDir, which creates and repairs the directory.
+	data, err := os.OpenRoot(l.DataDir)
+	if err != nil {
+		return res, fmt.Errorf("buka direktori data MySQL: %w", err)
+	}
+	defer data.Close()
+	if fi, err := data.Lstat(tlsDirName); errors.Is(err, os.ErrNotExist) {
+		return res, errors.New("sertifikat MySQL panel belum terpasang di server ini")
+	} else if err != nil {
+		return res, fmt.Errorf("baca %s: %w", TLSDir(l), err)
+	} else if !fi.IsDir() {
+		return res, fmt.Errorf("%s bukan direktori", TLSDir(l))
+	}
+	root, err := data.OpenRoot(tlsDirName)
+	if err != nil {
+		return res, fmt.Errorf("buka %s: %w", TLSDir(l), err)
+	}
+	defer root.Close()
+	var files [3][]byte
+	for i, name := range []string{tlsCertFile, tlsCAFile, tlsKeyFile} {
+		if files[i], err = root.ReadFile(name); err != nil {
+			return res, fmt.Errorf("sertifikat MySQL panel belum terpasang lengkap di server ini: %w", err)
+		}
+	}
+	in := tlsInstall{verifyHost: verifyHost}
+	if in.cert, err = parseCertPEM(string(files[0]), "sertifikat MySQL terpasang"); err != nil {
+		return res, err
+	}
+	if in.ca, err = parseCA(string(files[1])); err != nil {
+		return res, err
+	}
+	if !keyMatches(files[2], in.cert.cert) {
+		return res, errors.New("kunci MySQL terpasang tidak cocok dengan sertifikat terpasang")
+	}
+	db, err := openAdmin(ctx, h)
+	if err != nil {
+		return res, err
+	}
+	defer db.Close()
+	vars, err := readTLSVars(ctx, db)
+	if err != nil {
+		return res, err
+	}
+	if want := installedVars(l); vars != want {
+		return res, fmt.Errorf("ssl_ca, ssl_cert atau ssl_key MySQL tidak menunjuk ke berkas di %s", TLSDir(l))
+	}
+	if res.Serial, err = checkServedCert(ctx, l, creds, in); err != nil {
+		return res, err
+	}
+	res.NotAfter = in.cert.cert.NotAfter
+	res.Reloaded = true
+	return res, nil
+}
+
 // installTLS installs in's certificate for the key mysql.tlsRequest made
 // (server.key.new), or for the installed key when there is no new one (the
 // CA signed the same key again). The certificate and the CA go to
@@ -543,11 +631,7 @@ func installTLS(ctx context.Context, h Host, creds CredentialStore, in tlsInstal
 	if err != nil {
 		return res, err
 	}
-	installed := tlsVars{
-		ca:   sql.NullString{String: d.join(tlsCAFile), Valid: true},
-		cert: sql.NullString{String: d.join(tlsCertFile), Valid: true},
-		key:  sql.NullString{String: d.join(tlsKeyFile), Valid: true},
-	}
+	installed := installedVars(l)
 	if err := refuseClientCertAccounts(ctx, db, old, installed.ca.String); err != nil {
 		return res, err
 	}
@@ -618,7 +702,9 @@ func refuseClientCertAccounts(ctx context.Context, db *sql.DB, old tlsVars, newC
 		if err := rows.Scan(&user, &host); err != nil {
 			return fmt.Errorf("baca akun bersertifikat klien: %w", err)
 		}
-		names = append(names, quoteString(user)+"@"+quoteString(host))
+		// Unquoted: the panel censors quoted literals, and these names are
+		// what the operator has to act on.
+		names = append(names, user+"@"+host)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("baca akun bersertifikat klien: %w", err)
@@ -626,7 +712,7 @@ func refuseClientCertAccounts(ctx context.Context, db *sql.DB, old tlsVars, newC
 	if len(names) == 0 {
 		return nil
 	}
-	return &commands.ParamError{Msg: fmt.Sprintf("akun %s memakai sertifikat klien yang diperiksa MySQL dengan ssl_ca "+
+	return &commands.ParamError{Msg: fmt.Sprintf("akun %s "+proto.PhraseClientCertAccounts+" dengan ssl_ca "+
 		"saat ini (%s); sertifikat MySQL panel mengganti ssl_ca sehingga aplikasi itu tidak bisa masuk lagi. "+
 		"Sertifikat MySQL panel tidak dipasang di server ini (lihat README, Sertifikat klien MySQL)",
 		strings.Join(names, ", "), old.ca.String)}
@@ -649,7 +735,7 @@ func rollbackTLS(ctx context.Context, db *sql.DB, rot *rotation, old tlsVars, ca
 		problems = append(problems, "ALTER INSTANCE RELOAD TLS: "+err.Error())
 	}
 	if len(problems) > 0 {
-		return fmt.Errorf("pasang sertifikat MySQL gagal: %v; pengembalian ke sertifikat lama juga gagal (%s), periksa TLS MySQL di server ini",
+		return fmt.Errorf("pasang sertifikat MySQL gagal: %v; "+proto.PhraseOldCertNotBack+" (%s), periksa TLS MySQL di server ini",
 			cause, strings.Join(problems, "; "))
 	}
 	return fmt.Errorf("pasang sertifikat MySQL gagal, sertifikat lama dipakai lagi: %w", cause)

@@ -100,7 +100,9 @@ func TestOldCreateReplicaJobCancelAfterConnect(t *testing.T) {
 	wantCmds(t, "replica", r.cmds(0), []string{"mysql.stopReplica", "mysql.resetReplica", "mysql.releaseRole"})
 }
 
-func TestOldPrepareMasterJobApproves(t *testing.T) {
+// A Siapkan master job stored before the certificate step is never run to
+// the end without a certificate.
+func TestOldPrepareMasterJobWithoutCertStepNotRun(t *testing.T) {
 	e := newEnv(t)
 	m, _ := e.readyMaster("db-master")
 	m.reply("mysql.restart", nil)
@@ -110,11 +112,30 @@ func TestOldPrepareMasterJobApproves(t *testing.T) {
 	if err := e.r.Approve("old-prepare", JobAck{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
-	_, steps := e.waitJob("old-prepare", store.JobSucceeded)
-	if len(steps) != 4 {
-		t.Fatalf("steps = %+v", steps)
+	j, _ := e.waitJob("old-prepare", store.JobFailed)
+	wantContains(t, j.Error, "pekerjaan tidak bisa dilanjutkan setelah pembaruan panel", "pekerjaan punya 4 tahap, diharapkan 5")
+	wantCmds(t, "master", m.cmds(0), nil)
+}
+
+// The same for a job with the step that was skipped there: no certificate is
+// recorded, so no login is made (P613).
+func TestOldPrepareMasterJobSkippedCertNotFinished(t *testing.T) {
+	e := newEnv(t)
+	m := e.connectedMaster("db-master")
+	scriptPrepare(m)
+	e.storeOldJob("old-skip", KindPrepareMaster, m.id, 0, prepareMasterStepNames(), jobState{MasterPort: 3306}, 4, store.JobRunning)
+	e.r.Resume(context.Background())
+	e.waitJob("old-skip", store.JobFailed)
+	if err := e.r.Retry("old-skip", JobAck{}); err != nil {
+		t.Fatalf("Retry: %v", err)
 	}
-	wantCmds(t, "master", m.cmds(0), []string{"mysql.restart", "mysql.status"})
+	e.waitFor("failed again", func() bool {
+		j, _, _ := e.st.GetJob("old-skip")
+		return j.Status == store.JobFailed && strings.Contains(j.Error, "belum tercatat terpasang di master db-master")
+	})
+	if n := m.count("mysql.createReplUser"); n != 0 {
+		t.Errorf("login created %d times", n)
+	}
 }
 
 // TestUnknownStepListFailsVisibly: a job whose stored steps this panel

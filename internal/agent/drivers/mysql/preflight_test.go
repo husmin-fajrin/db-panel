@@ -1343,3 +1343,39 @@ func TestGrantsFixOnPinnedReplicaStaysOutOfBinlog(t *testing.T) {
 		}
 	}
 }
+
+// TestPreflightReportsClientCertAccounts: a master preflight says which
+// accounts would make the certificate install refuse; an unreadable
+// mysql.user is a failure, never "no such accounts".
+func TestPreflightReportsClientCertAccounts(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	root := rootDB(t, inst)
+	p := proto.PreflightParams{Role: "master", ReplUser: "dbpanel_repl"}
+	if got := callPreflight(t, inst.Host(), p).ClientCertRefusal; got != "" {
+		t.Errorf("without such an account: %q", got)
+	}
+	execAll(t, root, "CREATE USER 'aplikasi'@'%' IDENTIFIED BY 'Rahasia-123' REQUIRE X509")
+	if got := callPreflight(t, inst.Host(), p).ClientCertRefusal; !strings.Contains(got, "akun aplikasi@% "+proto.PhraseClientCertAccounts) {
+		t.Errorf("foreign ssl_ca and a REQUIRE X509 account: %q", got)
+	}
+
+	// The same server with an admin that cannot read mysql.user.
+	execAll(t, root, "SET GLOBAL partial_revokes = ON",
+		"CREATE USER 'adm'@'%' IDENTIFIED BY 'pw-adm-1'",
+		"GRANT ALL PRIVILEGES ON *.* TO 'adm'@'%' WITH GRANT OPTION",
+		"REVOKE SELECT ON mysql.* FROM 'adm'@'%'")
+	h := inst.HostWith(&memCreds{proto.ConnectParams{User: "adm", Password: "pw-adm-1", Host: "127.0.0.1", Port: inst.Port}})
+	if r := dispatchPreflight(t, h, proto.PreflightParams{Role: "master"}); r.OK {
+		t.Errorf("unreadable mysql.user: %s", r.Result)
+	} else if !strings.Contains(r.Error.Message, "bersertifikat klien") {
+		t.Errorf("unreadable mysql.user: %+v", r.Error)
+	}
+
+	// With the panel's CA as ssl_ca the install would go on.
+	execAll(t, root, "DROP USER 'aplikasi'@'%'")
+	installCert(t, inst, testMySQLCA(t))
+	execAll(t, root, "CREATE USER 'aplikasi'@'%' IDENTIFIED BY 'Rahasia-123' REQUIRE X509")
+	if got := callPreflight(t, inst.Host(), p).ClientCertRefusal; got != "" {
+		t.Errorf("with the panel's CA: %q", got)
+	}
+}

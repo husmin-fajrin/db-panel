@@ -156,7 +156,7 @@ func TestMasterSourceAddressEdit(t *testing.T) {
 	rec = e.do("POST", "/masters/1/source", withToken(t, e, url.Values{"source_host": {"db-baru.kantor.local"}, "source_port": {"3306"}}, web.ActMasterSource, "master", 1), c)
 	wantLocation(t, rec, "/masters/1?pesan=sumber-sertifikat")
 	rec = e.do("GET", "/masters/1?pesan=sumber-sertifikat", nil, c)
-	wantBody(t, rec, "sertifikat MySQL master belum memuat alamat ini", "Perbarui sertifikat MySQL")
+	wantBody(t, rec, "sertifikat MySQL master belum memuat alamat ini", "Pasang sertifikat MySQL")
 }
 
 // TestReplicaFormsNotices: the create form says the master is locked

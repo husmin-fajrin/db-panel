@@ -29,8 +29,14 @@ func stepNames(steps []store.JobStep) []string {
 // mysql.tlsInstall, checked against the panel's MySQL CA.
 func (e *env) installedCert(fa *fakeAgent) (*x509.Certificate, proto.TLSInstallParams) {
 	e.t.Helper()
+	// The last install, not a check_only that followed it.
 	var in proto.TLSInstallParams
-	fa.params("mysql.tlsInstall", &in)
+	for _, raw := range fa.allParams("mysql.tlsInstall") {
+		var p proto.TLSInstallParams
+		if json.Unmarshal([]byte(raw), &p) == nil && !p.CheckOnly {
+			in = p
+		}
+	}
 	if in.CAPEM != string(e.mysqlCA.CAPEM()) {
 		e.t.Fatalf("%s: tlsInstall CA is not the panel's MySQL CA", fa.name)
 	}
@@ -127,8 +133,8 @@ func TestPrepareMasterIncludesTLSStep(t *testing.T) {
 		"Mulai ulang MySQL", "Verifikasi"}; !slices.Equal(got, want) {
 		t.Fatalf("steps = %q, want %q", got, want)
 	}
-	wantCmds(t, "master", fa.cmds(0), []string{"mysql.preflight", "mysql.configure", "mysql.createReplUser",
-		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status"})
+	wantCmds(t, "master", fa.cmds(0), []string{"mysql.preflight", "mysql.configure", "mysql.tlsRequest",
+		"mysql.tlsInstall", "mysql.status", "mysql.tlsInstall", "mysql.createReplUser"})
 	cert, in := e.installedCert(fa)
 	// The address and the topology's source host (the same here) once.
 	if got := ipStrings(cert.IPAddresses); in.VerifyHost != "10.0.0.1" || !slices.Equal(got, []string{"10.0.0.1"}) ||
@@ -481,29 +487,6 @@ const msgOldAgent = "versi lama dan belum mengenal sertifikat MySQL. Klik Pasang
 // with the message saying what to do. Each marks the agent as needing an
 // update.
 func TestOldAgentTLS(t *testing.T) {
-	t.Run("prepare master skips", func(t *testing.T) {
-		e := newEnv(t)
-		fa := e.connectedMaster("db-master")
-		scriptPrepare(fa)
-		fa.oldAgent("mysql.tlsRequest", "mysql.tlsInstall", "mysql.tlsTrust")
-		id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, steps := e.waitJob(id, store.JobSucceeded)
-		if steps[2].Status != store.StepSkipped {
-			t.Fatalf("certificate step = %+v, want skipped", steps[2])
-		}
-		if log := e.jobLog(id); !strings.Contains(log, "Agent di db-master "+msgOldAgent) {
-			t.Fatalf("job log:\n%s", log)
-		}
-		if _, err := e.st.GetServerTLS(fa.id); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("server_tls: %v", err)
-		}
-		if got := e.alerts.needsUpgrade(); !slices.Equal(got, []int64{fa.id}) {
-			t.Fatalf("AgentNeedsUpgrade = %v", got)
-		}
-	})
 	t.Run("mysql_tls fails clearly", func(t *testing.T) {
 		e := newEnv(t)
 		m, _ := e.readyMaster("db-master")
@@ -672,7 +655,7 @@ func TestReplicaRefusesMasterAddressOutsideCert(t *testing.T) {
 	}
 	j, steps := e.waitJob(id, store.JobFailed)
 	if j.CurrentStep != 0 || !strings.Contains(j.Error, "Alamat master berubah ke db-baru.example.test") ||
-		!strings.Contains(j.Error, "Perbarui sertifikat MySQL") {
+		!strings.Contains(j.Error, "Pasang sertifikat MySQL") {
 		t.Fatalf("job = step %d %q (%v)", j.CurrentStep, j.Error, stepStatuses(steps))
 	}
 	if !CertNamesHost([]string{"10.0.0.1", "DB.example.test"}, "db.example.TEST") || CertNamesHost([]string{"10.0.0.1"}, "10.0.0.2") ||

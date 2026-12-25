@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/panel/grants"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -44,8 +45,8 @@ func TestPrepareMasterHappyPath(t *testing.T) {
 	if got, want := stepStatuses(steps), []string{store.StepDone, store.StepDone, store.StepDone, store.StepSkipped, store.StepDone}; !slices.Equal(got, want) {
 		t.Fatalf("steps = %v, want %v", got, want)
 	}
-	wantCmds(t, "master", fa.cmds(0), []string{"mysql.preflight", "mysql.configure", "mysql.createReplUser", "mysql.tlsRequest",
-		"mysql.tlsInstall", "mysql.status"})
+	wantCmds(t, "master", fa.cmds(0), []string{"mysql.preflight", "mysql.configure", "mysql.tlsRequest",
+		"mysql.tlsInstall", "mysql.status", "mysql.tlsInstall", "mysql.createReplUser"})
 
 	var pre proto.PreflightParams
 	fa.params("mysql.preflight", &pre)
@@ -222,8 +223,8 @@ func TestPrepareMasterWaitsForRestartApproval(t *testing.T) {
 	if steps[3].Status != store.StepDone {
 		t.Fatalf("restart step = %+v", steps[3])
 	}
-	wantCmds(t, "master", fa.cmds(0), []string{"mysql.preflight", "mysql.configure", "mysql.createReplUser", "mysql.tlsRequest",
-		"mysql.tlsInstall", "mysql.status", "mysql.restart", "mysql.status"})
+	wantCmds(t, "master", fa.cmds(0), []string{"mysql.preflight", "mysql.configure", "mysql.tlsRequest",
+		"mysql.tlsInstall", "mysql.status", "mysql.restart", "mysql.status", "mysql.tlsInstall", "mysql.createReplUser"})
 	if j, _, _ := e.st.GetJob(id); !strings.Contains(j.ParamsJSON, `"wait_reason":"restart"`) {
 		t.Errorf("params do not name the restart wait: %s", j.ParamsJSON)
 	}
@@ -609,4 +610,289 @@ func TestPrepareMasterRefusalKeepsExitSentence(t *testing.T) {
 	if log := e.jobLog(id); strings.Contains(log, "rahasia-9") {
 		t.Errorf("job log shows the value:\n%s", log)
 	}
+}
+
+// Accounts with client certificates stop the job before anything changes
+// (P532).
+func TestPrepareMasterStopsBeforeAnyChangeOnClientCertAccounts(t *testing.T) {
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	scriptPrepare(fa)
+	const refusal = "akun aplikasi@% memakai sertifikat klien yang diperiksa MySQL dengan ssl_ca saat ini (ca.pem)"
+	fa.reply("mysql.preflight", proto.PreflightResult{Status: masterStatus(), Worst: proto.CheckOK, ClientCertRefusal: refusal})
+	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _ := e.waitJob(id, store.JobFailed)
+	want := "Pesan dari agent db-master (bukan dari panel): " + refusal + ". " + wantP532
+	if j.CurrentStep != 0 || j.Error != want {
+		t.Errorf("step %d error\n%q\nwant\n%q", j.CurrentStep, j.Error, want)
+	}
+	wantCmds(t, "master", fa.cmds(0), []string{"mysql.preflight"})
+}
+
+const wantP532 = "Panel wajib memasang sertifikat MySQL di server ini, dan itu akan memutus akun tersebut. Ubah dulu akun itu " +
+	"supaya tidak memakai sertifikat klien (sebagai root MySQL: ALTER USER … REQUIRE SSL;) sesudah aplikasinya siap, lalu " +
+	"tekan Ulangi. Bila akun itu harus tetap memakai sertifikat klien, server ini tidak bisa dipakai sebagai master atau " +
+	"replika di panel."
+
+func wantP530(cause, third string) string {
+	return "Sertifikat MySQL tidak bisa dipasang di master db-master, jadi master belum siap dipakai untuk replikasi. " +
+		"Sebab: " + cause + ". " + third + " Perbaiki sebabnya, lalu tekan Ulangi."
+}
+
+// The certificate is part of the job: whatever stops it fails the job, and
+// each failure says only what holds.
+func TestPrepareMasterCertFailureFailsJob(t *testing.T) {
+	const label = "Pesan dari agent db-master (bukan dari panel): "
+	const kept = "Data dan sertifikat lama tidak berubah."
+	refusal := "akun aplikasi@% " + proto.PhraseClientCertAccounts + " dengan ssl_ca saat ini (ca.pem)"
+	longRefusal := "akun " + strings.Repeat("pengguna@10.0.0.9, ", 80) + "x " + proto.PhraseClientCertAccounts
+	rolledBack := "pasang sertifikat MySQL gagal, sertifikat lama dipakai lagi: MySQL menolak"
+	notBack := "pasang sertifikat MySQL gagal: MySQL menolak; " + proto.PhraseOldCertNotBack + " (kembalikan berkas: x)"
+	for name, c := range map[string]struct {
+		script func(fa *fakeAgent)
+		check  func(t *testing.T, got string)
+	}{
+		"refused": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", rolledBack+".") }, exactly(wantP530(label+rolledBack, kept))},
+		"rollback failed": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", notBack) },
+			exactly(wantP530(label+notBack, "Sertifikat lama juga tidak berhasil dimuat kembali; periksa TLS MySQL di server itu."))},
+		"client certificates": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", refusal) }, exactly(label + refusal + ". " + wantP532)},
+		"many accounts": {func(fa *fakeAgent) { fa.fail("mysql.tlsInstall", longRefusal) },
+			func(t *testing.T, got string) { wantContains(t, got, "pengguna@10.0.0.9", wantP532) }},
+		"request refused": {func(fa *fakeAgent) { fa.fail("mysql.tlsRequest", "disk penuh") }, exactly(wantP530(label+"disk penuh", kept))},
+		"old agent": {func(fa *fakeAgent) { fa.oldAgent("mysql.tlsRequest", "mysql.tlsInstall") },
+			func(t *testing.T, got string) { wantContains(t, got, "Sebab: Agent di db-master "+msgOldAgent, kept) }},
+		"answer lost": {func(fa *fakeAgent) {
+			fa.mu.Lock()
+			fa.dropReply = map[string]bool{"mysql.tlsInstall": true}
+			fa.mu.Unlock()
+		}, unsure},
+		"other serial": {func(fa *fakeAgent) {
+			fa.reply("mysql.tlsInstall", proto.TLSInstallResult{Serial: strings.Repeat("0f", 16), Reloaded: true})
+		}, unsure},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			fa := e.connectedMaster("db-master")
+			scriptPrepare(fa)
+			c.script(fa)
+			id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j, steps := e.waitJob(id, store.JobFailed)
+			if j.CurrentStep != 2 || steps[2].Status != store.StepFailed {
+				t.Fatalf("job %+v steps %+v", j, steps)
+			}
+			c.check(t, j.Error)
+			if n := fa.count("mysql.createReplUser"); n != 0 {
+				t.Errorf("login created %d times", n)
+			}
+		})
+	}
+}
+
+func exactly(want string) func(*testing.T, string) {
+	return func(t *testing.T, got string) {
+		t.Helper()
+		if got != want {
+			t.Errorf("error\n%q\nwant\n%q", got, want)
+		}
+	}
+}
+
+// unsure is P611: the outcome of the install is not known.
+func unsure(t *testing.T, got string) {
+	t.Helper()
+	wantContains(t, got, "Hasil pemasangan sertifikat MySQL di master db-master tidak diketahui",
+		"lalu tekan Ulangi; sertifikatnya dipasang lagi.")
+	if strings.Contains(got, "tidak berubah") {
+		t.Errorf("%q claims nothing changed", got)
+	}
+}
+
+// The login is made last, after the certificate is seen served again.
+func TestPrepareMasterCreatesLoginLast(t *testing.T) {
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	var restarted atomic.Bool
+	scriptNeedsRestart(fa, &restarted)
+	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobWaiting)
+	if err := e.r.Approve(id, JobAck{}); err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobSucceeded)
+	var order []string
+	for _, c := range fa.cmds(0) {
+		if c != "mysql.status" && c != "mysql.preflight" {
+			order = append(order, c)
+		}
+	}
+	if want := []string{"mysql.configure", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.restart", "mysql.tlsInstall",
+		"mysql.createReplUser"}; !slices.Equal(order, want) {
+		t.Errorf("order %v, want %v", order, want)
+	}
+	var check proto.TLSInstallParams
+	fa.params("mysql.tlsInstall", &check)
+	if !check.CheckOnly || check.VerifyHost != "10.0.0.1" || check.CertPEM != "" {
+		t.Errorf("check params %+v", check)
+	}
+	var ru proto.ReplUserParams
+	fa.params("mysql.createReplUser", &ru)
+	if !ru.RequireSSL {
+		t.Error("login without REQUIRE SSL")
+	}
+
+	// Another certificate served: no login.
+	e2 := newEnv(t)
+	fa = e2.connectedMaster("db-master")
+	scriptPrepare(fa)
+	install := fa.handlerFor("mysql.tlsInstall")
+	fa.on("mysql.tlsInstall", func(raw json.RawMessage) (any, error) {
+		var p proto.TLSInstallParams
+		json.Unmarshal(raw, &p)
+		if p.CheckOnly {
+			return proto.TLSInstallResult{Serial: strings.Repeat("0f", 16)}, nil
+		}
+		return install(raw)
+	})
+	id, err = e2.r.StartPrepareMaster(context.Background(), fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _ := e2.waitJob(id, store.JobFailed)
+	wantContains(t, j.Error, "Sertifikat MySQL di master db-master sudah dipasang, tetapi sesudah MySQL menyala",
+		strings.Repeat("0f", 16), "Akun replikasi tidak disentuh.", "mulai lagi Siapkan master")
+	if j.CurrentStep != 4 || fa.count("mysql.createReplUser") != 0 {
+		t.Errorf("step %d, %d logins", j.CurrentStep, fa.count("mysql.createReplUser"))
+	}
+	if inv, _ := e2.st.GetInventory(fa.id); inv.MasterReady {
+		t.Error("master ready without a proven certificate")
+	}
+}
+
+// A failure in any step before the login is made leaves a job Ulangi
+// finishes, with one topology and one password.
+func TestPrepareMasterRetryEveryStep(t *testing.T) {
+	for name, c := range map[string]struct {
+		cmd  string
+		nth  int // the call of cmd that fails
+		step int
+	}{
+		"preflight": {"mysql.preflight", 1, 0},
+		"configure": {"mysql.configure", 1, 1},
+		"request":   {"mysql.tlsRequest", 1, 2},
+		"install":   {"mysql.tlsInstall", 1, 2},
+		"restart":   {"mysql.restart", 1, 3},
+		"status":    {"mysql.status", 2, 4},
+		"check":     {"mysql.tlsInstall", 2, 4},
+		"login":     {"mysql.createReplUser", 1, 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			fa := e.connectedMaster("db-master")
+			var restarted atomic.Bool
+			scriptNeedsRestart(fa, &restarted)
+			ok := fa.handlerFor(c.cmd)
+			var n atomic.Int32
+			var passwords []string
+			fa.on(c.cmd, func(raw json.RawMessage) (any, error) {
+				if int(n.Add(1)) == c.nth {
+					return nil, &commands.ParamError{Msg: "gagal sekali"}
+				}
+				return ok(raw)
+			})
+			id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// run goes on to the job's end, approving the restart.
+			run := func() store.Job {
+				t.Helper()
+				var j store.Job
+				e.waitFor("job stops", func() bool {
+					j, _, _ = e.st.GetJob(id)
+					return j.Status == store.JobWaiting || j.Status == store.JobFailed || j.Status == store.JobSucceeded
+				})
+				if j.Status == store.JobWaiting {
+					if err := e.r.Approve(id, JobAck{}); err != nil {
+						t.Fatal(err)
+					}
+					e.waitFor("job ends", func() bool {
+						j, _, _ = e.st.GetJob(id)
+						return j.Status == store.JobFailed || j.Status == store.JobSucceeded
+					})
+				}
+				return j
+			}
+			j := run()
+			if j.Status != store.JobFailed || j.CurrentStep != c.step {
+				t.Fatalf("first run: %+v", j)
+			}
+			if err := e.r.Retry(id, JobAck{}); err != nil {
+				t.Fatal(err)
+			}
+			if j = run(); j.Status != store.JobSucceeded {
+				t.Fatalf("after Ulangi: %+v", j)
+			}
+			for _, raw := range fa.allParams("mysql.createReplUser") {
+				var p proto.ReplUserParams
+				json.Unmarshal([]byte(raw), &p)
+				passwords = append(passwords, p.Password)
+			}
+			topos, err := e.st.ListTopologies()
+			if err != nil || len(topos) != 1 {
+				t.Fatalf("topologies %v %v", topos, err)
+			}
+			plain, err := e.box.Open(topos[0].ReplPasswordEnc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range passwords {
+				if p != string(plain) {
+					t.Error("another password was sent")
+				}
+			}
+			if len(passwords) == 0 {
+				t.Error("no login made")
+			}
+		})
+	}
+}
+
+// The login was made but its answer was lost: Ulangi stops with today's
+// DROP USER text.
+func TestPrepareMasterLostLoginAnswer(t *testing.T) {
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	scriptPrepare(fa)
+	fa.mu.Lock()
+	fa.dropReply = map[string]bool{"mysql.createReplUser": true}
+	fa.mu.Unlock()
+	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobFailed)
+	fa.mu.Lock()
+	fa.dropReply = nil
+	fa.mu.Unlock()
+	fa.attach()
+	fa.fail("mysql.createReplUser", "akun 'dbpanel_repl'@'%' sudah ada di master yang dipin; agent tidak mengubah akun yang sudah ada")
+	if err := e.r.Retry(id, JobAck{}); err != nil {
+		t.Fatal(err)
+	}
+	e.waitFor("second failure", func() bool {
+		j, _, _ := e.st.GetJob(id)
+		return j.Status == store.JobFailed && strings.Contains(j.Error, "sudah ada")
+	})
+	j, _, _ := e.st.GetJob(id)
+	wantContains(t, j.Error, "akun replikasi dbpanel_repl sudah ada di master ini dari persiapan sebelumnya",
+		"DROP USER 'dbpanel_repl'@'%';", "Ulangi")
 }

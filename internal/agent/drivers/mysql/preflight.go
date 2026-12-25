@@ -149,8 +149,10 @@ type preflightFacts struct {
 	SkipNetworking bool
 	ClonePlugin    string // PLUGIN_STATUS of the clone plugin; "" when not installed
 	ReplUserExists bool
-	NonInnoDB      []string // "schema.table (ENGINE)" in the selected databases, at most maxListed
-	NonInnoDBCount int
+	// ClientCertRefusal: proto.PreflightResult.ClientCertRefusal.
+	ClientCertRefusal string
+	NonInnoDB         []string // "schema.table (ENGINE)" in the selected databases, at most maxListed
+	NonInnoDBCount    int
 
 	// Replica.
 	Unreachable error // TCPReachable's error for the master
@@ -225,6 +227,9 @@ func gatherPreflight(ctx context.Context, h Host, db *sql.DB, p proto.PreflightP
 			}
 			f.ReplUserExists = n > 0
 		}
+		if f.ClientCertRefusal, err = clientCertRefusal(ctx, db, h.Layout()); err != nil {
+			return f, err
+		}
 		if f.NonInnoDB, f.NonInnoDBCount, err = nonInnoDBTables(ctx, db, p.Databases); err != nil {
 			return f, err
 		}
@@ -236,6 +241,20 @@ func gatherPreflight(ctx context.Context, h Host, db *sql.DB, p proto.PreflightP
 		f.DiskFree, _, f.DiskErr = h.DiskFree(f.DiskPath)
 	}
 	return f, nil
+}
+
+// clientCertRefusal is the refusal mysql.tlsInstall would give for the
+// server's client-certificate accounts, "" when it would go on.
+func clientCertRefusal(ctx context.Context, db *sql.DB, l Layout) (string, error) {
+	old, err := readTLSVars(ctx, db)
+	if err != nil {
+		return "", err
+	}
+	err = refuseClientCertAccounts(ctx, db, old, installedVars(l).ca.String)
+	if pe, ok := errors.AsType[*commands.ParamError](err); ok {
+		return pe.Msg, nil
+	}
+	return "", err
 }
 
 // nonInnoDBTables lists base tables not stored in InnoDB in dbs (every user
@@ -285,7 +304,7 @@ func (l *checkList) add(id, status, title, detail string) *proto.Check {
 // after the version check and missing grants after the grants check: what
 // follows would be read from an unsupported server or a partial status.
 func evaluatePreflight(p proto.PreflightParams, f preflightFacts) proto.PreflightResult {
-	res := proto.PreflightResult{Status: f.Status}
+	res := proto.PreflightResult{Status: f.Status, ClientCertRefusal: f.ClientCertRefusal}
 	var l checkList
 	finish := func() proto.PreflightResult {
 		res.Checks = []proto.Check(l)

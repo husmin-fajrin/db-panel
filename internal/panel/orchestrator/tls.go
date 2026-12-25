@@ -159,6 +159,27 @@ func (jr *jobRun) installCert(serverID int64) func(ctx context.Context, approved
 	}
 }
 
+// mustInstallCert is installCert for a step that fails without the
+// certificate; wrap words the failure. A canceled job keeps its own error.
+func (jr *jobRun) mustInstallCert(serverID int64, wrap func(cause error) error) func(context.Context, bool) (outcome, error) {
+	install := jr.installCert(serverID)
+	return func(ctx context.Context, approved bool) (outcome, error) {
+		out, err := install(ctx, approved)
+		if err != nil && ctx.Err() == nil {
+			return outcome{}, wrap(err)
+		}
+		return out, err
+	}
+}
+
+// certUnsureError is the failure of an install after which the panel does
+// not know which certificate MySQL serves: the answer was lost, or it was
+// not the issued one or could not be recorded. Its text is err's.
+type certUnsureError struct{ err error }
+
+func (e certUnsureError) Error() string { return e.err.Error() }
+func (e certUnsureError) Unwrap() error { return e.err }
+
 // oldAgentError is a TLS command the server's agent does not know: it is
 // from before the panel's MySQL certificates (Plan 4a). Its text tells the
 // user what to do; it unwraps to a stepError, so it is shown as it is.
@@ -187,8 +208,7 @@ func isOldAgent(err error) bool {
 }
 
 // installCertOrSkip is installCert for a step that may go on without a
-// certificate (Siapkan master, and a replica's own certificate when its
-// master has none): an agent too old for it skips the step with a warning
+// certificate (a replica's own certificate when its master has none): an agent too old for it skips the step with a warning
 // in the job log; the topology then has no certificate on that server,
 // which the panel already handles ("Sambungan replikasi belum
 // diverifikasi", "Wajibkan pemeriksaan sertifikat TLS").
@@ -250,16 +270,19 @@ func (jr *jobRun) tlsInstall(ctx context.Context, serverID int64) (outcome, erro
 	if err := jr.tlsCall(ctx, serverID, "mysql.tlsInstall", proto.TLSInstallParams{
 		CertPEM: jr.st.TLSCert, CAPEM: string(jr.r.d.MySQLCA.CAPEM()), VerifyHost: srv.Address,
 	}, &res); err != nil {
+		if !jr.lastRefused && !jr.lastNotSent {
+			return outcome{}, certUnsureError{err}
+		}
 		return outcome{}, err
 	}
 	// SEC-63c: the serial the agent saw MySQL serve must be the one the
 	// panel issued; server_tls records nothing else.
 	if err := matchIssuedSerial(jr.st.TLSCert, res.Serial); err != nil {
-		return outcome{}, err
+		return outcome{}, certUnsureError{err}
 	}
 	if err := jr.r.d.Store.SetServerTLS(store.ServerTLS{ServerID: serverID, CertSerial: res.Serial, NotAfter: res.NotAfter,
 		InstalledAt: jr.r.now(), Hosts: certNames(jr.st.TLSCert)}); err != nil {
-		return outcome{}, err
+		return outcome{}, certUnsureError{err}
 	}
 	jr.st.TLSCSR, jr.st.TLSCert = "", ""
 	jr.save()
@@ -435,7 +458,7 @@ func (jr *jobRun) checkMasterCertHost(sourceHost string) error {
 		return nil
 	}
 	return stepError(fmt.Sprintf("Alamat master berubah ke %s, tetapi sertifikat MySQL master hanya memuat %s; "+
-		"klik Perbarui sertifikat MySQL di halaman server master, lalu Ulangi.", sourceHost, strings.Join(rec.Hosts, ", ")))
+		"klik Pasang sertifikat MySQL di halaman server master, lalu Ulangi.", sourceHost, strings.Join(rec.Hosts, ", ")))
 }
 
 // masterHasCert reports whether the master has a certificate from the

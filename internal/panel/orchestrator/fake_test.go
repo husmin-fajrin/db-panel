@@ -585,9 +585,20 @@ func (fa *fakeAgent) scriptTLS() {
 	}
 	fa.reply("mysql.tlsRequest", proto.TLSRequestResult{Hostname: fa.name,
 		CSRPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))})
+	// installed: what a check_only answers, the last install.
+	var mu sync.Mutex
+	var installed *proto.TLSInstallResult
 	fa.on("mysql.tlsInstall", func(raw json.RawMessage) (any, error) {
 		var p proto.TLSInstallParams
 		json.Unmarshal(raw, &p)
+		mu.Lock()
+		defer mu.Unlock()
+		if p.CheckOnly {
+			if installed == nil {
+				return nil, &commands.ParamError{Msg: "sertifikat MySQL panel belum terpasang di server ini"}
+			}
+			return *installed, nil
+		}
 		block, _ := pem.Decode([]byte(p.CertPEM))
 		if block == nil {
 			return nil, &commands.ParamError{Msg: "bukan PEM"}
@@ -596,7 +607,8 @@ func (fa *fakeAgent) scriptTLS() {
 		if err != nil {
 			return nil, err
 		}
-		return proto.TLSInstallResult{Serial: fmt.Sprintf("%032x", cert.SerialNumber), NotAfter: cert.NotAfter, Reloaded: true}, nil
+		installed = &proto.TLSInstallResult{Serial: fmt.Sprintf("%032x", cert.SerialNumber), NotAfter: cert.NotAfter, Reloaded: true}
+		return *installed, nil
 	})
 	fa.reply("mysql.tlsTrust", proto.TLSTrustResult{CAPath: fakeCAPath})
 }
@@ -829,4 +841,11 @@ func greenGate(t *testing.T, e *env, ids ...int64) {
 			}
 		}
 	}
+}
+
+// handlerFor is what cmd is scripted to do now.
+func (fa *fakeAgent) handlerFor(cmd string) handler {
+	fa.mu.Lock()
+	defer fa.mu.Unlock()
+	return fa.script[cmd]
 }

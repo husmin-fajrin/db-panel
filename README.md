@@ -550,9 +550,16 @@ Kata sandi MySQL yang Anda ketik melintas jaringan lewat HTTPS
 ### Siapkan master
 
 Panel memeriksa server, lalu mengaktifkan binary log, GTID, format binlog
-ROW, `server_id` yang unik, dan plugin CLONE, serta membuat akun replikasi
-`dbpanel_repl`. Yang bisa berubah tanpa restart langsung diterapkan. Nama
-dan masa simpan binary log yang sudah ada dipertahankan.
+ROW, `server_id` yang unik, dan plugin CLONE, memasang sertifikat MySQL, dan
+paling akhir (tahap **Verifikasi**) membuat akun replikasi `dbpanel_repl`.
+Yang bisa berubah tanpa restart langsung diterapkan. Nama dan masa simpan
+binary log yang sudah ada dipertahankan.
+
+Sertifikat MySQL adalah bagian pekerjaan ini dan tidak pernah dilewati: tanpa
+sertifikat yang terbukti disajikan MySQL, pekerjaan gagal, akun replikasi
+tidak dibuat, dan server belum siap dipakai untuk replikasi. Pekerjaan
+Siapkan master dari panel versi lama yang belum selesai dan tidak punya tahap
+sertifikat tidak dilanjutkan; mulai lagi Siapkan master.
 
 - **Restart:** bila binary log masih mati atau MySQL hanya mendengar di
   `127.0.0.1`, MySQL harus direstart. Pilih **Restart MySQL di master
@@ -582,7 +589,7 @@ dan masa simpan binary log yang sudah ada dipertahankan.
   master sertifikat dari panel (lihat "Sertifikat MySQL" di bawah), tanpa
   restart. Sertifikat itu memuat alamat server di panel dan alamat untuk
   replika; bila alamat untuk replika diubah ke nama atau IP lain, klik
-  **Perbarui sertifikat MySQL** di halaman server master agar alamat baru
+  **Pasang sertifikat MySQL** di halaman server master agar alamat baru
   ikut tercantum.
 
 ### Buat replika
@@ -666,6 +673,13 @@ tidak, pekerjaan gagal tanpa mencatat apa pun).
 
 - **Siapkan master**, **Buat replika**, dan **Resync ulang** memasang
   sertifikat di server yang disiapkan (tahap **Pasang sertifikat MySQL**).
+  Di **Siapkan master** sertifikat itu wajib: gagal memasangnya
+  menggagalkan pekerjaan, dan sesudah MySQL menyala panel membacanya sekali
+  lagi sebelum membuat akun replikasi.
+- **Sertifikat kedaluwarsa.** Replikasi yang sedang berjalan tidak terputus.
+  Sambungan baru (sesudah replika menyambung ulang) ditolak karena
+  pemeriksaan sertifikat gagal (kesalahan MySQL 2026), sampai sertifikatnya
+  diperpanjang.
 - **Pasang sertifikat MySQL** di halaman server (dengan konfirmasi kata
   sandi) memasang atau memperbarui sertifikat server yang sudah ada.
   Halaman server menampilkan nomor seri dan masa berlakunya.
@@ -707,16 +721,16 @@ tidak, pekerjaan gagal tanpa mencatat apa pun).
   hampir kedaluwarsa** di server host panel.
 - **Alamat master berubah.** Sertifikat MySQL master hanya memuat alamat
   saat diterbitkan. Setelah **Ubah alamat untuk replika** ke alamat yang
-  belum dimuat, halaman master meminta **Perbarui sertifikat MySQL** dulu,
+  belum dimuat, halaman master meminta **Pasang sertifikat MySQL** dulu,
   dan **Buat replika**/**Resync ulang** menolak di tahap pertama
   ("Alamat master berubah ...") sampai sertifikatnya diperbarui.
 - **Sertifikat klien MySQL.** Sertifikat panel mengganti `ssl_ca` MySQL.
   Bila ada akun yang masuk dengan sertifikat klien (`REQUIRE X509`,
   `ISSUER` atau `SUBJECT`) dan `ssl_ca` saat ini berbeda, agent menolak
   memasang sertifikat panel dan menyebut akun-akun itu: aplikasi itu akan
-  terkunci bila `ssl_ca` diganti. Server seperti itu tetap tanpa sertifikat
-  panel (replikasinya tidak diverifikasi) sampai akun itu tidak lagi
-  memakai sertifikat klien.
+  terkunci bila `ssl_ca` diganti. **Siapkan master** berhenti di tahap
+  pertama, sebelum apa pun diubah, dengan pesan dari agent yang diikuti
+  "Panel wajib memasang sertifikat MySQL di server ini, dan itu akan memutus akun tersebut. Ubah dulu akun itu supaya tidak memakai sertifikat klien (sebagai root MySQL: ALTER USER … REQUIRE SSL;) sesudah aplikasinya siap, lalu tekan Ulangi. Bila akun itu harus tetap memakai sertifikat klien, server ini tidak bisa dipakai sebagai master atau replika di panel."
 
 ### Akun yang dibuat panel di master
 
@@ -5575,7 +5589,7 @@ berlakunya; peringatan itu berarti perpanjangan otomatis belum berhasil.
 2. Pastikan agent server itu tersambung, dan server itu tidak sedang
    menjalankan pekerjaan lain (lihat **Pekerjaan**). Perpanjangan otomatis
    melewati server seperti itu.
-3. Di bagian **Sertifikat MySQL**, tekan **Perbarui sertifikat MySQL**.
+3. Di bagian **Sertifikat MySQL**, tekan **Pasang sertifikat MySQL**.
 4. Ketik kata sandi panel. MySQL tidak dimulai ulang.
 5. Tunggu sampai pekerjaannya selesai. Bila gagal, sertifikat lama
    dikembalikan; baca log pekerjaannya.
@@ -8018,6 +8032,15 @@ Bentuk pendek sebabnya, di dalam pesan lain:
 - "MySQL di master menahan perubahan akun, biasanya karena cadangan sedang berjalan".
 - "agent di <server> versi lama dan belum mengenal akun per replika; klik Pasang ulang agent di halaman server itu".
 
+**Sertifikat MySQL di Siapkan master.**
+Pekerjaan gagal dengan salah satu teks ini bila sertifikat MySQL panel tidak bisa dipasang atau dibuktikan.
+
+- "Sertifikat MySQL tidak bisa dipasang di master <master>, jadi master belum siap dipakai untuk replikasi. Sebab: <sebab>. Data dan sertifikat lama tidak berubah. Perbaiki sebabnya, lalu tekan Ulangi.". Bila pengembalian sertifikat lama juga gagal, kalimat ketiganya: "Sertifikat lama juga tidak berhasil dimuat kembali; periksa TLS MySQL di server itu.".
+- "Panel wajib memasang sertifikat MySQL di server ini, dan itu akan memutus akun tersebut. Ubah dulu akun itu supaya tidak memakai sertifikat klien (sebagai root MySQL: ALTER USER … REQUIRE SSL;) sesudah aplikasinya siap, lalu tekan Ulangi. Bila akun itu harus tetap memakai sertifikat klien, server ini tidak bisa dipakai sebagai master atau replika di panel.". Didahului pesan dari agent yang menyebut akun-akunnya.
+- "Hasil pemasangan sertifikat MySQL di master <master> tidak diketahui, jadi belum pasti sertifikat mana yang dipakai MySQL. Sebab: <sebab>. Perbaiki sebabnya, lalu tekan Ulangi; sertifikatnya dipasang lagi.".
+- "Sertifikat MySQL di master <master> sudah dipasang, tetapi sesudah MySQL menyala sertifikat itu belum terbukti disajikan. Sebab: <sebab>. Akun replikasi tidak disentuh. Perbaiki sebabnya, lalu tekan Ulangi; bila tetap sama, mulai lagi Siapkan master di halaman server itu supaya sertifikatnya dipasang ulang.". Sebabnya pesan dari agent, atau "MySQL menyajikan sertifikat bernomor seri <nomor>, bukan <nomor> yang dicatat panel saat dipasang".
+- "Sertifikat MySQL panel belum tercatat terpasang di master <master>, jadi akun replikasi tidak dibuat. Mulai lagi Siapkan master di halaman server itu.". Pekerjaan dari panel versi lama yang melewati tahap sertifikat.
+
 **Mengganti akun di replika.**
 Jawaban agent di replika saat akun sambungan replikasinya diganti, tampil sebagai pesan dari agent.
 
@@ -8598,9 +8621,9 @@ pasang ulang agent di setiap server database** dengan langkah di atas
 (tidak perlu di host panel: `install.sh` sudah memasang agent-nya). Agent
 lama tetap terhubung dan dipantau, tetapi tidak mengenal perintah
 sertifikat MySQL. Panel lalu menandainya **perlu dimutakhirkan**.
-**Siapkan master**, dan tahap sertifikat replika yang masternya belum punya
-sertifikat, melewati tahap sertifikat dengan peringatan di log pekerjaan
-(replikasinya belum diverifikasi; jalankan **Wajibkan pemeriksaan sertifikat TLS** setelah agent diperbarui). **Pasang sertifikat MySQL**,
+Tahap sertifikat replika yang masternya belum punya
+sertifikat melewati tahap sertifikat dengan peringatan di log pekerjaan
+(replikasinya belum diverifikasi; jalankan **Wajibkan pemeriksaan sertifikat TLS** setelah agent diperbarui). **Siapkan master**, **Pasang sertifikat MySQL**,
 **Wajibkan pemeriksaan sertifikat TLS**, dan **Buat replika**/**Resync ulang**
 dari master yang sudah bersertifikat gagal dengan "Agent di <server> versi
 lama dan belum mengenal sertifikat MySQL. Klik Pasang ulang agent di

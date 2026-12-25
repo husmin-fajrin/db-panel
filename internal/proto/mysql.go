@@ -196,6 +196,10 @@ type PreflightResult struct {
 	DataBytes uint64      `json:"data_bytes"` // master: size of the selected databases
 	Worst     string      `json:"worst"`      // the most severe Check.Status; ok when there are none
 	Method    string      `json:"method"`     // replica: "clone" | "dump"; "" for a master
+	// ClientCertRefusal (a master preflight) is the agent's sentence naming
+	// the accounts that would make mysql.tlsInstall refuse; "" when an
+	// install would be accepted.
+	ClientCertRefusal string `json:"client_cert_refusal,omitempty"`
 }
 
 // ConfigureParams are the parameters of mysql.configure.
@@ -430,7 +434,20 @@ type TLSInstallParams struct {
 	CertPEM    string `json:"cert_pem"`
 	CAPEM      string `json:"ca_pem"`
 	VerifyHost string `json:"verify_host"`
+	// CheckOnly: nothing is written and CertPEM and CAPEM are not read; the
+	// answer's Serial and NotAfter are those MySQL serves now, proved against
+	// the agent's installed files.
+	CheckOnly bool `json:"check_only,omitempty"`
 }
+
+// PhraseOldCertNotBack is in the failure of a mysql.tlsInstall whose
+// rollback to the previous certificate failed too, and
+// PhraseClientCertAccounts in its refusal of a server whose accounts log in
+// with client certificates.
+const (
+	PhraseOldCertNotBack     = "pengembalian ke sertifikat lama juga gagal"
+	PhraseClientCertAccounts = "memakai sertifikat klien yang diperiksa MySQL"
+)
 
 // TLSInstallResult is the answer to mysql.tlsInstall.
 type TLSInstallResult struct {

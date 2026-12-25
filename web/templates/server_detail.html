@@ -320,7 +320,7 @@
 {{end}}
 {{if .CanInstallCert}}
 <form method="post" action="/servers/{{.Server.ID}}/mysql-tls">
-  <button type="submit" class="btn btn-sm" data-confirm-action="mysql_tls" data-confirm-kind="server" data-confirm-id="{{.Server.ID}}" data-confirm-text="Pasang sertifikat MySQL baru di {{.Server.Name}}. MySQL tidak dimulai ulang.">{{if .MySQLCert}}Perbarui sertifikat MySQL{{else}}Pasang sertifikat MySQL{{end}}</button>
+  <button type="submit" class="btn btn-sm" data-confirm-action="mysql_tls" data-confirm-kind="server" data-confirm-id="{{.Server.ID}}" data-confirm-text="Pasang sertifikat MySQL baru di {{.Server.Name}}. MySQL tidak dimulai ulang.">Pasang sertifikat MySQL</button>
 </form>
 {{end}}
 <details class="mt-2"{{if .Connect.Open}} open{{end}}>
