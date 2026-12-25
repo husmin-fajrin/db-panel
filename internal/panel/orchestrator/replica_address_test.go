@@ -503,6 +503,25 @@ func TestPromoteDropsCandidateAccountAndOldDebts(t *testing.T) {
 	}
 }
 
+// TestPromoteDropsDebtsWithNoReplicaRepointed: the new master is paid also
+// when no replica reaches a verified link.
+func TestPromoteDropsDebtsWithNoReplicaRepointed(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	cand := g.accountAt(g.c, "10.0.0.2")
+	g.b.fail("mysql.repoint", "gagal")
+	g.d.fail("mysql.repoint", "gagal")
+	id, err := e.r.StartPromote(context.Background(), g.promoteParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobPartial)
+	e.waitIdle(id)
+	if drops := strings.Join(g.c.allParams("mysql.dropReplicaAccount"), "\n"); !strings.Contains(drops, cand.Name) {
+		t.Fatalf("candidate's account not dropped:\n%s", drops)
+	}
+}
+
 // refusedView is a replica whose master refuses its account.
 func refusedView(errno int) monitor.View {
 	v := replicaView(masterGTID, masterGTID)
