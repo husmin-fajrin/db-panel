@@ -230,12 +230,12 @@ satu proses tes dibatasi 9 menit:
 ```
 flock -o -w 7000 "$MYSQLD_LOCK" go test ./internal/agent/drivers/mysql/ -run '^TestAccountMeasurements2_U4$' -count=1 -timeout 9m -v
 --- PASS: TestAccountMeasurements2_U4 (46.34s)
---- PASS: TestAccountMeasurements2_U5 (14.73s)
+--- PASS: TestAccountMeasurements2_U5 (15.91s)
 --- PASS: TestAccountMeasurements2_U8 (41.75s)
 --- PASS: TestAccountMeasurements2_U9 (88.79s)
 --- PASS: TestAccountMeasurements2_U10 (44.56s)
 --- PASS: TestAccountMeasurements2_U12 (42.96s)
---- PASS: TestAccountMeasurements2_U13 (16.90s)
+--- PASS: TestAccountMeasurements2_U13 (19.34s)
 --- PASS: TestAccountMeasurements2_U14 (15.82s)
 ```
 
@@ -279,19 +279,28 @@ A. SQL thread tidak boleh berhenti di antara `STOP REPLICA IO_THREAD` dan
 Replika memakai `dbpanel_r12_4fa19c03`@192.0.2.2 (hak persis
 `REPLICATION SLAVE`, `REQUIRE SSL`). Di M: `DROP USER`. 5 detik kemudian sesi
 `Binlog Dump GTID` yang sama masih ada, dan transaksi yang ditulis sesudah
-`DROP USER` sampai di replika lewat sesi itu. `KILL <id>`: sesi hilang dalam
-kurang dari 1 ms. Sambungan ulang replika:
+`DROP USER` sampai di replika lewat sesi itu. `KILL <id>`: sesi hilang dari
+`information_schema.PROCESSLIST` sesudah 1,2 ms dan thread-nya berakhir (tidak
+ada lagi di `performance_schema.threads`) sesudah 1,8 ms. Sambungan ulang
+replika:
 
 | Keadaan M | `Last_IO_Errno` |
 |---|---|
 | tidak ada akun lain yang cocok dengan 192.0.2.2 | **1130** (`Host ... is not allowed to connect`) |
 | ada `dbpanel_cek`@'%' (keadaan menurut rencana) | **1045** |
 
+Satu pengecualian terhadap tabel itu, teramati sekali pada percobaan saat tes
+disusun (tidak ada di tes yang disimpan): `dbpanel_cek`@'%' dibuat sebelum
+`DROP USER`, lalu dibuang sesudah 1045 muncul; errno **tetap 1045** selama 30
+percobaan sambungan ulang, walaupun tidak ada akun lain untuk 192.0.2.2. Jadi
+1130 tidak selalu muncul sesudah akun terakhir yang cocok dibuang.
+
 **Jawaban: sesi tetap hidup, berakhir dengan `KILL`, sambungan ulang 1045**
 (1130 bila tidak ada akun apa pun yang cocok dengan alamat replika).
-**Akibat bagi rencana:** urutan Tugas 3 (buang, lalu kill). Kode yang
-mengenali "akun sudah dibuang" dari errno (Tugas 9, 14) tidak boleh hanya
-menunggu 1045.
+**Akibat bagi rencana:** urutan Tugas 3 (buang, lalu kill). Putusan
+pengendali: errno 1130 (tidak ada akun di sumber yang cocok dengan alamat
+replika) dihitung sama dengan 1045 di Tugas 3, 12, 14 dan 20; produk selalu
+punya `dbpanel_cek`@'%', jadi 1045 adalah keadaan biasa.
 
 ## U-8. Perubahan akun saat `LOCK INSTANCE FOR BACKUP` dipegang sesi lain
 
@@ -328,6 +337,10 @@ memang mendapat nomor seri yang baru.
 
 Sesi lama di sumber (yang diputus `STOP REPLICA IO_THREAD` saat sertifikat
 sudah kedaluwarsa) baru hilang sendiri sesudah sekitar 1 menit.
+
+Batas pengukuran: sertifikat berasal dari CA uji dan dipasang dengan
+`SET GLOBAL ssl_ca/ssl_cert/ssl_key` lalu `ALTER INSTANCE RELOAD TLS`, bukan
+lewat `mysql.tlsInstall`.
 
 **Jawaban: tetap jalan, baru gagal saat menyambung ulang.** **Akibat bagi
 rencana:** kalimat README Tugas 10 "Replikasi yang sedang berjalan tidak
@@ -370,17 +383,31 @@ milik tes, dihentikan dengan `SIGSTOP` (soket tetap terbuka). M menulis 64 MB
 binlog sampai antrean kirim soket penuh (3,8-4,2 MB, tidak bergerak selama 3
 detik) dan thread berstatus `Sending to client`.
 
-| Keadaan klien | waktu dari `KILL` sampai hilang |
-|---|---|
-| membaca, menganggur (kontrol) | 1,4 ms |
-| dihentikan, tidak ada yang dikirim | 0,5 ms |
-| dihentikan, pengiriman tertahan (3 kali) | 0,7 / 0,6 / 0,5 ms |
+`information_schema.PROCESSLIST` **menyembunyikan sesi yang di-`KILL` sebelum
+thread-nya berakhir** (ia hilang begitu sambungannya ditutup). Kontrol di tes:
+sesi dengan transaksi terbuka berisi 262144 baris hilang dari `PROCESSLIST`
+sesudah 1,0 ms, tetapi thread-nya baru berakhir sesudah 1,5 detik (rollback).
+Karena itu "berakhir" diukur dari `performance_schema.threads` (tidak ada lagi
+baris dengan `PROCESSLIST_ID` itu):
+
+| Keadaan klien | hilang dari `PROCESSLIST` | thread berakhir |
+|---|---|---|
+| membaca, menganggur (kontrol) | 1,3 ms | 1,5 ms |
+| dihentikan, tidak ada yang dikirim | 0,8 ms | 1,0 ms |
+| dihentikan, pengiriman tertahan, percobaan 1 | 0,7 ms | 0,9 ms |
+| percobaan 2 | 0,6 ms | 0,9 ms |
+| percobaan 3 | 0,9 ms | 1,2 ms |
 
 `net_write_timeout=60`, jauh lebih lama daripada waktu di tabel, jadi yang
-mengakhiri sesi memang `KILL`.
+mengakhiri thread memang `KILL`.
 
-**Jawaban: jauh di bawah 10 detik.** **Akibat bagi rencana:** Tugas 3
-`dropWait = 10 * time.Second`.
+Batas pengukuran: satu mesin, klien dihentikan dengan `SIGSTOP`; jaringan yang
+membuang paket diam-diam tidak disimulasikan.
+
+**Jawaban: thread berakhir jauh di bawah 10 detik.** **Akibat bagi rencana:**
+Tugas 3 `dropWait = 10 * time.Second`. Tugas 3 direncanakan menghitung
+`Remaining` dari `PROCESSLIST`, jadi `Remaining=0` di sana berarti "sambungan
+sudah putus", bukan "thread sudah berakhir".
 
 ## U-14. Dump semua database di atas akun target
 
@@ -410,7 +437,7 @@ pembersihan. Perlu diingat: sampai flush, akun lama target masih berlaku.
 | U-2 | akun `REQUIRE SSL` tanpa hak bisa semua pembacaan yang diperlukan, tanpa data dan binlog (`mysqldump --all-databases` keluar 0 dengan dump kosong) | Tugas 16 seperti tertulis, plus ubah `markerReadableAny` untuk `dbpanel_cek` |
 | U-3 | `REPLICATION SLAVE` cukup untuk replikasi, `BACKUP_ADMIN` cukup untuk donor CLONE | Tugas 3 dan 4 seperti tertulis |
 | U-4 | relay log dipertahankan | Tugas 6 varian A |
-| U-5 | sesi hidup sesudah `DROP USER`, berakhir dengan `KILL`, sambungan ulang 1045 (1130 bila tak ada akun yang cocok) | Tugas 3: buang, lalu kill |
+| U-5 | sesi hidup sesudah `DROP USER`, berakhir dengan `KILL`, sambungan ulang 1045 (bisa 1130 bila tak ada akun yang cocok) | Tugas 3: buang, lalu kill; 1130 dihitung sama dengan 1045 di Tugas 3, 12, 14, 20 |
 | U-6 | akun ber-IP cocok dengan atau tanpa pencarian nama; `USER()` bisa berisi nama | Tugas 5 dan 9 seperti tertulis |
 | U-7 | hanya bentuk kanonik pendek yang cocok (IPv6 disimulasikan) | Tugas 3 menyimpan `netip.Addr.String()` sesudah `Unmap()` |
 | U-8 | errno 1205 sesudah `lock_wait_timeout`; klien menyerah saja meninggalkan antrean | Tugas 3: 1205 menjadi P565 |
@@ -418,5 +445,5 @@ pembersihan. Perlu diingat: sampai flush, akun lama target masih berlaku.
 | U-10 | akun sementara hilang di target lewat replikasi | Tugas 4 seperti tertulis |
 | U-11 | `CREATE USER IF NOT EXISTS` tidak menghentikan SQL thread | Tugas 12 tanpa field `Local` |
 | U-12 | puncak 2 sesi donor (bawaan), 17 tanpa autotuning | hanya dicatat |
-| U-13 | `KILL` mengakhiri Binlog Dump tertahan dalam kurang dari 1 detik | Tugas 3 `dropWait = 10 * time.Second` |
+| U-13 | thread Binlog Dump tertahan berakhir dalam kurang dari 1 detik sesudah `KILL` (`performance_schema.threads`); `PROCESSLIST` menyembunyikan sesi lebih awal | Tugas 3 `dropWait = 10 * time.Second`; `Remaining=0` berarti sambungan putus |
 | U-14 | `mysql.user` diganti seluruhnya, berlaku sejak flush | Tugas 7 hanya membersihkan salinan sebagian |

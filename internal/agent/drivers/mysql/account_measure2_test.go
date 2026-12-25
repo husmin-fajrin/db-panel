@@ -36,8 +36,9 @@ package mysql_test
 //	U-12 a CLONE of more than 600 MB had at most 2 donor sessions of its
 //	     account with the recipient's defaults, and 17 with
 //	     clone_autotune_concurrency=OFF (clone_max_concurrency 16).
-//	U-13 a Binlog Dump blocked on a client that stopped reading leaves the
-//	     process list within a second of KILL.
+//	U-13 the thread of a Binlog Dump blocked on a client that stopped
+//	     reading ends within a second of KILL (performance_schema.threads;
+//	     the process list drops a killed session before its thread ends).
 //	U-14 a full dump with dumpArgs replaces the grant tables as a whole: the
 //	     target's own accounts are gone and the shared name has the source's
 //	     password, in effect from FLUSH PRIVILEGES (before it the target's
@@ -323,6 +324,39 @@ func am2OneDump(t *testing.T, db *sql.DB, user string) string {
 	return id
 }
 
+// am2Thread reports whether the server still has a thread for connection
+// id. information_schema.PROCESSLIST drops a killed session once its
+// connection is closed, while its thread may still run: "ended" is read
+// here.
+func am2Thread(t *testing.T, db *sql.DB, id string) bool {
+	t.Helper()
+	return amString(t, db, "SELECT COUNT(*) FROM performance_schema.threads WHERE PROCESSLIST_ID = ?", id) != "0"
+}
+
+// am2Kill kills connection id, which must be running, and returns how long
+// it took to leave the process list and how long until its thread ended.
+func am2Kill(t *testing.T, db *sql.DB, id string) (listed, thread time.Duration) {
+	t.Helper()
+	n := am2Uint(t, id)
+	if cmThreadState(t, db, n) == "gone" || !am2Thread(t, db, id) {
+		t.Fatalf("connection %s is not there before KILL", id)
+	}
+	start := time.Now()
+	amExec(t, db, "KILL "+id)
+	am2Until(t, "the killed thread ends", 100*time.Second, func() (bool, string) {
+		state := cmThreadState(t, db, n)
+		if state == "gone" && listed == 0 {
+			listed = time.Since(start)
+		}
+		alive := am2Thread(t, db, id)
+		if !alive {
+			thread = time.Since(start)
+		}
+		return !alive && listed != 0, state + ", thread " + strconv.FormatBool(alive)
+	})
+	return listed, thread
+}
+
 // am2Txns counts the transactions in a GTID set.
 func am2Txns(t *testing.T, set string) int {
 	t.Helper()
@@ -586,13 +620,11 @@ func TestAccountMeasurements2_U5(t *testing.T) {
 		t.Fatalf("it arrived through another session: %v", got)
 	}
 
-	start := time.Now()
-	amExec(t, m, "KILL "+id)
-	am2Until(t, "the killed session is gone", 15*time.Second, func() (bool, string) {
-		got := am2Dumps(t, m, user)
-		return len(got) == 0, fmt.Sprint(got)
-	})
-	t.Logf("KILL %s: gone after %v", id, time.Since(start))
+	listed, thread := am2Kill(t, m, id)
+	t.Logf("KILL %s: left the process list after %v, its thread ended after %v", id, listed, thread)
+	if thread > 15*time.Second {
+		t.Errorf("the killed thread ended after %v, want within 15 s", thread)
+	}
 	// The errno depends on what else the source holds. Here the dropped
 	// account was the only one the replica's address matched.
 	refused := func(what, errno string) {
@@ -603,8 +635,9 @@ func TestAccountMeasurements2_U5(t *testing.T) {
 		})
 		st := amReplStatus(t, r)
 		t.Logf("%s: Replica_IO_Running=%s Last_IO_Errno=%s %s", what, st["Replica_IO_Running"], st["Last_IO_Errno"], st["Last_IO_Error"])
-		if st["Replica_IO_Running"] != "Connecting" || len(am2Dumps(t, m, user)) != 0 {
-			t.Errorf("%s: IO %s, sessions %v; want Connecting and none", what, st["Replica_IO_Running"], am2Dumps(t, m, user))
+		threads := amString(t, m, "SELECT COUNT(*) FROM performance_schema.threads WHERE PROCESSLIST_USER = ?", user)
+		if st["Replica_IO_Running"] != "Connecting" || len(am2Dumps(t, m, user)) != 0 || threads != "0" {
+			t.Errorf("%s: IO %s, sessions %v, threads %s; want Connecting and none", what, st["Replica_IO_Running"], am2Dumps(t, m, user), threads)
 		}
 	}
 	refused("reconnect, no account left for the replica's address", "1130")
@@ -1060,33 +1093,44 @@ func TestAccountMeasurements2_U13(t *testing.T) {
 		addr := amString(t, m, "SELECT HOST FROM information_schema.PROCESSLIST WHERE ID = "+id)
 		return cmd.Process, id, addr
 	}
-	// kill measures how long the session stays after KILL.
-	kill := func(t *testing.T, id string) time.Duration {
-		start := time.Now()
-		amExec(t, m, "KILL "+id)
-		am2Until(t, "the killed Binlog Dump leaves the process list", 100*time.Second, func() (bool, string) {
-			s := cmThreadState(t, m, am2Uint(t, id))
-			return s == "gone", s
-		})
-		return time.Since(start)
-	}
-	check := func(t *testing.T, what string, d time.Duration) {
-		t.Logf("%s: gone %v after KILL", what, d)
-		if d > 10*time.Second {
-			t.Errorf("%s: %v after KILL, want at most 10 s", what, d)
+	// check kills the dump and requires its thread to end within 10 s.
+	check := func(t *testing.T, what, id string) {
+		t.Helper()
+		listed, thread := am2Kill(t, m, id)
+		t.Logf("%s: KILL, left the process list after %v, thread ended after %v", what, listed, thread)
+		if thread > 10*time.Second {
+			t.Errorf("%s: thread ended %v after KILL, want at most 10 s", what, thread)
 		}
 	}
 
+	// The instrument: a killed session with a large open transaction leaves
+	// the process list long before its thread has rolled back and ended.
+	t.Run("ControlThreadOutlivesProcessList", func(t *testing.T) {
+		amExec(t, m, "CREATE TABLE db.big (id INT AUTO_INCREMENT PRIMARY KEY, v CHAR(200) NOT NULL)")
+		c, n := cmPin(t, m)
+		for i, q := range append([]string{"BEGIN", "INSERT INTO db.big (v) VALUES ('x')"},
+			slices.Repeat([]string{"INSERT INTO db.big (v) SELECT v FROM db.big"}, 18)...) {
+			if _, err := c.ExecContext(context.Background(), q); err != nil {
+				t.Fatalf("statement %d: %v", i, err)
+			}
+		}
+		listed, thread := am2Kill(t, m, strconv.FormatUint(n, 10))
+		t.Logf("open transaction of 262144 rows: left the process list after %v, thread ended after %v", listed, thread)
+		if thread < listed+200*time.Millisecond {
+			t.Errorf("thread ended %v after KILL, process list %v: the two views were not told apart", thread, listed)
+		}
+	})
+
 	t.Run("ControlClientReading", func(t *testing.T) {
 		_, id, _ := client(t)
-		check(t, "client reading, idle", kill(t, id))
+		check(t, "client reading, idle", id)
 	})
 	t.Run("StoppedClientNothingToSend", func(t *testing.T) {
 		p, id, _ := client(t)
 		if err := p.Signal(syscall.SIGSTOP); err != nil {
 			t.Fatal(err)
 		}
-		check(t, "client stopped, nothing to send", kill(t, id))
+		check(t, "client stopped, nothing to send", id)
 	})
 	t.Run("StoppedClientSendBlocked", func(t *testing.T) {
 		for run := 1; run <= 3; run++ {
@@ -1108,7 +1152,7 @@ func TestAccountMeasurements2_U13(t *testing.T) {
 			if later == 0 || !strings.Contains(state, `"Sending to client"`) {
 				t.Fatalf("the dump thread is not blocked on the send: queue %d, %s", later, state)
 			}
-			check(t, "client stopped, send blocked", kill(t, id))
+			check(t, "client stopped, send blocked", id)
 			p.Kill()
 		}
 	})
