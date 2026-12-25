@@ -1840,3 +1840,22 @@ func SetEnsureAccountHook(f func(stage string) error) (restore func()) {
 	ensureAccountHook = f
 	return func() { ensureAccountHook = old }
 }
+
+// SessionsAfter opens the account commands' session, runs between, and then
+// counts the sessions of name as the account commands read them.
+func SessionsAfter(ctx context.Context, h Host, name string, between func()) (int, error) {
+	db, conn, err := accountSession(ctx, h)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	defer conn.Close()
+	between()
+	read, done, err := sessionReader(ctx, h, db, conn)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
+	ids, err := read(name)
+	return len(ids), err
+}

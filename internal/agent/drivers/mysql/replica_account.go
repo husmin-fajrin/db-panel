@@ -318,24 +318,32 @@ const (
 // sessionReader reads the ids of the sessions logged in as name. A server
 // with performance_schema off has no thread table to add: the process list
 // is read alone, once the admin account is known to hold PROCESS (without it
-// the list shows that account's own sessions only). What cannot be read is
-// an error, never "no session".
-func sessionReader(ctx context.Context, db *sql.DB, conn *sql.Conn) (func(name string) ([]uint64, error), error) {
+// the list shows that account's own sessions only). A session keeps the
+// global privileges it logged in with, so the list is then read on a new one,
+// opened after that check: conn, or an idle one of db, may predate a GRANT.
+// What cannot be read is an error, never "no session". The caller calls done.
+func sessionReader(ctx context.Context, h Host, db *sql.DB, conn *sql.Conn) (read func(name string) ([]uint64, error), done func(), err error) {
 	var threads bool
 	if err := conn.QueryRowContext(ctx, "SELECT @@performance_schema = 1").Scan(&threads); err != nil {
-		return nil, fmt.Errorf("baca performance_schema: %w", err)
+		return nil, nil, fmt.Errorf("baca performance_schema: %w", err)
 	}
+	list, done := conn, func() {}
 	if !threads {
 		if err := requireProcess(ctx, db); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		pool, fresh, err := accountSession(ctx, h)
+		if err != nil {
+			return nil, nil, err
+		}
+		list, done = fresh, func() { fresh.Close(); pool.Close() }
 	}
 	return func(name string) ([]uint64, error) {
 		query, args := listedSessions, []any{name}
 		if threads {
 			query, args = listedSessions+" UNION "+threadSessions, []any{name, name}
 		}
-		rows, err := conn.QueryContext(ctx, query, args...)
+		rows, err := list.QueryContext(ctx, query, args...)
 		if err != nil {
 			return nil, fmt.Errorf("baca sesi %s: %w", name, err)
 		}
@@ -352,7 +360,7 @@ func sessionReader(ctx context.Context, db *sql.DB, conn *sql.Conn) (func(name s
 			return nil, fmt.Errorf("baca sesi %s: %w", name, err)
 		}
 		return ids, nil
-	}, nil
+	}, done, nil
 }
 
 // requireProcess is nil when the admin account holds PROCESS.
@@ -413,10 +421,11 @@ func (d *Driver) dropReplicaAccount(ctx context.Context, h Host, name string) (p
 		}
 	}
 
-	sessions, err := sessionReader(ctx, db, conn)
+	sessions, done, err := sessionReader(ctx, h, db, conn)
 	if err != nil {
 		return res, err
 	}
+	defer done()
 	killed := map[uint64]bool{}
 	deadline := time.Now().Add(dropWait)
 	for {
@@ -487,10 +496,11 @@ func (d *Driver) replicaAccounts(ctx context.Context, h Host) (proto.ReplicaAcco
 	if len(res.Accounts) == 0 {
 		return res, nil
 	}
-	sessions, err := sessionReader(ctx, db, conn)
+	sessions, done, err := sessionReader(ctx, h, db, conn)
 	if err != nil {
 		return res, err
 	}
+	defer done()
 	for i := range res.Accounts {
 		a := &res.Accounts[i]
 		ids, err := sessions(a.Name)

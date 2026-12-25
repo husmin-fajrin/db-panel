@@ -424,6 +424,23 @@ func TestReplicaAccountSessionsNeedProcess(t *testing.T) {
 	}
 }
 
+// A session keeps the global privileges it logged in with: a GRANT PROCESS
+// that lands after the command's session was opened passes the PROCESS check,
+// so the process list is read on a session opened after that check.
+func TestSessionsReadAfterProcessCheck(t *testing.T) {
+	inst, db := amStart(t, "performance_schema=OFF")
+	raLimited(t, inst, db, "")
+	amExec(t, db, "CREATE USER 'ra_other'@'%' IDENTIFIED BY '"+amPassword+"'")
+	openAs(t, inst, "ra_other", amPassword, "", 1)
+	h := raHost{inst.Host(), "ra_admin:" + amPassword + "@unix(" + inst.Socket + ")/"}
+	n, err := mysql.SessionsAfter(context.Background(), h, "ra_other", func() {
+		amExec(t, db, "GRANT PROCESS ON *.* TO 'ra_admin'@'localhost'")
+	})
+	if n != 1 || err != nil {
+		t.Errorf("sessions of ra_other after the grant = %d, %v; want 1, nil", n, err)
+	}
+}
+
 // MySQL account names differ by case; the sessions of another account whose
 // name differs only so are neither counted nor killed.
 func TestDropReplicaAccountSparesOtherCaseName(t *testing.T) {
