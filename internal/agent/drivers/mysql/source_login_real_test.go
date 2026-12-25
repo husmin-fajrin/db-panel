@@ -9,8 +9,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/json"
 	"encoding/pem"
 	"io"
+	"log/slog"
 	"net"
 	"strconv"
 	"strings"
@@ -18,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	"github.com/husmin-fajrin/db-panel/internal/panel/ca"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -183,6 +187,8 @@ type slProxy struct {
 	noTLS    bool   // the greeting says the server has no TLS
 	echoFrom int    // from this connection on (1-based), answer the login with echo
 	echo     string // the text of that error packet
+	user     string // when set, the proxy answers the login and the query itself: USER() is user,
+	uuid     string // and server_uuid is uuid
 	mu       sync.Mutex
 	n        int
 	seen     chan slSeen
@@ -288,6 +294,10 @@ func (p *slProxy) serve(client net.Conn, n int) {
 		server.Write(append([]byte{byte(len(body)), byte(len(body) >> 8), byte(len(body) >> 16), login[3] + 1}, body...))
 		return
 	}
+	if p.user != "" {
+		slAnswer(server, login[3]+1, p.user, p.uuid)
+		return
+	}
 	up.Write(sslRequest)
 	upTLS := tls.Client(up, &tls.Config{InsecureSkipVerify: true})
 	if _, err := upTLS.Write(login); err != nil {
@@ -298,6 +308,35 @@ func (p *slProxy) serve(client net.Conn, n int) {
 		client.Close()
 	}()
 	io.Copy(upTLS, server)
+}
+
+// slAnswer accepts the login (seq is the answer's sequence number) and
+// answers the one query with the row user, uuid.
+func slAnswer(conn net.Conn, seq byte, user, uuid string) {
+	write := func(seq byte, body []byte) {
+		conn.Write(append([]byte{byte(len(body)), byte(len(body) >> 8), byte(len(body) >> 16), seq}, body...))
+	}
+	str := func(s string) []byte {
+		if len(s) < 251 {
+			return append([]byte{byte(len(s))}, s...)
+		}
+		return append([]byte{0xfc, byte(len(s)), byte(len(s) >> 8)}, s...)
+	}
+	write(seq, []byte{0, 0, 0, 2, 0, 0, 0}) // OK
+	if _, err := slPacket(conn); err != nil {
+		return
+	}
+	eof := []byte{0xfe, 0, 0, 2, 0}
+	write(1, []byte{2})
+	for i, name := range []string{"u", "i"} {
+		col := append(str("def"), 0, 0, 0)
+		col = append(append(col, str(name)...), 0, 0x0c, 0x21, 0, 0, 4, 0, 0, 0xfd, 0, 0, 0, 0, 0)
+		write(byte(2+i), col)
+	}
+	write(4, eof)
+	write(5, append(str(user), str(uuid)...))
+	write(6, eof)
+	io.Copy(io.Discard, conn)
 }
 
 func (p *slProxy) next(t *testing.T) slSeen {
@@ -360,6 +399,73 @@ func slCert(t *testing.T, m *ca.MySQLCA, host string) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{block.Bytes}, PrivateKey: key}
 }
 
+// slResult is decode that goes on after a refusal.
+func slResult(t *testing.T, what string, r proto.Response) (res proto.TestSourceLoginResult) {
+	t.Helper()
+	if !r.OK {
+		t.Errorf("%s: %+v", what, r.Error)
+		return res
+	}
+	if err := json.Unmarshal(r.Result, &res); err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// TestSourceLoginHostileAnswer: what a source says about itself is bounded,
+// checked and never carries a password back, neither in the answer nor in
+// the log.
+func TestSourceLoginHostileAnswer(t *testing.T) {
+	inst, m, _ := slSource(t)
+	cert := slCert(t, m, "127.0.0.1")
+	const uuid = "3e11fa47-71ca-11e1-9e33-c80aa9429562"
+	ask := func(user, serverUUID string) (proto.Response, string) {
+		p := slStartProxy(t, &slProxy{upstream: "127.0.0.1:" + strconv.Itoa(inst.Port), certs: []tls.Certificate{cert},
+			user: user, uuid: serverUUID})
+		var log bytes.Buffer
+		reg := commands.NewRegistry()
+		(&mysql.Driver{Logger: slog.New(slog.NewTextHandler(&log, nil))}).Register(reg)
+		resp := dispatchOn(t, reg, "mysql.testSourceLogin", slParams("127.0.0.1", p.port, m.CAPEM()))
+		p.next(t)
+		return resp, log.String()
+	}
+
+	resp, log := ask("cek@"+slCheckPass, uuid)
+	res := slResult(t, "password as host", resp)
+	wantNoSecrets(t, "seen_host", res.SeenHost)
+	wantNoSecrets(t, "log", log)
+	if res.ServerUUID != uuid || !strings.Contains(log, "mysql source login tested") {
+		t.Errorf("result %+v, log %q", res, log)
+	}
+
+	// A name is passed on as it is, up to 255 bytes.
+	long := strings.Repeat("a", 255)
+	for _, host := range []string{"db-replika.contoh.lan", long} {
+		resp, _ := ask("cek@"+host, uuid)
+		if res := slResult(t, "name as host", resp); res.SeenHost != host {
+			t.Errorf("seen_host = %q, want %q", res.SeenHost, host)
+		}
+	}
+
+	for name, c := range map[string]struct{ user, uuid string }{
+		"overlong host":      {"cek@" + long + "a", uuid},
+		"control in host":    {"cek@10.0.0.2\n" + slCheckPass, uuid},
+		"uuid is a password": {"cek@10.0.0.2", slCheckPass},
+		"uuid overlong":      {"cek@10.0.0.2", uuid + strings.Repeat("0", 300)},
+		"uuid empty":         {"cek@10.0.0.2", ""},
+	} {
+		resp, log := ask(c.user, c.uuid)
+		wantRefused(t, name, resp, "server sumber 127.0.0.1:", "tidak wajar")
+		if resp.Error != nil {
+			wantNoSecrets(t, name, resp.Error.Message)
+			if len(resp.Error.Message) > 400 {
+				t.Errorf("%s: %d bytes of refusal", name, len(resp.Error.Message))
+			}
+		}
+		wantNoSecrets(t, name+": log", log)
+	}
+}
+
 func TestSourceLoginRefusesWrongCertificate(t *testing.T) {
 	inst, m, _ := slSource(t)
 	upstream := "127.0.0.1:" + strconv.Itoa(inst.Port)
@@ -378,29 +484,47 @@ func TestSourceLoginRefusesWrongCertificate(t *testing.T) {
 		t.Fatalf("control: handshake %v, %d bytes of login: the proxy cannot see a login", s.handshake, len(s.plain))
 	}
 
-	for name, cert := range map[string]tls.Certificate{"another CA": otherCA, "another host name": otherHost} {
-		p := start(&slProxy{certs: []tls.Certificate{cert}})
-		params := slParams("127.0.0.1", p.port, m.CAPEM())
+	// The certificate has to name the host asked for, not merely the address
+	// that was dialed. A certificate that does is accepted.
+	nameGood := slCert(t, m, "localhost")
+	p = start(&slProxy{certs: []tls.Certificate{nameGood}})
+	decode[proto.TestSourceLoginResult](t, slLogin(t, slParams("localhost", p.port, m.CAPEM())))
+	if s := p.next(t); s.handshake != nil || !bytes.Contains(s.plain, []byte("cek")) {
+		t.Fatalf("certificate naming the host: handshake %v, %d bytes of login", s.handshake, len(s.plain))
+	}
+
+	for name, c := range map[string]struct {
+		host      string
+		good, bad tls.Certificate
+	}{
+		"another CA":        {"127.0.0.1", good, otherCA},
+		"another host name": {"127.0.0.1", good, otherHost},
+		"name asked, certificate names only its address":               {"localhost", nameGood, good},
+		"address asked, certificate names only a name resolving to it": {"127.0.0.1", good, nameGood},
+	} {
+		p := start(&slProxy{certs: []tls.Certificate{c.bad}})
+		params := slParams(c.host, p.port, m.CAPEM())
 		params.TestUser, params.TestPassword = "uji", slTestPass
 		resp := slLogin(t, params)
-		wantRefused(t, name, resp, "127.0.0.1:"+strconv.Itoa(p.port), "sertifikat TLS ditolak")
+		wantRefused(t, name, resp, net.JoinHostPort(c.host, strconv.Itoa(p.port)), "sertifikat TLS ditolak")
 		if resp.Error != nil {
 			wantNoSecrets(t, name, resp.Error.Message)
 		}
 		wantNoLogin(t, name, p.next(t))
 
 		// The second connection is verified on its own.
-		p = start(&slProxy{certs: []tls.Certificate{good, cert}})
+		p = start(&slProxy{certs: []tls.Certificate{c.good, c.bad}})
 		params.Source.Port = p.port
-		res := decode[proto.TestSourceLoginResult](t, slLogin(t, params))
+		res := slResult(t, name+" (second)", slLogin(t, params))
 		if res.TestOK || res.TestErrno != 0 || !strings.Contains(res.TestError, "sertifikat TLS ditolak") {
 			t.Errorf("%s on the second login: %+v", name, res)
 		}
-		if s := p.next(t); s.handshake == nil { // either order
-			wantNoLogin(t, name+" (second)", p.next(t))
-		} else {
-			wantNoLogin(t, name+" (second)", s)
-			p.next(t)
+		first, second := p.next(t), p.next(t)
+		if first.handshake != nil { // they end in either order
+			first, second = second, first
+		}
+		if first.handshake == nil {
+			wantNoLogin(t, name+" (second)", second)
 		}
 	}
 

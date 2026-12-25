@@ -7991,6 +7991,9 @@ Jawaban agent di replika sebelum mengirim akun ke server sumber, tampil sebagai 
 - "perintah <perintah> ditolak: sertifikat MySQL server sumber wajib diperiksa,
   dan permintaan ini tidak memintanya; tidak ada yang diubah. Perbarui panel ke
   versi yang sama dengan agent ini, lalu ulangi". Perbarui panel, lalu ulangi.
+- "server sumber <alamat> menjawab dengan nama host atau server_uuid yang tidak
+  wajar; tidak ada yang diubah. Periksa server di alamat itu, lalu ulangi".
+  Pastikan alamat itu memang MySQL master Anda.
 
 #### performance_schema
 

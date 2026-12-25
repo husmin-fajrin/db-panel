@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+	"unicode"
 
 	drv "github.com/go-sql-driver/mysql"
 
@@ -20,9 +22,16 @@ import (
 // sourceLoginTimeout bounds each login of mysql.testSourceLogin.
 const sourceLoginTimeout = 10 * time.Second
 
+// textSourceOddAnswer is P582: what the source said about itself is not
+// something a MySQL server says. The words themselves are not shown.
+const textSourceOddAnswer = "server sumber %s menjawab dengan nama host atau server_uuid yang tidak wajar; tidak ada yang diubah. Periksa server di alamat itu, lalu ulangi"
+
+// maxSeenHostLen bounds the host part of USER().
+const maxSeenHostLen = 255
+
 // registerSourceLogin adds mysql.testSourceLogin: a replica's agent logs in
 // to the replication source. Every connection is TLS verified against the
-// CA in the parameters, whatever they say otherwise. It needs no MySQL on
+// CA in the parameters and the source's host, whatever they say otherwise. It needs no MySQL on
 // this server, writes nothing and reads no pins.
 func (d *Driver) registerSourceLogin(reg *commands.Registry) {
 	reg.Register("mysql.testSourceLogin", func(ctx context.Context, params json.RawMessage) (any, error) {
@@ -65,12 +74,15 @@ func (d *Driver) registerSourceLogin(reg *commands.Registry) {
 func testSourceLogin(ctx context.Context, check, test proto.PeerCred, pool *x509.CertPool) (proto.TestSourceLoginResult, error) {
 	var res proto.TestSourceLoginResult
 	secrets := []string{check.Password, test.Password}
-	// login opens one verified connection and runs read on it.
+	// login opens one verified connection and runs read on it. The
+	// certificate has to name c.Host itself (Go's standard rule), as the
+	// replication channel and the dump require: not peerIdentity, which
+	// accepts a certificate of whatever answers at the address.
 	login := func(c proto.PeerCred, wire *peerWire, read func(context.Context, *sql.Conn) error) error {
 		ctx, cancel := context.WithTimeout(ctx, sourceLoginTimeout)
 		defer cancel()
 		conn, db, err := openPeerConnSecured(ctx, c, sourceLoginTimeout, wire, func(cfg *drv.Config) error {
-			verifyPeerTLS(cfg, pool, wire)
+			cfg.TLS = &tls.Config{RootCAs: pool, ServerName: c.Host, MinVersion: tls.VersionTLS12}
 			return nil
 		})
 		if err != nil {
@@ -85,17 +97,24 @@ func testSourceLogin(ctx context.Context, check, test proto.PeerCred, pool *x509
 	}
 
 	wire := &peerWire{}
+	var seen string
 	err := login(check, wire, func(ctx context.Context, conn *sql.Conn) error {
 		var user string
 		if err := conn.QueryRowContext(ctx, "SELECT USER(), @@global.server_uuid").Scan(&user, &res.ServerUUID); err != nil {
 			return err
 		}
-		res.SeenHost = user[strings.LastIndexByte(user, '@')+1:]
+		seen = user[strings.LastIndexByte(user, '@')+1:]
 		return nil
 	})
 	if err != nil {
 		return res, &commands.ParamError{Msg: peerKey(check) + ": " + loginCause(check, err, wire, secrets)}
 	}
+	if len(seen) > maxSeenHostLen || strings.ContainsFunc(seen, unicode.IsControl) || !gtidUUIDRe.MatchString(res.ServerUUID) {
+		return res, &commands.ParamError{Msg: fmt.Sprintf(textSourceOddAnswer, peerKey(check))}
+	}
+	// A source that has just received the passwords could say them back.
+	res.SeenHost = withoutSecrets(seen, secrets)
+	res.ServerUUID = withoutSecrets(res.ServerUUID, secrets)
 	local, ok := netip.AddrFromSlice(wire.localIP())
 	if !ok {
 		return res, errors.New("alamat lokal sambungan ke sumber tidak terbaca")
