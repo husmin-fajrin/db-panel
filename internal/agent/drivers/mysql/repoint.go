@@ -89,6 +89,9 @@ func (d *Driver) registerRepoint(reg *commands.Registry) {
 			}
 			caPEM = ca.pem
 		}
+		if (p.ReplUser == "") != (p.ReplPassword == "") {
+			return nil, &commands.ParamError{Msg: textReplAccountHalf}
+		}
 		if p.ReplUser != "" && !replicaAccountRe.MatchString(p.ReplUser) {
 			return nil, &commands.ParamError{Msg: fmt.Sprintf(textNotReplicaAccount, p.ReplUser)}
 		}

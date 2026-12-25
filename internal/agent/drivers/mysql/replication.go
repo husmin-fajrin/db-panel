@@ -161,6 +161,8 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err := d.refuseForeignChannel(ctx, h, "mysql.setReplicationFilter"); err != nil {
 			return nil, err
 		}
+		d.channelMu.Lock()
+		defer d.channelMu.Unlock()
 		rs, err := SetReplicationFilter(ctx, h, p.Databases)
 		if err != nil {
 			return nil, err
@@ -270,6 +272,8 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err != nil {
 			return nil, err
 		}
+		d.channelMu.Lock()
+		defer d.channelMu.Unlock()
 		rs, err := StopReplica(ctx, h)
 		if err != nil {
 			return nil, err
@@ -304,6 +308,8 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 			return nil, err
 		}
 		unlock()
+		d.channelMu.Lock()
+		defer d.channelMu.Unlock()
 		if err := ResetReplica(ctx, h); err != nil {
 			return nil, err
 		}

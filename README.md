@@ -7990,11 +7990,27 @@ Jawaban agent di replika saat akun sambungan replikasinya diganti, tampil sebaga
   transaksi itu, jadi akunnya tidak diganti. Dari panel, tekan "Start replika"
   supaya transaksi itu diterapkan, lalu ulangi; bila replikasi berhenti karena
   error, jalankan Resync ulang". Transaksi itu mungkin sudah tidak ada lagi di
-  binary log master.
+  binary log master. Tombol Start replika ada di halaman replika ini selama
+  replikasinya berhenti atau dihentikan; bila akun lama sudah ditolak, tombol
+  itu bisa menampilkan error sambungan, tetapi thread SQL tetap jalan dan
+  menerapkan transaksinya, lalu ulangi penggantian akun. Resync ulang menyalin
+  ulang data replika dari master.
 - "akun replikasi sudah diganti, tetapi thread IO replikasi gagal dijalankan
-  kembali (START REPLICA IO_THREAD: <sebab>)".
+  kembali (START REPLICA IO_THREAD: <sebab>). Dari panel, tekan "Start
+  replika"".
 - "thread IO replikasi juga gagal dijalankan kembali (START REPLICA IO_THREAD:
-  <sebab>)". Tertulis di belakang sebab penggantian akunnya gagal.
+  <sebab>). Dari panel, tekan "Start replika"". Tertulis di belakang sebab
+  penggantian akunnya gagal.
+- "relay log yang berisi transaksi yang belum diterapkan terbuang saat akun
+  replikasi diganti (thread SQL berhenti di tengah perintah). Thread IO
+  mengambil transaksi itu lagi sendiri dari master; bila thread SQL masih
+  berhenti, tekan "Start replika". Bila master sudah tidak menyimpannya,
+  replikasi berhenti dengan error: dari panel jalankan Resync ulang". Bisa juga
+  tertulis di belakang sebab penggantian akunnya gagal.
+- "akun replikasi per replika dikirim tidak lengkap (nama atau password kosong);
+  tidak ada yang diubah. Perbarui panel ke versi yang sama dengan agent ini,
+  lalu ulangi". Dari perintah mengarahkan ulang replika; perbarui panel, lalu
+  ulangi.
 
 **Akun sementara untuk salinan.**
 Jawaban agent di master tentang akun `dbpanel_dump_…` atau `dbpanel_klon_…`, tampil sebagai pesan dari agent.

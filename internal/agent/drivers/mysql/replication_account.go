@@ -28,8 +28,16 @@ import (
 // discards it. So nothing here stops the applier, and with the applier
 // stopped and fetched transactions unapplied the command is refused.
 //
-// A receiver that was not running is not started, and an applier that was
-// stopped is not started.
+// After the change the receiver is started when it ran before or the applier
+// runs (a receiver stopped beside a running applier is what a failed restart
+// leaves, and the retry repairs it); with both stopped, a deliberate stop, it
+// stays stopped. After a failure it is started only when it ran before. An
+// applier that was stopped is never started.
+//
+// The other commands that stop, start or reset the channel wait on
+// Driver.channelMu. An applier that stops on an error right before CHANGE
+// cannot be prevented: what CHANGE discarded then is noticed and reported
+// (P587), and the receiver is started to fetch it again.
 
 // The command's texts. P558 and P566 are the plan's; the rest are not in the
 // spec.
@@ -49,10 +57,19 @@ const (
 		"error, jalankan Resync ulang"
 	// textAccountIORestartAlso is P585: after the failure's own text, why
 	// the receiver could not be started again.
-	textAccountIORestartAlso = "thread IO replikasi juga gagal dijalankan kembali (START REPLICA IO_THREAD: %v)"
+	textAccountIORestartAlso = "thread IO replikasi juga gagal dijalankan kembali (START REPLICA IO_THREAD: %v). " +
+		"Dari panel, tekan \"Start replika\""
 	// textAccountIORestart is P586: the change went through.
 	textAccountIORestart = "akun replikasi sudah diganti, tetapi thread IO replikasi gagal dijalankan kembali " +
-		"(START REPLICA IO_THREAD: %w)"
+		"(START REPLICA IO_THREAD: %w). Dari panel, tekan \"Start replika\""
+	// textAccountRelayDiscarded is P587.
+	textAccountRelayDiscarded = "relay log yang berisi transaksi yang belum diterapkan terbuang saat akun replikasi " +
+		"diganti (thread SQL berhenti di tengah perintah). Thread IO mengambil transaksi itu lagi sendiri dari master; " +
+		"bila thread SQL masih berhenti, tekan \"Start replika\". Bila master sudah tidak menyimpannya, replikasi " +
+		"berhenti dengan error: dari panel jalankan Resync ulang"
+	// textReplAccountHalf is P588 (mysql.repoint).
+	textReplAccountHalf = "akun replikasi per replika dikirim tidak lengkap (nama atau password kosong); tidak ada " +
+		"yang diubah. Perbarui panel ke versi yang sama dengan agent ini, lalu ulangi"
 )
 
 func (d *Driver) registerReplicationAccount(reg *commands.Registry) {
@@ -197,16 +214,37 @@ func accountQuoter(ctx context.Context, db *sql.DB) (func(string) string, error)
 	return sessionQuoter(ctx, conn)
 }
 
+// relayKept reports whether every transaction of fetched is still there after
+// CHANGE: executed, or in the relay log of after (nil: no channel any more).
+func relayKept(ctx context.Context, db *sql.DB, fetched string, after *proto.ReplicaStatus) (bool, error) {
+	if fetched == "" {
+		return true, nil
+	}
+	retrieved := ""
+	if after != nil {
+		retrieved = after.RetrievedGTID
+	}
+	var ok bool
+	if err := db.QueryRowContext(ctx, "SELECT GTID_SUBSET(?, CONCAT_WS(',', @@global.gtid_executed, NULLIF(?, '')))",
+		fetched, retrieved).Scan(&ok); err != nil {
+		return false, fmt.Errorf("bandingkan set GTID: %w", err)
+	}
+	return ok, nil
+}
+
 // changeReplicationAccount sends the command's statements, each with its
 // bound on the server (rule S: replicaStartDB.exec, as releaseHold's STOP
-// REPLICA). The caller holds muatBukaMu and promoteMu
-// and has checked p.
+// REPLICA). The caller holds muatBukaMu and promoteMu and has checked p; it
+// holds channelMu itself from the first look at the threads to the last
+// START.
 func (d *Driver) changeReplicationAccount(ctx context.Context, h Host, p proto.SetReplicationAccountParams) (*proto.ReplicaStatus, error) {
 	db, err := openAdmin(ctx, h)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
+	d.channelMu.Lock()
+	defer d.channelMu.Unlock()
 	rs, err := d.refuseOtherChannel(ctx, db)
 	if err != nil {
 		return nil, err
@@ -224,6 +262,10 @@ func (d *Driver) changeReplicationAccount(ctx context.Context, h Host, p proto.S
 	}
 	password := quote(p.Password)
 
+	// Set by change: a CHANGE that was sent discarded fetched transactions,
+	// and the status read after it.
+	discarded := false
+	var after *proto.ReplicaStatus
 	// From here the receiver is started again on every way out, when it ran.
 	change := func() error {
 		if err := replicaStartDB.exec(ctx, db, "STOP REPLICA IO_THREAD"); err != nil {
@@ -244,17 +286,40 @@ func (d *Driver) changeReplicationAccount(ctx context.Context, h Host, p proto.S
 		q := "CHANGE REPLICATION SOURCE TO SOURCE_USER = " + quote(p.User) +
 			", SOURCE_PASSWORD = " + password +
 			", SOURCE_SSL = 1, SOURCE_SSL_CA = " + quote(p.SSLCA) + ", SOURCE_SSL_VERIFY_SERVER_CERT = 1"
-		if err := replicaStartDB.exec(ctx, db, q); err != nil {
+		changed := replicaStartDB.exec(ctx, db, q)
+		if changed != nil {
 			// A server error may quote the statement: the password is taken
 			// out, and the error is not wrapped.
-			msg := strings.ReplaceAll(strings.ReplaceAll(err.Error(), password, "'***'"), p.Password, "***")
-			return errors.New("ganti akun replikasi: " + msg)
+			msg := strings.ReplaceAll(strings.ReplaceAll(changed.Error(), password, "'***'"), p.Password, "***")
+			changed = errors.New("ganti akun replikasi: " + msg)
 		}
-		return nil
+		// Looked at whatever CHANGE answered (it may have landed all the
+		// same), and before START fetches anything again.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
+		defer cancel()
+		after, err = currentStatus(cctx, db)
+		kept := true
+		if err == nil {
+			kept, err = relayKept(cctx, db, now.RetrievedGTID, after)
+		}
+		switch {
+		case err != nil && changed != nil:
+			return fmt.Errorf("%w; %w", changed, err)
+		case err != nil:
+			return fmt.Errorf("akun replikasi sudah diganti, tetapi: %w", err)
+		case !kept:
+			discarded = true
+			if changed != nil {
+				return fmt.Errorf("%w; "+textAccountRelayDiscarded, changed)
+			}
+			return errors.New(textAccountRelayDiscarded)
+		}
+		return changed
 	}
 	err = change()
 
-	if wasReceiving {
+	start := wasReceiving || discarded || (err == nil && after != nil && after.SQLRunning == "Yes")
+	if start {
 		// The caller's context may be gone; a stopped receiver must not be
 		// left behind for that.
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)

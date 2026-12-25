@@ -56,7 +56,9 @@ const (
 // SetReplicationAccountParams are the parameters of
 // mysql.setReplicationAccount, run on a replica: the channel's new account and
 // the CA file (a path on this server) its source's certificate is verified
-// against. The source and the filter stay. The answer is a ReplicaStatus.
+// against. The source and the filter stay. The answer is a ReplicaStatus; OK
+// does not prove the login: a wrong password shows in the receiver's status
+// (Connecting, its errno), not as an error of the command.
 type SetReplicationAccountParams struct {
 	User     string `json:"user"`
 	Password string `json:"password"`

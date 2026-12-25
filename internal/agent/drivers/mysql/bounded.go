@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,16 +46,22 @@ var killConfirmEvery, killConfirmFor = time.Second, 15 * time.Second
 // boundedLog writes the one line S3 asks for; tests replace it.
 var boundedLog = func(msg string, args ...any) { slog.Warn(msg, args...) }
 
-// loggedStmt is q as a log line may hold it: from where a statement carries
-// its password (IDENTIFIED of an account statement, SOURCE_PASSWORD of CHANGE
-// REPLICATION SOURCE) on, it is cut.
+// secretFrom is where a statement starts to carry a password: IDENTIFIED of
+// an account statement, SOURCE_PASSWORD of CHANGE REPLICATION SOURCE.
+var secretFrom = regexp.MustCompile(`(?i)\s(IDENTIFIED\s|SOURCE_PASSWORD\s*=)`)
+
+// loggedStmt is q as a log line may hold it: cut at the first place that
+// carries a password, whatever the password holds.
 func loggedStmt(q string) string {
-	for _, from := range []string{" IDENTIFIED ", " SOURCE_PASSWORD "} {
-		if i := strings.Index(q, from); i >= 0 {
-			return q[:i] + from + "..."
-		}
+	m := secretFrom.FindStringSubmatchIndex(q)
+	if m == nil {
+		return q
 	}
-	return q
+	word := "IDENTIFIED"
+	if !strings.HasPrefix(strings.ToUpper(q[m[2]:]), word) {
+		word = "SOURCE_PASSWORD"
+	}
+	return q[:m[0]] + " " + word + " ..."
 }
 
 // errNoAdminSession: no session was available to end a statement with.

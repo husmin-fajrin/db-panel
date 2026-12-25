@@ -22,7 +22,8 @@ import (
 // (mysql.setReadOnly to off, mysql.configure to master): whichever got it
 // first is finished, claim of evidence included, before the other looks.
 //
-// Lock order (ruling R235, binding): muatBukaMu, promoteMu, the lift lock,
+// Lock order (ruling R235, binding): muatBukaMu, promoteMu, channelMu
+// (Driver.channelMu), replUserMu, the unlock sign or lift lock, the flock,
 // Pins.mu. muatBukaMu is never taken while promoteMu is held: lockLoadOpen
 // is called only at the top of a command handler (and never from
 // ConfigureReplication, repoint or a promote path), and the paths that

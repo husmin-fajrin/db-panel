@@ -229,7 +229,7 @@ func (c *ldConn) ExecContext(ctx context.Context, q string, _ []driver.NamedValu
 	return driver.RowsAffected(0), nil
 }
 
-func (c *ldConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
+func (c *ldConn) QueryContext(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
 	f := c.f
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -249,6 +249,12 @@ func (c *ldConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue
 			return nil, f.readErr
 		}
 		return &frRows{cols: []string{"r", "s"}, rows: [][]driver.Value{{b(f.ro), b(f.sro)}}}, nil
+	case strings.HasPrefix(q, "SELECT GTID_SUBSET(?, CONCAT_WS("):
+		// What was fetched is still there when the fetched set is unchanged.
+		if f.readErr != nil {
+			return nil, f.readErr
+		}
+		return one(b(len(args) == 2 && args[0].Value == args[1].Value)), nil
 	case q == "SELECT @@global.persisted_globals_load":
 		return one(b(f.globalsLoad)), nil
 	case q == "SELECT @@global.datadir":

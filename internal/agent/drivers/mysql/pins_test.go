@@ -399,6 +399,10 @@ func TestReplicaRefusesUnlockAndCreateReplUser(t *testing.T) {
 		if c.cmd == "mysql.releaseRole" {
 			continue // allowed on a replica; it needs MySQL to check replication is gone
 		}
+		if c.cmd == "mysql.dropUser" {
+			// The handler takes only a copy account's exact name.
+			c.params = proto.DropUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2"}
+		}
 		wantPastPins(t, c.cmd, r.dispatch(c.cmd, c.params))
 	}
 }

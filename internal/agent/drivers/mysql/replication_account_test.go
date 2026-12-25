@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +35,14 @@ const (
 		"Resync ulang"
 	wantP585 = "thread IO replikasi juga gagal dijalankan kembali (START REPLICA IO_THREAD: "
 	wantP586 = "akun replikasi sudah diganti, tetapi thread IO replikasi gagal dijalankan kembali (START REPLICA IO_THREAD: "
+	// The end of P585 and P586: the exit.
+	wantIOExit = "). Dari panel, tekan \"Start replika\""
+	wantP587   = "relay log yang berisi transaksi yang belum diterapkan terbuang saat akun replikasi diganti (thread SQL " +
+		"berhenti di tengah perintah). Thread IO mengambil transaksi itu lagi sendiri dari master; bila thread SQL masih " +
+		"berhenti, tekan \"Start replika\". Bila master sudah tidak menyimpannya, replikasi berhenti dengan error: dari " +
+		"panel jalankan Resync ulang"
+	wantP588 = "akun replikasi per replika dikirim tidak lengkap (nama atau password kosong); tidak ada yang diubah. " +
+		"Perbarui panel ke versi yang sama dengan agent ini, lalu ulangi"
 )
 
 const (
@@ -173,8 +182,9 @@ func TestSetReplicationAccountStatements(t *testing.T) {
 	}{
 		{"Running", "Yes", "Yes", "", func(ca string) []string { return []string{stopIO, changeStmt(ca), startIO} }},
 		{"Connecting", "Connecting", "Yes", "", func(ca string) []string { return []string{stopIO, changeStmt(ca), startIO} }},
-		// A thread that was stopped is not started.
-		{"IOStopped", "No", "Yes", "", func(ca string) []string { return []string{stopIO, changeStmt(ca)} }},
+		// A receiver stopped beside a running applier is what a failed
+		// restart leaves: it is started. Both stopped is a deliberate stop.
+		{"IOStopped", "No", "Yes", "", func(ca string) []string { return []string{stopIO, changeStmt(ca), startIO} }},
 		{"BothStoppedNothingFetched", "No", "No", "", func(ca string) []string { return []string{stopIO, changeStmt(ca)} }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -274,7 +284,7 @@ func TestSetReplicationAccountRestartsIOAfterFailure(t *testing.T) {
 	})
 	t.Run("RestartFails", func(t *testing.T) {
 		_, text := run(t, "Yes", true)
-		if !strings.Contains(text, wantP585) || !strings.Contains(text, "start gagal") {
+		if !strings.Contains(text, wantP585) || !strings.Contains(text, "start gagal") || !strings.HasSuffix(text, wantIOExit) {
 			t.Errorf("error = %q", text)
 		}
 	})
@@ -282,7 +292,7 @@ func TestSetReplicationAccountRestartsIOAfterFailure(t *testing.T) {
 		r, f, ca := accountRig(t, "replica")
 		f.failStmt[startIO] = &gomysql.MySQLError{Number: 1200, Message: "start gagal"}
 		text := respText(r.dispatch("mysql.setReplicationAccount", accountParams(ca)))
-		if !strings.Contains(text, wantP586) || !strings.Contains(text, "start gagal") {
+		if !strings.Contains(text, wantP586) || !strings.Contains(text, "start gagal") || !strings.HasSuffix(text, wantIOExit) {
 			t.Errorf("error = %q", text)
 		}
 	})
@@ -312,5 +322,211 @@ func TestSetReplicationAccountCutFromLog(t *testing.T) {
 	got := mysql.LoggedStmt(changeStmt("/x/mysql-ca.crt"))
 	if strings.Contains(got, accountPassword) || !strings.HasPrefix(got, "CHANGE REPLICATION SOURCE TO SOURCE_USER = '"+accountUser+"'") {
 		t.Errorf("logged = %q", got)
+	}
+}
+
+// TestSetReplicationAccountRetryStartsReceiver: the restart failed, so the
+// receiver is stopped and the applier runs; the same command again starts it.
+func TestSetReplicationAccountRetryStartsReceiver(t *testing.T) {
+	r, f, ca := accountRig(t, "replica")
+	f.failStmt[startIO] = &gomysql.MySQLError{Number: 1200, Message: "start gagal"}
+	if resp := r.dispatch("mysql.setReplicationAccount", accountParams(ca)); resp.OK {
+		t.Fatalf("answer = %+v, want the failure", resp)
+	}
+	f.mu.Lock()
+	delete(f.failStmt, startIO)
+	f.ioRunning, f.log = "No", nil
+	f.mu.Unlock()
+	decode[proto.ReplicaStatus](t, r.dispatch("mysql.setReplicationAccount", accountParams(ca)))
+	if got, want := replicaStatements(f.logged()), []string{stopIO, changeStmt(ca), startIO}; !slices.Equal(got, want) {
+		t.Errorf("retry sent %q, want %q", got, want)
+	}
+}
+
+// TestSetReplicationAccountChannelLock: the commands that stop, start or
+// reset the channel never run between this command's statements.
+func TestSetReplicationAccountChannelLock(t *testing.T) {
+	for _, c := range []struct {
+		cmd    string
+		params any
+	}{
+		{"mysql.stopReplica", nil},
+		{"mysql.setReplicationFilter", proto.ReplicationFilterParams{Databases: []string{"toko"}}},
+		{"mysql.resetReplica", nil},
+	} {
+		t.Run("IssuedInTheGap_"+c.cmd, func(t *testing.T) {
+			r, f, ca := accountRig(t, "replica")
+			done := make(chan proto.Response, 1)
+			var once sync.Once
+			f.onExec = func(q string) {
+				if q != changeStmt(ca) {
+					return
+				}
+				once.Do(func() {
+					go func() { done <- r.dispatch(c.cmd, c.params) }()
+					// Long enough for a command that does not wait.
+					time.Sleep(300 * time.Millisecond)
+				})
+			}
+			decode[proto.ReplicaStatus](t, r.dispatch("mysql.setReplicationAccount", accountParams(ca)))
+			select {
+			case <-done:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the other command did not end")
+			}
+			log := f.logged()
+			started := slices.Index(log, startIO)
+			for _, own := range []string{"STOP REPLICA", "RESET REPLICA ALL", "START REPLICA"} {
+				if i := slices.Index(log, own); i >= 0 && i < started {
+					t.Errorf("%s sent inside the account change: %q", own, replicaStatements(log))
+				}
+			}
+		})
+	}
+	// The other way round: a command already at its channel statements is
+	// waited for. mysql.resetReplica holds muatBukaMu no more by then.
+	for _, c := range []struct {
+		cmd, stmt string
+		params    any
+	}{
+		{"mysql.stopReplica", "STOP REPLICA", nil},
+		{"mysql.setReplicationFilter", "STOP REPLICA", proto.ReplicationFilterParams{Databases: []string{"toko"}}},
+		{"mysql.resetReplica", "RESET REPLICA ALL", nil},
+	} {
+		t.Run("AlreadyRunning_"+c.cmd, func(t *testing.T) {
+			r, f, ca := accountRig(t, "replica")
+			reached, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			f.onExec = func(q string) {
+				if q != c.stmt {
+					return
+				}
+				once.Do(func() {
+					close(reached)
+					<-release
+					if q == "RESET REPLICA ALL" {
+						f.mu.Lock()
+						f.channel = false
+						f.mu.Unlock()
+					}
+				})
+			}
+			other, account := make(chan proto.Response, 1), make(chan proto.Response, 1)
+			go func() { other <- r.dispatch(c.cmd, c.params) }()
+			select {
+			case <-reached:
+			case <-time.After(20 * time.Second):
+				t.Fatalf("%s never sent %s: %q", c.cmd, c.stmt, f.logged())
+			}
+			go func() { account <- r.dispatch("mysql.setReplicationAccount", accountParams(ca)) }()
+			time.Sleep(300 * time.Millisecond)
+			if i := firstOf(f.logged(), stopIO); i >= 0 {
+				t.Errorf("the account change began while %s was running: %q", c.cmd, replicaStatements(f.logged()))
+			}
+			close(release)
+			<-other
+			resp := <-account
+			if c.cmd == "mysql.resetReplica" {
+				// It runs on a server without a channel, and changes nothing.
+				wantRefused(t, "after the reset", resp, wantP558)
+			}
+		})
+	}
+}
+
+// TestSetReplicationAccountDetectsDiscard: an applier that stops in the gap
+// cannot be prevented; what CHANGE discarded is noticed, the receiver is
+// started to fetch it again and the answer is not OK.
+func TestSetReplicationAccountDetectsDiscard(t *testing.T) {
+	const set = "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5"
+	run := func(t *testing.T, io string, failChange bool) (string, []string) {
+		t.Helper()
+		r, f, ca := accountRig(t, "replica")
+		f.ioRunning, f.retrieved = io, set
+		if failChange {
+			f.failStmt[changeStmt(ca)] = &gomysql.MySQLError{Number: 1064, Message: "ditolak"}
+		}
+		f.onExec = func(q string) {
+			if q == changeStmt(ca) {
+				f.mu.Lock()
+				f.sqlRunning, f.retrieved = "No", ""
+				f.mu.Unlock()
+			}
+		}
+		resp := r.dispatch("mysql.setReplicationAccount", accountParams(ca))
+		if resp.OK {
+			t.Fatalf("answer = %+v, want the discard reported", resp)
+		}
+		got := replicaStatements(f.logged())
+		if want := []string{stopIO, changeStmt(ca), startIO}; !slices.Equal(got, want) {
+			t.Errorf("sent %q, want %q", got, want)
+		}
+		return respText(resp), got
+	}
+	for _, io := range []string{"Yes", "No"} {
+		t.Run("IO_"+io, func(t *testing.T) {
+			if text, _ := run(t, io, false); text != wantP587 {
+				t.Errorf("error = %q", text)
+			}
+		})
+	}
+	t.Run("ChangeAnsweredAnError", func(t *testing.T) {
+		if text, _ := run(t, "Yes", true); !strings.Contains(text, "Error 1064") || !strings.Contains(text, wantP587) {
+			t.Errorf("error = %q", text)
+		}
+	})
+	// Unreadable is never "nothing was lost".
+	t.Run("CheckUnreadable", func(t *testing.T) {
+		r, f, ca := accountRig(t, "replica")
+		f.retrieved = set
+		f.onExec = func(q string) {
+			if q == changeStmt(ca) {
+				f.mu.Lock()
+				f.readErr = &gomysql.MySQLError{Number: 1105, Message: "tidak terbaca"}
+				f.mu.Unlock()
+			}
+		}
+		text := respText(r.dispatch("mysql.setReplicationAccount", accountParams(ca)))
+		if !strings.Contains(text, "tidak terbaca") {
+			t.Errorf("error = %q", text)
+		}
+		if got, want := replicaStatements(f.logged()), []string{stopIO, changeStmt(ca), startIO}; !slices.Equal(got, want) {
+			t.Errorf("sent %q, want %q", got, want)
+		}
+	})
+}
+
+// TestLoggedStmtCutsAtTheFirstSecret: the cut is at the first place in the
+// statement that carries a password, whatever the password holds.
+func TestLoggedStmtCutsAtTheFirstSecret(t *testing.T) {
+	const secret = "rAhAsIa"
+	for _, q := range []string{
+		"CHANGE REPLICATION SOURCE TO SOURCE_USER = 'u', SOURCE_PASSWORD = '" + secret + " IDENTIFIED x', SOURCE_SSL = 1",
+		"CHANGE REPLICATION SOURCE TO SOURCE_USER = 'u', SOURCE_PASSWORD='" + secret + "'",
+		"CHANGE REPLICATION SOURCE TO SOURCE_USER = 'u', source_password   =\n'" + secret + "'",
+		"CREATE USER 'u'@'h' IDENTIFIED BY '" + secret + " SOURCE_PASSWORD = x'",
+		"create user 'u'@'h' identified by '" + secret + "'",
+		"CREATE USER 'u'@'h'\nIDENTIFIED\nBY '" + secret + "'",
+	} {
+		got := mysql.LoggedStmt(q)
+		if strings.Contains(got, secret) || !strings.HasSuffix(got, "...") || len(got) < 15 {
+			t.Errorf("LoggedStmt(%q) = %q", q, got)
+		}
+	}
+}
+
+// TestRepointRefusesHalfAnAccount: a replica account's name and password
+// come together or not at all.
+func TestRepointRefusesHalfAnAccount(t *testing.T) {
+	for name, half := range map[string][2]string{"PasswordOnly": {"", "rahasia"}, "UserOnly": {accountUser, ""}} {
+		t.Run(name, func(t *testing.T) {
+			r, f, _ := accountRig(t, "replica")
+			p := proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"},
+				ReplUser: half[0], ReplPassword: half[1]}
+			wantRefused(t, name, r.dispatch("mysql.repoint", p), wantP588)
+			if len(f.logged()) != 0 {
+				t.Errorf("statements sent: %q", f.logged())
+			}
+		})
 	}
 }

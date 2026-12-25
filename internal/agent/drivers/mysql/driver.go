@@ -124,10 +124,18 @@ type Driver struct {
 	promoteMu sync.Mutex
 	// muatBukaMu orders the load rule (load_rule.go) against the openers
 	// of a non-master server; lockLoadOpen takes it. Lock order (R235):
-	// muatBukaMu, promoteMu, the lift lock, Pins.mu; it is never taken
+	// muatBukaMu, promoteMu, channelMu, replUserMu, the unlock sign or
+	// lift lock, the flock, Pins.mu; it is never taken
 	// while promoteMu is held, and never in ConfigureReplication, which
 	// repoint calls under promoteMu.
 	muatBukaMu sync.Mutex
+	// channelMu keeps the replication channel to one command at a time:
+	// mysql.setReplicationAccount from its first look at the threads to its
+	// last START, and mysql.stopReplica, mysql.setReplicationFilter and
+	// mysql.resetReplica around their channel statements. It comes after
+	// promoteMu and before replUserMu in the order above. Only handlers
+	// take it, never the functions they call.
+	channelMu sync.Mutex
 	// replicaStartMu is held by ensureReplicaStartOff and by
 	// releaseReplicaStartOff for the whole of each: the file and the
 	// statements. The guard takes it under promoteMu; the Pins locks are
