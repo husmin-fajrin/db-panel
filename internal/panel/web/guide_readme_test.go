@@ -831,6 +831,7 @@ var quotedTexts = map[string][]string{
 	"../orchestrator/account_texts.go": {"textReplicaCertFailed", "textLinkUnproven", "textReplicaNoMasterCert",
 		"textAddNoMasterCert", "textAccountAfterChange", "textCopyAccountMade", "textLinkStillRuns", "textNoCertCause",
 		"textAccountReady", "textOldJobCreate", "textOldJobResync", "textOldJobRebuild", "textOldJobAdd", "textOldJobRemove",
+		"textMasterReadOnly", "textMasterReadOnlyShort",
 		"textRepointAccount", "textRepointFailedState", "textPeerNoCert", "textAddressKept", "textRepointOldAgent",
 		"textAddressNotRestored", "textAccountRefused"},
 	"../orchestrator/prepare_master.go": {"textMasterCertFailed", "textCertNotBack", "textReadyMasterCertFailed",

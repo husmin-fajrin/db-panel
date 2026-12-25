@@ -143,6 +143,20 @@ const (
 	// textOldJobRemove is P640, the same for Lepas database.
 	textOldJobRemove = "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Buka halaman database replika " +
 		"ini dan ulangi Lepas database untuk database yang masih tercantum."
+	// textMasterReadOnly is P645: the master's name, twice. MySQL refused
+	// to make an account there because it is read-only.
+	textMasterReadOnly = "Akun untuk replika belum bisa dibuat di master %s: MySQL di sana sedang hanya-baca (dikunci, " +
+		"misalnya oleh promote terencana), jadi menolak perubahan akun. Belum ada data yang diubah. Buat dulu master itu bisa " +
+		"ditulis lagi: selesaikan atau batalkan promote yang belum selesai di halaman pekerjaannya; bila tidak ada, tekan " +
+		"tombol Buka kunci master di halaman master %s. Bila tombol itu menolak atau tidak ada, administrator server membukanya " +
+		"di server master dengan sudo dbpanel agent unlock-master, hanya sesudah memastikan tidak ada server lain yang sudah " +
+		"atau akan menjadi master. Sesudah itu tekan Ulangi; bila Ulangi ditolak, mulai lagi pekerjaannya."
+	// textMasterReadOnlyShort is P646, the bare cause of P645: the
+	// master's name.
+	textMasterReadOnlyShort = "MySQL di master %s sedang hanya-baca sehingga akun tidak bisa dibuat di sana; buat dulu " +
+		"master itu bisa ditulis lewat halaman master itu atau halaman pekerjaan promote-nya; bila panel menolak, " +
+		"administrator server membukanya di server master dengan sudo dbpanel agent unlock-master, hanya bila tidak ada " +
+		"server lain yang sudah atau akan menjadi master"
 	// textRepointAccount is P552: the replica's name, the master's and the
 	// short cause.
 	textRepointAccount = "Replika %s belum mengikuti master baru %s: akun replikasinya belum bisa dipakai (%s). Master " +

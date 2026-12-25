@@ -18,6 +18,7 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	healthmon "github.com/husmin-fajrin/db-panel/internal/panel/monitor"
+	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/redact"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/panel/web"
@@ -1242,14 +1243,15 @@ func TestE2EMarkerReusedMasterNoRestart(t *testing.T) {
 }
 
 // TestE2EMarkerLoadedReplicaHasNoCopiedLock (spec 5.3 item 5, C7b): M is
-// locked for A (its marker names A) and B is resynced from M by a full
-// copy, which copies M's replication account and with it the grants of
-// dbpanel_repl, the lock marker among them. When the job succeeds, B's own
-// marker is dbp-nobody or none: never the lock for A, which only M's agent
-// may write. M is locked by its agent (mysql.lockForPromote, as the
-// promote's first step, without a promote job: the panel allows a resync of
-// a replica while a lock it knows nothing of stands) and stays locked and
-// marked for A.
+// locked for A (its marker names A) and B is resynced from M. M is locked by
+// its agent (mysql.lockForPromote, as the promote's first step, without a
+// promote job), so the panel does not know the lock and the resync starts.
+// No copy can come from M while it refuses writes, since the copy's accounts
+// are made there: the job stops at the account step, B untouched and M still
+// locked and marked for A. Once root has opened M, Ulangi copies B,
+// and B's own marker is dbp-nobody or none: never the lock for A, which only
+// M's agent may write. That a load from a master holding an armed marker
+// leaves no copied lock is proven on the agent (load_marker_test.go).
 func TestE2EMarkerLoadedReplicaHasNoCopiedLock(t *testing.T) {
 	skipWithoutE2E(t)
 	e := startE2EPromoteTopology(t)
@@ -1260,26 +1262,52 @@ func TestE2EMarkerLoadedReplicaHasNoCopiedLock(t *testing.T) {
 	if got := markerOf(t, rb.db); got != "" {
 		t.Fatalf("B has the marker %q before the resync; a replica never writes one", got)
 	}
+	boot := bootOf(t, rb.db)
 
 	id := e.startResync(t, rb)
 	job, log := e.followJob(t, id)
+	if job.Status != store.JobFailed || !strings.HasPrefix(job.Error, "Akun untuk replika belum bisa dibuat di master "+m.name+
+		": MySQL di sana sedang hanya-baca") || !strings.Contains(job.Error, "Belum ada data yang diubah.") {
+		t.Fatalf("Resync ulang of B from the locked M ended %s: %s\n%s", job.Status, job.Error, log)
+	}
+	if got := markerOf(t, rb.db); got != "" {
+		t.Fatalf("B has the marker %q after the refused resync", got)
+	}
+	if ro, sro := flagsOf(t, rb.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("B reads %s, %s after the refused resync; want ON, ON", ro, sro)
+	}
+	if got := bootOf(t, rb.db); got < boot-2 || got > boot+2 {
+		t.Fatalf("B's MySQL was restarted by the refused resync")
+	}
+	if got := markerOf(t, m.db); got != lock {
+		t.Fatalf("the marker on M changed from %q to %q", lock, got)
+	}
+	if ro, sro := flagsOf(t, m.db); ro != "ON" || sro != "ON" {
+		t.Fatalf("M reads %s, %s after the refused resync; want ON, ON", ro, sro)
+	}
+
+	// The exit the text names. There is no promote job here, and M's agent
+	// refuses the page's button while a promote lock stands, so it is
+	// root's command; then Ulangi.
+	if err := e.p.Orchestrator.UnlockMaster(context.Background(), m.srv()); err == nil {
+		t.Fatal("Buka kunci master opened a promote lock")
+	}
+	runCLI(t, m, 0, "unlock-master", "--ya")
+	if err := e.p.Orchestrator.Retry(id, orchestrator.JobAck{Confirmed: true}); err != nil {
+		t.Fatalf("Ulangi: %v", err)
+	}
+	job, log = e.followJob(t, id)
 	if job.Status != store.JobSucceeded {
-		t.Fatalf("Resync ulang of B ended %s: %s\n%s", job.Status, job.Error, log)
+		t.Fatalf("Ulangi of the resync ended %s: %s\n%s", job.Status, job.Error, log)
 	}
 	got := markerOf(t, rb.db)
 	if got != "" && got != "dbp-nobody" {
-		t.Fatalf("B's marker after the resync from the locked M is %q, want dbp-nobody or none", got)
+		t.Fatalf("B's marker after the resync from M is %q, want dbp-nobody or none", got)
 	}
 	if strings.Contains(got, uuidOf(t, ra.db)) {
 		t.Fatalf("B's marker %q names A", got)
 	}
 	t.Logf("B's marker after the resync: %q", got)
-	if got := markerOf(t, m.db); got != lock {
-		t.Fatalf("the marker on M changed from %q to %q", lock, got)
-	}
-	if ro, sro := flagsOf(t, m.db); ro != "ON" || sro != "ON" {
-		t.Fatalf("M reads %s, %s after the resync; want ON, ON", ro, sro)
-	}
 	// B is a replica of M again, read-only and without a record.
 	waitStatus(t, e.p, rb.srv(), healthmon.StatusSynced)
 	if ro, sro := flagsOf(t, rb.db); ro != "ON" || sro != "ON" {

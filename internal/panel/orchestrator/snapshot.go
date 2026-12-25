@@ -117,6 +117,8 @@ func (jr *jobRun) copySnapshotRun(ctx context.Context, cmd string, p proto.Snaps
 	// One a cut-off attempt left behind.
 	if err := jr.dropDumpAccount(ctx); errors.Is(err, proto.ErrOffline) {
 		return fmt.Errorf("master %s tidak terhubung; hubungkan lagi agent-nya lalu Ulangi", jr.serverName(jr.master()))
+	} else if err != nil && refusesWrites(err) {
+		return jr.changedAccountError(ctx, jr.r.masterReadOnly(jr.master()))
 	} else if err != nil {
 		return fmt.Errorf("akun %s sementara dari percobaan sebelumnya belum bisa dihapus dari master", kind)
 	}
@@ -137,6 +139,10 @@ func (jr *jobRun) copySnapshotRun(ctx context.Context, cmd string, p proto.Snaps
 	var created proto.DumpUserResult
 	if err := jr.call(ctx, jr.master(), "mysql.createDumpUser",
 		proto.DumpUserParams{User: user, Password: password, FromHost: host, RequireSSL: true, Purpose: purpose}, &created); err != nil {
+		if refusesWrites(err) {
+			// The master was locked after the account step.
+			return jr.changedAccountError(ctx, jr.r.masterReadOnly(jr.master()))
+		}
 		return fmt.Errorf("buat akun %s sementara di master: %w", kind, err)
 	}
 	jr.logf("info", textCopyAccountMade, kind, user, host)

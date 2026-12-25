@@ -311,6 +311,17 @@ func (jr *jobRun) addCatchUp(ctx context.Context, approved bool) (outcome, error
 	if err != nil {
 		return outcome{}, err
 	}
+	// The copy's account is made on the master only after replication has
+	// stopped, so a master that refuses writes ends the job here. A status
+	// that cannot be read is left to the steps below.
+	var master proto.MySQLStatus
+	if err := jr.call(ctx, jr.master(), "mysql.status", nil, &master); err == nil && master.SuperReadOnly {
+		ro := jr.r.masterReadOnly(jr.master())
+		if jr.st.AddDropped {
+			return outcome{}, jr.changedAccountError(ctx, ro)
+		}
+		return outcome{}, accountStepError(ro)
+	}
 	if _, err := jr.dumpSource(ctx, topo); err != nil {
 		if jr.st.AddDropped {
 			return outcome{}, jr.changedAccountError(ctx, err)

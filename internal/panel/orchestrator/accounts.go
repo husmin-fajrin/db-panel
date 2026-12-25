@@ -389,6 +389,9 @@ func (r *Runner) sendEnsure(ctx context.Context, call agentCall, topo store.Topo
 		if strings.Contains(err.Error(), proto.PhraseAccountBlocked) {
 			return false, false, &accountError{Msg: fmt.Sprintf(textAccountHeld, r.nameOf(topo.MasterServerID)), Short: textAccountHeldShort}
 		}
+		if refusesWrites(err) {
+			return false, false, r.masterReadOnly(topo.MasterServerID)
+		}
 		check, _ := r.replPassword(topo)
 		cause := r.accountCause(err, password, check)
 		if strings.Contains(err.Error(), proto.PhraseAccountDiffers) {
@@ -400,6 +403,20 @@ func (r *Runner) sendEnsure(ctx context.Context, call agentCall, topo store.Topo
 		return false, true, r.accountCause(err)
 	}
 	return res.Created, false, nil
+}
+
+// refusesWrites reports whether err is MySQL's refusal of a statement on a
+// read-only server (error 1290 naming --read-only or --super-read-only), as
+// an agent says it back. The same number covers other server options.
+func refusesWrites(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "Error 1290") && strings.Contains(msg, "read-only option")
+}
+
+// masterReadOnly is P645 for the master serverID.
+func (r *Runner) masterReadOnly(serverID int64) *accountError {
+	name := r.nameOf(serverID)
+	return &accountError{Msg: fmt.Sprintf(textMasterReadOnly, name, name), Short: fmt.Sprintf(textMasterReadOnlyShort, name)}
 }
 
 // ensureAndAudit is sendEnsure for an account that is kept, with the audit
