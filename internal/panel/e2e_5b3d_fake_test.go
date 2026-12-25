@@ -28,8 +28,8 @@ func (e *e2ePromoteTopology) startFakeCandidate(t *testing.T, real *e2eNode) *e2
 	if err := real.db.QueryRow("SELECT @@server_uuid").Scan(&u); err != nil {
 		t.Fatal(err)
 	}
-	inst := testmysql.Start(t, testmysql.Options{ServerUUID: u})
-	f := &e2eNode{name: "fake-f", inst: inst, db: openInstance(t, inst)}
+	inst := testmysql.Start(t, testmysql.Options{ServerUUID: u, BindHostIP: true})
+	f := &e2eNode{name: "fake-f", host: testmysql.HostIP(t), inst: inst, db: openInstance(t, inst)}
 	if got := uuidOf(t, f.db); got != uuidOf(t, real.db) {
 		t.Fatalf("fake candidate server_uuid %s, want that of %s: %s", got, real.name, uuidOf(t, real.db))
 	}

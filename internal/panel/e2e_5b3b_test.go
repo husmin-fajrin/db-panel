@@ -196,7 +196,7 @@ func TestE2EUnlockOfferedOnOneZeroCandidate(t *testing.T) {
 // the commands end, the same action works.
 func TestE2EAgentBusy(t *testing.T) {
 	skipWithoutE2E(t)
-	inst := testmysql.Start(t, testmysql.Options{})
+	inst := testmysql.Start(t, testmysql.Options{BindHostIP: true})
 	openInstance(t, inst) // the agents' account
 	var logs syncBuffer
 	o := testOptions(t)

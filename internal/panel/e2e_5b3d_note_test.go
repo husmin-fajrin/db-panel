@@ -1,7 +1,6 @@
 package panel
 
 import (
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -107,7 +106,7 @@ func TestE2ELeftoverNoteRefusesLockForOtherCandidate(t *testing.T) {
 		t.Fatalf("the bare promote of A under a left-over -u marker did not open A (%s: %s); the state this test is about no longer arises", state, errText)
 	}
 	refusal := e.callAgent(t, m, "mysql.lockForPromote", proto.LockForPromoteParams{Candidate: e.peerOf(t, rb), TimeoutSec: 1800})
-	key := net.JoinHostPort("127.0.0.1", strconv.Itoa(rb.inst.Port))
+	key := rb.addr()
 	if want := text5b3dP465(mysql.LeftoverNoteLockPromote(key), aUUID); !strings.Contains(refusal, want) {
 		t.Fatalf("mysql.lockForPromote of M for B answered %q\nwant P465:\n%s", refusal, want)
 	}

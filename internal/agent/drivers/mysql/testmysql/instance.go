@@ -59,6 +59,10 @@ type Options struct {
 	// before the first normal start, so the instance has this server_uuid
 	// (a lookalike of another server, for tests of a fake peer).
 	ServerUUID string
+	// BindHostIP makes the server also listen on HostIP (bind-address
+	// 127.0.0.1,<HostIP>), so that a client can reach it on an address
+	// that is not loopback.
+	BindHostIP bool
 }
 
 // Instance is a running mysqld with its own directory, port and socket.
@@ -73,14 +77,15 @@ type Instance struct {
 	ServerID   uint32
 
 	mysqld   string
-	uid, gid int // owner of Dir; -1 when not running as root
+	bind     string // bind-address in my.cnf
+	uid, gid int    // owner of Dir; -1 when not running as root
 	svc      *supervisor
 }
 
 var seq atomic.Int64
 
 // Start initialises and starts a mysqld instance with binary logging and GTID
-// on, bound to 127.0.0.1, and stops and removes it when the test ends. It
+// on, bound to 127.0.0.1 (see Options.BindHostIP), and stops and removes it when the test ends. It
 // skips the test when mysqld is not installed.
 func Start(t testing.TB, o Options) *Instance {
 	t.Helper()
@@ -90,7 +95,10 @@ func Start(t testing.TB, o Options) *Instance {
 	}
 
 	n := seq.Add(1)
-	i := &Instance{mysqld: mysqld, uid: -1, gid: -1, ServerID: o.ServerID}
+	i := &Instance{mysqld: mysqld, bind: "127.0.0.1", uid: -1, gid: -1, ServerID: o.ServerID}
+	if o.BindHostIP {
+		i.bind += "," + HostIP(t)
+	}
 	if i.ServerID == 0 {
 		i.ServerID = uint32(1000 + n)
 	}
@@ -176,6 +184,49 @@ func Start(t testing.TB, o Options) *Instance {
 	return i
 }
 
+// HostIP is the first non-loopback IPv4 address of an interface that is up.
+// A test that needs one fails without it; it is never skipped.
+func HostIP(t testing.TB) string {
+	t.Helper()
+	ifs, err := net.Interfaces()
+	if err != nil {
+		t.Fatalf("testmysql: list interfaces: %v", err)
+	}
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			n, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			if ip := n.IP.To4(); ip != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+				return ip.String()
+			}
+		}
+	}
+	t.Fatal("this test needs a non-loopback IPv4 address")
+	return ""
+}
+
+// DialFrom is a dial function for mysql.RegisterDialContext that connects
+// over TCP from the source address localIP.
+func DialFrom(localIP string) func(ctx context.Context, addr string) (net.Conn, error) {
+	return func(ctx context.Context, addr string) (net.Conn, error) {
+		ip := net.ParseIP(localIP)
+		if ip == nil {
+			return nil, fmt.Errorf("testmysql: source address %q is not an IP address", localIP)
+		}
+		d := net.Dialer{LocalAddr: &net.TCPAddr{IP: ip}}
+		return d.DialContext(ctx, "tcp", addr)
+	}
+}
+
 // writeAutoCnf replaces the server_uuid --initialize generated in the
 // datadir's auto.cnf with uuid (the form mysqld writes: 36 characters).
 func (i *Instance) writeAutoCnf(uuid string) error {
@@ -200,7 +251,7 @@ func (i *Instance) writeConfig(port int, runAs, files string, extra []string) er
 		"[mysqld]",
 		"datadir=" + i.DataDir,
 		"port=" + strconv.Itoa(port),
-		"bind-address=127.0.0.1",
+		"bind-address=" + i.bind,
 		"socket=" + i.Socket,
 		"mysqlx=OFF",
 		"server-id=" + strconv.FormatUint(uint64(i.ServerID), 10),

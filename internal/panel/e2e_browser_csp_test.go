@@ -379,7 +379,8 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 	waitStatus(t, p, rb.srv(), healthmon.StatusSynced)
 
 	// A fourth server, connected and nothing yet (Siapkan sebagai master).
-	cad := &e2eNode{name: "cadangan", inst: testmysql.Start(t, testmysql.Options{})}
+	cad := &e2eNode{name: "cadangan", host: testmysql.HostIP(t),
+		inst: testmysql.Start(t, testmysql.Options{BindHostIP: true})}
 	cad.db = openInstance(t, cad.inst)
 	cad.agent = pairE2EAgent(t, p, cad.name, cad.inst, e.logs)
 	cad.agent.start(t)

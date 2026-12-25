@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -61,9 +62,9 @@ func TestE2ECreateReplica(t *testing.T) {
 
 	// The instances first, so their cleanup (stop mysqld) runs last, after
 	// the agents and the panel have stopped.
-	masterInst := testmysql.Start(t, testmysql.Options{})
-	replicaInst := testmysql.Start(t, testmysql.Options{})
-	cloneInst := testmysql.Start(t, testmysql.Options{})
+	masterInst := testmysql.Start(t, testmysql.Options{BindHostIP: true})
+	replicaInst := testmysql.Start(t, testmysql.Options{BindHostIP: true})
+	cloneInst := testmysql.Start(t, testmysql.Options{BindHostIP: true})
 	masterDB := openInstance(t, masterInst)
 	replicaDB := openInstance(t, replicaInst)
 	cloneDB := openInstance(t, cloneInst)
@@ -110,8 +111,8 @@ func TestE2ECreateReplica(t *testing.T) {
 		if j.Status != store.JobWaiting {
 			return false
 		}
-		// The instance binds 127.0.0.1 only; if the panel asks to restart
-		// for that, approve it like the user would.
+		// If the panel asks to restart MySQL, approve it like the user
+		// would.
 		prepareWaited = true
 		_, steps, err := p.Store.GetJob(j.ID)
 		if err != nil {
@@ -129,8 +130,8 @@ func TestE2ECreateReplica(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if topo.SourceHost != "127.0.0.1" || topo.SourcePort != masterInst.Port {
-		t.Fatalf("topology source = %s:%d, want 127.0.0.1:%d", topo.SourceHost, topo.SourcePort, masterInst.Port)
+	if topo.SourceHost != testmysql.HostIP(t) || topo.SourcePort != masterInst.Port {
+		t.Fatalf("topology source = %s:%d, want %s:%d", topo.SourceHost, topo.SourcePort, testmysql.HostIP(t), masterInst.Port)
 	}
 	// Siapkan master installed the panel's MySQL certificate, without a
 	// restart: MySQL serves it now.
@@ -348,7 +349,7 @@ func TestE2ECreateReplica(t *testing.T) {
 		t.Fatal("the panel or agent log contains the replication password")
 	}
 	// The flows ran with the agents' role and source pins and set them.
-	source := fmt.Sprintf("127.0.0.1:%d", masterInst.Port)
+	source := net.JoinHostPort(testmysql.HostIP(t), strconv.Itoa(masterInst.Port))
 	for _, c := range []struct{ dir, role, source string }{
 		{masterPins, "master", ""}, {replicaPins, "replica", source}, {clonePins, "replica", source},
 	} {
@@ -866,7 +867,8 @@ func wantServedCert(t *testing.T, db *sql.DB, rec store.ServerTLS) {
 // serves, in turn, two certificates of the panel's MySQL CA that differ
 // only in their names: one naming only db-lain.example must make the
 // replica's IO thread fail with an SSL connection error (2026), one naming
-// 127.0.0.1 (the address the replica connects to) must let it connect.
+// testmysql.HostIP (the address the replica connects to) must let it
+// connect.
 // The master's own certificate is served again at the end.
 func wantVerifyChecksName(t *testing.T, p *Panel, masterSrv int64, masterDB, replicaDB *sql.DB) {
 	t.Helper()
@@ -939,8 +941,8 @@ func wantVerifyChecksName(t *testing.T, p *Panel, masterSrv int64, masterDB, rep
 	}
 	t.Logf("certificate naming another host refused: %d %s", errNo, msg)
 
-	serve(issue("e2e-nama-cocok", "127.0.0.1"))
-	waitConnected("with a certificate of the same CA naming 127.0.0.1")
+	serve(issue("e2e-nama-cocok", testmysql.HostIP(t)))
+	waitConnected("with a certificate of the same CA naming " + testmysql.HostIP(t))
 	serve(origCert, origKey)
 	waitConnected("with the master's own certificate")
 	wantVerifiedReplication(t, replicaDB)
@@ -989,8 +991,8 @@ func TestE2EPromotePlanned(t *testing.T) {
 
 	// An application connected to the master over TCP, as the cutover
 	// screen must show it.
-	execSQL(t, m.db, "CREATE USER app_e2e@'127.0.0.1' IDENTIFIED BY 'App-e2e-pw1'",
-		"GRANT SELECT, INSERT ON a.* TO app_e2e@'127.0.0.1'",
+	execSQL(t, m.db, "CREATE USER app_e2e@'"+m.host+"' IDENTIFIED BY 'App-e2e-pw1'",
+		"GRANT SELECT, INSERT ON a.* TO app_e2e@'"+m.host+"'",
 		"INSERT INTO a.t VALUES (2, 'sebelum-promote')")
 	appDB, err := sql.Open("mysql", fmt.Sprintf("app_e2e:App-e2e-pw1@tcp(%s)/a?tls=preferred", m.addr()))
 	if err != nil {

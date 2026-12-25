@@ -101,8 +101,8 @@ func startE2ETopologyWith(t *testing.T, beforeRun func(*Panel)) *e2eTopology {
 	t.Helper()
 	start := time.Now()
 	// The instances first, so their cleanup (stop mysqld) runs last.
-	masterInst := testmysql.Start(t, testmysql.Options{})
-	replicaInst := testmysql.Start(t, testmysql.Options{})
+	masterInst := testmysql.Start(t, testmysql.Options{BindHostIP: true})
+	replicaInst := testmysql.Start(t, testmysql.Options{BindHostIP: true})
 	e := &e2eTopology{
 		masterName: "master-e2e", replicaName: "replika-e2e",
 		masterDB: openInstance(t, masterInst), replicaDB: openInstance(t, replicaInst),
@@ -149,8 +149,8 @@ func startE2ETopologyWith(t *testing.T, beforeRun func(*Panel)) *e2eTopology {
 
 	prepareID := e.ui.prepareMaster(e.masterSrv)
 	job := waitJob(t, e.p, prepareID, e2ePrepareTimeout, func(j store.Job) bool {
-		// The instance binds 127.0.0.1 only: approve the restart (its
-		// light token, spec 5.1).
+		// Approve a restart, if the preflight asks for one (its light
+		// token, spec 5.1).
 		e.ui.approveJob(j)
 		return true
 	})
@@ -630,7 +630,8 @@ func (e dropStartEmitter) Emit(ev proto.Event) error {
 
 // pairE2EAgent creates a server called name on p and pairs an agent
 // directory with it; start runs the agent. The agent, if running, stops
-// when the test ends, before inst does.
+// when the test ends, before inst does. The panel records the server's
+// address as testmysql.HostIP, so inst must be started with BindHostIP.
 func pairE2EAgent(t *testing.T, p *Panel, name string, inst *testmysql.Instance, logs io.Writer) *e2eAgent {
 	t.Helper()
 	srv, err := p.Store.CreateServer(name)
@@ -645,6 +646,15 @@ func pairE2EAgent(t *testing.T, p *Panel, name string, inst *testmysql.Instance,
 	cfg, err := agent.Pair(context.Background(), p.PublicURL(), tok.Token, dir, nil, agent.PairOptions{WebPin: p.certInfo().Pin})
 	if err != nil {
 		t.Fatalf("Pair %s: %v", name, err)
+	}
+	// Pairing over loopback recorded 127.0.0.1; record the machine's own
+	// address instead, under the same certificate.
+	paired, err := p.Store.GetServer(srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Store.MarkPaired(srv.ID, paired.CertSerial, testmysql.HostIP(t)); err != nil {
+		t.Fatal(err)
 	}
 	ag := &e2eAgent{p: p, name: name, inst: inst, logs: logs, srv: srv.ID, dir: dir, cfg: cfg}
 	t.Cleanup(func() {
@@ -780,6 +790,7 @@ func restartMySQL(t *testing.T, inst *testmysql.Instance) {
 // e2eNode is one server of e2ePromoteTopology.
 type e2eNode struct {
 	name  string
+	host  string // testmysql.HostIP: the address the panel records
 	inst  *testmysql.Instance
 	db    *sql.DB
 	agent *e2eAgent
@@ -788,7 +799,7 @@ type e2eNode struct {
 func (n *e2eNode) srv() int64 { return n.agent.srv }
 
 // addr is the node's MySQL address as the topology knows it.
-func (n *e2eNode) addr() string { return "127.0.0.1:" + strconv.Itoa(n.inst.Port) }
+func (n *e2eNode) addr() string { return net.JoinHostPort(n.host, strconv.Itoa(n.inst.Port)) }
 
 // waitReplicasSeen waits until both replicas read the master's binary log
 // (two Binlog Dump threads in its processlist) and the master agent's
@@ -885,12 +896,12 @@ func startE2EPromoteTopologyOnly(t *testing.T, tune func(*Options), only map[str
 	t.Helper()
 	start := time.Now()
 	// The instances first, so their cleanup (stop mysqld) runs last.
-	insts := []*testmysql.Instance{testmysql.Start(t, testmysql.Options{}), testmysql.Start(t, testmysql.Options{}),
-		testmysql.Start(t, testmysql.Options{})}
+	insts := []*testmysql.Instance{testmysql.Start(t, testmysql.Options{BindHostIP: true}),
+		testmysql.Start(t, testmysql.Options{BindHostIP: true}), testmysql.Start(t, testmysql.Options{BindHostIP: true})}
 	e := &e2ePromoteTopology{logs: &syncBuffer{}, onlyDBs: only}
 	nodes := []**e2eNode{&e.master, &e.ra, &e.rb}
 	for i, name := range []string{"master-e2e", "replika-a", "replika-b"} {
-		*nodes[i] = &e2eNode{name: name, inst: insts[i], db: openInstance(t, insts[i])}
+		*nodes[i] = &e2eNode{name: name, host: testmysql.HostIP(t), inst: insts[i], db: openInstance(t, insts[i])}
 	}
 	execSQL(t, e.master.db,
 		"CREATE DATABASE a", "CREATE TABLE a.t (id INT PRIMARY KEY, v VARCHAR(64))", "INSERT INTO a.t VALUES (1, 'awal')")
@@ -929,8 +940,8 @@ func startE2EPromoteTopologyOnly(t *testing.T, tune func(*Options), only map[str
 	}
 	prepareID := e.ui.prepareMaster(e.master.srv())
 	job := waitJob(t, e.p, prepareID, e2ePrepareTimeout, func(j store.Job) bool {
-		// The instance binds 127.0.0.1 only: approve the restart (its
-		// light token, spec 5.1).
+		// Approve a restart, if the preflight asks for one (its light
+		// token, spec 5.1).
 		e.ui.approveJob(j)
 		return true
 	})
@@ -1329,7 +1340,7 @@ func (e *e2ePromoteTopology) wantPromoted(t *testing.T, newMaster, old, other *e
 	if err != nil {
 		t.Fatalf("topology of the new master: %v", err)
 	}
-	if topo.SourceHost != "127.0.0.1" || topo.SourcePort != newMaster.inst.Port || topo.OldMasterServerID != old.srv() ||
+	if topo.SourceHost != newMaster.host || topo.SourcePort != newMaster.inst.Port || topo.OldMasterServerID != old.srv() ||
 		!topo.CutoverPending {
 		t.Fatalf("topology after promote = %+v; want source %s, old master %d, cutover pending", topo, newMaster.addr(), old.srv())
 	}

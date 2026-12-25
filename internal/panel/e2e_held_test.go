@@ -162,7 +162,7 @@ func (e *e2ePromoteTopology) heldNeedsRepointNoChannel(t *testing.T, n *e2eNode,
 	if err := pins.SetRole("replica"); err != nil {
 		t.Fatal(err)
 	}
-	if err := pins.SetSource("127.0.0.1", oldMaster.inst.Port); err != nil {
+	if err := pins.SetSource(oldMaster.host, oldMaster.inst.Port); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Now().Add(-time.Hour)
@@ -481,13 +481,13 @@ func (e *e2ePromoteTopology) promotedHeldNeedsRepoint(t *testing.T, promoting bo
 	e.promotePlannedTo(t, e.ra)
 	n := e.rb
 	execSQL(t, n.db, "STOP REPLICA",
-		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = %d", e.master.inst.Port))
+		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '%s', SOURCE_PORT = %d", e.master.host, e.master.inst.Port))
 	n.agent.stop(t)
 	pins, err := mysql.LoadPins(n.agent.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pins.SetSource("127.0.0.1", e.master.inst.Port); err != nil {
+	if err := pins.SetSource(e.master.host, e.master.inst.Port); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Now().Add(-time.Hour)

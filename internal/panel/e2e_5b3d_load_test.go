@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,9 +27,9 @@ import (
 // a) and its agent; fresh servers are added with fresh.
 func startE2ELoadMaster(t *testing.T) *e2ePromoteTopology {
 	t.Helper()
-	inst := testmysql.Start(t, testmysql.Options{})
+	inst := testmysql.Start(t, testmysql.Options{BindHostIP: true})
 	e := &e2ePromoteTopology{logs: &syncBuffer{}}
-	e.master = &e2eNode{name: "master-e2e", inst: inst, db: openInstance(t, inst)}
+	e.master = &e2eNode{name: "master-e2e", host: testmysql.HostIP(t), inst: inst, db: openInstance(t, inst)}
 	execSQL(t, e.master.db,
 		"CREATE DATABASE a", "CREATE TABLE a.t (id INT PRIMARY KEY, v VARCHAR(64))", "INSERT INTO a.t VALUES (1, 'awal')")
 	o := testOptions(t)
@@ -68,8 +67,9 @@ func startE2ELoadMaster(t *testing.T) *e2ePromoteTopology {
 // holding no data of the master.
 func (e *e2ePromoteTopology) fresh(t *testing.T, name string, o testmysql.Options) *e2eNode {
 	t.Helper()
+	o.BindHostIP = true
 	inst := testmysql.Start(t, o)
-	n := &e2eNode{name: name, inst: inst, db: openInstance(t, inst)}
+	n := &e2eNode{name: name, host: testmysql.HostIP(t), inst: inst, db: openInstance(t, inst)}
 	n.agent = pairE2EAgent(t, e.p, name, inst, e.logs)
 	n.agent.start(t)
 	e.connectRoot(t, n)
@@ -122,11 +122,11 @@ func (e *e2ePromoteTopology) loadFrom(t *testing.T, n *e2eNode, kind string) (re
 	switch kind {
 	case "mysql.dumpFrom":
 		user := fmt.Sprintf("dbpanel_dump_%08x", e2eLoadDumpSeq.Add(1)+0x1000)
-		if got := e.callAgent(t, m, "mysql.createDumpUser", proto.DumpUserParams{User: user, Password: e2eLoadDumpPass, FromHost: "127.0.0.1"}); got != "" {
+		if got := e.callAgent(t, m, "mysql.createDumpUser", proto.DumpUserParams{User: user, Password: e2eLoadDumpPass, FromHost: m.host}); got != "" {
 			t.Fatalf("createDumpUser on %s refused: %s", m.name, got)
 		}
 		var started proto.StartedJob
-		if got := e.callAgentResult(t, n, kind, proto.SnapshotParams{Host: "127.0.0.1", Port: m.inst.Port,
+		if got := e.callAgentResult(t, n, kind, proto.SnapshotParams{Host: m.host, Port: m.inst.Port,
 			User: user, Password: e2eLoadDumpPass, Databases: []string{"a"}}, &started); got != "" {
 			return got, ""
 		}
@@ -134,7 +134,7 @@ func (e *e2ePromoteTopology) loadFrom(t *testing.T, n *e2eNode, kind string) (re
 	case "mysql.cloneFrom":
 		e.replUser(t)
 		var started proto.StartedJob
-		if got := e.callAgentResult(t, n, kind, proto.SnapshotParams{Host: "127.0.0.1", Port: m.inst.Port,
+		if got := e.callAgentResult(t, n, kind, proto.SnapshotParams{Host: m.host, Port: m.inst.Port,
 			User: "dbpanel_repl", Password: e2eLoadReplPass}, &started); got != "" {
 			return got, ""
 		}
@@ -142,7 +142,7 @@ func (e *e2ePromoteTopology) loadFrom(t *testing.T, n *e2eNode, kind string) (re
 	case "mysql.configureReplication":
 		e.replUser(t)
 		var ans map[string]any
-		got := e.callAgentResult(t, n, kind, proto.ReplicationSourceParams{Host: "127.0.0.1", Port: m.inst.Port,
+		got := e.callAgentResult(t, n, kind, proto.ReplicationSourceParams{Host: m.host, Port: m.inst.Port,
 			User: "dbpanel_repl", Password: e2eLoadReplPass}, &ans)
 		w, _ := ans["warning"].(string)
 		return got, w
@@ -269,7 +269,7 @@ func TestE2EOpenThenLoadLocksFirst(t *testing.T) {
 	skipWithoutE2E(t)
 	e := startE2ELoadMaster(t)
 	m := e.master
-	src := "127.0.0.1:" + strconv.Itoa(m.inst.Port)
+	src := m.addr()
 
 	for _, kind := range []string{"mysql.dumpFrom", "mysql.configureReplication", "mysql.cloneFrom"} {
 		t.Run(kind, func(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	gomysql "github.com/go-sql-driver/mysql"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 )
@@ -608,5 +609,47 @@ func TestStartServerUUID(t *testing.T) {
 	defer db.Close()
 	if got := variable(t, db, "server_uuid"); got != uuid {
 		t.Fatalf("server_uuid = %s, want %s", got, uuid)
+	}
+}
+
+// TestBindHostIP: the instance answers on 127.0.0.1 and on the machine's own
+// non-loopback address, and a client can choose its source address.
+func TestBindHostIP(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{BindHostIP: true,
+		ExtraArgs: []string{"--skip-name-resolve=ON"}})
+	host := testmysql.HostIP(t)
+	if ip := net.ParseIP(host); ip == nil || ip.To4() == nil || ip.IsLoopback() {
+		t.Fatalf("HostIP = %q, want a non-loopback IPv4 address", host)
+	}
+	port := strconv.Itoa(inst.Port)
+	for _, a := range []string{"127.0.0.1", host} {
+		c, err := net.DialTimeout("tcp", net.JoinHostPort(a, port), 5*time.Second)
+		if err != nil {
+			t.Fatalf("dial %s: %v", a, err)
+		}
+		c.Close()
+	}
+
+	root, err := sql.Open("mysql", inst.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if _, err := root.Exec("CREATE USER bind_probe@'%' IDENTIFIED BY 'Bind-probe-1'"); err != nil {
+		t.Fatal(err)
+	}
+	gomysql.RegisterDialContext("bindprobe", testmysql.DialFrom("127.0.0.2"))
+	defer gomysql.DeregisterDialContext("bindprobe")
+	db, err := sql.Open("mysql", "bind_probe:Bind-probe-1@bindprobe("+net.JoinHostPort(host, port)+")/?tls=skip-verify")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var user string
+	if err := db.QueryRow("SELECT USER()").Scan(&user); err != nil {
+		t.Fatal(err)
+	}
+	if user != "bind_probe@127.0.0.2" {
+		t.Fatalf("USER() = %q, want bind_probe@127.0.0.2", user)
 	}
 }

@@ -90,8 +90,8 @@ func TestE2EScreenshotTour(t *testing.T) {
 		"INSERT INTO toko.pelanggan VALUES (1, 'Budi', 'Bandung'), (2, 'Siti', 'Surabaya'), (3, 'Andi', 'Medan')",
 		"INSERT INTO a.t VALUES (2, 'pesanan-1'), (3, 'pesanan-2')",
 		"INSERT INTO toko.t VALUES (1, 'awal')",
-		"CREATE USER app_e2e@'127.0.0.1' IDENTIFIED BY 'App-e2e-pw1'",
-		"GRANT SELECT, INSERT ON a.* TO app_e2e@'127.0.0.1'")
+		"CREATE USER app_e2e@'"+m.host+"' IDENTIFIED BY 'App-e2e-pw1'",
+		"GRANT SELECT, INSERT ON a.* TO app_e2e@'"+m.host+"'")
 	for _, n := range []*e2eNode{ra, rb} {
 		waitRow(t, n.db, "toko", 1, "awal")
 	}

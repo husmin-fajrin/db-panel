@@ -290,7 +290,7 @@ func (e *e2ePromoteTopology) directPromoteLog(t *testing.T, cand, old *e2eNode, 
 		t.Fatal(err)
 	}
 	params := proto.PromoteParams{Mode: mode,
-		OldSource: proto.PeerCred{Host: "127.0.0.1", Port: old.inst.Port, User: topo.ReplUser, Password: string(plain)},
+		OldSource: proto.PeerCred{Host: old.host, Port: old.inst.Port, User: topo.ReplUser, Password: string(plain)},
 		ReplUser:  topo.ReplUser, ReplPassword: string(plain)}
 	if mode == proto.PromotePlanned {
 		left := 1500
@@ -417,9 +417,9 @@ func TestE2EMarkerVariant2(t *testing.T) {
 	e.waitReplicasSeen(t)
 	e.promotePlannedTo(t, ra)
 	execSQL(t, rb.db, "STOP REPLICA",
-		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = %d", m.inst.Port), "START REPLICA")
+		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '%s', SOURCE_PORT = %d", m.host, m.inst.Port), "START REPLICA")
 	rb.agent.stop(t)
-	if err := mustPins(t, rb.agent.dir).SetSource("127.0.0.1", m.inst.Port); err != nil {
+	if err := mustPins(t, rb.agent.dir).SetSource(m.host, m.inst.Port); err != nil {
 		t.Fatal(err)
 	}
 	rb.agent.start(t)
@@ -476,12 +476,12 @@ func (e *e2ePromoteTopology) replicaOfAgain(t *testing.T, n, src *e2eNode) {
 	execSQL(t, n.db, "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
 	runCLI(t, n, 0, "set-role", "unassigned", "--ya")
 	runCLI(t, n, 0, "set-role", "replica", "--ya")
-	if err := mustPins(t, n.agent.dir).SetSource("127.0.0.1", src.inst.Port); err != nil {
+	if err := mustPins(t, n.agent.dir).SetSource(src.host, src.inst.Port); err != nil {
 		t.Fatal(err)
 	}
 	execSQL(t, n.db, "STOP REPLICA", "RESET REPLICA ALL",
-		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = %d, SOURCE_USER = '%s', "+
-			"SOURCE_PASSWORD = '%s', SOURCE_AUTO_POSITION = 1, SOURCE_SSL = 1", src.inst.Port, topo.ReplUser, plain),
+		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '%s', SOURCE_PORT = %d, SOURCE_USER = '%s', "+
+			"SOURCE_PASSWORD = '%s', SOURCE_AUTO_POSITION = 1, SOURCE_SSL = 1", src.host, src.inst.Port, topo.ReplUser, plain),
 		"START REPLICA")
 	n.agent.start(t)
 }
@@ -557,7 +557,7 @@ func (e *e2ePromoteTopology) peerOf(t *testing.T, n *e2eNode) proto.PeerCred {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return proto.PeerCred{Host: "127.0.0.1", Port: n.inst.Port, User: topo.ReplUser, Password: string(plain)}
+	return proto.PeerCred{Host: n.host, Port: n.inst.Port, User: topo.ReplUser, Password: string(plain)}
 }
 
 // TestE2EMarkerS2 (spec 5.5 S2, row 18): M is locked for A, then root

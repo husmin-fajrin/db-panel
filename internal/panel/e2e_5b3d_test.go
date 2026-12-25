@@ -163,13 +163,13 @@ func TestE2EHostileReleaseThenOpenRefused(t *testing.T) {
 	}
 	e.wantOpenRefused(t, "dropDatabases", rb, wantPinned)
 	const dumpUser, dumpPass = "dbpanel_dump_0123abcd", "rahasia-dump"
-	if got := e.callAgent(t, m, "mysql.createDumpUser", proto.DumpUserParams{User: dumpUser, Password: dumpPass, FromHost: "127.0.0.1"}); got != "" {
+	if got := e.callAgent(t, m, "mysql.createDumpUser", proto.DumpUserParams{User: dumpUser, Password: dumpPass, FromHost: m.host}); got != "" {
 		t.Fatalf("createDumpUser on %s refused: %s", m.name, got)
 	}
 	var started proto.StartedJob
 	ctx, cancel := context.WithTimeout(context.Background(), e2ePromoteTimeout)
 	defer cancel()
-	if err := e.p.Hub.Call(ctx, rb.srv(), "mysql.dumpFrom", proto.SnapshotParams{Host: "127.0.0.1", Port: m.inst.Port,
+	if err := e.p.Hub.Call(ctx, rb.srv(), "mysql.dumpFrom", proto.SnapshotParams{Host: m.host, Port: m.inst.Port,
 		User: dumpUser, Password: dumpPass, Databases: []string{"a"}}, &started); err != nil {
 		t.Fatalf("dumpFrom on %s refused: %v", rb.name, err)
 	}
@@ -201,7 +201,7 @@ func TestE2EHostileReleaseThenOpenRefused(t *testing.T) {
 	if got := e.callAgent(t, ra, "mysql.resetReplica", nil); got != "" {
 		t.Fatalf("resetReplica on %s refused: %s", ra.name, got)
 	}
-	wantRecord := text5b3dP392Head + "dilepas dari replika 127.0.0.1:" + strconv.Itoa(m.inst.Port) + " pada "
+	wantRecord := text5b3dP392Head + "dilepas dari replika " + m.addr() + " pada "
 	for _, call := range []struct {
 		cmd    string
 		params any
@@ -535,7 +535,7 @@ func TestE2EHostileReleaseThenRestartReadOnly(t *testing.T) {
 	b := e.fresh(t, "replika-hand", testmysql.Options{})
 	e.replUser(t)
 	execSQL(t, b.db,
-		"CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT="+strconv.Itoa(m.inst.Port)+
+		"CHANGE REPLICATION SOURCE TO SOURCE_HOST='"+m.host+"', SOURCE_PORT="+strconv.Itoa(m.inst.Port)+
 			", SOURCE_USER='dbpanel_repl', SOURCE_PASSWORD='"+e2eLoadReplPass+"', SOURCE_AUTO_POSITION=1",
 		"SET GLOBAL super_read_only = ON", "SET GLOBAL read_only = ON")
 	if v := storedFlags(t, b.db); v["read_only"] != "" || v["super_read_only"] != "" {
@@ -560,7 +560,7 @@ func TestE2EHostileReleaseThenRestartReadOnly(t *testing.T) {
 			params any
 		}{{"mysql.configure", proto.ConfigureParams{Role: "master"}}, {"mysql.setReadOnly", proto.ReadOnlyParams{On: false}}} {
 			got := e.callAgent(t, b, call.cmd, call.params)
-			if got != text5b3dP393 && got != text5b3dP515("127.0.0.1:"+strconv.Itoa(m.inst.Port)) {
+			if got != text5b3dP393 && got != text5b3dP515(m.addr()) {
 				t.Errorf("after %s: %s on %s answered %q, want P515 or P393", step, call.cmd, b.name, got)
 			}
 		}
@@ -888,7 +888,7 @@ func TestE2EListedReplicaAuthRefusedNoLock(t *testing.T) {
 		t.Fatalf("forget-replica %s exited %d\n%s\n%s", host, rc, out.String(), errOut.String())
 	}
 
-	// Every test server shares host 127.0.0.1, and the replica-port list
+	// Every test server shares one host, and the replica-port list
 	// keeps rb's port: the host forgotten is listed again at once (ra is
 	// connected from it), so rb is read at that port again and P405 names
 	// host:port. On a network with distinct hosts that read finds nothing
