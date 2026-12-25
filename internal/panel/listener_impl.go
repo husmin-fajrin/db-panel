@@ -89,7 +89,8 @@ func (p *Panel) probeLoop(ctx context.Context) {
 
 // renewMySQLCerts starts mysql_tls for the MySQL certificates that expire
 // within 30 days: tlsRenewFirst after the start, then daily, until ctx is
-// done. A server it skips (offline, busy) is tried the next day.
+// done. A server it skips (offline, busy) is tried the next day. The same
+// daily pass pays the replica account debts.
 func (p *Panel) renewMySQLCerts(ctx context.Context) {
 	t := time.NewTimer(p.tlsRenewFirst)
 	defer t.Stop()
@@ -99,6 +100,7 @@ func (p *Panel) renewMySQLCerts(ctx context.Context) {
 			return
 		case <-t.C:
 			p.Orchestrator.RenewMySQLTLS(ctx)
+			p.Orchestrator.PayDebts(ctx)
 			t.Reset(tlsRenewEvery)
 		}
 	}

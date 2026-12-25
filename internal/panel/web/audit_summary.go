@@ -110,6 +110,12 @@ var auditDetailFields = []auditDetailField{
 	{"job_id", "pekerjaan", sumJob},
 	{"kind", "jenis", sumKind},
 	{"result", "hasil", sumText},
+	// Replica accounts (orchestrator.auditAccount).
+	{"replica", "replika", sumText},
+	{"master", "master", sumText},
+	{"account", "akun", sumText},
+	{"sessions_killed", "sambungan diputus", sumText},
+	{"delay_reason", "sebab tertunda", sumText},
 }
 
 // auditLengthSuffixes are the keys lengths() writes for a refused

@@ -311,6 +311,9 @@ type Runner struct {
 	// after the window is taken, before the read is sent.
 	autoInvTaken func(serverID int64)
 
+	// accountsState: the replica account service (accounts.go).
+	accountsState
+
 	mu     sync.Mutex
 	live   map[string]*liveJob // jobs with a goroutine
 	closed bool
@@ -830,6 +833,7 @@ func (r *Runner) failUnrunnable(j store.Job, rows []store.JobStep, cause error) 
 		}
 		r.replicaChanged(j.ServerID)
 	}
+	r.dropStoredJobAccount(j)
 	if err := r.d.Store.UpdateJob(j.ID, store.JobFailed, j.CurrentStep, msg, now); err != nil {
 		if !errors.Is(err, store.ErrJobFinished) {
 			r.log.Warn("fail unrunnable job", "job", j.ID, "err", err)
@@ -1691,6 +1695,7 @@ func (r *Runner) resumeJobs(ctx context.Context) []store.Job {
 		}
 		now := r.now()
 		owed := r.oweApprovalEnd(j)
+		r.dropStoredJobAccount(j)
 		if err := r.d.Store.SetStep(j.ID, j.CurrentStep, store.StepFailed, resumeError, now); err != nil {
 			r.log.Warn("fail step on resume", "job", j.ID, "err", err)
 		}
@@ -1906,6 +1911,7 @@ func (r *Runner) cancelJob(lj *liveJob, j store.Job, rows []store.JobStep) {
 	jr := &jobRun{r: r, lj: lj, job: j, st: st, idx: j.CurrentStep, connect: connectIndex(rows), ending: true}
 	// A dump account an interrupted step left on the master goes too.
 	jr.dropDumpAccount(ctx)
+	r.dropJobAccount(st)
 	const msg = "dibatalkan oleh pengguna"
 	switch {
 	case j.Kind == KindCreateReplica:
@@ -1984,6 +1990,7 @@ func (r *Runner) endSentPromoteOnCancel(lj *liveJob, j store.Job, rows []store.J
 	r.log.Warn("cancel came after the promote was sent; ended as a failed step", "job", j.ID, "step", j.CurrentStep)
 	jr.setStep(store.StepFailed, textCancelAfterSend)
 	jr.logf("warn", "%s", panelText(textCancelAfterSend))
+	r.dropJobAccount(st)
 	status := jr.promoteFailed()
 	// The text promoteFailed chose (P172, P186, P159) is the job's error; the
 	// step and the log keep the line that says the cancel came late.
@@ -2114,6 +2121,11 @@ type jobState struct {
 	// button after it): WaitRestart, WaitWipe, WaitForeignSource,
 	// WaitClone, WaitReconnect or WaitAddExisting.
 	WaitReason string `json:"wait_reason,omitempty"`
+
+	// AccountID: the replica account this job made (replica_accounts); a
+	// job that fails or is canceled while it is still "membuat" marks it
+	// for dropping.
+	AccountID int64 `json:"account_id,omitempty"`
 
 	// TLSVerify: the master has the panel's certificate (server_tls), so
 	// the copy and replication verify it (create_replica, resync_replica).
@@ -2487,6 +2499,7 @@ func (jr *jobRun) fail(err error) {
 	jr.r.log.Warn("job step failed", "job", jr.job.ID, "kind", jr.job.Kind, "step", jr.idx, "err", logErr(err))
 	jr.setStep(store.StepFailed, msg)
 	jr.logf("error", "%s", msg)
+	jr.r.dropJobAccount(jr.st)
 	switch {
 	case seedsReplica(jr.job.Kind):
 		var cu catchUpError

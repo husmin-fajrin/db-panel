@@ -55,6 +55,7 @@ var agentCommands = []string{
 	"mysql.quarantine", "mysql.repoint", "mysql.recordReplicas",
 	"mysql.leftover", "mysql.salvage", "mysql.connections", "mysql.salvageList", "mysql.salvageRead", "mysql.salvageDelete",
 	"mysql.rebuildApproval", "mysql.endRebuildApproval",
+	"mysql.testSourceLogin", "mysql.ensureReplicaAccount", "mysql.dropReplicaAccount", "mysql.replicaAccounts",
 }
 
 type call struct {

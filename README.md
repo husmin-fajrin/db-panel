@@ -7983,6 +7983,29 @@ Jawaban agent di master tentang akun `dbpanel_r…`. Semuanya tampil sebagai pes
   GRANT PROCESS ON *.* TO <akun admin>; lalu ulangi". Hanya di MySQL yang
   `performance_schema`-nya mati. Jalankan perintah itu, lalu ulangi.
 
+**Akun replika: pesan panel.**
+Pesan panel saat membuat, mencoba atau menghapus akun `dbpanel_r…` milik satu replika.
+
+- "Replika <replika> belum bisa masuk ke master <master> dengan akun barunya. Master melihat replika ini dari alamat <alamat menurut master>, sedangkan replika menyambung dari alamat <alamat sambungan>. Belum ada data yang dihapus. Bila ada NAT atau proxy di antara keduanya, pastikan replika selalu keluar dari satu alamat yang tetap, lalu tekan Ulangi.". Sesudahnya akun yang baru dibuat ditandai untuk dihapus.
+- "Server <server> tidak bisa menghubungi MySQL master <master> di <host:port>. Sebab: <sebab>. Belum ada yang diubah. Periksa jaringan dan firewall ke alamat itu, lalu tekan Ulangi.". Sebabnya bisa "server MySQL di alamat itu bukan master ini" (alamat itu menuju server MySQL lain) atau "server_uuid master belum diketahui panel" (tunggu agent master tersambung, lalu ulangi).
+- "Alamat IP replika <replika> menurut master tidak bisa dipastikan (master melihat: <alamat>; replika menyambung dari: <alamat>). Belum ada yang diubah. Pastikan replika menyambung ke master lewat alamat IP yang tetap dan bukan lewat 127.0.0.1, lalu tekan Ulangi.".
+- "Akun replikasi belum bisa dibuat di master <master>: MySQL menahan perubahan akun, biasanya karena cadangan sedang berjalan. Belum ada data yang dihapus. Tunggu cadangan selesai, lalu tekan Ulangi.".
+- "Agent di <server> versi lama dan belum mengenal akun per replika. Belum ada data yang diubah. Klik Pasang ulang agent di halaman server itu, jalankan perintahnya, lalu tekan Ulangi.".
+- "Sertifikat CA MySQL panel tidak bisa dibaca, jadi panel tidak menyambung ke master <master>. Belum ada yang diubah. Mulai ulang panel: sudo systemctl restart dbpanel-panel; lalu tekan Ulangi.".
+- "Uji masuk dengan akun baru gagal. <pesan dari agent>". Baris log pekerjaan: sebab yang dijawab master atau jaringan.
+- "Akun <akun> sudah ada di master dalam bentuk lain; panel memakai nama akun baru.". Baris log pekerjaan. Akun lama itu dihapus kemudian.
+- "akun <akun> sudah ditandai untuk dihapus, jadi tidak dipasang". Akun itu sedang dalam antrean hapus, misalnya replikanya baru dilepas.
+- "Akun belum bisa dipasang di master: <sebab>". Catatan akun di panel saat akun belum bisa dipasang di master; panel mencoba lagi saat agent master tersambung dan sekali sehari.
+- "<jumlah> sambungan akun itu belum terputus". Akun sudah dihapus, tetapi masih ada sambungan yang memakainya; panel mencoba lagi.
+
+Bentuk pendek sebabnya, di dalam pesan lain:
+
+- "sertifikat CA MySQL panel tidak bisa dibaca".
+- "master menolak akun baru replika ini (master melihat alamat <alamat>, replika menyambung dari <alamat>)".
+- "alamat IP replika menurut master tidak bisa dipastikan (master melihat: <alamat>; replika menyambung dari: <alamat>)".
+- "MySQL di master menahan perubahan akun, biasanya karena cadangan sedang berjalan".
+- "agent di <server> versi lama dan belum mengenal akun per replika; klik Pasang ulang agent di halaman server itu".
+
 **Mengganti akun di replika.**
 Jawaban agent di replika saat akun sambungan replikasinya diganti, tampil sebagai pesan dari agent.
 

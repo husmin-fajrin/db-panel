@@ -1685,7 +1685,8 @@ func (r *Runner) RepointNow(ctx context.Context, replicaServerID int64) error {
 // mysql.quarantine, a replica in needs_repoint whose topology's master was
 // swapped gets mysql.repoint, and a server whose MySQL account is not
 // known yet has its inventory read (refreshUnknownAccount). A server owed the
-// end of a rebuild approval is sent it (payDebtsOnConnect). It runs under
+// end of a rebuild approval is sent it (payDebtsOnConnect), and a master the
+// replica accounts it owes (payAccountDebts). It runs under
 // the hub's lifecycle lock, so the work happens on goroutines of its own.
 func (r *Runner) OnOnline(serverID int64) {
 	r.mu.Lock()
@@ -1693,8 +1694,12 @@ func (r *Runner) OnOnline(serverID int64) {
 		r.mu.Unlock()
 		return
 	}
-	r.wg.Add(3)
+	r.wg.Add(4)
 	r.mu.Unlock()
+	go func() {
+		defer r.wg.Done()
+		r.payAccountDebtsOfMaster(r.base, serverID)
+	}()
 	go func() {
 		defer r.wg.Done()
 		r.onOnline(serverID)

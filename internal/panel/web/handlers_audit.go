@@ -126,6 +126,11 @@ var auditActionLabels = map[string]string{
 	"server_backup":          "Atur folder cadangan",
 	"panel_key_marked":       "Tanda cadangan panel.key",
 	"audit_forward_marked":   "Tanda penerusan log audit",
+	// orchestrator.auditAccount.
+	"replica_account_create":       "Akun replika dibuat",
+	"replica_account_drop":         "Akun replika dihapus",
+	"replica_account_drop_delayed": "Penghapusan akun replika tertunda",
+	"replica_account_drop_paid":    "Penghapusan akun replika selesai",
 	// P38 (not in the spec): orchestrator.auditInventoryAuto.
 	"inventory_auto": "Baca inventaris otomatis",
 }

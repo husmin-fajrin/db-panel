@@ -678,6 +678,8 @@ var auditActionPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\.setMark\(\s*\w+,\s*\w+,\s*"([a-z_]+)"`),
 	// The orchestrator's automatic inventory read (auditAutoInventory).
 	regexp.MustCompile(`\bauditInventoryAuto\s*=\s*"([a-z_]+)"`),
+	// The replica account rows (auditAccount).
+	regexp.MustCompile(`\.auditAccount\("([a-z_]+)"`),
 }
 
 // auditCallStart finds every place that writes to the audit log: a call
@@ -709,6 +711,7 @@ var auditVariableActionsKnown = map[string]bool{
 	"handlers_oldmaster.go:action":  true, // startOldMasterJob
 	"handlers_settings.go:action":   true, // setMark
 	"promote.go:auditInventoryAuto": true, // its constant, in auditActionPatterns
+	"accounts.go:action":            true, // auditAccount
 }
 
 // TestAuditActionLabelsComplete (design spec 5.6, 5.8 #5): every action

@@ -1,0 +1,55 @@
+package orchestrator
+
+// The operator texts of the per-replica accounts (accounts.go). Each is
+// quoted in README.md and in web/templates/panduan.html.
+const (
+	// textAccountLogin is P534: the replica's name, the master's, the
+	// address the master sees and the one the replica connects from.
+	textAccountLogin = "Replika %s belum bisa masuk ke master %s dengan akun barunya. Master melihat replika ini dari alamat %s, " +
+		"sedangkan replika menyambung dari alamat %s. Belum ada data yang dihapus. Bila ada NAT atau proxy di antara keduanya, " +
+		"pastikan replika selalu keluar dari satu alamat yang tetap, lalu tekan Ulangi."
+	// textSourceUnreachable is P535: the replica's name, the master's,
+	// its host:port and the cause.
+	textSourceUnreachable = "Server %s tidak bisa menghubungi MySQL master %s di %s. Sebab: %s. Belum ada yang diubah. " +
+		"Periksa jaringan dan firewall ke alamat itu, lalu tekan Ulangi."
+	// textNotTheMaster is the cause of P535 when another server answers.
+	textNotTheMaster = "server MySQL di alamat itu bukan master ini"
+	// textAccountAddressUnsure is P536.
+	textAccountAddressUnsure = "Alamat IP replika %s menurut master tidak bisa dipastikan (master melihat: %s; replika menyambung " +
+		"dari: %s). Belum ada yang diubah. Pastikan replika menyambung ke master lewat alamat IP yang tetap dan bukan lewat " +
+		"127.0.0.1, lalu tekan Ulangi."
+	// textAccountHeld is P538.
+	textAccountHeld = "Akun replikasi belum bisa dibuat di master %s: MySQL menahan perubahan akun, biasanya karena cadangan " +
+		"sedang berjalan. Belum ada data yang dihapus. Tunggu cadangan selesai, lalu tekan Ulangi."
+	// textAccountOldAgent is P556.
+	textAccountOldAgent = "Agent di %s versi lama dan belum mengenal akun per replika. Belum ada data yang diubah. Klik Pasang " +
+		"ulang agent di halaman server itu, jalankan perintahnya, lalu tekan Ulangi."
+	// textSessionsRemain is why a drop stays owed while the account's
+	// connections live on (no id in the design).
+	textSessionsRemain = "%d sambungan akun itu belum terputus"
+
+	// textNoMySQLCA is P590 (not in the design): the master's name.
+	textNoMySQLCA = "Sertifikat CA MySQL panel tidak bisa dibaca, jadi panel tidak menyambung ke master %s. Belum ada yang " +
+		"diubah. Mulai ulang panel: sudo systemctl restart dbpanel-panel; lalu tekan Ulangi."
+	// textNoMySQLCAShort is the bare cause of P590.
+	textNoMySQLCAShort = "sertifikat CA MySQL panel tidak bisa dibaca"
+	// textLoginTestLog is P591, a job log line: the agent's words.
+	textLoginTestLog = "Uji masuk dengan akun baru gagal. %s"
+	// textAccountRenamed is P592, a job log line: the account's name.
+	textAccountRenamed = "Akun %s sudah ada di master dalam bentuk lain; panel memakai nama akun baru."
+	// textEnsureFailed is P593, the stored error of an account the debt
+	// pass could not put on the master: the cause.
+	textEnsureFailed = "Akun belum bisa dipasang di master: "
+	// textAccountMarked is P594: the account's name.
+	textAccountMarked = "akun %s sudah ditandai untuk dihapus, jadi tidak dipasang"
+	// textAccountLoginShort is P595, the bare cause of P534.
+	textAccountLoginShort = "master menolak akun baru replika ini (master melihat alamat %s, replika menyambung dari %s)"
+	// textAccountAddressShort is P596, the bare cause of P536.
+	textAccountAddressShort = "alamat IP replika menurut master tidak bisa dipastikan (master melihat: %s; replika menyambung dari: %s)"
+	// textAccountHeldShort is P597, the bare cause of P538.
+	textAccountHeldShort = "MySQL di master menahan perubahan akun, biasanya karena cadangan sedang berjalan"
+	// textAccountOldAgentShort is P598, the bare cause of P556.
+	textAccountOldAgentShort = "agent di %s versi lama dan belum mengenal akun per replika; klik Pasang ulang agent di halaman server itu"
+	// textMasterUnknown is P599, a cause of P535.
+	textMasterUnknown = "server_uuid master belum diketahui panel"
+)
