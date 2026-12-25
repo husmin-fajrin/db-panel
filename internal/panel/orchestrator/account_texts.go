@@ -182,4 +182,7 @@ const (
 	// textAccountRefused is P568: MySQL's error number.
 	textAccountRefused = "Master menolak akun replikasi replika ini (error %d), jadi ia tidak lagi menerima perubahan. " +
 		"Buka halaman replika ini dan tekan Perbaiki sambungan replikasi sebelum promote terencana."
+	// textRepointMasterOffline is P647, the short cause of P552 when the new
+	// master's agent is not connected: the master's name.
+	textRepointMasterOffline = "agent di master %s tidak tersambung; panel mencobanya lagi saat agent itu tersambung"
 )

@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
+	"github.com/husmin-fajrin/db-panel/internal/agent/jobs"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -26,7 +29,7 @@ func (g *promoteRig) accountAt(fa *fakeAgent, host string) store.ReplicaAccount 
 		t.Fatal(err)
 	}
 	acc, err := g.e.st.AddReplicaAccount(store.ReplicaAccount{TopologyID: g.topo.ID, ServerID: fa.id, ServerName: fa.name,
-		Name: fmt.Sprintf("dbpanel_r%d_00000000", fa.id), Host: host, PasswordEnc: enc, CreatedAt: time.Now()})
+		Name: fmt.Sprintf("dbpanel_r%d_%08d", fa.id, len(g.accountRows(fa))), Host: host, PasswordEnc: enc, CreatedAt: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,6 +312,70 @@ func TestNewAccountActiveBeforeRepoint(t *testing.T) {
 	}
 }
 
+// TestNewAccountActiveBeforeSetAccount: the same for the account change
+// that finishes a lost repoint, and for a cancel while it is in flight.
+func TestNewAccountActiveBeforeSetAccount(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	var id string
+	var states []string
+	var canceled error
+	g.b.fail("mysql.repoint", "master baru 10.0.0.2:3306 adalah sumber yang sudah dipin; tidak ada yang diarahkan ulang")
+	g.b.on("mysql.setReplicationAccount", func(raw json.RawMessage) (any, error) {
+		var p proto.SetReplicationAccountParams
+		json.Unmarshal(raw, &p)
+		for _, a := range g.accountRows(g.b) {
+			if a.Name == p.User {
+				states = append(states, a.State)
+			}
+		}
+		if len(states) == 1 {
+			canceled = e.r.Cancel(id)
+		}
+		return proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true}, nil
+	})
+	g.b.mu.Lock()
+	g.b.dropReply = map[string]bool{"mysql.setReplicationAccount": true}
+	g.b.mu.Unlock()
+	started := make(chan struct{})
+	g.d.on("mysql.repoint", func(json.RawMessage) (any, error) { return proto.RepointResult{IORunning: true}, nil })
+	g.c.on("mysql.waitSynced", func(json.RawMessage) (any, error) {
+		<-started
+		return proto.WaitSyncedResult{Synced: true, Executed: masterGTID,
+			Status: proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes"}}, nil
+	})
+	var err error
+	id, err = e.r.StartPromote(context.Background(), g.promoteParams())
+	close(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobPartial)
+	e.waitIdle(id)
+	if !slices.Equal(states, []string{store.AccountActive}) {
+		t.Fatalf("account state when the change arrived = %v", states)
+	}
+	if canceled == nil {
+		t.Fatal("a promote past the point was canceled")
+	}
+	name := g.activeAccount(g.b).Name
+	// What a failed or canceled job runs on its account, and a pass.
+	j, _, err := e.st.GetJob(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.r.dropStoredJobAccount(j)
+	e.r.payAccountDebts(context.Background(), g.topo.ID)
+	for _, p := range g.c.allParams("mysql.dropReplicaAccount") {
+		if strings.Contains(p, name) {
+			t.Fatalf("the account a replica may use was dropped: %s", p)
+		}
+	}
+	if g.activeAccount(g.b).Name != name {
+		t.Fatal("another account is active")
+	}
+}
+
 func TestFollowReplicaAddress(t *testing.T) {
 	const oldIP, newIP = "10.0.0.5", "10.0.0.9"
 	type got struct {
@@ -425,12 +492,33 @@ func TestRepointAnswerLost(t *testing.T) {
 		g.b.dropReply = nil
 		g.b.mu.Unlock()
 		g.b.fail("mysql.repoint", pinned)
-		g.b.reply("mysql.status", proto.MySQLStatus{Replica: &proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes",
-			SourceHost: "10.0.0.2", SourcePort: 3306}})
 		return g
+	}
+	// channel answers as the agent does for a replica pinned to the new
+	// master whose channel follows source ("" for no channel).
+	channel := func(g *promoteRig, source string) {
+		st := proto.MySQLStatus{}
+		if source != "" {
+			st.Replica = &proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SourceHost: source, SourcePort: 3306,
+				SSLVerifyServerCert: true}
+		}
+		g.b.reply("mysql.status", st)
+		g.b.on("mysql.setReplicationAccount", func(json.RawMessage) (any, error) {
+			switch source {
+			case "":
+				return nil, &commands.ParamError{Msg: proto.PhraseNoChannel +
+					", jadi akunnya tidak bisa diganti; tidak ada yang diubah. Dari panel, jalankan Resync ulang"}
+			case "10.0.0.2":
+				return *st.Replica, nil
+			}
+			return nil, &commands.ParamError{Msg: "replikasi di server ini mengikuti " + source + ":3306, " +
+				proto.PhraseOtherSource + " (10.0.0.2:3306); akunnya tidak diganti dan tidak ada yang diubah. Dari panel, " +
+				"jalankan Resync ulang"}
+		})
 	}
 	t.Run("finishes with the account", func(t *testing.T) {
 		g := setup(t)
+		channel(g, "10.0.0.2")
 		name := g.activeAccount(g.b).Name
 		if err := g.e.r.RepointNow(context.Background(), g.b.id); err != nil {
 			t.Fatal(err)
@@ -444,23 +532,12 @@ func TestRepointAnswerLost(t *testing.T) {
 			t.Fatalf("replica = %+v", rep)
 		}
 	})
-	t.Run("another source stays a failure", func(t *testing.T) {
-		g := setup(t)
-		g.b.reply("mysql.status", proto.MySQLStatus{Replica: &proto.ReplicaStatus{SourceHost: "10.0.0.1", SourcePort: 3306}})
-		if err := g.e.r.RepointNow(context.Background(), g.b.id); err == nil {
-			t.Fatal("accepted")
-		}
-		if n := g.b.count("mysql.setReplicationAccount"); n != 0 {
-			t.Fatalf("account set %d times on another source", n)
-		}
-		if rep := g.e.replica(g.b.id); rep.State != store.ReplicaNeedsRepoint {
-			t.Fatalf("replica = %+v", rep)
-		}
-	})
-	for _, phrase := range []string{proto.PhraseNoChannel, proto.PhraseOtherSource} {
-		t.Run(phrase, func(t *testing.T) {
+	// A repoint that answered NeedsRebuild and was lost: the pin moved, the
+	// channel is on the old source (or gone).
+	for source, phrase := range map[string]string{"": proto.PhraseNoChannel, "10.0.0.1": proto.PhraseOtherSource} {
+		t.Run("only the pin moved: "+phrase, func(t *testing.T) {
 			g := setup(t)
-			g.b.fail("mysql.setReplicationAccount", phrase+"; jalankan Resync ulang")
+			channel(g, source)
 			err := g.e.r.RepointNow(context.Background(), g.b.id)
 			shown, ok := errors.AsType[*RepointShown](err)
 			if !ok || !strings.HasPrefix(shown.Msg, "Replika rep-b tidak bisa diarahkan ulang dan ditandai Gagal. ") ||
@@ -470,8 +547,59 @@ func TestRepointAnswerLost(t *testing.T) {
 			if rep := g.e.replica(g.b.id); rep.State != store.ReplicaFailed || !strings.Contains(rep.LastError, phrase) {
 				t.Fatalf("replica = %+v", rep)
 			}
+			// Resync ulang takes the row (b's agent is taken away so that no
+			// job starts: the refusal is then not about the row's state).
+			g.b.detach()
+			if _, err := g.e.r.StartResync(context.Background(), ResyncParams{ServerID: g.b.id}); err != nil &&
+				strings.Contains(err.Error(), "Resync ulang hanya bisa") {
+				t.Fatalf("StartResync: %v", err)
+			}
 		})
 	}
+}
+
+// promotedWithout promotes c while away is gone at its repoint.
+func (g *promoteRig) promotedWithout(away *fakeAgent) {
+	t := g.e.t
+	t.Helper()
+	g.offlineAtLock(away)
+	p := g.promoteParams()
+	p.AcceptUnreachable = []int64{away.id}
+	id, err := g.e.r.StartPromote(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.e.waitJob(id, store.JobSucceeded)
+	g.e.waitIdle(id)
+}
+
+// TestRepointMasterAgentOffline: the replica is online, the new master's
+// agent is not. The row names the master's agent, and the repoint is tried
+// again when that agent connects.
+func TestRepointMasterAgentOffline(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	g.promotedWithout(g.b)
+	g.c.detach()
+	g.b.attach()
+	want := "Replika rep-b belum mengikuti master baru cand: akun replikasinya belum bisa dipakai (agent di master cand " +
+		"tidak tersambung; panel mencobanya lagi saat agent itu tersambung). Master baru sudah berjalan. Buka halaman " +
+		"replika itu dan tekan Arahkan sekarang."
+	err := e.r.RepointNow(context.Background(), g.b.id)
+	if shown, ok := errors.AsType[*RepointShown](err); !ok || shown.Msg != want {
+		t.Fatalf("RepointNow = %v", err)
+	}
+	if rep := e.replica(g.b.id); rep.State != store.ReplicaNeedsRepoint || rep.LastError != want {
+		t.Fatalf("replica = %s %q", rep.State, rep.LastError)
+	}
+	if n := g.b.count("mysql.repoint"); n != 0 {
+		t.Fatalf("repointed %d times without the master", n)
+	}
+	g.c.attach()
+	e.r.OnOnline(g.c.id)
+	e.waitFor("b repointed when the master's agent connects", func() bool {
+		return e.replica(g.b.id).State == store.ReplicaReady
+	})
 }
 
 func TestPromoteDropsCandidateAccountAndOldDebts(t *testing.T) {
@@ -519,6 +647,83 @@ func TestPromoteDropsDebtsWithNoReplicaRepointed(t *testing.T) {
 	e.waitIdle(id)
 	if drops := strings.Join(g.c.allParams("mysql.dropReplicaAccount"), "\n"); !strings.Contains(drops, cand.Name) {
 		t.Fatalf("candidate's account not dropped:\n%s", drops)
+	}
+}
+
+// TestDebtPassSkipsUnfinishedPromote: a debt pass sends nothing to the old
+// master between mysql.promote and the swap, nor to the new master of a
+// promote left unfinished; it comes back by itself.
+func TestDebtPassSkipsUnfinishedPromote(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	scriptAccounts(g.m)
+	var mu sync.Mutex
+	var later []func()
+	e.r.accountAfter = func(_ time.Duration, f func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		later = append(later, f)
+	}
+	g.accountAt(g.b, "10.0.0.3")
+	g.accountAt(g.d, "10.0.0.4")
+	if _, err := e.st.MarkOtherAccountsDrop(g.d.id, 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	passes := func() {
+		e.r.PayDebts(context.Background())
+		e.r.payAccountDebtsOfMaster(context.Background(), g.m.id)
+	}
+	sentTo := func(fa *fakeAgent) int {
+		return fa.count("mysql.ensureReplicaAccount") + fa.count("mysql.dropReplicaAccount")
+	}
+	g.m.on("mysql.quarantine", func(json.RawMessage) (any, error) {
+		passes() // the topology still names the old master
+		return proto.QuarantineResult{Applied: true}, nil
+	})
+	g.b.fail("mysql.repoint", "gagal")
+	id, err := e.r.StartPromote(context.Background(), g.promoteParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobPartial)
+	e.waitIdle(id)
+	if n := sentTo(g.m); n != 0 {
+		t.Fatalf("old master got %d account commands during the promote", n)
+	}
+	// d's repoint ran the job's own account work after the swap.
+	if sentTo(g.c) == 0 {
+		t.Fatal("the job's own account work was held back")
+	}
+	g.accountAt(g.d, "10.0.0.4")
+	if _, err := e.st.MarkOtherAccountsDrop(g.d.id, 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	before := sentTo(g.c)
+	e.r.PayDebts(context.Background())
+	e.r.payAccountDebtsOfMaster(context.Background(), g.c.id)
+	if n := sentTo(g.c) - before; n != 0 {
+		t.Fatalf("%d account commands to the master of an unfinished promote", n)
+	}
+	mu.Lock()
+	scheduled := slices.Clone(later)
+	mu.Unlock()
+	if len(scheduled) != 1 {
+		t.Fatalf("%d passes scheduled, want 1 however often it is held", len(scheduled))
+	}
+	g.b.reply("mysql.repoint", proto.RepointResult{IORunning: true})
+	if err := e.r.Retry(id, JobAck{}); err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobSucceeded)
+	e.waitIdle(id)
+	g.accountAt(g.d, "10.0.0.4")
+	if _, err := e.st.MarkOtherAccountsDrop(g.d.id, 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	before = sentTo(g.c)
+	scheduled[0]()
+	if sentTo(g.c) == before {
+		t.Fatal("the scheduled pass did not pay after the promote finished")
 	}
 }
 
@@ -602,6 +807,37 @@ func TestPeerCredFailsClosed(t *testing.T) {
 	cred, err = e.r.peerCred(context.Background(), g.b.id, g.m.id, "10.0.0.1", 3306, replUser, replPW)
 	if err == nil || cred != (proto.PeerCred{}) {
 		t.Fatalf("store error: %+v, %v", cred, err)
+	}
+}
+
+// TestPeerCredCauseOnPage: the quarantine a missing certificate holds back
+// says why, in the job's step and on the promotion.
+func TestPeerCredCauseOnPage(t *testing.T) {
+	g := newPromoteRig(t)
+	e := g.e
+	db, err := sql.Open("sqlite", "file:"+e.dbPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	g.c.job("mysql.promote", func(*jobs.Job, json.RawMessage) (any, error) {
+		if _, err := db.Exec(`DELETE FROM server_tls WHERE server_id = ?`, g.c.id); err != nil {
+			t.Error(err)
+		}
+		return proto.PromoteResult{GTIDExecuted: masterGTID, ServerUUID: targetUUID, Mode: proto.PromotePlanned}, nil
+	})
+	id, err := e.r.StartPromote(context.Background(), g.promoteParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, steps := e.waitJob(id, store.JobPartial)
+	e.waitIdle(id)
+	cause := "Server cand belum punya sertifikat MySQL dari panel"
+	if m := steps[4].Message; !strings.HasPrefix(m, "karantina tertunda: ") || !strings.Contains(m, cause) {
+		t.Fatalf("quarantine step = %q", m)
+	}
+	if d := promotionDetails(t, g)[g.m.id]; !strings.Contains(d, cause) {
+		t.Fatalf("promotion detail = %q", d)
 	}
 }
 

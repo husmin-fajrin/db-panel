@@ -1627,8 +1627,13 @@ func (r *Runner) repointReplica(ctx context.Context, call agentCall, topo store.
 	}
 	acc, err := r.prepareReplicaLink(ctx, call, topo, rep, reasonPromote, by)
 	if err != nil {
-		if gone(err) {
+		// The link's preparation asks both agents: only the replica's own
+		// connection makes it "offline".
+		if !r.d.Hub.IsOnline(rep.ServerID) {
 			return offline()
+		}
+		if !r.d.Hub.IsOnline(topo.MasterServerID) {
+			return notUsable(fmt.Sprintf(textRepointMasterOffline, r.nameOf(topo.MasterServerID)))
 		}
 		cause := r.accountCause(err)
 		if cause.oldAgent == rep.ServerID {
@@ -1686,21 +1691,10 @@ func (r *Runner) repointReplica(ctx context.Context, call agentCall, topo store.
 		_ = r.promoteCmdErr(rep.ServerID, err) // marks the agent for an update
 		return notUsable(textRepointOldAgent)
 	case strings.Contains(err.Error(), phraseAlreadyPinned):
-		// The pin is this master already. When the replica follows it too,
-		// only its account is left to set (an earlier repoint whose answer
-		// was lost).
-		pinned := err
-		var st proto.MySQLStatus
-		if err := call(ctx, rep.ServerID, "mysql.status", nil, &st); err != nil {
-			if gone(err) {
-				return offline()
-			}
-			return failed(err)
-		}
-		if st.Replica == nil || !strings.EqualFold(st.Replica.SourceHost, topo.SourceHost) ||
-			st.Replica.SourcePort != topo.SourcePort {
-			return failed(pinned)
-		}
+		// The pin is this master already: an earlier repoint whose answer
+		// was lost. Only the account is left to set. A channel that is gone
+		// or follows another source (only the pin moved) is the agent's to
+		// refuse; it changes nothing of the replication then.
 		var after proto.ReplicaStatus
 		err := call(ctx, rep.ServerID, "mysql.setReplicationAccount",
 			proto.SetReplicationAccountParams{User: acc.Name, Password: accPassword, SSLCA: cred.SSLCA}, &after)
@@ -1839,8 +1833,12 @@ func (r *Runner) OnOnline(serverID int64) {
 		r.mu.Unlock()
 		return
 	}
-	r.wg.Add(4)
+	r.wg.Add(5)
 	r.mu.Unlock()
+	go func() {
+		defer r.wg.Done()
+		r.retryRepointsOn(serverID)
+	}()
 	go func() {
 		defer r.wg.Done()
 		r.payAccountDebtsOfMaster(r.base, serverID)
@@ -1859,6 +1857,30 @@ func (r *Runner) OnOnline(serverID int64) {
 		defer r.wg.Done()
 		r.refreshUnknownAccount(r.base, serverID)
 	}()
+}
+
+// retryRepointsOn repoints, when the agent of the master serverID connects,
+// the connected replicas of its topology still waiting for their repoint:
+// their own agents need not reconnect. Each goes the way of its own
+// reconnect (onOnline).
+func (r *Runner) retryRepointsOn(serverID int64) {
+	topo, err := r.d.Store.GetTopologyByMaster(serverID)
+	if errors.Is(err, store.ErrNotFound) {
+		return
+	}
+	var reps []store.Replica
+	if err == nil {
+		reps, err = r.d.Store.ListReplicas(topo.ID)
+	}
+	if err != nil {
+		r.log.Warn("waiting replicas not read", "server_id", serverID, "err", err)
+		return
+	}
+	for _, rep := range reps {
+		if rep.State == store.ReplicaNeedsRepoint && r.d.Hub.IsOnline(rep.ServerID) {
+			r.onOnline(rep.ServerID)
+		}
+	}
 }
 
 // autoInventoryEvery is how often at most refreshUnknownAccount reads a

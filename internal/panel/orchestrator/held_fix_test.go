@@ -23,7 +23,8 @@ import (
 // P239 (the brief's wording).
 const wantP239 = `Panel tidak bisa menyiapkan akun master yang dipakai agent untuk membandingkan server ini dengan master, ` +
 	`jadi "Start replika" tidak dikirim dan server ini tetap ditahan. Pastikan agent master dan agent server ini ` +
-	`tersambung, lalu tekan lagi. Bila tetap ditolak, "Resync ulang" juga tidak akan berjalan; penyebabnya tercatat ` +
+	`tersambung, lalu tekan lagi. Bila server master belum punya sertifikat MySQL dari panel, jalankan dulu Pasang ` +
+	`sertifikat MySQL di halaman server master. Bila tetap ditolak, "Resync ulang" juga tidak akan berjalan; penyebabnya tercatat ` +
 	`di log layanan panel dan perlu ditangani administrator panel.`
 
 // P240 (new, not in the brief's table): the planned-promote reason of a held

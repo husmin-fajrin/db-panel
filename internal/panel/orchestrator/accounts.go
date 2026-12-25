@@ -688,7 +688,7 @@ func (r *Runner) scheduleAccountPass(topologyID int64, at time.Time) {
 			delete(r.accountDue, topologyID)
 		}
 		r.accountsMu.Unlock()
-		r.payAccountDebts(r.base, topologyID)
+		r.payDebtsPass(r.base, topologyID)
 	})
 }
 
@@ -783,6 +783,73 @@ func (r *Runner) dropLocked(ctx context.Context, topo store.Topology, acc store.
 // accounts are ensured (no login test: the replica may be off) and marked
 // ones dropped. A master that is offline is not asked.
 func (r *Runner) payAccountDebts(ctx context.Context, topologyID int64) {
+	r.payDebtsWhile(ctx, topologyID, nil)
+}
+
+// payDebtsPass is payAccountDebts as a pass of its own runs it (on connect,
+// a timer, daily): nothing is sent while the topology's promote is
+// unfinished (promoteUnfinished), nor to a master the topology has no more.
+// A held pass is scheduled again. A job's own account work is not held.
+func (r *Runner) payDebtsPass(ctx context.Context, topologyID int64) {
+	r.payDebtsWhile(ctx, topologyID, func(topo store.Topology) bool {
+		now, err := r.d.Store.GetTopology(topo.ID)
+		if err == nil && now.MasterServerID == topo.MasterServerID && !r.promoteUnfinished(now) {
+			return false
+		}
+		r.scheduleAccountPass(topo.ID, r.now().Add(agentRequestLimit+accountSettleMargin))
+		return true
+	})
+}
+
+// promoteUnfinished reports whether a promote of topo is queued, running or
+// waiting, or stopped after mysql.promote was sent and can still be
+// finished (unfinishedPromote's notion). A store that cannot be read says
+// yes.
+func (r *Runner) promoteUnfinished(topo store.Topology) bool {
+	unread := func(err error) bool {
+		r.log.Warn("replica account debts held: promote state not read", "topology_id", topo.ID, "err", err)
+		return true
+	}
+	// The job exists on the old master before its promotion names it.
+	if j, busy, err := r.d.Store.ActiveJobForServer(topo.MasterServerID); err != nil {
+		return unread(err)
+	} else if busy && isPromote(j.Kind) {
+		return true
+	}
+	prom, err := r.d.Store.LatestPromotion(topo.ID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && prom.JobID == "") {
+		return false
+	}
+	if err != nil {
+		return unread(err)
+	}
+	j, _, err := r.d.Store.GetJob(prom.JobID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		return unread(err)
+	}
+	switch j.Status {
+	case store.JobSucceeded, store.JobCanceled:
+		return false
+	case store.JobQueued, store.JobRunning, store.JobWaiting:
+		return true
+	}
+	var st jobState
+	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil || !(st.PromoteSent || st.PastPoint) {
+		return false
+	}
+	reason, err := r.supersededBy(j)
+	if err != nil {
+		return unread(err)
+	}
+	return reason == ""
+}
+
+// payDebtsWhile is payAccountDebts, asking held (nil: never) before
+// anything is sent.
+func (r *Runner) payDebtsWhile(ctx context.Context, topologyID int64, held func(store.Topology) bool) {
 	unlock, err := r.lockAccounts(ctx, topologyID)
 	if err != nil {
 		return
@@ -795,7 +862,8 @@ func (r *Runner) payAccountDebts(ctx context.Context, topologyID int64) {
 		}
 		return
 	}
-	if !r.d.Hub.IsOnline(topo.MasterServerID) || r.masterBlocked(topo.MasterServerID) != nil {
+	if !r.d.Hub.IsOnline(topo.MasterServerID) || r.masterBlocked(topo.MasterServerID) != nil ||
+		(held != nil && held(topo)) {
 		return
 	}
 	r.dropOrphanAccounts(topologyID)
@@ -805,7 +873,7 @@ func (r *Runner) payAccountDebts(ctx context.Context, topologyID int64) {
 		return
 	}
 	for _, acc := range ensure {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || (held != nil && held(topo)) {
 			return
 		}
 		password, err := r.accountPassword(acc)
@@ -830,7 +898,7 @@ func (r *Runner) payAccountDebts(ctx context.Context, topologyID int64) {
 		}
 	}
 	for _, acc := range drop {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || (held != nil && held(topo)) {
 			return
 		}
 		_, err := r.dropLocked(ctx, topo, acc)
@@ -895,7 +963,7 @@ func (r *Runner) PayDebts(ctx context.Context) {
 		return
 	}
 	for _, t := range topos {
-		r.payAccountDebts(ctx, t.ID)
+		r.payDebtsPass(ctx, t.ID)
 	}
 }
 
@@ -909,7 +977,7 @@ func (r *Runner) payAccountDebtsOfMaster(ctx context.Context, serverID int64) {
 		}
 		return
 	}
-	r.payAccountDebts(ctx, topo.ID)
+	r.payDebtsPass(ctx, topo.ID)
 }
 
 // dropJobAccount marks for dropping the account a failed or canceled job

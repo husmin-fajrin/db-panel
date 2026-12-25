@@ -208,7 +208,8 @@ func (jr *jobRun) logHoldReleased(rs proto.ReplicaStatus) {
 // log, never into this text.
 var ErrHeldNoAccount = errors.New(`Panel tidak bisa menyiapkan akun master yang dipakai agent untuk membandingkan server ini dengan master, ` +
 	`jadi "Start replika" tidak dikirim dan server ini tetap ditahan. Pastikan agent master dan agent server ini ` +
-	`tersambung, lalu tekan lagi. Bila tetap ditolak, "Resync ulang" juga tidak akan berjalan; penyebabnya tercatat ` +
+	`tersambung, lalu tekan lagi. Bila server master belum punya sertifikat MySQL dari panel, jalankan dulu Pasang ` +
+	`sertifikat MySQL di halaman server master. Bila tetap ditolak, "Resync ulang" juga tidak akan berjalan; penyebabnya tercatat ` +
 	`di log layanan panel dan perlu ditangani administrator panel.`)
 
 // reasonHeldOther is P240 (not in the design): the reason a held replica is

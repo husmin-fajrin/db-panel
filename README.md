@@ -2161,8 +2161,9 @@ ini ringkasannya:
   "Panel tidak bisa menyiapkan akun master yang dipakai agent untuk
   membandingkan server ini dengan master, jadi "Start replika" tidak dikirim
   dan server ini tetap ditahan. Pastikan agent master dan agent server ini
-  tersambung, lalu tekan lagi. Bila tetap ditolak, "Resync ulang" juga tidak
-  akan berjalan; penyebabnya tercatat di log layanan panel dan perlu
+  tersambung, lalu tekan lagi. Bila server master belum punya sertifikat
+  MySQL dari panel, jalankan dulu Pasang sertifikat MySQL di halaman server
+  master. Bila tetap ditolak, "Resync ulang" juga tidak akan berjalan; penyebabnya tercatat di log layanan panel dan perlu
   ditangani administrator panel." Mengatur ulang akun itu dari panel belum
   dibangun; hanya administrator panel yang bisa memperbaikinya.
 - **Membuang tulisan server yang ditahan lewat root.** Perintah pemuatan
@@ -8074,6 +8075,7 @@ Bentuk pendek sebabnya, di dalam pesan lain:
 **Akun replika saat promote dan Arahkan sekarang.** Sesudah master berganti, panel memastikan akun setiap replika ada di master baru sebelum replika itu diarahkan ke sana.
 
 - "Replika <replika> belum mengikuti master baru <master>: akun replikasinya belum bisa dipakai (<sebab>). Master baru sudah berjalan. Buka halaman replika itu dan tekan Arahkan sekarang.". Replika berstatus Perlu diarahkan ulang; panel juga mencoba lagi saat agent-nya tersambung.
+- "agent di master <master> tidak tersambung; panel mencobanya lagi saat agent itu tersambung". Sebab di dalam pesan di atas.
 - "agent di replika itu versi lama; klik Pasang ulang agent di halaman server itu". Sebab di dalam pesan di atas.
 - "Replika <replika> tidak bisa diarahkan ulang dan ditandai Gagal. <pesan agent>". Jalan keluarnya Resync ulang di halaman replika itu.
 - "Alamat <alamat> yang tercatat di panel untuk server <server> tidak diubah karena berupa nama atau berbeda dari alamat yang dilihat master. Pastikan alamat itu masih menuju server ini; bila tidak, klik Pasang ulang agent supaya panel membaca alamatnya lagi, lalu jalankan Pasang sertifikat MySQL di halaman server itu.". Baris log pekerjaan, atau pemberitahuan di halaman replika.
@@ -8576,7 +8578,7 @@ Menjalankan **Start replika** hanya melepas tahanan bila agent membuktikan serve
 
 Replika yang terkunci dan masih menyimpan catatan promote ditahan agent apa pun keadaan replikasinya, dan Lepas replika dengan pilihan Lepas dan hentikan replikasi pada server seperti itu ditolak agent. Sesudah agent diperbarui, tiap replika terkunci yang masih menyimpan catatan promote lama dihentikan replikasinya dalam satu putaran penjaga dan tampil "Ditahan sesudah promote batal"; jalan keluarnya Start replika di halaman replikanya, yang melepasnya bila server itu tidak memuat apa pun di luar masternya.
 
-Bila kata sandi replikasi yang tersimpan di panel tidak bisa dibuka, tidak ada jalan keluar dari panel: Start replika dijawab "Panel tidak bisa menyiapkan akun master yang dipakai agent untuk membandingkan server ini dengan master, jadi "Start replika" tidak dikirim dan server ini tetap ditahan. Pastikan agent master dan agent server ini tersambung, lalu tekan lagi. Bila tetap ditolak, "Resync ulang" juga tidak akan berjalan; penyebabnya tercatat di log layanan panel dan perlu ditangani administrator panel." Mengatur ulang akun itu dari panel belum dibangun.
+Bila kata sandi replikasi yang tersimpan di panel tidak bisa dibuka, tidak ada jalan keluar dari panel: Start replika dijawab "Panel tidak bisa menyiapkan akun master yang dipakai agent untuk membandingkan server ini dengan master, jadi "Start replika" tidak dikirim dan server ini tetap ditahan. Pastikan agent master dan agent server ini tersambung, lalu tekan lagi. Bila server master belum punya sertifikat MySQL dari panel, jalankan dulu Pasang sertifikat MySQL di halaman server master. Bila tetap ditolak, "Resync ulang" juga tidak akan berjalan; penyebabnya tercatat di log layanan panel dan perlu ditangani administrator panel." Mengatur ulang akun itu dari panel belum dibangun.
 
 ## Catatan audit
 
