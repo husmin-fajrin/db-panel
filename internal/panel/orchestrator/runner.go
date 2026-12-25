@@ -815,7 +815,12 @@ func (r *Runner) execute(lj *liveJob, act action) {
 // failUnrunnable fails a job whose steps cannot be rebuilt (its params
 // unreadable, or a step list this panel does not know), with the reason.
 func (r *Runner) failUnrunnable(j store.Job, rows []store.JobStep, cause error) {
-	msg := truncate("pekerjaan tidak bisa dilanjutkan setelah pembaruan panel: "+cause.Error(), maxLogLine)
+	msg := "pekerjaan tidak bisa dilanjutkan setelah pembaruan panel: " + cause.Error()
+	if j.Kind == KindPrepareMaster {
+		// Ulangi would fail the same way: a new job is the exit.
+		msg = truncate(msg, maxLogLine-len(textPrepareAgain)-2) + ". " + textPrepareAgain
+	}
+	msg = truncate(msg, maxLogLine)
 	now := r.now()
 	if err := r.d.Store.SetStep(j.ID, j.CurrentStep, store.StepFailed, msg, now); err != nil {
 		r.log.Warn("fail step of unrunnable job", "job", j.ID, "err", err)
@@ -2100,11 +2105,8 @@ type jobState struct {
 
 	// create_replica, learned: the master offers TLS (replication and the
 	// copy are encrypted) and its lower_case_table_names.
-	MasterTLS bool `json:"master_tls,omitempty"`
-	// TopologyMade: this job created the topology, so its replication
-	// password is new (Siapkan master).
-	TopologyMade bool `json:"topology_made,omitempty"`
-	MasterLCTN   *int `json:"master_lctn,omitempty"`
+	MasterTLS  bool `json:"master_tls,omitempty"`
+	MasterLCTN *int `json:"master_lctn,omitempty"`
 	// AdminReplaced: the copy is done but brought the master's accounts;
 	// the snapshot step waits for the user to reconnect the target's MySQL
 	// and then verifies the copy instead of copying again.
@@ -2266,6 +2268,9 @@ func (e stepError) Error() string { return string(e) }
 // unsentStepError is the step error of a call that never left the panel
 // (jr.lastNotSent), for a caller that has only the error (sendEnsure).
 type unsentStepError struct{ stepError }
+
+// Unwrap lets stepErrText see the stepError, so the step is named once.
+func (e unsentStepError) Unwrap() error { return e.stepError }
 
 // catchUpError is a verify that ran out of time while replication itself
 // works: the job fails, but replication keeps running (stopping it would

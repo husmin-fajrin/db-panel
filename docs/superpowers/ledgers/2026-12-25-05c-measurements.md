@@ -429,6 +429,26 @@ juga hilang.
 hanya membersihkan salinan sebagian; dump semua database tidak perlu
 pembersihan. Perlu diingat: sampai flush, akun lama target masih berlaku.
 
+## U-15. `REQUIRE CIPHER` dan sertifikat klien
+
+Pertanyaan: apakah akun yang hanya `REQUIRE CIPHER` (tanpa X509, ISSUER atau
+SUBJECT) terputus bila `ssl_ca` diganti CA panel?
+
+Akun `sandi` dibuat dengan `REQUIRE CIPHER 'TLS_AES_128_GCM_SHA256'`; di
+`mysql.user`: `ssl_type='SPECIFIED'`, `x509_issuer=''`, `x509_subject=''`.
+Sertifikat klien yang dipakai adalah `client-cert.pem` buatan MySQL sendiri
+(ditandatangani `ssl_ca` semula).
+
+| Saat | tanpa sertifikat klien | dengan sertifikat klien CA lama | akun `REQUIRE SSL` |
+|---|---|---|---|
+| sebelum CA panel dipasang | ditolak (1045) | bisa | bisa |
+| sesudah CA panel dipasang | ditolak (1045) | gagal di TLS (`invalid connection`) | bisa |
+
+**Jawaban: ya, terputus.** MySQL 8.0 meminta sertifikat klien juga dari akun
+yang hanya `REQUIRE CIPHER`, dan memeriksanya terhadap `ssl_ca`. **Akibat:**
+semua akun `ssl_type` `X509` atau `SPECIFIED` tetap didaftar dalam penolakan.
+Dijaga oleh `TestRequireCipherAccountsAcrossInstall` (`tls_test.go`).
+
 ## Ringkasan
 
 | U | Jawaban | Varian yang diambil tugas berikutnya |
@@ -447,3 +467,4 @@ pembersihan. Perlu diingat: sampai flush, akun lama target masih berlaku.
 | U-12 | puncak 2 sesi donor (bawaan), 17 tanpa autotuning | hanya dicatat |
 | U-13 | thread Binlog Dump tertahan berakhir dalam kurang dari 1 detik sesudah `KILL` (`performance_schema.threads`); `PROCESSLIST` menyembunyikan sesi lebih awal | Tugas 3 `dropWait = 10 * time.Second`; `Remaining=0` berarti sambungan putus |
 | U-14 | `mysql.user` diganti seluruhnya, berlaku sejak flush | Tugas 7 hanya membersihkan salinan sebagian |
+| U-15 | akun yang hanya `REQUIRE CIPHER` juga butuh sertifikat klien, jadi terputus oleh CA panel | Tugas 10: tetap didaftar dalam penolakan |

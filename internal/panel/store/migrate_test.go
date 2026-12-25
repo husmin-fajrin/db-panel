@@ -49,8 +49,8 @@ func TestMigrateSkipsApplied(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 20 {
-		t.Fatalf("schema_migrations rows = %d, want 20", n)
+	if n != 21 {
+		t.Fatalf("schema_migrations rows = %d, want 21", n)
 	}
 }
 
@@ -59,8 +59,8 @@ func TestMigrateSkipsApplied(t *testing.T) {
 func TestMigrate0004Applies(t *testing.T) {
 	s := openTemp(t)
 	var v int
-	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 20 {
-		t.Fatalf("schema version = %d, %v; want 20", v, err)
+	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 21 {
+		t.Fatalf("schema version = %d, %v; want 21", v, err)
 	}
 	for _, table := range []string{"server_health", "status_events", "alerts", "audit_log", "confirmations", "server_tls", "health_samples", "start_marks", "alert_opens", "replica_accounts"} {
 		var n int
@@ -154,7 +154,7 @@ func TestMigrate0009BackfillsEmptyAndLarge(t *testing.T) {
 			t.Logf("migration 0009 over %d rows: %v", n, time.Since(start))
 			defer s.Close()
 			var v int
-			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 20 {
+			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 21 {
 				t.Fatalf("schema version = %d, %v", v, err)
 			}
 			lastOK, brokenAt, err := s.VerifyAuditChain()
@@ -504,5 +504,46 @@ func TestMigration0019(t *testing.T) {
 			t.Fatalf("old topology after 0019 = %+v, %v", topo, err)
 		}
 		s.Close()
+	}
+}
+
+// TestMigrate0021ExistingTopologyConfirmed: a topology made before 0021
+// counts as having its login confirmed; one made after does not until
+// SetLoginConfirmed.
+func TestMigrate0021ExistingTopologyConfirmed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel.db")
+	db := openAtVersion(t, path, 20)
+	for _, q := range []string{
+		`INSERT INTO servers (id, name, address, role, created_at) VALUES (1, 'lama', '10.0.0.1', 'master', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO topologies (master_server_id, repl_user, repl_password_enc, source_host, source_port, created_at)
+			VALUES (1, 'dbpanel_repl', x'00', '10.0.0.1', 3306, '2026-01-01T00:00:00Z')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	old, err := s.GetTopologyByMaster(1)
+	if err != nil || old.LoginUnconfirmed {
+		t.Fatalf("old topology LoginUnconfirmed = %v (%v)", old.LoginUnconfirmed, err)
+	}
+	srv, err := s.CreateServer("baru")
+	if err != nil {
+		t.Fatal(err)
+	}
+	topo, err := s.CreateTopology(srv.ID, "dbpanel_repl", []byte("x"), "10.0.0.2", 3306)
+	if err != nil || !topo.LoginUnconfirmed {
+		t.Fatalf("new topology LoginUnconfirmed = %v (%v)", topo.LoginUnconfirmed, err)
+	}
+	if err := s.SetLoginConfirmed(topo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetTopology(topo.ID); err != nil || got.LoginUnconfirmed {
+		t.Fatalf("after SetLoginConfirmed = %v (%v)", got.LoginUnconfirmed, err)
 	}
 }

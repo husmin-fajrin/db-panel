@@ -481,9 +481,9 @@ const msgOldAgent = "versi lama dan belum mengenal sertifikat MySQL. Klik Pasang
 	"jalankan perintahnya, lalu Ulangi."
 
 // TestOldAgentTLS: an agent from before the MySQL certificates answers
-// unknown_command (I4). Siapkan master and a replica's own certificate
-// (its master has none) skip the step with a warning; the mysql_tls job,
-// and a replica whose master has a certificate (it must verify it), fail
+// unknown_command (I4). A replica's own certificate (its master has none)
+// is skipped with a warning; Siapkan master, the mysql_tls job, and a
+// replica whose master has a certificate (it must verify it), fail
 // with the message saying what to do. Each marks the agent as needing an
 // update.
 func TestOldAgentTLS(t *testing.T) {

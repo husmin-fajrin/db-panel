@@ -304,7 +304,7 @@ func (l *checkList) add(id, status, title, detail string) *proto.Check {
 // after the version check and missing grants after the grants check: what
 // follows would be read from an unsupported server or a partial status.
 func evaluatePreflight(p proto.PreflightParams, f preflightFacts) proto.PreflightResult {
-	res := proto.PreflightResult{Status: f.Status, ClientCertRefusal: f.ClientCertRefusal}
+	res := proto.PreflightResult{Status: f.Status, ServedCertCheck: true, ClientCertRefusal: f.ClientCertRefusal}
 	var l checkList
 	finish := func() proto.PreflightResult {
 		res.Checks = []proto.Check(l)

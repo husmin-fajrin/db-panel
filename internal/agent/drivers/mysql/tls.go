@@ -104,7 +104,14 @@ func (d *Driver) registerTLS(reg *commands.Registry) {
 		d.tlsMu.Lock()
 		defer d.tlsMu.Unlock()
 		if p.CheckOnly {
-			return checkInstalledTLS(ctx, h, d.Creds, in.verifyHost)
+			res, err := checkInstalledTLS(ctx, h, d.Creds, in.verifyHost)
+			if err != nil {
+				if d.Logger != nil {
+					d.Logger.Warn("mysql tls check failed", "verify_host", p.VerifyHost, "err", err)
+				}
+				return nil, err
+			}
+			return res, nil
 		}
 		res, err := installTLS(ctx, h, d.Creds, in)
 		if err != nil {
@@ -213,7 +220,46 @@ func parseCA(s string) (parsedCert, error) {
 type tlsInstall struct {
 	cert, ca   parsedCert
 	verifyHost string
+	// onDisk: cert and ca were read from the installed files (check_only),
+	// not sent by the panel.
+	onDisk bool
 }
+
+// The agent's words for a served certificate that is not proven. The panel
+// shows them as the cause; each is quoted in README.md and in
+// web/templates/panduan.html.
+const (
+	// textCheckNoDataDir is P617.
+	textCheckNoDataDir = "direktori data MySQL tidak diketahui"
+	// textCheckOpenDataDir is P618, before the system's error.
+	textCheckOpenDataDir = "direktori data MySQL tidak bisa dibuka"
+	// textCheckAbsent is P619.
+	textCheckAbsent = "berkas sertifikat MySQL panel tidak ada di server ini"
+	// textCheckIncomplete is P620, before the system's error.
+	textCheckIncomplete = "berkas sertifikat MySQL panel tidak lengkap di server ini"
+	// textCheckUnread is P621, before the system's error.
+	textCheckUnread = "berkas sertifikat MySQL panel tidak bisa dibaca"
+	// textCheckNotDir is P622: the path.
+	textCheckNotDir = "%s bukan direktori"
+	// textCheckBadCert is P623, before the parser's words.
+	textCheckBadCert = "berkas sertifikat MySQL panel di server ini bukan sertifikat yang sah"
+	// textCheckKey is P624.
+	textCheckKey = "kunci MySQL terpasang tidak cocok dengan sertifikat terpasang"
+	// textCheckVars is P625: the directory.
+	textCheckVars = "ssl_ca, ssl_cert atau ssl_key MySQL tidak menunjuk ke berkas di %s"
+	// textCheckOtherSerial is P626: the serial served and the installed.
+	textCheckOtherSerial = "MySQL menyajikan sertifikat bernomor seri %s, bukan %s yang terpasang di server ini"
+	// textCheckOtherBytes is P627: the serial served.
+	textCheckOtherBytes = "MySQL menyajikan sertifikat bernomor seri %s yang isinya berbeda dari yang terpasang di server ini"
+	// textServedNone is P628.
+	textServedNone = "MySQL tidak menyajikan sertifikat"
+	// textServedFail is P629: the address checked, before the error.
+	textServedFail = "sambungan baru dengan verifikasi sertifikat untuk %s gagal"
+	// textServedNoTLS is P630.
+	textServedNoTLS = "sambungan tidak memakai TLS"
+	// textTLSVarsUnread is P631, before MySQL's error.
+	textTLSVarsUnread = "baca pengaturan TLS MySQL"
+)
 
 // validateTLSInstall checks p: a server certificate the CA signed, the CA,
 // and the name to check the served certificate against.
@@ -445,7 +491,7 @@ type tlsVars struct{ ca, cert, key sql.NullString }
 func readTLSVars(ctx context.Context, db *sql.DB) (tlsVars, error) {
 	var v tlsVars
 	if err := db.QueryRowContext(ctx, "SELECT @@GLOBAL.ssl_ca, @@GLOBAL.ssl_cert, @@GLOBAL.ssl_key").Scan(&v.ca, &v.cert, &v.key); err != nil {
-		return v, fmt.Errorf("baca pengaturan TLS MySQL: %w", err)
+		return v, fmt.Errorf(textTLSVarsUnread+": %w", err)
 	}
 	return v, nil
 }
@@ -526,41 +572,41 @@ func checkInstalledTLS(ctx context.Context, h Host, creds CredentialStore, verif
 	var res proto.TLSInstallResult
 	l := h.Layout()
 	if l.DataDir == "" {
-		return res, errors.New("direktori data MySQL tidak diketahui")
+		return res, errors.New(textCheckNoDataDir)
 	}
 	// Opened without openTLSDir, which creates and repairs the directory.
 	data, err := os.OpenRoot(l.DataDir)
 	if err != nil {
-		return res, fmt.Errorf("buka direktori data MySQL: %w", err)
+		return res, fmt.Errorf(textCheckOpenDataDir+": %w", err)
 	}
 	defer data.Close()
 	if fi, err := data.Lstat(tlsDirName); errors.Is(err, os.ErrNotExist) {
-		return res, errors.New("sertifikat MySQL panel belum terpasang di server ini")
+		return res, errors.New(textCheckAbsent)
 	} else if err != nil {
-		return res, fmt.Errorf("baca %s: %w", TLSDir(l), err)
+		return res, fmt.Errorf(textCheckUnread+": %w", err)
 	} else if !fi.IsDir() {
-		return res, fmt.Errorf("%s bukan direktori", TLSDir(l))
+		return res, fmt.Errorf(textCheckNotDir, TLSDir(l))
 	}
 	root, err := data.OpenRoot(tlsDirName)
 	if err != nil {
-		return res, fmt.Errorf("buka %s: %w", TLSDir(l), err)
+		return res, fmt.Errorf(textCheckUnread+": %w", err)
 	}
 	defer root.Close()
 	var files [3][]byte
 	for i, name := range []string{tlsCertFile, tlsCAFile, tlsKeyFile} {
 		if files[i], err = root.ReadFile(name); err != nil {
-			return res, fmt.Errorf("sertifikat MySQL panel belum terpasang lengkap di server ini: %w", err)
+			return res, fmt.Errorf(textCheckIncomplete+": %w", err)
 		}
 	}
-	in := tlsInstall{verifyHost: verifyHost}
+	in := tlsInstall{verifyHost: verifyHost, onDisk: true}
 	if in.cert, err = parseCertPEM(string(files[0]), "sertifikat MySQL terpasang"); err != nil {
-		return res, err
+		return res, fmt.Errorf(textCheckBadCert+": %w", err)
 	}
 	if in.ca, err = parseCA(string(files[1])); err != nil {
-		return res, err
+		return res, fmt.Errorf(textCheckBadCert+": %w", err)
 	}
 	if !keyMatches(files[2], in.cert.cert) {
-		return res, errors.New("kunci MySQL terpasang tidak cocok dengan sertifikat terpasang")
+		return res, errors.New(textCheckKey)
 	}
 	db, err := openAdmin(ctx, h)
 	if err != nil {
@@ -572,7 +618,7 @@ func checkInstalledTLS(ctx context.Context, h Host, creds CredentialStore, verif
 		return res, err
 	}
 	if want := installedVars(l); vars != want {
-		return res, fmt.Errorf("ssl_ca, ssl_cert atau ssl_key MySQL tidak menunjuk ke berkas di %s", TLSDir(l))
+		return res, fmt.Errorf(textCheckVars, TLSDir(l))
 	}
 	if res.Serial, err = checkServedCert(ctx, l, creds, in); err != nil {
 		return res, err
@@ -681,9 +727,29 @@ func installTLS(ctx context.Context, h Host, creds CredentialStore, in tlsInstal
 	return res, nil
 }
 
+// refusedAccountName is user@host as the client-certificate refusal lists
+// it. A quote, comma, space, backslash or unprintable character is written
+// as its code (\x27, \u202e): the panel's censor would take everything from
+// a lone quote on, and the names must stay apart in the list.
+func refusedAccountName(user, host string) string {
+	var b strings.Builder
+	for _, r := range user + "@" + host {
+		switch {
+		case r != '\'' && r != '"' && r != ',' && r != ' ' && r != '\\' && unicode.IsPrint(r):
+			b.WriteRune(r)
+		case r < 0x100:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		}
+	}
+	return b.String()
+}
+
 // refuseClientCertAccounts refuses an install that would change MySQL's
 // ssl_ca while accounts log in with client certificates (REQUIRE X509,
-// ISSUER or SUBJECT): MySQL checks those against ssl_ca, and the panel's CA
+// ISSUER, SUBJECT or CIPHER: MySQL asks a client certificate of a
+// cipher-only account too, U-15): MySQL checks those against ssl_ca, and the panel's CA
 // in its place would lock the applications out (I7). An unset ssl_ca, or
 // the panel's own from an earlier install, is no change.
 func refuseClientCertAccounts(ctx context.Context, db *sql.DB, old tlsVars, newCA string) error {
@@ -704,7 +770,7 @@ func refuseClientCertAccounts(ctx context.Context, db *sql.DB, old tlsVars, newC
 		}
 		// Unquoted: the panel censors quoted literals, and these names are
 		// what the operator has to act on.
-		names = append(names, user+"@"+host)
+		names = append(names, refusedAccountName(user, host))
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("baca akun bersertifikat klien: %w", err)
@@ -746,16 +812,24 @@ func rollbackTLS(ctx context.Context, db *sql.DB, rot *rotation, old tlsVars, ca
 // number, then the same bytes. It returns the served serial as installTLS
 // reports it (32 hex digits).
 func matchServedCert(peer []*x509.Certificate, want *x509.Certificate) (string, error) {
+	return compareServed(peer, want,
+		"MySQL menyajikan sertifikat bernomor seri %s, bukan %s yang dikirim panel",
+		"MySQL menyajikan sertifikat bernomor seri %s yang isinya berbeda dari yang dikirim panel")
+}
+
+// compareServed is matchServedCert with the words for another serial number
+// and for the same number with other bytes.
+func compareServed(peer []*x509.Certificate, want *x509.Certificate, otherSerial, otherBytes string) (string, error) {
 	if len(peer) == 0 {
-		return "", errors.New("MySQL tidak menyajikan sertifikat")
+		return "", errors.New(textServedNone)
 	}
 	got := peer[0]
 	serial := fmt.Sprintf("%032x", got.SerialNumber)
 	if got.SerialNumber.Cmp(want.SerialNumber) != 0 {
-		return "", fmt.Errorf("MySQL menyajikan sertifikat bernomor seri %s, bukan %032x yang dikirim panel", serial, want.SerialNumber)
+		return "", fmt.Errorf(otherSerial, serial, fmt.Sprintf("%032x", want.SerialNumber))
 	}
 	if !got.Equal(want) {
-		return "", fmt.Errorf("MySQL menyajikan sertifikat bernomor seri %s yang isinya berbeda dari yang dikirim panel", serial)
+		return "", fmt.Errorf(otherBytes, serial)
 	}
 	return serial, nil
 }
@@ -791,7 +865,13 @@ func checkServedCert(ctx context.Context, l Layout, creds CredentialStore, in tl
 		MinVersion: tls.VersionTLS12,
 		// Runs after the chain and the name are verified.
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			serial, err := matchServedCert(cs.PeerCertificates, in.cert.cert)
+			match := matchServedCert
+			if in.onDisk {
+				match = func(peer []*x509.Certificate, want *x509.Certificate) (string, error) {
+					return compareServed(peer, want, textCheckOtherSerial, textCheckOtherBytes)
+				}
+			}
+			serial, err := match(cs.PeerCertificates, in.cert.cert)
 			if err != nil {
 				return err
 			}
@@ -812,7 +892,7 @@ func checkServedCert(ctx context.Context, l Layout, creds CredentialStore, in tl
 		return served, nil
 	}
 	if err == nil {
-		err = errors.New("sambungan tidak memakai TLS")
+		err = errors.New(textServedNoTLS)
 	}
-	return "", fmt.Errorf("sambungan baru dengan verifikasi sertifikat untuk %s gagal: %w", in.verifyHost, err)
+	return "", fmt.Errorf(textServedFail+": %w", in.verifyHost, err)
 }

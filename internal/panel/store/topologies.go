@@ -28,9 +28,13 @@ type Topology struct {
 	// address the panel took itself). SourceChangedAt is when; nil then.
 	SourceChangedBy string
 	SourceChangedAt *time.Time
+	// LoginUnconfirmed: the replication account has not been confirmed
+	// made with ReplPasswordEnc (set by CreateTopology, cleared by
+	// SetLoginConfirmed; false for topologies from before migration 0021).
+	LoginUnconfirmed bool
 }
 
-const topologyColumns = `id, master_server_id, repl_user, repl_password_enc, source_host, source_port, created_at, cutover_pending, old_master_server_id, source_changed_by, source_changed_at`
+const topologyColumns = `id, master_server_id, repl_user, repl_password_enc, source_host, source_port, created_at, cutover_pending, old_master_server_id, source_changed_by, source_changed_at, login_unconfirmed`
 
 func scanTopology(r rowScanner) (Topology, error) {
 	var (
@@ -39,12 +43,14 @@ func scanTopology(r rowScanner) (Topology, error) {
 		pending   int
 		changedBy sql.NullString
 		changedAt sql.NullString
+		unconfirm int
 	)
 	if err := r.Scan(&t.ID, &t.MasterServerID, &t.ReplUser, &t.ReplPasswordEnc, &t.SourceHost, &t.SourcePort, &created, &pending,
-		&t.OldMasterServerID, &changedBy, &changedAt); err != nil {
+		&t.OldMasterServerID, &changedBy, &changedAt, &unconfirm); err != nil {
 		return Topology{}, err
 	}
 	t.CutoverPending = pending != 0
+	t.LoginUnconfirmed = unconfirm != 0
 	t.SourceChangedBy = changedBy.String
 	var err error
 	if t.CreatedAt, err = parseTime(created); err != nil {
@@ -182,8 +188,8 @@ func (s *Store) CreateTopology(masterServerID int64, replUser string, replPasswo
 	if replPasswordEnc == nil {
 		replPasswordEnc = []byte{}
 	}
-	res, err := tx.Exec(`INSERT INTO topologies (master_server_id, repl_user, repl_password_enc, source_host, source_port, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
+	res, err := tx.Exec(`INSERT INTO topologies (master_server_id, repl_user, repl_password_enc, source_host, source_port, created_at, login_unconfirmed)
+		VALUES (?, ?, ?, ?, ?, ?, 1)`,
 		masterServerID, replUser, replPasswordEnc, sourceHost, sourcePort, formatTime(time.Now()))
 	if err != nil {
 		return Topology{}, fmt.Errorf("insert topology: %w", err)
@@ -466,6 +472,12 @@ func (s *Store) ClearOldMaster(serverID int64) error {
 		return fmt.Errorf("clear old master: %w", err)
 	}
 	return nil
+}
+
+// SetLoginConfirmed records that the replication account was made with the
+// topology's stored password.
+func (s *Store) SetLoginConfirmed(topologyID int64) error {
+	return s.execOne(`UPDATE topologies SET login_unconfirmed = 0 WHERE id = ?`, topologyID)
 }
 
 // SetCutoverPending records whether clients still have to be cut over to

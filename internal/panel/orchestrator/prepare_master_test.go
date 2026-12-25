@@ -20,7 +20,7 @@ import (
 // scriptPrepare scripts a master whose preflight passes and whose configure
 // needs a restart when restartReasons is not empty.
 func scriptPrepare(fa *fakeAgent, restartReasons ...string) {
-	fa.reply("mysql.preflight", proto.PreflightResult{Status: masterStatus(), Worst: proto.CheckWarn, Checks: []proto.Check{
+	fa.reply("mysql.preflight", proto.PreflightResult{Status: masterStatus(), Worst: proto.CheckWarn, ServedCertCheck: true, Checks: []proto.Check{
 		{ID: "repl_user", Status: proto.CheckWarn, Title: "User replikasi", Detail: "user dbpanel_repl belum ada; akan dibuat"},
 	}})
 	fa.reply("mysql.configure", proto.ConfigureResult{Applied: []string{"gtid_mode=ON"}, ServerID: 1,
@@ -114,27 +114,161 @@ func TestPrepareMasterKeepsExistingReplAccount(t *testing.T) {
 	fa := e.connectedMaster("db-master")
 	scriptPrepare(fa)
 	fa.fail("mysql.createReplUser", exists)
+	start := func(want string) store.Job {
+		t.Helper()
+		id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, _ := e.waitJob(id, want)
+		return j
+	}
+	dropUser := func(j store.Job) {
+		t.Helper()
+		wantContains(t, j.Error, "sudah ada di master ini", "DROP USER 'dbpanel_repl'@'%';", "Ulangi")
+		if inv, err := e.st.GetInventory(fa.id); err != nil || inv.MasterReady {
+			t.Errorf("MasterReady = %v (%v), want false", inv.MasterReady, err)
+		}
+	}
 
+	dropUser(start(store.JobFailed))
+	// The topology exists now, but its password has never made the account:
+	// a new job ends the same way.
+	dropUser(start(store.JobFailed))
+
+	// The account dropped: the next job makes it.
+	fa.reply("mysql.createReplUser", nil)
+	start(store.JobSucceeded)
+	// From then on the account is this topology's: it stays.
+	fa.fail("mysql.createReplUser", exists)
+	j := start(store.JobSucceeded)
+	if log := e.jobLog(j.ID); !strings.Contains(log, "sudah ada di master; sandinya tidak diubah") {
+		t.Errorf("job log lacks the kept-account note:\n%s", log)
+	}
+}
+
+// A job that fails before the login leaves the topology unconfirmed; a new
+// job that makes the login confirms it.
+func TestPrepareMasterNewJobAfterFailureSucceeds(t *testing.T) {
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	scriptPrepare(fa)
+	fa.fail("mysql.createReplUser", "disk penuh")
+	for _, want := range []string{store.JobFailed, store.JobSucceeded} {
+		if want == store.JobSucceeded {
+			fa.reply("mysql.createReplUser", nil)
+		}
+		id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.waitJob(id, want)
+	}
+	if inv, err := e.st.GetInventory(fa.id); err != nil || !inv.MasterReady {
+		t.Errorf("MasterReady = %v (%v)", inv.MasterReady, err)
+	}
+	if topo, err := e.st.GetTopologyByMaster(fa.id); err != nil || topo.LoginUnconfirmed {
+		t.Errorf("topology LoginUnconfirmed = %v (%v)", topo.LoginUnconfirmed, err)
+	}
+}
+
+// An agent that cannot check the served certificate (it would take the
+// check for an install, and answer a PEM error) is refused before anything
+// changes.
+func TestPrepareMasterRequiresServedCertCheck(t *testing.T) {
+	const want = "Agent di db-master versi lama dan belum bisa memeriksa sertifikat yang disajikan MySQL. " +
+		"Belum ada data yang diubah. Klik Pasang ulang agent di halaman server itu, jalankan perintahnya, lalu tekan Ulangi."
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	scriptPrepare(fa)
+	fa.reply("mysql.preflight", proto.PreflightResult{Status: masterStatus(), Worst: proto.CheckOK})
+	fa.fail("mysql.tlsInstall", "sertifikat MySQL bukan PEM CERTIFICATE")
 	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	j, _ := e.waitJob(id, store.JobFailed)
-	for _, want := range []string{"sudah ada di master ini", "DROP USER 'dbpanel_repl'@'%';", "Ulangi"} {
-		if !strings.Contains(j.Error, want) {
-			t.Errorf("job error %q lacks %q", j.Error, want)
-		}
+	if j.CurrentStep != 0 || j.Error != want {
+		t.Errorf("step %d error\n%q\nwant\n%q", j.CurrentStep, j.Error, want)
 	}
+	wantCmds(t, "master", fa.cmds(0), []string{"mysql.preflight"})
+	if got := e.alerts.needsUpgrade(); len(got) != 1 || got[0] != fa.id {
+		t.Errorf("AgentNeedsUpgrade = %v", got)
+	}
+}
 
-	// The topology now exists: a run with its password keeps the account.
-	id, err = e.r.StartPrepareMaster(context.Background(), fa.id)
+// On a server that already is a ready master a refused certificate leaves it
+// one: the text says so.
+func TestPrepareMasterCertFailureOnReadyMaster(t *testing.T) {
+	const label = "Pesan dari agent db-master (bukan dari panel): "
+	rolledBack := "pasang sertifikat MySQL gagal, sertifikat lama dipakai lagi: MySQL menolak"
+	notBack := "pasang sertifikat MySQL gagal: MySQL menolak; " + proto.PhraseOldCertNotBack + " (kembalikan berkas: x)"
+	want := func(cause, third string) string {
+		return "Sertifikat MySQL tidak bisa dipasang di master db-master. Sebab: " + cause + ". " + third +
+			" Perbaiki sebabnya, lalu tekan Ulangi."
+	}
+	for name, c := range map[string]struct{ agent, want string }{
+		"refused": {rolledBack, want(label+rolledBack,
+			"Data dan sertifikat lama tidak berubah, dan master tetap dipakai seperti sebelumnya.")},
+		"rollback failed": {notBack, want(label+notBack,
+			"Sertifikat lama juga tidak berhasil dimuat kembali; periksa TLS MySQL di server itu.")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			fa, _ := e.readyMaster("db-master")
+			scriptPrepare(fa)
+			fa.fail("mysql.tlsInstall", c.agent)
+			id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j, _ := e.waitJob(id, store.JobFailed)
+			exactly(c.want)(t, j.Error)
+			if inv, err := e.st.GetInventory(fa.id); err != nil || !inv.MasterReady {
+				t.Errorf("MasterReady = %v (%v)", inv.MasterReady, err)
+			}
+		})
+	}
+}
+
+// The way out after the cause survives a cause that quotes: one cut inside a
+// quoted literal, and one MySQL's parse error censors to the end.
+func TestPrepareMasterQuotedCauseKeepsExit(t *testing.T) {
+	for name, cause := range map[string]string{
+		"cut inside a literal": "MySQL menolak: '" + strings.Repeat("baris ", 300) + "' tidak dikenal",
+		"parse error":          "MySQL menolak: Error 1064: near 'SET x' at line 1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			fa := e.connectedMaster("db-master")
+			scriptPrepare(fa)
+			fa.fail("mysql.tlsInstall", cause)
+			id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j, _ := e.waitJob(id, store.JobFailed)
+			wantContains(t, j.Error, "Sebab: Pesan dari agent db-master (bukan dari panel): MySQL menolak: ",
+				"Data dan sertifikat lama tidak berubah. Perbaiki sebabnya, lalu tekan Ulangi.")
+			if strings.Contains(j.Error, "SET x") || strings.Contains(j.Error, "baris baris") {
+				t.Errorf("quoted value shown: %q", j.Error)
+			}
+		})
+	}
+}
+
+// A call that never left the panel names the step once.
+func TestPrepareMasterUnsentStepText(t *testing.T) {
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	scriptPrepare(fa)
+	fa.detach()
+	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.waitJob(id, store.JobSucceeded)
-	if log := e.jobLog(id); !strings.Contains(log, "sudah ada di master; sandinya tidak diubah") {
-		t.Errorf("job log lacks the kept-account note:\n%s", log)
-	}
+	j, _ := e.waitJob(id, store.JobFailed)
+	exactly("agent db-master terputus saat Periksa master")(t, j.Error)
 }
 
 // TestDropUserHintNamesActualHost: the DROP USER the failed job suggests
@@ -295,7 +429,7 @@ func TestPrepareMasterMixedBinlogFormat(t *testing.T) {
 	scriptPrepare(fa)
 	st := masterStatus()
 	st.BinlogFormat, st.ServerID = "MIXED", 0
-	fa.reply("mysql.preflight", proto.PreflightResult{Status: st, Worst: proto.CheckWarn, Checks: []proto.Check{
+	fa.reply("mysql.preflight", proto.PreflightResult{Status: st, Worst: proto.CheckWarn, ServedCertCheck: true, Checks: []proto.Check{
 		{ID: "server_id", Status: proto.CheckWarn, Title: "server_id", Detail: "server_id masih 0"},
 		{ID: "binlog_format", Status: proto.CheckWarn, Title: "Format binlog", Detail: "binlog_format = MIXED; replikasi butuh ROW"},
 	}})
@@ -564,7 +698,7 @@ func TestPrepareMasterP393PanelSentence(t *testing.T) {
 				if _, err := e.st.AddReplica(topo.ID, fa.id, nil); err != nil {
 					t.Error(err)
 				}
-				return proto.PreflightResult{Status: masterStatus(), Worst: proto.CheckOK}, nil
+				return proto.PreflightResult{Status: masterStatus(), Worst: proto.CheckOK, ServedCertCheck: true}, nil
 			})
 		}
 		id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
@@ -619,7 +753,8 @@ func TestPrepareMasterStopsBeforeAnyChangeOnClientCertAccounts(t *testing.T) {
 	fa := e.connectedMaster("db-master")
 	scriptPrepare(fa)
 	const refusal = "akun aplikasi@% memakai sertifikat klien yang diperiksa MySQL dengan ssl_ca saat ini (ca.pem)"
-	fa.reply("mysql.preflight", proto.PreflightResult{Status: masterStatus(), Worst: proto.CheckOK, ClientCertRefusal: refusal})
+	fa.reply("mysql.preflight", proto.PreflightResult{Status: masterStatus(), Worst: proto.CheckOK, ServedCertCheck: true,
+		ClientCertRefusal: refusal})
 	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
 	if err != nil {
 		t.Fatal(err)
@@ -767,7 +902,7 @@ func TestPrepareMasterCreatesLoginLast(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ := e2.waitJob(id, store.JobFailed)
-	wantContains(t, j.Error, "Sertifikat MySQL di master db-master sudah dipasang, tetapi sesudah MySQL menyala",
+	wantContains(t, j.Error, "Panel sudah memasang sertifikat MySQL di master db-master, tetapi sesudah MySQL menyala",
 		strings.Repeat("0f", 16), "Akun replikasi tidak disentuh.", "mulai lagi Siapkan master")
 	if j.CurrentStep != 4 || fa.count("mysql.createReplUser") != 0 {
 		t.Errorf("step %d, %d logins", j.CurrentStep, fa.count("mysql.createReplUser"))

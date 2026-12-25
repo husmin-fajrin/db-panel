@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/grants"
+	"github.com/husmin-fajrin/db-panel/internal/panel/redact"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -73,9 +74,22 @@ const (
 		"akun itu supaya tidak memakai sertifikat klien (sebagai root MySQL: ALTER USER … REQUIRE SSL;) sesudah aplikasinya " +
 		"siap, lalu tekan Ulangi. Bila akun itu harus tetap memakai sertifikat klien, server ini tidak bisa dipakai sebagai " +
 		"master atau replika di panel."
+	// textReadyMasterCertFailed is P615, P530 on a server that already is a
+	// ready master: the master's name, the cause and one of
+	// textReadyCertUnchanged and textCertNotBack.
+	textReadyMasterCertFailed = "Sertifikat MySQL tidak bisa dipasang di master %s. Sebab: %s. %s Perbaiki sebabnya, lalu tekan Ulangi."
+	// textReadyCertUnchanged is P615's third sentence.
+	textReadyCertUnchanged = "Data dan sertifikat lama tidak berubah, dan master tetap dipakai seperti sebelumnya."
+	// textPrepareOldAgent is P614, an agent that cannot check the served
+	// certificate, refused before anything changes: the server's name.
+	textPrepareOldAgent = "Agent di %s versi lama dan belum bisa memeriksa sertifikat yang disajikan MySQL. " +
+		"Belum ada data yang diubah. Klik Pasang ulang agent di halaman server itu, jalankan perintahnya, lalu tekan Ulangi."
+	// textPrepareAgain is P616, after the reason a stored Siapkan master job
+	// cannot be run.
+	textPrepareAgain = "Mulai lagi Siapkan master di halaman server itu."
 	// textMasterCertUnproven is P610, the check in Verifikasi: the master's
 	// name and the cause.
-	textMasterCertUnproven = "Sertifikat MySQL di master %s sudah dipasang, tetapi sesudah MySQL menyala sertifikat itu " +
+	textMasterCertUnproven = "Panel sudah memasang sertifikat MySQL di master %s, tetapi sesudah MySQL menyala sertifikat itu " +
 		"belum terbukti disajikan. Sebab: %s. Akun replikasi tidak disentuh. Perbaiki sebabnya, lalu " +
 		"tekan Ulangi; bila tetap sama, mulai lagi Siapkan master di halaman server itu supaya sertifikatnya dipasang ulang."
 	// textMasterCertUnsure is P611, an install whose outcome is not known:
@@ -91,13 +105,21 @@ const (
 		"dibuat. Mulai lagi Siapkan master di halaman server itu."
 )
 
-// fitCause is err's text, cut so that the whole of format with it fits a
-// step's message (stepErrText cuts at maxLogLine): the sentences after the
-// cause, which name the way out, are never lost. args are format's other
-// fills, with "" where the cause goes.
+// fitCause is err's text, censored and then cut so that the whole of format
+// with it fits a step's message (stepErrText censors, then cuts at
+// maxLogLine): the sentences after the cause, which name the way out, are
+// never lost to a cut or to the censoring of a quote the cause left open.
+// args are format's other fills, with "" where the cause goes.
 func fitCause(err error, format string, args ...any) string {
 	room := maxLogLine - len(fmt.Sprintf(format, args...))
-	return strings.TrimRight(truncate(err.Error(), room), ". ")
+	cause := strings.TrimRight(truncate(redact.Quotes(err.Error()), room), ". ")
+	// A cut inside a kept quote, or a quote after which MySQL's text is
+	// censored to the end, would censor what follows the cause: then the
+	// cause, already censored, goes without its quotes.
+	if after := cause + ". x y z"; redact.Quotes(after) != after {
+		cause = strings.NewReplacer("'", "", `"`, "").Replace(cause)
+	}
+	return cause
 }
 
 // clientCertError is the agent's words naming the client-certificate
@@ -121,11 +143,25 @@ func (jr *jobRun) masterCertError(cause error) error {
 	if _, ok := errors.AsType[certUnsureError](cause); ok {
 		return stepError(fmt.Sprintf(textMasterCertUnsure, name, fitCause(cause, textMasterCertUnsure, name, "")))
 	}
-	third := textCertUnchanged
+	format, third := textMasterCertFailed, textCertUnchanged
+	if jr.readyMaster() {
+		format, third = textReadyMasterCertFailed, textReadyCertUnchanged
+	}
 	if strings.Contains(said, proto.PhraseOldCertNotBack) {
 		third = textCertNotBack
 	}
-	return stepError(fmt.Sprintf(textMasterCertFailed, name, fitCause(cause, textMasterCertFailed, name, "", third), third))
+	return stepError(fmt.Sprintf(format, name, fitCause(cause, format, name, "", third), third))
+}
+
+// readyMaster reports whether the job's server already is a master ready
+// for replicas (Siapkan ulang): this job sets MasterReady only at its end.
+func (jr *jobRun) readyMaster() bool {
+	srv, err := jr.r.d.Store.GetServer(jr.job.ServerID)
+	if err != nil || srv.Role != store.RoleMaster {
+		return false
+	}
+	inv, err := jr.r.d.Store.GetInventory(jr.job.ServerID)
+	return err == nil && inv.MasterReady
 }
 
 // StartPrepareMaster starts the prepare_master job: check the server, make
@@ -192,6 +228,14 @@ func (jr *jobRun) masterPreflight(ctx context.Context, _ bool) (outcome, error) 
 	if res.Worst == proto.CheckFail {
 		return outcome{}, agentTextError{server: jr.serverName(jr.job.ServerID), text: failedChecks(res.Checks, proto.CheckFail)}
 	}
+	if !res.ServedCertCheck {
+		// Such an agent would take Verifikasi's check for an install and
+		// fail it after the certificate was put in place.
+		if jr.r.d.Alerts != nil {
+			jr.r.d.Alerts.AgentNeedsUpgrade(jr.job.ServerID)
+		}
+		return outcome{}, stepError(fmt.Sprintf(textPrepareOldAgent, jr.serverName(jr.job.ServerID)))
+	}
 	if res.ClientCertRefusal != "" {
 		// Before anything is changed; the install would refuse (step 3).
 		return outcome{}, clientCertError(agentTextError{server: jr.serverName(jr.job.ServerID), text: res.ClientCertRefusal})
@@ -224,11 +268,9 @@ func (jr *jobRun) masterConfigure(ctx context.Context, _ bool) (outcome, error) 
 	}
 	// Here, not with the login: the certificate must hold the topology's
 	// source address.
-	_, created, err := jr.ensureTopology()
-	if err != nil {
+	if _, err := jr.ensureTopology(); err != nil {
 		return outcome{}, err
 	}
-	jr.st.TopologyMade = jr.st.TopologyMade || created
 	jr.st.NeedsRestart, jr.st.RestartReasons = res.NeedsRestart, res.RestartReasons
 	jr.save()
 	if res.NeedsRestart {
@@ -288,7 +330,11 @@ const accountExistsOnPinnedMaster = "sudah ada di master yang dipin"
 // masterLogin makes the replication account, last in Siapkan master: no new
 // login on a master whose certificate is not proven.
 func (jr *jobRun) masterLogin(ctx context.Context) error {
-	password, _, err := jr.ensureTopology()
+	password, err := jr.ensureTopology()
+	if err != nil {
+		return err
+	}
+	topo, err := jr.r.d.Store.GetTopologyByMaster(jr.job.ServerID)
 	if err != nil {
 		return err
 	}
@@ -302,15 +348,18 @@ func (jr *jobRun) masterLogin(ctx context.Context) error {
 			return err
 		}
 		// A pinned master never changes an existing account (SEC-42).
-		if jr.st.TopologyMade {
-			// The password is new, the account older: replicas could not
-			// log in with what the panel stores.
+		if topo.LoginUnconfirmed {
+			// No job has made the account with the stored password:
+			// replicas may not be able to log in with it.
 			return fmt.Errorf("akun replikasi %s sudah ada di master ini dari persiapan sebelumnya, dan master yang "+
 				"dipin tidak mengizinkan panel mengganti sandinya. Bila tidak ada replika lain yang memakainya, hapus akun itu di "+
 				"server ini (%s) lalu klik Ulangi. %v", replUser, dropReplUserHint(err.Error()), err)
 		}
 		// Prepared before with the topology's password: it stays.
 		jr.logf("info", "User replikasi %s sudah ada di master; sandinya tidak diubah.", replUser)
+	}
+	if err := jr.r.d.Store.SetLoginConfirmed(topo.ID); err != nil {
+		return err
 	}
 	jr.logf("info", "User replikasi %s siap (hanya lewat koneksi TLS).", replUser)
 	return nil
@@ -339,42 +388,41 @@ func (jr *jobRun) checkServedCert(ctx context.Context, serverID int64) error {
 }
 
 // ensureTopology returns the replication password of the master's topology,
-// creating the topology with a new sealed password when it has none
-// (created).
-func (jr *jobRun) ensureTopology() (password string, created bool, err error) {
+// creating the topology with a new sealed password when it has none.
+func (jr *jobRun) ensureTopology() (password string, err error) {
 	r := jr.r
 	topo, err := r.d.Store.GetTopologyByMaster(jr.job.ServerID)
 	if err == nil {
 		plain, err := r.d.Secrets.Open(topo.ReplPasswordEnc)
 		if err != nil {
-			return "", false, fmt.Errorf("buka password replikasi tersimpan: %w", err)
+			return "", fmt.Errorf("buka password replikasi tersimpan: %w", err)
 		}
-		return string(plain), false, nil
+		return string(plain), nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
-		return "", false, err
+		return "", err
 	}
 	password, err = newReplPassword()
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	enc, err := r.d.Secrets.Seal([]byte(password))
 	if err != nil {
-		return "", false, fmt.Errorf("segel password replikasi: %w", err)
+		return "", fmt.Errorf("segel password replikasi: %w", err)
 	}
 	srv, err := r.d.Store.GetServer(jr.job.ServerID)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	port := jr.st.MasterPort
 	if port == 0 {
 		port = 3306
 	}
 	if _, err := r.d.Store.CreateTopology(srv.ID, replUser, enc, r.sourceHost(srv), port); err != nil {
-		return "", false, err
+		return "", err
 	}
 	jr.logf("info", "Topologi dibuat; password replikasi dibuat panel dan disimpan tersegel.")
-	return password, true, nil
+	return password, nil
 }
 
 // newReplPassword is replPasswordLen random characters from replAlphabet.

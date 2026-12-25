@@ -113,8 +113,16 @@ func TestOldPrepareMasterJobWithoutCertStepNotRun(t *testing.T) {
 		t.Fatalf("Approve: %v", err)
 	}
 	j, _ := e.waitJob("old-prepare", store.JobFailed)
-	wantContains(t, j.Error, "pekerjaan tidak bisa dilanjutkan setelah pembaruan panel", "pekerjaan punya 4 tahap, diharapkan 5")
+	wantContains(t, j.Error, "pekerjaan tidak bisa dilanjutkan setelah pembaruan panel", "pekerjaan punya 4 tahap, diharapkan 5",
+		"diharapkan 5. Mulai lagi Siapkan master di halaman server itu.")
 	wantCmds(t, "master", m.cmds(0), nil)
+	// The exit named works.
+	scriptPrepare(m)
+	id, err := e.r.StartPrepareMaster(context.Background(), m.id)
+	if err != nil {
+		t.Fatalf("StartPrepareMaster: %v", err)
+	}
+	e.waitJob(id, store.JobSucceeded)
 }
 
 // The same for a job with the step that was skipped there: no certificate is

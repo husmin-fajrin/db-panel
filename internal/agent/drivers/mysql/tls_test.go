@@ -2,6 +2,7 @@ package mysql_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -11,6 +12,7 @@ import (
 	"database/sql"
 	"encoding/pem"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	drv "github.com/go-sql-driver/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
@@ -342,11 +345,12 @@ func TestTLSInstallRefusesClientCertAccounts(t *testing.T) {
 	if _, err := db.Exec("CREATE USER 'aplikasi'@'%' IDENTIFIED BY 'Rahasia-123' REQUIRE X509"); err != nil {
 		t.Fatal(err)
 	}
+	execAll(t, db, "CREATE USER 'o''brien'@'%' IDENTIFIED BY 'Rahasia-123' REQUIRE ISSUER '/CN=lama'")
 	before := variable(t, db, "ssl_ca")
 	certPEM, _, _ := requestCert(t, inst, m, "127.0.0.1")
 	r := dispatch(t, inst.Host(), "mysql.tlsInstall",
 		proto.TLSInstallParams{CertPEM: string(certPEM), CAPEM: string(m.CAPEM()), VerifyHost: "127.0.0.1"})
-	if r.OK || !strings.Contains(r.Error.Message, "akun aplikasi@% memakai sertifikat klien") {
+	if r.OK || !strings.Contains(r.Error.Message, `akun aplikasi@%, o\x27brien@% memakai sertifikat klien`) {
 		t.Fatalf("install with a REQUIRE X509 account = %+v", r)
 	}
 	if got := variable(t, db, "ssl_ca"); got != before {
@@ -357,9 +361,7 @@ func TestTLSInstallRefusesClientCertAccounts(t *testing.T) {
 	}
 	// Without the account the install goes on; with the panel's CA as
 	// ssl_ca an account with REQUIRE SUBJECT no longer stops a renewal.
-	if _, err := db.Exec("DROP USER 'aplikasi'@'%'"); err != nil {
-		t.Fatal(err)
-	}
+	execAll(t, db, "DROP USER 'aplikasi'@'%', 'o''brien'@'%'")
 	r = dispatch(t, inst.Host(), "mysql.tlsInstall",
 		proto.TLSInstallParams{CertPEM: string(certPEM), CAPEM: string(m.CAPEM()), VerifyHost: "127.0.0.1"})
 	if !r.OK {
@@ -548,11 +550,13 @@ func TestTLSInstallCheckOnly(t *testing.T) {
 	}
 
 	dir := mysql.TLSDir(inst.Layout())
-	wantRefused := func(what string) {
+	wantRefused := func(what, words string) {
 		t.Helper()
 		before := snapshotTLS(t, inst, db)
 		if r := check(); r.OK {
 			t.Errorf("%s: check_only answered %s", what, r.Result)
+		} else if !strings.Contains(r.Error.Message, words) {
+			t.Errorf("%s: %q lacks %q", what, r.Error.Message, words)
 		}
 		if after := snapshotTLS(t, inst, db); after != before {
 			t.Errorf("%s: check_only changed something", what)
@@ -563,7 +567,7 @@ func TestTLSInstallCheckOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "server.crt"), otherKeyCert(t, m), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wantRefused("another server.crt")
+	wantRefused("another server.crt", "tidak cocok dengan sertifikat terpasang")
 	// Another key in place.
 	if err := os.WriteFile(filepath.Join(dir, "server.crt"), cert, 0o600); err != nil {
 		t.Fatal(err)
@@ -571,7 +575,7 @@ func TestTLSInstallCheckOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "server.key"), []byte("bukan kunci"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wantRefused("another server.key")
+	wantRefused("another server.key", "tidak cocok dengan sertifikat terpasang")
 	if err := os.WriteFile(filepath.Join(dir, "server.key"), key, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -589,5 +593,116 @@ func TestTLSInstallCheckOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	execAll(t, db, "SET GLOBAL ssl_cert = '"+other+"'")
-	wantRefused("ssl_cert elsewhere")
+	wantRefused("ssl_cert elsewhere", "tidak menunjuk ke berkas di "+dir)
+	execAll(t, db, "SET GLOBAL ssl_cert = '"+filepath.Join(dir, "server.crt")+"'")
+	// A newer certificate and its key in the files, the old one still served:
+	// the words are about the installed file, nothing having been sent.
+	newer, _, _ := requestCert(t, inst, m, "127.0.0.1")
+	newKey := readFile(t, filepath.Join(dir, "server.key.new"))
+	for name, data := range map[string][]byte{"server.crt": newer, "server.key": newKey} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chown(filepath.Join(dir, name), int(st.Uid), int(st.Gid)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantRefused("another certificate served", "yang terpasang di server ini")
+}
+
+// REQUIRE CIPHER alone still asks for a client certificate, checked against
+// ssl_ca (U-15): the panel's CA cuts such an account off, so the install
+// lists it like REQUIRE X509, ISSUER and SUBJECT.
+func TestRequireCipherAccountsAcrossInstall(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	db := rootDB(t, inst)
+	// MySQL's own client certificate, signed by the ssl_ca in place now.
+	cert, err := tls.X509KeyPair(readFile(t, filepath.Join(inst.DataDir, "client-cert.pem")),
+		readFile(t, filepath.Join(inst.DataDir, "client-key.pem")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// login connects over TLS, with or without that certificate, and
+	// returns the cipher used.
+	login := func(user string, withCert bool) (string, error) {
+		t.Helper()
+		c := drv.NewConfig()
+		c.User, c.Passwd = user, "Rahasia-123"
+		c.Net, c.Addr = "tcp", "127.0.0.1:"+strconv.Itoa(inst.Port)
+		c.Timeout = 5 * time.Second
+		c.TLS = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}
+		if withCert {
+			c.TLS.Certificates = []tls.Certificate{cert}
+		}
+		conn, err := drv.NewConnector(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		udb := sql.OpenDB(conn)
+		defer udb.Close()
+		var name, cipher string
+		err = udb.QueryRow("SHOW SESSION STATUS LIKE 'Ssl_cipher'").Scan(&name, &cipher)
+		return cipher, err
+	}
+	execAll(t, db, "CREATE USER 'probe'@'%' IDENTIFIED BY 'Rahasia-123' REQUIRE SSL")
+	cipher, err := login("probe", false)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	execAll(t, db, "CREATE USER 'sandi'@'%' IDENTIFIED BY 'Rahasia-123' REQUIRE CIPHER '"+cipher+"'")
+	var sslType, issuer, subject string
+	if err := db.QueryRow("SELECT ssl_type, x509_issuer, x509_subject FROM mysql.user WHERE user = 'sandi'").
+		Scan(&sslType, &issuer, &subject); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("cipher %s: ssl_type %s issuer %q subject %q", cipher, sslType, issuer, subject)
+	measure := func(when string) (without, with error) {
+		_, without = login("sandi", false)
+		_, with = login("sandi", true)
+		_, probe := login("probe", false)
+		t.Logf("%s the panel's CA: without a certificate %v; with the old CA's certificate %v; REQUIRE SSL account %v",
+			when, without, with, probe)
+		if probe != nil {
+			t.Errorf("%s: REQUIRE SSL account: %v", when, probe)
+		}
+		return without, with
+	}
+	if without, with := measure("before"); without == nil || with != nil {
+		t.Fatalf("before: without = %v, with = %v", without, with)
+	}
+	if got := callPreflight(t, inst.Host(), proto.PreflightParams{Role: "master"}).ClientCertRefusal; !strings.Contains(got, "akun sandi@% "+proto.PhraseClientCertAccounts) {
+		t.Errorf("refusal = %q, want the cipher account listed", got)
+	}
+	// The install would refuse; with the account out of the way it goes in,
+	// and the account is put back to see what it does under the panel's CA.
+	execAll(t, db, "ALTER USER 'sandi'@'%' REQUIRE SSL")
+	installCert(t, inst, testMySQLCA(t))
+	execAll(t, db, "ALTER USER 'sandi'@'%' REQUIRE CIPHER '"+cipher+"'")
+	if without, with := measure("after"); without == nil || with == nil {
+		t.Errorf("after: without = %v, with = %v; want both refused", without, with)
+	}
+}
+
+type dataDirHost struct {
+	mysql.Host
+	l mysql.Layout
+}
+
+func (h dataDirHost) Layout() mysql.Layout { return h.l }
+
+// A failed check_only is logged on the agent, as a failed install is.
+func TestTLSCheckOnlyFailureLogged(t *testing.T) {
+	var log bytes.Buffer
+	reg := commands.NewRegistry()
+	(&mysql.Driver{Host: dataDirHost{l: mysql.Layout{DataDir: t.TempDir()}},
+		Logger: slog.New(slog.NewTextHandler(&log, nil))}).Register(reg)
+	r := reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.tlsInstall",
+		Params: []byte(`{"check_only":true,"verify_host":"127.0.0.1"}`)})
+	const absent = "berkas sertifikat MySQL panel tidak ada di server ini"
+	if r.OK || r.Error.Message != absent {
+		t.Errorf("check_only = %+v", r)
+	}
+	if got := log.String(); !strings.Contains(got, "mysql tls check failed") || !strings.Contains(got, absent) {
+		t.Errorf("agent log = %q", got)
+	}
 }

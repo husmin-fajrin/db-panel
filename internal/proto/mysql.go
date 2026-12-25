@@ -196,6 +196,10 @@ type PreflightResult struct {
 	DataBytes uint64      `json:"data_bytes"` // master: size of the selected databases
 	Worst     string      `json:"worst"`      // the most severe Check.Status; ok when there are none
 	Method    string      `json:"method"`     // replica: "clone" | "dump"; "" for a master
+	// ServedCertCheck: this agent knows mysql.tlsInstall with check_only, so
+	// the panel can have it prove the served certificate. Siapkan master
+	// refuses an agent without it.
+	ServedCertCheck bool `json:"served_cert_check,omitempty"`
 	// ClientCertRefusal (a master preflight) is the agent's sentence naming
 	// the accounts that would make mysql.tlsInstall refuse; "" when an
 	// install would be accepted.

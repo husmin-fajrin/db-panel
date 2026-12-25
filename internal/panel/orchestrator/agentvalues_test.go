@@ -64,7 +64,7 @@ func TestPrepareMasterAgentValuesOneLine(t *testing.T) {
 	scriptNeedsRestart(fa, &restarted)
 	st := masterStatus()
 	st.Version = hostileValue()
-	fa.reply("mysql.preflight", proto.PreflightResult{Status: st, Worst: hostileValue()})
+	fa.reply("mysql.preflight", proto.PreflightResult{Status: st, Worst: hostileValue(), ServedCertCheck: true})
 	fa.reply("mysql.configure", proto.ConfigureResult{Applied: []string{hostileValue(), "gtid_mode=ON"}, ServerID: 1,
 		ConfigPath: hostileValue(), NeedsRestart: true, RestartReasons: []string{hostileValue(),
 			"log_bin masih OFF; butuh restart", "bind-address hanya localhost (127.0.0.1); replika tidak bisa terhubung sebelum restart"}})

@@ -1351,8 +1351,12 @@ func TestPreflightReportsClientCertAccounts(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})
 	root := rootDB(t, inst)
 	p := proto.PreflightParams{Role: "master", ReplUser: "dbpanel_repl"}
-	if got := callPreflight(t, inst.Host(), p).ClientCertRefusal; got != "" {
+	first := callPreflight(t, inst.Host(), p)
+	if got := first.ClientCertRefusal; got != "" {
 		t.Errorf("without such an account: %q", got)
+	}
+	if !first.ServedCertCheck {
+		t.Error("preflight does not say the agent can check the served certificate")
 	}
 	execAll(t, root, "CREATE USER 'aplikasi'@'%' IDENTIFIED BY 'Rahasia-123' REQUIRE X509")
 	if got := callPreflight(t, inst.Host(), p).ClientCertRefusal; !strings.Contains(got, "akun aplikasi@% "+proto.PhraseClientCertAccounts) {
