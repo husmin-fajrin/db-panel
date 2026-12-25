@@ -104,7 +104,8 @@ type Driver struct {
 
 	// replUserMu: one mysql.createReplUser at a time, from reading the
 	// existing rows to putting read-only back, so two concurrent calls
-	// never both see no account and both CREATE, ALTER and GRANT it.
+	// never both see no account and both CREATE, ALTER and GRANT it. The
+	// replica account commands (replica_account.go) hold it the same way.
 	replUserMu sync.Mutex
 
 	// RecordReplicas: the hosts and ports it last wrote and when.
@@ -323,6 +324,7 @@ func (d *Driver) Register(reg *commands.Registry) {
 	d.registerPreflight(reg)
 	d.registerConfigure(reg)
 	d.registerUsers(reg)
+	d.registerReplicaAccounts(reg)
 	d.registerSnapshot(reg)
 	d.registerReplication(reg)
 	d.registerInstall(reg)

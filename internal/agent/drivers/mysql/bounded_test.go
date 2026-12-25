@@ -692,6 +692,7 @@ var siteWaits = map[string]string{
 	"promote_marker.go:markPromoteOpt":                 "waitMarker waitMarkerLifted",
 	"promote_marker.go:deleteOrphanRows":               "wait",
 	"lifted.go:writeMarker":                            "wait",
+	"replica_account.go:accountExec":                   "accountWait",
 	"bounded.go:boundedDBExec":                         "wait",
 	"clone.go:cloneFrom":                               "waitSetting",
 	"dump.go:dumpFrom":                                 "waitSetting",

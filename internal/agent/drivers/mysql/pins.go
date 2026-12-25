@@ -221,8 +221,9 @@ const masterNotForMasterText = "server ini dipin sebagai master; perintah %s dit
 // pinned master of an account command for an account the agent does not
 // make or drop there, with its name.
 const masterAccountText = "server ini dipin sebagai master; perintah %s ditolak untuk akun ini: di master agent hanya membuat " +
-	"akun replikasi dbpanel_repl@'%%' dan akun dump per pekerjaan dari satu alamat IP, dan hanya menghapus akun dump per " +
-	"pekerjaan. Jangan ubah peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini."
+	"akun dbpanel_repl@'%%', akun replikasi per replika (dbpanel_r…), dan akun dump atau salin per pekerjaan dari satu alamat IP, " +
+	"dan hanya menghapus akun per replika, akun dump dan akun salin. Jangan ubah peran server ini kecuali server lain sudah " +
+	"menjadi master dan aplikasi tidak lagi memakai server ini."
 
 // masterRefusal is the text of cmd (with params) refused on a master: A1
 // for what drops the master's data or writes another server's into it
@@ -1186,6 +1187,10 @@ func refusedByRole(role, cmd string, params any) (bool, error) {
 		return true, nil
 	}
 	switch cmd {
+	case "mysql.ensureReplicaAccount", "mysql.dropReplicaAccount", "mysql.replicaAccounts":
+		// The replicas' accounts live on the master; full replicas get them
+		// through replication.
+		return role != roleMaster, nil
 	case "mysql.promote", "mysql.repoint":
 		// Only a replica is promoted or pointed at a new master (a
 		// quarantined one is refused above).

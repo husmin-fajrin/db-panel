@@ -732,6 +732,13 @@ tidak, pekerjaan gagal tanpa mencatat apa pun).
   dijalankan; agent juga menyapu sendiri, tiap jam, akun dump yang berumur
   lebih dari 6 jam dan tidak sedang dipakai. Sandi akun dump kedaluwarsa 1 hari setelah dibuat
   (`PASSWORD EXPIRE INTERVAL 1 DAY`).
+- `dbpanel_r<nomor server>_<8 heksa>@'<alamat IP replika>'`: akun replikasi
+  milik satu replika. Hak hanya `REPLICATION SLAVE`, wajib TLS
+  (`REQUIRE SSL`), plugin `caching_sha2_password`. Agent hanya membuatnya di
+  server yang dipin master; replika penuh mendapatnya lewat replikasi. Saat
+  akun itu dihapus, agent juga memutus sambungan yang masih memakainya. Agent
+  tidak pernah mengubah akun yang sudah ada; penolakannya ada di
+  "Memperbaiki baris merah", bagian "Akun replikasi per replika".
 
 Agent hanya mau membuat, mengubah, atau menghapus akun yang namanya
 diawali `dbpanel_`, dan menolak perintah yang menghapus data, menimpa
@@ -7940,6 +7947,25 @@ Sesudah selesai, klik **Segarkan** di halaman server itu:
 ```sh
 sudo dbpanel agent reset-admin
 ```
+
+**Akun replikasi per replika.**
+Jawaban agent di master tentang akun `dbpanel_r…`. Semuanya tampil sebagai pesan dari agent.
+
+- "akun <akun> sudah ada di master dengan alamat, hak, atau aturan TLS yang
+  berbeda; agent tidak mengubah akun yang sudah ada dan tidak ada yang diubah".
+  Akun bernama sama sudah ada dalam bentuk lain, misalnya pembuatannya
+  terputus sebelum haknya diberikan. Akun itu dibiarkan.
+- "MySQL menahan perubahan akun, biasanya karena cadangan sedang berjalan;
+  akun <akun> belum selesai dibuat atau dihapus". Tunggu cadangan (atau
+  sambungan yang memegang kunci) selesai, lalu ulangi.
+- "alamat akun replikasi tidak valid: <alamat>; harus satu alamat IP replika,
+  bukan nama atau pola, dan bukan alamat loopback, nol atau multicast".
+- "nama akun replikasi tidak valid: <nama>; harus berbentuk dbpanel_r<nomor
+  server>_<8 heksa>".
+- "akun <akun> sudah tidak ada, tetapi agent tidak bisa memastikan sesinya
+  sudah putus karena performance_schema mati di server ini". Akunnya tidak
+  bisa dipakai masuk lagi; sambungan lama mungkin belum berakhir. Nyalakan
+  `performance_schema` di MySQL server itu (perlu restart), lalu ulangi.
 
 #### performance_schema
 

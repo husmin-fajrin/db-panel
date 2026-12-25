@@ -84,10 +84,14 @@ var strictCommands = map[string]strictClass{
 	// No rebuild installs MySQL on an old master (it has one).
 	"mysql.install": strictRoleRefused,
 	// Accounts (the agent's own sweep calls the driver, not the registry).
-	"mysql.createReplUser": strictProtected,
-	"mysql.createDumpUser": strictProtected,
-	"mysql.dropUser":       strictProtected,
-	"mysql.sweepDumpUsers": strictProtected,
+	// A replica's account is made, dropped and listed on a master only.
+	"mysql.ensureReplicaAccount": strictRoleRefused,
+	"mysql.dropReplicaAccount":   strictRoleRefused,
+	"mysql.replicaAccounts":      strictRoleRefused,
+	"mysql.createReplUser":       strictProtected,
+	"mysql.createDumpUser":       strictProtected,
+	"mysql.dropUser":             strictProtected,
+	"mysql.sweepDumpUsers":       strictProtected,
 	// MySQL's own key and certificate.
 	"mysql.tlsRequest": strictProtected,
 	"mysql.tlsInstall": strictProtected,

@@ -45,6 +45,15 @@ var killConfirmEvery, killConfirmFor = time.Second, 15 * time.Second
 // boundedLog writes the one line S3 asks for; tests replace it.
 var boundedLog = func(msg string, args ...any) { slog.Warn(msg, args...) }
 
+// loggedStmt is q as a log line may hold it: from IDENTIFIED on, where an
+// account statement carries its password, it is cut.
+func loggedStmt(q string) string {
+	if i := strings.Index(q, " IDENTIFIED "); i >= 0 {
+		return q[:i] + " IDENTIFIED ..."
+	}
+	return q
+}
+
 // errNoAdminSession: no session was available to end a statement with.
 var errNoAdminSession = errors.New("no admin session to end the statement with")
 
@@ -410,12 +419,12 @@ func boundedExecKeep(ctx context.Context, ex execer, conn *sql.Conn, admin *admi
 			if confirmed {
 				return keepIt(), nil
 			}
-			boundedLog("statement read as done but its thread was not confirmed stopped; reported as failed", "statement", q, "connection", id, "kill_error", kerr)
+			boundedLog("statement read as done but its thread was not confirmed stopped; reported as failed", "statement", loggedStmt(q), "connection", id, "kill_error", kerr)
 			return nil, &stoppedError{err: err, unconfirmed: true}
 		}
 	}
 	if !confirmed {
-		boundedLog("statement not confirmed stopped; it ends on the server at its lock_wait_timeout", "statement", q, "connection", id,
+		boundedLog("statement not confirmed stopped; it ends on the server at its lock_wait_timeout", "statement", loggedStmt(q), "connection", id,
 			"wait_seconds", secs, "kill_error", kerr, "reread_error", serr)
 	}
 	if errors.Is(serr, errNoAdminSession) {

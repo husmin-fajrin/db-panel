@@ -1419,9 +1419,10 @@ const p56 = "server ini dipin sebagai master; perintah %s ditolak karena hanya u
 // p101 is P101 (not in the spec): the refusal on a server pinned master of
 // an account command for an account the agent does not make or drop
 // there; %s is the command.
-const p101 = "server ini dipin sebagai master; perintah %s ditolak untuk akun ini: di master agent hanya membuat akun " +
-	"replikasi dbpanel_repl@'%%' dan akun dump per pekerjaan dari satu alamat IP, dan hanya menghapus akun dump per " +
-	"pekerjaan. Jangan ubah peran server ini kecuali server lain sudah menjadi master dan aplikasi tidak lagi memakai server ini."
+const p101 = "server ini dipin sebagai master; perintah %s ditolak untuk akun ini: di master agent hanya membuat " +
+	"akun dbpanel_repl@'%%', akun replikasi per replika (dbpanel_r…), dan akun dump atau salin per pekerjaan dari satu alamat IP, " +
+	"dan hanya menghapus akun per replika, akun dump dan akun salin. Jangan ubah peran server ini kecuali server lain sudah " +
+	"menjadi master dan aplikasi tidak lagi memakai server ini."
 
 // TestMasterRefusalVariants (Task 25b TX11): every command the role pin
 // refuses on a master, one case each, with its whole text: A1 for a

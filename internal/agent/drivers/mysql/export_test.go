@@ -1826,3 +1826,17 @@ func (d *Driver) ReleaseRecord(source string, channel bool) error {
 
 // SetPins gives a bare Driver its pins.
 func (d *Driver) SetPins(p *Pins) { d.pins = p }
+
+// Per-replica accounts (replica_account.go).
+var (
+	ReplicaAccountRe = replicaAccountRe
+	AccountIP        = accountIP
+	LoggedStmt       = loggedStmt
+)
+
+// SetEnsureAccountHook runs f between the statements of an ensure.
+func SetEnsureAccountHook(f func(stage string) error) (restore func()) {
+	old := ensureAccountHook
+	ensureAccountHook = f
+	return func() { ensureAccountHook = old }
+}

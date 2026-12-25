@@ -50,6 +50,7 @@ func TestConnectionsHidesPanelAndReplicationThreads(t *testing.T) {
 		"CREATE USER 'app'@'%' IDENTIFIED BY 'App-pw-1'", "GRANT ALL ON *.* TO 'app'@'%'",
 		"CREATE USER 'dbpanel_dump_0a1b2c3d'@'%' IDENTIFIED BY 'Dump-pw-1'", "GRANT SELECT ON *.* TO 'dbpanel_dump_0a1b2c3d'@'%'",
 		"CREATE USER 'salin'@'%' IDENTIFIED BY 'Salin-pw-1'", "GRANT REPLICATION SLAVE ON *.* TO 'salin'@'%'",
+		"CREATE USER 'dbpanel_r12_4fa19c03'@'%' IDENTIFIED BY 'Repl-pw-1'", "GRANT REPLICATION SLAVE ON *.* TO 'dbpanel_r12_4fa19c03'@'%'",
 		"SET GLOBAL event_scheduler = ON")
 	// A replica under an account that is not the panel's.
 	execAll(t, rootDB(t, replica),
@@ -60,6 +61,7 @@ func TestConnectionsHidesPanelAndReplicationThreads(t *testing.T) {
 	openAs(t, master, "app", "App-pw-1", "toko", 3)
 	openAs(t, master, "app", "App-pw-1", "gudang", 1)
 	openAs(t, master, "dbpanel_dump_0a1b2c3d", "Dump-pw-1", "toko", 2)
+	openAs(t, master, "dbpanel_r12_4fa19c03", "Repl-pw-1", "", 1)
 
 	at := time.Date(2026, 11, 7, 8, 0, 0, 0, time.UTC)
 	reg := commands.NewRegistry()
