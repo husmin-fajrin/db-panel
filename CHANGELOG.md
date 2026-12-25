@@ -10,6 +10,13 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.0 | **rilis** (cabang `main`) |
 | 0.2.133 | **rilis** (cabang `main`); memuat semua perubahan 0.2.1 sampai 0.2.133, diaudit dan diuji sebagai satu kesatuan |
 | 0.2.1 sampai 0.2.132 | penanda kemajuan; jangan dipasang sendiri-sendiri |
+| 0.2.134 dan sesudahnya | penanda kemajuan (rencana 5c, belum diaudit); jangan dipasang |
+
+## 0.2.134 dan sesudahnya (rencana 5c: akun per replika dan TLS wajib; belum dirilis)
+
+| Versi | Tugas | Isi |
+|---|---|---|
+| 0.2.134 | 5c tugas 1 | Hanya uji: alat uji MySQL dan uji menyeluruh panel kini memakai alamat IP sungguhan (bukan 127.0.0.1); pengukuran di MySQL 8.0.46 untuk akun per replika dan login pemeriksa tanpa hak (U-1, U-2, U-3, U-6, U-7, U-11), hasilnya dicatat di `docs/superpowers/ledgers/2026-12-25-05c-measurements.md`; tidak ada perubahan pada panel atau agent |
 
 ## 0.2.1 sampai 0.2.133 (dirilis sebagai 0.2.133)
 
