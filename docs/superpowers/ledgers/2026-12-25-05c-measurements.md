@@ -3,7 +3,9 @@
 Berkas ini hanya mencatat; tidak ada kode produk yang diubah. Setiap jawaban
 dijaga oleh sebuah subtes di `TestAccountMeasurements`
 (`internal/agent/drivers/mysql/account_measure_test.go`), sehingga MySQL yang
-berperilaku lain akan gagal di sana.
+berperilaku lain akan gagal di sana. U-4, U-5, U-8, U-9, U-10, U-12, U-13 dan
+U-14 dijaga oleh `account_measure2_test.go`, satu tes tingkat atas per baris
+(`TestAccountMeasurements2_U4` dan seterusnya).
 
 Dua subtes dilewati (skip, bukan gagal) bila alatnya tidak ada: U-6 "dengan
 nama" tanpa `unshare`, dan seluruh U-7 tanpa `gcc`. Di mesin pengukuran
@@ -218,3 +220,203 @@ direplikasi **diterapkan** pada akun F. Login ke F dengan password M ditolak
 **Akibat bagi rencana:** Tugas 12 membuat akun pada master baru dengan binary
 log menyala; `EnsureReplicaAccountParams.Local` tidak perlu mengubah cara
 Tugas 3 menulis binary log (field tambahan untuk kasus ini tidak dibuat).
+
+# Kelompok kedua: U-4, U-5, U-8, U-9, U-10, U-12, U-13, U-14
+
+Lingkungan sama seperti di atas (MySQL 8.0.46-0ubuntu0.24.04.5, server
+mendengar di 127.0.0.1 dan 192.0.2.2). Tiap baris dijalankan sendiri, karena
+satu proses tes dibatasi 9 menit:
+
+```
+flock -o -w 7000 "$MYSQLD_LOCK" go test ./internal/agent/drivers/mysql/ -run '^TestAccountMeasurements2_U4$' -count=1 -timeout 9m -v
+--- PASS: TestAccountMeasurements2_U4 (46.34s)
+--- PASS: TestAccountMeasurements2_U5 (14.73s)
+--- PASS: TestAccountMeasurements2_U8 (41.75s)
+--- PASS: TestAccountMeasurements2_U9 (88.79s)
+--- PASS: TestAccountMeasurements2_U10 (44.56s)
+--- PASS: TestAccountMeasurements2_U12 (42.96s)
+--- PASS: TestAccountMeasurements2_U13 (16.90s)
+--- PASS: TestAccountMeasurements2_U14 (15.82s)
+```
+
+U-13 dilewati (skip) bila `mysqlbinlog` tidak ada; di mesin pengukuran ada dan
+tidak ada subtes yang dilewati.
+
+## U-4. Mengganti akun tanpa host dan port, relay log masih berisi
+
+Master M (sertifikat untuk 192.0.2.2) dan replika R yang mengikuti dengan akun
+`am2_old` (TLS tanpa pemeriksaan). SQL thread R ditahan, M menulis 150
+transaksi, R mengambil semuanya (150 belum diterapkan), lalu
+`STOP REPLICA IO_THREAD`. M menjalankan `FLUSH BINARY LOGS` dan
+`PURGE BINARY LOGS`; `gtid_purged` M memuat semua transaksi yang belum
+diterapkan itu. Lalu di R, SQL thread tetap jalan:
+
+```sql
+CHANGE REPLICATION SOURCE TO SOURCE_USER='am2_new', SOURCE_PASSWORD='...',
+  SOURCE_SSL=1, SOURCE_SSL_CA='...', SOURCE_SSL_VERIFY_SERVER_CERT=1;
+```
+
+Diukur dua kali, SQL thread ditahan oleh `LOCK TABLES db.t WRITE` dan oleh
+`SOURCE_DELAY=3600`. Keduanya sama:
+
+- perintah diterima;
+- berkas relay log (nama dan ukuran), `Relay_Log_File`, `Relay_Log_Pos` dan
+  `Retrieved_Gtid_Set` tidak berubah; `Source_Host` dan `Source_Port` tetap;
+- `START REPLICA IO_THREAD` menyambung sebagai `am2_new`
+  (`Source_SSL_Verify_Server_Cert=Yes`), berkas lama tetap ada;
+- sesudah SQL thread dilepas, R memuat semua 151 baris, sama dengan M.
+
+Kontrol: dengan **kedua** thread berhenti, `CHANGE` yang sama membuang relay
+log (`Retrieved_Gtid_Set` kosong) dan R berakhir dengan errno IO 13114 (1236,
+binary log sudah dibuang di sumber), tanpa satu baris pun.
+
+**Jawaban: relay log dipertahankan.** **Akibat bagi rencana:** Tugas 6 varian
+A. SQL thread tidak boleh berhenti di antara `STOP REPLICA IO_THREAD` dan
+`START REPLICA IO_THREAD`; bila keduanya berhenti, relay log hilang.
+
+## U-5. `DROP USER` saat akunnya sedang mengalirkan binlog
+
+Replika memakai `dbpanel_r12_4fa19c03`@192.0.2.2 (hak persis
+`REPLICATION SLAVE`, `REQUIRE SSL`). Di M: `DROP USER`. 5 detik kemudian sesi
+`Binlog Dump GTID` yang sama masih ada, dan transaksi yang ditulis sesudah
+`DROP USER` sampai di replika lewat sesi itu. `KILL <id>`: sesi hilang dalam
+kurang dari 1 ms. Sambungan ulang replika:
+
+| Keadaan M | `Last_IO_Errno` |
+|---|---|
+| tidak ada akun lain yang cocok dengan 192.0.2.2 | **1130** (`Host ... is not allowed to connect`) |
+| ada `dbpanel_cek`@'%' (keadaan menurut rencana) | **1045** |
+
+**Jawaban: sesi tetap hidup, berakhir dengan `KILL`, sambungan ulang 1045**
+(1130 bila tidak ada akun apa pun yang cocok dengan alamat replika).
+**Akibat bagi rencana:** urutan Tugas 3 (buang, lalu kill). Kode yang
+mengenali "akun sudah dibuang" dari errno (Tugas 9, 14) tidak boleh hanya
+menunggu 1045.
+
+## U-8. Perubahan akun saat `LOCK INSTANCE FOR BACKUP` dipegang sesi lain
+
+`CREATE USER`, `GRANT` dan `DROP USER` masing-masing menunggu kunci metadata
+`BACKUP LOCK` (`INTENTION_EXCLUSIVE`, `PENDING`).
+
+- `lock_wait_timeout=5`: ketiganya gagal dengan **errno 1205 sesudah 5,0
+  detik**. Sesudahnya tidak ada kunci tertunda, sesinya `Sleep`, dan tidak ada
+  yang diterapkan belakangan saat kunci backup dilepas.
+- Klien menyerah sendiri (menutup sambungan sesudah 2 detik) dengan
+  `lock_wait_timeout=120`: **pernyataan tetap antre** di server (`Query`,
+  `Waiting for backup lock`, sesudah 5 detik) dan **tetap diterapkan** begitu
+  kunci dilepas (akun terbuat, hak terpasang, akun terhapus).
+- Kontrol tanpa kunci backup: ketiganya berhasil.
+
+**Jawaban: errno 1205 dalam batas.** **Akibat bagi rencana:** Tugas 3 memetakan
+1205 ke P565. Batasnya harus `lock_wait_timeout` di server (atau `KILL`);
+menutup sambungan saja tidak membatalkan apa pun.
+
+## U-9. `ALTER INSTANCE RELOAD TLS` saat replikasi terverifikasi berjalan
+
+Sertifikat dari CA uji sendiri (CA panel tidak bisa membuat sertifikat
+kedaluwarsa), SAN 192.0.2.2; replika dengan
+`SOURCE_SSL_VERIFY_SERVER_CERT=1`. Tiap pemasangan diperiksa: sambungan baru
+memang mendapat nomor seri yang baru.
+
+| Langkah | IO | errno | sesi Binlog Dump |
+|---|---|---|---|
+| muat sertifikat baru (CA sama), diterima tanpa peringatan | Yes | 0 | tetap sama, data mengalir |
+| `STOP/START REPLICA IO_THREAD` | Yes | 0 | sesi baru |
+| muat sertifikat **kedaluwarsa**, diterima tanpa error dan tanpa peringatan | Yes | 0 | tetap sama, data mengalir |
+| `STOP/START REPLICA IO_THREAD` | Connecting | **2026** (`SSL connection error: ... certificate verify failed`) | tidak ada sesi baru; SQL thread tetap jalan |
+| muat sertifikat yang berlaku lagi | Yes (sendiri) | 0 | sesi baru |
+
+Sesi lama di sumber (yang diputus `STOP REPLICA IO_THREAD` saat sertifikat
+sudah kedaluwarsa) baru hilang sendiri sesudah sekitar 1 menit.
+
+**Jawaban: tetap jalan, baru gagal saat menyambung ulang.** **Akibat bagi
+rencana:** kalimat README Tugas 10 "Replikasi yang sedang berjalan tidak
+terputus." Errno untuk tabel keadaan Tugas 14: **2026**, IO `Connecting`.
+
+## U-10. Akun sementara yang ikut tersalin
+
+M punya `dbpanel_klon_...` (`BACKUP_ADMIN`) atau `dbpanel_dump_...` (dibuat
+dengan `mysql.createDumpUser`), masing-masing dua akun. Disalin ke target
+dengan `mysql.cloneFrom` atau `mysql.dumpFrom` (semua database). Sesudah
+salinan, kedua akun ada di target dan bisa login di sana. Satu akun dibuang di
+M sebelum target tersambung, satu lagi sesudahnya; target dipasang
+`super_read_only` lalu mengikuti M.
+
+**Jawaban: hilang** di target, di keduanya (clone dan dump), untuk kedua
+urutan; login 1045, SQL thread jalan, tanpa GTID liar. **Akibat bagi
+rencana:** Tugas 4 seperti tertulis; `mysql.dropUser` tidak perlu bekerja pada
+target baca-saja. Syaratnya target memang tersambung ke M; target yang
+disalin tetapi tidak pernah tersambung tetap memegang akunnya.
+
+## U-12. Jumlah sesi donor selama CLONE
+
+Tabel 524 MB (CLONE 655-664 MB, 6-7 detik), proses dicuplik tiap 5 ms
+(lebih dari 1000 cuplikan); puncaknya sama dengan jumlah semua sambungan yang
+pernah dibuat akun itu (`performance_schema.accounts`).
+
+| Penerima | `clone_max_concurrency` | puncak sesi donor |
+|---|---|---|
+| bawaan (`clone_autotune_concurrency=ON`) | 16 | **2** |
+| `clone_autotune_concurrency=OFF` | 16 | **17** |
+
+**Jawaban (hanya dicatat): 2 dengan setelan bawaan, 17** bila autotuning
+dimatikan. Apakah autotuning menaikkan jumlahnya pada salinan yang jauh lebih
+lama tidak diukur.
+
+## U-13. `KILL` pada Binlog Dump yang kliennya berhenti membaca
+
+Klien: `mysqlbinlog --read-from-remote-source=BINLOG-DUMP-GTIDS --stop-never`
+milik tes, dihentikan dengan `SIGSTOP` (soket tetap terbuka). M menulis 64 MB
+binlog sampai antrean kirim soket penuh (3,8-4,2 MB, tidak bergerak selama 3
+detik) dan thread berstatus `Sending to client`.
+
+| Keadaan klien | waktu dari `KILL` sampai hilang |
+|---|---|
+| membaca, menganggur (kontrol) | 1,4 ms |
+| dihentikan, tidak ada yang dikirim | 0,5 ms |
+| dihentikan, pengiriman tertahan (3 kali) | 0,7 / 0,6 / 0,5 ms |
+
+`net_write_timeout=60`, jauh lebih lama daripada waktu di tabel, jadi yang
+mengakhiri sesi memang `KILL`.
+
+**Jawaban: jauh di bawah 10 detik.** **Akibat bagi rencana:** Tugas 3
+`dropWait = 10 * time.Second`.
+
+## U-14. Dump semua database di atas akun target
+
+Target punya akun sendiri: `am2_x`@'%' (dengan hak database, tabel dan hak
+dinamis), `dbpanel_cek`@'%' dengan password lain daripada milik M, dan
+`dbpanel_r9_00000001`@192.0.2.2. Dimuat dengan `dumpArgs` agent
+(`--all-databases`, tanpa flush) lalu `FLUSH NO_WRITE_TO_BINLOG PRIVILEGES`;
+diulang lewat `mysql.dumpFrom` utuh pada target `super_read_only`.
+
+| Saat | `mysql.user` | login akun lama target | login dengan password M |
+|---|---|---|---|
+| sesudah dimuat, sebelum flush | sudah milik M | **masih bisa** | ditolak (1045) |
+| sesudah flush | milik M (sama persis, termasuk hash dan `ssl_type`) | ditolak (1045) | bisa |
+
+Baris `am2_x` di `mysql.db`, `mysql.tables_priv` dan `mysql.global_grants`
+juga hilang.
+
+**Jawaban: `mysql.user` diganti seluruhnya.** **Akibat bagi rencana:** Tugas 7
+hanya membersihkan salinan sebagian; dump semua database tidak perlu
+pembersihan. Perlu diingat: sampai flush, akun lama target masih berlaku.
+
+## Ringkasan
+
+| U | Jawaban | Varian yang diambil tugas berikutnya |
+|---|---|---|
+| U-1 | `CREATE USER`, `GRANT`, `DROP USER` semuanya dilewatkan replika berfilter | Tugas 7 dan 16 membuat login cek secara lokal pada replika sebagian |
+| U-2 | akun `REQUIRE SSL` tanpa hak bisa semua pembacaan yang diperlukan, tanpa data dan binlog (`mysqldump --all-databases` keluar 0 dengan dump kosong) | Tugas 16 seperti tertulis, plus ubah `markerReadableAny` untuk `dbpanel_cek` |
+| U-3 | `REPLICATION SLAVE` cukup untuk replikasi, `BACKUP_ADMIN` cukup untuk donor CLONE | Tugas 3 dan 4 seperti tertulis |
+| U-4 | relay log dipertahankan | Tugas 6 varian A |
+| U-5 | sesi hidup sesudah `DROP USER`, berakhir dengan `KILL`, sambungan ulang 1045 (1130 bila tak ada akun yang cocok) | Tugas 3: buang, lalu kill |
+| U-6 | akun ber-IP cocok dengan atau tanpa pencarian nama; `USER()` bisa berisi nama | Tugas 5 dan 9 seperti tertulis |
+| U-7 | hanya bentuk kanonik pendek yang cocok (IPv6 disimulasikan) | Tugas 3 menyimpan `netip.Addr.String()` sesudah `Unmap()` |
+| U-8 | errno 1205 sesudah `lock_wait_timeout`; klien menyerah saja meninggalkan antrean | Tugas 3: 1205 menjadi P565 |
+| U-9 | replikasi jalan terus saat TLS dimuat ulang; gagal saat menyambung ulang (2026) | Tugas 10: "Replikasi yang sedang berjalan tidak terputus."; Tugas 14: errno 2026 |
+| U-10 | akun sementara hilang di target lewat replikasi | Tugas 4 seperti tertulis |
+| U-11 | `CREATE USER IF NOT EXISTS` tidak menghentikan SQL thread | Tugas 12 tanpa field `Local` |
+| U-12 | puncak 2 sesi donor (bawaan), 17 tanpa autotuning | hanya dicatat |
+| U-13 | `KILL` mengakhiri Binlog Dump tertahan dalam kurang dari 1 detik | Tugas 3 `dropWait = 10 * time.Second` |
+| U-14 | `mysql.user` diganti seluruhnya, berlaku sejak flush | Tugas 7 hanya membersihkan salinan sebagian |
