@@ -988,8 +988,10 @@ func (r *Runner) replAccountOf(topologyID int64) (store.Topology, string, error)
 // replication account, while its server is pinned replica and read-only (a
 // full replica gets it from the master with the mysql schema). Without it
 // the master's agent could not log in to this replica, and every planned
-// promote of the master would be refused. An account that is already there
-// is used as it is (SEC-42).
+// promote of the master would be refused. This step runs before the copy and
+// does not alter an account that is already there (SEC-42). A first copy of
+// some databases then removes the login and makes it again with the same
+// password (the agent's cleanCopyAccounts).
 func (jr *jobRun) replicaAccount(ctx context.Context) error {
 	if len(jr.st.Databases) == 0 {
 		return nil
@@ -1003,7 +1005,7 @@ func (jr *jobRun) replicaAccount(ctx context.Context) error {
 		return err
 	}
 	if existed {
-		jr.r.log.Warn("replication account already on the new selective replica; kept as it is (SEC-42)",
+		jr.r.log.Warn("replication account already on the new selective replica; not altered by this step (SEC-42)",
 			"job", jr.job.ID, "server_id", jr.target())
 	}
 	return nil

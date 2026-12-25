@@ -23,6 +23,12 @@ import (
 const wantP567 = "perintah mysql.dumpFrom ditolak: salinan pertama sebagian database butuh sandi login pemeriksaan " +
 	"(check_password); tidak ada yang diubah. Perbarui panel ke versi yang sama dengan agent ini, lalu ulangi"
 
+// leakPassword is looked for by leakMark, which no quoting changes.
+const (
+	leakMark     = "Bocor4fa19c03"
+	leakPassword = `Rahasia'9\` + leakMark
+)
+
 // A password that only a right quoting carries, under either sql_mode.
 const checkPassword = `Cek'sandi\"4fa19c03`
 
@@ -310,6 +316,55 @@ func TestPartialFirstCopyCleanupFailureStopsLoad(t *testing.T) {
 	}
 	if v := variable(t, tdb, "super_read_only"); v != "ON" {
 		t.Errorf("super_read_only = %s", v)
+	}
+}
+
+// The check login's CREATE is the statement that fails: the job names no
+// password, and the same command run again finishes what was left undone.
+func TestPartialFirstCopyBlockedCreateThenRetry(t *testing.T) {
+	master, target, mdb, tdb := cleanupRig(t)
+	execAll(t, tdb, "SET GLOBAL super_read_only = ON")
+	ctx := context.Background()
+	holder, err := untaggedRootDB(t, target).Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if _, err := holder.ExecContext(ctx, "LOCK INSTANCE FOR BACKUP"); err != nil {
+		t.Fatal(err)
+	}
+	p := dumpParams(master, "a")
+	p.CheckPassword = leakPassword
+	rig := rootRig(target)
+	done := rig.run(t, "mysql.dumpFrom", p)
+	if done.OK || !strings.HasPrefix(done.Error, "buat akun 'dbpanel_repl'@'%': MySQL menahan perubahan akun") {
+		t.Errorf("job = ok %v %q, want the check login's CREATE held back (P565)", done.OK, done.Error)
+	}
+	rig.events.mu.Lock()
+	said := append([]string{done.Error}, rig.events.logs...)
+	rig.events.mu.Unlock()
+	for _, line := range said {
+		if strings.Contains(line, leakMark) {
+			t.Errorf("the password is shown: %s", line)
+		}
+	}
+	if got := databases(t, tdb); len(got) != 0 {
+		t.Errorf("databases = %q, want nothing loaded", got)
+	}
+	if v := variable(t, tdb, "super_read_only"); v != "ON" {
+		t.Errorf("super_read_only after the failure = %s", v)
+	}
+
+	if _, err := holder.ExecContext(ctx, "UNLOCK INSTANCE"); err != nil {
+		t.Fatal(err)
+	}
+	res := snapshotResult(t, rootRig(target).run(t, "mysql.dumpFrom", p))
+	wantCheckLogin(t, target, leakPassword)
+	if want := gtidExecuted(t, mdb); res.GTIDExecuted != want || gtidExecuted(t, tdb) != want {
+		t.Errorf("gtid_executed after the retry = %q, result %q, want %q", gtidExecuted(t, tdb), res.GTIDExecuted, want)
+	}
+	if v := variable(t, tdb, "super_read_only"); v != "ON" {
+		t.Errorf("super_read_only after the retry = %s", v)
 	}
 }
 

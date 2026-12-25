@@ -217,8 +217,9 @@ func sqlLiteral(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(s) + "'"
 }
 
-// dumpParams is what the panel sends: named databases carry the password of
-// the check login.
+// dumpParams are a dump's parameters. Named databases carry the password of
+// the check login, as the panel sends it for a first copy; the panel sends
+// none when adding a database, and the agent does not use it then.
 func dumpParams(master *testmysql.Instance, dbs ...string) proto.SnapshotParams {
 	p := proto.SnapshotParams{Host: "127.0.0.1", Port: master.Port, User: "dumper", Password: dumpPassword,
 		Databases: dbs, EstimateBytes: 1 << 20}

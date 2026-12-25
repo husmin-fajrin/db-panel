@@ -13,7 +13,6 @@ package mysql
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
@@ -34,17 +33,25 @@ func serviceLeftover(user string) bool {
 // cleanCopyAccounts drops every row of the panel's service accounts, then
 // makes the check login with checkPassword. A list of accounts that cannot be
 // read is an error, before anything is dropped. A statement once sent is
-// waited for, whatever ctx says: it is bounded on the server (accountWait).
+// waited for, whatever ctx says: it is bounded on the server (accountWait),
+// and ended from a second session of db when the client gives up (S2).
+//
+// d.replUserMu is not taken: the load's lift is already held, and that lock
+// comes before the lift in the order (lockLoadOpen's comment, R235). The one
+// thing it would keep out is a mysql.createReplUser sent for this server
+// during its own copy job; it sends the same password, and at worst its
+// CREATE lands between the DROP and the CREATE here, so that the login is
+// without REQUIRE SSL until that command's ALTER.
 func cleanCopyAccounts(ctx context.Context, db *sql.DB, checkPassword string) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		// The session's settings must not reach another use of the pool.
-		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		conn.Close()
-	}()
+	// The session's settings must not reach another use of the pool.
+	defer discardConn(conn)
+	// Opened before the statements it may have to end.
+	admin := dbAdminOrNil(ctx, db)
+	defer admin.Close()
 	if _, err := conn.ExecContext(ctx, "SET SESSION sql_log_bin = 0"); err != nil {
 		return fmt.Errorf("SET sql_log_bin: %w", err)
 	}
@@ -61,7 +68,7 @@ func cleanCopyAccounts(ctx context.Context, db *sql.DB, checkPassword string) er
 			return err
 		}
 		shown := accountNames(a.User, []string{a.Host})
-		if err := accountExec(context.WithoutCancel(ctx), conn, nil,
+		if err := accountExec(context.WithoutCancel(ctx), conn, admin,
 			"DROP USER IF EXISTS "+accountLiteral(a.User, a.Host, noBackslash), shown); err != nil {
 			return fmt.Errorf("hapus akun %s: %w", shown, err)
 		}
@@ -69,7 +76,7 @@ func cleanCopyAccounts(ctx context.Context, db *sql.DB, checkPassword string) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return makeCheckLogin(ctx, conn, checkPassword)
+	return makeCheckLogin(ctx, conn, admin, checkPassword)
 }
 
 // serviceRows are the rows of mysql.user that serviceLeftover names; the
@@ -95,8 +102,9 @@ func serviceRows(ctx context.Context, conn *sql.Conn) ([]account, error) {
 
 // makeCheckLogin makes the check login, replUserName@'%', with password: one
 // CREATE USER that already requires TLS, then its grants. conn is a session
-// with sql_log_bin=0, on a server that takes the statements.
-func makeCheckLogin(ctx context.Context, conn *sql.Conn, password string) error {
+// with sql_log_bin=0, on a server that takes the statements; admin, another
+// session, ends one whose client gave up (nil: its bound on the server only).
+func makeCheckLogin(ctx context.Context, conn *sql.Conn, admin *adminSession, password string) error {
 	noBackslash, err := noBackslashEscapes(ctx, conn)
 	if err != nil {
 		return err
@@ -105,14 +113,14 @@ func makeCheckLogin(ctx context.Context, conn *sql.Conn, password string) error 
 	shown := accountNames(replUserName, []string{"%"})
 	quoted := quotePassword(password, noBackslash)
 	sctx := context.WithoutCancel(ctx)
-	if err := accountExec(sctx, conn, nil,
+	if err := accountExec(sctx, conn, admin,
 		"CREATE USER IF NOT EXISTS "+name+" IDENTIFIED BY "+quoted+" REQUIRE SSL", shown); err != nil {
 		// A server error may quote the statement: the password is taken
 		// out, and the error is not wrapped.
 		msg := strings.ReplaceAll(strings.ReplaceAll(err.Error(), quoted, "'***'"), password, "***")
 		return errors.New("buat akun " + shown + ": " + msg)
 	}
-	if err := accountExec(sctx, conn, nil, "GRANT "+replGrants+" ON *.* TO "+name, shown); err != nil {
+	if err := accountExec(sctx, conn, admin, "GRANT "+replGrants+" ON *.* TO "+name, shown); err != nil {
 		return fmt.Errorf("beri hak akun %s: %w", shown, err)
 	}
 	return nil

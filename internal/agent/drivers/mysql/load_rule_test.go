@@ -284,6 +284,8 @@ func (c *ldConn) QueryContext(_ context.Context, q string, args []driver.NamedVa
 			rows = append(rows, []driver.Value{"super_read_only", onOffText(f.sro)})
 		}
 		return &frRows{cols: []string{"n", "v"}, rows: rows}, nil
+	case q == "SELECT User, Host FROM mysql.user":
+		return &frRows{cols: []string{"User", "Host"}}, nil
 	case q == "SHOW REPLICA STATUS":
 		if !f.channel {
 			return &frRows{cols: []string{"Replica_IO_Running"}}, nil

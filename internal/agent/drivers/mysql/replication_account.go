@@ -37,9 +37,9 @@ import (
 //
 // The other commands that stop, start or reset the channel wait on
 // Driver.channelMu. This one waits for that lock at most channelWait, as it
-// holds muatBukaMu and promoteMu by then. An applier that stops on an error right before CHANGE
-// cannot be prevented: what CHANGE discarded then is noticed and reported
-// (P587), and the receiver is started to fetch it again.
+// holds muatBukaMu and promoteMu by then. An applier that stops on an error
+// right before CHANGE cannot be prevented: what CHANGE discarded then is
+// noticed and reported (P587), and the receiver is started to fetch it again.
 
 // The command's texts. P558 and P566 are the plan's; the rest are not in the
 // spec.

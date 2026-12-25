@@ -798,7 +798,11 @@ dari satu alamat IP, mengubah akun yang sudah ada, mengganti `server_id`,
 dan restart MySQL kecuali sekali sesudah pengaturan yang memang menunggu
 restart; replika menolak buka kunci, dijadikan master, akun replikasi
 selain `dbpanel_repl@'%'` (dan akun itu pun hanya bila belum ada baris
-`dbpanel_repl` di host mana pun), dan master selain sumbernya.
+`dbpanel_repl` di host mana pun), dan master selain sumbernya. Satu
+pengecualian, pada salinan pertama sebagian database (`mysql.dumpFrom` dari
+sumber yang dipin): agent membuang semua baris `dbpanel_repl` serta akun
+`dbpanel_r…` dan `dbpanel_klon_…` di server tujuan, lalu membuat lagi
+`dbpanel_repl@'%'` (wajib TLS) dengan sandi yang dikirim panel.
 
 Peran **quarantined** dipakai untuk master lama sesudah promosi replika:
 servernya menolak semua yang ditolak replika, ditambah perintah promosi
@@ -867,7 +871,10 @@ bangun ulang), menghapus akun dump dan akun salin sementara
 MySQL (`mysql.tlsRequest`, `mysql.tlsInstall`). Dua hal tetap ditolak
 walau ada persetujuan: menghapus akun selain akun dump dan salin sementara (seperti
 di master; misalnya akun replikasi), dan memasang MySQL (`mysql.install`;
-master lama sudah punya MySQL). Penolakannya "server ini dipin sebagai quarantined; perintah
+master lama sudah punya MySQL). Kecuali lewat bangun ulang dengan salinan
+pertama sebagian database: salinan itu membuang `dbpanel_repl`,
+`dbpanel_r…` dan `dbpanel_klon_…` di server itu, lalu membuat lagi
+`dbpanel_repl@'%'`. Penolakannya "server ini dipin sebagai quarantined; perintah
 <perintah> ditolak. Untuk mengubah peran jalankan di server ini: sudo
 dbpanel agent set-role <peran>". Tanpa persetujuan yang berlaku, agent menolak dengan
 kode `needs_local_approval` dan teks "server ini dikarantina (quarantined)
@@ -4554,7 +4561,9 @@ Selama persetujuan berlaku, panel boleh menjalankan langkah bangun ulang
 dan perintah lain yang butuh persetujuan (lihat "Mode ketat" di "Peran dan
 sumber yang dipin"): itu yang disebut baris "Selama persetujuan berlaku (24
 jam), …" di layar `approve`. Memasang MySQL dan menghapus akun selain akun
-dump sementara tetap ditolak.
+dump sementara tetap ditolak; satu pengecualian ialah salinan pertama
+sebagian database, yang membuang akun `dbpanel_repl`, `dbpanel_r…` dan
+`dbpanel_klon_…` di server itu lalu membuat lagi `dbpanel_repl@'%'`.
 
 Karantina berakhir (pin menjadi `replica`) hanya bila salinan itu memang
 mengganti data server. Agent memeriksanya di langkah **Sambungkan
@@ -8942,8 +8951,10 @@ berurutan:
   untuk satu sumber), panel itu bisa membangun ulangnya dari sumber
   tersebut, jadi seluruh data MySQL-nya diganti salinan master baru;
   persetujuan itu tidak membolehkannya memasang MySQL atau menghapus akun
-  selain akun dump sementara di sana, dan karantina baru berakhir bila
-  salinan itu mengganti data server (lihat akhir "Persetujuan di server
+  selain akun dump sementara di sana (kecuali salinan pertama sebagian
+  database, yang membuang akun `dbpanel_repl`, `dbpanel_r…` dan
+  `dbpanel_klon_…` lalu membuat lagi `dbpanel_repl@'%'`), dan karantina baru
+  berakhir bila salinan itu mengganti data server (lihat akhir "Persetujuan di server
   untuk bangun ulang"): setiap database di server itu harus ada di daftar
   database master baru yang dibaca sebelum dan sesudah dump, `read_only`
   tetap menyala selama pemuatan (hanya `super_read_only` yang dibuka), dan
