@@ -136,21 +136,19 @@ func (d *Driver) registerUsers(reg *commands.Registry) {
 		if err := d.allow("mysql.createDumpUser", proto.DumpUserParams{User: a.User, FromHost: a.Host, Purpose: p.Purpose}); err != nil {
 			return nil, err
 		}
-		// One rule for both purposes, on every role: the name fits the
-		// purpose (a pinned master has asked the whole name already), TLS
-		// is required, and the account is for one address.
-		if (p.Purpose == copyPurposeClone && !cloneAccountRe.MatchString(a.User)) ||
-			(p.Purpose == "" && strings.HasPrefix(a.User, cloneUserPrefix)) {
+		// One rule for both purposes, on every role: the name has the
+		// purpose's shape, TLS is required, and the account is for one
+		// address.
+		if !copyAccountRe(p.Purpose).MatchString(a.User) {
 			return nil, &commands.ParamError{Msg: fmt.Sprintf("nama user %s tidak valid: %q", what, a.User)}
 		}
 		if !a.RequireSSL {
 			return nil, &commands.ParamError{Msg: fmt.Sprintf(textCopyAccountNeedsTLS, a.User)}
 		}
-		ip, err := accountIP(a.Host)
-		if err != nil {
-			return nil, &commands.ParamError{Msg: err.Error()}
+		var err error
+		if a.Host, err = copyAccountIP(a.Host); err != nil {
+			return nil, err
 		}
-		a.Host = ip
 		h, err := d.host()
 		if err != nil {
 			return nil, err
@@ -161,7 +159,7 @@ func (d *Driver) registerUsers(reg *commands.Registry) {
 				return nil, err
 			}
 		}
-		if err := createAccount(ctx, h, a, grants, what, accountMode{keepExisting: d.pins.RoleIs(roleMaster)}); err != nil {
+		if err := d.createCopyAccount(ctx, h, a, grants, d.pins.RoleIs(roleMaster)); err != nil {
 			return nil, err
 		}
 		d.log("mysql copy user created", "user", a.User, "from_host", a.Host, "purpose", cmp.Or(p.Purpose, "dump"))
@@ -183,11 +181,14 @@ func (d *Driver) registerUsers(reg *commands.Registry) {
 		if err := d.allow("mysql.dropUser", proto.DropUserParams{User: user, FromHost: host}); err != nil {
 			return nil, err
 		}
+		if !copyAccountName(user) {
+			return nil, &commands.ParamError{Msg: fmt.Sprintf("nama user tidak valid: %q", user)}
+		}
 		h, err := d.host()
 		if err != nil {
 			return nil, err
 		}
-		if err := DropUser(ctx, h, user, host); err != nil {
+		if err := d.dropCopyAccount(ctx, h, user, host); err != nil {
 			return nil, err
 		}
 		d.log("mysql user dropped", "user", user, "from_host", host)
@@ -215,9 +216,6 @@ func (d *Driver) registerUsers(reg *commands.Registry) {
 // minSweepAgeSec is the youngest dump account mysql.sweepDumpUsers may be
 // asked to drop: one a running job has just created is never swept.
 const minSweepAgeSec = 60
-
-// textCopyAccountNeedsTLS is P579.
-const textCopyAccountNeedsTLS = "akun sementara %q ditolak: harus wajib TLS (REQUIRE SSL)"
 
 // account is an account the agent creates.
 type account struct {
@@ -433,31 +431,9 @@ func accountHosts(ctx context.Context, conn *sql.Conn, user string) ([]string, e
 	return hosts, rows.Err()
 }
 
-// DropUser drops user@host if it exists. The name is validated (and starts
-// with managedUserPrefix).
-func DropUser(ctx context.Context, h Host, user, host string) error {
-	db, err := openAdmin(ctx, h)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	_, err = dropAccount(ctx, db, user, host)
-	return err
-}
-
 // execer is a *sql.DB or a *sql.Conn.
 type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
-// dropAccount drops user@host if it exists and returns its quoted name.
-// The caller has validated user and host: they hold no quote or backslash.
-func dropAccount(ctx context.Context, db execer, user, host string) (string, error) {
-	name := quoteString(user) + "@" + quoteString(host)
-	if _, err := db.ExecContext(ctx, "DROP USER IF EXISTS "+name); err != nil {
-		return name, fmt.Errorf("hapus user %s: %w", name, err)
-	}
-	return name, nil
 }
 
 // SweepDumpUsers drops the per-job dump and CLONE accounts (dumpUserPrefix,
@@ -473,7 +449,7 @@ const (
 	// sweepLockWait bounds how long the sweep's DROP USER waits for a lock
 	// (lock_wait_timeout is a year by default): a global read lock still
 	// held must not hold up the sweep, nor the sweep the server.
-	sweepLockWait = 5 // seconds
+	sweepLockWait = 5 * time.Second
 	// dumpMaxConnections caps the sessions of a dump account: mysqldump
 	// needs one.
 	dumpMaxConnections = 2
@@ -483,22 +459,15 @@ const (
 	dumpPasswordExpireDays = 1
 )
 
-// dumpSessions counts the sessions logged in as user.
-func dumpSessions(ctx context.Context, conn *sql.Conn, user string) (int, error) {
-	var n int
-	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER = ?`,
-		user).Scan(&n); err != nil {
-		return 0, fmt.Errorf("baca sesi %s: %w", user, err)
-	}
-	return n, nil
-}
-
 // sweepDumpUsers is SweepDumpUsers; with skipBusy (the agent's own hourly
 // sweep only, never a panel command) a stale account that still has a
 // session is left for a later sweep: a long dump (hours, on a large
 // database) must never be cut off by its age. A session stuck holding
 // FLUSH TABLES WITH READ LOCK is KillDumpLocks' job, not the sweep's.
-// Every statement waits at most sweepLockWait for a lock.
+// Every DROP USER waits at most sweepLockWait for a lock and is never
+// abandoned (rule S). Only names of the two exact shapes are dropped. With
+// skipBusy nothing is dropped when the admin account cannot see the other
+// accounts' sessions.
 func sweepDumpUsers(ctx context.Context, h Host, olderThanSec int64, skipBusy bool, logf func(msg string, args ...any)) (proto.SweepDumpUsersResult, error) {
 	res := proto.SweepDumpUsersResult{Dropped: []string{}}
 	pool, err := openAdmin(ctx, h)
@@ -511,9 +480,6 @@ func sweepDumpUsers(ctx context.Context, h Host, olderThanSec int64, skipBusy bo
 		return res, err
 	}
 	defer db.Close()
-	if _, err := db.ExecContext(ctx, "SET SESSION lock_wait_timeout = "+strconv.Itoa(sweepLockWait)); err != nil {
-		return res, fmt.Errorf("atur lock_wait_timeout: %w", err)
-	}
 	// _ is a LIKE wildcard: escaped, so only the literal prefix matches.
 	pattern := func(prefix string) string { return strings.ReplaceAll(prefix, "_", "!_") + "%" }
 	rows, err := db.QueryContext(ctx, `SELECT user, host FROM mysql.user
@@ -536,6 +502,23 @@ func sweepDumpUsers(ctx context.Context, h Host, olderThanSec int64, skipBusy bo
 	if err := rows.Err(); err != nil {
 		return res, fmt.Errorf("baca user dump: %w", err)
 	}
+	if len(found) == 0 {
+		return res, nil
+	}
+	var sessions func(name string) ([]uint64, error)
+	if skipBusy {
+		if err := requireProcess(ctx, pool); err != nil {
+			return res, err
+		}
+		read, done, err := sessionReader(ctx, h, pool, db)
+		if err != nil {
+			return res, err
+		}
+		defer done()
+		sessions = read
+	}
+	admin := dbAdminOrNil(ctx, pool)
+	defer admin.Close()
 	for _, a := range found {
 		// Names the panel could not have created are left alone rather
 		// than quoted into SQL.
@@ -543,23 +526,24 @@ func sweepDumpUsers(ctx context.Context, h Host, olderThanSec int64, skipBusy bo
 		if strings.HasPrefix(a.user, cloneUserPrefix) {
 			kind, busy = "clone", "akun salin masih dipakai, sapuan ditunda"
 		}
-		if !strings.HasPrefix(a.user, dumpUserPrefix) && kind != "clone" || validateAccountName(a.user, a.host, "user") != nil {
+		if !copyAccountName(a.user) || validateAccountName(a.user, a.host, "user") != nil {
 			logf("mysql "+kind+" user skipped by sweep: unexpected name", "user", a.user, "from_host", a.host)
 			continue
 		}
 		if skipBusy {
-			n, err := dumpSessions(ctx, db, a.user)
+			ids, err := sessions(a.user)
 			if err != nil {
 				return res, err
 			}
-			if n > 0 {
+			if n := len(ids); n > 0 {
 				logf(busy, "user", a.user, "from_host", a.host, "sessions", n)
 				continue
 			}
 		}
-		name, err := dropAccount(ctx, db, a.user, a.host)
-		if err != nil {
-			return res, err
+		// Validated: no quote or backslash.
+		name := quoteString(a.user) + "@" + quoteString(a.host)
+		if err := boundedExec(ctx, db, admin, "DROP USER IF EXISTS "+name, sweepLockWait, nil); err != nil {
+			return res, fmt.Errorf("hapus user %s: %w", name, err)
 		}
 		logf("mysql stale "+kind+" user dropped", "user", a.user, "from_host", a.host)
 		res.Dropped = append(res.Dropped, name)

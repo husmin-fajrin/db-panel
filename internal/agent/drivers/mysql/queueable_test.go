@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,6 +25,125 @@ var queueableStmt = regexp.MustCompile(`(?im)^\s*(SET\s+GLOBAL\s+(super_)?read_o
 // boundedStream is the bound a statement inside a load stream must carry
 // (S1): its session's lock_wait_timeout, set in the same stream.
 var boundedStream = regexp.MustCompile(`(?im)^\s*SET\s+SESSION\s+lock_wait_timeout\s*=\s*\d+`)
+
+// accountStmt is an account statement: it queues behind a backup lock and
+// lands after a client that only gave up (U-8).
+var accountStmt = regexp.MustCompile(`(?im)^\s*(CREATE\s+USER\s|ALTER\s+USER\s|DROP\s+USER\s|GRANT\s|REVOKE\s|SET\s+PASSWORD\b)`)
+
+// accountHelpers send an account statement with its bound (rule S).
+var accountHelpers = []string{"accountExec", "boundedExec", "boundedDBExec"}
+
+// knownAccountSites are the functions that hold an account statement and do
+// not send it through a helper. Each is either a sender that predates rule S
+// for account statements (to be decided on), or no sender at all.
+var knownAccountSites = map[string]string{
+	// Senders that predate rule S for account statements.
+	"drivers/mysql/users.go:createAccount": "the shared replication account (createReplUser, promote)",
+	"drivers/mysql/install.go:secureRoot":  "root's own account at mysql.install",
+	"drivers/mysql/install.go:ResetAdmin":  "root's reset-admin of the agent's account",
+	// No sender: text for the operator, a privilege's name, or a row
+	// compared or parsed.
+	"cli_admin.go:decl":                               "operator text",
+	"drivers/mysql/connect.go:decl":                   "privilege name",
+	"drivers/mysql/connect.go:MissingAdminGrants":     "operator SQL",
+	"drivers/mysql/connect.go:missingGrants":          "operator SQL",
+	"drivers/mysql/rebuild_load.go:listingProof":      "parsed rows",
+	"drivers/mysql/replica_account.go:accountShapeOK": "compared row",
+}
+
+// TestAccountStatementsOnlyThroughHelpers: a function of the agent that holds
+// an account statement sends it through a helper, and sends nothing but
+// fixed statements directly.
+func TestAccountStatementsOnlyThroughHelpers(t *testing.T) {
+	root := "../.."
+	fset := token.NewFileSet()
+	seen := map[string]bool{}
+	found := 0
+	// firstLiteral is the literal a statement expression starts with.
+	var firstLiteral func(e ast.Expr) (string, bool)
+	firstLiteral = func(e ast.Expr) (string, bool) {
+		switch x := e.(type) {
+		case *ast.BasicLit:
+			s, err := strconv.Unquote(x.Value)
+			return s, err == nil
+		case *ast.BinaryExpr:
+			return firstLiteral(x.X)
+		}
+		return "", false
+	}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		if rel == "drivers/mysql/bounded.go" || rel == "drivers/mysql/lifted.go" {
+			return nil
+		}
+		af, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		for _, decl := range af.Decls {
+			name := "decl"
+			if fd, ok := decl.(*ast.FuncDecl); ok {
+				name = fd.Name.Name
+			}
+			holds, helper, direct := "", false, ""
+			ast.Inspect(decl, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.BasicLit:
+					if s, ok := firstLiteral(x); ok && x.Kind == token.STRING && accountStmt.MatchString(s) {
+						holds = s
+					}
+				case *ast.CallExpr:
+					fn := ""
+					switch f := x.Fun.(type) {
+					case *ast.Ident:
+						fn = f.Name
+					case *ast.SelectorExpr:
+						fn = f.Sel.Name
+					}
+					helper = helper || slices.Contains(accountHelpers, fn)
+					if (fn == "ExecContext" || fn == "Exec") && len(x.Args) >= 2 {
+						if s, ok := firstLiteral(x.Args[1]); !ok || accountStmt.MatchString(s) {
+							direct = fset.Position(x.Pos()).String()
+						}
+					}
+				}
+				return true
+			})
+			if holds == "" {
+				continue
+			}
+			found++
+			key := rel + ":" + name
+			if _, known := knownAccountSites[key]; known {
+				seen[key] = true
+				continue
+			}
+			if !helper || direct != "" {
+				t.Errorf("%s holds %q and does not send it through a helper only (helper call: %v, direct send: %s)",
+					key, holds, helper, direct)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found == 0 {
+		t.Fatal("no statement found: the scan reads nothing")
+	}
+	for key := range knownAccountSites {
+		if !seen[key] {
+			t.Errorf("known site %s holds no account statement any more: update the list", key)
+		}
+	}
+}
 
 // TestQueueableStatementsOnlyThroughHelpers scans the agent's non-test
 // sources: such a statement stands only in bounded.go and lifted.go, or as

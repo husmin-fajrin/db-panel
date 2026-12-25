@@ -7979,6 +7979,11 @@ Jawaban agent di master tentang akun `dbpanel_dump_…` atau `dbpanel_klon_…`,
 
 - "akun sementara <akun> ditolak: harus wajib TLS (REQUIRE SSL)". Agent tidak
   membuat akun salinan yang boleh login tanpa TLS; tidak ada yang diubah.
+- "alamat akun sementara tidak valid: <alamat>; harus satu alamat IP replika,
+  bukan nama atau pola, dan bukan alamat loopback, nol atau multicast".
+  Periksa alamat server tujuan di panel.
+- "akun <akun> sudah ada; agent tidak mengubah akun yang sudah ada (sandi dan
+  haknya tetap)". Ulangi: panel membuat akun dengan nama baru.
 
 #### performance_schema
 
@@ -8842,6 +8847,10 @@ berurutan:
   ditunda" di journal). Server yang punya sumber replikasi dilewati
   (hapusan di master ikut tereplikasi). Akun salin `dbpanel_klon_*` disapu
   dengan aturan yang sama ("akun salin masih dipakai, sapuan ditunda").
+  Hanya nama yang persis `dbpanel_dump_<8 heksa>` atau
+  `dbpanel_klon_<8 heksa>` yang dihapus. Bila akun admin agent tidak memegang
+  `PROCESS`, sapuan tiap jam tidak menghapus apa pun dan journal menyebut
+  perintah `GRANT` yang perlu dijalankan.
 - Repoint replika setelah promosi: agent replika hanya mau pindah ke master
   baru bila sumber yang dipin mati atau read-only, dan master baru memuat
   transaksi sumber itu. Panel yang disusupi bisa membuat sumber read-only

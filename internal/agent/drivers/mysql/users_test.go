@@ -469,9 +469,9 @@ func TestSweepDumpUsersDropsOldOnly(t *testing.T) {
 		return reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.sweepDumpUsers", Params: mustJSON(t, p)})
 	}
 	root := rootDB(t, inst)
-	old := []string{"dbpanel_dump_old1@10.0.0.2", "dbpanel_dump_old2@%", "dbpanel_repl@%", "dbpanel_repl_2@%",
+	old := []string{"dbpanel_dump_00000a01@10.0.0.2", "dbpanel_dump_00000a02@%", "dbpanel_repl@%", "dbpanel_repl_2@%",
 		"dbpanel_admin@localhost", "dbpanelxdumpxold@%", "dbpanel_dumpxold@%", "simrs_app@%"}
-	for _, a := range append([]string{"dbpanel_dump_new@10.0.0.2"}, old...) {
+	for _, a := range append([]string{"dbpanel_dump_00000b02@10.0.0.2"}, old...) {
 		user, host, _ := strings.Cut(a, "@")
 		execAll(t, root, "CREATE USER '"+user+"'@'"+host+"' IDENTIFIED BY 'pw-1'")
 	}
@@ -489,18 +489,18 @@ func TestSweepDumpUsersDropsOldOnly(t *testing.T) {
 	if err := json.Unmarshal(r.Result, &res); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"'dbpanel_dump_old1'@'10.0.0.2'", "'dbpanel_dump_old2'@'%'"}
+	want := []string{"'dbpanel_dump_00000a01'@'10.0.0.2'", "'dbpanel_dump_00000a02'@'%'"}
 	if !slices.Equal(res.Dropped, want) {
 		t.Errorf("Dropped = %q, want %q", res.Dropped, want)
 	}
-	for _, a := range []string{"dbpanel_dump_new@10.0.0.2", "dbpanel_repl@%", "dbpanel_repl_2@%", "dbpanel_admin@localhost",
+	for _, a := range []string{"dbpanel_dump_00000b02@10.0.0.2", "dbpanel_repl@%", "dbpanel_repl_2@%", "dbpanel_admin@localhost",
 		"dbpanelxdumpxold@%", "dbpanel_dumpxold@%", "simrs_app@%"} {
 		user, host, _ := strings.Cut(a, "@")
 		if n := count(t, root, "SELECT COUNT(*) FROM mysql.user WHERE user = '"+user+"' AND host = '"+host+"'"); n != 1 {
 			t.Errorf("account %s was dropped", a)
 		}
 	}
-	for _, user := range []string{"dbpanel_dump_old1", "dbpanel_dump_old2"} {
+	for _, user := range []string{"dbpanel_dump_00000a01", "dbpanel_dump_00000a02"} {
 		if n := count(t, root, "SELECT COUNT(*) FROM mysql.user WHERE user = '"+user+"'"); n != 0 {
 			t.Errorf("account %s still exists", user)
 		}
@@ -508,7 +508,7 @@ func TestSweepDumpUsersDropsOldOnly(t *testing.T) {
 			t.Errorf("want one log line naming %s:\n%s", user, logs.String())
 		}
 	}
-	for _, user := range []string{"dbpanel_repl", "dbpanel_admin", "dbpanel_dump_new", "dbpanelxdumpxold"} {
+	for _, user := range []string{"dbpanel_repl", "dbpanel_admin", "dbpanel_dump_00000b02", "dbpanelxdumpxold"} {
 		if strings.Contains(logs.String(), user) {
 			t.Errorf("logs name %s:\n%s", user, logs.String())
 		}
@@ -548,23 +548,23 @@ func TestDriverSweepDumpUsers(t *testing.T) {
 		t.Helper()
 		return count(t, root, "SELECT COUNT(*) FROM mysql.user WHERE user = '"+user+"'") == 1
 	}
-	aged("dbpanel_dump_old1")
-	execAll(t, root, "CREATE USER 'dbpanel_dump_new1'@'10.0.0.2' IDENTIFIED BY 'pw-1'")
+	aged("dbpanel_dump_00000a01")
+	execAll(t, root, "CREATE USER 'dbpanel_dump_00000b01'@'10.0.0.2' IDENTIFIED BY 'pw-1'")
 	d := &mysql.Driver{Host: inst.Host(), Logger: slog.New(slog.DiscardHandler)}
 	ctx := context.Background()
 	if n, err := d.SweepDumpUsers(ctx, 24*time.Hour); n != 1 || err != nil {
 		t.Fatalf("SweepDumpUsers = %d, %v; want 1, nil", n, err)
 	}
-	if exists("dbpanel_dump_old1") || !exists("dbpanel_dump_new1") {
-		t.Errorf("after the sweep: old1 %v, new1 %v; want only new1", exists("dbpanel_dump_old1"), exists("dbpanel_dump_new1"))
+	if exists("dbpanel_dump_00000a01") || !exists("dbpanel_dump_00000b01") {
+		t.Errorf("after the sweep: old1 %v, new1 %v; want only new1", exists("dbpanel_dump_00000a01"), exists("dbpanel_dump_00000b01"))
 	}
 
-	aged("dbpanel_dump_old2")
+	aged("dbpanel_dump_00000a02")
 	execAll(t, root, "CHANGE REPLICATION SOURCE TO SOURCE_HOST = '10.0.0.9', SOURCE_PORT = 3306")
 	if n, err := d.SweepDumpUsers(ctx, 24*time.Hour); n != 0 || err != nil {
 		t.Errorf("SweepDumpUsers with a replication source = %d, %v; want 0, nil", n, err)
 	}
-	if !exists("dbpanel_dump_old2") {
+	if !exists("dbpanel_dump_00000a02") {
 		t.Error("a server with a replication source dropped a dump account")
 	}
 

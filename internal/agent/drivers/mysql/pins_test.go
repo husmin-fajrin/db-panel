@@ -229,7 +229,7 @@ func TestMasterRefusesDestructiveCommands(t *testing.T) {
 	for _, c := range append(replicaRefused, pinCase{"mysql.configure", proto.ConfigureParams{Role: "master"}},
 		pinCase{"mysql.stopReplica", nil},
 		// The per-job dump accounts stay droppable on a master.
-		pinCase{"mysql.dropUser", proto.DropUserParams{User: "dbpanel_dump_7", FromHost: "10.0.0.2"}}) {
+		pinCase{"mysql.dropUser", proto.DropUserParams{User: "dbpanel_dump_00000007", FromHost: "10.0.0.2"}}) {
 		wantPastPins(t, c.cmd, r.dispatch(c.cmd, c.params))
 	}
 	if got := pinFile(t, dir, mysql.RoleFile); got != "master" {
@@ -804,7 +804,7 @@ func TestAllowFailsClosedOnUnexpectedParams(t *testing.T) {
 			{"mysql.cloneFrom", validSource},
 			{"mysql.configureReplication", &src},
 			{"mysql.configureReplication", validSnapshot},
-			{"mysql.dropUser", &proto.DropUserParams{User: "dbpanel_dump_1"}},
+			{"mysql.dropUser", &proto.DropUserParams{User: "dbpanel_dump_00000001"}},
 			{"mysql.setReadOnly", &proto.ReadOnlyParams{On: true}},
 			{"mysql.configure", nil},
 		} {
