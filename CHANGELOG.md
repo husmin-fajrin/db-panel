@@ -18,6 +18,7 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 |---|---|---|
 | 0.2.134 | 5c tugas 1 | Hanya uji: alat uji MySQL dan uji menyeluruh panel kini memakai alamat IP sungguhan (bukan 127.0.0.1); pengukuran di MySQL 8.0.46 untuk akun per replika dan login pemeriksa tanpa hak (U-1, U-2, U-3, U-6, U-7, U-11), hasilnya dicatat di `docs/superpowers/ledgers/2026-12-25-05c-measurements.md`; tidak ada perubahan pada panel atau agent |
 | 0.2.135 | 5c tugas 2 | Hanya uji: pengukuran bagian kedua di MySQL 8.0.46 (U-4, U-5, U-8, U-9, U-10, U-12, U-13, U-14): mengganti akun replika tidak membuang data yang sudah diterima; akun yang dihapus baru benar-benar putus setelah sambungannya dimatikan; mengganti sertifikat MySQL tidak memutus replikasi yang berjalan; akun sementara ikut terhapus di server tujuan; hasilnya dicatat di buku ukur yang sama; tidak ada perubahan pada panel atau agent |
+| 0.2.136 | 5c tugas 3 | Agent: perintah baru di master untuk membuat, menghapus, dan mendaftar akun replikasi per replika (`dbpanel_r…`, hanya hak replikasi, wajib TLS, hanya dari satu alamat IP); agent tidak mengubah akun yang sudah ada dan hanya bisa menghapus akun bernama `dbpanel_r…`; penghapusan juga memutus sambungan akun itu; perubahan akun yang tertahan cadangan dibatalkan, tidak dibiarkan mengantre; kata sandi tidak ikut tercatat di log. Belum dipakai panel (menyusul di tugas berikutnya) |
 
 ## 0.2.1 sampai 0.2.133 (dirilis sebagai 0.2.133)
 
