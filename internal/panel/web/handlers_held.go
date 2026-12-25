@@ -90,10 +90,12 @@ const textHeldExitRepointNoChannel = "Master topologi ini sudah berganti dan ser
 // whether the agent holds a promote record (the report carries HeldSince only),
 // and the agent answers step 1 (with the stop option) and step 3 with its own
 // refusal when it does (measured end to end); the refusal names the way out.
-const textHeldExitPromoteRecord = "Bila agent menolak langkah 1 (pilihan \"Lepas dan hentikan replikasi\") atau langkah 3 dengan kalimat yang " +
+const textHeldExitPromoteRecord = "Bila agent menolak langkah 1 atau langkah 3 dengan kalimat yang " +
 	"menyebut sudo dbpanel agent set-role quarantined, server ini masih menyimpan catatan promote yang belum selesai. " +
-	"Ikuti jalan yang disebut agent itu: jalankan di server ini sudo dbpanel agent set-role quarantined, lalu ulangi " +
-	"\"Buat replika\" dari halaman master baru dan setujui di server ini dengan sudo dbpanel agent approve yang ditampilkan panel."
+	"Ikuti jalan yang disebut agent itu: jalankan di server ini sudo dbpanel agent set-role quarantined; bila langkah 1 " +
+	"yang ditolak, tekan \"Lepas replika\" lagi, jalankan di server ini perintah sudo dbpanel agent approve yang disebut " +
+	"penolakannya, lalu tekan \"Lepas replika\" sekali lagi. Lalu ulangi \"Buat replika\" dari halaman master baru dan setujui di server " +
+	"ini dengan sudo dbpanel agent approve yang ditampilkan panel."
 
 // P243 (Task D6, carried item 2): P241 when the address the topology holds for
 // its master does not pass the shape check of a master's replication address;

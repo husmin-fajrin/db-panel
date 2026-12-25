@@ -2,6 +2,7 @@ package panel
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -90,25 +91,25 @@ func TestE2ESelectiveReplicaHasReplAccount(t *testing.T) {
 
 // (b) A selective replica without the account (made before the fix) that is
 // detached from the panel gets it from the detach, while the agent still pins
-// it replica; the master still lists the server, and the planned promote right
-// away is not refused. Both modes: with the stop the role is released after,
-// without it the server keeps replicating.
+// it replica; with its replication running again (started by MySQL root, so the
+// master still lists the server) the planned promote right away is not refused.
 func TestE2ESelectiveReplicaDetachedThenPromote(t *testing.T) {
-	for _, mode := range []string{"stop", "keep"} {
-		t.Run(mode, func(t *testing.T) {
-			skipWithoutE2E(t)
-			e := e2eSelective(t)
-			dropReplAccount(t, e.rb)
-			if status, body := e.ui.post("/replicas/"+strconv.FormatInt(e.rb.srv(), 10)+"/detach", url.Values{"confirm_name": {e.rb.name},
-				"mode": {mode}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", e.rb.srv())}}); status != http.StatusSeeOther {
-				t.Fatalf("Lepas replika of %s = %d:\n%s", e.rb.name, status, pageText(body))
-			}
-			if replAccountRows(t, e.rb) != 1 {
-				t.Fatalf("detached selective replica has %d dbpanel_repl rows, want 1", replAccountRows(t, e.rb))
-			}
-			e.wantPlannedPromote(t)
-		})
+	skipWithoutE2E(t)
+	e := e2eSelective(t)
+	dropReplAccount(t, e.rb)
+	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(e.rb.srv(), 10)+"/detach", url.Values{"confirm_name": {e.rb.name},
+		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", e.rb.srv())}}); status != http.StatusSeeOther {
+		t.Fatalf("Lepas replika of %s = %d:\n%s", e.rb.name, status, pageText(body))
 	}
+	if replAccountRows(t, e.rb) != 1 {
+		t.Fatalf("detached selective replica has %d dbpanel_repl rows, want 1", replAccountRows(t, e.rb))
+	}
+	execSQL(t, e.master.db, "CREATE USER 'e2e_root_repl'@'%' IDENTIFIED BY 'e2e_root_pw' REQUIRE SSL",
+		"GRANT REPLICATION SLAVE ON *.* TO 'e2e_root_repl'@'%'")
+	execSQL(t, e.rb.db, fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '%s', SOURCE_PORT = %d, "+
+		"SOURCE_USER = 'e2e_root_repl', SOURCE_PASSWORD = 'e2e_root_pw', SOURCE_AUTO_POSITION = 1, SOURCE_SSL = 1",
+		e.master.host, e.master.inst.Port), "START REPLICA")
+	e.wantPlannedPromote(t)
 }
 
 // (c) A selective replica made before the fix lacks the account: the

@@ -49,7 +49,7 @@ type Orchestrator interface {
 	HeldWithoutRow(serverID int64) (since time.Time, held bool)
 	Relock(ctx context.Context, serverID int64) error
 	UnlockMaster(ctx context.Context, serverID int64) error
-	DetachReplica(ctx context.Context, serverID int64, stop bool) error
+	DetachReplica(ctx context.Context, serverID int64) (orchestrator.DetachResult, error)
 	DeleteServer(ctx context.Context, serverID int64) error
 	// DeleteUnquarantined deletes a quarantined old master whose
 	// quarantine never arrived (a dead server); guard it with a typed
@@ -333,8 +333,6 @@ var notices = map[string]string{
 	// P140 (design D11): the agent proved the held server holds nothing of its own.
 	noticeHoldReleased: msgHoldReleased,
 	"dikunci":          "Replika dikunci hanya-baca lagi.",
-	"dilepas": "Replika dilepas. MySQL di server ini terus mengikuti master sampai Anda menghentikannya sendiri; " +
-		"panel tidak lagi memantaunya.",
 	// T27 (spec 5.9, R-190): no SQL here; the guide gives it under its
 	// condition.
 	noticeDetachedHeld:            msgDetachedHeld,

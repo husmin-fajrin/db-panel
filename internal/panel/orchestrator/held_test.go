@@ -559,7 +559,7 @@ func TestDetachRefusedByAgentOnHeldShownWhole(t *testing.T) {
 	r.reply("mysql.stopReplica", nil)
 	r.fail("mysql.resetReplica", p183)
 	mark := r.mark()
-	err := e.r.DetachReplica(context.Background(), r.id, true)
+	_, err := e.r.DetachReplica(context.Background(), r.id)
 	if err == nil {
 		t.Fatal("DetachReplica succeeded although the agent refused mysql.resetReplica")
 	}
@@ -571,23 +571,6 @@ func TestDetachRefusedByAgentOnHeldShownWhole(t *testing.T) {
 	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.stopReplica", "mysql.resetReplica"})
 	if _, err := e.st.GetReplicaByServer(r.id); err != nil {
 		t.Errorf("the replica row is gone: %v", err)
-	}
-}
-
-// TestDetachWithoutStopSendsNothing: without the stop option nothing is sent
-// to the agent of a full replica and the row is deleted, as today (a
-// selective one gets the replication account first).
-func TestDetachWithoutStopSendsNothing(t *testing.T) {
-	e := newEnv(t)
-	_, topo := e.readyMaster("db-master")
-	r := e.followingReplica(topo)
-	mark := r.mark()
-	if err := e.r.DetachReplica(context.Background(), r.id, false); err != nil {
-		t.Fatalf("DetachReplica: %v", err)
-	}
-	wantCmds(t, "replica", r.cmds(mark), nil)
-	if _, err := e.st.GetReplicaByServer(r.id); err == nil {
-		t.Error("the replica row stays after a detach without the stop option")
 	}
 }
 
@@ -633,7 +616,7 @@ func TestDetachOfflineReplicaWhileMasterDown(t *testing.T) {
 	g.offline(g.d)
 	markD, markB, markM := g.d.mark(), g.b.mark(), g.m.mark()
 
-	if err := g.e.r.DetachReplica(context.Background(), g.d.id, false); err != nil {
+	if _, err := g.e.r.DetachReplica(context.Background(), g.d.id); err != nil {
 		t.Fatalf("DetachReplica of the offline replica while the master is down: %v", err)
 	}
 	wantCmds(t, "offline replica", g.d.cmds(markD), nil)

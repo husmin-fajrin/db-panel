@@ -377,17 +377,16 @@ func TestResyncRequiresEveryReplicaOnlyTicked(t *testing.T) {
 	}
 }
 
-// TestReplicaDetailDetachTextP397a (spec 9, P397a): the option Lepas dan
-// hentikan replikasi says that making the server a master, or opening it for
+// TestReplicaDetailDetachTextP397a (spec 9, P397a): the Lepas replika dialog
+// says that making the server a master, or opening it for
 // writes, takes root at that server (opening it takes two commands), and sends the operator to
 // the guide; the older sentence is gone.
 func TestReplicaDetailDetachTextP397a(t *testing.T) {
 	e, _, _ := controlEnv(t)
 	rec := e.do("GET", "/replicas/2", nil, e.cookie())
 	wantCode(t, rec, http.StatusOK)
-	choice := between(rec.Body.String(), `name="mode" value="stop"`, "</label>")
-	const p397a = "Replikasi dihentikan dan pengaturannya dihapus. MySQL di server ini tetap terkunci baca-saja. " +
-		"Membukanya untuk ditulis, atau menjadikannya master, hanya bisa dengan perintah root di server itu; caranya, dan kapan " +
+	choice := between(rec.Body.String(), `<dialog id="modal-detach"`, "</dialog>")
+	const p397a = "Membuka server ini untuk ditulis, atau menjadikannya master, hanya bisa dengan perintah root di server itu; caranya, dan kapan " +
 		"aman, ada di Panduan: \"" + `<a class="link" href="/panduan#bekas-replika-mandiri">Memakai bekas replika sebagai server mandiri</a>` + "\"."
 	if !strings.Contains(choice, p397a) {
 		t.Errorf("the detach choice lacks P397a:\n%s", choice)
@@ -417,49 +416,67 @@ func TestReplicaDetailShowsControlWarning(t *testing.T) {
 	}
 }
 
-func TestDetachModes(t *testing.T) {
+// Lepas replika has one way: P544, no choice. A form that still carries
+// "mode" comes from an older panel's page, whose operator may have chosen to
+// keep replication running: refused with P569.
+func TestDetachDialogOneOption(t *testing.T) {
 	e, f, _ := controlEnv(t)
 	c := e.cookie()
 	rec := e.do("GET", "/replicas/2", nil, c)
-	wantBody(t, rec, `action="/replicas/2/detach"`, `name="mode" value="keep"`, `name="mode" value="stop"`,
-		"Lepas, biarkan replikasi berjalan", "Lepas dan hentikan replikasi",
-		"MySQL di server ini terus mengikuti master sampai Anda menghentikannya sendiri; panel tidak lagi memantaunya.",
-		// P7: the unlock SQL is in the guide only, under its condition (R-190);
-		// P397a says what the way to open it is (TestReplicaDetailDetachTextP397a).
-		"Replikasi dihentikan dan pengaturannya dihapus. MySQL di server ini tetap terkunci baca-saja. ")
+	dialog := between(rec.Body.String(), `<dialog id="modal-detach"`, "</dialog>")
+	wantBody(t, rec, `action="/replicas/2/detach"`, "Replikasi di db-replika dihentikan, dan akun replikasinya di master "+
+		"db-master dihapus. MySQL di server ini tetap baca-saja dan datanya tidak dihapus. Untuk mengikuti master lagi, "+
+		"server ini harus dibuat ulang dengan Buat replika.")
+	for _, gone := range []string{`name="mode"`, "biarkan replikasi berjalan", "tidak disentuh"} {
+		if strings.Contains(dialog, gone) {
+			t.Errorf("detach dialog still has %q:\n%s", gone, dialog)
+		}
+	}
 	wantNoBody(t, rec, "super_read_only=OFF", "SET PERSIST", "SET GLOBAL super_read_only")
 
-	// Wrong name or no mode: nothing is called.
-	for _, form := range []url.Values{
-		{"confirm_name": {"db-master"}, "mode": {"keep"}},
-		{"confirm_name": {"db-replika"}},
-		{"confirm_name": {"db-replika"}, "mode": {"hapus"}},
-	} {
-		wantCode(t, e.do("POST", "/replicas/2/detach", withToken(t, e, form, web.ActDetach, "replica", 2), c), http.StatusBadRequest)
+	post := func(form url.Values) *httptest.ResponseRecorder {
+		t.Helper()
+		return e.do("POST", "/replicas/2/detach", withToken(t, e, form, web.ActDetach, "replica", 2), c)
+	}
+	wantCode(t, post(url.Values{"confirm_name": {"db-master"}}), http.StatusBadRequest)
+	for _, mode := range []string{"keep", "stop", ""} {
+		rec = post(url.Values{"confirm_name": {"db-replika"}, "mode": {mode}})
+		wantCode(t, rec, http.StatusBadRequest)
+		wantBody(t, rec, "Halaman ini masih dari versi panel yang lama. Belum ada yang diubah. Muat ulang halaman, lalu tekan Lepas replika lagi.")
 	}
 	wantCalls(t, f)
 
-	rec = e.do("POST", "/replicas/2/detach", withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {"keep"}}, web.ActDetach, "replica", 2), c)
-	wantCode(t, rec, http.StatusSeeOther)
-	wantLocation(t, rec, "/servers/2?pesan=dilepas")
-	wantBody(t, e.do("GET", "/servers/2?pesan=dilepas", nil, c), "panel tidak lagi memantaunya")
-
-	rec = e.do("POST", "/replicas/2/detach", withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {"stop"}}, web.ActDetach, "replica", 2), c)
+	rec = post(url.Values{"confirm_name": {"db-replika"}})
 	wantCode(t, rec, http.StatusSeeOther)
 	wantLocation(t, rec, "/servers/2?pesan=dilepas-henti")
 
+	// The orchestrator's notice shows through the control warning; of a
+	// replica that was sent nothing, no notice says its replication stopped.
+	const notice = "MySQL di server db-replika tidak terjangkau, jadi pengaturan replikasi di dalamnya belum dihapus."
+	f.mu.Lock()
+	f.detached = orchestrator.DetachResult{Notice: notice, Unreachable: true}
+	f.ctlWarn = map[int64]string{2: notice}
+	f.mu.Unlock()
+	rec = post(url.Values{"confirm_name": {"db-replika"}})
+	wantCode(t, rec, http.StatusSeeOther)
+	wantLocation(t, rec, "/servers/2")
+	page := e.do("GET", "/servers/2", nil, c)
+	wantBody(t, page, "banner-warning", notice)
+	wantNoBody(t, page, "replikasinya dihentikan")
+	f.detached = orchestrator.DetachResult{}
+
 	f.err = errors.New("server ini masih punya pekerjaan yang belum selesai")
-	rec = e.do("POST", "/replicas/2/detach", withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {"stop"}}, web.ActDetach, "replica", 2), c)
+	rec = post(url.Values{"confirm_name": {"db-replika"}})
 	wantCode(t, rec, http.StatusBadRequest)
 	wantBody(t, rec, "server ini masih punya pekerjaan yang belum selesai")
 	// P86: the candidate of a sent, unfinished promote is shown its
 	// refusal, which names the job.
 	p86 := &orchestrator.PromoteUnfinishedError{JobID: "0123456789abcdef0123456789abcdef", Candidate: true, Detach: true}
 	f.err = p86
-	rec = e.do("POST", "/replicas/2/detach", withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {"stop"}}, web.ActDetach, "replica", 2), c)
+	rec = post(url.Values{"confirm_name": {"db-replika"}})
 	wantCode(t, rec, http.StatusBadRequest)
 	wantBody(t, rec, linkedJob(p86.Error(), p86.JobID))
-	wantCalls(t, f, "detach 2 stop=false", "detach 2 stop=true", "detach 2 stop=true", "detach 2 stop=true")
+	wantCalls(t, f, "detach 2", "detach 2", "detach 2", "detach 2")
 }
 
 // msgDetachMasterDown is T26 (spec 5.11).
@@ -498,11 +515,11 @@ func TestDetachDialogWarnsWhenMasterDown(t *testing.T) {
 	if a, b := inputRe.FindAllString(dialog, -1), inputRe.FindAllString(healthy, -1); !reflect.DeepEqual(a, b) {
 		t.Errorf("detach dialog inputs while the master is down = %q, want those while healthy %q", a, b)
 	}
-	rec = e.do("POST", "/replicas/2/detach", withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {"stop"}},
+	rec = e.do("POST", "/replicas/2/detach", withToken(t, e, url.Values{"confirm_name": {"db-replika"}},
 		web.ActDetach, "replica", 2), c)
 	wantCode(t, rec, http.StatusSeeOther)
 	wantLocation(t, rec, "/servers/2?pesan=dilepas-henti")
-	wantCalls(t, f, "detach 2 stop=true")
+	wantCalls(t, f, "detach 2")
 }
 
 func TestUnlockMasterRequiresTypedName(t *testing.T) {
@@ -637,7 +654,7 @@ var newRoutes = []struct {
 	{"/replicas/2/relock", noForm},
 	{"/replicas/2/resync/prepare", noForm},
 	{"/replicas/2/resync", url.Values{"confirm_name": {"db-replika"}}},
-	{"/replicas/2/detach", url.Values{"confirm_name": {"db-replika"}, "mode": {"keep"}}},
+	{"/replicas/2/detach", url.Values{"confirm_name": {"db-replika"}}},
 	{"/masters/1/unlock", url.Values{"confirm_name": {"db-master"}}},
 	{"/servers/2/check", noForm},
 	{"/servers/2/snooze", url.Values{"hours": {"1"}}},
@@ -1009,12 +1026,12 @@ func TestDetachOfflineReplicaWhileMasterDown(t *testing.T) {
 
 	rec := e.do("GET", "/replicas/2", nil, c)
 	wantCode(t, rec, http.StatusOK)
-	wantBody(t, rec, `data-open-modal="modal-detach"`, `action="/replicas/2/detach"`, `name="mode" value="keep"`)
-	rec = e.do("POST", "/replicas/2/detach", withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {"keep"}},
+	wantBody(t, rec, `data-open-modal="modal-detach"`, `action="/replicas/2/detach"`)
+	rec = e.do("POST", "/replicas/2/detach", withToken(t, e, url.Values{"confirm_name": {"db-replika"}},
 		web.ActDetach, "replica", 2), c)
 	wantCode(t, rec, http.StatusSeeOther)
-	wantLocation(t, rec, "/servers/2?pesan=dilepas")
-	wantCalls(t, f, "detach 2 stop=false")
+	wantLocation(t, rec, "/servers/2?pesan=dilepas-henti")
+	wantCalls(t, f, "detach 2")
 }
 
 // TestStartReplicaOfferedForStoppedReceiver (M5): a receiver shown as No

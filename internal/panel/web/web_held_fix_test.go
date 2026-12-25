@@ -33,10 +33,12 @@ const (
 		`dari halaman master baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru.`
 	// P242 (Task D6, carried item 1): follows P241 and P243 where the server
 	// may hold a promote record, which the panel cannot read.
-	wantP242 = `Bila agent menolak langkah 1 (pilihan "Lepas dan hentikan replikasi") atau langkah 3 dengan kalimat yang ` +
+	wantP242 = `Bila agent menolak langkah 1 atau langkah 3 dengan kalimat yang ` +
 		`menyebut sudo dbpanel agent set-role quarantined, server ini masih menyimpan catatan promote yang belum selesai. ` +
-		`Ikuti jalan yang disebut agent itu: jalankan di server ini sudo dbpanel agent set-role quarantined, lalu ulangi ` +
-		`"Buat replika" dari halaman master baru dan setujui di server ini dengan sudo dbpanel agent approve yang ditampilkan panel.`
+		`Ikuti jalan yang disebut agent itu: jalankan di server ini sudo dbpanel agent set-role quarantined; bila langkah 1 ` +
+		`yang ditolak, tekan "Lepas replika" lagi, jalankan di server ini perintah sudo dbpanel agent approve yang disebut ` +
+		`penolakannya, lalu tekan "Lepas replika" sekali lagi. Lalu ulangi "Buat replika" dari halaman master baru dan setujui di server ` +
+		`ini dengan sudo dbpanel agent approve yang ditampilkan panel.`
 	// P243 (Task D6, carried item 2): P241 when the topology's address does
 	// not pass the shape check, so no address is printed as a command.
 	wantP243 = `Master topologi ini sudah berganti dan server ini tidak punya kanal replikasi. Jalan keluarnya tiga langkah: ` +
@@ -330,30 +332,22 @@ func TestServerPageShowsHeldWithoutRowP237(t *testing.T) {
 }
 
 // TestDetachHeldNoticeP238 (I4): Lepas replika on a server the agent holds
-// is allowed with both options and ends in P238; on a server that is not
-// held the notices are today's.
+// ends in P238; on a server that is not held the notice is the ordinary one.
 func TestDetachHeldNoticeP238(t *testing.T) {
-	for _, mode := range []string{"keep", "stop"} {
-		t.Run(mode, func(t *testing.T) {
-			e, f, _ := controlEnv(t)
-			c := e.cookie()
-			f.held = map[int64]orchestrator.HeldView{2: {Held: true, Since: heldAt, Exit: orchestrator.HeldExitStart, RowState: store.ReplicaReady}}
-			form := withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {mode}}, web.ActDetach, "replica", 2)
-			rec := e.do("POST", "/replicas/2/detach", form, c)
-			wantCode(t, rec, http.StatusSeeOther)
-			wantLocation(t, rec, "/servers/2?pesan=dilepas-ditahan")
-			wantBody(t, e.do("GET", "/servers/2?pesan=dilepas-ditahan", nil, c), template.HTMLEscapeString(wantP238))
+	e, f, _ := controlEnv(t)
+	c := e.cookie()
+	f.held = map[int64]orchestrator.HeldView{2: {Held: true, Since: heldAt, Exit: orchestrator.HeldExitStart, RowState: store.ReplicaReady}}
+	form := withToken(t, e, url.Values{"confirm_name": {"db-replika"}}, web.ActDetach, "replica", 2)
+	rec := e.do("POST", "/replicas/2/detach", form, c)
+	wantCode(t, rec, http.StatusSeeOther)
+	wantLocation(t, rec, "/servers/2?pesan=dilepas-ditahan")
+	wantBody(t, e.do("GET", "/servers/2?pesan=dilepas-ditahan", nil, c), template.HTMLEscapeString(wantP238))
 
-			// Not held: today's notice.
-			e, f, _ = controlEnv(t)
-			c = e.cookie()
-			form = withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {mode}}, web.ActDetach, "replica", 2)
-			rec = e.do("POST", "/replicas/2/detach", form, c)
-			notice := map[string]string{"keep": "dilepas", "stop": "dilepas-henti"}[mode]
-			wantLocation(t, rec, "/servers/2?pesan="+notice)
-			_ = f
-		})
-	}
+	e, _, _ = controlEnv(t)
+	c = e.cookie()
+	form = withToken(t, e, url.Values{"confirm_name": {"db-replika"}}, web.ActDetach, "replica", 2)
+	rec = e.do("POST", "/replicas/2/detach", form, c)
+	wantLocation(t, rec, "/servers/2?pesan=dilepas-henti")
 }
 
 // TestHeldRepointNoChannelNeedsAMasterAddress (R146): P241 carries the
@@ -425,21 +419,17 @@ const wantP244 = `Replika dilepas. Di servernya, server ini masih dipin karantin
 	`di server ini; sesudahnya server ini kembali ditahan dan halaman server ini menunjukkan jalan keluarnya.`
 
 // TestDetachQuarantinedHeldNoticeP244: Lepas replika on a held server whose
-// pin is quarantined ends in P244, in both modes, never in the notice that
-// says MySQL keeps following the master.
+// pin is quarantined ends in P244, never in a notice that says MySQL keeps
+// following the master.
 func TestDetachQuarantinedHeldNoticeP244(t *testing.T) {
-	for _, mode := range []string{"keep", "stop"} {
-		t.Run(mode, func(t *testing.T) {
-			e, f, _ := controlEnv(t)
-			c := e.cookie()
-			f.held = map[int64]orchestrator.HeldView{2: {Quarantined: true, Since: heldAt, RowState: store.ReplicaReady}}
-			form := withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {mode}}, web.ActDetach, "replica", 2)
-			rec := e.do("POST", "/replicas/2/detach", form, c)
-			wantCode(t, rec, http.StatusSeeOther)
-			wantLocation(t, rec, "/servers/2?pesan=dilepas-karantina")
-			page := e.do("GET", "/servers/2?pesan=dilepas-karantina", nil, c)
-			wantBody(t, page, template.HTMLEscapeString(wantP244))
-			wantNoBody(t, page, "terus mengikuti master")
-		})
-	}
+	e, f, _ := controlEnv(t)
+	c := e.cookie()
+	f.held = map[int64]orchestrator.HeldView{2: {Quarantined: true, Since: heldAt, RowState: store.ReplicaReady}}
+	form := withToken(t, e, url.Values{"confirm_name": {"db-replika"}}, web.ActDetach, "replica", 2)
+	rec := e.do("POST", "/replicas/2/detach", form, c)
+	wantCode(t, rec, http.StatusSeeOther)
+	wantLocation(t, rec, "/servers/2?pesan=dilepas-karantina")
+	page := e.do("GET", "/servers/2?pesan=dilepas-karantina", nil, c)
+	wantBody(t, page, template.HTMLEscapeString(wantP244))
+	wantNoBody(t, page, "terus mengikuti master")
 }

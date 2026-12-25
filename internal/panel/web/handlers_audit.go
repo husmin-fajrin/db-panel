@@ -131,6 +131,9 @@ var auditActionLabels = map[string]string{
 	"replica_account_drop":         "Akun replika dihapus",
 	"replica_account_drop_delayed": "Penghapusan akun replika tertunda",
 	"replica_account_drop_paid":    "Penghapusan akun replika selesai",
+	"release_debt_recorded":        "Pelepasan replika tertunda",
+	"release_debt_paid":            "Pelepasan replika diselesaikan",
+	"release_debt_closed":          "Pelepasan replika ditutup tanpa dikirim",
 	"server_address_change":        "Alamat server diganti",
 	// P38 (not in the spec): orchestrator.auditInventoryAuto.
 	"inventory_auto": "Baca inventaris otomatis",

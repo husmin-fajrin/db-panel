@@ -272,7 +272,7 @@ func TestResyncRefusedWhileBusy(t *testing.T) {
 		"StopReplica":   func() error { return e.r.StopReplica(ctx, r.id) },
 		"StartReplica":  func() error { _, err := e.r.StartReplica(ctx, r.id); return err },
 		"Relock":        func() error { return e.r.Relock(ctx, r.id) },
-		"DetachReplica": func() error { return e.r.DetachReplica(ctx, r.id, true) },
+		"DetachReplica": func() error { return detachErr(e.r, ctx, r.id) },
 	} {
 		if err := fn(); err == nil {
 			t.Errorf("%s during a resync succeeded", name)
@@ -355,7 +355,7 @@ func TestJobFailedClosesOnLaterJob(t *testing.T) {
 	}
 	e.waitJob(c, store.JobFailed)
 	e.waitFor("job_failed opened by the second failed resync", isOpen)
-	if err := e.r.DetachReplica(ctx, r.id, false); err != nil {
+	if _, err := e.r.DetachReplica(ctx, r.id); err != nil {
 		t.Fatal(err)
 	}
 	if isOpen() {

@@ -952,7 +952,7 @@ terpengaruh.
 
 Pin **master** tidak bisa diubah dari panel. Peran **replika** bisa
 dilepas panel sendiri, setelah replikasinya dihentikan dan direset, lewat
-**Lepas dan hentikan replikasi**, **Hapus server**, atau saat pekerjaan
+**Lepas replika**, **Hapus server**, atau saat pekerjaan
 **Buat replika** dibatalkan. Server itu kembali tanpa peran (`role` berisi
 `unassigned`), tetapi **pin sumbernya tetap**: panel masih hanya bisa
 mengarahkan replikasi, dump, atau CLONE ke master yang sama. Perintah ke
@@ -2047,26 +2047,39 @@ tidak memintanya lagi." Lihat "Keamanan".
   "Salinan gagal sesudah agent mulai bekerja di replika: database replika
   lama yang disebut tadi (<daftar>) mungkin sudah dibuang dari server itu,
   karena pembuangan berjalan sebelum salinan dimulai."
-- **Lepas replika:** ketik nama server, lalu pilih:
-  - **Lepas, biarkan replikasi berjalan:** panel berhenti mengelola dan
-    memantau server ini; MySQL di sana terus mengikuti master sampai Anda
-    menghentikannya sendiri.
-  - **Lepas dan hentikan replikasi:** replikasi dihentikan dan
-    pengaturannya dihapus, dan agent melepas peran `replica`. MySQL tetap
-    terkunci baca-saja, juga setelah di-restart. Membukanya untuk
-    ditulis, atau menjadikannya master, hanya bisa dengan perintah root di
-    server itu; caranya, dan kapan aman, ada di panduan "Memakai bekas replika sebagai
-    server mandiri" (bagian "Panduan" di bawah).
+- **Lepas replika:** ketik nama server. Replikasi di server itu dihentikan
+  dan pengaturannya dihapus, agent melepas peran `replica`, lalu akun
+  replikasinya di master dihapus. MySQL di server itu tetap terkunci
+  baca-saja, juga setelah di-restart, dan datanya tidak dihapus. Untuk
+  mengikuti master lagi, server itu harus dibuat ulang dengan Buat replika.
+  Membukanya untuk ditulis, atau menjadikannya master, hanya bisa dengan
+  perintah root di server itu; caranya, dan kapan aman, ada di panduan
+  "Memakai bekas replika sebagai server mandiri" (bagian "Panduan" di
+  bawah). Bila agent menolak salah satu langkah di server itu, pelepasan
+  batal dan replika tetap terdaftar. Satu pengecualian: server yang dipin
+  karantina tidak pernah melepas perannya, dan pelepasannya tetap selesai
+  dengan peran karantina itu dipertahankan.
+
+  Bila MySQL di replika tidak terjangkau (agent tidak tersambung, atau MySQL
+  mati), tidak ada yang dikirim ke sana: barisnya tetap dihapus, akunnya di
+  master dihapus, dan sisanya dicatat sebagai pelepasan tertunda. Panel
+  menyelesaikannya sendiri saat server itu tersambung lagi, sekali sehari,
+  atau sebagai langkah pertama Buat replika dan Siapkan master, dan hanya
+  bila agent masih melaporkan server itu sebagai replika master tersebut;
+  bila peran atau sumbernya sudah lain, catatannya ditutup tanpa mengirim
+  apa pun. MySQL yang menyala tetapi menolak akun panel bukan replika mati:
+  pelepasan ditolak, jalankan dulu "Hubungkan MySQL". Selama master mati,
+  akunnya dihapus panel begitu agent master tersambung, atau di master baru
+  bila replika lain dipromosikan lebih dulu.
 
   Selagi master "Diduga tumbang", dialog **Lepas replika** menampilkan
   peringatan: bila replika ini harus menggantikan master, jangan lepas,
   tetapi jalankan Promote darurat dari halaman master. Peringatan itu tidak
   menghalangi pelepasan.
 
-  Akun replikasi di master tidak disentuh (dipakai bersama oleh semua
-  replika master itu). Agent menolak melepas peran sebuah server tanpa peran
-  (unassigned) yang masih menyimpan catatan promote yang belum selesai; lihat
-  "Replika yang ditahan" di bawah.
+  Agent menolak melepas peran sebuah server tanpa peran (unassigned) yang
+  masih menyimpan catatan promote yang belum selesai; lihat "Replika yang
+  ditahan" di bawah.
 
   Bila replika itu replika sebagian dan akun replikasi `dbpanel_repl` tidak
   bisa dibuat di sana, pelepasan biasanya tetap selesai, tetapi panel menulis
@@ -2076,27 +2089,36 @@ tidak memintanya lagi." Lihat "Keamanan".
   dibuat di sana, dan server itu mungkin bisa ditulis sekarang. Pastikan MySQL
   di server itu menjawab, jalankan di sana sebagai root MySQL: SET GLOBAL
   super_read_only = ON; lalu tekan Lepas replika lagi.", diikuti teks dari
-  agent. Bila replikasi dihentikan: "Akun replikasi dbpanel_repl
-  tidak bisa dibuat di replika ini. Promote terencana berikutnya bisa ditolak
-  sampai root menjalankan forget-replica di master (sudo dbpanel agent
-  forget-replica <alamat>). Jalankan paling cepat satu menit sesudah pelepasan
-  ini." Bila replika tetap tersambung ke master: "Akun
-  replikasi dbpanel_repl tidak bisa dibuat di replika ini. Bila replika ini
-  masih tersambung ke master, promote terencana berikutnya bisa ditolak, dan
-  forget-replica tidak menolong selama replika itu tersambung, karena agent
-  mencatatnya lagi. Bila server ini masih dipakai: perbaiki login dbpanel_repl
-  ke sana. Bila tidak lagi dipakai: hentikan dulu replikasinya (sebagai root
-  MySQL di server ini: STOP REPLICA; RESET REPLICA ALL;), tunggu satu menit,
-  lalu jalankan di master sudo dbpanel agent forget-replica <alamat>." Kedua
-  teks ditutup dengan "Bila perintah itu menjawab bahwa alamatnya tidak ada di
+  agent. Selain itu: "Akun replikasi dbpanel_repl tidak bisa dibuat di
+  replika ini. Promote terencana berikutnya bisa ditolak sampai root
+  menjalankan forget-replica di master (sudo dbpanel agent forget-replica
+  <alamat>). Jalankan paling cepat satu menit sesudah pelepasan ini." Teks
+  itu ditutup dengan "Bila perintah itu menjawab bahwa alamatnya tidak ada di
   daftar replika, pakai alamat replika ini yang tertulis di pesan penolakan
   promote.": daftar di master memuat alamat yang dilihat MySQL-nya, yang bisa
-  berbeda dari alamat di panel (nama, atau alamat lain lewat NAT).
+  berbeda dari alamat di panel (nama, atau alamat lain lewat NAT). Replika
+  yang tidak terjangkau tidak diberi login itu sama sekali.
 - **Hapus server** (halaman server): ketik nama server. Panel menolak
   menghapus master yang masih punya replika ("lepas atau hapus semua
   replikanya dulu") dan replika yang belum dilepas. Setelah dihapus,
   matikan agent di server itu dengan
-  `sudo systemctl disable --now dbpanel-agent`.
+  `sudo systemctl disable --now dbpanel-agent`. Menghapus master lebih dulu
+  menghapus akun replikasi buatan panel di sana; bila agentnya tidak
+  tersambung, dialog menulis "Akun replikasi buatan panel di server ini tidak
+  bisa dihapus karena agentnya tidak tersambung. Bila MySQL di server ini
+  masih akan dipakai, jalankan sebagai root MySQL: <perintah DROP USER>".
+  Server yang pelepasannya sebagai replika belum selesai menampilkan "Server
+  ini sudah dilepas sebagai replika, tetapi pengaturan replikasi di dalamnya
+  belum dihapus karena MySQL-nya tidak terjangkau. Panel menyelesaikannya
+  sendiri begitu agent dan MySQL di server ini menyala. Server ini tetap
+  baca-saja." Menghapusnya tetap boleh, dan dialognya menulis "Server ini
+  tidak terjangkau, jadi peran replika dan pengaturan replikasi di dalamnya
+  tidak bisa dihapus oleh panel. Bila server ini menyala lagi, MySQL-nya tetap
+  baca-saja. Untuk memakainya lagi di panel, jalankan di server itu: sudo
+  dbpanel agent set-role unassigned, lalu tambahkan servernya lagi. Untuk
+  memakainya sebagai server mandiri, jalankan dulu sebagai root MySQL di
+  server itu: STOP REPLICA; RESET REPLICA ALL; lalu ikuti Panduan "Memakai
+  bekas replika sebagai server mandiri"."
 - **Buka kunci master** (halaman master, saat **Terkunci**): ketik nama
   server. Pastikan hanya satu server yang menerima tulisan aplikasi.
 - **Periksa sekarang** dan **Jangan ganggu**: lihat "Pemantauan" dan
@@ -2200,7 +2222,7 @@ ini ringkasannya:
   catatan itu belum tentu ditahan) menolak di agent-nya perintah pemuatan
   (**Resync ulang**, **Buat replika**, **Tambah database**, **Lepas
   database**), perintah yang mengatur atau menjalankan replikasi, **Lepas
-  replika** dengan pilihan **Lepas dan hentikan replikasi**, perubahan filter
+  replika**, perubahan filter
   replikasi (**Lepas database** tanpa hapus data), mulai ulang MySQL dari
   panel (pada server berpin replika atau tanpa peran; pada server berpin
   master tidak), dan **Lepas** peran pada server tanpa peran: "server ini menyimpan catatan promote yang
@@ -6229,7 +6251,7 @@ buktinya, jadi menolak. Bila agent tidak punya galat untuk disebut, yang tertuli
 
 1. Bila server ini memang akan menjadi master dan master lamanya tidak lagi dipakai aplikasi: hentikan dan hapus replikasinya sebagai root MySQL di server ini: `STOP REPLICA; RESET REPLICA ALL;`
 2. Lalu jalankan di server ini `sudo dbpanel agent set-role master`, lalu ulangi langkah itu dari panel.
-3. Syarat langkah 1 berlaku juga di sini. Bila server ini masih tercatat di panel sebagai replika, jalan lain dari panel: **Lepas replika**, pilih **Lepas dan hentikan replikasi**, lalu jalankan perintah root dari teks itu.
+3. Syarat langkah 1 berlaku juga di sini. Bila server ini masih tercatat di panel sebagai replika, jalan lain dari panel: **Lepas replika**, lalu jalankan perintah root dari teks itu.
 
 **Artinya.** Pengaturan replikasi masih ada di server ini, jadi agent tidak menjadikannya master atau membukanya untuk ditulis.
 
@@ -6241,7 +6263,7 @@ atau membukanya untuk ditulis; tidak ada yang diubah. Bila server ini memang aka
 master lamanya tidak lagi dipakai aplikasi: hentikan dan hapus replikasinya sebagai root MySQL (STOP
 REPLICA; RESET REPLICA ALL;), lalu jalankan di server ini sudo dbpanel agent set-role master, lalu
 ulangi langkah ini dari panel" Bila server itu masih tercatat di panel sebagai replika, panel
-menambah: "Atau dari panel: Lepas replika, pilih "Lepas dan hentikan replikasi", lalu jalankan
+menambah: "Atau dari panel: Lepas replika, lalu jalankan
 perintah root di atas." Artinya: pengaturan replikasi masih ada di server ini.
 
 </details>
@@ -6561,7 +6583,7 @@ tidak sah. Lalu tekan **Promote** lagi.
 
 1. Bila replika itu masih dipakai: perbaiki login `dbpanel_repl` ke sana (sandi, atau sertifikat TLS yang berlaku untuk alamatnya), lalu tekan **Promote** lagi.
 2. Bila replika itu tidak lagi dipakai dan teksnya bukan "masih tersambung ke master ini": jalankan di server master `sudo dbpanel agent forget-replica <host replika>` (host persis seperti yang tertulis di teks), lalu tekan **Promote** lagi.
-3. Bila teksnya "masih tersambung ke master ini dan membaca binary log-nya" dan replika itu tidak lagi dipakai: `forget-replica` saja tidak menolong. Hentikan dulu replikasinya (**Lepas replika** di panel dengan pilihan **Lepas dan hentikan replikasi**, atau `STOP REPLICA; RESET REPLICA ALL;` sebagai root MySQL di replika itu), lalu jalankan `forget-replica` di server master, lalu tekan **Promote** lagi. Bila replika itu baru dilepas dari panel, tunggu satu menit.
+3. Bila teksnya "masih tersambung ke master ini dan membaca binary log-nya" dan replika itu tidak lagi dipakai: `forget-replica` saja tidak menolong. Hentikan dulu replikasinya (**Lepas replika** di panel, atau `STOP REPLICA; RESET REPLICA ALL;` sebagai root MySQL di replika itu), lalu jalankan `forget-replica` di server master, lalu tekan **Promote** lagi. Bila replika itu baru dilepas dari panel, tunggu satu menit.
 
 **Artinya.** Agent master tidak bisa memastikan replika itu tidak dibuka saat promote, jadi master tidak dikunci dan promote dibatalkan. Hanya replika yang tidak menjawab sama sekali yang dilewati.
 
@@ -8083,6 +8105,13 @@ Bentuk pendek sebabnya, di dalam pesan lain:
 - "Replika <replika> belum diarahkan: panel tidak bisa membaca catatan promote topologi ini, jadi belum pasti master yang tercatat masih boleh diikuti; tidak ada yang dikirim. Tekan "Arahkan sekarang" lagi; bila tetap begitu, penyebabnya tercatat di log layanan panel dan perlu ditangani administrator panel.". Jawaban Arahkan sekarang; percobaan otomatis juga menunggu.
 - "<tindakan> tidak dijalankan: promote <pekerjaan> belum selesai dan master topologi ini masih <master>, master lama yang sedang digantikannya, jadi tidak ada replika yang boleh disambungkan ke master itu. Belum ada yang diubah. Selesaikan dulu promote itu di halaman pekerjaannya ("Ulangi dari tahap ini", lalu ikuti pilihan yang ditampilkan halaman itu), lalu coba lagi.". Tindakannya Buat replika, Resync ulang, Tambah database (juga Ulangi pekerjaannya), atau Start replika pada replika yang ditahan.
 - "<tindakan> tidak dijalankan: panel tidak bisa membaca catatan promote topologi ini, jadi belum pasti master yang tercatat masih boleh diikuti. Belum ada yang diubah. Coba lagi; bila tetap begitu, penyebabnya tercatat di log layanan panel dan perlu ditangani administrator panel.". Sama, bila catatan promote tidak terbaca.
+- "Replika <replika> sudah dilepas, tetapi akunnya di master <master> belum terhapus. Panel menghapusnya sendiri begitu agent master tersambung.". Jawaban Lepas replika selagi master tidak bisa dihubungi. Tidak ada yang perlu dikerjakan.
+- "Replika <replika> sudah dilepas, tetapi akunnya di master <master> belum terhapus: promote topologi ini belum selesai, jadi tidak ada yang dikirim ke master itu. Panel menghapusnya sendiri sesudah promote itu selesai.". Sama, selagi promote topologi itu belum selesai.
+- "MySQL di server <server> tidak terjangkau, jadi pengaturan replikasi di dalamnya belum dihapus. Akunnya di master sudah dihapus, sehingga server itu tidak bisa mengikuti master lagi. Panel menyelesaikan sisanya begitu server itu tersambung.". Lepas replika pada replika yang mati.
+- "MySQL di server <server> tidak terjangkau, jadi pengaturan replikasi di dalamnya belum dihapus. Akunnya di master <master> juga belum terhapus, jadi server itu masih bisa mengikuti master bila keduanya menyala lagi. Panel menghapus akun itu begitu agent master tersambung, dan menyelesaikan sisanya begitu server itu tersambung.". Replika dan master sama-sama tidak bisa dihubungi.
+- "MySQL di server <server> tidak terjangkau, jadi pengaturan replikasi di dalamnya belum dihapus. Akunnya di master <master> juga belum terhapus karena promote topologi ini belum selesai, jadi server itu masih bisa mengikuti master bila keduanya menyala lagi. Panel menghapus akun itu sesudah promote itu selesai, dan menyelesaikan sisanya begitu server itu tersambung.". Replika mati selagi promote topologi itu belum selesai.
+- "MySQL di server <server> tidak terjangkau, jadi pengaturan replikasi di dalamnya belum dihapus. Panel tidak punya catatan akun khusus untuk replika ini, jadi tidak ada akun yang dihapus di master <master>, dan server itu mungkin masih bisa mengikuti master bila keduanya menyala lagi. Panel menyelesaikan sisanya begitu server itu tersambung.". Replika mati yang tidak punya akun sendiri (dibuat panel versi lama).
+- "Server <server> belum selesai dilepas dari peran replikanya (<sebab>). Belum ada yang diubah. Pastikan agent dan MySQL di server itu menyala, lalu ulangi langkah ini. Bila MySQL lama di server itu sudah tidak ada, jalankan di server itu: sudo dbpanel agent set-role unassigned, lalu ulangi.". Buat replika, Resync ulang, atau Siapkan master pada server yang pelepasannya belum selesai. Sebabnya pesan dari agent, atau "agent tidak tersambung", "laporan dari agent belum diterima", "agent tidak melaporkan peran server", atau "MySQL tidak menjawab".
 - "Alamat <alamat> yang tercatat di panel untuk server <server> tidak diubah karena berupa nama atau berbeda dari alamat yang dilihat master. Pastikan alamat itu masih menuju server ini; bila tidak, klik Pasang ulang agent supaya panel membaca alamatnya lagi, lalu jalankan Pasang sertifikat MySQL di halaman server itu.". Baris log pekerjaan, atau pemberitahuan di halaman replika.
 - "Alamat server <server> di panel sudah diganti ke <alamat>, tetapi sertifikat MySQL-nya gagal dipasang dan alamat lama tidak bisa dikembalikan (<sebab>). Percobaan berikutnya memasang sertifikatnya lagi.". Baris log pekerjaan, atau pemberitahuan di halaman replika.
 - "Server <server> belum punya sertifikat MySQL dari panel, jadi panel tidak memberi login replikasi untuk menyambung ke sana tanpa pemeriksaan sertifikat. Buka halaman server <server> dan jalankan Pasang sertifikat MySQL.". Juga sebab karantina tertunda.
@@ -8440,11 +8469,13 @@ jangan sambungkan master lama ke aplikasi, dan panggil admin MySQL.
 
 ### Memakai bekas replika sebagai server mandiri
 
-Kapan dipakai: sesudah **Lepas replika** dengan pilihan **Lepas dan
-hentikan replikasi**, bila server itu akan dipakai aplikasi sendiri,
-terpisah dari master lamanya. Replikasinya sudah dihentikan dan
-pengaturannya dihapus, tetapi MySQL-nya tetap terkunci baca-saja
-(read-only), juga setelah MySQL di-restart.
+Kapan dipakai: sesudah **Lepas replika**, bila server itu akan dipakai
+aplikasi sendiri, terpisah dari master lamanya. Replikasinya sudah
+dihentikan dan pengaturannya dihapus, tetapi MySQL-nya tetap terkunci
+baca-saja (read-only), juga setelah MySQL di-restart. Bila server itu
+dihapus dari panel selagi mati, pengaturan replikasinya belum dihapus:
+jalankan dulu sebagai root MySQL di server itu `STOP REPLICA; RESET REPLICA
+ALL;`.
 
 Buka hanya bila server ini akan dipakai aplikasi sebagai server mandiri dan
 master lamanya tidak lagi dipakai aplikasi mana pun. Bila master sedang
@@ -8456,8 +8487,8 @@ panel tidak bisa menyatukannya lagi.
 
 1. Pastikan syarat di atas terpenuhi. Bila halaman master lama menulis
    "Diduga tumbang", berhenti dan ikuti panduan "Promote darurat". Bila
-   Anda memilih **Lepas, biarkan replikasi berjalan**, server ini masih
-   mengikuti master: jangan buka.
+   halaman server itu menulis bahwa pelepasannya belum selesai, tunggu
+   sampai tulisan itu hilang.
 2. Masuk ke server bekas replika itu. Pastikan dulu Anda memang di server
    itu. Jalankan perintah ini; jawabannya harus sama dengan **Hostname** di
    halaman server itu di panel. Bila berbeda, berhenti: Anda berada di
@@ -8575,13 +8606,13 @@ Promote terencana menolak replika yang ditahan sebagai kandidat dengan alasan: "
 
 Selain empat kalimat di atas, halaman menulis jalan keluar lain menurut keadaan barisnya. Bila barisnya **Gagal** atau **Perlu dibangun ulang**: "Jalan keluarnya: "Resync ulang", selagi master tersambung. Isi server ini disalin ulang dari master, lalu agent melepas penahanannya. Bila master memang mati: buka Promote darurat dari halaman master; halaman itu menunjukkan server mana yang bisa dipromosikan." Bila barisnya **Perlu diarahkan ulang** (master topologi sudah berganti): "Master topologi ini sudah berganti. Jalan keluarnya: "Arahkan sekarang", selagi master baru tersambung. Agent membandingkan dulu isi server ini dengan master baru; bila berbeda, baris ini menjadi "perlu dibangun ulang" atau "gagal" dan jalannya "Resync ulang"."
 
-Bila server itu tidak punya kanal replikasi dan masternya sudah berganti: "Master topologi ini sudah berganti dan server ini tidak punya kanal replikasi. Jalan keluarnya tiga langkah: (1) "Lepas replika" di halaman ini; (2) di server ini jalankan sudo dbpanel agent set-source <host:port master baru>; (3) "Buat replika" dari halaman master baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru." Bila alamat master yang tersimpan di panel tidak berbentuk alamat yang sah, kalimatnya: "Master topologi ini sudah berganti dan server ini tidak punya kanal replikasi. Jalan keluarnya tiga langkah: (1) "Lepas replika" di halaman ini; (2) di server ini jalankan sudo dbpanel agent set-source dengan alamat master baru (host:port); alamat yang tersimpan di panel tidak berbentuk alamat yang sah, jadi panel tidak menuliskannya di sini: baca alamatnya di halaman master baru dan perbaiki di sana bila salah; (3) "Buat replika" dari halaman master baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru." Kedua bentuk itu disusul kalimat ini, yang hanya berlaku bila agent menolak: "Bila agent menolak langkah 1 (pilihan "Lepas dan hentikan replikasi") atau langkah 3 dengan kalimat yang menyebut sudo dbpanel agent set-role quarantined, server ini masih menyimpan catatan promote yang belum selesai. Ikuti jalan yang disebut agent itu: jalankan di server ini sudo dbpanel agent set-role quarantined, lalu ulangi "Buat replika" dari halaman master baru dan setujui di server ini dengan sudo dbpanel agent approve yang ditampilkan panel." Panel tidak bisa membaca apakah agent menyimpan catatan promote, jadi kalimat itu tampil di tiap keadaan itu.
+Bila server itu tidak punya kanal replikasi dan masternya sudah berganti: "Master topologi ini sudah berganti dan server ini tidak punya kanal replikasi. Jalan keluarnya tiga langkah: (1) "Lepas replika" di halaman ini; (2) di server ini jalankan sudo dbpanel agent set-source <host:port master baru>; (3) "Buat replika" dari halaman master baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru." Bila alamat master yang tersimpan di panel tidak berbentuk alamat yang sah, kalimatnya: "Master topologi ini sudah berganti dan server ini tidak punya kanal replikasi. Jalan keluarnya tiga langkah: (1) "Lepas replika" di halaman ini; (2) di server ini jalankan sudo dbpanel agent set-source dengan alamat master baru (host:port); alamat yang tersimpan di panel tidak berbentuk alamat yang sah, jadi panel tidak menuliskannya di sini: baca alamatnya di halaman master baru dan perbaiki di sana bila salah; (3) "Buat replika" dari halaman master baru dengan server ini sebagai tujuan; isinya disalin ulang dari master baru." Kedua bentuk itu disusul kalimat ini, yang hanya berlaku bila agent menolak: "Bila agent menolak langkah 1 atau langkah 3 dengan kalimat yang menyebut sudo dbpanel agent set-role quarantined, server ini masih menyimpan catatan promote yang belum selesai. Ikuti jalan yang disebut agent itu: jalankan di server ini sudo dbpanel agent set-role quarantined; bila langkah 1 yang ditolak, tekan "Lepas replika" lagi, jalankan di server ini perintah sudo dbpanel agent approve yang disebut penolakannya, lalu tekan "Lepas replika" sekali lagi. Lalu ulangi "Buat replika" dari halaman master baru dan setujui di server ini dengan sudo dbpanel agent approve yang ditampilkan panel." Panel tidak bisa membaca apakah agent menyimpan catatan promote, jadi kalimat itu tampil di tiap keadaan itu.
 
 Bila server yang ditahan dipin karantina di servernya dan halaman tidak menawarkan **Resync ulang**: "Promote ke server ini dibatalkan pada <waktu>, dan server ini sekarang dipin karantina di servernya. Untuk membatalkan karantina itu: sudo dbpanel agent set-role replica di server ini; sesudahnya baris ini kembali "Ditahan sesudah promote batal" dan halaman ini menunjukkan jalan keluarnya."
 
 Menjalankan **Start replika** hanya melepas tahanan bila agent membuktikan server itu tidak memuat apa pun di luar masternya; bila terbukti, catatan promote dan catatan tahan dihapus. Bila agent menolak, server tetap ditahan dan **Resync ulang** adalah jalannya. Untuk membuang tulisan server yang ditahan dengan sengaja, agent menolak perintah pemuatan dengan kalimat yang menyebut jalan root: jalankan di server itu sudo dbpanel agent set-role quarantined, ulangi pemuatan dari panel, dan setujui di server itu dengan sudo dbpanel agent approve yang ditampilkan panel. Pertanyaan yang dilihat root adalah pertanyaan replika ke karantina; untuk membatalkannya jalankan sudo dbpanel agent set-role replica. Perintah set-role quarantined tidak menghapus catatan promote maupun catatan tahan; keduanya dihapus oleh pemuatan yang selesai. Baris replikanya tetap "Ditahan sesudah promote batal", juga sesudah Resync ulang yang ditolak.
 
-Replika yang terkunci dan masih menyimpan catatan promote ditahan agent apa pun keadaan replikasinya, dan Lepas replika dengan pilihan Lepas dan hentikan replikasi pada server seperti itu ditolak agent. Sesudah agent diperbarui, tiap replika terkunci yang masih menyimpan catatan promote lama dihentikan replikasinya dalam satu putaran penjaga dan tampil "Ditahan sesudah promote batal"; jalan keluarnya Start replika di halaman replikanya, yang melepasnya bila server itu tidak memuat apa pun di luar masternya.
+Replika yang terkunci dan masih menyimpan catatan promote ditahan agent apa pun keadaan replikasinya, dan Lepas replika pada server seperti itu ditolak agent. Sesudah agent diperbarui, tiap replika terkunci yang masih menyimpan catatan promote lama dihentikan replikasinya dalam satu putaran penjaga dan tampil "Ditahan sesudah promote batal"; jalan keluarnya Start replika di halaman replikanya, yang melepasnya bila server itu tidak memuat apa pun di luar masternya.
 
 Bila kata sandi replikasi yang tersimpan di panel tidak bisa dibuka, tidak ada jalan keluar dari panel: Start replika dijawab "Panel tidak bisa menyiapkan akun master yang dipakai agent untuk membandingkan server ini dengan master, jadi "Start replika" tidak dikirim dan server ini tetap ditahan. Pastikan agent master dan agent server ini tersambung, lalu tekan lagi. Bila server master belum punya sertifikat MySQL dari panel, jalankan dulu Pasang sertifikat MySQL di halaman server master. Bila tetap ditolak, "Resync ulang" juga tidak akan berjalan; penyebabnya tercatat di log layanan panel dan perlu ditangani administrator panel." Mengatur ulang akun itu dari panel belum dibangun.
 

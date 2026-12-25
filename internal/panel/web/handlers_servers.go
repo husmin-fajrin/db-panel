@@ -242,6 +242,9 @@ type serverDetailPage struct {
 	// old master's leftover data, its salvage files); shown in the modal
 	// and the confirmation.
 	DeleteWarnings []string
+	// ReleaseDebt is P561, while a detach that could not reach the server
+	// is unfinished.
+	ReleaseDebt string
 	// ServiceLine is the MySQL card's Layanan row from the probe's systemd
 	// unit and the last health report (design spec 5.8 #3); nil without a
 	// report that says whether MySQL answers (none yet, or no MySQL
@@ -931,7 +934,63 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 		}
 		p.TokenExpires = tok.ExpiresAt
 	}
+	if p.Server.ReleaseDebt != "" {
+		p.ReleaseDebt = textReleaseDebtOpen
+		p.DeleteWarnings = append(p.DeleteWarnings, textDeleteWithDebt)
+	}
+	if !p.Online {
+		warn, err := a.accountsLeftWarning(p.Server)
+		if err != nil {
+			a.internalError(w, "replica accounts", err)
+			return
+		}
+		if warn != "" {
+			p.DeleteWarnings = append(p.DeleteWarnings, warn)
+		}
+	}
 	a.render.renderStatus(w, v.Status, "server_detail", p)
+}
+
+const (
+	// textReleaseDebtOpen is P561.
+	textReleaseDebtOpen = "Server ini sudah dilepas sebagai replika, tetapi pengaturan replikasi di dalamnya belum dihapus " +
+		"karena MySQL-nya tidak terjangkau. Panel menyelesaikannya sendiri begitu agent dan MySQL di server ini menyala. " +
+		"Server ini tetap baca-saja."
+	// textDeleteWithDebt is P563, in the delete dialog of such a server.
+	textDeleteWithDebt = "Server ini tidak terjangkau, jadi peran replika dan pengaturan replikasi di dalamnya tidak bisa " +
+		"dihapus oleh panel. Bila server ini menyala lagi, MySQL-nya tetap baca-saja. Untuk memakainya lagi di panel, " +
+		"jalankan di server itu: sudo dbpanel agent set-role unassigned, lalu tambahkan servernya lagi. Untuk memakainya " +
+		"sebagai server mandiri, jalankan dulu sebagai root MySQL di server itu: STOP REPLICA; RESET REPLICA ALL; lalu " +
+		"ikuti Panduan \"Memakai bekas replika sebagai server mandiri\"."
+	// textAccountsLeft is P548; %s are the DROP USER statements.
+	textAccountsLeft = "Akun replikasi buatan panel di server ini tidak bisa dihapus karena agentnya tidak tersambung. " +
+		"Bila MySQL di server ini masih akan dipakai, jalankan sebagai root MySQL: %s"
+)
+
+// accountsLeftWarning is P548 for a master deleted while its agent is away:
+// the accounts the panel has not dropped there. "" when there are none.
+func (a *app) accountsLeftWarning(srv store.Server) (string, error) {
+	topo, err := a.Store.GetTopologyByMaster(srv.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	rows, err := a.Store.ReplicaAccounts(topo.ID)
+	if err != nil {
+		return "", err
+	}
+	var stmts []string
+	for _, row := range rows {
+		if row.State != store.AccountDrop || row.DroppedOn != srv.ID {
+			stmts = append(stmts, fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s';", row.Name, row.Host))
+		}
+	}
+	if stmts == nil {
+		return "", nil
+	}
+	return fmt.Sprintf(textAccountsLeft, strings.Join(stmts, " ")), nil
 }
 
 // pairCommand is the command an operator runs on a new database server. It

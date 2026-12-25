@@ -175,7 +175,7 @@ func TestE2ECreateReplicaUnaffected(t *testing.T) {
 	t.Run("released server", func(t *testing.T) {
 		rb := e.rb
 		if status, body := e.ui.post("/replicas/"+strconv.FormatInt(rb.srv(), 10)+"/detach", url.Values{"confirm_name": {rb.name},
-			"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
+			"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
 			t.Fatalf("Lepas replika of %s = %d:\n%s", rb.name, status, pageText(body))
 		}
 		off := len(e.logs.String())

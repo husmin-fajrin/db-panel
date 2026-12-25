@@ -14,12 +14,14 @@ const (
 	// WaitDetachStop: DetachReplica first reads the hold of an unfinished
 	// promote whose candidate the server is (readPromoteHold: the agent
 	// job's job.status and the candidate's mysql.status, each within
-	// sentStatusRead; Task 23 N2), then on a partial replica makes the replication account
+	// sentStatusRead; Task 23 N2), reads mysql.status again when the report
+	// says MySQL is down, on a partial replica makes the check login
 	// (mysql.status, mysql.createReplUser and, when that failed,
-	// mysql.status again), then with stop sends
-	// mysql.stopReplica, mysql.resetReplica and mysql.releaseRole, one
-	// after the other.
-	WaitDetachStop = 2*sentStatusRead + 6*callTimeout
+	// mysql.status again), sends mysql.stopReplica, mysql.resetReplica and
+	// mysql.releaseRole (after whose refusal it reads a fresh report), and
+	// drops the account on the master (mysql.dropReplicaAccount), one after
+	// the other.
+	WaitDetachStop = 2*sentStatusRead + 9*callTimeout
 	// WaitUnlockPromote: UnlockPromoteLock stores the CA on the master
 	// (peerCred → trustCAOn), sends mysql.unlockPromote (unlockTimeout,
 	// callTimeout outside tests) and, on a refusal, reads the candidate.

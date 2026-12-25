@@ -695,7 +695,8 @@ func TestStatusLabelMengejar(t *testing.T) {
 // follow STOP REPLICA directly, and their number is fixed.
 func TestNoTemplatePromotesByHand(t *testing.T) {
 	const resetSQL = "RESET REPLICA ALL"
-	const guideResets = 5 // raise only with a reviewed guide change
+	// 6: the server deleted while unreachable, in "Memakai bekas replika".
+	const guideResets = 6 // raise only with a reviewed guide change
 	files, err := filepath.Glob("../../../web/templates/*.html")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("templates: %v %v", files, err)

@@ -110,18 +110,20 @@ func TestRelockAndUnlockCallCorrectCommands(t *testing.T) {
 	wantCmds(t, "master", m.cmds(0), []string{"mysql.setReadOnly"})
 }
 
-func TestDetachKeepsReplicationRunning(t *testing.T) {
+func TestDetachSelectiveWhileMasterAway(t *testing.T) {
 	e := newEnv(t)
 	m, topo := e.readyMaster("db-master")
 	r := e.followingReplica(topo, "a")
+	for _, cmd := range detachCmds {
+		r.reply(cmd, nil)
+	}
 	m.detach() // an offline master does not block
 
-	if err := e.r.DetachReplica(context.Background(), r.id, false); err != nil {
+	if _, err := e.r.DetachReplica(context.Background(), r.id); err != nil {
 		t.Fatalf("DetachReplica: %v", err)
 	}
-	// A selective replica gets the account (it keeps replicating and is
-	// still listed on the master); nothing else is sent.
-	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.createReplUser"})
+	// A selective replica gets the check login, then is detached.
+	wantCmds(t, "replica", r.cmds(0), append([]string{"mysql.status", "mysql.createReplUser"}, detachCmds...))
 	wantCmds(t, "master", m.cmds(0), nil)
 	if _, err := e.st.GetReplicaByServer(r.id); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("replica row after detach: %v", err)
@@ -129,7 +131,7 @@ func TestDetachKeepsReplicationRunning(t *testing.T) {
 	if srv, _ := e.st.GetServer(r.id); srv.Role != store.RoleUnassigned {
 		t.Fatalf("role after detach = %q", srv.Role)
 	}
-	if err := e.r.DetachReplica(context.Background(), r.id, false); err == nil {
+	if _, err := e.r.DetachReplica(context.Background(), r.id); err == nil {
 		t.Fatal("second DetachReplica succeeded")
 	}
 }
@@ -144,7 +146,7 @@ func TestDetachAndStopCallsReleaseRole(t *testing.T) {
 
 	// A failing reset keeps the replica registered.
 	r.fail("mysql.resetReplica", "RESET REPLICA gagal")
-	if err := e.r.DetachReplica(ctx, r.id, true); err == nil || !strings.Contains(err.Error(), "RESET REPLICA gagal") {
+	if _, err := e.r.DetachReplica(ctx, r.id); err == nil || !strings.Contains(err.Error(), "RESET REPLICA gagal") {
 		t.Fatalf("DetachReplica with a failing reset: %v", err)
 	}
 	if _, err := e.st.GetReplicaByServer(r.id); err != nil {
@@ -152,11 +154,18 @@ func TestDetachAndStopCallsReleaseRole(t *testing.T) {
 	}
 	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.createReplUser", "mysql.stopReplica", "mysql.resetReplica"})
 
-	// releaseRole is best effort: its refusal does not keep the row.
+	// A refused releaseRole keeps the row too.
 	r.reply("mysql.resetReplica", nil)
 	r.fail("mysql.releaseRole", "replikasi masih dikonfigurasi")
+	if _, err := e.r.DetachReplica(ctx, r.id); err == nil || !strings.Contains(err.Error(), "replikasi masih dikonfigurasi") {
+		t.Fatalf("DetachReplica with a refused release: %v", err)
+	}
+	if _, err := e.st.GetReplicaByServer(r.id); err != nil {
+		t.Fatalf("replica row after a failed detach: %v", err)
+	}
+	r.reply("mysql.releaseRole", nil)
 	mark := r.mark()
-	if err := e.r.DetachReplica(ctx, r.id, true); err != nil {
+	if _, err := e.r.DetachReplica(ctx, r.id); err != nil {
 		t.Fatalf("DetachReplica: %v", err)
 	}
 	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.status", "mysql.createReplUser", "mysql.stopReplica", "mysql.resetReplica",
@@ -174,6 +183,9 @@ func TestDeleteServerRefusesMasterAndReplica(t *testing.T) {
 	e := newEnv(t)
 	m, topo := e.readyMaster("db-master")
 	r := e.followingReplica(topo, "a")
+	for _, cmd := range detachCmds {
+		r.reply(cmd, nil)
+	}
 	ctx := context.Background()
 
 	err := e.r.DeleteServer(ctx, m.id)
@@ -192,13 +204,13 @@ func TestDeleteServerRefusesMasterAndReplica(t *testing.T) {
 
 	// Once detached, the server is deleted: its role is released on the
 	// agent and its connection dropped.
-	if err := e.r.DetachReplica(ctx, r.id, false); err != nil {
+	if _, err := e.r.DetachReplica(ctx, r.id); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.r.DeleteServer(ctx, r.id); err != nil {
 		t.Fatalf("DeleteServer(detached replica): %v", err)
 	}
-	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.createReplUser", "mysql.releaseRole"})
+	wantCmds(t, "replica", r.cmds(0), append(append([]string{"mysql.status", "mysql.createReplUser"}, detachCmds...), "mysql.releaseRole"))
 	if _, err := e.st.GetServer(r.id); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("server after delete: %v", err)
 	}
@@ -422,12 +434,10 @@ func TestQuarantinedWithRowRefusesResyncDetachCreate(t *testing.T) {
 				t.Fatalf("StartResync = %v, want ErrAwaitingRebuild", err)
 			}
 			unchanged("resync")
-			for _, stop := range []bool{false, true} {
-				if err := e.r.DetachReplica(ctx, g.m.id, stop); !errors.Is(err, ErrAwaitingRebuild) {
-					t.Fatalf("DetachReplica(stop=%v) = %v, want ErrAwaitingRebuild", stop, err)
-				}
-				unchanged(fmt.Sprintf("detach stop=%v", stop))
+			if _, err := e.r.DetachReplica(ctx, g.m.id); !errors.Is(err, ErrAwaitingRebuild) {
+				t.Fatalf("DetachReplica = %v, want ErrAwaitingRebuild", err)
 			}
+			unchanged("detach")
 			if _, err := e.r.StartCreateReplica(ctx, CreateReplicaParams{MasterServerID: g.c.id, TargetServerID: g.m.id,
 				ConfirmWipe: true}); !errors.Is(err, ErrAwaitingRebuild) {
 				t.Fatalf("StartCreateReplica (not a rebuild) = %v, want ErrAwaitingRebuild", err)
@@ -493,6 +503,9 @@ func TestForgetOnServerDelete(t *testing.T) {
 	e := newEnv(t)
 	m, topo := e.readyMaster("db-master")
 	r := e.followingReplica(topo, "a")
+	for _, cmd := range detachCmds {
+		r.reply(cmd, nil)
+	}
 	ctx := context.Background()
 	if err := e.r.DeleteServer(ctx, m.id); !errors.Is(err, ErrServerIsMaster) {
 		t.Fatalf("DeleteServer(master) = %v", err)
@@ -500,7 +513,7 @@ func TestForgetOnServerDelete(t *testing.T) {
 	if got := e.alerts.forgot(); len(got) != 0 {
 		t.Fatalf("a refused delete forgot %v", got)
 	}
-	if err := e.r.DetachReplica(ctx, r.id, false); err != nil {
+	if _, err := e.r.DetachReplica(ctx, r.id); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.r.DeleteServer(ctx, r.id); err != nil {

@@ -59,7 +59,7 @@ func TestPromoteHoldChangedJobRefusedWithP6(t *testing.T) {
 			e := g.e
 			id, _, _ := g.sentUnanswered(t, false)
 			g.changeDuringHoldRead(t, id, c.change)
-			err := e.r.DetachReplica(ctx, g.c.id, false)
+			_, err := e.r.DetachReplica(ctx, g.c.id)
 			if !errors.As(err, new(*PromoteSentError)) || err.Error() != wantP6 {
 				t.Fatalf("Lepas replika of the candidate = %v, want P6 %q", err, wantP6)
 			}
@@ -73,7 +73,7 @@ func TestPromoteHoldChangedJobRefusedWithP6(t *testing.T) {
 				return proto.MySQLStatus{Version: "8.4.3", Port: 3306, GTIDExecuted: masterGTID, ReadOnly: true,
 					SuperReadOnly: true, TLSAvailable: true}, nil
 			})
-			wantCandidateRefused(t, e, "Lepas replika after a reload", e.r.DetachReplica(ctx, g.c.id, false), wantP86(id),
+			wantCandidateRefused(t, e, "Lepas replika after a reload", detachErr(e.r, ctx, g.c.id), wantP86(id),
 				g.c.id, id)
 		})
 	}
@@ -120,7 +120,7 @@ func TestDetachOtherReplicaNotHeldByChangedJob(t *testing.T) {
 	}
 
 	g.changeDuringHoldRead(t, id, change)
-	if err := e.r.DetachReplica(ctx, g.c.id, true); !errors.As(err, new(*PromoteSentError)) || err.Error() != wantP6 {
+	if _, err := e.r.DetachReplica(ctx, g.c.id); !errors.As(err, new(*PromoteSentError)) || err.Error() != wantP6 {
 		t.Fatalf("Lepas replika of the candidate = %v, want P6 %q", err, wantP6)
 	}
 	wantStillReplica(t, e, g.c)
@@ -130,7 +130,7 @@ func TestDetachOtherReplicaNotHeldByChangedJob(t *testing.T) {
 	}
 	g.changeDuringHoldRead(t, id, change)
 	stops := g.b.count("mysql.stopReplica")
-	if err := e.r.DetachReplica(ctx, g.b.id, true); err != nil {
+	if _, err := e.r.DetachReplica(ctx, g.b.id); err != nil {
 		t.Fatalf("Lepas replika of another replica after the job changed: %v", err)
 	}
 	if _, err := e.st.GetReplicaByServer(g.b.id); !errors.Is(err, store.ErrNotFound) {

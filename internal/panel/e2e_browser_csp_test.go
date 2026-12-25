@@ -488,7 +488,7 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 		t.Fatalf("start of %s redirected to %q", rb.name, loc)
 	}
 	cadPath := "/replicas/" + id(cad.srv())
-	if status, body := ui.post(cadPath+"/detach", url.Values{"confirm_name": {cad.name}, "mode": {"stop"},
+	if status, body := ui.post(cadPath+"/detach", url.Values{"confirm_name": {cad.name},
 		"confirm_token": {ui.confirmToken(web.ActDetach, "replica", cad.srv())}}); status != http.StatusSeeOther {
 		t.Fatalf("Lepas replika of %s = %d:\n%s", cad.name, status, pageText(body))
 	}

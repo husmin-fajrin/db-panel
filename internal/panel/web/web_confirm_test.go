@@ -249,7 +249,7 @@ func TestHandlerRefusesMissingOrForeignToken(t *testing.T) {
 		{"/masters/1/unlock", "Master db-master"},
 		{"/servers/1/prepare-master", "db-master"},
 	} {
-		form := url.Values{"confirm_name": {"db-replika"}, "mode": {"keep"}}
+		form := url.Values{"confirm_name": {"db-replika"}}
 		if strings.Contains(p.path, "/1/") {
 			form.Set("confirm_name", "db-master")
 		}

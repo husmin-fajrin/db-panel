@@ -70,30 +70,25 @@ func TestCreateReplicaFullGetsNoReplAccount(t *testing.T) {
 	}
 }
 
-// A selective replica's account is made first, in both modes, while the
-// agent still pins it replica; an ordinary failure does not stop the detach
-// and leaves a warning for the page.
+// A selective replica's account is made first, while the agent still pins it
+// replica; an ordinary failure does not stop the detach and leaves a warning
+// for the page.
 func TestDetachSelectiveMakesReplAccountFirst(t *testing.T) {
-	for _, stop := range []bool{true, false} {
-		e := newEnv(t)
-		m, topo := e.readyMaster("db-master")
-		r := e.followingReplica(topo, "a")
-		r.reply("mysql.resetReplica", nil)
-		r.reply("mysql.releaseRole", nil)
-		r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", TLSAvailable: true, ReadOnly: true, SuperReadOnly: true})
-		m.detach()
-		if err := e.r.DetachReplica(context.Background(), r.id, stop); err != nil {
-			t.Fatalf("stop=%v: DetachReplica: %v", stop, err)
-		}
-		want := []string{"mysql.status", "mysql.createReplUser"}
-		if stop {
-			want = append(want, "mysql.stopReplica", "mysql.resetReplica", "mysql.releaseRole")
-		}
-		wantCmds(t, "replica", r.cmds(0), want)
-		wantReplAccount(t, r)
-		if w := e.r.TakeControlWarning(r.id); w != "" {
-			t.Fatalf("stop=%v: warning after a good account: %q", stop, w)
-		}
+	e := newEnv(t)
+	m, topo := e.readyMaster("db-master")
+	r := e.followingReplica(topo, "a")
+	r.reply("mysql.resetReplica", nil)
+	r.reply("mysql.releaseRole", nil)
+	r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", TLSAvailable: true, ReadOnly: true, SuperReadOnly: true})
+	m.detach()
+	if _, err := e.r.DetachReplica(context.Background(), r.id); err != nil {
+		t.Fatalf("DetachReplica: %v", err)
+	}
+	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.createReplUser",
+		"mysql.stopReplica", "mysql.resetReplica", "mysql.releaseRole"})
+	wantReplAccount(t, r)
+	if w := e.r.TakeControlWarning(r.id); w != "" {
+		t.Fatalf("warning after a good account: %q", w)
 	}
 }
 
@@ -107,78 +102,57 @@ func replicaAddress(t *testing.T, e *env, id int64) string {
 	return srv.Address
 }
 
-// The warning is true in both modes: after a stop the master's agent can be
-// told to forget the replica (its real address in the command); a replica
-// that stays connected is listed again at every lock, so there forget-replica
-// alone is not offered.
+// The master's agent can be told to forget the replica (its real address in
+// the command).
 func TestDetachReplAccountFailureWarns(t *testing.T) {
-	for _, stop := range []bool{true, false} {
-		e := newEnv(t)
-		m, topo := e.readyMaster("db-master")
-		r := e.followingReplica(topo, "a")
-		r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", ReadOnly: true, SuperReadOnly: true})
-		r.reply("mysql.resetReplica", nil)
-		r.reply("mysql.releaseRole", nil)
-		r.fail("mysql.createReplUser", "tidak bisa")
-		m.detach()
-		if err := e.r.DetachReplica(context.Background(), r.id, stop); err != nil {
-			t.Fatalf("stop=%v: DetachReplica: %v", stop, err)
-		}
-		if _, err := e.st.GetReplicaByServer(r.id); err == nil {
-			t.Fatalf("stop=%v: the row stands after the detach", stop)
-		}
-		w := e.r.TakeControlWarning(r.id)
-		addr := replicaAddress(t, e, r.id)
-		if !strings.Contains(w, "dbpanel_repl") || strings.Contains(w, "Pesan dari agent") || strings.Contains(w, "<") {
-			t.Fatalf("stop=%v: warning = %q", stop, w)
-		}
-		if stop {
-			if w != textDetachNoReplAccountStopped(addr) || !strings.Contains(w, "satu menit sesudah pelepasan ini") || !strings.Contains(w, "sudo dbpanel agent forget-replica "+addr) {
-				t.Fatalf("stop: warning = %q", w)
-			}
-		} else {
-			if w != textDetachNoReplAccountConnected(addr) || !strings.Contains(w, "tunggu satu menit, lalu jalankan di master") || strings.Contains(w, "sampai root menjalankan forget-replica") ||
-				!strings.Contains(w, "STOP REPLICA; RESET REPLICA ALL;") {
-				t.Fatalf("keep: warning = %q", w)
-			}
-		}
-		// The address is the panel's; the master's list may hold another.
-		if !strings.Contains(w, "pakai alamat replika ini yang tertulis di pesan penolakan promote") {
-			t.Fatalf("stop=%v: no way on when the address is not in the master's list: %q", stop, w)
-		}
-		if e.r.TakeControlWarning(r.id) != "" {
-			t.Fatalf("stop=%v: the warning is shown twice", stop)
-		}
+	e := newEnv(t)
+	m, topo := e.readyMaster("db-master")
+	r := e.followingReplica(topo, "a")
+	r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", ReadOnly: true, SuperReadOnly: true})
+	r.reply("mysql.resetReplica", nil)
+	r.reply("mysql.releaseRole", nil)
+	r.fail("mysql.createReplUser", "tidak bisa")
+	m.detach()
+	if _, err := e.r.DetachReplica(context.Background(), r.id); err != nil {
+		t.Fatalf("DetachReplica: %v", err)
+	}
+	if _, err := e.st.GetReplicaByServer(r.id); err == nil {
+		t.Fatal("the row stands after the detach")
+	}
+	w := e.r.TakeControlWarning(r.id)
+	addr := replicaAddress(t, e, r.id)
+	if w != textDetachNoReplAccountStopped(addr) || strings.Contains(w, "<") ||
+		!strings.Contains(w, "satu menit sesudah pelepasan ini") || !strings.Contains(w, "sudo dbpanel agent forget-replica "+addr) {
+		t.Fatalf("warning = %q", w)
+	}
+	// The address is the panel's; the master's list may hold another.
+	if !strings.Contains(w, "pakai alamat replika ini yang tertulis di pesan penolakan promote") {
+		t.Fatalf("no way on when the address is not in the master's list: %q", w)
+	}
+	if e.r.TakeControlWarning(r.id) != "" {
+		t.Fatal("the warning is shown twice")
 	}
 }
 
 // The first status read failing (agent online, MySQL down) cannot have lifted
-// anything: the detach goes on with the warning, in both modes. The later
-// steps of stop mode are as before.
+// anything: the detach goes on with the warning.
 func TestDetachReplAccountStatusFailureGoesOn(t *testing.T) {
-	for _, stop := range []bool{true, false} {
-		e := newEnv(t)
-		m, topo := e.readyMaster("db-master")
-		r := e.followingReplica(topo, "a")
-		r.fail("mysql.status", "MySQL tidak menjawab")
-		r.reply("mysql.resetReplica", nil)
-		r.reply("mysql.releaseRole", nil)
-		m.detach()
-		if err := e.r.DetachReplica(context.Background(), r.id, stop); err != nil {
-			t.Fatalf("stop=%v: DetachReplica: %v", stop, err)
-		}
-		if _, err := e.st.GetReplicaByServer(r.id); err == nil {
-			t.Fatalf("stop=%v: the row stands after the detach", stop)
-		}
-		want := []string{"mysql.status"}
-		if stop {
-			want = append(want, "mysql.stopReplica", "mysql.resetReplica", "mysql.releaseRole")
-		}
-		wantCmds(t, "replica", r.cmds(0), want)
-		w := e.r.TakeControlWarning(r.id)
-		if !strings.Contains(w, "dbpanel_repl") || strings.Contains(w, "<") {
-			t.Fatalf("stop=%v: warning = %q", stop, w)
-		}
+	e := newEnv(t)
+	m, topo := e.readyMaster("db-master")
+	r := e.followingReplica(topo, "a")
+	r.fail("mysql.status", "MySQL tidak menjawab")
+	r.reply("mysql.resetReplica", nil)
+	r.reply("mysql.releaseRole", nil)
+	m.detach()
+	if _, err := e.r.DetachReplica(context.Background(), r.id); err != nil {
+		t.Fatalf("DetachReplica: %v", err)
+	}
+	if _, err := e.st.GetReplicaByServer(r.id); err == nil {
+		t.Fatal("the row stands after the detach")
+	}
+	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.stopReplica", "mysql.resetReplica", "mysql.releaseRole"})
+	if w := e.r.TakeControlWarning(r.id); !strings.Contains(w, "dbpanel_repl") || strings.Contains(w, "<") {
+		t.Fatalf("warning = %q", w)
 	}
 }
 
@@ -192,7 +166,7 @@ func TestDetachReplAccountWarningNotKeptWhenDetachFails(t *testing.T) {
 	r.fail("mysql.createReplUser", "tidak bisa")
 	r.fail("mysql.resetReplica", "RESET REPLICA gagal")
 	m.detach()
-	if err := e.r.DetachReplica(context.Background(), r.id, true); err == nil {
+	if _, err := e.r.DetachReplica(context.Background(), r.id); err == nil {
 		t.Fatal("DetachReplica succeeded with a failing reset")
 	}
 	if _, err := e.st.GetReplicaByServer(r.id); err != nil {
@@ -203,18 +177,18 @@ func TestDetachReplAccountWarningNotKeptWhenDetachFails(t *testing.T) {
 	}
 }
 
-// An agent that is away cannot have lifted anything: the detach goes on
-// with the warning.
-func TestDetachReplAccountAgentAwayWarns(t *testing.T) {
+// An agent that is away is sent nothing: no login, and no warning about one.
+func TestDetachReplAccountAgentAwaySkipped(t *testing.T) {
 	e := newEnv(t)
 	m, topo := e.readyMaster("db-master")
 	r := e.followingReplica(topo, "a")
 	r.detach()
 	m.detach()
-	if err := e.r.DetachReplica(context.Background(), r.id, false); err != nil {
+	res, err := e.r.DetachReplica(context.Background(), r.id)
+	if err != nil {
 		t.Fatalf("DetachReplica: %v", err)
 	}
-	if w := e.r.TakeControlWarning(r.id); !strings.Contains(w, "dbpanel_repl") {
+	if w := e.r.TakeControlWarning(r.id); w != res.Notice || strings.Contains(w, "dbpanel_repl") {
 		t.Fatalf("warning = %q", w)
 	}
 }
@@ -224,27 +198,25 @@ func TestDetachReplAccountAgentAwayWarns(t *testing.T) {
 // before anything is stopped and before the row goes.
 func TestDetachReplAccountPutBackFailureFailsDetach(t *testing.T) {
 	const text = "akun replikasi dibuat, tetapi read_only server ini gagal dipasang kembali (x); jalankan: SET GLOBAL super_read_only = ON"
-	for _, stop := range []bool{true, false} {
-		e := newEnv(t)
-		m, topo := e.readyMaster("db-master")
-		r := e.followingReplica(topo, "a")
-		r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", ReadOnly: true, SuperReadOnly: false})
-		r.fail("mysql.createReplUser", text)
-		m.detach()
-		err := e.r.DetachReplica(context.Background(), r.id, stop)
-		if err == nil || !strings.Contains(err.Error(), "SET GLOBAL super_read_only = ON") || !strings.Contains(err.Error(), "Pesan dari agent") {
-			t.Fatalf("stop=%v: DetachReplica = %v, want the agent's labelled text", stop, err)
-		}
-		// The panel names the server and the way on, before the agent's words.
-		if want := textDetachMaybeWritable(e.r.nameOf(r.id)); !strings.HasPrefix(err.Error(), want) ||
-			!strings.Contains(want, "tekan Lepas replika lagi") {
-			t.Fatalf("stop=%v: DetachReplica = %v, want it to start with %q", stop, err, want)
-		}
-		if _, err := e.st.GetReplicaByServer(r.id); err != nil {
-			t.Fatalf("stop=%v: the row went: %v", stop, err)
-		}
-		wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.createReplUser", "mysql.status"})
+	e := newEnv(t)
+	m, topo := e.readyMaster("db-master")
+	r := e.followingReplica(topo, "a")
+	r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", ReadOnly: true, SuperReadOnly: false})
+	r.fail("mysql.createReplUser", text)
+	m.detach()
+	_, err := e.r.DetachReplica(context.Background(), r.id)
+	if err == nil || !strings.Contains(err.Error(), "SET GLOBAL super_read_only = ON") || !strings.Contains(err.Error(), "Pesan dari agent") {
+		t.Fatalf("DetachReplica = %v, want the agent's labelled text", err)
 	}
+	// The panel names the server and the way on, before the agent's words.
+	if want := textDetachMaybeWritable(e.r.nameOf(r.id)); !strings.HasPrefix(err.Error(), want) ||
+		!strings.Contains(want, "tekan Lepas replika lagi") {
+		t.Fatalf("DetachReplica = %v, want it to start with %q", err, want)
+	}
+	if _, err := e.st.GetReplicaByServer(r.id); err != nil {
+		t.Fatalf("the row went: %v", err)
+	}
+	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.createReplUser", "mysql.status"})
 }
 
 func TestDetachFullGetsNoReplAccount(t *testing.T) {
@@ -254,7 +226,7 @@ func TestDetachFullGetsNoReplAccount(t *testing.T) {
 	r.reply("mysql.resetReplica", nil)
 	r.reply("mysql.releaseRole", nil)
 	m.detach()
-	if err := e.r.DetachReplica(context.Background(), r.id, true); err != nil {
+	if _, err := e.r.DetachReplica(context.Background(), r.id); err != nil {
 		t.Fatalf("DetachReplica: %v", err)
 	}
 	wantCmds(t, "replica", r.cmds(0), []string{"mysql.stopReplica", "mysql.resetReplica", "mysql.releaseRole"})
@@ -382,24 +354,27 @@ func TestDetachReplAccountPasswordUnreadableGoesOn(t *testing.T) {
 	m, topo := e.readyMaster("db-master")
 	r := e.followingReplica(topo, "a")
 	r.fail("mysql.status", "MySQL tidak menjawab")
+	for _, cmd := range detachCmds {
+		r.reply(cmd, nil)
+	}
 	m.detach()
 	box, err := secrets.LoadOrCreate(filepath.Join(t.TempDir(), "other.key"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.r.d.Secrets = box // another key: the stored password does not open
-	if err := e.r.DetachReplica(context.Background(), r.id, false); err != nil {
+	if _, err := e.r.DetachReplica(context.Background(), r.id); err != nil {
 		t.Fatalf("DetachReplica: %v", err)
 	}
-	wantCmds(t, "replica", r.cmds(0), nil)
+	wantCmds(t, "replica", r.cmds(0), detachCmds)
 	if w := e.r.TakeControlWarning(r.id); !strings.Contains(w, "dbpanel_repl") {
 		t.Fatalf("warning = %q", w)
 	}
 }
 
-// The request's write deadline covers the account step's three calls too.
+// The request's write deadline covers every call a detach can wait on.
 func TestWaitDetachStopCoversAccountStep(t *testing.T) {
-	if want := 2*sentStatusRead + 6*callTimeout; WaitDetachStop != want {
+	if want := 2*sentStatusRead + 9*callTimeout; WaitDetachStop != want {
 		t.Fatalf("WaitDetachStop = %v, want %v", WaitDetachStop, want)
 	}
 }

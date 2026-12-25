@@ -1921,8 +1921,15 @@ func (r *Runner) OnOnline(serverID int64) {
 		r.mu.Unlock()
 		return
 	}
-	r.wg.Add(5)
+	r.wg.Add(6)
 	r.mu.Unlock()
+	r.forgetDebtTry(serverID)
+	go func() {
+		defer r.wg.Done()
+		if err := r.PayReleaseDebt(r.base, serverID); err != nil {
+			r.log.Warn("release debt not paid", "server_id", serverID, "err", logErr(err))
+		}
+	}()
 	go func() {
 		defer r.wg.Done()
 		r.retryRepointsOn(serverID)

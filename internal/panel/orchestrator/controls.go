@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
+	"strconv"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
@@ -211,71 +213,123 @@ func (r *Runner) directCallInto(ctx context.Context, serverID int64, cmd string,
 	return r.d.Hub.Call(ctx, serverID, cmd, params, result)
 }
 
-// DetachReplica stops managing the replica on serverID: its replica row
-// goes and its role becomes unassigned. With stop, replication on it is
-// stopped and its configuration removed first (an error there keeps the
-// replica registered), a selective replica is given the replication account
-// (detachReplAccount, best effort), then its agent releases the pinned replica role
-// (best effort). Nothing is sent to the master, which may be offline; the
-// replication account there stays (it is shared by the topology's
-// replicas). super_read_only stays on. An old master whose quarantine has
-// not ended (AwaitingRebuild) is refused (ErrAwaitingRebuild) before
-// anything is sent.
+// DetachReplica stops managing the replica on serverID. On a replica that can
+// be reached, a selective one is first given the check login
+// (detachReplAccount, best effort), then replication is stopped, its
+// configuration removed and the pinned replica role released; an error there
+// keeps the replica registered. A replica that cannot be reached
+// (replicaUnreachable) is sent nothing: the source its MySQL follows is
+// recorded as a release debt (release_debt.go). Then, in one transaction, the
+// replica row goes, its accounts are marked for dropping and the debt is
+// recorded; the accounts are dropped on the master, which may be offline.
+// super_read_only stays on. An old master whose quarantine has not ended
+// (AwaitingRebuild) is refused (ErrAwaitingRebuild) before anything is sent.
 //
 // The candidate of its topology's sent, unfinished promote is refused
 // with P86 while that promote's Ulangi can finish (promoteHold), before
 // anything is sent: detaching it would make the promote superseded.
-func (r *Runner) DetachReplica(ctx context.Context, serverID int64, stop bool) error {
+func (r *Runner) DetachReplica(ctx context.Context, serverID int64) (DetachResult, error) {
+	var res DetachResult
 	hold := r.readPromoteHold(ctx, serverID)
 	if err := r.detachable(serverID, hold); err != nil {
-		return err
+		return res, err
 	}
-	// The account first, in both modes, while the agent still pins the server
-	// replica and replication is as the operator left it: a failure that
-	// leaves the server writable ends the detach before anything changes.
-	warning, err := r.detachReplAccount(ctx, serverID, stop)
+	unreachable, err := r.replicaUnreachable(ctx, serverID)
 	if err != nil {
-		return err
+		return res, err
 	}
-	if stop {
+	res.Unreachable = unreachable
+	var warning string
+	if !unreachable {
+		// The login first, while the agent still pins the server replica and
+		// replication is as the operator left it: a failure that leaves the
+		// server writable ends the detach before anything changes.
+		if warning, err = r.detachReplAccount(ctx, serverID); err != nil {
+			return res, err
+		}
 		if err := r.directCall(ctx, serverID, "mysql.stopReplica", nil); err != nil {
-			return fmt.Errorf("hentikan replikasi: %w", err)
+			return res, fmt.Errorf("hentikan replikasi: %w", err)
 		}
 		if err := r.directCallWarn(ctx, serverID, "mysql.resetReplica", nil, nil); err != nil {
-			return fmt.Errorf("hapus pengaturan replikasi: %w", err)
+			return res, fmt.Errorf("hapus pengaturan replikasi: %w", err)
 		}
 		if err := r.directCallWarn(ctx, serverID, "mysql.releaseRole", nil, nil); err != nil {
-			r.log.Warn("release role on detach", "server_id", serverID, "err", logErr(err))
+			// A quarantined server refuses the release by design and keeps
+			// its quarantine. Cancelling for it would leave a held server
+			// with a promote record no way to be detached: only quarantined
+			// does its agent reset the replication.
+			if !r.reportsQuarantined(ctx, serverID) {
+				return res, fmt.Errorf("lepas peran replika: %w", err)
+			}
+			r.log.Warn("role of a quarantined server kept on detach", "server_id", serverID, "err", logErr(err))
 		}
 	}
-	r.startMu.Lock()
-	defer r.startMu.Unlock()
-	if err := r.refuseAwaitingRebuild(serverID); err != nil {
-		return err
+	topo, debt, err := r.removeDetached(serverID, hold, unreachable)
+	if err != nil {
+		return res, err
 	}
-	if err := r.refuseBusy(serverID, "server ini"); err != nil {
-		return err
+	r.log.Info("replica detached", "server_id", serverID, "reachable", !unreachable)
+	if debt != "" {
+		r.auditAccount("release_debt_recorded", serverID,
+			map[string]any{"replica": r.nameOf(serverID), "master": r.nameOf(topo.MasterServerID), "source": debt}, "ok", actor{})
 	}
-	if err := r.refuseCandidateDetach(serverID, hold); err != nil {
-		return err
-	}
-	if err := r.d.Store.RemoveReplica(serverID); errors.Is(err, store.ErrNotFound) {
-		return errors.New("server ini bukan replika")
-	} else if err != nil {
-		return err
-	}
-	r.log.Info("replica detached", "server_id", serverID, "stopped", stop)
 	if warning != "" {
 		r.notePanelControlWarning(serverID, warning)
 	}
+	// The row is gone: what follows does not depend on the request.
+	if res.Notice = r.dropDetached(context.WithoutCancel(ctx), topo, serverID, unreachable); res.Notice != "" {
+		r.notePanelControlWarning(serverID, res.Notice)
+	}
 	// A failed job of the replica leaves no open job_failed behind.
 	r.jobEnded(serverID, "")
-	return nil
+	return res, nil
+}
+
+// reportsQuarantined reads a fresh report of serverID and reports whether it
+// pins the server quarantined.
+func (r *Runner) reportsQuarantined(ctx context.Context, serverID int64) bool {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	if err := r.d.Health.CheckNow(ctx, serverID); err != nil {
+		r.log.Warn("fresh report not read", "server_id", serverID, "err", logErr(err))
+	}
+	v, live := r.liveView(serverID)
+	return live && v.Snap != nil && v.Snap.PinError == "" && v.Snap.RolePin == store.RoleQuarantined
+}
+
+// removeDetached is DetachReplica's one transaction, under startMu with the
+// refusals checked again. debt is the release debt recorded, "" none.
+func (r *Runner) removeDetached(serverID int64, hold promoteHold, unreachable bool) (topo store.Topology, debt string, err error) {
+	r.startMu.Lock()
+	defer r.startMu.Unlock()
+	if err := r.refuseAwaitingRebuild(serverID); err != nil {
+		return topo, "", err
+	}
+	if err := r.refuseBusy(serverID, "server ini"); err != nil {
+		return topo, "", err
+	}
+	if err := r.refuseCandidateDetach(serverID, hold); err != nil {
+		return topo, "", err
+	}
+	rep, err := r.d.Store.GetReplicaByServer(serverID)
+	if errors.Is(err, store.ErrNotFound) {
+		return topo, "", errors.New("server ini bukan replika")
+	}
+	if err != nil {
+		return topo, "", err
+	}
+	if topo, err = r.d.Store.GetTopology(rep.TopologyID); err != nil {
+		return topo, "", err
+	}
+	if unreachable && topo.SourceHost != "" {
+		debt = net.JoinHostPort(topo.SourceHost, strconv.Itoa(topo.SourcePort))
+	}
+	return topo, debt, r.d.Store.DetachReplicaRow(serverID, debt, r.now())
 }
 
 // textDetachNoReplAccountStopped is shown on the page the detach returns to
-// when the replication account could not be made on a selective replica and
-// replication was stopped: the master's agent can be told to forget it.
+// when the check login could not be made on a selective replica: the master's
+// agent can be told to forget it.
 // host is the address the master's agent stores for the replica.
 func textDetachNoReplAccountStopped(host string) string {
 	return "Akun replikasi dbpanel_repl tidak bisa dibuat di replika ini. Promote terencana berikutnya bisa ditolak " +
@@ -298,19 +352,8 @@ func textDetachMaybeWritable(name string) string {
 		"lalu tekan Lepas replika lagi. ", name)
 }
 
-// textDetachNoReplAccountConnected is the same when the replica stays
-// connected to the master: forget-replica alone does not help there (the
-// agent lists the replica again at every lock), the exits are those of P459.
-func textDetachNoReplAccountConnected(host string) string {
-	return "Akun replikasi dbpanel_repl tidak bisa dibuat di replika ini. Bila replika ini masih tersambung ke master, " +
-		"promote terencana berikutnya bisa ditolak, dan forget-replica tidak menolong selama replika itu tersambung, " +
-		"karena agent mencatatnya lagi. Bila server ini masih dipakai: perbaiki login dbpanel_repl ke sana. " +
-		"Bila tidak lagi dipakai: hentikan dulu replikasinya (sebagai root MySQL di server ini: STOP REPLICA; RESET REPLICA ALL;), " +
-		"tunggu satu menit, lalu jalankan di master sudo dbpanel agent forget-replica " + host + ". " + textForgetOtherAddress
-}
-
-// detachReplAccount makes the replication account on a selective replica
-// that is being detached, while its agent still pins it replica: once the
+// detachReplAccount makes the check login on a selective replica that is
+// being detached, while its agent still pins it replica: once the
 // role is released MySQL on the unassigned read-only server refuses the
 // account, and the master still lists the server, so its agent would be
 // refused at the next planned promote. An ordinary failure does not stop the
@@ -320,7 +363,7 @@ func textDetachNoReplAccountConnected(host string) string {
 // writable (read in the server's state, never in the agent's words; unreadable
 // counts as writable) is returned, with the way on (P490)
 // before the agent's text, and the detach does not go on.
-func (r *Runner) detachReplAccount(ctx context.Context, serverID int64, stop bool) (warning string, err error) {
+func (r *Runner) detachReplAccount(ctx context.Context, serverID int64) (warning string, err error) {
 	rep, err := r.d.Store.GetReplicaByServer(serverID)
 	if err != nil || len(rep.Databases) == 0 {
 		return "", nil
@@ -343,20 +386,17 @@ func (r *Runner) detachReplAccount(ctx context.Context, serverID int64, stop boo
 		}
 		return "", fmt.Errorf("%s%w", textDetachMaybeWritable(r.nameOf(serverID)), err)
 	}
-	return r.noReplAccountText(serverID, stop), nil
+	return r.noReplAccountText(serverID), nil
 }
 
-// noReplAccountText is the warning for a replica whose account could not be
-// made, true for the mode of the detach.
-func (r *Runner) noReplAccountText(serverID int64, stop bool) string {
+// noReplAccountText is the warning for a replica whose login could not be
+// made.
+func (r *Runner) noReplAccountText(serverID int64) string {
 	host := fmt.Sprintf("#%d", serverID)
 	if srv, err := r.d.Store.GetServer(serverID); err == nil {
 		host = r.sourceHost(srv)
 	}
-	if stop {
-		return textDetachNoReplAccountStopped(host)
-	}
-	return textDetachNoReplAccountConnected(host)
+	return textDetachNoReplAccountStopped(host)
 }
 
 // maybeWritable reports whether serverID may take writes from every account
@@ -437,6 +477,8 @@ func (r *Runner) deleteServer(ctx context.Context, serverID int64, unquarantined
 	// After a panel restart its agent may still be copying for the last
 	// rebuild (spec 5.1).
 	r.cancelAgentCopy(ctx, serverID)
+	// A master's replica accounts go with its topology: drop them first.
+	r.dropAccountsBeforeDelete(ctx, serverID)
 	srv, err := r.d.Store.GetServer(serverID)
 	if err != nil {
 		return err
@@ -468,6 +510,41 @@ func (r *Runner) deleteServer(ctx context.Context, serverID int64, unquarantined
 		r.d.Alerts.Forget(serverID)
 	}
 	return nil
+}
+
+// dropAccountsBeforeDelete drops, on a master about to be deleted, the
+// accounts it may still hold, best effort: the delete dialog names them when
+// its agent is away (P548). Nothing is sent while the topology's promote is
+// unfinished.
+func (r *Runner) dropAccountsBeforeDelete(ctx context.Context, serverID int64) {
+	topo, err := r.d.Store.GetTopologyByMaster(serverID)
+	if err != nil || !r.d.Hub.IsOnline(serverID) || r.promoteUnfinished(topo) {
+		return
+	}
+	rows, err := r.d.Store.ReplicaAccounts(topo.ID)
+	if err != nil {
+		r.log.Warn("replica accounts not read before delete", "server_id", serverID, "err", err)
+		return
+	}
+	for _, a := range rows {
+		if a.State == store.AccountDrop && a.DroppedOn == serverID {
+			continue
+		}
+		// A replica registered meanwhile keeps its account: the delete is
+		// refused then.
+		if _, err := r.d.Store.GetReplicaByServer(a.ServerID); !errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if a.State != store.AccountDrop {
+			if err := r.d.Store.MarkAccountDrop(a.ID, r.now()); err != nil {
+				r.log.Warn("replica account not marked before delete", "account", a.Name, "err", err)
+				continue
+			}
+		}
+		if paid, cause := r.dropReplicaAccount(ctx, topo, a); !paid {
+			r.log.Warn("replica account left on the deleted master", "account", a.Name, "err", logErr(cause))
+		}
+	}
 }
 
 // DeleteServer's refusals; their texts are shown to the user as they are.

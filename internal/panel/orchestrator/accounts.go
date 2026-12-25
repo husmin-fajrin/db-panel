@@ -77,6 +77,8 @@ const (
 	agentRequestLimit = 10 * time.Minute
 	// accountSettleMargin covers the time the command takes to arrive.
 	accountSettleMargin = 2 * time.Minute
+	// cancelAccountPass is when a canceled Buat replika has ended.
+	cancelAccountPass = time.Minute
 )
 
 // errAccountDiffers marks the agent's refusal of an account that is there in
@@ -891,7 +893,7 @@ func (r *Runner) payDebtsWhile(ctx context.Context, topologyID int64, held func(
 		(held != nil && held(topo)) {
 		return
 	}
-	r.dropOrphanAccounts(topologyID)
+	r.dropOrphanAccounts(ctx, topologyID)
 	ensure, drop, err := r.d.Store.AccountDebts(topologyID)
 	if err != nil {
 		r.log.Warn("replica account debts not read", "topology_id", topologyID, "err", err)
@@ -951,10 +953,12 @@ func (r *Runner) rescheduleWaitingDrops(topologyID int64) {
 	}
 }
 
-// dropOrphanAccounts marks for dropping the rows left "membuat" that nothing
-// is making any more: not in progress, and no unfinished job of their
-// server. A job list that cannot be read leaves the row.
-func (r *Runner) dropOrphanAccounts(topologyID int64) {
+// dropOrphanAccounts marks for dropping the accounts nothing owns any more:
+// rows left "membuat" that nothing is making (not in progress, no unfinished
+// job of their server), and "aktif" rows of a server that is no replica, has
+// no unfinished job and no replication channel (a Buat replika canceled after
+// its connect step). A read that fails leaves the row.
+func (r *Runner) dropOrphanAccounts(ctx context.Context, topologyID int64) {
 	rows, err := r.d.Store.ReplicaAccounts(topologyID)
 	if err != nil {
 		r.log.Warn("replica accounts not read", "topology_id", topologyID, "err", err)
@@ -962,7 +966,7 @@ func (r *Runner) dropOrphanAccounts(topologyID int64) {
 	}
 next:
 	for _, row := range rows {
-		if row.State != store.AccountCreating || r.accountInProgress(row.Name) {
+		if row.State == store.AccountDrop || r.accountInProgress(row.Name) {
 			continue
 		}
 		jobs, err := r.d.Store.ListJobsForServer(row.ServerID, 0)
@@ -975,13 +979,43 @@ next:
 				continue next
 			}
 		}
-		r.abandonAccount(row.ID)
+		if row.State == store.AccountCreating {
+			r.abandonAccount(row.ID)
+		} else if r.neverFollows(ctx, row.ServerID) {
+			if err := r.d.Store.MarkAccountDrop(row.ID, r.now()); err != nil {
+				r.log.Warn("ownerless replica account not marked", "account", row.Name, "err", err)
+			}
+		}
 	}
 }
 
-// PayDebts pays the account debts of every topology whose master is online;
-// the panel runs it daily.
+// neverFollows reports whether serverID is no replica of the panel and can no
+// longer log in with an account of its own: it is deleted, or its status, read
+// now, shows no replication channel. Unreadable is never none, and a server
+// that does replicate keeps its account.
+func (r *Runner) neverFollows(ctx context.Context, serverID int64) bool {
+	if _, err := r.d.Store.GetReplicaByServer(serverID); !errors.Is(err, store.ErrNotFound) {
+		return false
+	}
+	if _, err := r.d.Store.GetServer(serverID); errors.Is(err, store.ErrNotFound) {
+		return true
+	} else if err != nil {
+		return false
+	}
+	if !r.d.Hub.IsOnline(serverID) {
+		return false
+	}
+	var st proto.MySQLStatus
+	if err := r.directCallInto(ctx, serverID, "mysql.status", nil, &st); err != nil {
+		return false
+	}
+	return st.Replica == nil
+}
+
+// PayDebts pays the release debts, and the account debts of every topology
+// whose master is online; the panel runs it daily.
 func (r *Runner) PayDebts(ctx context.Context) {
+	r.payReleaseDebts(ctx)
 	topos, err := r.d.Store.ListTopologies()
 	if err != nil {
 		r.log.Warn("replica account debts not read", "err", err)

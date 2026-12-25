@@ -17,10 +17,12 @@ import (
 
 const (
 	msgNameMismatch = "Nama server tidak cocok"
-	msgDetachMode   = "Pilih cara melepas replika."
-	msgSnoozeHours  = "Pilih lama Jangan ganggu: 1, 2, 8, atau 24 jam."
-	msgWipeList     = "Daftar database tidak sesuai dengan inventaris; segarkan daftar lalu coba lagi"
-	msgWipeRefresh  = "Daftar database replika tidak bisa disegarkan, jadi dialog Resync ulang tidak dibuka: "
+	// msgDetachOldPage is P569: a detach form of an older panel, whose
+	// operator may have chosen to leave replication running.
+	msgDetachOldPage = "Halaman ini masih dari versi panel yang lama. Belum ada yang diubah. Muat ulang halaman, lalu tekan Lepas replika lagi."
+	msgSnoozeHours   = "Pilih lama Jangan ganggu: 1, 2, 8, atau 24 jam."
+	msgWipeList      = "Daftar database tidak sesuai dengan inventaris; segarkan daftar lalu coba lagi"
+	msgWipeRefresh   = "Daftar database replika tidak bisa disegarkan, jadi dialog Resync ulang tidak dibuka: "
 )
 
 // snoozeHours are the Jangan ganggu choices; 0 cancels one.
@@ -295,18 +297,15 @@ func (a *app) detachReplica(w http.ResponseWriter, r *http.Request) {
 	if !ok || !a.requireConfirm(w, r, ActDetach, auditReplica, srv.ID) {
 		return
 	}
-	mode := r.PostFormValue("mode")
 	refused := ""
 	switch {
 	case !typedName(r, srv):
 		refused = msgNameMismatch
-	case mode != "keep" && mode != "stop":
-		refused = msgDetachMode
-		mode = ""
+	case r.PostForm.Has("mode"):
+		refused = msgDetachOldPage
 	}
-	detail := map[string]any{"mode": mode}
 	if refused != "" {
-		a.audit(r, "replica_detach", auditReplica, srv.ID, detail, refused)
+		a.audit(r, "replica_detach", auditReplica, srv.ID, nil, refused)
 		a.replicaError(w, r, srv, rep, refused)
 		return
 	}
@@ -314,8 +313,8 @@ func (a *app) detachReplica(w http.ResponseWriter, r *http.Request) {
 	// the row is gone, which the notice says (P238; P244 when its pin reads
 	// quarantined).
 	hv, _ := a.Orchestrator.HeldView(srv.ID)
-	err := a.Orchestrator.DetachReplica(r.Context(), srv.ID, mode == "stop")
-	a.audit(r, "replica_detach", auditReplica, srv.ID, detail, a.outcomeOf(err))
+	res, err := a.Orchestrator.DetachReplica(r.Context(), srv.ID)
+	a.audit(r, "replica_detach", auditReplica, srv.ID, nil, a.outcomeOf(err))
 	if err != nil {
 		a.Logger.Warn("detach refused", "server", srv.ID, "err", logErr(err))
 		p := replicaPage{Page: a.page(r), Server: srv, Replica: rep}
@@ -323,10 +322,12 @@ func (a *app) detachReplica(w http.ResponseWriter, r *http.Request) {
 		a.renderReplica(w, r, http.StatusBadRequest, p)
 		return
 	}
-	a.Logger.Info("replica detached", "server", srv.ID, "mode", mode, "by", auth.UsernameFrom(r.Context()))
-	notice := "dilepas"
-	if mode == "stop" {
-		notice = "dilepas-henti"
+	a.Logger.Info("replica detached", "server", srv.ID, "by", auth.UsernameFrom(r.Context()))
+	// The notice says the replication was removed: not of a replica that was
+	// sent nothing, whose page shows the orchestrator's words.
+	notice := "dilepas-henti"
+	if res.Unreachable {
+		notice = ""
 	}
 	switch {
 	case hv.Held:
@@ -334,7 +335,11 @@ func (a *app) detachReplica(w http.ResponseWriter, r *http.Request) {
 	case hv.Quarantined:
 		notice = noticeDetachedHeldQuarantined
 	}
-	http.Redirect(w, r, serverURL(srv.ID)+"?pesan="+notice, http.StatusSeeOther)
+	to := serverURL(srv.ID)
+	if notice != "" {
+		to += "?pesan=" + notice
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 // unlockMaster is "Buka kunci master", and with repair=1 "Perbaiki

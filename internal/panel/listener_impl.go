@@ -2,6 +2,7 @@ package panel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -58,6 +59,13 @@ func (p *Panel) onEvent(id int64, ev proto.Event) {
 	handled := p.Monitor != nil && p.Monitor.HandleEvent(id, ev)
 	if !handled && p.Orchestrator != nil {
 		p.Orchestrator.HandleEvent(id, ev)
+	}
+	// A release debt is paid on the first live report with MySQL up.
+	if ev.Type == proto.EventHealth && p.Orchestrator != nil && len(ev.Payload) <= proto.MaxHealthPayload {
+		var he proto.HealthEvent
+		if json.Unmarshal(ev.Payload, &he) == nil && !he.Backlog {
+			p.Orchestrator.OnHealth(id, he.Snapshot)
+		}
 	}
 	now := p.now()
 	p.evMu.Lock()

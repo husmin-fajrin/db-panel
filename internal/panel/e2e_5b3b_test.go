@@ -1703,7 +1703,7 @@ func TestE2ECancelThenDiscardUnderRootApproval(t *testing.T) {
 	}
 
 	// Lepas replika with the stop option: the agent refuses mysql.resetReplica.
-	status, body := e.ui.post(raPath+"/detach", url.Values{"confirm_name": {ra.name}, "mode": {"stop"},
+	status, body := e.ui.post(raPath+"/detach", url.Values{"confirm_name": {ra.name},
 		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", ra.srv())}})
 	text := pageText(body)
 	t.Logf("step 5: Lepas replika (stop) = %d: %s", status, trunc(emergencyRefusal(body), 700))

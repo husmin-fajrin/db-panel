@@ -741,7 +741,7 @@ const (
 		"untuk ditulis; tidak ada yang diubah. Bila server ini memang akan menjadi master dan master lamanya tidak lagi " +
 		"dipakai aplikasi: hentikan dan hapus replikasinya sebagai root MySQL (STOP REPLICA; RESET REPLICA ALL;), lalu " +
 		"jalankan di server ini sudo dbpanel agent set-role master, lalu ulangi langkah ini dari panel"
-	wantP393Panel = `Atau dari panel: Lepas replika, pilih "Lepas dan hentikan replikasi", lalu jalankan perintah root di atas.`
+	wantP393Panel = `Atau dari panel: Lepas replika, lalu jalankan perintah root di atas.`
 )
 
 // TestPrepareMasterP393PanelSentence (spec 9, P393; built because

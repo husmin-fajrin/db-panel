@@ -241,7 +241,7 @@ func TestControlWarningsShown(t *testing.T) {
 	if got := e.r.TakeControlWarning(r.id); got != "" {
 		t.Errorf("a warning is shown twice: %q", got)
 	}
-	if err := e.r.DetachReplica(context.Background(), r.id, true); err != nil {
+	if _, err := e.r.DetachReplica(context.Background(), r.id); err != nil {
 		t.Fatal(err)
 	}
 	want := warnLabelled("replica1", resetWarn) + " " + warnLabelled("replica1", releaseWarn)

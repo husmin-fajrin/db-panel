@@ -106,7 +106,7 @@ func TestEveryPostWritesAudit(t *testing.T) {
 		{"/replicas/2/resync", url.Values{"confirm_name": {"db-replika"}, "wipe_list[]": {"toko"}}, "replica_resync", "replica", 2},
 		// Refused (wrong name): audited too.
 		{"/replicas/2/resync", url.Values{"confirm_name": {"salah"}}, "replica_resync", "replica", 2},
-		{"/replicas/2/detach", url.Values{"confirm_name": {"db-replika"}, "mode": {"keep"}}, "replica_detach", "replica", 2},
+		{"/replicas/2/detach", url.Values{"confirm_name": {"db-replika"}}, "replica_detach", "replica", 2},
 		{"/masters/1/unlock", url.Values{"confirm_name": {"db-master"}}, "master_unlock", "master", 1},
 		{"/servers/2/check", noForm, "server_check", "server", 2},
 		{"/servers/2/snooze", url.Values{"hours": {"24"}}, "server_snooze", "server", 2},

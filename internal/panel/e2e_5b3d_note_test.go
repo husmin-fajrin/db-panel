@@ -188,12 +188,12 @@ func TestE2ELeftoverNoteClearedByRebuild(t *testing.T) {
 	}
 }
 
-// detachStop is Lepas replika of n with "Lepas dan hentikan replikasi": the
+// detachStop is Lepas replika of n: the
 // replica row goes and the agent releases the replica role.
 func (e *e2ePromoteTopology) detachStop(t *testing.T, n *e2eNode) {
 	t.Helper()
 	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(n.srv(), 10)+"/detach", url.Values{"confirm_name": {n.name},
-		"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", n.srv())}}); status != http.StatusSeeOther {
+		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", n.srv())}}); status != http.StatusSeeOther {
 		t.Fatalf("Lepas replika of %s = %d:\n%s", n.name, status, pageText(body))
 	}
 	if got := agentFile(t, n, mysql.RoleFile); got == "replica" {

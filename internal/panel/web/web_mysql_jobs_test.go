@@ -38,7 +38,8 @@ const mysqlSecret = "Rahasia-MySQL-9x!" // must never show up in a page or log
 // fakeOrch records the calls the UI makes. Connect and RefreshInventory
 // store the inventory like the real orchestrator does.
 type fakeOrch struct {
-	st *store.Store
+	detached orchestrator.DetachResult
+	st       *store.Store
 
 	mu    sync.Mutex
 	calls []string
@@ -319,9 +320,9 @@ func (f *fakeOrch) TakeControlWarning(id int64) string {
 	delete(f.ctlWarn, id)
 	return w
 }
-func (f *fakeOrch) DetachReplica(_ context.Context, id int64, stop bool) error {
-	f.record(fmt.Sprintf("detach %d stop=%t", id, stop))
-	return f.err
+func (f *fakeOrch) DetachReplica(_ context.Context, id int64) (orchestrator.DetachResult, error) {
+	f.record(fmt.Sprintf("detach %d", id))
+	return f.detached, f.err
 }
 
 // DeleteServer deletes the server from the store like the orchestrator.

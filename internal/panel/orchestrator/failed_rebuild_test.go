@@ -352,7 +352,10 @@ func TestFailedRebuildAfterSettleStaysReplica(t *testing.T) {
 			if err := e.r.refuseAwaitingRebuild(g.m.id); err != nil {
 				t.Fatalf("resync/detach refused for an ordinary failed replica: %v", err)
 			}
-			if err := e.r.DetachReplica(context.Background(), g.m.id, false); err != nil {
+			for _, cmd := range detachCmds {
+				g.m.reply(cmd, nil)
+			}
+			if _, err := e.r.DetachReplica(context.Background(), g.m.id); err != nil {
 				t.Fatalf("DetachReplica: %v", err)
 			}
 		})
@@ -726,7 +729,10 @@ func TestDeleteQuarantinedWithFailedRow(t *testing.T) {
 		t.Fatalf("row after the delete: %v", err)
 	}
 	for _, fa := range []*fakeAgent{g.b, g.d} {
-		if err := e.r.DetachReplica(ctx, fa.id, false); err != nil {
+		for _, cmd := range detachCmds {
+			fa.reply(cmd, nil)
+		}
+		if _, err := e.r.DetachReplica(ctx, fa.id); err != nil {
 			t.Fatal(err)
 		}
 	}

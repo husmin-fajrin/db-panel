@@ -210,7 +210,7 @@ func TestDetachRefusedByAgentOnHeldShownWhole(t *testing.T) {
 		`dan server ini dimuat ulang dari sumbernya, jalankan di server ini: sudo dbpanel agent set-role quarantined, lalu ulangi ` +
 		`pemuatan dari panel dan setujui di server ini dengan perintah sudo dbpanel agent approve yang ditampilkan panel`
 	f.err = fmt.Errorf("hapus pengaturan replikasi: %w", &hub.AgentError{Server: 2, Err: &proto.Error{Code: proto.CodeBadParams, Message: p183}})
-	form := withToken(t, e, url.Values{"confirm_name": {"db-replika"}, "mode": {"stop"}}, web.ActDetach, "replica", 2)
+	form := withToken(t, e, url.Values{"confirm_name": {"db-replika"}}, web.ActDetach, "replica", 2)
 	rec := e.do("POST", "/replicas/2/detach", form, c)
 	wantCode(t, rec, http.StatusBadRequest)
 	wantBody(t, rec, "hapus pengaturan replikasi: ", template.HTMLEscapeString("Pesan dari agent db-replika (bukan dari panel): "+p183))

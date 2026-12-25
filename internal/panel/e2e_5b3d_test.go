@@ -595,7 +595,7 @@ func TestE2EHostileReleaseThenRestartReadOnly(t *testing.T) {
 	off := len(e.logs.String())
 	rb := e.rb
 	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(rb.srv(), 10)+"/detach", url.Values{"confirm_name": {rb.name},
-		"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
+		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
 		t.Fatalf("Lepas replika of %s = %d:\n%s", rb.name, status, pageText(body))
 	}
 	if got := agentCommands(e.logs.String(), off, rb.name); len(got) == 0 {
@@ -626,7 +626,7 @@ func replicaChannelCount(t *testing.T, n *e2eNode) int {
 
 // TestE2EDetachUnassignedCompletes (spec 13, D16; builder question 8): a
 // replica whose agent role is unassigned (root released the pins) but whose
-// channel still runs. Lepas replika with Lepas dan hentikan replikasi
+// channel still runs. Lepas replika
 // finishes: the channel is gone, the former-replica record is on disk, the
 // server stays read-only and the panel's replica row is gone. This is the
 // proof the P393 panel sentence needs.
@@ -642,7 +642,7 @@ func TestE2EDetachUnassignedCompletes(t *testing.T) {
 		t.Fatalf("setup: %s has %d replication channels, want 1", ra.name, n)
 	}
 	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(ra.srv(), 10)+"/detach", url.Values{"confirm_name": {ra.name},
-		"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", ra.srv())}}); status != http.StatusSeeOther {
+		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", ra.srv())}}); status != http.StatusSeeOther {
 		t.Fatalf("Lepas replika of %s = %d:\n%s", ra.name, status, pageText(body))
 	}
 	if n := replicaChannelCount(t, ra); n != 0 {
@@ -693,7 +693,7 @@ func formerRow(t *testing.T, res orchestrator.GateResult) orchestrator.GateRow {
 }
 
 // TestE2EDetachThenPrepareMasterNeedsRoot (plan 5b-3d task 5, step 4): a
-// replica set free with "Lepas dan hentikan replikasi" cannot be made a
+// replica set free with Lepas replika cannot be made a
 // master from the panel: the gate of Siapkan master shows the red row
 // "Bekas replika" (P395, and P396 while its old master is connected) and the
 // press is refused. Root runs sudo dbpanel agent set-role master and answers
@@ -706,7 +706,7 @@ func TestE2EDetachThenPrepareMasterNeedsRoot(t *testing.T) {
 	ra := e.ra
 	runCLI(t, ra, 0, "set-role", "unassigned", "--ya")
 	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(ra.srv(), 10)+"/detach", url.Values{"confirm_name": {ra.name},
-		"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", ra.srv())}}); status != http.StatusSeeOther {
+		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", ra.srv())}}); status != http.StatusSeeOther {
 		t.Fatalf("Lepas replika of %s = %d:\n%s", ra.name, status, pageText(body))
 	}
 	wantLockedBoth(t, e, ra, "after Lepas replika")
@@ -798,7 +798,7 @@ func TestE2EDetachThenPrepareMasterNeedsRoot(t *testing.T) {
 		t.Errorf("the Bekas replika row of %s (unassigned, source pin kept) = %v %q, want red\n%q", rb.name, rowB.Status, rowB.Detail, wantB)
 	}
 	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(rb.srv(), 10)+"/detach", url.Values{"confirm_name": {rb.name},
-		"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
+		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
 		t.Fatalf("Lepas replika of %s = %d:\n%s", rb.name, status, pageText(body))
 	}
 	out = runCLIAnswering(t, rb, 0, "ya\n", "set-role", "master")

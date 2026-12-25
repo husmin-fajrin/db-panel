@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -284,12 +283,10 @@ func TestFailedRebuildRefusesResyncAndDetach(t *testing.T) {
 		t.Fatalf("StartResync = %v, want %q", err, refusal)
 	}
 	unchanged("resync")
-	for _, stop := range []bool{false, true} {
-		if err := e.r.DetachReplica(ctx, g.m.id, stop); err == nil || err.Error() != refusal {
-			t.Fatalf("DetachReplica(stop=%v) = %v, want %q", stop, err, refusal)
-		}
-		unchanged(fmt.Sprintf("detach stop=%v", stop))
+	if _, err := e.r.DetachReplica(ctx, g.m.id); err == nil || err.Error() != refusal {
+		t.Fatalf("DetachReplica = %v, want %q", err, refusal)
 	}
+	unchanged("detach")
 	// Buat replika (not a rebuild) with it as target: refused the same
 	// way, before its failed row is removed or its role changed.
 	if _, err := e.r.StartCreateReplica(ctx, CreateReplicaParams{MasterServerID: g.c.id, TargetServerID: g.m.id,
@@ -310,7 +307,10 @@ func TestFailedRebuildRefusesResyncAndDetach(t *testing.T) {
 			t.Fatalf("AwaitingRebuild(ordinary failed replica) = %v, %v; want false", ok, err)
 		}
 	}
-	if err := e.r.DetachReplica(ctx, g.b.id, false); err != nil {
+	for _, cmd := range detachCmds {
+		g.b.reply(cmd, nil)
+	}
+	if _, err := e.r.DetachReplica(ctx, g.b.id); err != nil {
 		t.Fatalf("DetachReplica(ordinary failed replica): %v", err)
 	}
 	scriptReplicaTarget(g.d, "rep-d", "clone")

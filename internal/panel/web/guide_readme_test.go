@@ -680,12 +680,11 @@ func TestScreensLinkToGuides(t *testing.T) {
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, wantD8, linkBackup)
 
-	// The Lepas replika dialog, at its "Lepas dan hentikan replikasi"
-	// choice (P7).
+	// The Lepas replika dialog (P7).
 	e4, _, _ := controlEnv(t)
 	rec = e4.do("GET", "/replicas/2", nil, e4.cookie())
 	wantCode(t, rec, http.StatusOK)
-	choice := between(rec.Body.String(), `name="mode" value="stop"`, "</label>")
+	choice := between(rec.Body.String(), `<dialog id="modal-detach"`, "</dialog>")
 	if !strings.Contains(choice, linkFormer) {
 		t.Errorf("the detach choice has no link to the guide:\n%s", choice)
 	}
@@ -1229,7 +1228,6 @@ func TestGuideCoversClaimTexts(t *testing.T) {
 		dir, fn string
 		isFunc  bool
 	}{
-		{claimOrchDir, "textDetachNoReplAccountConnected", true},
 		{claimOrchDir, "textDetachNoReplAccountStopped", true},
 		{"../agentapi", "textPairFailedAt", false},
 	} {
@@ -1270,9 +1268,8 @@ var claimNameIDRe = regexp.MustCompile(`P(310|39[2-9]|[456][0-9]{2})`)
 // texts, by "dir:name", with why: a log line, a text that reaches no
 // operator, or a text quoted where its feature is described (README only).
 var claimNotRedRow = map[string]string{
-	"../../agent/drivers/mysql:claimCauseLeaseLost":    "a stored cause code; the screen shows it as claimWhy's \"sesi sewa terputus pada <waktu>\"",
-	"../orchestrator:textDetachNoReplAccountConnected": "README only (Lepas replika); checked against the whole README below",
-	"../orchestrator:keyFormerReplica":                 "a gate row key, not a text",
+	"../../agent/drivers/mysql:claimCauseLeaseLost": "a stored cause code; the screen shows it as claimWhy's \"sesi sewa terputus pada <waktu>\"",
+	"../orchestrator:keyFormerReplica":              "a gate row key, not a text",
 }
 
 // claimDiscover is the names of the string constants of dir (not its tests)

@@ -116,6 +116,7 @@ var auditDetailFields = []auditDetailField{
 	{"replica", "replika", sumText},
 	{"master", "master", sumText},
 	{"account", "akun", sumText},
+	{"source", "sumber yang diikuti", sumText},
 	{"sessions_killed", "sambungan diputus", sumText},
 	{"delay_reason", "sebab tertunda", sumText},
 }

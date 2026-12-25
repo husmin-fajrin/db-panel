@@ -313,6 +313,7 @@ type Runner struct {
 
 	// accountsState: the replica account service (accounts.go).
 	accountsState
+	debtsState
 
 	mu     sync.Mutex
 	live   map[string]*liveJob // jobs with a goroutine
@@ -1969,6 +1970,9 @@ func (r *Runner) cancelJob(lj *liveJob, j store.Job, rows []store.JobStep) {
 		if err := r.d.Store.RemoveReplica(j.ServerID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			r.log.Warn("remove replica on cancel", "job", j.ID, "err", err)
 		}
+		// An account the connect step made active now has no replica: the
+		// next pass drops it once the server shows no channel.
+		r.scheduleAccountPass(j.TopologyID, r.now().Add(cancelAccountPass))
 		// A canceled rebuild of an old master leaves it quarantined, pin
 		// included (RemoveReplica keeps the role, releaseRole below is
 		// skipped for it), unless its agent already ended the quarantine

@@ -174,7 +174,7 @@ var panelPhrases = []string{
 	"Memberi hak SHOW DATABASES di server yang dikarantina",
 	"Paksa dump",                   // clone.go cloneError
 	"Sudah saya alihkan",           // orchestrator errRebuildCutoverPending, errCutoverStillPending, deletable (panel log)
-	"Lepas dan hentikan replikasi", // orchestrator textP393Panel (P393's panel sentence, spec 9)
+	"Lepas dan hentikan replikasi", // textP393Panel of jobs recorded before the detach lost its two options
 }
 
 // panelPhrase reports whether lit is exactly one of panelPhrases.

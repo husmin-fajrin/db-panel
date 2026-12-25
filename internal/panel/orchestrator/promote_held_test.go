@@ -288,7 +288,7 @@ func TestEmergencyHeldEligibleAfterDetachOfOther(t *testing.T) {
 		t.Fatal("eligible while rep-d is registered")
 	}
 	mark := g.d.mark()
-	if err := g.e.r.DetachReplica(context.Background(), g.d.id, false); err != nil {
+	if _, err := g.e.r.DetachReplica(context.Background(), g.d.id); err != nil {
 		t.Fatalf("DetachReplica: %v", err)
 	}
 	wantCmds(t, "detached replica", g.d.cmds(mark), nil)

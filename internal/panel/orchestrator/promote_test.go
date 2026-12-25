@@ -2363,10 +2363,13 @@ func TestSentPromoteRefusalsWhileCandidateReadable(t *testing.T) {
 		})
 		wantDeleteP180(t, e, "delete of the master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
 		wantCandidateRefused(t, e, "delete of the candidate", e.r.DeleteServer(ctx, g.c.id), wantP87(id), g.c.id, id)
-		wantCandidateRefused(t, e, "Lepas replika (stop) of the candidate", e.r.DetachReplica(ctx, g.c.id, true), wantP86(id), g.c.id, id)
-		wantCandidateRefused(t, e, "Lepas replika of the candidate", e.r.DetachReplica(ctx, g.c.id, false), wantP86(id), g.c.id, id)
+		wantCandidateRefused(t, e, "Lepas replika (stop) of the candidate", detachErr(e.r, ctx, g.c.id), wantP86(id), g.c.id, id)
+		wantCandidateRefused(t, e, "Lepas replika of the candidate", detachErr(e.r, ctx, g.c.id), wantP86(id), g.c.id, id)
 		wantStillReplica(t, e, g.c)
-		if err := e.r.DetachReplica(ctx, g.d.id, false); err != nil {
+		for _, cmd := range detachCmds {
+			g.d.reply(cmd, nil)
+		}
+		if _, err := e.r.DetachReplica(ctx, g.d.id); err != nil {
 			t.Fatalf("Lepas replika of a third replica: %v", err)
 		}
 		if err := e.r.Retry(id, JobAck{}); err != nil {
@@ -2382,7 +2385,7 @@ func TestSentPromoteRefusalsWhileCandidateReadable(t *testing.T) {
 		candStatus(g.c, true, new(true))
 		wantDeleteP180(t, e, "delete of the master", e.r.DeleteServer(ctx, g.m.id), g.m.id, id)
 		wantCandidateRefused(t, e, "delete of the candidate", e.r.DeleteServer(ctx, g.c.id), wantP87(id), g.c.id, id)
-		wantCandidateRefused(t, e, "Lepas replika of the candidate", e.r.DetachReplica(ctx, g.c.id, true), wantP86(id), g.c.id, id)
+		wantCandidateRefused(t, e, "Lepas replika of the candidate", detachErr(e.r, ctx, g.c.id), wantP86(id), g.c.id, id)
 		wantStillReplica(t, e, g.c)
 		if pe, ok := errors.AsType[*PromoteSentError](e.r.Retry(id, JobAck{})); !ok || pe.Code != PromoteSentRunning {
 			t.Fatalf("Retry while the candidate's job runs = %v, want T14b", pe)
@@ -2392,7 +2395,10 @@ func TestSentPromoteRefusalsWhileCandidateReadable(t *testing.T) {
 		if err := e.r.DeleteServer(ctx, g.c.id); !errors.Is(err, ErrServerIsReplica) {
 			t.Fatalf("delete of the candidate after the promote failed = %v, want ErrServerIsReplica", err)
 		}
-		if err := e.r.DetachReplica(ctx, g.c.id, false); err != nil {
+		for _, cmd := range detachCmds {
+			g.c.reply(cmd, nil)
+		}
+		if _, err := e.r.DetachReplica(ctx, g.c.id); err != nil {
 			t.Fatalf("Lepas replika of the candidate after the promote failed: %v", err)
 		}
 	})
@@ -2429,7 +2435,10 @@ func TestSentPromoteCandidateUnreadableKeepsRules(t *testing.T) {
 			if err := e.r.DeleteServer(ctx, g.c.id); !errors.Is(err, ErrServerIsReplica) {
 				t.Fatalf("delete of the candidate = %v, want ErrServerIsReplica (as before Task 23)", err)
 			}
-			if err := e.r.DetachReplica(ctx, g.c.id, false); err != nil {
+			for _, cmd := range detachCmds {
+				g.c.reply(cmd, nil)
+			}
+			if _, err := e.r.DetachReplica(ctx, g.c.id); err != nil {
 				t.Fatalf("Lepas replika of the candidate = %v, want allowed (as before Task 23)", err)
 			}
 		})

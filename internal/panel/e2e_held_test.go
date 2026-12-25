@@ -18,14 +18,13 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
-// heldDetach is "Lepas replika" of n over the UI (mode "keep" leaves its
-// replication running and its pin replica; "stop" stops and resets it and
-// releases the pin to unassigned), and then the agent's hold record on n, as
+// heldDetach is "Lepas replika" of n over the UI (it stops and resets the
+// replication and releases the pin to unassigned), and then the agent's hold record on n, as
 // a promote that did not finish leaves it (Task D5 fix round 1, P237).
-func (e *e2ePromoteTopology) heldDetach(t *testing.T, n *e2eNode, mode string, promoting bool) {
+func (e *e2ePromoteTopology) heldDetach(t *testing.T, n *e2eNode, promoting bool) {
 	t.Helper()
 	path := "/replicas/" + strconv.FormatInt(n.srv(), 10)
-	if status, body := e.ui.post(path+"/detach", url.Values{"confirm_name": {n.name}, "mode": {mode},
+	if status, body := e.ui.post(path+"/detach", url.Values{"confirm_name": {n.name},
 		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", n.srv())}}); status != http.StatusSeeOther {
 		t.Fatalf("Lepas replika of %s = %d:\n%s", n.name, status, pageText(body))
 	}
@@ -65,35 +64,27 @@ func (e *e2ePromoteTopology) tryCreateReplica(t *testing.T, master, target *e2eN
 // a server held by the agent that has no replica row in the panel, without a
 // promote record, is made a replica again by "Buat replika" from the master
 // it follows: the job ends at the closing mysql.startReplica, the agent
-// answers HoldReleased (P140 in the log), and both records are gone. Once
-// with the pin replica (Lepas replika without stopping) and once with the
-// pin unassigned without a channel (Lepas replika with stopping).
+// answers HoldReleased (P140 in the log), and both records are gone. The pin
+// is unassigned, without a channel, as Lepas replika leaves it.
 func TestE2EHeldWithoutRowBuatReplika(t *testing.T) {
 	e := startE2EPromoteTopology(t)
-	for _, c := range []struct {
-		node *e2eNode
-		mode string
-		pin  string
-	}{{e.rb, "keep", "replica"}, {e.ra, "stop", "unassigned"}} {
-		t.Run(c.pin, func(t *testing.T) {
-			e.heldDetach(t, c.node, c.mode, false)
-			pins, _ := mysql.LoadPins(c.node.agent.dir)
-			t.Logf("pin of %s before Buat replika: %q", c.node.name, pins.Role())
-			job, log := e.tryCreateReplica(t, e.master, c.node)
-			t.Logf("job %s ended %s: %s\n%s", job.ID, job.Status, job.Error, log)
-			if job.Status != store.JobSucceeded {
-				t.Fatalf("Buat replika onto the held server (pin %s) ended %s: %s", c.pin, job.Status, job.Error)
-			}
-			if !strings.Contains(log, "Agent membuktikan server ini tidak memuat transaksi sendiri; replikasi dijalankan lagi.") {
-				t.Errorf("log lacks P140")
-			}
-			if _, ok, err := pins.ReadHold(); ok || err != nil {
-				t.Errorf("hold record after the job: %v, %v; want none", ok, err)
-			}
-			if _, ok, err := pins.ReadPromoting(); ok || err != nil {
-				t.Errorf("promote record after the job: %v, %v; want none", ok, err)
-			}
-		})
+	n := e.ra
+	e.heldDetach(t, n, false)
+	pins, _ := mysql.LoadPins(n.agent.dir)
+	t.Logf("pin of %s before Buat replika: %q", n.name, pins.Role())
+	job, log := e.tryCreateReplica(t, e.master, n)
+	t.Logf("job %s ended %s: %s\n%s", job.ID, job.Status, job.Error, log)
+	if job.Status != store.JobSucceeded {
+		t.Fatalf("Buat replika onto the held server ended %s: %s", job.Status, job.Error)
+	}
+	if !strings.Contains(log, "Agent membuktikan server ini tidak memuat transaksi sendiri; replikasi dijalankan lagi.") {
+		t.Errorf("log lacks P140")
+	}
+	if _, ok, err := pins.ReadHold(); ok || err != nil {
+		t.Errorf("hold record after the job: %v, %v; want none", ok, err)
+	}
+	if _, ok, err := pins.ReadPromoting(); ok || err != nil {
+		t.Errorf("promote record after the job: %v, %v; want none", ok, err)
 	}
 }
 
@@ -105,7 +96,7 @@ func TestE2EHeldWithoutRowBuatReplika(t *testing.T) {
 func TestE2EHeldWithPromoteRecordWithoutRowBuatReplika(t *testing.T) {
 	e := startE2EPromoteTopology(t)
 	n := e.rb
-	e.heldDetach(t, n, "keep", true)
+	e.heldDetach(t, n, true)
 
 	job, log := e.tryCreateReplica(t, e.master, n)
 	t.Logf("first job %s ended %s: %s\n%s", job.ID, job.Status, job.Error, log)
@@ -182,12 +173,12 @@ func (e *e2ePromoteTopology) heldNeedsRepointNoChannel(t *testing.T, n *e2eNode,
 
 // makeNewMaster turns nm, a replica of the master, into the master of the
 // topology's next generation the way the three-step exit's test needs it:
-// detached with Lepas replika (stop), its replica settings gone, prepared as
+// detached with Lepas replika, its replica settings gone, prepared as
 // a master by the panel and open for writes, root connected.
 func (e *e2ePromoteTopology) makeNewMaster(t *testing.T, nm *e2eNode) {
 	t.Helper()
 	path := "/replicas/" + strconv.FormatInt(nm.srv(), 10)
-	if status, body := e.ui.post(path+"/detach", url.Values{"confirm_name": {nm.name}, "mode": {"stop"},
+	if status, body := e.ui.post(path+"/detach", url.Values{"confirm_name": {nm.name},
 		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", nm.srv())}}); status != http.StatusSeeOther {
 		t.Fatalf("Lepas replika of %s = %d:\n%s", nm.name, status, pageText(body))
 	}
@@ -198,6 +189,9 @@ func (e *e2ePromoteTopology) makeNewMaster(t *testing.T, nm *e2eNode) {
 	// its own replication account, and is open for writes (its replica
 	// settings kept it locked).
 	execSQL(t, nm.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "DROP USER IF EXISTS 'dbpanel_repl'@'%'")
+	// The gate judges the last report: one taken after root's set-role.
+	time.Sleep(sentBoxFresh)
+	takeHealthReports(t, e.p, nm.srv(), 1)
 	prepareID := e.ui.prepareMaster(nm.srv())
 	job := waitJob(t, e.p, prepareID, e2ePrepareTimeout, func(j store.Job) bool { e.ui.approveJob(j); return true })
 	if job.Status != store.JobSucceeded {
@@ -211,7 +205,7 @@ func (e *e2ePromoteTopology) makeNewMaster(t *testing.T, nm *e2eNode) {
 // TestE2EHeldNeedsRepointNoChannelThreeStepExit (Task D5 fix round 3, R146):
 // the exit P241 names, end to end. replika-a is made the new master;
 // replika-b is held with its row needs_repoint, no channel, no promote
-// record, its source pin on the old master. (1) Lepas replika (stop) is
+// record, its source pin on the old master. (1) Lepas replika is
 // accepted; Buat replika from the new master is refused by the source pin
 // until (2) root runs set-source with the new master's address through the
 // CLI; then (3) Buat replika ends with the hold released (P140) and the
@@ -226,7 +220,7 @@ func TestE2EHeldNeedsRepointNoChannelThreeStepExit(t *testing.T) {
 	if !strings.Contains(e.ui.get(heldPath), heldPath+"/detach") {
 		t.Fatal("step 1: Lepas replika is not offered on the page")
 	}
-	if status, body := e.ui.post(heldPath+"/detach", url.Values{"confirm_name": {held.name}, "mode": {"stop"},
+	if status, body := e.ui.post(heldPath+"/detach", url.Values{"confirm_name": {held.name},
 		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", held.srv())}}); status != http.StatusSeeOther {
 		t.Fatalf("step 1: Lepas replika = %d:\n%s", status, pageText(body))
 	}
@@ -283,9 +277,9 @@ func TestE2EHeldThenEmergencyPromote(t *testing.T) {
 	m, ra, rb := e.master, e.ra, e.rb
 	e.waitReplicasSeen(t)
 
-	// replika-b leaves the panel: its row is gone, replication left running.
+	// replika-b leaves the panel: its row is gone.
 	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(rb.srv(), 10)+"/detach", url.Values{"confirm_name": {rb.name},
-		"mode": {"keep"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
+		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
 		t.Fatalf("Lepas replika of %s = %d:\n%s", rb.name, status, pageText(body))
 	}
 
@@ -385,7 +379,7 @@ func TestE2EResyncAndCreateReplicaLeaveNoHold(t *testing.T) {
 
 	rb := e.rb
 	if status, body := e.ui.post("/replicas/"+strconv.FormatInt(rb.srv(), 10)+"/detach", url.Values{"confirm_name": {rb.name},
-		"mode": {"stop"}, "confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
+		"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", rb.srv())}}); status != http.StatusSeeOther {
 		t.Fatalf("Lepas replika of %s = %d:\n%s", rb.name, status, pageText(body))
 	}
 	e.createReplica(t, e.master, rb, false, false)
@@ -394,10 +388,9 @@ func TestE2EResyncAndCreateReplicaLeaveNoHold(t *testing.T) {
 
 // TestE2EHeldNeedsRepointNoChannelWithPromoteRecord (Task D6 carried item 1):
 // the held server of P241's three steps, now with a promote record on file.
-// The page says P242 after P241; step 1 with the stop option and step 3 are
-// refused by the agent with the sentence that names set-role quarantined (the
-// way P242 points to); step 1 without the stop option is accepted; and the
-// way the agent names, followed to its end, releases the server.
+// The page says P242 after P241; step 1 is refused by the agent with the
+// sentence that names set-role quarantined (the way P242 points to), the row
+// stays, and the way, followed to its end, releases the server.
 func TestE2EHeldNeedsRepointNoChannelWithPromoteRecord(t *testing.T) {
 	e := startE2EPromoteTopology(t)
 	nm, held := e.ra, e.rb
@@ -406,49 +399,46 @@ func TestE2EHeldNeedsRepointNoChannelWithPromoteRecord(t *testing.T) {
 	heldPath := "/replicas/" + strconv.FormatInt(held.srv(), 10)
 	page := textOf(e.ui.get(heldPath))
 	if !strings.Contains(page, "(2) di server ini jalankan sudo dbpanel agent set-source") ||
-		!strings.Contains(page, "Bila agent menolak langkah 1 (pilihan &#34;Lepas dan hentikan replikasi&#34;) atau langkah 3 dengan kalimat yang menyebut sudo dbpanel agent set-role quarantined") {
+		!strings.Contains(page, "Bila agent menolak langkah 1 atau langkah 3 dengan kalimat yang menyebut sudo dbpanel agent set-role quarantined") {
 		t.Fatalf("the page lacks P241 followed by P242:\n%s", page)
 	}
 
-	detach := func(mode string) (int, string) {
-		return e.ui.post(heldPath+"/detach", url.Values{"confirm_name": {held.name}, "mode": {mode},
+	detach := func() (int, string) {
+		return e.ui.post(heldPath+"/detach", url.Values{"confirm_name": {held.name},
 			"confirm_token": {e.ui.confirmToken(web.ActDetach, "replica", held.srv())}})
 	}
-	status, body := detach("stop")
+	status, body := detach()
 	if status != http.StatusBadRequest || !strings.Contains(pageText(body), "sudo dbpanel agent set-role quarantined") {
-		t.Fatalf("step 1 with the stop option: HTTP %d, want 400 with the agent's way out:\n%s", status, pageText(body))
+		t.Fatalf("step 1: HTTP %d, want 400 with the agent's way out:\n%s", status, pageText(body))
 	}
-	if status, body = detach("keep"); status != http.StatusSeeOther {
-		t.Fatalf("step 1 without the stop option: HTTP %d:\n%s", status, pageText(body))
-	}
-	if _, err := e.p.Store.GetReplicaByServer(held.srv()); err == nil {
-		t.Fatal("the replica row is still there after step 1")
+	if _, err := e.p.Store.GetReplicaByServer(held.srv()); err != nil {
+		t.Fatalf("the replica row after the refused step 1: %v; want it kept", err)
 	}
 
-	// Step 3 before and after step 2: refused by the agent, naming the way out.
-	for _, before := range []bool{true, false} {
-		if !before {
-			var out, errOut strings.Builder
-			seams, _ := nodeCLISeams(held)
-			if rc := agent.RunCLIWith([]string{"set-source", nm.addr(), "--dir", held.agent.dir}, strings.NewReader(""), &out, &errOut,
-				seams); rc != 0 {
-				t.Fatalf("set-source exited %d\n%s%s", rc, out.String(), errOut.String())
-			}
-		}
-		job, log := e.tryCreateReplica(t, nm, held)
-		if job.Status != store.JobFailed || !strings.Contains(job.Error+log, "sudo dbpanel agent set-role quarantined") {
-			t.Fatalf("step 3 (before set-source %v) ended %s: %q; want the agent's refusal naming set-role quarantined\n%s",
-				before, job.Status, job.Error, log)
-		}
-	}
-
-	// The way the agent names: set-role quarantined, the load again, root's
-	// approval, Ulangi.
+	// The way the agent names: set-role quarantined, step 1 again (the reset
+	// runs, the role stays quarantined), step 2, then step 3 with root's
+	// approval and Ulangi.
 	var out, errOut strings.Builder
 	seams, _ := nodeCLISeams(held)
 	if rc := agent.RunCLIWith([]string{"set-role", "quarantined", "--ya", "--dir", held.agent.dir}, strings.NewReader(""), &out, &errOut,
 		seams); rc != 0 {
 		t.Fatalf("set-role quarantined exited %d\nstdout:\n%s\nstderr:\n%s", rc, out.String(), errOut.String())
+	}
+	status, body = detach()
+	code := approveCodeOf(pageText(body))
+	if status != http.StatusBadRequest || code == "" {
+		t.Fatalf("step 1 again: HTTP %d, want 400 with the approval code:\n%s", status, pageText(body))
+	}
+	approveOn(t, held, code)
+	if status, body = detach(); status != http.StatusSeeOther {
+		t.Fatalf("step 1 after the approval: HTTP %d:\n%s", status, pageText(body))
+	}
+	if _, err := e.p.Store.GetReplicaByServer(held.srv()); err == nil {
+		t.Fatal("the replica row is still there after step 1")
+	}
+	if rc := agent.RunCLIWith([]string{"set-source", nm.addr(), "--dir", held.agent.dir}, strings.NewReader(""), &out, &errOut,
+		seams); rc != 0 {
+		t.Fatalf("set-source exited %d\n%s%s", rc, out.String(), errOut.String())
 	}
 	job, log := e.tryCreateReplica(t, nm, held)
 	for i := 0; job.Status == store.JobFailed && approveCodeOf(job.Error+log) != "" && i < 3; i++ {

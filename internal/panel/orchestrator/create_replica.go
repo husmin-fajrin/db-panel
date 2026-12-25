@@ -375,6 +375,11 @@ func (jr *jobRun) target() int64 { return jr.job.ServerID }
 // replicaCheckMaster: the master is still ready; it records what the
 // replica's checks need (server_uuid, version, databases and their size).
 func (jr *jobRun) replicaCheckMaster(ctx context.Context, _ bool) (outcome, error) {
+	// A resync too: a debt left standing would later stop the replica it
+	// has just set up.
+	if err := jr.releaseDebtStep(ctx); err != nil {
+		return outcome{}, err
+	}
 	var st proto.MySQLStatus
 	if err := jr.call(ctx, jr.master(), "mysql.status", nil, &st); err != nil {
 		return outcome{}, err
