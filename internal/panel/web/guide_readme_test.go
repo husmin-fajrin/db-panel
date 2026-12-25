@@ -830,7 +830,7 @@ var quotedTexts = map[string][]string{
 		"textCheckOtherBytes", "textServedNone", "textServedFail", "textServedNoTLS", "textTLSVarsUnread"},
 	"../orchestrator/account_texts.go": {"textReplicaCertFailed", "textLinkUnproven", "textReplicaNoMasterCert",
 		"textAddNoMasterCert", "textAccountAfterChange", "textCopyAccountMade", "textLinkStillRuns", "textNoCertCause",
-		"textAccountReady"},
+		"textAccountReady", "textOldJobCreate", "textOldJobResync", "textOldJobRebuild", "textOldJobAdd", "textOldJobRemove"},
 	"../orchestrator/prepare_master.go": {"textMasterCertFailed", "textCertNotBack", "textReadyMasterCertFailed",
 		"textReadyCertUnchanged", "textPrepareOldAgent", "textPrepareAgain", "textClientCert", "textMasterCertUnproven",
 		"textMasterCertUnsure", "textServedOtherSerial", "textMasterCertNotRecorded"},

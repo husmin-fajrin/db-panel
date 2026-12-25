@@ -123,4 +123,24 @@ const (
 	// textAccountReady is P635, the step message of "Buat akun replikasi":
 	// the account's name and host.
 	textAccountReady = "akun %s untuk alamat %s siap; uji masuk berhasil"
+	// textOldJobCreate is P636, after the step counts of a Buat replika
+	// job an older panel stored.
+	textOldJobCreate = "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Mulai lagi Buat replika untuk " +
+		"server ini di halaman master; bila panel tidak bisa masuk ke MySQL server ini, klik Hubungkan MySQL di halaman " +
+		"server itu dulu."
+	// textOldJobResync is P637, the same for Resync ulang and for a rebuild
+	// that had already ended the old master's quarantine.
+	textOldJobResync = "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Tekan Resync ulang di halaman " +
+		"replika server ini; bila panel tidak bisa masuk ke MySQL server ini, klik Hubungkan MySQL di halaman server itu dulu."
+	// textOldJobRebuild is P638, the same for a rebuild of an old master
+	// that is still quarantined.
+	textOldJobRebuild = "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Mulai lagi Bangun ulang " +
+		"sebagai replika di halaman server ini; bila panel tidak bisa masuk ke MySQL server ini, klik Hubungkan MySQL di " +
+		"halaman server itu dulu."
+	// textOldJobAdd is P639, the same for Tambah database.
+	textOldJobAdd = "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Buka halaman database replika ini " +
+		"dan tambahkan lagi database yang belum tercantum."
+	// textOldJobRemove is P640, the same for Lepas database.
+	textOldJobRemove = "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Buka halaman database replika " +
+		"ini dan ulangi Lepas database untuk database yang masih tercantum."
 )

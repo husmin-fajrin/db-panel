@@ -812,13 +812,54 @@ func (r *Runner) execute(lj *liveJob, act action) {
 	jr.run(j.CurrentStep, act.kind == actApprove)
 }
 
+// stepCountError: a stored job has another number of steps than this panel
+// runs for its kind.
+type stepCountError struct{ have, want int }
+
+func (e stepCountError) Error() string {
+	return fmt.Sprintf("pekerjaan punya %d tahap, diharapkan %d", e.have, e.want)
+}
+
+// oldJobExit is the sentence that names the way on from a job an older
+// panel stored with fewer steps, "" for any other cause.
+func oldJobExit(j store.Job, cause error) string {
+	if e, ok := errors.AsType[stepCountError](cause); !ok || e.have >= e.want {
+		return ""
+	}
+	switch j.Kind {
+	case KindResyncReplica:
+		return textOldJobResync
+	case KindAddDatabases:
+		return textOldJobAdd
+	case KindRemoveDatabases:
+		return textOldJobRemove
+	case KindCreateReplica:
+		// The params were read: newRun got as far as counting the steps.
+		var st jobState
+		_ = json.Unmarshal([]byte(j.ParamsJSON), &st)
+		switch {
+		case !st.RebuildOldMaster:
+			return textOldJobCreate
+		case st.QuarantineEnded:
+			return textOldJobResync
+		}
+		return textOldJobRebuild
+	}
+	return ""
+}
+
 // failUnrunnable fails a job whose steps cannot be rebuilt (its params
 // unreadable, or a step list this panel does not know), with the reason.
 func (r *Runner) failUnrunnable(j store.Job, rows []store.JobStep, cause error) {
 	msg := "pekerjaan tidak bisa dilanjutkan setelah pembaruan panel: " + cause.Error()
+	exit := oldJobExit(j, cause)
 	if j.Kind == KindPrepareMaster {
-		// Ulangi would fail the same way: a new job is the exit.
-		msg = truncate(msg, maxLogLine-len(textPrepareAgain)-2) + ". " + textPrepareAgain
+		// Ulangi would fail the same way, whatever the cause: a new job
+		// is the exit.
+		exit = textPrepareAgain
+	}
+	if exit != "" {
+		msg = truncate(msg, maxLogLine-len(exit)-2) + ". " + exit
 	}
 	msg = truncate(msg, maxLogLine)
 	now := r.now()
@@ -828,11 +869,15 @@ func (r *Runner) failUnrunnable(j store.Job, rows []store.JobStep, cause error) 
 	if _, err := r.d.Store.AppendJobLog(j.ID, "error", msg, now); err != nil {
 		r.log.Warn("job log", "job", j.ID, "err", err)
 	}
-	// The replica row first, as fail does: a failed create_replica job
-	// never leaves its row creating (an old master's rebuild is then
-	// "failed before the settle", spec 5.1).
-	if j.Kind == KindCreateReplica {
-		if err := r.d.Store.SetReplicaState(j.ServerID, store.ReplicaFailed, msg); err != nil &&
+	// The replica row first, as fail does: no job ends with its row still
+	// creating, resyncing or changing, which would refuse every way on (an
+	// old master's rebuild is then "failed before the settle", spec 5.1).
+	if seedsReplica(j.Kind) || changesDatabases(j.Kind) {
+		state, lastErr := store.ReplicaFailed, msg
+		if changesDatabases(j.Kind) {
+			state, lastErr = store.ReplicaAttention, failedAt(j.Kind, j.CurrentStep, msg)
+		}
+		if err := r.d.Store.SetReplicaState(j.ServerID, state, lastErr); err != nil &&
 			!errors.Is(err, store.ErrNotFound) {
 			r.log.Warn("replica state of unrunnable job", "job", j.ID, "err", err)
 		}
@@ -2381,7 +2426,7 @@ func (r *Runner) newRun(lj *liveJob, j store.Job, rows []store.JobStep) (*jobRun
 	// A job stored with another step list is never run: no step, such as
 	// the replica account's, is left out.
 	if len(jr.steps) != len(rows) {
-		return nil, fmt.Errorf("pekerjaan punya %d tahap, diharapkan %d", len(rows), len(jr.steps))
+		return nil, stepCountError{have: len(rows), want: len(jr.steps)}
 	}
 	return jr, nil
 }

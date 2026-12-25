@@ -69,8 +69,8 @@ const stepAccountName = "Buat akun replikasi"
 
 // stepConnectName is the step after which the target may have
 // replication configured. Its index differs between create_replica and
-// resync_replica, and between jobs stored before and after the
-// certificate step was added; connectIndex finds it in the stored steps.
+// resync_replica, and in a job an older panel stored (never run, but still
+// canceled here); connectIndex finds it in the stored steps.
 const stepConnectName = "Sambungkan replikasi"
 
 // stepCopyName is the step that drops the target's databases and copies

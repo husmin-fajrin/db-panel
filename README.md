@@ -8058,6 +8058,11 @@ Bentuk pendek sebabnya, di dalam pesan lain:
 - "Sambungan di <replika> ke master <master> belum terbukti memakai sertifikat yang benar dalam 1 menit, dan perintah menghentikan replikasi gagal (<sebab>), jadi replikasi mungkin masih berjalan. Pesan MySQL: <pesan>. Pastikan jam kedua server benar, lalu buka halaman server <master> dan jalankan Pasang sertifikat MySQL bila masa berlakunya habis atau alamatnya salah. Sesudah itu tekan Ulangi.".
 - "akun <akun> untuk alamat <alamat> siap; uji masuk berhasil". Pesan tahap Buat akun replikasi.
 - "Akun <dump atau salin> sementara <akun>@<alamat> dibuat di master; dihapus lagi setelah salinan selesai.". Baris log pekerjaan.
+- "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Mulai lagi Buat replika untuk server ini di halaman master; bila panel tidak bisa masuk ke MySQL server ini, klik Hubungkan MySQL di halaman server itu dulu.". Pekerjaan lama Buat replika. Didahului "pekerjaan tidak bisa dilanjutkan setelah pembaruan panel: pekerjaan punya <jumlah> tahap, diharapkan <jumlah>.".
+- "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Tekan Resync ulang di halaman replika server ini; bila panel tidak bisa masuk ke MySQL server ini, klik Hubungkan MySQL di halaman server itu dulu.". Resync ulang, atau Bangun ulang yang sudah mengakhiri karantina.
+- "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Mulai lagi Bangun ulang sebagai replika di halaman server ini; bila panel tidak bisa masuk ke MySQL server ini, klik Hubungkan MySQL di halaman server itu dulu.". Bangun ulang yang masternya lama masih dikarantina.
+- "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Buka halaman database replika ini dan tambahkan lagi database yang belum tercantum.". Tambah database.
+- "Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. Buka halaman database replika ini dan ulangi Lepas database untuk database yang masih tercantum.". Lepas database.
 
 **Sertifikat MySQL di Siapkan master.**
 Pekerjaan gagal dengan salah satu teks ini bila sertifikat MySQL panel tidak bisa dipasang atau dibuktikan.
@@ -8663,6 +8668,8 @@ dimutakhirkan**. Untuk memutakhirkannya:
    Perintahnya ditampilkan sekali dan berlaku 15 menit; bila hilang, klik
    **Buat token baru** di halaman server itu.
 3. Agent baru terhubung dan pemantauan mulai dalam beberapa detik.
+
+**Sebelum memperbarui panel, selesaikan atau batalkan dulu pekerjaan Buat replika, Resync ulang, Bangun ulang, Tambah database dan Lepas database yang belum selesai.**
 
 **Setelah memperbarui panel ke versi dengan HTTPS dan sertifikat MySQL,
 pasang ulang agent di setiap server database** dengan langkah di atas

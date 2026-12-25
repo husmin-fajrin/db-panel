@@ -671,11 +671,58 @@ func TestAddDatabasesNeedsMasterCert(t *testing.T) {
 	})
 }
 
+// A job an older panel stored with fewer steps is never run. It fails with
+// the step counts and the exit of its kind, its row leaves the running
+// state, and that exit is not refused.
 func TestStoredJobWithoutAccountStep(t *testing.T) {
-	create := []string{"Periksa master", "Periksa server tujuan", "Pasang MySQL", "Siapkan replika", "Salin data",
+	const old = ". Pekerjaan ini dibuat panel versi lama dan tidak bisa dilanjutkan. "
+	const login = "; bila panel tidak bisa masuk ke MySQL server ini, klik Hubungkan MySQL di halaman server itu dulu."
+	createSteps := []string{"Periksa master", "Periksa server tujuan", "Pasang MySQL", "Siapkan replika", "Salin data",
 		"Pasang sertifikat MySQL", "Sambungkan replikasi", "Verifikasi"}
+	resyncSteps := slices.Delete(slices.Clone(createSteps), 2, 3)
+	// settle, when set, stores the end of the old master's quarantine as the
+	// stored job had.
+	var settle bool
+	// run approves or retries the stored job and returns it once failed.
+	run := func(t *testing.T, e *env, how, kind string, r *fakeAgent, topo store.Topology, st jobState, names []string,
+		count string) store.Job {
+		t.Helper()
+		var err error
+		mark := r.mark()
+		status := store.JobRunning
+		if how == "Setujui" {
+			status = store.JobWaiting
+		}
+		e.storeOldJob("old", kind, r.id, topo.ID, names, st, 1, status)
+		if settle {
+			b, _ := json.Marshal(st)
+			if err := e.st.SettleRebuild("old", string(b), r.id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if how == "Setujui" {
+			err = e.r.Approve("old", JobAck{Confirmed: true})
+		} else {
+			e.r.Resume(context.Background())
+			e.waitJob("old", store.JobFailed)
+			err = e.r.Retry("old", JobAck{Confirmed: true})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var j store.Job
+		e.waitFor("unrunnable", func() bool {
+			j, _, err = e.st.GetJob("old")
+			return err == nil && j.Status == store.JobFailed && strings.Contains(j.Error, count)
+		})
+		e.waitIdle("old")
+		if got := r.cmds(mark); slices.ContainsFunc(got, func(c string) bool { return slices.Contains(targetChanges, c) }) {
+			t.Fatalf("target received %v", got)
+		}
+		return j
+	}
 	for _, how := range []string{"Setujui", "Ulangi"} {
-		t.Run(how, func(t *testing.T) {
+		t.Run("create "+how, func(t *testing.T) {
 			e := newEnv(t)
 			m, topo := e.readyMaster("db-master")
 			r := e.replicaAgent("replica1", "dump")
@@ -683,26 +730,160 @@ func TestStoredJobWithoutAccountStep(t *testing.T) {
 				t.Fatal(err)
 			}
 			st := jobState{MasterServerID: m.id, Method: "dump", WaitReason: WaitForeignSource}
-			var err error
-			if how == "Setujui" {
-				e.storeOldJob("old", KindCreateReplica, r.id, topo.ID, create, st, 1, store.JobWaiting)
-				err = e.r.Approve("old", JobAck{Confirmed: true})
-			} else {
-				e.storeOldJob("old", KindCreateReplica, r.id, topo.ID, create, st, 4, store.JobRunning)
-				e.r.Resume(context.Background())
-				e.waitJob("old", store.JobFailed)
-				err = e.r.Retry("old", JobAck{Confirmed: true})
+			j := run(t, e, how, KindCreateReplica, r, topo, st, createSteps, "pekerjaan punya 8 tahap, diharapkan 9")
+			want := old + "Mulai lagi Buat replika untuk server ini di halaman master" + login
+			if !strings.HasSuffix(j.Error, want) {
+				t.Errorf("error = %q", j.Error)
 			}
-			if err != nil {
+			if rep := e.replica(r.id); rep.State != store.ReplicaFailed || rep.LastError != j.Error {
+				t.Errorf("replica = %+v", rep)
+			}
+			e.waitJob(e.startCreate(m, r), store.JobSucceeded)
+		})
+		t.Run("resync "+how, func(t *testing.T) {
+			e := newEnv(t)
+			m, topo := e.readyMaster("db-master")
+			r := e.resyncReplica(topo, []proto.DatabaseInfo{{Name: "a"}}, "a")
+			if err := e.st.SetReplicaState(r.id, store.ReplicaResyncing, ""); err != nil {
 				t.Fatal(err)
 			}
-			e.waitFor("unrunnable", func() bool {
-				j, _, err := e.st.GetJob("old")
-				return err == nil && j.Status == store.JobFailed && strings.Contains(j.Error, "pekerjaan punya 8 tahap, diharapkan 9")
-			})
-			if got := r.cmds(0); len(got) != 0 {
-				t.Fatalf("target received %v", got)
+			st := jobState{MasterServerID: m.id, Databases: []string{"a"}, Method: "dump", Resync: true,
+				WaitReason: WaitForeignSource, WipeList: []string{"a"}}
+			j := run(t, e, how, KindResyncReplica, r, topo, st, resyncSteps, "pekerjaan punya 7 tahap, diharapkan 8")
+			want := old + "Tekan Resync ulang di halaman replika server ini" + login
+			if !strings.HasSuffix(j.Error, want) {
+				t.Errorf("error = %q", j.Error)
 			}
+			if rep := e.replica(r.id); rep.State != store.ReplicaFailed || rep.LastError != j.Error {
+				t.Errorf("replica = %+v", rep)
+			}
+			e.waitJob(e.startResync(r, "a"), store.JobSucceeded)
 		})
+		for _, settled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("rebuild settled=%v %s", settled, how), func(t *testing.T) {
+				g := rebuildRig(t)
+				e := g.e
+				if _, err := e.st.AddReplica(g.topo.ID, g.m.id, nil); err != nil {
+					t.Fatal(err)
+				}
+				settle = settled
+				t.Cleanup(func() { settle = false })
+				prom, err := e.st.PromotionByOldMaster(g.m.id)
+				if !settled && err != nil {
+					t.Fatal(err)
+				}
+				topo, err := e.st.GetTopology(g.topo.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				st := jobState{MasterServerID: g.c.id, Method: "clone", RebuildOldMaster: true, QuarantineEnded: settled,
+					RebuildPromotionID: prom.ID, WaitReason: WaitForeignSource, AcceptConnections: true}
+				j := run(t, e, how, KindCreateReplica, g.m, topo, st, createSteps, "pekerjaan punya 8 tahap, diharapkan 9")
+				want := old + "Mulai lagi Bangun ulang sebagai replika di halaman server ini" + login
+				if settled {
+					want = old + "Tekan Resync ulang di halaman replika server ini" + login
+				}
+				if !strings.HasSuffix(j.Error, want) {
+					t.Errorf("error = %q", j.Error)
+				}
+				if rep := e.replica(g.m.id); rep.State != store.ReplicaFailed {
+					t.Errorf("replica = %+v", rep)
+				}
+				var id string
+				if settled {
+					id, err = e.r.StartResync(context.Background(), ResyncParams{ServerID: g.m.id})
+				} else {
+					id, err = g.startRebuild()
+				}
+				if err != nil {
+					t.Fatalf("the named exit is refused: %v", err)
+				}
+				e.waitIdle(id)
+			})
+		}
+	}
+	// The change jobs' step lists never changed; a shorter one stands in.
+	t.Run("add databases", func(t *testing.T) {
+		e := newEnv(t)
+		m, topo := e.readyMaster("db-master")
+		r := e.followingReplica(topo, "a")
+		if err := e.st.SetReplicaState(r.id, store.ReplicaChanging, ""); err != nil {
+			t.Fatal(err)
+		}
+		st := jobState{MasterServerID: m.id, Databases: []string{"a"}, Change: []string{"b"}, WaitReason: WaitAddExisting}
+		names := addDatabasesStepNames()[:5]
+		e.storeOldJob("old", KindAddDatabases, r.id, topo.ID, names, st, 0, store.JobRunning)
+		e.r.Resume(context.Background())
+		e.waitJob("old", store.JobFailed)
+		e.retry("old")
+		var j store.Job
+		e.waitFor("unrunnable", func() bool {
+			var err error
+			j, _, err = e.st.GetJob("old")
+			return err == nil && j.Status == store.JobFailed && strings.Contains(j.Error, "pekerjaan punya 5 tahap, diharapkan 6")
+		})
+		e.waitIdle("old")
+		want := old + "Buka halaman database replika ini dan tambahkan lagi database yang belum tercantum."
+		if !strings.HasSuffix(j.Error, want) {
+			t.Errorf("error = %q", j.Error)
+		}
+		if rep := e.replica(r.id); rep.State != store.ReplicaAttention {
+			t.Errorf("replica = %+v", rep)
+		}
+		id, err := e.r.StartAddDatabases(context.Background(), r.id, []string{"b"})
+		if err != nil {
+			t.Fatalf("the named exit is refused: %v", err)
+		}
+		e.waitJob(id, store.JobSucceeded)
+	})
+	t.Run("remove databases", func(t *testing.T) {
+		e := newEnv(t)
+		m, topo := e.readyMaster("db-master")
+		r := e.followingReplica(topo, "a", "b")
+		if err := e.st.SetReplicaState(r.id, store.ReplicaChanging, ""); err != nil {
+			t.Fatal(err)
+		}
+		st := jobState{MasterServerID: m.id, Databases: []string{"a", "b"}, Change: []string{"b"}}
+		e.storeOldJob("old", KindRemoveDatabases, r.id, topo.ID, removeDatabasesStepNames()[:2], st, 0, store.JobRunning)
+		e.r.Resume(context.Background())
+		e.waitJob("old", store.JobFailed)
+		e.retry("old")
+		var j store.Job
+		e.waitFor("unrunnable", func() bool {
+			var err error
+			j, _, err = e.st.GetJob("old")
+			return err == nil && j.Status == store.JobFailed && strings.Contains(j.Error, "pekerjaan punya 2 tahap, diharapkan 3")
+		})
+		e.waitIdle("old")
+		want := old + "Buka halaman database replika ini dan ulangi Lepas database untuk database yang masih tercantum."
+		if !strings.HasSuffix(j.Error, want) {
+			t.Errorf("error = %q", j.Error)
+		}
+		id, err := e.r.StartRemoveDatabases(context.Background(), r.id, []string{"b"}, false)
+		if err != nil {
+			t.Fatalf("the named exit is refused: %v", err)
+		}
+		e.waitJob(id, store.JobSucceeded)
+	})
+}
+
+// P633: replication that could not be stopped is not claimed stopped.
+func TestVerifyUnprovenLinkStopFails(t *testing.T) {
+	e := newEnv(t)
+	_, topo := e.readyMaster("db-master")
+	e.r.verifyIOWait = 100 * time.Millisecond
+	r := e.resyncReplica(topo, []proto.DatabaseInfo{{Name: "a"}}, "a")
+	st := proto.ReplicaStatus{SourceHost: "10.0.0.1", SourcePort: 3306, IORunning: "Connecting", SQLRunning: "Yes",
+		SSLVerifyServerCert: true}
+	r.reply("mysql.startReplica", st)
+	r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", ServerID: 77, ServerUUID: targetUUID, Replica: &st})
+	r.fail("mysql.stopReplica", "STOP REPLICA gagal")
+	j := e.failedIn(e.startResync(r, "a"), "Verifikasi")
+	const head = "Sambungan di replica1 ke master db-master belum terbukti memakai sertifikat yang benar dalam 1 menit, " +
+		"dan perintah menghentikan replikasi gagal ("
+	if !strings.HasPrefix(j.Error, head) || !strings.Contains(j.Error, "STOP REPLICA gagal") ||
+		!strings.Contains(j.Error, "), jadi replikasi mungkin masih berjalan. Pesan MySQL: thread IO Connecting") ||
+		!strings.HasSuffix(j.Error, "Sesudah itu tekan Ulangi.") || strings.Contains(j.Error, "dihentikan:") {
+		t.Fatalf("error = %q", j.Error)
 	}
 }
