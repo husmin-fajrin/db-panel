@@ -62,7 +62,10 @@ func TestE2ECreateReplica(t *testing.T) {
 
 	// The instances first, so their cleanup (stop mysqld) runs last, after
 	// the agents and the panel have stopped.
-	masterInst := testmysql.Start(t, testmysql.Options{BindHostIP: true})
+	// The master listens on loopback only, as a default MySQL does: Siapkan
+	// master has to ask to restart it, and afterwards it answers on
+	// testmysql.HostIP too.
+	masterInst := testmysql.Start(t, testmysql.Options{})
 	replicaInst := testmysql.Start(t, testmysql.Options{BindHostIP: true})
 	cloneInst := testmysql.Start(t, testmysql.Options{BindHostIP: true})
 	masterDB := openInstance(t, masterInst)
@@ -111,8 +114,8 @@ func TestE2ECreateReplica(t *testing.T) {
 		if j.Status != store.JobWaiting {
 			return false
 		}
-		// If the panel asks to restart MySQL, approve it like the user
-		// would.
+		// The master binds 127.0.0.1 only: approve the restart like the
+		// user would.
 		prepareWaited = true
 		_, steps, err := p.Store.GetJob(j.ID)
 		if err != nil {
@@ -124,6 +127,9 @@ func TestE2ECreateReplica(t *testing.T) {
 	})
 	if job.Status != store.JobSucceeded {
 		t.Fatalf("prepare_master ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, prepareID))
+	}
+	if !prepareWaited {
+		t.Fatal("prepare_master never asked to restart the loopback-only master")
 	}
 	t.Logf("prepare_master succeeded (waited for approval: %v) after %s", prepareWaited, time.Since(start).Round(time.Second))
 	topo, err := p.Store.GetTopologyByMaster(masterSrv)

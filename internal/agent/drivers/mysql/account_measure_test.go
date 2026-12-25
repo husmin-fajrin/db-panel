@@ -19,8 +19,10 @@ package mysql_test
 //	     ReadPeer, ReadPeerSign, the marked read and the claim session.
 //	     Refused: SELECT from a user table 1142; mysqldump --databases 1044;
 //	     a replica configured with it IO errno 13120 (COM_REGISTER_REPLICA,
-//	     1045); binary log dump by mysqlbinlog ("need REPLICATION SLAVE");
-//	     CLONE INSTANCE FROM 3862 (donor 1227, BACKUP_ADMIN). mysqldump
+//	     1045); a binary log dump without registering, COM_BINLOG_DUMP and
+//	     COM_BINLOG_DUMP_GTID alike (mysqlbinlog: "you need ... the
+//	     REPLICATION SLAVE privilege(s)"; the same command with that
+//	     privilege reads the log); CLONE INSTANCE FROM 3862 (donor 1227, BACKUP_ADMIN). mysqldump
 //	     --all-databases is not refused: exit 0 with an empty dump (no
 //	     schema, no row), as no database is visible to the account.
 //	U-3  REPLICATION SLAVE alone replicates with GTID auto-position over TLS;
@@ -538,14 +540,34 @@ func TestAccountMeasurements(t *testing.T) {
 			t.Error("the replica received the master's data")
 		}
 		amExec(t, r, "STOP REPLICA", "RESET REPLICA ALL")
-		// COM_BINLOG_DUMP_GTID without registering first.
+		// A binary log dump without registering first, by both protocol
+		// commands: COM_BINLOG_DUMP and COM_BINLOG_DUMP_GTID. The same
+		// command with an account that holds REPLICATION SLAVE is the
+		// control that it reads the log at all.
+		const reader = "am_reader"
+		amExec(t, m, "CREATE USER '"+reader+"'@'"+host+"' IDENTIFIED BY '"+amPassword+"'",
+			"GRANT REPLICATION SLAVE ON *.* TO '"+reader+"'@'"+host+"'")
 		logs := amStrings(t, m, "SELECT File_name FROM performance_schema.log_status, "+
 			"JSON_TABLE(LOCAL, '$' COLUMNS (File_name VARCHAR(255) PATH '$.binary_log_file')) j")
-		out, err := amTool(t, "mysqlbinlog", append(append([]string{}, common...), "--read-from-remote-server",
-			"--exclude-gtids=00000000-0000-0000-0000-000000000000:1", logs[0])...)
-		t.Logf("mysqlbinlog --read-from-remote-server: %v\n%s", err, out)
-		if err == nil || strings.Contains(out, "CREATE DATABASE") {
-			t.Errorf("binlog dump was not refused: %v\n%s", err, out)
+		for _, protocol := range []string{"BINLOG-DUMP-NON-GTIDS", "BINLOG-DUMP-GTIDS"} {
+			binlog := func(account string) (string, error) {
+				return amTool(t, "mysqlbinlog", "--no-defaults", "--host="+host, "--port="+strconv.Itoa(mInst.Port),
+					"--user="+account, "--ssl-mode=REQUIRED", "--read-from-remote-source="+protocol, logs[0])
+			}
+			out, err := binlog(reader)
+			if err != nil || !strings.Contains(out, "CREATE DATABASE db") {
+				t.Fatalf("%s with REPLICATION SLAVE must read the log: %v\n%s", protocol, err, out)
+			}
+			out, err = binlog(user)
+			t.Logf("mysqlbinlog --read-from-remote-source=%s: %v\n%s", protocol, err, out)
+			if err == nil || !strings.Contains(out, "you need (at least one of) the REPLICATION SLAVE privilege(s)") {
+				t.Errorf("%s was not refused for the missing privilege: %v\n%s", protocol, err, out)
+			}
+			for _, data := range []string{"CREATE DATABASE", "CREATE TABLE", "INSERT INTO", "SET @@SESSION.GTID_NEXT= '" + uuid} {
+				if strings.Contains(out, data) {
+					t.Errorf("%s got %q out of the server", protocol, data)
+				}
+			}
 		}
 
 		amExec(t, r, "SET GLOBAL clone_valid_donor_list = '"+host+":"+strconv.Itoa(mInst.Port)+"'")

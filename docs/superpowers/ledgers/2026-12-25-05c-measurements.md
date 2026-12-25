@@ -5,6 +5,11 @@ dijaga oleh sebuah subtes di `TestAccountMeasurements`
 (`internal/agent/drivers/mysql/account_measure_test.go`), sehingga MySQL yang
 berperilaku lain akan gagal di sana.
 
+Dua subtes dilewati (skip, bukan gagal) bila alatnya tidak ada: U-6 "dengan
+nama" tanpa `unshare`, dan seluruh U-7 tanpa `gcc`. Di mesin pengukuran
+keduanya ada dan subtes itu benar-benar dijalankan untuk jawaban yang dicatat
+di sini.
+
 ## Lingkungan dan cara
 
 Diukur 2026-12-25 pada **MySQL 8.0.46-0ubuntu0.24.04.5** (`/usr/sbin/mysqld`;
@@ -88,7 +93,8 @@ Penolakan:
 | `mysqldump --databases db` | gagal: `Got error: 1044: Access denied for user ... to database 'db'` |
 | `mysqldump --all-databases` | **tidak ditolak: exit 0 dengan dump kosong** (tanpa `CREATE DATABASE`, `CREATE TABLE`, atau `INSERT`; hanya kepala dump dan `GTID_PURGED`) |
 | replika sungguhan memakai akun ini | `Replica_IO_Running=Connecting`, `Last_IO_Errno=13120`: `COM_REGISTER_REPLICA failed: Access denied ... (Errno: 1045)`; tidak ada data yang sampai |
-| `mysqlbinlog --read-from-remote-server --exclude-gtids=...` (dump binlog tanpa mendaftar dulu) | gagal: `you need (at least one of) the REPLICATION SLAVE privilege(s)` |
+| `mysqlbinlog --read-from-remote-source=BINLOG-DUMP-NON-GTIDS` (`COM_BINLOG_DUMP`, tanpa mendaftar dulu) | gagal: `you need (at least one of) the REPLICATION SLAVE privilege(s)`; perintah yang sama dengan akun ber-`REPLICATION SLAVE` membaca log |
+| `mysqlbinlog --read-from-remote-source=BINLOG-DUMP-GTIDS` (`COM_BINLOG_DUMP_GTID`) | sama: ditolak dengan pesan yang sama; kontrol positif juga membaca log |
 | `CLONE INSTANCE FROM` | errno 3862 `Clone Donor Error: 1227 : ... BACKUP_ADMIN` |
 
 `SHOW DATABASES` hanya memperlihatkan `information_schema` dan
@@ -99,7 +105,14 @@ apa pun untuk ditolak: ia berhasil tanpa membawa data.
 binary log yang bisa diambil.** Satu pengecualian bentuk: `mysqldump
 --all-databases` selesai "sukses" dengan isi kosong.
 
-**Akibat bagi rencana:** Tugas 16 seperti tertulis.
+**Putusan pengendali:** `mysqldump --all-databases` sebagai login cek keluar
+dengan kode 0 dan dump kosong; tidak ada skema atau baris yang keluar dari
+server (diperiksa tes), jadi ini tidak dihitung sebagai penolakan yang gagal.
+
+**Akibat bagi rencana:** Tugas 16 seperti tertulis, dengan satu tambahan:
+pembaca tanda di produk (`markerReadableAny`) menolak akun apa pun yang tidak
+bernama `dbpanel_repl`, jadi Tugas 16 harus mengubah pemeriksaan itu untuk
+`dbpanel_cek`.
 
 ## U-3. Hak minimum
 

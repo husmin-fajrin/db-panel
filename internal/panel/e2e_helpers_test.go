@@ -631,7 +631,9 @@ func (e dropStartEmitter) Emit(ev proto.Event) error {
 // pairE2EAgent creates a server called name on p and pairs an agent
 // directory with it; start runs the agent. The agent, if running, stops
 // when the test ends, before inst does. The panel records the server's
-// address as testmysql.HostIP, so inst must be started with BindHostIP.
+// address as testmysql.HostIP, so inst must be started with BindHostIP,
+// or be made to listen there before anything dials it (the master of
+// TestE2ECreateReplica: Siapkan master restarts it on 0.0.0.0).
 func pairE2EAgent(t *testing.T, p *Panel, name string, inst *testmysql.Instance, logs io.Writer) *e2eAgent {
 	t.Helper()
 	srv, err := p.Store.CreateServer(name)
