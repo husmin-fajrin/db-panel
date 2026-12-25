@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +99,19 @@ func TestEnsureReplicaAccountShape(t *testing.T) {
 	}
 	if raEnsure(t, r, other, "10.0.0.6", "back\\slash-'quote-Pw1").Created {
 		t.Error("second ensure under ANSI_QUOTES: Created = true")
+	}
+
+	// A master whose SHOW GRANTS does not quote names: still recognised.
+	amExec(t, db, "SET GLOBAL sql_mode = ''", "SET GLOBAL sql_quote_show_create = 0")
+	const bare = "dbpanel_r14_0000000b"
+	raEnsure(t, r, bare, "10.0.0.7", raPw)
+	if raEnsure(t, r, bare, "10.0.0.7", raPw).Created {
+		t.Error("second ensure with sql_quote_show_create = 0: Created = true")
+	}
+	for _, a := range decode[proto.ReplicaAccountsResult](t, r.dispatch("mysql.replicaAccounts", nil)).Accounts {
+		if !a.ShapeOK {
+			t.Errorf("sql_quote_show_create = 0: ShapeOK = false for %s", a.Name)
+		}
 	}
 }
 
@@ -318,19 +333,147 @@ func TestReplicaAccountsLists(t *testing.T) {
 	}
 }
 
-// Without performance_schema its thread table is empty, and the process list
-// alone hides a killed session early (U-13): the drop does not claim that no
-// session is left.
+// Without performance_schema its thread table is empty; the process list
+// alone, read by an account that holds PROCESS, answers.
 func TestDropReplicaAccountWithoutPerformanceSchema(t *testing.T) {
-	inst, db := amStart(t, "performance_schema=OFF")
-	r := newPinRig(t, inst.Host(), pinDir(t, "master", ""))
-	raEnsure(t, r, raName, "10.0.0.5", raPw)
-	resp := r.dispatch("mysql.dropReplicaAccount", proto.DropReplicaAccountParams{Name: raName})
-	want := "akun '" + raName + "' sudah tidak ada, tetapi agent tidak bisa memastikan sesinya sudah putus karena performance_schema mati di server ini"
-	if resp.OK || resp.Error == nil || resp.Error.Message != want {
-		t.Errorf("drop without performance_schema = %+v, want %q", resp.Error, want)
+	mInst, m := amStart(t, "performance_schema=OFF")
+	r := newPinRig(t, mInst.Host(), pinDir(t, "master", ""))
+	_, rep := amStart(t)
+	host := testmysql.HostIP(t)
+	raEnsure(t, r, raName, host, amPassword)
+	am2Point(t, rep, mInst, raName, "")
+	am2Streaming(t, m, rep)
+	am2OneDump(t, m, raName)
+
+	list := decode[proto.ReplicaAccountsResult](t, r.dispatch("mysql.replicaAccounts", nil))
+	if want := []proto.ReplicaAccount{{Name: raName, Host: host, Sessions: 1, ShapeOK: true}}; !slices.Equal(list.Accounts, want) {
+		t.Errorf("accounts = %+v, want %+v", list.Accounts, want)
 	}
-	if amHas(t, db, raName) {
+	res := decode[proto.DropReplicaAccountResult](t, r.dispatch("mysql.dropReplicaAccount", proto.DropReplicaAccountParams{Name: raName}))
+	if res.Killed < 1 || res.Remaining != 0 {
+		t.Errorf("drop = %+v, want Killed >= 1 and Remaining 0", res)
+	}
+	if amHas(t, m, raName) {
 		t.Error("the account is still there")
+	}
+	again := decode[proto.DropReplicaAccountResult](t, r.dispatch("mysql.dropReplicaAccount", proto.DropReplicaAccountParams{Name: raName}))
+	if again != (proto.DropReplicaAccountResult{}) {
+		t.Errorf("dropping again = %+v, want 0, 0", again)
+	}
+}
+
+// raHost is inst's host with another admin account.
+type raHost struct {
+	mysql.Host
+	dsn string
+}
+
+func (h raHost) Open(context.Context) (*sql.DB, error) { return sql.Open("mysql", h.dsn) }
+
+// raLimited makes an admin account that may manage accounts and end sessions,
+// with the extra global privileges given, and a rig that logs in with it.
+func raLimited(t *testing.T, inst *testmysql.Instance, db *sql.DB, extra string) *pinRig {
+	t.Helper()
+	const acct = "'ra_admin'@'localhost'"
+	amExec(t, db, "CREATE USER "+acct+" IDENTIFIED BY '"+amPassword+"'",
+		"GRANT CREATE USER, CONNECTION_ADMIN, REPLICATION SLAVE"+extra+" ON *.* TO "+acct+" WITH GRANT OPTION",
+		"GRANT SELECT ON mysql.* TO "+acct)
+	return newPinRig(t, raHost{inst.Host(), "ra_admin:" + amPassword + "@unix(" + inst.Socket + ")/"}, pinDir(t, "master", ""))
+}
+
+// A view of the sessions that cannot be read is an error, never "none".
+func TestReplicaAccountSessionsUnreadable(t *testing.T) {
+	// performance_schema is on, but its thread table is refused.
+	inst, db := amStart(t)
+	r := raLimited(t, inst, db, ", PROCESS")
+	raEnsure(t, r, raName, "10.0.0.5", raPw)
+	for _, c := range []pinCase{
+		{"mysql.replicaAccounts", nil},
+		{"mysql.dropReplicaAccount", proto.DropReplicaAccountParams{Name: raName}},
+	} {
+		resp := r.dispatch(c.cmd, c.params)
+		if resp.OK || resp.Error == nil || !strings.HasPrefix(resp.Error.Message, "baca sesi "+raName+": ") {
+			t.Errorf("%s without SELECT on performance_schema = %+v, want the session read to fail", c.cmd, resp)
+		}
+	}
+}
+
+// Without performance_schema and without PROCESS the process list shows the
+// admin's own sessions only: that is not "no session".
+func TestReplicaAccountSessionsNeedProcess(t *testing.T) {
+	inst, db := amStart(t, "performance_schema=OFF")
+	r := raLimited(t, inst, db, "")
+	raEnsure(t, r, raName, "10.0.0.5", raPw)
+	want := "akun admin MySQL 'ra_admin'@'localhost' tidak memegang hak PROCESS, jadi agent tidak bisa melihat sambungan akun lain; " +
+		"jalankan di server ini sebagai root MySQL: GRANT PROCESS ON *.* TO 'ra_admin'@'localhost'; lalu ulangi"
+	for _, c := range []pinCase{
+		{"mysql.replicaAccounts", nil},
+		{"mysql.dropReplicaAccount", proto.DropReplicaAccountParams{Name: raName}},
+		{"mysql.dropReplicaAccount", proto.DropReplicaAccountParams{Name: raName}},
+	} {
+		resp := r.dispatch(c.cmd, c.params)
+		if resp.OK || resp.Error == nil || resp.Error.Message != want {
+			t.Errorf("%s without PROCESS = %+v, want %q", c.cmd, resp.Error, want)
+		}
+	}
+	// The exit the text names.
+	amExec(t, db, "GRANT PROCESS ON *.* TO 'ra_admin'@'localhost'")
+	res := decode[proto.DropReplicaAccountResult](t, r.dispatch("mysql.dropReplicaAccount", proto.DropReplicaAccountParams{Name: raName}))
+	if res != (proto.DropReplicaAccountResult{}) {
+		t.Errorf("drop with PROCESS = %+v, want 0, 0", res)
+	}
+}
+
+// MySQL account names differ by case; the sessions of another account whose
+// name differs only so are neither counted nor killed.
+func TestDropReplicaAccountSparesOtherCaseName(t *testing.T) {
+	inst, db, r := raMaster(t)
+	upper := strings.ToUpper(raName)
+	raEnsure(t, r, raName, "10.0.0.5", raPw)
+	amExec(t, db, "CREATE USER '"+upper+"'@'%' IDENTIFIED BY '"+amPassword+"'")
+	openAs(t, inst, upper, amPassword, "", 2)
+	sessions := func() string {
+		return amString(t, db, "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE CAST(USER AS BINARY) = ?", upper)
+	}
+	for _, a := range decode[proto.ReplicaAccountsResult](t, r.dispatch("mysql.replicaAccounts", nil)).Accounts {
+		if a.Name == raName && a.Sessions != 0 {
+			t.Errorf("Sessions of %s = %d, want 0", raName, a.Sessions)
+		}
+	}
+	res := decode[proto.DropReplicaAccountResult](t, r.dispatch("mysql.dropReplicaAccount", proto.DropReplicaAccountParams{Name: raName}))
+	if res != (proto.DropReplicaAccountResult{}) {
+		t.Errorf("drop = %+v, want 0, 0", res)
+	}
+	if n := sessions(); n != "2" {
+		t.Errorf("sessions of %s after the drop = %s, want 2", upper, n)
+	}
+}
+
+// The process list hides a killed session before its thread ends (U-13): the
+// drop waits for the thread. A large open transaction makes the rollback
+// outlast the drop's next read.
+func TestDropReplicaAccountWaitsForTheThread(t *testing.T) {
+	ctx := context.Background()
+	inst, db, r := raMaster(t)
+	host := testmysql.HostIP(t)
+	raEnsure(t, r, raName, host, amPassword)
+	amExec(t, db, "CREATE DATABASE db", "CREATE TABLE db.big (id INT AUTO_INCREMENT PRIMARY KEY, v CHAR(200) NOT NULL)",
+		"GRANT SELECT, INSERT ON db.* TO "+am2Account(raName, host))
+	pool, err := sql.Open("mysql", raName+":"+amPassword+"@tcp("+net.JoinHostPort(host, strconv.Itoa(inst.Port))+")/?tls=skip-verify")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
+	c, id := cmPin(t, pool)
+	for i, q := range append([]string{"BEGIN", "INSERT INTO db.big (v) VALUES ('x')"},
+		slices.Repeat([]string{"INSERT INTO db.big (v) SELECT v FROM db.big"}, 19)...) {
+		if _, err := c.ExecContext(ctx, q); err != nil {
+			t.Fatalf("statement %d: %v", i, err)
+		}
+	}
+	res := decode[proto.DropReplicaAccountResult](t, r.dispatch("mysql.dropReplicaAccount", proto.DropReplicaAccountParams{Name: raName}))
+	alive := am2Thread(t, db, strconv.FormatUint(id, 10))
+	if res.Killed != 1 || res.Remaining != 0 || alive {
+		t.Errorf("drop = %+v, thread still there = %v; want Killed 1, Remaining 0 and the thread ended", res, alive)
 	}
 }

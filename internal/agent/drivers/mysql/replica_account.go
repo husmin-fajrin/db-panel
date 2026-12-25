@@ -57,8 +57,9 @@ const (
 	textAccountAddress = "alamat akun replikasi tidak valid: %q; harus satu alamat IP replika, bukan nama atau pola, dan bukan alamat loopback, nol atau multicast"
 	// textAccountName is P576.
 	textAccountName = "nama akun replikasi tidak valid: %q; harus berbentuk dbpanel_r<nomor server>_<8 heksa>"
-	// textSessionsUnknown is P577.
-	textSessionsUnknown = "akun %s sudah tidak ada, tetapi agent tidak bisa memastikan sesinya sudah putus karena performance_schema mati di server ini"
+	// textSessionsHidden is P578.
+	textSessionsHidden = "akun admin MySQL %s tidak memegang hak PROCESS, jadi agent tidak bisa melihat sambungan akun lain; " +
+		"jalankan di server ini sebagai root MySQL: GRANT PROCESS ON *.* TO %s; lalu ulangi"
 )
 
 // ensureAccountHook, when set by a test, runs between the statements of an
@@ -165,6 +166,12 @@ func accountSession(ctx context.Context, h Host) (*sql.DB, *sql.Conn, error) {
 	if err != nil {
 		db.Close()
 		return nil, nil, err
+	}
+	// accountShapeOK compares SHOW GRANTS with quoted names.
+	if _, err := conn.ExecContext(ctx, "SET SESSION sql_quote_show_create = 1"); err != nil {
+		conn.Close()
+		db.Close()
+		return nil, nil, fmt.Errorf("SET sql_quote_show_create: %w", err)
 	}
 	return db, conn, nil
 }
@@ -299,32 +306,77 @@ func (d *Driver) ensureReplicaAccount(ctx context.Context, h Host, p proto.Ensur
 	return true, nil
 }
 
-// userSessions are the ids of the sessions logged in as name, as the process
-// list or performance_schema.threads shows them: the process list hides a
-// killed session before its thread ends (U-13). threads is false when
-// performance_schema is off, so that its table says nothing. A view that
-// cannot be read is an error, never "no session".
-func userSessions(ctx context.Context, conn *sql.Conn, name string) (ids []uint64, threads bool, err error) {
+// The sessions of an account name, compared byte for byte as MySQL compares
+// account names. The process list hides a killed session before its thread
+// ends (U-13), so performance_schema.threads is read with it.
+const (
+	listedSessions = "SELECT ID FROM information_schema.PROCESSLIST WHERE CAST(USER AS BINARY) = ?"
+	threadSessions = "SELECT PROCESSLIST_ID FROM performance_schema.threads " +
+		"WHERE CAST(PROCESSLIST_USER AS BINARY) = ? AND PROCESSLIST_ID IS NOT NULL"
+)
+
+// sessionReader reads the ids of the sessions logged in as name. A server
+// with performance_schema off has no thread table to add: the process list
+// is read alone, once the admin account is known to hold PROCESS (without it
+// the list shows that account's own sessions only). What cannot be read is
+// an error, never "no session".
+func sessionReader(ctx context.Context, db *sql.DB, conn *sql.Conn) (func(name string) ([]uint64, error), error) {
+	var threads bool
 	if err := conn.QueryRowContext(ctx, "SELECT @@performance_schema = 1").Scan(&threads); err != nil {
-		return nil, false, fmt.Errorf("baca sesi %s: %w", name, err)
+		return nil, fmt.Errorf("baca performance_schema: %w", err)
 	}
-	rows, err := conn.QueryContext(ctx, `SELECT ID FROM information_schema.PROCESSLIST WHERE USER = ?
-		UNION SELECT PROCESSLIST_ID FROM performance_schema.threads WHERE PROCESSLIST_USER = ? AND PROCESSLIST_ID IS NOT NULL`, name, name)
-	if err != nil {
-		return nil, false, fmt.Errorf("baca sesi %s: %w", name, err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id uint64
-		if err := rows.Scan(&id); err != nil {
-			return nil, false, fmt.Errorf("baca sesi %s: %w", name, err)
+	if !threads {
+		if err := requireProcess(ctx, db); err != nil {
+			return nil, err
 		}
-		ids = append(ids, id)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, false, fmt.Errorf("baca sesi %s: %w", name, err)
+	return func(name string) ([]uint64, error) {
+		query, args := listedSessions, []any{name}
+		if threads {
+			query, args = listedSessions+" UNION "+threadSessions, []any{name, name}
+		}
+		rows, err := conn.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("baca sesi %s: %w", name, err)
+		}
+		defer rows.Close()
+		var ids []uint64
+		for rows.Next() {
+			var id uint64
+			if err := rows.Scan(&id); err != nil {
+				return nil, fmt.Errorf("baca sesi %s: %w", name, err)
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("baca sesi %s: %w", name, err)
+		}
+		return ids, nil
+	}, nil
+}
+
+// requireProcess is nil when the admin account holds PROCESS.
+func requireProcess(ctx context.Context, db *sql.DB) error {
+	grants, err := showGrants(ctx, db)
+	if err != nil {
+		return err
 	}
-	return ids, threads, nil
+	for _, g := range grants {
+		m := globalGrant.FindStringSubmatch(strings.TrimSpace(g))
+		if m == nil {
+			continue
+		}
+		for _, p := range strings.Split(m[1], ",") {
+			if p = strings.ToUpper(strings.TrimSpace(p)); p == "PROCESS" || p == "ALL" || p == "ALL PRIVILEGES" {
+				return nil
+			}
+		}
+	}
+	var account string
+	if err := db.QueryRowContext(ctx, "SELECT CURRENT_USER()").Scan(&account); err != nil {
+		return fmt.Errorf("baca hak akses MySQL: %w", err)
+	}
+	return &commands.ParamError{Msg: fmt.Sprintf(textSessionsHidden, quoteAccount(account), quoteAccount(account))}
 }
 
 // dropReplicaAccount drops every row of name, a validated replica account
@@ -361,17 +413,18 @@ func (d *Driver) dropReplicaAccount(ctx context.Context, h Host, name string) (p
 		}
 	}
 
+	sessions, err := sessionReader(ctx, db, conn)
+	if err != nil {
+		return res, err
+	}
 	killed := map[uint64]bool{}
 	deadline := time.Now().Add(dropWait)
 	for {
-		ids, threads, err := userSessions(ctx, conn, name)
+		ids, err := sessions(name)
 		if err != nil {
 			return res, err
 		}
 		if len(ids) == 0 || !time.Now().Before(deadline) {
-			if len(ids) == 0 && !threads {
-				return res, &commands.ParamError{Msg: fmt.Sprintf(textSessionsUnknown, quoteString(name))}
-			}
 			res.Killed, res.Remaining = len(killed), len(ids)
 			return res, nil
 		}
@@ -431,9 +484,16 @@ func (d *Driver) replicaAccounts(ctx context.Context, h Host) (proto.ReplicaAcco
 		return res, fmt.Errorf("baca akun replikasi: %w", err)
 	}
 	rows.Close()
+	if len(res.Accounts) == 0 {
+		return res, nil
+	}
+	sessions, err := sessionReader(ctx, db, conn)
+	if err != nil {
+		return res, err
+	}
 	for i := range res.Accounts {
 		a := &res.Accounts[i]
-		ids, _, err := userSessions(ctx, conn, a.Name)
+		ids, err := sessions(a.Name)
 		if err != nil {
 			return res, err
 		}

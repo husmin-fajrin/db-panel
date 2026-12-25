@@ -7962,10 +7962,10 @@ Jawaban agent di master tentang akun `dbpanel_r…`. Semuanya tampil sebagai pes
   bukan nama atau pola, dan bukan alamat loopback, nol atau multicast".
 - "nama akun replikasi tidak valid: <nama>; harus berbentuk dbpanel_r<nomor
   server>_<8 heksa>".
-- "akun <akun> sudah tidak ada, tetapi agent tidak bisa memastikan sesinya
-  sudah putus karena performance_schema mati di server ini". Akunnya tidak
-  bisa dipakai masuk lagi; sambungan lama mungkin belum berakhir. Nyalakan
-  `performance_schema` di MySQL server itu (perlu restart), lalu ulangi.
+- "akun admin MySQL <akun admin> tidak memegang hak PROCESS, jadi agent tidak
+  bisa melihat sambungan akun lain; jalankan di server ini sebagai root MySQL:
+  GRANT PROCESS ON *.* TO <akun admin>; lalu ulangi". Hanya di MySQL yang
+  `performance_schema`-nya mati. Jalankan perintah itu, lalu ulangi.
 
 #### performance_schema
 
