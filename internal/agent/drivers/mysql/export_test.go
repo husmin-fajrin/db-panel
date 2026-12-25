@@ -1859,3 +1859,26 @@ func SessionsAfter(ctx context.Context, h Host, name string, between func()) (in
 	ids, err := read(name)
 	return len(ids), err
 }
+
+// HoldChannel takes the channel lock as a command that runs long does.
+func (d *Driver) HoldChannel() (release func()) {
+	d.channelMu.Lock()
+	return d.channelMu.Unlock
+}
+
+// SetChannelWait shortens how long the account change waits for the channel
+// lock.
+func SetChannelWait(wait time.Duration) (restore func()) {
+	old := channelWait
+	channelWait = wait
+	return func() { channelWait = old }
+}
+
+// PromoteLockFree reports whether promoteMu is free.
+func (d *Driver) PromoteLockFree() bool {
+	if !d.promoteMu.TryLock() {
+		return false
+	}
+	d.promoteMu.Unlock()
+	return true
+}

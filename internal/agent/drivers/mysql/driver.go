@@ -134,7 +134,8 @@ type Driver struct {
 	// last START, and mysql.stopReplica, mysql.setReplicationFilter and
 	// mysql.resetReplica around their channel statements. It comes after
 	// promoteMu and before replUserMu in the order above. Only handlers
-	// take it, never the functions they call.
+	// take it, never the functions they call; the account change bounds its
+	// wait (lockChannel).
 	channelMu sync.Mutex
 	// replicaStartMu is held by ensureReplicaStartOff and by
 	// releaseReplicaStartOff for the whole of each: the file and the

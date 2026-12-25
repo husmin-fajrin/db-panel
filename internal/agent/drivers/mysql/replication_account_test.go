@@ -5,6 +5,7 @@ package mysql_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -527,6 +528,72 @@ func TestRepointRefusesHalfAnAccount(t *testing.T) {
 			if len(f.logged()) != 0 {
 				t.Errorf("statements sent: %q", f.logged())
 			}
+		})
+	}
+}
+
+// wantP589 is the refusal of an account change that gave up waiting for the
+// channel lock.
+const wantP589 = "perintah mysql.setReplicationAccount ditolak: perintah lain di server ini masih mengubah replikasi " +
+	"(misalnya menghentikan replikasi); tidak ada yang diubah. Ulangi sesudah perintah itu selesai"
+
+// The account change never sits on muatBukaMu and promoteMu behind a
+// command that holds the channel: it gives up after a short wait, or with
+// the request, having changed nothing.
+func TestSetReplicationAccountChannelBusy(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		wait, client time.Duration
+	}{
+		{"Limit", 200 * time.Millisecond, 30 * time.Second},
+		{"RequestEnds", time.Minute, 200 * time.Millisecond},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			defer mysql.SetChannelWait(c.wait)()
+			// The stored read-only values are OFF: the load rule would
+			// write them, were it run before the channel lock is held.
+			f := newLdFake(true, true, "OFF", "OFF")
+			f.channel = true
+			r := newLdRig(t, "replica", f)
+			ca := ldCA(t, r)
+			release := r.d.HoldChannel()
+			held := true
+			defer func() {
+				if held {
+					release()
+				}
+			}()
+			got := make(chan proto.Response, 1)
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), c.client)
+				defer cancel()
+				got <- r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.setReplicationAccount",
+					Params: mustJSON(t, accountParams(ca))})
+			}()
+			var resp proto.Response
+			select {
+			case resp = <-got:
+			case <-time.After(10 * time.Second):
+				release()
+				held = false
+				<-got
+				t.Fatal("the account change waited on the channel lock")
+			}
+			if resp.OK || resp.Error == nil || resp.Error.Code != proto.CodeBadParams || resp.Error.Message != wantP589 {
+				t.Errorf("answer = %+v %s, want %q", resp, respText(resp), wantP589)
+			}
+			for _, q := range f.logged() {
+				if strings.HasPrefix(q, "SET ") && strings.Contains(q, "read_only") || len(replicaStatements([]string{q})) != 0 {
+					t.Errorf("sent %q", q)
+				}
+			}
+			if !r.d.PromoteLockFree() {
+				t.Error("promoteMu is still held")
+			}
+			release()
+			held = false
+			// The abandoned wait gave the lock back.
+			decode[proto.ReplicaStatus](t, r.dispatch("mysql.setReplicationAccount", accountParams(ca)))
 		})
 	}
 }

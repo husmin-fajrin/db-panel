@@ -9,6 +9,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -35,7 +36,8 @@ import (
 // applier that was stopped is never started.
 //
 // The other commands that stop, start or reset the channel wait on
-// Driver.channelMu. An applier that stops on an error right before CHANGE
+// Driver.channelMu. This one waits for that lock at most channelWait, as it
+// holds muatBukaMu and promoteMu by then. An applier that stops on an error right before CHANGE
 // cannot be prevented: what CHANGE discarded then is noticed and reported
 // (P587), and the receiver is started to fetch it again.
 
@@ -70,7 +72,36 @@ const (
 	// textReplAccountHalf is P588 (mysql.repoint).
 	textReplAccountHalf = "akun replikasi per replika dikirim tidak lengkap (nama atau password kosong); tidak ada " +
 		"yang diubah. Perbarui panel ke versi yang sama dengan agent ini, lalu ulangi"
+	// textAccountChannelBusy is P589.
+	textAccountChannelBusy = "perintah mysql.setReplicationAccount ditolak: perintah lain di server ini masih mengubah " +
+		"replikasi (misalnya menghentikan replikasi); tidak ada yang diubah. Ulangi sesudah perintah itu selesai"
 )
+
+// channelWait bounds the wait of the account change for the channel lock.
+var channelWait = 10 * time.Second
+
+// lockChannel takes channelMu, giving up when ctx ends or after channelWait.
+func (d *Driver) lockChannel(ctx context.Context) (unlock func(), ok bool) {
+	if d.channelMu.TryLock() {
+		return d.channelMu.Unlock, true
+	}
+	got := make(chan struct{})
+	go func() {
+		d.channelMu.Lock()
+		close(got)
+	}()
+	select {
+	case <-got:
+		return d.channelMu.Unlock, true
+	case <-ctx.Done():
+	case <-time.After(channelWait):
+	}
+	go func() {
+		<-got
+		d.channelMu.Unlock()
+	}()
+	return nil, false
+}
 
 func (d *Driver) registerReplicationAccount(reg *commands.Registry) {
 	reg.Register("mysql.setReplicationAccount", func(ctx context.Context, params json.RawMessage) (any, error) {
@@ -115,6 +146,13 @@ func (d *Driver) registerReplicationAccount(reg *commands.Registry) {
 		defer unlock()
 		d.promoteMu.Lock()
 		defer d.promoteMu.Unlock()
+		// Before anything below can change the server (the load rule
+		// writes the stored read-only values).
+		unlockChannel, ok := d.lockChannel(ctx)
+		if !ok {
+			return nil, &commands.ParamError{Msg: textAccountChannelBusy}
+		}
+		defer unlockChannel()
 		if err := d.allow(cmd, p); err != nil {
 			return nil, err
 		}
@@ -234,17 +272,15 @@ func relayKept(ctx context.Context, db *sql.DB, fetched string, after *proto.Rep
 
 // changeReplicationAccount sends the command's statements, each with its
 // bound on the server (rule S: replicaStartDB.exec, as releaseHold's STOP
-// REPLICA). The caller holds muatBukaMu and promoteMu and has checked p; it
-// holds channelMu itself from the first look at the threads to the last
-// START.
+// REPLICA). The caller holds muatBukaMu, promoteMu and channelMu (from
+// before the first look at the threads to after the last START) and has
+// checked p.
 func (d *Driver) changeReplicationAccount(ctx context.Context, h Host, p proto.SetReplicationAccountParams) (*proto.ReplicaStatus, error) {
 	db, err := openAdmin(ctx, h)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	d.channelMu.Lock()
-	defer d.channelMu.Unlock()
 	rs, err := d.refuseOtherChannel(ctx, db)
 	if err != nil {
 		return nil, err

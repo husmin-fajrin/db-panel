@@ -8011,6 +8011,10 @@ Jawaban agent di replika saat akun sambungan replikasinya diganti, tampil sebaga
   tidak ada yang diubah. Perbarui panel ke versi yang sama dengan agent ini,
   lalu ulangi". Dari perintah mengarahkan ulang replika; perbarui panel, lalu
   ulangi.
+- "perintah mysql.setReplicationAccount ditolak: perintah lain di server ini
+  masih mengubah replikasi (misalnya menghentikan replikasi); tidak ada yang
+  diubah. Ulangi sesudah perintah itu selesai". Penggantian akun menunggu
+  sebentar saja; ulangi sesudah perintah yang lain selesai.
 
 **Akun sementara untuk salinan.**
 Jawaban agent di master tentang akun `dbpanel_dump_…` atau `dbpanel_klon_…`, tampil sebagai pesan dari agent.
