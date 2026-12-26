@@ -78,7 +78,7 @@ func TestPrepareAgainUnderAdvanced(t *testing.T) {
 	if adv == "" {
 		t.Fatalf("master page has no Tindakan lanjutan:\n%s", body)
 	}
-	for _, s := range []string{"Tindakan lanjutan", "Siapkan ulang (akun replikasi, pengaturan binlog)",
+	for _, s := range []string{"Tindakan lanjutan", "Siapkan ulang (login pemeriksaan, pengaturan binlog)",
 		`action="/servers/1/prepare-master"`, `data-confirm-action="prepare_master_again"`, "Siapkan sebagai master"} {
 		if !strings.Contains(adv, s) {
 			t.Errorf("Tindakan lanjutan lacks %q:\n%s", s, adv)

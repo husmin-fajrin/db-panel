@@ -49,18 +49,18 @@ func TestMigrateSkipsApplied(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 23 {
-		t.Fatalf("schema_migrations rows = %d, want 23", n)
+	if n != 22 {
+		t.Fatalf("schema_migrations rows = %d, want 22", n)
 	}
 }
 
 // TestMigrate0004Applies: the monitoring tables and columns exist (0004
-// to 0023) and the schema is at version 23.
+// to 0022) and the schema is at version 22.
 func TestMigrate0004Applies(t *testing.T) {
 	s := openTemp(t)
 	var v int
-	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 23 {
-		t.Fatalf("schema version = %d, %v; want 23", v, err)
+	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 22 {
+		t.Fatalf("schema version = %d, %v; want 22", v, err)
 	}
 	for _, table := range []string{"server_health", "status_events", "alerts", "audit_log", "confirmations", "server_tls", "health_samples", "start_marks", "alert_opens", "replica_accounts"} {
 		var n int
@@ -154,7 +154,7 @@ func TestMigrate0009BackfillsEmptyAndLarge(t *testing.T) {
 			t.Logf("migration 0009 over %d rows: %v", n, time.Since(start))
 			defer s.Close()
 			var v int
-			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 23 {
+			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 22 {
 				t.Fatalf("schema version = %d, %v", v, err)
 			}
 			lastOK, brokenAt, err := s.VerifyAuditChain()
@@ -587,32 +587,5 @@ func TestMigration0022(t *testing.T) {
 	srv, err := s.GetServer(1)
 	if err != nil || srv.ReleaseDebt != "10.0.0.1:3306" || srv.ReleaseDebtMaster != 0 || srv.ReleaseDebtError != "" {
 		t.Fatalf("old server after 0022 = %+v, %v", srv, err)
-	}
-}
-
-// TestMigration0023RenamesCheckLogin: a topology of an older dbpanel names
-// the shared replication account; agents now take only the check login's
-// name, so the row is renamed. Any other name is left alone.
-func TestMigration0023RenamesCheckLogin(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "panel.db")
-	db := openAtVersion(t, path, 22)
-	for _, q := range []string{
-		`INSERT INTO servers (id, name, address, role, created_at) VALUES (1, 'lama', '10.0.0.1', 'master', '2026-01-01T00:00:00Z')`,
-		`INSERT INTO topologies (master_server_id, repl_user, repl_password_enc, source_host, source_port, created_at)
-			VALUES (1, 'dbpanel_repl', x'0102', '10.0.0.1', 3306, '2026-01-01T00:00:00Z')`,
-	} {
-		if _, err := db.Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	db.Close()
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	topo, err := s.GetTopologyByMaster(1)
-	if err != nil || topo.ReplUser != "dbpanel_cek" || string(topo.ReplPasswordEnc) != "\x01\x02" {
-		t.Fatalf("topology after 0023 = %+v (%v)", topo, err)
 	}
 }

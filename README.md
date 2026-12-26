@@ -562,8 +562,8 @@ pekerjaan berhenti di tahap pertama, sebelum mengubah apa pun: "Di server
 <server> masih ada akun dbpanel_repl dari pemasangan lama. Akun itu bisa menyalin data dari alamat mana pun, jadi Siapkan master berhenti sebelum mengubah apa pun. Bila tidak ada server lain yang memakainya, jalankan sebagai root MySQL di server itu: <perintah DROP USER> Lalu tekan Ulangi."
 
 Sertifikat MySQL adalah bagian pekerjaan ini dan tidak pernah dilewati: tanpa
-sertifikat yang terbukti disajikan MySQL, pekerjaan gagal, akun replikasi
-tidak dibuat, dan server belum siap dipakai untuk replikasi. Pekerjaan
+sertifikat yang terbukti disajikan MySQL, pekerjaan gagal, login
+pemeriksaan tidak dibuat, dan server belum siap dipakai untuk replikasi. Pekerjaan
 Siapkan master dari panel versi lama yang belum selesai dan tidak punya tahap
 sertifikat tidak dilanjutkan; mulai lagi Siapkan master.
 
@@ -697,8 +697,8 @@ tidak, pekerjaan gagal tanpa mencatat apa pun).
   sertifikat di server yang disiapkan (tahap **Pasang sertifikat MySQL**).
   Di **Siapkan master** sertifikat itu wajib: gagal memasangnya
   menggagalkan pekerjaan, dan sesudah MySQL menyala panel membacanya sekali
-  lagi sebelum membuat akun replikasi.
-- **Sertifikat kedaluwarsa.** Replikasi yang sedang berjalan tidak terputus.
+  lagi sebelum membuat login
+pemeriksaan. - **Sertifikat kedaluwarsa.** Replikasi yang sedang berjalan tidak terputus.
   Sambungan baru (sesudah replika menyambung ulang) ditolak karena
   pemeriksaan sertifikat gagal (kesalahan MySQL 2026), sampai sertifikatnya
   diperpanjang.
@@ -854,8 +854,8 @@ dikonfigurasi sebagai replika, dikunci read-only, membuat akun selain login peme
 `dbpanel_cek` dan akun dump sementara `dbpanel_dump_<8 heksa>`
 dari satu alamat IP, mengubah akun yang sudah ada, mengganti `server_id`,
 dan restart MySQL kecuali sekali sesudah pengaturan yang memang menunggu
-restart; replika menolak buka kunci, dijadikan master, akun replikasi
-selain `dbpanel_cek@'%'` (dan akun itu pun hanya bila belum ada baris
+restart; replika menolak buka kunci, dijadikan master, membuat login selain
+`dbpanel_cek@'%'` (dan akun itu pun hanya bila belum ada baris
 `dbpanel_cek` di host mana pun), dan master selain sumbernya. Satu
 pengecualian, pada salinan pertama sebagian database (`mysql.dumpFrom` dari
 sumber yang dipin): agent membuang semua baris `dbpanel_cek` serta akun
@@ -920,9 +920,9 @@ Tanpa persetujuan, yang tetap jalan:
 
 Yang butuh persetujuan root di server itu: semua langkah bangun ulang (hapus
 database, dump, CLONE, konfigurasi dan filter replikasi, start dan reset
-replikasi, pengaturan dan restart MySQL), membuat akun replikasi
+replikasi, pengaturan dan restart MySQL), membuat login pemeriksaan
 `dbpanel_cek@'%'` (hanya bila belum ada baris `dbpanel_cek` di host mana
-pun; akun replikasi lain ditolak) dan akun dump (agent tidak menolaknya,
+pun; akun lain tidak bisa diminta) dan akun dump (agent tidak menolaknya,
 tetapi MySQL yang baca-saja menolak membuatnya kecuali selama pemuatan
 bangun ulang), menghapus akun dump dan akun salin sementara
 (nama berawalan `dbpanel_dump_` atau `dbpanel_klon_`), serta kunci dan sertifikat
@@ -1117,7 +1117,7 @@ ulang (`/etc/dbpanel/rebuild-request` dan `/etc/dbpanel/rebuild-approval`).
 terbaca, yang mungkin menyembunyikan karantina), dan setiap `set-role master`
 (dari `replica`, `unassigned` atau `master` juga), lebih dulu mengganti tanda
 kunci promote di MySQL dengan `dbp-nobody`, sehingga server itu sesudahnya
-selalu bertanda `dbp-nobody` atau tidak punya akun replikasi; tanda yang
+selalu bertanda `dbp-nobody` atau tidak punya login pemeriksaan; tanda yang
 tidak ada ikut diganti. Bila langkah itu gagal, perannya tetap berubah dan
 agent yang sudah dipasangkan mengulangnya sendiri; bila agent belum
 dipasangkan tidak ada yang mengulang, dan bila catatan pemeriksaannya tidak
@@ -1507,7 +1507,7 @@ tidak menunggunya.
 **Saat replika dipensiunkan, jalankan `forget-replica` untuk host itu di
 server master.** Daftar replika disimpan setahun, dan pada setiap promote
 terencana agent master membaca setiap host di daftar replika pada setiap port
-di daftar port replika dengan akun replikasi. Pada topologi tanpa verifikasi sertifikat
+di daftar port replika dengan login pemeriksaan. Pada topologi tanpa verifikasi sertifikat
 ("Wajibkan pemeriksaan sertifikat TLS" belum dijalankan) sandi akun itu dikirim ke siapa pun yang
 menjawab di alamat dan port itu, termasuk perangkat yang kemudian memakai
 alamat replika lama. "Wajibkan pemeriksaan sertifikat TLS" menutup ini: tanpa sertifikat yang cocok
@@ -3346,7 +3346,7 @@ terminal server, bukan di panel:
   lagi perintah ini".
 - `sudo dbpanel agent lock-master` yang berhasil mengunci mengganti tanda
   dengan dbp-nobody juga bila tanda itu tidak ada (server yang kuncinya
-  dipasang agent lama), kecuali server tanpa akun replikasi. Bila tanda tidak
+  dipasang agent lama), kecuali server tanpa login pemeriksaan. Bila tanda tidak
   bisa dikosongkan: "Perhatian: tanda kunci promote di MySQL server ini
   tidak bisa dikosongkan (<sebab>); kunci ini tetap dipasang. Selama kunci ini
   berdiri, server yang terakhir disebut tanda itu mungkin masih bisa membuka
@@ -6666,7 +6666,7 @@ Dikenali dari "padahal belum ada promote yang berjalan". Master tetap bisa ditul
 **Yang harus dilakukan**
 
 1. Putuskan sambungan yang disebut: `KILL <id>;` sebagai root MySQL di server master. Lalu tekan **Promote** lagi.
-2. Bila sambungan itu terus muncul lagi: blokir host sambungan itu di firewall server master, atau ganti sandi akun `dbpanel_cek` lalu arahkan ulang setiap replika dengan sandi baru. Keduanya bisa dikerjakan selagi master tidak terkunci.
+2. Bila sambungan itu terus muncul lagi: blokir host sambungan itu di firewall server master. Itu bisa dikerjakan selagi master tidak terkunci.
 
 **Artinya.** Sebuah sambungan memegang tanda klaim di MySQL master padahal tidak ada promote yang berjalan. Biasanya itu bukan sambungan dbpanel; bisa juga agent kandidat dari promote lama yang macet. Master tetap bisa ditulis.
 
@@ -6680,9 +6680,8 @@ Biasanya itu bukan sambungan dbpanel; bisa juga agent kandidat dari promote lama
 Putuskan sambungan itu (KILL `<id>`; sebagai root MySQL di server ini), lalu tekan Promote lagi.
 Bila sambungan itu terus muncul lagi, lihat README "Memperbaiki baris merah"". Putuskan sambungan
 yang disebut (`KILL <id>;` sebagai root MySQL di master itu), lalu tekan **Promote** lagi. Bila
-sambungan itu terus muncul lagi, ada dua jalan yang bertahan, dan keduanya bisa dikerjakan selagi
-master tidak terkunci: blokir host sambungan itu di firewall server master, atau ganti sandi akun
-`dbpanel_cek` lalu arahkan ulang setiap replika dengan sandi baru.
+sambungan itu terus muncul lagi, blokir host sambungan itu di firewall
+server master; itu bisa dikerjakan selagi master tidak terkunci.
 
 </details>
 
@@ -8173,6 +8172,9 @@ sudo dbpanel agent reset-admin
 
 - "Di server <server> masih ada akun dbpanel_repl dari pemasangan lama. Akun itu bisa menyalin data dari alamat mana pun, jadi Siapkan master berhenti sebelum mengubah apa pun. Bila tidak ada server lain yang memakainya, jalankan sebagai root MySQL di server itu: <perintah DROP USER> Lalu tekan Ulangi.". Akun replikasi bersama dari pemasangan lama.
 - "Login pemeriksaan di replika <replika> belum bisa dipakai (<sebab>), jadi replikasi belum disambungkan: tanpa login itu promote berikutnya akan ditolak. Tekan Ulangi. Bila tetap gagal, jalankan Buat replika dari awal untuk server ini.". Sebabnya bisa "MySQL di sana menolak sandinya: login itu sudah ada dengan sandi lain, atau terkunci".
+- "login pemeriksaan dbpanel_cek belum bisa dipakai di master ini (<sebab>). Sesudah sebabnya diperbaiki, tekan Ulangi.". Tahap **Verifikasi** pada Siapkan master.
+- Sebab lain di dalam dua pesan itu: "login itu baru saja dibuat tetapi ditolak MySQL di sana; periksa log MySQL di server itu", "akun <akun> di sana menangkap login dari server itu sendiri, jadi sandinya tidak bisa diperiksa; jalankan sebagai root MySQL di server itu: DROP USER <akun>;", dan "MySQL di sana belum menawarkan TLS".
+- "Login pemeriksaan dbpanel_cek di <server> sudah ada tetapi belum bisa dipakai; agent tidak mengubahnya." dan "Login pemeriksaan dbpanel_cek di <server> baru dibuat tetapi belum bisa dipakai.". Baris di log pekerjaan promote; replika itu tidak ikut disebut sebagai tersedia.
 
 **Akun replikasi per replika.**
 Jawaban agent di master tentang akun `dbpanel_r…`. Semuanya tampil sebagai pesan dari agent.
@@ -8330,8 +8332,8 @@ Pekerjaan gagal dengan salah satu teks ini bila sertifikat MySQL panel tidak bis
 - "Sertifikat MySQL tidak bisa dipasang di master <master>, jadi master belum siap dipakai untuk replikasi. Sebab: <sebab>. Data dan sertifikat lama tidak berubah. Perbaiki sebabnya, lalu tekan Ulangi.". Bila pengembalian sertifikat lama juga gagal, kalimat ketiganya: "Sertifikat lama juga tidak berhasil dimuat kembali; periksa TLS MySQL di server itu.".
 - "Panel wajib memasang sertifikat MySQL di server ini, dan itu akan memutus akun tersebut. Ubah dulu akun itu supaya tidak memakai sertifikat klien (sebagai root MySQL: ALTER USER … REQUIRE SSL;) sesudah aplikasinya siap, lalu tekan Ulangi. Bila akun itu harus tetap memakai sertifikat klien, server ini tidak bisa dipakai sebagai master atau replika di panel.". Didahului pesan dari agent yang menyebut akun-akunnya.
 - "Hasil pemasangan sertifikat MySQL di master <master> tidak diketahui, jadi belum pasti sertifikat mana yang dipakai MySQL. Sebab: <sebab>. Perbaiki sebabnya, lalu tekan Ulangi; sertifikatnya dipasang lagi.".
-- "Panel sudah memasang sertifikat MySQL di master <master>, tetapi sesudah MySQL menyala sertifikat itu belum terbukti disajikan. Sebab: <sebab>. Akun replikasi tidak disentuh. Perbaiki sebabnya, lalu tekan Ulangi; bila tetap sama, mulai lagi Siapkan master di halaman server itu supaya sertifikatnya dipasang ulang.". Sebabnya pesan dari agent, atau "MySQL menyajikan sertifikat bernomor seri <nomor>, bukan <nomor> yang dicatat panel saat dipasang".
-- "Sertifikat MySQL panel belum tercatat terpasang di master <master>, jadi akun replikasi tidak dibuat. Mulai lagi Siapkan master di halaman server itu.". Pekerjaan dari panel versi lama yang melewati tahap sertifikat.
+- "Panel sudah memasang sertifikat MySQL di master <master>, tetapi sesudah MySQL menyala sertifikat itu belum terbukti disajikan. Sebab: <sebab>. Login pemeriksaan dbpanel_cek tidak disentuh. Perbaiki sebabnya, lalu tekan Ulangi; bila tetap sama, mulai lagi Siapkan master di halaman server itu supaya sertifikatnya dipasang ulang.". Sebabnya pesan dari agent, atau "MySQL menyajikan sertifikat bernomor seri <nomor>, bukan <nomor> yang dicatat panel saat dipasang".
+- "Sertifikat MySQL panel belum tercatat terpasang di master <master>, jadi login pemeriksaan dbpanel_cek tidak dibuat. Mulai lagi Siapkan master di halaman server itu.". Pekerjaan dari panel versi lama yang melewati tahap sertifikat.
 - "Sertifikat MySQL tidak bisa dipasang di master <master>. Sebab: <sebab>. Data dan sertifikat lama tidak berubah, dan master tetap dipakai seperti sebelumnya. Perbaiki sebabnya, lalu tekan Ulangi.". Untuk server yang sudah menjadi master siap (Siapkan ulang). Bila pengembalian sertifikat lama juga gagal, kalimat ketiganya: "Sertifikat lama juga tidak berhasil dimuat kembali; periksa TLS MySQL di server itu.".
 - "Agent di <server> versi lama dan belum bisa memeriksa sertifikat yang disajikan MySQL. Belum ada data yang diubah. Klik Pasang ulang agent di halaman server itu, jalankan perintahnya, lalu tekan Ulangi.".
 - "pekerjaan tidak bisa dilanjutkan setelah pembaruan panel: <alasan>. Mulai lagi Siapkan master di halaman server itu.". Pekerjaan Siapkan master yang disimpan panel versi lama; Ulangi akan gagal dengan cara yang sama.

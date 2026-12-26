@@ -236,8 +236,16 @@ type EnsureCheckAccountParams struct {
 
 // EnsureCheckAccountResult is the answer to mysql.ensureCheckAccount.
 type EnsureCheckAccountResult struct {
-	Created bool `json:"created"`  // this command made the account
-	LoginOK bool `json:"login_ok"` // Password logs in to it on this server
+	Created bool `json:"created"` // this command made the account
+	// LoginOK: Password logs in to it on this server. With CapturedBy set
+	// the login from the server itself could not be tried, and LoginOK is
+	// read from the stored hash (or true for a login just made).
+	LoginOK bool `json:"login_ok"`
+	// CapturedBy is another account row, ready-quoted, that takes the
+	// server's own connections under this name (''@'localhost').
+	CapturedBy string `json:"captured_by,omitempty"`
+	// NoTLS: the server offers no TLS yet, so the login was not tried.
+	NoTLS bool `json:"no_tls,omitempty"`
 }
 
 // DumpUserParams are the parameters of mysql.createDumpUser: the temporary

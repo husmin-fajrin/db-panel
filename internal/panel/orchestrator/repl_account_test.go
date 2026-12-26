@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
@@ -260,7 +261,7 @@ func TestPromotePlannedMakesReplAccountOnSelectiveReplicas(t *testing.T) {
 	wantReplAccount(t, g.b)
 	// A step that sent a command is not shown as skipped.
 	if _, steps, err := e.st.GetJob(id); err != nil || steps[0].Status != store.StepDone ||
-		steps[0].Message != "akun replikasi tersedia di replika lain: rep-b" {
+		steps[0].Message != "login pemeriksaan tersedia di replika lain: rep-b" {
 		t.Fatalf("account step = %+v, %v", steps[0], err)
 	}
 	if g.c.count("mysql.ensureCheckAccount") != 0 || g.d.count("mysql.ensureCheckAccount") != 0 {
@@ -469,6 +470,106 @@ func TestConnectEnsuresCheckLoginForEveryCopy(t *testing.T) {
 					t.Error("the replica is ready")
 				}
 			})
+		}
+	}
+}
+
+// A login this command made and MySQL refused is never reported as an older
+// one; a captured login that could not be checked names the account to drop;
+// a login tried before TLS is there says so.
+func TestCheckLoginCauses(t *testing.T) {
+	const anonymous = "''@'localhost'"
+	for _, c := range []struct {
+		name string
+		res  proto.EnsureCheckAccountResult
+		want string
+	}{
+		{"just made", proto.EnsureCheckAccountResult{Created: true},
+			"login itu baru saja dibuat tetapi ditolak MySQL di sana; periksa log MySQL di server itu"},
+		{"captured", proto.EnsureCheckAccountResult{CapturedBy: anonymous},
+			"akun ``@`localhost` di sana menangkap login dari server itu sendiri, jadi sandinya tidak bisa diperiksa; " +
+				"jalankan sebagai root MySQL di server itu: DROP USER ``@`localhost`;"},
+		{"no TLS", proto.EnsureCheckAccountResult{NoTLS: true}, "MySQL di sana belum menawarkan TLS"},
+	} {
+		t.Run(c.name+"/master", func(t *testing.T) {
+			e := newEnv(t)
+			fa := e.connectedMaster("db-master")
+			scriptPrepare(fa)
+			fa.reply("mysql.ensureCheckAccount", c.res)
+			id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j, _ := e.waitJob(id, store.JobFailed)
+			wantContains(t, j.Error, "login pemeriksaan dbpanel_cek belum bisa dipakai di master ini (", c.want)
+			if strings.Contains(j.Error, "persiapan sebelumnya") {
+				t.Errorf("error %q speaks of an earlier preparation", j.Error)
+			}
+		})
+		t.Run(c.name+"/replica", func(t *testing.T) {
+			e := newEnv(t)
+			m, _ := e.readyMaster("db-master")
+			r := e.replicaAgent("replica1", "clone")
+			r.reply("mysql.ensureCheckAccount", c.res)
+			id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{
+				MasterServerID: m.id, TargetServerID: r.id, ConfirmWipe: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			j, _ := e.waitJob(id, store.JobFailed)
+			wantContains(t, j.Error, "Login pemeriksaan di replika replica1 belum bisa dipakai (", c.want)
+			if strings.Contains(j.Error, "sandi lain") {
+				t.Errorf("error %q speaks of another password", j.Error)
+			}
+		})
+	}
+}
+
+// Before the certificate step a target may offer no TLS: the step before the
+// copy goes on, and the check after the certificate decides.
+func TestCreateReplicaSelectiveTargetWithoutTLSYet(t *testing.T) {
+	e := newEnv(t)
+	m, _ := e.readyMaster("db-master")
+	r := e.replicaAgent("replica1", "dump")
+	var n atomic.Int32
+	r.on("mysql.ensureCheckAccount", func(json.RawMessage) (any, error) {
+		if n.Add(1) == 1 {
+			return proto.EnsureCheckAccountResult{Created: true, NoTLS: true}, nil
+		}
+		return proto.EnsureCheckAccountResult{LoginOK: true}, nil
+	})
+	id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{
+		MasterServerID: m.id, TargetServerID: r.id, Databases: []string{"a"}, ConfirmWipe: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobSucceeded)
+}
+
+// A replica whose login cannot be used is not listed as having it.
+func TestPromoteUnusableCheckLoginNotListed(t *testing.T) {
+	for _, c := range []struct {
+		res  proto.EnsureCheckAccountResult
+		line string
+	}{
+		{proto.EnsureCheckAccountResult{},
+			"Login pemeriksaan dbpanel_cek di rep-b sudah ada tetapi belum bisa dipakai; agent tidak mengubahnya."},
+		{proto.EnsureCheckAccountResult{Created: true},
+			"Login pemeriksaan dbpanel_cek di rep-b baru dibuat tetapi belum bisa dipakai."},
+	} {
+		g := newPromoteRig(t)
+		e := g.e
+		if err := e.st.SetReplicaDatabases(g.b.id, []string{"a"}); err != nil {
+			t.Fatal(err)
+		}
+		g.b.reply("mysql.ensureCheckAccount", c.res)
+		id := startPlanned(t, g)
+		_, steps := e.waitJob(id, store.JobSucceeded)
+		if strings.Contains(steps[0].Message, "rep-b") {
+			t.Errorf("step message %q lists rep-b", steps[0].Message)
+		}
+		if log := e.jobLog(id); !strings.Contains(log, c.line) {
+			t.Errorf("job log lacks %q:\n%s", c.line, log)
 		}
 	}
 }

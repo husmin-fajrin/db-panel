@@ -90,7 +90,7 @@ const (
 	// textMasterCertUnproven is P610, the check in Verifikasi: the master's
 	// name and the cause.
 	textMasterCertUnproven = "Panel sudah memasang sertifikat MySQL di master %s, tetapi sesudah MySQL menyala sertifikat itu " +
-		"belum terbukti disajikan. Sebab: %s. Akun replikasi tidak disentuh. Perbaiki sebabnya, lalu " +
+		"belum terbukti disajikan. Sebab: %s. Login pemeriksaan dbpanel_cek tidak disentuh. Perbaiki sebabnya, lalu " +
 		"tekan Ulangi; bila tetap sama, mulai lagi Siapkan master di halaman server itu supaya sertifikatnya dipasang ulang."
 	// textMasterCertUnsure is P611, an install whose outcome is not known:
 	// the master's name and the cause.
@@ -101,7 +101,7 @@ const (
 	textServedOtherSerial = "MySQL menyajikan sertifikat bernomor seri %s, bukan %s yang dicatat panel saat dipasang"
 	// textMasterCertNotRecorded is P613, a job stored by an earlier panel
 	// whose certificate step was skipped: the master's name.
-	textMasterCertNotRecorded = "Sertifikat MySQL panel belum tercatat terpasang di master %s, jadi akun replikasi tidak " +
+	textMasterCertNotRecorded = "Sertifikat MySQL panel belum tercatat terpasang di master %s, jadi login pemeriksaan dbpanel_cek tidak " +
 		"dibuat. Mulai lagi Siapkan master di halaman server itu."
 )
 
@@ -367,6 +367,11 @@ const textForeignCheckLogin = "login pemeriksaan %s sudah ada di master ini dari
 	"dipin tidak mengizinkan panel mengganti sandinya. Bila tidak ada replika lain yang memakainya, hapus akun itu di " +
 	"server ini (%s) lalu klik Ulangi."
 
+// textMasterCheckLogin is P709, a check login that cannot be used for another
+// reason than an older preparation: its name and the cause.
+const textMasterCheckLogin = "login pemeriksaan %s belum bisa dipakai di master ini (%s). Sesudah sebabnya " +
+	"diperbaiki, tekan Ulangi."
+
 // accountExistsOnPinnedMaster is the words of the agent's refusal to
 // change an existing account on a pinned master.
 const accountExistsOnPinnedMaster = "sudah ada di master yang dipin"
@@ -393,6 +398,8 @@ func (jr *jobRun) masterLogin(ctx context.Context) error {
 		return err
 	case err != nil:
 		return fmt.Errorf(textForeignCheckLogin+" %w", replUser, dropReplUserHint(err.Error()), err)
+	case !res.LoginOK && checkLoginCause(res) != "":
+		return fmt.Errorf(textMasterCheckLogin, replUser, checkLoginCause(res))
 	case !res.LoginOK:
 		// A login of the name with another password, or a locked one.
 		return fmt.Errorf(textForeignCheckLogin, replUser, dropReplUserHint(""))

@@ -280,7 +280,7 @@ func (r *rig) promoteJobOf(mID, cand int64, topo store.Topology, status string, 
 	r.t.Helper()
 	const id = "0123456789abcdef0123456789abcdef"
 	params := fmt.Sprintf(`{"master_server_id":%d,"candidate_server_id":%d}`, mID, cand)
-	steps := []string{"Buat akun replikasi di replika", "Kunci master", "Replika mengejar", "Jadikan master baru", "Selesai"}
+	steps := []string{"Buat login pemeriksaan di replika", "Kunci master", "Replika mengejar", "Jadikan master baru", "Selesai"}
 	if err := r.st.CreateJob(store.Job{ID: id, Kind: "promote_planned", ServerID: mID, TopologyID: topo.ID,
 		ParamsJSON: params, CreatedAt: r.clk.Now()}, steps); err != nil {
 		r.t.Fatal(err)

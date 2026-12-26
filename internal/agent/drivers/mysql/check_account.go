@@ -62,11 +62,57 @@ func (d *Driver) ensureCheckAccount(ctx context.Context, h Host, password string
 	if err != nil {
 		return proto.EnsureCheckAccountResult{}, err
 	}
-	res.LoginOK, err = checkLoginWorks(ctx, h.Layout(), password)
+	res.LoginOK, res.NoTLS, err = checkLoginWorks(ctx, h.Layout(), password)
 	if err != nil {
 		return proto.EnsureCheckAccountResult{}, err
 	}
+	if !res.LoginOK && !res.NoTLS {
+		if err := judgeCapturedLogin(ctx, db, password, &res); err != nil {
+			return proto.EnsureCheckAccountResult{}, err
+		}
+	}
 	return res, nil
+}
+
+// judgeCapturedLogin judges a refused login again when another account row
+// takes the server's own connections under the check login's name. MySQL
+// sorts rows by host first, so an anonymous ”@'localhost' (installs
+// upgraded from 5.x have one) or a narrower row of the name is matched
+// before checkUserName@'%', and the refusal says nothing about '%', which is
+// the row the peers log in to. A login this call just made has the password;
+// an existing one is checked against its stored hash. When the hash cannot
+// be checked, LoginOK stays false and CapturedBy names the row.
+func judgeCapturedLogin(ctx context.Context, db *sql.DB, password string, res *proto.EnsureCheckAccountResult) error {
+	var user, host string
+	err := db.QueryRowContext(ctx, "SELECT User, Host FROM mysql.user WHERE User IN ('', ?) "+
+		"AND Host NOT IN ('%', '') AND 'localhost' LIKE Host ORDER BY User, Host LIMIT 1", checkUserName).Scan(&user, &host)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("baca akun yang menangkap login %s: %w", checkUserName, err)
+	}
+	captured := quoteString(user) + "@" + quoteString(host)
+	if res.Created {
+		res.LoginOK, res.CapturedBy = true, captured
+		return nil
+	}
+	var plugin, locked, expired string
+	var stored []byte
+	if err := db.QueryRowContext(ctx, "SELECT plugin, authentication_string, account_locked, password_expired "+
+		"FROM mysql.user WHERE User = ? AND Host = '%'", checkUserName).Scan(&plugin, &stored, &locked, &expired); err != nil {
+		return fmt.Errorf("baca akun %s: %w", checkUserName, err)
+	}
+	match, known := storedPasswordMatches(plugin, stored, password)
+	switch {
+	case !known:
+		res.CapturedBy = captured
+	case match && locked != "Y" && expired != "Y":
+		res.LoginOK, res.CapturedBy = true, captured
+	}
+	// A checked password that does not match is the login's own fault:
+	// dropping it is the way out, so the other row is not named.
+	return nil
 }
 
 // createCheckLogin is ensureCheckAccount's making part: created reports
@@ -170,9 +216,11 @@ const (
 )
 
 // checkLoginWorks logs in to this server as the check login, over the
-// socket with TLS (the login requires it). A refusal is false; anything
-// that keeps the question from being answered is an error.
-func checkLoginWorks(ctx context.Context, l Layout, password string) (bool, error) {
+// socket with TLS (the login requires it). A refusal is false; a server that
+// offers no TLS yet is noTLS (Buat replika makes the login before the
+// certificate step turns TLS on); anything else that keeps the question from
+// being answered is an error.
+func checkLoginWorks(ctx context.Context, l Layout, password string) (ok, noTLS bool, err error) {
 	cfg := driverConfig(proto.ConnectParams{User: checkUserName, Password: password}, l.Socket)
 	// The listener is this machine's own socket; only the password is
 	// being proved.
@@ -180,13 +228,16 @@ func checkLoginWorks(ctx context.Context, l Layout, password string) (bool, erro
 	db, err := openConfig(ctx, cfg)
 	if err == nil {
 		db.Close()
-		return true, nil
+		return true, false, nil
 	}
-	if me, ok := errors.AsType[*drv.MySQLError](err); ok {
+	if errors.Is(err, drv.ErrNoTLS) {
+		return false, true, nil
+	}
+	if me, is := errors.AsType[*drv.MySQLError](err); is {
 		switch me.Number {
 		case errAccessDenied, errAccessDeniedNoPassword, errAccountLocked, errPasswordExpired, errMustChange:
-			return false, nil
+			return false, false, nil
 		}
 	}
-	return false, fmt.Errorf("login pemeriksaan %s tidak bisa dicoba: %w", checkUserName, err)
+	return false, false, fmt.Errorf("login pemeriksaan %s tidak bisa dicoba: %w", checkUserName, err)
 }

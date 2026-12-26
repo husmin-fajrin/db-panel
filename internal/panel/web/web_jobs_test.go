@@ -470,7 +470,7 @@ func failedPlannedPromote(t *testing.T, e *env, f *fakeOrch) {
 	t.Helper()
 	storeJob(t, e.st, plannedRetryJob, orchestrator.KindPromotePlanned, 1,
 		`{"master_server_id":1,"candidate_server_id":2,"promotion_id":1,"accept_unreachable":[4],"lock_tried":true,"lock_unlocked":true}`,
-		store.JobFailed, "Buat akun replikasi di replika", "Kunci master", "Replika mengejar")
+		store.JobFailed, "Buat login pemeriksaan di replika", "Kunci master", "Replika mengejar")
 	f.mu.Lock()
 	f.confirms = map[string]bool{plannedRetryJob: true}
 	f.mu.Unlock()
@@ -1022,7 +1022,7 @@ func claimedPlannedJob(t *testing.T, e *env, f *fakeOrch) {
 	t.Helper()
 	storeJob(t, e.st, claimedJob, orchestrator.KindPromotePlanned, 1,
 		`{"master_server_id":1,"candidate_server_id":2,"promotion_id":1,"lock_tried":true}`,
-		store.JobFailed, "Buat akun replikasi di replika", "Kunci master", "Replika mengejar")
+		store.JobFailed, "Buat login pemeriksaan di replika", "Kunci master", "Replika mengejar")
 	f.mu.Lock()
 	f.confirms = map[string]bool{claimedJob: true}
 	f.unlockOffered = map[string]bool{claimedJob: true}

@@ -966,7 +966,7 @@ func TestPrepareMasterCreatesLoginLast(t *testing.T) {
 	}
 	j, _ := e2.waitJob(id, store.JobFailed)
 	wantContains(t, j.Error, "Panel sudah memasang sertifikat MySQL di master db-master, tetapi sesudah MySQL menyala",
-		strings.Repeat("0f", 16), "Akun replikasi tidak disentuh.", "mulai lagi Siapkan master")
+		strings.Repeat("0f", 16), "Login pemeriksaan dbpanel_cek tidak disentuh.", "mulai lagi Siapkan master")
 	if j.CurrentStep != 4 || fa.count("mysql.ensureCheckAccount") != 0 {
 		t.Errorf("step %d, %d logins", j.CurrentStep, fa.count("mysql.ensureCheckAccount"))
 	}

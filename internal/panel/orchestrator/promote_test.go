@@ -239,7 +239,7 @@ func (g *promoteRig) promotion() store.Promotion {
 }
 
 func plannedSteps() []string {
-	return []string{"Buat akun replikasi di replika", "Kunci master", "Replika mengejar", "Jadikan master baru",
+	return []string{"Buat login pemeriksaan di replika", "Kunci master", "Replika mengejar", "Jadikan master baru",
 		"Karantina master lama", "Perbarui data panel", "Arahkan replika lain", "Selesai"}
 }
 

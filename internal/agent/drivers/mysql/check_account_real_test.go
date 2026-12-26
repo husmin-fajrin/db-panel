@@ -391,3 +391,82 @@ func TestCheckAccountPreflightReportsLegacy(t *testing.T) {
 		t.Errorf("legacy accounts = %q, want %q", got, want)
 	}
 }
+
+// An anonymous ”@'localhost' account (left by installs upgraded from 5.x)
+// takes the server's own connections before dbpanel_cek@'%'. The login just
+// made is not reported refused; an existing one is judged by its stored
+// hash, which is what the peers meet; the row is named either way.
+func TestCheckAccountAnonymousLocalLogin(t *testing.T) {
+	const anonymous = "''@'localhost'"
+	for _, role := range []string{"", "replica"} {
+		t.Run("role="+role, func(t *testing.T) {
+			inst := testmysql.Start(t, testmysql.Options{})
+			db := rootDB(t, inst)
+			execAll(t, db, "CREATE USER "+anonymous)
+			source := ""
+			if role != "" {
+				source = "10.0.0.1:3306"
+				execAll(t, db, "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+			}
+			r := newPinRig(t, inst.Host(), pinDir(t, role, source))
+			want := proto.EnsureCheckAccountResult{Created: true, LoginOK: true, CapturedBy: anonymous}
+			if got := ensureLogin(t, r, "rahasia-satu"); got != want {
+				t.Fatalf("first: %+v, want %+v", got, want)
+			}
+			want.Created = false
+			if got := ensureLogin(t, r, "rahasia-satu"); got != want {
+				t.Errorf("again: %+v, want %+v", got, want)
+			}
+			// Another password is the login's own fault: nothing else is named.
+			if got, bad := ensureLogin(t, r, "rahasia-dua"), (proto.EnsureCheckAccountResult{}); got != bad {
+				t.Errorf("other password: %+v, want %+v", got, bad)
+			}
+			// The command the panel prints for a captured login, and the
+			// login is tried again for real.
+			execAll(t, db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "DROP USER ``@`localhost`")
+			if got, ok := ensureLogin(t, r, "rahasia-satu"), (proto.EnsureCheckAccountResult{LoginOK: true}); got != ok {
+				t.Errorf("after the drop: %+v, want %+v", got, ok)
+			}
+		})
+	}
+}
+
+// The stored hash of both plugins a server may default to is read as MySQL
+// wrote it; a locked login is not usable.
+func TestCheckAccountCapturedStoredHash(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	db := rootDB(t, inst)
+	execAll(t, db, "CREATE USER ''@'localhost'")
+	r := newPinRig(t, inst.Host(), pinDir(t, "", ""))
+	for _, plugin := range []string{"caching_sha2_password", "mysql_native_password"} {
+		for _, password := range []string{"a", "rahasia-satu", "K7m2Qp9xR4vT8wY1zB5nC3dF", strings.Repeat("x", 80)} {
+			execAll(t, db, "DROP USER IF EXISTS 'dbpanel_cek'@'%'",
+				"CREATE USER 'dbpanel_cek'@'%' IDENTIFIED WITH "+plugin+" BY '"+password+"' REQUIRE SSL")
+			if got := ensureLogin(t, r, password); !got.LoginOK || got.Created {
+				t.Errorf("%s, %d bytes: %+v", plugin, len(password), got)
+			}
+			if got := ensureLogin(t, r, password+"z"); got.LoginOK {
+				t.Errorf("%s, %d bytes, wrong password: %+v", plugin, len(password), got)
+			}
+		}
+	}
+	execAll(t, db, "ALTER USER 'dbpanel_cek'@'%' ACCOUNT LOCK")
+	if got := ensureLogin(t, r, strings.Repeat("x", 80)); got.LoginOK {
+		t.Errorf("locked: %+v", got)
+	}
+}
+
+// A server that offers no TLS yet makes the login and says it was not tried.
+func TestCheckAccountWithoutTLS(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{ExtraArgs: []string{"--tls-version="}})
+	db := rootDB(t, inst)
+	execAll(t, db, "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+	r := newPinRig(t, inst.Host(), pinDir(t, "replica", "10.0.0.1:3306"))
+	for _, created := range []bool{true, false} {
+		want := proto.EnsureCheckAccountResult{Created: created, NoTLS: true}
+		if got := ensureLogin(t, r, "rahasia-satu"); got != want {
+			t.Errorf("%+v, want %+v", got, want)
+		}
+	}
+	wantShape(t, db)
+}

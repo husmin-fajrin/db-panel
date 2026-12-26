@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1030,8 +1031,9 @@ func (jr *jobRun) replicaAccount(ctx context.Context) error {
 	return nil
 }
 
-// The texts of a replica whose check login cannot be used after the copy.
-// The first two are quoted in README.md and in web/templates/panduan.html.
+// The texts of a check login that cannot be used, quoted in README.md and in
+// web/templates/panduan.html. P707 and P710 to P712 are the causes
+// (checkLoginCause), of P560 on a replica and of P709 on a master.
 const (
 	// textCheckLoginNotReady is P560: the replica's name and the cause.
 	textCheckLoginNotReady = "Login pemeriksaan di replika %s belum bisa dipakai (%s), jadi replikasi belum disambungkan: " +
@@ -1039,7 +1041,36 @@ const (
 		"awal untuk server ini."
 	// textCheckLoginRefused is P707, a cause of P560.
 	textCheckLoginRefused = "MySQL di sana menolak sandinya: login itu sudah ada dengan sandi lain, atau terkunci"
+	// textCheckLoginNewRefused is P710: a login this command made.
+	textCheckLoginNewRefused = "login itu baru saja dibuat tetapi ditolak MySQL di sana; periksa log MySQL di server itu"
+	// textCheckLoginCaptured is P711: the other account, twice.
+	textCheckLoginCaptured = "akun %s di sana menangkap login dari server itu sendiri, jadi sandinya tidak bisa " +
+		"diperiksa; jalankan sebagai root MySQL di server itu: DROP USER %s;"
+	// textCheckLoginNoTLS is P712.
+	textCheckLoginNoTLS = "MySQL di sana belum menawarkan TLS"
 )
+
+// capturedRowRe is an account that can take the check login's own
+// connections: anonymous, or another row of its name. Nothing else the agent
+// reports enters the command the operator is told to run.
+var capturedRowRe = regexp.MustCompile(`^'(` + replUser + `)?'@'[^'\\;\x60]*'$`)
+
+// checkLoginCause is why res says the password does not log in; "" when the
+// only thing known is that MySQL refused a login that was already there.
+func checkLoginCause(res proto.EnsureCheckAccountResult) string {
+	switch {
+	case res.NoTLS:
+		return textCheckLoginNoTLS
+	case capturedRowRe.MatchString(res.CapturedBy):
+		// In backticks: a step's message censors quoted literals, and the
+		// anonymous account's name is one.
+		account := strings.ReplaceAll(res.CapturedBy, "'", "`")
+		return fmt.Sprintf(textCheckLoginCaptured, account, account)
+	case res.Created:
+		return textCheckLoginNewRefused
+	}
+	return ""
+}
 
 // ensureCheckLogin makes sure, after any way of copying, that the target has
 // the check login and that the topology's password logs in to it, before the
@@ -1055,7 +1086,12 @@ func (jr *jobRun) ensureCheckLogin(ctx context.Context) error {
 		return nil
 	}
 	if err == nil {
-		err = errors.New(textCheckLoginRefused)
+		cause := checkLoginCause(res)
+		if cause == "" {
+			cause = textCheckLoginRefused
+		}
+		// The panel's own words: not censored as an agent's would be.
+		err = errors.New(cause)
 	}
 	name := jr.serverName(jr.target())
 	return stepError(fmt.Sprintf(textCheckLoginNotReady, name, fitCause(err, textCheckLoginNotReady, name, "")))

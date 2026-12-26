@@ -270,7 +270,7 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 	cst := readPeer(ctx, dialAt(p.Candidate, addr), peerTimeout)
 	if !cst.Reachable {
 		return res, &commands.ParamError{Msg: fmt.Sprintf(
-			"kandidat %s tidak bisa dibaca dengan akun replikasi (%s); periksa akun %s dan sandinya di kandidat. Master tidak dikunci",
+			"kandidat %s tidak bisa dibaca dengan login pemeriksaan (%s); periksa akun %s dan sandinya di kandidat. Master tidak dikunci",
 			key, cst.Err, p.Candidate.User)}
 	}
 	ports, fullAt := d.recordedPorts(seenPorts)

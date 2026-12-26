@@ -60,7 +60,7 @@ const (
 
 // Step titles of the promotion jobs.
 const (
-	stepPromoteAccount    = "Buat akun replikasi di replika"
+	stepPromoteAccount    = "Buat login pemeriksaan di replika"
 	stepPromoteLock       = "Kunci master"
 	stepPromoteCatchUp    = "Replika mengejar"
 	stepPromoteNewMaster  = "Jadikan master baru"
@@ -618,7 +618,7 @@ func (jr *jobRun) candidateCred(ctx context.Context, from int64) (proto.PeerCred
 // the master (one made before replicas got the account at creation). A
 // full replica got it from the master.
 func (jr *jobRun) promoteAccount(ctx context.Context, _ bool) (outcome, error) {
-	out := skipped("kandidat mengikuti semua database; akun replikasi sudah tersalin dari master")
+	out := skipped("kandidat mengikuti semua database; login pemeriksaan sudah tersalin dari master")
 	if jr.st.PartialCandidate {
 		var err error
 		if out, err = jr.candidateAccount(ctx); err != nil {
@@ -633,7 +633,7 @@ func (jr *jobRun) promoteAccount(ctx context.Context, _ bool) (outcome, error) {
 		return out, nil
 	}
 	// Commands were sent, so the step is not "dilewati".
-	msg := "akun replikasi tersedia di replika lain: " + strings.Join(others, ", ")
+	msg := "login pemeriksaan tersedia di replika lain: " + strings.Join(others, ", ")
 	if jr.st.PartialCandidate {
 		msg = out.message + "; " + msg
 	}
@@ -643,7 +643,20 @@ func (jr *jobRun) promoteAccount(ctx context.Context, _ bool) (outcome, error) {
 // textCheckLoginUnusable is P708, a job log line of a promote: the check
 // login's name and the server's. The promote goes on; the master's agent
 // refuses it if it cannot read that replica.
-const textCheckLoginUnusable = "Login pemeriksaan %s di %s sudah ada tetapi sandinya tidak bisa dipakai; agent tidak mengubahnya."
+const textCheckLoginUnusable = "Login pemeriksaan %s di %s sudah ada tetapi belum bisa dipakai; agent tidak mengubahnya."
+
+// textCheckLoginNewUnusable is P713, the same for a login just made.
+const textCheckLoginNewUnusable = "Login pemeriksaan %s di %s baru dibuat tetapi belum bisa dipakai."
+
+// logUnusableCheckLogin says in the job log that the login of name cannot be
+// used.
+func (jr *jobRun) logUnusableCheckLogin(res proto.EnsureCheckAccountResult, user, name string) {
+	text := textCheckLoginUnusable
+	if res.Created {
+		text = textCheckLoginNewUnusable
+	}
+	jr.logf("warn", text, user, name)
+}
 
 func (jr *jobRun) candidateAccount(ctx context.Context) (outcome, error) {
 	topo, password, err := jr.replAccount()
@@ -652,18 +665,18 @@ func (jr *jobRun) candidateAccount(ctx context.Context) (outcome, error) {
 	}
 	res, err := ensureReplAccount(ctx, jr.call, jr.candidate(), password,
 		func(cs proto.MySQLStatus) { jr.setCandidatePort(cs.Port) })
-	if err == nil && !res.Created && !res.LoginOK {
-		jr.logf("warn", textCheckLoginUnusable, topo.ReplUser, jr.serverName(jr.candidate()))
+	if err == nil && !res.LoginOK {
+		jr.logUnusableCheckLogin(res, topo.ReplUser, jr.serverName(jr.candidate()))
 	}
 	switch {
 	case err != nil:
 		return outcome{}, err
 	case !res.Created:
 		// The agent never alters an existing account (SEC-42).
-		jr.logf("warn", "Akun replikasi %s sudah ada di kandidat dan tidak diubah agent; promote memakai akun itu apa adanya.", topo.ReplUser)
+		jr.logf("warn", "Login pemeriksaan %s sudah ada di kandidat dan tidak diubah agent; promote memakai login itu apa adanya.", topo.ReplUser)
 		return done("akun %s sudah ada", topo.ReplUser), nil
 	}
-	jr.logf("info", "Akun replikasi %s dibuat di kandidat %s.", topo.ReplUser, jr.serverName(jr.candidate()))
+	jr.logf("info", "Login pemeriksaan %s dibuat di kandidat %s.", topo.ReplUser, jr.serverName(jr.candidate()))
 	return done("akun %s dibuat", topo.ReplUser), nil
 }
 
@@ -673,7 +686,7 @@ func (jr *jobRun) candidateAccount(ctx context.Context) (outcome, error) {
 // with a line in the job log, and so is one whose agent goes away before it
 // is asked: the master's agent cannot log in to what does not answer either.
 // Any other failure ends the step, so nothing is locked; the error names the
-// replica. It returns the names of the replicas that have the account now.
+// replica. It returns the names of the replicas whose login can be used now.
 func (jr *jobRun) otherReplicaAccounts(ctx context.Context) (have []string, err error) {
 	reps, _, _, err := jr.r.promoteReplicas(jr.job.TopologyID)
 	if err != nil {
@@ -686,7 +699,7 @@ func (jr *jobRun) otherReplicaAccounts(ctx context.Context) (have []string, err 
 		}
 		name := jr.serverName(rep.ServerID)
 		if slices.Contains(jr.st.AcceptUnreachable, rep.ServerID) {
-			jr.logf("warn", "Akun replikasi tidak diperiksa di replika %s: replika itu sudah Anda terima sebagai tidak terjangkau.", name)
+			jr.logf("warn", "Login pemeriksaan tidak diperiksa di replika %s: replika itu sudah Anda terima sebagai tidak terjangkau.", name)
 			continue
 		}
 		if password == "" {
@@ -695,21 +708,25 @@ func (jr *jobRun) otherReplicaAccounts(ctx context.Context) (have []string, err 
 			}
 		}
 		res, err := ensureReplAccount(ctx, jr.call, rep.ServerID, password, nil)
-		if err == nil && !res.Created && !res.LoginOK {
-			jr.logf("warn", textCheckLoginUnusable, replUser, name)
+		if err == nil && !res.LoginOK {
+			jr.logUnusableCheckLogin(res, replUser, name)
 		}
 		switch {
 		case err == nil && !res.Created:
-			have = append(have, name)
+			if res.LoginOK {
+				have = append(have, name)
+			}
 			jr.r.log.Warn("check login already on a selective replica; kept as it is (SEC-42)",
 				"job", jr.job.ID, "server_id", rep.ServerID)
 		case err == nil:
-			have = append(have, name)
+			if res.LoginOK {
+				have = append(have, name)
+			}
 			jr.r.log.Info("check login made on a selective replica", "job", jr.job.ID, "server_id", rep.ServerID)
 		case jr.lastNotSent:
 			jr.r.log.Warn("selective replica away; its check login not checked", "job", jr.job.ID,
 				"server_id", rep.ServerID, "err", logErr(err))
-			jr.logf("warn", "Akun replikasi tidak diperiksa di replika %s: agent-nya terputus.", name)
+			jr.logf("warn", "Login pemeriksaan tidak diperiksa di replika %s: agent-nya terputus.", name)
 		default:
 			if _, named := errors.AsType[agentTextError](err); named {
 				return nil, err
@@ -2568,7 +2585,7 @@ func (r *Runner) confirmPlannedRetry(j store.Job, st jobState, pv plannedView, a
 // plannedRetryFrom is the step a Retry of a planned promote job not sent
 // runs from (K15): the earlier of its failed step and "Kunci master" (a
 // failure lifted the lock; the candidate catches up under a new one). A
-// job failed in "Buat akun replikasi di replika" starts there.
+// job failed in "Buat login pemeriksaan di replika" starts there.
 func plannedRetryFrom(failed int, steps []store.JobStep) int {
 	lock := slices.IndexFunc(steps, func(s store.JobStep) bool { return s.Name == stepPromoteLock })
 	if lock < 0 {

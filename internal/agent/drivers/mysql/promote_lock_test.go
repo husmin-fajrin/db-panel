@@ -708,7 +708,7 @@ func TestLockRecordsMatchedAddress(t *testing.T) {
 	// refused before anything is locked.
 	peer.set(mysql.PeerState{Err: "Error 1045: Access denied for user 'dbpanel_cek'"})
 	wantRefused(t, "lock with a credential the candidate refuses", r.dispatch("mysql.lockForPromote",
-		proto.LockForPromoteParams{Candidate: cand, TimeoutSec: 600}), "tidak bisa dibaca dengan akun replikasi")
+		proto.LockForPromoteParams{Candidate: cand, TimeoutSec: 600}), "tidak bisa dibaca dengan login pemeriksaan")
 	if sro, _ := readOnly(t, mdb); sro || pinFile(t, dir, mysql.LockFile) != "" {
 		t.Fatalf("refused lock left super_read_only=%v, lock file %q", sro, pinFile(t, dir, mysql.LockFile))
 	}
