@@ -117,11 +117,14 @@ const (
 	textPlannedLockStandsSuperseded = `Master %s mungkin masih terkunci oleh promote terencana sebelumnya (pekerjaan %s) ` +
 		`yang sudah dikirim ke kandidat dan tidak bisa diulangi lagi. ` + textRootUnlockIf + ` Promote ini baru bisa ` +
 		`dimulai sesudah master tidak terkunci lagi dan tenggat kuncinya lewat (%s).`
+	// CandidateNotMaster ends every sentence that says what must be known of
+	// a promote candidate before root unlocks the old master.
+	CandidateNotMaster = `bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat ` +
+		`itu sendiri, atau host-nya mati.`
 	// textRootUnlockIf names root's command with the condition the panel
 	// uses for it (T14t, P47): unlock-master reads no candidate.
 	textRootUnlockIf = `Bila master masih terkunci, buka di server master: sudo dbpanel agent unlock-master, hanya ` +
-		`sesudah Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca ` +
-		`baca-saja di server kandidat itu sendiri, atau host-nya mati.`
+		`sesudah Anda memastikan kandidat promote itu ` + CandidateNotMaster
 	// textPlannedMasterLocked is T12d.
 	textPlannedMasterLocked = `Master %s masih terkunci. Buka kuncinya dulu dengan "Buka kunci master" di halaman master, ` +
 		`lalu mulai promote ini lagi.`

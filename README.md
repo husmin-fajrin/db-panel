@@ -2140,25 +2140,57 @@ tidak memintanya lagi." Lihat "Keamanan".
   server ini mungkin sudah terkirim tetapi belum terbukti selesai, jadi server
   ini mungkin sudah menjadi master yang bisa ditulisi. Periksa di server ini
   sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE '%read_only'; Sebelum itu
-  jangan buka kunci master lama <master lama>, dan bila read_only atau
-  super_read_only bernilai OFF, jangan buka kunci master lama itu sama sekali.
-  Bila server ini tersambung dan ternyata masih replika, panel menyelesaikan
-  pelepasannya." (disusul "Percobaan terakhir panel gagal: <sebab>." bila
-  percobaan sesudah tersambung gagal), dan dialog hapusnya "Server ini mungkin
-  sudah menjadi master yang bisa ditulisi: promote ke server ini mungkin sudah
-  terkirim sebelum server ini dilepas. Menghapusnya dari panel tidak membuatnya
+  jangan buka kunci master lama <master lama>. Buka hanya sesudah Anda
+  memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati. Bila server ini tersambung dan ternyata
+  masih replika, panel menyelesaikan pelepasannya."
+  Bila server itu sudah tersambung lagi dan langkah pelepasannya gagal,
+  biasanya karena agentnya menyimpan catatan promote, halamannya menulis
+  "Server ini dilepas sebagai replika ketika MySQL-nya tidak terjangkau dan
+  promote ke server ini mungkin sudah terkirim tetapi belum terbukti selesai,
+  jadi server ini mungkin sudah menjadi master yang bisa ditulisi. Periksa di
+  server ini sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE '%read_only';
+  Sebelum itu jangan buka kunci master lama <master lama>. Buka hanya sesudah
+  Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati. Percobaan terakhir panel gagal:
+  <sebab>. Panel mencobanya lagi secara berkala, tetapi penolakan karena promote
+  yang belum selesai tidak hilang sendiri. Pekerjaan promote itu tidak bisa
+  diulangi lagi sejak server ini dilepas, jadi petunjuk agent soal halaman
+  pekerjaan promote atau halaman replika tidak berlaku. Bila tulisan di server
+  ini memang hendak dibuang: jalankan di server ini sudo dbpanel agent set-role
+  quarantined, lalu Buat replika dari halaman master <master lama> dengan server
+  ini sebagai tujuan, dan setujui di server ini dengan sudo dbpanel agent
+  approve yang ditampilkan panel. Bila agent menolak karena server ini dipin
+  mengikuti sumber lain, jalankan perintah sudo dbpanel agent set-source yang
+  disebut penolakan itu, lalu ulangi. Bila server ini yang harus menjadi
+  master: karantina dulu master lama <master lama> di servernya dengan sudo
+  dbpanel agent set-role quarantined, juga selagi MySQL-nya mati; bila perintah
+  itu tidak bisa dijalankan di sana, matikan server itu atau putuskan dari
+  jaringan aplikasi, dan jangan nyalakan lagi sebelum siap menjalankannya.
+  Sesudah itu di server ini, sebagai root MySQL: STOP REPLICA; RESET REPLICA
+  ALL; lalu jalankan sudo dbpanel agent set-role master dan sudo dbpanel agent
+  unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi
+  master: jangan jalankan "Promote darurat" dari halaman master lama."
+  Dialog hapus server seperti itu menulis "Server ini mungkin sudah menjadi
+  master yang bisa ditulisi: promote ke server ini mungkin sudah terkirim
+  sebelum server ini dilepas. Menghapusnya dari panel tidak membuatnya
   baca-saja. Periksa di server itu sebagai root MySQL: SHOW GLOBAL VARIABLES
-  LIKE '%read_only'; sebelum siapa pun membuka kunci master lama <master
-  lama>. Bila sudah dipastikan server itu bukan master, untuk memakainya lagi
-  di panel jalankan di server itu: sudo dbpanel agent set-role unassigned, lalu
-  tambahkan servernya lagi."
+  LIKE '%read_only'; Siapa pun baru boleh membuka kunci master lama <master
+  lama> sesudah Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati. Bila sudah
+  dipastikan server itu bukan master, untuk memakainya lagi di panel jalankan
+  di server itu: sudo dbpanel agent set-role unassigned, lalu tambahkan
+  servernya lagi."
+  Bila server itu kemudian melaporkan pin master, tidak ada yang dikirim ke
+  sana dan halamannya tetap menulis "Server ini sudah menjadi master: sesudah
+  dilepas sebagai replika, agentnya melaporkan pin master. Jangan buka kunci
+  master lama <master lama>, dan pastikan aplikasi hanya menulis ke satu
+  server."
   Untuk kandidat seperti itu dialog Lepas replika menulis "Promote ke <server>
   mungkin sudah terkirim dan belum terbukti selesai, jadi server ini mungkin
   sudah menjadi master yang bisa ditulisi. Lepas replika tidak membuatnya
   baca-saja, dan bila MySQL-nya tidak terjangkau panel tidak bisa
   memeriksanya. Periksa di server ini sebagai root MySQL: SHOW GLOBAL VARIABLES
-  LIKE '%read_only'; sebelum siapa pun membuka kunci master lama <master lama>.
-  Akun replikasinya di master <master lama> dihapus."
+  LIKE '%read_only'; Siapa pun baru boleh membuka kunci master lama <master
+  lama> sesudah Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati. Akun replikasinya
+  di master <master lama> dihapus."
 - **Buka kunci master** (halaman master, saat **Terkunci**): ketik nama
   server. Pastikan hanya satu server yang menerima tulisan aplikasi.
 - **Periksa sekarang** dan **Jangan ganggu**: lihat "Pemantauan" dan
@@ -8152,7 +8184,7 @@ Bentuk pendek sebabnya, di dalam pesan lain:
 - "MySQL di server <server> tidak terjangkau, jadi pengaturan replikasi di dalamnya belum dihapus. Akunnya di master <master> juga belum terhapus karena promote topologi ini belum selesai, jadi server itu masih bisa mengikuti master bila keduanya menyala lagi. Panel menghapus akun itu sesudah promote itu selesai, dan menyelesaikan sisanya begitu server itu tersambung.". Replika mati selagi promote topologi itu belum selesai.
 - "MySQL di server <server> tidak terjangkau, jadi pengaturan replikasi di dalamnya belum dihapus. Panel tidak punya catatan akun khusus untuk replika ini, jadi tidak ada akun yang dihapus di master <master>, dan server itu mungkin masih bisa mengikuti master bila keduanya menyala lagi. Panel menyelesaikan sisanya begitu server itu tersambung.". Replika mati yang tidak punya akun sendiri (dibuat panel versi lama).
 - "Server <server> belum selesai dilepas dari peran replikanya (<sebab>). Belum ada yang diubah. Pastikan agent dan MySQL di server itu menyala, lalu ulangi langkah ini. Bila MySQL lama di server itu sudah tidak ada, jalankan di server itu: sudo dbpanel agent set-role unassigned, lalu ulangi.". Buat replika, Resync ulang, atau Siapkan master pada server yang pelepasannya belum selesai. Sebabnya pesan dari agent, atau "agent tidak tersambung", "laporan dari agent belum diterima", "agent tidak melaporkan peran server", atau "MySQL tidak menjawab".
-- "MySQL di server <server> tidak terjangkau, jadi pengaturan replikasi di dalamnya belum dihapus. Promote ke server itu mungkin sudah terkirim dan belum terbukti selesai, jadi server itu mungkin sudah menjadi master yang bisa ditulisi. Periksa di server itu sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE '%read_only'; Sebelum itu jangan buka kunci master lama <master lama>, dan bila read_only atau super_read_only bernilai OFF, jangan buka kunci master lama itu sama sekali. Bila server itu tersambung dan ternyata masih replika, panel menyelesaikan pelepasannya. Akun replikasinya di master <master lama> sudah dihapus.". Lepas replika pada kandidat promote yang sudah terkirim, belum terbukti selesai, dan tidak bisa dihubungi.
+- "MySQL di server <server> tidak terjangkau, jadi pengaturan replikasi di dalamnya belum dihapus. Promote ke server itu mungkin sudah terkirim dan belum terbukti selesai, jadi server itu mungkin sudah menjadi master yang bisa ditulisi. Periksa di server itu sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE '%read_only'; Sebelum itu jangan buka kunci master lama <master lama>. Buka hanya sesudah Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati. Bila server itu tersambung dan ternyata masih replika, panel menyelesaikan pelepasannya. Akun replikasinya di master <master lama> sudah dihapus.". Lepas replika pada kandidat promote yang sudah terkirim, belum terbukti selesai, dan tidak bisa dihubungi.
 - "Akun replikasinya di master <master lama> belum terhapus; panel menghapusnya sendiri nanti.". Kalimat penutupnya bila akunnya belum terhapus.
 - "Panel tidak punya catatan akun khusus untuk replika ini, jadi tidak ada akun yang dihapus di master <master lama>.". Kalimat penutupnya bila replika itu tidak punya akun sendiri.
 - "Server <server> belum selesai dilepas dari peran replikanya (<sebab>). Replikasinya sudah dihentikan, tetapi pelepasannya belum selesai. Pastikan agent dan MySQL di server itu menyala, lalu ulangi langkah ini. Bila MySQL lama di server itu sudah tidak ada, jalankan di server itu: sudo dbpanel agent set-role unassigned, lalu ulangi.". Sama seperti pesan sebelumnya, bila replikasinya sudah sempat dihentikan. Panel juga mencoba lagi sendiri secara berkala.
@@ -8520,6 +8552,8 @@ baca-saja (read-only), juga setelah MySQL di-restart. Bila server itu
 dihapus dari panel selagi mati, pengaturan replikasinya belum dihapus:
 jalankan dulu sebagai root MySQL di server itu `STOP REPLICA; RESET REPLICA
 ALL;`.
+
+Kecuali server yang dilepas selagi promote ke server itu belum terbukti selesai: server itu mungkin sudah menjadi master yang bisa ditulisi, jadi jangan anggap ia baca-saja. Ikuti teks di halaman servernya.
 
 Buka hanya bila server ini akan dipakai aplikasi sebagai server mandiri dan
 master lamanya tidak lagi dipakai aplikasi mana pun. Bila master sedang

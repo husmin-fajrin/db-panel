@@ -64,9 +64,8 @@ const (
 	textDetachMayBeMaster = "MySQL di server %[1]s tidak terjangkau, jadi pengaturan replikasi di dalamnya belum dihapus. " +
 		"Promote ke server itu mungkin sudah terkirim dan belum terbukti selesai, jadi server itu mungkin sudah menjadi " +
 		"master yang bisa ditulisi. Periksa di server itu sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE '%%read_only'; " +
-		"Sebelum itu jangan buka kunci master lama %[2]s, dan bila read_only atau super_read_only bernilai OFF, jangan " +
-		"buka kunci master lama itu sama sekali. Bila server itu tersambung dan ternyata masih replika, panel " +
-		"menyelesaikan pelepasannya."
+		"Sebelum itu jangan buka kunci master lama %[2]s. Buka hanya sesudah Anda memastikan kandidat promote itu " +
+		CandidateNotMaster + " Bila server itu tersambung dan ternyata masih replika, panel menyelesaikan pelepasannya."
 	// textCandidateAccountDropped is P657: the old master's name.
 	textCandidateAccountDropped = "Akun replikasinya di master %s sudah dihapus."
 	// textCandidateAccountKept is P658: the old master's name.
@@ -351,10 +350,13 @@ func (r *Runner) payDebtLocked(ctx context.Context, serverID int64) error {
 		return errors.New(AgentQuoteN(srv.Name, s.PinError, maxLogLine))
 	case s.RolePin == "":
 		return errors.New(causeNoRole)
+	case s.RolePin == store.RoleMaster && srv.ReleaseDebtMaster != 0:
+		// The unproven candidate is master: its page keeps saying so.
+		return r.closeReleaseDebt(srv, debt, fmt.Sprintf(closedRole, s.RolePin), true)
 	case s.RolePin != store.RoleReplica:
-		return r.closeReleaseDebt(srv, debt, fmt.Sprintf(closedRole, shownAddr(s.RolePin)))
+		return r.closeReleaseDebt(srv, debt, fmt.Sprintf(closedRole, shownAddr(s.RolePin)), false)
 	case !strings.EqualFold(s.SourcePin, debt):
-		return r.closeReleaseDebt(srv, debt, fmt.Sprintf(closedPin, shownAddr(s.SourcePin)))
+		return r.closeReleaseDebt(srv, debt, fmt.Sprintf(closedPin, shownAddr(s.SourcePin)), false)
 	case !s.MySQLOK:
 		return errors.New(causeMySQLSilent)
 	}
@@ -362,7 +364,7 @@ func (r *Runner) payDebtLocked(ctx context.Context, serverID int64) error {
 	stopped := s.Replica == nil
 	if rs := s.Replica; rs != nil {
 		if at := net.JoinHostPort(rs.SourceHost, strconv.Itoa(rs.SourcePort)); !strings.EqualFold(at, debt) {
-			return r.closeReleaseDebt(srv, debt, fmt.Sprintf(closedOtherSrc, shownAddr(at)))
+			return r.closeReleaseDebt(srv, debt, fmt.Sprintf(closedOtherSrc, shownAddr(at)), false)
 		}
 		if err := r.directCall(ctx, serverID, "mysql.stopReplica", nil); err != nil {
 			return fmt.Errorf("hentikan replikasi: %w", err)
@@ -386,8 +388,16 @@ func (r *Runner) payDebtLocked(ctx context.Context, serverID int64) error {
 	return nil
 }
 
-func (r *Runner) closeReleaseDebt(srv store.Server, debt, reason string) error {
-	if err := r.d.Store.SetReleaseDebt(srv.ID, ""); err != nil {
+// closeReleaseDebt ends the debt unsent; keepMaster leaves the old master
+// it names on the server.
+func (r *Runner) closeReleaseDebt(srv store.Server, debt, reason string, keepMaster bool) error {
+	var err error
+	if keepMaster {
+		err = r.d.Store.CloseReleaseDebtKeepMaster(srv.ID)
+	} else {
+		err = r.d.Store.SetReleaseDebt(srv.ID, "")
+	}
+	if err != nil {
 		return err
 	}
 	r.log.Warn("release debt closed without sending", "server_id", srv.ID, "reason", reason)

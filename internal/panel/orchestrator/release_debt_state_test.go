@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
@@ -114,7 +115,8 @@ func TestDetachUnreadableSentCandidate(t *testing.T) {
 		t.Fatalf("DetachReplica: %v", err)
 	}
 	wantText(t, res.Notice, []string{"mungkin sudah menjadi master yang bisa ditulisi", "SHOW GLOBAL VARIABLES LIKE '%read_only';",
-		"jangan buka kunci master lama db-master", "Akun replikasinya di master db-master"}, []string{"baca-saja", "%!"})
+		"jangan buka kunci master lama db-master", "atau host-nya mati.", "Akun replikasinya di master db-master"},
+		[]string{"tetap baca-saja", "sama sekali", "%!"})
 	srv := e.server(g.c.id)
 	if srv.ReleaseDebt == "" || srv.ReleaseDebtMaster != g.m.id {
 		t.Fatalf("debt = %q, master %d", srv.ReleaseDebt, srv.ReleaseDebtMaster)
@@ -235,5 +237,97 @@ func TestReleaseDebtStepNamesWhatChanged(t *testing.T) {
 			g.e.waitJob(id, store.JobFailed)
 			wantText(t, g.e.jobLog(id), []string{tc.has}, []string{tc.lacks})
 		})
+	}
+}
+
+// promoteRecordRefusal is the agent's own refusal of cmd on a server pinned
+// replica that holds an unfinished promote's record (P182).
+func promoteRecordRefusal(t *testing.T, cmd string) string {
+	t.Helper()
+	pins, err := mysql.LoadPins(t.TempDir())
+	if err == nil {
+		err = pins.SetRole("replica")
+	}
+	if err == nil {
+		err = pins.SetSource("10.0.0.1", 3306)
+	}
+	if err == nil {
+		err = pins.WritePromoting(mysql.Promoting{Mode: proto.PromoteEmergency, OldSource: "10.0.0.1:3306", At: time.Now(), Opened: true})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := pins.Allow(cmd, nil)
+	if refusal == nil || !strings.Contains(refusal.Error(), "catatan promote") {
+		t.Fatalf("refusal = %v", refusal)
+	}
+	return refusal.Error()
+}
+
+// The candidate comes back and its agent refuses the payment over the promote
+// record: the cause is kept, and root's set-role quarantined there is what
+// lets Buat replika load it again.
+func TestUnprovenCandidateBackRefusedByItsRecord(t *testing.T) {
+	ctx := context.Background()
+	g := newPromoteRig(t)
+	e := g.e
+	g.sentUnanswered(t, false)
+	g.offline(g.c)
+	if _, err := e.r.DetachReplica(ctx, g.c.id); err != nil {
+		t.Fatalf("DetachReplica: %v", err)
+	}
+	debt := e.server(g.c.id).ReleaseDebt
+	host, _, _ := strings.Cut(debt, ":")
+	report := func(pin string) {
+		e.health.set(g.c.id, monitor.View{ReceivedAt: time.Now(), Snap: &proto.HealthSnapshot{MySQLOK: true, RolePin: pin,
+			SourcePin: debt, Replica: &proto.ReplicaStatus{SourceHost: host, SourcePort: 3306}}})
+	}
+	g.c.attach()
+	report(store.RoleReplica)
+	g.c.reply("mysql.stopReplica", nil)
+	g.c.fail("mysql.resetReplica", promoteRecordRefusal(t, "mysql.resetReplica"))
+	if err := e.r.PayReleaseDebt(ctx, g.c.id); err == nil {
+		t.Fatal("paid although refused")
+	}
+	srv := e.server(g.c.id)
+	if srv.ReleaseDebtMaster != g.m.id || !strings.Contains(srv.ReleaseDebtError, "catatan promote") {
+		t.Fatalf("server = %+v", srv)
+	}
+	load := func() error {
+		e.r.startMu.Lock()
+		defer e.r.startMu.Unlock()
+		return e.r.refuseCandidateLoad(g.c.id, "Buat replika")
+	}
+	if load() == nil {
+		t.Fatal("Buat replika allowed before set-role quarantined")
+	}
+	report(store.RoleQuarantined)
+	if err := load(); err != nil {
+		t.Fatalf("Buat replika after set-role quarantined: %v", err)
+	}
+}
+
+// The candidate comes back pinned master: the debt closes unsent and what the
+// server page says of it stays.
+func TestUnprovenCandidateBackAsMaster(t *testing.T) {
+	for _, flagged := range []bool{true, false} {
+		g := newDetachRig(t)
+		var master int64
+		if flagged {
+			master = g.m.id
+			if err := g.e.st.DetachUnprovenCandidateRow(g.r.id, debtSource, master, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			g.owe(t)
+		}
+		g.view(proto.HealthSnapshot{MySQLOK: true, RolePin: store.RoleMaster})
+		if err := g.e.r.PayReleaseDebt(context.Background(), g.r.id); err != nil {
+			t.Fatal(err)
+		}
+		srv := g.e.server(g.r.id)
+		if srv.ReleaseDebt != "" || srv.ReleaseDebtMaster != master || len(g.r.cmds(0)) != 0 {
+			t.Fatalf("flagged %v: %+v, sent %v", flagged, srv, g.r.cmds(0))
+		}
 	}
 }

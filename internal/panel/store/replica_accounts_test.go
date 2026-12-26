@@ -635,3 +635,46 @@ func TestReleaseDebtCandidateAndError(t *testing.T) {
 		t.Fatalf("cleared debt = %q, %d, %q", d, m, e)
 	}
 }
+
+// A debt closed because the released candidate became master keeps the old
+// master it names; a later role given by the panel forgets it, one that is
+// still owed does not.
+func TestReleaseDebtBecameMaster(t *testing.T) {
+	r := newAccountRig(t)
+	id := r.replica.ID
+	get := func() Server {
+		t.Helper()
+		srv, err := r.s.GetServer(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv
+	}
+	if err := r.s.DetachUnprovenCandidateRow(id, "10.0.0.1:3306", 7, accountAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.s.AddReplica(r.topo.ID, id, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(); got.ReleaseDebtMaster != 7 {
+		t.Fatalf("a row added while the debt is owed: %+v", got)
+	}
+	if err := r.s.RemoveReplica(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.SetReleaseDebtError(id, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.CloseReleaseDebtKeepMaster(id); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(); got.ReleaseDebt != "" || got.ReleaseDebtError != "" || got.ReleaseDebtMaster != 7 {
+		t.Fatalf("closed = %+v", got)
+	}
+	if _, err := r.s.AddReplica(r.topo.ID, id, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(); got.ReleaseDebtMaster != 0 {
+		t.Fatalf("after a new role: %+v", got)
+	}
+}

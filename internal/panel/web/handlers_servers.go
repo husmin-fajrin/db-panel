@@ -938,6 +938,9 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 		banner, del := a.releaseDebtTexts(p.Server, p.Online)
 		p.ReleaseDebt = banner
 		p.DeleteWarnings = append(p.DeleteWarnings, del)
+	} else if text := a.releasedBecameMaster(p.Server); text != "" {
+		p.ReleaseDebt = text
+		p.DeleteWarnings = append(p.DeleteWarnings, text)
 	}
 	if !p.Online {
 		warn, err := a.accountsLeftWarning(p.Server)
@@ -968,16 +971,40 @@ const (
 	textReleaseDebtMayBeMaster = "Server ini dilepas sebagai replika ketika MySQL-nya tidak terjangkau dan promote ke " +
 		"server ini mungkin sudah terkirim tetapi belum terbukti selesai, jadi server ini mungkin sudah menjadi master " +
 		"yang bisa ditulisi. Periksa di server ini sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE '%%read_only'; Sebelum " +
-		"itu jangan buka kunci master lama %[1]s, dan bila read_only atau super_read_only bernilai OFF, jangan buka kunci " +
-		"master lama itu sama sekali. Bila server ini tersambung dan ternyata masih replika, panel menyelesaikan " +
+		"itu jangan buka kunci master lama %s. Buka hanya sesudah Anda memastikan kandidat promote itu " +
+		orchestrator.CandidateNotMaster + " Bila server ini tersambung dan ternyata masih replika, panel menyelesaikan " +
 		"pelepasannya."
+	// textReleaseDebtMayBeMasterRefused is P667, P662 once the server is back
+	// and the payment failed, typically because its agent holds the promote
+	// record: the old master's name, the cause, the old master's name twice.
+	textReleaseDebtMayBeMasterRefused = "Server ini dilepas sebagai replika ketika MySQL-nya tidak terjangkau dan " +
+		"promote ke server ini mungkin sudah terkirim tetapi belum terbukti selesai, jadi server ini mungkin sudah " +
+		"menjadi master yang bisa ditulisi. Periksa di server ini sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE " +
+		"'%%read_only'; Sebelum itu jangan buka kunci master lama %[1]s. Buka hanya sesudah Anda memastikan kandidat " +
+		"promote itu " + orchestrator.CandidateNotMaster + " Percobaan terakhir panel gagal: %[2]s. Panel mencobanya " +
+		"lagi secara berkala, tetapi penolakan karena promote yang belum selesai tidak hilang sendiri. Pekerjaan promote " +
+		"itu tidak bisa diulangi lagi sejak server ini dilepas, jadi petunjuk agent soal halaman pekerjaan promote atau " +
+		"halaman replika tidak berlaku. Bila tulisan di server ini memang hendak dibuang: jalankan di server ini sudo " +
+		"dbpanel agent set-role quarantined, lalu Buat replika dari halaman master %[1]s dengan server ini sebagai " +
+		"tujuan, dan setujui di server ini dengan sudo dbpanel agent approve yang ditampilkan panel. Bila agent menolak " +
+		"karena server ini dipin mengikuti sumber lain, jalankan perintah sudo dbpanel agent set-source yang disebut " +
+		"penolakan itu, lalu ulangi. Bila server ini yang harus menjadi master: karantina dulu master lama %[1]s di " +
+		"servernya dengan sudo dbpanel agent set-role quarantined, juga selagi MySQL-nya mati; bila perintah itu tidak " +
+		"bisa dijalankan di sana, matikan server itu atau putuskan dari jaringan aplikasi, dan jangan nyalakan lagi " +
+		"sebelum siap menjalankannya. Sesudah itu di server ini, sebagai root MySQL: STOP REPLICA; RESET REPLICA ALL; " +
+		"lalu jalankan sudo dbpanel agent set-role master dan sudo dbpanel agent unlock-master. Lewat jalan itu panel " +
+		"tidak tahu server ini sudah menjadi master: jangan jalankan \"Promote darurat\" dari halaman master lama."
 	// textDeleteMayBeMaster is P663, P563 for that server: the old master's
 	// name.
 	textDeleteMayBeMaster = "Server ini mungkin sudah menjadi master yang bisa ditulisi: promote ke server ini mungkin " +
 		"sudah terkirim sebelum server ini dilepas. Menghapusnya dari panel tidak membuatnya baca-saja. Periksa di server " +
-		"itu sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE '%%read_only'; sebelum siapa pun membuka kunci master lama " +
-		"%s. Bila sudah dipastikan server itu bukan master, untuk memakainya lagi di panel jalankan di server itu: sudo " +
-		"dbpanel agent set-role unassigned, lalu tambahkan servernya lagi."
+		"itu sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE '%%read_only'; Siapa pun baru boleh membuka kunci master lama " +
+		"%s sesudah Anda memastikan kandidat promote itu " + orchestrator.CandidateNotMaster + " Bila sudah dipastikan " +
+		"server itu bukan master, untuk memakainya lagi di panel jalankan di server itu: sudo dbpanel agent set-role " +
+		"unassigned, lalu tambahkan servernya lagi."
+	// textReleasedBecameMaster is P668: the old master's name.
+	textReleasedBecameMaster = "Server ini sudah menjadi master: sesudah dilepas sebagai replika, agentnya melaporkan " +
+		"pin master. Jangan buka kunci master lama %s, dan pastikan aplikasi hanya menulis ke satu server."
 	// textReleaseDebtRefused is P664, P561 once the server is back and the
 	// payment failed: the cause.
 	textReleaseDebtRefused = "Server ini sudah dilepas sebagai replika, tetapi pengaturan replikasi di dalamnya belum " +
@@ -990,8 +1017,6 @@ const (
 		"memakainya lagi di panel, jalankan di server itu: sudo dbpanel agent set-role unassigned, lalu tambahkan " +
 		"servernya lagi. Untuk memakainya sebagai server mandiri, jalankan dulu sebagai root MySQL di server itu: STOP " +
 		"REPLICA; RESET REPLICA ALL; lalu ikuti Panduan \"Memakai bekas replika sebagai server mandiri\"."
-	// textReleaseDebtLastTry is P666, after P662: the cause.
-	textReleaseDebtLastTry = "Percobaan terakhir panel gagal: %s."
 	// textAccountsLeft is P548; %s are the DROP USER statements.
 	textAccountsLeft = "Akun replikasi buatan panel di server ini tidak bisa dihapus karena agentnya tidak tersambung. " +
 		"Bila MySQL di server ini masih akan dipakai, jalankan sebagai root MySQL: %s"
@@ -1007,19 +1032,38 @@ func (a *app) releaseDebtTexts(srv store.Server, online bool) (page, del string)
 	}
 	switch {
 	case srv.ReleaseDebtMaster != 0:
-		master := "yang digantikan promote itu"
-		if m, err := a.Store.GetServer(srv.ReleaseDebtMaster); err == nil {
-			master = m.Name
-		}
+		master := a.releasedMasterName(srv)
 		page = fmt.Sprintf(textReleaseDebtMayBeMaster, master)
 		if cause != "" {
-			page += " " + fmt.Sprintf(textReleaseDebtLastTry, cause)
+			page = fmt.Sprintf(textReleaseDebtMayBeMasterRefused, master, cause)
 		}
 		return page, fmt.Sprintf(textDeleteMayBeMaster, master)
 	case cause != "":
 		return fmt.Sprintf(textReleaseDebtRefused, cause), fmt.Sprintf(textDeleteDebtRefused, cause)
 	}
 	return textReleaseDebtOpen, textDeleteWithDebt
+}
+
+// releasedMasterName names the old master a released candidate's record
+// keeps.
+func (a *app) releasedMasterName(srv store.Server) string {
+	if m, err := a.Store.GetServer(srv.ReleaseDebtMaster); err == nil {
+		return m.Name
+	}
+	return "yang digantikan promote itu"
+}
+
+// releasedBecameMaster is P668 while the unassigned server whose debt closed
+// because it became master has not been given another role: by the panel or,
+// as its report reads, by root. "" otherwise.
+func (a *app) releasedBecameMaster(srv store.Server) string {
+	if srv.ReleaseDebtMaster == 0 || srv.Role != store.RoleUnassigned {
+		return ""
+	}
+	if v, ok := a.Monitor.View(srv.ID); ok && v.Snap != nil && v.Snap.RolePin != "" && v.Snap.RolePin != store.RoleMaster {
+		return ""
+	}
+	return fmt.Sprintf(textReleasedBecameMaster, a.releasedMasterName(srv))
 }
 
 // accountsLeftWarning is P548 for a master deleted while its agent is away:

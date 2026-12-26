@@ -210,6 +210,9 @@ func (s *Store) CreateTopology(masterServerID int64, replUser string, replPasswo
 	if err != nil {
 		return Topology{}, fmt.Errorf("read topology: %w", err)
 	}
+	if err := forgetReleasedMasterTx(tx, masterServerID); err != nil {
+		return Topology{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return Topology{}, fmt.Errorf("commit: %w", err)
 	}
@@ -316,6 +319,9 @@ func (s *Store) AddReplica(topologyID, serverID int64, databases []string) (Repl
 	rep, err := scanReplica(tx.QueryRow(`SELECT `+replicaColumns+` FROM replicas WHERE id = ?`, id))
 	if err != nil {
 		return Replica{}, fmt.Errorf("read replica: %w", err)
+	}
+	if err := forgetReleasedMasterTx(tx, serverID); err != nil {
+		return Replica{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Replica{}, fmt.Errorf("commit: %w", err)

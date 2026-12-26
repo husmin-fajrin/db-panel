@@ -297,7 +297,8 @@ func (a *app) resyncReplica(w http.ResponseWriter, r *http.Request) {
 const textDetachCandidate = "Promote ke %s mungkin sudah terkirim dan belum terbukti selesai, jadi server ini mungkin " +
 	"sudah menjadi master yang bisa ditulisi. Lepas replika tidak membuatnya baca-saja, dan bila MySQL-nya tidak " +
 	"terjangkau panel tidak bisa memeriksanya. Periksa di server ini sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE " +
-	"'%%read_only'; sebelum siapa pun membuka kunci master lama %s. Akun replikasinya di master %s dihapus."
+	"'%%read_only'; Siapa pun baru boleh membuka kunci master lama %s sesudah Anda memastikan kandidat promote itu " +
+	orchestrator.CandidateNotMaster + " Akun replikasinya di master %s dihapus."
 
 func (a *app) detachReplica(w http.ResponseWriter, r *http.Request) {
 	srv, rep, ok := a.replicaFromPath(w, r)

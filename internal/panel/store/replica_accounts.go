@@ -289,6 +289,21 @@ func (s *Store) SetReleaseDebt(serverID int64, source string) error {
 	return s.execOne(`UPDATE servers SET release_debt = ? WHERE id = ?`, source, serverID)
 }
 
+// CloseReleaseDebtKeepMaster clears the debt of a released candidate that
+// became master, and keeps the old master it names for the server page.
+func (s *Store) CloseReleaseDebtKeepMaster(serverID int64) error {
+	return s.execOne(`UPDATE servers SET release_debt = '', release_debt_error = '' WHERE id = ?`, serverID)
+}
+
+// forgetReleasedMasterTx drops what CloseReleaseDebtKeepMaster kept, once
+// the panel gives the server a role; a debt still owed keeps it.
+func forgetReleasedMasterTx(tx *sql.Tx, serverID int64) error {
+	if _, err := tx.Exec(`UPDATE servers SET release_debt_master = 0 WHERE id = ? AND release_debt = ''`, serverID); err != nil {
+		return fmt.Errorf("forget released master: %w", err)
+	}
+	return nil
+}
+
 // SetReleaseDebtError records why the last payment of the release debt
 // failed.
 func (s *Store) SetReleaseDebtError(serverID int64, cause string) error {
