@@ -132,6 +132,9 @@ const (
 // the panel just read with both flags ON holding transactions the master
 // lacks.
 type UnsentBox struct {
+	// RootOnly, when set, is all the job page shows: the candidate is
+	// detached and the panel cannot open the master.
+	RootOnly        string
 	Show            bool
 	JobID           string
 	Master          string
@@ -288,6 +291,11 @@ func (r *Runner) UnsentDecision(ctx context.Context, jobID string) (UnsentBox, e
 		r.noteBoxState(jobID, false, false)
 		return box, nil
 	}
+	// A detached candidate gets no box: the hold of "Buka master" and the
+	// send of "Teruskan promote" would both be refused.
+	if detached, err := r.candidateDetached(t); err != nil || detached {
+		return r.detachedDecision(ctx, t), nil
+	}
 	r.sentMu.Lock()
 	c := r.unsentCalls[jobID]
 	running := false
@@ -360,6 +368,35 @@ func (r *Runner) readUnsentBox(ctx context.Context, jobID string, t unlockTarget
 	box.OwnCount, box.CandidateHasAll, box.CandidateGTID = o.Own, o.HasAll, o.CandSet
 	box.OldAgent = r.oldBoxAgent(t)
 	return box, true
+}
+
+// candidateDetached reports whether t's candidate is no replica of its
+// job's topology.
+func (r *Runner) candidateDetached(t unlockTarget) (bool, error) {
+	rep, err := r.d.Store.GetReplicaByServer(t.candidate)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return rep.TopologyID != t.job.TopologyID, nil
+}
+
+// detachedDecision is UnsentDecision for a detached candidate: nothing to
+// add to "Buka kunci promote" when both servers read now say its unlock can
+// work (the candidate read-only with nothing of its own), else root's
+// command alone (RootOnly).
+func (r *Runner) detachedDecision(ctx context.Context, t unlockTarget) UnsentBox {
+	box := UnsentBox{JobID: t.job.ID}
+	o, err := r.readOwn(ctx, t.master, t.candidate)
+	works := err == nil && o.BothOn && o.Own == 0 && o.CandSet != ""
+	// A refusal names "Buka kunci promote" only while it works.
+	r.noteBoxState(t.job.ID, false, works)
+	if !works {
+		box.RootOnly = fmt.Sprintf(textDetachedRootUnlock, r.nameOf(t.candidate), r.nameOf(t.master))
+	}
+	return box
 }
 
 // oldBoxAgent is the name of the master's agent, else the candidate's,

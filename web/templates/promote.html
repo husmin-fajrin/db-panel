@@ -107,13 +107,27 @@
   <section class="card bg-base-100 mb-4">
     <div class="card-body gap-4 p-6">
       <h2>Pilih replika yang dijadikan master baru</h2>
+      {{with .View.Former}}
+      <div role="alert" class="banner banner-warning mb-0" data-former>{{template "banner-icon" "warning"}}
+        <div class="flex min-w-0 flex-1 flex-col items-start gap-2">
+        <p>{{.Text}} <a class="link" href="/jobs/{{.JobID}}">Buka pekerjaan promote itu</a></p>
+        {{if and .NeedsAck (not $.View.Branched)}}
+        <label class="flex items-start gap-2">
+          <input type="checkbox" class="checkbox checkbox-sm" name="accept_branched" value="former"{{if $.AcceptFormer}} checked{{end}}>
+          <span>{{.AckLabel}}</span>
+        </label>
+        {{end}}
+        </div>
+      </div>
+      {{end}}
       {{if .View.Branched}}
       <div role="alert" class="banner banner-error mb-0" data-branched>{{template "banner-icon" "error"}}
         <div class="flex min-w-0 flex-1 flex-col items-start gap-2">
         <p><strong>Replika bercabang.</strong> Masing-masing replika yang ditandai punya transaksi yang tidak dimiliki yang lain, jadi tidak ada replika yang memuat semuanya. Bila Anda memilih satu, replika lain yang bercabang tidak bisa mengikuti master baru dan harus dibangun ulang dari master baru; transaksi yang hanya ada di replika itu tidak masuk ke master baru.</p>
         <label class="flex items-start gap-2">
-          <input type="checkbox" class="checkbox checkbox-sm" name="accept_branched" value="1"{{if .AcceptBranched}} checked{{end}}>
-          <span>Saya setuju: replika lain yang bercabang dibangun ulang dari master baru.</span>
+          {{$both := and .View.Former .View.Former.NeedsAck}}
+          <input type="checkbox" class="checkbox checkbox-sm" name="accept_branched" value="{{if $both}}both{{else}}1{{end}}"{{if .AcceptBranched}} checked{{end}}>
+          <span>{{if $both}}{{.View.Former.BothLabel}}{{else}}Saya setuju: replika lain yang bercabang dibangun ulang dari master baru.{{end}}</span>
         </label>
         </div>
       </div>

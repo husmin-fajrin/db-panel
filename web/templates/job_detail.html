@@ -140,6 +140,7 @@
           <p class="text-sm">{{.}}</p>
         </div>
         {{end}}
+        {{with .RootOnly}}<p class="text-sm" data-root-only>{{.}}</p>{{end}}
         {{if .UnlockLock}}
         <div class="flex w-full flex-col items-start gap-2" data-unlock-lock>
           <p class="text-sm">{{.UnlockText}}</p>

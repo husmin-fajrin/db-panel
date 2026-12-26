@@ -8,6 +8,7 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
+	"github.com/husmin-fajrin/db-panel/internal/panel/web"
 )
 
 const (
@@ -81,4 +82,114 @@ func TestPromoteScreenSentLockRefusal(t *testing.T) {
 		wantBody(t, rec, "data-promote-blocked", template.HTMLEscapeString(want))
 		wantNoBody(t, rec, "Buka kunci promote")
 	}
+}
+
+const formerText = "Kandidat db-replika dilepas dan mungkin memuat tulisan sendiri <P686>."
+
+// formerView is a planned view naming a settled, held former candidate.
+func formerView(branched, needs bool) orchestrator.PromoteView {
+	v := plannedView()
+	v.Branched = branched
+	v.Former = &orchestrator.FormerCandidate{Name: "db-lepas", JobID: detachedJob, Text: formerText, NeedsAck: needs,
+		Ack: "Tulisan di db-lepas tertinggal <P696>.", AckLabel: "Saya setuju tertinggal <P697>.",
+		BothLabel: "Saya setuju keduanya <P698>."}
+	return v
+}
+
+func TestPromoteScreenFormerCandidate(t *testing.T) {
+	esc := template.HTMLEscapeString
+	for _, tc := range []struct {
+		name            string
+		branched, needs bool
+		want, not       []string
+	}{
+		{"needs tick", false, true,
+			[]string{"data-former", esc(formerText), `href="/jobs/` + detachedJob + `"`, `name="accept_branched" value="former"`,
+				esc("Saya setuju tertinggal <P697>.")}, []string{`value="both"`}},
+		{"holds nothing", false, false, []string{"data-former", esc(formerText)}, []string{`name="accept_branched"`}},
+		{"branched too", true, true, []string{"data-former", `name="accept_branched" value="both"`,
+			esc("Saya setuju keduanya <P698>.")}, []string{`value="former"`, `value="1"`}},
+		{"branched alone", true, false, []string{"data-former", `name="accept_branched" value="1"`},
+			[]string{`value="former"`, `value="both"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, f, _ := promoteEnv(t)
+			f.setView(formerView(tc.branched, tc.needs))
+			rec := e.do("GET", "/masters/1/promote", nil, e.cookie())
+			wantCode(t, rec, http.StatusOK)
+			wantBody(t, rec, tc.want...)
+			wantNoBody(t, rec, tc.not...)
+		})
+	}
+}
+
+// The former candidate's tick is its own answer: it is not the branched
+// replicas' acceptance, and the branched tick alone is not it.
+func TestPromotePostFormerTick(t *testing.T) {
+	for _, tc := range []struct {
+		name, value     string
+		branched        bool
+		ok              bool
+		branch, formerT bool
+	}{
+		{"no tick", "", false, false, false, false},
+		{"branched value alone", "1", false, false, false, false},
+		{"former", "former", false, true, false, true},
+		{"both", "both", true, true, true, true},
+		{"former while branched", "former", true, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, f, _ := promoteEnv(t)
+			f.setView(formerView(tc.branched, true))
+			form := promoteForm("2", "planned", "accept_unreachable", "4", "confirm_replica_name", "db-replika")
+			if tc.value != "" {
+				form.Set("accept_branched", tc.value)
+			}
+			rec := e.do("POST", "/masters/1/promote", withToken(t, e, form, web.ActPromote, "master", 1), e.cookie())
+			got := f.promoteList()
+			if !tc.ok {
+				wantCode(t, rec, http.StatusBadRequest)
+				if tc.value != "former" {
+					wantBody(t, rec, template.HTMLEscapeString("Tulisan di db-lepas tertinggal <P696>."))
+				}
+				if len(got) != 0 {
+					t.Fatalf("promote started: %+v", got)
+				}
+				return
+			}
+			wantCode(t, rec, http.StatusSeeOther)
+			if len(got) != 1 || got[0].AcceptFormer != tc.formerT || got[0].AcceptBranched != tc.branch {
+				t.Fatalf("StartPromote got %+v", got)
+			}
+		})
+	}
+}
+
+func TestJobPageSettledDetachedRootOnly(t *testing.T) {
+	e, f := detachedEnv(t)
+	const root = "Kunci tidak bisa dibuka dari panel: sudo dbpanel agent unlock-master <P695>."
+	f.mu.Lock()
+	f.unprovenText = nil
+	f.unlockOffered = map[string]bool{detachedJob: true}
+	f.unsentBox = map[string]orchestrator.UnsentBox{detachedJob: {JobID: detachedJob, RootOnly: root}}
+	f.mu.Unlock()
+	rec := e.do("GET", "/jobs/"+detachedJob, nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, template.HTMLEscapeString(root))
+	wantNoBody(t, rec, "Buka kunci promote", "Teruskan promote", "Buka master")
+}
+
+func TestDeleteDialogDetachedCandidate(t *testing.T) {
+	const want = "Jangan hapus server ini dari panel selagi promote ke server ini belum terbukti selesai: sesudah dihapus, " +
+		"panel tidak akan pernah bisa menuntaskannya dan topologi itu tidak bisa promote lagi."
+	e, f := detachedEnv(t)
+	rec := e.do("GET", "/servers/2", nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	wantNoBody(t, rec, template.HTMLEscapeString(want))
+	f.mu.Lock()
+	f.unprovenServer = 2
+	f.mu.Unlock()
+	rec = e.do("GET", "/servers/2", nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, template.HTMLEscapeString(want))
 }

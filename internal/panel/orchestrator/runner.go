@@ -2293,6 +2293,11 @@ type jobState struct {
 	// master locked until the guard's deadline (StartPromote refuses an
 	// emergency promotion meanwhile, SEC-66).
 	LockUnlocked bool `json:"lock_unlocked,omitempty"`
+	// DetachedSettled: the promote was settled after its candidate was
+	// detached, and that server reported a hold or promote record ("held")
+	// or a quarantine pin ("quarantined"); DetachedCandidate is its name.
+	DetachedSettled   string `json:"detached_settled,omitempty"`
+	DetachedCandidate string `json:"detached_candidate,omitempty"`
 	// Repointed: replicas "Arahkan replika lain" has finished with
 	// (repointed, or marked for a rebuild); Deferred: steps that ended
 	// with work left (the job ends partial at the first of them).

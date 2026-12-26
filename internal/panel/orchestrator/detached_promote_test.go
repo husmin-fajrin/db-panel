@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,15 +23,17 @@ const (
 		"selesai di sana: MySQL-nya baca-saja, tidak ada promote yang masih berjalan, dan perannya bukan master. Nyalakan " +
 		"server %[1]s beserta MySQL dan agent-nya; panel memeriksanya sendiri saat laporan server itu masuk, juga saat " +
 		"promote baru diminta. Bila server itu terbaca bisa ditulisi atau berperan master, dan tulisan yang hanya ada di " +
-		"sana memang tidak akan dipakai, karantina di server itu: sudo dbpanel agent set-role quarantined. Bila server itu " +
-		"tidak akan kembali, panel tidak punya tombol untuk menuntaskan promote itu; hubungi pengembang dbpanel."
+		"sana memang tidak akan dipakai, karantina di server itu: sudo dbpanel agent set-role quarantined. Jangan hapus " +
+		"server %[1]s dari panel selama promote itu belum tuntas: sesudah dihapus, panel tidak bisa menuntaskannya lagi dan " +
+		"topologi ini tidak bisa promote lagi. Bila server itu " +
+		"tidak akan pernah kembali, topologi ini tidak bisa promote lagi dari panel; hubungi pengembang dbpanel."
 	wantP684 = "Promote sebelumnya di topologi ini sudah dikirim ke kandidat tetapi belum terbukti selesai (pekerjaan %s), " +
 		"dan server kandidat itu sudah dihapus dari panel. Server itu mungkin sudah menjadi master yang bisa ditulisi, dan " +
-		"panel tidak bisa membacanya lagi. Promote baru di topologi ini tetap ditolak; panel tidak punya tombol untuk " +
-		"menuntaskan promote seperti itu. Hubungi pengembang dbpanel."
-	wantP685 = "Kandidat %[1]s sudah dilepas dari topologi ini. MySQL-nya kini baca-saja dan tidak ada promote yang masih " +
-		"berjalan di sana, jadi promote itu selesai tanpa mengganti master. Pekerjaan ini digagalkan. Master yang terdaftar " +
-		"tetap %[2]s; promote baru dimulai dari halaman master itu, dengan pemeriksaan yang biasa."
+		"panel tidak bisa membacanya lagi. Topologi ini tidak bisa promote lagi dari panel. Hubungi pengembang dbpanel."
+	wantP685 = "Kandidat %[1]s sudah dilepas dari topologi ini. MySQL-nya kini baca-saja, tidak ada promote yang masih " +
+		"berjalan di sana, dan agent-nya tidak melaporkan server itu ditahan, menyimpan catatan promote, atau dipin " +
+		"karantina. Transaksi di server itu tidak dibandingkan. Pekerjaan ini digagalkan. Master yang terdaftar tetap " +
+		"%[2]s; promote baru dimulai dari halaman master itu, dengan pemeriksaan yang biasa."
 	wantP686 = "Kandidat %[1]s sudah dilepas dari topologi ini. MySQL-nya kini baca-saja dan tidak ada promote yang masih " +
 		"berjalan di sana, tetapi agent-nya melaporkan server itu ditahan atau menyimpan catatan promote, jadi ia mungkin " +
 		"memuat tulisan sendiri. Pekerjaan ini digagalkan. Master yang terdaftar tetap %[2]s. Tulisan yang hanya ada di " +
@@ -40,6 +43,19 @@ const (
 		"ini digagalkan. Master yang terdaftar tetap %[2]s. Tulisan yang hanya ada di %[1]s tidak ikut ke master baru pada " +
 		"promote berikutnya."
 	wantP688 = "Bila master %s masih terkunci, muat ulang halaman pekerjaan ini: langkah untuk membukanya ada di sana."
+	wantP690 = "Promote itu promote terencana: master %s dikunci untuknya, dan selama masih terkunci aplikasi tidak bisa " +
+		"menulis. " + wantRootUnlockIf
+	wantRootUnlockIf = "Bila master masih terkunci, buka di server master: sudo dbpanel agent unlock-master, hanya " +
+		"sesudah Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca " +
+		"baca-saja di server kandidat itu sendiri, atau host-nya mati."
+	wantP691 = "Keadaan promote sebelumnya tidak bisa dibaca dari penyimpanan panel sekarang, jadi belum diketahui apa " +
+		"yang bisa dilakukan. Muat ulang halaman ini sebentar lagi; jangan mulai pekerjaan baru atau membuka master " +
+		"berdasarkan halaman ini."
+	wantP695 = "Kandidat %[1]s sudah dilepas dari topologi ini, dan kunci master %[2]s tidak bisa dibuka dari panel " +
+		"sekarang: %[1]s memegang transaksi yang tidak ada di %[2]s, tidak baca-saja, atau salah satu server tidak bisa " +
+		"dibaca. " + wantRootUnlockIf + " Transaksi yang hanya ada di %[1]s tidak ikut ke %[2]s."
+	wantP696 = "Server %s dulu kandidat promote yang sudah dikirim, lalu dilepas. Tulisan yang dibuat di server itu tetap " +
+		"tertinggal di sana dan tidak ada di master baru. Centang persetujuan itu untuk melanjutkan promote."
 )
 
 // detachedSent is a rig whose sent promote to cand is unproven and whose
@@ -108,6 +124,9 @@ func TestPromoteRefusalAfterCandidateDetach(t *testing.T) {
 				p = g.emergencyToB()
 			}
 			want := fmt.Sprintf(wantP683, "cand")
+			if !emergency {
+				want += " " + fmt.Sprintf(wantP690, "db-master")
+			}
 			if _, err := g.e.r.StartPromote(context.Background(), p); err == nil || err.Error() != want {
 				t.Fatalf("StartPromote = %v\nwant %s", err, want)
 			}
@@ -136,7 +155,7 @@ func TestDetachedPromoteCandidateDeleted(t *testing.T) {
 	if err := g.e.r.DeleteServer(context.Background(), g.c.id); err != nil {
 		t.Fatalf("delete of the detached candidate: %v", err)
 	}
-	want := fmt.Sprintf(wantP684, id)
+	want := fmt.Sprintf(wantP684, id) + " " + fmt.Sprintf(wantP690, "db-master")
 	_, err := g.e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.b.id})
 	if err == nil || err.Error() != want {
 		t.Fatalf("StartPromote = %v\nwant %s", err, want)
@@ -300,5 +319,209 @@ func TestDetachedPromoteSettlesHeldAndQuarantined(t *testing.T) {
 				t.Fatalf("job = %s %q\nwant %q", j.Status, j.Error, want)
 			}
 		})
+	}
+}
+
+// ownGTID is masterGTID plus one transaction of the candidate's own.
+const ownGTID = masterGTID + ",99999999-0000-0000-0000-000000000009:1"
+
+// settled is a detached, sent promote settled from the candidate reading cs
+// with its role pinned pin.
+func settled(t *testing.T, emergency bool, cs proto.MySQLStatus, pin string) (*promoteRig, string) {
+	t.Helper()
+	g, id := detachedSent(t, emergency)
+	g.back(cs, pin)
+	g.e.r.SettleDetachedPromote(context.Background(), g.m.id)
+	if emergency {
+		g.h.set(g.m.id, monitor.View{Status: monitor.Status{Code: monitor.StatusAgentOffline}, ReceivedAt: time.Now(),
+			Snap: &proto.HealthSnapshot{MySQLOK: true, GTIDExecuted: masterGTID}})
+	}
+	if got := g.promotion().Status; got != promotionFailed {
+		t.Fatalf("promotion = %s, want settled", got)
+	}
+	return g, id
+}
+
+// After a planned settle a candidate holding transactions of its own gets no
+// decision box: every button of it would be refused. The job page's read
+// names root's command instead.
+func TestSettledDetachedShowsNoDecisionBox(t *testing.T) {
+	for _, pin := range []string{store.RoleQuarantined, store.RoleUnassigned} {
+		t.Run(pin, func(t *testing.T) {
+			cs := lockedRO()
+			cs.GTIDExecuted = ownGTID
+			g, id := settled(t, false, cs, pin)
+			box, err := g.e.r.UnsentDecision(context.Background(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := fmt.Sprintf(wantP695, "cand", "db-master"); box.Show || box.RootOnly != want {
+				t.Fatalf("box = %+v\nwant root only %q", box, want)
+			}
+			// No refusal may point at "Buka kunci promote".
+			if _, known := g.e.r.UnsentBoxState(id); known {
+				t.Fatal("box state noted as known")
+			}
+		})
+	}
+	t.Run("master unreadable", func(t *testing.T) {
+		g, id := settled(t, false, lockedRO(), store.RoleReplica)
+		g.offline(g.m)
+		box, err := g.e.r.UnsentDecision(context.Background(), id)
+		if err != nil || box.RootOnly != fmt.Sprintf(wantP695, "cand", "db-master") {
+			t.Fatalf("box = %+v, %v", box, err)
+		}
+	})
+}
+
+// "Buka kunci promote" of the settled job works with the candidate detached.
+func TestSettledDetachedUnlockWorks(t *testing.T) {
+	for _, pin := range []string{store.RoleReplica, store.RoleUnassigned} {
+		t.Run(pin, func(t *testing.T) {
+			g, id := settled(t, false, lockedRO(), pin)
+			e := g.e
+			box, err := e.r.UnsentDecision(context.Background(), id)
+			if err != nil || box.Show || box.RootOnly != "" || !e.r.UnlockLockOffered(id) {
+				t.Fatalf("box = %+v, %v: want the unlock button alone", box, err)
+			}
+			mark := g.m.mark()
+			out, err := e.r.UnlockPromoteLock(context.Background(), id)
+			if err != nil || out != UnlockOpened {
+				t.Fatalf("UnlockPromoteLock = %v, %v", out, err)
+			}
+			if !slices.Contains(g.m.cmds(mark), "mysql.unlockPromote") {
+				t.Fatal("the master was not asked to unlock")
+			}
+			var p proto.UnlockPromoteParams
+			g.m.params("mysql.unlockPromote", &p)
+			if p.Candidate.Host != "10.0.0.2" || p.Candidate.User != g.topo.ReplUser || p.Candidate.Password == "" ||
+				!p.Candidate.Verify {
+				t.Fatalf("candidate credential = %s@%s verify=%v", p.Candidate.User, p.Candidate.Host, p.Candidate.Verify)
+			}
+			if st := e.storedState(id); !st.LockUnlocked {
+				t.Fatal("unlock not recorded")
+			}
+			_, err = e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.b.id})
+			if _, locked := errors.AsType[*LockStandsError](err); locked {
+				t.Fatalf("StartPromote after the unlock = %v", err)
+			}
+		})
+	}
+}
+
+// A candidate settled as held or quarantined is named on the promote view,
+// and a new promote needs the consent tick unless its status proves it holds
+// nothing of its own.
+func TestNewPromoteAfterHeldSettleNeedsConsent(t *testing.T) {
+	yes, no := true, false
+	for _, tc := range []struct {
+		name string
+		set  func(g *promoteRig, cs proto.MySQLStatus)
+		need bool
+	}{
+		{"nothing of its own", func(g *promoteRig, cs proto.MySQLStatus) {}, false},
+		{"record, not opened, nothing of its own", func(g *promoteRig, cs proto.MySQLStatus) {
+			cs.PromoteOldSource, cs.OpenProved = "10.0.0.1:3306", &no
+			g.c.reply("mysql.status", cs)
+		}, false},
+		{"open proved", func(g *promoteRig, cs proto.MySQLStatus) {
+			cs.PromoteOldSource, cs.OpenProved = "10.0.0.1:3306", &yes
+			g.c.reply("mysql.status", cs)
+		}, true},
+		{"record without proof field", func(g *promoteRig, cs proto.MySQLStatus) {
+			cs.PromoteOldSource = "10.0.0.1:3306"
+			g.c.reply("mysql.status", cs)
+		}, true},
+		{"own transactions", func(g *promoteRig, cs proto.MySQLStatus) {
+			cs.GTIDExecuted = ownGTID
+			g.c.reply("mysql.status", cs)
+		}, true},
+		{"empty set", func(g *promoteRig, cs proto.MySQLStatus) {
+			cs.GTIDExecuted = ""
+			g.c.reply("mysql.status", cs)
+		}, true},
+		{"writable", func(g *promoteRig, cs proto.MySQLStatus) {
+			cs.ReadOnly, cs.SuperReadOnly = false, false
+			g.c.reply("mysql.status", cs)
+		}, true},
+		{"status fails", func(g *promoteRig, _ proto.MySQLStatus) { g.c.fail("mysql.status", "MySQL tidak menjawab") }, true},
+		{"offline", func(g *promoteRig, _ proto.MySQLStatus) { g.offline(g.c) }, true},
+		{"master never reported", func(g *promoteRig, _ proto.MySQLStatus) { g.offline(g.m) }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cs := lockedRO()
+			cs.HeldSince = 1796000000
+			g, id := settled(t, true, cs, store.RoleReplica)
+			tc.set(g, cs)
+			v, err := g.e.r.PromoteView(context.Background(), g.m.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Former == nil || v.Former.JobID != id || v.Former.Text != fmt.Sprintf(wantP686, "cand", "db-master") ||
+				v.Former.NeedsAck != tc.need {
+				t.Fatalf("former = %+v, want needs ack %v", v.Former, tc.need)
+			}
+			p := g.emergencyToB()
+			if tc.need {
+				want := fmt.Sprintf(wantP696, "cand")
+				if _, err := g.e.r.StartPromote(context.Background(), p); err == nil || err.Error() != want {
+					t.Fatalf("StartPromote without the tick = %v\nwant %s", err, want)
+				}
+				p.AcceptFormer = true
+			}
+			nid, err := g.e.r.StartPromote(context.Background(), p)
+			if err != nil {
+				t.Fatalf("StartPromote: %v", err)
+			}
+			g.e.waitIdle(nid)
+		})
+	}
+}
+
+// A new promote that failed before sending does not drop the notice.
+func TestHeldSettleNoticeSurvivesFailedPromote(t *testing.T) {
+	cs := lockedRO()
+	cs.HeldSince, cs.GTIDExecuted = 1796000000, ownGTID
+	g, id := settled(t, true, cs, store.RoleQuarantined)
+	if _, err := g.e.st.AddPromotion(store.Promotion{TopologyID: g.topo.ID, Mode: proto.PromoteEmergency,
+		OldMasterServerID: g.m.id, NewMasterServerID: g.b.id, StartedAt: time.Now(), Status: promotionFailed}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := g.e.r.PromoteView(context.Background(), g.m.id)
+	if err != nil || v.Former == nil || v.Former.JobID != id || !v.Former.NeedsAck {
+		t.Fatalf("former = %+v, %v", v.Former, err)
+	}
+	// Ulangi of a promote of its own is never held back by it.
+	if f, err := g.e.r.formerCandidate(g.topo); err != nil || f == nil {
+		t.Fatalf("formerCandidate = %+v, %v", f, err)
+	}
+}
+
+func TestNoFormerNoticeAfterPlainSettle(t *testing.T) {
+	g, _ := settled(t, true, lockedRO(), store.RoleReplica)
+	v, err := g.e.r.PromoteView(context.Background(), g.m.id)
+	if err != nil || v.Former != nil {
+		t.Fatalf("former = %+v, %v", v.Former, err)
+	}
+}
+
+func TestDetachedUnprovenForDeleteDialog(t *testing.T) {
+	g, _ := detachedSent(t, true)
+	if !g.e.r.DetachedUnproven(g.c.id) || g.e.r.DetachedUnproven(g.b.id) {
+		t.Fatal("want the detached candidate alone")
+	}
+	g.back(lockedRO(), store.RoleReplica)
+	g.e.r.SettleDetachedPromote(context.Background(), g.m.id)
+	if g.e.r.DetachedUnproven(g.c.id) {
+		t.Fatal("still unproven after the settle")
+	}
+}
+
+// A store that cannot be read never brings the old text back.
+func TestDetachedPromoteTextStoreError(t *testing.T) {
+	g, id := detachedSent(t, true)
+	g.e.st.Close()
+	if got := g.e.r.DetachedPromoteText(id); got != wantP691 {
+		t.Fatalf("DetachedPromoteText = %q", got)
 	}
 }

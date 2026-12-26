@@ -130,6 +130,10 @@ type PromoteParams struct {
 	// transactions it lacks are rebuilt (repoint finds them needs_rebuild;
 	// spec 5.2).
 	AcceptBranched bool
+	// AcceptFormer: the operator accepted that writes made on a detached
+	// former candidate (PromoteView.Former) stay behind there. Only a start
+	// reads it; it is not kept with the job.
+	AcceptFormer bool
 	// BackupAck: the user ticked that the master is backed up (form
 	// backup_ack=1); a planned promote needs it when the gate's backup row
 	// asks for it (no backup folder set, GateResult.NeedsBackupAck).

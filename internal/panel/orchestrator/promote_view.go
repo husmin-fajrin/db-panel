@@ -136,6 +136,20 @@ type PromoteView struct {
 	// GTID set holds transactions of this topology's master; an emergency
 	// view only (WB-3, N4).
 	Outside []string
+	// Former is the detached candidate the latest settled promote was sent
+	// to, when it reported a hold, a promote record or a quarantine pin.
+	Former *FormerCandidate
+}
+
+// FormerCandidate is a detached candidate that may hold writes of its own.
+type FormerCandidate struct {
+	Name, JobID, Text string
+	// NeedsAck: its status does not prove it holds nothing of its own; a new
+	// promote needs PromoteParams.AcceptBranched.
+	NeedsAck                 bool
+	Ack, AckLabel, BothLabel string
+
+	serverID int64
 }
 
 // Reasons a replica cannot be chosen.
@@ -252,6 +266,12 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 		} else {
 			r.log.Debug("binlog tail for promote", "server_id", masterServerID, "err", logErr(err))
 		}
+	}
+	if v.Former, err = r.formerCandidate(topo); err != nil {
+		return PromoteView{}, err
+	}
+	if v.Former != nil {
+		v.Former.NeedsAck = r.formerNeedsAck(ctx, v.Former.serverID, v.LastMasterGTID)
 	}
 	var masterDBs []string
 	if inv, err := r.d.Store.GetInventory(masterServerID); err == nil {

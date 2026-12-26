@@ -8,6 +8,7 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -24,19 +25,21 @@ const (
 		"perannya bukan master. Nyalakan server %[1]s beserta MySQL dan agent-nya; panel memeriksanya sendiri saat " +
 		"laporan server itu masuk, juga saat promote baru diminta. Bila server itu terbaca bisa ditulisi atau berperan " +
 		"master, dan tulisan yang hanya ada di sana memang tidak akan dipakai, karantina di server itu: sudo dbpanel " +
-		"agent set-role quarantined. Bila server itu tidak akan kembali, panel tidak punya tombol untuk menuntaskan " +
-		"promote itu; hubungi pengembang dbpanel."
+		"agent set-role quarantined. Jangan hapus server %[1]s dari panel selama promote itu belum tuntas: sesudah " +
+		"dihapus, panel tidak bisa menuntaskannya lagi dan topologi ini tidak bisa promote lagi. Bila server itu tidak " +
+		"akan pernah kembali, topologi ini tidak bisa promote lagi dari panel; hubungi pengembang dbpanel."
 	// textPromoteCandidateDeleted is P684 (the job): P683 once the
 	// candidate's server was deleted from the panel.
 	textPromoteCandidateDeleted = "Promote sebelumnya di topologi ini sudah dikirim ke kandidat tetapi belum " +
 		"terbukti selesai (pekerjaan %s), dan server kandidat itu sudah dihapus dari panel. Server itu mungkin sudah " +
-		"menjadi master yang bisa ditulisi, dan panel tidak bisa membacanya lagi. Promote baru di topologi ini tetap " +
-		"ditolak; panel tidak punya tombol untuk menuntaskan promote seperti itu. Hubungi pengembang dbpanel."
+		"menjadi master yang bisa ditulisi, dan panel tidak bisa membacanya lagi. Topologi ini tidak bisa promote lagi " +
+		"dari panel. Hubungi pengembang dbpanel."
 	// textDetachedSettled is P685 (%[1]s: the candidate, %[2]s: the
 	// master): the job's error once the detached candidate proved it over.
-	textDetachedSettled = "Kandidat %[1]s sudah dilepas dari topologi ini. MySQL-nya kini baca-saja dan tidak ada " +
-		"promote yang masih berjalan di sana, jadi promote itu selesai tanpa mengganti master. Pekerjaan ini digagalkan. " +
-		"Master yang terdaftar tetap %[2]s; promote baru dimulai dari halaman master itu, dengan pemeriksaan yang biasa."
+	textDetachedSettled = "Kandidat %[1]s sudah dilepas dari topologi ini. MySQL-nya kini baca-saja, tidak ada " +
+		"promote yang masih berjalan di sana, dan agent-nya tidak melaporkan server itu ditahan, menyimpan catatan " +
+		"promote, atau dipin karantina. Transaksi di server itu tidak dibandingkan. Pekerjaan ini digagalkan. Master " +
+		"yang terdaftar tetap %[2]s; promote baru dimulai dari halaman master itu, dengan pemeriksaan yang biasa."
 	// textDetachedSettledHeld is P686: P685 for a candidate that reports a
 	// promote record or a hold.
 	textDetachedSettledHeld = "Kandidat %[1]s sudah dilepas dari topologi ini. MySQL-nya kini baca-saja dan tidak " +
@@ -53,6 +56,37 @@ const (
 	// P687 for a planned promote whose lock may stand.
 	textDetachedSettledLocked = "Bila master %s masih terkunci, muat ulang halaman pekerjaan ini: langkah untuk " +
 		"membukanya ada di sana."
+	// textDetachedPlannedLocked is P690 (the old master): added to P683 and
+	// P684 for a planned promote whose lock may stand.
+	textDetachedPlannedLocked = "Promote itu promote terencana: master %s dikunci untuknya, dan selama masih terkunci " +
+		"aplikasi tidak bisa menulis. " + textRootUnlockIf
+	// textDetachedUnread is P691: the state of an earlier promote cannot be
+	// read from the store.
+	textDetachedUnread = "Keadaan promote sebelumnya tidak bisa dibaca dari penyimpanan panel sekarang, jadi belum " +
+		"diketahui apa yang bisa dilakukan. Muat ulang halaman ini sebentar lagi; jangan mulai pekerjaan baru atau " +
+		"membuka master berdasarkan halaman ini."
+	// textDetachedRootUnlock is P695 (%[1]s: the candidate, %[2]s: the
+	// master): the job page's words when the panel cannot open the master of
+	// a detached candidate.
+	textDetachedRootUnlock = "Kandidat %[1]s sudah dilepas dari topologi ini, dan kunci master %[2]s tidak bisa dibuka " +
+		"dari panel sekarang: %[1]s memegang transaksi yang tidak ada di %[2]s, tidak baca-saja, atau salah satu server " +
+		"tidak bisa dibaca. " + textRootUnlockIf + " Transaksi yang hanya ada di %[1]s tidak ikut ke %[2]s."
+	// textFormerConsent is P696 (the former candidate): the refusal of a new
+	// promote without the tick.
+	textFormerConsent = "Server %s dulu kandidat promote yang sudah dikirim, lalu dilepas. Tulisan yang dibuat di server " +
+		"itu tetap tertinggal di sana dan tidak ada di master baru. Centang persetujuan itu untuk melanjutkan promote."
+	// textFormerTick is P697: the tick's label.
+	textFormerTick = "Saya setuju: tulisan yang dibuat di server %s tetap tertinggal di sana dan tidak ada di master baru."
+	// textFormerTickBranched is P698: the one tick's label when the replicas
+	// are branched too.
+	textFormerTickBranched = "Saya setuju: replika lain yang bercabang dibangun ulang dari master baru, dan tulisan " +
+		"yang dibuat di server %s tetap tertinggal di sana dan tidak ada di master baru."
+)
+
+// The values of jobState.DetachedSettled.
+const (
+	detachedHeld        = "held"
+	detachedQuarantined = "quarantined"
 )
 
 // detachedPromote is the unproven promote a topology is left with after
@@ -111,27 +145,45 @@ func (r *Runner) readDetachedPromote(topo store.Topology) (d detachedPromote, ok
 }
 
 func (r *Runner) detachedText(d detachedPromote) string {
+	text := fmt.Sprintf(textPromoteCandidateDetached, r.nameOf(d.st.CandidateServerID))
 	if d.deleted {
-		return fmt.Sprintf(textPromoteCandidateDeleted, d.job.ID)
+		text = fmt.Sprintf(textPromoteCandidateDeleted, d.job.ID)
 	}
-	return fmt.Sprintf(textPromoteCandidateDetached, r.nameOf(d.st.CandidateServerID))
+	if d.job.Kind == KindPromotePlanned && d.st.LockTried && !d.st.LockUnlocked {
+		master := d.st.MasterServerID
+		if master == 0 {
+			master = d.job.ServerID
+		}
+		text += " " + fmt.Sprintf(textDetachedPlannedLocked, r.nameOf(master))
+	}
+	return text
 }
 
 // DetachedPromoteText is P683 (or P684) when jobID is a sent, unproven
-// promote whose candidate was detached; "" otherwise, or when it cannot
-// be read.
+// promote whose candidate was detached, and P691 when the store cannot say;
+// "" otherwise.
 func (r *Runner) DetachedPromoteText(jobID string) string {
+	unread := func(err error) string {
+		if errors.Is(err, store.ErrNotFound) {
+			return ""
+		}
+		r.log.Warn("detached promote not read", "job", jobID, "err", err)
+		return textDetachedUnread
+	}
 	j, _, err := r.d.Store.GetJob(jobID)
-	if err != nil || !isPromote(j.Kind) {
+	if err != nil {
+		return unread(err)
+	}
+	if !isPromote(j.Kind) {
 		return ""
 	}
 	topo, err := r.d.Store.GetTopology(j.TopologyID)
 	if err != nil {
-		return ""
+		return unread(err)
 	}
 	d, ok, err := r.readDetachedPromote(topo)
 	if err != nil {
-		r.log.Warn("detached promote not read", "job", jobID, "err", err)
+		return unread(err)
 	}
 	if !ok || d.job.ID != jobID {
 		return ""
@@ -183,6 +235,13 @@ func (r *Runner) SettleDetachedPromote(ctx context.Context, masterID int64) {
 		return
 	}
 	text, result := textDetachedSettled, "kandidat baca-saja, tanpa promote yang berjalan"
+	st := d.st
+	switch rd.reported {
+	case reportQuarantined:
+		st.DetachedSettled = detachedQuarantined
+	case reportHeld:
+		st.DetachedSettled = detachedHeld
+	}
 	switch rd.reported {
 	case reportQuarantined:
 		text, result = textDetachedSettledQuarantined, "kandidat dipin karantina"
@@ -190,11 +249,14 @@ func (r *Runner) SettleDetachedPromote(ctx context.Context, masterID int64) {
 		text, result = textDetachedSettledHeld, "kandidat ditahan atau menyimpan catatan promote"
 	}
 	candName, masterName := r.nameOf(cand), r.nameOf(masterID)
+	if st.DetachedSettled != "" {
+		st.DetachedCandidate = candName
+	}
 	text = fmt.Sprintf(text, candName, masterName)
 	if d.job.Kind == KindPromotePlanned && d.st.LockTried {
 		text += " " + fmt.Sprintf(textDetachedSettledLocked, masterName)
 	}
-	if _, _, err := r.storeSentFailed(d.job, d.st, text, "warn"); err != nil {
+	if _, _, err := r.storeSentFailed(d.job, st, text, "warn"); err != nil {
 		r.log.Warn("detached promote not settled", "job", d.job.ID, "err", logErr(err))
 		return
 	}
@@ -251,4 +313,111 @@ func (r *Runner) startSettle(masterID int64) {
 		defer r.debtMu.Unlock()
 		delete(r.settleBusy, masterID)
 	}()
+}
+
+// formerCandidate is the detached candidate of the newest promotion settled
+// as held or quarantined since a promote of topo last finished, without its
+// consent words and tick; nil when there is none, or once the server is a
+// replica of topo again (it is judged as a candidate then). It reads only
+// the store: a promote that failed before sending does not hide it.
+func (r *Runner) formerCandidate(topo store.Topology) (*FormerCandidate, error) {
+	proms, err := r.d.Store.ListPromotions(topo.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range proms { // newest first
+		if p.Status == promotionDone {
+			break
+		}
+		if p.JobID == "" {
+			continue
+		}
+		j, _, err := r.d.Store.GetJob(p.JobID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var st jobState
+		if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil {
+			return nil, err
+		}
+		if st.DetachedSettled == "" {
+			continue
+		}
+		rep, err := r.d.Store.GetReplicaByServer(st.CandidateServerID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		if err == nil && rep.TopologyID == topo.ID {
+			continue
+		}
+		text := textDetachedSettledHeld
+		if st.DetachedSettled == detachedQuarantined {
+			text = textDetachedSettledQuarantined
+		}
+		name, master := st.DetachedCandidate, r.nameOf(topo.MasterServerID)
+		return &FormerCandidate{Name: name, JobID: j.ID, Text: fmt.Sprintf(text, name, master),
+			Ack: fmt.Sprintf(textFormerConsent, name), AckLabel: fmt.Sprintf(textFormerTick, name),
+			BothLabel: fmt.Sprintf(textFormerTickBranched, name), serverID: st.CandidateServerID}, nil
+	}
+	return nil, nil
+}
+
+// formerNeedsAck reports whether serverID's mysql.status, read now, does
+// not prove that it holds nothing of its own: it is read-only, no promote
+// of it is proved to have opened it, and its executed set, readable and not
+// empty, holds nothing master lacks. Unread is never none.
+func (r *Runner) formerNeedsAck(ctx context.Context, serverID int64, master string) bool {
+	var cs proto.MySQLStatus
+	sctx, cancel := context.WithTimeout(ctx, sentStatusRead)
+	defer cancel()
+	if err := r.d.Hub.Call(sctx, serverID, "mysql.status", nil, &cs); err != nil {
+		return true
+	}
+	if !noWrites(cs.ReadOnly, cs.SuperReadOnly) {
+		return true
+	}
+	if cs.OpenProved != nil && *cs.OpenProved || cs.OpenProved == nil && cs.PromoteOldSource != "" {
+		return true
+	}
+	own, _, err := compareSets(cs.GTIDExecuted, master)
+	return err != nil || cs.GTIDExecuted == "" || master == "" || own > 0
+}
+
+// refuseFormerWrites refuses a new promote of topo without the consent tick
+// while a detached former candidate may hold writes of its own; seen is what
+// the view read (nil: nothing, so its status is unread).
+func (r *Runner) refuseFormerWrites(topo store.Topology, seen *FormerCandidate, ticked bool) error {
+	f, err := r.formerCandidate(topo)
+	if err != nil || f == nil || ticked {
+		return err
+	}
+	if seen != nil && seen.JobID == f.JobID && !seen.NeedsAck {
+		return nil
+	}
+	return errors.New(f.Ack)
+}
+
+// DetachedUnproven reports whether serverID is the detached candidate of a
+// sent, unproven promote: deleting it from the panel ends the way to settle
+// it. What cannot be read answers true.
+func (r *Runner) DetachedUnproven(serverID int64) bool {
+	topos, err := r.d.Store.ListTopologies()
+	if err != nil {
+		r.log.Warn("detached promotes not read", "err", err)
+		return true
+	}
+	for _, topo := range topos {
+		d, ok, err := r.readDetachedPromote(topo)
+		if err != nil {
+			r.log.Warn("detached promote not read", "topology_id", topo.ID, "err", err)
+			return true
+		}
+		if ok && d.st.CandidateServerID == serverID {
+			return true
+		}
+	}
+	return false
 }

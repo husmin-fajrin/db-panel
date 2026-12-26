@@ -76,6 +76,7 @@ type Orchestrator interface {
 	// DetachedPromoteText words a sent, unproven promote whose candidate was
 	// detached ("" for any other job); SettleDetachedPromote settles it
 	// when the candidate proves it over, and changes nothing otherwise.
+	DetachedUnproven(serverID int64) bool
 	DetachedPromoteText(jobID string) string
 	SettleDetachedPromote(ctx context.Context, masterID int64)
 	// RetryRefused says why Ulangi of a job is refused whatever is

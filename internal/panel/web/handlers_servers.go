@@ -942,6 +942,9 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 		p.ReleaseDebt = text
 		p.DeleteWarnings = append(p.DeleteWarnings, text)
 	}
+	if a.Orchestrator.DetachedUnproven(p.Server.ID) {
+		p.DeleteWarnings = append(p.DeleteWarnings, textDeleteDetachedCandidate)
+	}
 	if !p.Online {
 		warn, err := a.accountsLeftWarning(p.Server)
 		if err != nil {
@@ -997,6 +1000,10 @@ const (
 		"administrator MySQL. Baru sesudah itu STOP REPLICA; RESET REPLICA ALL; " +
 		"lalu jalankan sudo dbpanel agent set-role master dan sudo dbpanel agent unlock-master. Lewat jalan itu panel " +
 		"tidak tahu server ini sudah menjadi master: jangan jalankan \"Promote darurat\" dari halaman master lama."
+	// textDeleteDetachedCandidate is P699, in the delete dialog of the
+	// detached candidate of a sent, unproven promote.
+	textDeleteDetachedCandidate = "Jangan hapus server ini dari panel selagi promote ke server ini belum terbukti " +
+		"selesai: sesudah dihapus, panel tidak akan pernah bisa menuntaskannya dan topologi itu tidak bisa promote lagi."
 	// textDeleteMayBeMaster is P663, P563 for that server: the old master's
 	// name.
 	textDeleteMayBeMaster = "Server ini mungkin sudah menjadi master yang bisa ditulisi: promote ke server ini mungkin " +

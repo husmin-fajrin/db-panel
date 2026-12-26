@@ -73,6 +73,8 @@ type promoteChoice struct {
 	AcceptPartial     []int64
 	AcceptUnreachable []int64
 	AcceptBranched    bool
+	// AcceptFormer: the tick on a detached former candidate's writes.
+	AcceptFormer bool
 	// ConfirmName is the typed old master's name, ConfirmReplicaName the
 	// typed candidate's name, both trimmed.
 	ConfirmName        string
@@ -83,7 +85,12 @@ type promoteChoice struct {
 }
 
 func parsePromoteChoice(r *http.Request) promoteChoice {
-	c := promoteChoice{Mode: r.PostFormValue("mode"), AcceptBranched: r.PostFormValue("accept_branched") == "1",
+	// The one consent box's value says what its words covered: "1" the
+	// branched replicas, "former" a detached former candidate's writes,
+	// "both" the two of them.
+	consent := r.PostFormValue("accept_branched")
+	c := promoteChoice{Mode: r.PostFormValue("mode"), AcceptBranched: consent == "1" || consent == "both",
+		AcceptFormer:       consent == "former" || consent == "both",
 		ConfirmName:        strings.TrimSpace(r.PostFormValue("confirm_name")),
 		ConfirmReplicaName: strings.TrimSpace(r.PostFormValue("confirm_replica_name")),
 		OldMasterDead:      r.PostFormValue("old_master_dead") == "1"}
@@ -225,6 +232,7 @@ type promotePage struct {
 	BlockedJobLink      string
 	Local               bool
 	AcceptBranched      bool
+	AcceptFormer        bool
 	// Selected is the checked candidate (0: none); its names and
 	// ConfirmText are the button's until the user picks another.
 	Selected            int64
@@ -436,6 +444,12 @@ func checkPromote(v orchestrator.PromoteView, choice promoteChoice) (orchestrato
 	if !cand.Eligible {
 		return params, fmt.Sprintf(msgPromoteNotPick, cand.Name, cand.Reason)
 	}
+	if f := v.Former; f != nil && f.NeedsAck {
+		if !choice.AcceptFormer {
+			return params, f.Ack
+		}
+		params.AcceptFormer = true
+	}
 	if v.Branched {
 		if !choice.AcceptBranched {
 			return params, msgPromoteBranched
@@ -644,7 +658,7 @@ func (a *app) newPromotePage(r *http.Request, srv store.Server, topo store.Topol
 		}
 	}
 	if choice != nil {
-		p.AcceptBranched = choice.AcceptBranched
+		p.AcceptBranched, p.AcceptFormer = choice.AcceptBranched, choice.AcceptFormer
 		if slices.ContainsFunc(p.Rows, func(row promoteRow) bool { return row.ServerID == choice.Candidate && row.Selectable }) {
 			p.Selected = choice.Candidate
 		}

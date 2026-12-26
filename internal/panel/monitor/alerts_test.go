@@ -4458,11 +4458,15 @@ func TestPromotePartialMessageAfterCandidateDetach(t *testing.T) {
 	const wantP689 = "promote sudah dikirim ke db-baru tetapi belum terbukti selesai, dan db-baru sudah dilepas dari " +
 		"topologi ini, sehingga mungkin sudah menjadi master yang bisa ditulisi. Buka pekerjaan promote itu di halaman " +
 		"Pekerjaan: di sana tertulis apa yang bisa dilakukan."
+	const wantP692 = " Master db-lama mungkin masih dikunci untuk promote terencana itu, jadi aplikasi tidak bisa menulis; " +
+		"cara membukanya tertulis di halaman pekerjaan itu."
 	for _, tc := range []struct {
 		name, params string
 		detached     bool
 	}{
 		{"sent, detached", `{"promote_sent":true}`, true},
+		{"sent, detached, locked", `{"promote_sent":true,"lock_tried":true}`, true},
+		{"sent, detached, unlocked", `{"promote_sent":true,"lock_tried":true,"lock_unlocked":true}`, true},
 		{"sent, still a replica", `{"promote_sent":true}`, false},
 		{"past the point, detached", `{"promote_sent":true,"past_point":true}`, false},
 	} {
@@ -4490,12 +4494,31 @@ func TestPromotePartialMessageAfterCandidateDetach(t *testing.T) {
 			}
 			r.m.tick()
 			msg := r.openAlert(rID, KindPromotePartial).Message
-			if tc.detached && msg != head+wantP689 {
-				t.Errorf("message = %q\nwant %q", msg, head+wantP689)
+			want := head + wantP689
+			if tc.name == "sent, detached, locked" {
+				want += wantP692
+			}
+			if tc.detached && msg != want {
+				t.Errorf("message = %q\nwant %q", msg, want)
 			}
 			if !tc.detached && !strings.Contains(msg, `"Ulangi dari tahap ini"`) {
 				t.Errorf("message = %q, want the Ulangi advice", msg)
 			}
 		})
+	}
+}
+
+// A store that cannot be read never brings back the advice to press Ulangi.
+func TestPromotePartialMessageStoreError(t *testing.T) {
+	r := newRig(t)
+	mID, topo := r.master("db-lama")
+	rID := r.replica("db-baru", topo)
+	p := store.Promotion{TopologyID: topo.ID, Mode: "planned", OldMasterServerID: mID, NewMasterServerID: rID,
+		JobID: "0123456789abcdef0123456789abcdef", Status: "partial"}
+	r.st.Close()
+	const wantP693 = "promote belum terbukti selesai, dan keadaannya tidak bisa dibaca dari penyimpanan panel sekarang. " +
+		"Buka halaman Pekerjaan sebentar lagi; jangan membuka master berdasarkan pesan ini."
+	if msg := r.m.partialMessage(topo, p); !strings.HasSuffix(msg, "selesai sebagian: "+wantP693) {
+		t.Errorf("message = %q\nwant %q", msg, wantP693)
 	}
 }

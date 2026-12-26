@@ -256,26 +256,47 @@ const textPartialCandidateDetached = "promote sudah dikirim ke %[1]s tetapi belu
 	"dilepas dari topologi ini, sehingga mungkin sudah menjadi master yang bisa ditulisi. Buka pekerjaan promote itu " +
 	"di halaman Pekerjaan: di sana tertulis apa yang bisa dilakukan."
 
+// textPartialDetachedLocked is P692 (%s: the old master): added to P689
+// for a planned promote whose lock may stand.
+const textPartialDetachedLocked = " Master %s mungkin masih dikunci untuk promote terencana itu, jadi aplikasi tidak " +
+	"bisa menulis; cara membukanya tertulis di halaman pekerjaan itu."
+
+// textPartialUnread is P693: the rest of promote_partial when the store
+// cannot say how the promotion stands.
+const textPartialUnread = "promote belum terbukti selesai, dan keadaannya tidak bisa dibaca dari penyimpanan panel " +
+	"sekarang. Buka halaman Pekerjaan sebentar lagi; jangan membuka master berdasarkan pesan ini."
+
 // sentUnprovenDetached reports whether p's candidate is no longer a replica
 // of topo while its job ended with mysql.promote sent and not past the
-// point of no return. What cannot be read answers false.
-func (m *Monitor) sentUnprovenDetached(topo store.Topology, p store.Promotion) bool {
+// point of no return, and whether the old master may still be locked for it.
+func (m *Monitor) sentUnprovenDetached(topo store.Topology, p store.Promotion) (detached, locked bool, err error) {
 	if topo.MasterServerID != p.OldMasterServerID {
-		return false
+		return false, false, nil
 	}
 	rep, err := m.st.GetReplicaByServer(p.NewMasterServerID)
-	if err == nil && rep.TopologyID == topo.ID || err != nil && !errors.Is(err, store.ErrNotFound) {
-		return false
+	if err == nil && rep.TopologyID == topo.ID {
+		return false, false, nil
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return false, false, err
 	}
 	j, _, err := m.st.GetJob(p.JobID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, false, nil
+	}
 	if err != nil {
-		return false
+		return false, false, err
 	}
 	var st struct {
-		PromoteSent bool `json:"promote_sent"`
-		PastPoint   bool `json:"past_point"`
+		PromoteSent  bool `json:"promote_sent"`
+		PastPoint    bool `json:"past_point"`
+		LockTried    bool `json:"lock_tried"`
+		LockUnlocked bool `json:"lock_unlocked"`
 	}
-	return json.Unmarshal([]byte(j.ParamsJSON), &st) == nil && st.PromoteSent && !st.PastPoint
+	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil {
+		return false, false, err
+	}
+	return st.PromoteSent && !st.PastPoint, p.Mode != promotionModeEmergency && st.LockTried && !st.LockUnlocked, nil
 }
 
 // partialMessage words promote_partial by what stopped: the swap not
@@ -285,9 +306,17 @@ func (m *Monitor) sentUnprovenDetached(topo store.Topology, p store.Promotion) b
 func (m *Monitor) partialMessage(topo store.Topology, p store.Promotion) string {
 	head := fmt.Sprintf("Promote %s dari %s ke %s selesai sebagian: ", modeWord(p.Mode),
 		m.serverName(p.OldMasterServerID), m.serverName(p.NewMasterServerID))
+	detached, locked, err := m.sentUnprovenDetached(topo, p)
 	switch {
-	case m.sentUnprovenDetached(topo, p):
-		return head + fmt.Sprintf(textPartialCandidateDetached, m.serverName(p.NewMasterServerID))
+	case err != nil:
+		m.log.Warn("partial promote not read", "promotion_id", p.ID, "err", err)
+		return head + textPartialUnread
+	case detached:
+		text := head + fmt.Sprintf(textPartialCandidateDetached, m.serverName(p.NewMasterServerID))
+		if locked {
+			text += fmt.Sprintf(textPartialDetachedLocked, m.serverName(p.OldMasterServerID))
+		}
+		return text
 	case topo.MasterServerID == p.OldMasterServerID && p.Mode == promotionModeEmergency:
 		// An emergency promote takes no lock: the master is down.
 		return head + fmt.Sprintf("%s belum menjadi master dan master %s tidak bisa dipakai, jadi aplikasi tidak bisa menulis. ",

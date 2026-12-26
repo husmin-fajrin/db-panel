@@ -157,6 +157,9 @@ type jobPage struct {
 	// not sent whose lock record stands, Orchestrator.UnlockLockOffered),
 	// under UnlockText (T9).
 	UnlockLock bool
+	// RootOnly: the panel cannot open the master of a detached candidate;
+	// the words name root's command.
+	RootOnly   string
 	UnlockText string
 	// ClaimedBox is P403 while the old master reports its promote lock
 	// claimed (spec 6.2) and the page offers "Ulangi dari tahap ini", else
@@ -456,7 +459,9 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 	if job.Kind == orchestrator.KindPromotePlanned && p.ClaimedBox == "" && a.Orchestrator.UnlockLockOffered(job.ID) {
 		// The box needs both servers read live (10 s each); a failed read
 		// leaves the page as it was without it.
-		if box, err := a.Orchestrator.UnsentDecision(r.Context(), job.ID); err == nil && box.Show {
+		if box, err := a.Orchestrator.UnsentDecision(r.Context(), job.ID); err == nil && box.RootOnly != "" {
+			p.RootOnly = box.RootOnly // neither button could work
+		} else if err == nil && box.Show {
 			p.Unsent = &unsentView{UnsentBox: box, ServerID: job.ServerID}
 			p.RetryRefused = "" // T12b names the button the box replaces
 		} else {

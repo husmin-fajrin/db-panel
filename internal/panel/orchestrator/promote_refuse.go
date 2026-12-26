@@ -281,6 +281,14 @@ func (r *Runner) promoteRefusals(p PromoteParams, view PromoteView, topo store.T
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return Candidate{}, "", err
 	}
+	// A detached former candidate's own writes stay behind: a start takes the
+	// branched replicas' tick. Ulangi and "Teruskan promote" of a job
+	// (own != 0) are never held back by it: a half-done promote finishes.
+	if own == 0 && p.ContinueJobID == "" && p.ClaimedJobID == "" {
+		if err := r.refuseFormerWrites(topo, view.Former, p.AcceptFormer); err != nil {
+			return Candidate{}, "", err
+		}
+	}
 	switch {
 	case mode == proto.PromoteEmergency:
 		if err := r.refuseWhileLockMayStand(p.MasterServerID, verbEmergency); err != nil {
