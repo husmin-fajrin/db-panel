@@ -215,7 +215,7 @@ func (fa *fakeAgent) record(cmd string, params json.RawMessage) {
 	fa.mu.Lock()
 	fa.calls = append(fa.calls, call{cmd, append(json.RawMessage(nil), params...)})
 	fa.mu.Unlock()
-	if cmd != "job.status" {
+	if cmd != "job.status" && cmd != "mysql.replicaAccounts" {
 		fa.e.seqMu.Lock()
 		fa.e.seq = append(fa.e.seq, fa.name+" "+cmd)
 		fa.e.seqMu.Unlock()
@@ -301,7 +301,9 @@ func (fa *fakeAgent) cmds(from int) []string {
 	defer fa.mu.Unlock()
 	var out []string
 	for _, c := range fa.calls[from:] {
-		if c.Cmd != "job.status" {
+		// The master's account list is read in the background at moments a
+		// test does not control; tests of it use count.
+		if c.Cmd != "job.status" && c.Cmd != "mysql.replicaAccounts" {
 			out = append(out, c.Cmd)
 		}
 	}
@@ -574,6 +576,9 @@ func (e *env) agent(name, addr string) *fakeAgent {
 	e.agents = append(e.agents, fa)
 	e.health.markGreen(srv.ID)
 	fa.scriptTLS()
+	// The master's account list, read in the background: empty unless a
+	// test scripts it.
+	fa.reply("mysql.replicaAccounts", proto.ReplicaAccountsResult{})
 	fa.attach()
 	return fa
 }

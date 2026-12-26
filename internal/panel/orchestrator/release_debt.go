@@ -251,6 +251,7 @@ func (r *Runner) dropDetached(ctx context.Context, topo store.Topology, serverID
 			pending++
 		}
 	}
+	r.readAccountsSoon(topo.ID)
 	if mayBeMaster {
 		account := textCandidateAccountKept
 		switch {

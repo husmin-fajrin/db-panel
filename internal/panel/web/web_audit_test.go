@@ -854,3 +854,14 @@ func TestAuditDateInputs(t *testing.T) {
 		t.Errorf("audit rows use a raw daisyUI badge, not the badge partial:\n%s", rows)
 	}
 }
+
+func TestAuditLabelUnknownReplicaAccount(t *testing.T) {
+	e := newEnv(t)
+	if _, err := e.st.AddAuditRecord(store.AuditEntry{TS: time.Now(), Username: store.AuditUserAgent,
+		Action: "replica_account_unknown", TargetKind: "server", TargetID: 1, DetailJSON: "{}", Outcome: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := e.do("GET", "/audit", nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "Akun replika tidak dikenal terlihat")
+}

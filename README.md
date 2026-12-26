@@ -776,6 +776,16 @@ tidak, pekerjaan gagal tanpa mencatat apa pun).
   tidak pernah mengubah akun yang sudah ada; penolakannya ada di
   "Memperbaiki baris merah", bagian "Akun replikasi per replika".
 
+Halaman master menyebut dua hal tentang akun `dbpanel_r…`, di atas daftar
+**Replika**. Akun replika yang sudah dilepas tetapi belum terhapus di master
+itu disebut beserta sebab terakhirnya. Akun yang ada di master tetapi tidak
+tercatat di panel disebut beserta jumlah sambungannya; panel tidak pernah
+menghapus akun yang tidak dikenalnya, dan mencatatnya di log audit sebagai
+"Akun replika tidak dikenal terlihat". Daftar akun master dibaca saat agent
+master tersambung, sekali sehari, dan sesudah pekerjaan atau penghapusan akun,
+bukan saat halaman dibuka. Bila daftar itu tidak bisa dibaca, catatan terakhir
+tetap ditampilkan.
+
 Agent hanya mau membuat, mengubah, atau menghapus akun yang namanya
 diawali `dbpanel_`, dan menolak perintah yang menghapus data, menimpa
 server, atau mengubah replikasi di server yang sedang dibaca replika lain
@@ -8183,6 +8193,8 @@ Pesan panel saat membuat, mencoba atau menghapus akun `dbpanel_r…` milik satu 
 - "Pekerjaan dibatalkan, tetapi panel masih menunggu jawaban agent master <master> tentang akun <akun>. Tunggu paling lama <menit> menit.". Baris log pekerjaan. Perintah membuat akun itu sudah dikirim, jadi panel menunggu jawabannya sebelum pekerjaan berhenti.
 - "hasil tidak diketahui: perintah membuat akun ini belum dijawab atau jawabannya gagal dicatat". Hasil di log audit pada baris "Akun replika dibuat". Akunnya mungkin ada di master; panel memperlakukannya seperti ada.
 - "agent tidak menyebut sebabnya (kode MySQL <nomor>)". Sebab di dalam pesan uji masuk.
+- "Akun replika yang sudah dilepas masih ada di master ini: <akun>. Panel terus mencoba menghapusnya. Sebab terakhir: <sebab>.". Catatan di halaman master. Bila belum ada sebab yang tercatat, sebabnya "agent master belum tersambung" (agent master tidak tersambung) atau "belum ada sebab kegagalan yang tercatat".
+- "Ada akun replikasi yang tidak dikenal panel di master ini: <akun> (<jumlah> sambungan aktif). Bila panel baru dipulihkan dari cadangan, buka halaman replika itu dan tekan Perbaiki sambungan replikasi. Bila tidak ada server yang memakainya, hapus sebagai root MySQL di master: DROP USER <akun>;". Catatan di halaman master.
 
 Bentuk pendek sebabnya, di dalam pesan lain:
 

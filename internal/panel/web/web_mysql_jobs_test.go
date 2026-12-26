@@ -39,10 +39,12 @@ const mysqlSecret = "Rahasia-MySQL-9x!" // must never show up in a page or log
 // store the inventory like the real orchestrator does.
 type fakeOrch struct {
 	// repair is the RepairOffer of each replica; one not listed needs none.
-	repair   map[int64]orchestrator.RepairOffer
-	detached orchestrator.DetachResult
-	unproven map[int64]bool
-	st       *store.Store
+	repair map[int64]orchestrator.RepairOffer
+	// owedNotes and unknownNotes are MasterAccountNotes of every topology.
+	owedNotes, unknownNotes []string
+	detached                orchestrator.DetachResult
+	unproven                map[int64]bool
+	st                      *store.Store
 
 	mu    sync.Mutex
 	calls []string
@@ -300,6 +302,12 @@ func (f *fakeOrch) StartReplica(_ context.Context, id int64) (bool, error) {
 
 // HeldView answers what held scripts for the server (the zero value: not
 // held).
+func (f *fakeOrch) MasterAccountNotes(int64) (owed, unknown []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.owedNotes, f.unknownNotes
+}
+
 func (f *fakeOrch) RepairOffer(rep store.Replica) (orchestrator.RepairOffer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

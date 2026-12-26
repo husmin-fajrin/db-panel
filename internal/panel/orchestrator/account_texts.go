@@ -305,4 +305,20 @@ const (
 	// repair is not offered; MySQL's error number.
 	textAccountRefusedNoButton = "Master menolak akun replikasi replika ini (error %d), jadi ia tidak lagi menerima " +
 		"perubahan. Buka halaman replika ini dan perbaiki sambungan replikasinya sebelum promote terencana."
+
+	// The notes of the master page (MasterAccountNotes).
+	// textAccountsStillThere is P546: the account and the last cause.
+	textAccountsStillThere = "Akun replika yang sudah dilepas masih ada di master ini: %s. Panel terus mencoba " +
+		"menghapusnya. Sebab terakhir: %s."
+	// textDropMasterAway is the cause P546 gives for an empty one while the
+	// master is away (part of P546, no id of its own).
+	textDropMasterAway = "agent master belum tersambung"
+	// textDropNoCause is P705 (not in the spec), the same while the master's
+	// agent is connected.
+	textDropNoCause = "belum ada sebab kegagalan yang tercatat"
+	// textUnknownAccounts is P549: the accounts, their sessions, and the
+	// accounts again.
+	textUnknownAccounts = "Ada akun replikasi yang tidak dikenal panel di master ini: %s (%s sambungan aktif). Bila " +
+		"panel baru dipulihkan dari cadangan, buka halaman replika itu dan tekan Perbaiki sambungan replikasi. Bila " +
+		"tidak ada server yang memakainya, hapus sebagai root MySQL di master: DROP USER %s;"
 )

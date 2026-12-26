@@ -2680,6 +2680,10 @@ func (jr *jobRun) setJob(status, errMsg string) bool {
 	}
 	jr.r.d.Publish("job_update", map[string]any{"id": jr.job.ID, "kind": jr.job.Kind, "server_id": jr.job.ServerID,
 		"status": status, "step": jr.idx, "error": errMsg})
+	// The job may have made or dropped accounts on the topology's master.
+	if jobEnds(status) && jr.job.TopologyID != 0 {
+		jr.r.readAccountsSoon(jr.job.TopologyID)
+	}
 	if isPromote(jr.job.Kind) && (status == store.JobPartial || status == store.JobFailed) {
 		// A promote left half done: its old master's reports are looked at,
 		// and one that came while the job ran is applied now.

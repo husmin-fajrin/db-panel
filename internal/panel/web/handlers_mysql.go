@@ -31,6 +31,9 @@ type Orchestrator interface {
 	StartResync(ctx context.Context, p orchestrator.ResyncParams) (string, error)
 	StartRepairLink(ctx context.Context, replicaServerID int64, user string) (string, error)
 	RepairOffer(rep store.Replica) (orchestrator.RepairOffer, error)
+	// MasterAccountNotes is what the master page says about the replica
+	// accounts on the topology's master; it asks no agent.
+	MasterAccountNotes(topologyID int64) (owed, unknown []string)
 	// StartMySQLTLS installs a new MySQL certificate on the server;
 	// StartTightenTLS gives a master and its replicas certificates and
 	// makes replication verify the master's.
@@ -601,6 +604,9 @@ type masterPage struct {
 	Inventory store.Inventory
 	Replicas  []replicaRow
 	Jobs      []jobRow
+	// OwedAccounts and UnknownAccounts are the replica account notes of
+	// the master (Orchestrator.MasterAccountNotes).
+	OwedAccounts, UnknownAccounts []string
 	// The source address form after a refused post.
 	SourceHost string
 	SourcePort string
@@ -887,6 +893,7 @@ func (a *app) renderMaster(w http.ResponseWriter, r *http.Request, status int, p
 	srv, topo := p.Server, p.Topology
 	p.Online = a.Hub.IsOnline(srv.ID)
 	p.Controls = a.controls(srv)
+	p.OwedAccounts, p.UnknownAccounts = a.Orchestrator.MasterAccountNotes(topo.ID)
 	v, monitored := a.Monitor.View(srv.ID)
 	p.Locked = monitored && v.Status.Code == monitor.StatusLocked
 	if monitored && v.Status.Code == monitor.StatusHealthy && v.Snap != nil && v.Snap.RestartReadOnly && a.liveReport(srv.ID, v) {

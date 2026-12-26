@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -98,6 +99,8 @@ type accountsState struct {
 	// scheduled. accountAfter replaces the timer (tests).
 	accountDue   map[int64]time.Time
 	accountAfter func(d time.Duration, f func())
+	// accountsFound: per master server, the last read of its account list.
+	accountsFound map[int64]masterAccountList
 }
 
 // lockAccounts takes the topology's account lock, or fails when ctx ends.
@@ -801,6 +804,8 @@ func (r *Runner) payDebtsPass(ctx context.Context, topologyID int64) {
 		r.scheduleAccountPass(topo.ID, r.now().Add(agentRequestLimit+accountSettleMargin))
 		return true
 	})
+	// What the pass left on the master (on connect, a timer, daily).
+	r.readAccounts(ctx, topologyID)
 }
 
 // promoteStand is what the records say of a topology's latest promote.
@@ -1084,4 +1089,200 @@ func (r *Runner) auditAccount(action string, serverID int64, detail map[string]a
 		r.log.Error("write audit log", "action", action, "server_id", serverID, "err", werr)
 	}
 	store.LogAudit(r.log, e, rec, werr)
+}
+
+// masterAccountList is what the last read of a master's account list found: the
+// replica accounts the panel had no row for, by name.
+type masterAccountList struct {
+	topologyID int64
+	unknown    []unknownAccount
+}
+
+type unknownAccount struct {
+	name     string
+	hosts    []string
+	sessions int
+}
+
+// maxUnknownAccounts bounds the accounts one read keeps: an agent's list
+// decides how many texts and audit rows there are.
+const maxUnknownAccounts = 50
+
+// ReadMasterAccounts reads the replica accounts of the master masterID and
+// keeps those the panel has no row for (MasterAccountNotes); each new one is
+// audited. Nothing is ever dropped for being unknown. An account recorded as
+// dropped from this master that it still lists is owed again. A server that
+// is no master, or whose topology's promote is unfinished, is not asked; then,
+// and on an error, what was last read stays.
+func (r *Runner) ReadMasterAccounts(ctx context.Context, masterID int64) error {
+	topo, err := r.d.Store.GetTopologyByMaster(masterID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// No ensure or drop of this panel runs between the list and the rows.
+	unlock, err := r.lockAccounts(ctx, topo.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if topo, err = r.d.Store.GetTopology(topo.ID); err != nil {
+		return err
+	}
+	if topo.MasterServerID != masterID || r.promoteUnfinished(topo) {
+		return nil
+	}
+	var res proto.ReplicaAccountsResult
+	if err := r.directCallInto(ctx, masterID, "mysql.replicaAccounts", nil, &res); err != nil {
+		return err
+	}
+	rows, err := r.d.Store.ReplicaAccounts(topo.ID)
+	if err != nil {
+		return err
+	}
+	byName := make(map[string]store.ReplicaAccount, len(rows))
+	for _, row := range rows {
+		byName[row.Name] = row
+	}
+	found := masterAccountList{topologyID: topo.ID}
+	at := map[string]int{}
+	for _, a := range res.Accounts {
+		if row, known := byName[a.Name]; known {
+			if row.State == store.AccountDrop && row.DroppedOn == masterID {
+				if err := r.d.Store.SetAccountDropped(row.ID, 0, r.now()); err != nil {
+					return err
+				}
+				row.DroppedOn = 0
+				byName[a.Name] = row
+			}
+			continue
+		}
+		if a.Name == topo.ReplUser || strings.HasPrefix(a.Name, cloneUserPrefix) {
+			continue
+		}
+		i, seen := at[a.Name]
+		if !seen {
+			if len(found.unknown) == maxUnknownAccounts {
+				continue
+			}
+			i = len(found.unknown)
+			at[a.Name] = i
+			// The sessions are counted by name, the same on every row.
+			found.unknown = append(found.unknown, unknownAccount{name: a.Name, sessions: a.Sessions})
+		}
+		found.unknown[i].hosts = append(found.unknown[i].hosts, a.Host)
+	}
+	r.accountsMu.Lock()
+	before := r.accountsFound[masterID]
+	if r.accountsFound == nil {
+		r.accountsFound = map[int64]masterAccountList{}
+	}
+	r.accountsFound[masterID] = found
+	r.accountsMu.Unlock()
+	for _, a := range found.unknown {
+		if before.topologyID == topo.ID && slices.ContainsFunc(before.unknown, func(b unknownAccount) bool { return b.name == a.name }) {
+			continue
+		}
+		password, _ := r.replPassword(topo)
+		hosts := make([]string, len(a.hosts))
+		for i, host := range a.hosts {
+			hosts[i] = shownAddr(host, password)
+		}
+		r.auditAccount("replica_account_unknown", masterID, map[string]any{"master": r.nameOf(masterID),
+			"account": shownAddr(a.name, password), "host": strings.Join(hosts, ", "), "sessions": a.sessions,
+			"topology_id": topo.ID}, "ok", actor{})
+	}
+	return nil
+}
+
+// sqlAccount is 'name'@'host' as a text names it and as root can paste it
+// into a statement: both may come from an agent, so each is made one line and
+// kept inside its quotes.
+func sqlAccount(name, host string, secrets ...string) string {
+	quote := func(s string) string {
+		s = agentPart(scrub(s, secrets...), 255)
+		return "'" + strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(s) + "'"
+	}
+	return quote(name) + "@" + quote(host)
+}
+
+// MasterAccountNotes is what the master page says about the accounts of the
+// topology's master: owed, the released accounts it is not known to be clean
+// of (from the store), and unknown, the accounts of the last read that the
+// panel has no row for. It asks no agent. A record that cannot be read is
+// logged and says nothing.
+func (r *Runner) MasterAccountNotes(topologyID int64) (owed, unknown []string) {
+	topo, err := r.d.Store.GetTopology(topologyID)
+	if err != nil {
+		r.log.Warn("replica account notes not read", "topology_id", topologyID, "err", err)
+		return nil, nil
+	}
+	rows, err := r.d.Store.ReplicaAccounts(topologyID)
+	if err != nil {
+		r.log.Warn("replica account notes not read", "topology_id", topologyID, "err", err)
+		return nil, nil
+	}
+	password, _ := r.replPassword(topo)
+	known := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		known[row.Name] = true
+		if row.State != store.AccountDrop || row.DroppedOn == topo.MasterServerID {
+			continue
+		}
+		cause := strings.TrimRight(row.LastError, ". ")
+		// An ensure's error left on the row is not why the drop is owed.
+		if cause == "" || strings.HasPrefix(cause, textEnsureFailed) {
+			cause = textDropNoCause
+			if !r.d.Hub.IsOnline(topo.MasterServerID) {
+				cause = textDropMasterAway
+			}
+		}
+		owed = append(owed, fmt.Sprintf(textAccountsStillThere, sqlAccount(row.Name, row.Host, password), cause))
+	}
+	r.accountsMu.Lock()
+	found := r.accountsFound[topo.MasterServerID]
+	r.accountsMu.Unlock()
+	if found.topologyID != topo.ID {
+		return owed, nil
+	}
+	for _, a := range found.unknown {
+		if known[a.name] {
+			continue
+		}
+		names := make([]string, len(a.hosts))
+		for i, host := range a.hosts {
+			names[i] = sqlAccount(a.name, host, password)
+		}
+		list := strings.Join(names, ", ")
+		unknown = append(unknown, fmt.Sprintf(textUnknownAccounts, list, strconv.Itoa(a.sessions), list))
+	}
+	return owed, unknown
+}
+
+// readAccounts is ReadMasterAccounts of topologyID's current master, with a
+// failure logged.
+func (r *Runner) readAccounts(ctx context.Context, topologyID int64) {
+	topo, err := r.d.Store.GetTopology(topologyID)
+	if err == nil && r.d.Hub.IsOnline(topo.MasterServerID) {
+		err = r.ReadMasterAccounts(ctx, topo.MasterServerID)
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) && ctx.Err() == nil {
+		r.log.Warn("master's replica accounts not read", "topology_id", topologyID, "err", logErr(err))
+	}
+}
+
+// readAccountsSoon is readAccounts on a goroutine Close waits for.
+func (r *Runner) readAccountsSoon(topologyID int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		r.readAccounts(r.base, topologyID)
+	}()
 }

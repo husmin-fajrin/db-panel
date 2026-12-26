@@ -1762,6 +1762,7 @@ func (r *Runner) repointReplica(ctx context.Context, call agentCall, topo store.
 			r.log.Warn("old replica accounts not marked", "server_id", rep.ServerID, "err", err)
 		}
 		r.payAccountDebts(ctx, topo.ID)
+		r.readAccountsSoon(topo.ID)
 	} else {
 		o.ioErr = "penerima replikasi belum tersambung"
 		if last != nil && last.LastIOError != "" {

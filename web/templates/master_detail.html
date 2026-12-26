@@ -66,6 +66,13 @@
 </div>
 {{end}}
 
+{{range .OwedAccounts}}
+<div role="status" class="banner banner-warning" data-account-owed>{{template "banner-icon" "warning"}}<div class="min-w-0 flex-1 break-words">{{.}}</div></div>
+{{end}}
+{{range .UnknownAccounts}}
+<div role="status" class="banner banner-warning" data-account-unknown>{{template "banner-icon" "warning"}}<div class="min-w-0 flex-1 break-words">{{.}}</div></div>
+{{end}}
+
 <section class="card bg-base-100 mb-4">
   <div class="card-body p-6">
     <div class="mb-2 flex flex-wrap items-center justify-between gap-2">

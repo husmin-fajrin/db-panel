@@ -1075,3 +1075,33 @@ func TestServerListShowsDeleteWarning(t *testing.T) {
 		t.Error("the warning shows without the delete notice")
 	}
 }
+
+// The master page shows each account note in its own warning box above
+// Replika, as text: a name from an agent cannot add markup.
+func TestMasterPageAccountNotes(t *testing.T) {
+	e, f, _ := controlEnv(t)
+	c := e.cookie()
+	rec := e.do("GET", "/masters/1", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantNoBody(t, rec, "data-account-owed", "data-account-unknown")
+
+	owed := []string{"utang pertama", "utang kedua"}
+	unknown := `tidak dikenal 'x"<script>y'@'10.0.0.9'`
+	f.mu.Lock()
+	f.owedNotes, f.unknownNotes = owed, []string{unknown}
+	f.mu.Unlock()
+	rec = e.do("GET", "/masters/1", nil, c)
+	wantCode(t, rec, http.StatusOK)
+	wantNoBody(t, rec, "<script>y")
+	body := rec.Body.String()
+	above, _, _ := strings.Cut(body, "<h2>Replika</h2>")
+	if n := strings.Count(above, "data-account-owed"); n != 2 {
+		t.Errorf("%d owed boxes above Replika", n)
+	}
+	for _, s := range []string{`class="banner banner-warning" data-account-owed`, `class="banner banner-warning" data-account-unknown`,
+		"utang pertama", "utang kedua", esc(unknown)} {
+		if !strings.Contains(above, s) {
+			t.Errorf("above Replika lacks %q", s)
+		}
+	}
+}

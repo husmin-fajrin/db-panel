@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -820,5 +821,231 @@ func TestAccountAudit(t *testing.T) {
 	d := a.audits("replica_account_drop")
 	if len(d) == 0 || !strings.Contains(d[0].DetailJSON, `"sessions_killed":4`) || !strings.Contains(d[0].DetailJSON, other.Name) {
 		t.Errorf("drop audit = %+v", d)
+	}
+}
+
+// listed scripts fa's account list.
+func listed(fa *fakeAgent, accounts ...proto.ReplicaAccount) {
+	fa.reply("mysql.replicaAccounts", proto.ReplicaAccountsResult{Accounts: accounts})
+}
+
+func (a *acctEnv) read() {
+	a.t.Helper()
+	if err := a.r.ReadMasterAccounts(context.Background(), a.m.id); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+func (a *acctEnv) notes() (owed, unknown []string) { return a.r.MasterAccountNotes(a.topo.ID) }
+
+// p549 is P549 written out, for the accounts list and its sessions.
+func p549(list, sessions string) string {
+	return "Ada akun replikasi yang tidak dikenal panel di master ini: " + list + " (" + sessions + " sambungan aktif). " +
+		"Bila panel baru dipulihkan dari cadangan, buka halaman replika itu dan tekan Perbaiki sambungan replikasi. Bila " +
+		"tidak ada server yang memakainya, hapus sebagai root MySQL di master: DROP USER " + list + ";"
+}
+
+func p546(name, cause string) string {
+	return "Akun replika yang sudah dilepas masih ada di master ini: " + name + ". Panel terus mencoba menghapusnya. " +
+		"Sebab terakhir: " + cause + "."
+}
+
+func TestUnknownAccountReported(t *testing.T) {
+	a := newAcctEnv(t)
+	active := a.made(true)
+	creating := a.made(false)
+	listed(a.m,
+		proto.ReplicaAccount{Name: "dbpanel_r9_0000abcd", Host: "10.0.0.9", Sessions: 1},
+		proto.ReplicaAccount{Name: active.Name, Host: active.Host, Sessions: 1},
+		proto.ReplicaAccount{Name: creating.Name, Host: creating.Host},
+		proto.ReplicaAccount{Name: a.topo.ReplUser, Host: "%", Sessions: 1},
+		proto.ReplicaAccount{Name: cloneUserPrefix + "0000abcd", Host: "10.0.0.2"})
+	a.read()
+	owed, unknown := a.notes()
+	if want := []string{p549("'dbpanel_r9_0000abcd'@'10.0.0.9'", "1")}; !slices.Equal(unknown, want) || len(owed) != 0 {
+		t.Fatalf("owed %q\nunknown %q", owed, unknown)
+	}
+	a.read()
+	if n := a.m.count("mysql.dropReplicaAccount"); n != 0 {
+		t.Errorf("%d drops", n)
+	}
+	au := a.audits("replica_account_unknown")
+	if len(au) != 1 || au[0].TargetID != a.m.id || !strings.Contains(au[0].DetailJSON, "dbpanel_r9_0000abcd") {
+		t.Errorf("audit = %+v", au)
+	}
+
+	// A hostile name or host stays inside its quotes in the command, and on
+	// one line; rows of one name are one account.
+	listed(a.m, proto.ReplicaAccount{Name: "x'; DROP USER root; -- ", Host: "a\\'b\n", Sessions: 2},
+		proto.ReplicaAccount{Name: "x'; DROP USER root; -- ", Host: "10.0.0.8", Sessions: 2})
+	a.read()
+	if _, unknown = a.notes(); !slices.Equal(unknown, []string{p549(
+		`'x''; DROP USER root; --'@'a\\''b', 'x''; DROP USER root; --'@'10.0.0.8'`, "2")}) {
+		t.Errorf("unknown %q", unknown)
+	}
+}
+
+func TestOwedAccountShown(t *testing.T) {
+	a := newAcctEnv(t)
+	acc := a.made(true)
+	name := "'" + acc.Name + "'@'" + acc.Host + "'"
+	if err := a.st.MarkAccountDrop(acc.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	want := func(cause string) {
+		t.Helper()
+		if owed, _ := a.notes(); !slices.Equal(owed, []string{p546(name, cause)}) {
+			t.Errorf("owed %q, want cause %q", owed, cause)
+		}
+	}
+	a.m.detach()
+	want("agent master belum tersambung")
+	// An ensure's error left on the row is not why the drop is owed.
+	if err := a.st.SetAccountError(acc.ID, textEnsureFailed+"x"); err != nil {
+		t.Fatal(err)
+	}
+	want("agent master belum tersambung")
+	a.m.attach()
+	want("belum ada sebab kegagalan yang tercatat")
+	if err := a.st.SetAccountError(acc.ID, "1 sambungan akun itu belum terputus."); err != nil {
+		t.Fatal(err)
+	}
+	want("1 sambungan akun itu belum terputus")
+
+	if err := a.st.SetAccountDropped(acc.ID, a.m.id, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	listed(a.m)
+	a.read()
+	if owed, unknown := a.notes(); len(owed)+len(unknown) != 0 {
+		t.Fatalf("after the drop: %q %q", owed, unknown)
+	}
+	// Recorded dropped, yet the master lists it: it is owed again, not
+	// unknown.
+	listed(a.m, proto.ReplicaAccount{Name: acc.Name, Host: acc.Host})
+	a.read()
+	want("belum ada sebab kegagalan yang tercatat")
+	if _, unknown := a.notes(); len(unknown) != 0 || a.row(acc.ID).DroppedOn != 0 {
+		t.Errorf("unknown %q, row %+v", unknown, a.row(acc.ID))
+	}
+}
+
+func TestAccountListUnreadable(t *testing.T) {
+	a := newAcctEnv(t)
+	listed(a.m, proto.ReplicaAccount{Name: "dbpanel_r9_0000abcd", Host: "10.0.0.9"})
+	a.read()
+	_, before := a.notes()
+	if len(before) != 1 {
+		t.Fatalf("unknown %q", before)
+	}
+	same := func(when string) {
+		t.Helper()
+		if owed, unknown := a.notes(); !slices.Equal(unknown, before) || len(owed) != 0 {
+			t.Errorf("%s: owed %q unknown %q", when, owed, unknown)
+		}
+	}
+	a.m.fail("mysql.replicaAccounts", "baca mysql.user gagal")
+	if err := a.r.ReadMasterAccounts(context.Background(), a.m.id); err == nil {
+		t.Error("unreadable list read as success")
+	}
+	same("error")
+	a.m.detach()
+	if err := a.r.ReadMasterAccounts(context.Background(), a.m.id); err == nil {
+		t.Error("offline master read as success")
+	}
+	same("offline")
+	a.m.attach()
+
+	// An unfinished promote: the master being replaced is sent nothing.
+	listed(a.m)
+	j := store.Job{ID: "p1", Kind: KindPromotePlanned, ServerID: a.m.id, TopologyID: a.topo.ID, ParamsJSON: "{}",
+		CreatedAt: time.Now()}
+	if err := a.st.CreateJob(j, []string{"x"}); err != nil {
+		t.Fatal(err)
+	}
+	n := a.m.count("mysql.replicaAccounts")
+	a.read()
+	if got := a.m.count("mysql.replicaAccounts"); got != n {
+		t.Errorf("read sent during a promote (%d calls, was %d)", got, n)
+	}
+	same("promote")
+}
+
+func TestUnknownAfterRepairShowsNoSessions(t *testing.T) {
+	g := newRepairRig(t)
+	listed(g.m, proto.ReplicaAccount{Name: "dbpanel_r9_0000abcd", Host: "10.0.0.3"})
+	g.finish(store.JobSucceeded)
+	g.e.waitFor("the list read after the repair", func() bool {
+		_, unknown := g.e.r.MasterAccountNotes(g.topo.ID)
+		return len(unknown) == 1
+	})
+	_, unknown := g.e.r.MasterAccountNotes(g.topo.ID)
+	if unknown[0] != p549("'dbpanel_r9_0000abcd'@'10.0.0.3'", "0") {
+		t.Errorf("unknown %q", unknown)
+	}
+}
+
+func TestAccountsReadWhen(t *testing.T) {
+	reads := func(e *env, fa *fakeAgent, what string, f func()) {
+		t.Helper()
+		n := fa.count("mysql.replicaAccounts")
+		f()
+		e.waitFor("the account list read "+what, func() bool { return fa.count("mysql.replicaAccounts") > n })
+	}
+
+	a := newAcctEnv(t)
+	listed(a.m)
+	reads(a.env, a.m, "on connect", func() { a.r.OnOnline(a.m.id) })
+	reads(a.env, a.m, "daily", func() { a.r.PayDebts(context.Background()) })
+	acc := a.made(true)
+	if err := a.st.MarkAccountDrop(acc.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	reads(a.env, a.m, "after a delayed drop's pass", func() { a.r.payDebtsPass(context.Background(), a.topo.ID) })
+	for _, cmd := range []string{"mysql.stopReplica", "mysql.resetReplica", "mysql.releaseRole"} {
+		a.rep.reply(cmd, nil)
+	}
+	reads(a.env, a.m, "after Lepas replika", func() {
+		if _, err := a.r.DetachReplica(context.Background(), a.rep.id); err != nil {
+			t.Fatal(err)
+		}
+	})
+	// A page view reads nothing.
+	n := a.m.count("mysql.replicaAccounts")
+	a.notes()
+	time.Sleep(50 * time.Millisecond)
+	if got := a.m.count("mysql.replicaAccounts"); got != n {
+		t.Errorf("notes asked the agent (%d calls, was %d)", got, n)
+	}
+
+	e := newEnv(t)
+	m, _ := e.readyMaster("db-master")
+	r := e.replicaAgent("replica1", "dump")
+	listed(m)
+	reads(e, m, "after create", func() {
+		id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{MasterServerID: m.id, TargetServerID: r.id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.waitJob(id, store.JobSucceeded)
+	})
+
+	rg := newRepairRig(t)
+	listed(rg.m)
+	reads(rg.e, rg.m, "after repair", func() { rg.finish(store.JobSucceeded) })
+
+	g := newPromoteRig(t)
+	listed(g.c)
+	listed(g.m)
+	old := g.m.count("mysql.replicaAccounts")
+	reads(g.e, g.c, "on the new master after promote", func() {
+		id, err := g.e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.e.waitJob(id, store.JobSucceeded)
+	})
+	if got := g.m.count("mysql.replicaAccounts"); got != old {
+		t.Errorf("the replaced master was read %d times", got-old)
 	}
 }
