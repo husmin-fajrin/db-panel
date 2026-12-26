@@ -652,6 +652,7 @@ var newRoutes = []struct {
 	{"/replicas/2/stop", noForm},
 	{"/replicas/2/start", noForm},
 	{"/replicas/2/relock", noForm},
+	{"/replicas/2/repair-link", noForm},
 	{"/replicas/2/resync/prepare", noForm},
 	{"/replicas/2/resync", url.Values{"confirm_name": {"db-replika"}}},
 	{"/replicas/2/detach", url.Values{"confirm_name": {"db-replika"}}},

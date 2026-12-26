@@ -91,6 +91,8 @@ func kindLabel(kind string) string {
 		return "Lepas database"
 	case orchestrator.KindResyncReplica:
 		return "Resync ulang"
+	case orchestrator.KindRepairLink:
+		return "Perbaiki sambungan replikasi"
 	case orchestrator.KindMySQLTLS:
 		return "Pasang sertifikat MySQL"
 	case orchestrator.KindTightenTLS:
@@ -516,7 +518,8 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 		p.Retry = v
 	}
 	switch job.Kind {
-	case orchestrator.KindCreateReplica, orchestrator.KindAddDatabases, orchestrator.KindRemoveDatabases:
+	case orchestrator.KindCreateReplica, orchestrator.KindAddDatabases, orchestrator.KindRemoveDatabases,
+		orchestrator.KindRepairLink:
 		if job.Kind == orchestrator.KindCreateReplica {
 			p.Databases = params.Databases
 		}

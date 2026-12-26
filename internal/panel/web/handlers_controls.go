@@ -136,6 +136,29 @@ func (a *app) replicaControlNotice(w http.ResponseWriter, r *http.Request, actio
 	http.Redirect(w, r, replicaURL(srv.ID)+"?pesan="+notice, http.StatusSeeOther)
 }
 
+// repairReplicaLink starts "Perbaiki sambungan replikasi". It asks for no
+// confirmation token: it removes no data, and the dialog is its
+// confirmation.
+func (a *app) repairReplicaLink(w http.ResponseWriter, r *http.Request) {
+	srv, rep, ok := a.replicaFromPath(w, r)
+	if !ok {
+		return
+	}
+	id, err := a.Orchestrator.StartRepairLink(r.Context(), srv.ID, auth.UsernameFrom(r.Context()))
+	var detail map[string]any
+	if err == nil {
+		detail = map[string]any{"job_id": id}
+	}
+	a.audit(r, "repair_link_start", auditReplica, srv.ID, detail, a.outcomeOf(err))
+	if err != nil {
+		a.Logger.Warn("repair link refused", "server", srv.ID, "err", logErr(err))
+		a.replicaError(w, r, srv, rep, a.shownError(err))
+		return
+	}
+	a.Logger.Info("repair link started", "server", srv.ID, "job", id, "by", auth.UsernameFrom(r.Context()))
+	http.Redirect(w, r, jobURL(id), http.StatusSeeOther)
+}
+
 // prepareResync reads the databases of the replica and of its master again
 // (Resync ulang opens its dialog on the fresh lists, spec 5.4 and 5.6) and
 // returns to the replica page with the dialog open. A failed read of either

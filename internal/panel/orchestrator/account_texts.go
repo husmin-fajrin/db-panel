@@ -223,4 +223,76 @@ const (
 	textAttachPromoteUnread = "%s tidak dijalankan: panel tidak bisa membaca catatan promote topologi ini, jadi belum " +
 		"pasti master yang tercatat masih boleh diikuti. Belum ada yang diubah. Coba lagi; bila tetap begitu, penyebabnya " +
 		"tercatat di log layanan panel dan perlu ditangani administrator panel."
+
+	// The texts of "Perbaiki sambungan replikasi" (repair_link.go).
+	// textRepairAddressChanged is P539: the replica's name, the address its
+	// account is for and the one its agent connects from now.
+	textRepairAddressChanged = "Replikasi berhenti karena alamat %s berubah dari %s ke %s. Master hanya menerima replika " +
+		"ini dari alamat lamanya. Tekan Perbaiki sambungan replikasi; data tidak disalin ulang."
+	// textRepairRefused is P540: the master's name.
+	textRepairRefused = "Replikasi berhenti karena master %s menolak akun replika ini. Penyebab yang paling umum adalah " +
+		"alamat IP replika berubah. Tekan Perbaiki sambungan replikasi; data tidak disalin ulang."
+	// textRepairDialog is P541: the replica's name, the master's and
+	// textRepairDropsOld or textRepairKeepsOld.
+	textRepairDialog = "Panel akan membuat akun replikasi baru untuk %s di master %s, memasangnya di replika, %s. " +
+		"Data tidak dihapus dan aplikasi di master tidak terganggu."
+	textRepairDropsOld = "lalu menghapus akun lamanya"
+	textRepairKeepsOld = "akun lamanya tetap ada di master dan disebut di halaman master"
+	// textRepaired is P542: the replica's name.
+	textRepaired = "Sambungan replikasi %s sudah diperbaiki. Replika mengejar perubahan yang tertinggal."
+	// textRepairMasterOffline is P543: the replica's name and the master's.
+	textRepairMasterOffline = "Sambungan replikasi %s belum bisa diperbaiki karena agent master %s tidak tersambung ke " +
+		"panel. Belum ada yang diubah. Nyalakan kembali agent atau server master, lalu tekan Perbaiki sambungan " +
+		"replikasi lagi. Bila master itu tidak bisa dipulihkan, gunakan Promote."
+	// textRepairOldAddress is P555, a job log line: the old address, twice.
+	textRepairOldAddress = "Alamat lama %s masih ada di daftar replika agent master. Ini tidak mengganggu selama alamat " +
+		"itu tidak dipakai server MySQL lain. Bila nanti dipakai server lain dan promote ditolak karena alamat itu, " +
+		"jalankan di master: sudo dbpanel agent forget-replica %s"
+	// textRepairSQLStopped is P564: the replica's name.
+	textRepairSQLStopped = "Sambungan replikasi %s sudah diperbaiki, tetapi perubahan belum diterapkan karena thread SQL " +
+		"berhenti. Lihat sebabnya di halaman replika itu."
+	// textRepairUnavailable is P570.
+	textRepairUnavailable = "Perbaiki sambungan replikasi tidak tersedia untuk keadaan replika ini sekarang. Belum ada " +
+		"yang diubah. Muat ulang halaman replika ini untuk melihat keadaan terbarunya."
+	// textRepairCertFailed is P573: the replica's name and the cause. P532
+	// follows it for client-certificate accounts.
+	textRepairCertFailed = "Sertifikat MySQL tidak bisa dipasang di replika %s, jadi sambungan replikasinya belum " +
+		"diperbaiki. Sebab: %s. Data dan akun replikanya tidak diubah. Perbaiki sebabnya, lalu tekan Ulangi."
+	// textRepairUnproven is P574: the replica's name, the master's and what
+	// the replica reports.
+	textRepairUnproven = "Akun baru sudah dipasang di replika %s, tetapi sambungannya ke master %s belum terbukti dalam " +
+		"1 menit. Pesan MySQL: %s. Akun lama, bila ada, belum dihapus. Perbaiki sebabnya, lalu tekan Ulangi. Bila " +
+		"pesan itu menyebut error 1236, buka halaman replika itu dan jalankan Resync ulang."
+	// textRepairApplierError is P669 (not in the spec): the replica's name
+	// and the applier's error as the agent reports it.
+	textRepairApplierError = "Perbaikan sambungan replikasi %s dihentikan karena thread SQL berhenti karena error: %s. " +
+		"Akun replikanya tidak diganti pada percobaan ini, karena mengganti akun sekarang bisa membuang transaksi yang " +
+		"belum diterapkan. Buka halaman replika itu dan jalankan Resync ulang."
+	// textRepairMasterOfflineShort is P670 (not in the spec), the cause of
+	// P572 when an earlier attempt changed something: the master's name.
+	textRepairMasterOfflineShort = "agent di master %s tidak tersambung ke panel"
+	// textRepairSourceShort is P671 (not in the spec), the cause of P572 when
+	// the replica no longer follows the master it did.
+	textRepairSourceShort = "replika ini tidak lagi mengikuti master itu, atau sedang ditahan"
+	// textRepairSameAddress is P672 (not in the spec), a step message.
+	textRepairSameAddress = "alamat replika tidak berubah"
+	// textRepairSeen is P673 (not in the spec), a step message: the address.
+	textRepairSeen = "master melihat replika ini dari alamat %s"
+	// textRepairAddressDone is P674 (not in the spec), a step message: the
+	// old address and the new one.
+	textRepairAddressDone = "alamat replika berubah dari %s ke %s"
+	// textRepairSwapped is P675 (not in the spec), a step message: the
+	// account's name.
+	textRepairSwapped = "akun %s sudah dipasang di replika"
+	// textRepairStarted is P676 (not in the spec), a job log line.
+	textRepairStarted = "Replikasi yang dihentikan dijalankan lagi sebelum akunnya diganti, supaya transaksi yang sudah " +
+		"diterima tidak terbuang."
+	// textRepairStartFailed is P677 (not in the spec), a job log line: the
+	// cause.
+	textRepairStartFailed = "Menjalankan replikasi belum berhasil: %s"
+	// textRepairKeptBoth is P678 (not in the spec), a job log line after a
+	// failure once the account change may have been sent: the master's name
+	// and the replica's.
+	textRepairKeptBoth = "Akun replikasi yang baru tetap ada di master %s dan akun lama, bila ada, belum dihapus, " +
+		"karena sambungan replikasi %s belum terbukti."
 )

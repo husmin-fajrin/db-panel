@@ -29,6 +29,8 @@ type Orchestrator interface {
 	StartAddDatabases(ctx context.Context, replicaServerID int64, databases []string) (string, error)
 	StartRemoveDatabases(ctx context.Context, replicaServerID int64, databases []string, dropData bool) (string, error)
 	StartResync(ctx context.Context, p orchestrator.ResyncParams) (string, error)
+	StartRepairLink(ctx context.Context, replicaServerID int64, user string) (string, error)
+	RepairOffer(rep store.Replica) (orchestrator.RepairOffer, error)
 	// StartMySQLTLS installs a new MySQL certificate on the server;
 	// StartTightenTLS gives a master and its replicas certificates and
 	// makes replication verify the master's.
@@ -1387,6 +1389,11 @@ type replicaPage struct {
 	// rebuilt), shown as information.
 	CanRepoint  bool
 	RepointInfo string
+	// CanRepair offers "Perbaiki sambungan replikasi"; RepairText is its
+	// banner (P539 or P540), RepairDialog P541.
+	CanRepair    bool
+	RepairText   string
+	RepairDialog string
 	// BinlogKeep is how long the master keeps binary logs ("7 hari"); ""
 	// when unknown.
 	BinlogKeep string
@@ -1415,7 +1422,7 @@ type replicaPage struct {
 }
 
 // ButtonClass is the extra class of the control an explanation's Primary
-// names ("resync", "start", "master"): btn-primary for the advised one and
+// names ("resync", "start", "repair", "master"): btn-primary for the advised one and
 // btn-outline for the others; "" while no advice is shown.
 func (p replicaPage) ButtonClass(name string) string {
 	switch e := p.Status.Explain; {
@@ -1587,6 +1594,20 @@ func (a *app) renderReplica(w http.ResponseWriter, r *http.Request, status int, 
 	if srv.Role == store.RoleQuarantined {
 		p.Quarantined = true
 		p.CanResync, p.CanDetach = false, false
+	}
+	offer, oerr := a.Orchestrator.RepairOffer(rep)
+	if oerr != nil {
+		a.Logger.Warn("read whether the replica's link can be repaired", "server", srv.ID, "err", logErr(oerr))
+	}
+	if oerr == nil && offer.State == orchestrator.RepairOffered {
+		p.CanRepair, p.RepairText = true, offer.Text
+		p.RepairDialog = orchestrator.RepairDialogText(srv.Name, p.Master.Name, offer.OldAccountKnown)
+	}
+	// The advice must not highlight a button that is not there.
+	if e := p.Status.Explain; e != nil && e.Primary == "repair" && !p.CanRepair {
+		shown := *e
+		shown.Primary = "master"
+		p.Status.Explain = &shown
 	}
 	p.Held = heldBannerOf(hv, heldOffers{Start: p.CanStart, Resync: p.CanResync, Repoint: p.CanRepoint, Detach: p.CanDetach,
 		PanelQuarantined: p.Quarantined})

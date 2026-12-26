@@ -3,8 +3,9 @@ package monitor
 // Explanation is the plain-language reading of a replication error.
 type Explanation struct {
 	Text, Advice string
-	// Primary names the button to highlight: "resync" | "start" | "master"
-	// (check the replication account on the master's page) | "".
+	// Primary names the button to highlight: "resync" | "start" | "repair"
+	// (Perbaiki sambungan replikasi) | "master" (check the replication
+	// account on the master's page) | "".
 	Primary string
 }
 
@@ -20,6 +21,15 @@ var (
 		Text:    "Disk replika penuh.",
 		Advice:  "Bereskan disk, lalu Start replika",
 		Primary: "start",
+	}
+	// expRefused: the master refuses the replica's account, most often
+	// because the replica's address changed. Its text is P679 and its
+	// advice P680.
+	expRefused = Explanation{
+		Text: "Master menolak akun replikasi replika ini.",
+		Advice: "Buka halaman replika itu dan tekan Perbaiki sambungan replikasi; bila tombol itu tidak ada, " +
+			"periksa akun replikasi di halaman master",
+		Primary: "repair",
 	}
 	expAccount = Explanation{
 		Text:    "Akun replikasi ditolak master, atau server_id/UUID bentrok.",
@@ -55,7 +65,8 @@ var explanations = map[int]Explanation{
 	1021: expDiskFull, // disk full
 	1114: expDiskFull, // table full
 	3:    expDiskFull, // error writing file
-	1045: expAccount,  // access denied (IO)
+	1045: expRefused,  // access denied (IO)
+	1130: expRefused,  // host not allowed to connect (IO)
 	1593: expAccount,  // fatal replica error, e.g. server_id/UUID clash (IO)
 	2003: expNoMaster, // cannot connect (IO)
 	2013: expNoMaster, // connection lost (IO)

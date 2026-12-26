@@ -17,7 +17,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
 )
 
-// guideTable is the guide page's twelve guides, in order: their <h2> title
+// guideTable is the guide page's thirteen guides, in order: their <h2> title
 // (### in the README) and their anchor.
 var guideTable = []struct{ id, title string }{
 	{"promote-darurat", "Promote darurat"},
@@ -32,6 +32,7 @@ var guideTable = []struct{ id, title string }{
 	{"bekas-replika-mandiri", "Memakai bekas replika sebagai server mandiri"},
 	{"pemasangan-agent-berhenti", "Pemasangan agent berhenti"},
 	{"replika-ditahan", "Replika yang ditahan sesudah promote batal"},
+	{"alamat-replika-berubah", "Alamat replika berubah"},
 }
 
 // guideB4 is B4 (spec 5.11), the condition of the guide
@@ -226,7 +227,7 @@ func TestGuidePageHasTenGuides(t *testing.T) {
 	}
 }
 
-// TestGuideMatchesREADME: the README's "## Panduan" has the page's twelve
+// TestGuideMatchesREADME: the README's "## Panduan" has the page's thirteen
 // guides, in the same order, and each guide the same commands in the same
 // order.
 func TestGuideMatchesREADME(t *testing.T) {
@@ -835,7 +836,11 @@ var quotedTexts = map[string][]string{
 		"textAddressNotRestored", "textAccountRefused",
 		"textRepointMasterOffline",
 		"textRepointSuperseding", "textRepointPromoteUnread", "textRepointHeld", "textAttachSuperseding",
-		"textAttachPromoteUnread"},
+		"textAttachPromoteUnread",
+		"textRepairAddressChanged", "textRepairRefused", "textRepairDialog", "textRepairKeepsOld", "textRepaired",
+		"textRepairMasterOffline", "textRepairOldAddress", "textRepairSQLStopped", "textRepairUnavailable",
+		"textRepairCertFailed", "textRepairUnproven", "textRepairApplierError", "textRepairStarted",
+		"textRepairKeptBoth", "textRepairSourceShort"},
 	"../orchestrator/prepare_master.go": {"textMasterCertFailed", "textCertNotBack", "textReadyMasterCertFailed",
 		"textReadyCertUnchanged", "textPrepareOldAgent", "textPrepareAgain", "textClientCert", "textMasterCertUnproven",
 		"textMasterCertUnsure", "textServedOtherSerial", "textMasterCertNotRecorded"},

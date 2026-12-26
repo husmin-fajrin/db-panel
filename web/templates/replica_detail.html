@@ -33,6 +33,7 @@
 </div>
 {{end}}{{end}}
 {{with .RepointInfo}}{{template "banner" (banner "info" .)}}{{end}}
+{{with .RepairText}}<div role="alert" class="banner banner-warning" data-repair-link>{{template "banner-icon" "warning"}}<div class="min-w-0 flex-1">{{.}}</div></div>{{end}}
 
 <section class="card bg-base-100 mb-4">
   <div class="card-body p-6">
@@ -86,6 +87,7 @@
       <div class="flex flex-wrap gap-2">
         {{if .CanStop}}<button type="button" class="btn btn-sm" data-open-modal="modal-stop">Stop replika</button>{{end}}
         {{if .CanStart}}<button type="button" class="btn btn-sm{{with .ButtonClass "start"}} {{.}}{{end}}" data-open-modal="modal-start">Start replika</button>{{end}}
+        {{if .CanRepair}}<button type="button" class="btn btn-sm{{with .ButtonClass "repair"}} {{.}}{{end}}" data-open-modal="modal-repair">Perbaiki sambungan replikasi</button>{{end}}
         {{if .CanRelock}}<button type="button" class="btn btn-sm btn-warning" data-open-modal="modal-relock">Kunci kembali</button>{{end}}
         {{if .CanResync}}
         <form method="post" action="/replicas/{{.Server.ID}}/resync/prepare"><button type="submit" class="btn btn-sm{{with .ButtonClass "resync"}} {{.}}{{end}}">Resync ulang</button></form>
@@ -160,6 +162,20 @@
     <div class="modal-action">
       <form method="dialog"><button class="btn">Batal</button></form>
       <form method="post" action="/replicas/{{.Server.ID}}/start"><button type="submit" class="btn btn-primary">Ya, start</button></form>
+    </div>
+  </div>
+  <form method="dialog" class="modal-backdrop"><button>tutup</button></form>
+</dialog>
+{{end}}
+
+{{if .CanRepair}}
+<dialog id="modal-repair" class="modal">
+  <div class="modal-box">
+    <h2>Perbaiki sambungan replikasi {{.Server.Name}}?</h2>
+    <p class="py-2">{{.RepairDialog}}</p>
+    <div class="modal-action">
+      <form method="dialog"><button class="btn">Batal</button></form>
+      <form method="post" action="/replicas/{{.Server.ID}}/repair-link"><button type="submit" class="btn btn-primary">Ya, perbaiki</button></form>
     </div>
   </div>
   <form method="dialog" class="modal-backdrop"><button>tutup</button></form>

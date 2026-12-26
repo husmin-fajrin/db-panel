@@ -38,6 +38,8 @@ const mysqlSecret = "Rahasia-MySQL-9x!" // must never show up in a page or log
 // fakeOrch records the calls the UI makes. Connect and RefreshInventory
 // store the inventory like the real orchestrator does.
 type fakeOrch struct {
+	// repair is the RepairOffer of each replica; one not listed needs none.
+	repair   map[int64]orchestrator.RepairOffer
 	detached orchestrator.DetachResult
 	unproven map[int64]bool
 	st       *store.Store
@@ -293,6 +295,23 @@ func (f *fakeOrch) StartReplica(_ context.Context, id int64) (bool, error) {
 
 // HeldView answers what held scripts for the server (the zero value: not
 // held).
+func (f *fakeOrch) RepairOffer(rep store.Replica) (orchestrator.RepairOffer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if o, ok := f.repair[rep.ServerID]; ok {
+		return o, nil
+	}
+	return orchestrator.RepairOffer{State: orchestrator.RepairNotNeeded}, nil
+}
+
+func (f *fakeOrch) StartRepairLink(_ context.Context, id int64, user string) (string, error) {
+	f.record(fmt.Sprintf("repair %d %s", id, user))
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.nextID, nil
+}
+
 func (f *fakeOrch) HeldView(id int64) (orchestrator.HeldView, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -1977,6 +1977,14 @@ jadwalnya lewat, ringkasan minggu itu tetap dikirim.
 
 ## Kontrol replika
 
+**Perbaiki sambungan replikasi** memberi replika akun replikasi baru di
+masternya tanpa menyalin ulang data. Tombol itu muncul di halaman replika
+bila master menolak akunnya (error 1045 atau 1130, biasanya karena alamat IP
+replika berubah), bila replikasinya tidak memeriksa sertifikat master, bila
+panel tidak punya catatan akun untuk replika itu, atau bila akunnya tidak bisa
+dipasang di master. Ia tidak meminta kata sandi panel karena tidak membuang
+data; lihat Panduan, "Alamat replika berubah".
+
 Tombol-tombol ini ada di halaman replika (dan master atau server untuk
 yang disebut). Setiap tombol membuka dialog yang menjelaskan akibatnya,
 hanya tersedia bila server itu tidak sedang menjalankan pekerjaan, dan
@@ -8199,6 +8207,27 @@ Bentuk pendek sebabnya, di dalam pesan lain:
 - "Server <server> belum punya sertifikat MySQL dari panel, jadi panel tidak memberi login replikasi untuk menyambung ke sana tanpa pemeriksaan sertifikat. Buka halaman server <server> dan jalankan Pasang sertifikat MySQL.". Juga sebab karantina tertunda.
 - "Master menolak akun replikasi replika ini (error 1045), jadi ia tidak lagi menerima perubahan. Buka halaman replika ini dan tekan Perbaiki sambungan replikasi sebelum promote terencana.". Di layar promote; angkanya 1045 atau 1130, seperti yang dilaporkan MySQL. Promote terencana menolak replika itu; promote darurat hanya memperingatkan.
 
+**Perbaiki sambungan replikasi: pesan panel.**
+Teks halaman replika, dialog, dan pekerjaan **Perbaiki sambungan replikasi**.
+
+- "Replikasi berhenti karena alamat <replika> berubah dari <alamat lama> ke <alamat baru>. Master hanya menerima replika ini dari alamat lamanya. Tekan Perbaiki sambungan replikasi; data tidak disalin ulang.". Di halaman replika.
+- "Replikasi berhenti karena master <master> menolak akun replika ini. Penyebab yang paling umum adalah alamat IP replika berubah. Tekan Perbaiki sambungan replikasi; data tidak disalin ulang.". Di halaman replika.
+- "Panel akan membuat akun replikasi baru untuk <replika> di master <master>, memasangnya di replika, lalu menghapus akun lamanya. Data tidak dihapus dan aplikasi di master tidak terganggu.". Isi dialog; tombolnya **Ya, perbaiki**. Bila panel tidak punya catatan akun lama, "lalu menghapus akun lamanya" diganti "akun lamanya tetap ada di master dan disebut di halaman master".
+- "Sambungan replikasi <replika> sudah diperbaiki. Replika mengejar perubahan yang tertinggal.". Akhir pekerjaan yang berhasil.
+- "Sambungan replikasi <replika> sudah diperbaiki, tetapi perubahan belum diterapkan karena thread SQL berhenti. Lihat sebabnya di halaman replika itu.". Akhir pekerjaan bila thread SQL berhenti karena error sesudah akunnya diganti.
+- "Sambungan replikasi <replika> belum bisa diperbaiki karena agent master <master> tidak tersambung ke panel. Belum ada yang diubah. Nyalakan kembali agent atau server master, lalu tekan Perbaiki sambungan replikasi lagi. Bila master itu tidak bisa dipulihkan, gunakan Promote.".
+- "Alamat lama <alamat lama> masih ada di daftar replika agent master. Ini tidak mengganggu selama alamat itu tidak dipakai server MySQL lain. Bila nanti dipakai server lain dan promote ditolak karena alamat itu, jalankan di master: sudo dbpanel agent forget-replica <alamat lama>". Baris log, bila alamat replika berubah.
+- "Perbaiki sambungan replikasi tidak tersedia untuk keadaan replika ini sekarang. Belum ada yang diubah. Muat ulang halaman replika ini untuk melihat keadaan terbarunya.". Keadaan berubah sesudah halaman dibuka.
+- "Sertifikat MySQL tidak bisa dipasang di replika <replika>, jadi sambungan replikasinya belum diperbaiki. Sebab: <sebab>. Data dan akun replikanya tidak diubah. Perbaiki sebabnya, lalu tekan Ulangi.". Bila akun aplikasi mewajibkan sertifikat klien, disusul teks tentang akun itu.
+- "Akun baru sudah dipasang di replika <replika>, tetapi sambungannya ke master <master> belum terbukti dalam 1 menit. Pesan MySQL: <pesan>. Akun lama, bila ada, belum dihapus. Perbaiki sebabnya, lalu tekan Ulangi. Bila pesan itu menyebut error 1236, buka halaman replika itu dan jalankan Resync ulang.".
+- "Perbaikan sambungan replikasi <replika> dihentikan karena thread SQL berhenti karena error: <error>. Akun replikanya tidak diganti pada percobaan ini, karena mengganti akun sekarang bisa membuang transaksi yang belum diterapkan. Buka halaman replika itu dan jalankan Resync ulang.".
+- "Replikasi yang dihentikan dijalankan lagi sebelum akunnya diganti, supaya transaksi yang sudah diterima tidak terbuang.". Baris log, untuk replika yang dihentikan lewat panel.
+- "Akun replikasi yang baru tetap ada di master <master> dan akun lama, bila ada, belum dihapus, karena sambungan replikasi <replika> belum terbukti.". Baris log sesudah kegagalan pada atau sesudah penggantian akun.
+- "replika ini tidak lagi mengikuti master itu, atau sedang ditahan". Sebab yang disebut bila keadaan replika berubah di antara dua percobaan.
+- "agent di master <master> tidak tersambung ke panel". Sebab yang disebut bila master terputus sesudah pekerjaan sempat mengubah sesuatu.
+- "Menjalankan replikasi belum berhasil: <sebab>". Baris log.
+- "alamat replika tidak berubah", "master melihat replika ini dari alamat <alamat>", "alamat replika berubah dari <alamat lama> ke <alamat baru>", dan "akun <akun> sudah dipasang di replika". Keterangan tahap pekerjaan.
+
 **Sertifikat MySQL di Siapkan master.**
 Pekerjaan gagal dengan salah satu teks ini bila sertifikat MySQL panel tidak bisa dipasang atau dibuktikan.
 
@@ -8699,6 +8728,16 @@ Menjalankan **Start replika** hanya melepas tahanan bila agent membuktikan serve
 Replika yang terkunci dan masih menyimpan catatan promote ditahan agent apa pun keadaan replikasinya, dan Lepas replika pada server seperti itu ditolak agent. Sesudah agent diperbarui, tiap replika terkunci yang masih menyimpan catatan promote lama dihentikan replikasinya dalam satu putaran penjaga dan tampil "Ditahan sesudah promote batal"; jalan keluarnya Start replika di halaman replikanya, yang melepasnya bila server itu tidak memuat apa pun di luar masternya.
 
 Bila kata sandi replikasi yang tersimpan di panel tidak bisa dibuka, tidak ada jalan keluar dari panel: Start replika dijawab "Panel tidak bisa menyiapkan akun master yang dipakai agent untuk membandingkan server ini dengan master, jadi "Start replika" tidak dikirim dan server ini tetap ditahan. Pastikan agent master dan agent server ini tersambung, lalu tekan lagi. Bila server master belum punya sertifikat MySQL dari panel, jalankan dulu Pasang sertifikat MySQL di halaman server master. Bila tetap ditolak, "Resync ulang" juga tidak akan berjalan; penyebabnya tercatat di log layanan panel dan perlu ditangani administrator panel." Mengatur ulang akun itu dari panel belum dibangun.
+
+### Alamat replika berubah
+
+Kapan dipakai: replikasi berhenti dengan error 1045 atau 1130, atau halaman replika menulis bahwa master menolak akun replika ini. Penyebab yang paling umum adalah alamat IP replika berubah (misalnya DHCP memberi alamat baru): master hanya menerima akun replika itu dari alamat lamanya.
+
+Buka halaman replika itu, lalu tekan **Perbaiki sambungan replikasi**, lalu **Ya, perbaiki**. Data tidak disalin ulang, dan aplikasi di master tidak terganggu.
+
+Yang dikerjakan panel: memeriksa sambungan; bila alamat replika berubah, mencatat alamat barunya dan memasang sertifikat MySQL baru di replika; membuat akun replikasi baru di master; memasangnya di replika; lalu membuktikan sambungannya. Akun lama dihapus hanya sesudah sambungan baru terbukti. Bila pekerjaan gagal, baca pesannya, perbaiki sebabnya, lalu tekan **Ulangi**.
+
+Tombol itu tidak ada selagi replika itu punya pekerjaan yang belum selesai, ditahan atau dikarantina, perlu diarahkan atau dibangun ulang, atau mengikuti sumber lain dari master topologinya; juga selagi promote topologi itu belum selesai. Bila binlog yang dibutuhkan sudah dibuang master (error 1236), jalannya **Resync ulang**.
 
 ## Catatan audit
 

@@ -299,6 +299,7 @@ func newRouter(d Deps) (http.Handler, []string) {
 	handle("POST /replicas/{id}/relock", authedPost(a.relockReplica))
 	handle("POST /replicas/{id}/resync/prepare", authedPost(a.prepareResync))
 	handle("POST /replicas/{id}/resync", authedPost(a.resyncReplica))
+	handle("POST /replicas/{id}/repair-link", authedPost(a.repairReplicaLink))
 	handle("POST /replicas/{id}/detach", authedPost(a.detachReplica))
 	handle("POST /replicas/{id}/repoint", authedPost(a.repointReplica))
 	handle("GET /jobs", authed(a.listJobs))

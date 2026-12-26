@@ -52,6 +52,9 @@ const (
 	KindResyncReplica   = "resync_replica"
 	KindMySQLTLS        = "mysql_tls"   // "Pasang sertifikat MySQL"
 	KindTightenTLS      = "tighten_tls" // "Wajibkan pemeriksaan sertifikat TLS"
+	// "Perbaiki sambungan replikasi" (repair_link.go): a replica's new
+	// account, without copying data.
+	KindRepairLink = "repair_link"
 	// The promotion of a replica to master (promote.go).
 	KindPromotePlanned   = "promote_planned"
 	KindPromoteEmergency = "promote_emergency"
@@ -1446,6 +1449,11 @@ func (r *Runner) retry(jobID string, ack JobAck, chosen *sentChoice) error {
 			return err
 		}
 		from := j.CurrentStep
+		if j.Kind == KindRepairLink {
+			// Every step may run again, and only from the start is the
+			// replica's address read again.
+			from = 0
+		}
 		if st, planned := plannedNotSent(j); planned {
 			if err := r.confirmPlannedRetry(j, st, plannedView{view, viewed, viewErr, claimed}, ack); err != nil {
 				return err
@@ -1590,6 +1598,8 @@ func (r *Runner) supersededBy(j store.Job) (string, error) {
 	switch {
 	case isPromote(j.Kind):
 		return r.promoteSupersededBy(j)
+	case j.Kind == KindRepairLink:
+		return r.repairSupersededBy(j, st, stErr)
 	case j.Kind == KindPrepareMaster:
 		if srv.Role == store.RoleReplica {
 			return "server ini sekarang menjadi replika", nil
@@ -2025,6 +2035,7 @@ func (r *Runner) cancelJob(lj *liveJob, j store.Job, rows []store.JobStep) {
 		end = store.JobFailed
 	}
 	if jr.setJob(end, msg) {
+		r.auditRepair(auditRepairFailed, j, msg)
 		r.jobEnded(j.ServerID, j.ID)
 	}
 }
@@ -2178,6 +2189,13 @@ type jobState struct {
 	// job that fails or is canceled while it is still "membuat" marks it
 	// for dropping.
 	AccountID int64 `json:"account_id,omitempty"`
+	// repair_link: who asked, the address of the account the replica had,
+	// the address the master sees it from now, and whether the job changed
+	// anything yet (the address, the certificate or the account).
+	RepairBy      string `json:"repair_by,omitempty"`
+	RepairOldIP   string `json:"repair_old_ip,omitempty"`
+	RepairIP      string `json:"repair_ip,omitempty"`
+	RepairChanged bool   `json:"repair_changed,omitempty"`
 	// AccountIP: the address that account is for, which the copy accounts
 	// use too.
 	AccountIP string `json:"account_ip,omitempty"`
@@ -2424,6 +2442,8 @@ func (r *Runner) newRun(lj *liveJob, j store.Job, rows []store.JobStep) (*jobRun
 		jr.steps = jr.leftoverSteps()
 	case KindSalvage:
 		jr.steps = jr.salvageSteps()
+	case KindRepairLink:
+		jr.steps = jr.repairLinkSteps()
 	default:
 		return nil, fmt.Errorf("jenis pekerjaan tidak dikenal: %q", j.Kind)
 	}
@@ -2500,6 +2520,7 @@ func (jr *jobRun) run(from int, approved bool) {
 	jr.logf("info", "Pekerjaan selesai.")
 	if jr.setJob(store.JobSucceeded, "") {
 		jr.r.jobEnded(jr.job.ServerID, jr.job.ID)
+		jr.r.auditRepair(auditRepairDone, jr.job, "ok")
 		jr.r.endSuperseded(jr.job.ID, superseded)
 	}
 }
@@ -2575,6 +2596,7 @@ func (jr *jobRun) fail(err error) {
 		}
 	}
 	if jr.setJob(status, msg) {
+		jr.r.auditRepair(auditRepairFailed, jr.job, msg)
 		jr.r.jobFailed(jr.job.ServerID, jr.job.ID, jr.job.Kind, jr.steps[jr.idx].title, msg)
 	}
 }

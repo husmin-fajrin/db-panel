@@ -283,6 +283,9 @@ func retryLoadVerb(j store.Job) string {
 // nothing, but it rewrites the replica's filter as a new one would: it is
 // held on the candidate of an unfinished promote alone (D0b, N-1).
 func (r *Runner) refuseRetryWhileLockMayStand(j store.Job) error {
+	if j.Kind == KindRepairLink {
+		return r.refuseRepairToReplaced(j.TopologyID)
+	}
 	what := retryLoadVerb(j)
 	if what == "" {
 		if j.Kind == KindRemoveDatabases {

@@ -492,8 +492,8 @@ func (c Candidate) LinkRefusal() string {
 
 // refusedAccountErrno is 1045 or 1130 when rep's live report shows its
 // master refusing its account: the receiver not connected with that error,
-// the replica ready or attention, not held, following topo's source, with no
-// unfinished job. 0 otherwise.
+// the replica ready or attention, not held, following topo's source, with
+// "Perbaiki sambungan replikasi" offered (RepairOffer). 0 otherwise.
 func (r *Runner) refusedAccountErrno(topo store.Topology, rep store.Replica, held bool) (int, error) {
 	if held || !canChangeState(rep.State) {
 		return 0, nil
@@ -507,7 +507,9 @@ func (r *Runner) refusedAccountErrno(topo store.Topology, rep store.Replica, hel
 		!strings.EqualFold(rs.SourceHost, topo.SourceHost) || rs.SourcePort != topo.SourcePort {
 		return 0, nil
 	}
-	if _, busy, err := r.d.Store.ActiveJobForServer(rep.ServerID); err != nil || busy {
+	// P568 names "Perbaiki sambungan replikasi": only while it is offered.
+	offer, err := r.RepairOffer(rep)
+	if err != nil || offer.State != RepairOffered {
 		return 0, err
 	}
 	return rs.LastIOErrno, nil

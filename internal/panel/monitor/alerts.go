@@ -866,6 +866,7 @@ var jobKindNames = map[string]string{
 	"add_databases":     "Tambah database",
 	"remove_databases":  "Lepas database",
 	"resync_replica":    "Resync ulang",
+	"repair_link":       "Perbaiki sambungan replikasi",
 	"mysql_tls":         "Pasang sertifikat MySQL",
 	"tighten_tls":       "Wajibkan pemeriksaan sertifikat TLS",
 	"promote_planned":   "Promote terencana",
