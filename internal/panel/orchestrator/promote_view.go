@@ -153,6 +153,8 @@ type FormerCandidate struct {
 	Ack, AckLabel, BothLabel string
 
 	serverID int64
+	// elsewhere: the panel records it as another topology's master.
+	elsewhere bool
 }
 
 // Reasons a replica cannot be chosen.
@@ -274,7 +276,12 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 		return PromoteView{}, err
 	}
 	if v.Former != nil {
-		r.readFormer(ctx, v.Former, v.LastMasterGTID)
+		if !v.Former.elsewhere {
+			r.readFormer(ctx, v.Former, v.LastMasterGTID)
+		}
+		if v.Former.Refusal != "" && v.Mode == proto.PromotePlanned {
+			v.Former.Refusal += " " + fmt.Sprintf(textFormerWritablePlanned, r.nameOf(masterServerID), v.Former.Name)
+		}
 	}
 	var masterDBs []string
 	if inv, err := r.d.Store.GetInventory(masterServerID); err == nil {

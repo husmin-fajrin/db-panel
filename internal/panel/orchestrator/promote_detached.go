@@ -36,8 +36,8 @@ const (
 		"dari panel. Hubungi pengembang dbpanel."
 	// textDetachedSettled is P685 (%[1]s: the candidate, %[2]s: the
 	// master): the job's error once the detached candidate proved it over.
-	textDetachedSettled = "Kandidat %[1]s sudah dilepas dari topologi ini. MySQL-nya kini baca-saja, tidak ada " +
-		"promote yang masih berjalan di sana, dan agent-nya tidak melaporkan server itu ditahan, menyimpan catatan " +
+	textDetachedSettled = "Kandidat %[1]s sudah dilepas dari topologi ini. Saat promote itu ditutup, MySQL-nya terbaca " +
+		"baca-saja, tidak ada promote yang masih berjalan di sana, dan agent-nya tidak melaporkan server itu ditahan, menyimpan catatan " +
 		"promote, atau dipin karantina. Transaksi di server itu tidak dibandingkan. Pekerjaan ini digagalkan. Master " +
 		"yang terdaftar tetap %[2]s; promote baru dimulai dari halaman master itu, dengan pemeriksaan yang biasa."
 	// textDetachedSettledHeld is P686: P685 for a candidate that reports a
@@ -89,6 +89,15 @@ const (
 	// textFormerUnread is P702: the former candidate cannot be read now; in
 	// the notice, and before P696.
 	textFormerUnread = "Server %s terbaca baca-saja saat promote itu ditutup, tetapi sekarang tidak bisa dibaca."
+	// textFormerElsewhere is P703: after P686 or P687 in the notice, when the
+	// panel records the former candidate as another topology's master.
+	textFormerElsewhere = "Server %s sekarang tercatat di panel sebagai master topologinya sendiri, jadi tulisan di " +
+		"sana tidak menghalangi promote di topologi ini."
+	// textFormerWritablePlanned is P704 (%[1]s: the old master, %[2]s: the
+	// former candidate): added to P701 in planned mode.
+	textFormerWritablePlanned = "Selesaikan dulu server %[2]s seperti di atas, lalu tekan tombol promote itu lagi. " +
+		"Bila master %[1]s masih terkunci dan halaman pekerjaan promote yang menguncinya menawarkan \"Buka master\" " +
+		"atau \"Buka kunci promote\", tombol itu membukanya. Bila tombol itu tidak ada: " + textRootUnlockIf
 	// textFormerTick is P697: the tick's label.
 	textFormerTick = "Saya setuju: tulisan yang dibuat di server %s tetap tertinggal di sana dan tidak ada di master baru."
 	// textFormerTickBranched is P698: the one tick's label when the replicas
@@ -379,9 +388,18 @@ func (r *Runner) formerCandidate(topo store.Topology) (*FormerCandidate, error) 
 			text = textDetachedSettledQuarantined
 		}
 		name, master := st.DetachedCandidate, r.nameOf(topo.MasterServerID)
-		return &FormerCandidate{Name: name, JobID: j.ID, Text: fmt.Sprintf(text, name, master),
+		f := &FormerCandidate{Name: name, JobID: j.ID, Text: fmt.Sprintf(text, name, master),
 			Ack: fmt.Sprintf(textFormerConsent, name), AckLabel: fmt.Sprintf(textFormerTick, name),
-			BothLabel: fmt.Sprintf(textFormerTickBranched, name), serverID: st.CandidateServerID}, nil
+			BothLabel: fmt.Sprintf(textFormerTickBranched, name), serverID: st.CandidateServerID}
+		// Another topology's master takes writes by right (as
+		// outsideMasters skips it): nothing is read or asked of it.
+		if _, err := r.d.Store.GetTopologyByMaster(st.CandidateServerID); err == nil {
+			f.elsewhere = true
+			f.Text += " " + fmt.Sprintf(textFormerElsewhere, name)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		return f, nil
 	}
 	return nil, nil
 }
@@ -412,20 +430,25 @@ func (r *Runner) readFormer(ctx context.Context, f *FormerCandidate, master stri
 	f.NeedsAck = opened || err != nil || cs.GTIDExecuted == "" || master == "" || own > 0
 }
 
-// refuseFormerWrites refuses a new promote of topo while a detached former
-// candidate answers writable, and without the consent tick while it may hold
-// writes of its own; seen is what the view read. A candidate the view did not
-// read (settled since) is refused too: the next view reads it.
-func (r *Runner) refuseFormerWrites(topo store.Topology, seen *FormerCandidate, ticked bool) error {
+// refuseFormerWrites refuses, on every path that would send a promote of
+// topo, while a detached former candidate answers writable; a new start
+// (start) also without the consent tick while it may hold writes of its own.
+// Ulangi and "Teruskan promote" take no tick: their pages draw none. seen is
+// what the view read; a candidate the view did not read (settled since) is
+// refused too, and the next view reads it.
+func (r *Runner) refuseFormerWrites(topo store.Topology, seen *FormerCandidate, start, ticked bool) error {
 	f, err := r.formerCandidate(topo)
 	switch {
-	case err != nil || f == nil:
+	case err != nil || f == nil || f.elsewhere:
 		return err
 	case seen == nil || seen.JobID != f.JobID:
+		if !start {
+			return errBusy
+		}
 		return errors.New(f.Ack)
 	case seen.Refusal != "":
 		return errors.New(seen.Refusal)
-	case seen.NeedsAck && !ticked:
+	case start && seen.NeedsAck && !ticked:
 		return errors.New(seen.Ack)
 	}
 	return nil

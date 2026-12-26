@@ -30,8 +30,8 @@ const (
 	wantP684 = "Promote sebelumnya di topologi ini sudah dikirim ke kandidat tetapi belum terbukti selesai (pekerjaan %s), " +
 		"dan server kandidat itu sudah dihapus dari panel. Server itu mungkin sudah menjadi master yang bisa ditulisi, dan " +
 		"panel tidak bisa membacanya lagi. Topologi ini tidak bisa promote lagi dari panel. Hubungi pengembang dbpanel."
-	wantP685 = "Kandidat %[1]s sudah dilepas dari topologi ini. MySQL-nya kini baca-saja, tidak ada promote yang masih " +
-		"berjalan di sana, dan agent-nya tidak melaporkan server itu ditahan, menyimpan catatan promote, atau dipin " +
+	wantP685 = "Kandidat %[1]s sudah dilepas dari topologi ini. Saat promote itu ditutup, MySQL-nya terbaca baca-saja, tidak " +
+		"ada promote yang masih berjalan di sana, dan agent-nya tidak melaporkan server itu ditahan, menyimpan catatan promote, atau dipin " +
 		"karantina. Transaksi di server itu tidak dibandingkan. Pekerjaan ini digagalkan. Master yang terdaftar tetap " +
 		"%[2]s; promote baru dimulai dari halaman master itu, dengan pemeriksaan yang biasa."
 	wantP686 = "Kandidat %[1]s sudah dilepas dari topologi ini. Saat promote itu ditutup, MySQL-nya terbaca baca-saja dan tidak " +
@@ -50,6 +50,11 @@ const (
 		"itu ditolak). Bila server itu sengaja dipakai sebagai server mandiri yang bukan bagian sistem ini lagi, hapus " +
 		"server itu dari panel."
 	wantP702 = "Server %s terbaca baca-saja saat promote itu ditutup, tetapi sekarang tidak bisa dibaca."
+	wantP703 = "Server %s sekarang tercatat di panel sebagai master topologinya sendiri, jadi tulisan di sana tidak " +
+		"menghalangi promote di topologi ini."
+	wantP704 = "Selesaikan dulu server %[2]s seperti di atas, lalu tekan tombol promote itu lagi. Bila master %[1]s " +
+		"masih terkunci dan halaman pekerjaan promote yang menguncinya menawarkan \"Buka master\" atau \"Buka kunci " +
+		"promote\", tombol itu membukanya. Bila tombol itu tidak ada: " + wantRootUnlockIf
 	wantP688 = "Bila master %s masih terkunci, muat ulang halaman pekerjaan ini: langkah untuk membukanya ada di sana."
 	wantP690 = "Promote itu promote terencana: master %s dikunci untuknya, dan selama masih terkunci aplikasi tidak bisa " +
 		"menulis. " + wantRootUnlockIf
@@ -572,6 +577,166 @@ func TestWritableFormerCandidateRefusesPromote(t *testing.T) {
 				t.Fatalf("StartPromote after the delete: %v", err)
 			}
 			g.e.waitIdle(nid)
+		})
+	}
+}
+
+// formerHeld plants a promote to a detached server "old", settled as held,
+// and returns that server's agent, read-only with nothing of its own.
+func (g *promoteRig) formerHeld(t *testing.T) *fakeAgent {
+	t.Helper()
+	e := g.e
+	x := e.agent("old", "10.0.0.9")
+	x.reply("mysql.status", lockedRO())
+	const id = "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"
+	promID, err := e.st.AddPromotion(store.Promotion{TopologyID: g.topo.ID, Mode: proto.PromoteEmergency,
+		OldMasterServerID: g.m.id, NewMasterServerID: x.id, StartedAt: time.Now(), Status: promotionFailed, JobID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.storeOldJob(id, KindPromoteEmergency, g.m.id, g.topo.ID, plannedSteps(), jobState{MasterServerID: g.m.id,
+		CandidateServerID: x.id, PromotionID: promID, DetachedSettled: detachedHeld, DetachedCandidate: "old"},
+		0, store.JobFailed)
+	return x
+}
+
+func writable() proto.MySQLStatus {
+	cs := lockedRO()
+	cs.ReadOnly, cs.SuperReadOnly = false, false
+	return cs
+}
+
+// The writable refusal in planned mode names what reopens the old master.
+var wantWritablePlanned = fmt.Sprintf(wantP701, "old") + " " + fmt.Sprintf(wantP704, "db-master", "old")
+
+func TestWritableFormerCandidateRefusesRetry(t *testing.T) {
+	for _, isWritable := range []bool{true, false} {
+		t.Run(fmt.Sprint("writable=", isWritable), func(t *testing.T) {
+			g := newPromoteRig(t)
+			e := g.e
+			x := g.formerHeld(t)
+			id := g.failedAtCatchUp(t)
+			if isWritable {
+				x.reply("mysql.status", writable())
+			}
+			g.c.reply("mysql.waitSynced", proto.WaitSyncedResult{Synced: true, Executed: masterGTID,
+				Status: proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes"}})
+			confirmed := e.storedState(id).ConfirmedAt
+			marks := markAll(e)
+			err := e.r.Retry(id, JobAck{Confirmed: true, BackupAck: true})
+			if isWritable {
+				if err == nil || err.Error() != wantWritablePlanned {
+					t.Fatalf("Retry = %v\nwant %s", err, wantWritablePlanned)
+				}
+				wantRetryStays(t, e, id, marks, confirmed)
+				return
+			}
+			if err != nil {
+				t.Fatalf("Retry: %v", err)
+			}
+			e.waitJob(id, store.JobSucceeded)
+			e.waitIdle(id)
+		})
+	}
+}
+
+func TestWritableFormerCandidateRefusesContinue(t *testing.T) {
+	for _, isWritable := range []bool{true, false} {
+		t.Run(fmt.Sprint("writable=", isWritable), func(t *testing.T) {
+			c := newContinueRig(t)
+			x := c.formerHeld(t)
+			c.c.job("mysql.promote", func(*jobs.Job, json.RawMessage) (any, error) {
+				return proto.PromoteResult{GTIDExecuted: ownCandidateGTID, ServerUUID: targetUUID, Mode: proto.PromotePlanned}, nil
+			})
+			if isWritable {
+				x.reply("mysql.status", writable())
+			}
+			err := c.cont(1)
+			if !isWritable {
+				if err != nil {
+					t.Fatalf("ContinueUnsent: %v", err)
+				}
+				c.e.waitJob(c.id, store.JobSucceeded)
+				c.e.waitIdle(c.id)
+				return
+			}
+			if err == nil || err.Error() != wantWritablePlanned {
+				t.Fatalf("ContinueUnsent = %v\nwant %s", err, wantWritablePlanned)
+			}
+			if c.c.count("mysql.promote") != 0 {
+				t.Fatal("mysql.promote was sent")
+			}
+			// The step the text names reopens the locked master.
+			c.holdAnswers(ownCandidateGTID)
+			c.m.reply("mysql.unlockPromote", nil) // it accepts the held set
+			c.jobForBox = c.id
+			if box := c.decision(); !box.Show {
+				t.Fatalf("box = %+v, want offered", box)
+			}
+			out, err := c.e.r.OpenMaster(context.Background(), c.id, "admin", 1)
+			if err != nil || out != UnlockOpened || c.m.count("mysql.unlockPromote") != 1 {
+				t.Fatalf("OpenMaster = %v, %v", out, err)
+			}
+		})
+	}
+}
+
+// A former candidate that is now the recorded master of another topology is
+// that topology's master: no refusal and no tick.
+func TestFormerCandidateNowAnotherMaster(t *testing.T) {
+	for _, emergency := range []bool{true, false} {
+		t.Run(fmt.Sprintf("emergency=%v", emergency), func(t *testing.T) {
+			cs := lockedRO()
+			cs.HeldSince = 1796000000
+			g, id := settled(t, emergency, cs, store.RoleReplica)
+			e := g.e
+			if !emergency {
+				if out, err := e.r.UnlockPromoteLock(context.Background(), id); err != nil || out != UnlockOpened {
+					t.Fatalf("UnlockPromoteLock = %v, %v", out, err)
+				}
+				g.h.set(g.m.id, healthyView(monitor.StatusHealthy, masterGTID, nil))
+			}
+			enc, err := e.box.Seal([]byte(replPW))
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, err := e.st.CreateTopology(g.c.id, "dbpanel_repl", enc, "10.0.0.2", 3306)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep := e.agent("rep-other", "10.0.0.8")
+			if _, err := e.st.AddReplica(other.ID, rep.id, nil); err != nil {
+				t.Fatal(err)
+			}
+			g.back(writable(), store.RoleMaster)
+			v, err := e.r.PromoteView(context.Background(), g.m.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf(wantP686, "cand", "db-master") + " " + fmt.Sprintf(wantP703, "cand")
+			if v.Former == nil || v.Former.Text != want || v.Former.Refusal != "" || v.Former.NeedsAck {
+				t.Fatalf("former = %+v", v.Former)
+			}
+			p := PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.b.id, Mode: proto.PromotePlanned,
+				AcceptUnreachable: []int64{g.d.id}}
+			if emergency {
+				p = g.emergencyToB()
+			} else {
+				g.b.reply("mysql.waitSynced", proto.WaitSyncedResult{Synced: true, Executed: masterGTID,
+					Status: proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes"}})
+				g.b.statusUUID = targetUUID
+				g.b.reply("mysql.createReplUser", nil)
+				g.b.job("mysql.promote", func(*jobs.Job, json.RawMessage) (any, error) {
+					return proto.PromoteResult{GTIDExecuted: masterGTID, ServerUUID: targetUUID, Mode: proto.PromotePlanned}, nil
+				})
+				g.b.reply("mysql.inventory", proto.ConnectResult{Status: proto.MySQLStatus{Version: "8.4.3", Series: "8.4"},
+					Databases: masterDBs})
+			}
+			nid, err := e.r.StartPromote(context.Background(), p)
+			if err != nil {
+				t.Fatalf("StartPromote: %v", err)
+			}
+			e.waitIdle(nid)
 		})
 	}
 }
