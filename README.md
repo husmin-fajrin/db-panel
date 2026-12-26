@@ -8421,10 +8421,18 @@ Jawaban agent di replika saat menyalin, tampil sebagai pesan dari agent.
   dan membuat ulang `dbpanel_cek` di sana. Perbarui panel, lalu ulangi.
 
 **Sertifikat server sumber.**
-Jawaban agent sebelum mengirim akun ke server MySQL lain, tampil sebagai pesan dari agent. Berlaku
-untuk semua perintah yang masuk ke server lain: salinan, replikasi, pengarahan ulang, kunci, promote,
-karantina, dan pemeriksaan transaksi tertinggal. Tidak ada sambungan tanpa pemeriksaan sertifikat,
-juga bila versi panel dan agent berbeda.
+Jawaban agent sebelum mengirim akun ke server MySQL lain, tampil sebagai pesan
+dari agent. Berlaku untuk setiap permintaan yang membawa akun ke server lain
+(salinan, replikasi, pengarahan ulang, kunci, promote, karantina, dan
+pemeriksaan transaksi tertinggal): agent menolaknya bila permintaan itu tidak
+meminta pemeriksaan sertifikat, juga bila versi panel dan agent berbeda. Yang
+tidak ditolak: saluran replikasi yang sudah diatur tanpa verifikasi oleh versi
+lama. Saluran itu tetap dijalankan tanpa memeriksa sertifikat master (Start
+replika, perubahan filter database, start sampai GTID tertentu, menjalankan lagi
+saluran lama sesudah pengarahan ulang atau promote gagal, dan sambungan ulang
+MySQL sendiri) sampai panel mengarahkannya ulang dengan verifikasi (Wajibkan
+pemeriksaan sertifikat TLS). CLONE hanya memeriksa rantai sertifikat, bukan nama
+host.
 
 - "perintah <perintah> ditolak: sertifikat MySQL server sumber wajib diperiksa,
   dan permintaan ini tidak memintanya; tidak ada yang diubah. Perbarui panel ke
@@ -9446,8 +9454,9 @@ berurutan:
   memerintahkan pembuangan.
 - Pin sumber menyimpan nama, dan pembangunan ulang menyambung ke nama itu.
   Sertifikat server sumber yang diperiksa agent menjaga identitasnya terhadap
-  pemalsuan DNS, juga bila panel disusupi: CA yang dipakai adalah berkas di
-  folder sertifikat milik agent, tetapi isinya ditaruh oleh panel.
+  pemalsuan DNS oleh pihak yang tidak menguasai panel. Panel yang disusupi bisa
+  mengalahkannya: panel memegang kunci CA MySQL dan bisa mengganti berkas CA di
+  agent.
 - **Laporan agent dibatasi.** Agent yang mengirim laporan terlalu sering
   hanya kehilangan laporannya (sambungan tidak diputus), dan jumlahnya
   tampil di **Detail teknis**; satu pesan paling besar 1 MiB. Kejadian

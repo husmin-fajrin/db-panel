@@ -151,9 +151,8 @@ func openPeerConn(ctx context.Context, c proto.PeerCred, timeout time.Duration) 
 // showed (the address dialled, the server's first packet).
 func openPeerConnWire(ctx context.Context, c proto.PeerCred, timeout time.Duration, wire *peerWire) (*sql.Conn, *sql.DB, error) {
 	return openPeerConnSecured(ctx, c, timeout, wire, func(cfg *drv.Config) error {
-		// Not a command: P529 names the read itself.
-		if err := refuseUnverified("baca server", c.Verify, c.SSLCA); err != nil {
-			return err
+		if refuseUnverified("baca server", c.Verify, c.SSLCA) != nil {
+			return errUnverifiedPeerRead
 		}
 		// The path is the panel's (AG2-3): never os.ReadFile on it.
 		pem, err := readCAFile(c.SSLCA)
@@ -577,12 +576,20 @@ func gtidHasUUID(set, uuid string) bool {
 	return false
 }
 
+// errUnverifiedPeerRead is a peer read that does not ask for verification,
+// refused before anything is dialled. Every command refuses such an account
+// itself (refuseUnverified), so this is a caller's mistake: it has P529's
+// first sentence and no exit of the operator's.
+var errUnverifiedPeerRead = errors.New("perintah baca server ditolak: sertifikat MySQL server sumber wajib diperiksa, " +
+	"dan permintaan ini tidak memintanya; tidak ada yang diubah. Ini galat internal agent: server itu tidak dihubungi")
+
 // answeredError reports whether err, from a peer read, is an answer from a
 // MySQL server (spec 12, U-D5). An error packet is one (1045, 1044, 2061 and
 // the rest), and so is a TLS failure after the greeting. A refused or
 // unreachable connection, a name that does not resolve, a timeout (also in
 // the middle of a TLS handshake), a connection that closes before a greeting
-// and a peer that does not speak MySQL are not. An error that none of these
+// and a peer that does not speak MySQL are not, and neither is a read that
+// was never dialled (errUnverifiedPeerRead). An error that none of these
 // names counts as an answer: a planned promote then refuses (P405), the
 // master stays writable, and nothing is lost.
 func answeredError(err error) bool {
@@ -592,6 +599,9 @@ func answeredError(err error) bool {
 	var me *drv.MySQLError
 	if errors.As(err, &me) {
 		return true
+	}
+	if errors.Is(err, errUnverifiedPeerRead) {
+		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return false

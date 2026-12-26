@@ -157,10 +157,27 @@ func TestReadPeerNeverSkipsVerification(t *testing.T) {
 			"ReadPeer":     mysql.ReadPeer(context.Background(), c, 2*time.Second),
 			"ReadPeerSign": mysql.ReadPeerSign(context.Background(), c, 2*time.Second, "tanda"),
 		} {
-			if st.Reachable || !strings.Contains(st.Err, first) {
-				t.Errorf("%s verify=%v ca=%q: reachable %v, err %q", name, c.Verify, c.SSLCA, st.Reachable, st.Err)
+			if st.Reachable || st.Answered || st.Cause != "" || !strings.Contains(st.Err, first) ||
+				strings.Contains(st.Err, "Perbarui panel") {
+				t.Errorf("%s verify=%v ca=%q: reachable %v, answered %v (%q), err %q", name, c.Verify, c.SSLCA,
+					st.Reachable, st.Answered, st.Cause, st.Err)
 			}
 		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := dials.Load(); n != 0 {
+		t.Errorf("%d connections, want none", n)
+	}
+}
+
+// TestUndialledReadIsNotAnAnswer: the lock's read of a replica it may not
+// dial neither lists it nor names it as one that answered and refused.
+func TestUndialledReadIsNotAnAnswer(t *testing.T) {
+	port, dials := dialCounter(t)
+	cand := proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}
+	list, refused := mysql.ReadRefusedAtLock(context.Background(), cand, "10.0.0.2", 3306, []string{"127.0.0.1"}, []int{port})
+	if len(list) != 0 || len(refused) != 0 {
+		t.Errorf("list = %v, refused = %+v; want both empty", list, refused)
 	}
 	time.Sleep(200 * time.Millisecond)
 	if n := dials.Load(); n != 0 {
