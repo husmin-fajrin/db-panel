@@ -85,7 +85,7 @@ func (d *Driver) TakeLockForTest(ctx context.Context, db *sql.DB, cand proto.Pee
 	if err != nil {
 		return proto.LockForPromoteResult{}, err
 	}
-	return d.takeLock(ctx, h, db, proto.LockForPromoteParams{Candidate: cand, TimeoutSec: 600}, peerKey(cand), cand.Host, candUUID, nil, nil)
+	return d.takeLock(ctx, h, db, proto.LockForPromoteParams{Candidate: cand, TimeoutSec: 600}, peerKey(cand), cand.Host, candUUID, nil, nil, nil)
 }
 
 // FinishOpeningFlocked is finishOpeningSteps for lock l under the flock.

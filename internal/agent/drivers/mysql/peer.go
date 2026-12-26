@@ -44,6 +44,17 @@ type PeerState struct {
 	// says why, in words for the operator and never with a credential.
 	Answered bool
 	Cause    string
+	// ErrNumber is the MySQL error number of an Answered failure (0: not an
+	// error packet); CertRefused is a certificate that was not accepted.
+	ErrNumber   uint16
+	CertRefused bool
+	// Silent: the server was dialled and nothing answered at the network
+	// level (timeout, refused or unreachable connection, a connection
+	// dropped before any MySQL greeting). A read that never dialled, or
+	// failed for a local reason, is not Silent: its outcome is unknown.
+	// Refused: the silence is a refused connection.
+	Silent  bool
+	Refused bool
 	// OtherServer: not Reachable because the server that answered is not
 	// the one the promote lock recorded (candidateAtLock); Err says so.
 	OtherServer bool
@@ -188,6 +199,7 @@ func openPeerConnSecured(ctx context.Context, c proto.PeerCred, timeout time.Dur
 	// What a peer can send is bounded too (a squatter at a recorded
 	// address could stream for the whole timeout).
 	cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		wire.setDialed()
 		conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
 		if err != nil {
 			return nil, err
@@ -627,6 +639,26 @@ func answeredError(err error) bool {
 	return true
 }
 
+// silentError reports whether err, of a connection that was attempted and
+// not answered, is the network's silence: a timeout, a refused or
+// unreachable peer, or a connection dropped. Anything else (no file
+// descriptor, no local address, a local firewall's refusal) says nothing
+// about the peer.
+func silentError(err error) bool {
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	for _, yes := range []error{context.DeadlineExceeded, syscall.ECONNREFUSED, syscall.EHOSTUNREACH, syscall.ENETUNREACH,
+		syscall.EHOSTDOWN, syscall.ENETDOWN, syscall.ECONNRESET, syscall.ECONNABORTED, syscall.EPIPE, io.EOF, io.ErrUnexpectedEOF,
+		drv.ErrInvalidConn, driver.ErrBadConn, drv.ErrMalformPkt, drv.ErrOldProtocol} {
+		if errors.Is(err, yes) {
+			return true
+		}
+	}
+	return false
+}
+
 // peerFail is the state of a peer read that failed with err at c: Err for
 // the logs, and, when the server answered, Answered and the cause P405 shows.
 // A peer that sent a MySQL greeting (or error packet) has answered, whatever
@@ -646,13 +678,20 @@ func peerFail(c proto.PeerCred, err error, wire *peerWire) PeerState {
 	switch {
 	case asMySQL:
 	case wire != nil && wire.notMySQL():
+		st.Silent = wire.wasDialed()
 		return st
 	case wire != nil && wire.greeted():
 	case !answeredError(err):
+		st.Silent = wire != nil && wire.wasDialed() && silentError(err)
+		st.Refused = st.Silent && errors.Is(err, syscall.ECONNREFUSED)
 		return st
 	}
 	st.Answered = true
 	cert, tlsFail := isCertError(err)
+	st.CertRefused = cert && !asMySQL
+	if asMySQL {
+		st.ErrNumber = me.Number
+	}
 	switch {
 	case asMySQL:
 		st.Cause = fmt.Sprintf("galat MySQL %d", me.Number)

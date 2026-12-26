@@ -838,6 +838,19 @@ func TestUnlockMasterYaFlagSkipsQuestion(t *testing.T) {
 	}
 }
 
+// TestUnlockMasterYaNamesUnanswered: the replicas silent at lock time are
+// in the sentence that lists what --ya bypasses.
+func TestUnlockMasterYaNamesUnanswered(t *testing.T) {
+	f := newUnlockFixture(t)
+	l := candidateLock()
+	l.Unanswered = []mysql.UnansweredPeer{{Key: "10.0.0.7:3306", Addrs: []string{"10.0.0.7"}}}
+	dir, _ := f.server("master", l)
+	code, _, errOut := runSetRole("", "unlock-master", "--dir", dir, "--ya")
+	if want := "atau replika 10.0.0.3:3306, 10.0.0.7:3306"; code != 0 || !strings.Contains(errOut, want) {
+		t.Errorf("code %d, stderr %q lacks %q", code, errOut, want)
+	}
+}
+
 // TestUnlockMasterNoQuestionWithoutCandidateLock: a master without a lock,
 // a master or unassigned server under a lock-master lock, open without a
 // question and without input.

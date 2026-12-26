@@ -970,6 +970,13 @@ var claimTextSources = []claimTextSource{
 		"textP452", "textP452Forced", "textP453Sentence", "textP454", "textP455", "textP457", "textP458", "textP463", "textP464",
 		"textNoteKeptRelocked", "textP467", "textP468", "textP473", "textP474", "textPinnedAs", "textPinnedNone", "textP469", "textP470",
 	}},
+	{dir: claimMySQLDir, consts: []string{
+		// P554 with its fills, and P717 to P720: the replicas silent at lock time.
+		"textUnansweredKept", "textUnansweredWritable", "textUnansweredOwn", "textUnansweredLogin", "textUnansweredCert",
+		"textUnansweredUnknown", "textUnansweredNoAddr", "textUnansweredNoGTID", "textUnansweredCut",
+	}},
+	// P553.
+	{dir: claimOrchDir, consts: []string{"textUnansweredAtLock"}},
 	{dir: claimOrchDir, consts: []string{"textP393Panel"}, funcs: []string{"textClaimedBox"}},
 	{dir: claimMonDir, funcs: []string{"TextLockKeptClaimed"}},
 }

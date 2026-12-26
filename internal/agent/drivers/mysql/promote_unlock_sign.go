@@ -185,6 +185,8 @@ type heldReplica struct {
 type listedKept struct {
 	Unreadable, AppsLocked, NoOwn []string
 	Held                          *heldReplica
+	// Unanswered are the replicas silent at lock time that now keep it.
+	Unanswered []unansweredVerdict
 }
 
 func (e *listedKept) Error() string { return "replika dalam daftar belum siap; kunci tidak dibuka" }
@@ -321,13 +323,31 @@ func (d *Driver) openAndRemove(ctx context.Context, db *sql.DB, s *signConn, l P
 		return true, &listedKept{Unreadable: unreadable, AppsLocked: appsLocked, NoOwn: noOwn, Held: held}
 	}
 
+	verdicts, uheld, err := readUnanswered(ctx, cred, cur.Unanswered, db, signPromoteOpen)
+	if err != nil {
+		return false, fmt.Errorf("%w; kunci tidak dibuka", err)
+	}
+	var blocked []unansweredVerdict
+	for _, v := range verdicts {
+		if v.Fill != "" {
+			blocked = append(blocked, v)
+		}
+	}
+	if uheld != nil || len(blocked) > 0 {
+		return true, &listedKept{Unanswered: blocked, Held: uheld}
+	}
+
 	// The claim may have been taken while the reads ran, and the lock may have
 	// been Claimed by the lease guard (it never waits for the flock, so it could
 	// not): judged again, with the flock still held.
 	if err := d.claimGate(ctx, db, cur); err != nil {
 		return d.gateOutcome(err)
 	}
-	return d.openByOrder(ctx, db, cur)
+	kept, err = d.openByOrder(ctx, db, cur)
+	if silent := silentAgain(verdicts); err == nil && !kept && len(silent) > 0 {
+		d.warn("promote lock opened; replicas that did not answer when it was set are still silent", "hosts", silent)
+	}
+	return kept, err
 }
 
 // finishAlreadyOpened is steps 4 to 6 of the opening order for a lock file that

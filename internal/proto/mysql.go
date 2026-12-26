@@ -523,6 +523,9 @@ type LockForPromoteResult struct {
 	Deadline     time.Time `json:"deadline"`
 	ServerUUID   string    `json:"server_uuid"`
 	GTIDExecuted string    `json:"gtid_executed"`
+	// Unanswered are the replicas (host:port) that did not answer when the
+	// lock was set; the master reads them again before it opens itself.
+	Unanswered []string `json:"unanswered,omitempty"`
 }
 
 // RecordReplicasResult is the answer to mysql.recordReplicas (which takes

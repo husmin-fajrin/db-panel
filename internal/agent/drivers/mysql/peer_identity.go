@@ -21,9 +21,22 @@ var errPeerIdentity = errors.New("sertifikat server tidak berlaku untuk alamat y
 type peerWire struct {
 	mu     sync.Mutex
 	remote net.IP
+	dialed bool   // a connection was attempted
 	local  net.IP // this end of it
 	seen   int    // bytes seen so far, up to the 5 that hold the header and the first payload byte
 	first  byte   // the byte at offset 4, once seen
+}
+
+func (w *peerWire) setDialed() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.dialed = true
+}
+
+func (w *peerWire) wasDialed() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.dialed
 }
 
 func (w *peerWire) setRemote(a net.Addr) {

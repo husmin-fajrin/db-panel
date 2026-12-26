@@ -1556,8 +1556,12 @@ func (u *unlockRun) bypassText() string {
 		return ""
 	}
 	t := fmt.Sprintf("Perhatian: kunci promosi untuk kandidat %s (tenggat %s) dibuka tanpa memeriksa kandidat itu", u.l.Candidate, u.l.Deadline.Local().Format(time.RFC3339))
-	if len(u.l.Readable) > 0 {
-		t += " atau replika " + strings.Join(u.l.Readable, ", ")
+	replicas := slices.Clone(u.l.Readable)
+	for _, p := range u.l.Unanswered {
+		replicas = append(replicas, p.Key)
+	}
+	if len(replicas) > 0 {
+		t += " atau replika " + strings.Join(replicas, ", ")
 	}
 	return t + "; bila salah satunya sudah menjadi master, kini ada dua master yang bisa ditulis."
 }

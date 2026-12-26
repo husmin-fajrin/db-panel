@@ -1751,7 +1751,7 @@ type RefusedReplica struct{ Host, Cause, Addr string }
 // ReadRefusedAtLock is readReachableAt of lockReadTargets, with the
 // replicas that answered and refused.
 func ReadRefusedAtLock(ctx context.Context, cred proto.PeerCred, candAddr string, candPort int, hosts []string, ports []int) (list []string, refused []RefusedReplica) {
-	list, _, r := readReachableAt(ctx, lockReadTargets(cred, candAddr, candPort, hosts, ports), net.JoinHostPort(candAddr, strconv.Itoa(candPort)))
+	list, _, r, _ := readReachableAt(ctx, lockReadTargets(cred, candAddr, candPort, hosts, ports), net.JoinHostPort(candAddr, strconv.Itoa(candPort)))
 	for _, x := range r {
 		refused = append(refused, RefusedReplica{x.Host, x.Cause, x.Addr})
 	}
@@ -1893,3 +1893,24 @@ func (d *Driver) PromoteLockFree() bool {
 	d.promoteMu.Unlock()
 	return true
 }
+
+// SetPeerOwnWrites replaces the comparison of a second read of a replica
+// that did not answer when the lock was set.
+func SetPeerOwnWrites(f func(context.Context, *sql.DB, string) (string, error)) (restore func()) {
+	old := peerOwnWritesRead
+	peerOwnWritesRead = f
+	return func() { peerOwnWritesRead = old }
+}
+
+// PeerFailState is the state of a peer read that failed with err, after a
+// connection was attempted (dialed) or before.
+func PeerFailState(c proto.PeerCred, err error, dialed bool) PeerState {
+	wire := &peerWire{}
+	if dialed {
+		wire.setDialed()
+	}
+	return peerFail(c, err, wire)
+}
+
+// ErrUnverifiedPeerRead is the error of a read refused before dialling.
+var ErrUnverifiedPeerRead = errUnverifiedPeerRead

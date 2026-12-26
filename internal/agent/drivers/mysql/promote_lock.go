@@ -36,7 +36,8 @@ import (
 // lockRecheck, until every listed replica reads read-only or "dbpanel agent
 // forget-replica" drops it. It quarantines this server too once the
 // candidate is writable and holds this server's transactions; otherwise
-// the lock stays. "Read-only" is both flags ON (NoWrites) and "writable"
+// the lock stays. The replicas that did not answer when the lock was set
+// are read once more too (promote_unanswered.go). "Read-only" is both flags ON (NoWrites) and "writable"
 // is read_only OFF (AppsWrite, whatever super_read_only says); a server
 // with read_only ON and super_read_only OFF is neither, and keeps the
 // lock. A lock set by the local CLI (CLILockCandidate) is never touched.
@@ -291,7 +292,7 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 			len(targets), maxLockReads, d.seenPath(), d.seenPortsPath())}
 	}
 	rctx, cancel := context.WithTimeout(ctx, lockReadBudget)
-	readable, readableAt, refused := readReachableAt(rctx, targets, net.JoinHostPort(addr, strconv.Itoa(p.Candidate.Port)))
+	readable, readableAt, refused, unanswered := readReachableAt(rctx, targets, net.JoinHostPort(addr, strconv.Itoa(p.Candidate.Port)))
 	rerr := rctx.Err()
 	cancel()
 	if err := ctx.Err(); err != nil {
@@ -322,7 +323,7 @@ func (d *Driver) lockForPromote(ctx context.Context, h Host, p proto.LockForProm
 	// for a lock found standing at the write (nothing written, nothing
 	// sent); every other error from the write on goes through
 	// notRefusal, so none of them can ever answer bad_params.
-	res, err = d.takeLock(ctx, h, db, p, key, addr, cst.ServerUUID, readable, readableAt)
+	res, err = d.takeLock(ctx, h, db, p, key, addr, cst.ServerUUID, readable, readableAt, unanswered)
 	if stands, ok := errors.AsType[*lockStandsError](err); ok {
 		return res, stands.pe
 	}
@@ -368,7 +369,7 @@ func (e *lockStandsError) Error() string { return e.pe.Error() }
 // when nothing was locked for certain (firstLockFailed, M-4); the lease is
 // closed after the file is gone and the marker is back, never before (m6).
 func (d *Driver) takeLock(ctx context.Context, h Host, db *sql.DB, p proto.LockForPromoteParams, key, addr, candUUID string, readable []string,
-	readableAt map[string]string) (proto.LockForPromoteResult, error) {
+	readableAt map[string]string, unanswered []UnansweredPeer) (proto.LockForPromoteResult, error) {
 	var res proto.LockForPromoteResult
 	// The lock file first: a failure or a crash after it leaves a lock
 	// the guard turns into super_read_only on its next tick, never a
@@ -379,7 +380,7 @@ func (d *Driver) takeLock(ctx context.Context, h Host, db *sql.DB, p proto.LockF
 	var lease *leaseSession
 	nonce := ""
 	cur, written, err := writeLock(d.pins, PromoteLock{Candidate: key, Addr: addr, Deadline: res.Deadline, Readable: readable, ReadableAt: readableAt,
-		CandidateUUID: candUUID}, func(l *PromoteLock) (func(), error) {
+		Unanswered: unanswered, CandidateUUID: candUUID}, func(l *PromoteLock) (func(), error) {
 		undo, s, err := d.markWithLease(ctx, h, db, key, candUUID, l)
 		lease, nonce = s, l.Nonce
 		return undo, err
@@ -403,6 +404,9 @@ func (d *Driver) takeLock(ctx context.Context, h Host, db *sql.DB, p proto.LockF
 		return res, &lockStandsError{pe: lockStandsRefusal(cur)}
 	}
 	d.guard.reset(&p.Candidate)
+	for _, u := range unanswered {
+		res.Unanswered = append(res.Unanswered, u.Key)
+	}
 	if lease != nil {
 		d.setLease(lease)
 	}
@@ -653,7 +657,7 @@ func (d *Driver) recordedPorts(also []int) ([]int, time.Time) {
 
 // readableAtLock is readReachableAt of lockReadTargets.
 func readableAtLock(ctx context.Context, cred proto.PeerCred, candAddr string, candPort int, hosts []string, ports []int) ([]string, map[string]string) {
-	list, at, _ := readReachableAt(ctx, lockReadTargets(cred, candAddr, candPort, hosts, ports), net.JoinHostPort(candAddr, strconv.Itoa(candPort)))
+	list, at, _, _ := readReachableAt(ctx, lockReadTargets(cred, candAddr, candPort, hosts, ports), net.JoinHostPort(candAddr, strconv.Itoa(candPort)))
 	return list, at
 }
 
@@ -662,8 +666,11 @@ func readableAtLock(ctx context.Context, cred proto.PeerCred, candAddr string, c
 // certificate is verified against). list is, as sorted host:port, every
 // cred read at one address at least; at maps each of them to the address
 // that answered, the first in the resolver's order when more did (R-202).
-// A host that does not resolve is not read.
-func readReachableAt(ctx context.Context, creds []proto.PeerCred, candDial string) (list []string, at map[string]string, refused []refusedReplica) {
+// A host that does not resolve is not read. unanswered is, as sorted
+// host:port, every pair that neither was read nor answered (with the
+// addresses tried; see unansweredAtLock).
+func readReachableAt(ctx context.Context, creds []proto.PeerCred, candDial string) (list []string, at map[string]string, refused []refusedReplica,
+	unanswered []UnansweredPeer) {
 	addrs := lockAddrs(ctx, creds)
 	var dial []proto.PeerCred
 	var of []int // of[j]: the index in creds of dial[j]
@@ -712,7 +719,7 @@ func readReachableAt(ctx context.Context, creds []proto.PeerCred, candDial strin
 		refused = append(refused, refusedReplica{Host: creds[of[j]].Host, Cause: key + ", " + st.Cause,
 			Addr: net.JoinHostPort(dial[j].Host, strconv.Itoa(dial[j].Port))})
 	}
-	return list, at, refused
+	return list, at, refused, unansweredAtLock(creds, dial, of, sts, candDial)
 }
 
 // refusedReplica is a listed replica that answered as MySQL and refused
@@ -992,8 +999,13 @@ func readPeers(ctx context.Context, creds []proto.PeerCred) []PeerState {
 // readPeersSign is readPeers that, with a sign, reads each cred with
 // readPeerSign.
 func readPeersSign(ctx context.Context, creds []proto.PeerCred, sign string) []PeerState {
+	return readPeersSignLimit(ctx, creds, sign, maxPeerReads)
+}
+
+// readPeersSignLimit is readPeersSign with at most limit reads at a time.
+func readPeersSignLimit(ctx context.Context, creds []proto.PeerCred, sign string, limit int) []PeerState {
 	sts := make([]PeerState, len(creds))
-	sem := make(chan struct{}, maxPeerReads)
+	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
 	for i, c := range creds {
 		acquired := false
@@ -1161,6 +1173,8 @@ func (d *Driver) unlockOpenRefusal(ctx context.Context, l PromoteLock, key strin
 				"kunci tidak dibuka", strings.Join(lk.Unreadable, ", "))}
 		case len(lk.NoOwn) > 0:
 			return &commands.ParamError{Msg: listedWritableNoOwnText(lk.NoOwn, len(lk.NoOwn), "tidak dibuka") + textListedWritableUnlockTail}
+		case len(lk.Unanswered) > 0:
+			return &commands.ParamError{Msg: unansweredKeptText(lk.Unanswered[0])}
 		}
 		return &commands.ParamError{Msg: listedAppsLockedText(lk.AppsLocked, len(lk.AppsLocked)) +
 			`; kunci tidak dibuka. Tekan "Buka kunci promote" lagi sesudah replika itu terkunci penuh. ` + unlockBySelfText(l.Deadline)}
@@ -1602,6 +1616,15 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 			d.keepLock(now, key, listedAppsLockedText(appsLocked, maxReasonHosts)+guardTail(l, textListedAppsGuardTail))
 			return nil
 		}
+		// The replicas silent when the lock was set are read as well.
+		verdicts, _, err := readUnanswered(ctx, *g.cred, l.Unanswered, db, "")
+		if err != nil {
+			return err
+		}
+		if v := firstBlocking(verdicts); v != nil {
+			d.keepUnanswered(now, key, *v)
+			return nil
+		}
 		// Every listed replica read read-only (or writable without this
 		// server's transactions): open, under this server's own sign
 		// (openUnderSign reads the candidate and the replicas once more
@@ -1732,6 +1755,9 @@ func (d *Driver) guardOpenResult(ctx context.Context, db *sql.DB, l PromoteLock,
 		case len(lk.Unreadable) > 0:
 			restart()
 			d.keepLock(now, key, "replika yang terbaca saat kunci dipasang tidak bisa dibaca sekarang", lk.Unreadable...)
+		case len(lk.Unanswered) > 0:
+			// The candidate read read-only at the reads: the grace stays.
+			d.keepUnanswered(now, key, lk.Unanswered[0])
 		case len(lk.NoOwn) > 0:
 			// The candidate read read-only at the reads: the grace stays.
 			g.nextRead = now.Add(lockRecheck)

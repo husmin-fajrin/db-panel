@@ -124,6 +124,11 @@ type PromoteLock struct {
 	// ReadableAt maps a Readable entry (host:port) to the address
 	// that answered when the lock was set; an older agent's lock has none.
 	ReadableAt map[string]string
+	// Unanswered lists the replica host:port pairs that did not answer when
+	// the lock was set: they are read once more before the master opens
+	// itself (readUnanswered). An older agent's lock has none. Only
+	// "dbpanel agent forget-replica" removes an entry.
+	Unanswered []UnansweredPeer
 	// CandidateUUID is the candidate's server_uuid read when the lock was
 	// set; "" in an older agent's lock.
 	CandidateUUID string
@@ -155,6 +160,14 @@ type PromoteLock struct {
 	ClaimHolder string
 }
 
+// UnansweredPeer is one replica pair that did not answer when the lock was
+// set: Key is host:port as listed, Addrs the addresses tried (none when
+// the name did not resolve).
+type UnansweredPeer struct {
+	Key   string   `json:"key"`
+	Addrs []string `json:"addrs,omitempty"`
+}
+
 // lockAddr is the address the candidate of l is read at: Addr, else the
 // host of Candidate when it is an IP address, else "" (no verified
 // address: nothing reads the candidate).
@@ -179,6 +192,8 @@ type lockJSON struct {
 	// ReadableAt (K32) is PromoteLock.ReadableAt as pairs sorted by key.
 	// An older agent skips it and reads Readable by name.
 	ReadableAt []lockPeerJSON `json:"readable_at,omitempty"`
+	// Unanswered is PromoteLock.Unanswered; an older agent skips it.
+	Unanswered []UnansweredPeer `json:"unanswered,omitempty"`
 	// CandidateUUID is PromoteLock.CandidateUUID; an older agent skips it.
 	CandidateUUID string `json:"candidate_uuid,omitempty"`
 	// Nonce and Boot are PromoteLock.Nonce and Boot; an older agent skips them.
@@ -738,7 +753,7 @@ func (p *Pins) writeLockFile(l PromoteLock) error {
 		at = append(at, lockPeerJSON{Key: k, Addr: l.ReadableAt[k]})
 	}
 	return writeJSON(p.path(LockFile), lockJSON{Candidate: l.Candidate, Addr: l.Addr, Deadline: l.Deadline.UTC().Format(time.RFC3339),
-		Readable: l.Readable, ReadableAt: at, CandidateUUID: l.CandidateUUID, Nonce: l.Nonce, Boot: l.Boot,
+		Readable: l.Readable, ReadableAt: at, Unanswered: l.Unanswered, CandidateUUID: l.CandidateUUID, Nonce: l.Nonce, Boot: l.Boot,
 		ClaimRule: l.ClaimRule, LeaseConn: l.LeaseConn, LeaseStart: formatLockTime(l.LeaseStart),
 		OpenedAt: formatLockTime(l.OpenedAt), OpenDone: formatLockTime(l.OpenDone), Claimed: l.Claimed,
 		ClaimedAt: formatLockTime(l.ClaimedAt), ClaimCause: l.ClaimCause, ClaimHolder: cutText(l.ClaimHolder, maxClaimHolder)})
@@ -788,6 +803,12 @@ func (p *Pins) ReadLock() (PromoteLock, bool, error) {
 		}
 		at[e.Key] = e.Addr
 	}
+	for _, u := range v.Unanswered {
+		if u.Key == "" || slices.ContainsFunc(u.Addrs, func(a string) bool { return net.ParseIP(a) == nil }) {
+			err = fmt.Errorf("unanswered %q -> %q", u.Key, u.Addrs)
+			break
+		}
+	}
 	var leaseStart, openedAt, openDone, claimedAt time.Time
 	for _, f := range []struct {
 		s   string
@@ -806,7 +827,7 @@ func (p *Pins) ReadLock() (PromoteLock, bool, error) {
 			"sudo dbpanel agent unlock-master menghapusnya dan membuka MySQL tanpa memeriksa kandidat atau replika mana pun, "+
 			"jadi pastikan dulu tidak ada replika yang sudah menjadi master", p.path(LockFile))
 	}
-	return PromoteLock{Candidate: v.Candidate, Addr: v.Addr, Deadline: d, Readable: v.Readable, ReadableAt: at,
+	return PromoteLock{Candidate: v.Candidate, Addr: v.Addr, Deadline: d, Readable: v.Readable, ReadableAt: at, Unanswered: v.Unanswered,
 		CandidateUUID: v.CandidateUUID, Nonce: v.Nonce, Boot: v.Boot,
 		ClaimRule: v.ClaimRule, LeaseConn: v.LeaseConn, LeaseStart: leaseStart, OpenedAt: openedAt, OpenDone: openDone,
 		Claimed: v.Claimed, ClaimedAt: claimedAt, ClaimCause: v.ClaimCause, ClaimHolder: v.ClaimHolder}, true, nil
@@ -818,7 +839,8 @@ var afterForgetRead = func() {}
 
 // ForgetLockHost removes every entry of host (any port; names compare
 // case-insensitively) from the readable replicas of the promote lock,
-// with its recorded address (ReadableAt) in the same write, and reports
+// with its recorded address (ReadableAt), and from the replicas that did
+// not answer (Unanswered), in the same write, and reports
 // how many entries went. Without a lock, or an entry of host, nothing is
 // written. The read and the write are one critical section under
 // LockFlockFile: no other writer's lock is overwritten, and a lock removed
@@ -844,11 +866,12 @@ func (p *Pins) ForgetLockHost(host string) (removed int, err error) {
 	kept := slices.DeleteFunc(slices.Clone(l.Readable), of)
 	keptAt := maps.Clone(l.ReadableAt)
 	maps.DeleteFunc(keptAt, func(k, _ string) bool { return of(k) })
-	removed = len(l.Readable) - len(kept)
+	silent := slices.DeleteFunc(slices.Clone(l.Unanswered), func(u UnansweredPeer) bool { return of(u.Key) })
+	removed = len(l.Readable) - len(kept) + len(l.Unanswered) - len(silent)
 	if removed == 0 && len(keptAt) == len(l.ReadableAt) {
 		return 0, nil
 	}
-	l.Readable, l.ReadableAt = kept, keptAt
+	l.Readable, l.ReadableAt, l.Unanswered = kept, keptAt, silent
 	if err := p.writeLockFile(l); err != nil {
 		return 0, err
 	}

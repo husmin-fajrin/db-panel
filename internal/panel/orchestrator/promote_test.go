@@ -2771,3 +2771,28 @@ func scriptLink(fa *fakeAgent, addr, uuid string) {
 		Replica: &proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true}})
 	fa.reply("mysql.setReplicationAccount", proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true})
 }
+
+// TestPromoteLogsUnanswered: the replicas that did not answer when the
+// master was locked are named in the job log (P553); none, no line.
+func TestPromoteLogsUnanswered(t *testing.T) {
+	for _, unanswered := range [][]string{{"10.0.0.5:3306", "db-x:3306"}, nil} {
+		g := newPromoteRig(t)
+		now := time.Now()
+		g.m.reply("mysql.lockForPromote", proto.LockForPromoteResult{LockedAt: now, Deadline: now.Add(30 * time.Minute),
+			ServerUUID: masterUUID, GTIDExecuted: masterGTID, Unanswered: unanswered})
+		id, err := g.e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id})
+		if err != nil {
+			t.Fatalf("StartPromote: %v", err)
+		}
+		g.e.waitJob(id, store.JobSucceeded)
+		log := g.e.jobLog(id)
+		want := "Replika yang tidak menjawab saat master dikunci: 10.0.0.5:3306, db-x:3306. " +
+			"Bila promote ini batal, master membacanya sekali lagi sebelum dibuka untuk ditulis."
+		if unanswered != nil && !strings.Contains(log, want) {
+			t.Errorf("job log lacks %q:\n%s", want, log)
+		}
+		if unanswered == nil && strings.Contains(log, "tidak menjawab saat master dikunci") {
+			t.Errorf("job log names unanswered replicas when there are none:\n%s", log)
+		}
+	}
+}

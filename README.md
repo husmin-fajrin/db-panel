@@ -6225,6 +6225,7 @@ nama baris, sesudah daftar pesan ini (mulai dari [Versi agent](#versi-agent)).
   - [Master lama memakai tanda kunci promote versi lama](#master-lama-memakai-tanda-kunci-promote-versi-lama)
   - [Master lama sudah melepas kunci sewanya dan tetap terkunci](#master-lama-sudah-melepas-kunci-sewanya-dan-tetap-terkunci)
 - [Master tetap terkunci](#master-tetap-terkunci)
+  - [Replika tidak menjawab saat master dikunci](#replika-tidak-menjawab-saat-master-dikunci)
   - [Master ini tidak lagi memegang kunci sewa promote](#master-ini-tidak-lagi-memegang-kunci-sewa-promote)
   - [Kunci promote dipasang agent versi lama](#kunci-promote-dipasang-agent-versi-lama)
   - [Master terkunci: tanda klaim promote dipegang sambungan id …, kandidat sedang membuka tulis](#master-terkunci-tanda-klaim-promote-dipegang-sambungan-id--kandidat-sedang-membuka-tulis)
@@ -6949,6 +6950,30 @@ bisa membuka kunci itu lagi. Ada dua jalan: menuntaskan promote dengan tindakan 
 halaman pekerjaan promote (pekerjaan yang dibatalkan tidak menawarkannya), atau membatalkannya dengan
 `sudo dbpanel agent unlock-master` di master lama, yang menyebut server mana yang harus Anda periksa
 sendiri dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemeriksaan itu.
+
+###### Replika tidak menjawab saat master dikunci
+
+**Yang harus dilakukan**
+
+1. Periksa server yang disebut teksnya: pastikan server itu tidak menerima tulisan aplikasi (bukan master baru).
+2. Bila server itu bukan lagi replika master ini, jalankan di server master ini `sudo dbpanel agent forget-replica <host>`.
+3. Bila Anda sudah memastikan tidak ada master lain, jalankan di server master ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
+
+**Artinya.** Saat master dikunci untuk promote, sebuah replika tercatat tidak menjawab. Sebelum membuka dirinya sendiri (juga lewat **Buka kunci promote**), master membacanya sekali lagi dengan login pemeriksaan. Master tetap terkunci bila server itu bisa ditulis, punya transaksi yang tidak ada di master, menolak login, memakai sertifikat yang tidak dikenal, atau tidak bisa diperiksa. Master dibuka bila server itu terbaca baca-saja tanpa transaksinya sendiri, atau tetap tidak menjawab.
+
+<details>
+<summary>Teks lengkap di layar</summary>
+
+Di log pekerjaan promote saat master dikunci: "Replika yang tidak menjawab saat master dikunci: `<daftar host:port>`. Bila promote ini batal, master membacanya sekali lagi sebelum dibuka untuk ditulis."
+
+Di peringatan kunci dipertahankan dan penolakan **Buka kunci promote**: "master tetap terkunci: server `<host:port>` tidak menjawab saat kunci dipasang dan sekarang `<keadaan>`. Pastikan server itu tidak menerima tulisan aplikasi. Bila server itu bukan lagi replika master ini, jalankan di master ini: sudo dbpanel agent forget-replica `<host>`. Bila Anda sudah memastikan tidak ada master lain, jalankan: sudo dbpanel agent unlock-master"
+
+`<keadaan>` salah satu dari: "bisa ditulis"; "punya transaksi sendiri"; "menolak login pemeriksaan";
+"memakai sertifikat yang tidak dikenal"; atau "tidak bisa diperiksa (`<sebab>`)". Sebabnya antara lain
+"alamat untuk nama itu tidak ditemukan", "gtid_executed-nya kosong atau tidak memuat GTID",
+"waktu pemeriksaan habis sebelum server itu selesai dibaca", atau galat yang dijawab server itu.
+
+</details>
 
 ###### Master ini tidak lagi memegang kunci sewa promote
 
@@ -9418,11 +9443,14 @@ berurutan:
   dan sertifikat yang diperiksa terhadap CA MySQL panel.
 - Penjaga kunci promosi membaca replika di berkas replika yang pernah
   tersambung, pada port kandidat dan setiap port di daftar port replika.
-  Replika yang tidak terbaca saat kunci dipasang (misalnya menolak akun
-  replikasi kandidat) dilewati dan tidak menahan kunci; replika yang
-  terbaca saat itu menahan kunci selama tidak terbaca lagi (lihat "Peran
-  dan sumber yang dipin"). Master dibuka bila semua replika itu terbaca dan
-  tidak ada yang bisa ditulis dengan transaksi master itu.
+  Replika yang menjawab tetapi menolak dibaca saat kunci dipasang membuat
+  kunci tidak dipasang; replika yang tidak menjawab saat itu dibaca sekali
+  lagi sebelum master dibuka (lihat "Replika tidak menjawab saat master
+  dikunci"); replika yang terbaca saat itu menahan kunci selama tidak
+  terbaca lagi (lihat "Peran dan sumber yang dipin"). Master dibuka bila
+  semua replika yang terbaca saat itu terbaca lagi dan tidak ada yang bisa
+  ditulis dengan transaksi master itu, dan tidak ada replika yang tadinya
+  diam yang menahannya.
 - **Kunci start master lama.** Master lama menyala baca-saja lewat
   `init_file` walau agent-nya tidak ada (lihat "Master lama" di
   "Promote"). Batasnya: baru diuji pada MySQL 8.0 tanpa AppArmor/SELinux

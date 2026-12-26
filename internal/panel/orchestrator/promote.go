@@ -737,6 +737,10 @@ func (jr *jobRun) otherReplicaAccounts(ctx context.Context) (have []string, err 
 	return have, nil
 }
 
+// textUnansweredAtLock is P553: the replicas (host:port) that did not
+// answer when the master was locked.
+const textUnansweredAtLock = "Replika yang tidak menjawab saat master dikunci: %s. Bila promote ini batal, master membacanya sekali lagi sebelum dibuka untuk ditulis."
+
 // promoteLock locks the master for the promotion (ruling R2: 1800 s).
 //
 // The lock record (promote_lockrecord.go) is never wiped by an error: the
@@ -808,6 +812,9 @@ func (jr *jobRun) promoteLock(ctx context.Context, _ bool) (outcome, error) {
 	jr.lockedThisRun = true
 	jr.logf("warn", "Master dikunci pukul %s (sampai %s): aplikasi tidak bisa menulis sampai master baru dibuka.",
 		lockedAt.Local().Format("15:04:05"), deadline.Local().Format("15:04:05"))
+	if len(res.Unanswered) > 0 {
+		jr.logf("warn", textUnansweredAtLock, strings.Join(res.Unanswered, ", "))
+	}
 	return done("dikunci pukul %s", lockedAt.Local().Format("15:04:05")), nil
 }
 
