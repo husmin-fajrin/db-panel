@@ -19,10 +19,12 @@ import (
 // itself (guardExpired, and openUnderSign for the guard and
 // mysql.unlockPromote) reads each once more, at the addresses tried then,
 // with the candidate's check login. Read-only with nothing of its own, or
-// silent again, does not keep the master locked. Everything else does:
+// silent again (a name the resolver still cannot answer included, whatever
+// the failure), does not keep the master locked. Everything else does:
 // writable, transactions of its own, a refused login, a certificate that
-// is not accepted, and any read whose outcome is unknown (never dialled,
-// cut short, another failure). None of them quarantines this server.
+// is not accepted, and any read whose outcome is unknown (refused before
+// dialling by this agent's own configuration, not made before the round's
+// context ended, another failure). None of them quarantines this server.
 
 // The texts of the replicas silent at lock time.
 const (
@@ -39,8 +41,6 @@ const (
 	// textUnansweredUnknown is P717 (not in the spec), P554's fill for a
 	// read whose outcome is unknown; %s is why.
 	textUnansweredUnknown = "tidak bisa diperiksa (%s)"
-	// textUnansweredNoAddr is P718 (not in the spec), a cause of P717.
-	textUnansweredNoAddr = "alamat untuk nama itu tidak ditemukan"
 	// textUnansweredNoGTID is P719 (not in the spec), a cause of P717.
 	textUnansweredNoGTID = "gtid_executed-nya kosong atau tidak memuat GTID"
 	// textUnansweredCut is P720 (not in the spec), a cause of P717.
@@ -60,11 +60,13 @@ const (
 
 // unansweredVerdict is what the second read of one Unanswered pair says.
 // Fill is P554's second fill when the pair keeps the master locked, else
-// "". Silent: every address of it was dialled and was silent again.
+// "". Silent: every address of it was dialled and was silent again, or
+// (Unresolved) its name still has no address to dial.
 type unansweredVerdict struct {
-	Key    string
-	Fill   string
-	Silent bool
+	Key        string
+	Fill       string
+	Silent     bool
+	Unresolved bool
 }
 
 // firstBlocking is the first verdict that keeps the lock, or nil.
@@ -82,6 +84,17 @@ func silentAgain(vs []unansweredVerdict) []string {
 	var keys []string
 	for _, v := range vs {
 		if v.Silent {
+			keys = append(keys, v.Key)
+		}
+	}
+	return keys
+}
+
+// unresolvedAgain are the pairs of vs whose name did not resolve.
+func unresolvedAgain(vs []unansweredVerdict) []string {
+	var keys []string
+	for _, v := range vs {
+		if v.Unresolved {
 			keys = append(keys, v.Key)
 		}
 	}
@@ -206,7 +219,10 @@ func readUnanswered(ctx context.Context, cred proto.PeerCred, list []UnansweredP
 	}
 next:
 	for i, u := range list {
-		worst, why, silent := unansweredClear, "", len(dials[i]) > 0
+		// A name with no address is as silent as a host that does not
+		// answer, unless the context ended before it could be dialled.
+		unresolved := !bad[i] && !cut && len(dials[i]) == 0
+		worst, why, silent := unansweredClear, "", len(dials[i]) > 0 || unresolved
 		note := func(rank int, cause string) {
 			if rank > worst {
 				worst, why = rank, cause
@@ -217,8 +233,6 @@ next:
 			note(unansweredUnknown, cutText(u.Key, maxPeerCause))
 		case len(dials[i]) == 0 && cut:
 			note(unansweredUnknown, textUnansweredCut)
-		case len(dials[i]) == 0:
-			note(unansweredUnknown, textUnansweredNoAddr)
 		}
 		for _, j := range dials[i] {
 			st := sts[j]
@@ -254,7 +268,7 @@ next:
 				note(unansweredUnknown, st.Err)
 			}
 		}
-		v := unansweredVerdict{Key: u.Key, Silent: silent}
+		v := unansweredVerdict{Key: u.Key, Silent: silent, Unresolved: unresolved}
 		switch worst {
 		case unansweredWritable:
 			v.Fill = textUnansweredWritable

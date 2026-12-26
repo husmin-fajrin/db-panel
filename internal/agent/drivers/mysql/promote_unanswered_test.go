@@ -267,6 +267,69 @@ func TestUnansweredVerdicts(t *testing.T) {
 	}
 }
 
+// TestUnansweredNameStillUnresolved: a name recorded without an address
+// that the resolver still cannot answer, in whatever way, is silent again
+// on every opening path; a resolver the round's context cut short keeps
+// the lock.
+func TestUnansweredNameStillUnresolved(t *testing.T) {
+	const key = "gone.example:3306"
+	lockWith := func(t *testing.T) (*lockRig, *syncBuffer) {
+		r, _, logged := unansweredRig(t)
+		if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey, Deadline: r.deadline,
+			Unanswered: []mysql.UnansweredPeer{{Key: key}}}); err != nil {
+			t.Fatal(err)
+		}
+		return r, logged
+	}
+	noReverse := func(context.Context, string) ([]string, error) { return nil, nil }
+	for _, fail := range []*net.DNSError{
+		{Err: "no such host", IsNotFound: true},
+		{Err: "i/o timeout", IsTimeout: true},
+		{Err: "server misbehaving", IsTemporary: true},
+	} {
+		for _, path := range []string{"guard", "unlockPromote"} {
+			t.Run(path+"/"+fail.Err, func(t *testing.T) {
+				r, logged := lockWith(t)
+				t.Cleanup(mysql.SetResolver(func(context.Context, string) ([]net.IP, error) { return nil, fail }, noReverse))
+				if path == "unlockPromote" {
+					if resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate}); !resp.OK {
+						t.Fatalf("unlock = %+v", resp.Error)
+					}
+				} else {
+					r.tick(0)
+					r.tick(lockGrace)
+				}
+				if sro, ro := readOnly(t, r.db); sro || ro || pinFile(t, r.dir, mysql.LockFile) != "" {
+					t.Errorf("super_read_only=%v read_only=%v, want open", sro, ro)
+				}
+				for _, want := range []string{"still silent", key, "name_not_resolved"} {
+					if !strings.Contains(logged.String(), want) {
+						t.Errorf("slog lacks %q: %s", want, logged.String())
+					}
+				}
+			})
+		}
+	}
+	t.Run("context ended", func(t *testing.T) {
+		r, _ := lockWith(t)
+		t.Cleanup(mysql.SetResolver(func(ctx context.Context, _ string) ([]net.IP, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, noReverse))
+		r.tick(0)
+		// The resolver outlasts the round: its own bound is the peer timeout.
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := r.d.GuardTick(ctx, r.deadline.Add(lockGrace)); err != nil {
+			t.Fatal(err)
+		}
+		r.wantLocked("context ended during the lookup")
+		if ev := r.ev.lockEvent(t, 0); ev.Action != "kept" || !strings.Contains(ev.Reason, "waktu pemeriksaan habis") {
+			t.Errorf("lockExpired = %+v", ev)
+		}
+	})
+}
+
 func TestUnansweredSignHeld(t *testing.T) {
 	r, ro, _ := unansweredRig(t)
 	t.Cleanup(mysql.SetReadPeerSign(func(_ context.Context, c proto.PeerCred, _ time.Duration, _ string) mysql.PeerState {

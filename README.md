@@ -6959,7 +6959,7 @@ sendiri dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemer
 2. Bila server itu bukan lagi replika master ini, jalankan di server master ini `sudo dbpanel agent forget-replica <host>`.
 3. Bila Anda sudah memastikan tidak ada master lain, jalankan di server master ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
-**Artinya.** Saat master dikunci untuk promote, sebuah replika tercatat tidak menjawab. Sebelum membuka dirinya sendiri (juga lewat **Buka kunci promote**), master membacanya sekali lagi dengan login pemeriksaan. Master tetap terkunci bila server itu bisa ditulis, punya transaksi yang tidak ada di master, menolak login, memakai sertifikat yang tidak dikenal, atau tidak bisa diperiksa. Master dibuka bila server itu terbaca baca-saja tanpa transaksinya sendiri, atau tetap tidak menjawab.
+**Artinya.** Saat master dikunci untuk promote, sebuah replika tercatat tidak menjawab. Sebelum membuka dirinya sendiri (juga lewat **Buka kunci promote**), master membacanya sekali lagi dengan login pemeriksaan. Master tetap terkunci bila server itu bisa ditulis, punya transaksi yang tidak ada di master, menolak login, memakai sertifikat yang tidak dikenal, atau tidak bisa diperiksa. Master dibuka bila server itu terbaca baca-saja tanpa transaksinya sendiri, atau tetap tidak menjawab (termasuk nama yang alamatnya tidak ditemukan).
 
 <details>
 <summary>Teks lengkap di layar</summary>
@@ -6970,7 +6970,7 @@ Di peringatan kunci dipertahankan dan penolakan **Buka kunci promote**: "master 
 
 `<keadaan>` salah satu dari: "bisa ditulis"; "punya transaksi sendiri"; "menolak login pemeriksaan";
 "memakai sertifikat yang tidak dikenal"; atau "tidak bisa diperiksa (`<sebab>`)". Sebabnya antara lain
-"alamat untuk nama itu tidak ditemukan", "gtid_executed-nya kosong atau tidak memuat GTID",
+"gtid_executed-nya kosong atau tidak memuat GTID",
 "waktu pemeriksaan habis sebelum server itu selesai dibaca", atau galat yang dijawab server itu.
 
 </details>

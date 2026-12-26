@@ -345,7 +345,8 @@ func (d *Driver) openAndRemove(ctx context.Context, db *sql.DB, s *signConn, l P
 	}
 	kept, err = d.openByOrder(ctx, db, cur)
 	if silent := silentAgain(verdicts); err == nil && !kept && len(silent) > 0 {
-		d.warn("promote lock opened; replicas that did not answer when it was set are still silent", "hosts", silent)
+		d.warn("promote lock opened; replicas that did not answer when it was set are still silent", "hosts", silent,
+			"name_not_resolved", unresolvedAgain(verdicts))
 	}
 	return kept, err
 }

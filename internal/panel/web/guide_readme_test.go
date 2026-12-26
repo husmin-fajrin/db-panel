@@ -973,7 +973,7 @@ var claimTextSources = []claimTextSource{
 	{dir: claimMySQLDir, consts: []string{
 		// P554 with its fills, and P717 to P720: the replicas silent at lock time.
 		"textUnansweredKept", "textUnansweredWritable", "textUnansweredOwn", "textUnansweredLogin", "textUnansweredCert",
-		"textUnansweredUnknown", "textUnansweredNoAddr", "textUnansweredNoGTID", "textUnansweredCut",
+		"textUnansweredUnknown", "textUnansweredNoGTID", "textUnansweredCut",
 	}},
 	// P553.
 	{dir: claimOrchDir, consts: []string{"textUnansweredAtLock"}},
