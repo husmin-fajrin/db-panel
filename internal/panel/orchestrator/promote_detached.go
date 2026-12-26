@@ -42,14 +42,14 @@ const (
 		"yang terdaftar tetap %[2]s; promote baru dimulai dari halaman master itu, dengan pemeriksaan yang biasa."
 	// textDetachedSettledHeld is P686: P685 for a candidate that reports a
 	// promote record or a hold.
-	textDetachedSettledHeld = "Kandidat %[1]s sudah dilepas dari topologi ini. MySQL-nya kini baca-saja dan tidak " +
-		"ada promote yang masih berjalan di sana, tetapi agent-nya melaporkan server itu ditahan atau menyimpan catatan " +
+	textDetachedSettledHeld = "Kandidat %[1]s sudah dilepas dari topologi ini. Saat promote itu ditutup, MySQL-nya terbaca " +
+		"baca-saja dan tidak ada promote yang masih berjalan di sana, tetapi agent-nya melaporkan server itu ditahan atau menyimpan catatan " +
 		"promote, jadi ia mungkin memuat tulisan sendiri. Pekerjaan ini digagalkan. Master yang terdaftar tetap %[2]s. " +
 		"Tulisan yang hanya ada di %[1]s tidak ikut ke master baru pada promote berikutnya."
 	// textDetachedSettledQuarantined is P687: P686 for a candidate pinned
 	// quarantined.
-	textDetachedSettledQuarantined = "Kandidat %[1]s sudah dilepas dari topologi ini. MySQL-nya kini baca-saja dan " +
-		"tidak ada promote yang masih berjalan di sana, dan server itu dipin karantina di servernya, jadi ia mungkin " +
+	textDetachedSettledQuarantined = "Kandidat %[1]s sudah dilepas dari topologi ini. Saat promote itu ditutup, MySQL-nya " +
+		"terbaca baca-saja dan tidak ada promote yang masih berjalan di sana, dan server itu dipin karantina di servernya, jadi ia mungkin " +
 		"memuat tulisan sendiri. Pekerjaan ini digagalkan. Master yang terdaftar tetap %[2]s. Tulisan yang hanya ada di " +
 		"%[1]s tidak ikut ke master baru pada promote berikutnya."
 	// textDetachedSettledLocked is P688 (the master): added to P685 to
@@ -75,6 +75,20 @@ const (
 	// promote without the tick.
 	textFormerConsent = "Server %s dulu kandidat promote yang sudah dikirim, lalu dilepas. Tulisan yang dibuat di server " +
 		"itu tetap tertinggal di sana dan tidak ada di master baru. Centang persetujuan itu untuk melanjutkan promote."
+	// textFormerNow is P700: after P686 or P687 in the notice, when the
+	// former candidate was just read read-only.
+	textFormerNow = "Sekarang server %s terbaca baca-saja."
+	// textFormerWritable is P701: the former candidate answers writable now;
+	// no tick passes it.
+	textFormerWritable = "Server %[1]s dulu kandidat promote yang sudah dikirim, lalu dilepas, dan sekarang MySQL-nya " +
+		"terbaca tidak baca-saja penuh (read_only dan super_read_only tidak keduanya ON), jadi tulisan bisa masuk ke " +
+		"sana. Promote baru ditolak supaya tidak ada dua server yang menerima tulisan. Buat server itu baca-saja di " +
+		"server %[1]s sendiri: sudo dbpanel agent set-role quarantined (dalam beberapa detik agent membuatnya " +
+		"baca-saja, dan tulisan ke server itu ditolak). Bila server itu sengaja dipakai sebagai server mandiri yang " +
+		"bukan bagian sistem ini lagi, hapus server itu dari panel."
+	// textFormerUnread is P702: the former candidate cannot be read now; in
+	// the notice, and before P696.
+	textFormerUnread = "Server %s terbaca baca-saja saat promote itu ditutup, tetapi sekarang tidak bisa dibaca."
 	// textFormerTick is P697: the tick's label.
 	textFormerTick = "Saya setuju: tulisan yang dibuat di server %s tetap tertinggal di sana dan tidak ada di master baru."
 	// textFormerTickBranched is P698: the one tick's label when the replicas
@@ -353,6 +367,13 @@ func (r *Runner) formerCandidate(topo store.Topology) (*FormerCandidate, error) 
 		if err == nil && rep.TopologyID == topo.ID {
 			continue
 		}
+		// Deleted from the panel: no longer part of this system, and the
+		// promote stays settled.
+		if _, err := r.d.Store.GetServer(st.CandidateServerID); errors.Is(err, store.ErrNotFound) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
 		text := textDetachedSettledHeld
 		if st.DetachedSettled == detachedQuarantined {
 			text = textDetachedSettledQuarantined
@@ -365,39 +386,49 @@ func (r *Runner) formerCandidate(topo store.Topology) (*FormerCandidate, error) 
 	return nil, nil
 }
 
-// formerNeedsAck reports whether serverID's mysql.status, read now, does
-// not prove that it holds nothing of its own: it is read-only, no promote
-// of it is proved to have opened it, and its executed set, readable and not
-// empty, holds nothing master lacks. Unread is never none.
-func (r *Runner) formerNeedsAck(ctx context.Context, serverID int64, master string) bool {
+// readFormer reads f's server now and fills in what a new promote needs.
+// Writable refuses it. Otherwise the tick is needed unless the status proves
+// the server holds nothing of its own: no promote of it is proved to have
+// opened it, and its executed set, readable and not empty, holds nothing
+// master lacks. Unread is never none.
+func (r *Runner) readFormer(ctx context.Context, f *FormerCandidate, master string) {
 	var cs proto.MySQLStatus
 	sctx, cancel := context.WithTimeout(ctx, sentStatusRead)
 	defer cancel()
-	if err := r.d.Hub.Call(sctx, serverID, "mysql.status", nil, &cs); err != nil {
-		return true
+	if err := r.d.Hub.Call(sctx, f.serverID, "mysql.status", nil, &cs); err != nil {
+		unread := fmt.Sprintf(textFormerUnread, f.Name)
+		f.Text += " " + unread
+		f.Ack = unread + " " + f.Ack
+		f.NeedsAck = true
+		return
 	}
 	if !noWrites(cs.ReadOnly, cs.SuperReadOnly) {
-		return true
+		f.Refusal = fmt.Sprintf(textFormerWritable, f.Name)
+		return
 	}
-	if cs.OpenProved != nil && *cs.OpenProved || cs.OpenProved == nil && cs.PromoteOldSource != "" {
-		return true
-	}
+	f.Text += " " + fmt.Sprintf(textFormerNow, f.Name)
+	opened := cs.OpenProved != nil && *cs.OpenProved || cs.OpenProved == nil && cs.PromoteOldSource != ""
 	own, _, err := compareSets(cs.GTIDExecuted, master)
-	return err != nil || cs.GTIDExecuted == "" || master == "" || own > 0
+	f.NeedsAck = opened || err != nil || cs.GTIDExecuted == "" || master == "" || own > 0
 }
 
-// refuseFormerWrites refuses a new promote of topo without the consent tick
-// while a detached former candidate may hold writes of its own; seen is what
-// the view read (nil: nothing, so its status is unread).
+// refuseFormerWrites refuses a new promote of topo while a detached former
+// candidate answers writable, and without the consent tick while it may hold
+// writes of its own; seen is what the view read. A candidate the view did not
+// read (settled since) is refused too: the next view reads it.
 func (r *Runner) refuseFormerWrites(topo store.Topology, seen *FormerCandidate, ticked bool) error {
 	f, err := r.formerCandidate(topo)
-	if err != nil || f == nil || ticked {
+	switch {
+	case err != nil || f == nil:
 		return err
+	case seen == nil || seen.JobID != f.JobID:
+		return errors.New(f.Ack)
+	case seen.Refusal != "":
+		return errors.New(seen.Refusal)
+	case seen.NeedsAck && !ticked:
+		return errors.New(seen.Ack)
 	}
-	if seen != nil && seen.JobID == f.JobID && !seen.NeedsAck {
-		return nil
-	}
-	return errors.New(f.Ack)
+	return nil
 }
 
 // DetachedUnproven reports whether serverID is the detached candidate of a

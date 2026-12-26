@@ -126,7 +126,7 @@
         <p><strong>Replika bercabang.</strong> Masing-masing replika yang ditandai punya transaksi yang tidak dimiliki yang lain, jadi tidak ada replika yang memuat semuanya. Bila Anda memilih satu, replika lain yang bercabang tidak bisa mengikuti master baru dan harus dibangun ulang dari master baru; transaksi yang hanya ada di replika itu tidak masuk ke master baru.</p>
         <label class="flex items-start gap-2">
           {{$both := and .View.Former .View.Former.NeedsAck}}
-          <input type="checkbox" class="checkbox checkbox-sm" name="accept_branched" value="{{if $both}}both{{else}}1{{end}}"{{if .AcceptBranched}} checked{{end}}>
+          <input type="checkbox" class="checkbox checkbox-sm" name="accept_branched" value="{{if $both}}both{{else}}1{{end}}"{{if and .AcceptBranched (or (not $both) .AcceptFormer)}} checked{{end}}>
           <span>{{if $both}}{{.View.Former.BothLabel}}{{else}}Saya setuju: replika lain yang bercabang dibangun ulang dari master baru.{{end}}</span>
         </label>
         </div>

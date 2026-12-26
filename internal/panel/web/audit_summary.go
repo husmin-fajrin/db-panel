@@ -47,6 +47,7 @@ var auditDetailFields = []auditDetailField{
 	{"accept_partial", "terima sebagian", sumFlag},
 	{"accept_unreachable", "terima replika tak terjangkau", sumFlag},
 	{"accept_branched", "terima replika bercabang", sumFlag},
+	{"accept_former", "terima tulisan tertinggal di kandidat lama", sumFlag},
 	{"action", "aksi", sumAction},
 	// P35 (not in the spec): a light action's token issued through the
 	// password window.

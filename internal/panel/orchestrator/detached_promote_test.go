@@ -34,14 +34,22 @@ const (
 		"berjalan di sana, dan agent-nya tidak melaporkan server itu ditahan, menyimpan catatan promote, atau dipin " +
 		"karantina. Transaksi di server itu tidak dibandingkan. Pekerjaan ini digagalkan. Master yang terdaftar tetap " +
 		"%[2]s; promote baru dimulai dari halaman master itu, dengan pemeriksaan yang biasa."
-	wantP686 = "Kandidat %[1]s sudah dilepas dari topologi ini. MySQL-nya kini baca-saja dan tidak ada promote yang masih " +
-		"berjalan di sana, tetapi agent-nya melaporkan server itu ditahan atau menyimpan catatan promote, jadi ia mungkin " +
+	wantP686 = "Kandidat %[1]s sudah dilepas dari topologi ini. Saat promote itu ditutup, MySQL-nya terbaca baca-saja dan tidak " +
+		"ada promote yang masih berjalan di sana, tetapi agent-nya melaporkan server itu ditahan atau menyimpan catatan promote, jadi ia mungkin " +
 		"memuat tulisan sendiri. Pekerjaan ini digagalkan. Master yang terdaftar tetap %[2]s. Tulisan yang hanya ada di " +
 		"%[1]s tidak ikut ke master baru pada promote berikutnya."
-	wantP687 = "Kandidat %[1]s sudah dilepas dari topologi ini. MySQL-nya kini baca-saja dan tidak ada promote yang masih " +
-		"berjalan di sana, dan server itu dipin karantina di servernya, jadi ia mungkin memuat tulisan sendiri. Pekerjaan " +
+	wantP687 = "Kandidat %[1]s sudah dilepas dari topologi ini. Saat promote itu ditutup, MySQL-nya terbaca baca-saja dan tidak " +
+		"ada promote yang masih berjalan di sana, dan server itu dipin karantina di servernya, jadi ia mungkin memuat tulisan sendiri. Pekerjaan " +
 		"ini digagalkan. Master yang terdaftar tetap %[2]s. Tulisan yang hanya ada di %[1]s tidak ikut ke master baru pada " +
 		"promote berikutnya."
+	wantP700 = "Sekarang server %s terbaca baca-saja."
+	wantP701 = "Server %[1]s dulu kandidat promote yang sudah dikirim, lalu dilepas, dan sekarang MySQL-nya terbaca tidak " +
+		"baca-saja penuh (read_only dan super_read_only tidak keduanya ON), jadi tulisan bisa masuk ke sana. Promote baru " +
+		"ditolak supaya tidak ada dua server yang menerima tulisan. Buat server itu baca-saja di server %[1]s sendiri: " +
+		"sudo dbpanel agent set-role quarantined (dalam beberapa detik agent membuatnya baca-saja, dan tulisan ke server " +
+		"itu ditolak). Bila server itu sengaja dipakai sebagai server mandiri yang bukan bagian sistem ini lagi, hapus " +
+		"server itu dari panel."
+	wantP702 = "Server %s terbaca baca-saja saat promote itu ditutup, tetapi sekarang tidak bisa dibaca."
 	wantP688 = "Bila master %s masih terkunci, muat ulang halaman pekerjaan ini: langkah untuk membukanya ada di sana."
 	wantP690 = "Promote itu promote terencana: master %s dikunci untuknya, dan selama masih terkunci aplikasi tidak bisa " +
 		"menulis. " + wantRootUnlockIf
@@ -440,10 +448,6 @@ func TestNewPromoteAfterHeldSettleNeedsConsent(t *testing.T) {
 			cs.GTIDExecuted = ""
 			g.c.reply("mysql.status", cs)
 		}, true},
-		{"writable", func(g *promoteRig, cs proto.MySQLStatus) {
-			cs.ReadOnly, cs.SuperReadOnly = false, false
-			g.c.reply("mysql.status", cs)
-		}, true},
 		{"status fails", func(g *promoteRig, _ proto.MySQLStatus) { g.c.fail("mysql.status", "MySQL tidak menjawab") }, true},
 		{"offline", func(g *promoteRig, _ proto.MySQLStatus) { g.offline(g.c) }, true},
 		{"master never reported", func(g *promoteRig, _ proto.MySQLStatus) { g.offline(g.m) }, true},
@@ -457,13 +461,19 @@ func TestNewPromoteAfterHeldSettleNeedsConsent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if v.Former == nil || v.Former.JobID != id || v.Former.Text != fmt.Sprintf(wantP686, "cand", "db-master") ||
+			unread := tc.name == "status fails" || tc.name == "offline"
+			notice := fmt.Sprintf(wantP686, "cand", "db-master") + " " + fmt.Sprintf(wantP700, "cand")
+			want := fmt.Sprintf(wantP696, "cand")
+			if unread {
+				notice = fmt.Sprintf(wantP686, "cand", "db-master") + " " + fmt.Sprintf(wantP702, "cand")
+				want = fmt.Sprintf(wantP702, "cand") + " " + want
+			}
+			if v.Former == nil || v.Former.JobID != id || v.Former.Text != notice || v.Former.Refusal != "" ||
 				v.Former.NeedsAck != tc.need {
 				t.Fatalf("former = %+v, want needs ack %v", v.Former, tc.need)
 			}
 			p := g.emergencyToB()
 			if tc.need {
-				want := fmt.Sprintf(wantP696, "cand")
 				if _, err := g.e.r.StartPromote(context.Background(), p); err == nil || err.Error() != want {
 					t.Fatalf("StartPromote without the tick = %v\nwant %s", err, want)
 				}
@@ -523,5 +533,45 @@ func TestDetachedPromoteTextStoreError(t *testing.T) {
 	g.e.st.Close()
 	if got := g.e.r.DetachedPromoteText(id); got != wantP691 {
 		t.Fatalf("DetachedPromoteText = %q", got)
+	}
+}
+
+// A former candidate read writable now refuses the new promote, tick or not;
+// read_only alone is writable too. Deleting it from the panel ends the
+// notice and the tick.
+func TestWritableFormerCandidateRefusesPromote(t *testing.T) {
+	for _, superOnly := range []bool{false, true} {
+		t.Run(fmt.Sprint("read_only kept=", superOnly), func(t *testing.T) {
+			cs := lockedRO()
+			cs.HeldSince = 1796000000
+			g, _ := settled(t, true, cs, store.RoleReplica)
+			cs.ReadOnly, cs.SuperReadOnly = superOnly, false
+			g.c.reply("mysql.status", cs)
+			v, err := g.e.r.PromoteView(context.Background(), g.m.id)
+			want := fmt.Sprintf(wantP701, "cand")
+			if err != nil || v.Former == nil || v.Former.Refusal != want || v.Former.NeedsAck ||
+				v.Former.Text != fmt.Sprintf(wantP686, "cand", "db-master") {
+				t.Fatalf("former = %+v, %v", v.Former, err)
+			}
+			for _, ticked := range []bool{false, true} {
+				p := g.emergencyToB()
+				p.AcceptFormer = ticked
+				if _, err := g.e.r.StartPromote(context.Background(), p); err == nil || err.Error() != want {
+					t.Fatalf("StartPromote ticked=%v = %v\nwant %s", ticked, err, want)
+				}
+			}
+			if err := g.e.st.DeleteServer(g.c.id); err != nil {
+				t.Fatal(err)
+			}
+			v, err = g.e.r.PromoteView(context.Background(), g.m.id)
+			if err != nil || v.Former != nil {
+				t.Fatalf("after the delete former = %+v, %v", v.Former, err)
+			}
+			nid, err := g.e.r.StartPromote(context.Background(), g.emergencyToB())
+			if err != nil {
+				t.Fatalf("StartPromote after the delete: %v", err)
+			}
+			g.e.waitIdle(nid)
+		})
 	}
 }

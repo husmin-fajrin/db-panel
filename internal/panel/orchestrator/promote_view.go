@@ -144,6 +144,9 @@ type PromoteView struct {
 // FormerCandidate is a detached candidate that may hold writes of its own.
 type FormerCandidate struct {
 	Name, JobID, Text string
+	// Refusal, when set, refuses a new promote whatever is ticked: its
+	// status answers writable now.
+	Refusal string
 	// NeedsAck: its status does not prove it holds nothing of its own; a new
 	// promote needs PromoteParams.AcceptBranched.
 	NeedsAck                 bool
@@ -271,7 +274,7 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 		return PromoteView{}, err
 	}
 	if v.Former != nil {
-		v.Former.NeedsAck = r.formerNeedsAck(ctx, v.Former.serverID, v.LastMasterGTID)
+		r.readFormer(ctx, v.Former, v.LastMasterGTID)
 	}
 	var masterDBs []string
 	if inv, err := r.d.Store.GetInventory(masterServerID); err == nil {

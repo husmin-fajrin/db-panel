@@ -356,7 +356,8 @@ func (a *app) startPromote(w http.ResponseWriter, r *http.Request) {
 	params.BackupAck = backupAck && view.Mode == proto.PromotePlanned
 	emergency := view.Mode == proto.PromoteEmergency
 	detail := map[string]any{"candidate": choice.Candidate, "mode": view.Mode, "accept_partial": params.AcceptPartial,
-		"accept_unreachable": params.AcceptUnreachable, "accept_branched": params.AcceptBranched}
+		"accept_unreachable": params.AcceptUnreachable, "accept_branched": params.AcceptBranched,
+		"accept_former": params.AcceptFormer}
 	if params.BackupAck {
 		detail["backup_ack"] = true
 	}
@@ -443,6 +444,9 @@ func checkPromote(v orchestrator.PromoteView, choice promoteChoice) (orchestrato
 	}
 	if !cand.Eligible {
 		return params, fmt.Sprintf(msgPromoteNotPick, cand.Name, cand.Reason)
+	}
+	if f := v.Former; f != nil && f.Refusal != "" {
+		return params, f.Refusal
 	}
 	if f := v.Former; f != nil && f.NeedsAck {
 		if !choice.AcceptFormer {
@@ -695,6 +699,8 @@ func (a *app) newPromotePage(r *http.Request, srv store.Server, topo store.Topol
 		}
 	case v.MasterRefused:
 		p.Blocked = (&orchestrator.MasterRefusedError{Master: srv.Name}).Error()
+	case v.Former != nil && v.Former.Refusal != "":
+		p.Blocked = v.Former.Refusal
 	case other != nil:
 		p.Blocked = other.Error() // T24, T24b, T24c
 	case !slices.ContainsFunc(p.Rows, func(row promoteRow) bool { return row.Selectable }):

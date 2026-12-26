@@ -3,6 +3,7 @@ package web_test
 import (
 	"html/template"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,4 +193,70 @@ func TestDeleteDialogDetachedCandidate(t *testing.T) {
 	rec = e.do("GET", "/servers/2", nil, e.cookie())
 	wantCode(t, rec, http.StatusOK)
 	wantBody(t, rec, template.HTMLEscapeString(want))
+}
+
+// A refused post never comes back with a wider consent ticked than the one
+// posted: the old "1" leaves "both" empty.
+func TestPromoteRefusedConsentNotPreticked(t *testing.T) {
+	for _, tc := range []struct {
+		value   string
+		checked bool
+	}{{"1", false}, {"former", false}, {"both", true}} {
+		t.Run(tc.value, func(t *testing.T) {
+			e, f, _ := promoteEnv(t)
+			f.setView(formerView(true, true))
+			// No typed replica name: every post is refused.
+			form := promoteForm("2", "planned", "accept_unreachable", "4", "accept_branched", tc.value)
+			rec := e.do("POST", "/masters/1/promote", withToken(t, e, form, web.ActPromote, "master", 1), e.cookie())
+			wantCode(t, rec, http.StatusBadRequest)
+			if tc.checked {
+				wantBody(t, rec, `value="both" checked>`)
+			} else {
+				wantBody(t, rec, `value="both">`)
+			}
+		})
+	}
+}
+
+// A former candidate that answers writable blocks the screen and the post,
+// ticked or not.
+func TestPromoteFormerWritable(t *testing.T) {
+	const refusal = "Server db-lepas sekarang tidak baca-saja <P701>."
+	e, f, _ := promoteEnv(t)
+	v := formerView(false, false)
+	v.Former.Refusal = refusal
+	f.setView(v)
+	rec := e.do("GET", "/masters/1/promote", nil, e.cookie())
+	wantCode(t, rec, http.StatusOK)
+	wantBody(t, rec, "data-promote-blocked", template.HTMLEscapeString(refusal), "data-former")
+	wantNoBody(t, rec, `name="accept_branched"`, `data-confirm-action="promote"`)
+	form := promoteForm("2", "planned", "accept_unreachable", "4", "accept_branched", "former")
+	rec = e.do("POST", "/masters/1/promote", withToken(t, e, form, web.ActPromote, "master", 1), e.cookie())
+	wantCode(t, rec, http.StatusBadRequest)
+	wantBody(t, rec, template.HTMLEscapeString(refusal))
+	if got := f.promoteList(); len(got) != 0 {
+		t.Fatalf("promote started: %+v", got)
+	}
+}
+
+// The consent about a former candidate's writes is in the start's audit.
+func TestPromoteFormerTickAudited(t *testing.T) {
+	for value, want := range map[string]bool{"former": true, "": false} {
+		e, f, _ := promoteEnv(t)
+		f.setView(formerView(false, value != ""))
+		form := promoteForm("2", "planned", "accept_unreachable", "4", "accept_branched", value)
+		rec := e.do("POST", "/masters/1/promote", withToken(t, e, form, web.ActPromote, "master", 1), e.cookie())
+		wantCode(t, rec, http.StatusSeeOther)
+		entries, err := e.st.ListAudit(0, time.Time{}, 1)
+		if err != nil || len(entries) != 1 || entries[0].Action != "promote" {
+			t.Fatalf("audit = %+v, %v", entries, err)
+		}
+		if got := strings.Contains(entries[0].DetailJSON, `"accept_former":true`); got != want {
+			t.Errorf("%q: detail = %s", value, entries[0].DetailJSON)
+		}
+		const label = "terima tulisan tertinggal di kandidat lama: ya"
+		if got := strings.Contains(web.AuditDetailSummary("promote", entries[0].DetailJSON), label); got != want {
+			t.Errorf("%q: summary = %q", value, web.AuditDetailSummary("promote", entries[0].DetailJSON))
+		}
+	}
 }
