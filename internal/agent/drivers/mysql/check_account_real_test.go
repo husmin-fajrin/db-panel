@@ -431,14 +431,14 @@ func TestCheckAccountAnonymousLocalLogin(t *testing.T) {
 	}
 }
 
-// The stored hash of both plugins a server may default to is read as MySQL
+// The stored hash of every plugin a server may default to is read as MySQL
 // wrote it; a locked login is not usable.
 func TestCheckAccountCapturedStoredHash(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})
 	db := rootDB(t, inst)
 	execAll(t, db, "CREATE USER ''@'localhost'")
 	r := newPinRig(t, inst.Host(), pinDir(t, "", ""))
-	for _, plugin := range []string{"caching_sha2_password", "mysql_native_password"} {
+	for _, plugin := range []string{"caching_sha2_password", "mysql_native_password", "sha256_password"} {
 		for _, password := range []string{"a", "rahasia-satu", "K7m2Qp9xR4vT8wY1zB5nC3dF", strings.Repeat("x", 80)} {
 			execAll(t, db, "DROP USER IF EXISTS 'dbpanel_cek'@'%'",
 				"CREATE USER 'dbpanel_cek'@'%' IDENTIFIED WITH "+plugin+" BY '"+password+"' REQUIRE SSL")
@@ -469,4 +469,25 @@ func TestCheckAccountWithoutTLS(t *testing.T) {
 		}
 	}
 	wantShape(t, db)
+}
+
+// On a server whose default plugin is sha256_password the agent's own login
+// gets that plugin, and its stored hash is still checked.
+func TestCheckAccountCapturedOtherDefaultPlugin(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{ExtraArgs: []string{"--default-authentication-plugin=sha256_password"}})
+	db := rootDB(t, inst)
+	execAll(t, db, "CREATE USER ''@'localhost'", "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
+	r := newPinRig(t, inst.Host(), pinDir(t, "replica", "10.0.0.1:3306"))
+	for _, created := range []bool{true, false} {
+		want := proto.EnsureCheckAccountResult{Created: created, LoginOK: true, CapturedBy: "''@'localhost'"}
+		if got := ensureLogin(t, r, "rahasia-satu"); got != want {
+			t.Errorf("%+v, want %+v", got, want)
+		}
+	}
+	if got := amStrings(t, db, "SELECT plugin FROM mysql.user WHERE User = 'dbpanel_cek'"); !slices.Equal(got, []string{"sha256_password"}) {
+		t.Errorf("plugin = %q", got)
+	}
+	if got := ensureLogin(t, r, "rahasia-dua"); got.LoginOK {
+		t.Errorf("another password: %+v", got)
+	}
 }

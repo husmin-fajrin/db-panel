@@ -1046,6 +1046,14 @@ const (
 	// textCheckLoginCaptured is P711: the other account, twice.
 	textCheckLoginCaptured = "akun %s di sana menangkap login dari server itu sendiri, jadi sandinya tidak bisa " +
 		"diperiksa; jalankan sebagai root MySQL di server itu: DROP USER %s;"
+	// textCheckLoginCapturedReplica is P714, P711 on a replica, whose
+	// read-only MySQL refuses account statements: the other account. A new
+	// Buat replika copies again, which remakes the login (a copy of some
+	// databases) or brings the master's (a full copy).
+	textCheckLoginCapturedReplica = "akun %s di sana menangkap login dari server itu sendiri, dan login pemeriksaan " +
+		"yang ada tidak bisa diperiksa; jangan mengubah akun di replika, jalankan Buat replika dari awal untuk server " +
+		"ini (salinannya membuat login itu lagi). Bila tetap sama, login itu berasal dari master: sebagai root MySQL " +
+		"di server master jalankan DROP USER 'dbpanel_cek'@'%%'; lalu Siapkan master di sana, lalu Buat replika dari awal"
 	// textCheckLoginNoTLS is P712.
 	textCheckLoginNoTLS = "MySQL di sana belum menawarkan TLS"
 )
@@ -1057,7 +1065,8 @@ var capturedRowRe = regexp.MustCompile(`^'(` + replUser + `)?'@'[^'\\;\x60]*'$`)
 
 // checkLoginCause is why res says the password does not log in; "" when the
 // only thing known is that MySQL refused a login that was already there.
-func checkLoginCause(res proto.EnsureCheckAccountResult) string {
+// replica: the server asked is one, so no command it would refuse is named.
+func checkLoginCause(res proto.EnsureCheckAccountResult, replica bool) string {
 	switch {
 	case res.NoTLS:
 		return textCheckLoginNoTLS
@@ -1065,6 +1074,9 @@ func checkLoginCause(res proto.EnsureCheckAccountResult) string {
 		// In backticks: a step's message censors quoted literals, and the
 		// anonymous account's name is one.
 		account := strings.ReplaceAll(res.CapturedBy, "'", "`")
+		if replica {
+			return fmt.Sprintf(textCheckLoginCapturedReplica, account)
+		}
 		return fmt.Sprintf(textCheckLoginCaptured, account, account)
 	case res.Created:
 		return textCheckLoginNewRefused
@@ -1086,7 +1098,7 @@ func (jr *jobRun) ensureCheckLogin(ctx context.Context) error {
 		return nil
 	}
 	if err == nil {
-		cause := checkLoginCause(res)
+		cause := checkLoginCause(res, true)
 		if cause == "" {
 			cause = textCheckLoginRefused
 		}

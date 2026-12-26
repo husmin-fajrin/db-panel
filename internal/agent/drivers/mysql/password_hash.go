@@ -23,6 +23,16 @@ func storedPasswordMatches(plugin string, stored []byte, password string) (match
 		second := sha1.Sum(first[:])
 		want := "*" + strings.ToUpper(hex.EncodeToString(second[:]))
 		return subtle.ConstantTimeCompare([]byte(want), bytes.ToUpper(stored)) == 1, true
+	case "sha256_password":
+		// $5$<20 bytes salt>$<43 characters>, the same digest at SHA-256
+		// crypt's own default rounds.
+		const saltLen, hashLen, rounds = 20, 43, 5000
+		const head = len("$5$")
+		if len(stored) != head+saltLen+1+hashLen || string(stored[:head]) != "$5$" || stored[head+saltLen] != '$' {
+			return false, false
+		}
+		got := sha256Crypt([]byte(password), stored[head:head+saltLen], rounds)
+		return subtle.ConstantTimeCompare([]byte(got), stored[head+saltLen+1:]) == 1, true
 	case "caching_sha2_password":
 		// $A$<rounds/1000 in hex, 3 digits>$<20 bytes salt><43 characters>
 		const saltLen, hashLen = 20, 43

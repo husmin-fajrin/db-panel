@@ -398,8 +398,8 @@ func (jr *jobRun) masterLogin(ctx context.Context) error {
 		return err
 	case err != nil:
 		return fmt.Errorf(textForeignCheckLogin+" %w", replUser, dropReplUserHint(err.Error()), err)
-	case !res.LoginOK && checkLoginCause(res) != "":
-		return fmt.Errorf(textMasterCheckLogin, replUser, checkLoginCause(res))
+	case !res.LoginOK && checkLoginCause(res, false) != "":
+		return fmt.Errorf(textMasterCheckLogin, replUser, checkLoginCause(res, false))
 	case !res.LoginOK:
 		// A login of the name with another password, or a locked one.
 		return fmt.Errorf(textForeignCheckLogin, replUser, dropReplUserHint(""))

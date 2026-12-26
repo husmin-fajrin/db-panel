@@ -34,7 +34,7 @@ const (
 	wantP402HeldFmt = `tanda klaim promote di MySQL server ini dipegang sambungan id %s (%s): kandidat promote sedang membuka tulis, atau sambungan lain memakai nama itu. Master ini melepas kunci sewanya, tetap terkunci, dan tidak membuka dirinya sendiri lagi. Untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana, juga sesudah batas waktu kunci lewat. Bila di sana tidak ada tindakan, bila kandidat menolak, atau untuk membatalkan promote: jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus Anda periksa sendiri dan bertanya dulu`
 	// P402, unreadable form: P400's cancelling sentence follows "Bila ini berulang:".
 	wantP402UnreadFmt = `tanda klaim promote di MySQL server ini tidak bisa dibaca (%s); master ini tetap terkunci dan tidak dibuka kali ini. Bila ini berulang: jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus Anda periksa sendiri dan bertanya dulu`
-	wantP402NoRepl    = `akun replikasi dbpanel_cek tidak ada di server ini, jadi tidak ada kandidat yang bisa mengklaim`
+	wantP402NoRepl    = `login pemeriksaan dbpanel_cek tidak ada di server ini, jadi tidak ada kandidat yang bisa mengklaim`
 	wantP423Head      = `kunci promote tidak dibuka: berkas kunci di server ini tidak bisa ditulis (`
 	wantP423Tail      = `), jadi tidak ada yang diubah dan master ini tetap terkunci. Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu ulangi langkah ini`
 	wantP424Head      = `kunci promote dibuka lalu dipasang lagi: berkas kunci di server ini tidak bisa diubah atau dihapus (`

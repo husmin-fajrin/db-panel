@@ -169,7 +169,7 @@
           <tr><th class="w-44">Versi MySQL</th><td class="mono">{{or .Inventory.Version "-"}}</td></tr>
           <tr><th>Siap jadi master</th><td>{{if .Inventory.MasterReady}}{{template "badge" (badgeOf "success" "siap")}}{{else}}{{template "badge" (badgeOf "warning" "belum")}}{{end}}</td></tr>
           <tr><th>Alamat untuk replika</th><td class="mono break-all">{{.Topology.SourceHost}}:{{.Topology.SourcePort}}</td></tr>
-          <tr><th>Akun replikasi</th><td><code>{{.Topology.ReplUser}}</code></td></tr>
+          <tr><th>Login pemeriksaan</th><td><code>{{.Topology.ReplUser}}</code></td></tr>
           <tr><th>Data diperbarui</th><td class="mono">{{fmtDateTime .Inventory.UpdatedAt}}</td></tr>
         </tbody>
       </table>

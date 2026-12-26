@@ -181,7 +181,7 @@ func legacyAccounts(ctx context.Context, db *sql.DB) ([]string, error) {
 	defer conn.Close()
 	hosts, err := accountHosts(ctx, conn, legacyLoginName)
 	if err != nil {
-		return nil, fmt.Errorf("baca akun %s: %w", legacyLoginName, err)
+		return nil, fmt.Errorf("cari akun %s dari pemasangan lama: %w", legacyLoginName, err)
 	}
 	var out []string
 	for _, host := range hosts {
@@ -252,10 +252,12 @@ func gatherPreflight(ctx context.Context, h Host, db *sql.DB, p proto.PreflightP
 			}
 			f.ReplUserExists = n > 0
 		}
-		if f.LegacyAccounts, err = legacyAccounts(ctx, db); err != nil {
+		if f.ClientCertRefusal, err = clientCertRefusal(ctx, db, h.Layout()); err != nil {
 			return f, err
 		}
-		if f.ClientCertRefusal, err = clientCertRefusal(ctx, db, h.Layout()); err != nil {
+		// After the certificate check: with an unreadable mysql.user, that
+		// one's error says what could not be checked.
+		if f.LegacyAccounts, err = legacyAccounts(ctx, db); err != nil {
 			return f, err
 		}
 		if f.NonInnoDB, f.NonInnoDBCount, err = nonInnoDBTables(ctx, db, p.Databases); err != nil {

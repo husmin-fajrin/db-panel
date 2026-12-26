@@ -483,13 +483,19 @@ func TestCheckLoginCauses(t *testing.T) {
 		name string
 		res  proto.EnsureCheckAccountResult
 		want string
+		// replica: the cause on a replica, where it differs from want.
+		replica string
 	}{
 		{"just made", proto.EnsureCheckAccountResult{Created: true},
-			"login itu baru saja dibuat tetapi ditolak MySQL di sana; periksa log MySQL di server itu"},
+			"login itu baru saja dibuat tetapi ditolak MySQL di sana; periksa log MySQL di server itu", ""},
 		{"captured", proto.EnsureCheckAccountResult{CapturedBy: anonymous},
 			"akun ``@`localhost` di sana menangkap login dari server itu sendiri, jadi sandinya tidak bisa diperiksa; " +
-				"jalankan sebagai root MySQL di server itu: DROP USER ``@`localhost`;"},
-		{"no TLS", proto.EnsureCheckAccountResult{NoTLS: true}, "MySQL di sana belum menawarkan TLS"},
+				"jalankan sebagai root MySQL di server itu: DROP USER ``@`localhost`;",
+			"akun ``@`localhost` di sana menangkap login dari server itu sendiri, dan login pemeriksaan yang ada tidak bisa " +
+				"diperiksa; jangan mengubah akun di replika, jalankan Buat replika dari awal untuk server ini (salinannya " +
+				"membuat login itu lagi). Bila tetap sama, login itu berasal dari master: sebagai root MySQL di server master " +
+				"jalankan DROP USER 'dbpanel_cek'@'%'; lalu Siapkan master di sana, lalu Buat replika dari awal"},
+		{"no TLS", proto.EnsureCheckAccountResult{NoTLS: true}, "MySQL di sana belum menawarkan TLS", ""},
 	} {
 		t.Run(c.name+"/master", func(t *testing.T) {
 			e := newEnv(t)
@@ -517,7 +523,15 @@ func TestCheckLoginCauses(t *testing.T) {
 				t.Fatal(err)
 			}
 			j, _ := e.waitJob(id, store.JobFailed)
-			wantContains(t, j.Error, "Login pemeriksaan di replika replica1 belum bisa dipakai (", c.want)
+			want := c.want
+			if c.replica != "" {
+				want = c.replica
+				// No command a read-only server refuses, and nothing is cut.
+				if strings.Contains(j.Error, "DROP USER ``") || !strings.HasSuffix(j.Error, "jalankan Buat replika dari awal untuk server ini.") {
+					t.Errorf("error = %q", j.Error)
+				}
+			}
+			wantContains(t, j.Error, "Login pemeriksaan di replika replica1 belum bisa dipakai (", want)
 			if strings.Contains(j.Error, "sandi lain") {
 				t.Errorf("error %q speaks of another password", j.Error)
 			}
