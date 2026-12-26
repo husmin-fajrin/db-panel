@@ -1052,3 +1052,56 @@ func TestAccountsReadWhen(t *testing.T) {
 		t.Errorf("the replaced master was read %d times", got-old)
 	}
 }
+
+// A full replica made a master of its own still holds its siblings'
+// accounts, which its old topology records: they are not unknown there.
+func TestAccountOfAnotherTopologyIsKnown(t *testing.T) {
+	a := newAcctEnv(t)
+	second, topo2 := a.readyMaster("master-2")
+	name := fmt.Sprintf("dbpanel_r%d_0000abcd", a.rep.id)
+	sibling := proto.ReplicaAccount{Name: name, Host: "10.0.0.2", Sessions: 1}
+	listed(second, sibling)
+	read := func() {
+		t.Helper()
+		if err := a.r.ReadMasterAccounts(context.Background(), second.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	none := func(when string) {
+		t.Helper()
+		if owed, unknown := a.r.MasterAccountNotes(topo2.ID); len(owed)+len(unknown) != 0 {
+			t.Errorf("%s: owed %q unknown %q", when, owed, unknown)
+		}
+		if a.r.unknownAccountInUse(topo2, a.rep.id) {
+			t.Errorf("%s: offers the repair", when)
+		}
+	}
+
+	// Read before the first topology records it: unknown. Once it does,
+	// the notes and the repair cause drop it without another read.
+	read()
+	if !a.r.unknownAccountInUse(topo2, a.rep.id) {
+		t.Fatal("an account no row holds is not reported")
+	}
+	acc, err := a.st.AddReplicaAccount(store.ReplicaAccount{TopologyID: a.topo.ID, ServerID: a.rep.id, ServerName: "replika",
+		Name: name, Host: "10.0.0.2", PasswordEnc: []byte("x"), CreatedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	none("membuat")
+	if err := a.st.ActivateReplicaAccount(acc.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	none("aktif")
+
+	// A first read with the row there: no audit row either.
+	audits := len(a.audits("replica_account_unknown"))
+	a.r.accountsMu.Lock()
+	delete(a.r.accountsFound, second.id)
+	a.r.accountsMu.Unlock()
+	read()
+	none("read again")
+	if got := len(a.audits("replica_account_unknown")); got != audits {
+		t.Errorf("%d new audit rows", got-audits)
+	}
+}

@@ -1142,6 +1142,12 @@ func (r *Runner) ReadMasterAccounts(ctx context.Context, masterID int64) error {
 	if err != nil {
 		return err
 	}
+	// Another topology's account is not unknown: a former full replica
+	// holds its siblings'.
+	held, err := r.d.Store.HeldAccountNames()
+	if err != nil {
+		return err
+	}
 	byName := make(map[string]store.ReplicaAccount, len(rows))
 	for _, row := range rows {
 		byName[row.Name] = row
@@ -1159,7 +1165,7 @@ func (r *Runner) ReadMasterAccounts(ctx context.Context, masterID int64) error {
 			}
 			continue
 		}
-		if a.Name == topo.ReplUser || strings.HasPrefix(a.Name, cloneUserPrefix) {
+		if held[a.Name] || a.Name == topo.ReplUser || strings.HasPrefix(a.Name, cloneUserPrefix) {
 			continue
 		}
 		i, seen := at[a.Name]
@@ -1247,8 +1253,13 @@ func (r *Runner) MasterAccountNotes(topologyID int64) (owed, unknown []string) {
 	if found.topologyID != topo.ID {
 		return owed, nil
 	}
+	held, err := r.d.Store.HeldAccountNames()
+	if err != nil {
+		r.log.Warn("replica account notes not read", "topology_id", topologyID, "err", err)
+		return owed, nil
+	}
 	for _, a := range found.unknown {
-		if known[a.name] {
+		if known[a.name] || held[a.name] {
 			continue
 		}
 		names := make([]string, len(a.hosts))
@@ -1276,9 +1287,14 @@ func (r *Runner) unknownAccountInUse(topo store.Topology, serverID int64) bool {
 		r.log.Warn("replica accounts not read", "topology_id", topo.ID, "err", err)
 		return false
 	}
+	held, err := r.d.Store.HeldAccountNames()
+	if err != nil {
+		r.log.Warn("replica accounts not read", "topology_id", topo.ID, "err", err)
+		return false
+	}
 	prefix := fmt.Sprintf("dbpanel_r%d_", serverID)
 	return slices.ContainsFunc(found.unknown, func(a unknownAccount) bool {
-		return a.sessions > 0 && strings.HasPrefix(a.name, prefix) &&
+		return a.sessions > 0 && strings.HasPrefix(a.name, prefix) && !held[a.name] &&
 			!slices.ContainsFunc(rows, func(row store.ReplicaAccount) bool { return row.Name == a.name })
 	})
 }

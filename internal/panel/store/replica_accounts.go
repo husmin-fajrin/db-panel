@@ -216,6 +216,21 @@ func (s *Store) ReplicaAccounts(topologyID int64) ([]ReplicaAccount, error) {
 	return s.queryAccounts(`SELECT `+accountColumns+` FROM replica_accounts a WHERE a.topology_id = ? ORDER BY a.id`, topologyID)
 }
 
+// HeldAccountNames are the names of the accounts any topology's table holds
+// as creating or active.
+func (s *Store) HeldAccountNames() (map[string]bool, error) {
+	rows, err := s.queryAccounts(`SELECT `+accountColumns+` FROM replica_accounts a WHERE a.state IN (?, ?)`,
+		AccountCreating, AccountActive)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]bool, len(rows))
+	for _, a := range rows {
+		names[a.Name] = true
+	}
+	return names, nil
+}
+
 // AccountDebts returns what the topology's current master still owes:
 // active accounts it is not known to have (ensure), and accounts marked
 // for dropping it is not known to be clean of (drop). Both are compared
