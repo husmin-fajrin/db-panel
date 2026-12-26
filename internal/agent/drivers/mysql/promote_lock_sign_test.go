@@ -634,7 +634,7 @@ func TestMasterSignRealMysqld(t *testing.T) {
 	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: key, Addr: "127.0.0.1", Deadline: r.deadline}); err != nil {
 		t.Fatal(err)
 	}
-	r.d.ArmGuard(cand)
+	r.d.ArmGuard(vc(t, r.d.Host, cand))
 	_, release := holdSignUntil(t, cdb, mysql.SignPromoteOpen)
 	for _, after := range []time.Duration{0, time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute} {
 		r.tick(after)

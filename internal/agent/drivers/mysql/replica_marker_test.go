@@ -73,7 +73,7 @@ func newReplicaLoadRig(t *testing.T, clone bool, admin, role, donor string) *rep
 	}
 	jev := &jobEvents{done: make(chan proto.JobDone, 4)}
 	runner := jobs.NewRunner(jev, slog.New(slog.DiscardHandler))
-	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev}
+	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev, host: target.Host()}
 	d := &mysql.Driver{Host: target.HostWith(creds), Creds: creds, Jobs: runner, PinDir: dir, LiftLock: lockPath(t),
 		SeenPath: filepath.Join(t.TempDir(), "replicas-seen")}
 	d.Register(rig.reg)

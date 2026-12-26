@@ -1015,7 +1015,7 @@ func FakeCopyAgent(reg *commands.Registry, pinDir string, h Host, runner *jobs.R
 		return nil, err
 	}
 	if h == nil {
-		h = stubHost{}
+		h = stubHost{data: pinDir}
 	}
 	d := &Driver{pins: p, Host: h, Jobs: runner}
 	reg.SetGate(d.strictGate)
@@ -1030,9 +1030,15 @@ func FakeCopyAgent(reg *commands.Registry, pinDir string, h Host, runner *jobs.R
 	return d, nil
 }
 
-// stubHost is a Host without MySQL: Open fails; its other methods are
-// never called (a nil Host inside).
-type stubHost struct{ Host }
+// stubHost is a Host without MySQL: Open fails; its layout only holds the CA
+// file of a verified request; its other methods are never called (a nil
+// Host inside).
+type stubHost struct {
+	Host
+	data string
+}
+
+func (h stubHost) Layout() Layout { return Layout{DataDir: h.data} }
 
 func (stubHost) Open(context.Context) (*sql.DB, error) {
 	return nil, errors.New("MySQL uji tidak tersambung")

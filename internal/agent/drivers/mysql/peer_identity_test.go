@@ -174,8 +174,8 @@ func tlsMySQL(t *testing.T, ca *testCA, ips []net.IP, dns []string) *testmysql.I
 // server whose certificate carries only its IP is read on both paths, the
 // lock's read and the opening's readListedSign, with the same rule; a server
 // whose certificate is not from the panel's CA is refused on the lock's
-// read and unreadable at the opening; with verification off it is read as
-// today.
+// read and unreadable at the opening; a read that does not ask for
+// verification is refused on both paths.
 func TestPeerIdentityBothPathsRealServer(t *testing.T) {
 	panelCA, otherCA := newTestCA(t, "panel"), newTestCA(t, "stranger")
 	good := tlsMySQL(t, panelCA, []net.IP{net.ParseIP("127.0.0.1")}, nil)
@@ -196,13 +196,13 @@ func TestPeerIdentityBothPathsRealServer(t *testing.T) {
 	}{
 		{"IP-only certificate of the panel CA, listed by name", good, true, true},
 		{"certificate from another CA", foreign, true, false},
-		{"verification off", foreign, false, true},
+		{"verification off", good, false, false},
 	} {
 		c := cred
 		c.Verify = tc.verify
 		key := "db-r2.example:" + strconv.Itoa(tc.inst.Port)
 		list, refused := mysql.ReadRefusedAtLock(ctx, c, "10.0.0.2", 3306, []string{"db-r2.example"}, []int{tc.inst.Port})
-		if tc.ok != (len(list) == 1 && list[0] == key && len(refused) == 0) || (!tc.ok && (len(refused) != 1 || refused[0].Host != "db-r2.example")) {
+		if tc.ok != (len(list) == 1 && list[0] == key && len(refused) == 0) || (!tc.ok && (len(refused) == 0 || refused[0].Host != "db-r2.example")) {
 			t.Errorf("%s: lock read: list = %v, refused = %+v; want ok=%v", tc.name, list, refused, tc.ok)
 		}
 		unreadable, _, _, _ := mysql.ReadListed(ctx, c, []string{key}, map[string]string{key: "127.0.0.1"}, "", true)

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -195,7 +196,7 @@ func TestCheckAccountCanOnlyLook(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cred := proto.PeerCred{Host: host, Port: mInst.Port, User: "dbpanel_cek", Password: amPassword}
+	cred := vc(t, mInst.Host(), proto.PeerCred{Host: host, Port: mInst.Port, User: "dbpanel_cek", Password: amPassword})
 	if st := mysql.ReadPeer(ctx, cred, 5*time.Second); !st.Reachable || st.ServerUUID != uuid || st.GTIDExecuted == "" {
 		t.Errorf("ReadPeer = %+v", st)
 	}
@@ -336,7 +337,7 @@ func TestEnsureCheckAccountRoles(t *testing.T) {
 // account.
 func TestPromoteRefusesOldLogin(t *testing.T) {
 	dir := pinDir(t, "replica", "10.0.0.1:3306")
-	r := newPinRig(t, nil, dir)
+	r := newPinRig(t, lazyHost{opened: &atomic.Int32{}, data: t.TempDir()}, dir)
 	peer := proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}
 	resp := r.dispatch("mysql.promote", proto.PromoteParams{Mode: proto.PromotePlanned, OldSource: peer,
 		ReplUser: "dbpanel_repl", ReplPassword: "rahasia"})

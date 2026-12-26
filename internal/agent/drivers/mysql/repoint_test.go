@@ -75,8 +75,8 @@ func (r *repointRig) promoteB() {
 }
 
 func (r *repointRig) params() proto.RepointParams {
-	return proto.RepointParams{NewMaster: proto.PeerCred{Host: "127.0.0.1", Port: r.b.Port, User: "dbpanel_cek", Password: replPassword},
-		ReplUser: repointAccount, ReplPassword: replPassword}
+	return verified(r.t, r.d.Host, proto.RepointParams{NewMaster: proto.PeerCred{Host: "127.0.0.1", Port: r.b.Port, User: "dbpanel_cek", Password: replPassword},
+		ReplUser: repointAccount, ReplPassword: replPassword}).(proto.RepointParams)
 }
 
 func (r *repointRig) bKey() string { return "127.0.0.1:" + strconv.Itoa(r.b.Port) }
@@ -120,6 +120,15 @@ func TestRepointHappyPath(t *testing.T) {
 
 	p := r.params()
 	p.Verify, p.CAPEM, p.Databases = true, string(m.CAPEM()), []string{"toko"}
+	// r.params gave B a certificate of the test panel CA: B serves m's
+	// again, and so does A, the old source, which the repoint reads with
+	// the same CA.
+	installCert(t, r.a, m)
+	installCert(t, r.b, m)
+	p.NewMaster.SSLCA = filepath.Join(mysql.TLSDir(r.c.Host().Layout()), "test-m-ca.pem")
+	if err := os.WriteFile(p.NewMaster.SSLCA, m.CAPEM(), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	resp := r.dispatch("mysql.repoint", p)
 	res := decode[proto.RepointResult](t, resp)
 	if !res.IORunning || res.NeedsRebuild || res.Errant != "" {

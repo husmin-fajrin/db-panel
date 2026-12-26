@@ -39,9 +39,8 @@ import (
 //     new master (so a rebuild from it is accepted), replication is
 //     started again when it ran (left as it was) and NeedsRebuild is
 //     answered.
-//  4. Otherwise the CA file is written when Verify needs it and it is
-//     absent; the channel is pointed at the new master (SSL, verified
-//     when Verify), logging in as ReplUser (required; the peers are
+//  4. Otherwise the CA file is written when it is absent; the channel is
+//     pointed at the new master (SSL, verified), logging in as ReplUser (required; the peers are
 //     always read with the new master's account); a failure up to here
 //     starts replication on the old channel again. START REPLICA; the source pin moves; the receiver is
 //     watched for up to repointIOWait. A connection error MySQL retries
@@ -79,14 +78,16 @@ func (d *Driver) registerRepoint(reg *commands.Registry) {
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
 		}
-		if err := validatePeer(&p.NewMaster, "master baru:"); err != nil {
+		if err := validatePeer(&p.NewMaster, "mysql.repoint", "master baru:"); err != nil {
 			return nil, err
 		}
-		if err := d.checkCA(p.NewMaster.Verify, p.NewMaster.SSLCA); err != nil {
-			return nil, err
+		// The channel's CA is this server's own file (repoint writes it),
+		// so the request carries only the flag.
+		if !p.Verify {
+			return nil, &commands.ParamError{Msg: fmt.Sprintf(textSourceVerifyRequired, "mysql.repoint")}
 		}
 		var caPEM []byte
-		if p.Verify && p.CAPEM != "" {
+		if p.CAPEM != "" {
 			ca, err := parseCA(p.CAPEM)
 			if err != nil {
 				return nil, err
@@ -113,6 +114,9 @@ func (d *Driver) registerRepoint(reg *commands.Registry) {
 		}
 		h, err := d.host()
 		if err != nil {
+			return nil, err
+		}
+		if err := d.checkCA(p.NewMaster.SSLCA); err != nil {
 			return nil, err
 		}
 		d.promoteMu.Lock()
@@ -148,28 +152,26 @@ func (d *Driver) repoint(ctx context.Context, h Host, p proto.RepointParams, caP
 
 	// The channel's settings, checked before anything is changed.
 	src := proto.ReplicationSourceParams{Host: nm.Host, Port: nm.Port, User: nm.User, Password: nm.Password,
-		SSL: true, VerifyServerCert: p.Verify, Databases: p.Databases}
+		SSL: true, VerifyServerCert: true, Databases: p.Databases}
 	// The channel logs in as the replica's own account; the peers are read
 	// with the check login (new_master).
 	src.User, src.Password = p.ReplUser, p.ReplPassword
 	caPath := filepath.Join(TLSDir(h.Layout()), tlsCAFile)
 	writeCA := false
-	if p.Verify {
-		src.SSLCA = caPath
-		if _, err := os.Stat(caPath); errors.Is(err, os.ErrNotExist) {
-			if caPEM == nil {
-				return res, &commands.ParamError{Msg: fmt.Sprintf("verifikasi sertifikat butuh CA, tetapi %s belum ada dan CA tidak dikirim", caPath)}
-			}
-			writeCA = true
-		} else if err != nil {
-			return res, fmt.Errorf("periksa berkas CA %s: %w", caPath, err)
-		} else if err := checkCAInLayout(h.Layout(), caPath); err != nil {
-			// Written by the agent into its own directory; checked all the
-			// same, as MySQL reads it (AG2-3).
-			return res, &commands.ParamError{Msg: err.Error()}
+	src.SSLCA = caPath
+	if _, err := os.Stat(caPath); errors.Is(err, os.ErrNotExist) {
+		if caPEM == nil {
+			return res, &commands.ParamError{Msg: fmt.Sprintf("verifikasi sertifikat butuh CA, tetapi %s belum ada dan CA tidak dikirim", caPath)}
 		}
+		writeCA = true
+	} else if err != nil {
+		return res, fmt.Errorf("periksa berkas CA %s: %w", caPath, err)
+	} else if err := checkCAInLayout(h.Layout(), caPath); err != nil {
+		// Written by the agent into its own directory; checked all the
+		// same, as MySQL reads it (AG2-3).
+		return res, &commands.ParamError{Msg: err.Error()}
 	}
-	if err := validateSource(&src); err != nil {
+	if err := validateSource(&src, "mysql.repoint"); err != nil {
 		return res, err
 	}
 

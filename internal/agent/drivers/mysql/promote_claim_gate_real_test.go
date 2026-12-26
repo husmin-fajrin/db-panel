@@ -117,7 +117,7 @@ func (c *crashRun) wantLocked(when string) {
 func (c *crashRun) wantCandidateRefusesWhileWritable(when string) {
 	c.t.Helper()
 	sro, ro := c.flags()
-	cs, err := mysql.OpenClaim(context.Background(), proto.PeerCred{Host: "127.0.0.1", Port: c.m.master.Port, User: "dbpanel_cek", Password: replPassword})
+	cs, err := mysql.OpenClaim(context.Background(), vc(c.t, c.m.master.Host(), proto.PeerCred{Host: "127.0.0.1", Port: c.m.master.Port, User: "dbpanel_cek", Password: replPassword}))
 	if err != nil {
 		c.t.Fatalf("%s: the candidate's claim: %v", when, err)
 	}
@@ -436,7 +436,7 @@ func (g giveUpExec) ExecContext(ctx context.Context, q string, args ...any) (sql
 func TestClaimBlipLeavesMasterSelfOpenable(t *testing.T) {
 	blip := func(t *testing.T, c *crashRun, hold time.Duration) {
 		t.Helper()
-		cs, err := mysql.OpenClaim(context.Background(), proto.PeerCred{Host: "127.0.0.1", Port: c.m.master.Port, User: "dbpanel_cek", Password: replPassword})
+		cs, err := mysql.OpenClaim(context.Background(), vc(c.t, c.m.master.Host(), proto.PeerCred{Host: "127.0.0.1", Port: c.m.master.Port, User: "dbpanel_cek", Password: replPassword}))
 		if err != nil {
 			t.Fatalf("claim: %v", err)
 		}

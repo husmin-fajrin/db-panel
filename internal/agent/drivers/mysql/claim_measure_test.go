@@ -727,7 +727,7 @@ func TestClaimMeasurements(t *testing.T) {
 			"CREATE USER 'peerone'@'%' IDENTIFIED BY "+sqlLiteral(replPassword)+" WITH MAX_USER_CONNECTIONS 1",
 			"CREATE USER 'peerlock'@'%' IDENTIFIED BY "+sqlLiteral(replPassword)+" ACCOUNT LOCK")
 		upstream := net.JoinHostPort("127.0.0.1", strconv.Itoa(r.inst.Port))
-		cred := proto.PeerCred{Host: "127.0.0.1", Port: r.inst.Port, User: "peer", Password: replPassword}
+		cred := vc(t, r.inst.Host(), proto.PeerCred{Host: "127.0.0.1", Port: r.inst.Port, User: "peer", Password: replPassword})
 
 		// run reads the peer and asserts the measured class: the errno ("none"
 		// for an error without one), a text the error holds (alternatives

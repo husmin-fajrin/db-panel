@@ -130,9 +130,9 @@ func TestSnapshotReplica(t *testing.T) {
 	}
 	if s.Replica.SQLRunning != "Yes" || (s.Replica.IORunning != "Yes" && s.Replica.IORunning != "Connecting") ||
 		s.Replica.SourcePort != master.Port || s.Replica.SourceHost == "" ||
-		// follow configures no certificate verification; the panel's
+		// follow verifies the master's certificate; the panel's
 		// tls_verified follows this field (SEC-63c).
-		s.Replica.SSLVerifyServerCert {
+		!s.Replica.SSLVerifyServerCert {
 		t.Errorf("Replica = %+v", s.Replica)
 	}
 

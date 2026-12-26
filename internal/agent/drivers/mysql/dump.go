@@ -564,18 +564,19 @@ func clientDefaults(p proto.ConnectParams, socket string, port int) (string, err
 	return b.String(), nil
 }
 
-// clientTLS is how a MySQL client program connects: require refuses a
-// connection without TLS; verify (VERIFY_IDENTITY) also checks that the
-// server's certificate chains to the CA file ca and names the host.
+// clientTLS is how a MySQL client program connects: verify
+// (VERIFY_IDENTITY) requires TLS and checks that the server's certificate
+// chains to the CA file ca and names the host. The zero value adds nothing
+// (the local server, over its socket).
 type clientTLS struct {
-	require, verify bool
-	ca              string
+	verify bool
+	ca     string
 }
 
-// sourceTLS is how the dump connects to p's master. ca is validated
-// (validateVerify) and absolute.
+// sourceTLS is how the dump connects to p's master: always verified
+// (validateSnapshot). ca is validated and absolute.
 func sourceTLS(p proto.SnapshotParams) clientTLS {
-	return clientTLS{require: p.SSL || p.VerifyIdentity, verify: p.VerifyIdentity, ca: p.SSLCA}
+	return clientTLS{verify: true, ca: p.SSLCA}
 }
 
 // args are t's command-line options; only verification has any, as the
@@ -590,13 +591,10 @@ func (t clientTLS) args() []string {
 // options are t's option-file lines; the CA path is quoted like
 // clientDefaults' values (validateVerify admits no quote or backslash).
 func (t clientTLS) options() string {
-	switch {
-	case t.verify:
-		return "ssl-mode=VERIFY_IDENTITY\nssl-ca=\"" + t.ca + "\"\n"
-	case t.require:
-		return "ssl-mode=REQUIRED\n"
+	if !t.verify {
+		return ""
 	}
-	return ""
+	return "ssl-mode=VERIFY_IDENTITY\nssl-ca=\"" + t.ca + "\"\n"
 }
 
 // writeDefaultsFile writes clientDefaults(p, socket, port) and tls's

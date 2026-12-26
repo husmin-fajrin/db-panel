@@ -798,7 +798,7 @@ func TestRebuildEndWritesNobody(t *testing.T) {
 	creds := &memCreds{p: proto.ConnectParams{User: "root"}}
 	jev := &jobEvents{done: make(chan proto.JobDone, 4)}
 	runner := jobs.NewRunner(jev, slog.New(slog.DiscardHandler))
-	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev}
+	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev, host: target.Host()}
 	d := &mysql.Driver{Host: target.HostWith(creds), Creds: creds, Jobs: runner, PinDir: dir}
 	d.Register(rig.reg)
 	approveRebuild(t, dir, src)
@@ -820,7 +820,7 @@ func TestRebuildEndWritesNobody(t *testing.T) {
 	if got := bitFile(t, dir); got != "" {
 		t.Errorf("bit %q after the load: the copy replaced what it vouched for", got)
 	}
-	decode[proto.ReplicaStatus](t, (&pinRig{t: t, reg: rig.reg}).dispatch("mysql.configureReplication", sourceParams(master)))
+	decode[proto.ReplicaStatus](t, (&pinRig{t: t, reg: rig.reg, d: d}).dispatch("mysql.configureReplication", sourceParams(master)))
 	if role := pinFile(t, dir, mysql.RoleFile); role != "replica" {
 		t.Errorf("role after configureReplication = %q", role)
 	}
@@ -867,7 +867,7 @@ func TestMarkerQuarantineMySQLDownReal(t *testing.T) {
 	// The candidate's own check, on its own pins, reads M as the panel's
 	// promote would.
 	cand := newPinRig(t, nil, pinDir(t, "replica", key)).d
-	oldMaster := proto.PeerCred{Host: "127.0.0.1", Port: m.master.Port, User: "dbpanel_cek", Password: replPassword}
+	oldMaster := vc(t, m.master.Host(), proto.PeerCred{Host: "127.0.0.1", Port: m.master.Port, User: "dbpanel_cek", Password: replPassword})
 	check := func() error {
 		st := mysql.ReadPeerMarked(context.Background(), oldMaster, 20*time.Second, "")
 		if !st.Reachable {
@@ -946,7 +946,7 @@ func newRebuildRigAs(t *testing.T, clone bool, admin string) *rebuildRig {
 	}
 	jev := &jobEvents{done: make(chan proto.JobDone, 4)}
 	runner := jobs.NewRunner(jev, slog.New(slog.DiscardHandler))
-	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev}
+	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev, host: target.Host()}
 	d := &mysql.Driver{Host: target.HostWith(creds), Creds: creds, Jobs: runner, PinDir: dir, LiftLock: lockPath(t),
 		SeenPath: filepath.Join(t.TempDir(), "replicas-seen")}
 	d.Register(rig.reg)

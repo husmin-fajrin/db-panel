@@ -151,15 +151,11 @@ func (d *Driver) registerTLS(reg *commands.Registry) {
 	})
 }
 
-// validateVerify checks the CA file of a verified connection to a master:
-// verify needs ssl and an absolute, clean path MySQL takes (no quote,
-// backslash or control character, so it is the same literal in SQL and in
-// an option file). Without verify the path is dropped.
-func validateVerify(verify, ssl bool, ca *string) error {
-	if !verify {
-		*ca = ""
-		return nil
-	}
+// validateVerify checks the CA file of a verified connection to a master
+// (every such connection is verified, refuseUnverified): it needs ssl and
+// an absolute, clean path MySQL takes (no quote, backslash or control
+// character, so it is the same literal in SQL and in an option file).
+func validateVerify(ssl bool, ca *string) error {
 	bad := func(format string, args ...any) error { return &commands.ParamError{Msg: fmt.Sprintf(format, args...)} }
 	switch {
 	case !ssl:

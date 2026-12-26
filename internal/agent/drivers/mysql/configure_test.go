@@ -31,7 +31,7 @@ func dispatch(t *testing.T, h mysql.Host, cmd string, params any) proto.Response
 	t.Helper()
 	reg := commands.NewRegistry()
 	(&mysql.Driver{Host: h}).Register(reg)
-	raw, err := json.Marshal(params)
+	raw, err := json.Marshal(verified(t, h, params))
 	if err != nil {
 		t.Fatal(err)
 	}

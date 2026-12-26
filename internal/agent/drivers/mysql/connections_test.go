@@ -470,7 +470,7 @@ func TestAgentConnectionsCarryProgramName(t *testing.T) {
 	// ReadPeer's session is short: read the attribute while it lives, by
 	// polling from another connection while ReadPeer runs repeatedly.
 	execAll(t, rootDB(t, inst), "CREATE USER 'peer'@'%' IDENTIFIED BY "+sqlLiteral(replPassword))
-	c := proto.PeerCred{Host: "127.0.0.1", Port: inst.Port, User: "peer", Password: replPassword}
+	c := vc(t, inst.Host(), proto.PeerCred{Host: "127.0.0.1", Port: inst.Port, User: "peer", Password: replPassword})
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {

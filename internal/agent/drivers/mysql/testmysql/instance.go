@@ -75,6 +75,7 @@ type Instance struct {
 	ErrorLog   string
 	Port       int
 	ServerID   uint32
+	cert       panelCert
 
 	mysqld   string
 	bind     string // bind-address in my.cnf
@@ -181,6 +182,7 @@ func Start(t testing.TB, o Options) *Instance {
 	if err := i.svc.WaitReady(ctx, readyTimeout); err != nil {
 		t.Fatalf("testmysql: %v\n%s", err, i.logTail())
 	}
+	register(t, i)
 	return i
 }
 

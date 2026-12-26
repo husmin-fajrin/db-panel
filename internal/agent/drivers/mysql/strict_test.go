@@ -702,7 +702,7 @@ func (r *copyRig) dispatch(cmd string, params any) proto.Response {
 	r.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	return r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(r.t, params)})
+	return r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(r.t, verified(r.t, r.d.Host, params))})
 }
 
 // start starts cmd's copy job and returns its id.

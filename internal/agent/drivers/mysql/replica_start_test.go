@@ -467,6 +467,16 @@ type lazyHost struct {
 	// scripted answers Open from the embedded Host (an ldHost): MySQL reads
 	// answer as that scripted server does instead of failing.
 	scripted bool
+	data     string
+}
+
+// Layout is the embedded Host's, or a data directory of its own, where the
+// CA file of a verified request goes.
+func (h lazyHost) Layout() mysql.Layout {
+	if h.Host != nil {
+		return h.Host.Layout()
+	}
+	return mysql.Layout{DataDir: h.data}
 }
 
 func (h lazyHost) Open(ctx context.Context) (*sql.DB, error) {
@@ -495,7 +505,7 @@ func newStartOffRig(t *testing.T, role string) *startOffRig {
 	dir := pinDir(t, role, promotingSource)
 	fake := &mysql.ReplicaStartFake{}
 	t.Cleanup(mysql.UseReplicaStartFake(fake))
-	h := lazyHost{opened: &atomic.Int32{}}
+	h := lazyHost{opened: &atomic.Int32{}, data: t.TempDir()}
 	r := &startOffRig{t: t, dir: dir, fake: fake, h: h, d: newPinRig(t, h, dir).d}
 	db, err := sql.Open("mysql", "u@unix(/nonexistent/mysql.sock)/")
 	if err != nil {

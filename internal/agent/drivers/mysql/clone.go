@@ -76,10 +76,13 @@ func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *l
 	if err := boundedDBExec(ctx, db, "SET GLOBAL clone_valid_donor_list = "+quoteString(donor), waitSetting); err != nil {
 		return res, fmt.Errorf("atur clone_valid_donor_list: %w", err)
 	}
-	// clone_ssl_ca is set on every clone, so a CA left by an earlier
-	// verified attempt does not apply to an unverified one. The path is
-	// validated (validateVerify) and absolute.
-	if err := boundedDBExec(ctx, db, "SET GLOBAL clone_ssl_ca = "+quoteString(cloneCA(p)), waitSetting); err != nil {
+	// clone_ssl_ca is set on every clone, so a CA left by an earlier attempt
+	// never applies to this one. The path is validated (validateSnapshot)
+	// and absolute. clone_ssl_cert and clone_ssl_key stay unset, as the donor account
+	// authenticates with its password. MySQL 8.0's CLONE connects with at
+	// most SSL_MODE_REQUIRED, which with a CA file checks the donor's
+	// certificate chain (VERIFY_CA) but not its name.
+	if err := boundedDBExec(ctx, db, "SET GLOBAL clone_ssl_ca = "+quoteString(p.SSLCA), waitSetting); err != nil {
 		return res, fmt.Errorf("atur clone_ssl_ca: %w", err)
 	}
 
@@ -125,10 +128,8 @@ func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *l
 	password := quotePassword(p.Password, strings.Contains(mode, "NO_BACKSLASH_ESCAPES"))
 	stmt := "CLONE INSTANCE FROM " + quoteString(p.User) + "@" + quoteString(p.Host) + ":" + strconv.Itoa(p.Port) +
 		" IDENTIFIED BY " + password
-	if p.SSL || p.VerifyIdentity {
-		// The donor offers TLS: never fall back to a plaintext copy.
-		stmt += " REQUIRE SSL"
-	}
+	// Never fall back to a plaintext copy.
+	stmt += " REQUIRE SSL"
 
 	j.Logf("info", "cloning from %s as %s", donor, p.User)
 	j.Progress(0, "CLONE dimulai")
@@ -230,18 +231,6 @@ func cloneFrom(j *jobs.Job, h Host, p proto.SnapshotParams, mark *loadMark, g *l
 	}
 	j.Logf("info", "clone completed: %d bytes, gtid_executed %s", res.Bytes, res.GTIDExecuted)
 	return res, nil
-}
-
-// cloneCA is clone_ssl_ca for p: the CA file with VerifyIdentity, else
-// none. MySQL 8.0's CLONE connects with at most SSL_MODE_REQUIRED, which
-// with a CA file checks the donor's certificate chain (VERIFY_CA) but not
-// its name; clone_ssl_cert and clone_ssl_key stay unset, as the donor
-// account authenticates with its password.
-func cloneCA(p proto.SnapshotParams) string {
-	if p.VerifyIdentity {
-		return p.SSLCA
-	}
-	return ""
 }
 
 // waitClone reports the clone's progress until the statement returns, and

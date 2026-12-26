@@ -435,7 +435,7 @@ func TestPeerMarkedRealMysqld(t *testing.T) {
 	if err := r.root.QueryRow("SELECT @@global.server_uuid").Scan(&uuid); err != nil {
 		t.Fatal(err)
 	}
-	cred := proto.PeerCred{Host: "127.0.0.1", Port: r.inst.Port, User: "dbpanel_cek", Password: replPassword}
+	cred := vc(t, r.inst.Host(), proto.PeerCred{Host: "127.0.0.1", Port: r.inst.Port, User: "dbpanel_cek", Password: replPassword})
 
 	st := mysql.ReadPeerMarked(ctx, cred, 5*time.Second, "")
 	if !st.Reachable {

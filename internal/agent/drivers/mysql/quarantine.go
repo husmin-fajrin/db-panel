@@ -56,10 +56,7 @@ func (d *Driver) registerQuarantine(reg *commands.Registry) {
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
 		}
-		if err := validatePeer(&p.NewMaster, "master baru:"); err != nil {
-			return nil, err
-		}
-		if err := d.checkCA(p.NewMaster.Verify, p.NewMaster.SSLCA); err != nil {
+		if err := validatePeer(&p.NewMaster, "mysql.quarantine", "master baru:"); err != nil {
 			return nil, err
 		}
 		if d.pins == nil {
@@ -70,6 +67,9 @@ func (d *Driver) registerQuarantine(reg *commands.Registry) {
 		}
 		h, err := d.host()
 		if err != nil {
+			return nil, err
+		}
+		if err := d.checkCA(p.NewMaster.SSLCA); err != nil {
 			return nil, err
 		}
 		d.promoteMu.Lock()

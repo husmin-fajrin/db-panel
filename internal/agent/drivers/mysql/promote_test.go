@@ -85,13 +85,13 @@ func newPromoteRigOpts(t *testing.T, opts testmysql.Options) *promoteRig {
 }
 
 func (r *promoteRig) params(mode string) proto.PromoteParams {
-	return proto.PromoteParams{Mode: mode, OldSource: proto.PeerCred{Host: "127.0.0.1", Port: r.master.Port,
-		User: "dbpanel_cek", Password: replPassword}, ReplPassword: newReplPassword}
+	return verified(r.t, r.d.Host, proto.PromoteParams{Mode: mode, OldSource: proto.PeerCred{Host: "127.0.0.1", Port: r.master.Port,
+		User: "dbpanel_cek", Password: replPassword}, ReplPassword: newReplPassword}).(proto.PromoteParams)
 }
 
 func (r *promoteRig) dispatch(cmd string, params any) proto.Response {
 	r.t.Helper()
-	return r.reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(r.t, params)})
+	return r.reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(r.t, verified(r.t, r.d.Host, params))})
 }
 
 // run starts mysql.promote and waits for its job.
@@ -311,8 +311,8 @@ func TestPromotePlannedHappyPath(t *testing.T) {
 	}
 	r.wantPromoted(res, proto.PromotePlanned)
 	// The account was made with the given password.
-	if pr := mysql.ReadPeer(context.Background(), proto.PeerCred{Host: "127.0.0.1", Port: r.replica.Port, User: "dbpanel_cek",
-		Password: newReplPassword}, 5*time.Second); !pr.Reachable {
+	if pr := mysql.ReadPeer(context.Background(), vc(t, r.replica.Host(), proto.PeerCred{Host: "127.0.0.1", Port: r.replica.Port,
+		User: "dbpanel_cek", Password: newReplPassword}), 5*time.Second); !pr.Reachable {
 		t.Errorf("dbpanel_cek with the new password: %s", pr.Err)
 	}
 	// Done: a second promote is refused by the pins.

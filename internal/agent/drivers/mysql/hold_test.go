@@ -233,7 +233,7 @@ func newHoldRig(t *testing.T, role string) *holdRig {
 	dir := pinDir(t, role, promotingSource)
 	fake := &mysql.ReplicaStartFake{ReadOnly: true, SuperReadOnly: true}
 	t.Cleanup(mysql.UseReplicaStartFake(fake))
-	return &holdRig{t: t, dir: dir, p: mustPins(t, dir), fake: fake, h: lazyHost{opened: &atomic.Int32{}}, logs: &syncBuffer{}}
+	return &holdRig{t: t, dir: dir, p: mustPins(t, dir), fake: fake, h: lazyHost{opened: &atomic.Int32{}, data: t.TempDir()}, logs: &syncBuffer{}}
 }
 
 // lockedMySQL makes the host answer the agent's own reads of the read-only

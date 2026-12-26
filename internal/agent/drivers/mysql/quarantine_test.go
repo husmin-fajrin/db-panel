@@ -142,7 +142,7 @@ func TestQuarantineRequiresPromotedPeer(t *testing.T) {
 	if src := r.ev.payload(t, 0)["new_source"]; src != guardCandidateKey {
 		t.Errorf("quarantined event new_source = %q", src)
 	}
-	if c := r.peer.creds[len(r.peer.creds)-1]; c != guardCandidate {
+	if c := r.peer.creds[len(r.peer.creds)-1]; c != vc(t, r.d.Host, guardCandidate) {
 		t.Errorf("new master read with %+v", c)
 	}
 	for _, ev := range r.ev.all() {
@@ -265,7 +265,7 @@ func TestQuarantineGuardLeavesRebuildAlone(t *testing.T) {
 	creds := &memCreds{p: proto.ConnectParams{User: "root"}}
 	jev := &jobEvents{done: make(chan proto.JobDone, 4)}
 	runner := jobs.NewRunner(jev, slog.New(slog.DiscardHandler))
-	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev}
+	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev, host: target.Host()}
 	ev := &eventLog{}
 	d := &mysql.Driver{Host: target.HostWith(creds), Creds: creds, Jobs: runner, PinDir: dir, Events: ev}
 	ev.flush = d.FlushEvents
@@ -314,7 +314,7 @@ func TestQuarantineGuardLeavesRebuildAlone(t *testing.T) {
 	}
 	// The load from the pinned source lets replication toward it end the
 	// quarantine.
-	decode[proto.ReplicaStatus](t, (&pinRig{t: t, reg: rig.reg}).dispatch("mysql.configureReplication", sourceParams(master)))
+	decode[proto.ReplicaStatus](t, (&pinRig{t: t, reg: rig.reg, d: d}).dispatch("mysql.configureReplication", sourceParams(master)))
 	if role := pinFile(t, dir, mysql.RoleFile); role != "replica" {
 		t.Errorf("role pin after the dump and configureReplication = %q, want replica", role)
 	}
@@ -695,7 +695,7 @@ func TestRebuildConfigureAndCloneKeepReadOnly(t *testing.T) {
 	creds := &memCreds{p: proto.ConnectParams{User: "root"}}
 	jev := &jobEvents{done: make(chan proto.JobDone, 4)}
 	runner := jobs.NewRunner(jev, slog.New(slog.DiscardHandler))
-	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev}
+	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev, host: target.Host()}
 	d := &mysql.Driver{Host: target.HostWith(creds), Creds: creds, Jobs: runner, PinDir: dir}
 	d.Register(rig.reg)
 	r := &pinRig{t: t, reg: rig.reg, d: d}
@@ -1406,7 +1406,7 @@ func fullDumpRebuildRigLogged(t *testing.T, hook *hookHost, onLog func(d *mysql.
 	r.rl = watchRelocks(r.d)
 	approveRebuild(t, r.dir, src)
 	r.mustTick()
-	snap := &snapshotRig{reg: r.reg, runner: runner, events: jev}
+	snap := &snapshotRig{reg: r.reg, runner: runner, events: jev, host: r.d.Host}
 	return r, creds, snap.run(t, "mysql.dumpFrom", dumpParams(master))
 }
 
@@ -1519,6 +1519,16 @@ type openFailHost struct {
 	mysql.Host
 	skip  atomic.Int32
 	fails atomic.Int32
+	data  string // the data directory when there is no Host
+}
+
+// Layout is Host's, or a data directory of its own (the CA file of a
+// verified request).
+func (h *openFailHost) Layout() mysql.Layout {
+	if h.Host != nil {
+		return h.Host.Layout()
+	}
+	return mysql.Layout{DataDir: h.data}
 }
 
 func (h *openFailHost) Open(ctx context.Context) (*sql.DB, error) {

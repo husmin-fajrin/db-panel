@@ -233,12 +233,13 @@ func (c *lgConn) QueryContext(_ context.Context, q string, args []driver.NamedVa
 }
 
 type lgHost struct {
+	data string // where the CA file of a verified request goes
 	mysql.Host
 	f *lgFake
 }
 
 func (h *lgHost) Open(context.Context) (*sql.DB, error) { return sql.OpenDB(lgConnector{h.f}), nil }
-func (h *lgHost) Layout() mysql.Layout                  { return mysql.Layout{} }
+func (h *lgHost) Layout() mysql.Layout                  { return mysql.Layout{DataDir: h.data} }
 
 // syncBuf is a log buffer safe for the guard goroutine and the test.
 type syncBuf struct {
@@ -291,7 +292,7 @@ func newLGRig(t *testing.T, clock func() time.Time) *lgRig {
 	reg := commands.NewRegistry()
 	d.Register(reg)
 	f := newLGFake()
-	h := &lgHost{f: f}
+	h := &lgHost{f: f, data: t.TempDir()}
 	d.SetHost(h)
 	r := &lgRig{t: t, f: f, h: h, d: d, dir: dir, logs: logs, reg: reg}
 	t.Cleanup(d.DropLease)

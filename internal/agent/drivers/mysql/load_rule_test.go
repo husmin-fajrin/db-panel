@@ -138,7 +138,7 @@ type ldHost struct {
 	f   *ldFake
 	db  *sql.DB
 	dir string
-	// dataDir, when set, holds the agent's TLS directory (ldCA).
+	// dataDir holds the agent's TLS directory (ldCA, verified).
 	dataDir string
 	// onRestart sets the fake's flags as MySQL starts again (release_rule_test.go).
 	onRestart func()
@@ -165,7 +165,7 @@ func (f *ldFake) host(t *testing.T) *ldHost {
 	t.Helper()
 	db := sql.OpenDB(ldConnector{f})
 	t.Cleanup(func() { db.Close() })
-	return &ldHost{f: f, db: db, dir: t.TempDir()}
+	return &ldHost{f: f, db: db, dir: t.TempDir(), dataDir: t.TempDir()}
 }
 
 type ldConnector struct{ f *ldFake }
@@ -352,7 +352,7 @@ func (r *ldRig) dispatch(cmd string, params any) proto.Response {
 	r.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30e9)
 	defer cancel()
-	resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(r.t, params)})
+	resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(r.t, verified(r.t, r.d.Host, params))})
 	if resp.OK && (cmd == "mysql.dumpFrom" || cmd == "mysql.cloneFrom") {
 		// The job runs on after the command answered: let it end before
 		// the directories it works in are removed.
@@ -924,7 +924,7 @@ func TestEveryRegisteredCommandLoadsOnlyThroughTheRule(t *testing.T) {
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(t, params)})
+				resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(t, verified(t, r.h, params))})
 				if resp.OK && (cmd == "mysql.dumpFrom" || cmd == "mysql.cloneFrom") {
 					select {
 					case <-r.ev.done:

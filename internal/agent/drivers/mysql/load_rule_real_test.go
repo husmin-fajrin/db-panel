@@ -54,7 +54,7 @@ func newRealLd(t *testing.T, role, source string, opts testmysql.Options) *realL
 
 func (r *realLd) dispatch(cmd string, params any) proto.Response {
 	r.t.Helper()
-	return dispatchOn(r.t, r.reg, cmd, params)
+	return dispatchOn(r.t, r.reg, cmd, verified(r.t, r.d.Host, params))
 }
 
 // state reads both flags and the stored values.
@@ -280,7 +280,7 @@ func TestLoadRuleOrdersReal(t *testing.T) {
 		reg2 := commands.NewRegistry()
 		d2 := &mysql.Driver{Host: r.inst.Host(), PinDir: r.dir, Jobs: r.d.Jobs, LiftLock: filepath.Join(t.TempDir(), "lift.lock")}
 		d2.Register(reg2)
-		if resp := dispatchOn(t, reg2, "mysql.configureReplication", realLoads()[0].params); !resp.OK {
+		if resp := dispatchOn(t, reg2, "mysql.configureReplication", verified(t, d2.Host, realLoads()[0].params)); !resp.OK {
 			t.Fatalf("configureReplication after the restart = %+v", resp.Error)
 		}
 		r.wantLocked("after the next agent")

@@ -250,7 +250,7 @@ func TestArmedSurvivesAgentKillMidLockReal(t *testing.T) {
 		defer close(done)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		m.r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.lockForPromote", Params: mustJSON(t, proto.LockForPromoteParams{Candidate: m.cred, TimeoutSec: 600})})
+		m.r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.lockForPromote", Params: mustJSON(t, verified(t, m.r.d.Host, proto.LockForPromoteParams{Candidate: m.cred, TimeoutSec: 600}))})
 	}()
 	<-done
 	restore()

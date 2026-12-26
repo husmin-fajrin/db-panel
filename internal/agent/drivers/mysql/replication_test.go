@@ -124,26 +124,17 @@ func TestValidGTIDSet(t *testing.T) {
 }
 
 func TestSourceStatement(t *testing.T) {
-	p := proto.ReplicationSourceParams{Host: "10.0.0.5", Port: 3307, User: "dbpanel_cek", Password: `p'w\x"`}
+	p := proto.ReplicationSourceParams{Host: "10.0.0.5", Port: 3307, User: "dbpanel_cek", Password: `p'w\x"`,
+		SSL: true, SSLCA: "/var/lib/mysql/dbpanel-tls/mysql-ca.crt", VerifyServerCert: true}
 	quote := func(s string) string { return mysql.QuoteLiteral(s, false) }
+	// Always over TLS with the master's certificate verified, so its RSA key
+	// is never requested.
 	want := `CHANGE REPLICATION SOURCE TO SOURCE_HOST = '10.0.0.5', SOURCE_PORT = 3307, SOURCE_USER = 'dbpanel_cek', ` +
-		`SOURCE_PASSWORD = 'p''w\\x"', SOURCE_AUTO_POSITION = 1, GET_SOURCE_PUBLIC_KEY = 1, ` +
-		`SOURCE_CONNECT_RETRY = 10, SOURCE_RETRY_COUNT = 86400, SOURCE_SSL = 0, SOURCE_SSL_CA = '', SOURCE_SSL_VERIFY_SERVER_CERT = 0`
+		`SOURCE_PASSWORD = 'p''w\\x"', SOURCE_AUTO_POSITION = 1, GET_SOURCE_PUBLIC_KEY = 0, ` +
+		`SOURCE_CONNECT_RETRY = 10, SOURCE_RETRY_COUNT = 86400, SOURCE_SSL = 1, ` +
+		`SOURCE_SSL_CA = '/var/lib/mysql/dbpanel-tls/mysql-ca.crt', SOURCE_SSL_VERIFY_SERVER_CERT = 1`
 	if got := mysql.SourceStatement(p, quote); got != want {
 		t.Errorf("statement =\n%s\nwant\n%s", got, want)
-	}
-	p.SSL = true
-	// Over TLS the master's RSA key is not requested.
-	if got := mysql.SourceStatement(p, quote); !strings.HasSuffix(got, ", SOURCE_SSL = 1, SOURCE_SSL_CA = '', SOURCE_SSL_VERIFY_SERVER_CERT = 0") ||
-		!strings.Contains(got, "GET_SOURCE_PUBLIC_KEY = 0") {
-		t.Errorf("SSL statement = %s", got)
-	}
-	// Verified: the CA file and the host name check; a re-point without
-	// verification clears both (above).
-	p.SSLCA, p.VerifyServerCert = "/var/lib/mysql/dbpanel-tls/mysql-ca.crt", true
-	if got := mysql.SourceStatement(p, quote); !strings.HasSuffix(got,
-		", SOURCE_SSL = 1, SOURCE_SSL_CA = '/var/lib/mysql/dbpanel-tls/mysql-ca.crt', SOURCE_SSL_VERIFY_SERVER_CERT = 1") {
-		t.Errorf("verified statement = %s", got)
 	}
 	noBackslash := func(s string) string { return mysql.QuoteLiteral(s, true) }
 	if got := mysql.SourceStatement(p, noBackslash); !strings.Contains(got, `SOURCE_PASSWORD = 'p''w\x"'`) {
@@ -555,8 +546,8 @@ func TestDestructiveCommandsRefusedOnSource(t *testing.T) {
 	src := sourceParams(master)
 	src.SSL = true
 	decode[proto.ReplicaStatus](t, dispatch(t, replica.Host(), "mysql.configureReplication", src))
-	if rs := decode[proto.ReplicaStatus](t, dispatch(t, replica.Host(), "mysql.startReplica", nil)); rs.SSLVerifyServerCert {
-		t.Errorf("replica without verification reports SSLVerifyServerCert: %+v", rs)
+	if rs := decode[proto.ReplicaStatus](t, dispatch(t, replica.Host(), "mysql.startReplica", nil)); !rs.SSLVerifyServerCert {
+		t.Errorf("verified replica does not report SSLVerifyServerCert: %+v", rs)
 	}
 	synced(t, master, replica)
 	var cipher string

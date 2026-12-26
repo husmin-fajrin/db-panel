@@ -698,7 +698,7 @@ func TestCloneReleasesLift(t *testing.T) {
 	reg := commands.NewRegistry()
 	d := &mysql.Driver{Host: replica.HostWith(creds), Creds: creds, Jobs: runner, LiftLock: lockPath(t)}
 	d.Register(reg)
-	rig := &snapshotRig{reg: reg, runner: runner, events: ev}
+	rig := &snapshotRig{reg: reg, runner: runner, events: ev, host: replica.Host()}
 	snapshotResult(t, rig.run(t, "mysql.cloneFrom", cloneParams(master)))
 
 	release, free := d.LiftGate().TryGuard()

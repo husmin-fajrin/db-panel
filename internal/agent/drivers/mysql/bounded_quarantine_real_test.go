@@ -280,7 +280,7 @@ func TestQuarantineLeavesOneLockStatementWhenRequestEnds(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		start := time.Now()
-		resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.quarantine", Params: mustJSON(t, quarantineParams)})
+		resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.quarantine", Params: mustJSON(t, verified(t, r.d.Host, quarantineParams))})
 		return resp, time.Since(start)
 	}
 	// Point 3c: the left statement is queued before the request's own is
@@ -393,7 +393,7 @@ func TestOpenWritesEndsLeftLockStatement(t *testing.T) {
 	_, wdone := idleLockHolder(t, cm, "qd.u", time.After(15*time.Second))
 	time.Sleep(time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.quarantine", Params: mustJSON(t, quarantineParams)})
+	resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.quarantine", Params: mustJSON(t, verified(t, r.d.Host, quarantineParams))})
 	cancel()
 	time.Sleep(2 * time.Second)
 	t.Logf("quarantine request ended: ok=%v; threads: %s", resp.OK, cmProc(t, cm.admin))
@@ -424,7 +424,7 @@ func TestOpenWritesEndsOnlyTheRecordedLeftStatement(t *testing.T) {
 	_, wdone := idleLockHolder(t, cm, "qd.u", time.After(12*time.Second))
 	time.Sleep(time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.quarantine", Params: mustJSON(t, quarantineParams)})
+	resp := r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.quarantine", Params: mustJSON(t, verified(t, r.d.Host, quarantineParams))})
 	cancel()
 	time.Sleep(2 * time.Second)
 	// The decoy: tagged by its DSN like the agent's sessions, same text.

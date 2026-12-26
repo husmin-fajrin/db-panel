@@ -145,7 +145,7 @@ func newClaimRig(t *testing.T) *claimRig {
 	r := cmStart(t)
 	self := "01234567-89ab-cdef-0123-456789abcdef"
 	cr := &claimRig{cmRig: r, self: self, hex: strings.ReplaceAll(self, "-", ""),
-		cred: proto.PeerCred{Host: "127.0.0.1", Port: r.inst.Port, User: "dbpanel_cek", Password: replPassword}}
+		cred: vc(t, r.inst.Host(), proto.PeerCred{Host: "127.0.0.1", Port: r.inst.Port, User: "dbpanel_cek", Password: replPassword})}
 	cr.setFlags(t, true, true)
 	return cr
 }

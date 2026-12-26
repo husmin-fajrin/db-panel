@@ -42,14 +42,15 @@ func (d *Driver) registerSourceLogin(reg *commands.Registry) {
 		if p.CAPEM == "" {
 			return nil, &commands.ParamError{Msg: fmt.Sprintf(textSourceVerifyRequired, "mysql.testSourceLogin")}
 		}
-		// Neither is read: the CA travels in ca_pem.
+		// Source.Verify and Source.SSLCA are not read: the CA travels in
+		// ca_pem, and the login below always verifies against it.
 		p.Source.Verify, p.Source.SSLCA = false, ""
-		if err := validatePeer(&p.Source, "sumber"); err != nil {
+		if err := validatePeerAccount(&p.Source, "sumber"); err != nil {
 			return nil, err
 		}
 		test := proto.PeerCred{Host: p.Source.Host, Port: p.Source.Port, User: p.TestUser, Password: p.TestPassword}
 		if p.TestUser != "" {
-			if err := validatePeer(&test, "akun uji"); err != nil {
+			if err := validatePeerAccount(&test, "akun uji"); err != nil {
 				return nil, err
 			}
 		}

@@ -54,10 +54,7 @@ func (d *Driver) registerSnapshotJob(reg *commands.Registry, cmd, method string,
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
 		}
-		if err := validateSnapshot(&p, method); err != nil {
-			return nil, err
-		}
-		if err := d.checkCA(p.VerifyIdentity, p.SSLCA); err != nil {
+		if err := validateSnapshot(&p, cmd, method); err != nil {
 			return nil, err
 		}
 		if err := d.allow(cmd, p); err != nil {
@@ -65,6 +62,9 @@ func (d *Driver) registerSnapshotJob(reg *commands.Registry, cmd, method string,
 		}
 		h, err := d.host()
 		if err != nil {
+			return nil, err
+		}
+		if err := d.checkCA(p.SSLCA); err != nil {
 			return nil, err
 		}
 		// A -u marker left over is replaced first, or the copy is refused (P418).
@@ -190,7 +190,7 @@ func (d *Driver) registerSnapshotJob(reg *commands.Registry, cmd, method string,
 // validateSnapshot checks p for method (clone or dump). Nothing in p
 // reaches SQL or a command line without passing here; the password is
 // never part of an error.
-func validateSnapshot(p *proto.SnapshotParams, method string) error {
+func validateSnapshot(p *proto.SnapshotParams, cmd, method string) error {
 	p.Host, p.User = strings.TrimSpace(p.Host), strings.TrimSpace(p.User)
 	bad := func(format string, args ...any) error { return &commands.ParamError{Msg: fmt.Sprintf(format, args...)} }
 	switch {
@@ -218,7 +218,10 @@ func validateSnapshot(p *proto.SnapshotParams, method string) error {
 		// mysql.dropDatabases, after the user approved the list (spec 5.6).
 		return bad("drop_existing tidak didukung; panel memakai mysql.dropDatabases")
 	}
-	if err := validateVerify(p.VerifyIdentity, p.SSL, &p.SSLCA); err != nil {
+	if err := refuseUnverified(cmd, p.VerifyIdentity, p.SSLCA); err != nil {
+		return err
+	}
+	if err := validateVerify(p.SSL, &p.SSLCA); err != nil {
 		return err
 	}
 	seen := map[string]bool{}

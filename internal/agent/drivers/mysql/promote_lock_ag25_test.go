@@ -140,8 +140,10 @@ func freeClosedPort(t *testing.T) int {
 // server that talks no MySQL, a greeting followed by a TLS handshake that
 // never ends, and a greeting followed by a broken TLS handshake.
 func TestAnsweredFromRealPeers(t *testing.T) {
+	ca := testmysql.PanelCAFile(t, mysql.Layout{DataDir: t.TempDir()})
 	read := func(port int) mysql.PeerState {
-		return mysql.ReadPeer(context.Background(), proto.PeerCred{Host: "127.0.0.1", Port: port, User: "dbpanel_cek", Password: replPassword}, time.Second)
+		return mysql.ReadPeer(context.Background(), proto.PeerCred{Host: "127.0.0.1", Port: port, User: "dbpanel_cek",
+			Password: replPassword, Verify: true, SSLCA: ca}, time.Second)
 	}
 	silent := make(chan struct{})
 	t.Cleanup(func() { close(silent) })
@@ -212,6 +214,8 @@ func newP405World(t *testing.T) *p405World {
 	r := newPinRig(t, master.Host(), dir)
 	w := &p405World{r: r, master: master, cand: cand, c: c, dir: dir, seenPath: r.d.SeenPath,
 		portsPath: filepath.Join(filepath.Dir(r.d.SeenPath), "replica-ports-seen")}
+	// c is read at the lock: it must get as far as refusing the login.
+	testmysql.WithPanelCert(t, c, "127.0.0.1")
 	w.params = proto.LockForPromoteParams{Candidate: proto.PeerCred{Host: "127.0.0.1", Port: cand.Port, User: "dbpanel_cek", Password: replPassword}, TimeoutSec: 600}
 	if err := mysql.RecordReplicasSeen(w.seenPath, []string{"127.0.0.1"}, time.Now()); err != nil {
 		t.Fatal(err)

@@ -69,7 +69,7 @@ func TestReadPeerReadsGlobals(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	c := proto.PeerCred{Host: "127.0.0.1", Port: inst.Port, User: "peer", Password: replPassword}
+	c := vc(t, inst.Host(), proto.PeerCred{Host: "127.0.0.1", Port: inst.Port, User: "peer", Password: replPassword})
 	st := mysql.ReadPeer(ctx, c, 5*time.Second)
 	if !st.Reachable || !st.SuperReadOnly || !st.ReadOnly || st.ServerUUID != uuid || st.GTIDExecuted != executed || st.Err != "" {
 		t.Errorf("ReadPeer = %+v; want reachable, read-only, uuid %s, executed %q", st, uuid, executed)
@@ -121,9 +121,8 @@ func TestGTIDHasUUID(t *testing.T) {
 	}
 }
 
-// TestReadPeerRequiresTLS (SEC-68): without certificate verification
-// ReadPeer still requires TLS: a server that offers none (as someone in
-// between stripping it would look) is not read.
+// TestReadPeerRequiresTLS (SEC-68): ReadPeer requires TLS: a server that
+// offers none (as someone in between stripping it would look) is not read.
 func TestReadPeerRequiresTLS(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{ExtraArgs: []string{"tls-version=", "admin-tls-version="}})
 	db := rootDB(t, inst)
@@ -135,7 +134,8 @@ func TestReadPeerRequiresTLS(t *testing.T) {
 	if ssl == "YES" {
 		t.Fatalf("server still offers TLS (have_ssl=%s)", ssl)
 	}
-	c := proto.PeerCred{Host: "127.0.0.1", Port: inst.Port, User: "peer", Password: replPassword}
+	c := proto.PeerCred{Host: "127.0.0.1", Port: inst.Port, User: "peer", Password: replPassword,
+		Verify: true, SSLCA: testmysql.PanelCAFile(t, inst.Layout())}
 	st := mysql.ReadPeer(context.Background(), c, 5*time.Second)
 	if st.Reachable || !strings.Contains(strings.ToLower(st.Err), "tls") && !strings.Contains(strings.ToLower(st.Err), "ssl") {
 		t.Errorf("ReadPeer of a server without TLS = %+v; want unreachable, a TLS error", st)
@@ -154,7 +154,7 @@ func TestPeerSignReadBeforeFlags(t *testing.T) {
 	execAll(t, db, "CREATE USER 'peer'@'%' IDENTIFIED BY "+sqlLiteral(replPassword), "GRANT REPLICATION SLAVE ON *.* TO 'peer'@'%'",
 		"SET GLOBAL super_read_only = ON")
 	ctx := context.Background()
-	cred := proto.PeerCred{Host: "127.0.0.1", Port: inst.Port, User: "peer", Password: replPassword}
+	cred := vc(t, inst.Host(), proto.PeerCred{Host: "127.0.0.1", Port: inst.Port, User: "peer", Password: replPassword})
 	side, err := db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)

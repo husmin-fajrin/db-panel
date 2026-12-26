@@ -81,6 +81,7 @@ type snapshotRig struct {
 	reg    *commands.Registry
 	runner *jobs.Runner
 	events *jobEvents
+	host   mysql.Host
 }
 
 // rootRig is a rig over inst whose stored admin account is the harness's
@@ -95,13 +96,13 @@ func newSnapshotRig(h mysql.Host, creds mysql.CredentialStore) *snapshotRig {
 	runner := jobs.NewRunner(ev, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	reg := commands.NewRegistry()
 	(&mysql.Driver{Host: h, Creds: creds, Jobs: runner}).Register(reg)
-	return &snapshotRig{reg: reg, runner: runner, events: ev}
+	return &snapshotRig{reg: reg, runner: runner, events: ev, host: h}
 }
 
 // start dispatches cmd and returns the started job's id.
 func (r *snapshotRig) start(t *testing.T, cmd string, p proto.SnapshotParams) string {
 	t.Helper()
-	resp := r.reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(t, p)})
+	resp := r.reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(t, verified(t, r.host, p))})
 	started := decode[proto.StartedJob](t, resp)
 	if started.JobID == "" {
 		t.Fatalf("%s: no job id", cmd)
@@ -563,7 +564,7 @@ func TestDumpFromRefusesDropExisting(t *testing.T) {
 	rig := rootRig(replica)
 	p := dumpParams(master, "a")
 	p.DropExisting = true
-	r := rig.reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.dumpFrom", Params: mustJSON(t, p)})
+	r := rig.reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.dumpFrom", Params: mustJSON(t, verified(t, rig.host, p))})
 	const want = "drop_existing tidak didukung; panel memakai mysql.dropDatabases"
 	if r.OK || r.Error == nil || r.Error.Code != proto.CodeBadParams || r.Error.Message != want {
 		t.Fatalf("dumpFrom with drop_existing = %+v, want bad_params %q", r.Error, want)
@@ -665,7 +666,8 @@ func TestDumpDefinerErrorExplained(t *testing.T) {
 func TestSnapshotRejectsBadParams(t *testing.T) {
 	reg := commands.NewRegistry()
 	(&mysql.Driver{}).Register(reg) // no host: only validation can answer
-	ok := proto.SnapshotParams{Host: "10.0.0.5", Port: 3306, User: "repl", Password: "x"}
+	ok := proto.SnapshotParams{Host: "10.0.0.5", Port: 3306, User: "repl", Password: "x",
+		SSL: true, VerifyIdentity: true, SSLCA: "/etc/dbpanel/test-ca.pem"}
 	with := func(f func(p *proto.SnapshotParams)) proto.SnapshotParams { p := ok; f(&p); return p }
 	cases := map[string][]proto.SnapshotParams{
 		"mysql.cloneFrom": {
@@ -678,7 +680,8 @@ func TestSnapshotRejectsBadParams(t *testing.T) {
 			with(func(p *proto.SnapshotParams) { p.Password = "" }),
 			with(func(p *proto.SnapshotParams) { p.Password = "a\nb" }),
 			with(func(p *proto.SnapshotParams) { p.Databases = []string{"a"} }),
-			with(func(p *proto.SnapshotParams) { p.SSL, p.VerifyIdentity = true, true }),
+			with(func(p *proto.SnapshotParams) { p.SSLCA = "" }),             // no CA
+			with(func(p *proto.SnapshotParams) { p.VerifyIdentity = false }), // not verified,
 		},
 		"mysql.dumpFrom": {
 			with(func(p *proto.SnapshotParams) { p.Host = "a b" }),
@@ -688,10 +691,11 @@ func TestSnapshotRejectsBadParams(t *testing.T) {
 			with(func(p *proto.SnapshotParams) { p.Databases = []string{"--all-databases"} }),
 			with(func(p *proto.SnapshotParams) { p.Databases = []string{"mysql"} }),
 			with(func(p *proto.SnapshotParams) { p.Databases = []string{"a", "a"} }),
-			with(func(p *proto.SnapshotParams) { p.SSL, p.VerifyIdentity = true, true }),
+			with(func(p *proto.SnapshotParams) { p.SSLCA = "" }),             // no CA
+			with(func(p *proto.SnapshotParams) { p.VerifyIdentity = false }), // not verified,
 			with(func(p *proto.SnapshotParams) { p.SSL, p.VerifyIdentity, p.SSLCA = true, true, "ca.crt" }),
 			with(func(p *proto.SnapshotParams) { p.SSL, p.VerifyIdentity, p.SSLCA = true, true, "/tmp/a\"b.crt" }),
-			with(func(p *proto.SnapshotParams) { p.VerifyIdentity, p.SSLCA = true, "/tmp/ca.crt" }),
+			with(func(p *proto.SnapshotParams) { p.SSL, p.SSLCA = false, "/tmp/ca.crt" }),
 		},
 	}
 	for cmd, ps := range cases {
@@ -766,18 +770,6 @@ func TestDumpVerifyIdentityArgs(t *testing.T) {
 		t.Errorf("option file TLS lines = %q, want %q", got, want)
 	}
 
-	// Without verification: SSL only requires encryption, as before.
-	p.VerifyIdentity, p.SSLCA = false, ""
-	if got := mysql.SourceDumpArgs("/tmp/src.cnf", p, "ON"); !reflect.DeepEqual(got, plain) {
-		t.Errorf("unverified dump = %q", got)
-	}
-	if got := mysql.SourceTLSOptions(p); got != "ssl-mode=REQUIRED\n" {
-		t.Errorf("unverified option file TLS lines = %q", got)
-	}
-	p.SSL = false
-	if got := mysql.SourceTLSOptions(p); got != "" {
-		t.Errorf("plaintext option file TLS lines = %q", got)
-	}
 }
 
 // TestDumpVerifiesMasterCert dumps from a master serving a certificate from
@@ -1047,7 +1039,7 @@ func TestDumpFailsBeforeChangingData(t *testing.T) {
 	creds := &memCreds{p: proto.ConnectParams{User: "root"}}
 	hook := &hookHost{Host: replica.HostWith(creds), fail: func(int) bool { return true }}
 	jev := &jobEvents{done: make(chan proto.JobDone, 4)}
-	qrig := &snapshotRig{reg: commands.NewRegistry(), runner: jobs.NewRunner(jev, slog.New(slog.DiscardHandler)), events: jev}
+	qrig := &snapshotRig{reg: commands.NewRegistry(), runner: jobs.NewRunner(jev, slog.New(slog.DiscardHandler)), events: jev, host: replica.Host()}
 	(&mysql.Driver{Host: hook, Creds: creds, Jobs: qrig.runner, PinDir: dir}).Register(qrig.reg)
 	d = qrig.run(t, "mysql.dumpFrom", dumpParams(master))
 	if d.OK || !strings.HasPrefix(d.Error, "daftar database master baru tidak bisa dibaca; data di server ini belum diubah: ") {
@@ -1335,7 +1327,7 @@ func TestFullDumpRebuildRestoresLockInStream(t *testing.T) {
 	dir := pinDir(t, "quarantined", src)
 	jev := &jobEvents{done: make(chan proto.JobDone, 4)}
 	runner := jobs.NewRunner(jev, slog.New(slog.DiscardHandler))
-	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev}
+	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev, host: target.Host()}
 	d := &mysql.Driver{Host: target.HostWith(creds), Creds: creds, Jobs: runner, PinDir: dir,
 		LiftLock: filepath.Join(t.TempDir(), "agent", "lift.lock")}
 	d.Register(rig.reg)
@@ -1404,7 +1396,7 @@ func TestDumpRefusesLoadAccountWithoutBypass(t *testing.T) {
 	dir := pinDir(t, "quarantined", src)
 	jev := &jobEvents{done: make(chan proto.JobDone, 4)}
 	runner := jobs.NewRunner(jev, slog.New(slog.DiscardHandler))
-	q := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev}
+	q := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev, host: target.Host()}
 	(&mysql.Driver{Host: target.HostWith(weak), Creds: weak, Jobs: runner, PinDir: dir}).Register(q.reg)
 	approveRebuild(t, dir, src)
 	stops := stopReplicaCount(t, tdb)

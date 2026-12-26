@@ -106,8 +106,8 @@ func newPendingRig(t *testing.T, inst *testmysql.Instance, dir string) *pendingR
 
 // params is an emergency promote from pendingSource.
 func (r *pendingRig) params() proto.PromoteParams {
-	return proto.PromoteParams{Mode: proto.PromoteEmergency, OldSource: proto.PeerCred{Host: "127.0.0.1", Port: 3399,
-		User: "dbpanel_cek", Password: replPassword}, ReplPassword: newReplPassword}
+	return verified(r.t, r.d.Host, proto.PromoteParams{Mode: proto.PromoteEmergency, OldSource: proto.PeerCred{Host: "127.0.0.1", Port: 3399,
+		User: "dbpanel_cek", Password: replPassword}, ReplPassword: newReplPassword}).(proto.PromoteParams)
 }
 
 // send handles one request as the session does, answering in the

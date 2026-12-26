@@ -115,7 +115,7 @@ func (r *pinRig) dispatch(cmd string, params any) proto.Response {
 	r.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	return r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(r.t, params)})
+	return r.reg.Dispatch(ctx, proto.Request{ID: "1", Cmd: cmd, Params: mustJSON(r.t, verified(r.t, r.d.Host, params))})
 }
 
 // wantRefused fails unless r is a parameter error whose message holds
@@ -467,8 +467,9 @@ func TestSourcePinWrittenThenEnforced(t *testing.T) {
 	creds := &memCreds{p: proto.ConnectParams{User: "root"}}
 	ev := &jobEvents{done: make(chan proto.JobDone, 4)}
 	runner := jobs.NewRunner(ev, slog.New(slog.DiscardHandler))
-	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: ev}
-	(&mysql.Driver{Host: target.HostWith(creds), Creds: creds, Jobs: runner, PinDir: dir}).Register(rig.reg)
+	rig := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: ev, host: target.Host()}
+	drv := &mysql.Driver{Host: target.HostWith(creds), Creds: creds, Jobs: runner, PinDir: dir}
+	drv.Register(rig.reg)
 	if d := rig.run(t, "mysql.dumpFrom", dumpParams(master, "toko")); !d.OK {
 		t.Fatalf("dumpFrom before any source pin = %+v", d)
 	}
@@ -477,7 +478,7 @@ func TestSourcePinWrittenThenEnforced(t *testing.T) {
 		t.Fatalf("source pin after dumpFrom = %q, want %q", got, want)
 	}
 
-	r := &pinRig{t: t, reg: rig.reg}
+	r := &pinRig{t: t, reg: rig.reg, d: drv}
 	decode[proto.ReplicaStatus](t, r.dispatch("mysql.configureReplication", sourceParams(master)))
 	other := sourceParams(master)
 	other.Host = "10.0.0.2"

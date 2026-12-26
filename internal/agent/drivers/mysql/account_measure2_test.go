@@ -1254,6 +1254,7 @@ func TestAccountMeasurements2_U14(t *testing.T) {
 			}
 			return path
 		}
+		params := verified(t, inst.Host(), params).(proto.SnapshotParams)
 		src := write("source.cnf", proto.ConnectParams{User: params.User, Password: params.Password, Host: params.Host, Port: params.Port}, "",
 			mysql.SourceTLSOptions(params))
 		local := write("local.cnf", proto.ConnectParams{User: "root"}, l.Socket, "")

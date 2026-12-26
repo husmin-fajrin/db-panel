@@ -788,7 +788,7 @@ func TestGuardChecksListedReplicasBeforeUnlock(t *testing.T) {
 	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: key, Deadline: r.deadline, Readable: []string{want}}); err != nil {
 		t.Fatal(err)
 	}
-	r.d.ArmGuard(cand)
+	r.d.ArmGuard(vc(t, r.d.Host, cand))
 	// The candidate (fake) stays a read-only replica; anything else is
 	// read for real.
 	r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: r.uuid + ":1-3"})
@@ -834,7 +834,7 @@ func TestGuardChecksListedReplicasBeforeUnlock(t *testing.T) {
 	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: key, Deadline: r.deadline, Readable: []string{want}}); err != nil {
 		t.Fatal(err)
 	}
-	r.d.ArmGuard(cand)
+	r.d.ArmGuard(vc(t, r.d.Host, cand))
 	execAll(t, odb, "RESET MASTER", "SET GLOBAL gtid_purged = '"+r.uuid+":1-3'")
 	r.tick(0)
 	r.tick(time.Minute)
@@ -981,7 +981,7 @@ func TestLockForPromoteRecordsCandidate(t *testing.T) {
 		}
 		return mysql.ReadPeer(ctx, c, timeout)
 	})
-	resp := r4.reg.Dispatch(cctx, proto.Request{ID: "1", Cmd: "mysql.lockForPromote", Params: mustJSON(t, p)})
+	resp := r4.reg.Dispatch(cctx, proto.Request{ID: "1", Cmd: "mysql.lockForPromote", Params: mustJSON(t, verified(t, r4.d.Host, p))})
 	restore()
 	if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, "belum selesai dibaca") {
 		t.Errorf("lock whose replica reads were cut short = %+v, want refused", resp)
@@ -1070,7 +1070,8 @@ func TestLockKeptWhileListedReplicaDownThenOpens(t *testing.T) {
 	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: keyB, Deadline: r.deadline, Readable: []string{keyC}}); err != nil {
 		t.Fatal(err)
 	}
-	r.d.ArmGuard(proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_cek", Password: replPassword})
+	testmysql.WithPanelCert(t, c, "127.0.0.1")
+	r.d.ArmGuard(vc(t, r.d.Host, proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_cek", Password: replPassword}))
 	reads := countingReadPeer(t)
 
 	r.tick(0)
@@ -1167,6 +1168,9 @@ func TestPartialReplicaUnreadableAtLockDoesNotHoldLock(t *testing.T) {
 	r := newLockRig(t, keyB)
 	r.asReplica(b)
 	countingReadPeer(t)
+	// c's certificate is good: its login is what fails.
+	cand = vc(t, r.d.Host, cand)
+	testmysql.WithPanelCert(t, c, "127.0.0.1")
 	list, _ := mysql.ReadableAtLock(context.Background(), cand, "127.0.0.1", b.Port, []string{"127.0.0.1"}, []int{c.Port})
 	if len(list) != 0 {
 		t.Fatalf("readable at lock = %v, want none (the partial replica cannot be read)", list)
@@ -1495,6 +1499,8 @@ func TestPromoteLockReadsListedReplicaByAddress(t *testing.T) {
 	cand := proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_cek", Password: replPassword}
 	r := newLockRig(t, keyB)
 	r.asReplica(b)
+	cand = vc(t, r.d.Host, cand)
+	testmysql.WithPanelCert(t, c, "127.0.0.1")
 	var mu sync.Mutex
 	var reads []proto.PeerCred
 	var errs []string // the errors of the reads of c
@@ -2374,7 +2380,7 @@ func TestLockForPromoteUnreadableP58(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, mysql.LockFile), []byte(broken), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h := &openFailHost{} // MySQL never answers: the refusal comes first
+	h := &openFailHost{data: t.TempDir()} // MySQL never answers: the refusal comes first
 	h.fails.Store(1 << 20)
 	r := newPinRig(t, h, dir)
 	_, _, cause := r.d.Pins().ReadLock()
@@ -2646,7 +2652,7 @@ func TestUnlockWithCandidateGTIDMatrix(t *testing.T) {
 	t.Run("an empty field is a parameter error", func(t *testing.T) {
 		r.relock()
 		s.candState = mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: actual}
-		resp := r.dispatch("mysql.unlockPromote", map[string]any{"candidate": guardCandidate, "candidate_gtid": ""})
+		resp := r.dispatch("mysql.unlockPromote", map[string]any{"candidate": vc(t, r.d.Host, guardCandidate), "candidate_gtid": ""})
 		wantRefused(t, "unlock with an empty field", resp, textBadSet)
 		r.wantLocked("empty field")
 	})

@@ -435,7 +435,7 @@ func TestLockPathsWriteNobodyFirst(t *testing.T) {
 	ctx := context.Background()
 	f := newLGFake()
 	f.ro, f.sro = false, false
-	h := &lgHost{f: f}
+	h := &lgHost{f: f, data: t.TempDir()}
 	dir := pinDir(t, "replica", "127.0.0.1:3306")
 	approveRebuild(t, dir, "127.0.0.1:3306")
 	rig := newPinRig(t, h, dir)

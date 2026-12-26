@@ -86,11 +86,9 @@ var (
 
 // ReadPeer logs in to c's server and reads @@global.super_read_only,
 // read_only, gtid_executed and server_uuid, which need no privilege, all
-// within timeout. With c.Verify the server's certificate is verified
-// against c.SSLCA (chain and host name); otherwise TLS is still required,
-// without verification (as the replication channel's SOURCE_SSL=1): a
-// server, or someone in between, that offers no TLS is refused rather
-// than read in the clear.
+// within timeout. The server's certificate is verified against c.SSLCA
+// (chain and the address dialled); a c that does not ask for that is
+// refused before anything is dialled.
 func ReadPeer(ctx context.Context, c proto.PeerCred, timeout time.Duration) PeerState {
 	return readPeerWith(ctx, c, timeout, "")
 }
@@ -142,7 +140,7 @@ func readPeerWith(ctx context.Context, c proto.PeerCred, timeout time.Duration, 
 	return st
 }
 
-// openPeerConn logs in to c's server (TLS required, see ReadPeer) and
+// openPeerConn logs in to c's server (verified, see ReadPeer) and
 // returns the one connection every statement of a peer read runs on, and the
 // pool that holds it; the caller closes both. ctx bounds the login.
 func openPeerConn(ctx context.Context, c proto.PeerCred, timeout time.Duration) (*sql.Conn, *sql.DB, error) {
@@ -153,9 +151,9 @@ func openPeerConn(ctx context.Context, c proto.PeerCred, timeout time.Duration) 
 // showed (the address dialled, the server's first packet).
 func openPeerConnWire(ctx context.Context, c proto.PeerCred, timeout time.Duration, wire *peerWire) (*sql.Conn, *sql.DB, error) {
 	return openPeerConnSecured(ctx, c, timeout, wire, func(cfg *drv.Config) error {
-		if !c.Verify {
-			cfg.TLSConfig = "skip-verify"
-			return nil
+		// Not a command: P529 names the read itself.
+		if err := refuseUnverified("baca server", c.Verify, c.SSLCA); err != nil {
+			return err
 		}
 		// The path is the panel's (AG2-3): never os.ReadFile on it.
 		pem, err := readCAFile(c.SSLCA)
@@ -423,6 +421,15 @@ func startLockInitFile(initFile string) bool {
 // the replication source was not asked to verify its certificate.
 const textSourceVerifyRequired = "perintah %s ditolak: sertifikat MySQL server sumber wajib diperiksa, dan permintaan ini tidak memintanya; tidak ada yang diubah. Perbarui panel ke versi yang sama dengan agent ini, lalu ulangi"
 
+// refuseUnverified is P529 for cmd unless the request asks for the server's
+// certificate to be verified and names the CA file to verify it against.
+func refuseUnverified(cmd string, verify bool, ca string) error {
+	if !verify || ca == "" {
+		return &commands.ParamError{Msg: fmt.Sprintf(textSourceVerifyRequired, cmd)}
+	}
+	return nil
+}
+
 // maxPeerAnswer bounds what one ReadPeer reads from the peer (TLS
 // included); maxPeerErr bounds its error text.
 const (
@@ -509,10 +516,31 @@ func probeGreeting(ctx context.Context, network, addr string, timeout time.Durat
 	return nil
 }
 
-// validatePeer checks a peer account taken from the panel; what names the
-// peer (host, port, user, CA path) passes the same rules as a replication
-// source. The password is never part of an error.
-func validatePeer(c *proto.PeerCred, what string) error {
+// validatePeer checks a peer account that cmd takes from the panel: the
+// account itself (validatePeerAccount), and that its server's certificate
+// is to be verified against a CA file. what names the peer in a refusal.
+func validatePeer(c *proto.PeerCred, cmd, what string) error {
+	if err := validatePeerAccount(c, what); err != nil {
+		return err
+	}
+	if err := refuseUnverified(cmd, c.Verify, c.SSLCA); err != nil {
+		return err
+	}
+	if err := validateVerify(true, &c.SSLCA); err != nil {
+		var pe *commands.ParamError
+		if errors.As(err, &pe) {
+			return &commands.ParamError{Msg: what + " " + pe.Msg}
+		}
+		return err
+	}
+	return nil
+}
+
+// validatePeerAccount checks host, port, user and password of a peer, which
+// pass the same rules as a replication source. The password is never part
+// of an error. Alone it is for mysql.testSourceLogin, whose CA travels in
+// the request.
+func validatePeerAccount(c *proto.PeerCred, what string) error {
 	c.Host, c.User = strings.TrimSpace(c.Host), strings.TrimSpace(c.User)
 	bad := func(format string, args ...any) error {
 		return &commands.ParamError{Msg: what + " " + fmt.Sprintf(format, args...)}
@@ -528,13 +556,6 @@ func validatePeer(c *proto.PeerCred, what string) error {
 		return bad("password wajib diisi")
 	case strings.ContainsFunc(c.Password, unicode.IsControl), utf8.RuneCountInString(c.Password) > maxSourcePasswordLen:
 		return bad("password tidak valid")
-	}
-	if err := validateVerify(c.Verify, true, &c.SSLCA); err != nil {
-		var pe *commands.ParamError
-		if errors.As(err, &pe) {
-			return bad("%s", pe.Msg)
-		}
-		return err
 	}
 	return nil
 }

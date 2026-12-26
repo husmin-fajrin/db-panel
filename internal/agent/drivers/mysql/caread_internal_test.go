@@ -175,15 +175,11 @@ func TestCheckCAInTLSDir(t *testing.T) {
 
 // TestDriverCheckCA: the handlers' check (every consumer of a panel CA path:
 // peer credentials, replication source, dump, clone) refuses a path outside
-// the certificate directory with a ParamError, and does not look at a path
-// that is not verified.
+// the certificate directory with a ParamError.
 func TestDriverCheckCA(t *testing.T) {
 	data := t.TempDir()
 	d := &Driver{Host: newHost(Layout{DataDir: data}, nil, &fakeSystem{}, nil)}
-	if err := d.checkCA(false, "/dev/zero"); err != nil {
-		t.Errorf("unverified path checked: %v", err)
-	}
-	err := d.checkCA(true, "/dev/zero")
+	err := d.checkCA("/dev/zero")
 	var pe *commands.ParamError
 	if !errors.As(err, &pe) || pe.Msg != textCAOutside {
 		t.Errorf("error = %v, want a ParamError with %q", err, textCAOutside)

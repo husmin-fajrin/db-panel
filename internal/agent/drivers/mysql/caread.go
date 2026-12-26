@@ -96,13 +96,9 @@ func checkCAInLayout(l Layout, ca string) error {
 	return err
 }
 
-// checkCA is checkCAInLayout on this server's layout, for a verified
-// connection's CA path. A path that is not verified (verify false) was
-// dropped by validateVerify and needs no check.
-func (d *Driver) checkCA(verify bool, ca string) error {
-	if !verify {
-		return nil
-	}
+// checkCA is checkCAInLayout on this server's layout, for the CA path of a
+// verified connection.
+func (d *Driver) checkCA(ca string) error {
 	h, err := d.host()
 	if err != nil {
 		return err

@@ -247,22 +247,29 @@ func candRig(t *testing.T) (*commands.Registry, string) {
 	dir := pinDir(t, "replica", ogSource+":3306")
 	reg := commands.NewRegistry()
 	runner := jobs.NewRunner(&jobEvents{done: make(chan proto.JobDone, 4)}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	d := &mysql.Driver{PinDir: dir, Jobs: runner}
+	// No MySQL: the host only says where the CA file of the request is.
+	d := &mysql.Driver{Host: candHost(t, dir), PinDir: dir, Jobs: runner}
 	d.Register(reg)
 	return reg, dir
 }
 
-func candPromote(t *testing.T, reg *commands.Registry) proto.Response {
+// candHost is a host with no MySQL behind it, whose data directory (where
+// the CA file of a request goes) is dir.
+func candHost(t *testing.T, dir string) mysql.Host {
+	return lazyHost{opened: &atomic.Int32{}, data: dir}
+}
+
+func candPromote(t *testing.T, reg *commands.Registry, dir string) proto.Response {
 	t.Helper()
 	p := proto.PromoteParams{Mode: "planned", OldSource: proto.PeerCred{Host: ogSource, Port: 3306, User: "dbpanel_cek", Password: "x"},
 		ReplPassword: "Baru-repl-pw-1"}
-	return reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.promote", Params: mustJSON(t, p)})
+	return reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.promote", Params: mustJSON(t, verified(t, candHost(t, dir), p))})
 }
 
 func TestPromoteCandidateUnderNoteP466(t *testing.T) {
 	reg, dir := candRig(t)
 	putRawNote(t, dir, armUUID+"\n")
-	resp := candPromote(t, reg)
+	resp := candPromote(t, reg, dir)
 	if resp.OK || resp.Error.Message != p466(armUUID) {
 		t.Errorf("promote = %+v, want P466", resp)
 	}
@@ -273,7 +280,7 @@ func TestPromoteCandidateArmedP471(t *testing.T) {
 		reg, dir := candRig(t)
 		armedOld(t, dir)
 		blockNote(t, dir)
-		resp := candPromote(t, reg)
+		resp := candPromote(t, reg, dir)
 		if resp.OK {
 			t.Fatal("promote answered OK")
 		}
@@ -283,7 +290,7 @@ func TestPromoteCandidateArmedP471(t *testing.T) {
 	t.Run("noted: P466", func(t *testing.T) {
 		reg, dir := candRig(t)
 		armedOld(t, dir)
-		resp := candPromote(t, reg)
+		resp := candPromote(t, reg, dir)
 		if resp.OK || resp.Error.Message != p466(armUUID) {
 			t.Errorf("promote = %+v, want P466", resp)
 		}
@@ -293,7 +300,7 @@ func TestPromoteCandidateArmedP471(t *testing.T) {
 	t.Run("unreadable: P476", func(t *testing.T) {
 		reg, dir := candRig(t)
 		putArmed(t, dir, "not a line")
-		resp := candPromote(t, reg)
+		resp := candPromote(t, reg, dir)
 		if resp.OK {
 			t.Fatal("promote answered OK")
 		}

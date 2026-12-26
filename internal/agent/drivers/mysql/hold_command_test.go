@@ -556,7 +556,7 @@ func TestOpenMasterLeavingRealMysqld(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.takeRigLease()
-		r.d.ArmGuard(cand)
+		r.d.ArmGuard(vc(t, r.d.Host, cand))
 	}
 	lock()
 	own("own1")

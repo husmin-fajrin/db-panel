@@ -451,7 +451,7 @@ func TestAccountMeasurements(t *testing.T) {
 		}
 
 		// The product's own reads and the claim session.
-		cred := proto.PeerCred{Host: host, Port: mInst.Port, User: user, Password: amPassword}
+		cred := vc(t, mInst.Host(), proto.PeerCred{Host: host, Port: mInst.Port, User: user, Password: amPassword})
 		st := mysql.ReadPeer(ctx, cred, 5*time.Second)
 		t.Logf("ReadPeer: reachable=%v uuid=%s ro=%v sro=%v gtid=%q err=%q", st.Reachable, st.ServerUUID, st.ReadOnly, st.SuperReadOnly, st.GTIDExecuted, st.Err)
 		if !st.Reachable || st.ServerUUID != uuid || st.GTIDExecuted != gtids || st.ReadOnly || st.SuperReadOnly {

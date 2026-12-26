@@ -720,8 +720,9 @@ tidak, pekerjaan gagal tanpa mencatat apa pun).
   setelah thread IO-nya terlihat tersambung dengan
   `SOURCE_SSL_VERIFY_SERVER_CERT=1` (panel menunggu paling lama 1 menit;
   bila belum, tahap itu gagal dan bisa di-**Ulangi**; bila thread IO
-  menolak sertifikat master, replikasi langsung dikembalikan tanpa
-  verifikasi). **Buat replika** dan pengarahan ulang saat promote memakai
+  menolak sertifikat master, pekerjaan gagal: agent menolak mengembalikan
+  replikasi tanpa verifikasi, jadi replika tetap Dihentikan; perbaiki
+  sertifikat master, lalu **Ulangi**). **Buat replika** dan pengarahan ulang saat promote memakai
   aturan yang sama. Setelah itu tandanya mengikuti laporan kesehatan replika
   siap yang agent-nya sama versinya dengan panel: ditandai saat thread IO
   tersambung dengan verifikasi ke sumber topologi dan master punya
@@ -1508,11 +1509,9 @@ tidak menunggunya.
 **Saat replika dipensiunkan, jalankan `forget-replica` untuk host itu di
 server master.** Daftar replika disimpan setahun, dan pada setiap promote
 terencana agent master membaca setiap host di daftar replika pada setiap port
-di daftar port replika dengan login pemeriksaan. Pada topologi tanpa verifikasi sertifikat
-("Wajibkan pemeriksaan sertifikat TLS" belum dijalankan) sandi akun itu dikirim ke siapa pun yang
-menjawab di alamat dan port itu, termasuk perangkat yang kemudian memakai
-alamat replika lama. "Wajibkan pemeriksaan sertifikat TLS" menutup ini: tanpa sertifikat yang cocok
-sandi tidak dikirim.
+di daftar port replika dengan login pemeriksaan. Sandi akun itu hanya dikirim
+kepada server yang menunjukkan sertifikat MySQL panel untuk alamat itu:
+perangkat lain yang kemudian memakai alamat replika lama tidak menerimanya.
 
 Agent membacanya ulang pada perintah berikutnya, tanpa restart. Bila alamat
 master untuk replika diubah di halaman master, halaman itu menampilkan
@@ -8422,7 +8421,10 @@ Jawaban agent di replika saat menyalin, tampil sebagai pesan dari agent.
   dan membuat ulang `dbpanel_cek` di sana. Perbarui panel, lalu ulangi.
 
 **Sertifikat server sumber.**
-Jawaban agent di replika sebelum mengirim akun ke server sumber, tampil sebagai pesan dari agent.
+Jawaban agent sebelum mengirim akun ke server MySQL lain, tampil sebagai pesan dari agent. Berlaku
+untuk semua perintah yang masuk ke server lain: salinan, replikasi, pengarahan ulang, kunci, promote,
+karantina, dan pemeriksaan transaksi tertinggal. Tidak ada sambungan tanpa pemeriksaan sertifikat,
+juga bila versi panel dan agent berbeda.
 
 - "perintah <perintah> ditolak: sertifikat MySQL server sumber wajib diperiksa,
   dan permintaan ini tidak memintanya; tidak ada yang diubah. Perbarui panel ke
@@ -9389,9 +9391,8 @@ berurutan:
   pemeriksaan data tertinggal terakhir, satu run sekaligus, dengan batas
   8 GiB untuk direktorinya, jadi panel yang disusupi tidak bisa mengambil
   riwayat binlog lain lewat salvage.
-- Agent membaca server lain (kandidat, master lama, replika) dengan TLS
-  wajib; tanpa verifikasi sertifikat ("Wajibkan pemeriksaan sertifikat TLS" belum dijalankan)
-  sertifikatnya tidak diperiksa, tetapi koneksi tanpa TLS ditolak.
+- Agent membaca server lain (kandidat, master lama, replika) hanya dengan TLS
+  dan sertifikat yang diperiksa terhadap CA MySQL panel.
 - Penjaga kunci promosi membaca replika di berkas replika yang pernah
   tersambung, pada port kandidat dan setiap port di daftar port replika.
   Replika yang tidak terbaca saat kunci dipasang (misalnya menolak akun
@@ -9443,10 +9444,10 @@ berurutan:
   master. Pertahanan ini melindungi dari salah klik dan konfirmasi basi,
   bukan dari panel yang disusupi: panel seperti itu tetap bisa
   memerintahkan pembuangan.
-- Topologi tanpa verifikasi sertifikat ("Wajibkan pemeriksaan sertifikat TLS" belum dijalankan) tetap
-  rentan terhadap pemalsuan DNS nama sumber yang dipin bila panel disusupi:
-  pin sumber menyimpan nama, dan pembangunan ulang menyambung ke nama itu.
-  Dengan verifikasi, sertifikat master yang menjaga identitasnya.
+- Pin sumber menyimpan nama, dan pembangunan ulang menyambung ke nama itu.
+  Sertifikat server sumber yang diperiksa agent menjaga identitasnya terhadap
+  pemalsuan DNS, juga bila panel disusupi: CA yang dipakai adalah berkas di
+  folder sertifikat milik agent, tetapi isinya ditaruh oleh panel.
 - **Laporan agent dibatasi.** Agent yang mengirim laporan terlalu sering
   hanya kehilangan laporannya (sambungan tidak diputus), dan jumlahnya
   tampil di **Detail teknis**; satu pesan paling besar 1 MiB. Kejadian

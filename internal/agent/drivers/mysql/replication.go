@@ -69,10 +69,7 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
 		}
-		if err := validateSource(&p); err != nil {
-			return nil, err
-		}
-		if err := d.checkCA(p.VerifyServerCert, p.SSLCA); err != nil {
+		if err := validateSource(&p, "mysql.configureReplication"); err != nil {
 			return nil, err
 		}
 		if err := d.allow("mysql.configureReplication", p); err != nil {
@@ -80,6 +77,9 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		}
 		h, err := d.host()
 		if err != nil {
+			return nil, err
+		}
+		if err := d.checkCA(p.SSLCA); err != nil {
 			return nil, err
 		}
 		// The load rule (load_rule.go): lock this server read-only, claim
@@ -180,10 +180,7 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 			}
 		}
 		if p.Source != nil {
-			if err := validatePeer(p.Source, "master:"); err != nil {
-				return nil, err
-			}
-			if err := d.checkCA(p.Source.Verify, p.Source.SSLCA); err != nil {
+			if err := validatePeer(p.Source, "mysql.startReplica", "master:"); err != nil {
 				return nil, err
 			}
 		}
@@ -193,6 +190,11 @@ func (d *Driver) registerReplication(reg *commands.Registry) {
 		h, err := d.host()
 		if err != nil {
 			return nil, err
+		}
+		if p.Source != nil {
+			if err := d.checkCA(p.Source.SSLCA); err != nil {
+				return nil, err
+			}
 		}
 		// The load rule (load_rule.go): muatBukaMu from here until the
 		// statement is sent.
@@ -503,9 +505,10 @@ func (d *Driver) log(msg string, args ...any) {
 	}
 }
 
-// validateSource checks p. Nothing in p reaches SQL without passing here;
-// the password is never part of an error.
-func validateSource(p *proto.ReplicationSourceParams) error {
+// validateSource checks p, which cmd takes. Nothing in p reaches SQL
+// without passing here, and a source whose certificate is not to be
+// verified is refused; the password is never part of an error.
+func validateSource(p *proto.ReplicationSourceParams, cmd string) error {
 	p.Host, p.User = strings.TrimSpace(p.Host), strings.TrimSpace(p.User)
 	bad := func(format string, args ...any) error { return &commands.ParamError{Msg: fmt.Sprintf(format, args...)} }
 	switch {
@@ -524,7 +527,10 @@ func validateSource(p *proto.ReplicationSourceParams) error {
 	case utf8.RuneCountInString(p.Password) > maxSourcePasswordLen:
 		return bad("password user replikasi paling panjang %d karakter (batas SOURCE_PASSWORD MySQL)", maxSourcePasswordLen)
 	}
-	if err := validateVerify(p.VerifyServerCert, p.SSL, &p.SSLCA); err != nil {
+	if err := refuseUnverified(cmd, p.VerifyServerCert, p.SSLCA); err != nil {
+		return err
+	}
+	if err := validateVerify(p.SSL, &p.SSLCA); err != nil {
 		return err
 	}
 	return validateFilter(p.Databases)
@@ -592,34 +598,19 @@ func filterStatement(dbs []string, quote func(string) string) string {
 // sourceStatement points the default channel at p's master with GTID
 // auto-positioning. MySQL takes no placeholder in CHANGE REPLICATION
 // SOURCE TO, so the validated values are literals made by quote (for the
-// session's sql_mode). SOURCE_SSL is always set, so re-pointing a replica
-// from an SSL master to one without SSL does not keep the old setting; for
-// the same reason SOURCE_SSL_CA and SOURCE_SSL_VERIFY_SERVER_CERT are
-// always set: to the CA file and 1 with VerifyServerCert (the master's
-// certificate must chain to that CA and name SOURCE_HOST), cleared and 0
-// without.
+// session's sql_mode). The channel always uses TLS and verifies the
+// master's certificate (validateSource): it must chain to the CA file and
+// name SOURCE_HOST.
 //
 // Over TLS the password travels encrypted and the source's RSA key is not
-// requested (GET_SOURCE_PUBLIC_KEY = 0), so an impostor cannot hand one in;
-// without TLS caching_sha2_password needs it.
+// requested (GET_SOURCE_PUBLIC_KEY = 0), so an impostor cannot hand one in.
 func sourceStatement(p proto.ReplicationSourceParams, quote func(string) string) string {
-	ssl, pubKey := "0", "1"
-	if p.SSL {
-		ssl, pubKey = "1", "0"
-	}
 	return "CHANGE REPLICATION SOURCE TO SOURCE_HOST = " + quote(p.Host) +
 		", SOURCE_PORT = " + strconv.Itoa(p.Port) +
 		", SOURCE_USER = " + quote(p.User) +
 		", SOURCE_PASSWORD = " + quote(p.Password) +
-		", SOURCE_AUTO_POSITION = 1, GET_SOURCE_PUBLIC_KEY = " + pubKey + ", SOURCE_CONNECT_RETRY = 10, SOURCE_RETRY_COUNT = 86400" +
-		", SOURCE_SSL = " + ssl + sourceVerifyOptions(p, quote)
-}
-
-func sourceVerifyOptions(p proto.ReplicationSourceParams, quote func(string) string) string {
-	if p.VerifyServerCert {
-		return ", SOURCE_SSL_CA = " + quote(p.SSLCA) + ", SOURCE_SSL_VERIFY_SERVER_CERT = 1"
-	}
-	return ", SOURCE_SSL_CA = '', SOURCE_SSL_VERIFY_SERVER_CERT = 0"
+		", SOURCE_AUTO_POSITION = 1, GET_SOURCE_PUBLIC_KEY = 0, SOURCE_CONNECT_RETRY = 10, SOURCE_RETRY_COUNT = 86400" +
+		", SOURCE_SSL = 1, SOURCE_SSL_CA = " + quote(p.SSLCA) + ", SOURCE_SSL_VERIFY_SERVER_CERT = 1"
 }
 
 // sessionQuoter returns quotePassword for conn's sql_mode, so the literals

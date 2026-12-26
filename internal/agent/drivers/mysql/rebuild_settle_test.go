@@ -63,7 +63,7 @@ func newSettleRigHooked(t *testing.T, hook *hookHost, oldDatabases ...string) *s
 	creds := &memCreds{p: proto.ConnectParams{User: "root"}}
 	jev := &jobEvents{done: make(chan proto.JobDone, 4)}
 	runner := jobs.NewRunner(jev, slog.New(slog.DiscardHandler))
-	snap := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev}
+	snap := &snapshotRig{reg: commands.NewRegistry(), runner: runner, events: jev, host: target.Host()}
 	var h mysql.Host = target.HostWith(creds)
 	if hook != nil {
 		hook.Host = h

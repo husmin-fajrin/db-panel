@@ -87,9 +87,6 @@ func (d *Driver) registerPromoteJob(reg *commands.Registry) {
 		if err := validatePromote(&p); err != nil {
 			return nil, err
 		}
-		if err := d.checkCA(p.OldSource.Verify, p.OldSource.SSLCA); err != nil {
-			return nil, err
-		}
 		if d.pins == nil {
 			return nil, &commands.ParamError{Msg: "agent ini tidak punya pin peran; promote ditolak"}
 		}
@@ -109,6 +106,9 @@ func (d *Driver) registerPromoteJob(reg *commands.Registry) {
 		} else if ok {
 			h, err := d.host()
 			if err != nil {
+				return nil, err
+			}
+			if err := d.checkCA(p.OldSource.SSLCA); err != nil {
 				return nil, err
 			}
 			id, err := d.startPromoteJob(func(j *jobs.Job) (any, error) {
@@ -154,6 +154,9 @@ func (d *Driver) registerPromoteJob(reg *commands.Registry) {
 		}
 		h, err := d.host()
 		if err != nil {
+			return nil, err
+		}
+		if err := d.checkCA(p.OldSource.SSLCA); err != nil {
 			return nil, err
 		}
 		// A replica rebuilt from a quarantine may still carry its start
@@ -241,7 +244,7 @@ func validatePromote(p *proto.PromoteParams) error {
 	if p.Mode != proto.PromotePlanned && p.Mode != proto.PromoteEmergency {
 		return &commands.ParamError{Msg: fmt.Sprintf("mode promote harus %s atau %s", proto.PromotePlanned, proto.PromoteEmergency)}
 	}
-	if err := validatePeer(&p.OldSource, "master lama:"); err != nil {
+	if err := validatePeer(&p.OldSource, "mysql.promote", "master lama:"); err != nil {
 		return err
 	}
 	if p.ReplUser = strings.TrimSpace(p.ReplUser); p.ReplUser == "" {

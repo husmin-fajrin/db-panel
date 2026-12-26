@@ -79,7 +79,7 @@ func newOGRigRole(t *testing.T, role, source string) *ogRig {
 		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
 	d.Register(reg)
 	f := newLGFake()
-	h := &lgHost{f: f}
+	h := &lgHost{f: f, data: t.TempDir()}
 	d.SetHost(h)
 	r := &ogRig{lgRig: &lgRig{t: t, f: f, h: h, d: d, dir: dir, logs: logs}, reg: reg}
 	t.Cleanup(d.DropLease)
@@ -174,7 +174,7 @@ func (r *ogRig) fileState() string {
 func (r *ogRig) unlock() proto.Response {
 	r.t.Helper()
 	return r.reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.unlockPromote",
-		Params: mustJSON(r.t, proto.UnlockPromoteParams{Candidate: guardCandidate})})
+		Params: mustJSON(r.t, verified(r.t, r.h, proto.UnlockPromoteParams{Candidate: guardCandidate}))})
 }
 
 // setRO runs mysql.setReadOnly{on: false}.
@@ -754,7 +754,7 @@ func TestNoOpenBeforeStartSettle(t *testing.T) {
 	d.Register(commands.NewRegistry()) // the start settle runs here
 	f := newLGFake()
 	f.ro, f.sro = true, true
-	d.SetHost(&lgHost{f: f})
+	d.SetHost(&lgHost{f: f, data: t.TempDir()})
 	t.Cleanup(mysql.SetReadPeerSign(func(context.Context, proto.PeerCred, time.Duration, string) mysql.PeerState {
 		return mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: lgUUID + ":1-3"}
 	}))

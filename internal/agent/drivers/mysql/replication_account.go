@@ -129,7 +129,7 @@ func (d *Driver) registerReplicationAccount(reg *commands.Registry) {
 		if err := d.allow(cmd, p); err != nil {
 			return nil, err
 		}
-		if err := d.checkCA(true, p.SSLCA); err != nil {
+		if err := d.checkCA(p.SSLCA); err != nil {
 			return nil, err
 		}
 		h, err := d.host()

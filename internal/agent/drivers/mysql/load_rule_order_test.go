@@ -268,7 +268,7 @@ func TestLoadRuleAgentRestartBeforeClaim(t *testing.T) {
 	before := len(f.persists())
 	ctx, cancel := ctxTimeout(30 * time.Second)
 	defer cancel()
-	resp := reg2.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.configureReplication", Params: mustJSON(t, loadCommands[0].params)})
+	resp := reg2.Dispatch(ctx, proto.Request{ID: "1", Cmd: "mysql.configureReplication", Params: mustJSON(t, verified(t, r.h, loadCommands[0].params))})
 	if !resp.OK {
 		t.Fatalf("configureReplication after the restart = %+v", resp.Error)
 	}
