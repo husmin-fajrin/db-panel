@@ -121,6 +121,22 @@ func replState(t *testing.T, db *sql.DB) string {
 	return "receiver " + io + ", applier " + applier
 }
 
+// replStateAfterStart is replState for comparing with want after a run that
+// may have started replication again: START REPLICA returns before the
+// receiver has made its connection, whose verified TLS handshake a read right
+// after it can still see as CONNECTING. Only that state is waited out.
+func replStateAfterStart(t *testing.T, db *sql.DB, want string) string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got := replState(t, db)
+		if got == want || !strings.HasPrefix(got, "receiver CONNECTING,") || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // TestPromoteRerunOnAppsLockedCandidateRefusesUntouched: a promote run
 // that finds this server with read_only ON and super_read_only OFF (an
 // earlier run may have opened writes and a restart brought read_only

@@ -114,7 +114,7 @@ func wantUntouched(t *testing.T, r *promoteRig, flags flagState, record, repl st
 	if got := pinFile(t, r.dir, mysql.PromotingFile); got != record {
 		t.Errorf("promote record %q, before %q", got, record)
 	}
-	if got := replState(t, r.rdb); got != repl {
+	if got := replStateAfterStart(t, r.rdb, repl); got != repl {
 		t.Errorf("replication %s, before %s", got, repl)
 	}
 }

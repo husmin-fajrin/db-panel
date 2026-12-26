@@ -504,7 +504,7 @@ func TestRekeyCrashBetweenWrites(t *testing.T) {
 		if got := usedList(t, r); len(got) != 1 || got[0] != rekeyOldNonce {
 			t.Fatalf("used-key list after the crash %v; want n", got)
 		}
-		if readFlags(t, r.replica) != flags || replState(t, r.rdb) != repl {
+		if readFlags(t, r.replica) != flags || replStateAfterStart(t, r.rdb, repl) != repl {
 			t.Error("the crash left the flags or replication changed")
 		}
 		return r, func(m mysql.PromoteMarker) { marker.Store(m) }
