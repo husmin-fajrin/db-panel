@@ -15,7 +15,7 @@
   </div>
 </div>
 {{end}}
-{{with .Superseded}}{{template "banner" (banner "info" (printf "Pekerjaan ini tidak bisa diulang atau disetujui lagi: %s. Mulai pekerjaan baru bila perlu." .))}}{{end}}
+{{if .Detached}}{{template "banner" (banner "warning" .Detached)}}{{else}}{{with .Superseded}}{{template "banner" (banner "info" (printf "Pekerjaan ini tidak bisa diulang atau disetujui lagi: %s. Mulai pekerjaan baru bila perlu." .))}}{{end}}{{end}}
 {{with .RetryRefused}}{{template "banner" (banner "info" .)}}{{end}}
 {{if and (eq .Job.Status "failed") .Job.Error}}{{template "banner" (banner "error" .Job.Error)}}{{end}}
 {{with .OldMasterOpened}}<div role="alert" class="banner banner-warning" data-old-master-opened>{{template "banner-icon" "warning"}}<div class="flex-1">{{.}}</div></div>{{end}}

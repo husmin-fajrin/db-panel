@@ -128,6 +128,10 @@ type fakeOrch struct {
 	unlockSent    bool
 	unlockOut     orchestrator.UnlockOutcome
 	unlockErr     error
+	// detached answers DetachedPromoteText; settled records
+	// SettleDetachedPromote.
+	unprovenText map[string]string
+	settled      []int64
 	// lockRecords answers LockRecords.
 	lockRecords []orchestrator.LockRecord
 	// claims answers OldMasterClaim per server (absent: not readable).
@@ -571,6 +575,18 @@ func (f *fakeOrch) Superseded(id string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.superseded[id]
+}
+
+func (f *fakeOrch) DetachedPromoteText(id string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.unprovenText[id]
+}
+
+func (f *fakeOrch) SettleDetachedPromote(_ context.Context, masterID int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.settled = append(f.settled, masterID)
 }
 
 func (f *fakeOrch) RetryRefused(id string) string {

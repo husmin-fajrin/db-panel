@@ -271,6 +271,12 @@ func (r *Runner) promoteRefusals(p PromoteParams, view PromoteView, topo store.T
 	}
 	if prev, err := r.d.Store.LatestPromotion(topo.ID); err == nil && (own == 0 || prev.ID != own) &&
 		(prev.Status == promotionRunning || prev.Status == promotionPartial) {
+		// A detached candidate leaves the job without Ulangi.
+		if d, ok, err := r.readDetachedPromote(topo); err != nil {
+			return Candidate{}, "", err
+		} else if ok {
+			return Candidate{}, "", errors.New(r.detachedText(d))
+		}
 		return Candidate{}, "", errors.New("promote sebelumnya di topologi ini belum tuntas; buka pekerjaannya dan tekan Ulangi")
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return Candidate{}, "", err

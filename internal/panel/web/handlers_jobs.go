@@ -146,6 +146,9 @@ type jobPage struct {
 	// says why the job may no longer be approved or retried.
 	Approval   approval
 	Superseded string
+	// Detached replaces the superseded banner for a sent, unproven promote
+	// whose candidate was detached: no new job would start either.
+	Detached string
 	// RetryRefused, when set, says why Ulangi is not offered for the job
 	// (an emergency promote that failed before the master was replaced: a
 	// new promote is started instead).
@@ -401,6 +404,7 @@ func (a *app) renderJobFlash(w http.ResponseWriter, r *http.Request, status int,
 	if p.CanApprove || p.CanRetry {
 		if p.Superseded = a.Orchestrator.Superseded(job.ID); p.Superseded != "" {
 			p.CanApprove, p.CanRetry = false, false
+			p.Detached = a.Orchestrator.DetachedPromoteText(job.ID)
 		}
 	}
 	if p.CanRetry {
@@ -662,6 +666,9 @@ func (a *app) confirmedJobAction(w http.ResponseWriter, r *http.Request, name st
 		// of no return).
 		if reason := a.Orchestrator.Superseded(job.ID); reason != "" && offeredAgain(job) {
 			err := orchestrator.SupersededRefusal(reason)
+			if text := a.Orchestrator.DetachedPromoteText(job.ID); text != "" {
+				err = errors.New(text)
+			}
 			a.audit(r, name, auditJob, job.ServerID, detail, a.outcomeOf(err))
 			a.Logger.Warn("job action refused", "action", name, "job", job.ID, "err", logErr(err))
 			a.renderJob(w, r, http.StatusConflict, "")

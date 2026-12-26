@@ -249,6 +249,35 @@ func (m *Monitor) cutoverMessage(topo store.Topology, prom *store.Promotion) str
 // retryAdvice names the job page's button that resumes a partial promote.
 const retryAdvice = `Buka job promote di halaman Pekerjaan dan tekan "Ulangi dari tahap ini".`
 
+// textPartialCandidateDetached is P689 (%[1]s: the candidate): the rest of
+// promote_partial for a sent, unproven promote whose candidate was
+// detached; its job offers no Ulangi.
+const textPartialCandidateDetached = "promote sudah dikirim ke %[1]s tetapi belum terbukti selesai, dan %[1]s sudah " +
+	"dilepas dari topologi ini, sehingga mungkin sudah menjadi master yang bisa ditulisi. Buka pekerjaan promote itu " +
+	"di halaman Pekerjaan: di sana tertulis apa yang bisa dilakukan."
+
+// sentUnprovenDetached reports whether p's candidate is no longer a replica
+// of topo while its job ended with mysql.promote sent and not past the
+// point of no return. What cannot be read answers false.
+func (m *Monitor) sentUnprovenDetached(topo store.Topology, p store.Promotion) bool {
+	if topo.MasterServerID != p.OldMasterServerID {
+		return false
+	}
+	rep, err := m.st.GetReplicaByServer(p.NewMasterServerID)
+	if err == nil && rep.TopologyID == topo.ID || err != nil && !errors.Is(err, store.ErrNotFound) {
+		return false
+	}
+	j, _, err := m.st.GetJob(p.JobID)
+	if err != nil {
+		return false
+	}
+	var st struct {
+		PromoteSent bool `json:"promote_sent"`
+		PastPoint   bool `json:"past_point"`
+	}
+	return json.Unmarshal([]byte(j.ParamsJSON), &st) == nil && st.PromoteSent && !st.PastPoint
+}
+
 // partialMessage words promote_partial by what stopped: the swap not
 // made (the master stays locked: an outage), the old master not yet
 // quarantined, or replicas not yet moved. topo is the promotion's
@@ -257,6 +286,8 @@ func (m *Monitor) partialMessage(topo store.Topology, p store.Promotion) string 
 	head := fmt.Sprintf("Promote %s dari %s ke %s selesai sebagian: ", modeWord(p.Mode),
 		m.serverName(p.OldMasterServerID), m.serverName(p.NewMasterServerID))
 	switch {
+	case m.sentUnprovenDetached(topo, p):
+		return head + fmt.Sprintf(textPartialCandidateDetached, m.serverName(p.NewMasterServerID))
 	case topo.MasterServerID == p.OldMasterServerID && p.Mode == promotionModeEmergency:
 		// An emergency promote takes no lock: the master is down.
 		return head + fmt.Sprintf("%s belum menjadi master dan master %s tidak bisa dipakai, jadi aplikasi tidak bisa menulis. ",

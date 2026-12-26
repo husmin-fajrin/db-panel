@@ -3843,8 +3843,9 @@ Panel menolak hanya bila ia bisa membaca kandidat dan melihat bahwa
 **Ulangi** bisa menuntaskannya. Dalam dua keadaan berikut panel tidak
 menolak **Hapus server** dan **Lepas replika**. Jangan tekan **Lepas
 replika** pada kandidat itu, dan jangan hapus server di topologi itu,
-selama promote belum tuntas: sesudah kandidat dilepas, **Ulangi** hilang
-dan promote itu tidak bisa dituntaskan lagi.
+selama promote belum tuntas: sesudah kandidat dilepas, **Ulangi** hilang,
+dan promote itu baru selesai bila kandidat sendiri membuktikannya (lihat
+"Batas yang belum tertutup" di bawah).
 
 - Kandidat terbaca `read_only` ON dengan `super_read_only` OFF. Promote ini
   masih bisa dituntaskan dari panel. Ikuti jawaban **Ulangi** untuk
@@ -3860,11 +3861,25 @@ promote pada sepasang server percobaan sebelum mengandalkannya di server
 yang dipakai. Promote yang kandidatnya hilang untuk
 selamanya tidak bisa dituntaskan dari panel. Bila master masih terkunci,
 buka dengan langkah root di keadaan 2 di atas (`unlock-master` sesudah
-kandidat dipastikan bukan master). Promote itu tetap "selesai sebagian".
-Setiap promote baru di topologi itu ditolak dengan "promote sebelumnya di
-topologi ini belum tuntas; buka pekerjaannya dan tekan Ulangi". Itu
-tetap berlaku sesudah **Lepas replika** pada kandidat. Panel tidak punya
-tombol untuk menuntaskan atau membersihkan promote seperti itu. Hubungi
+kandidat dipastikan bukan master). Promote itu tetap "selesai sebagian", dan
+setiap promote baru di topologi itu ditolak. Selama kandidat masih terdaftar
+sebagai replika, penolakannya berbunyi "promote sebelumnya di topologi ini
+belum tuntas; buka pekerjaannya dan tekan Ulangi". Sesudah **Lepas replika**
+pada kandidat, **Ulangi** tidak ada lagi dan penolakannya menyebut kandidat
+itu, yang mungkin sudah menjadi master (lihat "Promote yang kandidatnya
+dilepas: pesan panel"). Panel menuntaskannya sendiri hanya bila agent
+kandidat itu tersambung lagi dan membuktikan promote itu sudah selesai di
+sana: `read_only` dan `super_read_only` ON, tidak ada permintaan promote yang
+masih berjalan (bukti yang sama dengan **Ulangi**), dan laporannya
+menunjukkan pin peran yang terbaca dan bukan master. Laporan yang tidak
+terbaca atau tidak lengkap tidak menuntaskan apa pun. Penuntasan itu dicatat
+di menu Audit dan tidak membuka master yang terkunci. Kandidat yang terbaca
+bisa ditulisi atau berperan master tidak pernah dianggap selesai; bila
+tulisannya memang tidak akan dipakai, `sudo dbpanel agent set-role
+quarantined` di server itu membuatnya baca-saja, lalu panel menuntaskan
+promote itu. Tulisan yang hanya ada di kandidat tidak ikut ke master baru.
+Bila kandidat tidak akan kembali, atau sudah dihapus dari panel, tidak ada
+tombol untuk menuntaskan atau membersihkan promote seperti itu; hubungi
 pengembang dbpanel. Kandidat yang sudah dikirimi promote lalu tidak pernah
 tuntas, dan mungkin sudah menerima tulisan sendiri, tidak bisa dimuati data
 dari panel (lihat "Memuat data ke kandidat promote yang belum tuntas"); bila
@@ -8229,6 +8244,17 @@ Teks halaman replika, dialog, dan pekerjaan **Perbaiki sambungan replikasi**.
 - "agent di master <master> tidak tersambung ke panel". Sebab yang disebut bila master terputus sesudah pekerjaan sempat mengubah sesuatu.
 - "Menjalankan replikasi belum berhasil: <sebab>". Baris log.
 - "alamat replika tidak berubah", "master melihat replika ini dari alamat <alamat>", "alamat replika berubah dari <alamat lama> ke <alamat baru>", dan "akun <akun> sudah dipasang di replika". Keterangan tahap pekerjaan.
+
+**Promote yang kandidatnya dilepas: pesan panel.**
+Teks untuk promote yang sudah dikirim, belum terbukti selesai, lalu kandidatnya dilepas dengan Lepas replika.
+
+- "Promote sebelumnya ke server <kandidat> sudah dikirim tetapi belum terbukti selesai, lalu server <kandidat> dilepas dari topologi ini, sehingga promote itu tidak bisa diulang. Server <kandidat> mungkin sudah menjadi master yang bisa ditulisi. Promote baru di topologi ini ditolak sampai panel membaca dari agent server <kandidat> bahwa promote itu sudah selesai di sana: MySQL-nya baca-saja, tidak ada promote yang masih berjalan, dan perannya bukan master. Nyalakan server <kandidat> beserta MySQL dan agent-nya; panel memeriksanya sendiri saat laporan server itu masuk, juga saat promote baru diminta. Bila server itu terbaca bisa ditulisi atau berperan master, dan tulisan yang hanya ada di sana memang tidak akan dipakai, karantina di server itu: sudo dbpanel agent set-role quarantined. Bila server itu tidak akan kembali, panel tidak punya tombol untuk menuntaskan promote itu; hubungi pengembang dbpanel.". Di layar promote, halaman pekerjaan promote, dan sebagai penolakan promote baru.
+- "Promote sebelumnya di topologi ini sudah dikirim ke kandidat tetapi belum terbukti selesai (pekerjaan <pekerjaan>), dan server kandidat itu sudah dihapus dari panel. Server itu mungkin sudah menjadi master yang bisa ditulisi, dan panel tidak bisa membacanya lagi. Promote baru di topologi ini tetap ditolak; panel tidak punya tombol untuk menuntaskan promote seperti itu. Hubungi pengembang dbpanel.". Di tempat yang sama, bila server kandidat sudah dihapus dari panel.
+- "Kandidat <kandidat> sudah dilepas dari topologi ini. MySQL-nya kini baca-saja dan tidak ada promote yang masih berjalan di sana, jadi promote itu selesai tanpa mengganti master. Pekerjaan ini digagalkan. Master yang terdaftar tetap <master>; promote baru dimulai dari halaman master itu, dengan pemeriksaan yang biasa.". Galat pekerjaan sesudah kandidat membuktikan promote itu selesai.
+- "Kandidat <kandidat> sudah dilepas dari topologi ini. MySQL-nya kini baca-saja dan tidak ada promote yang masih berjalan di sana, tetapi agent-nya melaporkan server itu ditahan atau menyimpan catatan promote, jadi ia mungkin memuat tulisan sendiri. Pekerjaan ini digagalkan. Master yang terdaftar tetap <master>. Tulisan yang hanya ada di <kandidat> tidak ikut ke master baru pada promote berikutnya.". Sama, bila kandidat ditahan atau menyimpan catatan promote.
+- "Kandidat <kandidat> sudah dilepas dari topologi ini. MySQL-nya kini baca-saja dan tidak ada promote yang masih berjalan di sana, dan server itu dipin karantina di servernya, jadi ia mungkin memuat tulisan sendiri. Pekerjaan ini digagalkan. Master yang terdaftar tetap <master>. Tulisan yang hanya ada di <kandidat> tidak ikut ke master baru pada promote berikutnya.". Sama, bila kandidat dipin karantina.
+- "Bila master <master> masih terkunci, muat ulang halaman pekerjaan ini: langkah untuk membukanya ada di sana.". Ditambahkan di belakangnya untuk promote terencana yang pernah mengunci master.
+- "promote sudah dikirim ke <kandidat> tetapi belum terbukti selesai, dan <kandidat> sudah dilepas dari topologi ini, sehingga mungkin sudah menjadi master yang bisa ditulisi. Buka pekerjaan promote itu di halaman Pekerjaan: di sana tertulis apa yang bisa dilakukan.". Bagian akhir peringatan "Promote ... selesai sebagian".
 
 **Sertifikat MySQL di Siapkan master.**
 Pekerjaan gagal dengan salah satu teks ini bila sertifikat MySQL panel tidak bisa dipasang atau dibuktikan.

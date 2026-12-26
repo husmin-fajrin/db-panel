@@ -1527,6 +1527,10 @@ func (r *Runner) refuseSuperseded(j store.Job) error {
 		return err
 	}
 	if reason != "" {
+		// No new promote would start either: say what is true.
+		if text := r.DetachedPromoteText(j.ID); text != "" {
+			return errors.New(text)
+		}
 		return SupersededRefusal(reason)
 	}
 	return nil

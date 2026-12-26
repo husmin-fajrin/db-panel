@@ -430,6 +430,8 @@ type debtsState struct {
 	// last failed, since the agent connected or MySQL came back.
 	debtBusy   map[int64]bool
 	debtFailed map[int64]time.Time
+	// settleBusy: the masters whose detached promote a report is settling.
+	settleBusy map[int64]bool
 }
 
 // forgetDebtTry lets the next healthy report try serverID's debt again.
@@ -446,6 +448,8 @@ func (r *Runner) OnHealth(serverID int64, h proto.HealthSnapshot) {
 		r.forgetDebtTry(serverID)
 		return
 	}
+	// The detached candidate of an unproven promote may prove it over now.
+	r.settleDetachedOnHealth(serverID, h)
 	srv, err := r.d.Store.GetServer(serverID)
 	if err != nil || srv.ReleaseDebt == "" {
 		return

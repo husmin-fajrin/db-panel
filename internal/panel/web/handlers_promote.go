@@ -664,6 +664,9 @@ func (a *app) newPromotePage(r *http.Request, srv store.Server, topo store.Topol
 
 	// Why the promotion cannot start now, if it cannot.
 	other := v.OtherReplicaRefusal()
+	// Opening the page asks for a promote: an unproven one of a detached
+	// candidate is settled first, when the candidate proves it over.
+	a.Orchestrator.SettleDetachedPromote(r.Context(), srv.ID)
 	prev, err := a.Store.LatestPromotion(topo.ID)
 	switch {
 	case err != nil && !errors.Is(err, store.ErrNotFound):
@@ -673,6 +676,9 @@ func (a *app) newPromotePage(r *http.Request, srv store.Server, topo store.Topol
 		p.BlockedJob = prev.JobID
 	case err == nil && (prev.Status == "running" || prev.Status == "partial"):
 		p.Blocked, p.BlockedJob = msgPromoteUnfinished, prev.JobID
+		if text := a.Orchestrator.DetachedPromoteText(prev.JobID); text != "" {
+			p.Blocked = text
+		}
 	case v.MasterRefused:
 		p.Blocked = (&orchestrator.MasterRefusedError{Master: srv.Name}).Error()
 	case other != nil:
@@ -730,9 +736,13 @@ func (a *app) plannedLockRefusal(p *promotePage) bool {
 	var refusal *orchestrator.LockStandsError
 	switch {
 	case len(recs) > 0:
-		box, known := a.Orchestrator.UnsentBoxState(recs[0].JobID)
-		refusal = &orchestrator.LockStandsError{Code: "planned", Master: p.Master.Name, JobID: recs[0].JobID,
-			Box: !recs[0].Sent && box, BoxUnknown: !recs[0].Sent && !known}
+		rec := recs[0]
+		box, known := a.Orchestrator.UnsentBoxState(rec.JobID)
+		refusal = &orchestrator.LockStandsError{Code: "planned", Master: p.Master.Name, JobID: rec.JobID,
+			Sent: rec.Sent, Until: rec.Until, Box: !rec.Sent && box, BoxUnknown: !rec.Sent && !known}
+		// A sent job has no "Buka kunci promote"; a superseded one no
+		// Ulangi either.
+		refusal.Superseded = rec.Sent && a.Orchestrator.Superseded(rec.JobID) != ""
 	case p.MasterStatus == monitor.StatusLocked:
 		refusal = &orchestrator.LockStandsError{Code: "master_locked", Master: p.Master.Name}
 	default:

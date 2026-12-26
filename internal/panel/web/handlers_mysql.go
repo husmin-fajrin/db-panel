@@ -73,6 +73,11 @@ type Orchestrator interface {
 	Cancel(jobID string) error
 	// Superseded says why a job may no longer be approved or retried; "".
 	Superseded(jobID string) string
+	// DetachedPromoteText words a sent, unproven promote whose candidate was
+	// detached ("" for any other job); SettleDetachedPromote settles it
+	// when the candidate proves it over, and changes nothing otherwise.
+	DetachedPromoteText(jobID string) string
+	SettleDetachedPromote(ctx context.Context, masterID int64)
 	// RetryRefused says why Ulangi of a job is refused whatever is
 	// confirmed (an emergency promote that failed before the master was
 	// replaced); "".

@@ -190,6 +190,9 @@ func (r *Runner) StartPromote(ctx context.Context, p PromoteParams) (string, err
 			}
 		}
 	}
+	// An unproven promote of a detached candidate is settled first, when
+	// the candidate proves it over.
+	r.SettleDetachedPromote(ctx, p.MasterServerID)
 	// The consideration data asks the agents; it is read before startMu.
 	view, err := r.PromoteView(ctx, p.MasterServerID)
 	if err != nil {

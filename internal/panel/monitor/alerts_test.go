@@ -4450,3 +4450,52 @@ func TestMasterLockedOpensWithP179DuringRunningPromote(t *testing.T) {
 		t.Fatalf("master_locked alerts = %d, want 1", len(all))
 	}
 }
+
+// A sent, unproven promote whose candidate was detached offers no Ulangi:
+// the alert says so instead of naming it (P689).
+func TestPromotePartialMessageAfterCandidateDetach(t *testing.T) {
+	const head = "Promote terencana dari db-lama ke db-baru selesai sebagian: "
+	const wantP689 = "promote sudah dikirim ke db-baru tetapi belum terbukti selesai, dan db-baru sudah dilepas dari " +
+		"topologi ini, sehingga mungkin sudah menjadi master yang bisa ditulisi. Buka pekerjaan promote itu di halaman " +
+		"Pekerjaan: di sana tertulis apa yang bisa dilakukan."
+	for _, tc := range []struct {
+		name, params string
+		detached     bool
+	}{
+		{"sent, detached", `{"promote_sent":true}`, true},
+		{"sent, still a replica", `{"promote_sent":true}`, false},
+		{"past the point, detached", `{"promote_sent":true,"past_point":true}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			mID, topo := r.master("db-lama")
+			rID := r.replica("db-baru", topo)
+			pid := r.promotion(topo, mID, rID, "partial", "")
+			if err := r.st.CreateJob(store.Job{ID: "0123456789abcdef0123456789abcdef", Kind: "promote_planned",
+				ServerID: mID, TopologyID: topo.ID, ParamsJSON: tc.params}, []string{"x"}); err != nil {
+				t.Fatal(err)
+			}
+			p, err := r.st.GetPromotion(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.JobID = "0123456789abcdef0123456789abcdef"
+			if err := r.st.UpdatePromotion(p); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name != "sent, still a replica" {
+				if err := r.st.RemoveReplica(rID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.m.tick()
+			msg := r.openAlert(rID, KindPromotePartial).Message
+			if tc.detached && msg != head+wantP689 {
+				t.Errorf("message = %q\nwant %q", msg, head+wantP689)
+			}
+			if !tc.detached && !strings.Contains(msg, `"Ulangi dari tahap ini"`) {
+				t.Errorf("message = %q, want the Ulangi advice", msg)
+			}
+		})
+	}
+}
