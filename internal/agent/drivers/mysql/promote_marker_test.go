@@ -31,7 +31,7 @@ func TestLockMarkerNameShape(t *testing.T) {
 	if want := "dbp-" + testUUID + "-" + testNonce + "-0a1b2c3d"; name != want {
 		t.Fatalf("name = %s, want %s", name, want)
 	}
-	m, err := mysql.ParseMarkerGrants([]string{"GRANT SELECT ON `" + name + "`.* TO `dbpanel_repl`@`%`"})
+	m, err := mysql.ParseMarkerGrants([]string{"GRANT SELECT ON `" + name + "`.* TO `dbpanel_cek`@`%`"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,10 +58,10 @@ func TestNewLockNonceShape(t *testing.T) {
 
 func TestParseMarkerGrants(t *testing.T) {
 	lock := mysql.LockMarkerName(testUUID, testNonce, 77)
-	g := func(s string) string { return "GRANT SELECT ON `" + s + "`.* TO `dbpanel_repl`@`%`" }
-	usage := "GRANT USAGE ON *.* TO `dbpanel_repl`@`%`"
-	repl := "GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `dbpanel_repl`@`%`"
-	other := "GRANT SELECT ON `appdb`.* TO `dbpanel_repl`@`%`"
+	g := func(s string) string { return "GRANT SELECT ON `" + s + "`.* TO `dbpanel_cek`@`%`" }
+	usage := "GRANT USAGE ON *.* TO `dbpanel_cek`@`%`"
+	repl := "GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `dbpanel_cek`@`%`"
+	other := "GRANT SELECT ON `appdb`.* TO `dbpanel_cek`@`%`"
 
 	ok := []struct {
 		label string
@@ -72,12 +72,12 @@ func TestParseMarkerGrants(t *testing.T) {
 		{"absent with other grants", []string{usage, repl, other}, mysql.PromoteMarker{}},
 		{"lock", []string{usage, g(lock), repl}, mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: testUUID, Nonce: testNonce, Boot: 77}},
 		{"nobody", []string{usage, g("dbp-nobody")}, mysql.PromoteMarker{Kind: mysql.MarkerNobody}},
-		{"host with dbp-", []string{"GRANT USAGE ON *.* TO `dbpanel_repl`@`dbp-db2.internal`", "GRANT SELECT ON `appdb`.* TO `dbpanel_repl`@`dbp-db2.internal`"}, mysql.PromoteMarker{}},
-		{"role named dbp-x", []string{"GRANT `dbp-x`@`%` TO `dbpanel_repl`@`%`"}, mysql.PromoteMarker{}},
-		{"schema appdbp-x", []string{"GRANT SELECT ON `appdbp-x`.* TO `dbpanel_repl`@`%`"}, mysql.PromoteMarker{}},
-		{"schema with ON and TO and dbp-", []string{"GRANT SELECT ON `a dbp- TO b`.* TO `dbpanel_repl`@`%`"}, mysql.PromoteMarker{}},
-		{"routine of other schema, other name", []string{"GRANT EXECUTE ON PROCEDURE `appdb`.`p` TO `dbpanel_repl`@`dbp-h`"}, mysql.PromoteMarker{}},
-		{"double quotes", []string{`GRANT SELECT ON "` + lock + `".* TO "dbpanel_repl"@"%"`},
+		{"host with dbp-", []string{"GRANT USAGE ON *.* TO `dbpanel_cek`@`dbp-db2.internal`", "GRANT SELECT ON `appdb`.* TO `dbpanel_cek`@`dbp-db2.internal`"}, mysql.PromoteMarker{}},
+		{"role named dbp-x", []string{"GRANT `dbp-x`@`%` TO `dbpanel_cek`@`%`"}, mysql.PromoteMarker{}},
+		{"schema appdbp-x", []string{"GRANT SELECT ON `appdbp-x`.* TO `dbpanel_cek`@`%`"}, mysql.PromoteMarker{}},
+		{"schema with ON and TO and dbp-", []string{"GRANT SELECT ON `a dbp- TO b`.* TO `dbpanel_cek`@`%`"}, mysql.PromoteMarker{}},
+		{"routine of other schema, other name", []string{"GRANT EXECUTE ON PROCEDURE `appdb`.`p` TO `dbpanel_cek`@`dbp-h`"}, mysql.PromoteMarker{}},
+		{"double quotes", []string{`GRANT SELECT ON "` + lock + `".* TO "dbpanel_cek"@"%"`},
 			mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: testUUID, Nonce: testNonce, Boot: 77}},
 	}
 	for _, c := range ok {
@@ -99,13 +99,13 @@ func TestParseMarkerGrants(t *testing.T) {
 		"7 hex boot":           {g("dbp-" + testUUID + "-" + testNonce + "-000004d")},
 		"nobody suffix":        {g("dbp-nobody2")},
 		"bare prefix":          {g("dbp-")},
-		"routine level":        {"GRANT EXECUTE ON PROCEDURE `dbp-x`.`p` TO `dbpanel_repl`@`%`"},
-		"function level":       {"GRANT EXECUTE ON FUNCTION `dbp-nobody`.`f` TO `dbpanel_repl`@`%`"},
-		"routine named dbp-":   {"GRANT EXECUTE ON PROCEDURE `appdb`.`dbp-p` TO `dbpanel_repl`@`%`"},
-		"table named dbp-":     {"GRANT SELECT ON `appdb`.`dbp-t` TO `dbpanel_repl`@`%`"},
-		"table of dbp- schema": {"GRANT SELECT ON TABLE `dbp-nobody`.`t` TO `dbpanel_repl`@`%`"},
-		"unquoted":             {"GRANT SELECT ON dbp-nobody.* TO dbpanel_repl@%"},
-		"table level only":     {"GRANT SELECT ON `dbp-nobody`.`t` TO `dbpanel_repl`@`%`"},
+		"routine level":        {"GRANT EXECUTE ON PROCEDURE `dbp-x`.`p` TO `dbpanel_cek`@`%`"},
+		"function level":       {"GRANT EXECUTE ON FUNCTION `dbp-nobody`.`f` TO `dbpanel_cek`@`%`"},
+		"routine named dbp-":   {"GRANT EXECUTE ON PROCEDURE `appdb`.`dbp-p` TO `dbpanel_cek`@`%`"},
+		"table named dbp-":     {"GRANT SELECT ON `appdb`.`dbp-t` TO `dbpanel_cek`@`%`"},
+		"table of dbp- schema": {"GRANT SELECT ON TABLE `dbp-nobody`.`t` TO `dbpanel_cek`@`%`"},
+		"unquoted":             {"GRANT SELECT ON dbp-nobody.* TO dbpanel_cek@%"},
+		"table level only":     {"GRANT SELECT ON `dbp-nobody`.`t` TO `dbpanel_cek`@`%`"},
 	}
 	for label, lines := range bad {
 		if got, err := mysql.ParseMarkerGrants(lines); err == nil {
@@ -143,13 +143,13 @@ type fakeMy struct {
 	grantFailHost  string // a GRANT on this host fails with 1205
 	revokeFailHost string // a REVOKE on this host fails with 1205
 	putBackFail    error  // returned by SET GLOBAL super_read_only = ON
-	orphanRows     int    // rows of mysql.db for dbpanel_repl on a dbp- schema
+	orphanRows     int    // rows of mysql.db for dbpanel_cek on a dbp- schema
 }
 
 func newFakeMy(sro bool, hosts ...string) *fakeMy {
 	f := &fakeMy{ro: sro, sro: sro, hosts: hosts, grants: map[string][]string{}}
 	for _, h := range hosts {
-		f.grants[h] = []string{"GRANT USAGE ON *.* TO `dbpanel_repl`@`" + h + "`"}
+		f.grants[h] = []string{"GRANT USAGE ON *.* TO `dbpanel_cek`@`" + h + "`"}
 	}
 	return f
 }
@@ -194,9 +194,9 @@ func (c *fakeConn) Close() error              { return nil }
 func (c *fakeConn) Begin() (driver.Tx, error) { return nil, fmt.Errorf("tx unsupported") }
 
 var (
-	reGrantOn  = regexp.MustCompile("^GRANT SELECT ON `([^`]+)`\\.\\* TO 'dbpanel_repl'@'([^']*)'$")
-	reRevokeOn = regexp.MustCompile("^REVOKE ALL PRIVILEGES ON `([^`]+)`\\.\\* FROM 'dbpanel_repl'@'([^']*)'$")
-	reShow     = regexp.MustCompile("^SHOW GRANTS FOR 'dbpanel_repl'@'([^']*)'$")
+	reGrantOn  = regexp.MustCompile("^GRANT SELECT ON `([^`]+)`\\.\\* TO 'dbpanel_cek'@'([^']*)'$")
+	reRevokeOn = regexp.MustCompile("^REVOKE ALL PRIVILEGES ON `([^`]+)`\\.\\* FROM 'dbpanel_cek'@'([^']*)'$")
+	reShow     = regexp.MustCompile("^SHOW GRANTS FOR 'dbpanel_cek'@'([^']*)'$")
 )
 
 func (c *fakeConn) ExecContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Result, error) {
@@ -228,7 +228,7 @@ func (c *fakeConn) ExecContext(_ context.Context, q string, _ []driver.NamedValu
 		if f.grantFailHost == m[2] {
 			return nil, &gomysql.MySQLError{Number: 1205, Message: "Lock wait timeout exceeded"}
 		}
-		line := "GRANT SELECT ON `" + m[1] + "`.* TO `dbpanel_repl`@`" + m[2] + "`"
+		line := "GRANT SELECT ON `" + m[1] + "`.* TO `dbpanel_cek`@`" + m[2] + "`"
 		if m[2] != f.skipHost && !slices.Contains(f.grants[m[2]], line) {
 			f.grants[m[2]] = append(f.grants[m[2]], line)
 		}
@@ -324,7 +324,7 @@ func TestMarkPromoteLiftsOnlyThroughGate(t *testing.T) {
 
 	t.Run("super_read_only OFF: no lift", func(t *testing.T) {
 		f := newFakeMy(false, "%", "10.9.9.9")
-		f.grants["%"] = append(f.grants["%"], "GRANT SELECT ON `"+old+"`.* TO `dbpanel_repl`@`%`")
+		f.grants["%"] = append(f.grants["%"], "GRANT SELECT ON `"+old+"`.* TO `dbpanel_cek`@`%`")
 		db := fakeDB(t, f)
 		g := mysql.NewLiftGate(lockPath(t))
 		if err := mysql.MarkPromote(context.Background(), db, g, name, (&liftLog{}).logf); err != nil {
@@ -342,7 +342,7 @@ func TestMarkPromoteLiftsOnlyThroughGate(t *testing.T) {
 
 	t.Run("super_read_only ON: one lift around every statement", func(t *testing.T) {
 		f := newFakeMy(true, "%", "10.9.9.9")
-		f.grants["%"] = append(f.grants["%"], "GRANT SELECT ON `"+old+"`.* TO `dbpanel_repl`@`%`")
+		f.grants["%"] = append(f.grants["%"], "GRANT SELECT ON `"+old+"`.* TO `dbpanel_cek`@`%`")
 		db := fakeDB(t, f)
 		g := mysql.NewLiftGate(lockPath(t))
 		if err := mysql.MarkPromote(context.Background(), db, g, name, (&liftLog{}).logf); err != nil {
@@ -454,11 +454,11 @@ func TestReadOwnMarkerDifferingRowsIsError(t *testing.T) {
 	if m, err := mysql.ReadOwnMarker(context.Background(), db); err != nil || m.Kind != mysql.MarkerAbsent {
 		t.Fatalf("absent: %+v, %v", m, err)
 	}
-	f.grants["%"] = append(f.grants["%"], "GRANT SELECT ON `dbp-nobody`.* TO `dbpanel_repl`@`%`")
+	f.grants["%"] = append(f.grants["%"], "GRANT SELECT ON `dbp-nobody`.* TO `dbpanel_cek`@`%`")
 	if m, err := mysql.ReadOwnMarker(context.Background(), db); err == nil {
 		t.Fatalf("rows differ but no error: %+v", m)
 	}
-	f.grants["10.9.9.9"] = append(f.grants["10.9.9.9"], "GRANT SELECT ON `dbp-nobody`.* TO `dbpanel_repl`@`10.9.9.9`")
+	f.grants["10.9.9.9"] = append(f.grants["10.9.9.9"], "GRANT SELECT ON `dbp-nobody`.* TO `dbpanel_cek`@`10.9.9.9`")
 	if m, err := mysql.ReadOwnMarker(context.Background(), db); err != nil || m.Kind != mysql.MarkerNobody {
 		t.Fatalf("both rows nobody: %+v, %v", m, err)
 	}
@@ -476,11 +476,11 @@ func sessionBinlog(t *testing.T, db *sql.DB) int {
 }
 
 func TestMarkPromoteReal(t *testing.T) {
-	r := newMarkerRig(t) // dbpanel_repl on '%' and '10.9.9.9'
+	r := newMarkerRig(t) // dbpanel_cek on '%' and '10.9.9.9'
 	ctx := context.Background()
 	r.root.SetMaxOpenConns(4)
 	g := mysql.NewLiftGate(lockPath(t))
-	repl := r.asUser(t, "dbpanel_repl", replPassword)
+	repl := r.asUser(t, "dbpanel_cek", replPassword)
 	session := []string{"SET SESSION sql_quote_show_create=ON", "SET SESSION sql_mode=''"}
 
 	gtid := func() string {
@@ -500,7 +500,7 @@ func TestMarkPromoteReal(t *testing.T) {
 			}
 		}
 		if len(got) != 1 || !strings.Contains(got[0], "ON `"+want+"`.*") {
-			t.Fatalf("%s: dbpanel_repl SHOW GRANTS marker lines = %q, want %s", label, got, want)
+			t.Fatalf("%s: dbpanel_cek SHOW GRANTS marker lines = %q, want %s", label, got, want)
 		}
 		m, err := mysql.ReadOwnMarker(ctx, r.root)
 		if err != nil {
@@ -539,7 +539,7 @@ func TestMarkPromoteReal(t *testing.T) {
 	if bin != 1 || idAfter == idBefore {
 		t.Fatalf("pool of one: sql_log_bin=%d, connection %d -> %d; the marker connection was not discarded", bin, idBefore, idAfter)
 	}
-	execAll(t, r.root, "REVOKE ALL PRIVILEGES ON `"+mysql.NobodyMarker+"`.* FROM dbpanel_repl@'%'", "REVOKE ALL PRIVILEGES ON `"+mysql.NobodyMarker+"`.* FROM dbpanel_repl@'10.9.9.9'")
+	execAll(t, r.root, "REVOKE ALL PRIVILEGES ON `"+mysql.NobodyMarker+"`.* FROM dbpanel_cek@'%'", "REVOKE ALL PRIVILEGES ON `"+mysql.NobodyMarker+"`.* FROM dbpanel_cek@'10.9.9.9'")
 
 	before = gtid() // the cleanup above is binlogged; measure from here
 
@@ -586,7 +586,7 @@ func TestMarkPromoteReal(t *testing.T) {
 func TestBootEpochStableWithinTwoSeconds(t *testing.T) {
 	r := newMarkerRig(t)
 	ctx := context.Background()
-	repl := r.asUser(t, "dbpanel_repl", replPassword)
+	repl := r.asUser(t, "dbpanel_cek", replPassword)
 	conn, err := repl.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -622,7 +622,7 @@ func readIsError(t *testing.T, label string, f *fakeMy) {
 
 func TestMarkPromoteNeverLeavesNoMarker(t *testing.T) {
 	old := mysql.LockMarkerName(testUUID, "1111111111111111", 5)
-	oldLine := func(h string) string { return "GRANT SELECT ON `" + old + "`.* TO `dbpanel_repl`@`" + h + "`" }
+	oldLine := func(h string) string { return "GRANT SELECT ON `" + old + "`.* TO `dbpanel_cek`@`" + h + "`" }
 	withOld := func() *fakeMy {
 		f := newFakeMy(false, "%", "10.9.9.9")
 		for _, h := range f.hosts {
@@ -693,7 +693,7 @@ func TestMarkPromoteNeverLeavesNoMarker(t *testing.T) {
 	})
 	t.Run("a routine-level dbp- grant is unreadable and blocks the write", func(t *testing.T) {
 		f := newFakeMy(false, "%")
-		f.grants["%"] = append(f.grants["%"], "GRANT EXECUTE ON PROCEDURE `dbp-x`.`p` TO `dbpanel_repl`@`%`")
+		f.grants["%"] = append(f.grants["%"], "GRANT EXECUTE ON PROCEDURE `dbp-x`.`p` TO `dbpanel_cek`@`%`")
 		readIsError(t, "routine grant", f)
 		if err := run(f); err == nil {
 			t.Fatal("markPromote accepted a grant it cannot revoke")

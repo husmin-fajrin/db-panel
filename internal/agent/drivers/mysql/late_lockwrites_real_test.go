@@ -14,7 +14,7 @@ import (
 
 // s3LockExec is the flag execer of TestLateLockWritesLandsAfterS3KillReal:
 // when the first lock statement of lockForPromote leaves, it (1) takes a
-// backup lock with a dbpanel_repl session, (2) queues a root statement that
+// backup lock with a dbpanel_cek session, (2) queues a root statement that
 // holds the global lock in IX while it waits for the backup lock (a waiter
 // ahead of LockWrites), (3) ends the driver's admin session for good (S3: the
 // statement can no longer be ended from here), and (4) sends the statement

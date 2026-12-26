@@ -171,7 +171,7 @@ func TestClaimedLockWithoutUlangiSaysP486(t *testing.T) {
 func TestClaimWhyShownOnlyInKnownForms(t *testing.T) {
 	for _, why := range []string{
 		"diklaim sambungan 41 pada 2026-12-12 10:00:00 UTC",
-		"diklaim sambungan 41 dbpanel_repl@10.0.0.7 pada 2026-12-12 10:00:00 UTC",
+		"diklaim sambungan 41 dbpanel_cek@10.0.0.7 pada 2026-12-12 10:00:00 UTC",
 		"diklaim sambungan 41 tidak terbaca pada 2026-12-12 10:00:00 UTC",
 		"diklaim sambungan yang tidak dikenal pada waktu yang tidak tercatat",
 		"sesi sewa terputus pada 2026-12-12 10:00:00 UTC",

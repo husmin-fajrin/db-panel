@@ -31,7 +31,7 @@ const garbageRecord = "{ini bukan catatan"
 
 // markedAs is a readable marked read of an old master that carries m.
 func markedAs(m mysql.PromoteMarker) mysql.PeerState {
-	return mysql.PeerState{Reachable: true, MarkerUser: "dbpanel_repl@%", MarkerA: m, MarkerC: m}
+	return mysql.PeerState{Reachable: true, MarkerUser: "dbpanel_cek@%", MarkerA: m, MarkerC: m}
 }
 
 func lockFor(uuid, nonce string) mysql.PromoteMarker {
@@ -269,8 +269,8 @@ func TestFinishPromoteRecordUnreadableOldMasterUnreadableP328(t *testing.T) {
 	}{
 		"marker unreadable": {mysql.PeerState{Reachable: true, MarkerErr: fmt.Errorf("tanda rusak")}, "tanda rusak"},
 		"wrong account": {mysql.PeerState{Reachable: true, MarkerUser: "root@localhost"},
-			"dibaca dengan akun root@localhost, bukan dbpanel_repl"},
-		"readings differ": {mysql.PeerState{Reachable: true, MarkerUser: "dbpanel_repl@%", MarkerA: lockFor(r.replicaServerID, nonceA)},
+			"dibaca dengan akun root@localhost, bukan dbpanel_cek"},
+		"readings differ": {mysql.PeerState{Reachable: true, MarkerUser: "dbpanel_cek@%", MarkerA: lockFor(r.replicaServerID, nonceA)},
 			"dua pembacaan berbeda"},
 	} {
 		fm.set(c.st)

@@ -383,7 +383,7 @@ func TestSetRoleMasterP412WithChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec("CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_repl'"); err != nil {
+	if _, err := db.Exec("CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_cek'"); err != nil {
 		t.Fatal(err)
 	}
 	dir := roleDir(t, "unassigned")

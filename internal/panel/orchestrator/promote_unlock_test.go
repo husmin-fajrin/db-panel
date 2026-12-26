@@ -121,7 +121,7 @@ func TestUnlockPromoteLockAfterKeptLock(t *testing.T) {
 	}
 	var u proto.UnlockPromoteParams
 	g.m.params("mysql.unlockPromote", &u)
-	if u.Candidate.Host != "10.0.0.2" || u.Candidate.User != "dbpanel_repl" || u.Candidate.Port != 3306 || u.Candidate.Password != replPW {
+	if u.Candidate.Host != "10.0.0.2" || u.Candidate.User != "dbpanel_cek" || u.Candidate.Port != 3306 || u.Candidate.Password != replPW {
 		t.Fatalf("unlock params = %+v, want the candidate's credential", u.Candidate)
 	}
 	for _, fa := range []*fakeAgent{g.c, g.b, g.d} {

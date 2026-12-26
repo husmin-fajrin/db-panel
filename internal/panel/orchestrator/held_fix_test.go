@@ -108,7 +108,7 @@ func heldAccountless(t *testing.T, held bool) (*env, *fakeAgent, *bytes.Buffer) 
 	logs := &bytes.Buffer{}
 	e.r.log = slog.New(slog.NewTextHandler(logs, nil))
 	m := e.connectedMaster("db-master")
-	topo, err := e.st.CreateTopology(m.id, "dbpanel_repl", []byte("not sealed by this panel"), "10.0.0.1", 3306)
+	topo, err := e.st.CreateTopology(m.id, "dbpanel_cek", []byte("not sealed by this panel"), "10.0.0.1", 3306)
 	if err != nil {
 		t.Fatal(err)
 	}

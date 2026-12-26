@@ -1236,7 +1236,7 @@ func TestFollowsOrLockedPerfSchemaOffAsks(t *testing.T) {
 	if asks("plain server") {
 		t.Errorf("plain server: set-role would ask")
 	}
-	execOn(t, inst, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_repl'")
+	execOn(t, inst, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_cek'")
 	if !asks("replication channel") {
 		t.Errorf("replication channel: set-role would not ask")
 	}

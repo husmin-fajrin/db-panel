@@ -112,8 +112,8 @@ func TestRepointUsesReplicaAccount(t *testing.T) {
 	r.promoteB()
 
 	p := r.params()
-	p.ReplUser, p.ReplPassword = "dbpanel_repl", password
-	wantRefused(t, "the shared account as the replica's", r.dispatch("mysql.repoint", p), "akun dbpanel_repl bukan akun replikasi per replika")
+	p.ReplUser, p.ReplPassword = "dbpanel_cek", password
+	wantRefused(t, "the shared account as the replica's", r.dispatch("mysql.repoint", p), "akun dbpanel_cek bukan akun replikasi per replika")
 	r.wantUntouched("refused account")
 
 	p.ReplUser = user

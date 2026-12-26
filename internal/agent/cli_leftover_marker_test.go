@@ -12,7 +12,7 @@ import (
 )
 
 // P418 (spec section 9), character for character; %s is the cause.
-const wantP418 = "tanda kunci promote lama masih ada di MySQL server ini (%s); agent mencoba menggantinya setiap 30 detik. Selama itu server ini tidak dikunci lagi (mengunci dari panel dan sudo dbpanel agent lock-master ditolak). Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent)"
+const wantP418 = "tanda kunci promote lama masih ada di MySQL server ini (%s); agent mencoba menggantinya setiap 30 detik. Selama itu server ini tidak dikunci lagi (mengunci dari panel dan sudo dbpanel agent lock-master ditolak). Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_cek (lihat log agent)"
 
 // rigLeftoverU is a marker of the -u form (64 characters).
 const rigLeftoverU = rigLockMarker + "-u"

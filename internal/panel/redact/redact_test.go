@@ -36,14 +36,14 @@ var quoteCases = []struct {
 		""}, // dicek di bawah: tanpa Budi, rs, INSERT
 	{"nilai menempel kata", "entry x'Budi' ditolak", "entry x'…' ditolak"},
 	{"apostrof di akhir", "Can't connect to MySQL server on 'db1' (111)", "Can't connect to MySQL server on '…' (111)"},
-	{"akun panel tetap", "DROP USER 'dbpanel_repl'@'%', 'dbpanel_repl'@'10.0.0.%';",
-		"DROP USER 'dbpanel_repl'@'%', 'dbpanel_repl'@'10.0.0.%';"},
+	{"akun panel tetap", "DROP USER 'dbpanel_cek'@'%', 'dbpanel_cek'@'10.0.0.%';",
+		"DROP USER 'dbpanel_cek'@'%', 'dbpanel_cek'@'10.0.0.%';"},
 	{"akun dump panel tetap", "GRANT FLUSH_TABLES ON *.* TO 'dbpanel_dump_9ec8cc7d'@'10.0.0.2' WITH GRANT OPTION",
 		"GRANT FLUSH_TABLES ON *.* TO 'dbpanel_dump_9ec8cc7d'@'10.0.0.2' WITH GRANT OPTION"},
 	{"akun lain disensor", "Access denied for user 'dbpanel'@'h', 'Budi'@'10.0.0.9'", "Access denied for user '…'@'…', '…'@'…'"},
-	{"nilai mirip akun panel", "Duplicate entry 'dbpanel_repl Budi' for key 'k'", "Duplicate entry '…' for key '…'"},
+	{"nilai mirip akun panel", "Duplicate entry 'dbpanel_cek Budi' for key 'k'", "Duplicate entry '…' for key '…'"},
 	{"host tanpa akun panel", "'x'@'10.0.0.1'", "'…'@'…'"},
-	{"bukan host", "'dbpanel_repl'@'Budi Santoso'", "'dbpanel_repl'@'…'"},
+	{"bukan host", "'dbpanel_cek'@'Budi Santoso'", "'dbpanel_cek'@'…'"},
 	{"query update", "Error 'Duplicate entry 'x' for key 'k'' on query. Default database: 'rs'. Query: 'UPDATE pasien SET alamat='Jl Mawar' WHERE nik=3201234567890001'",
 		"Error '…' on query. Default database: '…'. Query: '…'"},
 	{"query insert", "Error 'Duplicate entry '7' for key 'PRIMARY'' on query. Default database: 'rs'. Query: 'INSERT INTO pasien VALUES (7, 'Budi', 81234567890, NULL)'",
@@ -66,7 +66,7 @@ var quoteCases = []struct {
 	{"literal heksa", "entry x'ab' ditolak", "entry x'…' ditolak"},
 	{"literal bit", "nilai b'1010' dan X'4275' ditolak", "nilai b'…' dan X'…' ditolak"},
 	{"host angka saja", "'dbpanel_a'@'3201234567890001'", "'dbpanel_a'@'…'"},
-	{"host ipv6 tetap", "'dbpanel_repl'@'fe80::1'", "'dbpanel_repl'@'fe80::1'"},
+	{"host ipv6 tetap", "'dbpanel_cek'@'fe80::1'", "'dbpanel_cek'@'fe80::1'"},
 	{"backtick tetap", "Table `rs`.`pasien` doesn't exist", "Table `rs`.`pasien` doesn't exist"},
 	// SEC-74: values holding a quote then a non-word character or a
 	// newline, parse errors, and cut messages leave no fragment.

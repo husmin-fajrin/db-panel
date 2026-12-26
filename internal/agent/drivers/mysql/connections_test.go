@@ -333,7 +333,7 @@ func TestGroupConnectionsHidesOnlyWhatIsAllowed(t *testing.T) {
 		{Name: sql, Host: "", User: "root", AgentAcct: true},                               // local admin
 		{Name: sql, Host: "10.0.0.9", User: "root", AgentAcct: true, Tagged: true},         // tag from a remote host: admin account
 		{Name: sql, Host: "127.0.0.1", User: "app", Tagged: true},                          // another account tagged: counted
-		{Name: sql, Host: "10.0.0.9", User: "dbpanel_repl"},                                // hidden: service
+		{Name: sql, Host: "10.0.0.9", User: "dbpanel_cek"},                                 // hidden: service
 		{Name: sql, Host: "10.0.0.9", User: "dbpanel_dump_0123abcd"},                       // hidden: service
 		{Name: sql, Host: "10.0.0.9", User: "dbpanel_dump_0123abcdef"},                     // not the pattern: counted
 		{Name: sql, Host: "10.0.0.9", User: "dbpanel_admin"},                               // admin account
@@ -378,7 +378,7 @@ func TestConnectionsShowsDbpanelAdminFromOtherHost(t *testing.T) {
 	ip := nonLoopbackIPv4(t)
 	inst := testmysql.Start(t, testmysql.Options{ExtraArgs: []string{"bind-address=0.0.0.0", "skip-name-resolve=ON"}})
 	execAll(t, rootDB(t, inst), "CREATE DATABASE toko")
-	for _, u := range []string{"dbpanel_admin", "dbpanel_repl", "dbpanel_dump_0123abcd", "dbpanel_lain"} {
+	for _, u := range []string{"dbpanel_admin", "dbpanel_cek", "dbpanel_dump_0123abcd", "dbpanel_lain"} {
 		execAll(t, rootDB(t, inst), "CREATE USER '"+u+"'@'%' IDENTIFIED BY 'Pw-1-"+u+"'", "GRANT ALL ON *.* TO '"+u+"'@'%'")
 		pool, err := sql.Open("mysql", fmt.Sprintf("%s:Pw-1-%s@tcp(%s:%d)/toko?tls=preferred", u, u, ip, inst.Port))
 		if err != nil {

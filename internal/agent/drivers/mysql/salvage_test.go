@@ -276,7 +276,7 @@ func TestSalvageAndLeftoverOnlyWhenQuarantined(t *testing.T) {
 		cmd    string
 		params any
 	}{
-		{"mysql.leftover", proto.LeftoverParams{NewMaster: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "x"}}},
+		{"mysql.leftover", proto.LeftoverParams{NewMaster: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "x"}}},
 		{"mysql.salvage", proto.SalvageParams{GTIDSet: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1"}},
 		{"mysql.salvageList", nil},
 		{"mysql.salvageRead", proto.SalvageReadParams{Name: "20261107T080910Z-42.sql"}},

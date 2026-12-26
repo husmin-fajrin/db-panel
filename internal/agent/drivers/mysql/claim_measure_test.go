@@ -5,13 +5,13 @@ package mysql_test
 // otherwise fails here before the claim and lease code relies on it.
 //
 // Measured 2026-12-12 on mysqld 8.0.46-0ubuntu0.24.04.5 (admin = root over
-// the socket; dbpanel_repl made by CreateReplUser, REPLICATION SLAVE and
-// BACKUP_ADMIN only; sessions of dbpanel_repl over TCP with TLS):
+// the socket; dbpanel_cek made by CreateReplUser, REPLICATION SLAVE and
+// BACKUP_ADMIN only; sessions of dbpanel_cek over TCP with TLS):
 //
-//	UD1  with read_only and super_read_only ON, dbpanel_repl GET_LOCK(claim,0)
-//	     = 1; admin GET_LOCK(sewa,0) = 1; dbpanel_repl IS_FREE_LOCK(sewa) = 0
+//	UD1  with read_only and super_read_only ON, dbpanel_cek GET_LOCK(claim,0)
+//	     = 1; admin GET_LOCK(sewa,0) = 1; dbpanel_cek IS_FREE_LOCK(sewa) = 0
 //	     and IS_USED_LOCK(sewa) = the admin's CONNECTION_ID(); admin sees
-//	     USER=dbpanel_repl, HOST="localhost:<port>" in PROCESSLIST.
+//	     USER=dbpanel_cek, HOST="localhost:<port>" in PROCESSLIST.
 //	UD2  a stranger's RELEASE_LOCK = 0 and the lock stays; the stranger's
 //	     KILL fails with errno 1095 (not owner of thread); the lock is free
 //	     after the holder's RELEASE_LOCK, after its connection closed, after
@@ -50,7 +50,7 @@ package mysql_test
 //	     separated by ",\n", intervals as 1-3:5:7-8; unchanged by a restart.
 //	UD8  after CLONE the recipient has no channel row (SHOW REPLICA STATUS,
 //	     mysql.slave_master_info, replication_connection_configuration: 0).
-//	UD9' with LOCK INSTANCE FOR BACKUP held by dbpanel_repl: the lift
+//	UD9' with LOCK INSTANCE FOR BACKUP held by dbpanel_cek: the lift
 //	     (super_read_only = OFF) and the put-back (= ON) return at once, with
 //	     or without lock_wait_timeout, when nothing else waits (9a). The
 //	     real MarkPromote("dbp-nobody") returns after 10.0 s with errno 1205
@@ -114,7 +114,7 @@ const (
 	cmClaim = "dbpanel_promote_claim"
 )
 
-// cmRig is one instance with dbpanel_repl made as the agent makes it; the
+// cmRig is one instance with dbpanel_cek made as the agent makes it; the
 // admin account is the harness's root over the socket.
 type cmRig struct {
 	inst  *testmysql.Instance
@@ -124,8 +124,8 @@ type cmRig struct {
 func cmStart(t *testing.T, extra ...string) *cmRig {
 	t.Helper()
 	inst := testmysql.Start(t, testmysql.Options{ExtraArgs: extra})
-	if err := mysql.CreateReplUser(context.Background(), inst.Host(),
-		proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: replPassword}); err != nil {
+	if err := testmysql.CreateReplUser(context.Background(), inst.Host(),
+		testmysql.ReplUserParams{User: "dbpanel_cek", FromHost: "%", Password: replPassword}); err != nil {
 		t.Fatal(err)
 	}
 	return &cmRig{inst: inst, admin: rootDB(t, inst)}
@@ -153,7 +153,7 @@ func (r *cmRig) open(t *testing.T, user, password, addr string) *sql.DB {
 	return db
 }
 
-func (r *cmRig) repl(t *testing.T) *sql.DB { return r.open(t, "dbpanel_repl", replPassword, "") }
+func (r *cmRig) repl(t *testing.T) *sql.DB { return r.open(t, "dbpanel_cek", replPassword, "") }
 
 // pin takes one session out of db.
 func cmPin(t *testing.T, db *sql.DB) (*sql.Conn, uint64) {
@@ -396,9 +396,9 @@ func TestClaimMeasurements(t *testing.T) {
 		admC, admID := cmPin(t, r.admin)
 
 		got := cmMustQ(t, replC, "SELECT GET_LOCK(?, 0)", cmClaim)
-		t.Logf("dbpanel_repl GET_LOCK(%q, 0) = %s", cmClaim, cmShow(got))
+		t.Logf("dbpanel_cek GET_LOCK(%q, 0) = %s", cmClaim, cmShow(got))
 		if !got.Valid || got.Int64 != 1 {
-			t.Errorf("dbpanel_repl GET_LOCK(claim) = %s, want 1", cmShow(got))
+			t.Errorf("dbpanel_cek GET_LOCK(claim) = %s, want 1", cmShow(got))
 		}
 		got = cmMustQ(t, admC, "SELECT GET_LOCK(?, 0)", cmSewa)
 		t.Logf("admin GET_LOCK(%q, 0) = %s", cmSewa, cmShow(got))
@@ -407,7 +407,7 @@ func TestClaimMeasurements(t *testing.T) {
 		}
 		free := cmMustQ(t, replC, "SELECT IS_FREE_LOCK(?)", cmSewa)
 		used := cmMustQ(t, replC, "SELECT IS_USED_LOCK(?)", cmSewa)
-		t.Logf("dbpanel_repl IS_FREE_LOCK(sewa) = %s, IS_USED_LOCK(sewa) = %s (admin CONNECTION_ID() = %d)", cmShow(free), cmShow(used), admID)
+		t.Logf("dbpanel_cek IS_FREE_LOCK(sewa) = %s, IS_USED_LOCK(sewa) = %s (admin CONNECTION_ID() = %d)", cmShow(free), cmShow(used), admID)
 		if !free.Valid || free.Int64 != 0 {
 			t.Errorf("IS_FREE_LOCK(sewa) = %s, want 0", cmShow(free))
 		}
@@ -418,13 +418,13 @@ func TestClaimMeasurements(t *testing.T) {
 		if err := admC.QueryRowContext(ctx, "SELECT USER, HOST FROM information_schema.PROCESSLIST WHERE ID = ?", replID).Scan(&user, &host); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("admin PROCESSLIST row of dbpanel_repl's session %d: USER=%q HOST=%q", replID, user, host)
-		if user != "dbpanel_repl" || host == "" {
-			t.Errorf("PROCESSLIST = %q, %q; want dbpanel_repl and a non-empty host", user, host)
+		t.Logf("admin PROCESSLIST row of dbpanel_cek's session %d: USER=%q HOST=%q", replID, user, host)
+		if user != "dbpanel_cek" || host == "" {
+			t.Errorf("PROCESSLIST = %q, %q; want dbpanel_cek and a non-empty host", user, host)
 		}
-		// The claim is held by dbpanel_repl's session: admin sees its holder.
+		// The claim is held by dbpanel_cek's session: admin sees its holder.
 		holder := cmMustQ(t, admC, "SELECT IS_USED_LOCK(?)", cmClaim)
-		t.Logf("admin IS_USED_LOCK(claim) = %s (dbpanel_repl session %d)", cmShow(holder), replID)
+		t.Logf("admin IS_USED_LOCK(claim) = %s (dbpanel_cek session %d)", cmShow(holder), replID)
 		if !holder.Valid || uint64(holder.Int64) != replID {
 			t.Errorf("admin IS_USED_LOCK(claim) = %s, want %d", cmShow(holder), replID)
 		}
@@ -443,9 +443,9 @@ func TestClaimMeasurements(t *testing.T) {
 		if v := cmMustQ(t, holderC, "SELECT GET_LOCK(?, 0)", cmSewa); !v.Valid || v.Int64 != 1 {
 			t.Fatalf("holder GET_LOCK = %s", cmShow(v))
 		}
-		// a: dbpanel_repl cannot release it.
+		// a: dbpanel_cek cannot release it.
 		rel := cmMustQ(t, replC, "SELECT RELEASE_LOCK(?)", cmSewa)
-		t.Logf("a: dbpanel_repl RELEASE_LOCK(sewa) on the admin's lock = %s", cmShow(rel))
+		t.Logf("a: dbpanel_cek RELEASE_LOCK(sewa) on the admin's lock = %s", cmShow(rel))
 		if !rel.Valid || rel.Int64 != 0 {
 			t.Errorf("RELEASE_LOCK by a stranger = %s, want 0", cmShow(rel))
 		}
@@ -454,11 +454,11 @@ func TestClaimMeasurements(t *testing.T) {
 		if !still.Valid || uint64(still.Int64) != holderID {
 			t.Errorf("lock after a stranger's RELEASE_LOCK: IS_USED_LOCK = %s, want %d", cmShow(still), holderID)
 		}
-		// b: dbpanel_repl cannot KILL the admin's session.
+		// b: dbpanel_cek cannot KILL the admin's session.
 		_, err := replC.ExecContext(ctx, fmt.Sprintf("KILL %d", holderID))
-		t.Logf("b: dbpanel_repl KILL %d: %s", holderID, cmErrno(err))
+		t.Logf("b: dbpanel_cek KILL %d: %s", holderID, cmErrno(err))
 		if err == nil {
-			t.Error("dbpanel_repl could KILL the admin's session")
+			t.Error("dbpanel_cek could KILL the admin's session")
 		}
 		if v, err := cmQ(holderC, "SELECT 1"); err != nil || v.Int64 != 1 {
 			t.Errorf("holder session after the refused KILL: %v, %v", v, err)
@@ -579,9 +579,9 @@ func TestClaimMeasurements(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Control, recorded: 65 characters.
-		_, err65 := conn.ExecContext(ctx, "GRANT SELECT ON `"+name+"x`.* TO dbpanel_repl@'%'")
+		_, err65 := conn.ExecContext(ctx, "GRANT SELECT ON `"+name+"x`.* TO dbpanel_cek@'%'")
 		t.Logf("control: GRANT on a 65-character schema name: %s", cmErrno(err65))
-		if _, err := conn.ExecContext(ctx, "GRANT SELECT ON `"+name+"`.* TO dbpanel_repl@'%'"); err != nil {
+		if _, err := conn.ExecContext(ctx, "GRANT SELECT ON `"+name+"`.* TO dbpanel_cek@'%'"); err != nil {
 			t.Fatalf("GRANT on the 64-character name: %s", cmErrno(err))
 		}
 		t.Log("GRANT SELECT ON the 64-character name: accepted")
@@ -938,7 +938,7 @@ func TestClaimMeasurements(t *testing.T) {
 			t.Logf("%s: @@GLOBAL.gtid_executed = %q", when, g)
 			return g
 		}
-		raw("fresh instance with dbpanel_repl created")
+		raw("fresh instance with dbpanel_cek created")
 		conn, err := r.admin.Conn(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -1001,7 +1001,7 @@ func TestClaimMeasurements(t *testing.T) {
 		fillMaster(t, mdb)
 		replUser(t, master)
 		rdb := rootDB(t, replica)
-		execAll(t, rdb, fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=%d, SOURCE_USER='dbpanel_repl', SOURCE_PASSWORD=%s, SOURCE_AUTO_POSITION=1, SOURCE_SSL=1",
+		execAll(t, rdb, fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=%d, SOURCE_USER='dbpanel_cek', SOURCE_PASSWORD=%s, SOURCE_AUTO_POSITION=1, SOURCE_SSL=1",
 			master.Port, sqlLiteral(replPassword)))
 		count := func(db *sql.DB, q string) int {
 			var n int
@@ -1042,7 +1042,7 @@ func TestClaimMeasurements(t *testing.T) {
 	})
 
 	// U-D9' (spec 12, m7): the lift path under LOCK INSTANCE FOR BACKUP held
-	// by dbpanel_repl (it has BACKUP_ADMIN), split so that a put-back blocked
+	// by dbpanel_cek (it has BACKUP_ADMIN), split so that a put-back blocked
 	// directly by the backup lock can be told from one queued behind a
 	// GRANT that waits.
 	t.Run("UD9a_PutBackBehindBackupLockOnly", func(t *testing.T) {
@@ -1101,11 +1101,11 @@ func TestClaimMeasurements(t *testing.T) {
 			t.Logf("full error: %v", err)
 		}
 		t.Logf("immediately: flags %s; threads: %s", cmFlagsStr(t, r.admin), cmProc(t, r.admin))
-		t.Logf("immediately: grants of dbpanel_repl: %q", cmGrants(t, r.admin))
+		t.Logf("immediately: grants of dbpanel_cek: %q", cmGrants(t, r.admin))
 		b.release(t)
 		settle := cmSettle(t, r.admin, 20*time.Second)
 		t.Logf("after UNLOCK INSTANCE and %v of settling: flags %s; threads: %s", settle.Round(time.Millisecond), cmFlagsStr(t, r.admin), cmProc(t, r.admin))
-		t.Logf("after settling: grants of dbpanel_repl: %q", cmGrants(t, r.admin))
+		t.Logf("after settling: grants of dbpanel_cek: %q", cmGrants(t, r.admin))
 		time.Sleep(3 * time.Second)
 		t.Logf("3 s later: flags %s; grants %q", cmFlagsStr(t, r.admin), cmGrants(t, r.admin))
 		// S4: with a backup lock visible nothing is lifted; the path returns
@@ -1140,7 +1140,7 @@ func TestClaimMeasurements(t *testing.T) {
 			if _, err := gconn.ExecContext(gctx, "SET SESSION sql_log_bin=0"); err != nil {
 				return err
 			}
-			_, err := gconn.ExecContext(gctx, "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_repl@'%'")
+			_, err := gconn.ExecContext(gctx, "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_cek@'%'")
 			return err
 		})
 		cancel()
@@ -1258,7 +1258,7 @@ func TestClaimMeasurements(t *testing.T) {
 	})
 
 	t.Run("UD10b_BoundedRelockBehindBackupLock", func(t *testing.T) {
-		// A case that CAN block: dbpanel_repl holds the backup lock, and the
+		// A case that CAN block: dbpanel_cek holds the backup lock, and the
 		// guard's re-lock (SET GLOBAL super_read_only = ON) runs on a session
 		// with lock_wait_timeout = 2 (spec 14 item 1), then, as the U-D10
 		// fallback, with the default timeout and KILL QUERY after 2 s.
@@ -1290,7 +1290,7 @@ func TestClaimMeasurements(t *testing.T) {
 		gconn, _ := cmPin(t, rootDBOne(t, r))
 		gctx, gcancel := context.WithTimeout(ctx, time.Second)
 		gconn.ExecContext(gctx, "SET SESSION sql_log_bin=0")
-		gconn.ExecContext(gctx, "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_repl@'%'")
+		gconn.ExecContext(gctx, "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_cek@'%'")
 		gcancel()
 		t.Logf("threads with the GRANT queued: %s", cmProc(t, r.admin))
 		a2, _ := cmPin(t, rootDBOne(t, r))
@@ -1349,7 +1349,7 @@ func TestClaimMeasurements(t *testing.T) {
 		g, gid := cmPin(t, rootDBOne(t, r))
 		gctx, cancel := context.WithTimeout(ctx, time.Second)
 		g.ExecContext(gctx, "SET SESSION sql_log_bin=0")
-		_, gerr := g.ExecContext(gctx, "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_repl@'%'")
+		_, gerr := g.ExecContext(gctx, "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_cek@'%'")
 		cancel()
 		t.Logf("GRANT (session %d) abandoned after 1 s: %s; threads: %s", gid, cmErrno(gerr), cmProc(t, r.admin))
 		lift, lid := cmPin(t, rootDBOne(t, r))
@@ -1362,7 +1362,7 @@ func TestClaimMeasurements(t *testing.T) {
 
 	t.Run("UD17b_ReplStatementsWithBackupLock", func(t *testing.T) {
 		// Both flags ON, the backup lock held by another session (root); as
-		// dbpanel_repl, every statement the account can send (those the
+		// dbpanel_cek, every statement the account can send (those the
 		// agent and the candidate use, and those a hostile holder of its
 		// password could add). Does any of them wait, rather than be refused
 		// at once by read_only or a missing privilege?
@@ -1386,8 +1386,8 @@ func TestClaimMeasurements(t *testing.T) {
 			"SET PASSWORD = " + pw,
 			"ALTER USER CURRENT_USER() IDENTIFIED BY " + pw,
 			"ALTER USER CURRENT_USER() ATTRIBUTE '{\"ud17\": 1}'",
-			"GRANT SELECT ON `dbp-ud17`.* TO dbpanel_repl@'%'",
-			"REVOKE SELECT ON `dbp-ud17`.* FROM dbpanel_repl@'%'",
+			"GRANT SELECT ON `dbp-ud17`.* TO dbpanel_cek@'%'",
+			"REVOKE SELECT ON `dbp-ud17`.* FROM dbpanel_cek@'%'",
 			"CREATE DATABASE ud17b",
 			"CREATE TEMPORARY TABLE test.ud17t (a INT)",
 			"CREATE USER ud17u@'%'",
@@ -1416,7 +1416,7 @@ func TestClaimMeasurements(t *testing.T) {
 		}
 		for _, q := range stmts {
 			c, id := cmPin(t, r.repl(t))
-			cmProbe(t, r.admin, c, id, "dbpanel_repl", q, 3*time.Second)
+			cmProbe(t, r.admin, c, id, "dbpanel_cek", q, 3*time.Second)
 			c.Close()
 		}
 		if _, err := holder.ExecContext(ctx, "UNLOCK INSTANCE"); err != nil {
@@ -1427,7 +1427,7 @@ func TestClaimMeasurements(t *testing.T) {
 	})
 
 	t.Run("UD17c_PrivilegedDDLAndGrantWithFlagsOn", func(t *testing.T) {
-		// Both flags ON, the backup lock held by dbpanel_repl; as root: does a
+		// Both flags ON, the backup lock held by dbpanel_cek; as root: does a
 		// DDL or a GRANT queue (U-D9g says a GRANT does)? Then, in a second
 		// part, statements abandoned by their clients stay queued while the
 		// backup lock is released and the flags stay ON: refused with 1290,
@@ -1439,9 +1439,9 @@ func TestClaimMeasurements(t *testing.T) {
 		b := r.holdBackup(t)
 		for _, q := range []string{
 			"CREATE DATABASE ud17c",
-			"GRANT SELECT ON `dbp-ud17`.* TO dbpanel_repl@'%'",
+			"GRANT SELECT ON `dbp-ud17`.* TO dbpanel_cek@'%'",
 			"CREATE USER ud17u@'%'",
-			"ALTER USER dbpanel_repl@'%' ATTRIBUTE '{\"ud17\": 1}'",
+			"ALTER USER dbpanel_cek@'%' ATTRIBUTE '{\"ud17\": 1}'",
 			"CREATE TABLE mysql.ud17x (a INT)",
 			"SET GLOBAL max_connections = 500",
 			"SET PERSIST max_connections = 500",
@@ -1458,7 +1458,7 @@ func TestClaimMeasurements(t *testing.T) {
 			done chan error
 		}
 		var qs []queued
-		for _, q := range []string{"CREATE DATABASE ud17c2", "GRANT SELECT ON `dbp-ud17c`.* TO dbpanel_repl@'%'"} {
+		for _, q := range []string{"CREATE DATABASE ud17c2", "GRANT SELECT ON `dbp-ud17c`.* TO dbpanel_cek@'%'"} {
 			c, _ := cmPin(t, rootDBOne(t, r))
 			e := queued{q: q, done: make(chan error, 1)}
 			go func() {
@@ -1642,7 +1642,7 @@ func cmPinNew(t *testing.T, r *cmRig) *sql.Conn {
 	return c
 }
 
-// cmBackup is a session of dbpanel_repl holding LOCK INSTANCE FOR BACKUP.
+// cmBackup is a session of dbpanel_cek holding LOCK INSTANCE FOR BACKUP.
 type cmBackup struct {
 	conn *sql.Conn
 	id   uint64
@@ -1763,10 +1763,10 @@ func cmSettle(t *testing.T, db *sql.DB, max time.Duration) time.Duration {
 	return time.Since(start)
 }
 
-// cmGrants is the dbp- grants of dbpanel_repl@%.
+// cmGrants is the dbp- grants of dbpanel_cek@%.
 func cmGrants(t *testing.T, db *sql.DB) []string {
 	t.Helper()
-	rows, err := db.Query("SHOW GRANTS FOR dbpanel_repl@'%'")
+	rows, err := db.Query("SHOW GRANTS FOR dbpanel_cek@'%'")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -41,7 +41,7 @@ import (
 //     answered.
 //  4. Otherwise the CA file is written when Verify needs it and it is
 //     absent; the channel is pointed at the new master (SSL, verified
-//     when Verify), logging in as ReplUser when given (the peers are
+//     when Verify), logging in as ReplUser (required; the peers are
 //     always read with the new master's account); a failure up to here
 //     starts replication on the old channel again. START REPLICA; the source pin moves; the receiver is
 //     watched for up to repointIOWait. A connection error MySQL retries
@@ -55,6 +55,10 @@ import (
 // instead. A clean repoint (no errant transactions) clears the hold and
 // the promote record before START REPLICA; when that fails, replication
 // is not started and the error says so.
+
+// textReplUserRequired refuses a repoint that names no account for the
+// channel: the check login holds no privilege to replicate with.
+const textReplUserRequired = "parameter repl_user wajib diisi"
 
 // repointIOWait bounds the wait for the receiver after START REPLICA.
 var repointIOWait = 15 * time.Second
@@ -92,7 +96,10 @@ func (d *Driver) registerRepoint(reg *commands.Registry) {
 		if (p.ReplUser == "") != (p.ReplPassword == "") {
 			return nil, &commands.ParamError{Msg: textReplAccountHalf}
 		}
-		if p.ReplUser != "" && !replicaAccountRe.MatchString(p.ReplUser) {
+		if p.ReplUser == "" {
+			return nil, &commands.ParamError{Msg: textReplUserRequired}
+		}
+		if !replicaAccountRe.MatchString(p.ReplUser) {
 			return nil, &commands.ParamError{Msg: fmt.Sprintf(textNotReplicaAccount, p.ReplUser)}
 		}
 		if err := validateFilter(p.Databases); err != nil {
@@ -143,10 +150,8 @@ func (d *Driver) repoint(ctx context.Context, h Host, p proto.RepointParams, caP
 	src := proto.ReplicationSourceParams{Host: nm.Host, Port: nm.Port, User: nm.User, Password: nm.Password,
 		SSL: true, VerifyServerCert: p.Verify, Databases: p.Databases}
 	// The channel logs in as the replica's own account; the peers are read
-	// with the new master's.
-	if p.ReplUser != "" {
-		src.User, src.Password = p.ReplUser, p.ReplPassword
-	}
+	// with the check login (new_master).
+	src.User, src.Password = p.ReplUser, p.ReplPassword
 	caPath := filepath.Join(TLSDir(h.Layout()), tlsCAFile)
 	writeCA := false
 	if p.Verify {

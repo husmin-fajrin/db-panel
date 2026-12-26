@@ -71,16 +71,16 @@ var (
 		"'dbpanel_r9_00000001'@'192.0.2.2'",
 		"'dbpanel_r9_00000001'@'192.0.2.3'",
 		"'dbpanel_klon_00000002'@'192.0.2.3'",
-		"'dbpanel_repl'@'192.0.2.4'",
-		"'dbpanel_repl'@'%'",
+		"'dbpanel_cek'@'192.0.2.4'",
+		"'dbpanel_cek'@'%'",
 	}
 	foreignAccounts = []string{
 		"'app'@'%'",
 		"'DBPANEL_R9_00000001'@'%'",
 		"'dbpanel_r9_0000001'@'%'",
 		"'dbpanel_r9_00000001x'@'%'",
-		"'dbpanel_repl2'@'%'",
-		"'DBPANEL_REPL'@'%'",
+		"'dbpanel_cek2'@'%'",
+		"'DBPANEL_CEK'@'%'",
 		"'dbpanel_klon_00000002x'@'%'",
 	}
 )
@@ -103,25 +103,24 @@ func makeAccounts(t *testing.T, db *sql.DB, names []string) {
 }
 
 // wantCheckLogin checks that inst has one check login, at '%', that takes
-// password over TLS only and holds today's grants.
+// password over TLS only and holds nothing.
 func wantCheckLogin(t *testing.T, inst *testmysql.Instance, password string) {
 	t.Helper()
 	db := rootDB(t, inst)
 	var rows []string
 	for _, n := range accountNamesOf(t, db) {
-		if strings.HasPrefix(n, "dbpanel_repl@") {
+		if strings.HasPrefix(n, "dbpanel_cek@") {
 			rows = append(rows, n)
 		}
 	}
-	if !slices.Equal(rows, []string{"dbpanel_repl@%"}) {
+	if !slices.Equal(rows, []string{"dbpanel_cek@%"}) {
 		t.Fatalf("check login rows = %q", rows)
 	}
 	want := []string{
-		"GRANT REPLICATION SLAVE ON *.* TO `dbpanel_repl`@`%`",
-		"GRANT BACKUP_ADMIN ON *.* TO `dbpanel_repl`@`%`",
+		"GRANT USAGE ON *.* TO `dbpanel_cek`@`%`",
 	}
 	var got []string
-	for _, g := range showGrants(t, db, "dbpanel_repl", "%") {
+	for _, g := range showGrants(t, db, "dbpanel_cek", "%") {
 		if !strings.Contains(g, "`dbp-") {
 			got = append(got, g)
 		}
@@ -129,13 +128,13 @@ func wantCheckLogin(t *testing.T, inst *testmysql.Instance, password string) {
 	if !slices.Equal(got, want) {
 		t.Errorf("check login grants = %q, want %q", got, want)
 	}
-	if _, err := loginAt(t, inst, "dbpanel_repl", password, true); err != nil {
+	if _, err := loginAt(t, inst, "dbpanel_cek", password, true); err != nil {
 		t.Errorf("check login with the new password: %v", err)
 	}
-	if _, err := loginAt(t, inst, "dbpanel_repl", password, false); err == nil {
+	if _, err := loginAt(t, inst, "dbpanel_cek", password, false); err == nil {
 		t.Error("check login without TLS was let through")
 	}
-	if _, err := loginAt(t, inst, "dbpanel_repl", "lama-Sandi-1", true); err == nil {
+	if _, err := loginAt(t, inst, "dbpanel_cek", "lama-Sandi-1", true); err == nil {
 		t.Error("the old password of the check login still works")
 	}
 }
@@ -158,7 +157,7 @@ func TestPartialFirstCopyCleansAccounts(t *testing.T) {
 	var foreign []string
 	for _, r := range accountRows(t, tdb) {
 		if !strings.HasPrefix(r, "dbpanel_r9_00000001@") && !strings.HasPrefix(r, "dbpanel_klon_00000002@") &&
-			!strings.HasPrefix(r, "dbpanel_repl@") {
+			!strings.HasPrefix(r, "dbpanel_cek@") {
 			foreign = append(foreign, r)
 		}
 	}
@@ -173,7 +172,7 @@ func TestPartialFirstCopyCleansAccounts(t *testing.T) {
 
 	var rest []string
 	for _, r := range accountRows(t, tdb) {
-		if !strings.HasPrefix(r, "dbpanel_repl@") {
+		if !strings.HasPrefix(r, "dbpanel_cek@") {
 			rest = append(rest, r)
 		}
 	}
@@ -337,7 +336,7 @@ func TestPartialFirstCopyBlockedCreateThenRetry(t *testing.T) {
 	p.CheckPassword = leakPassword
 	rig := rootRig(target)
 	done := rig.run(t, "mysql.dumpFrom", p)
-	if done.OK || !strings.HasPrefix(done.Error, "buat akun 'dbpanel_repl'@'%': MySQL menahan perubahan akun") {
+	if done.OK || !strings.HasPrefix(done.Error, "buat akun 'dbpanel_cek'@'%': MySQL menahan perubahan akun") {
 		t.Errorf("job = ok %v %q, want the check login's CREATE held back (P565)", done.OK, done.Error)
 	}
 	rig.events.mu.Lock()
@@ -395,14 +394,14 @@ func TestRebuildPartialMarkerStillWritten(t *testing.T) {
 	p := dumpParams(r.master, "toko")
 	p.CheckPassword = checkPassword
 	var old string
-	if err := r.tdb.QueryRow("SELECT HEX(authentication_string) FROM mysql.user WHERE User = 'dbpanel_repl'").Scan(&old); err != nil {
+	if err := r.tdb.QueryRow("SELECT HEX(authentication_string) FROM mysql.user WHERE User = 'dbpanel_cek'").Scan(&old); err != nil {
 		t.Fatal(err)
 	}
 	snapshotResult(t, r.rig.run(t, "mysql.dumpFrom", p))
 	tdb := rootDB(t, r.target)
 	wantMarker(t, tdb, "after the rebuild's load", int(mysql.MarkerNobody))
 	var got, ssl string
-	if err := tdb.QueryRow("SELECT HEX(authentication_string), ssl_type FROM mysql.user WHERE User = 'dbpanel_repl' AND Host = '%'").
+	if err := tdb.QueryRow("SELECT HEX(authentication_string), ssl_type FROM mysql.user WHERE User = 'dbpanel_cek' AND Host = '%'").
 		Scan(&got, &ssl); err != nil {
 		t.Fatal(err)
 	}

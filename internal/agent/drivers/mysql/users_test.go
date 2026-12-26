@@ -6,14 +6,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -44,149 +42,6 @@ func loginTCP(t *testing.T, inst *testmysql.Instance, user, password string) err
 	}
 	defer db.Close()
 	return db.PingContext(context.Background())
-}
-
-func TestCreateReplUserIdempotent(t *testing.T) {
-	inst := testmysql.Start(t, testmysql.Options{})
-	var logs bytes.Buffer
-	reg := commands.NewRegistry()
-	(&mysql.Driver{Host: inst.Host(), Logger: slog.New(slog.NewTextHandler(&logs, nil))}).Register(reg)
-	create := func(p proto.ReplUserParams) proto.Response {
-		t.Helper()
-		raw := mustJSON(t, p)
-		return reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.createReplUser", Params: raw})
-	}
-
-	const first, second = "Pw'1\\ with quotes", "second-Secret-2"
-	// An older dbpanel granted the account read and RELOAD for dumps.
-	root := rootDB(t, inst)
-	execAll(t, root, "CREATE USER dbpanel_repl@'%' IDENTIFIED BY 'old'",
-		"GRANT REPLICATION SLAVE, BACKUP_ADMIN, SELECT, RELOAD, LOCK TABLES, SHOW VIEW, TRIGGER, EVENT ON *.* TO dbpanel_repl@'%'")
-	if r := create(proto.ReplUserParams{User: "dbpanel_repl", Password: first}); !r.OK {
-		t.Fatalf("first create: %+v", r.Error)
-	}
-	if err := loginTCP(t, inst, "dbpanel_repl", first); err != nil {
-		t.Errorf("login with the first password: %v", err)
-	}
-	// Again: no error, and the password is rotated.
-	if r := create(proto.ReplUserParams{User: "dbpanel_repl", Password: second, FromHost: "%"}); !r.OK {
-		t.Fatalf("second create: %+v", r.Error)
-	}
-	if err := loginTCP(t, inst, "dbpanel_repl", second); err != nil {
-		t.Errorf("login with the rotated password: %v", err)
-	}
-	if err := loginTCP(t, inst, "dbpanel_repl", first); err == nil {
-		t.Error("the old password still works")
-	}
-
-	var hosts []string
-	rows, err := root.Query("SELECT host FROM mysql.user WHERE user = 'dbpanel_repl'")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var h string
-		if err := rows.Scan(&h); err != nil {
-			t.Fatal(err)
-		}
-		hosts = append(hosts, h)
-	}
-	rows.Close()
-	if len(hosts) != 1 || hosts[0] != "%" {
-		t.Errorf("accounts = %q, want one at %%", hosts)
-	}
-	var grants []string
-	rows, err = root.Query("SHOW GRANTS FOR 'dbpanel_repl'@'%'")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var g string
-		if err := rows.Scan(&g); err != nil {
-			t.Fatal(err)
-		}
-		grants = append(grants, g)
-	}
-	rows.Close()
-	all := strings.Join(grants, "\n")
-	// Replication and CLONE only: its password is on every replica, so it
-	// must not read tables, reset the binary log or lock the master.
-	for _, priv := range []string{"REPLICATION SLAVE", "BACKUP_ADMIN"} {
-		if !grantsInclude(grants, priv) {
-			t.Errorf("grants lack %s:\n%s", priv, all)
-		}
-	}
-	for _, priv := range []string{"SELECT", "RELOAD", "LOCK TABLES", "SHOW VIEW", "TRIGGER", "EVENT",
-		"INSERT", "UPDATE", "DELETE", "DROP", "SUPER", "CREATE USER"} {
-		if grantsInclude(grants, priv) {
-			t.Errorf("grants include %s:\n%s", priv, all)
-		}
-	}
-
-	// RequireSSL makes the account TLS-only, and off again.
-	if r := create(proto.ReplUserParams{User: "dbpanel_repl", Password: second, RequireSSL: true}); !r.OK {
-		t.Fatalf("create with RequireSSL: %+v", r.Error)
-	}
-	if got := sslType(t, root, "dbpanel_repl", "%"); got != "ANY" {
-		t.Errorf("ssl_type with RequireSSL = %q, want ANY", got)
-	}
-	if r := create(proto.ReplUserParams{User: "dbpanel_repl", Password: second}); !r.OK {
-		t.Fatalf("create without RequireSSL: %+v", r.Error)
-	}
-	if got := sslType(t, root, "dbpanel_repl", "%"); got != "" {
-		t.Errorf("ssl_type without RequireSSL = %q, want empty", got)
-	}
-
-	// A specific host is a separate account.
-	if r := create(proto.ReplUserParams{User: "dbpanel_repl", Password: second, FromHost: "10.0.0.%"}); !r.OK {
-		t.Fatalf("create for 10.0.0.%%: %+v", r.Error)
-	}
-	var n int
-	if err := root.QueryRow("SELECT COUNT(*) FROM mysql.user WHERE user = 'dbpanel_repl' AND host = '10.0.0.%'").Scan(&n); err != nil || n != 1 {
-		t.Errorf("account at 10.0.0.%%: %d, %v", n, err)
-	}
-
-	// The password literal follows the session's sql_mode.
-	execAll(t, root, "SET GLOBAL sql_mode = CONCAT(@@GLOBAL.sql_mode, ',NO_BACKSLASH_ESCAPES')")
-	const third = `back\\slash'n\'quote`
-	if r := create(proto.ReplUserParams{User: "dbpanel_repl", Password: third}); !r.OK {
-		t.Fatalf("create under NO_BACKSLASH_ESCAPES: %+v", r.Error)
-	}
-	if err := loginTCP(t, inst, "dbpanel_repl", third); err != nil {
-		t.Errorf("login with a password set under NO_BACKSLASH_ESCAPES: %v", err)
-	}
-
-	if strings.Contains(logs.String(), first) || strings.Contains(logs.String(), second) || strings.Contains(logs.String(), third) || !strings.Contains(logs.String(), "dbpanel_repl") {
-		t.Errorf("logs leak the password or miss the user:\n%s", logs.String())
-	}
-}
-
-func TestReplUserRejectsBadIdentifier(t *testing.T) {
-	reg := commands.NewRegistry()
-	(&mysql.Driver{}).Register(reg) // no host: only validation can answer
-	for _, p := range []proto.ReplUserParams{
-		{User: "", Password: "x"},
-		{User: "dbpanel_repl'@'%' IDENTIFIED BY 'x'; --", Password: "x"},
-		{User: "dbpanel_a-b", Password: "x"},
-		{User: "dbpanel_repl`", Password: "x"},
-		{User: "dbpanel_" + strings.Repeat("u", 25), Password: "x"},
-		{User: "dbpanel_repl", Password: ""},
-		{User: "dbpanel_repl", Password: "line\nbreak"},
-		{User: "dbpanel_repl", Password: "x", FromHost: "x' OR '1"},
-		{User: "dbpanel_repl", Password: "x", FromHost: "a b"},
-		{User: "dbpanel_repl", Password: "x", FromHost: `h\`},
-		{User: "dbpanel_repl", Password: "x", FromHost: strings.Repeat("h", 256)},
-		// Only accounts named dbpanel_*: never root or an application's.
-		{User: "root", Password: "x", FromHost: "localhost"},
-		{User: "simrs_app", Password: "x"},
-		{User: "repl", Password: "x"},
-		{User: "dbpanel_", Password: "x"},
-	} {
-		r := reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.createReplUser", Params: mustJSON(t, p)})
-		if r.OK || r.Error.Code != proto.CodeBadParams {
-			t.Errorf("%+v: response = %+v, want bad_params", p, r)
-		}
-	}
 }
 
 // sslType is mysql.user.ssl_type of user@host.
@@ -292,7 +147,6 @@ func TestDumpUserLifecycle(t *testing.T) {
 		{"mysql.createDumpUser", proto.DumpUserParams{User: "simrs_app", Password: "x", FromHost: "%", RequireSSL: true}},
 		{"mysql.createDumpUser", proto.DumpUserParams{User: "root", Password: "x", FromHost: "localhost", RequireSSL: true}},
 		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_x", Password: "x", RequireSSL: true}}, // no host
-		{"mysql.createReplUser", proto.ReplUserParams{User: "simrs_app", Password: "x", FromHost: "%"}},
 	} {
 		if r := call(c.cmd, c.p); r.OK || r.Error.Code != proto.CodeBadParams {
 			t.Errorf("%s %+v = %+v, want bad_params", c.cmd, c.p, r)
@@ -469,7 +323,7 @@ func TestSweepDumpUsersDropsOldOnly(t *testing.T) {
 		return reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.sweepDumpUsers", Params: mustJSON(t, p)})
 	}
 	root := rootDB(t, inst)
-	old := []string{"dbpanel_dump_00000a01@10.0.0.2", "dbpanel_dump_00000a02@%", "dbpanel_repl@%", "dbpanel_repl_2@%",
+	old := []string{"dbpanel_dump_00000a01@10.0.0.2", "dbpanel_dump_00000a02@%", "dbpanel_cek@%", "dbpanel_cek_2@%",
 		"dbpanel_admin@localhost", "dbpanelxdumpxold@%", "dbpanel_dumpxold@%", "simrs_app@%"}
 	for _, a := range append([]string{"dbpanel_dump_00000b02@10.0.0.2"}, old...) {
 		user, host, _ := strings.Cut(a, "@")
@@ -493,7 +347,7 @@ func TestSweepDumpUsersDropsOldOnly(t *testing.T) {
 	if !slices.Equal(res.Dropped, want) {
 		t.Errorf("Dropped = %q, want %q", res.Dropped, want)
 	}
-	for _, a := range []string{"dbpanel_dump_00000b02@10.0.0.2", "dbpanel_repl@%", "dbpanel_repl_2@%", "dbpanel_admin@localhost",
+	for _, a := range []string{"dbpanel_dump_00000b02@10.0.0.2", "dbpanel_cek@%", "dbpanel_cek_2@%", "dbpanel_admin@localhost",
 		"dbpanelxdumpxold@%", "dbpanel_dumpxold@%", "simrs_app@%"} {
 		user, host, _ := strings.Cut(a, "@")
 		if n := count(t, root, "SELECT COUNT(*) FROM mysql.user WHERE user = '"+user+"' AND host = '"+host+"'"); n != 1 {
@@ -508,7 +362,7 @@ func TestSweepDumpUsersDropsOldOnly(t *testing.T) {
 			t.Errorf("want one log line naming %s:\n%s", user, logs.String())
 		}
 	}
-	for _, user := range []string{"dbpanel_repl", "dbpanel_admin", "dbpanel_dump_00000b02", "dbpanelxdumpxold"} {
+	for _, user := range []string{"dbpanel_cek", "dbpanel_admin", "dbpanel_dump_00000b02", "dbpanelxdumpxold"} {
 		if strings.Contains(logs.String(), user) {
 			t.Errorf("logs name %s:\n%s", user, logs.String())
 		}
@@ -720,39 +574,36 @@ func TestDumpAccountCannotHoldGlobalLock(t *testing.T) {
 
 // TestReplicaCreatesReplUserOnceStrict: a pinned replica or quarantined
 // server (a promotion candidate preparing its own replicas) makes the
-// replication account under the master's rule: only dbpanel_repl@'%',
-// and only while no dbpanel_repl row exists at any host. The quarantined
+// check login under the master's rule: only dbpanel_cek@'%', never
+// altered, and only while no dbpanel_cek row exists at another host. The quarantined
 // server has root's rebuild approval (strict mode protects the command).
 func TestReplicaCreatesReplUserOnceStrict(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})
 	db := rootDB(t, inst)
 	for _, role := range []string{"replica", "quarantined"} {
-		execAll(t, db, "DROP USER IF EXISTS 'dbpanel_repl'@'%'", "DROP USER IF EXISTS 'dbpanel_repl'@'10.9.9.9'")
+		execAll(t, db, "DROP USER IF EXISTS 'dbpanel_cek'@'%'", "DROP USER IF EXISTS 'dbpanel_cek'@'10.9.9.9'")
 		dir := pinDir(t, role, "10.0.0.1:3306")
 		r := newPinRig(t, inst.Host(), dir)
 		if role == "quarantined" {
 			approveRebuild(t, dir, "10.0.0.1:3306")
 		}
-		for _, c := range replUserRefused {
-			wantRefused(t, role+" "+c.cmd, r.dispatch(c.cmd, c.params), "dipin sebagai "+role, "perintah mysql.createReplUser ditolak")
+		if res := ensureLogin(t, r, "rahasia-satu"); !res.Created || !res.LoginOK {
+			t.Fatalf("%s: fresh ensureCheckAccount = %+v", role, res)
 		}
-		repl := proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: "rahasia-satu"}
-		if resp := r.dispatch("mysql.createReplUser", repl); !resp.OK {
-			t.Fatalf("%s: fresh createReplUser = %+v", role, resp.Error)
+		if res := ensureLogin(t, r, "rahasia-dua"); res.Created || res.LoginOK {
+			t.Errorf("%s: ensureCheckAccount for an existing login = %+v, want neither created nor login ok", role, res)
 		}
-		repl.Password = "rahasia-dua"
-		wantRefused(t, role+": createReplUser for an existing account", r.dispatch("mysql.createReplUser", repl),
-			"sudah ada di master yang dipin")
-		if err := loginTCP(t, inst, "dbpanel_repl", "rahasia-satu"); err != nil {
-			t.Errorf("%s: replication account's password changed: %v", role, err)
+		if err := loginTLS(t, inst, "dbpanel_cek", "rahasia-satu"); err != nil {
+			t.Errorf("%s: check login's password changed: %v", role, err)
 		}
-		// A row at any other host blocks the account at '%' too.
-		execAll(t, db, "DROP USER 'dbpanel_repl'@'%'", "CREATE USER 'dbpanel_repl'@'10.9.9.9' IDENTIFIED BY 'lain'")
-		wantRefused(t, role+": createReplUser while dbpanel_repl exists at another host", r.dispatch("mysql.createReplUser", repl),
+		// A row at any other host blocks the login at '%' too.
+		execAll(t, db, "DROP USER 'dbpanel_cek'@'%'", "CREATE USER 'dbpanel_cek'@'10.9.9.9' IDENTIFIED BY 'lain'")
+		wantRefused(t, role+": ensureCheckAccount while dbpanel_cek exists at another host",
+			r.dispatch("mysql.ensureCheckAccount", proto.EnsureCheckAccountParams{Password: "rahasia-tiga"}),
 			"sudah ada di master yang dipin", "10.9.9.9")
 		var n int
-		if err := db.QueryRow("SELECT COUNT(*) FROM mysql.user WHERE user = 'dbpanel_repl' AND host = '%'").Scan(&n); err != nil || n != 0 {
-			t.Errorf("%s: dbpanel_repl@'%%' after the refusal: count %d, err %v; want none", role, n, err)
+		if err := db.QueryRow("SELECT COUNT(*) FROM mysql.user WHERE user = 'dbpanel_cek' AND host = '%'").Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s: dbpanel_cek@'%%' after the refusal: count %d, err %v; want none", role, n, err)
 		}
 	}
 }
@@ -772,7 +623,7 @@ func TestReplicaCreatesReplUserLocally(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{"SET SESSION sql_log_bin = 0", "SET GLOBAL super_read_only = OFF",
-		"DROP USER IF EXISTS 'dbpanel_repl'@'%'", "DROP USER IF EXISTS 'dbpanel_repl'@''", "SET GLOBAL super_read_only = ON"} {
+		"DROP USER IF EXISTS 'dbpanel_cek'@'%'", "DROP USER IF EXISTS 'dbpanel_cek'@''", "SET GLOBAL super_read_only = ON"} {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
@@ -781,14 +632,14 @@ func TestReplicaCreatesReplUserLocally(t *testing.T) {
 	before := gtidExecuted(t, rdb)
 
 	r := newPinRig(t, replica.Host(), pinDir(t, "replica", "127.0.0.1:3306"))
-	if resp := r.dispatch("mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: "rahasia-lokal"}); !resp.OK {
-		t.Fatalf("createReplUser on a read-only replica = %+v", resp.Error)
+	if resp := r.dispatch("mysql.ensureCheckAccount", proto.EnsureCheckAccountParams{Password: "rahasia-lokal"}); !resp.OK {
+		t.Fatalf("ensureCheckAccount on a read-only replica = %+v", resp.Error)
 	}
-	if err := loginTCP(t, replica, "dbpanel_repl", "rahasia-lokal"); err != nil {
+	if err := loginTLS(t, replica, "dbpanel_cek", "rahasia-lokal"); err != nil {
 		t.Errorf("replication account not usable on the replica: %v", err)
 	}
 	if ro, sro := variable(t, rdb, "read_only"), variable(t, rdb, "super_read_only"); ro != "ON" || sro != "ON" {
-		t.Errorf("after createReplUser: read_only %s, super_read_only %s; want ON, ON", ro, sro)
+		t.Errorf("after ensureCheckAccount: read_only %s, super_read_only %s; want ON, ON", ro, sro)
 	}
 	if after := gtidExecuted(t, rdb); after != before {
 		t.Errorf("gtid_executed changed by the account: %q -> %q", before, after)
@@ -798,63 +649,6 @@ func TestReplicaCreatesReplUserLocally(t *testing.T) {
 	synced(t, master, replica)
 	var n int
 	if err := rdb.QueryRow("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'lokal_cek'").Scan(&n); err != nil || n != 1 {
-		t.Errorf("replication after createReplUser: count %d, err %v", n, err)
+		t.Errorf("replication after ensureCheckAccount: count %d, err %v", n, err)
 	}
-}
-
-// TestCreateReplUserSerialized: concurrent mysql.createReplUser on a
-// pinned master run one at a time, so exactly one makes the account (one
-// CREATE USER, one ALTER USER for its TLS rule) and the others find it and
-// are refused: no second ALTER or GRANT reaches the account the first one
-// made, and its password stays the first one's.
-func TestCreateReplUserSerialized(t *testing.T) {
-	inst := testmysql.Start(t, testmysql.Options{})
-	db := rootDB(t, inst)
-	execAll(t, db, "SET GLOBAL log_output = 'TABLE'", "SET GLOBAL general_log = 'ON'")
-	r := newPinRig(t, inst.Host(), pinDir(t, "master", ""))
-	statements := func(prefix string) int {
-		t.Helper()
-		return count(t, db, "SELECT COUNT(*) FROM mysql.general_log WHERE command_type = 'Query' AND "+
-			"CONVERT(argument USING utf8mb4) LIKE '"+prefix+"%dbpanel_repl%'")
-	}
-	const callers = 6
-	for round := range 4 {
-		execAll(t, db, "SET GLOBAL general_log = 'OFF'", "DROP USER IF EXISTS 'dbpanel_repl'@'%'",
-			"TRUNCATE TABLE mysql.general_log", "SET GLOBAL general_log = 'ON'")
-		resps := make([]proto.Response, callers)
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		for i := range callers {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				<-start
-				resps[i] = r.dispatch("mysql.createReplUser",
-					proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: fmt.Sprintf("sandi-%d", i)})
-			}()
-		}
-		close(start)
-		wg.Wait()
-		winner := -1
-		for i, resp := range resps {
-			switch {
-			case resp.OK && winner < 0:
-				winner = i
-			case resp.OK:
-				t.Errorf("round %d: callers %d and %d both made the account", round, winner, i)
-			case !strings.Contains(resp.Error.Message, "sudah ada di master yang dipin"):
-				t.Errorf("round %d: caller %d: %+v; want the existing-account refusal", round, i, resp.Error)
-			}
-		}
-		if winner < 0 {
-			t.Fatalf("round %d: no caller made the account: %+v", round, resps)
-		}
-		if c, a, g := statements("CREATE USER"), statements("ALTER USER"), statements("GRANT"); c != 1 || a != 1 || g != 1 {
-			t.Errorf("round %d: CREATE USER %d, ALTER USER %d, GRANT %d; want one each", round, c, a, g)
-		}
-		if err := loginTCP(t, inst, "dbpanel_repl", fmt.Sprintf("sandi-%d", winner)); err != nil {
-			t.Errorf("round %d: the account does not take the first caller's password: %v", round, err)
-		}
-	}
-	execAll(t, db, "SET GLOBAL general_log = 'OFF'")
 }

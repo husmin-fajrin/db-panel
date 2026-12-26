@@ -117,7 +117,7 @@ func (c *crashRun) wantLocked(when string) {
 func (c *crashRun) wantCandidateRefusesWhileWritable(when string) {
 	c.t.Helper()
 	sro, ro := c.flags()
-	cs, err := mysql.OpenClaim(context.Background(), proto.PeerCred{Host: "127.0.0.1", Port: c.m.master.Port, User: "dbpanel_repl", Password: replPassword})
+	cs, err := mysql.OpenClaim(context.Background(), proto.PeerCred{Host: "127.0.0.1", Port: c.m.master.Port, User: "dbpanel_cek", Password: replPassword})
 	if err != nil {
 		c.t.Fatalf("%s: the candidate's claim: %v", when, err)
 	}
@@ -429,14 +429,14 @@ func (g giveUpExec) ExecContext(ctx context.Context, q string, args ...any) (sql
 	return nil, errors.New("klien menyerah dalam test: " + context.DeadlineExceeded.Error())
 }
 
-// TestClaimBlipLeavesMasterSelfOpenable (Review Focus 3): a dbpanel_repl
+// TestClaimBlipLeavesMasterSelfOpenable (Review Focus 3): a dbpanel_cek
 // session takes the claim and drops it again while no lease guard runs: M
 // opens itself through its lease session afterwards. With the guard running the
 // blip is seen: Claimed, P400, M stays locked.
 func TestClaimBlipLeavesMasterSelfOpenable(t *testing.T) {
 	blip := func(t *testing.T, c *crashRun, hold time.Duration) {
 		t.Helper()
-		cs, err := mysql.OpenClaim(context.Background(), proto.PeerCred{Host: "127.0.0.1", Port: c.m.master.Port, User: "dbpanel_repl", Password: replPassword})
+		cs, err := mysql.OpenClaim(context.Background(), proto.PeerCred{Host: "127.0.0.1", Port: c.m.master.Port, User: "dbpanel_cek", Password: replPassword})
 		if err != nil {
 			t.Fatalf("claim: %v", err)
 		}

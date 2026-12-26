@@ -14,7 +14,6 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
-	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // The promote lock marker steps of root's lock-master and unlock-master
@@ -34,7 +33,7 @@ const (
 )
 
 type markerRigOpts struct {
-	noAccount bool   // no dbpanel_repl account at all
+	noAccount bool   // no dbpanel_cek account at all
 	marker    string // dbp- schema granted to the account ("" none)
 	oddGrant  bool   // a table grant on a dbp- schema (not revocable)
 	flagsOn   bool   // read_only and super_read_only ON before the command
@@ -58,7 +57,7 @@ func newMarkerRig(t *testing.T, o markerRigOpts) *markerRig {
 	}
 	t.Cleanup(func() { db.Close() })
 	if !o.noAccount {
-		if err := mysql.CreateReplUser(context.Background(), inst.Host(), proto.ReplUserParams{User: "dbpanel_repl", Password: "repl-secret-1"}); err != nil {
+		if err := testmysql.CreateReplUser(context.Background(), inst.Host(), testmysql.ReplUserParams{User: "dbpanel_cek", Password: "repl-secret-1"}); err != nil {
 			t.Fatal(err)
 		}
 		if o.marker != "" {
@@ -91,14 +90,14 @@ func newMarkerRig(t *testing.T, o markerRigOpts) *markerRig {
 	return &markerRig{inst: inst, db: db, dir: dir, lift: lift, p: p}
 }
 
-// rigAccount is the quoted dbpanel_repl account of the rig's server.
+// rigAccount is the quoted dbpanel_cek account of the rig's server.
 func rigAccount(t *testing.T, db *sql.DB) string {
 	t.Helper()
 	var host string
-	if err := db.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl'").Scan(&host); err != nil {
+	if err := db.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_cek'").Scan(&host); err != nil {
 		t.Fatal(err)
 	}
-	return "'dbpanel_repl'@'" + host + "'"
+	return "'dbpanel_cek'@'" + host + "'"
 }
 
 // rigExec runs q outside the binary log, as the marker is written.
@@ -289,13 +288,13 @@ func TestLockMasterWritesNobodyInFlock(t *testing.T) {
 	})
 	t.Run("no account but privilege rows for a dbp- schema: removed, no warning", func(t *testing.T) {
 		r := newMarkerRig(t, markerRigOpts{marker: rigLockMarker, role: "master"})
-		rigExec(t, r.db, "DELETE FROM mysql.user WHERE User = 'dbpanel_repl'", "FLUSH PRIVILEGES")
+		rigExec(t, r.db, "DELETE FROM mysql.user WHERE User = 'dbpanel_cek'", "FLUSH PRIVILEGES")
 		code, out, errOut := runMain("lock-master", "--dir", r.dir)
 		if code != 0 || errOut != "" {
 			t.Fatalf("lock-master = %d, %q, %q", code, out, errOut)
 		}
 		var n int
-		if err := r.db.QueryRow("SELECT COUNT(*) FROM mysql.db WHERE User = 'dbpanel_repl' AND Db LIKE 'dbp-%'").Scan(&n); err != nil || n != 0 {
+		if err := r.db.QueryRow("SELECT COUNT(*) FROM mysql.db WHERE User = 'dbpanel_cek' AND Db LIKE 'dbp-%'").Scan(&n); err != nil || n != 0 {
 			t.Errorf("orphan privilege rows left = %d, %v", n, err)
 		}
 	})
@@ -422,7 +421,7 @@ func TestLockMasterMarkerErrorP317(t *testing.T) {
 	}
 	t.Run("orphan privilege rows that cannot be cleared are not taken for none", func(t *testing.T) {
 		r := newMarkerRig(t, markerRigOpts{marker: rigLockMarker, role: "master"})
-		rigExec(t, r.db, "DELETE FROM mysql.user WHERE User = 'dbpanel_repl'", "FLUSH PRIVILEGES")
+		rigExec(t, r.db, "DELETE FROM mysql.user WHERE User = 'dbpanel_cek'", "FLUSH PRIVILEGES")
 		for _, q := range []string{"SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON"} {
 			if _, err := r.db.Exec(q); err != nil {
 				t.Fatal(err)

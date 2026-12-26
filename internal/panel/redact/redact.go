@@ -18,8 +18,8 @@ const Censored = "'…'"
 // quote). Quotes is a fixed point: Quotes(Quotes(s)) == Quotes(s).
 //
 // One kind of literal is kept: an account the panel itself makes in
-// MySQL ('dbpanel_repl', 'dbpanel_dump_…'), with the host right after it
-// ('dbpanel_repl'@'10.0.0.%'). Such names are the panel's, never row
+// MySQL ('dbpanel_cek', 'dbpanel_dump_…'), with the host right after it
+// ('dbpanel_cek'@'10.0.0.%'). Such names are the panel's, never row
 // data, and the panel's advice quotes them as SQL to run (DROP USER,
 // GRANT); censoring them would leave the advice useless.
 //

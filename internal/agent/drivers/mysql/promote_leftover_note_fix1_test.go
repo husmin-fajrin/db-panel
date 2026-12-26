@@ -324,7 +324,7 @@ func TestLockPreflightUnderNote(t *testing.T) {
 	t.Run("lockForPromote's first check", func(t *testing.T) {
 		r := newLGRig(t, nil)
 		putRawNote(t, r.dir, leftoverUUID+"\n"+noteUUID2+"\n")
-		resp := dispatchOn(t, r.reg, "mysql.lockForPromote", proto.LockForPromoteParams{Candidate: proto.PeerCred{Host: "10.0.0.7", Port: 3306, User: "dbpanel_repl", Password: "x"}, TimeoutSec: 60})
+		resp := dispatchOn(t, r.reg, "mysql.lockForPromote", proto.LockForPromoteParams{Candidate: proto.PeerCred{Host: "10.0.0.7", Port: 3306, User: "dbpanel_cek", Password: "x"}, TimeoutSec: 60})
 		if resp.OK || resp.Error.Message != p465(what, leftoverUUID+", "+noteUUID2) {
 			t.Errorf("lockForPromote = %+v, want P465 with both uuids", resp.Error)
 		}

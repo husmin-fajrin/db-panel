@@ -27,7 +27,7 @@ const textDumpNeedsCheckPassword = "perintah mysql.dumpFrom ditolak: salinan per
 // copy removes: a replica's account, a CLONE account or the check login, by
 // its exact name.
 func serviceLeftover(user string) bool {
-	return replicaAccountRe.MatchString(user) || cloneAccountRe.MatchString(user) || user == replUserName
+	return replicaAccountRe.MatchString(user) || cloneAccountRe.MatchString(user) || user == checkUserName
 }
 
 // cleanCopyAccounts drops every row of the panel's service accounts, then
@@ -38,10 +38,9 @@ func serviceLeftover(user string) bool {
 //
 // d.replUserMu is not taken: the load's lift is already held, and that lock
 // comes before the lift in the order (lockLoadOpen's comment, R235). The one
-// thing it would keep out is a mysql.createReplUser sent for this server
-// during its own copy job; it sends the same password, and at worst its
-// CREATE lands between the DROP and the CREATE here, so that the login is
-// without REQUIRE SSL until that command's ALTER.
+// thing it would keep out is a mysql.ensureCheckAccount sent for this server
+// during its own copy job; it sends the same password and the same CREATE
+// USER IF NOT EXISTS, so either statement leaves the same login.
 func cleanCopyAccounts(ctx context.Context, db *sql.DB, checkPassword string) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -100,28 +99,24 @@ func serviceRows(ctx context.Context, conn *sql.Conn) ([]account, error) {
 	return out, rows.Err()
 }
 
-// makeCheckLogin makes the check login, replUserName@'%', with password: one
-// CREATE USER that already requires TLS, then its grants. conn is a session
-// with sql_log_bin=0, on a server that takes the statements; admin, another
-// session, ends one whose client gave up (nil: its bound on the server only).
+// makeCheckLogin makes the check login, checkUserName@'%', with password: one
+// CREATE USER that already requires TLS, and no grant. conn is a session on
+// a server that takes the statement; admin, another session, ends one whose
+// client gave up (nil: its bound on the server only).
 func makeCheckLogin(ctx context.Context, conn *sql.Conn, admin *adminSession, password string) error {
 	noBackslash, err := noBackslashEscapes(ctx, conn)
 	if err != nil {
 		return err
 	}
-	name := accountLiteral(replUserName, "%", noBackslash)
-	shown := accountNames(replUserName, []string{"%"})
+	name := accountLiteral(checkUserName, "%", noBackslash)
+	shown := accountNames(checkUserName, []string{"%"})
 	quoted := quotePassword(password, noBackslash)
-	sctx := context.WithoutCancel(ctx)
-	if err := accountExec(sctx, conn, admin,
+	if err := accountExec(context.WithoutCancel(ctx), conn, admin,
 		"CREATE USER IF NOT EXISTS "+name+" IDENTIFIED BY "+quoted+" REQUIRE SSL", shown); err != nil {
 		// A server error may quote the statement: the password is taken
 		// out, and the error is not wrapped.
 		msg := strings.ReplaceAll(strings.ReplaceAll(err.Error(), quoted, "'***'"), password, "***")
 		return errors.New("buat akun " + shown + ": " + msg)
-	}
-	if err := accountExec(sctx, conn, admin, "GRANT "+replGrants+" ON *.* TO "+name, shown); err != nil {
-		return fmt.Errorf("beri hak akun %s: %w", shown, err)
 	}
 	return nil
 }

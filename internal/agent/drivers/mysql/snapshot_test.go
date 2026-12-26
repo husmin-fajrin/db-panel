@@ -207,8 +207,8 @@ func dumpUser(t *testing.T, db *sql.DB) {
 // replUser creates the replication (and clone donor) account on the master.
 func replUser(t *testing.T, master *testmysql.Instance) {
 	t.Helper()
-	if err := mysql.CreateReplUser(context.Background(), master.Host(),
-		proto.ReplUserParams{User: "dbpanel_repl", Password: replPassword}); err != nil {
+	if err := testmysql.CreateReplUser(context.Background(), master.Host(),
+		testmysql.ReplUserParams{User: "dbpanel_cek", Password: replPassword}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -230,7 +230,7 @@ func dumpParams(master *testmysql.Instance, dbs ...string) proto.SnapshotParams 
 }
 
 func cloneParams(master *testmysql.Instance) proto.SnapshotParams {
-	return proto.SnapshotParams{Host: "127.0.0.1", Port: master.Port, User: "dbpanel_repl", Password: replPassword,
+	return proto.SnapshotParams{Host: "127.0.0.1", Port: master.Port, User: "dbpanel_cek", Password: replPassword,
 		EstimateBytes: 100 << 20}
 }
 
@@ -582,7 +582,7 @@ func TestSnapshotRefusesWhileReplicaRunning(t *testing.T) {
 	replUser(t, master)
 	rdb := rootDB(t, replica)
 	execAll(t, rdb,
-		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = %d, SOURCE_USER = 'dbpanel_repl', "+
+		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = %d, SOURCE_USER = 'dbpanel_cek', "+
 			"SOURCE_PASSWORD = %s, SOURCE_AUTO_POSITION = 1, GET_SOURCE_PUBLIC_KEY = 1", master.Port, sqlLiteral(replPassword)),
 		"START REPLICA",
 	)
@@ -1123,8 +1123,8 @@ func TestCloneReplacesAdminAccount(t *testing.T) {
 	replica := testmysql.Start(t, testmysql.Options{ExtraArgs: cloneArgs})
 	mdb := rootDB(t, master)
 	fillMaster(t, mdb)
-	if err := mysql.CreateReplUser(context.Background(), master.Host(),
-		proto.ReplUserParams{User: "dbpanel_repl", Password: replPassword, RequireSSL: true}); err != nil {
+	if err := testmysql.CreateReplUser(context.Background(), master.Host(),
+		testmysql.ReplUserParams{User: "dbpanel_cek", Password: replPassword, RequireSSL: true}); err != nil {
 		t.Fatal(err)
 	}
 	want := gtidExecuted(t, mdb)

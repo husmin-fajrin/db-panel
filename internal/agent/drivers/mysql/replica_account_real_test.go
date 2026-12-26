@@ -317,7 +317,7 @@ func TestReplicaAccountsLists(t *testing.T) {
 	amExec(t, m, "GRANT SELECT ON *.* TO "+am2Account(odd, "10.0.0.6"),
 		"CREATE USER 'app'@'%' IDENTIFIED BY 'x'", "GRANT ALL ON *.* TO 'app'@'%'")
 	am2Create(t, m, "dbpanel_dump_0123abcd", "10.0.0.5", amPassword, "")
-	am2Create(t, m, "dbpanel_repl", "%", amPassword, "REPLICATION SLAVE")
+	am2Create(t, m, "dbpanel_cek", "%", amPassword, "REPLICATION SLAVE")
 	am2Point(t, rep, mInst, streaming, "")
 	am2Streaming(t, m, rep)
 	am2OneDump(t, m, streaming)

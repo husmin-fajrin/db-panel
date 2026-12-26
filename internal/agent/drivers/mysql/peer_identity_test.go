@@ -141,7 +141,7 @@ func TestRefusedSecondAddressOfCandidateName(t *testing.T) {
 	t.Cleanup(mysql.SetReadPeer(func(_ context.Context, c proto.PeerCred, _ time.Duration) mysql.PeerState {
 		return mysql.PeerState{Answered: true, Cause: "galat MySQL 1045", Err: "refused"}
 	}))
-	cand := proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: replPassword}
+	cand := proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_cek", Password: replPassword}
 	_, refused := mysql.ReadRefusedAtLock(context.Background(), cand, "10.0.0.2", 3306, []string{"db-n.example"}, nil)
 	if len(refused) != 1 || refused[0].Addr != "10.9.9.7:3306" || refused[0].Host != "db-n.example" {
 		t.Errorf("refused = %+v; want db-n.example refused at 10.9.9.7:3306 (not hidden by the candidate's address)", refused)
@@ -186,7 +186,7 @@ func TestPeerIdentityBothPathsRealServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(resolver(map[string][]string{"db-r2.example": {"127.0.0.1"}}))
-	cred := proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: replPassword, Verify: true, SSLCA: caFile}
+	cred := proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_cek", Password: replPassword, Verify: true, SSLCA: caFile}
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name   string

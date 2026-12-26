@@ -591,7 +591,7 @@ func TestPlannedRetryStartsAtLockStep(t *testing.T) {
 		if err := e.st.SetReplicaDatabases(g.c.id, []string{"a"}); err != nil {
 			t.Fatal(err)
 		}
-		g.c.fail("mysql.createReplUser", "akun tidak bisa dibuat")
+		g.c.fail("mysql.ensureCheckAccount", "akun tidak bisa dibuat")
 		id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id,
 			AcceptPartial: true})
 		if err != nil {
@@ -604,12 +604,12 @@ func TestPlannedRetryStartsAtLockStep(t *testing.T) {
 		if g.m.count("mysql.lockForPromote") != 0 {
 			t.Fatal("the master was locked")
 		}
-		g.c.reply("mysql.createReplUser", nil)
+		g.c.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: true, LoginOK: true})
 		if err := e.r.Retry(id, JobAck{Confirmed: true}); err != nil {
 			t.Fatalf("Retry: %v", err)
 		}
 		e.waitJob(id, store.JobSucceeded)
-		if n := g.c.count("mysql.createReplUser"); n != 2 {
+		if n := g.c.count("mysql.ensureCheckAccount"); n != 2 {
 			t.Fatalf("createReplUser sent %d times, want 2 (the retry starts at the account)", n)
 		}
 	})

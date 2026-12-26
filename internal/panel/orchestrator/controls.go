@@ -339,11 +339,11 @@ func (r *Runner) removeDetached(serverID int64, hold promoteHold, unreachable bo
 }
 
 // textDetachNoReplAccountStopped is shown on the page the detach returns to
-// when the check login could not be made on a selective replica: the master's
+// when the check login cannot be used on a selective replica: the master's
 // agent can be told to forget it.
 // host is the address the master's agent stores for the replica.
 func textDetachNoReplAccountStopped(host string) string {
-	return "Akun replikasi dbpanel_repl tidak bisa dibuat di replika ini. Promote terencana berikutnya bisa ditolak " +
+	return "Login pemeriksaan dbpanel_cek belum bisa dipakai di replika ini. Promote terencana berikutnya bisa ditolak " +
 		"sampai root menjalankan forget-replica di master (sudo dbpanel agent forget-replica " + host + "). " +
 		"Jalankan paling cepat satu menit sesudah pelepasan ini. " + textForgetOtherAddress
 }
@@ -358,7 +358,7 @@ const textForgetOtherAddress = "Bila perintah itu menjawab bahwa alamatnya tidak
 // step failed and may have left the replica name writable; the failure's own
 // text follows.
 func textDetachMaybeWritable(name string) string {
-	return fmt.Sprintf("Replika %s belum dilepas: akun replikasi dbpanel_repl gagal dibuat di sana, dan server itu mungkin bisa ditulis sekarang. "+
+	return fmt.Sprintf("Replika %s belum dilepas: login pemeriksaan dbpanel_cek gagal dibuat di sana, dan server itu mungkin bisa ditulis sekarang. "+
 		"Pastikan MySQL di server itu menjawab, jalankan di sana sebagai root MySQL: SET GLOBAL super_read_only = ON; "+
 		"lalu tekan Lepas replika lagi. ", name)
 }
@@ -379,15 +379,21 @@ func (r *Runner) detachReplAccount(ctx context.Context, serverID int64) (warning
 	if err != nil || len(rep.Databases) == 0 {
 		return "", nil
 	}
-	topo, password, err := r.replAccountOf(rep.TopologyID)
+	_, password, err := r.replAccountOf(rep.TopologyID)
 	asked := err == nil // the panel's own record failing asks the agent nothing
+	var res proto.EnsureCheckAccountResult
 	if asked {
-		_, err = ensureReplAccount(ctx, r.directCallInto, serverID, topo.ReplUser, password, nil)
+		res, err = ensureReplAccount(ctx, r.directCallInto, serverID, password, nil)
 	}
 	if err == nil {
-		return "", nil
+		if res.LoginOK {
+			return "", nil
+		}
+		// Nothing was lifted or changed for a login that is already there.
+		r.log.Warn("check login on detach cannot be used", "server_id", serverID)
+		return r.noReplAccountText(serverID), nil
 	}
-	r.log.Warn("replication account on detach", "server_id", serverID, "err", logErr(err))
+	r.log.Warn("check login on detach", "server_id", serverID, "err", logErr(err))
 	// Only a failure of the account step itself can have left the server
 	// writable; a stored account that cannot be read, or a failed first status read,
 	// lifted nothing.

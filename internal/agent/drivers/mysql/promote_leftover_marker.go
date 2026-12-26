@@ -30,10 +30,10 @@ import (
 const leftoverMarkerEvery = 30 * time.Second
 
 // textMarkerLeftFmt is P418, the cause being why dbp-nobody was not written.
-const textMarkerLeftFmt = "tanda kunci promote lama masih ada di MySQL server ini (%v); agent mencoba menggantinya setiap 30 detik. Selama itu server ini tidak dikunci lagi (mengunci dari panel dan sudo dbpanel agent lock-master ditolak). Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent)"
+const textMarkerLeftFmt = "tanda kunci promote lama masih ada di MySQL server ini (%v); agent mencoba menggantinya setiap 30 detik. Selama itu server ini tidak dikunci lagi (mengunci dari panel dan sudo dbpanel agent lock-master ditolak). Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_cek (lihat log agent)"
 
 // textLeftoverRefusesOpenFmt is P418a.
-const textLeftoverRefusesOpenFmt = "server ini tidak dibuka: tanda kunci promote lama masih ada di MySQL server ini (%v), dan selama tanda itu ada, kandidat promote lama bisa menerima server ini sebagai master yang terkunci. Agent mencoba menggantinya setiap 30 detik. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent), atau jalankan di server ini sudo dbpanel agent unlock-master tanpa --ya: ia menawarkan jalan terakhir \"buka paksa\" dengan syaratnya"
+const textLeftoverRefusesOpenFmt = "server ini tidak dibuka: tanda kunci promote lama masih ada di MySQL server ini (%v), dan selama tanda itu ada, kandidat promote lama bisa menerima server ini sebagai master yang terkunci. Agent mencoba menggantinya setiap 30 detik. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_cek (lihat log agent), atau jalankan di server ini sudo dbpanel agent unlock-master tanpa --ya: ia menawarkan jalan terakhir \"buka paksa\" dengan syaratnya"
 
 // textFlockBusyForMarker is P449 (not in the spec): a path that must write
 // dbp-nobody first found a -u marker and could not check it against the lock
@@ -47,7 +47,7 @@ const textOpenUncheckedFmt = "master ini tidak dibuka: tanda kunci promote atau 
 
 // textMarkerLeftNoRetryFmt is P451 (not in the spec): P418 for a server
 // whose role has no guard round that retries, so the exit is the command.
-const textMarkerLeftNoRetryFmt = "tanda kunci promote lama masih ada di MySQL server ini (%v), jadi server ini tidak dikunci atau dijadikan replika. Ulangi perintah ini untuk mencoba menggantinya lagi. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent)"
+const textMarkerLeftNoRetryFmt = "tanda kunci promote lama masih ada di MySQL server ini (%v), jadi server ini tidak dikunci atau dijadikan replika. Ulangi perintah ini untuk mencoba menggantinya lagi. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_cek (lihat log agent)"
 
 func textOpenUnchecked(err error) string { return fmt.Sprintf(textOpenUncheckedFmt, err) }
 
@@ -79,7 +79,7 @@ func textLeftoverRefusesOpen(err error) string {
 // (Mn-e): lockForPromote and CLI lock-master hold it from the marker's write
 // to the lock file's, so that state is never read here. Quarantine is not
 // checked. A marker or lock file that cannot be read is err and never "not
-// left"; a server with no dbpanel_repl account has no marker.
+// left"; a server with no dbpanel_cek account has no marker.
 func (d *Driver) leftoverMarker(ctx context.Context, db *sql.DB) (left, readOnly bool, err error) {
 	if d.pins == nil {
 		return false, false, nil

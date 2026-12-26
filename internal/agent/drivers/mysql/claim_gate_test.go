@@ -155,7 +155,7 @@ func ud9gGrant(t *testing.T, r *cmRig, inWindow bool) (uint64, func() error) {
 	gctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_, lerr := g.ExecContext(gctx, "SET SESSION sql_log_bin=0")
-	_, gerr := g.ExecContext(gctx, "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_repl@'%'")
+	_, gerr := g.ExecContext(gctx, "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_cek@'%'")
 	st := cmState(r.admin, id)
 	t.Logf("abandoned GRANT (session %d, window %v): SET sql_log_bin: %s; GRANT: %s; its state now %q", id, inWindow, cmErrno(lerr), cmErrno(gerr), st)
 	if st != "Waiting for backup lock" {
@@ -324,7 +324,7 @@ func ud9hGate(t *testing.T) {
 }
 
 // ud9ReplacedWaiters (i): a loop sends a DDL every 10 ms from an account
-// without SUPER and from dbpanel_repl, while the backup lock taken in the
+// without SUPER and from dbpanel_cek, while the backup lock taken in the
 // window stands. The path is back within its bound with 1 1, or shows
 // P425/P425a within 5 s.
 func ud9ReplacedWaiters(t *testing.T, p ud9Path) {

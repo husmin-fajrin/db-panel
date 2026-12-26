@@ -188,7 +188,7 @@ func (e *e2ePromoteTopology) makeNewMaster(t *testing.T, nm *e2eNode) {
 	// The accounts of the old master came with the copy; the new master makes
 	// its own replication account, and is open for writes (its replica
 	// settings kept it locked).
-	execSQL(t, nm.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "DROP USER IF EXISTS 'dbpanel_repl'@'%'")
+	execSQL(t, nm.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "DROP USER IF EXISTS 'dbpanel_cek'@'%'")
 	// The gate judges the last report: one taken after root's set-role.
 	time.Sleep(sentBoxFresh)
 	takeHealthReports(t, e.p, nm.srv(), 1)

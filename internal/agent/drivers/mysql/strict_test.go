@@ -38,7 +38,7 @@ var protectedCases = []pinCase{
 	{"mysql.resetReplica", nil},
 	{"mysql.configure", proto.ConfigureParams{Role: "replica"}},
 	{"mysql.restart", nil},
-	{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"}},
+	{"mysql.ensureCheckAccount", proto.EnsureCheckAccountParams{Password: "rahasia"}},
 	{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true}},
 	{"mysql.dropUser", proto.DropUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2"}},
 	{"mysql.sweepDumpUsers", proto.SweepDumpUsersParams{OlderThanSec: 3600}},
@@ -117,11 +117,11 @@ var allowedParams = map[string]any{
 	"mysql.connect":       proto.ConnectParams{User: "root", Password: "rahasia"},
 	"mysql.preflight":     proto.PreflightParams{Role: "master"},
 	"mysql.waitSynced":    proto.WaitSyncedParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5", TimeoutSec: 1},
-	"mysql.leftover":      proto.LeftoverParams{NewMaster: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
+	"mysql.leftover":      proto.LeftoverParams{NewMaster: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}},
 	"mysql.salvage":       proto.SalvageParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5"},
 	"mysql.salvageRead":   proto.SalvageReadParams{Name: "20261112T080000Z-1.sql"},
 	"mysql.salvageDelete": proto.SalvageDeleteParams{Name: "20261112T080000Z-1.sql"},
-	"mysql.quarantine":    proto.QuarantineParams{NewMaster: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
+	"mysql.quarantine":    proto.QuarantineParams{NewMaster: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}},
 	"mysql.setReadOnly":   proto.ReadOnlyParams{On: true},
 }
 
@@ -181,7 +181,7 @@ func TestStrictApprovalOpensRebuildPath(t *testing.T) {
 		{"mysql.resetReplica", nil},
 		{"mysql.startReplica", nil},
 		{"mysql.setReadOnly", proto.ReadOnlyParams{On: true}},
-		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"}},
+		{"mysql.ensureCheckAccount", proto.EnsureCheckAccountParams{Password: "rahasia"}},
 	} {
 		// A drop that fails (no MySQL here) ends the approval (M-3):
 		// each command is checked under a fresh one.
@@ -207,7 +207,7 @@ func TestQuarantinedApprovalLimits(t *testing.T) {
 	approveRebuild(t, dir, strictSource)
 	wantRefused(t, "install with an approval", r.dispatch("mysql.install", install),
 		"server ini dipin sebagai quarantined", "perintah mysql.install ditolak")
-	for _, u := range []proto.DropUserParams{{User: "dbpanel_repl", FromHost: "%"}, {User: "dbpanel_admin", FromHost: "localhost"}} {
+	for _, u := range []proto.DropUserParams{{User: "dbpanel_cek", FromHost: "%"}, {User: "dbpanel_admin", FromHost: "localhost"}} {
 		wantRefused(t, "dropUser "+u.User, r.dispatch("mysql.dropUser", u),
 			"server ini dipin sebagai quarantined", "perintah mysql.dropUser ditolak")
 	}

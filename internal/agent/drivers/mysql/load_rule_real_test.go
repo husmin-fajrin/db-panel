@@ -105,7 +105,7 @@ func (r *realLd) waitJob() proto.JobDone {
 // configure left it.
 func (r *realLd) channel() {
 	r.t.Helper()
-	execAll(r.t, r.db, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=1, SOURCE_USER='dbpanel_repl', SOURCE_PASSWORD='x', SOURCE_AUTO_POSITION=1")
+	execAll(r.t, r.db, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=1, SOURCE_USER='dbpanel_cek', SOURCE_PASSWORD='x', SOURCE_AUTO_POSITION=1")
 }
 
 func (r *realLd) open() {
@@ -125,11 +125,11 @@ func realLoads() []struct {
 		params any
 		job    bool
 	}{
-		{"configureReplication", "mysql.configureReplication", proto.ReplicationSourceParams{Host: "127.0.0.1", Port: 1, User: "dbpanel_repl", Password: "rahasia"}, false},
+		{"configureReplication", "mysql.configureReplication", proto.ReplicationSourceParams{Host: "127.0.0.1", Port: 1, User: "dbpanel_cek", Password: "rahasia"}, false},
 		{"startReplica", "mysql.startReplica", nil, false},
 		{"startUntil", "mysql.startUntil", proto.StartUntilParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5", TimeoutSec: 1}, false},
 		{"dumpFrom", "mysql.dumpFrom", proto.SnapshotParams{Host: "127.0.0.1", Port: 1, User: "dbpanel_dump_0123abcd", Password: "rahasia", Databases: []string{"a"}}, true},
-		{"cloneFrom", "mysql.cloneFrom", proto.SnapshotParams{Host: "127.0.0.1", Port: 1, User: "dbpanel_repl", Password: "rahasia"}, true},
+		{"cloneFrom", "mysql.cloneFrom", proto.SnapshotParams{Host: "127.0.0.1", Port: 1, User: "dbpanel_cek", Password: "rahasia"}, true},
 	}
 }
 
@@ -326,7 +326,8 @@ func TestLoadRuleOrdersReal(t *testing.T) {
 			params any
 		}{
 			{"mysql.setReplicationFilter", proto.ReplicationFilterParams{Databases: []string{"toko"}}},
-			{"mysql.repoint", proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}}},
+			{"mysql.repoint", proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_cek", Password: "rahasia"},
+				ReplUser: "dbpanel_r12_4fa19c03", ReplPassword: "rahasia"}},
 		} {
 			resp := r.dispatch(c.cmd, c.params)
 			if resp.Error != nil && strings.Contains(resp.Error.Message, "tidak bisa dipastikan baca-saja") {

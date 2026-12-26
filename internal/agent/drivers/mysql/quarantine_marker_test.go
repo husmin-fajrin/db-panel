@@ -300,7 +300,7 @@ func byHand(t *testing.T, db *sql.DB, q func(host string) string) {
 	t.Helper()
 	ctx := context.Background()
 	var host string
-	if err := db.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl'").Scan(&host); err != nil {
+	if err := db.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_cek'").Scan(&host); err != nil {
 		t.Fatal(err)
 	}
 	conn, err := db.Conn(ctx)
@@ -370,7 +370,7 @@ func TestGuardQuarantinedUnreadableBitWritesNobody(t *testing.T) {
 		{"marker unreadable, bit missing", func() {
 			// Two markers read as unreadable.
 			byHand(t, r.db, func(host string) string {
-				return "GRANT SELECT ON `dbp-second`.* TO 'dbpanel_repl'@" + sqlLiteral(host)
+				return "GRANT SELECT ON `dbp-second`.* TO 'dbpanel_cek'@" + sqlLiteral(host)
 			})
 			if _, err := mysql.ReadOwnMarker(context.Background(), r.db); err == nil {
 				t.Fatal("two markers read as readable")
@@ -451,7 +451,7 @@ func TestGuardQuarantinedNormalRoundNoWrite(t *testing.T) {
 	}
 	// Absent: no dbp- grant at all.
 	byHand(t, r.db, func(host string) string {
-		return "REVOKE ALL PRIVILEGES ON `dbp-nobody`.* FROM 'dbpanel_repl'@" + sqlLiteral(host)
+		return "REVOKE ALL PRIVILEGES ON `dbp-nobody`.* FROM 'dbpanel_cek'@" + sqlLiteral(host)
 	})
 	wantMarker(t, r.db, "revoked by hand", int(mysql.MarkerAbsent))
 	for range 3 {
@@ -867,7 +867,7 @@ func TestMarkerQuarantineMySQLDownReal(t *testing.T) {
 	// The candidate's own check, on its own pins, reads M as the panel's
 	// promote would.
 	cand := newPinRig(t, nil, pinDir(t, "replica", key)).d
-	oldMaster := proto.PeerCred{Host: "127.0.0.1", Port: m.master.Port, User: "dbpanel_repl", Password: replPassword}
+	oldMaster := proto.PeerCred{Host: "127.0.0.1", Port: m.master.Port, User: "dbpanel_cek", Password: replPassword}
 	check := func() error {
 		st := mysql.ReadPeerMarked(context.Background(), oldMaster, 20*time.Second, "")
 		if !st.Reachable {
@@ -1106,7 +1106,7 @@ func TestRebuildEndsWithNoCopiedLockMarker(t *testing.T) {
 }
 
 // TestGuardMarkerNeverLiftsWithoutAWrite: a quarantine guard that finds the
-// marker unreadable because dbpanel_repl does not exist, or because of a
+// marker unreadable because dbpanel_cek does not exist, or because of a
 // dbp- grant it cannot revoke, lifts super_read_only never; the failed
 // write is asked again after one minute, then two, then four; once the cause
 // is fixed the next attempt resets the marker.
@@ -1182,7 +1182,7 @@ func TestGuardMarkerNeverLiftsWithoutAWrite(t *testing.T) {
 		}
 		// The cause is fixed: the attempt after the back-off resets the marker.
 		byHand(t, r.db, func(host string) string {
-			return "REVOKE SELECT ON `dbp-hand`.t FROM 'dbpanel_repl'@" + sqlLiteral(host)
+			return "REVOKE SELECT ON `dbp-hand`.t FROM 'dbpanel_cek'@" + sqlLiteral(host)
 		})
 		tick(61*time.Second + 121*time.Second + 241*time.Second)
 		attempts(4, "after the cause was fixed")

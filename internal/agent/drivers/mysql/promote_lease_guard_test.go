@@ -370,7 +370,7 @@ func TestLockFileClaimFieldsRoundTrip(t *testing.T) {
 		l.Claimed = true
 		l.ClaimedAt = lgNow.Add(-time.Minute)
 		l.ClaimCause = mysql.ClaimCauseLeaseLost
-		l.ClaimHolder = "77 dbpanel_repl@10.0.0.5"
+		l.ClaimHolder = "77 dbpanel_cek@10.0.0.5"
 		l.LeaseConn = 4242
 		l.Readable = []string{"10.0.0.9:3306"}
 		l.ReadableAt = map[string]string{"10.0.0.9:3306": "10.0.0.9"}
@@ -433,13 +433,13 @@ func TestLeaseTickClaimHeldMarksClaimedThenReleases(t *testing.T) {
 	r := newLGRig(t, nil)
 	r.takeLease(leaseNonce)
 	r.writeLock(lgLock(leaseNonce, nil))
-	r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
+	r.f.holdClaim(77, "dbpanel_cek", "10.0.0.5:51234")
 	var atRelease mysql.PromoteLock
 	r.f.onRelease = func() { atRelease, _, _ = r.d.Pins().ReadLock() }
 	r.tick()
-	wantClaimed(t, atRelease, mysql.ClaimCauseClaimed, "77 dbpanel_repl@10.0.0.5")
+	wantClaimed(t, atRelease, mysql.ClaimCauseClaimed, "77 dbpanel_cek@10.0.0.5")
 	l, _ := r.lock()
-	wantClaimed(t, l, mysql.ClaimCauseClaimed, "77 dbpanel_repl@10.0.0.5")
+	wantClaimed(t, l, mysql.ClaimCauseClaimed, "77 dbpanel_cek@10.0.0.5")
 	if r.d.LeaseFor(leaseNonce) != nil {
 		t.Error("the lease is still held after the claim was seen")
 	}
@@ -461,7 +461,7 @@ func TestLeaseTickFlockBusySkips(t *testing.T) {
 	r := newLGRig(t, nil)
 	r.takeLease(leaseNonce)
 	r.writeLock(lgLock(leaseNonce, nil))
-	r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
+	r.f.holdClaim(77, "dbpanel_cek", "10.0.0.5:51234")
 	unlock, err := r.d.Pins().LockFlockCLI()
 	if err != nil {
 		t.Fatal(err)
@@ -488,7 +488,7 @@ func TestLeaseTickNonceChangedStops(t *testing.T) {
 	r := newLGRig(t, nil)
 	r.takeLease(leaseNonce)
 	r.writeLock(lgLock(leaseNonce, nil))
-	r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
+	r.f.holdClaim(77, "dbpanel_cek", "10.0.0.5:51234")
 	defer mysql.SetLeaseTickHook(func(stage string) {
 		if stage == "flocked" {
 			writeRawLock(t, r.dir, lgOtherNonce)
@@ -551,7 +551,7 @@ func TestLeaseTickClaimRuleZeroOnlyDrops(t *testing.T) {
 	r := newLGRig(t, nil)
 	r.takeLease(leaseNonce)
 	r.writeLock(lgLock(leaseNonce, func(l *mysql.PromoteLock) { l.ClaimRule = 0 }))
-	r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
+	r.f.holdClaim(77, "dbpanel_cek", "10.0.0.5:51234")
 	r.tick()
 	if l, _ := r.lock(); l.Claimed {
 		t.Error("a lock file without ClaimRule was marked Claimed")
@@ -618,7 +618,7 @@ func TestLeaseNeverRetaken(t *testing.T) {
 	r := newLGRig(t, nil)
 	r.takeLease(leaseNonce)
 	r.writeLock(lgLock(leaseNonce, nil))
-	r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
+	r.f.holdClaim(77, "dbpanel_cek", "10.0.0.5:51234")
 	r.tick()
 	gets := r.f.sent("SELECT GET_LOCK(")
 	if gets != 1 {
@@ -662,7 +662,7 @@ func TestLeaseGuardWritesNoSQL(t *testing.T) {
 		r := newLGRig(t, nil)
 		r.takeLease(leaseNonce)
 		r.writeLock(lgLock(leaseNonce, nil))
-		r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
+		r.f.holdClaim(77, "dbpanel_cek", "10.0.0.5:51234")
 		from := len(r.f.stmts())
 		r.tick()
 		check(t, r, from)
@@ -698,7 +698,7 @@ func TestLeaseGuardIgnoresPromoteMu(t *testing.T) {
 	r := newLGRig(t, nil)
 	r.takeLease(leaseNonce)
 	r.writeLock(lgLock(leaseNonce, nil))
-	r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
+	r.f.holdClaim(77, "dbpanel_cek", "10.0.0.5:51234")
 	release := r.d.HoldPromoteMu()
 	defer release()
 	done := make(chan struct{})
@@ -728,7 +728,7 @@ func TestStatusPromoteLockClaimed(t *testing.T) {
 	}
 	at := "2026-12-12 10:00:00 UTC"
 	for _, tc := range []struct{ cause, holder, why string }{
-		{mysql.ClaimCauseClaimed, "77 dbpanel_repl@10.0.0.5", "diklaim sambungan 77 dbpanel_repl@10.0.0.5 pada " + at},
+		{mysql.ClaimCauseClaimed, "77 dbpanel_cek@10.0.0.5", "diklaim sambungan 77 dbpanel_cek@10.0.0.5 pada " + at},
 		{mysql.ClaimCauseLeaseLost, "", "sesi sewa terputus pada " + at},
 		{mysql.ClaimCauseRestart, "", "agent menyala ulang pada " + at},
 	} {
@@ -794,7 +794,7 @@ func TestLeaseReleasedWithin20sUnderFlockContention(t *testing.T) {
 				wg.Go(func() { hold(25*time.Millisecond, 5*time.Millisecond) })
 				wg.Go(func() { r.d.RunLeaseGuard(ctx) })
 				time.Sleep(time.Duration(run*23) * time.Millisecond) // another phase each run
-				r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
+				r.f.holdClaim(77, "dbpanel_cek", "10.0.0.5:51234")
 				start := time.Now()
 				limit := 163*time.Millisecond + 250*time.Millisecond // gap + round, with slack
 				for {
@@ -821,7 +821,7 @@ func TestLeaseReleasedWithin20sUnderFlockContention(t *testing.T) {
 		r := newLGRig(t, nil)
 		r.takeLease(leaseNonce)
 		r.writeLock(lgLock(leaseNonce, nil))
-		r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
+		r.f.holdClaim(77, "dbpanel_cek", "10.0.0.5:51234")
 		unlock, err := r.d.Pins().LockFlockCLI()
 		if err != nil {
 			t.Fatal(err)
@@ -845,7 +845,7 @@ func TestLeaseReleasedWithin20sUnderFlockContention(t *testing.T) {
 		unlock()
 		r.tick()
 		l, _ := r.lock()
-		wantClaimed(t, l, mysql.ClaimCauseClaimed, "77 dbpanel_repl@10.0.0.5")
+		wantClaimed(t, l, mysql.ClaimCauseClaimed, "77 dbpanel_cek@10.0.0.5")
 		if r.d.LeaseFor(leaseNonce) != nil {
 			t.Error("the first round after the flock was let go did not release")
 		}
@@ -872,7 +872,7 @@ func TestLeaseTickOpenDoneKeepsLease(t *testing.T) {
 				r.f.lost[int64(s.ConnID)] = true
 				r.f.mu.Unlock()
 			} else {
-				r.f.holdClaim(77, "dbpanel_repl", "10.0.0.5:51234")
+				r.f.holdClaim(77, "dbpanel_cek", "10.0.0.5:51234")
 			}
 			r.tick()
 			r.tick()

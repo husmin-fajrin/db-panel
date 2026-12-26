@@ -1200,7 +1200,7 @@ var (
 	ReadOwnMarker     = readOwnMarker
 )
 
-// IsNoReplAccount reports whether err is "no dbpanel_repl account".
+// IsNoReplAccount reports whether err is "no dbpanel_cek account".
 func IsNoReplAccount(err error) bool { _, ok := err.(errNoReplAccount); return ok }
 
 func MarkPromote(ctx context.Context, db *sql.DB, g *LiftGate, name string, logf func(level, format string, args ...any)) error {
@@ -1326,7 +1326,7 @@ func withFakeMarker(st PeerState) PeerState {
 	if !st.Reachable || st.MarkerErr != nil || st.MarkerUser != "" || fakeMarker.uuid == "" {
 		return st
 	}
-	st.MarkerUser = "dbpanel_repl@%"
+	st.MarkerUser = "dbpanel_cek@%"
 	st.MarkerA = promoteMarker{Kind: markerLock, UUID: markerUUID(fakeMarker.uuid), Nonce: fakeMarker.nonce}
 	st.MarkerC = st.MarkerA
 	return st

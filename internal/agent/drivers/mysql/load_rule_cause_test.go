@@ -82,7 +82,7 @@ func TestLoadRuleHeldStartReplicaReadErrorRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.readErr = errors.New("baca gagal")
-	src := proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}
+	src := proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}
 	got := refusal(t, r.dispatch("mysql.startReplica", proto.StartReplicaParams{Source: &src}))
 	want := p430("mysql.startReplica", fmt.Sprintf(wantCauseUnread, "baca gagal"), fmt.Sprintf(wantStateUnread, "baca gagal"), wantExitUnread)
 	if got != want {

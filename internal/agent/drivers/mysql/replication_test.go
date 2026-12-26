@@ -16,7 +16,7 @@ import (
 // sourceParams points a replica at master through the replication user
 // replUser creates, replicating dbs (none = every database).
 func sourceParams(master *testmysql.Instance, dbs ...string) proto.ReplicationSourceParams {
-	return proto.ReplicationSourceParams{Host: "127.0.0.1", Port: master.Port, User: "dbpanel_repl",
+	return proto.ReplicationSourceParams{Host: "127.0.0.1", Port: master.Port, User: "dbpanel_cek",
 		Password: replPassword, Databases: dbs}
 }
 
@@ -124,9 +124,9 @@ func TestValidGTIDSet(t *testing.T) {
 }
 
 func TestSourceStatement(t *testing.T) {
-	p := proto.ReplicationSourceParams{Host: "10.0.0.5", Port: 3307, User: "dbpanel_repl", Password: `p'w\x"`}
+	p := proto.ReplicationSourceParams{Host: "10.0.0.5", Port: 3307, User: "dbpanel_cek", Password: `p'w\x"`}
 	quote := func(s string) string { return mysql.QuoteLiteral(s, false) }
-	want := `CHANGE REPLICATION SOURCE TO SOURCE_HOST = '10.0.0.5', SOURCE_PORT = 3307, SOURCE_USER = 'dbpanel_repl', ` +
+	want := `CHANGE REPLICATION SOURCE TO SOURCE_HOST = '10.0.0.5', SOURCE_PORT = 3307, SOURCE_USER = 'dbpanel_cek', ` +
 		`SOURCE_PASSWORD = 'p''w\\x"', SOURCE_AUTO_POSITION = 1, GET_SOURCE_PUBLIC_KEY = 1, ` +
 		`SOURCE_CONNECT_RETRY = 10, SOURCE_RETRY_COUNT = 86400, SOURCE_SSL = 0, SOURCE_SSL_CA = '', SOURCE_SSL_VERIFY_SERVER_CERT = 0`
 	if got := mysql.SourceStatement(p, quote); got != want {
@@ -518,7 +518,7 @@ func TestConfigureRefusedKeepsReplica(t *testing.T) {
 		"CHANGE REPLICATION FILTER REPLICATE_WILD_DO_TABLE = ('a.%')",
 	)
 
-	p := proto.ReplicationSourceParams{Host: "127.0.0.2", Port: oldPort + 1, User: "dbpanel_repl", Password: replPassword,
+	p := proto.ReplicationSourceParams{Host: "127.0.0.2", Port: oldPort + 1, User: "dbpanel_cek", Password: replPassword,
 		Databases: []string{"b"}}
 	r := dispatch(t, h, "mysql.configureReplication", p)
 	if r.OK || !strings.Contains(r.Error.Message, "1777") {
@@ -547,8 +547,8 @@ func TestDestructiveCommandsRefusedOnSource(t *testing.T) {
 	replica := testmysql.Start(t, testmysql.Options{})
 	mdb := rootDB(t, master)
 	// The replica follows over TLS with an account that requires it.
-	if err := mysql.CreateReplUser(context.Background(), master.Host(),
-		proto.ReplUserParams{User: "dbpanel_repl", Password: replPassword, RequireSSL: true}); err != nil {
+	if err := testmysql.CreateReplUser(context.Background(), master.Host(),
+		testmysql.ReplUserParams{User: "dbpanel_cek", Password: replPassword, RequireSSL: true}); err != nil {
 		t.Fatal(err)
 	}
 	execAll(t, mdb, "CREATE DATABASE keep", "CREATE TABLE keep.t (id INT PRIMARY KEY)", "INSERT INTO keep.t VALUES (1)")
@@ -690,7 +690,7 @@ func TestStartReplicaRefusesForeignChannelOnQuarantined(t *testing.T) {
 	refused("default channel toward another port", fmt.Sprintf("127.0.0.1:%d", r.master.Port+1))
 
 	execAll(t, tdb, fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = %d, "+
-		"SOURCE_USER = 'dbpanel_repl', SOURCE_PASSWORD = %s, SOURCE_SSL = 1, SOURCE_AUTO_POSITION = 1",
+		"SOURCE_USER = 'dbpanel_cek', SOURCE_PASSWORD = %s, SOURCE_SSL = 1, SOURCE_AUTO_POSITION = 1",
 		r.master.Port, sqlLiteral(replPassword)),
 		"CHANGE REPLICATION SOURCE TO SOURCE_HOST = 'x) bukan; perintah', SOURCE_PORT = 3306 FOR CHANNEL 'lain'")
 	refused("a second channel toward a hostile name", `"x) bukan; perintah:3306"`)

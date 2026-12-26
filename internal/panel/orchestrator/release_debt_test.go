@@ -256,7 +256,7 @@ func TestDetachBothDead(t *testing.T) {
 		g := dead(t)
 		n := g.e.agent("db-baru", "10.0.0.3")
 		n.reply("mysql.dropReplicaAccount", proto.DropReplicaAccountResult{})
-		n.reply("mysql.createReplUser", nil)
+		n.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: true, LoginOK: true})
 		g.e.exec(fmt.Sprintf("UPDATE topologies SET master_server_id = %d WHERE id = %d", n.id, g.topo.ID))
 		g.e.r.payAccountDebts(context.Background(), g.topo.ID)
 		if a := g.account(t); a.DroppedOn != n.id || n.count("mysql.dropReplicaAccount") != 1 {
@@ -482,16 +482,16 @@ func TestDetachCheckLoginOnPartialReplica(t *testing.T) {
 		g := newDetachRig(t, "a")
 		g.m.detach()
 		g.detach(t)
-		wantCmds(t, "replica", g.r.cmds(0), append([]string{"mysql.status", "mysql.createReplUser"}, detachCmds...))
+		wantCmds(t, "replica", g.r.cmds(0), append([]string{"mysql.status", "mysql.ensureCheckAccount"}, detachCmds...))
 	})
 	t.Run("unreachable", func(t *testing.T) {
 		g := newDetachRig(t, "a")
 		g.r.detach()
 		res := g.detach(t)
-		if w := g.e.r.TakeControlWarning(g.r.id); w != res.Notice || strings.Contains(w, "dbpanel_repl") {
+		if w := g.e.r.TakeControlWarning(g.r.id); w != res.Notice || strings.Contains(w, "dbpanel_cek") {
 			t.Fatalf("warning = %q", w)
 		}
-		if n := g.r.count("mysql.createReplUser"); n != 0 {
+		if n := g.r.count("mysql.ensureCheckAccount"); n != 0 {
 			t.Fatalf("createReplUser sent %d times", n)
 		}
 	})

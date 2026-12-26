@@ -136,8 +136,8 @@ func TestResyncHappyPathOneConfirmation(t *testing.T) {
 	}
 	wantCmds(t, "replica", r.cmds(0), []string{"probe", "mysql.preflight", "mysql.testSourceLogin",
 		"mysql.testSourceLogin", "mysql.configure", "mysql.setReadOnly",
-		"mysql.status", "mysql.createReplUser", "mysql.status", "mysql.resetReplica", "mysql.tlsTrust", "mysql.dropDatabases",
-		"mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+		"mysql.status", "mysql.ensureCheckAccount", "mysql.status", "mysql.resetReplica", "mysql.tlsTrust", "mysql.dropDatabases",
+		"mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.ensureCheckAccount", "mysql.tlsTrust",
 		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica",
 		"mysql.waitSynced"})
 	var dr proto.DropDatabasesParams

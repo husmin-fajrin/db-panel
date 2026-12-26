@@ -245,6 +245,10 @@ func (jr *jobRun) masterPreflight(ctx context.Context, _ bool) (outcome, error) 
 		}
 		return outcome{}, stepError(fmt.Sprintf(textPrepareOldAgent, jr.serverName(jr.job.ServerID)))
 	}
+	if len(res.LegacyAccounts) > 0 {
+		return outcome{}, stepError(fmt.Sprintf(textLegacyAccount, jr.serverName(jr.job.ServerID),
+			dropLegacyHint(res.LegacyAccounts)))
+	}
 	if res.ClientCertRefusal != "" {
 		// Before anything is changed; the install would refuse (step 3).
 		return outcome{}, clientCertError(agentTextError{server: jr.serverName(jr.job.ServerID), text: res.ClientCertRefusal})
@@ -311,12 +315,39 @@ func (jr *jobRun) withP393Panel(err error) error {
 }
 
 // replRowRe finds the replication account's rows the agent's refusal
-// names ('dbpanel_repl'@'host', read from mysql.user).
+// names ('dbpanel_cek'@'host', read from mysql.user).
 var replRowRe = regexp.MustCompile(`'` + regexp.QuoteMeta(replUser) + `'@'[^'\\]*'`)
 
-// dropReplUserHint is the DROP USER that clears the rows of the
-// replication account named in refusal, the agent's words; the account
-// prepare_master makes ('%') when it names none.
+// legacyLoginName is the replication account every replica of an older
+// dbpanel shared; Siapkan master stops while the master has it.
+const legacyLoginName = "dbpanel_repl"
+
+// textLegacyAccount is P550: the master's name and the DROP USER.
+const textLegacyAccount = "Di server %s masih ada akun dbpanel_repl dari pemasangan lama. Akun itu bisa menyalin data dari " +
+	"alamat mana pun, jadi Siapkan master berhenti sebelum mengubah apa pun. Bila tidak ada server lain yang " +
+	"memakainya, jalankan sebagai root MySQL di server itu: %s Lalu tekan Ulangi."
+
+var legacyRowRe = regexp.MustCompile("^'" + legacyLoginName + `'@'[^'\\]*'$`)
+
+// dropLegacyHint is the DROP USER of the old account's rows as the agent
+// reports them; a row that is not one of that account never enters the
+// command.
+func dropLegacyHint(reported []string) string {
+	var rows []string
+	for _, r := range reported {
+		if len(rows) < maxAgentList && legacyRowRe.MatchString(r) && !slices.Contains(rows, r) {
+			rows = append(rows, r)
+		}
+	}
+	if len(rows) == 0 {
+		rows = []string{"'" + legacyLoginName + "'@'%'"}
+	}
+	return "DROP USER " + strings.Join(rows, ", ") + ";"
+}
+
+// dropReplUserHint is the DROP USER that clears the rows of the check login
+// named in refusal, the agent's words; the login prepare_master makes ('%')
+// when it names none.
 func dropReplUserHint(refusal string) string {
 	var rows []string
 	for _, r := range replRowRe.FindAllString(refusal, -1) {
@@ -330,11 +361,17 @@ func dropReplUserHint(refusal string) string {
 	return "DROP USER " + strings.Join(rows, ", ") + ";"
 }
 
+// textForeignCheckLogin stops Siapkan master on a check login the panel
+// cannot use: its name and the DROP USER.
+const textForeignCheckLogin = "login pemeriksaan %s sudah ada di master ini dari persiapan sebelumnya, dan master yang " +
+	"dipin tidak mengizinkan panel mengganti sandinya. Bila tidak ada replika lain yang memakainya, hapus akun itu di " +
+	"server ini (%s) lalu klik Ulangi."
+
 // accountExistsOnPinnedMaster is the words of the agent's refusal to
 // change an existing account on a pinned master.
 const accountExistsOnPinnedMaster = "sudah ada di master yang dipin"
 
-// masterLogin makes the replication account, last in Siapkan master: no new
+// masterLogin makes the check login, last in Siapkan master: no new
 // login on a master whose certificate is not proven.
 func (jr *jobRun) masterLogin(ctx context.Context) error {
 	password, err := jr.ensureTopology()
@@ -346,29 +383,27 @@ func (jr *jobRun) masterLogin(ctx context.Context) error {
 		return err
 	}
 	// "%": the replicas' addresses are not known yet when the master is
-	// prepared. The account is guarded by its 24-character random password
-	// and holds only REPLICATION SLAVE and BACKUP_ADMIN (dumps read with a
-	// temporary account per dump); it requires TLS.
-	if err := jr.call(ctx, jr.job.ServerID, "mysql.createReplUser",
-		proto.ReplUserParams{User: replUser, Password: password, FromHost: "%", RequireSSL: true}, nil); err != nil {
-		if !strings.Contains(err.Error(), accountExistsOnPinnedMaster) {
-			return err
-		}
-		// A pinned master never changes an existing account (SEC-42).
-		if topo.LoginUnconfirmed {
-			// No job has made the account with the stored password:
-			// replicas may not be able to log in with it.
-			return fmt.Errorf("akun replikasi %s sudah ada di master ini dari persiapan sebelumnya, dan master yang "+
-				"dipin tidak mengizinkan panel mengganti sandinya. Bila tidak ada replika lain yang memakainya, hapus akun itu di "+
-				"server ini (%s) lalu klik Ulangi. %v", replUser, dropReplUserHint(err.Error()), err)
-		}
+	// prepared. The login is guarded by its 24-character random password
+	// and TLS, and holds no privilege.
+	var res proto.EnsureCheckAccountResult
+	err = jr.call(ctx, jr.job.ServerID, "mysql.ensureCheckAccount",
+		proto.EnsureCheckAccountParams{Password: password}, &res)
+	switch {
+	case err != nil && !strings.Contains(err.Error(), accountExistsOnPinnedMaster):
+		return err
+	case err != nil:
+		return fmt.Errorf(textForeignCheckLogin+" %w", replUser, dropReplUserHint(err.Error()), err)
+	case !res.LoginOK:
+		// A login of the name with another password, or a locked one.
+		return fmt.Errorf(textForeignCheckLogin, replUser, dropReplUserHint(""))
+	case !res.Created:
 		// Prepared before with the topology's password: it stays.
-		jr.logf("info", "User replikasi %s sudah ada di master; sandinya tidak diubah.", replUser)
+		jr.logf("info", "Login pemeriksaan %s sudah ada di master; sandinya tidak diubah.", replUser)
 	}
 	if err := jr.r.d.Store.SetLoginConfirmed(topo.ID); err != nil {
 		return err
 	}
-	jr.logf("info", "User replikasi %s siap (hanya lewat koneksi TLS).", replUser)
+	jr.logf("info", "Login pemeriksaan %s siap (hanya lewat koneksi TLS).", replUser)
 	return nil
 }
 

@@ -86,10 +86,9 @@ const (
 	// (mysql.createDumpUser with purpose "clone"), dropped and swept like
 	// the dump accounts.
 	cloneUserPrefix = managedUserPrefix + "klon_"
-	// replUserName is the replication account, the only one
-	// mysql.createReplUser makes on a pinned master, replica or
-	// quarantined server.
-	replUserName = managedUserPrefix + "repl"
+	// checkUserName is the check login, the one account
+	// mysql.ensureCheckAccount makes. It holds no privilege.
+	checkUserName = managedUserPrefix + "cek"
 	// pinFileMode is the mode the agent writes pins with.
 	pinFileMode = 0o644
 	// maxPinSize bounds what is read from a pin file.
@@ -128,15 +127,14 @@ func copyAccountRe(purpose string) *regexp.Regexp {
 // rules in refusedByRole (configure's role, setReadOnly's direction, on a
 // master or quarantined server every dropUser but a per-job dump or CLONE
 // account's, on a master every
-// createDumpUser but such an account from one IP address, and on a
-// master, replica or quarantined server every createReplUser but the
-// replication account's, mysql.promote and mysql.repoint anywhere but on
+// createDumpUser but such an account from one IP address,
+// mysql.promote and mysql.repoint anywhere but on
 // a replica, which Allow also refuses without a source pin,
 // mysql.quarantine anywhere but on a master or a quarantined server, and
 // mysql.leftover and mysql.salvage anywhere but on a quarantined server,
 // and the salvage file commands anywhere but on a quarantined server or a
 // replica, which a rebuilt old master is). On a master, an existing account is never
-// changed (createAccount), mysql.restart needs a configure that asked for
+// changed, mysql.restart needs a configure that asked for
 // it (Pins.AllowRestart), and setReadOnly{off} is refused while the
 // promote lock exists (Pins.Allow). A quarantined server refuses what a
 // replica does plus the promotion commands (init below). An unassigned
@@ -242,7 +240,7 @@ const masterNotForMasterText = "server ini dipin sebagai master; perintah %s dit
 // pinned master of an account command for an account the agent does not
 // make or drop there, with its name.
 const masterAccountText = "server ini dipin sebagai master; perintah %s ditolak untuk akun ini: di master agent hanya membuat " +
-	"akun dbpanel_repl@'%%', akun replikasi per replika (dbpanel_r…), dan akun dump atau salin per pekerjaan dari satu alamat IP, " +
+	"login pemeriksaan dbpanel_cek@'%%', akun replikasi per replika (dbpanel_r…), dan akun dump atau salin per pekerjaan dari satu alamat IP, " +
 	"dan hanya menghapus akun per replika, akun dump dan akun salin. Jangan ubah peran server ini kecuali server lain sudah " +
 	"menjadi master dan aplikasi tidak lagi memakai server ini."
 
@@ -256,7 +254,7 @@ func masterRefusal(cmd string, params any) string {
 	case "mysql.dropDatabases", "mysql.dumpFrom", "mysql.cloneFrom", "mysql.configureReplication", "mysql.startReplica",
 		"mysql.startUntil":
 		return fmt.Sprintf(masterRefusalText, cmd)
-	case "mysql.dropUser", "mysql.createDumpUser", "mysql.createReplUser":
+	case "mysql.dropUser", "mysql.createDumpUser":
 		return fmt.Sprintf(masterAccountText, cmd)
 	case "mysql.configure":
 		if c, ok := params.(proto.ConfigureParams); ok {
@@ -1261,24 +1259,9 @@ func refusedByRole(role, cmd string, params any) (bool, error) {
 		// per-job CLONE one), from one replica's address (no pattern such as
 		// % or _), is made.
 		return role == roleMaster && !(copyAccountRe(u.Purpose).MatchString(u.User) && literalIP(u.FromHost)), nil
-	case "mysql.createReplUser":
-		u, ok := params.(proto.ReplUserParams)
-		if !ok {
-			return false, fmt.Errorf("pins: %s with %T", cmd, params)
-		}
-		// Only dbpanel_repl@'%' (what preparing the master sends): a row at
-		// a more specific host would shadow it for the replicas it matches
-		// and hand its own password REPLICATION SLAVE and BACKUP_ADMIN.
-		// createAccount refuses it once any dbpanel_repl row exists. A
-		// replica or quarantined server (a promotion candidate preparing
-		// for its own replicas) takes the same rule.
-		return strictReplUser(role) && !(u.User == replUserName && u.FromHost == "%"), nil
 	}
 	return false, nil
 }
-
-// strictReplUser reports whether role makes only dbpanel_repl@'%', once.
-func strictReplUser(role string) bool { return role == roleMaster || replicaLike(role) }
 
 // literalIP reports whether host is one IPv4 or IPv6 address, not a name
 // or a pattern.

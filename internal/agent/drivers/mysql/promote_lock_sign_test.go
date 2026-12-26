@@ -535,7 +535,7 @@ func TestCandidateUUIDRecordedAndChecked(t *testing.T) {
 		dir := pinDir(t, "master", "")
 		r := newPinRig(t, master.Host(), dir)
 		r.d.SeenPath = t.TempDir() + "/replicas-seen"
-		cand := proto.PeerCred{Host: "127.0.0.1", Port: replica.Port, User: "dbpanel_repl", Password: replPassword}
+		cand := proto.PeerCred{Host: "127.0.0.1", Port: replica.Port, User: "dbpanel_cek", Password: replPassword}
 		decode[proto.LockForPromoteResult](t, r.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{Candidate: cand, TimeoutSec: 600}))
 		l, ok, err := r.d.Pins().ReadLock()
 		if err != nil || !ok || l.CandidateUUID != uuid {
@@ -622,7 +622,7 @@ func TestMasterSignRealMysqld(t *testing.T) {
 	replUser(t, cinst)
 	cdb := rootDB(t, cinst)
 	key := net.JoinHostPort("127.0.0.1", strconv.Itoa(cinst.Port))
-	cand := proto.PeerCred{Host: "127.0.0.1", Port: cinst.Port, User: "dbpanel_repl", Password: replPassword}
+	cand := proto.PeerCred{Host: "127.0.0.1", Port: cinst.Port, User: "dbpanel_cek", Password: replPassword}
 	r := newLockRig(t, key)
 	// The guard reads the candidate for real.
 	t.Cleanup(mysql.SetReadPeer(mysql.ReadPeer))

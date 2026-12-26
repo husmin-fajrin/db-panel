@@ -14,7 +14,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 )
 
-const createCheckLogin = `CREATE USER IF NOT EXISTS 'dbpanel_repl'@'%' IDENTIFIED BY `
+const createCheckLogin = `CREATE USER IF NOT EXISTS 'dbpanel_cek'@'%' IDENTIFIED BY `
 
 // A server error that quotes the CREATE loses the password, quoted and bare.
 func TestCleanCopyAccountsMasksThePassword(t *testing.T) {
@@ -27,7 +27,7 @@ func TestCleanCopyAccountsMasksThePassword(t *testing.T) {
 	if f.count(create) != 1 {
 		t.Fatalf("CREATE not sent as expected: %q", f.logged())
 	}
-	if err == nil || !strings.Contains(err.Error(), "buat akun 'dbpanel_repl'@'%'") {
+	if err == nil || !strings.Contains(err.Error(), "buat akun 'dbpanel_cek'@'%'") {
 		t.Fatalf("err = %v, want the CREATE's failure", err)
 	}
 	if strings.Contains(err.Error(), leakMark) {

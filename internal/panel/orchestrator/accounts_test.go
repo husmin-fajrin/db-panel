@@ -288,7 +288,7 @@ func TestSourceCredentialSaysVerify(t *testing.T) {
 		t.Helper()
 		var p proto.TestSourceLoginParams
 		a.rep.params("mysql.testSourceLogin", &p)
-		want := proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: replPW, Verify: true}
+		want := proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: replPW, Verify: true}
 		if p.Source != want || p.CAPEM != string(a.mysqlCA.CAPEM()) || p.CAPEM == "" || (p.TestUser != "") != testUser {
 			t.Fatalf("params = %+v", p)
 		}

@@ -56,9 +56,9 @@ func newPromoteRigOpts(t *testing.T, opts testmysql.Options) *promoteRig {
 	t.Helper()
 	master := testmysql.Start(t, testmysql.Options{})
 	replica := testmysql.Start(t, opts)
-	// dbpanel_repl@'%', as preparing a master makes it.
-	if err := mysql.CreateReplUser(context.Background(), master.Host(),
-		proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: replPassword}); err != nil {
+	// dbpanel_cek@'%', as preparing a master makes it.
+	if err := testmysql.CreateReplUser(context.Background(), master.Host(),
+		testmysql.ReplUserParams{User: "dbpanel_cek", FromHost: "%", Password: replPassword}); err != nil {
 		t.Fatal(err)
 	}
 	r := &promoteRig{t: t, master: master, replica: replica, mdb: rootDB(t, master), rdb: rootDB(t, replica),
@@ -86,7 +86,7 @@ func newPromoteRigOpts(t *testing.T, opts testmysql.Options) *promoteRig {
 
 func (r *promoteRig) params(mode string) proto.PromoteParams {
 	return proto.PromoteParams{Mode: mode, OldSource: proto.PeerCred{Host: "127.0.0.1", Port: r.master.Port,
-		User: "dbpanel_repl", Password: replPassword}, ReplPassword: newReplPassword}
+		User: "dbpanel_cek", Password: replPassword}, ReplPassword: newReplPassword}
 }
 
 func (r *promoteRig) dispatch(cmd string, params any) proto.Response {
@@ -214,13 +214,13 @@ func (r *promoteRig) wantPromoted(res proto.PromoteResult, mode string) {
 	if got := pinFile(r.t, r.dir, mysql.PromotingFile); got != "" {
 		r.t.Errorf("promoting marker left: %s", got)
 	}
-	if n := count(r.t, r.rdb, "SELECT COUNT(*) FROM mysql.user WHERE user = 'dbpanel_repl' AND host = '%'"); n != 1 {
-		r.t.Errorf("dbpanel_repl@%% rows = %d", n)
+	if n := count(r.t, r.rdb, "SELECT COUNT(*) FROM mysql.user WHERE user = 'dbpanel_cek' AND host = '%'"); n != 1 {
+		r.t.Errorf("dbpanel_cek@%% rows = %d", n)
 	}
 	execAll(r.t, r.rdb, "INSERT INTO toko.t VALUES (1000)")
 }
 
-// dropLocalReplUser removes dbpanel_repl from the replica only.
+// dropLocalReplUser removes dbpanel_cek from the replica only.
 func dropLocalReplUser(t *testing.T, db *sql.DB) {
 	t.Helper()
 	conn, err := db.Conn(context.Background())
@@ -229,7 +229,7 @@ func dropLocalReplUser(t *testing.T, db *sql.DB) {
 	}
 	defer conn.Close()
 	for _, q := range []string{"SET SESSION sql_log_bin = 0", "SET GLOBAL super_read_only = OFF",
-		"DROP USER 'dbpanel_repl'@'%'", "SET GLOBAL super_read_only = ON"} {
+		"DROP USER 'dbpanel_cek'@'%'", "SET GLOBAL super_read_only = ON"} {
 		if _, err := conn.ExecContext(context.Background(), q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
@@ -297,7 +297,7 @@ func TestPromotePlannedHappyPath(t *testing.T) {
 	mr := newPinRig(t, r.master.Host(), pinDir(t, "master", ""))
 	startLeaseGuard(t, mr.d)
 	lock := decode[proto.LockForPromoteResult](t, mr.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{
-		Candidate: proto.PeerCred{Host: "127.0.0.1", Port: r.replica.Port, User: "dbpanel_repl", Password: replPassword}, TimeoutSec: 600}))
+		Candidate: proto.PeerCred{Host: "127.0.0.1", Port: r.replica.Port, User: "dbpanel_cek", Password: replPassword}, TimeoutSec: 600}))
 	dropLocalReplUser(t, r.rdb)
 
 	p := r.params(proto.PromotePlanned)
@@ -311,9 +311,9 @@ func TestPromotePlannedHappyPath(t *testing.T) {
 	}
 	r.wantPromoted(res, proto.PromotePlanned)
 	// The account was made with the given password.
-	if pr := mysql.ReadPeer(context.Background(), proto.PeerCred{Host: "127.0.0.1", Port: r.replica.Port, User: "dbpanel_repl",
+	if pr := mysql.ReadPeer(context.Background(), proto.PeerCred{Host: "127.0.0.1", Port: r.replica.Port, User: "dbpanel_cek",
 		Password: newReplPassword}, 5*time.Second); !pr.Reachable {
-		t.Errorf("dbpanel_repl with the new password: %s", pr.Err)
+		t.Errorf("dbpanel_cek with the new password: %s", pr.Err)
 	}
 	// Done: a second promote is refused by the pins.
 	wantRefused(t, "promote of the new master", r.dispatch("mysql.promote", p), "server ini dipin sebagai master")
@@ -1072,7 +1072,7 @@ func TestExpiredMarkerStillGuardsLoads(t *testing.T) {
 	since := marker.At.Format(time.RFC3339)
 	for cmd, params := range map[string]any{
 		"mysql.dropDatabases": proto.DropDatabasesParams{Databases: []string{"toko"}},
-		"mysql.cloneFrom": proto.SnapshotParams{Host: "127.0.0.1", Port: r.master.Port, User: "dbpanel_repl",
+		"mysql.cloneFrom": proto.SnapshotParams{Host: "127.0.0.1", Port: r.master.Port, User: "dbpanel_cek",
 			Password: replPassword},
 		"mysql.setReplicationFilter": proto.ReplicationFilterParams{Databases: []string{"toko"}},
 	} {
@@ -1104,7 +1104,7 @@ func TestRelockThenVerifiedPromoteOverwritesOldMarker(t *testing.T) {
 	// marker (spec section 8), so that is the old master here.
 	noMarker := func(st mysql.PeerState) mysql.PeerState {
 		if st.Reachable {
-			st.MarkerUser, st.MarkerErr = "dbpanel_repl@%", nil
+			st.MarkerUser, st.MarkerErr = "dbpanel_cek@%", nil
 			st.MarkerA, st.MarkerC = mysql.PromoteMarker{}, mysql.PromoteMarker{}
 		}
 		return st

@@ -108,7 +108,7 @@ var adjacentInputs = []string{
 	`"Ulangi dari tahap ini"'Budi'`,
 	`'Sudah saya alihkan'"Budi" dan "Budi"`,
 	`tidak bisa dipastikan lengkap: akun MySQL 'a'@'b.c'"Budi"`,
-	`'dbpanel_repl'@'h.x'"Budi"`,
+	`'dbpanel_cek'@'h.x'"Budi"`,
 	`'Paksa dump'"Budi`,
 	`'Paksa dump''Budi'`,
 	// Two censored literals side by side (also the account above, no longer

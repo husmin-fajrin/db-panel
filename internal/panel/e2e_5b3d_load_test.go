@@ -137,7 +137,7 @@ func (e *e2ePromoteTopology) loadFrom(t *testing.T, n *e2eNode, kind string) (re
 		e.replUser(t)
 		var started proto.StartedJob
 		if got := e.callAgentResult(t, n, kind, proto.SnapshotParams{Host: m.host, Port: m.inst.Port,
-			User: "dbpanel_repl", Password: e2eLoadReplPass}, &started); got != "" {
+			User: "dbpanel_cek", Password: e2eLoadReplPass}, &started); got != "" {
 			return got, ""
 		}
 		return "", e.jobWarning(t, n, started.JobID)
@@ -145,7 +145,7 @@ func (e *e2ePromoteTopology) loadFrom(t *testing.T, n *e2eNode, kind string) (re
 		e.replUser(t)
 		var ans map[string]any
 		got := e.callAgentResult(t, n, kind, proto.ReplicationSourceParams{Host: m.host, Port: m.inst.Port,
-			User: "dbpanel_repl", Password: e2eLoadReplPass}, &ans)
+			User: "dbpanel_cek", Password: e2eLoadReplPass}, &ans)
 		w, _ := ans["warning"].(string)
 		return got, w
 	}
@@ -158,7 +158,7 @@ func (e *e2ePromoteTopology) loadFrom(t *testing.T, n *e2eNode, kind string) (re
 // does, and lets it connect without TLS.
 func (e *e2ePromoteTopology) replUser(t *testing.T) {
 	t.Helper()
-	execSQL(t, e.master.db, "ALTER USER 'dbpanel_repl'@'%' IDENTIFIED BY '"+e2eLoadReplPass+"' REQUIRE NONE")
+	execSQL(t, e.master.db, "ALTER USER 'dbpanel_cek'@'%' IDENTIFIED BY '"+e2eLoadReplPass+"' REQUIRE NONE")
 }
 
 // jobWarning waits for the load job and returns the warning of its result;

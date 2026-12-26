@@ -38,9 +38,10 @@ var accountHelpers = []string{"accountExec", "boundedExec", "boundedDBExec"}
 // for account statements (to be decided on), or no sender at all.
 var knownAccountSites = map[string]string{
 	// Senders that predate rule S for account statements.
-	"drivers/mysql/users.go:createAccount": "the shared replication account (createReplUser, promote)",
-	"drivers/mysql/install.go:secureRoot":  "root's own account at mysql.install",
-	"drivers/mysql/install.go:ResetAdmin":  "root's reset-admin of the agent's account",
+	"drivers/mysql/install.go:secureRoot": "root's own account at mysql.install",
+	"drivers/mysql/install.go:ResetAdmin": "root's reset-admin of the agent's account",
+	// Not product code: the login the test rigs replicate with.
+	"drivers/mysql/testmysql/login.go:CreateReplUser": "test rigs only",
 	// No sender: text for the operator, a privilege's name, or a row
 	// compared or parsed.
 	"cli_admin.go:decl":                               "operator text",
@@ -226,7 +227,7 @@ var liftSites = map[string][]string{
 	"drivers/mysql/lift.go:putBackNow":                       {"finish"},
 	"drivers/mysql/clone.go:cloneFrom":                       {"liftReadOnly", "putBackS5", "markNobodyAtRebuildEnd"},
 	"drivers/mysql/databases.go:dropLocalDatabases":          {"liftedWrite"},
-	"drivers/mysql/users.go:createAccount":                   {"liftReadOnly"},
+	"drivers/mysql/check_account.go:makeCheckLoginLocal":     {"liftReadOnly"},
 	"drivers/mysql/configure.go:installClonePlugin":          {"liftReadOnly"},
 	"drivers/mysql/startlock_guard.go:releaseForPromote":     {"putBackS5"},
 	"drivers/mysql/quarantine.go:guardQuarantined":           {"relockS5"},

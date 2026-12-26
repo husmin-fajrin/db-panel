@@ -2,11 +2,13 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 	"github.com/husmin-fajrin/db-panel/internal/secrets"
@@ -21,16 +23,16 @@ func seqIndex(e *env, agent, cmd string) int {
 
 func wantReplAccount(t *testing.T, fa *fakeAgent) {
 	t.Helper()
-	var ru proto.ReplUserParams
-	fa.params("mysql.createReplUser", &ru)
-	if ru.User != "dbpanel_repl" || ru.Password != replPW || ru.FromHost != "%" || !ru.RequireSSL {
-		t.Fatalf("%s: createReplUser params = %+v", fa.name, ru)
+	var ru proto.EnsureCheckAccountParams
+	fa.params("mysql.ensureCheckAccount", &ru)
+	if ru.Password != replPW {
+		t.Fatalf("%s: ensureCheckAccount params = %+v", fa.name, ru)
 	}
 }
 
-// A selective replica gets the replication account right after it is made
-// read-only (and pinned replica); a full replica gets none, the copy of the
-// mysql schema brings it.
+// A selective replica gets the check login right after it is made read-only
+// (and pinned replica); a full replica gets it from the copy of the mysql
+// schema. Both are asked again after the copy.
 func TestCreateReplicaSelectiveMakesReplAccount(t *testing.T) {
 	e := newEnv(t)
 	m, _ := e.readyMaster("db-master")
@@ -43,20 +45,21 @@ func TestCreateReplicaSelectiveMakesReplAccount(t *testing.T) {
 	}
 	e.waitJob(id, store.JobSucceeded)
 	wantReplAccount(t, r)
-	if n := r.count("mysql.createReplUser"); n != 1 {
-		t.Fatalf("createReplUser sent %d times", n)
+	// Once before the copy and once after it, before the channel.
+	if n := r.count("mysql.ensureCheckAccount"); n != 2 {
+		t.Fatalf("ensureCheckAccount sent %d times", n)
 	}
 	cmds := r.cmds(0)
-	if a, b := slices.Index(cmds, "mysql.setReadOnly"), slices.Index(cmds, "mysql.createReplUser"); a < 0 || b < a ||
+	if a, b := slices.Index(cmds, "mysql.setReadOnly"), slices.Index(cmds, "mysql.ensureCheckAccount"); a < 0 || b < a ||
 		b > slices.Index(cmds, "mysql.dumpFrom") {
-		t.Fatalf("createReplUser not between the lock and the copy: %v", cmds)
+		t.Fatalf("ensureCheckAccount not between the lock and the copy: %v", cmds)
 	}
 	if strings.Contains(e.jobLog(id), replPW) {
 		t.Fatal("job log holds the replication password")
 	}
 }
 
-func TestCreateReplicaFullGetsNoReplAccount(t *testing.T) {
+func TestCreateReplicaFullEnsuresCheckLoginOnlyAfterCopy(t *testing.T) {
 	e := newEnv(t)
 	m, _ := e.readyMaster("db-master")
 	r := e.replicaAgent("replica1", "clone")
@@ -65,8 +68,10 @@ func TestCreateReplicaFullGetsNoReplAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.waitJob(id, store.JobSucceeded)
-	if n := r.count("mysql.createReplUser"); n != 0 {
-		t.Fatalf("a full replica got createReplUser %d times", n)
+	cmds := r.cmds(0)
+	if n := r.count("mysql.ensureCheckAccount"); n != 1 ||
+		slices.Index(cmds, "mysql.ensureCheckAccount") < slices.Index(cmds, "mysql.cloneFrom") {
+		t.Fatalf("a full replica got ensureCheckAccount %d times: %v", n, cmds)
 	}
 }
 
@@ -84,7 +89,7 @@ func TestDetachSelectiveMakesReplAccountFirst(t *testing.T) {
 	if _, err := e.r.DetachReplica(context.Background(), r.id); err != nil {
 		t.Fatalf("DetachReplica: %v", err)
 	}
-	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.createReplUser",
+	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.ensureCheckAccount",
 		"mysql.stopReplica", "mysql.resetReplica", "mysql.releaseRole"})
 	wantReplAccount(t, r)
 	if w := e.r.TakeControlWarning(r.id); w != "" {
@@ -111,7 +116,7 @@ func TestDetachReplAccountFailureWarns(t *testing.T) {
 	r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", ReadOnly: true, SuperReadOnly: true})
 	r.reply("mysql.resetReplica", nil)
 	r.reply("mysql.releaseRole", nil)
-	r.fail("mysql.createReplUser", "tidak bisa")
+	r.fail("mysql.ensureCheckAccount", "tidak bisa")
 	m.detach()
 	if _, err := e.r.DetachReplica(context.Background(), r.id); err != nil {
 		t.Fatalf("DetachReplica: %v", err)
@@ -151,7 +156,7 @@ func TestDetachReplAccountStatusFailureGoesOn(t *testing.T) {
 		t.Fatal("the row stands after the detach")
 	}
 	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.stopReplica", "mysql.resetReplica", "mysql.releaseRole"})
-	if w := e.r.TakeControlWarning(r.id); !strings.Contains(w, "dbpanel_repl") || strings.Contains(w, "<") {
+	if w := e.r.TakeControlWarning(r.id); !strings.Contains(w, "dbpanel_cek") || strings.Contains(w, "<") {
 		t.Fatalf("warning = %q", w)
 	}
 }
@@ -163,7 +168,7 @@ func TestDetachReplAccountWarningNotKeptWhenDetachFails(t *testing.T) {
 	m, topo := e.readyMaster("db-master")
 	r := e.followingReplica(topo, "a")
 	r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", ReadOnly: true, SuperReadOnly: true})
-	r.fail("mysql.createReplUser", "tidak bisa")
+	r.fail("mysql.ensureCheckAccount", "tidak bisa")
 	r.fail("mysql.resetReplica", "RESET REPLICA gagal")
 	m.detach()
 	if _, err := e.r.DetachReplica(context.Background(), r.id); err == nil {
@@ -188,7 +193,7 @@ func TestDetachReplAccountAgentAwaySkipped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DetachReplica: %v", err)
 	}
-	if w := e.r.TakeControlWarning(r.id); w != res.Notice || strings.Contains(w, "dbpanel_repl") {
+	if w := e.r.TakeControlWarning(r.id); w != res.Notice || strings.Contains(w, "dbpanel_cek") {
 		t.Fatalf("warning = %q", w)
 	}
 }
@@ -202,7 +207,7 @@ func TestDetachReplAccountPutBackFailureFailsDetach(t *testing.T) {
 	m, topo := e.readyMaster("db-master")
 	r := e.followingReplica(topo, "a")
 	r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", ReadOnly: true, SuperReadOnly: false})
-	r.fail("mysql.createReplUser", text)
+	r.fail("mysql.ensureCheckAccount", text)
 	m.detach()
 	_, err := e.r.DetachReplica(context.Background(), r.id)
 	if err == nil || !strings.Contains(err.Error(), "SET GLOBAL super_read_only = ON") || !strings.Contains(err.Error(), "Pesan dari agent") {
@@ -216,7 +221,7 @@ func TestDetachReplAccountPutBackFailureFailsDetach(t *testing.T) {
 	if _, err := e.st.GetReplicaByServer(r.id); err != nil {
 		t.Fatalf("the row went: %v", err)
 	}
-	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.createReplUser", "mysql.status"})
+	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.ensureCheckAccount", "mysql.status"})
 }
 
 func TestDetachFullGetsNoReplAccount(t *testing.T) {
@@ -249,7 +254,7 @@ func TestPromotePlannedMakesReplAccountOnSelectiveReplicas(t *testing.T) {
 	if err := e.st.SetReplicaDatabases(g.b.id, []string{"a"}); err != nil {
 		t.Fatal(err)
 	}
-	g.b.reply("mysql.createReplUser", nil)
+	g.b.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: true, LoginOK: true})
 	id := startPlanned(t, g)
 	e.waitJob(id, store.JobSucceeded)
 	wantReplAccount(t, g.b)
@@ -258,12 +263,12 @@ func TestPromotePlannedMakesReplAccountOnSelectiveReplicas(t *testing.T) {
 		steps[0].Message != "akun replikasi tersedia di replika lain: rep-b" {
 		t.Fatalf("account step = %+v, %v", steps[0], err)
 	}
-	if g.c.count("mysql.createReplUser") != 0 || g.d.count("mysql.createReplUser") != 0 {
-		t.Fatal("a full replica got createReplUser")
+	if g.c.count("mysql.ensureCheckAccount") != 0 || g.d.count("mysql.ensureCheckAccount") != 0 {
+		t.Fatal("a full replica got ensureCheckAccount")
 	}
-	acc, lock := seqIndex(e, "rep-b", "mysql.createReplUser"), seqIndex(e, "db-master", "mysql.lockForPromote")
+	acc, lock := seqIndex(e, "rep-b", "mysql.ensureCheckAccount"), seqIndex(e, "db-master", "mysql.lockForPromote")
 	if acc < 0 || lock < 0 || acc > lock {
-		t.Fatalf("createReplUser at %d, lockForPromote at %d: the account must come first", acc, lock)
+		t.Fatalf("ensureCheckAccount at %d, lockForPromote at %d: the account must come first", acc, lock)
 	}
 }
 
@@ -277,13 +282,13 @@ func TestPromotePlannedPartialCandidateAndOtherSelective(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	g.b.reply("mysql.createReplUser", nil)
+	g.b.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: true, LoginOK: true})
 	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id, AcceptPartial: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.waitJob(id, store.JobSucceeded)
-	c, b, lock := seqIndex(e, "cand", "mysql.createReplUser"), seqIndex(e, "rep-b", "mysql.createReplUser"),
+	c, b, lock := seqIndex(e, "cand", "mysql.ensureCheckAccount"), seqIndex(e, "rep-b", "mysql.ensureCheckAccount"),
 		seqIndex(e, "db-master", "mysql.lockForPromote")
 	if c < 0 || b < c || lock < b {
 		t.Fatalf("candidate %d, rep-b %d, lock %d: want candidate, other replica, lock", c, b, lock)
@@ -298,7 +303,7 @@ func TestPromotePlannedReplAccountFailureFailsBeforeLock(t *testing.T) {
 	if err := e.st.SetReplicaDatabases(g.b.id, []string{"a"}); err != nil {
 		t.Fatal(err)
 	}
-	g.b.fail("mysql.createReplUser", "akun tidak bisa dibuat")
+	g.b.fail("mysql.ensureCheckAccount", "akun tidak bisa dibuat")
 	id := startPlanned(t, g)
 	j, _ := e.waitJob(id, store.JobFailed)
 	e.waitIdle(id)
@@ -317,7 +322,7 @@ func TestPromotePlannedExistingReplAccountIsKept(t *testing.T) {
 	if err := e.st.SetReplicaDatabases(g.b.id, []string{"a"}); err != nil {
 		t.Fatal(err)
 	}
-	g.b.fail("mysql.createReplUser", "akun 'dbpanel_repl'@'%' sudah ada di master yang dipin; agent tidak mengubah akun yang sudah ada")
+	g.b.fail("mysql.ensureCheckAccount", "akun 'dbpanel_cek'@'%' sudah ada di master yang dipin; agent tidak mengubah akun yang sudah ada")
 	e.waitJob(startPlanned(t, g), store.JobSucceeded)
 }
 
@@ -330,7 +335,7 @@ func TestPromotePlannedAcceptedUnreachableSelectiveSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.d.fail("mysql.probeSource", "tidak terjangkau")
-	g.d.fail("mysql.createReplUser", "MySQL mati")
+	g.d.fail("mysql.ensureCheckAccount", "MySQL mati")
 	g.offlineAtLock(g.d)
 	id, err := e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.c.id,
 		AcceptUnreachable: []int64{g.d.id}})
@@ -338,8 +343,8 @@ func TestPromotePlannedAcceptedUnreachableSelectiveSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.waitJob(id, store.JobSucceeded)
-	if n := g.d.count("mysql.createReplUser"); n != 0 {
-		t.Fatalf("createReplUser sent %d times to the accepted unreachable replica", n)
+	if n := g.d.count("mysql.ensureCheckAccount"); n != 0 {
+		t.Fatalf("ensureCheckAccount sent %d times to the accepted unreachable replica", n)
 	}
 	if log := e.jobLog(id); !strings.Contains(log, "rep-d") || !strings.Contains(log, "tidak terjangkau") {
 		t.Fatalf("job log does not name the skipped replica:\n%s", log)
@@ -367,7 +372,7 @@ func TestDetachReplAccountPasswordUnreadableGoesOn(t *testing.T) {
 		t.Fatalf("DetachReplica: %v", err)
 	}
 	wantCmds(t, "replica", r.cmds(0), detachCmds)
-	if w := e.r.TakeControlWarning(r.id); !strings.Contains(w, "dbpanel_repl") {
+	if w := e.r.TakeControlWarning(r.id); !strings.Contains(w, "dbpanel_cek") {
 		t.Fatalf("warning = %q", w)
 	}
 }
@@ -376,5 +381,94 @@ func TestDetachReplAccountPasswordUnreadableGoesOn(t *testing.T) {
 func TestWaitDetachStopCoversAccountStep(t *testing.T) {
 	if want := 2*sentStatusRead + 9*callTimeout; WaitDetachStop != want {
 		t.Fatalf("WaitDetachStop = %v, want %v", WaitDetachStop, want)
+	}
+}
+
+// A login that is there with another password does not stop the detach of a
+// partial replica: nothing was changed, so the stopped detach's warning is
+// shown and never P490.
+func TestDetachLoginNotOK(t *testing.T) {
+	e := newEnv(t)
+	m, topo := e.readyMaster("db-master")
+	r := e.followingReplica(topo, "a")
+	// super_read_only OFF: P490 would be the answer to a failed command.
+	r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", ReadOnly: true})
+	r.reply("mysql.resetReplica", nil)
+	r.reply("mysql.releaseRole", nil)
+	r.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: false, LoginOK: false})
+	m.detach()
+	if _, err := e.r.DetachReplica(context.Background(), r.id); err != nil {
+		t.Fatalf("DetachReplica: %v", err)
+	}
+	if _, err := e.st.GetReplicaByServer(r.id); err == nil {
+		t.Fatal("the row stands after the detach")
+	}
+	w := e.r.TakeControlWarning(r.id)
+	if w != textDetachNoReplAccountStopped(replicaAddress(t, e, r.id)) ||
+		!strings.HasPrefix(w, "Login pemeriksaan dbpanel_cek belum bisa dipakai di replika ini. ") {
+		t.Fatalf("warning = %q", w)
+	}
+}
+
+// Every way of copying ensures the check login on the replica before the
+// channel is configured; a login that cannot be used stops the job there
+// (P560), and the replica is not ready.
+func TestConnectEnsuresCheckLoginForEveryCopy(t *testing.T) {
+	for _, c := range []struct {
+		name, method string
+		dbs          []string
+	}{
+		{"clone", "clone", nil},
+		{"full", "dump", nil},
+		{"partial", "dump", []string{"a"}},
+	} {
+		for _, outcome := range []string{"ok", "login_ok=false", "error"} {
+			t.Run(c.name+"/"+outcome, func(t *testing.T) {
+				e := newEnv(t)
+				m, _ := e.readyMaster("db-master")
+				r := e.replicaAgent("replica1", c.method)
+				r.on("mysql.ensureCheckAccount", func(json.RawMessage) (any, error) {
+					// Only the call after the copy is the connect's.
+					if r.count("mysql.dumpFrom")+r.count("mysql.cloneFrom") == 0 || outcome == "ok" {
+						return proto.EnsureCheckAccountResult{Created: true, LoginOK: true}, nil
+					}
+					if outcome == "error" {
+						return nil, &commands.ParamError{Msg: "MySQL menolak"}
+					}
+					return proto.EnsureCheckAccountResult{}, nil
+				})
+				id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{
+					MasterServerID: m.id, TargetServerID: r.id, Databases: c.dbs, ConfirmWipe: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := store.JobSucceeded
+				if outcome != "ok" {
+					want = store.JobFailed
+				}
+				j, _ := e.waitJob(id, want)
+				cmds := r.cmds(0)
+				copied := max(slices.Index(cmds, "mysql.dumpFrom"), slices.Index(cmds, "mysql.cloneFrom"))
+				after := slices.Index(cmds[copied+1:], "mysql.ensureCheckAccount")
+				connect := slices.Index(cmds[copied+1:], "mysql.configureReplication")
+				if after < 0 || (outcome == "ok" && (connect < 0 || connect < after)) {
+					t.Fatalf("after the copy: %v", cmds[copied+1:])
+				}
+				if outcome == "ok" {
+					return
+				}
+				if connect >= 0 {
+					t.Errorf("configureReplication sent: %v", cmds)
+				}
+				wantContains(t, j.Error, "Login pemeriksaan di replika replica1 belum bisa dipakai (",
+					"), jadi replikasi belum disambungkan: tanpa login itu promote berikutnya akan ditolak. Tekan Ulangi.")
+				if outcome == "error" {
+					wantContains(t, j.Error, "MySQL menolak")
+				}
+				if rep, err := e.st.GetReplicaByServer(r.id); err == nil && rep.State == store.ReplicaReady {
+					t.Error("the replica is ready")
+				}
+			})
+		}
 	}
 }

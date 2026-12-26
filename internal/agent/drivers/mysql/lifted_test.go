@@ -388,18 +388,18 @@ func TestLiftedWriteEveryBranch(t *testing.T) {
 	t.Run("marker with a backup lock granted: no lift, the holder named", func(t *testing.T) {
 		shortRounds(t)
 		f := newLiftFake(true, true)
-		f.add(&fakeSess{id: 77, holdsBackup: true, user: "dbpanel_repl", host: "10.1.1.1"})
+		f.add(&fakeSess{id: 77, holdsBackup: true, user: "dbpanel_cek", host: "10.1.1.1"})
 		env, _ := liftEnvFake(t, f, placeQuarantine)
 		ran := false
 		err := liftedWrite(ctx, env, liftMarker, func(context.Context, *sql.Conn) error { ran = true; return nil })
 		var held *backupHeldError
-		if !errors.As(err, &held) || held.ID != 77 || held.Account != "dbpanel_repl@10.1.1.1" {
-			t.Fatalf("err = %v, want the backup lock holder 77 dbpanel_repl@10.1.1.1", err)
+		if !errors.As(err, &held) || held.ID != 77 || held.Account != "dbpanel_cek@10.1.1.1" {
+			t.Fatalf("err = %v, want the backup lock holder 77 dbpanel_cek@10.1.1.1", err)
 		}
 		if ran || f.count("SET GLOBAL super_read_only = OFF") != 0 {
 			t.Fatalf("lifted or ran under a visible backup lock: %q", f.stmts())
 		}
-		if !strings.Contains(err.Error(), "sambungan id 77 (dbpanel_repl@10.1.1.1)") {
+		if !strings.Contains(err.Error(), "sambungan id 77 (dbpanel_cek@10.1.1.1)") {
 			t.Fatalf("text = %q", err)
 		}
 		if _, free, _ := env.gate.tryGuard(); !free {

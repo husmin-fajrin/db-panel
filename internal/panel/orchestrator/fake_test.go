@@ -46,11 +46,11 @@ const (
 // fails the test when called.
 var agentCommands = []string{
 	"probe", "mysql.status", "mysql.connect", "mysql.inventory", "mysql.preflight", "mysql.configure",
-	"mysql.restart", "mysql.createReplUser", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.dumpFrom",
+	"mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.dumpFrom",
 	"mysql.install", "mysql.configureReplication", "mysql.setReplicationFilter", "mysql.startReplica",
 	"mysql.stopReplica", "mysql.resetReplica", "mysql.waitSynced", "mysql.startUntil", "mysql.dropDatabases",
 	"mysql.createDumpUser", "mysql.dropUser", "mysql.sweepDumpUsers", "mysql.releaseRole",
-	"mysql.tlsRequest", "mysql.tlsInstall", "mysql.tlsTrust",
+	"mysql.tlsRequest", "mysql.tlsInstall", "mysql.tlsTrust", "mysql.ensureCheckAccount",
 	"mysql.lockForPromote", "mysql.unlockPromote", "mysql.holdCandidate", "mysql.promote", "mysql.probeSource", "mysql.binlogTail",
 	"mysql.quarantine", "mysql.repoint", "mysql.recordReplicas",
 	"mysql.leftover", "mysql.salvage", "mysql.connections", "mysql.salvageList", "mysql.salvageRead", "mysql.salvageDelete",
@@ -713,7 +713,7 @@ func (e *env) masterWithoutCert(name string) (*fakeAgent, store.Topology) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	topo, err := e.st.CreateTopology(fa.id, "dbpanel_repl", enc, "10.0.0.1", 3306)
+	topo, err := e.st.CreateTopology(fa.id, "dbpanel_cek", enc, "10.0.0.1", 3306)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -756,7 +756,7 @@ func scriptReplicaTarget(fa *fakeAgent, name, method string) {
 	})
 	fa.reply("mysql.restart", proto.RestartResult{TookMs: 5})
 	fa.reply("mysql.setReadOnly", nil)
-	fa.reply("mysql.createReplUser", nil)
+	fa.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: true, LoginOK: true})
 	scriptSourceLogin(fa, "10.0.0.2", "10.0.0.2", 0)
 	snapshot := func(m string) func(j *jobs.Job, _ json.RawMessage) (any, error) {
 		return func(j *jobs.Job, _ json.RawMessage) (any, error) {

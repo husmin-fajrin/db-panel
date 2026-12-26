@@ -144,7 +144,7 @@ func newClaimEnv(t *testing.T, m mysql.PromoteMarker) *claimEnv {
 	f := newPeerFake([]string{usageLine, lockLine(uName(m))})
 	f.ownsOf, f.freeOf = i64(1), i64(1)
 	e := &claimEnv{t: t, d: d, dir: dir, f: f, seq: &seqLog{}, key: ruleOldKey}
-	e.p = proto.PromoteParams{Mode: proto.PromotePlanned, OldSource: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl"}}
+	e.p = proto.PromoteParams{Mode: proto.PromotePlanned, OldSource: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek"}}
 	f.hook = func(q string, args []driver.NamedValue) (driver.Rows, error, bool) {
 		if l := claimLabel(q, args); l != "" {
 			e.seq.add(l)
@@ -1151,7 +1151,7 @@ func TestBootChangedAfterLeaseFreeP421(t *testing.T) {
 }
 
 // TestClaimAgainstRealOldMaster: the old master is a real mysqld. The test
-// plays its agent: a -u marker on dbpanel_repl and the lease lock held on an
+// plays its agent: a -u marker on dbpanel_cek and the lease lock held on an
 // admin session. The candidate takes a real claim, waits, and opens after the
 // lease is released; with the lease never released it gives up with P398
 // after the budget and stays a replica.
@@ -1180,10 +1180,10 @@ func TestClaimAgainstRealOldMaster(t *testing.T) {
 		})
 		// markPromote still validates the 62-character form only (Task 15), so the grant is written directly.
 		var host string
-		if err := r.mdb.QueryRowContext(ctx, "SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl' LIMIT 1").Scan(&host); err != nil {
+		if err := r.mdb.QueryRowContext(ctx, "SELECT Host FROM mysql.user WHERE User = 'dbpanel_cek' LIMIT 1").Scan(&host); err != nil {
 			t.Fatalf("find the replication account: %v", err)
 		}
-		execAll(t, r.mdb, "GRANT SELECT ON `"+uName(m)+"`.* TO `dbpanel_repl`@`"+host+"`")
+		execAll(t, r.mdb, "GRANT SELECT ON `"+uName(m)+"`.* TO `dbpanel_cek`@`"+host+"`")
 		execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
 		lease := "dbp-sewa-" + nonce
 		var got int

@@ -16,7 +16,7 @@ const (
 	// job's job.status and the candidate's mysql.status, each within
 	// sentStatusRead; Task 23 N2), reads mysql.status again when the report
 	// says MySQL is down, on a partial replica makes the check login
-	// (mysql.status, mysql.createReplUser and, when that failed,
+	// (mysql.status, mysql.ensureCheckAccount and, when that failed,
 	// mysql.status again), sends mysql.stopReplica, mysql.resetReplica and
 	// mysql.releaseRole (after whose refusal it reads a fresh report), and
 	// drops the account on the master (mysql.dropReplicaAccount), one after

@@ -120,7 +120,7 @@ func (r *unprovedRig) masterAgent() (*pinRig, string) {
 func (r *unprovedRig) quarantineMaster(m *pinRig) proto.Response {
 	r.t.Helper()
 	return m.dispatch("mysql.quarantine", proto.QuarantineParams{NewMaster: proto.PeerCred{
-		Host: "127.0.0.1", Port: r.replica.Port, User: "dbpanel_repl", Password: replPassword}})
+		Host: "127.0.0.1", Port: r.replica.Port, User: "dbpanel_cek", Password: replPassword}})
 }
 
 // TestResumeUnprovedMeasurements (U13): a writable candidate whose

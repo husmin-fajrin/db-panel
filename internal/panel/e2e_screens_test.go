@@ -154,7 +154,7 @@ func TestE2EScreenshotTour(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Store.CreateTopology(gudang.ID, "dbpanel_repl", nil, "10.0.0.9", 3306); err != nil {
+	if _, err := p.Store.CreateTopology(gudang.ID, "dbpanel_cek", nil, "10.0.0.9", 3306); err != nil {
 		t.Fatal(err)
 	}
 	tour("replikasi", ids())

@@ -700,7 +700,7 @@ func TestFormerCandidateNowAnotherMaster(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			other, err := e.st.CreateTopology(g.c.id, "dbpanel_repl", enc, "10.0.0.2", 3306)
+			other, err := e.st.CreateTopology(g.c.id, "dbpanel_cek", enc, "10.0.0.2", 3306)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -725,7 +725,7 @@ func TestFormerCandidateNowAnotherMaster(t *testing.T) {
 				g.b.reply("mysql.waitSynced", proto.WaitSyncedResult{Synced: true, Executed: masterGTID,
 					Status: proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes"}})
 				g.b.statusUUID = targetUUID
-				g.b.reply("mysql.createReplUser", nil)
+				g.b.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: true, LoginOK: true})
 				g.b.job("mysql.promote", func(*jobs.Job, json.RawMessage) (any, error) {
 					return proto.PromoteResult{GTIDExecuted: masterGTID, ServerUUID: targetUUID, Mode: proto.PromotePlanned}, nil
 				})

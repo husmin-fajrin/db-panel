@@ -102,7 +102,7 @@ type Driver struct {
 
 	tlsMu sync.Mutex // one mysql.tls* command at a time
 
-	// replUserMu: one mysql.createReplUser at a time, from reading the
+	// replUserMu: one mysql.ensureCheckAccount at a time, from reading the
 	// existing rows to putting read-only back, so two concurrent calls
 	// never both see no account and both CREATE, ALTER and GRANT it. The
 	// replica account commands (replica_account.go) hold it the same way.
@@ -333,6 +333,7 @@ func (d *Driver) Register(reg *commands.Registry) {
 	d.registerPreflight(reg)
 	d.registerConfigure(reg)
 	d.registerUsers(reg)
+	d.registerCheckAccount(reg)
 	d.registerReplicaAccounts(reg)
 	d.registerSourceLogin(reg)
 	d.registerSnapshot(reg)

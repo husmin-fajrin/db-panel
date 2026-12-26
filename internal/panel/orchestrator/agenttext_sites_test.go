@@ -216,11 +216,11 @@ func TestUnverifiedTextLabelsIOError(t *testing.T) {
 // TestPrepareMasterRefusalOneLabel: the pinned-account refusal is quoted
 // once, after the label only.
 func TestPrepareMasterRefusalOneLabel(t *testing.T) {
-	const exists = "akun 'dbpanel_repl'@'%' sudah ada di master yang dipin; agent tidak mengubah akun yang sudah ada (sandi dan haknya tetap)"
+	const exists = "akun 'dbpanel_cek'@'%' sudah ada di master yang dipin; agent tidak mengubah akun yang sudah ada (sandi dan haknya tetap)"
 	e := newEnv(t)
 	fa := e.connectedMaster("db-master")
 	scriptPrepare(fa)
-	fa.fail("mysql.createReplUser", exists)
+	fa.fail("mysql.ensureCheckAccount", exists)
 	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
 	if err != nil {
 		t.Fatal(err)

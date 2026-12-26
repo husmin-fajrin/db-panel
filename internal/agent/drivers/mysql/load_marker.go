@@ -10,7 +10,7 @@ import (
 
 // The promote lock marker after a load of a server that was never
 // quarantined (spec 5.3 item 5, extended; C7b). A full dump or a clone copies
-// the donor's dbpanel_repl grants, the donor's marker with them, onto the
+// the donor's dbpanel_cek grants, the donor's marker with them, onto the
 // loaded server, which would then show a lock marker its own agent never
 // wrote. Three places make sure it ends with dbp-nobody or no marker, all
 // through the same step (checkLoadMarker): it reads the marker first; dbp-nobody,

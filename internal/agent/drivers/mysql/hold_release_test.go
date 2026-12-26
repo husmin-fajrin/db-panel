@@ -69,7 +69,7 @@ const (
 // heldSource is the account a panel sends for the proof, for the pinned
 // source promotingSource.
 func heldSource() *proto.PeerCred {
-	return &proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}
+	return &proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}
 }
 
 // dispatch sends cmd with params through the rig's registry.
@@ -150,7 +150,7 @@ func TestHeldRefusesEveryReplicationStart(t *testing.T) {
 			// Not refused by the hold (they fail later, on the fake MySQL).
 			for cmd, params := range map[string]any{
 				"mysql.repoint": proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306,
-					User: "dbpanel_repl", Password: "x"}},
+					User: "dbpanel_cek", Password: "x"}, ReplUser: "dbpanel_r12_4fa19c03", ReplPassword: "x"},
 				"mysql.stopReplica": nil,
 				"mysql.promote": proto.PromoteParams{Mode: proto.PromoteEmergency, OldSource: *heldSource(),
 					ReplPassword: "baru-rahasia"},
@@ -366,7 +366,7 @@ func TestHeldExitNamedByTextsWorks(t *testing.T) {
 		"mysql.dropDatabases":        proto.DropDatabasesParams{Databases: []string{"toko"}},
 		"mysql.dumpFrom":             snap,
 		"mysql.cloneFrom":            snap,
-		"mysql.configureReplication": proto.ReplicationSourceParams{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "x"},
+		"mysql.configureReplication": proto.ReplicationSourceParams{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "x"},
 	}
 	proof := func(r *holdRig, what string) {
 		t.Helper()
@@ -567,11 +567,11 @@ func TestReleaseHoldReadsRecordedAddress(t *testing.T) {
 		got = append(got, c)
 		return mysql.PeerState{Err: "dial tcp 127.0.0.9:3306: connect: connection refused"}
 	}))
-	src := proto.PeerCred{Host: "db-master.test", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}
+	src := proto.PeerCred{Host: "db-master.test", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}
 	wantText(t, "recorded address", h.dispatch("mysql.startReplica", proto.StartReplicaParams{Source: &src}),
 		fmt.Sprintf(p137, "db-master.test:3306", "dial tcp 127.0.0.9:3306: connect: connection refused"))
 	if len(got) != 1 || got[0].Host != "127.0.0.9" || got[0].ServerName != "db-master.test" || got[0].Port != 3306 ||
-		got[0].User != "dbpanel_repl" || got[0].Password != "rahasia" {
+		got[0].User != "dbpanel_cek" || got[0].Password != "rahasia" {
 		t.Errorf("read %+v; want 127.0.0.9:3306 as db-master.test with the account sent", got)
 	}
 }
@@ -940,7 +940,7 @@ func TestHoldUnrecordedRealMysqld(t *testing.T) {
 func TestHeldRealMysqld(t *testing.T) {
 	r := newRepointRig(t, nil)
 	t.Cleanup(mysql.SetProbeSpacing(10 * time.Millisecond))
-	src := proto.PeerCred{Host: "127.0.0.1", Port: r.a.Port, User: "dbpanel_repl", Password: replPassword}
+	src := proto.PeerCred{Host: "127.0.0.1", Port: r.a.Port, User: "dbpanel_cek", Password: replPassword}
 	hold := func(t *testing.T) {
 		t.Helper()
 		if err := r.d.Pins().WriteHold(mysql.Hold{OldSource: r.source, At: time.Now(), Cause: mysql.HoldCauseRestore}); err != nil {

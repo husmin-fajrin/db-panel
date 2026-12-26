@@ -90,9 +90,9 @@ func markerDescrOther(uuid string) string {
 
 var markerNameRe = regexp.MustCompile("`?(dbp-[0-9a-zA-Z-]+)`?")
 
-// markerOf is the promote lock marker on db's MySQL as dbpanel_repl's own
+// markerOf is the promote lock marker on db's MySQL as dbpanel_cek's own
 // grants show it: "" when no dbp- grant stands, else the reserved schema
-// name. Every account row of dbpanel_repl must show the same one. Two
+// name. Every account row of dbpanel_cek must show the same one. Two
 // markers, or different ones on different rows, fail the test at once: use
 // it where the marker is at rest. While the agent may be replacing a marker
 // use waitForMarker, which tolerates the replacement's transient.
@@ -109,7 +109,7 @@ func markerOf(t *testing.T, db *sql.DB) string {
 // different markers on different rows) stand. The agent replaces a marker
 // with a GRANT of the new name on every row, then a REVOKE of the old one
 // (writeMarker, never one transaction, so two grants are a real state from
-// the first GRANT to the last REVOKE). With one dbpanel_repl host row, which
+// the first GRANT to the last REVOKE). With one dbpanel_cek host row, which
 // every e2e topology has, that is one REVOKE bounded at 10 s by
 // lock_wait_timeout, so 20 s is twice the bound; with N rows it can reach
 // (2N-1) statements, capped only by the writer's one-minute budget. A clash
@@ -121,9 +121,9 @@ const markerClashWindow = 20 * time.Second
 // is then ""). A failed query still fails the test.
 func readMarker(t *testing.T, db *sql.DB) (name, clash string) {
 	t.Helper()
-	rows, err := db.Query("SELECT user, host FROM mysql.user WHERE user = 'dbpanel_repl'")
+	rows, err := db.Query("SELECT user, host FROM mysql.user WHERE user = 'dbpanel_cek'")
 	if err != nil {
-		t.Fatalf("dbpanel_repl accounts: %v", err)
+		t.Fatalf("dbpanel_cek accounts: %v", err)
 	}
 	type acct struct{ user, host string }
 	var accts []acct
@@ -177,7 +177,7 @@ func readMarker(t *testing.T, db *sql.DB) (name, clash string) {
 	case 1:
 		return names[0], ""
 	}
-	return "", fmt.Sprintf("the accounts of dbpanel_repl show different markers: %q", names)
+	return "", fmt.Sprintf("the accounts of dbpanel_cek show different markers: %q", names)
 }
 
 // waitForMarker waits until the marker on db's MySQL reads want; see
@@ -698,7 +698,7 @@ func shownAgentText(server, text string) string {
 	return fmt.Sprintf(text5b3AgentLabel, server, redact.Quotes(text))
 }
 
-// revokeMarker removes the promote lock marker from every dbpanel_repl
+// revokeMarker removes the promote lock marker from every dbpanel_cek
 // account of n outside the binary log, as a master of an older agent, which
 // never wrote one, stands. n is read-only: super_read_only is off for the
 // statements only.
@@ -709,7 +709,7 @@ func revokeMarker(t *testing.T, n *e2eNode) {
 		t.Fatalf("no marker on %s to revoke", n.name)
 	}
 	ctx := context.Background()
-	rows, err := n.db.Query("SELECT host FROM mysql.user WHERE user = 'dbpanel_repl'")
+	rows, err := n.db.Query("SELECT host FROM mysql.user WHERE user = 'dbpanel_cek'")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -729,7 +729,7 @@ func revokeMarker(t *testing.T, n *e2eNode) {
 	defer c.Close()
 	stmts := []string{"SET SESSION sql_log_bin = 0", "SET GLOBAL super_read_only = OFF"}
 	for _, h := range hosts {
-		stmts = append(stmts, fmt.Sprintf("REVOKE SELECT ON `%s`.* FROM 'dbpanel_repl'@'%s'", name, h))
+		stmts = append(stmts, fmt.Sprintf("REVOKE SELECT ON `%s`.* FROM 'dbpanel_cek'@'%s'", name, h))
 	}
 	stmts = append(stmts, "SET GLOBAL super_read_only = ON")
 	for _, s := range stmts {

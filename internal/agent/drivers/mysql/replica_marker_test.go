@@ -166,7 +166,7 @@ func watchWritable(inst *testmysql.Instance) (stop func() (sawWritable bool)) {
 
 // TestReplicaLoadEndsWithNoCopiedLockMarker: a full dump or a clone onto a
 // server that was never quarantined (first install, resync) copies the
-// donor's dbpanel_repl grants; the job ends with dbp-nobody or no marker, the
+// donor's dbpanel_cek grants; the job ends with dbp-nobody or no marker, the
 // server never writable. A donor with dbp-nobody or none costs one read: no
 // write and no lift.
 func TestReplicaLoadEndsWithNoCopiedLockMarker(t *testing.T) {
@@ -498,7 +498,7 @@ func TestReplicaLoadAccountsReplaced(t *testing.T) {
 	})
 }
 
-// TestOrphanMarkerRowsReadAsUnreadable: privilege rows of dbpanel_repl for a
+// TestOrphanMarkerRowsReadAsUnreadable: privilege rows of dbpanel_cek for a
 // dbp- schema with no mysql.user row (a later CREATE USER would inherit them)
 // read as an unreadable marker, never as "no account". A guard that finds
 // them removes them through the lift gate (one lift, flags back on), so that
@@ -514,7 +514,7 @@ func TestOrphanMarkerRowsReadAsUnreadable(t *testing.T) {
 		}
 		defer conn.Close()
 		for _, s := range []string{"SET SESSION sql_log_bin = 0", "SET GLOBAL super_read_only = OFF",
-			"INSERT INTO mysql.db (Host, Db, User, Select_priv) VALUES ('%', '" + schema + "', 'dbpanel_repl', 'Y')",
+			"INSERT INTO mysql.db (Host, Db, User, Select_priv) VALUES ('%', '" + schema + "', 'dbpanel_cek', 'Y')",
 			"FLUSH PRIVILEGES", "SET GLOBAL super_read_only = ON"} {
 			if _, err := conn.ExecContext(ctx, s); err != nil {
 				t.Fatalf("%s: %v", s, err)
@@ -544,7 +544,7 @@ func TestOrphanMarkerRowsReadAsUnreadable(t *testing.T) {
 			t.Errorf("%d lifts to remove the rows; want 1", l)
 		}
 		var n int
-		if err := r.db.QueryRow("SELECT COUNT(*) FROM mysql.db WHERE User = 'dbpanel_repl'").Scan(&n); err != nil || n != 0 {
+		if err := r.db.QueryRow("SELECT COUNT(*) FROM mysql.db WHERE User = 'dbpanel_cek'").Scan(&n); err != nil || n != 0 {
 			t.Errorf("%d rows left (%v)", n, err)
 		}
 		if sro, ro := readOnly(t, r.db); !sro || !ro {
@@ -576,7 +576,7 @@ func TestOrphanMarkerRowsReadAsUnreadable(t *testing.T) {
 		}
 		r.tick()
 		var n int
-		if err := r.db.QueryRow("SELECT COUNT(*) FROM mysql.db WHERE User = 'dbpanel_repl'").Scan(&n); err != nil || n != 0 {
+		if err := r.db.QueryRow("SELECT COUNT(*) FROM mysql.db WHERE User = 'dbpanel_cek'").Scan(&n); err != nil || n != 0 {
 			t.Errorf("%d rows left (%v)", n, err)
 		}
 		if got := pinFile(t, r.dir, mysql.LoadMarkerPendingFile); got != "" {

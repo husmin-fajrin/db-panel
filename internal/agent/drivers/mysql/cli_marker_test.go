@@ -132,7 +132,7 @@ func TestCLIMarkerStepsUnderFlock(t *testing.T) {
 
 // TestCLIMarkerStepsReadFirst (C8-M1): lock-master's and unlock-master's
 // marker steps read the marker first: dbp-nobody and a server with no
-// dbpanel_repl account cost no write and no lift; a lock marker, an absent
+// dbpanel_cek account cost no write and no lift; a lock marker, an absent
 // one, one that cannot be read, and privilege rows left without an account
 // (removed by markNobodyCLI) go to the write.
 func TestCLIMarkerStepsReadFirst(t *testing.T) {
@@ -196,7 +196,7 @@ func TestLockMasterAbsentMarkerRefusesFinishing(t *testing.T) {
 	const self = "0123456789abcdef0123456789abcdef"
 	rec := Promoting{Nonce: "0123456789abcdef"}
 	peer := func(m promoteMarker) PeerState {
-		return PeerState{Reachable: true, MarkerUser: replUserName + "@%", MarkerA: m, MarkerC: m}
+		return PeerState{Reachable: true, MarkerUser: checkUserName + "@%", MarkerA: m, MarkerC: m}
 	}
 	marker := promoteMarker{Kind: markerAbsent}
 	if ok, _, err := finishingVerdict(peer(marker), self, rec); err != nil || !ok {
@@ -237,7 +237,7 @@ func (lazyOpenHost) Open(context.Context) (*sql.DB, error) {
 
 // TestResetMarkerBeforeRoleChangeReadsFirst: root's set-role away from
 // quarantined reads the marker first; dbp-nobody and a server with no
-// dbpanel_repl account cost no write; a lock marker, an absent one (review
+// dbpanel_cek account cost no write; a lock marker, an absent one (review
 // W5 I-1) and one that cannot be read are written over with dbp-nobody under
 // the flock.
 func TestResetMarkerBeforeRoleChangeReadsFirst(t *testing.T) {
@@ -291,7 +291,7 @@ func TestSetRoleAbsentMarkerRefusesFinishing(t *testing.T) {
 	const self = "0123456789abcdef0123456789abcdef"
 	rec := Promoting{Nonce: "0123456789abcdef"}
 	peer := func(m promoteMarker) PeerState {
-		return PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, MarkerUser: replUserName + "@%", MarkerA: m, MarkerC: m}
+		return PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, MarkerUser: checkUserName + "@%", MarkerA: m, MarkerC: m}
 	}
 	marker := promoteMarker{Kind: markerAbsent}
 	if ok, _, err := finishingVerdict(peer(marker), self, rec); err != nil || !ok {

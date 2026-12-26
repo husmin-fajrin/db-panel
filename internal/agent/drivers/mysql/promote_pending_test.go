@@ -88,7 +88,7 @@ func newPendingInstance(t *testing.T) *testmysql.Instance {
 	t.Helper()
 	inst := testmysql.Start(t, testmysql.Options{})
 	execAll(t, rootDB(t, inst), "CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = 3399, "+
-		"SOURCE_USER = 'dbpanel_repl', SOURCE_AUTO_POSITION = 1",
+		"SOURCE_USER = 'dbpanel_cek', SOURCE_AUTO_POSITION = 1",
 		"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
 	return inst
 }
@@ -107,7 +107,7 @@ func newPendingRig(t *testing.T, inst *testmysql.Instance, dir string) *pendingR
 // params is an emergency promote from pendingSource.
 func (r *pendingRig) params() proto.PromoteParams {
 	return proto.PromoteParams{Mode: proto.PromoteEmergency, OldSource: proto.PeerCred{Host: "127.0.0.1", Port: 3399,
-		User: "dbpanel_repl", Password: replPassword}, ReplPassword: newReplPassword}
+		User: "dbpanel_cek", Password: replPassword}, ReplPassword: newReplPassword}
 }
 
 // send handles one request as the session does, answering in the

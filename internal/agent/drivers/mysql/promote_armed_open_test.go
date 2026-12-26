@@ -254,7 +254,7 @@ func candRig(t *testing.T) (*commands.Registry, string) {
 
 func candPromote(t *testing.T, reg *commands.Registry) proto.Response {
 	t.Helper()
-	p := proto.PromoteParams{Mode: "planned", OldSource: proto.PeerCred{Host: ogSource, Port: 3306, User: "dbpanel_repl", Password: "x"},
+	p := proto.PromoteParams{Mode: "planned", OldSource: proto.PeerCred{Host: ogSource, Port: 3306, User: "dbpanel_cek", Password: "x"},
 		ReplPassword: "Baru-repl-pw-1"}
 	return reg.Dispatch(context.Background(), proto.Request{ID: "1", Cmd: "mysql.promote", Params: mustJSON(t, p)})
 }

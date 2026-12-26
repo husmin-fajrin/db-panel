@@ -656,7 +656,7 @@ func TestBoundedSitesUseBoundedExec(t *testing.T) {
 		name := mysql.LockMarkerName(testUUID, testNonce, 5)
 		old := mysql.LockMarkerName(testUUID, "1111111111111111", 5)
 		m := newFakeMy(false, "%")
-		m.grants["%"] = append(m.grants["%"], "GRANT SELECT ON `"+old+"`.* TO `dbpanel_repl`@`%`")
+		m.grants["%"] = append(m.grants["%"], "GRANT SELECT ON `"+old+"`.* TO `dbpanel_cek`@`%`")
 		if err := mysql.MarkPromote(ctx, fakeDB(t, m), mysql.NewLiftGate(lockPath(t)), name, (&liftLog{}).logf); err != nil {
 			t.Fatal(err)
 		}
@@ -944,11 +944,11 @@ func TestBackupLockHolderReadsPerformanceSchema(t *testing.T) {
 			if got := a[0].Value; got != int64(42) {
 				return nil, nil, fmt.Errorf("asked for connection %v", got)
 			}
-			return []string{"USER", "HOST"}, [][]driver.Value{{[]byte("dbpanel_repl"), []byte("10.0.0.7:51234")}}, nil
+			return []string{"USER", "HOST"}, [][]driver.Value{{[]byte("dbpanel_cek"), []byte("10.0.0.7:51234")}}, nil
 		}
 		id, account, ok, err := mysql.BackupLockHolder(ctx, f.db(t))
-		if err != nil || !ok || id != 42 || account != "dbpanel_repl@10.0.0.7" {
-			t.Errorf("= %d, %q, %v, %v; want 42, dbpanel_repl@10.0.0.7, true, nil", id, account, ok, err)
+		if err != nil || !ok || id != 42 || account != "dbpanel_cek@10.0.0.7" {
+			t.Errorf("= %d, %q, %v, %v; want 42, dbpanel_cek@10.0.0.7, true, nil", id, account, ok, err)
 		}
 		qs := strings.Join(f.logged(), "\n")
 		for _, part := range []string{"performance_schema.metadata_locks", "OBJECT_TYPE = 'BACKUP LOCK'", "LOCK_STATUS = 'GRANTED'", "PROCESSLIST_ID",

@@ -45,7 +45,7 @@ var stateChanging = map[string]bool{
 	"mysql.cloneFrom": true, "mysql.dumpFrom": true, "mysql.dropDatabases": true, "mysql.configureReplication": true,
 	"mysql.startReplica": true, "mysql.startUntil": true, "mysql.stopReplica": true, "mysql.setReplicationFilter": true,
 	"mysql.promote": true, "mysql.repoint": true, "mysql.quarantine": true, "mysql.lockForPromote": true,
-	"mysql.releaseRole": true, "mysql.tlsRequest": true, "mysql.tlsInstall": true, "mysql.createReplUser": true,
+	"mysql.releaseRole": true, "mysql.tlsRequest": true, "mysql.tlsInstall": true, "mysql.ensureCheckAccount": true,
 	"mysql.createDumpUser": true, "mysql.dropReplUser": true,
 }
 

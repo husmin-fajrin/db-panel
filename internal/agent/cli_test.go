@@ -2381,7 +2381,7 @@ func TestSetRoleUnassignedToMaster(t *testing.T) {
 
 	doesNotAsk("plain master")
 
-	exec("CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_repl'")
+	exec("CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_cek'")
 	asks("replication channel", testP525+" "+testP412) // nothing proves a copy
 	exec("RESET REPLICA ALL")
 	doesNotAsk("channel removed")
@@ -2394,7 +2394,7 @@ func TestSetRoleUnassignedToMaster(t *testing.T) {
 	doesNotAsk("both flags persisted OFF")
 
 	// A MySQL that would raise the question, stopped: no question.
-	exec("CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_repl'")
+	exec("CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.1', SOURCE_PORT=3306, SOURCE_USER='dbpanel_cek'")
 	inst.Stop(t)
 	// A stopped MySQL is unreadable evidence: asked (unreadable form).
 	dir := roleDir(t, "unassigned")
@@ -2668,7 +2668,7 @@ func TestUnlockMasterAsksWhenLockFileUnreadable(t *testing.T) {
 	for _, input := range []string{"", "\n", "tidak\n", "y\n"} {
 		dir, _, cause := broken()
 		code, out, errOut := runSetRole(input, "unlock-master", "--dir", dir)
-		// The marker names no candidate (this server has no dbpanel_repl): P461
+		// The marker names no candidate (this server has no dbpanel_cek): P461
 		// first (R268), then the question.
 		if want := fmt.Sprintf(wantP461, cause) + "\n" + fmt.Sprintf(unlockUnreadableP82, cause) + unlockCancelledP3 + "\n"; code != 1 || out != want || errOut != "" {
 			t.Errorf("answer %q: code %d, stdout %q, stderr %q; want 1, P461, P82 then P3", input, code, out, errOut)
@@ -3713,10 +3713,10 @@ func TestCLISetRoleMasterUsedListUnreadable(t *testing.T) {
 func markerOf(t *testing.T, db *sql.DB) string {
 	t.Helper()
 	var host string
-	if err := db.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl'").Scan(&host); err != nil {
+	if err := db.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_cek'").Scan(&host); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := db.Query("SHOW GRANTS FOR 'dbpanel_repl'@'" + host + "'")
+	rows, err := db.Query("SHOW GRANTS FOR 'dbpanel_cek'@'" + host + "'")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3758,7 +3758,7 @@ func TestRootSetRoleFromQuarantinedResetsMarker(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { db.Close() })
-		if err := mysql.CreateReplUser(context.Background(), inst.Host(), proto.ReplUserParams{User: "dbpanel_repl", Password: "repl-secret-1"}); err != nil {
+		if err := testmysql.CreateReplUser(context.Background(), inst.Host(), testmysql.ReplUserParams{User: "dbpanel_cek", Password: "repl-secret-1"}); err != nil {
 			t.Fatal(err)
 		}
 		if marker != "" {
@@ -3768,10 +3768,10 @@ func TestRootSetRoleFromQuarantinedResetsMarker(t *testing.T) {
 			}
 			defer conn.Close()
 			var host string
-			if err := db.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl'").Scan(&host); err != nil {
+			if err := db.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_cek'").Scan(&host); err != nil {
 				t.Fatal(err)
 			}
-			for _, q := range []string{"SET SESSION sql_log_bin = 0", "GRANT SELECT ON `" + marker + "`.* TO 'dbpanel_repl'@'" + host + "'"} {
+			for _, q := range []string{"SET SESSION sql_log_bin = 0", "GRANT SELECT ON `" + marker + "`.* TO 'dbpanel_cek'@'" + host + "'"} {
 				if _, err := conn.ExecContext(context.Background(), q); err != nil {
 					t.Fatal(err)
 				}

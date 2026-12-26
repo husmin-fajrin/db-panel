@@ -535,7 +535,7 @@ func TestOpenMasterLeavingRealMysqld(t *testing.T) {
 	replUser(t, cinst)
 	cdb := rootDB(t, cinst)
 	key := net.JoinHostPort("127.0.0.1", strconv.Itoa(cinst.Port))
-	cand := proto.PeerCred{Host: "127.0.0.1", Port: cinst.Port, User: "dbpanel_repl", Password: replPassword}
+	cand := proto.PeerCred{Host: "127.0.0.1", Port: cinst.Port, User: "dbpanel_cek", Password: replPassword}
 	r := newLockRig(t, key)
 	t.Cleanup(mysql.SetReadPeer(mysql.ReadPeer))
 	t.Cleanup(mysql.SetReadPeerSign(mysql.ReadPeerSign))

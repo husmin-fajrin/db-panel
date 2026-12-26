@@ -751,7 +751,7 @@ func (e *env) pairedOnline(t *testing.T, name string) store.Server {
 // makeMaster gives srv a topology and a ready inventory with dbs.
 func (e *env) makeMaster(t *testing.T, srv store.Server, dbs ...proto.DatabaseInfo) store.Topology {
 	t.Helper()
-	topo, err := e.st.CreateTopology(srv.ID, "dbpanel_repl", nil, "10.0.0.1", 3306)
+	topo, err := e.st.CreateTopology(srv.ID, "dbpanel_cek", nil, "10.0.0.1", 3306)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1345,7 +1345,7 @@ func TestReplicaDatabasesPageWithoutMasterInventory(t *testing.T) {
 	c := e.cookie()
 	master := e.pairedOnline(t, "db-master")
 	rep := e.pairedOnline(t, "db-replika")
-	topo, err := e.st.CreateTopology(master.ID, "dbpanel_repl", nil, "10.0.0.1", 3306)
+	topo, err := e.st.CreateTopology(master.ID, "dbpanel_cek", nil, "10.0.0.1", 3306)
 	if err != nil {
 		t.Fatal(err)
 	}

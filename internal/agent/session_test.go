@@ -238,7 +238,7 @@ func promoteSessionAgent(t *testing.T) (a *Agent, held <-chan struct{}, release 
 }
 
 var promoteSessionParams = proto.PromoteParams{Mode: proto.PromoteEmergency,
-	OldSource:    proto.PeerCred{Host: "127.0.0.1", Port: 3399, User: "dbpanel_repl", Password: "Repl-pw-1"},
+	OldSource:    proto.PeerCred{Host: "127.0.0.1", Port: 3399, User: "dbpanel_cek", Password: "Repl-pw-1"},
 	ReplPassword: "Baru-repl-pw-1"}
 
 // TestPromoteRequestMarkedInReadLoop: a mysql.promote read by the session

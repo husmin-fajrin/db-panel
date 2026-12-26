@@ -1308,7 +1308,7 @@ func IsPutBackPending(err error) (text string, ok bool) {
 	return "", false
 }
 
-// writeMarker writes the marker name on every dbpanel_repl host row of
+// writeMarker writes the marker name on every dbpanel_cek host row of
 // conn's server, each GRANT and REVOKE through boundedExec with wait, and
 // reads them back. tr, when not nil, records the GRANTs of name begun and how
 // the last of them ended (ruling R288, A9).
@@ -1316,9 +1316,9 @@ func writeMarker(ctx context.Context, conn *sql.Conn, db *sql.DB, admin *adminSe
 	send := func(q, host, schema string, present bool) error {
 		return boundedExec(ctx, conn, admin, q, wait, markerSettle(db, host, schema, present))
 	}
-	hosts, err := accountHosts(ctx, conn, replUserName)
+	hosts, err := accountHosts(ctx, conn, checkUserName)
 	if err != nil {
-		return fmt.Errorf("baca baris akun %s: %w", replUserName, err)
+		return fmt.Errorf("baca baris akun %s: %w", checkUserName, err)
 	}
 	if len(hosts) == 0 {
 		return errNoReplAccount{}
@@ -1331,7 +1331,7 @@ func writeMarker(ctx context.Context, conn *sql.Conn, db *sql.DB, admin *adminSe
 		err := send(q, h, name, true)
 		tr.grantEnded(err)
 		if err != nil {
-			return fmt.Errorf("tulis tanda kunci untuk %s@%s: %w", replUserName, h, err)
+			return fmt.Errorf("tulis tanda kunci untuk %s@%s: %w", checkUserName, h, err)
 		}
 	}
 	for _, h := range hosts {
@@ -1348,7 +1348,7 @@ func writeMarker(ctx context.Context, conn *sql.Conn, db *sql.DB, admin *adminSe
 			}
 			q := "REVOKE ALL PRIVILEGES ON " + quoteIdent(old) + ".* FROM " + replAccount(h)
 			if err := send(q, h, old, false); err != nil {
-				return fmt.Errorf("cabut tanda kunci lama untuk %s@%s: %w", replUserName, h, err)
+				return fmt.Errorf("cabut tanda kunci lama untuk %s@%s: %w", checkUserName, h, err)
 			}
 		}
 	}
@@ -1359,7 +1359,7 @@ func writeMarker(ctx context.Context, conn *sql.Conn, db *sql.DB, admin *adminSe
 		}
 		names := markerSchemas(lines)
 		if len(names) != 1 || names[0] != name {
-			return fmt.Errorf("tanda kunci pada %s@%s tidak sama dengan yang ditulis (terbaca %q)", replUserName, h, names)
+			return fmt.Errorf("tanda kunci pada %s@%s tidak sama dengan yang ditulis (terbaca %q)", checkUserName, h, names)
 		}
 	}
 	return nil

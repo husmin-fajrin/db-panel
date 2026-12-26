@@ -700,7 +700,7 @@ func (d *Driver) guardQuarantineMarker(ctx context.Context, db *sql.DB, now time
 	m, rerr := readOwnMarker(rctx, db)
 	cancel()
 	if _, noAccount := rerr.(errNoReplAccount); noAccount {
-		// No dbpanel_repl account: no marker can exist and none can be
+		// No dbpanel_cek account: no marker can exist and none can be
 		// written; nothing to reset, nothing to lift for.
 		d.qMarkFails, d.qMarkNext = 0, time.Time{}
 		return

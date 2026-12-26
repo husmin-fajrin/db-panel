@@ -28,7 +28,7 @@ func statementsStartingWith(t *testing.T, db *sql.DB, prefix string) int {
 
 // TestAbandonedNobodyNeverLandsReal (spec 6.10, rule S, real mysqld): the CLI's
 // dbp-nobody write on a locked master (WriteNobodyFirst, a lift of
-// super_read_only) while a dbpanel_repl session holds the backup lock and the
+// super_read_only) while a dbpanel_cek session holds the backup lock and the
 // S4 check is skipped (a hook, as if the lock were taken after S4 looked). The
 // CLI's context is cancelled while its GRANT waits for the backup lock. The
 // call returns only once PROCESSLIST no longer shows that GRANT, with the flags
@@ -46,10 +46,10 @@ func TestAbandonedNobodyNeverLandsReal(t *testing.T) {
 		t.Fatal(err)
 	}
 	var replHost string
-	if err := root.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl'").Scan(&replHost); err != nil {
+	if err := root.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_cek'").Scan(&replHost); err != nil {
 		t.Fatal(err)
 	}
-	execAll(t, root, "GRANT BACKUP_ADMIN ON *.* TO 'dbpanel_repl'@'"+replHost+"'",
+	execAll(t, root, "GRANT BACKUP_ADMIN ON *.* TO 'dbpanel_cek'@'"+replHost+"'",
 		"SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
 	wantOnOn := func(when string) {
 		t.Helper()
@@ -58,7 +58,7 @@ func TestAbandonedNobodyNeverLandsReal(t *testing.T) {
 		}
 	}
 	cfg := gomysql.NewConfig()
-	cfg.User, cfg.Passwd, cfg.Net = "dbpanel_repl", replPassword, "tcp"
+	cfg.User, cfg.Passwd, cfg.Net = "dbpanel_cek", replPassword, "tcp"
 	cfg.Addr = net.JoinHostPort("127.0.0.1", strconv.Itoa(inst.Port))
 	holderDB, err := sql.Open("mysql", cfg.FormatDSN())
 	if err != nil {
@@ -151,7 +151,7 @@ func ud9QueuedGrantAndDDL(t *testing.T, r *cmRig, inWindow bool) (uint64, func()
 	ares := make(chan error, 1)
 	go func() {
 		gconn.ExecContext(context.Background(), "SET SESSION sql_log_bin=0")
-		_, err := gconn.ExecContext(context.Background(), "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_repl@'%'")
+		_, err := gconn.ExecContext(context.Background(), "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_cek@'%'")
 		gres <- err
 	}()
 	go func() {

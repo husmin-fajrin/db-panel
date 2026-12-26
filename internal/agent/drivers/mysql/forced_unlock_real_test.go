@@ -21,13 +21,13 @@ import (
 // real mysqld with root's real CLI and the agent's real guard tick. Each test
 // is run alone under the mysqld lock.
 
-// holdBackupLock opens a session of dbpanel_repl on r's server that holds
+// holdBackupLock opens a session of dbpanel_cek on r's server that holds
 // LOCK INSTANCE FOR BACKUP, as a backup job (or anyone with that password)
 // can, and returns what ends it.
 func holdBackupLock(t *testing.T, r *realLd) (unlock func()) {
 	t.Helper()
 	cfg := gomysql.NewConfig()
-	cfg.User, cfg.Passwd, cfg.Net = "dbpanel_repl", replPassword, "tcp"
+	cfg.User, cfg.Passwd, cfg.Net = "dbpanel_cek", replPassword, "tcp"
 	cfg.Addr = net.JoinHostPort("127.0.0.1", strconv.Itoa(r.inst.Port))
 	db, err := sql.Open("mysql", cfg.FormatDSN())
 	if err != nil {
@@ -58,10 +58,10 @@ func TestBackupLockLetsFlagsPersistBlocksGrantReal(t *testing.T) {
 	r := newRealLd(t, "master", "", testmysql.Options{})
 	replUser(t, r.inst)
 	var host string
-	if err := r.db.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl' LIMIT 1").Scan(&host); err != nil {
+	if err := r.db.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_cek' LIMIT 1").Scan(&host); err != nil {
 		t.Fatal(err)
 	}
-	account := "'dbpanel_repl'@'" + host + "'"
+	account := "'dbpanel_cek'@'" + host + "'"
 	execAll(t, r.db, "GRANT SELECT ON `dbp-x`.* TO "+account)
 	unlock := holdBackupLock(t, r)
 	conn, err := r.db.Conn(context.Background())
@@ -141,7 +141,7 @@ func forcedUnlockReal(t *testing.T, r *realLd, unlock func(), at time.Time) {
 }
 
 // leftoverUReal is a master that reads read-only with a leftover -u marker,
-// under a backup lock held by a dbpanel_repl session.
+// under a backup lock held by a dbpanel_cek session.
 func leftoverUReal(t *testing.T) (r *realLd, unlock func()) {
 	t.Helper()
 	r = newRealLd(t, "master", "", testmysql.Options{})

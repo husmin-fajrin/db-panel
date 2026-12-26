@@ -30,11 +30,6 @@ var accountHostRe = regexp.MustCompile(`^[A-Za-z0-9_.:%-]{1,255}$`)
 const managedUserPrefix = "dbpanel_"
 
 const (
-	// replGrants are the privileges of the replication account:
-	// REPLICATION SLAVE for replication and BACKUP_ADMIN for CLONE (as
-	// donor). Its password is on every replica, so it can read the binary
-	// log but neither the tables directly nor reset or lock the master.
-	replGrants = "REPLICATION SLAVE, BACKUP_ADMIN"
 	// dumpGrants are what mysqldump --single-transaction --set-gtid-purged
 	// --triggers --routines --events --no-tablespaces needs: FLUSH_TABLES
 	// for its FLUSH TABLES and brief FLUSH TABLES WITH READ LOCK. Only a
@@ -68,47 +63,6 @@ func dumpGrantsFor(version string) string {
 }
 
 func (d *Driver) registerUsers(reg *commands.Registry) {
-	reg.Register("mysql.createReplUser", func(ctx context.Context, params json.RawMessage) (any, error) {
-		var p proto.ReplUserParams
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
-		}
-		if err := validateReplUser(&p); err != nil {
-			return nil, err
-		}
-		if err := d.allow("mysql.createReplUser", p); err != nil {
-			return nil, err
-		}
-		h, err := d.host()
-		if err != nil {
-			return nil, err
-		}
-		// A pinned master's existing account is never changed: a new
-		// password or other grants would cut every replica off. A pinned
-		// replica or quarantined server keeps it the same way, and makes
-		// it locally: read-only lifted for the statements and no binary
-		// logging, so no errant GTID blocks a later promotion.
-		a := account{User: p.User, Host: p.FromHost, Password: p.Password, RequireSSL: p.RequireSSL}
-		// One at a time (replUserMu): the check for an existing row and
-		// the statements after it, read-only's lift and restore included.
-		d.replUserMu.Lock()
-		defer d.replUserMu.Unlock()
-		role := ""
-		if d.pins != nil {
-			role = d.pins.Role()
-		}
-		mode := accountMode{keepExisting: strictReplUser(role)}
-		if replicaLike(role) {
-			mode.local = func(level, format string, args ...any) { d.log(fmt.Sprintf(format, args...), "level", level) }
-			mode.gate = d.liftGate()
-		}
-		if err := createAccount(ctx, h, a, replGrants, "replikasi", mode); err != nil {
-			return nil, err
-		}
-		d.log("mysql replication user ready", "user", p.User, "from_host", p.FromHost, "require_ssl", p.RequireSSL)
-		return nil, nil
-	})
-
 	reg.Register("mysql.createDumpUser", func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p proto.DumpUserParams
 		if err := json.Unmarshal(params, &p); err != nil {
@@ -257,152 +211,14 @@ func (a account) validate(what string) error {
 	return nil
 }
 
-// validateReplUser checks p and fills the default host. The password is
-// never part of an error.
-func validateReplUser(p *proto.ReplUserParams) error {
-	p.User, p.FromHost = strings.TrimSpace(p.User), strings.TrimSpace(p.FromHost)
-	if p.FromHost == "" {
-		p.FromHost = "%"
-	}
-	return account{User: p.User, Host: p.FromHost, Password: p.Password}.validate("replikasi")
-}
-
-// CreateReplUser creates p.User@p.FromHost with p.Password, or sets the
-// password of the existing account, and leaves it exactly replGrants (an
-// existing account's other privileges are revoked). Running it again is
-// harmless. Dumps read the master with a temporary account instead
-// (mysql.createDumpUser).
-//
-// MySQL does not take a placeholder in IDENTIFIED BY, so the password is
-// sent as a string literal escaped for the session's sql_mode; the server
-// masks it in its own logs, and it never reaches ours or an error.
-func CreateReplUser(ctx context.Context, h Host, p proto.ReplUserParams) error {
-	return createAccount(ctx, h, account{User: p.User, Host: p.FromHost, Password: p.Password, RequireSSL: p.RequireSSL},
-		replGrants, "replikasi", accountMode{})
-}
-
-// accountExistsOnMaster is the refusal of keepExisting: the panel matches
+// accountExistsOnMaster is the refusal of an account that is already there on a
+// pinned server: the panel matches
 // its words ("sudah ada di master yang dipin") to tell it from a failure.
 // names are the existing rows of the account (user@host).
 func accountExistsOnMaster(names []string) error {
 	return &pinError{kind: ErrRolePinned, pe: &commands.ParamError{Msg: fmt.Sprintf(
 		"akun %s sudah ada di master yang dipin; agent tidak mengubah akun yang sudah ada (sandi dan haknya tetap)",
 		strings.Join(names, ", "))}}
-}
-
-// accountMode is how createAccount treats the server.
-type accountMode struct {
-	// keepExisting (a pinned master, replica or quarantined server):
-	// refuse when a row of the user exists at any host.
-	keepExisting bool
-	// local, when set (a pinned replica or quarantined server), makes the
-	// account on this server only: super_read_only is lifted for the
-	// statements through gate and put back (liftReadOnly, logging through
-	// local), and the session does not write the binary log, so the
-	// replica gets no GTID of its own.
-	local func(level, format string, args ...any)
-	gate  *liftGate
-}
-
-// createAccount creates a, or sets the password of the existing account,
-// requires TLS or not, and leaves it holding exactly grants ON *.*. With
-// m.keepExisting the account is refused instead when a row of a.User
-// exists at any host: an existing one is never altered, and no second
-// row (which could shadow the first for some clients) is added.
-func createAccount(ctx context.Context, h Host, a account, grants, what string, m accountMode) (err error) {
-	db, err := openAdmin(ctx, h)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	// One session, so the sql_mode read is the one the statement runs in.
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
-	// User and host are validated: they hold no quote or backslash.
-	name := quoteString(a.User) + "@" + quoteString(a.Host)
-	n, err := accountExists(ctx, conn, a.User, a.Host)
-	if err != nil {
-		return fmt.Errorf("baca user %s: %w", what, err)
-	}
-	if m.keepExisting {
-		hosts, err := accountHosts(ctx, conn, a.User)
-		if err != nil {
-			return fmt.Errorf("baca user %s: %w", what, err)
-		}
-		if len(hosts) > 0 {
-			names := make([]string, len(hosts))
-			for i, host := range hosts {
-				names[i] = quoteString(a.User) + "@" + quoteString(host)
-			}
-			return accountExistsOnMaster(names)
-		}
-	}
-	if m.local != nil {
-		if _, err := conn.ExecContext(ctx, "SET SESSION sql_log_bin = 0"); err != nil {
-			return fmt.Errorf("SET sql_log_bin: %w", err)
-		}
-		hold, lerr := liftReadOnly(ctx, m.local, db, nil, m.gate, liftAccount)
-		if lerr != nil {
-			return lerr
-		}
-		defer func() {
-			// A replica left writable is a failure, whatever came before;
-			// a put-back still pending answers with its own text (P425,
-			// P425a: Mn-4), joined to the account's error (S6).
-			rerr := hold.end()
-			var pending *putBackPendingError
-			switch {
-			case rerr == nil:
-			case errors.As(rerr, &pending):
-				err = errors.Join(err, rerr)
-			case err == nil:
-				err = fmt.Errorf("akun %s dibuat, tetapi read_only server ini gagal dipasang kembali (%v); jalankan: SET GLOBAL super_read_only = ON", what, rerr)
-			default:
-				err = errors.Join(err, rerr)
-			}
-		}()
-	}
-	var mode string
-	if err := conn.QueryRowContext(ctx, "SELECT @@SESSION.sql_mode").Scan(&mode); err != nil {
-		return fmt.Errorf("baca sql_mode: %w", err)
-	}
-	password := quotePassword(a.Password, strings.Contains(mode, "NO_BACKSLASH_ESCAPES"))
-	stmt := "CREATE USER IF NOT EXISTS " + name + " IDENTIFIED BY "
-	if n {
-		stmt = "ALTER USER " + name + " IDENTIFIED BY "
-	}
-	if _, err := conn.ExecContext(ctx, stmt+password); err != nil {
-		// A server error may quote the statement: keep the password out.
-		msg := strings.ReplaceAll(strings.ReplaceAll(err.Error(), password, "'***'"), a.Password, "***")
-		return fmt.Errorf("buat user %s %s: %s", what, name, msg)
-	}
-	tls := "NONE"
-	if a.RequireSSL {
-		tls = "SSL"
-	}
-	limit := ""
-	if a.MaxConns > 0 {
-		limit = " WITH MAX_USER_CONNECTIONS " + strconv.Itoa(a.MaxConns)
-	}
-	if a.ExpireDays > 0 {
-		limit += " PASSWORD EXPIRE INTERVAL " + strconv.Itoa(a.ExpireDays) + " DAY"
-	}
-	stmts := []string{"ALTER USER " + name + " REQUIRE " + tls + limit}
-	if n {
-		// An older dbpanel granted more: leave exactly grants.
-		stmts = append(stmts, "REVOKE ALL PRIVILEGES, GRANT OPTION FROM "+name)
-	}
-	stmts = append(stmts, "GRANT "+grants+" ON *.* TO "+name)
-	for _, q := range stmts {
-		if _, err := conn.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("atur user %s %s: %w", what, name, err)
-		}
-	}
-	return nil
 }
 
 func accountExists(ctx context.Context, conn *sql.Conn, user, host string) (bool, error) {
@@ -727,7 +543,7 @@ func (d *Driver) KillDumpLocks(ctx context.Context, maxHold time.Duration) (int,
 
 // quotePassword is s as a string literal. Without NO_BACKSLASH_ESCAPES a
 // backslash starts an escape and is doubled; quotes are always doubled.
-// validateReplUser has refused control characters.
+// validate has refused control characters.
 func quotePassword(s string, noBackslashEscapes bool) string {
 	if noBackslashEscapes {
 		return "'" + strings.ReplaceAll(s, "'", "''") + "'"

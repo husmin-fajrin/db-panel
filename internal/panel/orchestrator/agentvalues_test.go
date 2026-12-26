@@ -280,7 +280,7 @@ func TestJobFinalStatusWriteIsRetried(t *testing.T) {
 	e := newEnv(t)
 	fa := e.connectedMaster("db-master")
 	scriptPrepare(fa)
-	fa.fail("mysql.createReplUser", "gagal")
+	fa.fail("mysql.ensureCheckAccount", "gagal")
 	calls := failingUpdates(e, store.JobFailed, 2)
 	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
 	if err != nil {
@@ -303,7 +303,7 @@ func TestJobFinalStatusNotStoredIsSaidNotAnnounced(t *testing.T) {
 	e := newEnv(t)
 	fa := e.connectedMaster("db-master")
 	scriptPrepare(fa)
-	fa.fail("mysql.createReplUser", "gagal")
+	fa.fail("mysql.ensureCheckAccount", "gagal")
 	calls := failingUpdates(e, store.JobFailed, -1)
 	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
 	if err != nil {

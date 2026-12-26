@@ -15,7 +15,6 @@ import (
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
-	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
 // markerName is a lock marker schema name: "dbp-" + 32 hex + "-" + 16 hex +
@@ -34,8 +33,8 @@ func newMarkerRig(t *testing.T) *markerRig {
 	t.Helper()
 	inst := testmysql.Start(t, testmysql.Options{})
 	for _, host := range []string{"%", "10.9.9.9"} {
-		if err := mysql.CreateReplUser(context.Background(), inst.Host(),
-			proto.ReplUserParams{User: "dbpanel_repl", FromHost: host, Password: replPassword}); err != nil {
+		if err := testmysql.CreateReplUser(context.Background(), inst.Host(),
+			testmysql.ReplUserParams{User: "dbpanel_cek", FromHost: host, Password: replPassword}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -115,7 +114,7 @@ func grantMarker(t *testing.T, db *sql.DB, name string) error {
 	if _, err := conn.ExecContext(ctx, "SET SESSION sql_log_bin=0"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = conn.ExecContext(ctx, "GRANT SELECT ON `"+name+"`.* TO dbpanel_repl@'%'")
+	_, err = conn.ExecContext(ctx, "GRANT SELECT ON `"+name+"`.* TO dbpanel_cek@'%'")
 	return err
 }
 
@@ -136,7 +135,7 @@ func TestMarkerMeasurements(t *testing.T) {
 
 	t.Run("U1_ShowGrantsReadsMarker", func(t *testing.T) {
 		r := newMarkerRig(t)
-		repl := r.asUser(t, "dbpanel_repl", replPassword)
+		repl := r.asUser(t, "dbpanel_cek", replPassword)
 		session := []string{"SET SESSION sql_quote_show_create=ON", "SET SESSION sql_mode=''"}
 		want := "ON `" + markerName + "`.*"
 
@@ -185,7 +184,7 @@ func TestMarkerMeasurements(t *testing.T) {
 			t.Fatalf("global settings not applied: %q %d", gm, gq)
 		}
 		// A new pool, so the new connections take the new globals.
-		repl2 := r.asUser(t, "dbpanel_repl", replPassword)
+		repl2 := r.asUser(t, "dbpanel_cek", replPassword)
 		t.Logf("global settings, no session sets (raw): %q", grantLines(t, repl2))
 		lines := grantLines(t, repl2, session...)
 		t.Logf("global ANSI_QUOTES + OFF, session sets: %q", lines)
@@ -200,14 +199,14 @@ func TestMarkerMeasurements(t *testing.T) {
 			"CREATE USER dbpanel_dump_x@'%' IDENTIFIED BY "+sqlLiteral(dumpPassword),
 			"GRANT SELECT, FLUSH_TABLES, LOCK TABLES, SHOW VIEW, TRIGGER, EVENT ON *.* TO dbpanel_dump_x@'%'")
 		accounts := map[string]*sql.DB{
-			"dbpanel_repl":   r.asUser(t, "dbpanel_repl", replPassword),
+			"dbpanel_cek":    r.asUser(t, "dbpanel_cek", replPassword),
 			"dbpanel_dump_x": r.asUser(t, "dbpanel_dump_x", dumpPassword),
 		}
 		allowed := map[uint16]bool{1044: true, 1045: true, 1227: true, 1410: true}
 		for name, db := range accounts {
 			for _, stmt := range []string{
-				"GRANT SELECT ON `" + markerName + "`.* TO dbpanel_repl@'%'",
-				"REVOKE SELECT ON `" + markerName + "`.* FROM dbpanel_repl@'%'",
+				"GRANT SELECT ON `" + markerName + "`.* TO dbpanel_cek@'%'",
+				"REVOKE SELECT ON `" + markerName + "`.* FROM dbpanel_cek@'%'",
 			} {
 				_, err := db.Exec(stmt)
 				n := mysqlErrNumber(err)
@@ -218,7 +217,7 @@ func TestMarkerMeasurements(t *testing.T) {
 			}
 		}
 		// The failed attempts left nothing behind.
-		if got := linesWith(grantLines(t, accounts["dbpanel_repl"]), markerName); len(got) != 0 {
+		if got := linesWith(grantLines(t, accounts["dbpanel_cek"]), markerName); len(got) != 0 {
 			t.Fatalf("marker appeared: %q", got)
 		}
 	})
@@ -244,7 +243,7 @@ func TestMarkerMeasurements(t *testing.T) {
 		if g0 != g1 || f0 != f1 || p0 != p1 {
 			t.Fatalf("the GRANT changed the binary log state")
 		}
-		if got := linesWith(grantLines(t, r.asUser(t, "dbpanel_repl", replPassword)), markerName); len(got) != 1 {
+		if got := linesWith(grantLines(t, r.asUser(t, "dbpanel_cek", replPassword)), markerName); len(got) != 1 {
 			t.Fatalf("the GRANT did not take effect: %q", got)
 		}
 		// Control: the same GRANT with the binary log on is logged.
@@ -253,7 +252,7 @@ func TestMarkerMeasurements(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, q := range []string{"SET SESSION sql_log_bin=1", "GRANT SELECT ON `" + markerName + "x`.* TO dbpanel_repl@'%'"} {
+		for _, q := range []string{"SET SESSION sql_log_bin=1", "GRANT SELECT ON `" + markerName + "x`.* TO dbpanel_cek@'%'"} {
 			if _, err := cc.ExecContext(context.Background(), q); err != nil {
 				t.Fatalf("%s: %v", q, err)
 			}
@@ -276,7 +275,7 @@ func TestMarkerMeasurements(t *testing.T) {
 			if _, err := conn.ExecContext(context.Background(), "SET SESSION sql_log_bin=0"); err != nil {
 				t.Fatal(err)
 			}
-			_, err = conn.ExecContext(context.Background(), "GRANT SELECT ON `"+second+"`.* TO dbpanel_repl@'%'")
+			_, err = conn.ExecContext(context.Background(), "GRANT SELECT ON `"+second+"`.* TO dbpanel_cek@'%'")
 			return err
 		}
 		t.Cleanup(func() { r.root.Exec("SET GLOBAL super_read_only=OFF"); r.root.Exec("SET GLOBAL read_only=OFF") })
@@ -286,7 +285,7 @@ func TestMarkerMeasurements(t *testing.T) {
 		if err == nil {
 			t.Fatalf("GRANT succeeded with super_read_only=ON")
 		}
-		if got := linesWith(grantLines(t, r.asUser(t, "dbpanel_repl", replPassword)), second); len(got) != 0 {
+		if got := linesWith(grantLines(t, r.asUser(t, "dbpanel_cek", replPassword)), second); len(got) != 0 {
 			t.Fatalf("refused GRANT left a marker: %q", got)
 		}
 		execAll(t, r.root, "SET GLOBAL super_read_only=OFF") // read_only stays ON
@@ -301,7 +300,7 @@ func TestMarkerMeasurements(t *testing.T) {
 			t.Fatalf("GRANT with only read_only=ON failed: %v", err)
 		}
 		t.Logf("GRANT with only read_only=ON (admin): ok")
-		if got := linesWith(grantLines(t, r.asUser(t, "dbpanel_repl", replPassword)), second); len(got) != 1 {
+		if got := linesWith(grantLines(t, r.asUser(t, "dbpanel_cek", replPassword)), second); len(got) != 1 {
 			t.Fatalf("GRANT with read_only=ON left %d lines, want 1", len(got))
 		}
 	})
@@ -312,7 +311,7 @@ func TestMarkerMeasurements(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.inst.Restart(t)
-		repl := r.asUser(t, "dbpanel_repl", replPassword)
+		repl := r.asUser(t, "dbpanel_cek", replPassword)
 		lines := grantLines(t, repl, "SET SESSION sql_quote_show_create=ON", "SET SESSION sql_mode=''")
 		t.Logf("after restart: %q", lines)
 		if got := linesWith(lines, "ON `"+markerName+"`.*"); len(got) != 1 {
@@ -322,7 +321,7 @@ func TestMarkerMeasurements(t *testing.T) {
 
 	t.Run("U5_StartTimeAndInitFile", func(t *testing.T) {
 		r := newMarkerRig(t)
-		repl := r.asUser(t, "dbpanel_repl", replPassword)
+		repl := r.asUser(t, "dbpanel_cek", replPassword)
 		type reading struct {
 			initFile string
 			now      int64
@@ -378,7 +377,7 @@ func TestMarkerMeasurements(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.inst.Restart(t)
-		repl = r.asUser(t, "dbpanel_repl", replPassword)
+		repl = r.asUser(t, "dbpanel_cek", replPassword)
 		x1 := read()
 		start1 := x1.now - x1.uptime
 		t.Logf("after restart with the line: init_file=%q start=%d", x1.initFile, start1)
@@ -416,7 +415,7 @@ func TestMarkerMeasurements(t *testing.T) {
 
 		// A restart moves it beyond the tolerance.
 		r.inst.Restart(t)
-		repl = r.asUser(t, "dbpanel_repl", replPassword)
+		repl = r.asUser(t, "dbpanel_cek", replPassword)
 		z := read()
 		start2 := z.now - z.uptime
 		t.Logf("after another restart: start=%d (moved %d s from %d)", start2, start2-start1, start1)

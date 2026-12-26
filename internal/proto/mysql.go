@@ -204,6 +204,10 @@ type PreflightResult struct {
 	// the accounts that would make mysql.tlsInstall refuse; "" when an
 	// install would be accepted.
 	ClientCertRefusal string `json:"client_cert_refusal,omitempty"`
+	// LegacyAccounts (a master preflight) are the rows of the shared
+	// replication account of an older dbpanel, ready-quoted
+	// ('dbpanel_repl'@'%'). Siapkan master stops on any.
+	LegacyAccounts []string `json:"legacy_accounts,omitempty"`
 }
 
 // ConfigureParams are the parameters of mysql.configure.
@@ -223,13 +227,17 @@ type ConfigureResult struct {
 	ServerID       uint32   `json:"server_id"`       // the server_id in effect and in the config
 }
 
-// ReplUserParams are the parameters of mysql.createReplUser. The name
-// must start with "dbpanel_".
-type ReplUserParams struct {
-	User       string `json:"user"`
-	Password   string `json:"password"`
-	FromHost   string `json:"from_host"`   // host part of the account; "" = "%"
-	RequireSSL bool   `json:"require_ssl"` // the account may only connect over TLS
+// EnsureCheckAccountParams are the parameters of mysql.ensureCheckAccount:
+// the check login's password. Its name (dbpanel_cek@'%'), TLS rule and
+// (absent) privileges are the agent's alone.
+type EnsureCheckAccountParams struct {
+	Password string `json:"password"`
+}
+
+// EnsureCheckAccountResult is the answer to mysql.ensureCheckAccount.
+type EnsureCheckAccountResult struct {
+	Created bool `json:"created"`  // this command made the account
+	LoginOK bool `json:"login_ok"` // Password logs in to it on this server
 }
 
 // DumpUserParams are the parameters of mysql.createDumpUser: the temporary
@@ -320,7 +328,7 @@ type SnapshotParams struct {
 	// mysql.cloneFrom).
 	SSLCA          string `json:"ssl_ca,omitempty"`
 	VerifyIdentity bool   `json:"verify_identity,omitempty"`
-	// CheckPassword is the password of the check login dbpanel_repl, sent for
+	// CheckPassword is the password of the check login dbpanel_cek, sent for
 	// a first copy of some databases only (dump): the replica filters the
 	// master's account statements out, so the agent makes the login itself.
 	CheckPassword string `json:"check_password,omitempty"`
@@ -823,7 +831,7 @@ type LockExpiredEvent struct {
 // ConnectionsResult is the answer to mysql.connections: the client
 // connections to this server grouped by host (without port), user and
 // default database, most connections first, read at TakenAt. Left out:
-// the agent's replication and dump accounts (dbpanel_repl and
+// the agent's replication and dump accounts (dbpanel_cek and
 // dbpanel_dump_<8 hex>), replicas reading the binary log, MySQL's own
 // threads, the agent's own connection and the agent's tagged sessions
 // (program_name=dbpanel-agent) of its admin account from this server

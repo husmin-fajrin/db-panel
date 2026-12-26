@@ -727,7 +727,7 @@ type refusedReplica struct {
 // textListedReplicaRefused is P405.
 func textListedReplicaRefused(host, cause string) string {
 	return fmt.Sprintf("replika %s menjawab di port MySQL tetapi menolak dibaca (%s), jadi agent tidak bisa memastikan replika itu tidak dibuka saat promote; "+
-		"master ini tidak dikunci dan tetap bisa ditulis, promote dibatalkan. Bila server itu masih dipakai dan Anda tahu mengapa login dbpanel_repl ke sana "+
+		"master ini tidak dikunci dan tetap bisa ditulis, promote dibatalkan. Bila server itu masih dipakai dan Anda tahu mengapa login dbpanel_cek ke sana "+
 		"ditolak (sandi atau TLS), perbaiki, lalu tekan Promote lagi. Bila server itu tidak lagi dipakai: jalankan di server ini "+
 		"sudo dbpanel agent forget-replica %s, lalu tekan Promote lagi", host, cause, host)
 }
@@ -738,7 +738,7 @@ func textListedReplicaRefused(host, cause string) string {
 func textListedReplicaConnected(host, cause string) string {
 	return fmt.Sprintf("replika %s masih tersambung ke master ini dan membaca binary log-nya, tetapi menolak dibaca agent (%s), jadi agent tidak bisa memastikan "+
 		"replika itu tidak dibuka saat promote; master ini tidak dikunci dan tetap bisa ditulis, promote dibatalkan. forget-replica tidak menolong selama "+
-		"replika itu tersambung, karena agent mencatatnya lagi. Bila server itu masih dipakai: perbaiki login dbpanel_repl ke sana (sandi, atau sertifikat TLS "+
+		"replika itu tersambung, karena agent mencatatnya lagi. Bila server itu masih dipakai: perbaiki login dbpanel_cek ke sana (sandi, atau sertifikat TLS "+
 		"yang berlaku untuk alamatnya), lalu tekan Promote lagi. Bila tidak lagi dipakai: hentikan dulu replikasinya (Lepas replika di panel, atau sebagai "+
 		"root MySQL di server itu: STOP REPLICA; RESET REPLICA ALL;), lalu jalankan di server ini sudo dbpanel agent forget-replica %s, lalu tekan Promote lagi. Bila replika itu baru dilepas dari panel, tunggu satu menit lalu tekan Promote lagi.",
 		host, cause, host)
@@ -1962,7 +1962,7 @@ func (d *Driver) markNobodyQuarantined(ctx context.Context, db *sql.DB) error {
 // markNobodyUnderFlock is the body of markNobodyQuarantined, for a caller
 // that has no Driver (the CLI's set-role): dbp-nobody under the lock file's
 // flock of pins, through the lift gate g. When the server has no
-// dbpanel_repl account it removes the privilege rows left for a dbp- schema
+// dbpanel_cek account it removes the privilege rows left for a dbp- schema
 // without one (errOrphanMarker) and returns nil if there were some; with
 // none it returns errNoReplAccount as markPromote does.
 func markNobodyUnderFlock(ctx context.Context, db *sql.DB, pins *Pins, g *liftGate, logf func(level, format string, args ...any)) error {
@@ -2223,7 +2223,7 @@ const (
 // stands true and nothing written; a lock file that cannot be read is
 // readErr and nothing is written; else dbp-nobody is written through gate g
 // (with cli, only after reading the marker: ensureNobodyCLI).
-// err is the flock's or the write's. With cli, a server with no dbpanel_repl
+// err is the flock's or the write's. With cli, a server with no dbpanel_cek
 // account is the "nothing to clear" state: the privilege rows left for a dbp-
 // schema without an account are removed (clearOrphanMarkerRows), and when
 // there are none err is nil; rows that cannot be read or removed stay an
@@ -2277,7 +2277,7 @@ func markNobodyIfUnlockedFlock(ctx context.Context, db *sql.DB, pins *Pins, g *l
 }
 
 // markNobodyCLI writes dbp-nobody for root's CLI (the caller holds the lock
-// file's flock): a server with no dbpanel_repl account is "nothing to clear"
+// file's flock): a server with no dbpanel_cek account is "nothing to clear"
 // after the privilege rows left for a dbp- schema were removed (none found
 // is nil; rows that cannot be read or removed are an error, never "none").
 func markNobodyCLI(ctx context.Context, db *sql.DB, g *liftGate, logf func(level, format string, args ...any), noLift bool) error {

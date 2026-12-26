@@ -47,7 +47,7 @@ func leaseMaster(t *testing.T, masterArgs ...string) *lockedMaster {
 	candReplUser(t, cand)
 	dir := pinDir(t, "master", "")
 	m := &lockedMaster{master: master, cand: cand, r: newPinRig(t, master.Host(), dir), dir: dir,
-		cred: proto.PeerCred{Host: "127.0.0.1", Port: cand.Port, User: "dbpanel_repl", Password: replPassword}}
+		cred: proto.PeerCred{Host: "127.0.0.1", Port: cand.Port, User: "dbpanel_cek", Password: replPassword}}
 	follow(t, master, cand)
 	withDB(t, master, func(db *sql.DB) { waitBinlogDump(t, db) })
 	return m
@@ -197,10 +197,10 @@ func leftoverUMarker(t *testing.T, m *lockedMaster, mdb *sql.DB) {
 	}
 	defer conn.Close()
 	var host string
-	if err := mdb.QueryRow("SELECT host FROM mysql.user WHERE user = 'dbpanel_repl' ORDER BY host LIMIT 1").Scan(&host); err != nil {
+	if err := mdb.QueryRow("SELECT host FROM mysql.user WHERE user = 'dbpanel_cek' ORDER BY host LIMIT 1").Scan(&host); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{"SET SESSION sql_log_bin = 0", "GRANT SELECT ON `" + name + "`.* TO dbpanel_repl@'" + host + "'"} {
+	for _, q := range []string{"SET SESSION sql_log_bin = 0", "GRANT SELECT ON `" + name + "`.* TO dbpanel_cek@'" + host + "'"} {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}

@@ -225,7 +225,7 @@ func newLockedMaster(t *testing.T) *lockedMaster {
 	candReplUser(t, cand)
 	dir := pinDir(t, "master", "")
 	m := &lockedMaster{master: master, cand: cand, r: newPinRig(t, master.Host(), dir), dir: dir,
-		cred: proto.PeerCred{Host: "127.0.0.1", Port: cand.Port, User: "dbpanel_repl", Password: replPassword}}
+		cred: proto.PeerCred{Host: "127.0.0.1", Port: cand.Port, User: "dbpanel_cek", Password: replPassword}}
 	follow(t, master, cand)
 	withDB(t, master, func(db *sql.DB) { waitBinlogDump(t, db) })
 	logged(t, master, "start (plain master)")
@@ -278,7 +278,7 @@ func promotedMaster(t *testing.T, followBack bool) *promoteRig {
 	mr := newPinRig(t, r.master.Host(), pinDir(t, "master", ""))
 	startLeaseGuard(t, mr.d)
 	lock := decode[proto.LockForPromoteResult](t, mr.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{
-		Candidate: proto.PeerCred{Host: "127.0.0.1", Port: r.replica.Port, User: "dbpanel_repl", Password: replPassword}, TimeoutSec: 600}))
+		Candidate: proto.PeerCred{Host: "127.0.0.1", Port: r.replica.Port, User: "dbpanel_cek", Password: replPassword}, TimeoutSec: 600}))
 	p := r.params(proto.PromotePlanned)
 	p.LockDeadline = &lock.Deadline
 	promoteResult(t, r.run(p))
@@ -298,7 +298,7 @@ func promotedMaster(t *testing.T, followBack bool) *promoteRig {
 // oldMasterCred is the old master of r as the promoted master's
 // candidate.
 func oldMasterCred(r *promoteRig) proto.PeerCred {
-	return proto.PeerCred{Host: "127.0.0.1", Port: r.master.Port, User: "dbpanel_repl", Password: replPassword}
+	return proto.PeerCred{Host: "127.0.0.1", Port: r.master.Port, User: "dbpanel_cek", Password: replPassword}
 }
 
 // lockPromoted locks r's promoted master for its old master, restarts it

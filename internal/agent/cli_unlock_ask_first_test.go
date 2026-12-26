@@ -97,7 +97,7 @@ func (f *fakeSession) mysqlWrites() []string {
 }
 
 // armedPool is a fake MySQL for the conversion's reads after "ya": no
-// dbpanel_repl account (no -u marker), both flags ro, started at boot.
+// dbpanel_cek account (no -u marker), both flags ro, started at boot.
 func armedPool(t *testing.T, ro bool, boot time.Time) *sql.DB {
 	t.Helper()
 	db, _ := armedPoolSeen(t, ro, boot)

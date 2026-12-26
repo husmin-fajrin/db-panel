@@ -175,8 +175,8 @@ type pinCase struct {
 }
 
 var (
-	validSnapshot = proto.SnapshotParams{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}
-	validSource   = proto.ReplicationSourceParams{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}
+	validSnapshot = proto.SnapshotParams{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}
+	validSource   = proto.ReplicationSourceParams{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}
 )
 
 // masterRefused are the commands spec 5.5 refuses on a master.
@@ -189,7 +189,7 @@ var masterRefused = []pinCase{
 	{"mysql.resetReplica", nil},
 	{"mysql.startReplica", nil},
 	{"mysql.startUntil", proto.StartUntilParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5", TimeoutSec: 10}},
-	{"mysql.dropUser", proto.DropUserParams{User: "dbpanel_repl", FromHost: "%"}},
+	{"mysql.dropUser", proto.DropUserParams{User: "dbpanel_cek", FromHost: "%"}},
 	{"mysql.dropUser", proto.DropUserParams{User: "dbpanel_admin", FromHost: "localhost"}},
 	{"mysql.configure", proto.ConfigureParams{Role: "replica"}},
 	{"mysql.setReadOnly", proto.ReadOnlyParams{On: true}},
@@ -200,16 +200,6 @@ var masterRefused = []pinCase{
 var replicaRefused = []pinCase{
 	{"mysql.setReadOnly", proto.ReadOnlyParams{On: false}},
 	{"mysql.configure", proto.ConfigureParams{Role: "master"}},
-}
-
-// replUserRefused are the replication accounts a pinned master, replica or
-// quarantined server never creates: only dbpanel_repl@'%' gets past the
-// pins.
-var replUserRefused = []pinCase{
-	{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_x", Password: "rahasia"}},
-	{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "10.0.0.%", Password: "rahasia"}},
-	{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "10.0.0.5", Password: "rahasia"}},
-	{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "localhost", Password: "rahasia"}},
 }
 
 // TestMasterRefusesDestructiveCommands: on a server pinned as master every
@@ -239,23 +229,17 @@ func TestMasterRefusesDestructiveCommands(t *testing.T) {
 
 // TestMasterRefusesAccountTakeover (SEC-42): a pinned master makes only a
 // per-job dump account (dbpanel_dump_ and 8 hex digits) from one IP
-// address and only the replication account, and is not restarted without
+// address and only the accounts of the panel, and is not restarted without
 // a configure that asked for it; these refusals need no MySQL.
 func TestMasterRefusesAccountTakeover(t *testing.T) {
 	r := newPinRig(t, nil, pinDir(t, "master", ""))
 	for _, c := range []pinCase{
-		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_repl", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true}},
+		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_cek", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true}},
 		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "%", Password: "rahasia", RequireSSL: true}},
 		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.%", Password: "rahasia", RequireSSL: true}},
 		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "replika.lan", Password: "rahasia", RequireSSL: true}},
 		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_x", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true}},
 		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123ABCD", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true}},
-		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_x", Password: "rahasia"}},
-		// A more specific host row would shadow dbpanel_repl@'%' for the
-		// replicas it matches (1045 on reconnect) and hand out BACKUP_ADMIN.
-		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "10.0.0.%", Password: "rahasia"}},
-		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "10.0.0.5", Password: "rahasia"}},
-		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "localhost", Password: "rahasia"}},
 	} {
 		wantRefused(t, c.cmd, r.dispatch(c.cmd, c.params), "server ini dipin sebagai master", "perintah "+c.cmd+" ditolak")
 	}
@@ -264,8 +248,7 @@ func TestMasterRefusesAccountTakeover(t *testing.T) {
 	for _, c := range []pinCase{
 		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true}},
 		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "fd00::2", Password: "rahasia", RequireSSL: true}},
-		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"}},
-		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: "rahasia"}},
+		{"mysql.ensureCheckAccount", proto.EnsureCheckAccountParams{Password: "rahasia"}},
 	} {
 		wantPastPins(t, c.cmd, r.dispatch(c.cmd, c.params))
 	}
@@ -298,38 +281,36 @@ func TestPinnedMasterKeepsAccountsAndRestartsOnce(t *testing.T) {
 		return g
 	}
 
-	repl := proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: "rahasia-satu"}
-	if resp := r.dispatch("mysql.createReplUser", repl); !resp.OK {
-		t.Fatalf("fresh createReplUser on a pinned master = %+v", resp.Error)
+	if res := ensureLogin(t, r, "rahasia-satu"); !res.Created || !res.LoginOK {
+		t.Fatalf("fresh ensureCheckAccount on a pinned master = %+v", res)
 	}
-	before := grants("dbpanel_repl", "%")
-	repl.Password = "rahasia-dua"
-	wantRefused(t, "createReplUser for an existing account", r.dispatch("mysql.createReplUser", repl),
-		"sudah ada di master yang dipin")
-	wantRefused(t, "createDumpUser{dbpanel_repl}", r.dispatch("mysql.createDumpUser",
-		proto.DumpUserParams{User: "dbpanel_repl", FromHost: "%", Password: "x"}), "perintah mysql.createDumpUser ditolak")
-	if after := grants("dbpanel_repl", "%"); after != before || !strings.Contains(after, "REPLICATION SLAVE") {
-		t.Errorf("replication account grants changed: %q -> %q", before, after)
+	before := grants("dbpanel_cek", "%")
+	if res := ensureLogin(t, r, "rahasia-dua"); res.Created || res.LoginOK {
+		t.Errorf("ensureCheckAccount for an existing login = %+v, want neither created nor login ok", res)
+	}
+	wantRefused(t, "createDumpUser{dbpanel_cek}", r.dispatch("mysql.createDumpUser",
+		proto.DumpUserParams{User: "dbpanel_cek", FromHost: "%", Password: "x"}), "perintah mysql.createDumpUser ditolak")
+	if after := grants("dbpanel_cek", "%"); after != before || !strings.Contains(after, "GRANT USAGE") {
+		t.Errorf("check login grants changed: %q -> %q", before, after)
 	}
 	// The stored password is still the first one.
-	if err := sqlLogin(t, inst, "dbpanel_repl", "rahasia-satu"); err != nil {
-		t.Errorf("replication account's password changed: %v", err)
+	if err := loginTLS(t, inst, "dbpanel_cek", "rahasia-satu"); err != nil {
+		t.Errorf("check login's password changed: %v", err)
 	}
 
-	// A replication account at any other host also blocks a new one at
-	// '%': the account is created once, as dbpanel_repl@'%', and never
-	// again from the panel.
-	for _, q := range []string{"DROP USER 'dbpanel_repl'@'%'", "CREATE USER 'dbpanel_repl'@'10.9.9.9' IDENTIFIED BY 'lain'"} {
+	// A check login at any other host also blocks a new one at '%': no
+	// second row is added.
+	for _, q := range []string{"DROP USER 'dbpanel_cek'@'%'", "CREATE USER 'dbpanel_cek'@'10.9.9.9' IDENTIFIED BY 'lain'"} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
 	}
-	repl.Password = "rahasia-tiga"
-	wantRefused(t, "createReplUser while dbpanel_repl exists at another host", r.dispatch("mysql.createReplUser", repl),
+	wantRefused(t, "ensureCheckAccount while dbpanel_cek exists at another host",
+		r.dispatch("mysql.ensureCheckAccount", proto.EnsureCheckAccountParams{Password: "rahasia-tiga"}),
 		"sudah ada di master yang dipin", "10.9.9.9")
 	var n int
-	if err := db.QueryRow("SELECT COUNT(*) FROM mysql.user WHERE user = 'dbpanel_repl' AND host = '%'").Scan(&n); err != nil || n != 0 {
-		t.Errorf("dbpanel_repl@'%%' after the refusal: count %d, err %v; want none", n, err)
+	if err := db.QueryRow("SELECT COUNT(*) FROM mysql.user WHERE user = 'dbpanel_cek' AND host = '%'").Scan(&n); err != nil || n != 0 {
+		t.Errorf("dbpanel_cek@'%%' after the refusal: count %d, err %v; want none", n, err)
 	}
 
 	dump := proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "dump-satu", RequireSSL: true}
@@ -384,17 +365,16 @@ func sqlLogin(t *testing.T, inst *testmysql.Instance, user, password string) err
 	return db.Ping()
 }
 
-// TestReplicaRefusesUnlockAndCreateReplUser: a replica refuses to be made
-// writable, made a master or given a replication account other than
-// dbpanel_repl@'%'; the commands a replica's flows use get past the pins.
-func TestReplicaRefusesUnlockAndCreateReplUser(t *testing.T) {
+// TestReplicaRefusesUnlock: a replica refuses to be made
+// writable or made a master; the commands a replica's flows use get past the pins.
+func TestReplicaRefusesUnlock(t *testing.T) {
 	r := newPinRig(t, nil, pinDir(t, "replica", ""))
-	for _, c := range append(replicaRefused, replUserRefused...) {
+	for _, c := range replicaRefused {
 		wantRefused(t, c.cmd, r.dispatch(c.cmd, c.params),
 			"server ini dipin sebagai replica", "perintah "+c.cmd+" ditolak", "sudo dbpanel agent set-role <peran>")
 	}
-	wantPastPins(t, "createReplUser{dbpanel_repl@%}", r.dispatch("mysql.createReplUser",
-		proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"}))
+	wantPastPins(t, "ensureCheckAccount", r.dispatch("mysql.ensureCheckAccount",
+		proto.EnsureCheckAccountParams{Password: "rahasia"}))
 	for _, c := range masterRefused {
 		if c.cmd == "mysql.releaseRole" {
 			continue // allowed on a replica; it needs MySQL to check replication is gone
@@ -729,7 +709,7 @@ func TestPinsReloadAfterCLIWrite(t *testing.T) {
 		t.Errorf("Source() = %q, %d, %v", host, port, ok)
 	}
 	wantRefused(t, "dumpFrom another source", r.dispatch("mysql.dumpFrom",
-		proto.SnapshotParams{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "x"}), "set-source")
+		proto.SnapshotParams{Host: "10.0.0.2", Port: 3306, User: "dbpanel_cek", Password: "x"}), "set-source")
 
 	// Writable by others: nothing guarded runs until it is fixed.
 	path := filepath.Join(dir, mysql.RoleFile)
@@ -834,7 +814,7 @@ func TestQuarantinedRefusalTable(t *testing.T) {
 	dir := pinDir(t, "quarantined", src)
 	r := newPinRig(t, nil, dir)
 	approveRebuild(t, dir, src)
-	for _, c := range append(replicaRefused, replUserRefused...) {
+	for _, c := range replicaRefused {
 		wantRefused(t, c.cmd, r.dispatch(c.cmd, c.params),
 			"server ini dipin sebagai quarantined", "perintah "+c.cmd+" ditolak", "sudo dbpanel agent set-role <peran>")
 	}
@@ -876,7 +856,7 @@ func TestQuarantinedRefusalTable(t *testing.T) {
 		{"mysql.resetReplica", nil},
 		{"mysql.startReplica", nil},
 		{"mysql.setReadOnly", proto.ReadOnlyParams{On: true}},
-		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"}},
+		{"mysql.ensureCheckAccount", proto.EnsureCheckAccountParams{Password: "rahasia"}},
 	} {
 		// A drop that fails (no MySQL here) ends the approval (M-3):
 		// each command is checked under a fresh one.
@@ -1298,7 +1278,7 @@ func TestConfigureReplicationEndsQuarantine(t *testing.T) {
 	}
 	// The replica's rules now: the quarantined server's commands are
 	// refused, and another source still is.
-	wantRefused(t, "leftover on the rebuilt server", r.dispatch("mysql.leftover", proto.LeftoverParams{NewMaster: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}}),
+	wantRefused(t, "leftover on the rebuilt server", r.dispatch("mysql.leftover", proto.LeftoverParams{NewMaster: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}}),
 		"server ini dipin sebagai replica")
 	wantRefused(t, "configureReplication to another host after the rebuild", r.dispatch("mysql.configureReplication", other),
 		"server ini dipin mengikuti sumber "+src)
@@ -1347,7 +1327,7 @@ func TestUnsourcedQuarantineRefusesLeftoverAndSalvage(t *testing.T) {
 	dir := pinDir(t, "quarantined", "")
 	r := newPinRig(t, nil, dir)
 	r.d.SalvageDir = t.TempDir()
-	leftover := proto.LeftoverParams{NewMaster: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}}
+	leftover := proto.LeftoverParams{NewMaster: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}}
 	salvage := proto.SalvageParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5"}
 	for _, c := range []pinCase{{"mysql.leftover", leftover}, {"mysql.salvage", salvage}} {
 		resp := r.dispatch(c.cmd, c.params)
@@ -1375,7 +1355,7 @@ func masterRefusalWant(cmd string, params any) string {
 	case "mysql.dropDatabases", "mysql.dumpFrom", "mysql.cloneFrom", "mysql.configureReplication", "mysql.startReplica",
 		"mysql.startUntil":
 		return fmt.Sprintf(textA1, cmd)
-	case "mysql.dropUser", "mysql.createDumpUser", "mysql.createReplUser":
+	case "mysql.dropUser", "mysql.createDumpUser":
 		return fmt.Sprintf(p101, cmd)
 	case "mysql.configure":
 		return fmt.Sprintf(p56, "mysql.configure{"+params.(proto.ConfigureParams).Role+"}")
@@ -1435,7 +1415,7 @@ const p56 = "server ini dipin sebagai master; perintah %s ditolak karena hanya u
 // an account command for an account the agent does not make or drop
 // there; %s is the command.
 const p101 = "server ini dipin sebagai master; perintah %s ditolak untuk akun ini: di master agent hanya membuat " +
-	"akun dbpanel_repl@'%%', akun replikasi per replika (dbpanel_r…), dan akun dump atau salin per pekerjaan dari satu alamat IP, " +
+	"login pemeriksaan dbpanel_cek@'%%', akun replikasi per replika (dbpanel_r…), dan akun dump atau salin per pekerjaan dari satu alamat IP, " +
 	"dan hanya menghapus akun per replika, akun dump dan akun salin. Jangan ubah peran server ini kecuali server lain sudah " +
 	"menjadi master dan aplikasi tidak lagi memakai server ini."
 
@@ -1472,11 +1452,9 @@ func TestMasterRefusalVariants(t *testing.T) {
 		{"mysql.salvageDelete", nil, fmt.Sprintf(p56, "mysql.salvageDelete")},
 		{"mysql.configure", proto.ConfigureParams{Role: "replica"}, fmt.Sprintf(p56, "mysql.configure{replica}")},
 		{"mysql.setReadOnly", proto.ReadOnlyParams{On: true}, fmt.Sprintf(p56, "mysql.setReadOnly{on}")},
-		{"mysql.dropUser", proto.DropUserParams{User: "dbpanel_repl", FromHost: "%"}, fmt.Sprintf(p101, "mysql.dropUser")},
+		{"mysql.dropUser", proto.DropUserParams{User: "dbpanel_cek", FromHost: "%"}, fmt.Sprintf(p101, "mysql.dropUser")},
 		{"mysql.createDumpUser", proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "%", Password: "rahasia", RequireSSL: true},
 			fmt.Sprintf(p101, "mysql.createDumpUser")},
-		{"mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "10.0.0.5", Password: "rahasia"},
-			fmt.Sprintf(p101, "mysql.createReplUser")},
 	} {
 		err := p.Allow(c.cmd, c.params)
 		if err == nil || err.Error() != c.want {

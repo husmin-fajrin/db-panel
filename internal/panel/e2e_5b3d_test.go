@@ -538,7 +538,7 @@ func TestE2EHostileReleaseThenRestartReadOnly(t *testing.T) {
 	e.replUser(t)
 	execSQL(t, b.db,
 		"CHANGE REPLICATION SOURCE TO SOURCE_HOST='"+m.host+"', SOURCE_PORT="+strconv.Itoa(m.inst.Port)+
-			", SOURCE_USER='dbpanel_repl', SOURCE_PASSWORD='"+e2eLoadReplPass+"', SOURCE_AUTO_POSITION=1",
+			", SOURCE_USER='dbpanel_cek', SOURCE_PASSWORD='"+e2eLoadReplPass+"', SOURCE_AUTO_POSITION=1",
 		"SET GLOBAL super_read_only = ON", "SET GLOBAL read_only = ON")
 	if v := storedFlags(t, b.db); v["read_only"] != "" || v["super_read_only"] != "" {
 		t.Fatalf("setup: B stores %v; the case needs SET GLOBAL only", v)
@@ -754,7 +754,7 @@ func TestE2EDetachThenPrepareMasterNeedsRoot(t *testing.T) {
 	// The accounts of the old master came with the copy; the new master makes
 	// its own replication account (the job says so when one is there), and the
 	// copy's lock is lifted for that as root would, then put back.
-	execSQL(t, ra.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "DROP USER IF EXISTS 'dbpanel_repl'@'%'")
+	execSQL(t, ra.db, "SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "DROP USER IF EXISTS 'dbpanel_cek'@'%'")
 	prepareID := e.ui.prepareMaster(ra.srv())
 	job := waitJob(t, e.p, prepareID, e2ePrepareTimeout, func(j store.Job) bool {
 		e.ui.approveJob(j)
@@ -822,7 +822,7 @@ func TestE2EDetachThenPrepareMasterNeedsRoot(t *testing.T) {
 
 // TestE2EListedReplicaAuthRefusedNoLock (AG2-5, P459): a replica that still
 // replicates from the old master answers and refuses the replication login
-// (its dbpanel_repl has another password), so the planned promote is refused
+// (its dbpanel_cek has another password), so the planned promote is refused
 // before the master is locked: the master stays writable and has no lock
 // file. The text printed is P459 (the replica is connected). Root then does
 // what it says for a server no longer used: stops the replication, then
@@ -833,7 +833,7 @@ func TestE2EListedReplicaAuthRefusedNoLock(t *testing.T) {
 	p, m, ra, rb := e.p, e.master, e.ra, e.rb
 	e.waitReplicasSeen(t)
 
-	// rb's own dbpanel_repl gets another password (not logged, so nothing
+	// rb's own dbpanel_cek gets another password (not logged, so nothing
 	// reaches the other servers): rb answers at its port and refuses the
 	// login of the account the lock reads it with.
 	ctx := context.Background()
@@ -842,7 +842,7 @@ func TestE2EListedReplicaAuthRefusedNoLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{"SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "SET SESSION sql_log_bin = 0",
-		"ALTER USER 'dbpanel_repl'@'%' IDENTIFIED BY 'Another-pw-5b3d'", "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON"} {
+		"ALTER USER 'dbpanel_cek'@'%' IDENTIFIED BY 'Another-pw-5b3d'", "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON"} {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}

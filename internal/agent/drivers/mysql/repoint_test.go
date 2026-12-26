@@ -27,6 +27,9 @@ type repointRig struct {
 	cUUID         string
 }
 
+// repointAccount is the per-replica account of the rig's replica C.
+const repointAccount = "dbpanel_r12_4fa19c03"
+
 func newRepointRig(t *testing.T, beforeFollow func(b *testmysql.Instance)) *repointRig {
 	t.Helper()
 	a := testmysql.Start(t, testmysql.Options{})
@@ -35,8 +38,14 @@ func newRepointRig(t *testing.T, beforeFollow func(b *testmysql.Instance)) *repo
 	if beforeFollow != nil {
 		beforeFollow(b)
 	}
-	if err := mysql.CreateReplUser(context.Background(), a.Host(),
-		proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: replPassword}); err != nil {
+	if err := testmysql.CreateReplUser(context.Background(), a.Host(),
+		testmysql.ReplUserParams{User: "dbpanel_cek", FromHost: "%", Password: replPassword}); err != nil {
+		t.Fatal(err)
+	}
+	// The channel logs in with the replica's own account; it reaches B with
+	// A's history.
+	if err := testmysql.CreateReplUser(context.Background(), a.Host(),
+		testmysql.ReplUserParams{User: repointAccount, FromHost: "%", Password: replPassword}); err != nil {
 		t.Fatal(err)
 	}
 	r := &repointRig{a: a, b: b, c: c, adb: rootDB(t, a), bdb: rootDB(t, b), cdb: rootDB(t, c),
@@ -66,7 +75,8 @@ func (r *repointRig) promoteB() {
 }
 
 func (r *repointRig) params() proto.RepointParams {
-	return proto.RepointParams{NewMaster: proto.PeerCred{Host: "127.0.0.1", Port: r.b.Port, User: "dbpanel_repl", Password: replPassword}}
+	return proto.RepointParams{NewMaster: proto.PeerCred{Host: "127.0.0.1", Port: r.b.Port, User: "dbpanel_cek", Password: replPassword},
+		ReplUser: repointAccount, ReplPassword: replPassword}
 }
 
 func (r *repointRig) bKey() string { return "127.0.0.1:" + strconv.Itoa(r.b.Port) }
@@ -240,7 +250,7 @@ func TestRepointRefusedWhileOldSourceWritable(t *testing.T) {
 
 // TestRepointPinRules: only a replica with a source pin is repointed.
 func TestRepointPinRules(t *testing.T) {
-	p := proto.RepointParams{NewMaster: guardCandidate}
+	p := proto.RepointParams{NewMaster: guardCandidate, ReplUser: repointAccount, ReplPassword: "rahasia"}
 	for _, c := range []struct{ role, source, want string }{
 		{"master", "", "dipin sebagai master"},
 		{"quarantined", "10.0.0.1:3306", "dipin sebagai quarantined"},

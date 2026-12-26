@@ -266,7 +266,7 @@ func wantSource(t *testing.T, what string, fa *fakeAgent, want int, verify bool)
 	}
 	for i, p := range got {
 		s := p.Source
-		if s == nil || s.Host != "10.0.0.1" || s.Port != 3306 || s.User != "dbpanel_repl" || s.Password != replPW ||
+		if s == nil || s.Host != "10.0.0.1" || s.Port != 3306 || s.User != "dbpanel_cek" || s.Password != replPW ||
 			s.Verify != verify || (verify && s.SSLCA != fakeCAPath) {
 			t.Errorf("%s: mysql.startReplica #%d Source = %+v, want the master's account (verify %v)", what, i+1, s, verify)
 		}
@@ -316,7 +316,7 @@ func TestStartReplicaNoCredentialSendsNone(t *testing.T) {
 	e := newEnv(t)
 	m := e.connectedMaster("db-master")
 	// A sealed password the panel cannot open.
-	topo, err := e.st.CreateTopology(m.id, "dbpanel_repl", []byte("not sealed by this panel"), "10.0.0.1", 3306)
+	topo, err := e.st.CreateTopology(m.id, "dbpanel_cek", []byte("not sealed by this panel"), "10.0.0.1", 3306)
 	if err != nil {
 		t.Fatal(err)
 	}

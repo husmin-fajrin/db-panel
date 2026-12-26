@@ -318,7 +318,7 @@ func TestOwnWritesHeldNamesFailedSide(t *testing.T) {
 			"Jangan kunci, buka kunci, atau jalankan replikasi di kedua server dengan tangan; hubungi administrator MySQL " +
 			"untuk mencocokkan data kedua server"
 	)
-	p := proto.PromoteParams{OldSource: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}}
+	p := proto.PromoteParams{OldSource: proto.PeerCred{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}}
 	d := &mysql.Driver{}
 	db := failingDB(t)
 	for _, c := range []struct {

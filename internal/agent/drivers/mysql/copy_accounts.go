@@ -45,8 +45,8 @@ func copyAccountIP(host string) (string, error) {
 
 // createCopyAccount makes a, validated, holding grants ON *.*: one CREATE
 // USER that already requires TLS and expires the password, then the GRANT.
-// keepExisting is the pinned master's refusal; elsewhere a row of the name
-// is refused too.
+// A pinned master answers accountExistsOnMaster for an account that is
+// already there; elsewhere it is refused too.
 func (d *Driver) createCopyAccount(ctx context.Context, h Host, a account, grants string, pinnedMaster bool) error {
 	db, conn, err := accountSession(ctx, h)
 	if err != nil {

@@ -149,6 +149,8 @@ type preflightFacts struct {
 	SkipNetworking bool
 	ClonePlugin    string // PLUGIN_STATUS of the clone plugin; "" when not installed
 	ReplUserExists bool
+	// LegacyAccounts: proto.PreflightResult.LegacyAccounts.
+	LegacyAccounts []string
 	// ClientCertRefusal: proto.PreflightResult.ClientCertRefusal.
 	ClientCertRefusal string
 	NonInnoDB         []string // "schema.table (ENGINE)" in the selected databases, at most maxListed
@@ -163,6 +165,29 @@ type preflightFacts struct {
 	// Quarantined: the server is a quarantined old master (the handler
 	// reads the role pin).
 	Quarantined bool
+}
+
+// legacyLoginName is the replication account every replica of an older
+// dbpanel shared. It may copy data from any address, and no product code
+// makes or uses it: a master preflight only looks for it.
+const legacyLoginName = "dbpanel_repl"
+
+// legacyAccounts are the rows of legacyLoginName, ready-quoted.
+func legacyAccounts(ctx context.Context, db *sql.DB) ([]string, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	hosts, err := accountHosts(ctx, conn, legacyLoginName)
+	if err != nil {
+		return nil, fmt.Errorf("baca akun %s: %w", legacyLoginName, err)
+	}
+	var out []string
+	for _, host := range hosts {
+		out = append(out, quoteString(legacyLoginName)+"@"+quoteString(host))
+	}
+	return out, nil
 }
 
 func gatherPreflight(ctx context.Context, h Host, db *sql.DB, p proto.PreflightParams) (preflightFacts, error) {
@@ -226,6 +251,9 @@ func gatherPreflight(ctx context.Context, h Host, db *sql.DB, p proto.PreflightP
 				return f, fmt.Errorf("baca user replikasi: %w", err)
 			}
 			f.ReplUserExists = n > 0
+		}
+		if f.LegacyAccounts, err = legacyAccounts(ctx, db); err != nil {
+			return f, err
 		}
 		if f.ClientCertRefusal, err = clientCertRefusal(ctx, db, h.Layout()); err != nil {
 			return f, err
@@ -304,7 +332,8 @@ func (l *checkList) add(id, status, title, detail string) *proto.Check {
 // after the version check and missing grants after the grants check: what
 // follows would be read from an unsupported server or a partial status.
 func evaluatePreflight(p proto.PreflightParams, f preflightFacts) proto.PreflightResult {
-	res := proto.PreflightResult{Status: f.Status, ServedCertCheck: true, ClientCertRefusal: f.ClientCertRefusal}
+	res := proto.PreflightResult{Status: f.Status, ServedCertCheck: true, ClientCertRefusal: f.ClientCertRefusal,
+		LegacyAccounts: f.LegacyAccounts}
 	var l checkList
 	finish := func() proto.PreflightResult {
 		res.Checks = []proto.Check(l)
@@ -535,9 +564,9 @@ func masterChecks(l *checkList, res *proto.PreflightResult, p proto.PreflightPar
 
 	if p.ReplUser != "" {
 		if f.ReplUserExists {
-			l.add("repl_user", proto.CheckOK, "User replikasi", fmt.Sprintf("user %s sudah ada", p.ReplUser))
+			l.add("repl_user", proto.CheckOK, "Login pemeriksaan", fmt.Sprintf("user %s sudah ada", p.ReplUser))
 		} else {
-			l.add("repl_user", proto.CheckWarn, "User replikasi", fmt.Sprintf("user %s belum ada; akan dibuat", p.ReplUser))
+			l.add("repl_user", proto.CheckWarn, "Login pemeriksaan", fmt.Sprintf("user %s belum ada; akan dibuat", p.ReplUser))
 		}
 	}
 

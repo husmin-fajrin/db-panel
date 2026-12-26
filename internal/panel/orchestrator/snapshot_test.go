@@ -81,7 +81,7 @@ func TestCloneAdminReplacedWaitsInSnapshot(t *testing.T) {
 	}
 	// Verify the copy, read-only again, the inventory, then step 5 on.
 	wantCmds(t, "replica after reconnect", r.cmds(mark), []string{"mysql.status", "mysql.setReadOnly", "mysql.inventory",
-		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.ensureCheckAccount", "mysql.tlsTrust",
 		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 	if rep, _ := e.st.GetReplicaByServer(r.id); rep.State != store.ReplicaReady {
 		t.Fatalf("replica = %+v", rep)

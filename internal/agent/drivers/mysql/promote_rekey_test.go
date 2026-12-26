@@ -601,7 +601,7 @@ func TestMarkerOtherKeyRecordWithoutKey(t *testing.T) {
 	if written, err := r.d.Pins().WriteFoundHold(r.record(t), time.Now()); err != nil || !written {
 		t.Fatalf("hold = %v, %v", written, err)
 	}
-	src := &proto.PeerCred{Host: "127.0.0.1", Port: r.master.Port, User: "dbpanel_repl", Password: replPassword}
+	src := &proto.PeerCred{Host: "127.0.0.1", Port: r.master.Port, User: "dbpanel_cek", Password: replPassword}
 	rs := decode[proto.ReplicaStatus](t, r.dispatch("mysql.startReplica", proto.StartReplicaParams{Source: src}))
 	if !rs.HoldReleased {
 		t.Fatalf("Start replika did not release the hold: %+v", rs)

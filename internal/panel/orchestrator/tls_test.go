@@ -134,7 +134,7 @@ func TestPrepareMasterIncludesTLSStep(t *testing.T) {
 		t.Fatalf("steps = %q, want %q", got, want)
 	}
 	wantCmds(t, "master", fa.cmds(0), []string{"mysql.preflight", "mysql.configure", "mysql.tlsRequest",
-		"mysql.tlsInstall", "mysql.status", "mysql.tlsInstall", "mysql.createReplUser"})
+		"mysql.tlsInstall", "mysql.status", "mysql.tlsInstall", "mysql.ensureCheckAccount"})
 	cert, in := e.installedCert(fa)
 	// The address and the topology's source host (the same here) once.
 	if got := ipStrings(cert.IPAddresses); in.VerifyHost != "10.0.0.1" || !slices.Equal(got, []string{"10.0.0.1"}) ||
@@ -187,7 +187,7 @@ func TestCreateReplicaVerifiesWhenMasterHasCert(t *testing.T) {
 			want := []string{"probe", "mysql.preflight", "mysql.testSourceLogin", "mysql.testSourceLogin", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status"}
 			if len(tc.dbs) > 0 {
 				// A selective replica gets the replication account right after its lock.
-				want = append(want, "mysql.createReplUser", "mysql.status")
+				want = append(want, "mysql.ensureCheckAccount", "mysql.status")
 			}
 			if tc.verified {
 				want = append(want, "mysql.tlsTrust")
@@ -196,7 +196,7 @@ func TestCreateReplicaVerifiesWhenMasterHasCert(t *testing.T) {
 			if tc.method == "clone" {
 				want = append(want, "mysql.setReadOnly")
 			}
-			want = append(want, "mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin")
+			want = append(want, "mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.ensureCheckAccount")
 			if tc.verified {
 				want = append(want, "mysql.tlsTrust")
 			}
@@ -287,7 +287,7 @@ func TestTightenTLSSkipsOfflineReplica(t *testing.T) {
 
 	var src proto.ReplicationSourceParams
 	r1.params("mysql.configureReplication", &src)
-	if src.Host != "10.0.0.1" || src.Port != 3306 || src.User != "dbpanel_repl" || src.Password != replPW || !src.SSL ||
+	if src.Host != "10.0.0.1" || src.Port != 3306 || src.User != "dbpanel_cek" || src.Password != replPW || !src.SSL ||
 		!src.VerifyServerCert || src.SSLCA != fakeCAPath || !slices.Equal(src.Databases, []string{"a"}) {
 		t.Fatalf("configureReplication params = %+v", src)
 	}

@@ -48,7 +48,7 @@ type peerFake struct {
 }
 
 func newPeerFake(grants ...[]string) *peerFake {
-	return &peerFake{user: "dbpanel_repl@10.1.1.1", grants: grants, conns: map[int]bool{}, now: 1_800_000_000}
+	return &peerFake{user: "dbpanel_cek@10.1.1.1", grants: grants, conns: map[int]bool{}, now: 1_800_000_000}
 }
 
 func (f *peerFake) log() []string {
@@ -176,10 +176,10 @@ func (f *peerFake) conn(t *testing.T) *sql.Conn {
 }
 
 func lockLine(name string) string {
-	return "GRANT SELECT ON `" + name + "`.* TO `dbpanel_repl`@`%`"
+	return "GRANT SELECT ON `" + name + "`.* TO `dbpanel_cek`@`%`"
 }
 
-const usageLine = "GRANT REPLICATION SLAVE ON *.* TO `dbpanel_repl`@`%`"
+const usageLine = "GRANT REPLICATION SLAVE ON *.* TO `dbpanel_cek`@`%`"
 
 func markedOn(t *testing.T, f *peerFake, sign string) mysql.PeerState {
 	t.Helper()
@@ -237,7 +237,7 @@ func TestPeerMarkerUnreadableCases(t *testing.T) {
 		la := mysql.PromoteMarker{Kind: mysql.MarkerLock, UUID: testUUID, Nonce: testNonce, Boot: 1_799_999_900}
 		lb := la
 		lb.Nonce = "0000000000000001"
-		ok := mysql.PeerState{Reachable: true, MarkerUser: "dbpanel_repl@10.1.1.1", MarkerA: la, MarkerC: la}
+		ok := mysql.PeerState{Reachable: true, MarkerUser: "dbpanel_cek@10.1.1.1", MarkerA: la, MarkerC: la}
 		cases := []struct {
 			name  string
 			st    func(mysql.PeerState) mysql.PeerState
@@ -246,9 +246,9 @@ func TestPeerMarkerUnreadableCases(t *testing.T) {
 			{"readable lock", func(s mysql.PeerState) mysql.PeerState { return s }, ""},
 			{"read error", func(s mysql.PeerState) mysql.PeerState { s.MarkerErr = readErr; return s }, readErr.Error()},
 			{"other account", func(s mysql.PeerState) mysql.PeerState { s.MarkerUser = "root@localhost"; return s },
-				"dibaca dengan akun root@localhost, bukan dbpanel_repl"},
+				"dibaca dengan akun root@localhost, bukan dbpanel_cek"},
 			{"no account read", func(s mysql.PeerState) mysql.PeerState { s.MarkerUser = ""; return s },
-				"dibaca dengan akun , bukan dbpanel_repl"},
+				"dibaca dengan akun , bukan dbpanel_cek"},
 			{"a differs from c", func(s mysql.PeerState) mysql.PeerState { s.MarkerC = lb; return s }, "dua pembacaan berbeda"},
 			{"absent then lock", func(s mysql.PeerState) mysql.PeerState { s.MarkerA = mysql.PromoteMarker{}; return s }, "dua pembacaan berbeda"},
 		}
@@ -290,10 +290,10 @@ func TestPeerMarkerUnreadableCases(t *testing.T) {
 				return newPeerFake([]string{usageLine, lockLine("dbp-garbage")})
 			}, "tanda rusak", nil},
 			{"table-level dbp- grant", func() *peerFake {
-				return newPeerFake([]string{usageLine, "GRANT SELECT ON `dbp-x`.`t` TO `dbpanel_repl`@`%`"})
+				return newPeerFake([]string{usageLine, "GRANT SELECT ON `dbp-x`.`t` TO `dbpanel_cek`@`%`"})
 			}, "tanda rusak", nil},
 			{"unquoted dbp- grant", func() *peerFake {
-				return newPeerFake([]string{usageLine, "GRANT SELECT ON dbp-x.* TO `dbpanel_repl`@`%`"})
+				return newPeerFake([]string{usageLine, "GRANT SELECT ON dbp-x.* TO `dbpanel_cek`@`%`"})
 			}, "tanda rusak", nil},
 			{"a then c differ", func() *peerFake {
 				return newPeerFake([]string{usageLine, lockLine(lock)}, []string{usageLine, lockLine(other)})
@@ -325,7 +325,7 @@ func TestPeerMarkerUnreadableCases(t *testing.T) {
 				f := newPeerFake([]string{usageLine})
 				f.user = "root@localhost"
 				return f
-			}, "dibaca dengan akun root@localhost, bukan dbpanel_repl", nil},
+			}, "dibaca dengan akun root@localhost, bukan dbpanel_cek", nil},
 		}
 		for _, c := range cases {
 			st := markedOn(t, c.f(), "")
@@ -345,7 +345,7 @@ func TestPeerMarkerUnreadableCases(t *testing.T) {
 		if err != nil || m.Kind != mysql.MarkerLock || m.UUID != testUUID || m.Nonce != testNonce || m.Boot != 1_799_999_900 {
 			t.Errorf("MarkerReadable = %+v, %v", m, err)
 		}
-		if st.BootEpoch != 1_800_000_000-100 || st.MarkerUser != "dbpanel_repl@10.1.1.1" {
+		if st.BootEpoch != 1_800_000_000-100 || st.MarkerUser != "dbpanel_cek@10.1.1.1" {
 			t.Errorf("BootEpoch %d, MarkerUser %q", st.BootEpoch, st.MarkerUser)
 		}
 		abs := markedOn(t, newPeerFake([]string{usageLine}), "")
@@ -435,7 +435,7 @@ func TestPeerMarkedRealMysqld(t *testing.T) {
 	if err := r.root.QueryRow("SELECT @@global.server_uuid").Scan(&uuid); err != nil {
 		t.Fatal(err)
 	}
-	cred := proto.PeerCred{Host: "127.0.0.1", Port: r.inst.Port, User: "dbpanel_repl", Password: replPassword}
+	cred := proto.PeerCred{Host: "127.0.0.1", Port: r.inst.Port, User: "dbpanel_cek", Password: replPassword}
 
 	st := mysql.ReadPeerMarked(ctx, cred, 5*time.Second, "")
 	if !st.Reachable {
@@ -458,7 +458,7 @@ func TestPeerMarkedRealMysqld(t *testing.T) {
 	if err != nil || m.Kind != mysql.MarkerLock || m.UUID != uuid32 || m.Nonce != testNonce {
 		t.Fatalf("MarkerReadable = %+v, %v (user %q)", m, err, st.MarkerUser)
 	}
-	if !strings.HasPrefix(st.MarkerUser, "dbpanel_repl@") {
+	if !strings.HasPrefix(st.MarkerUser, "dbpanel_cek@") {
 		t.Errorf("MarkerUser = %q", st.MarkerUser)
 	}
 	if now := time.Now().Unix(); st.BootEpoch < now-3600 || st.BootEpoch > now {

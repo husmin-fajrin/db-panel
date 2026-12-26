@@ -37,7 +37,7 @@ const (
 	// P419 and P418a, as the spec gives them (the mysql package keeps them
 	// unexported).
 	wantP419  = "catatan bekas replika tidak bisa ditulis di server ini (%v), jadi perintah ini ditolak dan tidak ada yang diubah: replikasi dan peran server ini tetap seperti sebelumnya. Perbaiki sebabnya (lihat log agent), lalu ulangi langkah ini dari panel"
-	wantP418a = "server ini tidak dibuka: tanda kunci promote lama masih ada di MySQL server ini (%v), dan selama tanda itu ada, kandidat promote lama bisa menerima server ini sebagai master yang terkunci. Agent mencoba menggantinya setiap 30 detik. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent), atau jalankan di server ini sudo dbpanel agent unlock-master tanpa --ya: ia menawarkan jalan terakhir \"buka paksa\" dengan syaratnya"
+	wantP418a = "server ini tidak dibuka: tanda kunci promote lama masih ada di MySQL server ini (%v), dan selama tanda itu ada, kandidat promote lama bisa menerima server ini sebagai master yang terkunci. Agent mencoba menggantinya setiap 30 detik. Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_cek (lihat log agent), atau jalankan di server ini sudo dbpanel agent unlock-master tanpa --ya: ia menawarkan jalan terakhir \"buka paksa\" dengan syaratnya"
 )
 
 // claimRuleLock is a candidate's lock as lockForPromote writes it under the
@@ -764,7 +764,7 @@ func TestUnlockClaimHeldP414Exit1(t *testing.T) {
 	}
 }
 
-// TestUnlockNoReplAccountCountsNobodyDone: a server with no dbpanel_repl
+// TestUnlockNoReplAccountCountsNobodyDone: a server with no dbpanel_cek
 // account has no marker (nobody is "done"); the opening goes on.
 func TestUnlockNoReplAccountCountsNobodyDone(t *testing.T) {
 	l := claimRuleLock()
@@ -1151,13 +1151,13 @@ func TestUnlock1205NoHolderRetrySentence(t *testing.T) {
 	})
 	t.Run("odd grant on a table", func(t *testing.T) {
 		text := textNobodyFailure(&nobodyFailure{Cause: errors.New("x"), OddObject: "`dbp-zz`.`t`"})
-		if want := " Hapus hak itu sebagai root MySQL: REVOKE ALL ON `dbp-zz`.`t` FROM 'dbpanel_repl'@'%';"; !strings.HasSuffix(text, want) {
+		if want := " Hapus hak itu sebagai root MySQL: REVOKE ALL ON `dbp-zz`.`t` FROM 'dbpanel_cek'@'%';"; !strings.HasSuffix(text, want) {
 			t.Errorf("text %q; want it to end in %q", text, want)
 		}
 	})
 	t.Run("odd grant on an odd name", func(t *testing.T) {
 		const want = " Hak itu memakai nama yang tidak biasa, jadi perintah pencabutannya tidak ditulis di sini: jangan menyalin nama itu dari pesan ini. " +
-			"Lihat hak itu sebagai root MySQL dengan SHOW GRANTS FOR 'dbpanel_repl'@'%'; lalu cabut sendiri hak yang memuat dbp- dengan REVOKE. " +
+			"Lihat hak itu sebagai root MySQL dengan SHOW GRANTS FOR 'dbpanel_cek'@'%'; lalu cabut sendiri hak yang memuat dbp- dengan REVOKE. " +
 			"Bila ragu, hubungi administrator MySQL."
 		for _, obj := range []string{"`dbp-zz", "`dbp-a``b`.*", "`dbp-\x1b[2J`.`t`", "`dbp-\u202ezz`.*", "`dbp-a`.`b` TO x", "*.*", "PROCEDURE `dbp-a`.`p`"} {
 			nf := &nobodyFailure{Cause: errors.New("x")}
@@ -1706,7 +1706,7 @@ func TestForceOpenClearsPutBackRecord(t *testing.T) {
 // very run is no change of the lock, and a lock whose claim P417 showed may
 // read claimed by then. A change somebody else made still refuses.
 func TestForceOpenAfterOwnNobody(t *testing.T) {
-	holder := holderInfo{ID: 55, Account: "dbpanel_repl@10.0.0.9"}
+	holder := holderInfo{ID: 55, Account: "dbpanel_cek@10.0.0.9"}
 	const other = "11111111-2222-3333-4444-555555555555"
 	hold := func(r *unlockRig) {
 		r.fs.waitBusy, r.fs.waitHolder = true, holder

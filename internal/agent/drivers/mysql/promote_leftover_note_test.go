@@ -178,7 +178,7 @@ func TestOpenPathsRefuseP462(t *testing.T) {
 			return fmt.Errorf("%s", resp.Error.Message)
 		}},
 		{"lockForPromote (P465)", func() error {
-			resp := dispatchOn(t, r.reg, "mysql.lockForPromote", proto.LockForPromoteParams{Candidate: proto.PeerCred{Host: "10.0.0.7", Port: 3306, User: "dbpanel_repl", Password: "x"}, TimeoutSec: 60})
+			resp := dispatchOn(t, r.reg, "mysql.lockForPromote", proto.LockForPromoteParams{Candidate: proto.PeerCred{Host: "10.0.0.7", Port: 3306, User: "dbpanel_cek", Password: "x"}, TimeoutSec: 60})
 			if resp.OK {
 				return nil
 			}

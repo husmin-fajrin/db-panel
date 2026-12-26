@@ -30,8 +30,8 @@ const textP402Held = "tanda klaim promote di MySQL server ini dipegang sambungan
 const textP402Unread = "tanda klaim promote di MySQL server ini tidak bisa dibaca (%s); master ini tetap terkunci dan tidak dibuka kali ini. Bila ini berulang: " + textP400Cancel
 
 // textP402NoRepl is what P402's unreadable form adds when the cause is that the
-// dbpanel_repl account does not exist on this server (m5).
-const textP402NoRepl = "akun replikasi dbpanel_repl tidak ada di server ini, jadi tidak ada kandidat yang bisa mengklaim"
+// dbpanel_cek account does not exist on this server (m5).
+const textP402NoRepl = "login pemeriksaan dbpanel_cek tidak ada di server ini, jadi tidak ada kandidat yang bisa mengklaim"
 
 // textP423 is P423: OpenedAt could not be written; nothing was changed.
 const textP423 = "kunci promote tidak dibuka: berkas kunci di server ini tidak bisa ditulis (%v), jadi tidak ada yang diubah dan master ini tetap terkunci. " +
@@ -175,7 +175,7 @@ func (d *Driver) markClaimedGate(l PromoteLock, cause, holder string) PromoteLoc
 	return l
 }
 
-// noReplAccount reports whether this server has no dbpanel_repl account (the
+// noReplAccount reports whether this server has no dbpanel_cek account (the
 // cause m5 adds a sentence for): an account that cannot be read is not "none".
 func (d *Driver) noReplAccount(ctx context.Context, db *sql.DB) bool {
 	conn, err := db.Conn(ctx)
@@ -183,7 +183,7 @@ func (d *Driver) noReplAccount(ctx context.Context, db *sql.DB) bool {
 		return false
 	}
 	defer conn.Close()
-	hosts, err := accountHosts(ctx, conn, replUserName)
+	hosts, err := accountHosts(ctx, conn, checkUserName)
 	return err == nil && len(hosts) == 0
 }
 

@@ -146,11 +146,11 @@ func TestAgentCommandFailsWithP425AfterFirstRound(t *testing.T) {
 		}
 	})()
 	start := time.Now()
-	resp := r.dispatch("mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: "rahasia-mn4"})
+	resp := r.dispatch("mysql.ensureCheckAccount", proto.EnsureCheckAccountParams{Password: "rahasia-mn4"})
 	took := time.Since(start)
-	t.Logf("createReplUser with the put-back held up: %+v after %v", resp.Error, took.Round(time.Millisecond))
+	t.Logf("ensureCheckAccount with the put-back held up: %+v after %v", resp.Error, took.Round(time.Millisecond))
 	if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, "belum terpasang lagi") {
-		t.Fatalf("createReplUser = %+v, want failed with P425", resp)
+		t.Fatalf("ensureCheckAccount = %+v, want failed with P425", resp)
 	}
 	if took > 20*time.Second {
 		t.Errorf("answered after %v, want after the first 5 s round", took)
@@ -210,7 +210,7 @@ func TestStatusPutBackPending(t *testing.T) {
 	if st := status(); st.PutBackPending != "" || st.LiftEscalated != "" {
 		t.Fatalf("status before any lift = %q %q, want empty", st.PutBackPending, st.LiftEscalated)
 	}
-	r.dispatch("mysql.createReplUser", proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: "rahasia-st"})
+	r.dispatch("mysql.ensureCheckAccount", proto.EnsureCheckAccountParams{Password: "rahasia-st"})
 	st := status()
 	t.Logf("status while pending: %q", st.PutBackPending)
 	if !strings.Contains(st.PutBackPending, "belum terpasang lagi") || !strings.Contains(st.PutBackPending, "sambungan id") {

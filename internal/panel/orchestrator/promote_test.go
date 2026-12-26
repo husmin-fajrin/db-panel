@@ -192,7 +192,7 @@ func newPromoteRig(t *testing.T) *promoteRig {
 	g.c.reply("mysql.waitSynced", proto.WaitSyncedResult{Synced: true, Executed: masterGTID,
 		Status: proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes"}})
 	g.c.statusUUID, g.b.statusUUID = targetUUID, targetUUID // either may be the new master
-	g.c.reply("mysql.createReplUser", nil)
+	g.c.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: true, LoginOK: true})
 	scriptAccounts(g.c)
 	g.c.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Port: 3306,
 		GTIDExecuted: masterGTID, SuperReadOnly: true, ReadOnly: true, TLSAvailable: true,

@@ -82,10 +82,10 @@ func changesDatabases(kind string) bool {
 }
 
 const (
-	// replUser is the replication account the panel creates on a master.
-	// It is also the account dumps read the master with (see
-	// mysql.CreateReplUser).
-	replUser = "dbpanel_repl"
+	// replUser is the check login every server of a topology has
+	// (mysql.ensureCheckAccount): no privileges. Replicas replicate with
+	// accounts of their own.
+	replUser = "dbpanel_cek"
 
 	defaultOfflineGrace = 2 * time.Minute // agent offline while its job runs
 	defaultPollEvery    = 5 * time.Second // agent job status / online check

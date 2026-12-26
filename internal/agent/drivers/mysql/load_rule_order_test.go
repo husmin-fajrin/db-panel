@@ -231,7 +231,8 @@ func TestMuatBukaMuNotInSharedConfigureReplication(t *testing.T) {
 	f := newLdFake(true, true, "ON", "ON")
 	f.channel = true
 	r := newLdRig(t, "replica", f)
-	resp := r.dispatch("mysql.repoint", proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}})
+	resp := r.dispatch("mysql.repoint", proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_cek", Password: "rahasia"},
+		ReplUser: "dbpanel_r12_4fa19c03", ReplPassword: "rahasia"})
 	if !resp.OK && resp.Error != nil && strings.Contains(resp.Error.Message, "tidak bisa dipastikan baca-saja") {
 		t.Errorf("repoint got P430: %s", resp.Error.Message)
 	}

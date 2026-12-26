@@ -135,7 +135,7 @@ func TestLockForPromoteFanOutBounded(t *testing.T) {
 	master, replica := sourceWithReplica(t)
 	mdb := rootDB(t, master)
 	waitDumpThread(t, mdb)
-	cand := proto.PeerCred{Host: "127.0.0.1", Port: replica.Port, User: "dbpanel_repl", Password: replPassword}
+	cand := proto.PeerCred{Host: "127.0.0.1", Port: replica.Port, User: "dbpanel_cek", Password: replPassword}
 	params := proto.LockForPromoteParams{Candidate: cand, TimeoutSec: 600}
 	refused := func(t *testing.T, r *pinRig, dir string, resp proto.Response, parts ...string) {
 		t.Helper()

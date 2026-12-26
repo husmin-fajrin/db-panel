@@ -86,13 +86,13 @@ func (e *e2ePromoteTopology) wantLeaseOutOfReach(t *testing.T, nonce string) {
 		t.Fatal(err)
 	}
 	if !released.Valid || released.Int64 != 0 {
-		t.Errorf("RELEASE_LOCK(lease) as dbpanel_repl = %+v, want 0 (held by another session)", released)
+		t.Errorf("RELEASE_LOCK(lease) as dbpanel_cek = %+v, want 0 (held by another session)", released)
 	}
 	for _, q := range []string{fmt.Sprintf("KILL %d", id), fmt.Sprintf("KILL QUERY %d", id), fmt.Sprintf("KILL CONNECTION %d", id)} {
 		_, err := conn.ExecContext(ctx, q)
 		var me *gomysql.MySQLError
 		if !errors.As(err, &me) || me.Number != 1095 {
-			t.Errorf("%s as dbpanel_repl = %v, want error 1095 (You are not owner of thread)", q, err)
+			t.Errorf("%s as dbpanel_cek = %v, want error 1095 (You are not owner of thread)", q, err)
 		}
 	}
 	if got := leaseHolder(t, m, nonce); got != id {
@@ -152,7 +152,7 @@ func (e *e2ePromoteTopology) wantGuardKeepsLocked(t *testing.T, deadline time.Ti
 //   - F's session holds the claim itself: M's lock turns Claimed, unlockPromote
 //     for F and the deadline guard are refused (P400), nothing opens, and the
 //     real B cannot promote under that claim.
-//   - In both, before any claim: dbpanel_repl cannot RELEASE_LOCK or KILL the
+//   - In both, before any claim: dbpanel_cek cannot RELEASE_LOCK or KILL the
 //     lease session (real MySQL), the lease stays held.
 func TestE2EFakeCandidateCannotReopenMaster(t *testing.T) {
 	skipWithoutE2E(t)

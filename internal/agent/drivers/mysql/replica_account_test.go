@@ -25,7 +25,7 @@ func TestReplicaAccountName(t *testing.T) {
 			t.Errorf("%q refused, want accepted", name)
 		}
 	}
-	bad := []string{"dbpanel_r0_4fa19c03", "dbpanel_r012_4fa19c03", "dbpanel_r12_4FA19C03", "dbpanel_repl",
+	bad := []string{"dbpanel_r0_4fa19c03", "dbpanel_r012_4fa19c03", "dbpanel_r12_4FA19C03", "dbpanel_cek",
 		"dbpanel_dump_4fa19c03", "dbpanel_r12_4fa19c03x", "app"}
 	// Nothing but a per-replica account is made or dropped, whatever the
 	// role pin: the name is refused before MySQL is asked (the rig has none).

@@ -372,11 +372,11 @@ var loadCommands = []struct {
 	cmd    string
 	params any
 }{
-	{"mysql.configureReplication", proto.ReplicationSourceParams{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
+	{"mysql.configureReplication", proto.ReplicationSourceParams{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}},
 	{"mysql.startReplica", nil},
 	{"mysql.startUntil", proto.StartUntilParams{GTIDSet: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5", TimeoutSec: 1}},
 	{"mysql.dumpFrom", proto.SnapshotParams{Host: "10.0.0.1", Port: 3306, User: "dbpanel_dump_0123abcd", Password: "rahasia", Databases: []string{"a"}}},
-	{"mysql.cloneFrom", proto.SnapshotParams{Host: "10.0.0.1", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
+	{"mysql.cloneFrom", proto.SnapshotParams{Host: "10.0.0.1", Port: 3306, User: "dbpanel_cek", Password: "rahasia"}},
 }
 
 func channelFor(cmd string) bool { return cmd == "mysql.startReplica" || cmd == "mysql.startUntil" }
@@ -751,7 +751,8 @@ func TestChannelCommandsListedOrNeedChannel(t *testing.T) {
 	}{
 		{"mysql.setReplicationFilter", proto.ReplicationFilterParams{Databases: []string{"toko"}}},
 		{"mysql.resetReplica", nil},
-		{"mysql.repoint", proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}}},
+		{"mysql.repoint", proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_cek", Password: "rahasia"},
+			ReplUser: "dbpanel_r12_4fa19c03", ReplPassword: "rahasia"}},
 		{"mysql.setReplicationAccount", accountParams(ldCA(t, accountCA))},
 	} {
 		f := newLdFake(true, true, "ON", "ON")
@@ -833,7 +834,7 @@ func registryParams() map[string]any {
 		"mysql.configure":            proto.ConfigureParams{Role: "replica"},
 		"mysql.connect":              proto.ConnectParams{User: "root"},
 		"mysql.createDumpUser":       proto.DumpUserParams{User: "dbpanel_dump_0123abcd", FromHost: "10.0.0.2", Password: "rahasia", RequireSSL: true},
-		"mysql.createReplUser":       proto.ReplUserParams{User: "dbpanel_repl", Password: "rahasia"},
+		"mysql.ensureCheckAccount":   proto.EnsureCheckAccountParams{Password: "rahasia"},
 		"mysql.dropDatabases":        proto.DropDatabasesParams{Databases: []string{"x"}},
 		"mysql.ensureReplicaAccount": proto.EnsureReplicaAccountParams{Name: "dbpanel_r12_4fa19c03", Host: "10.0.0.2", Password: "rahasia"},
 		"mysql.dropReplicaAccount":   proto.DropReplicaAccountParams{Name: "dbpanel_r12_4fa19c03"},
@@ -845,7 +846,8 @@ func registryParams() map[string]any {
 		"mysql.preflight":            proto.PreflightParams{},
 		"mysql.promote":              proto.PromoteParams{Mode: proto.PromotePlanned},
 		"mysql.quarantine":           proto.QuarantineParams{},
-		"mysql.repoint":              proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"}},
+		"mysql.repoint": proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_cek", Password: "rahasia"},
+			ReplUser: "dbpanel_r12_4fa19c03", ReplPassword: "rahasia"},
 		// SSLCA is a file of the server's own directory: the rigs that send
 		// this row replace it (ldCA).
 		"mysql.setReplicationAccount": accountParams("/var/lib/mysql/dbpanel-tls/mysql-ca.crt"),

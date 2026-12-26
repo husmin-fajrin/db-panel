@@ -145,7 +145,7 @@ func (r *rig) server(name string) int64 {
 func (r *rig) master(name string) (int64, store.Topology) {
 	r.t.Helper()
 	id := r.server(name)
-	topo, err := r.st.CreateTopology(id, "dbpanel_repl", nil, "10.0.0.1", 3306)
+	topo, err := r.st.CreateTopology(id, "dbpanel_cek", nil, "10.0.0.1", 3306)
 	if err != nil {
 		r.t.Fatal(err)
 	}

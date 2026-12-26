@@ -1004,31 +1004,61 @@ func (r *Runner) replAccountOf(topologyID int64) (store.Topology, string, error)
 	return topo, string(plain), nil
 }
 
-// replicaAccount gives a replica that copies only some databases the
-// replication account, while its server is pinned replica and read-only (a
-// full replica gets it from the master with the mysql schema). Without it
-// the master's agent could not log in to this replica, and every planned
-// promote of the master would be refused. This step runs before the copy and
-// does not alter an account that is already there (SEC-42). A first copy of
-// some databases then removes the login and makes it again with the same
-// password (the agent's cleanCopyAccounts).
+// replicaAccount gives a replica that copies only some databases the check
+// login, while its server is pinned replica and read-only (a full replica
+// gets it from the master with the mysql schema). This step runs before the
+// copy and does not alter a login that is already there (SEC-42). A first
+// copy of some databases then removes the login and makes it again with the
+// same password (the agent's cleanCopyAccounts), so whether it logs in is
+// checked after the copy (ensureCheckLogin).
 func (jr *jobRun) replicaAccount(ctx context.Context) error {
 	if len(jr.st.Databases) == 0 {
 		return nil
 	}
-	topo, password, err := jr.replAccount()
+	_, password, err := jr.replAccount()
 	if err != nil {
 		return err
 	}
-	existed, err := ensureReplAccount(ctx, jr.call, jr.target(), topo.ReplUser, password, nil)
+	res, err := ensureReplAccount(ctx, jr.call, jr.target(), password, nil)
 	if err != nil {
 		return err
 	}
-	if existed {
-		jr.r.log.Warn("replication account already on the new selective replica; not altered by this step (SEC-42)",
+	if !res.Created {
+		jr.r.log.Warn("check login already on the new selective replica; not altered by this step (SEC-42)",
 			"job", jr.job.ID, "server_id", jr.target())
 	}
 	return nil
+}
+
+// The texts of a replica whose check login cannot be used after the copy.
+// The first two are quoted in README.md and in web/templates/panduan.html.
+const (
+	// textCheckLoginNotReady is P560: the replica's name and the cause.
+	textCheckLoginNotReady = "Login pemeriksaan di replika %s belum bisa dipakai (%s), jadi replikasi belum disambungkan: " +
+		"tanpa login itu promote berikutnya akan ditolak. Tekan Ulangi. Bila tetap gagal, jalankan Buat replika dari " +
+		"awal untuk server ini."
+	// textCheckLoginRefused is P707, a cause of P560.
+	textCheckLoginRefused = "MySQL di sana menolak sandinya: login itu sudah ada dengan sandi lain, atau terkunci"
+)
+
+// ensureCheckLogin makes sure, after any way of copying, that the target has
+// the check login and that the topology's password logs in to it, before the
+// channel is configured.
+func (jr *jobRun) ensureCheckLogin(ctx context.Context) error {
+	_, password, err := jr.replAccount()
+	if err != nil {
+		return err
+	}
+	var res proto.EnsureCheckAccountResult
+	err = jr.call(ctx, jr.target(), "mysql.ensureCheckAccount", proto.EnsureCheckAccountParams{Password: password}, &res)
+	if err == nil && res.LoginOK {
+		return nil
+	}
+	if err == nil {
+		err = errors.New(textCheckLoginRefused)
+	}
+	name := jr.serverName(jr.target())
+	return stepError(fmt.Sprintf(textCheckLoginNotReady, name, fitCause(err, textCheckLoginNotReady, name, "")))
 }
 
 // replicaCert gives the target its own certificate (and the CA file); the
@@ -1162,6 +1192,9 @@ func (jr *jobRun) replicaConnect(ctx context.Context, _ bool) (outcome, error) {
 	password, err := jr.r.accountPassword(acc)
 	if err != nil {
 		return outcome{}, jr.changedAccountError(ctx, err)
+	}
+	if err := jr.ensureCheckLogin(ctx); err != nil {
+		return outcome{}, err
 	}
 	// The replica verifies the master's certificate against the CA file
 	// and the master's address.

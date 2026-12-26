@@ -138,7 +138,7 @@ func TestOldPrepareMasterJobSkippedCertNotFinished(t *testing.T) {
 		j, _, _ := e.st.GetJob("old-skip")
 		return j.Status == store.JobFailed && strings.Contains(j.Error, "belum tercatat terpasang di master db-master")
 	})
-	if n := m.count("mysql.createReplUser"); n != 0 {
+	if n := m.count("mysql.ensureCheckAccount"); n != 0 {
 		t.Errorf("login created %d times", n)
 	}
 }

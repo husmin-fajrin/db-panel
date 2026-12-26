@@ -49,18 +49,18 @@ func TestMigrateSkipsApplied(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 22 {
-		t.Fatalf("schema_migrations rows = %d, want 22", n)
+	if n != 23 {
+		t.Fatalf("schema_migrations rows = %d, want 23", n)
 	}
 }
 
 // TestMigrate0004Applies: the monitoring tables and columns exist (0004
-// to 0022) and the schema is at version 22.
+// to 0023) and the schema is at version 23.
 func TestMigrate0004Applies(t *testing.T) {
 	s := openTemp(t)
 	var v int
-	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 22 {
-		t.Fatalf("schema version = %d, %v; want 22", v, err)
+	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 23 {
+		t.Fatalf("schema version = %d, %v; want 23", v, err)
 	}
 	for _, table := range []string{"server_health", "status_events", "alerts", "audit_log", "confirmations", "server_tls", "health_samples", "start_marks", "alert_opens", "replica_accounts"} {
 		var n int
@@ -154,7 +154,7 @@ func TestMigrate0009BackfillsEmptyAndLarge(t *testing.T) {
 			t.Logf("migration 0009 over %d rows: %v", n, time.Since(start))
 			defer s.Close()
 			var v int
-			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 22 {
+			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 23 {
 				t.Fatalf("schema version = %d, %v", v, err)
 			}
 			lastOK, brokenAt, err := s.VerifyAuditChain()
@@ -473,7 +473,7 @@ func TestMigration0019(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO topologies (master_server_id, repl_user, repl_password_enc, source_host, source_port, created_at)
-		VALUES (1, 'dbpanel_repl', x'0102', '10.0.0.1', 3306, '2026-10-30T10:00:00Z')`); err != nil {
+		VALUES (1, 'dbpanel_cek', x'0102', '10.0.0.1', 3306, '2026-10-30T10:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -500,7 +500,7 @@ func TestMigration0019(t *testing.T) {
 			t.Fatalf("old server after 0019 = %+v, %v", srv, err)
 		}
 		topo, err := s.GetTopology(1)
-		if err != nil || topo.MasterServerID != 1 || topo.ReplUser != "dbpanel_repl" || string(topo.ReplPasswordEnc) != "\x01\x02" || topo.SourcePort != 3306 {
+		if err != nil || topo.MasterServerID != 1 || topo.ReplUser != "dbpanel_cek" || string(topo.ReplPasswordEnc) != "\x01\x02" || topo.SourcePort != 3306 {
 			t.Fatalf("old topology after 0019 = %+v, %v", topo, err)
 		}
 		s.Close()
@@ -516,7 +516,7 @@ func TestMigrate0021ExistingTopologyConfirmed(t *testing.T) {
 	for _, q := range []string{
 		`INSERT INTO servers (id, name, address, role, created_at) VALUES (1, 'lama', '10.0.0.1', 'master', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO topologies (master_server_id, repl_user, repl_password_enc, source_host, source_port, created_at)
-			VALUES (1, 'dbpanel_repl', x'00', '10.0.0.1', 3306, '2026-01-01T00:00:00Z')`,
+			VALUES (1, 'dbpanel_cek', x'00', '10.0.0.1', 3306, '2026-01-01T00:00:00Z')`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -536,7 +536,7 @@ func TestMigrate0021ExistingTopologyConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	topo, err := s.CreateTopology(srv.ID, "dbpanel_repl", []byte("x"), "10.0.0.2", 3306)
+	topo, err := s.CreateTopology(srv.ID, "dbpanel_cek", []byte("x"), "10.0.0.2", 3306)
 	if err != nil || !topo.LoginUnconfirmed {
 		t.Fatalf("new topology LoginUnconfirmed = %v (%v)", topo.LoginUnconfirmed, err)
 	}
@@ -561,7 +561,7 @@ func TestCreateTopologyClearsMasterReady(t *testing.T) {
 		UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateTopology(srv.ID, "dbpanel_repl", []byte("x"), "10.0.0.1", 3306); err != nil {
+	if _, err := s.CreateTopology(srv.ID, "dbpanel_cek", []byte("x"), "10.0.0.1", 3306); err != nil {
 		t.Fatal(err)
 	}
 	inv, err := s.GetInventory(srv.ID)
@@ -587,5 +587,32 @@ func TestMigration0022(t *testing.T) {
 	srv, err := s.GetServer(1)
 	if err != nil || srv.ReleaseDebt != "10.0.0.1:3306" || srv.ReleaseDebtMaster != 0 || srv.ReleaseDebtError != "" {
 		t.Fatalf("old server after 0022 = %+v, %v", srv, err)
+	}
+}
+
+// TestMigration0023RenamesCheckLogin: a topology of an older dbpanel names
+// the shared replication account; agents now take only the check login's
+// name, so the row is renamed. Any other name is left alone.
+func TestMigration0023RenamesCheckLogin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel.db")
+	db := openAtVersion(t, path, 22)
+	for _, q := range []string{
+		`INSERT INTO servers (id, name, address, role, created_at) VALUES (1, 'lama', '10.0.0.1', 'master', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO topologies (master_server_id, repl_user, repl_password_enc, source_host, source_port, created_at)
+			VALUES (1, 'dbpanel_repl', x'0102', '10.0.0.1', 3306, '2026-01-01T00:00:00Z')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	topo, err := s.GetTopologyByMaster(1)
+	if err != nil || topo.ReplUser != "dbpanel_cek" || string(topo.ReplPasswordEnc) != "\x01\x02" {
+		t.Fatalf("topology after 0023 = %+v (%v)", topo, err)
 	}
 }

@@ -66,7 +66,7 @@ import (
 //   - STOP REPLICA and the two SET PERSIST (promote.go:367-378): 3
 //     statements, a failure's START REPLICA within restoreTimeout;
 //   - finishPromote (promote.go:632-671, users.go:281-366, lift.go): 21
-//     statements and 4 dials; the replUserMu wait (a createReplUser
+//     statements and 4 dials; the replUserMu wait (a ensureCheckAccount
 //     request: requestTimeout + restoreTimeout); the lift gate's mutex
 //     (another opener's begin or end: 2 statements + liftLockWait +
 //     restoreTimeout), its file lock (liftLockWait), its end

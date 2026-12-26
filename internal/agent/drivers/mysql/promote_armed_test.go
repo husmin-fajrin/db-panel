@@ -114,7 +114,7 @@ func armRig(t *testing.T, r *lgRig) {
 	t.Cleanup(mysql.SetKillConfirm(10*time.Millisecond, 100*time.Millisecond))
 }
 
-var armCand = proto.PeerCred{Host: "10.0.0.7", Port: 3306, User: "dbpanel_repl", Password: "x"}
+var armCand = proto.PeerCred{Host: "10.0.0.7", Port: 3306, User: "dbpanel_cek", Password: "x"}
 
 // leaseHeld reports whether the lease of leaseNonce is held on the fake.
 func leaseHeld(f *lgFake) bool {

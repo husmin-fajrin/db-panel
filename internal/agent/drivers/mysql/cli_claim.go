@@ -364,7 +364,7 @@ type MarkerInfo struct {
 	UUID     string
 }
 
-// ReadMarkerCLI reads the marker. A server with no dbpanel_repl account has
+// ReadMarkerCLI reads the marker. A server with no dbpanel_cek account has
 // none (the zero MarkerInfo and no error); a marker that cannot be read is
 // err, never "none".
 func ReadMarkerCLI(ctx context.Context, db *sql.DB) (MarkerInfo, error) {
@@ -437,7 +437,7 @@ type oddGrantError struct {
 }
 
 func (e *oddGrantError) Error() string {
-	return fmt.Sprintf("hak %s@%s yang memuat dbp- tidak bisa dicabut otomatis: %q", replUserName, e.host, e.line)
+	return fmt.Sprintf("hak %s@%s yang memuat dbp- tidak bisa dicabut otomatis: %q", checkUserName, e.host, e.line)
 }
 
 // OddGrantObject reports whether err is that stop, and the object the grant

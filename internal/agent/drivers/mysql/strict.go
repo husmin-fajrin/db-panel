@@ -88,7 +88,7 @@ var strictCommands = map[string]strictClass{
 	"mysql.ensureReplicaAccount": strictRoleRefused,
 	"mysql.dropReplicaAccount":   strictRoleRefused,
 	"mysql.replicaAccounts":      strictRoleRefused,
-	"mysql.createReplUser":       strictProtected,
+	"mysql.ensureCheckAccount":   strictProtected,
 	"mysql.createDumpUser":       strictProtected,
 	"mysql.dropUser":             strictProtected,
 	"mysql.sweepDumpUsers":       strictProtected,

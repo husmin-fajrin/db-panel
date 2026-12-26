@@ -157,7 +157,7 @@ func TestE2EUlangiAfterCapFull(t *testing.T) {
 const (
 	// The end of P418, after its cause.
 	text5b3dP418Tail = "); agent mencoba menggantinya setiap 30 detik. Selama itu server ini tidak dikunci lagi (mengunci dari panel dan sudo dbpanel agent lock-master ditolak). " +
-		"Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_repl (lihat log agent)"
+		"Bila ini bertahan, periksa sambungan yang memegang kunci backup atau hak dbpanel_cek (lihat log agent)"
 	// The tail of P407b and of P407 that tell them apart.
 	textP407bTail = "tulis tidak dibuka di server ini. Master lama sudah diklaim dan tetap terkunci"
 	textP407Tail  = "promote baru ke server ini ditolak"
@@ -166,7 +166,7 @@ const (
 // p416aClaimHeld is P416a, whichever connection holds the claim.
 var p416aClaimHeld = regexp.MustCompile(`^master ini tidak dikunci dan tetap bisa ditulis; promote dibatalkan: tanda klaim promote di MySQL server ini dipegang sambungan id \d+ \([^)]*\), padahal belum ada promote yang berjalan\. .*Memperbaiki baris merah"$`)
 
-// replDB opens a pool as the replication account (dbpanel_repl) of n, the way
+// replDB opens a pool as the replication account (dbpanel_cek) of n, the way
 // the master's agent logs in to a peer.
 func (e *e2ePromoteTopology) replDB(t *testing.T, n *e2eNode) *sql.DB {
 	t.Helper()
@@ -181,7 +181,7 @@ func (e *e2ePromoteTopology) replDB(t *testing.T, n *e2eNode) *sql.DB {
 
 // TestE2ENoLiftDuringPlannedPromote (spec 13, rule S4): a planned promote while
 // an application session with SUPER holds a transaction open on M and, after
-// LockWrites, dbpanel_repl takes LOCK INSTANCE FOR BACKUP on M. super_read_only
+// LockWrites, dbpanel_cek takes LOCK INSTANCE FOR BACKUP on M. super_read_only
 // of M, sampled every 100 ms, is never OFF while the backup lock stands; the
 // promote finishes, M ends quarantined and locked, and no lift runs while the
 // backup lock is held. (The quarantine of a planned promote keeps the marker
@@ -246,7 +246,7 @@ func TestE2ENoLiftDuringPlannedPromote(t *testing.T) {
 	})
 
 	// After LockWrites (the candidate is at its last stage before the opening),
-	// dbpanel_repl takes the backup lock on M and keeps it.
+	// dbpanel_cek takes the backup lock on M and keeps it.
 	holder, err := e.replDB(t, m).Conn(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +254,7 @@ func TestE2ENoLiftDuringPlannedPromote(t *testing.T) {
 	t.Cleanup(func() { holder.Close() })
 	hook := installStageHook(t, "before-open", func() {
 		if _, err := holder.ExecContext(context.Background(), "LOCK INSTANCE FOR BACKUP"); err != nil {
-			t.Errorf("LOCK INSTANCE FOR BACKUP as dbpanel_repl: %v", err)
+			t.Errorf("LOCK INSTANCE FOR BACKUP as dbpanel_cek: %v", err)
 			return
 		}
 		backupHeld.Store(true)
@@ -426,7 +426,7 @@ func TestE2EMasterRestartAfterClaim(t *testing.T) {
 }
 
 // TestE2EForcedUnlockAgainstReconnectingHolder (spec 13, R-D11, last resort):
-// M is locked for A, A's agent is stopped, one dbpanel_repl session holds the
+// M is locked for A, A's agent is stopped, one dbpanel_cek session holds the
 // claim and another holds LOCK INSTANCE FOR BACKUP on M. unlock-master --ya
 // exits 1 at once with P413 naming the backup holder and the last resort, with
 // no lift (M's flags stay 1 1, the marker stays). Without --ya the same P413
@@ -451,7 +451,7 @@ func TestE2EForcedUnlockAgainstReconnectingHolder(t *testing.T) {
 	}
 	t.Cleanup(func() { backup.Close() })
 	if _, err := backup.ExecContext(ctx, "LOCK INSTANCE FOR BACKUP"); err != nil {
-		t.Fatalf("LOCK INSTANCE FOR BACKUP as dbpanel_repl: %v", err)
+		t.Fatalf("LOCK INSTANCE FOR BACKUP as dbpanel_cek: %v", err)
 	}
 	var backupID uint64
 	if err := backup.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&backupID); err != nil {
@@ -549,7 +549,7 @@ func TestE2EForcedUnlockAgainstReconnectingHolder(t *testing.T) {
 		t.Errorf("mysql.setReadOnly{on} during P418 answered %q, want %q", got, wantSetReadOnly)
 	}
 	lockMaster := strings.TrimSpace(runCLI(t, m, 1, "lock-master"))
-	if !strings.HasPrefix(lockMaster, text5b3dP418Head+"tulis tanda kunci untuk dbpanel_repl@%: Error 1205 (HY000)") || !strings.HasSuffix(lockMaster, text5b3dP418Tail) {
+	if !strings.HasPrefix(lockMaster, text5b3dP418Head+"tulis tanda kunci untuk dbpanel_cek@%: Error 1205 (HY000)") || !strings.HasSuffix(lockMaster, text5b3dP418Tail) {
 		t.Errorf("lock-master during P418 answered %q\nwant P418 (%q, cause 1205, %q)", lockMaster, text5b3dP418Head, text5b3dP418Tail)
 	}
 	lockRefusal := e.callAgent(t, m, "mysql.lockForPromote", proto.LockForPromoteParams{Candidate: e.peerOf(t, ra), TimeoutSec: 1800})

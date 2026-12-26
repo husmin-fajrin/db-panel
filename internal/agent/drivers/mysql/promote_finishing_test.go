@@ -63,7 +63,7 @@ func markerIs(m mysql.PromoteMarker) func(*mysql.PeerState) {
 		if !st.Reachable {
 			return
 		}
-		st.MarkerUser, st.MarkerErr = "dbpanel_repl@%", nil
+		st.MarkerUser, st.MarkerErr = "dbpanel_cek@%", nil
 		st.MarkerA, st.MarkerC = m, m
 	}
 }
@@ -208,7 +208,7 @@ func TestFinishingCheckTable(t *testing.T) {
 		{"lock for me, record without a key", markedState(ruleLock(ruleSelfUUID, key, ruleBootAt)), noKey, false,
 			fmt.Sprintf(wantNotLockedForThis, descrSelf), ""},
 		{"marker cannot be read", unreadable, rec, false, "", "SHOW GRANTS: ditolak"},
-		{"read with another account", wrongUser, rec, false, "", "dibaca dengan akun root@localhost, bukan dbpanel_repl"},
+		{"read with another account", wrongUser, rec, false, "", "dibaca dengan akun root@localhost, bukan dbpanel_cek"},
 		{"two readings differ", differ, rec, false, "", "dua pembacaan berbeda"},
 		{"old master not reached", mysql.PeerState{Err: "10.0.0.1:3306: connection refused"}, rec, false, "", "10.0.0.1:3306: connection refused"},
 	} {
@@ -559,7 +559,7 @@ var unreadableCauses = []struct {
 	{"read with another account", func(st *mysql.PeerState) {
 		markerIs(mysql.PromoteMarker{})(st)
 		st.MarkerUser = "root@localhost"
-	}, "dibaca dengan akun root@localhost, bukan dbpanel_repl"},
+	}, "dibaca dengan akun root@localhost, bukan dbpanel_cek"},
 	{"two readings differ", func(st *mysql.PeerState) {
 		markerIs(ruleLock(ruleSelfUUID, "00000000000000a1", ruleBootAt))(st)
 		st.MarkerC = ruleLock(ruleSelfUUID, "00000000000000b2", ruleBootAt)

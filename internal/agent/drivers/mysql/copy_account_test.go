@@ -191,7 +191,7 @@ func TestCopyAccountRules(t *testing.T) {
 	for _, c := range []struct{ purpose, user string }{
 		{"", "dbpanel_klon_0123abcd"}, {"", "dbpanel_klon_x"},
 		{"clone", "dbpanel_dump_0123abcd"}, {"clone", "dbpanel_klon_x"}, {"clone", "dbpanel_klon_0123ABCD"},
-		{"clone", "dbpanel_repl"},
+		{"clone", "dbpanel_cek"},
 	} {
 		p := ok(c.purpose)
 		p.User = c.user
@@ -210,13 +210,13 @@ func TestCopyAccountRules(t *testing.T) {
 	// too, and for a drop as for a create.
 	for _, role := range []string{"replica", ""} {
 		r := newPinRig(t, nil, pinDir(t, role, ""))
-		for _, user := range []string{"dbpanel_repl", "dbpanel_r12_4fa19c03", "dbpanel_dump_x"} {
+		for _, user := range []string{"dbpanel_cek", "dbpanel_r12_4fa19c03", "dbpanel_dump_x"} {
 			p := ok("")
 			p.User = user
 			wantRefused(t, role+" createDumpUser "+user, r.dispatch("mysql.createDumpUser", p),
 				fmt.Sprintf("nama user dump tidak valid: %q", user))
 		}
-		for _, user := range []string{"dbpanel_repl", "dbpanel_r12_4fa19c03", "dbpanel_dump_x", "dbpanel_klon_laporan"} {
+		for _, user := range []string{"dbpanel_cek", "dbpanel_r12_4fa19c03", "dbpanel_dump_x", "dbpanel_klon_laporan"} {
 			wantRefused(t, role+" dropUser "+user, r.dispatch("mysql.dropUser", proto.DropUserParams{User: user, FromHost: "10.0.0.2"}),
 				fmt.Sprintf("nama user tidak valid: %q", user))
 		}
@@ -233,9 +233,9 @@ func TestCopyAccountRules(t *testing.T) {
 		wantPastPins(t, "quarantined dropUser "+user, quarantined.dispatch("mysql.dropUser",
 			proto.DropUserParams{User: user, FromHost: "10.0.0.2"}))
 	}
-	other := proto.DropUserParams{User: "dbpanel_repl", FromHost: "10.0.0.2"}
-	wantRefused(t, "master dropUser dbpanel_repl", master.dispatch("mysql.dropUser", other), "perintah mysql.dropUser ditolak")
-	wantRefused(t, "quarantined dropUser dbpanel_repl", quarantined.dispatch("mysql.dropUser", other), "perintah mysql.dropUser ditolak")
+	other := proto.DropUserParams{User: "dbpanel_cek", FromHost: "10.0.0.2"}
+	wantRefused(t, "master dropUser dbpanel_cek", master.dispatch("mysql.dropUser", other), "perintah mysql.dropUser ditolak")
+	wantRefused(t, "quarantined dropUser dbpanel_cek", quarantined.dispatch("mysql.dropUser", other), "perintah mysql.dropUser ditolak")
 }
 
 // Both sweeps drop a CLONE account older than the limit, as they do a dump
@@ -305,7 +305,7 @@ func TestCopyAccountsSpareOtherAccounts(t *testing.T) {
 	reg := commands.NewRegistry()
 	(&mysql.Driver{Host: inst.Host(), Logger: slog.New(slog.DiscardHandler)}).Register(reg)
 	const host, existing = "10.0.0.5", "dbpanel_dump_0000000e"
-	others := []string{"dbpanel_r12_4fa19c03", "dbpanel_repl", existing}
+	others := []string{"dbpanel_r12_4fa19c03", "dbpanel_cek", existing}
 	before := map[string]string{}
 	for _, user := range others {
 		name := "'" + user + "'@'" + host + "'"

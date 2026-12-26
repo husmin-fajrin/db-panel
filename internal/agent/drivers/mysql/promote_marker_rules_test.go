@@ -61,10 +61,10 @@ const (
 	ruleStartLock = "/var/lib/dbpanel/" + mysql.StartLockFile
 )
 
-// markedState is a peer state read with dbpanel_repl whose two marker
+// markedState is a peer state read with dbpanel_cek whose two marker
 // readings are m.
 func markedState(m mysql.PromoteMarker) mysql.PeerState {
-	return mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, MarkerUser: "dbpanel_repl@10.1.1.1",
+	return mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, MarkerUser: "dbpanel_cek@10.1.1.1",
 		MarkerA: m, MarkerC: m, BootEpoch: ruleBootAt}
 }
 
@@ -148,7 +148,7 @@ func TestFirstOpeningCheckTable(t *testing.T) {
 		{"old master not reached", d, unreached, false, fmt.Sprintf(wantMarkerUnreadFirst, ruleOldKey, unreached.Err)},
 		{"old master not reached, last read", d, unreached, true, fmt.Sprintf(wantMarkerUnreadLast, ruleOldKey, unreached.Err)},
 		{"read with another account", d, wrongUser, false,
-			fmt.Sprintf(wantMarkerUnreadFirst, ruleOldKey, "dibaca dengan akun root@localhost, bukan dbpanel_repl")},
+			fmt.Sprintf(wantMarkerUnreadFirst, ruleOldKey, "dibaca dengan akun root@localhost, bukan dbpanel_cek")},
 		{"two readings differ", d, differ, false, fmt.Sprintf(wantMarkerUnreadFirst, ruleOldKey, "dua pembacaan berbeda")},
 		{"nonce used", d, markedState(ruleLock(ruleSelfUUID, spent, ruleBootAt)), false, fmt.Sprintf(wantNonceUsed, ruleOldKey)},
 		{"nonce used, last read", d, markedState(ruleLock(ruleSelfUUID, spent, ruleBootAt)), true, fmt.Sprintf(wantNonceUsedLast, ruleOldKey)},
@@ -286,7 +286,7 @@ func oldMasterMarkedAs(t *testing.T, first, last func() mysql.PromoteMarker) (re
 		if sign != "" {
 			m = last
 		}
-		st.MarkerUser = "dbpanel_repl@%"
+		st.MarkerUser = "dbpanel_cek@%"
 		st.MarkerA = m()
 		st.MarkerC = st.MarkerA
 		st.MarkerErr = nil
@@ -366,7 +366,7 @@ func TestRecheckMarkerChangeP306(t *testing.T) {
 		execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
 		t.Cleanup(mysql.SetReadPeerMarked(func(ctx context.Context, c proto.PeerCred, timeout time.Duration, sign string) mysql.PeerState {
 			st := mysql.ReadPeerMarked(ctx, c, timeout, sign)
-			st.MarkerUser = "dbpanel_repl@%"
+			st.MarkerUser = "dbpanel_cek@%"
 			st.MarkerA = ruleLock(markerUUIDOf(r), r.nonce, ruleBootAt)
 			st.MarkerC = st.MarkerA
 			if sign != "" {
@@ -463,7 +463,7 @@ func TestMasterInFactRefusedWithoutOwnLock(t *testing.T) {
 				}
 				writeRaw(t, r.dir, mysql.UsedNoncesFile, spent+"\n")
 				st := markedState(c.m(r))
-				st.MarkerUser, st.MarkerErr = "dbpanel_repl@%", c.err
+				st.MarkerUser, st.MarkerErr = "dbpanel_cek@%", c.err
 				st.GTIDExecuted = gtidExecuted(t, r.mdb)
 				peer.set(st)
 				flags, repl := readFlags(t, r.replica), replState(t, r.rdb)

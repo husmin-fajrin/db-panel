@@ -567,7 +567,7 @@ func TestAccountUnsettledUntil(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	topo, err := s.CreateTopology(srv.ID, "dbpanel_repl", []byte("x"), "10.0.0.1", 3306)
+	topo, err := s.CreateTopology(srv.ID, "dbpanel_cek", []byte("x"), "10.0.0.1", 3306)
 	if err != nil {
 		t.Fatal(err)
 	}

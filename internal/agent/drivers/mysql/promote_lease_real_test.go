@@ -131,7 +131,7 @@ func TestLeaseSessionReal(t *testing.T) {
 	}
 }
 
-// claimRig is a rig whose dbpanel_repl carries a -u marker and whose flags
+// claimRig is a rig whose dbpanel_cek carries a -u marker and whose flags
 // are ON, with a candidate's credentials for it.
 type claimRig struct {
 	*cmRig
@@ -145,7 +145,7 @@ func newClaimRig(t *testing.T) *claimRig {
 	r := cmStart(t)
 	self := "01234567-89ab-cdef-0123-456789abcdef"
 	cr := &claimRig{cmRig: r, self: self, hex: strings.ReplaceAll(self, "-", ""),
-		cred: proto.PeerCred{Host: "127.0.0.1", Port: r.inst.Port, User: "dbpanel_repl", Password: replPassword}}
+		cred: proto.PeerCred{Host: "127.0.0.1", Port: r.inst.Port, User: "dbpanel_cek", Password: replPassword}}
 	cr.setFlags(t, true, true)
 	return cr
 }
@@ -167,7 +167,7 @@ func (r *claimRig) setFlags(t *testing.T, sro, ro bool) {
 	}
 }
 
-// setMarker makes name the one marker of dbpanel_repl (outside the binary
+// setMarker makes name the one marker of dbpanel_cek (outside the binary
 // log, as the agent writes it); "" removes it.
 func (r *claimRig) setMarker(t *testing.T, name string) {
 	t.Helper()
@@ -186,7 +186,7 @@ func (r *claimRig) setMarker(t *testing.T, name string) {
 			t.Fatal(err)
 		}
 	}
-	rows, err := conn.QueryContext(ctx, "SHOW GRANTS FOR dbpanel_repl@'%'")
+	rows, err := conn.QueryContext(ctx, "SHOW GRANTS FOR dbpanel_cek@'%'")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,12 +198,12 @@ func (r *claimRig) setMarker(t *testing.T, name string) {
 	}
 	rows.Close()
 	for _, old := range mysql.MarkerSchemas(lines) {
-		if _, err := conn.ExecContext(ctx, "REVOKE SELECT ON `"+old+"`.* FROM dbpanel_repl@'%'"); err != nil {
+		if _, err := conn.ExecContext(ctx, "REVOKE SELECT ON `"+old+"`.* FROM dbpanel_cek@'%'"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if name != "" {
-		if _, err := conn.ExecContext(ctx, "GRANT SELECT ON `"+name+"`.* TO dbpanel_repl@'%'"); err != nil {
+		if _, err := conn.ExecContext(ctx, "GRANT SELECT ON `"+name+"`.* TO dbpanel_cek@'%'"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -228,7 +228,7 @@ func generalLog(t *testing.T, r *cmRig, id uint64) []string {
 	return out
 }
 
-// TestClaimSessionReal: the claim session on a real mysqld as dbpanel_repl.
+// TestClaimSessionReal: the claim session on a real mysqld as dbpanel_cek.
 func TestClaimSessionReal(t *testing.T) {
 	r := newClaimRig(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
@@ -258,7 +258,7 @@ func TestClaimSessionReal(t *testing.T) {
 	}
 	realWait(t, "the refused claim's connection closed", func() bool {
 		var n int
-		r.admin.QueryRow("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER = 'dbpanel_repl'").Scan(&n)
+		r.admin.QueryRow("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER = 'dbpanel_cek'").Scan(&n)
 		return n == 1
 	})
 
@@ -357,7 +357,7 @@ func TestClaimSessionReal(t *testing.T) {
 	}
 
 	// The claim not own: released from the inside (then NULL), and then taken
-	// by another session of dbpanel_repl.
+	// by another session of dbpanel_cek.
 	if v := cmMustQ(t, c.ClaimConn(), "SELECT RELEASE_LOCK(?)", mysql.ClaimLockName); !v.Valid || v.Int64 != 1 {
 		t.Fatalf("RELEASE_LOCK = %v", v)
 	}

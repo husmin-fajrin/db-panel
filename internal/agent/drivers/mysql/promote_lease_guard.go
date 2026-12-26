@@ -107,7 +107,7 @@ func ClaimWhyForms() []string {
 		for _, cause := range []string{"", claimCauseLeaseLost, claimCauseRestart} {
 			out = append(out, claimWhy(PromoteLock{ClaimCause: cause, ClaimedAt: at}))
 		}
-		for _, holder := range []string{"", claimHolderText(41, ""), claimHolderText(41, accountUnread), claimHolderText(41, "dbpanel_repl@10.0.0.7")} {
+		for _, holder := range []string{"", claimHolderText(41, ""), claimHolderText(41, accountUnread), claimHolderText(41, "dbpanel_cek@10.0.0.7")} {
 			out = append(out, claimWhy(PromoteLock{ClaimCause: claimCauseClaimed, ClaimHolder: holder, ClaimedAt: at}))
 		}
 	}

@@ -381,7 +381,7 @@ func readConnMarker(ctx context.Context, pc *sql.Conn) (string, promoteMarker, e
 
 // markerReadable is the marker a marked read found, or the reason it cannot
 // be trusted: an unreached peer, a failed read, a read with an account other
-// than dbpanel_repl, or two readings (a) and (c) that differ. An absent
+// than dbpanel_cek, or two readings (a) and (c) that differ. An absent
 // marker is a marker (Kind markerAbsent) and no error; nothing unreadable
 // ever comes back as that.
 //
@@ -405,8 +405,8 @@ func (st PeerState) markerReadableAny() (promoteMarker, error) {
 	case st.MarkerErr != nil:
 		return promoteMarker{}, st.MarkerErr
 	}
-	if name, _, ok := strings.Cut(st.MarkerUser, "@"); !ok || name != replUserName {
-		return promoteMarker{}, fmt.Errorf("dibaca dengan akun %s, bukan dbpanel_repl", st.MarkerUser)
+	if name, _, ok := strings.Cut(st.MarkerUser, "@"); !ok || name != checkUserName {
+		return promoteMarker{}, fmt.Errorf("dibaca dengan akun %s, bukan dbpanel_cek", st.MarkerUser)
 	}
 	if st.MarkerA != st.MarkerC {
 		return promoteMarker{}, errMarkerDiffer

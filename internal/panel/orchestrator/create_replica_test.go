@@ -28,7 +28,7 @@ func replicaCmds(snapshot string) []string {
 	if snapshot == "mysql.cloneFrom" {
 		cmds = append(cmds, "mysql.setReadOnly")
 	}
-	return append(cmds, "mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+	return append(cmds, "mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.ensureCheckAccount", "mysql.tlsTrust",
 		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced")
 }
 
@@ -208,8 +208,8 @@ func TestCreateReplicaSubsetUsesDumpWithFilter(t *testing.T) {
 	// confirmed preflight.
 	wantCmds(t, "replica", r.cmds(0), []string{"probe", "mysql.preflight", "mysql.inventory",
 		"probe", "mysql.preflight", "mysql.inventory", "mysql.preflight",
-		"mysql.testSourceLogin", "mysql.testSourceLogin", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.createReplUser", "mysql.status", "mysql.tlsTrust", "mysql.dropDatabases", "mysql.dumpFrom",
-		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+		"mysql.testSourceLogin", "mysql.testSourceLogin", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.ensureCheckAccount", "mysql.status", "mysql.tlsTrust", "mysql.dropDatabases", "mysql.dumpFrom",
+		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.ensureCheckAccount", "mysql.tlsTrust",
 		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 	var drop proto.DropDatabasesParams
 	r.params("mysql.dropDatabases", &drop)
@@ -333,7 +333,7 @@ func TestCreateReplicaInstallsMySQLWhenMissing(t *testing.T) {
 	}
 	wantCmds(t, "replica", r.cmds(0), []string{"probe", "mysql.testSourceLogin", "mysql.testSourceLogin", "probe", "mysql.install", "mysql.inventory", "mysql.preflight",
 		"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.tlsTrust", "mysql.cloneFrom", "mysql.setReadOnly",
-		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.ensureCheckAccount", "mysql.tlsTrust",
 		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 	var ins proto.InstallParams
 	r.params("mysql.install", &ins)
@@ -399,7 +399,7 @@ func TestFailsWhenAgentDropsDuringSnapshot(t *testing.T) {
 	// The copy is not made yet: the retry runs the preflight again before
 	// the dump (FR-15).
 	wantCmds(t, "replica after retry", r.cmds(mark), []string{"mysql.preflight", "mysql.testSourceLogin", "mysql.testSourceLogin", "mysql.tlsTrust", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall",
-		"mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+		"mysql.status", "mysql.testSourceLogin", "mysql.ensureCheckAccount", "mysql.tlsTrust",
 		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 	// The same dump, each attempt with its own temporary account; the
 	// failed attempt's account was dropped when it failed.
@@ -846,8 +846,8 @@ func TestNewAttemptResetsStaleReplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.waitJob(second, store.JobSucceeded)
-	wantCmds(t, "replica, second attempt", r.cmds(mark), []string{"probe", "mysql.preflight", "mysql.testSourceLogin", "mysql.testSourceLogin", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.createReplUser", "mysql.status", "mysql.resetReplica", "mysql.tlsTrust", "mysql.dumpFrom",
-		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.tlsTrust",
+	wantCmds(t, "replica, second attempt", r.cmds(mark), []string{"probe", "mysql.preflight", "mysql.testSourceLogin", "mysql.testSourceLogin", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.status", "mysql.ensureCheckAccount", "mysql.status", "mysql.resetReplica", "mysql.tlsTrust", "mysql.dumpFrom",
+		"mysql.tlsRequest", "mysql.tlsInstall", "mysql.status", "mysql.testSourceLogin", "mysql.ensureCheckAccount", "mysql.tlsTrust",
 		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.tlsTrust", "mysql.startReplica", "mysql.waitSynced"})
 	var snap proto.SnapshotParams
 	r.params("mysql.dumpFrom", &snap)

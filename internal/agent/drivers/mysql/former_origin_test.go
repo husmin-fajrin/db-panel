@@ -253,7 +253,7 @@ func TestSnapshotRecordsProofOfFollowing(t *testing.T) {
 	if frRecordExists(dir) {
 		t.Fatal("a record was written without a channel")
 	}
-	execAll(t, root, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.4', SOURCE_PORT=3306, SOURCE_USER='dbpanel_repl'")
+	execAll(t, root, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='10.0.0.4', SOURCE_PORT=3306, SOURCE_USER='dbpanel_cek'")
 	for _, role := range []string{"quarantined", "replica"} {
 		dir = pinDir(t, role, foB)
 		snapshot(dir)

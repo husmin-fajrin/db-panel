@@ -81,7 +81,7 @@ func TestMarkerTraceUnwritten(t *testing.T) {
 	}
 }
 
-// A server with no dbpanel_repl account has no marker: every caller that
+// A server with no dbpanel_cek account has no marker: every caller that
 // writes dbp-nobody compares the error itself, so it is never wrapped (a
 // wrapped one made lock-master warn of a marker that cannot exist, and
 // unlock-master refuse); it still proves that no GRANT was sent.

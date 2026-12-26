@@ -26,11 +26,11 @@ func e2eSelective(t *testing.T) *e2ePromoteTopology {
 	return startE2EPromoteTopologyOnly(t, nil, map[string][]string{"replika-b": {"a"}})
 }
 
-// replAccountRows is how many rows of dbpanel_repl n's MySQL has.
+// replAccountRows is how many rows of dbpanel_cek n's MySQL has.
 func replAccountRows(t *testing.T, n *e2eNode) int {
 	t.Helper()
 	var c int
-	if err := n.db.QueryRow("SELECT COUNT(*) FROM mysql.user WHERE user = 'dbpanel_repl'").Scan(&c); err != nil {
+	if err := n.db.QueryRow("SELECT COUNT(*) FROM mysql.user WHERE user = 'dbpanel_cek'").Scan(&c); err != nil {
 		t.Fatal(err)
 	}
 	return c
@@ -48,13 +48,13 @@ func dropReplAccount(t *testing.T, n *e2eNode) {
 	}
 	defer conn.Close()
 	for _, q := range []string{"SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "SET SESSION sql_log_bin = 0",
-		"DROP USER IF EXISTS 'dbpanel_repl'@'%'", "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON"} {
+		"DROP USER IF EXISTS 'dbpanel_cek'@'%'", "SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON"} {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
 	if replAccountRows(t, n) != 0 {
-		t.Fatalf("%s still has dbpanel_repl", n.name)
+		t.Fatalf("%s still has dbpanel_cek", n.name)
 	}
 }
 
@@ -84,7 +84,7 @@ func TestE2ESelectiveReplicaHasReplAccount(t *testing.T) {
 	skipWithoutE2E(t)
 	e := e2eSelective(t)
 	if replAccountRows(t, e.rb) != 1 {
-		t.Fatalf("selective replica has %d dbpanel_repl rows after Buat replika, want 1", replAccountRows(t, e.rb))
+		t.Fatalf("selective replica has %d dbpanel_cek rows after Buat replika, want 1", replAccountRows(t, e.rb))
 	}
 	e.wantPlannedPromote(t)
 }
@@ -102,7 +102,7 @@ func TestE2ESelectiveReplicaDetachedThenPromote(t *testing.T) {
 		t.Fatalf("Lepas replika of %s = %d:\n%s", e.rb.name, status, pageText(body))
 	}
 	if replAccountRows(t, e.rb) != 1 {
-		t.Fatalf("detached selective replica has %d dbpanel_repl rows, want 1", replAccountRows(t, e.rb))
+		t.Fatalf("detached selective replica has %d dbpanel_cek rows, want 1", replAccountRows(t, e.rb))
 	}
 	execSQL(t, e.master.db, "CREATE USER 'e2e_root_repl'@'%' IDENTIFIED BY 'e2e_root_pw' REQUIRE SSL",
 		"GRANT REPLICATION SLAVE ON *.* TO 'e2e_root_repl'@'%'")
@@ -120,6 +120,6 @@ func TestE2ESelectiveReplicaWithoutAccountRepairedByPromote(t *testing.T) {
 	dropReplAccount(t, e.rb)
 	e.wantPlannedPromote(t)
 	if replAccountRows(t, e.rb) != 1 {
-		t.Fatalf("selective replica has %d dbpanel_repl rows after the promote, want 1", replAccountRows(t, e.rb))
+		t.Fatalf("selective replica has %d dbpanel_cek rows after the promote, want 1", replAccountRows(t, e.rb))
 	}
 }

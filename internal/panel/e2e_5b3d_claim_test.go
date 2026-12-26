@@ -42,7 +42,7 @@ func oldAgentMarker(t *testing.T, n, cand *e2eNode) string {
 	return "dbp-" + uuidOf(t, cand.db) + "-00000000000000c1-" + fmt.Sprintf("%08x", bootOf(t, n.db))
 }
 
-// grantMarker writes marker as the dbp- grant of every dbpanel_repl row on
+// grantMarker writes marker as the dbp- grant of every dbpanel_cek row on
 // n's MySQL, outside the binary log, as the agent's marker write does (any
 // other dbp- grant is revoked first).
 func grantMarker(t *testing.T, n *e2eNode, marker string) {
@@ -56,7 +56,7 @@ func grantMarker(t *testing.T, n *e2eNode, marker string) {
 	if _, err := conn.ExecContext(ctx, "SET SESSION sql_log_bin = 0"); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := conn.QueryContext(ctx, "SELECT host FROM mysql.user WHERE user = 'dbpanel_repl'")
+	rows, err := conn.QueryContext(ctx, "SELECT host FROM mysql.user WHERE user = 'dbpanel_cek'")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,15 +70,15 @@ func grantMarker(t *testing.T, n *e2eNode, marker string) {
 	}
 	rows.Close()
 	if len(hosts) == 0 {
-		t.Fatal("no dbpanel_repl account on " + n.name)
+		t.Fatal("no dbpanel_cek account on " + n.name)
 	}
 	for _, h := range hosts {
 		if old := markerOf(t, n.db); old != "" {
-			if _, err := conn.ExecContext(ctx, "REVOKE ALL PRIVILEGES ON `"+old+"`.* FROM 'dbpanel_repl'@'"+h+"'"); err != nil {
+			if _, err := conn.ExecContext(ctx, "REVOKE ALL PRIVILEGES ON `"+old+"`.* FROM 'dbpanel_cek'@'"+h+"'"); err != nil {
 				t.Fatalf("revoke %s: %v", old, err)
 			}
 		}
-		if _, err := conn.ExecContext(ctx, "GRANT SELECT ON `"+marker+"`.* TO 'dbpanel_repl'@'"+h+"'"); err != nil {
+		if _, err := conn.ExecContext(ctx, "GRANT SELECT ON `"+marker+"`.* TO 'dbpanel_cek'@'"+h+"'"); err != nil {
 			t.Fatalf("grant %s: %v", marker, err)
 		}
 	}

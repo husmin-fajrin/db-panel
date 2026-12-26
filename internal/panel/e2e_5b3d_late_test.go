@@ -56,7 +56,7 @@ func text5b3dP404Head(uuid string) string {
 // leftoverMarkerState builds the state a late LockWrites leaves (spec 13, I2):
 // M read-only (1 1) with the -u marker of a lock for A and no lock file. It is
 // written by root SQL, with no hook, while M's agent is stopped, and a
-// dbpanel_repl session holds the backup lock so that dbp-nobody cannot land
+// dbpanel_cek session holds the backup lock so that dbp-nobody cannot land
 // (S4) until the test releases it. It returns the marker and the holder.
 func (e *e2ePromoteTopology) leftoverMarkerState(t *testing.T) (marker string, holder *sql.Conn) {
 	t.Helper()
@@ -76,7 +76,7 @@ func (e *e2ePromoteTopology) leftoverMarkerState(t *testing.T) (marker string, h
 	}
 	t.Cleanup(func() { holder.Close() })
 	if _, err := holder.ExecContext(ctx, "LOCK INSTANCE FOR BACKUP"); err != nil {
-		t.Fatalf("LOCK INSTANCE FOR BACKUP as dbpanel_repl: %v", err)
+		t.Fatalf("LOCK INSTANCE FOR BACKUP as dbpanel_cek: %v", err)
 	}
 	m.agent.start(t)
 	if _, ok, err := mustPins(t, m.agent.dir).ReadLock(); err != nil || ok {
@@ -131,7 +131,7 @@ func (e *e2ePromoteTopology) wantNoteOpenRefusals(t *testing.T, uuid, when strin
 
 // TestE2ELateLockWritesWithLeftoverMarker (spec 13, I2, the panel part; R278):
 // M reads 1 1 with a -u marker naming A and no lock file (see
-// leftoverMarkerState), a dbpanel_repl session holding the backup lock.
+// leftoverMarkerState), a dbpanel_cek session holding the backup lock.
 //
 // What the operator sees, in sequence. The agent's first guard round finds
 // the leftover marker on a read-only M and writes the note naming A before it

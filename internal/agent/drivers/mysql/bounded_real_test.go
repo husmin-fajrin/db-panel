@@ -22,7 +22,7 @@ func abandonedGrant(t *testing.T, r *cmRig, limit time.Duration) {
 	gctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	g.ExecContext(gctx, "SET SESSION sql_log_bin=0")
-	g.ExecContext(gctx, "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_repl@'%'")
+	g.ExecContext(gctx, "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_cek@'%'")
 	t.Logf("GRANT of session %d abandoned after %v; threads: %s", gid, limit, cmProc(t, r.admin))
 }
 
@@ -43,7 +43,7 @@ func TestBoundedExecAbandonedNeverLands(t *testing.T) {
 	// that ends the statement is cut short from outside.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	const grant = "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_repl@'%'"
+	const grant = "GRANT SELECT ON `dbp-nobody`.* TO dbpanel_cek@'%'"
 	start := time.Now()
 	err = mysql.BoundedExec(ctx, conn, admin, grant, 10*time.Second, nil)
 	took := time.Since(start)

@@ -408,9 +408,9 @@ const (
 	// textP493 is P493 (not in the spec): the same where the object's name is
 	// not a plain one, so no statement is printed.
 	textP493 = "Hak itu memakai nama yang tidak biasa, jadi perintah pencabutannya tidak ditulis di sini: jangan menyalin nama itu dari pesan ini. " +
-		"Lihat hak itu sebagai root MySQL dengan SHOW GRANTS FOR 'dbpanel_repl'@'%'; lalu cabut sendiri hak yang memuat dbp- dengan REVOKE. " +
+		"Lihat hak itu sebagai root MySQL dengan SHOW GRANTS FOR 'dbpanel_cek'@'%'; lalu cabut sendiri hak yang memuat dbp- dengan REVOKE. " +
 		"Bila ragu, hubungi administrator MySQL."
-	textP457 = "Hapus hak itu sebagai root MySQL: REVOKE ALL ON %s FROM 'dbpanel_repl'@'%%';"
+	textP457 = "Hapus hak itu sebagai root MySQL: REVOKE ALL ON %s FROM 'dbpanel_cek'@'%%';"
 	// the fragments of P417's first %s that are not in the spec's two forms:
 	// the claim could not be read, the put-back did not land.
 	textP417ClaimUnread = "tanda klaim tidak bisa dibaca (%v)"

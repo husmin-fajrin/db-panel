@@ -42,7 +42,7 @@ func TestCloneCreateRetryPageNeedsToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	topo, err := p.Store.CreateTopology(master.ID, "dbpanel_repl", nil, "10.0.0.1", 3306)
+	topo, err := p.Store.CreateTopology(master.ID, "dbpanel_cek", nil, "10.0.0.1", 3306)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -123,9 +123,9 @@ func TestPreflightMasterHealthy(t *testing.T) {
 	execAll(t, root,
 		"CREATE DATABASE demo", "CREATE TABLE demo.t (id INT PRIMARY KEY, v VARCHAR(100)) ENGINE=InnoDB",
 		"INSERT INTO demo.t VALUES (1, 'x'), (2, 'y')",
-		"CREATE USER 'dbpanel_repl'@'%' IDENTIFIED BY 'pw-repl-1'")
+		"CREATE USER 'dbpanel_cek'@'%' IDENTIFIED BY 'pw-repl-1'")
 
-	res := callPreflight(t, inst.Host(), proto.PreflightParams{Role: "master", ReplUser: "dbpanel_repl"})
+	res := callPreflight(t, inst.Host(), proto.PreflightParams{Role: "master", ReplUser: "dbpanel_cek"})
 	want := []string{"version", "grants", "server_id", "log_bin", "binlog_format", "gtid_mode",
 		"enforce_gtid_consistency", "clone_plugin", "bind_address", "repl_user", "non_innodb",
 		"existing_replication", "data_size"}
@@ -1350,7 +1350,7 @@ func TestGrantsFixOnPinnedReplicaStaysOutOfBinlog(t *testing.T) {
 func TestPreflightReportsClientCertAccounts(t *testing.T) {
 	inst := testmysql.Start(t, testmysql.Options{})
 	root := rootDB(t, inst)
-	p := proto.PreflightParams{Role: "master", ReplUser: "dbpanel_repl"}
+	p := proto.PreflightParams{Role: "master", ReplUser: "dbpanel_cek"}
 	first := callPreflight(t, inst.Host(), p)
 	if got := first.ClientCertRefusal; got != "" {
 		t.Errorf("without such an account: %q", got)

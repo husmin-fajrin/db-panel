@@ -19,22 +19,22 @@ func TestMarkerGrantNamesShape(t *testing.T) {
 		uuids []string
 	}{
 		{"two markers, one -u", []string{
-			"GRANT USAGE ON *.* TO `dbpanel_repl`@`%`",
-			"GRANT SELECT ON `dbp-nobody`.* TO `dbpanel_repl`@`%`",
-			"GRANT SELECT ON `" + u + "`.* TO `dbpanel_repl`@`%`",
+			"GRANT USAGE ON *.* TO `dbpanel_cek`@`%`",
+			"GRANT SELECT ON `dbp-nobody`.* TO `dbpanel_cek`@`%`",
+			"GRANT SELECT ON `" + u + "`.* TO `dbpanel_cek`@`%`",
 		}, []string{"dbp-nobody", u}, true, []string{"aaaaaaaabbbbccccddddeeeeeeeeeeee"}},
 		{"a table grant in a -u schema", []string{
-			"GRANT SELECT ON `dbp-nobody`.* TO `dbpanel_repl`@`%`",
-			"GRANT SELECT ON `" + u + "`.`t` TO `dbpanel_repl`@`%`",
+			"GRANT SELECT ON `dbp-nobody`.* TO `dbpanel_cek`@`%`",
+			"GRANT SELECT ON `" + u + "`.`t` TO `dbpanel_cek`@`%`",
 		}, []string{"dbp-nobody", u}, true, []string{"aaaaaaaabbbbccccddddeeeeeeeeeeee"}},
 		{"a table grant in another dbp- schema", []string{
-			"GRANT SELECT ON `dbp-zz`.`t` TO `dbpanel_repl`@`%`",
+			"GRANT SELECT ON `dbp-zz`.`t` TO `dbpanel_cek`@`%`",
 		}, []string{"dbp-zz"}, true, nil},
 		{"a dbp- table in another schema names nothing", []string{
-			"GRANT SELECT ON `app`.`dbp-x` TO `dbpanel_repl`@`%`",
+			"GRANT SELECT ON `app`.`dbp-x` TO `dbpanel_cek`@`%`",
 		}, nil, true, nil},
 		{"unquoted: cannot be named", []string{
-			"GRANT SELECT ON dbp-x.* TO `dbpanel_repl`@`%`",
+			"GRANT SELECT ON dbp-x.* TO `dbpanel_cek`@`%`",
 		}, nil, false, nil},
 	}
 	for _, c := range cases {

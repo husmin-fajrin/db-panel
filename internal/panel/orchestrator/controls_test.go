@@ -123,7 +123,7 @@ func TestDetachSelectiveWhileMasterAway(t *testing.T) {
 		t.Fatalf("DetachReplica: %v", err)
 	}
 	// A selective replica gets the check login, then is detached.
-	wantCmds(t, "replica", r.cmds(0), append([]string{"mysql.status", "mysql.createReplUser"}, detachCmds...))
+	wantCmds(t, "replica", r.cmds(0), append([]string{"mysql.status", "mysql.ensureCheckAccount"}, detachCmds...))
 	wantCmds(t, "master", m.cmds(0), nil)
 	if _, err := e.st.GetReplicaByServer(r.id); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("replica row after detach: %v", err)
@@ -152,7 +152,7 @@ func TestDetachAndStopCallsReleaseRole(t *testing.T) {
 	if _, err := e.st.GetReplicaByServer(r.id); err != nil {
 		t.Fatalf("replica row after a failed detach: %v", err)
 	}
-	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.createReplUser", "mysql.stopReplica", "mysql.resetReplica"})
+	wantCmds(t, "replica", r.cmds(0), []string{"mysql.status", "mysql.ensureCheckAccount", "mysql.stopReplica", "mysql.resetReplica"})
 
 	// A refused releaseRole keeps the row too.
 	r.reply("mysql.resetReplica", nil)
@@ -168,7 +168,7 @@ func TestDetachAndStopCallsReleaseRole(t *testing.T) {
 	if _, err := e.r.DetachReplica(ctx, r.id); err != nil {
 		t.Fatalf("DetachReplica: %v", err)
 	}
-	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.status", "mysql.createReplUser", "mysql.stopReplica", "mysql.resetReplica",
+	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.status", "mysql.ensureCheckAccount", "mysql.stopReplica", "mysql.resetReplica",
 		"mysql.releaseRole"})
 	wantCmds(t, "master", m.cmds(0), nil)
 	if _, err := e.st.GetReplicaByServer(r.id); !errors.Is(err, store.ErrNotFound) {
@@ -210,7 +210,7 @@ func TestDeleteServerRefusesMasterAndReplica(t *testing.T) {
 	if err := e.r.DeleteServer(ctx, r.id); err != nil {
 		t.Fatalf("DeleteServer(detached replica): %v", err)
 	}
-	wantCmds(t, "replica", r.cmds(0), append(append([]string{"mysql.status", "mysql.createReplUser"}, detachCmds...), "mysql.releaseRole"))
+	wantCmds(t, "replica", r.cmds(0), append(append([]string{"mysql.status", "mysql.ensureCheckAccount"}, detachCmds...), "mysql.releaseRole"))
 	if _, err := e.st.GetServer(r.id); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("server after delete: %v", err)
 	}

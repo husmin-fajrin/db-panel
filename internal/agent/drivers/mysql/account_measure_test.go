@@ -416,7 +416,7 @@ func TestAccountMeasurements(t *testing.T) {
 		host := testmysql.HostIP(t)
 		// The name is the one the product's marker read accepts, so that
 		// its helpers run to their end.
-		const user = "dbpanel_repl"
+		const user = "dbpanel_cek"
 		acct := "'" + user + "'@'" + host + "'"
 		amExec(t, m, "CREATE DATABASE db", "CREATE TABLE db.t (id INT PRIMARY KEY)", "INSERT INTO db.t VALUES (1)",
 			"CREATE USER "+acct+" IDENTIFIED BY '"+amPassword+"' REQUIRE SSL")

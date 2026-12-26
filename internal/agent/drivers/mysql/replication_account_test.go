@@ -142,7 +142,7 @@ func TestSetReplicationAccountRefusals(t *testing.T) {
 			t.Errorf("statements sent before the CA check: %q", f.logged())
 		}
 	})
-	for _, user := range []string{"dbpanel_repl", "root", "dbpanel_r0_4fa19c03", "dbpanel_r12_4fa19c03x"} {
+	for _, user := range []string{"dbpanel_cek", "root", "dbpanel_r0_4fa19c03", "dbpanel_r12_4fa19c03x"} {
 		t.Run("User_"+user, func(t *testing.T) {
 			r, f, ca := accountRig(t, "replica")
 			p := accountParams(ca)
@@ -522,7 +522,7 @@ func TestRepointRefusesHalfAnAccount(t *testing.T) {
 	for name, half := range map[string][2]string{"PasswordOnly": {"", "rahasia"}, "UserOnly": {accountUser, ""}} {
 		t.Run(name, func(t *testing.T) {
 			r, f, _ := accountRig(t, "replica")
-			p := proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: "rahasia"},
+			p := proto.RepointParams{NewMaster: proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_cek", Password: "rahasia"},
 				ReplUser: half[0], ReplPassword: half[1]}
 			wantRefused(t, name, r.dispatch("mysql.repoint", p), wantP588)
 			if len(f.logged()) != 0 {

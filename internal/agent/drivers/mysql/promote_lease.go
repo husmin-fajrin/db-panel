@@ -21,7 +21,7 @@ import (
 //     pinned admin connection of its own (the lease session) from before the
 //     marker is written until it opens itself or the promote ends.
 //   - The claim dbpanel_promote_claim is taken by the candidate, as
-//     dbpanel_repl, on one connection to the old master (the claim session)
+//     dbpanel_cek, on one connection to the old master (the claim session)
 //     and held until its opening statement has finished.
 //
 // Nothing here is used by a path yet: these are the primitives.

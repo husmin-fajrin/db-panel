@@ -21,7 +21,7 @@ import (
 // super_read_only through a lift gate on liftLock only when the server reads
 // it ON (read_only stays ON). err is why
 // the marker could not be replaced: the caller still locks. A server with no
-// dbpanel_repl account has no marker: err is nil (orphan privilege rows for a
+// dbpanel_cek account has no marker: err is nil (orphan privilege rows for a
 // dbp- schema are removed first; rows that cannot be, are an error).
 // It runs on a context of its own, so that an interrupt never leaves a lift
 // half done.
@@ -61,7 +61,7 @@ func UnlockMasterMarker(ctx context.Context, db *sql.DB, pins *Pins, liftLock st
 // whatever the agent did between lock-master's first hold and this one (a
 // candidate's lock written and removed again leaves its marker with no lock
 // file, because the agent removes a lock file and writes dbp-nobody in two
-// holds), the marker is dbp-nobody (or the server has no dbpanel_repl
+// holds), the marker is dbp-nobody (or the server has no dbpanel_cek
 // account) when this lock file is written, or markErr says why it could not
 // be made so; an absent marker is written as dbp-nobody. A marker that is
 // dbp-nobody costs no write and no lift. markErr never stops the
@@ -125,7 +125,7 @@ func cliLogf(level, format string, args ...any) {
 }
 
 // ensureNobodyCLI reads the marker and writes dbp-nobody unless it is that,
-// or the server has no dbpanel_repl account (nothing to clear), under the
+// or the server has no dbpanel_cek account (nothing to clear), under the
 // caller's flock. An absent marker (an account with no dbp- grant) is
 // written: the finishing rule lets a live record that is not re-keyed pass
 // beside it, never beside dbp-nobody. A marker that cannot be read is
@@ -164,7 +164,7 @@ func (e *MarkerLeftError) Unwrap() error { return e.Cause }
 // every marker write, so a lift goes through liftedWrite with S4 first (a
 // visible backup lock means no lift and an error naming the holder) and a
 // write on a writable M goes through boundedExec. A server with no
-// dbpanel_repl account has no marker: done. The caller holds the lock file's
+// dbpanel_cek account has no marker: done. The caller holds the lock file's
 // flock; pins and liftLock make the CLI's lift gate.
 func WriteNobodyFirst(ctx context.Context, db *sql.DB, pins *Pins, liftLock string) error {
 	return writeNobodyFirst(ctx, db, cliGate(liftLock, pins), cliLogf, false)

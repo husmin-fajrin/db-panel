@@ -161,8 +161,8 @@ func TestReplicaStartOffRealMysqld(t *testing.T) {
 	ctx := context.Background()
 	master := testmysql.Start(t, testmysql.Options{})
 	replica := testmysql.Start(t, testmysql.Options{})
-	if err := mysql.CreateReplUser(ctx, master.Host(),
-		proto.ReplUserParams{User: "dbpanel_repl", FromHost: "%", Password: replPassword}); err != nil {
+	if err := testmysql.CreateReplUser(ctx, master.Host(),
+		testmysql.ReplUserParams{User: "dbpanel_cek", FromHost: "%", Password: replPassword}); err != nil {
 		t.Fatal(err)
 	}
 	outer := t

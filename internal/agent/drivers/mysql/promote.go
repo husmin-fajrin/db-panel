@@ -245,12 +245,12 @@ func validatePromote(p *proto.PromoteParams) error {
 		return err
 	}
 	if p.ReplUser = strings.TrimSpace(p.ReplUser); p.ReplUser == "" {
-		p.ReplUser = replUserName
+		p.ReplUser = checkUserName
 	}
-	if p.ReplUser != replUserName {
-		return &commands.ParamError{Msg: fmt.Sprintf("user replikasi harus %s", replUserName)}
+	if p.ReplUser != checkUserName {
+		return &commands.ParamError{Msg: fmt.Sprintf("login pemeriksaan (repl_user) harus %s", checkUserName)}
 	}
-	return account{User: replUserName, Host: "%", Password: p.ReplPassword}.validate("replikasi")
+	return account{User: checkUserName, Host: "%", Password: p.ReplPassword}.validate("pemeriksaan")
 }
 
 // promote runs mysql.promote's steps (see above) in job j; lockBy is
@@ -2105,7 +2105,7 @@ func (d *Driver) finishPromote(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	if _, err := db.ExecContext(ctx, filterStatement(nil, quoteString)); err != nil {
 		return fmt.Errorf("hapus filter replikasi: %w", err)
 	}
-	if err := d.ensureReplUser(ctx, j, h, db, p.ReplPassword); err != nil {
+	if err := d.ensureCheckUser(ctx, j, db, p.ReplPassword); err != nil {
 		return err
 	}
 	var set string
@@ -2249,33 +2249,27 @@ func markerUUID(uuid string) string {
 	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(uuid), "-", ""))
 }
 
-// ensureReplUser makes dbpanel_repl@'%' for this server's replicas when no
-// row of it exists, on this server only (no binary log): a replica made
-// from the old master already has it. It holds replUserMu like
-// mysql.createReplUser, so a concurrent one can neither make a second
-// account nor put super_read_only back after the promotion opened writes
-// (its liftReadOnly restore). Lock order: promoteMu (when the caller holds
-// it), then replUserMu; createReplUser never takes promoteMu.
-func (d *Driver) ensureReplUser(ctx context.Context, j *jobs.Job, h Host, db *sql.DB, password string) error {
+// ensureCheckUser makes the check login for this server when no row of it
+// exists, on this server only (no binary log): a replica made from the old
+// master already has it. It holds replUserMu like mysql.ensureCheckAccount,
+// so a concurrent one can neither make the login twice nor put
+// super_read_only back after the promotion opened writes (its lift's
+// restore). Lock order: promoteMu (when the caller holds it), then
+// replUserMu; ensureCheckAccount never takes promoteMu.
+func (d *Driver) ensureCheckUser(ctx context.Context, j *jobs.Job, db *sql.DB, password string) error {
 	d.replUserMu.Lock()
 	defer d.replUserMu.Unlock()
-	conn, err := db.Conn(ctx)
+	hosts, err := checkLoginHosts(ctx, db)
 	if err != nil {
 		return err
-	}
-	hosts, err := accountHosts(ctx, conn, replUserName)
-	conn.Close()
-	if err != nil {
-		return fmt.Errorf("baca user replikasi: %w", err)
 	}
 	if len(hosts) > 0 {
-		j.Logf("info", "user replikasi %s sudah ada", replUserName)
+		j.Logf("info", "login pemeriksaan %s sudah ada", checkUserName)
 		return nil
 	}
-	a := account{User: replUserName, Host: "%", Password: password}
-	if err := createAccount(ctx, h, a, replGrants, "replikasi", accountMode{keepExisting: true, local: j.Logf, gate: d.liftGate()}); err != nil {
+	if err := d.makeCheckLoginLocal(ctx, j.Logf, db, password); err != nil {
 		return err
 	}
-	j.Logf("info", "user replikasi %s@'%%' dibuat", replUserName)
+	j.Logf("info", "login pemeriksaan %s@'%%' dibuat", checkUserName)
 	return nil
 }

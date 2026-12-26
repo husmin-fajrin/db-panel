@@ -860,7 +860,7 @@ func TestPromoteRerunFromHoldWithOldMasterUnreadable(t *testing.T) {
 
 		// The cancelled run spent its lock's key with its record: the old
 		// master is locked again, under a new key.
-		healthy.MarkerUser = "dbpanel_repl@%"
+		healthy.MarkerUser = "dbpanel_cek@%"
 		healthy.MarkerA = lockForMe(r, "00000000000000c3")
 		healthy.MarkerC = healthy.MarkerA
 		peer.set(healthy)
@@ -1091,7 +1091,7 @@ func TestPromoteRollbackAfterWriteOpeningSentHoldsFormerMaster(t *testing.T) {
 	}
 }
 
-// candReplUser makes dbpanel_repl@'%' on a candidate without writing its
+// candReplUser makes dbpanel_cek@'%' on a candidate without writing its
 // binary log, as the agent makes accounts on a pinned replica
 // (accountMode.local): a candidate holds no transaction of its own, which
 // the old master's guard would take for writes the candidate took.
@@ -1104,8 +1104,8 @@ func candReplUser(t *testing.T, inst *testmysql.Instance) {
 		}
 		defer conn.Close()
 		for _, q := range []string{"SET SESSION sql_log_bin = 0",
-			"CREATE USER IF NOT EXISTS 'dbpanel_repl'@'%' IDENTIFIED BY " + sqlLiteral(replPassword),
-			"GRANT REPLICATION SLAVE, BACKUP_ADMIN ON *.* TO 'dbpanel_repl'@'%'"} {
+			"CREATE USER IF NOT EXISTS 'dbpanel_cek'@'%' IDENTIFIED BY " + sqlLiteral(replPassword),
+			"GRANT REPLICATION SLAVE, BACKUP_ADMIN ON *.* TO 'dbpanel_cek'@'%'"} {
 			if _, err := conn.ExecContext(context.Background(), q); err != nil {
 				t.Fatalf("%s: %v", q, err)
 			}

@@ -85,7 +85,7 @@ func TestDropDatabasesRefusesReplicationSource(t *testing.T) {
 	replUser(t, source)
 	rdb := rootDB(t, replica)
 	execAll(t, rdb,
-		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = %d, SOURCE_USER = 'dbpanel_repl', "+
+		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = %d, SOURCE_USER = 'dbpanel_cek', "+
 			"SOURCE_PASSWORD = %s, SOURCE_AUTO_POSITION = 1, GET_SOURCE_PUBLIC_KEY = 1", source.Port, sqlLiteral(replPassword)),
 		"START REPLICA",
 	)

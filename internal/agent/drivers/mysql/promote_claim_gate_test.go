@@ -34,7 +34,7 @@ const (
 	wantP402HeldFmt = `tanda klaim promote di MySQL server ini dipegang sambungan id %s (%s): kandidat promote sedang membuka tulis, atau sambungan lain memakai nama itu. Master ini melepas kunci sewanya, tetap terkunci, dan tidak membuka dirinya sendiri lagi. Untuk menuntaskan promote: buka pekerjaan promote itu dan pakai tindakan yang tersedia di sana, juga sesudah batas waktu kunci lewat. Bila di sana tidak ada tindakan, bila kandidat menolak, atau untuk membatalkan promote: jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus Anda periksa sendiri dan bertanya dulu`
 	// P402, unreadable form: P400's cancelling sentence follows "Bila ini berulang:".
 	wantP402UnreadFmt = `tanda klaim promote di MySQL server ini tidak bisa dibaca (%s); master ini tetap terkunci dan tidak dibuka kali ini. Bila ini berulang: jalankan di server ini sudo dbpanel agent unlock-master; perintah itu menyebut server mana yang harus Anda periksa sendiri dan bertanya dulu`
-	wantP402NoRepl    = `akun replikasi dbpanel_repl tidak ada di server ini, jadi tidak ada kandidat yang bisa mengklaim`
+	wantP402NoRepl    = `akun replikasi dbpanel_cek tidak ada di server ini, jadi tidak ada kandidat yang bisa mengklaim`
 	wantP423Head      = `kunci promote tidak dibuka: berkas kunci di server ini tidak bisa ditulis (`
 	wantP423Tail      = `), jadi tidak ada yang diubah dan master ini tetap terkunci. Kosongkan disk atau perbaiki sistem berkas /etc/dbpanel, lalu ulangi langkah ini`
 	wantP424Head      = `kunci promote dibuka lalu dipasang lagi: berkas kunci di server ini tidak bisa diubah atau dihapus (`
@@ -317,8 +317,8 @@ func TestOpenPathClaimedP400(t *testing.T) {
 		why  string
 	}{
 		{"claimed by a connection", func(l *mysql.PromoteLock) {
-			l.Claimed, l.ClaimedAt, l.ClaimCause, l.ClaimHolder = true, lgNow, "diklaim", "9 dbpanel_repl@10.9.9.9"
-		}, "diklaim sambungan 9 dbpanel_repl@10.9.9.9 pada " + ogAt},
+			l.Claimed, l.ClaimedAt, l.ClaimCause, l.ClaimHolder = true, lgNow, "diklaim", "9 dbpanel_cek@10.9.9.9"
+		}, "diklaim sambungan 9 dbpanel_cek@10.9.9.9 pada " + ogAt},
 		{"lease session lost", func(l *mysql.PromoteLock) {
 			l.Claimed, l.ClaimedAt, l.ClaimCause = true, lgNow, "sesi sewa putus"
 		}, "sesi sewa terputus pada " + ogAt},
@@ -362,11 +362,11 @@ func TestOpenPathClaimedP400(t *testing.T) {
 func TestOpenPathClaimHeldP402(t *testing.T) {
 	r := newOGRig(t)
 	r.lockFor(nil)
-	r.f.holdClaim(77, "dbpanel_repl", "10.9.9.9:5555")
-	r.wantError(r.unlock(), fmt.Sprintf(wantP402HeldFmt, "77", "dbpanel_repl@10.9.9.9"))
+	r.f.holdClaim(77, "dbpanel_cek", "10.9.9.9:5555")
+	r.wantError(r.unlock(), fmt.Sprintf(wantP402HeldFmt, "77", "dbpanel_cek@10.9.9.9"))
 	r.wantNothingOpened("claim held")
 	l, _ := r.lock()
-	wantClaimed(t, l, "diklaim", "77 dbpanel_repl@10.9.9.9")
+	wantClaimed(t, l, "diklaim", "77 dbpanel_cek@10.9.9.9")
 	if r.leaseHeld() {
 		t.Error("the lease is still held after P402")
 	}
@@ -378,8 +378,8 @@ func TestOpenPathClaimHeldP402(t *testing.T) {
 func TestOpenPathClaimChecksInsideFlock(t *testing.T) {
 	r := newOGRig(t)
 	r.lockFor(nil)
-	r.onCandRead = func() { r.f.holdClaim(88, "dbpanel_repl", "10.9.9.9:6000") }
-	r.wantError(r.unlock(), fmt.Sprintf(wantP402HeldFmt, "88", "dbpanel_repl@10.9.9.9"))
+	r.onCandRead = func() { r.f.holdClaim(88, "dbpanel_cek", "10.9.9.9:6000") }
+	r.wantError(r.unlock(), fmt.Sprintf(wantP402HeldFmt, "88", "dbpanel_cek@10.9.9.9"))
 	r.wantNothingOpened("claim taken between the read and OpenWrites")
 	if r.leaseHeld() {
 		t.Error("the lease is still held")
@@ -387,7 +387,7 @@ func TestOpenPathClaimChecksInsideFlock(t *testing.T) {
 }
 
 // TestP402UnreadableNoRepl (m5): the claim cannot be read: P402's unreadable
-// form, the lease kept, nothing opened; with no dbpanel_repl account on the
+// form, the lease kept, nothing opened; with no dbpanel_cek account on the
 // server the sentence of m5 is added.
 func TestP402UnreadableNoRepl(t *testing.T) {
 	for _, noRepl := range []bool{false, true} {
@@ -439,8 +439,8 @@ func TestSetReadOnlyOffAnyRoleUnderCandidateLock(t *testing.T) {
 		{"claimed", func(_ *ogRig, l *mysql.PromoteLock) {
 			l.Claimed, l.ClaimedAt, l.ClaimCause = true, lgNow, "sesi sewa putus"
 		}, func(string) string { return fmt.Sprintf(wantP400Fmt, lgUUID, "sesi sewa terputus pada "+ogAt) }},
-		{"claim held", func(r *ogRig, _ *mysql.PromoteLock) { r.f.holdClaim(66, "dbpanel_repl", "10.9.9.9:7000") },
-			func(string) string { return fmt.Sprintf(wantP402HeldFmt, "66", "dbpanel_repl@10.9.9.9") }},
+		{"claim held", func(r *ogRig, _ *mysql.PromoteLock) { r.f.holdClaim(66, "dbpanel_cek", "10.9.9.9:7000") },
+			func(string) string { return fmt.Sprintf(wantP402HeldFmt, "66", "dbpanel_cek@10.9.9.9") }},
 		{"nothing to say", nil, nil},
 	}
 	for _, role := range []string{"master", "unassigned", "replica"} {
@@ -944,7 +944,7 @@ func TestGuardKeptReasonsNeverPromiseSelfOpeningWhenGateRefuses(t *testing.T) {
 	appsLocked := mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: false, ServerUUID: lgUUID, GTIDExecuted: lgUUID + ":1-9"}
 	roOnly := mysql.PeerState{Reachable: true, ReadOnly: true, SuperReadOnly: true, ServerUUID: lgUUID, GTIDExecuted: lgUUID + ":1-3"}
 	claimed := func(l *mysql.PromoteLock) {
-		l.Claimed, l.ClaimedAt, l.ClaimCause, l.ClaimHolder = true, lgNow, "diklaim", "9 dbpanel_repl@10.9.9.9"
+		l.Claimed, l.ClaimedAt, l.ClaimCause, l.ClaimHolder = true, lgNow, "diklaim", "9 dbpanel_cek@10.9.9.9"
 	}
 	cases := []struct {
 		name         string
@@ -953,9 +953,9 @@ func TestGuardKeptReasonsNeverPromiseSelfOpeningWhenGateRefuses(t *testing.T) {
 		tail         string
 	}{
 		{"claimed, candidate locked for apps only", claimed, appsLocked, roOnly,
-			fmt.Sprintf(wantP400Fmt, lgUUID, "diklaim sambungan 9 dbpanel_repl@10.9.9.9 pada "+ogAt)},
+			fmt.Sprintf(wantP400Fmt, lgUUID, "diklaim sambungan 9 dbpanel_cek@10.9.9.9 pada "+ogAt)},
 		{"claimed, listed replica locked for apps only", claimed, roOnly, appsLocked,
-			fmt.Sprintf(wantP400Fmt, lgUUID, "diklaim sambungan 9 dbpanel_repl@10.9.9.9 pada "+ogAt)},
+			fmt.Sprintf(wantP400Fmt, lgUUID, "diklaim sambungan 9 dbpanel_cek@10.9.9.9 pada "+ogAt)},
 		{"old agent lock, candidate locked for apps only", func(l *mysql.PromoteLock) { l.ClaimRule = 0 }, appsLocked, roOnly,
 			fmt.Sprintf(wantP401Fmt, guardCandidateKey)},
 		{"old agent lock, listed replica locked for apps only", func(l *mysql.PromoteLock) { l.ClaimRule = 0 }, roOnly, appsLocked,
@@ -999,7 +999,7 @@ func TestKeptReasonChangesWhenLockBecomesClaimed(t *testing.T) {
 	}
 	tick(0)
 	tick(1)
-	l.Claimed, l.ClaimedAt, l.ClaimCause, l.ClaimHolder = true, lgNow, "diklaim", "9 dbpanel_repl@10.9.9.9"
+	l.Claimed, l.ClaimedAt, l.ClaimCause, l.ClaimHolder = true, lgNow, "diklaim", "9 dbpanel_cek@10.9.9.9"
 	r.writeLock(l)
 	tick(2)
 	tick(3)
@@ -1019,7 +1019,7 @@ func TestKeptReasonChangesWhenLockBecomesClaimed(t *testing.T) {
 	if !strings.Contains(reasons[0], "membuka kuncinya sendiri") {
 		t.Errorf("first reason lacks the self-opening tail: %s", reasons[0])
 	}
-	if want := fmt.Sprintf(wantP400Fmt, lgUUID, "diklaim sambungan 9 dbpanel_repl@10.9.9.9 pada "+ogAt); !strings.HasSuffix(reasons[1], "; "+want) {
+	if want := fmt.Sprintf(wantP400Fmt, lgUUID, "diklaim sambungan 9 dbpanel_cek@10.9.9.9 pada "+ogAt); !strings.HasSuffix(reasons[1], "; "+want) {
 		t.Errorf("reason after the claim does not end with P400:\n%s", reasons[1])
 	}
 }

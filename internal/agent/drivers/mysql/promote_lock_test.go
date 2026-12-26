@@ -138,7 +138,7 @@ func (f *fakePeer) read(_ context.Context, c proto.PeerCred, _ time.Duration) my
 
 // guardCandidate is the candidate of the guard tests: an address nothing
 // answers on; the fake peer stands in for it.
-var guardCandidate = proto.PeerCred{Host: "10.9.9.9", Port: 3306, User: "dbpanel_repl", Password: replPassword}
+var guardCandidate = proto.PeerCred{Host: "10.9.9.9", Port: 3306, User: "dbpanel_cek", Password: replPassword}
 
 const guardCandidateKey = "10.9.9.9:3306"
 
@@ -290,7 +290,7 @@ func TestLockRequiresConnectedCandidate(t *testing.T) {
 	mdb := rootDB(t, master)
 	dir := pinDir(t, "master", "")
 	r := newPinRig(t, master.Host(), dir)
-	cand := proto.PeerCred{Host: "127.0.0.1", Port: replica.Port, User: "dbpanel_repl", Password: replPassword}
+	cand := proto.PeerCred{Host: "127.0.0.1", Port: replica.Port, User: "dbpanel_cek", Password: replPassword}
 	key := "127.0.0.1:" + strconv.Itoa(replica.Port)
 	p := proto.LockForPromoteParams{Candidate: cand, TimeoutSec: 600}
 
@@ -687,7 +687,7 @@ func TestLockRecordsMatchedAddress(t *testing.T) {
 	r.d.SeenPath = filepath.Join(t.TempDir(), "replicas-seen") // none: the lock is what counts
 	lockedAt := time.Date(2026, 11, 6, 10, 0, 0, 0, time.UTC)
 	r.d.Now = func() time.Time { return lockedAt }
-	cand := proto.PeerCred{Host: "cand.example", Port: replica.Port, User: "dbpanel_repl", Password: replPassword}
+	cand := proto.PeerCred{Host: "cand.example", Port: replica.Port, User: "dbpanel_cek", Password: replPassword}
 	key := "cand.example:" + strconv.Itoa(replica.Port)
 
 	// A name whose only address is not a replica's (its PTR is a lie).
@@ -706,7 +706,7 @@ func TestLockRecordsMatchedAddress(t *testing.T) {
 	}
 	// The candidate does not take the credential (another password):
 	// refused before anything is locked.
-	peer.set(mysql.PeerState{Err: "Error 1045: Access denied for user 'dbpanel_repl'"})
+	peer.set(mysql.PeerState{Err: "Error 1045: Access denied for user 'dbpanel_cek'"})
 	wantRefused(t, "lock with a credential the candidate refuses", r.dispatch("mysql.lockForPromote",
 		proto.LockForPromoteParams{Candidate: cand, TimeoutSec: 600}), "tidak bisa dibaca dengan akun replikasi")
 	if sro, _ := readOnly(t, mdb); sro || pinFile(t, dir, mysql.LockFile) != "" {
@@ -910,7 +910,7 @@ func TestLockForPromoteRecordsCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	host = mysql.HostWithoutPort(host)
-	cand := proto.PeerCred{Host: "127.0.0.1", Port: replica.Port, User: "dbpanel_repl", Password: replPassword}
+	cand := proto.PeerCred{Host: "127.0.0.1", Port: replica.Port, User: "dbpanel_cek", Password: replPassword}
 	p := proto.LockForPromoteParams{Candidate: cand, TimeoutSec: 600}
 
 	// A record that cannot be written does not fail the lock.
@@ -1070,7 +1070,7 @@ func TestLockKeptWhileListedReplicaDownThenOpens(t *testing.T) {
 	if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: keyB, Deadline: r.deadline, Readable: []string{keyC}}); err != nil {
 		t.Fatal(err)
 	}
-	r.d.ArmGuard(proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_repl", Password: replPassword})
+	r.d.ArmGuard(proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_cek", Password: replPassword})
 	reads := countingReadPeer(t)
 
 	r.tick(0)
@@ -1159,11 +1159,11 @@ const lockGrace = proto.PromoteLockGrace
 // its deadline as before.
 func TestPartialReplicaUnreadableAtLockDoesNotHoldLock(t *testing.T) {
 	b := testmysql.Start(t, testmysql.Options{})
-	c := testmysql.Start(t, testmysql.Options{}) // no dbpanel_repl
+	c := testmysql.Start(t, testmysql.Options{}) // no dbpanel_cek
 	candReplUser(t, b)
 	execAll(t, rootDB(t, b), "SET GLOBAL super_read_only = ON")
 	keyB := "127.0.0.1:" + strconv.Itoa(b.Port)
-	cand := proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_repl", Password: replPassword}
+	cand := proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_cek", Password: replPassword}
 	r := newLockRig(t, keyB)
 	r.asReplica(b)
 	countingReadPeer(t)
@@ -1217,7 +1217,7 @@ func TestReadableAtLockParallel(t *testing.T) {
 		}
 		return mysql.PeerState{Reachable: true, SuperReadOnly: true}
 	}))
-	cand := proto.PeerCred{Host: "db-b.example", Port: 3306, User: "dbpanel_repl", Password: replPassword}
+	cand := proto.PeerCred{Host: "db-b.example", Port: 3306, User: "dbpanel_cek", Password: replPassword}
 	hosts := []string{"10.0.0.7", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "10.0.0.6", "10.0.0.1"}
 	start := time.Now()
 	got, _ := mysql.ReadableAtLock(context.Background(), cand, "10.0.0.7", 3306, hosts, []int{3308, 3307, 3306})
@@ -1492,7 +1492,7 @@ func TestPromoteLockReadsListedReplicaByAddress(t *testing.T) {
 	t.Cleanup(mysql.SetResolver(dns.ip, dns.addr))
 	keyB := "127.0.0.1:" + strconv.Itoa(b.Port)
 	keyC := name + ":" + strconv.Itoa(c.Port)
-	cand := proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_repl", Password: replPassword}
+	cand := proto.PeerCred{Host: "127.0.0.1", Port: b.Port, User: "dbpanel_cek", Password: replPassword}
 	r := newLockRig(t, keyB)
 	r.asReplica(b)
 	var mu sync.Mutex
@@ -1651,7 +1651,7 @@ func TestLockRefusedWhenCandidateUnreadable(t *testing.T) {
 	r := newPinRig(t, master.Host(), dir)
 	// A password the candidate refuses: it cannot be read with the account.
 	const wrong = "sandi-yang-salah"
-	cand := proto.PeerCred{Host: "127.0.0.1", Port: replica.Port, User: "dbpanel_repl", Password: wrong}
+	cand := proto.PeerCred{Host: "127.0.0.1", Port: replica.Port, User: "dbpanel_cek", Password: wrong}
 	resp := r.dispatch("mysql.lockForPromote", proto.LockForPromoteParams{Candidate: cand, TimeoutSec: 600})
 	wantRefused(t, "lock with an unreadable candidate", resp, "127.0.0.1:"+strconv.Itoa(replica.Port), "tidak bisa dibaca", "Master tidak dikunci")
 	if resp.Error != nil && strings.Contains(resp.Error.Message, wrong) {
@@ -2705,7 +2705,7 @@ func TestUnlockWithCandidateGTIDStillReadsListed(t *testing.T) {
 	}
 }
 
-// ownMarker is the promote lock marker on every dbpanel_repl row of inst.
+// ownMarker is the promote lock marker on every dbpanel_cek row of inst.
 func ownMarker(t *testing.T, db *sql.DB) (mysql.PromoteMarker, error) {
 	t.Helper()
 	return mysql.ReadOwnMarker(context.Background(), db)
@@ -2803,10 +2803,10 @@ func TestLockMarkerFailureRefusesP310(t *testing.T) {
 	}
 	defer conn.Close()
 	var host string
-	if err := mdb.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl'").Scan(&host); err != nil {
+	if err := mdb.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_cek'").Scan(&host); err != nil {
 		t.Fatal(err)
 	}
-	account := "'dbpanel_repl'@" + sqlLiteral(host)
+	account := "'dbpanel_cek'@" + sqlLiteral(host)
 	for _, q := range []string{
 		"SET SESSION sql_log_bin = 0",
 		"CREATE DATABASE `dbp-hand`",
@@ -2973,7 +2973,7 @@ func addHandGrant(t *testing.T, mdb *sql.DB) {
 	}
 	defer conn.Close()
 	var host string
-	if err := mdb.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_repl'").Scan(&host); err != nil {
+	if err := mdb.QueryRow("SELECT Host FROM mysql.user WHERE User = 'dbpanel_cek'").Scan(&host); err != nil {
 		t.Error(err)
 		return
 	}
@@ -2981,7 +2981,7 @@ func addHandGrant(t *testing.T, mdb *sql.DB) {
 		"SET SESSION sql_log_bin = 0",
 		"CREATE DATABASE IF NOT EXISTS `dbp-hand`",
 		"CREATE TABLE IF NOT EXISTS `dbp-hand`.t (id INT)",
-		"GRANT SELECT ON `dbp-hand`.t TO 'dbpanel_repl'@" + sqlLiteral(host),
+		"GRANT SELECT ON `dbp-hand`.t TO 'dbpanel_cek'@" + sqlLiteral(host),
 	} {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			t.Errorf("%s: %v", q, err)

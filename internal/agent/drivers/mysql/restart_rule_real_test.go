@@ -91,7 +91,7 @@ func TestRestartUnassignedNotedReal(t *testing.T) {
 
 // TestRestartNotedMasterLoginDeniedReal: a pinned master with the note and
 // an armed entry, persisted OFF and runtime ON/ON, whose stored account was
-// re-pointed through mysql.connect to dbpanel_repl, with max_connections
+// re-pointed through mysql.connect to dbpanel_cek, with max_connections
 // filled by sessions without CONNECTION_ADMIN. mysql.restart is P432 with
 // P472 and MySQL is not restarted (same start time, flags 1 1). It also
 // measures whether the agent's login was refused (1040) and whether
@@ -100,17 +100,17 @@ func TestRestartNotedMasterLoginDeniedReal(t *testing.T) {
 	r := newRealLd(t, "master", "", testmysql.Options{})
 	r.db.SetMaxOpenConns(1)
 	execAll(t, r.db,
-		"CREATE USER 'dbpanel_repl'@'%' IDENTIFIED BY 'pw-repl-r284'",
-		"GRANT REPLICATION SLAVE ON *.* TO 'dbpanel_repl'@'%'",
+		"CREATE USER 'dbpanel_cek'@'%' IDENTIFIED BY 'pw-repl-r284'",
+		"GRANT REPLICATION SLAVE ON *.* TO 'dbpanel_cek'@'%'",
 		"CREATE USER 'dbpanel_admin'@'localhost' IDENTIFIED BY 'pw-admin-r284'",
 		"GRANT ALL PRIVILEGES ON *.* TO 'dbpanel_admin'@'localhost' WITH GRANT OPTION",
 		"CREATE USER 'filler'@'%' IDENTIFIED BY 'pw-fill-r284'")
 	persistedOffRuntimeOn(t, r.db)
 	putNoteLd(t, r.dir, armUUID)
 	putArmed(t, r.dir, armLine(leftoverNonce, armUUID, time.Now().Add(-time.Hour)))
-	resp := r.dispatch("mysql.connect", proto.ConnectParams{Host: "127.0.0.1", Port: r.inst.Port, User: "dbpanel_repl", Password: "pw-repl-r284"})
+	resp := r.dispatch("mysql.connect", proto.ConnectParams{Host: "127.0.0.1", Port: r.inst.Port, User: "dbpanel_cek", Password: "pw-repl-r284"})
 	if !resp.OK {
-		t.Fatalf("mysql.connect as dbpanel_repl = %+v", resp.Error)
+		t.Fatalf("mysql.connect as dbpanel_cek = %+v", resp.Error)
 	}
 	boot := startTime(t, r.inst)
 
@@ -157,7 +157,7 @@ func TestRestartNotedMasterLoginDeniedReal(t *testing.T) {
 		t.Errorf("answer does not end with P472")
 	}
 	agent1040 := strings.Contains(msg, "1040") || strings.Contains(strings.ToLower(msg), "too many connections")
-	t.Logf("MEASURE agent login (stored account dbpanel_repl) refused with 1040: %v", agent1040)
+	t.Logf("MEASURE agent login (stored account dbpanel_cek) refused with 1040: %v", agent1040)
 
 	// The same logins directly, while the sessions stay.
 	try := func(who string, p proto.ConnectParams) {
@@ -174,7 +174,7 @@ func TestRestartNotedMasterLoginDeniedReal(t *testing.T) {
 		}
 		t.Logf("MEASURE login as %s with the connections full: err %v (MySQL error %d)", who, err, code)
 	}
-	try("dbpanel_repl", proto.ConnectParams{User: "dbpanel_repl", Password: "pw-repl-r284"})
+	try("dbpanel_cek", proto.ConnectParams{User: "dbpanel_cek", Password: "pw-repl-r284"})
 	try("dbpanel_admin@localhost", proto.ConnectParams{User: "dbpanel_admin", Password: "pw-admin-r284"})
 
 	for _, db := range fillers {

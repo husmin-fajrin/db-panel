@@ -21,11 +21,11 @@ import (
 // needs a restart when restartReasons is not empty.
 func scriptPrepare(fa *fakeAgent, restartReasons ...string) {
 	fa.reply("mysql.preflight", proto.PreflightResult{Status: masterStatus(), Worst: proto.CheckWarn, ServedCertCheck: true, Checks: []proto.Check{
-		{ID: "repl_user", Status: proto.CheckWarn, Title: "User replikasi", Detail: "user dbpanel_repl belum ada; akan dibuat"},
+		{ID: "repl_user", Status: proto.CheckWarn, Title: "User replikasi", Detail: "user dbpanel_cek belum ada; akan dibuat"},
 	}})
 	fa.reply("mysql.configure", proto.ConfigureResult{Applied: []string{"gtid_mode=ON"}, ServerID: 1,
 		NeedsRestart: len(restartReasons) > 0, RestartReasons: restartReasons})
-	fa.reply("mysql.createReplUser", nil)
+	fa.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: true, LoginOK: true})
 	fa.reply("mysql.restart", proto.RestartResult{TookMs: 3000})
 }
 
@@ -46,11 +46,11 @@ func TestPrepareMasterHappyPath(t *testing.T) {
 		t.Fatalf("steps = %v, want %v", got, want)
 	}
 	wantCmds(t, "master", fa.cmds(0), []string{"mysql.preflight", "mysql.configure", "mysql.tlsRequest",
-		"mysql.tlsInstall", "mysql.status", "mysql.tlsInstall", "mysql.createReplUser"})
+		"mysql.tlsInstall", "mysql.status", "mysql.tlsInstall", "mysql.ensureCheckAccount"})
 
 	var pre proto.PreflightParams
 	fa.params("mysql.preflight", &pre)
-	if pre.Role != "master" || pre.ReplUser != "dbpanel_repl" {
+	if pre.Role != "master" || pre.ReplUser != "dbpanel_cek" {
 		t.Fatalf("preflight params = %+v", pre)
 	}
 	var conf proto.ConfigureParams
@@ -58,10 +58,10 @@ func TestPrepareMasterHappyPath(t *testing.T) {
 	if conf.Role != "master" || conf.ServerID != 0 || !conf.EnableClone || !conf.GTID {
 		t.Fatalf("configure params = %+v", conf)
 	}
-	var ru proto.ReplUserParams
-	fa.params("mysql.createReplUser", &ru)
-	if ru.User != "dbpanel_repl" || ru.FromHost != "%" || !regexp.MustCompile(`^[A-Za-z0-9]{24}$`).MatchString(ru.Password) {
-		t.Fatalf("createReplUser params = %+v", ru)
+	var ru proto.EnsureCheckAccountParams
+	fa.params("mysql.ensureCheckAccount", &ru)
+	if !regexp.MustCompile(`^[A-Za-z0-9]{24}$`).MatchString(ru.Password) {
+		t.Fatalf("ensureCheckAccount params = %+v", ru)
 	}
 
 	topo, err := e.st.GetTopologyByMaster(fa.id)
@@ -75,7 +75,7 @@ func TestPrepareMasterHappyPath(t *testing.T) {
 	if err != nil || string(plain) != ru.Password {
 		t.Fatalf("sealed password opens to %q, %v; want the one sent to the agent", plain, err)
 	}
-	if topo.ReplUser != "dbpanel_repl" || topo.SourceHost != "10.0.0.1" || topo.SourcePort != 3306 {
+	if topo.ReplUser != "dbpanel_cek" || topo.SourceHost != "10.0.0.1" || topo.SourcePort != 3306 {
 		t.Fatalf("topology = %+v", topo)
 	}
 	inv, _ := e.st.GetInventory(fa.id)
@@ -98,7 +98,7 @@ func TestPrepareMasterHappyPath(t *testing.T) {
 		t.Fatalf("second StartPrepareMaster: %v", err)
 	}
 	e.waitJob(id2, store.JobSucceeded)
-	fa.params("mysql.createReplUser", &ru)
+	fa.params("mysql.ensureCheckAccount", &ru)
 	if again, _ := e.st.GetTopologyByMaster(fa.id); again.ID != topo.ID || ru.Password != string(plain) {
 		t.Fatalf("second run: topology %d→%d, password changed %v", topo.ID, again.ID, ru.Password != string(plain))
 	}
@@ -109,11 +109,11 @@ func TestPrepareMasterHappyPath(t *testing.T) {
 // topology's password, the account stays as it is; with a new topology
 // (a new password) the job fails and says how to clear the old account.
 func TestPrepareMasterKeepsExistingReplAccount(t *testing.T) {
-	const exists = "akun 'dbpanel_repl'@'%' sudah ada di master yang dipin; agent tidak mengubah akun yang sudah ada (sandi dan haknya tetap)"
+	const exists = "akun 'dbpanel_cek'@'%' sudah ada di master yang dipin; agent tidak mengubah akun yang sudah ada (sandi dan haknya tetap)"
 	e := newEnv(t)
 	fa := e.connectedMaster("db-master")
 	scriptPrepare(fa)
-	fa.fail("mysql.createReplUser", exists)
+	fa.fail("mysql.ensureCheckAccount", exists)
 	start := func(want string) store.Job {
 		t.Helper()
 		id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
@@ -125,7 +125,7 @@ func TestPrepareMasterKeepsExistingReplAccount(t *testing.T) {
 	}
 	dropUser := func(j store.Job) {
 		t.Helper()
-		wantContains(t, j.Error, "sudah ada di master ini", "DROP USER 'dbpanel_repl'@'%';", "Ulangi")
+		wantContains(t, j.Error, "sudah ada di master ini", "DROP USER 'dbpanel_cek'@'%';", "Ulangi")
 		if inv, err := e.st.GetInventory(fa.id); err != nil || inv.MasterReady {
 			t.Errorf("MasterReady = %v (%v), want false", inv.MasterReady, err)
 		}
@@ -137,10 +137,10 @@ func TestPrepareMasterKeepsExistingReplAccount(t *testing.T) {
 	dropUser(start(store.JobFailed))
 
 	// The account dropped: the next job makes it.
-	fa.reply("mysql.createReplUser", nil)
+	fa.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: true, LoginOK: true})
 	start(store.JobSucceeded)
-	// From then on the account is this topology's: it stays.
-	fa.fail("mysql.createReplUser", exists)
+	// From then on the login is this topology's: it stays.
+	fa.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: false, LoginOK: true})
 	j := start(store.JobSucceeded)
 	if log := e.jobLog(j.ID); !strings.Contains(log, "sudah ada di master; sandinya tidak diubah") {
 		t.Errorf("job log lacks the kept-account note:\n%s", log)
@@ -153,10 +153,10 @@ func TestPrepareMasterNewJobAfterFailureSucceeds(t *testing.T) {
 	e := newEnv(t)
 	fa := e.connectedMaster("db-master")
 	scriptPrepare(fa)
-	fa.fail("mysql.createReplUser", "disk penuh")
+	fa.fail("mysql.ensureCheckAccount", "disk penuh")
 	for _, want := range []string{store.JobFailed, store.JobSucceeded} {
 		if want == store.JobSucceeded {
-			fa.reply("mysql.createReplUser", nil)
+			fa.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: true, LoginOK: true})
 		}
 		id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
 		if err != nil {
@@ -346,18 +346,18 @@ func TestPrepareMasterUnsentStepText(t *testing.T) {
 // mysql.user), not '%' when the account lives at another host.
 func TestDropUserHintNamesActualHost(t *testing.T) {
 	cases := []struct{ refusal, want string }{
-		{"akun 'dbpanel_repl'@'10.9.9.9' sudah ada di master yang dipin; agent tidak mengubah akun yang sudah ada (sandi dan haknya tetap)",
-			"DROP USER 'dbpanel_repl'@'10.9.9.9';"},
-		{"akun 'dbpanel_repl'@'%', 'dbpanel_repl'@'10.0.0.%' sudah ada di master yang dipin; agent tidak mengubah akun yang sudah ada (sandi dan haknya tetap)",
-			"DROP USER 'dbpanel_repl'@'%', 'dbpanel_repl'@'10.0.0.%';"},
+		{"akun 'dbpanel_cek'@'10.9.9.9' sudah ada di master yang dipin; agent tidak mengubah akun yang sudah ada (sandi dan haknya tetap)",
+			"DROP USER 'dbpanel_cek'@'10.9.9.9';"},
+		{"akun 'dbpanel_cek'@'%', 'dbpanel_cek'@'10.0.0.%' sudah ada di master yang dipin; agent tidak mengubah akun yang sudah ada (sandi dan haknya tetap)",
+			"DROP USER 'dbpanel_cek'@'%', 'dbpanel_cek'@'10.0.0.%';"},
 		// An agent that names no row: the account prepare_master makes.
-		{"sudah ada di master yang dipin", "DROP USER 'dbpanel_repl'@'%';"},
+		{"sudah ada di master yang dipin", "DROP USER 'dbpanel_cek'@'%';"},
 	}
 	for _, c := range cases {
 		e := newEnv(t)
 		fa := e.connectedMaster("db-master")
 		scriptPrepare(fa)
-		fa.fail("mysql.createReplUser", c.refusal)
+		fa.fail("mysql.ensureCheckAccount", c.refusal)
 		id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
 		if err != nil {
 			t.Fatal(err)
@@ -428,7 +428,7 @@ func TestPrepareMasterWaitsForRestartApproval(t *testing.T) {
 		t.Fatalf("restart step = %+v", steps[3])
 	}
 	wantCmds(t, "master", fa.cmds(0), []string{"mysql.preflight", "mysql.configure", "mysql.tlsRequest",
-		"mysql.tlsInstall", "mysql.status", "mysql.restart", "mysql.status", "mysql.tlsInstall", "mysql.createReplUser"})
+		"mysql.tlsInstall", "mysql.status", "mysql.restart", "mysql.status", "mysql.tlsInstall", "mysql.ensureCheckAccount"})
 	if j, _, _ := e.st.GetJob(id); !strings.Contains(j.ParamsJSON, `"wait_reason":"restart"`) {
 		t.Errorf("params do not name the restart wait: %s", j.ParamsJSON)
 	}
@@ -515,11 +515,6 @@ func TestPrepareMasterMixedBinlogFormat(t *testing.T) {
 		if !strings.Contains(log, want) {
 			t.Errorf("job log lacks %q:\n%s", want, log)
 		}
-	}
-	var ru proto.ReplUserParams
-	fa.params("mysql.createReplUser", &ru)
-	if !ru.RequireSSL {
-		t.Error("the replication account does not require TLS on a master that offers it")
 	}
 }
 
@@ -892,7 +887,7 @@ func TestPrepareMasterCertFailureFailsJob(t *testing.T) {
 				t.Fatalf("job %+v steps %+v", j, steps)
 			}
 			c.check(t, j.Error)
-			if n := fa.count("mysql.createReplUser"); n != 0 {
+			if n := fa.count("mysql.ensureCheckAccount"); n != 0 {
 				t.Errorf("login created %d times", n)
 			}
 		})
@@ -940,7 +935,7 @@ func TestPrepareMasterCreatesLoginLast(t *testing.T) {
 		}
 	}
 	if want := []string{"mysql.configure", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.restart", "mysql.tlsInstall",
-		"mysql.createReplUser"}; !slices.Equal(order, want) {
+		"mysql.ensureCheckAccount"}; !slices.Equal(order, want) {
 		t.Errorf("order %v, want %v", order, want)
 	}
 	var check proto.TLSInstallParams
@@ -948,10 +943,8 @@ func TestPrepareMasterCreatesLoginLast(t *testing.T) {
 	if !check.CheckOnly || check.VerifyHost != "10.0.0.1" || check.CertPEM != "" {
 		t.Errorf("check params %+v", check)
 	}
-	var ru proto.ReplUserParams
-	fa.params("mysql.createReplUser", &ru)
-	if !ru.RequireSSL {
-		t.Error("login without REQUIRE SSL")
+	if fa.count("mysql.ensureCheckAccount") != 1 {
+		t.Error("no login after the certificate was proven")
 	}
 
 	// Another certificate served: no login.
@@ -974,8 +967,8 @@ func TestPrepareMasterCreatesLoginLast(t *testing.T) {
 	j, _ := e2.waitJob(id, store.JobFailed)
 	wantContains(t, j.Error, "Panel sudah memasang sertifikat MySQL di master db-master, tetapi sesudah MySQL menyala",
 		strings.Repeat("0f", 16), "Akun replikasi tidak disentuh.", "mulai lagi Siapkan master")
-	if j.CurrentStep != 4 || fa.count("mysql.createReplUser") != 0 {
-		t.Errorf("step %d, %d logins", j.CurrentStep, fa.count("mysql.createReplUser"))
+	if j.CurrentStep != 4 || fa.count("mysql.ensureCheckAccount") != 0 {
+		t.Errorf("step %d, %d logins", j.CurrentStep, fa.count("mysql.ensureCheckAccount"))
 	}
 	if inv, _ := e2.st.GetInventory(fa.id); inv.MasterReady {
 		t.Error("master ready without a proven certificate")
@@ -997,7 +990,7 @@ func TestPrepareMasterRetryEveryStep(t *testing.T) {
 		"restart":   {"mysql.restart", 1, 3},
 		"status":    {"mysql.status", 2, 4},
 		"check":     {"mysql.tlsInstall", 2, 4},
-		"login":     {"mysql.createReplUser", 1, 4},
+		"login":     {"mysql.ensureCheckAccount", 1, 4},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
@@ -1046,8 +1039,8 @@ func TestPrepareMasterRetryEveryStep(t *testing.T) {
 			if j = run(); j.Status != store.JobSucceeded {
 				t.Fatalf("after Ulangi: %+v", j)
 			}
-			for _, raw := range fa.allParams("mysql.createReplUser") {
-				var p proto.ReplUserParams
+			for _, raw := range fa.allParams("mysql.ensureCheckAccount") {
+				var p proto.EnsureCheckAccountParams
 				json.Unmarshal([]byte(raw), &p)
 				passwords = append(passwords, p.Password)
 			}
@@ -1071,14 +1064,14 @@ func TestPrepareMasterRetryEveryStep(t *testing.T) {
 	}
 }
 
-// The login was made but its answer was lost: Ulangi stops with today's
-// DROP USER text.
+// The login was made but its answer was lost: Ulangi finds it, its password
+// logs in, and the job succeeds.
 func TestPrepareMasterLostLoginAnswer(t *testing.T) {
 	e := newEnv(t)
 	fa := e.connectedMaster("db-master")
 	scriptPrepare(fa)
 	fa.mu.Lock()
-	fa.dropReply = map[string]bool{"mysql.createReplUser": true}
+	fa.dropReply = map[string]bool{"mysql.ensureCheckAccount": true}
 	fa.mu.Unlock()
 	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
 	if err != nil {
@@ -1089,15 +1082,86 @@ func TestPrepareMasterLostLoginAnswer(t *testing.T) {
 	fa.dropReply = nil
 	fa.mu.Unlock()
 	fa.attach()
-	fa.fail("mysql.createReplUser", "akun 'dbpanel_repl'@'%' sudah ada di master yang dipin; agent tidak mengubah akun yang sudah ada")
+	fa.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: false, LoginOK: true})
 	if err := e.r.Retry(id, JobAck{}); err != nil {
 		t.Fatal(err)
 	}
-	e.waitFor("second failure", func() bool {
+	e.waitFor("success", func() bool {
 		j, _, _ := e.st.GetJob(id)
-		return j.Status == store.JobFailed && strings.Contains(j.Error, "sudah ada")
+		return j.Status == store.JobSucceeded
 	})
-	j, _, _ := e.st.GetJob(id)
-	wantContains(t, j.Error, "akun replikasi dbpanel_repl sudah ada di master ini dari persiapan sebelumnya",
-		"DROP USER 'dbpanel_repl'@'%';", "Ulangi")
+}
+
+// An account of an older dbpanel stops Siapkan master in its first step,
+// before anything is changed (P550).
+func TestPrepareMasterStopsOnLegacyAccount(t *testing.T) {
+	const want = "Di server db-master masih ada akun dbpanel_repl dari pemasangan lama. Akun itu bisa menyalin data dari " +
+		"alamat mana pun, jadi Siapkan master berhenti sebelum mengubah apa pun. Bila tidak ada server lain yang " +
+		"memakainya, jalankan sebagai root MySQL di server itu: DROP USER 'dbpanel_repl'@'%'; Lalu tekan Ulangi."
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	scriptPrepare(fa)
+	fa.reply("mysql.preflight", proto.PreflightResult{Status: masterStatus(), Worst: proto.CheckOK, ServedCertCheck: true,
+		LegacyAccounts: []string{"'dbpanel_repl'@'%'"}})
+	id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _ := e.waitJob(id, store.JobFailed)
+	if j.CurrentStep != 0 || j.Error != want {
+		t.Errorf("step %d, error %q\nwant %q", j.CurrentStep, j.Error, want)
+	}
+	wantCmds(t, "master", fa.cmds(0), []string{"mysql.preflight"})
+}
+
+// Rows the agent reports that are not the old account's are never put into
+// the command the operator is told to run.
+func TestPrepareMasterLegacyAccountRows(t *testing.T) {
+	for _, c := range []struct {
+		rows []string
+		want string
+	}{
+		{[]string{"'dbpanel_repl'@'10.0.0.%'", "'dbpanel_repl'@'%'"},
+			"DROP USER 'dbpanel_repl'@'10.0.0.%', 'dbpanel_repl'@'%';"},
+		{[]string{"'root'@'localhost'"}, "DROP USER 'dbpanel_repl'@'%';"},
+		{[]string{"'dbpanel_repl'@'%'; DROP DATABASE x; --'"}, "DROP USER 'dbpanel_repl'@'%';"},
+	} {
+		e := newEnv(t)
+		fa := e.connectedMaster("db-master")
+		scriptPrepare(fa)
+		fa.reply("mysql.preflight", proto.PreflightResult{Status: masterStatus(), Worst: proto.CheckOK,
+			ServedCertCheck: true, LegacyAccounts: c.rows})
+		id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, _ := e.waitJob(id, store.JobFailed)
+		if !strings.Contains(j.Error, ": "+c.want+" Lalu") || strings.Contains(j.Error, "DATABASE") || strings.Contains(j.Error, "root'@") {
+			t.Errorf("rows %q: error %q lacks %q", c.rows, j.Error, c.want)
+		}
+	}
+}
+
+// A check login whose password is not the topology's stops Verifikasi with
+// the DROP USER that clears it, on a first run and again on the next job.
+func TestPrepareMasterForeignCheckLogin(t *testing.T) {
+	e := newEnv(t)
+	fa := e.connectedMaster("db-master")
+	scriptPrepare(fa)
+	fa.reply("mysql.ensureCheckAccount", proto.EnsureCheckAccountResult{Created: false, LoginOK: false})
+	for range 2 {
+		id, err := e.r.StartPrepareMaster(context.Background(), fa.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, _ := e.waitJob(id, store.JobFailed)
+		if j.CurrentStep != 4 {
+			t.Errorf("failed in step %d", j.CurrentStep)
+		}
+		wantContains(t, j.Error, "login pemeriksaan dbpanel_cek sudah ada di master ini dari persiapan sebelumnya",
+			"DROP USER 'dbpanel_cek'@'%';", "Ulangi")
+		if inv, err := e.st.GetInventory(fa.id); err != nil || inv.MasterReady {
+			t.Errorf("MasterReady = %v (%v), want false", inv.MasterReady, err)
+		}
+	}
 }

@@ -29,7 +29,7 @@ const (
 	p405Head = "replika "
 	p405Mid1 = " menjawab di port MySQL tetapi menolak dibaca ("
 	p405Mid2 = "), jadi agent tidak bisa memastikan replika itu tidak dibuka saat promote; master ini tidak dikunci dan tetap bisa ditulis, " +
-		"promote dibatalkan. Bila server itu masih dipakai dan Anda tahu mengapa login dbpanel_repl ke sana ditolak (sandi atau TLS), " +
+		"promote dibatalkan. Bila server itu masih dipakai dan Anda tahu mengapa login dbpanel_cek ke sana ditolak (sandi atau TLS), " +
 		"perbaiki, lalu tekan Promote lagi. Bila server itu tidak lagi dipakai: jalankan di server ini sudo dbpanel agent forget-replica "
 	p405Tail = ", lalu tekan Promote lagi"
 )
@@ -141,7 +141,7 @@ func freeClosedPort(t *testing.T) int {
 // never ends, and a greeting followed by a broken TLS handshake.
 func TestAnsweredFromRealPeers(t *testing.T) {
 	read := func(port int) mysql.PeerState {
-		return mysql.ReadPeer(context.Background(), proto.PeerCred{Host: "127.0.0.1", Port: port, User: "dbpanel_repl", Password: replPassword}, time.Second)
+		return mysql.ReadPeer(context.Background(), proto.PeerCred{Host: "127.0.0.1", Port: port, User: "dbpanel_cek", Password: replPassword}, time.Second)
 	}
 	silent := make(chan struct{})
 	t.Cleanup(func() { close(silent) })
@@ -178,7 +178,7 @@ func TestAnsweredFromRealPeers(t *testing.T) {
 }
 
 // p405World is a master with a real candidate that follows it and a third
-// server c with no dbpanel_repl (it answers and refuses the login), the
+// server c with no dbpanel_cek (it answers and refuses the login), the
 // agent's replica list holding host 127.0.0.1 and the port of c.
 type p405World struct {
 	r              *pinRig
@@ -212,7 +212,7 @@ func newP405World(t *testing.T) *p405World {
 	r := newPinRig(t, master.Host(), dir)
 	w := &p405World{r: r, master: master, cand: cand, c: c, dir: dir, seenPath: r.d.SeenPath,
 		portsPath: filepath.Join(filepath.Dir(r.d.SeenPath), "replica-ports-seen")}
-	w.params = proto.LockForPromoteParams{Candidate: proto.PeerCred{Host: "127.0.0.1", Port: cand.Port, User: "dbpanel_repl", Password: replPassword}, TimeoutSec: 600}
+	w.params = proto.LockForPromoteParams{Candidate: proto.PeerCred{Host: "127.0.0.1", Port: cand.Port, User: "dbpanel_cek", Password: replPassword}, TimeoutSec: 600}
 	if err := mysql.RecordReplicasSeen(w.seenPath, []string{"127.0.0.1"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestP405HostTypedAsStored(t *testing.T) {
 			if err != nil || len(stored) != 1 {
 				t.Fatalf("stored hosts = %v, %v", stored, err)
 			}
-			cand := proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: replPassword}
+			cand := proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_cek", Password: replPassword}
 			list, refused := mysql.ReadRefusedAtLock(context.Background(), cand, "10.0.0.2", 3306, stored, []int{3306})
 			if len(list) != 0 || len(refused) != 1 || refused[0].Host != stored[0] {
 				t.Fatalf("list = %v, refused = %+v; want the one stored host %q refused", list, refused, stored[0])
@@ -400,7 +400,7 @@ func TestRefusedNotWhenSameServerReadable(t *testing.T) {
 		}
 		return mysql.PeerState{Reachable: true, SuperReadOnly: true}
 	}))
-	cand := proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_repl", Password: replPassword}
+	cand := proto.PeerCred{Host: "10.0.0.2", Port: 3306, User: "dbpanel_cek", Password: replPassword}
 	list, refused := mysql.ReadRefusedAtLock(context.Background(), cand, "10.0.0.2", 3306, []string{"10.9.9.7", "db-r1.example"}, nil)
 	if strings.Join(list, ",") != "10.9.9.7:3306" || len(refused) != 0 {
 		t.Errorf("list = %v, refused = %+v; want only 10.9.9.7:3306 and none refused", list, refused)
@@ -412,7 +412,7 @@ func TestRefusedNotWhenSameServerReadable(t *testing.T) {
 }
 
 // p459 is P459 (R260), copied from the ruling: three fields.
-const p459 = "replika %s masih tersambung ke master ini dan membaca binary log-nya, tetapi menolak dibaca agent (%s), jadi agent tidak bisa memastikan replika itu tidak dibuka saat promote; master ini tidak dikunci dan tetap bisa ditulis, promote dibatalkan. forget-replica tidak menolong selama replika itu tersambung, karena agent mencatatnya lagi. Bila server itu masih dipakai: perbaiki login dbpanel_repl ke sana (sandi, atau sertifikat TLS yang berlaku untuk alamatnya), lalu tekan Promote lagi. Bila tidak lagi dipakai: hentikan dulu replikasinya (Lepas replika di panel, atau sebagai root MySQL di server itu: STOP REPLICA; RESET REPLICA ALL;), lalu jalankan di server ini sudo dbpanel agent forget-replica %s, lalu tekan Promote lagi. Bila replika itu baru dilepas dari panel, tunggu satu menit lalu tekan Promote lagi."
+const p459 = "replika %s masih tersambung ke master ini dan membaca binary log-nya, tetapi menolak dibaca agent (%s), jadi agent tidak bisa memastikan replika itu tidak dibuka saat promote; master ini tidak dikunci dan tetap bisa ditulis, promote dibatalkan. forget-replica tidak menolong selama replika itu tersambung, karena agent mencatatnya lagi. Bila server itu masih dipakai: perbaiki login dbpanel_cek ke sana (sandi, atau sertifikat TLS yang berlaku untuk alamatnya), lalu tekan Promote lagi. Bila tidak lagi dipakai: hentikan dulu replikasinya (Lepas replika di panel, atau sebagai root MySQL di server itu: STOP REPLICA; RESET REPLICA ALL;), lalu jalankan di server ini sudo dbpanel agent forget-replica %s, lalu tekan Promote lagi. Bila replika itu baru dilepas dari panel, tunggu satu menit lalu tekan Promote lagi."
 
 // TestLockForPromoteRefusedConnectedP459 (I1): the refused replica still
 // reads this master's binary log: P459, not P405 (forget-replica alone
@@ -428,7 +428,7 @@ func TestLockForPromoteRefusedConnectedP459(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	// c has no dbpanel_repl of its own (not logged): it answers at its port
+	// c has no dbpanel_cek of its own (not logged): it answers at its port
 	// and refuses the login, while it replicates from this master.
 	synced(t, w.master, w.c)
 	cdb := rootDB(t, w.c)
@@ -437,7 +437,7 @@ func TestLockForPromoteRefusedConnectedP459(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{"SET GLOBAL super_read_only = OFF", "SET GLOBAL read_only = OFF", "SET SESSION sql_log_bin = 0",
-		"DROP USER IF EXISTS 'dbpanel_repl'@''", "DROP USER IF EXISTS 'dbpanel_repl'@'%'", "DROP USER IF EXISTS 'dbpanel_repl'@'127.0.0.1'", "DROP USER IF EXISTS 'dbpanel_repl'@'localhost'",
+		"DROP USER IF EXISTS 'dbpanel_cek'@''", "DROP USER IF EXISTS 'dbpanel_cek'@'%'", "DROP USER IF EXISTS 'dbpanel_cek'@'127.0.0.1'", "DROP USER IF EXISTS 'dbpanel_cek'@'localhost'",
 		"SET GLOBAL read_only = ON", "SET GLOBAL super_read_only = ON"} {
 		if _, err := conn.ExecContext(context.Background(), q); err != nil {
 			t.Fatalf("%s: %v", q, err)
