@@ -303,9 +303,9 @@ func TestPromoteTokenBoundToActionAndMaster(t *testing.T) {
 	for _, tc := range []struct {
 		action string
 		id     int64
-	}{{web.ActUnlockMaster, 1}, {web.ActTightenTLS, 1}, {web.ActPromote, other.ID}} {
+	}{{web.ActUnlockMaster, 1}, {web.ActMySQLTLS, 1}, {web.ActPromote, other.ID}} {
 		kind := "master"
-		if tc.action == web.ActTightenTLS {
+		if tc.action == web.ActMySQLTLS {
 			kind = "server"
 		}
 		rec := e.do("POST", "/masters/1/promote", withToken(t, e, form, tc.action, kind, tc.id), c)

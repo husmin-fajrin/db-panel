@@ -260,11 +260,12 @@ const (
 		"server, lalu muat ulang halaman ini."
 	wantG3f = "Selaraskan jam server itu dan host panel dengan NTP (di server: timedatectl set-ntp true), klik Periksa " +
 		"sekarang di halaman server, lalu muat ulang halaman ini."
-	wantG4f = "Pasang sertifikat MySQL di halaman server master, lalu jalankan Wajibkan pemeriksaan sertifikat TLS di " +
-		"halaman master."
-	wantG4g = "Jalankan Wajibkan pemeriksaan sertifikat TLS di halaman master."
-	wantG5f = "Kosongkan ruang di server itu, klik Periksa sekarang di halaman server, lalu muat ulang halaman ini."
-	wantG6f = "Buat akun MySQL khusus panel lalu hubungkan lagi (Panduan, \"Memperbaiki baris merah\"). Bila akunnya " +
+	wantG4f = "Pasang sertifikat MySQL di halaman server master, lalu muat ulang halaman ini."
+	// wantG4g is P551 for the rig's replica, wantG4gBoth for it and db-b.
+	wantG4g     = "Buka halaman replika db-replica dan tekan Perbaiki sambungan replikasi."
+	wantG4gBoth = wantG4g + " Buka halaman replika db-b dan tekan Perbaiki sambungan replikasi."
+	wantG5f     = "Kosongkan ruang di server itu, klik Periksa sekarang di halaman server, lalu muat ulang halaman ini."
+	wantG6f     = "Buat akun MySQL khusus panel lalu hubungkan lagi (Panduan, \"Memperbaiki baris merah\"). Bila akunnya " +
 		"sudah diganti di server, klik Segarkan di kartu MySQL halaman server itu."
 	wantG7f   = "Hapus performance_schema=OFF dari konfigurasi MySQL master, lalu restart MySQL master di jam sepi."
 	wantG8f   = "Jalankan cadangan master, atau betulkan folder cadangan di halaman server master."
@@ -451,7 +452,10 @@ func TestGateClockIgnoresBacklogReport(t *testing.T) {
 func TestGateTLS(t *testing.T) {
 	g := newGateRig(t)
 	// A ready replica that does not verify the master's certificate: red
-	// on promote only.
+	// on promote only. Its report shows the channel to the master.
+	g.snap(g.rep, func(s *proto.HealthSnapshot) {
+		s.Replica = &proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SourceHost: "10.0.0.1", SourcePort: 3306}
+	})
 	if err := g.e.st.SetReplicaTLSVerified(g.rep.id, false); err != nil {
 		t.Fatal(err)
 	}
@@ -468,7 +472,7 @@ func TestGateTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRow(t, g.row(GatePromoteEmergency, "tls"), GateRed,
-		"Replika db-replica, db-b belum memeriksa sertifikat master.", wantG4g)
+		"Replika db-replica, db-b belum memeriksa sertifikat master.", wantG4gBoth)
 
 	// One that needs repointing is not counted.
 	for _, id := range []int64{g.rep.id, b.id} {

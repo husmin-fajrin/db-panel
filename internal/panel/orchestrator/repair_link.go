@@ -120,7 +120,7 @@ func (r *Runner) RepairOffer(rep store.Replica) (RepairOffer, error) {
 	if err != nil {
 		return fail(err)
 	}
-	busy, err := r.repairBusy(topo, rep.ServerID)
+	_, busy, err := r.repairBlocker(topo, rep.ServerID)
 	if err != nil {
 		return fail(err)
 	}
@@ -170,24 +170,31 @@ func (r *Runner) RepairOffer(rep store.Replica) (RepairOffer, error) {
 	return offer, nil
 }
 
-// repairBusy reports whether something that must finish first works on the
-// replica or its master: a job of the replica, Siapkan master or "Wajibkan
-// pemeriksaan sertifikat TLS" of the master (which change what the replica
-// connects to), or a promote of the topology that runs or may still replace
-// the master.
-func (r *Runner) repairBusy(topo store.Topology, serverID int64) (bool, error) {
-	if _, busy, err := r.d.Store.ActiveJobForServer(serverID); err != nil || busy {
-		return busy, err
+// repairBlocker reports whether something that must finish first works on the
+// replica or its master: a job of the replica, Siapkan master of the master
+// (which changes what the replica connects to), or a promote of the topology
+// that runs or may still replace the master. server is the one that job is
+// on; the master's when the promote's record or job cannot be read.
+func (r *Runner) repairBlocker(topo store.Topology, serverID int64) (server int64, busy bool, err error) {
+	if _, busy, err = r.d.Store.ActiveJobForServer(serverID); err != nil || busy {
+		return serverID, busy, err
 	}
 	j, busy, err := r.d.Store.ActiveJobForServer(topo.MasterServerID)
-	if err != nil || (busy && (j.Kind == KindPrepareMaster || j.Kind == KindTightenTLS)) {
-		return err == nil, err
+	if err != nil || (busy && j.Kind == KindPrepareMaster) {
+		return topo.MasterServerID, err == nil, err
 	}
-	if _, busy, err = r.d.Store.ActiveJobForTopology(topo.ID, KindPromotePlanned, KindPromoteEmergency); err != nil || busy {
-		return busy, err
+	j, busy, err = r.d.Store.ActiveJobForTopology(topo.ID, KindPromotePlanned, KindPromoteEmergency)
+	if err != nil || busy {
+		return j.ServerID, busy, err
 	}
-	_, stand := r.masterBeingReplaced(topo)
-	return stand != promoteOver, nil
+	prom, stand := r.masterBeingReplaced(topo)
+	if stand == promoteOver {
+		return 0, false, nil
+	}
+	if job, _, err := r.d.Store.GetJob(prom.JobID); err == nil {
+		return job.ServerID, true, nil
+	}
+	return topo.MasterServerID, true, nil
 }
 
 // refuseRepairToReplaced is the refusal of the repair, and of its Ulangi,

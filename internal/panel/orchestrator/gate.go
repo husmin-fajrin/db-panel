@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -200,13 +201,20 @@ const (
 	textG3f = "Selaraskan jam server itu dan host panel dengan NTP (di server: timedatectl set-ntp true), klik Periksa " +
 		"sekarang di halaman server, lalu muat ulang halaman ini."
 	textG4a = "Master %s belum punya sertifikat MySQL dari panel."
-	textG4f = "Pasang sertifikat MySQL di halaman server master, lalu jalankan Wajibkan pemeriksaan sertifikat TLS di " +
-		"halaman master."
-	textG4b = "Replika %s belum memeriksa sertifikat master." // the names, joined with ", "
-	textG4g = "Jalankan Wajibkan pemeriksaan sertifikat TLS di halaman master."
-	textG5a = "Disk %s terpakai %d%% (ambang kritis %d%%)."
-	textG5f = "Kosongkan ruang di server itu, klik Periksa sekarang di halaman server, lalu muat ulang halaman ini."
-	textG6a = "Agent di %s masuk ke MySQL sebagai root."
+	textG4f = "Pasang sertifikat MySQL di halaman server master, lalu muat ulang halaman ini." // P551, master
+	textG4b = "Replika %s belum memeriksa sertifikat master."                                  // the names, joined with ", "
+	// The fix of a replica of textG4b, by what RepairOffer answers for it:
+	// textG4g is P551, textG4gBusy P551a (the %s names the server the
+	// unfinished job is on), textG4gHeld P551b, textG4gSource P551c.
+	textG4g     = "Buka halaman replika %s dan tekan Perbaiki sambungan replikasi."
+	textG4gBusy = "Pekerjaan di %s belum selesai. Buka halaman Pekerjaan, selesaikan atau tunggu pekerjaan itu, lalu " +
+		"muat ulang halaman ini."
+	textG4gHeld = "Replikasi di %s sedang ditahan. Buka halaman replika itu dan ikuti langkah yang tertulis di sana, " +
+		"lalu muat ulang halaman ini."
+	textG4gSource = "Replikasi di %s tidak mengikuti master ini. Buka halaman replika itu dan jalankan Resync ulang."
+	textG5a       = "Disk %s terpakai %d%% (ambang kritis %d%%)."
+	textG5f       = "Kosongkan ruang di server itu, klik Periksa sekarang di halaman server, lalu muat ulang halaman ini."
+	textG6a       = "Agent di %s masuk ke MySQL sebagai root."
 	// textG6f's %s is the label of the button that posts
 	// /servers/{id}/mysql/refresh (server_detail.html).
 	textG6f = "Buat akun MySQL khusus panel lalu hubungkan lagi (Panduan, \"Memperbaiki baris merah\"). Bila akunnya " +
@@ -605,13 +613,16 @@ func clockDiffWords(d time.Duration) string {
 }
 
 // tlsRow: the master holds the panel's MySQL certificate (G4a) and, on a
-// promote, every running replica verifies it (G4b).
+// promote, every running replica verifies it (G4b). The fix names each red
+// replica's way out; without the master's certificate no way out of a replica
+// works, so only the certificate's is named.
 func (c *gateCtx) tlsRow() (GateRow, error) {
 	var vs []verdict
-	fix := textG4g
+	var fixes []string
+	noCert := false
 	if _, err := c.r.d.Store.GetServerTLS(c.master.srv.ID); errors.Is(err, store.ErrNotFound) {
 		vs = append(vs, red(textG4a, c.master.srv.Name))
-		fix = textG4f
+		noCert = true
 	} else if err != nil {
 		return GateRow{}, fmt.Errorf("prasyarat: sertifikat master: %w", err)
 	}
@@ -630,12 +641,51 @@ func (c *gateCtx) tlsRow() (GateRow, error) {
 				return GateRow{}, fmt.Errorf("prasyarat: server #%d: %w", rep.ServerID, err)
 			}
 			names = append(names, srv.Name)
+			fix, err := c.unverifiedFix(rep, srv.Name)
+			if err != nil {
+				return GateRow{}, fmt.Errorf("prasyarat: perbaikan replika %s: %w", srv.Name, err)
+			}
+			if fix.text != "" && !slices.Contains(fixes, fix.text) {
+				fixes = append(fixes, fix.text)
+			}
 		}
 		if len(names) > 0 {
 			vs = append(vs, red(textG4b, strings.Join(names, ", ")))
 		}
 	}
+	fix := strings.Join(fixes, " ")
+	if noCert {
+		fix = textG4f
+	}
 	return combine(keyTLS, labelTLS, vs, fix), nil
+}
+
+// unverifiedFix is the way out of the replica rep, on the server named name,
+// that does not verify the master's certificate. "" for a quarantined server
+// (RepairOtherState): none of these ways is one for it. The text is the fix.
+func (c *gateCtx) unverifiedFix(rep store.Replica, name string) (verdict, error) {
+	offer, err := c.r.RepairOffer(rep)
+	if err != nil {
+		return verdict{}, err
+	}
+	switch offer.State {
+	case RepairOffered:
+		return verdict{text: fmt.Sprintf(textG4g, name)}, nil
+	case RepairBusy:
+		id, busy, err := c.r.repairBlocker(*c.topo, rep.ServerID)
+		if err != nil {
+			return verdict{}, err
+		}
+		if busy && id != rep.ServerID {
+			name = c.r.nameOf(id)
+		}
+		return verdict{text: fmt.Sprintf(textG4gBusy, name)}, nil
+	case RepairHeld:
+		return verdict{text: fmt.Sprintf(textG4gHeld, name)}, nil
+	case RepairOtherSource:
+		return verdict{text: fmt.Sprintf(textG4gSource, name)}, nil
+	}
+	return verdict{}, nil
 }
 
 // diskRow: each server's data directory under the critical threshold or

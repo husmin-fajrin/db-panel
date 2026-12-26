@@ -35,7 +35,6 @@ const (
 	ActUnlockMaster       = "unlock_master"
 	ActPrepareMasterAgain = "prepare_master_again"
 	ActMySQLTLS           = "mysql_tls"
-	ActTightenTLS         = "tighten_tls"
 	// ActPromote starts the promotion of a replica of the master.
 	ActPromote = "promote"
 	// The quarantined old master after a promotion (spec 5.4): rebuild it
@@ -105,7 +104,7 @@ var jobActions = []string{ActJobRetry, ActJobApprove, ActJobOpenMaster, ActJobCo
 
 // confirmActions are the actions POST /confirm issues tokens for.
 var confirmActions = []string{ActResync, ActDetach, ActDeleteServer, ActRemoveDatabases, ActCreateReplica, ActAddDatabases, ActUnlockMaster,
-	ActPrepareMasterAgain, ActMySQLTLS, ActTightenTLS, ActPromote, ActCertUpload, ActCertRevert, ActCertNames,
+	ActPrepareMasterAgain, ActMySQLTLS, ActPromote, ActCertUpload, ActCertRevert, ActCertNames,
 	ActRebuildOldMaster, ActSalvageDownload, ActSalvageDelete, ActRepairToken, ActMasterSource, ActPrepareMaster,
 	ActConnectMySQL, ActStopReplica, ActTelegram}
 
@@ -386,9 +385,6 @@ func (a *app) confirmRefused(w http.ResponseWriter, r *http.Request, action, tar
 		}
 		p.Flash = msgConfirmInvalid
 		a.renderDatabases(w, http.StatusForbidden, p)
-	case action == ActTightenTLS:
-		// The button is on the master page.
-		a.showError(w, r, srv, http.StatusForbidden, msgConfirmInvalid)
 	case targetKind == auditServer:
 		a.renderServer(w, r, srv, serverView{Status: http.StatusForbidden, Flash: msgConfirmInvalid})
 	default:

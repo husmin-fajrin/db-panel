@@ -919,7 +919,7 @@ func TestLeftoverAfterCopyStarted(t *testing.T) {
 // TestTLSSkipsFailedRebuild (G-5): an old master left by a failed rebuild
 // (its agent still quarantined) is treated like a quarantined one by the
 // certificate jobs: no renewal, StartMySQLTLS and a retry of a certificate
-// job refused, Perketat leaves it out. No certificate job supersedes the
+// job refused. No certificate job supersedes the
 // failed rebuild.
 func TestTLSSkipsFailedRebuild(t *testing.T) {
 	g := rebuildRig(t)

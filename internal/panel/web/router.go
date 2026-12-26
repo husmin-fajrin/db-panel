@@ -283,7 +283,6 @@ func newRouter(d Deps) (http.Handler, []string) {
 	handle("GET /masters/{id}", authed(a.masterDetail))
 	handle("POST /masters/{id}/source", authedPost(a.setMasterSource))
 	handle("POST /masters/{id}/unlock", authedPost(a.unlockMaster))
-	handle("POST /masters/{id}/tighten-tls", authedPost(a.tightenTLS))
 	handle("GET /masters/{id}/promote", authed(a.promoteForm))
 	handle("POST /masters/{id}/promote", authedPost(a.startPromote))
 	handle("GET /masters/{id}/cutover", authed(a.cutoverPage))

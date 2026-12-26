@@ -440,8 +440,8 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 	c.send("servers", map[string]any{"tour": round1})
 
 	// Round "unverified": replika-a's link without certificate
-	// verification, as a panel before TLS verification left it (Wajibkan
-	// pemeriksaan sertifikat TLS). A round of its own: while it lasts the
+	// verification, as a panel before TLS verification left it: the master
+	// page marks it and the replica page offers the repair. A round of its own: while it lasts the
 	// gate refuses what the other rounds open (Resync ulang, Tambah
 	// database).
 	// The link itself, not only the panel's record of it: the record follows
@@ -459,7 +459,8 @@ func TestE2EBrowserCSPTour(t *testing.T) {
 	}
 	setVerify(0)
 	waitForWithin(t, e2eWait, ra.name+" unverified", func() bool { return !verified() })
-	c.send("unverified", map[string]any{"tour": []tourEntry{entry("GET /masters/{id}", "/masters/"+id(m.srv()))}})
+	c.send("unverified", map[string]any{"tour": []tourEntry{entry("GET /masters/{id}", "/masters/"+id(m.srv())),
+		entry("GET /replicas/{id}", "/replicas/"+id(ra.srv()))}})
 	setVerify(1)
 	waitForWithin(t, e2eWait, ra.name+" verified again", verified)
 

@@ -705,31 +705,33 @@ tidak, pekerjaan gagal tanpa mencatat apa pun).
 - **Pasang sertifikat MySQL** di halaman server (dengan konfirmasi kata
   sandi) memasang atau memperbarui sertifikat server yang sudah ada.
   Halaman server menampilkan nomor seri dan masa berlakunya.
-- **Wajibkan pemeriksaan sertifikat TLS** di halaman master (dengan konfirmasi
-  kata sandi) untuk topologi yang dibuat sebelum versi ini, atau bila ada
-  replika yang belum memverifikasi master: panel memasang sertifikat di
-  master, lalu untuk tiap replika memasang sertifikatnya dan menyambungkan
-  ulang replikasinya dengan verifikasi (replikasi berhenti beberapa detik
-  dan selama itu replika tampil **Dihentikan**, tanpa peringatan; bila
-  replikasi gagal dijalankan lagi, replika tetap Dihentikan sampai
-  **Ulangi** atau **Start replika**; replika yang dihentikan lewat **Stop
-  replika** tetap berhenti). Replika
-  yang sedang tidak terjangkau atau punya pekerjaan lain dilewati
-  ("replika tidak terjangkau; ulangi nanti") tanpa menggagalkan
-  pekerjaan; jalankan lagi nanti. Replika baru ditandai terverifikasi
-  setelah thread IO-nya terlihat tersambung dengan
-  `SOURCE_SSL_VERIFY_SERVER_CERT=1` (panel menunggu paling lama 1 menit;
-  bila belum, tahap itu gagal dan bisa di-**Ulangi**; bila thread IO
-  menolak sertifikat master, pekerjaan gagal: agent menolak mengembalikan
-  replikasi tanpa verifikasi, jadi replika tetap Dihentikan; perbaiki
-  sertifikat master, lalu **Ulangi**). **Buat replika** dan pengarahan ulang saat promote memakai
-  aturan yang sama. Setelah itu tandanya mengikuti laporan kesehatan replika
-  siap yang agent-nya sama versinya dengan panel: ditandai saat thread IO
-  tersambung dengan verifikasi ke sumber topologi dan master punya
-  sertifikat panel (misalnya replika yang dihentikan operator lalu
-  dijalankan lagi), dan dicabut bila laporan menunjukkan verifikasi mati. Kotak ini tampil selama master belum
-  punya sertifikat atau ada replika dengan peringatan **Sambungan
-  replikasi belum diverifikasi**.
+- **Replika yang belum memverifikasi master** (topologi yang dibuat versi
+  lama) tampil di halaman master dengan peringatan **Sambungan replikasi belum
+  diverifikasi**. Pemeriksaan sertifikat tidak lagi menjadi langkah
+  tersendiri: **Siapkan master** memasang sertifikat master, dan **Buat
+  replika**, **Resync ulang**, serta **Perbaiki sambungan replikasi**
+  menyambungkan replikasi dengan verifikasi. Untuk replika yang bertanda itu,
+  tekan **Perbaiki sambungan replikasi** di halaman replikanya; master harus
+  sudah punya sertifikat dari panel (**Pasang sertifikat MySQL** di halaman
+  servernya). Replika baru ditandai terverifikasi setelah thread IO-nya
+  terlihat tersambung dengan `SOURCE_SSL_VERIFY_SERVER_CERT=1` (panel
+  menunggu paling lama 1 menit; bila belum, pekerjaan gagal dan bisa
+  di-**Ulangi**). Pengarahan ulang saat promote memakai aturan yang sama.
+  Setelah itu tandanya mengikuti laporan kesehatan replika siap yang agent-nya
+  sama versinya dengan panel: ditandai saat thread IO tersambung dengan
+  verifikasi ke sumber topologi dan master punya sertifikat panel (misalnya
+  replika yang dihentikan operator lalu dijalankan lagi), dan dicabut bila
+  laporan menunjukkan verifikasi mati.
+- **Pekerjaan pemeriksaan sertifikat dari versi panel sebelumnya** (tombol
+  tersendiri di halaman master yang sekarang sudah tidak ada) tetap tercantum
+  di **Pekerjaan** dan **Audit**. Yang terputus oleh pembaruan panel gagal
+  dengan "panel dimulai ulang saat job berjalan"; replikasi yang dihentikannya
+  dijalankan lagi bila agent replikanya tersambung, dan bila tidak bisa,
+  replika itu tidak lagi ditandai dihentikan oleh panel (pakai **Start
+  replika**). Pekerjaan itu tidak bisa diulang:
+  "Pekerjaan jenis ini sudah tidak ada di panel ini, jadi tidak bisa diulang.
+  Bila halaman master menandai sebuah replika "Sambungan replikasi belum
+  diverifikasi", buka halaman replika itu."
 - **Perpanjangan otomatis:** panel memeriksa setiap hari (pertama kali 10
   menit setelah start) dan menjalankan **Pasang sertifikat MySQL** sendiri
   untuk sertifikat yang habis dalam 30 hari, bila agent-nya terhubung dan
@@ -962,10 +964,7 @@ mungkin dikarantina.
 
 Karena memasang sertifikat butuh persetujuan, panel tidak memasang
 sertifikat MySQL baru di server yang dikarantina. Perpanjangan sertifikat
-harian dan **Wajibkan pemeriksaan sertifikat TLS** melewatinya; selama bangun ulangnya masih
-berjalan, **Wajibkan pemeriksaan sertifikat TLS** ditolak seperti untuk
-replika lain yang sibuk ("replika <server> masih punya pekerjaan yang
-belum selesai"). Memasang sertifikat MySQL di sana, atau
+harian melewatinya. Memasang sertifikat MySQL di sana, atau
 mengulang pekerjaan sertifikatnya, ditolak dengan "Server ini dikarantina
 (quarantined); sertifikat MySQL-nya dipasang lagi saat dibangun ulang
 sebagai replika." Sertifikat baru dipasang saat server itu dibangun ulang.
@@ -2023,8 +2022,8 @@ dicatat di **Audit**.
 Tombol yang merusak atau sulit dibatalkan (Resync ulang, Lepas replika,
 Hapus server, Buat replika, Tambah database, Lepas database, Buka kunci
 master, Siapkan sebagai master
-untuk server yang sudah menjadi master, Pasang sertifikat MySQL, dan
-Wajibkan pemeriksaan sertifikat TLS; juga unggah sertifikat HTTPS, Kembali ke
+untuk server yang sudah menjadi master, dan Pasang sertifikat MySQL;
+juga unggah sertifikat HTTPS, Kembali ke
 sertifikat panel, dan Nama dan alamat tambahan di Pengaturan) meminta kata
 sandi panel Anda lagi, dan nama server bila disebut di bawah. Konfirmasi
 itu berlaku 2 menit untuk satu tindakan saja; salah kata sandi dicatat di
@@ -8039,12 +8038,19 @@ timedatectl set-ntp true
 
 Tertulis: "Master <server> belum punya sertifikat MySQL dari panel."
 
-Perbaikan: "Pasang sertifikat MySQL di halaman server master, lalu jalankan
-Wajibkan pemeriksaan sertifikat TLS di halaman master."
+Perbaikan: "Pasang sertifikat MySQL di halaman server master, lalu muat ulang
+halaman ini."
 
-Atau tertulis: "Replika <server> belum memeriksa sertifikat master."
+Atau tertulis: "Replika <server> belum memeriksa sertifikat master." Di
+belakangnya perbaikan tiap replika itu, sesuai keadaannya:
 
-Perbaikan: "Jalankan Wajibkan pemeriksaan sertifikat TLS di halaman master."
+- "Buka halaman replika <server> dan tekan Perbaiki sambungan replikasi."
+- "Pekerjaan di <server> belum selesai. Buka halaman Pekerjaan, selesaikan
+  atau tunggu pekerjaan itu, lalu muat ulang halaman ini."
+- "Replikasi di <server> sedang ditahan. Buka halaman replika itu dan ikuti
+  langkah yang tertulis di sana, lalu muat ulang halaman ini."
+- "Replikasi di <server> tidak mengikuti master ini. Buka halaman replika itu
+  dan jalankan Resync ulang."
 
 #### Ruang disk
 
@@ -8430,8 +8436,9 @@ tidak ditolak: saluran replikasi yang sudah diatur tanpa verifikasi oleh versi
 lama. Saluran itu tetap dijalankan tanpa memeriksa sertifikat master (Start
 replika, perubahan filter database, start sampai GTID tertentu, menjalankan lagi
 saluran lama sesudah pengarahan ulang atau promote gagal, dan sambungan ulang
-MySQL sendiri) sampai panel mengarahkannya ulang dengan verifikasi (Wajibkan
-pemeriksaan sertifikat TLS). CLONE hanya memeriksa rantai sertifikat, bukan nama
+MySQL sendiri) sampai panel mengarahkannya ulang dengan verifikasi
+(**Perbaiki sambungan replikasi** di halaman replikanya, atau **Resync
+ulang**). CLONE hanya memeriksa rantai sertifikat, bukan nama
 host.
 
 - "perintah <perintah> ditolak: sertifikat MySQL server sumber wajib diperiksa,
@@ -8968,7 +8975,7 @@ sertifikat MySQL. Panel lalu menandainya **perlu dimutakhirkan**.
 belum punya sertifikat dari panel berhenti di tahap **Periksa master**;
 jalankan **Pasang sertifikat MySQL** di halaman server master dulu.
 **Siapkan master**, **Pasang sertifikat MySQL**,
-**Wajibkan pemeriksaan sertifikat TLS**, dan **Buat replika**/**Resync ulang**
+serta **Buat replika**/**Resync ulang**
 dengan agent lama di server itu gagal dengan "Agent di <server> versi
 lama dan belum mengenal sertifikat MySQL. Klik Pasang ulang agent di
 halaman server itu, jalankan perintahnya, lalu Ulangi." Perintah pemasangan baru memakai HTTPS
@@ -9010,8 +9017,9 @@ sebelum promote terencana berikutnya:
    langkahnya di panduan "Memperbaiki baris merah").
 4. Di halaman setiap master, pastikan master punya sertifikat MySQL dari
    panel (**Pasang sertifikat MySQL** di halaman servernya bila belum),
-   lalu jalankan **Wajibkan pemeriksaan sertifikat TLS** (baris
-   **Pemeriksaan sertifikat TLS**).
+   lalu untuk tiap replika yang bertanda **Sambungan replikasi belum
+   diverifikasi** tekan **Perbaiki sambungan replikasi** di halaman
+   replikanya (baris **Pemeriksaan sertifikat TLS**).
 5. Isi **Folder cadangan** di halaman setiap master (lihat "Cadangan
    (backup)" di "Pemantauan"), dan tekan **Tandai sudah** di **Pengaturan**
    untuk `panel.key` dan log audit bila keduanya memang sudah dikerjakan.

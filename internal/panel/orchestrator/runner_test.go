@@ -263,37 +263,6 @@ func TestPromoteRetryTokenOnlyBeforeSend(t *testing.T) {
 	}
 }
 
-// TestTightenTLSRetryTokenless: tightening TLS drops nothing; its Retry
-// needs no confirmation and no 24-hour limit applies.
-func TestTightenTLSRetryTokenless(t *testing.T) {
-	e := newEnv(t)
-	m, topo := e.readyMaster("db-master")
-	const id = "dddddddddddddddddddddddddddddddd"
-	b, _ := json.Marshal(jobState{})
-	if err := e.st.CreateJob(store.Job{ID: id, Kind: KindTightenTLS, ServerID: m.id, TopologyID: topo.ID,
-		ParamsJSON: string(b), CreatedAt: time.Now().Add(-72 * time.Hour)}, tightenStepNames(nil)); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.st.UpdateJob(id, store.JobFailed, 0, "gagal", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	m.fail("mysql.tlsRequest", "gagal lagi")
-	if drops, err := e.r.DropsData(id); err != nil || drops {
-		t.Fatalf("DropsData = %v, %v; want false", drops, err)
-	}
-	mark := m.mark()
-	if err := e.r.Retry(id, JobAck{}); err != nil {
-		t.Fatalf("Retry of tighten TLS without confirmation: %v", err)
-	}
-	e.waitJob(id, store.JobFailed)
-	if len(m.cmds(mark)) == 0 {
-		t.Fatal("the retry sent nothing to the master")
-	}
-	if st := e.storedState(id); !st.ConfirmedAt.IsZero() {
-		t.Fatalf("tokenless retry stored ConfirmedAt %v", st.ConfirmedAt)
-	}
-}
-
 // TestRetryRebuildRechecksConnections (decision 13): a Retry of the old
 // master's rebuild reads its connections again; the acknowledgement given
 // when the job started does not count, only the Retry's own.

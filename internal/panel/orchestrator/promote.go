@@ -2419,7 +2419,8 @@ func promoteRetryRefused(j store.Job) bool {
 }
 
 // RetryRefused is why Ulangi of the job is refused whatever is acked
-// (ErrPromoteRetryBeforePoint's text; T12b while the lock record of a
+// (textTightenGone for a job of a kind that is gone;
+// ErrPromoteRetryBeforePoint's text; T12b while the lock record of a
 // planned promote job not sent stands; T12 for such a job last confirmed
 // more than confirmMaxAge ago); "" when it is not, or when the job cannot
 // be read (Retry decides then). The job page hides Ulangi for it. It
@@ -2428,6 +2429,9 @@ func (r *Runner) RetryRefused(jobID string) string {
 	j, _, err := r.d.Store.GetJob(jobID)
 	if err != nil {
 		return ""
+	}
+	if j.Kind == KindTightenTLS {
+		return textTightenGone
 	}
 	if promoteRetryRefused(j) {
 		return ErrPromoteRetryBeforePoint.Error()
@@ -2453,6 +2457,10 @@ func (r *Runner) RetryRefused(jobID string) string {
 	}
 	return ""
 }
+
+// textTightenGone is P715: Ulangi of a tighten_tls job of an older panel.
+const textTightenGone = "Pekerjaan jenis ini sudah tidak ada di panel ini, jadi tidak bisa diulang. Bila halaman " +
+	"master menandai sebuah replika \"Sambungan replikasi belum diverifikasi\", buka halaman replika itu."
 
 // ErrPromoteRetryStale (T12) refuses Ulangi of a planned promote job not
 // sent whose last confirmation is more than confirmMaxAge old.

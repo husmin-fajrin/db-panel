@@ -156,54 +156,6 @@ func TestProbeErrorsLabelled(t *testing.T) {
 	}
 }
 
-// TestRevertUnverifiedLabelsSecondError: when putting replication back
-// without verification fails too, that second failure is the agent's
-// words labelled; the hub's timeout is not.
-func TestRevertUnverifiedLabelsSecondError(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		err  error // the second configureReplication's answer
-		want string
-	}{
-		{"agent", errors.New(hostileText), "(" + agentLabelOf("replica1") + hostileFlat + ")"},
-		{"hub timeout", nil, "(batas waktu perintah habis)"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			e := newEnv(t)
-			m, topo := e.readyMaster("db-master")
-			r := e.followingReplica(topo, "a")
-			starts := 0
-			r.on("mysql.startReplica", func(json.RawMessage) (any, error) {
-				starts++
-				if starts == 1 {
-					return nil, errors.New("replika gagal tersambung")
-				}
-				return nil, nil
-			})
-			configures := 0
-			r.on("mysql.configureReplication", func(json.RawMessage) (any, error) {
-				configures++
-				if configures == 2 && c.err != nil {
-					return nil, c.err
-				}
-				return nil, nil
-			})
-			if c.err == nil {
-				e.hub.Attach(r.id, &nthConn{Conn: r.conn, cmd: "mysql.configureReplication", n: 2, err: hubTimeout})
-			}
-			id, err := e.r.StartTightenTLS(context.Background(), m.id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			j, _ := e.waitJob(id, store.JobFailed)
-			e.waitIdle(id)
-			if !strings.Contains(j.Error, "mengembalikan replikasi tanpa verifikasi juga gagal "+c.want) {
-				t.Fatalf("job error = %q, want %q", j.Error, c.want)
-			}
-		})
-	}
-}
-
 // TestUnverifiedTextLabelsIOError: the receiver's IO error in the words
 // about an unverified link is the agent's, labelled and one line.
 func TestUnverifiedTextLabelsIOError(t *testing.T) {

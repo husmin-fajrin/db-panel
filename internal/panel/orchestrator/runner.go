@@ -2,7 +2,7 @@
 // (prepare_master), "Buat replika" (create_replica), "Resync ulang"
 // (resync_replica), adding or removing databases on a running replica
 // (add_databases, remove_databases), and the MySQL certificates
-// (mysql_tls, tighten_tls; see tls.go), and the promotion of a replica to
+// (mysql_tls; see tls.go), and the promotion of a replica to
 // master (promote_planned, promote_emergency; see promote.go). It also runs
 // the direct controls
 // (stop, start, lock, detach, delete), which are single agent commands
@@ -50,8 +50,10 @@ const (
 	KindAddDatabases    = "add_databases"
 	KindRemoveDatabases = "remove_databases"
 	KindResyncReplica   = "resync_replica"
-	KindMySQLTLS        = "mysql_tls"   // "Pasang sertifikat MySQL"
-	KindTightenTLS      = "tighten_tls" // "Wajibkan pemeriksaan sertifikat TLS"
+	KindMySQLTLS        = "mysql_tls" // "Pasang sertifikat MySQL"
+	// KindTightenTLS is a job kind of older panels: no job of it is started or
+	// run again. Its stored rows are still listed.
+	KindTightenTLS = "tighten_tls"
 	// "Perbaiki sambungan replikasi" (repair_link.go): a replica's new
 	// account, without copying data.
 	KindRepairLink = "repair_link"
@@ -1404,6 +1406,9 @@ func (r *Runner) retry(jobID string, ack JobAck, chosen *sentChoice) error {
 		if j, err = r.clearChosenFlag(j, chosen != nil); err != nil {
 			return err
 		}
+		if j.Kind == KindTightenTLS {
+			return errors.New(textTightenGone)
+		}
 		if err := r.refuseRetryWhileUnlocking(j); err != nil {
 			return err
 		}
@@ -1721,11 +1726,41 @@ func (r *Runner) Resume(ctx context.Context) {
 	}()
 	r.startQuarantineRetry()
 	// Outside startMu: these call agents.
+	//
+	// A tighten_tls job of an older panel may have left a replica stopped and
+	// marked paused (TightenPaused). Replication is started again when the
+	// agent is online; the mark is cleared either way, so the replica's own
+	// health reports raise replica_stopped and its page offers Start replika
+	// instead of reading "Dihentikan" (stopped by the panel).
 	for _, j := range tighten {
 		if ctx.Err() != nil {
 			return
 		}
-		r.resumeTighten(ctx, j)
+		var st jobState
+		if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil {
+			r.log.Warn("job params unreadable", "job", j.ID, "err", err)
+			continue
+		}
+		id := st.TightenPaused
+		if id == 0 {
+			continue
+		}
+		jr := &jobRun{r: r, job: j, st: st, idx: j.CurrentStep}
+		if r.d.Hub.IsOnline(id) {
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelTimeout)
+			var rs proto.ReplicaStatus
+			if err := jr.hubCall(sctx, id, "mysql.startReplica", r.startReplicaParams(sctx, id), &rs); err != nil {
+				r.log.Warn("start replica left stopped by an older job", "job", j.ID, "server_id", id, "err", logErr(err))
+			} else {
+				jr.logHoldReleased(rs)
+			}
+			cancel()
+		}
+		if err := r.d.Store.SetReplicaPaused(id, false); err != nil {
+			r.log.Warn("clear paused of an older job", "job", j.ID, "server_id", id, "err", err)
+			continue
+		}
+		r.replicaChanged(id)
 	}
 }
 
@@ -1886,33 +1921,6 @@ func (r *Runner) latestRebuildSettled(serverID int64) (bool, error) {
 	return false, nil
 }
 
-// resumeTighten handles a tighten_tls job cut off by a restart while a
-// redirect had a replica stopped and marked paused (TightenPaused): as
-// cancelJob, it starts replication again (best effort). When that is not
-// possible (at startup the agent has rarely reconnected yet) the paused
-// mark is cleared anyway, so the replica's own health reports raise
-// replica_stopped instead of reading "Dihentikan" (stopped by the panel)
-// with no alert.
-func (r *Runner) resumeTighten(ctx context.Context, j store.Job) {
-	var st jobState
-	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil {
-		r.log.Warn("job params unreadable", "job", j.ID, "err", err)
-		return
-	}
-	id := st.TightenPaused
-	if id == 0 {
-		return
-	}
-	jr := &jobRun{r: r, job: j, st: st, idx: j.CurrentStep}
-	if r.d.Hub.IsOnline(id) {
-		jr.restartReplica(ctx, id)
-	}
-	if jr.st.TightenPaused == id {
-		r.log.Warn("replica left stopped by a redirect cut off by a restart; unmarked as paused", "job", j.ID, "server_id", id)
-		jr.unpause(id)
-	}
-}
-
 // stepName is the title of step idx of the stored job; "" when unknown.
 func (r *Runner) stepName(jobID string, idx int) string {
 	_, steps, err := r.d.Store.GetJob(jobID)
@@ -2017,11 +2025,6 @@ func (r *Runner) cancelJob(lj *liveJob, j store.Job, rows []store.JobStep) {
 		// Replication is left as the canceled step left it; the next
 		// add job restores the filter and starts it.
 		jr.setReplicaState(store.ReplicaAttention, "dibatalkan saat "+stepTitle(j.Kind, j.CurrentStep))
-	case j.Kind == KindTightenTLS:
-		// A redirect cut off may have left the replica stopped.
-		if id, repoint, ok := st.tightenReplicaAt(j.CurrentStep); ok && repoint {
-			jr.restartReplica(ctx, id)
-		}
 	case isPromote(j.Kind):
 		// Cancel refuses a promotion past its point of no return.
 		jr.promoteUndo(ctx)
@@ -2211,12 +2214,8 @@ type jobState struct {
 	// the panel signed for it (public data; the key stays on the server).
 	TLSCSR  string `json:"tls_csr,omitempty"`
 	TLSCert string `json:"tls_cert,omitempty"`
-	// tighten_tls: the topology's replicas, in step order, and those whose
-	// steps were skipped, with the reason.
-	TightenReplicas []int64          `json:"tighten_replicas,omitempty"`
-	TightenSkipped  map[int64]string `json:"tighten_skipped,omitempty"`
-	// TightenPaused is the replica the redirect marked paused while its
-	// replication is stopped (0: none); cleared once it runs again.
+	// TightenPaused is read from a tighten_tls job of an older panel: the
+	// replica it marked paused while its replication was stopped (Resume).
 	TightenPaused int64 `json:"tighten_paused,omitempty"`
 
 	// promote_planned and promote_emergency (promote.go); MasterServerID
@@ -2443,8 +2442,6 @@ func (r *Runner) newRun(lj *liveJob, j store.Job, rows []store.JobStep) (*jobRun
 		jr.steps = jr.removeDatabasesSteps()
 	case KindMySQLTLS:
 		jr.steps = jr.mysqlTLSSteps()
-	case KindTightenTLS:
-		jr.steps = jr.tightenTLSSteps(rows)
 	case KindPromotePlanned:
 		jr.steps = jr.promotePlannedSteps()
 	case KindPromoteEmergency:

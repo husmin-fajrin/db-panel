@@ -948,7 +948,7 @@ func TestRepairStoredSettings(t *testing.T) {
 	wantCalls(t, f)
 	// Another action's token does not do.
 	rec = e.do("POST", "/masters/1/unlock", withToken(t, e, url.Values{"confirm_name": {"db-master"}, "repair": {"1"}},
-		web.ActTightenTLS, "server", 1), c)
+		web.ActMySQLTLS, "server", 1), c)
 	wantCode(t, rec, http.StatusForbidden)
 	wantCalls(t, f)
 

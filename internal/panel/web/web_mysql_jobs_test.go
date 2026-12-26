@@ -384,14 +384,6 @@ func (f *fakeOrch) StartMySQLTLS(_ context.Context, serverID int64) (string, err
 	return f.nextID, nil
 }
 
-func (f *fakeOrch) StartTightenTLS(_ context.Context, masterServerID int64) (string, error) {
-	f.record(fmt.Sprintf("tighten-tls %d", masterServerID))
-	if f.err != nil {
-		return "", f.err
-	}
-	return f.nextID, nil
-}
-
 func (f *fakeOrch) Approve(id string, ack orchestrator.JobAck) error {
 	return f.jobAck("approve "+id, id, ack)
 }
@@ -1534,7 +1526,7 @@ func TestMySQLTLSButtonNeedsToken(t *testing.T) {
 	wantCode(t, rec, http.StatusForbidden)
 	wantCalls(t, f)
 	// A token for another action does not do.
-	rec = e.do("POST", "/servers/1/mysql-tls", withToken(t, e, url.Values{}, web.ActTightenTLS, "server", 1), c)
+	rec = e.do("POST", "/servers/1/mysql-tls", withToken(t, e, url.Values{}, web.ActPrepareMasterAgain, "server", 1), c)
 	wantCode(t, rec, http.StatusForbidden)
 	wantCalls(t, f)
 
@@ -1559,72 +1551,10 @@ func TestMySQLTLSButtonNeedsToken(t *testing.T) {
 	wantNoBody(t, rec, "Belum ada sertifikat MySQL dari panel")
 }
 
-func TestTightenTLSBoxShownByCondition(t *testing.T) {
-	e, f, _ := newMySQLEnv(t)
-	c := e.cookie()
-	master := e.pairedOnline(t, "db-master")
-	topo := e.makeMaster(t, master, shopDatabases...)
-	replica := e.pairedOnline(t, "db-replika")
-	if _, err := e.st.AddReplica(topo.ID, replica.ID, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.st.SetReplicaState(replica.ID, store.ReplicaReady, ""); err != nil {
-		t.Fatal(err)
-	}
-	const box = "Wajibkan pemeriksaan sertifikat TLS"
-	const warn = "Sambungan replikasi belum diverifikasi"
-
-	// The master has no certificate from the panel, the replica is not
-	// verified: the box and the replica's warning.
-	rec := e.do("GET", "/masters/1", nil, c)
-	wantCode(t, rec, http.StatusOK)
-	wantBody(t, rec, box, `action="/masters/1/tighten-tls"`,
-		`data-confirm-action="tighten_tls" data-confirm-kind="server" data-confirm-id="1"`, warn)
-
-	// The master has one, the replica still not verified: still shown.
-	if err := e.st.SetServerTLS(store.ServerTLS{ServerID: master.ID, CertSerial: "01", NotAfter: time.Now().AddDate(2, 0, 0),
-		InstalledAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	wantBody(t, e.do("GET", "/masters/1", nil, c), box, warn)
-
-	// Everything verified: neither.
-	if err := e.st.SetReplicaTLSVerified(replica.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	wantNoBody(t, e.do("GET", "/masters/1", nil, c), box, warn, `action="/masters/1/tighten-tls"`)
-
-	// A master without replicas and without a certificate: the box (its
-	// own certificate is still missing), no replica warning.
-	other := e.pairedOnline(t, "db-sendiri")
-	e.makeMaster(t, other)
-	rec = e.do("GET", fmt.Sprintf("/masters/%d", other.ID), nil, c)
-	wantBody(t, rec, box)
-	wantNoBody(t, rec, warn)
-
-	// The post needs the password confirmation.
-	rec = e.do("POST", "/masters/1/tighten-tls", url.Values{}, c)
-	wantCode(t, rec, http.StatusForbidden)
-	wantCalls(t, f)
-	rec = e.do("POST", "/masters/1/tighten-tls", withToken(t, e, url.Values{}, web.ActMySQLTLS, "server", 1), c)
-	wantCode(t, rec, http.StatusForbidden)
-	wantCalls(t, f)
-	rec = e.do("POST", "/masters/1/tighten-tls", withToken(t, e, url.Values{}, web.ActTightenTLS, "server", 1), c)
-	wantCode(t, rec, http.StatusSeeOther)
-	wantLocation(t, rec, "/jobs/"+f.nextID)
-	wantCalls(t, f, "tighten-tls 1")
-
-	f.err = errors.New("replika db-replika masih punya pekerjaan yang belum selesai")
-	rec = e.do("POST", "/masters/1/tighten-tls", withToken(t, e, url.Values{}, web.ActTightenTLS, "server", 1), c)
-	wantCode(t, rec, http.StatusBadRequest)
-	wantBody(t, rec, "replika db-replika masih punya pekerjaan yang belum selesai")
-}
-
-// TestNoOperatorTextSaysPerketat: the tighten_tls action is named
-// "Wajibkan pemeriksaan sertifikat TLS" wherever an operator reads it. No
-// template, no string literal in the panel's non-test Go code (comments
-// do not count; a "+"-joined chain of literals is checked as a whole),
-// and no line of README.md says the old name "Perketat".
+// TestNoOperatorTextSaysPerketat: the old name "Perketat" is said nowhere an
+// operator reads: no template, no string literal in the panel's non-test Go
+// code (comments do not count; a "+"-joined chain of literals is checked as a
+// whole), and no line of README.md.
 func TestNoOperatorTextSaysPerketat(t *testing.T) {
 	const old = "perketat"
 	has := func(s string) bool { return strings.Contains(strings.ToLower(s), old) }

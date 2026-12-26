@@ -775,63 +775,6 @@ func TestRebuildApprovalUsable(t *testing.T) {
 	}
 }
 
-// TestTightenTLSLeavesOutQuarantined: a quarantined server with a replica
-// row (its rebuild failed) gets no tighten steps and no TLS command.
-func TestTightenTLSLeavesOutQuarantined(t *testing.T) {
-	e := newEnv(t)
-	m, topo := e.readyMaster("db-master")
-	e.followingReplica(topo, "a")
-	q := e.agent("db-old", "10.0.0.9")
-	if _, err := e.st.AddReplica(topo.ID, q.id, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.st.SetReplicaState(q.id, store.ReplicaFailed, "gagal"); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.st.SetServerRole(q.id, store.RoleQuarantined); err != nil {
-		t.Fatal(err)
-	}
-	id, err := e.r.StartTightenTLS(context.Background(), m.id)
-	if err != nil {
-		t.Fatalf("StartTightenTLS: %v", err)
-	}
-	_, steps := e.waitJob(id, store.JobSucceeded)
-	if got, want := stepNames(steps), []string{"Pasang sertifikat di master", "Pasang sertifikat di replica1",
-		"Arahkan ulang replica1 dengan verifikasi"}; !slices.Equal(got, want) {
-		t.Fatalf("steps = %q, want %q", got, want)
-	}
-	if st := e.storedState(id); slices.Contains(st.TightenReplicas, q.id) {
-		t.Fatalf("tighten replicas %v hold the quarantined server", st.TightenReplicas)
-	}
-	if n := len(q.cmds(0)); n != 0 {
-		t.Fatalf("the quarantined server got %v", q.cmds(0))
-	}
-}
-
-// TestTightenTLSWaitsForQuarantinedReplicaJob: a quarantined server with
-// a job still running (its rebuild) refuses the tighten job as any busy
-// replica does; it is left out only when it has no active job.
-func TestTightenTLSWaitsForQuarantinedReplicaJob(t *testing.T) {
-	e := newEnv(t)
-	m, topo := e.readyMaster("db-master")
-	e.followingReplica(topo, "a")
-	q := e.agent("db-old", "10.0.0.9")
-	if _, err := e.st.AddReplica(topo.ID, q.id, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.st.SetServerRole(q.id, store.RoleQuarantined); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.st.CreateJob(store.Job{ID: "rebuild", Kind: KindCreateReplica, ServerID: q.id, TopologyID: topo.ID,
-		ParamsJSON: `{"rebuild_old_master":true}`, CreatedAt: time.Now()}, []string{"x"}); err != nil {
-		t.Fatal(err)
-	}
-	_, err := e.r.StartTightenTLS(context.Background(), m.id)
-	if !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), "db-old") {
-		t.Fatalf("StartTightenTLS with the quarantined server's rebuild running = %v, want busy", err)
-	}
-}
-
 // TestRetryMySQLTLSRefusedWhenQuarantined: a mysql_tls job that failed
 // before its server was quarantined is not retried (P15).
 func TestRetryMySQLTLSRefusedWhenQuarantined(t *testing.T) {

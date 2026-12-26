@@ -244,103 +244,6 @@ func TestCreateReplicaVerifiesWhenMasterHasCert(t *testing.T) {
 	}
 }
 
-func TestTightenTLSSkipsOfflineReplica(t *testing.T) {
-	e := newEnv(t)
-	m, topo := e.readyMaster("db-master")
-	r1 := e.followingReplica(topo, "a")
-	r2 := e.agent("replica2", "10.0.0.3")
-	if _, err := e.st.AddReplica(topo.ID, r2.id, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.st.SetReplicaState(r2.id, store.ReplicaReady, ""); err != nil {
-		t.Fatal(err)
-	}
-	r2.detach()
-
-	id, err := e.r.StartTightenTLS(context.Background(), m.id)
-	if err != nil {
-		t.Fatalf("StartTightenTLS: %v", err)
-	}
-	j, steps := e.waitJob(id, store.JobSucceeded)
-	if j.Kind != KindTightenTLS || j.ServerID != m.id || j.TopologyID != topo.ID {
-		t.Fatalf("job = %+v", j)
-	}
-	if got, want := stepNames(steps), []string{"Pasang sertifikat di master", "Pasang sertifikat di replica1",
-		"Arahkan ulang replica1 dengan verifikasi", "Pasang sertifikat di replica2",
-		"Arahkan ulang replica2 dengan verifikasi"}; !slices.Equal(got, want) {
-		t.Fatalf("steps = %q, want %q", got, want)
-	}
-	if got, want := stepStatuses(steps), []string{store.StepDone, store.StepDone, store.StepDone, store.StepSkipped,
-		store.StepSkipped}; !slices.Equal(got, want) {
-		t.Fatalf("step statuses = %v, want %v", got, want)
-	}
-	if steps[3].Message != "replika tidak terjangkau; ulangi nanti" || steps[4].Message != "replika tidak terjangkau; ulangi nanti" {
-		t.Fatalf("skipped steps = %+v, %+v", steps[3], steps[4])
-	}
-	wantCmds(t, "master", m.cmds(0), []string{"mysql.tlsRequest", "mysql.tlsInstall"})
-	wantCmds(t, "replica1", r1.cmds(0), []string{"mysql.tlsRequest", "mysql.tlsInstall", "mysql.stopReplica",
-		"mysql.tlsTrust", "mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica"})
-	mcert, _ := e.installedCert(m)
-	e.wantRecorded(m, mcert)
-	rcert, _ := e.installedCert(r1)
-	e.wantRecorded(r1, rcert)
-
-	var src proto.ReplicationSourceParams
-	r1.params("mysql.configureReplication", &src)
-	if src.Host != "10.0.0.1" || src.Port != 3306 || src.User != "dbpanel_cek" || src.Password != replPW || !src.SSL ||
-		!src.VerifyServerCert || src.SSLCA != fakeCAPath || !slices.Equal(src.Databases, []string{"a"}) {
-		t.Fatalf("configureReplication params = %+v", src)
-	}
-	if !e.replica(r1.id).TLSVerified || e.replica(r2.id).TLSVerified {
-		t.Fatalf("tls_verified: replica1 %v, replica2 %v", e.replica(r1.id).TLSVerified, e.replica(r2.id).TLSVerified)
-	}
-	if _, err := e.st.GetServerTLS(r2.id); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("server_tls of the offline replica: %v", err)
-	}
-}
-
-func TestTightenTLSKeepsPausedReplicaStopped(t *testing.T) {
-	e := newEnv(t)
-	m, topo := e.readyMaster("db-master")
-	r := e.followingReplica(topo)
-	if err := e.st.SetReplicaPaused(r.id, true); err != nil {
-		t.Fatal(err)
-	}
-	id, err := e.r.StartTightenTLS(context.Background(), m.id)
-	if err != nil {
-		t.Fatalf("StartTightenTLS: %v", err)
-	}
-	e.waitJob(id, store.JobSucceeded)
-	wantCmds(t, "replica", r.cmds(0), []string{"mysql.tlsRequest", "mysql.tlsInstall", "mysql.stopReplica",
-		"mysql.tlsTrust", "mysql.configureReplication"})
-	// Nothing connected, so nothing proves the verification (SEC-63c).
-	if e.replica(r.id).TLSVerified {
-		t.Fatal("tls_verified set on a stopped replica")
-	}
-	if log := e.jobLog(id); !strings.Contains(log, "tanda terverifikasi diberikan setelah replikasi dijalankan lagi") {
-		t.Fatalf("job log:\n%s", log)
-	}
-}
-
-func TestTightenTLSRefusals(t *testing.T) {
-	e := newEnv(t)
-	m, topo := e.readyMaster("db-master")
-	r := e.followingReplica(topo, "a")
-	plain := e.connectedMaster("not-a-master")
-
-	if _, err := e.r.StartTightenTLS(context.Background(), plain.id); err == nil || !strings.Contains(err.Error(), "bukan master") {
-		t.Fatalf("StartTightenTLS on a server without topology: %v", err)
-	}
-	// A replica of the topology with an unfinished job: refused.
-	if err := e.st.CreateJob(store.Job{ID: "busy", Kind: KindAddDatabases, ServerID: r.id, TopologyID: topo.ID,
-		ParamsJSON: "{}", CreatedAt: time.Now()}, []string{"x"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.r.StartTightenTLS(context.Background(), m.id); !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), "replica1") {
-		t.Fatalf("StartTightenTLS with a busy replica: %v", err)
-	}
-}
-
 func TestDailyRenewalStartsJob(t *testing.T) {
 	e := newEnv(t)
 	m, _ := e.readyMaster("db-master")
@@ -432,56 +335,6 @@ func TestAddDatabasesDumpVerifiesMasterCert(t *testing.T) {
 	}
 }
 
-// TestTightenRepointMarksReplicaPaused: replication is stopped for the
-// redirect with the replica marked paused (so the monitor reads
-// "Dihentikan", not a stop outside the panel), and unmarked once it runs
-// again.
-func TestTightenRepointMarksReplicaPaused(t *testing.T) {
-	e := newEnv(t)
-	m, topo := e.readyMaster("db-master")
-	r := e.followingReplica(topo, "a")
-	var pausedAtStop, pausedAtStart bool
-	r.on("mysql.stopReplica", func(json.RawMessage) (any, error) {
-		pausedAtStop = e.replica(r.id).Paused
-		return nil, nil
-	})
-	r.on("mysql.startReplica", func(json.RawMessage) (any, error) {
-		pausedAtStart = e.replica(r.id).Paused
-		return proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SSLVerifyServerCert: true}, nil
-	})
-	id, err := e.r.StartTightenTLS(context.Background(), m.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.waitJob(id, store.JobSucceeded)
-	if !pausedAtStop || !pausedAtStart {
-		t.Fatalf("paused at STOP %v, at START %v; want both", pausedAtStop, pausedAtStart)
-	}
-	if rep := e.replica(r.id); rep.Paused || !rep.TLSVerified {
-		t.Fatalf("replica after the redirect = %+v", rep)
-	}
-	if n := e.alerts.changes(r.id); n < 2 {
-		t.Fatalf("ReplicaChanged called %d times, want at least 2", n)
-	}
-
-	// A failed CHANGE SOURCE restarts replication and unmarks it.
-	r.fail("mysql.configureReplication", "CHANGE REPLICATION SOURCE gagal")
-	if err := e.st.SetReplicaTLSVerified(r.id, false); err != nil {
-		t.Fatal(err)
-	}
-	mark := r.mark()
-	id, err = e.r.StartTightenTLS(context.Background(), m.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.waitJob(id, store.JobFailed)
-	wantCmds(t, "replica", r.cmds(mark), []string{"mysql.tlsRequest", "mysql.tlsInstall", "mysql.stopReplica",
-		"mysql.tlsTrust", "mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica"})
-	if rep := e.replica(r.id); rep.Paused {
-		t.Fatal("replica left paused after a failed redirect")
-	}
-}
-
 const msgOldAgent = "versi lama dan belum mengenal sertifikat MySQL. Klik Pasang ulang agent di halaman server itu, " +
 	"jalankan perintahnya, lalu Ulangi."
 
@@ -536,95 +389,6 @@ func TestOldAgentTLS(t *testing.T) {
 			}
 			if got := e.alerts.needsUpgrade(); !slices.Contains(got, r.id) {
 				t.Fatalf("AgentNeedsUpgrade = %v", got)
-			}
-		})
-	}
-}
-
-// TestTightenStartFailureReverts: START REPLICA fails on the verified
-// source (I5); the replica is pointed at its master again without
-// verification, started and unmarked, and the step fails saying so.
-func TestTightenStartFailureReverts(t *testing.T) {
-	e := newEnv(t)
-	m, topo := e.readyMaster("db-master")
-	r := e.followingReplica(topo, "a")
-	starts := 0
-	r.on("mysql.startReplica", func(json.RawMessage) (any, error) {
-		starts++
-		if starts == 1 {
-			return nil, errors.New("replika gagal tersambung: Last_IO_Errno 2026 (SSL certificate validation failure)")
-		}
-		return nil, nil
-	})
-	id, err := e.r.StartTightenTLS(context.Background(), m.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	j, _ := e.waitJob(id, store.JobFailed)
-	if !strings.Contains(j.Error, "verifikasi gagal: Pesan dari agent replica1 (bukan dari panel): replika gagal tersambung") ||
-		!strings.HasSuffix(j.Error, "; replikasi dikembalikan tanpa verifikasi") {
-		t.Fatalf("job error = %q", j.Error)
-	}
-	wantCmds(t, "replica", r.cmds(0), []string{"mysql.tlsRequest", "mysql.tlsInstall", "mysql.stopReplica",
-		"mysql.tlsTrust", "mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.stopReplica",
-		"mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica"})
-	srcs := r.allParams("mysql.configureReplication")
-	var last proto.ReplicationSourceParams
-	if err := json.Unmarshal([]byte(srcs[len(srcs)-1]), &last); err != nil {
-		t.Fatal(err)
-	}
-	if last.VerifyServerCert || last.SSLCA != "" || !last.SSL || last.Host != "10.0.0.1" || !slices.Equal(last.Databases, []string{"a"}) {
-		t.Fatalf("reverted source = %+v", last)
-	}
-	if rep := e.replica(r.id); rep.Paused || rep.TLSVerified {
-		t.Fatalf("replica after the revert = %+v", rep)
-	}
-}
-
-// TestResumeTightenRestartsReplica: a panel restart between STOP and START
-// of a redirect (I6). With the agent online replication is started again;
-// offline, the paused mark is cleared so replica_stopped can fire.
-func TestResumeTightenRestartsReplica(t *testing.T) {
-	for _, online := range []bool{true, false} {
-		t.Run(fmt.Sprintf("online %v", online), func(t *testing.T) {
-			e := newEnv(t)
-			m, topo := e.readyMaster("db-master")
-			r := e.followingReplica(topo, "a")
-			r.reply("mysql.startReplica", nil)
-			if !online {
-				r.detach()
-			}
-			const id = "dddddddddddddddddddddddddddddddd"
-			b, _ := json.Marshal(jobState{TightenReplicas: []int64{r.id}, TightenPaused: r.id})
-			if err := e.st.CreateJob(store.Job{ID: id, Kind: KindTightenTLS, ServerID: m.id, TopologyID: topo.ID,
-				ParamsJSON: string(b)}, tightenStepNames([]string{"replica1"})); err != nil {
-				t.Fatal(err)
-			}
-			if err := e.st.UpdateJob(id, store.JobRunning, 2, "", time.Now()); err != nil {
-				t.Fatal(err)
-			}
-			if err := e.st.SetReplicaPaused(r.id, true); err != nil {
-				t.Fatal(err)
-			}
-			mark := r.mark()
-			e.r.Resume(context.Background())
-			e.waitJob(id, store.JobFailed)
-			if rep := e.replica(r.id); rep.Paused {
-				t.Fatal("replica still marked paused after the restart")
-			}
-			want := []string(nil)
-			if online {
-				want = []string{"mysql.tlsTrust", "mysql.startReplica"}
-			}
-			wantCmds(t, "replica", r.cmds(mark), want)
-			j, _, err := e.st.GetJob(id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var st jobState
-			json.Unmarshal([]byte(j.ParamsJSON), &st)
-			if st.TightenPaused != 0 {
-				t.Fatalf("tighten_paused = %d after resume", st.TightenPaused)
 			}
 		})
 	}
@@ -693,100 +457,47 @@ func TestMySQLTLSRecordsOnlySentSerial(t *testing.T) {
 // TestTLSVerifiedAfterIOThread (SEC-63c): tls_verified is set only once
 // the replica's receiver is seen connected (IO Yes) with
 // SOURCE_SSL_VERIFY_SERVER_CERT=1, not when the verified source was merely
-// configured: on Perketat (which waits for it, and fails otherwise), on
-// Buat replika (which stops replication and fails) and on a
+// configured: on "Perbaiki sambungan replikasi" (which waits for it, and
+// fails otherwise), on Buat replika (which stops replication and fails) and on a
 // promotion's repoint.
 func TestTLSVerifiedAfterIOThread(t *testing.T) {
-	status := func(io string, verify bool) proto.MySQLStatus {
-		return proto.MySQLStatus{Version: "8.4.3", Series: "8.4", Replica: &proto.ReplicaStatus{IORunning: io, SQLRunning: "Yes",
-			SSLVerifyServerCert: verify}}
-	}
-	t.Run("tighten", func(t *testing.T) {
-		e := newEnv(t)
-		e.r.verifyIOWait = 300 * time.Millisecond
-		m, topo := e.readyMaster("db-master")
-		r := e.followingReplica(topo, "a")
-		r.reply("mysql.startReplica", proto.ReplicaStatus{IORunning: "Connecting", SQLRunning: "Yes", SSLVerifyServerCert: true})
-		r.reply("mysql.status", status("Connecting", true))
-		id, err := e.r.StartTightenTLS(context.Background(), m.id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.waitJob(id, store.JobFailed)
-		if e.replica(r.id).TLSVerified {
-			t.Fatal("tls_verified set while the receiver was still connecting")
-		}
-		if log := e.jobLog(id); !strings.Contains(log, "belum tersambung ke master dengan verifikasi sertifikat") {
-			t.Fatalf("job log:\n%s", log)
-		}
-
-		// Connected, but the agent does not report the verification (an
-		// agent from before it): not verified either.
-		r.reply("mysql.startReplica", proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes"})
-		r.reply("mysql.status", status("Yes", false))
-		id, err = e.r.StartTightenTLS(context.Background(), m.id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.waitJob(id, store.JobFailed)
-		if e.replica(r.id).TLSVerified {
+	t.Run("repair", func(t *testing.T) {
+		g := newRepairRig(t)
+		g.e.r.verifyIOWait = 300 * time.Millisecond
+		g.e.giveCert(g.m.id)
+		// Connected, but without SOURCE_SSL_VERIFY_SERVER_CERT=1: not
+		// verified.
+		link := goodLink()
+		link.SSLVerifyServerCert = false
+		g.b.on("mysql.setReplicationAccount", func(json.RawMessage) (any, error) {
+			g.link.set(func(rs *proto.ReplicaStatus) { *rs = link })
+			return link, nil
+		})
+		id, _ := g.finish(store.JobFailed)
+		if g.e.replica(g.b.id).TLSVerified {
 			t.Fatal("tls_verified set without SOURCE_SSL_VERIFY_SERVER_CERT=1")
 		}
-		if log := e.jobLog(id); !strings.Contains(log, "SOURCE_SSL_VERIFY_SERVER_CERT=1") {
+		if log := g.e.jobLog(id); !strings.Contains(log, "SOURCE_SSL_VERIFY_SERVER_CERT=1") {
 			t.Fatalf("job log:\n%s", log)
 		}
 
-		// The receiver fails the certificate check after START REPLICA
-		// answered (a name or chain mismatch): no waiting out the minute,
-		// and replication goes back to the unverified source (fix round 1).
-		e.r.verifyIOWait = time.Minute
-		r.reply("mysql.startReplica", proto.ReplicaStatus{IORunning: "Connecting", SQLRunning: "Yes", SSLVerifyServerCert: true})
-		var configured []proto.ReplicationSourceParams
-		r.on("mysql.configureReplication", func(raw json.RawMessage) (any, error) {
-			var p proto.ReplicationSourceParams
-			json.Unmarshal(raw, &p)
-			configured = append(configured, p)
-			return proto.ReplicaStatus{IORunning: "No", SQLRunning: "No"}, nil
-		})
-		r.reply("mysql.status", proto.MySQLStatus{Version: "8.4.3", Series: "8.4", Replica: &proto.ReplicaStatus{IORunning: "No",
-			SQLRunning: "Yes", SSLVerifyServerCert: true, LastIOErrno: 2026, LastIOError: "SSL connection error: certificate verify failed"}})
+		// The receiver fails the certificate check: no waiting out the
+		// minute.
+		g.e.r.verifyIOWait = time.Minute
+		link = proto.ReplicaStatus{IORunning: "No", SQLRunning: "Yes", SourceHost: "10.0.0.1", SourcePort: 3306,
+			SSLVerifyServerCert: true, LastIOErrno: 2026, LastIOError: "SSL connection error: certificate verify failed"}
 		began := time.Now()
-		id, err = e.r.StartTightenTLS(context.Background(), m.id)
-		if err != nil {
+		if err := g.e.r.Retry(id, JobAck{}); err != nil {
 			t.Fatal(err)
 		}
-		e.waitJob(id, store.JobFailed)
+		g.e.waitJob(id, store.JobFailed)
+		g.e.waitIdle(id)
 		if took := time.Since(began); took > 20*time.Second {
 			t.Fatalf("a refused certificate was waited on for %s", took)
 		}
-		if len(configured) != 2 || !configured[0].VerifyServerCert || configured[1].VerifyServerCert {
-			t.Fatalf("configureReplication calls = %+v, want the verified source then the unverified one back", configured)
-		}
-		if log := e.jobLog(id); !strings.Contains(log, "dikembalikan tanpa verifikasi") || !strings.Contains(log, "2026") {
+		if log := g.e.jobLog(id); !strings.Contains(log, "2026") || g.e.replica(g.b.id).TLSVerified {
 			t.Fatalf("job log:\n%s", log)
 		}
-		if rep := e.replica(r.id); rep.TLSVerified || rep.Paused {
-			t.Fatalf("replica after the reverted redirect = %+v", rep)
-		}
-		e.r.verifyIOWait = 300 * time.Millisecond
-		r.on("mysql.configureReplication", func(json.RawMessage) (any, error) {
-			return proto.ReplicaStatus{IORunning: "No", SQLRunning: "No"}, nil
-		})
-
-		// The receiver connects while the panel waits: verified.
-		r.reply("mysql.startReplica", proto.ReplicaStatus{IORunning: "Connecting", SQLRunning: "Yes", SSLVerifyServerCert: true})
-		r.reply("mysql.status", status("Yes", true))
-		mark := r.mark()
-		id, err = e.r.StartTightenTLS(context.Background(), m.id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.waitJob(id, store.JobSucceeded)
-		if !e.replica(r.id).TLSVerified {
-			t.Fatal("tls_verified not set once the receiver connected with verification")
-		}
-		wantCmds(t, "replica", r.cmds(mark), []string{"mysql.tlsRequest", "mysql.tlsInstall", "mysql.stopReplica",
-			"mysql.tlsTrust", "mysql.configureReplication", "mysql.tlsTrust", "mysql.startReplica", "mysql.status"})
 	})
 	t.Run("create replica", func(t *testing.T) {
 		e := newEnv(t)
@@ -850,25 +561,34 @@ func TestAwaitVerifiedLinkUsesRunnerClock(t *testing.T) {
 	e := newEnv(t)
 	e.r.verifyIOWait = time.Hour
 	var mu sync.Mutex
-	now := time.Now()
+	var skipped time.Duration
 	e.r.now = func() time.Time {
 		mu.Lock()
 		defer mu.Unlock()
-		return now
+		return time.Now().Add(skipped)
 	}
-	m, topo := e.readyMaster("db-master")
-	r := e.followingReplica(topo, "a")
-	r.reply("mysql.startReplica", proto.ReplicaStatus{IORunning: "Connecting", SQLRunning: "Yes", SSLVerifyServerCert: true})
-	polls := 0
+	m, _ := e.readyMaster("db-master")
+	r := e.replicaAgent("replica1", "dump")
+	started, polls := false, 0
+	r.on("mysql.startReplica", func(json.RawMessage) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		started = true
+		return proto.ReplicaStatus{IORunning: "Connecting", SQLRunning: "Yes", SSLVerifyServerCert: true}, nil
+	})
 	r.on("mysql.status", func(json.RawMessage) (any, error) {
 		mu.Lock()
+		defer mu.Unlock()
+		if !started {
+			return proto.MySQLStatus{Version: "8.4.3", Series: "8.4"}, nil
+		}
 		polls++
-		now = now.Add(20 * time.Minute)
-		mu.Unlock()
+		skipped += 20 * time.Minute
 		return proto.MySQLStatus{Version: "8.4.3", Series: "8.4", Replica: &proto.ReplicaStatus{IORunning: "Connecting",
 			SQLRunning: "Yes", SSLVerifyServerCert: true}}, nil
 	})
-	id, err := e.r.StartTightenTLS(context.Background(), m.id)
+	id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{MasterServerID: m.id, TargetServerID: r.id,
+		Databases: []string{"a"}, ConfirmWipe: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1087,7 +1087,7 @@ func TestTLSExpiringAlert(t *testing.T) {
 	}
 }
 
-// TestRedirectWindowOpensNoStoppedAlert: Perketat marks the replica
+// TestRedirectWindowOpensNoStoppedAlert: a redirect marks the replica
 // paused around its STOP/START; a report taken in between reads
 // Dihentikan and opens nothing, and once unpaused and running again the
 // replica is Sinkron.

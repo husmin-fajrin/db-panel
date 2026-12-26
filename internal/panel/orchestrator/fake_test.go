@@ -162,7 +162,7 @@ type fakeConn struct {
 }
 
 func (c fakeConn) Call(ctx context.Context, cmd string, params, result any) error {
-	if bad := unverifiedSent(cmd, params); bad != "" && !sentByOldTLSRevert(cmd) {
+	if bad := unverifiedSent(cmd, params); bad != "" {
 		c.fa.t.Errorf("%s: %s sent with an unverified credential: %s", c.fa.name, cmd, bad)
 	}
 	c.fa.mu.Lock()

@@ -8,7 +8,6 @@ package orchestrator
 import (
 	"encoding/json"
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -88,28 +87,6 @@ func unverifiedSent(cmd string, params any) string {
 		}
 	}
 	return strings.Join(bad, ", ")
-}
-
-// sentByOldTLSRevert reports whether the command being sent is the one
-// unverified credential the panel still has: revertUnverified of the job
-// "Wajibkan pemeriksaan sertifikat TLS" points a replica back at its master
-// without verification, which the agent now refuses. Task 18 of plan 5c
-// removes that job; this exemption goes with it.
-func sentByOldTLSRevert(cmd string) bool {
-	if cmd != "mysql.configureReplication" {
-		return false
-	}
-	pcs := make([]uintptr, 32)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
-	for {
-		f, more := frames.Next()
-		if strings.HasSuffix(f.Function, ".revertUnverified") {
-			return true
-		}
-		if !more {
-			return false
-		}
-	}
 }
 
 func TestPanelSendsOnlyVerifiedCredentials(t *testing.T) {

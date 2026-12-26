@@ -425,31 +425,6 @@ func TestEveryStartReplicaSenderCarriesSource(t *testing.T) {
 		}
 	})
 
-	t.Run("Wajibkan pemeriksaan sertifikat TLS: the redirect's start", func(t *testing.T) {
-		e := newEnv(t)
-		m, topo := e.readyMaster("db-master")
-		r := e.followingReplica(topo, "a")
-		id, err := e.r.StartTightenTLS(ctx, m.id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.waitJob(id, store.JobSucceeded)
-		wantSource(t, "tighten TLS", r, 1, true)
-	})
-
-	t.Run("Wajibkan pemeriksaan sertifikat TLS: restartReplica", func(t *testing.T) {
-		e := newEnv(t)
-		m, topo := e.readyMaster("db-master")
-		r := e.followingReplica(topo, "a")
-		r.fail("mysql.configureReplication", "CHANGE REPLICATION SOURCE gagal")
-		id, err := e.r.StartTightenTLS(ctx, m.id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.waitJob(id, store.JobFailed)
-		wantSource(t, "restartReplica after a failed redirect", r, 1, true)
-	})
-
 	t.Run("the button", func(t *testing.T) {
 		e := newEnv(t)
 		_, topo := e.readyMaster("db-master")

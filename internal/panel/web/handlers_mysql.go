@@ -34,11 +34,8 @@ type Orchestrator interface {
 	// MasterAccountNotes is what the master page says about the replica
 	// accounts on the topology's master; it asks no agent.
 	MasterAccountNotes(topologyID int64) (owed, unknown []string)
-	// StartMySQLTLS installs a new MySQL certificate on the server;
-	// StartTightenTLS gives a master and its replicas certificates and
-	// makes replication verify the master's.
+	// StartMySQLTLS installs a new MySQL certificate on the server.
 	StartMySQLTLS(ctx context.Context, serverID int64) (string, error)
-	StartTightenTLS(ctx context.Context, masterServerID int64) (string, error)
 	// Direct controls: refused while the server has an unfinished job.
 	StopReplica(ctx context.Context, serverID int64) error
 	// TakeControlWarning is the warning an agent gave to the last control of
@@ -576,26 +573,6 @@ func (a *app) installMySQLTLS(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, jobURL(id), http.StatusSeeOther)
 }
 
-// tightenTLS starts the tighten_tls job on the master {id} ("Wajibkan
-// pemeriksaan sertifikat TLS"), with the password confirmed.
-func (a *app) tightenTLS(w http.ResponseWriter, r *http.Request) {
-	srv, topo, ok := a.masterFromPath(w, r)
-	if !ok || !a.requireConfirm(w, r, ActTightenTLS, auditServer, srv.ID) {
-		return
-	}
-	id, err := a.Orchestrator.StartTightenTLS(r.Context(), srv.ID)
-	a.audit(r, "tighten_tls", auditMaster, srv.ID, map[string]any{"job_id": id}, a.outcomeOf(err))
-	if err != nil {
-		a.Logger.Warn("tighten replication refused", "master", srv.ID, "err", logErr(err))
-		p := masterPage{Page: a.page(r), Server: srv, Topology: topo}
-		p.Flash = a.shownError(err)
-		a.renderMaster(w, r, http.StatusBadRequest, p)
-		return
-	}
-	a.Logger.Info("tighten replication started", "master", srv.ID, "job", id, "by", auth.UsernameFrom(r.Context()))
-	http.Redirect(w, r, jobURL(id), http.StatusSeeOther)
-}
-
 type masterPage struct {
 	Page
 	Server    store.Server
@@ -663,11 +640,6 @@ type masterPage struct {
 	Status          statusView
 	Facts           masterFacts
 	Timeline        timelineView
-	// NoCert: the master has no MySQL certificate from the panel. The
-	// "Wajibkan pemeriksaan sertifikat TLS" box shows when it has none or a
-	// replica is Unverified (Tighten).
-	NoCert  bool
-	Tighten bool
 	// Local: the master is the panel's own server. The "Ganti master"
 	// card names no promote mode: it sits outside the status block that
 	// health_update replaces, so a mode worded there would go stale; the
@@ -960,17 +932,9 @@ func (a *app) renderMaster(w http.ResponseWriter, r *http.Request, status int, p
 	p.Source = net.JoinHostPort(topo.SourceHost, strconv.Itoa(topo.SourcePort))
 	p.SourceChange = sourceChangeText(topo, srv.Name)
 	p.SourceConfirm = msgSourceConfirm
-	if _, err := a.Store.GetServerTLS(srv.ID); errors.Is(err, store.ErrNotFound) {
-		p.NoCert = true
-	} else if err != nil {
-		a.internalError(w, "get server tls", err)
-		return
-	}
-	p.Tighten = p.NoCert
 	for _, rep := range reps {
 		row := replicaRow{Replica: rep, ServerName: names[rep.ServerID], Status: a.statusOf(rep.ServerID, store.RoleReplica)}
 		row.Unverified = orchestrator.ReplicaUnverified(rep)
-		p.Tighten = p.Tighten || row.Unverified
 		p.Replicas = append(p.Replicas, row)
 		following := ""
 		if rv, ok := a.Monitor.View(rep.ServerID); ok && rv.Snap != nil && rv.Snap.MySQLOK && rv.Snap.Replica != nil &&

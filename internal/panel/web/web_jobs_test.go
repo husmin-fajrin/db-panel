@@ -393,8 +393,7 @@ func TestWipeApprovalListsEveryName(t *testing.T) {
 	wantBody(t, rec, "Semua 300 database yang dihapus")
 }
 
-// TestPromoteRetryStillTokenless and TestTightenTLSRetryTokenless: jobs
-// that drop nothing keep their plain buttons and need no token: a planned
+// TestPromoteRetryStillTokenless: jobs that drop nothing keep their plain buttons and need no token: a planned
 // promote once mysql.promote was sent (a planned one before it needs a
 // token, TestGateRefusesPlannedRetryBeforeTokenIsConsumed), and a promote
 // of either kind past the point of no return (an emergency one that failed before it offers no Ulangi,
@@ -403,10 +402,6 @@ func TestPromoteRetryStillTokenless(t *testing.T) {
 	tokenlessRetry(t, orchestrator.KindPromotePlanned, `{"promote_sent":true}`)
 	tokenlessRetry(t, orchestrator.KindPromotePlanned, `{"promote_sent":true,"past_point":true}`)
 	tokenlessRetry(t, orchestrator.KindPromoteEmergency, `{"promote_sent":true}`)
-}
-
-func TestTightenTLSRetryTokenless(t *testing.T) {
-	tokenlessRetry(t, orchestrator.KindTightenTLS, `{}`)
 }
 
 // TestPromoteRetryRefusedHidesButton (PC-1): an emergency promote job that
