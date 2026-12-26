@@ -1261,6 +1261,28 @@ func (r *Runner) MasterAccountNotes(topologyID int64) (owed, unknown []string) {
 	return owed, unknown
 }
 
+// unknownAccountInUse reports whether the last read of topo's master lists,
+// with sessions, an account named for serverID that the panel has no row
+// for. It asks no agent; rows that cannot be read report none.
+func (r *Runner) unknownAccountInUse(topo store.Topology, serverID int64) bool {
+	r.accountsMu.Lock()
+	found := r.accountsFound[topo.MasterServerID]
+	r.accountsMu.Unlock()
+	if found.topologyID != topo.ID {
+		return false
+	}
+	rows, err := r.d.Store.ReplicaAccounts(topo.ID)
+	if err != nil {
+		r.log.Warn("replica accounts not read", "topology_id", topo.ID, "err", err)
+		return false
+	}
+	prefix := fmt.Sprintf("dbpanel_r%d_", serverID)
+	return slices.ContainsFunc(found.unknown, func(a unknownAccount) bool {
+		return a.sessions > 0 && strings.HasPrefix(a.name, prefix) &&
+			!slices.ContainsFunc(rows, func(row store.ReplicaAccount) bool { return row.Name == a.name })
+	})
+}
+
 // readAccounts is ReadMasterAccounts of topologyID's current master, with a
 // failure logged.
 func (r *Runner) readAccounts(ctx context.Context, topologyID int64) {

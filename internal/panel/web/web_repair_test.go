@@ -48,6 +48,13 @@ func TestRepairButtonNoPassword(t *testing.T) {
 		}
 	}
 
+	// The replica uses an account the panel does not record: the dialog says
+	// which one is dropped.
+	f.repair = map[int64]orchestrator.RepairOffer{2: {State: orchestrator.RepairOffered, OldAccountKnown: true,
+		UnknownInUse: true}}
+	wantBody(t, e.do("GET", "/replicas/2", nil, c), "lalu menghapus akun lama yang tercatat di panel; akun yang tidak "+
+		"tercatat tetap ada di master dan disebut di halaman master.")
+
 	rec = e.do("POST", "/replicas/2/repair-link", noForm, c)
 	wantCode(t, rec, http.StatusSeeOther)
 	if loc := rec.Header().Get("Location"); loc != "/jobs/"+f.nextID {

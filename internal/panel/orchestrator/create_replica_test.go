@@ -1175,3 +1175,57 @@ func TestDumpAlwaysUsesTLS(t *testing.T) {
 	r.params("mysql.dumpFrom", &snap)
 	wantDumpAccount(t, m, snap, "10.0.0.2")
 }
+
+// The exit P549 names for a server the panel does not register: Buat replika
+// takes a server whose channel to this master still runs and whose databases
+// are the copy. It asks before dropping them, resets the channel and only
+// then drops and copies (ruling R338).
+func TestCreateReplicaTakesStillReplicatingServer(t *testing.T) {
+	e := newEnv(t)
+	m, _ := e.readyMaster("db-master")
+	r := e.replicaAgent("replica1", "dump")
+	scriptLeftovers(r, "dump", "a", "b")
+	var mu sync.Mutex
+	reset := false
+	r.on("mysql.status", func(json.RawMessage) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		st := proto.MySQLStatus{Version: "8.4.3", Series: "8.4", ServerID: 77, ServerUUID: targetUUID,
+			ReadOnly: true, SuperReadOnly: true}
+		if !reset {
+			st.Replica = &proto.ReplicaStatus{IORunning: "Yes", SQLRunning: "Yes", SourceHost: "10.0.0.1",
+				SourcePort: 3306, SSLVerifyServerCert: true}
+		}
+		return st, nil
+	})
+	r.on("mysql.resetReplica", func(json.RawMessage) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		reset = true
+		return nil, nil
+	})
+	id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{MasterServerID: m.id, TargetServerID: r.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobWaiting)
+	if n := r.count("mysql.resetReplica") + r.count("mysql.dropDatabases"); n != 0 {
+		t.Fatalf("%d commands changed the target before Approve", n)
+	}
+	// From the copy on, the target follows the new channel.
+	r.before("mysql.configureReplication", func() {
+		mu.Lock()
+		defer mu.Unlock()
+		reset = false
+	})
+	if err := e.r.Approve(id, JobAck{Confirmed: true}); err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobSucceeded)
+	cmds := r.cmds(0)
+	at := func(c string) int { return slices.Index(cmds, c) }
+	if !(at("mysql.resetReplica") >= 0 && at("mysql.resetReplica") < at("mysql.dropDatabases") &&
+		at("mysql.dropDatabases") < at("mysql.dumpFrom")) {
+		t.Errorf("commands = %v", cmds)
+	}
+}

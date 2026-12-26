@@ -1614,7 +1614,7 @@ func (a *app) renderReplica(w http.ResponseWriter, r *http.Request, status int, 
 	}
 	if oerr == nil && offer.State == orchestrator.RepairOffered {
 		p.CanRepair, p.RepairText = true, offer.Text
-		p.RepairDialog = orchestrator.RepairDialogText(srv.Name, p.Master.Name, offer.OldAccountKnown)
+		p.RepairDialog = orchestrator.RepairDialogText(srv.Name, p.Master.Name, offer.OldAccountKnown, offer.UnknownInUse)
 	}
 	// The advice must not highlight a button that is not there.
 	if e := p.Status.Explain; e != nil && e.Primary == "repair" && !p.CanRepair {

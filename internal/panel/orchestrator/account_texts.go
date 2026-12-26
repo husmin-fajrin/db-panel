@@ -238,6 +238,10 @@ const (
 		"Data tidak dihapus dan aplikasi di master tidak terganggu."
 	textRepairDropsOld = "lalu menghapus akun lamanya"
 	textRepairKeepsOld = "akun lamanya tetap ada di master dan disebut di halaman master"
+	// textRepairDropsRecorded is P706 (not in the spec): the part of P541
+	// while the replica uses an account the panel does not record.
+	textRepairDropsRecorded = "lalu menghapus akun lama yang tercatat di panel; akun yang tidak tercatat tetap ada di " +
+		"master dan disebut di halaman master"
 	// textRepaired is P542: the replica's name.
 	textRepaired = "Sambungan replikasi %s sudah diperbaiki. Replika mengejar perubahan yang tertinggal."
 	// textRepairMasterOffline is P543: the replica's name and the master's.
@@ -317,8 +321,12 @@ const (
 	// agent is connected.
 	textDropNoCause = "belum ada sebab kegagalan yang tercatat"
 	// textUnknownAccounts is P549: the accounts, their sessions, and the
-	// accounts again.
+	// accounts again. Its Buat replika sentence is not in the spec: a
+	// restored panel may not register the server at all.
 	textUnknownAccounts = "Ada akun replikasi yang tidak dikenal panel di master ini: %s (%s sambungan aktif). Bila " +
 		"panel baru dipulihkan dari cadangan, buka halaman replika itu dan tekan Perbaiki sambungan replikasi. Bila " +
+		"server yang memakainya bukan replika di panel, daftarkan lagi lewat Buat replika di halaman master ini (server " +
+		"yang belum ada di panel ditambahkan dulu lewat Tambah server): database di server itu dibuang sesudah Anda " +
+		"menyetujuinya, lalu disalin ulang dari master, jadi disknya harus punya ruang kosong untuk salinan baru. Bila " +
 		"tidak ada server yang memakainya, hapus sebagai root MySQL di master: DROP USER %s;"
 )

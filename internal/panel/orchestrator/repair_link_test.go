@@ -652,7 +652,7 @@ func TestRepairLinkUnknownOldAccount(t *testing.T) {
 	if o.State != RepairOffered || o.OldAccountKnown {
 		t.Fatalf("offer = %+v", o)
 	}
-	text := RepairDialogText("rep-b", "db-master", o.OldAccountKnown)
+	text := RepairDialogText("rep-b", "db-master", o.OldAccountKnown, o.UnknownInUse)
 	want := "Panel akan membuat akun replikasi baru untuk rep-b di master db-master, memasangnya di replika, akun " +
 		"lamanya tetap ada di master dan disebut di halaman master. Data tidak dihapus dan aplikasi di master tidak terganggu."
 	if text != want {
@@ -924,5 +924,85 @@ func TestPlannedPromoteRefusedWithoutRepairButton(t *testing.T) {
 		PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.b.id}); err == nil ||
 		!strings.Contains(err.Error(), want) {
 		t.Fatalf("start = %v", err)
+	}
+}
+
+// unknownListed makes the panel read, on the master, an account of serverID
+// it does not record.
+func (g *repairRig) unknownListed(serverID int64, sessions int) {
+	g.e.t.Helper()
+	listed(g.m, proto.ReplicaAccount{Name: fmt.Sprintf("dbpanel_r%d_0000abcd", serverID), Host: "10.0.0.3",
+		Sessions: sessions})
+	if err := g.e.r.ReadMasterAccounts(context.Background(), g.m.id); err != nil {
+		g.e.t.Fatal(err)
+	}
+}
+
+// A panel restored from a backup older than a repair records an account the
+// replica no longer uses: the one it does use is unknown to it (ruling R338).
+func TestRepairOfferedForUnknownAccountInUse(t *testing.T) {
+	g := newRepairRig(t)
+	g.report(goodLink())
+	if o := g.offer(); o.State != RepairNotNeeded {
+		t.Fatalf("healthy: %+v", o)
+	}
+	g.unknownListed(g.b.id, 0)
+	if o := g.offer(); o.State != RepairNotNeeded {
+		t.Errorf("unknown account without sessions: %+v", o)
+	}
+	g.unknownListed(g.b.id+1000, 1)
+	if o := g.offer(); o.State != RepairNotNeeded {
+		t.Errorf("unknown account of another server: %+v", o)
+	}
+	g.unknownListed(g.b.id, 1)
+	o := g.offer()
+	if o.State != RepairOffered || !o.OldAccountKnown || !o.UnknownInUse || o.Text != "" {
+		t.Fatalf("offer = %+v", o)
+	}
+	want := "Panel akan membuat akun replikasi baru untuk rep-b di master db-master, memasangnya di replika, lalu " +
+		"menghapus akun lama yang tercatat di panel; akun yang tidak tercatat tetap ada di master dan disebut di halaman " +
+		"master. Data tidak dihapus dan aplikasi di master tidak terganggu."
+	if text := RepairDialogText("rep-b", "db-master", o.OldAccountKnown, o.UnknownInUse); text != want {
+		t.Errorf("dialog = %q", text)
+	}
+	// Without a recorded account the dialog keeps its own words.
+	if text := RepairDialogText("rep-b", "db-master", false, true); text != RepairDialogText("rep-b", "db-master", false, false) {
+		t.Errorf("dialog without a recorded account = %q", text)
+	}
+	g.finish(store.JobSucceeded)
+	if d := g.dropped(); !slices.Equal(d, []string{g.old.Name}) {
+		t.Errorf("dropped = %v", d)
+	}
+}
+
+// Every refusal keeps priority over the unknown account.
+func TestUnknownAccountKeepsRefusals(t *testing.T) {
+	n := 0
+	for _, c := range offerCases() {
+		if c.want == RepairOffered || c.want == RepairNotNeeded {
+			continue
+		}
+		n++
+		t.Run(c.name, func(t *testing.T) {
+			g := newRepairRig(t)
+			g.unknownListed(g.b.id, 1)
+			c.setup(g)
+			if o := g.offer(); o.State != c.want {
+				t.Fatalf("state = %d, want %d", o.State, c.want)
+			}
+		})
+	}
+	if n == 0 {
+		t.Fatal("no refusal case")
+	}
+	// The promote window.
+	g := newRepairRig(t)
+	g.unknownListed(g.b.id, 1)
+	if err := g.e.st.CreateJob(store.Job{ID: "p1", Kind: KindPromotePlanned, ServerID: g.m.id, TopologyID: g.topo.ID,
+		ParamsJSON: "{}", CreatedAt: time.Now()}, []string{"x"}); err != nil {
+		t.Fatal(err)
+	}
+	if o := g.offer(); o.State != RepairBusy {
+		t.Fatalf("promote open: state = %d", o.State)
 	}
 }

@@ -59,6 +59,9 @@ type RepairOffer struct {
 	State           RepairState
 	Text            string
 	OldAccountKnown bool
+	// UnknownInUse: the last read of the master lists an account of this
+	// server that the panel does not record, with sessions.
+	UnknownInUse bool
 }
 
 func repairLinkStepNames() []string {
@@ -66,9 +69,12 @@ func repairLinkStepNames() []string {
 }
 
 // RepairDialogText is P541.
-func RepairDialogText(replica, master string, oldAccountKnown bool) string {
+func RepairDialogText(replica, master string, oldAccountKnown, unknownInUse bool) string {
 	old := textRepairKeepsOld
-	if oldAccountKnown {
+	switch {
+	case oldAccountKnown && unknownInUse:
+		old = textRepairDropsRecorded
+	case oldAccountKnown:
 		old = textRepairDropsOld
 	}
 	return fmt.Sprintf(textRepairDialog, replica, master, old)
@@ -140,7 +146,8 @@ func (r *Runner) RepairOffer(rep store.Replica) (RepairOffer, error) {
 		return fail(err)
 	}
 	known := err == nil && acc.TopologyID == topo.ID
-	offer := RepairOffer{State: RepairOffered, OldAccountKnown: known}
+	inUse := r.unknownAccountInUse(topo, rep.ServerID)
+	offer := RepairOffer{State: RepairOffered, OldAccountKnown: known, UnknownInUse: inUse}
 	switch {
 	case rs != nil && (rs.LastIOErrno == 1045 || rs.LastIOErrno == 1130) && rs.IORunning != "Yes":
 		// The address the account is for is the one the agent connected
@@ -151,6 +158,9 @@ func (r *Runner) RepairOffer(rep store.Replica) (RepairOffer, error) {
 			offer.Text = fmt.Sprintf(textRepairRefused, r.nameOf(topo.MasterServerID))
 		}
 	case ReplicaUnverified(rep), rs != nil && !rs.SSLVerifyServerCert, !known,
+		// A panel restored from an older backup records an account the
+		// replica no longer uses.
+		inUse,
 		// The master holds it in another shape, so no ensure will ever
 		// make it right: a new account is the way out.
 		strings.Contains(acc.LastError, proto.PhraseAccountDiffers):

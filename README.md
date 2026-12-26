@@ -1991,8 +1991,9 @@ jadwalnya lewat, ringkasan minggu itu tetap dikirim.
 masternya tanpa menyalin ulang data. Tombol itu muncul di halaman replika
 bila master menolak akunnya (error 1045 atau 1130, biasanya karena alamat IP
 replika berubah), bila replikasinya tidak memeriksa sertifikat master, bila
-panel tidak punya catatan akun untuk replika itu, atau bila akunnya tidak bisa
-dipasang di master. Ia tidak meminta kata sandi panel karena tidak membuang
+panel tidak punya catatan akun untuk replika itu, bila master memperlihatkan
+akun milik replika itu yang tidak tercatat di panel dan sedang tersambung, atau
+bila akunnya tidak bisa dipasang di master. Ia tidak meminta kata sandi panel karena tidak membuang
 data; lihat Panduan, "Alamat replika berubah".
 
 Tombol-tombol ini ada di halaman replika (dan master atau server untuk
@@ -8194,7 +8195,7 @@ Pesan panel saat membuat, mencoba atau menghapus akun `dbpanel_r…` milik satu 
 - "hasil tidak diketahui: perintah membuat akun ini belum dijawab atau jawabannya gagal dicatat". Hasil di log audit pada baris "Akun replika dibuat". Akunnya mungkin ada di master; panel memperlakukannya seperti ada.
 - "agent tidak menyebut sebabnya (kode MySQL <nomor>)". Sebab di dalam pesan uji masuk.
 - "Akun replika yang sudah dilepas masih ada di master ini: <akun>. Panel terus mencoba menghapusnya. Sebab terakhir: <sebab>.". Catatan di halaman master. Bila belum ada sebab yang tercatat, sebabnya "agent master belum tersambung" (agent master tidak tersambung) atau "belum ada sebab kegagalan yang tercatat".
-- "Ada akun replikasi yang tidak dikenal panel di master ini: <akun> (<jumlah> sambungan aktif). Bila panel baru dipulihkan dari cadangan, buka halaman replika itu dan tekan Perbaiki sambungan replikasi. Bila tidak ada server yang memakainya, hapus sebagai root MySQL di master: DROP USER <akun>;". Catatan di halaman master.
+- "Ada akun replikasi yang tidak dikenal panel di master ini: <akun> (<jumlah> sambungan aktif). Bila panel baru dipulihkan dari cadangan, buka halaman replika itu dan tekan Perbaiki sambungan replikasi. Bila server yang memakainya bukan replika di panel, daftarkan lagi lewat Buat replika di halaman master ini (server yang belum ada di panel ditambahkan dulu lewat Tambah server): database di server itu dibuang sesudah Anda menyetujuinya, lalu disalin ulang dari master, jadi disknya harus punya ruang kosong untuk salinan baru. Bila tidak ada server yang memakainya, hapus sebagai root MySQL di master: DROP USER <akun>;". Catatan di halaman master.
 
 Bentuk pendek sebabnya, di dalam pesan lain:
 
@@ -8256,7 +8257,7 @@ Teks halaman replika, dialog, dan pekerjaan **Perbaiki sambungan replikasi**.
 
 - "Replikasi berhenti karena alamat <replika> berubah dari <alamat lama> ke <alamat baru>. Master hanya menerima replika ini dari alamat lamanya. Tekan Perbaiki sambungan replikasi; data tidak disalin ulang.". Di halaman replika.
 - "Replikasi berhenti karena master <master> menolak akun replika ini. Penyebab yang paling umum adalah alamat IP replika berubah. Tekan Perbaiki sambungan replikasi; data tidak disalin ulang.". Di halaman replika.
-- "Panel akan membuat akun replikasi baru untuk <replika> di master <master>, memasangnya di replika, lalu menghapus akun lamanya. Data tidak dihapus dan aplikasi di master tidak terganggu.". Isi dialog; tombolnya **Ya, perbaiki**. Bila panel tidak punya catatan akun lama, "lalu menghapus akun lamanya" diganti "akun lamanya tetap ada di master dan disebut di halaman master".
+- "Panel akan membuat akun replikasi baru untuk <replika> di master <master>, memasangnya di replika, lalu menghapus akun lamanya. Data tidak dihapus dan aplikasi di master tidak terganggu.". Isi dialog; tombolnya **Ya, perbaiki**. Bila panel tidak punya catatan akun lama, "lalu menghapus akun lamanya" diganti "akun lamanya tetap ada di master dan disebut di halaman master". Bila replika itu sedang memakai akun yang tidak tercatat di panel, bagian itu menjadi "lalu menghapus akun lama yang tercatat di panel; akun yang tidak tercatat tetap ada di master dan disebut di halaman master".
 - "Sambungan replikasi <replika> sudah diperbaiki. Replika mengejar perubahan yang tertinggal.". Akhir pekerjaan yang berhasil.
 - "Sambungan replikasi <replika> sudah diperbaiki, tetapi perubahan belum diterapkan karena thread SQL berhenti. Lihat sebabnya di halaman replika itu.". Akhir pekerjaan bila thread SQL berhenti karena error sesudah akunnya diganti.
 - "Sambungan replikasi <replika> belum bisa diperbaiki karena agent master <master> tidak tersambung ke panel. Belum ada yang diubah. Nyalakan kembali agent atau server master, lalu tekan Perbaiki sambungan replikasi lagi. Bila master itu tidak bisa dipulihkan, gunakan Promote.".
