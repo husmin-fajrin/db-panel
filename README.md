@@ -2150,25 +2150,31 @@ tidak memintanya lagi." Lihat "Keamanan".
   jadi server ini mungkin sudah menjadi master yang bisa ditulisi. Periksa di
   server ini sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE '%read_only';
   Sebelum itu jangan buka kunci master lama <master lama>. Buka hanya sesudah
-  Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau host-nya mati. Percobaan terakhir panel gagal:
-  <sebab>. Panel mencobanya lagi secara berkala, tetapi penolakan karena promote
-  yang belum selesai tidak hilang sendiri. Pekerjaan promote itu tidak bisa
-  diulangi lagi sejak server ini dilepas, jadi petunjuk agent soal halaman
-  pekerjaan promote atau halaman replika tidak berlaku. Bila tulisan di server
-  ini memang hendak dibuang: jalankan di server ini sudo dbpanel agent set-role
-  quarantined, lalu Buat replika dari halaman master <master lama> dengan server
-  ini sebagai tujuan, dan setujui di server ini dengan sudo dbpanel agent
-  approve yang ditampilkan panel. Bila agent menolak karena server ini dipin
-  mengikuti sumber lain, jalankan perintah sudo dbpanel agent set-source yang
-  disebut penolakan itu, lalu ulangi. Bila server ini yang harus menjadi
-  master: karantina dulu master lama <master lama> di servernya dengan sudo
-  dbpanel agent set-role quarantined, juga selagi MySQL-nya mati; bila perintah
-  itu tidak bisa dijalankan di sana, matikan server itu atau putuskan dari
-  jaringan aplikasi, dan jangan nyalakan lagi sebelum siap menjalankannya.
-  Sesudah itu di server ini, sebagai root MySQL: STOP REPLICA; RESET REPLICA
-  ALL; lalu jalankan sudo dbpanel agent set-role master dan sudo dbpanel agent
-  unlock-master. Lewat jalan itu panel tidak tahu server ini sudah menjadi
-  master: jangan jalankan "Promote darurat" dari halaman master lama."
+  Anda memastikan kandidat promote itu bukan master dan tidak akan menjadi
+  master: MySQL-nya terbaca baca-saja di server kandidat itu sendiri, atau
+  host-nya mati. Percobaan terakhir panel gagal: <sebab>. Panel mencobanya lagi
+  secara berkala, tetapi penolakan karena promote yang belum selesai tidak
+  hilang sendiri. Pekerjaan promote itu tidak bisa diulangi lagi sejak server
+  ini dilepas, jadi petunjuk agent soal halaman pekerjaan promote atau halaman
+  replika tidak berlaku. Bila tulisan di server ini memang hendak dibuang:
+  jalankan di server ini sudo dbpanel agent set-role quarantined, lalu Buat
+  replika dari halaman master <master lama> dengan server ini sebagai tujuan,
+  dan setujui di server ini dengan sudo dbpanel agent approve yang ditampilkan
+  panel. Bila agent menolak karena server ini dipin mengikuti sumber lain,
+  jalankan perintah sudo dbpanel agent set-source yang disebut penolakan itu,
+  lalu ulangi. Bila server ini yang harus menjadi master: karantina dulu master
+  lama <master lama> di servernya dengan sudo dbpanel agent set-role
+  quarantined, juga selagi MySQL-nya mati; bila perintah itu tidak bisa
+  dijalankan di sana, matikan server itu atau putuskan dari jaringan aplikasi,
+  dan jangan nyalakan lagi sebelum siap menjalankannya. Sesudah itu di server
+  ini, sebagai root MySQL, periksa dulu SHOW REPLICA STATUS: semua transaksi di
+  Retrieved_Gtid_Set harus sudah ada di Executed_Gtid_Set. Bila belum, jalankan
+  START REPLICA SQL_THREAD; dan tunggu sampai semuanya ada; bila tidak bisa,
+  jangan jalankan RESET REPLICA ALL dan hubungi administrator MySQL. Baru
+  sesudah itu STOP REPLICA; RESET REPLICA ALL; lalu jalankan sudo dbpanel agent
+  set-role master dan sudo dbpanel agent unlock-master. Lewat jalan itu panel
+  tidak tahu server ini sudah menjadi master: jangan jalankan "Promote darurat"
+  dari halaman master lama."
   Dialog hapus server seperti itu menulis "Server ini mungkin sudah menjadi
   master yang bisa ditulisi: promote ke server ini mungkin sudah terkirim
   sebelum server ini dilepas. Menghapusnya dari panel tidak membuatnya

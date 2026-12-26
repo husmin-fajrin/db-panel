@@ -991,7 +991,10 @@ const (
 		"penolakan itu, lalu ulangi. Bila server ini yang harus menjadi master: karantina dulu master lama %[1]s di " +
 		"servernya dengan sudo dbpanel agent set-role quarantined, juga selagi MySQL-nya mati; bila perintah itu tidak " +
 		"bisa dijalankan di sana, matikan server itu atau putuskan dari jaringan aplikasi, dan jangan nyalakan lagi " +
-		"sebelum siap menjalankannya. Sesudah itu di server ini, sebagai root MySQL: STOP REPLICA; RESET REPLICA ALL; " +
+		"sebelum siap menjalankannya. Sesudah itu di server ini, sebagai root MySQL, periksa dulu SHOW REPLICA STATUS: " +
+		"semua transaksi di Retrieved_Gtid_Set harus sudah ada di Executed_Gtid_Set. Bila belum, jalankan START REPLICA " +
+		"SQL_THREAD; dan tunggu sampai semuanya ada; bila tidak bisa, jangan jalankan RESET REPLICA ALL dan hubungi " +
+		"administrator MySQL. Baru sesudah itu STOP REPLICA; RESET REPLICA ALL; " +
 		"lalu jalankan sudo dbpanel agent set-role master dan sudo dbpanel agent unlock-master. Lewat jalan itu panel " +
 		"tidak tahu server ini sudah menjadi master: jangan jalankan \"Promote darurat\" dari halaman master lama."
 	// textDeleteMayBeMaster is P663, P563 for that server: the old master's

@@ -67,6 +67,21 @@ func TestServerPageReleaseDebtCandidateRefused(t *testing.T) {
 		"sudo dbpanel agent approve", "karantina dulu master lama db-master", "STOP REPLICA; RESET REPLICA ALL;",
 		"sudo dbpanel agent set-role master", "sudo dbpanel agent unlock-master", "atau host-nya mati.")
 	wantNoBody(t, page, "panel menyelesaikan pelepasannya", "%!")
+	// Keep as master: the relay log is applied before the channel goes.
+	body := page.Body.String()
+	at := strings.Index(body, "karantina dulu master lama db-master")
+	if at < 0 {
+		t.Fatal("no keep-as-master branch")
+	}
+	rest := body[at:]
+	for _, want := range []string{"SHOW REPLICA STATUS", "Retrieved_Gtid_Set", "Executed_Gtid_Set", "START REPLICA SQL_THREAD;",
+		"jangan jalankan RESET REPLICA ALL", "STOP REPLICA; RESET REPLICA ALL;"} {
+		i := strings.Index(rest, want)
+		if i < 0 {
+			t.Fatalf("keep-as-master branch lacks %q, or has it out of order:\n%s", want, body[at:])
+		}
+		rest = rest[i+len(want):]
+	}
 }
 
 // The candidate reported master after the release: the debt is gone, the
