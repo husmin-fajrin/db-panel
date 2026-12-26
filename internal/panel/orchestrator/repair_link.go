@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -25,6 +26,10 @@ const (
 	auditRepairDone   = "repair_link_done"
 	auditRepairFailed = "repair_link_failed"
 )
+
+// repairJobsRead is how many of the replica's latest jobs are searched for
+// an address an earlier repair wrote.
+const repairJobsRead = 100
 
 // verbRepair names the button in P651 and P652.
 const verbRepair = "Perbaiki sambungan replikasi"
@@ -379,14 +384,78 @@ func (jr *jobRun) repairAddressChanged() bool {
 	return jr.st.RepairOldIP != "" && jr.st.RepairOldIP != jr.st.RepairIP
 }
 
-// repairCert follows a changed address: the panel's record and the
-// replica's certificate, before the account for the new address is made.
+// panelWrote reports whether ip is an address the panel itself recorded for
+// the replica: one an account of it was made for, or one a repair_link job
+// set out to write (an attempt can write it and fail before any account).
+func (jr *jobRun) panelWrote(ip string) (bool, error) {
+	if ip == "" {
+		return false, nil
+	}
+	if slices.Contains(jr.st.RepairWrote, ip) {
+		return true, nil
+	}
+	rows, err := jr.r.d.Store.ReplicaAccounts(jr.job.TopologyID)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if row.ServerID == jr.target() && row.Host == ip {
+			return true, nil
+		}
+	}
+	jobs, err := jr.r.d.Store.ListJobsForServer(jr.target(), repairJobsRead)
+	if err != nil {
+		return false, err
+	}
+	for _, j := range jobs {
+		var st jobState
+		if j.Kind == KindRepairLink && json.Unmarshal([]byte(j.ParamsJSON), &st) == nil && slices.Contains(st.RepairWrote, ip) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// repairCert compares the address the master sees the replica from with what
+// the panel's record and the replica's certificate hold now, and follows it
+// whenever they differ, before the account for that address is made. An
+// address the panel did not write (a name, or one the operator set) is kept
+// (followReplicaAddress says so).
 func (jr *jobRun) repairCert(ctx context.Context, _ bool) (outcome, error) {
-	if !jr.repairAddressChanged() {
-		return skipped(textRepairSameAddress), nil
+	srv, err := jr.r.d.Store.GetServer(jr.target())
+	if err != nil {
+		return outcome{}, err
+	}
+	current, _ := proto.UsableAccountIP(srv.Address)
+	old := jr.st.RepairOldIP
+	if current == jr.st.RepairIP {
+		rec, err := jr.r.d.Store.GetServerTLS(jr.target())
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return outcome{}, err
+		}
+		// A record that names no host tells nothing to compare with.
+		if err != nil || len(rec.Hosts) == 0 || CertNamesHost(rec.Hosts, current) {
+			return skipped(textRepairSameAddress), nil
+		}
+	} else {
+		ours, err := jr.panelWrote(current)
+		if err != nil {
+			return outcome{}, err
+		}
+		switch {
+		case ours:
+			old = current
+		case !jr.repairAddressChanged():
+			return skipped(textRepairSameAddress), nil
+		}
+		// Kept with the job before the record changes.
+		jr.st.RepairWrote = append(jr.st.RepairWrote, jr.st.RepairIP)
+		if err := jr.saveState(); err != nil {
+			return outcome{}, err
+		}
 	}
 	by := actor{User: jr.st.RepairBy, JobID: jr.job.ID, logf: jr.logf}
-	if err := jr.r.followReplicaAddress(ctx, jr.target(), jr.st.RepairOldIP, jr.st.RepairIP, by, jr.logf); err != nil {
+	if err := jr.r.followReplicaAddress(ctx, jr.target(), old, jr.st.RepairIP, by, jr.logf); err != nil {
 		if ctx.Err() != nil {
 			return outcome{}, err
 		}
@@ -395,17 +464,23 @@ func (jr *jobRun) repairCert(ctx context.Context, _ bool) (outcome, error) {
 			format += " " + textClientCert
 		}
 		name := jr.serverName(jr.target())
-		return outcome{}, stepError(fmt.Sprintf(format, name, fitCause(err, format, name, "")))
+		// The short cause: no "nothing was changed" of its own, which may
+		// not be true of this job.
+		cause := errors.New(jr.r.accountCause(err).Short)
+		return outcome{}, stepError(fmt.Sprintf(format, name, fitCause(cause, format, name, "")))
 	}
-	srv, err := jr.r.d.Store.GetServer(jr.target())
-	if err != nil {
+	if srv, err = jr.r.d.Store.GetServer(jr.target()); err != nil {
 		return outcome{}, err
 	}
-	if current, _ := proto.UsableAccountIP(srv.Address); current == jr.st.RepairIP {
-		jr.st.RepairChanged = true
-		jr.save()
+	if now, _ := proto.UsableAccountIP(srv.Address); now != jr.st.RepairIP {
+		return done(textRepairSeen, jr.st.RepairIP), nil
 	}
-	return done(textRepairAddressDone, jr.st.RepairOldIP, jr.st.RepairIP), nil
+	jr.st.RepairChanged = true
+	jr.save()
+	if old == jr.st.RepairIP {
+		old = current
+	}
+	return done(textRepairAddressDone, old, jr.st.RepairIP), nil
 }
 
 // repairAccount is the account the job gives the replica: its own from
@@ -476,6 +551,12 @@ func (jr *jobRun) repairStartPaused(ctx context.Context, rs *proto.ReplicaStatus
 	if !rep.Paused || rs.SQLRunning == "Yes" {
 		return nil
 	}
+	// From here the job has changed something: no later text may say that
+	// nothing was.
+	jr.st.RepairChanged = true
+	if err := jr.saveState(); err != nil {
+		return err
+	}
 	_, serr := jr.startReplicaOn(ctx, jr.target())
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -488,7 +569,7 @@ func (jr *jobRun) repairStartPaused(ctx context.Context, rs *proto.ReplicaStatus
 		if serr != nil {
 			return serr
 		}
-		return fmt.Errorf("thread SQL replikasi belum berjalan")
+		return stepError(fmt.Sprintf(textRepairApplierNotRunning, jr.serverName(jr.target())))
 	}
 	if err := jr.r.d.Store.SetReplicaPaused(jr.target(), false); err != nil {
 		return err

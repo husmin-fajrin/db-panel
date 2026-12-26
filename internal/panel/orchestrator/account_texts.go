@@ -295,4 +295,14 @@ const (
 	// and the replica's.
 	textRepairKeptBoth = "Akun replikasi yang baru tetap ada di master %s dan akun lama, bila ada, belum dihapus, " +
 		"karena sambungan replikasi %s belum terbukti."
+	// textRepairApplierNotRunning is P681 (not in the spec): the replica's
+	// name.
+	textRepairApplierNotRunning = "Perbaikan sambungan replikasi %s dihentikan: Start replika sudah dikirim, tetapi " +
+		"thread SQL belum berjalan dan MySQL tidak menyebut sebabnya. Akun replikanya tidak diganti pada percobaan ini. " +
+		"Buka halaman replika itu untuk melihat keadaannya, lalu tekan Ulangi di pekerjaan perbaikan ini; bila tetap " +
+		"begitu, jalankan Resync ulang."
+	// textAccountRefusedNoButton is P682 (not in the spec): P568 while the
+	// repair is not offered; MySQL's error number.
+	textAccountRefusedNoButton = "Master menolak akun replikasi replika ini (error %d), jadi ia tidak lagi menerima " +
+		"perubahan. Buka halaman replika ini dan perbaiki sambungan replikasinya sebelum promote terencana."
 )

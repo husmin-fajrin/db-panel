@@ -2196,6 +2196,8 @@ type jobState struct {
 	RepairOldIP   string `json:"repair_old_ip,omitempty"`
 	RepairIP      string `json:"repair_ip,omitempty"`
 	RepairChanged bool   `json:"repair_changed,omitempty"`
+	// RepairWrote: the addresses this job set out to record for the replica.
+	RepairWrote []string `json:"repair_wrote,omitempty"`
 	// AccountIP: the address that account is for, which the copy accounts
 	// use too.
 	AccountIP string `json:"account_ip,omitempty"`

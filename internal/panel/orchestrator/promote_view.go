@@ -55,7 +55,10 @@ type Candidate struct {
 	// no account for its address), so it receives nothing: a planned
 	// promote refuses it (Reason is P568), an emergency one warns. 0
 	// otherwise, also when any other rule refuses the candidate.
-	LinkErrno   int
+	LinkErrno int
+	// LinkRepair: "Perbaiki sambungan replikasi" is offered for that
+	// replica, so the refusal may name it.
+	LinkRepair  bool
 	MostCurrent bool // holds every transaction any other eligible replica holds
 	// Branched: the replicas are branched (PromoteView.Branched) and this
 	// one holds transactions no other eligible replica covers; choosing
@@ -414,7 +417,7 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 		c.Reason = reasonOf(false)
 		c.ContinueReason = reasonOf(true)
 		if c.Reason == "" {
-			if c.LinkErrno, err = r.refusedAccountErrno(topo, rep, c.Held); err != nil {
+			if c.LinkErrno, c.LinkRepair, err = r.refusedAccountErrno(topo, rep, c.Held); err != nil {
 				return PromoteView{}, err
 			}
 			// "Teruskan promote" (ContinueReason) is never held back by it:
@@ -482,37 +485,44 @@ func (r *Runner) PromoteView(ctx context.Context, masterServerID int64) (Promote
 	return v, nil
 }
 
-// LinkRefusal is P568 for c; "" when its account is not refused.
+// LinkRefusal is P568 for c, or P682 while the repair is not offered; ""
+// when its account is not refused.
 func (c Candidate) LinkRefusal() string {
-	if c.LinkErrno == 0 {
+	switch {
+	case c.LinkErrno == 0:
 		return ""
+	case c.LinkRepair:
+		return fmt.Sprintf(textAccountRefused, c.LinkErrno)
 	}
-	return fmt.Sprintf(textAccountRefused, c.LinkErrno)
+	return fmt.Sprintf(textAccountRefusedNoButton, c.LinkErrno)
 }
 
 // refusedAccountErrno is 1045 or 1130 when rep's live report shows its
 // master refusing its account: the receiver not connected with that error,
-// the replica ready or attention, not held, following topo's source, with
-// "Perbaiki sambungan replikasi" offered (RepairOffer). 0 otherwise.
-func (r *Runner) refusedAccountErrno(topo store.Topology, rep store.Replica, held bool) (int, error) {
+// the replica ready or attention, not held, following topo's source, with no
+// unfinished job. 0 otherwise. repair: "Perbaiki sambungan replikasi" is
+// offered too (RepairOffer), which decides the words only, never the refusal.
+func (r *Runner) refusedAccountErrno(topo store.Topology, rep store.Replica, held bool) (errno int, repair bool, err error) {
 	if held || !canChangeState(rep.State) {
-		return 0, nil
+		return 0, false, nil
 	}
 	v, live := r.liveView(rep.ServerID)
 	if !live || v.Snap == nil || !v.Snap.MySQLOK || v.Snap.Replica == nil {
-		return 0, nil
+		return 0, false, nil
 	}
 	rs := v.Snap.Replica
 	if (rs.LastIOErrno != 1045 && rs.LastIOErrno != 1130) || rs.IORunning == "Yes" ||
 		!strings.EqualFold(rs.SourceHost, topo.SourceHost) || rs.SourcePort != topo.SourcePort {
-		return 0, nil
+		return 0, false, nil
 	}
-	// P568 names "Perbaiki sambungan replikasi": only while it is offered.
+	if _, busy, err := r.d.Store.ActiveJobForServer(rep.ServerID); err != nil || busy {
+		return 0, false, err
+	}
 	offer, err := r.RepairOffer(rep)
-	if err != nil || offer.State != RepairOffered {
-		return 0, err
+	if err != nil {
+		return 0, false, err
 	}
-	return rs.LastIOErrno, nil
+	return rs.LastIOErrno, offer.State == RepairOffered, nil
 }
 
 func canChangeState(state string) bool {

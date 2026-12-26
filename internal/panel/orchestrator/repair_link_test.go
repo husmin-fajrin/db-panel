@@ -320,7 +320,7 @@ func TestP568OnlyWithRepairButton(t *testing.T) {
 			if i < 0 {
 				return
 			}
-			said := strings.Contains(v.Candidates[i].Reason, "Perbaiki sambungan replikasi")
+			said := strings.Contains(v.Candidates[i].Reason, "tekan Perbaiki sambungan replikasi")
 			if said && g.offer().State != RepairOffered {
 				t.Fatalf("P568 without the button: %q", v.Candidates[i].Reason)
 			}
@@ -482,14 +482,16 @@ func TestRepairLinkFailureTexts(t *testing.T) {
 }
 
 // moved makes rep-b's address change to 10.0.0.9.
-func (g *repairRig) moved() {
+func (g *repairRig) moved() { g.movedTo("10.0.0.9") }
+
+func (g *repairRig) movedTo(ip string) {
 	g.b.on("mysql.testSourceLogin", func(raw json.RawMessage) (any, error) {
 		var p proto.TestSourceLoginParams
 		json.Unmarshal(raw, &p)
-		return proto.TestSourceLoginResult{SeenHost: "10.0.0.9", LocalAddr: "10.0.0.9", ServerUUID: masterUUID,
+		return proto.TestSourceLoginResult{SeenHost: ip, LocalAddr: ip, ServerUUID: masterUUID,
 			TestOK: p.TestUser != ""}, nil
 	})
-	if err := g.e.st.SetAgentIP(g.b.id, "10.0.0.9"); err != nil {
+	if err := g.e.st.SetAgentIP(g.b.id, ip); err != nil {
 		g.e.t.Fatal(err)
 	}
 }
@@ -549,10 +551,13 @@ func TestRepairLinkMasterOffline(t *testing.T) {
 		g := newRepairRig(t)
 		g.b.fail("mysql.testSourceLogin", "dial tcp 10.0.0.1:3306: connect: connection refused")
 		_, j := g.finish(store.JobFailed)
-		if j.Error == "" || len(g.accountRows(g.b)) != 1 || g.b.count("mysql.setReplicationAccount") != 0 {
+		// P535.
+		want := "Server rep-b tidak bisa menghubungi MySQL master db-master di 10.0.0.1:3306. Sebab: "
+		if !strings.HasPrefix(j.Error, want) || !strings.HasSuffix(j.Error,
+			"Belum ada yang diubah. Periksa jaringan dan firewall ke alamat itu, lalu tekan Ulangi.") ||
+			len(g.accountRows(g.b)) != 1 || g.b.count("mysql.setReplicationAccount") != 0 {
 			t.Fatalf("error = %q", j.Error)
 		}
-		t.Log(j.Error)
 	})
 }
 
@@ -772,5 +777,152 @@ func TestRepairLinkRefusedWhileMasterReplaced(t *testing.T) {
 	}
 	if rerr := e.r.Retry(id, JobAck{}); rerr == nil || rerr.Error() != err.Error() {
 		t.Fatalf("retry = %v, want %v", rerr, err)
+	}
+}
+
+// wantAddress: the panel's record and rep-b's certificate both hold ip.
+func (g *repairRig) wantAddress(ip string) {
+	t := g.e.t
+	t.Helper()
+	srv, err := g.e.st.GetServer(g.b.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := g.e.st.GetServerTLS(g.b.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.Address != ip || !CertNamesHost(cert.Hosts, ip) {
+		t.Fatalf("address %s, certificate %v, want %s", srv.Address, cert.Hosts, ip)
+	}
+}
+
+// The address changes again after an attempt that already recorded the new
+// one and then failed: the next run, "Ulangi" or a new job, follows it.
+func TestRepairLinkAddressChangesBetweenAttempts(t *testing.T) {
+	for _, then := range []string{"10.0.0.3", "10.0.0.12"} {
+		for _, how := range []string{"Ulangi", "new job"} {
+			t.Run(how+" "+then, func(t *testing.T) {
+				g := newRepairRig(t)
+				e := g.e
+				g.moved()
+				g.m.fail("mysql.ensureReplicaAccount", "cadangan sedang berjalan")
+				id, _ := g.finish(store.JobFailed)
+				g.wantAddress("10.0.0.9")
+				g.movedTo(then)
+				g.m.reply("mysql.ensureReplicaAccount", proto.EnsureReplicaAccountResult{Created: true})
+				if how == "Ulangi" {
+					if err := e.r.Retry(id, JobAck{}); err != nil {
+						t.Fatal(err)
+					}
+					e.waitJob(id, store.JobSucceeded)
+					e.waitIdle(id)
+				} else {
+					g.finish(store.JobSucceeded)
+				}
+				g.wantAddress(then)
+				if acc := g.activeAccount(g.b); acc.Host != then {
+					t.Fatalf("account = %+v", acc)
+				}
+			})
+		}
+	}
+}
+
+// The address is right but the certificate names another: it is reinstalled.
+func TestRepairLinkReinstallsStaleCertificate(t *testing.T) {
+	g := newRepairRig(t)
+	g.moved()
+	g.finish(store.JobSucceeded)
+	if err := g.e.st.SetServerAddress(g.b.id, "10.0.0.3"); err != nil {
+		t.Fatal(err)
+	}
+	g.movedTo("10.0.0.3")
+	g.link.set(func(rs *proto.ReplicaStatus) { *rs = refusedLink() })
+	g.report(refusedLink())
+	g.b.on("mysql.setReplicationAccount", func(json.RawMessage) (any, error) {
+		g.link.set(func(rs *proto.ReplicaStatus) { *rs = goodLink() })
+		return goodLink(), nil
+	})
+	g.finish(store.JobSucceeded)
+	g.wantAddress("10.0.0.3")
+}
+
+// An address the operator set, which the panel never wrote, stays.
+func TestRepairLinkKeepsOperatorAddress(t *testing.T) {
+	g := newRepairRig(t)
+	if err := g.e.st.SetServerAddress(g.b.id, "10.0.0.50"); err != nil {
+		t.Fatal(err)
+	}
+	g.moved()
+	g.finish(store.JobSucceeded)
+	if srv, _ := g.e.st.GetServer(g.b.id); srv.Address != "10.0.0.50" {
+		t.Fatalf("address = %s", srv.Address)
+	}
+}
+
+// Once the job started replication, no later text says nothing was changed.
+func TestRepairLinkNoNothingChangedAfterStart(t *testing.T) {
+	g := newRepairRig(t)
+	if err := g.e.st.SetReplicaPaused(g.b.id, true); err != nil {
+		t.Fatal(err)
+	}
+	g.link.set(func(rs *proto.ReplicaStatus) { rs.IORunning, rs.SQLRunning = "No", "No" })
+	g.report(g.link.get())
+	g.b.on("mysql.startReplica", func(json.RawMessage) (any, error) {
+		// The replica follows another source by the next read.
+		g.link.set(func(rs *proto.ReplicaStatus) { rs.SQLRunning, rs.SourceHost = "Yes", "10.0.0.77" })
+		return g.link.get(), nil
+	})
+	id, j := g.finish(store.JobFailed)
+	if strings.Contains(j.Error, "Belum ada") || strings.Contains(g.e.jobLog(id), "Belum ada") {
+		t.Fatalf("error = %q", j.Error)
+	}
+}
+
+// The start was accepted but the applier does not run and names no error.
+func TestRepairLinkApplierNotRunningAfterStart(t *testing.T) {
+	g := newRepairRig(t)
+	if err := g.e.st.SetReplicaPaused(g.b.id, true); err != nil {
+		t.Fatal(err)
+	}
+	g.link.set(func(rs *proto.ReplicaStatus) { rs.IORunning, rs.SQLRunning = "No", "No" })
+	g.report(g.link.get())
+	g.b.on("mysql.startReplica", func(json.RawMessage) (any, error) { return g.link.get(), nil })
+	_, j := g.finish(store.JobFailed)
+	want := "Perbaikan sambungan replikasi rep-b dihentikan: Start replika sudah dikirim, tetapi thread SQL belum " +
+		"berjalan dan MySQL tidak menyebut sebabnya. Akun replikanya tidak diganti pada percobaan ini. Buka halaman " +
+		"replika itu untuk melihat keadaannya, lalu tekan Ulangi di pekerjaan perbaikan ini; bila tetap begitu, " +
+		"jalankan Resync ulang."
+	if j.Error != want || g.b.count("mysql.setReplicationAccount") != 0 {
+		t.Fatalf("error = %q", j.Error)
+	}
+}
+
+// A refused account keeps refusing a planned promote when the button is not
+// offered; only the button's name leaves the text.
+func TestPlannedPromoteRefusedWithoutRepairButton(t *testing.T) {
+	g := newRepairRig(t)
+	v := replicaView(masterGTID, masterGTID)
+	rs := refusedLink()
+	v.Snap.Replica, v.Snap.SourcePin = &rs, "10.0.0.77:3306"
+	g.h.set(g.b.id, v)
+	if o := g.offer(); o.State != RepairOtherSource {
+		t.Fatalf("offer = %+v", o)
+	}
+	view, err := g.e.r.PromoteView(context.Background(), g.m.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(view.Candidates, func(x Candidate) bool { return x.ServerID == g.b.id })
+	want := "Master menolak akun replikasi replika ini (error 1045), jadi ia tidak lagi menerima perubahan. " +
+		"Buka halaman replika ini dan perbaiki sambungan replikasinya sebelum promote terencana."
+	if c := view.Candidates[i]; c.Eligible || c.Reason != want {
+		t.Fatalf("candidate = %v %q", c.Eligible, c.Reason)
+	}
+	if _, err := g.e.r.StartPromote(context.Background(),
+		PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.b.id}); err == nil ||
+		!strings.Contains(err.Error(), want) {
+		t.Fatalf("start = %v", err)
 	}
 }
