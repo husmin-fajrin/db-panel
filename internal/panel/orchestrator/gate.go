@@ -205,16 +205,25 @@ const (
 	textG4b = "Replika %s belum memeriksa sertifikat master."                                  // the names, joined with ", "
 	// The fix of a replica of textG4b, by what RepairOffer answers for it:
 	// textG4g is P551, textG4gBusy P551a (the %s names the server the
-	// unfinished job is on), textG4gHeld P551b, textG4gSource P551c.
+	// unfinished job is on), textG4gHeld P551b, textG4gSource P551c. For a
+	// quarantined server: textG4gQuarantined is P551d (the panel's role),
+	// textG4gPinned P716 (only the agent's pin; the server page shows no
+	// warning there, so the command is named).
 	textG4g     = "Buka halaman replika %s dan tekan Perbaiki sambungan replikasi."
 	textG4gBusy = "Pekerjaan di %s belum selesai. Buka halaman Pekerjaan, selesaikan atau tunggu pekerjaan itu, lalu " +
 		"muat ulang halaman ini."
 	textG4gHeld = "Replikasi di %s sedang ditahan. Buka halaman replika itu dan ikuti langkah yang tertulis di sana, " +
 		"lalu muat ulang halaman ini."
-	textG4gSource = "Replikasi di %s tidak mengikuti master ini. Buka halaman replika itu dan jalankan Resync ulang."
-	textG5a       = "Disk %s terpakai %d%% (ambang kritis %d%%)."
-	textG5f       = "Kosongkan ruang di server itu, klik Periksa sekarang di halaman server, lalu muat ulang halaman ini."
-	textG6a       = "Agent di %s masuk ke MySQL sebagai root."
+	textG4gSource      = "Replikasi di %s tidak mengikuti master ini. Buka halaman replika itu dan jalankan Resync ulang."
+	textG4gQuarantined = "Server %s tercatat sebagai master lama (karantina). Buka halaman server itu dan ikuti " +
+		"langkah pada kotak \"Master lama\" di sana. Setelah itu baris ini menunjukkan langkah berikutnya bila " +
+		"masih ada."
+	textG4gPinned = "Server %s dipin karantina di servernya, sedangkan panel mencatatnya sebagai replika. Untuk " +
+		"membatalkan karantina itu: sudo dbpanel agent set-role replica di server itu. Sesudahnya muat ulang " +
+		"halaman ini; baris ini menunjukkan langkah berikutnya bila masih ada."
+	textG5a = "Disk %s terpakai %d%% (ambang kritis %d%%)."
+	textG5f = "Kosongkan ruang di server itu, klik Periksa sekarang di halaman server, lalu muat ulang halaman ini."
+	textG6a = "Agent di %s masuk ke MySQL sebagai root."
 	// textG6f's %s is the label of the button that posts
 	// /servers/{id}/mysql/refresh (server_detail.html).
 	textG6f = "Buat akun MySQL khusus panel lalu hubungkan lagi (Panduan, \"Memperbaiki baris merah\"). Bila akunnya " +
@@ -661,8 +670,9 @@ func (c *gateCtx) tlsRow() (GateRow, error) {
 }
 
 // unverifiedFix is the way out of the replica rep, on the server named name,
-// that does not verify the master's certificate. "" for a quarantined server
-// (RepairOtherState): none of these ways is one for it. The text is the fix.
+// that does not verify the master's certificate. A quarantined server
+// (RepairOtherState) has two: the panel's role sends to its server page, an
+// agent pinned quarantined to the command. The text is the fix.
 func (c *gateCtx) unverifiedFix(rep store.Replica, name string) (verdict, error) {
 	offer, err := c.r.RepairOffer(rep)
 	if err != nil {
@@ -684,6 +694,15 @@ func (c *gateCtx) unverifiedFix(rep store.Replica, name string) (verdict, error)
 		return verdict{text: fmt.Sprintf(textG4gHeld, name)}, nil
 	case RepairOtherSource:
 		return verdict{text: fmt.Sprintf(textG4gSource, name)}, nil
+	case RepairOtherState:
+		srv, err := c.r.d.Store.GetServer(rep.ServerID)
+		if err != nil {
+			return verdict{}, err
+		}
+		if srv.Role == store.RoleQuarantined {
+			return verdict{text: fmt.Sprintf(textG4gQuarantined, name)}, nil
+		}
+		return verdict{text: fmt.Sprintf(textG4gPinned, name)}, nil
 	}
 	return verdict{}, nil
 }

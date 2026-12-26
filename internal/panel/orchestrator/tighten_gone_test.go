@@ -20,7 +20,12 @@ const (
 		"ulang halaman ini."
 	wantG4Held = "Replikasi di %s sedang ditahan. Buka halaman replika itu dan ikuti langkah yang tertulis di sana, lalu " +
 		"muat ulang halaman ini."
-	wantG4Source = "Replikasi di %s tidak mengikuti master ini. Buka halaman replika itu dan jalankan Resync ulang."
+	wantG4Source      = "Replikasi di %s tidak mengikuti master ini. Buka halaman replika itu dan jalankan Resync ulang."
+	wantG4Quarantined = "Server %s tercatat sebagai master lama (karantina). Buka halaman server itu dan ikuti " +
+		"langkah pada kotak \"Master lama\" di sana. Setelah itu baris ini menunjukkan langkah berikutnya bila masih ada."
+	wantG4Pinned = "Server %s dipin karantina di servernya, sedangkan panel mencatatnya sebagai replika. Untuk " +
+		"membatalkan karantina itu: sudo dbpanel agent set-role replica di server itu. Sesudahnya muat ulang halaman " +
+		"ini; baris ini menunjukkan langkah berikutnya bila masih ada."
 )
 
 // TestOldTightenJobStillShown: a tighten_tls job of an older panel, its
@@ -136,22 +141,37 @@ func TestGateTLSNamesAnExitThatExists(t *testing.T) {
 			case RepairOtherSource:
 				want = fmt.Sprintf(wantG4Source, g.b.name)
 			case RepairOtherState:
-				// Only a quarantined server: no sentence of the four is
-				// true there, so the row names no exit.
+				// Only a quarantined server: here the panel's own role.
 				if c.name != "quarantined" {
 					t.Fatalf("RepairOtherState for a counted replica: %s", c.name)
 				}
+				want = fmt.Sprintf(wantG4Quarantined, g.b.name)
 			default:
 				t.Fatalf("state %d for a replica that does not verify", o.State)
 			}
 			wantRow(t, tlsRow(g), GateRed, "Replika "+g.b.name+" belum memeriksa sertifikat master.", want)
 		})
 	}
-	for _, s := range []RepairState{RepairOffered, RepairBusy, RepairHeld, RepairOtherSource} {
+	for _, s := range []RepairState{RepairOffered, RepairBusy, RepairHeld, RepairOtherSource, RepairOtherState} {
 		if !seen[s] {
 			t.Errorf("no case reached state %d", s)
 		}
 	}
+
+	// The agent is pinned quarantined while the panel holds a replica: the
+	// server page says nothing about that, so the command is named.
+	t.Run("pinned quarantined", func(t *testing.T) {
+		g := newRig(t)
+		unverified(g)
+		v := replicaView(masterGTID, masterGTID)
+		v.Snap.RolePin = store.RoleQuarantined
+		g.h.set(g.b.id, v)
+		if o := g.offer(); o.State != RepairOtherState {
+			t.Fatalf("offer state = %d", o.State)
+		}
+		wantRow(t, tlsRow(g), GateRed, "Replika "+g.b.name+" belum memeriksa sertifikat master.",
+			fmt.Sprintf(wantG4Pinned, g.b.name))
+	})
 
 	// The unfinished job is on the master: that server is named.
 	t.Run("job on the master", func(t *testing.T) {

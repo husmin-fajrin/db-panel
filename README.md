@@ -8051,6 +8051,13 @@ belakangnya perbaikan tiap replika itu, sesuai keadaannya:
   langkah yang tertulis di sana, lalu muat ulang halaman ini."
 - "Replikasi di <server> tidak mengikuti master ini. Buka halaman replika itu
   dan jalankan Resync ulang."
+- "Server <server> tercatat sebagai master lama (karantina). Buka halaman
+  server itu dan ikuti langkah pada kotak "Master lama" di sana. Setelah itu
+  baris ini menunjukkan langkah berikutnya bila masih ada."
+- "Server <server> dipin karantina di servernya, sedangkan panel mencatatnya
+  sebagai replika. Untuk membatalkan karantina itu: sudo dbpanel agent
+  set-role replica di server itu. Sesudahnya muat ulang halaman ini; baris ini
+  menunjukkan langkah berikutnya bila masih ada."
 
 #### Ruang disk
 
