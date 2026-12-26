@@ -50,6 +50,9 @@ type Orchestrator interface {
 	Relock(ctx context.Context, serverID int64) error
 	UnlockMaster(ctx context.Context, serverID int64) error
 	DetachReplica(ctx context.Context, serverID int64) (orchestrator.DetachResult, error)
+	// PromoteCandidateUnproven reports whether the replica may be the
+	// writable master of a sent promote that is not proven over.
+	PromoteCandidateUnproven(serverID int64) bool
 	DeleteServer(ctx context.Context, serverID int64) error
 	// DeleteUnquarantined deletes a quarantined old master whose
 	// quarantine never arrived (a dead server); guard it with a typed
@@ -1371,6 +1374,9 @@ type replicaPage struct {
 	// DetachWarning is T26, shown in the Lepas replika dialog while the
 	// master is "Diduga tumbang"; "" otherwise. It does not block.
 	DetachWarning string
+	// DetachCandidate is P661, in that dialog in place of its first
+	// paragraph for the unproven candidate of a sent promote; "" otherwise.
+	DetachCandidate string
 	// Quarantined: the server is an old master whose quarantine has not
 	// ended (role quarantined, its rebuild running or failed before its
 	// settle): neither Resync ulang nor Lepas replika is offered, T23
@@ -1586,6 +1592,9 @@ func (a *app) renderReplica(w http.ResponseWriter, r *http.Request, status int, 
 		PanelQuarantined: p.Quarantined})
 	if p.CanDetach && masterMonitored && mv.Status.Code == monitor.StatusDown {
 		p.DetachWarning = fmt.Sprintf(msgDetachMasterDown, p.Master.Name)
+	}
+	if p.CanDetach && a.Orchestrator.PromoteCandidateUnproven(srv.ID) {
+		p.DetachCandidate = fmt.Sprintf(textDetachCandidate, srv.Name, p.Master.Name, p.Master.Name)
 	}
 	if p.CanResync && hv.Held {
 		p.HeldOwn = textResyncHeldMaybe

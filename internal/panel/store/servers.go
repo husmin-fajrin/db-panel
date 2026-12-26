@@ -55,10 +55,18 @@ type Server struct {
 	// ReleaseDebt is the source (host:port) a replica released while
 	// unreachable may still follow; "" when nothing is owed.
 	ReleaseDebt string
+	// ReleaseDebtMaster is the old master of a sent promote whose candidate
+	// this server was when it was released and the promote was not proven
+	// over: it may be a writable master. 0 otherwise.
+	ReleaseDebtMaster int64
+	// ReleaseDebtError is the cause of the last payment of the debt that
+	// failed; "" none.
+	ReleaseDebtError string
 }
 
 const serverColumns = `id, name, address, role, paired, cert_serial, probe_json, agent_version, last_seen_at, snooze_until, snooze_from, created_at,
-	backup_dir, backup_max_age_hours, backup_gen, agent_ip, release_debt`
+	backup_dir, backup_max_age_hours, backup_gen, agent_ip, release_debt,
+	release_debt_master, release_debt_error`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -73,7 +81,7 @@ func scanServer(r rowScanner) (Server, error) {
 	)
 	if err := r.Scan(&srv.ID, &srv.Name, &srv.Address, &srv.Role, &paired, &srv.CertSerial,
 		&srv.ProbeJSON, &srv.AgentVersion, &lastSeen, &snooze, &from, &created, &srv.BackupDir, &srv.BackupMaxAgeHours, &srv.BackupGen,
-		&srv.AgentIP, &srv.ReleaseDebt); err != nil {
+		&srv.AgentIP, &srv.ReleaseDebt, &srv.ReleaseDebtMaster, &srv.ReleaseDebtError); err != nil {
 		return Server{}, err
 	}
 	srv.Paired = paired != 0

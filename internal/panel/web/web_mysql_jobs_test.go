@@ -39,6 +39,7 @@ const mysqlSecret = "Rahasia-MySQL-9x!" // must never show up in a page or log
 // store the inventory like the real orchestrator does.
 type fakeOrch struct {
 	detached orchestrator.DetachResult
+	unproven map[int64]bool
 	st       *store.Store
 
 	mu    sync.Mutex
@@ -323,6 +324,12 @@ func (f *fakeOrch) TakeControlWarning(id int64) string {
 func (f *fakeOrch) DetachReplica(_ context.Context, id int64) (orchestrator.DetachResult, error) {
 	f.record(fmt.Sprintf("detach %d", id))
 	return f.detached, f.err
+}
+
+func (f *fakeOrch) PromoteCandidateUnproven(id int64) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.unproven[id]
 }
 
 // DeleteServer deletes the server from the store like the orchestrator.

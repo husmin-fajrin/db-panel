@@ -935,8 +935,9 @@ func (a *app) renderServerWith(w http.ResponseWriter, r *http.Request, srv store
 		p.TokenExpires = tok.ExpiresAt
 	}
 	if p.Server.ReleaseDebt != "" {
-		p.ReleaseDebt = textReleaseDebtOpen
-		p.DeleteWarnings = append(p.DeleteWarnings, textDeleteWithDebt)
+		banner, del := a.releaseDebtTexts(p.Server, p.Online)
+		p.ReleaseDebt = banner
+		p.DeleteWarnings = append(p.DeleteWarnings, del)
 	}
 	if !p.Online {
 		warn, err := a.accountsLeftWarning(p.Server)
@@ -962,10 +963,64 @@ const (
 		"jalankan di server itu: sudo dbpanel agent set-role unassigned, lalu tambahkan servernya lagi. Untuk memakainya " +
 		"sebagai server mandiri, jalankan dulu sebagai root MySQL di server itu: STOP REPLICA; RESET REPLICA ALL; lalu " +
 		"ikuti Panduan \"Memakai bekas replika sebagai server mandiri\"."
+	// textReleaseDebtMayBeMaster is P662, P561 for the unproven candidate of
+	// a sent promote: the old master's name.
+	textReleaseDebtMayBeMaster = "Server ini dilepas sebagai replika ketika MySQL-nya tidak terjangkau dan promote ke " +
+		"server ini mungkin sudah terkirim tetapi belum terbukti selesai, jadi server ini mungkin sudah menjadi master " +
+		"yang bisa ditulisi. Periksa di server ini sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE '%%read_only'; Sebelum " +
+		"itu jangan buka kunci master lama %[1]s, dan bila read_only atau super_read_only bernilai OFF, jangan buka kunci " +
+		"master lama itu sama sekali. Bila server ini tersambung dan ternyata masih replika, panel menyelesaikan " +
+		"pelepasannya."
+	// textDeleteMayBeMaster is P663, P563 for that server: the old master's
+	// name.
+	textDeleteMayBeMaster = "Server ini mungkin sudah menjadi master yang bisa ditulisi: promote ke server ini mungkin " +
+		"sudah terkirim sebelum server ini dilepas. Menghapusnya dari panel tidak membuatnya baca-saja. Periksa di server " +
+		"itu sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE '%%read_only'; sebelum siapa pun membuka kunci master lama " +
+		"%s. Bila sudah dipastikan server itu bukan master, untuk memakainya lagi di panel jalankan di server itu: sudo " +
+		"dbpanel agent set-role unassigned, lalu tambahkan servernya lagi."
+	// textReleaseDebtRefused is P664, P561 once the server is back and the
+	// payment failed: the cause.
+	textReleaseDebtRefused = "Server ini sudah dilepas sebagai replika, tetapi pengaturan replikasi di dalamnya belum " +
+		"selesai dihapus. Percobaan terakhir panel gagal: %s. Panel mencobanya lagi secara berkala selama agent dan " +
+		"MySQL di server ini menyala. Bila penolakan itu menyebut perintah, jalankan perintah itu di server ini. Bila " +
+		"MySQL lama di server ini sudah tidak ada, jalankan di server ini: sudo dbpanel agent set-role unassigned."
+	// textDeleteDebtRefused is P665, P563 for that server: the cause.
+	textDeleteDebtRefused = "Panel belum bisa menghapus peran replika dan pengaturan replikasi di server ini. Percobaan " +
+		"terakhir gagal: %s. Menghapus server ini dari panel meninggalkan apa pun yang masih ada di sana. Untuk " +
+		"memakainya lagi di panel, jalankan di server itu: sudo dbpanel agent set-role unassigned, lalu tambahkan " +
+		"servernya lagi. Untuk memakainya sebagai server mandiri, jalankan dulu sebagai root MySQL di server itu: STOP " +
+		"REPLICA; RESET REPLICA ALL; lalu ikuti Panduan \"Memakai bekas replika sebagai server mandiri\"."
+	// textReleaseDebtLastTry is P666, after P662: the cause.
+	textReleaseDebtLastTry = "Percobaan terakhir panel gagal: %s."
 	// textAccountsLeft is P548; %s are the DROP USER statements.
 	textAccountsLeft = "Akun replikasi buatan panel di server ini tidak bisa dihapus karena agentnya tidak tersambung. " +
 		"Bila MySQL di server ini masih akan dipakai, jalankan sebagai root MySQL: %s"
 )
+
+// releaseDebtTexts are the server page's words on srv's release debt, and
+// those of its delete dialog. The last failure shows only once the server is
+// back: until then the debt waits for it.
+func (a *app) releaseDebtTexts(srv store.Server, online bool) (page, del string) {
+	cause := ""
+	if v, ok := a.Monitor.View(srv.ID); online && ok && v.Snap != nil && (v.Snap.MySQLOK || v.Snap.PinError != "") {
+		cause = strings.TrimSuffix(srv.ReleaseDebtError, ".")
+	}
+	switch {
+	case srv.ReleaseDebtMaster != 0:
+		master := "yang digantikan promote itu"
+		if m, err := a.Store.GetServer(srv.ReleaseDebtMaster); err == nil {
+			master = m.Name
+		}
+		page = fmt.Sprintf(textReleaseDebtMayBeMaster, master)
+		if cause != "" {
+			page += " " + fmt.Sprintf(textReleaseDebtLastTry, cause)
+		}
+		return page, fmt.Sprintf(textDeleteMayBeMaster, master)
+	case cause != "":
+		return fmt.Sprintf(textReleaseDebtRefused, cause), fmt.Sprintf(textDeleteDebtRefused, cause)
+	}
+	return textReleaseDebtOpen, textDeleteWithDebt
+}
 
 // accountsLeftWarning is P548 for a master deleted while its agent is away:
 // the accounts the panel has not dropped there. "" when there are none.

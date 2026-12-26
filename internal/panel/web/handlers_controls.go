@@ -292,6 +292,13 @@ func (a *app) resyncReplica(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, jobURL(id), http.StatusSeeOther)
 }
 
+// textDetachCandidate is P661: the server's name and the old master's,
+// twice.
+const textDetachCandidate = "Promote ke %s mungkin sudah terkirim dan belum terbukti selesai, jadi server ini mungkin " +
+	"sudah menjadi master yang bisa ditulisi. Lepas replika tidak membuatnya baca-saja, dan bila MySQL-nya tidak " +
+	"terjangkau panel tidak bisa memeriksanya. Periksa di server ini sebagai root MySQL: SHOW GLOBAL VARIABLES LIKE " +
+	"'%%read_only'; sebelum siapa pun membuka kunci master lama %s. Akun replikasinya di master %s dihapus."
+
 func (a *app) detachReplica(w http.ResponseWriter, r *http.Request) {
 	srv, rep, ok := a.replicaFromPath(w, r)
 	if !ok || !a.requireConfirm(w, r, ActDetach, auditReplica, srv.ID) {

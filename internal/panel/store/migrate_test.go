@@ -49,18 +49,18 @@ func TestMigrateSkipsApplied(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 21 {
-		t.Fatalf("schema_migrations rows = %d, want 21", n)
+	if n != 22 {
+		t.Fatalf("schema_migrations rows = %d, want 22", n)
 	}
 }
 
 // TestMigrate0004Applies: the monitoring tables and columns exist (0004
-// to 0021) and the schema is at version 21.
+// to 0022) and the schema is at version 22.
 func TestMigrate0004Applies(t *testing.T) {
 	s := openTemp(t)
 	var v int
-	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 21 {
-		t.Fatalf("schema version = %d, %v; want 21", v, err)
+	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 22 {
+		t.Fatalf("schema version = %d, %v; want 22", v, err)
 	}
 	for _, table := range []string{"server_health", "status_events", "alerts", "audit_log", "confirmations", "server_tls", "health_samples", "start_marks", "alert_opens", "replica_accounts"} {
 		var n int
@@ -154,7 +154,7 @@ func TestMigrate0009BackfillsEmptyAndLarge(t *testing.T) {
 			t.Logf("migration 0009 over %d rows: %v", n, time.Since(start))
 			defer s.Close()
 			var v int
-			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 21 {
+			if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 22 {
 				t.Fatalf("schema version = %d, %v", v, err)
 			}
 			lastOK, brokenAt, err := s.VerifyAuditChain()
@@ -567,5 +567,25 @@ func TestCreateTopologyClearsMasterReady(t *testing.T) {
 	inv, err := s.GetInventory(srv.ID)
 	if err != nil || inv.MasterReady || !inv.Connected || inv.Version != "8.4.3" {
 		t.Fatalf("inventory = %+v (%v), want only MasterReady cleared", inv, err)
+	}
+}
+
+// TestMigration0022: 0022 adds what a release debt carries beside its
+// source, empty on a server that already owed one.
+func TestMigration0022(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel.db")
+	db := openAtVersion(t, path, 21)
+	if _, err := db.Exec(`INSERT INTO servers (name, release_debt, created_at) VALUES ('db1', '10.0.0.1:3306', '2026-10-30T10:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	srv, err := s.GetServer(1)
+	if err != nil || srv.ReleaseDebt != "10.0.0.1:3306" || srv.ReleaseDebtMaster != 0 || srv.ReleaseDebtError != "" {
+		t.Fatalf("old server after 0022 = %+v, %v", srv, err)
 	}
 }

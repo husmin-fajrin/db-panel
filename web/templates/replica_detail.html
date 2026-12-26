@@ -217,7 +217,7 @@
   <form method="post" action="/replicas/{{.Server.ID}}/detach" class="modal-box flex flex-col gap-2">
     <h2>Lepas replika {{.Server.Name}}?</h2>
     {{with .DetachWarning}}<div role="alert" class="banner banner-warning mb-0" data-detach-master-down>{{template "banner-icon" "warning"}}<div class="min-w-0 flex-1">{{.}}</div></div>{{end}}
-    <p>Replikasi di {{.Server.Name}} dihentikan, dan akun replikasinya di master {{.Master.Name}} dihapus. MySQL di server ini tetap baca-saja dan datanya tidak dihapus. Untuk mengikuti master lagi, server ini harus dibuat ulang dengan Buat replika.</p>
+    {{if .DetachCandidate}}<p data-detach-candidate>{{.DetachCandidate}}</p>{{else}}<p>Replikasi di {{.Server.Name}} dihentikan, dan akun replikasinya di master {{.Master.Name}} dihapus. MySQL di server ini tetap baca-saja dan datanya tidak dihapus. Untuk mengikuti master lagi, server ini harus dibuat ulang dengan Buat replika.</p>{{end}}
     <p>Membuka server ini untuk ditulis, atau menjadikannya master, hanya bisa dengan perintah root di server itu; caranya, dan kapan aman, ada di Panduan: "<a class="link" href="/panduan#bekas-replika-mandiri">Memakai bekas replika sebagai server mandiri</a>".</p>
     <!-- The confirming button comes first, so Enter uses it. -->
     <div class="modal-action flex-row-reverse justify-start">

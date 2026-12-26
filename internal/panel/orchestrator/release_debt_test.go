@@ -374,7 +374,7 @@ func TestOnHealthPaysReleaseDebt(t *testing.T) {
 	}
 	g.e.r.OnHealth(g.r.id, pinnedReport())
 	g.e.waitFor("the first try", func() bool { return g.r.count("mysql.releaseRole") == 1 })
-	// Later healthy reports leave a failed payment to a reconnect or the day.
+	// A healthy report within releaseDebtRetry leaves a failed payment alone.
 	g.e.r.OnHealth(g.r.id, pinnedReport())
 	time.Sleep(100 * time.Millisecond)
 	if n := g.r.count("mysql.releaseRole"); n != 1 {

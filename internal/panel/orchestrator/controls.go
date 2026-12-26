@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
-	"strconv"
 
 	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
@@ -264,7 +262,7 @@ func (r *Runner) DetachReplica(ctx context.Context, serverID int64) (DetachResul
 			r.log.Warn("role of a quarantined server kept on detach", "server_id", serverID, "err", logErr(err))
 		}
 	}
-	topo, debt, err := r.removeDetached(serverID, hold, unreachable)
+	topo, debt, mayBeMaster, err := r.removeDetached(serverID, hold, unreachable)
 	if err != nil {
 		return res, err
 	}
@@ -277,7 +275,7 @@ func (r *Runner) DetachReplica(ctx context.Context, serverID int64) (DetachResul
 		r.notePanelControlWarning(serverID, warning)
 	}
 	// The row is gone: what follows does not depend on the request.
-	if res.Notice = r.dropDetached(context.WithoutCancel(ctx), topo, serverID, unreachable); res.Notice != "" {
+	if res.Notice = r.dropDetached(context.WithoutCancel(ctx), topo, serverID, unreachable, mayBeMaster); res.Notice != "" {
 		r.notePanelControlWarning(serverID, res.Notice)
 	}
 	// A failed job of the replica leaves no open job_failed behind.
@@ -298,33 +296,46 @@ func (r *Runner) reportsQuarantined(ctx context.Context, serverID int64) bool {
 }
 
 // removeDetached is DetachReplica's one transaction, under startMu with the
-// refusals checked again. debt is the release debt recorded, "" none.
-func (r *Runner) removeDetached(serverID int64, hold promoteHold, unreachable bool) (topo store.Topology, debt string, err error) {
+// refusals checked again. debt is the release debt recorded, "" none;
+// mayBeMaster: it was recorded for the unproven candidate of a sent promote,
+// read before the row goes (its removal supersedes the promote).
+func (r *Runner) removeDetached(serverID int64, hold promoteHold, unreachable bool) (topo store.Topology, debt string,
+	mayBeMaster bool, err error) {
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
 	if err := r.refuseAwaitingRebuild(serverID); err != nil {
-		return topo, "", err
+		return topo, "", false, err
 	}
 	if err := r.refuseBusy(serverID, "server ini"); err != nil {
-		return topo, "", err
+		return topo, "", false, err
 	}
 	if err := r.refuseCandidateDetach(serverID, hold); err != nil {
-		return topo, "", err
+		return topo, "", false, err
 	}
 	rep, err := r.d.Store.GetReplicaByServer(serverID)
 	if errors.Is(err, store.ErrNotFound) {
-		return topo, "", errors.New("server ini bukan replika")
+		return topo, "", false, errors.New("server ini bukan replika")
 	}
 	if err != nil {
-		return topo, "", err
+		return topo, "", false, err
 	}
 	if topo, err = r.d.Store.GetTopology(rep.TopologyID); err != nil {
-		return topo, "", err
+		return topo, "", false, err
 	}
-	if unreachable && topo.SourceHost != "" {
-		debt = net.JoinHostPort(topo.SourceHost, strconv.Itoa(topo.SourcePort))
+	if unreachable {
+		if debt, err = r.followedSource(rep, topo); err != nil {
+			return topo, "", false, err
+		}
 	}
-	return topo, debt, r.d.Store.DetachReplicaRow(serverID, debt, r.now())
+	if debt != "" {
+		if mayBeMaster, err = r.candidateUnproven(serverID, topo); err != nil {
+			return topo, "", false, err
+		}
+	}
+	if mayBeMaster {
+		return topo, debt, true, r.d.Store.DetachUnprovenCandidateRow(serverID, debt, topo.MasterServerID, r.now())
+	}
+	return topo, debt, false, r.d.Store.DetachReplicaRow(serverID, debt, r.now())
 }
 
 // textDetachNoReplAccountStopped is shown on the page the detach returns to

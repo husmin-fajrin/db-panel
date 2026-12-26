@@ -598,3 +598,40 @@ func TestAccountUnsettledUntil(t *testing.T) {
 		t.Errorf("cleared = %v, %v", read().UnsettledUntil, err)
 	}
 }
+
+// The unproven candidate of a sent promote keeps the master it may have
+// replaced, and a debt keeps its last payment error; clearing the debt
+// clears both.
+func TestReleaseDebtCandidateAndError(t *testing.T) {
+	r := newAccountRig(t)
+	id := r.replica.ID
+	debtOf := func() (string, int64, string) {
+		t.Helper()
+		srv, err := r.s.GetServer(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv.ReleaseDebt, srv.ReleaseDebtMaster, srv.ReleaseDebtError
+	}
+	if err := r.s.DetachUnprovenCandidateRow(id, "10.0.0.1:3306", 7, accountAt); err != nil {
+		t.Fatal(err)
+	}
+	if d, m, e := debtOf(); d != "10.0.0.1:3306" || m != 7 || e != "" {
+		t.Fatalf("debt = %q, %d, %q", d, m, e)
+	}
+	if _, err := r.s.GetReplicaByServer(id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("replica row: %v", err)
+	}
+	if err := r.s.SetReleaseDebtError(id, "ditolak"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, e := debtOf(); e != "ditolak" {
+		t.Fatalf("error = %q", e)
+	}
+	if err := r.s.SetReleaseDebt(id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if d, m, e := debtOf(); d != "" || m != 0 || e != "" {
+		t.Fatalf("cleared debt = %q, %d, %q", d, m, e)
+	}
+}

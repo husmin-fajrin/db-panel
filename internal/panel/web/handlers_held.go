@@ -94,8 +94,9 @@ const textHeldExitPromoteRecord = "Bila agent menolak langkah 1 atau langkah 3 d
 	"menyebut sudo dbpanel agent set-role quarantined, server ini masih menyimpan catatan promote yang belum selesai. " +
 	"Ikuti jalan yang disebut agent itu: jalankan di server ini sudo dbpanel agent set-role quarantined; bila langkah 1 " +
 	"yang ditolak, tekan \"Lepas replika\" lagi, jalankan di server ini perintah sudo dbpanel agent approve yang disebut " +
-	"penolakannya, lalu tekan \"Lepas replika\" sekali lagi. Lalu ulangi \"Buat replika\" dari halaman master baru dan setujui di server " +
-	"ini dengan sudo dbpanel agent approve yang ditampilkan panel."
+	"penolakannya, tekan \"Lepas replika\" sekali lagi, lalu lanjutkan ke langkah 2 (sudo dbpanel agent set-source) dan " +
+	"langkah 3. Bila langkah 3 yang ditolak, ulangi \"Buat replika\" dari halaman master baru. Setujui \"Buat replika\" di " +
+	"server ini dengan sudo dbpanel agent approve yang ditampilkan panel."
 
 // P243 (Task D6, carried item 2): P241 when the address the topology holds for
 // its master does not pass the shape check of a master's replication address;

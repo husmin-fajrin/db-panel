@@ -245,6 +245,16 @@ func (s *Store) AccountDebts(topologyID int64) (ensure, drop []ReplicaAccount, e
 // when it is not "". ErrNotFound, and nothing changed, without a replica
 // row.
 func (s *Store) DetachReplicaRow(serverID int64, releaseDebt string, at time.Time) error {
+	return s.detachReplicaRow(serverID, releaseDebt, 0, at)
+}
+
+// DetachUnprovenCandidateRow is DetachReplicaRow for the candidate of a sent
+// promote of oldMasterID that is not proven over, recorded with the debt.
+func (s *Store) DetachUnprovenCandidateRow(serverID int64, releaseDebt string, oldMasterID int64, at time.Time) error {
+	return s.detachReplicaRow(serverID, releaseDebt, oldMasterID, at)
+}
+
+func (s *Store) detachReplicaRow(serverID int64, releaseDebt string, oldMasterID int64, at time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
@@ -258,7 +268,8 @@ func (s *Store) DetachReplicaRow(serverID int64, releaseDebt string, at time.Tim
 		return fmt.Errorf("drop accounts: %w", err)
 	}
 	if releaseDebt != "" {
-		if err := execOneTx(tx, `UPDATE servers SET release_debt = ? WHERE id = ?`, releaseDebt, serverID); err != nil {
+		if err := execOneTx(tx, `UPDATE servers SET release_debt = ?, release_debt_master = ?, release_debt_error = ''
+			WHERE id = ?`, releaseDebt, oldMasterID, serverID); err != nil {
 			return fmt.Errorf("record release debt: %w", err)
 		}
 	}
@@ -269,9 +280,19 @@ func (s *Store) DetachReplicaRow(serverID int64, releaseDebt string, at time.Tim
 }
 
 // SetReleaseDebt records the source a released server's MySQL still
-// follows; "" clears it.
+// follows; "" clears it, with what the debt carries.
 func (s *Store) SetReleaseDebt(serverID int64, source string) error {
+	if source == "" {
+		return s.execOne(`UPDATE servers SET release_debt = '', release_debt_master = 0, release_debt_error = ''
+			WHERE id = ?`, serverID)
+	}
 	return s.execOne(`UPDATE servers SET release_debt = ? WHERE id = ?`, source, serverID)
+}
+
+// SetReleaseDebtError records why the last payment of the release debt
+// failed.
+func (s *Store) SetReleaseDebtError(serverID int64, cause string) error {
+	return s.execOne(`UPDATE servers SET release_debt_error = ? WHERE id = ?`, cause, serverID)
 }
 
 // SetAgentIP records the address the server's agent last connected from;
