@@ -27,13 +27,27 @@ const (
 		"master, dan tulisan yang hanya ada di sana memang tidak akan dipakai, karantina di server itu: sudo dbpanel " +
 		"agent set-role quarantined. Jangan hapus server %[1]s dari panel selama promote itu belum tuntas: sesudah " +
 		"dihapus, panel tidak bisa menuntaskannya lagi dan topologi ini tidak bisa promote lagi. Bila server itu tidak " +
-		"akan pernah kembali, topologi ini tidak bisa promote lagi dari panel; hubungi pengembang dbpanel."
+		"akan pernah kembali, topologi ini tidak bisa promote lagi dari panel."
 	// textPromoteCandidateDeleted is P684 (the job): P683 once the
 	// candidate's server was deleted from the panel.
 	textPromoteCandidateDeleted = "Promote sebelumnya di topologi ini sudah dikirim ke kandidat tetapi belum " +
 		"terbukti selesai (pekerjaan %s), dan server kandidat itu sudah dihapus dari panel. Server itu mungkin sudah " +
 		"menjadi master yang bisa ditulisi, dan panel tidak bisa membacanya lagi. Topologi ini tidak bisa promote lagi " +
-		"dari panel. Hubungi pengembang dbpanel."
+		"dari panel."
+	// textDetachedExit is P725: added to P683 and P684, the exit the guide
+	// gives.
+	textDetachedExit = "Sebelum menjalankan atau membongkar apa pun, baca Panduan, paragraf \"Batas yang sudah " +
+		"diketahui\", dan pastikan dulu apa yang sedang dilakukan server kandidat itu. Bila server itu bisa ditulisi atau " +
+		"aplikasi menulis ke sana: berhenti dan hubungi pengembang dbpanel. Membongkar topologi ini lalu menyalin ulang " +
+		"hanya boleh sesudah pemeriksaan di paragraf itu lolos, misalnya karena server itu sudah mati untuk selamanya dan " +
+		"aplikasi tidak pernah menulis ke sana."
+	// textDetachedExitPanelHost is P726 (%s: the master): in place of P725
+	// when the master is the panel's own host, whose server cannot be
+	// deleted (ErrLocalServer).
+	textDetachedExitPanelHost = "Membongkar topologi lalu menyalin ulang, seperti di Panduan, tidak bisa dilakukan di " +
+		"sini: master topologi ini, %s, adalah server tempat panel berjalan, yang tidak bisa dihapus dari panel. Pastikan " +
+		"dulu apa yang sedang dilakukan server kandidat itu (Panduan, paragraf \"Batas yang sudah diketahui\"), lalu " +
+		"hubungi pengembang dbpanel."
 	// textDetachedSettled is P685 (%[1]s: the candidate, %[2]s: the
 	// master): the job's error once the detached candidate proved it over.
 	textDetachedSettled = "Kandidat %[1]s sudah dilepas dari topologi ini. Saat promote itu ditutup, MySQL-nya terbaca " +
@@ -172,11 +186,16 @@ func (r *Runner) detachedText(d detachedPromote) string {
 	if d.deleted {
 		text = fmt.Sprintf(textPromoteCandidateDeleted, d.job.ID)
 	}
+	master := d.st.MasterServerID
+	if master == 0 {
+		master = d.job.ServerID
+	}
+	if r.d.LocalServerID != 0 && master == r.d.LocalServerID {
+		text += " " + fmt.Sprintf(textDetachedExitPanelHost, r.nameOf(master))
+	} else {
+		text += " " + textDetachedExit
+	}
 	if d.job.Kind == KindPromotePlanned && d.st.LockTried && !d.st.LockUnlocked {
-		master := d.st.MasterServerID
-		if master == 0 {
-			master = d.job.ServerID
-		}
 		text += " " + fmt.Sprintf(textDetachedPlannedLocked, r.nameOf(master))
 	}
 	return text

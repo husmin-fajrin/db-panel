@@ -26,10 +26,18 @@ const (
 		"sana memang tidak akan dipakai, karantina di server itu: sudo dbpanel agent set-role quarantined. Jangan hapus " +
 		"server %[1]s dari panel selama promote itu belum tuntas: sesudah dihapus, panel tidak bisa menuntaskannya lagi dan " +
 		"topologi ini tidak bisa promote lagi. Bila server itu " +
-		"tidak akan pernah kembali, topologi ini tidak bisa promote lagi dari panel; hubungi pengembang dbpanel."
+		"tidak akan pernah kembali, topologi ini tidak bisa promote lagi dari panel."
 	wantP684 = "Promote sebelumnya di topologi ini sudah dikirim ke kandidat tetapi belum terbukti selesai (pekerjaan %s), " +
 		"dan server kandidat itu sudah dihapus dari panel. Server itu mungkin sudah menjadi master yang bisa ditulisi, dan " +
-		"panel tidak bisa membacanya lagi. Topologi ini tidak bisa promote lagi dari panel. Hubungi pengembang dbpanel."
+		"panel tidak bisa membacanya lagi. Topologi ini tidak bisa promote lagi dari panel."
+	wantP725 = "Sebelum menjalankan atau membongkar apa pun, baca Panduan, paragraf \"Batas yang sudah diketahui\", dan pastikan " +
+		"dulu apa yang sedang dilakukan server kandidat itu. Bila server itu bisa ditulisi atau aplikasi menulis ke sana: " +
+		"berhenti dan hubungi pengembang dbpanel. Membongkar topologi ini lalu menyalin ulang hanya boleh sesudah " +
+		"pemeriksaan di paragraf itu lolos, misalnya karena server itu sudah mati untuk selamanya dan aplikasi tidak pernah " +
+		"menulis ke sana."
+	wantP726 = "Membongkar topologi lalu menyalin ulang, seperti di Panduan, tidak bisa dilakukan di sini: master topologi ini, " +
+		"%s, adalah server tempat panel berjalan, yang tidak bisa dihapus dari panel. Pastikan dulu apa yang sedang " +
+		"dilakukan server kandidat itu (Panduan, paragraf \"Batas yang sudah diketahui\"), lalu hubungi pengembang dbpanel."
 	wantP685 = "Kandidat %[1]s sudah dilepas dari topologi ini. Saat promote itu ditutup, MySQL-nya terbaca baca-saja, tidak " +
 		"ada promote yang masih berjalan di sana, dan agent-nya tidak melaporkan server itu ditahan, menyimpan catatan promote, atau dipin " +
 		"karantina. Transaksi di server itu tidak dibandingkan. Pekerjaan ini digagalkan. Master yang terdaftar tetap " +
@@ -136,7 +144,7 @@ func TestPromoteRefusalAfterCandidateDetach(t *testing.T) {
 			if emergency {
 				p = g.emergencyToB()
 			}
-			want := fmt.Sprintf(wantP683, "cand")
+			want := fmt.Sprintf(wantP683, "cand") + " " + wantP725
 			if !emergency {
 				want += " " + fmt.Sprintf(wantP690, "db-master")
 			}
@@ -155,6 +163,17 @@ func TestPromoteRefusalAfterCandidateDetach(t *testing.T) {
 	}
 }
 
+// The master on the panel's own host cannot be deleted, so the text does not
+// offer to dismantle the topology.
+func TestDetachedPromoteMasterIsPanelHost(t *testing.T) {
+	g, id := detachedSent(t, true)
+	g.e.r.d.LocalServerID = g.m.id
+	want := fmt.Sprintf(wantP683, "cand") + " " + fmt.Sprintf(wantP726, "db-master")
+	if got := g.e.r.DetachedPromoteText(id); got != want {
+		t.Fatalf("DetachedPromoteText = %q\nwant %q", got, want)
+	}
+}
+
 func TestDetachedPromoteTextOnlyInThatState(t *testing.T) {
 	g := newPromoteRig(t)
 	id, _, _ := g.sentUnanswered(t, false)
@@ -168,7 +187,7 @@ func TestDetachedPromoteCandidateDeleted(t *testing.T) {
 	if err := g.e.r.DeleteServer(context.Background(), g.c.id); err != nil {
 		t.Fatalf("delete of the detached candidate: %v", err)
 	}
-	want := fmt.Sprintf(wantP684, id) + " " + fmt.Sprintf(wantP690, "db-master")
+	want := fmt.Sprintf(wantP684, id) + " " + wantP725 + " " + fmt.Sprintf(wantP690, "db-master")
 	_, err := g.e.r.StartPromote(context.Background(), PromoteParams{MasterServerID: g.m.id, CandidateServerID: g.b.id})
 	if err == nil || err.Error() != want {
 		t.Fatalf("StartPromote = %v\nwant %s", err, want)
@@ -301,7 +320,7 @@ func TestDetachedPromoteNotSettled(t *testing.T) {
 				t.Fatal("new promote started beside an unproven one")
 			}
 			// Another replica taking writes is refused before this check.
-			if !strings.HasPrefix(tc.name, "writable") && err.Error() != fmt.Sprintf(wantP683, "cand") {
+			if !strings.HasPrefix(tc.name, "writable") && err.Error() != fmt.Sprintf(wantP683, "cand")+" "+wantP725 {
 				t.Fatalf("StartPromote = %v, want P683", err)
 			}
 		})
