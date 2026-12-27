@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent"
 	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
@@ -614,6 +616,10 @@ type e2eAgent struct {
 	// (a test's stand-in for a command that hangs).
 	commands func(*commands.Registry)
 
+	// omit are commands left out of the agent's registry at its next start,
+	// as an agent of an older release that does not know them.
+	omit []string
+
 	stopFn func() // nil while stopped
 }
 
@@ -717,6 +723,7 @@ func (ag *e2eAgent) start(t *testing.T) {
 	if ag.commands != nil {
 		ag.commands(reg)
 	}
+	omitCommands(t, reg, ag.omit)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -747,6 +754,21 @@ func (ag *e2eAgent) start(t *testing.T) {
 		}
 		return ag.p.Hub.IsOnline(ag.srv) && got.ProbeJSON != ""
 	})
+}
+
+// omitCommands takes names out of reg, so that it answers them with
+// unknown_command. The registry has no way to do this itself (no release
+// needs it), so the test reaches into it.
+func omitCommands(t *testing.T, reg *commands.Registry, names []string) {
+	t.Helper()
+	f := reflect.ValueOf(reg).Elem().FieldByName("handlers")
+	handlers := *(*map[string]commands.Handler)(unsafe.Pointer(f.UnsafeAddr()))
+	for _, name := range names {
+		if _, ok := handlers[name]; !ok {
+			t.Fatalf("omit %s: the agent registers no such command", name)
+		}
+		delete(handlers, name)
+	}
 }
 
 // stop stops the agent process (its MySQL keeps running) and waits until
@@ -866,6 +888,8 @@ type e2ePromoteTopology struct {
 	tg             *fakeTelegram
 	logs           *syncBuffer
 	master, ra, rb *e2eNode
+	// nodes are every server newE2ERig started, in its order.
+	nodes []*e2eNode
 	// opts are the panel's options and stopPanel ends its Run; restartPanel
 	// uses them.
 	opts      Options
@@ -897,49 +921,15 @@ func startE2EPromoteTopologyWith(t *testing.T, tune func(*Options)) *e2ePromoteT
 func startE2EPromoteTopologyOnly(t *testing.T, tune func(*Options), only map[string][]string) *e2ePromoteTopology {
 	t.Helper()
 	start := time.Now()
-	// The instances first, so their cleanup (stop mysqld) runs last.
-	insts := []*testmysql.Instance{testmysql.Start(t, testmysql.Options{BindHostIP: true}),
-		testmysql.Start(t, testmysql.Options{BindHostIP: true}), testmysql.Start(t, testmysql.Options{BindHostIP: true})}
-	e := &e2ePromoteTopology{logs: &syncBuffer{}, onlyDBs: only}
-	nodes := []**e2eNode{&e.master, &e.ra, &e.rb}
-	for i, name := range []string{"master-e2e", "replika-a", "replika-b"} {
-		*nodes[i] = &e2eNode{name: name, host: testmysql.HostIP(t), inst: insts[i], db: openInstance(t, insts[i])}
-	}
-	execSQL(t, e.master.db,
-		"CREATE DATABASE a", "CREATE TABLE a.t (id INT PRIMARY KEY, v VARCHAR(64))", "INSERT INTO a.t VALUES (1, 'awal')")
-	if only != nil {
-		execSQL(t, e.master.db, "CREATE DATABASE b", "CREATE TABLE b.t (id INT PRIMARY KEY)")
-	}
-
-	o := testOptions(t)
-	o.Logger = slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	// The agents' version (version.Version), as after an update of both:
-	// a promotion refuses agents of another version than the panel's.
-	o.Version = version.Version
-	if tune != nil {
-		tune(&o)
-	}
-	e.opts = o
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("panel and agent log:\n%s", tail(e.logs.String(), 300))
+	e := newE2ERig(t, tune, func(master *e2eNode) {
+		execSQL(t, master.db,
+			"CREATE DATABASE a", "CREATE TABLE a.t (id INT PRIMARY KEY, v VARCHAR(64))", "INSERT INTO a.t VALUES (1, 'awal')")
+		if only != nil {
+			execSQL(t, master.db, "CREATE DATABASE b", "CREATE TABLE b.t (id INT PRIMARY KEY)")
 		}
-	})
-	e.p = newPanel(t, o)
-	e.tg = newFakeTelegram(t)
-	configureE2EMonitoring(t, e.p, e.tg)
-	uiAddr, stop := startPanel(t, e.p)
-	e.stopPanel = stop
-	for _, n := range []*e2eNode{e.master, e.ra, e.rb} {
-		n.agent = pairE2EAgent(t, e.p, n.name, n.inst, e.logs)
-		n.agent.start(t)
-	}
-
-	e.ui = newUIClient(t, "https://"+uiAddr)
-	e.ui.login(readInitialPassword(t, o))
-	for _, n := range []*e2eNode{e.master, e.ra, e.rb} {
-		e.connectRoot(t, n)
-	}
+	}, "master-e2e", "replika-a", "replika-b")
+	e.onlyDBs = only
+	e.master, e.ra, e.rb = e.nodes[0], e.nodes[1], e.nodes[2]
 	prepareID := e.ui.prepareMaster(e.master.srv())
 	job := waitJob(t, e.p, prepareID, e2ePrepareTimeout, func(j store.Job) bool {
 		// Approve a restart, if the preflight asks for one (its light
@@ -965,6 +955,76 @@ func startE2EPromoteTopologyOnly(t *testing.T, tune func(*Options), only map[str
 	}
 	t.Logf("three-server topology ready after %s", time.Since(start).Round(time.Second))
 	return e
+}
+
+// newE2ERig starts one mysqld per name, then the panel (tune applied to its
+// options) and an agent per server, and connects each to MySQL over the UI.
+// seed, when set, fills the first server's MySQL before the panel first
+// reads it. No master is prepared; the nodes are e.nodes in the order of
+// names.
+func newE2ERig(t *testing.T, tune func(*Options), seed func(*e2eNode), names ...string) *e2ePromoteTopology {
+	t.Helper()
+	// The instances first, so their cleanup (stop mysqld) runs last.
+	var insts []*testmysql.Instance
+	for range names {
+		insts = append(insts, testmysql.Start(t, testmysql.Options{BindHostIP: true}))
+	}
+	e := &e2ePromoteTopology{logs: &syncBuffer{}}
+	for i, name := range names {
+		e.nodes = append(e.nodes, &e2eNode{name: name, host: testmysql.HostIP(t), inst: insts[i], db: openInstance(t, insts[i])})
+	}
+
+	if seed != nil {
+		seed(e.nodes[0])
+	}
+
+	o := testOptions(t)
+	o.Logger = slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	// The agents' version (version.Version), as after an update of both:
+	// a promotion refuses agents of another version than the panel's.
+	o.Version = version.Version
+	if tune != nil {
+		tune(&o)
+	}
+	e.opts = o
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("panel and agent log:\n%s", tail(e.logs.String(), 300))
+		}
+	})
+	e.p = newPanel(t, o)
+	e.tg = newFakeTelegram(t)
+	configureE2EMonitoring(t, e.p, e.tg)
+	uiAddr, stop := startPanel(t, e.p)
+	e.stopPanel = stop
+	for _, n := range e.nodes {
+		n.agent = pairE2EAgent(t, e.p, n.name, n.inst, e.logs)
+		n.agent.start(t)
+	}
+
+	e.ui = newUIClient(t, "https://"+uiAddr)
+	e.ui.login(readInitialPassword(t, o))
+	for _, n := range e.nodes {
+		e.connectRoot(t, n)
+	}
+	return e
+}
+
+// prepare runs "Siapkan sebagai master" on e.master, approving a restart if
+// the preflight asks for one, and waits for the job to succeed.
+func (e *e2ePromoteTopology) prepare(t *testing.T) {
+	t.Helper()
+	id := e.ui.prepareMaster(e.master.srv())
+	job := waitJob(t, e.p, id, e2ePrepareTimeout, func(j store.Job) bool {
+		e.ui.approveJob(j)
+		return true
+	})
+	if job.Status != store.JobSucceeded {
+		t.Fatalf("prepare_master ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, e.p, id))
+	}
+	// A report taken after Siapkan master carries the master's role pin,
+	// which the gate of Buat replika reads ("Periksa sekarang").
+	takeHealthReports(t, e.p, e.master.srv(), 1)
 }
 
 // connectRoot is "Hubungkan MySQL" on n as the agents' account
