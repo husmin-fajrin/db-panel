@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -14,7 +15,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/monitor"
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
+	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 )
 
 // guideTable is the guide page's thirteen guides, in order: their <h2> title
@@ -61,6 +64,7 @@ const (
 	gateSourcePath    = "../orchestrator/gate.go"
 	gateFormerPath    = "../orchestrator/gate_former_replica.go"
 	alertsSourcePath  = "../monitor/alerts.go"
+	protoPhrasesPath  = "../../proto/accounts.go"
 )
 
 var (
@@ -336,6 +340,22 @@ func goConsts(t *testing.T, path string) (map[string]string, []string) {
 			return a + b, ok1 && ok2 && x.Op == token.ADD
 		case *ast.ParenExpr:
 			return eval(x.X)
+		case *ast.Ident:
+			v, ok := vals[x.Name]
+			return v, ok
+		case *ast.SelectorExpr:
+			// proto.Phrase…: a phrase both sides use.
+			if pkg, ok := x.X.(*ast.Ident); ok && pkg.Name == "proto" && !strings.HasSuffix(path, protoPhrasesPath) {
+				phrases, _ := goConsts(t, protoPhrasesPath)
+				v, ok := phrases[x.Sel.Name]
+				return v, ok
+			}
+			if x.Sel.Name == "CandidateNotMaster" {
+				orch, _ := goConsts(t, "../orchestrator/promote_unlock.go")
+				v, ok := orch[x.Sel.Name]
+				return v, ok
+			}
+			return "", false
 		case *ast.CallExpr:
 			// errors.New("text"): a text kept in an error variable.
 			if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "New" && len(x.Args) == 1 {
@@ -787,8 +807,9 @@ var quotedTexts = map[string][]string{
 	"../orchestrator/promote_decide.go": {"textBoxLead", "textBoxHasAll", "textBoxHasNotAll", "textOpenConfirm", "textOpenTick",
 		"textOpenedLog", "textContinueConfirm", "textContinuedLog", "textContinueSkipped", "textUndoOwn", "textBoxOldAgent",
 		"textOpenRefusedTail", "textBoxGone", "textCountChanged", "textCountGone", "textBoxUnknownPointer", "textBoxPointer"},
-	"../orchestrator/promote_unlock.go":    {"textUnlockPromoteRunning", "textLoadLockStandsSent", "textPlannedLockStandsSent"},
-	"../orchestrator/gate.go":              {"textG10a", "textG2a"},
+	"../orchestrator/promote_unlock.go": {"textUnlockPromoteRunning", "textLoadLockStandsSent", "textPlannedLockStandsSent"},
+	"../orchestrator/gate.go": {"textG10a", "textG2a",
+		"textG4g", "textG4f", "textG4gBusy", "textG4gHeld", "textG4gSource"},
 	"../orchestrator/promote_candidate.go": {"msgCandidateLoad", "msgCandidateLoadSuperseded"},
 	"../orchestrator/promote_sent.go":      {"textSentOverPlannedBox", "textSentOverHeld", "textSentOverQuarantined"},
 	"../orchestrator/approval.go":          {"approvalRestartedText", "approvalDebtText", "approvalMayLastText"},
@@ -843,18 +864,30 @@ var quotedTexts = map[string][]string{
 		"textRepairKeptBoth", "textRepairSourceShort",
 		"textRepairApplierNotRunning", "textAccountRefusedNoButton",
 		"textAccountsStillThere", "textDropMasterAway", "textDropNoCause", "textUnknownAccounts",
-		"textRepairDropsRecorded"},
+		"textRepairDropsRecorded",
+		"textAccountLogin", "textAccountLoginShort", "textSourceUnreachable", "textNotTheMaster", "textAccountAddressUnsure", "textAccountAddressShort", "textAccountHeld", "textAccountHeldShort", "textAccountOldAgent", "textAccountOldAgentShort"},
 	"../orchestrator/prepare_master.go": {"textMasterCertFailed", "textCertNotBack", "textReadyMasterCertFailed",
 		"textReadyCertUnchanged", "textPrepareOldAgent", "textPrepareAgain", "textClientCert", "textMasterCertUnproven",
-		"textMasterCertUnsure", "textServedOtherSerial", "textMasterCertNotRecorded"},
+		"textMasterCertUnsure", "textServedOtherSerial", "textMasterCertNotRecorded",
+		"textCertUnchanged", "textLegacyAccount"},
 	"../../agent/drivers/mysql/promote_marker_rules.go": {"textMarkerOther", "textMarkerAbsent", "textMarkerAbsentLast", "textNonceUsedLast",
 		"textBootChangedLast", "textUsedListUnreadLast", "textRekeyRecordChanged", "textMarkerChanged", "textMarkerUnreadFirst",
 		"textMarkerUnreadLast", "textNonceUsed", "textBootChanged", "textMarkerNobody", "textUsedListUnread", "textMasterInFactMarker",
 		"textNotLockedForThis", "textMarkerOtherKey", "textRekeyed", "textRekeyRecordWriteFailed", "textRulesRecordUnread"},
-	"../../agent/drivers/mysql/promote_lock.go":  {"textLockMarkerFailed", "textListedWritableNoOwn", "textListedWritableGuardTail", "textListedWritableUnlockTail"},
-	"../../agent/drivers/mysql/load_marker.go":   {"textLoadMarkerKept", "textLoadRecordNotWritten", "textLoadPinsUnread"},
-	"../../agent/drivers/mysql/promote_files.go": {"textRoleWrittenClearFailed", "textRoleWrittenRerun"},
-	"../../agent/drivers/mysql/quarantine.go":    {"textSettleMarkerKept", "textLoadKeepBitKept"},
+	"../../agent/drivers/mysql/promote_lock.go":        {"textLockMarkerFailed", "textListedWritableNoOwn", "textListedWritableGuardTail", "textListedWritableUnlockTail"},
+	"../../agent/drivers/mysql/load_marker.go":         {"textLoadMarkerKept", "textLoadRecordNotWritten", "textLoadPinsUnread"},
+	"../../agent/drivers/mysql/promote_files.go":       {"textRoleWrittenClearFailed", "textRoleWrittenRerun"},
+	"../../agent/drivers/mysql/quarantine.go":          {"textSettleMarkerKept", "textLoadKeepBitKept"},
+	"../../agent/drivers/mysql/peer.go":                {"textSourceVerifyRequired"},
+	"../../agent/drivers/mysql/replica_account.go":     {"textAccountDiffers", "textAccountBlocked"},
+	"../orchestrator/release_debt.go":                  {"textDetachAccountKept", "textDetachPromoteOpen", "textDetachDeadDropped", "textDetachDeadKept", "textDetachDeadNoAccount", "textDetachDeadPromoteOpen", "textReleaseDebtUnpaid", "textReleaseDebtHalfDone"},
+	"handlers_servers.go":                              {"textAccountsLeft", "textReleaseDebtOpen", "textReleaseDebtRefused", "textReleaseDebtMayBeMaster", "textDeleteWithDebt", "textDeleteDebtRefused", "textDeleteMayBeMaster"},
+	"../orchestrator/promote.go":                       {"textUnansweredAtLock"},
+	"../../agent/drivers/mysql/promote_unanswered.go":  {"textUnansweredKept", "textUnansweredWritable", "textUnansweredOwn", "textUnansweredLogin", "textUnansweredCert"},
+	"../../agent/drivers/mysql/replication_account.go": {"textAccountNoChannel", "textAccountOtherSource"},
+	"../orchestrator/create_replica.go":                {"textCheckLoginNotReady"},
+	"../../agent/drivers/mysql/copy_cleanup.go":        {"textDumpNeedsCheckPassword"},
+	"handlers_controls.go":                             {"msgDetachOldPage"},
 }
 
 var placeholderRe = regexp.MustCompile(`%\[\d\][sdv]|%[sdv]`)
@@ -884,6 +917,178 @@ func TestReadmeQuotesCodeTexts(t *testing.T) {
 			}
 		}
 	}
+}
+
+// accountTexts is P529 to P574, with P551a to P551c: by id, the constants
+// that carry it, as "file:constant". P544 is not a constant: it is the text
+// of the Lepas replika dialog (accountDialogP544).
+var accountTexts = map[string][]string{
+	"P529": {"../../agent/drivers/mysql/peer.go:textSourceVerifyRequired"},
+	"P530": {"../orchestrator/prepare_master.go:textMasterCertFailed", "../orchestrator/prepare_master.go:textReadyMasterCertFailed",
+		"../orchestrator/prepare_master.go:textCertNotBack", "../orchestrator/prepare_master.go:textCertUnchanged"},
+	"P531": {"../orchestrator/account_texts.go:textReplicaCertFailed"},
+	"P532": {"../orchestrator/prepare_master.go:textClientCert"},
+	"P533": {"../orchestrator/account_texts.go:textLinkUnproven", "../orchestrator/account_texts.go:textLinkStillRuns"},
+	"P534": {"../orchestrator/account_texts.go:textAccountLogin", "../orchestrator/account_texts.go:textAccountLoginShort"},
+	"P535": {"../orchestrator/account_texts.go:textSourceUnreachable", "../orchestrator/account_texts.go:textNotTheMaster"},
+	"P536": {"../orchestrator/account_texts.go:textAccountAddressUnsure", "../orchestrator/account_texts.go:textAccountAddressShort"},
+	"P537": {"../../agent/drivers/mysql/replica_account.go:textAccountDiffers"},
+	"P538": {"../orchestrator/account_texts.go:textAccountHeld", "../orchestrator/account_texts.go:textAccountHeldShort"},
+	"P539": {"../orchestrator/account_texts.go:textRepairAddressChanged"},
+	"P540": {"../orchestrator/account_texts.go:textRepairRefused"},
+	"P541": {"../orchestrator/account_texts.go:textRepairDialog", "../orchestrator/account_texts.go:textRepairDropsRecorded"},
+	"P542": {"../orchestrator/account_texts.go:textRepaired"},
+	"P543": {"../orchestrator/account_texts.go:textRepairMasterOffline"},
+	"P545": {"../orchestrator/release_debt.go:textDetachAccountKept", "../orchestrator/release_debt.go:textDetachPromoteOpen"},
+	"P546": {"../orchestrator/account_texts.go:textAccountsStillThere", "../orchestrator/account_texts.go:textDropMasterAway"},
+	"P547": {"../orchestrator/release_debt.go:textDetachDeadDropped", "../orchestrator/release_debt.go:textDetachDeadKept",
+		"../orchestrator/release_debt.go:textDetachDeadNoAccount", "../orchestrator/release_debt.go:textDetachDeadPromoteOpen"},
+	"P548":  {"handlers_servers.go:textAccountsLeft"},
+	"P549":  {"../orchestrator/account_texts.go:textUnknownAccounts"},
+	"P550":  {"../orchestrator/prepare_master.go:textLegacyAccount"},
+	"P551":  {"../orchestrator/gate.go:textG4g", "../orchestrator/gate.go:textG4f"},
+	"P551a": {"../orchestrator/gate.go:textG4gBusy"},
+	"P551b": {"../orchestrator/gate.go:textG4gHeld"},
+	"P551c": {"../orchestrator/gate.go:textG4gSource"},
+	"P552": {"../orchestrator/account_texts.go:textRepointAccount", "../orchestrator/account_texts.go:textRepointMasterOffline",
+		"../orchestrator/account_texts.go:textRepointOldAgent"},
+	"P553": {"../orchestrator/promote.go:textUnansweredAtLock"},
+	"P554": {"../../agent/drivers/mysql/promote_unanswered.go:textUnansweredKept",
+		"../../agent/drivers/mysql/promote_unanswered.go:textUnansweredWritable",
+		"../../agent/drivers/mysql/promote_unanswered.go:textUnansweredOwn",
+		"../../agent/drivers/mysql/promote_unanswered.go:textUnansweredLogin",
+		"../../agent/drivers/mysql/promote_unanswered.go:textUnansweredCert"},
+	"P555": {"../orchestrator/account_texts.go:textRepairOldAddress"},
+	"P556": {"../orchestrator/account_texts.go:textAccountOldAgent", "../orchestrator/account_texts.go:textAccountOldAgentShort"},
+	"P557": {"../orchestrator/account_texts.go:textAddressKept"},
+	"P558": {"../../agent/drivers/mysql/replication_account.go:textAccountNoChannel"},
+	"P559": {"../orchestrator/account_texts.go:textReplicaNoMasterCert"},
+	"P560": {"../orchestrator/create_replica.go:textCheckLoginNotReady"},
+	"P561": {"handlers_servers.go:textReleaseDebtOpen", "handlers_servers.go:textReleaseDebtRefused",
+		"handlers_servers.go:textReleaseDebtMayBeMaster"},
+	"P562": {"../orchestrator/release_debt.go:textReleaseDebtUnpaid", "../orchestrator/release_debt.go:textReleaseDebtHalfDone"},
+	"P563": {"handlers_servers.go:textDeleteWithDebt", "handlers_servers.go:textDeleteDebtRefused",
+		"handlers_servers.go:textDeleteMayBeMaster"},
+	"P564": {"../orchestrator/account_texts.go:textRepairSQLStopped"},
+	"P565": {"../../agent/drivers/mysql/replica_account.go:textAccountBlocked"},
+	"P566": {"../../agent/drivers/mysql/replication_account.go:textAccountOtherSource"},
+	"P567": {"../../agent/drivers/mysql/copy_cleanup.go:textDumpNeedsCheckPassword"},
+	"P568": {"../orchestrator/account_texts.go:textAccountRefused", "../orchestrator/account_texts.go:textAccountRefusedNoButton"},
+	"P569": {"handlers_controls.go:msgDetachOldPage"},
+	"P570": {"../orchestrator/account_texts.go:textRepairUnavailable"},
+	"P571": {"../orchestrator/account_texts.go:textAddNoMasterCert"},
+	"P572": {"../orchestrator/account_texts.go:textAccountAfterChange", "../orchestrator/account_texts.go:textNoCertCause",
+		"../orchestrator/account_texts.go:textRepairSourceShort"},
+	"P573": {"../orchestrator/account_texts.go:textRepairCertFailed"},
+	"P574": {"../orchestrator/account_texts.go:textRepairUnproven"},
+}
+
+// accountDialogP544 is P544 as the Lepas replika dialog writes it.
+const accountDialogP544 = "Replikasi di %s dihentikan, dan akun replikasinya di master %s dihapus. MySQL di server ini tetap " +
+	"baca-saja dan datanya tidak dihapus. Untuk mengikuti master lagi, server ini harus dibuat ulang dengan Buat replika."
+
+// TestP529ToP574Quoted: every text P529 to P574 (with P551a to P551c) is
+// quoted in the README, through quotedTexts, and every button those texts
+// name is on a page in a state that shows such a text.
+func TestP529ToP574Quoted(t *testing.T) {
+	var ids []string
+	for i := 529; i <= 574; i++ {
+		if i != 544 {
+			ids = append(ids, fmt.Sprintf("P%d", i))
+		}
+	}
+	ids = append(ids, "P551a", "P551b", "P551c")
+	if len(accountTexts) != len(ids) {
+		t.Errorf("accountTexts has %d ids, want %d", len(accountTexts), len(ids))
+	}
+	readme := spacesRe.ReplaceAllString(strings.NewReplacer("**", "", "`", "").Replace(readFile(t, readmePath)), " ")
+	for _, id := range ids {
+		if len(accountTexts[id]) == 0 {
+			t.Errorf("%s: no constant listed", id)
+		}
+		for _, ref := range accountTexts[id] {
+			path, name, _ := strings.Cut(ref, ":")
+			if !slices.Contains(quotedTexts[path], name) {
+				t.Errorf("%s: %s of %s is not in quotedTexts", id, name, path)
+			}
+			vals, _ := goConsts(t, path)
+			text, ok := vals[name]
+			if !ok {
+				t.Errorf("%s: no string constant %s in %s", id, name, path)
+				continue
+			}
+			// Every part, also one TestReadmeQuotesCodeTexts skips as short.
+			for _, frag := range placeholderRe.Split(strings.ReplaceAll(text, "%%", "%"), -1) {
+				frag = strings.TrimSpace(strings.TrimLeft(spacesRe.ReplaceAllString(frag, " "), "),.;: "))
+				if frag != "" && !strings.Contains(readme, frag) {
+					t.Errorf("%s: README lacks %q (%s)", id, frag, name)
+				}
+			}
+		}
+	}
+
+	// P544: the dialog writes it, and the README quotes it.
+	dialog := spacesRe.ReplaceAllString(readFile(t, "../../../web/templates/replica_detail.html"), " ")
+	want := strings.Replace(strings.Replace(accountDialogP544, "%s", "{{.Server.Name}}", 1), "%s", "{{.Master.Name}}", 1)
+	if !strings.Contains(dialog, want) {
+		t.Errorf("the Lepas replika dialog lacks P544: %q", want)
+	}
+	for _, frag := range strings.Split(accountDialogP544, "%s") {
+		if frag = strings.TrimSpace(strings.TrimLeft(frag, ",.; ")); !strings.Contains(readme, frag) {
+			t.Errorf("P544: README lacks %q", frag)
+		}
+	}
+
+	t.Run("buttons", accountTextButtons)
+}
+
+// accountTextButtons renders the pages that show the texts P529 to P574 and
+// looks for each button one of them names, under that label.
+func accountTextButtons(t *testing.T) {
+	button := func(body, what, pattern string) {
+		t.Helper()
+		if !regexp.MustCompile(pattern).MatchString(body) {
+			t.Errorf("%s: no %s", what, pattern)
+		}
+	}
+	page := func(e *env, path string) string {
+		t.Helper()
+		rec := e.do("GET", path, nil, e.cookie())
+		wantCode(t, rec, http.StatusOK)
+		return rec.Body.String()
+	}
+
+	// Ulangi (P530 to P536, P538, P550, P556, P559 and others): the page of
+	// a failed job.
+	e, f, mon := controlEnv(t)
+	const id = "529529529529529529529529529529aa"
+	storeJob(t, e.st, id, orchestrator.KindCreateReplica, 2, `{"master_server_id":1}`, store.JobFailed, "Periksa server tujuan")
+	button(page(e, "/jobs/"+id), "failed job", `>Ulangi dari tahap ini</button>`)
+
+	// Pasang ulang agent (P552, P556, P557) and Pasang sertifikat MySQL
+	// (P533, P551, P557, P559, P571, P572): the server pages.
+	button(page(e, "/servers/2"), "server page of the replica", `>Pasang ulang agent</button>`)
+	button(page(e, "/servers/1"), "server page of the master", `>Pasang sertifikat MySQL</button>`)
+
+	// Buat replika (P549, P560, P566) and Promote (P543): the master page.
+	master := page(e, "/masters/1")
+	button(master, "master page", `>Buat replika</a>`)
+	button(master, "master page", `>Promote…</a>`)
+
+	// Perbaiki sambungan replikasi (P539, P540, P551, P568), Resync ulang
+	// (P558, P566, P574) and Lepas replika (P569): the replica page.
+	f.repair = map[int64]orchestrator.RepairOffer{2: {State: orchestrator.RepairOffered, Text: "banner perbaikan"}}
+	mon.setView(monitor.View{ServerID: 2, Role: store.RoleReplica, Status: monitor.Status{Code: monitor.StatusSynced}})
+	replica := page(e, "/replicas/2")
+	button(replica, "replica page", `>Perbaiki sambungan replikasi</button>`)
+	button(replica, "replica page", `>Resync ulang</button>`)
+	button(replica, "replica page", `>Lepas replika</button>`)
+
+	// Arahkan sekarang (P552): the page of a replica not yet repointed.
+	if err := e.st.SetReplicaState(2, store.ReplicaNeedsRepoint, ""); err != nil {
+		t.Fatal(err)
+	}
+	button(page(e, "/replicas/2"), "replica not yet repointed", `>Arahkan sekarang</button>`)
 }
 
 // claimTextSource is the text constants and text builders of one Go package
