@@ -81,7 +81,7 @@ const (
 	agentRequestLimit = 10 * time.Minute
 	// accountSettleMargin covers the time the command takes to arrive.
 	accountSettleMargin = 2 * time.Minute
-	// cancelAccountPass is when a canceled Buat replika has ended.
+	// cancelAccountPass is when a canceled or failed job has ended.
 	cancelAccountPass = time.Minute
 )
 
@@ -586,12 +586,15 @@ func (r *Runner) makeOnce(ctx context.Context, call agentCall, topo store.Topolo
 	return acc, release, nil
 }
 
-// abandonAccount marks a row still in state "membuat" for dropping.
-func (r *Runner) abandonAccount(id int64) {
-	if _, err := r.d.Store.DropCreatingAccount(id, r.now()); err != nil {
+// abandonAccount marks a row still in state "membuat" for dropping, and
+// reports whether it did.
+func (r *Runner) abandonAccount(id int64) bool {
+	marked, err := r.d.Store.DropCreatingAccount(id, r.now())
+	if err != nil {
 		// The row stays "membuat": the orphan pass takes it.
 		r.log.Warn("abandoned replica account not marked", "account_id", id, "err", err)
 	}
+	return marked
 }
 
 // accountRow is the stored row of acc.
@@ -1056,10 +1059,11 @@ func (r *Runner) payAccountDebtsOfMaster(ctx context.Context, serverID int64) {
 }
 
 // dropJobAccount marks for dropping the account a failed or canceled job
-// was making; an active one stays.
-func (r *Runner) dropJobAccount(st jobState) {
-	if st.AccountID != 0 {
-		r.abandonAccount(st.AccountID)
+// was making, and has a pass drop it soon: the master page says the panel
+// keeps trying. An active one stays.
+func (r *Runner) dropJobAccount(topologyID int64, st jobState) {
+	if st.AccountID != 0 && r.abandonAccount(st.AccountID) {
+		r.scheduleAccountPass(topologyID, r.now().Add(cancelAccountPass))
 	}
 }
 
@@ -1069,7 +1073,7 @@ func (r *Runner) dropStoredJobAccount(j store.Job) {
 	if err := json.Unmarshal([]byte(j.ParamsJSON), &st); err != nil {
 		return // the orphan pass takes the row
 	}
-	r.dropJobAccount(st)
+	r.dropJobAccount(j.TopologyID, st)
 }
 
 // accountDetail is the detail every audit row of an account has.

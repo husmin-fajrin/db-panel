@@ -1984,7 +1984,7 @@ func (r *Runner) cancelJob(lj *liveJob, j store.Job, rows []store.JobStep) {
 	jr := &jobRun{r: r, lj: lj, job: j, st: st, idx: j.CurrentStep, connect: connectIndex(rows), ending: true}
 	// A dump account an interrupted step left on the master goes too.
 	jr.dropDumpAccount(ctx)
-	r.dropJobAccount(st)
+	r.dropJobAccount(j.TopologyID, st)
 	const msg = "dibatalkan oleh pengguna"
 	switch {
 	case j.Kind == KindCreateReplica:
@@ -2062,7 +2062,7 @@ func (r *Runner) endSentPromoteOnCancel(lj *liveJob, j store.Job, rows []store.J
 	r.log.Warn("cancel came after the promote was sent; ended as a failed step", "job", j.ID, "step", j.CurrentStep)
 	jr.setStep(store.StepFailed, textCancelAfterSend)
 	jr.logf("warn", "%s", panelText(textCancelAfterSend))
-	r.dropJobAccount(st)
+	r.dropJobAccount(j.TopologyID, st)
 	status := jr.promoteFailed()
 	// The text promoteFailed chose (P172, P186, P159) is the job's error; the
 	// step and the log keep the line that says the cancel came late.
@@ -2574,7 +2574,7 @@ func (jr *jobRun) fail(err error) {
 	jr.r.log.Warn("job step failed", "job", jr.job.ID, "kind", jr.job.Kind, "step", jr.idx, "err", logErr(err))
 	jr.setStep(store.StepFailed, msg)
 	jr.logf("error", "%s", msg)
-	jr.r.dropJobAccount(jr.st)
+	jr.r.dropJobAccount(jr.job.TopologyID, jr.st)
 	switch {
 	case seedsReplica(jr.job.Kind):
 		var cu catchUpError
