@@ -230,6 +230,11 @@
     margin-top: 0.125rem;
     color: var(--banner-tone);
   }
+  /* A long path in the text wraps on a phone instead of widening the page. */
+  .banner > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .banner-info {
     --banner-tone: var(--color-info);
   }
