@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -13,11 +14,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	drv "github.com/go-sql-driver/mysql"
 
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/panel/web"
@@ -572,7 +575,7 @@ func TestE2E5cEmergencyPromoteToPartial(t *testing.T) {
 	for _, n := range []*e2eNode{ra, rb} {
 		takeHealthReports(t, e.p, n.srv(), 1)
 	}
-	id, _ := e.startPromote(t, rb, proto.PromoteEmergency, url.Values{"confirm_name": {m.name},
+	id, _ := e.startPromote(t, rb, proto.PromoteEmergency, url.Values{"confirm_name": {m.name}, "confirm_replica_name": {rb.name},
 		"accept_partial": {strconv.FormatInt(rb.srv(), 10)}})
 	job := waitJob(t, e.p, id, e2ePromoteTimeout, nil)
 	if job.Status != store.JobSucceeded {
@@ -616,6 +619,11 @@ func (e *e2ePromoteTopology) moveAccount(t *testing.T, n *e2eNode) store.Replica
 	if _, err := db.Exec("UPDATE replica_accounts SET host = ?, agent_ip = ? WHERE id = ?", movedIP, movedIP, acc.ID); err != nil {
 		t.Fatal(err)
 	}
+	// The rig's agents connect over loopback, so the panel records no address
+	// for them; a real replica's agent connects from the replica's address.
+	if _, err := db.Exec("UPDATE servers SET agent_ip = ? WHERE id = ?", ip, n.srv()); err != nil {
+		t.Fatal(err)
+	}
 	execSQL(t, e.master.db, fmt.Sprintf("RENAME USER '%s'@'%s' TO '%s'@'%s'", acc.Name, ip, acc.Name, movedIP))
 	for _, id := range sqlStrings(t, e.master.db, "SELECT ID FROM information_schema.PROCESSLIST WHERE USER = ?", acc.Name) {
 		execSQL(t, e.master.db, "KILL "+id)
@@ -633,6 +641,10 @@ func TestE2E5cAddressChange(t *testing.T) {
 	e := startE5C(t, "master-e2e", "replika-a", "replika-b")
 	m, ra, rb := e.master, e.nodes[1], e.nodes[2]
 	e.ra, e.rb = ra, rb
+	var held atomic.Bool
+	rb.agent.stop(t)
+	rb.agent.commands = holdAccounts(t, &held)
+	rb.agent.start(t)
 	for _, n := range []*e2eNode{ra, rb} {
 		e.createReplica(t, m, n, false, false)
 		waitRow(t, n.db, "a", 1, "awal")
@@ -715,10 +727,21 @@ func TestE2E5cAddressChange(t *testing.T) {
 	if status == http.StatusSeeOther || !strings.Contains(pageText(body), wantP568) {
 		t.Fatalf("promote of the refused replica = %d, want refused with P568:\n%s", status, pageText(body))
 	}
+	// With the replica reachable the promote repoints it by itself, making
+	// the account for its real address. The new master answers that a backup
+	// holds account statements back, so this time the button is needed.
+	held.Store(true)
 	pid, _ := e.startPromote(t, rb, proto.PromotePlanned, nil)
-	job = waitJob(t, e.p, pid, e2ePromoteTimeout, nil)
+	// "Selesai sebagian": everything but the held replica.
+	waitForWithin(t, e2ePromoteTimeout, "the promote to end partially", func() bool {
+		job, _, err = e.p.Store.GetJob(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return job.Status == store.JobPartial || job.Status == store.JobFailed || job.Status == store.JobSucceeded
+	})
 	log := jobLogText(t, e.p, pid)
-	if job.Status != store.JobSucceeded {
+	if job.Status != store.JobPartial {
 		t.Fatalf("planned promote ended %s: %s\n%s", job.Status, job.Error, log)
 	}
 	rep, err := e.p.Store.GetReplicaByServer(ra.srv())
@@ -729,6 +752,10 @@ func TestE2E5cAddressChange(t *testing.T) {
 	if rep.State != store.ReplicaNeedsRepoint {
 		t.Fatalf("%s after the promote = %s, want %s", ra.name, rep.State, store.ReplicaNeedsRepoint)
 	}
+	held.Store(false)
+	if page := e.ui.get(path); !strings.Contains(page, "Arahkan sekarang") {
+		t.Fatalf("replica page lacks Arahkan sekarang:\n%s", textOf(page))
+	}
 	if loc := e.ui.postRedirect(path+"/repoint", nil); loc != path+"?pesan=diarahkan" {
 		t.Fatalf("Arahkan sekarang redirected to %q", loc)
 	}
@@ -738,6 +765,25 @@ func TestE2E5cAddressChange(t *testing.T) {
 	execSQL(t, rb.db, "INSERT INTO a.t VALUES (4, 'di-master-baru')")
 	waitRow(t, ra.db, "a", 4, "di-master-baru")
 	t.Logf("account of %s: %s before the promote, %s after", ra.name, now.Name, after.Name)
+}
+
+// holdAccounts makes an agent answer mysql.ensureReplicaAccount, while held,
+// as it does when a backup holds account statements back.
+func holdAccounts(t *testing.T, held *atomic.Bool) func(*commands.Registry) {
+	return func(reg *commands.Registry) {
+		handlers := registryHandlers(reg)
+		ensure := handlers["mysql.ensureReplicaAccount"]
+		if ensure == nil {
+			t.Error("the agent registers no mysql.ensureReplicaAccount")
+			return
+		}
+		handlers["mysql.ensureReplicaAccount"] = func(ctx context.Context, params json.RawMessage) (any, error) {
+			if held.Load() {
+				return nil, &commands.ParamError{Msg: proto.PhraseAccountBlocked + ", biasanya karena cadangan sedang berjalan"}
+			}
+			return ensure(ctx, params)
+		}
+	}
 }
 
 // waitReplicasSeenOf waits until the master agent's replicas-seen file lists

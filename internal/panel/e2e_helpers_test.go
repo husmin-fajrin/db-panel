@@ -761,14 +761,20 @@ func (ag *e2eAgent) start(t *testing.T) {
 // needs it), so the test reaches into it.
 func omitCommands(t *testing.T, reg *commands.Registry, names []string) {
 	t.Helper()
-	f := reflect.ValueOf(reg).Elem().FieldByName("handlers")
-	handlers := *(*map[string]commands.Handler)(unsafe.Pointer(f.UnsafeAddr()))
+	handlers := registryHandlers(reg)
 	for _, name := range names {
 		if _, ok := handlers[name]; !ok {
 			t.Fatalf("omit %s: the agent registers no such command", name)
 		}
 		delete(handlers, name)
 	}
+}
+
+// registryHandlers is reg's table of handlers, for a test to change before
+// the agent runs.
+func registryHandlers(reg *commands.Registry) map[string]commands.Handler {
+	f := reflect.ValueOf(reg).Elem().FieldByName("handlers")
+	return *(*map[string]commands.Handler)(unsafe.Pointer(f.UnsafeAddr()))
 }
 
 // stop stops the agent process (its MySQL keeps running) and waits until
