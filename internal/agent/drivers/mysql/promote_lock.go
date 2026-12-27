@@ -691,8 +691,8 @@ func readReachableAt(ctx context.Context, creds []proto.PeerCred, candDial strin
 	slices.Sort(list)
 	// A replica that answered as MySQL and was not readable at any of its
 	// addresses is refused, not dropped (AG2-5); one that did not answer is
-	// dropped as before. Host is the one the list stores (creds), not the
-	// address that was dialled.
+	// not in the list but is returned in unanswered. Host is the one the
+	// list stores (creds), not the address that was dialled.
 	// A server recorded under two names (an address and the name its
 	// connection showed) that was read at its address is read: the entry
 	// whose name fails the TLS name check at that same address and port is
@@ -835,9 +835,9 @@ func lockAddrs(ctx context.Context, creds []proto.PeerCred) map[string][]string 
 // candPort, just read). Those that answer are the lock's Readable, as
 // sorted host:port, each read at the addresses its host resolves to
 // (readReachableAt). With certificate verification the host as recorded
-// is the name verified. A replica that cannot be read now (no account for
-// cred, or long gone) is left out: the guard never waits for it (spec
-// 5.4).
+// is the name verified. A replica that answers but cannot be read refuses
+// the lock. One that does not answer is left out of Readable, recorded as
+// unanswered, and read once more before the master opens.
 func lockReadTargets(cred proto.PeerCred, candAddr string, candPort int, hosts []string, ports []int) []proto.PeerCred {
 	portSet := slices.Compact(slices.Sorted(slices.Values(append([]int{candPort}, ports...))))
 	hostSet := slices.Compact(slices.Sorted(slices.Values(hosts)))

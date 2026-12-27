@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Runs the MySQL driver tests (./internal/agent/drivers/mysql/) as three
-# go test processes at once, split by the first letter of the test name.
+# Runs the MySQL driver tests (./internal/agent/drivers/mysql/) as four
+# go test processes at once, split by the first letter of the test name
+# (four, so that each stays inside the timeout also with -race).
 # Every argument is passed to each go test (for example
 # -race -short -timeout 120m); -run and -list are refused (the shards
 # choose the tests).
@@ -39,7 +40,7 @@ for var in DBPANEL_DRIVER_SHARDS DBPANEL_DRIVER_SAMPLE; do
 done
 
 pkg=./internal/agent/drivers/mysql/
-default_shards='^Test[A-L] ^Test[M-Q] ^Test[^A-Q]'
+default_shards='^Test[A-F] ^Test[G-L] ^Test[M-Q] ^Test[^A-Q]'
 read -r -a shards <<<"${DBPANEL_DRIVER_SHARDS:-$default_shards}"
 runs=("${shards[@]}")
 if [[ -n ${DBPANEL_DRIVER_SAMPLE:-} ]]; then

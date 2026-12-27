@@ -1292,7 +1292,8 @@ func TestE2EMarkerReusedMasterNoRestart(t *testing.T) {
 // locked and marked for A. Once root has opened M, Ulangi copies B,
 // and B's own marker is dbp-nobody or none: never the lock for A, which only
 // M's agent may write. That a load from a master holding an armed marker
-// leaves no copied lock is proven on the agent (load_marker_test.go).
+// leaves no copied lock is proven on the agent
+// (TestReplicaLoadEndsWithNoCopiedLockMarker, replica_marker_test.go).
 func TestE2EMarkerLoadedReplicaHasNoCopiedLock(t *testing.T) {
 	skipWithoutE2E(t)
 	e := startE2EPromoteTopology(t)

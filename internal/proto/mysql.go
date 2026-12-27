@@ -277,8 +277,8 @@ type DropUserParams struct {
 }
 
 // SweepDumpUsersParams are the parameters of mysql.sweepDumpUsers: drop the
-// per-job dump accounts (dbpanel_dump_*) whose password is older than
-// OlderThanSec seconds (at least 60).
+// per-job dump and CLONE accounts (dbpanel_dump_*, dbpanel_klon_*) whose
+// password is older than OlderThanSec seconds (at least 60).
 type SweepDumpUsersParams struct {
 	OlderThanSec int64 `json:"older_than_sec"`
 }
@@ -842,8 +842,8 @@ type LockExpiredEvent struct {
 // ConnectionsResult is the answer to mysql.connections: the client
 // connections to this server grouped by host (without port), user and
 // default database, most connections first, read at TakenAt. Left out:
-// the agent's replication and dump accounts (dbpanel_cek and
-// dbpanel_dump_<8 hex>), replicas reading the binary log, MySQL's own
+// the agent's own accounts (dbpanel_cek, dbpanel_r<server id>_<8 hex>,
+// dbpanel_dump_<8 hex> and dbpanel_klon_<8 hex>), replicas reading the binary log, MySQL's own
 // threads, the agent's own connection and the agent's tagged sessions
 // (program_name=dbpanel-agent) of its admin account from this server
 // itself. Everything else is counted, including sessions the agent cannot

@@ -12,7 +12,7 @@ release:
 	done
 	cd dist && sha256sum dbpanel_linux_amd64 dbpanel_linux_arm64 > SHA256SUMS
 
-# The MySQL driver package runs through scripts/test_driver.sh (three
+# The MySQL driver package runs through scripts/test_driver.sh (four
 # shards at once); every other package of go list ./... runs as before.
 DRIVER_PKG := github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql
 
