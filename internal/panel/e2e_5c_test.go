@@ -191,6 +191,32 @@ func wantAccountRow(t *testing.T, master *e2eNode, name, ip string) {
 	}
 }
 
+// seedReplicaAccount puts a replica account on n as root MySQL, out of its
+// binary log, and puts n's read-only flags back.
+func seedReplicaAccount(t *testing.T, n *e2eNode, name, ip string) {
+	t.Helper()
+	ro, sro := flagsOf(t, n.db)
+	conn, err := n.db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	account := "'" + name + "'@'" + ip + "'"
+	for _, q := range []string{
+		"SET GLOBAL read_only = OFF",
+		"SET SESSION sql_log_bin = 0",
+		"CREATE USER " + account + " IDENTIFIED BY 'Benih-Sandi-e2e-1' REQUIRE SSL",
+		"GRANT REPLICATION SLAVE ON *.* TO " + account,
+		"SET SESSION sql_log_bin = 1",
+		"SET GLOBAL read_only = " + ro,
+		"SET GLOBAL super_read_only = " + sro,
+	} {
+		if _, err := conn.ExecContext(context.Background(), q); err != nil {
+			t.Fatalf("%s on %s: %v", q, n.name, err)
+		}
+	}
+}
+
 // wantFollows waits until n receives and applies from master with the account
 // name, verifying master's certificate.
 func wantFollows(t *testing.T, master, n *e2eNode, name string) {
@@ -564,8 +590,10 @@ func TestE2E5cEmergencyPromoteToPartial(t *testing.T) {
 	execSQL(t, rb.db, "START REPLICA SQL_THREAD")
 	waitRow(t, rb.db, "a", 2, "tertinggal")
 	waitRow(t, ra.db, "a", 2, "tertinggal")
-	t.Logf("the partial candidate holds before the promote: %s of %q, %s of %q", accA.Name,
-		accountHostsOn(t, rb.db, accA.Name), accC.Name, accountHostsOn(t, rb.db, accC.Name))
+	// This stands for a candidate that had the account: its copy of database a
+	// alone never brought it, and the drop above did not reach it.
+	seedReplicaAccount(t, rb, accC.Name, testmysql.HostIP(t))
+	wantAccountRow(t, rb, accC.Name, testmysql.HostIP(t))
 
 	killMySQL(t, m.inst)
 	waitForWithin(t, e2eWait, "the master's report of MySQL down", func() bool {
