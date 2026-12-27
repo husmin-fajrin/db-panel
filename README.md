@@ -3972,8 +3972,9 @@ dihapus sesudah promote lamanya dituntaskan tidak disebut lagi. **Jangan
 hapus server kandidat itu dari panel** selagi promote belum terbukti selesai.
 Bila kandidat tidak akan pernah kembali, atau sudah dihapus dari panel,
 topologi itu tidak bisa promote lagi dari panel. Ini batas yang sudah diketahui:
-jalan keluarnya membongkar topologi itu lalu menyalin ulang (Panduan,
-"Memperbaiki baris merah", "Batas yang sudah diketahui"). Kandidat yang sudah
+jalan keluarnya, hanya sesudah bekas kandidat itu diperiksa, membongkar topologi
+itu lalu menyalin ulang (Panduan, "Memperbaiki baris merah", "Batas yang sudah
+diketahui"). Kandidat yang sudah
 dikirimi promote lalu tidak pernah
 tuntas, dan mungkin sudah menerima tulisan sendiri, tidak bisa dimuati data
 dari panel (lihat "Memuat data ke kandidat promote yang belum tuntas"); bila
@@ -8494,14 +8495,42 @@ selamanya, topologi ini tidak bisa promote lagi.
 **Batas yang sudah diketahui.** Bila promote sudah dikirim, lalu kandidatnya
 dilepas dengan **Lepas replika** dan server itu mati selamanya atau sudah
 dihapus dari panel, topologi itu tidak bisa promote lagi. Ini batas yang
-diterima: tidak ada tombol atau perintah yang membukanya. Jalan keluarnya
-membongkar topologi itu lalu menyalin ulang: tekan **Lepas replika** pada
-setiap replika yang tersisa, tekan **Hapus server** pada masternya, tambahkan
-lagi server itu lewat **Tambah server**, jalankan **Siapkan sebagai master**,
-lalu **Buat replika** untuk tiap replika (datanya disalin ulang). Bila MySQL
-master masih terkunci baca-saja, buka dulu di server master dengan
-`sudo dbpanel agent unlock-master`, hanya sesudah Anda memastikan kandidat
-promote itu bukan master dan tidak akan menjadi master.
+diterima: tidak ada tombol atau perintah yang membukanya.
+
+**Periksa dulu bekas kandidat itu, sebelum menjalankan atau membongkar apa
+pun.** Server yang sudah dihapus dari panel bisa masih menyala, dan promote
+bisa sudah selesai di sana: ia mungkin master yang sebenarnya. Tulisan yang
+hanya ada di bekas kandidat hilang lewat jalan keluar di bawah.
+
+1. Bila server itu masih menyala, masuk ke MySQL-nya sebagai root dan jalankan
+   `SELECT @@GLOBAL.read_only, @@GLOBAL.super_read_only;` lalu
+   `SHOW PROCESSLIST;`.
+2. Bila salah satu nilainya 0, atau aplikasi tersambung ke sana atau pernah
+   menulis ke sana sesudah promote: BERHENTI. Jangan jalankan `unlock-master`
+   dan jangan bongkar topologi: server itu mungkin memegang data terbaru.
+   Panel tidak punya langkah untuk keadaan ini; hubungi pengembang dbpanel.
+3. Bila keduanya 1 dan aplikasi tidak memakainya: jalankan di bekas kandidat
+   `SELECT @@GLOBAL.gtid_executed;` lalu di master
+   `SELECT GTID_SUBSET('<hasil dari kandidat>', @@GLOBAL.gtid_executed);`.
+   Bila jawabannya 0, bekas kandidat punya tulisan sendiri: BERHENTI seperti
+   di langkah 2.
+4. Bila jawabannya 1, jalankan di bekas kandidat
+   `sudo dbpanel agent set-role quarantined`, supaya server itu tetap
+   baca-saja.
+5. Bila server itu tidak bisa diperiksa, teruskan hanya bila ia sudah mati dan
+   tidak akan dinyalakan lagi, dan aplikasi tidak pernah menulis ke sana
+   sesudah promote. Selain itu BERHENTI dan hubungi pengembang dbpanel.
+
+**Membongkar lalu menyalin ulang**, hanya sesudah pemeriksaan di atas lolos.
+**Buat replika** mengganti data di replika dengan data master.
+
+1. Bila MySQL master masih terkunci baca-saja, buka di server master:
+   `sudo dbpanel agent unlock-master`.
+2. Tekan **Lepas replika** pada setiap replika yang tersisa.
+3. Tekan **Hapus server** pada masternya.
+4. Tambahkan lagi server itu lewat **Tambah server**.
+5. Jalankan **Siapkan sebagai master**.
+6. Jalankan **Buat replika** untuk tiap replika (datanya disalin ulang).
 
 **Sertifikat MySQL di Siapkan master.**
 Pekerjaan gagal dengan salah satu teks ini bila sertifikat MySQL panel tidak
