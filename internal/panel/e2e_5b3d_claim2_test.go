@@ -181,7 +181,7 @@ func (e *e2ePromoteTopology) replDB(t *testing.T, n *e2eNode) *sql.DB {
 
 // TestE2ENoLiftDuringPlannedPromote (spec 13, rule S4): a planned promote while
 // an application session with SUPER holds a transaction open on M and, after
-// LockWrites, dbpanel_cek takes LOCK INSTANCE FOR BACKUP on M. super_read_only
+// LockWrites, root MySQL takes LOCK INSTANCE FOR BACKUP on M. super_read_only
 // of M, sampled every 100 ms, is never OFF while the backup lock stands; the
 // promote finishes, M ends quarantined and locked, and no lift runs while the
 // backup lock is held. (The quarantine of a planned promote keeps the marker
@@ -246,15 +246,15 @@ func TestE2ENoLiftDuringPlannedPromote(t *testing.T) {
 	})
 
 	// After LockWrites (the candidate is at its last stage before the opening),
-	// dbpanel_cek takes the backup lock on M and keeps it.
-	holder, err := e.replDB(t, m).Conn(context.Background())
+	// root MySQL takes the backup lock on M and keeps it.
+	holder, err := untaggedDB(t, m).Conn(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { holder.Close() })
 	hook := installStageHook(t, "before-open", func() {
 		if _, err := holder.ExecContext(context.Background(), "LOCK INSTANCE FOR BACKUP"); err != nil {
-			t.Errorf("LOCK INSTANCE FOR BACKUP as dbpanel_cek: %v", err)
+			t.Errorf("LOCK INSTANCE FOR BACKUP as root: %v", err)
 			return
 		}
 		backupHeld.Store(true)
@@ -445,13 +445,13 @@ func TestE2EForcedUnlockAgainstReconnectingHolder(t *testing.T) {
 
 	repl := e.replDB(t, m)
 	ctx := context.Background()
-	backup, err := repl.Conn(ctx)
+	backup, err := untaggedDB(t, m).Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { backup.Close() })
 	if _, err := backup.ExecContext(ctx, "LOCK INSTANCE FOR BACKUP"); err != nil {
-		t.Fatalf("LOCK INSTANCE FOR BACKUP as dbpanel_cek: %v", err)
+		t.Fatalf("LOCK INSTANCE FOR BACKUP as root: %v", err)
 	}
 	var backupID uint64
 	if err := backup.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&backupID); err != nil {

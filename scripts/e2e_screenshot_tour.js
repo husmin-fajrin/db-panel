@@ -171,7 +171,6 @@ async function main() {
         await page.getByRole("button", { name: "Lepas replika", exact: true }).click();
         const detach = page.locator("#modal-detach");
         await detach.waitFor({ state: "visible" });
-        await detach.locator('input[name="mode"][value="keep"]').check();
         await detach.getByRole("button", { name: "Ya, lepas" }).click();
         const confirm = page.locator("#modal-konfirmasi");
         await confirm.waitFor({ state: "visible" });

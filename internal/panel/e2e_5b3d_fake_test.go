@@ -2,10 +2,19 @@ package panel
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -59,8 +68,60 @@ func (e *e2ePromoteTopology) startFakeCandidate(t *testing.T, real *e2eNode) *e2
 	}
 	rows.Close()
 	execSQL(t, f.db, stmts...)
+	// The master's agent verifies every server it logs in to. A panel that
+	// is hostile holds the CA, so F gets a certificate of its own.
+	e.certifyServer(t, f)
 	execSQL(t, f.db, "SET GLOBAL super_read_only = ON", "SET GLOBAL read_only = ON")
 	return f
+}
+
+// certifyServer makes n's MySQL serve a certificate for n's address signed by
+// the panel's MySQL CA, without an agent on n.
+func (e *e2ePromoteTopology) certifyServer(t *testing.T, n *e2eNode) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: n.name}}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _, _, err := e.p.MySQLCA.IssueMySQLCert(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr}), 999, []string{n.host})
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var datadir string
+	if err := n.db.QueryRow("SELECT @@datadir").Scan(&datadir); err != nil {
+		t.Fatal(err)
+	}
+	// mysqld may run as another user than the test: the files go where it
+	// reads, owned like its data directory.
+	owner, err := os.Stat(datadir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := owner.Sys().(*syscall.Stat_t)
+	paths := map[string][]byte{
+		"ssl_ca":   e.p.MySQLCA.CAPEM(),
+		"ssl_cert": cert,
+		"ssl_key":  pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}),
+	}
+	for name, content := range paths {
+		path := filepath.Join(datadir, "e2e-"+name+".pem")
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chown(path, int(st.Uid), int(st.Gid)); err != nil {
+			t.Fatal(err)
+		}
+		execSQL(t, n.db, "SET GLOBAL "+name+" = '"+path+"'")
+	}
+	execSQL(t, n.db, "ALTER INSTANCE RELOAD TLS")
 }
 
 // wantLeaseOutOfReach is the real-MySQL evidence that the replication account

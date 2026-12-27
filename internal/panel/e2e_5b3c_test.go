@@ -291,7 +291,7 @@ func (e *e2ePromoteTopology) directPromoteLog(t *testing.T, cand, old *e2eNode, 
 		t.Fatal(err)
 	}
 	params := proto.PromoteParams{Mode: mode,
-		OldSource: proto.PeerCred{Host: old.host, Port: old.inst.Port, User: topo.ReplUser, Password: string(plain)},
+		OldSource: e.verified(t, cand, proto.PeerCred{Host: old.host, Port: old.inst.Port, User: topo.ReplUser, Password: string(plain)}),
 		ReplUser:  topo.ReplUser, ReplPassword: string(plain)}
 	if mode == proto.PromotePlanned {
 		left := 1500
@@ -458,21 +458,42 @@ func TestE2EMarkerVariant2(t *testing.T) {
 	e.wantOneWritable(t, ra.name)
 }
 
+// handReplUser makes, as root MySQL on src, an account a channel set up by
+// hand can replicate with (the check login holds no privilege). It stays out
+// of the binary log, and src's read-only flags are put back.
+func handReplUser(t *testing.T, src *e2eNode) (user, password string) {
+	t.Helper()
+	user, password = "tangan_repl", "Tangan-Sandi-e2e-1"
+	ro, sro := flagsOf(t, src.db)
+	conn, err := src.db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, q := range []string{
+		"SET GLOBAL read_only = OFF",
+		"SET SESSION sql_log_bin = 0",
+		"CREATE USER IF NOT EXISTS '" + user + "'@'%' IDENTIFIED BY '" + password + "' REQUIRE SSL",
+		"GRANT REPLICATION SLAVE ON *.* TO '" + user + "'@'%'",
+		"SET SESSION sql_log_bin = 1",
+		"SET GLOBAL read_only = " + ro,
+		"SET GLOBAL super_read_only = " + sro,
+	} {
+		if _, err := conn.ExecContext(context.Background(), q); err != nil {
+			t.Fatalf("%s on %s: %v", q, src.name, err)
+		}
+	}
+	return user, password
+}
+
 // replicaOfAgain makes n, a server that was just promoted, a replica of src
 // again the way root would on the server: its agent stopped, its MySQL
 // read-only (persisted), the role pin set to unassigned and then replica, the
-// source pin and a channel to src with the replication account. Its agent is
+// source pin and a channel to src with an account that may replicate. Its agent is
 // started again.
 func (e *e2ePromoteTopology) replicaOfAgain(t *testing.T, n, src *e2eNode) {
 	t.Helper()
-	topo, err := e.p.Store.GetTopologyByMaster(n.srv())
-	if err != nil {
-		t.Fatal(err)
-	}
-	plain, err := e.p.box.Open(topo.ReplPasswordEnc)
-	if err != nil {
-		t.Fatal(err)
-	}
+	user, password := handReplUser(t, src)
 	n.agent.stop(t)
 	execSQL(t, n.db, "SET PERSIST read_only = ON", "SET PERSIST super_read_only = ON")
 	runCLI(t, n, 0, "set-role", "unassigned", "--ya")
@@ -482,7 +503,7 @@ func (e *e2ePromoteTopology) replicaOfAgain(t *testing.T, n, src *e2eNode) {
 	}
 	execSQL(t, n.db, "STOP REPLICA", "RESET REPLICA ALL",
 		fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_HOST = '%s', SOURCE_PORT = %d, SOURCE_USER = '%s', "+
-			"SOURCE_PASSWORD = '%s', SOURCE_AUTO_POSITION = 1, SOURCE_SSL = 1", src.host, src.inst.Port, topo.ReplUser, plain),
+			"SOURCE_PASSWORD = '%s', SOURCE_AUTO_POSITION = 1, SOURCE_SSL = 1", src.host, src.inst.Port, user, password),
 		"START REPLICA")
 	n.agent.start(t)
 }
@@ -546,8 +567,28 @@ func (e *e2ePromoteTopology) lockMasterFor(t *testing.T, cand *e2eNode) {
 	wantLockFor(t, e.master, cand)
 }
 
-// peerOf is how the master's agent logs in to n: its address and the
-// replication account.
+// caOn stores the panel's MySQL CA on n, as the panel does before it sends n
+// a command that logs in to another server, and returns its path there.
+func (e *e2ePromoteTopology) caOn(t *testing.T, n *e2eNode) string {
+	t.Helper()
+	var res proto.TLSTrustResult
+	if err := e.p.Hub.Call(context.Background(), n.srv(), "mysql.tlsTrust",
+		proto.TLSTrustParams{CAPEM: string(e.p.MySQLCA.CAPEM())}, &res); err != nil {
+		t.Fatalf("tlsTrust on %s: %v", n.name, err)
+	}
+	return res.CAPath
+}
+
+// verified is peer as on's agent must get it: the server's certificate is
+// verified, or the agent refuses the command.
+func (e *e2ePromoteTopology) verified(t *testing.T, on *e2eNode, peer proto.PeerCred) proto.PeerCred {
+	t.Helper()
+	peer.Verify, peer.SSLCA = true, e.caOn(t, on)
+	return peer
+}
+
+// peerOf is how the master's agent logs in to n: its address and the check
+// login, with n's certificate verified.
 func (e *e2ePromoteTopology) peerOf(t *testing.T, n *e2eNode) proto.PeerCred {
 	t.Helper()
 	topo, err := e.p.Store.GetTopologyByMaster(e.master.srv())
@@ -558,7 +599,7 @@ func (e *e2ePromoteTopology) peerOf(t *testing.T, n *e2eNode) proto.PeerCred {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return proto.PeerCred{Host: n.host, Port: n.inst.Port, User: topo.ReplUser, Password: string(plain)}
+	return e.verified(t, e.master, proto.PeerCred{Host: n.host, Port: n.inst.Port, User: topo.ReplUser, Password: string(plain)})
 }
 
 // TestE2EMarkerS2 (spec 5.5 S2, row 18): M is locked for A, then root

@@ -70,13 +70,13 @@ func (e *e2ePromoteTopology) leftoverMarkerState(t *testing.T) (marker string, h
 	}
 	grantMarker(t, m, marker)
 	execSQL(t, m.db, "SET PERSIST super_read_only = ON", "SET PERSIST read_only = ON")
-	holder, err := e.replDB(t, m).Conn(ctx)
+	holder, err := untaggedDB(t, m).Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { holder.Close() })
 	if _, err := holder.ExecContext(ctx, "LOCK INSTANCE FOR BACKUP"); err != nil {
-		t.Fatalf("LOCK INSTANCE FOR BACKUP as dbpanel_cek: %v", err)
+		t.Fatalf("LOCK INSTANCE FOR BACKUP as root: %v", err)
 	}
 	m.agent.start(t)
 	if _, ok, err := mustPins(t, m.agent.dir).ReadLock(); err != nil || ok {

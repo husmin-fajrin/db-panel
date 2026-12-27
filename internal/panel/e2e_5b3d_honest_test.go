@@ -86,16 +86,17 @@ func ruleLocks(logs string, offset int, name string) (locks, storedOnly int) {
 	return
 }
 
-// goldenCommands are the sequences recorded at 7cc4b58; a flow with no
+// goldenCommands are the sequences recorded at 7cc4b58, plus the
+// mysql.ensureCheckAccount a new replica gets since plan 5c; a flow with no
 // entry is only logged.
 var goldenCommands = map[string][]string{
-	"apps-only routine/replika-a":          {"mysql.stopReplica", "mysql.startReplica", "mysql.setReplicationFilter", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.resetReplica", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
-	"create at setup/replika-a":            {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
-	"create at setup/replika-b":            {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
-	"create fresh/replika-c":               {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"apps-only routine/replika-a":          {"mysql.stopReplica", "mysql.startReplica", "mysql.setReplicationFilter", "mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.resetReplica", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.ensureCheckAccount", "mysql.configureReplication", "mysql.startReplica"},
+	"create at setup/replika-a":            {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.ensureCheckAccount", "mysql.configureReplication", "mysql.startReplica"},
+	"create at setup/replika-b":            {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.ensureCheckAccount", "mysql.configureReplication", "mysql.startReplica"},
+	"create fresh/replika-c":               {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.ensureCheckAccount", "mysql.configureReplication", "mysql.startReplica"},
 	"create fresh/master-e2e":              {"mysql.createDumpUser"}, // the CLONE's temporary account
-	"create released/replika-b":            {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.dropDatabases", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
-	"resync/replika-a":                     {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.resetReplica", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"create released/replika-b":            {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.dropDatabases", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.ensureCheckAccount", "mysql.configureReplication", "mysql.startReplica"},
+	"resync/replika-a":                     {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.resetReplica", "mysql.cloneFrom", "mysql.setReadOnly", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.ensureCheckAccount", "mysql.configureReplication", "mysql.startReplica"},
 	"resync/master-e2e":                    {"mysql.createDumpUser"},
 	"normal replica routine/replika-b":     {"mysql.setReplicationFilter", "mysql.stopReplica", "mysql.startReplica"},
 	"planned promote/replika-a":            {"mysql.promote"},
@@ -104,7 +105,7 @@ var goldenCommands = map[string][]string{
 	"database change startUntil/replika-b": {"mysql.startUntil", "mysql.startReplica"},
 	"emergency promote/replika-a":          {"mysql.promote"},
 	"emergency promote/replika-b":          {"mysql.repoint"},
-	"quarantine rebuild/master-e2e":        {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.dropDatabases", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.configureReplication", "mysql.startReplica"},
+	"quarantine rebuild/master-e2e":        {"mysql.configure", "mysql.restart", "mysql.setReadOnly", "mysql.dropDatabases", "mysql.dumpFrom", "mysql.tlsRequest", "mysql.tlsInstall", "mysql.ensureCheckAccount", "mysql.configureReplication", "mysql.startReplica"},
 }
 
 // wantFlow checks the agent of node n for the flow since offset: the

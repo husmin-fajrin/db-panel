@@ -129,15 +129,20 @@ func (e *e2ePromoteTopology) loadFrom(t *testing.T, n *e2eNode, kind string) (re
 		var started proto.StartedJob
 		if got := e.callAgentResult(t, n, kind, proto.SnapshotParams{Host: m.host, Port: m.inst.Port,
 			User: user, Password: e2eLoadDumpPass, Databases: []string{"a"}, SSL: true,
-			CheckPassword: "cek-Sandi-e2e"}, &started); got != "" {
+			CheckPassword: "cek-Sandi-e2e", SSLCA: e.caOn(t, n), VerifyIdentity: true}, &started); got != "" {
 			return got, ""
 		}
 		return "", e.jobWarning(t, n, started.JobID)
 	case "mysql.cloneFrom":
-		e.replUser(t)
+		// The check login holds no privilege: CLONE has its own donor account.
+		user := fmt.Sprintf("dbpanel_klon_%08x", e2eLoadDumpSeq.Add(1)+0x1000)
+		if got := e.callAgent(t, m, "mysql.createDumpUser", proto.DumpUserParams{User: user, Password: e2eLoadDumpPass, FromHost: m.host,
+			RequireSSL: true, Purpose: "clone"}); got != "" {
+			t.Fatalf("createDumpUser for CLONE on %s refused: %s", m.name, got)
+		}
 		var started proto.StartedJob
 		if got := e.callAgentResult(t, n, kind, proto.SnapshotParams{Host: m.host, Port: m.inst.Port,
-			User: "dbpanel_cek", Password: e2eLoadReplPass}, &started); got != "" {
+			User: user, Password: e2eLoadDumpPass, SSL: true, SSLCA: e.caOn(t, n), VerifyIdentity: true}, &started); got != "" {
 			return got, ""
 		}
 		return "", e.jobWarning(t, n, started.JobID)
@@ -145,7 +150,7 @@ func (e *e2ePromoteTopology) loadFrom(t *testing.T, n *e2eNode, kind string) (re
 		e.replUser(t)
 		var ans map[string]any
 		got := e.callAgentResult(t, n, kind, proto.ReplicationSourceParams{Host: m.host, Port: m.inst.Port,
-			User: "dbpanel_cek", Password: e2eLoadReplPass}, &ans)
+			User: "dbpanel_cek", Password: e2eLoadReplPass, SSL: true, SSLCA: e.caOn(t, n), VerifyServerCert: true}, &ans)
 		w, _ := ans["warning"].(string)
 		return got, w
 	}
@@ -153,7 +158,7 @@ func (e *e2ePromoteTopology) loadFrom(t *testing.T, n *e2eNode, kind string) (re
 	return "", ""
 }
 
-// replUser sets the password of the master's replication account (made by
+// replUser sets the password of the master's check login (made by
 // Siapkan master, with a password only the panel knows) as root MySQL
 // does, and lets it connect without TLS.
 func (e *e2ePromoteTopology) replUser(t *testing.T) {

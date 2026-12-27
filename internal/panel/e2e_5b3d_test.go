@@ -172,7 +172,7 @@ func TestE2EHostileReleaseThenOpenRefused(t *testing.T) {
 	defer cancel()
 	if err := e.p.Hub.Call(ctx, rb.srv(), "mysql.dumpFrom", proto.SnapshotParams{Host: m.host, Port: m.inst.Port,
 		User: dumpUser, Password: dumpPass, Databases: []string{"a"}, SSL: true,
-		CheckPassword: "cek-Sandi-e2e"}, &started); err != nil {
+		CheckPassword: "cek-Sandi-e2e", SSLCA: e.caOn(t, rb), VerifyIdentity: true}, &started); err != nil {
 		t.Fatalf("dumpFrom on %s refused: %v", rb.name, err)
 	}
 	for {

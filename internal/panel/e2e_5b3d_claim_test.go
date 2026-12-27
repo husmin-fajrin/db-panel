@@ -239,7 +239,7 @@ func (e *e2ePromoteTopology) directPromoteNoDeadline(t *testing.T, cand, old *e2
 		t.Fatal(err)
 	}
 	params := proto.PromoteParams{Mode: proto.PromotePlanned,
-		OldSource: proto.PeerCred{Host: old.host, Port: old.inst.Port, User: topo.ReplUser, Password: string(plain)},
+		OldSource: e.verified(t, cand, proto.PeerCred{Host: old.host, Port: old.inst.Port, User: topo.ReplUser, Password: string(plain)}),
 		ReplUser:  topo.ReplUser, ReplPassword: string(plain)}
 	ctx, cancel := context.WithTimeout(context.Background(), e2ePromoteTimeout)
 	defer cancel()
