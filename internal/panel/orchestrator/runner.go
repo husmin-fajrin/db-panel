@@ -2196,6 +2196,11 @@ type jobState struct {
 	// job that fails or is canceled while it is still "membuat" marks it
 	// for dropping.
 	AccountID int64 `json:"account_id,omitempty"`
+	// AccountUnconfirmed: Verifikasi set out to give the replica another
+	// account and mysql.setReplicationAccount has not answered for it, so
+	// the channel may use any of them: a verified link proves none, and no
+	// account is dropped until one is installed.
+	AccountUnconfirmed bool `json:"account_unconfirmed,omitempty"`
 	// repair_link: who asked, the address of the account the replica had,
 	// the address the master sees it from now, and whether the job changed
 	// anything yet (the address, the certificate or the account).

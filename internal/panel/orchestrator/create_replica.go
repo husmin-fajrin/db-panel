@@ -1334,49 +1334,56 @@ func receiverRefused(rs *proto.ReplicaStatus) bool {
 	return rs != nil && (rs.LastIOErrno == 1045 || rs.LastIOErrno == 1130) && rs.LastSQLErrno == 0
 }
 
-// relinkRefused gives a replica whose login the master refuses a new proven
-// account, as "Perbaiki sambungan replikasi" does, and waits for the link
-// again. Without an "aktif" account of the job's own it changes nothing.
-func (jr *jobRun) relinkRefused(ctx context.Context, last *proto.ReplicaStatus) (*proto.ReplicaStatus, bool, error) {
-	if jr.st.AccountID == 0 {
-		return last, false, nil
-	}
+// relink gives the replica a new proven account, as "Perbaiki sambungan
+// replikasi" does, and waits for the link again. It runs when the master
+// refuses the replica's login, and while an earlier account change is
+// unconfirmed, whatever became of that attempt's account.
+func (jr *jobRun) relink(ctx context.Context) (*proto.ReplicaStatus, bool, error) {
+	// Only the address of the job's account is used: a row already marked
+	// for dropping keeps it.
 	old, err := jr.r.accountRow(store.ReplicaAccount{ID: jr.st.AccountID, TopologyID: jr.job.TopologyID})
-	if errors.Is(err, store.ErrNotFound) || (err == nil && old.State != store.AccountActive) {
-		return last, false, nil
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, false, err
 	}
-	if err != nil {
-		return last, false, err
+	// Stored before anything changes: a failure or a panel restart from
+	// here on leaves the change to be made again.
+	jr.st.AccountUnconfirmed = true
+	if err := jr.saveState(); err != nil {
+		return nil, false, err
 	}
 	topo, err := jr.r.d.Store.GetTopology(jr.job.TopologyID)
 	if err != nil {
-		return last, false, err
+		return nil, false, err
 	}
 	acc, release, err := jr.renewAccount(ctx, topo, old)
 	if err != nil {
-		return last, false, jr.changedAccountError(ctx, err)
+		return nil, false, jr.changedAccountError(ctx, err)
 	}
 	defer release()
 	password, err := jr.r.accountPassword(acc)
 	if err != nil {
-		return last, false, jr.changedAccountError(ctx, err)
+		return nil, false, jr.changedAccountError(ctx, err)
 	}
 	ca, err := jr.trustCA(ctx, jr.target())
 	if err != nil {
-		return last, false, err
+		return nil, false, err
 	}
 	// Active before the command leaves, as in replicaConnect.
 	if err := jr.r.d.Store.ActivateReplicaAccount(acc.ID, jr.r.now()); err != nil {
-		return last, false, err
+		return nil, false, err
 	}
 	var after proto.ReplicaStatus
 	if err := jr.call(ctx, jr.target(), "mysql.setReplicationAccount",
 		proto.SetReplicationAccountParams{User: acc.Name, Password: password, SSLCA: ca}, &after); err != nil {
 		if old := jr.r.oldAccountAgent(jr.target(), err); old != nil {
-			return last, false, jr.changedAccountError(ctx, old)
+			return nil, false, jr.changedAccountError(ctx, old)
 		}
-		return last, false, err
+		return nil, false, err
 	}
+	// The channel has this account now. Were this not stored, the next
+	// attempt would only install another.
+	jr.st.AccountUnconfirmed = false
+	jr.save()
 	return jr.awaitVerifiedLink(ctx, jr.target(), &after)
 }
 
@@ -1465,8 +1472,8 @@ func (jr *jobRun) replicaVerify(ctx context.Context, _ bool) (outcome, error) {
 	if err != nil {
 		return outcome{}, err
 	}
-	if !ok && receiverRefused(last) {
-		if last, ok, err = jr.relinkRefused(ctx, last); err != nil {
+	if jr.st.AccountUnconfirmed || (!ok && receiverRefused(last)) {
+		if last, ok, err = jr.relink(ctx); err != nil {
 			return outcome{}, err
 		}
 	}

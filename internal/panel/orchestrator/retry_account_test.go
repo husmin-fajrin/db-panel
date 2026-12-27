@@ -21,6 +21,7 @@ type addressWorld struct {
 	user    string            // the replica's channel account
 	differs string            // an account the master holds in another shape
 	refuse  bool              // every login of a new account is refused
+	inUse   []string          // accounts dropped while the channel used them
 }
 
 func scriptAddressWorld(m, r *fakeAgent) *addressWorld {
@@ -49,6 +50,9 @@ func scriptAddressWorld(m, r *fakeAgent) *addressWorld {
 		json.Unmarshal(raw, &p)
 		w.mu.Lock()
 		defer w.mu.Unlock()
+		if p.Name == w.user {
+			w.inUse = append(w.inUse, p.Name)
+		}
 		delete(w.hosts, p.Name)
 		return proto.DropReplicaAccountResult{}, nil
 	})
@@ -231,4 +235,110 @@ func TestRetryKeepsTheOldAccountUntilTheNewIsProven(t *testing.T) {
 			}
 		})
 	}
+}
+
+// retryRenewal is Ulangi of a job failed at Verifikasi with the replica's
+// address changed, in which cmd fails once: the job fails again.
+func retryRenewal(t *testing.T, cmd string, during func(e *env, id string)) (*env, *fakeAgent, *addressWorld, string) {
+	e, r, w, id, _ := failedCreateRig(t, true)
+	w.set(func() { w.seen = "10.0.0.9" })
+	real := r.handlerFor(cmd)
+	broken := true
+	r.on(cmd, func(raw json.RawMessage) (any, error) {
+		made := false // the renewal's new account is on the master
+		w.set(func() { made = len(w.hosts) > 1 })
+		if made && broken {
+			broken = false
+			if during != nil {
+				during(e, id)
+			}
+			return nil, &proto.Error{Code: proto.CodeInternal, Message: "gagal sekali"}
+		}
+		return real(raw)
+	})
+	if err := e.r.Retry(id, JobAck{}); err != nil {
+		t.Fatal(err)
+	}
+	e.waitFor("the renewal to fail", func() bool {
+		j, _, err := e.st.GetJob(id)
+		return err == nil && j.Status == store.JobFailed && strings.Contains(j.Error, "gagal sekali")
+	})
+	e.waitIdle(id)
+	return e, r, w, id
+}
+
+// oneLiveAccount requires the job's replica to use the only account left.
+func oneLiveAccount(t *testing.T, e *env, r *fakeAgent, w *addressWorld, topologyID int64) {
+	t.Helper()
+	rows, err := e.st.ReplicaAccounts(topologyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var live []string
+	for _, row := range rows {
+		if row.State != store.AccountDrop {
+			live = append(live, row.Name)
+		}
+	}
+	w.set(func() {
+		if len(w.inUse) != 0 {
+			t.Errorf("dropped while in use: %v", w.inUse)
+		}
+		if len(live) != 1 || live[0] != w.user {
+			t.Errorf("live rows %v, channel uses %s", live, w.user)
+		}
+		if _, there := w.hosts[w.user]; !there || len(w.hosts) != 1 {
+			t.Errorf("accounts on the master %v, channel uses %s", w.hosts, w.user)
+		}
+	})
+}
+
+// TestRetryAfterRenewalCutBeforeActivation: the renewal stored its new
+// account and then failed; the job's row is dropped, and Ulangi renews
+// again. What a panel restart there would find is stored too.
+func TestRetryAfterRenewalCutBeforeActivation(t *testing.T) {
+	e, r, w, id := retryRenewal(t, "mysql.tlsTrust", func(e *env, id string) {
+		j, _, err := e.st.GetJob(id)
+		if err != nil || !strings.Contains(j.ParamsJSON, `"account_unconfirmed":true`) {
+			t.Errorf("stored before the account is activated: %q, %v", j.ParamsJSON, err)
+		}
+	})
+	j, _, err := e.st.GetJob(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.r.Retry(id, JobAck{}); err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobSucceeded)
+	oneLiveAccount(t, e, r, w, j.TopologyID)
+}
+
+// TestRetryAfterUnconfirmedAccountChange: the account change was not
+// answered and the old login works again. The verified link does not prove
+// the new account, so it is installed again before anything is dropped.
+func TestRetryAfterUnconfirmedAccountChange(t *testing.T) {
+	e, r, w, id := retryRenewal(t, "mysql.setReplicationAccount", nil)
+	w.set(func() { w.seen = "10.0.0.2" })
+	j, _, err := e.st.GetJob(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.r.Retry(id, JobAck{}); err != nil {
+		t.Fatal(err)
+	}
+	e.waitJob(id, store.JobSucceeded)
+	oneLiveAccount(t, e, r, w, j.TopologyID)
+	if strings.Contains(e.storedParams(id), "account_unconfirmed") {
+		t.Errorf("still unconfirmed: %s", e.storedParams(id))
+	}
+}
+
+func (e *env) storedParams(id string) string {
+	e.t.Helper()
+	j, _, err := e.st.GetJob(id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return j.ParamsJSON
 }
