@@ -678,7 +678,8 @@ type RepointParams struct {
 	CAPEM     string   `json:"ca_pem,omitempty"`
 	Databases []string `json:"databases,omitempty"`
 	// ReplUser and ReplPassword are the replica's own account for the
-	// channel; empty: NewMaster's account.
+	// channel. Both are required: the agent refuses a repoint without them,
+	// as NewMaster's account (the check login) may not replicate.
 	ReplUser     string `json:"repl_user,omitempty"`
 	ReplPassword string `json:"repl_password,omitempty"`
 }
