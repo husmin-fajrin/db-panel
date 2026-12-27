@@ -327,12 +327,7 @@ func (d *Driver) openAndRemove(ctx context.Context, db *sql.DB, s *signConn, l P
 	if err != nil {
 		return false, fmt.Errorf("%w; kunci tidak dibuka", err)
 	}
-	var blocked []unansweredVerdict
-	for _, v := range verdicts {
-		if v.Fill != "" {
-			blocked = append(blocked, v)
-		}
-	}
+	blocked := blockingVerdicts(verdicts)
 	if uheld != nil || len(blocked) > 0 {
 		return true, &listedKept{Unanswered: blocked, Held: uheld}
 	}

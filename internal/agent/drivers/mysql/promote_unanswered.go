@@ -18,7 +18,9 @@ import (
 // while it could not be read, so every path that opens the master by
 // itself (guardExpired, and openUnderSign for the guard and
 // mysql.unlockPromote) reads each once more, at the addresses tried then,
-// with the candidate's check login. Read-only with nothing of its own, or
+// with the candidate's check login. Read-only with nothing of its own (a set
+// that names no transaction included, as listedVerdict judges a listed
+// replica), or
 // silent again (a name the resolver still cannot answer included, whatever
 // the failure), does not keep the master locked. Everything else does:
 // writable, transactions of its own, a refused login, a certificate that
@@ -41,10 +43,22 @@ const (
 	// textUnansweredUnknown is P717 (not in the spec), P554's fill for a
 	// read whose outcome is unknown; %s is why.
 	textUnansweredUnknown = "tidak bisa diperiksa (%s)"
-	// textUnansweredNoGTID is P719 (not in the spec), a cause of P717.
-	textUnansweredNoGTID = "gtid_executed-nya kosong atau tidak memuat GTID"
 	// textUnansweredCut is P720 (not in the spec), a cause of P717.
 	textUnansweredCut = "waktu pemeriksaan habis sebelum server itu selesai dibaca"
+	// textUnansweredOthers is P721 (not in the spec), after P554 when more
+	// than one server keeps the lock: the others as "host:port (fill)",
+	// worst first, then textUnansweredCutList or textUnansweredCutWritable
+	// when the list was cut.
+	textUnansweredOthers = ". Server lain yang tidak menjawab saat kunci dipasang dan juga menahan kunci: %s%s. " +
+		"Pastikan semuanya tidak menerima tulisan aplikasi sebelum menjalankan unlock-master"
+	// textSilentStillHolds is P722 (not in the spec): after a kept reason
+	// that says the master will open itself, when its lock holds replicas
+	// silent at lock time.
+	textSilentStillHolds = "; itu pun hanya bila tidak ada server yang tidak menjawab saat kunci dipasang yang masih menahan kunci"
+	// textUnansweredCutList is P723 and textUnansweredCutWritable P724 (not
+	// in the spec); %d is how many writable servers P721 left out.
+	textUnansweredCutList     = " (daftar lengkap ada di log agent)"
+	textUnansweredCutWritable = " (%d server yang tidak disebut bisa ditulis; daftar lengkap ada di log agent)"
 )
 
 // The verdicts of a second read, in rising order: the worst of a pair's
@@ -64,19 +78,23 @@ const (
 // (Unresolved) its name still has no address to dial.
 type unansweredVerdict struct {
 	Key        string
+	Rank       int // the verdict's kind, unansweredClear and up
 	Fill       string
 	Silent     bool
 	Unresolved bool
 }
 
-// firstBlocking is the first verdict that keeps the lock, or nil.
-func firstBlocking(vs []unansweredVerdict) *unansweredVerdict {
-	for i := range vs {
-		if vs[i].Fill != "" {
-			return &vs[i]
+// blockingVerdicts are the verdicts of vs that keep the lock, the worst
+// first, else in vs's order.
+func blockingVerdicts(vs []unansweredVerdict) []unansweredVerdict {
+	var out []unansweredVerdict
+	for _, v := range vs {
+		if v.Fill != "" {
+			out = append(out, v)
 		}
 	}
-	return nil
+	slices.SortStableFunc(out, func(a, b unansweredVerdict) int { return b.Rank - a.Rank })
+	return out
 }
 
 // silentAgain are the pairs of vs that were silent again.
@@ -101,20 +119,72 @@ func unresolvedAgain(vs []unansweredVerdict) []string {
 	return keys
 }
 
-// unansweredKeptText is P554 for v.
-func unansweredKeptText(v unansweredVerdict) string {
+// unansweredKeptText is P554 for the worst of blocked (blockingVerdicts,
+// not empty), then P721 naming the others, at most maxReasonHosts of them;
+// a cut list says how many writable ones it left out.
+func unansweredKeptText(blocked []unansweredVerdict) string {
+	v := blocked[0]
 	host := v.Key
 	if h, _, err := net.SplitHostPort(v.Key); err == nil {
 		host = h
 	}
-	return fmt.Sprintf(textUnansweredKept, v.Key, v.Fill, host)
+	text := fmt.Sprintf(textUnansweredKept, v.Key, v.Fill, host)
+	if len(blocked) == 1 {
+		return text
+	}
+	var others []string
+	hidden := 0
+	for i, o := range blocked[1:] {
+		others = append(others, o.Key+" ("+o.Fill+")")
+		if i >= maxReasonHosts && o.Rank == unansweredWritable {
+			hidden++
+		}
+	}
+	cut := ""
+	switch {
+	case hidden > 0:
+		cut = fmt.Sprintf(textUnansweredCutWritable, hidden)
+	case len(others) > maxReasonHosts:
+		cut = textUnansweredCutList
+	}
+	return text + fmt.Sprintf(textUnansweredOthers, listHosts(others, maxReasonHosts), cut)
 }
 
-// keepUnanswered is keepLock for v. The verdict is part of what makes a
-// report new: it is sent at once although it names no unreadable host.
-func (d *Driver) keepUnanswered(now time.Time, key string, v unansweredVerdict) {
-	d.guard.claimNow += "/" + v.Key + "/" + v.Fill
-	d.keepLock(now, key, unansweredKeptText(v))
+// silentStillHolds is P722 when l holds replicas silent at lock time.
+func silentStillHolds(l PromoteLock) string {
+	if len(l.Unanswered) == 0 {
+		return ""
+	}
+	return textSilentStillHolds
+}
+
+// keepUnanswered is keepLock for blocked (blockingVerdicts, not empty),
+// read again after lockRecheck with the grace kept. Which replicas and
+// which kinds of verdict are part of what makes a report new (not the text
+// of an error, which may differ at every read): it is sent at once although
+// it names no unreadable host, and the log then names every one.
+func (d *Driver) keepUnanswered(now time.Time, key string, blocked []unansweredVerdict) {
+	g := &d.guard
+	g.nextRead = now.Add(lockRecheck)
+	var kinds []string
+	for _, v := range blocked {
+		kinds = append(kinds, v.Key+"/"+strconv.Itoa(v.Rank))
+	}
+	slices.Sort(kinds)
+	g.claimNow += "/" + strings.Join(kinds, ",")
+	if d.keepLock(now, key, unansweredKeptText(blocked)) {
+		d.warnUnanswered(blocked)
+	}
+}
+
+// warnUnanswered logs every replica silent at lock time that keeps the
+// lock: all of blocked, never cut.
+func (d *Driver) warnUnanswered(blocked []unansweredVerdict) {
+	var servers []string
+	for _, v := range blocked {
+		servers = append(servers, v.Key+": "+v.Fill)
+	}
+	d.warn("promote lock kept by replicas that did not answer when it was set", "servers", servers)
 }
 
 // peerOwnWritesRead is peerOwnWrites of an Unanswered pair; tests replace
@@ -247,7 +317,8 @@ next:
 			case st.Reachable && !NoWrites(st.ReadOnly, st.SuperReadOnly):
 				note(unansweredWritable, "")
 			case st.Reachable && candidateSetUnknown(st.GTIDExecuted):
-				note(unansweredUnknown, textUnansweredNoGTID)
+				// Read-only and no transaction named: does not block, as
+				// for a replica read at the lock (listedVerdict).
 			case st.Reachable:
 				own, oerr := peerOwnWritesRead(ctx, db, st.GTIDExecuted)
 				if oerr != nil {
@@ -268,7 +339,7 @@ next:
 				note(unansweredUnknown, st.Err)
 			}
 		}
-		v := unansweredVerdict{Key: u.Key, Silent: silent, Unresolved: unresolved}
+		v := unansweredVerdict{Key: u.Key, Rank: worst, Silent: silent, Unresolved: unresolved}
 		switch worst {
 		case unansweredWritable:
 			v.Fill = textUnansweredWritable

@@ -2312,7 +2312,8 @@ func TestLockKeptWithHostsIsCritical(t *testing.T) {
 
 	r.m.HandleEvent(mID, keptEvent(t, "10.0.0.5:3306", "10.0.0.6:3307"))
 	want := "Batas waktu kunci promote di master habis, tetapi master tetap dikunci karena replika berikut tidak terbaca: " +
-		"10.0.0.5:3306, 10.0.0.6:3307. Kunci terbuka sendiri setelah semua replika itu terbaca dan masih hanya-baca. " +
+		"10.0.0.5:3306, 10.0.0.6:3307. Kunci terbuka sendiri setelah semua replika itu terbaca dan masih hanya-baca, " +
+		"dan tidak ada server yang tidak menjawab saat kunci dipasang yang masih menahannya. " +
 		"Bila replika itu sudah tidak dipakai, jalankan di server master: sudo dbpanel agent forget-replica <host>. " +
 		"Untuk membuka kunci sekarang (pastikan dulu replika itu tidak sedang menjadi master di sisi jaringan lain: " +
 		"unlock-master membuka master tanpa memeriksanya): sudo dbpanel agent unlock-master"

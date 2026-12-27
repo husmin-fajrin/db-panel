@@ -701,7 +701,8 @@ func lockKeptMessage(hosts []string) string {
 		list += fmt.Sprintf(", dan %d lainnya", len(hosts)-maxKeptHosts)
 	}
 	return lockKeptPrefix + "replika berikut tidak terbaca: " + list + ". " +
-		"Kunci terbuka sendiri setelah semua replika itu terbaca dan masih hanya-baca. " +
+		"Kunci terbuka sendiri setelah semua replika itu terbaca dan masih hanya-baca, " +
+		"dan tidak ada server yang tidak menjawab saat kunci dipasang yang masih menahannya. " +
 		"Bila replika itu sudah tidak dipakai, jalankan di server master: sudo dbpanel agent forget-replica <host>. " +
 		"Untuk membuka kunci sekarang (pastikan dulu replika itu tidak sedang menjadi master di sisi jaringan lain: " +
 		"unlock-master membuka master tanpa memeriksanya): sudo dbpanel agent unlock-master"

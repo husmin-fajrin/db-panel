@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -180,8 +182,13 @@ func TestUnansweredVerdicts(t *testing.T) {
 		{name: "other answer", fill: "tidak bisa diperiksa (galat MySQL 1040)", st: func(string) mysql.PeerState {
 			return mysql.PeerState{Err: "Error 1040", Answered: true, ErrNumber: 1040, Cause: "galat MySQL 1040"}
 		}},
-		{name: "no GTID", fill: "tidak bisa diperiksa (gtid_executed-nya kosong atau tidak memuat GTID)", st: func(string) mysql.PeerState {
+		// Judged as a replica readable at the lock is (listedVerdict): a set
+		// that names no transaction does not block.
+		{name: "read-only, empty set", st: func(string) mysql.PeerState {
 			return mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true}
+		}},
+		{name: "read-only, unknown set", st: func(string) mysql.PeerState {
+			return mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: "bukan-gtid"}
 		}},
 		{name: "comparison fails", fail: true, st: func(u string) mysql.PeerState {
 			return mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: u + ":1-3"}
@@ -483,5 +490,204 @@ func TestUnansweredSilence(t *testing.T) {
 		if st.Silent != tc.silent || st.Refused != tc.refused {
 			t.Errorf("%s: Silent=%v Refused=%v, want %v %v (%+v)", tc.name, st.Silent, st.Refused, tc.silent, tc.refused, st)
 		}
+	}
+}
+
+// keptReasons are the reasons of the kept events sent so far.
+func (r *lockRig) keptReasons() []string {
+	r.t.Helper()
+	var out []string
+	for i := range r.ev.all() {
+		out = append(out, r.ev.lockEvent(r.t, i).Reason)
+	}
+	return out
+}
+
+// TestUnansweredKeepWaitsRecheck: a lock kept for a silent replica is read
+// again after lockRecheck, not at the next round, and the grace stays: the
+// read that finds the replica clear opens the master.
+func TestUnansweredKeepWaitsRecheck(t *testing.T) {
+	refusedLogin := mysql.PeerState{Err: "Error 1045", Answered: true, ErrNumber: 1045, Cause: "galat MySQL 1045"}
+	for _, path := range []string{"guard", "under the sign"} {
+		t.Run(path, func(t *testing.T) {
+			r, ro, _ := unansweredRig(t)
+			var signReads atomic.Int32
+			var clear atomic.Bool
+			if path == "guard" {
+				r.peer.setAt(unansweredKey, refusedLogin)
+			} else {
+				t.Cleanup(mysql.SetReadPeerSign(func(_ context.Context, c proto.PeerCred, _ time.Duration, _ string) mysql.PeerState {
+					signReads.Add(1)
+					if net.JoinHostPort(c.Host, strconv.Itoa(c.Port)) == unansweredKey && !clear.Load() {
+						return refusedLogin
+					}
+					return ro
+				}))
+			}
+			reads := func() int { return r.peer.count() + int(signReads.Load()) }
+			r.tick(0)
+			r.tick(lockGrace)
+			r.wantLocked("login refused")
+			n := reads()
+			r.tick(lockGrace + 5*time.Second)
+			r.tick(lockGrace + mysql.LockRecheck - time.Second)
+			if got := reads(); got != n {
+				t.Errorf("%d reads before lockRecheck passed, want none", got-n)
+			}
+			r.peer.setAt(unansweredKey, ro)
+			clear.Store(true)
+			r.tick(lockGrace + mysql.LockRecheck)
+			if sro, rdo := readOnly(t, r.db); sro || rdo {
+				t.Errorf("super_read_only=%v read_only=%v at lockRecheck, want open", sro, rdo)
+			}
+		})
+	}
+}
+
+// TestUnansweredAllBlockingNamed: every replica that keeps the lock is in
+// the reason, the worst first, and in the log; a list too long is cut and
+// says how many writable ones it left out.
+func TestUnansweredAllBlockingNamed(t *testing.T) {
+	const head = "master tetap terkunci: server %s tidak menjawab saat kunci dipasang dan sekarang %s. Pastikan server itu tidak " +
+		"menerima tulisan aplikasi. Bila server itu bukan lagi replika master ini, jalankan di master ini: sudo dbpanel agent " +
+		"forget-replica %s. Bila Anda sudah memastikan tidak ada master lain, jalankan: sudo dbpanel agent unlock-master"
+	const others = ". Server lain yang tidak menjawab saat kunci dipasang dan juga menahan kunci: %s. Pastikan semuanya tidak " +
+		"menerima tulisan aplikasi sebelum menjalankan unlock-master"
+	refusedLogin := mysql.PeerState{Err: "Error 1045", Answered: true, ErrNumber: 1045, Cause: "galat MySQL 1045"}
+	cert := mysql.PeerState{Err: "x509", Answered: true, CertRefused: true}
+	writable := mysql.PeerState{Reachable: true, GTIDExecuted: thirdServerSet}
+	mixed := map[string]mysql.PeerState{"10.0.0.5": refusedLogin, "10.0.0.6": silentPeer, "10.0.0.7": cert, "10.0.0.9": writable}
+	many := map[string]mysql.PeerState{}
+	for i := range 8 {
+		many["10.0.1."+strconv.Itoa(i+1)] = writable
+	}
+	var listed []string
+	for i := 2; i <= 6; i++ {
+		listed = append(listed, "10.0.1."+strconv.Itoa(i)+":3306 (bisa ditulis)")
+	}
+	cases := []struct {
+		name   string
+		states map[string]mysql.PeerState
+		want   string
+		logged []string
+	}{
+		{"mixed", mixed,
+			fmt.Sprintf(head, "10.0.0.9:3306", "bisa ditulis", "10.0.0.9") + fmt.Sprintf(others,
+				"10.0.0.5:3306 (menolak login pemeriksaan), 10.0.0.7:3306 (memakai sertifikat yang tidak dikenal)"),
+			[]string{"10.0.0.9:3306: bisa ditulis", "10.0.0.5:3306: menolak login pemeriksaan", "10.0.0.7:3306: memakai sertifikat"}},
+		{"too many", many,
+			fmt.Sprintf(head, "10.0.1.1:3306", "bisa ditulis", "10.0.1.1") + fmt.Sprintf(others, strings.Join(listed, ", ")+
+				", dan 2 lainnya (2 server yang tidak disebut bisa ditulis; daftar lengkap ada di log agent)"),
+			[]string{"10.0.1.7:3306: bisa ditulis", "10.0.1.8:3306: bisa ditulis"}},
+	}
+	for _, c := range cases {
+		for _, path := range []string{"guard", "unlockPromote", "under the sign"} {
+			t.Run(c.name+"/"+path, func(t *testing.T) {
+				r, ro, logged := unansweredRig(t)
+				var list []mysql.UnansweredPeer
+				for h := range c.states {
+					list = append(list, mysql.UnansweredPeer{Key: h + ":3306", Addrs: []string{h}})
+				}
+				slices.SortFunc(list, func(a, b mysql.UnansweredPeer) int { return strings.Compare(a.Key, b.Key) })
+				if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey,
+					Deadline: r.deadline, Unanswered: list}); err != nil {
+					t.Fatal(err)
+				}
+				if path == "under the sign" {
+					t.Cleanup(mysql.SetReadPeerSign(func(_ context.Context, p proto.PeerCred, _ time.Duration, _ string) mysql.PeerState {
+						if st, ok := c.states[p.Host]; ok {
+							return st
+						}
+						return ro
+					}))
+				} else {
+					for h, st := range c.states {
+						r.peer.setAt(h+":3306", st)
+					}
+				}
+				got := ""
+				if path == "unlockPromote" {
+					if resp := r.dispatch("mysql.unlockPromote", proto.UnlockPromoteParams{Candidate: guardCandidate}); !resp.OK {
+						got = resp.Error.Message
+					}
+				} else {
+					r.tick(0)
+					r.tick(lockGrace)
+					got = r.ev.lockEvent(t, 0).Reason
+				}
+				r.wantLocked(c.name)
+				if got != c.want {
+					t.Errorf("reason = %q\nwant %q", got, c.want)
+				}
+				for _, want := range c.logged {
+					if !strings.Contains(logged.String(), want) {
+						t.Errorf("log lacks %q: %s", want, logged.String())
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestUnansweredErrorTextNotNewReport: what makes a kept report new is the
+// replica and the kind of verdict, not the text of its error.
+func TestUnansweredErrorTextNotNewReport(t *testing.T) {
+	reset := func(port string) mysql.PeerState {
+		e := "read tcp 10.0.0.1:" + port + "->10.9.9.7:3306: read: connection reset by peer"
+		return mysql.PeerState{Err: e, Answered: true, Cause: e}
+	}
+	r, _, _ := unansweredRig(t)
+	r.peer.setAt(unansweredKey, reset("43210"))
+	r.tick(0)
+	r.tick(lockGrace)
+	r.peer.setAt(unansweredKey, reset("43211"))
+	r.tick(lockGrace + mysql.LockRecheck)
+	if got := r.keptReasons(); len(got) != 1 {
+		t.Fatalf("%d kept events after a changed error text, want 1: %q", len(got), got)
+	}
+	r.peer.setAt(unansweredKey, mysql.PeerState{Reachable: true, GTIDExecuted: r.uuid + ":1-3"})
+	r.tick(lockGrace + 2*mysql.LockRecheck)
+	if got := r.keptReasons(); len(got) != 2 || !strings.Contains(got[1], "bisa ditulis") {
+		t.Errorf("kept events after a changed verdict = %q, want a second, writable", got)
+	}
+}
+
+// TestKeptTailsNameSilentServers: a kept reason that says the master will
+// open itself also says that a replica silent at the lock can still hold it.
+func TestKeptTailsNameSilentServers(t *testing.T) {
+	const cond = "; itu pun hanya bila tidak ada server yang tidak menjawab saat kunci dipasang yang masih menahan kunci"
+	appsLocked := func(set string) mysql.PeerState {
+		return mysql.PeerState{Reachable: true, ReadOnly: true, GTIDExecuted: set}
+	}
+	cases := []struct {
+		name  string
+		setup func(*lockRig)
+		want  string
+	}{
+		{"candidate locked for applications", func(r *lockRig) { r.peer.set(appsLocked(r.uuid + ":1-3")) },
+			"sejak kunci dipasang" + cond + ". Bila halaman Pekerjaan"},
+		{"listed locked for applications", func(r *lockRig) { r.peer.setAt(listedWritableKey, appsLocked(r.uuid+":1-3")) },
+			"pada pemeriksaan berikutnya (tiap menit)" + cond},
+		{"listed writable, nothing own", func(r *lockRig) {
+			r.noOwnTx()
+			r.peer.set(mysql.PeerState{Reachable: true, SuperReadOnly: true, ReadOnly: true, GTIDExecuted: thirdServerSet})
+			r.peer.setAt(listedWritableKey, listedWritable)
+		}, "pada pemeriksaan berikutnya (tiap menit)" + cond},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r, _, _ := unansweredRig(t)
+			if err := r.d.Pins().WriteLock(mysql.PromoteLock{Nonce: rigNonce, ClaimRule: 1, Candidate: guardCandidateKey,
+				Deadline: r.deadline, Readable: []string{listedWritableKey},
+				Unanswered: []mysql.UnansweredPeer{{Key: "10.0.0.5:3306", Addrs: []string{"10.0.0.5"}}}}); err != nil {
+				t.Fatal(err)
+			}
+			c.setup(r)
+			r.tick(0)
+			r.tick(lockGrace)
+			if got := r.ev.lockEvent(t, 0).Reason; !strings.Contains(got, c.want) {
+				t.Errorf("reason = %q\nwant it to hold %q", got, c.want)
+			}
+		})
 	}
 }

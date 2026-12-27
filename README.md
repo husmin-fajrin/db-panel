@@ -1377,7 +1377,8 @@ menyimpan yang terbaca bersama kunci. Pembacaan itu dibatasi: paling banyak
 panel); lebih dari itu, atau daftar port replika yang ditandai penuh (lihat di
 bawah), kunci ditolak dengan pesan yang menyebut berkas daftar dan perintah
 untuk merapikannya. Replika yang tidak menjawab sama sekali saat
-itu (misalnya server yang lama mati) dilewati dan tidak menahan kunci.
+itu (misalnya server yang lama mati) dilewati saat master dikunci, tetapi dicatat
+bersama kunci dan dibaca sekali lagi sebelum master dibuka (lihat di bawah).
 Replika yang menjawab di port MySQL tetapi menolak dibaca (sandi atau TLS
 `dbpanel_cek` ditolak) tidak dilewati: kunci ditolak sebelum apa pun
 dikunci, master tetap bisa ditulis, dan teksnya menyebut replikanya dan jalan
@@ -1402,7 +1403,10 @@ replika itu. Bila salah satunya **tidak bisa dibaca**, kunci
 **dipertahankan**: master tetap baca-saja, agent membaca lagi tiap menit,
 dan panel membuka peringatan Kritis **Kunci promote master dipertahankan**
 yang menyebut replika itu. Kunci terbuka sendiri begitu semua replika itu
-terbaca dan baca-saja; replika yang bisa ditulis tetapi tanpa transaksi server
+terbaca dan baca-saja, dan tidak ada server yang tidak menjawab saat kunci
+dipasang yang masih menahan kunci (server seperti itu menahan kunci bila sekarang
+bisa ditulis, punya transaksi yang tidak ada di master, menolak login
+pemeriksaan, memakai sertifikat yang tidak dikenal, atau tidak bisa diperiksa); replika yang bisa ditulis tetapi tanpa transaksi server
 ini tidak menahan kunci hanya bila master ini sudah memuat transaksi sendiri
 (`gtid_executed`-nya memuat UUID server ini). Master yang belum memuat
 transaksi sendiri tidak bisa memastikan replika yang bisa ditulis itu bukan
@@ -1423,7 +1427,8 @@ jalankan `forget-replica` (di bawah) di server master; untuk membuka kunci
 saat itu juga, `unlock-master` (pastikan dulu replika itu tidak sedang
 menjadi master di sisi jaringan lain; perintah itu bertanya dulu, lihat di
 atas). Jadi master bisa tertahan baca-saja
-selama replika yang terbaca saat kunci dipasang tidak terbaca: aplikasi
+selama replika yang terbaca saat kunci dipasang tidak terbaca, atau selama server
+yang tidak menjawab saat kunci dipasang masih menahan kunci: aplikasi
 tidak bisa menulis sampai itu selesai (pilihan ini menukar ketersediaan
 dengan menutup jalan dua master). Selain itu (kandidat tidak terjangkau, atau
 agent dimulai ulang sehingga akunnya hilang) kunci tetap dan dicoba lagi
@@ -6955,9 +6960,10 @@ sendiri dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemer
 
 **Yang harus dilakukan**
 
-1. Periksa server yang disebut teksnya: pastikan server itu tidak menerima tulisan aplikasi (bukan master baru).
-2. Bila server itu bukan lagi replika master ini, jalankan di server master ini `sudo dbpanel agent forget-replica <host>`.
-3. Bila Anda sudah memastikan tidak ada master lain, jalankan di server master ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
+1. Peringatan di panel tidak menyebut server itu. Untuk melihat server mana yang menahan kunci, tekan **Buka kunci promote** (bila tombol itu ada): penolakannya menyebutnya. Bila tombol itu tidak ada, baca log agent di server master (`journalctl -u dbpanel-agent`).
+2. Periksa server yang disebut teksnya: pastikan server itu tidak menerima tulisan aplikasi (bukan master baru).
+3. Bila server itu bukan lagi replika master ini, jalankan di server master ini `sudo dbpanel agent forget-replica <host>`.
+4. Bila Anda sudah memastikan tidak ada master lain, jalankan di server master ini `sudo dbpanel agent unlock-master` ([perintah ini](#perintah-sudo-dbpanel-agent-unlock-master)).
 
 **Artinya.** Saat master dikunci untuk promote, sebuah replika tercatat tidak menjawab. Sebelum membuka dirinya sendiri (juga lewat **Buka kunci promote**), master membacanya sekali lagi dengan login pemeriksaan. Master tetap terkunci bila server itu bisa ditulis, punya transaksi yang tidak ada di master, menolak login, memakai sertifikat yang tidak dikenal, atau tidak bisa diperiksa. Master dibuka bila server itu terbaca baca-saja tanpa transaksinya sendiri, atau tetap tidak menjawab (termasuk nama yang alamatnya tidak ditemukan).
 
@@ -6966,11 +6972,14 @@ sendiri dan bertanya dulu. Jangan memakai alamat kandidat dari panel untuk pemer
 
 Di log pekerjaan promote saat master dikunci: "Replika yang tidak menjawab saat master dikunci: `<daftar host:port>`. Bila promote ini batal, master membacanya sekali lagi sebelum dibuka untuk ditulis."
 
-Di peringatan kunci dipertahankan dan penolakan **Buka kunci promote**: "master tetap terkunci: server `<host:port>` tidak menjawab saat kunci dipasang dan sekarang `<keadaan>`. Pastikan server itu tidak menerima tulisan aplikasi. Bila server itu bukan lagi replika master ini, jalankan di master ini: sudo dbpanel agent forget-replica `<host>`. Bila Anda sudah memastikan tidak ada master lain, jalankan: sudo dbpanel agent unlock-master"
+Di log agent master (baris "promote lock expired but kept") dan di penolakan **Buka kunci promote**: "master tetap terkunci: server `<host:port>` tidak menjawab saat kunci dipasang dan sekarang `<keadaan>`. Pastikan server itu tidak menerima tulisan aplikasi. Bila server itu bukan lagi replika master ini, jalankan di master ini: sudo dbpanel agent forget-replica `<host>`. Bila Anda sudah memastikan tidak ada master lain, jalankan: sudo dbpanel agent unlock-master"
+
+Bila lebih dari satu server menahan kunci, teks itu menyebut yang keadaannya paling berat dan diteruskan dengan: ". Server lain yang tidak menjawab saat kunci dipasang dan juga menahan kunci: `<server (keadaan), ...>`. Pastikan semuanya tidak menerima tulisan aplikasi sebelum menjalankan unlock-master". Bila daftar itu dipotong, sesudah daftarnya tertulis "(daftar lengkap ada di log agent)" atau "(`<jumlah>` server yang tidak disebut bisa ditulis; daftar lengkap ada di log agent)".
+
+Pada alasan kunci dipertahankan lain (log agent) yang menyebut bahwa master akan membuka kuncinya sendiri, kalimat itu diteruskan dengan: "; itu pun hanya bila tidak ada server yang tidak menjawab saat kunci dipasang yang masih menahan kunci".
 
 `<keadaan>` salah satu dari: "bisa ditulis"; "punya transaksi sendiri"; "menolak login pemeriksaan";
 "memakai sertifikat yang tidak dikenal"; atau "tidak bisa diperiksa (`<sebab>`)". Sebabnya antara lain
-"gtid_executed-nya kosong atau tidak memuat GTID",
 "waktu pemeriksaan habis sebelum server itu selesai dibaca", atau galat yang dijawab server itu.
 
 </details>

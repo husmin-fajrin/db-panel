@@ -1174,7 +1174,8 @@ func (d *Driver) unlockOpenRefusal(ctx context.Context, l PromoteLock, key strin
 		case len(lk.NoOwn) > 0:
 			return &commands.ParamError{Msg: listedWritableNoOwnText(lk.NoOwn, len(lk.NoOwn), "tidak dibuka") + textListedWritableUnlockTail}
 		case len(lk.Unanswered) > 0:
-			return &commands.ParamError{Msg: unansweredKeptText(lk.Unanswered[0])}
+			d.warnUnanswered(lk.Unanswered)
+			return &commands.ParamError{Msg: unansweredKeptText(lk.Unanswered)}
 		}
 		return &commands.ParamError{Msg: listedAppsLockedText(lk.AppsLocked, len(lk.AppsLocked)) +
 			`; kunci tidak dibuka. Tekan "Buka kunci promote" lagi sesudah replika itu terkunci penuh. ` + unlockBySelfText(l.Deadline)}
@@ -1564,7 +1565,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		// Neither promoted nor proved a replica: the master is not opened
 		// on it; the grace starts over once it reads read-only.
 		g.graceAt, g.nextRead = time.Time{}, now.Add(lockRecheck)
-		d.keepLock(now, key, candidateAppsLockedText(key, peerKey(dialAt(*g.cred, addr)))+guardTail(l, keptAppsLockedTail))
+		d.keepLock(now, key, candidateAppsLockedText(key, peerKey(dialAt(*g.cred, addr)))+guardTail(l, keptAppsLockedTail(l)))
 	case guardGraceStart:
 		// Read-only: still a replica. Read again after the grace.
 		g.graceAt, g.nextRead = now, now.Add(lockGrace)
@@ -1602,7 +1603,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 			g.nextRead = now.Add(lockRecheck)
 			d.warnLimited("promote lock expired but a listed replica is writable and this server holds no transactions of its own; lock kept",
 				"candidate", key, "hosts", noOwn)
-			d.keepLock(now, key, listedWritableNoOwnText(noOwn, maxReasonHosts, "dipertahankan")+guardTail(l, textListedWritableGuardTail))
+			d.keepLock(now, key, listedWritableNoOwnText(noOwn, maxReasonHosts, "dipertahankan")+guardTail(l, textListedWritableGuardTail+silentStillHolds(l)))
 			return nil
 		case len(appsLocked) > 0:
 			// The candidate read read-only at both reads: the grace stays,
@@ -1613,7 +1614,7 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 			g.nextRead = now.Add(lockRecheck)
 			d.warnLimited("promote lock expired but a listed replica is locked for applications only; lock kept",
 				"candidate", key, "hosts", appsLocked)
-			d.keepLock(now, key, listedAppsLockedText(appsLocked, maxReasonHosts)+guardTail(l, textListedAppsGuardTail))
+			d.keepLock(now, key, listedAppsLockedText(appsLocked, maxReasonHosts)+guardTail(l, textListedAppsGuardTail+silentStillHolds(l)))
 			return nil
 		}
 		// The replicas silent when the lock was set are read as well.
@@ -1621,8 +1622,8 @@ func (d *Driver) guardExpired(ctx context.Context, db *sql.DB, l PromoteLock, no
 		if err != nil {
 			return err
 		}
-		if v := firstBlocking(verdicts); v != nil {
-			d.keepUnanswered(now, key, *v)
+		if blocked := blockingVerdicts(verdicts); len(blocked) > 0 {
+			d.keepUnanswered(now, key, blocked)
 			return nil
 		}
 		// Every listed replica read read-only (or writable without this
@@ -1695,7 +1696,7 @@ func (d *Driver) guardUnderSignCheck(ctx context.Context, db *sql.DB, l PromoteL
 	case guardPromoted:
 		return &candidatePromoted{St: st}
 	case guardAppsLocked:
-		return &keepReason{Reason: candidateAppsLockedText(key, readAt) + keptAppsLockedTail}
+		return &keepReason{Reason: candidateAppsLockedText(key, readAt) + keptAppsLockedTail(l)}
 	}
 	return nil
 }
@@ -1757,27 +1758,27 @@ func (d *Driver) guardOpenResult(ctx context.Context, db *sql.DB, l PromoteLock,
 			d.keepLock(now, key, "replika yang terbaca saat kunci dipasang tidak bisa dibaca sekarang", lk.Unreadable...)
 		case len(lk.Unanswered) > 0:
 			// The candidate read read-only at the reads: the grace stays.
-			d.keepUnanswered(now, key, lk.Unanswered[0])
+			d.keepUnanswered(now, key, lk.Unanswered)
 		case len(lk.NoOwn) > 0:
 			// The candidate read read-only at the reads: the grace stays.
 			g.nextRead = now.Add(lockRecheck)
 			d.warnLimited("promote lock expired but a listed replica is writable and this server holds no transactions of its own; lock kept",
 				"candidate", key, "hosts", lk.NoOwn)
-			d.keepLock(now, key, listedWritableNoOwnText(lk.NoOwn, maxReasonHosts, "dipertahankan")+guardTail(l, textListedWritableGuardTail))
+			d.keepLock(now, key, listedWritableNoOwnText(lk.NoOwn, maxReasonHosts, "dipertahankan")+guardTail(l, textListedWritableGuardTail+silentStillHolds(l)))
 		default:
 			// The candidate read read-only at the reads: the grace stays,
 			// as at the reads before.
 			g.nextRead = now.Add(lockRecheck)
 			d.warnLimited("promote lock expired but a listed replica is locked for applications only; lock kept",
 				"candidate", key, "hosts", lk.AppsLocked)
-			d.keepLock(now, key, listedAppsLockedText(lk.AppsLocked, maxReasonHosts)+guardTail(l, textListedAppsGuardTail))
+			d.keepLock(now, key, listedAppsLockedText(lk.AppsLocked, maxReasonHosts)+guardTail(l, textListedAppsGuardTail+silentStillHolds(l)))
 		}
 		return nil
 	}
 	return err
 }
 
-// keptAppsLockedTail (P102, not in the spec) ends the guard's reason for
+// keptAppsLockedTail (P102, not in the spec; P722 in it) ends the guard's reason for
 // a candidate read locked for applications only. It appears only at or
 // past the deadline (GuardTick reads no candidate before it). It names the
 // conditions under which the master then opens itself, not a time: the
@@ -1787,11 +1788,18 @@ func (d *Driver) guardOpenResult(ctx context.Context, db *sql.DB, l PromoteLock,
 // the lock for as long as they hold. It names no retry of the promote: the
 // panel refuses Ulangi of a planned promote not sent while its lock record
 // stands; a sent one is followed on its job page.
-const keptAppsLockedTail = "; sesudah itu master ini membuka kuncinya sendiri bila kandidat itu terbaca terkunci penuh pada dua " +
-	"pemeriksaan berturut-turut, gtid_executed-nya memuat GTID dan tidak memuat transaksi yang tidak ada di master ini, setiap " +
-	"replika yang terbaca saat kunci dipasang terbaca lagi dan terkunci penuh, dan agent master ini tidak dimulai ulang sejak " +
-	"kunci dipasang. Bila halaman Pekerjaan menampilkan promote ke kandidat itu yang masih menunggu jawaban, ikuti petunjuk " +
-	"pada pekerjaan itu dulu"
+func keptAppsLockedTail(l PromoteLock) string {
+	return keptAppsLockedOpens + silentStillHolds(l) + keptAppsLockedJob
+}
+
+const (
+	keptAppsLockedOpens = "; sesudah itu master ini membuka kuncinya sendiri bila kandidat itu terbaca terkunci penuh pada dua " +
+		"pemeriksaan berturut-turut, gtid_executed-nya memuat GTID dan tidak memuat transaksi yang tidak ada di master ini, setiap " +
+		"replika yang terbaca saat kunci dipasang terbaca lagi dan terkunci penuh, dan agent master ini tidak dimulai ulang sejak " +
+		"kunci dipasang"
+	keptAppsLockedJob = ". Bila halaman Pekerjaan menampilkan promote ke kandidat itu yang masih menunggu jawaban, ikuti petunjuk " +
+		"pada pekerjaan itu dulu"
+)
 
 // maxReasonHosts is how many hosts a kept lock's reason names.
 const maxReasonHosts = 5
@@ -1844,16 +1852,17 @@ func serverUUID(ctx context.Context, db *sql.DB) (string, error) {
 // most every keptEvery; hosts are the listed replicas (host:port) that
 // could not be read, when that is why. A report is queued (enqueue) and
 // stays queued until it is sent. The caller holds promoteMu.
-func (d *Driver) keepLock(now time.Time, key, reason string, hosts ...string) {
+func (d *Driver) keepLock(now time.Time, key, reason string, hosts ...string) (reported bool) {
 	g := &d.guard
 	hosts = slices.Clone(hosts)
 	slices.Sort(hosts)
 	if !g.keptAt.IsZero() && now.Sub(g.keptAt) < keptEvery && slices.Equal(hosts, g.keptHosts) && g.keptClaim == g.claimNow {
-		return
+		return false
 	}
 	d.warn("promote lock expired but kept", "candidate", key, "reason", reason, "hosts", hosts)
 	d.enqueue(proto.EventLockExpired, proto.LockExpiredEvent{Action: "kept", Candidate: key, Reason: reason, Hosts: hosts})
 	g.keptAt, g.keptHosts, g.keptClaim = now, hosts, g.claimNow
+	return true
 }
 
 // claimState is the part of a lock a kept reason depends on besides its hosts.
