@@ -2498,6 +2498,13 @@ di salah satu replika, dan replika itu boleh dipilih menjadi master baru.
   ditolak dan replika dibiarkan seperti semula: master yang hidup bukan
   keadaan darurat. Konfirmasi meminta kata sandi dan nama master lama.
 
+Sebelum promote terencana, pastikan tidak ada backup yang berjalan di replika
+yang akan menjadi master; bila ada backup yang memegang kunci backup MySQL di
+sana (`LOCK INSTANCE FOR BACKUP`, misalnya XtraBackup), promote gagal sesudah
+master dikunci, dan master tetap baca-saja sampai backup itu selesai lalu
+**Ulangi dari tahap ini** ditekan, atau root menjalankan
+`sudo dbpanel agent unlock-master` di master.
+
 Sebelum promote, panel membaca langsung setiap replika lain di topologi
 itu (paling lama 10 detik). Replika lain yang bisa ditulis mungkin sudah
 menjadi master, jadi promote ditolak, juga promote darurat: "Replika
@@ -6694,6 +6701,13 @@ tertulis, sebagai root MySQL di server itu.
 </details>
 
 ##### Saat promote terencana ditolak atau dibatalkan
+
+Sebelum promote terencana, pastikan tidak ada backup yang berjalan di replika
+yang akan menjadi master; bila ada backup yang memegang kunci backup MySQL di
+sana (`LOCK INSTANCE FOR BACKUP`, misalnya XtraBackup), promote gagal sesudah
+master dikunci, dan master tetap baca-saja sampai backup itu selesai lalu
+**Ulangi dari tahap ini** ditekan, atau root menjalankan
+`sudo dbpanel agent unlock-master` di master.
 
 **Promote terencana ditolak sebelum master dikunci.** Pada penolakan di bawah master tetap bisa
 ditulis dan tidak ada yang dikunci; tekan **Promote** lagi sesudah penyebabnya diperbaiki.
