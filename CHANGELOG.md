@@ -10,9 +10,10 @@ cabang kerja: sebagian baru aman setelah task pasangannya selesai.
 | 0.2.0 | **rilis** (cabang `main`) |
 | 0.2.133 | **rilis** (cabang `main`); memuat semua perubahan 0.2.1 sampai 0.2.133, diaudit dan diuji sebagai satu kesatuan |
 | 0.2.1 sampai 0.2.132 | penanda kemajuan; jangan dipasang sendiri-sendiri |
-| 0.2.134 dan sesudahnya | penanda kemajuan (rencana 5c, belum diaudit); jangan dipasang |
+| 0.2.156 | **rilis** (cabang `main`); memuat semua perubahan 0.2.134 sampai 0.2.156 (akun per replika dan pemeriksaan sertifikat wajib), diaudit dan diuji sebagai satu kesatuan. Dipasang dari nol: pemasangan 0.2.133 tidak dipindahkan otomatis |
+| 0.2.134 sampai 0.2.155 | penanda kemajuan; jangan dipasang sendiri-sendiri |
 
-## 0.2.134 dan sesudahnya (rencana 5c: akun per replika dan TLS wajib; belum dirilis)
+## 0.2.134 sampai 0.2.156 (akun per replika dan TLS wajib; dirilis sebagai 0.2.156)
 
 | Versi | Tugas | Isi |
 |---|---|---|
