@@ -54,6 +54,10 @@ func listHosts(hosts []string, n int) string {
 	return strings.Join(hosts[:n], ", ") + fmt.Sprintf(", dan %d lainnya", len(hosts)-n)
 }
 
+// ListLockHosts joins the replicas a promote lock records for a text of the
+// root commands, as many as a kept lock's reason names.
+func ListLockHosts(hosts []string) string { return listHosts(hosts, maxReasonHosts) }
+
 // ownWrites is what this server (db) executed that set, another server's
 // gtid_executed, lacks: GTID_SUBTRACT on this server's MySQL, as caughtUp
 // and repoint compare sets. Non-empty means this server took writes of its

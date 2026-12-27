@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 )
@@ -77,7 +76,7 @@ func TestUnlockMasterOpensUnderUnlockSign(t *testing.T) {
 		setVar(t, &unlockAfterOpen, func() { during = f.unlockSignHolder() })
 		want := c.want
 		if c.lock.Candidate != "" {
-			want = oldAgentP404(t, c.lock) + fmt.Sprintf(unlockC9, c.lock.Candidate, c.lock.Deadline.Local().Format(time.RFC3339)) + unlockC7 + "\n"
+			want = oldAgentP404(t, c.lock) + wantC9(c.lock) + unlockC7 + "\n"
 		}
 		code, out, errOut := runSetRole(c.input, "unlock-master", "--dir", dir)
 		if code != 0 || out != want || errOut != "" {
@@ -145,7 +144,7 @@ func TestUnlockMasterAsksWhenUnlockSignHeld(t *testing.T) {
 
 	l := candidateLock()
 	dir, _ = f.server("master", l)
-	c9 := oldAgentP404(t, l) + fmt.Sprintf(unlockC9, l.Candidate, l.Deadline.Local().Format(time.RFC3339))
+	c9 := oldAgentP404(t, l) + wantC9(l)
 	if code, out, errOut := runSetRole("ya\nya\n", "unlock-master", "--dir", dir); code != 0 || out != c9+ask+unlockC7+"\n" || errOut != "" {
 		t.Errorf("candidate lock, ya twice: code %d, stdout %q, stderr %q; want 0, C9, P386, C7", code, out, errOut)
 	}

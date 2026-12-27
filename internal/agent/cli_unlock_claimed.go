@@ -667,6 +667,7 @@ func (u *unlockRun) ask() int {
 	case u.yes:
 		// P176 is said once the lock is gone.
 	case u.master():
+		u.printLockReplicas()
 		fmt.Fprintf(u.stdout, unlockMasterAsk, u.l.Candidate, deadline)
 	default:
 		fmt.Fprintf(u.stdout, unlockStaleLockAsk, u.role, u.l.Candidate, deadline)
@@ -706,6 +707,19 @@ func (u *unlockRun) ask() int {
 		return 1
 	}
 	return u.offerForce(fail)
+}
+
+// printLockReplicas is P727: the replicas the lock records, so root can
+// check them before answering. Nothing is printed for a lock that records
+// none.
+func (u *unlockRun) printLockReplicas() {
+	replicas := slices.Clone(u.l.Readable)
+	for _, p := range u.l.Unanswered {
+		replicas = append(replicas, p.Key+unlockMasterSilent)
+	}
+	if len(replicas) > 0 {
+		fmt.Fprintf(u.stdout, unlockMasterReplicas+"\n", mysql.ListLockHosts(replicas))
+	}
 }
 
 // ---- entering a phase: sign, flock, re-read, session ----

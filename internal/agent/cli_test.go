@@ -767,6 +767,52 @@ func candidateLock() mysql.PromoteLock {
 		Readable: []string{"10.0.0.3:3306"}}
 }
 
+// wantC9 is what is printed for candidateLock(): P727 with the replica it
+// records, then C9.
+func wantC9(l mysql.PromoteLock) string {
+	return "Replika yang tercatat di kunci ini dan tidak diperiksa perintah ini: 10.0.0.3:3306. Pastikan dulu tidak " +
+		"satu pun dari mereka sudah menjadi master.\n" +
+		fmt.Sprintf(unlockC9, l.Candidate, l.Deadline.Local().Format(time.RFC3339))
+}
+
+// TestUnlockMasterQuestionNamesLockReplicas: the question comes after the
+// replicas the lock records, those silent at lock time marked, the list
+// bounded; nothing is opened by reading it.
+func TestUnlockMasterQuestionNamesLockReplicas(t *testing.T) {
+	f := newUnlockFixture(t)
+	setVar(t, &cliSeenPath, filepath.Join(t.TempDir(), "replicas-seen"))
+	l := candidateLock()
+	l.Unanswered = []mysql.UnansweredPeer{{Key: "10.0.0.7:3306", Addrs: []string{"10.0.0.7"}}}
+	dir, _ := f.server("master", l)
+	code, out, _ := runSetRole("tidak\n", "unlock-master", "--dir", dir)
+	want := "Replika yang tercatat di kunci ini dan tidak diperiksa perintah ini: 10.0.0.3:3306, " +
+		"10.0.0.7:3306 (tidak menjawab saat master dikunci). Pastikan dulu tidak satu pun dari mereka sudah menjadi master.\n"
+	list, ask := strings.Index(out, want), strings.Index(out, "Ketik ya untuk melanjutkan")
+	if code != 1 || list < 0 || ask < list {
+		t.Errorf("code %d, stdout %q; want %q before the question", code, out, want)
+	}
+	if ro, sro := f.flags(); ro != "1" || sro != "1" {
+		t.Errorf("read_only %s, super_read_only %s; want 1, 1", ro, sro)
+	}
+
+	l = candidateLock()
+	for i := 4; i < 12; i++ {
+		l.Readable = append(l.Readable, fmt.Sprintf("10.0.0.%d:3306", i))
+	}
+	dir, _ = f.server("master", l)
+	_, out, _ = runSetRole("", "unlock-master", "--dir", dir)
+	if !strings.Contains(out, "10.0.0.7:3306, dan 4 lainnya.") || strings.Contains(out, "10.0.0.8:3306") {
+		t.Errorf("list not bounded: %q", out)
+	}
+
+	l = candidateLock()
+	l.Readable = nil
+	dir, _ = f.server("master", l)
+	if _, out, _ = runSetRole("", "unlock-master", "--dir", dir); strings.Contains(out, "Replika yang tercatat") {
+		t.Errorf("a lock that records none lists: %q", out)
+	}
+}
+
 // TestUnlockMasterAsksUnderCandidateLock (spec 5.5, C9): under a
 // candidate's promote lock unlock-master asks; only "ya" opens MySQL and
 // removes the lock; any other answer, an empty line or no input at all
@@ -777,7 +823,7 @@ func TestUnlockMasterAsksUnderCandidateLock(t *testing.T) {
 	// candidateLock() is a lock of an older agent: P404 comes before the question.
 	setVar(t, &cliSeenPath, filepath.Join(t.TempDir(), "replicas-seen"))
 	question := wantP404Text("tidak diketahui", wantP404OldAgent, l.Candidate, "tidak ada") + "\n" +
-		fmt.Sprintf(unlockC9, l.Candidate, l.Deadline.Local().Format(time.RFC3339))
+		wantC9(l)
 
 	for _, input := range []string{"y\n", "tidak\n", "\n", "", "ya tentu\n"} {
 		dir, _ := f.server("master", l)

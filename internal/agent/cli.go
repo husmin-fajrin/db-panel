@@ -1774,6 +1774,11 @@ const (
 	// unlockMasterAsk is the question under a candidate's promote lock
 	// (C9): the candidate, then the deadline.
 	unlockMasterAsk = "Server ini dikunci untuk promote kandidat %s (tenggat %s). Perintah ini membuka kunci tanpa memeriksa kandidat itu atau replika lain; bila salah satunya sudah menjadi master, Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "
+	// unlockMasterReplicas is P727, printed before unlockMasterAsk when the
+	// lock records replicas: their host:port, those silent at lock time
+	// marked (unlockMasterSilent, part of P727).
+	unlockMasterReplicas = "Replika yang tercatat di kunci ini dan tidak diperiksa perintah ini: %s. Pastikan dulu tidak satu pun dari mereka sudah menjadi master."
+	unlockMasterSilent   = " (tidak menjawab saat master dikunci)"
 	// unlockMasterUnreadableAsk is the question when the promote lock file
 	// cannot be read (P82, not in the spec): the read's error.
 	unlockMasterUnreadableAsk = "Kunci promosi di server ini tidak bisa dibaca (%v); kunci itu mungkin dipasang untuk promote ke server lain. Perintah ini membuka MySQL server ini untuk ditulis dan menghapus berkas kunci itu tanpa memeriksa kandidat atau replika mana pun; bila salah satunya sudah menjadi master, Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan, atau apa saja untuk membatalkan: "

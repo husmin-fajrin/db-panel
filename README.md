@@ -1232,7 +1232,12 @@ Anda akan punya dua master yang bisa ditulis. Ketik ya untuk melanjutkan,
 atau apa saja untuk membatalkan:". Jawaban selain `ya` menulis
 "Dibatalkan; kunci tidak dibuka." Bila kunci berubah selagi pertanyaan
 ditampilkan, perintah berhenti dengan "Kunci promosi di server ini berubah
-selama Anda membaca; jalankan perintah ini lagi." **`--ya` melewati
+selama Anda membaca; jalankan perintah ini lagi." Bila kunci itu mencatat
+replika, sebelum pertanyaan itu ditulis: "Replika yang tercatat di kunci ini
+dan tidak diperiksa perintah ini: <host:port, ...>. Pastikan dulu tidak satu
+pun dari mereka sudah menjadi master." Paling banyak lima disebut, sisanya
+dihitung ("dan <jumlah> lainnya"); yang tidak menjawab saat master dikunci
+ditandai "(tidak menjawab saat master dikunci)". **`--ya` melewati
 pertanyaan itu, pertanyaan "tanda dipegang sambungan lain" di bawah, dan
 pertanyaan kunci yang tidak terbaca; ketiganya menjaga agar dua server tidak
 sama-sama menerima tulisan.** Jangan menambahkan `--ya` supaya skrip
