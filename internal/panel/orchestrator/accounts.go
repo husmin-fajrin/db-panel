@@ -64,6 +64,9 @@ type accountError struct {
 	// loginAnswer: P535, the answer about the login itself; after the
 	// account was made it is worded again (afterEnsure).
 	loginAnswer bool
+	// refused: the master refused the login of an account from the
+	// replica's address (1045, 1130).
+	refused bool
 	// oldAgent: the server whose agent does not know the command; 0 none.
 	oldAgent int64
 }
@@ -332,7 +335,15 @@ func (r *Runner) findSourceView(ctx context.Context, call agentCall, topo store.
 // refused is P534.
 func (r *Runner) refused(topo store.Topology, serverID int64, seen, local string) *accountError {
 	return &accountError{Msg: fmt.Sprintf(textAccountLogin, r.nameOf(serverID), r.nameOf(topo.MasterServerID), seen, local),
-		Short: fmt.Sprintf(textAccountLoginShort, seen, local)}
+		Short: fmt.Sprintf(textAccountLoginShort, seen, local), refused: true}
+}
+
+// accountRefused reports whether err says the stored account itself cannot
+// be used: the master refuses its login from the replica, or holds it in
+// another shape (P537). A new account is the way on.
+func accountRefused(err error) bool {
+	ae, ok := errors.AsType[*accountError](err)
+	return errors.Is(err, errAccountDiffers) || (ok && ae.refused)
 }
 
 // notSent reports whether the call behind err never left the panel, as the

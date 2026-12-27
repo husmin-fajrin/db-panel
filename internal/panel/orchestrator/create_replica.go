@@ -1172,6 +1172,19 @@ func (jr *jobRun) currentAccount(ctx context.Context) (store.ReplicaAccount, err
 	if err != nil {
 		return none, err
 	}
+	acc, release, err := jr.makeJobAccount(ctx, topo, view)
+	if err != nil {
+		return none, err
+	}
+	release()
+	return acc, nil
+}
+
+// makeJobAccount makes, proves and stores as the job's own a new account for
+// the target. It stays "membuat"; the caller calls release once the job's
+// state or the account's holds it.
+func (jr *jobRun) makeJobAccount(ctx context.Context, topo store.Topology, view sourceView) (store.ReplicaAccount, func(), error) {
+	var none store.ReplicaAccount
 	why := reasonCreate
 	switch {
 	case jr.st.Resync:
@@ -1185,12 +1198,28 @@ func (jr *jobRun) currentAccount(ctx context.Context) (store.ReplicaAccount, err
 		if ctx.Err() == nil {
 			jr.r.payAccountDebts(ctx, topo.ID)
 		}
-		return none, err
+		return none, nil, err
 	}
 	jr.st.AccountID, jr.st.AccountIP = acc.ID, acc.Host
 	jr.save()
-	release()
-	return acc, nil
+	return acc, release, nil
+}
+
+// renewAccount replaces the job's "aktif" account, which the master refuses,
+// by a new proven one, following a change of the target's address. The old
+// one stays until the new one is proven in use (dropOldAccounts).
+func (jr *jobRun) renewAccount(ctx context.Context, topo store.Topology, old store.ReplicaAccount) (store.ReplicaAccount, func(), error) {
+	var none store.ReplicaAccount
+	view, err := jr.r.findSourceView(ctx, jr.call, topo, jr.target())
+	if err != nil {
+		return none, nil, err
+	}
+	if view.IP != old.Host {
+		if err := jr.r.followReplicaAddress(ctx, jr.target(), old.Host, view.IP, actor{JobID: jr.job.ID}, jr.logf); err != nil {
+			return none, nil, err
+		}
+	}
+	return jr.makeJobAccount(ctx, topo, view)
 }
 
 // accountStepError shows an account service text as written; a bare cause
@@ -1233,6 +1262,13 @@ func (jr *jobRun) replicaConnect(ctx context.Context, _ bool) (outcome, error) {
 	acc, err := jr.currentAccount(ctx)
 	if err == nil {
 		err = jr.r.ensureReplicaAccount(ctx, jr.call, topo, acc, jr.logf)
+		// An earlier attempt activated it: nothing else replaces it.
+		if err != nil && acc.State == store.AccountActive && accountRefused(err) {
+			var release func()
+			if acc, release, err = jr.renewAccount(ctx, topo, acc); err == nil {
+				defer release()
+			}
+		}
 	}
 	if err != nil {
 		return outcome{}, jr.changedAccountError(ctx, err)
@@ -1290,6 +1326,58 @@ func (jr *jobRun) replicaConnect(ctx context.Context, _ bool) (outcome, error) {
 	}
 	jr.logf("info", "Replikasi diatur memverifikasi sertifikat master: IO %s, SQL %s.", rs.IORunning, rs.SQLRunning)
 	return done("IO %s, SQL %s", agentPart(rs.IORunning, 32), agentPart(rs.SQLRunning, 32)), nil
+}
+
+// receiverRefused reports whether the master refuses the login of the
+// replica's receiver (1045, 1130) while its applier has no error.
+func receiverRefused(rs *proto.ReplicaStatus) bool {
+	return rs != nil && (rs.LastIOErrno == 1045 || rs.LastIOErrno == 1130) && rs.LastSQLErrno == 0
+}
+
+// relinkRefused gives a replica whose login the master refuses a new proven
+// account, as "Perbaiki sambungan replikasi" does, and waits for the link
+// again. Without an "aktif" account of the job's own it changes nothing.
+func (jr *jobRun) relinkRefused(ctx context.Context, last *proto.ReplicaStatus) (*proto.ReplicaStatus, bool, error) {
+	if jr.st.AccountID == 0 {
+		return last, false, nil
+	}
+	old, err := jr.r.accountRow(store.ReplicaAccount{ID: jr.st.AccountID, TopologyID: jr.job.TopologyID})
+	if errors.Is(err, store.ErrNotFound) || (err == nil && old.State != store.AccountActive) {
+		return last, false, nil
+	}
+	if err != nil {
+		return last, false, err
+	}
+	topo, err := jr.r.d.Store.GetTopology(jr.job.TopologyID)
+	if err != nil {
+		return last, false, err
+	}
+	acc, release, err := jr.renewAccount(ctx, topo, old)
+	if err != nil {
+		return last, false, jr.changedAccountError(ctx, err)
+	}
+	defer release()
+	password, err := jr.r.accountPassword(acc)
+	if err != nil {
+		return last, false, jr.changedAccountError(ctx, err)
+	}
+	ca, err := jr.trustCA(ctx, jr.target())
+	if err != nil {
+		return last, false, err
+	}
+	// Active before the command leaves, as in replicaConnect.
+	if err := jr.r.d.Store.ActivateReplicaAccount(acc.ID, jr.r.now()); err != nil {
+		return last, false, err
+	}
+	var after proto.ReplicaStatus
+	if err := jr.call(ctx, jr.target(), "mysql.setReplicationAccount",
+		proto.SetReplicationAccountParams{User: acc.Name, Password: password, SSLCA: ca}, &after); err != nil {
+		if old := jr.r.oldAccountAgent(jr.target(), err); old != nil {
+			return last, false, jr.changedAccountError(ctx, old)
+		}
+		return last, false, err
+	}
+	return jr.awaitVerifiedLink(ctx, jr.target(), &after)
 }
 
 // tlsIOErrno is MySQL's receiver error of a refused TLS connection.
@@ -1365,11 +1453,22 @@ func (jr *jobRun) replicaVerify(ctx context.Context, _ bool) (outcome, error) {
 	// starts it again. START REPLICA on running threads changes nothing.
 	rs, err := jr.startVerifiedReplica(ctx)
 	if err != nil {
-		return outcome{}, err
+		// START REPLICA answers an error for a refused login too: the
+		// status says whether that is what happened.
+		var st proto.MySQLStatus
+		if ctx.Err() != nil || jr.call(ctx, jr.target(), "mysql.status", nil, &st) != nil || !receiverRefused(st.Replica) {
+			return outcome{}, err
+		}
+		rs = *st.Replica
 	}
 	last, ok, err := jr.awaitVerifiedLink(ctx, jr.target(), &rs)
 	if err != nil {
 		return outcome{}, err
+	}
+	if !ok && receiverRefused(last) {
+		if last, ok, err = jr.relinkRefused(ctx, last); err != nil {
+			return outcome{}, err
+		}
 	}
 	if !ok {
 		return outcome{}, jr.unprovenLink(ctx, last)
