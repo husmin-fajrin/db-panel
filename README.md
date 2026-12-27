@@ -2503,12 +2503,16 @@ di salah satu replika, dan replika itu boleh dipilih menjadi master baru.
   ditolak dan replika dibiarkan seperti semula: master yang hidup bukan
   keadaan darurat. Konfirmasi meminta kata sandi dan nama master lama.
 
-Sebelum promote terencana, pastikan tidak ada backup yang berjalan di replika
-yang akan menjadi master; bila ada backup yang memegang kunci backup MySQL di
-sana (`LOCK INSTANCE FOR BACKUP`, misalnya XtraBackup), promote gagal sesudah
-master dikunci, dan master tetap baca-saja sampai backup itu selesai lalu
-**Ulangi dari tahap ini** ditekan, atau root menjalankan
-`sudo dbpanel agent unlock-master` di master.
+Promote, terencana maupun darurat, memeriksa dulu apakah ada backup yang
+memegang kunci backup MySQL di replika yang akan menjadi master (`LOCK
+INSTANCE FOR BACKUP`, misalnya XtraBackup). Bila ada, atau pemeriksaannya
+gagal, promote dibatalkan sebelum master dikunci; tunggu backup itu selesai,
+atau minta pemiliknya menghentikannya, lalu jalankan promote lagi. Bila
+backup baru mulai sesudah pemeriksaan itu, agent replika menolak sebelum
+tulis dibuka. Hanya bila backup mulai sesudah master lama diklaim, master
+itu tetap baca-saja: tunggu backup selesai lalu tekan **Ulangi dari tahap
+ini**, atau, sesudah memastikan replika itu tidak menjadi master, root
+menjalankan `sudo dbpanel agent unlock-master` di master lama.
 
 Sebelum promote, panel membaca langsung setiap replika lain di topologi
 itu (paling lama 10 detik). Replika lain yang bisa ditulis mungkin sudah
@@ -6707,12 +6711,43 @@ tertulis, sebagai root MySQL di server itu.
 
 ##### Saat promote terencana ditolak atau dibatalkan
 
-Sebelum promote terencana, pastikan tidak ada backup yang berjalan di replika
-yang akan menjadi master; bila ada backup yang memegang kunci backup MySQL di
-sana (`LOCK INSTANCE FOR BACKUP`, misalnya XtraBackup), promote gagal sesudah
-master dikunci, dan master tetap baca-saja sampai backup itu selesai lalu
-**Ulangi dari tahap ini** ditekan, atau root menjalankan
-`sudo dbpanel agent unlock-master` di master.
+Promote, terencana maupun darurat, memeriksa dulu apakah ada backup yang memegang kunci backup MySQL
+di replika yang akan menjadi master (`LOCK INSTANCE FOR BACKUP`, misalnya XtraBackup). Bila ada,
+atau pemeriksaannya gagal, promote dibatalkan sebelum master dikunci; tunggu backup itu selesai,
+atau minta pemiliknya menghentikannya, lalu jalankan promote lagi. Bila backup baru mulai sesudah
+pemeriksaan itu, agent replika menolak sebelum tulis dibuka. Hanya bila backup mulai sesudah master
+lama diklaim, master itu tetap baca-saja: tunggu backup selesai lalu tekan **Ulangi dari tahap
+ini**, atau, sesudah memastikan replika itu tidak menjadi master, root menjalankan `sudo dbpanel
+agent unlock-master` di master lama.
+
+<details>
+<summary>Teks lengkap di layar</summary>
+
+Teks yang bisa muncul (yang pertama sampai ketiga dari panel, sisanya dari agent replika): "Ada
+backup yang memegang kunci backup MySQL di `<server>`, replika yang akan menjadi master (sambungan
+id `<id>`, `<akun>`). Promote dibatalkan; pemeriksaan ini tidak mengunci master dan tidak menyentuh
+replikasi. Tunggu backup itu selesai, atau minta pemiliknya menghentikannya, lalu jalankan promote
+lagi." "Pemeriksaan kunci backup MySQL di `<server>`, replika yang akan menjadi master, gagal:
+`<sebab>`. Promote dibatalkan; pemeriksaan ini tidak mengunci master dan tidak menyentuh replikasi.
+Perbaiki sebabnya, lalu jalankan promote lagi." "Agent di `<server>` versi lama dan tidak melaporkan
+kunci backup, jadi kunci backup MySQL di server itu tidak diperiksa sebelum promote. Pastikan tidak
+ada backup yang berjalan di sana. Agar diperiksa otomatis, klik Pasang ulang agent di halaman server
+itu dan jalankan perintahnya." "kunci backup MySQL di server ini dipegang sambungan id `<id>`
+(`<akun>`), jadi replikasi tidak bisa dihentikan dan server ini belum bisa dijadikan master. Promote
+ditolak sebelum tulis dibuka. Tunggu backup itu selesai, atau minta pemiliknya menghentikannya, lalu
+ulangi promote" "kunci backup MySQL di server ini tidak bisa diperiksa (`<sebab>`); promote ditolak
+sebelum tulis dibuka. Perbaiki sebabnya, lalu ulangi promote" "STOP REPLICA ditolak karena kunci
+backup MySQL dipegang di server ini: sambungan id `<id>` (`<akun>`). Tulis di server ini belum
+dibuka, tetapi master lama sudah diklaim dan tetap baca-saja. Tunggu backup itu selesai, atau minta
+pemiliknya menghentikannya, lalu tekan "Ulangi dari tahap ini"; atau, sesudah memastikan server ini
+tidak menjadi master, jalankan sudo dbpanel agent unlock-master di master lama" "STOP REPLICA
+ditolak karena kunci backup MySQL dipegang di server ini: sambungan id `<id>` (`<akun>`); tulis
+belum dibuka. Tunggu backup itu selesai, atau minta pemiliknya menghentikannya, lalu jalankan
+promote lagi" Sebab yang bisa disebut agent: performance_schema mati, atau instrumen
+wait/lock/metadata/sql/mdl atau consumer global_instrumentation di performance_schema mati. Hidupkan
+lagi di MySQL replika itu.
+
+</details>
 
 **Promote terencana ditolak sebelum master dikunci.** Pada penolakan di bawah master tetap bisa
 ditulis dan tidak ada yang dikunci; tekan **Promote** lagi sesudah penyebabnya diperbaiki.

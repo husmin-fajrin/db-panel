@@ -43,6 +43,8 @@ func (d *Driver) registerStatus(reg *commands.Registry) {
 		if err != nil {
 			return nil, err
 		}
+		backup := readBackupLock(ctx, db)
+		st.BackupLock = &backup
 		st.PromoteRequest = &pending
 		st.HeldSince = d.heldSince()
 		st.PromoteLockStanding = lockStanding

@@ -765,6 +765,10 @@ func (jr *jobRun) promoteLock(ctx context.Context, _ bool) (outcome, error) {
 			return skipped(""), nil
 		}
 	}
+	// Before anything of this lock is stored or sent.
+	if err := jr.checkCandidateBackupLock(ctx); err != nil {
+		return outcome{}, err
+	}
 	cred, err := jr.candidateCred(ctx, jr.master())
 	if err != nil {
 		return outcome{}, err
@@ -923,6 +927,14 @@ func (jr *jobRun) promoteNewMaster(ctx context.Context, _ bool) (outcome, error)
 	mode := proto.PromotePlanned
 	if jr.job.Kind == KindPromoteEmergency {
 		mode = proto.PromoteEmergency
+	}
+	// An emergency has no lock step: its backup lock check stands before
+	// the first command to the candidate. Not once a promote was sent: the
+	// candidate may have opened writes, and its agent decides.
+	if mode == proto.PromoteEmergency && !jr.st.PromoteSent && !jr.st.PastPoint && !jr.st.ContinueStanding {
+		if err := jr.checkCandidateBackupLock(ctx); err != nil {
+			return outcome{}, err
+		}
 	}
 	// A lock the old master reports claimed is never locked again and
 	// carries no deadline to the candidate (spec 6.2, C2): the candidate

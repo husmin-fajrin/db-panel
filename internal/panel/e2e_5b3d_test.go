@@ -1092,6 +1092,103 @@ func TestE2ELockFailureReleasesLease(t *testing.T) {
 	wantMasterUntouched(t, m, markers, true)
 }
 
+// takeBackupLock is LOCK INSTANCE FOR BACKUP held on a session of its own
+// on n's MySQL, with the session's id.
+func takeBackupLock(t *testing.T, n *e2eNode) (*sql.Conn, uint64) {
+	t.Helper()
+	holder, err := untaggedDB(t, n).Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close() })
+	var id uint64
+	if err := holder.QueryRowContext(context.Background(), "SELECT CONNECTION_ID()").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.ExecContext(context.Background(), "LOCK INSTANCE FOR BACKUP"); err != nil {
+		t.Fatal(err)
+	}
+	return holder, id
+}
+
+// TestE2EPromoteRefusedDuringCandidateBackupLock: a backup holds the
+// candidate: the planned promote stops with P728 before the master is locked
+// (writable, no lock file, no lease, no new marker).
+func TestE2EPromoteRefusedDuringCandidateBackupLock(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	p, m, ra := e.p, e.master, e.ra
+	e.waitReplicasSeen(t)
+	markers := masterMarkerRows(t, m)
+	_, id := takeBackupLock(t, ra)
+
+	jid, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	job := waitJob(t, p, jid, e2ePromoteTimeout, nil)
+	if job.Status != store.JobFailed {
+		t.Fatalf("promote job ended %s: %s\n%s", job.Status, job.Error, jobLogText(t, p, jid))
+	}
+	want := "(sambungan id " + strconv.FormatUint(id, 10) + ", " + processAccount(t, ra, id) + "). Promote dibatalkan; " +
+		"pemeriksaan ini tidak mengunci master dan tidak menyentuh replikasi."
+	if !strings.HasPrefix(job.Error, "Ada backup yang memegang kunci backup MySQL di ") || !strings.Contains(job.Error, want) {
+		t.Fatalf("job error = %q\nwant P728 holding %q", job.Error, want)
+	}
+	if log := jobLogText(t, p, jid); strings.Contains(log, "Master dikunci pukul") {
+		t.Errorf("the master was locked:\n%s", log)
+	}
+	wantMasterUntouched(t, m, markers, false)
+}
+
+// TestE2EPromoteCandidateBackupLockAfterMasterLock: a backup starts on the
+// candidate after the panel's check, once the master is locked: the
+// candidate's agent refuses before its claim, and the panel's cancel path
+// opens the master again.
+func TestE2EPromoteCandidateBackupLockAfterMasterLock(t *testing.T) {
+	skipWithoutE2E(t)
+	e := startE2EPromoteTopology(t)
+	p, m, ra := e.p, e.master, e.ra
+	e.waitReplicasSeen(t)
+	markers := masterMarkerRows(t, m)
+	holder, err := untaggedDB(t, ra).Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close() })
+	// Taken as soon as the master is locked and the candidate has all of it
+	// (the lock's marker is DDL the applier could not run under the lock).
+	watch, stop := context.WithTimeout(context.Background(), e2ePromoteTimeout)
+	t.Cleanup(stop)
+	taken := make(chan error, 1)
+	go func() {
+		for watch.Err() == nil {
+			var sro, all int
+			var set string
+			if err := m.db.QueryRowContext(watch, "SELECT @@global.super_read_only, @@global.gtid_executed").Scan(&sro, &set); err == nil && sro == 1 {
+				if err := ra.db.QueryRowContext(watch, "SELECT GTID_SUBSET(?, @@global.gtid_executed)", set).Scan(&all); err == nil && all == 1 {
+					_, err := holder.ExecContext(watch, "LOCK INSTANCE FOR BACKUP")
+					taken <- err
+					return
+				}
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		taken <- watch.Err()
+	}()
+
+	jid, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
+	job := waitJob(t, p, jid, e2ePromoteTimeout, nil)
+	if err := <-taken; err != nil {
+		t.Fatalf("take the backup lock: %v", err)
+	}
+	log := jobLogText(t, p, jid)
+	if job.Status != store.JobFailed || !strings.Contains(job.Error, "Promote ditolak sebelum tulis dibuka. Tunggu backup itu selesai") {
+		t.Fatalf("promote job ended %s: %s\n%s", job.Status, job.Error, log)
+	}
+	if !strings.Contains(log, "Master dikunci pukul") || !strings.Contains(log, "Kunci master dibuka") {
+		t.Errorf("want the master locked and then opened again:\n%s", log)
+	}
+	wantMasterUntouched(t, m, markers, true)
+}
+
 // TestE2EPromoteRefusedDuringBackupLock (spec 6.7, 6.10 S4, section 13): a
 // session holds the MySQL backup lock before the promote (as a backup tool
 // does): the planned promote is refused with P416c naming the holder's

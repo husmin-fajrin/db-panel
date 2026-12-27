@@ -109,6 +109,21 @@ type MySQLStatus struct {
 	// while it stands on a read-only one; "" when none stands, and from an
 	// agent before this field.
 	PromoteMarkerLeft string `json:"promote_marker_left,omitempty"`
+	// BackupLock is who holds the MySQL backup lock (LOCK INSTANCE FOR
+	// BACKUP) on this server. nil: not reported (an older agent); a newer
+	// agent always sends it.
+	BackupLock *BackupLock `json:"backup_lock,omitempty"`
+}
+
+// BackupLock is MySQLStatus.BackupLock. Unread not empty means the lock
+// could not be checked (never "none"): the other fields say nothing then.
+type BackupLock struct {
+	Held      bool   `json:"held,omitempty"`
+	SessionID uint64 `json:"session_id,omitempty"`
+	// Account is the holder's user@host; "" when it could not be read.
+	Account string `json:"account,omitempty"`
+	// Unread says why, in words for people.
+	Unread string `json:"unread,omitempty"`
 }
 
 // ReplicaStatus is the default channel's row of SHOW REPLICA STATUS.

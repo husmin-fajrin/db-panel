@@ -772,6 +772,11 @@ func (d *Driver) openOwnWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	if err != nil {
 		return "", err
 	}
+	// Before the claim: STOP REPLICA below would fail under a backup lock,
+	// with the old master claimed already.
+	if err := candidateBackupFree(ctx, db); err != nil {
+		return "", err
+	}
 	// A -u marker: the claim of the opening rule (spec 6.2), whose failures
 	// leave this server as it was found: nothing was stopped yet.
 	var oc *openingClaim
@@ -796,6 +801,9 @@ func (d *Driver) openOwnWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 		}
 	}
 	if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
+		if full, _, ok := stopRefusedByBackup(ctx, db, err, oc != nil); ok {
+			return "", full
+		}
 		return "", fmt.Errorf("STOP REPLICA: %w; tulis belum dibuka, jalankan promote lagi", err)
 	}
 	// No opening statement before MySQL keeps replication stopped across
@@ -1316,19 +1324,20 @@ const (
 	textSignHeldApplier = ". Thread SQL yang dijalankan promote ini untuk menerapkan sisa relay log masih berjalan"
 )
 
-// signHeldAfterRelay is what an openWrites run does when the open sign is
+// cancelAfterRelay is what an openWrites run does when the open sign is
 // held by another session (the hold command, an earlier run's statement,
-// any session using the name): it restores nothing (review N1), except
+// any session using the name), or a backup lock is found after the relay
+// log step: it restores nothing (review N1), except
 // that on a clean replica it starts again the receiver its own relay-log
 // step stopped, and only that: no hold, no promote record on file or
 // unreadable, both flags ON now, and the receiver running when the run
 // began (rs) and not stopped as a whole by another session. Whatever it did is said in the job log. The server may be
 // writable only through an earlier run's opening statement, which writes
 // its promote record first, so a clean server is never one.
-func (d *Driver) signHeldAfterRelay(ctx context.Context, j *jobs.Job, db *sql.DB, rs *proto.ReplicaStatus, cause error) {
+func (d *Driver) cancelAfterRelay(ctx context.Context, j *jobs.Job, db *sql.DB, rs *proto.ReplicaStatus, cause error) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
 	defer cancel()
-	d.warn("promote cancelled: the open sign is held by another session", "err", cause)
+	d.warn("promote cancelled after the relay log step", "err", cause)
 	applier := ""
 	now, nerr := currentStatus(rctx, db)
 	if nerr == nil && now != nil && rs.SQLRunning != "Yes" && now.SQLRunning == "Yes" {
@@ -1400,6 +1409,8 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 	opening, wroteMarker := false, false
 	// oc is the claim on the old master, set once the run has taken it.
 	var oc *openingClaim
+	// keepKey: restore leaves the promote record's key unspent.
+	keepKey := false
 
 	// From here replication is changed: a failure removes the marker and
 	// starts replication again. heldCause is what the job log gives as the
@@ -1451,7 +1462,7 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		// opening statement leaves its key unspent, so that Ulangi finishes;
 		// an opening statement that was sent, or whose outcome is unknown
 		// (opening), spends it as it always did.
-		if err := d.clearHeldKey("promote", oc == nil || opening); err != nil {
+		if err := d.clearHeldKey("promote", (oc == nil || opening) && !keepKey); err != nil {
 			j.Logf("error", "%v", err)
 			cause = fmt.Errorf("%w; catatan promote juga gagal dihapus (%v)", cause, err)
 			cleared = false
@@ -1467,6 +1478,12 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		return cause
 	}
 	restore := func(cause error) error { return restoreAs(cause, cause) }
+	// A backup lock on this server would fail STOP REPLICA below, after
+	// the claim: refused here with nothing changed, and once more before
+	// the claim (the relay log step can take minutes).
+	if err := candidateBackupFree(ctx, db); err != nil {
+		return 0, "", err
+	}
 	applied, unapplied, err := applyRelayLog(j, db)
 	if err != nil {
 		return 0, "", restore(err)
@@ -1474,10 +1491,10 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 	// The candidate's intent sign, before the last read of the old master
 	// and held until the opening statements are done (promote_open.go).
 	// Held by another session: cancelled (P130); nothing is restored except
-	// the receiver of a clean replica (signHeldAfterRelay).
+	// the receiver of a clean replica (cancelAfterRelay).
 	sc, err := d.openingConn(ctx, h)
 	if _, held := errors.AsType[signHeldError](err); held {
-		d.signHeldAfterRelay(ctx, j, db, rs, err)
+		d.cancelAfterRelay(ctx, j, db, rs, err)
 		return 0, "", err
 	}
 	if err != nil {
@@ -1495,6 +1512,12 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		// A -u marker: the candidate claims the old master, waits for its
 		// lease, reads it once more on the claim session, and opens only
 		// after that (spec 6.2). Any other marker opens as it always did.
+		// Not restore: that clears a promote record and spends its key,
+		// and the old master may be claimed by an earlier run.
+		if err := candidateBackupFree(ctx, db); err != nil {
+			d.cancelAfterRelay(ctx, j, db, rs, err)
+			return 0, "", err
+		}
 		if claimNeeded(last.st) {
 			var fst PeerState
 			if oc, fst, err = d.claimForOpening(j, p, last.st, last.rule, last.rec); err != nil {
@@ -1517,6 +1540,12 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		// found is logged (P90).
 		return 0, "", restoreAs(oldMasterAlive(key), errors.New(oldMasterAliveHead(key)))
 	}
+	if !planned {
+		if err := candidateBackupFree(ctx, db); err != nil {
+			d.cancelAfterRelay(ctx, j, db, rs, err)
+			return 0, "", err
+		}
+	}
 	crashPoint("before-record")
 	// The marker names the session the write-opening statements go on, the
 	// one that holds the sign (promote_open.go).
@@ -1532,6 +1561,11 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		}
 	}
 	if _, err := db.ExecContext(ctx, "STOP REPLICA"); err != nil {
+		if full, head, ok := stopRefusedByBackup(ctx, db, err, oc != nil); ok {
+			// Nothing opened: a later run must be able to finish.
+			keepKey = true
+			return 0, "", restoreAs(full, head)
+		}
 		return 0, "", restore(fmt.Errorf("STOP REPLICA: %w", err))
 	}
 	// No opening statement before MySQL keeps replication stopped across

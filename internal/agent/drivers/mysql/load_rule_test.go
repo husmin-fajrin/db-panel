@@ -727,9 +727,9 @@ func TestChannelCommandsListedOrNeedChannel(t *testing.T) {
 		"repoint.go:repoint":                              "needs a channel and the replica role",
 		"replication_account.go:changeReplicationAccount": "needs a channel and the replica role",
 		// the promotion's own steps on a replica being promoted
-		"promote.go:signHeldAfterRelay": "mysql.promote: replica role only, not a load",
-		"promote.go:openWrites":         "mysql.promote: replica role only, not a load",
-		"promote.go:applyRelayLog":      "mysql.promote: replica role only, not a load",
+		"promote.go:cancelAfterRelay": "mysql.promote: replica role only, not a load",
+		"promote.go:openWrites":       "mysql.promote: replica role only, not a load",
+		"promote.go:applyRelayLog":    "mysql.promote: replica role only, not a load",
 	}
 	got := functionsSending(t, "CHANGE REPLICATION SOURCE", "START REPLICA")
 	for fn := range got {
