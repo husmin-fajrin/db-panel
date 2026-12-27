@@ -970,3 +970,63 @@ Lima keadaan yang paling mungkin menggigit operator sungguhan:
 5. **Alamat lama dipakai server MySQL lain.** Host itu masih di daftar replika master selama
    setahun, menolak login, dan membuat promote ditolak. Teksnya harus sampai ke perintah
    `forget-replica` dengan alamat yang tepat.
+
+## 16. Catatan pelaksanaan
+
+Bagian ini mencatat hal yang diputuskan saat pelaksanaan dan berbeda dari, atau menambah, isi di
+atas. Bila bagian ini bertentangan dengan bagian lain, bagian ini yang berlaku.
+
+**Putusan yang mengubah perilaku**
+
+- Promote terencana menolak kandidat yang sedang ditolak login (1045) sebelum master dikunci (P568).
+  Galat 1130 diperlakukan sama dengan 1045 di semua tempat.
+- `mysql.testSourceLogin` mewajibkan sertifikat server sah untuk host sumber itu sendiri, bukan
+  hanya rantainya.
+- Agent mendapat kunci baru `channelMu` untuk perubahan kanal replikasi, di urutan sesudah
+  `promoteMu` dan sebelum `replUserMu`.
+- "Perbaiki sambungan replikasi": penerima dijalankan bila sebelumnya berjalan atau bila penerap
+  berjalan; replika yang dihentikan operator dijalankan dulu penerapnya sebelum akun diganti. Akun
+  tidak diganti selama ada transaksi relay yang belum diterapkan (P584).
+- Dengan `performance_schema` mati, penghapusan dan daftar akun memakai daftar proses saja.
+- Akun salinan sementara punya teks sendiri (P580).
+- Utang penghapusan akun mencatat sumber yang benar-benar diikuti server itu; penghapusan dicatat
+  lunas hanya setelah batas waktu permintaan agent lewat sejak pembuatan terakhir yang jawabannya
+  tidak diterima.
+- "Siapkan master" menandai master belum siap sampai berhasil; "Buat replika" tidak mulai pada
+  master yang loginnya belum dipastikan.
+- Pekerjaan salin tidak bisa membuat akun di master yang terkunci atau dikarantina; pekerjaan
+  berhenti sebelum apa pun di target berubah, dengan jalan keluar yang nyata.
+- Pengarahan ulang ditolak selama promote terakhir belum selesai dan master topologi masih master
+  lama promote itu.
+- Sesudah promote yang dikirim lalu kandidatnya dilepas: halaman pekerjaan hanya menyebut langkah
+  yang bekerja; promote baru ditolak selama kandidat lama belum dipastikan (P686, P687). Centang
+  konfirmasi manual **tidak dibuat** (keputusan pemilik). Kandidat lama yang mati selamanya atau
+  dihapus dari panel membuat topologi itu tidak bisa dipromote lagi; jalan keluarnya bongkar dan
+  salin ulang, tertulis di README dan Panduan sebagai batas yang diketahui.
+- Kandidat lama yang kini master topologi lain di panel yang sama diperlakukan sebagai sistem
+  terpisah.
+- Migrasi untuk pemasangan lama tidak dibuat: semua pemasangan mulai dari nol (keputusan pemilik).
+- Login pemeriksaan `dbpanel_cek`: bila login lokalnya ditangkap baris akun lain (misalnya akun
+  anonim), agent memeriksa hash tersimpan baris `'%'` (P707 sampai P714).
+- Replika merah yang servernya dikarantina mendapat kalimat jalan keluar sendiri (P551d, P716).
+  Pekerjaan lama jenis "wajibkan TLS" tampil tetapi tidak bisa diulang (P715).
+- 5.9, replika yang tidak menjawab: nama yang tetap tidak ditemukan saat dibaca ulang dianggap
+  **masih diam** (master dibuka). Pembacaan yang tidak dilakukan karena sebab lokal (penolakan
+  P529, berkas CA tidak terbaca, waktu habis sebelum menghubungi) mempertahankan kunci. Server
+  baca-saja dengan himpunan GTID kosong tidak menghalangi. Semua server penghalang disebut, yang
+  bisa ditulis paling depan, paling banyak lima lainnya, sisanya dihitung dan lengkap di log agent
+  (P717, P720 sampai P724). Kalimat "kunci terbuka sendiri" (termasuk P312) kini menyebut syarat
+  ini.
+
+**Teks baru di luar daftar bagian 12:** P575 sampai P724 dan P551d (P718 dan P719 tidak dipakai).
+Isi tepatnya ada di kode; README memuat yang dilihat operator.
+
+**Belum dibuktikan dengan server sungguhan:** galat 1130 pada replika; "Buka kunci promote" ke
+kandidat lama yang dilepas; P667 dengan relay log yang belum diterapkan; P553 pada promote
+terencana yang dibatalkan; restart alamat-ikat di dalam "Siapkan master" di luar satu uji; MySQL
+selain 8.0.
+
+**Cacat lama yang ditemukan, belum diperbaiki:** kunci backup di server **kandidat** tidak diperiksa
+sebelum master dikunci untuk promote terencana (hanya master yang diperiksa). Promote lalu gagal
+sesudah master dikunci dan master tetap terkunci sampai backup selesai dan pekerjaan diulang, atau
+root menjalankan `unlock-master`. Sudah ada sejak sebelum rencana ini.
