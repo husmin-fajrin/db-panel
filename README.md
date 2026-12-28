@@ -643,6 +643,14 @@ sertifikat tidak dilanjutkan; mulai lagi Siapkan master.
   **Buat akun replikasi**, **Pasang MySQL**, **Siapkan replika**, **Salin
   data**, **Pasang sertifikat MySQL**, **Sambungkan replikasi**,
   **Verifikasi**. **Resync ulang** sama, tanpa **Pasang MySQL**.
+- **Pasang MySQL:** bila server tujuan belum punya MySQL, agent memasang seri
+  yang sama dengan master (8.0, 8.4, atau 9.7): di Ubuntu/Debian dari paket
+  distribusi bila serinya cocok, selain itu dari repositori resmi MySQL
+  (`repo.mysql.com`); di keluarga RHEL 8, 9, dan 10 dari repositori resmi
+  (seri 8.0 tidak tersedia untuk EL10). Seri lain pasang manual. Bila agent di
+  server tujuan belum diperbarui: "Agent di <server> belum diperbarui ke versi
+  panel dan belum bisa memasang MySQL 9.7. Perbarui agent di server itu
+  (Pasang ulang agent di halaman server), lalu klik Ulangi."
 - **Login pemeriksaan:** pada tahap **Sambungkan replikasi**, sesudah salinan
   cara apa pun, panel memastikan `dbpanel_cek` ada di replika dan sandinya bisa
   dipakai. Bila tidak: "Login pemeriksaan di replika <replika> belum bisa

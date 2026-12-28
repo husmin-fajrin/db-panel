@@ -40,7 +40,7 @@ const (
 	aptPolicy    = "apt-cache policy mysql-server"
 	unitFilesCmd = "systemctl list-unit-files --type=service --no-legend"
 	noninteract  = "DEBIAN_FRONTEND=noninteractive LC_ALL=C "
-	aptConfigURL = "https://repo.mysql.com/mysql-apt-config_0.8.33-1_all.deb"
+	aptConfigURL = "https://repo.mysql.com/mysql-apt-config_0.8.40-1_all.deb"
 	// tempRootPassword holds what the option file must escape.
 	tempRootPassword = `Tmp"pw\#;1x`
 )
@@ -391,7 +391,7 @@ func TestInstallDebianAddsMySQLRepoOtherwise(t *testing.T) {
 }
 
 func TestInstallDebianRepoSeriesNames(t *testing.T) {
-	for series, name := range map[string]string{"8.0": "mysql-8.0", "8.4": "mysql-8.4-lts"} {
+	for series, name := range map[string]string{"8.0": "mysql-8.0", "8.4": "mysql-8.4-lts", "9.7": "mysql-9.7-lts"} {
 		t.Run(series, func(t *testing.T) {
 			r := newInstallRig(t, ubuntuRelease)
 			r.inst.outputs[aptPolicy] = policyWith("(none)")
@@ -773,26 +773,78 @@ func TestInstallRHELKeepsInterimRootPassword(t *testing.T) {
 	}
 }
 
-// TestInstallNeverTakes97FromTheRepository: series 9.7 (and the "9" older
-// panels send) has no proven repository channel, so nothing is downloaded or
-// installed from MySQL's repository, the innovation channel included.
-func TestInstallNeverTakes97FromTheRepository(t *testing.T) {
-	want := "panel belum bisa memasang MySQL 9.7 dari repositori MySQL; pasang manual seri 9.7"
-	for name, release := range map[string]string{"ubuntu": ubuntuRelease, "el9": el9Release} {
+// Series 9.7 (and the "9" older panels send) installs the 9.7 LTS channel of
+// MySQL's repository, never the innovation channel. With no MySQL to find
+// after the packages, the job ends there: every package step is asserted
+// without a server.
+func TestInstall97FromTheRepository(t *testing.T) {
+	const deb = "mysql-apt-config_0.8.40-1_all.deb"
+	for name, tc := range map[string]struct {
+		release string
+		rpm     string // "" = Debian
+		module  bool
+	}{
+		"ubuntu": {release: ubuntuRelease},
+		"el8":    {release: el8Release, rpm: "mysql97-community-release-el8-1.noarch.rpm", module: true},
+		"el9":    {release: el9Release, rpm: "mysql97-community-release-el9-1.noarch.rpm"},
+		"el10": {release: "NAME=\"Rocky Linux\"\nVERSION_ID=\"10.0\"\nID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n",
+			rpm: "mysql97-community-release-el10-1.noarch.rpm"},
+	} {
 		for _, p := range []proto.InstallParams{{Series: "9.7"}, {Series: "9"}, {Series: "9", ExactVersion: "9.7.4"}} {
 			t.Run(name+" "+p.Series+" "+p.ExactVersion, func(t *testing.T) {
-				r := newInstallRig(t, release)
+				r := newInstallRig(t, tc.release)
 				r.inst.outputs[aptPolicy] = policyWith("8.0.40-0ubuntu0.24.04.1")
-				if d := r.run(t, p); d.OK || d.Error != want {
-					t.Fatalf("done = %+v, want %q", d, want)
+				d := r.run(t, p)
+				if d.OK || !strings.Contains(d.Error, "MySQL sudah dipasang, tetapi agent tidak menemukannya") {
+					t.Fatalf("done = %+v, want the packages installed", d)
 				}
-				for _, l := range r.log.get() {
-					if strings.Contains(l, "download") || strings.Contains(l, "install") || strings.Contains(l, "debconf") {
-						t.Fatalf("commands = %q, want none that installs", r.log.get())
+				var want []string
+				if tc.rpm == "" {
+					want = []string{
+						noninteract + "apt-get update",
+						noninteract + aptPolicy,
+						"download https://repo.mysql.com/" + deb,
+						noninteract + "debconf-set-selections <<< " + fmt.Sprintf("%q", "mysql-apt-config mysql-apt-config/select-server select mysql-9.7-lts\n"),
+						noninteract + "apt-get install -y " + filepath.Join(r.inst.dir, deb),
+						noninteract + "apt-get update",
+						noninteract + "apt-get install -y mysql-community-server",
+						"query: " + unitFilesCmd,
+						"systemctl enable --now mysql.service",
 					}
+				} else {
+					want = []string{
+						"download https://repo.mysql.com/" + tc.rpm,
+						"dnf install -y " + filepath.Join(r.inst.dir, tc.rpm),
+					}
+					if tc.module {
+						want = append(want, "dnf module disable -y mysql")
+					}
+					want = append(want, "dnf install -y mysql-community-server",
+						"query: "+unitFilesCmd, "systemctl enable --now mysqld.service")
 				}
+				wantLines(t, r.log.get(), want)
 			})
 		}
+	}
+}
+
+// The post-install check stays: the job succeeds only when the installed
+// server is of series 9.7.
+func TestInstall97ChecksTheInstalledSeries(t *testing.T) {
+	inst := testmysql.Start(t, testmysql.Options{})
+	version, series := instanceVersion(t, inst)
+	r := newInstallRig(t, ubuntuRelease)
+	r.host = inst.HostWith(r.creds)
+	r.inst.outputs[aptPolicy] = policyWith("8.0.40-0ubuntu0.24.04.1")
+	d := r.run(t, proto.InstallParams{Series: "9.7"})
+	if series != "9.7" {
+		if d.OK || !strings.Contains(d.Error, "(seri "+series+"), bukan seri 9.7") {
+			t.Fatalf("done = %+v, want a series mismatch", d)
+		}
+		return
+	}
+	if res := installResult(t, d); res.Source != "mysql-repo" || res.Version != version {
+		t.Fatalf("result = %+v, want mysql-repo %s", res, version)
 	}
 }
 

@@ -683,7 +683,7 @@ func (jr *jobRun) replicaInstall(ctx context.Context, approved bool) (outcome, e
 		var res proto.InstallResult
 		if err := jr.runAgentJob(ctx, jr.target(), "mysql.install",
 			proto.InstallParams{Series: jr.st.MasterSeries, ExactVersion: jr.st.MasterVersion}, &res); err != nil {
-			return outcome{}, err
+			return outcome{}, jr.installRefusal(err)
 		}
 		jr.logf("info", "MySQL %s terpasang (%s).", agentPart(res.Version, maxShownValue), agentPart(res.Source, 300))
 	}
@@ -692,6 +692,24 @@ func (jr *jobRun) replicaInstall(ctx context.Context, approved bool) (outcome, e
 		return outcome{}, err
 	}
 	return jr.replicaPreflight(ctx, approved)
+}
+
+// textInstallAgentOld is P739.
+const textInstallAgentOld = "Agent di %s belum diperbarui ke versi panel dan belum bisa memasang MySQL 9.7. " +
+	"Perbarui agent di server itu (Pasang ulang agent di halaman server), lalu klik Ulangi."
+
+// installRefusal adds the way out to a failed mysql.install: an agent from
+// before series 9.7 refuses its parameters. The start gate refuses an agent
+// of another version, but a Retry that drops nothing is not judged again.
+func (jr *jobRun) installRefusal(err error) error {
+	if jr.st.MasterSeries != "9.7" || !errors.Is(err, &proto.Error{Code: proto.CodeBadParams}) {
+		return err
+	}
+	srv, getErr := jr.r.d.Store.GetServer(jr.target())
+	if getErr != nil || !jr.r.agentOutdated(srv) {
+		return err
+	}
+	return fmt.Errorf(textInstallAgentOld+" %w", srv.Name, err)
 }
 
 func (jr *jobRun) replicaPrepare(ctx context.Context, _ bool) (outcome, error) {

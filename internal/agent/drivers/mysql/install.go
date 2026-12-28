@@ -47,7 +47,7 @@ const (
 	// The repository packages, overridable for an air-gapped mirror.
 	envAptConfig     = "DBPANEL_MYSQL_APT_CONFIG"
 	envRPMRelease    = "DBPANEL_MYSQL_RPM_RELEASE"
-	defaultAptConfig = "https://repo.mysql.com/mysql-apt-config_0.8.33-1_all.deb"
+	defaultAptConfig = "https://repo.mysql.com/mysql-apt-config_0.8.40-1_all.deb"
 	rpmReleaseBase   = "https://repo.mysql.com/"
 
 	downloadTimeout  = 10 * time.Minute
@@ -61,23 +61,26 @@ const (
 var installCancelWait = 30 * time.Second
 
 // installSeries maps each series mysql.install offers to the server choice
-// of mysql-apt-config (as of mysql-apt-config 0.8.33). "" is a series with no
-// proven channel in MySQL's repository (apt or dnf): 9.7 is installed only
-// from the distribution. The "mysql-innovation" channel is not it (it carries
-// the newest innovation release).
+// of mysql-apt-config (as of mysql-apt-config 0.8.40). The
+// "mysql-innovation" channel is never used: it carries the newest
+// innovation release.
 var installSeries = map[string]string{
 	"8.0": "mysql-8.0",
 	"8.4": "mysql-8.4-lts",
-	"9.7": "",
+	"9.7": "mysql-9.7-lts",
 }
 
 // rpmReleases is the dnf release package per series and EL major release.
-// The "-1" packages of 8.0 carry the GPG key that expired in 2023.
-// verify against https://dev.mysql.com/downloads/repo/yum/ before release
+// The "-1" packages of 8.0 carry the GPG key that expired in 2023. The
+// mysql97 packages enable the 9.7 LTS repository (read on repo.mysql.com);
+// verify the other revisions against
+// https://dev.mysql.com/downloads/repo/yum/ before release
 var rpmReleases = map[string]map[string]string{
 	"8.0": {"8": "mysql80-community-release-el8-9.noarch.rpm", "9": "mysql80-community-release-el9-5.noarch.rpm"},
 	"8.4": {"8": "mysql84-community-release-el8-1.noarch.rpm", "9": "mysql84-community-release-el9-1.noarch.rpm",
 		"10": "mysql84-community-release-el10-1.noarch.rpm"},
+	"9.7": {"8": "mysql97-community-release-el8-1.noarch.rpm", "9": "mysql97-community-release-el9-1.noarch.rpm",
+		"10": "mysql97-community-release-el10-1.noarch.rpm"},
 }
 
 // aptEnv keeps apt, dpkg and debconf from asking questions, and their
@@ -292,9 +295,6 @@ func (s *installSteps) debian() (string, error) {
 		return sourceDistro, s.run(nil, aptEnv, "apt-get", "install", "-y", "mysql-server")
 	}
 
-	if installSeries[s.series] == "" {
-		return "", noRepoChannel(s.series)
-	}
 	pkgURL, err := packageURL(envAptConfig, defaultAptConfig, ".deb")
 	if err != nil {
 		return "", err
@@ -328,9 +328,6 @@ func (s *installSteps) rhel() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if installSeries[s.series] == "" {
-		return "", noRepoChannel(s.series)
-	}
 	release, ok := rpmReleases[s.series][major]
 	if !ok {
 		return "", fmt.Errorf("MySQL seri %s tidak tersedia untuk EL%s; pilih seri lain atau pasang manual", s.series, major)
@@ -358,12 +355,6 @@ func (s *installSteps) rhel() (string, error) {
 		}
 	}
 	return sourceRepo, s.run(nil, nil, "dnf", "install", "-y", "mysql-community-server")
-}
-
-// noRepoChannel refuses a series installSeries has no repository channel for,
-// before anything from MySQL's repository is fetched.
-func noRepoChannel(series string) error {
-	return fmt.Errorf("panel belum bisa memasang MySQL %s dari repositori MySQL; pasang manual seri %s", series, series)
 }
 
 // aptCandidate is the version apt would install for mysql-server; "" when

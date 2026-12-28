@@ -356,6 +356,63 @@ func TestCreateReplicaInstallsMySQLWhenMissing(t *testing.T) {
 	}
 }
 
+// An agent from before series 9.7 refuses it: when the panel knows that
+// the target's agent is not at its version, the failure says to update the
+// agent. The start gate already refuses such an agent, so it gets here only
+// when the version differs after the start.
+func TestCreateReplicaInstallRefusedByAnOlderAgent(t *testing.T) {
+	const refusal = `seri MySQL harus 8.0, 8.4 atau 9, bukan "9.7"`
+	const way = "Agent di replica1 belum diperbarui ke versi panel dan belum bisa memasang MySQL 9.7. " +
+		"Perbarui agent di server itu (Pasang ulang agent di halaman server), lalu klik Ulangi."
+	for name, tc := range map[string]struct {
+		series, version, agent string
+		refused                error
+		told                   bool
+	}{
+		"older agent":     {"9.7", "9.7.4", "1.3.0", &commands.ParamError{Msg: refusal}, true},
+		"current agent":   {"9.7", "9.7.4", "1.4.0", &commands.ParamError{Msg: refusal}, false},
+		"another series":  {"8.4", "8.4.3", "1.3.0", &commands.ParamError{Msg: refusal}, false},
+		"another failure": {"9.7", "9.7.4", "1.3.0", errors.New(refusal), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			m, _ := e.readyMaster("db-master")
+			st := masterStatus()
+			st.Version, st.Series = tc.version, tc.series
+			m.reply("mysql.status", st)
+			r := e.replicaAgent("replica1", "clone")
+			e.r.d.Version = "1.4.0"
+			setVersion := func(id int64, v string) {
+				if err := e.st.UpdateProbe(id, proto.ProbeResult{}, v, time.Now()); err != nil {
+					t.Error(err)
+				}
+			}
+			setVersion(m.id, "1.4.0")
+			setVersion(r.id, "1.4.0")
+			r.reply("probe", proto.ProbeResult{Hostname: "replica1"})
+			r.on("mysql.install", func(json.RawMessage) (any, error) {
+				setVersion(r.id, tc.agent) // after the start gate
+				return nil, tc.refused
+			})
+
+			id, err := e.r.StartCreateReplica(context.Background(), CreateReplicaParams{MasterServerID: m.id, TargetServerID: r.id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			j, _ := e.waitJob(id, store.JobFailed)
+			if r.count("mysql.install") != 1 {
+				t.Fatalf("install not sent: %s", j.Error)
+			}
+			if got := strings.Contains(j.Error, way); got != tc.told {
+				t.Fatalf("error = %q, want the way out: %v", j.Error, tc.told)
+			}
+			if !strings.Contains(j.Error, "8.0, 8.4 atau 9") {
+				t.Fatalf("error = %q lost the agent's words", j.Error)
+			}
+		})
+	}
+}
+
 func TestFailsWhenAgentDropsDuringSnapshot(t *testing.T) {
 	e := newEnv(t)
 	m, _ := e.readyMaster("db-master")
