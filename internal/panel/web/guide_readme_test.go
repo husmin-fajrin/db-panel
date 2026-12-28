@@ -20,7 +20,7 @@ import (
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 )
 
-// guideTable is the guide page's thirteen guides, in order: their <h2> title
+// guideTable is the guide page's fourteen guides, in order: their <h2> title
 // (### in the README) and their anchor.
 var guideTable = []struct{ id, title string }{
 	{"promote-darurat", "Promote darurat"},
@@ -36,6 +36,7 @@ var guideTable = []struct{ id, title string }{
 	{"pemasangan-agent-berhenti", "Pemasangan agent berhenti"},
 	{"replika-ditahan", "Replika yang ditahan sesudah promote batal"},
 	{"alamat-replika-berubah", "Alamat replika berubah"},
+	{"versi-mysql", "Versi MySQL yang belum diuji"},
 }
 
 // guideB4 is B4 (spec 5.11), the condition of the guide
@@ -231,7 +232,7 @@ func TestGuidePageHasTenGuides(t *testing.T) {
 	}
 }
 
-// TestGuideMatchesREADME: the README's "## Panduan" has the page's thirteen
+// TestGuideMatchesREADME: the README's "## Panduan" has the page's fourteen
 // guides, in the same order, and each guide the same commands in the same
 // order.
 func TestGuideMatchesREADME(t *testing.T) {
@@ -794,6 +795,9 @@ func TestGuideHeldAlertSentenceIsTrue(t *testing.T) {
 // its %s, %d and %v placeholders are cut out) must stand in the README, so a
 // reworded text in the code cannot leave an old quote behind.
 var quotedTexts = map[string][]string{
+	"../monitor/version.go": {"TextVersionUntested", "TextVersionAccept", "TextVersionUnconfirmed", "TextVersionNotSaved",
+		"TextVersionChanged", "TextVersionFork", "TextVersionChangedFork", "TextVersionMarkUnconfirmed"},
+	"../../agent/drivers/mysql/install.go": {"textNoRepository", "textAnotherSeries"},
 	"../orchestrator/promote_sentbox.go": {"textSentAsk", "textSentNoOp", "textSentBoxUnreadable", "textSentHold", "textSentHoldUnknown",
 		"textSentOnlyMaster", "textSentOnlyCand", "textSentBoth", "textSentNoCompare", "textSentCandHolds", "textSentSame",
 		"textSentNoCancelHold", "textSentNoCancelUnreadable", "textSentNoCancelPinMaster", "textSentNoCancelLock",
@@ -885,7 +889,7 @@ var quotedTexts = map[string][]string{
 	"../orchestrator/promote.go":                       {"textUnansweredAtLock"},
 	"../../agent/drivers/mysql/promote_unanswered.go":  {"textUnansweredKept", "textUnansweredWritable", "textUnansweredOwn", "textUnansweredLogin", "textUnansweredCert"},
 	"../../agent/drivers/mysql/replication_account.go": {"textAccountNoChannel", "textAccountOtherSource"},
-	"../orchestrator/create_replica.go":                {"textCheckLoginNotReady"},
+	"../orchestrator/create_replica.go":                {"textCheckLoginNotReady", "textInstallAgentOld"},
 	"../../agent/drivers/mysql/copy_cleanup.go":        {"textDumpNeedsCheckPassword"},
 	"handlers_controls.go":                             {"msgDetachOldPage"},
 }
