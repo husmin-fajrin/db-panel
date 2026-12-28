@@ -26,11 +26,16 @@ const (
 	textCandidateBackupOld = "Agent di %s versi lama dan tidak melaporkan kunci backup, jadi kunci backup MySQL di " +
 		"server itu tidak diperiksa sebelum promote. Pastikan tidak ada backup yang berjalan di sana. Agar diperiksa " +
 		"otomatis, klik Pasang ulang agent di halaman server itu dan jalankan perintahnya."
+	// textCandidateBackupUnseen is P735, a job log line: the candidate's name
+	// and why its MySQL does not record the lock.
+	textCandidateBackupUnseen = "Kunci backup MySQL di %s, replika yang akan menjadi master, tidak bisa diperiksa: %s. " +
+		"Promote tetap dilanjutkan. Pastikan tidak ada backup yang berjalan di sana."
 )
 
 // checkCandidateBackupLock stops the promote when the candidate's backup lock
-// is held or cannot be checked. An agent from before the field is let
-// through with a warning: it was never checked, which is not "no backup".
+// is held or its read failed. An agent from before the field, and a MySQL
+// that does not record the lock, are let through with a warning: it was not
+// checked, which is not "no backup".
 func (jr *jobRun) checkCandidateBackupLock(ctx context.Context) error {
 	name := jr.serverName(jr.candidate())
 	var cs proto.MySQLStatus
@@ -48,6 +53,8 @@ func (jr *jobRun) checkCandidateBackupLock(ctx context.Context) error {
 		jr.logf("warn", textCandidateBackupOld, name)
 	case l.Unread != "":
 		return stepError(fmt.Sprintf(textCandidateBackupUnread, name, jr.r.agentWords(jr.candidate(), l.Unread, 300)))
+	case l.Unseen != "":
+		jr.logf("warn", textCandidateBackupUnseen, name, jr.r.agentWords(jr.candidate(), l.Unseen, 300))
 	case l.Held:
 		account := agentPart(l.Account, 128)
 		if account == "" {

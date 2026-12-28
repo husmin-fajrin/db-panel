@@ -1914,3 +1914,11 @@ func PeerFailState(c proto.PeerCred, err error, dialed bool) PeerState {
 
 // ErrUnverifiedPeerRead is the error of a read refused before dialling.
 var ErrUnverifiedPeerRead = errUnverifiedPeerRead
+
+// SetCandidateHolderRead replaces the promote's read of the backup lock
+// holder on the candidate; restore puts it back.
+func SetCandidateHolderRead(f func(context.Context, *sql.DB) (uint64, string, bool, error)) (restore func()) {
+	old := candidateHolderRead
+	candidateHolderRead = f
+	return func() { candidateHolderRead = old }
+}

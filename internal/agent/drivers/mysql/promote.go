@@ -774,8 +774,12 @@ func (d *Driver) openOwnWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromoteP
 	}
 	// Before the claim: STOP REPLICA below would fail under a backup lock,
 	// with the old master claimed already.
-	if err := candidateBackupFree(ctx, db); err != nil {
+	unseen, err := candidateBackupFree(ctx, db)
+	if err != nil {
 		return "", err
+	}
+	if unseen != "" {
+		j.Logf("warn", textCandidateBackupUnseen, unseen)
 	}
 	// A -u marker: the claim of the opening rule (spec 6.2), whose failures
 	// leave this server as it was found: nothing was stopped yet.
@@ -1481,8 +1485,13 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 	// A backup lock on this server would fail STOP REPLICA below, after
 	// the claim: refused here with nothing changed, and once more before
 	// the claim (the relay log step can take minutes).
-	if err := candidateBackupFree(ctx, db); err != nil {
+	// Said once, here, for a server that does not record the lock.
+	unseen, err := candidateBackupFree(ctx, db)
+	if err != nil {
 		return 0, "", err
+	}
+	if unseen != "" {
+		j.Logf("warn", textCandidateBackupUnseen, unseen)
 	}
 	applied, unapplied, err := applyRelayLog(j, db)
 	if err != nil {
@@ -1514,7 +1523,7 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		// after that (spec 6.2). Any other marker opens as it always did.
 		// Not restore: that clears a promote record and spends its key,
 		// and the old master may be claimed by an earlier run.
-		if err := candidateBackupFree(ctx, db); err != nil {
+		if _, err := candidateBackupFree(ctx, db); err != nil {
 			d.cancelAfterRelay(ctx, j, db, rs, err)
 			return 0, "", err
 		}
@@ -1541,7 +1550,7 @@ func (d *Driver) openWrites(j *jobs.Job, h Host, db *sql.DB, p proto.PromotePara
 		return 0, "", restoreAs(oldMasterAlive(key), errors.New(oldMasterAliveHead(key)))
 	}
 	if !planned {
-		if err := candidateBackupFree(ctx, db); err != nil {
+		if _, err := candidateBackupFree(ctx, db); err != nil {
 			d.cancelAfterRelay(ctx, j, db, rs, err)
 			return 0, "", err
 		}

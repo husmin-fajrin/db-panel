@@ -41,10 +41,17 @@ const (
 	textStopBackupHead   = "STOP REPLICA ditolak karena kunci backup MySQL dipegang di server ini"
 	textStopBackupHolder = ": sambungan id %s (%s)"
 
-	// The reasons of proto.BackupLock.Unread.
-	textBackupNoPerfSchema = "performance_schema mati di MySQL server ini; hidupkan di konfigurasi MySQL lalu mulai ulang MySQL"
-	textBackupNoInstrument = "instrumen wait/lock/metadata/sql/mdl di performance_schema MySQL server ini mati; hidupkan lagi"
-	textBackupNoConsumer   = "consumer global_instrumentation di performance_schema MySQL server ini mati; hidupkan lagi"
+	// textCandidateBackupUnseen is P736, a job log line: the server does
+	// not record the lock (%s why), so the promote goes on unchecked.
+	textCandidateBackupUnseen = "kunci backup MySQL di server ini tidak diperiksa: %s. Promote tetap dilanjutkan; " +
+		"pastikan tidak ada backup yang berjalan di sini"
+
+	// The reasons of proto.BackupLock.Unseen.
+	textBackupNoPerfSchema = "performance_schema mati di MySQL server ini, jadi server ini tidak mencatat kunci itu"
+	textBackupNoInstrument = "instrumen wait/lock/metadata/sql/mdl di performance_schema MySQL server ini mati, jadi server " +
+		"ini tidak mencatat kunci itu"
+	textBackupNoConsumer = "consumer global_instrumentation di performance_schema MySQL server ini mati, jadi server ini " +
+		"tidak mencatat kunci itu"
 )
 
 // errStopWhileBackup is ER_RPL_CANT_STOP_REPLICA_WHILE_LOCKED_BACKUP.
@@ -52,9 +59,14 @@ const errStopWhileBackup = 3857
 
 const backupLockReadTimeout = 10 * time.Second
 
+// candidateHolderRead is readBackupLock's read of the holder; tests replace it.
+var candidateHolderRead = func(ctx context.Context, db *sql.DB) (uint64, string, bool, error) {
+	return BackupLockHolder(ctx, db)
+}
+
 // readBackupLock is who holds the backup lock on db's server. performance_schema
 // that does not record metadata locks answers an empty table, which is no
-// proof that nobody holds it: that is Unread too.
+// proof that nobody holds it: that is Unseen. A read that failed is Unread.
 func readBackupLock(ctx context.Context, db *sql.DB) proto.BackupLock {
 	ctx, cancel := context.WithTimeout(ctx, backupLockReadTimeout)
 	defer cancel()
@@ -64,10 +76,10 @@ func readBackupLock(ctx context.Context, db *sql.DB) proto.BackupLock {
 		return unread(err)
 	}
 	if !on {
-		return proto.BackupLock{Unread: textBackupNoPerfSchema}
+		return proto.BackupLock{Unseen: textBackupNoPerfSchema}
 	}
 	// A holder seen is a holder, whatever is collected now.
-	id, account, held, err := BackupLockHolder(ctx, db)
+	id, account, held, err := candidateHolderRead(ctx, db)
 	if held {
 		return proto.BackupLock{Held: true, SessionID: id, Account: account}
 	}
@@ -80,35 +92,37 @@ func readBackupLock(ctx context.Context, db *sql.DB) proto.BackupLock {
 		return unread(err)
 	}
 	if enabled != "YES" {
-		return proto.BackupLock{Unread: textBackupNoInstrument}
+		return proto.BackupLock{Unseen: textBackupNoInstrument}
 	}
 	if err := db.QueryRowContext(ctx, "SELECT ENABLED FROM performance_schema.setup_consumers "+
 		"WHERE NAME = 'global_instrumentation'").Scan(&enabled); err != nil {
 		return unread(err)
 	}
 	if enabled != "YES" {
-		return proto.BackupLock{Unread: textBackupNoConsumer}
+		return proto.BackupLock{Unseen: textBackupNoConsumer}
 	}
 	return proto.BackupLock{}
 }
 
 // candidateBackupFree refuses a promote of db's server while the backup lock
-// is held on it, or cannot be checked.
-func candidateBackupFree(ctx context.Context, db *sql.DB) error {
+// is held on it, or its read fails. A server that does not record the lock is
+// let through, with unseen saying why: a promote must not be made impossible
+// by this check, and STOP REPLICA's 3857 has its own answer.
+func candidateBackupFree(ctx context.Context, db *sql.DB) (unseen string, err error) {
 	l := readBackupLock(ctx, db)
 	switch {
 	case ctx.Err() != nil:
-		return ctx.Err()
+		return "", ctx.Err()
 	case l.Unread != "":
-		return &commands.ParamError{Msg: fmt.Sprintf(textCandidateBackupUnread, l.Unread)}
+		return "", &commands.ParamError{Msg: fmt.Sprintf(textCandidateBackupUnread, l.Unread)}
 	case l.Held:
 		account := l.Account
 		if account == "" {
 			account = unknownAccount
 		}
-		return &commands.ParamError{Msg: fmt.Sprintf(textCandidateBackupHeld, l.SessionID, account)}
+		return "", &commands.ParamError{Msg: fmt.Sprintf(textCandidateBackupHeld, l.SessionID, account)}
 	}
-	return nil
+	return l.Unseen, nil
 }
 
 // stopRefusedByBackup reports whether STOP REPLICA failed with 3857, and

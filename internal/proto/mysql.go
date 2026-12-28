@@ -115,15 +115,20 @@ type MySQLStatus struct {
 	BackupLock *BackupLock `json:"backup_lock,omitempty"`
 }
 
-// BackupLock is MySQLStatus.BackupLock. Unread not empty means the lock
-// could not be checked (never "none"): the other fields say nothing then.
+// BackupLock is MySQLStatus.BackupLock. Unread or Unseen not empty means
+// the lock could not be checked (never "none"): the other fields say nothing
+// then.
 type BackupLock struct {
 	Held      bool   `json:"held,omitempty"`
 	SessionID uint64 `json:"session_id,omitempty"`
 	// Account is the holder's user@host; "" when it could not be read.
 	Account string `json:"account,omitempty"`
-	// Unread says why, in words for people.
+	// Unread says why a read failed, in words for people: asked again it
+	// may answer.
 	Unread string `json:"unread,omitempty"`
+	// Unseen says why the server cannot show the lock at all (it does not
+	// record metadata locks).
+	Unseen string `json:"unseen,omitempty"`
 }
 
 // ReplicaStatus is the default channel's row of SHOW REPLICA STATUS.

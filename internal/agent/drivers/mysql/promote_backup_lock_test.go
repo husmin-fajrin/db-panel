@@ -6,11 +6,14 @@ package mysql_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
+	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
 
@@ -20,6 +23,8 @@ const (
 		"pemiliknya menghentikannya, lalu ulangi promote"
 	wantCandUnreadHead = "kunci backup MySQL di server ini tidak bisa diperiksa ("
 	wantCandUnreadTail = "); promote ditolak sebelum tulis dibuka. Perbaiki sebabnya, lalu ulangi promote"
+	wantCandUnseenHead = "kunci backup MySQL di server ini tidak diperiksa: "
+	wantCandUnseenTail = ". Promote tetap dilanjutkan; pastikan tidak ada backup yang berjalan di sini"
 	wantStopClaimed    = "STOP REPLICA ditolak karena kunci backup MySQL dipegang di server ini: sambungan id %d (%s). " +
 		"Tulis di server ini belum dibuka, tetapi master lama sudah diklaim dan tetap baca-saja. Tunggu backup itu selesai, " +
 		"atau minta pemiliknya menghentikannya, lalu tekan \"Ulangi dari tahap ini\"; atau, sesudah memastikan server ini " +
@@ -66,6 +71,12 @@ func (b *heldBackup) release() { b.exec("UNLOCK INSTANCE") }
 
 func (b *heldBackup) want(format string) string { return fmt.Sprintf(format, b.id, b.account) }
 
+func (e *jobEvents) lines() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.logs)
+}
+
 // wantCandidateAsFound: nothing opened, both replication threads run.
 func wantCandidateAsFound(t *testing.T, r *promoteRig) {
 	t.Helper()
@@ -102,22 +113,27 @@ func TestStatusReportsBackupLock(t *testing.T) {
 	// Whatever performance_schema is told to stop collecting, a lock held
 	// is never answered with "none".
 	execAll(t, r.rdb, "UPDATE performance_schema.setup_consumers SET ENABLED = 'NO' WHERE NAME = 'global_instrumentation'")
-	if got := read(); got.Unread == "" && !got.Held {
-		t.Errorf("consumer off, lock held: %+v, want held or unread", got)
+	if got := read(); got.Unseen == "" && !got.Held {
+		t.Errorf("consumer off, lock held: %+v, want held or unseen", got)
 	}
 	b.release()
 	b.take()
-	if got := read(); got.Unread == "" && !got.Held {
-		t.Errorf("consumer off, lock taken then: %+v, want held or unread", got)
+	if got := read(); got.Unseen == "" || got.Held || got.Unread != "" {
+		t.Errorf("consumer off, lock taken then: %+v, want unseen", got)
 	}
 	b.release()
 	execAll(t, r.rdb, "UPDATE performance_schema.setup_consumers SET ENABLED = 'YES' WHERE NAME = 'global_instrumentation'")
 	// With the metadata lock instrument off the server keeps no record of
-	// the lock: that is "cannot be checked", never "none".
+	// the lock: that is "cannot be seen", never "none".
 	execAll(t, r.rdb, "UPDATE performance_schema.setup_instruments SET ENABLED = 'NO' WHERE NAME = 'wait/lock/metadata/sql/mdl'")
 	b.take()
-	if got := read(); got.Unread == "" || got.Held {
-		t.Errorf("instrument off: %+v, want unread", got)
+	if got := read(); got.Unseen == "" || got.Held || got.Unread != "" {
+		t.Errorf("instrument off: %+v, want unseen", got)
+	}
+	// A read that fails is another thing: asked again it may answer.
+	t.Cleanup(mysql.SetCandidateHolderRead(failedHolderRead))
+	if got := read(); got.Unread == "" || got.Unseen != "" || got.Held {
+		t.Errorf("read fails: %+v, want unread", got)
 	}
 }
 
@@ -221,19 +237,62 @@ func TestPromoteCandidateBackupLockKeepsRecordKey(t *testing.T) {
 	r.wantPromoted(promoteResult(t, r.run(c.planned())), proto.PromotePlanned)
 }
 
-// TestPromoteCandidateBackupLockUnread: a lock that cannot be checked is
+func failedHolderRead(context.Context, *sql.DB) (uint64, string, bool, error) {
+	return 0, "", false, errors.New("sambungan terputus")
+}
+
+// TestPromoteCandidateBackupLockUnread: a read of the lock that fails is
 // refused, never taken for "none".
 func TestPromoteCandidateBackupLockUnread(t *testing.T) {
 	r := newPromoteRig(t)
 	execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
-	execAll(t, r.rdb, "UPDATE performance_schema.setup_instruments SET ENABLED = 'NO' WHERE NAME = 'wait/lock/metadata/sql/mdl'")
 	c := newClaimPath(t, r, "00000000000000b4")
+	t.Cleanup(mysql.SetCandidateHolderRead(failedHolderRead))
 	d := r.run(c.planned())
 	if d.OK || !strings.HasPrefix(d.Error, wantCandUnreadHead) || !strings.HasSuffix(d.Error, wantCandUnreadTail) {
 		t.Fatalf("promote = ok %v, %q", d.OK, d.Error)
 	}
 	if c.claims.Load() != 0 {
 		t.Errorf("%d claims taken", c.claims.Load())
+	}
+}
+
+// TestPromoteCandidateBackupLockUnseen: a candidate that does not record
+// metadata locks is promoted all the same, planned and emergency, and the
+// job log says the lock was not checked.
+func TestPromoteCandidateBackupLockUnseen(t *testing.T) {
+	for _, off := range []string{"performance_schema", "instrument"} {
+		for _, mode := range []string{proto.PromotePlanned, proto.PromoteEmergency} {
+			t.Run(off+" "+mode, func(t *testing.T) {
+				var opts testmysql.Options
+				if off == "performance_schema" {
+					opts.ExtraArgs = []string{"--performance-schema=OFF"}
+				}
+				r := newPromoteRigOpts(t, opts)
+				if off == "instrument" {
+					execAll(t, r.rdb, "UPDATE performance_schema.setup_instruments SET ENABLED = 'NO' "+
+						"WHERE NAME = 'wait/lock/metadata/sql/mdl'")
+				}
+				var p proto.PromoteParams
+				if mode == proto.PromotePlanned {
+					execAll(t, r.mdb, "SET GLOBAL super_read_only = ON")
+					p = newClaimPath(t, r, "00000000000000b6").planned()
+				} else {
+					r.master.Stop(t)
+					p = r.params(mode)
+				}
+				r.wantPromoted(promoteResult(t, r.run(p)), mode)
+				var said int
+				for _, line := range r.ev.lines() {
+					if strings.HasPrefix(line, wantCandUnseenHead) && strings.HasSuffix(line, wantCandUnseenTail) {
+						said++
+					}
+				}
+				if said != 1 {
+					t.Errorf("the job log says the lock was not checked %d times, want once:\n%s", said, strings.Join(r.ev.lines(), "\n"))
+				}
+			})
+		}
 	}
 }
 

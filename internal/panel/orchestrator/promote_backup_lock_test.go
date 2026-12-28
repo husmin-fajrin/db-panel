@@ -110,6 +110,32 @@ func wantUnreadBackup(why string) func(t *testing.T, got string) {
 	}
 }
 
+const (
+	wantCandBackupUnseenHead = "Kunci backup MySQL di cand, replika yang akan menjadi master, tidak bisa diperiksa: "
+	wantCandBackupUnseenTail = ". Promote tetap dilanjutkan. Pastikan tidak ada backup yang berjalan di sana."
+)
+
+// TestPromoteCandidateBackupLockUnseen: a candidate that does not record
+// the lock is promoted, planned and emergency, with a warning.
+func TestPromoteCandidateBackupLockUnseen(t *testing.T) {
+	for _, emergency := range []bool{false, true} {
+		g := newPromoteRig(t)
+		g.candidateBackup(&proto.BackupLock{Unseen: "performance_schema mati"})
+		id := g.startBackupPromote(t, emergency)
+		g.e.waitJob(id, store.JobSucceeded)
+		var said int
+		for _, line := range strings.Split(g.e.jobLog(id), "\n") {
+			if strings.HasPrefix(line, wantCandBackupUnseenHead) && strings.HasSuffix(line, wantCandBackupUnseenTail) &&
+				strings.Contains(line, "performance_schema mati") && strings.Contains(line, "Pesan dari agent") {
+				said++
+			}
+		}
+		if said != 1 {
+			t.Errorf("emergency %v: warned %d times:\n%s", emergency, said, g.e.jobLog(id))
+		}
+	}
+}
+
 // TestPromoteCandidateBackupLockOldAgent: an agent that does not report the
 // backup lock does not fail the promote; the job log says it was not checked.
 func TestPromoteCandidateBackupLockOldAgent(t *testing.T) {

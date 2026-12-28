@@ -20,6 +20,7 @@ import (
 	gomysql "github.com/go-sql-driver/mysql"
 
 	"github.com/husmin-fajrin/db-panel/internal/agent"
+	"github.com/husmin-fajrin/db-panel/internal/agent/commands"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql"
 	"github.com/husmin-fajrin/db-panel/internal/agent/drivers/mysql/testmysql"
 	"github.com/husmin-fajrin/db-panel/internal/panel/orchestrator"
@@ -1153,31 +1154,31 @@ func TestE2EPromoteCandidateBackupLockAfterMasterLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { holder.Close() })
-	// Taken as soon as the master is locked and the candidate has all of it
-	// (the lock's marker is DDL the applier could not run under the lock).
-	watch, stop := context.WithTimeout(context.Background(), e2ePromoteTimeout)
-	t.Cleanup(stop)
-	taken := make(chan error, 1)
-	go func() {
-		for watch.Err() == nil {
-			var sro, all int
-			var set string
-			if err := m.db.QueryRowContext(watch, "SELECT @@global.super_read_only, @@global.gtid_executed").Scan(&sro, &set); err == nil && sro == 1 {
-				if err := ra.db.QueryRowContext(watch, "SELECT GTID_SUBSET(?, @@global.gtid_executed)", set).Scan(&all); err == nil && all == 1 {
-					_, err := holder.ExecContext(watch, "LOCK INSTANCE FOR BACKUP")
-					taken <- err
-					return
-				}
+	// Taken by the candidate's agent as mysql.promote reaches it: after the
+	// panel's check and the lock, before the agent's own check. (The gate
+	// stands in for the strict one, which this test does not use.)
+	var once sync.Once
+	var taken atomic.Bool
+	var lockErr error
+	ra.agent.stop(t)
+	ra.agent.commands = func(reg *commands.Registry) {
+		reg.SetGate(func(ctx context.Context, cmd string) error {
+			if cmd == "mysql.promote" {
+				once.Do(func() {
+					_, lockErr = holder.ExecContext(ctx, "LOCK INSTANCE FOR BACKUP")
+					taken.Store(true)
+				})
 			}
-			time.Sleep(2 * time.Millisecond)
-		}
-		taken <- watch.Err()
-	}()
+			return nil
+		})
+	}
+	ra.agent.start(t)
+	e.waitReplicasSeen(t)
 
 	jid, _ := e.startPromote(t, ra, proto.PromotePlanned, nil)
 	job := waitJob(t, p, jid, e2ePromoteTimeout, nil)
-	if err := <-taken; err != nil {
-		t.Fatalf("take the backup lock: %v", err)
+	if !taken.Load() || lockErr != nil {
+		t.Fatalf("take the backup lock: taken %v, %v", taken.Load(), lockErr)
 	}
 	log := jobLogText(t, p, jid)
 	if job.Status != store.JobFailed || !strings.Contains(job.Error, "Promote ditolak sebelum tulis dibuka. Tunggu backup itu selesai") {
