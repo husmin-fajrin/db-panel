@@ -54,14 +54,19 @@ func TestSeenPortsCapped(t *testing.T) {
 	if _, fullAt, _ := mysql.ReadSeenPortsFull(path); fullAt.IsZero() {
 		t.Fatal("forgetting one port cleared the full mark")
 	}
-	if ok, err := mysql.ForgetReplicaPort(path, 0); !ok || err != nil {
-		t.Fatalf("ForgetReplicaPort(all) = %v, %v", ok, err)
+	// "semua" with no host to ask keeps the ports and clears the mark.
+	hosts := filepath.Join(t.TempDir(), "replicas-seen")
+	f, err := mysql.ForgetUnusedReplicaPorts(context.Background(), hosts, path)
+	if err != nil || !f.Full || f.Left != mysql.MaxSeenPorts-1 {
+		t.Fatalf("ForgetUnusedReplicaPorts = %+v, %v", f, err)
 	}
-	if seen, fullAt, err := mysql.ReadSeenPortsFull(path); err != nil || len(seen) != 0 || !fullAt.IsZero() {
-		t.Fatalf("after forget all: %v, %v, %v", seen, fullAt, err)
+	if seen, fullAt, err := mysql.ReadSeenPortsFull(path); err != nil || len(seen) != mysql.MaxSeenPorts-1 || !fullAt.IsZero() {
+		t.Fatalf("after semua: %v, %v, %v", seen, fullAt, err)
 	}
-	if ok, err := mysql.ForgetReplicaPort(path, 0); ok || err != nil {
-		t.Fatalf("ForgetReplicaPort(all) of an empty file = %v, %v; want false", ok, err)
+	for p := range seen {
+		if ok, err := mysql.ForgetReplicaPort(path, p); err != nil || (!ok && p != kept[0]) {
+			t.Fatalf("ForgetReplicaPort(%d) = %v, %v", p, ok, err)
+		}
 	}
 	if err := mysql.RecordReplicaPortsSeen(path, []int{3306}, now); err != nil {
 		t.Fatalf("record after forget: %v", err)

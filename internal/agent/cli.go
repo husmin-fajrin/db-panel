@@ -58,10 +58,11 @@ const usage = `Penggunaan:
                                                          promosi yang sedang berdiri (host:port juga
                                                          diterima; portnya diabaikan)
   dbpanel agent forget-replica-port {<port>|semua} [--dir DIR]
-                                                         hapus port dari daftar port replika; semua juga
-                                                         menghapus tanda daftar port penuh; port replika
-                                                         yang tidak tersambung tidak masuk daftar lagi
-                                                         dengan sendirinya
+                                                         hapus port dari daftar port replika; semua hanya
+                                                         menghapus port yang tidak didengarkan di satu pun
+                                                         host replika, dan menghapus tanda daftar port
+                                                         penuh; port replika yang tidak tersambung tidak
+                                                         masuk daftar lagi dengan sendirinya
   dbpanel agent approve <kode> [--dir DIR]               setujui bangun ulang server yang dikarantina;
                                                          kode dari form "Bangun ulang sebagai replika"
   dbpanel agent approve batal [--dir DIR]                hapus persetujuan dan permintaan bangun ulang
@@ -1881,10 +1882,11 @@ func mainForgetReplica(args []string, stdout, stderr io.Writer) int {
 }
 
 // mainForgetReplicaPort is "agent forget-replica-port {PORT|semua}": the
-// port leaves the replica-ports file; "semua" empties it and removes its
-// full mark (SA-4), which lets planned promotions lock again. The ports of
-// the replicas connected now are recorded again by the agent within
-// seconds. It is local only: the panel has no command for it.
+// port leaves the replica-ports file; "semua" drops the ports proved
+// unused and removes the full mark (SA-4), which lets planned promotions
+// lock again. The ports of the replicas connected now are recorded again
+// by the agent within seconds. It is local only: the panel has no command
+// for it.
 func mainForgetReplicaPort(args []string, stdout, stderr io.Writer) int {
 	_, arg, ok := parsePinArgs("agent forget-replica-port", args, stderr)
 	if !ok {
@@ -1917,39 +1919,66 @@ func mainForgetReplicaPort(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// forgetAllReplicaPorts is "forget-replica-port semua": it names the file,
-// the ports it removed and what is lost with them (R-119): a replica on one
-// of those ports that is not connected now is not recorded again, so it is
-// not read before the master is opened at the next planned promotion.
+// The lines of "forget-replica-port semua" (R-119).
+const (
+	// textPortKeptLine is P860.
+	textPortKeptLine = "port %d: dipertahankan; %s. Bila Anda tahu port itu sudah tidak dipakai: sudo dbpanel agent forget-replica-port %d\n"
+	// textPortDroppedLine is P861.
+	textPortDroppedLine = "port %d: dihapus; %s\n"
+	// textPortsFullCleared is P870.
+	textPortsFullCleared = "tanda daftar port penuh dihapus. Port yang tadinya tidak muat di daftar tidak diperiksa perintah ini: " +
+		"replika di port seperti itu baru masuk daftar bila tersambung ke master ini."
+	// textPortsDroppedCaution is P871.
+	textPortsDroppedCaution = "Perhatian: port yang dihapus tidak masuk daftar lagi dengan sendirinya. Bila MySQL sebuah replika di port itu " +
+		"sedang mati saat diperiksa, sambungkan lagi replika itu (atau pastikan sudah dipensiunkan) sebelum promosi terencana " +
+		"berikutnya; kalau tidak, replika itu tidak dibaca sebelum master dibuka."
+	// textPortsStillFull is P872.
+	textPortsStillFull = "daftar masih berisi %d port (paling banyak %d): bila replika di port lain tersambung, daftar akan ditandai " +
+		"penuh lagi. Hapus port yang Anda tahu sudah tidak dipakai satu per satu dengan sudo dbpanel agent forget-replica-port <port>, " +
+		"atau lepas replika yang memakainya (Lepas replika di panel).\n"
+	// textPortsNoneDropped is P873.
+	textPortsNoneDropped = "tidak ada port yang dihapus"
+)
+
+// forgetAllReplicaPorts is "forget-replica-port semua": it names the file
+// and says for each port whether it went or stayed, and why (R-119).
 func forgetAllReplicaPorts(stdout, stderr io.Writer) int {
-	f, err := mysql.ForgetAllReplicaPorts(cliSeenPortsPath)
+	f, err := mysql.ForgetUnusedReplicaPorts(context.Background(), cliSeenPath, cliSeenPortsPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "daftar port replika tidak bisa diubah: %v\n", err)
 		return 1
 	}
-	if !f.Changed() {
+	if len(f.Checks) == 0 && !f.Full {
 		fmt.Fprintf(stderr, "daftar port replika sudah kosong (%s); tidak ada yang dihapus\n", cliSeenPortsPath)
 		return 1
 	}
 	fmt.Fprintf(stdout, "daftar port replika: %s\n", cliSeenPortsPath)
-	if len(f.Ports) == 0 {
+	if len(f.Checks) == 0 {
 		// Only the full mark: no port was lost.
 		fmt.Fprintln(stdout, "tidak ada port di daftar; hanya tanda daftar port penuh yang dihapus")
 		return 0
 	}
-	list := make([]string, len(f.Ports))
-	for i, p := range f.Ports {
-		list[i] = strconv.Itoa(p)
+	dropped := false
+	for _, c := range f.Checks {
+		if c.Dropped {
+			dropped = true
+			fmt.Fprintf(stdout, textPortDroppedLine, c.Port, c.Why)
+		} else {
+			fmt.Fprintf(stdout, textPortKeptLine, c.Port, c.Why, c.Port)
+		}
 	}
-	fmt.Fprintf(stdout, "port yang dihapus: %s\n", strings.Join(list, ", "))
+	if !dropped {
+		fmt.Fprintln(stdout, textPortsNoneDropped)
+	}
 	if f.Full {
-		fmt.Fprintln(stdout, "tanda daftar port penuh ikut dihapus")
+		fmt.Fprintln(stdout, textPortsFullCleared)
 	}
-	fmt.Fprintln(stdout, "semua port dihapus dari daftar port replika; port replika yang tersambung dimasukkan lagi oleh agent dalam beberapa detik")
-	fmt.Fprintln(stdout, "Perhatian: port replika yang sekarang tidak tersambung ke master ini tidak masuk daftar lagi dengan sendirinya. "+
-		"Replika di port seperti itu tidak dibaca sebelum master dibuka pada promosi terencana berikutnya. "+
-		"Bila ada replika yang memakai salah satu port di atas dan sekarang tidak tersambung, sambungkan lagi "+
-		"(atau pastikan replika itu sudah dipensiunkan) sebelum promosi berikutnya.")
+	if f.Left >= mysql.MaxReplicaPorts {
+		fmt.Fprintf(stdout, textPortsStillFull, f.Left, mysql.MaxReplicaPorts)
+	}
+	if dropped {
+		fmt.Fprintln(stdout, textPortsDroppedCaution)
+	}
 	return 0
 }
 

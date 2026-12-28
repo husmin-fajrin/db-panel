@@ -1392,18 +1392,23 @@ func TestForgetReplicaCLI(t *testing.T) {
 }
 
 // TestForgetReplicaPortCLI (SA-4): "agent forget-replica-port PORT" removes
-// one port from the replica-ports file; "semua" empties it and clears its
-// full mark. It never needs MySQL.
+// one port from the replica-ports file; "semua" drops the unused ones and
+// clears its full mark. It never needs MySQL.
 func TestForgetReplicaPortCLI(t *testing.T) {
 	dir := t.TempDir()
 	ports := filepath.Join(t.TempDir(), "replica-ports-seen")
-	oldPorts, oldHost := cliSeenPortsPath, cliMySQLHost
-	cliSeenPortsPath = ports
+	// One replica host, on which none of the ports below listens.
+	hosts := filepath.Join(t.TempDir(), "replicas-seen")
+	if err := mysql.RecordReplicasSeen(hosts, []string{"127.0.0.1"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	oldPorts, oldHost, oldSeen := cliSeenPortsPath, cliMySQLHost, cliSeenPath
+	cliSeenPortsPath, cliSeenPath = ports, hosts
 	cliMySQLHost = func(string) (mysql.Host, error) {
 		t.Error("forget-replica-port opened MySQL")
 		return nil, errors.New("no")
 	}
-	t.Cleanup(func() { cliSeenPortsPath, cliMySQLHost = oldPorts, oldHost })
+	t.Cleanup(func() { cliSeenPortsPath, cliMySQLHost, cliSeenPath = oldPorts, oldHost, oldSeen })
 	run := func(args ...string) (int, string, string) {
 		var stdout, stderr bytes.Buffer
 		code := Main(args, &stdout, &stderr)
@@ -1430,13 +1435,13 @@ func TestForgetReplicaPortCLI(t *testing.T) {
 		t.Errorf("forget-replica-port bukan = %d, %q", code, errOut)
 	}
 	code, out, errOut = run("forget-replica-port", "semua", "--dir", dir)
-	if code != 0 || !strings.Contains(out, "semua port dihapus dari daftar port replika") {
+	if code != 0 {
 		t.Errorf("forget-replica-port semua = %d, %q, %q", code, out, errOut)
 	}
 	// semua names what it removed: each port (the cap kept 20000-20007,
 	// 20000 is gone already), the full mark, the file, and the caution.
 	for p := 20001; p <= 20007; p++ {
-		if !strings.Contains(out, fmt.Sprint(p)) {
+		if !strings.Contains(out, fmt.Sprintf("port %d: dihapus", p)) {
 			t.Errorf("forget-replica-port semua does not name removed port %d: %q", p, out)
 		}
 	}
@@ -1469,7 +1474,7 @@ func TestForgetReplicaPortCLI(t *testing.T) {
 		t.Errorf("forget-replica-port semua of 12 ports = %d, %q, %q", code, out, errOut)
 	}
 	for p := 30001; p <= 30012; p++ {
-		if !strings.Contains(out, fmt.Sprint(p)) {
+		if !strings.Contains(out, fmt.Sprintf("port %d: dihapus", p)) {
 			t.Errorf("forget-replica-port semua of 12 ports does not name %d: %q", p, out)
 		}
 	}

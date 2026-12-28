@@ -56,3 +56,11 @@ func SetOpenLogFile(f func(path string) (*os.File, error)) (restore func()) {
 	openLogFile = f
 	return func() { openLogFile = old }
 }
+
+// ProbeDial is the dialer of "forget-replica-port semua".
+var ProbeDial = &probeDial
+
+// RecordSeen is recordSeen.
+func (d *Driver) RecordSeen(hosts []string, ports []int, now time.Time) error {
+	return d.recordSeen(hosts, ports, now)
+}

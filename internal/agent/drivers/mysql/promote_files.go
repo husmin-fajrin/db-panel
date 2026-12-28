@@ -81,6 +81,8 @@ const (
 	// and lockForPromote refuses until root clears it
 	// ("dbpanel agent forget-replica-port semua").
 	maxSeenPorts = 8
+	// MaxReplicaPorts is maxSeenPorts for forget-replica-port's output.
+	MaxReplicaPorts = maxSeenPorts
 	// seenPortsFullTag starts the line of the replica-ports file that
 	// marks it full, "penuh <RFC3339>" (an older agent skips the line).
 	seenPortsFullTag = "penuh"
@@ -1276,18 +1278,13 @@ func writeSeenPorts(path string, seen map[int]time.Time, fullAt time.Time) error
 }
 
 // ForgetReplicaPort removes port from the replica-ports file at path and
-// reports whether it was there; port 0 removes every port and the full
-// mark (true when there was anything). Without a change nothing is
-// written. The ports of the replicas connected now are recorded again by
-// the agent's next round.
+// reports whether it was there. Without a change nothing is written. The
+// port of a replica connected now is recorded again by the agent's next
+// round. ForgetUnusedReplicaPorts is "semua".
 func ForgetReplicaPort(path string, port int) (bool, error) {
 	seen, fullAt, err := readSeenPortsFull(path)
 	if err != nil {
 		return false, err
-	}
-	if port == 0 {
-		f, err := forgetAllSeenPorts(path, seen, fullAt)
-		return f.Changed(), err
 	}
 	if _, ok := seen[port]; !ok {
 		return false, nil
@@ -1296,36 +1293,18 @@ func ForgetReplicaPort(path string, port int) (bool, error) {
 	return true, writeSeenPorts(path, seen, fullAt)
 }
 
-// ForgottenPorts is what ForgetAllReplicaPorts removed: Ports, every one,
-// sorted (the file is bounded by maxSeenSize, so the list is too); Full,
-// whether the full mark was removed.
-type ForgottenPorts struct {
-	Ports []int
-	Full  bool
-}
-
-// Changed reports whether anything was removed.
-func (f ForgottenPorts) Changed() bool { return len(f.Ports) > 0 || f.Full }
-
-// ForgetAllReplicaPorts is ForgetReplicaPort(path, 0), reporting what it
-// removed (R-119: the operator is told which ports a replica not connected
-// now may have lost).
-func ForgetAllReplicaPorts(path string) (ForgottenPorts, error) {
+// portsGone reports whether the replica-ports file at path lost one of
+// ports and is not marked full: root's forget-replica-port ran since the
+// agent last wrote it. An unreadable file says nothing.
+func portsGone(path string, ports []int) bool {
 	seen, fullAt, err := readSeenPortsFull(path)
-	if err != nil {
-		return ForgottenPorts{}, err
+	if err != nil || !fullAt.IsZero() {
+		return false
 	}
-	return forgetAllSeenPorts(path, seen, fullAt)
-}
-
-// forgetAllSeenPorts empties the replica-ports file at path, which held
-// seen and fullAt; without anything to remove nothing is written.
-func forgetAllSeenPorts(path string, seen map[int]time.Time, fullAt time.Time) (ForgottenPorts, error) {
-	f := ForgottenPorts{Ports: slices.Sorted(maps.Keys(seen)), Full: !fullAt.IsZero()}
-	if !f.Changed() {
-		return f, nil
-	}
-	return f, writeSeenPorts(path, nil, time.Time{})
+	return slices.ContainsFunc(ports, func(p int) bool {
+		_, ok := seen[p]
+		return !ok && validSeenPort(p)
+	})
 }
 
 // readSeenPorts parses the replica-ports file; lines it cannot parse (and
@@ -1388,8 +1367,8 @@ func (d *Driver) seenPortsPath() string {
 
 // recordSeen records hosts and ports in their files at now, under seenMu.
 // Each file is written only when its set differs from what this driver
-// last wrote to it, or that write is seenRefresh old; an empty set writes
-// nothing. A set whose write failed is tried again at the next call.
+// last wrote to it, or that write is seenRefresh old (the ports file also
+// when it lost one of them, portsGone); an empty set writes nothing. A set whose write failed is tried again at the next call.
 func (d *Driver) recordSeen(hosts []string, ports []int, now time.Time) error {
 	hosts, ports = slices.Sorted(slices.Values(hosts)), slices.Sorted(slices.Values(ports))
 	d.seenMu.Lock()
@@ -1405,7 +1384,8 @@ func (d *Driver) recordSeen(hosts []string, ports []int, now time.Time) error {
 			d.seenHosts, d.seenAt = hosts, now
 		}
 	}
-	if len(ports) > 0 && (!slices.Equal(ports, d.seenPorts) || now.Sub(d.seenPortsAt) >= seenRefresh) {
+	if len(ports) > 0 && (!slices.Equal(ports, d.seenPorts) || now.Sub(d.seenPortsAt) >= seenRefresh ||
+		portsGone(d.seenPortsPath(), ports)) {
 		err := RecordReplicaPortsSeen(d.seenPortsPath(), ports, now)
 		if err != nil {
 			errs = append(errs, err)
