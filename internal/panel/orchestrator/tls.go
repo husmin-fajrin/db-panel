@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/husmin-fajrin/db-panel/internal/panel/hub"
 	"github.com/husmin-fajrin/db-panel/internal/panel/store"
 	"github.com/husmin-fajrin/db-panel/internal/proto"
 )
@@ -254,7 +255,7 @@ func (jr *jobRun) tlsInstall(ctx context.Context, serverID int64) (outcome, erro
 	if err := jr.tlsCall(ctx, serverID, "mysql.tlsInstall", proto.TLSInstallParams{
 		CertPEM: jr.st.TLSCert, CAPEM: string(jr.r.d.MySQLCA.CAPEM()), VerifyHost: srv.Address,
 	}, &res); err != nil {
-		jr.r.certInstallFailed(serverID, unproven, jr.lastRefused || jr.lastNotSent, err)
+		jr.r.certInstallFailed(serverID, unproven, err)
 		if !jr.lastRefused && !jr.lastNotSent {
 			return outcome{}, certUnsureError{err}
 		}
@@ -301,17 +302,14 @@ func (r *Runner) beginCertInstall(serverID int64) (unproven bool, err error) {
 }
 
 // certInstallFailed closes the install that failed with err when nothing is
-// left open: answered (the agent refused it, or it never left the panel),
-// none was open before, and the agent says nothing about the state.
-func (r *Runner) certInstallFailed(serverID int64, unproven, answered bool, err error) {
-	if unproven || !answered {
+// left open: none was open before, and this one is known to have changed
+// nothing, as it never left the panel, the agent does not know the command,
+// or the agent answered so (proto.Error.Unchanged). The words of a failure
+// are not read: they may be cut.
+func (r *Runner) certInstallFailed(serverID int64, unproven bool, err error) {
+	var pe *proto.Error
+	if unproven || !(hub.NotSent(err) || errors.As(err, &pe) && (pe.Unchanged || pe.Code == proto.CodeUnknownCommand)) {
 		return
-	}
-	for _, phrase := range []string{proto.PhraseOldCertNotBack, proto.PhraseNewCertKept, proto.PhraseNewCertUnsaved,
-		proto.PhraseCertSaveUnknown, proto.PhraseMySQLUnasked} {
-		if strings.Contains(err.Error(), phrase) {
-			return
-		}
 	}
 	r.certInstallRecorded(serverID)
 }

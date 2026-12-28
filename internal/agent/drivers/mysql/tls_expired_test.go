@@ -233,6 +233,9 @@ func TestTLSInstallOverExpiredCertUnsaved(t *testing.T) {
 	if got := strings.Contains(r.Error.Message, proto.PhraseNewCertUnsaved); got != kept {
 		t.Errorf("warns about a restart = %v, want %v: %s", got, kept, r.Error.Message)
 	}
+	if r.Error.Unchanged == kept {
+		t.Errorf("unchanged = %v with the new certificate kept = %v", r.Error.Unchanged, kept)
+	}
 	if strings.Contains(r.Error.Message, proto.PhraseOldCertNotBack) {
 		t.Errorf("error = %s", r.Error.Message)
 	}
@@ -259,6 +262,9 @@ func TestTLSInstallOverExpiredCertUnsaved(t *testing.T) {
 		}
 	}
 	says("the second install", r)
+	if r.Error.Unchanged == kept {
+		t.Errorf("the second install: unchanged = %v, kept = %v", r.Error.Unchanged, kept)
+	}
 	pending := filepath.Join(mysql.TLSDir(inst.Layout()), "server.key.new")
 	os.Remove(pending)
 	if err := os.MkdirAll(filepath.Join(pending, "x"), 0o700); err != nil {
@@ -333,6 +339,13 @@ func TestTLSSaveStateUnknown(t *testing.T) {
 	ca := am2NewCA(t)
 	cert, _ := shortCert(t, inst, ca, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
 	decode[proto.TLSInstallResult](t, dispatch(t, inst.Host(), "mysql.tlsInstall", installParams(cert, ca, "127.0.0.1")))
+
+	// An install that cannot ask MySQL says nothing about what it holds.
+	again, _ := shortCert(t, inst, ca, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	if r := dispatch(t, hostWith{Host: inst.Host(), openErr: mysql.ErrNotConnected}, "mysql.tlsInstall",
+		installParams(again, ca, "127.0.0.1")); r.OK || r.Error.Unchanged {
+		t.Errorf("install without an admin login = %+v", r)
+	}
 
 	// A request for a new key that fails.
 	pending := filepath.Join(mysql.TLSDir(inst.Layout()), "server.key.new")

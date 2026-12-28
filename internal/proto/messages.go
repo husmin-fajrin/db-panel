@@ -39,6 +39,11 @@ type Request struct {
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Unchanged says that the refused command changed nothing on the server,
+	// and that the agent found nothing there the panel has to hear about. A
+	// message is cut and censored on its way to a job, so the absence of
+	// words in it proves neither. Set for mysql.tlsInstall.
+	Unchanged bool `json:"unchanged,omitempty"`
 }
 
 // Error returns the user-facing message, so a *Error can be returned and

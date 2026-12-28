@@ -280,6 +280,9 @@ func TestTLSInstallRollbackOnBadCert(t *testing.T) {
 	if r.OK || !strings.Contains(r.Error.Message, "db9.example") {
 		t.Fatalf("install with a name the certificate lacks = %+v", r)
 	}
+	if !r.Error.Unchanged {
+		t.Errorf("a full rollback is not reported as unchanged: %+v", r.Error)
+	}
 	if got := statusValue(t, db, "Ssl_server_not_after"); got != autoNotAfter {
 		t.Errorf("Ssl_server_not_after = %q, want the automatic certificate's %q", got, autoNotAfter)
 	}
@@ -308,6 +311,8 @@ func TestTLSInstallRollbackOnBadCert(t *testing.T) {
 		proto.TLSInstallParams{CertPEM: string(otherKeyCert(t, m)), CAPEM: string(m.CAPEM()), VerifyHost: "127.0.0.1"})
 	if r.OK || !strings.Contains(r.Error.Message, "kunci") {
 		t.Errorf("install of a certificate for another key = %+v", r)
+	} else if !r.Error.Unchanged {
+		t.Errorf("a refusal before anything is written = %+v", r.Error)
 	}
 
 	// A certificate that fails the check after the reload is rolled back:

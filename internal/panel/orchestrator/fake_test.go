@@ -268,6 +268,13 @@ func (fa *fakeAgent) fail(cmd, msg string) {
 	fa.on(cmd, func(json.RawMessage) (any, error) { return nil, &commands.ParamError{Msg: msg} })
 }
 
+// failUnchanged is fail for a command the agent says changed nothing.
+func (fa *fakeAgent) failUnchanged(cmd, msg string) {
+	fa.on(cmd, func(json.RawMessage) (any, error) {
+		return nil, &commands.UnchangedError{Err: &commands.ParamError{Msg: msg}}
+	})
+}
+
 // failCode scripts cmd to be refused until root acts on the server, as
 // strict mode refuses it: needs_local_approval with msg.
 func (fa *fakeAgent) failCode(cmd, msg string) {

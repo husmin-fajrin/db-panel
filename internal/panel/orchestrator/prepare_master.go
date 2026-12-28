@@ -83,12 +83,14 @@ const (
 	textCertSaveUnknown = "Agent tidak bisa memeriksa apakah pengaturan sertifikat MySQL di server itu sudah tersimpan, " +
 		"jadi apa yang terjadi bila MySQL dimulai ulang belum diketahui: jangan mulai ulang MySQL di server itu " +
 		"sebelum Ulangi berhasil."
-	// textCertMySQLUnasked is P877, the third sentence when MySQL did not
-	// answer the agent: nothing is forbidden, as Ulangi needs a MySQL that
-	// answers.
+	// textCertMySQLUnasked is P883, the third sentence when MySQL did not
+	// answer the agent. It may be running and hold an unsaved certificate
+	// (a refused login, no free connection), so a restart is advised against
+	// only there: a stopped or hung one has to be started for Ulangi.
 	textCertMySQLUnasked = "Agent tidak berhasil bertanya ke MySQL di server itu, jadi apakah pengaturan sertifikatnya " +
-		"sudah tersimpan belum diketahui. Nyalakan MySQL di server itu bila mati, mulai ulang bila macet, atau tunggu bila " +
-		"sambungannya penuh (bila sebabnya login admin ditolak, klik Hubungkan MySQL di halaman server itu)."
+		"sudah tersimpan belum diketahui. Bila MySQL itu masih berjalan dan tidak macet, jangan mulai ulang sebelum " +
+		"Ulangi berhasil. Bila mati, nyalakan; bila macet, mulai ulang; bila sambungannya penuh, tunggu; bila login admin " +
+		"ditolak, klik Hubungkan MySQL di halaman server itu."
 	// textCertStateUnknown is P878, the third sentence when an install on
 	// this server was never proven and this failure says nothing about it.
 	textCertStateUnknown = "Data tidak diubah, tetapi panel belum tahu keadaan sertifikat di server ini, karena sebuah " +

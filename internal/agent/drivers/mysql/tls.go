@@ -74,7 +74,8 @@ func (d *Driver) registerTLS(reg *commands.Registry) {
 		defer d.tlsMu.Unlock()
 		res, err := requestTLS(h.Layout())
 		if err != nil {
-			return nil, withUnsavedTLS(ctx, h, err)
+			err, _ = withUnsavedTLS(ctx, h, err)
+			return nil, err
 		}
 		d.log("mysql tls key created", "dir", TLSDir(h.Layout()))
 		return res, nil
@@ -83,7 +84,7 @@ func (d *Driver) registerTLS(reg *commands.Registry) {
 	reg.Register("mysql.tlsInstall", func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p proto.TLSInstallParams
 		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}
+			return nil, &commands.UnchangedError{Err: &commands.ParamError{Msg: "parameter tidak valid: " + err.Error()}}
 		}
 		var in tlsInstall
 		var err error
@@ -93,14 +94,14 @@ func (d *Driver) registerTLS(reg *commands.Registry) {
 			in, err = validateTLSInstall(&p)
 		}
 		if err != nil {
-			return nil, err
+			return nil, &commands.UnchangedError{Err: err}
 		}
 		if err := d.allow("mysql.tlsInstall", p); err != nil {
-			return nil, err
+			return nil, &commands.UnchangedError{Err: err}
 		}
 		h, err := d.host()
 		if err != nil {
-			return nil, err
+			return nil, &commands.UnchangedError{Err: err}
 		}
 		d.tlsMu.Lock()
 		defer d.tlsMu.Unlock()
@@ -116,9 +117,14 @@ func (d *Driver) registerTLS(reg *commands.Registry) {
 		}
 		res, err := installTLS(ctx, h, d.Creds, in)
 		if err != nil {
-			err = withUnsavedTLS(ctx, h, err)
+			var moved certMovedError
+			restored := !errors.As(err, &moved)
+			err, quiet := withUnsavedTLS(ctx, h, err)
 			if d.Logger != nil {
 				d.Logger.Warn("mysql tls install failed", "verify_host", p.VerifyHost, "err", err)
+			}
+			if restored && quiet {
+				return nil, &commands.UnchangedError{Err: err}
 			}
 			return nil, err
 		}
@@ -629,8 +635,8 @@ func tlsUnsaved(ctx context.Context, db *sql.DB, l Layout) (bool, error) {
 // by itself: tlsUnsaved holds, whichever attempt left it so, or it could not
 // be asked. The panel words the job from it, and nothing else remembers an
 // earlier attempt's. The state comes first, as the message may be cut at its
-// end.
-func withUnsavedTLS(ctx context.Context, h Host, cause error) error {
+// end. quiet reports that MySQL answered and there is nothing to add.
+func withUnsavedTLS(ctx context.Context, h Host, cause error) (_ error, quiet bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tlsCheckTimeout)
 	defer cancel()
 	unsaved := false
@@ -659,12 +665,12 @@ func withUnsavedTLS(ctx context.Context, h Host, cause error) error {
 		msg = "MySQL sekarang memakai sertifikat dari panel yang pengaturannya belum tersimpan, jadi " +
 			proto.PhraseNewCertUnsaved + ". Sebab: "
 	default:
-		return cause
+		return cause, true
 	}
 	if pe, ok := errors.AsType[*commands.ParamError](cause); ok {
-		return &commands.ParamError{Msg: msg + pe.Msg + why}
+		return &commands.ParamError{Msg: msg + pe.Msg + why}, false
 	}
-	return fmt.Errorf("%s%w%s", msg, cause, why)
+	return fmt.Errorf("%s%w%s", msg, cause, why), false
 }
 
 // installedVars are ssl_ca, ssl_cert and ssl_key pointing at the files of
@@ -909,6 +915,13 @@ func refuseClientCertAccounts(ctx context.Context, db *sql.DB, old tlsVars, newC
 // certificate, which 8.0 loads.
 const errTLSRefused = 3888
 
+// certMovedError is a failed install that did not put the previous
+// certificate back.
+type certMovedError struct{ err error }
+
+func (e certMovedError) Error() string { return e.err.Error() }
+func (e certMovedError) Unwrap() error { return e.err }
+
 // rollbackTLS undoes a failed install: the files, the settings, and the
 // loaded certificate. cause is the install's error; the result says which
 // certificate MySQL is on. When MySQL refuses to load the previous one
@@ -939,14 +952,14 @@ func rollbackTLS(ctx context.Context, db *sql.DB, l Layout, rot *rotation, old, 
 		case !loaded:
 			// MySQL never let the previous certificate go.
 		case undone && errors.As(err, &refused) && refused.Number == errTLSRefused:
-			return keepNewTLS(ctx, db, rot, swapped, installed, cause, err)
+			return certMovedError{keepNewTLS(ctx, db, rot, swapped, installed, cause, err)}
 		default:
 			problems = append(problems, "ALTER INSTANCE RELOAD TLS: "+err.Error())
 		}
 	}
 	if len(problems) > 0 {
-		return fmt.Errorf("pasang sertifikat MySQL gagal: %v; "+proto.PhraseOldCertNotBack+" (%s), periksa TLS MySQL di server ini",
-			cause, strings.Join(problems, "; "))
+		return certMovedError{fmt.Errorf("pasang sertifikat MySQL gagal: %v; "+proto.PhraseOldCertNotBack+" (%s), periksa TLS MySQL di server ini",
+			cause, strings.Join(problems, "; "))}
 	}
 	if unsaved, err := tlsUnsaved(ctx, db, l); unsaved || err != nil {
 		// What is back may be the certificate an earlier attempt kept:

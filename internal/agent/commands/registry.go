@@ -36,6 +36,14 @@ type LocalActionError struct{ Msg string }
 
 func (e *LocalActionError) Error() string { return e.Msg }
 
+// UnchangedError is a failure after which the command has changed nothing and
+// nothing needs telling: Dispatch answers it as Err with proto.Error.Unchanged
+// set.
+type UnchangedError struct{ Err error }
+
+func (e *UnchangedError) Error() string { return e.Err.Error() }
+func (e *UnchangedError) Unwrap() error { return e.Err }
+
 // Gate is asked before the handler of every registered command (after the
 // local policy); a non-nil error is the command's answer.
 type Gate func(ctx context.Context, cmd string) error
@@ -177,7 +185,7 @@ func (r *Registry) Dispatch(ctx context.Context, req proto.Request) (resp proto.
 		return proto.ErrorResponse(req.ID, proto.CodeUnknownCommand, "perintah tidak dikenal: "+Cut(req.Cmd))
 	}
 	if denied {
-		return proto.ErrorResponse(req.ID, proto.CodeBadParams, ErrDenied)
+		return unchanged(proto.ErrorResponse(req.ID, proto.CodeBadParams, ErrDenied))
 	}
 
 	defer func() {
@@ -189,11 +197,15 @@ func (r *Registry) Dispatch(ctx context.Context, req proto.Request) (resp proto.
 
 	if gate != nil {
 		if err := gate(ctx, req.Cmd); err != nil {
-			return errorResponse(req.ID, err)
+			return unchanged(errorResponse(req.ID, err))
 		}
 	}
 	result, err := h(ctx, req.Params)
 	if err != nil {
+		var ue *UnchangedError
+		if errors.As(err, &ue) {
+			return unchanged(errorResponse(req.ID, err))
+		}
 		return errorResponse(req.ID, err)
 	}
 	out, err := proto.NewResponse(req.ID, result)
@@ -227,6 +239,14 @@ func errorResponse(id string, err error) proto.Response {
 		return proto.ErrorResponse(id, proto.CodeBadParams, pe.Msg)
 	}
 	return proto.ErrorResponse(id, proto.CodeInternal, err.Error())
+}
+
+// unchanged marks resp, a refusal, as of a command that changed nothing.
+func unchanged(resp proto.Response) proto.Response {
+	if resp.Error != nil {
+		resp.Error.Unchanged = true
+	}
+	return resp
 }
 
 // pollCommands are read-only commands the panel polls while it waits;
