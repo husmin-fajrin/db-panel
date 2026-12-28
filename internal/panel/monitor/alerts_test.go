@@ -94,7 +94,7 @@ func TestAllKinds(t *testing.T) {
 	want := "replica_stopped replica_disconnected replica_lagging replica_unlocked master_locked master_down " +
 		"mysql_unreachable agent_offline disk_warn disk_crit connections_high binlog_deadline job_failed tls_expiring web_tls_expiring " +
 		"promote_cutover promote_partial replica_needs_repoint replica_needs_rebuild master_quarantined master_lock_expired master_unpinned " +
-		"master_start_unguarded master_start_late master_start_bypassed master_start_blocked master_lock_kept backup_stale report_too_large mysql_refused version_untested"
+		"master_start_unguarded master_start_late master_start_bypassed master_start_blocked master_lock_kept master_returned backup_stale report_too_large mysql_refused version_untested"
 	if got := strings.Join(AllKinds(), " "); got != want {
 		t.Fatalf("AllKinds = %s", got)
 	}
@@ -1817,10 +1817,11 @@ func TestMasterUnpinnedAlertAfterThreeReports(t *testing.T) {
 
 // The Indonesian texts of plan 5a (spec 5.2), letter for letter.
 const (
-	wantStartUnguardedText = "master lama belum terjamin terkunci saat MySQL menyala; jangan nyalakan MySQL-nya sebelum agent tersambung"
-	wantStartLateText      = "master lama sempat bisa ditulis saat menyala; jalankan Periksa data tertinggal"
-	wantStartBypassedText  = "kunci start tidak dipakai MySQL; periksa opsi layanan"
-	wantStartBlockedText   = "MySQL master lama gagal menyala karena berkas kunci tidak terbaca"
+	wantStartUnguardedText = "master lama belum terjamin terkunci saat MySQL menyala. Selama agent-nya tidak tersambung, jangan " +
+		"nyalakan MySQL-nya; bila MySQL-nya sedang menyala, pastikan tidak ada aplikasi yang menulis ke server itu"
+	wantStartLateText     = "master lama sempat bisa ditulis saat menyala; jalankan Periksa data tertinggal"
+	wantStartBypassedText = "kunci start tidak dipakai MySQL; periksa opsi layanan"
+	wantStartBlockedText  = "MySQL master lama gagal menyala karena berkas kunci tidak terbaca"
 )
 
 // quarSnap is the report of an old master's agent: pinned quarantined,

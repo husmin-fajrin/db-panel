@@ -86,6 +86,17 @@ func (r *Runner) pendingQuarantine(serverID int64) (send func(ctx context.Contex
 	if err != nil || !QuarantinePending(prom) {
 		return nil, false
 	}
+	// A rebuild opens the server on purpose (quarantine_again.go).
+	if j, busy, err := r.d.Store.ActiveJobForServer(serverID); err != nil || (busy && seedsReplica(j.Kind)) {
+		return nil, false
+	}
+	return r.quarantineSend(serverID, prom)
+}
+
+// quarantineSend is the mysql.quarantine of the old master serverID of
+// prom: under the current master of the promotion's topology. ok false when
+// there is none to name now.
+func (r *Runner) quarantineSend(serverID int64, prom store.Promotion) (send func(ctx context.Context) error, ok bool) {
 	topo, err := r.d.Store.GetTopology(prom.TopologyID)
 	if err != nil {
 		r.log.Warn("pending quarantine not sent: the promotion's topology cannot be read", "server_id", serverID,
@@ -272,7 +283,14 @@ func (r *Runner) quarantineRetryPass() {
 			owed[srv.ID] = true
 			continue
 		}
-		if err != nil || !QuarantinePending(prom) {
+		if err != nil {
+			continue
+		}
+		pending := QuarantinePending(prom)
+		if r.d.Hub.IsOnline(srv.ID) {
+			r.lookAtQuarantined(srv.ID, pending)
+		}
+		if !pending {
 			continue
 		}
 		owed[srv.ID] = true

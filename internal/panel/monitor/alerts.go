@@ -65,6 +65,10 @@ const (
 	KindMasterStartBlocked   = "master_start_blocked"
 	KindMasterLockKept       = "master_lock_kept"
 
+	// KindMasterReturned: a server the panel holds as quarantined reported
+	// itself unlocked again (returned.go); critical.
+	KindMasterReturned = "master_returned"
+
 	// KindBackupStale: the newest file in a master's backup folder is
 	// older than its limit or empty, or the folder holds no file or cannot
 	// be read (plan 5b-2b); follows the agent's report (rules).
@@ -91,7 +95,7 @@ func AllKinds() []string {
 		KindPromoteCutover, KindPromotePartial, KindReplicaNeedsRepoint, KindReplicaNeedsRebuild,
 		KindMasterQuarantined, KindMasterLockExpired, KindMasterUnpinned,
 		KindMasterStartUnguarded, KindMasterStartLate, KindMasterStartBypassed, KindMasterStartBlocked,
-		KindMasterLockKept, KindBackupStale, KindReportTooLarge, KindMySQLRefused, KindVersionUntested}
+		KindMasterLockKept, KindMasterReturned, KindBackupStale, KindReportTooLarge, KindMySQLRefused, KindVersionUntested}
 }
 
 // Fixed delays and hysteresis of the rules (plan 3, Global Constraints);
@@ -614,10 +618,13 @@ func startLocked(snap *proto.HealthSnapshot) bool {
 
 // Texts of plan 5a (spec 5.2), word for word.
 const (
-	startUnguardedText = "master lama belum terjamin terkunci saat MySQL menyala; jangan nyalakan MySQL-nya sebelum agent tersambung"
-	startLateText      = "master lama sempat bisa ditulis saat menyala; jalankan Periksa data tertinggal"
-	startBypassedText  = "kunci start tidak dipakai MySQL; periksa opsi layanan"
-	startBlockedText   = "MySQL master lama gagal menyala karena berkas kunci tidak terbaca"
+	// startUnguardedText is P758 (it replaces spec 5.2's text, whose advice
+	// did not fit a server whose MySQL runs with its agent connected).
+	startUnguardedText = "master lama belum terjamin terkunci saat MySQL menyala. Selama agent-nya tidak tersambung, jangan " +
+		"nyalakan MySQL-nya; bila MySQL-nya sedang menyala, pastikan tidak ada aplikasi yang menulis ke server itu"
+	startLateText     = "master lama sempat bisa ditulis saat menyala; jalankan Periksa data tertinggal"
+	startBypassedText = "kunci start tidak dipakai MySQL; periksa opsi layanan"
+	startBlockedText  = "MySQL master lama gagal menyala karena berkas kunci tidak terbaca"
 )
 
 // Texts of master_start_late of plan 5b-2a (spec 5.2, 5.8), word for

@@ -47,7 +47,9 @@ var alertKindLabels = map[string]string{
 	monitor.KindMasterStartLate:      "Master lama sempat bisa ditulis",
 	monitor.KindMasterStartBypassed:  "Kunci start master lama tidak dipakai MySQL",
 	monitor.KindMasterStartBlocked:   "MySQL master lama gagal menyala karena kunci start",
-	monitor.KindMasterLockKept:       "Kunci promote master dipertahankan",
+	// P764.
+	monitor.KindMasterReturned: "Master lama terbuka kembali",
+	monitor.KindMasterLockKept: "Kunci promote master dipertahankan",
 
 	monitor.KindBackupStale: "Cadangan master usang",
 

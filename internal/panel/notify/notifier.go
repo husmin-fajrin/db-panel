@@ -64,6 +64,7 @@ var unsnoozableKinds = map[string]bool{
 	monitor.KindMasterStartLate:      true,
 	monitor.KindMasterStartBypassed:  true,
 	monitor.KindMasterStartBlocked:   true,
+	monitor.KindMasterReturned:       true,
 }
 
 // UnsnoozableKinds lists the kinds a snooze never silences, in AllKinds

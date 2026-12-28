@@ -908,7 +908,8 @@ func (m *Monitor) closeStartAlerts(now time.Time) []alertUpdate {
 	}
 	var ups []alertUpdate
 	for _, a := range open {
-		if a.Kind != KindMasterStartLate && a.Kind != KindMasterStartBypassed && a.Kind != KindMasterStartBlocked {
+		if a.Kind != KindMasterStartLate && a.Kind != KindMasterStartBypassed && a.Kind != KindMasterStartBlocked &&
+			a.Kind != KindMasterReturned {
 			continue
 		}
 		s, ok := m.servers[a.ServerID]
@@ -919,6 +920,12 @@ func (m *Monitor) closeStartAlerts(now time.Time) []alertUpdate {
 		switch {
 		case s.role != store.RoleQuarantined:
 			reason = notQuarantinedReason
+		case a.Kind == KindMasterReturned:
+			// Kept until the writes it warns of were looked for, on a server
+			// that reads locked again.
+			if _, locked := QuarantineReading(s.snap); locked && m.leftoverCheckedAfter(a) {
+				reason = leftoverCheckedReason
+			}
 		case a.Kind == KindMasterStartLate:
 			reason = lateCloseReason(lateFacts{leftoverChecked: m.leftoverCheckedAfter(a), named: s.topoID != 0,
 				topologyGone: s.topoID == 0 && m.topologyGone(a.ServerID),
